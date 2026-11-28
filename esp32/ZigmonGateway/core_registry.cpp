@@ -51,6 +51,7 @@ bool add(Module* m) {
 static bool g_rebootPending = false;
 
 bool wantEnabled(Module* m) {
+  if (m->ownsSwitch()) return m->enabled();
   Preferences p;
   String ns = m->nvsNamespace();
   bool on = m->enabledByDefault();
@@ -88,7 +89,10 @@ void beginAll() {
     Module* m = g_mods[i];
     bool on = wantEnabled(m);
     m->begin();   // settings only: an off module is configurable too
-    if (on) {
+    if (m->ownsSwitch()) {          // it started itself in begin() when it is on
+      m->setRunState(false, true);
+      LOGI("modules", "%s %s is %s", m->id(), m->version(), m->enabled() ? "on" : "off");
+    } else if (on) {
       bool ok = m->start();
       m->setRunState(ok, true);
       if (ok) LOGI("modules", "%s %s started", m->id(), m->version());
@@ -106,6 +110,14 @@ void beginAll() {
 int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
   *reboot = false;
   if (!m) { err = "unknown module"; return 404; }
+  if (m->ownsSwitch()) {
+    if (on == m->enabled()) return 0;
+    JsonDocument d(jsonAlloc());
+    d["enabled"] = on;
+    if (!m->settingsSet(d.as<JsonObjectConst>(), err)) return 400;
+    LOGI("modules", "%s switched %s by %s", m->id(), on ? "on" : "off", by ? by : "?");
+    return 0;
+  }
   bool want = wantEnabled(m);
   if (on == m->enabled() && on == want) return 0;
   saveEnabled(m, on);
@@ -143,6 +155,7 @@ int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
 bool rebootPending() { return g_rebootPending; }
 
 void schemaOf(Module* m, JsonObject schema) {
+  if (m->ownsSwitch()) { m->settingsSchema(schema); return; }   // its "enabled" is its own first field
   JsonDocument d(jsonAlloc());
   m->settingsSchema(d.to<JsonObject>());
   JsonArray f = schema["settings"].to<JsonArray>();
@@ -157,12 +170,13 @@ void schemaOf(Module* m, JsonObject schema) {
 }
 
 void settingsOf(Module* m, JsonObject values) {
-  values["enabled"] = wantEnabled(m);
+  if (!m->ownsSwitch()) values["enabled"] = wantEnabled(m);
   m->settingsGet(values);
 }
 
 int applySettings(Module* m, JsonObjectConst values, const char* by, bool* reboot, String& err) {
   *reboot = false;
+  if (m->ownsSwitch()) return m->settingsSet(values, err) ? 0 : 400;
   JsonVariantConst en = values["enabled"];
   if (!en.isNull() && !en.is<bool>()) { err = "enabled: true or false"; return 400; }
   size_t rest = values.size() - (en.isNull() ? 0 : 1);
@@ -217,7 +231,7 @@ void describe(JsonObject out) {
     o["id"] = m->id();
     o["name"] = m->name();
     o["version"] = m->version();
-    o["enabled"] = m->enabled();
+    o["enabled"] = m->enabled();                      // (1.1.0) PROTOCOL.md 11.5
     if (m->description()) o["description"] = m->description();
     JsonArray ents = o["entities"].to<JsonArray>();
     if (m->enabled()) m->describe(ents);

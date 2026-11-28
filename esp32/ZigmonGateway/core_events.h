@@ -18,7 +18,8 @@ uint32_t seq();
 void emitEntity(const char* entityId, const char* what, const char* job = "");
 
 // (1.0.3) An event of the gateway itself: no entity and no state in the answer, `json` (an object)
-// under "request" for what "fw_request" (PROTOCOL.md 10.4.11), else under "data".
+// under "request" for what "fw_request" (PROTOCOL.md 10.4.11); (1.1.0) any other's keys sit beside
+// seq/what/at (ir_received, rf_received: PROTOCOL.md 11.5).
 void emitGateway(const char* what, const char* json);
 
 // {"v":1,"boot","seq","events":[{"seq","entity","state","what","job"?,"at"?}],"gap"?:true}

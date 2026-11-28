@@ -80,6 +80,17 @@
 #define GW_BLE_QUEUE             8        // contract: at most 8 waiting jobs, else 409 busy
 #define GW_BLE_TASK_STACK        8192     // internal: the BLE jobs save to NVS
 
+// ---- IR and 433 MHz (1.1.0, PROTOCOL.md 11.3) -----------------------------------------
+// The ir module needs IRremoteESP8266, the rf433 module rc-switch and SmartRC-CC1101-Driver-Lib
+// (README.md, section 2). Set one to 0 to build without its libraries: the module is still listed,
+// but cannot be switched on. Both modules are off by default either way.
+#ifndef GW_WITH_IR
+#  define GW_WITH_IR             1
+#endif
+#ifndef GW_WITH_RF433
+#  define GW_WITH_RF433          1
+#endif
+
 // ---- Memory (1.0.2) ---------------------------------------------------------------------
 #define GW_WORKER_STACK          12288    // the network worker (cloud import, network tests): TLS
 #define GW_MEM_WARN_FREE         (40 * 1024)   // boot self-check: internal RAM free below this

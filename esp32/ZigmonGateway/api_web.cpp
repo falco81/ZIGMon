@@ -490,7 +490,8 @@ void moduleRoute(Ctx& c) {
     else switchAnswer(c, m, reboot);
     return;
   }
-  bool offOk = strncmp(sub, "/items", 6) == 0;   // the configured items can be edited while it is off
+  // the configured items can be edited while it is off; a module with its own switch answers for itself
+  bool offOk = strncmp(sub, "/items", 6) == 0 || m->ownsSwitch();
   if (!m->enabled() && !offOk) { https::error(*c.r, 409, "the module is switched off"); return; }
   if (strcmp(sub, "/discover") == 0) {
     if (c.post) {

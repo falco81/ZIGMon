@@ -153,6 +153,14 @@ void coreSectionOut(JsonArray secs, const cfg::Section& s) {
   }
 }
 
+// (1.1.0) A module field of type "objects" (PROTOCOL.md 11.5): passed through as the module wrote it;
+// its items are checked by the module's settingsSet().
+bool isObjects(JsonVariantConst fs) {
+  const char* t = fs["type"].as<const char*>();
+  return t && strcmp(t, "objects") == 0 && fs["key"].is<const char*>() &&
+         !(fs["config"].is<bool>() && !fs["config"].as<bool>());
+}
+
 // A module schema FIELD as a cfg::Field (its strings stay in the schema document). False for a
 // field remote configuration leaves out ("config": false, or a type it does not know).
 bool moduleField(JsonObjectConst fs, cfg::Field* f, Opts* opts) {
@@ -172,29 +180,13 @@ bool moduleField(JsonObjectConst fs, cfg::Field* f, Opts* opts) {
   } else if (fs["max"].is<int>()) {
     f->maxLen = (uint16_t)(fs["max"] | 0);
   }
+  // (1.1.0) a list's item count (the ir module's AC units and buttons, rf433's codes)
+  if (f->type == cfg::Type::List && fs["max_items"].is<int>()) f->maxItems = (uint8_t)(fs["max_items"] | 0);
   for (JsonVariantConst o : fs["options"].as<JsonArrayConst>()) {
     if (o.is<const char*>()) opts->add(o.as<const char*>(), nullptr);
     else opts->add(o["value"].as<const char*>(), o["label"].as<const char*>());
   }
   return true;
-}
-
-// (1.1.0, PROTOCOL.md 11.5.3) A module's collection as a field of type "objects": passed through from
-// its schema (item_label, max_items, can_add, help, item_fields) with the items as its value.
-bool isObjects(JsonObjectConst fs) {
-  const char* t = fs["type"].as<const char*>();
-  return t && strcmp(t, "objects") == 0 && fs["key"].is<const char*>() && fs["item_fields"].is<JsonArrayConst>();
-}
-
-void putObjects(JsonArray fa, JsonObjectConst fs, JsonVariantConst value) {
-  JsonObject o = fa.add<JsonObject>();
-  o["key"] = fs["key"];
-  o["label"] = fs["label"] | fs["key"].as<const char*>();
-  o["type"] = "objects";
-  for (const char* k : {"item_label", "max_items", "can_add", "help", "item_fields"})
-    if (!fs[k].isNull()) o[k] = fs[k];
-  if (value.is<JsonArrayConst>()) o["value"] = value;
-  else o["value"].to<JsonArray>();
 }
 
 void moduleSectionOut(JsonArray secs, Module* m) {
@@ -210,8 +202,12 @@ void moduleSectionOut(JsonArray secs, Module* m) {
   for (JsonVariantConst fv : fields) {
     cfg::Field f;
     Opts opts;
-    if (isObjects(fv.as<JsonObjectConst>())) {
-      putObjects(fa, fv.as<JsonObjectConst>(), vd[fv["key"].as<const char*>()]);
+    if (isObjects(fv)) {
+      // (1.1.0, PROTOCOL.md 11.5) a collection: the schema's own description, and its value
+      JsonObject o2 = fa.add<JsonObject>();
+      for (JsonPairConst kv : fv.as<JsonObjectConst>())
+        if (strcmp(kv.key().c_str(), "web") != 0 && strcmp(kv.key().c_str(), "config") != 0) o2[kv.key().c_str()] = kv.value();
+      o2["value"] = vd[fv["key"].as<const char*>()];
       continue;
     }
     if (!moduleField(fv.as<JsonObjectConst>(), &f, &opts)) continue;
@@ -308,35 +304,28 @@ void configSet(JsonObjectConst in, https::Response& r) {
     if (nk < 24) keys[nk++] = key;
     cfg::Field f;
     Opts opts;
-    bool found = false;
+    bool found = false, objects = false;
     if (cs) {
       const cfg::Field* cf = cfg::findField(*cs, key);
       if (cf) { f = *cf; found = true; }
     } else {
-      bool objs = false;
       for (JsonVariantConst fv : mfields) {
         JsonObjectConst fo = fv.as<JsonObjectConst>();
         const char* k = fo["key"].as<const char*>();
-        if (!k || strcmp(k, key) != 0) continue;
-        if (isObjects(fo)) {   // the whole list; each item is checked by the module's settingsSet()
-          objs = true;
-          JsonVariantConst v = kv.value();
-          size_t maxItems = fo["max_items"] | 255;
-          if (!v.is<JsonArrayConst>()) eo[key] = "a list of objects";
-          else if (v.as<JsonArrayConst>().size() > maxItems) eo[key] = String("at most ") + maxItems;
-          else {
-            size_t i = 0;
-            for (JsonVariantConst it : v.as<JsonArrayConst>()) {
-              i++;
-              if (!it.is<JsonObjectConst>()) { eo[key] = String("item ") + i + ": not an object"; break; }
-            }
-          }
+        if (k && strcmp(k, key) == 0 && isObjects(fv)) {
+          objects = true;
+          int mx = fo["max_items"] | 0;
+          if (!kv.value().is<JsonArrayConst>()) eo[key] = "a list of objects";
+          else if (mx && (int)kv.value().as<JsonArrayConst>().size() > mx) eo[key] = String("at most ") + mx;
+          else
+            for (JsonVariantConst it : kv.value().as<JsonArrayConst>())
+              if (!it.is<JsonObjectConst>()) { eo[key] = "a list of objects"; break; }
           break;
         }
-        if (moduleField(fo, &f, &opts)) { found = true; break; }
+        if (k && strcmp(k, key) == 0 && moduleField(fo, &f, &opts)) { found = true; break; }
       }
-      if (objs) continue;
     }
+    if (!found && objects) continue;
     if (!found) { eo[key] = "unknown setting"; continue; }
     char why[72];
     const Opts* o = strcmp(key, "tx_power") == 0 && cs ? &tx : (m && f.type == cfg::Type::Select ? &opts : nullptr);
@@ -357,7 +346,7 @@ void configSet(JsonObjectConst in, https::Response& r) {
   int st = 0;
   bool reboot = false;
   if (m) {
-    st = registry::applySettings(m, vals, "ZIGMon", &reboot, err);
+    st = registry::applySettings(m, vals, "ZIGMon", &reboot, err);   // (1.1.0) the switch, then the rest
   } else if (strcmp(cs->id, "wifi") == 0) {
     JsonDocument w(jsonAlloc());
     w["ssid"] = vals["ssid"].isNull() ? (const char*)config::net().ssid : vals["ssid"].as<const char*>();
@@ -373,12 +362,10 @@ void configSet(JsonObjectConst in, https::Response& r) {
   if (st == 400) {
     const char* key = cfg::errorKey(sid, err.c_str(), keys, nk);
     const char* why = err.c_str();
-    // (11.5.3) a collection's error names the item without repeating the key: "item 2: not a MAC address"
-    for (JsonVariantConst fv : mfields) {
-      if (!key || !isObjects(fv.as<JsonObjectConst>()) || strcmp(fv["key"].as<const char*>(), key) != 0) continue;
-      size_t kl = strlen(key);
-      if (strncmp(why, key, kl) == 0 && why[kl] == ':' && why[kl + 1] == ' ') why += kl + 2;
-    }
+    // (1.1.0) "ac_units: item 2: ..." -> errors.ac_units = "item 2: ..." (PROTOCOL.md 11.5)
+    size_t kl = key ? strlen(key) : 0;
+    if (key && strncmp(why, key, kl) == 0 && why[kl] == ':' && why[kl + 1] == ' ' && strncmp(why + kl + 2, "item ", 5) == 0)
+      why += kl + 2;
     sectionError(r, 400, key ? key : (nk ? keys[0] : "values"), why);
     return;
   }
@@ -415,7 +402,7 @@ void configSet(JsonObjectConst in, https::Response& r) {
   }
   if (net::pending()) d["pending"]["revert_in"] = net::pendingLeft();
   else d["pending"] = nullptr;
-  if (reboot) d["reboot"] = true;   // (1.1.0) the module switch is applied by a restart (PROTOCOL.md 11.1)
+  if (reboot) d["reboot"] = true;   // (1.1.0) the module switch is applied by a restart (PROTOCOL.md 11.5.2)
   serializeJson(d, r.body);
 }
 

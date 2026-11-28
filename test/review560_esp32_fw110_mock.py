@@ -32,6 +32,7 @@ def ok(c, w):
 st, d = req('GET', '/zigmon/v1/describe')
 mods = {m['id']: m for m in d['modules']}
 ok(mods['blesense']['enabled'] is False and mods['blesense']['entities'] == [] and mods['yeelock']['enabled'], 'off by default')
+ok(mods.get('ir', {}).get('enabled') is False and mods.get('rf433', {}).get('enabled') is False, 'ir and rf433 listed, off')
 st, c = req('GET', '/zigmon/v1/config')
 secs = {s['id']: s for s in c['sections']}
 ok(all(secs[m]['fields'][0]['key'] == 'enabled' for m in ('yeelock', 'led', 'blesense', 'blepresence')), 'enabled first')

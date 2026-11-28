@@ -643,6 +643,13 @@ after 15 minutes without a packet.
 
 - The modules propose only safe GPIOs (the existing pin rules) and refuse a pin another module
   already uses.
+- (Firmware 1.1.0) The firmware keeps a **pin registry** (`core_pins.h`): each module records
+  the GPIOs it drives or reads while it runs (with a role: "IR send", "SCK", "RGB LED", ...), and
+  clears them when it stops. A module that is off holds no pins; its configured pins are checked
+  again when it is switched on (if one is taken by then, switching on is refused with
+  `"<key>: GPIO n is used by <module> (<role>)"`, and at boot it stays off with a log line). The
+  Status LED joins the registry (its pins are refused to the others, and its pin finder skips
+  pins in use). A receiver's data line may use the classic ESP32's input-only GPIO 34-39.
 - The BLE modules and Yeelock share NimBLE through the existing BLE task. Scanning is suspended
   during a lock job and resumed after it.
 
@@ -716,9 +723,45 @@ ZIGMon's side (and `test/mockesp_modules.py`, its fake of the four modules) does
    false only when the module cannot tell (its scan stopped). ZIGMon lets a person carry a tag:
    home while it is here.
 
-### 11.6 Details pinned down by firmware 1.1.0 (additive)
+### 11.6 `ir` and `rf433` in firmware 1.1.0 (additive to 11.5)
 
-What the firmware does where 11.1-11.5 leave room; `test/mockesp.py`'s `Firmware110` fakes the same.
+1. **Off by default**, switched at once (no `reboot` in the answer): their entities appear
+   (`"added"` events) or go (`"removed"`). Each describes itself with `enabled` and a
+   `description`.
+2. **`ir` section** of `GET/POST /config`: `enabled`, `send_pin`, `recv_pin` (-1..48), `carrier`
+   (30-56 kHz, for raw codes), `report` (bool), and two `objects` fields:
+   - `ac_units` (`item_label` "AC unit", `can_add: true`, at most 6): `id` (readonly; a new unit
+     has none, it is made from the name), `name`, `brand` (select: the protocols the installed
+     IRremoteESP8266's `IRac` can send, as `typeToString` spells them), `model` (number, -1 = the
+     protocol's default), `min`, `max` (°C). The climate state of a unit is kept by its id.
+   - `buttons` (`item_label` "button", `can_add: false`, at most 40): `id`, `code` (readonly:
+     `PROTO:bits:0xVALUE`, `PROTO:state:<hex>` or `raw:<kHz>:#<n timings>`), `name`, `remote` (the
+     group). Left out = deleted.
+3. **`rf433` section**: `enabled`, `radio` (`cc1101` | `ook`), `sck`, `miso`, `mosi`, `csn`,
+   `gdo0`, `gdo2` (CC1101; `gdo2` optional), `tx_pin`, `rx_pin` (an OOK pair; either optional),
+   `freq_khz` (300000-928000; a CC1101 tunes 300-348, 387-464, 779-928 MHz), `repeat` (1-30),
+   `report` (bool, default true), and `codes` (`objects`, `item_label` "code", `can_add: false`,
+   at most 32): `id`, `kind` (`button` | `switch` | `sensor`), `code` (readonly, rc-switch's
+   `protocol:bits:value:pulse`; a switch `ON / OFF`), `name`, `hold_s` (a sensor's hold, 1-3600).
+4. **Entities.** `ir.<unit>`: `climate` as 11.2/11.5, actions `set`, `on`, `off` and (additive)
+   `resend` - the whole state again, to re-sync a unit changed with its own remote; `set` also
+   takes `{"values":{…}}`. No `current` (the module cannot measure it). Additive: the ENTITY's
+   `protocol` and `model`, the STATE attrs `power` (bool) and `last_mode` (the mode `on` returns
+   to). A `set` while the unit is off is kept and sent with the next `on`. `ir.<button>`: `button`,
+   `press`; the ENTITY carries `group` (its remote) when it has one. `rf433.<id>`: `button`
+   (`press`), `switch` (`on`/`off`, `value` assumed: the last code sent or heard; attr
+   `assumed: true`), `binary_sensor` (no actions; `value` true for `hold` s after its code; attrs
+   `last_seen`, `hold`). Commands answer 202 with a job; the frame goes out from the loop task and
+   the result event follows; 409 when 6 frames wait already or no transmitter is set.
+5. **Received codes** as 11.5.4. IR: an unknown protocol is `"UNKNOWN"`, its `value` a 32-bit hash
+   of the timings' shape (`0x` hex; the same code, the same hash). 433 MHz: `code.pulse` (µs) is
+   additive; a code of a learned switch carries `"switch":"rf433.<id>","switched":"on"|"off"`
+   instead of `button`/`sensor`. A remote's repeated frames (the same code within 700 ms) are one
+   event.
+
+### 11.7 The switch, `blesense`, `blepresence` and Yeelock in firmware 1.1.0 (additive)
+
+What the firmware does where 11.1-11.5 leave room (for `ir` and `rf433` see 11.6); `test/mockesp.py`'s `Firmware110` fakes the same.
 
 1. **The switch.** `enabled` is kept in the module's NVS namespace. `blesense`, `blepresence` and
    the Status LED switch at once (both ways); Yeelock switches on at once and off by a restart

@@ -581,5 +581,42 @@ input.toggle:disabled { opacity: .45; cursor: default; }
   .swatches button { width: 34px; height: 34px; }
   .swatches button.on::after { inset: 11px; }
 }
+/* ---- (1.1.0) the Infrared and 433 MHz pages ----------------------------------------------------- */
+.irrf > :is(.grid, .card, .banner) + :is(.grid, .card, .banner) { margin-top: var(--gap); }
+.irrf > .section:first-child { margin-top: 0; }
+pre.wiring { margin: 0 0 var(--s3); padding: 12px 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+  font: 12px/1.45 var(--mono); color: var(--text); overflow-x: auto; white-space: pre; }
+.pin-grid { display: grid; gap: 0 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container (min-width: 620px) { .pin-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.learn-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.learn-head > div { flex: 1 1 240px; }
+.learn-head .blink, .blink { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--info); animation: blink 1s steps(1) infinite; vertical-align: 1px; box-shadow: 0 0 8px rgba(88, 166, 255, .7); }
+.learn .list { margin-top: var(--s4); }
+.list .item.cap { flex-wrap: wrap; row-gap: 8px; }
+.cap-n { font: 600 12px/1 var(--mono); color: var(--dim); min-width: 2.6ch; }
+.cap .val { overflow-wrap: anywhere; }
+.cap-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.cap-acts button.small { min-height: 34px; padding: 0 11px; }
+.keys { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); }
+.key-wrap { position: relative; }
+button.key { width: 100%; min-height: 58px; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 12px; }
+button.key span { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+button.key small { font: 600 10.5px/1.2 var(--mono); color: var(--dim); text-transform: uppercase; letter-spacing: .4px; }
+.key-tools { position: absolute; top: 2px; right: 2px; opacity: 0; transition: opacity .15s; }
+.key-wrap:hover .key-tools, .key-wrap:focus-within .key-tools { opacity: 1; }
+.key-tools button.icon { width: 28px; min-height: 28px; border: 0; background: transparent; }
+.key-tools svg { width: 14px; height: 14px; }
+@media (hover: none) { .key-tools { opacity: .8; } }
+.ac-body { display: flex; flex-direction: column; gap: 14px; }
+.ac-dial { display: flex; align-items: center; gap: 14px; padding: 6px 0; }
+.ac-temp { display: flex; align-items: flex-start; gap: 2px; min-width: 3.4ch; justify-content: center; }
+.ac-temp b { font: 700 46px/1 var(--mono); letter-spacing: -1px; }
+.ac-temp span { font-size: 15px; color: var(--dim); margin-top: 4px; }
+button.round { border-radius: 50%; width: 46px; min-height: 46px; flex: none; }
+.ac-now { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; }
+.ac-row { display: grid; gap: 14px; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+.tabs.dimmed button.on { background: transparent; box-shadow: 0 0 0 1px var(--line) inset; color: var(--dim); }
+.ent.ac .ent-foot { display: flex; align-items: center; gap: 8px; }
+@container (max-width: 520px) { .ac-row { grid-template-columns: minmax(0, 1fr); } .tabs button { padding: 0 6px; font-size: 13px; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 @container (max-width: 619px) { .inline.stack-narrow { flex-direction: column; gap: 0; } }

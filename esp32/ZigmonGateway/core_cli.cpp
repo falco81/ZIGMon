@@ -542,7 +542,7 @@ static void run(char* line) {
         if (registry::setEnabled(m, on, "CLI", &reboot, err)) Serial.println(err);
         else if (reboot) Serial.printf("%s switched %s: restarting to apply it\n", m->id(), on ? "on" : "off");
         else Serial.printf("%s is %s\n", m->id(), on ? "on" : "off");
-      } else if (!m->enabled() && argc >= 2) {
+      } else if (!m->enabled() && !m->ownsSwitch() && argc >= 2) {
         Serial.printf("%s is switched off: `%s %s` switches it on\n", m->id(), m->id(), m->cliOwnsOnOff() ? "enable" : "on");
       } else if (argc < 2 || !m->cliCommand(Serial, argc, argv)) {
         moduleHelp(m);

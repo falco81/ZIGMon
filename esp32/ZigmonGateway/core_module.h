@@ -70,7 +70,12 @@ class Module {
   // True when "<id> on|off" already mean something to the module (the LED's mode); its switch is
   // then only "<id> enable|disable".
   virtual bool cliOwnsOnOff() const { return false; }
-  bool enabled() const { return enabled_; }   // running now
+  // Running now. A module that keeps its switch itself (ownsSwitch()) overrides it.
+  virtual bool enabled() const { return enabled_; }
+  // True for a module whose own settings carry "enabled" (first field) and whose begin() /
+  // settingsSet() start and stop it (ir, rf433): the core then forwards the switch to settingsSet()
+  // ({"enabled": bool}) and calls its loop() always; it never needs a restart.
+  virtual bool ownsSwitch() const { return false; }
   bool started() const { return started_; }   // start() has run since boot
   // For the registry only (core_registry.cpp).
   void setRunState(bool enabled, bool started) { enabled_ = enabled; started_ = started; }
