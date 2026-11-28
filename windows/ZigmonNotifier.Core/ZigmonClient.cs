@@ -25,7 +25,7 @@ public interface INotifierApi
 /// header and nowhere else; errors come out as <see cref="ZigmonException"/>
 /// with the key scrubbed from anything the server said.
 /// </summary>
-public sealed class ZigmonClient : INotifierApi, IUpdateSource, IDisposable
+public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposable
 {
     /// <summary>No honest answer is bigger (2000 sensors are ~400 KB).</summary>
     public const int MaxResponseBytes = 2 * 1024 * 1024;
@@ -178,7 +178,8 @@ public sealed class ZigmonClient : INotifierApi, IUpdateSource, IDisposable
     private sealed class SmsRefused : Exception
     {
         public string Words { get; }
-        public SmsRefused(string words) : base("refused") => Words = words;
+        public int Status { get; }
+        public SmsRefused(string words, int status = 0) : base("refused") { Words = words; Status = status; }
     }
 
     private async Task<JsonDocument> GetAsync(Uri uri, TimeSpan timeout, CancellationToken cancellationToken)
@@ -198,7 +199,7 @@ public sealed class ZigmonClient : INotifierApi, IUpdateSource, IDisposable
 
     /// <summary>One GET: the 2xx body (at most <paramref name="limit"/> bytes), or the error it was, in words.</summary>
     private async Task<byte[]> FetchAsync(Uri uri, TimeSpan timeout, string accept, int limit, CancellationToken cancellationToken,
-        HttpMethod? method = null, byte[]? jsonBody = null, bool refusalIsAnAnswer = false)
+        HttpMethod? method = null, byte[]? jsonBody = null, bool refusalIsAnAnswer = false, bool notFoundIsAnAnswer = false)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(timeout);
@@ -285,8 +286,8 @@ public sealed class ZigmonClient : INotifierApi, IUpdateSource, IDisposable
                 }
             }
             // a send turned down (ZIGMon's SMS limits, a busy queue, no gateway): its words as they are
-            if (refusalIsAnAnswer && code is not (401 or 404 or 405) && serverWords is not null)
-                throw new SmsRefused(serverWords);
+            if (refusalIsAnAnswer && (code is not (401 or 404 or 405) || (code == 404 && notFoundIsAnAnswer)) && serverWords is not null)
+                throw new SmsRefused(serverWords, code);
             throw StatusError(code, serverWords, response);
         }
     }

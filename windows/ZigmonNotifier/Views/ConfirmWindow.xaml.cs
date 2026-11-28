@@ -11,23 +11,24 @@ namespace ZigmonNotifier.Views;
 /// </summary>
 public partial class ConfirmWindow : Window
 {
-    private ConfirmWindow(string heading, string body, string action)
+    private ConfirmWindow(string heading, string body, string action, string? note)
     {
         InitializeComponent();
         Ui.ApplyIcon(this);
         Heading.Text = heading;
         Body.Text = body;
         Body.Visibility = body.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        Note.Text = ZigmonNotifier.Core.SmsHiding.ServerNote;
+        // (1.4.2) what it does not do: the Messages' note unless the caller has its own
+        Note.Text = note ?? ZigmonNotifier.Core.SmsHiding.ServerNote;
         DeleteText.Text = action;
         Title = heading + " – ZIGMon Notifier";
         Loaded += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => Keyboard.Focus(CancelButton)));
     }
 
     /// <summary>True when the user chose to delete.</summary>
-    internal static bool Ask(Window owner, string heading, string body, string action = "_Delete")
+    internal static bool Ask(Window owner, string heading, string body, string action = "_Delete", string? note = null)
     {
-        var w = new ConfirmWindow(heading, body, action);
+        var w = new ConfirmWindow(heading, body, action, note);
         if (owner.IsVisible) w.Owner = owner;
         else w.WindowStartupLocation = WindowStartupLocation.CenterScreen;
         return w.ShowDialog() == true;

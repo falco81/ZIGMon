@@ -6,7 +6,12 @@ přes Bluetooth LE, více zámků na jedno ESP. Druhý je **Status LED**: RGB LE
 výchozím stavu zhasnutá, volitelně stavová signalizace nebo barva ze ZIGMonu, a **Identify** pro
 nalezení desky (kap. 8a). Firmware 1.0.2: síť, čas a testy sítě (kap. 8b). Firmware **1.0.3**:
 aktualizace po síti ze ZIGMonu nebo z webu s automatickým návratem a veškerá nastavení ze ZIGMonu
-(kap. 8c).
+(kap. 8c). Firmware **1.1.0**: každý modul jde zapnout a vypnout, a čtyři nové moduly, všechny
+vypnuté, dokud je nezapnete: **BLE senzory** (teploměry a senzory květin čtené pasivně) a **BLE
+přítomnost** (kdo je doma podle štítků a iBeaconů, kap. 8d); **infračervené ovládání**
+(klimatizace jako termostat, naučená tlačítka ovladačů) a **433 MHz** (dálkově ovládané zásuvky,
+zvonky, PIR a dveřní čidla; CC1101 nebo obyčejná OOK dvojice, kap. 8e). Zámky Yeelock reagují
+mnohem rychleji (kap. 11).
 
 - **Bezpečně:** jen HTTPS s certifikátem, který si ESP vyrobí samo (ZIGMon si ověří a zapamatuje
   jeho otisk); každý požadavek ZIGMonu i každá odpověď jsou podepsané (HMAC-SHA256, bez
@@ -46,6 +51,22 @@ logu, JSON); bez PSRAM použije vnitřní RAM.
    |---|---|---|
    | **NimBLE-Arduino** od h2zero | **2.x** (aktuální) nebo **1.4.x** | BLE. Funguje s oběma – rozdílná volání řeší `core_nimble.h`. |
    | **ArduinoJson** od Benoit Blanchon | **7.4.2** (jakákoli 7.x) | JSON s limity a filtry |
+   | **IRremoteESP8266** od David Conran, Sebastien Warin, Mark Szabo, Ken Shirriff | **2.8.6** nebo novější, **viz poznámka** | (1.1.0) modul `ir`: IRsend, IRrecv, IRac |
+   | **rc-switch** od sui77 | **2.6.4** | (1.1.0) modul `rf433`: pevné kódy 433 MHz |
+   | **SmartRC-CC1101-Driver-Lib** od LSatan | **2.5.7** (jakákoli 2.5.x) | (1.1.0) CC1101 pro modul `rf433` |
+
+   **IRremoteESP8266 a jádro 3.x.** Knihovna ESP32-S3 podporuje (IRsend generuje nosnou
+   programově, IRrecv používá přerušení GPIO a hardwarový časovač). Její poslední vydání ve
+   Správci knihoven, 2.8.6, je starší než jádro 3.x, kterému se změnilo API časovačů
+   (`timerBegin(frequency)`, `timerAlarm()`): pokud se *Ověřit* zastaví v `IRrecv.cpp` na
+   `timerBegin` / `timerAlarmWrite`, nainstalujte místo ní aktuální `master` z jejího repozitáře na
+   GitHubu (*Code > Download ZIP*, pak *Projekt > Přidat knihovnu > Přidat .ZIP knihovnu*), který s
+   jádrem 3 jde přeložit, případně novější vydání, až vyjde. Na verzi nic jiného nezávisí.
+   **Velikost:** IRac přidá všechny protokoly klimatizací (asi 300–400 KB). Na S3 s 3MB oddílem
+   aplikace je místa dost; na klasickém ESP32 nebo C3 s 1,9MB oddíly se nemusí vejít – nastavte
+   `GW_WITH_IR 0` v `gw_config.h` (modul `ir` pak je v seznamu, ale zapnout nejde), nebo omezte
+   protokoly knihovny (`_IR_ENABLE_DEFAULT_` v `IRremoteESP8266.h`). Obdobně `GW_WITH_RF433 0`
+   přeloží firmware bez rc-switch a knihovny CC1101.
 
    Ostatní je součástí jádra (WiFi, Preferences, ESPmDNS, mbedTLS, esp_https_server,
    esp_http_client, balík kořenových certifikátů).
@@ -388,6 +409,187 @@ bránu restartovat, synchronizovat čas, vrátit do továrního nastavení (mus�
 nastavit nové heslo správce nebo nechat vygenerovat (všechny relace webu se odhlásí), číst log a
 spustit test sítě.
 
+## 8d. Zapnutí a vypnutí modulů; BLE senzory a BLE přítomnost (1.1.0)
+
+**Každý modul má vypínač** (*Module on*): na stránce modulu, na kartách modulů v Přehledu, ze
+ZIGMonu (první pole sekce modulu v dialogu *Konfigurace*) a v konzoli (`<modul> on|off`; u LED,
+kde `led off` znamená režim, `led enable|disable`). Vypnutý modul vůbec neběží – žádná úloha,
+žádný čas rádia, žádná paměť kromě nastavení – a ZIGMon nevidí žádné jeho entity; nastavení a
+seznam (senzory, štítky, zámky) zůstávají a jdou upravovat. Nové moduly jsou **vypnuté**, dokud
+je nezapnete; Yeelock a Status LED zůstávají zapnuté jako dřív. Většina vypínačů platí hned;
+vypnutí Yeelocku bránu restartuje (může zrovna pracovat se zámkem) – stránka to řekne a sama se
+vrátí.
+
+### BLE senzory (`blesense`)
+
+Teploměry a senzory květin se čtou **pasivně** z toho, co samy vysílají: brána se k nim nepřipojuje
+ani nepáruje, jejich baterie to nepozná. Jedno BLE skenování krmí tento modul i BLE přítomnost;
+příkaz pro zámek má vždy přednost (skenování se kvůli němu okamžitě zastaví).
+
+| Senzor | Funguje | Poznámka |
+|---|---|---|
+| Xiaomi LYWSD03MMC s firmwarem **ATC1441** nebo **PVVX** | ano | nejlepší volba: levný, vysílá zhruba každých 10 s; teplota, vlhkost, baterie, napětí |
+| Xiaomi LYWSD03MMC s původním firmwarem | ne | vysílá šifrovaně (MiBeacon v5); *Find sensors* ho ukáže jako „encrypted“ |
+| Xiaomi MiJia LYWSDCGQ (kulatý, AAA), CGG1 a další s nešifrovaným MiBeaconem | ano | teplota, vlhkost, baterie (každá v jiném paketu) |
+| Xiaomi Mi Flora (HHCCJCY01) | ano, z vysílání | teplota, vlhkost půdy, hnojivost (vodivost), světlo; baterii ne (ta vyžaduje připojení) |
+| SwitchBot Meter, Meter Plus, Outdoor Meter | ano | teplota, vlhkost, baterie |
+| Govee H5072, H5074, H5075, H5101, H5102, H5174, H5177, H5179 | ano | teplota, vlhkost, baterie; u H5101/H5102/H5177, který nevysílá své jméno, zvolte formát *Govee* ručně |
+| Cokoli s **BTHome v2** bez šifrování (Shelly BLU, BTHome z PVVX, ESPHome) | ano | co hlásí z teploty, vlhkosti, baterie, napětí, vlhkosti půdy, vodivosti, světla |
+
+**Přidání senzorů:** zapněte modul a dejte *Find sensors*: 30 s poslouchá a vypíše každé
+zařízení, které umí přečíst, se signálem a hodnotami; *Add* ho přidá (přejmenovat jde později),
+nebo *Add by hand* s MAC adresou. Každý senzor je entita `blesense.<id>` (typ `sensor`): hodnota je
+teplota, atributy to, co hlásí, plus `rssi`; po 15 minutách bez paketu je nedostupný. *Scan for* /
+*Scan every* určují, jak velkou část času rádio poslouchá (výchozí 30 s každých 60 s; dvakrát
+stejné číslo = pořád).
+
+**Firmware ATC / PVVX na LYWSD03MMC.** Původní firmware vysílání šifruje; komunitní firmwary od
+atc1441 a pvvx vysílají čitelně (a na baterii často vydrží déle). Nahrání je **vaše volba a vaše
+odpovědnost**: nahradí firmware Xiaomi (původní jde nahrát zpět, ale spárování s aplikací Mi Home
+se ztratí). Dělá se bezdrátově z prohlížeče s Bluetooth (Chrome nebo Edge na počítači či
+Androidu): otevřete webovou stránku **Telink Flasher** od pvvx (`TelinkMiFlasher.html` v projektu
+pvvx/ATC_MiThermometer na GitHubu), *Connect* k teploměru, *Do Activation*, pak nahrajte nabízený
+firmware PVVX (nebo ATC). Zvolte formát vysílání „custom“, „ATC1441“ nebo BTHome – brána čte všechny
+tři. Nic z toho brána nedělá sama.
+
+**Umístění.** BLE dosáhne uvnitř asi 10 m, méně přes zdi, kov a vodu (lednice, akvárium, člověk).
+Senzory mějte do jedné dvou místností od brány, ne v plechových krabicích; senzor se signálem -90
+dBm a slabším pakety ztrácí. Bránu dejte výš, volně, ne za televizi nebo router. Signál každého
+senzoru je na jeho kartě (a v `blesense list`).
+
+### BLE přítomnost (`blepresence`)
+
+Kdo je doma – podle věcí, které vysílají přes BLE. Každý **štítek** je entita `blepresence.<id>`
+(typ `binary_sensor`, true = je tady) s atributy `rssi` (vyhlazené) a `last_seen`.
+
+- **Štítky, majáky, náramky:** cokoli s **pevnou** adresou – hledač klíčů, fitness náramek,
+  iBeacon. *Find nearby* vypíše, co je okolo, nejsilnější první; podržte štítek u brány, ať
+  poznáte, který to je, a dejte *Add*.
+- **Telefony:** vlastní Bluetooth adresa telefonu je náhodná a mění se každých pár minut, takže se
+  telefon sleduje přes **aplikaci iBeacon** v něm (např. „Beacon Simulator“ na Androidu; na iPhonu
+  musí většina aplikací běžet v popředí, proto jsou štítky spolehlivější). Poznamenejte si UUID,
+  major a minor, nebo ho vyberte ve *Find nearby*.
+- **Here from** (výchozí -85 dBm): vyhlazený signál, od kterého štítek platí jako přítomný; pak
+  platí až o 4 dB slabší (na hraně neposkakuje). -70 dBm je zhruba stejná místnost, -85 jedna dvě
+  místnosti. **Away after** (výchozí 120 s): tak dlouho nic v dosahu = pryč; štítky, které vysílají
+  zřídka, potřebují víc.
+- Skenování ve výchozím stavu poslouchá pořád (příchod se ukáže během sekund); *Scan for* / *Scan
+  every* jako u senzorů.
+
+Konzole: `blesense list|learn|found|add <MAC> <jméno>|del <id>|scan <okno> <perioda>` a
+`blepresence list|learn|found|add <jméno> ibeacon <UUID> [major] [minor]|add <jméno> mac <MAC>|set <id> <práh> <pryč>|del <id>`.
+Senzory i štítky upravuje jako seznamy i dialog *Konfigurace* ve ZIGMonu (PROTOCOL.md 11.5).
+
+## 8e. Infračervené ovládání a 433 MHz (1.1.0)
+
+Dva moduly, **oba ve výchozím stavu vypnuté**: vypnutý modul nesahá na žádný pin, neběží mu
+žádná úloha ani rádio, nezabírá paměť a nemá entity (ZIGMon ho v `describe` vidí jako
+`"enabled": false`). Zapnete ho přepínačem na jeho stránce, v konzoli `ir on` / `rf433 on`, nebo
+ze ZIGMonu (vzdálené nastavení, pole `enabled`). Vše níže jde nastavit těmito třemi cestami;
+vzdálené nastavení ZIGMonu navíc nese klimatizace (přidat, upravit, odebrat) a naučená tlačítka
+a kódy 433 MHz (přejmenovat, přeskupit, odebrat) jako seznamy objektů (PROTOCOL.md 11.5/11.6).
+
+**Piny.** Brána vede registr pinů (PROTOCOL.md 11.4): každý modul si zapíše GPIO, které používá,
+a modul odmítne pin, který drží jiný („GPIO 4 is used by ir (IR send)“) – navíc k obvyklým
+pravidlům (na S3 ne flash/PSRAM 26–37, ne USB 19/20, ne konzoli 43/44, ne strapping piny 0/3/45/46).
+Hledání pinu u Status LED přeskakuje obsazené piny. Volné piny S3: 1, 2, 4–18, 21, 38–42, 47.
+
+### Infračervené ovládání (`ir`)
+
+Zapojení (webová stránka ho kreslí také):
+
+```
+Vysílání: IR LED (940 nm) přes NPN tranzistor (2N2222, BC337, S8050)
+  5V ─[47 Ω]─ LED+ ▷| LED- ──── kolektor
+  GPIO 4 ─[1 kΩ]─┬───────────── báze
+                 └─[10 kΩ]─ GND
+  GND ─────────────────────────── emitor
+
+Příjem: TSOP38238 / VS1838B (38 kHz)
+  OUT ── GPIO 5
+  GND ── GND
+  VS  ── 3V3   (pořadí vývodů se liší podle typu: ověřte u svého)
+```
+
+Samotný GPIO dá IR LED asi 10 mA a dosah kolem metru; s tranzistorem dostane LED pulzy kolem
+70 mA (střída je malá) a dosah několik metrů. Odpor 10 kΩ drží LED zhasnutou, dokud je GPIO při
+startu „ve vzduchu“. Více LED do série (z 5 V, s menším odporem) pokryje místnost. Přijímač musí
+jet na 3,3 V (jeho výstup jde přímo na GPIO).
+
+**Nastavení:** zapnuto, GPIO vysílání, GPIO příjmu, nosná (kHz, pro naučené „raw“ kódy – přijímač
+ji změřit neumí; 38 pro většinu ovladačů, 36 pro RC5/RC6, 40 pro Sony), hlásit přijaté kódy.
+
+**Klimatizace** (*Add AC unit*): název, **značka/protokol** (seznam je přímo z nainstalované
+knihovny IRremoteESP8266, třída `IRac`; při psaní se filtruje), model (`-1` = výchozí pro protokol;
+některé protokoly – Panasonic, Fujitsu, Gree, LG, Whirlpool, Mitsubishi Heavy… – mají varianty
+modelů číslované podle výčtů modelů v knihovně) a rozsah teplot. Značky, které knihovna (2.8.x)
+umí: Airton, Airwell, Amcor, Argo, Bosch, Carrier, Coolix (mnoho jednotek vyráběných Mideou: Beko,
+Toshiba, Kaisai…), Corona, Daikin (všechny varianty), Delonghi, Ecoclim, Electra (AUX), Fujitsu,
+Goodweather, Gree, Haier, Hitachi, Kelon, Kelvinator, LG, Midea, Mirage, Mitsubishi (AC, 112, 136,
+Heavy 88/152), Neoclima, Panasonic, Rhoss, Samsung, Sanyo, Sharp, TCL, Technibel, Teco, Teknopoint,
+Toshiba, Transcold, Trotec, Truma, Vestel, Voltas, Whirlpool, York. Nevíte který? Naučte se jedno
+tlačítko jejího ovladače (níže) – zachycený kód protokol pojmenuje.
+
+Každá jednotka je **entita `climate`** (PROTOCOL.md 11.2): režim (off, cool, heat, dry, fan,
+auto), cílová teplota °C, ventilátor (auto, low, medium, high), swing (off, on), zapnout/vypnout.
+IR je jednosměrné, takže brána si pamatuje, co naposledy poslala, jako stav jednotky, uložený v
+NVS (restart ho zachová). Změny při vypnuté jednotce si brána uloží a pošle s dalším „zapnout“.
+Pokud někdo použil originální ovladač, **Send again** (`resend`) pošle celý stav znovu a srovná ho.
+Stránka má pro každou jednotku ovládací kartu: napájení, režim, teplota −/+, ventilátor, swing.
+
+**Učení** (*Start learning*, 5 minut; nebo `ir learn` v konzoli): namiřte ovladač na přijímač a
+stiskněte tlačítko. U každého zachyceného kódu se ukáže protokol a počet bitů s hodnotou (NEC,
+SONY, SAMSUNG, RC5…), celý stav ovladače klimatizace (GREE, DAIKIN…), nebo – u protokolu, který
+knihovna nezná – surové časy pulzů a mezer. *Test* ho pošle zpět, *Save as button* ho uloží jako
+**entitu `button`** (`press`) s názvem a **ovladačem** (skupinou, ve které se zobrazí, např.
+„Televize obývák“). Surové kódy se ukládají zhuštěně (kód televize zabere ~60 bajtů) a s limitem
+(400 pulzů a mezer, 256 bajtů); naučené kódy smí v NVS zabrat celkem 6 KB (nejvýše 40 tlačítek).
+
+**Přijaté kódy:** se zapnutým *Report received codes* je každý přijatý kód událostí
+`ir_received` pro pravidla ZIGMonu, s názvem naučeného tlačítka, pokud se shoduje (PROTOCOL.md 11.5).
+
+### 433 MHz (`rf433`)
+
+Dva druhy rádia:
+
+```
+CC1101 (jen 3,3 V)     ESP32-S3          Obyčejná OOK dvojice
+  VCC ──────────────── 3V3                 FS1000A DATA ── GPIO 6, VCC 5V, GND
+  GND ──────────────── GND                 RXB6 DATA ─[10 kΩ]─┬─ GPIO 7
+  SCK ──────────────── GPIO 12                                └[20 kΩ]─ GND
+  MISO (SO) ────────── GPIO 13             RXB6 VCC 5V, GND
+  MOSI (SI) ────────── GPIO 11
+  CSN ──────────────── GPIO 10             Antény: drát 17,3 cm
+  GDO0 ─────────────── GPIO 6  data
+  GDO2 ─────────────── GPIO 7  volitelně
+```
+
+- **CC1101** na SPI: vysílá i přijímá na libovolné frekvenci, kterou naladí (300–348, 387–464,
+  779–928 MHz; výchozí 433,92, 868,30 funguje pro 868MHz zařízení s těmito jednoduchými kódy).
+  Výchozí piny FSPI na S3 (10–13) jsou bezpečné. GDO0 nese data oběma směry, GDO2 (volitelně)
+  je samostatná linka příjmu. **Jeho vývody nesnesou 5 V.**
+- **Obyčejná OOK dvojice**: vysílač typu FS1000A a superheterodynní přijímač (RXB6, SRX882;
+  levné superregenerační slyší málo). DATA 5V přijímače veďte přes dělič. Kterýkoli z nich lze
+  vynechat (jen vysílání, jen příjem).
+
+**Nastavení:** zapnuto, typ rádia, jeho piny, frekvence (kHz), počet opakování při vysílání
+(většina zásuvek chce 5–10), hlásit přijaté kódy (výchozí zapnuto).
+
+**Učení** (5 minut, nebo `rf433 learn`): mačkejte tlačítka ovladače, zazvoňte, projděte kolem
+PIR čidla. U každého kódu se ukáže protokol, počet bitů, hodnota a délka pulzu (protokoly 1–12
+knihovny rc-switch: PT2262, EV1527, HT6P20B apod.; plovoucí kódy – klíčky aut, většina ovladačů
+vrat – zopakovat nejdou a nedekódují se). Kód uložíte jako:
+
+- **tlačítko** (`press` ho vyšle): zvonek, brána s pevným kódem;
+- **spínač** (dálkově ovládaná zásuvka): zvolíte kód ZAP a kód VYP (stránka nabídne dva kódy,
+  které vypadají jako pár). Stav je **předpokládaný**: poslední vyslaný kód, nebo zaslechnutý z
+  originálního ovladače zásuvky;
+- **čidlo** – `binary_sensor`: **true po N sekund** od přijetí kódu (výchozí 5 s; PIR, dveřní
+  kontakt, tlačítko zvonku).
+
+Každý nový přijatý kód je zároveň událost `rf_received` (PROTOCOL.md 11.5). Kódy lze i zapsat
+v konzoli: `rf433 add lamp | Lampa | switch | 1:24:5393:350 | 1:24:5396:350`.
+
 ## 9. Sériová konzole (CLI)
 
 115200 baudů, jeden příkaz na řádek; funguje Backspace, uvozovky `"..."` / `'...'` a `\`,
@@ -413,7 +615,10 @@ spustit test sítě.
 | `fingerprint` | otisk certifikátu SHA-256 |
 | `pair` / `unpair` | kód pro párování / zapomenout ZIGMon |
 | `time [unix]` | ukáže čas (UTC a místní) nebo ho nastaví (Unix sekundy) |
-| `modules` | moduly, verze, entity |
+| `modules` | moduly (zapnuté i vypnuté), verze, entity |
+| `<modul> on\|off` (`led enable\|disable`) | zapne nebo vypne modul (1.1.0) |
+| `blesense list\|learn\|found\|add\|del\|scan` | BLE senzory (kap. 8d) |
+| `blepresence list\|learn\|found\|add\|set\|del` | BLE přítomnost (kap. 8d) |
 | `yeelock list` | zámky s baterií a posledním výsledkem |
 | `yeelock add <jméno> <SN> <klíč>` / `yeelock key <id> <klíč>` / `yeelock del <id>` | správa zámků |
 | `yeelock scan` | zámky `EL_*` v okolí (výsledek v logu) |
@@ -429,6 +634,10 @@ spustit test sítě.
 | `led red pin <gpio> [low]` | její GPIO (`-1` = žádná); `low` = svítí, když je pin LOW |
 | `led red test` / `led red find` | 3 s blikání / rozbliká postupně každý povolený GPIO na 2 s, aby se LED našla (kap. 8a) |
 | `identify [s]` | rozbliká LED bíle/azurově na s sekund (1–120, výchozí 10) |
+| `ir info` / `ir on\|off` / `ir pins <vysílání> <příjem>` | (1.1.0) infračervený modul: stav, zapnutí/vypnutí, GPIO |
+| `ir learn [stop]` / `ir send <tlačítko>` / `ir ac <jednotka> on\|off\|resend\|<režim>\|<°C>` | učení kódů (vypisuje sem), vyslání tlačítka, ovládání klimatizace |
+| `rf433 info` / `rf433 on\|off` / `rf433 learn [stop]` | (1.1.0) modul 433 MHz |
+| `rf433 send <p:bity:hodnota[:µs]>` / `rf433 add <id \| název \| druh \| kód...>` | jednou vyslat kód; ručně přidat kód |
 | `log [error\|warn\|info\|debug]` | úroveň logu, poslední řádky |
 | `fw` | firmware: běžící a druhý oddíl (verze, sestavení, platnost), probíhající aktualizace, zkušební běh, poslední výsledek, co nabízí ZIGMon |
 | `fw rollback` | spustit firmware z druhého oddílu (na zkoušku, jako aktualizace) |
@@ -470,6 +679,21 @@ restartuje se jako nová. V ZIGMonu bránu odeberte a spárujte znovu.
 | Červená LED svítí pořád a nic ji nezhasne | Je to kontrolka napájení desky, zapojená na 3V3: žádný GPIO ji neovládá. `led red find` (nebo *Find the pin*) rozbliká každý povolený GPIO; když žádný z nich červenou LED nerozbliká, máte odpověď (kap. 8a). |
 | Druhá LED svítí, když nemá, a naopak | Je zapojená obráceně (active-low): `led red pin <gpio> low`, nebo zaškrtněte *Active low* a uložte. |
 | RGB LED po zapnutí svítí | Jen první okamžik – firmware ji hned zhasne. Když svítí dál, `led pin` ukazuje jiný pin než LED: nastavte správný. |
+| Zámek chvíli trvá, než zareaguje | Viz *Proč zámek chvíli trvá* níže; *Last command* na kartě zámku ukáže, kam čas šel. |
+| BLE senzor je „Waiting“ nebo „Unavailable“ | Zatím (nebo 15 min) neslyšen: je v dosahu (signál na kartě; -90 dBm a slabší ztrácí pakety)? LYWSD03MMC potřebuje firmware ATC/PVVX (kap. 8d); původní ukáže *Find sensors* jako „encrypted“. Modul musí být zapnutý. |
+| Štítek skáče mezi „tady“ a „pryč“ | Zvyšte *Away after* nebo snižte *Here from* o 5 dB; štítky, které vysílají jen v pohybu, potřebují minuty. |
+| Telefon nikdy není „tady“ | Jeho vlastní adresa se mění: použijte v něm aplikaci iBeacon, která vysílá (kap. 8d). |
+
+**Proč zámek chvíli trvá.** Příkaz je BLE spojení, paket s časem, paket s příkazem a odpověď
+zámku: obvykle 1–2 s, z toho nejvíc připojení. Od 1.1.0 si brána pamatuje adresu každého zámku
+(po restartu nehledá), najde jeho charakteristiky přímo, pošle oba pakety hned za sebou, baterii
+čte až po odpovědi (a nejvýš jednou za hodinu), během práce ukazuje „Connecting… / Sending… /
+Waiting…“ a spojení drží *Stay connected* sekund (výchozí 20), takže druhý příkaz je ještě
+rychlejší – stojí to zámek trochu baterie a aplikace Yeelock se mezitím nepřipojí; 0 = odpojit
+hned. Karta zámku ukazuje, kam čas posledního příkazu šel (*Last command*: „connect 1240 ms,
+send 35 ms, UNLOCK_CMP after 610 ms, total 1.9 s“), stejně tak log. První příkaz po přestěhování
+zámku nebo se slabým signálem (-85 dBm a hůř) trvá déle: znovu hledá (až *Scan time*) a připojuje
+se.
 
 ## 12. Bezpečnost
 
@@ -486,6 +710,8 @@ entity (`describe`), jejich stav (`stateOf`), přijímá příkazy (`command` �
 jobu a odpoví 202), popisuje nastavení schématem (`settingsSchema` – web z něj sám vykreslí
 formuláře, karty položek, sken, kontrolu i import) a může mít vlastní příkazy v konzoli.
 Úplný příklad (relé na GPIO) a pravidla jsou v [`README.md`, kapitola 13](README.md#13-writing-a-new-module).
+Od 1.1.0 dává jádro každému modulu vypínač: `begin()` jen načte nastavení, `start()` / `stop()`
+modul spustí a zastaví (false = jen restartem), `enabledByDefault()` je false.
 
 **Piny na ESP32-S3-N16R8:** **nepoužívejte GPIO 35, 36, 37** (obsazuje je octal PSRAM), ani
 26–32 (flash), 19/20 (nativní USB), 43/44 (UART0 – konzole na portu COM); 0, 3, 45, 46 jsou
@@ -499,6 +725,8 @@ python3 tools/esp32-embed-web.py   # po úpravě web/: přegeneruje web_assets.h
 python3 esp32/tests/webmock.py 8099   # web s falešnými daty na http://127.0.0.1:8099/
 python3 esp32/tests/webmock.py 8099 fw-pending   # stránka Firmware: fw-receiving, fw-pending, fw-request, fw-none, fw-nota
 python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin  # falešný obraz firmwaru (hlavička, značka) na zkoušku nahrání
+python3 esp32/tests/webmock.py 8099 ble   # (1.1.0) BLE senzory a přítomnost zapnuté („ble-empty“: zapnuté, prázdné)
+python3 test/mockesp.py 20361 --fw110     # (1.1.0) falešná brána pro ZIGMon s vypínači modulů a BLE moduly
 ```
 
 ## 15. Poděkování

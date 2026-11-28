@@ -2,6 +2,7 @@
 """A fake ZIGMon ESP32 Gateway (esp32/PROTOCOL.md, protocol v1), for the tests and the screenshots.
 
     python3 test/mockesp.py 20361            # prints the fingerprint and a pairing code
+    python3 test/mockesp.py 20361 --fw110    # firmware 1.1.0: the module switch, blesense, blepresence
 
 HTTPS on its own self-signed EC P-256 certificate (made here: the cryptography package when it
 is installed, else the openssl command), pairing by a 6-digit code (used once, 10 minutes, five
@@ -36,6 +37,19 @@ page: the request in its firmware state and a fw_request event), offers (every o
 chunks (the offsets received), web_password (what it was set to, for the tests only),
 factory_reset_done, config (the values "in NVS").
 
+(Firmware 1.1.0, PROTOCOL.md section 11) the ir and rf433 modules, off by default: describe lists
+them with "enabled": false and no entities; ir=True / rf433=True, or POST /config {"section":"ir",
+"values":{"enabled":true}}, switch them on ("added" events): ir.living (climate), ir.tv_power and
+ir.tv_mute (buttons); rf433.lamp (switch), rf433.gate (button), rf433.pir (binary_sensor); their
+collections are "objects" fields (11.5). Commands
+answer 202, then busy and result events; irrf_sent records them. ir_receive() and rf_receive() fake
+a received code (ir_received / rf_received events; the PIR's code turns rf433.pir true for 5 s).
+
+(Firmware 1.1.0, PROTOCOL.md 11) Firmware110, the firmware's own fake of the module switch (`enabled`
+first in each module's section, in describe with an off module's entities []) and of blesense and
+blepresence (their sensors and tags as "objects" fields, 11.5.3); test/mockesp_modules.py is ZIGMon's
+fake of the four new modules.
+
 Also (from the firmware's side): fake_image() builds an image exactly as the firmware checks it
 (magic 0xE9, the header's chip id, esp_app_desc_t's magic at byte 32, the marker - by default
 across the first 16 KB chunk boundary), find_marker() / image_problem() / version_tuple() read it
@@ -46,6 +60,7 @@ back as the firmware does, and
 import collections
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -225,10 +240,11 @@ def sha(b):
 
 
 class FakeGateway(object):
-    def __init__(self, port, host='127.0.0.1', name='Hall gateway', led=True, gw_id=GW_ID, fw=None, model='esp32s3'):
+    def __init__(self, port, host='127.0.0.1', name='Hall gateway', led=True, gw_id=GW_ID, fw=None, model='esp32s3',
+                 ir=False, rf433=False):
         self.port, self.host, self.name = port, host, name
         self.gw_id, self.model = gw_id, model
-        self.fw = fw or (FW if led else '1.0.0')
+        self.fw = fw or ('1.1.0' if ir or rf433 else FW if led else '1.0.0')
         self.booted_at = None             # set by a restart of its own: hello's uptime counts from it
         # (firmware 1.0.3) the OTA writer, the offer, a request; what the tests turn
         self.fw_other = None              # {'version', 'build', 'valid'}: the other partition
@@ -310,6 +326,7 @@ class FakeGateway(object):
         if led:
             self.entities += json.loads(json.dumps(LED_ENTITIES))
             self._led_states()
+        self._irrf_init(ir, rf433)
 
     # -- the certificate, the code --
     def new_cert(self):
@@ -390,6 +407,229 @@ class FakeGateway(object):
             self.events.append({'seq': self.seq, 'entity': entity, 'state': json.loads(json.dumps(st)), 'what': what})
             self.events = self.events[-100:]
             self.cond.notify_all()
+
+    # -- (firmware 1.1.0, PROTOCOL.md 11) the ir and rf433 modules: off by default; ir=True / rf433=True
+    # (or a /config change of "enabled") switch them on, with a climate unit and two buttons (ir), and a
+    # switch, a button and a binary_sensor (rf433). ir_receive() / rf_receive() fake a received code.
+    IRRF_NAMES = {'ir': 'Infrared', 'rf433': '433 MHz'}
+
+    def _irrf_mine(self):
+        # ZIGMon's fake of the 1.1.0 modules (test/mockesp_modules.py, a subclass) brings its own
+        # ir and rf433: these stay out of its way.
+        return not hasattr(self, 'mod_sections')
+
+    def _irrf_init(self, ir, rf433):
+        self.irrf_on = {'ir': False, 'rf433': False}
+        self.config['ir'] = {'enabled': False, 'send_pin': 4, 'recv_pin': 5, 'carrier': 38, 'report': False,
+                             'ac_units': [{'id': 'living', 'name': 'Living room', 'brand': 'GREE', 'model': 1, 'min': 16, 'max': 30}],
+                             'buttons': [{'id': 'tv_power', 'name': 'TV power', 'remote': 'Living room TV', 'code': 'NEC:32:0x20DF10EF'},
+                                         {'id': 'tv_mute', 'name': 'TV mute', 'remote': 'Living room TV', 'code': 'NEC:32:0x20DF906F'}]}
+        self.config['rf433'] = {'enabled': False, 'radio': 'cc1101', 'sck': 12, 'miso': 13, 'mosi': 11, 'csn': 10,
+                                'gdo0': 6, 'gdo2': -1, 'tx_pin': -1, 'rx_pin': -1, 'freq_khz': 433920, 'repeat': 10,
+                                'report': True,
+                                'codes': [{'id': 'lamp', 'name': 'Floor lamp', 'kind': 'switch', 'code': '1:24:5393:350 / 1:24:5396:350', 'hold_s': 0},
+                                          {'id': 'gate', 'name': 'Garden gate', 'kind': 'button', 'code': '1:24:13982985:320', 'hold_s': 0},
+                                          {'id': 'pir', 'name': 'Hall PIR', 'kind': 'sensor', 'code': '1:24:9001234:350', 'hold_s': 5}]}
+        self.irrf_hold = {}             # binary_sensor -> until (time.time())
+        self.irrf_sent = []             # (entity, action, args) of every command, for the tests
+        for mod, on in (('ir', ir), ('rf433', rf433)):
+            if on:
+                self.config[mod]['enabled'] = True
+                self._irrf_switch(mod, True, announce=False)
+
+    def _irrf_entities(self, mod):
+        if mod == 'ir':
+            return [
+                {'id': 'ir.living', 'module': 'ir', 'type': 'climate', 'name': 'Living room', 'actions': ['set', 'on', 'off', 'resend'],
+                 'attrs': [{'key': 'mode', 'label': 'Mode', 'type': 'select', 'options': ['off', 'cool', 'heat', 'dry', 'fan', 'auto']},
+                           {'key': 'target', 'label': 'Target', 'type': 'number', 'unit': '°C', 'min': 16, 'max': 30, 'step': 1},
+                           {'key': 'fan', 'label': 'Fan', 'type': 'select', 'options': ['auto', 'low', 'medium', 'high']},
+                           {'key': 'swing', 'label': 'Swing', 'type': 'select', 'options': ['off', 'on']}],
+                 'confirm': [], 'protocol': 'GREE', 'model': 1},
+                {'id': 'ir.tv_power', 'module': 'ir', 'type': 'button', 'name': 'TV power', 'actions': ['press'],
+                 'attrs': [{'key': 'remote', 'label': 'Remote', 'type': 'string'}], 'confirm': [], 'group': 'Living room TV'},
+                {'id': 'ir.tv_mute', 'module': 'ir', 'type': 'button', 'name': 'TV mute', 'actions': ['press'],
+                 'attrs': [{'key': 'remote', 'label': 'Remote', 'type': 'string'}], 'confirm': [], 'group': 'Living room TV'}]
+        return [
+            {'id': 'rf433.lamp', 'module': 'rf433', 'type': 'switch', 'name': 'Floor lamp', 'actions': ['on', 'off'],
+             'attrs': [{'key': 'code', 'label': 'Code', 'type': 'string'}, {'key': 'assumed', 'label': 'Assumed', 'type': 'bool'}], 'confirm': []},
+            {'id': 'rf433.gate', 'module': 'rf433', 'type': 'button', 'name': 'Garden gate', 'actions': ['press'],
+             'attrs': [{'key': 'code', 'label': 'Code', 'type': 'string'}], 'confirm': []},
+            {'id': 'rf433.pir', 'module': 'rf433', 'type': 'binary_sensor', 'name': 'Hall PIR', 'actions': [],
+             'attrs': [{'key': 'code', 'label': 'Code', 'type': 'string'}, {'key': 'last_seen', 'label': 'Last seen', 'type': 'number'},
+                       {'key': 'hold', 'label': 'Hold', 'type': 'number', 'unit': 's'}], 'confirm': []}]
+
+    def _irrf_initial_state(self, eid):
+        if eid == 'ir.living':
+            return {'available': True, 'value': 'off', 'busy': False, 'last': None,
+                    'attrs': {'mode': 'off', 'target': 24, 'fan': 'auto', 'swing': 'off', 'power': False, 'last_mode': 'cool'}}
+        if eid.startswith('ir.'):
+            return {'available': True, 'value': None, 'busy': False, 'last': None, 'attrs': {'remote': 'Living room TV'}}
+        if eid == 'rf433.lamp':
+            return {'available': True, 'value': 'off', 'busy': False, 'last': None, 'attrs': {'code': '1:24:5393:350', 'assumed': True}}
+        if eid == 'rf433.pir':
+            return {'available': True, 'value': False, 'busy': False, 'last': None, 'attrs': {'code': '1:24:9001234:350', 'last_seen': 0, 'hold': 5}}
+        return {'available': True, 'value': None, 'busy': False, 'last': None, 'attrs': {'code': '1:24:13982985:320'}}
+
+    def _irrf_switch(self, mod, on, announce=True):
+        """A module switched on (its entities appear, 'added') or off (they go, 'removed'): at once."""
+        with self.cond:
+            if self.irrf_on[mod] == on:
+                return
+            self.irrf_on[mod] = on
+            ents = self._irrf_entities(mod)
+            if on:
+                self.entities += ents
+                for e in ents:
+                    self.states[e['id']] = self._irrf_initial_state(e['id'])
+            else:
+                ids = {e['id'] for e in ents}
+                self.entities = [e for e in self.entities if e['id'] not in ids]
+            if announce:
+                for e in ents:
+                    self.seq += 1
+                    self.events.append({'seq': self.seq, 'entity': e['id'], 'state': json.loads(json.dumps(self.states[e['id']])) if on else None,
+                                        'what': 'added' if on else 'removed'})
+                self.events = self.events[-100:]
+                self.cond.notify_all()
+            if not on:
+                for e in ents:
+                    self.states.pop(e['id'], None)
+
+    def _irrf_describe(self, mods):
+        """describe lists ir and rf433 always (firmware 1.1.0), with "enabled"; no entities while off."""
+        if vkey(self.fw) < (1, 1, 0) or not self._irrf_mine():
+            return
+        for mod in ('ir', 'rf433'):
+            m = mods.setdefault(mod, {'id': mod, 'name': self.IRRF_NAMES[mod], 'version': '1.0.0', 'entities': []})
+            m['name'] = self.IRRF_NAMES[mod]
+            m['enabled'] = self.irrf_on[mod]
+            m['description'] = {'ir': 'Air conditioners and remotes: sends and learns IR codes',
+                                'rf433': 'Remote sockets, doorbells and sensors on 433 MHz: sends and learns codes'}[mod]
+
+    def _irrf_sections(self):
+        if vkey(self.fw) < (1, 1, 0) or not self._irrf_mine():
+            return []
+        c = self.config
+        pin = lambda k, l, v: {'key': k, 'label': l, 'type': 'number', 'value': v, 'min': -1, 'max': 48}
+        ir = [{'key': 'enabled', 'label': 'Enabled', 'type': 'bool', 'value': c['ir']['enabled']},
+              pin('send_pin', 'Send GPIO', c['ir']['send_pin']), pin('recv_pin', 'Receive GPIO', c['ir']['recv_pin']),
+              {'key': 'carrier', 'label': 'Carrier', 'type': 'number', 'value': c['ir']['carrier'], 'min': 30, 'max': 56, 'unit': 'kHz'},
+              {'key': 'report', 'label': 'Report received codes', 'type': 'bool', 'value': c['ir']['report']},
+              {'key': 'ac_units', 'label': 'AC units', 'type': 'objects', 'item_label': 'AC unit', 'max_items': 6, 'can_add': True,
+               'item_fields': [{'key': 'id', 'label': 'ID', 'type': 'text', 'readonly': True},
+                               {'key': 'name', 'label': 'Name', 'type': 'text', 'max_len': 32},
+                               {'key': 'brand', 'label': 'Brand / protocol', 'type': 'select',
+                                'options': [{'value': b, 'label': b.replace('_', ' ')} for b in ('DAIKIN', 'GREE', 'MIDEA', 'MITSUBISHI_AC', 'PANASONIC_AC')]},
+                               {'key': 'model', 'label': 'Model', 'type': 'number', 'min': -1, 'max': 99, 'default': -1},
+                               {'key': 'min', 'label': 'Min', 'type': 'number', 'min': 10, 'max': 30, 'default': 16, 'unit': '°C'},
+                               {'key': 'max', 'label': 'Max', 'type': 'number', 'min': 16, 'max': 35, 'default': 30, 'unit': '°C'}],
+               'value': c['ir']['ac_units']},
+              {'key': 'buttons', 'label': 'Learned buttons', 'type': 'objects', 'item_label': 'button', 'max_items': 40, 'can_add': False,
+               'item_fields': [{'key': 'id', 'label': 'ID', 'type': 'text', 'readonly': True},
+                               {'key': 'name', 'label': 'Name', 'type': 'text', 'max_len': 32},
+                               {'key': 'remote', 'label': 'Remote', 'type': 'text', 'max_len': 24},
+                               {'key': 'code', 'label': 'Code', 'type': 'text', 'readonly': True}],
+               'value': c['ir']['buttons']}]
+        r = c['rf433']
+        rf = [{'key': 'enabled', 'label': 'Enabled', 'type': 'bool', 'value': r['enabled']},
+              {'key': 'radio', 'label': 'Radio', 'type': 'select', 'value': r['radio'],
+               'options': [{'value': 'cc1101', 'label': 'CC1101 (SPI)'}, {'value': 'ook', 'label': 'Plain OOK pair'}]}] \
+            + [pin(k, k.upper(), r[k]) for k in ('sck', 'miso', 'mosi', 'csn', 'gdo0', 'gdo2', 'tx_pin', 'rx_pin')] \
+            + [{'key': 'freq_khz', 'label': 'Frequency', 'type': 'number', 'value': r['freq_khz'], 'min': 300000, 'max': 928000, 'unit': 'kHz'},
+               {'key': 'repeat', 'label': 'Repeats per send', 'type': 'number', 'value': r['repeat'], 'min': 1, 'max': 30},
+               {'key': 'report', 'label': 'Report received codes', 'type': 'bool', 'value': r['report']},
+               {'key': 'codes', 'label': 'Learned codes', 'type': 'objects', 'item_label': 'code', 'max_items': 32, 'can_add': False,
+                'item_fields': [{'key': 'id', 'label': 'ID', 'type': 'text', 'readonly': True},
+                                {'key': 'name', 'label': 'Name', 'type': 'text', 'max_len': 32},
+                                {'key': 'kind', 'label': 'Kind', 'type': 'select', 'readonly': True,
+                                 'options': [{'value': 'button', 'label': 'Button'}, {'value': 'switch', 'label': 'Switch (on/off pair)'},
+                                             {'value': 'sensor', 'label': 'Sensor'}]},
+                                {'key': 'code', 'label': 'Code', 'type': 'text', 'readonly': True},
+                                {'key': 'hold_s', 'label': 'Hold', 'type': 'number', 'min': 0, 'max': 3600, 'unit': 's'}],
+                'value': r['codes']}]
+        return [{'id': 'ir', 'title': 'Infrared', 'fields': ir}, {'id': 'rf433', 'title': '433 MHz', 'fields': rf}]
+
+    def _irrf_config_applied(self, sid):
+        if sid in ('ir', 'rf433') and self._irrf_mine():
+            self._irrf_switch(sid, bool(self.config[sid]['enabled']))
+
+    def irrf_command(self, ent, action, args):
+        """(status, answer) of a command to ir.* / rf433.*: 202, then busy and the result as events."""
+        eid, st = ent['id'], self.states[ent['id']]
+        args = args if isinstance(args, dict) else {}
+        if ent['type'] == 'climate':
+            a = dict(st['attrs'])
+            if action in ('on', 'off'):
+                a['power'] = action == 'on'
+            elif action == 'set':
+                vals = args.get('values') if isinstance(args.get('values'), dict) else {args.get('attr'): args.get('value')}
+                for k, v in vals.items():
+                    if k == 'mode' and v in ('off', 'cool', 'heat', 'dry', 'fan', 'auto'):
+                        if v == 'off':
+                            a['power'] = False
+                        else:
+                            a['power'], a['last_mode'] = True, v
+                    elif k == 'target' and isinstance(v, (int, float)) and not isinstance(v, bool) and 16 <= v <= 30:
+                        a['target'] = int(round(v))
+                    elif k == 'fan' and v in ('auto', 'low', 'medium', 'high'):
+                        a['fan'] = v
+                    elif k == 'swing' and v in ('off', 'on'):
+                        a['swing'] = v
+                    else:
+                        return 400, {'ok': False, 'error': '%s: not a valid value' % k}
+            a['mode'] = a['last_mode'] if a['power'] else 'off'
+            value = a['mode']
+        elif ent['type'] == 'switch':
+            a, value = dict(st['attrs']), action
+        else:
+            a, value = dict(st['attrs']), st.get('value')
+        job = secrets.token_hex(4)
+        self.irrf_sent.append((eid, action, args))
+
+        def run():
+            self.push(eid, 'busy', busy=True)
+            time.sleep(0.1)
+            msg = 'sent' if ent['type'] != 'climate' else 'sent: %s %d°C, fan %s' % (a['mode'], a['target'], a['fan'])
+            self.push(eid, 'result', busy=False, value=value, attrs=a,
+                      last={'action': action, 'ok': True, 'at': int(time.time()), 'msg': msg})
+        threading.Thread(target=run, daemon=True).start()
+        return 202, {'ok': True, 'job': job}
+
+    def push_gateway(self, what, data):
+        """An event without an entity and a state (ir_received, rf_received: PROTOCOL.md 11.5): data's
+        keys (module, code, button/sensor) beside seq, what and at."""
+        with self.cond:
+            self.seq += 1
+            self.events.append(dict({'seq': self.seq, 'what': what, 'at': int(time.time())}, **data))
+            self.events = self.events[-100:]
+            self.cond.notify_all()
+
+    def ir_receive(self, protocol='NEC', value='0x20DF10EF', bits=32):
+        data = {'module': 'ir', 'code': {'protocol': protocol, 'bits': bits, 'value': value}}
+        if protocol == 'NEC' and value.upper() == '0X20DF10EF':
+            data['code']['name'] = 'TV power'
+            data['button'] = 'ir.tv_power'
+        self.push_gateway('ir_received', data)
+
+    def rf_receive(self, code='1:24:9001234:350'):
+        """A 433 MHz code: the PIR's turns rf433.pir true for its hold (5 s), the lamp's pair moves its assumed state."""
+        p, b, v, u = (code.split(':') + ['350'])[:4]
+        data = {'module': 'rf433', 'code': {'protocol': p, 'bits': int(b), 'value': v, 'pulse': int(u)}}
+        if self.irrf_on['rf433']:
+            if v == '9001234':
+                data['code']['name'] = 'Hall PIR'
+                data['sensor'] = 'rf433.pir'
+                self.push('rf433.pir', 'state', value=True, attrs=dict(self.states['rf433.pir']['attrs'], last_seen=int(time.time())))
+                until = time.time() + 5
+                self.irrf_hold['rf433.pir'] = until
+                threading.Timer(5.0, lambda: self.irrf_hold.get('rf433.pir') == until and 'rf433.pir' in self.states
+                                and self.push('rf433.pir', 'state', value=False)).start()
+            elif v in ('5393', '5396'):
+                data['code']['name'] = 'Floor lamp'
+                data.update({'switch': 'rf433.lamp', 'switched': 'on' if v == '5393' else 'off'})
+                self.push('rf433.lamp', 'state', value=data['switched'])
+        self.push_gateway('rf_received', data)
 
     # -- the Status LED --
     def _led_states(self):
@@ -558,6 +798,7 @@ class FakeGateway(object):
                 m = mods.setdefault(e['module'], {'id': e['module'], 'name': {'yeelock': 'Yeelock locks', 'led': 'Status LED'}.get(
                     e['module'], e['module'].capitalize()), 'version': '1.0.0', 'entities': []})
                 m['entities'].append(e)
+            self._irrf_describe(mods)
             return self.answer(h, 200, {'v': 1, 'modules': list(mods.values())}, nonce)
         if what == 'state' and method == 'GET':
             with self.lock:
@@ -581,6 +822,9 @@ class FakeGateway(object):
                 return self.answer(h, 400, {'ok': False, 'error': 'unknown action'}, nonce)
             if ent['module'] == 'led':
                 code, out = self.led_command(ent['id'], action, body.get('args'))
+                return self.answer(h, code, out, nonce)
+            if ent['module'] in ('ir', 'rf433'):
+                code, out = self.irrf_command(ent, action, body.get('args'))
                 return self.answer(h, code, out, nonce)
             if self.states[ent['id']].get('busy'):
                 return self.answer(h, 409, {'ok': False, 'error': 'busy'}, nonce)
@@ -709,8 +953,8 @@ class FakeGateway(object):
               {'key': 'log_level', 'label': 'Log level', 'type': 'select', 'value': c['system']['log_level'],
                'options': ['error', 'warn', 'info', 'debug']}]
         return [{'id': 'net', 'title': 'Network', 'fields': net}, {'id': 'time', 'title': 'Time', 'fields': tm},
-                {'id': 'led', 'title': 'Status LED', 'fields': led}, {'id': 'yeelock', 'title': 'Yeelock', 'fields': yl},
-                {'id': 'system', 'title': 'System', 'fields': sy}]
+                {'id': 'led', 'title': 'Status LED', 'fields': led}, {'id': 'yeelock', 'title': 'Yeelock', 'fields': yl}] \
+            + self._irrf_sections() + [{'id': 'system', 'title': 'System', 'fields': sy}]
 
     def config_check(self, sid, values):
         """The firmware's own validators, field by field: (errors, what it keeps)."""
@@ -860,6 +1104,7 @@ class FakeGateway(object):
                 return self.answer(h, 400, {'ok': False, 'error': 'invalid', 'errors': errors}, nonce)
             self.config_posts.append((sid, dict(values), body.get('safe')))
             self.config[sid].update(keep)
+            self._irrf_config_applied(sid)
             pending = {'revert_in': 60} if sid == 'net' else None
             return self.answer(h, 200, {'ok': True, 'applied': keep, 'pending': pending}, nonce)
         if what == 'system' and method == 'POST':
@@ -904,6 +1149,316 @@ class FakeGateway(object):
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
+# ---- (firmware 1.1.0, PROTOCOL.md 11.1, 11.3, 11.5) the module switch and the BLE modules, as the firmware
+# does them ------------------------------------------------------------------------------------------------
+FW_FORMATS = [('auto', 'Any'), ('atc1441', 'ATC1441 firmware'), ('pvvx', 'PVVX firmware'), ('mibeacon', 'Xiaomi MiBeacon'),
+              ('switchbot', 'SwitchBot'), ('govee', 'Govee'), ('bthome', 'BTHome v2')]
+FW_MODULES = collections.OrderedDict([
+    ('yeelock', ('Yeelock locks', '1.0.0', True, 'Xiaomi Yeelock drawer and cabinet locks over BLE: open, unlock, lock, battery.')),
+    ('led', ('Status LED', '1.0.0', True, "The board's RGB LED and a second LED: a status signal, a colour set from ZIGMon, identify.")),
+    ('blesense', ('BLE sensors', '1.0.0', False, 'BLE thermometers and plant sensors, read passively: LYWSD03MMC (ATC/PVVX), '
+                                                 'MiJia, SwitchBot, Govee, Mi Flora, BTHome.')),
+    ('blepresence', ('BLE presence', '1.0.0', False, 'Who is here, by BLE tags and iBeacons (a phone with an iBeacon app): '
+                                                     'here or away, with the signal.')),
+])
+FW_ENABLED_FIELD = {'key': 'enabled', 'label': 'Module on', 'type': 'bool',
+                    'help': 'Off: the module does not run, takes no memory or radio time and has no entities.'}
+_MAC_RE = re.compile(r'^([0-9A-Fa-f]{2}[:-]?){5}[0-9A-Fa-f]{2}$')
+_UUID_RE = re.compile(r'^[0-9A-Fa-f]{8}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{12}$')
+
+
+def _fw_slug(name, taken):
+    base = re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_')[:16] or 'item'
+    s, i = base, 2
+    while s in taken:
+        s, i = '%s_%d' % (base, i), i + 1
+    return s
+
+
+class Firmware110(FakeGateway):
+    """The firmware's own 1.1.0 (beside test/mockesp_modules.py, ZIGMon's fake of the four new modules):
+    every module has the switch "enabled" - the first field of its section in GET /config, `enabled` in
+    describe (an off module with no entities) - Yeelock and the Status LED on, blesense and blepresence off
+    (their switch acts at once; switching Yeelock off answers {"reboot": true} and restarts), and blesense /
+    blepresence with the sensors and tags of their "objects" fields (11.5.3), matched by their read-only id.
+
+    What the tests turn: modules_on, ble (the BLE sensors' readings by id), here (the tags by id), reboots."""
+
+    def __init__(self, port, **kw):
+        kw.setdefault('fw', '1.1.0')
+        FakeGateway.__init__(self, port, **kw)
+        self.modules_on = {m: v[2] for m, v in FW_MODULES.items()}
+        if not self.led:
+            self.modules_on.pop('led')
+        self.config['yeelock']['keep_s'] = 20
+        self.config['blesense'] = {'scan_window': 30, 'scan_period': 60, 'devices': [
+            {'name': 'Living room', 'mac': 'A4:C1:38:5A:21:0F', 'format': 'pvvx', 'id': 'living_room'},
+            {'name': 'Balcony', 'mac': 'D3:2F:11:60:7A:C4', 'format': 'switchbot', 'id': 'balcony'}]}
+        self.config['blepresence'] = {'scan_window': 60, 'scan_period': 60, 'tags': [
+            {'name': "Anna's phone", 'kind': 'ibeacon', 'uuid': 'fda50693-a4e2-4fb1-afcf-c6eb07647825', 'major': 10, 'minor': 7,
+             'mac': '', 'threshold': -85, 'away': 120, 'id': 'anna_s_phone'},
+            {'name': 'Car keys', 'kind': 'mac', 'uuid': '', 'major': -1, 'minor': -1, 'mac': 'C8:FD:19:4A:0B:77',
+             'threshold': -80, 'away': 120, 'id': 'car_keys'}]}
+        self.ble = {'living_room': {'temperature': 22.46, 'humidity': 41.8, 'battery': 87, 'voltage': 2.94, 'rssi': -64},
+                    'balcony': {'temperature': -3.4, 'humidity': 77, 'battery': 100, 'rssi': -83}}
+        self.here = {'anna_s_phone': True, 'car_keys': False}
+
+    # -- the entities of the BLE modules, when they are on --
+    def fw_entities(self, mid):
+        if not self.modules_on.get(mid):
+            return []
+        if mid == 'blesense':
+            out = []
+            for d in self.config['blesense']['devices']:
+                q = ['temperature', 'humidity', 'battery', 'voltage'] if d['format'] in ('atc1441', 'pvvx') else \
+                    ['temperature', 'humidity', 'battery']
+                units = {'temperature': '°C', 'humidity': '%', 'battery': '%', 'voltage': 'V'}
+                out.append({'id': 'blesense.' + d['id'], 'module': mid, 'type': 'sensor', 'name': d['name'], 'actions': [],
+                            'unit': '°C', 'attrs': [{'key': k, 'label': k.capitalize(), 'type': 'number', 'unit': units[k]} for k in q]
+                            + [{'key': 'rssi', 'label': 'Signal', 'type': 'number', 'unit': 'dBm'}], 'confirm': []})
+            return out
+        if mid == 'blepresence':
+            return [{'id': 'blepresence.' + t['id'], 'module': mid, 'type': 'binary_sensor', 'name': t['name'],
+                     'device_class': 'presence', 'actions': [], 'confirm': [],
+                     'attrs': [{'key': 'rssi', 'label': 'Signal', 'type': 'number', 'unit': 'dBm'},
+                               {'key': 'last_seen', 'label': 'Last seen', 'type': 'number', 'unit': 's'}]}
+                    for t in self.config['blepresence']['tags']]
+        return [e for e in self.entities if e['module'] == mid]
+
+    def fw_states(self):
+        out = {}
+        for k, v in self.states.items():
+            if self.modules_on.get(k.split('.')[0], True):
+                out[k] = v
+        if self.modules_on.get('blesense'):
+            for d in self.config['blesense']['devices']:
+                r = self.ble.get(d['id'])
+                out['blesense.' + d['id']] = {'available': bool(r), 'value': r.get('temperature') if r else None, 'busy': False,
+                                              'attrs': dict(r) if r else {'rssi': None}, 'last': None}
+        if self.modules_on.get('blepresence'):
+            for t in self.config['blepresence']['tags']:
+                here = bool(self.here.get(t['id']))
+                out['blepresence.' + t['id']] = {'available': True, 'value': here, 'busy': False, 'last': None,
+                                                 'attrs': {'rssi': -70 if here else None, 'last_seen': int(time.time()) - (2 if here else 900)}}
+        return out
+
+    def push_ble(self, item, **values):
+        """A sensor's new reading (an event "state")."""
+        self.ble.setdefault(item, {}).update(values)
+        with self.cond:
+            self.seq += 1
+            self.events.append({'seq': self.seq, 'entity': 'blesense.' + item, 'state': self.fw_states()['blesense.' + item],
+                                'what': 'state', 'at': int(time.time())})
+            self.cond.notify_all()
+
+    def config_sections(self):
+        secs = FakeGateway.config_sections(self)
+        for s in secs:
+            if s['id'] in self.modules_on:
+                s['fields'] = [dict(FW_ENABLED_FIELD, value=self.modules_on[s['id']])] + s['fields']
+            if s['id'] == 'yeelock':
+                s['fields'].append({'key': 'keep_s', 'label': 'Stay connected', 'type': 'number', 'value': self.config['yeelock']['keep_s'],
+                                    'min': 0, 'max': 120, 'unit': 's'})
+        c = self.config
+        scan = lambda sid: [
+            {'key': 'scan_window', 'label': 'Scan for', 'type': 'number', 'value': c[sid]['scan_window'], 'min': 5, 'max': 600, 'unit': 's'},
+            {'key': 'scan_period', 'label': 'Scan every', 'type': 'number', 'value': c[sid]['scan_period'], 'min': 5, 'max': 3600, 'unit': 's'}]
+        bs = {'key': 'devices', 'label': 'Sensors', 'type': 'objects', 'item_label': 'sensor', 'max_items': 20, 'can_add': True,
+              'item_fields': [{'key': 'name', 'label': 'Name', 'type': 'text', 'max_len': 32},
+                              {'key': 'mac', 'label': 'Address', 'type': 'text', 'max_len': 17, 'help': 'A4:C1:38:12:34:56'},
+                              {'key': 'format', 'label': 'Format', 'type': 'select', 'default': 'auto',
+                               'options': [{'value': v, 'label': l} for v, l in FW_FORMATS]},
+                              {'key': 'id', 'label': 'ID', 'type': 'text', 'readonly': True}],
+              'value': c['blesense']['devices']}
+        num = lambda k, l, lo, hi, d, unit=None: dict({'key': k, 'label': l, 'type': 'number', 'min': lo, 'max': hi, 'step': 1, 'default': d},
+                                                      **({'unit': unit} if unit else {}))
+        bp = {'key': 'tags', 'label': 'Tags', 'type': 'objects', 'item_label': 'tag', 'max_items': 16, 'can_add': True,
+              'item_fields': [{'key': 'name', 'label': 'Name', 'type': 'text', 'max_len': 32},
+                              {'key': 'kind', 'label': 'Identified by', 'type': 'select', 'default': 'ibeacon',
+                               'options': [{'value': 'ibeacon', 'label': 'iBeacon'}, {'value': 'mac', 'label': 'MAC address'}]},
+                              {'key': 'uuid', 'label': 'iBeacon UUID', 'type': 'text', 'max_len': 36},
+                              num('major', 'Major', -1, 65535, -1), num('minor', 'Minor', -1, 65535, -1),
+                              {'key': 'mac', 'label': 'MAC address', 'type': 'text', 'max_len': 17},
+                              num('threshold', 'Here from', -110, -30, -85, 'dBm'), num('away', 'Away after', 10, 3600, 120, 's'),
+                              {'key': 'id', 'label': 'ID', 'type': 'text', 'readonly': True}],
+              'value': c['blepresence']['tags']}
+        sy = [s for s in secs if s['id'] == 'system']
+        secs = [s for s in secs if s['id'] != 'system']
+        secs.append({'id': 'blesense', 'title': 'BLE sensors', 'fields': [dict(FW_ENABLED_FIELD, value=self.modules_on['blesense'])] + scan('blesense') + [bs]})
+        secs.append({'id': 'blepresence', 'title': 'BLE presence',
+                     'fields': [dict(FW_ENABLED_FIELD, value=self.modules_on['blepresence'])] + scan('blepresence') + [bp]})
+        return secs + sy
+
+    def fw_items(self, sid, key, items):
+        """The firmware's checks of an "objects" list: (error, the new list)."""
+        old = {x['id']: x for x in self.config[sid][key]}
+        out, taken = [], set()
+        for i, it in enumerate(items):
+            w = 'item %d: ' % (i + 1)
+            if not isinstance(it, dict):
+                return w + 'not an object', None
+            name = str(it.get('name') or '').strip()
+            if not name or len(name) > 32:
+                return w + 'a name of 1 to 32 characters', None
+            base = dict(old.get(it.get('id'), {}))
+            if sid == 'blesense':
+                if not _MAC_RE.match(str(it.get('mac') or '')):
+                    return w + 'not a MAC address', None
+                fmt = it.get('format', 'auto')
+                if fmt not in [v for v, _ in FW_FORMATS]:
+                    return w + 'format: auto, atc1441, pvvx, mibeacon, switchbot, govee or bthome', None
+                if any(x['mac'].lower() == it['mac'].lower() for x in out):
+                    return w + 'the same address as another item', None
+                n = {'name': name, 'mac': it['mac'].upper(), 'format': fmt}
+            else:
+                kind = it.get('kind', base.get('kind', 'ibeacon'))
+                n = {'name': name, 'kind': kind, 'uuid': '', 'major': -1, 'minor': -1, 'mac': '',
+                     'threshold': it.get('threshold', base.get('threshold', -85)), 'away': it.get('away', base.get('away', 120))}
+                if kind == 'mac':
+                    if not _MAC_RE.match(str(it.get('mac') or '')):
+                        return w + 'mac: a MAC address like C3:11:22:33:44:55', None
+                    n['mac'] = it['mac'].upper()
+                elif kind == 'ibeacon':
+                    if not _UUID_RE.match(str(it.get('uuid') or '')):
+                        return w + 'uuid: the iBeacon UUID, 32 hex digits', None
+                    n['uuid'] = it['uuid'].lower()
+                    for k in ('major', 'minor'):
+                        v = it.get(k, -1)
+                        if not isinstance(v, int) or isinstance(v, bool) or not -1 <= v <= 65535:
+                            return w + 'major, minor: 0 to 65535, or -1 for any', None
+                        n[k] = v
+                else:
+                    return w + 'kind: ibeacon or mac', None
+                if not isinstance(n['threshold'], int) or not -110 <= n['threshold'] <= -30:
+                    return w + 'threshold: -110 to -30 dBm', None
+                if not isinstance(n['away'], int) or not 10 <= n['away'] <= 3600:
+                    return w + 'away: 10 to 3600 s', None
+            n['id'] = base['id'] if base else _fw_slug(name, taken | {x for x in old if x not in [y.get('id') for y in items]})
+            taken.add(n['id'])
+            out.append(n)
+        return None, out
+
+    def handle(self, h, method):
+        url = urlsplit(h.path)
+        what = url.path[len('/zigmon/v1/'):] if url.path.startswith('/zigmon/v1/') else ''
+        n = int(h.headers.get('Content-Length') or 0)
+        raw = h.rfile.read(n) if n else b''
+        h.rfile = io.BytesIO(raw)
+        try:
+            body = json.loads(raw) if raw and what != 'firmware/chunk' else {}
+        except ValueError:
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        mine = (what in ('describe', 'state') and method == 'GET') or \
+               (what == 'config' and method == 'POST' and body.get('section') in self.modules_on) or \
+               (what == 'command' and method == 'POST' and str(body.get('entity') or '').split('.')[0] in self.modules_on
+                and (not self.modules_on[str(body.get('entity')).split('.')[0]]
+                     or str(body.get('entity')).split('.')[0] in ('blesense', 'blepresence')))
+        if not mine:
+            return FakeGateway.handle(self, h, method)
+        self.requests.append((method, h.path))
+        ts, nonce, sig = (h.headers.get('X-Zigmon-Ts') or ''), (h.headers.get('X-Zigmon-Nonce') or ''), \
+            (h.headers.get('X-Zigmon-Sig') or '')
+        with self.lock:
+            if self.key is None:
+                return self.answer(h, 401, {'ok': False, 'error': 'not paired'}, sign=False)
+            want = hmac.new(self.key, ('%s\n%s\n%s\n%s\n%s' % (method, h.path, ts, nonce, sha(raw))).encode(),
+                            hashlib.sha256).hexdigest()
+            now = time.time()
+            if not hmac.compare_digest(want, sig) or not ts.isdigit() or abs(int(ts) - now) > 120 \
+                    or any(x == nonce and now - t < 300 for x, t in self.nonces):
+                return self.answer(h, 401, {'ok': False, 'error': 'bad signature'}, sign=False)
+            self.nonces.append((nonce, now))
+            self.seen_nonces.append(nonce)
+        if what == 'describe':
+            mods = collections.OrderedDict((m, {'id': m, 'name': FW_MODULES[m][0], 'version': FW_MODULES[m][1],
+                                                'description': FW_MODULES[m][3], 'enabled': self.modules_on[m],
+                                                'entities': self.fw_entities(m)}) for m in self.modules_on)
+            for e in self.entities:              # ir and rf433 (the base fake's), while on
+                if e['module'] in ('ir', 'rf433'):
+                    mods.setdefault(e['module'], {'id': e['module'], 'entities': []})['entities'].append(e)
+            self._irrf_describe(mods)
+            return self.answer(h, 200, {'v': 1, 'modules': list(mods.values())}, nonce)
+        if what == 'state':
+            with self.lock:
+                return self.answer(h, 200, {'v': 1, 'seq': self.seq, 'entities': json.loads(json.dumps(self.fw_states()))}, nonce)
+        if what == 'command':                     # an entity of a module that is off: it owns none
+            mid = body['entity'].split('.')[0]
+            if any(e['id'] == body['entity'] for e in self.fw_entities(mid)):
+                return self.answer(h, 400, {'ok': False, 'error': 'a sensor has no actions'}, nonce)
+            return self.answer(h, 404, {'ok': False, 'error': 'unknown entity'}, nonce)
+        return self.fw_config(h, body, nonce)
+
+    def fw_config(self, h, body, nonce):
+        sid, values = body['section'], body.get('values')
+        if not isinstance(values, dict) or not values:
+            return self.answer(h, 400, {'ok': False, 'error': 'values: an object of settings', 'errors': {'values': 'an object of settings'}}, nonce)
+        sec = next(s for s in self.config_sections() if s['id'] == sid)
+        fields = {f['key']: f for f in sec['fields']}
+        errors, keep = {}, {}
+        for k, v in values.items():
+            f = fields.get(k)
+            if f is None:
+                errors[k] = 'unknown setting'
+            elif f['type'] == 'bool' and not isinstance(v, bool):
+                errors[k] = 'true or false'
+            elif f['type'] == 'number' and (not isinstance(v, int) or isinstance(v, bool) or not f['min'] <= v <= f['max']):
+                errors[k] = '%s to %s' % (f['min'], f['max'])
+            elif f['type'] == 'select' and v not in [o['value'] if isinstance(o, dict) else o for o in f.get('options') or []]:
+                errors[k] = 'not one of the options'
+            elif f['type'] == 'objects':
+                if not isinstance(v, list) or len(v) > f['max_items']:
+                    errors[k] = 'at most %d' % f['max_items'] if isinstance(v, list) else 'a list of objects'
+                else:
+                    e, items = self.fw_items(sid, k, v)
+                    if e:
+                        errors[k] = e
+                    else:
+                        keep[k] = items
+            else:
+                keep[k] = v
+        if errors:
+            k0 = next(iter(errors))
+            return self.answer(h, 400, {'ok': False, 'error': '%s: %s' % (k0, errors[k0]), 'errors': errors}, nonce)
+        self.config_posts.append((sid, json.loads(json.dumps(values)), body.get('safe')))
+        on = keep.pop('enabled', self.modules_on[sid])
+        if sid in self.config:
+            self.config[sid].update(keep)
+        applied = dict(keep)
+        if 'enabled' in values:
+            applied['enabled'] = on
+        reboot = on != self.modules_on[sid] and sid == 'yeelock' and not on    # Yeelock goes off by a restart
+        answer = {'ok': True, 'applied': applied, 'pending': None}
+        if reboot:
+            answer['reboot'] = True
+            self.answer(h, 200, answer, nonce)
+
+            def later():
+                time.sleep(1.0)
+                self.stop()
+                time.sleep(self.fw_reboot_s)
+                self.modules_on[sid] = on
+                self.booted_at = time.time()
+                self.reboots += 1
+                self.reboot()
+                self.start()
+            threading.Thread(target=later, daemon=True).start()
+            return None
+        if on != self.modules_on[sid]:
+            gone = [e['id'] for e in self.fw_entities(sid)]
+            self.modules_on[sid] = on
+            came = [e['id'] for e in self.fw_entities(sid)]
+            with self.cond:
+                for eid in (came if on else gone):
+                    self.seq += 1
+                    ev = {'seq': self.seq, 'entity': eid, 'what': 'added' if on else 'removed', 'at': int(time.time())}
+                    if on:
+                        ev['state'] = self.fw_states().get(eid)
+                    self.events.append(ev)
+                self.cond.notify_all()
+        return self.answer(h, 200, answer, nonce)
+
+
 if __name__ == '__main__':
     if len(sys.argv) > 2 and sys.argv[1] == '--image':
         a = sys.argv[2:]
@@ -913,7 +1468,9 @@ if __name__ == '__main__':
         print('%s: %d bytes, sha256 %s, %s' % (a[-1], len(img), hashlib.sha256(img).hexdigest(), find_marker(img)))
         sys.exit(0)
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 20361
-    gw = FakeGateway(port, host=sys.argv[2] if len(sys.argv) > 2 else '127.0.0.1').start()
+    cls = Firmware110 if '--fw110' in sys.argv else FakeGateway      # (1.1.0) the module switch, the BLE modules
+    args = [a for a in sys.argv[1:] if a != '--fw110']
+    gw = cls(port, host=args[1] if len(args) > 1 else '127.0.0.1').start()
     print('fake ESP32 gateway on https://127.0.0.1:%d' % port)
     print('fingerprint', gw.fingerprint)
     print('code', gw.new_code(), flush=True)

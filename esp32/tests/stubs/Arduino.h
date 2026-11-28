@@ -32,6 +32,9 @@ void delay(uint32_t ms);
 void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t val);
 int digitalRead(uint8_t pin);
+// (1.1.0) esp32-hal-gpio.h: what rc-switch's enableReceive() takes on the ESP32
+#define digitalPinToInterrupt(p) ((int)(p))
+void delayMicroseconds(uint32_t us);
 // The RGB LED (esp32-hal-rgb-led.h). Strict on purpose: only the API of the core version
 // being stubbed exists, so the firmware's compile-time choice is checked.
 #include "esp_arduino_version.h"

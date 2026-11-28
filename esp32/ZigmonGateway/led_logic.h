@@ -168,8 +168,9 @@ class PinFinder {
  public:
   static const uint32_t STEP_MS = 2000, HALF_MS = 250;
   static const int MAX_PINS = 64;
-  // Fills the candidates; false (and inactive) when there are none.
-  bool start(uint32_t nowMs, Target t, int rgbPin);
+  // Fills the candidates; false (and inactive) when there are none. (1.1.0) taken(pin): true for a
+  // GPIO another module uses (the pin registry), which is skipped; nullptr = none.
+  bool start(uint32_t nowMs, Target t, int rgbPin, bool (*taken)(int pin) = nullptr);
   void stop() { on_ = false; }
   // The step at nowMs: the index of the candidate being tried, or -1 once all were tried (it
   // then turns inactive). Call it from the loop; compare with the last index to see a change.

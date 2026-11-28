@@ -1131,17 +1131,20 @@ if (isset($_GET['api'])) {
         header('Cache-Control: no-store');
         $do = (string) ($_GET['do'] ?? '');
         $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
-        /* (5.59.4) sms-send - a text message sent from the app - is the one road asked by POST */
-        if ($do === 'sms-send' ? $method !== 'POST' : $method !== 'GET') {
+        /* (5.59.4) sms-send - a text message sent from the app - and (5.60) contacts-save - a
+           contact saved, removed or a file imported from the app - are the roads asked by POST */
+        $byPost = ($do === 'sms-send' || $do === 'contacts-save');
+        if ($byPost ? $method !== 'POST' : $method !== 'GET') {
             http_response_code(405);
-            echo json_encode(['ok' => false, 'error' => $do === 'sms-send' ? 'sms-send is asked by POST'
-                                                                           : 'the notifier asks by GET']);
+            echo json_encode(['ok' => false, 'error' => $byPost ? $do . ' is asked by POST'
+                                                                : 'the notifier asks by GET']);
             exit;
         }
-        if (!in_array($do, ['hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms-send'], true)) {
+        if (!in_array($do, ['hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms-send',
+                            'contacts-save', 'contacts-export'], true)) {
             http_response_code(400);
-            echo json_encode(['ok' => false, 'error' => 'do is hello, sensors, wait, update, download, sms, contacts '
-                              . 'or sms-send']);
+            echo json_encode(['ok' => false, 'error' => 'do is hello, sensors, wait, update, download, sms, contacts, '
+                              . 'sms-send, contacts-save or contacts-export']);
             exit;
         }
         $key = substr(preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($_SERVER['HTTP_X_ZIGMON_NOTIFIER'] ?? '')), 0, 80);
@@ -1162,6 +1165,30 @@ if (isset($_GET['api'])) {
             }
             /* each recipient waits its turn at the gateway: the relay is given its time */
             zigmon_relay('/api/notifier/sms/send', 'POST', $in, 240.0, ['X-Zigmon-Notifier: ' . $key]);
+            exit;
+        }
+        if ($do === 'contacts-save') {
+            /* (5.60) an import is a file of at most 2 MB, written into JSON: room for its escapes */
+            $raw = (string) file_get_contents('php://input', false, null, 0, 6 * 1024 * 1024 + 1);
+            if (strlen($raw) > 6 * 1024 * 1024) {
+                http_response_code(413);
+                echo json_encode(['ok' => false, 'error' => 'The file is larger than 2 MB.']);
+                exit;
+            }
+            $in = $raw === '' ? [] : json_decode($raw, true);
+            if (!is_array($in)) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'The app sent something ZIGMon cannot read (not a JSON object).']);
+                exit;
+            }
+            zigmon_relay('/api/notifier/contacts', 'POST', $in, 60.0, ['X-Zigmon-Notifier: ' . $key]);
+            exit;
+        }
+        if ($do === 'contacts-export') {
+            /* (5.60) the contacts as a file: vCard 3.0 or Google's CSV */
+            $fmt = ((string) ($_GET['format'] ?? '')) === 'csv' ? 'csv' : 'vcf';
+            zigmon_relay_download('/api/notifier/contacts/export?format=' . $fmt, 30, '', ['X-Zigmon-Notifier: ' . $key],
+                                  'contacts.' . $fmt);
             exit;
         }
         if ($do === 'sms' || $do === 'contacts') {
@@ -3818,6 +3845,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     border:1px solid var(--line);font-size:12.5px}
   .macchip .macname{font-weight:600}
   .macchip .macaddr{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--tx-mut)}
+  .macchip.mactag{border-color:rgba(88,166,255,.4)} .macchip.mactag .macname::before{content:"\1F3F7\FE0F  "}
   .macchip button{background:none;border:0;color:var(--tx-mut);cursor:pointer;font-size:13px;line-height:1;padding:0}
   .macchip button:hover{color:var(--crit)}
   .ptrig-row{display:grid;
@@ -6234,6 +6262,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dk-cap-note.warn{color:var(--warn)}
   .dk-cap[data-cap=sms-send].on,.dk-cap[data-cap=sms].on{border-color:rgba(88,166,255,.45);
     background:linear-gradient(180deg,rgba(88,166,255,.08),transparent 70%),var(--panel2)}
+  .dk-cap[data-cap=sms-contacts-edit].on{border-color:rgba(210,153,34,.5);
+    background:linear-gradient(180deg,rgba(210,153,34,.09),transparent 70%),var(--panel2)}
   .dk-asks{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px}
   .dk-asks-k{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut)}
   .dk-asks-app{display:inline-flex;gap:6px;align-items:center;padding:3px 10px;border-radius:999px;background:var(--panel);
@@ -6823,6 +6853,80 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-mod-sec .section-name,.esp-mod-sec .section-count{white-space:nowrap}
   .esp-mod-sec .esp-mod-sub{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   @media (max-width:720px){.esp-mod-sec .esp-mod-sub{display:none}}
+  /* (5.60, PROTOCOL.md 11) a module's switch in the tree, on or off, restarting */
+  .esp-mod-sw{display:inline-flex;align-items:center;gap:7px;margin-left:auto;flex:0 0 auto}
+  .esp-mod-sec .esp-mod-sub{margin-left:0;flex:1 1 auto}
+  .esp-mod-st{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--tx-mut)}
+  .esp-mod-st.on{color:var(--ok);border-color:rgba(63,185,80,.4);background:var(--ok-bg)}
+  .esp-mod-st.busy{color:var(--info);border-color:rgba(88,166,255,.4);background:var(--info-bg)}
+  .esp-mod-st.busy::before{content:'';display:inline-block;width:8px;height:8px;margin-right:5px;border-radius:50%;border:1.5px solid var(--info);border-top-color:transparent;animation:esp-spin .8s linear infinite;vertical-align:-1px}
+  .esp-mod-sec.esp-mod-off .section-name{color:var(--tx-dim)}
+  .esp-mod-sec.esp-mod-off .esp-sec-ic{color:var(--tx-mut)}
+  .esp-mod-offnote{display:flex;align-items:center;gap:10px;padding:9px 12px;font-size:12.5px;color:var(--tx-dim);border-top:1px solid var(--line)}
+  .esp-mod-offnote svg{flex:0 0 auto;color:var(--tx-mut)}
+  .esp-ent.kept .esp-ent-n b{text-decoration:none;color:var(--tx-dim)}
+  .esp-ent.kept > .esp-ic{color:var(--tx-mut)}
+  @media (max-width:720px){.esp-mod-sec .section-count{display:none} .esp-mod-st.on{display:none} .esp-mod-sec .section-head{gap:7px;padding-right:8px}}
+  /* the module's own switch, first and large, in its Configure section */
+  .espcfg-enabled{grid-column:1 / -1;flex-direction:row !important;align-items:center;gap:14px !important;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel2)}
+  .espcfg-enabled.on{border-color:rgba(63,185,80,.45);background:linear-gradient(90deg,rgba(63,185,80,.09),transparent 70%),var(--panel2)}
+  .espcfg-en-ic{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--panel);color:var(--tx-mut);border:1px solid var(--line)}
+  .espcfg-enabled.on .espcfg-en-ic{color:var(--ok);border-color:rgba(63,185,80,.4);background:var(--ok-bg)}
+  .espcfg-en-t{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 auto}
+  .espcfg-en-t b{font-size:15px} .espcfg-en-t span{font-size:12px;color:var(--tx-dim);line-height:1.45}
+  .espcfg-enabled .sw{transform:scale(1.18);transform-origin:right center;flex:0 0 auto}
+  /* a list of words, as chips */
+  .espcfg-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);min-height:40px}
+  .espcfg-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 4px 3px 10px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-size:12.5px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;max-width:100%}
+  .espcfg-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .espcfg-chip button{appearance:none;border:0;background:none;color:var(--tx-mut);cursor:pointer;font-size:14px;line-height:1;padding:0 5px;border-radius:50%}
+  .espcfg-chip button:hover{color:var(--crit)}
+  #zmodal .espcfg-chips input{flex:1 1 120px;min-width:90px;border:0 !important;background:none !important;box-shadow:none !important;padding:4px 6px !important;font-size:13px}
+  /* a list of objects: one card per item, its fields side by side */
+  .espcfg-f.espcfg-objects{grid-column:1 / -1}
+  .espcfg-objs{display:flex;flex-direction:column;gap:8px}
+  .espcfg-obj-list{display:flex;flex-direction:column;gap:8px}
+  .espcfg-obj{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel2)}
+  .espcfg-obj.new{border-color:rgba(88,166,255,.5);background:linear-gradient(90deg,rgba(88,166,255,.07),transparent 60%),var(--panel2)}
+  .espcfg-obj-n{width:24px;height:24px;border-radius:8px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;margin-top:20px;font-size:11.5px;font-weight:700;color:var(--tx-dim);background:var(--panel);border:1px solid var(--line)}
+  .espcfg-obj.new .espcfg-obj-n{color:var(--info);border-color:rgba(88,166,255,.45)}
+  .espcfg-obj-fs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr));gap:8px 10px;flex:1 1 auto;min-width:0}
+  .espcfg-obj-f{display:flex;flex-direction:column;gap:4px;min-width:0}
+  .espcfg-obj-l{font-size:10.5px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--tx-mut)}
+  .espcfg-obj-ro{display:block;padding:8px 0;font-size:12.5px;color:var(--tx-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #zmodal .espcfg-obj input,#zmodal .espcfg-obj select{font-size:13px;padding:7px 9px}
+  .espcfg-obj-rm{appearance:none;flex:0 0 auto;margin-top:18px;width:30px;height:30px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--tx-mut);cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .espcfg-obj-rm:hover{color:var(--crit);border-color:rgba(248,81,73,.5);background:var(--crit-bg)}
+  .espcfg-obj-none{padding:10px 12px;border-radius:12px;border:1px dashed var(--line)}
+  .espcfg-obj-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .espcfg-obj-foot .btn.cmd{padding:6px 12px;font-size:12.5px}
+  .espcfg-obj-foot .espcfg-help{flex:1 1 200px}
+  @media (max-width:560px){.espcfg-obj{padding:9px 10px;gap:8px} .espcfg-obj-n{display:none}}
+  /* (5.60, PROTOCOL.md 11.2) an air conditioner's card: a thermostat, its mode, fan and swing */
+  .esp-clim{display:flex;flex-direction:column;gap:9px;margin-top:2px}
+  .esp-clim-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .esp-clim-tgt{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:11px;background:var(--panel2);overflow:hidden}
+  .esp-clim-tgt button{appearance:none;border:0;background:none;color:var(--tx);font:inherit;font-size:18px;font-weight:600;width:36px;height:34px;cursor:pointer}
+  .esp-clim-tgt button:hover:not(:disabled){background:var(--info-bg);color:var(--info)}
+  .esp-clim-tgt button:disabled{color:var(--tx-mut);cursor:default}
+  .esp-clim-tgt b{min-width:64px;text-align:center;font-size:16px;font-variant-numeric:tabular-nums;border-left:1px solid var(--line);border-right:1px solid var(--line);line-height:34px}
+  .esp-clim-pow{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 12px;height:36px;border-radius:11px;border:1px solid var(--line);background:var(--panel2);color:var(--tx-dim);font:inherit;font-size:12.5px;font-weight:650;cursor:pointer;margin-left:auto}
+  .esp-clim-pow.on{color:var(--ok);border-color:rgba(63,185,80,.45);background:var(--ok-bg)}
+  .esp-clim-pow:disabled{opacity:.55;cursor:default}
+  .esp-clim-modes{display:flex;gap:4px;flex-wrap:wrap}
+  .esp-clim-mode{appearance:none;display:inline-flex;align-items:center;gap:5px;padding:5px 9px;border-radius:9px;border:1px solid var(--line);background:var(--panel2);color:var(--tx-dim);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+  .esp-clim-mode:hover:not(:disabled){color:var(--tx);border-color:var(--tx-mut)}
+  .esp-clim-mode.on{color:#0d1117;background:var(--info);border-color:var(--info)}
+  .esp-clim-mode.on.m-heat{background:var(--warn);border-color:var(--warn)}
+  .esp-clim-mode.on.m-off{background:var(--tx-mut);border-color:var(--tx-mut)}
+  .esp-clim-mode:disabled{opacity:.55;cursor:default}
+  .esp-clim-sub{display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--tx-dim)}
+  .esp-clim-sub label{display:inline-flex;align-items:center;gap:6px}
+  .esp-clim-sub select{font:inherit;font-size:12.5px;background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:4px 8px}
+  .esp-clim.esp-wait{opacity:.7}
+  .dev.esp-t-climate .reading.esp-v.cool .v{color:var(--info)} .dev.esp-t-climate .reading.esp-v.heat .v{color:var(--warn)}
+  .esp-dev-art.cool{background:var(--info-bg);color:var(--info);border-color:rgba(88,166,255,.38)}
+  .esp-dev-art.heat{background:var(--warn-bg);color:var(--warn);border-color:rgba(210,153,34,.45)}
   @media (max-width:720px){
     .esp-ent{flex-wrap:wrap}
     .esp-ent-tools{margin-left:auto}
@@ -12206,7 +12310,9 @@ function espCategory(d) {
   if (k === 'switch') return 'relay';
   if (k === 'cover') return 'cover';
   if (k === 'binary sensor') return 'contact';
-  if (k === 'button') return 'button';
+  if (k === 'button' || k === 'receiver') return 'button';
+  if (k === 'climate') return 'thermo';
+  if ('temperature' in (d.values || {})) return 'thermo';
   var unit = (((d.values || {}).state) || {}).unit || '';
   if (k === 'sensor' && /\u00b0|^c$|^f$/i.test(unit)) return 'thermo';
   return 'sensor';
@@ -12238,6 +12344,8 @@ var TIME_KIND_OPTIONS = [['clock', ICON.clock + ' at'], ['sunrise', ICON.sunrise
 var DO_LABELS = { toggle: '\u21c4 toggle', on: '\u23fb switch on', off: '\u2b58 switch off', pulse: '\u23f1 pulse',
                   'reboot': '\u21bb reboot the box', 'reset-counters': '\u2205 reset its counters' };
 function doLabel(a, long) {
+  var am = /^set:([a-z][a-z0-9_]*)=(.+)$/.exec(String(a));
+  if (am) return 'set its ' + am[1].replace(/_/g, ' ') + ' to ' + am[2];        // (5.60) a climate's mode, fan, swing
   if (String(a).indexOf('set:') === 0) return 'set to ' + a.slice(4);
   if (String(a).indexOf('for:') === 0) return '\u23f1\ufe0f on for ' + a.slice(4);
   if (String(a).indexOf('off-for:') === 0) return '\u23f1\ufe0f off for ' + a.slice(8);
@@ -12292,6 +12400,23 @@ function doOptionsFor(st, target, current) {
     var eo = acts.filter(function (a) { return a !== 'set'; }).map(function (a) {
       return [a, (ESP_ACT[a] ? ESP_ACT[a][0] : a) + ((((et || {}).esp || {}).confirm || []).indexOf(a) >= 0 ? ' (sensitive)' : '')];
     });
+    if (((et || {}).esp || {}).type === 'climate') {
+      // (5.60) an air conditioner: on, off, the other way round, every mode, fan and swing by name,
+      // its target set to a temperature or stepped from where it is
+      if (acts.indexOf('on') >= 0 && acts.indexOf('off') >= 0) eo.push(['toggle', 'the other way round']);
+      (et.esp.attrs || []).forEach(function (a) {
+        if (acts.indexOf('set') < 0 || !(a.options || []).length) return;
+        a.options.forEach(function (o) {
+          eo.push(['set:' + a.key + '=' + o, (a.key === 'mode' ? (o === 'off' ? '\u2b58 mode off' : (o === 'cool' ? '\u2744\ufe0f ' : o === 'heat' ? '\ud83d\udd25 ' : '') + 'mode ' + o)
+                                              : a.key + ' ' + o)]);
+        });
+      });
+      if (acts.indexOf('set') >= 0 && et.kind === 'number') {
+        eo.unshift(['set:', '\ud83c\udf21\ufe0f target temperature \u2026']);
+        eo.push(['step:+1', '\u2b06\ufe0f target one higher'], ['step:-1', '\u2b07\ufe0f target one lower']);
+      }
+      return eo;
+    }
     if (acts.indexOf('set') >= 0) eo.unshift(['set:', 'set to \u2026']);
     return eo.length ? eo : [['on', 'on']];
   }
@@ -12330,6 +12455,13 @@ function doOptionsFor(st, target, current) {
   if (current && String(current).indexOf('set:') === 0) opts = opts.filter(function (o) { return o[0] !== 'set:'; }).concat([['set:', 'set to \u2026']]);
   return opts;
 }
+/* (5.60) the Do list filled, with the choice kept: an action of its own in the list (a climate's
+   set:mode=cool) stays itself; any other set:<value> is "set to …" with its box */
+function fillDoSelect(sel, st, target, keep) {
+  var opts = doOptionsFor(st, target, keep);
+  var own = keep && keep !== 'set:' && opts.some(function (o) { return o[0] === keep; });
+  return fillSelect(sel, opts, own ? keep : (String(keep).indexOf('set:') === 0 ? 'set:' : keep));
+}
 function settableTarget(st, target) {
   if (String(target || '').indexOf('heat:room:') === 0)
     return {value: target, kind: 'enum',
@@ -12344,7 +12476,8 @@ function setValueBox(st, get, put) {
   box.refresh = function (target, current) {
     var t = settableTarget(st, target);
     box.innerHTML = '';
-    var on = t && String(current || '').indexOf('set:') === 0;
+    // (5.60) set:<attr>=<word> is a choice of its own in the list, with nothing to type
+    var on = t && String(current || '').indexOf('set:') === 0 && !/^set:[a-z][a-z0-9_]*=/.test(String(current));
     box.classList.toggle('show', !!on);
     if (!on) { input = null; return; }
     var value = String(current).slice(4);
@@ -18536,7 +18669,15 @@ function renderPeople(st) {
     var known = (STATE.status && STATE.status.presence && STATE.status.presence.names) || {};
     (person.macs || []).forEach(function (m) {
       var chip = el('span', 'macchip');
-      if (m.indexOf('name:') === 0) {
+      if (m.indexOf('esp:') === 0) {
+        // (5.60) a BLE tag an ESP32 gateway looks for: here while it is in range
+        var tag = ((STATE.status || {}).esp_tags || []).filter(function (t) { return t.value === m; })[0];
+        chip.classList.add('mactag');
+        chip.appendChild(el('span', 'macname', tag ? tag.name : 'a tag no gateway has now'));
+        chip.appendChild(el('span', 'macaddr', tag ? 'BLE tag · ' + (tag.here ? 'in range' : 'not in range') : 'BLE tag'));
+        chip.title = tag ? tag.name + ' on ' + tag.gateway + ' (' + (tag.module || 'tag') + '): ' + (tag.here ? 'in range now' : 'not in range now')
+          : m + ' - its gateway does not describe it now (switched off, or gone)';
+      } else if (m.indexOf('name:') === 0) {
         chip.appendChild(el('span', 'macname', m.slice(5)));
         chip.appendChild(el('span', 'macaddr', 'by name'));
         chip.title = 'Matched by the name the controller shows, whatever its Wi-Fi address is today';
@@ -18573,6 +18714,27 @@ function renderPeople(st) {
       });
     };
     macs.appendChild(byName);
+    // (5.60, PROTOCOL.md 11.3) a BLE tag a gateway's BLE presence module looks for
+    var tagsFree = ((STATE.status || {}).esp_tags || []).filter(function (t) {
+      return !(PEOPLE.rows || []).some(function (q) { return (q.macs || []).indexOf(t.value) >= 0; });
+    });
+    if (((STATE.status || {}).esp_tags || []).length) {
+      var byTag = el('button', 'btn cmd small'); byTag.type = 'button';
+      setButtonIcon(byTag, 'add', 'BLE tag');
+      byTag.title = tagsFree.length ? 'A Bluetooth tag or beacon they carry, that an ESP32 gateway looks for: home while it is in range'
+        : 'Every BLE tag of the gateways is somebody\u2019s already';
+      byTag.disabled = !tagsFree.length;
+      byTag.onclick = function () {
+        var sel = zSelect(tagsFree.map(function (t) { return [t.value, t.name + ' \u2014 ' + t.gateway + (t.here ? ' (in range now)' : '')]; }), tagsFree[0].value);
+        zmodal('A BLE tag for ' + (person.name || 'them'), function (body) {
+          body.appendChild(zField('Tag', sel, 'They count as home while a gateway sees it, and as out once it has been gone for their grace.'));
+        }, [{words: 'Cancel', close: true}, {words: 'Add the tag', cls: 'primary', icon: 'add', close: true, go: function () {
+          person.macs = (person.macs || []).filter(function (x) { return x !== sel.value; }).concat([sel.value]);
+          markPeople(); renderPeople(); renderWifiClients();
+        }}], 'narrow');
+      };
+      macs.appendChild(byTag);
+    }
     row.appendChild(macs);
     var grace = el('input'); grace.type = 'number'; grace.min = 0; grace.max = 86400;
     var shared = ((STATE.status && STATE.status.wifi_config) || {}).grace_s;
@@ -18707,7 +18869,7 @@ function renderPtrig(st) {
     var setBoxP = setValueBox(STATE.status, null, function (v) { t.do = v; markPtrig(); });
     function refillDoP() {
       var keep = t.do || 'off';
-      fillSelect(doSel, doOptionsFor(STATE.status, t.plug, keep), String(keep).indexOf('set:') === 0 ? 'set:' : keep);
+      fillDoSelect(doSel, STATE.status, t.plug, keep);
       runsItsOwnSteps(doSel, t.plug);
       attachTargetReadings(doSel, function () { return t.plug; });
       t.do = String(keep).indexOf('set:') === 0 ? keep : (doSel.value || 'off');
@@ -23004,7 +23166,7 @@ function renderBindings(st) {
     var setBox = setValueBox(st, null, function (v) { b.do = v; BINDINGS.dirty = true; $('binding-note').textContent = 'Unsaved changes'; });
     function refillDo() {
       var keep = b.do;
-      fillSelect(doSel, doOptionsFor(st, b.plug, keep), String(keep).indexOf('set:') === 0 ? 'set:' : keep);
+      fillDoSelect(doSel, st, b.plug, keep);
       attachTargetReadings(doSel, function () { return b.plug; });
       if (doSel.value === '' || !doSel.options.length) doSel.value = 'toggle';
       b.do = String(keep).indexOf('set:') === 0 ? keep : (doSel.value || 'toggle');
@@ -23348,7 +23510,7 @@ function renderRules(st) {
     var setBoxR = setValueBox(st, null, function (v) { r.do = v; markRules(); });
     function refillDoR() {
       var keep = r.do || 'on';
-      fillSelect(doSel, doOptionsFor(st, r.plug, keep), String(keep).indexOf('set:') === 0 ? 'set:' : keep);
+      fillDoSelect(doSel, st, r.plug, keep);
       attachTargetReadings(doSel, function () { return r.plug; });
       r.do = String(keep).indexOf('set:') === 0 ? keep : (doSel.value || 'on');
       setBoxR.refresh(r.plug, r.do);
@@ -27476,7 +27638,7 @@ function paintSequences(st) {
         doSel.hidden = scene || tells; setBox.classList.toggle('show', false);
         if (tells) { sq.steps[j] = stepTarget; return; }
         if (scene) { sq.steps[j] = stepTarget; return; }
-        fillSelect(doSel, doOptionsFor(st, stepTarget, stepDo), String(stepDo).indexOf('set:') === 0 ? 'set:' : stepDo);
+        fillDoSelect(doSel, st, stepTarget, stepDo);
         runsItsOwnSteps(doSel, stepTarget);
         attachTargetReadings(doSel, function () { return stepTarget; });
         if (String(stepDo).indexOf('set:') !== 0) stepDo = doSel.value || 'on';
@@ -27525,7 +27687,7 @@ function paintSequences(st) {
       var plain = !rTarget || sceneOptions.some(function (o) { return o[0] === rTarget; });
       resetDo.hidden = plain; rSetBox.classList.toggle('show', false);
       if (plain) { sq.reset_scene = rTarget; return; }
-      fillSelect(resetDo, doOptionsFor(st, rTarget, rDo), String(rDo).indexOf('set:') === 0 ? 'set:' : rDo);
+      fillDoSelect(resetDo, st, rTarget, rDo);
       runsItsOwnSteps(resetDo, rTarget);
       if (String(rDo).indexOf('set:') !== 0) rDo = resetDo.value || 'on';
       sq.reset_scene = rTarget + '|' + rDo;
@@ -30170,7 +30332,7 @@ function paintSchedules(st) {
     var setBoxS = setValueBox(st, null, function (v) { sch.do = v; markSchedules(); });
     function refillDoS() {
       var keep = sch.do || 'on';
-      fillSelect(doSel, doOptionsFor(st, sch.target, keep), String(keep).indexOf('set:') === 0 ? 'set:' : keep);
+      fillDoSelect(doSel, st, sch.target, keep);
       runsItsOwnSteps(doSel, sch.target);
       attachTargetReadings(doSel, function () { return sch.target; });
       sch.do = String(keep).indexOf('set:') === 0 ? keep : (doSel.value || 'on');
@@ -31307,7 +31469,7 @@ function paintScenes(st) {
       var setBoxA = setValueBox(st, null, function (v) { a.do = v; markScenes(); });
       function refillDoA() {
         var keep = a.do || 'on';
-        fillSelect(doSel, doOptionsFor(st, a.target, keep), String(keep).indexOf('set:') === 0 ? 'set:' : keep);
+        fillDoSelect(doSel, st, a.target, keep);
         runsItsOwnSteps(doSel, a.target);
         attachTargetReadings(doSel, function () { return a.target; });
         a.do = String(keep).indexOf('set:') === 0 ? keep : (doSel.value || 'on');
@@ -40102,7 +40264,8 @@ function ntfSummary(name, mode, nsens, nrules, sms, decks) {
   if (nrules) parts[0] += ' and ' + nrules + ' condition' + (nrules === 1 ? '' : 's') + ' of its own';
   if (sms.read) parts.push('shows each incoming SMS and the history');
   if (sms.send) parts.push('writes and answers SMS');
-  if (sms.contacts) parts.push('looks up the contacts');
+  if (sms.contacts_edit) parts.push('looks up and edits the contacts');
+  else if (sms.contacts) parts.push('looks up the contacts');
   if (decks.length) parts.push('may be asked by ' + decks.length + ' Stream Deck' + (decks.length === 1 ? '' : 's'));
   var none = !sms.read && !sms.send && !sms.contacts;
   return who + ' ' + parts[0] + (parts.length > 2 ? ', ' : parts.length > 1 ? ' and ' : '')
@@ -40119,7 +40282,7 @@ function ntfEdit(k) {
   name.id = 'ntf-name';
   name.maxLength = 60;
   var mode = (k && (k.devices || []).length) ? 'some' : 'all';
-  var sms = Object.assign({read: false, send: false, contacts: false}, (k && k.sms) || {});
+  var sms = Object.assign({read: false, send: false, contacts: false, contacts_edit: false}, (k && k.sms) || {});
   var decks = k ? (k.decks || []).map(function (x) { return x.id; }) : [];
   var decksTouched = false;
   var rules = (k && k.rules) || [];
@@ -40129,6 +40292,7 @@ function ntfEdit(k) {
   var presets = capPresets(NTF_PRESETS, function (pid) {
     sms.read = pid !== 'alerts';
     sms.send = sms.contacts = pid === 'all';
+    if (pid !== 'all') sms.contacts_edit = false;   /* (5.60) never given by a preset, taken by the narrow ones */
     if (pid === 'all') {
       if (!decks.length) decks = ntfDecksAuto(name.value).length ? ntfDecksAuto(name.value)
         : installs.map(function (x) { return x.id; });
@@ -40143,8 +40307,8 @@ function ntfEdit(k) {
   var tell = function () {
     summary.textContent = ntfSummary(name.value.trim(), mode, Object.keys(chosen).length, rules.length, sms, decks);
     capPresetsMark(presets, function (pid) {
-      if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !decks.length;
-      if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !decks.length;
+      if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length;
+      if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length;
       return sms.read && sms.send && sms.contacts && (!installs.length || decks.length > 0);
     });
   };
@@ -40254,12 +40418,23 @@ function ntfEdit(k) {
   [['read', '📥', 'SMS: read', 'Each incoming text pops up on this computer, and the app shows the history - with whole numbers.'],
    ['send', '📤', 'SMS: send', 'Write and answer texts from this computer, through ZIGMon’s gateway, its daily cap and its queue - '
      + 'at most 10 a minute. Each send is written into the events with the key’s name, never the text.'],
-   ['contacts', '👥', 'Contacts', 'The app may read ZIGMon’s contacts (never change them), to show names and pick whom to write to.']]
+   ['contacts', '👥', 'Contacts', 'The app may read ZIGMon’s contacts, to show names and pick whom to write to.'],
+   /* (5.60) the address book changed from the app: editing implies seeing */
+   ['contacts_edit', '✏️', 'Contacts: edit', 'The app may also add, change, delete, import and export contacts, as an '
+     + 'administrator does here - and nothing else of an administrator’s. Each change goes into the events with the '
+     + 'key’s name, never a name or a number.']]
     .forEach(function (f) {
-      var card = capCard({cap: 'sms-' + f[0], icon: f[1], title: f[2], desc: f[3], on: sms[f[0]],
-                          onSwitch: function (on) { sms[f[0]] = on; card.sync(); tell(); }});
+      var card = capCard({cap: 'sms-' + f[0].replace('_', '-'), icon: f[1], title: f[2], desc: f[3], on: sms[f[0]],
+                          onSwitch: function (on) {
+                            sms[f[0]] = on;
+                            if (f[0] === 'contacts_edit' && on) sms.contacts = true;
+                            if (f[0] === 'contacts' && !on) sms.contacts_edit = false;
+                            if (cards['sms-contacts']) cards['sms-contacts'].sync();
+                            if (cards['sms-contacts_edit']) cards['sms-contacts_edit'].sync();
+                            card.sync(); tell();
+                          }});
       card.sw.input.dataset.sms = f[0];
-      if (noGate && f[0] !== 'contacts') card.more.appendChild(el('p', 'dk-cap-note warn', 'No text gateway is set up yet '
+      if (noGate && f[0].indexOf('contacts') !== 0) card.more.appendChild(el('p', 'dk-cap-note warn', 'No text gateway is set up yet '
         + '(Settings - SMS): granted, it works once one is.'));
       card.sync = function () {
         card.classList.toggle('on', !!sms[f[0]]);
@@ -40339,7 +40514,8 @@ function ntfEdit(k) {
         if (mode === 'some' && !devs.length) { zmodalSaid(new Error('choose at least one sensor, or Every sensor'), gen); return; }
         var body = k ? {action: 'update', id: k.id, name: name.value.trim(), devices: devs}
                      : {action: 'create', name: name.value.trim(), devices: devs};
-        body.sms = {read: !!sms.read, send: !!sms.send, contacts: !!sms.contacts};
+        body.sms = {read: !!sms.read, send: !!sms.send, contacts: !!sms.contacts || !!sms.contacts_edit,
+                    contacts_edit: !!sms.contacts_edit};
         /* the links are sent only when they may have changed: an automatic one stays automatic */
         if (decksTouched || (k && decks.join() !== (k.decks || []).map(function (x) { return x.id; }).join())) body.decks = decks;
         ntfAsk(body, b).then(function (x) {
@@ -40355,17 +40531,21 @@ function ntfEdit(k) {
 function ntfSmsRow(k) {
   var row = el('div', 'ntf-smsrow');
   row.appendChild(el('span', 'ntf-smsrow-k', '💬 SMS'));
-  var flags = Object.assign({read: false, send: false, contacts: false}, k.sms || {});
-  [['read', 'SMS: read'], ['send', 'send'], ['contacts', 'contacts']].forEach(function (f) {
+  var flags = Object.assign({read: false, send: false, contacts: false, contacts_edit: false}, k.sms || {});
+  [['read', 'SMS: read'], ['send', 'send'], ['contacts', 'contacts'], ['contacts_edit', 'edit contacts']].forEach(function (f) {
     var sw = makeSwitch(flags[f[0]], function (on, box) {
       box.disabled = true;
       var want = Object.assign({}, flags);
       want[f[0]] = on;
+      /* (5.60) editing implies seeing */
+      if (f[0] === 'contacts_edit' && on) want.contacts = true;
+      if (f[0] === 'contacts' && !on) want.contacts_edit = false;
       ntfAsk({action: 'update', id: k.id, sms: want}, null).then(function (x) { if (x.message) toast(x.message, true); },
         function (e) { box.checked = !on; box.disabled = false; zoops(e); });
     }, {small: true, title: {read: 'Incoming texts pop up on this computer, and the app shows the history',
                              send: 'The app may write and answer texts through ZIGMon (at most 10 a minute)',
-                             contacts: 'The app may read ZIGMon’s contacts'}[f[0]]});
+                             contacts: 'The app may read ZIGMon’s contacts',
+                             contacts_edit: 'The app may add, change, import and export ZIGMon’s contacts'}[f[0]]});
     sw.input.dataset.sms = f[0];
     var lab = el('span', 'ntf-smsflag' + (flags[f[0]] ? ' on' : ''));
     lab.appendChild(sw);
@@ -41666,7 +41846,7 @@ var ESP_SVG = {
 var ESP_TYPE = {lock: ['Lock', 'lock'], 'switch': ['Switch', 'switch'], sensor: ['Sensor', 'sensor'],
                 binary_sensor: ['Contact', 'contact'], button: ['Button', 'button'], cover: ['Blind', 'cover'],
                 number: ['Number', 'number'], select: ['Choice', 'select'], text: ['Text', 'text'],
-                unknown: ['Read only', 'sensor']};
+                climate: ['Air conditioner', 'climate'], unknown: ['Read only', 'sensor']};
 var ESP_ACT = {open: ['Open', 'open', 'unlocks it and lets it lock again by itself'],
                unlock: ['Unlock', 'unlock', 'leaves it unlocked until it is locked again'],
                lock: ['Lock', 'lock', 'locks it'], refresh: ['Refresh', 'refresh', 'asks it where it stands'],
@@ -41674,7 +41854,22 @@ var ESP_ACT = {open: ['Open', 'open', 'unlocks it and lets it lock again by itse
                off: ['Off', 'switch', 'switches it off'], toggle: ['Toggle', 'switch', 'switches it over'],
                close: ['Close', 'cover', 'closes it'], stop: ['Stop', 'cover', 'stops it'], set: ['Set', 'number', 'sets it']};
 var ESP_MOD = {yeelock: 'Xiaomi Yeelock locks over Bluetooth - several on one gateway',
-               led: 'The board’s RGB LED: off, a status signal, or a colour set from here'};
+               led: 'The board’s RGB LED: off, a status signal, or a colour set from here',
+               // (5.60, PROTOCOL.md 11.3) what each module is for, when its firmware does not say
+               blesense: 'Thermometers and plant sensors over Bluetooth, read passively',
+               blepresence: 'Tags and beacons a person carries: here while one is in range',
+               ir: 'Air conditioners and remotes: sends and learns infrared codes',
+               rf433: 'Remote sockets, doorbells and sensors on 433 MHz'};
+ESP_SVG.climate = '<rect x="3" y="5" width="18" height="8.5" rx="2"/><path d="M6.5 10.5h11"/><path d="M8 16.5c0 1.4-1 1.6-1 3M12 16.5c0 1.4-1 1.6-1 3M16 16.5c0 1.4-1 1.6-1 3"/>';
+ESP_SVG.snow = '<path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/><path d="M9.5 4.5 12 6.5l2.5-2M9.5 19.5 12 17.5l2.5 2"/>';
+ESP_SVG.flame = '<path d="M12 21a6 6 0 0 0 6-6c0-3.5-2.5-5.5-3.5-8-1 1.6-1.8 2.4-3 2.8C11.8 7 11 4.6 9 3c0 3.8-3 6.2-3 12a6 6 0 0 0 6 6z"/>';
+ESP_SVG.drop = '<path d="M12 3.5c3.2 4 5.5 7.1 5.5 10.2a5.5 5.5 0 0 1-11 0c0-3.1 2.3-6.2 5.5-10.2z"/>';
+ESP_SVG.fan = '<circle cx="12" cy="12" r="1.6"/><path d="M12 10.4c-.6-3.4.4-6.4 2.8-6.4 2.6 0 2.4 4.4-2.8 6.4zM13.4 12.8c2.7 2.2 3.8 5.2 1.8 6.4-2.2 1.3-4-2.7-1.8-6.4zM10.6 12.6c-3.3 1.2-6.4.5-6.6-1.9-.2-2.5 4.2-2.6 6.6 1.9z"/>';
+ESP_SVG.auto = '<path d="M5 19 10 5h4l5 14"/><path d="M7.5 13h9"/>';
+ESP_SVG.tag = '<path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1 1 0 0 1 0 1.4l-7.1 7.1a1 1 0 0 1-1.4 0z"/><circle cx="8" cy="8" r="1.5"/>';
+ESP_SVG.radio = '<path d="M5.5 18.5a9 9 0 0 1 0-13M18.5 5.5a9 9 0 0 1 0 13M8.5 15.5a4.8 4.8 0 0 1 0-7M15.5 8.5a4.8 4.8 0 0 1 0 7"/><circle cx="12" cy="12" r="1.3"/>';
+var ESP_MOD_IC = {yeelock: 'lock', led: 'bulb', blesense: 'sensor', blepresence: 'tag', ir: 'climate', rf433: 'radio'};
+var ESP_MODE_IC = {off: 'power', cool: 'snow', heat: 'flame', dry: 'drop', fan: 'fan', auto: 'auto', fan_only: 'fan', heat_cool: 'auto'};
 ESP_SVG.bulb = '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5 1.1 1.3 1.1 2.2h5c0-.9.5-1.7 1.1-2.2A6 6 0 0 0 12 3z"/>';
 /* (firmware 1.0.1) Identify: the gateway blinks its LED white/cyan for a few seconds - an
    operator's, like its other commands; there only when its hello says it can */
@@ -41872,6 +42067,8 @@ function espState(e) {
   }
   var icon = (ESP_TYPE[e.type] || ESP_TYPE.unknown)[1];
   if (v === null || v === undefined || v === '') return {word: '–', cls: 'dim', icon: icon};
+  // (5.60) a BLE tag: here or away
+  if (e.module === 'blepresence' && e.type === 'binary_sensor') return {word: v === true ? 'Here' : 'Away', cls: v === true ? 'ok' : 'dim', icon: 'tag'};
   if (typeof v === 'boolean') return {word: v ? 'On' : 'Off', cls: v ? 'ok' : 'dim', icon: icon};
   if (isNum(v)) return {word: fmt(v) + (e.unit ? ' ' + e.unit : ''), cls: '', icon: icon};
   var s = String(v);
@@ -42086,6 +42283,83 @@ function espSetBox(e) {
   w.appendChild(b);
   return w;
 }
+/* (5.60, PROTOCOL.md 11.2) an air conditioner, as a thermostat: on/off, its mode, the target
+   with − and +, its fan and swing - each sent at once as set:<attr>=<value>, drawn from the attrs it
+   described (their words, its range and step), nothing known here of a brand */
+function espClimateSend(e, action, b, words) {
+  withPin(words || (e.name + ': ' + action), '', function () {
+    zbusy(b, true);
+    return post('esp-command', {id: e.id, action: action, confirmed: true}).then(function (r) {
+      zbusy(b, false); return r.message || (e.name + ': ' + action);
+    }, function (x) { zbusy(b, false); throw x; });
+  });
+}
+function espClimateBox(e) {
+  var v = e.values || {}, attrs = {};
+  (e.attrs || []).forEach(function (a) { attrs[a.key] = a; });
+  var acts = e.actions || [], can = acts.indexOf('set') >= 0;
+  var mode = String(v.mode || e.value || 'off'), on = mode !== 'off';
+  var dis = !e.available || !!e.busy || !mayOperate();
+  var w = el('div', 'esp-clim' + (e.busy || (e.asked || {}).set ? ' esp-wait' : ''));
+  w.onclick = function (ev) { ev.stopPropagation(); };
+  var row = el('div', 'esp-clim-row');
+  var t = attrs.target;
+  if (t && can) {
+    var tg = el('div', 'esp-clim-tgt');
+    var step = isNum(t.step) && t.step > 0 ? t.step : 1, cur = isNum(v.target) ? v.target : null;
+    var minus = el('button', '', '\u2212'); minus.type = 'button'; minus.title = 'Target ' + step + ' lower';
+    var plus = el('button', '', '+'); plus.type = 'button'; plus.title = 'Target ' + step + ' higher';
+    var shownT = el('b', '', cur === null ? '–' : fmt(cur, step < 1 ? 1 : 0) + ' ' + (t.unit || '\u00b0C'));
+    shownT.title = 'The temperature it is set to' + (isNum(t.min) && isNum(t.max) ? ' (' + t.min + '\u2013' + t.max + ')' : '');
+    minus.disabled = dis || cur === null || (isNum(t.min) && cur <= t.min);
+    plus.disabled = dis || cur === null || (isNum(t.max) && cur >= t.max);
+    minus.onclick = function () { espClimateSend(e, 'set:target=' + (Math.round((cur - step) * 100) / 100), minus, e.name + ': target ' + (cur - step)); };
+    plus.onclick = function () { espClimateSend(e, 'set:target=' + (Math.round((cur + step) * 100) / 100), plus, e.name + ': target ' + (cur + step)); };
+    tg.appendChild(minus); tg.appendChild(shownT); tg.appendChild(plus);
+    row.appendChild(tg);
+  }
+  if (acts.indexOf('on') >= 0 || acts.indexOf('off') >= 0) {
+    var pow = el('button', 'esp-clim-pow' + (on ? ' on' : '')); pow.type = 'button';
+    pow.innerHTML = espSvg('power', 15) + '<span>' + (on ? 'On' : 'Off') + '</span>';
+    pow.title = on ? 'Switch it off' : 'Switch it on (in the mode it had)';
+    pow.disabled = dis || acts.indexOf(on ? 'off' : 'on') < 0;
+    pow.onclick = function () { espClimateSend(e, on ? 'off' : 'on', pow, (on ? 'Switch off ' : 'Switch on ') + e.name); };
+    row.appendChild(pow);
+  }
+  if (row.children.length) w.appendChild(row);
+  var m = attrs.mode;
+  if (m && can && (m.options || []).length) {
+    var ms = el('div', 'esp-clim-modes');
+    m.options.forEach(function (o) {
+      var b = el('button', 'esp-clim-mode m-' + o + (o === mode ? ' on' : '')); b.type = 'button';
+      b.innerHTML = espSvg(ESP_MODE_IC[o] || 'chip', 13) + '<span>' + esc(o.charAt(0).toUpperCase() + o.slice(1)) + '</span>';
+      b.title = 'Mode: ' + o;
+      b.disabled = dis || o === mode;
+      b.onclick = function () { espClimateSend(e, 'set:mode=' + o, b, e.name + ': mode ' + o); };
+      ms.appendChild(b);
+    });
+    w.appendChild(ms);
+  }
+  var sub = el('div', 'esp-clim-sub');
+  ['fan', 'swing'].concat(Object.keys(attrs).filter(function (k) { return ['mode', 'target', 'fan', 'swing'].indexOf(k) < 0 && (attrs[k].options || []).length; }))
+    .forEach(function (k) {
+      var a = attrs[k];
+      if (!a || !(a.options || []).length) return;
+      var lab = el('label', '');
+      lab.appendChild(el('span', '', (a.label && a.label.toLowerCase() !== k ? a.label : k.charAt(0).toUpperCase() + k.slice(1))));
+      var sel = el('select');
+      a.options.forEach(function (o) { var op = el('option', '', o); op.value = o; sel.appendChild(op); });
+      sel.value = v[k] === undefined || v[k] === null ? '' : String(v[k]);
+      sel.disabled = dis || !can;
+      sel.onchange = function () { espClimateSend(e, 'set:' + k + '=' + sel.value, sel, e.name + ': ' + k + ' ' + sel.value); };
+      lab.appendChild(sel);
+      sub.appendChild(lab);
+    });
+  var doing = {cool: 'cooling', heat: 'heating', dry: 'drying'}[mode];
+  if (doing && isNum(v.target)) sub.appendChild(el('span', 'esp-clim-doing', doing + ' to ' + fmt(v.target) + ' \u00b0C'));
+  if (sub.children.length) w.appendChild(sub);
+  return w;
+}
 /* the last thing done, as the second reading: "opened 2 min ago ✓", "wrong key ✗" */
 function espLastReading(e) {
   var last = e.last;
@@ -42105,7 +42379,19 @@ function espLastReading(e) {
 /* the big reading of a thing, by its type */
 function espMainReading(e) {
   var v = e.value, t = e.type;
+  if (e.gone && e.module_off) return espReading('module off', '', 'kept, with its history', 'esp-v dim');
   if (e.gone) return espReading('gone', '', 'not on the gateway any more', 'esp-v crit');
+  if (t === 'climate') {
+    // (5.60) an air conditioner: what it measures, else the target it holds, coloured by its mode
+    var cv = e.values || {}, mode = String(cv.mode || v || 'off');
+    var cls = mode === 'off' ? 'dim' : /heat/.test(mode) ? 'heat' : 'cool';
+    if (isNum(cv.current)) return espReading(fmt(cv.current, 1), '\u00b0C', 'measured', 'esp-v ' + cls);
+    return espReading(isNum(cv.target) ? fmt(cv.target, 1) : '–', isNum(cv.target) ? '\u00b0C' : '', 'target', 'esp-v ' + cls);
+  }
+  if (t === 'sensor' && isNum((e.values || {}).temperature)) {
+    // (5.60) a BLE thermometer: its value is its temperature
+    return espReading(fmt(e.values.temperature, 1), '\u00b0C', 'temperature', 'esp-v');
+  }
   if (t === 'lock') {
     var word = v === 'locked' ? 'locked' : v === 'unlocked' ? 'unlocked' : 'unknown';
     var r = espReading(e.busy ? 'working…' : word, '', 'lock', 'esp-v ' + (e.busy ? 'busy' : v === 'locked' ? 'ok' : v === 'unlocked' ? 'warn' : 'dim'));
@@ -42116,7 +42402,7 @@ function espMainReading(e) {
   if (t === 'switch' || t === 'binary_sensor') {
     var on = v === true || /^(on|true|1|open|yes|detected)$/i.test(String(v));
     var known = v !== null && v !== undefined && v !== '';
-    var words = t === 'switch' ? (on ? 'on' : 'off') : (on ? 'yes' : 'no');
+    var words = t === 'switch' ? (on ? 'on' : 'off') : e.module === 'blepresence' ? (on ? 'here' : 'away') : (on ? 'yes' : 'no');
     return espReading(known ? words : '–', '', t === 'switch' ? 'switch' : 'state', 'esp-v ' + (known ? (on ? (t === 'switch' ? 'ok' : 'info') : 'dim') : 'dim'));
   }
   if (t === 'button') {
@@ -42143,7 +42429,7 @@ function espEntityCard(d, st, e, g) {
   card.dataset.esp = e.id;
   var band = deviceBand(card);
   var offline = e.gone || d.availability === 'offline' || !e.gw_online;
-  var pill = e.gone ? ['crit', 'gone'] : offline ? ['crit', 'offline'] : !e.available ? ['warn', 'out of reach']
+  var pill = e.gone && e.module_off ? ['warn', 'module off'] : e.gone ? ['crit', 'gone'] : offline ? ['crit', 'offline'] : !e.available ? ['warn', 'out of reach']
     : (d.level === 'ok' ? ['ok', 'online'] : [d.level, d.level]);
   band.left.appendChild(el('span', 'tag ' + pill[0], pill[1]));
   band.left.appendChild(objMark(devRef(d), d.name));
@@ -42155,7 +42441,11 @@ function espEntityCard(d, st, e, g) {
   }
   var head = el('div', 'head');
   var icon = e.type === 'lock' ? (e.value === 'unlocked' ? 'unlock' : 'lock') : (ESP_TYPE[e.type] || ESP_TYPE.unknown)[1];
-  var art = el('span', 'esp-dev-art ' + (e.type === 'lock' && !e.gone ? (e.value === 'locked' ? 'ok' : e.value === 'unlocked' ? 'warn' : '') : ''));
+  var cmode = e.type === 'climate' ? String((e.values || {}).mode || e.value || 'off') : '';
+  var artCls = e.type === 'lock' && !e.gone ? (e.value === 'locked' ? 'ok' : e.value === 'unlocked' ? 'warn' : '')
+    : cmode && !e.gone ? (cmode === 'off' ? '' : /heat/.test(cmode) ? 'heat' : 'cool') : '';
+  if (cmode && cmode !== 'off' && ESP_MODE_IC[cmode]) icon = ESP_MODE_IC[cmode];
+  var art = el('span', 'esp-dev-art ' + artCls);
   art.innerHTML = espSvg(icon, 22);
   head.appendChild(art);
   var nm = el('div', 'nm');
@@ -42170,7 +42460,15 @@ function espEntityCard(d, st, e, g) {
   readings.appendChild(espMainReading(e));
   if (e.type === 'lock' && !e.gone) readings.appendChild(espLastReading(e));
   // what else it reports: its attrs beside the battery (that is in the footer), two at most
-  (e.attrs || []).filter(function (a) { return a.key !== 'battery'; }).slice(0, e.type === 'lock' ? 1 : 2).forEach(function (a) {
+  var bigKey = e.type === 'climate' ? (isNum((e.values || {}).current) ? 'current' : 'target')
+    : e.type === 'sensor' && isNum((e.values || {}).temperature) ? 'temperature' : null;
+  var others = (e.attrs || []).filter(function (a) {
+    // the battery is in the footer, the signal is the gateway's business, the climate's choices are its controls
+    return a.key !== 'battery' && a.key !== bigKey && !(e.type === 'climate' && a.key !== 'target')
+      && !(a.key === 'rssi' && (e.attrs || []).length > 2) && a.key !== 'last_seen';
+  });
+  if (e.type === 'climate' && bigKey === 'current' && isNum((e.values || {}).target)) others = [{key: 'target', label: 'target', unit: '\u00b0C'}];
+  others.slice(0, e.type === 'lock' ? 1 : 2).forEach(function (a) {
     var av = (e.values || {})[a.key];
     if (av === undefined || av === null) return;
     readings.appendChild(espReading(isNum(av) ? fmt(av) : typeof av === 'boolean' ? (av ? 'yes' : 'no') : String(av),
@@ -42193,6 +42491,10 @@ function espEntityCard(d, st, e, g) {
     list = list.filter(function (a) { return a !== 'on' && a !== 'off' && a !== 'toggle'; });
   }
   if ((e.type === 'number' || e.type === 'select') && list.indexOf('set') >= 0) acts.appendChild(espSetBox(e));
+  if (e.type === 'climate' && !e.gone) {
+    card.appendChild(espClimateBox(e));     // (5.60) its own controls, under its readings
+    list = [];
+  }
   list.filter(function (a) { return a !== 'refresh' && a !== 'set'; }).forEach(function (a) {
     acts.appendChild(espMiniBtn(e, a));
   });
@@ -42236,7 +42538,8 @@ function espEntityCard(d, st, e, g) {
   via.title = 'On the ESP32 gateway ' + e.gw_name + (g && g.online === false ? ' - offline' : '');
   foot.appendChild(via);
   var notes = (d.reasons || []).slice(), level = d.reasons && d.reasons.length ? (d.level === 'crit' ? 'crit' : 'warn') : '';
-  if (e.gone) { notes.push(e.gw_name + ' no longer has it' + (e.gone_at ? ' (since ' + stamp(e.gone_at) + ')' : '') + '. Its history is kept; Remove takes the device away.'); level = 'crit'; }
+  if (e.gone && e.module_off) { notes.push('Its module is switched off on ' + e.gw_name + (e.gone_at ? ' (since ' + stamp(e.gone_at) + ')' : '') + '. Kept with its history; it is back when the module is on again.'); level = 'warn'; }
+  else if (e.gone) { notes.push(e.gw_name + ' no longer has it' + (e.gone_at ? ' (since ' + stamp(e.gone_at) + ')' : '') + '. Its history is kept; Remove takes the device away.'); level = 'crit'; }
   else if (!e.gw_online) { notes.push('The gateway ' + e.gw_name + ' is not answering.'); level = 'crit'; }
   else if (!e.available) { notes.push(d.name + ' is out of the gateway’s reach.'); level = level || 'warn'; }
   footEnd(foot, ago(d.last_seen), notes, level);
@@ -42269,14 +42572,15 @@ function espGatewayCard(d, st, g) {
   var nm = el('div', 'nm');
   nm.appendChild(el('div', 'name', d.name));
   nm.appendChild(el('div', 'model mdl', 'ESP32 Gateway · ' + espModelName(g.model)));
-  var mods = (g.module_list || []).map(function (m) { return m.name + (m.version ? ' ' + m.version : ''); });
+  var mods = (g.module_list || []).filter(function (m) { return m.enabled !== false; }).map(function (m) { return m.name + (m.version ? ' ' + m.version : ''); });
   nm.appendChild(el('div', 'desc', mods.length ? mods.join(' · ') : 'no module detected yet'));
   head.appendChild(nm);
   card.appendChild(head);
   var readings = el('div', 'readings');
   readings.appendChild(espReading(on ? 'online' : !g.enabled ? 'off' : 'offline', '', 'gateway', 'esp-v ' + (on ? 'ok' : 'crit')));
+  var onMods = (g.module_list || []).filter(function (m) { return m.enabled !== false; }).length;
   readings.appendChild(espReading(String(g.entities || 0), '', (g.entities === 1 ? 'device' : 'devices') + ' · '
-    + (g.module_list || []).length + ' module' + ((g.module_list || []).length === 1 ? '' : 's'), '', false));
+    + onMods + ' module' + (onMods === 1 ? '' : 's') + ' on', '', false));
   card.appendChild(readings);
   // its firmware, how long it has been up and its clock: a line of facts under the readings
   var facts = el('div', 'esp-gw-facts');
@@ -42298,7 +42602,7 @@ function espGatewayCard(d, st, g) {
   if (ledb) card.appendChild(ledb);
   else if (g.identify) { var idw = el('div', 'esp-gw-acts'); idw.appendChild(espIdentifyBtn(g)); card.appendChild(idw); }
   var foot = el('div', 'foot dfoot');
-  var used = el('span', 'f-batt esp-gw-mods', (g.module_list || []).map(function (m) { return m.name + ' ' + m.used; }).join(' · ') || 'nothing detected');
+  var used = el('span', 'f-batt esp-gw-mods', (g.module_list || []).filter(function (m) { return m.enabled !== false; }).map(function (m) { return m.name + ' ' + m.used; }).join(' · ') || 'nothing detected');
   used.title = 'Its modules and how many of their things are devices here';
   foot.appendChild(used);
   if (isNum(g.rssi)) {
@@ -43137,15 +43441,21 @@ function espGwCard(g) {
     var head = el('div', 'section-head');
     var mfold = el('span', 'fold', open ? '▾' : '▸');
     head.appendChild(mfold);
-    var mic = el('span', 'esp-sec-ic'); mic.innerHTML = espSvg('chip', 15); head.appendChild(mic);
+    var off = m.enabled === false, restarting = !!m.restarting;
+    if (off) box.classList.add('esp-mod-off');
+    var mic = el('span', 'esp-sec-ic'); mic.innerHTML = espSvg(ESP_MOD_IC[m.id] || 'chip', 15); head.appendChild(mic);
     head.appendChild(el('span', 'section-name', m.name || m.id));
     if (m.version) head.appendChild(el('span', 'esp-tag', 'v' + m.version));
     var ents = m.entities || [];
     var gone = (g.gone || []).filter(function (x) { return x.module === m.id; });
     var usedN = ents.filter(function (e) { return e.used; }).length;
-    head.appendChild(el('span', 'section-count', ents.length + (ents.length === 1 ? ' device' : ' devices')
+    head.appendChild(el('span', 'section-count', off ? (gone.length ? gone.length + ' kept while off' : 'off')
+      : ents.length + (ents.length === 1 ? ' device' : ' devices')
       + (usedN < ents.length ? ' · ' + usedN + ' used' : '') + (gone.length ? ' · ' + gone.length + ' gone' : '')));
-    if (ESP_MOD[m.id]) head.appendChild(el('span', 'esp-mod-sub', ESP_MOD[m.id]));
+    var about = m.description || ESP_MOD[m.id];
+    if (about) { var sub = el('span', 'esp-mod-sub', about); sub.title = about; head.appendChild(sub); }
+    // (5.60, PROTOCOL.md 11.1) its switch: on or completely off, from here (a firmware of 1.1.0 or newer)
+    if (espModSwitchable(g)) head.appendChild(espModSwitch(g, m, off, restarting));
     head.onclick = function () {
       ESP.open[key] = !box.classList.contains('open');
       box.classList.toggle('open', ESP.open[key]);
@@ -43153,9 +43463,18 @@ function espGwCard(g) {
     };
     box.appendChild(head);
     var sb = el('div', 'section-body');
+    if (off || restarting) {
+      var on2 = el('div', 'esp-mod-offnote');
+      on2.innerHTML = espSvg(restarting ? 'refresh' : 'power', 15);
+      on2.appendChild(el('span', '', restarting ? g.name + ' is restarting to switch ' + (m.name || m.id) + (off ? ' on' : ' off')
+        + ' - its devices follow in a moment.'
+        : 'Switched off: it does not run, uses no radio and carries no device.' + (gone.length
+          ? ' Its devices below are kept, with their history, for when it is on again.' : '')));
+      sb.appendChild(on2);
+    }
     ents.forEach(function (e) { sb.appendChild(espEntRow(g, e, gwOn)); });
-    gone.forEach(function (x) { sb.appendChild(espEntRow(g, {id: x.id, name: x.name, shown: x.name, type: x.type, gone: true, at: x.at}, gwOn)); });
-    if (!ents.length && !gone.length) sb.appendChild(el('div', 'muted small', 'It carries nothing yet.'));
+    gone.forEach(function (x) { sb.appendChild(espEntRow(g, {id: x.id, name: x.name, shown: x.name, type: x.type, gone: true, at: x.at, module_off: x.module_off}, gwOn)); });
+    if (!ents.length && !gone.length && !off && !restarting) sb.appendChild(el('div', 'muted small', 'It carries nothing yet.'));
     box.appendChild(sb);
     secs.appendChild(box);
   });
@@ -43191,25 +43510,64 @@ function espGwCard(g) {
   card.appendChild(body);
   return card;
 }
+/* (5.60, PROTOCOL.md 11.1) a module on or off, from the tree: its section's "enabled" on the gateway.
+   A module that needs a restart for it says so ("reboot": true): shown as restarting until the
+   gateway has described itself again, then its devices are there, or kept and marked gone. */
+function espModSwitchable(g) {
+  var fw = (g.hello || {}).fw || (g.fw || {}).version || '';
+  return !!fw && espVerCmp(fw, '1.1.0') >= 0 && !!g.enabled && !g.cert_bad;
+}
+function espModSwitch(g, m, off, restarting) {
+  var w = el('span', 'esp-mod-sw');
+  w.onclick = function (ev) { ev.stopPropagation(); };
+  w.appendChild(el('span', 'esp-mod-st ' + (restarting ? 'busy' : off ? '' : 'on'), restarting ? 'restarting' : off ? 'off' : 'on'));
+  var sw = makeSwitch(!off, function (on, box) {
+    box.disabled = true;
+    espModuleSet(g, m, on).then(null, function () { box.checked = !on; box.disabled = false; });
+  }, {disabled: restarting || g.online === false,
+      title: (off ? 'Switch ' : 'Switch off ') + (m.name || m.id) + (off ? ' on' : ' - its devices are kept, marked gone')});
+  sw.classList.add('esp-mod-swi');
+  sw.dataset.module = m.id;
+  w.appendChild(sw);
+  return w;
+}
+function espModuleSet(g, m, on) {
+  var name = m.name || m.id;
+  return new Promise(function (done, fail) {
+    espGo((on ? 'Switch on ' : 'Switch off ') + name + ' on ' + g.name, '', function () {
+      return post('esp-admin', {action: 'module', id: g.id, module: m.id, on: on}).then(function (r) {
+        // the restart it makes for it: asked again until it has described itself anew
+        if (r.reboot) [1500, 3000, 5000, 8000, 12000, 20000].forEach(function (t) { setTimeout(function () { loadEsp(true); }, t); });
+        loadEsp(true);
+        done(r);
+        return r.message || (name + (on ? ' switched on' : ' switched off'));
+      }, function (e) { fail(e); throw e; });
+    });
+  });
+}
 /* one thing of a module, under the module: its type's icon, its name and type, its state and
    battery, whether it is used (a device of the house), Test (a harmless action: refresh), and
    Remove for one the gateway does not have any more */
 function espEntRow(g, e, gwOn) {
-  var row = el('div', 'esp-ent' + (e.gone ? ' gone' : e.used ? '' : ' unused'));
+  var row = el('div', 'esp-ent' + (e.gone ? ' gone' + (e.module_off ? ' kept' : '') : e.used ? '' : ' unused'));
   row.dataset.entity = e.id;
   var tp = ESP_TYPE[e.type] || ESP_TYPE.unknown;
+  if (e.module === 'blepresence' && e.type === 'binary_sensor') tp = ['BLE tag', 'tag'];     // (5.60)
   var ic = e.type === 'lock' && e.state && e.state.value === 'unlocked' ? 'unlock' : tp[1];
   row.appendChild(espIcon(ic, 16));
   var en = el('span', 'esp-ent-n');
   en.appendChild(el('b', '', e.shown || e.name));
-  en.appendChild(el('span', '', tp[0] + (e.gone ? ' · gone from the gateway' + (e.at ? ' ' + ago(e.at) : '')
+  en.appendChild(el('span', '', tp[0] + (e.gone && e.module_off ? ' · kept while its module is off' + (e.at ? ', since ' + ago(e.at) : '')
+    : e.gone ? ' · gone from the gateway' + (e.at ? ' ' + ago(e.at) : '')
     : e.used ? '' : ' · not used - no device, no card')));
   row.appendChild(en);
   if (e.gone) {
-    row.appendChild(el('span', 'esp-ent-v off', 'Gone'));
+    row.appendChild(el('span', 'esp-ent-v off', e.module_off ? 'Module off' : 'Gone'));
   } else {
-    var sv = e.state ? espState({type: e.type, value: e.state.value, busy: e.state.busy, available: e.state.available,
-                                 gw_online: gwOn, unit: e.unit}) : null;
+    var sa = (e.state && e.state.attrs) || {};
+    var sv = e.state ? espState({type: e.type, value: isNum(sa.temperature) ? sa.temperature : e.state.value, busy: e.state.busy,
+                                 available: e.state.available, gw_online: gwOn, module: e.module,
+                                 unit: isNum(sa.temperature) ? '\u00b0C' : e.unit}) : null;
     row.appendChild(el('span', 'esp-ent-v ' + (sv ? sv.cls : 'dim'), sv ? sv.word : '–'));
     if (e.state && e.state.attrs && isNum(e.state.attrs.battery)) row.appendChild(espBattery(e.state.attrs.battery));
   }
@@ -43786,9 +44144,9 @@ function espCfgInput(f, onChange) {
     i = zSecret(f.secret_set ? 'set ••' + (f.secret_hint || '') + ' - type to change' : 'not set - type to set');
     i._get = function () { return i.value; };
   } else if (f.type === 'list') {
-    i = el('textarea', 'espcfg-list'); i.rows = Math.max(2, Math.min(5, (f.value || []).length + 1));
-    i.value = (f.value || []).join('\n'); i.placeholder = 'one per line';
-    i._get = function () { return i.value.split(/[\n,]/).map(function (x) { return x.trim(); }).filter(Boolean); };
+    return espCfgChips(f, onChange);                // (5.60) words as chips: added with Enter, taken off with ×
+  } else if (f.type === 'objects') {
+    return espCfgObjects(f, onChange);              // (5.60) a list of objects, item by item
   } else if (f.type === 'number') {
     i = el('input', 'espcfg-num'); i.type = 'number'; i.value = f.value === null || f.value === undefined ? '' : f.value;
     if (f.min !== undefined) i.min = f.min; if (f.max !== undefined) i.max = f.max; i.step = f.step || 'any';
@@ -43801,6 +44159,155 @@ function espCfgInput(f, onChange) {
   return i;
 }
 function espCfgSame(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+/* (5.60) a list of words (NTP servers, a tag list): one chip each, a box to add the next */
+function espCfgChips(f, onChange) {
+  var w = el('div', 'espcfg-chips');
+  var vals = (f.value || []).slice();
+  var most = f.max_items || 32;
+  var box = el('input'); box.type = 'text'; box.autocomplete = 'off'; box.spellcheck = false;
+  if (f.max_len) box.maxLength = f.max_len;
+  var paint = function () {
+    Array.prototype.slice.call(w.querySelectorAll('.espcfg-chip')).forEach(function (c) { c.remove(); });
+    vals.forEach(function (v, i) {
+      var c = el('span', 'espcfg-chip');
+      c.appendChild(el('span', '', v)); c.title = v;
+      var x = el('button', '', '\u00d7'); x.type = 'button'; x.title = 'Take ' + v + ' off';
+      x.onclick = function () { vals.splice(i, 1); paint(); onChange(); };
+      c.appendChild(x);
+      w.insertBefore(c, box);
+    });
+    box.placeholder = vals.length >= most ? 'full (' + most + ')' : vals.length ? 'add another…' : 'type, then Enter';
+    box.disabled = vals.length >= most;
+  };
+  var take = function () {
+    var parts = box.value.split(/[,\n]/).map(function (x) { return x.trim(); }).filter(Boolean);
+    if (!parts.length) return false;
+    parts.forEach(function (x) { if (vals.indexOf(x) < 0 && vals.length < most) vals.push(x); });
+    box.value = ''; paint(); onChange();
+    return true;
+  };
+  box.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' || ev.key === ',') { take(); ev.preventDefault(); }
+    else if (ev.key === 'Backspace' && !box.value && vals.length) { vals.pop(); paint(); onChange(); }
+  });
+  box.addEventListener('blur', take);
+  w.onclick = function (ev) { if (ev.target === w) box.focus(); };
+  w.appendChild(box);
+  paint();
+  w._input = box;
+  w._get = function () {
+    var extra = box.value.split(/[,\n]/).map(function (x) { return x.trim(); }).filter(function (x) { return x && vals.indexOf(x) < 0; });
+    return vals.concat(extra);
+  };
+  return w;
+}
+/* (5.60, PROTOCOL.md 11.5) a list of objects - a module's sensors, tags, AC units, learned codes:
+   one card per item with its item_fields side by side; added (when the gateway lets it), edited and
+   removed here, saved as a whole. A read-only field (a learned code) is shown, and kept as it was:
+   each item it had goes back with its place in the list it came from (_was). */
+function espCfgObjects(f, onChange) {
+  var w = el('div', 'espcfg-objs');
+  var fields = f.item_fields || [];
+  var most = f.max_items || 64;
+  var word = f.item_label || 'item';
+  var items = (f.value || []).map(function (it, i) { return {v: Object.assign({}, it), was: i}; });
+  var list = el('div', 'espcfg-obj-list');
+  w.appendChild(list);
+  var foot = el('div', 'espcfg-obj-foot');
+  var add = null;
+  var shown = function (sf, v) {
+    if (v === undefined || v === null || v === '') return '–';
+    if (Array.isArray(v)) return v.join(', ');
+    if (typeof v === 'boolean') return v ? 'yes' : 'no';
+    return String(v) + (sf.unit ? ' ' + sf.unit : '');
+  };
+  var count = el('span', 'espcfg-help');
+  var paint = function () {
+    list.innerHTML = '';
+    if (!items.length) list.appendChild(el('div', 'muted small espcfg-obj-none', f.can_add === false
+      ? 'None yet - they are learned on the gateway itself.' : 'None yet - Add ' + word + ' puts the first one here.'));
+    items.forEach(function (it, idx) {
+      var row = el('div', 'espcfg-obj' + (it.was === null ? ' new' : ''));
+      row.dataset.item = String(idx);
+      row.appendChild(el('span', 'espcfg-obj-n', String(idx + 1)));
+      var grid = el('div', 'espcfg-obj-fs');
+      fields.forEach(function (sf) {
+        var c = el('label', 'espcfg-obj-f');
+        c.appendChild(el('span', 'espcfg-obj-l', sf.label + (sf.unit && !sf.readonly ? ' (' + sf.unit + ')' : '')));
+        if (sf.readonly) {
+          var ro = el('span', 'esp-mono espcfg-obj-ro', shown(sf, it.v[sf.key]));
+          ro.title = sf.label + ': read only, as the gateway learned it';
+          c.appendChild(ro);
+        } else {
+          var cur = it.v[sf.key] !== undefined ? it.v[sf.key] : sf.default;
+          var inp = espCfgInput(Object.assign({}, sf, {value: cur}), function () { it.v[sf.key] = inp._get(); });
+          (inp._input || inp).dataset.field = sf.key;
+          if (sf.help) (inp._input || inp).title = sf.help;
+          c.appendChild(inp);
+        }
+        grid.appendChild(c);
+      });
+      row.appendChild(grid);
+      var rm = el('button', 'espcfg-obj-rm'); rm.type = 'button';
+      rm.innerHTML = espSvg('trash', 15);
+      rm.title = 'Remove this ' + word + (it.v.name ? ' (' + it.v.name + ')' : '');
+      rm.setAttribute('aria-label', rm.title);
+      rm.onclick = function () { items.splice(idx, 1); paint(); onChange(); };
+      row.appendChild(rm);
+      list.appendChild(row);
+    });
+    if (add) add.disabled = items.length >= most;
+    count.textContent = items.length + ' of at most ' + most
+      + (f.can_add === false ? ' · new ones are learned on the gateway; rename or remove them here' : '');
+  };
+  if (f.can_add !== false) {
+    add = el('button', 'btn cmd espcfg-obj-add'); add.type = 'button';
+    add.innerHTML = '<span style="font-size:16px;line-height:1;font-weight:700">+</span><span>Add ' + esc(word) + '</span>';
+    add.onclick = function () {
+      var v = {};
+      fields.forEach(function (sf) { if (!sf.readonly && sf.default !== undefined) v[sf.key] = sf.default; });
+      items.push({v: v, was: null});
+      paint(); onChange();
+      var last = list.lastElementChild && list.lastElementChild.querySelector('input, select');
+      if (last) try { last.focus(); } catch (e) {}
+    };
+    foot.appendChild(add);
+  }
+  foot.appendChild(count);
+  w.appendChild(foot);
+  paint();
+  w._get = function () {
+    return items.map(function (it) {
+      var o = {};
+      fields.forEach(function (sf) { if (!sf.readonly && it.v[sf.key] !== undefined) o[sf.key] = it.v[sf.key]; });
+      if (it.was !== null) o._was = it.was;
+      return o;
+    });
+  };
+  w._initial = JSON.stringify(w._get());
+  return w;
+}
+/* (5.60) the module's own switch, first and large in its section */
+function espCfgEnabled(C, s, f, inp, help) {
+  var mod = ((C.g.modules || []).filter(function (m) { return m.id === s.id; })[0]) || {};
+  var item = el('div', 'espcfg-f espcfg-enabled');
+  var ic = el('span', 'espcfg-en-ic'); ic.innerHTML = espSvg(ESP_MOD_IC[s.id] || 'power', 22);
+  item.appendChild(ic);
+  var t = el('div', 'espcfg-en-t');
+  var b = el('b', '');
+  var said = el('span', '', help || mod.description || ESP_MOD[s.id] || '');
+  t.appendChild(b); t.appendChild(said);
+  item.appendChild(t);
+  var paint = function () {
+    var on = !!inp._get(), was = !!f.value;
+    item.classList.toggle('on', on);
+    b.textContent = (mod.name || s.title) + (on ? ' is on' : ' is off') + (on !== was ? ' - when saved' : '');
+  };
+  inp.input.addEventListener('change', paint);
+  item.appendChild(inp);
+  paint();
+  return item;
+}
 function espConfigDialog(g, tab) {
   var C = {g: g, tab: tab || null, sections: null, error: null, gen: 0};
   ESP.cfg = C;
@@ -43826,7 +44333,7 @@ function espCfgPaint(C) {
   body.innerHTML = '';
   var tabs = el('div', 'espcfg-tabs');
   var secs = C.sections || [];
-  var all = secs.map(function (s) { return [s.id, s.title, ESP_CFG_IC[s.id] || 'gear']; })
+  var all = secs.map(function (s) { return [s.id, s.title, ESP_CFG_IC[s.id] || ESP_MOD_IC[s.id] || 'gear']; })
     .concat([['_actions', 'Actions', 'power'], ['_templates', 'Templates', 'layers']]);
   if (!C.tab || !all.some(function (x) { return x[0] === C.tab; })) C.tab = secs.length ? secs[0].id : '_actions';
   all.forEach(function (x) {
@@ -43858,10 +44365,12 @@ function espCfgSection(C, s, pane) {
     s.fields.forEach(function (f) {
       var v = inputs[f.key]._get();
       if (f.type === 'secret') { if (v) out[f.key] = v; return; }
+      if (f.type === 'objects') { if (JSON.stringify(v) !== inputs[f.key]._initial) out[f.key] = v; return; }
       if (!espCfgSame(v, f.value)) out[f.key] = v;
     });
     return out;
   };
+  var isModule = (C.g.modules || []).some(function (m) { return m.id === s.id; });
   var mark = function () {
     var n = Object.keys(changed()).length;
     save.disabled = !n;
@@ -43880,15 +44389,20 @@ function espCfgSection(C, s, pane) {
     inputs[f.key] = inp;
     item.appendChild(lab);
     var range = f.type === 'number' && (f.min !== undefined || f.max !== undefined)
-      ? (f.min !== undefined ? f.min : '…') + '–' + (f.max !== undefined ? f.max : '…') : '';
+      ? (f.min !== undefined ? f.min : '…') + '–' + (f.max !== undefined ? f.max : '…') + (f.unit ? ' ' + f.unit : '')
+      : f.type === 'number' && f.unit ? f.unit : '';
     var help = f.type === 'secret' ? 'Write-only: never shown, never kept by ZIGMon.' + (f.help ? ' ' + f.help : '')
       : [f.help, range].filter(Boolean).join(' · ');
-    if (f.type === 'bool') { var r = el('div', 'espcfg-boolrow'); r.appendChild(inp); r.appendChild(el('span', 'espcfg-help', help)); item.appendChild(r); }
+    if (f.key === 'enabled' && f.type === 'bool' && isModule) {
+      // (5.60, PROTOCOL.md 11.1) a module's switch: first, large, saying what it is for
+      item = espCfgEnabled(C, s, f, inp, f.help);
+      item.dataset.key = f.key;
+    } else if (f.type === 'bool') { var r = el('div', 'espcfg-boolrow'); r.appendChild(inp); r.appendChild(el('span', 'espcfg-help', help)); item.appendChild(r); }
     else { item.appendChild(inp); if (help) item.appendChild(el('div', 'espcfg-help', help)); }
     var err = el('div', 'espcfg-err');
     errs[f.key] = [item, err];
     item.appendChild(err);
-    grid.appendChild(item);
+    if (f.key === 'enabled' && isModule) grid.insertBefore(item, grid.firstChild); else grid.appendChild(item);
   });
   pane.appendChild(grid);
   var bar = el('div', 'espcfg-bar');
@@ -43905,8 +44419,13 @@ function espCfgSection(C, s, pane) {
       zbusy(save, true);
       return post('esp-admin', {action: 'config_set', id: C.g.id, section: s.id, values: vals}).then(function (r) {
         zbusy(save, false);
-        s.fields.forEach(function (f) { if (f.key in vals) { if (f.type === 'secret') { f.secret_set = true; f.secret_hint = String(vals[f.key]).slice(-2); } else f.value = vals[f.key]; } });
+        s.fields.forEach(function (f) { if (f.key in vals) { if (f.type === 'secret') { f.secret_set = true; f.secret_hint = String(vals[f.key]).slice(-2); } else if (f.type !== 'objects') f.value = vals[f.key]; } });
         if (r.pending && r.pending.revert_in) C.pending = {section: s.id, until: Date.now() + r.pending.revert_in * 1000, secs: r.pending.revert_in};
+        // (5.60) a list of objects, or a module switched: what the gateway keeps now, asked again
+        // (after the restart it makes for a module, once it is back)
+        var again = Object.keys(vals).some(function (k) { return k === 'enabled' || (s.fields.filter(function (f) { return f.key === k; })[0] || {}).type === 'objects'; });
+        if (again) espCfgReload(C, r.reboot ? 4000 : 0);
+        if (r.module || r.reboot) loadEsp(true);
         espCfgPaint(C);
         return r.message || 'saved';
       }, function (e) {
@@ -43926,6 +44445,15 @@ function espCfgSection(C, s, pane) {
     if (first) try { first.focus(); } catch (e) {}
   };
   mark();
+}
+function espCfgReload(C, after) {
+  setTimeout(function () {
+    if (ESP.cfg !== C) return;
+    post('esp-admin', {action: 'config_get', id: C.g.id}).then(function (r) {
+      if (ESP.cfg !== C || ZM.gen !== C.gen) return;
+      C.sections = r.sections || C.sections; espCfgPaint(C);
+    }, function () { if (after && after < 20000) espCfgReload(C, after * 2); });
+  }, after || 0);
 }
 /* the safe apply: the network change counted down, then the gateway asked what it kept */
 function espCfgCountdown(C) {
@@ -44006,7 +44534,9 @@ function espCfgBulkDialog(C, s, inputs) {
       box.onchange = function () { if (box.checked) pick[f.key] = true; else delete pick[f.key]; };
       row.appendChild(box);
       row.appendChild(el('b', '', f.label));
-      row.appendChild(el('span', 'esp-mono', f.type === 'secret' ? (v ? '•••• (typed)' : 'not typed') : Array.isArray(v) ? v.join(', ') : f.type === 'bool' ? (v ? 'on' : 'off') : String(v === '' ? '–' : v)));
+      row.appendChild(el('span', 'esp-mono', f.type === 'secret' ? (v ? '•••• (typed)' : 'not typed')
+        : f.type === 'objects' ? v.length + ' ' + (f.item_label || 'item') + (v.length === 1 ? '' : 's') + (v.length ? ': ' + v.map(function (x) { return x.name || '…'; }).join(', ') : '')
+        : Array.isArray(v) ? v.join(', ') : f.type === 'bool' ? (v ? 'on' : 'off') : String(v === '' ? '–' : v)));
       fl.appendChild(row);
     });
     body.appendChild(fl);

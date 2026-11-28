@@ -124,13 +124,20 @@
                         <TextBlock x:Name="HouseText" FontSize="12.5" Foreground="{StaticResource TextDimBrush}" Margin="0,2,0,0"
                                    TextTrimming="CharacterEllipsis" />
                     </StackPanel>
-                    <Button x:Name="NewButton" Grid.Column="1" Style="{StaticResource PrimaryButton}" Padding="12,7" Click="OnNew"
-                            ToolTip="Write a new message (Ctrl+N)" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE70F;" />
-                            <TextBlock Text="New" Margin="7,0,0,0" />
-                        </StackPanel>
-                    </Button>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <!-- (1.4.2) the contacts, in their own window -->
+                        <Button x:Name="ContactsButton" Style="{StaticResource GhostButton}" Padding="9,7" Margin="0,0,6,0" Click="OnContacts"
+                                ToolTip="Contacts (Ctrl+K)" AutomationProperties.Name="Contacts">
+                            <TextBlock Style="{StaticResource Glyph}" FontSize="13" Text="&#xE716;" />
+                        </Button>
+                        <Button x:Name="NewButton" Style="{StaticResource PrimaryButton}" Padding="12,7" Click="OnNew"
+                                ToolTip="Write a new message (Ctrl+N)" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE70F;" />
+                                <TextBlock Text="New" Margin="7,0,0,0" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                 </Grid>
 
                 <Grid Grid.Row="1" Margin="14,0,14,10">

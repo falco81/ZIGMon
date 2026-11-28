@@ -656,12 +656,23 @@ export class ActionView implements HubView {
     const pick = (re: RegExp) => keys.find((k) => re.test(k));
     const rk = pick(/^calling$/) ?? pick(/running/i) ?? pick(/demand/i) ?? pick(/heating/i) ?? pick(/valve/i);
     const run = rk !== undefined ? ([rk, st.attrs[rk]] as const) : undefined;
-    const heating = run ? run[1] === true || run[1] === "heat" || run[1] === "heating" || (typeof run[1] === "number" && run[1] > 0) : st.on === true;
+    let heating = run ? run[1] === true || run[1] === "heat" || run[1] === "heating" || (typeof run[1] === "number" && run[1] > 0) : st.on === true;
     let modeText = [mode ? strOf(st.attrs[mode.key]) : "", preset ? strOf(st.attrs[preset.key]) : ""].filter(Boolean).join(" · ");
+    // (1.3.2) an air conditioner (ZIGMon 5.60: an ESP32 gateway's climate): it heats only in heat, cools in
+    // cool and dry, and says its fan beside its mode ("Cool · fan auto")
+    let cooling = false;
+    if (mode && mode.values.includes("cool") && !run) {
+      const mv = strOf(st.attrs[mode.key]);
+      heating = st.on === true && /heat/i.test(mv) && !/cool/i.test(mv);
+      cooling = st.on === true && /^(cool|dry)$/i.test(mv);
+      const fan = enumAttr(it, /^fan/i);
+      const fv = fan ? strOf(st.attrs[fan.key]) : "";
+      modeText = [mv ? mv.charAt(0).toUpperCase() + mv.slice(1) : "", fv ? "fan " + fv : ""].filter(Boolean).join(" · ");
+    }
     const room = this.isRoom();
     if (room) modeText = this.roomModeWord();
     const m: ThermoModel = {
-      name: this.label(it), current, target, unit: sp?.unit || "°C", mode: modeText, heating: heating && st.online,
+      name: this.label(it), current, target, unit: sp?.unit || "°C", mode: modeText, heating: heating && st.online, cooling: cooling && st.online,
       min: sp?.min ?? 5, max: sp?.max ?? 30, online: st.online, hold: this.needsHold(it), allowed: it.allowed,
     };
     if (room) m.modeFirst = true;
@@ -671,6 +682,7 @@ export class ActionView implements HubView {
     if (typeof src === "string" && src) m.source = src;
     if (this.forced) {
       m.heating = this.forced === "on";
+      m.cooling = false;
       m.online = true;
     }
     return m;
@@ -1058,7 +1070,7 @@ export class ActionView implements HubView {
         // (1.3) the level is the temperature the key shows big, within the set point's range; the target is
         // marked on it (it was the target, under the current temperature); no temperature, no graph
         return {
-          ...base, name: m.name, icon: m.heating ? "flame" : "thermostat", accent: acc ?? (m.heating ? P.orange : P.info), active: m.heating, online: m.online,
+          ...base, name: m.name, icon: m.heating ? "flame" : m.cooling ? "snow" : "thermostat", accent: acc ?? (m.heating ? P.orange : P.info), active: m.heating || !!m.cooling, online: m.online,
           state: fmtTemp(m.current), unit: m.current !== null ? m.unit : "", detail: m.target !== null ? "→ " + fmtTemp(m.target) + u : "", mode: m.mode,
           level: levelIn(m.current, m.min, m.max), mark: levelIn(m.target, m.min, m.max),
           series: m.current !== null ? m.history ?? [] : [], target: m.target, scale: { unit: m.unit },

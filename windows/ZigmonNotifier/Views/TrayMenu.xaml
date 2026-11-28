@@ -122,6 +122,19 @@
                             </Border>
                         </Grid>
                     </Button>
+                    <!-- (1.4.2) ZIGMon's contacts: to look through, and with "Contacts: edit" to change -->
+                    <Button x:Name="ContactsRow" Style="{StaticResource MenuRow}" Click="OnContacts">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE716;" />
+                            <TextBlock Grid.Column="1" Text="Contacts&#x2026;" VerticalAlignment="Center" />
+                            <TextBlock x:Name="ContactsNote" Grid.Column="2" Style="{StaticResource RowNote}" />
+                        </Grid>
+                    </Button>
                 </StackPanel>
 
                 <Border Style="{StaticResource Rule}" />

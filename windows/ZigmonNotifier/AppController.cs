@@ -34,6 +34,7 @@ internal sealed class AppController : IDisposable
     private SensorsWindow? _sensorsWindow;
     private AlertSettingsWindow? _alertSettingsWindow;
     private MessagesWindow? _messagesWindow;
+    private ContactsWindow? _contactsWindow;
     private SmsPermissions _sms = SmsPermissions.None;
     /// <summary>Thread key → SMS that came in there since it was last looked at.</summary>
     private readonly Dictionary<string, int> _unread = new(StringComparer.Ordinal);
@@ -301,12 +302,103 @@ internal sealed class AppController : IDisposable
             var book = await client.GetContactsAsync(CancellationToken.None);
             if (!ReferenceEquals(client, _client)) return;
             Contacts = book;
+            ContactsProblem = null;
+            ContactsReadAt = DateTimeOffset.UtcNow;
         }
         catch (Exception ex)
         {
-            Log("contacts: " + (ex is ZigmonException z ? z.Kind.ToString() : ex.GetType().Name));
+            ContactsProblem = "The contacts could not be read" + (ex is ZigmonException z ? ": " + z.Message : " just now.");
+            Log("contacts: " + (ex is ZigmonException zz ? zz.Kind.ToString() : ex.GetType().Name));
         }
         SmsChanged?.Invoke();
+    }
+
+    // ---- (1.4.2) the contacts changed from here: ZIGMon 5.60, sms.contacts_edit ----------------------
+
+    /// <summary>Why the contacts could not be read last time, or null.</summary>
+    public string? ContactsProblem { get; private set; }
+    public DateTimeOffset? ContactsReadAt { get; private set; }
+
+    /// <summary>A new contact, or a change to one. ZIGMon's answer carries the whole book: it is taken at once.</summary>
+    public Task<ContactEditResult> SaveContactAsync(WireContact c) => ContactsChangeAsync("contact save", (cl, ct) => cl.SaveContactAsync(c, ct));
+
+    public Task<ContactEditResult> DeleteContactAsync(string id) => ContactsChangeAsync("contact delete", (cl, ct) => cl.DeleteContactAsync(id, ct));
+
+    /// <summary>An import: dry for the preview (nothing changes), else done.</summary>
+    public Task<ContactEditResult> ImportContactsAsync(string format, string text, string mode, bool dry) =>
+        ContactsChangeAsync(dry ? "contacts preview" : "contacts import", (cl, ct) => cl.ImportContactsAsync(format, text, mode, dry, ct));
+
+    /// <summary>The contacts as a file (vCard or CSV), or null with why.</summary>
+    public async Task<(byte[]? Bytes, string? Problem)> ExportContactsAsync(string format)
+    {
+        var client = _client;
+        if (client is null || Status.State != ConnectionState.Connected) return (null, "Not connected to ZIGMon just now.");
+        try
+        {
+            return (await client.ExportContactsAsync(format, CancellationToken.None), null);
+        }
+        catch (ZigmonException ex)
+        {
+            Log("contacts export: " + ex.Kind);
+            if (ex.Status == 403) LookAtPermissions(TimeSpan.Zero);
+            return (null, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            Log("contacts export: " + ex.GetType().Name);
+            return (null, "The contacts could not be exported just now.");
+        }
+    }
+
+    private async Task<ContactEditResult> ContactsChangeAsync(string what, Func<ZigmonClient, CancellationToken, Task<ContactEditResult>> call)
+    {
+        var client = _client;
+        if (client is null || Status.State != ConnectionState.Connected)
+            return new ContactEditResult(false, "Not connected to ZIGMon just now - nothing was changed.", Status: 0);
+        if (!_sms.ContactsEdit)
+            return new ContactEditResult(false, _sms.ContactsLockedReason(edit: true) ?? "Not allowed.", Status: 403);
+        ContactEditResult r;
+        try
+        {
+            r = await call(client, CancellationToken.None);
+        }
+        catch (ZigmonException ex)
+        {
+            Log(what + ": " + ex.Kind); // never a name or a number
+            r = new ContactEditResult(false, ex.Message, Status: ex.Status ?? 0);
+        }
+        catch (Exception ex)
+        {
+            Log(what + ": " + ex.GetType().Name);
+            r = new ContactEditResult(false, "ZIGMon could not be asked just now.", Status: 0);
+        }
+        if (!ReferenceEquals(client, _client)) return r;
+        if (r.Ok && r.Book is { } book)
+        {
+            Contacts = book;
+            ContactsProblem = null;
+            ContactsReadAt = DateTimeOffset.UtcNow;
+            SmsChanged?.Invoke();
+        }
+        else if (!r.Ok) Log(what + ": refused " + r.Status);
+        // taken away in ZIGMon meanwhile: what this key may do is asked again, and the windows follow
+        if (r.NotAllowed) LookAtPermissions(TimeSpan.Zero);
+        return r;
+    }
+
+    /// <summary>(1.4.2) The Contacts window: every contact, and (with contacts_edit) the editor, import and export.</summary>
+    public void ShowContacts(string? contactId = null)
+    {
+        if (_contactsWindow is null)
+        {
+            var w = new ContactsWindow(this);
+            w.Closed += (_, _) => { if (ReferenceEquals(_contactsWindow, w)) _contactsWindow = null; };
+            _contactsWindow = w;
+            w.Show();
+            _ = RefreshContactsAsync();
+        }
+        if (contactId is not null) _contactsWindow.Open(contactId);
+        BringForward(_contactsWindow);
     }
 
     /// <summary>
@@ -877,6 +969,7 @@ internal sealed class AppController : IDisposable
         _sensorsWindow?.Close();
         _alertSettingsWindow?.Close();
         _messagesWindow?.Close();
+        _contactsWindow?.Close();
         _tray.Dispose();
     }
 }

@@ -209,10 +209,10 @@ bool render2(uint8_t mode2, const Identify& id, const StatusIn& in, uint32_t now
 }
 
 // ---- the pin finder ----------------------------------------------------------------------------------------
-bool PinFinder::start(uint32_t nowMs, Target t, int rgbPin) {
+bool PinFinder::start(uint32_t nowMs, Target t, int rgbPin, bool (*taken)(int pin)) {
   n_ = 0;
   for (int p = 0; p < 64 && n_ < MAX_PINS; p++)
-    if (!pin2Problem(p, t, rgbPin)) pins_[n_++] = (int8_t)p;
+    if (!pin2Problem(p, t, rgbPin) && !(taken && taken(p))) pins_[n_++] = (int8_t)p;
   on_ = n_ > 0;
   start_ = nowMs;
   return on_;

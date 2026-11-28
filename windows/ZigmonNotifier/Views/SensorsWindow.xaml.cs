@@ -23,6 +23,7 @@ public partial class SensorsWindow : Window
         InitializeComponent();
         Ui.ApplyIcon(this);
         _app = app;
+        WindowPlacer.Attach(this, WindowPlacement.Sensors, app); // (1.4.2) where it was, on which monitor
         _view = CollectionViewSource.GetDefaultView(_rows);
         _view.Filter = o => _filter.Length == 0 || o is SensorRow r && _filter.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(r.Search.Contains);
         List.ItemsSource = _view;

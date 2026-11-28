@@ -1,0 +1,55 @@
+// ZIGMon ESP32 Gateway - the shared passive BLE scanner (firmware 1.1.0, PROTOCOL.md 11.3/11.4).
+//
+// One scanner feeds every module that listens to advertisements (`blesense`, `blepresence`):
+//  - it runs on the BLE task (core_ble.h) between jobs, passive (it never asks for a scan
+//    response, so the sensors' batteries don't pay for it), continuously or duty-cycled;
+//  - a job (a Yeelock command, its scan) always comes first: the scan stops for it and starts
+//    again once the job queue is empty;
+//  - NimBLE's callback (on NimBLE's host task) only copies the advertisement into a small queue -
+//    no allocation, no parsing, no lock; the BLE task then hands each one to the listeners,
+//    with the gateway lock held;
+//  - while it is not wanted (no listener, no learn scan) nothing runs: no queue, no wake-ups.
+// NimBLE-Arduino 1.4 and 2.x through core_nimble.h.
+#pragma once
+
+#include <Arduino.h>
+
+#include "ble_adv.h"
+
+namespace gw {
+namespace blescan {
+
+class Listener {
+ public:
+  virtual ~Listener() {}
+  // One advertisement, on the BLE task, with the gateway lock held. Keep it short.
+  virtual void onAdvert(const bleadv::Advert& a, uint32_t nowMs) = 0;
+};
+
+static const size_t MAX_LISTENERS = 4;
+
+// With the gateway lock. Scans windowS seconds every periodS (periodS <= windowS: all the time).
+// A listener already subscribed gets the new duty. False when the table is full.
+bool subscribe(Listener* l, uint16_t windowS, uint16_t periodS);
+void unsubscribe(Listener* l);
+// A learn scan: all the time for `seconds` (at most 120), whatever the duty.
+void learn(uint16_t seconds);
+uint32_t learnLeftS();
+
+struct Stats {
+  bool scanning;          // the radio listens now
+  bool wanted;            // a listener or a learn scan
+  uint16_t windowS, periodS;   // the duty in effect (window == period: continuous)
+  uint8_t listeners;
+  uint32_t adverts;       // handed to the listeners since boot
+  uint32_t dropped;       // lost because the queue was full
+};
+Stats stats();
+
+// ---- for core_ble.cpp (the BLE task) ------------------------------------------------------------
+uint32_t idleWaitMs();    // how long the task may wait for a job: 0xFFFFFFFF = until one comes
+void tick();              // the duty, and the advertisements to the listeners
+void beforeJob();         // stops the scan and gives NimBLE's scan back as a job expects it
+
+}  // namespace blescan
+}  // namespace gw

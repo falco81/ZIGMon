@@ -1,4 +1,4 @@
-# ZIGMon Notifier 1.4.1 (Windows)
+# ZIGMon Notifier 1.4.2 (Windows)
 
 A small tray app for Windows 10 and 11. It sits next to the clock, watches the
 ZIGMon sensors you choose, and when one of them triggers (motion, a door opened,
@@ -11,6 +11,12 @@ From 1.4.0 (with ZIGMon 5.59.4) it also does **SMS**: a card pops up when an
 SMS comes in, with Reply; **Messages** lists the conversations and writes new
 SMS to the contacts kept in ZIGMon; and a **Stream Deck** key can make it show
 the latest SMS or open a new message. See "SMS and the Stream Deck" below.
+
+From 1.4.2 (with ZIGMon 5.60) a **Contacts** window looks through ZIGMon's
+contacts and - where an administrator allows it - adds, changes, deletes,
+imports and exports them, as ZIGMon's own page does. See "Contacts" below.
+And every window remembers its size, its position, whether it was maximised
+and on which monitor (see "Windows remember where they were").
 
 ## Install
 
@@ -114,6 +120,17 @@ every card in the stack is simpler, and is what was asked for.
   taskbar button flashes; with "Bring to front and take focus" they also take
   the focus.
 * Starting the exe a second time just opens the running one.
+* **Windows remember where they were** (1.4.2): Messages, Contacts, Alert
+  settings, Watched sensors and Connection open again with the size and at the
+  place they were left, maximised if they were, on the same monitor - also
+  across monitors of different scaling (125 %, 150 % ...). If that monitor is no
+  longer connected, or the window would be mostly off-screen, it opens on the
+  monitor under the mouse (else the main one), fully inside it, its size kept
+  where it fits; never smaller than its minimum. Kept in `settings.json` under
+  `windows`, a moment after a window is moved or resized and when it closes;
+  a minimised window is never saved as minimised. The pop-up cards (alerts,
+  SMS) are not: they follow the monitor chosen in Alert settings, and the small
+  questions (Delete …?) open over the window they belong to.
 * **Test alert from ZIGMon** (1.3.0): Settings → Messages → Desktop app has a
   **Test alert** button on each key. The computer holding that key shows a
   "Test alert" at once, whatever it watches, pauses or mutes (an event of kind
@@ -185,6 +202,58 @@ with an older ZIGMon (no `sms` in hello) every SMS feature stays hidden.
   a file or a log; the app keeps them in memory while it runs. (What was deleted
   is kept as hashes and message ids only, see Delete above.)
 
+## Contacts (1.4.2)
+
+Tray menu → **Contacts…**, or in Messages the contacts button (Ctrl+K), or a
+conversation's right-click → Open contact. Needs the key's **Contacts**
+permission to look (ZIGMon 5.59.4), and **Contacts: edit** to change anything
+(ZIGMon 5.60: Settings → Messages → Desktop app → the key → *Contacts: edit*,
+off by default; switching it on switches *Contacts* on too). Without it the
+window is read-only and says, dimmed at the top, what to switch on - as the SMS
+rows of the tray menu do.
+
+* **Find**: the search (Ctrl+F) ignores accents and case ("novakova" finds
+  Nováková) and looks in the names, groups, notes and labels; three digits or
+  more find a number however it is written (+420 777 …, 777123…). The chips
+  under it filter by **Everybody**, **Favourites** and each **group**, each with
+  how many it has. The names are in Czech order (Č after C, Ch after H).
+* **Cards or a list** (the two buttons at the top; remembered): each contact
+  with a round avatar of its initials, coloured by its name, the first number
+  and its label, "+2 more", the group as a coloured tag, the note's first line
+  and a star for a favourite. The list puts a letter over each run of names.
+* **The editor** opens at the side (Enter, a double-click, or New contact /
+  Ctrl+N): name (at most 80 characters), up to **5 numbers**, each with a label
+  - typing one suggests mobile, home, work, work mobile, main, other and the
+  labels the book already uses -, the **group** with the groups in use as
+  one-click chips, a **note** with its counter (200), and **Favourite**. It
+  checks what ZIGMon checks before it asks (a name, a phone number of 6-15
+  digits, a name no other contact has, the lengths) and says a problem beside
+  its field; ZIGMon's own answer is shown in its words. Save (Enter, Ctrl+S),
+  **Write SMS** (a new message to the contact, in Messages), **Delete** (asked
+  first: it deletes in ZIGMon, for everyone). Something written and not saved
+  is never thrown away without asking.
+* **Import** a `.vcf` or `.csv` file (from a phone, Google, Outlook, iCloud) by
+  the Import button or by **dropping it on the window**. ZIGMon reads it first
+  and nothing changes: the preview shows how many it would add, update, leave
+  as they are and skip, and a table of every row with *new / update / same /
+  skip* and why a row is skipped. **Merge** adds and brings up to date; nobody
+  is removed. **Replace** makes the file the whole book: the preview says in red
+  how many would be removed, and a question asks once more before it is done
+  (ZIGMon keeps the book as it was as one backup). At most 2 MB.
+* **Export** every contact to a file: vCard (.vcf) or CSV (Google's columns).
+* **Right-click** a contact (dark menus; Shift+F10 too): Write SMS, Edit,
+  Copy number (each number when it has several), Copy name, Favourite,
+  Delete…; the empty part: New contact, Import, Export, cards or list, Read
+  again (F5). **Del** deletes the chosen contact, **Enter** opens it.
+* **Live**: what is saved here comes back from ZIGMon with the whole book, so
+  the window, the To box of Messages and the names on the SMS follow at once;
+  the window also reads the book again when it comes to the front and every
+  2 minutes. If the permission is taken away meanwhile, the next change says
+  so and the window turns read-only.
+* Names and numbers are shown, never logged: ZIGMon writes only "contacts
+  changed from the desktop app '<key>' (1 added)" into its events, and the app
+  logs only that something was tried and how it ended.
+
 ## Security
 
 * **The key is read-only.** It can list the sensors it was given and receive
@@ -232,6 +301,10 @@ events of kind `sms` and of kind `deck` (key `sms`, what `last`|`compose`) in
 the wait; `GET do=sms&limit=N` (→ `/api/notifier/sms`), `GET do=contacts`
 (→ `/api/notifier/contacts`) and `POST do=sms-send` with
 `{"to": [...], "text": "...", "reply_to": "..."}` (→ `/api/notifier/sms/send`).
+1.4.2 adds (`PROTOCOL-SMS.md` section 2a, ZIGMon 5.60): `hello.sms.contacts_edit`;
+`POST do=contacts-save` with `{"action": "save"|"delete"|"import", ...}`
+(→ `POST /api/notifier/contacts`) and `GET do=contacts-export&format=vcf|csv`
+(→ `/api/notifier/contacts/export`, a download).
 The app long-polls `wait` (the server holds it up to 25 s; the client gives up at
 60 s), continues from each answer's `seq`, re-reads `sensors` on `reset` or a new
 `boot`, backs off 1, 2, 4 ... 60 s on errors, waits at least a minute on 429, and

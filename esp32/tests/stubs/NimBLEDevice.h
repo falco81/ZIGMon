@@ -1,4 +1,4 @@
-// stub: NimBLE-Arduino 1.4.x (NimBLEDevice, NimBLEScan, NimBLEClient, NimBLERemote*)
+// stub: NimBLE-Arduino 1.4.x (NimBLEDevice, NimBLEScan and its advertised-device callbacks, NimBLEClient, NimBLERemote*)
 #pragma once
 #include <stdint.h>
 #include <functional>
@@ -13,6 +13,7 @@ class NimBLEUUID {
   NimBLEUUID(uint16_t uuid);
   NimBLEUUID(const char* uuid);
   bool operator==(const NimBLEUUID& rhs) const;
+  std::string toString() const;
 };
 class NimBLEAddress {
  public:
@@ -20,6 +21,8 @@ class NimBLEAddress {
   NimBLEAddress(const std::string& stringAddress, uint8_t type = BLE_ADDR_PUBLIC);
   std::string toString() const;
   uint8_t getType() const;
+  const uint8_t* getNative() const;
+  operator uint64_t() const;
 };
 class NimBLEAttValue {
  public:
@@ -43,6 +46,7 @@ class NimBLERemoteCharacteristic {
 };
 class NimBLERemoteService {
  public:
+  NimBLEUUID getUUID();
   NimBLERemoteCharacteristic* getCharacteristic(const NimBLEUUID& uuid);
   std::vector<NimBLERemoteCharacteristic*>* getCharacteristics(bool refresh = false);
 };
@@ -62,6 +66,15 @@ class NimBLEAdvertisedDevice {
   std::string getName();
   int getRSSI();
   bool haveName();
+  uint8_t* getPayload();          // the advertisement (and scan response) as received
+  size_t getPayloadLength();
+  uint8_t getAddressType();
+};
+// 1.4: what a scan hands each advertisement to (setAdvertisedDeviceCallbacks)
+class NimBLEAdvertisedDeviceCallbacks {
+ public:
+  virtual ~NimBLEAdvertisedDeviceCallbacks() {}
+  virtual void onResult(NimBLEAdvertisedDevice* advertisedDevice) = 0;
 };
 class NimBLEScanResults {
  public:
@@ -76,6 +89,11 @@ class NimBLEScan {
   void setInterval(uint16_t intervalMSecs);
   void setWindow(uint16_t windowMSecs);
   void clearResults();
+  bool stop();
+  bool isScanning();
+  void setDuplicateFilter(bool enabled);
+  void setMaxResults(uint8_t maxResults);
+  void setAdvertisedDeviceCallbacks(NimBLEAdvertisedDeviceCallbacks* pAdvertisedDeviceCallbacks, bool wantDuplicates = false);
 };
 class NimBLEDevice {
  public:

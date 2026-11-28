@@ -8,6 +8,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 
+#include "core_blescan.h"
 #include "core_log.h"
 #include "core_memdiag.h"
 #include "core_net.h"
@@ -51,16 +52,64 @@ static void bringUp() {
   mem::selfCheck("after NimBLE started");
 }
 
+// (1.1.0) Between jobs the task runs the shared passive scan (core_blescan.h): it waits on its queue
+// only as long as the scan allows, and a job always comes first - the scan is stopped for it
+// (PROTOCOL.md 11.4) and picks up again once the queue is empty.
+// (1.1.0) what a job kept open for the next one (core_ble.h, hold())
+static ReleaseFn g_release = nullptr;
+static uint32_t g_holdUntil = 0;
+
+void hold(uint32_t ms, ReleaseFn release) {
+  if (g_release && g_release != release) releaseHeld();
+  if (!ms || !release) {
+    if (g_release == release) g_release = nullptr;
+    if (release) release();
+    return;
+  }
+  g_release = release;
+  g_holdUntil = (uint32_t)millis() + ms;
+}
+
+void releaseHeld() {
+  ReleaseFn r = g_release;
+  g_release = nullptr;
+  if (r) r();
+}
+
+bool holding() { return g_release != nullptr; }
+
 static void task(void*) {
   for (;;) {
     Job* j = nullptr;
-    if (xQueueReceive(g_q, &j, portMAX_DELAY) != pdTRUE || !j) continue;
-    g_running = true;
-    bringUp();
-    j->run();
-    delete j;
-    g_running = false;
+    uint32_t w = blescan::idleWaitMs();
+    if (g_release) {
+      int32_t left = (int32_t)(g_holdUntil - (uint32_t)millis());
+      uint32_t l = left > 0 ? (uint32_t)left : 0;
+      if (l < w) w = l;
+    }
+    TickType_t wait = w == 0xFFFFFFFFu ? portMAX_DELAY : pdMS_TO_TICKS(w);
+    if (xQueueReceive(g_q, &j, wait) == pdTRUE && j) {
+      // A command never waits behind the passive scan: it is stopped the moment a job arrives.
+      g_running = true;
+      bringUp();
+      blescan::beforeJob();
+      if (!j->keepsHold()) releaseHeld();
+      j->run();
+      delete j;
+      g_running = false;
+      continue;
+    }
+    if (g_release && (int32_t)((uint32_t)millis() - g_holdUntil) >= 0) releaseHeld();
+    if (!g_release) blescan::tick();   // also after a wake-up (a null job)
   }
+}
+
+void ensureUp() { bringUp(); }
+bool up() { return g_up; }
+
+void wake() {
+  Job* none = nullptr;
+  if (g_q) xQueueSend(g_q, &none, 0);
 }
 
 bool begin() {

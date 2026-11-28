@@ -1,0 +1,217 @@
+// ZIGMon ESP32 Gateway - the shared passive BLE scanner (see core_blescan.h).
+#include "core_blescan.h"
+
+#include <NimBLEDevice.h>
+#include "core_nimble.h"
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+
+#include "core_ble.h"
+#include "core_log.h"
+#include "core_sys.h"
+
+namespace gw {
+namespace blescan {
+
+namespace {
+
+const size_t QUEUE_LEN = 24;          // advertisements between two drains (every 50 ms at most)
+const uint32_t WAIT_MS = 50;          // the BLE task's wake-up while the scan is wanted
+const size_t DRAIN_MAX = 48;          // per wake-up, so a job never waits long
+const uint16_t SCAN_INTERVAL_MS = 100;  // the radio listens 40 ms of every 100 while scanning
+const uint16_t SCAN_WINDOW_MS = 40;     // (Wi-Fi shares the radio)
+
+struct Sub {
+  Listener* l;
+  uint16_t win, per;
+};
+
+// Under the gateway lock (written by subscribe/unsubscribe, read by tick)
+Sub g_subs[MAX_LISTENERS];
+volatile uint8_t g_nSubs = 0;
+volatile uint32_t g_learnUntil = 0;   // millis(); 0 = no learn scan
+
+// The BLE task's own
+QueueHandle_t g_q = nullptr;          // made the first time the scan is wanted, then kept
+bool g_scanning = false;
+bool g_haveCycle = false;
+uint32_t g_cycleStart = 0;
+uint16_t g_win = 0, g_per = 0;
+
+// NimBLE's host task -> the BLE task
+volatile bool g_accept = false;       // only our own passive scan's packets
+volatile uint32_t g_adverts = 0, g_dropped = 0;
+
+void onAdv(const uint8_t* data, size_t len, uint64_t addr, uint8_t type, int rssi) {
+  if (!g_accept || !g_q) return;
+  bleadv::Advert a;
+  for (int i = 0; i < 6; i++) a.mac[i] = (uint8_t)(addr >> (8 * (5 - i)));
+  a.addrType = type;
+  a.rssi = (int8_t)(rssi < -127 ? -127 : rssi > 127 ? 127 : rssi);
+  a.len = (uint8_t)(len > bleadv::ADV_MAX ? bleadv::ADV_MAX : len);
+  if (data && a.len) memcpy(a.data, data, a.len);
+  if (xQueueSend(g_q, &a, 0) != pdTRUE) g_dropped = g_dropped + 1;
+}
+
+nb::ScanSink<nb::ScanCbBase> g_sink(onAdv);
+
+bool learning(uint32_t now) {
+  uint32_t u = g_learnUntil;
+  return u && (int32_t)(u - now) > 0;
+}
+
+void stopScan() {
+  g_accept = false;
+  if (!ble::up()) { g_scanning = false; return; }
+  NimBLEScan* s = NimBLEDevice::getScan();
+  if (s->isScanning()) s->stop();
+  s->clearResults();
+  nb::maxResults(s, 0xFF);
+  g_scanning = false;
+}
+
+void startScan(uint32_t ms) {
+  ble::ensureUp();
+  NimBLEScan* s = NimBLEDevice::getScan();
+  nb::setSink(s, &g_sink);
+  s->setActiveScan(false);           // passive: no scan requests, no extra battery for the sensors
+  s->setInterval(SCAN_INTERVAL_MS);
+  s->setWindow(SCAN_WINDOW_MS);
+  s->setDuplicateFilter(false);      // every packet: the sensors repeat the same address
+  nb::maxResults(s, 0);              // keep nothing: the callback has it
+  g_accept = true;
+  g_scanning = nb::scanStart(s, ms);
+  if (!g_scanning) {
+    g_accept = false;
+    LOGW("blescan", "the passive scan did not start");
+  }
+}
+
+void drain() {
+  if (!g_q || !uxQueueMessagesWaiting(g_q)) return;
+  bleadv::Advert a;
+  uint32_t now = (uint32_t)millis();
+  Guard g;
+  for (size_t n = 0; n < DRAIN_MAX && xQueueReceive(g_q, &a, 0) == pdTRUE; n++) {
+    g_adverts = g_adverts + 1;
+    for (size_t i = 0; i < g_nSubs; i++) g_subs[i].l->onAdvert(a, now);
+  }
+}
+
+}  // namespace
+
+bool subscribe(Listener* l, uint16_t windowS, uint16_t periodS) {
+  if (!windowS) windowS = 1;
+  for (size_t i = 0; i < g_nSubs; i++)
+    if (g_subs[i].l == l) {
+      g_subs[i].win = windowS;
+      g_subs[i].per = periodS;
+      ble::wake();
+      return true;
+    }
+  if (g_nSubs >= MAX_LISTENERS) return false;
+  g_subs[g_nSubs] = Sub{l, windowS, periodS};
+  g_nSubs = (uint8_t)(g_nSubs + 1);
+  if (!ble::begin()) LOGE("blescan", "BLE is not available: no scan");
+  ble::wake();
+  return true;
+}
+
+void unsubscribe(Listener* l) {
+  for (size_t i = 0; i < g_nSubs; i++) {
+    if (g_subs[i].l != l) continue;
+    for (size_t k = i + 1; k < g_nSubs; k++) g_subs[k - 1] = g_subs[k];
+    g_nSubs = (uint8_t)(g_nSubs - 1);
+    break;
+  }
+  ble::wake();
+}
+
+void learn(uint16_t seconds) {
+  if (seconds > 120) seconds = 120;
+  uint32_t u = (uint32_t)millis() + seconds * 1000u;
+  g_learnUntil = u ? u : 1;
+  ble::begin();
+  ble::wake();
+}
+
+uint32_t learnLeftS() {
+  uint32_t now = (uint32_t)millis();
+  return learning(now) ? (g_learnUntil - now + 999) / 1000 : 0;
+}
+
+Stats stats() {
+  Stats s;
+  s.scanning = g_scanning;
+  s.wanted = g_nSubs > 0 || learning((uint32_t)millis());
+  s.windowS = g_win;
+  s.periodS = g_per;
+  s.listeners = g_nSubs;
+  s.adverts = g_adverts;
+  s.dropped = g_dropped;
+  return s;
+}
+
+uint32_t idleWaitMs() {
+  if (g_nSubs || g_scanning || learning((uint32_t)millis())) return WAIT_MS;
+  if (g_q && uxQueueMessagesWaiting(g_q)) return 0;
+  return 0xFFFFFFFFu;
+}
+
+void beforeJob() {
+  bool was = g_scanning;
+  stopScan();
+  if (was) g_haveCycle = false;   // the window a job cut short starts again after it
+  if (ble::up()) nb::maxResults(NimBLEDevice::getScan(), 0xFF);
+}
+
+void tick() {
+  uint32_t now = (uint32_t)millis();
+  bool learn = learning(now);
+  if (!learn && g_learnUntil) g_learnUntil = 0;
+  // the duty: the longest window and the shortest period any listener asked for
+  uint16_t win = 0, per = 0;
+  size_t n;
+  {
+    Guard g;
+    n = g_nSubs;
+    for (size_t i = 0; i < n; i++) {
+      if (g_subs[i].win > win) win = g_subs[i].win;
+      if (!per || g_subs[i].per < per) per = g_subs[i].per;
+    }
+  }
+  if (!n && !learn) {
+    if (g_scanning) {
+      stopScan();
+      LOGI("blescan", "passive scan stopped (no listener)");
+    }
+    g_haveCycle = false;
+    drain();
+    return;
+  }
+  if (!g_q) {
+    g_q = xQueueCreate(QUEUE_LEN, sizeof(bleadv::Advert));
+    if (!g_q) { LOGE("blescan", "no memory for the scan queue"); return; }
+  }
+  bool continuous = learn || per <= win;
+  if (win != g_win || per != g_per) {
+    g_win = win;
+    g_per = per;
+    if (n) LOGI("blescan", "passive scan: %s", continuous ? "all the time" : "duty-cycled");
+  }
+  if (g_scanning && !NimBLEDevice::getScan()->isScanning()) g_scanning = false;   // a timed scan ended
+  if (!g_scanning) {
+    if (continuous || !g_haveCycle || now - g_cycleStart >= (uint32_t)per * 1000u) {
+      g_cycleStart = now;
+      g_haveCycle = true;
+      startScan(continuous ? 0 : (uint32_t)win * 1000u);
+    }
+  } else if (!continuous && now - g_cycleStart >= (uint32_t)win * 1000u) {
+    stopScan();
+  }
+  drain();
+}
+
+}  // namespace blescan
+}  // namespace gw

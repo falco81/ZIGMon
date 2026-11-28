@@ -643,5 +643,153 @@ after 15 minutes without a packet.
 
 - The modules propose only safe GPIOs (the existing pin rules) and refuse a pin another module
   already uses.
+- (Firmware 1.1.0) The firmware keeps a **pin registry** (`core_pins.h`): each module records
+  the GPIOs it drives or reads while it runs (with a role: "IR send", "SCK", "RGB LED", ...), and
+  clears them when it stops. A module that is off holds no pins; its configured pins are checked
+  again when it is switched on (if one is taken by then, switching on is refused with
+  `"<key>: GPIO n is used by <module> (<role>)"`, and at boot it stays off with a log line). The
+  Status LED joins the registry (its pins are refused to the others, and its pin finder skips
+  pins in use). A receiver's data line may use the classic ESP32's input-only GPIO 34-39.
 - The BLE modules and Yeelock share NimBLE through the existing BLE task. Scanning is suspended
   during a lock job and resumed after it.
+
+### 11.5 Details pinned down for ZIGMon 5.60 (additive to 11.1-11.4)
+
+ZIGMon's side (and `test/mockesp_modules.py`, its fake of the four modules) does exactly this.
+
+1. **`describe`**: every module carries `"enabled": true|false` (on modules too), and may carry
+   `"description"` (one line, at most 160 characters) - ZIGMon shows it beside the module's switch.
+   A module that is off has `"entities": []`; ZIGMon keeps its devices, marked gone (their history
+   kept), and shows them again when the module is on and describes them.
+2. **The switch**: `POST /config {"section":"<module>","values":{"enabled":bool}}` (alone, or with
+   the section's other keys). When the change needs a restart, the answer is
+   `{"ok":true,"applied":{…},"pending":null,"reboot":true}`, sent before the gateway restarts about
+   1 s later (a new `boot`, as for `POST /system reboot`); a module switched at once answers without
+   `reboot` (or `"reboot": false`). ZIGMon describes the gateway again after either. Switching only
+   the `enabled` of a module whose firmware has no such field answers 400 `{"errors":{"enabled":…}}`
+   (ZIGMon says the firmware is older than 1.1.0).
+3. **The field type `objects`** in `GET /config`: a module's collection (sensors, tags, AC units,
+   learned codes) as a list of objects, each drawn from `item_fields`:
+
+   ```json
+   {"key":"devices","label":"Sensors","type":"objects","item_label":"sensor","max_items":16,
+    "can_add":true,"help":"…",
+    "item_fields":[{"key":"name","label":"Name","type":"text","max_len":40},
+                   {"key":"mac","label":"Address","type":"text","max_len":17},
+                   {"key":"kind","label":"Kind","type":"select","default":"pvvx",
+                    "options":[{"value":"pvvx","label":"PVVX"},{"value":"atc","label":"ATC"}]},
+                   {"key":"code","label":"Code","type":"text","readonly":true}],
+    "value":[{"name":"Living room","mac":"a4:c1:38:11:22:33","kind":"pvvx"}]}
+   ```
+
+   - An item field is `text`, `number`, `bool`, `select`, `ip` or `list` (no `secret`, no nesting),
+     with the keys of its type (`options`; `min`/`max`/`step`/`unit`; `max_len`; `max_items`), and
+     optionally `help`, `default` (the value a new item starts with) and `readonly` (shown, never
+     edited: a learned code, its protocol).
+   - `can_add: false`: new items only come from learning on the gateway; ZIGMon edits and removes.
+   - `item_label` names one item ("sensor", "AC unit", "code") on ZIGMon's Add button.
+   - **POST** sends the whole list: `{"values":{"devices":[{…},{…}]}}`, in its new order. Each item
+     that already existed comes back with its `readonly` fields exactly as GET gave them (the
+     gateway matches its items by them, so a collection whose identity matters has one: `id`, `mac`,
+     `code`); a new item has none. An item with `readonly` values the gateway does not know, under
+     `can_add: false`, is refused. Errors come per field key, the item named in the words:
+     `{"errors":{"devices":"item 2: not a MAC address"}}`.
+   - A `list` field (an array of strings) may carry `max_items` and `max_len` (each entry).
+   - A number field may carry `unit` (shown beside it).
+4. **Received codes** (11.3, with "report received codes" on): an event without `entity` and
+   without `state` (a ZIGMon before 5.60 skips it), with the module and the code:
+
+   ```json
+   {"seq":41,"what":"ir_received","module":"ir","at":1795900000,
+    "code":{"protocol":"NEC","bits":32,"value":"0x20DF10EF","name":"TV power"},"button":"ir.tv_power"}
+   {"seq":42,"what":"rf_received","module":"rf433","at":1795900003,
+    "code":{"protocol":"1","bits":24,"value":"5393","name":"Doorbell"},"sensor":"rf433.doorbell"}
+   ```
+
+   `code.value` is a string (IR: hex with `0x`; rc-switch: decimal). `code.name`, and `button` /
+   `sensor`, only when it matches a learned code. ZIGMon makes each a press of the module's
+   receiver (its device `esp:<gw>:<module>.received`), the word being `code.name`, else
+   `"<protocol> <value>"` - for its Buttons editor ("when the IR receiver hears TV power, …").
+   A sensor whose state changes because of the code says so in its own `state` event as well.
+5. **`climate`** (11.2): ZIGMon sends one attr per command, `{"attr":"mode","value":"cool"}`,
+   `{"attr":"target","value":22}` (a number, within the attr's `min`/`max`, on its `step`), and the
+   plain actions `on` / `off`; it reads `value` as the mode and the attrs `mode`, `target`, `fan`,
+   `swing` and `current`. An attr's `type: "select"` carries `options` (strings); `number` carries
+   `unit`, `min`, `max`, `step`.
+6. **`blesense`**: the entity's `value` is its `temperature` and the same number is in `attrs`;
+   ZIGMon records the attrs (temperature, humidity, battery…) as readings and not the value a second
+   time. `rssi` is the BLE signal of the sensor (not the gateway's Wi-Fi).
+7. **`blepresence`**: `value` is `true` (here) or `false` (away after "away after"); `available`
+   false only when the module cannot tell (its scan stopped). ZIGMon lets a person carry a tag:
+   home while it is here.
+
+### 11.6 `ir` and `rf433` in firmware 1.1.0 (additive to 11.5)
+
+1. **Off by default**, switched at once (no `reboot` in the answer): their entities appear
+   (`"added"` events) or go (`"removed"`). Each describes itself with `enabled` and a
+   `description`.
+2. **`ir` section** of `GET/POST /config`: `enabled`, `send_pin`, `recv_pin` (-1..48), `carrier`
+   (30-56 kHz, for raw codes), `report` (bool), and two `objects` fields:
+   - `ac_units` (`item_label` "AC unit", `can_add: true`, at most 6): `id` (readonly; a new unit
+     has none, it is made from the name), `name`, `brand` (select: the protocols the installed
+     IRremoteESP8266's `IRac` can send, as `typeToString` spells them), `model` (number, -1 = the
+     protocol's default), `min`, `max` (°C). The climate state of a unit is kept by its id.
+   - `buttons` (`item_label` "button", `can_add: false`, at most 40): `id`, `code` (readonly:
+     `PROTO:bits:0xVALUE`, `PROTO:state:<hex>` or `raw:<kHz>:#<n timings>`), `name`, `remote` (the
+     group). Left out = deleted.
+3. **`rf433` section**: `enabled`, `radio` (`cc1101` | `ook`), `sck`, `miso`, `mosi`, `csn`,
+   `gdo0`, `gdo2` (CC1101; `gdo2` optional), `tx_pin`, `rx_pin` (an OOK pair; either optional),
+   `freq_khz` (300000-928000; a CC1101 tunes 300-348, 387-464, 779-928 MHz), `repeat` (1-30),
+   `report` (bool, default true), and `codes` (`objects`, `item_label` "code", `can_add: false`,
+   at most 32): `id`, `kind` (`button` | `switch` | `sensor`), `code` (readonly, rc-switch's
+   `protocol:bits:value:pulse`; a switch `ON / OFF`), `name`, `hold_s` (a sensor's hold, 1-3600).
+4. **Entities.** `ir.<unit>`: `climate` as 11.2/11.5, actions `set`, `on`, `off` and (additive)
+   `resend` - the whole state again, to re-sync a unit changed with its own remote; `set` also
+   takes `{"values":{…}}`. No `current` (the module cannot measure it). Additive: the ENTITY's
+   `protocol` and `model`, the STATE attrs `power` (bool) and `last_mode` (the mode `on` returns
+   to). A `set` while the unit is off is kept and sent with the next `on`. `ir.<button>`: `button`,
+   `press`; the ENTITY carries `group` (its remote) when it has one. `rf433.<id>`: `button`
+   (`press`), `switch` (`on`/`off`, `value` assumed: the last code sent or heard; attr
+   `assumed: true`), `binary_sensor` (no actions; `value` true for `hold` s after its code; attrs
+   `last_seen`, `hold`). Commands answer 202 with a job; the frame goes out from the loop task and
+   the result event follows; 409 when 6 frames wait already or no transmitter is set.
+5. **Received codes** as 11.5.4. IR: an unknown protocol is `"UNKNOWN"`, its `value` a 32-bit hash
+   of the timings' shape (`0x` hex; the same code, the same hash). 433 MHz: `code.pulse` (µs) is
+   additive; a code of a learned switch carries `"switch":"rf433.<id>","switched":"on"|"off"`
+   instead of `button`/`sensor`. A remote's repeated frames (the same code within 700 ms) are one
+   event.
+
+### 11.7 The switch, `blesense`, `blepresence` and Yeelock in firmware 1.1.0 (additive)
+
+What the firmware does where 11.1-11.5 leave room (for `ir` and `rf433` see 11.6); `test/mockesp.py`'s `Firmware110` fakes the same.
+
+1. **The switch.** `enabled` is kept in the module's NVS namespace. `blesense`, `blepresence` and
+   the Status LED switch at once (both ways); Yeelock switches on at once and off by a restart
+   (`"reboot": true`, about 1 s after the answer). Switching emits `"removed"` for each entity that
+   goes and `"added"` for each that comes. `GET /config`'s value of `enabled` is the switch as
+   saved (what the module is after a pending restart). The web UI's `POST /api/m/<id>/enabled`
+   `{"enabled":bool}` answers `{"ok":true,"enabled":bool,"reboot":bool}`. CLI: `<module> on|off`,
+   and `enable|disable` for every module (the LED's `led off` stays its mode).
+2. **`blesense`** in `GET /config`: `scan_window` (5-600 s), `scan_period` (5-3600 s; not above the
+   window = scan all the time), and `devices` (`objects`, `can_add: true`, at most 20): items
+   `{name, mac, format, id}`, `format` one of `auto`, `atc1441`, `pvvx`, `mibeacon`, `switchbot`,
+   `govee`, `bthome`; `id` read-only (the entity is `blesense.<id>`; an item with a known `id` keeps
+   it, an item without one gets an id from its name). STATE: `value` is `attrs.temperature` (or
+   `null` without one); `attrs` hold the quantities the device reports (`null` until heard) and
+   `rssi`; `available` is false until the first packet and after 15 minutes without one. A sensor
+   that starts reporting a quantity it did not describe emits `"added"` (describe again).
+3. **`blepresence`** in `GET /config`: `scan_window`, `scan_period` (default 60/60: all the time),
+   and `tags` (`objects`, at most 16): items `{name, kind: "ibeacon"|"mac", uuid, major, minor, mac,
+   threshold, away, id}`; `major`/`minor` -1 = any; `threshold` -110..-30 dBm (default -85), `away`
+   10-3600 s (default 120); `id` read-only. ENTITY carries `device_class: "presence"`. STATE:
+   `value` true while here; `attrs.rssi` the smoothed RSSI (or `null`), `attrs.last_seen` Unix s of
+   the last packet (or `null`); "here" needs the smoothed RSSI at the threshold, and holds down to
+   4 dB below it; away after `away` seconds without an in-range packet.
+4. **Yeelock** (1.1.0): the setting `keep_s` (0-120 s, default 20): the connection stays open that
+   long after a command (0 = closed at once). While a command runs, STATE carries `step`
+   (`scanning`, `connecting`, `sending`, `waiting`, `battery`) and each step emits a `"busy"`
+   event with the job's id; `attrs.timing` (text) says where the last command's time went
+   (`"connect 1240 ms, send 35 ms, UNLOCK_CMP after 610 ms, total 1.9 s"`). The lock's BLE address
+   is kept in NVS; the battery is read after the answer, when older than an hour.
+5. **The passive scan** is stopped the moment a BLE job arrives and resumes when the job queue is
+   empty and no connection is kept. `describe` gives a `description` for every module.

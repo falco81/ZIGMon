@@ -3,6 +3,8 @@
 
 #include <Preferences.h>
 
+#include "core_events.h"
+#include "core_json.h"
 #include "core_log.h"
 #include "core_sys.h"
 #include "core_util.h"
@@ -46,22 +48,152 @@ bool add(Module* m) {
   return true;
 }
 
+static bool g_rebootPending = false;
+
+bool wantEnabled(Module* m) {
+  if (m->ownsSwitch()) return m->enabled();
+  Preferences p;
+  String ns = m->nvsNamespace();
+  bool on = m->enabledByDefault();
+  if (p.begin(ns.c_str(), true)) {
+    if (p.isKey("enabled")) on = p.getBool("enabled", on);
+    p.end();
+  }
+  return on;
+}
+
+static void saveEnabled(Module* m, bool on) {
+  Preferences p;
+  String ns = m->nvsNamespace();
+  if (!p.begin(ns.c_str(), false)) { LOGE("modules", "%s: NVS open failed", m->id()); return; }
+  p.putBool("enabled", on);
+  p.end();
+}
+
+// "added" / "removed" for each entity the module describes now.
+static void emitAll(Module* m, const char* what) {
+  JsonDocument d(jsonAlloc());
+  JsonArray a = d.to<JsonArray>();
+  m->describe(a);
+  for (JsonObject e : a) {
+    const char* id = e["id"] | "";
+    if (*id) events::emitEntity(id, what);
+  }
+}
+
 void beginAll() {
   g_nRules = 0;
   for (const auto& r : kCoreRules) g_rules[g_nRules++] = r;
   for (size_t i = 0; i < g_n; i++) {
     Guard g;
-    g_mods[i]->begin();
+    Module* m = g_mods[i];
+    bool on = wantEnabled(m);
+    m->begin();   // settings only: an off module is configurable too
+    if (m->ownsSwitch()) {          // it started itself in begin() when it is on
+      m->setRunState(false, true);
+      LOGI("modules", "%s %s is %s", m->id(), m->version(), m->enabled() ? "on" : "off");
+    } else if (on) {
+      bool ok = m->start();
+      m->setRunState(ok, true);
+      if (ok) LOGI("modules", "%s %s started", m->id(), m->version());
+      else LOGE("modules", "%s %s did not start", m->id(), m->version());
+    } else {
+      LOGI("modules", "%s %s is off", m->id(), m->version());
+    }
     size_t n = 0;
-    const cli::SecretRule* r = g_mods[i]->cliSecrets(&n);
+    const cli::SecretRule* r = m->cliSecrets(&n);
     for (size_t k = 0; r && k < n && g_nRules < sizeof g_rules / sizeof g_rules[0]; k++)
       g_rules[g_nRules++] = r[k];
-    LOGI("modules", "%s %s started", g_mods[i]->id(), g_mods[i]->version());
   }
 }
 
+int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
+  *reboot = false;
+  if (!m) { err = "unknown module"; return 404; }
+  if (m->ownsSwitch()) {
+    if (on == m->enabled()) return 0;
+    JsonDocument d(jsonAlloc());
+    d["enabled"] = on;
+    if (!m->settingsSet(d.as<JsonObjectConst>(), err)) return 400;
+    LOGI("modules", "%s switched %s by %s", m->id(), on ? "on" : "off", by ? by : "?");
+    return 0;
+  }
+  bool want = wantEnabled(m);
+  if (on == m->enabled() && on == want) return 0;
+  saveEnabled(m, on);
+  LOGI("modules", "%s switched %s by %s", m->id(), on ? "on" : "off", by ? by : "?");
+  if (on == m->enabled()) {          // back to what runs: a pending reboot is not needed for it
+    return 0;
+  }
+  if (on) {
+    if (m->start()) {
+      m->setRunState(true, true);
+      emitAll(m, "added");
+      return 0;
+    }
+  } else {
+    // the entities go first, while the module can still name them
+    JsonDocument d(jsonAlloc());
+    JsonArray ents = d.to<JsonArray>();
+    m->describe(ents);
+    if (m->stop()) {
+      m->setRunState(false, m->started());
+      for (JsonObject e : ents) {
+        const char* id = e["id"] | "";
+        if (*id) events::emitEntity(id, "removed");
+      }
+      return 0;
+    }
+  }
+  LOGW("modules", "%s: rebooting to switch it %s", m->id(), on ? "on" : "off");
+  g_rebootPending = true;
+  defer(Deferred::Reboot, 1000);   // after the answer (PROTOCOL.md 11.5.2)
+  *reboot = true;
+  return 0;
+}
+
+bool rebootPending() { return g_rebootPending; }
+
+void schemaOf(Module* m, JsonObject schema) {
+  if (m->ownsSwitch()) { m->settingsSchema(schema); return; }   // its "enabled" is its own first field
+  JsonDocument d(jsonAlloc());
+  m->settingsSchema(d.to<JsonObject>());
+  JsonArray f = schema["settings"].to<JsonArray>();
+  JsonObject e = f.add<JsonObject>();
+  e["key"] = "enabled";
+  e["label"] = "Module on";
+  e["type"] = "bool";
+  e["help"] = "Off: the module does not run, takes no memory or radio time and has no entities.";
+  for (JsonVariantConst v : d["settings"].as<JsonArrayConst>()) f.add(v);
+  for (JsonPairConst kv : d.as<JsonObjectConst>())
+    if (strcmp(kv.key().c_str(), "settings") != 0) schema[kv.key().c_str()] = kv.value();
+}
+
+void settingsOf(Module* m, JsonObject values) {
+  if (!m->ownsSwitch()) values["enabled"] = wantEnabled(m);
+  m->settingsGet(values);
+}
+
+int applySettings(Module* m, JsonObjectConst values, const char* by, bool* reboot, String& err) {
+  *reboot = false;
+  if (m->ownsSwitch()) return m->settingsSet(values, err) ? 0 : 400;
+  JsonVariantConst en = values["enabled"];
+  if (!en.isNull() && !en.is<bool>()) { err = "enabled: true or false"; return 400; }
+  size_t rest = values.size() - (en.isNull() ? 0 : 1);
+  if (rest) {
+    JsonDocument d(jsonAlloc());
+    JsonObject o = d.to<JsonObject>();
+    for (JsonPairConst kv : values)
+      if (strcmp(kv.key().c_str(), "enabled") != 0) o[kv.key().c_str()] = kv.value();
+    if (!m->settingsSet(o, err)) return 400;
+  }
+  if (!en.isNull()) return setEnabled(m, en.as<bool>(), by, reboot, err);
+  return 0;
+}
+
 void loopAll() {
-  for (size_t i = 0; i < g_n; i++) g_mods[i]->loop();
+  for (size_t i = 0; i < g_n; i++)
+    if (g_mods[i]->started()) g_mods[i]->loop();
 }
 
 void factoryResetAll() {
@@ -85,7 +217,7 @@ Module* ownerOf(const char* entityId) {
   size_t n = (size_t)(dot - entityId);
   for (size_t i = 0; i < g_n; i++) {
     const char* id = g_mods[i]->id();
-    if (strlen(id) == n && strncmp(id, entityId, n) == 0) return g_mods[i];
+    if (strlen(id) == n && strncmp(id, entityId, n) == 0) return g_mods[i]->enabled() ? g_mods[i] : nullptr;
   }
   return nullptr;
 }
@@ -99,12 +231,16 @@ void describe(JsonObject out) {
     o["id"] = m->id();
     o["name"] = m->name();
     o["version"] = m->version();
-    m->describe(o["entities"].to<JsonArray>());
+    o["enabled"] = m->enabled();                      // (1.1.0) PROTOCOL.md 11.5
+    if (m->description()) o["description"] = m->description();
+    JsonArray ents = o["entities"].to<JsonArray>();
+    if (m->enabled()) m->describe(ents);
   }
 }
 
 void stateAll(JsonObject entities) {
-  for (size_t i = 0; i < g_n; i++) g_mods[i]->state(entities);
+  for (size_t i = 0; i < g_n; i++)
+    if (g_mods[i]->enabled()) g_mods[i]->state(entities);
 }
 
 bool stateOf(const char* entityId, JsonObject out) {

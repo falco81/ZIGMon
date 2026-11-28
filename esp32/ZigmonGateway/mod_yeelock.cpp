@@ -31,6 +31,7 @@
 #include "core_worker.h"
 #include "yeelock_cloud.h"
 #include "yeelock_codes.h"
+#include "yeelock_fast.h"
 #include "yeelock_proto.h"
 
 namespace gw {
@@ -44,6 +45,7 @@ const uint16_t kUuidBattChr = 0x2A19;
 const size_t MAX_LOCKS = 10;
 const size_t MAX_FOUND = 16;
 const uint32_t ANSWER_WAIT_MS = 4000;   // contract: collect notifications for up to 4 s
+const uint32_t BATTERY_FRESH_MS = 3600UL * 1000UL;   // (1.1.0) a command reads it when older than this
 
 enum Value : uint8_t { V_UNKNOWN = 0, V_LOCKED = 1, V_UNLOCKED = 2 };
 // The first four are the entity's actions; "check" (connect, battery, time sync only: never
@@ -83,6 +85,11 @@ struct Lock {
   Problem lastProblem;
   Problem problem;         // standing problem (wrong key from a check or an action)
   uint32_t lastBatteryMs;  // millis() of the last battery read, 0 = never
+  // (1.1.0) the job's step while it runs, the last job's timings, the address as kept in NVS
+  uint8_t step;
+  char timing[100];
+  char savedAddr[18];
+  uint8_t savedType;
 };
 
 // NVS record of a lock (version 1). Only what the user configured; no runtime state.
@@ -95,11 +102,18 @@ struct Persist {
   uint8_t key[yeelock::KEY_MAX];
 };
 
-struct Settings {
+struct SettingsV1 {
   uint8_t ver;
   uint8_t scanS;      // BLE scan time when looking for a lock
   uint8_t connS;      // connect timeout
   uint8_t batteryH;   // idle battery refresh, 0 = off
+};
+struct Settings {     // version 2 (1.1.0): + keepS
+  uint8_t ver;
+  uint8_t scanS;
+  uint8_t connS;
+  uint8_t batteryH;
+  uint8_t keepS;      // keep the connection open this long after a command, 0 = close at once
 };
 
 struct Found {
@@ -115,6 +129,7 @@ struct Notif {
 };
 
 QueueHandle_t g_ntf = nullptr;
+char g_svcUuid[40] = {0};   // (1.1.0) the service of the command characteristics: "" until learnt (NVS "svc")
 
 void onNotify(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
   Notif n;
@@ -134,14 +149,23 @@ class Yeelock : public Module {
   const char* name() const override { return "Yeelock locks"; }
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "lock"; }
+  const char* description() const override {
+    return "Xiaomi Yeelock drawer and cabinet locks over BLE: open, unlock, lock, battery.";
+  }
 
   void begin() override {
     g_self = this;
     memset(locks_, 0, sizeof locks_);
-    set_ = Settings{1, 5, 10, 12};
+    set_ = Settings{2, 5, 10, 12, 20};
     load();
-    g_ntf = xQueueCreate(8, sizeof(Notif));
+  }
+
+  // (1.1.0) On by default, as before. Switching it off at run time reboots (a BLE job may be running).
+  bool enabledByDefault() const override { return true; }
+  bool start() override {
+    if (!g_ntf) g_ntf = xQueueCreate(8, sizeof(Notif));
     if (!ble::begin()) LOGE(MOD_ID, "BLE is not available: locks can't be reached");
+    return true;
   }
 
   void loop() override;
@@ -171,6 +195,10 @@ class Yeelock : public Module {
       r["label"] = "Signal";
       r["type"] = "number";
       r["unit"] = "dBm";
+      JsonObject tg = at.add<JsonObject>();
+      tg["key"] = "timing";
+      tg["label"] = "Last command";
+      tg["type"] = "text";
       JsonArray c = e["confirm"].to<JsonArray>();
       c.add("open");
       c.add("unlock");
@@ -231,6 +259,10 @@ class Yeelock : public Module {
     field(f, "scan_s", "Scan time", "number", "How long to look for a lock whose address is not known yet.", 2, 30, "s");
     field(f, "conn_s", "Connect timeout", "number", "Give up connecting after this long.", 3, 30, "s");
     field(f, "battery_h", "Battery check", "number", "Read every lock's battery this often when idle (0 = never).", 0, 168, "h");
+    field(f, "keep_s", "Stay connected", "number",
+          "After a command the connection stays open this long, so a second command (lock after unlock) "
+          "needs no connect. It costs the lock some battery while it lasts (one connection, not a scan) "
+          "and the Yeelock app can't connect meanwhile. 0 = disconnect at once.", 0, 120, "s");
 
     JsonObject c = s["collection"].to<JsonObject>();
     c["key"] = "locks";
@@ -289,12 +321,13 @@ class Yeelock : public Module {
     v["scan_s"] = set_.scanS;
     v["conn_s"] = set_.connS;
     v["battery_h"] = set_.batteryH;
+    v["keep_s"] = set_.keepS;
   }
 
   bool settingsSet(JsonObjectConst in, String& err) override {
     Settings s = set_;
     if (!num(in, "scan_s", 2, 30, &s.scanS, err) || !num(in, "conn_s", 3, 30, &s.connS, err) ||
-        !num(in, "battery_h", 0, 168, &s.batteryH, err))
+        !num(in, "battery_h", 0, 168, &s.batteryH, err) || !num(in, "keep_s", 0, 120, &s.keepS, err))
       return false;
     set_ = s;
     save();
@@ -448,6 +481,7 @@ class Yeelock : public Module {
 
   // ---- called from the BLE jobs ----------------------------------------------------------------
   void runAction(const char* lockId, Act act, const char* job);
+  void setStep(const char* lockId, const char* job, uint8_t step);
   void runScan(uint32_t seconds);
   void scanDone(const Found* f, size_t n);
 
@@ -554,10 +588,12 @@ class Yeelock : public Module {
     st["available"] = l.available;
     st["value"] = l.value == V_LOCKED ? "locked" : l.value == V_UNLOCKED ? "unlocked" : "unknown";
     st["busy"] = l.pending > 0;
+    if (l.pending && l.step) st["step"] = yeelock::stepName(l.step);   // (1.1.0) connecting, sending, waiting
     if (l.problem) st["problem"] = kProblemNames[l.problem];  // additive, e.g. "wrong_key"
     JsonObject a = st["attrs"].to<JsonObject>();
     if (l.battery >= 0) a["battery"] = l.battery; else a["battery"] = nullptr;
     if (l.rssi) a["rssi"] = l.rssi;
+    if (l.timing[0]) a["timing"] = l.timing;   // (1.1.0) where the last command's time went
     if (l.haveLast) {
       JsonObject last = st["last"].to<JsonObject>();
       last["action"] = kActNames[l.lastAct];
@@ -602,8 +638,13 @@ class Yeelock : public Module {
     if (p.getBytesLength("cfg") == sizeof(Settings)) {
       Settings s;
       p.getBytes("cfg", &s, sizeof s);
-      if (s.ver == 1) set_ = s;
+      if (s.ver == 2) set_ = s;
+    } else if (p.getBytesLength("cfg") == sizeof(SettingsV1)) {   // 1.0.x: keep_s takes its default
+      SettingsV1 s;
+      p.getBytes("cfg", &s, sizeof s);
+      if (s.ver == 1) set_ = Settings{2, s.scanS, s.connS, s.batteryH, set_.keepS};
     }
+    p.getString("svc", g_svcUuid, sizeof g_svcUuid);
     size_t n = 0;
     for (size_t i = 0; i < MAX_LOCKS; i++) {
       char k[4] = {'l', (char)('0' + i), 0};
@@ -625,6 +666,14 @@ class Yeelock : public Module {
       char vk[4] = {'v', (char)('0' + i), 0};
       uint8_t v = p.getUChar(vk, (uint8_t)V_LOCKED);
       l.value = v == V_UNLOCKED ? V_UNLOCKED : V_LOCKED;
+      // (1.1.0) its BLE address, so the first command after a boot connects without a scan
+      char ak[4] = {'a', (char)('0' + i), 0};
+      uint8_t rec[yeelock::ADDR_RECORD];
+      if (p.getBytesLength(ak) == sizeof rec && p.getBytes(ak, rec, sizeof rec) == sizeof rec &&
+          yeelock::unpackAddr(rec, l.addr, &l.addrType)) {
+        copyStr(l.savedAddr, sizeof l.savedAddr, l.addr);
+        l.savedType = l.addrType;
+      }
       secureZero(&r, sizeof r);
     }
     p.end();
@@ -651,6 +700,7 @@ class Yeelock : public Module {
       p.putBytes(k, &r, sizeof r);
       char vk[4] = {'v', (char)('0' + n), 0};
       p.putUChar(vk, l.value == V_UNLOCKED ? (uint8_t)V_UNLOCKED : (uint8_t)V_LOCKED);
+      putAddr(p, n, l);
       secureZero(&r, sizeof r);
       n++;
     }
@@ -659,11 +709,47 @@ class Yeelock : public Module {
       if (p.isKey(k)) p.remove(k);
       char vk[4] = {'v', (char)('0' + i), 0};
       if (p.isKey(vk)) p.remove(vk);
+      char ak[4] = {'a', (char)('0' + i), 0};
+      if (p.isKey(ak)) p.remove(ak);
     }
     p.end();
   }
 
+  // (1.1.0) the lock's address "a<n>" (7 bytes), or none
+  static void putAddr(Preferences& p, size_t n, Lock& l) {
+    char ak[4] = {'a', (char)('0' + n), 0};
+    uint8_t rec[yeelock::ADDR_RECORD];
+    if (l.addr[0] && yeelock::packAddr(l.addr, l.addrType, rec)) p.putBytes(ak, rec, sizeof rec);
+    else if (p.isKey(ak)) p.remove(ak);
+    copyStr(l.savedAddr, sizeof l.savedAddr, l.addr);
+    l.savedType = l.addrType;
+  }
+
  public:
+  // (1.1.0) one lock's address written beside it when it changes (rare: a new or moved lock)
+  void saveAddr(Lock& which) {
+    size_t n = 0;
+    for (auto& l : locks_) {
+      if (!l.used) continue;
+      if (&l == &which) {
+        Preferences p;
+        String ns = nvsNamespace();
+        if (!p.begin(ns.c_str(), false)) return;
+        putAddr(p, n, l);
+        p.end();
+        return;
+      }
+      n++;
+    }
+  }
+  void saveService(const char* uuid) {
+    Preferences p;
+    String ns = nvsNamespace();
+    if (!p.begin(ns.c_str(), false)) return;
+    p.putString("svc", uuid);
+    p.end();
+  }
+
   // (1.0.2) one lock's state written beside it when it changes (a byte; rare: on a lock or unlock)
   void saveValue(const Lock& which) {
     size_t n = 0;
@@ -692,6 +778,7 @@ class ActionJob : public ble::Job {
     copyStr(job_, sizeof job_, job);
   }
   void run() override { g_self->runAction(lock_, act_, job_); }
+  bool keepsHold() const override { return true; }   // (1.1.0) may reuse the connection kept for this lock
   // dropped(): nothing to undo, `pending` is only counted once the queue took the job.
 
  private:
@@ -750,6 +837,9 @@ static bool bleScan(Yeelock* self, uint32_t seconds, const char* wantSn, Found* 
 
 struct LockCopy {
   char sn[21];
+  char name[41];
+  bool wantBattery;
+  uint8_t keepS;
   uint8_t key[yeelock::KEY_MAX];
   uint8_t keyLen;
   char addr[18];
@@ -764,6 +854,67 @@ static String hexOf(const uint8_t* d, size_t n) {
   return String(buf);
 }
 
+// (1.1.0) The connection kept open after a job for the next command (BLE task only), and the
+// service the command characteristics live in, learnt from the first full discovery.
+struct Kept {
+  NimBLEClient* cl;
+  NimBLERemoteCharacteristic* cmd;
+  NimBLERemoteCharacteristic* ntf;
+};
+Kept g_kept = {nullptr, nullptr, nullptr};
+yeelock::KeepWindow g_keepWin;
+
+static void releaseKept() {      // a ble::ReleaseFn
+  if (g_kept.cl) {
+    if (g_kept.cl->isConnected()) g_kept.cl->disconnect();
+    NimBLEDevice::deleteClient(g_kept.cl);
+    LOGD(MOD_ID, "kept connection to %s closed", g_keepWin.lockId());
+  }
+  g_kept = Kept{nullptr, nullptr, nullptr};
+  g_keepWin.close();
+}
+
+// The command and notify characteristics: straight from their service when it is known (two small
+// GATT lookups), else a full discovery once, which also learns the service for next time.
+static bool findCommandChars(Yeelock* self, NimBLEClient* cl, NimBLERemoteCharacteristic** cmd, NimBLERemoteCharacteristic** ntf) {
+  NimBLEUUID uCmd(kUuidCmd), uNtf(kUuidNotify);
+  *cmd = *ntf = nullptr;
+  if (g_svcUuid[0]) {
+    NimBLERemoteService* s = cl->getService(NimBLEUUID(std::string(g_svcUuid)));
+    if (s) {
+      *cmd = s->getCharacteristic(uCmd);
+      *ntf = s->getCharacteristic(uNtf);
+    }
+    if (*cmd && *ntf) return true;
+    LOGW(MOD_ID, "the known service did not have the command characteristics: full discovery");
+  }
+  std::string svc;
+  if (!nb::findChars(cl, uCmd, uNtf, cmd, ntf, &svc)) return false;
+  if (svc.size() < sizeof g_svcUuid && svc != g_svcUuid) {
+    copyStr(g_svcUuid, sizeof g_svcUuid, svc.c_str());
+    self->saveService(g_svcUuid);
+    LOGI(MOD_ID, "Yeelock service %s learnt: the next connections skip the full discovery", g_svcUuid);
+  }
+  return true;
+}
+
+static int readBattery(NimBLEClient* cl) {
+  NimBLERemoteService* bs = cl->getService(NimBLEUUID(kUuidBattSvc));
+  if (!bs) return -1;
+  NimBLERemoteCharacteristic* bc = bs->getCharacteristic(NimBLEUUID(kUuidBattChr));
+  if (!bc || !bc->canRead()) return -1;
+  NimBLEAttValue v = bc->readValue();
+  return v.length() > 0 ? v.data()[0] : -1;
+}
+
+void Yeelock::setStep(const char* lockId, const char* job, uint8_t step) {
+  Guard g;
+  Lock* l = byId(lockId);
+  if (!l) return;
+  l->step = step;
+  if (*job) events::emitEntity(entityId(*l).c_str(), "busy", job);   // ZIGMon shows "unlocking..." at once
+}
+
 void Yeelock::runAction(const char* lockId, Act act, const char* job) {
   LockCopy lc;
   {
@@ -774,15 +925,23 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
       return;
     }
     copyStr(lc.sn, sizeof lc.sn, l->sn);
+    copyStr(lc.name, sizeof lc.name, l->name);
     memcpy(lc.key, l->key, l->keyLen);
     lc.keyLen = l->keyLen;
     copyStr(lc.addr, sizeof lc.addr, l->addr);
     lc.addrType = l->addrType;
     lc.scanS = set_.scanS;
     lc.connS = set_.connS;
+    // the battery after a command only when it is older than an hour (the idle check does the rest)
+    lc.wantBattery = act == A_REFRESH || act == A_CHECK ||
+                     yeelock::batteryDue(l->lastBatteryMs != 0, l->lastBatteryMs, (uint32_t)millis(), BATTERY_FRESH_MS);
+    lc.keepS = *job && act != A_REFRESH ? set_.keepS : 0;
   }
   if (*job) jobs::started(job);
 
+  const uint32_t t0 = (uint32_t)millis();
+  yeelock::Timing tm;
+  memset(&tm, 0, sizeof tm);
   bool ok = false;
   String msg;
   int battery = -1, rssi = 0;
@@ -792,159 +951,214 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
   // Mode byte for the outcome: 0 open, 1 unlock, 2 lock, 3 time-sync check.
   const uint8_t mode = act == A_CHECK ? 3 : (uint8_t)act;
 
-  for (int attempt = 0; attempt < 2 && !reached; attempt++) {
-    if (!lc.addr[0]) {
-      Found f;
-      if (!bleScan(this, lc.scanS, lc.sn, &f)) {
-        msg = "lock not found (in range? right serial number?)";
-        problem = P_NOT_FOUND;
-        break;
-      }
-      copyStr(lc.addr, sizeof lc.addr, f.addr);
-      lc.addrType = f.addrType;
-      rssi = f.rssi;
-    }
-    NimBLEClient* cl = NimBLEDevice::createClient();
-    nb::connectTimeout(cl, lc.connS);  // seconds in NimBLE-Arduino 1.4, ms in 2.x
-    NimBLEAddress addr(std::string(lc.addr), lc.addrType);
-    if (!cl->connect(addr)) {
-      NimBLEDevice::deleteClient(cl);
-      msg = "could not connect (out of range, or the Yeelock app is connected)";
-      problem = P_CONNECT;
-      lc.addr[0] = 0;  // the cached address may be stale: rescan once
-      continue;
-    }
-    reached = true;
-    problem = P_NONE;
-    if (!rssi) rssi = cl->getRssi();
+  // A connection kept from the command before: the same lock, still connected -> no connect at all.
+  if (!g_kept.cl || !g_keepWin.canReuse(lockId, t0) || !g_kept.cl->isConnected()) {
+    releaseKept();
+    ble::releaseHeld();
+  }
+  NimBLEClient* cl = nullptr;
+  NimBLERemoteCharacteristic *cmd = nullptr, *ntf = nullptr;
+  bool keep = false, wrote = false;
 
-    // The battery is read on every connection.
-    NimBLERemoteService* bs = cl->getService(NimBLEUUID(kUuidBattSvc));
-    if (bs) {
-      NimBLERemoteCharacteristic* bc = bs->getCharacteristic(NimBLEUUID(kUuidBattChr));
-      if (bc && bc->canRead()) {
-        NimBLEAttValue v = bc->readValue();
-        if (v.length() > 0) battery = v.data()[0];
-      }
+  for (int round = 0; round < 2; round++) {
+    if (round == 0 && g_kept.cl) {
+      cl = g_kept.cl;
+      cmd = g_kept.cmd;
+      ntf = g_kept.ntf;
+      g_kept = Kept{nullptr, nullptr, nullptr};   // ours now; kept again at the end, or closed
+      tm.reused = true;
+      reached = true;
+      rssi = cl->getRssi();
     }
-
-    if (act == A_REFRESH) {
-      ok = battery >= 0;
-      msg = ok ? String(String("battery ") + battery + " %") : String("no battery reading");
-    } else {
-      NimBLERemoteCharacteristic *cmd = nullptr, *ntf = nullptr;
-      NimBLEUUID uCmd(kUuidCmd), uNtf(kUuidNotify);
-      for (NimBLERemoteService* s : nb::deref(cl->getServices(true))) {
-        for (NimBLERemoteCharacteristic* c : nb::deref(s->getCharacteristics(true))) {
-          if (c->getUUID() == uCmd) cmd = c;
-          else if (c->getUUID() == uNtf) ntf = c;
+    // Connect: to the address known (kept in NVS since 1.1.0), else after a scan; a failed connect
+    // rescans once.
+    for (int attempt = 0; attempt < 2 && !cl; attempt++) {
+      if (!lc.addr[0]) {
+        setStep(lockId, job, yeelock::STEP_SCANNING);
+        uint32_t ts = (uint32_t)millis();
+        Found f;
+        bool hit = bleScan(this, lc.scanS, lc.sn, &f);
+        tm.scanMs += (uint32_t)millis() - ts;
+        if (!hit) {
+          msg = "lock not found (in range? right serial number?)";
+          problem = P_NOT_FOUND;
+          break;
         }
+        copyStr(lc.addr, sizeof lc.addr, f.addr);
+        lc.addrType = f.addrType;
+        rssi = f.rssi;
       }
-      if (!cmd || !ntf) {
-        msg = "not a Yeelock (command characteristics missing)";
-        problem = P_PROTOCOL;
-      } else if (!ntf->subscribe(true, onNotify)) {
+      setStep(lockId, job, yeelock::STEP_CONNECTING);
+      uint32_t tc = (uint32_t)millis();
+      NimBLEClient* c = NimBLEDevice::createClient();
+      nb::connectTimeout(c, lc.connS);  // seconds in NimBLE-Arduino 1.4, ms in 2.x
+      NimBLEAddress addr(std::string(lc.addr), lc.addrType);
+      bool connected = c->connect(addr);
+      tm.connectMs += (uint32_t)millis() - tc;
+      if (!connected) {
+        NimBLEDevice::deleteClient(c);
+        msg = "could not connect (out of range, or the Yeelock app is connected)";
+        problem = P_CONNECT;
+        lc.addr[0] = 0;  // the known address may be stale: rescan once
+        continue;
+      }
+      cl = c;
+      reached = true;
+      problem = P_NONE;
+      if (!rssi) rssi = cl->getRssi();
+    }
+    if (!cl || act == A_REFRESH) break;
+
+    if (!cmd || !ntf) {
+      uint32_t td = (uint32_t)millis();
+      bool found = findCommandChars(this, cl, &cmd, &ntf);
+      if (found && !ntf->subscribe(true, onNotify)) {
         msg = "could not subscribe to notifications";
         problem = P_PROTOCOL;
-      } else {
-        xQueueReset(g_ntf);
-        const bool resp = cmd->canWrite();  // write with response when the lock offers it
-        uint8_t pkt[yeelock::PACKET_LEN];
-        String codes;
-        Notif n;
-        bool done = false;
-        auto note = [&](const Notif& x) {
-          yeelock::Notif k = yeelock::decodeNotif(x.data, x.len);
-          LOGD(MOD_ID, "notification %s (%s)", hexOf(x.data, x.len).c_str(), yeelock::notifName(k));
-          if (codes.length() < 48) {
-            if (codes.length()) codes += ' ';
-            codes += yeelock::notifName(k);
+        cmd = ntf = nullptr;
+      } else if (!found) {
+        msg = "not a Yeelock (command characteristics missing)";
+        problem = P_PROTOCOL;
+      }
+      tm.discoverMs += (uint32_t)millis() - td;
+    }
+    if (!cmd || !ntf) break;
+
+    xQueueReset(g_ntf);
+    const bool resp = cmd->canWrite();  // write with response when the lock offers it
+    uint8_t pkt[yeelock::PACKET_LEN];
+    auto sendTime = [&]() -> bool {
+      yeelock::buildTimePacket(pkt, nowUnix(), lc.key, lc.keyLen);
+      return cmd->writeValue(pkt, sizeof pkt, resp);
+    };
+    auto sendAction = [&]() -> bool {
+      yeelock::buildActionPacket(pkt, nowUnix(), (yeelock::Mode)act, lc.key, lc.keyLen);
+      return cmd->writeValue(pkt, sizeof pkt, resp);
+    };
+    // Time sync and the action back to back (a check: the time only, it never unlocks). A lock that
+    // wanted the time first answers 0x09, and gets both again once (below).
+    setStep(lockId, job, yeelock::STEP_SENDING);
+    uint32_t tsnd = (uint32_t)millis();
+    wrote = sendTime();
+    if (wrote && mode != 3) wrote = sendAction();
+    tm.sendMs += (uint32_t)millis() - tsnd + 1;
+    if (!wrote) {
+      secureZero(pkt, sizeof pkt);
+      if (tm.reused && round == 0) {   // the kept connection had gone: once more, connected afresh
+        LOGI(MOD_ID, "%s: the kept connection was gone; connecting again", lc.name);
+        if (cl->isConnected()) cl->disconnect();
+        NimBLEDevice::deleteClient(cl);
+        cl = nullptr;
+        cmd = ntf = nullptr;
+        tm.reused = false;
+        continue;
+      }
+      msg = "write failed";
+      problem = P_PROTOCOL;
+      break;
+    }
+    setStep(lockId, job, yeelock::STEP_WAITING);
+    const uint32_t tAct = (uint32_t)millis();
+    String codes;
+    Notif n;
+    bool done = false, retried = false;
+    // Open: the lock unlocks, waits, re-locks; allow for the re-lock after UNLOCK_CMP.
+    uint32_t deadline = (uint32_t)millis() + (mode == 3 ? 1500 : ANSWER_WAIT_MS);
+    while (!done && (int32_t)(deadline - (uint32_t)millis()) > 0) {
+      if (xQueueReceive(g_ntf, &n, pdMS_TO_TICKS(deadline - (uint32_t)millis())) != pdTRUE) break;
+      yeelock::Notif k = yeelock::decodeNotif(n.data, n.len);
+      LOGD(MOD_ID, "notification %s (%s)", hexOf(n.data, n.len).c_str(), yeelock::notifName(k));
+      if (codes.length() < 48) {
+        if (codes.length()) codes += ' ';
+        codes += yeelock::notifName(k);
+      }
+      if (k == yeelock::Notif::TimeRequest) {
+        oc.feed(k, mode);
+        if (retried || mode == 3) continue;
+        retried = true;  // the lock asks for the time: once more, time then action
+        if (!sendTime() || !sendAction()) break;
+        deadline = (uint32_t)millis() + ANSWER_WAIT_MS;
+        continue;
+      }
+      if (!tm.answer[0] && (k == yeelock::Notif::UnlockDone || k == yeelock::Notif::LockDone ||
+                            k == yeelock::Notif::SignInvalid || k == yeelock::Notif::InvalidOpcode)) {
+        tm.answerMs = (uint32_t)millis() - tAct;
+        copyStr(tm.answer, sizeof tm.answer, yeelock::notifName(k));
+      }
+      done = oc.feed(k, mode);
+      if (mode == 0 && k == yeelock::Notif::UnlockDone) deadline = (uint32_t)millis() + 8000;
+      // (1.0.2) the lock's state as it happens: an Open shows Unlocked at UNLOCK_CMP and Locked
+      // again at LOCK_CMP, instead of only "locked" once the job ends
+      if (k == yeelock::Notif::UnlockDone || k == yeelock::Notif::LockDone) {
+        const Value now = k == yeelock::Notif::UnlockDone ? V_UNLOCKED : V_LOCKED;
+        Guard g;
+        Lock* live = byId(lockId);
+        if (live) {
+          if (live->value != now) {
+            live->value = now;
+            saveValue(*live);
           }
-          return k;
-        };
-        // Time sync first (and, for a check, only that: a check never unlocks).
-        auto sendTime = [&]() -> bool {
-          yeelock::buildTimePacket(pkt, nowUnix(), lc.key, lc.keyLen);
-          return cmd->writeValue(pkt, sizeof pkt, resp);
-        };
-        auto sendAction = [&]() -> bool {
-          yeelock::buildActionPacket(pkt, nowUnix(), (yeelock::Mode)act, lc.key, lc.keyLen);
-          return cmd->writeValue(pkt, sizeof pkt, resp);
-        };
-        bool wrote = sendTime();
-        if (wrote && mode != 3) {
-          // Let the time packet's own notification (if any) arrive before the action.
-          while (!done && xQueueReceive(g_ntf, &n, pdMS_TO_TICKS(300)) == pdTRUE) {
-            yeelock::Notif k = note(n);
-            if (k == yeelock::Notif::SignInvalid || k == yeelock::Notif::InvalidOpcode) done = oc.feed(k, mode);
-          }
-          if (!done) wrote = sendAction();
+          events::emitEntity(entityId(*live).c_str(), "state");
         }
-        if (!wrote) {
-          msg = "write failed";
-          problem = P_PROTOCOL;
-        } else {
-          bool retried = false;
-          // Open: the lock unlocks, waits, re-locks; allow for the re-lock after UNLOCK_CMP.
-          uint32_t deadline = millis() + (mode == 3 ? 1500 : ANSWER_WAIT_MS);
-          while (!done && (int32_t)(deadline - millis()) > 0) {
-            if (xQueueReceive(g_ntf, &n, pdMS_TO_TICKS(deadline - millis())) != pdTRUE) break;
-            yeelock::Notif k = note(n);
-            if (k == yeelock::Notif::TimeRequest) {
-              oc.feed(k, mode);
-              if (retried || mode == 3) continue;
-              retried = true;  // the lock asks for the time: once more, time then action
-              if (!sendTime()) break;
-              delay(300);
-              if (!sendAction()) break;
-              deadline = millis() + ANSWER_WAIT_MS;
-              continue;
-            }
-            done = oc.feed(k, mode);
-            if (mode == 0 && k == yeelock::Notif::UnlockDone) deadline = millis() + 8000;
-            // (1.0.2) the lock's state as it happens: an Open shows Unlocked at UNLOCK_CMP and Locked
-            // again at LOCK_CMP, instead of only "locked" once the job ends
-            if (k == yeelock::Notif::UnlockDone || k == yeelock::Notif::LockDone) {
-              const Value now = k == yeelock::Notif::UnlockDone ? V_UNLOCKED : V_LOCKED;
-              Guard g;
-              Lock* live = byId(lockId);
-              if (live) {
-                if (live->value != now) {
-                  live->value = now;
-                  saveValue(*live);
-                }
-                events::emitEntity(entityId(*live).c_str(), "state");
-              }
-            }
-          }
-          if (mode == 3) {
-            // A check: only a rejection is conclusive; silence after a time sync is normal.
-            ok = !oc.signInvalid && !oc.invalidOpcode;
-            msg = oc.signInvalid ? "reachable, but the sign key is WRONG (TX_SIGN_INVALID)"
-                  : oc.invalidOpcode ? "reachable, but the lock rejected the time sync"
-                  : battery >= 0 ? String(String("reachable, key OK, battery ") + battery + " %")
-                                 : String("reachable, key OK");
-          } else {
-            ok = oc.ok();
-            msg = oc.message(mode);
-          }
-          if (oc.signInvalid) problem = P_WRONG_KEY;
-          else if (!ok) problem = P_PROTOCOL;
-          if (codes.length() && mode != 3) msg += String(" [") + codes + "]";
-        }
-        secureZero(pkt, sizeof pkt);
       }
     }
-    if (cl->isConnected()) cl->disconnect();
-    NimBLEDevice::deleteClient(cl);
+    secureZero(pkt, sizeof pkt);
+    if (mode != 3) {
+      ok = oc.ok();
+      msg = oc.message(mode);
+      if (codes.length()) msg += String(" [") + codes + "]";
+    }
+    if (oc.signInvalid) problem = P_WRONG_KEY;
+    else if (mode != 3 && !ok) problem = P_PROTOCOL;
+    keep = lc.keepS > 0 && !oc.signInvalid;
+    break;
+  }
+
+  // The battery: after the answer (the user already saw it), and only when due.
+  if (cl && lc.wantBattery && cl->isConnected()) {
+    if (act != A_REFRESH) setStep(lockId, job, yeelock::STEP_BATTERY);
+    uint32_t tb = (uint32_t)millis();
+    battery = readBattery(cl);
+    tm.batteryMs = (uint32_t)millis() - tb + 1;
+  }
+  if (act == A_REFRESH && cl) {
+    ok = battery >= 0;
+    msg = ok ? String(String("battery ") + battery + " %") : String("no battery reading");
+  } else if (mode == 3 && cl && wrote) {
+    // A check: only a rejection is conclusive; silence after a time sync is normal.
+    ok = !oc.signInvalid && !oc.invalidOpcode;
+    msg = oc.signInvalid ? "reachable, but the sign key is WRONG (TX_SIGN_INVALID)"
+          : oc.invalidOpcode ? "reachable, but the lock rejected the time sync"
+          : battery >= 0 ? String(String("reachable, key OK, battery ") + battery + " %")
+                         : String("reachable, key OK");
+    if (!ok && !oc.signInvalid) problem = P_PROTOCOL;
   }
   secureZero(lc.key, sizeof lc.key);
+
+  // Keep the connection for the next command, or close it.
+  if (cl) {
+    if (keep && cl->isConnected()) {
+      g_kept = Kept{cl, cmd, ntf};
+      g_keepWin.open(lockId, (uint32_t)millis(), lc.keepS * 1000u);
+      ble::hold(lc.keepS * 1000u, releaseKept);
+    } else {
+      if (cl->isConnected()) cl->disconnect();
+      NimBLEDevice::deleteClient(cl);
+      ble::releaseHeld();
+    }
+  }
+  tm.totalMs = (uint32_t)millis() - t0;
+  char timing[100];
+  yeelock::timingText(tm, timing, sizeof timing);
+  LOGI(MOD_ID, "%s %s: %s", lc.name, kActNames[act], timing);
 
   {
     Guard g;
     Lock* l = byId(lockId);
     if (l) {
       if (l->pending) l->pending--;
+      l->step = yeelock::STEP_NONE;
+      copyStr(l->timing, sizeof l->timing, timing);
       l->available = reached;
       if (reached) {
         copyStr(l->addr, sizeof l->addr, lc.addr);
@@ -952,10 +1166,11 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
       } else {
         l->addr[0] = 0;
       }
+      if (strcmp(l->addr, l->savedAddr) != 0 || (l->addr[0] && l->addrType != l->savedType)) saveAddr(*l);
       if (rssi) l->rssi = rssi;
       if (battery >= 0) {
         l->battery = battery;
-        l->lastBatteryMs = millis();
+        l->lastBatteryMs = millis() ? millis() : 1;
       }
       // The value follows what the lock reported (UNLOCK_CMP / LOCK_CMP); an open ends locked.
       const Value before = l->value;
