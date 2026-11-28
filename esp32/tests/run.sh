@@ -5,9 +5,11 @@
 #     the pairing proof, PBKDF2, the CLI tokenizer and line editor, the replay ring, the
 #     event ring, sessions/lockout), built with g++ against a vendored SHA-256/SHA-1
 #     (tests/vendor/mini_sha.h) instead of mbedTLS. They assert PROTOCOL.md section 7.
+#     (1.1.0) tests/test_ble.cpp: the BLE sensor formats and the presence logic.
 #  2. A syntax check (g++ -fsyntax-only) of EVERY .cpp and the .ino of the sketch against the
 #     stub headers in tests/stubs/ (Arduino, ESP-IDF, mbedTLS, NimBLE-Arduino 1.4, ArduinoJson
-#     7). The stubs mirror the real signatures used, so most API mistakes are caught.
+#     7), and again with tests/stubs-nimble2/ (NimBLE-Arduino 2.x, its scan callbacks included).
+#     The stubs mirror the real signatures used, so most API mistakes are caught.
 #
 # Usage: esp32/tests/run.sh            (needs only g++)
 set -euo pipefail
@@ -34,6 +36,12 @@ echo "== unit tests"
   "$sketch/core_otalogic.cpp" "$sketch/core_cfgschema.cpp" \
   -o "$out/unit"
 "$out/unit"
+# (1.1.0) The BLE sensor formats and the presence logic, against advertisement byte vectors.
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
+  "$here/test_ble.cpp" "$sketch/ble_adv.cpp" "$sketch/blesense_parse.cpp" "$sketch/blepresence_logic.cpp" \
+  -o "$out/ble"
+"$out/ble"
 
 echo
 echo "== syntax check of the whole sketch against tests/stubs"

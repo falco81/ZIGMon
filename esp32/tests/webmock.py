@@ -7,7 +7,9 @@ the UI in a browser and for the screenshots. Every name, serial number and key h
 state: "app" (logged in, default), "login", "setup", "empty" (logged in, no locks), "pairing",
 "lowmem" (the memory warning), "nettest-ok" (a passed test as the last result), "led2" (the
 Status LED in manual mode and a second LED on GPIO 2), "generic" (a demo module with a switch, a
-select and a number entity, to see the generic entity cards); (1.0.3, the Firmware page) "fw-receiving"
+select and a number entity, to see the generic entity cards); (1.1.0) "ble" (the BLE sensor and presence
+modules on, with sensors and tags; their learn scans take BLE_LEARN_S s here), "ble-empty" (on, nothing added yet);
+(1.0.3, the Firmware page) "fw-receiving"
 (ZIGMon sending an update), "fw-pending" (a new firmware on trial), "fw-request" (an install asked
 of ZIGMon), "fw-none" (nothing offered), "fw-nota" (no second app partition). An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
@@ -378,7 +380,7 @@ def pend():
 
 
 # (1.1.0) the module switch (PROTOCOL.md 11.1): Yeelock and the LED on, as before
-ENABLED = {'yeelock': True, 'led': True, 'demo': True}
+ENABLED = {'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty'), 'blepresence': MODE in ('ble', 'ble-empty')}
 ENABLED_FIELD = {'key': 'enabled', 'label': 'Module on', 'type': 'bool',
                  'help': 'Off: the module does not run, takes no memory or radio time and has no entities.'}
 
@@ -407,9 +409,226 @@ def overview():
     return {'text': '%d locks, wrong sign key' % n if n else 'No locks yet', 'level': 'crit' if n else 'info', 'count': n}
 
 
+# ---- (1.1.0) the BLE modules: blesense and blepresence (off unless MODE is "ble"; "ble-empty": on, empty) ----
+BLE_ON = MODE in ('ble', 'ble-empty')
+BLE_LEARN_S = float(os.environ.get('BLE_LEARN_S') or 6)        # the real learn scans 30 s / 20 s
+BS_MOD = {'id': 'blesense', 'name': 'BLE sensors', 'version': '1.0.0', 'icon': 'thermo'}
+BP_MOD = {'id': 'blepresence', 'name': 'BLE presence', 'version': '1.0.0', 'icon': 'presence'}
+FORMATS = [('auto', 'Any'), ('atc1441', 'ATC1441 firmware'), ('pvvx', 'PVVX firmware'), ('mibeacon', 'Xiaomi MiBeacon'),
+           ('switchbot', 'SwitchBot'), ('govee', 'Govee'), ('bthome', 'BTHome v2')]
+SCAN_FIELDS = lambda what: [
+    {'key': 'scan_window', 'label': 'Scan for', 'type': 'number', 'min': 5, 'max': 600, 'unit': 's',
+     'help': 'How long each scan listens. The sensors send every few seconds to a minute.' if what == 's' else 'How long each scan listens.'},
+    {'key': 'scan_period', 'label': 'Scan every', 'type': 'number', 'min': 5, 'max': 3600, 'unit': 's',
+     'help': 'How often a scan starts. The same as "Scan for" (or less) = listen all the time. It pauses while a lock job runs.'}]
+BS_SCHEMA = {'settings': SCAN_FIELDS('s') + [
+    {'key': 'devices', 'label': 'Sensors', 'type': 'list', 'max': 64, 'max_items': 20, 'web': False}],
+    'collection': {'key': 'devices', 'title': 'Sensors', 'item': 'sensor', 'max': 20, 'entity_prefix': 'blesense.',
+                   'fields': [{'key': 'name', 'label': 'Name', 'type': 'text', 'required': True, 'max': 32, 'placeholder': 'Living room'},
+                              {'key': 'mac', 'label': 'MAC address', 'type': 'text', 'required': True, 'max': 17,
+                               'pattern': '^([0-9A-Fa-f]{2}[:-]?){5}[0-9A-Fa-f]{2}$', 'placeholder': 'A4:C1:38:12:34:56'},
+                              {'key': 'format', 'label': 'Format', 'type': 'select', 'options': [{'value': v, 'label': l} for v, l in FORMATS],
+                               'help': 'Any: whichever it sends. Pick one for a Govee H5101/H5102/H5177 without its name in the packets.'},
+                              {'key': 'id', 'label': 'ID', 'type': 'slug', 'max': 20, 'create_only': True,
+                               'help': 'Part of the entity id blesense.<id>. Leave empty to derive it from the name.'}],
+                   'discover': {'label': 'Find sensors', 'hint': 'Listens for 30 s and lists the devices around whose packets it can read.'}}}
+BS_SET = {'scan_window': 30, 'scan_period': 60}
+QKEYS = ['temperature', 'humidity', 'battery', 'voltage', 'moisture', 'conductivity', 'illuminance']
+QUNITS = ['°C', '%', '%', 'V', '%', 'µS/cm', 'lx']
+SENSORS = [] if MODE == 'ble-empty' else [
+    {'id': 'living_room', 'name': 'Living room', 'mac': 'A4:C1:38:5A:21:0F', 'format': 'pvvx', 'model': 'LYWSD03MMC', 'age': 7, 'rssi': -64, 'packets': 9210,
+     'v': {'temperature': 22.46, 'humidity': 41.8, 'battery': 87, 'voltage': 2.94}},
+    {'id': 'bedroom', 'name': 'Bedroom', 'mac': 'A4:C1:38:9C:44:E2', 'format': 'atc1441', 'model': 'LYWSD03MMC', 'age': 22, 'rssi': -78, 'packets': 4422,
+     'v': {'temperature': 20.1, 'humidity': 48, 'battery': 12, 'voltage': 2.38}},
+    {'id': 'balcony', 'name': 'Balcony', 'mac': 'D3:2F:11:60:7A:C4', 'format': 'switchbot', 'model': 'Outdoor Meter', 'age': 41, 'rssi': -83, 'packets': 1290,
+     'v': {'temperature': -3.4, 'humidity': 77, 'battery': 100}},
+    {'id': 'monstera', 'name': 'Monstera', 'mac': 'C4:7C:8D:6A:12:9B', 'format': 'mibeacon', 'model': 'HHCCJCY01', 'age': 95, 'rssi': -71, 'packets': 610,
+     'v': {'temperature': 23.1, 'moisture': 34, 'conductivity': 412, 'illuminance': 1840}},
+    {'id': 'freezer', 'name': 'Freezer', 'mac': 'E3:60:59:23:12:A0', 'format': 'govee', 'model': 'H5179', 'age': 1300, 'rssi': -91, 'packets': 88,
+     'v': {'temperature': -18.62, 'humidity': 61.5, 'battery': 54}, 'stale': True},
+]
+BS_FOUND = [
+    {'mac': 'A4:C1:38:5A:21:0F', 'rssi': -63, 'format': 'pvvx', 'format_label': 'PVVX firmware', 'model': 'LYWSD03MMC', 'readable': True,
+     'detail': '22.5 °C · 42 % · 87 % · 2.94 V', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC 210F'},
+    {'mac': 'A4:C1:38:B7:02:3D', 'rssi': -69, 'format': 'atc1441', 'format_label': 'ATC1441 firmware', 'model': 'LYWSD03MMC', 'readable': True,
+     'detail': '19.8 °C · 52 % · 91 % · 2.97 V', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC 023D'},
+    {'mac': 'E3:60:59:88:41:07', 'rssi': -74, 'format': 'govee', 'format_label': 'Govee', 'model': 'H5075', 'readable': True, 'ble_name': 'GVH5075_4107',
+     'detail': '21.3 °C · 45 % · 100 %', 'label': 'H5075', 'name': 'H5075 4107'},
+    {'mac': 'F0:0B:5E:13:99:2C', 'rssi': -77, 'format': 'bthome', 'format_label': 'BTHome v2', 'model': '', 'readable': True,
+     'detail': '24.06 °C · 38 % · 97 %', 'label': 'BTHome v2', 'name': 'BTHome v2 992C'},
+    {'mac': 'A4:C1:38:41:EE:90', 'rssi': -81, 'format': 'mibeacon', 'format_label': 'Xiaomi MiBeacon', 'model': 'LYWSD03MMC', 'readable': False,
+     'detail': 'encrypted: not readable', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC EE90'},
+]
+BS_LEARN = {'start': 0.0}
+
+BP_SCHEMA = {'settings': SCAN_FIELDS('p') + [
+    {'key': 'tags', 'label': 'Tags', 'type': 'list', 'max': 96, 'max_items': 16, 'web': False}],
+    'collection': {'key': 'tags', 'title': 'Tags', 'item': 'tag', 'max': 16, 'entity_prefix': 'blepresence.',
+                   'fields': [{'key': 'name', 'label': 'Name', 'type': 'text', 'required': True, 'max': 32, 'placeholder': "Anna's keys"},
+                              {'key': 'kind', 'label': 'Identified by', 'type': 'select', 'options': [{'value': 'ibeacon', 'label': 'iBeacon'}, {'value': 'mac', 'label': 'MAC address'}]},
+                              {'key': 'uuid', 'label': 'iBeacon UUID', 'type': 'text', 'max': 36},
+                              {'key': 'major', 'label': 'Major', 'type': 'number', 'min': -1, 'max': 65535, 'help': '-1 = any'},
+                              {'key': 'minor', 'label': 'Minor', 'type': 'number', 'min': -1, 'max': 65535, 'help': '-1 = any'},
+                              {'key': 'mac', 'label': 'MAC address', 'type': 'text', 'max': 17, 'pattern': '^([0-9A-Fa-f]{2}[:-]?){5}[0-9A-Fa-f]{2}$'},
+                              {'key': 'threshold', 'label': 'Here from', 'type': 'number', 'min': -110, 'max': -30, 'unit': 'dBm',
+                               'help': 'The smoothed signal must reach this to count as here; -85 suits a room or two, -70 the same room.'},
+                              {'key': 'away', 'label': 'Away after', 'type': 'number', 'min': 10, 'max': 3600, 'unit': 's',
+                               'help': 'Nothing in range this long = away. Tags send every 1-10 s; more makes it steadier.'},
+                              {'key': 'id', 'label': 'ID', 'type': 'slug', 'max': 20, 'create_only': True}],
+                   'discover': {'label': 'Find nearby', 'hint': 'Listens for 20 s and lists the beacons and devices with a fixed address, strongest first.'}}}
+BP_SET = {'scan_window': 60, 'scan_period': 60}
+TAGS = [] if MODE == 'ble-empty' else [
+    {'id': 'anna_phone', 'name': "Anna's phone", 'kind': 'ibeacon', 'uuid': 'fda50693-a4e2-4fb1-afcf-c6eb07647825', 'major': 10, 'minor': 7,
+     'threshold': -85, 'away': 180, 'here': True, 'rssi': -66, 'raw_rssi': -63, 'age': 2},
+    {'id': 'car_keys', 'name': 'Car keys', 'kind': 'mac', 'mac': 'C8:FD:19:4A:0B:77', 'threshold': -80, 'away': 120,
+     'here': True, 'rssi': -78, 'raw_rssi': -81, 'age': 5},
+    {'id': 'tom_band', 'name': "Tom's band", 'kind': 'mac', 'mac': 'E9:12:7B:33:C0:5D', 'threshold': -85, 'away': 300,
+     'here': False, 'rssi': -97, 'raw_rssi': -99, 'age': 640},
+]
+BP_FOUND = [
+    {'kind': 'ibeacon', 'uuid': 'fda50693-a4e2-4fb1-afcf-c6eb07647825', 'major': 10, 'minor': 7, 'rssi': -61, 'packets': 188, 'mac': '5D:21:9A:0C:44:31',
+     'label': 'iBeacon', 'detail': 'fda50693… major 10 minor 7', 'known': True, 'known_as': "Anna's phone"},
+    {'kind': 'ibeacon', 'uuid': 'e2c56db5-dffb-48d2-b060-d0f5a71096e0', 'major': 1, 'minor': 2, 'rssi': -70, 'packets': 95, 'mac': '6A:10:22:91:4F:03',
+     'label': 'iBeacon', 'detail': 'e2c56db5… major 1 minor 2', 'known': False},
+    {'kind': 'mac', 'mac': 'C8:FD:19:4A:0B:77', 'rssi': -76, 'packets': 41, 'label': 'Tile', 'ble_name': 'Tile', 'detail': 'public address',
+     'known': True, 'known_as': 'Car keys'},
+    {'kind': 'mac', 'mac': 'F4:5E:AB:20:C1:9E', 'rssi': -84, 'packets': 17, 'label': 'Mi Smart Band 6', 'ble_name': 'Mi Smart Band 6',
+     'detail': 'static random address', 'known': False},
+]
+BP_LEARN = {'start': 0.0}
+
+
+def learn_state(st, found, total):
+    left = max(0.0, st['start'] + BLE_LEARN_S - time.time()) if st['start'] else 0.0
+    running = left > 0
+    shown = found if not running else found[:max(1, int(len(found) * (1 - left / BLE_LEARN_S)) + 1)]
+    return {'running': running, 'left': int(left * total / BLE_LEARN_S + 0.999), 'results': shown if st['start'] else []}
+
+
+def bs_known(x):
+    k = next((s for s in SENSORS if s['mac'] == x['mac']), None)
+    return dict(x, known=bool(k), **({'known_as': k['name']} if k else {}))
+
+
+def bs_states():
+    out = {}
+    for s in SENSORS:
+        st = {'available': not s.get('stale'), 'value': s['v'].get('temperature'), 'busy': False, 'last': None,
+              'attrs': dict(s['v'], rssi=s['rssi'])}
+        out['blesense.' + s['id']] = st
+    return out
+
+
+def bs_entities():
+    return [{'id': 'blesense.' + s['id'], 'module': 'blesense', 'type': 'sensor', 'name': s['name'], 'actions': [], 'confirm': [],
+             'unit': '°C', 'attrs': [{'key': k, 'label': k.capitalize(), 'type': 'number', 'unit': QUNITS[i]} for i, k in enumerate(QKEYS) if k in s['v']]
+             + [{'key': 'rssi', 'label': 'Signal', 'type': 'number', 'unit': 'dBm'}]} for s in SENSORS]
+
+
+def bs_items():
+    return [dict({k: s[k] for k in ('id', 'name', 'mac', 'format', 'model', 'age', 'rssi', 'packets')}, entity='blesense.' + s['id']) for s in SENSORS]
+
+
+def bs_overview():
+    n = len(SENSORS)
+    stale = sum(1 for s in SENSORS if s.get('stale'))
+    return {'text': '%d sensors, some not heard' % n if stale else ('%d sensors, all reporting' % n if n else 'No sensors yet: use Find sensors'),
+            'level': 'warn' if stale else ('ok' if n else 'info'), 'count': n}
+
+
+def bp_states():
+    return {'blepresence.' + t['id']: {'available': True, 'value': t['here'], 'busy': False, 'last': None,
+                                       'attrs': {'rssi': t.get('rssi'), 'last_seen': NOW() - t['age'] if 'age' in t else None}} for t in TAGS}
+
+
+def bp_entities():
+    return [{'id': 'blepresence.' + t['id'], 'module': 'blepresence', 'type': 'binary_sensor', 'name': t['name'], 'actions': [], 'confirm': [],
+             'device_class': 'presence', 'attrs': [{'key': 'rssi', 'label': 'Signal', 'type': 'number', 'unit': 'dBm'},
+                                                   {'key': 'last_seen', 'label': 'Last seen', 'type': 'number', 'unit': 's'}]} for t in TAGS]
+
+
+def bp_items():
+    return [dict(t, entity='blepresence.' + t['id']) for t in TAGS]
+
+
+def bp_overview():
+    n, here = len(TAGS), sum(1 for t in TAGS if t['here'])
+    return {'text': '%d of %d tags here' % (here, n) if n else 'No tags yet: use Find nearby', 'level': 'ok' if n else 'info', 'count': n, 'here': here}
+
+
+def slug(name, taken):
+    base = re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_')[:16] or 'item'
+    s, i = base, 2
+    while s in taken:
+        s, i = '%s_%d' % (base, i), i + 1
+    return s
+
+
+def ble_api(p, body):
+    """(status, answer) for /m/blesense* and /m/blepresence*, or None."""
+    for mid, mod, schema, sets, items_fn, ents, states, found, learn, total, rows in (
+            ('blesense', BS_MOD, BS_SCHEMA, BS_SET, bs_items, bs_entities, bs_states, BS_FOUND, BS_LEARN, 30, SENSORS),
+            ('blepresence', BP_MOD, BP_SCHEMA, BP_SET, bp_items, bp_entities, bp_states, BP_FOUND, BP_LEARN, 20, TAGS)):
+        if not p.startswith('/m/' + mid):
+            continue
+        sub = p[len('/m/' + mid):]
+        on = ENABLED.get(mid)
+        scan = {'scanning': on, 'window': sets['scan_window'], 'period': sets['scan_period'], 'packets': 18342, 'dropped': 0}
+        if sub == '' and body is None:
+            disc = dict(learn_state(learn, found, total), scan=scan)
+            if mid == 'blesense':
+                disc['results'] = [bs_known(x) for x in disc['results']]
+            settings = dict(sets, **({'devices': ['%s|%s|%s' % (s['mac'], s['name'], s['format']) for s in rows]} if mid == 'blesense' else
+                                     {'tags': ['%s|%s|%d|%d' % (t['name'], 'mac:' + t['mac'] if t['kind'] == 'mac' else 'ibeacon:%s:%s:%s' % (
+                                         t['uuid'], '*' if t['major'] < 0 else t['major'], '*' if t['minor'] < 0 else t['minor']), t['threshold'], t['away']) for t in rows]}))
+            return 200, module_answer({'ok': True, 'module': dict(mod), 'schema': schema, 'settings': settings, 'items': items_fn(),
+                                       'entities': ents(), 'states': states(), 'discover': disc})
+        if not on and not sub.startswith('/items'):
+            return 409, {'ok': False, 'error': 'the module is switched off'}
+        if sub == '/discover':
+            if body is not None:
+                learn['start'] = time.time()
+            d = dict(learn_state(learn, found, total), scan=scan)
+            if mid == 'blesense':
+                d['results'] = [bs_known(x) for x in d['results']]
+            return 200, dict({'ok': True}, **d)
+        if sub == '/settings' and body is not None:
+            for k in ('scan_window', 'scan_period'):
+                if k in body:
+                    sets[k] = int(body[k])
+            return 200, {'ok': True, 'enabled': True, 'reboot': False}
+        if sub == '/items' and body is not None:
+            new = {'id': body.get('id') or slug(body.get('name', ''), {r['id'] for r in rows}), 'name': body.get('name', '')}
+            if mid == 'blesense':
+                x = next((f for f in found if f['mac'] == body.get('mac')), None)
+                new.update({'mac': body.get('mac', ''), 'format': body.get('format', 'auto'), 'model': x['model'] if x else '', 'age': 3,
+                            'rssi': x['rssi'] if x else -70, 'packets': 1,
+                            'v': {'temperature': 21.3, 'humidity': 45, 'battery': 100} if x else {}})
+            else:
+                new.update({k: body.get(k) for k in ('kind', 'uuid', 'major', 'minor', 'mac', 'threshold', 'away') if k in body})
+                new.setdefault('threshold', -85)
+                new.setdefault('away', 120)
+                new.update({'here': True, 'rssi': -70, 'raw_rssi': -70, 'age': 1})
+            rows.append(new)
+            return 200, {'ok': True, 'id': new['id']}
+        m = re.match(r'^/items/([\w-]+)(/delete)?$', sub)
+        if m and body is not None:
+            row = next((r for r in rows if r['id'] == m.group(1)), None)
+            if row is None:
+                return 404, {'ok': False, 'error': 'no such item'}
+            if m.group(2):
+                rows.remove(row)
+            else:
+                row.update({k: v for k, v in body.items() if k != 'id'})
+            return 200, {'ok': True, 'id': row['id']}
+        return 404, {'ok': False, 'error': 'not found'}
+    return None
+
+
 def all_modules():
     mods = [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
     mods += [DEMO_MOD] if MODE == 'generic' else []
+    mods += [dict(BS_MOD, overview=bs_overview()), dict(BP_MOD, overview=bp_overview())]
     return [with_switch(m) for m in mods]
 
 
@@ -465,6 +684,9 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': True, 'enabled': ENABLED[m.group(1)], 'reboot': m.group(1) == 'yeelock' and not body.get('enabled')})
         if p == '/modules':
             return self.send(200, {'ok': True, 'modules': all_modules()})
+        r = ble_api(p, body)
+        if r is not None:
+            return self.send(*r)
         if p == '/overview':
             return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': FW['running']['version'], 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True},
                                    'wifi': {'configured': True, 'ssid': 'Home Wi-Fi', 'connected': True, 'ip': '192.168.1.50', 'rssi': -58, 'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True},
@@ -475,6 +697,10 @@ class H(BaseHTTPRequestHandler):
             ents = {k: v for k, v in STATES.items() if any(l['entity'] == k for l in LOCKS)}
             ents.update(led_states())
             ents.update(DEMO_STATES)
+            if ENABLED['blesense']:
+                ents.update(bs_states())
+            if ENABLED['blepresence']:
+                ents.update(bp_states())
             return self.send(200, {'ok': True, 'seq': 42, 'entities': ents, 'jobs': JOBS})
         if p == '/command' and body is not None:
             led_command(body.get('entity', ''), body.get('action', ''), body.get('args'))

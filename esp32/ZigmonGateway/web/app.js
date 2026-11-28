@@ -61,6 +61,8 @@
     gauge: 'M12 14l4-4M3.3 17a10 10 0 1 1 17.4 0M12 14h.01',
     play: 'M7 4v16l13-8z',
     upload: 'M12 16V4M7 9l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
+    thermo: 'M14 14.8V4.5a2 2 0 0 0-4 0v10.3a4 4 0 1 0 4 0zM12 17.5v-6',
+    presence: 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM5 21a7 7 0 0 1 14 0M18.5 5.5a5 5 0 0 1 0 7M20.8 3.2a8.5 8.5 0 0 1 0 11.6',
     chip: 'M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM9 9h6v6H9z',
   };
   function icon(name) {
@@ -1268,6 +1270,9 @@
   const MODULE_VIEWS = {
     // the settings these cards control themselves (a Settings form below would have any others)
     led: { keys: ['pin', 'mode', 'brightness', 'color', 'test', 'pin2', 'pin2_active_low', 'mode2'], draw: ledView },
+    // (1.1.0) pages of their own: the list, its learn scan, the scanner's state; the settings form below
+    blesense: { keys: [], page: sensorsPage, draw: sensorsDraw, refresh: viewRefresh, poll: 3000 },
+    blepresence: { keys: [], page: presencePage, draw: presenceDraw, refresh: viewRefresh, poll: 2000 },
   };
   function ledView(ctx) {
     const d = ctx.d, ss = d.states;
@@ -1418,6 +1423,260 @@
     }
   }
 
+  // ---- (1.1.0) the BLE modules: sensors (blesense) and presence (blepresence) ---------------------------
+  // Their pages poll their own module (items carry the signal and age) and draw cards of their own.
+  async function viewRefresh(ctx, force) {
+    const d = await api('/m/' + ctx.id).catch(() => null);
+    if (!d || ctx.token !== S.pageToken) return;
+    ctx.d = d;
+    if (ctx.scanEl) drawScanLine(ctx);
+    if (force || !interacting(ctx)) ctx.view.draw(ctx);
+  }
+  function drawScanLine(ctx) {
+    const sc = (ctx.d.discover || {}).scan || {};
+    ctx.scanEl.textContent = '';
+    const cont = sc.window >= sc.period;
+    add(ctx.scanEl, [h('span.dot.' + (sc.scanning ? 'ok' : 'plain')), sc.scanning ? 'Listening' : 'Idle',
+      ' · ', cont ? 'all the time' : sc.window + ' s every ' + sc.period + ' s',
+      sc.packets !== undefined ? ' · ' + Number(sc.packets).toLocaleString() + ' packets' : '']);
+  }
+  function span(s) { return s < 60 ? s + ' s' : s % 60 === 0 && s < 3600 ? s / 60 + ' min' : dur(s); }
+  function dbm(v) { return String(v).replace(/^-/, '\u2212') + ' dBm'; }
+  function ageText(s) { return s === undefined || s === null ? 'not heard yet' : s < 5 ? 'just now' : s < 60 ? s + ' s ago' : dur(s) + ' ago'; }
+  function fmtNum(v, d) { return v === null || v === undefined ? '-' : Number(v).toFixed(d).replace(/^-/, '\u2212'); }
+  const QTY = [
+    ['humidity', 'Humidity', '%', 0], ['battery', 'Battery', '%', 0], ['voltage', 'Voltage', 'V', 2], ['moisture', 'Moisture', '%', 0],
+    ['conductivity', 'Fertility', 'µS/cm', 0], ['illuminance', 'Light', 'lx', 0]];
+  const FORMAT_HINT = 'LYWSD03MMC with ATC1441 or PVVX firmware, MiJia (MiBeacon, unencrypted), SwitchBot Meter / Plus / Outdoor, Govee H5074 / H5075 / H5101 / H5102 / H5177 / H5179, Mi Flora, BTHome v2.';
+
+  const HALF = ['major', 'minor', 'threshold', 'away'];   // side by side in the BLE forms
+  // A sheet with a form drawn from FIELDs; onSave(data) saves (throws to keep it open).
+  function formSheet(title, lead, fields, values, editing, onSave, tweak) {
+    openSheet((p, close) => {
+      const form = h('form.pair-grid');
+      for (const f of fields) {
+        if (editing && f.create_only) continue;
+        const el = fieldEl(f, values[f.key], editing ? 'edit' : 'new');
+        if (!HALF.includes(f.key)) el.classList.add('wide');
+        form.appendChild(el);
+      }
+      const save = h('button.primary', { type: 'submit' }, editing ? 'Save' : 'Add');
+      add(form, h('div.actions.wide', h('button', { type: 'button', onclick: close }, 'Cancel'), save));
+      add(p, [h('h2', title), lead ? h('p.lead', lead) : null, form]);
+      if (tweak) tweak(form);
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        let data;
+        const shown = fields.filter((f) => !(editing && f.create_only) && !(form.querySelector('[data-key="' + f.key + '"]') || {}).closest?.('.field[hidden]'));
+        try { data = readForm(form, shown, editing ? 'edit' : 'new'); } catch (err) { return toast(err.message, 'crit'); }
+        withBusy(save, async () => { await onSave(data); close(); });
+      });
+    });
+  }
+  async function deleteBleItem(ctx, it, what) {
+    if (!await confirmSheet('Delete ' + it.name + '?', 'The ' + what + ' is forgotten by the gateway; ZIGMon loses its entity.', 'Delete', 'danger')) return;
+    try { await api('/m/' + ctx.id + '/items/' + encodeURIComponent(it.id) + '/delete', {}); toast('Deleted', 'ok'); viewRefresh(ctx, true); } catch (e) { fail(e); }
+  }
+  // The learn scan: started, then read every 1.5 s while it runs (and once after).
+  function learnSheet(ctx, title, lead, row, emptyText) {
+    openSheet((p, close) => {
+      const bar = h('div.learn-bar', h('i'));
+      const status = h('div.help', 'Starting...');
+      const list = h('div.list.learn-list');
+      const again = h('button', { type: 'button', hidden: true }, icon('refresh'), 'Listen again');
+      add(p, [h('h2', title), h('p.lead', lead), bar, status, h('div', { style: 'height:12px' }), list,
+        h('div.actions', again, h('button.primary', { type: 'button', onclick: close }, 'Done'))]);
+      let total = 0, stopped = false;
+      const closeBtn = p.querySelector('.actions button.primary');
+      closeBtn.addEventListener('click', () => { stopped = true; viewRefresh(ctx, true); });
+      const draw = (r) => {
+        const res = r.results || [];
+        list.textContent = '';
+        if (!res.length) list.appendChild(h('div.item', h('span.dim', r.running ? 'Listening...' : emptyText)));
+        for (const x of res) list.appendChild(row(x, () => api('/m/' + ctx.id + '/discover').then(draw).catch(() => {})));
+        const left = r.left || 0;
+        if (r.running && left > total) total = left;
+        bar.firstChild.style.width = (r.running && total ? Math.max(4, 100 - left * 100 / total) : 100) + '%';
+        bar.classList.toggle('done', !r.running);
+        status.textContent = r.running ? 'Listening... ' + left + ' s left · ' + res.length + ' found' : res.length + ' found. ' + (res.length ? 'Tap Add on the ones you want.' : '');
+        again.hidden = !!r.running;
+      };
+      const run = async () => {
+        let r;
+        try { r = await api('/m/' + ctx.id + '/discover', {}); } catch (e) { status.textContent = e.message; return; }
+        draw(r);
+        while (r.running && !stopped && !$('#sheet').hidden) {
+          await new Promise((res) => setTimeout(res, 1500));
+          try { r = await api('/m/' + ctx.id + '/discover'); } catch (e) { break; }
+          if (!stopped) draw(r);
+        }
+      };
+      again.addEventListener('click', () => { total = 0; run(); });
+      run();
+    });
+  }
+
+  // -- blesense
+  function sensorsPage(page, ctx) {
+    const col = ctx.col;
+    ctx.scanEl = h('div.scan-line.dim.small');
+    add(page, [section('Sensors', h('button', { onclick: () => sensorSheet(ctx, null), title: 'Add by hand' }, icon('plus'), h('span.hide-phone', 'Add by hand')),
+      h('button.primary', { onclick: () => learnSensors(ctx) }, icon('search'), col.discover.label || 'Find sensors')), ctx.scanEl]);
+    drawScanLine(ctx);
+    page.appendChild(ctx.cards);
+    sensorsDraw(ctx);
+  }
+  function sensorsDraw(ctx) {
+    const d = ctx.d;
+    ctx.cards.textContent = '';
+    if (!d.items.length) {
+      ctx.cards.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('thermo'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No sensors yet'),
+        h('div', 'Find sensors listens for half a minute and lists what it can read: ' + FORMAT_HINT),
+        h('div', { style: 'height:16px' }),
+        h('div.row', { style: 'justify-content:center' }, h('button.primary', { onclick: () => learnSensors(ctx) }, icon('search'), 'Find sensors'),
+          h('button', { onclick: () => sensorSheet(ctx, null) }, icon('plus'), 'Add by hand'))));
+      return;
+    }
+    for (const it of d.items) ctx.cards.appendChild(sensorCard(ctx, it));
+  }
+  function sensorCard(ctx, it) {
+    const st = ctx.d.states[it.entity] || {}, a = st.attrs || {};
+    const heard = it.age !== undefined;
+    const avail = st.available !== false && heard;
+    const stale = heard && st.available === false;
+    const temp = a.temperature;
+    const chips = h('div.chips');
+    for (const [k, label, unit, dec] of QTY) {
+      if (a[k] === undefined) continue;
+      const v = a[k];
+      let val = fmtNum(v, dec) + (unit === '%' ? ' %' : ' ' + unit);
+      if (k === 'illuminance' && v >= 10000) val = (v / 1000).toFixed(1) + ' klx';
+      const chip = h('div.chip' + (k === 'battery' && v !== null && v < 15 ? '.low' : ''), h('span', label), h('b', v === null ? '-' : val));
+      if (k === 'battery' && v !== null) chip.prepend(h('span.batt' + (v < 15 ? '.low' : v < 35 ? '.mid' : ''), h('i', { style: 'width:' + Math.max(2, Math.min(100, v)) * 0.2 + 'px' })));
+      chips.appendChild(chip);
+    }
+    const reading = temp !== undefined && temp !== null ? h('div.reading', h('span.num', fmtNum(temp, 1)), h('span.unit', '°C'))
+      : a.moisture !== undefined && a.moisture !== null ? h('div.reading', h('span.num', fmtNum(a.moisture, 0)), h('span.unit', '% moisture'))
+        : h('div.reading.none', h('span.num', '--'), h('span.unit', heard ? 'no reading yet' : 'waiting for a packet'));
+    return h('div.card.ent.sensor-card' + (stale ? '.stale' : ''),
+      h('div.ent-head', h('div.ent-icon.' + (avail ? 'on' : stale ? 'off' : 'none'), icon('thermo')),
+        h('div', { style: 'min-width:0' }, h('div.ent-name', it.name), h('div.ent-sub', it.model || FORMAT_NAMES[it.format] || 'BLE sensor'), h('div.ent-sub.mono', it.mac)),
+        h('div.spacer'), avail ? badge('Live', 'ok') : stale ? badge('Unavailable', 'crit') : badge('Waiting', 'plain')),
+      reading,
+      chips.childNodes.length ? chips : null,
+      h('div.ent-meta', heard ? h('span', bars(it.rssi), dbm(it.rssi)) : null, h('span', icon('clock'), ageText(it.age)),
+        stale ? h('span', 'no packet for 15 min') : null),
+      h('div.ent-foot',
+        h('button.small.ghost', { onclick: () => sensorSheet(ctx, it) }, icon('edit'), 'Edit'),
+        h('button.small.ghost', { onclick: () => deleteBleItem(ctx, it, 'sensor') }, icon('trash'), 'Delete')));
+  }
+  const FORMAT_NAMES = { auto: 'BLE sensor', atc1441: 'ATC1441 firmware', pvvx: 'PVVX firmware', mibeacon: 'Xiaomi MiBeacon', switchbot: 'SwitchBot', govee: 'Govee', bthome: 'BTHome' };
+  function sensorSheet(ctx, it, pre) {
+    const editing = !!it;
+    formSheet(editing ? 'Edit ' + it.name : 'Add a sensor', editing ? null : 'Its MAC address is on the box or in the learn list. Format "Any" reads whichever of the formats it sends.',
+      ctx.col.fields, editing ? it : Object.assign({ format: 'auto' }, pre || {}), editing, async (data) => {
+        await api('/m/' + ctx.id + '/items' + (editing ? '/' + encodeURIComponent(it.id) : ''), data);
+        toast(editing ? 'Saved' : 'Added', 'ok');
+        viewRefresh(ctx, true);
+      });
+  }
+  function learnSensors(ctx) {
+    learnSheet(ctx, 'Find sensors', 'Listening for 30 s. Readable devices appear with their signal and what they report; Add takes one in with the name shown (rename it later).',
+      (x, redraw) => {
+        const right = x.known ? badge('added: ' + x.known_as, 'ok') : !x.readable ? badge('encrypted', 'warn')
+          : h('button.small.primary', { type: 'button', onclick: (e) => withBusy(e.currentTarget, async () => {
+            await api('/m/' + ctx.id + '/items', { name: x.name, mac: x.mac, format: x.format });
+            toast(x.name + ' added', 'ok');
+            redraw();
+          }) }, icon('plus'), 'Add');
+        return h('div.item' + (x.readable ? '' : '.dimmed'), bars(x.rssi),
+          h('div', { style: 'min-width:0' }, h('div.t', x.label, h('span.dim.small', '  ' + (x.format_label || ''))),
+            h('div.s', h('span.mono', x.mac), ' · ', x.rssi + ' dBm'),
+            h('div.s.vals', x.readable ? x.detail : 'Stock firmware encrypts its packets: flash ATC/PVVX (see the README) or use another sensor.')),
+          h('div.spacer'), right);
+      }, 'Nothing readable heard. Sensors send every few seconds to a minute: move closer, or wake a SwitchBot/Govee with its button.');
+  }
+
+  // -- blepresence
+  function presencePage(page, ctx) {
+    ctx.scanEl = h('div.scan-line.dim.small');
+    add(page, [section('Tags', h('button', { onclick: () => tagSheet(ctx, null), title: 'Add tag' }, icon('plus'), h('span.hide-phone', 'Add tag')),
+      h('button.primary', { onclick: () => learnTags(ctx) }, icon('search'), 'Find nearby')), ctx.scanEl]);
+    drawScanLine(ctx);
+    page.appendChild(ctx.cards);
+    presenceDraw(ctx);
+  }
+  function presenceDraw(ctx) {
+    const d = ctx.d;
+    ctx.cards.textContent = '';
+    if (!d.items.length) {
+      ctx.cards.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('presence'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No tags yet'),
+        h('div', 'A tag is an iBeacon (a beacon, or a phone running an iBeacon app) or a device with a fixed address: a key finder, a band. Find nearby lists them with their signal.'),
+        h('div', { style: 'height:16px' }),
+        h('div.row', { style: 'justify-content:center' }, h('button.primary', { onclick: () => learnTags(ctx) }, icon('search'), 'Find nearby'),
+          h('button', { onclick: () => tagSheet(ctx, null) }, icon('plus'), 'Add tag'))));
+      return;
+    }
+    for (const it of d.items) ctx.cards.appendChild(tagCard(ctx, it));
+  }
+  // The signal against the threshold: -110 .. -30 dBm.
+  function signalMeter(rssi, thr) {
+    const pos = (v) => Math.max(0, Math.min(100, (v + 110) * 100 / 80));
+    const m = h('div.sig-meter', h('i.fill' + (rssi !== undefined && rssi >= thr ? '.in' : ''), { style: 'width:' + (rssi === undefined ? 0 : pos(rssi)) + '%' }),
+      h('i.mark', { style: 'left:' + pos(thr) + '%', title: 'here from ' + thr + ' dBm' }));
+    return h('div.sig-meter-wrap', m, h('div.sig-meter-legend', h('span', rssi === undefined ? 'no signal' : dbm(rssi)), h('span', 'here from ' + dbm(thr))));
+  }
+  function tagCard(ctx, it) {
+    const st = ctx.d.states[it.entity] || {}, a = st.attrs || {};
+    const here = st.value === true || it.here === true;
+    const who = it.kind === 'mac' ? h('span.mono', it.mac) : h('span', 'iBeacon ', h('span.mono', String(it.uuid || '').slice(0, 8) + '…'),
+      ' · ' + (it.major < 0 ? 'any' : it.major) + ' / ' + (it.minor < 0 ? 'any' : it.minor));
+    return h('div.card.ent.tag-card' + (here ? '.here' : ''),
+      h('div.ent-head', h('div.ent-icon.' + (here ? 'on' : 'none'), icon('presence')),
+        h('div', { style: 'min-width:0' }, h('div.ent-name', it.name), h('div.ent-sub', who)),
+        h('div.spacer'), here ? badge('Here', 'ok') : badge('Away', 'plain')),
+      signalMeter(it.rssi, it.threshold),
+      h('div.ent-meta', h('span', icon('clock'), it.age !== undefined ? 'seen ' + ageText(it.age) : a.last_seen ? 'seen ' + ago(a.last_seen) : 'not seen since start'),
+        h('span', 'away after ' + span(it.away))),
+      h('div.ent-foot',
+        h('button.small.ghost', { onclick: () => tagSheet(ctx, it) }, icon('edit'), 'Edit'),
+        h('button.small.ghost', { onclick: () => deleteBleItem(ctx, it, 'tag') }, icon('trash'), 'Delete')));
+  }
+  function tagSheet(ctx, it, pre) {
+    const editing = !!it;
+    const v = editing ? Object.assign({}, it) : Object.assign({ kind: 'ibeacon', threshold: -85, away: 120, major: -1, minor: -1 }, pre || {});
+    formSheet(editing ? 'Edit ' + it.name : 'Add a tag', editing ? null : 'A phone is followed by an iBeacon app on it (its own address changes every few minutes); a tag or band by its fixed MAC address.',
+      ctx.col.fields, v, editing, async (data) => {
+        await api('/m/' + ctx.id + '/items' + (editing ? '/' + encodeURIComponent(it.id) : ''), data);
+        toast(editing ? 'Saved' : 'Added', 'ok');
+        viewRefresh(ctx, true);
+      }, (form) => {
+        const kind = form.querySelector('[data-key="kind"]');
+        const show = () => {
+          const mac = kind.value === 'mac';
+          for (const k of ['uuid', 'major', 'minor']) { const el = form.querySelector('[data-key="' + k + '"]'); if (el) el.closest('.field').hidden = mac; }
+          const m = form.querySelector('[data-key="mac"]');
+          if (m) m.closest('.field').hidden = !mac;
+        };
+        kind.addEventListener('change', show);
+        show();
+      });
+  }
+  function learnTags(ctx) {
+    learnSheet(ctx, 'Find nearby', 'Listening for 20 s, strongest first. Hold the tag (or the phone with its iBeacon app) next to the gateway to see which one it is.',
+      (x) => {
+        const right = x.known ? badge('added: ' + x.known_as, 'ok') : h('button.small.primary', { type: 'button', onclick: () => {
+          const pre = x.kind === 'mac' ? { kind: 'mac', mac: x.mac, name: x.ble_name || '' } : { kind: 'ibeacon', uuid: x.uuid, major: x.major, minor: x.minor, name: x.ble_name || '' };
+          tagSheet(ctx, null, pre);
+        } }, icon('plus'), 'Add');
+        return h('div.item', bars(x.rssi),
+          h('div', { style: 'min-width:0' }, h('div.t', x.label, h('span.dim.small', x.kind === 'ibeacon' && x.label !== 'iBeacon' ? '  iBeacon' : '')),
+            h('div.s', x.kind === 'ibeacon' ? h('span.mono', x.uuid) : h('span.mono', x.mac)),
+            h('div.s', x.rssi + ' dBm · ' + (x.kind === 'ibeacon' ? 'major ' + x.major + ' · minor ' + x.minor : x.detail) + ' · ' + x.packets + ' packets')),
+          h('div.spacer'), right);
+      }, 'Nothing heard. A phone needs an iBeacon app that is advertising; many tags only send while they move.');
+  }
+
   // (1.1.0) A module's on/off switch (PROTOCOL.md 11.1): live, or by a restart the answer announces.
   function moduleToggle(m, onDone) {
     const want = m.pending ? m.pending === 'on' : m.enabled !== false;
@@ -1450,7 +1709,8 @@
       h('div.ent-icon.' + (on ? 'on' : 'none'), icon(m.icon || 'box')),
       h('div', { style: 'min-width:0' }, h('div.ent-name', on ? m.name + ' is on' : m.pending === 'on' ? m.name + ': switching on (restarting)' : m.name + ' is off'),
         h('div.ent-sub', on ? 'Switch it off to stop it completely: no task, no radio time, no memory, no entities.'
-          : 'Off: it does not run and ZIGMon sees no entities of it. Its settings below are kept.')),
+          : 'Off: it does not run and ZIGMon sees no entities of it. Its settings below are kept' +
+            (d.items && d.items.length ? ', and its ' + d.items.length + ' ' + ((col && col.item) || 'item') + (d.items.length === 1 ? '' : 's') + '.' : '.'))),
       h('div.spacer'), moduleToggle(m)));
     if (!on) {
       ctx.view = null;
@@ -1496,6 +1756,7 @@
       noteJobs(st.jobs || []);
       if (force || !interacting(ctx)) drawItemsOrEntities(ctx);
     };
+    if (ctx.view && ctx.view.refresh) ctx.refresh = (force) => ctx.view.refresh(ctx, force);
     if (on) startPoll(() => { if (token === S.pageToken) ctx.refresh(); }, ctx.view && ctx.view.poll || 2000);
   }
   // A slider being dragged, a field being typed in, a command just sent: no redraw now.

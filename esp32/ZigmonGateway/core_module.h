@@ -41,7 +41,7 @@ class Module {
   virtual const char* id() const = 0;
   virtual const char* name() const = 0;        // "Yeelock locks"
   virtual const char* version() const = 0;     // "1.0.0"
-  // A hint for the web UI's icon: lock, switch, sensor, bolt, box.
+  // A hint for the web UI's icon: lock, switch, sensor, bolt, box; (1.1.0) thermo, presence.
   virtual const char* icon() const { return "box"; }
   String nvsNamespace() const { return String("m_") + id(); }
 

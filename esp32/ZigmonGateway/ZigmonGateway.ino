@@ -1,12 +1,13 @@
-// ZIGMon ESP32 Gateway firmware 1.0.3 (protocol v1): see esp32/README.md and esp32/PROTOCOL.md.
+// ZIGMon ESP32 Gateway firmware 1.1.0 (protocol v1): see esp32/README.md and esp32/PROTOCOL.md.
 //
 // An ESP32 on your Wi-Fi that ZIGMon pairs with, detects and controls. Its features are
-// modules: Yeelock (Xiaomi Yeelock BLE locks, several per gateway) and the Status LED (the
-// board's RGB LED: off by default, a status signal, or set from ZIGMon; Identify blinks it).
+// modules: Yeelock (Xiaomi Yeelock BLE locks, several per gateway), the Status LED (the
+// board's RGB LED: off by default, a status signal, or set from ZIGMon; Identify blinks it) and, from
+// 1.1.0, BLE sensors (blesense) and BLE presence (blepresence), both off until switched on.
 //
 //   Primary target: ESP32-S3-N16R8 (16 MB flash, 8 MB octal PSRAM), board "ESP32S3 Dev Module".
 //   Also: classic ESP32 and ESP32-C3 (anything with BLE).
-//   Arduino core for ESP32 3.x (ESP-IDF 5); libraries: NimBLE-Arduino 1.4.x, ArduinoJson 7.x.
+//   Arduino core for ESP32 3.x (ESP-IDF 5); libraries: NimBLE-Arduino 1.4.x or 2.x, ArduinoJson 7.x.
 //
 // First steps (serial monitor at 115200 baud, line ending "Newline" or "Both NL & CR"):
 //   wifi set "My Wi-Fi" mypassword
@@ -34,12 +35,16 @@
 #include "gw_config.h"
 
 // ---- Modules: one line each. Adding a module = its mod_<id>.cpp + one line here. -----------
+#include "mod_blepresence.h"
+#include "mod_blesense.h"
 #include "mod_led.h"
 #include "mod_yeelock.h"
 
 static void registerModules() {
   gw::registry::add(gw::yeelockModule());
   gw::registry::add(gw::ledModule());
+  gw::registry::add(gw::blesenseModule());     // (1.1.0) off by default
+  gw::registry::add(gw::blepresenceModule());  // (1.1.0) off by default
   // gw::registry::add(gw::relayModule());   // e.g. a future mod_relay.cpp
 }
 

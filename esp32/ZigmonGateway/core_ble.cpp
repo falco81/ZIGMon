@@ -8,6 +8,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 
+#include "core_blescan.h"
 #include "core_log.h"
 #include "core_memdiag.h"
 #include "core_net.h"
@@ -51,16 +52,33 @@ static void bringUp() {
   mem::selfCheck("after NimBLE started");
 }
 
+// (1.1.0) Between jobs the task runs the shared passive scan (core_blescan.h): it waits on its queue
+// only as long as the scan allows, and a job always comes first - the scan is stopped for it
+// (PROTOCOL.md 11.4) and picks up again once the queue is empty.
 static void task(void*) {
   for (;;) {
     Job* j = nullptr;
-    if (xQueueReceive(g_q, &j, portMAX_DELAY) != pdTRUE || !j) continue;
-    g_running = true;
-    bringUp();
-    j->run();
-    delete j;
-    g_running = false;
+    uint32_t w = blescan::idleWaitMs();
+    TickType_t wait = w == 0xFFFFFFFFu ? portMAX_DELAY : pdMS_TO_TICKS(w);
+    if (xQueueReceive(g_q, &j, wait) == pdTRUE && j) {
+      g_running = true;
+      bringUp();
+      blescan::beforeJob();
+      j->run();
+      delete j;
+      g_running = false;
+      continue;
+    }
+    blescan::tick();   // also after a wake-up (a null job)
   }
+}
+
+void ensureUp() { bringUp(); }
+bool up() { return g_up; }
+
+void wake() {
+  Job* none = nullptr;
+  if (g_q) xQueueSend(g_q, &none, 0);
 }
 
 bool begin() {

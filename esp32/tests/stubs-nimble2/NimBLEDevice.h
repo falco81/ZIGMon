@@ -23,6 +23,8 @@ class NimBLEAddress {
   NimBLEAddress(const std::string& stringAddress, uint8_t type);
   std::string toString() const;
   uint8_t getType() const;
+  const uint8_t* getVal() const;
+  operator uint64_t() const;
 };
 class NimBLEAttValue {
  public:
@@ -66,11 +68,22 @@ class NimBLEAdvertisedDevice {
   std::string getName() const;
   int8_t getRSSI() const;
   bool haveName() const;
+  const std::vector<uint8_t>& getPayload() const;   // 2.x: a reference to the stored bytes
+  uint8_t getAdvLength() const;
+  uint8_t getAddressType() const;
 };
 class NimBLEScanResults {
  public:
   int getCount() const;
   const NimBLEAdvertisedDevice* getDevice(uint32_t idx) const;
+};
+// 2.x: the scan's callbacks (setScanCallbacks), const devices, and the end of a scan
+class NimBLEScanCallbacks {
+ public:
+  virtual ~NimBLEScanCallbacks() {}
+  virtual void onDiscovered(const NimBLEAdvertisedDevice* advertisedDevice);
+  virtual void onResult(const NimBLEAdvertisedDevice* advertisedDevice);
+  virtual void onScanEnd(const NimBLEScanResults& scanResults, int reason);
 };
 class NimBLEScan {
  public:
@@ -81,6 +94,11 @@ class NimBLEScan {
   void setInterval(uint16_t intervalMs);
   void setWindow(uint16_t windowMs);
   void clearResults();
+  bool stop();
+  bool isScanning();
+  void setDuplicateFilter(uint8_t enabled);
+  void setMaxResults(uint8_t maxResults);
+  void setScanCallbacks(NimBLEScanCallbacks* pScanCallbacks, bool wantDuplicates = false);
 };
 class NimBLEDevice {
  public:
