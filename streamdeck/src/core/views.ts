@@ -17,9 +17,9 @@ import {
   type StatusModel, type ThermoModel,
 } from "./render.js";
 import { levelIn, quantityOf, readingLevel, seriesScale } from "./scale.js";
-import { normalizeAction, ROOM_MODES, textScaleOf, type ActionSettings } from "./settings.js";
+import { elemScaleOf, normalizeAction, ROOM_MODES, textScaleOf, type ActionSettings } from "./settings.js";
 import { ALL_INFO, renderDetails, renderLook, THEMES, type Face, type Info } from "./themes.js";
-import { unscaled, type NameFit, type TextScale } from "./svg.js";
+import { elemsDrawn, elemsUnscaled, unscaled, withElems, withFactors, type ElemRole, type ElemScale, type NameFit, type TextScale } from "./svg.js";
 import {
   blindsFeedback, controlFeedback, iconPix, STRIP_ROLES, pillArt, dimmerFeedback, holdArt, noticeFeedback, pairFeedback, readingFeedback, thermoFeedback, type Feedback,
 } from "./strip.js";
@@ -329,8 +329,33 @@ export class ActionView implements HubView {
 
   /** (1.3) The size of each kind of text: this key's own, else its action type's default; undefined when all are 100 %. */
   textScale(): TextScale | undefined {
-    const t = textScaleOf(this.settings, this.hub.textDefaults?.(this.kind));
+    const t = textScaleOf(this.settings, this.hub.sizeDefaults?.(this.kind));
     return unscaled(t) ? undefined : t;
+  }
+
+  /** (1.3) The size of each element (icon, badges, graph, gauge, level bar): this key's own, else its type's default; undefined when all are 100 %. */
+  elemScale(): ElemScale | undefined {
+    const e = elemScaleOf(this.settings, this.hub.sizeDefaults?.(this.kind));
+    return elemsUnscaled(e) ? undefined : e;
+  }
+
+  /**
+   * (1.3) The elements this key draws in its look, lit and unlit - the inspector shows a size row for
+   * each (the badges always: every look draws them when the key is locked, offline or held).
+   */
+  elems(): ElemRole[] {
+    if (this.notice()) return [];
+    const keep = this.forced;
+    try {
+      const got = new Set<ElemRole>(["badges"]);
+      for (const f of [null, "on", "off"] as const) {
+        this.forced = f;
+        for (const r of elemsDrawn(() => this.keyImage())) got.add(r);
+      }
+      return (["icon", "badges", "graph", "meter", "bar"] as const).filter((r) => got.has(r));
+    } finally {
+      this.forced = keep;
+    }
   }
 
   /** The On colour the user chose (by name, or their own #RRGGBB); none = the item's own. */
@@ -399,7 +424,8 @@ export class ActionView implements HubView {
       let fb: Feedback;
       if (n && "pair" in n) fb = pairFeedback(layout, n.pair);
       else if (n) fb = noticeFeedback(layout, n.title, n.lines.join(" "), n.tone === "ok" ? "info" : n.tone);
-      else fb = this.feedback();
+      // (1.3) the strip's pictures at the elements' sizes
+      else fb = withFactors(this.elemScale(), () => this.feedback());
       if (!n) fb = this.styleStrip(fb, layout);
       else if (this.styledStrip) fb = this.unstyleStrip(fb, layout);
       if (!n && this.detailsUntil > Date.now() && this.kind === "thermostat") {
@@ -723,6 +749,11 @@ export class ActionView implements HubView {
   }
 
   private keyImage(): string {
+    // (1.3) the elements at their sizes: placed once the rest of the key is drawn
+    return withElems(this.elemScale(), () => this.drawKey());
+  }
+
+  private drawKey(): string {
     if (this.theme !== "classic") return renderLook(this.theme, this.face(), { info: this.info(), fit: this.nameFit(), ts: this.textScale() });
     const o = this.classicOpts();
     if (isNewKind(this.kind)) return renderExtra(this.summary(), o);

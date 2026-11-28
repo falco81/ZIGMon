@@ -5,7 +5,10 @@
  * Every piece of text passes through esc(); colours and icons come from our own tables only.
  */
 import { P } from "./palette.js";
-import { arcPath, esc, fit, fitSize, fitSizeK, grow, growAll, icon, mixLine, n, nameLines, ONE, rect, roleAttr, svgDoc, text, textWidth, wrap2, type NameFit, type TextRole, type TextScale } from "./svg.js";
+import {
+  arcPath, barEl, ek, element, esc, fit, fitSize, fitSizeK, grow, growAll, icon, iconEl, mixLine, n, nameLines, ONE, rect, ringEl, roleAttr, scaled, svgDoc, text, textWidth, wrap2,
+  type NameFit, type TextRole, type TextScale,
+} from "./svg.js";
 import { seriesScale, type Quantity } from "./scale.js";
 import { graph, type Face, type Info } from "./themes.js";
 
@@ -112,15 +115,18 @@ export function keySvg(body: string, glow?: string, extraDefs = "", edge?: strin
     + body, defs);
 }
 
-/** The icon tile at the top left: tinted with the accent when active. */
+/** (1.3) How much an icon `s` px big grows at its size (0 at 100 % and smaller): what lies beside it moves as much. */
+const ig = (s: number): number => (ek("icon") > 1 ? s * (ek("icon") - 1) : 0);
+
+/** The icon tile at the top left: tinted with the accent when active. (1.3) The icon element: the tile and its glyph. */
 function tile(iconName: string, accent: string, active: boolean, x = 14, y = 14, size = 46, off?: string): string {
   // (1.3) off, in the user's Off colour: tinted like a lit tile, only fainter
   if (!active && off) {
-    return rect(x, y, size, size, 14, off, `fill-opacity="0.1" stroke="${off}" stroke-opacity="0.45" stroke-width="1.5"`)
-      + icon(iconName, x + (size - 28) / 2, y + (size - 28) / 2, 28, off, 1.9);
+    return scaled("icon", rect(x, y, size, size, 14, off, `fill-opacity="0.1" stroke="${off}" stroke-opacity="0.45" stroke-width="1.5"`)
+      + icon(iconName, x + (size - 28) / 2, y + (size - 28) / 2, 28, off, 1.9), { x, y, w: size, h: size });
   }
-  return rect(x, y, size, size, 14, active ? accent : P.panel, `fill-opacity="${active ? 0.18 : 1}" stroke="${active ? accent : P.line}" stroke-opacity="${active ? 0.5 : 1}" stroke-width="1.5"`)
-    + icon(iconName, x + (size - 28) / 2, y + (size - 28) / 2, 28, active ? accent : P.dim, 1.9);
+  return scaled("icon", rect(x, y, size, size, 14, active ? accent : P.panel, `fill-opacity="${active ? 0.18 : 1}" stroke="${active ? accent : P.line}" stroke-opacity="${active ? 0.5 : 1}" stroke-width="1.5"`)
+    + icon(iconName, x + (size - 28) / 2, y + (size - 28) / 2, 28, active ? accent : P.dim, 1.9), { x, y, w: size, h: size });
 }
 
 /** A small badge at the top right: battery, offline, lock, hold. */
@@ -136,7 +142,8 @@ function badges(o: { online?: boolean; battery?: number | null; hold?: boolean; 
   if (showBattery && o.battery !== undefined && o.battery !== null && o.battery <= 20) put("battery", o.battery <= 10 ? P.crit : P.warn);
   if (o.hold) put("hand", P.dim);
   if (o.taken) put("person", P.warn);
-  return out;
+  // (1.3) the row is an element of its own size, grown from its top right
+  return scaled("badges", out, { x: x + 4, y: 15, w: 124 - x, h: 18 }, { ax: 128, ay: 15 });
 }
 
 function nameAndRoom(name: string, room: string | null, show: boolean, fitMode?: NameFit, showName = true, t: TextScale = ONE): string {
@@ -205,9 +212,12 @@ export function controlBody(m: ControlModel, o: ClassicOpts = {}): { body: strin
     // (where the name over the foot begins, at its size now: two lines unless the room is under it)
     const nz = sized(T, "name", 16), withRoom = !!(m.room && m.showRoom && i.room);
     const nameTop = !i.name ? 132 - sized(T, "room", 12.5) * 0.74 : withRoom ? 114 - (sized(T, "room", 12.5) - 12.5) * 0.76 - nz * 0.74 : nz > 20 ? 128 - nz * 0.74 : 113 - (nz - 16) * 1.12 - nz * 0.74;
-    const shift = T[wrole] > 1 ? Math.max(0, Math.min(8, (T[wrole] - 1) * 16, nameTop - 4 - (both ? 84 : 90))) : 0;
+    const tshift = T[wrole] > 1 ? Math.max(0, Math.min(8, (T[wrole] - 1) * 16, nameTop - 4 - (both ? 84 : 90))) : 0;
+    // (1.3) a bigger tile pushes the words down, as far as the name under them leaves room
+    const ishift = i.icon ? Math.min(ig(46), Math.max(0, nameTop - 4 - (both ? 84 : 90))) : 0;
+    const shift = Math.max(tshift, ishift);
     const wy = (both ? 84 : 90) + shift;
-    const wordFit = fitSized(T, wrole, i.state ? word : value, [26, 22, 18], T[wrole] === 1 ? 116 : 104, 750, i.icon ? roomAbove(wy, 62) : undefined);
+    const wordFit = fitSized(T, wrole, i.state ? word : value, [26, 22, 18], T[wrole] === 1 ? 116 : 104, 750, i.icon ? roomAbove(wy, 62 + Math.min(ig(46), shift)) : undefined);
     const cy = (both ? 76 : 82) + (shift ? shift - (wordFit.size - 26) * 0.3 : 0);
     body += `<circle cx="20" cy="${n(cy)}" r="5" fill="${active ? look.accent : !m.online ? P.crit : off ?? P.muted}"/>`;
     body += text(32, wy, wordFit.text, { size: wordFit.size, weight: 750, fill: active ? P.text : P.dim, role: wrole });
@@ -251,6 +261,16 @@ export interface ReadingModel {
  * quantity's range, from 0, or a sensible span for its unit; 1.0 stretched it from min to max.
  */
 export function sparkline(values: number[], x: number, y: number, w: number, h: number, colour: string, id: string, q?: Quantity | null): { defs: string; body: string } {
+  const g = sparkAt(values, x, y, w, h, colour, id, q);
+  // (1.3) the graph element: its height at its size, from the key edge it is nearer
+  const up = y + h / 2 > 72;
+  return { defs: g.defs, body: element("graph", (k) => {
+    const hk = h * k, yk = up ? y + h - hk : y;
+    return { svg: k === 1 ? g.body : sparkAt(values, x, yk, w, hk, colour, id, q).body, box: { x, y: yk, w, h: hk } };
+  }) };
+}
+
+function sparkAt(values: number[], x: number, y: number, w: number, h: number, colour: string, id: string, q?: Quantity | null): { defs: string; body: string } {
   const v = values.filter((a) => Number.isFinite(a)).slice(-40);
   if (v.length < 2) {
     return { defs: "", body: `<path d="M ${n(x)} ${n(y + h - 1)} H ${n(x + w)}" stroke="${P.line}" stroke-width="2" stroke-linecap="round" stroke-dasharray="2 5"/>` };
@@ -272,9 +292,11 @@ export function renderReading(m: ReadingModel, o: ClassicOpts = {}): string {
   const i = o.info ?? SHOW_ALL;
   const T = o.ts ?? ONE;
   if (!i.detail) m = { ...m, trend: null };
-  let body = i.icon ? icon(m.icon, 14, 14, 20, m.accent, 2) : "";
+  let body = i.icon ? iconEl(m.icon, 14, 14, 20, m.accent, 2) : "";
   const ls = sized(T, "name", 13.5, 18), ly = 29 + (ls - 13.5) * 0.6;
-  if (i.name) body += text(i.icon ? 40 : 14, ly, fit(m.label, ls, (m.trend && m.online ? 66 : 92) + (i.icon ? 0 : 26), 600), { size: ls, weight: 600, fill: P.dim, role: "name" });
+  // (1.3) a bigger icon moves the name over
+  const nx = i.icon ? 40 + ig(20) : 14;
+  if (i.name) body += text(nx, ly, fit(m.label, ls, (m.trend && m.online ? 66 : 92) + (i.icon ? 0 : 26) - (nx - (i.icon ? 40 : 14)), 600), { size: ls, weight: 600, fill: P.dim, role: "name" });
   const v = m.online ? m.value || "—" : "Offline";
   const us = sized(T, "unit", 16), uk = us / 16;
   const vf = fitSized(T, "value", v, [44, 38, 32, 26, 20], m.unit ? 118 - 26 * uk : 118, 750, roomAbove(82, i.name ? ly + 6 : 14));
@@ -344,19 +366,23 @@ export function renderThermostat(m: ThermoModel, o: ClassicOpts = {}): string {
   const a0 = -135, a1 = 135;
   const off = !m.heating && m.online ? o.offAccent : undefined;
   const accent = m.heating ? heat : off ?? P.info;
-  let body = `<path d="${arcPath(cx, cy, r, a0, a1)}" fill="none" stroke="${P.line}" stroke-width="9" stroke-linecap="round"/>`;
-  if (m.target !== null && m.online) {
-    body += `<path d="${arcPath(cx, cy, r, a0, a0 + (a1 - a0) * f(m.target))}" fill="none" stroke="url(#arc)" stroke-width="9" stroke-linecap="round"/>`;
-    const ang = ((a0 + (a1 - a0) * f(m.target) - 90) * Math.PI) / 180;
-    body += `<circle cx="${n(cx + r * Math.cos(ang))}" cy="${n(cy + r * Math.sin(ang))}" r="7.5" fill="${P.text}" stroke="${accent}" stroke-width="3"/>`;
-  }
+  // (1.3) the arc is the gauge: its stroke at the gauge's size
+  let body = ringEl(cx, cy, r, 9, (r, sw) => {
+    let m2 = `<path d="${arcPath(cx, cy, r, a0, a1)}" fill="none" stroke="${P.line}" stroke-width="${n(sw)}" stroke-linecap="round"/>`;
+    if (m.target !== null && m.online) {
+      m2 += `<path d="${arcPath(cx, cy, r, a0, a0 + (a1 - a0) * f(m.target))}" fill="none" stroke="url(#arc)" stroke-width="${n(sw)}" stroke-linecap="round"/>`;
+      const ang = ((a0 + (a1 - a0) * f(m.target) - 90) * Math.PI) / 180;
+      m2 += `<circle cx="${n(cx + r * Math.cos(ang))}" cy="${n(cy + r * Math.sin(ang))}" r="${n(7.5 * (sw / 9))}" fill="${P.text}" stroke="${accent}" stroke-width="3"/>`;
+    }
+    return m2;
+  }, false, a0, a1);
   if (m.current !== null && m.online) {
     const ang = ((a0 + (a1 - a0) * f(m.current) - 90) * Math.PI) / 180;
     body += `<circle cx="${n(cx + (r - 15) * Math.cos(ang))}" cy="${n(cy + (r - 15) * Math.sin(ang))}" r="2.6" fill="${P.dim}"/>`;
   }
-  if (i.icon) body += m.heating ? icon("flame", 62, 26, 20, heat, 2) : icon("thermo", 62, 26, 20, off ?? P.muted, 2);
+  if (i.icon) body += m.heating ? iconEl("flame", 62, 26, 20, heat, 2) : iconEl("thermo", 62, 26, 20, off ?? P.muted, 2);
   const big = m.online ? fmtTemp(m.current) : "Offline";
-  const bf = fitSized(T, "value", big, [34, 28, 22], 86, 750, roomAbove(80, i.icon ? 48 : 22));
+  const bf = fitSized(T, "value", big, [34, 28, 22], 86, 750, roomAbove(80, i.icon ? 48 + ig(20) / 2 : 22));
   if (i.state) body += text(cx, 80, bf.text, { size: bf.size, weight: 750, fill: m.online ? P.text : P.crit, anchor: "middle", spacing: -0.5, role: "value" });
   const ds = sized(T, "detail", 14, 19);
   if (m.online && i.detail) {
@@ -415,13 +441,13 @@ export function renderDimmer(m: DimmerModel, o: ClassicOpts = {}): string {
   if (i.icon) body += tile(active ? "bulbOn" : "bulb", A, active, 14, 14, 46, off);
   body += badges({ online: m.online, hold: m.hold, allowed: m.allowed, taken: m.taken });
   const big = !m.online ? "Offline" : m.on === false ? "Off" : m.levelText || (m.on ? "On" : "—");
-  const bf = fitSized(T, "value", big, [32, 26, 20], 120, 750, roomAbove(88, i.icon ? 62 : 14));
+  const bf = fitSized(T, "value", big, [32, 26, 20], 120, 750, roomAbove(88, i.icon ? 62 + ig(46) : 14));
   if (i.state) body += text(14, 88, bf.text, { size: bf.size, weight: 750, fill: active ? P.text : P.dim, role: "value" });
   // the level bar
   const w = 116;
   if (i.graph) {
-    body += rect(14, 97, w, 7, 3.5, P.line);
-    if (m.level !== null && m.online) body += rect(14, 97, Math.max(7, w * m.level), 7, 3.5, active ? "url(#lvl)" : off ?? P.muted);
+    body += barEl(14, 97, w, 7, (y, h) => rect(14, y, w, h, h / 2, P.line)
+      + (m.level !== null && m.online ? rect(14, y, Math.max(h, w * m.level), h, h / 2, active ? "url(#lvl)" : off ?? P.muted) : ""));
   }
   const nmName = i.name ? m.name : "", nmRoom = m.room && m.showRoom && i.room ? m.room : "";
   const nm = [nmName, nmRoom].filter(Boolean).join(" · ");
@@ -479,15 +505,17 @@ export function renderBlinds(m: BlindsModel, o: ClassicOpts = {}): string {
   const accent = o.accent ?? P.purple;
   const off = m.online && !m.moving && m.position !== null && m.position <= 0.5 ? o.offAccent : undefined;
   let body = `<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1F3A5F"/><stop offset="1" stop-color="#2D4F6E"/></linearGradient></defs>`;
-  if (i.graph) body += blindsArt(84, 18, 44, 64, m.online ? m.position : null, off ?? accent);
-  if (i.icon) body += icon(m.moving === "up" ? "up" : m.moving === "down" ? "down" : "blinds", 14, 16, 24, m.moving ? accent : off ?? P.dim, 2);
+  // (1.3) the window is the gauge: its size, from the top right; the words beside it give way
+  if (i.graph) body += scaled("meter", blindsArt(84, 18, 44, 64, m.online ? m.position : null, off ?? accent), { x: 81, y: 17, w: 50, h: 65 }, { ax: 131, ay: 17 });
+  const gw = i.graph && ek("meter") > 1 ? 50 * (ek("meter") - 1) : 0;
+  if (i.icon) body += iconEl(m.moving === "up" ? "up" : m.moving === "down" ? "down" : "blinds", 14, 16, 24, m.moving ? accent : off ?? P.dim, 2);
   const big = !m.online ? "Offline" : m.position === null ? "—" : m.position >= 99.5 ? "Open" : m.position <= 0.5 ? "Closed" : Math.round(m.position) + "%";
-  const bf = fitSized(T, "value", big, [30, 24, 18], i.graph ? 70 : 116, 750, roomAbove(76, i.icon ? 42 : 14));
+  const bf = fitSized(T, "value", big, [30, 24, 18], i.graph ? 70 - gw : 116, 750, roomAbove(76, i.icon ? 42 + ig(24) : 14));
   if (i.state) body += text(14, 76, bf.text, { size: bf.size, weight: 750, fill: m.online ? P.text : P.crit, role: "value" });
   const ms = sized(T, "detail", 12.5, 17);
   if (m.moving && i.detail) {
     const w = m.moving === "up" ? "Opening…" : "Closing…";
-    body += text(14, 96 + (ms - 12.5) * 0.5, T.detail === 1 ? w : fit(w, ms, i.graph ? 70 : 116, 600), { size: ms, weight: 600, fill: accent, role: "detail" });
+    body += text(14, 96 + (ms - 12.5) * 0.5, T.detail === 1 && !gw ? w : fit(w, ms, i.graph ? 70 - gw : 116, 600), { size: ms, weight: 600, fill: accent, role: "detail" });
   }
   body += nameAndRoom(m.name, m.room, m.showRoom && i.room, o.fit, i.name, T).replace(/y="113"/, 'y="115"');
   body += badges({ hold: m.hold, allowed: m.allowed });
@@ -514,10 +542,12 @@ export function renderScene(m: SceneModel, o: ClassicOpts = {}): string {
   const look = lookFor(m.kind, m.icon);
   const accent = m.flash === "fail" ? P.crit : m.flash === "ok" ? P.ok : o.accent ?? look.accent;
   const lit = !m.flash && m.on === true;
-  let body = `<circle cx="72" cy="56" r="34" fill="${accent}" fill-opacity="${m.flash ? 0.22 : lit ? 0.32 : 0.13}" stroke="${accent}" stroke-opacity="${lit ? 0.95 : 0.55}" stroke-width="${lit ? 3 : 2}"/>`;
-  if (m.flash === "ok") body += icon("check", 52, 36, 40, P.ok, 2.4);
-  else if (m.flash === "fail") body += icon("close", 52, 36, 40, P.crit, 2.4);
-  else if (i.icon) body += icon(look.icon, 52, 36, 40, accent, 1.9);
+  let disc = `<circle cx="72" cy="56" r="34" fill="${accent}" fill-opacity="${m.flash ? 0.22 : lit ? 0.32 : 0.13}" stroke="${accent}" stroke-opacity="${lit ? 0.95 : 0.55}" stroke-width="${lit ? 3 : 2}"/>`;
+  if (m.flash === "ok") disc += icon("check", 52, 36, 40, P.ok, 2.4);
+  else if (m.flash === "fail") disc += icon("close", 52, 36, 40, P.crit, 2.4);
+  else if (i.icon) disc += icon(look.icon, 52, 36, 40, accent, 1.9);
+  // (1.3) the disc and its glyph are the icon element
+  let body = scaled("icon", disc, { x: 37, y: 21, w: 70, h: 70 }, { ax: 72, ay: 56 });
   if (!m.flash && i.state) body += `<circle cx="98" cy="82" r="11" fill="${lit ? accent : P.bg}" stroke="${accent}" stroke-width="1.8"/>` + icon(lit ? "check" : "play", 92.2, 76.2, 11.6, lit ? P.bg : accent, 2);
   if (!i.name) {
     const rz = sized(T, "room", 13);
@@ -556,10 +586,10 @@ export function renderStatus(m: StatusModel, o: ClassicOpts = {}): string {
   const i = o.info ?? SHOW_ALL;
   const T = o.ts ?? ONE;
   const c = m.level === "ok" ? o.accent ?? P.ok : m.level === "warn" ? P.warn : m.level === "crit" ? P.crit : P.muted;
-  let body = i.icon ? icon(m.icon, 14, 14, 26, c, 2) : "";
+  let body = i.icon ? iconEl(m.icon, 14, 14, 26, c, 2) : "";
   body += `<circle cx="122" cy="24" r="6" fill="${c}"/>`;
   if (m.level === "crit") body += `<circle cx="122" cy="24" r="10.5" fill="none" stroke="${c}" stroke-opacity="0.45" stroke-width="2"/>`;
-  const vf = fitSized(T, "value", m.value, [44, 36, 28, 22], 118, 750, roomAbove(90, i.icon ? 44 : 14));
+  const vf = fitSized(T, "value", m.value, [44, 36, 28, 22], 118, 750, roomAbove(90, i.icon ? 44 + ig(26) : 14));
   if (i.state) body += text(14, 90, vf.text, { size: vf.size, weight: 750, fill: m.level === "unknown" ? P.dim : P.text, spacing: -0.5, role: "value" });
   const ds = sized(T, "detail", 12.5, 16), ns = sized(T, "name", 14, 18);
   if (i.detail) body += text(14, 113 + (ds - 12.5) * 0.3 - (ns - 14) * 0.5, fit(m.detail, ds, 118, 500), { size: ds, weight: 500, fill: c, role: "detail" });
