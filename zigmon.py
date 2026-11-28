@@ -10489,6 +10489,128 @@ def esp_fw_inspect(data):
             'sha256': hashlib.sha256(bytes(data)).hexdigest()}
 
 
+# (5.60) The gateway firmware from GitHub: every ZIGMon release carries esp32/dist/ - the compiled
+# image for each chip, the source package for Arduino IDE and firmware.json describing them, signed
+# by the release key into firmware.json.sig (tools/build-firmware.sh, tools/make-release.sh). Settings
+# - Devices - Firmware fetches them from the repository upgrade_url names: nothing is taken unless
+# firmware.json's signature checks against the release keys, and then only files exactly as it
+# describes them. Redirects never leave the host asked (or GitHub's own hosts).
+ESP_GH_MANIFEST_MOST = 16384
+ESP_GH_SIG_MOST = 4096
+ESP_GH_SRC_MOST = 8 * 1024 * 1024
+ESP_GH_HOSTS = frozenset(('github.com', 'raw.githubusercontent.com', 'objects.githubusercontent.com',
+                          'codeload.github.com', 'api.github.com'))
+ESP_GH_FILE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$')
+ESP_GH_EVERY_S = 86400
+
+
+def esp_gh_base(url=None):
+    """The https:// folder holding esp32/dist of the repository upgrade_url names: for GitHub's
+    https://github.com/OWNER/REPO/tree/REF/release, https://raw.githubusercontent.com/OWNER/REPO/REF/
+    esp32/dist/; for any other address, esp32/dist/ beside its last folder (.../release -> .../esp32/dist/)."""
+    url = str(url if url is not None else CONFIG.get('upgrade_url') or '').strip()
+    if not url.startswith('https://') or '@' in urlsplit(url).netloc:
+        raise ValueError('the address new versions are looked for at (Settings - Upgrades) is not an https:// address '
+                         'without a name or password')
+    gh = re.match(r'^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?'
+                  r'(?:/(?:tree|blob)/([^/?#]+)(?:/[^?#]*)?)?/?$', url)
+    if gh:
+        return 'https://raw.githubusercontent.com/%s/%s/%s/esp32/dist/' % (gh.group(1), gh.group(2), gh.group(3) or 'HEAD')
+    raw = re.match(r'^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/?#]+)', url)
+    if raw:
+        return 'https://raw.githubusercontent.com/%s/%s/%s/esp32/dist/' % raw.groups()
+    u = urlsplit(url)
+    path = u.path.split('?')[0]
+    path = re.sub(r'/[^/]*\.(?:tar\.gz|json)$', '/', path)        # one package's own address: its folder
+    path = path.rstrip('/')
+    if path.endswith('/release'):
+        path = path[:-len('/release')]
+    return 'https://%s%s/esp32/dist/' % (u.netloc, path)
+
+
+def esp_gh_get(url, limit, into=None):
+    """The bytes at an https:// address (or into a file), at most limit of them. A redirect is
+    followed only to https:// on the same host or one of GitHub's (ESP_GH_HOSTS), at most 3."""
+    import urllib.error
+    import urllib.request
+    first = (urlsplit(url).hostname or '').lower()
+    if not str(url).startswith('https://'):
+        raise ValueError('only https:// addresses are asked: %s' % str(url)[:200])
+
+    class Kept(urllib.request.HTTPRedirectHandler):
+        max_redirections = 3
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            n = urlsplit(newurl)
+            host = (n.hostname or '').lower()
+            if n.scheme != 'https' or (host != first and host not in ESP_GH_HOSTS):
+                raise urllib.error.HTTPError(newurl, code, 'sent on to %s - not followed' % (host or newurl[:80]),
+                                             headers, fp)
+            return urllib.request.HTTPRedirectHandler.redirect_request(self, req, fp, code, msg, headers, newurl)
+
+    req = urllib.request.Request(url, headers={'User-Agent': 'zigmon/%s (+gateway firmware)' % __version__,
+                                               'Accept': '*/*'})
+    opener = web_opener(url, urllib.request.HTTPSHandler(context=ssl.create_default_context()), Kept(),
+                        purpose='updates')
+    with opener.open(req, timeout=60) as r:
+        if not str(r.geturl()).startswith('https://'):
+            raise ValueError('it was sent on to an address that is not https')
+        if into is None:
+            data = r.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError('%s is bigger than %d kB' % (url.rsplit('/', 1)[-1], limit // 1024))
+            return data
+        got = 0
+        with open(str(into), 'wb') as fh:
+            while True:
+                piece = r.read(256 * 1024)
+                if not piece:
+                    break
+                got += len(piece)
+                if got > limit:
+                    raise ValueError('%s is bigger than %d kB' % (url.rsplit('/', 1)[-1], limit // 1024))
+                fh.write(piece)
+        return None
+
+
+def esp_gh_manifest(data):
+    """firmware.json (already known to be signed) checked: {version, proto, builds: [{chip, file, size,
+    sha256, build}], source: {file, size, sha256} or None} - or ValueError in words."""
+    try:
+        m = json.loads(bytes(data).decode('utf-8'))
+    except (UnicodeDecodeError, ValueError):
+        raise ValueError('firmware.json does not read')
+    if not isinstance(m, dict) or m.get('product') != 'ZIGMon Gateway' or m.get('name') != 'ZigmonGateway':
+        raise ValueError('firmware.json is not of the ZIGMon Gateway')
+    if esp_version_key(m.get('version')) is None:
+        raise ValueError('firmware.json has no version')
+    isnum = lambda v, most: isinstance(v, int) and not isinstance(v, bool) and 0 < v <= most
+    sha = lambda v: isinstance(v, str) and re.match(r'^[0-9a-fA-F]{64}$', v) is not None
+    builds, seen = [], set()
+    for b in m.get('builds') if isinstance(m.get('builds'), list) else []:
+        if not isinstance(b, dict) or b.get('chip') not in ESP_FW_CHIPS:
+            continue                                     # a chip this ZIGMon does not know: left out
+        if not (isinstance(b.get('file'), str) and ESP_GH_FILE_RE.match(b['file']) and isnum(b.get('size'), ESP_FW_MOST)
+                and sha(b.get('sha256'))):
+            raise ValueError('firmware.json: the build for %s is not well formed' % b['chip'])
+        if b['chip'] in seen:
+            raise ValueError('firmware.json lists two builds for %s' % b['chip'])
+        seen.add(b['chip'])
+        builds.append({'chip': b['chip'], 'file': b['file'], 'size': b['size'], 'sha256': b['sha256'].lower(),
+                       'build': b.get('build') if isinstance(b.get('build'), int) else None})
+    src = m.get('source') if isinstance(m.get('source'), dict) else None
+    if src is not None:
+        if not (isinstance(src.get('file'), str) and ESP_GH_FILE_RE.match(src['file']) and src['file'].endswith('.zip')
+                and isnum(src.get('size'), ESP_GH_SRC_MOST) and sha(src.get('sha256'))):
+            raise ValueError('firmware.json: the source package is not well formed')
+        src = {'file': src['file'], 'size': src['size'], 'sha256': src['sha256'].lower()}
+    bw = m.get('built_with') if isinstance(m.get('built_with'), dict) else {}
+    return {'version': m['version'], 'proto': m.get('proto') if isinstance(m.get('proto'), int) else None,
+            'builds': builds, 'source': src, 'core': esp_words(bw.get('core'), 40),
+            'libs': {esp_words(k, 40): esp_words(v, 20) for k, v in list((bw.get('libs') or {}).items())[:16]}
+            if isinstance(bw.get('libs'), dict) else {}}
+
+
 def _esp_cfg_options(f):
     opts = []
     for o in (f.get('options') or [])[:64] if isinstance(f.get('options'), list) else []:
@@ -11951,6 +12073,10 @@ class EspGateways(object):
             return self.esp_fw_notes(str(body.get('fw') or ''), body.get('notes'), by)
         if act == 'fw_settings':
             return self.esp_fw_set_settings(body, by)
+        if act == 'fw_github':
+            return self.esp_fw_github(by)                # (5.60) Get latest from GitHub
+        if act == 'fw_source':
+            return self.esp_fw_source(by)                # (5.60) Download source for Arduino IDE
         if act == 'fw_update':
             return self.esp_fw_start(ids() or [gwid], str(body.get('fw') or ''), by or 'the dashboard',
                                      downgrade=body.get('downgrade') is True)
@@ -12142,7 +12268,9 @@ class EspGateways(object):
         got = got if isinstance(got, dict) else {}
         hm = lambda v, d: v if isinstance(v, str) and re.match(r'^([01][0-9]|2[0-3]):[0-5][0-9]$', v) else d
         return {'allow_requests': got.get('allow_requests') is True, 'auto': got.get('auto') is True,
-                'auto_from': hm(got.get('auto_from'), '02:00'), 'auto_to': hm(got.get('auto_to'), '05:00')}
+                'auto_from': hm(got.get('auto_from'), '02:00'), 'auto_to': hm(got.get('auto_to'), '05:00'),
+                # (5.60) the firmware looked for on GitHub once a day - off unless switched on
+                'github_auto': got.get('github_auto') is True}
 
     def _esp_fw_file(self, fw):
         name = str(fw.get('file') or '')
@@ -12254,7 +12382,7 @@ class EspGateways(object):
 
     def esp_fw_set_settings(self, body, by=''):
         s = self.esp_fw_settings()
-        for k in ('allow_requests', 'auto'):
+        for k in ('allow_requests', 'auto', 'github_auto'):
             if isinstance(body.get(k), bool):
                 s[k] = body[k]
         for k in ('auto_from', 'auto_to'):
@@ -12269,10 +12397,199 @@ class EspGateways(object):
         self.store.add_event('device', 'ESP32 gateway firmware settings changed by %s: install requests from gateways %s, '
                              'automatic updates %s' % (esp_words(by, 60) or 'somebody',
                                                        'allowed' if s['allow_requests'] else 'ignored',
-                                                       ('on, %s-%s' % (s['auto_from'], s['auto_to'])) if s['auto'] else 'off'),
+                                                       ('on, %s-%s' % (s['auto_from'], s['auto_to'])) if s['auto'] else 'off')
+                             + ', a daily look on GitHub %s' % ('on' if s['github_auto'] else 'off'),
                              'info')
         self.bump()
         return {'ok': True, 'settings': s, 'message': 'saved'}
+
+    # -- (5.60) the firmware from GitHub: the built-in entry of the repository --
+    def esp_gh_state(self):
+        try:
+            got = json.loads(self.store.get_meta('esp_fw_github') or '{}')
+        except ValueError:
+            got = {}
+        return got if isinstance(got, dict) else {}
+
+    def _esp_gh_said(self, **kw):
+        st = dict(self.esp_gh_state(), **kw)
+        self.store.set_meta('esp_fw_github', json.dumps(st))
+        return st
+
+    def _esp_gh_manifest(self):
+        """(base, manifest, signed by) of firmware.json at the release repository, its signature
+        checked against the release keys - or ValueError in words."""
+        base = esp_gh_base()
+        try:
+            man = esp_gh_get(base + 'firmware.json', ESP_GH_MANIFEST_MOST)
+            sig = esp_gh_get(base + 'firmware.json.sig', ESP_GH_SIG_MOST)
+        except Exception as e:                           # noqa: BLE001 - said in words
+            code = getattr(e, 'code', None)
+            raise ValueError('%s: %s' % (base, ('HTTP %d' % code) if isinstance(code, int)
+                                         else _webproxy_error(getattr(e, 'reason', None) or e)))
+        mod = self.upgrade_helper()
+        if mod is None or not hasattr(mod, 'signed_by'):
+            raise ValueError('the upgrade helper (zigmon_upgrade.py) is not here: the signature cannot be checked')
+        work = tempfile.mkdtemp(prefix='zigmon-espfw-')
+        try:
+            a, b = os.path.join(work, 'firmware.json'), os.path.join(work, 'firmware.json.sig')
+            with open(a, 'wb') as fh:
+                fh.write(man)
+            with open(b, 'wb') as fh:
+                fh.write(sig)
+            try:
+                key = mod.signed_by(a, b) if len(sig) == 64 else None
+            except Exception as e:                       # noqa: BLE001 - mod.Refused: openssl did not run
+                raise ValueError(str(e)[:200])
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        if not key:
+            raise ValueError('firmware.json at %s is not signed by a ZIGMon release key - refused' % base)
+        return base, esp_gh_manifest(man), key
+
+    def esp_fw_github(self, by='', auto=False):
+        """Get latest from GitHub: firmware.json checked, each build of a chip ZIGMon knows fetched and
+        checked, and kept in the repository as its built-in entry (origin "github") - the previous
+        built-in entry of that chip replaced, an uploaded file never touched."""
+        lock = self.__dict__.setdefault('_esp_gh_lock', threading.Lock())
+        if not lock.acquire(False):
+            raise EspRefusal('the firmware is being fetched from GitHub already', 409)
+        try:
+            return self._esp_fw_github(by, auto)
+        except ValueError as e:
+            self._esp_gh_said(at=int(time.time()), ok=False, error=str(e)[:300])
+            if not auto:
+                self.store.add_event('device', 'ESP32 gateway firmware from GitHub refused: %s' % str(e)[:300], 'warn')
+            raise
+        finally:
+            lock.release()
+
+    def _esp_fw_github(self, by, auto):
+        self._esp_init()
+        base, man, key = self._esp_gh_manifest()
+        if not man['builds']:
+            raise ValueError('firmware.json %s lists no build for a chip ZIGMon knows' % man['version'])
+        directory = self.esp_fw_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        got, said = [], []
+        for b in man['builds']:
+            tmp = directory / ('.github-%s.part' % secrets.token_hex(4))
+            try:
+                try:
+                    esp_gh_get(base + b['file'], ESP_FW_MOST, into=tmp)
+                except Exception as e:                   # noqa: BLE001
+                    code = getattr(e, 'code', None)
+                    raise ValueError('%s: %s' % (b['file'], ('HTTP %d' % code) if isinstance(code, int)
+                                                 else _webproxy_error(getattr(e, 'reason', None) or e)))
+                data = tmp.read_bytes()
+            finally:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            if len(data) != b['size'] or hashlib.sha256(data).hexdigest() != b['sha256']:
+                raise ValueError('%s is not the file firmware.json describes (its size or SHA-256 differs) - refused'
+                                 % b['file'])
+            info = esp_fw_inspect(data)
+            if info['version'] != man['version'] or info['chip'] != b['chip']:
+                raise ValueError('%s carries firmware %s for %s, firmware.json says %s for %s - refused'
+                                 % (b['file'], info['version'], info['chip'], man['version'], b['chip']))
+            got.append((info, data))
+        added = []
+        with self._esp_lock:
+            repo = self.esp_fw_repo()
+            busy_ids = {bt.get('fw') for bt in self._esp_fwq()['batches'] if not bt['done']}
+            drop = []
+            for info, data in got:
+                old = [r for r in repo if r.get('origin') == 'github' and r['chip'] == info['chip']]
+                if any(r['sha256'] == info['sha256'] for r in old):
+                    said.append('%s for %s is the built-in one already' % (info['version'], info['chip']))
+                    continue
+                hand = next((r for r in repo if r.get('origin') != 'github' and r['chip'] == info['chip']
+                             and r['version'] == info['version']), None)
+                if hand is not None:
+                    said.append('%s for %s is in the repository already (uploaded by hand) - kept as it is'
+                                % (info['version'], info['chip']))
+                    continue
+                if any(r['id'] in busy_ids for r in old):
+                    raise EspRefusal('an update with the built-in firmware for %s is going on - fetch again once it '
+                                     'is done' % info['chip'], 409)
+                if len(repo) - len(old) >= self.ESP_FW_KEEP:
+                    raise ValueError('the repository holds %d firmware files already - delete an old one' % len(repo))
+                fid = secrets.token_hex(6)
+                fw = dict(info, id=fid, notes='', uploaded_at=int(time.time()), uploaded_by=esp_words(by, 60),
+                          origin='github', signed_by=esp_words(key, 60), source=esp_words(base, 200),
+                          file='zgw-%s-%s-%s.bin' % (info['chip'], info['version'], info['sha256'][:12]))
+                target = self._esp_fw_file(fw)
+                part_file = directory / ('.%s.new' % fid)
+                with open(part_file, 'wb') as fh:
+                    fh.write(data)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(str(part_file), str(target))
+                repo = [r for r in repo if r not in old] + [fw]
+                drop += old
+                added.append(fw)
+            self._esp_fw_put(repo)
+        keep = {r['file'] for r in self.esp_fw_repo()}
+        for r in drop:
+            try:
+                if r.get('file') not in keep:
+                    self._esp_fw_file(r).unlink()
+            except (OSError, ValueError):
+                pass
+        st = self._esp_gh_said(at=int(time.time()), ok=True, error='', version=man['version'], signed_by=key,
+                               base=base, core=man['core'], libs=man['libs'],
+                               source={'size': man['source']['size']} if man['source'] else None)
+        for fw in added:
+            gone = [r['version'] for r in drop if r['chip'] == fw['chip']]
+            self.store.add_event('device', 'ESP32 gateway firmware %s for %s fetched from GitHub (signed by %s) by %s%s'
+                                 % (fw['version'], fw['chip'], key, esp_words(by, 60) or 'somebody',
+                                    (' - in place of %s' % ', '.join(gone)) if gone else ''), 'info')
+            log('ESP32 gateway firmware %s (%s) fetched from GitHub' % (fw['version'], fw['chip']))
+        if added:
+            self._esp_fw_offer_all()
+            self.bump()
+        msg = '; '.join(['firmware %s for %s fetched from GitHub' % (f['version'], f['chip']) for f in added] + said)
+        return {'ok': True, 'message': msg or 'nothing new', 'added': [f['id'] for f in added], 'github': st}
+
+    def esp_fw_source(self, by=''):
+        """Download source for Arduino IDE: the zip firmware.json describes, fetched and checked
+        against its signed SHA-256, for the browser - named ZigmonGateway.zip, as always."""
+        base, man, key = self._esp_gh_manifest()
+        src = man['source']
+        if not src:
+            raise ValueError('firmware.json %s carries no source package' % man['version'])
+        try:
+            data = esp_gh_get(base + src['file'], ESP_GH_SRC_MOST)
+        except Exception as e:                           # noqa: BLE001
+            code = getattr(e, 'code', None)
+            raise ValueError('%s: %s' % (src['file'], ('HTTP %d' % code) if isinstance(code, int)
+                                         else _webproxy_error(getattr(e, 'reason', None) or e)))
+        if len(data) != src['size'] or hashlib.sha256(data).hexdigest() != src['sha256']:
+            raise ValueError('%s is not the file firmware.json describes (its size or SHA-256 differs) - refused' % src['file'])
+        if data[:4] != b'PK\x03\x04':
+            raise ValueError('%s is not a zip' % src['file'])
+        self.store.add_event('device', 'ESP32 gateway firmware %s source package downloaded from GitHub by %s'
+                             % (man['version'], esp_words(by, 60) or 'somebody'), 'info')
+        return {'ok': True, 'file': 'ZigmonGateway.zip', 'version': man['version'], 'size': len(data),
+                'sha256': src['sha256'], 'signed_by': key, 'data': base64.b64encode(data).decode('ascii'),
+                'core': man['core'], 'libs': man['libs']}
+
+    def _esp_fw_github_daily(self, now=None):
+        """The daily look, when switched on (off by default): once a day, from the automatic
+        updates' thread. A failure is said on the page and in the log, not as an event each day."""
+        if not self.esp_fw_settings().get('github_auto'):
+            return None
+        now = now or time.time()
+        last = self.esp_gh_state().get('at')
+        if isinstance(last, (int, float)) and 0 <= now - last < ESP_GH_EVERY_S:
+            return None
+        try:
+            return self.esp_fw_github('the daily check', auto=True)
+        except (ValueError, OSError) as e:
+            log('ESP32 gateway firmware from GitHub: %s' % e, 'warn')
+            return None
 
     def _esp_chip(self, row):
         rt = self._esp_rt_of(row['id'])
@@ -12726,6 +13043,10 @@ class EspGateways(object):
         tried = {}
         while not self._stop.wait(self.ESP_FW_AUTO_TICK_S):
             try:
+                self._esp_fw_github_daily()              # (5.60) before the updates: a new one is offered at once
+            except Exception as e:                       # noqa: BLE001
+                log('ESP32 gateways, the daily look on GitHub: %s%s' % (type(e).__name__, fault_where(e)), 'warn')
+            try:
                 self._esp_fw_auto_once(tried)
             except Exception as e:                       # noqa: BLE001
                 log('ESP32 gateways, the automatic update: %s%s' % (type(e).__name__, fault_where(e)), 'warn')
@@ -12776,8 +13097,19 @@ class EspGateways(object):
         for fw in self.esp_fw_repo():
             repo.append(dict({k: fw.get(k) for k in ('id', 'version', 'chip', 'build', 'protocol', 'size', 'sha256', 'notes',
                                                      'uploaded_at', 'uploaded_by')},
-                             running_on=running.get((fw['version'], fw['chip'])) or []))
+                             running_on=running.get((fw['version'], fw['chip'])) or [],
+                             # (5.60) the built-in entry: fetched from GitHub, its manifest signed
+                             origin='github' if fw.get('origin') == 'github' else 'upload',
+                             signed_by=fw.get('signed_by') if fw.get('origin') == 'github' else None))
+        gh = self.esp_gh_state()
+        try:
+            gh_base = esp_gh_base()
+        except ValueError:
+            gh_base = ''
         return {'repo': repo, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(),
+                'github': {'at': gh.get('at'), 'ok': gh.get('ok'), 'error': gh.get('error') or '',
+                           'version': gh.get('version'), 'signed_by': gh.get('signed_by'), 'base': gh_base,
+                           'core': gh.get('core') or '', 'libs': gh.get('libs') or {}},
                 'batches': [self._esp_fw_batch_view(b) for b in self._esp_fwq()['batches']][::-1],
                 'most': ESP_FW_MOST, 'chips': list(ESP_FW_CHIPS)}
 

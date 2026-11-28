@@ -34,6 +34,11 @@
 # (5.59) streamdeck/dist/plugin.json, the manifest of ZIGMon for Stream Deck, is signed the
 # same way into streamdeck/dist/plugin.json.sig; no streamdeck/dist: a package without it.
 #
+# (5.60) esp32/dist/firmware.json, the ESP32 gateway firmware tools/build-firmware.sh built, is
+# signed the same way into esp32/dist/firmware.json.sig - refused unless it is the build of the
+# sources as they are (the version, the sources' hash, every file's SHA-256; tools/esp32_fw_dist.py
+# check); no esp32/dist: a package without it.
+#
 # The version is read from zigmon.py and must be the same in install.sh,
 # tools/snort-debug.py and README.md (with an entry of its own there).
 set -euo pipefail
@@ -161,6 +166,41 @@ SDCHECK
         echo "$SD_SIG is new: it must be committed with the release"
     fi
 fi
+# (5.60) the ESP32 gateway firmware: esp32/dist/firmware.json (tools/build-firmware.sh) signed the
+# same way into esp32/dist/firmware.json.sig - ZIGMon and the gateway check it before they take the
+# image or the source zip it describes. A build older than the sources is refused.
+FW_DIST="esp32/dist"
+FW_SIG=""
+if [[ -f "$FW_DIST/firmware.json" ]]; then
+    if ! python3 -I tools/esp32_fw_dist.py check "$FW_DIST" esp32/ZigmonGateway; then
+        echo "esp32/dist is not the build of esp32/ZigmonGateway as it is now: run tools/build-firmware.sh and commit esp32/dist"
+        exit 1
+    fi
+    python3 -I -c 'import json, sys
+m = json.load(open(sys.argv[1]))
+print("ESP32 gateway firmware: %s, %s" % (m["version"], ", ".join("%s %d bytes" % (b["chip"], b["size"]) for b in m["builds"])))' \
+        "$FW_DIST/firmware.json"
+    [[ -f "$WORK/release-key.pub" ]] || openssl pkey -in "$KEY" -pubout -out "$WORK/release-key.pub" 2>/dev/null \
+        || { echo "the private key does not read"; exit 1; }
+    if [[ ! -f "$FW_DIST/firmware.json.sig" ]] || ! openssl pkeyutl -verify -pubin -inkey "$WORK/release-key.pub" -rawin \
+            -in "$FW_DIST/firmware.json" -sigfile "$FW_DIST/firmware.json.sig" >/dev/null 2>&1; then
+        openssl pkeyutl -sign -inkey "$KEY" -rawin -in "$FW_DIST/firmware.json" -out "$FW_DIST/firmware.json.sig"
+        echo "$FW_DIST/firmware.json signed into $FW_DIST/firmware.json.sig"
+    fi
+    fw_ok=""
+    for k in deploy/release-keys/*.pub; do
+        if openssl pkeyutl -verify -pubin -inkey "$k" -rawin -in "$FW_DIST/firmware.json" \
+                -sigfile "$FW_DIST/firmware.json.sig" >/dev/null 2>&1; then
+            fw_ok="$(basename "$k" .pub)"; break
+        fi
+    done
+    [[ -n "$fw_ok" ]] || { echo "$FW_DIST/firmware.json.sig does not verify against deploy/release-keys"; exit 1; }
+    echo "$FW_DIST/firmware.json signed by $fw_ok"
+    if [[ -n "$(git status --porcelain -- "$FW_DIST/firmware.json.sig")" ]]; then
+        FW_SIG="$FW_DIST/firmware.json.sig"
+        echo "$FW_SIG is new: it must be committed with the release"
+    fi
+fi
 git ls-files | grep -v -E '^(release/|LICENSE.md$|MANIFEST$|MANIFEST.sig$|release.json$)' | while read -r f; do
     [[ -f "$f" ]] || continue
     mkdir -p "$S/$(dirname "$f")"
@@ -174,6 +214,10 @@ fi
 if [[ -n "$SD_SIG" ]]; then
     mkdir -p "$S/$SD_DIST"
     cp -p "$SD_SIG" "$S/$SD_SIG"
+fi
+if [[ -n "$FW_SIG" ]]; then
+    mkdir -p "$S/$FW_DIST"
+    cp -p "$FW_SIG" "$S/$FW_SIG"
 fi
 cd "$S"
 find . -name __pycache__ -prune -exec rm -rf {} +
@@ -225,7 +269,7 @@ if d.get("version") is None or d.get("said"):
 print("checked: zigmon %s, signed by %s, %d files" % (d["version"], d["signed_by"], d["files"]))'
 echo "release/zigmon-$V.tar.gz signed by $ok"
 if [[ -f "$HERE/release.json" ]]; then
-    echo "now:  git add release/zigmon-$V.tar.gz release/zigmon-$V.release.json release/zigmon-$V.release.json.sig release.json MANIFEST MANIFEST.sig${NTF_SIG:+ $NTF_SIG}${SD_SIG:+ $SD_SIG} && git commit -m 'Release $V' && git push"
+    echo "now:  git add release/zigmon-$V.tar.gz release/zigmon-$V.release.json release/zigmon-$V.release.json.sig release.json MANIFEST MANIFEST.sig${NTF_SIG:+ $NTF_SIG}${SD_SIG:+ $SD_SIG}${FW_SIG:+ $FW_SIG} && git commit -m 'Release $V' && git push"
 else
-    echo "now:  git add release/zigmon-$V.tar.gz MANIFEST MANIFEST.sig${NTF_SIG:+ $NTF_SIG}${SD_SIG:+ $SD_SIG} && git commit -m 'Release $V' && git push"
+    echo "now:  git add release/zigmon-$V.tar.gz MANIFEST MANIFEST.sig${NTF_SIG:+ $NTF_SIG}${SD_SIG:+ $SD_SIG}${FW_SIG:+ $FW_SIG} && git commit -m 'Release $V' && git push"
 fi

@@ -6564,6 +6564,14 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-on{display:flex;gap:5px;flex-wrap:wrap}
   .espfw-acts{display:flex;gap:6px;justify-content:flex-end}
   .espfw-acts .btn{padding:4px 9px;font-size:12px;min-height:28px;display:inline-flex;align-items:center;gap:5px}
+  /* (5.60) the firmware from GitHub */
+  .espfw-gh{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border-radius:12px;border:1px solid rgba(88,166,255,.35);background:linear-gradient(180deg,rgba(88,166,255,.07),transparent 70%),var(--panel2)}
+  .espfw-gh-ic{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;background:rgba(88,166,255,.12);color:var(--info,#58a6ff);flex:none}
+  .espfw-gh-t{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 280px} .espfw-gh-t b{font-size:14px} .espfw-gh-t > span{font-size:12.5px;color:var(--tx-dim);line-height:1.5}
+  .espfw-gh-t .espfw-why.bad{color:var(--crit,#f85149)}
+  .espfw-gh-acts{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
+  @media (max-width:640px){.espfw-gh-acts{width:100%}.espfw-gh-acts .btn{flex:1 1 100%;justify-content:center}}
+  .esp-tag.info{background:rgba(88,166,255,.12);color:var(--info,#58a6ff);border-color:rgba(88,166,255,.35)}
   .espfw-set{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:10px}
   .espfw-set-i{display:flex;gap:12px;align-items:flex-start;padding:11px 13px;border-radius:12px;border:1px solid var(--line);background:var(--panel2)}
   .espfw-set-t{display:flex;flex-direction:column;gap:3px;min-width:0} .espfw-set-t b{font-size:13.5px} .espfw-set-t > span{font-size:12px;color:var(--tx-dim);line-height:1.5}
@@ -42827,6 +42835,9 @@ ESP_SVG.pulse = '<path d="M3 12h4l3-7 4 14 3-7h4"/>';
 ESP_SVG.trash = '<path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/>';
 ESP_SVG.reset = '<path d="M4 4v6h6"/><path d="M4.8 15a8 8 0 1 0 1.9-8.3L4 10"/>';
 ESP_SVG.layers = '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>';
+/* (5.60) the firmware from GitHub, the source for Arduino IDE */
+ESP_SVG.cloud = '<path d="M7 18h10.5a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.4 9.2 4.5 4.5 0 0 0 7 18z"/><path d="M12 10.5v5.5"/><path d="M9.5 13.5l2.5 2.5 2.5-2.5"/>';
+ESP_SVG.download = '<path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M4 16v3a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-3"/>';
 ESP_SVG.download = '<path d="M12 4v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/>';
 ESP_SVG.warn = '<path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5"/><path d="M12 17.2h.01"/>';
 ESP_SVG.save = '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/>';
@@ -42929,7 +42940,8 @@ function drawEspFw() {
   // what runs, or else the last one that ended (the rest are in the events)
   var running = live.filter(function (b) { return !b.done; });
   (running.length ? running : live.slice(0, 1)).forEach(function (b) { box.appendChild(espFwBatchBox(b)); });
-  // the drop zone, and the preview of a file picked
+  // (5.60) the firmware every ZIGMon release carries, from GitHub; the drop zone, and the preview of a file picked
+  box.appendChild(espFwGithubRow(fw.github || {}));
   box.appendChild(espFwDrop());
   // the repository
   var repo = fw.repo || [];
@@ -42946,7 +42958,12 @@ function drawEspFw() {
       var v = el('span', 'espfw-v');
       v.appendChild(el('b', '', f.version));
       if (newest[f.chip] === f.version) v.appendChild(el('span', 'esp-tag ok', 'newest'));
-      v.title = 'built ' + (f.build ? stamp(f.build) : '?') + ' · uploaded ' + stamp(f.uploaded_at) + (f.uploaded_by ? ' by ' + f.uploaded_by : '');
+      if (f.origin === 'github') {                     // (5.60) the built-in entry
+        var gt = el('span', 'esp-tag info espfw-gh-tag', 'from GitHub, signed');
+        gt.title = 'Fetched from GitHub; its firmware.json is signed by the release key ' + (f.signed_by || '') + '. The next “Get latest from GitHub” replaces it.';
+        v.appendChild(gt);
+      }
+      v.title = 'built ' + (f.build ? stamp(f.build) : '?') + ' · ' + (f.origin === 'github' ? 'fetched from GitHub ' : 'uploaded ') + stamp(f.uploaded_at) + (f.uploaded_by ? ' by ' + f.uploaded_by : '');
       tr.appendChild(v);
       tr.appendChild(el('span', 'espfw-chip', f.chip));
       tr.appendChild(el('span', 'espfw-num', sizeText(f.size)));
@@ -42977,6 +42994,46 @@ function drawEspFw() {
   box.appendChild(espFwSettingsRow(s));
   host.appendChild(box);
   espFwBusyPoll();
+}
+/* (5.60) Get latest from GitHub / Download source for Arduino IDE: both from the release repository
+   (Settings - Upgrades), both believed only on the release key's signature over firmware.json */
+function espFwGithubRow(g) {
+  var row = el('div', 'espfw-gh');
+  var ic = el('span', 'espfw-gh-ic'); ic.innerHTML = espSvg('cloud', 24); row.appendChild(ic);
+  var t = el('div', 'espfw-gh-t');
+  t.appendChild(el('b', '', 'From GitHub'));
+  var said = 'The firmware every ZIGMon release carries, compiled, with its source package. Taken only when its firmware.json is signed by the release key; it replaces the earlier one from GitHub, never an uploaded file.';
+  if (g.at && g.ok) said = 'Last fetched ' + ago(g.at) + ': firmware ' + g.version + ', signed by ' + (g.signed_by || '?') + (g.core ? ' · built with ' + g.core : '') + '.';
+  t.appendChild(el('span', '', said));
+  if (g.at && !g.ok && g.error) t.appendChild(el('span', 'espfw-why bad', 'Last try ' + ago(g.at) + ': ' + g.error));
+  row.appendChild(t);
+  var acts = el('div', 'espfw-gh-acts');
+  var get = espBtn('Get latest from GitHub', 'cloud', 'primary espfw-gh-get');
+  get.title = 'Fetches firmware.json and its signature from ' + (g.base || 'the release repository') + ', checks the signature, then each image, into the repository as its built-in entry.';
+  get.onclick = function () {
+    espGo('Get the gateway firmware from GitHub', '', function () {
+      return espAsk({action: 'fw_github'}, get).then(function (r) { ESP.fwSig = ''; drawEspFw(); return r.message || 'done'; });
+    });
+  };
+  var src = espBtn('Download source for Arduino IDE', 'download', 'espfw-gh-src');
+  src.title = 'ZigmonGateway.zip - the folder ZigmonGateway/ to open in Arduino IDE, checked against the signed firmware.json';
+  src.onclick = function () {
+    espGo('Download the gateway source', '', function () {
+      return espAsk({action: 'fw_source'}, src).then(function (r) {
+        var bin = atob(r.data || ''), u8 = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        var url = URL.createObjectURL(new Blob([u8], {type: 'application/zip'}));
+        var a = el('a'); a.href = url; a.download = r.file || 'ZigmonGateway.zip';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+        return 'ZigmonGateway.zip ' + r.version + ' (' + sizeText(r.size) + ') - open ZigmonGateway/ZigmonGateway.ino in Arduino IDE';
+      });
+    });
+  };
+  acts.appendChild(src);
+  acts.appendChild(get);
+  row.appendChild(acts);
+  return row;
 }
 function espFwBatchBox(b) {
   var w = el('div', 'espfw-batch' + (b.done ? ' done' : ''));
@@ -43123,6 +43180,18 @@ function espFwSettingsRow(s) {
   bt.appendChild(win);
   b.appendChild(bt);
   row.appendChild(b);
+  // (5.60) the daily look on GitHub - off unless switched on
+  var c = el('div', 'espfw-set-i');
+  c.appendChild(makeSwitch(!!s.github_auto, function (on, box) {
+    box.disabled = true;
+    espAsk({action: 'fw_settings', github_auto: on}, null).then(function () { toast(on ? 'The firmware is looked for on GitHub once a day' : 'No daily look on GitHub', true); },
+      function (e) { box.disabled = false; box.checked = !on; zoops(e); });
+  }, {small: true}));
+  var ct = el('div', 'espfw-set-t');
+  ct.appendChild(el('b', '', 'Look on GitHub every day'));
+  ct.appendChild(el('span', '', 'Get latest from GitHub by itself once a day; with automatic updates on, a newer version then goes to the gateways in their window.'));
+  c.appendChild(ct);
+  row.appendChild(c);
   return row;
 }
 
