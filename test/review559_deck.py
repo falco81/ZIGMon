@@ -686,6 +686,32 @@ try:
     check(code == 200 and [r[:2] for r in RAN] == [('scene', 'sc1')], 'run is no longer a run: %r' % RAN)
     lamp.output = None
     check(scene_st()['on'] is None, 'a scene whose lamp says nothing is not unknown: %r' % scene_st())
+    # (5.59.6) a scene that TOGGLES (as a button runs it): on while any of it is on; its key runs it,
+    # as the button does - never "switch on" lines needed, the button keeps toggling
+    print('a toggling scene')
+    scenes0 = d.store.get_meta('scenes')
+    d.store.set_meta('scenes', json.dumps(json.loads(scenes0) + [{'id': 'sc2', 'name': 'Svetla', 'actions': [
+        {'target': 'Lampa', 'do': 'toggle'}, {'target': 'Zasuvka', 'do': 'toggle'}]}]))
+    zas = d.plugs['Zasuvka']
+
+    def st2():
+        d._deck_items_kept = None
+        return next(it for it in d.deck_items() if it['id'] == 'scene:sc2')['state']
+    lamp.output, zas.output = 0, 0
+    check(st2()['on'] is False and st2()['attrs'].get('members') == 2 and st2()['attrs'].get('as_set') == 0,
+          'a toggling scene with nothing on: %r' % st2())
+    lamp.output = 1
+    check(st2()['on'] is True and st2()['attrs'].get('as_set') == 1, 'a toggling scene with one on: %r' % st2())
+    for action, on_before, want in (('toggle', True, [('scene', 'sc2')]), ('toggle', False, [('scene', 'sc2')]),
+                                    ('on', True, []), ('on', False, [('scene', 'sc2')]),
+                                    ('off', False, []), ('off', True, [('scene', 'sc2')])):
+        lamp.output = 1 if on_before else 0
+        RAN.clear()
+        code, out = deck('do', {'deck': XL['id'], 'id': 'scene:sc2', 'action': action})
+        time.sleep(0.3)
+        check(code == 200 and [r[:2] for r in RAN] == want,
+              'a toggling scene, %s from %s: %s %r %r' % (action, 'on' if on_before else 'off', code, out, RAN))
+    d.store.set_meta('scenes', scenes0)
     caps(scenes={'on': False})
     RAN.clear()
     code, out = deck('do', {'deck': XL['id'], 'id': 'scene:sc1', 'action': 'off'})

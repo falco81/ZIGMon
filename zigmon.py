@@ -15486,6 +15486,21 @@ class Daemon(EspGateways):
                         out.append((t, do == 'set:on'))
         return out
 
+    def _deck_scene_flips(self, sc):
+        """(5.59.6) The sockets and Zigbee switches a scene TOGGLES. ZIGMon toggles them together:
+        anything on means all off, else all on - so the scene is "on" while any of them is on, and
+        running it again is what switches it off. A button bound to the scene keeps doing exactly that."""
+        out = []
+        for a in sc.get('actions') or []:
+            if not isinstance(a, dict) or str(a.get('do') or 'on').strip().lower() != 'toggle':
+                continue
+            for t in self._binding_targets(str(a.get('target') or '')):
+                if t[0] == 'plug' and not t[1].cfg.get('monitor_only'):
+                    out.append(t)
+                elif t[0] == 'zb' and self.ZB_STATE_RE.match(t[2]):
+                    out.append(t)
+        return out
+
     def _deck_switch_on(self, t):
         if t[0] == 'plug':
             return None if t[1].output not in (0, 1) else bool(t[1].output)
@@ -15497,9 +15512,12 @@ class Daemon(EspGateways):
         scene switches nothing that says where it is."""
         known = [self._deck_switch_on(t) == want for t, want in self._deck_scene_members(sc)
                  if self._deck_switch_on(t) is not None]
-        if not known:
+        # (5.59.6) what it toggles: on while any of it is on (ZIGMon toggles them together)
+        flips = [s for s in (self._deck_switch_on(t) for t in self._deck_scene_flips(sc)) if s is not None]
+        if not known and not flips:
             return None, 0, 0
-        return all(known), sum(1 for k in known if k), len(known)
+        on = all(known) and (any(flips) if flips else True)
+        return on, sum(1 for k in known if k) + sum(1 for f in flips if f), len(known) + len(flips)
 
     def _deck_house_items(self, rooms):
         """Everything but the Zigbee targets and the readings: sockets, heating, scenes and the rest."""
@@ -17346,8 +17364,17 @@ class Daemon(EspGateways):
             if sc is None:
                 return 404, {'ok': False, 'error': '%s is gone' % item['name']}
             on = self._deck_scene_state(sc)[0]
-            if action == 'off' or (action == 'toggle' and on is True):
+            flips = self._deck_scene_flips(sc)
+            if flips and ((action == 'on' and on is True) or (action == 'off' and on is False)):
+                # (5.59.6) already as asked: running a toggling scene now would undo it
+                now = next((it for it in self.deck_items() if it['id'] == iid), item)
+                return 200, {'ok': True, 'said': '%s is already %s' % (item['name'], action), 'state': dict(now['state'])}
+            if flips and not any(want for _, want in self._deck_scene_members(sc)):
+                # (5.59.6) a scene that toggles: toggle, on (from off) and off (from on) all run it, as its button does
+                do, words = 'on', 'ran %s' % item['name']
+            elif action == 'off' or (action == 'toggle' and on is True):
                 ups = [t for t, want in self._deck_scene_members(sc) if want]
+                ups += [t for t in flips if self._deck_switch_on(t)]   # (5.59.6) and what it toggled on
                 if not ups:
                     return 400, {'ok': False, 'error': '%s switches nothing on, so there is nothing to switch off'
                                  % item['name']}
