@@ -2085,10 +2085,16 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 
 Current version: **5.59.5**
 
-5.59.5 — ZIGMon Notifier 1.4.1: Write an SMS and Messages are always in the tray menu.
+5.59.5 — ZIGMon Notifier 1.4.1 (SMS always in the menu, right-click menus, delete, pop-ups that close by themselves), scenes that toggle have a state on the Stream Deck, and no locks strip on the Overview.
 
-- In 1.4.0 the two SMS rows were hidden until ZIGMon allowed this computer to read or send SMS, which looked as if the app could not do it without a Stream Deck. Now they are always there once the app is connected; while ZIGMon does not allow them they are dimmed, and a click says exactly what to switch on and where (Settings → Messages → Desktop app → the key → *SMS: read* / *SMS: send*), or that the SMS gateway is not set up, or that ZIGMon is older than 5.59.4.
-- The app now asks ZIGMon what it may do whenever the tray menu opens and every 2 minutes. Before, the SMS permissions were read only when it connected (and every 6 hours), so switching them on in ZIGMon showed nothing until the app was restarted.
+- **A scene that toggles has a state.** ZIGMon toggles a scene's sockets and lights together (anything on means all off), so such a scene is *On* while any of it is on. Its Stream Deck key shows it, and Toggle runs the scene exactly as its button does; Turn on and Turn off run it only when that changes something. Nothing in the scene or its buttons needs changing. Scenes with switch on / switch off lines work as before.
+- **The Overview has no "Locks and gateway controls" strip.** An ESP32 gateway's locks and controls are ordinary cards of the grid, added with Add to Overview like any other device.
+- **ZIGMon Notifier 1.4.1** (updates itself):
+  - right-click menus everywhere in Messages (a conversation, a message, the text boxes) and on SMS pop-ups, in the app's dark style;
+  - delete a conversation or a message from this computer's Messages (ZIGMon keeps its SMS log), with undo through *Show deleted conversations*; a deleted conversation comes back with a newer message;
+  - SMS pop-ups follow the Alert window settings: *Close by itself after* (10 s now really means 10 s), the monitor and *Bring to front*; a card never closes while the mouse is on it or a reply is being typed;
+  - in 1.4.0 the two SMS rows were hidden until ZIGMon allowed this computer to read or send SMS, which looked as if the app could not do it without a Stream Deck. Now they are always there once the app is connected; while ZIGMon does not allow them they are dimmed, and a click says exactly what to switch on and where (Settings → Messages → Desktop app → the key → *SMS: read* / *SMS: send*), or that the SMS gateway is not set up, or that ZIGMon is older than 5.59.4.
+  - the app now asks ZIGMon what it may do whenever the tray menu opens and every 2 minutes. Before, the SMS permissions were read only when it connected (and every 6 hours), so switching them on in ZIGMon showed nothing until the app was restarted.
 
 5.59.4 — SMS and contacts in the desktop app and on the Stream Deck, ESP32 gateways with Xiaomi Yeelock locks, and ZIGMon for Stream Deck 1.3.0.
 
