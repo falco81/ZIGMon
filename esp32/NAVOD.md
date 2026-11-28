@@ -6,7 +6,9 @@ přes Bluetooth LE, více zámků na jedno ESP. Druhý je **Status LED**: RGB LE
 výchozím stavu zhasnutá, volitelně stavová signalizace nebo barva ze ZIGMonu, a **Identify** pro
 nalezení desky (kap. 8a). Firmware 1.0.2: síť, čas a testy sítě (kap. 8b). Firmware **1.0.3**:
 aktualizace po síti ze ZIGMonu nebo z webu s automatickým návratem a veškerá nastavení ze ZIGMonu
-(kap. 8c).
+(kap. 8c). Firmware **1.1.0**: **infračervené ovládání** (klimatizace jako termostat, naučená
+tlačítka ovladačů) a **433 MHz** (dálkově ovládané zásuvky, zvonky, PIR a dveřní čidla; CC1101
+nebo obyčejná OOK dvojice) – oba moduly vypnuté, dokud je nezapnete (kap. 8d).
 
 - **Bezpečně:** jen HTTPS s certifikátem, který si ESP vyrobí samo (ZIGMon si ověří a zapamatuje
   jeho otisk); každý požadavek ZIGMonu i každá odpověď jsou podepsané (HMAC-SHA256, bez
@@ -46,6 +48,22 @@ logu, JSON); bez PSRAM použije vnitřní RAM.
    |---|---|---|
    | **NimBLE-Arduino** od h2zero | **2.x** (aktuální) nebo **1.4.x** | BLE. Funguje s oběma – rozdílná volání řeší `core_nimble.h`. |
    | **ArduinoJson** od Benoit Blanchon | **7.4.2** (jakákoli 7.x) | JSON s limity a filtry |
+   | **IRremoteESP8266** od David Conran, Sebastien Warin, Mark Szabo, Ken Shirriff | **2.8.6** nebo novější, **viz poznámka** | (1.1.0) modul `ir`: IRsend, IRrecv, IRac |
+   | **rc-switch** od sui77 | **2.6.4** | (1.1.0) modul `rf433`: pevné kódy 433 MHz |
+   | **SmartRC-CC1101-Driver-Lib** od LSatan | **2.5.7** (jakákoli 2.5.x) | (1.1.0) CC1101 pro modul `rf433` |
+
+   **IRremoteESP8266 a jádro 3.x.** Knihovna ESP32-S3 podporuje (IRsend generuje nosnou
+   programově, IRrecv používá přerušení GPIO a hardwarový časovač). Její poslední vydání ve
+   Správci knihoven, 2.8.6, je starší než jádro 3.x, kterému se změnilo API časovačů
+   (`timerBegin(frequency)`, `timerAlarm()`): pokud se *Ověřit* zastaví v `IRrecv.cpp` na
+   `timerBegin` / `timerAlarmWrite`, nainstalujte místo ní aktuální `master` z jejího repozitáře na
+   GitHubu (*Code > Download ZIP*, pak *Projekt > Přidat knihovnu > Přidat .ZIP knihovnu*), který s
+   jádrem 3 jde přeložit, případně novější vydání, až vyjde. Na verzi nic jiného nezávisí.
+   **Velikost:** IRac přidá všechny protokoly klimatizací (asi 300–400 KB). Na S3 s 3MB oddílem
+   aplikace je místa dost; na klasickém ESP32 nebo C3 s 1,9MB oddíly se nemusí vejít – nastavte
+   `GW_WITH_IR 0` v `gw_config.h` (modul `ir` pak je v seznamu, ale zapnout nejde), nebo omezte
+   protokoly knihovny (`_IR_ENABLE_DEFAULT_` v `IRremoteESP8266.h`). Obdobně `GW_WITH_RF433 0`
+   přeloží firmware bez rc-switch a knihovny CC1101.
 
    Ostatní je součástí jádra (WiFi, Preferences, ESPmDNS, mbedTLS, esp_https_server,
    esp_http_client, balík kořenových certifikátů).
@@ -388,6 +406,117 @@ bránu restartovat, synchronizovat čas, vrátit do továrního nastavení (mus�
 nastavit nové heslo správce nebo nechat vygenerovat (všechny relace webu se odhlásí), číst log a
 spustit test sítě.
 
+## 8d. Infračervené ovládání a 433 MHz (1.1.0)
+
+Dva moduly, **oba ve výchozím stavu vypnuté**: vypnutý modul nesahá na žádný pin, neběží mu
+žádná úloha ani rádio, nezabírá paměť a nemá entity (ZIGMon ho v `describe` vidí jako
+`"enabled": false`). Zapnete ho přepínačem na jeho stránce, v konzoli `ir on` / `rf433 on`, nebo
+ze ZIGMonu (vzdálené nastavení, pole `enabled`). Vše níže jde nastavit těmito třemi cestami;
+vzdálené nastavení ZIGMonu navíc nese klimatizace, naučená tlačítka a kódy 433 MHz jako
+upravitelné seznamy (jeden řádek na položku, viz nápověda pole).
+
+**Piny.** Brána vede registr pinů (PROTOCOL.md 11.4): každý modul si zapíše GPIO, které používá,
+a modul odmítne pin, který drží jiný („GPIO 4 is used by ir (IR send)“) – navíc k obvyklým
+pravidlům (na S3 ne flash/PSRAM 26–37, ne USB 19/20, ne konzoli 43/44, ne strapping piny 0/3/45/46).
+Hledání pinu u Status LED přeskakuje obsazené piny. Volné piny S3: 1, 2, 4–18, 21, 38–42, 47.
+
+### Infračervené ovládání (`ir`)
+
+Zapojení (webová stránka ho kreslí také):
+
+```
+Vysílání: IR LED (940 nm) přes NPN tranzistor (2N2222, BC337, S8050)
+  5V ─[47 Ω]─ LED+ ▷| LED- ──── kolektor
+  GPIO 4 ─[1 kΩ]─┬───────────── báze
+                 └─[10 kΩ]─ GND
+  GND ─────────────────────────── emitor
+
+Příjem: TSOP38238 / VS1838B (38 kHz)
+  OUT ── GPIO 5
+  GND ── GND
+  VS  ── 3V3   (pořadí vývodů se liší podle typu: ověřte u svého)
+```
+
+Samotný GPIO dá IR LED asi 10 mA a dosah kolem metru; s tranzistorem dostane LED pulzy kolem
+70 mA (střída je malá) a dosah několik metrů. Odpor 10 kΩ drží LED zhasnutou, dokud je GPIO při
+startu „ve vzduchu“. Více LED do série (z 5 V, s menším odporem) pokryje místnost. Přijímač musí
+jet na 3,3 V (jeho výstup jde přímo na GPIO).
+
+**Nastavení:** zapnuto, GPIO vysílání, GPIO příjmu, nosná (kHz, pro naučené „raw“ kódy – přijímač
+ji změřit neumí; 38 pro většinu ovladačů, 36 pro RC5/RC6, 40 pro Sony), hlásit přijaté kódy.
+
+**Klimatizace** (*Add AC unit*): název, **značka/protokol** (seznam je přímo z nainstalované
+knihovny IRremoteESP8266, třída `IRac`; při psaní se filtruje), model (`-1` = výchozí pro protokol;
+některé protokoly – Panasonic, Fujitsu, Gree, LG, Whirlpool, Mitsubishi Heavy… – mají varianty
+modelů číslované podle výčtů modelů v knihovně) a rozsah teplot. Značky, které knihovna (2.8.x)
+umí: Airton, Airwell, Amcor, Argo, Bosch, Carrier, Coolix (mnoho jednotek vyráběných Mideou: Beko,
+Toshiba, Kaisai…), Corona, Daikin (všechny varianty), Delonghi, Ecoclim, Electra (AUX), Fujitsu,
+Goodweather, Gree, Haier, Hitachi, Kelon, Kelvinator, LG, Midea, Mirage, Mitsubishi (AC, 112, 136,
+Heavy 88/152), Neoclima, Panasonic, Rhoss, Samsung, Sanyo, Sharp, TCL, Technibel, Teco, Teknopoint,
+Toshiba, Transcold, Trotec, Truma, Vestel, Voltas, Whirlpool, York. Nevíte který? Naučte se jedno
+tlačítko jejího ovladače (níže) – zachycený kód protokol pojmenuje.
+
+Každá jednotka je **entita `climate`** (PROTOCOL.md 11.2): režim (off, cool, heat, dry, fan,
+auto), cílová teplota °C, ventilátor (auto, low, medium, high), swing (off, on), zapnout/vypnout.
+IR je jednosměrné, takže brána si pamatuje, co naposledy poslala, jako stav jednotky, uložený v
+NVS (restart ho zachová). Změny při vypnuté jednotce si brána uloží a pošle s dalším „zapnout“.
+Pokud někdo použil originální ovladač, **Send again** (`resend`) pošle celý stav znovu a srovná ho.
+Stránka má pro každou jednotku ovládací kartu: napájení, režim, teplota −/+, ventilátor, swing.
+
+**Učení** (*Start learning*, 5 minut; nebo `ir learn` v konzoli): namiřte ovladač na přijímač a
+stiskněte tlačítko. U každého zachyceného kódu se ukáže protokol a počet bitů s hodnotou (NEC,
+SONY, SAMSUNG, RC5…), celý stav ovladače klimatizace (GREE, DAIKIN…), nebo – u protokolu, který
+knihovna nezná – surové časy pulzů a mezer. *Test* ho pošle zpět, *Save as button* ho uloží jako
+**entitu `button`** (`press`) s názvem a **ovladačem** (skupinou, ve které se zobrazí, např.
+„Televize obývák“). Surové kódy se ukládají zhuštěně (kód televize zabere ~60 bajtů) a s limitem
+(400 pulzů a mezer, 256 bajtů); naučené kódy smí v NVS zabrat celkem 6 KB (nejvýše 40 tlačítek).
+
+**Přijaté kódy:** se zapnutým *Report received codes* je každý přijatý kód událostí
+`ir_received` pro pravidla ZIGMonu, s názvem naučeného tlačítka, pokud se shoduje (PROTOCOL.md 11.5).
+
+### 433 MHz (`rf433`)
+
+Dva druhy rádia:
+
+```
+CC1101 (jen 3,3 V)     ESP32-S3          Obyčejná OOK dvojice
+  VCC ──────────────── 3V3                 FS1000A DATA ── GPIO 6, VCC 5V, GND
+  GND ──────────────── GND                 RXB6 DATA ─[10 kΩ]─┬─ GPIO 7
+  SCK ──────────────── GPIO 12                                └[20 kΩ]─ GND
+  MISO (SO) ────────── GPIO 13             RXB6 VCC 5V, GND
+  MOSI (SI) ────────── GPIO 11
+  CSN ──────────────── GPIO 10             Antény: drát 17,3 cm
+  GDO0 ─────────────── GPIO 6  data
+  GDO2 ─────────────── GPIO 7  volitelně
+```
+
+- **CC1101** na SPI: vysílá i přijímá na libovolné frekvenci, kterou naladí (300–348, 387–464,
+  779–928 MHz; výchozí 433,92, 868,30 funguje pro 868MHz zařízení s těmito jednoduchými kódy).
+  Výchozí piny FSPI na S3 (10–13) jsou bezpečné. GDO0 nese data oběma směry, GDO2 (volitelně)
+  je samostatná linka příjmu. **Jeho vývody nesnesou 5 V.**
+- **Obyčejná OOK dvojice**: vysílač typu FS1000A a superheterodynní přijímač (RXB6, SRX882;
+  levné superregenerační slyší málo). DATA 5V přijímače veďte přes dělič. Kterýkoli z nich lze
+  vynechat (jen vysílání, jen příjem).
+
+**Nastavení:** zapnuto, typ rádia, jeho piny, frekvence (kHz), počet opakování při vysílání
+(většina zásuvek chce 5–10), hlásit přijaté kódy (výchozí zapnuto).
+
+**Učení** (5 minut, nebo `rf433 learn`): mačkejte tlačítka ovladače, zazvoňte, projděte kolem
+PIR čidla. U každého kódu se ukáže protokol, počet bitů, hodnota a délka pulzu (protokoly 1–12
+knihovny rc-switch: PT2262, EV1527, HT6P20B apod.; plovoucí kódy – klíčky aut, většina ovladačů
+vrat – zopakovat nejdou a nedekódují se). Kód uložíte jako:
+
+- **tlačítko** (`press` ho vyšle): zvonek, brána s pevným kódem;
+- **spínač** (dálkově ovládaná zásuvka): zvolíte kód ZAP a kód VYP (stránka nabídne dva kódy,
+  které vypadají jako pár). Stav je **předpokládaný**: poslední vyslaný kód, nebo zaslechnutý z
+  originálního ovladače zásuvky;
+- **čidlo** – `binary_sensor`: **true po N sekund** od přijetí kódu (výchozí 5 s; PIR, dveřní
+  kontakt, tlačítko zvonku).
+
+Každý nový přijatý kód je zároveň událost `rf_received` (PROTOCOL.md 11.5). Kódy lze i zapsat:
+`rf433 add lamp | Lampa | switch | 1:24:5393:350 | 1:24:5396:350`, nebo seznamem ve vzdáleném
+nastavení ZIGMonu.
+
 ## 9. Sériová konzole (CLI)
 
 115200 baudů, jeden příkaz na řádek; funguje Backspace, uvozovky `"..."` / `'...'` a `\`,
@@ -429,6 +558,10 @@ spustit test sítě.
 | `led red pin <gpio> [low]` | její GPIO (`-1` = žádná); `low` = svítí, když je pin LOW |
 | `led red test` / `led red find` | 3 s blikání / rozbliká postupně každý povolený GPIO na 2 s, aby se LED našla (kap. 8a) |
 | `identify [s]` | rozbliká LED bíle/azurově na s sekund (1–120, výchozí 10) |
+| `ir info` / `ir on\|off` / `ir pins <vysílání> <příjem>` | (1.1.0) infračervený modul: stav, zapnutí/vypnutí, GPIO |
+| `ir learn [stop]` / `ir send <tlačítko>` / `ir ac <jednotka> on\|off\|resend\|<režim>\|<°C>` | učení kódů (vypisuje sem), vyslání tlačítka, ovládání klimatizace |
+| `rf433 info` / `rf433 on\|off` / `rf433 learn [stop]` | (1.1.0) modul 433 MHz |
+| `rf433 send <p:bity:hodnota[:µs]>` / `rf433 add <id \| název \| druh \| kód...>` | jednou vyslat kód; ručně přidat kód |
 | `log [error\|warn\|info\|debug]` | úroveň logu, poslední řádky |
 | `fw` | firmware: běžící a druhý oddíl (verze, sestavení, platnost), probíhající aktualizace, zkušební běh, poslední výsledek, co nabízí ZIGMon |
 | `fw rollback` | spustit firmware z druhého oddílu (na zkoušku, jako aktualizace) |
