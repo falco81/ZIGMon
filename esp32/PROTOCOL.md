@@ -1,4 +1,4 @@
-# ZIGMon ESP32 Gateway: the contract (protocol v1, ZIGMon 5.59.4, firmware 1.0.2)
+# ZIGMon ESP32 Gateway: the contract (protocol v1, ZIGMon 5.59.6, firmware 1.0.3)
 
 This is the contract between the firmware (`esp32/ZigmonGateway/`, an Arduino IDE sketch) and
 ZIGMon (`zigmon.py`, `web/index.php`). Both sides build from this document and test against the
@@ -108,6 +108,7 @@ contact, an IR blaster, a sensor) needs no change in ZIGMon to be shown and cont
 | `led red info\|on\|off\|status\|identify\|test\|find`, `led red pin <n> [low]` | the second (plain GPIO) LED and its pin finder (section 9.3, firmware 1.0.2) |
 | `identify [s]` | blink the LED for s seconds (section 9.1, firmware 1.0.1) |
 | `log [error\|warn\|info\|debug]` | |
+| `fw`, `fw rollback`, `fw mark-valid` | the firmware: running and other partition, update state; boot the other one; confirm a pending-verify image (section 10, firmware 1.0.3) |
 | `reboot` | |
 | `factory-reset` | see above |
 
@@ -133,6 +134,8 @@ Pages:
   on/off toggle. The Status LED page draws one control card per LED instead (section 9.3).
 - **System:** firmware, memory (internal RAM, PSRAM, task stacks; firmware 1.0.2), change
   password, hostname, reboot, factory reset (typed confirmation), and the log tail.
+- **Firmware** (firmware 1.0.3, section 10): the running and the other partition, upload a `.bin`,
+  the versions ZIGMon offers (Install asks ZIGMon), roll back, the update's progress.
 
 The Yeelock page:
 - the locks, each with its name, S/N, key set/unset (last 2), battery, last action and result,
@@ -442,3 +445,88 @@ same OTA writer, with the same marker, SHA-256 and rollback rules.
 | `POST /zigmon/v1/system` | `{"action":"reboot"\|"ntp_sync"\|"factory_reset","confirm":"<gateway id>"}` → `factory_reset` needs `confirm` equal to the gateway id, answers, then wipes and reboots. |
 | `POST /zigmon/v1/password` | `{"password":"..."}` (8-64 characters), or `{"generate":true}` → `{"ok":true,"password":"…"}`, given only for generate. Stored as PBKDF2; all web sessions are ended and the lockout cleared. |
 | `GET /zigmon/v1/log?lines=200` | the log tail, already free of secrets. |
+
+### 10.4 Details pinned down (firmware 1.0.3)
+
+Section 10 left these open; the firmware and `test/mockesp.py` (ZIGMon's fake gateway) do exactly
+this. All of it is additive to 10.1-10.3.
+
+1. **`hello`** carries `"fw_update": true` (the endpoints of 10.2), `"config": true` (10.3) and
+   `"fw_build"` (the running image's build, Unix s). ZIGMon offers updates and remote
+   configuration only to a gateway that says so.
+2. **The marker** is matched as `ZGWFW1|` + version (`x.y.z`, digits, each part 1-5 of them) + `|`
+   + chip (`[a-z0-9]{3,11}`) + `|` + protocol (1-3 digits) + `|` + build (1-10 digits) + `|`; the
+   first well-formed one counts. The build time is the compile time (`__DATE__`/`__TIME__` taken as
+   UTC) unless the build sets `GW_BUILD_UNIX`. Versions compare numerically, part by part.
+3. **The image check** on the first chunk: byte 0 is `0xE9` and the image header's chip id
+   (bytes 12-13, little-endian) is the gateway's (`esp32` 0, `esp32c3` 5, `esp32s3` 9); the first
+   chunk must hold at least the 24-byte header. The marker's chip is checked as soon as the
+   marker has streamed past, its version at `finish` (it must equal the `version` announced).
+4. **`GET /firmware`**, the fields beyond 10.2:
+   - `running.protocol`; `other.partition`; `other` is `null` without a second OTA partition, and
+     `valid` is false for an empty, broken or rolled-back image;
+   - `chunk` (16384), `max_size` (the OTA partition's size), `rollback`: `"bootloader"` (ESP-IDF's
+     app rollback) or `"nvs"` (the NVS-flag fallback of 10.2);
+   - `update`: `{"version","size","received","by":"zigmon"|"web","downgrade"}` while an update is
+     received, verified or rebooting, else `null`;
+   - `pending_left`: seconds until the revert, while `pending_verify`;
+   - `last`: `{"ok","msg","at"}`, the outcome of the last update, rollback or revert (kept across
+     the reboot), or `null`.
+   - `progress` is `received * 100 / size` (at most 99) while receiving, 100 after, 0 when idle.
+5. **`begin`**: 409 also while `pending_verify` ("not confirmed yet") and while a BLE job runs;
+   400 for a `size` outside 4096..`max_size`, a `sha256` that is not 64 hex, a `version` that is
+   not `x.y.z`, an optional `"chip"` that is not the gateway's, and a version lower than the
+   running one without `"downgrade": true` - that answer carries `"downgrade_required": true`.
+   The same version again is allowed (a reinstall). `begin` clears the install `request`.
+6. **`chunk?offset=N`**:
+   - 409 `{"error"}` (no `expect`) when no update is in progress;
+   - 409 `{"error","expect":n}` for a wrong offset (a chunk whose answer was lost: skip to `expect`);
+   - 413 for more than `chunk` bytes, 400 for an empty chunk;
+   - 400 when the image check fails or the data would pass `size`: the update is abandoned;
+   - **429 `{"error","retry_in":s}`** when ZIGMon sends faster than 1 MB/min (a bucket of
+     256 KB, refilled at 1 MB/min) or a BLE job runs: nothing was written, send the same chunk
+     again after `retry_in` seconds.
+   - An update without a chunk for 60 s is abandoned (`last` says so).
+7. **`finish`**: a failed `finish` (incomplete, SHA-256, no marker, chip, version, the image
+   does not verify) answers 400 with the reason and abandons the update. 409 when no update is in
+   progress.
+8. **`abort`** always answers `{"ok":true}` (also when idle). **`rollback`** answers
+   `{"ok":true,"rebooting":true}`; 409 while an update runs or when the other partition holds no
+   valid image. It is also allowed during `pending_verify` (revert now). The image booted by a
+   rollback goes through pending-verify as well.
+9. **Pending verify**: the image confirms itself 10 s after Wi-Fi is up and the HTTPS server
+   runs (so a crash right after start still counts against it), or at once on a correctly signed
+   ZIGMon request, or from the web UI ("Keep this version") and the CLI (`fw mark-valid`). With
+   the NVS fallback, a reboot before the confirmation counts as a failed start: the second
+   unconfirmed start goes back to the previous image (ESP-IDF's bootloader does the same).
+10. **`offer`**: at most 20 entries, else 400; each needs `version` (`x.y.z`), `chip`, `build`
+    (integer), `size` (integer > 0) and `sha256` (64 hex); `notes` is optional and cut to 600
+    bytes; an invalid entry answers 400 `{"error":"versions[i].<field> is not valid"}`. The answer
+    is `{"ok":true,"kept":n}`. The body of `offer` and of `chunk` may be 16 KB, every other body
+    8 KB. The gateway's web UI offers Install only for entries of its own chip. An offer without
+    the requested version clears the `request`.
+11. **The install request**: the event is
+    `{"seq","entity":"gateway","state":null,"what":"fw_request","request":{"version","at","by":"web"},"at"}`
+    (`gateway` is never an entity id: those are `<module>.<item>`). The request stays in
+    `GET /firmware` until an update begins, an offer drops that version, the admin cancels it, or
+    30 minutes pass.
+12. **`GET /config`**: a field carries only the keys that apply: `options` as
+    `[{"value","label"}]` for `select`; `min`/`max` (numbers) and `unit` for `number`; `max_len` for
+    `text`, `secret` and each item of a `list`, plus `max_items` for a `list` (an array of strings).
+    `ip` values are dotted IPv4 or `""` (none). A `secret` has `secret_set` and `secret_hint`
+    (`"..ab"`, or `""` when it is short or not set) and never `value`. Sections: `wifi` (`ssid`,
+    `password`), `net`, `time`, `system`, then one per module with settings (`yeelock`, `led`);
+    a module's collection (the locks and their keys) is not part of it.
+13. **`POST /config`**: `values` is a partial object (keys left out keep their value; a secret
+    sent as `""` keeps the stored one). An unknown section answers 400 `{"errors":{"section":…}}`,
+    an unknown key `{"errors":{"<key>":"unknown setting"}}`; 409 while another network change is
+    being tried. `applied` holds each key sent with its value now (a secret as `true`).
+    `pending` is `{"revert_in":s}` when a `wifi` or `net` change is being tried. `safe: false`
+    is ignored for those two sections.
+14. **`POST /system`** answers `{"ok":true,"action":"…"}` before it acts; an unknown action or a
+    wrong `confirm` is 400; `ntp_sync` is 409 while Wi-Fi is down.
+15. **`POST /password`**: `password` is 8-64 characters without control characters. A generated
+    one is 16 characters from `abcdefghijkmnpqrstuvwxyzACDEFGHJKLMNPQRTUVWXY2346789` (no
+    look-alikes) with at least one digit, one lower-case and one upper-case letter, grouped
+    `xxxx-xxxx-xxxx-xxxx`.
+16. **`GET /log?lines=N`** (1-500, default 200) answers `{"ok":true,"lines":["…"]}`, oldest first.
