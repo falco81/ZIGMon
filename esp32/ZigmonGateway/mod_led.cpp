@@ -28,6 +28,7 @@
 #include "core_log.h"
 #include "core_net.h"
 #include "core_pairing.h"
+#include "core_pins.h"
 #include "core_signal.h"
 #include "core_sys.h"
 #include "core_util.h"
@@ -152,6 +153,7 @@ class Led : public Module {
     out_.write(set_.pin, 0, 0, 0);
     out2_.write(set2_.pin, set2_.activeLow, false);
     signal::setIdentify(&Led::identifyThunk, &Led::availableThunk);
+    claimPins();
     LOGI(MOD_ID, "pin %d, mode %s, brightness %u; second LED pin %d%s, mode %s", set_.pin, led::modeName(set_.mode),
          set_.brightness, set2_.pin, set2_.activeLow ? " (active low)" : "", led::mode2Name(set2_.mode));
   }
@@ -405,6 +407,7 @@ class Led : public Module {
     if (!in["pin"].isNull()) {
       if (!numberOf(in["pin"], &x)) { err = "pin: a number"; return false; }
       const char* why = led::pinProblem((int)x, led::buildTarget(), GW_LED_BOARD_PIN);
+      if (!why) why = usedElsewhere((int)x);   // (1.1.0) the pin registry
       if (x < -1 || x > 127 || why) { err = String("pin ") + x + ": " + (why ? why : "no such GPIO"); return false; }
       s.pin = (int8_t)x;
     }
@@ -426,6 +429,7 @@ class Led : public Module {
     if (!in["pin2"].isNull()) {
       if (!numberOf(in["pin2"], &x)) { err = "pin2: a number"; return false; }
       const char* why = led::pin2Problem((int)x, led::buildTarget(), s.pin);
+      if (!why) why = usedElsewhere((int)x);
       if (x < -1 || x > 127 || why) { err = String("pin2 ") + x + ": " + (why ? why : "no such GPIO"); return false; }
       s2.pin = (int8_t)x;
     } else if (s2.pin >= 0 && s2.pin == s.pin) {
@@ -451,6 +455,7 @@ class Led : public Module {
     }
     set_ = s;
     set2_ = s2;
+    claimPins();
     save();
     deb_.saved((uint32_t)millis());
     if (test > 0) startTest(test);
@@ -654,13 +659,28 @@ class Led : public Module {
     haveIn_ = true;
   }
 
+  // (1.1.0) The LEDs' GPIOs in the pin registry (core_pins.h), so the ir and rf433 modules refuse them.
+  void claimPins() {
+    pins::Claim c[2] = {{set_.pin, false, "RGB LED"}, {set2_.pin, false, "second LED"}};
+    pins::set(MOD_ID, c, 2);
+  }
+  static bool takenByOther(int pin) { return pins::ownerOf(pin, MOD_ID) != nullptr; }
+  static const char* usedElsewhere(int pin) {
+    static char buf[64];
+    const char* role = nullptr;
+    const char* who = pins::ownerOf(pin, MOD_ID, &role);
+    if (!who) return nullptr;
+    snprintf(buf, sizeof buf, "used by %s (%s)", who, role ? role : "?");
+    return buf;
+  }
+
   void startTest2() {
     test2On_ = true;
     test2Start_ = (uint32_t)millis();
   }
 
   bool startFind(bool fromCli) {
-    if (!finder_.start((uint32_t)millis(), led::buildTarget(), set_.pin)) return false;
+    if (!finder_.start((uint32_t)millis(), led::buildTarget(), set_.pin, &Led::takenByOther)) return false;
     findLast_ = -1;
     findCli_ = fromCli;
     LOGI(MOD_ID, "pin finder: %d GPIOs, %lu s each", finder_.count(), (unsigned long)(led::PinFinder::STEP_MS / 1000));

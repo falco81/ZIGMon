@@ -172,6 +172,8 @@ bool moduleField(JsonObjectConst fs, cfg::Field* f, Opts* opts) {
   } else if (fs["max"].is<int>()) {
     f->maxLen = (uint16_t)(fs["max"] | 0);
   }
+  // (1.1.0) a list's item count (the ir module's AC units and buttons, rf433's codes)
+  if (f->type == cfg::Type::List && fs["max_items"].is<int>()) f->maxItems = (uint8_t)(fs["max_items"] | 0);
   for (JsonVariantConst o : fs["options"].as<JsonArrayConst>()) {
     if (o.is<const char*>()) opts->add(o.as<const char*>(), nullptr);
     else opts->add(o["value"].as<const char*>(), o["label"].as<const char*>());
