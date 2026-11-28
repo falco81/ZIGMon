@@ -1,0 +1,226 @@
+// The page half of test/review5596_esp32_fw.py: the Firmware section of the ESP32 gateways card, the
+// upload's preview, the Update dialog and its live progress, a gateway's firmware row and badge, the
+// Configuration dialog drawn from GET /config (an error under its field, the safe apply's countdown),
+// the actions, the web password shown once, the templates - at a desktop's width and a phone's, with a
+// screenshot of each into cfg.shots. Prints one JSON line: {bad: [...], said: [...], checked: n}.
+const { chromium } = require('playwright');
+const fs = require('fs');
+const cfg = JSON.parse(process.env.H_CFG);
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const out = {bad: [], said: [], checked: 0};
+const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); return cond; };
+fs.mkdirSync(cfg.shots, {recursive: true});
+(async () => {
+  const b = await chromium.launch();
+  for (const vw of [[1440, 1300, 'desktop'], [390, 1100, 'phone']]) {
+    const ctx = await b.newContext({viewport: {width: vw[0], height: vw[1]}, colorScheme: 'dark', acceptDownloads: true});
+    const p = await ctx.newPage();
+    const errors = [];
+    p.on('pageerror', e => errors.push(String(e).slice(0, 300)));
+    p.setDefaultTimeout(20000);
+    const W = vw[2] + ': ';
+    const shot = async (name, sel) => {
+      const path = cfg.shots + '/' + vw[2] + '-' + name + '.png';
+      try {
+        if (sel) { const e = await p.$(sel); if (e) { await e.screenshot({path}); return; } }
+        await p.screenshot({path});
+      } catch (e) { out.said.push('shot ' + name + ': ' + String(e).slice(0, 120)); }
+    };
+    const modalShot = name => shot(name, '#zmodal-box');
+    await p.goto(cfg.base + '/');
+    await p.evaluate(async () => fetch('?api=login', {method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: 'owner', password: 'owner pass 12'})}));
+    await p.goto(cfg.base + '/');
+    await p.waitForFunction(() => window.STATE && STATE.status && (STATE.status.esp || {}).gateways, null, {timeout: 20000});
+    await p.evaluate(() => { showTab('control'); showControlSection('dev-devices'); });
+    await p.waitForSelector('#esp-fw-host .espfw', {timeout: 20000});
+    // the bars that stay at the top of the window would cover the top of an element's screenshot
+    await p.evaluate(() => Array.from(document.querySelectorAll('body *')).forEach(x => { const c = getComputedStyle(x).position; if ((c === 'sticky' || c === 'fixed') && !x.closest('#zmodal') && x.id !== 'toast') x.style.position = 'static'; }));
+    await wait(600);
+    // ---- the Firmware section and the gateway's card
+    const sec = await p.evaluate(() => {
+      const s = document.querySelector('#esp-fw-host .espfw');
+      const rows = Array.from(s.querySelectorAll('.espfw-tr:not(.espfw-th)'));
+      const hall = document.querySelector('#esp-host .esp-gw');
+      return {rows: rows.map(r => r.querySelector('.espfw-v b').textContent + ' ' + r.querySelector('.espfw-chip').textContent),
+              on: rows.map(r => r.querySelector('.espfw-on').textContent), head: s.querySelector('.espfw-ht span').textContent,
+              badge: hall && (hall.querySelector('.esp-gw-h .espfw-badge') || {}).textContent,
+              fwrow: hall && (hall.querySelector('.espfw-row') || {}).textContent,
+              cfgBtn: !!(hall && hall.querySelector('.esp-cfg-btn'))};
+    });
+    ok(sec.rows.indexOf('1.0.8 esp32s3') >= 0 && sec.rows.indexOf('1.0.4 esp32c3') >= 0, W + 'the repository rows: ' + sec.rows);
+    ok(/install requests ignored/.test(sec.head) && /automatic updates off/.test(sec.head), W + 'the head: ' + sec.head);
+    if (vw[2] === 'desktop') {         // (the phone sees Hall after the desktop updated it)
+      ok(sec.badge === 'Update 1.0.8', W + 'the badge on the gateway: ' + sec.badge);
+      ok(/Firmware 1\.0\.7/.test(sec.fwrow || '') && /Update available · 1\.0\.8/.test(sec.fwrow || ''), W + 'the firmware row: ' + sec.fwrow);
+    } else ok(!sec.badge && /Firmware 1\.0\.9/.test(sec.fwrow || ''), W + 'after the update: ' + sec.badge + ' ' + sec.fwrow);
+    ok(sec.cfgBtn, W + 'no Configure button');
+    await shot('firmware-section', '#esp-fw-host .espfw');
+    // the gateway's head and its firmware row (the card itself is taller than the window)
+    const clip = await p.evaluate(() => {
+      const c = document.querySelector('#esp-host .esp-gw'); c.scrollIntoView({block: 'start'}); window.scrollBy(0, -10);
+      const a = c.getBoundingClientRect(), r = c.querySelector('.espfw-row').getBoundingClientRect();
+      return {x: a.left - 4, y: a.top - 4, width: a.width + 8, height: r.bottom - a.top + 16};
+    });
+    try { await p.screenshot({path: cfg.shots + '/' + vw[2] + '-gateway-card.png', clip: {x: Math.max(0, clip.x), y: Math.max(0, clip.y), width: clip.width, height: clip.height}}); } catch (e) { out.said.push('gateway-card: ' + String(e).slice(0, 120)); }
+    // the overview's gateway card and the devices table carry the badge too
+    const badges = await p.evaluate(gw => {
+      const st = STATE.status; const g = (st.esp.gateways || []).filter(x => x.id === gw)[0];
+      return {fw_update: g && g.fw_update};
+    }, cfg.hall);
+    if (vw[2] === 'desktop') ok(badges.fw_update === '1.0.8', W + 'the status badge: ' + JSON.stringify(badges));
+    // ---- the upload: a bad file, then a good one, with its preview
+    const pick = async path => {
+      const inp = await p.$('#esp-fw-host .espfw-drop input[type=file]');
+      await inp.setInputFiles(path);
+      await p.waitForSelector('#esp-fw-host .espfw-prev', {timeout: 8000});
+      await wait(300);
+    };
+    await pick(cfg.bad);
+    const badp = await p.evaluate(() => document.querySelector('.espfw-prev').className + ' | ' + document.querySelector('.espfw-prev').textContent);
+    ok(/bad/.test(badp) && /magic 0xE9/.test(badp), W + 'the bad file preview: ' + badp);
+    await shot('upload-refused', '#esp-fw-host .espfw-prev');
+    await p.click('.espfw-prev-acts .btn');
+    await pick(cfg.bin);
+    const goodp = await p.evaluate(() => document.querySelector('.espfw-prev').textContent);
+    ok(/1\.0\.9/.test(goodp) && /esp32s3/.test(goodp) && /SHA-256/.test(goodp), W + 'the preview: ' + goodp);
+    await p.fill('.espfw-notes-in', 'From the page: the preview works');
+    await shot('upload-preview', '#esp-fw-host .espfw-prev');
+    if (vw[2] === 'desktop') {
+      await p.click('.espfw-prev-acts .btn.primary');
+      const up = await p.waitForFunction(() => (ESP.d.firmware.repo || []).some(f => f.version === '1.0.9'), null, {timeout: 15000}).then(() => true, () => false);
+      ok(up, W + 'the upload from the page');
+      await wait(500);
+    } else {
+      await p.click('.espfw-prev-acts .btn');
+    }
+    // ---- Update...: the dialog, a downgrade warned, then the progress
+    await p.click('#esp-fw-host .espfw-h .btn.primary');
+    await p.waitForSelector('#zmodal .espfw-pick .espfw-gw');
+    const ids = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espfw-sel option')).map(o => [o.value, o.textContent]));
+    const v103 = (ids.find(x => /^1\.0\.3 · esp32s3/.test(x[1])) || [])[0];
+    const v109 = (ids.find(x => /^1\.0\.9 · esp32s3/.test(x[1])) || ids.find(x => /^1\.0\.8 · esp32s3/.test(x[1])) || [])[0];
+    const att = await p.evaluate(a => { const r = document.querySelector('#zmodal .espfw-gw[data-gw="' + a + '"]'); return r && r.className + ' ' + r.textContent; }, cfg.att);
+    ok(att && / off/.test(att) && /cannot be updated remotely|an esp32c3/.test(att), W + 'the attic gateway offered: ' + att);
+    await p.selectOption('#zmodal .espfw-sel', v103);
+    await p.check('#zmodal .espfw-gw[data-gw="' + cfg.hall + '"] input');
+    await wait(200);
+    const dw = await p.evaluate(() => { const w = document.querySelector('#zmodal .espfw-down'); return w && !w.hidden ? w.textContent : ''; });
+    ok(/A downgrade: 1\.0\.3 is older than what Hall/.test(dw), W + 'the downgrade warning: ' + dw);
+    await modalShot('update-dialog-downgrade');
+    await p.selectOption('#zmodal .espfw-sel', v109);
+    await p.click('#zmodal .espfw-pick-tools .btn');
+    await wait(200);
+    const picked = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espfw-gw input:checked')).length);
+    ok(picked === (vw[2] === 'desktop' ? 1 : 0), W + '"all with an older version" picked ' + picked);
+    await modalShot('update-dialog');
+    if (vw[2] === 'desktop') {
+      await p.click('#zmodal-foot .btn.primary');
+      await p.waitForSelector('#zmodal .espfw-batch', {timeout: 10000});
+      const live = await p.waitForFunction(() => { const s = document.querySelector('#zmodal .espfw-st'); return s && /Sending \d+%/.test(s.textContent) ? s.textContent : null; }, null, {timeout: 10000}).then(h => h.jsonValue(), () => '');
+      ok(/Sending/.test(live), W + 'the live progress: ' + live);
+      await modalShot('update-progress');
+      const done = await p.waitForFunction(() => { const s = document.querySelector('#zmodal .espfw-st'); return s && /Installed|Failed|Rolled/.test(s.textContent) ? s.textContent : null; }, null, {timeout: 40000}).then(h => h.jsonValue(), () => '');
+      ok(done === 'Installed', W + 'the update from the page: ' + done);
+      await modalShot('update-done');
+      await p.click('#zmodal-x');
+      await wait(1500);
+      await shot('firmware-section-after', '#esp-fw-host .espfw');
+    } else {
+      await p.click('#zmodal-x');
+    }
+    // ---- Configuration
+    await p.evaluate(() => { const b = document.querySelector('#esp-host .esp-gw .esp-cfg-btn'); b.scrollIntoView(); b.click(); });
+    await p.waitForSelector('#zmodal .espcfg-tabs', {timeout: 15000});
+    await wait(300);
+    const tabs = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espcfg-tab')).map(t => t.dataset.tab));
+    ok(JSON.stringify(tabs) === JSON.stringify(['net', 'time', 'led', 'yeelock', 'system', '_actions', '_templates']), W + 'the tabs: ' + tabs);
+    const net = await p.evaluate(() => {
+      const f = k => document.querySelector('#zmodal .espcfg-f[data-key="' + k + '"]');
+      const sec = f('wifi_password').querySelector('input');
+      return {types: Array.from(document.querySelectorAll('#zmodal .espcfg-f')).map(x => x.className.replace('espcfg-f espcfg-', '')),
+              secret: sec.type + ' ' + sec.value + ' ' + sec.placeholder, dhcp: !!f('dhcp').querySelector('.sw input:checked'),
+              tx: f('tx_power').querySelector('input').type};
+    });
+    ok(net.secret === 'password  set ••pw - type to change', W + 'the secret field: ' + net.secret);
+    ok(net.dhcp && net.tx === 'number' && net.types.indexOf('ip') >= 0 && net.types.indexOf('bool') >= 0, W + 'the fields by type: ' + JSON.stringify(net));
+    await modalShot('config-network');
+    await p.fill('#zmodal .espcfg-f[data-key="dns1"] input', 'nope');
+    await p.fill('#zmodal .espcfg-f[data-key="tx_power"] input', '50');
+    await p.click('#zmodal .espcfg-bar .btn.primary');
+    const err = await p.waitForFunction(() => { const e = document.querySelector('#zmodal .espcfg-f.bad[data-key="dns1"] .espcfg-err'); return e && e.textContent ? e.textContent : null; }, null, {timeout: 8000}).then(h => h.jsonValue(), () => '');
+    ok(/IP address/.test(err), W + 'the error under its field: ' + err);
+    const txe = await p.evaluate(() => (document.querySelector('#zmodal .espcfg-f.bad[data-key="tx_power"] .espcfg-err') || {}).textContent);
+    ok(/at most 19.5/.test(txe || ''), W + 'the second error: ' + txe);
+    await modalShot('config-errors');
+    if (vw[2] === 'desktop') {
+      await p.fill('#zmodal .espcfg-f[data-key="dns1"] input', '1.0.0.1');
+      await p.fill('#zmodal .espcfg-f[data-key="tx_power"] input', '17');
+      await p.click('#zmodal .espcfg-bar .btn.primary');
+      const pend = await p.waitForSelector('#zmodal .espcfg-pend', {timeout: 8000}).then(() => true, () => false);
+      ok(pend, W + 'the safe apply countdown');
+      await wait(1200);
+      await modalShot('config-countdown');
+    }
+    await p.click('#zmodal .espcfg-tab[data-tab="time"]');
+    await wait(200);
+    await modalShot('config-time');
+    // the bulk dialog of a section
+    await p.click('#zmodal .espcfg-bar .btn:not(.primary)');
+    await p.waitForSelector('#zmodal .espcfg-pickf');
+    await modalShot('config-bulk');
+    await p.click('#zmodal-x');
+    // actions, templates
+    await p.evaluate(() => document.querySelector('#esp-host .esp-gw .esp-cfg-btn').click());
+    await p.waitForSelector('#zmodal .espcfg-tabs', {timeout: 15000});
+    await p.click('#zmodal .espcfg-tab[data-tab="_actions"]');
+    await wait(200);
+    const acts = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espcfg-act b')).map(x => x.textContent));
+    ok(['Reboot', 'Sync time', 'Identify', 'Network tests', 'Show log', 'Reset web password', 'Factory reset', 'Unpair'].every(a => acts.indexOf(a) >= 0), W + 'the actions: ' + acts);
+    await modalShot('config-actions');
+    await p.click('#zmodal .espcfg-tab[data-tab="_templates"]');
+    await wait(200);
+    await modalShot('config-templates');
+    // the log
+    await p.click('#zmodal .espcfg-tab[data-tab="_actions"]');
+    await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espcfg-act')).find(x => /Show log/.test(x.textContent)).click());
+    const logl = await p.waitForFunction(() => { const pre = document.querySelector('#zmodal .esplog-pre'); return pre && /https: listening/.test(pre.textContent) ? pre.textContent : null; }, null, {timeout: 8000}).then(h => h.jsonValue(), () => '');
+    ok(/https: listening/.test(logl), W + 'the log: ' + logl.slice(0, 80));
+    await modalShot('log');
+    // the web password, made by the gateway and shown once
+    await p.evaluate(() => document.querySelector('#esp-host .esp-gw .esp-cfg-btn').click());
+    await p.waitForSelector('#zmodal .espcfg-tabs');
+    await p.click('#zmodal .espcfg-tab[data-tab="_actions"]');
+    await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espcfg-act')).find(x => /Reset web password/.test(x.textContent)).click());
+    await p.waitForSelector('#zmodal .espcfg-seg');
+    await modalShot('password-reset');
+    await p.click('#zmodal-foot .btn.primary');
+    const pw = await p.waitForFunction(() => { const c = document.querySelector('#zmodal .espcfg-pw'); return c && c.textContent ? c.textContent : null; }, null, {timeout: 8000}).then(h => h.jsonValue(), () => '');
+    ok(pw.length >= 8, W + 'the password shown once: ' + pw.length);
+    await modalShot('password-once');
+    await p.click('#zmodal-foot .btn.primary');
+    await wait(200);
+    const left = await p.evaluate(pw => document.documentElement.outerHTML.indexOf(pw) >= 0 || JSON.stringify(ESP.d).indexOf(pw) >= 0, pw);
+    ok(pw && !left, W + 'the password left in the page after it closed');
+    // the factory reset: the name to type (not done)
+    await p.evaluate(() => document.querySelector('#esp-host .esp-gw .esp-cfg-btn').click());
+    await p.waitForSelector('#zmodal .espcfg-tabs');
+    await p.click('#zmodal .espcfg-tab[data-tab="_actions"]');
+    await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espcfg-act')).find(x => /Factory reset/.test(x.textContent)).click());
+    await p.waitForSelector('#zmodal .esp-certbad');
+    await p.fill('#zmodal input', 'Garage');
+    await p.click('#zmodal-foot .btn.danger');
+    await wait(500);
+    const said = await p.evaluate(() => (document.querySelector('#zmodal .zm-said') || {}).textContent || '');
+    ok(/type Hall to confirm/.test(said), W + 'the factory reset with the wrong name: ' + said);
+    await modalShot('factory-reset');
+    await p.click('#zmodal-x');
+    // nothing secret on the page
+    const html = await p.evaluate(() => document.documentElement.outerHTML + JSON.stringify(ESP.d || {}));
+    ok(cfg.keys.every(k => html.indexOf(k) < 0) && html.indexOf('hunter22ab') < 0 && html.indexOf('n3w-s3cret-pw') < 0, W + 'a secret on the page');
+    ok(!errors.length, W + 'page errors: ' + errors.join(' | '));
+    await ctx.close();
+  }
+  await b.close();
+  console.log(JSON.stringify(out));
+})().catch(e => { out.bad.push('the script: ' + String(e && e.stack || e).slice(0, 600)); console.log(JSON.stringify(out)); process.exit(0); });

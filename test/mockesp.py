@@ -22,6 +22,19 @@ answer), push() (a sensor's new value), led=False (a gateway without the LED mod
 identify in its hello), identified (each identify asked: its seconds), nvs (what is "in flash"),
 nvs2 (the second LED's: {'pin2': -1, 'active_low': False, 'mode2': 'off'}; set 'pin2' and reboot()
 to make it available).
+
+(Firmware 1.0.3, PROTOCOL.md section 10) firmware updates and remote configuration:
+GET /firmware, POST /firmware/begin, /chunk?offset=N (raw bytes), /finish (the SHA-256 and the
+ZGWFW1 marker checked, then a reboot into the new version: stop, a pause, start), /abort,
+/rollback, /offer; GET/POST /config (sections net, time, led, yeelock, system, validated field by
+field, a network change tried for 60 s), POST /system (reboot, ntp_sync, factory_reset with the
+gateway id), POST /password (set, or generate: answered once), GET /log. What the tests turn:
+gw_id and fw (another gateway, another version), fw_fail ('begin', 'finish' - the SHA-256 is
+found wrong - or 'chunk'), fw_rollback (the new image does not start: it comes back with the old
+one), fw_reboot_s (how long it is away), fw_request_install(version) (Install pressed on its own
+page: the request in its firmware state and a fw_request event), offers (every offer received),
+chunks (the offsets received), web_password (what it was set to, for the tests only),
+factory_reset_done, config (the values "in NVS").
 """
 import collections
 import hashlib
@@ -62,6 +75,31 @@ LED_ENTITIES += [
 LED_SAVE_GAP_S = 2.0
 
 
+def fw_image(version='1.0.3', chip='esp32s3', size=40000, build=1764400000, magic=0xE9, marker=True, chip_id=None):
+    """A fake gateway firmware: the ESP app-image header (magic, chip id), filler, the ZGWFW1 marker."""
+    ids = {'esp32': 0x0000, 'esp32s3': 0x0009, 'esp32c3': 0x0005}
+    cid = ids.get(chip, 0x0009) if chip_id is None else chip_id
+    head = bytes([magic, 4, 2, 0x20]) + b'\x00\x00\x38\x40' + b'\xee\x00\x00\x00' + bytes([cid & 0xff, cid >> 8]) \
+        + b'\x00' * 10
+    mark = ('ZGWFW1|%s|%s|1|%d|' % (version, chip, build)).encode() if marker else b''
+    body = bytes((i * 7 + 3) & 0xff for i in range(max(0, size - len(head) - len(mark) - 16)))
+    return head + body[:len(body) // 2] + mark + body[len(body) // 2:] + b'\x00' * 16
+
+
+def fw_marker(data):
+    """(version, chip) of the marker in an image, or None."""
+    import re
+    m = re.search(rb'ZGWFW1\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|', data or b'')
+    return (m.group(1).decode(), m.group(2).decode()) if m else None
+
+
+def vkey(v):
+    try:
+        return tuple(int(x) for x in str(v).split('.'))
+    except ValueError:
+        return (0,)
+
+
 def make_cert(where, cn='zigmon-gw-d4e5f6'):
     """(cert.pem, key.pem, sha256 of the DER) - EC P-256, self-signed, as the firmware makes it."""
     cert, key = os.path.join(where, 'cert.pem'), os.path.join(where, 'key.pem')
@@ -97,8 +135,37 @@ def sha(b):
 
 
 class FakeGateway(object):
-    def __init__(self, port, host='127.0.0.1', name='Hall gateway', led=True):
+    def __init__(self, port, host='127.0.0.1', name='Hall gateway', led=True, gw_id=GW_ID, fw=None, model='esp32s3'):
         self.port, self.host, self.name = port, host, name
+        self.gw_id, self.model = gw_id, model
+        self.fw = fw or (FW if led else '1.0.0')
+        self.booted_at = None             # set by a restart of its own: hello's uptime counts from it
+        # (firmware 1.0.3) the OTA writer, the offer, a request; what the tests turn
+        self.fw_other = None              # {'version', 'build', 'valid'}: the other partition
+        self.fw_partition = 'ota_0'
+        self.fw_job = None                # {'size', 'sha256', 'version', 'buf', 'downgrade'}
+        self.fw_state = 'idle'
+        self.fw_fail = None
+        self.fw_rollback = False
+        self.fw_reboot_s = 0.4
+        self.fw_request = None
+        self.offers = []
+        self.chunks = []
+        self.ble_busy = False
+        self.web_password = None
+        self.factory_reset_done = False
+        self.reboots = 0
+        self.config = {'net': {'dhcp': True, 'ip': '', 'mask': '255.255.255.0', 'gateway': '', 'dns1': '', 'dns2': '',
+                               'tx_power': 19.5, 'power_save': False, 'ssid': 'HomeNet', 'wifi_password': 'hunter22ab'},
+                       'time': {'ntp': ['pool.ntp.org'], 'tz': 'CET-1CEST,M3.5.0,M10.5.0/3', 'interval_h': 6,
+                                'clock': '24h'},
+                       'led': {'pin': 48, 'mode': 'off', 'brightness': 32, 'color': 'white'},
+                       'yeelock': {'scan_s': 4, 'battery_h': 12},
+                       'system': {'name': name, 'hostname': 'zigmon-gw-' + gw_id[-6:], 'log_level': 'info'}}
+        self.config_posts = []
+        self.log_lines = ['I (1200) net: connected to HomeNet, 192.168.1.40', 'I (1500) ntp: synced from pool.ntp.org',
+                          'I (2100) https: listening on 443', 'W (5000) yeelock: Front drawer: rssi -88',
+                          'I (6000) net: dns test 1.1.1.1 ok 12 ms']
         self.dir = tempfile.mkdtemp(prefix='mockesp-')
         self.new_cert()
         self.lock = threading.RLock()
@@ -375,15 +442,22 @@ class FakeGateway(object):
             self.nonces.append((nonce, now))
             self.seen_nonces.append(nonce)
         try:
-            body = json.loads(raw) if raw else {}
+            body = json.loads(raw) if raw and what != 'firmware/chunk' else {}   # a chunk is raw bytes
         except ValueError:
             return self.answer(h, 400, {'ok': False, 'error': 'bad json'}, nonce)
+        if not isinstance(body, dict):
+            body = {}
         if what == 'hello' and method == 'GET':
-            hello = {'v': 1, 'id': GW_ID, 'name': self.name, 'fw': FW if self.led else '1.0.0', 'model': 'esp32s3',
-                     'mac_tail': GW_ID[-6:], 'time_set': True, 'uptime': 1234, 'rssi': -58}
+            up = 1234 if self.booted_at is None else int(time.time() - self.booted_at)
+            hello = {'v': 1, 'id': self.gw_id, 'name': self.name, 'fw': self.fw, 'model': self.model,
+                     'mac_tail': self.gw_id[-6:], 'time_set': True, 'uptime': up, 'rssi': -58}
             if self.led:
                 hello['identify'] = True
             return self.answer(h, 200, hello, nonce)
+        if what.startswith('firmware') or what in ('config', 'system', 'password', 'log'):
+            if vkey(self.fw) < (1, 0, 3):
+                return self.answer(h, 404, {'ok': False, 'error': 'unknown'}, nonce)
+            return self.section10(h, method, what, url, raw, body, nonce)
         if what == 'describe' and method == 'GET':
             mods = collections.OrderedDict()
             for e in self.entities:
@@ -476,8 +550,255 @@ class FakeGateway(object):
             self.wrong = 0
             self.key = bytes.fromhex(body['key'])
             self.zigmon = body.get('zigmon')
-        return self.answer(h, 200, {'ok': True, 'id': GW_ID, 'name': self.name, 'fw': FW if self.led else '1.0.0'},
-                           sign=False)
+        return self.answer(h, 200, {'ok': True, 'id': self.gw_id, 'name': self.name, 'fw': self.fw}, sign=False)
+
+    # -- (firmware 1.0.3) PROTOCOL.md section 10 --
+    def fw_request_install(self, version):
+        """Install pressed on its own web page: the request in its state, and an event."""
+        with self.cond:
+            self.fw_request = {'version': version, 'at': int(time.time()), 'by': 'web'}
+            self.seq += 1
+            self.events.append({'seq': self.seq, 'what': 'fw_request', 'request': dict(self.fw_request),
+                                'at': int(time.time())})
+            self.cond.notify_all()
+
+    def fw_reboot(self, version, rolled_back=False):
+        """The reboot after a finish (or a rollback): away for fw_reboot_s, back with its new boot."""
+        time.sleep(0.3)
+        self.stop()
+        time.sleep(self.fw_reboot_s)
+        with self.cond:
+            if not rolled_back:
+                self.fw_other = {'version': self.fw, 'build': 1764300000, 'valid': True}
+                self.fw = version
+                self.fw_partition = 'ota_1' if self.fw_partition == 'ota_0' else 'ota_0'
+            self.fw_state = 'idle'
+            self.fw_job = None
+            self.fw_request = None
+            self.offers_since_boot = 0
+            self.booted_at = time.time()
+            self.reboots += 1
+        self.reboot()
+        self.start()
+
+    def config_sections(self):
+        c = self.config
+        secret = lambda v: {'secret_set': bool(v), 'secret_hint': ('..' + v[-2:]) if v else ''}
+        net = [{'key': 'dhcp', 'label': 'DHCP', 'type': 'bool', 'value': c['net']['dhcp']},
+               {'key': 'ip', 'label': 'Address', 'type': 'ip', 'value': c['net']['ip'], 'help': 'with DHCP off'},
+               {'key': 'mask', 'label': 'Mask', 'type': 'ip', 'value': c['net']['mask']},
+               {'key': 'gateway', 'label': 'Gateway', 'type': 'ip', 'value': c['net']['gateway']},
+               {'key': 'dns1', 'label': 'DNS 1', 'type': 'ip', 'value': c['net']['dns1']},
+               {'key': 'dns2', 'label': 'DNS 2', 'type': 'ip', 'value': c['net']['dns2']},
+               {'key': 'tx_power', 'label': 'TX power', 'type': 'number', 'value': c['net']['tx_power'], 'min': 2,
+                'max': 19.5, 'help': 'dBm'},
+               {'key': 'power_save', 'label': 'Power save', 'type': 'bool', 'value': c['net']['power_save']},
+               {'key': 'ssid', 'label': 'Wi-Fi network', 'type': 'text', 'value': c['net']['ssid']},
+               dict({'key': 'wifi_password', 'label': 'Wi-Fi password', 'type': 'secret'}, **secret(c['net']['wifi_password']))]
+        tm = [{'key': 'ntp', 'label': 'NTP servers', 'type': 'list', 'value': c['time']['ntp']},
+              {'key': 'tz', 'label': 'Time zone (POSIX)', 'type': 'text', 'value': c['time']['tz']},
+              {'key': 'interval_h', 'label': 'Sync every', 'type': 'number', 'value': c['time']['interval_h'], 'min': 1,
+               'max': 48, 'help': 'hours'},
+              {'key': 'clock', 'label': 'Clock', 'type': 'select', 'value': c['time']['clock'], 'options': ['24h', '12h']}]
+        led = [{'key': 'pin', 'label': 'GPIO', 'type': 'number', 'value': c['led']['pin'], 'min': -1, 'max': 48},
+               {'key': 'mode', 'label': 'Mode', 'type': 'select', 'value': c['led']['mode'],
+                'options': [{'value': m, 'label': m.capitalize()} for m in LED_MODES]},
+               {'key': 'brightness', 'label': 'Brightness', 'type': 'number', 'value': c['led']['brightness'], 'min': 1,
+                'max': 255},
+               {'key': 'color', 'label': 'Colour', 'type': 'select', 'value': c['led']['color'], 'options': LED_COLOURS[1:]}]
+        yl = [{'key': 'scan_s', 'label': 'Scan for', 'type': 'number', 'value': c['yeelock']['scan_s'], 'min': 1, 'max': 30,
+               'help': 'seconds'},
+              {'key': 'battery_h', 'label': 'Battery every', 'type': 'number', 'value': c['yeelock']['battery_h'], 'min': 1,
+               'max': 72, 'help': 'hours'}]
+        sy = [{'key': 'name', 'label': 'Name', 'type': 'text', 'value': c['system']['name']},
+              {'key': 'hostname', 'label': 'Hostname', 'type': 'text', 'value': c['system']['hostname'], 'help': '<name>.local'},
+              {'key': 'log_level', 'label': 'Log level', 'type': 'select', 'value': c['system']['log_level'],
+               'options': ['error', 'warn', 'info', 'debug']}]
+        return [{'id': 'net', 'title': 'Network', 'fields': net}, {'id': 'time', 'title': 'Time', 'fields': tm},
+                {'id': 'led', 'title': 'Status LED', 'fields': led}, {'id': 'yeelock', 'title': 'Yeelock', 'fields': yl},
+                {'id': 'system', 'title': 'System', 'fields': sy}]
+
+    def config_check(self, sid, values):
+        """The firmware's own validators, field by field: (errors, what it keeps)."""
+        import ipaddress
+        sec = next((s for s in self.config_sections() if s['id'] == sid), None)
+        if sec is None:
+            return {'section': 'unknown section'}, {}
+        fields = {f['key']: f for f in sec['fields']}
+        errors, keep = {}, {}
+        for k, v in values.items():
+            f = fields.get(k)
+            if f is None:
+                errors[k] = 'unknown setting'
+                continue
+            t = f['type']
+            if t == 'ip':
+                if v:
+                    try:
+                        ipaddress.IPv4Address(v)
+                    except ValueError:
+                        errors[k] = 'not an IPv4 address'
+                        continue
+            elif t == 'number':
+                if not isinstance(v, (int, float)) or isinstance(v, bool) or not f.get('min', -1e9) <= v <= f.get('max', 1e9):
+                    errors[k] = 'out of range %s-%s' % (f.get('min'), f.get('max'))
+                    continue
+            elif t == 'bool':
+                if not isinstance(v, bool):
+                    errors[k] = 'true or false'
+                    continue
+            elif t == 'select':
+                opts = [o['value'] if isinstance(o, dict) else o for o in f.get('options') or []]
+                if v not in opts:
+                    errors[k] = 'not one of the options'
+                    continue
+            elif t == 'list':
+                if not isinstance(v, list):
+                    errors[k] = 'a list'
+                    continue
+            elif t in ('text', 'secret'):
+                if not isinstance(v, str) or len(v) > 64:
+                    errors[k] = 'text up to 64 characters'
+                    continue
+                if k == 'hostname' and v and not all(ch.isalnum() or ch == '-' for ch in v):
+                    errors[k] = 'letters, digits and - only'
+                    continue
+                if t == 'secret' and len(v) < 8:
+                    errors[k] = 'at least 8 characters'
+                    continue
+            keep[k] = v
+        if sid == 'net' and keep.get('dhcp') is False and not (keep.get('ip') or self.config['net']['ip']):
+            errors['ip'] = 'an address is needed without DHCP'
+        return errors, keep
+
+    def section10(self, h, method, what, url, raw, body, nonce):
+        if what == 'firmware' and method == 'GET':
+            with self.lock:
+                prog = 0
+                if self.fw_job:
+                    prog = int(len(self.fw_job['buf']) * 100 / max(1, self.fw_job['size']))
+                return self.answer(h, 200, {'running': {'version': self.fw, 'chip': self.model, 'build': 1764300000,
+                                                        'partition': self.fw_partition},
+                                            'other': self.fw_other, 'state': self.fw_state, 'progress': prog,
+                                            'offer': self.offers[-1] if self.offers else [],
+                                            'request': self.fw_request}, nonce)
+        if what == 'firmware/offer' and method == 'POST':
+            vs = body.get('versions')
+            if not isinstance(vs, list) or len(vs) > 20:
+                return self.answer(h, 400, {'ok': False, 'error': 'versions: at most 20'}, nonce)
+            self.offers.append(vs)
+            return self.answer(h, 200, {'ok': True}, nonce)
+        if what == 'firmware/begin' and method == 'POST':
+            if self.ble_busy or self.fw_job is not None or self.fw_fail == 'begin':
+                return self.answer(h, 409, {'ok': False, 'error': 'busy'}, nonce)
+            size, digest, version = body.get('size'), str(body.get('sha256') or ''), str(body.get('version') or '')
+            if not isinstance(size, int) or not 0 < size <= 4 * 1024 * 1024 or len(digest) != 64:
+                return self.answer(h, 400, {'ok': False, 'error': 'the size is wrong'}, nonce)
+            if vkey(version) < vkey(self.fw) and body.get('downgrade') is not True:
+                return self.answer(h, 400, {'ok': False, 'error': 'a downgrade needs downgrade: true'}, nonce)
+            with self.lock:
+                self.fw_job = {'size': size, 'sha256': digest, 'version': version, 'buf': bytearray()}
+                self.fw_state = 'receiving'
+            return self.answer(h, 200, {'ok': True, 'chunk': 16384}, nonce)
+        if what == 'firmware/chunk' and method == 'POST':
+            off = int((parse_qs(url.query).get('offset') or ['-1'])[0])
+            with self.lock:
+                job = self.fw_job
+                if job is None:
+                    return self.answer(h, 409, {'ok': False, 'error': 'no update begun', 'expect': 0}, nonce)
+                if off != len(job['buf']):
+                    return self.answer(h, 409, {'ok': False, 'error': 'wrong offset', 'expect': len(job['buf'])}, nonce)
+                if len(raw) > 16384 or len(job['buf']) + len(raw) > job['size']:
+                    return self.answer(h, 413, {'ok': False, 'error': 'too much'}, nonce)
+                if self.fw_fail == 'chunk' and off > 0:
+                    return self.answer(h, 500, {'ok': False, 'error': 'flash write failed'}, nonce)
+                job['buf'] += raw
+                self.chunks.append((off, len(raw)))
+                return self.answer(h, 200, {'ok': True, 'received': len(job['buf'])}, nonce)
+        if what == 'firmware/finish' and method == 'POST':
+            with self.lock:
+                job = self.fw_job
+                if job is None:
+                    return self.answer(h, 409, {'ok': False, 'error': 'no update begun'}, nonce)
+                self.fw_state = 'verifying'
+                data = bytes(job['buf'])
+                why = None
+                if len(data) != job['size']:
+                    why = 'the image is short: %d of %d bytes' % (len(data), job['size'])
+                elif self.fw_fail == 'finish' or sha(data) != job['sha256']:
+                    why = 'the SHA-256 does not match'
+                elif fw_marker(data) != (job['version'], self.model):
+                    why = 'the marker is not %s for %s' % (job['version'], self.model)
+                if why:
+                    self.fw_job, self.fw_state = None, 'idle'
+                    return self.answer(h, 400, {'ok': False, 'error': why}, nonce)
+                self.fw_state = 'rebooting'
+                version = job['version']
+            self.answer(h, 200, {'ok': True, 'rebooting': True}, nonce)
+            threading.Thread(target=self.fw_reboot, args=(version, self.fw_rollback), daemon=True).start()
+            return None
+        if what == 'firmware/abort' and method == 'POST':
+            with self.lock:
+                self.fw_job, self.fw_state = None, 'idle'
+            return self.answer(h, 200, {'ok': True}, nonce)
+        if what == 'firmware/rollback' and method == 'POST':
+            with self.lock:
+                other = self.fw_other
+                if not other or not other.get('valid'):
+                    return self.answer(h, 409, {'ok': False, 'error': 'no valid image in the other partition'}, nonce)
+                was = self.fw
+            self.answer(h, 200, {'ok': True, 'rebooting': True}, nonce)
+
+            def back():
+                self.fw_reboot(other['version'])
+                with self.lock:
+                    self.fw_other = {'version': was, 'build': 1764400000, 'valid': True}
+            threading.Thread(target=back, daemon=True).start()
+            return None
+        if what == 'config' and method == 'GET':
+            return self.answer(h, 200, {'sections': self.config_sections()}, nonce)
+        if what == 'config' and method == 'POST':
+            sid, values = str(body.get('section') or ''), body.get('values')
+            if not isinstance(values, dict):
+                return self.answer(h, 400, {'ok': False, 'error': 'values', 'errors': {}}, nonce)
+            errors, keep = self.config_check(sid, values)
+            if errors:
+                return self.answer(h, 400, {'ok': False, 'error': 'invalid', 'errors': errors}, nonce)
+            self.config_posts.append((sid, dict(values), body.get('safe')))
+            self.config[sid].update(keep)
+            pending = {'revert_in': 60} if sid == 'net' else None
+            return self.answer(h, 200, {'ok': True, 'applied': keep, 'pending': pending}, nonce)
+        if what == 'system' and method == 'POST':
+            act = body.get('action')
+            if act == 'ntp_sync':
+                self.log_lines.append('I (9000) ntp: sync asked by ZIGMon')
+                return self.answer(h, 200, {'ok': True}, nonce)
+            if act == 'reboot':
+                self.answer(h, 200, {'ok': True}, nonce)
+                threading.Thread(target=self.fw_reboot, args=(self.fw, True), daemon=True).start()
+                return None
+            if act == 'factory_reset':
+                if body.get('confirm') != self.gw_id:
+                    return self.answer(h, 400, {'ok': False, 'error': 'confirm with the gateway id'}, nonce)
+                self.answer(h, 200, {'ok': True}, nonce)
+                with self.lock:
+                    self.key, self.zigmon, self.factory_reset_done = None, None, True
+                return None
+            return self.answer(h, 400, {'ok': False, 'error': 'unknown action'}, nonce)
+        if what == 'password' and method == 'POST':
+            if body.get('generate') is True:
+                pw = secrets.token_urlsafe(9)
+                self.web_password = pw
+                return self.answer(h, 200, {'ok': True, 'password': pw}, nonce)
+            pw = body.get('password')
+            if not isinstance(pw, str) or not 8 <= len(pw) <= 64:
+                return self.answer(h, 400, {'ok': False, 'error': '8 to 64 characters'}, nonce)
+            self.web_password = pw
+            return self.answer(h, 200, {'ok': True}, nonce)
+        if what == 'log' and method == 'GET':
+            n = int((parse_qs(url.query).get('lines') or ['200'])[0])
+            return self.answer(h, 200, {'ok': True, 'lines': self.log_lines[-n:]}, nonce)
+        return self.answer(h, 404, {'ok': False, 'error': 'unknown'}, nonce)
 
     def _lock_maybe(self):
         if self.wrong >= 5:
