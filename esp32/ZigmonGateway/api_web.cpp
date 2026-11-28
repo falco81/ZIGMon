@@ -507,6 +507,32 @@ void stateGet(Ctx& c) {
   ok(*c.r, d);
 }
 
+// (1.0.3) POST /api/fw/chunk?offset=N: the raw bytes of a firmware upload. The session and the
+// CSRF token are checked before the body is read.
+esp_err_t fwChunkWeb(httpd_req_t* req, https::Response& r) {
+  char cookie[512], tok[33], csrfHdr[40];
+  https::header(req, "Cookie", cookie, sizeof cookie);
+  auth::tokenFromCookie(cookie, tok);
+  bool haveCsrf = https::header(req, "X-Gw-Csrf", csrfHdr, sizeof csrfHdr);
+  bool ok;
+  {
+    Guard g;
+    int slot = auth::session(tok);
+    ok = slot >= 0 && auth::csrfOk(slot, haveCsrf ? csrfHdr : "");
+    if (slot < 0) https::error(r, 401, "log in first");
+    else if (!ok) https::error(r, 403, "bad CSRF token: reload the page");
+  }
+  secureZero(tok, sizeof tok);
+  if (!ok) return https::send(req, r);
+  uint8_t* raw = nullptr;
+  size_t n = 0;
+  int st = https::readBodyRaw(req, GW_OTA_CHUNK, &raw, &n);
+  if (st) https::error(r, st, st == 413 ? "a chunk is at most 16 KB" : st == 503 ? "no memory for the chunk" : "could not read the body");
+  else fwChunk(req, ota::By::Web, raw, n, r);
+  bigFree(raw);
+  return https::send(req, r);
+}
+
 }  // namespace
 
 esp_err_t web(httpd_req_t* req) {
@@ -514,6 +540,8 @@ esp_err_t web(httpd_req_t* req) {
   char route[96];
   routeOf(req->uri + 4, route, sizeof route);  // strip "/api"
   const bool post = req->method == HTTP_POST;
+  if (post && strcmp(route, "/fw/chunk") == 0) return fwChunkWeb(req, r);
+  bool firmware = false;   // (1.0.3) /api/fw*: answered outside the lock
 
   String body;
   int st = https::readBody(req, body);
@@ -583,8 +611,11 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/system/factory-reset") == 0 && post) systemFactoryReset(c);
     else if (strcmp(route, "/modules") == 0 && !post) modulesList(c);
     else if (strncmp(route, "/m/", 3) == 0) moduleRoute(c);
+    else if (strncmp(route, "/fw", 3) == 0 && (route[3] == 0 || route[3] == '/')) firmware = true;
     else https::error(r, 404, "not found");
   }
+  if (firmware && !fwRoute(route + 3, post, in.as<JsonObjectConst>(), ota::By::Web, "the web UI", r))
+    https::error(r, 404, "not found");
 done:
   secureZero(tok, sizeof tok);
   return https::send(req, r);

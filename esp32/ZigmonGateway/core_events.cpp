@@ -69,6 +69,15 @@ void emitEntity(const char* entityId, const char* what, const char* job) {
   if (g_task) xTaskNotifyGive(g_task);
 }
 
+void emitGateway(const char* what, const char* json) {
+  {
+    Guard g;
+    uint32_t s = g_ring.push("gateway", what, "", json ? json : "", clockSet() ? nowUnix() : 0);
+    LOGD("events", "#%lu gateway %s", (unsigned long)s, what);
+  }
+  if (g_task) xTaskNotifyGive(g_task);
+}
+
 struct FillCtx {
   JsonArray arr;
 };
@@ -78,7 +87,13 @@ static void addEvent(const Event& e, void* ctx) {
   JsonObject o = c->arr.add<JsonObject>();
   o["seq"] = e.seq;
   o["entity"] = e.entity;
-  if (e.state[0]) {
+  if (strcmp(e.entity, "gateway") == 0) {
+    // (1.0.3) the gateway's own event: its object beside a null state
+    o["state"] = nullptr;
+    JsonDocument st(jsonAlloc());
+    if (e.state[0] && !deserializeJson(st, e.state))
+      o[strcmp(e.what, "fw_request") == 0 ? "request" : "data"] = st.as<JsonObjectConst>();
+  } else if (e.state[0]) {
     // Stored serialized; parse it back into the answer (small, bounded).
     JsonDocument st(jsonAlloc());
     if (!deserializeJson(st, e.state)) o["state"] = st.as<JsonObjectConst>();

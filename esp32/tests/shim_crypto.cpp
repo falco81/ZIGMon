@@ -44,6 +44,13 @@ void HmacSha256::update(const void* d, size_t n) { ((H256*)state_)->update(d, n)
 void HmacSha256::finish(uint8_t out[SHA256_LEN]) { ((H256*)state_)->final(out); }
 void HmacSha256::reset() { ((H256*)state_)->reset(); }
 
+static_assert(sizeof(mini::Sha256) <= 256, "shim sha state too big");
+Sha256::Sha256() { new (state_) mini::Sha256(); }
+Sha256::~Sha256() {}
+void Sha256::begin() { ((mini::Sha256*)state_)->init(); }
+void Sha256::update(const void* d, size_t n) { ((mini::Sha256*)state_)->update(d, n); }
+void Sha256::finish(uint8_t out[SHA256_LEN]) { ((mini::Sha256*)state_)->final(out); }
+
 void randomBytes(void* out, size_t len) {
   FILE* f = fopen("/dev/urandom", "rb");
   if (!f || fread(out, 1, len, f) != len) abort();

@@ -7,6 +7,7 @@
 #include <ArduinoJson.h>
 
 #include "core_https.h"
+#include "core_ota.h"
 #include "esp_http_server.h"
 
 namespace gw {
@@ -21,6 +22,21 @@ void command(JsonObjectConst body, https::Response& r);
 
 // The path without the query string, into buf.
 void routeOf(const char* uri, char* buf, size_t cap);
+
+// ---- (1.0.3) api_fw.cpp: firmware updates, shared by /zigmon/v1/firmware* and /api/fw* -----
+// sub: "" (GET: the status), "/begin", "/finish", "/abort", "/rollback", and "/offer" (ZIGMon)
+// or "/mark-valid", "/request", "/request/cancel" (the web UI). False: not a firmware route.
+// Call WITHOUT the gateway lock (the flash work is slow).
+bool fwRoute(const char* sub, bool post, JsonObjectConst in, ota::By by, const char* who, https::Response& r);
+// POST .../chunk?offset=N with the raw bytes.
+void fwChunk(httpd_req_t* req, ota::By by, const uint8_t* data, size_t len, https::Response& r);
+
+// ---- (1.0.3) api_config.cpp: remote configuration (PROTOCOL.md 10.3), with the lock held ------
+void configGet(https::Response& r);
+void configSet(JsonObjectConst in, https::Response& r);
+void systemAction(JsonObjectConst in, https::Response& r);
+void passwordSet(JsonObjectConst in, https::Response& r);
+void logGet(httpd_req_t* req, https::Response& r);
 
 }  // namespace api
 }  // namespace gw

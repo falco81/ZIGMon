@@ -12,6 +12,7 @@
 #include <Arduino.h>
 
 #include "esp_http_server.h"
+#include "gw_config.h"
 
 namespace gw {
 namespace https {
@@ -48,7 +49,10 @@ esp_err_t send(httpd_req_t* req, Response& r);
 bool header(httpd_req_t* req, const char* name, char* buf, size_t cap);
 
 // Reads the body (<= GW_MAX_BODY). Returns 0, or the HTTP status to answer (400/408/413).
-int readBody(httpd_req_t* req, String& out);
+int readBody(httpd_req_t* req, String& out, size_t maxLen = GW_MAX_BODY);
+// (1.0.3) The raw body (a firmware chunk: binary) into a buffer of its own (bigAlloc: PSRAM when
+// there is some); the caller frees *out with bigFree() whatever is returned.
+int readBodyRaw(httpd_req_t* req, size_t maxLen, uint8_t** out, size_t* len);
 
 // JSON error body {"ok":false,"error":"..."} into r.
 void error(Response& r, int status, const char* msg);

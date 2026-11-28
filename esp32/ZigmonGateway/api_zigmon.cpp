@@ -7,6 +7,7 @@
 #include "core_events.h"
 #include "core_json.h"
 #include "core_log.h"
+#include "core_mem.h"
 #include "core_net.h"
 #include "core_pairing.h"
 #include "core_proto.h"
@@ -75,6 +76,9 @@ static void hello(https::Response& r) {
   JsonArray mods = d["modules"].to<JsonArray>();  // additive: ids only
   for (size_t i = 0; i < registry::count(); i++) mods.add(registry::at(i)->id());
   if (signal::identifyAvailable()) d["identify"] = true;  // additive: POST /identify works
+  d["fw_update"] = true;            // (1.0.3) PROTOCOL.md 10.2: GET /firmware and the rest
+  d["config"] = true;               // (1.0.3) 10.3: /config, /system, /password, /log
+  d["fw_build"] = ota::buildUnix();
   serializeJson(d, r.body);
 }
 
@@ -121,6 +125,27 @@ static bool queryU32(httpd_req_t* req, const char* key, uint32_t* out) {
   return parseU32(v, out);
 }
 
+// The routes this API knows (a known route with another method is 405, an unknown one 404).
+static const struct {
+  const char* path;
+  bool post;
+} kRoutes[] = {
+    {"/zigmon/v1/hello", false},           {"/zigmon/v1/describe", false},       {"/zigmon/v1/state", false},
+    {"/zigmon/v1/events", false},          {"/zigmon/v1/command", true},         {"/zigmon/v1/unpair", true},
+    {"/zigmon/v1/identify", true},         {"/zigmon/v1/firmware", false},       {"/zigmon/v1/firmware/begin", true},
+    {"/zigmon/v1/firmware/chunk", true},   {"/zigmon/v1/firmware/finish", true}, {"/zigmon/v1/firmware/abort", true},
+    {"/zigmon/v1/firmware/rollback", true}, {"/zigmon/v1/firmware/offer", true}, {"/zigmon/v1/config", false},
+    {"/zigmon/v1/config", true},           {"/zigmon/v1/system", true},          {"/zigmon/v1/password", true},
+    {"/zigmon/v1/log", false},
+};
+
+// Frees the raw body of a firmware chunk on every return path.
+struct RawBody {
+  uint8_t* p = nullptr;
+  size_t n = 0;
+  ~RawBody() { bigFree(p); }
+};
+
 esp_err_t zigmon(httpd_req_t* req) {
   https::Response r;
   r.cacheControl = "no-store";
@@ -144,12 +169,21 @@ esp_err_t zigmon(httpd_req_t* req) {
     }
   }
 
+  // (1.0.3) A firmware chunk is raw bytes, up to 16 KB, signed like any body (its SHA-256 is
+  // over exactly these bytes); an offer may be 16 KB of JSON. Every other body: 8 KB.
+  const bool isChunk = post && strcmp(route, "/zigmon/v1/firmware/chunk") == 0;
+  const size_t cap = isChunk ? GW_OTA_CHUNK
+                     : (post && strcmp(route, "/zigmon/v1/firmware/offer") == 0) ? GW_MAX_BODY_BIG : GW_MAX_BODY;
   String body;
-  int st = https::readBody(req, body);
+  RawBody raw;
+  int st = isChunk ? https::readBodyRaw(req, cap, &raw.p, &raw.n) : https::readBody(req, body, cap);
   if (st) {
-    https::error(r, st, st == 413 ? "body too large (max 8 KB)" : "could not read the body");
+    String m = String("body too large (max ") + (unsigned)(cap / 1024) + " KB)";
+    https::error(r, st, st == 413 ? m.c_str() : st == 503 ? "no memory for the body" : "could not read the body");
     return https::send(req, r);
   }
+  const void* bodyPtr = isChunk ? (const void*)raw.p : (const void*)body.c_str();
+  const size_t bodyLen = isChunk ? raw.n : body.length();
 
   // ---- pairing: the only unsigned endpoint -------------------------------------------------
   if (isPair) {
@@ -163,6 +197,8 @@ esp_err_t zigmon(httpd_req_t* req) {
   }
 
   bool waitForEvents = false;
+  bool firmware = false;    // (1.0.3) answered below, outside the lock
+  JsonDocument in(jsonAlloc());
   uint32_t after = 0, wait = 0;
   {
     Guard g;
@@ -173,7 +209,7 @@ esp_err_t zigmon(httpd_req_t* req) {
     uint32_t reqTs = 0;
     proto::Verdict v = proto::verifyRequest(
         config::deviceKey(), g_replay, nowUnix(), method, req->uri, hTs ? ts : nullptr,
-        hNonce ? nonce : nullptr, hSig ? sig : nullptr, body.c_str(), body.length(), &reqTs);
+        hNonce ? nonce : nullptr, hSig ? sig : nullptr, bodyPtr, bodyLen, &reqTs);
     if (v != proto::Verdict::Ok) {
       LOGW("api", "%s %s refused: %s", method, route, proto::verdictText(v));
       https::error(r, 401, proto::verdictText(v));
@@ -181,8 +217,17 @@ esp_err_t zigmon(httpd_req_t* req) {
     }
     if (!clockSet()) setClock(reqTs, "ZIGMon");  // no NTP in this home: trust the signed ts
     signal::zigmonContact();                     // the status LED: ZIGMon talks to us
+    ota::zigmonContact();                        // (1.0.3) confirms a firmware on trial
 
-    if (strcmp(route, "/zigmon/v1/hello") == 0 && !post) {
+    // A JSON body for the POSTs that take one (an empty body is {}).
+    String perr;
+    bool jsonOk = true;
+    if (post && !isChunk && body.length()) jsonOk = parseJsonObject(in, body.c_str(), body.length(), perr);
+
+    if (strncmp(route, "/zigmon/v1/firmware", 19) == 0 && (route[19] == 0 || route[19] == '/')) {
+      if (!jsonOk) https::error(r, 400, perr.c_str());
+      else firmware = true;
+    } else if (strcmp(route, "/zigmon/v1/hello") == 0 && !post) {
       hello(r);
     } else if (strcmp(route, "/zigmon/v1/describe") == 0 && !post) {
       describe(r);
@@ -200,27 +245,42 @@ esp_err_t zigmon(httpd_req_t* req) {
       } else {
         waitForEvents = true;
       }
+    } else if (post && !jsonOk) {
+      https::error(r, 400, perr.c_str());
     } else if (strcmp(route, "/zigmon/v1/command") == 0 && post) {
-      JsonDocument d(jsonAlloc());
-      String err;
-      if (!parseJsonObject(d, body.c_str(), body.length(), err)) https::error(r, 400, err.c_str());
-      else command(d.as<JsonObjectConst>(), r);
+      if (!body.length()) https::error(r, 400, "empty body");
+      else command(in.as<JsonObjectConst>(), r);
     } else if (strcmp(route, "/zigmon/v1/identify") == 0 && post) {
-      JsonDocument d(jsonAlloc());
-      String err;
-      if (body.length() == 0) identify(JsonObjectConst(), r);
-      else if (!parseJsonObject(d, body.c_str(), body.length(), err)) https::error(r, 400, err.c_str());
-      else identify(d.as<JsonObjectConst>(), r);
+      identify(body.length() ? in.as<JsonObjectConst>() : JsonObjectConst(), r);
     } else if (strcmp(route, "/zigmon/v1/unpair") == 0 && post) {
       memcpy(r.key, config::deviceKey(), 32);  // sign the answer with the key being dropped
       r.keySet = true;
       pairing::unpair("ZIGMon asked");
       r.body = "{\"ok\":true}";
-    } else if (strncmp(route, "/zigmon/v1/", 11) == 0) {
-      bool known = strcmp(route, "/zigmon/v1/hello") == 0 || strcmp(route, "/zigmon/v1/describe") == 0 ||
-                   strcmp(route, "/zigmon/v1/state") == 0 || strcmp(route, "/zigmon/v1/events") == 0 ||
-                   strcmp(route, "/zigmon/v1/command") == 0 || strcmp(route, "/zigmon/v1/unpair") == 0 ||
-                   strcmp(route, "/zigmon/v1/identify") == 0;
+    } else if (strcmp(route, "/zigmon/v1/config") == 0) {           // (1.0.3) PROTOCOL.md 10.3
+      if (post) configSet(in.as<JsonObjectConst>(), r);
+      else configGet(r);
+    } else if (strcmp(route, "/zigmon/v1/system") == 0 && post) {
+      systemAction(in.as<JsonObjectConst>(), r);
+    } else if (strcmp(route, "/zigmon/v1/password") == 0 && post) {
+      passwordSet(in.as<JsonObjectConst>(), r);
+      // the body held a password: wipe it
+      for (unsigned i = 0; i < body.length(); i++) body.setCharAt(i, 0);
+    } else if (strcmp(route, "/zigmon/v1/log") == 0 && !post) {
+      logGet(req, r);
+    } else {
+      bool known = false;
+      for (const auto& k : kRoutes) known = known || strcmp(route, k.path) == 0;
+      https::error(r, known ? 405 : 404, known ? "method not allowed" : "not found");
+    }
+  }
+
+  if (firmware) {
+    // Outside the lock: writing and verifying the flash takes a while.
+    if (isChunk) fwChunk(req, ota::By::Zigmon, raw.p, raw.n, r);
+    else if (!fwRoute(route + 19, post, in.as<JsonObjectConst>(), ota::By::Zigmon, "ZIGMon", r)) {
+      bool known = false;
+      for (const auto& k : kRoutes) known = known || strcmp(route, k.path) == 0;
       https::error(r, known ? 405 : 404, known ? "method not allowed" : "not found");
     }
   }

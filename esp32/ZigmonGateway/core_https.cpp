@@ -9,6 +9,7 @@
 #include "core_cert.h"
 #include "core_config.h"
 #include "core_log.h"
+#include "core_mem.h"
 #include "core_memdiag.h"
 #include "core_proto.h"
 #include "core_sys.h"
@@ -60,11 +61,40 @@ bool header(httpd_req_t* req, const char* name, char* buf, size_t cap) {
   return httpd_req_get_hdr_value_str(req, name, buf, cap) == ESP_OK;
 }
 
-int readBody(httpd_req_t* req, String& out) {
+// Receives exactly len bytes into dst (timeouts retried a few times).
+static int recvAll(httpd_req_t* req, uint8_t* dst, size_t len) {
+  size_t got = 0;
+  int timeouts = 0;
+  while (got < len) {
+    int n = httpd_req_recv(req, (char*)dst + got, len - got);
+    if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+      if (++timeouts > 3) return 408;
+      continue;
+    }
+    if (n <= 0) return 400;
+    got += (size_t)n;
+  }
+  return 0;
+}
+
+int readBodyRaw(httpd_req_t* req, size_t maxLen, uint8_t** out, size_t* outLen) {
+  *out = nullptr;
+  *outLen = 0;
+  size_t len = req->content_len;
+  if (len == 0) return 0;
+  if (len > maxLen) return 413;
+  *out = (uint8_t*)bigAlloc(len);
+  if (!*out) return 503;
+  int st = recvAll(req, *out, len);
+  if (!st) *outLen = len;
+  return st;
+}
+
+int readBody(httpd_req_t* req, String& out, size_t maxLen) {
   out = "";
   size_t len = req->content_len;
   if (len == 0) return 0;
-  if (len > GW_MAX_BODY) return 413;
+  if (len > maxLen) return 413;
   if (!out.reserve(len)) return 413;
   char buf[512];
   size_t got = 0;

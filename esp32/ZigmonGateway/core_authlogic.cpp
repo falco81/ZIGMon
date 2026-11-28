@@ -105,4 +105,48 @@ PairGate::Result PairGate::attempt(const char* proofHex, const char* fingerprint
   return OK;
 }
 
+// ---- (1.0.3) a generated password ------------------------------------------------------------------
+
+const char PASSWORD_ALPHABET[] = "abcdefghijkmnpqrstuvwxyzACDEFGHJKLMNPQRTUVWXY2346789";
+
+static int classOf(char c) { return (c >= '0' && c <= '9') ? 0 : (c >= 'a' && c <= 'z') ? 1 : 2; }
+
+void generatePassword(char out[GEN_PASSWORD_LEN + 1], RandomBelow rnd) {
+  const uint32_t n = (uint32_t)(sizeof PASSWORD_ALPHABET - 1);
+  char raw[16];
+  bool ok = false;
+  // Draw until all three classes are in (nearly always the first time) ...
+  for (int attempt = 0; attempt < 64 && !ok; attempt++) {
+    bool have[3] = {false, false, false};
+    for (int i = 0; i < 16; i++) {
+      raw[i] = PASSWORD_ALPHABET[rnd(n) % n];
+      have[classOf(raw[i])] = true;
+    }
+    ok = have[0] && have[1] && have[2];
+  }
+  if (!ok) {
+    // ... else (a broken random source) put one of each where the class is missing.
+    static const char kOne[3] = {'7', 'k', 'R'};
+    for (int k = 0; k < 3; k++) {
+      bool has = false;
+      for (int i = 0; i < 16; i++) has = has || classOf(raw[i]) == k;
+      if (!has) {
+        // a position whose class has another member, so no class goes missing again
+        for (int i = 0; i < 16; i++) {
+          int cnt = 0;
+          for (int j = 0; j < 16; j++) cnt += classOf(raw[j]) == classOf(raw[i]);
+          if (cnt > 1) { raw[i] = kOne[k]; break; }
+        }
+      }
+    }
+  }
+  size_t o = 0;
+  for (int i = 0; i < 16; i++) {
+    if (i && i % 4 == 0) out[o++] = '-';
+    out[o++] = raw[i];
+  }
+  out[o] = 0;
+  for (int i = 0; i < 16; i++) raw[i] = 0;
+}
+
 }  // namespace gw

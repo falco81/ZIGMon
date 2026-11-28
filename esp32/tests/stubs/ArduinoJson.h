@@ -79,12 +79,19 @@ typename std::enable_if<!std::is_array<T>::value && !std::is_pointer<T>::value, 
     const JsonVariant& v, const T& def);
 const char* operator|(const JsonVariant& v, const char* def);
 
+class JsonString {
+ public:
+  const char* c_str() const;
+  size_t size() const;
+};
 class JsonPair {
  public:
+  JsonString key() const;
   JsonVariant value() const;
 };
 class JsonPairConst {
  public:
+  JsonString key() const;
   JsonVariantConst value() const;
 };
 

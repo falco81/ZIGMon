@@ -1,0 +1,65 @@
+// ZIGMon ESP32 Gateway - firmware updates (1.0.3, PROTOCOL.md 10): the OTA writer shared by the
+// signed ZIGMon API (/zigmon/v1/firmware/*) and the web UI's upload (/api/fw/*), the rollback
+// (pending verify, then confirmed or reverted), the versions ZIGMon offers and the install
+// request the web UI makes. The rules themselves are portable (core_otalogic.h).
+//
+// The writer: esp_ota_begin / write / end into the inactive OTA partition, a streaming SHA-256
+// (mbedTLS) checked against the one announced, the image header and the marker checked as the
+// bytes stream past. Only then is the boot partition set, and the gateway reboots.
+//
+// Rollback: with CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE the bootloader boots the new image in
+// ESP_OTA_IMG_PENDING_VERIFY and the IDF calls confirm or revert it. Arduino's own prebuilt
+// bootloader may not have it; then an NVS flag (namespace "zgw_ota") does the same job:
+// the partition switched to and its unconfirmed starts, reverted with esp_ota_set_boot_partition.
+//
+// Threading: the HTTPS task calls the writer (one request at a time), the CLI and loop() the
+// rest. Every function takes the gateway lock itself, but chunk(), finish() and rollback() do
+// their flash work outside it: call them WITHOUT holding the lock.
+#pragma once
+
+#include <Arduino.h>
+#include <ArduinoJson.h>
+
+namespace gw {
+namespace ota {
+
+enum class By : uint8_t { Zigmon, Web };
+
+void begin();     // from setup(), right after config::begin(): the boot decision, the revert
+void loop();      // from loop(): confirm or revert a pending image, drop a stalled update
+
+const char* markerText();      // the running image's ZGWFW1 marker
+uint32_t buildUnix();          // ... and its build time
+
+// Each returns 0 or the HTTP status to answer, with err (and the extras named) set.
+struct BeginArgs {
+  uint32_t size;
+  const char* sha256;      // 64 hex
+  const char* version;     // x.y.z
+  bool downgrade;
+  const char* chip;        // optional ("" or nullptr)
+};
+int beginUpdate(By by, const BeginArgs& a, String& err, bool* downgradeRequired);
+// The raw bytes at offset. On 409 for a wrong offset *expect is set (else UINT32_MAX); on
+// 429 *retryS; on success *received.
+int chunk(By by, uint32_t offset, const uint8_t* data, size_t len, String& err, uint32_t* received,
+          uint32_t* expect, uint32_t* retryS);
+int finish(By by, String& err);      // 0: answer {"ok":true,"rebooting":true}; reboots ~1 s later
+void abort(const char* who);
+int rollback(const char* who, String& err);
+int markValid(const char* who, String& err);   // the web UI's "Keep this version", the CLI
+void zigmonContact();                // a signed ZIGMon request: confirms a pending image
+
+// The versions ZIGMon offers (POST /firmware/offer) and the web UI's install request.
+int setOffer(JsonArrayConst versions, String& err, size_t* kept);
+int requestInstall(const char* version, String& err);
+void cancelRequest();
+
+bool busy();                         // receiving, verifying or rebooting
+bool pendingVerify();
+// GET /zigmon/v1/firmware and GET /api/fw (PROTOCOL.md 10.2, 10.4.4).
+void status(JsonObject o);
+void printStatus(Print& p);          // the CLI's `fw`
+
+}  // namespace ota
+}  // namespace gw

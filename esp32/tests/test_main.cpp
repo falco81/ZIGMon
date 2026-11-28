@@ -3,14 +3,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 
 #include "../ZigmonGateway/core_authlogic.h"
+#include "../ZigmonGateway/core_cfgschema.h"
 #include "../ZigmonGateway/core_cliline.h"
 #include "../ZigmonGateway/core_crypto.h"
 #include "../ZigmonGateway/core_eventring.h"
+#include "../ZigmonGateway/core_marker.h"
 #include "../ZigmonGateway/core_netcfg.h"
+#include "../ZigmonGateway/core_otalogic.h"
 #include "../ZigmonGateway/core_proto.h"
 #include "../ZigmonGateway/core_util.h"
 #include "../ZigmonGateway/led_logic.h"
@@ -1184,6 +1188,427 @@ static void testLed() {
   CHECK(g_pins.size() == n0);
 }
 
+// ---- (1.0.3) firmware updates and remote configuration (PROTOCOL.md 10) -------------------------
+static_assert(marker::unixOf("Jan  1 1970", "00:00:00") == 0, "the epoch");
+static_assert(marker::unixOf("Nov 28 2026", "12:34:56") == 1795869296u, "__DATE__/__TIME__ to Unix");
+static_assert(marker::unixOf("Feb 29 2000", "23:59:59") == 951868799u, "a leap day");
+static_assert(marker::unixOf("Mar  1 2025", "00:00:00") == 1740787200u, "a space-padded day");
+
+static void testMarker() {
+  printf("firmware marker: built at compile time, parsed, found across chunks\n");
+  constexpr marker::Text t = marker::make("1.0.3", "esp32s3", 1, 1764400000u);
+  CHECK_STR(t.s, "ZGWFW1|1.0.3|esp32s3|1|1764400000|");
+  constexpr marker::Text cur = marker::make(GW_FW_VERSION, GW_CHIP_NAME, GW_PROTOCOL_VERSION, GW_BUILD_UNIX);
+  ota::Marker m;
+  CHECK(ota::parseMarker(cur.s, strlen(cur.s), &m));
+  CHECK_STR(m.version, GW_FW_VERSION);
+  CHECK(m.protocol == GW_PROTOCOL_VERSION && m.build > 1700000000u);   // built after 2023
+  CHECK(ota::parseMarker(t.s, strlen(t.s), &m));
+  CHECK_STR(m.version, "1.0.3");
+  CHECK_STR(m.chip, "esp32s3");
+  CHECK(m.protocol == 1 && m.build == 1764400000u);
+  const char* bad[] = {"ZGWFW1|1.0|esp32s3|1|1764400000|", "ZGWFW1|1.0.3|ESP32S3|1|1764400000|",
+                       "ZGWFW1|1.0.3|esp32s3|1|17644000001|", "ZGWFW1|1.0.3|esp32s3|1|1764400000",
+                       "ZGWFW1|1.0.3|es|1|1764400000|", "ZGWFW2|1.0.3|esp32s3|1|1764400000|",
+                       "ZGWFW1|1.0.3|esp32s3|1|1764400000|x|", "ZGWFW1|1.0.3|esp32s3||1764400000|",
+                       "ZGWFW1|123456.0.3|esp32s3|1|1764400000|", "ZGWFW1|1.0.3|esp32s3|1234|1764400000|",
+                       "ZGWFW1|1.0.3|esp32s3|1|99999999999|"};
+  for (const char* b : bad) CHECK(!ota::parseMarker(b, strlen(b), nullptr));
+
+  // An image-like stream: noise, the scanner's own prefix literal (followed by a NUL, as in
+  // rodata), a broken marker, then the real one - found wherever the chunks are cut.
+  std::string img;
+  for (int i = 0; i < 3000; i++) img += (char)((i * 37 + 11) & 0xFF);
+  img += std::string("ZGWFW1|\0", 8);
+  img += "ZZGWFW1|1.0|x|";                 // a 'Z' that starts nothing, then a bad marker
+  img += "ZGWFW1|9.9.9|ESP32|1|1|";        // upper case: not a marker
+  size_t at = img.size();
+  img += "ZGWFW1|1.0.4|esp32s3|1|1764500000|";
+  img += "ZGWFW1|2.0.0|esp32s3|1|1764600000|";   // a second one: the first counts
+  for (int i = 0; i < 500; i++) img += (char)(i & 0xFF);
+  const uint8_t* p = (const uint8_t*)img.data();
+  {
+    ota::MarkerScanner s;
+    s.feed(p, img.size());
+    CHECK(s.found());
+    CHECK_STR(s.marker().version, "1.0.4");
+    CHECK(s.offset() == at);
+  }
+  int okSplits = 0, splits = 0;
+  for (size_t cut = at - 5; cut <= at + 40; cut++) {   // every cut through the marker
+    ota::MarkerScanner s;
+    s.feed(p, cut);
+    s.feed(p + cut, img.size() - cut);
+    splits++;
+    okSplits += s.found() && strcmp(s.marker().version, "1.0.4") == 0 && s.offset() == at;
+  }
+  CHECK(okSplits == splits);
+  {
+    ota::MarkerScanner s;   // byte by byte
+    for (size_t i = 0; i < img.size(); i++) s.feed(p + i, 1);
+    CHECK(s.found() && s.offset() == at && s.marker().build == 1764500000u);
+  }
+  {
+    ota::MarkerScanner s;   // 16 KB chunks of a 70 KB image whose marker straddles 16384
+    std::vector<uint8_t> big(70000, 0xA5);
+    const char* mk = "ZGWFW1|1.0.4|esp32s3|1|1764500000|";
+    memcpy(&big[16384 - 17], mk, strlen(mk));
+    for (size_t o = 0; o < big.size(); o += 16384) s.feed(&big[o], std::min<size_t>(16384, big.size() - o));
+    CHECK(s.found() && s.offset() == 16384 - 17);
+    ota::MarkerScanner first;
+    first.feed(&big[0], 16384);
+    CHECK(!first.found());   // the first chunk alone does not hold it all
+  }
+  {
+    ota::MarkerScanner s;   // no marker at all
+    std::vector<uint8_t> z(50000, 'Z');
+    s.feed(z.data(), z.size());
+    CHECK(!s.found());
+  }
+}
+
+static void testVersions() {
+  printf("firmware versions: compare, downgrade\n");
+  ota::Version a, b;
+  CHECK(ota::parseVersion("1.0.3", &a) && a.part[0] == 1 && a.part[1] == 0 && a.part[2] == 3);
+  CHECK(ota::parseVersion("10.20.30", &b) && b.part[2] == 30);
+  CHECK(ota::compare(a, b) < 0 && ota::compare(b, a) > 0 && ota::compare(a, a) == 0);
+  const char* bad[] = {"", "1", "1.0", "1.0.3.4", "1.0.x", "v1.0.3", "1..3", "1.0.3 ", "123456.0.0", "-1.0.0"};
+  for (const char* x : bad) CHECK(!ota::parseVersion(x, nullptr));
+  CHECK(ota::isDowngrade("1.0.2", "1.0.3"));
+  CHECK(ota::isDowngrade("0.9.99", "1.0.0"));
+  CHECK(!ota::isDowngrade("1.0.10", "1.0.9"));   // numeric, not text
+  CHECK(ota::isDowngrade("1.0.9", "1.0.10"));
+  CHECK(!ota::isDowngrade("1.0.3", "1.0.3"));    // a reinstall
+  CHECK(!ota::isDowngrade("2.0.0", "1.9.9"));
+  CHECK(!ota::isDowngrade("junk", "1.0.3") && !ota::isDowngrade("1.0.3", "junk"));
+}
+
+static void testImageAndUpload() {
+  printf("firmware image header, chunk offsets, rate limit\n");
+  uint8_t h[40] = {0xE9, 4, 2, 0x4F};
+  h[12] = 9;   // esp32s3
+  h[32] = 0x32, h[33] = 0x54, h[34] = 0xCD, h[35] = 0xAB;   // esp_app_desc_t's magic
+  CHECK(ota::imageProblem(h, 40, "esp32s3") == nullptr);
+  CHECK(ota::imageProblem(h, 36, "esp32s3") == nullptr);
+  CHECK(ota::imageProblem(h, 35, "esp32s3") != nullptr);   // too short for the header
+  CHECK(strstr(ota::imageProblem(h, 40, "esp32c3"), "ESP32-S3") != nullptr);
+  h[12] = 5;
+  CHECK(ota::imageProblem(h, 40, "esp32c3") == nullptr);
+  CHECK(strstr(ota::imageProblem(h, 40, "esp32"), "ESP32-C3") != nullptr);
+  h[12] = 0;
+  CHECK(ota::imageProblem(h, 40, "esp32") == nullptr);
+  h[12] = 77;
+  CHECK(ota::imageProblem(h, 40, "esp32") != nullptr);
+  h[12] = 9;
+  h[33] = 0;     // a bootloader image, or the S3's merged .bin (the bootloader at 0x0)
+  CHECK(strstr(ota::imageProblem(h, 40, "esp32s3"), "merged") != nullptr);
+  h[33] = 0x54;
+  h[0] = 0x7F;   // an ELF; or the classic ESP32's merged .bin (0xFF up to the bootloader at 0x1000)
+  CHECK(strstr(ota::imageProblem(h, 40, "esp32s3"), "0xE9") != nullptr);
+  CHECK(ota::chipId("esp32s3") == 9 && ota::chipId("esp32c3") == 5 && ota::chipId("esp32") == 0 && ota::chipId("x") == -1);
+
+  using C = ota::Upload::Check;
+  ota::Upload u;
+  CHECK(u.check(0, 10) == C::NotActive && u.progress() == 0);
+  u.begin(40000, 16384);
+  CHECK(u.check(0, 16384) == C::Ok);
+  CHECK(u.check(0, 16385) == C::TooBig);
+  CHECK(u.check(0, 0) == C::Empty);
+  CHECK(u.check(5, 100) == C::WrongOffset);
+  u.accepted(16384);
+  CHECK(u.received() == 16384 && u.progress() == 40);
+  CHECK(u.check(0, 16384) == C::WrongOffset);        // a resent chunk: the answer says expect 16384
+  CHECK(u.check(32768, 100) == C::WrongOffset);      // a skipped one
+  CHECK(u.check(16384, 16384) == C::Ok);
+  u.accepted(16384);
+  CHECK(u.check(32768, 16384) == C::Overflow);       // past the announced size
+  CHECK(u.check(32768, 7232) == C::Ok);
+  CHECK(!u.complete());
+  u.accepted(7232);
+  CHECK(u.complete() && u.progress() == 99);         // 100 only once verified
+  u.clear();
+  CHECK(!u.active() && !u.complete());
+
+  ota::RateBucket rb(256 * 1024, 1024 * 1024);
+  rb.reset(1000);
+  uint32_t retry = 0;
+  int took = 0;
+  while (rb.take(1000, 16384, &retry)) took++;
+  CHECK(took == 16);                                  // the 256 KB burst
+  CHECK(retry == 1);                                  // 16 KB at 1 MB/min: under a second
+  CHECK(!rb.take(1500, 16384, &retry));               // half a second: 8.7 KB back
+  CHECK(rb.take(2000, 16384, &retry));                // a second: 17.4 KB back
+  // Then exactly 1 MB a minute: 64 chunks in 60 s, never more.
+  int n = 0;
+  for (uint32_t t = 2000; t <= 62000; t += 100) n += rb.take(t, 16384, &retry);
+  CHECK(n >= 63 && n <= 65);
+  ota::RateBucket big(1000, 60000);                    // 1 KB/s
+  big.reset(0);
+  CHECK(big.take(0, 1000, &retry));
+  CHECK(!big.take(0, 5000, &retry) && retry == 5);
+  ota::RateBucket wrap(16384, 1024 * 1024);            // millis() wrapping past 2^32
+  wrap.reset(0xFFFFFF00u);
+  CHECK(wrap.take(0xFFFFFF00u, 16384, &retry));
+  CHECK(!wrap.take(0x00000010u, 16384, &retry));      // 272 ms later
+  CHECK(wrap.take(0x00000400u, 16384, &retry));       // 1.28 s later
+}
+
+static void testRollback() {
+  printf("firmware rollback: the pending-verify timer and the boot decision\n");
+  using A = ota::VerifyTimer::Action;
+  ota::VerifyTimer v;
+  CHECK(v.tick(100, true) == A::None && !v.pending());
+  v.begin(true, 100);
+  CHECK(v.pending() && v.left(100) == GW_OTA_VERIFY_S && v.left(150) == GW_OTA_VERIFY_S - 50);
+  CHECK(v.tick(103, false) == A::None);
+  CHECK(v.tick(105, true) == A::None);                       // up since 105
+  CHECK(v.tick(105 + GW_OTA_SETTLE_S - 1, true) == A::None);
+  CHECK(v.tick(105 + GW_OTA_SETTLE_S, true) == A::MarkValid);
+  CHECK(!v.pending() && v.tick(200, true) == A::None);       // once
+  // Wi-Fi flapping: the settle time starts again each time it drops.
+  v.begin(true, 0);
+  uint32_t t = 0;
+  A got = A::None;
+  for (; t < 200 && got == A::None; t++) got = v.tick(t, (t % 10) < 8);   // never 10 s in a row
+  CHECK(got == A::Revert && t - 1 == GW_OTA_VERIFY_S);
+  // Never up: back after 120 s.
+  v.begin(true, 1000);
+  CHECK(v.tick(1000 + GW_OTA_VERIFY_S - 1, false) == A::None);
+  CHECK(v.tick(1000 + GW_OTA_VERIFY_S, false) == A::Revert);
+  CHECK(!v.pending());
+  // A signed ZIGMon request (or the web UI / CLI) confirms at once.
+  v.begin(true, 50);
+  v.confirm();
+  CHECK(v.tick(51, false) == A::MarkValid);
+  ota::VerifyTimer idle;
+  idle.confirm();                                           // nothing pending: no effect
+  CHECK(idle.tick(1, true) == A::None);
+
+  using V = ota::BootVerdict;
+  // NVS fallback (the bootloader has no rollback)
+  ota::BootDecision d = ota::decideBoot({"app1", "", 0, false, false});
+  CHECK(d.verdict == V::Normal && !d.updateFailed);
+  d = ota::decideBoot({"app1", "app1", 0, false, false});    // the first start of the new image
+  CHECK(d.verdict == V::Pending && d.boots == 1 && !d.updateFailed);
+  d = ota::decideBoot({"app1", "app1", 1, false, false});    // it restarted before it was confirmed
+  CHECK(d.verdict == V::Revert && d.boots == 2);
+  d = ota::decideBoot({"app0", "app1", 0, false, false});    // the switch did not stick
+  CHECK(d.verdict == V::Normal && d.updateFailed);
+  // The bootloader's rollback (ESP-IDF counts the starts)
+  d = ota::decideBoot({"app1", "app1", 0, true, true});
+  CHECK(d.verdict == V::Pending && !d.updateFailed);
+  d = ota::decideBoot({"app1", "app1", 3, true, true});      // never Revert here: the bootloader does it
+  CHECK(d.verdict == V::Pending);
+  d = ota::decideBoot({"app0", "app1", 0, true, false});     // the bootloader went back
+  CHECK(d.verdict == V::Normal && d.updateFailed);
+  d = ota::decideBoot({"app0", "", 0, true, false});
+  CHECK(d.verdict == V::Normal && !d.updateFailed);
+}
+
+static void testSignedChunk() {
+  printf("a signed 16 KB raw (binary) body: the chunk path's signature\n");
+  uint8_t key[32];
+  for (int i = 0; i < 32; i++) key[i] = (uint8_t)i;
+  std::vector<uint8_t> chunk(GW_OTA_CHUNK);
+  for (size_t i = 0; i < chunk.size(); i++) chunk[i] = (uint8_t)(i * 131 + (i >> 8));   // NULs included
+  chunk[0] = 0xE9;
+  chunk[100] = 0;
+  const char* path = "/zigmon/v1/firmware/chunk?offset=16384";
+  const char* nonce = "00112233445566778899aabbccddeeff";
+  char sig[65];
+  proto::requestSig(key, "POST", path, "1764340000", nonce, chunk.data(), chunk.size(), sig);
+  proto::ReplayRing ring;
+  uint32_t ts = 0;
+  CHECK(proto::verifyRequest(key, ring, 1764340010, "POST", path, "1764340000", nonce, sig, chunk.data(), chunk.size(), &ts) ==
+        proto::Verdict::Ok);
+  // the hash covers every byte, NULs and all, up to the end
+  chunk[chunk.size() - 1] ^= 1;
+  proto::ReplayRing ring2;
+  CHECK(proto::verifyRequest(key, ring2, 1764340010, "POST", path, "1764340000", nonce, sig, chunk.data(), chunk.size(), &ts) ==
+        proto::Verdict::BadSig);
+  chunk[chunk.size() - 1] ^= 1;
+  char bh[65];
+  proto::bodyHash(chunk.data(), chunk.size(), bh);
+  crypto::Sha256 s;   // the streaming SHA-256 of the OTA writer agrees, cut anywhere
+  s.begin();
+  s.update(chunk.data(), 1000);
+  s.update(chunk.data() + 1000, 0);
+  s.update(chunk.data() + 1000, chunk.size() - 1000);
+  uint8_t out[32];
+  s.finish(out);
+  CHECK_STR(hex(out, 32), bh);
+}
+
+static cfg::Value vStr(const char* s) { cfg::Value v{}; v.kind = cfg::Value::Str; v.s = s; v.n = strlen(s); return v; }
+static cfg::Value vInt(int64_t i) { cfg::Value v{}; v.kind = cfg::Value::Int; v.i = i; return v; }
+static cfg::Value vBool(bool b) { cfg::Value v{}; v.kind = cfg::Value::Bool; v.b = b; return v; }
+
+static void testConfigFields() {
+  printf("remote configuration: field checks, the core sections, errors back to fields\n");
+  char why[80];
+  size_t n;
+  const cfg::Section* secs = cfg::coreSections(&n);
+  CHECK(n == 4);
+  CHECK_STR(secs[0].id, "wifi");
+  CHECK_STR(secs[1].id, "net");
+  CHECK_STR(secs[2].id, "time");
+  CHECK_STR(secs[3].id, "system");
+  // keys unique per section, every select with options (tx_power's come at run time)
+  for (size_t s = 0; s < n; s++)
+    for (size_t i = 0; i < secs[s].count; i++) {
+      const cfg::Field& f = secs[s].fields[i];
+      CHECK(f.key && *f.key && f.label && *f.label);
+      for (size_t j = i + 1; j < secs[s].count; j++) CHECK(strcmp(f.key, secs[s].fields[j].key) != 0);
+      if (f.type == cfg::Type::Select && strcmp(f.key, "tx_power") != 0) CHECK(f.options && f.options[0].value);
+    }
+  // the net section's keys are exactly what settings::netSet() reads (minus the hostname: system)
+  const char* netKeys[] = {"mode", "ip", "mask", "gw", "dns_mode", "dns1", "dns2", "tx_power", "power_save", "http_redirect"};
+  const cfg::Section* net = cfg::coreSection("net");
+  CHECK(net && net->count == sizeof netKeys / sizeof netKeys[0]);
+  for (const char* k : netKeys) CHECK(cfg::findField(*net, k) != nullptr);
+  CHECK(cfg::findField(*net, "hostname") == nullptr && cfg::findField(*cfg::coreSection("system"), "hostname") != nullptr);
+  CHECK(cfg::coreSection("led") == nullptr && cfg::coreSection(nullptr) == nullptr);
+  const cfg::Section* wifi = cfg::coreSection("wifi");
+  CHECK(cfg::findField(*wifi, "password")->type == cfg::Type::Secret);
+  CHECK_STR(cfg::typeName(cfg::Type::Ip), "ip");
+  CHECK_STR(cfg::typeName(cfg::Type::List), "list");
+
+  const cfg::Field* mode = cfg::findField(*net, "mode");
+  CHECK(cfg::check(*mode, vStr("static"), nullptr, 0, why, sizeof why));
+  CHECK(!cfg::check(*mode, vStr("STATIC"), nullptr, 0, why, sizeof why));
+  CHECK(!cfg::check(*mode, vInt(1), nullptr, 0, why, sizeof why) && strcmp(why, "text") == 0);
+  const cfg::Field* ip = cfg::findField(*net, "ip");
+  CHECK(cfg::check(*ip, vStr("192.168.1.50"), nullptr, 0, why, sizeof why));
+  CHECK(cfg::check(*ip, vStr(""), nullptr, 0, why, sizeof why));       // none
+  CHECK(!cfg::check(*ip, vStr("192.168.1"), nullptr, 0, why, sizeof why));
+  CHECK(!cfg::check(*ip, vStr("256.1.1.1"), nullptr, 0, why, sizeof why));
+  const cfg::Field* tx = cfg::findField(*net, "tx_power");
+  const char* steps[] = {"auto", "19.5", "8.5"};
+  CHECK(cfg::check(*tx, vStr("8.5"), steps, 3, why, sizeof why));
+  CHECK(!cfg::check(*tx, vStr("20"), steps, 3, why, sizeof why));
+  const cfg::Field* ps = cfg::findField(*net, "power_save");
+  CHECK(cfg::check(*ps, vBool(false), nullptr, 0, why, sizeof why));
+  CHECK(!cfg::check(*ps, vStr("true"), nullptr, 0, why, sizeof why) && strcmp(why, "true or false") == 0);
+  const cfg::Section* tm = cfg::coreSection("time");
+  const cfg::Field* iv = cfg::findField(*tm, "ntp_interval");
+  CHECK(cfg::check(*iv, vInt(5), nullptr, 0, why, sizeof why) && cfg::check(*iv, vInt(1440), nullptr, 0, why, sizeof why));
+  CHECK(!cfg::check(*iv, vInt(4), nullptr, 0, why, sizeof why) && strcmp(why, "5 to 1440") == 0);
+  cfg::Value fl{};
+  fl.kind = cfg::Value::Float;
+  fl.f = 60.0;
+  CHECK(cfg::check(*iv, fl, nullptr, 0, why, sizeof why));            // 60.0 is a whole number
+  fl.f = 60.5;
+  CHECK(!cfg::check(*iv, fl, nullptr, 0, why, sizeof why) && strcmp(why, "a whole number") == 0);
+  const cfg::Field* ntp = cfg::findField(*tm, "ntp");
+  cfg::Value list{};
+  list.kind = cfg::Value::Array;
+  list.n = 3;
+  list.allStrings = true;
+  list.longest = 20;
+  CHECK(cfg::check(*ntp, list, nullptr, 0, why, sizeof why));
+  list.n = 4;
+  CHECK(!cfg::check(*ntp, list, nullptr, 0, why, sizeof why));
+  list.n = 2;
+  list.longest = 64;
+  CHECK(!cfg::check(*ntp, list, nullptr, 0, why, sizeof why));
+  list.longest = 3;
+  list.allStrings = false;
+  CHECK(!cfg::check(*ntp, list, nullptr, 0, why, sizeof why));
+  const cfg::Field* name = cfg::findField(*cfg::coreSection("system"), "name");
+  CHECK(cfg::check(*name, vStr("Hall gateway"), nullptr, 0, why, sizeof why));
+  CHECK(!cfg::check(*name, vStr("01234567890123456789012345678901234567890"), nullptr, 0, why, sizeof why));
+  CHECK(!cfg::check(*name, vStr("bad\nname"), nullptr, 0, why, sizeof why));
+  const cfg::Field* pw = cfg::findField(*wifi, "password");
+  CHECK(cfg::check(*pw, vStr(""), nullptr, 0, why, sizeof why));       // empty keeps the stored one
+
+  cfg::Type ty;
+  CHECK(cfg::fromModuleType("slug", &ty) && ty == cfg::Type::Text);
+  CHECK(cfg::fromModuleType("password", &ty) && ty == cfg::Type::Secret);
+  CHECK(cfg::fromModuleType("number", &ty) && ty == cfg::Type::Number);
+  CHECK(!cfg::fromModuleType("colour", &ty) && !cfg::fromModuleType(nullptr, &ty));
+  cfg::Field modSel = {"mode", "Mode", cfg::Type::Select, nullptr, 0, 0, false, 0, 0, nullptr, nullptr};
+  const char* modeOpts[] = {"off", "status", "manual"};
+  CHECK(cfg::check(modSel, vStr("manual"), modeOpts, 3, why, sizeof why));
+  CHECK(!cfg::check(modSel, vStr("blink"), modeOpts, 3, why, sizeof why));
+
+  // a section function's error back to its field
+  const char* none[] = {nullptr};
+  CHECK_STR(cfg::errorKey("net", "IP address: an IPv4 address such as 192.168.1.50", none, 0), "ip");
+  CHECK_STR(cfg::errorKey("net", "gateway: not in the same subnet as the IP address and mask", none, 0), "gw");
+  CHECK_STR(cfg::errorKey("net", "DNS 2: an IPv4 address, or empty", none, 0), "dns2");
+  CHECK_STR(cfg::errorKey("net", "DNS: auto or manual", none, 0), "dns_mode");
+  CHECK_STR(cfg::errorKey("net", "TX power: auto, or 2 to 19.5 dBm in the listed steps", none, 0), "tx_power");
+  CHECK_STR(cfg::errorKey("time", "NTP interval: 5 to 1440 minutes", none, 0), "ntp_interval");
+  CHECK_STR(cfg::errorKey("time", "NTP: the same server twice", none, 0), "ntp");
+  CHECK_STR(cfg::errorKey("time", "time zone: empty", none, 0), "tz");
+  CHECK_STR(cfg::errorKey("wifi", "a WPA password has at least 8 characters", none, 0), "password");
+  CHECK_STR(cfg::errorKey("system", "hostname: a-z, 0-9 and -, up to 32 characters", none, 0), "hostname");
+  const char* ledKeys[] = {"pin", "pin2", "brightness"};
+  CHECK_STR(cfg::errorKey("led", "pin2 35: refused (flash/PSRAM)", ledKeys, 3), "pin2");
+  CHECK_STR(cfg::errorKey("led", "pin 3: strapping pin", ledKeys, 3), "pin");
+  CHECK_STR(cfg::errorKey("led", "brightness: 1 to 255", ledKeys, 3), "brightness");
+  CHECK(cfg::errorKey("led", "the second LED uses that GPIO", ledKeys, 3) == nullptr);
+  CHECK(cfg::errorKey("net", "a network change is being tried", none, 0) == nullptr);
+
+  char hint[5];
+  cfg::secretHint("not-a-real-pass42", hint);
+  CHECK_STR(hint, "..42");
+  cfg::secretHint("short", hint);
+  CHECK_STR(hint, "");
+  cfg::secretHint(nullptr, hint);
+  CHECK_STR(hint, "");
+  bool set;
+  cfg::hintFromMask("set (..3f)", &set, hint);
+  CHECK(set && strcmp(hint, "..3f") == 0);
+  cfg::hintFromMask("set", &set, hint);
+  CHECK(set && hint[0] == 0);
+  cfg::hintFromMask("not set", &set, hint);
+  CHECK(!set && hint[0] == 0);
+}
+
+static uint32_t rndZero(uint32_t) { return 0; }
+static uint32_t rndLast(uint32_t b) { return b - 1; }
+
+static void testGeneratedPassword() {
+  printf("a generated admin password\n");
+  std::vector<std::string> seen;
+  int bad = 0;
+  for (int k = 0; k < 400; k++) {
+    char pw[GEN_PASSWORD_LEN + 1];
+    generatePassword(pw, crypto::randomBelow);
+    bool ok = strlen(pw) == GEN_PASSWORD_LEN && pw[4] == '-' && pw[9] == '-' && pw[14] == '-';
+    bool d = false, lo = false, up = false;
+    for (size_t i = 0; i < GEN_PASSWORD_LEN; i++) {
+      if (i % 5 == 4) continue;
+      ok = ok && strchr(PASSWORD_ALPHABET, pw[i]) != nullptr;
+      d = d || (pw[i] >= '0' && pw[i] <= '9');
+      lo = lo || (pw[i] >= 'a' && pw[i] <= 'z');
+      up = up || (pw[i] >= 'A' && pw[i] <= 'Z');
+    }
+    ok = ok && d && lo && up && strlen(pw) >= GW_PASSWORD_MIN && strlen(pw) <= GW_PASSWORD_MAX;
+    bad += !ok;
+    seen.push_back(pw);
+  }
+  CHECK(bad == 0);
+  std::sort(seen.begin(), seen.end());
+  CHECK(std::unique(seen.begin(), seen.end()) == seen.end());
+  for (const char* c = "0O1lI5SBZo"; *c; c++) CHECK(strchr(PASSWORD_ALPHABET, *c) == nullptr);   // no look-alikes
+  CHECK(strlen(PASSWORD_ALPHABET) == 52);
+  // A broken random source still gives the three classes (forced in).
+  for (auto fn : {rndZero, rndLast}) {
+    char pw[GEN_PASSWORD_LEN + 1];
+    generatePassword(pw, fn);
+    bool d = false, lo = false, up = false;
+    for (const char* c = pw; *c; c++) {
+      d = d || (*c >= '0' && *c <= '9');
+      lo = lo || (*c >= 'a' && *c <= 'z');
+      up = up || (*c >= 'A' && *c <= 'Z');
+    }
+    CHECK(strlen(pw) == GEN_PASSWORD_LEN && d && lo && up);
+  }
+}
+
 int main() {
   testRequestSig();
   testResponseSig();
@@ -1198,6 +1623,13 @@ int main() {
   testUtil();
   testNetcfg();
   testLed();
+  testMarker();
+  testVersions();
+  testImageAndUpload();
+  testRollback();
+  testSignedChunk();
+  testConfigFields();
+  testGeneratedPassword();
   printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

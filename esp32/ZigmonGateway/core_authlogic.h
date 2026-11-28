@@ -72,4 +72,12 @@ class PairGate {
   uint32_t expires_, lockedUntil_, fails_;
 };
 
+// ---- (1.0.3) a generated admin password (POST /zigmon/v1/password {"generate": true}) ----------
+// 16 characters of PASSWORD_ALPHABET (no look-alikes: no 0 O o 1 l I 5 S B Z) with at least one
+// digit, one lower-case and one upper-case letter, grouped xxxx-xxxx-xxxx-xxxx (PROTOCOL.md 10.4).
+extern const char PASSWORD_ALPHABET[];
+static const size_t GEN_PASSWORD_LEN = 19;
+typedef uint32_t (*RandomBelow)(uint32_t bound);   // uniform in [0, bound)
+void generatePassword(char out[GEN_PASSWORD_LEN + 1], RandomBelow rnd);
+
 }  // namespace gw

@@ -108,22 +108,28 @@ def version_tuple(v):
     return tuple(int(x) for x in v.split('.')) if isinstance(v, str) and _VERSION_RE.match(v) else None
 
 
+APP_DESC_MAGIC = b'\x32\x54\xcd\xab'    # esp_app_desc_t's 0xABCD5432 at byte 32 of an app image
+
+
 def image_problem(head, chip):
-    """Why the first bytes are not an app image for chip ('' when they are): the magic 0xE9 and the
-    image header's chip id (offset 12, little-endian: esp32 0, esp32c3 5, esp32s3 9)."""
-    if len(head) < 24 or head[0] != 0xE9:
+    """Why the first bytes are not an app image for chip ('' when they are): the magic 0xE9, the
+    image header's chip id (offset 12, little-endian: esp32 0, esp32c3 5, esp32s3 9) and the app
+    description's magic at byte 32 (a bootloader, or a merged .bin that starts with one, has none)."""
+    if len(head) < 36 or head[0] != 0xE9:
         return 'not an ESP32 app image (no 0xE9 magic): use ZigmonGateway.ino.bin from Export Compiled Binary'
     cid = head[12] | head[13] << 8
     if CHIP_IDS.get(chip) != cid:
         other = next((k for k, v in CHIP_IDS.items() if v == cid), 'chip id %d' % cid)
         return 'the image is for %s, this gateway is %s' % (other, chip)
+    if bytes(head[32:36]) != APP_DESC_MAGIC:
+        return 'a bootloader or a merged .bin, not the app: use ZigmonGateway.ino.bin from Export Compiled Binary'
     return ''
 
 
 def fake_image(version='1.0.4', chip='esp32s3', build=None, size=65536, protocol=1, marker=True, magic=True,
                marker_at=None):
     """A fake app image the fake gateway (and ZIGMon's checks) take: the ESP app-image header (magic
-    0xE9, the chip id), filler, and the marker - by default across the first 16 KB chunk boundary,
+    0xE9, the chip id), a segment header and esp_app_desc_t's magic at byte 32, filler, and the marker - by default across the first 16 KB chunk boundary,
     so a scanner that looks at one chunk at a time misses it. Not bootable, of course."""
     size = max(int(size), 256)
     head = bytearray(24)
@@ -135,7 +141,8 @@ def fake_image(version='1.0.4', chip='esp32s3', build=None, size=65536, protocol
     cid = CHIP_IDS.get(chip, 0xFFFF)
     head[12], head[13] = cid & 0xFF, cid >> 8
     head[23] = 1                                    # SHA-256 appended
-    out = bytearray(head)
+    out = bytearray(head) + (0x3C000020).to_bytes(4, 'little') + (256).to_bytes(4, 'little')  # segment: DROM, 256 bytes
+    out += APP_DESC_MAGIC if magic else b'\0\0\0\0'
     seed = hashlib.sha256(('%s|%s|%s' % (version, chip, build)).encode()).digest()
     while len(out) < size:
         seed = hashlib.sha256(seed).digest()
@@ -144,7 +151,7 @@ def fake_image(version='1.0.4', chip='esp32s3', build=None, size=65536, protocol
     if marker:
         mk = marker_of(version, chip, build, protocol)
         at = marker_at if marker_at is not None else (CHUNK - len(mk) // 2 if size > CHUNK + len(mk) else size // 2)
-        at = max(24, min(at, size - len(mk)))
+        at = max(36, min(at, size - len(mk)))
         out[at:at + len(mk)] = mk
     return bytes(out)
 
@@ -236,8 +243,8 @@ def secret_hint(s):
 
 
 def generate_password():
-    """16 characters in 4 groups (xxxx-xxxx-xxxx-xxxx) from an alphabet without look-alikes (no 0 O 1 l I
-    5 S B 8), with at least one digit, one lower- and one upper-case letter - as the firmware makes it."""
+    """16 characters in 4 groups (xxxx-xxxx-xxxx-xxxx) from an alphabet without look-alikes (no 0 O o 1 l I
+    5 S B Z), with at least one digit, one lower- and one upper-case letter - as the firmware makes it."""
     alpha = 'abcdefghijkmnpqrstuvwxyzACDEFGHJKLMNPQRTUVWXY2346789'
     while True:
         raw = ''.join(secrets.choice(alpha) for _ in range(16))
@@ -823,7 +830,7 @@ class FakeGateway(object):
                     return 429, {'ok': False, 'error': 'too fast: at most 1 MB a minute', 'retry_in': wait}
                 self.fw_bucket = (tokens - len(raw), now)
             if got == 0:
-                why = image_problem(raw[:24], self.chip)
+                why = image_problem(raw[:36], self.chip)
                 if why:
                     self._fw_end(False, 'update to %s refused: %s' % (up['version'], why))
                     return 400, {'ok': False, 'error': why}

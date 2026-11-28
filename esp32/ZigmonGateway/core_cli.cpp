@@ -15,6 +15,7 @@
 #include "core_net.h"
 #include "core_netcfg.h"
 #include "core_nettest.h"
+#include "core_ota.h"
 #include "core_pairing.h"
 #include "core_registry.h"
 #include "core_settings.h"
@@ -97,6 +98,9 @@ static const Cmd kCmds[] = {
     {"modules", "modules", "each module, its version and its entities"},
     {"log", "log [error|warn|info|debug]", "show or set the log level; prints the recent log"},
     {"identify", "identify [s]", "blink the status LED white/cyan for s seconds (1-120, default 10)"},
+    {"fw", "fw | fw rollback | fw mark-valid",
+     "firmware: the running and the other partition, an update in progress; boot the other one; "
+     "confirm a new firmware on trial (else it goes back after 120 s)"},
     {"reboot", "reboot", "restart the gateway"},
     {"factory-reset", "factory-reset", "erase everything (asked twice: factory-reset, then factory-reset YES)"},
 };
@@ -420,6 +424,22 @@ static void cmdLog(int argc, char** argv) {
   log::tail(logLine, nullptr, 30);
 }
 
+// (1.0.3) fw | fw rollback | fw mark-valid (PROTOCOL.md 10)
+static void cmdFw(int argc, char** argv) {
+  String err;
+  if (argc == 1) {
+    ota::printStatus(Serial);
+  } else if (argc == 2 && strcmp(argv[1], "rollback") == 0) {
+    if (ota::rollback("the CLI", err)) Serial.println(err);
+    else Serial.println("rebooting into the other partition (it is on trial: confirmed or reverted)");
+  } else if (argc == 2 && strcmp(argv[1], "mark-valid") == 0) {
+    if (ota::markValid("the CLI", err)) Serial.println(err);
+    else Serial.printf("firmware %s confirmed: it stays\n", GW_FW_VERSION);
+  } else {
+    Serial.println("usage: fw | fw rollback | fw mark-valid");
+  }
+}
+
 static void cmdPair() {
   String err;
   if (!pairing::start(err)) { Serial.println(err); return; }
@@ -495,6 +515,8 @@ static void run(char* line) {
       if (signal::identify(s, "CLI", err)) Serial.printf("blinking for %lu s\n", (unsigned long)s);
       else Serial.println(err);
     }
+  } else if (strcmp(c, "fw") == 0) {
+    cmdFw(argc, argv);
   } else if (strcmp(c, "reboot") == 0) { Serial.println("rebooting"); Serial.flush(); delay(100); ESP.restart(); }
   else if (strcmp(c, "factory-reset") == 0) cmdFactoryReset(argc, argv);
   else {

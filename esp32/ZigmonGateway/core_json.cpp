@@ -6,7 +6,7 @@
 namespace gw {
 
 bool parseJsonObject(JsonDocument& doc, const char* data, size_t len, String& err) {
-  if (len > GW_MAX_BODY) { err = "body too large"; return false; }
+  if (len > GW_MAX_BODY_BIG) { err = "body too large"; return false; }
   if (len == 0) { err = "empty body"; return false; }
   DeserializationError e =
       deserializeJson(doc, data, len, DeserializationOption::NestingLimit(6));

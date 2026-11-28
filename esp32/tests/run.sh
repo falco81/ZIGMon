@@ -31,6 +31,7 @@ echo "== unit tests"
   "$sketch/core_util.cpp" "$sketch/core_netcfg.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_proto.cpp" \
   "$sketch/core_eventring.cpp" "$sketch/core_mem.cpp" "$sketch/core_cliline.cpp" \
   "$sketch/core_authlogic.cpp" "$sketch/yeelock_proto.cpp" "$sketch/yeelock_codes.cpp" \
+  "$sketch/core_otalogic.cpp" "$sketch/core_cfgschema.cpp" \
   -o "$out/unit"
 "$out/unit"
 
@@ -61,6 +62,8 @@ check "ESP32S3, GW_YEELOCK_CLOUD=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_YEE
 # memory fallbacks (internal mbedTLS, a task per network job) must build too.
 check "ESP32S3, no mbedTLS platform memory, no PSRAM stacks" $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
   -DSTUB_NO_MBEDTLS_PLATFORM_MEMORY=1 -DSTUB_NO_PSRAM_STACKS=1
+# (1.0.3) A core whose bootloader has ESP-IDF's app rollback (else the NVS-flag fallback is built).
+check "ESP32S3, bootloader app rollback" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DCONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=1
 # The status LED on Arduino core 2.x / 3.0 (neopixelWrite), and a board that names its LED.
 check "ESP32S3, core 2.x (neopixelWrite)" $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
   -DESP_ARDUINO_VERSION_MAJOR=2 -DESP_ARDUINO_VERSION_MINOR=0

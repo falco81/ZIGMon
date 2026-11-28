@@ -363,6 +363,7 @@ class Led : public Module {
     for (int i = 1; i < led::N_COLOURS; i++) option(co, led::colourName(i), nullptr);
     JsonObject t = f.add<JsonObject>();
     t["key"] = "test"; t["label"] = "Test colour"; t["type"] = "select";
+    t["config"] = false;   // (1.0.3) a one-off, not a setting: left out of ZIGMon's remote configuration
     t["help"] = "Shown for 3 s when you save, to check the pin. If nothing lights, try GPIO 38 (or 48).";
     JsonArray to = t["options"].to<JsonArray>();
     option(to, "", "(none)");

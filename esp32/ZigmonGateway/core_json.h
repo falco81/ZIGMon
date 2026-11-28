@@ -23,7 +23,7 @@ class BigAllocator : public ArduinoJson::Allocator {
 // Usage:  JsonDocument doc(jsonAlloc());
 inline ArduinoJson::Allocator* jsonAlloc() { return BigAllocator::instance(); }
 
-// Parses at most GW_MAX_BODY bytes with a nesting limit; false on any error, too-big input,
+// Parses at most GW_MAX_BODY_BIG bytes (the callers cap their bodies first) with a nesting limit; false on any error, too-big input,
 // or a non-object top level.
 bool parseJsonObject(JsonDocument& doc, const char* data, size_t len, String& err);
 

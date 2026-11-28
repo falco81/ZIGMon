@@ -458,9 +458,12 @@ this. All of it is additive to 10.1-10.3.
    + chip (`[a-z0-9]{3,11}`) + `|` + protocol (1-3 digits) + `|` + build (1-10 digits) + `|`; the
    first well-formed one counts. The build time is the compile time (`__DATE__`/`__TIME__` taken as
    UTC) unless the build sets `GW_BUILD_UNIX`. Versions compare numerically, part by part.
-3. **The image check** on the first chunk: byte 0 is `0xE9` and the image header's chip id
-   (bytes 12-13, little-endian) is the gateway's (`esp32` 0, `esp32c3` 5, `esp32s3` 9); the first
-   chunk must hold at least the 24-byte header. The marker's chip is checked as soon as the
+3. **The image check** on the first chunk: byte 0 is `0xE9`, the image header's chip id
+   (bytes 12-13, little-endian) is the gateway's (`esp32` 0, `esp32c3` 5, `esp32s3` 9), and bytes
+   32-35 are `32 54 CD AB` (the magic of `esp_app_desc_t`, which an app image has right after the
+   24-byte image header and the 8-byte segment header). That last check refuses a bootloader and
+   the S3's/C3's *merged* `.bin` (which starts with the bootloader at 0x0). The first chunk must
+   hold at least these 36 bytes. The marker's chip is checked as soon as the
    marker has streamed past, its version at `finish` (it must equal the `version` announced).
 4. **`GET /firmware`**, the fields beyond 10.2:
    - `running.protocol`; `other.partition`; `other` is `null` without a second OTA partition, and

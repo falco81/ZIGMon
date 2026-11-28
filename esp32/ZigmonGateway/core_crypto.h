@@ -41,6 +41,21 @@ class HmacSha256 {
   alignas(8) uint8_t state_[512];  // backend context (mbedtls_md_context_t or the shim's)
 };
 
+// (1.0.3) Incremental SHA-256 (the firmware image as it streams in).
+class Sha256 {
+ public:
+  Sha256();
+  ~Sha256();
+  void begin();
+  void update(const void* data, size_t len);
+  void finish(uint8_t out[SHA256_LEN]);
+
+ private:
+  Sha256(const Sha256&);
+  Sha256& operator=(const Sha256&);
+  alignas(8) uint8_t state_[256];
+};
+
 // Cryptographically secure random bytes (ESP32: hardware RNG; RF is on, so it is true random).
 void randomBytes(void* out, size_t len);
 

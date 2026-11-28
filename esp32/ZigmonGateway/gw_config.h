@@ -10,11 +10,12 @@
 #  include "esp_idf_version.h"   // ESP_IDF_VERSION_MAJOR/MINOR
 #endif
 
-#define GW_FW_VERSION        "1.0.2"
+#define GW_FW_VERSION        "1.0.3"
 #define GW_PROTOCOL_VERSION  1
 
 // ---- Limits (contract section 2) -------------------------------------------------------
 #define GW_MAX_BODY              8192     // bytes, any request body
+#define GW_MAX_BODY_BIG          16384    // (1.0.3) POST /firmware/offer (PROTOCOL.md 10.4.10)
 #define GW_MAX_TS_SKEW_S         120      // signed request clock skew while the clock is set
 #define GW_REPLAY_WINDOW_S       300      // a nonce is remembered this long
 #define GW_REPLAY_RING           64       // contract minimum; see core_proto.h
@@ -83,6 +84,19 @@
 #define GW_WORKER_STACK          12288    // the network worker (cloud import, network tests): TLS
 #define GW_MEM_WARN_FREE         (40 * 1024)   // boot self-check: internal RAM free below this
 #define GW_MEM_WARN_BLOCK        (16 * 1024)   // ... or its largest block below this
+
+// ---- Firmware updates (1.0.3, PROTOCOL.md 10) -------------------------------------------
+#define GW_OTA_CHUNK             16384    // POST /firmware/chunk: at most this many bytes, raw
+#define GW_OTA_MIN_IMAGE         4096
+#define GW_OTA_RATE_PER_MIN      (1024UL * 1024UL)   // ZIGMon's chunks: 1 MB a minute ...
+#define GW_OTA_BURST             (256UL * 1024UL)    // ... after a first 256 KB at once
+#define GW_OTA_IDLE_S            60       // an update without a chunk for this long is abandoned
+#define GW_OTA_VERIFY_S          120      // pending verify: reverted unless confirmed by then
+#define GW_OTA_SETTLE_S          10       // ... Wi-Fi + HTTPS up this long confirm it
+#define GW_OTA_OFFER_MAX         20       // versions ZIGMon may offer
+#define GW_OTA_NOTES_MAX         600      // bytes of notes kept per offered version
+#define GW_OTA_REQUEST_TTL_S     1800     // an install request from the web UI waits this long
+#define GW_LOG_API_MAX           500      // GET /zigmon/v1/log?lines=: at most
 
 // ---- Network tests (1.0.2) --------------------------------------------------------------
 #define GW_NETTEST_DNS_MS        8000

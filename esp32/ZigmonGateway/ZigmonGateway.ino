@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway firmware 1.0.2 (protocol v1): see esp32/README.md and esp32/PROTOCOL.md.
+// ZIGMon ESP32 Gateway firmware 1.0.3 (protocol v1): see esp32/README.md and esp32/PROTOCOL.md.
 //
 // An ESP32 on your Wi-Fi that ZIGMon pairs with, detects and controls. Its features are
 // modules: Yeelock (Xiaomi Yeelock BLE locks, several per gateway) and the Status LED (the
@@ -26,6 +26,7 @@
 #include "core_mem.h"
 #include "core_memdiag.h"
 #include "core_net.h"
+#include "core_ota.h"
 #include "core_registry.h"
 #include "core_signal.h"
 #include "core_sys.h"
@@ -65,6 +66,8 @@ void setup() {
   gw::mem::log("boot", "at start");
 
   gw::config::begin();
+  // (1.0.3) The boot decision of a firmware update: on trial, or back to the previous image.
+  gw::ota::begin();
   gw::log::setLevel((gw::log::Level)gw::config::logLevel());
   gw::events::begin();
   gw::auth::begin();
@@ -95,6 +98,7 @@ void setup() {
 void loop() {
   gw::cli::loop();
   gw::net::loop();
+  gw::ota::loop();            // (1.0.3) confirm or revert a firmware on trial
   gw::registry::loopAll();
   gw::runDeferred();
   delay(5);

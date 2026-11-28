@@ -69,6 +69,27 @@ void HmacSha256::finish(uint8_t out[SHA256_LEN]) { mbedtls_md_hmac_finish(ctx(st
 
 void HmacSha256::reset() { mbedtls_md_hmac_reset(ctx(state_)); }
 
+// (1.0.3) mbedtls_md with hmac = 0: plain SHA-256, the same API in mbedTLS 2.x and 3.x.
+static_assert(sizeof(mbedtls_md_context_t) <= 256, "Sha256 state too small");
+
+Sha256::Sha256() {
+  memset(state_, 0, sizeof state_);
+  mbedtls_md_init(ctx(state_));
+}
+
+Sha256::~Sha256() { mbedtls_md_free(ctx(state_)); }
+
+void Sha256::begin() {
+  mbedtls_md_free(ctx(state_));
+  mbedtls_md_init(ctx(state_));
+  mbedtls_md_setup(ctx(state_), mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 0);
+  mbedtls_md_starts(ctx(state_));
+}
+
+void Sha256::update(const void* data, size_t len) { mbedtls_md_update(ctx(state_), (const unsigned char*)data, len); }
+
+void Sha256::finish(uint8_t out[SHA256_LEN]) { mbedtls_md_finish(ctx(state_), out); }
+
 void randomBytes(void* out, size_t len) { esp_fill_random(out, len); }
 
 }  // namespace crypto
