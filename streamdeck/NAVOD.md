@@ -177,21 +177,35 @@ V nastavení každé akce je oddíl **Look**:
 Na **Stream Decku +** se vzhled, barva a volby promítnou i do dotykové lišty, kam to rozvržení
 dovolí: podklad lišty, barvy písma, dlaždice ikony, skryté části zůstanou prázdné.
 
-### Velikost textů (1.3)
+### Velikosti (1.3)
 
-Ve vzhledu je skupina **Text sizes**: velikost každého druhu textu zvlášť, 50-200 % po 5 %.
-**Value** je velký stav nebo hodnota („0 W", „23.6", „On"), **Name** jméno (nebo popisek),
-**Room** místnost, **Detail** druhá hodnota (W pod světlem, cílová teplota, trend, „1/3 as
-set"), **Mode** režim nebo předvolba („Comfort", „By hand until 14:30"), **Unit** jednotka vedle
-hodnoty („°C", „%", „W") a **Badge** odznak s počtem nepřečtených. Nabídnou se jen ty, které
-daná akce kreslí - každý má posuvník, − / +, procenta a *Reset*; *Reset all* vrátí všechny.
-Tlačítko vedle se při tažení hned překresluje. Bez nastavení je všechno 100 % a tlačítka vypadají
-přesně jako dřív. Větší text se musí vejít: kde na něj není místo, zase se zmenší nebo se zkrátí
-třemi tečkami, a v žádném vzhledu nepřeteče z tlačítka; na Stream Decku + se zvětší i texty lišty,
-nejvýš na výšku svého místa. Tlačítko **Use for every … key** uloží velikosti jako výchozí pro
-všechna tlačítka téže akce (v globálním nastavení pluginu, tedy i na jiných stránkách a profilech)
-a *Clear the default* je zase smaže. Vlastní velikost tlačítka má přednost; 100 % se neukládá,
-takže tlačítko, které velikost nezměnilo, se řídí výchozí hodnotou akce.
+Ve vzhledu je skupina **Sizes**: velikost každého druhu textu a každého grafického prvku zvlášť,
+50-200 % po 5 %, pod dvěma nadpisy:
+
+- **Text**: **Value** je velký stav nebo hodnota („0 W", „23.6", „On"), **Name** jméno (nebo
+  popisek), **Room** místnost, **Detail** druhá hodnota (W pod světlem, cílová teplota, trend,
+  „1/3 as set"), **Mode** režim nebo předvolba („Comfort", „By hand until 14:30"), **Unit**
+  jednotka vedle hodnoty („°C", „%", „W") a **Badge** odznak s počtem nepřečtených.
+- **Elements**: **Icon** je ikona položky i s dlaždicí, kruhem nebo prstencem pod ní, **Badges**
+  odznaky vpravo nahoře (zámek, offline, slabá baterie, ruka podržení, převzato ručně, počet
+  nepřečtených), **Graph** výška grafu (křivky nebo sloupců), **Gauge / ring** tloušťka prstence,
+  oblouku nebo dílků číselníku (u teploměru jeho šířka, u žaluzie velikost okna) a **Level bar**
+  tenké pruhy a čáry, které se plní podle úrovně. Nabídnou se jen prvky, které vzhled tlačítka
+  opravdu kreslí: klasické světlo nemá graf, Ring gauge má prstenec.
+
+Každý řádek má posuvník, − / +, procenta a *Reset*; *Reset all* vrátí všechny. Tlačítko vedle se
+při tažení hned překresluje. Bez nastavení je všechno 100 % a tlačítka vypadají přesně jako dřív.
+Větší text se musí vejít: kde na něj není místo, zase se zmenší nebo se zkrátí třemi tečkami.
+Větší prvek si vezme místo od toho, co je vedle něj - texty u ikony se odsunou nebo zmenší,
+hodnota nad vyššími sloupci se zvedne - a kde už místo není, zvětší se jen tak, aby se vešel:
+nic nepřeteče z tlačítka a žádný prvek nezakryje texty, v žádném vzhledu. Na Stream Decku + se
+zvětší i lišta (texty, ikona ve svém čtverci, graf, oblouk), nejvýš kolik dovolí její místo.
+
+Tlačítko **Use for every … key** uloží všechny velikosti - textů i prvků - jako výchozí pro všechna
+tlačítka téže akce (v globálním nastavení pluginu, tedy i na jiných stránkách a profilech;
+velikosti textů uložené dřívějšími sestaveními 1.3 se načtou také) a *Clear the default* je zase
+smaže. Vlastní velikost tlačítka má přednost; 100 % se neukládá, takže tlačítko, které velikost
+nezměnilo, se řídí výchozí hodnotou akce.
 
 ### Potvrzení podržením
 
@@ -298,7 +312,7 @@ podržení.
 
 #### SMS (1.3, ZIGMon 5.59.4)
 
-Jedna akce, tři režimy:
+Jedna akce, tři režimy (volby **Latest**, **Write** a **Status**):
 
 - **Show latest** - kolik zpráv dnes přišlo, kdo poslal poslední (jméno kontaktu nebo `…123`)
   a kdy, s odznakem **nepřečtených**. Stisk ukáže poslední SMS s možností odpovědět

@@ -17,7 +17,7 @@ uint32_t seq();
 // "removed" (no state). Safe from any task.
 void emitEntity(const char* entityId, const char* what, const char* job = "");
 
-// (1.0.3) An event of the gateway itself: entity "gateway", state null, and `json` (an object)
+// (1.0.3) An event of the gateway itself: no entity and no state in the answer, `json` (an object)
 // under "request" for what "fw_request" (PROTOCOL.md 10.4.11), else under "data".
 void emitGateway(const char* what, const char* json);
 

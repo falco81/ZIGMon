@@ -37,6 +37,7 @@ void configSet(JsonObjectConst in, https::Response& r);
 void systemAction(JsonObjectConst in, https::Response& r);
 void passwordSet(JsonObjectConst in, https::Response& r);
 void logGet(httpd_req_t* req, https::Response& r);
+void nettestRun(bool post, JsonObjectConst in, https::Response& r);   // POST starts, GET reads
 
 }  // namespace api
 }  // namespace gw

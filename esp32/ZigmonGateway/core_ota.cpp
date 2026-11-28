@@ -539,13 +539,9 @@ int chunk(By by, uint32_t offset, const uint8_t* data, size_t len, String& err, 
         err = "more data than the size announced: the update is abandoned";
         return 400;
     }
-    if (ble::busy()) {
-      *retryS = 1;
-      err = "a BLE job is running: send this chunk again shortly";
-      return 429;
-    }
+    // (A BLE job meanwhile is fine: only begin waits for the radio to be free.)
     if (by == By::Zigmon && !g.rate.take(millis(), (uint32_t)len, retryS)) {
-      err = "too fast: at most 1 MB a minute";
+      err = "too fast: far more than 1 MB a minute";
       return 429;
     }
     if (offset == 0) {

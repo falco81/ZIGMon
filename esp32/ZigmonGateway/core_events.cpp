@@ -86,20 +86,21 @@ static void addEvent(const Event& e, void* ctx) {
   FillCtx* c = (FillCtx*)ctx;
   JsonObject o = c->arr.add<JsonObject>();
   o["seq"] = e.seq;
-  o["entity"] = e.entity;
   if (strcmp(e.entity, "gateway") == 0) {
-    // (1.0.3) the gateway's own event: its object beside a null state
-    o["state"] = nullptr;
+    // (1.0.3) the gateway's own event: no entity, no state (an older ZIGMon skips it), its object
     JsonDocument st(jsonAlloc());
     if (e.state[0] && !deserializeJson(st, e.state))
       o[strcmp(e.what, "fw_request") == 0 ? "request" : "data"] = st.as<JsonObjectConst>();
-  } else if (e.state[0]) {
-    // Stored serialized; parse it back into the answer (small, bounded).
-    JsonDocument st(jsonAlloc());
-    if (!deserializeJson(st, e.state)) o["state"] = st.as<JsonObjectConst>();
-    else o["state"] = nullptr;
   } else {
-    o["state"] = nullptr;
+    o["entity"] = e.entity;
+    if (e.state[0]) {
+      // Stored serialized; parse it back into the answer (small, bounded).
+      JsonDocument st(jsonAlloc());
+      if (!deserializeJson(st, e.state)) o["state"] = st.as<JsonObjectConst>();
+      else o["state"] = nullptr;
+    } else {
+      o["state"] = nullptr;
+    }
   }
   o["what"] = e.what;
   if (e.job[0]) o["job"] = e.job;

@@ -88,8 +88,10 @@
 // ---- Firmware updates (1.0.3, PROTOCOL.md 10) -------------------------------------------
 #define GW_OTA_CHUNK             16384    // POST /firmware/chunk: at most this many bytes, raw
 #define GW_OTA_MIN_IMAGE         4096
-#define GW_OTA_RATE_PER_MIN      (1024UL * 1024UL)   // ZIGMon's chunks: 1 MB a minute ...
-#define GW_OTA_BURST             (256UL * 1024UL)    // ... after a first 256 KB at once
+// ZIGMon paces its chunks at 1 MB a minute itself (PROTOCOL.md 10.2); this is only a safety
+// limit, four times that, which a ZIGMon that keeps its pace never meets (10.4.6).
+#define GW_OTA_RATE_PER_MIN      (4UL * 1024UL * 1024UL)   // bytes a minute ...
+#define GW_OTA_BURST             (1024UL * 1024UL)         // ... after a first 1 MB at once
 #define GW_OTA_IDLE_S            60       // an update without a chunk for this long is abandoned
 #define GW_OTA_VERIFY_S          120      // pending verify: reverted unless confirmed by then
 #define GW_OTA_SETTLE_S          10       // ... Wi-Fi + HTTPS up this long confirm it

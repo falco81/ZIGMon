@@ -16,6 +16,7 @@
 #include "core_json.h"
 #include "core_log.h"
 #include "core_net.h"
+#include "core_nettest.h"
 #include "core_registry.h"
 #include "core_settings.h"
 #include "core_sys.h"
@@ -423,6 +424,29 @@ void passwordSet(JsonObjectConst in, https::Response& r) {
     r.body = "{\"ok\":true}";
   }
   secureZero(pw, sizeof pw);
+}
+
+// (1.0.3) POST /zigmon/v1/nettest {"kind","target","port"}: a network test on the gateway's
+// network worker, exactly as the web UI's Network page runs it; GET reads the (last) result.
+void nettestRun(bool post, JsonObjectConst in, https::Response& r) {
+  if (post) {
+    const char* kind = jstr(in, "kind", 8);
+    const char* target = jstr(in, "target", 200);
+    char port[8] = "";
+    JsonVariantConst pv = in["port"];
+    if (pv.is<int>()) snprintf(port, sizeof port, "%d", pv.as<int>());
+    else if (pv.is<const char*>()) copyStr(port, sizeof port, pv.as<const char*>());
+    bool https = strcmp(kind, "https") == 0;
+    String err;
+    if (!nettest::start(kind, https ? "" : target, port, https ? target : "", "ZIGMon", err)) {
+      https::error(r, 409, err.c_str());
+      return;
+    }
+    r.status = 202;
+  }
+  JsonDocument d(jsonAlloc());
+  nettest::get(d.to<JsonObject>());   // its "ok" is the test's outcome
+  serializeJson(d, r.body);
 }
 
 namespace {

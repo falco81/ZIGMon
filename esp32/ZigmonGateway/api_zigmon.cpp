@@ -77,8 +77,9 @@ static void hello(https::Response& r) {
   for (size_t i = 0; i < registry::count(); i++) mods.add(registry::at(i)->id());
   if (signal::identifyAvailable()) d["identify"] = true;  // additive: POST /identify works
   d["fw_update"] = true;            // (1.0.3) PROTOCOL.md 10.2: GET /firmware and the rest
-  d["config"] = true;               // (1.0.3) 10.3: /config, /system, /password, /log
+  d["config"] = true;               // (1.0.3) 10.3: /config, /system, /password, /log, /nettest
   d["fw_build"] = ota::buildUnix();
+  d["nettest"] = true;              // (1.0.3) 10.4.17: POST/GET /nettest
   serializeJson(d, r.body);
 }
 
@@ -136,7 +137,7 @@ static const struct {
     {"/zigmon/v1/firmware/chunk", true},   {"/zigmon/v1/firmware/finish", true}, {"/zigmon/v1/firmware/abort", true},
     {"/zigmon/v1/firmware/rollback", true}, {"/zigmon/v1/firmware/offer", true}, {"/zigmon/v1/config", false},
     {"/zigmon/v1/config", true},           {"/zigmon/v1/system", true},          {"/zigmon/v1/password", true},
-    {"/zigmon/v1/log", false},
+    {"/zigmon/v1/log", false},             {"/zigmon/v1/nettest", false},        {"/zigmon/v1/nettest", true},
 };
 
 // Frees the raw body of a firmware chunk on every return path.
@@ -268,6 +269,8 @@ esp_err_t zigmon(httpd_req_t* req) {
       for (unsigned i = 0; i < body.length(); i++) body.setCharAt(i, 0);
     } else if (strcmp(route, "/zigmon/v1/log") == 0 && !post) {
       logGet(req, r);
+    } else if (strcmp(route, "/zigmon/v1/nettest") == 0) {          // (1.0.3) PROTOCOL.md 10.4.17
+      nettestRun(post, in.as<JsonObjectConst>(), r);
     } else {
       bool known = false;
       for (const auto& k : kRoutes) known = known || strcmp(route, k.path) == 0;

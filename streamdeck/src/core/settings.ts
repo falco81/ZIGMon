@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { cleanHex } from "./colour.js";
 import { cleanRecipient, NEW_KINDS } from "./kinds.js";
-import { textSizesOf } from "./textsizes.js";
+import { sizesOf } from "./textsizes.js";
 import { normalizePin, type Pins } from "./tls.js";
 
 /**
@@ -9,7 +9,7 @@ import { normalizePin, type Pins } from "./tls.js";
  * stored as a DPAPI blob (`tokenBlob`); everything else here is not secret.
  */
 export interface GlobalSettings {
-  [k: string]: string | number | boolean | Pins | TextDefaults | null | undefined;
+  [k: string]: string | number | boolean | Pins | SizeDefaults | null | undefined;
   /** The dashboard address as the user typed it (normalised). */
   address?: string;
   /** Random 32 hex, made once per installation. */
@@ -18,12 +18,16 @@ export interface GlobalSettings {
   tokenBlob?: string;
   /** host:port -> SHA-256 of a certificate the user chose to trust. */
   pins?: Pins;
-  /** (1.3) Text sizes each action type draws with, unless a key sets its own: kind -> { textValue: 150, ... }. */
-  textSizes?: TextDefaults;
+  /**
+   * (1.3) The sizes each action type draws with, unless a key sets its own: kind -> { textValue: 150,
+   * sizeIcon: 120, ... } - the texts' and the elements'. (Kept as `textSizes` before the elements had
+   * sizes: read as these, and written back here.)
+   */
+  sizes?: SizeDefaults;
 }
 
-export type TextDefaults = Record<string, Record<string, number>>;
-/** (1.3) The action types (as the views name them) that may have default text sizes. */
+export type SizeDefaults = Record<string, Record<string, number>>;
+/** (1.3) The action types (as the views name them) that may have default sizes. */
 export const ACTION_KINDS = ["control", "reading", "thermostat", "dimmer", "blinds", "scene", "status", ...NEW_KINDS, "computed"] as const;
 
 export function normalizeGlobal(raw: unknown): GlobalSettings {
@@ -40,16 +44,19 @@ export function normalizeGlobal(raw: unknown): GlobalSettings {
     }
   }
   g.pins = pins;
-  if (o.textSizes && typeof o.textSizes === "object" && !Array.isArray(o.textSizes)) {
-    const t: TextDefaults = {};
+  // (1.3) the sizes' defaults; the text sizes alone, as kept before, are read too (a type in both: `sizes` wins)
+  const t: SizeDefaults = {};
+  for (const src of [o.textSizes, o.sizes]) {
+    if (!src || typeof src !== "object" || Array.isArray(src)) continue;
     for (const k of ACTION_KINDS) {
-      const v = Object.prototype.hasOwnProperty.call(o.textSizes, k) ? (o.textSizes as Record<string, unknown>)[k] : undefined;
+      const v = Object.prototype.hasOwnProperty.call(src, k) ? (src as Record<string, unknown>)[k] : undefined;
       if (!v || typeof v !== "object" || Array.isArray(v)) continue;
-      const sz = textSizesOf(v as Record<string, unknown>);
+      const sz = sizesOf(v as Record<string, unknown>);
       if (Object.keys(sz).length) t[k] = sz;
+      else delete t[k];
     }
-    if (Object.keys(t).length) g.textSizes = t;
   }
+  if (Object.keys(t).length) g.sizes = t;
   return g;
 }
 
@@ -122,9 +129,15 @@ export interface ActionSettings {
   textMode?: number;
   textUnit?: number;
   textBadge?: number;
+  /** (1.3) Element sizes, alike: the icon, the badges, the graph, the gauge / ring, the level bar. */
+  sizeIcon?: number;
+  sizeBadges?: number;
+  sizeGraph?: number;
+  sizeMeter?: number;
+  sizeBar?: number;
 }
 
-export { cleanTextSize, TEXT_KEYS, TEXT_MAX, TEXT_MIN, TEXT_STEP, textScaleOf, textSizesOf } from "./textsizes.js";
+export { cleanSize, cleanTextSize, ELEM_KEYS, elemScaleOf, SIZE_KEYS, sizesOf, TEXT_KEYS, TEXT_MAX, TEXT_MIN, TEXT_STEP, textScaleOf, textSizesOf } from "./textsizes.js";
 
 /** (1.3) The SMS key's modes, and the item each one is. */
 export const SMS_MODES = ["last", "compose", "status"] as const;
@@ -227,7 +240,7 @@ export function normalizeAction(raw: unknown): ActionSettings {
   }
   const mute = finiteOrNull(o.muteMinutes);
   if (mute !== null && (MUTE_MINUTES as readonly number[]).includes(mute)) s.muteMinutes = mute;
-  // (1.3) the text sizes: 50-200 in steps of 5; 100, the default, is not kept
-  Object.assign(s, textSizesOf(o));
+  // (1.3) the sizes of the texts and the elements: 50-200 in steps of 5; 100, the default, is not kept
+  Object.assign(s, sizesOf(o));
   return s;
 }

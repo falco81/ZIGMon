@@ -4,7 +4,9 @@ ESP32 ve vaší Wi-Fi, které se spáruje se ZIGMonem; ZIGMon zjistí, co umí, 
 Funkce jsou **moduly**; první je **Yeelock** – otevírá zámky šuplíků a skříněk Xiaomi Yeelock
 přes Bluetooth LE, více zámků na jedno ESP. Druhý je **Status LED**: RGB LED na desce – ve
 výchozím stavu zhasnutá, volitelně stavová signalizace nebo barva ze ZIGMonu, a **Identify** pro
-nalezení desky (kap. 8a). Firmware **1.0.2**: síť, čas a testy sítě (kap. 8b).
+nalezení desky (kap. 8a). Firmware 1.0.2: síť, čas a testy sítě (kap. 8b). Firmware **1.0.3**:
+aktualizace po síti ze ZIGMonu nebo z webu s automatickým návratem a veškerá nastavení ze ZIGMonu
+(kap. 8c).
 
 - **Bezpečně:** jen HTTPS s certifikátem, který si ESP vyrobí samo (ZIGMon si ověří a zapamatuje
   jeho otisk); každý požadavek ZIGMonu i každá odpověď jsou podepsané (HMAC-SHA256, bez
@@ -60,8 +62,10 @@ logu, JSON); bez PSRAM použije vnitřní RAM.
    | CPU Frequency | 240 MHz |
 
    Jiné desky: klasické ESP32 = „ESP32 Dev Module“, ESP32-C3 = „ESP32C3 Dev Module“, Partition
-   Scheme **„Huge APP (3MB No OTA/1MB SPIFFS)“** nebo **„Minimal SPIFFS“** – firmware má
-   1,6–1,9 MB, víc než výchozí 1,2 MB.
+   Scheme **„Minimal SPIFFS (1.9MB APP with OTA)“** (dva aplikační oddíly: funguje aktualizace
+   po síti, kap. 8c) – firmware má 1,6–1,9 MB, víc než výchozí 1,2 MB. „Huge APP (3MB No OTA)“
+   se vejde také, ale pak se brána sama aktualizovat nemůže. **Zvolené schéma už neměňte:**
+   aktualizace po síti ho nikdy nezmění.
 
 **Dva USB porty na desce S3.** Většina desek N16R8 má dva konektory USB-C:
 
@@ -327,6 +331,63 @@ mbedTLS a kolik zásobníku jednotlivých úloh zůstalo nevyužito. Log má ř�
 kroku startu, kolem startu NimBLE a před každým odchozím TLS spojením, a varování při nedostatku
 interní RAM.
 
+## 8c. Aktualizace firmwaru a vzdálené nastavení (1.0.3)
+
+Od verze 1.0.3 se brána aktualizuje po síti: ze ZIGMonu (jeho úložiště firmwarů, více bran
+najednou, i návrat na starší verzi) nebo ze svého webového rozhraní (*Firmware*). **Firmware
+1.0.2 a starší tohle neumí:** 1.0.3 je potřeba jednou nahrát kabelem (USB, v Arduino IDE
+*Nahrát*), každou další verzi už lze poslat po síti.
+
+**Příprava souboru s aktualizací.** V Arduino IDE se stejným nastavením desky jako při nahrávání
+(kap. 2) zvolte *Projekt › Exportovat kompilovaný binární soubor* (*Sketch › Export Compiled
+Binary*). IDE uloží soubory do `esp32/ZigmonGateway/build/<deska>/`; pro S3 je to
+`build/esp32.esp32.esp32s3/ZigmonGateway.ino.bin`. **Použijte jen tento soubor.** Ve stejné
+složce jsou i `ZigmonGateway.ino.merged.bin`, `.bootloader.bin` a `.partitions.bin` – ty jsou
+pro nahrání kabelem a brána je odmítne. Každý firmware nese značku
+(`ZGWFW1|<verze>|<čip>|<protokol>|<čas sestavení>|`), takže brána i ZIGMon znají jeho verzi a čip
+dřív, než ho nainstalují; firmware pro jiný čip nebo bez značky se odmítne.
+
+**Ponechte stejné schéma oddílů (Partition Scheme).** Aktualizace mění jen aplikaci, tabulka
+oddílů zůstává taková, jaká byla nahrána kabelem. Schéma musí mít dva aplikační oddíly (OTA):
+doporučené **16M Flash (3MB APP/9.9MB FATFS)** pro ESP32-S3-N16R8 je má (`app0`/`app1`, každý
+3 MB). Pro klasické ESP32 a C3 zvolte **Minimal SPIFFS (1.9MB APP with OTA)**; „Huge APP (3MB No
+OTA)“ má jen jeden oddíl, takže se brána sama aktualizovat nemůže (stránka *Firmware* to řekne) –
+jednou nahrajte kabelem se schématem s OTA a pak už ho neměňte.
+
+**Instalace:**
+- **Ze ZIGMonu:** přidejte `.bin` do úložiště firmwarů v ZIGMonu a nainstalujte ho na jednu
+  nebo více bran (ZIGMon nabízí i návrat na starší verzi). ZIGMon bráně posílá seznam verzí,
+  které má; stránka *Firmware* na bráně je ukáže a tlačítko *Install* tam požádá ZIGMon, aby
+  verzi poslal (pokud ZIGMon žádosti od bran povoluje). U starší verze se stránka nejdřív zeptá
+  (downgrade) a toto potvrzení pak platí i pro ZIGMon.
+- **Přímo na bráně:** *Firmware › Install from a file*: přetáhněte `.bin` (nebo klikněte a
+  vyberte ho). Stránka ukáže verzi, čip, čas sestavení a SHA-256 a soubor zkontroluje dřív, než
+  se cokoli pošle; starší verze chce potvrzení (downgrade). Pak se pošle po 16 KB s ukazatelem
+  průběhu, brána se restartuje do nového firmwaru a stránka se sama načte znovu (přihlaste se
+  znovu).
+- Brána zapisuje do druhého aplikačního oddílu, ověří SHA-256 proti ohlášenému, hlavičku,
+  značku a vlastní kontrolu obrazu ESP-IDF. Teprve pak přepne oddíl a restartuje se. Když
+  kterákoli kontrola selže, nezmění se nic. Během úlohy BLE aktualizace nezačne; ZIGMon posílá
+  nejvýš 1 MB za minutu.
+
+**Zkušební běh a návrat.** Nový firmware startuje *na zkoušku* (On trial). Potvrdí se sám, když
+Wi-Fi a HTTPS server běží 10 s, hned když se ozve ZIGMon, nebo tlačítkem *Keep this version*
+(v konzoli `fw mark-valid`). Když se nic z toho nestane do **120 s**, nebo se před tím
+restartuje (pád), brána se sama vrátí k předchozímu firmwaru. Umí-li to bootloader (app rollback
+ESP-IDF), udělá to on; jinak totéž zajistí příznak v NVS (stránka *Firmware* ukáže, co platí).
+Předchozí firmware zůstává ve druhém oddílu: *Roll back to x.y.z* (nebo `fw rollback`) ho kdykoli
+spustí znovu – i on projde zkušebním během. Nastavení zůstávají při aktualizaci, návratu i
+downgradu (starší firmware nastavení, které nezná, ignoruje).
+
+**Vzdálené nastavení ze ZIGMonu** (`PROTOCOL.md` 10.3): ZIGMon přečte všechna nastavení, která
+má webové rozhraní – Wi-Fi, síť, čas, systém (jméno, hostname, úroveň logu) a nastavení každého
+modulu – a nastaví je přes stejné kontroly jako web a konzole. Změny sítě a Wi-Fi jdou přes
+bezpečné použití (po 60 s zpět, pokud se brána znovu nepřipojí). Tajné údaje (heslo Wi-Fi, heslo
+správce) jdou jen zapsat: ZIGMon vidí jen „nastaveno“ a poslední dva znaky. ZIGMon také umí
+bránu restartovat, synchronizovat čas, vrátit do továrního nastavení (musí uvést ID brány),
+nastavit nové heslo správce nebo nechat vygenerovat (všechny relace webu se odhlásí), číst log a
+spustit test sítě.
+
 ## 9. Sériová konzole (CLI)
 
 115200 baudů, jeden příkaz na řádek; funguje Backspace, uvozovky `"..."` / `'...'` a `\`,
@@ -369,6 +430,9 @@ interní RAM.
 | `led red test` / `led red find` | 3 s blikání / rozbliká postupně každý povolený GPIO na 2 s, aby se LED našla (kap. 8a) |
 | `identify [s]` | rozbliká LED bíle/azurově na s sekund (1–120, výchozí 10) |
 | `log [error\|warn\|info\|debug]` | úroveň logu, poslední řádky |
+| `fw` | firmware: běžící a druhý oddíl (verze, sestavení, platnost), probíhající aktualizace, zkušební běh, poslední výsledek, co nabízí ZIGMon |
+| `fw rollback` | spustit firmware z druhého oddílu (na zkoušku, jako aktualizace) |
+| `fw mark-valid` | potvrdit firmware na zkoušku hned |
 | `reboot` | restart |
 | `factory-reset` | smazat vše (ptá se dvakrát) |
 
@@ -433,6 +497,8 @@ strapping piny. Volné: 1, 2, 4–18, 21, 38–42, 47, 48 (48 je na mnoha deská
 esp32/tests/run.sh                 # stačí g++ (a python3, node pro kontrolu webu)
 python3 tools/esp32-embed-web.py   # po úpravě web/: přegeneruje web_assets.h
 python3 esp32/tests/webmock.py 8099   # web s falešnými daty na http://127.0.0.1:8099/
+python3 esp32/tests/webmock.py 8099 fw-pending   # stránka Firmware: fw-receiving, fw-pending, fw-request, fw-none, fw-nota
+python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin  # falešný obraz firmwaru (hlavička, značka) na zkoušku nahrání
 ```
 
 ## 15. Poděkování

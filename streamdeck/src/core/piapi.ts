@@ -17,8 +17,8 @@ export type PiRequest =
   | { t: "disconnect" }
   | { t: "retry" }
   | { t: "update" }
-  /** (1.3) This action type's default text sizes ({ textValue: 150, ... }; {} clears them). */
-  | { t: "textDefaults"; sizes: Record<string, number> };
+  /** (1.3) This action type's default sizes, text and elements ({ textValue: 150, sizeIcon: 120, ... }; {} clears them). */
+  | { t: "sizeDefaults"; sizes: Record<string, number> };
 
 export type PiReply = Record<string, unknown> & { t: string };
 
@@ -54,19 +54,19 @@ export function awayChoices(hub: Hub): Record<string, unknown>[] {
   }));
 }
 
-/** (1.3) The text sizes every key of this action type draws with unless it sets its own. */
-export function textDefaultsMessage(hub: Hub, kind: ActionKind): PiReply {
-  return { t: "textDefaults", kind, sizes: hub.textDefaults(kind) ?? {} };
+/** (1.3) The sizes (text and elements) every key of this action type draws with unless it sets its own. */
+export function sizeDefaultsMessage(hub: Hub, kind: ActionKind): PiReply {
+  return { t: "sizeDefaults", kind, sizes: hub.sizeDefaults(kind) ?? {} };
 }
 
 /** What a preview function gives: the key as it is, and (1.1) the Look section's pictures. */
-export type Preview = () => string | { image: string; looks?: unknown; facts?: unknown } | null;
+export type Preview = () => string | { image: string; looks?: unknown; facts?: unknown; elems?: unknown } | null;
 
 export function previewMessage(preview?: Preview): PiReply[] {
   const p = preview?.();
   if (!p) return [];
   if (typeof p === "string") return [{ t: "preview", image: p }];
-  return [{ t: "preview", image: p.image, ...(p.looks ? { looks: p.looks } : {}), ...(p.facts ? { facts: p.facts } : {}) }];
+  return [{ t: "preview", image: p.image, ...(p.looks ? { looks: p.looks } : {}), ...(p.facts ? { facts: p.facts } : {}), ...(p.elems ? { elems: p.elems } : {}) }];
 }
 
 export async function handlePi(hub: Hub, kind: ActionKind, raw: unknown, preview?: Preview): Promise<PiReply[]> {
@@ -74,7 +74,7 @@ export async function handlePi(hub: Hub, kind: ActionKind, raw: unknown, preview
   const m = raw as Record<string, unknown>;
   switch (m.t) {
     case "hello":
-      return [statusMessage(hub), catalogMessage(hub, kind), textDefaultsMessage(hub, kind), ...previewMessage(preview)];
+      return [statusMessage(hub), catalogMessage(hub, kind), sizeDefaultsMessage(hub, kind), ...previewMessage(preview)];
     case "preview":
       return previewMessage(preview);
     case "catalog":
@@ -102,10 +102,10 @@ export async function handlePi(hub: Hub, kind: ActionKind, raw: unknown, preview
     case "update":
       void hub.installUpdate();
       return [statusMessage(hub)];
-    case "textDefaults": {
+    case "sizeDefaults": {
       const sizes = m.sizes && typeof m.sizes === "object" && !Array.isArray(m.sizes) ? (m.sizes as Record<string, unknown>) : {};
-      await hub.setTextDefaults(kind, sizes);
-      return [textDefaultsMessage(hub, kind), ...previewMessage(preview)];
+      await hub.setSizeDefaults(kind, sizes);
+      return [sizeDefaultsMessage(hub, kind), ...previewMessage(preview)];
     }
     default:
       return [];

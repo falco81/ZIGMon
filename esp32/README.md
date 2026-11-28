@@ -356,8 +356,9 @@ TLS call, and a warning when internal RAM is low.
 ## 8c. Firmware updates and remote configuration (1.0.3)
 
 From 1.0.3 the gateway updates itself over the network: from ZIGMon (its firmware repository,
-several gateways at once, a downgrade too) or from its own web UI (*Firmware*). The cable is
-needed once, for the first 1.0.3.
+several gateways at once, a downgrade too) or from its own web UI (*Firmware*). **Firmware 1.0.2
+and older have no update API:** flash 1.0.3 by USB once (Arduino IDE, Upload), and every later
+version can come over the network (ZIGMon says so for an older gateway).
 
 **Prepare an update file.** In Arduino IDE, with the same board settings as for flashing
 (section 2), choose *Sketch > Export Compiled Binary*. The IDE writes the files into
@@ -379,7 +380,8 @@ an OTA scheme to change that, then keep it.
 - **From ZIGMon:** add the `.bin` to ZIGMon's firmware repository and install it on one gateway
   or several (ZIGMon also offers a downgrade). ZIGMon tells each gateway which versions it has;
   the gateway's *Firmware* page lists them, and *Install* there asks ZIGMon to send that version
-  (if ZIGMon allows install requests from gateways).
+  (if ZIGMon allows install requests from gateways). For an older version the page warns first
+  (a downgrade), and that click is the confirmation ZIGMon goes by.
 - **On the gateway:** *Firmware > Install from a file*: drop the `.bin` (or click to pick it).
   The page shows its version, chip, build time and SHA-256 and checks it before anything is
   sent; an older version asks for a confirmation (a downgrade). Then it is sent in 16 KB pieces
@@ -406,7 +408,7 @@ through the safe apply (back after 60 s unless the gateway is connected again). 
 Wi-Fi password, the admin password) are write-only: ZIGMon sees only "set" and the last two
 characters. ZIGMon can also reboot the gateway, sync its clock, factory-reset it (it must name
 the gateway's id), set a new admin password or have one generated (all web sessions are logged
-out), and read the log.
+out), read the log, and run a network test (DNS, TCP, HTTPS, NTP, ping) as the Network page does.
 
 ## 9. The serial CLI
 

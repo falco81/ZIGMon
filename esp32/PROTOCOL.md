@@ -451,8 +451,8 @@ same OTA writer, with the same marker, SHA-256 and rollback rules.
 Section 10 left these open; the firmware and `test/mockesp.py` (ZIGMon's fake gateway) do exactly
 this. All of it is additive to 10.1-10.3.
 
-1. **`hello`** carries `"fw_update": true` (the endpoints of 10.2), `"config": true` (10.3) and
-   `"fw_build"` (the running image's build, Unix s). ZIGMon offers updates and remote
+1. **`hello`** carries `"fw_update": true` (the endpoints of 10.2), `"config": true` (10.3),
+   `"nettest": true` (item 17) and `"fw_build"` (the running image's build, Unix s). ZIGMon offers updates and remote
    configuration only to a gateway that says so.
 2. **The marker** is matched as `ZGWFW1|` + version (`x.y.z`, digits, each part 1-5 of them) + `|`
    + chip (`[a-z0-9]{3,11}`) + `|` + protocol (1-3 digits) + `|` + build (1-10 digits) + `|`; the
@@ -486,9 +486,11 @@ this. All of it is additive to 10.1-10.3.
    - 409 `{"error","expect":n}` for a wrong offset (a chunk whose answer was lost: skip to `expect`);
    - 413 for more than `chunk` bytes, 400 for an empty chunk;
    - 400 when the image check fails or the data would pass `size`: the update is abandoned;
-   - **429 `{"error","retry_in":s}`** when ZIGMon sends faster than 1 MB/min (a bucket of
-     256 KB, refilled at 1 MB/min) or a BLE job runs: nothing was written, send the same chunk
-     again after `retry_in` seconds.
+   - **The 1 MB/min rate is ZIGMon's to keep** (it paces its chunks). The firmware only has a
+     generous safety limit - a bucket of 1 MB refilled at 4 MB/min - that a paced ZIGMon never
+     meets; beyond it a chunk answers **429 `{"error","retry_in":s}`** (nothing written: send the
+     same chunk again after `retry_in` s). A BLE job running meanwhile does not refuse a chunk
+     (only `begin` waits for the radio to be free).
    - An update without a chunk for 60 s is abandoned (`last` says so).
 7. **`finish`**: a failed `finish` (incomplete, SHA-256, no marker, chip, version, the image
    does not verify) answers 400 with the reason and abandons the update. 409 when no update is in
@@ -509,8 +511,9 @@ this. All of it is additive to 10.1-10.3.
     8 KB. The gateway's web UI offers Install only for entries of its own chip. An offer without
     the requested version clears the `request`.
 11. **The install request**: the event is
-    `{"seq","entity":"gateway","state":null,"what":"fw_request","request":{"version","at","by":"web"},"at"}`
-    (`gateway` is never an entity id: those are `<module>.<item>`). The request stays in
+    `{"seq","what":"fw_request","request":{"version","at","by":"web"},"at"}`, with no `entity`
+    and no `state` (a ZIGMon before 5.59.6 skips an event without an entity). `GET /firmware`
+    carries the same `request`. The request stays in
     `GET /firmware` until an update begins, an offer drops that version, the admin cancels it, or
     30 minutes pass.
 12. **`GET /config`**: a field carries only the keys that apply: `options` as
@@ -532,4 +535,21 @@ this. All of it is additive to 10.1-10.3.
     one is 16 characters from `abcdefghijkmnpqrstuvwxyzACDEFGHJKLMNPQRTUVWXY2346789` (no
     look-alikes) with at least one digit, one lower-case and one upper-case letter, grouped
     `xxxx-xxxx-xxxx-xxxx`.
-16. **`GET /log?lines=N`** (1-500, default 200) answers `{"ok":true,"lines":["…"]}`, oldest first.
+16. **`GET /log?lines=N`** (1-500, default 200) answers `{"ok":true,"lines":["…", …]}`, newest
+    last, free of secrets (the log never holds one).
+17. **Network tests from ZIGMon** (additive; `hello` says `"nettest": true`): `POST /zigmon/v1/nettest`
+    `{"kind":"dns"|"tcp"|"https"|"ntp"|"ping","target":"…","port":n}` starts the same test the web
+    UI's Network page runs, on the same network worker: `dns` resolves `target` (a host name),
+    `tcp` connects to `target`:`port`, `https` fetches `target` (an `https://` URL), `ntp` asks the
+    configured servers (no target), `ping` pings `target` (an IPv4 address; empty = the router).
+    It answers **202** with the result object the web UI shows -
+    `{"running","kind","target","ok","ms","summary","details":[[k,v],…],"seq","age"}` (`ok` is the
+    test's outcome) -
+    with `running: true`; `GET /zigmon/v1/nettest` reads it again until `running` is false (a
+    test takes at most 12 s). 409 `{"error"}` for a bad input or while another test runs.
+    Signed like every request: ZIGMon is admin-equivalent here.
+18. **A downgrade asked from the gateway's own web UI**: the admin's Install click there (after
+    the page's downgrade warning) is the explicit confirmation; ZIGMon then sends it with
+    `"downgrade": true` without asking again.
+19. **Firmware 1.0.2 and older have none of section 10**: ZIGMon tells the user to flash 1.0.3 by
+    USB once (Arduino IDE, Upload); every later version can come over the network.
