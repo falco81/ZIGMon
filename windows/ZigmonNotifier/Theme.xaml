@@ -284,8 +284,128 @@
         </Setter>
     </Style>
 
+    <!-- ===== (1.4.1) Right-click menus: dark, rounded, like the tray menu's rows ===== -->
+    <Style x:Key="DarkMenu" TargetType="ContextMenu">
+        <Setter Property="OverridesDefaultStyle" Value="True" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="UseLayoutRounding" Value="True" />
+        <Setter Property="HasDropShadow" Value="False" />
+        <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="MinWidth" Value="210" />
+        <Setter Property="KeyboardNavigation.DirectionalNavigation" Value="Cycle" />
+        <Setter Property="KeyboardNavigation.TabNavigation" Value="Cycle" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ContextMenu">
+                    <!-- the shadow on its own layer, so the text above stays sharp (as the cards) -->
+                    <Grid Margin="0,0,12,12">
+                        <Border CornerRadius="10" Background="{StaticResource PanelBrush}" Effect="{StaticResource CardShadow}" />
+                        <Border CornerRadius="10" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" Padding="0,5" MinWidth="{TemplateBinding MinWidth}">
+                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                        </Border>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="ContextMenu" BasedOn="{StaticResource DarkMenu}" />
+
+    <Style x:Key="DarkMenuItem" TargetType="MenuItem">
+        <Setter Property="OverridesDefaultStyle" Value="True" />
+        <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="10,6,12,6" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="MenuItem">
+                    <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Margin="5,0" Padding="{TemplateBinding Padding}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="20" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ContentPresenter x:Name="IconHost" ContentSource="Icon" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <TextBlock x:Name="Tick" FontFamily="{StaticResource IconFont}" FontSize="12" Text="&#xE73E;"
+                                       Foreground="{StaticResource InfoBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       Visibility="Collapsed" />
+                            <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="True" Margin="9,0,0,0"
+                                              VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="2" Text="{TemplateBinding InputGestureText}" Foreground="{StaticResource TextMutedBrush}"
+                                       FontSize="12" Margin="24,0,0,0" VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource PressedBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Tick" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="IconHost" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.4" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="MenuItem" BasedOn="{StaticResource DarkMenuItem}" />
+
+    <Style x:Key="MenuLine" TargetType="Separator">
+        <Setter Property="OverridesDefaultStyle" Value="True" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Separator">
+                    <Border Height="1" Margin="12,5" Background="{StaticResource LineBrush}" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="Separator" BasedOn="{StaticResource MenuLine}" />
+
+    <!-- the text boxes' own menu: Cut, Copy, Paste, Select all, in the app's style (not Windows' grey one) -->
+    <ContextMenu x:Key="TextMenu" x:Shared="False" Style="{StaticResource DarkMenu}">
+        <MenuItem Header="Cu_t" Command="ApplicationCommands.Cut" Style="{StaticResource DarkMenuItem}"
+                  CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
+            <MenuItem.Icon>
+                <TextBlock FontFamily="{StaticResource IconFont}" FontSize="12" Foreground="{StaticResource TextDimBrush}" Text="&#xE8C6;" />
+            </MenuItem.Icon>
+        </MenuItem>
+        <MenuItem Header="_Copy" Command="ApplicationCommands.Copy" Style="{StaticResource DarkMenuItem}"
+                  CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
+            <MenuItem.Icon>
+                <TextBlock FontFamily="{StaticResource IconFont}" FontSize="12" Foreground="{StaticResource TextDimBrush}" Text="&#xE8C8;" />
+            </MenuItem.Icon>
+        </MenuItem>
+        <MenuItem Header="_Paste" Command="ApplicationCommands.Paste" Style="{StaticResource DarkMenuItem}"
+                  CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
+            <MenuItem.Icon>
+                <TextBlock FontFamily="{StaticResource IconFont}" FontSize="12" Foreground="{StaticResource TextDimBrush}" Text="&#xE77F;" />
+            </MenuItem.Icon>
+        </MenuItem>
+        <Separator Style="{StaticResource MenuLine}" />
+        <MenuItem Header="Select _all" Command="ApplicationCommands.SelectAll" Style="{StaticResource DarkMenuItem}"
+                  CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
+            <MenuItem.Icon>
+                <TextBlock FontFamily="{StaticResource IconFont}" FontSize="12" Foreground="{StaticResource TextDimBrush}" Text="&#xE8B3;" />
+            </MenuItem.Icon>
+        </MenuItem>
+    </ContextMenu>
+
     <!-- ===== Fields ===== -->
     <Style x:Key="Field" TargetType="TextBox">
+        <Setter Property="ContextMenu" Value="{StaticResource TextMenu}" />
         <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
         <Setter Property="Background" Value="{StaticResource Panel2Brush}" />
         <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
@@ -330,6 +450,7 @@
 
     <!-- (1.4.0) a box for a message: several lines, wraps, scrolls once it is taller than it may grow -->
     <Style x:Key="AreaField" TargetType="TextBox">
+        <Setter Property="ContextMenu" Value="{StaticResource TextMenu}" />
         <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
         <Setter Property="Background" Value="{StaticResource Panel2Brush}" />
         <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
@@ -379,6 +500,7 @@
 
     <!-- (1.4.0) a bare text box, for typing inside something that draws its own frame (the To box's chips) -->
     <Style x:Key="BareField" TargetType="TextBox">
+        <Setter Property="ContextMenu" Value="{StaticResource TextMenu}" />
         <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderThickness" Value="0" />

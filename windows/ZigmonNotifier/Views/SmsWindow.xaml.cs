@@ -17,13 +17,17 @@ namespace ZigmonNotifier.Views;
 /// and Reply (inline, with the character and SMS-part counter), Copy, Dismiss. Further SMS
 /// from the same person join this card. Shown on top without taking the keyboard, unless the
 /// user asked for it (a Stream Deck key) or chose "Bring to front".
+/// (1.4.1) It follows the Alert window settings as the alert cards do - "Close by itself after"
+/// (never while an answer is being written or sent), "Show alerts on", "Bring to front" - with the
+/// same code (CardMotion, AutoCloseClock, AlertManager); and has a right-click menu.
 /// </summary>
 public partial class SmsWindow : Window, IStackCard
 {
     private readonly AppController _app;
     private readonly DispatcherTimer _clock;
     private readonly List<SmsMessage> _messages = new();
-    private DateTimeOffset _shownAt = DateTimeOffset.UtcNow;
+    private readonly AutoCloseClock _closeClock = new(DateTimeOffset.UtcNow);
+    private bool _menuOpen;
     private bool _shown;
     private bool _sending;
     private bool _sent;
@@ -61,17 +65,25 @@ public partial class SmsWindow : Window, IStackCard
         };
         Closed += (_, _) => _clock.Stop();
         SourceInitialized += (_, _) => Native.MoveWindow(this, (int)Math.Round(Left * TargetScale), (int)Math.Round(Top * TargetScale));
-        MouseEnter += (_, _) => _shownAt = DateTimeOffset.UtcNow;
+        // reading it: the auto-close waits, and starts again when the mouse leaves
+        MouseEnter += (_, _) => _closeClock.Restart(DateTimeOffset.UtcNow);
+        MouseLeave += (_, _) => _closeClock.Restart(DateTimeOffset.UtcNow);
+        // the right-click menu (and Shift+F10 / the Menu key while the card has the keyboard)
+        Root.ContextMenu = Menus.New();
+        Root.ContextMenuOpening += OnMenu;
     }
+
+    /// <summary>What holds the card open now (Alert settings → "Close by itself after" waits for it).</summary>
+    internal CardHold Hold => AutoCloseClock.SmsHold(IsMouseOver, IsReplying, ReplyBox.Text, _sending, _menuOpen);
 
     /// <summary>Another SMS from the same person: it joins this card.</summary>
     internal void Add(SmsMessage m)
     {
-        if (m.Id.Length > 0 && _messages.Any(x => x.Id == m.Id)) { _shownAt = DateTimeOffset.UtcNow; return; }
+        if (m.Id.Length > 0 && _messages.Any(x => x.Id == m.Id)) { _closeClock.Restart(DateTimeOffset.UtcNow); return; }
         _messages.Add(m);
         _messages.Sort((a, b) => a.At.CompareTo(b.At));
         if (_messages.Count > 20) _messages.RemoveAt(0);
-        _shownAt = DateTimeOffset.UtcNow;
+        _closeClock.Restart(DateTimeOffset.UtcNow); // a new SMS joined: the whole time again
         if (_sent) ShowFeedback(null, false); // a new message after a reply: the card is about it now
         _sent = false;
         Fill();
@@ -139,52 +151,28 @@ public partial class SmsWindow : Window, IStackCard
         var now = DateTimeOffset.UtcNow;
         When.Text = "· " + TimeText.Ago(Latest.At, now);
         When.ToolTip = Latest.At.ToLocalTime().ToString("F", CultureInfo.CurrentCulture);
-        // the alerts' "close by itself" - but never while it is being answered or read
-        int after = _app.Settings.AutoCloseSeconds;
-        if (after > 0 && !IsReplying && !_sending && !IsMouseOver && !IsKeyboardFocusWithin
-            && now - _shownAt > TimeSpan.FromSeconds(Math.Max(after, 30)))
-            Dismiss();
+        // Alert settings → "Close by itself after", as the alert cards - but never while the mouse is
+        // on it, an answer is being written or sent, or its menu is open (each starts the time again)
+        if (_closeClock.ShouldClose(now, _app.Settings.AutoCloseSeconds, Hold)) Dismiss();
     }
 
     // ---- showing, moving, leaving (as the alert cards) -------------------------------------
 
     internal void Appear(double left, double top, bool takeFocus, bool asked)
     {
-        Left = left + 56;
-        Top = top;
-        ShowActivated = takeFocus;
-        Show();
-        Left = left + 56;
-        Top = top;
+        CardMotion.SlideIn(this, Root, left, top, takeFocus);
         _shown = true;
+        _closeClock.Restart(DateTimeOffset.UtcNow);
         _clock.Start();
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        BeginAnimation(LeftProperty, new DoubleAnimation(left, TimeSpan.FromMilliseconds(320)) { EasingFunction = ease });
-        Root.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(220)));
         Attention(takeFocus, asked);
     }
 
-    public void MoveTo(double left, double top)
-    {
-        if (!_shown)
-        {
-            Left = left;
-            Top = top;
-            return;
-        }
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        if (Math.Abs(Top - top) > 0.5)
-            BeginAnimation(TopProperty, new DoubleAnimation(top, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
-    }
+    public void MoveTo(double left, double top) => CardMotion.MoveTo(this, _shown, left, top);
 
     internal void Attention(bool takeFocus, bool asked)
     {
         if (!asked) Native.Flash(this);
-        var grow = new DoubleAnimation(1, 1.4, TimeSpan.FromMilliseconds(900)) { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }, RepeatBehavior = new RepeatBehavior(2) };
-        var fade = new DoubleAnimation(0.9, 0, TimeSpan.FromMilliseconds(900)) { RepeatBehavior = new RepeatBehavior(2) };
-        PulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
-        PulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
-        Pulse.BeginAnimation(OpacityProperty, fade);
+        CardMotion.Pulse(Pulse, PulseScale, 1.4);
         if (takeFocus) TakeFocus(IsReplying ? ReplyBox : ReplyButton.Visibility == Visibility.Visible ? ReplyButton : DismissButton);
     }
 
@@ -201,10 +189,43 @@ public partial class SmsWindow : Window, IStackCard
         if (IsClosing) return;
         IsClosing = true;
         _clock.Stop();
-        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(170));
-        fade.Completed += (_, _) => Close();
-        BeginAnimation(LeftProperty, new DoubleAnimation(Left + 40, TimeSpan.FromMilliseconds(170)));
-        Root.BeginAnimation(OpacityProperty, fade);
+        CardMotion.SlideOut(this, Root);
+    }
+
+    // ---- the right-click menu (1.4.1) --------------------------------------------------------
+
+    private void OnMenu(object sender, ContextMenuEventArgs e)
+    {
+        // the reply box has its own (Cut, Copy, Paste, Select all)
+        if (e.OriginalSource is DependencyObject d && IsWithin(d, ReplyBox)) return;
+        if (IsClosing) { e.Handled = true; return; }
+        var menu = Menus.New();
+        bool canReply = ReplyButton.Visibility == Visibility.Visible || IsReplying;
+        if (canReply)
+            menu.Items.Add(Menus.Item("_Reply", "\uE97A", () =>
+            {
+                if (IsReplying) TakeFocus(ReplyBox);
+                else OnReply(this, new RoutedEventArgs());
+            }));
+        menu.Items.Add(Menus.Item("_Copy text", "\uE8C8", () => OnCopy(this, new RoutedEventArgs())));
+        if (_app.Sms.Read)
+            menu.Items.Add(Menus.Item("_Open in Messages", "\uE8F2", () => OnOpenThread(this, new RoutedEventArgs())));
+        menu.Items.Add(Menus.Line());
+        menu.Items.Add(Menus.Item("_Dismiss", "\uE711", Dismiss, enabled: !_sending, gesture: "Esc"));
+        menu.Opened += (_, _) => _menuOpen = true;
+        menu.Closed += (_, _) =>
+        {
+            _menuOpen = false;
+            _closeClock.Restart(DateTimeOffset.UtcNow);
+        };
+        Menus.Open(menu, Root, e);
+    }
+
+    private static bool IsWithin(DependencyObject d, DependencyObject ancestor)
+    {
+        for (DependencyObject? x = d; x is not null; x = x is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(x) : LogicalTreeHelper.GetParent(x))
+            if (ReferenceEquals(x, ancestor)) return true;
+        return false;
     }
 
     // ---- buttons -------------------------------------------------------------------------
@@ -235,6 +256,7 @@ public partial class SmsWindow : Window, IStackCard
         ReadButtons.Visibility = Visibility.Collapsed;
         ReplyButtons.Visibility = Visibility.Visible;
         UpdateCounter();
+        _closeClock.Restart(DateTimeOffset.UtcNow);
         TakeFocus(ReplyBox);
     }
 
@@ -245,10 +267,14 @@ public partial class SmsWindow : Window, IStackCard
         ReplyPanel.Visibility = Visibility.Collapsed;
         ReplyButtons.Visibility = Visibility.Collapsed;
         ReadButtons.Visibility = Visibility.Visible;
-        _shownAt = DateTimeOffset.UtcNow;
+        _closeClock.Restart(DateTimeOffset.UtcNow);
     }
 
-    private void OnReplyChanged(object sender, TextChangedEventArgs e) => UpdateCounter();
+    private void OnReplyChanged(object sender, TextChangedEventArgs e)
+    {
+        UpdateCounter();
+        _closeClock.Restart(DateTimeOffset.UtcNow); // typing: the whole time again (and never while there are words in it)
+    }
 
     private void UpdateCounter()
     {

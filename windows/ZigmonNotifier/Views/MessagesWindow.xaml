@@ -16,7 +16,7 @@
 
         <!-- one conversation in the list on the left -->
         <DataTemplate x:Key="ConversationTemplate">
-            <Grid Margin="10,9,12,9">
+            <Grid Margin="10,9,12,9" Opacity="{Binding RowOpacity}" ToolTip="{Binding RowTip}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
@@ -111,6 +111,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
                 <Grid Margin="20,20,16,14">
@@ -143,7 +144,8 @@
                          Background="Transparent" BorderThickness="0" Padding="0,0,0,6" Foreground="{StaticResource TextBrush}"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="True"
                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel"
-                         SelectionChanged="OnPick" />
+                         SelectionChanged="OnPick" PreviewMouseRightButtonDown="OnListRightDown" PreviewKeyDown="OnListKey"
+                         ContextMenuOpening="OnListMenu" />
 
                 <StackPanel x:Name="ListEmpty" Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="26" Visibility="Collapsed">
                     <TextBlock x:Name="ListEmptyGlyph" Style="{StaticResource Glyph}" FontSize="28" Foreground="{StaticResource TextMutedBrush}" Text="&#xE8BD;" />
@@ -151,7 +153,15 @@
                     <TextBlock x:Name="ListEmptyBody" Style="{StaticResource Lede}" FontSize="12.5" TextAlignment="Center" MaxWidth="240" Margin="0,4,0,0" />
                 </StackPanel>
 
-                <Border Grid.Row="3" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="18,10,10,10">
+                <!-- (1.4.1) what was deleted on this computer, and the way back -->
+                <Border x:Name="DeletedBar" Grid.Row="3" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0"
+                        Padding="18,8,14,8" Visibility="Collapsed">
+                    <CheckBox x:Name="ShowDeletedBox" Style="{StaticResource Tick}" FontSize="12.5" Foreground="{StaticResource TextDimBrush}"
+                              Click="OnShowDeleted" Content="Show _deleted conversations"
+                              ToolTip="Deleted here, on this computer only. ZIGMon keeps its SMS log; an administrator can clear it in ZIGMon." />
+                </Border>
+
+                <Border Grid.Row="4" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="18,10,10,10">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
