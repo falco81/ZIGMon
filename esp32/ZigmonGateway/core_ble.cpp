@@ -2,6 +2,7 @@
 #include "core_ble.h"
 
 #include <NimBLEDevice.h>
+#include "core_nimble.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -30,7 +31,7 @@ static void task(void*) {
 bool begin() {
   if (g_ok) return true;
   NimBLEDevice::init("");                // no advertising name: we are a central only
-  NimBLEDevice::setPower(ESP_PWR_LVL_P9);  // max TX power; drawers are often behind wood
+  nb::maxPower();                        // max TX power; drawers are often behind wood
   g_q = xQueueCreate(GW_BLE_QUEUE, sizeof(Job*));
   if (!g_q) return false;
   // Not pinned: works on the single-core C3 and the dual-core ESP32/S3 alike.

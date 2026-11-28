@@ -40,7 +40,7 @@ logu, JSON); bez PSRAM použije vnitřní RAM.
 
    | Název ve Správci knihoven | Verze | Proč |
    |---|---|---|
-   | **NimBLE-Arduino** od h2zero | **1.4.3** (jakákoli 1.4.x) | BLE. **Ne 2.x** – má jiné API. |
+   | **NimBLE-Arduino** od h2zero | **2.x** (aktuální) nebo **1.4.x** | BLE. Funguje s oběma – rozdílná volání řeší `core_nimble.h`. |
    | **ArduinoJson** od Benoit Blanchon | **7.4.2** (jakákoli 7.x) | JSON s limity a filtry |
 
    Ostatní je součástí jádra (WiFi, Preferences, ESPmDNS, mbedTLS, esp_https_server,
@@ -211,7 +211,7 @@ restartuje se jako nová. V ZIGMonu bránu odeberte a spárujte znovu.
 |---|---|
 | Sériový monitor mlčí | Jiný USB port, než odpovídá *USB CDC On Boot* (kap. 2); rychlost 115200. |
 | „Sketch too big“ | Schéma oddílů s aplikací 3 MB (kap. 2). |
-| Chyby kompilace NimBLE | Je nainstalované NimBLE-Arduino 2.x – nainstalujte 1.4.3. |
+| Chyby kompilace NimBLE (`getServices`, `getDevice`…) | Starý firmware 1.0.0 s NimBLE-Arduino 2.x – použijte tento firmware, umí 1.4.x i 2.x. |
 | `httpd_req_async_handler_begin` neznámé | Velmi staré jádro: na začátek `gw_config.h` `#define GW_HTTPD_ASYNC 0`. |
 | `esp_crt_bundle.h` chybí | Jádro bez balíku certifikátů: `#define GW_YEELOCK_CLOUD 0` v `yeelock_cloud.h` (ruční cesta zůstane). |
 | Prohlížeč hlásí 431 | Moc cookies pro adresu brány: otevřete ji přes IP nebo v anonymním okně. |

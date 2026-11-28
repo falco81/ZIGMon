@@ -39,7 +39,7 @@ check() {  # check <label> <extra defines...>
   local label="$1"; shift
   for f in "$sketch"/*.cpp "$sketch"/ZigmonGateway.ino; do
     if ! "$CXX" -std=gnu++17 -fsyntax-only $WARN -Werror "$@" \
-        -I"$here/stubs" -I"$sketch" -x c++ -include Arduino.h "$f" 2>"$out/syntax.log"; then
+        ${STUBS_FIRST:+-I"$STUBS_FIRST"} -I"$here/stubs" -I"$sketch" -x c++ -include Arduino.h "$f" 2>"$out/syntax.log"; then
       echo "FAIL [$label] $(basename "$f")"
       cat "$out/syntax.log"
       fails=$((fails + 1))
@@ -54,6 +54,9 @@ done
 # The optional builds: no async long poll (IDF < 5.1), no cloud import.
 check "ESP32S3, GW_HTTPD_ASYNC=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_HTTPD_ASYNC=0
 check "ESP32S3, GW_YEELOCK_CLOUD=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_YEELOCK_CLOUD=0
+# NimBLE-Arduino 2.x (what the Library Manager installs today) as well as 1.4
+STUBS_FIRST="$here/stubs-nimble2" check "ESP32S3, NimBLE-Arduino 2.x" $base -DCONFIG_IDF_TARGET_ESP32S3=1
+STUBS_FIRST="$here/stubs-nimble2" check "ESP32, NimBLE-Arduino 2.x" $base -DCONFIG_IDF_TARGET_ESP32=1
 # The module example in README.md ("Writing a new module") must compile too.
 python3 - "$here/../README.md" "$out/mod_example.cpp" <<'PY'
 import re, sys

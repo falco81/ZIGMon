@@ -8,10 +8,11 @@
 // reverse engineering. A lock needs no pairing; what authenticates a command is the lock's
 // `ble_sign_key` (from the Yeelock cloud), which signs every packet with HMAC-SHA1.
 //
-// NimBLE-Arduino 1.4.x API (pinned: 2.x renamed the scan and client calls).
+// NimBLE-Arduino 1.4.x or 2.x: the calls that differ go through core_nimble.h.
 #include "mod_yeelock.h"
 
 #include <NimBLEDevice.h>
+#include "core_nimble.h"
 #include <Preferences.h>
 
 #include "freertos/FreeRTOS.h"
@@ -775,7 +776,7 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
       rssi = f.rssi;
     }
     NimBLEClient* cl = NimBLEDevice::createClient();
-    cl->setConnectTimeout(lc.connS);  // seconds in NimBLE-Arduino 1.4 (ms in 2.x)
+    nb::connectTimeout(cl, lc.connS);  // seconds in NimBLE-Arduino 1.4, ms in 2.x
     NimBLEAddress addr(std::string(lc.addr), lc.addrType);
     if (!cl->connect(addr)) {
       NimBLEDevice::deleteClient(cl);
@@ -793,8 +794,8 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
     if (bs) {
       NimBLERemoteCharacteristic* bc = bs->getCharacteristic(NimBLEUUID(kUuidBattChr));
       if (bc && bc->canRead()) {
-        std::string v = bc->readValue();  // NimBLEAttValue in 1.4 converts to std::string
-        if (!v.empty()) battery = (uint8_t)v[0];
+        NimBLEAttValue v = bc->readValue();
+        if (v.length() > 0) battery = v.data()[0];
       }
     }
 
@@ -804,10 +805,8 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
     } else {
       NimBLERemoteCharacteristic *cmd = nullptr, *ntf = nullptr;
       NimBLEUUID uCmd(kUuidCmd), uNtf(kUuidNotify);
-      std::vector<NimBLERemoteService*>* svcs = cl->getServices(true);
-      for (NimBLERemoteService* s : *svcs) {
-        std::vector<NimBLERemoteCharacteristic*>* chs = s->getCharacteristics(true);
-        for (NimBLERemoteCharacteristic* c : *chs) {
+      for (NimBLERemoteService* s : nb::deref(cl->getServices(true))) {
+        for (NimBLERemoteCharacteristic* c : nb::deref(s->getCharacteristics(true))) {
           if (c->getUUID() == uCmd) cmd = c;
           else if (c->getUUID() == uNtf) ntf = c;
         }
@@ -1299,12 +1298,13 @@ static bool bleScan(Yeelock* self, uint32_t seconds, const char* wantSn, Found* 
   scan->setActiveScan(true);   // the name is often only in the scan response
   scan->setInterval(45);
   scan->setWindow(30);
-  NimBLEScanResults res = scan->start(seconds, false);  // blocking in 1.4
+  NimBLEScanResults res = nb::scanFor(scan, seconds);  // blocking, in 1.4 and 2.x
   bool got = false;
   Found tmp[MAX_FOUND];
   size_t nt = 0;
   for (int i = 0; i < (int)res.getCount(); i++) {
-    NimBLEAdvertisedDevice d = res.getDevice(i);
+    auto&& dev = res.getDevice(i);  // a copy in 1.4, a pointer in 2.x
+    auto& d = nb::deref(dev);
     if (!d.haveName()) continue;
     std::string nm = d.getName();
     if (nm.size() < 4 || nm.compare(0, 3, "EL_") != 0) continue;

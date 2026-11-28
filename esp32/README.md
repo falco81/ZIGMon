@@ -48,7 +48,7 @@ is a BLE device and NimBLE is a BLE-only stack. The firmware uses the PSRAM for 
 
    | Library Manager name | Version | Why |
    |---|---|---|
-   | **NimBLE-Arduino** by h2zero | **1.4.3** (any 1.4.x) | BLE. **Not 2.x**: its scan and client API changed. |
+   | **NimBLE-Arduino** by h2zero | **2.x** (the current one) or **1.4.x** | BLE. Both work: the calls that differ go through `core_nimble.h`. |
    | **ArduinoJson** by Benoit Blanchon | **7.4.2** (any 7.x) | JSON with size caps and filters |
 
    Everything else comes with the core: WiFi, Preferences, ESPmDNS, mbedTLS,
@@ -229,7 +229,7 @@ and the certificate, then reboots as new. In ZIGMon, remove the gateway and pair
 |---|---|
 | Serial monitor silent | Wrong USB port for the *USB CDC On Boot* setting (section 2); baud 115200. |
 | "Sketch too big" | Partition scheme with a 3 MB app slot (section 2). |
-| NimBLE compile errors (`setConnectTimeout`, `getScan`...) | NimBLE-Arduino 2.x installed: install 1.4.3. |
+| NimBLE compile errors (`getServices`, `getDevice`...) | An old firmware (1.0.0) with NimBLE-Arduino 2.x: use this firmware, which takes 1.4.x and 2.x. |
 | `httpd_req_async_handler_begin` not declared | Very old core (ESP-IDF < 5.1): add `#define GW_HTTPD_ASYNC 0` at the top of `gw_config.h`; ZIGMon then polls instead of long polling. |
 | `esp_crt_bundle.h` not found / `esp_crt_bundle_attach` undefined | The core lacks the certificate bundle: `#define GW_YEELOCK_CLOUD 0` in `yeelock_cloud.h` (the manual and yeehack ways remain). |
 | Browser says 431 / "header too large" | Too many cookies for the gateway's address: open it by IP or in a private window. |
@@ -356,7 +356,7 @@ the cloud request's form encoding, the CLI tokenizer and line editor, the replay
 event ring, sessions and the login throttle) against a vendored SHA-256/SHA-1, asserting the
 vectors of `PROTOCOL.md` section 7; then it syntax-checks every source file for the S3, the
 ESP32 and the C3 against the stub headers in `tests/stubs/` (Arduino core 3.x, ESP-IDF 5,
-mbedTLS 3, NimBLE-Arduino 1.4, ArduinoJson 7); then it checks that `web_assets.h` is current and
+mbedTLS 3, NimBLE-Arduino 1.4 and 2.x, ArduinoJson 7); then it checks that `web_assets.h` is current and
 that the served JavaScript parses.
 
 Source map: `core_*` is the core (config, net, crypto, cert, https, auth, pairing, events, CLI,
