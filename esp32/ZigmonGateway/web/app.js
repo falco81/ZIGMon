@@ -153,6 +153,8 @@
   function badge(text, kind) { return h('span.badge.' + (kind || 'plain'), text); }
   function banner(kind, ic, ...kids) { return h('div.banner.' + kind, icon(ic), h('div', kids)); }
   function section(title, ...right) { return h('div.section', h('h3', title), h('div.grow'), right); }
+  // (1.0.2) A card's actions: pinned to its foot, the primary one bottom-right.
+  function foot(...kids) { return h('div.card-foot', kids); }
   function kv(pairs) {
     const dl = h('dl.kv');
     for (const [k, v] of pairs) if (v !== undefined && v !== null && v !== '') add(dl, [h('dt', k), h('dd', v)]);
@@ -434,30 +436,32 @@
     const o = await api('/overview');
     setTitle('Overview', badge(o.wifi.connected ? 'Online' : 'Offline', o.wifi.connected ? 'ok' : 'crit'));
     const g = o.gateway, w = o.wifi, z = o.zigmon;
-    const cards = h('div.grid');
+    const cards = h('div.grid.g4');
     add(cards, [
-      h('div.card', h('h2', icon('chip'), g.name), kv([['Model', g.model.toUpperCase()], ['Firmware', g.fw], ['Up', dur(g.uptime)],
-        ['Free heap', bytes(g.heap)], ['PSRAM', g.psram ? 'yes' : 'no'], ['ID', h('span.mono', g.id)]])),
+      h('div.card.link', { onclick: () => { location.hash = '#/system'; } }, h('h2', icon('chip'), g.name), kv([['Model', g.model.toUpperCase()], ['Firmware', g.fw], ['Up', dur(g.uptime)],
+        ['Free heap', bytes(g.heap)], ['PSRAM', g.psram ? 'yes' : 'no'], ['ID', h('span.mono', g.id)]]), footLink('System, memory, log')),
       h('div.card.link', { onclick: () => { location.hash = '#/wifi'; } },
         h('h2', icon('wifi'), 'Wi-Fi', h('span.right', badge(w.connected ? 'Connected' : w.configured ? 'Connecting' : 'Not set', w.connected ? 'ok' : 'warn'))),
         w.connected ? h('div.row', h('div.big', w.ssid), h('div.spacer'), bars(w.rssi)) : h('div.dim', w.configured ? 'Joining "' + w.ssid + '"...' : 'Use the CLI: wifi set "<ssid>" <password>'),
         h('div', { style: 'height:10px' }),
-        kv([['IP', w.ip && h('span.mono', w.ip)], ['Signal', w.connected ? w.rssi + ' dBm' : ''], ['Name', w.hostname + '.local'], ['Address', w.dhcp ? 'DHCP' : 'static']])),
+        kv([['IP', w.ip && h('span.mono', w.ip)], ['Signal', w.connected ? w.rssi + ' dBm' : ''], ['Name', w.hostname + '.local'], ['Address', w.dhcp ? 'DHCP' : 'static']]),
+        footLink('Network and address')),
       h('div.card.link', { onclick: () => { location.hash = '#/zigmon'; } },
         h('h2', icon('link'), 'ZIGMon', h('span.right', badge(z.paired ? 'Paired' : 'Not paired', z.paired ? 'ok' : 'warn'))),
         z.paired ? h('div', h('div.big', z.name || 'ZIGMon'), h('div.dim.small', 'controls this gateway')) :
-          h('div', h('div.dim', 'Pair this gateway with ZIGMon to control its modules from your dashboard.'), h('div', { style: 'height:12px' }),
-            h('button.primary', { onclick: (e) => { e.stopPropagation(); location.hash = '#/zigmon'; } }, icon('link'), 'Pair with ZIGMon'))),
+          h('div.dim', 'Pair this gateway with ZIGMon to control its modules from your dashboard.'),
+        z.paired ? footLink('Pairing and fingerprint') : foot(h('button.primary', { onclick: (e) => { e.stopPropagation(); location.hash = '#/zigmon'; } }, icon('link'), 'Pair with ZIGMon'))),
       timeCard(o.time),
     ]);
     page.appendChild(cards);
     page.appendChild(section('Modules'));
-    const mods = h('div.grid');
+    const nm = o.modules.length;
+    const mods = h(nm % 3 === 0 || nm >= 5 ? 'div.grid.g3' : 'div.grid.g2');   // no empty third column
     for (const m of o.modules) {
       const ov = m.overview || {};
       add(mods, h('div.card.link', { onclick: () => { location.hash = '#/m/' + m.id; } },
         h('h2', icon(m.icon), m.name, h('span.right', badge(ov.level === 'ok' ? 'OK' : ov.level === 'crit' ? 'Attention' : ov.level === 'warn' ? 'Check' : 'Set up', ov.level || 'info'))),
-        h('div', ov.text || ''), h('div.dim.small', 'version ' + m.version)));
+        h('div', ov.text || ''), footLink('version ' + m.version)));
     }
     if (!o.modules.length) mods.appendChild(h('div.empty', 'No modules in this firmware.'));
     page.appendChild(mods);
@@ -467,12 +471,14 @@
     }
     startPoll(() => { if (token === S.pageToken) render(); }, 10000);
   }
+  function footLink(text) { return h('div.card-foot.between', { style: 'padding-top:14px' }, h('span.dim.small', text), h('span.dim.small', 'Open ›')); }
   function timeCard(t) {
-    const c = h('div.card', h('h2', icon('clock'), 'Time', h('span.right', badge(t.set ? 'Set' : 'Not set', t.set ? 'ok' : 'warn'))));
-    if (t.set) add(c, [h('div.big', fmtTime(t.now, false)), h('div.dim.small', fmtDate(t.now) + ' (from NTP or ZIGMon)')]);
+    const c = h('div.card' + (t.set ? '.link' : ''), { onclick: t.set ? () => { location.hash = '#/net'; } : null },
+      h('h2', icon('clock'), 'Time', h('span.right', badge(t.set ? 'Set' : 'Not set', t.set ? 'ok' : 'warn'))));
+    if (t.set) add(c, [h('div.big', fmtTime(t.now, false)), h('div.dim.small', fmtDate(t.now) + ' (from NTP or ZIGMon)'), footLink('Time zone and NTP')]);
     else {
       const b = h('button', { onclick: () => withBusy(b, async () => { await api('/system/time', { unix: Math.floor(Date.now() / 1000) }); toast('Clock set', 'ok'); render(); }) }, icon('clock'), "Use this browser's time");
-      add(c, [h('div.dim', 'Yeelock needs the time. NTP sets it when there is internet; ZIGMon sets it when it connects.'), h('div', { style: 'height:12px' }), b]);
+      add(c, [h('div.dim', 'Yeelock needs the time. NTP sets it when there is internet; ZIGMon sets it when it connects.'), foot(b)]);
     }
     return c;
   }
@@ -498,6 +504,7 @@
 
     const nets = h('div.list');
     nets.hidden = true;
+    const netsHint = h('div.empty', icon('wifi'), 'Scan to list the Wi-Fi networks in range; pick one to fill in its name.');
     const scanBtn = h('button', { onclick: () => scan() }, icon('search'), 'Scan');
     async function scan() {
       await withBusy(scanBtn, async () => {
@@ -512,6 +519,7 @@
     function showNets(list) {
       nets.textContent = '';
       nets.hidden = false;
+      netsHint.hidden = true;
       if (!list.length) nets.appendChild(h('div.item', h('span.dim', 'No networks found')));
       for (const n of list) {
         add(nets, h('div.item.pick', { onclick: () => { ssid.value = n.ssid; pass.value = ''; pass.placeholder = n.secure ? 'Wi-Fi password' : 'open network'; pass.focus(); } },
@@ -522,8 +530,8 @@
     const save = h('button.primary', { type: 'submit' }, 'Save and connect');
     const form = h('form.card', h('h2', icon('wifi'), 'Network'),
       h('label.field', h('span', 'Network name (SSID)'), ssid), h('label.field', h('span', 'Password'), pass),
-      h('div.help', { style: 'margin:-4px 0 14px' }, 'The address (DHCP or static), DNS and the radio are on the ', h('a', { href: '#/net' }, 'Network'), ' page.'),
-      h('div.row.end', save));
+      h('div.help', { style: 'margin:-6px 0 0' }, 'The address (DHCP or static), DNS and the radio are on the ', h('a', { href: '#/net' }, 'Network'), ' page.'),
+      foot(save));
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const body = { ssid: ssid.value, password: pass.value };
@@ -537,10 +545,10 @@
       });
     });
     if (w.pending && w.pending.active) watchPending(w.pending, null);
-    add(page, h('div.grid.two',
-      h('div.card', h('h2', icon('wifi'), 'Now'), kv([['Network', w.ssid || 'not set'], ['Status', w.connected ? 'connected' : 'not connected'], ['IP', w.ip], ['Signal', w.connected ? w.rssi + ' dBm' : ''], ['Name', w.hostname + '.local'], ['Address', w.dhcp ? 'DHCP' : 'static']])),
+    add(page, h('div.grid.g2',
+      h('div.card', h('h2', icon('wifi'), 'Now', h('span.right', w.connected ? bars(w.rssi) : null)), kv([['Network', w.ssid || 'not set'], ['Status', w.connected ? 'connected' : 'not connected'], ['IP', w.ip], ['Signal', w.connected ? w.rssi + ' dBm' : ''], ['Name', w.hostname + '.local'], ['Address', w.dhcp ? 'DHCP' : 'static']])),
       form));
-    add(page, [section('Networks around', scanBtn), nets]);
+    add(page, [section('Networks around', scanBtn), netsHint, nets]);
   }
 
   // ---- safe apply (1.0.2): a network change is tried and reverted after 60 s unless connected ------------
@@ -623,7 +631,7 @@
     const dns1 = textIn(cfg.dns1, { placeholder: '1.1.1.1', inputmode: 'decimal' });
     const dns2 = textIn(cfg.dns2, { placeholder: 'optional, e.g. 8.8.8.8', inputmode: 'decimal' });
     const dnsBox = h('div', h('div.inline', fld('DNS 1', dns1), fld('DNS 2', dns2)));
-    const dnsHelp = h('div.help', { style: 'margin:-6px 0 12px' });
+    const dnsHelp = h('div.help', { style: 'margin:0 0 14px' });
     const dnsMode = segmented([['auto', 'Automatic'], ['manual', 'Manual']], cfg.dns_mode, (v) => { dnsBox.hidden = v !== 'manual'; drawDnsHelp(); });
     function drawDnsHelp() {
       dnsHelp.textContent = dnsMode.value === 'manual' ? (mode.value === 'dhcp' ? 'These replace the DNS servers DHCP hands out.' : '') :
@@ -662,24 +670,24 @@
 
     // -- status
     const stats = (pairs) => h('div.stats', pairs.filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => h('div.stat', h('span', k), h('b', v))));
-    const now = h('div.card.wide', h('h2', icon('globe'), 'Now', h('span.right', bars(st.rssi))),
+    const now = h('div.card', h('h2', icon('globe'), 'Now', h('span.right', bars(st.rssi))),
       stats([['IP address', st.ip && h('span.mono', st.ip)], ['Mask', st.mask && h('span.mono', st.mask)], ['Router', st.gw && h('span.mono', st.gw)],
         ['DNS', st.dns1 && h('span.mono', st.dns1 + (st.dns2 ? ', ' + st.dns2 : ''))], ['Wi-Fi', st.ssid], ['Signal', st.connected ? st.rssi + ' dBm' : 'not connected'],
         ['Channel', st.channel], ['Access point', st.bssid && h('span.mono', st.bssid)], ['MAC', st.mac && h('span.mono', st.mac)],
         ['TX power', st.tx_dbm ? st.tx_dbm + ' dBm' : ''], ['Power save', st.connected ? (st.sleep ? 'on' : 'off') : '']]));
 
     add(page, now);
-    add(page, h('div.grid.two',
-      h('div.card', h('h2', icon('link'), 'Address and DNS'),
-        h('div.field', h('span.lbl', 'Address'), mode.el), staticBox,
-        h('div.field', h('span.lbl', 'DNS servers'), dnsMode.el), dnsHelp, dnsBox),
-      h('div.card', h('h2', icon('chip'), 'Name and radio'),
-        fld('Hostname', host, cfg.hostname + '.local - a-z, 0-9 and -'),
-        fld('Wi-Fi TX power', tx, 'Lower it only if the router is close; less power, less range.'),
-        switchFld(ps, 'Wi-Fi power save', n.sleep_forced ? 'Off is stored, but BLE is running: power save stays on until a reboot (BLE needs it).' : 'Off answers a little faster but uses more power. BLE turns it on while it runs.'),
-        switchFld(rd, 'Redirect http:// to https://', 'A small server on port 80 that sends browsers to HTTPS. Off frees its memory.')),
-      h('div.card.savebar', h('div.help', { style: 'margin:0 0 12px' }, 'Address, DNS and TX power changes are tried first: the gateway keeps them only if it is connected again within 60 s.'),
-        h('div.row.end', saveNet))));
+    add(page, [section('Settings'), h('div.card',
+      h('div.split',
+        h('div', h('h2', icon('link'), 'Address and DNS'),
+          h('div.field', h('span.lbl', 'Address'), mode.el), staticBox,
+          h('div.field', { style: 'margin-bottom:8px' }, h('span.lbl', 'DNS servers'), dnsMode.el), dnsHelp, dnsBox),
+        h('div', h('h2', icon('chip'), 'Name and radio'),
+          h('div.inline.stack-narrow', fld('Hostname', host, cfg.hostname + '.local - a-z, 0-9 and -'),
+            fld('Wi-Fi TX power', tx, 'Lower only if the router is close.')),
+          switchFld(ps, 'Wi-Fi power save', n.sleep_forced ? 'Off is stored, but BLE is running: power save stays on until a reboot (BLE needs it).' : 'Off answers a little faster but uses more power. BLE turns it on while it runs.'),
+          switchFld(rd, 'Redirect http:// to https://', 'A small server on port 80 that sends browsers to HTTPS. Off frees its memory.'))),
+      h('div.card-foot.between', h('div.help', 'Address, DNS and TX power changes are tried first: the gateway keeps them only if it is connected again within 60 s.'), saveNet))]);
 
     // -- time
     const ts = t.settings || {};
@@ -711,26 +719,31 @@
       toast('Saved', 'ok');
       render();
     }));
-    const localNow = h('div.big', t.set ? fmtTime(t.now) : 'not set');
-    const localDate = h('div.dim.small', t.set ? fmtDate(t.now) + ' - ' + (ts.tz_name || ts.tz) : 'NTP sets it once the gateway is online');
+    const localNow = h('div.big', t.set ? fmtTime(t.now) : 'Not set');
+    const localDate = h('div.dim.small', t.set ? fmtDate(t.now) + ' · ' + (ts.tz_name || ts.tz).replace(/_/g, ' ') : 'NTP sets it once the gateway is online');
     const t0 = Date.now();
     const tick = () => { if (token !== S.pageToken || !t.set) return; localNow.textContent = fmtTime(t.now + Math.round((Date.now() - t0) / 1000)); setTimeout(tick, 1000); };
     setTimeout(tick, 1000);
     const syncBtn = h('button', { type: 'button', onclick: () => runTest('ntp', {}, syncBtn) }, icon('refresh'), 'Sync now');
-    add(page, [section('Time'), h('div.grid.two',
-      h('div.card', h('h2', icon('clock'), 'Clock', h('span.right', badge(t.set ? 'Set' : 'Not set', t.set ? 'ok' : 'warn'))), localNow, localDate,
-        h('div', { style: 'height:12px' }),
-        kv([['Last NTP sync', t.last_sync ? fmtDT(t.last_sync) : 'none since boot'], ['UTC offset now', (t.tz_off >= 0 ? '+' : '-') + z2(Math.floor(Math.abs(t.tz_off) / 3600)) + ':' + z2(Math.abs(t.tz_off) / 60 % 60)]]),
-        h('div', { style: 'height:12px' }), h('div.row', syncBtn)),
-      h('div.card', h('h2', icon('cog'), 'Time settings'),
-        fld('Time zone', zoneSel), tzBox,
-        fld('Date format', dateSel), h('div.field', h('span.lbl', 'Clock'), clock.el),
-        h('div.field', h('span.lbl', 'NTP servers (host names or IPv4 addresses, up to 3)'), h('div.ntp-list', ntp)),
+    const offset = (t.tz_off >= 0 ? '+' : '-') + z2(Math.floor(Math.abs(t.tz_off) / 3600)) + ':' + z2(Math.abs(t.tz_off) / 60 % 60);
+    const stat = (k, v) => h('div.stat', h('span', k), h('b', v));
+    tzBox.classList.add('wide');
+    add(page, [section('Time'), h('div.card',
+      h('div.clock-strip',
+        h('div.clock-now', h('span.ic', icon('clock')), h('div', localNow, localDate)),
+        h('div.facts', stat('Last NTP sync', t.last_sync ? fmtDT(t.last_sync) : 'none since boot'), stat('UTC offset now', offset),
+          stat('Status', badge(t.set ? 'Set' : 'Not set', t.set ? 'ok' : 'warn'))),
+        h('div.acts2', syncBtn)),
+      h('div.form-grid',
+        fld('Time zone', zoneSel), fld('Date format', dateSel), tzBox,
+        h('div.field', h('span.lbl', 'Clock'), clock.el),
         fld('Sync every (minutes)', ivl, '5 to 1440 minutes. Sync now asks at once.'),
-        h('div.row.end', saveTime)))]);
+        h('div.field.wide', h('span.lbl', 'NTP servers (host names or IPv4 addresses, up to 3)'), h('div.ntp-list', ntp))),
+      h('div.card-foot', { style: 'padding-top:4px' }, saveTime))]);
 
     // -- tests
     const result = h('div.card.result');
+    const tiles = {};
     const dnsHost = textIn('api.yeeloc.com', { maxlength: 63 });
     const tcpHost = textIn('api.yeeloc.com', { maxlength: 63 });
     const tcpPort = textIn('443', { inputmode: 'numeric', maxlength: 5 });
@@ -739,15 +752,19 @@
     const tile = (ic, title, sub, inputs, kind, body) => {
       const b = h('button.small', { type: 'button' }, icon('play'), 'Run');
       b.addEventListener('click', () => runTest(kind, body(), b));
-      return h('div.card.test', h('div.test-head', h('span.test-ic', icon(ic)), h('div', h('div.t', title), h('div.s', sub))), inputs, h('div.row.end.test-foot', b));
+      const state = h('span.test-state');
+      const c = h('div.card.test', h('div.test-head', h('span.test-ic', icon(ic)), h('div', h('div.t', title), h('div.s', sub))), inputs, h('div.card-foot', state, b));
+      tiles[kind] = { card: c, state };
+      return c;
     };
     add(page, [section('Network tests'), h('div.tests',
       tile('search', 'DNS', 'resolve a name', fld('Host', dnsHost), 'dns', () => ({ host: dnsHost.value.trim() })),
       tile('link', 'TCP', 'connect to host:port', h('div.inline.port', fld('Host', tcpHost), fld('Port', tcpPort)), 'tcp', () => ({ host: tcpHost.value.trim(), port: tcpPort.value.trim() })),
-      tile('shield', 'HTTPS', 'GET with certificate check', fld('URL', url), 'https', () => ({ url: url.value.trim() })),
-      tile('clock', 'NTP', 'synchronise the clock now', h('div.help', { style: 'margin:0' }, 'Asks ' + ((ts.ntp || [])[0] || 'the NTP server') + ' and waits up to 10 s.'), 'ntp', () => ({})),
+      tile('shield', 'HTTPS', 'GET, certificate checked', fld('URL', url), 'https', () => ({ url: url.value.trim() })),
       tile('wifi', 'Ping', 'ICMP echo, 4 times', fld('IPv4 address', pingIp), 'ping', () => ({ host: pingIp.value.trim() })),
-      result)]);
+      tile('clock', 'NTP', 'synchronise the clock now', h('div.help', { style: 'margin:0' }, 'Asks ' + ((ts.ntp || [])[0] || 'the NTP server') + ' and waits up to 10 s.'), 'ntp', () => ({}))),
+    result]);
+    S.testTiles = tiles;
     drawResult(result, n.test || {});
     S.resultEl = result;
     S.resultToken = token;
@@ -755,17 +772,25 @@
   }
 
   const TEST_NAMES = { dns: 'DNS', tcp: 'TCP', https: 'HTTPS', ntp: 'NTP', ping: 'Ping' };
+  // The last test's result: one full-width panel under the tests; its test's card is marked.
   function drawResult(el, r) {
     el.textContent = '';
-    if (!r.kind) { add(el, [h('h2', icon('gauge'), 'Result'), h('div.dim', 'Run a test above: the result appears here.')]); return; }
+    for (const k in S.testTiles || {}) {
+      const tl = S.testTiles[k];
+      tl.card.classList.toggle('ran', k === r.kind);
+      tl.state.textContent = '';
+      if (k === r.kind) add(tl.state, r.running ? badge('Running', 'info') : badge(r.ok ? 'OK' : 'Failed', r.ok ? 'ok' : 'crit'));
+    }
+    if (!r.kind) { add(el, [h('h2', icon('gauge'), 'Last result'), h('div.dim', 'Run a test above: its result appears here.')]); return; }
     if (r.running) {
-      add(el, [h('h2', icon('gauge'), TEST_NAMES[r.kind] + ' test', h('span.right', badge('Running', 'info'))),
+      add(el, [h('h2', icon('gauge'), 'Last result: ' + TEST_NAMES[r.kind], h('span.right', badge('Running', 'info'))),
         h('div.row', h('span.spin'), h('div', h('div.t', r.target), h('div.dim.small', Math.round((r.elapsed || 0) / 100) / 10 + ' s')))]);
       return;
     }
-    add(el, [h('h2', icon('gauge'), TEST_NAMES[r.kind] + ' test', h('span.right', badge(r.ok ? 'OK' : 'Failed', r.ok ? 'ok' : 'crit'))),
-      h('div.res-sum.' + (r.ok ? 'ok' : 'bad'), icon(r.ok ? 'check' : 'alert'), h('div', h('div.t', r.summary), h('div.dim.small', r.target + ' - ' + r.ms + ' ms' + (r.age !== undefined ? ' - ' + ago(Date.now() / 1000 - r.age) : '')))),
-      (r.details || []).length ? kv((r.details || []).map(([k, v]) => [k || ' ', h('span.mono', v)])) : null]);
+    add(el, [h('h2', icon('gauge'), 'Last result: ' + TEST_NAMES[r.kind], h('span.right', badge(r.ok ? 'OK' : 'Failed', r.ok ? 'ok' : 'crit'))),
+      h('div.result-body',
+        h('div.res-sum.' + (r.ok ? 'ok' : 'bad'), icon(r.ok ? 'check' : 'alert'), h('div', h('div.t', r.summary), h('div.dim.small', r.target + ' · ' + r.ms + ' ms' + (r.age !== undefined ? ' · ' + ago(Date.now() / 1000 - r.age) : '')))),
+        (r.details || []).length ? kv((r.details || []).map(([k, v]) => [k || ' ', h('span.mono', v)])) : null)]);
   }
   async function runTest(kind, body, btn) {
     await withBusy(btn, async () => {
@@ -803,17 +828,16 @@
         else if (token === S.pageToken) render();
       };
       tick();
-      add(page, h('div.grid.two',
+      add(page, h('div.grid.g2',
         h('div.card', h('h2', icon('key'), 'Pairing code', h('span.right.dim.small', 'valid ', left)),
-          h('div.code', p.code), h('div.ring', ring), h('div', { style: 'height:16px' }),
-          h('ol.small', { style: 'padding-left:18px;margin:0;color:var(--dim)' },
+          h('div.code', p.code), h('div.ring', ring), h('div.gap'),
+          h('ol.steps',
             h('li', 'In ZIGMon: Settings > Devices > ESP32 gateways > Add.'),
             h('li', 'Enter the address ', h('b', z.ip || (z.hostname + '.local')), ' and this code.'),
-            h('li', 'Check that ZIGMon shows the same fingerprint as below, then confirm.')),
-          h('div', { style: 'height:14px' }),
-          h('div.row.end', h('button', { onclick: (e) => withBusy(e.currentTarget, async () => { await api('/zigmon/cancel', {}); render(); }) }, 'Cancel'))),
+            h('li', 'Check that ZIGMon shows the same fingerprint, then confirm.')),
+          foot(h('button', { onclick: (e) => withBusy(e.currentTarget, async () => { await api('/zigmon/cancel', {}); render(); }) }, 'Cancel pairing'))),
         h('div.card', h('h2', icon('shield'), 'Certificate fingerprint (SHA-256)'), fp,
-          h('div.help', 'The code is used once; a wrong one spends it. Five wrong codes lock pairing for 15 minutes.'))));
+          h('div.help', { style: 'margin-top:12px' }, 'ZIGMon must show the same fingerprint. The code is used once; a wrong one spends it. Five wrong codes lock pairing for 15 minutes.'))));
       return;
     }
     const pairBtn = h('button.primary', { onclick: () => withBusy(pairBtn, async () => { await api('/zigmon/pair', {}); render(); }) }, icon('link'), z.paired ? 'Pair again' : 'Pair with ZIGMon');
@@ -821,14 +845,15 @@
       if (!await confirmSheet('Forget ZIGMon?', 'ZIGMon loses control of this gateway until you pair again.', 'Forget', 'danger')) return;
       withBusy(unpairBtn, async () => { await api('/zigmon/unpair', {}); toast('ZIGMon forgotten', 'ok'); render(); });
     } }, 'Unpair');
-    add(page, h('div.grid.two',
-      h('div.card', h('h2', icon('link'), 'Pairing'),
-        z.paired ? h('div', h('div.big', z.zigmon || 'ZIGMon'), h('div.dim', 'is paired and controls this gateway. Requests are signed with a key only the two of you know.'))
+    add(page, h('div.grid.g2',
+      h('div.card', h('h2', icon('link'), 'Pairing', h('span.right', badge(z.paired ? 'Paired' : 'Not paired', z.paired ? 'ok' : 'warn'))),
+        z.paired ? h('div', h('div.big', z.zigmon || 'ZIGMon'), h('div.dim', { style: 'margin-top:4px' }, 'is paired and controls this gateway. Requests are signed with a key only the two of you know.'))
           : h('div.dim', 'ZIGMon finds the modules of this gateway and controls them. Pairing takes a 6-digit code from here.'),
-        p.locked_for ? banner('warn', 'alert', 'Pairing is locked for ' + Math.ceil(p.locked_for / 60) + ' more minutes after 5 wrong codes.') : null,
-        h('div', { style: 'height:16px' }), h('div.row', pairBtn, z.paired ? unpairBtn : null)),
+        p.locked_for ? h('div', { style: 'margin-top:14px' }, banner('warn', 'alert', 'Pairing is locked for ' + Math.ceil(p.locked_for / 60) + ' more minutes after 5 wrong codes.')) : null,
+        h('div.gap'), kv([['Address', h('span.mono', z.ip || '')], ['Name', h('span.mono', z.hostname + '.local')], ['Gateway ID', h('span.mono', z.id || '')]]),
+        foot(z.paired ? h('div.left', unpairBtn) : null, pairBtn)),
       h('div.card', h('h2', icon('shield'), 'Certificate fingerprint (SHA-256)'), fp,
-        h('div.help', 'This gateway made its own certificate. When your browser or ZIGMon asks, compare this fingerprint; the CLI command ', h('code', 'fingerprint'), ' shows it too.'))));
+        h('div.help', { style: 'margin-top:12px' }, 'This gateway made its own certificate. When your browser or ZIGMon asks, compare this fingerprint; the CLI command ', h('code', 'fingerprint'), ' shows it too.'))));
   }
 
   // ---- System ---------------------------------------------------------------------------------------------------
@@ -837,17 +862,17 @@
     setTitle('System');
     const name = h('input', { value: s.name, maxlength: 40 });
     const host = h('input', { value: s.hostname, maxlength: 32, autocapitalize: 'off', spellcheck: 'false' });
-    const saveNames = h('button', { type: 'submit' }, 'Save');
+    const saveNames = h('button.primary', { type: 'submit' }, 'Save names');
     const names = h('form.card', h('h2', icon('chip'), 'Names'), h('label.field', h('span', 'Name shown in ZIGMon'), name),
-      h('label.field', h('span', 'Hostname (mDNS)'), host, h('div.help', host.value + '.local - a-z, 0-9 and -')), h('div.row.end', saveNames));
+      h('label.field', h('span', 'Hostname (mDNS)'), host, h('div.help', host.value + '.local - a-z, 0-9 and -')), foot(saveNames));
     names.addEventListener('submit', (e) => { e.preventDefault(); withBusy(saveNames, async () => { await api('/system/names', { name: name.value.trim(), hostname: host.value.trim().toLowerCase() }); toast('Saved', 'ok'); }); });
 
     const cur = h('input', { type: 'password', autocomplete: 'current-password' });
     const nw = h('input', { type: 'password', autocomplete: 'new-password', placeholder: '8+ characters' });
     const nw2 = h('input', { type: 'password', autocomplete: 'new-password' });
-    const savePw = h('button', { type: 'submit' }, 'Change password');
+    const savePw = h('button.primary', { type: 'submit' }, 'Change password');
     const pwForm = h('form.card', h('h2', icon('key'), 'Admin password'), h('label.field', h('span', 'Current password'), cur),
-      h('div.inline', h('label.field', h('span', 'New password'), nw), h('label.field', h('span', 'Repeat'), nw2)), h('div.row.end', savePw));
+      h('div.inline', h('label.field', h('span', 'New password'), nw), h('label.field', h('span', 'Repeat'), nw2)), foot(savePw));
     pwForm.addEventListener('submit', (e) => {
       e.preventDefault();
       if (nw.value !== nw2.value) return toast('The new passwords differ', 'crit');
@@ -868,18 +893,23 @@
     const reset = h('button.danger', { onclick: () => factoryReset() }, icon('trash'), 'Factory reset');
     const ident = s.identify ? h('button', { title: 'Blinks the status LED white/cyan for 10 s, to find this board', onclick: () => {
       withBusy(ident, async () => { await api('/system/identify', { seconds: 10 }); toast('Blinking the LED for 10 s', 'ok'); });
-    } }, icon('bolt'), 'Identify (blink the LED)') : null;
+    } }, icon('bolt'), 'Identify') : null;
 
-    add(page, h('div.grid.two',
-      h('div.card', h('h2', icon('chip'), 'Gateway'), kv([['Firmware', s.fw], ['Model', s.model.toUpperCase() + ' rev ' + s.revision + ', ' + s.cores + ' core' + (s.cores > 1 ? 's' : '')],
+    add(page, [h('div.grid.g3',
+      h('div.card', h('h2', icon('chip'), 'Gateway', h('span.right', badge('v' + s.fw, 'plain'))), kv([['Model', s.model.toUpperCase() + ' rev ' + s.revision + ', ' + s.cores + ' core' + (s.cores > 1 ? 's' : '')],
         ['Flash', bytes(s.flash)], ['PSRAM', s.psram ? bytes(s.psram) : 'none'], ['Free heap', bytes(s.heap) + ' (min ' + bytes(s.heap_min) + ')'],
         ['Up', dur(s.uptime)], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)]])),
       memCard(s.mem || {}),
-      h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)), h('div.help', 'SHA-256 of the HTTPS certificate this gateway made for itself.')),
-      names, pwForm));
-    add(page, [section('Log', lvl), log,
-      section('Power and reset'), h('div.card', h('div.row', reboot, ident, h('div.spacer'), reset),
-        h('div.help', 'Factory reset erases Wi-Fi, the password, the ZIGMon pairing, every module\'s settings (locks and keys) and the certificate.'))]);
+      h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)),
+        h('div.help', { style: 'margin-top:12px' }, 'SHA-256 of the HTTPS certificate this gateway made for itself. Browsers and ZIGMon show the same when they ask; the CLI command ', h('code', 'fingerprint'), ' too.'),
+        h('div.gap'), kv([['Address', h('span.mono', 'https://' + s.hostname + '.local/')]]))),
+      section('Settings'), h('div.grid.g2', names, pwForm),
+      section('Log', lvl), log,
+      section('Power and reset'), h('div.card.danger-zone',
+        h('div.zone', h('div', h('div.t', 'Restart'), h('div.help', 'Reboot: back in about 10 seconds; running BLE jobs are dropped.' + (ident ? ' Identify blinks the status LED for 10 s, to find this board.' : ''))),
+          h('div.row', ident, reboot)),
+        h('div.zone', h('div', h('div.t', { style: 'color:#ff8a83' }, 'Factory reset'), h('div.help', 'Erases Wi-Fi, the password, the ZIGMon pairing, every module\'s settings (locks and keys) and the certificate. Cannot be undone.')),
+          h('div.row', reset)))]);
     setTimeout(() => { log.scrollTop = log.scrollHeight; }, 0);
   }
   // (1.0.2) Where the RAM goes: TLS sessions need internal RAM unless mbedTLS uses PSRAM.
@@ -891,12 +921,12 @@
     };
     const low = !!m.warning;
     const c = h('div.card', h('h2', icon('gauge'), 'Memory', h('span.right', badge(low ? 'Low' : 'OK', low ? 'warn' : 'ok'))));
-    if (low) add(c, [banner('warn', 'alert', m.warning), h('div', { style: 'height:12px' })]);
+    if (low) add(c, banner('warn', 'alert', m.warning));
     add(c, [
       h('div.mem-row', h('span', 'Internal RAM free'), h('b', KB(m.int_free) + (m.int_total ? ' of ' + KB(m.int_total) : ''))),
       meter(m.int_free, m.int_total, 40960),
       m.psram_total ? [h('div.mem-row', h('span', 'PSRAM free'), h('b', KB(m.psram_free) + ' of ' + KB(m.psram_total))), meter(m.psram_free, m.psram_total, 262144)] : null,
-      h('div', { style: 'height:6px' }),
+      h('div', { style: 'height:4px' }),
       kv([['Largest internal block', KB(m.int_largest)], ['Internal, lowest since boot', KB(m.int_min)], ['All heaps, lowest since boot', KB(m.heap_min)],
         ['TLS (mbedTLS) memory', m.tls_alloc], ['Network worker', m.worker]]),
       (m.tasks || []).length ? h('div.help', { style: 'margin-top:12px' }, 'Stack never used so far: ' + m.tasks.map((t) => t.name + ' ' + KB(t.free)).join(', ')) : null]);
@@ -937,13 +967,174 @@
     protocol: 'The lock answered unexpectedly. See the log on the System page.',
   };
 
+  // ---- the Status LED page (1.0.2): a control card per LED instead of a card per entity --------------------
+  const LED_RGB = { white: '#eef2f8', red: '#ff3b30', green: '#30d158', blue: '#2f6bff', yellow: '#ffd60a', cyan: '#32d7f0', magenta: '#e040fb', orange: '#ff8a1f' };
+  const LED2_HELP = {
+    off: 'Dark, always (even for Identify).',
+    on: 'Lit.',
+    status: 'Slow blink: Wi-Fi connecting · a flash: a BLE job · fast blink: an error · steady: all well.',
+    identify: 'Dark; it blinks along when Identify runs.',
+  };
+  const MODULE_VIEWS = {
+    // the settings these cards control themselves (a Settings form below would have any others)
+    led: { keys: ['pin', 'mode', 'brightness', 'color', 'test', 'pin2', 'pin2_active_low', 'mode2'], draw: ledView },
+  };
+  function ledView(ctx) {
+    const d = ctx.d, ss = d.states;
+    const ent = (id) => d.entities.find((x) => x.id === id) || { id, name: id, actions: [] };
+    const st = ss['led.status'] || {}, a = st.attrs || {};
+    const mode = (ss['led.mode'] || {}).value || a.mode || 'off';
+    const colour = a.color || 'white';
+    const bright = Number((ss['led.brightness'] || {}).value || a.brightness || 32);
+    const avail = st.available !== false && a.pin !== -1;
+    const idLeft = a.identify || 0;
+    const set = (eid, action, v) => sendCommand(ctx, ent(eid), action, v);
+    ctx.cards.textContent = '';
+
+    // -- the RGB LED
+    const dot = h('span.led-dot' + (mode !== 'off' ? '.lit' : ''));
+    const glow = mode === 'manual' ? LED_RGB[colour] : mode === 'status' ? '#30d158' : '';
+    if (glow) { dot.style.background = glow; dot.style.setProperty('--glow', glow + 'aa'); }
+    const modeSeg = segmented([['off', 'Off'], ['status', 'Status'], ['manual', 'Manual']], mode, (v) => set('led.mode', 'set', v));
+    const sw = h('div.swatches', Object.keys(LED_RGB).map((c) => h('button' + (mode === 'manual' && c === colour ? '.on' : ''),
+      { type: 'button', title: cap(c), 'aria-label': cap(c), style: '--c:' + LED_RGB[c], onclick: () => set('led.color', 'set', c) })));
+    const identBtn = h('button', { type: 'button', onclick: () => withBusy(identBtn, async () => {
+      await api('/system/identify', { seconds: 10 });
+      toast('Blinking for 10 s', 'ok');
+      ctx.refresh(true);
+    }) }, icon('bolt'), idLeft ? 'Identify · ' + idLeft + ' s' : 'Identify');
+    const pinIn1 = h('input', { type: 'number', min: -1, max: 48, value: a.pin !== undefined ? a.pin : d.settings.pin, inputmode: 'numeric', 'aria-label': 'GPIO' });
+    pinIn1.addEventListener('input', () => { ctx.dirty = true; });
+    const savePin1 = h('button', { type: 'button' }, 'Save pin');
+    savePin1.addEventListener('click', () => withBusy(savePin1, async () => {
+      const n = pinIn1.value === '' ? -1 : Number(pinIn1.value);
+      await api('/m/led/settings', { pin: n, test: n >= 0 ? 'white' : '' });
+      ctx.dirty = false;
+      toast(n < 0 ? 'Status LED: no pin' : 'Status LED on GPIO ' + n + ': white for 3 s', 'ok');
+      await ctx.refresh(true);
+    }));
+    const test1 = h('button', { type: 'button' }, icon('play'), 'Test (3 s)');
+    test1.addEventListener('click', () => withBusy(test1, async () => {
+      const c = mode === 'manual' ? colour : 'white';
+      await api('/m/led/settings', { test: c });
+      toast('Showing ' + c + ' for 3 s on GPIO ' + a.pin, 'ok');
+    }));
+    const modeBadge = !avail ? badge('No pin', 'warn') : mode === 'off' ? badge('Off', 'plain') : mode === 'status' ? badge('Status', 'ok') : badge(cap(colour), 'info');
+    const rgb = h('div.card.ent',
+      h('div.ent-head', h('div.ent-icon', dot),
+        h('div', { style: 'min-width:0' }, h('div.ent-name', 'Status LED'), h('div.ent-sub', avail ? 'RGB (WS2812) on GPIO ' + a.pin : 'RGB (WS2812): no pin set')),
+        h('div.spacer'), modeBadge),
+      avail ? null : banner('warn', 'alert', 'No LED pin is set: enter its GPIO below (48 on most S3 boards, 38 on some).'),
+      disableAll(h('div', h('div.field', h('span.lbl', 'Mode'), modeSeg.el, h('div.help', mode === 'status' ? 'Green: all well · blue blink: Wi-Fi connecting · white pulse: pairing · amber: a job failed · red: HTTPS down.' : mode === 'manual' ? 'The colour below, or one set from ZIGMon.' : 'Dark, except while Identify runs.')),
+        h('div.field', h('span.lbl', 'Colour'), sw, h('div.help', 'Picking a colour switches to Manual.')),
+        h('div.field', { style: 'margin:0' }, h('span.lbl', 'Brightness'), slider(1, 255, 1, bright, (v) => set('led.brightness', 'set', v), ctx),
+          h('div.help', 'Scales every colour and signal; 32 is plenty indoors.'))), !avail),
+      h('div.pin-row', h('label.field', h('span', 'GPIO'), pinIn1), h('div.help', { style: 'margin:0;align-self:center' }, '48 on most S3 boards, 38 on some; -1 = none.'), savePin1),
+      h('div.card-foot', h('div.left', disableAll(identBtn, !avail)), disableAll(test1, !avail)));
+
+    // -- the second LED: a plain GPIO
+    const rs = ss['led.red'] || {}, ra = rs.attrs || {};
+    const pin2 = ra.pin !== undefined ? ra.pin : d.settings.pin2 !== undefined ? d.settings.pin2 : -1;
+    const low2 = ra.active_low !== undefined ? !!ra.active_low : !!d.settings.pin2_active_low;
+    const mode2 = (ss['led.red_mode'] || {}).value || ra.mode || d.settings.mode2 || 'off';
+    const has2 = pin2 >= 0;
+    const finding = !!(ctx.find && ctx.find.running);
+    const dot2 = h('span.led-dot' + (has2 && mode2 === 'on' ? '.lit' : ''), { style: 'width:18px;height:18px' });
+    if (has2 && mode2 === 'on') { dot2.style.background = '#ff3b30'; dot2.style.setProperty('--glow', '#ff3b30aa'); }
+    const tog = h('input.toggle', { type: 'checkbox', checked: has2 && mode2 !== 'off', disabled: !has2 || finding, title: 'On / off', 'aria-label': 'Second LED on or off' });
+    tog.addEventListener('change', () => set('led.red', tog.checked ? 'on' : 'off'));
+    const seg2 = segmented([['off', 'Off'], ['on', 'On'], ['status', 'Status'], ['identify', 'Identify']], has2 ? mode2 : '', (v) => set('led.red_mode', 'set', v));
+    const pinIn = h('input', { type: 'number', min: -1, max: 48, value: pin2, inputmode: 'numeric', 'aria-label': 'GPIO' });
+    const lowIn = h('input', { type: 'checkbox', checked: low2 });
+    const markDirty = () => { ctx.dirty = Number(pinIn.value) !== pin2 || lowIn.checked !== low2; };
+    pinIn.addEventListener('input', markDirty);
+    lowIn.addEventListener('change', markDirty);
+    const savePin = h('button', { type: 'button' }, 'Save pin');
+    savePin.addEventListener('click', () => withBusy(savePin, async () => {
+      const n = pinIn.value === '' ? -1 : Number(pinIn.value);
+      await api('/m/led/settings', { pin2: n, pin2_active_low: lowIn.checked });
+      ctx.dirty = false;
+      toast(n < 0 ? 'Second LED: no pin' : 'Second LED on GPIO ' + n + (lowIn.checked ? ', active low' : ''), 'ok');
+      await ctx.refresh(true);
+    }));
+    const testBtn = h('button', { type: 'button', disabled: !has2 || finding }, icon('play'), 'Test (3 s)');
+    testBtn.addEventListener('click', () => withBusy(testBtn, async () => { await api('/m/led/x/test2', {}); toast('Blinking GPIO ' + pin2 + ' for 3 s', 'ok'); }));
+    const findBtn = finding ? h('button.danger', { type: 'button' }, icon('x'), 'Stop finding') : h('button', { type: 'button' }, icon('search'), 'Find the pin');
+    findBtn.addEventListener('click', () => withBusy(findBtn, () => ledFind(ctx, finding)));
+    ctx.finderEl = h('div');
+    const red = h('div.card.ent',
+      h('div.ent-head', h('div.ent-icon', dot2),
+        h('div', { style: 'min-width:0' }, h('div.ent-name', 'Second LED (GPIO)'),
+          h('div.ent-sub', has2 ? 'GPIO ' + pin2 + ' · active ' + (low2 ? 'low' : 'high') : 'A plain LED on a GPIO: none set')),
+        h('div.spacer'), tog),
+      has2 ? null : banner('info', 'info', h('div', h('b', 'Often it cannot be switched. '),
+        'On most ESP32-S3 N16R8 boards the red LED is the power LED: wired to 3V3, lit whenever the board has power, and no GPIO reaches it. ',
+        'Some clones have a user LED on GPIO 2 or 21. ', h('b', 'Find the pin'), ' blinks every free GPIO in turn so you can see.')),
+      ctx.finderEl,
+      h('div.field', { style: 'margin:0' }, h('span.lbl', 'Mode'), disableAll(seg2.el, !has2 || finding), h('div.help', has2 ? LED2_HELP[mode2] || '' : 'Set its GPIO first.')),
+      h('div.pin-row', h('label.field', h('span', 'GPIO'), pinIn), h('label.field.switch', { style: 'margin:0' }, lowIn, h('span', 'Active low')), disableAll(savePin, finding)),
+      h('div.help', { style: 'margin:0' }, '-1 = none. Strapping, flash/PSRAM (33-37), USB (19/20) and console pins are refused, and so is the RGB LED\'s pin.'),
+      h('div.card-foot', h('div.left', findBtn), testBtn));
+    disableAll(pinIn.parentNode, finding);
+    disableAll(lowIn.parentNode, finding);
+    add(ctx.cards, [rgb, red]);
+    drawFinder(ctx);
+  }
+  async function ledFind(ctx, stop) {
+    const r = await api('/m/led/x/find', stop ? { stop: true } : {});
+    ctx.find = r;
+    ctx.findSeen = !stop;
+    ledView(ctx);
+    if (!stop && r.running) pollFind(ctx);
+  }
+  async function pollFind(ctx) {
+    if (ctx.findPolling) return;
+    ctx.findPolling = true;
+    try {
+      while (ctx.token === S.pageToken) {
+        await new Promise((res) => setTimeout(res, 400));
+        const r = await api('/m/led/x/find').catch(() => null);
+        if (!r) continue;
+        const was = ctx.find && ctx.find.running;
+        ctx.find = r;
+        if (!r.running) break;
+        if (!was) ledView(ctx); else drawFinder(ctx);
+      }
+    } finally {
+      ctx.findPolling = false;
+      if (ctx.token === S.pageToken) ledView(ctx);
+    }
+  }
+  // The pin finder, live: the GPIO being blinked, how far it got, and what to do after.
+  function drawFinder(ctx) {
+    const el = ctx.finderEl, f = ctx.find;
+    if (!el) return;
+    el.textContent = '';
+    el.className = '';
+    if (f && f.running) {
+      el.className = 'finder';
+      const pct = Math.round((f.index + 1) / f.count * 100);
+      const pins = [];
+      (f.pins || []).forEach((p, i) => { if (i) pins.push(' '); pins.push(i === f.index ? h('b', String(p)) : String(p)); });
+      add(el, [h('div.now', h('span.blink'), h('div.gpio', String(f.pin), h('small', 'GPIO')),
+        h('div', { style: 'min-width:0' }, h('div', { style: 'font-weight:600' }, 'Blinking GPIO ' + f.pin + ': is it the red LED?'),
+          h('div.dim.small', (f.index + 1) + ' of ' + f.count + ' · 2 s each · about ' + Math.ceil((f.left_ms || 0) / 1000) + ' s left'))),
+        h('div.ring', h('i', { style: 'width:' + pct + '%' })), h('div.pins', pins)]);
+    } else if (ctx.findSeen) {
+      el.className = 'finder done';
+      add(el, [h('div', { style: 'font-weight:600' }, 'Every free GPIO has blinked.'),
+        h('div.help', 'If the red LED blinked, note the GPIO shown at that moment, enter it below and save (tick Active low if it is lit while the pin is LOW). ',
+          h('b', 'If none lit it, the red LED is the power LED and cannot be switched.'))]);
+    }
+  }
+
   async function modulePage(page, id, token) {
     const d = await api('/m/' + encodeURIComponent(id));
     const m = d.module, sc = d.schema || {}, col = sc.collection;
     const mod = S.modules.find((x) => x.id === id) || {};
     const ov = mod.overview || {};
     setTitle(m.name, badge('module v' + m.version, 'plain'));
-    const ctx = { id, d, col, token, cards: h('div.grid') };
+    const ctx = { id, d, col, token, cards: h('div.grid.g3'), view: MODULE_VIEWS[id] || null };
 
     if (col) {
       const addBtn = h('button.primary', { onclick: () => itemSheet(ctx, null, 'hand') }, icon('plus'), 'Add ' + (col.item || 'item'));
@@ -952,33 +1143,47 @@
       add(page, section(col.title || 'Items', right));
       page.appendChild(ctx.cards);
       drawItems(ctx);
+    } else if (ctx.view) {
+      ctx.cards = h('div.grid.g2');
+      page.appendChild(ctx.cards);
+      ctx.view.draw(ctx);
     } else {
       add(page, section('Entities'));
       page.appendChild(ctx.cards);
       drawEntities(ctx);
     }
-    if (sc.settings && sc.settings.length) {
+    // (a module view draws some settings as controls of its own; the form has the rest)
+    const fields = (sc.settings || []).filter((f) => !(ctx.view && ctx.view.keys.includes(f.key)));
+    if (fields.length) {
       add(page, section('Settings'));
       const form = h('form.card');
       const fg = h('div.form-grid');
-      for (const f of sc.settings) fg.appendChild(fieldEl(f, d.settings[f.key], 'edit'));
+      for (const f of fields) fg.appendChild(fieldEl(f, d.settings[f.key], 'edit'));
       form.appendChild(fg);
-      const save = h('button', { type: 'submit' }, 'Save settings');
-      form.appendChild(h('div.row.end', save));
+      const save = h('button.primary', { type: 'submit' }, 'Save settings');
+      form.appendChild(h('div.card-foot', { style: 'padding-top:4px' }, save));
       form.addEventListener('submit', (e) => {
         e.preventDefault();
-        withBusy(save, async () => { await api('/m/' + id + '/settings', readForm(form, sc.settings, 'edit')); toast('Saved', 'ok'); });
+        withBusy(save, async () => { await api('/m/' + id + '/settings', readForm(form, fields, 'edit')); toast('Saved', 'ok'); ctx.refresh(true); });
       });
       page.appendChild(form);
     }
-    startPoll(async () => {
-      if (token !== S.pageToken) return;
+    // The state, every 2 s: drawn again unless the user is busy with a control.
+    ctx.refresh = async (force) => {
       const st = await api('/state').catch(() => null);
-      if (!st) return;
+      if (!st || token !== S.pageToken) return;
       for (const k in st.entities) if (k.startsWith(id + '.')) ctx.d.states[k] = st.entities[k];
       noteJobs(st.jobs || []);
-      col ? drawItems(ctx) : drawEntities(ctx);
-    }, 2000);
+      if (force || !interacting(ctx)) drawItemsOrEntities(ctx);
+    };
+    startPoll(() => { if (token === S.pageToken) ctx.refresh(); }, 2000);
+  }
+  // A slider being dragged, a field being typed in, a command just sent: no redraw now.
+  function interacting(ctx) {
+    if (Date.now() < (ctx.hold || 0) || ctx.dirty) return true;
+    const a = document.activeElement;
+    if (!a || !ctx.cards.contains(a)) return false;
+    return a.tagName === 'SELECT' || a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && a.type !== 'checkbox' && a.type !== 'range');
   }
 
   function drawEntities(ctx) {
@@ -1024,9 +1229,11 @@
       if (attrs[a.key] !== undefined) add(meta, h('span', a.label + ': ' + attrs[a.key] + (a.unit || '')));
     }
 
+    const ctl = entityControl(ctx, e, st);   // (1.0.2) select, number, switch: a control of their own
     const acts = h('div.acts');
     for (const a of e.actions || []) {
-      if (a === 'set') continue;  // a value to set: the module's settings form does it
+      if (a === 'set') continue;  // drawn as a control (select, number), or the module's settings form
+      if (ctl && ctl.toggle && (a === 'on' || a === 'off')) continue;
       const info = ACT[a] || { icon: 'bolt', label: cap(a), verb: cap(a) };
       const b = h('button' + (a === 'open' ? '.ok' : ''), { disabled: busy, title: info.label, onclick: () => runAction(ctx, e, a, b) }, icon(info.icon), info.label);
       acts.appendChild(b);
@@ -1042,10 +1249,11 @@
     }
     const problem = st.problem || (last && !last.ok && last.problem);
     const card = h('div.card.ent',
-      h('div.ent-head', h('div.ent-icon.' + (iconClass || 'none'), icon(isLock ? (value === 'unlocked' ? 'unlock' : 'lock') : e.type === 'sensor' ? 'sensor' : e.type === 'switch' ? 'switch' : 'box')),
+      h('div.ent-head', h('div.ent-icon.' + (iconClass || (e.type === 'switch' && value === 'on' ? 'on' : 'none')), icon(isLock ? (value === 'unlocked' ? 'unlock' : 'lock') : e.type === 'sensor' ? 'sensor' : e.type === 'switch' ? 'switch' : e.type === 'number' ? 'gauge' : e.type === 'select' ? 'cog' : 'box')),
         h('div', { style: 'min-width:0' }, h('div.ent-name', e.name), h('div.ent-sub', item ? 'S/N ' + item.sn + ' · key ' + keyShort(item.key) : e.id)),
-        h('div.spacer'), valueBadge),
+        h('div.spacer'), ctl && ctl.toggle ? (st.available === false ? valueBadge : ctl.toggle) : ctl ? (st.available === false || busy ? valueBadge : null) : valueBadge),
       meta.childNodes.length ? meta : null,
+      ctl && ctl.el ? ctl.el : null,
       problem && PROBLEM[problem] ? banner(problem === 'wrong_key' ? 'crit' : 'warn', problem === 'wrong_key' ? 'key' : 'alert', PROBLEM[problem]) : null,
       nActs ? acts : null,
       lastEl || (nActs ? h('div.last.none', h('span', '·'), h('div', 'No action yet')) : null),
@@ -1054,6 +1262,62 @@
         h('button.small.ghost', { onclick: () => itemSheet(ctx, item, 'hand') }, icon('edit'), 'Edit'),
         h('button.small.ghost', { onclick: () => deleteItem(ctx, item) }, icon('trash'), 'Delete')) : null);
     return card;
+  }
+
+  // ---- (1.0.2) controls for the generic entity types -------------------------------------------------
+  function optList(e) { return (e.options || []).map((o) => (typeof o === 'object' ? [String(o.value), o.label || String(o.value)] : [String(o), cap(o)])); }
+  function disableAll(el, off) { for (const b of el.querySelectorAll('button,input,select')) b.disabled = !!off; return el; }
+  // A range with its value; sends while dragged (at most every 300 ms) and once released.
+  function slider(min, max, step, value, onset, ctx, off) {
+    const out = h('output', String(value));
+    const r = h('input', { type: 'range', min, max, step: step || 1, value, disabled: off, 'aria-label': 'value' });
+    let tm = null, sent = value;
+    const send = () => { clearTimeout(tm); tm = null; const v = Number(r.value); if (v !== sent) { sent = v; onset(v); } };
+    r.addEventListener('pointerdown', () => { if (ctx) ctx.hold = Date.now() + 60000; });
+    r.addEventListener('input', () => { out.textContent = r.value; if (ctx) ctx.hold = Date.now() + 60000; if (!tm) tm = setTimeout(send, 300); });
+    r.addEventListener('change', () => { send(); if (ctx) ctx.hold = Date.now() + 1500; });
+    return h('div.slider', r, out);
+  }
+  function entityControl(ctx, e, st) {
+    const acts = e.actions || [];
+    const off = st.available === false || !!st.busy;
+    if (e.type === 'switch' && acts.includes('on') && acts.includes('off')) {
+      const t = h('input.toggle', { type: 'checkbox', checked: st.value === 'on', disabled: off, title: e.name + ': on/off', 'aria-label': e.name });
+      t.addEventListener('change', () => sendCommand(ctx, e, t.checked ? 'on' : 'off'));
+      return { toggle: t };
+    }
+    if (e.type === 'select' && acts.includes('set')) {
+      const opts = optList(e);
+      const cur = st.value === undefined || st.value === null ? '' : String(st.value);
+      let el;
+      if (opts.length <= 4 && opts.reduce((n, o) => n + o[1].length, 0) <= 34) {
+        el = segmented(opts, cur, (v) => sendCommand(ctx, e, 'set', v)).el;
+      } else {
+        el = h('select', { 'aria-label': e.name }, opts.map(([v, l]) => h('option', { value: v }, l)));
+        el.value = cur;
+        el.addEventListener('change', () => { sendCommand(ctx, e, 'set', el.value); el.blur(); });
+      }
+      return { el: disableAll(h('div.ent-ctl', el), off) };
+    }
+    if (e.type === 'number' && acts.includes('set')) {
+      const min = e.min !== undefined ? e.min : 0, max = e.max !== undefined ? e.max : 100;
+      const v = Number(st.value);
+      return { el: h('div.ent-ctl', slider(min, max, e.step || 1, isFinite(v) ? v : min, (x) => sendCommand(ctx, e, 'set', x), ctx, off)) };
+    }
+    return null;
+  }
+  // A command from a control: no toast when it works (the control shows it), the state again soon.
+  async function sendCommand(ctx, e, action, value) {
+    if (!ctx.hold || ctx.hold < Date.now() + 400) ctx.hold = Date.now() + 400;
+    try {
+      await api('/command', value === undefined ? { entity: e.id, action } : { entity: e.id, action, args: { value } });
+      const st = ctx.d.states[e.id] = ctx.d.states[e.id] || {};
+      st.value = value !== undefined ? value : action === 'on' || action === 'off' ? action : st.value;
+    } catch (err) {
+      fail(err);
+      ctx.hold = 0;
+    }
+    setTimeout(() => ctx.refresh && ctx.refresh(), 450);
   }
 
   async function runAction(ctx, e, action, btn) {
@@ -1070,7 +1334,7 @@
       drawItemsOrEntities(ctx);
     });
   }
-  function drawItemsOrEntities(ctx) { ctx.col ? drawItems(ctx) : drawEntities(ctx); }
+  function drawItemsOrEntities(ctx) { if (ctx.view) ctx.view.draw(ctx); else if (ctx.col) drawItems(ctx); else drawEntities(ctx); }
   function noteJobs(jobs) {
     for (const j of jobs) {
       const w = S.jobs[j.id];

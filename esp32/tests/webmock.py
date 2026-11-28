@@ -5,7 +5,9 @@ the UI in a browser and for the screenshots. Every name, serial number and key h
     python3 esp32/tests/webmock.py 8099 [state]
 
 state: "app" (logged in, default), "login", "setup", "empty" (logged in, no locks), "pairing",
-"lowmem" (the memory warning), "nettest-ok" (a passed test as the last result).
+"lowmem" (the memory warning), "nettest-ok" (a passed test as the last result), "led2" (the
+Status LED in manual mode and a second LED on GPIO 2), "generic" (a demo module with a switch, a
+select and a number entity, to see the generic entity cards).
 Plain HTTP on 127.0.0.1 only; the real gateway serves the same files over HTTPS.
 """
 import json
@@ -132,6 +134,10 @@ LOG = ['     2.1 I boot: ZIGMon Gateway 1.0.2 on esp32s3 (PSRAM found)', '     2
 LED_MOD = {'id': 'led', 'name': 'Status LED', 'version': '1.0.0', 'icon': 'bolt',
            'overview': {'text': 'Off, GPIO 48', 'level': 'info'}}
 COLOURS = ['off', 'white', 'red', 'green', 'blue', 'yellow', 'cyan', 'magenta', 'orange']
+LED2 = {'pin': 2 if MODE == 'led2' else -1, 'low': False, 'mode': 'status' if MODE == 'led2' else 'off'}
+LED = {'mode': 'manual' if MODE == 'led2' else 'off', 'color': 'cyan' if MODE == 'led2' else 'white', 'brightness': 48 if MODE == 'led2' else 32, 'pin': 48}
+FIND = {'start': 0.0, 'stopped': True, 'step': 2.0}   # step: seconds per GPIO (the screenshots shorten it)
+FIND_PINS = [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 47]
 LED_ENTS = [
     {'id': 'led.status', 'module': 'led', 'type': 'switch', 'name': 'Status LED', 'actions': ['on', 'off'],
      'attrs': [{'key': 'mode', 'label': 'Mode', 'type': 'string'}, {'key': 'color', 'label': 'Colour', 'type': 'string'},
@@ -139,13 +145,74 @@ LED_ENTS = [
                {'key': 'identify', 'label': 'Identify', 'type': 'number', 'unit': 's'}]},
     {'id': 'led.mode', 'module': 'led', 'type': 'select', 'name': 'LED mode', 'actions': ['set'], 'options': ['off', 'status', 'manual']},
     {'id': 'led.color', 'module': 'led', 'type': 'select', 'name': 'LED colour', 'actions': ['set'], 'options': COLOURS},
-    {'id': 'led.brightness', 'module': 'led', 'type': 'number', 'name': 'LED brightness', 'actions': ['set'], 'min': 1, 'max': 255, 'step': 1}]
-LED_STATES = {
-    'led.status': {'available': True, 'value': 'off', 'busy': False, 'last': None,
-                   'attrs': {'mode': 'off', 'color': 'white', 'brightness': 32, 'pin': 48, 'identify': 0}},
-    'led.mode': {'available': True, 'value': 'off', 'busy': False, 'last': None},
-    'led.color': {'available': True, 'value': 'off', 'busy': False, 'last': None},
-    'led.brightness': {'available': True, 'value': 32, 'busy': False, 'last': None}}
+    {'id': 'led.brightness', 'module': 'led', 'type': 'number', 'name': 'LED brightness', 'actions': ['set'], 'min': 1, 'max': 255, 'step': 1},
+    {'id': 'led.red', 'module': 'led', 'type': 'switch', 'name': 'Second LED', 'actions': ['on', 'off'],
+     'attrs': [{'key': 'mode', 'label': 'Mode', 'type': 'string'}, {'key': 'pin', 'label': 'GPIO', 'type': 'number'},
+               {'key': 'active_low', 'label': 'Active low', 'type': 'bool'}]},
+    {'id': 'led.red_mode', 'module': 'led', 'type': 'select', 'name': 'Second LED mode', 'actions': ['set'], 'options': ['off', 'on', 'status', 'identify']}]
+IDENT = {'until': 0}
+
+
+def led_states():
+    ok, ok2 = LED['pin'] >= 0, LED2['pin'] >= 0
+    return {
+        'led.status': {'available': ok, 'value': 'off' if LED['mode'] == 'off' else 'on', 'busy': False, 'last': None,
+                       'attrs': {'mode': LED['mode'], 'color': LED['color'], 'brightness': LED['brightness'], 'pin': LED['pin'],
+                                 'identify': max(0, IDENT['until'] - NOW())}},
+        'led.mode': {'available': ok, 'value': LED['mode'], 'busy': False, 'last': None},
+        'led.color': {'available': ok, 'value': LED['color'] if LED['mode'] == 'manual' else 'off', 'busy': False, 'last': None},
+        'led.brightness': {'available': ok, 'value': LED['brightness'], 'busy': False, 'last': None},
+        'led.red': {'available': ok2, 'value': 'off' if LED2['mode'] == 'off' else 'on', 'busy': False, 'last': None,
+                    'attrs': {'mode': LED2['mode'], 'pin': LED2['pin'], 'active_low': LED2['low']}},
+        'led.red_mode': {'available': ok2, 'value': LED2['mode'], 'busy': False, 'last': None}}
+
+
+def led_command(eid, action, args):
+    v = (args or {}).get('value')
+    if eid == 'led.status':
+        LED['mode'] = 'manual' if action == 'on' else 'off'
+    elif eid == 'led.mode':
+        LED['mode'] = v
+    elif eid == 'led.color':
+        if v == 'off':
+            LED['mode'] = 'off'
+        else:
+            LED['color'], LED['mode'] = v, 'manual'
+    elif eid == 'led.brightness':
+        LED['brightness'] = int(v)
+    elif eid == 'led.red':
+        LED2['mode'] = 'on' if action == 'on' else 'off'
+    elif eid == 'led.red_mode':
+        LED2['mode'] = v
+    elif eid in DEMO_STATES:
+        DEMO_STATES[eid]['value'] = v if v is not None else action
+
+
+def find_state():
+    i = int((time.time() - FIND['start']) / FIND['step']) if not FIND['stopped'] else -1
+    if i >= len(FIND_PINS):
+        i = -1
+    left = max(0, int((FIND['start'] + FIND['step'] * len(FIND_PINS) - time.time()) * 1000)) if i >= 0 else 0
+    return {'running': i >= 0, 'pin': FIND_PINS[i] if i >= 0 else -1, 'index': i, 'count': len(FIND_PINS),
+            'step_ms': 2000, 'left_ms': left, 'pins': FIND_PINS}
+
+
+# "generic": a demo module whose entities use the generic cards (switch, select, number, sensor)
+DEMO_MOD = {'id': 'demo', 'name': 'Demo relays', 'version': '0.1.0', 'icon': 'switch', 'overview': {'text': '2 outputs', 'level': 'ok'}}
+DEMO_ENTS = [
+    {'id': 'demo.pump', 'module': 'demo', 'type': 'switch', 'name': 'Garden pump', 'actions': ['on', 'off']},
+    {'id': 'demo.fan', 'module': 'demo', 'type': 'select', 'name': 'Fan speed', 'actions': ['set'], 'options': ['off', 'low', 'high']},
+    {'id': 'demo.scene', 'module': 'demo', 'type': 'select', 'name': 'Scene', 'actions': ['set'],
+     'options': [{'value': 'day', 'label': 'Day'}, {'value': 'evening', 'label': 'Evening'}, {'value': 'night', 'label': 'Night'},
+                 {'value': 'away', 'label': 'Away'}, {'value': 'party', 'label': 'Party lights'}]},
+    {'id': 'demo.level', 'module': 'demo', 'type': 'number', 'name': 'Dimmer', 'actions': ['set'], 'min': 0, 'max': 100, 'step': 5},
+    {'id': 'demo.temp', 'module': 'demo', 'type': 'sensor', 'name': 'Water temperature', 'actions': []}]
+DEMO_STATES = {
+    'demo.pump': {'available': True, 'value': 'on', 'busy': False, 'last': None},
+    'demo.fan': {'available': True, 'value': 'low', 'busy': False, 'last': None},
+    'demo.scene': {'available': True, 'value': 'evening', 'busy': False, 'last': None},
+    'demo.level': {'available': True, 'value': 40, 'busy': False, 'last': None},
+    'demo.temp': {'available': True, 'value': '18.5 °C', 'busy': False, 'last': None}}
 LED_SCHEMA = {'settings': [
     {'key': 'pin', 'label': 'GPIO', 'type': 'number', 'min': -1, 'max': 48,
      'help': "The LED's data pin: 48 on the ESP32-S3-DevKitC-1 and most N16R8 boards, 38 on some revisions and clones. -1 = no LED."},
@@ -153,8 +220,13 @@ LED_SCHEMA = {'settings': [
                                                                    {'value': 'manual', 'label': 'Manual'}]},
     {'key': 'brightness', 'label': 'Brightness', 'type': 'number', 'min': 1, 'max': 255},
     {'key': 'color', 'label': 'Manual colour', 'type': 'select', 'options': [{'value': c, 'label': c} for c in COLOURS[1:]]},
-    {'key': 'test', 'label': 'Test colour', 'type': 'select', 'help': 'Shown for 3 s when you save, to check the pin.',
-     'options': [{'value': '', 'label': '(none)'}] + [{'value': c, 'label': c} for c in COLOURS[1:]]}]}
+    {'key': 'test', 'label': 'Test colour', 'type': 'select', 'help': 'Shown for 3 s when you save, to check the pin. If nothing lights, try GPIO 38 (or 48).',
+     'options': [{'value': '', 'label': '(none)'}] + [{'value': c, 'label': c} for c in COLOURS[1:]]},
+    {'key': 'pin2', 'label': 'Second LED GPIO', 'type': 'number', 'min': -1, 'max': 48,
+     'help': 'A plain (single-colour) LED on a GPIO, -1 = none. On most ESP32-S3 N16R8 boards the red LED is the power LED and no GPIO switches it.'},
+    {'key': 'pin2_active_low', 'label': 'Second LED is active low', 'type': 'bool'},
+    {'key': 'mode2', 'label': 'Second LED mode', 'type': 'select', 'options': [{'value': 'off', 'label': 'Off'}, {'value': 'on', 'label': 'On'},
+                                                                               {'value': 'status', 'label': 'Status'}, {'value': 'identify', 'label': 'Identify'}]}]}
 
 
 def pend():
@@ -208,15 +280,54 @@ class H(BaseHTTPRequestHandler):
         if p in ('/login', '/setup'):
             return self.send(200, {'ok': True, 'csrf': 'c' * 32})
         if p == '/modules':
-            return self.send(200, {'ok': True, 'modules': [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]})
+            return self.send(200, {'ok': True, 'modules': [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
+                                   + ([DEMO_MOD] if MODE == 'generic' else [])})
         if p == '/overview':
             return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': '1.0.2', 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True},
                                    'wifi': {'configured': True, 'ssid': 'Home Wi-Fi', 'connected': True, 'ip': '192.168.1.50', 'rssi': -58, 'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True},
                                    'time': {'set': True, 'now': NOW()}, 'zigmon': {'paired': MODE != 'pairing', 'name': 'ZIGMon (home)'},
-                                   'modules': [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD],
+                                   'modules': [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
+                                   + ([DEMO_MOD] if MODE == 'generic' else []),
                                    'jobs': JOBS if LOCKS else []})
         if p == '/state':
-            return self.send(200, {'ok': True, 'seq': 42, 'entities': {k: v for k, v in STATES.items() if any(l['entity'] == k for l in LOCKS)}, 'jobs': JOBS})
+            ents = {k: v for k, v in STATES.items() if any(l['entity'] == k for l in LOCKS)}
+            ents.update(led_states())
+            ents.update(DEMO_STATES)
+            return self.send(200, {'ok': True, 'seq': 42, 'entities': ents, 'jobs': JOBS})
+        if p == '/command' and body is not None:
+            led_command(body.get('entity', ''), body.get('action', ''), body.get('args'))
+            return self.send(202, {'ok': True, 'job': 'jdeadbeef'})
+        if p == '/system/identify' and body is not None:
+            IDENT['until'] = NOW() + int(body.get('seconds', 10))
+            return self.send(200, {'ok': True, 'seconds': int(body.get('seconds', 10))})
+        if p == '/m/demo':
+            return self.send(200, {'ok': True, 'module': {k: DEMO_MOD[k] for k in ('id', 'name', 'version', 'icon')}, 'schema': {'settings': []},
+                                   'settings': {}, 'items': [], 'entities': DEMO_ENTS, 'states': DEMO_STATES, 'discover': {}})
+        if p == '/m/led/settings' and body is not None:
+            if 'pin2' in body:
+                if body['pin2'] in (0, 3, 19, 20, 43, 44, 45, 46) or 26 <= body['pin2'] <= 37:
+                    return self.send(400, {'ok': False, 'error': 'pin2 %d: refused (strapping, flash/PSRAM, USB or console pin)' % body['pin2']})
+                LED2['pin'] = int(body['pin2'])
+            if 'pin2_active_low' in body:
+                LED2['low'] = bool(body['pin2_active_low'])
+            if 'mode2' in body:
+                LED2['mode'] = body['mode2']
+            for k in ('mode', 'color'):
+                if body.get(k):
+                    LED[k] = body[k]
+            if 'brightness' in body:
+                LED['brightness'] = int(body['brightness'])
+            if 'pin' in body:
+                LED['pin'] = int(body['pin'])
+            return self.send(200, {'ok': True})
+        if p == '/m/led/x/find':
+            if body is not None:
+                FIND['stopped'] = bool(body.get('stop'))
+                FIND['start'] = time.time()
+                FIND['step'] = float(body.get('step') or 2.0)
+            return self.send(200, {'ok': True, **find_state()})
+        if p == '/m/led/x/test2':
+            return self.send(200, {'ok': True, 'seconds': 3})
         if p == '/m/yeelock':
             return self.send(200, {'ok': True, 'module': {'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock'},
                                    'schema': SCHEMA, 'settings': {'scan_s': 5, 'conn_s': 10, 'battery_h': 12}, 'items': LOCKS,
@@ -224,8 +335,9 @@ class H(BaseHTTPRequestHandler):
                                    'discover': {'running': False, 'at': 0, 'results': []}})
         if p == '/m/led':
             return self.send(200, {'ok': True, 'module': {k: LED_MOD[k] for k in ('id', 'name', 'version', 'icon')},
-                                   'schema': LED_SCHEMA, 'settings': {'pin': 48, 'mode': 'off', 'brightness': 32, 'color': 'white', 'test': ''},
-                                   'items': [], 'entities': LED_ENTS, 'states': LED_STATES, 'discover': {}})
+                                   'schema': LED_SCHEMA, 'settings': {'pin': LED['pin'], 'mode': LED['mode'], 'brightness': LED['brightness'], 'color': LED['color'],
+                                                                      'test': '', 'pin2': LED2['pin'], 'pin2_active_low': LED2['low'], 'mode2': LED2['mode']},
+                                   'items': [], 'entities': LED_ENTS, 'states': led_states(), 'discover': {}})
         if p == '/m/yeelock/discover':
             return self.send(200, {'ok': True, 'running': False, 'at': NOW(), 'results': FOUND})
         if p == '/m/yeelock/x/cloud':
