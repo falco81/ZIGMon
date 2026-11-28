@@ -7,14 +7,18 @@ class Preferences {
   void end();
   bool clear();
   bool remove(const char* key);
+  size_t putChar(const char* key, int8_t value);
   size_t putUChar(const char* key, uint8_t value);
+  size_t putUShort(const char* key, uint16_t value);
   size_t putUInt(const char* key, uint32_t value);
   size_t putBool(const char* key, bool value);
   size_t putString(const char* key, const char* value);
   size_t putString(const char* key, String value);
   size_t putBytes(const char* key, const void* value, size_t len);
   bool isKey(const char* key);
+  int8_t getChar(const char* key, int8_t defaultValue = 0);
   uint8_t getUChar(const char* key, uint8_t defaultValue = 0);
+  uint16_t getUShort(const char* key, uint16_t defaultValue = 0);
   uint32_t getUInt(const char* key, uint32_t defaultValue = 0);
   bool getBool(const char* key, bool defaultValue = false);
   size_t getString(const char* key, char* value, size_t maxLen);

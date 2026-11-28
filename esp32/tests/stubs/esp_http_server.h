@@ -47,6 +47,9 @@ typedef struct httpd_uri {
 #define HTTPD_SOCK_ERR_TIMEOUT -3
 #define HTTPD_RESP_USE_STRLEN -1
 esp_err_t httpd_start(httpd_handle_t* handle, const httpd_config_t* config);
+esp_err_t httpd_stop(httpd_handle_t handle);
+esp_err_t httpd_get_client_list(httpd_handle_t handle, size_t* fds, int* client_fds);
+esp_err_t httpd_sess_trigger_close(httpd_handle_t handle, int sockfd);
 esp_err_t httpd_register_uri_handler(httpd_handle_t handle, const httpd_uri_t* uri_handler);
 bool httpd_uri_match_wildcard(const char* uri_template, const char* uri_to_match, size_t match_upto);
 size_t httpd_req_get_hdr_value_len(httpd_req_t* r, const char* field);

@@ -27,6 +27,9 @@ void tail(LineFn fn, void* ctx, size_t maxLines);
 typedef void (*PrintedHook)();
 void setPrintedHook(PrintedHook h);
 
+// (1.0.2) Lines start with the local time (TZ) once the clock is set, else the uptime in s.
+void setClockFormat(bool useClock, bool h12);
+
 }  // namespace log
 }  // namespace gw
 

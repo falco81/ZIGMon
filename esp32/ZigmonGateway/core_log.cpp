@@ -3,6 +3,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <time.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -19,6 +20,8 @@ static size_t g_lines = 0;        // capacity
 static size_t g_next = 0;         // total lines written
 static Level g_level = L_INFO;
 static PrintedHook g_hook = nullptr;
+static volatile bool g_clock = false;   // (1.0.2) local wall-clock time instead of the uptime
+static volatile bool g_h12 = false;
 
 void begin() {
   if (!g_mx) g_mx = xSemaphoreCreateMutex();
@@ -33,6 +36,10 @@ void begin() {
 void setLevel(Level l) { g_level = l > L_DEBUG ? L_DEBUG : l; }
 Level level() { return g_level; }
 void setPrintedHook(PrintedHook h) { g_hook = h; }
+void setClockFormat(bool useClock, bool h12) {
+  g_clock = useClock;
+  g_h12 = h12;
+}
 
 const char* levelName(Level l) {
   switch (l) {
@@ -56,8 +63,23 @@ void write(Level l, const char* tag, const char* fmt, ...) {
   if (l > g_level) return;
   static const char kL[] = "EWID";
   char line[GW_LOG_LINE_LEN];
-  unsigned long ms = millis();
-  int n = snprintf(line, sizeof line, "%6lu.%01lu %c %s: ", ms / 1000, (ms / 100) % 10, kL[l], tag);
+  int n;
+  time_t now = time(nullptr);
+  if (g_clock && now >= (time_t)GW_CLOCK_VALID_FROM) {
+    // Local time in the configured zone (the TZ variable), once the clock is set.
+    struct tm lt;
+    localtime_r(&now, &lt);
+    if (g_h12) {
+      int hh = lt.tm_hour % 12;
+      n = snprintf(line, sizeof line, "%2d:%02d:%02d%c %c %s: ", hh ? hh : 12, lt.tm_min, lt.tm_sec,
+                   lt.tm_hour < 12 ? 'a' : 'p', kL[l], tag);
+    } else {
+      n = snprintf(line, sizeof line, "%02d:%02d:%02d %c %s: ", lt.tm_hour, lt.tm_min, lt.tm_sec, kL[l], tag);
+    }
+  } else {
+    unsigned long ms = millis();
+    n = snprintf(line, sizeof line, "%6lu.%01lu %c %s: ", ms / 1000, (ms / 100) % 10, kL[l], tag);
+  }
   if (n < 0) return;
   if ((size_t)n < sizeof line) {
     va_list ap;

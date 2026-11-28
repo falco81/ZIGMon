@@ -23,8 +23,10 @@ esp_err_t asset(httpd_req_t* req) {
     r.asset = a.data;
     r.assetLen = a.len;
     r.html = strcmp(a.path, "/index.html") == 0;
-    // index.html names the others with ?v=<hash>, so they can be cached for good.
-    r.cacheControl = r.html ? "no-cache" : "public, max-age=31536000, immutable";
+    // (1.0.2) index.html carries the CSS and the JavaScript inline (one request, one TLS
+    // session); its CSP allows exactly that script by its SHA-256.
+    if (r.html) r.csp = WEB_INDEX_CSP;
+    r.cacheControl = r.html ? "no-cache" : "public, max-age=86400";
     return https::send(req, r);
   }
   r.status = 404;

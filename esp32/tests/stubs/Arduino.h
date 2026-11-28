@@ -43,6 +43,9 @@ void neopixelWrite(uint8_t pin, uint8_t red_val, uint8_t green_val, uint8_t blue
 void configTime(long gmtOffset_sec, int daylightOffset_sec, const char* server1,
                 const char* server2 = nullptr, const char* server3 = nullptr);
 
+void configTzTime(const char* tz, const char* server1, const char* server2 = nullptr,
+                  const char* server3 = nullptr);
+
 class StringSumHelper;
 
 class String {
@@ -208,6 +211,8 @@ class IPAddress {
   IPAddress(uint32_t address);
   String toString() const;
   operator uint32_t() const;
+  bool operator==(const IPAddress& addr) const;
+  bool operator!=(const IPAddress& addr) const { return !(*this == addr); }
 };
 
 class EspClass {

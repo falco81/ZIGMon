@@ -28,7 +28,7 @@ echo "== unit tests"
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   -I"$here" \
   "$here/test_main.cpp" "$here/shim_crypto.cpp" "$out/led_hw_new.o" "$out/led_hw_old.o" "$sketch/led_logic.cpp" \
-  "$sketch/core_util.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_proto.cpp" \
+  "$sketch/core_util.cpp" "$sketch/core_netcfg.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_proto.cpp" \
   "$sketch/core_eventring.cpp" "$sketch/core_mem.cpp" "$sketch/core_cliline.cpp" \
   "$sketch/core_authlogic.cpp" "$sketch/yeelock_proto.cpp" "$sketch/yeelock_codes.cpp" \
   -o "$out/unit"
@@ -57,6 +57,10 @@ done
 # The optional builds: no async long poll (IDF < 5.1), no cloud import.
 check "ESP32S3, GW_HTTPD_ASYNC=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_HTTPD_ASYNC=0
 check "ESP32S3, GW_YEELOCK_CLOUD=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_YEELOCK_CLOUD=0
+# (1.0.2) A core whose mbedTLS has no MBEDTLS_PLATFORM_MEMORY, and no PSRAM task stacks: the
+# memory fallbacks (internal mbedTLS, a task per network job) must build too.
+check "ESP32S3, no mbedTLS platform memory, no PSRAM stacks" $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
+  -DSTUB_NO_MBEDTLS_PLATFORM_MEMORY=1 -DSTUB_NO_PSRAM_STACKS=1
 # The status LED on Arduino core 2.x / 3.0 (neopixelWrite), and a board that names its LED.
 check "ESP32S3, core 2.x (neopixelWrite)" $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
   -DESP_ARDUINO_VERSION_MAJOR=2 -DESP_ARDUINO_VERSION_MINOR=0
@@ -85,5 +89,19 @@ echo "syntax OK"
 echo
 echo "== web UI: web_assets.h matches web/, and the served JavaScript parses"
 python3 "$here/../../tools/esp32-embed-web.py" --check
+rm -rf "$out/web"
 python3 "$here/unpack_assets.py" "$out/web" >/dev/null
-if command -v node >/dev/null; then node --check "$out/web/app.js" && echo "app.js (as served) parses"; else echo "node not found: skipped"; fi
+# (1.0.2) index.html carries the script inline: take it out, check its hash is the CSP's, parse it.
+python3 - "$out/web/index.html" "$here/../ZigmonGateway/web_assets.h" "$out/web/app.js" <<'PY'
+import base64, hashlib, re, sys
+html = open(sys.argv[1], encoding='utf-8').read()
+scripts = re.findall(r'<script>(.*?)</script>', html, re.S)
+assert len(scripts) == 1, 'want exactly one inline script, found %d' % len(scripts)
+assert '<script src' not in html and 'href="/app.css"' not in html, 'the page still loads app.css/app.js'
+h = base64.b64encode(hashlib.sha256(scripts[0].encode()).digest()).decode()
+csp = re.search(r'#define WEB_INDEX_CSP "(.*)"', open(sys.argv[2]).read()).group(1)
+assert "'sha256-%s'" % h in csp, 'the CSP hash does not match the inline script'
+open(sys.argv[3], 'w', encoding='utf-8').write(scripts[0])
+print('index.html: one inline script, its SHA-256 is in WEB_INDEX_CSP')
+PY
+if command -v node >/dev/null; then node --check "$out/web/app.js" && echo "app.js (as served, inline) parses"; else echo "node not found: skipped"; fi

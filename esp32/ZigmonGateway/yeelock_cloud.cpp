@@ -13,9 +13,12 @@
 #include "esp_http_client.h"
 #include <time.h>
 
+#include "core_https.h"
 #include "core_json.h"
 #include "core_log.h"
 #include "core_mem.h"
+#include "core_memdiag.h"
+#include "core_netcfg.h"
 #include "core_util.h"
 #include "yeelock_codes.h"
 
@@ -43,9 +46,11 @@ static String transportWhy(esp_err_t openErr, esp_err_t tlsErr, int tlsCode, int
   return what + tail;
 }
 
+static bool g_oom = false;   // (1.0.2) the last open failed for lack of memory
+
 // One HTTPS exchange. The answer goes into a PSRAM buffer the caller frees (and wipes).
 // Returns the HTTP status, or -1 on a transport/TLS error (g_why says which).
-static int exchange(const char* url, bool post, const char* body, size_t bodyLen, const char* bearer,
+static int exchangeOnce(const char* url, bool post, const char* body, size_t bodyLen, const char* bearer,
                     char** answer, size_t* answerLen) {
   *answer = nullptr;
   *answerLen = 0;
@@ -69,11 +74,16 @@ static int exchange(const char* url, bool post, const char* body, size_t bodyLen
   }
   int status = -1;
   g_why = "";
+  g_oom = false;
+  mem::log("yeelock", "before TLS to api.yeeloc.com");
   const esp_err_t openErr = esp_http_client_open(c, post ? (int)bodyLen : 0);
   if (openErr != ESP_OK) {
     int code = 0, flags = 0;
     const esp_err_t tlsErr = esp_http_client_get_and_clear_last_tls_error(c, &code, &flags);
     g_why = transportWhy(openErr, tlsErr, code, flags);
+    g_oom = netcfg::tlsOutOfMemory(code, esp_err_to_name(tlsErr != ESP_OK ? tlsErr : openErr));
+    if (g_oom) g_why = String("the gateway ran out of memory for the TLS session (mbedTLS -0x7F00): see `mem`") +
+                       g_why.substring(g_why.indexOf(" ["));
     LOGW("yeelock", "cloud: %s", g_why.c_str());
   }
   if (openErr == ESP_OK) {
@@ -99,6 +109,20 @@ static int exchange(const char* url, bool post, const char* body, size_t bodyLen
   esp_http_client_cleanup(c);
   for (unsigned i = 0; i < auth.length(); i++) auth.setCharAt(i, 0);
   return status;
+}
+
+// (1.0.2) On -0x7F00 (no memory for the TLS session) the web server's sessions are closed once
+// (browsers reconnect by themselves) and the request is tried again.
+static int exchange(const char* url, bool post, const char* body, size_t bodyLen, const char* bearer,
+                    char** answer, size_t* answerLen) {
+  int st = exchangeOnce(url, post, body, bodyLen, bearer, answer, answerLen);
+  if (st < 0 && g_oom) {
+    https::dropSessions();
+    delay(400);
+    mem::log("yeelock", "retrying after closing the web sessions");
+    st = exchangeOnce(url, post, body, bodyLen, bearer, answer, answerLen);
+  }
+  return st;
 }
 
 static void dropAnswer(char* a, size_t n) {

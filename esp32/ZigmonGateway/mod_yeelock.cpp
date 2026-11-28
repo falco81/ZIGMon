@@ -28,6 +28,7 @@
 #include "core_sys.h"
 #include "core_cli.h"
 #include "core_util.h"
+#include "core_worker.h"
 #include "yeelock_cloud.h"
 #include "yeelock_codes.h"
 #include "yeelock_proto.h"
@@ -1001,7 +1002,7 @@ static void cloudTask(void* arg) {
     secureZero(got, sizeof(yeelock::CloudLock) * MAXC);
     bigFree(got);
   }
-  vTaskDelete(nullptr);
+  // (1.0.2) runs on the network worker (core_worker.h): returns instead of deleting a task
 }
 
 bool Yeelock::cloudStart(const char* zone, const char* user, const char* pass, String& err) {
@@ -1031,8 +1032,8 @@ bool Yeelock::cloudStart(const char* zone, const char* user, const char* pass, S
   copyStr(r->pass, sizeof r->pass, pass);
   cloudWipe();
   cloudRunning_ = true;
-  // TLS needs a deep stack; the task lives only for the two requests.
-  if (xTaskCreate(cloudTask, "yl_cloud", 12288, r, 2, nullptr) != pdPASS) {
+  // TLS needs a deep stack: the network worker has one (in PSRAM where the core allows it).
+  if (!worker::submit(cloudTask, r)) {
     secureZero(r, sizeof *r);
     free(r);
     cloudRunning_ = false;

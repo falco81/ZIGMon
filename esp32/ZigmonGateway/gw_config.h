@@ -10,7 +10,7 @@
 #  include "esp_idf_version.h"   // ESP_IDF_VERSION_MAJOR/MINOR
 #endif
 
-#define GW_FW_VERSION        "1.0.1"
+#define GW_FW_VERSION        "1.0.2"
 #define GW_PROTOCOL_VERSION  1
 
 // ---- Limits (contract section 2) -------------------------------------------------------
@@ -52,8 +52,13 @@
 // ---- HTTP server ------------------------------------------------------------------------
 #define GW_HTTPS_PORT            443
 #define GW_HTTP_REDIRECT_PORT    80
-#define GW_HTTPD_STACK           12288
-#define GW_HTTPD_MAX_SOCKETS     4        // each TLS session costs ~35-40 KB of heap
+// (1.0.2) 10 KB is ESP-IDF's own default for the HTTPS server (the TLS handshake runs on it);
+// `mem` shows how much of it was never used. Was 12 KB.
+#define GW_HTTPD_STACK           10240
+// Each TLS session costs ~35-40 KB of heap (internal RAM unless mbedTLS uses PSRAM, see
+// core_memdiag.h). The web UI is one gzipped page (CSS and JS inlined), so a browser needs one
+// connection; LRU purge closes the idle one when a fourth client comes. Was 4.
+#define GW_HTTPD_MAX_SOCKETS     3
 
 // Long polling hands a request to another task with httpd_req_async_handler_begin(), which
 // ESP-IDF has since v5.1 (Arduino core 3.0+). Set to 0 to make /events answer immediately
@@ -72,4 +77,16 @@
 
 // ---- BLE --------------------------------------------------------------------------------
 #define GW_BLE_QUEUE             8        // contract: at most 8 waiting jobs, else 409 busy
-#define GW_BLE_TASK_STACK        8192
+#define GW_BLE_TASK_STACK        8192     // internal: the BLE jobs save to NVS
+
+// ---- Memory (1.0.2) ---------------------------------------------------------------------
+#define GW_WORKER_STACK          12288    // the network worker (cloud import, network tests): TLS
+#define GW_MEM_WARN_FREE         (40 * 1024)   // boot self-check: internal RAM free below this
+#define GW_MEM_WARN_BLOCK        (16 * 1024)   // ... or its largest block below this
+
+// ---- Network tests (1.0.2) --------------------------------------------------------------
+#define GW_NETTEST_DNS_MS        8000
+#define GW_NETTEST_TCP_MS        5000
+#define GW_NETTEST_HTTPS_MS      12000
+#define GW_NETTEST_NTP_MS        10000
+#define GW_NETTEST_PING_COUNT    4

@@ -57,6 +57,9 @@
     clock: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 6v6l4 2',
     logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
     shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
+    globe: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20',
+    gauge: 'M12 14l4-4M3.3 17a10 10 0 1 1 17.4 0M12 14h.01',
+    play: 'M7 4v16l13-8z',
     chip: 'M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM9 9h6v6H9z',
   };
   function icon(name) {
@@ -75,7 +78,7 @@
   }
 
   // ---- state and API -----------------------------------------------------------------------
-  const S = { session: null, csrf: '', modules: [], poll: null, jobs: {}, pageToken: 0 };
+  const S = { session: null, csrf: '', modules: [], poll: null, jobs: {}, pageToken: 0, fmt: { date: 'dmy', h12: false, tz_off: 0 }, pendTimer: null };
 
   class ApiError extends Error {
     constructor(status, body) { super((body && body.error) || ('HTTP ' + status)); this.status = status; this.body = body; }
@@ -126,6 +129,23 @@
     return d ? d + 'd ' + hh + 'h' : hh ? hh + 'h ' + mm + 'm' : mm + 'm ' + (s % 60) + 's';
   }
   function bytes(n) { return n >= 1048576 ? (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + ' MB' : Math.round(n / 1024) + ' KB'; }
+  // (1.0.2) Times in the gateway's zone and formats (System > Network > Time). The gateway sends
+  // UTC epoch seconds and its current offset; the browser's own zone is not used.
+  const z2 = (n) => String(n).padStart(2, '0');
+  function tparts(ts) {
+    const d = new Date((ts + (S.fmt.tz_off || 0)) * 1000);
+    return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), H: d.getUTCHours(), M: d.getUTCMinutes(), s: d.getUTCSeconds() };
+  }
+  function fmtDate(ts) {
+    const p = tparts(ts);
+    return S.fmt.date === 'mdy' ? z2(p.m) + '/' + z2(p.d) + '/' + p.y : S.fmt.date === 'ymd' ? p.y + '-' + z2(p.m) + '-' + z2(p.d) : p.d + '.' + p.m + '.' + p.y;
+  }
+  function fmtTime(ts, sec) {
+    const p = tparts(ts), tail = sec === false ? '' : ':' + z2(p.s);
+    return S.fmt.h12 ? ((p.H % 12) || 12) + ':' + z2(p.M) + tail + ' ' + (p.H < 12 ? 'AM' : 'PM') : z2(p.H) + ':' + z2(p.M) + tail;
+  }
+  function fmtDT(ts) { return fmtDate(ts) + ' ' + fmtTime(ts); }
+  function setFmt(f) { if (f) S.fmt = { date: f.date || 'dmy', h12: !!f.h12, tz_off: f.tz_off | 0 }; }
   function bars(rssi) {
     const l = !rssi ? 0 : rssi > -60 ? 4 : rssi > -70 ? 3 : rssi > -80 ? 2 : 1;
     return h('span.bars.l' + l, { title: rssi ? rssi + ' dBm' : 'no signal' }, h('i'), h('i'), h('i'), h('i'));
@@ -241,7 +261,7 @@
   function drawNav() {
     const nav = $('#nav');
     nav.textContent = '';
-    add(nav, [navLink('/', 'home', 'Overview'), navLink('/wifi', 'wifi', 'Wi-Fi'), navLink('/zigmon', 'link', 'ZIGMon'),
+    add(nav, [navLink('/', 'home', 'Overview'), navLink('/wifi', 'wifi', 'Wi-Fi'), navLink('/net', 'globe', 'Network'), navLink('/zigmon', 'link', 'ZIGMon'),
       h('div.sep'),
       S.modules.map((m) => navLink('/m/' + m.id, m.icon || 'box', shortName(m.name), (m.overview || {}).level)),
       h('div.sep'), navLink('/system', 'cog', 'System')]);
@@ -370,6 +390,7 @@
       return;
     }
     S.session = s;
+    setFmt(s.fmt);
     if (!s.password_set) return s.setup_open ? setupView() : closedView();
     if (!s.logged_in) return loginView(s.lockout);
     S.csrf = s.csrf;
@@ -391,6 +412,7 @@
     try {
       if (r.path === '/') await overviewPage(page, token);
       else if (r.path === '/wifi') await wifiPage(page, token);
+      else if (r.path === '/net') await networkPage(page, token);
       else if (r.path === '/zigmon') await zigmonPage(page, token);
       else if (r.path === '/system') await systemPage(page, token);
       else if (r.parts[0] === 'm' && r.parts[1]) await modulePage(page, r.parts[1], token);
@@ -447,7 +469,7 @@
   }
   function timeCard(t) {
     const c = h('div.card', h('h2', icon('clock'), 'Time', h('span.right', badge(t.set ? 'Set' : 'Not set', t.set ? 'ok' : 'warn'))));
-    if (t.set) add(c, [h('div.big', new Date(t.now * 1000).toLocaleTimeString()), h('div.dim.small', new Date(t.now * 1000).toLocaleDateString() + ' (from NTP or ZIGMon)')]);
+    if (t.set) add(c, [h('div.big', fmtTime(t.now, false)), h('div.dim.small', fmtDate(t.now) + ' (from NTP or ZIGMon)')]);
     else {
       const b = h('button', { onclick: () => withBusy(b, async () => { await api('/system/time', { unix: Math.floor(Date.now() / 1000) }); toast('Clock set', 'ok'); render(); }) }, icon('clock'), "Use this browser's time");
       add(c, [h('div.dim', 'Yeelock needs the time. NTP sets it when there is internet; ZIGMon sets it when it connects.'), h('div', { style: 'height:12px' }), b]);
@@ -473,16 +495,6 @@
     setTitle('Wi-Fi', badge(w.connected ? 'Connected' : 'Not connected', w.connected ? 'ok' : 'warn'));
     const ssid = h('input', { value: w.ssid || '', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', maxlength: 32 });
     const pass = h('input', { type: 'password', autocomplete: 'new-password', placeholder: w.configured ? 'unchanged (' + w.password + ')' : 'Wi-Fi password', maxlength: 63 });
-    const dhcp = h('input', { type: 'checkbox', checked: w.dhcp });
-    const st = w.static || {};
-    const ip = h('input', { value: st.ip !== '0.0.0.0' ? st.ip : '', placeholder: '192.168.1.50', inputmode: 'decimal' });
-    const mask = h('input', { value: st.mask !== '0.0.0.0' ? st.mask : '255.255.255.0', inputmode: 'decimal' });
-    const gw = h('input', { value: st.gw !== '0.0.0.0' ? st.gw : '', placeholder: '192.168.1.1', inputmode: 'decimal' });
-    const dns = h('input', { value: st.dns !== '0.0.0.0' ? st.dns : '', placeholder: 'the gateway', inputmode: 'decimal' });
-    const staticBox = h('div', h('div.inline', h('label.field', h('span', 'IP address'), ip), h('label.field', h('span', 'Mask'), mask)),
-      h('div.inline', h('label.field', h('span', 'Gateway'), gw), h('label.field', h('span', 'DNS'), dns)));
-    staticBox.hidden = w.dhcp;
-    dhcp.addEventListener('change', () => { staticBox.hidden = dhcp.checked; });
 
     const nets = h('div.list');
     nets.hidden = true;
@@ -510,24 +522,268 @@
     const save = h('button.primary', { type: 'submit' }, 'Save and connect');
     const form = h('form.card', h('h2', icon('wifi'), 'Network'),
       h('label.field', h('span', 'Network name (SSID)'), ssid), h('label.field', h('span', 'Password'), pass),
-      h('label.field.switch', dhcp, h('span', 'Get the address automatically (DHCP)')), staticBox,
+      h('div.help', { style: 'margin:-4px 0 14px' }, 'The address (DHCP or static), DNS and the radio are on the ', h('a', { href: '#/net' }, 'Network'), ' page.'),
       h('div.row.end', save));
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      const body = { ssid: ssid.value, password: pass.value, dhcp: dhcp.checked };
-      if (!dhcp.checked) Object.assign(body, { ip: ip.value.trim(), mask: mask.value.trim(), gw: gw.value.trim(), dns: dns.value.trim() });
+      const body = { ssid: ssid.value, password: pass.value };
       withBusy(save, async () => {
-        const ok = await confirmSheet('Change the Wi-Fi?', 'The gateway leaves its current network. If the new settings are wrong, fix them from the serial console.', 'Save and connect');
+        const ok = await confirmSheet('Change the Wi-Fi?', 'The gateway tries the new network. If it is not connected within 60 seconds, it goes back to the current one by itself.', 'Save and connect');
         if (!ok) return;
-        await api('/wifi', body);
+        const r = await api('/wifi', body);
         pass.value = '';
-        toast('Saved: the gateway reconnects now', 'ok');
+        if (r.pending && r.pending.active) watchPending(r.pending, null);
+        else toast('Saved: the gateway connects now', 'ok');
       });
     });
+    if (w.pending && w.pending.active) watchPending(w.pending, null);
     add(page, h('div.grid.two',
       h('div.card', h('h2', icon('wifi'), 'Now'), kv([['Network', w.ssid || 'not set'], ['Status', w.connected ? 'connected' : 'not connected'], ['IP', w.ip], ['Signal', w.connected ? w.rssi + ' dBm' : ''], ['Name', w.hostname + '.local'], ['Address', w.dhcp ? 'DHCP' : 'static']])),
       form));
     add(page, [section('Networks around', scanBtn), nets]);
+  }
+
+  // ---- safe apply (1.0.2): a network change is tried and reverted after 60 s unless connected ------------
+  function watchPending(p, newUrl) {
+    let bar = $('#pending');
+    if (!bar) { bar = h('div.pending#pending', { role: 'status' }); document.body.appendChild(bar); }
+    const end = Date.now() + (p.left || p.timeout || 60) * 1000;
+    clearInterval(S.pendTimer);
+    let busy = false, done = false;
+    const draw = (kind, ...kids) => {
+      bar.className = 'pending ' + kind;
+      bar.textContent = '';
+      add(bar, [icon(kind === 'ok' ? 'check' : kind === 'crit' ? 'alert' : 'clock'), h('div', kids)]);
+      bar.hidden = false;
+    };
+    const finish = (outcome) => {
+      done = true;
+      clearInterval(S.pendTimer);
+      if (outcome === 'reverted') draw('crit', h('b', 'Reverted. '), 'The gateway did not connect with the new settings, so the previous ones are back.');
+      else draw('ok', h('b', 'Kept. '), 'The new network settings work and are saved.');
+      setTimeout(() => { bar.hidden = true; }, 7000);
+      if (!$('#app').hidden) render();
+    };
+    const tick = async () => {
+      if (done) return;
+      const left = Math.max(0, Math.round((end - Date.now()) / 1000));
+      if (left === 0 && Date.now() - end > 20000) {
+        clearInterval(S.pendTimer);
+        draw('warn', h('b', 'No answer from the gateway. '), newUrl ? ['If its address changed, open ', h('a', { href: newUrl }, newUrl), '. '] : null,
+          'Otherwise it went back to the previous settings; reload this page.');
+        return;
+      }
+      draw('info', h('b', 'Trying the new network settings. '), left ? 'Reverting in ' + left + ' s unless the gateway is reachable on its network.' : 'Waiting for the gateway...',
+        newUrl ? [' New address: ', h('a', { href: newUrl }, newUrl)] : null);
+      if (busy) return;
+      busy = true;
+      try {
+        const r = await api('/net');
+        const q = r.pending || {};
+        if (!q.active) finish(q.outcome);
+      } catch (e) { /* offline while it reconnects */ } finally { busy = false; }
+    };
+    S.pendTimer = setInterval(tick, 1000);
+    tick();
+  }
+
+  // ---- Network (1.0.2): address, DNS, name and radio, time, tests -------------------------------------------
+  function segmented(options, value, onchange) {
+    const el = h('div.tabs.seg');
+    const state = { value };
+    for (const [v, label] of options) {
+      const b = h('button', { type: 'button', onclick: () => { state.value = v; for (const x of el.children) x.classList.toggle('on', x === b); if (onchange) onchange(v); } }, label);
+      if (v === value) b.classList.add('on');
+      el.appendChild(b);
+    }
+    state.el = el;
+    return state;
+  }
+  function textIn(value, attrs) {
+    return h('input', Object.assign({ value: value || '', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' }, attrs || {}));
+  }
+  function fld(label, input, help) { return h('label.field', h('span', label), input, help ? h('div.help', help) : null); }
+  function switchFld(input, label, help) { return h('label.field.switch', input, h('div', h('span', label), help ? h('div.help', { style: 'margin-top:2px' }, help) : null)); }
+
+  async function networkPage(page, token) {
+    const n = await api('/net');
+    const t = await api('/time');   // one after the other: one connection to the gateway
+    setFmt({ date: t.settings.date, h12: t.settings.h12, tz_off: t.tz_off });
+    const st = n.status || {}, cfg = n.settings || {};
+    setTitle('Network', badge(st.connected ? 'Online' : 'Offline', st.connected ? 'ok' : 'crit'));
+    if (n.pending && n.pending.active) watchPending(n.pending, null);
+
+    // -- address and DNS
+    const ip = textIn(cfg.ip, { placeholder: '192.168.1.50', inputmode: 'decimal' });
+    const mask = textIn(cfg.mask || '255.255.255.0', { inputmode: 'decimal' });
+    const gw = textIn(cfg.gw, { placeholder: '192.168.1.1', inputmode: 'decimal' });
+    const staticBox = h('div', h('div.inline', fld('IP address', ip), fld('Mask', mask)), fld('Router (gateway)', gw));
+    const mode = segmented([['dhcp', 'DHCP (automatic)'], ['static', 'Static IP']], cfg.mode, (v) => { staticBox.hidden = v !== 'static'; });
+    staticBox.hidden = cfg.mode !== 'static';
+    const dns1 = textIn(cfg.dns1, { placeholder: '1.1.1.1', inputmode: 'decimal' });
+    const dns2 = textIn(cfg.dns2, { placeholder: 'optional, e.g. 8.8.8.8', inputmode: 'decimal' });
+    const dnsBox = h('div', h('div.inline', fld('DNS 1', dns1), fld('DNS 2', dns2)));
+    const dnsHelp = h('div.help', { style: 'margin:-6px 0 12px' });
+    const dnsMode = segmented([['auto', 'Automatic'], ['manual', 'Manual']], cfg.dns_mode, (v) => { dnsBox.hidden = v !== 'manual'; drawDnsHelp(); });
+    function drawDnsHelp() {
+      dnsHelp.textContent = dnsMode.value === 'manual' ? (mode.value === 'dhcp' ? 'These replace the DNS servers DHCP hands out.' : '') :
+        (mode.value === 'dhcp' ? 'The DNS servers DHCP hands out.' : 'The router (gateway) answers DNS.');
+    }
+    dnsBox.hidden = cfg.dns_mode !== 'manual';
+    drawDnsHelp();
+    mode.el.addEventListener('click', drawDnsHelp);
+
+    // -- name and radio
+    const host = textIn(cfg.hostname, { maxlength: 32 });
+    const tx = h('select', (n.tx_steps || []).concat(['auto']).reverse().map((v) => {
+      const o = h('option', { value: v }, v === 'auto' ? 'Automatic (maximum)' : v + ' dBm');
+      if (String(v) === String(cfg.tx_power)) o.selected = true;
+      return o;
+    }));
+    const ps = h('input', { type: 'checkbox', checked: cfg.power_save });
+    const rd = h('input', { type: 'checkbox', checked: cfg.http_redirect });
+
+    const saveNet = h('button.primary', { type: 'button' }, 'Save network settings');
+    saveNet.addEventListener('click', () => withBusy(saveNet, async () => {
+      const body = { mode: mode.value, dns_mode: dnsMode.value, hostname: host.value.trim().toLowerCase(), tx_power: tx.value, power_save: ps.checked, http_redirect: rd.checked };
+      if (mode.value === 'static') Object.assign(body, { ip: ip.value.trim(), mask: mask.value.trim(), gw: gw.value.trim() });
+      if (dnsMode.value === 'manual') Object.assign(body, { dns1: dns1.value.trim(), dns2: dns2.value.trim() });
+      const addrChange = body.mode !== cfg.mode || body.dns_mode !== cfg.dns_mode || String(body.tx_power) !== String(cfg.tx_power) ||
+        (body.mode === 'static' && (body.ip !== cfg.ip || body.mask !== cfg.mask || body.gw !== cfg.gw)) ||
+        (body.dns_mode === 'manual' && (body.dns1 !== cfg.dns1 || body.dns2 !== cfg.dns2));
+      if (addrChange && !await confirmSheet('Try the new network settings?',
+        'The gateway reconnects with them. If it is not connected again within 60 seconds, it goes back to the current settings by itself.', 'Try them')) return;
+      const r = await api('/net', body);
+      if (r.pending && r.pending.active) {
+        const newUrl = body.mode === 'static' && body.ip !== st.ip ? 'https://' + body.ip + '/' : null;
+        watchPending(r.pending, newUrl);
+      } else { toast('Saved', 'ok'); render(); }
+    }));
+
+    // -- status
+    const stats = (pairs) => h('div.stats', pairs.filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => h('div.stat', h('span', k), h('b', v))));
+    const now = h('div.card.wide', h('h2', icon('globe'), 'Now', h('span.right', bars(st.rssi))),
+      stats([['IP address', st.ip && h('span.mono', st.ip)], ['Mask', st.mask && h('span.mono', st.mask)], ['Router', st.gw && h('span.mono', st.gw)],
+        ['DNS', st.dns1 && h('span.mono', st.dns1 + (st.dns2 ? ', ' + st.dns2 : ''))], ['Wi-Fi', st.ssid], ['Signal', st.connected ? st.rssi + ' dBm' : 'not connected'],
+        ['Channel', st.channel], ['Access point', st.bssid && h('span.mono', st.bssid)], ['MAC', st.mac && h('span.mono', st.mac)],
+        ['TX power', st.tx_dbm ? st.tx_dbm + ' dBm' : ''], ['Power save', st.connected ? (st.sleep ? 'on' : 'off') : '']]));
+
+    add(page, now);
+    add(page, h('div.grid.two',
+      h('div.card', h('h2', icon('link'), 'Address and DNS'),
+        h('div.field', h('span.lbl', 'Address'), mode.el), staticBox,
+        h('div.field', h('span.lbl', 'DNS servers'), dnsMode.el), dnsHelp, dnsBox),
+      h('div.card', h('h2', icon('chip'), 'Name and radio'),
+        fld('Hostname', host, cfg.hostname + '.local - a-z, 0-9 and -'),
+        fld('Wi-Fi TX power', tx, 'Lower it only if the router is close; less power, less range.'),
+        switchFld(ps, 'Wi-Fi power save', n.sleep_forced ? 'Off is stored, but BLE is running: power save stays on until a reboot (BLE needs it).' : 'Off answers a little faster but uses more power. BLE turns it on while it runs.'),
+        switchFld(rd, 'Redirect http:// to https://', 'A small server on port 80 that sends browsers to HTTPS. Off frees its memory.')),
+      h('div.card.savebar', h('div.help', { style: 'margin:0 0 12px' }, 'Address, DNS and TX power changes are tried first: the gateway keeps them only if it is connected again within 60 s.'),
+        h('div.row.end', saveNet))));
+
+    // -- time
+    const ts = t.settings || {};
+    const zoneSel = h('select');
+    let matched = false;
+    for (const [name, tz] of t.zones || []) {
+      const o = h('option', { value: name }, name.replace(/_/g, ' ') + '  (' + tz + ')');
+      if (!matched && (name === ts.tz_name || (!ts.tz_name && tz === ts.tz))) { o.selected = true; matched = true; }
+      zoneSel.appendChild(o);
+    }
+    const custom = h('option', { value: '' }, 'Custom POSIX string...');
+    if (!matched) custom.selected = true;
+    zoneSel.appendChild(custom);
+    const tzIn = textIn(ts.tz, { maxlength: 63, placeholder: 'CET-1CEST,M3.5.0,M10.5.0/3' });
+    const tzBox = fld('POSIX TZ', tzIn, 'Name, offset WEST of UTC, summer name, start and end rule. Europe/Prague: CET-1CEST,M3.5.0,M10.5.0/3');
+    tzBox.hidden = matched;
+    zoneSel.addEventListener('change', () => { tzBox.hidden = zoneSel.value !== ''; });
+    const ntp = [0, 1, 2].map((i) => textIn((ts.ntp || [])[i], { maxlength: 63, placeholder: i ? 'optional' : 'pool.ntp.org' }));
+    const ivl = h('input', { type: 'number', min: 5, max: 1440, value: ts.ntp_interval, inputmode: 'numeric' });
+    const sample = 1795867385;   // 28 Nov 2026 14:03:05 UTC, shown in UTC
+    const ex = (o) => { const keep = S.fmt; S.fmt = { date: o, h12: false, tz_off: 0 }; const r = fmtDate(sample); S.fmt = keep; return r; };
+    const dateSel = h('select', { style: 'min-width:0' }, ['dmy', 'mdy', 'ymd'].map((o) => { const e = h('option', { value: o }, o.toUpperCase() + '  ' + ex(o)); if (o === ts.date) e.selected = true; return e; }));
+    const clock = segmented([['24', '24 h  (14:03)'], ['12', '12 h  (2:03 PM)']], ts.h12 ? '12' : '24');
+    const saveTime = h('button.primary', { type: 'button' }, 'Save time settings');
+    saveTime.addEventListener('click', () => withBusy(saveTime, async () => {
+      const r = await api('/time', { tz: zoneSel.value || tzIn.value.trim(), ntp: ntp.map((x) => x.value.trim()), ntp_interval: Number(ivl.value),
+        date: dateSel.value, h12: clock.value === '12' });
+      setFmt({ date: r.settings.date, h12: r.settings.h12, tz_off: r.tz_off });
+      toast('Saved', 'ok');
+      render();
+    }));
+    const localNow = h('div.big', t.set ? fmtTime(t.now) : 'not set');
+    const localDate = h('div.dim.small', t.set ? fmtDate(t.now) + ' - ' + (ts.tz_name || ts.tz) : 'NTP sets it once the gateway is online');
+    const t0 = Date.now();
+    const tick = () => { if (token !== S.pageToken || !t.set) return; localNow.textContent = fmtTime(t.now + Math.round((Date.now() - t0) / 1000)); setTimeout(tick, 1000); };
+    setTimeout(tick, 1000);
+    const syncBtn = h('button', { type: 'button', onclick: () => runTest('ntp', {}, syncBtn) }, icon('refresh'), 'Sync now');
+    add(page, [section('Time'), h('div.grid.two',
+      h('div.card', h('h2', icon('clock'), 'Clock', h('span.right', badge(t.set ? 'Set' : 'Not set', t.set ? 'ok' : 'warn'))), localNow, localDate,
+        h('div', { style: 'height:12px' }),
+        kv([['Last NTP sync', t.last_sync ? fmtDT(t.last_sync) : 'none since boot'], ['UTC offset now', (t.tz_off >= 0 ? '+' : '-') + z2(Math.floor(Math.abs(t.tz_off) / 3600)) + ':' + z2(Math.abs(t.tz_off) / 60 % 60)]]),
+        h('div', { style: 'height:12px' }), h('div.row', syncBtn)),
+      h('div.card', h('h2', icon('cog'), 'Time settings'),
+        fld('Time zone', zoneSel), tzBox,
+        fld('Date format', dateSel), h('div.field', h('span.lbl', 'Clock'), clock.el),
+        h('div.field', h('span.lbl', 'NTP servers (host names or IPv4 addresses, up to 3)'), h('div.ntp-list', ntp)),
+        fld('Sync every (minutes)', ivl, '5 to 1440 minutes. Sync now asks at once.'),
+        h('div.row.end', saveTime)))]);
+
+    // -- tests
+    const result = h('div.card.result');
+    const dnsHost = textIn('api.yeeloc.com', { maxlength: 63 });
+    const tcpHost = textIn('api.yeeloc.com', { maxlength: 63 });
+    const tcpPort = textIn('443', { inputmode: 'numeric', maxlength: 5 });
+    const url = textIn('https://api.yeeloc.com/', { maxlength: 200 });
+    const pingIp = textIn('', { placeholder: st.gw || 'the router', inputmode: 'decimal' });
+    const tile = (ic, title, sub, inputs, kind, body) => {
+      const b = h('button.small', { type: 'button' }, icon('play'), 'Run');
+      b.addEventListener('click', () => runTest(kind, body(), b));
+      return h('div.card.test', h('div.test-head', h('span.test-ic', icon(ic)), h('div', h('div.t', title), h('div.s', sub))), inputs, h('div.row.end.test-foot', b));
+    };
+    add(page, [section('Network tests'), h('div.tests',
+      tile('search', 'DNS', 'resolve a name', fld('Host', dnsHost), 'dns', () => ({ host: dnsHost.value.trim() })),
+      tile('link', 'TCP', 'connect to host:port', h('div.inline.port', fld('Host', tcpHost), fld('Port', tcpPort)), 'tcp', () => ({ host: tcpHost.value.trim(), port: tcpPort.value.trim() })),
+      tile('shield', 'HTTPS', 'GET with certificate check', fld('URL', url), 'https', () => ({ url: url.value.trim() })),
+      tile('clock', 'NTP', 'synchronise the clock now', h('div.help', { style: 'margin:0' }, 'Asks ' + ((ts.ntp || [])[0] || 'the NTP server') + ' and waits up to 10 s.'), 'ntp', () => ({})),
+      tile('wifi', 'Ping', 'ICMP echo, 4 times', fld('IPv4 address', pingIp), 'ping', () => ({ host: pingIp.value.trim() })),
+      result)]);
+    drawResult(result, n.test || {});
+    S.resultEl = result;
+    S.resultToken = token;
+    if (n.test && n.test.running) pollTest(token);
+  }
+
+  const TEST_NAMES = { dns: 'DNS', tcp: 'TCP', https: 'HTTPS', ntp: 'NTP', ping: 'Ping' };
+  function drawResult(el, r) {
+    el.textContent = '';
+    if (!r.kind) { add(el, [h('h2', icon('gauge'), 'Result'), h('div.dim', 'Run a test above: the result appears here.')]); return; }
+    if (r.running) {
+      add(el, [h('h2', icon('gauge'), TEST_NAMES[r.kind] + ' test', h('span.right', badge('Running', 'info'))),
+        h('div.row', h('span.spin'), h('div', h('div.t', r.target), h('div.dim.small', Math.round((r.elapsed || 0) / 100) / 10 + ' s')))]);
+      return;
+    }
+    add(el, [h('h2', icon('gauge'), TEST_NAMES[r.kind] + ' test', h('span.right', badge(r.ok ? 'OK' : 'Failed', r.ok ? 'ok' : 'crit'))),
+      h('div.res-sum.' + (r.ok ? 'ok' : 'bad'), icon(r.ok ? 'check' : 'alert'), h('div', h('div.t', r.summary), h('div.dim.small', r.target + ' - ' + r.ms + ' ms' + (r.age !== undefined ? ' - ' + ago(Date.now() / 1000 - r.age) : '')))),
+      (r.details || []).length ? kv((r.details || []).map(([k, v]) => [k || ' ', h('span.mono', v)])) : null]);
+  }
+  async function runTest(kind, body, btn) {
+    await withBusy(btn, async () => {
+      const r = await api('/net/test', Object.assign({ kind }, body));
+      if (S.resultEl) { drawResult(S.resultEl, r); S.resultEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+      await pollTest(S.pageToken);
+      if (kind === 'ntp' && route().path === '/net') render();
+    });
+  }
+  async function pollTest(token) {
+    for (let i = 0; i < 80; i++) {
+      await new Promise((res) => setTimeout(res, 600));
+      if (token !== S.pageToken) return;
+      let r;
+      try { r = await api('/net/test'); } catch (e) { continue; }
+      if (S.resultEl) drawResult(S.resultEl, r);
+      if (!r.running) return;
+    }
   }
 
   // ---- ZIGMon -------------------------------------------------------------------------------------------------
@@ -602,7 +858,7 @@
     lvl.addEventListener('change', () => api('/system/log', { level: lvl.value }).then(() => toast('Log level: ' + lvl.value, 'ok'), fail));
     const log = h('div.log');
     for (const line of s.log || []) {
-      const m = line.match(/^\s*[\d.]+ ([EWID]) /);
+      const m = line.match(/^\s*[\d.:]+[ap]? ([EWID]) /);
       log.appendChild(h('div' + (m ? '.' + m[1] : ''), line));
     }
     const reboot = h('button', { onclick: async () => {
@@ -617,13 +873,34 @@
     add(page, h('div.grid.two',
       h('div.card', h('h2', icon('chip'), 'Gateway'), kv([['Firmware', s.fw], ['Model', s.model.toUpperCase() + ' rev ' + s.revision + ', ' + s.cores + ' core' + (s.cores > 1 ? 's' : '')],
         ['Flash', bytes(s.flash)], ['PSRAM', s.psram ? bytes(s.psram) : 'none'], ['Free heap', bytes(s.heap) + ' (min ' + bytes(s.heap_min) + ')'],
-        ['Up', dur(s.uptime)], ['Clock', s.time_set ? new Date(s.now * 1000).toLocaleString() : 'not set'], ['ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)]])),
+        ['Up', dur(s.uptime)], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)]])),
+      memCard(s.mem || {}),
       h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)), h('div.help', 'SHA-256 of the HTTPS certificate this gateway made for itself.')),
       names, pwForm));
     add(page, [section('Log', lvl), log,
       section('Power and reset'), h('div.card', h('div.row', reboot, ident, h('div.spacer'), reset),
         h('div.help', 'Factory reset erases Wi-Fi, the password, the ZIGMon pairing, every module\'s settings (locks and keys) and the certificate.'))]);
     setTimeout(() => { log.scrollTop = log.scrollHeight; }, 0);
+  }
+  // (1.0.2) Where the RAM goes: TLS sessions need internal RAM unless mbedTLS uses PSRAM.
+  function memCard(m) {
+    const KB = (n) => Math.round((n || 0) / 1024) + ' KB';
+    const meter = (free, total, warnAt) => {
+      const pct = total ? Math.max(2, Math.min(100, Math.round(free / total * 100))) : 0;
+      return h('div.mem-bar' + (free < warnAt ? '.low' : ''), h('i', { style: 'width:' + pct + '%' }));
+    };
+    const low = !!m.warning;
+    const c = h('div.card', h('h2', icon('gauge'), 'Memory', h('span.right', badge(low ? 'Low' : 'OK', low ? 'warn' : 'ok'))));
+    if (low) add(c, [banner('warn', 'alert', m.warning), h('div', { style: 'height:12px' })]);
+    add(c, [
+      h('div.mem-row', h('span', 'Internal RAM free'), h('b', KB(m.int_free) + (m.int_total ? ' of ' + KB(m.int_total) : ''))),
+      meter(m.int_free, m.int_total, 40960),
+      m.psram_total ? [h('div.mem-row', h('span', 'PSRAM free'), h('b', KB(m.psram_free) + ' of ' + KB(m.psram_total))), meter(m.psram_free, m.psram_total, 262144)] : null,
+      h('div', { style: 'height:6px' }),
+      kv([['Largest internal block', KB(m.int_largest)], ['Internal, lowest since boot', KB(m.int_min)], ['All heaps, lowest since boot', KB(m.heap_min)],
+        ['TLS (mbedTLS) memory', m.tls_alloc], ['Network worker', m.worker]]),
+      (m.tasks || []).length ? h('div.help', { style: 'margin-top:12px' }, 'Stack never used so far: ' + m.tasks.map((t) => t.name + ' ' + KB(t.free)).join(', ')) : null]);
+    return c;
   }
   function factoryReset() {
     openSheet((p, close) => {

@@ -1,0 +1,282 @@
+// ZIGMon ESP32 Gateway - settings sections as JSON (see core_settings.h).
+#include "core_settings.h"
+
+#include "core_config.h"
+#include "core_https.h"
+#include "core_json.h"
+#include "core_log.h"
+#include "core_net.h"
+#include "core_netcfg.h"
+#include "core_sys.h"
+#include "core_util.h"
+#include "gw_config.h"
+
+namespace gw {
+namespace settings {
+
+namespace {
+
+void ipStr(const uint8_t b[4], char out[16]) { snprintf(out, 16, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]); }
+
+// "" for 0.0.0.0 (copied into the document: t is not a literal)
+void putIp(JsonObject o, const char* key, const uint8_t b[4]) {
+  char t[16];
+  if (netcfg::isZeroIp(b)) t[0] = 0;
+  else ipStr(b, t);
+  o[key] = t;
+}
+
+// A string field: def when missing; *bad when present but not a string or too long.
+const char* opt(JsonObjectConst in, const char* key, size_t maxLen, const char* def, bool* bad) {
+  JsonVariantConst v = in[key];
+  if (v.isNull()) return def;
+  const char* s = v.as<const char*>();
+  if (!s || strlen(s) > maxLen) {
+    *bad = true;
+    return def;
+  }
+  return s;
+}
+
+bool optBool(JsonObjectConst in, const char* key, bool def, bool* bad) {
+  JsonVariantConst v = in[key];
+  if (v.isNull()) return def;
+  if (!v.is<bool>()) {
+    *bad = true;
+    return def;
+  }
+  return v.as<bool>();
+}
+
+void txStr(int8_t q, char out[8]) {
+  if (!q) snprintf(out, 8, "auto");
+  else if (q % 4 == 0) snprintf(out, 8, "%d", q / 4);
+  else snprintf(out, 8, "%d.%02d", q / 4, (q % 4) * 25);
+}
+
+}  // namespace
+
+// ---- network ------------------------------------------------------------------------------------
+
+void netGet(JsonObject o) {
+  NetConfig& n = config::net();
+  JsonObject s = o["settings"].to<JsonObject>();
+  s["mode"] = n.dhcp ? "dhcp" : "static";
+  putIp(s, "ip", n.ip);
+  putIp(s, "mask", n.mask);
+  putIp(s, "gw", n.gw);
+  s["dns_mode"] = n.dnsManual ? "manual" : "auto";
+  putIp(s, "dns1", n.dns);
+  putIp(s, "dns2", n.dns2);
+  s["hostname"] = n.hostname;
+  char tx[8];
+  txStr(n.txPower, tx);
+  s["tx_power"] = tx;
+  s["power_save"] = n.powerSave;
+  s["http_redirect"] = n.httpRedirect;
+  net::statusJson(o["status"].to<JsonObject>());
+  net::pendingJson(o["pending"].to<JsonObject>());
+  JsonArray steps = o["tx_steps"].to<JsonArray>();
+  size_t k = 0;
+  const int8_t* st = netcfg::txPowerSteps(&k);
+  for (size_t i = 0; i < k; i++) {
+    txStr(st[i], tx);
+    steps.add(tx);
+  }
+  o["sleep_forced"] = net::sleepForced();
+  o["redirect_running"] = https::redirectRunning();
+}
+
+int netSet(JsonObjectConst in, const char* source, String& err) {
+  NetConfig& cur = config::net();
+  char ip[16], mask[16], gwS[16], d1[16], d2[16], tx[8];
+  ipStr(cur.ip, ip);
+  ipStr(cur.mask, mask);
+  ipStr(cur.gw, gwS);
+  ipStr(cur.dns, d1);
+  ipStr(cur.dns2, d2);
+  txStr(cur.txPower, tx);
+  bool bad = false;
+  netcfg::AddrInput ai;
+  ai.mode = opt(in, "mode", 8, cur.dhcp ? "dhcp" : "static", &bad);
+  ai.ip = opt(in, "ip", 15, ip, &bad);
+  ai.mask = opt(in, "mask", 15, mask, &bad);
+  ai.gw = opt(in, "gw", 15, gwS, &bad);
+  ai.dnsMode = opt(in, "dns_mode", 8, cur.dnsManual ? "manual" : "auto", &bad);
+  ai.dns1 = opt(in, "dns1", 15, d1, &bad);
+  ai.dns2 = opt(in, "dns2", 15, d2, &bad);
+  // tx_power: "auto", "19.5" or a number of dBm
+  char txIn[12];
+  JsonVariantConst tv = in["tx_power"];
+  if (tv.is<float>() && !tv.is<const char*>()) snprintf(txIn, sizeof txIn, "%g", tv.as<float>());
+  else copyStr(txIn, sizeof txIn, opt(in, "tx_power", 8, tx, &bad));
+  netcfg::RadioInput ri;
+  ri.hostname = opt(in, "hostname", 32, cur.hostname, &bad);
+  ri.txPower = txIn;
+  ri.powerSave = optBool(in, "power_save", cur.powerSave, &bad);
+  ri.httpRedirect = optBool(in, "http_redirect", cur.httpRedirect, &bad);
+  if (bad) { err = "a field has the wrong type or is too long"; return 400; }
+
+  netcfg::AddrSettings now, next;
+  netcfg::RadioSettings radio;
+  const char* e = netcfg::validateAddr(ai, next);
+  if (!e) e = netcfg::validateRadio(ri, radio);
+  if (e) { err = e; return 400; }
+  if (net::pending()) {
+    err = String("a network change is being tried: wait ") + net::pendingLeft() + " s";
+    return 409;
+  }
+  now.dhcp = cur.dhcp;
+  memcpy(now.ip, cur.ip, 4);
+  memcpy(now.mask, cur.mask, 4);
+  memcpy(now.gw, cur.gw, 4);
+  now.dnsManual = cur.dnsManual;
+  memcpy(now.dns1, cur.dns, 4);
+  memcpy(now.dns2, cur.dns2, 4);
+
+  NetConfig n = cur;
+  n.dhcp = next.dhcp;
+  memcpy(n.ip, next.ip, 4);
+  memcpy(n.mask, next.mask, 4);
+  memcpy(n.gw, next.gw, 4);
+  n.dnsManual = next.dnsManual;
+  memcpy(n.dns, next.dns1, 4);
+  memcpy(n.dns2, next.dns2, 4);
+  bool hostChanged = strcmp(radio.hostname, cur.hostname) != 0;
+  if (hostChanged && strcmp(cur.name, cur.hostname) == 0) copyStr(n.name, sizeof n.name, radio.hostname);
+  copyStr(n.hostname, sizeof n.hostname, radio.hostname);
+  n.txPower = radio.txPower;
+  n.powerSave = radio.powerSave;
+  n.httpRedirect = radio.httpRedirect;
+
+  bool netChange = !netcfg::sameAddr(now, next) || n.txPower != cur.txPower;
+  if (netChange) {
+    // Hostname, power save and the redirect ride along; all of it is saved once connected.
+    if (!net::safeApply(n, source, err)) return 409;   // the deferred apply also does the redirect
+    return 0;
+  }
+  bool redirectChanged = n.httpRedirect != cur.httpRedirect;
+  cur = n;
+  if (!config::saveNet()) { err = "could not save"; return 500; }
+  net::applyRadio();
+  if (hostChanged) defer(Deferred::MdnsRestart, 500);
+  if (redirectChanged) https::applyRedirect();   // the :80 server, not the one answering this
+  LOGI("net", "settings changed (%s)", source);
+  return 0;
+}
+
+// ---- time ---------------------------------------------------------------------------------------
+
+void timeGet(JsonObject o) {
+  TimeConfig& t = config::timeCfg();
+  JsonObject s = o["settings"].to<JsonObject>();
+  JsonArray ntp = s["ntp"].to<JsonArray>();
+  for (size_t i = 0; i < 3; i++) ntp.add(t.ntp[i]);
+  s["ntp_interval"] = t.ntpMin;
+  s["tz"] = t.tz;
+  const char* pn = netcfg::tzPresetName(t.tz);
+  s["tz_name"] = pn ? pn : "";
+  s["date"] = netcfg::dateOrderName(t.dateOrder);
+  s["h12"] = t.h12;
+  uint32_t now = nowUnix();
+  o["now"] = now;
+  o["set"] = clockSet();
+  o["local"] = net::formatLocal(now);
+  o["tz_off"] = clockSet() ? net::localOffset(now) : 0;
+  o["last_sync"] = net::lastSync();
+  o["syncs"] = net::syncCount();
+  JsonArray z = o["zones"].to<JsonArray>();
+  size_t n = 0;
+  const netcfg::TzPreset* p = netcfg::tzPresets(&n);
+  for (size_t i = 0; i < n; i++) {
+    JsonArray e = z.add<JsonArray>();
+    e.add(p[i].name);
+    e.add(p[i].tz);
+  }
+}
+
+int timeSet(JsonObjectConst in, const char* source, String& err) {
+  TimeConfig& cur = config::timeCfg();
+  bool bad = false;
+  netcfg::TimeInput ti;
+  JsonVariantConst nv = in["ntp"];
+  for (size_t i = 0; i < 3; i++) ti.ntp[i] = cur.ntp[i];
+  if (!nv.isNull()) {
+    if (!nv.is<JsonArrayConst>() || nv.size() > 3) { err = "ntp: up to 3 server names"; return 400; }
+    for (size_t i = 0; i < 3; i++) {
+      const char* s = i < nv.size() ? nv[i].as<const char*>() : "";
+      if (!s || strlen(s) > netcfg::NTP_NAME_MAX) { err = "ntp: each a name of up to 63 characters"; return 400; }
+      ti.ntp[i] = s;
+    }
+  }
+  JsonVariantConst iv = in["ntp_interval"];
+  ti.ntpMin = cur.ntpMin;
+  if (!iv.isNull()) {
+    if (!iv.is<int>() || iv.as<int>() < 0) { err = "ntp_interval: minutes"; return 400; }
+    ti.ntpMin = (uint32_t)iv.as<int>();
+  }
+  ti.tz = opt(in, "tz", netcfg::TZ_MAX, cur.tz, &bad);
+  ti.dateOrder = opt(in, "date", 4, netcfg::dateOrderName(cur.dateOrder), &bad);
+  ti.h12 = optBool(in, "h12", cur.h12, &bad);
+  if (bad) { err = "a field has the wrong type or is too long"; return 400; }
+  netcfg::TimeSettings next;
+  const char* e = netcfg::validateTime(ti, next);
+  if (e) { err = e; return 400; }
+  bool ntpChanged = memcmp(next.ntp, cur.ntp, sizeof cur.ntp) != 0 || next.ntpMin != cur.ntpMin;
+  cur = next;
+  if (!config::saveTime()) { err = "could not save"; return 500; }
+  net::applyTime();   // zone and formats at once; SNTP restarted (asks now)
+  LOGI("time", "settings changed (%s): %s%s", source, cur.tz, ntpChanged ? ", NTP servers/interval" : "");
+  return 0;
+}
+
+void formatJson(JsonObject o) {
+  TimeConfig& t = config::timeCfg();
+  o["date"] = netcfg::dateOrderName(t.dateOrder);
+  o["h12"] = t.h12;
+  o["tz_off"] = clockSet() ? net::localOffset(nowUnix()) : 0;
+}
+
+// ---- Wi-Fi --------------------------------------------------------------------------------------
+
+int wifiSet(JsonObjectConst in, const char* source, String& err) {
+  bool okS, okP;
+  const char* ssid = jstr(in, "ssid", 32, &okS);
+  const char* pass = jstr(in, "password", 63, &okP);
+  if (!okS || !*ssid) { err = "SSID: 1 to 32 bytes"; return 400; }
+  if (!okP) { err = "password: at most 63 characters"; return 400; }
+  size_t pl = strlen(pass);
+  if (pl && pl < 8) { err = "a WPA password has at least 8 characters"; return 400; }
+  NetConfig& cur = config::net();
+  NetConfig n = cur;
+  bool sameNet = strcmp(cur.ssid, ssid) == 0;
+  // An empty password keeps the stored one for the same network ("unchanged").
+  bool keep = pl == 0 && sameNet && !(in["open"] | false);
+  copyStr(n.ssid, sizeof n.ssid, ssid);
+  if (!keep) copyStr(n.pass, sizeof n.pass, pass);
+  // (1.0.1 clients) the address may still come with it; the Network page sends it separately.
+  if (!in["dhcp"].isNull()) {
+    if (in["dhcp"] | true) {
+      n.dhcp = true;
+    } else {
+      netcfg::AddrInput ai{"static", jstr(in, "ip", 15), jstr(in, "mask", 15), jstr(in, "gw", 15),
+                           *jstr(in, "dns", 15) ? "manual" : "auto", jstr(in, "dns", 15), ""};
+      netcfg::AddrSettings a;
+      const char* e = netcfg::validateAddr(ai, a);
+      if (e) { err = e; return 400; }
+      n.dhcp = false;
+      memcpy(n.ip, a.ip, 4);
+      memcpy(n.mask, a.mask, 4);
+      memcpy(n.gw, a.gw, 4);
+      n.dnsManual = a.dnsManual;
+      memcpy(n.dns, a.dns1, 4);
+    }
+  }
+  if (!net::safeApply(n, source, err)) return 409;
+  secureZero(&n, sizeof n);
+  LOGI("wifi", "settings changed (%s)", source);
+  return 0;
+}
+
+}  // namespace settings
+}  // namespace gw

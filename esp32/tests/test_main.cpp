@@ -10,6 +10,7 @@
 #include "../ZigmonGateway/core_cliline.h"
 #include "../ZigmonGateway/core_crypto.h"
 #include "../ZigmonGateway/core_eventring.h"
+#include "../ZigmonGateway/core_netcfg.h"
 #include "../ZigmonGateway/core_proto.h"
 #include "../ZigmonGateway/core_util.h"
 #include "../ZigmonGateway/led_logic.h"
@@ -629,6 +630,271 @@ static void testUtil() {
   CHECK(strlen(rh) == 32 && isHex(rh, 32, true));
 }
 
+// ---- network, time and format settings (core_netcfg.h) -------------------------------------------
+static void testNetcfg() {
+  using namespace gw::netcfg;
+  printf("network settings: addresses, DNS, NTP, time zones, formats, TX power, TLS errors\n");
+  uint8_t m[4], ip[4], gwy[4];
+  CHECK(parseMask("255.255.255.0", m) && maskPrefix(m) == 24);
+  CHECK(parseMask("255.255.252.0", m) && maskPrefix(m) == 22);
+  CHECK(parseMask("255.0.0.0", m));
+  CHECK(!parseMask("255.255.0.255", m));      // not contiguous
+  CHECK(!parseMask("255.255.255.255", m));    // /32: no room for a host
+  CHECK(!parseMask("0.0.0.0", m));
+  CHECK(!parseMask("255.255.255.254", m));    // /31
+  CHECK(!parseMask("nonsense", m));
+  uint8_t mm[4] = {255, 0, 255, 0};
+  CHECK(maskPrefix(mm) == -1);
+  uint8_t d[4];
+  CHECK(parseDns("1.1.1.1", d) && d[0] == 1);
+  CHECK(parseDns("192.168.1.1", d));
+  CHECK(!parseDns("0.0.0.0", d));
+  CHECK(!parseDns("127.0.0.1", d));
+  CHECK(!parseDns("224.0.0.251", d));
+  CHECK(!parseDns("169.254.1.1", d));
+  CHECK(!parseDns("8.8.8", d));
+  parseIPv4("192.168.1.50", ip);
+  parseIPv4("255.255.255.0", m);
+  parseIPv4("192.168.1.1", gwy);
+  CHECK(checkStatic(ip, m, gwy) == nullptr);
+  parseIPv4("192.168.2.1", gwy);
+  CHECK(checkStatic(ip, m, gwy) != nullptr);          // another subnet
+  parseIPv4("192.168.1.255", ip);
+  parseIPv4("192.168.1.1", gwy);
+  CHECK(checkStatic(ip, m, gwy) != nullptr);          // broadcast
+  parseIPv4("192.168.1.0", ip);
+  CHECK(checkStatic(ip, m, gwy) != nullptr);          // network
+  parseIPv4("192.168.1.1", ip);
+  CHECK(checkStatic(ip, m, gwy) != nullptr);          // the same as the gateway
+  parseIPv4("10.0.0.7", ip);
+  parseIPv4("255.0.0.0", m);
+  parseIPv4("10.200.0.1", gwy);
+  CHECK(checkStatic(ip, m, gwy) == nullptr);
+  uint8_t zero[4] = {0, 0, 0, 0};
+  CHECK(isZeroIp(zero) && !isZeroIp(ip));
+
+  CHECK(isHostName("api.yeeloc.com"));
+  CHECK(isHostName("pool.ntp.org"));
+  CHECK(isHostName("ntp1"));
+  CHECK(isHostName("192.168.1.1"));
+  CHECK(isHostName("a-b.c-d.example"));
+  CHECK(!isHostName(""));
+  CHECK(!isHostName("-bad.example"));
+  CHECK(!isHostName("bad-.example"));
+  CHECK(!isHostName("two..dots"));
+  CHECK(!isHostName("trailing.dot."));
+  CHECK(!isHostName("space here"));
+  CHECK(!isHostName("under_score.com"));
+  CHECK(!isHostName("1.2.3"));
+  CHECK(!isHostName("1.2.3.999"));
+  std::string longName(64, 'a');
+  CHECK(!isHostName(longName.c_str()));
+  uint16_t port = 0;
+  CHECK(parsePort("443", &port) && port == 443);
+  CHECK(parsePort("65535", &port) && port == 65535);
+  CHECK(!parsePort("0", &port));
+  CHECK(!parsePort("65536", &port));
+  CHECK(!parsePort("80a", &port));
+  char host[64];
+  CHECK(parseHttpsUrl("https://api.yeeloc.com/", host, sizeof host, &port) && std::string(host) == "api.yeeloc.com" && port == 443);
+  CHECK(parseHttpsUrl("https://example.com", host, sizeof host, &port) && port == 443);
+  CHECK(parseHttpsUrl("https://example.com:8443/a/b?c=d", host, sizeof host, &port) && port == 8443);
+  CHECK(parseHttpsUrl("https://10.0.0.1/x", host, sizeof host, &port) && std::string(host) == "10.0.0.1");
+  CHECK(!parseHttpsUrl("http://example.com/", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://exa mple.com/", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://example.com:0/", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://example.com:99999/", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://example.com:/", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://bad_host/", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://example.com/\"x", host, sizeof host, &port));
+
+  CHECK(checkNtpList(NTP_DEFAULTS, 3) == nullptr);
+  const char* one[] = {"", "time.google.com", ""};
+  CHECK(checkNtpList(one, 3) == nullptr);
+  const char* none[] = {"", "", ""};
+  CHECK(checkNtpList(none, 3) != nullptr);
+  const char* dup[] = {"pool.ntp.org", "POOL.ntp.org", ""};
+  CHECK(checkNtpList(dup, 3) != nullptr);
+  const char* bad[] = {"pool.ntp.org", "not a host", ""};
+  CHECK(checkNtpList(bad, 3) != nullptr);
+  const char* four[] = {"a.b", "c.d", "e.f", "g.h"};
+  CHECK(checkNtpList(four, 4) != nullptr);
+  CHECK(validNtpInterval(5) && validNtpInterval(60) && validNtpInterval(1440));
+  CHECK(!validNtpInterval(4) && !validNtpInterval(1441) && !validNtpInterval(0));
+
+  CHECK(checkPosixTz(TZ_DEFAULT) == nullptr);
+  CHECK_STR(TZ_DEFAULT, "CET-1CEST,M3.5.0,M10.5.0/3");
+  CHECK(checkPosixTz("UTC0") == nullptr);
+  CHECK(checkPosixTz("<+03>-3") == nullptr);
+  CHECK(checkPosixTz("IST-5:30") == nullptr);
+  CHECK(checkPosixTz("NST3:30NDT,M3.2.0,M11.1.0") == nullptr);
+  CHECK(checkPosixTz("IST-2IDT,M3.4.4/26,M10.5.0") == nullptr);
+  CHECK(checkPosixTz("EST5EDT") == nullptr);
+  CHECK(checkPosixTz("XXX3YYY2,J60/2,300") == nullptr);
+  CHECK(checkPosixTz("<-03>3<-02>,M10.1.0/0,M2.3.0/0") == nullptr);
+  CHECK(checkPosixTz("") != nullptr);
+  CHECK(checkPosixTz("Europe/Prague") != nullptr);     // an IANA name, not POSIX
+  CHECK(checkPosixTz("CET") != nullptr);               // no offset
+  CHECK(checkPosixTz("CE-1") != nullptr);              // name too short
+  CHECK(checkPosixTz("CET-25") != nullptr);
+  CHECK(checkPosixTz("CET-1CEST,M3.5.0") != nullptr);  // one rule only
+  CHECK(checkPosixTz("CET-1CEST,M13.5.0,M10.5.0/3") != nullptr);
+  CHECK(checkPosixTz("CET-1CEST,M3.6.0,M10.5.0/3") != nullptr);
+  CHECK(checkPosixTz("CET-1CEST,M3.5.7,M10.5.0/3") != nullptr);
+  CHECK(checkPosixTz("CET-1CEST,M3.5.0,M10.5.0/3 ") != nullptr);
+  CHECK(checkPosixTz("CET-1:60") != nullptr);
+  CHECK(checkPosixTz("<+0>-3") != nullptr);
+  std::string longTz = "CET-1CEST,M3.5.0,M10.5.0/3" + std::string(40, 'x');
+  CHECK(checkPosixTz(longTz.c_str()) != nullptr);
+  size_t nz = 0;
+  const TzPreset* zs = tzPresets(&nz);
+  CHECK(nz >= 30);
+  for (size_t i = 0; i < nz; i++) {
+    if (checkPosixTz(zs[i].tz) != nullptr) { g_fail++; printf("  FAIL preset %s: %s\n", zs[i].name, zs[i].tz); }
+    else g_pass++;
+  }
+  CHECK_STR(tzPresetName("CET-1CEST,M3.5.0,M10.5.0/3"), "Europe/Prague");
+  CHECK(tzPresetName("XYZ-7") == nullptr);
+  CHECK_STR(tzPresetByName("america/new_york"), "EST5EDT,M3.2.0,M11.1.0");
+  CHECK(tzPresetByName("Mars/Olympus") == nullptr);
+
+  uint8_t o = 9;
+  CHECK(parseDateOrder("DMY", &o) && o == DMY);
+  CHECK(parseDateOrder("mdy", &o) && o == MDY);
+  CHECK(parseDateOrder("ymd", &o) && o == YMD);
+  CHECK(!parseDateOrder("ydm", &o));
+  CHECK_STR(dateOrderName(MDY), "mdy");
+  CHECK_STR(dateOrderName(42), "dmy");
+  char buf[32];
+  formatDate(2026, 11, 8, DMY, buf, sizeof buf);
+  CHECK_STR(buf, "8.11.2026");
+  formatDate(2026, 11, 8, MDY, buf, sizeof buf);
+  CHECK_STR(buf, "11/08/2026");
+  formatDate(2026, 11, 8, YMD, buf, sizeof buf);
+  CHECK_STR(buf, "2026-11-08");
+  formatTime(14, 3, 5, false, buf, sizeof buf);
+  CHECK_STR(buf, "14:03:05");
+  formatTime(14, 3, 5, true, buf, sizeof buf);
+  CHECK_STR(buf, "2:03:05 PM");
+  formatTime(0, 0, 0, true, buf, sizeof buf);
+  CHECK_STR(buf, "12:00:00 AM");
+  formatTime(12, 30, 0, true, buf, sizeof buf);
+  CHECK_STR(buf, "12:30:00 PM");
+  CHECK(civilToEpoch(1970, 1, 1, 0, 0, 0) == 0);
+  CHECK(civilToEpoch(2026, 11, 28, 12, 0, 0) == 1795867200LL);
+  CHECK(civilToEpoch(2000, 2, 29, 0, 0, 0) == 951782400LL);
+
+  size_t nt = 0;
+  const int8_t* tx = txPowerSteps(&nt);
+  CHECK(nt == 11 && tx[0] == 78 && tx[nt - 1] == 8);
+  int q = -1;
+  CHECK(parseTxPowerDbm("auto", &q) && q == 0);
+  CHECK(parseTxPowerDbm("19.5", &q) && q == 78);
+  CHECK(parseTxPowerDbm("19,5", &q) && q == 78);
+  CHECK(parseTxPowerDbm("17", &q) && q == 68);
+  CHECK(parseTxPowerDbm("8.5", &q) && q == 34);
+  CHECK(!parseTxPowerDbm("20", &q));
+  CHECK(!parseTxPowerDbm("19.4", &q));
+  CHECK(!parseTxPowerDbm("-1", &q));
+  CHECK(!parseTxPowerDbm("", &q));
+  CHECK(validTxPower(0) && validTxPower(52) && !validTxPower(53));
+
+  CHECK_STR(mbedtlsErrName(-0x7F00), "SSL_ALLOC_FAILED (out of memory)");
+  CHECK_STR(mbedtlsErrName(-0x2700), "X509_CERT_VERIFY_FAILED");
+  CHECK_STR(mbedtlsErrName(-0x1234), "");
+  char fl[96];
+  CHECK_STR(x509FlagsText(0, fl, sizeof fl), "");
+  CHECK_STR(x509FlagsText(0x08, fl, sizeof fl), "not trusted");
+  CHECK_STR(x509FlagsText(0x01 | 0x04 | 0x08, fl, sizeof fl), "expired, name mismatch, not trusted");
+  CHECK_STR(x509FlagsText(0x200, fl, sizeof fl), "not yet valid");
+  char tiny[8];
+  x509FlagsText(0x01 | 0x08, tiny, sizeof tiny);
+  CHECK_STR(tiny, "expired");
+  CHECK(tlsOutOfMemory(-0x7F00, ""));
+  CHECK(tlsOutOfMemory(0, "ESP_ERR_MBEDTLS_SSL_SETUP_FAILED"));
+  CHECK(tlsOutOfMemory(0, "ESP_ERR_NO_MEM"));
+  CHECK(!tlsOutOfMemory(-0x2700, "ESP_ERR_MBEDTLS_SSL_HANDSHAKE_FAILED"));
+  CHECK(!tlsOutOfMemory(0, nullptr));
+
+  // whole sections
+  AddrSettings as{};
+  AddrInput ai{"static", "192.168.1.50", "255.255.255.0", "192.168.1.1", "manual", "1.1.1.1", "8.8.8.8"};
+  CHECK(validateAddr(ai, as) == nullptr && !as.dhcp && as.dnsManual && as.dns2[0] == 8 && as.ip[3] == 50);
+  ai.gw = "10.0.0.1";
+  AddrSettings keep = as;
+  CHECK(validateAddr(ai, as) != nullptr && memcmp(&as, &keep, sizeof as) == 0);   // untouched on error
+  ai = AddrInput{"dhcp", "", "", "", "manual", "9.9.9.9", ""};
+  CHECK(validateAddr(ai, as) == nullptr && as.dhcp && as.dnsManual && as.dns1[0] == 9 && isZeroIp(as.dns2));
+  ai = AddrInput{"dhcp", "garbage", "", "", "auto", "", ""};
+  CHECK(validateAddr(ai, as) == nullptr && as.dhcp && !as.dnsManual && isZeroIp(as.ip));
+  ai = AddrInput{"dhcp", "", "", "", "manual", "", ""};
+  CHECK(validateAddr(ai, as) != nullptr);                // manual DNS needs DNS 1
+  ai = AddrInput{"dhcp", "", "", "", "manual", "1.1.1.1", "1.1.1"};
+  CHECK(validateAddr(ai, as) != nullptr);
+  ai = AddrInput{"auto", "", "", "", "auto", "", ""};
+  CHECK(validateAddr(ai, as) != nullptr);
+  ai = AddrInput{"static", "192.168.1.50", "255.255.255.0", "192.168.1.1", "auto", "", ""};
+  CHECK(validateAddr(ai, as) == nullptr && !as.dnsManual);
+  ai = AddrInput{"static", "192.168.1.50", "255.255.0.255", "192.168.1.1", "auto", "", ""};
+  CHECK(validateAddr(ai, as) != nullptr);
+  AddrSettings a1{}, a2{};
+  AddrInput x1{"dhcp", "1.2.3.4", "", "", "auto", "", ""}, x2{"dhcp", "", "", "", "auto", "", ""};
+  validateAddr(x1, a1);
+  validateAddr(x2, a2);
+  CHECK(sameAddr(a1, a2));                               // DHCP: the stored static fields don't matter
+  x2.dnsMode = "manual"; x2.dns1 = "1.1.1.1";
+  validateAddr(x2, a2);
+  CHECK(!sameAddr(a1, a2));
+
+  RadioSettings rs{};
+  CHECK(validateRadio(RadioInput{"zigmon-gw-hall", "auto", true, true}, rs) == nullptr && rs.txPower == 0 &&
+        std::string(rs.hostname) == "zigmon-gw-hall");
+  CHECK(validateRadio(RadioInput{"zigmon-gw-hall", "15", false, false}, rs) == nullptr && rs.txPower == 60 && !rs.powerSave);
+  CHECK(validateRadio(RadioInput{"Bad_Host", "auto", true, true}, rs) != nullptr);
+  CHECK(validateRadio(RadioInput{"ok", "21", true, true}, rs) != nullptr);
+
+  TimeSettings ts{};
+  TimeInput ti{{"", "time.google.com", "192.168.1.1"}, 60, "Europe/Prague", "dmy", false};
+  CHECK(validateTime(ti, ts) == nullptr);
+  CHECK_STR(ts.ntp[0], "time.google.com");               // compacted
+  CHECK_STR(ts.ntp[1], "192.168.1.1");                   // plain IPv4 servers are fine
+  CHECK_STR(ts.ntp[2], "");
+  CHECK_STR(ts.tz, "CET-1CEST,M3.5.0,M10.5.0/3");        // a preset name becomes its POSIX string
+  ti.tz = "EST5EDT,M3.2.0,M11.1.0";
+  ti.dateOrder = "mdy";
+  ti.h12 = true;
+  CHECK(validateTime(ti, ts) == nullptr && ts.dateOrder == MDY && ts.h12);
+  ti.ntpMin = 2;
+  CHECK(validateTime(ti, ts) != nullptr);
+  ti.ntpMin = 60;
+  ti.tz = "Europe/Nowhere";
+  CHECK(validateTime(ti, ts) != nullptr);
+  ti.tz = "UTC0";
+  ti.dateOrder = "dym";
+  CHECK(validateTime(ti, ts) != nullptr);
+  ti.dateOrder = "ymd";
+  ti.ntp[0] = "bad host"; 
+  CHECK(validateTime(ti, ts) != nullptr);
+
+  // safe apply: kept when connected after the grace time, reverted at the timeout
+  SafeApply sa;
+  CHECK(!sa.active() && sa.poll(10, true) == SafeApply::None);
+  sa.start(100);
+  CHECK(sa.active() && sa.left(100) == 60 && sa.left(130) == 30);
+  CHECK(sa.poll(101, true) == SafeApply::None);          // the old link, still up
+  CHECK(sa.poll(103, false) == SafeApply::None);
+  CHECK(sa.poll(110, true) == SafeApply::Commit && !sa.active() && sa.outcome() == 1);
+  CHECK(sa.poll(111, true) == SafeApply::None);
+  sa.start(200);
+  CHECK(sa.poll(259, false) == SafeApply::None);
+  CHECK(sa.poll(260, false) == SafeApply::Revert && sa.outcome() == 2 && sa.left(260) == 0);
+  sa.start(300, 1);
+  CHECK(sa.left(300) == SafeApply::GRACE_S + 1);         // never shorter than the grace time
+  sa.cancel();
+  CHECK(!sa.active());
+}
+
 // ---- the Status LED (led_logic.h, led_write.h) ---------------------------------------------------
 struct HwCall { char api; int pin, r, g, b; };   // api: 'r' rgbLedWrite, 'n' neopixelWrite
 static std::vector<HwCall> g_hw;
@@ -810,6 +1076,7 @@ int main() {
   testCli();
   testAuth();
   testUtil();
+  testNetcfg();
   testLed();
   printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
