@@ -496,6 +496,9 @@ try:
     # ---- one part failing hides none of the rest --------------------------------------------------
     print('one part failing')
     d._deck_power_item = lambda *a: 1 / 0
+    # a pass a background thread (the computed values' sampler) began before the part was
+    # replaced may still be stored as the kept one: let it land, then forget it
+    time.sleep(0.6)
     d._deck_items_kept = None
     cat = catalog(**EVERY)
     check('house:power' not in cat and 'status:security' in cat and 'room:r1' in cat and 'Lampa' in cat,
