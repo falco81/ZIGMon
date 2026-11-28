@@ -165,21 +165,36 @@ them; offline, the lock, the hand and the hold ring stay readable in all of them
 Stream Deck + the look, accent and choices reach the touch strip as far as its layout allows
 (its paper, the ink of its words, the icon's tile; a hidden part is left empty).
 
-### Text sizes (1.3)
+### Sizes (1.3)
 
-The Look section's **Text sizes** group sets the size of each kind of text on the key by itself,
-50-200 % in steps of 5: the **value** (the big state or number), the **name** (or the label), the
-**room**, the **detail** (the W under a light, a thermostat's target, the trend, "1/3 as set"),
-the **mode** (a thermostat's mode or preset, a room's heating), the **unit** beside the value and
-the **badge** (an unread count). Only the kinds the action draws are listed, each with a slider,
-- / + and *Reset*; *Reset all* clears them, and the key beside them redraws as you drag. Unset,
-everything is 100 % and every key draws exactly as before. Bigger text still has to fit: it
-shrinks back or is cut with "…" where its place on the key is too small, and nothing runs off the
-key in any look; on the Stream Deck + the strip's words follow, as tall as their place allows.
-**Use for every <action> key** stores the sizes as the default of that action type (in the
-plugin's global settings): every key of the type without sizes of its own then draws with them -
-on every page and profile - and *Clear the default* removes it. A key's own size wins over the
-default; 100 % is never stored, so a key follows the default for a size it has not changed.
+The Look section's **Sizes** group sets the size of each kind of text and of each graphic element
+on the key by itself, 50-200 % in steps of 5, under two headings:
+
+- **Text**: the **value** (the big state or number), the **name** (or the label), the **room**, the
+  **detail** (the W under a light, a thermostat's target, the trend, "1/3 as set"), the **mode** (a
+  thermostat's mode or preset, a room's heating), the **unit** beside the value and the **badge**
+  (an unread count).
+- **Elements**: the **icon** (the item's glyph with the tile, disc or ring it sits on), the
+  **badges** (lock, offline, low battery, the hold hand, taken over by hand, the unread pill), the
+  **graph** (a sparkline's or the columns' height), the **gauge / ring** (the stroke of a ring, an
+  arc or a dial's ticks; the width of a tube or the size of a blind's window) and the **level bar**
+  (the thin bars and lines that fill with a level). Only the elements the key's look actually
+  draws are listed: a Classic light has no graph row, a Ring gauge has a gauge row.
+
+Each row has a slider, - / + and *Reset*; *Reset all* clears every one of them, and the key beside
+them redraws as you drag. Unset, everything is 100 % and every key draws exactly as before. Bigger
+text still has to fit: it shrinks back or is cut with "…" where its place on the key is too small.
+A bigger element takes room from what is beside it - the words next to an icon move over or get
+smaller, the value over taller bars rises - and where there is no more room it grows only as far
+as it fits: nothing leaves the key and no element runs into the words, in any look. On the
+Stream Deck + the strip follows (the texts, the icon in its square, the graph, the arc), as far as
+each place there allows.
+
+**Use for every <action> key** stores all the sizes - text and elements - as the default of that
+action type (in the plugin's global settings; the text sizes kept by earlier 1.3 builds are read
+too): every key of the type without sizes of its own then draws with them - on every page and
+profile - and *Clear the default* removes it. A key's own size wins over the default; 100 % is
+never stored, so a key follows the default for a size it has not changed.
 
 ### Hold to confirm
 
@@ -286,7 +301,7 @@ its own hold.
 
 #### SMS (1.3, ZIGMon 5.59.4)
 
-One action, three modes:
+One action, three modes (the chips **Latest**, **Write** and **Status**):
 
 - **Show latest** - texts received today, who sent the latest (a contact's name or `…123`) and
   when, with an **unread** badge. A press shows the latest SMS, with Reply, in the **ZIGMon

@@ -9,7 +9,7 @@ import { after, describe, it } from "node:test";
 import { Hub } from "../src/core/hub.js";
 import { NodeTransport } from "../src/core/http.js";
 import { LAYOUTS } from "../src/core/layouts.js";
-import { handlePi, textDefaultsMessage } from "../src/core/piapi.js";
+import { handlePi, sizeDefaultsMessage } from "../src/core/piapi.js";
 import { FakeProtector } from "../src/core/secrets.js";
 import { cleanTextSize, normalizeAction, normalizeGlobal, TEXT_KEYS, textScaleOf } from "../src/core/settings.js";
 import { grow, growAll, mixLine, ONE, tagRoles, TEXT_ROLES, type TextRole } from "../src/core/svg.js";
@@ -56,9 +56,10 @@ describe("text sizes (1.3): the settings", () => {
 
   it("normalizeGlobal: defaults only for known action types, only good sizes, empty ones dropped", () => {
     const g = normalizeGlobal({ textSizes: { control: { textValue: 150, textName: 100, textMode: 7 }, reading: { textValue: 100 }, bogus: { textValue: 150 }, __proto__: { textValue: 150 }, sms: [1], room: { textBadge: 60 } } });
-    assert.deepEqual(g.textSizes, { control: { textValue: 150 }, room: { textBadge: 60 } });
-    assert.equal(normalizeGlobal({ textSizes: "x" }).textSizes, undefined);
-    assert.equal(normalizeGlobal({ textSizes: { control: {} } }).textSizes, undefined);
+    assert.deepEqual(g.sizes, { control: { textValue: 150 }, room: { textBadge: 60 } }, "kept as textSizes before: read as the sizes");
+    assert.equal(g.textSizes, undefined, "and written back as them");
+    assert.equal(normalizeGlobal({ textSizes: "x" }).sizes, undefined);
+    assert.equal(normalizeGlobal({ textSizes: { control: {} } }).sizes, undefined);
   });
 
   it("the size helpers: a factor of 1 gives the very same numbers (and arrays)", () => {
@@ -173,7 +174,7 @@ describe("text sizes (1.3): each kind of text alone", () => {
     } finally {
       tagRoles(false);
     }
-    assert.deepEqual(normalizeGlobal({ textSizes: { computed: { textUnit: 150 } } }).textSizes, { computed: { textUnit: 150 } });
+    assert.deepEqual(normalizeGlobal({ textSizes: { computed: { textUnit: 150 } } }).sizes, { computed: { textUnit: 150 } });
   });
 
   it("tagging is for the tests only: off, no role is written", () => {
@@ -230,14 +231,14 @@ describe("text sizes (1.3): the default of an action type", () => {
     await hub.start();
     const c = [...corpus(["bigvalue"], [{}], ["as-is"])].find((x) => x.kind === "reading")!;
     const preview = () => "data:image/svg+xml;base64,AA==";
-    const r = await handlePi(hub, "reading", { t: "textDefaults", sizes: { textValue: 150, textName: 100, textUnit: 33, bogus: 1 } }, preview);
-    assert.deepEqual(r[0], { t: "textDefaults", kind: "reading", sizes: { textValue: 150 } });
+    const r = await handlePi(hub, "reading", { t: "sizeDefaults", sizes: { textValue: 150, textName: 100, textUnit: 33, bogus: 1 } }, preview);
+    assert.deepEqual(r[0], { t: "sizeDefaults", kind: "reading", sizes: { textValue: 150 } });
     assert.equal(r[1]?.t, "preview", "the inspector gets the key again");
-    assert.deepEqual((store.value as { textSizes?: unknown }).textSizes, { reading: { textValue: 150 } }, "saved");
-    assert.deepEqual(normalizeGlobal(store.value).textSizes, { reading: { textValue: 150 } });
-    assert.deepEqual(hub.textDefaults("reading"), { textValue: 150 });
-    assert.equal(hub.textDefaults("control"), null, "only that type");
-    const defaults = (k: string) => hub.textDefaults(k);
+    assert.deepEqual((store.value as { sizes?: unknown }).sizes, { reading: { textValue: 150 } }, "saved");
+    assert.deepEqual(normalizeGlobal(store.value).sizes, { reading: { textValue: 150 } });
+    assert.deepEqual(hub.sizeDefaults("reading"), { textValue: 150 });
+    assert.equal(hub.sizeDefaults("control"), null, "only that type");
+    const defaults = (k: string) => hub.sizeDefaults(k);
     // a key of the type draws as if it had the size itself; its own size wins
     assert.equal(drawCase(c, {}, defaults).svg, drawCase(c, { textValue: 150 }).svg);
     assert.notEqual(drawCase(c, {}, defaults).svg, drawCase(c).svg);
@@ -245,15 +246,15 @@ describe("text sizes (1.3): the default of an action type", () => {
     // the keys are drawn again at once
     let redrawn = 0;
     hub.watch({ ids: () => [], refresh: () => void redrawn++ });
-    await hub.setTextDefaults("reading", { textValue: 160 });
+    await hub.setSizeDefaults("reading", { textValue: 160 });
     assert.ok(redrawn > 0);
-    assert.deepEqual(textDefaultsMessage(hub, "reading"), { t: "textDefaults", kind: "reading", sizes: { textValue: 160 } });
+    assert.deepEqual(sizeDefaultsMessage(hub, "reading"), { t: "sizeDefaults", kind: "reading", sizes: { textValue: 160 } });
     // hello says what they are; an empty set clears them
-    assert.ok((await handlePi(hub, "reading", { t: "hello" })).some((m) => m.t === "textDefaults"));
-    await handlePi(hub, "reading", { t: "textDefaults", sizes: {} });
-    assert.equal(hub.textDefaults("reading"), null);
-    assert.equal((store.value as { textSizes?: unknown }).textSizes, undefined);
-    await hub.setTextDefaults("nonsense", { textValue: 150 });
-    assert.equal(hub.textDefaults("nonsense"), null);
+    assert.ok((await handlePi(hub, "reading", { t: "hello" })).some((m) => m.t === "sizeDefaults"));
+    await handlePi(hub, "reading", { t: "sizeDefaults", sizes: {} });
+    assert.equal(hub.sizeDefaults("reading"), null);
+    assert.equal((store.value as { sizes?: unknown }).sizes, undefined);
+    await hub.setSizeDefaults("nonsense", { textValue: 150 });
+    assert.equal(hub.sizeDefaults("nonsense"), null);
   });
 });

@@ -295,3 +295,252 @@ export function dataUri(svg: string): string {
 export function rect(x: number, y: number, w: number, h: number, r: number, fill: string, extra = ""): string {
   return `<rect x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}" rx="${n(r)}" fill="${fill}" ${extra}/>`;
 }
+
+// ------------------------------------------------------------------ (1.3) element sizes
+
+/**
+ * (1.3) The graphic elements of a key that have a size of their own: the item's icon (the glyph and
+ * the tile or disc it sits on), the small badges at the top right (lock, offline, battery, hold,
+ * taken, the unread pill), the graph (a sparkline's or the columns' height), the gauge (a ring's or
+ * an arc's stroke) and the level bar (a thin bar or line that fills).
+ */
+export const ELEM_ROLES = ["icon", "badges", "graph", "meter", "bar"] as const;
+export type ElemRole = (typeof ELEM_ROLES)[number];
+/** Each element's size as a factor (1 = as drawn before). */
+export type ElemScale = Readonly<Record<ElemRole, number>>;
+export const EONE: ElemScale = Object.freeze({ icon: 1, badges: 1, graph: 1, meter: 1, bar: 1 });
+
+/** Every factor is 1: nothing is drawn any differently. */
+export function elemsUnscaled(e: ElemScale | undefined): boolean {
+  return !e || ELEM_ROLES.every((r) => e[r] === 1);
+}
+
+/** A box on the key: x, y, width, height. */
+export interface Box { x: number; y: number; w: number; h: number }
+/** An element drawn at some factor, and the box it takes. */
+export interface Drawn { svg: string; box: Box }
+export interface ElemOpts {
+  /** Drawn behind the words on purpose (a faint giant icon): words over it are not a collision. */
+  behind?: boolean;
+}
+
+interface Pending { role: ElemRole; draw: (k: number) => Drawn; o: ElemOpts }
+/** The factors of the key being drawn (withElems sets them; drawing is synchronous). */
+let ES: ElemScale = EONE;
+/** The elements of the key being drawn, while withElems places them; null: drawn at once, as before. */
+let pending: Pending[] | null = null;
+let tagEls = false;
+/** The roles drawn, while elemsDrawn() listens. */
+let heard: Set<ElemRole> | null = null;
+
+/** Tests only: each element is wrapped in a group that says what it is and where (data-el, data-box, data-base). */
+export function tagElems(on: boolean): void {
+  tagEls = on;
+}
+
+/** The factor an element of this role is asked to be drawn at, on the key being drawn (1 outside withElems). */
+export function ek(role: ElemRole): number {
+  return ES[role];
+}
+
+/** The elements are being sized (some factor is not 1): a look may lay out round the asked sizes. */
+export function elemsOn(): boolean {
+  return ES !== EONE;
+}
+
+/**
+ * (1.3) An element of the key, drawn by `draw(k)` at a factor k of its size. Outside withElems (every
+ * factor 1, not tagged) it is draw(1) at once - the very same svg as before. Inside, it is placed once
+ * the rest of the key is drawn: at its factor, else - bigger - at the largest factor down to 1 at
+ * which it stays on the key and runs into no more of the words or the other elements than at 1.
+ */
+export function element(role: ElemRole, draw: (k: number) => Drawn, o: ElemOpts = {}): string {
+  heard?.add(role);
+  if (!pending) return draw(1).svg;
+  pending.push({ role, draw, o });
+  return `\u0001${pending.length - 1}\u0001`;
+}
+
+/** Where an element grows from: an edge it is near (it grows into the key), else its middle. */
+function anchorOf(at: number, size: number): number {
+  const mid = at + size / 2;
+  return mid < 44 ? at : mid > 100 ? at + size : mid;
+}
+
+/**
+ * (1.3) An element scaled as a whole about an anchor (by default the key edge it is near, else its
+ * middle): an icon with its tile, the badges. `box` is where it is at 1.
+ */
+export function scaled(role: ElemRole, svg: string, box: Box, o: ElemOpts & { ax?: number; ay?: number; max?: number } = {}): string {
+  if (!svg) return svg;
+  const ax = o.ax ?? anchorOf(box.x, box.w), ay = o.ay ?? anchorOf(box.y, box.h);
+  return element(role, (k0) => {
+    // (no bigger than `max`, where the layout has room for no more)
+    const k = o.max !== undefined && k0 > o.max ? Math.max(1, o.max) : k0;
+    return k === 1 ? { svg, box }
+    : {
+      svg: `<g transform="matrix(${n(k)} 0 0 ${n(k)} ${n(ax * (1 - k))} ${n(ay * (1 - k))})">${svg}</g>`,
+      box: { x: ax + (box.x - ax) * k, y: ay + (box.y - ay) * k, w: box.w * k, h: box.h * k },
+    };
+  }, o);
+}
+
+/** An icon as an element: the glyph (and what is drawn behind it, inside `box`), scaled about its anchor. */
+export function iconEl(name: string, x: number, y: number, size: number, stroke: string, width = 1.7, o: ElemOpts & { under?: string; box?: Box; ax?: number; ay?: number; max?: number } = {}): string {
+  return scaled("icon", (o.under ?? "") + icon(name, x, y, size, stroke, width), o.box ?? { x, y, w: size, h: size }, o);
+}
+
+/**
+ * (1.3) A ring or an arc as the gauge element: its stroke `sw` thicker or thinner at the gauge's size,
+ * the inner edge kept where it was (what is inside stays clear), drawn by `draw(r, sw)`.
+ */
+export function ringEl(cx: number, cy: number, r: number, sw: number, draw: (r: number, sw: number) => string, behind = false, a0 = 0, a1 = 360): string {
+  return element("meter", (k) => {
+    const swk = k === 1 ? sw : sw * k, rk = k === 1 ? r : r - sw / 2 + swk / 2;
+    return { svg: draw(rk, swk), box: arcBox(cx, cy, rk, swk, a0, a1) };
+  }, { behind });
+}
+
+/** The box an arc from a0 to a1 (degrees, 0 = up, clockwise) of stroke `sw` takes (a whole ring: its square). */
+export function arcBox(cx: number, cy: number, r: number, sw: number, a0 = 0, a1 = 360): Box {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let a = a0; a <= a1 + 1e-9; a += Math.min(5, a1 - a0 || 5)) {
+    const rad = ((a - 90) * Math.PI) / 180, x = cx + r * Math.cos(rad), y = cy + r * Math.sin(rad);
+    x0 = Math.min(x0, x), y0 = Math.min(y0, y), x1 = Math.max(x1, x), y1 = Math.max(y1, y);
+  }
+  const m = sw / 2;
+  return { x: x0 - m, y: y0 - m, w: x1 - x0 + sw, h: y1 - y0 + sw };
+}
+
+/** (1.3) A bar as the level-bar element: thicker or thinner about its middle line, drawn by `draw(y, h)`. */
+export function barEl(x: number, y: number, w: number, h: number, draw: (y: number, h: number) => string, role: "bar" | "graph" = "bar", at: "mid" | "top" | "foot" = "mid"): string {
+  return element(role, (k) => {
+    const hk = k === 1 ? h : h * k, yk = k === 1 ? y : at === "top" ? y : at === "foot" ? y + h - hk : y + (h - hk) / 2;
+    return { svg: draw(yk, hk), box: { x, y: yk, w, h: hk } };
+  });
+}
+
+const area = (a: Box, b: Box): number => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+/** How far a box runs off the 144 px key. */
+export function boxOff(b: Box): number {
+  return Math.max(-b.x, b.x + b.w - 144, -b.y, b.y + b.h - 144, 0);
+}
+/** How much two boxes overlap (px²). */
+export const overlapArea = area;
+
+/**
+ * (1.3) Draws a key with its elements at the factors `e`: the drawing in `draw` puts its elements in
+ * with element() / scaled(), and they are placed here, the badges first, then the icon, the gauge, the
+ * graph and the level bar. With every factor 1 (and not tagged) it is just draw().
+ */
+export function withElems(e: ElemScale | undefined, draw: () => string): string {
+  if (pending) return draw();
+  const sized = !!e && !elemsUnscaled(e);
+  if (!sized && !tagEls) return draw();
+  const was = ES;
+  ES = sized ? e! : EONE;
+  pending = [];
+  const list = pending;
+  try {
+    return place(draw(), list);
+  } finally {
+    ES = was;
+    pending = null;
+  }
+}
+
+/**
+ * (1.3) Draws with the elements' factors known (ek) but nothing placed: the Stream Deck + strip, whose
+ * pictures are drawn at their sizes straight away, each within its own place on the strip.
+ */
+export function withFactors<R>(e: ElemScale | undefined, draw: () => R): R {
+  if (!e || elemsUnscaled(e) || pending) return draw();
+  const was = ES;
+  ES = e;
+  try {
+    return draw();
+  } finally {
+    ES = was;
+  }
+}
+
+/** Which elements a drawing puts on the key (for the inspector's rows). */
+export function elemsDrawn(draw: () => unknown): ElemRole[] {
+  const was = heard;
+  heard = new Set();
+  try {
+    draw();
+    return ELEM_ROLES.filter((r) => heard!.has(r));
+  } finally {
+    heard = was;
+  }
+}
+
+const ORDER: Record<ElemRole, number> = { badges: 0, icon: 1, meter: 2, graph: 3, bar: 4 };
+const boxAttr = (b: Box) => [b.x, b.y, b.w, b.h].map(n).join(" ");
+
+function place(svg: string, list: Pending[]): string {
+  const bare = svg.replace(/\u0001\d+\u0001/g, "");
+  const words: Box[] = textBoxesOf(bare).map((t) => ({ x: t.left, y: t.top, w: t.right - t.left, h: t.bottom - t.top }));
+  const placed: Box[] = [];
+  const out: string[] = [];
+  const order = list.map((_, i) => i).sort((a, b) => ORDER[list[a]!.role] - ORDER[list[b]!.role] || a - b);
+  for (const i of order) {
+    const p = list[i]!;
+    const base = p.draw(1);
+    const want = ES[p.role];
+    let d = base;
+    if (want < 1) d = p.draw(want);
+    else if (want > 1) {
+      const ok = (c: Drawn) => boxOff(c.box) <= boxOff(base.box) + 0.5
+        && (p.o.behind || words.every((w) => area(c.box, w) <= area(base.box, w) + 3))
+        && placed.every((q) => area(c.box, q) <= area(base.box, q) + 3);
+      for (let k = want; k > 1.001; k = Math.round((k - 0.05) * 100) / 100) {
+        const c = p.draw(k);
+        if (ok(c)) {
+          d = c;
+          break;
+        }
+      }
+    }
+    if (!p.o.behind) placed.push(d.box);
+    out[i] = tagEls ? `<g data-el="${p.role}" data-box="${boxAttr(d.box)}" data-base="${boxAttr(base.box)}"${p.o.behind ? ' data-behind=""' : ""}>${d.svg}</g><g data-end=""/>` : d.svg;
+  }
+  return svg.replace(/\u0001(\d+)\u0001/g, (_, i: string) => out[Number(i)] ?? "");
+}
+
+/** Where a <text> lies on a key, as measured here: for keeping elements off the words (and for the tests). */
+export interface TextBox { left: number; right: number; top: number; bottom: number; text: string; size: number; roles: string[] }
+
+const unesc = (s: string) => s.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+
+/** Every <text> outside a transformed group (those are placed by the transform), with its box. */
+export function textBoxesOf(svg: string): TextBox[] {
+  const flat = svg.replace(/<g [^>]*transform="[^"]*"[^>]*>(?:(?!<\/g>).)*?<text[\s\S]*?<\/g>/g, "");
+  const out: TextBox[] = [];
+  for (const m of flat.matchAll(/<text ([^>]*)>(.*?)<\/text>/gs)) {
+    const a = m[1]!;
+    const num = (k: string) => Number(new RegExp(`(?:^| )${k}="([\\d.-]+)"`).exec(a)?.[1] ?? NaN);
+    const x = num("x"), y = num("y"), size = num("font-size"), weight = num("font-weight") || 600;
+    if (!Number.isFinite(x) || !Number.isFinite(size) || !Number.isFinite(y)) continue;
+    const anchor = /text-anchor="(\w+)"/.exec(a)?.[1] ?? "start";
+    const body = m[2]!;
+    const main = unesc(body.replace(/<tspan[\s\S]*$/, ""));
+    let w = textWidth(main, size, weight);
+    let big = size;
+    for (const t of body.matchAll(/<tspan([^>]*)>(.*?)<\/tspan>/g)) {
+      const ts = Number(/font-size="([\d.]+)"/.exec(t[1]!)?.[1] ?? size);
+      const dx = Number(/dx="([\d.-]+)"/.exec(t[1]!)?.[1] ?? 0);
+      w += textWidth(unesc(t[2]!), ts, 600) + dx;
+      big = Math.max(big, ts);
+    }
+    const spacing = Number(/letter-spacing="([\d.-]+)"/.exec(a)?.[1] ?? 0);
+    w += spacing * [...main].length;
+    const left = anchor === "middle" ? x - w / 2 : anchor === "end" ? x - w : x;
+    const roles = (/data-role="([^"]*)"/.exec(a)?.[1] ?? "").split(" ").filter(Boolean);
+    // below the baseline only what has a tail (g, j, p, q, y, commas, brackets)
+    const tail = /[gjpqyQ,;()[\]{}]/.test(unesc(body)) ? 0.22 : 0.04;
+    out.push({ left, right: left + w, top: y - big * 0.74, bottom: y + big * tail, text: main, size, roles });
+  }
+  return out;
+}

@@ -25,7 +25,7 @@ mkdirSync(outDir, { recursive: true });
 const items = [...sampleItems(), ...extendedItems()].map((r) => parseItem(r));
 const hubOf = (defaults?: Record<string, number>) => {
   const h = sheetHub(items) as unknown as Record<string, unknown>;
-  h.textDefaults = () => defaults ?? null;
+  h.sizeDefaults = () => defaults ?? null;
   return h as unknown as ReturnType<typeof sheetHub>;
 };
 const keySvg = (kind: ActionKind, settings: Record<string, unknown>) => {
@@ -64,7 +64,7 @@ try {
   const defaults = { textName: 120 };
   const hub = hubOf(defaults);
   const v = new ActionView(kind, hub, new MockSurface("Keypad", "XL-1"), settings);
-  const msgs = [{ t: "status", status: hub.status() }, catalogMessage(hub, kind), { t: "textDefaults", kind, sizes: defaults },
+  const msgs = [{ t: "status", status: hub.status() }, catalogMessage(hub, kind), { t: "sizeDefaults", kind, sizes: defaults },
     { t: "preview", image: v.previewImage(), looks: v.previewSet(), facts: v.facts() }];
   v.dispose();
   const pg = await browser.newPage({ viewport: { width: 350, height: 900 }, deviceScaleFactor: 2 });

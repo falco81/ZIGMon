@@ -8,7 +8,8 @@
 import { colourOf, P, X } from "./palette.js";
 import { seriesScale, type Quantity } from "./scale.js";
 import {
-  arcPath, fit, fitSize, fitSizeK, grow, growAll, smallerThan, icon, mixLine, n, nameLines, ONE, pairParts, rect, roleAttr, svgDoc, text, textWidth, type NameFit, type Part, type TextRole, type TextScale,
+  arcPath, barEl, ek, element, elemsOn, fit, fitSize, fitSizeK, grow, growAll, smallerThan, icon, iconEl, mixLine, n, nameLines, ONE, pairParts, rect, ringEl, roleAttr, scaled, svgDoc, text, textWidth, withElems,
+  type Box, type ElemScale, type NameFit, type Part, type TextRole, type TextScale,
 } from "./svg.js";
 
 export const THEMES: readonly { id: string; name: string; hint: string }[] = [
@@ -143,7 +144,27 @@ export interface LookOpts {
   fit: NameFit;
   /** (1.3) The size of each kind of text; none = as before. */
   ts?: TextScale;
+  /** (1.3) The size of each element (icon, badges, graph, gauge, level bar); none = as before. */
+  es?: ElemScale;
 }
+
+/** (1.3) The item's icon as an element of its own size (svg.ts iconEl). */
+const IC = iconEl;
+/** (1.3) How much an icon `s` px big grows at its size (0 at 100 % and smaller): what lies beside it moves as much. */
+const ig = (s: number): number => (ek("icon") > 1 ? s * (ek("icon") - 1) : 0);
+/** (1.3) How much further left the badges (and the unread pill) reach at their size than at 100 %. */
+function badgeRoom(f: Face): number {
+  const kb = ek("badges");
+  if (kb <= 1) return 0;
+  const k = (f.allowed ? 0 : 1) + (f.online ? 0 : 1) + (f.hold ? 1 : 0) + (f.taken ? 1 : 0) + (f.battery !== null && f.battery <= 20 ? 1 : 0);
+  return (k * 22 + (f.badge ? 30 : 0)) * (kb - 1);
+}
+
+/** (1.3) An icon's growth as far as a band of `band` px under it keeps room for the smallest big words (and their tag). */
+const igIn = (s: number, band: number, tg: unknown): number => Math.min(ig(s), Math.max(0, band - (tg ? 38 : 18)));
+
+/** (1.3) How much an element of `role` and `s` px grows (0 at 100 % and smaller). */
+const eg = (role: "graph" | "meter" | "bar" | "badges", s: number): number => (ek(role) > 1 ? s * (ek(role) - 1) : 0);
 
 /** (1.3) The text sizes of the key being drawn (renderLook sets them; drawing is synchronous). */
 let T: TextScale = ONE;
@@ -205,7 +226,10 @@ function badges(f: Face, info: Info, ink: Ink, y = 13, backdrop = false): string
   if (info.battery && f.battery !== null && f.battery <= 20) put("battery", f.battery <= 10 ? ink.crit : ink.warn);
   if (f.hold) put("hand", backdrop ? ink.text : ink.dim);
   if (f.taken) put("person", ink.warn);
-  return out;
+  // (1.3) the row is an element of its own size, grown from its top right
+  const left = backdrop ? x + 26 - 9 - 12.5 : x + 22 - 18;
+  const box: Box = backdrop ? { x: left, y: y - 3.5, w: 131.5 - left, h: 25 } : { x: left, y, w: 128 - left, h: 18 };
+  return scaled("badges", out, box, { ax: box.x + box.w, ay: box.y });
 }
 
 function stateText(f: Face): string {
@@ -236,7 +260,30 @@ function nameBlock(f: Face, o: LookOpts, x: number, bottom: number, maxW: number
 }
 
 /** The graph: the history (with its target dashed and min / max when asked), else a level bar. */
-export function graph(f: Face, info: Info, x: number, y: number, w: number, h: number, colour: string, ink: Ink, id: string, labelK = T.detail): { defs: string; body: string } {
+export function graph(f: Face, info: Info, x: number, y: number, w: number, h: number, colour: string, ink: Ink, id: string, labelK = T.detail, post?: (body: string) => string, behind = false): { defs: string; body: string } {
+  const g = graphAt(f, info, x, y, w, h, colour, ink, id, labelK);
+  const p = post ?? ((b: string) => b);
+  if (!g.body) return g;
+  const series = f.series.filter((a) => Number.isFinite(a)).length >= 2;
+  if (series || f.level === null) {
+    // (1.3) a graph's height: grown from the key edge it is nearer, as wide as before
+    const up = y + h / 2 > 72;
+    return { defs: g.defs, body: element("graph", (k) => {
+      const hk = h * k, yk = up ? y + h - hk : y;
+      return { svg: p(k === 1 ? g.body : graphAt(f, info, x, yk, w, hk, colour, ink, id, labelK).body), box: { x, y: yk, w, h: hk } };
+    }, { behind }) };
+  }
+  // a level bar: thicker or thinner about its middle
+  const r = Math.min(4, h / 2);
+  return { defs: g.defs, body: element("bar", (k) => {
+    if (k === 1) return { svg: p(g.body), box: { x, y: y + h / 2 - r, w, h: 2 * r } };
+    const rk = r * k;
+    return { svg: p(rect(x, y + h / 2 - rk, w, 2 * rk, rk, ink.line) + (f.online ? rect(x, y + h / 2 - rk, Math.max(2 * rk, w * Math.max(0, Math.min(1, f.level!))), 2 * rk, rk, f.active ? colour : ink.muted) : "")),
+      box: { x, y: y + h / 2 - rk, w, h: 2 * rk } };
+  }) };
+}
+
+function graphAt(f: Face, info: Info, x: number, y: number, w: number, h: number, colour: string, ink: Ink, id: string, labelK: number): { defs: string; body: string } {
   const v = f.series.filter((a) => Number.isFinite(a)).slice(-96);
   if (v.length >= 2) {
     const tgt = info.target && f.target !== null && Number.isFinite(f.target) ? f.target : null;
@@ -398,9 +445,10 @@ function minimal(f: Face, o: LookOpts): string {
   if (i.icon) {
     const sz = Math.max(26, Math.min(78, bottom - 22));
     const cy = (8 + bottom) / 2;
-    if (lit) body += `<circle cx="72" cy="${n(cy)}" r="${n(sz * 0.74)}" fill="${c}" fill-opacity="0.16"/>`;
-    if (offLit(f)) body += `<circle cx="72" cy="${n(cy)}" r="${n(sz * 0.74)}" fill="${f.offAccent}" fill-opacity="0.1"/>`;
-    body += icon(f.icon, 72 - sz / 2, cy - sz / 2, sz, lit ? c : !f.online ? ink.crit : offInk(f, ink.muted), 1.8);
+    let disc = "";
+    if (lit) disc += `<circle cx="72" cy="${n(cy)}" r="${n(sz * 0.74)}" fill="${c}" fill-opacity="0.16"/>`;
+    if (offLit(f)) disc += `<circle cx="72" cy="${n(cy)}" r="${n(sz * 0.74)}" fill="${f.offAccent}" fill-opacity="0.1"/>`;
+    body += IC(f.icon, 72 - sz / 2, cy - sz / 2, sz, lit ? c : !f.online ? ink.crit : offInk(f, ink.muted), 1.8, { under: disc, ax: 72, ay: cy });
   }
   body += badges(f, i, ink);
   return doc(body, defs);
@@ -412,13 +460,13 @@ function bigvalue(f: Face, o: LookOpts): string {
   let b = rect(0, 0, 144, 144, 0, "url(#bg)") + frame(ink, f.active ? c : offInk(f, ink.line), f.active || offLit(f) ? 0.7 : 1);
   let x0 = 14;
   if (i.icon) {
-    b += icon(f.icon, 13, 13, 20, f.active ? c : offInk(f, ink.dim), 2);
-    x0 = 39;
+    b += IC(f.icon, 13, 13, 20, f.active ? c : offInk(f, ink.dim), 2);
+    x0 = 39 + ig(20);
   }
   let nameFoot = 0;
   if (i.name && f.name) {
     const ns = S("name", 13, 18);
-    const nl = nameLines(f.name, o.fit, ns, 128 - x0 - (f.hold || !f.online || !f.allowed ? 26 : 0) - (T.name !== 1 && f.badge ? 30 : 0), 650, 1);
+    const nl = nameLines(f.name, o.fit, ns, 128 - x0 - (f.hold || !f.online || !f.allowed ? 26 : 0) - (T.name !== 1 && f.badge ? 30 : 0) - badgeRoom(f), 650, 1);
     nameFoot = dz(ns, 13) * 0.6;
     b += text(x0, 29 + nameFoot, nl.lines[0]!, { size: nl.size, weight: 650, fill: ink.dim, role: "name" });
   }
@@ -446,8 +494,8 @@ function solid(f: Face, o: LookOpts): string {
   let b = `<rect width="144" height="144" rx="0" fill="url(#fill)"/>`;
   b += lit ? `<rect x="3" y="3" width="138" height="138" rx="20" fill="none" stroke="${X.white}" stroke-opacity="0.35" stroke-width="2"/>` : frame(DARK, offInk(f, P.line));
   if (i.icon) {
-    b += `<circle cx="36" cy="36" r="23" fill="${lit ? P.bg : P.panel}" fill-opacity="${lit ? 0.16 : 1}" stroke="${lit ? P.bg : offInk(f, P.line)}" stroke-opacity="${lit ? 0.25 : 1}" stroke-width="1.5"/>`;
-    b += icon(f.icon, 22, 22, 28, lit ? P.bg : f.online ? offInk(f, P.dim) : P.crit, 2);
+    const disc = `<circle cx="36" cy="36" r="23" fill="${lit ? P.bg : P.panel}" fill-opacity="${lit ? 0.16 : 1}" stroke="${lit ? P.bg : offInk(f, P.line)}" stroke-opacity="${lit ? 0.25 : 1}" stroke-width="1.5"/>`;
+    b += IC(f.icon, 22, 22, 28, lit ? P.bg : f.online ? offInk(f, P.dim) : P.crit, 2, { under: disc, box: { x: 12.25, y: 12.25, w: 47.5, h: 47.5 } });
   }
   const sub = subline(f, i);
   let y = 86;
@@ -458,7 +506,7 @@ function solid(f: Face, o: LookOpts): string {
   const lift = T === ONE ? 0 : Math.max(0, (sub ? sy : (sub ? 82 : 88)) - (nb.top + 2));
   if (i.state) {
     y = (sub ? 82 : 88) - lift;
-    b += value(f, 14, y, 120, [30, 26, 22, 18], lit ? P.bg : f.stateColour ?? offInk(f, P.dim), ink, "start", 800, room(y, i.icon ? 60 : 14));
+    b += value(f, 14, y, 120, [30, 26, 22, 18], lit ? P.bg : f.stateColour ?? offInk(f, P.dim), ink, "start", 800, room(y, i.icon ? 60 + ig(47.5) : 14));
   }
   sy -= lift;
   if (sub) b += subText(f, i, 14, sy, 13, 120, { weight: 650, fill: lit ? P.panel2 : f.active ? c : P.muted });
@@ -489,12 +537,12 @@ function neon(f: Face, o: LookOpts): string {
   const sz = texts ? 34 : 56;
   const cy = texts ? 42 : 72;
   if (i.icon) {
-    if (lit) b += icon(f.icon, 72 - sz / 2, cy - sz / 2, sz, c, 5.5).replace('stroke-width="5.5"', 'stroke-width="5.5" stroke-opacity="0.18"');
-    b += icon(f.icon, 72 - sz / 2, cy - sz / 2, sz, lit ? c : offInk(f, P.muted), 1.9);
+    const glowing = lit ? icon(f.icon, 72 - sz / 2, cy - sz / 2, sz, c, 5.5).replace('stroke-width="5.5"', 'stroke-width="5.5" stroke-opacity="0.18"') : "";
+    b += IC(f.icon, 72 - sz / 2, cy - sz / 2, sz, lit ? c : offInk(f, P.muted), 1.9, { under: glowing });
   }
   let y = i.icon ? 84 : 66;
   if (i.state) {
-    const cap = room(y, i.icon ? cy + sz / 2 + 2 : 14);
+    const cap = room(y, i.icon ? cy + sz / 2 + 2 + ig(sz) / 2 : 14);
     if (lit) b += value(f, 72, y, 116, [26, 22, 18, 15], c, ink, "middle", 750, cap).replace(/fill="([^"]+)"/, 'fill="$1" fill-opacity="0.25" stroke="' + c + '" stroke-opacity="0.25" stroke-width="3"');
     b += value(f, 72, y, 116, [26, 22, 18, 15], f.stateColour ?? (lit ? c : offInk(f, P.dim)), ink, "middle", 750, cap);
     y += 18;
@@ -525,21 +573,24 @@ function ring(f: Face, o: LookOpts): string {
   const named = (i.name && f.name) || (i.room && f.room);
   const cx = 72, cy = named ? 60 : 72, r = named ? 40 : 52;
   let b = rect(0, 0, 144, 144, 0, "url(#bg)") + frame(ink, P.line);
-  b += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${offInk(f, P.line)}"${offLit(f) ? ' stroke-opacity="0.45"' : ""} stroke-width="8"/>`;
   const lv = i.graph && f.level !== null ? Math.max(0, Math.min(1, f.level)) : onFill(f, lit);
-  if (f.online && lv > 0) b += lv >= 1 ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${c}" stroke-width="8"/>`
-    : `<path d="${arcPath(cx, cy, r, 0, 360 * lv)}" fill="none" stroke="${c}" stroke-width="8" stroke-linecap="round"/>`;
   const mk = f.level !== null ? markOf(f, i) : null;
-  if (mk !== null) b += notch(cx, cy, r, 360 * mk, 7, X.white, P.bg);
+  b += ringEl(cx, cy, r, 8, (r, sw) => {
+    let m = `<circle cx="${cx}" cy="${cy}" r="${n(r)}" fill="none" stroke="${offInk(f, P.line)}"${offLit(f) ? ' stroke-opacity="0.45"' : ""} stroke-width="${n(sw)}"/>`;
+    if (f.online && lv > 0) m += lv >= 1 ? `<circle cx="${cx}" cy="${cy}" r="${n(r)}" fill="none" stroke="${c}" stroke-width="${n(sw)}"/>`
+      : `<path d="${arcPath(cx, cy, r, 0, 360 * lv)}" fill="none" stroke="${c}" stroke-width="${n(sw)}" stroke-linecap="round"/>`;
+    if (mk !== null) m += notch(cx, cy, r, 360 * mk, 7 * (sw / 8), X.white, P.bg);
+    return m;
+  });
   if (lit) b += `<circle cx="${cx}" cy="${cy}" r="${r - 9}" fill="${c}" fill-opacity="0.1"/>`;
   const st = i.state;
   if (i.icon) {
     const s = st ? 22 : 38;
-    b += icon(f.icon, cx - s / 2, st ? cy - 30 : cy - s / 2, s, lit ? c : offInk(f, P.dim), 2);
+    b += IC(f.icon, cx - s / 2, st ? cy - 30 : cy - s / 2, s, lit ? c : offInk(f, P.dim), 2);
   }
   if (st) {
     const vy = i.icon ? cy + 10 : cy + 7;
-    b += value(f, cx, vy, r * 1.55, named ? [24, 20, 16, 13] : [30, 26, 20, 16], f.stateColour ?? (lit ? P.text : offInk(f, P.dim)), ink, "middle", 750, room(vy, i.icon ? cy - 7 : cy - r + 12));
+    b += value(f, cx, vy, r * 1.55, named ? [24, 20, 16, 13] : [30, 26, 20, 16], f.stateColour ?? (lit ? P.text : offInk(f, P.dim)), ink, "middle", 750, room(vy, i.icon ? cy - 7 + ig(22) : cy - r + 12));
     const sub = i.detail && f.online ? f.detail : "";
     const ds = S("detail", 10.5, 13);
     if (sub) b += text(cx, cy + (i.icon ? 25 : 24) + dz(ds, 10.5) * 0.5, fit(sub, ds, r * 1.45, 600), { size: ds, weight: 600, fill: lit ? c : P.muted, anchor: "middle", role: "detail" });
@@ -563,7 +614,7 @@ function split(f: Face, o: LookOpts): string {
     : `<path d="M 0 0 H 144 V ${band} H 0 Z" fill="${lit ? "url(#band)" : P.panel2}"/>` + `<path d="M 0 ${band} H 144" stroke="${lit ? c : offInk(f, P.line)}" stroke-width="2"/>`;
   if (offLit(f)) b += band >= 144 ? rect(0, 0, 144, 144, 0, f.offAccent!, 'fill-opacity="0.14"') : `<path d="M 0 0 H 144 V ${band} H 0 Z" fill="${f.offAccent}" fill-opacity="0.14"/>`;
   const on = lit ? P.bg : offInk(f, P.dim);
-  if (i.icon) b += icon(f.icon, 13, band >= 144 ? 14 : 14, band >= 144 ? 34 : 30, lit ? P.bg : f.online ? offInk(f, P.dim) : P.crit, 2);
+  if (i.icon) b += IC(f.icon, 13, band >= 144 ? 14 : 14, band >= 144 ? 34 : 30, lit ? P.bg : f.online ? offInk(f, P.dim) : P.crit, 2);
   if (i.state) {
     const ink: Ink = lit ? { ...DARK, dim: P.panel2, crit: P.bg } : DARK;
     b += value(f, 131, band >= 144 ? 96 : 56, i.icon ? 80 : 118, band >= 144 ? [40, 32, 26, 20] : [24, 20, 16, 13], f.stateColour && !lit ? f.stateColour : on, ink, "end", 800,
@@ -598,7 +649,7 @@ function glass(f: Face, o: LookOpts): string {
   b += `<circle cx="40" cy="40" r="70" fill="url(#orb)"/>`;
   b += rect(8, 8, 128, 128, 22, X.white, `fill-opacity="${lit ? 0.07 : 0.04}" stroke="${X.white}" stroke-opacity="${lit ? 0.3 : 0.14}" stroke-width="1.4"`);
   b += `<path d="M 30 8 H 114 A 22 22 0 0 1 136 30 V 52 C 96 40 52 44 8 60 V 30 A 22 22 0 0 1 30 8 Z" fill="url(#sheen)"/>`;
-  if (i.icon) b += icon(f.icon, 20, 20, 30, lit ? X.white : f.online ? offInk(f, P.dim) : P.crit, 2);
+  if (i.icon) b += IC(f.icon, 20, 20, 30, lit ? X.white : f.online ? offInk(f, P.dim) : P.crit, 2);
   const sub = subline(f, i);
   if (i.state) b += value(f, 128, 58, i.icon ? 70 : 110, [26, 22, 18, 14], f.stateColour ?? (lit ? X.white : offInk(f, P.dim)), ink, "end", 750, room(58, f.badge ? 34 : 14));
   if (sub) b += subText(f, i, 128, 74 + dz(partsSize(subParts(f, i), 12), 12) * 0.5, 12, 108, { weight: 600, fill: lit ? c : P.muted, anchor: "end" });
@@ -617,7 +668,7 @@ function label(f: Face, o: LookOpts): string {
   const i = o.info, ink = DARK, c = f.online ? f.accent : P.crit;
   const lit = f.active && f.online;
   let b = rect(0, 0, 144, 144, 0, P.bg) + frame(ink, lit ? c : offInk(f, P.line), lit || offLit(f) ? 0.6 : 1);
-  if (i.icon) b += icon(f.icon, 14, 14, 20, lit ? c : offInk(f, P.dim), 2.1);
+  if (i.icon) b += IC(f.icon, 14, 14, 20, lit ? c : offInk(f, P.dim), 2.1);
   const wrole: TextRole = i.name && f.name ? "name" : i.room && f.room ? "room" : "value";
   const words = i.name && f.name ? f.name : i.room && f.room ? f.room : i.state ? stateText(f) : "";
   const nl = nameLines(words, o.fit === "cut" ? "cut" : "fit", S(wrole, 25, 30), 124, 800, 3);
@@ -628,8 +679,8 @@ function label(f: Face, o: LookOpts): string {
     y += nl.size * 1.08;
   }
   const lv = i.graph && f.level !== null ? Math.max(0, Math.min(1, f.level)) : onFill(f, lit);
-  b += rect(36, 102, 72, 5, 2.5, offInk(f, P.line), offLit(f) ? 'fill-opacity="0.5"' : "");
-  if (lv > 0 && f.online) b += rect(36, 102, Math.max(5, 72 * lv), 5, 2.5, c);
+  b += barEl(36, 102, 72, 5, (y, h) => rect(36, y, 72, h, h / 2, offInk(f, P.line), offLit(f) ? 'fill-opacity="0.5"' : "")
+    + (lv > 0 && f.online ? rect(36, y, Math.max(h, 72 * lv), h, h / 2, c) : ""));
   const sub = subline(f, i);
   if (i.state) {
     const st: Part[] = [[stateText(f), "value"], [f.unit && f.online ? " " + f.unit : "", "unit"]];
@@ -653,13 +704,13 @@ function dot(f: Face, o: LookOpts): string {
   b += lit || !f.online || f.stateColour ? `<circle cx="25" cy="27" r="8" fill="${lamp}"/>` : `<circle cx="25" cy="27" r="7" fill="none" stroke="${lamp}" stroke-width="2.4"/>`;
   const nb = (!f.allowed ? 1 : 0) + (!f.online ? 1 : 0) + (f.hold ? 1 : 0) + (i.battery && f.battery !== null && f.battery <= 20 ? 1 : 0);
   const vz = i.state ? grow(22, T.value, 28) : 22;
-  if (i.state) b += value(f, 42, 35 + dz(vz, 22) * 0.6, 86 - nb * 22 - ((T.value !== 1 || T.unit !== 1) && f.badge ? 30 : 0), [22, 19, 16, 13], lit || !f.online ? P.text : f.stateColour ?? P.dim, ink, "start", 700, 28);
+  if (i.state) b += value(f, 42, 35 + dz(vz, 22) * 0.6, 86 - nb * 22 - ((T.value !== 1 || T.unit !== 1) && f.badge ? 30 : 0) - badgeRoom(f), [22, 19, 16, 13], lit || !f.online ? P.text : f.stateColour ?? P.dim, ink, "start", 700, 28);
   const det = i.detail && f.online ? f.detail : "", md = i.mode && f.online ? f.mode : "";
   const dsz = S("detail", 12.5, 16), msz = S("mode", 11.5, 15);
   const dy = 53 + dz(vz, 22) * 0.6 + dz(dsz, 12.5) * 0.6;
-  if (det) b += text(42, dy, fit(det, dsz, i.icon ? 56 : 88, 600), { size: dsz, weight: 600, fill: lit ? c : P.muted, role: "detail" });
-  if (md) b += text(42, det ? dy + 15 + dz(msz, 11.5) * 0.8 : 53 + dz(vz, 22) * 0.6 + dz(msz, 11.5) * 0.6, fit(md, msz, i.icon ? 56 : 88, 700), { size: msz, weight: 700, fill: P.dim, role: "mode" });
-  if (i.icon) b += icon(f.icon, 100, 44, 30, lit ? c : offInk(f, P.muted), 1.9);
+  if (det) b += text(42, dy, fit(det, dsz, i.icon ? 56 - ig(30) : 88, 600), { size: dsz, weight: 600, fill: lit ? c : P.muted, role: "detail" });
+  if (md) b += text(42, det ? dy + 15 + dz(msz, 11.5) * 0.8 : 53 + dz(vz, 22) * 0.6 + dz(msz, 11.5) * 0.6, fit(md, msz, i.icon ? 56 - ig(30) : 88, 700), { size: msz, weight: 700, fill: P.dim, role: "mode" });
+  if (i.icon) b += IC(f.icon, 100, 44, 30, lit ? c : offInk(f, P.muted), 1.9);
   let defs = "";
   if (i.graph && (f.series.length >= 2 || f.level !== null)) {
     const g = graph(f, i, 14, md && det ? 74 : 70, 76, md && det ? 12 : 14, lamp, ink, "g");
@@ -679,15 +730,15 @@ function light(f: Face, o: LookOpts): string {
   let b = rect(0, 0, 144, 144, 0, "url(#bg)") + (lit ? `<rect width="144" height="72" fill="url(#glow)"/>` : "");
   b += frame(ink, lit ? c : offInk(f, X.paperLine), 1, 2);
   if (i.icon) {
-    b += rect(14, 14, 44, 44, 13, lit ? c : offInk(f, X.white), `fill-opacity="${lit ? 0.2 : offLit(f) ? 0.12 : 1}" stroke="${lit ? c : offInk(f, X.paperLine)}" stroke-width="1.5"`);
-    b += icon(f.icon, 22, 22, 28, lit ? X.ink : f.online ? offInk(f, X.inkDim) : X.inkCrit, 2);
+    const tile = rect(14, 14, 44, 44, 13, lit ? c : offInk(f, X.white), `fill-opacity="${lit ? 0.2 : offLit(f) ? 0.12 : 1}" stroke="${lit ? c : offInk(f, X.paperLine)}" stroke-width="1.5"`);
+    b += IC(f.icon, 22, 22, 28, lit ? X.ink : f.online ? offInk(f, X.inkDim) : X.inkCrit, 2, { under: tile, box: { x: 13.25, y: 13.25, w: 45.5, h: 45.5 } });
   }
   const sub = subline(f, i);
   const nb = nameBlock(f, o, 14, 133, 118, ink, 14.5, "start", i.state || sub ? 1 : 2);
   // (1.3) a taller name block lifts the value and the line under it
   const sy0 = 99 + dz(partsSize(subParts(f, i), 13), 13) * 0.6;
   const lift = T === ONE ? 0 : Math.max(0, (sub ? sy0 : sub ? 82 : 88) - (nb.top + 2));
-  if (i.state) b += value(f, 14, (sub ? 82 : 88) - lift, 118, [28, 24, 20, 16], f.stateColour ? f.stateColour : lit ? X.ink : X.inkDim, ink, "start", 800, room((sub ? 82 : 88) - lift, i.icon ? 61 : 14));
+  if (i.state) b += value(f, 14, (sub ? 82 : 88) - lift, 118, [28, 24, 20, 16], f.stateColour ? f.stateColour : lit ? X.ink : X.inkDim, ink, "start", 800, room((sub ? 82 : 88) - lift, i.icon ? 61 + ig(45.5) : 14));
   if (sub) b += subText(f, i, 14, sy0 - lift, 13, 118, { weight: 650, fill: lit ? X.ink : X.inkMuted });
   if (i.graph && (f.series.length >= 2 || (f.level !== null && f.kind !== "control"))) {
     const g = graph(f, i, 66, 22, 64, 26, c, ink, "g");
@@ -706,19 +757,19 @@ function contrast(f: Face, o: LookOpts): string {
   const ink: Ink = lit ? { ...HC, bg: X.white, text: X.black, dim: X.black, muted: X.black, line: X.black, badge: X.white, crit: P.bg } : HC;
   let b = rect(0, 0, 144, 144, 0, lit ? X.white : X.black);
   b += `<rect x="4" y="4" width="136" height="136" rx="16" fill="none" stroke="${!f.online ? X.hcRed : lit ? X.black : offInk(f, X.white)}" stroke-width="5"${f.online ? "" : ' stroke-dasharray="10 6"'}/>`;
-  if (i.icon) b += icon(f.icon, 16, 16, 34, lit ? X.black : offInk(f, X.white), 2.8);
+  if (i.icon) b += IC(f.icon, 16, 16, 34, lit ? X.black : offInk(f, X.white), 2.8);
   const sub = subline(f, i);
   if (i.state) {
     const t = stateText(f).toUpperCase();
     const vy = sub ? 86 : 92;
-    const top = i.icon ? 54 : 14;
+    const top = i.icon ? 54 + ig(34) : 14;
     b += mixLine(16, vy, [[t, "value"], [f.unit && f.online ? " " + f.unit : "", "unit"]], [30, 26, 22, 18, 15], 116,
       { weight: 900, fill: !f.online ? X.hcRed : lit ? X.black : f.stateColour ? X.hcYellow : offInk(f, X.white) }, T, () => room(vy, top)).svg;
   }
   if (sub) b += subText(f, i, 16, 104 + dz(partsSize(subParts(f, i), 13.5), 13.5) * 0.6, 13.5, 114, { weight: 800, fill: lit ? X.black : X.hcYellow });
   if (i.graph && (f.series.length >= 2 || f.level !== null)) {
-    const g = graph(f, i, 64, 24, 64, 22, lit ? X.black : X.hcYellow, ink, "g");
-    b += g.body.replace(/url\(#g\)/, lit ? X.white : X.black);
+    const g = graph(f, i, 64, 24, 64, 22, lit ? X.black : X.hcYellow, ink, "g", T.detail, (body) => body.replace(/url\(#g\)/, lit ? X.white : X.black));
+    b += g.body;
   }
   b += nameBlock(f, sub && i.state ? { ...o, info: { ...i, room: false } } : o, 16, 131, 114, ink, 15, "start", i.state || sub ? 1 : 2, lit ? X.black : X.white).svg.replace(/font-weight="650"/g, 'font-weight="800"');
   b += badges(f, i, ink, 14, true);
@@ -828,7 +879,9 @@ function bigWords(f: Face, i: Info, sizes: number[], maxW: number, weight = 800,
   const v = upper ? stateText(f).toUpperCase() : stateText(f);
   const unit = f.unit && f.online ? f.unit : "";
   const uk = T.unit === 1 ? 1 : S("unit", 14) / 14;
-  const room0 = unit ? maxW - Math.min(44, textWidth(unit, Math.max(11, base[0]! * 0.42), 650) + 4) : maxW;
+  // (1.3) room for the unit as at the band's biggest size - with an element grown into the band, as at the biggest size of all,
+  // so a narrower band never leaves the value more room than it had
+  const room0 = unit ? maxW - Math.min(44, textWidth(unit, Math.max(11, (elemsOn() ? sizes : base)[0]! * 0.42), 650) + 4) : maxW;
   // bigger, as far as the place has room - and never smaller than at 100 %
   const b0 = T.value > 1 && grown ? fitSize(v, base, room0, weight).size : 0;
   const scaled0 = T.value === 1 ? base : within(SS("value", sizes, cap)).filter((s) => !grown || grown(s) || s <= b0);
@@ -916,16 +969,16 @@ function huge(f: Face, o: LookOpts): string {
   if (lit) b += `<rect width="144" height="144" fill="url(#glow)"/>`;
   const cap = caption(f, o, 72, 134, 124, 14, lit ? P.text : P.dim);
   const tg = tag(f, i);
-  if (iconAlone(f, o)) b += icon(f.icon, 32, 32, 80, lit ? c : offInk(f, P.muted), 2);
-  else if (i.icon) b += icon(f.icon, 14, 14, 22, lit ? c : f.online ? offInk(f, P.muted) : P.crit, 2.2);
+  if (iconAlone(f, o)) b += IC(f.icon, 32, 32, 80, lit ? c : offInk(f, P.muted), 2);
+  else if (i.icon) b += IC(f.icon, 14, 14, 22, lit ? c : f.online ? offInk(f, P.muted) : P.crit, 2.2);
   const lv = levelOf(f, i);
   if (i.graph && f.online && f.series.length >= 2) {
-    const g = graph(f, { ...i, scale: false }, -2, 58, 148, 56, glow, ink, "g");
+    const g = graph(f, { ...i, scale: false }, -2, 58, 148, 56, glow, ink, "g", T.detail, undefined, true);
     b += `<g opacity="${lit ? 0.5 : 0.32}">${g.body}</g>`;
     defs += g.defs;
-  } else if (lv !== null) b += rect(0, 140, 144, 4, 0, P.line) + rect(0, 140, Math.max(4, 144 * lv), 4, 0, lit ? c : offInk(f, P.muted));
+  } else if (lv !== null) b += barEl(0, 140, 144, 4, (y, h) => rect(0, y, 144, h, 0, P.line) + rect(0, y, Math.max(h, 144 * lv), h, 0, lit ? c : offInk(f, P.muted)), "bar", "foot");
   const bottom = (cap ? 114 - capLift(f, o, 14) : 136) - (tg ? 18 + tagLift(tg, 14) : 0);
-  const top = i.icon ? 40 : 12;
+  const top = i.icon ? 40 + ig(22) : 12;
   const big = bigWords(f, i, [80, 72, 64, 56, 48, 42, 36, 30, 26], 130, 800, false, undefined, null, (z) => z * 0.72 <= bottom - top);
   const vy = (top + bottom) / 2 + big.size * 0.36;
   b += drawBig(big, f, 72, vy, f.stateColour ?? (lit ? c : offInk(f, P.dim)), lit ? P.text : P.muted, "middle");
@@ -942,7 +995,7 @@ function pill(f: Face, o: LookOpts): string {
   const base = lit && f.stateColour ? f.stateColour : c;
   const defs = grad("bg", P.panel2, 1, P.bg, 1) + grad("pill", base, 1, base, 0.8, 1, 1) + grad("sheen", X.white, 0.34, X.white, 0);
   let b = rect(0, 0, 144, 144, 0, "url(#bg)");
-  if (iconAlone(f, o)) return doc(b + icon(f.icon, 36, 36, 72, lit ? c : offInk(f, P.muted), 2) + badges(f, i, ink, 12, true), defs);
+  if (iconAlone(f, o)) return doc(b + IC(f.icon, 36, 36, 72, lit ? c : offInk(f, P.muted), 2) + badges(f, i, ink, 12, true), defs);
   const cap = caption(f, o, 72, 134, 124, 14, P.dim);
   const tg = tag(f, i);
   const lv = levelOf(f, i);
@@ -959,7 +1012,7 @@ function pill(f: Face, o: LookOpts): string {
   const is = big.size ? (tight ? 24 : 30) : 44;
   const top = 10 + Math.max(0, (room - iconH - pillH - below) / 2);
   const py = top + iconH;
-  if (i.icon) b += icon(f.icon, 72 - is / 2, big.size ? py - is - 6 : top + 4, is, lit ? c : f.online ? offInk(f, P.dim) : P.crit, 2.2);
+  if (i.icon) b += IC(f.icon, 72 - is / 2, big.size ? py - is - 6 : top + 4, is, lit ? c : f.online ? offInk(f, P.dim) : P.crit, 2.2, big.size ? { ax: 72, ay: py - 6 } : {});
   if (big.size) {
     if (lit) {
       b += `<rect x="10" y="${n(py + 4)}" width="124" height="${ph}" rx="${ph / 2}" fill="${base}" fill-opacity="0.25"/>`;
@@ -970,7 +1023,7 @@ function pill(f: Face, o: LookOpts): string {
   }
   const y = py + pillH;
   if (tg) b += tagText(72, y + 19, tg, 124, 13, lit ? c : P.dim, "middle");
-  else if (lv !== null) b += rect(40, y + 9, 64, 5, 2.5, P.line) + rect(40, y + 9, Math.max(5, 64 * lv), 5, 2.5, lit ? c : P.muted);
+  else if (lv !== null) b += barEl(40, y + 9, 64, 5, (y, h) => rect(40, y, 64, h, h / 2, P.line) + rect(40, y, Math.max(h, 64 * lv), h, h / 2, lit ? c : P.muted));
   b += cap;
   b += badges(f, i, ink, 12, true);
   return doc(b, defs);
@@ -1001,14 +1054,14 @@ function orb(f: Face, o: LookOpts): string {
   b += `<circle cx="72" cy="${n(cy)}" r="${n(r)}" fill="url(#ball)"${lit ? "" : ` stroke="${f.online ? offInk(f, P.line) : P.crit}" stroke-width="2"${f.online ? "" : ' stroke-dasharray="5 4"'}`}/>`;
   b += `<ellipse cx="${n(72 - r * 0.22)}" cy="${n(cy - r * 0.55)}" rx="${n(r * 0.5)}" ry="${n(r * 0.26)}" fill="url(#spec)"${lit ? "" : ' opacity="0.35"'}/>`;
   if (lv !== null) {
-    b += `<circle cx="72" cy="${n(cy)}" r="${n(r + ringR)}" fill="none" stroke="${P.line}" stroke-width="3.5"/>`;
-    if (lv > 0) b += `<path d="${arcPath(72, cy, r + ringR, 0, 360 * lv)}" fill="none" stroke="${lit ? base : P.muted}" stroke-width="3.5" stroke-linecap="round"/>`;
     const mk = markOf(f, i);
-    if (mk !== null) b += notch(72, cy, r + ringR, 360 * mk, 5, X.white, X.night);
+    b += ringEl(72, cy, r + ringR, 3.5, (rr, sw) => `<circle cx="72" cy="${n(cy)}" r="${n(rr)}" fill="none" stroke="${P.line}" stroke-width="${n(sw)}"/>`
+      + (lv > 0 ? `<path d="${arcPath(72, cy, rr, 0, 360 * lv)}" fill="none" stroke="${lit ? base : P.muted}" stroke-width="${n(sw)}" stroke-linecap="round"/>` : "")
+      + (mk !== null ? notch(72, cy, rr, 360 * mk, 5 * (sw / 3.5), X.white, X.night) : ""));
   }
   if (i.icon) {
     const s = r * 1.05;
-    b += icon(f.icon, 72 - s / 2, cy - s / 2, s, lit ? P.bg : f.online ? offInk(f, P.muted) : P.crit, 2.3);
+    b += IC(f.icon, 72 - s / 2, cy - s / 2, s, lit ? P.bg : f.online ? offInk(f, P.muted) : P.crit, 2.3);
   }
   let y = cy + r + ringR;
   if (big.size) {
@@ -1030,8 +1083,8 @@ function tile(f: Face, o: LookOpts): string {
   let b = rect(0, 0, 144, 144, 0, P.bg);
   const dash = f.online ? "" : ' stroke-dasharray="6 4"';
   if (iconAlone(f, o)) {
-    b += lit ? rect(28, 28, 88, 88, 26, "url(#tile)") : rect(28, 28, 88, 88, 26, P.panel2, `stroke="${f.online ? offInk(f, P.line) : P.crit}" stroke-width="2"${dash}`);
-    b += icon(f.icon, 44, 44, 56, lit ? P.bg : f.online ? offInk(f, P.dim) : P.crit, 2.2);
+    const tl = lit ? rect(28, 28, 88, 88, 26, "url(#tile)") : rect(28, 28, 88, 88, 26, P.panel2, `stroke="${f.online ? offInk(f, P.line) : P.crit}" stroke-width="2"${dash}`);
+    b += IC(f.icon, 44, 44, 56, lit ? P.bg : f.online ? offInk(f, P.dim) : P.crit, 2.2, { under: tl, box: { x: 28, y: 28, w: 88, h: 88 } });
     return doc(b + badges(f, i, ink, 12, true), defs);
   }
   const cap = caption(f, o, 14, 134, 118, 14, P.dim, "start");
@@ -1039,18 +1092,20 @@ function tile(f: Face, o: LookOpts): string {
   const lv = levelOf(f, i);
   const t = cap && tg ? 54 : cap || tg ? 62 : 68;
   const by0 = (cap ? 114 - capLift(f, o, 14) : 132) - (tg ? 18 + tagLift(tg, 13) : 0);
-  const big = bigWords(f, i, [42, 36, 30, 26, 22, 18], 118, 800, false, undefined, null, (z) => z * 0.72 <= by0 - (i.icon || lv !== null ? 12 + t + 4 : 12));
+  const big = bigWords(f, i, [42, 36, 30, 26, 22, 18], 118, 800, false, undefined, null, (z) => z * 0.72 <= by0 - (i.icon || lv !== null ? 12 + t + 4 + (i.icon ? ig(t) : 0) : 12));
   if (i.icon) {
-    b += lit ? rect(14, 12, t, t, t * 0.29, "url(#tile)") + rect(19, 14, t - 10, t * 0.4, t * 0.2, "url(#sheen)")
+    const tl = lit ? rect(14, 12, t, t, t * 0.29, "url(#tile)") + rect(19, 14, t - 10, t * 0.4, t * 0.2, "url(#sheen)")
       : rect(14, 12, t, t, t * 0.29, P.panel2, `stroke="${f.online ? offInk(f, P.line) : P.crit}" stroke-width="2"${dash}`);
     const s = t * 0.58;
-    b += icon(f.icon, 14 + (t - s) / 2, 12 + (t - s) / 2, s, lit ? P.bg : f.online ? offInk(f, P.dim) : P.crit, 2.3);
+    b += IC(f.icon, 14 + (t - s) / 2, 12 + (t - s) / 2, s, lit ? P.bg : f.online ? offInk(f, P.dim) : P.crit, 2.3, { under: tl, box: { x: 14, y: 12, w: t, h: t }, ax: 14, ay: 12 });
   }
   if (lv !== null) {
     // the level: a slim upright bar beside the tile, or a bar across the top without one
-    const h = Math.max(6, t * lv);
-    b += i.icon ? rect(14 + t + 9, 12, 6, t, 3, P.line) + rect(14 + t + 9, 12 + t - h, 6, h, 3, lit ? base : P.muted)
-      : rect(14, 18, 116, 6, 3, P.line) + rect(14, 18, Math.max(6, 116 * lv), 6, 3, lit ? base : P.muted);
+    const bx = 14 + t + 9 + ig(t);
+    b += i.icon ? element("bar", (k) => {
+      const bw = 6 * k, h = Math.max(bw, t * lv);
+      return { svg: rect(bx, 12, bw, t, bw / 2, P.line) + rect(bx, 12 + t - h, bw, h, bw / 2, lit ? base : P.muted), box: { x: bx, y: 12, w: bw, h: t } };
+    }) : barEl(14, 18, 116, 6, (y, h) => rect(14, y, 116, h, h / 2, P.line) + rect(14, y, Math.max(h, 116 * lv), h, h / 2, lit ? base : P.muted));
   }
   const by = by0;
   b += drawBig(big, f, 12, by, f.stateColour ?? (lit ? P.text : P.dim), P.muted, "start");
@@ -1070,21 +1125,25 @@ function gauge(f: Face, o: LookOpts): string {
     + radial("glow", [[0, base, 0.24], [1, base, 0]]);
   let b = rect(0, 0, 144, 144, 0, X.night);
   if (lit) b += `<circle cx="${cx}" cy="${cy}" r="64" fill="url(#glow)"/>`;
-  b += `<path d="${arcPath(cx, cy, r, a0, a1)}" fill="none" stroke="${f.online ? P.line : P.crit}" stroke-opacity="${f.online ? 1 : 0.4}" stroke-width="12" stroke-linecap="round"/>`;
   const lv = levelOf(f, i) ?? onFill(f, lit);
-  if (f.online && lv > 0.005) {
-    const end = a0 + (a1 - a0) * lv;
-    b += `<path d="${arcPath(cx, cy, r, a0, end)}" fill="none" stroke="${lit ? "url(#arc)" : offInk(f, P.muted)}" stroke-width="12" stroke-linecap="round"/>`;
-    const rad = ((end - 90) * Math.PI) / 180;
-    b += `<circle cx="${n(cx + r * Math.cos(rad))}" cy="${n(cy + r * Math.sin(rad))}" r="3.6" fill="${X.white}" fill-opacity="${lit ? 0.95 : 0.5}"/>`;
-  }
   const mk = markOf(f, i);
-  if (mk !== null) b += notch(cx, cy, r, a0 + (a1 - a0) * mk, 9, X.white, X.night);
+  // (1.3) the arc is the gauge: its stroke at the gauge's size
+  b += ringEl(cx, cy, r, 12, (r, sw) => {
+    let m = `<path d="${arcPath(cx, cy, r, a0, a1)}" fill="none" stroke="${f.online ? P.line : P.crit}" stroke-opacity="${f.online ? 1 : 0.4}" stroke-width="${n(sw)}" stroke-linecap="round"/>`;
+    if (f.online && lv > 0.005) {
+      const end = a0 + (a1 - a0) * lv;
+      m += `<path d="${arcPath(cx, cy, r, a0, end)}" fill="none" stroke="${lit ? "url(#arc)" : offInk(f, P.muted)}" stroke-width="${n(sw)}" stroke-linecap="round"/>`;
+      const rad = ((end - 90) * Math.PI) / 180;
+      m += `<circle cx="${n(cx + r * Math.cos(rad))}" cy="${n(cy + r * Math.sin(rad))}" r="${n(3.6 * (sw / 12))}" fill="${X.white}" fill-opacity="${lit ? 0.95 : 0.5}"/>`;
+    }
+    if (mk !== null) m += notch(cx, cy, r, a0 + (a1 - a0) * mk, 9 * (sw / 12), X.white, X.night);
+    return m;
+  }, false, a0, a1);
   const tg = tag(f, i);
-  const big = bigWords(f, i, [40, 36, 32, 28, 24, 20], 86, 800, false, undefined, null, (z) => z * 0.72 <= (i.icon ? 88 - 60 : 82 - 26) + 6);
-  if (!big.size && i.icon) b += icon(f.icon, cx - 22, cy - 22, 44, lit ? base : f.online ? offInk(f, P.muted) : P.crit, 2.1);
+  const big = bigWords(f, i, [40, 36, 32, 28, 24, 20], 86, 800, false, undefined, null, (z) => z * 0.72 <= (i.icon ? 88 - 60 - ig(22) / 2 : 82 - 26) + 6);
+  if (!big.size && i.icon) b += IC(f.icon, cx - 22, cy - 22, 44, lit ? base : f.online ? offInk(f, P.muted) : P.crit, 2.1);
   else {
-    if (i.icon) b += icon(f.icon, cx - 11, 36, 22, lit ? base : f.online ? offInk(f, P.muted) : P.crit, 2.2);
+    if (i.icon) b += IC(f.icon, cx - 11, 36, 22, lit ? base : f.online ? offInk(f, P.muted) : P.crit, 2.2);
     b += drawBig(big, f, cx, i.icon ? 88 : 82, f.stateColour ?? (lit ? P.text : offInk(f, P.dim)), P.muted, "middle");
   }
   // the target and the mode in the gap under the arc, the name below them
@@ -1102,8 +1161,8 @@ function bars(f: Face, o: LookOpts): string {
   const defs = grad("glow", base, 0, base, 0.18);
   let b = rect(0, 0, 144, 144, 0, P.bg);
   if (lit) b += `<rect width="144" height="144" fill="url(#glow)"/>`;
-  if (iconAlone(f, o)) return doc(b + icon(f.icon, 36, 36, 72, lit ? c : offInk(f, P.muted), 2) + badges(f, i, ink), defs);
-  if (i.icon) b += icon(f.icon, 13, 12, 22, lit ? c : f.online ? offInk(f, P.muted) : P.crit, 2.2);
+  if (iconAlone(f, o)) return doc(b + IC(f.icon, 36, 36, 72, lit ? c : offInk(f, P.muted), 2) + badges(f, i, ink), defs);
+  if (i.icon) b += IC(f.icon, 13, 12, 22, lit ? c : f.online ? offInk(f, P.muted) : P.crit, 2.2);
   const cap = caption(f, o, 72, 136, 124, 13.5, P.dim);
   const foot = cap ? 118 - capLift(f, o, 13.5) : 132;
   // the bars: the recent values, else the level, else none
@@ -1121,22 +1180,30 @@ function bars(f: Face, o: LookOpts): string {
   const tg = tag(f, i);
   const has = cols.length > 0;
   const barH = has ? (tg ? 24 : 30) : 0;
-  const vy = has ? foot - barH - (tg ? 30 + tagLift(tg, 13) : 12) : foot - (tg ? 30 + tagLift(tg, 13) : 22) + (cap ? 0 : -6);
-  const big = bigWords(f, i, has ? [48, 44, 38, 32, 26, 22] : [60, 54, 48, 42, 36, 30, 24], 124, 800, false, undefined, null, (z) => z * 0.72 <= vy - (i.icon ? 38 : 12));
+  // (1.3) taller bars (the graph's size) lift the words above them, as far as the smallest words keep clear of the icon
+  const vy0 = has ? foot - barH - (tg ? 30 + tagLift(tg, 13) : 12) : foot - (tg ? 30 + tagLift(tg, 13) : 22) + (cap ? 0 : -6);
+  const big = bigWords(f, i, has ? [48, 44, 38, 32, 26, 22] : [60, 54, 48, 42, 36, 30, 24], 124, 800, false, undefined, null, (z) => z * 0.72 <= vy0 - (i.icon ? 38 + ig(22) : 12));
+  const vy = has ? vy0 - Math.min(eg("graph", barH), Math.max(0, vy0 - big.size * 0.74 - (i.icon ? 38 + ig(22) : 12))) : vy0;
   b += drawBig(big, f, 72, vy, f.stateColour ?? (lit ? P.text : offInk(f, P.dim)), P.muted, "middle");
   if (tg) b += tagText(72, vy + 18 + tagLift(tg, 13), tg, 124, 13, lit ? c : P.dim, "middle");
   if (has) {
-    const top = foot - barH, gap = cols.length > 6 ? 4 : 6;
-    const w = (116 - gap * (cols.length - 1)) / cols.length;
-    cols.forEach((col, k) => {
-      const h = 5 + (barH - 5) * col.h;
-      const x = 14 + k * (w + gap);
-      b += rect(x, top, w, barH, Math.min(4, w / 3), P.panel2);
-      if (col.on) b += rect(x, foot - h, w, h, Math.min(4, w / 3), lit || col.last ? base : offInk(f, P.muted), col.last || lv !== null || v.length < 2 ? "" : 'fill-opacity="0.55"');
+    // (1.3) the columns are the graph: their height at its size, standing on the same foot
+    b += element("graph", (kk) => {
+      const bh = kk === 1 ? barH : barH * kk;
+      const top = foot - bh, gap = cols.length > 6 ? 4 : 6;
+      const w = (116 - gap * (cols.length - 1)) / cols.length;
+      let m = "";
+      cols.forEach((col, k) => {
+        const h = 5 + (bh - 5) * col.h;
+        const x = 14 + k * (w + gap);
+        m += rect(x, top, w, bh, Math.min(4, w / 3), P.panel2);
+        if (col.on) m += rect(x, foot - h, w, h, Math.min(4, w / 3), lit || col.last ? base : offInk(f, P.muted), col.last || lv !== null || v.length < 2 ? "" : 'fill-opacity="0.55"');
+      });
+      return { svg: m, box: { x: 14, y: top, w: 116, h: bh } };
     });
   } else if (!tg && big.size && f.online && i.graph) {
     // nothing to measure: one fat bar says on or off
-    b += rect(52, vy + 12, 40, 7, 3.5, lit ? base : offInk(f, P.line));
+    b += barEl(52, vy + 12, 40, 7, (y, h) => rect(52, y, 40, h, h / 2, lit ? base : offInk(f, P.line)));
   }
   b += cap;
   b += badges(f, i, ink, 11);
@@ -1168,10 +1235,10 @@ function wave(f: Face, o: LookOpts): string {
   }
   const cap = caption(f, o, 72, 134, 124, 14, lit ? X.white : P.dim, "middle", 700, lit ? 0.92 : undefined);
   const tg = tag(f, i);
-  if (iconAlone(f, o)) b += icon(f.icon, 36, 22, 72, lit ? X.white : offInk(f, P.muted), 2);
-  else if (i.icon) b += icon(f.icon, 14, 14, 24, lit && lv > 0.82 ? X.white : lit ? c : f.online ? offInk(f, P.muted) : P.crit, 2.2);
+  if (iconAlone(f, o)) b += IC(f.icon, 36, 22, 72, lit ? X.white : offInk(f, P.muted), 2);
+  else if (i.icon) b += IC(f.icon, 14, 14, 24, lit && lv > 0.82 ? X.white : lit ? c : f.online ? offInk(f, P.muted) : P.crit, 2.2);
   const vy = (tg ? 76 : 84) + (cap ? 0 : 6) - (tg ? tagLift(tg, 13.5) : 0) - capLift(f, o, 14);
-  const big = bigWords(f, i, [54, 48, 42, 36, 30, 24], 124, 800, false, undefined, null, (z) => z * 0.72 <= vy - (i.icon ? 42 : 12));
+  const big = bigWords(f, i, [54, 48, 42, 36, 30, 24], 124, 800, false, undefined, null, (z) => z * 0.72 <= vy - (i.icon ? 42 + ig(24) : 12));
   if (big.size && lit) b += drawBig(big, f, 73.5, vy + 2, X.night, X.night, "middle", 'fill-opacity="0.3"');
   b += drawBig(big, f, 72, vy, lit ? X.white : f.stateColour ?? offInk(f, P.dim), lit ? X.white : P.muted, "middle");
   if (tg) b += tagText(72, vy + 21 + tagLift(tg, 13.5), tg, 124, 13.5, lit ? X.white : P.dim, "middle");
@@ -1191,19 +1258,19 @@ function aurora(f: Face, o: LookOpts): string {
   b += `<ellipse cx="26" cy="16" rx="92" ry="56" fill="url(#a1)"/><ellipse cx="130" cy="140" rx="96" ry="72" fill="url(#a2)"/>`;
   const cap = caption(f, o, 72, 132, 124, 14.5, lit ? X.white : P.dim, "middle", 700, lit ? 0.92 : undefined);
   const tg = tag(f, i);
-  if (iconAlone(f, o)) b += icon(f.icon, 36, 36, 72, lit ? X.white : offInk(f, P.muted), 2);
-  else if (i.icon) b += icon(f.icon, 14, 14, 26, lit ? X.white : f.online ? offInk(f, P.muted) : P.crit, 2.2);
+  if (iconAlone(f, o)) b += IC(f.icon, 36, 36, 72, lit ? X.white : offInk(f, P.muted), 2);
+  else if (i.icon) b += IC(f.icon, 14, 14, 26, lit ? X.white : f.online ? offInk(f, P.muted) : P.crit, 2.2);
   const lv = levelOf(f, i);
   const spark = i.graph && f.online && f.series.length >= 2 && !tg;
   const vy = (tg || spark ? 80 : 88) + (cap ? 0 : 8) - (tg ? tagLift(tg, 13.5) : 0) - capLift(f, o, 14.5);
-  const big = bigWords(f, i, [54, 48, 42, 36, 30, 24], 126, 800, false, undefined, null, (z) => z * 0.72 <= vy - (i.icon ? 44 : 12));
+  const big = bigWords(f, i, [54, 48, 42, 36, 30, 24], 126, 800, false, undefined, null, (z) => z * 0.72 <= vy - (i.icon ? 44 + ig(26) : 12));
   b += drawBig(big, f, 72, vy, lit ? X.white : f.stateColour ?? offInk(f, P.dim), lit ? X.white : P.muted, "middle");
   if (tg) b += tagText(72, vy + 20 + tagLift(tg, 13.5), tg, 124, 13.5, lit ? X.white : P.dim, "middle", lit ? 0.92 : undefined);
   if (spark) {
     const g = graph(f, { ...i, scale: false, target: false }, 24, 92, 96, 18, lit ? X.white : P.muted, lit ? { ...ink, bg: base } : ink, "g");
     b += `<g opacity="0.85">${g.body}</g>`;
     defs += g.defs;
-  } else if (lv !== null) b += rect(36, 140, 72, 4, 2, lit ? X.white : P.line, lit ? 'fill-opacity="0.3"' : "") + rect(36, 140, Math.max(4, 72 * lv), 4, 2, lit ? X.white : P.muted);
+  } else if (lv !== null) b += barEl(36, 140, 72, 4, (y, h) => rect(36, y, 72, h, h / 2, lit ? X.white : P.line, lit ? 'fill-opacity="0.3"' : "") + rect(36, y, Math.max(h, 72 * lv), h, h / 2, lit ? X.white : P.muted), "bar", "foot");
   b += cap;
   b += badges(f, i, ink, 12, true);
   return doc(b, defs);
@@ -1230,9 +1297,10 @@ function outline(f: Face, o: LookOpts): string {
   }
   const cap = caption(f, o, 72, 118, 104, 14, lit ? P.text : P.dim);
   const tg = tag(f, i);
-  if (iconAlone(f, o)) b += icon(f.icon, 38, 38, 68, lit ? base : offInk(f, P.muted), 2);
-  else if (i.icon) b += icon(f.icon, 60, 22, 24, lit ? base : f.online ? offInk(f, P.muted) : P.crit, 2.2);
-  const top = i.icon ? 48 : 20, bottom = (cap ? 100 - capLift(f, o, 14) : 124) - (tg ? 16 + tagLift(tg, 12.5) : 0);
+  if (iconAlone(f, o)) b += IC(f.icon, 38, 38, 68, lit ? base : offInk(f, P.muted), 2);
+  else if (i.icon) b += IC(f.icon, 60, 22, 24, lit ? base : f.online ? offInk(f, P.muted) : P.crit, 2.2);
+  const bottom = (cap ? 100 - capLift(f, o, 14) : 124) - (tg ? 16 + tagLift(tg, 12.5) : 0);
+  const top = i.icon ? 48 + igIn(24, bottom - 48, tg) : 20;
   const big = bigWords(f, i, [46, 40, 34, 28, 24, 20], 106, 800, false, undefined, null, (z) => z * 0.72 <= bottom - top);
   const vy = (top + bottom) / 2 + big.size * 0.36;
   b += drawBig(big, f, 72, vy, f.stateColour ?? (lit ? P.text : offInk(f, P.dim)), P.muted, "middle");
@@ -1256,13 +1324,13 @@ function mono(f: Face, o: LookOpts): string {
   const lower = (cap ? 116 - capLift(f, o, 12.5) : 136) - (big.size ? big.size + 8 : 0) - (tg ? 16 + tagLift(tg, 12) : 0);
   if (i.icon) {
     const s = Math.max(30, Math.min(84, lower - 16));
-    b += icon(f.icon, 72 - s / 2, (8 + lower) / 2 - s / 2, s, m, lit ? 2.1 : 1.7);
+    b += IC(f.icon, 72 - s / 2, (8 + lower) / 2 - s / 2, s, m, lit ? 2.1 : 1.7);
   }
   const y = i.icon ? lower + big.size + 4 : (cap ? 66 : 76) + big.size * 0.36 - (tg ? 8 : 0);
   b += drawBig(big, f, 72, y, m, m, "middle", "", 1.6);
   if (tg) b += tagText(72, y + 17 + tagLift(tg, 12), tg, 124, 12, m, "middle", 0.85);
   const lv = levelOf(f, i);
-  if (lv !== null) b += rect(0, 141, 144, 3, 0, m, 'fill-opacity="0.25"') + rect(0, 141, Math.max(3, 144 * lv), 3, 0, m);
+  if (lv !== null) b += barEl(0, 141, 144, 3, (y, h) => rect(0, y, 144, h, 0, m, 'fill-opacity="0.25"') + rect(0, y, Math.max(h, 144 * lv), h, 0, m), "bar", "foot");
   b += cap;
   b += badges(f, i, ink, 12, true);
   return doc(b, defs);
@@ -1342,12 +1410,18 @@ function diagonal(f: Face, o: LookOpts): string {
   let s = rect(0, 0, 144, 144, 0, P.bg);
   s += `<path d="M 0 0 H ${T} L 0 ${T} Z" fill="${b.lit ? "url(#tri)" : greyOr(b, P.panel2)}"${!b.lit && b.off ? ' fill-opacity="0.3"' : ""}/>`;
   s += `<path d="M ${T} 0 L 0 ${T}" stroke="${f.online ? (b.lit ? b.base : greyOr(b, P.line)) : P.crit}" stroke-width="2.5"${f.online ? "" : ' stroke-dasharray="6 5"'}/>`;
-  if (b.lv !== null && b.lv > 0.01) s += `<path d="M 0 ${T} L ${n(T * b.lv)} ${n(T - T * b.lv)}" stroke="${b.lit ? X.white : greyOr(b, P.muted)}" stroke-width="5" stroke-linecap="round"/>`;
+  if (b.lv !== null && b.lv > 0.01) {
+    const lv = b.lv;
+    // (1.3) the level along the cut: its thickness at the level bar's size
+    s += element("bar", (k) => ({ svg: `<path d="M 0 ${T} L ${n(T * lv)} ${n(T - T * lv)}" stroke="${b.lit ? X.white : greyOr(b, P.muted)}" stroke-width="${n(5 * k)}" stroke-linecap="round"/>`,
+      box: { x: -2.5 * k, y: T - T * lv - 2.5 * k, w: T * lv + 5 * k, h: T * lv + 5 * k } }));
+  }
   const ic = b.lit ? P.bg : !f.online ? P.crit : b.off ?? P.dim;
-  if (b.alone) return doc(s + icon(f.icon, 14, 14, 56, ic, 2.2) + badges(f, i, DARK, 12, true), defs);
-  if (i.icon) s += icon(f.icon, 11, 11, 30, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 14, 14, 56, ic, 2.2) + badges(f, i, DARK, 12, true), defs);
+  if (i.icon) s += IC(f.icon, 11, 11, 30, ic, 2.2);
   const cap = caption(f, o, 132, 134, 120, 14, P.dim, "end");
-  const top = i.icon ? 56 : 36, bottom = cap ? 114 - capLift(f, o, 14) : 134;
+  const bottom = cap ? 114 - capLift(f, o, 14) : 134;
+  const top = i.icon ? 56 + igIn(30, bottom - 56, b.tg) : 36;
   const big = fitBig(f, i, [56, 50, 44, 38, 32, 28, 24], 120, bottom - top, b.tg);
   s += words(f, big, b.tg, 132, top, bottom, "end", ink(f, b), P.muted, b.lit ? b.base : greyOr(b, P.dim), 120).svg;
   s += cap;
@@ -1367,15 +1441,16 @@ function hex(f: Face, o: LookOpts): string {
   if (b.lit) s += `<path d="${d}" fill="url(#hx)"/><path d="${d}" fill="none" stroke="${X.white}" stroke-opacity="0.25" stroke-width="2" stroke-linejoin="round"/>`;
   else s += `<path d="${d}" fill="${P.panel}" stroke="${f.online ? greyOr(b, P.line) : P.crit}" stroke-width="${b.off ? 3.5 : 2.5}" stroke-linejoin="round"${f.online ? "" : ' stroke-dasharray="7 5"'}/>`;
   const ic = b.lit ? P.bg : !f.online ? P.crit : b.off ?? P.muted;
-  if (b.alone) return doc(s + icon(f.icon, cx - 30, cy - 30, 60, ic, 2.2) + badges(f, i, DARK, 10, true), defs);
-  if (i.icon) s += icon(f.icon, cx - 11, cy - h + 11, 22, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, cx - 30, cy - 30, 60, ic, 2.2) + badges(f, i, DARK, 10, true), defs);
+  if (i.icon) s += IC(f.icon, cx - 11, cy - h + 11, 22, ic, 2.2);
   const showLv = b.lv !== null && !b.tg;
-  const top = cy - h + (i.icon ? 38 : 14), bottom = cy + h - (showLv ? 20 : 10);
+  const bottom = cy + h - (showLv ? 20 : 10);
+  const top = cy - h + (i.icon ? 38 + igIn(22, bottom - (cy - h + 38), b.tg) : 14);
   const big = fitBig(f, i, [46, 42, 38, 34, 30, 28, 24], 100, bottom - top, b.tg);
   s += words(f, big, b.tg, cx, top, bottom, "middle", b.lit ? P.bg : ink(f, b), b.lit ? P.panel2 : P.muted, b.lit ? P.bg : greyOr(b, P.dim), 96).svg;
   if (showLv) {
     const y = cy + h - 14;
-    s += rect(cx - 30, y, 60, 5, 2.5, b.lit ? P.bg : P.line, b.lit ? 'fill-opacity="0.25"' : "") + rect(cx - 30, y, Math.max(5, 60 * b.lv!), 5, 2.5, b.lit ? P.bg : greyOr(b, P.muted));
+    s += barEl(cx - 30, y, 60, 5, (y, hh) => rect(cx - 30, y, 60, hh, hh / 2, b.lit ? P.bg : P.line, b.lit ? 'fill-opacity="0.25"' : "") + rect(cx - 30, y, Math.max(hh, 60 * b.lv!), hh, hh / 2, b.lit ? P.bg : greyOr(b, P.muted)));
   }
   s += cap;
   s += badges(f, i, DARK, 10, true);
@@ -1388,16 +1463,24 @@ function stripe(f: Face, o: LookOpts): string {
   const W = 16;
   const fillTo = b.lv ?? onFill(f, b.lit || !!b.off);
   const defs = grad("st", b.base, 0.75, b.base, 1);
-  let s = rect(0, 0, 144, 144, 0, P.bg) + rect(0, 0, W, 144, 0, f.online ? P.panel2 : P.crit, f.online ? "" : 'fill-opacity="0.35"');
-  if (f.online && fillTo > 0.003) s += rect(0, 144 - 144 * fillTo, W, 144 * fillTo, 0, b.lit ? "url(#st)" : greyOr(b, P.muted));
-  if (b.lit) s += rect(W, 0, 3, 144, 0, b.base, 'fill-opacity="0.3"');
+  let s = rect(0, 0, 144, 144, 0, P.bg);
+  // (1.3) the stripe is the level bar: as wide as its size, the words beside it moving over
+  s += element("bar", (k) => {
+    const w = k === 1 ? W : W * k;
+    let m = rect(0, 0, w, 144, 0, f.online ? P.panel2 : P.crit, f.online ? "" : 'fill-opacity="0.35"');
+    if (f.online && fillTo > 0.003) m += rect(0, 144 - 144 * fillTo, w, 144 * fillTo, 0, b.lit ? "url(#st)" : greyOr(b, P.muted));
+    if (b.lit) m += rect(w, 0, 3, 144, 0, b.base, 'fill-opacity="0.3"');
+    return { svg: m, box: { x: 0, y: 0, w: w + (b.lit ? 3 : 0), h: 144 } };
+  });
+  const sx = eg("bar", W);
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 44, 38, 68, ic, 2) + badges(f, i, DARK, 12, true), defs);
-  if (i.icon) s += icon(f.icon, 30, 14, 24, ic, 2.2);
-  const cap = caption(f, o, 28, 134, 110, 14, P.dim, "start");
-  const top = i.icon ? 46 : 16, bottom = cap ? 114 - capLift(f, o, 14) : 134;
-  const big = fitBig(f, i, [54, 48, 42, 36, 32, 28, 24], 104, bottom - top, b.tg);
-  s += words(f, big, b.tg, 29, top, bottom, "start", ink(f, b), P.muted, b.lit ? b.base : greyOr(b, P.dim), 104).svg;
+  if (b.alone) return doc(s + IC(f.icon, 44, 38, 68, ic, 2) + badges(f, i, DARK, 12, true), defs);
+  if (i.icon) s += IC(f.icon, 30 + sx, 14, 24, ic, 2.2);
+  const cap = caption(f, o, 28 + sx, 134, 110 - sx, 14, P.dim, "start");
+  const bottom = cap ? 114 - capLift(f, o, 14) : 134;
+  const top = i.icon ? 46 + igIn(24, bottom - 46, b.tg) : 16;
+  const big = fitBig(f, i, [54, 48, 42, 36, 32, 28, 24], 104 - sx, bottom - top, b.tg);
+  s += words(f, big, b.tg, 29 + sx, top, bottom, "start", ink(f, b), P.muted, b.lit ? b.base : greyOr(b, P.dim), 104 - sx).svg;
   s += cap;
   s += badges(f, i, DARK, 12, true);
   return doc(s, defs);
@@ -1418,7 +1501,7 @@ function toggle(f: Face, o: LookOpts): string {
   s += `<circle cx="${n(kx)}" cy="${n(ky + 1.5)}" r="${n(kr)}" fill="${X.night}" fill-opacity="0.35"/>`;
   s += `<circle cx="${n(kx)}" cy="${n(ky)}" r="${n(kr)}" fill="${b.lit ? X.white : !f.online ? P.muted : b.off ?? P.dim}"/>`;
   const is = kr * 1.15;
-  if (i.icon) s += icon(f.icon, kx - is / 2, ky - is / 2, is, b.lit ? b.base : P.bg, 2.2);
+  if (i.icon) s += IC(f.icon, kx - is / 2, ky - is / 2, is, b.lit ? b.base : P.bg, 2.2);
   if (b.alone) return doc(s + badges(f, i, DARK, 12, true), defs);
   const cap = caption(f, o, 14, 134, 118, 14, P.dim, "start");
   const top = ty + th + 8, bottom = cap ? 114 - capLift(f, o, 14) : 134;
@@ -1442,18 +1525,23 @@ function lcd(f: Face, o: LookOpts): string {
   else if (b.off) s += rect(10, 10, 124, sb - 11, 8, b.off, 'fill-opacity="0.08"');
   const col = b.lit ? b.base : f.stateColour ?? b.off ?? P.muted;
   const ic = b.lit ? b.base : !f.online ? P.crit : col;
-  if (b.alone) s += icon(f.icon, 38, 32, 68, ic, 2);
+  if (b.alone) s += IC(f.icon, 38, 32, 68, ic, 2);
   else {
-    if (i.icon) s += icon(f.icon, 18, 17, 20, ic, 2.2);
+    if (i.icon) s += IC(f.icon, 18, 17, 20, ic, 2.2);
     const showLv = b.lv !== null && !b.tg;
-    const top = i.icon ? 40 : 18, bottom = sb - (showLv ? 22 : 10);
+    const bottom = sb - (showLv ? 22 : 10);
+  const top = i.icon ? 40 + igIn(20, bottom - 40, b.tg) : 18;
     const big = fitBig(f, i, [48, 42, 38, 34, 30, 28, 24], 110, bottom - top, b.tg, 13, true);
     const w = words(f, big, b.tg, 72, top, bottom, "middle", col, col, col, 112);
     const glow = b.lit ? words(f, big, b.tg, 72, top, bottom, "middle", col, col, col, 112, 13, `stroke="${b.base}" stroke-opacity="0.3" stroke-width="5" stroke-linejoin="round"`).svg.match(/^<text[\s\S]*?<\/text>/)?.[0] ?? "" : "";
     s += (glow + w.svg).replace(/font-family="[^"]*"/g, `font-family="${MONO}"`);
     if (showLv) {
       const on = Math.round(b.lv! * 10);
-      for (let k = 0; k < 10; k++) s += rect(17 + k * 11.2, sb - 16, 8.4, 6, 1, k < on ? (b.lit ? b.base : greyOr(b, P.muted)) : P.panel2);
+      s += barEl(17, sb - 16, 109.2, 6, (y, h) => {
+        let m = "";
+        for (let k = 0; k < 10; k++) m += rect(17 + k * 11.2, y, 8.4, h, 1, k < on ? (b.lit ? b.base : greyOr(b, P.muted)) : P.panel2);
+        return m;
+      });
     }
   }
   s += `<rect x="10" y="10" width="124" height="${n(sb - 11)}" rx="8" fill="url(#sl)"/>`;
@@ -1475,12 +1563,18 @@ function dial(f: Face, o: LookOpts): string {
   const shown = b.lv ?? onFill(f, b.lit);
   let s = rect(0, 0, 144, 144, 0, X.night);
   const defs = radial("knob", [[0, P.panel2, 1], [1, P.bg, 1]], 0.4, 0.35, 0.7);
-  for (let k = 0; k <= 24; k++) {
-    const a = ((-135 + (270 * k) / 24 - 90) * Math.PI) / 180;
-    const on = f.online && shown > 0.005 && k / 24 <= shown + 0.001;
-    const r0 = Ro - (k % 6 === 0 ? 10 : 7);
-    s += `<path d="M ${n(cx + r0 * Math.cos(a))} ${n(cy + r0 * Math.sin(a))} L ${n(cx + Ro * Math.cos(a))} ${n(cy + Ro * Math.sin(a))}" stroke="${on ? (b.lit ? b.base : greyOr(b, P.muted)) : !f.online ? P.crit : b.off && !b.lv ? b.off : P.line}" stroke-width="3" stroke-linecap="round"${!f.online || (!on && b.off && !b.lv) ? ' stroke-opacity="0.45"' : ""}/>`;
-  }
+  // (1.3) the ring of ticks is the gauge: their stroke at its size
+  s += element("meter", (kk) => {
+    let m = "";
+    for (let k = 0; k <= 24; k++) {
+      const a = ((-135 + (270 * k) / 24 - 90) * Math.PI) / 180;
+      const on = f.online && shown > 0.005 && k / 24 <= shown + 0.001;
+      const r0 = Ro - (k % 6 === 0 ? 10 : 7);
+      m += `<path d="M ${n(cx + r0 * Math.cos(a))} ${n(cy + r0 * Math.sin(a))} L ${n(cx + Ro * Math.cos(a))} ${n(cy + Ro * Math.sin(a))}" stroke="${on ? (b.lit ? b.base : greyOr(b, P.muted)) : !f.online ? P.crit : b.off && !b.lv ? b.off : P.line}" stroke-width="${n(3 * kk)}" stroke-linecap="round"${!f.online || (!on && b.off && !b.lv) ? ' stroke-opacity="0.45"' : ""}/>`;
+    }
+    const o = Ro + 1.5 * kk;
+    return { svg: m, box: { x: cx - o, y: cy - o, w: 2 * o, h: 2 * o } };
+  });
   const mk = b.lv !== null ? markOf(f, i) : null;
   if (mk !== null) s += notch(cx, cy, Ro - 5, -135 + 270 * mk, 7, X.white, X.night);
   const kr = Ro - 14;
@@ -1490,7 +1584,7 @@ function dial(f: Face, o: LookOpts): string {
   s += `<circle cx="${n(cx + (kr - 5) * Math.cos(pa))}" cy="${n(cy + (kr - 5) * Math.sin(pa))}" r="2.6" fill="${b.lit ? b.base : greyOr(b, P.muted)}"/>`;
   if (i.icon) {
     const is = kr * 0.95;
-    s += icon(f.icon, cx - is / 2, cy - is / 2, is, iconInk(f, b, b.base), 2.2);
+    s += IC(f.icon, cx - is / 2, cy - is / 2, is, iconInk(f, b, b.base), 2.2);
   }
   s += words(f, big, b.tg, 72, tTop, bottom, "middle", ink(f, b), P.muted, b.lit ? b.base : greyOr(b, P.dim), 124).svg;
   s += cap;
@@ -1509,10 +1603,10 @@ function ticket(f: Face, o: LookOpts): string {
   s += `<circle cx="6" cy="${py}" r="8" fill="${X.night}"/><circle cx="138" cy="${py}" r="8" fill="${X.night}"/>`;
   s += `<path d="M 18 ${py} H 126" stroke="${X.night}" stroke-width="2" stroke-dasharray="4 4"/>`;
   const showLv = b.lv !== null && !b.tg;
-  if (showLv && b.lv! > 0.01) s += `<path d="M 18 ${py} H ${n(18 + 108 * b.lv!)}" stroke="${b.lit ? X.white : greyOr(b, P.muted)}" stroke-width="3" stroke-dasharray="4 4"/>`;
+  if (showLv && b.lv! > 0.01) s += barEl(18, py - 1.5, 108, 3, (_y, h) => `<path d="M 18 ${py} H ${n(18 + 108 * b.lv!)}" stroke="${b.lit ? X.white : greyOr(b, P.muted)}" stroke-width="${n(h)}" stroke-dasharray="4 4"/>`);
   const ic = b.lit ? P.bg : !f.online ? P.crit : b.off ?? P.dim;
-  if (b.alone) return doc(s + icon(f.icon, 46, 62, 52, iconInk(f, b, b.base), 2) + badges(f, i, DARK, 13, true), defs);
-  if (i.icon) s += icon(f.icon, 17, 16, 26, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 46, 62, 52, iconInk(f, b, b.base), 2) + badges(f, i, DARK, 13, true), defs);
+  if (i.icon) s += IC(f.icon, 17, 16, 26, ic, 2.2);
   const cap = caption(f, o, 72, 127, 120, 13.5, P.dim);
   const top = py + 8, bottom = cap ? 110 - capLift(f, o, 13.5) : 128;
   const big = fitBig(f, i, [48, 42, 38, 34, 30, 28, 24], 120, bottom - top, b.tg);
@@ -1533,13 +1627,14 @@ function bubble(f: Face, o: LookOpts): string {
   s += b.lit ? `<path d="${d}" fill="url(#bub)"/>`
     : `<path d="${d}" fill="${P.panel2}" stroke="${f.online ? greyOr(b, P.line) : P.crit}" stroke-width="${b.off ? 3 : 2}" stroke-linejoin="round"${f.online ? "" : ' stroke-dasharray="7 5"'}/>`;
   const ic = b.lit ? P.bg : !f.online ? P.crit : b.off ?? P.muted;
-  if (b.alone) return doc(s + icon(f.icon, 42, 30, 60, ic, 2.2) + badges(f, i, DARK, 14, true), defs);
-  if (i.icon) s += icon(f.icon, 20, 18, 22, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 42, 30, 60, ic, 2.2) + badges(f, i, DARK, 14, true), defs);
+  if (i.icon) s += IC(f.icon, 20, 18, 22, ic, 2.2);
   const showLv = b.lv !== null && !b.tg;
-  const top = i.icon ? 42 : 18, bottom = y1 - (showLv ? 20 : 8);
+  const bottom = y1 - (showLv ? 20 : 8);
+  const top = i.icon ? 42 + igIn(22, bottom - 42, b.tg) : 18;
   const big = fitBig(f, i, [46, 42, 38, 34, 30, 28, 24], 112, bottom - top, b.tg);
   s += words(f, big, b.tg, 72, top, bottom, "middle", b.lit ? P.bg : ink(f, b), b.lit ? P.panel2 : P.muted, b.lit ? P.bg : greyOr(b, P.dim), 110).svg;
-  if (showLv) s += rect(34, y1 - 15, 76, 5, 2.5, b.lit ? P.bg : P.line, b.lit ? 'fill-opacity="0.25"' : "") + rect(34, y1 - 15, Math.max(5, 76 * b.lv!), 5, 2.5, b.lit ? P.bg : greyOr(b, P.muted));
+  if (showLv) s += barEl(34, y1 - 15, 76, 5, (y, h) => rect(34, y, 76, h, h / 2, b.lit ? P.bg : P.line, b.lit ? 'fill-opacity="0.25"' : "") + rect(34, y, Math.max(h, 76 * b.lv!), h, h / 2, b.lit ? P.bg : greyOr(b, P.muted)));
   s += cap;
   s += badges(f, i, DARK, 14, true);
   return doc(s, defs);
@@ -1558,12 +1653,13 @@ function brackets(f: Face, o: LookOpts): string {
   ];
   s += `<path d="${arms.join(" ")}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"${f.online ? "" : ' stroke-dasharray="7 5"'}/>`;
   const showLv = b.lv !== null && !b.tg;
-  if (showLv) s += `<path d="M 48 ${z} H 96" stroke="${P.line}" stroke-width="3" stroke-linecap="round"/>` + (b.lv! > 0.01 ? `<path d="M 48 ${z} H ${n(48 + 48 * b.lv!)}" stroke="${b.lit ? b.base : greyOr(b, P.muted)}" stroke-width="3" stroke-linecap="round"/>` : "");
+  if (showLv) s += barEl(48, z - 1.5, 48, 3, (_y, h) => `<path d="M 48 ${z} H 96" stroke="${P.line}" stroke-width="${n(h)}" stroke-linecap="round"/>` + (b.lv! > 0.01 ? `<path d="M 48 ${z} H ${n(48 + 48 * b.lv!)}" stroke="${b.lit ? b.base : greyOr(b, P.muted)}" stroke-width="${n(h)}" stroke-linecap="round"/>` : ""));
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 38, 38, 68, ic, 2) + badges(f, i, DARK, 14, true));
-  if (i.icon) s += icon(f.icon, 60, 20, 24, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 38, 38, 68, ic, 2) + badges(f, i, DARK, 14, true));
+  if (i.icon) s += IC(f.icon, 60, 20, 24, ic, 2.2);
   const cap = caption(f, o, 72, 122, 108, 13.5, b.lit ? P.text : P.dim);
-  const top = i.icon ? 50 : 22, bottom = cap ? 104 - capLift(f, o, 13.5) : 124;
+  const bottom = cap ? 104 - capLift(f, o, 13.5) : 124;
+  const top = i.icon ? 50 + igIn(24, bottom - 50, b.tg) : 22;
   const big = fitBig(f, i, [46, 42, 38, 34, 30, 28, 24], 108, bottom - top, b.tg);
   s += words(f, big, b.tg, 72, top, bottom, "middle", ink(f, b), P.muted, b.lit ? b.base : greyOr(b, P.dim), 108).svg;
   s += cap;
@@ -1578,15 +1674,16 @@ function shadow(f: Face, o: LookOpts): string {
   s += rect(18, 18, 118, 118, 16, f.online ? (b.lit ? b.base : b.off ?? P.line) : P.crit, f.online ? "" : 'fill-opacity="0.35"');
   s += rect(8, 8, 118, 118, 16, P.panel2, `stroke="${f.online ? (b.lit ? b.base : greyOr(b, P.line)) : P.crit}" stroke-width="2"${f.online ? "" : ' stroke-dasharray="6 4"'}`);
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 34, 34, 66, ic, 2) + badges(f, i, DARK, 14, true));
-  if (i.icon) s += icon(f.icon, 20, 20, 24, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 34, 34, 66, ic, 2) + badges(f, i, DARK, 14, true));
+  if (i.icon) s += IC(f.icon, 20, 20, 24, ic, 2.2);
   const cap = caption(f, o, 20, 115, 100, 13.5, P.dim, "start");
   const showLv = b.lv !== null && !b.tg;
   const bar = cap ? 98 : 110;
-  const top = i.icon ? 50 : 22, bottom = (cap ? 98 - capLift(f, o, 13.5) : 116) - (showLv ? 8 : 0);
+  const bottom = (cap ? 98 - capLift(f, o, 13.5) : 116) - (showLv ? 8 : 0);
+  const top = i.icon ? 50 + igIn(24, bottom - 50, b.tg) : 22;
   const big = fitBig(f, i, [46, 42, 38, 34, 30, 28, 24], 100, bottom - top, b.tg);
   s += words(f, big, b.tg, 19, top, bottom, "start", ink(f, b), P.muted, b.lit ? b.base : greyOr(b, P.dim), 100).svg;
-  if (showLv) s += rect(20, bar, 94, 4, 2, P.line) + rect(20, bar, Math.max(4, 94 * b.lv!), 4, 2, b.lit ? b.base : greyOr(b, P.muted));
+  if (showLv) s += barEl(20, bar, 94, 4, (y, h) => rect(20, y, 94, h, h / 2, P.line) + rect(20, y, Math.max(h, 94 * b.lv!), h, h / 2, b.lit ? b.base : greyOr(b, P.muted)));
   s += cap;
   s += badges(f, i, DARK, 14, true);
   return doc(s);
@@ -1598,18 +1695,20 @@ function line(f: Face, o: LookOpts): string {
   let s = rect(0, 0, 144, 144, 0, X.night);
   const ic = iconInk(f, b, b.base);
   if (b.alone) {
-    s += icon(f.icon, 38, 28, 68, ic, 2) + rect(30, 112, 84, 4, 2, b.lit ? b.base : !f.online ? P.crit : b.off ?? P.line);
+    s += IC(f.icon, 38, 28, 68, ic, 2) + barEl(30, 112, 84, 4, (y, h) => rect(30, y, 84, h, h / 2, b.lit ? b.base : !f.online ? P.crit : b.off ?? P.line));
     return doc(s + badges(f, i, DARK, 12, true));
   }
-  if (i.icon) s += icon(f.icon, 14, 14, 22, ic, 2.2);
+  if (i.icon) s += IC(f.icon, 14, 14, 22, ic, 2.2);
   const cap = caption(f, o, 14, 134, 120, 14, P.dim, "start");
   const uy = cap ? 104 - capLift(f, o, 14) : 122;
-  const top = i.icon ? 44 : 16, bottom = uy - 10;
+  const bottom = uy - 10 - eg("bar", 4) / 2;
+  const top = i.icon ? 44 + igIn(22, bottom - 44, b.tg) : 16;
   const big = fitBig(f, i, [56, 50, 44, 38, 32, 28, 24], 120, bottom - top, b.tg);
   s += words(f, big, b.tg, 13, top, bottom, "start", ink(f, b), P.muted, b.lit ? b.base : greyOr(b, P.dim), 120, 13, "", true).svg;
-  s += rect(14, uy, 116, b.off ? 3 : 2, 1, !f.online ? P.crit : b.off ?? P.line);
   const len = b.lv ?? onFill(f, b.lit);
-  if (f.online && len > 0.005) s += rect(14, uy - 1, Math.max(4, 116 * len), 4, 2, b.lit ? b.base : greyOr(b, P.muted));
+  // (1.3) the line is the level bar: as thick as its size
+  s += barEl(14, uy - 1, 116, 4, (y, h) => rect(14, y + h / 4, 116, ((b.off ? 3 : 2) * h) / 4, h / 4, !f.online ? P.crit : b.off ?? P.line)
+    + (f.online && len > 0.005 ? rect(14, y, Math.max(h, 116 * len), h, h / 2, b.lit ? b.base : greyOr(b, P.muted)) : ""));
   s += cap;
   s += badges(f, i, DARK, 12, true);
   return doc(s);
@@ -1622,18 +1721,26 @@ function tube(f: Face, o: LookOpts): string {
   const h = b.lv ?? onFill(f, b.lit);
   const col = b.lit ? b.base : !f.online ? P.crit : b.off ?? (b.lv !== null ? P.muted : P.line);
   let s = rect(0, 0, 144, 144, 0, P.bg);
-  s += rect(tx, t0, tw, t1 - t0 + 6, tw / 2, P.panel2, `stroke="${P.line}" stroke-width="1.5"`);
-  s += `<circle cx="${tx + tw / 2}" cy="${by}" r="${br + 1.5}" fill="${P.panel2}" stroke="${P.line}" stroke-width="1.5"/>`;
-  if (f.online && h > 0.003) s += rect(tx + 4, t0 + 4 + (t1 - t0 - 4) * (1 - h), tw - 8, (t1 - t0 - 4) * h + 8, (tw - 8) / 2, col);
-  s += `<circle cx="${tx + tw / 2}" cy="${by}" r="${br - 2}" fill="${col}"${f.online ? "" : ' fill-opacity="0.5"'}/>`;
-  for (let k = 1; k <= 4; k++) s += `<path d="M ${tx - 8} ${n(t0 + ((t1 - t0) * k) / 5)} H ${tx - 3}" stroke="${P.line}" stroke-width="2" stroke-linecap="round"/>`;
+  // (1.3) the tube is the gauge: as wide as its size, from the right
+  s += element("meter", (k) => {
+    const tw2 = k === 1 ? tw : tw * k, br2 = k === 1 ? br : br * k, tx2 = k === 1 ? tx : tx + tw - tw2, cx2 = tx2 + tw2 / 2;
+    let m = rect(tx2, t0, tw2, t1 - t0 + 6, tw2 / 2, P.panel2, `stroke="${P.line}" stroke-width="1.5"`);
+    m += `<circle cx="${n(cx2)}" cy="${by}" r="${n(br2 + 1.5)}" fill="${P.panel2}" stroke="${P.line}" stroke-width="1.5"/>`;
+    if (f.online && h > 0.003) m += rect(tx2 + 4, t0 + 4 + (t1 - t0 - 4) * (1 - h), tw2 - 8, (t1 - t0 - 4) * h + 8, (tw2 - 8) / 2, col);
+    m += `<circle cx="${n(cx2)}" cy="${by}" r="${n(br2 - 2)}" fill="${col}"${f.online ? "" : ' fill-opacity="0.5"'}/>`;
+    for (let j = 1; j <= 4; j++) m += `<path d="M ${n(tx2 - 8)} ${n(t0 + ((t1 - t0) * j) / 5)} H ${n(tx2 - 3)}" stroke="${P.line}" stroke-width="2" stroke-linecap="round"/>`;
+    const left = Math.min(tx2 - 9, cx2 - br2 - 2.25);
+    return { svg: m, box: { x: left, y: t0, w: Math.max(tx2 + tw2, cx2 + br2 + 2.25) - left, h: by + br2 + 2.25 - t0 } };
+  });
+  const tg = eg("meter", tw);
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 14, 42, 60, ic, 2) + badges(f, i, DARK, 12, true));
-  if (i.icon) s += icon(f.icon, 14, 14, 22, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 14, 42, 60, ic, 2) + badges(f, i, DARK, 12, true));
+  if (i.icon) s += IC(f.icon, 14, 14, 22, ic, 2.2);
   const cap = caption(f, o, 13, 136, 120, 14, P.dim, "start");
-  const top = i.icon ? 44 : 16, bottom = cap ? 116 - capLift(f, o, 14) : 134;
-  const big = fitBig(f, i, [48, 42, 38, 34, 30, 28, 24], 88, bottom - top, b.tg);
-  s += words(f, big, b.tg, 12, top, bottom, "start", ink(f, b), P.muted, b.lit ? b.base : greyOr(b, P.dim), 88).svg;
+  const bottom = cap ? 116 - capLift(f, o, 14) : 134;
+  const top = i.icon ? 44 + igIn(22, bottom - 44, b.tg) : 16;
+  const big = fitBig(f, i, [48, 42, 38, 34, 30, 28, 24], 88 - tg, bottom - top, b.tg);
+  s += words(f, big, b.tg, 12, top, bottom, "start", ink(f, b), P.muted, b.lit ? b.base : greyOr(b, P.dim), 88 - tg).svg;
   s += cap;
   s += badges(f, i, DARK, 12, true);
   return doc(s);
@@ -1643,8 +1750,8 @@ function tube(f: Face, o: LookOpts): string {
 function stamp(f: Face, o: LookOpts): string {
   const b = bits(f, o), i = b.i;
   let s = rect(0, 0, 144, 144, 0, P.bg);
-  if (b.alone) return doc(s + icon(f.icon, 30, 30, 84, iconInk(f, b, b.base), 2) + badges(f, i, DARK, 12, true));
-  if (i.icon) s += `<g opacity="${b.lit ? 0.32 : !f.online ? 0.22 : b.off ? 0.3 : 1}">${icon(f.icon, 50, 40, 112, b.lit ? b.base : !f.online ? P.crit : b.off ?? P.panel2, 2.6)}</g>`;
+  if (b.alone) return doc(s + IC(f.icon, 30, 30, 84, iconInk(f, b, b.base), 2) + badges(f, i, DARK, 12, true));
+  if (i.icon) s += `<g opacity="${b.lit ? 0.32 : !f.online ? 0.22 : b.off ? 0.3 : 1}">${IC(f.icon, 50, 40, 112, b.lit ? b.base : !f.online ? P.crit : b.off ?? P.panel2, 2.6, { behind: true, box: { x: 50, y: 40, w: 94, h: 104 }, ax: 144, ay: 144 })}</g>`;
   let defs = "";
   if (i.graph && f.online && f.series.length >= 2) {
     // a reading's history, faint, across the foot behind the words
@@ -1672,13 +1779,14 @@ function pastel(f: Face, o: LookOpts): string {
   s += `<circle cx="126" cy="8" r="56" fill="${X.white}" fill-opacity="${b.lit ? 0.4 : 0.55}"/>`;
   if (!f.online) s += `<rect x="3" y="3" width="138" height="138" rx="20" fill="none" stroke="${X.inkCrit}" stroke-width="2.5" stroke-dasharray="7 5"/>`;
   const ic = b.lit ? X.ink : !f.online ? X.inkCrit : b.off ?? X.inkMuted;
-  if (b.alone) return doc(s + `<circle cx="72" cy="72" r="46" fill="${X.white}"/>` + icon(f.icon, 44, 44, 56, ic, 2.2) + badges(f, i, PAPER, 12, true));
-  if (i.icon) s += `<circle cx="33" cy="33" r="20" fill="${X.white}"/>` + icon(f.icon, 21, 21, 24, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 44, 44, 56, ic, 2.2, { under: `<circle cx="72" cy="72" r="46" fill="${X.white}"/>`, box: { x: 26, y: 26, w: 92, h: 92 } }) + badges(f, i, PAPER, 12, true));
+  if (i.icon) s += IC(f.icon, 21, 21, 24, ic, 2.2, { under: `<circle cx="33" cy="33" r="20" fill="${X.white}"/>`, box: { x: 13, y: 13, w: 40, h: 40 } });
   const cap = caption(f, o, 14, 134, 120, 14, X.inkDim, "start");
-  const top = i.icon ? 62 : 18, bottom = cap ? 114 - capLift(f, o, 14) : 132;
+  const bottom = cap ? 114 - capLift(f, o, 14) : 132;
+  const top = i.icon ? 62 + igIn(40, bottom - 62, b.tg) : 18;
   const big = fitBig(f, i, [50, 44, 40, 36, 32, 28, 24], 120, bottom - top, b.tg);
   s += words(f, big, b.tg, 13, top, bottom, "start", b.lit ? X.ink : f.stateColour ?? (b.off ? X.ink : X.inkDim), X.inkDim, b.lit ? X.ink : X.inkDim, 120).svg;
-  if (b.lv !== null) s += rect(0, 140, 144, 4, 0, X.paperLine) + rect(0, 140, Math.max(4, 144 * b.lv), 4, 0, b.lit ? b.base : b.off ?? X.inkMuted);
+  if (b.lv !== null) s += barEl(0, 140, 144, 4, (y, h) => rect(0, y, 144, h, 0, X.paperLine) + rect(0, y, Math.max(h, 144 * b.lv!), h, 0, b.lit ? b.base : b.off ?? X.inkMuted), "bar", "foot");
   s += cap;
   s += badges(f, i, PAPER, 12, true);
   return doc(s);
@@ -1691,15 +1799,17 @@ function carbon(f: Face, o: LookOpts): string {
     + grad("sh", X.white, 0.12, X.white, 0);
   let s = `<rect width="144" height="144" fill="url(#cf)"/><rect width="144" height="72" fill="url(#sh)"/>`;
   const len = b.lv ?? onFill(f, b.lit || !!b.off);
-  s += rect(14, 130, 116, 6, 3, X.night);
-  if (b.lit && len > 0.005) s += rect(10, 126, Math.max(14, 116 * len + 8), 14, 7, b.base, 'fill-opacity="0.25"');
-  if (len > 0.005 && f.online) s += rect(14, 130, Math.max(6, 116 * len), 6, 3, b.lit ? b.base : greyOr(b, P.muted));
-  if (!f.online) s += rect(14, 130, 116, 6, 3, P.crit, 'fill-opacity="0.6"');
+  // (1.3) the light strip is the level bar
+  s += barEl(14, 130, 116, 6, (y, h) => rect(14, y, 116, h, h / 2, X.night)
+    + (b.lit && len > 0.005 ? rect(10, y - 4, Math.max(h + 8, 116 * len + 8), h + 8, (h + 8) / 2, b.base, 'fill-opacity="0.25"') : "")
+    + (len > 0.005 && f.online ? rect(14, y, Math.max(h, 116 * len), h, h / 2, b.lit ? b.base : greyOr(b, P.muted)) : "")
+    + (!f.online ? rect(14, y, 116, h, h / 2, P.crit, 'fill-opacity="0.6"') : ""));
   const ic = iconInk(f, b, b.base, P.dim);
-  if (b.alone) return doc(s + icon(f.icon, 36, 28, 72, ic, 2) + badges(f, i, DARK, 12, true), defs);
-  if (i.icon) s += icon(f.icon, 14, 14, 22, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 36, 28, 72, ic, 2) + badges(f, i, DARK, 12, true), defs);
+  if (i.icon) s += IC(f.icon, 14, 14, 22, ic, 2.2);
   const cap = caption(f, o, 14, 120, 120, 13.5, P.dim, "start");
-  const top = i.icon ? 44 : 16, bottom = cap ? 102 - capLift(f, o, 13.5) : 120;
+  const bottom = cap ? 102 - capLift(f, o, 13.5) : 120;
+  const top = i.icon ? 44 + igIn(22, bottom - 44, b.tg) : 16;
   const big = fitBig(f, i, [52, 46, 40, 36, 32, 28, 24], 118, bottom - top, b.tg);
   s += words(f, big, b.tg, 13, top, bottom, "start", ink(f, b, X.white), P.dim, b.lit ? b.base : greyOr(b, P.dim), 118, 13, 'font-style="italic"').svg;
   s += cap;
@@ -1724,10 +1834,11 @@ function grid(f: Face, o: LookOpts): string {
   }
   // on with no lamps to light (a number with no range): the icon says it in the accent
   const ic = iconInk(f, b, b.lit && rows > 0 ? X.white : b.base);
-  if (b.alone) return doc(s + `<circle cx="72" cy="72" r="40" fill="${X.night}" fill-opacity="0.8"/>` + icon(f.icon, 44, 44, 56, ic, 2.2) + badges(f, i, DARK, 12, true));
-  if (i.icon) s += `<circle cx="26" cy="26" r="16" fill="${X.night}" fill-opacity="0.85"/>` + icon(f.icon, 15, 15, 22, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 44, 44, 56, ic, 2.2, { under: `<circle cx="72" cy="72" r="40" fill="${X.night}" fill-opacity="0.8"/>`, box: { x: 32, y: 32, w: 80, h: 80 } }) + badges(f, i, DARK, 12, true));
+  if (i.icon) s += IC(f.icon, 15, 15, 22, ic, 2.2, { under: `<circle cx="26" cy="26" r="16" fill="${X.night}" fill-opacity="0.85"/>`, box: { x: 10, y: 10, w: 32, h: 32 } });
   const cap = caption(f, o, 72, 134, 124, 14, b.lit ? P.text : P.dim, "middle", 700);
-  const top = i.icon ? 44 : 14, bottom = cap ? 114 - capLift(f, o, 14) : 132;
+  const bottom = cap ? 114 - capLift(f, o, 14) : 132;
+  const top = i.icon ? 44 + igIn(32, bottom - 44, b.tg) : 14;
   const big = fitBig(f, i, [52, 46, 40, 36, 32, 28, 24], 124, bottom - top, b.tg);
   s += edged(words(f, big, b.tg, 72, top, bottom, "middle", ink(f, b, X.white), b.lit ? P.text : P.muted, b.lit ? X.white : greyOr(b, P.dim), 124).svg + cap, X.night, 6);
   s += badges(f, i, DARK, 12, true);
@@ -1739,7 +1850,7 @@ function tab(f: Face, o: LookOpts): string {
   const b = bits(f, o), i = b.i;
   const t = b.alone ? "" : i.name && f.name ? f.name : i.room && f.room ? f.room : "";
   const trole: TextRole = i.name && f.name ? "name" : "room";
-  const nl0 = t ? nameLines(t, o.fit, S(trole, 13.5, 17), 100 - (T[trole] > 1 && f.badge ? 34 : 0), 700, 1) : null;
+  const nl0 = t ? nameLines(t, o.fit, S(trole, 13.5, 17), 100 - (T[trole] > 1 && f.badge ? 34 : 0) - badgeRoom(f), 700, 1) : null;
   // (bigger, beside the unread pill: never smaller than at 100 %)
   const nl = nl0 && T[trole] > 1 && f.badge && nl0.size < 13.5 ? nameLines(t, o.fit, 13.5, 100, 700, 1) : nl0;
   // the tab's right end: past the name, at most the folder's edge
@@ -1751,13 +1862,14 @@ function tab(f: Face, o: LookOpts): string {
   s += rect(9, 31, Math.min(126, tw + 10), 6, 0, tabFill);
   if (nl) s += text(20, 26 + dz(S(trole, 13.5, 17), 13.5) * 0.3, nl.lines[0]!, { size: nl.size, weight: 700, fill: b.lit || b.off ? P.bg : P.dim, role: trole });
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 40, 50, 64, ic, 2) + badges(f, i, DARK, 40, true));
-  if (i.icon) s += icon(f.icon, 20, 44, 22, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 40, 50, 64, ic, 2) + badges(f, i, DARK, 40, true));
+  if (i.icon) s += IC(f.icon, 20, 44, 22, ic, 2.2);
   const showLv = b.lv !== null && !b.tg;
-  const top = i.icon ? 72 : 44, bottom = showLv ? 116 : 128;
+  const bottom = showLv ? 116 : 128;
+  const top = i.icon ? 72 + igIn(22, bottom - 72, b.tg) : 44;
   const big = fitBig(f, i, [48, 42, 38, 34, 30, 28, 24], 112, bottom - top, b.tg);
   s += words(f, big, b.tg, 19, top, bottom, "start", ink(f, b), P.muted, b.lit ? b.base : greyOr(b, P.dim), 112).svg;
-  if (showLv) s += rect(20, 122, 104, 4, 2, P.line) + rect(20, 122, Math.max(4, 104 * b.lv!), 4, 2, b.lit ? b.base : greyOr(b, P.muted));
+  if (showLv) s += barEl(20, 122, 104, 4, (y, h) => rect(20, y, 104, h, h / 2, P.line) + rect(20, y, Math.max(h, 104 * b.lv!), h, h / 2, b.lit ? b.base : greyOr(b, P.muted)));
   s += badges(f, i, DARK, 40, true);
   return doc(s);
 }
@@ -1773,10 +1885,11 @@ function rise(f: Face, o: LookOpts): string {
   if (b.lit) s += rect(0, 0, 144, 144, 0, b.base, 'fill-opacity="0.08"') + `<circle cx="72" cy="${n(cy)}" r="${R + 14}" fill="${b.base}" fill-opacity="0.14"/>`;
   s += `<circle cx="72" cy="${n(cy)}" r="${R}" fill="${b.lit ? "url(#sun)" : !f.online ? P.crit : b.off ?? (b.lv !== null ? P.muted : P.line)}"${b.lit ? "" : ` fill-opacity="${!f.online ? 0.4 : b.off ? 0.5 : 1}"`}/>`;
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 40, 22, 64, ic, 2) + badges(f, i, DARK, 12, true), defs);
-  if (i.icon) s += icon(f.icon, 14, 12, 22, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 40, 22, 64, ic, 2) + badges(f, i, DARK, 12, true), defs);
+  if (i.icon) s += IC(f.icon, 14, 12, 22, ic, 2.2);
   const cap = caption(f, o, 72, 136, 124, 13.5, b.lit ? P.bg : P.text, "middle", 700);
-  const top = i.icon ? 38 : 14, bottom = Math.min(144 - H, cap ? 118 - capLift(f, o, 13.5) : 138) - 6;
+  const bottom = Math.min(144 - H, cap ? 118 - capLift(f, o, 13.5) : 138) - 6;
+  const top = i.icon ? 38 + igIn(22, bottom - 38, b.tg) : 14;
   const big = fitBig(f, i, [52, 46, 40, 36, 32, 28, 24], 124, bottom - top, b.tg);
   s += words(f, big, b.tg, 72, top, bottom, "middle", ink(f, b), P.muted, b.lit ? b.base : greyOr(b, P.dim), 124).svg;
   s += cap;
@@ -1794,13 +1907,14 @@ function spot(f: Face, o: LookOpts): string {
   s += `<ellipse cx="72" cy="118" rx="62" ry="9" fill="${beam}" fill-opacity="${b.lit ? 0.32 : b.off ? 0.25 : 0.7}"/>`;
   s += rect(54, 0, 36, 8, 3, b.lit ? b.base : !f.online ? P.crit : b.off ?? P.line);
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true), defs);
-  if (i.icon) s += icon(f.icon, 14, 12, 22, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true), defs);
+  if (i.icon) s += IC(f.icon, 14, 12, 22, ic, 2.2);
   const cap = caption(f, o, 72, 136, 124, 13.5, P.dim);
-  const top = i.icon ? 38 : 16, bottom = cap ? 112 - capLift(f, o, 13.5) : 130;
+  const bottom = cap ? 112 - capLift(f, o, 13.5) : 130;
+  const top = i.icon ? 38 + igIn(22, bottom - 38, b.tg) : 16;
   const big = fitBig(f, i, [52, 46, 40, 36, 32, 28, 24], 120, bottom - top, b.tg);
   s += words(f, big, b.tg, 72, top, bottom, "middle", ink(f, b), P.muted, b.lit ? b.base : greyOr(b, P.dim), 120).svg;
-  if (b.lv !== null && !b.tg) s += rect(36, 140, 72, 3, 1.5, P.line) + rect(36, 140, Math.max(3, 72 * b.lv), 3, 1.5, b.lit ? b.base : greyOr(b, P.muted));
+  if (b.lv !== null && !b.tg) s += barEl(36, 140, 72, 3, (y, h) => rect(36, y, 72, h, h / 2, P.line) + rect(36, y, Math.max(h, 72 * b.lv!), h, h / 2, b.lit ? b.base : greyOr(b, P.muted)), "bar", "foot");
   s += cap;
   s += badges(f, i, DARK, 12, true);
   return doc(s, defs);
@@ -1828,10 +1942,11 @@ function button(f: Face, o: LookOpts): string {
     if (on && b.lit) s += `<circle cx="${n(x)}" cy="${ly}" r="5.5" fill="${b.base}" fill-opacity="0.3"/>`;
     s += `<circle cx="${n(x)}" cy="${ly}" r="3" fill="${on ? (b.lit ? b.base : greyOr(b, P.muted)) : !f.online ? P.crit : b.off ?? P.line}"/>`;
   }
-  if (b.alone) return doc(s + icon(f.icon, 42, 34 + dy, 60, ic, 2.2) + badges(f, i, DARK, 14, true), defs);
-  if (i.icon) s += icon(f.icon, 22, 20 + dy, 22, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 42, 34 + dy, 60, ic, 2.2) + badges(f, i, DARK, 14, true), defs);
+  if (i.icon) s += IC(f.icon, 22, 20 + dy, 22, ic, 2.2);
   const cap = caption(f, o, 72, 106 + dy, 104, 13, b.lit ? P.text : P.dim);
-  const top = (i.icon ? 44 : 22) + dy, bottom = (cap ? 92 - capLift(f, o, 13) : 108) + dy;
+  const bottom = (cap ? 92 - capLift(f, o, 13) : 108) + dy;
+  const top = (i.icon ? 44 + igIn(22, bottom - 44 - dy, b.tg) : 22) + dy;
   const big = fitBig(f, i, [46, 42, 38, 34, 30, 28, 24], 104, bottom - top, b.tg);
   s += words(f, big, b.tg, 72, top, bottom, "middle", ink(f, b, X.white), b.lit ? P.text : P.muted, b.lit ? X.white : greyOr(b, P.dim), 104).svg;
   s += cap;
@@ -1864,8 +1979,11 @@ function nf(f: Face, o: LookOpts): NF {
   const title = i.name && f.name ? f.name : i.room && f.room ? f.room : "";
   const room = i.name && f.name && i.room && f.room ? f.room : "";
   const k = (f.allowed ? 0 : 1) + (f.online ? 0 : 1) + (i.battery && f.battery !== null && f.battery <= 20 ? 1 : 0) + (f.hold ? 1 : 0) + (f.taken ? 1 : 0);
-  return { ...b, title, room, bw: k ? k * 26 + 4 : f.badge && bigger() ? 34 : 0, titleRole: i.name && f.name ? "name" : "room" };
+  return { ...b, title, room, bw: k ? k * 26 * ek("badges") + 4 : f.badge && (bigger() || ek("badges") > 1) ? 34 * ek("badges") : 0, titleRole: i.name && f.name ? "name" : "room" };
 }
+
+/** (1.3) How much further down a name-first look starts: as much as its icon (`s` px) or its badges grew. */
+const nt = (b: NF, s: number): number => Math.max(b.i.icon ? ig(s) : 0, b.bw ? eg("badges", 25) : 0);
 
 interface NameSet { lines: string[]; size: number; role?: TextRole }
 
@@ -1884,7 +2002,8 @@ function nameOf(b: NF, o: LookOpts, size: number, maxW: number, weight = 750, li
 /** (1.3) The title made smaller (from its size at 100 %) until its block is no taller than `avail` - only when some text is drawn bigger. */
 function fitName(b: NF, o: LookOpts, size: number, maxW: number, weight: number, avail: number): NameSet | null {
   let ns = nameOf(b, o, size, maxW, weight);
-  if (!bigger()) return ns;
+  // (and where a bigger element took the room)
+  if (!bigger() && !elemsOn()) return ns;
   // (a bigger title gives way down to its size at 100 %, no further; other bigger text may push it smaller)
   const at1 = T[b.titleRole] > 1 ? nameOf(b, o, size, maxW, weight, 2, true) : null;
   for (let z = size - 1.5; ns && nameH(ns) > avail && z >= 11; z -= 1.5) {
@@ -2014,6 +2133,8 @@ interface Col {
   x: number; anchor: "start" | "middle" | "end"; top: number; bottom: number; maxW: number;
   nameFill: string; statFill: string; unitFill: string; subFill: string; roomFill?: string;
   size?: number; weight?: number; family?: string; statSizes?: number[]; gap?: number; crit?: string; nameExtra?: string; statExtra?: string;
+  /** (1.3) The top before a bigger element pushed it down: content too tall rises back to it. */
+  top0?: number;
 }
 interface ColOut { svg: string; ns: NameSet | null; st: St; nameTop: number; nameBase: number; nameEnd: number; statY: number; end: number }
 
@@ -2042,7 +2163,8 @@ function column(f: Face, o: LookOpts, b: NF, c: Col): ColOut {
     size = Math.max(15.5, size - 1.5);
     ns = nameOf(b, o, size, c.maxW, w);
   }
-  let y = c.top + Math.max(0, (avail - H()) / 2);
+  // (1.3) too tall for a band an element pushed down: it rises again, as far as the band's top at 100 %
+  let y = c.top0 !== undefined && H() > avail ? Math.max(Math.min(c.top0, c.top), c.bottom - H()) : c.top + Math.max(0, (avail - H()) / 2);
   const nameTop = y;
   let s = "";
   const nameBase = y + (ns ? ns.size * 0.74 : 0);
@@ -2072,7 +2194,9 @@ function column(f: Face, o: LookOpts, b: NF, c: Col): ColOut {
 /** The level as a thin bar along the foot: lit in the accent, else the off colour or grey. */
 function footBar(b: NF, x: number, y: number, w: number, h = 4, track: string = P.line): string {
   if (b.lv === null) return "";
-  return rect(x, y, w, h, h / 2, track) + rect(x, y, Math.max(h, w * b.lv), h, h / 2, b.lit ? b.base : greyOr(b, P.muted));
+  const lv = b.lv;
+  // (1.3) the level bar: as thick as its size
+  return barEl(x, y, w, h, (y, h) => rect(x, y, w, h, h / 2, track) + rect(x, y, Math.max(h, w * lv), h, h / 2, b.lit ? b.base : greyOr(b, P.muted)));
 }
 
 /** A dashed red edge for an offline key, else a solid one. */
@@ -2087,17 +2211,17 @@ function namebar(f: Face, o: LookOpts): string {
   s += rect(0, 0, 144, band, 0, b.lit ? b.base : f.online && b.off ? b.off : P.panel2, !b.lit && b.off ? 'fill-opacity="0.35"' : "");
   s += f.online ? rect(0, band - 3, 144, 3, 0, b.lit ? b.c : greyOr(b, P.line)) : `<path d="M 0 ${band - 1.5} H 144" stroke="${P.crit}" stroke-width="3" stroke-dasharray="6 4"/>`;
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 40, 44, 64, ic, 2) + badges(f, i, DARK, 3, true));
+  if (b.alone) return doc(s + IC(f.icon, 40, 44, 64, ic, 2) + badges(f, i, DARK, 3, true));
   s += linesSvg(ns, 12, 12 + (ns ? ns.size * 0.74 : 0), "start", b.lit ? P.bg : P.text);
   const room = b.room && ns && ns.lines.length === 1 && band - 12 - nameH(ns) >= 14 ? b.room : "";
   const showLv = b.lv !== null;
   const top = band + 6, bottom = showLv ? 130 : 138;
-  const iw = Math.max(i.icon ? 30 : 0, b.bw);
+  const iw = Math.max(i.icon ? 30 + ig(24) : 0, b.bw);
   const st = statOf(f, i, [32, 28, 25, 22, 19, 16], 120 - iw, bottom - top - (room ? 15 : 0));
   const sb = statBlock(f, st, 12, "start", top + (room ? 15 : 0), bottom, 120 - iw, ink(f, b, b.base), P.dim, P.dim);
   if (room) s += roomSvg(room, 12, top + 10, 120, P.dim, 12);
   s += sb.svg;
-  if (i.icon) s += icon(f.icon, 110, b.bw ? bottom - 24 : (top + bottom) / 2 - 12, 24, ic, 2.2);
+  if (i.icon) s += IC(f.icon, 110, b.bw ? bottom - 24 : (top + bottom) / 2 - 12, 24, ic, 2.2);
   if (showLv) s += footBar(b, 12, 134, 120);
   s += badges(f, i, DARK, band + 4, true);
   return doc(s);
@@ -2112,11 +2236,11 @@ function captionLook(f: Face, o: LookOpts): string {
   else if (b.off) s += rect(0, 0, 144, 144, 0, b.off, 'fill-opacity="0.06"');
   s += frame(DARK, f.online ? (b.lit ? b.c : greyOr(b, P.line)) : P.crit, b.lit ? 0.6 : 1, 1.5, 22);
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true), defs);
-  if (i.icon) s += icon(f.icon, 12, 11, 20, ic, 2.2);
-  const top = i.icon || b.bw ? 34 : 14;
+  if (b.alone) return doc(s + IC(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true), defs);
+  if (i.icon) s += IC(f.icon, 12, 11, 20, ic, 2.2);
   const st = statOf(f, i, [21, 19, 17, 15], 104);
   const pillH = st.size ? st.size + 10 : 0;
+  const top = i.icon || b.bw ? 34 + Math.min(nt(b, 20), Math.max(0, 138 - 34 - (pillH ? 6 + pillH : 0) - 28)) : 14;
   const ns = fitName(b, o, 22, 124, 750, 138 - top - (pillH ? 6 + pillH : 0));
   let sub = st.sub;
   const lv = b.lv !== null;
@@ -2145,12 +2269,15 @@ function led(f: Face, o: LookOpts): string {
   const defs = grad("lp", P.panel2, 1, P.bg, 1);
   let s = rect(0, 0, 144, 144, 0, "url(#lp)") + frame(DARK, f.online ? greyOr(b, P.line) : P.crit, 1, 1.5, 18);
   const lamp = b.lit ? b.base : !f.online ? P.crit : b.off ?? P.muted;
-  if (b.alone) return doc(s + icon(f.icon, 40, 36, 64, iconInk(f, b, b.base), 2) + `<circle cx="72" cy="118" r="6" fill="${lamp}"/>` + badges(f, i, DARK, 12, true), defs);
-  const st = statOf(f, i, [24, 22, 20, 18, 16], 92 - (i.icon ? 26 : 0), 40);
+  if (b.alone) return doc(s + IC(f.icon, 40, 36, 64, iconInk(f, b, b.base), 2) + `<circle cx="72" cy="118" r="6" fill="${lamp}"/>` + badges(f, i, DARK, 12, true), defs);
+  const st = statOf(f, i, [24, 22, 20, 18, 16], 92 - (i.icon ? 26 + ig(20) : 0), 40);
   const hasSt = st.size > 0;
   const statTop = hasSt ? (st.sub ? 92 : 104) : 136;
-  const nameTop = b.bw ? 36 : 14;
-  const ns = fitName(b, o, 23, 120, 750, statTop - 6 - nameTop);
+  // (1.3) down as far as the badges grew, while the name still fits over the status as it is
+  const nameTop0 = b.bw ? 36 : 14;
+  const ns0 = fitName(b, o, 23, 120, 750, statTop - 6 - nameTop0);
+  const nameTop = nameTop0 + (b.bw ? Math.min(eg("badges", 25), Math.max(0, statTop - 6 - nameTop0 - nameH(ns0))) : 0);
+  const ns = nameTop === nameTop0 ? ns0 : fitName(b, o, 23, 120, 750, statTop - 6 - nameTop);
   const nh = nameH(ns);
   // the name sits at the top; it may take the room's line when it is one line
   s += linesSvg(ns, 14, nameTop + (ns ? ns.size * 0.74 : 0), "start", P.text);
@@ -2164,8 +2291,15 @@ function led(f: Face, o: LookOpts): string {
     s += statSvg(st, f, 38, y, ink(f, b, P.text), P.dim, "start");
     if (st.sub && y + (st.subH ?? 18) <= 140) s += subSvg(st.sub, 14, y + (st.subH ?? 18), 120, b.lit ? b.base : P.dim, "start", 12.5, undefined, st.subParts);
   }
-  if (i.icon) s += icon(f.icon, 110, hasSt ? (st.sub ? 92 : 106) : 112, 20, iconInk(f, b, b.base), 2.2);
-  if (b.lv !== null) s += rect(136, 40, 3, 90, 1.5, P.line) + rect(136, 40 + 90 * (1 - b.lv), 3, Math.max(3, 90 * b.lv), 1.5, b.lit ? b.base : greyOr(b, P.muted));
+  if (i.icon) s += IC(f.icon, 110, hasSt ? (st.sub ? 92 : 106) : 112, 20, iconInk(f, b, b.base), 2.2);
+  if (b.lv !== null) {
+    const lv = b.lv;
+    // (1.3) the upright level bar: as wide as its size, from the key's edge
+    s += element("bar", (k) => {
+      const w = k === 1 ? 3 : 3 * k, x = k === 1 ? 136 : 139 - w;
+      return { svg: rect(x, 40, w, 90, w / 2, P.line) + rect(x, 40 + 90 * (1 - lv), w, Math.max(w, 90 * lv), w / 2, b.lit ? b.base : greyOr(b, P.muted)), box: { x, y: 40, w, h: 90 } };
+    });
+  }
   s += badges(f, i, DARK, 12, true);
   return doc(s, defs);
 }
@@ -2175,7 +2309,7 @@ function tworows(f: Face, o: LookOpts): string {
   const b = nf(f, o), i = b.i;
   let s = rect(0, 0, 144, 144, 0, P.bg);
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true));
+  if (b.alone) return doc(s + IC(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true));
   const st = statOf(f, i, [28, 25, 22, 19, 16], 124, 52);
   const ns = fitName(b, o, 22, 124, 750, (st.size ? 84 : 120) - 8 - (b.bw ? 32 : 8));
   const mid = ns && st.size ? Math.max(64, Math.min(84, (b.bw ? 30 : 10) + nameH(ns) + 14)) : ns ? 120 : 30;
@@ -2186,10 +2320,15 @@ function tworows(f: Face, o: LookOpts): string {
   const lc = f.online ? (b.lit ? b.c : greyOr(b, P.line)) : P.crit;
   const lw = b.lit ? 2.5 : 1.5;
   if (i.icon) {
-    s += `<path d="M 12 ${mid} H 58 M 86 ${mid} H 132" stroke="${lc}" stroke-width="${lw}" stroke-linecap="round"${f.online ? "" : ' stroke-dasharray="5 4"'}/>`;
-    s += icon(f.icon, 63, mid - 9, 18, ic, 2.2);
+    // (1.3) the gap round the icon as wide as the icon is
+    const gp = ig(18) / 2;
+    s += `<path d="M 12 ${mid} H ${n(58 - gp)} M ${n(86 + gp)} ${mid} H 132" stroke="${lc}" stroke-width="${lw}" stroke-linecap="round"${f.online ? "" : ' stroke-dasharray="5 4"'}/>`;
+    s += IC(f.icon, 63, mid - 9, 18, ic, 2.2, { ax: 72, ay: mid });
   } else s += `<path d="M 12 ${mid} H 132" stroke="${lc}" stroke-width="${lw}" stroke-linecap="round"${f.online ? "" : ' stroke-dasharray="5 4"'}/>`;
-  if (b.lv !== null) s += `<path d="M 12 ${mid} H ${n(12 + 120 * b.lv)}" stroke="${b.lit ? b.base : greyOr(b, P.muted)}" stroke-width="${lw + 1.5}" stroke-linecap="round"/>`;
+  if (b.lv !== null) {
+    const lv = b.lv, sw = lw + 1.5;
+    s += barEl(12, mid - sw / 2, 120, sw, (_y, h) => `<path d="M 12 ${mid} H ${n(12 + 120 * lv)}" stroke="${b.lit ? b.base : greyOr(b, P.muted)}" stroke-width="${n(h)}" stroke-linecap="round"/>`);
+  }
   const sb = statBlock(f, st, 72, "middle", mid + 10, 138, 124, ink(f, b, b.base), P.dim, P.dim);
   s += sb.svg;
   s += badges(f, i, DARK, 8, true);
@@ -2207,7 +2346,7 @@ function plate(f: Face, o: LookOpts): string {
     s += `<circle cx="${x}" cy="${y}" r="3.6" fill="${P.panel2}" stroke="${X.night}" stroke-width="1"/><path d="M ${x - 2} ${y + 2} L ${x + 2} ${y - 2}" stroke="${X.night}" stroke-width="1.2"/>`;
   }
   const ic = iconInk(f, b, b.base, P.dim);
-  if (b.alone) return doc(s + icon(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true), defs);
+  if (b.alone) return doc(s + IC(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true), defs);
   const st = statOf(f, i, [24, 22, 20, 18, 16], i.icon ? 88 : 104, 44);
   const win = st.size ? st.size * 0.74 + (st.sub ? st.subH ?? 18 : 0) + 16 : 0;
   const winTop = 132 - win;
@@ -2217,14 +2356,14 @@ function plate(f: Face, o: LookOpts): string {
   // engraved: a dark cut under light letters
   s += linesSvg(ns, 72, ny + 1.2, "middle", X.night, 800);
   s += linesSvg(ns, 72, ny, "middle", b.lit ? P.text : X.silver, 800);
-  if (i.icon && b.bw === 0 && ny - (ns?.size ?? 0) * 0.74 > 40) s += icon(f.icon, 62, 14, 20, ic, 2.2);
+  if (i.icon && b.bw === 0 && ny - (ns?.size ?? 0) * 0.74 > 40) s += IC(f.icon, 62, 14, 20, ic, 2.2);
   if (win) {
     s += rect(16, winTop, 112, win, 8, "url(#pw)", `${edge(f, b, b.base)} stroke-width="1.5"`);
     if (b.lit) s += rect(17, winTop + 1, 110, win - 2, 7, b.base, 'fill-opacity="0.14"');
     else if (b.off) s += rect(17, winTop + 1, 110, win - 2, 7, b.off, 'fill-opacity="0.12"');
     const inWin = i.icon && !(b.bw === 0 && ny - (ns?.size ?? 0) * 0.74 > 40);
     s += statBlock(f, st, inWin ? 80 : 72, "middle", winTop + 8, winTop + win - 8, inWin ? 88 : 104, ink(f, b, b.base), P.dim, P.dim).svg;
-    if (inWin) s += icon(f.icon, 22, winTop + win / 2 - 8, 16, ic, 2.2);
+    if (inWin) s += IC(f.icon, 22, winTop + win / 2 - 8, 16, ic, 2.2);
     if (b.lv !== null) s += footBar(b, 24, winTop + win - 5, 96, 2.5, P.panel2);
   }
   s += badges(f, i, DARK, 10, true);
@@ -2235,7 +2374,7 @@ function plate(f: Face, o: LookOpts): string {
 function ticker(f: Face, o: LookOpts): string {
   const b = nf(f, o), i = b.i;
   let s = rect(0, 0, 144, 144, 0, P.bg);
-  const iw = i.icon ? 30 : 0;
+  const iw = i.icon ? 30 + ig(22) : 0;
   const st = b.alone ? null : statOf(f, i, [26, 24, 22, 20, 18], 122 - iw);
   const strip = st && st.size ? 46 : 14;
   const sy = 144 - strip;
@@ -2243,12 +2382,12 @@ function ticker(f: Face, o: LookOpts): string {
   if (b.off) s += rect(0, sy, 144, strip, 0, b.off, 'fill-opacity="0.3"');
   // the strip's top edge: lit as far as the level
   if (!f.online) s += `<path d="M 0 ${sy + 1.5} H 144" stroke="${P.crit}" stroke-width="3" stroke-dasharray="6 4"/>`;
-  else if (b.lv !== null) s += rect(0, sy, 144, 4, 0, b.lit ? P.bg : P.line, b.lit ? 'fill-opacity="0.3"' : "") + rect(0, sy, Math.max(4, 144 * b.lv), 4, 0, b.lit ? X.white : greyOr(b, P.muted), b.lit ? 'fill-opacity="0.7"' : "");
+  else if (b.lv !== null) s += barEl(0, sy, 144, 4, (y, h) => rect(0, y, 144, h, 0, b.lit ? P.bg : P.line, b.lit ? 'fill-opacity="0.3"' : "") + rect(0, y, Math.max(h, 144 * b.lv!), h, 0, b.lit ? X.white : greyOr(b, P.muted), b.lit ? 'fill-opacity="0.7"' : ""), "bar", "top");
   else s += rect(0, sy, 144, 3, 0, b.lit ? b.c : greyOr(b, P.muted));
   const ic = b.lit ? P.bg : !f.online ? P.crit : b.off ?? P.dim;
-  if (b.alone) return doc(s + icon(f.icon, 40, 28, 64, iconInk(f, b, b.base), 2) + badges(f, i, DARK, 12, true));
-  if (i.icon) s += icon(f.icon, 110, sy + strip / 2 - 11, 22, ic, 2.2);
-  const top = b.bw ? 34 : 10;
+  if (b.alone) return doc(s + IC(f.icon, 40, 28, 64, iconInk(f, b, b.base), 2) + badges(f, i, DARK, 12, true));
+  if (i.icon) s += IC(f.icon, 110, sy + strip / 2 - 11, 22, ic, 2.2);
+  const top = b.bw ? 34 + eg("badges", 25) : 10;
   const sub = st!.sub;
   const ns = fitName(b, o, 22, 124, 750, sy - 4 - top - (sub ? st!.subH ?? 18 : 0));
   const room = b.room && ns && ns.lines.length === 1 ? b.room : "";
@@ -2273,20 +2412,20 @@ function card(f: Face, o: LookOpts): string {
   const b = nf(f, o), i = b.i;
   let s = rect(0, 0, 144, 144, 0, X.night) + rect(4, 4, 136, 136, 16, P.panel, `${edge(f, b, b.c)} stroke-width="${b.lit ? 2 : 1.2}"`);
   const ic = iconInk(f, b, b.lit ? P.bg : b.base);
-  if (b.alone) return doc(s + icon(f.icon, 40, 40, 64, iconInk(f, b, b.base), 2) + badges(f, i, DARK, 10, true));
-  const x = i.icon ? 52 : 14, w = 132 - x;
+  if (b.alone) return doc(s + IC(f.icon, 40, 40, 64, iconInk(f, b, b.base), 2) + badges(f, i, DARK, 10, true));
+  const x = i.icon ? 52 + ig(34) : 14, w = 132 - x;
   const st = statOf(f, i, [26, 23, 20, 18, 16], w, 44);
   const rowH = Math.max(i.icon ? 34 : 0, st.size ? st.size * 0.74 + (st.sub ? st.subH ?? 18 : 0) : 0);
   const rowTop = 132 - rowH;
   if (i.icon) {
     const ty = rowTop + rowH / 2 - 17;
-    s += rect(12, ty, 34, 34, 10, b.lit ? b.base : P.panel2, !b.lit && b.off ? `stroke="${b.off}" stroke-width="1.5"` : "");
-    if (b.lv !== null) s += rect(12, ty + 34 * (1 - b.lv), 34, 34 * b.lv, 10, b.lit ? X.white : greyOr(b, P.muted), `fill-opacity="${b.lit ? 0.25 : 0.35}"`);
-    s += icon(f.icon, 18, ty + 6, 22, ic, 2.2);
+    let tl = rect(12, ty, 34, 34, 10, b.lit ? b.base : P.panel2, !b.lit && b.off ? `stroke="${b.off}" stroke-width="1.5"` : "");
+    if (b.lv !== null) tl += rect(12, ty + 34 * (1 - b.lv), 34, 34 * b.lv, 10, b.lit ? X.white : greyOr(b, P.muted), `fill-opacity="${b.lit ? 0.25 : 0.35}"`);
+    s += IC(f.icon, 18, ty + 6, 22, ic, 2.2, { under: tl, box: { x: 12, y: ty, w: 34, h: 34 }, ax: 12, ay: ty + 34 });
   }
   if (st.size) s += statBlock(f, st, x, "start", rowTop, 132, Math.min(126 - x + 6, w + 6), ink(f, b, b.base), P.dim, P.dim).svg;
-  const top = b.bw ? 32 : 14;
-  const ns = fitName(b, o, 22, 118, 800, rowTop - 8 - top);
+  const top = b.bw ? 32 + eg("badges", 25) : 14;
+  const ns = fitName(b, o, 22, 118, 800, rowTop - 8 - top - (i.icon ? ig(34) : 0));
   const room = b.room && ns && ns.lines.length === 1 ? b.room : "";
   const H = nameH(ns) + (room ? 16 + roomD() : 0);
   const y = top + Math.max(0, (rowTop - 8 - top - H) / 2);
@@ -2309,11 +2448,11 @@ function halves(f: Face, o: LookOpts): string {
   s += rect(0, mid, 144, 144 - mid, 0, fill);
   if (b.off) s += rect(0, mid, 144, 144 - mid, 0, b.off, 'fill-opacity="0.32"');
   if (!f.online) s += `<path d="M 0 ${mid + 1.5} H 144" stroke="${P.crit}" stroke-width="3" stroke-dasharray="6 4"/>`;
-  if (b.lv !== null) s += rect(0, mid, 144 * b.lv, 4, 0, b.lit ? P.bg : greyOr(b, P.muted), b.lit ? 'fill-opacity="0.35"' : "");
-  if (b.alone) return doc(s + icon(f.icon, 40, 30, 64, ic, 2) + badges(f, i, DARK, 12, true));
+  if (b.lv !== null) s += barEl(0, mid, 144, 4, (y, h) => rect(0, y, 144 * b.lv!, h, 0, b.lit ? P.bg : greyOr(b, P.muted), b.lit ? 'fill-opacity="0.35"' : ""), "bar", "top");
+  if (b.alone) return doc(s + IC(f.icon, 40, 30, 64, ic, 2) + badges(f, i, DARK, 12, true));
   const top = b.bw ? 30 : 6;
   s += linesSvg(ns, 72, top + Math.max(0, (mid - 4 - top - nameH(ns)) / 2) + (ns ? ns.size * 0.74 : 0), "middle", P.text);
-  if (i.icon) s += `<g opacity="${b.lit ? 0.28 : 0.4}">` + icon(f.icon, 112, 112, 30, b.lit ? P.bg : ic, 2) + `</g>`;
+  if (i.icon) s += `<g opacity="${b.lit ? 0.28 : 0.4}">` + IC(f.icon, 112, 112, 30, b.lit ? P.bg : ic, 2) + `</g>`;
   if (st) s += statBlock(f, st, 72, "middle", mid + 8, 140, 124, b.lit ? P.bg : f.stateColour ?? b.off ?? P.text, b.lit ? P.panel2 : P.dim, b.lit ? P.bg : P.dim).svg;
   s += badges(f, i, DARK, 8, true);
   return doc(s);
@@ -2326,11 +2465,11 @@ function stacked(f: Face, o: LookOpts): string {
   let s = rect(0, 0, 144, 144, 0, X.night) + rect(0, 0, 144, 144, 0, "url(#sg)");
   s += rect(52, 0, 40, 4, 2, f.online ? (b.lit ? b.c : greyOr(b, P.line)) : P.crit);
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true), defs);
+  if (b.alone) return doc(s + IC(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true), defs);
   const foot = i.icon || b.lv !== null;
-  const col = column(f, o, b, { x: 72, anchor: "middle", top: b.bw ? 32 : 10, bottom: foot ? 118 : 136, maxW: 126, size: 23, nameFill: P.text, statFill: ink(f, b, b.base), unitFill: P.dim, subFill: P.dim, gap: 7 });
+  const col = column(f, o, b, { x: 72, anchor: "middle", top: b.bw ? 32 + eg("badges", 25) : 10, top0: b.bw ? 32 : 10, bottom: foot ? 118 - (i.icon ? ig(16) : 0) : 136, maxW: 126, size: 23, nameFill: P.text, statFill: ink(f, b, b.base), unitFill: P.dim, subFill: P.dim, gap: 7 });
   s += col.svg;
-  if (i.icon) s += icon(f.icon, 64, 121, 16, ic, 2.2);
+  if (i.icon) s += IC(f.icon, 64, 121, 16, ic, 2.2, { ax: 72, ay: 137 });
   if (b.lv !== null) s += footBar(b, 44, 139, 56, 3);
   s += badges(f, i, DARK, 8, true);
   return doc(s, defs);
@@ -2349,10 +2488,10 @@ function corner(f: Face, o: LookOpts): string {
     bwid = Math.min(130, Math.max(54, tw, sw) + 24);
     bh = st.size * 0.74 + (st.sub ? st.subH ?? 18 : 0) + 20;
   }
-  if (b.alone) return doc(s + icon(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true));
-  if (i.icon) s += icon(f.icon, 13, 12, 20, ic, 2.2);
-  const top = i.icon || b.bw ? 36 : 14;
+  if (b.alone) return doc(s + IC(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true));
+  if (i.icon) s += IC(f.icon, 13, 12, 20, ic, 2.2);
   const nb = 144 - bh - 4;
+  const top = i.icon || b.bw ? 36 + Math.min(nt(b, 20), Math.max(0, nb - 36 - 28)) : 14;
   const ns = fitName(b, o, 24, 120, 800, nb - top);
   const ny = top + Math.max(0, Math.min((nb - top - nameH(ns)) / 2, 6)) + (ns ? ns.size * 0.74 : 0);
   s += linesSvg(ns, 13, ny, "start", P.text, 800);
@@ -2365,7 +2504,7 @@ function corner(f: Face, o: LookOpts): string {
     const y = y0 + 12 + st!.size * 0.74;
     s += statSvg(st!, f, 132, y, b.lit ? P.bg : f.stateColour ?? b.off ?? P.text, b.lit ? P.panel2 : P.dim, "end");
     if (st!.sub) s += subSvg(st!.sub, 132, y + 17 + ((st!.subH ?? 18) - 18), bwid - 22, b.lit ? P.bg : P.dim, "end", 12, undefined, st!.subParts);
-    if (b.lv !== null) s += rect(x0 + 10, 139, (bwid - 20) * b.lv, 2.5, 1.2, b.lit ? P.bg : greyOr(b, P.muted), b.lit ? 'fill-opacity="0.5"' : "");
+    if (b.lv !== null) s += barEl(x0 + 10, 139, bwid - 20, 2.5, (y, h) => rect(x0 + 10, y, (bwid - 20) * b.lv!, h, h * 0.48, b.lit ? P.bg : greyOr(b, P.muted), b.lit ? 'fill-opacity="0.5"' : ""));
   }
   s += badges(f, i, DARK, 11, true);
   return doc(s);
@@ -2376,16 +2515,17 @@ function lined(f: Face, o: LookOpts): string {
   const b = nf(f, o), i = b.i;
   let s = rect(0, 0, 144, 144, 0, X.night);
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 40, 40, 64, ic, 2) + rect(44, 116, 56, 5, 2.5, b.lit ? b.base : !f.online ? P.crit : b.off ?? P.line) + badges(f, i, DARK, 12, true));
-  if (i.icon) s += icon(f.icon, 14, 12, 20, ic, 2.2);
-  const col = column(f, o, { ...b, room: "" }, { x: 14, anchor: "start", top: i.icon || b.bw ? 36 : 14, bottom: 136, maxW: 118, size: 23, weight: 800, nameFill: P.text, statFill: ink(f, b, P.text), unitFill: P.dim, subFill: P.dim, gap: 16, statSizes: [26, 23, 20, 18, 16] });
+  if (b.alone) return doc(s + IC(f.icon, 40, 40, 64, ic, 2) + barEl(44, 116, 56, 5, (y, h) => rect(44, y, 56, h, h / 2, b.lit ? b.base : !f.online ? P.crit : b.off ?? P.line)) + badges(f, i, DARK, 12, true));
+  if (i.icon) s += IC(f.icon, 14, 12, 20, ic, 2.2);
+  const col = column(f, o, { ...b, room: "" }, { x: 14, anchor: "start", top: i.icon || b.bw ? 36 + nt(b, 20) : 14, top0: i.icon || b.bw ? 36 : 14, bottom: 136, maxW: 118, size: 23, weight: 800, nameFill: P.text, statFill: ink(f, b, P.text), unitFill: P.dim, subFill: P.dim, gap: 16, statSizes: [26, 23, 20, 18, 16] });
   if (col.ns) {
     const nw = Math.min(118, Math.max(...col.ns.lines.map((l) => textWidth(l, col.ns!.size, 800))));
     const y = col.nameEnd + 3;
     // (1.3) the level, else the name's width when on - but not under a number with no range, where it would read as full
     const w = b.lit ? (b.lv !== null ? Math.max(14, nw * b.lv) : onFill(f, true) ? nw : 22) : 22;
-    if (b.lit && b.lv !== null) s += rect(14, y, nw, 5, 2.5, P.line);
-    s += f.online ? rect(14, y, w, 5, 2.5, b.lit ? b.c : greyOr(b, P.muted)) : `<path d="M 14 ${n(y + 2.5)} H ${n(14 + nw)}" stroke="${P.crit}" stroke-width="3" stroke-dasharray="5 4"/>`;
+    // (1.3) the underline is the level bar: as thick as its size, down from under the name
+    s += barEl(14, y, Math.max(nw, w), 5, (y, h) => (b.lit && b.lv !== null ? rect(14, y, nw, h, h / 2, P.line) : "")
+      + (f.online ? rect(14, y, w, h, h / 2, b.lit ? b.c : greyOr(b, P.muted)) : `<path d="M 14 ${n(y + h / 2)} H ${n(14 + nw)}" stroke="${P.crit}" stroke-width="${n(h * 0.6)}" stroke-dasharray="5 4"/>`), "bar", "top");
   }
   s += col.svg;
   s += badges(f, i, DARK, 11, true);
@@ -2399,10 +2539,10 @@ function terminal(f: Face, o: LookOpts): string {
   let s = rect(0, 0, 144, 144, 0, X.night) + rect(3, 3, 138, 138, 12, P.bg, `${edge(f, b, b.c)} stroke-width="1.5"`);
   s += `<path d="M 3 22 H 141" stroke="${P.line}" stroke-width="1"/>`;
   // the level: a progress line under the title bar
-  if (b.lv !== null) s += rect(4, 21, Math.max(2, 136 * b.lv), 2.5, 0, green);
+  if (b.lv !== null) s += barEl(4, 21, 136, 2.5, (y, h) => rect(4, y, Math.max(2, 136 * b.lv!), h, 0, green), "bar", "top");
   for (const [x, c] of [[15, P.crit], [27, P.warn], [39, P.ok]] as const) s += `<circle cx="${x}" cy="12.5" r="3.5" fill="${c}" fill-opacity="${b.lit ? 0.9 : 0.4}"/>`;
-  if (b.alone) return doc(s + icon(f.icon, 42, 44, 60, iconInk(f, b, b.base), 2) + badges(f, i, DARK, 3.5, true));
-  if (i.icon) s += icon(f.icon, 118, 5, 15, iconInk(f, b, b.base), 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 42, 44, 60, iconInk(f, b, b.base), 2) + badges(f, i, DARK, 3.5, true));
+  if (i.icon) s += IC(f.icon, 118, 5, 15, iconInk(f, b, b.base), 2.2);
   // a monospace letter is wider than our measure of most letters: measure against less
   const k = 0.86;
   const ns = nameOf(b, o, 21, 120 * k, 700);
@@ -2441,11 +2581,11 @@ function marquee(f: Face, o: LookOpts): string {
     s += `<circle cx="${n(x)}" cy="${n(y)}" r="2.6" fill="${lit ? b.base : !f.online ? P.crit : b.off ?? P.line}"${!f.online ? ' fill-opacity="0.6"' : ""}/>`;
   });
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 42, 42, 60, ic, 2) + badges(f, i, DARK, 12, true));
+  if (b.alone) return doc(s + IC(f.icon, 42, 42, 60, ic, 2) + badges(f, i, DARK, 12, true));
   const foot = i.icon;
-  const col = column(f, o, b, { x: 72, anchor: "middle", top: b.bw ? 34 : 20, bottom: foot ? 108 : 124, maxW: 104, size: 21, nameFill: b.lit ? X.white : P.text, statFill: ink(f, b, b.base), unitFill: P.dim, subFill: P.dim, gap: 7, statSizes: [24, 22, 20, 18, 16] });
+  const col = column(f, o, b, { x: 72, anchor: "middle", top: b.bw ? 34 + eg("badges", 25) : 20, top0: b.bw ? 34 : 20, bottom: foot ? 108 - ig(16) : 124, maxW: 104, size: 21, nameFill: b.lit ? X.white : P.text, statFill: ink(f, b, b.base), unitFill: P.dim, subFill: P.dim, gap: 7, statSizes: [24, 22, 20, 18, 16] });
   s += col.svg;
-  if (foot) s += icon(f.icon, 64, 108, 16, ic, 2.2);
+  if (foot) s += IC(f.icon, 64, 108, 16, ic, 2.2, { ax: 72, ay: 124 });
   s += badges(f, i, DARK, 13, true);
   return doc(s);
 }
@@ -2457,12 +2597,12 @@ function widget(f: Face, o: LookOpts): string {
   let s = rect(0, 0, 144, 144, 0, X.night) + rect(4, 4, 136, 136, 22, P.bg) + rect(4, 4, 136, 136, 22, "url(#wg)", `${edge(f, b, b.c)} stroke-width="1.2"`);
   if (b.off) s += rect(4, 4, 136, 136, 22, b.off, 'fill-opacity="0.1"');
   const ic = iconInk(f, b, b.lit ? P.bg : b.base);
-  if (b.alone) return doc(s + `<circle cx="72" cy="72" r="38" fill="${b.lit ? b.base : P.panel2}"/>` + icon(f.icon, 50, 50, 44, ic, 2.2) + badges(f, i, DARK, 12, true), defs);
+  if (b.alone) return doc(s + IC(f.icon, 50, 50, 44, ic, 2.2, { under: `<circle cx="72" cy="72" r="38" fill="${b.lit ? b.base : P.panel2}"/>`, box: { x: 34, y: 34, w: 76, h: 76 } }) + badges(f, i, DARK, 12, true), defs);
   let y = 14;
   if (i.icon) {
-    s += `<circle cx="27" cy="27" r="14" fill="${b.lit ? b.base : P.panel2}"${!b.lit && b.off ? ` stroke="${b.off}" stroke-width="1.5"` : ""}/>` + icon(f.icon, 19, 19, 16, ic, 2.2);
-    y = 44;
-  } else if (b.bw) y = 36;
+    s += IC(f.icon, 19, 19, 16, ic, 2.2, { under: `<circle cx="27" cy="27" r="14" fill="${b.lit ? b.base : P.panel2}"${!b.lit && b.off ? ` stroke="${b.off}" stroke-width="1.5"` : ""}/>`, box: { x: 13, y: 13, w: 28, h: 28 } });
+    y = 44 + Math.max(ig(28), b.bw ? eg("badges", 25) : 0);
+  } else if (b.bw) y = 36 + eg("badges", 25);
   const st = statOf(f, i, [20, 18, 17, 16, 15], 116, 40);
   const ns = fitName(b, o, 23, 120, 800, 134 - 8 - y - st.size * 0.74);
   // the name at the foot, the status over it
@@ -2489,17 +2629,18 @@ function sign(f: Face, o: LookOpts): string {
   if (b.off) s += rect(3, 3, 138, 138, 16, b.off, 'fill-opacity="0.3"');
   s += rect(8, 8, 128, 128, 11, "none", f.online ? `stroke="${b.lit ? P.bg : b.off ?? P.dim}" stroke-width="2.5"` : `stroke="${P.crit}" stroke-width="2.5" stroke-dasharray="6 4"`);
   const ic = b.lit ? P.bg : !f.online ? P.crit : b.off ?? P.dim;
-  if (b.alone) return doc(s + icon(f.icon, 42, 42, 60, ic, 2.2) + badges(f, i, DARK, 12, true));
+  if (b.alone) return doc(s + IC(f.icon, 42, 42, 60, ic, 2.2) + badges(f, i, DARK, 12, true));
   const st = statOf(f, i, [24, 22, 20, 18, 16], 112, 44);
   const lower = st.size ? st.size * 0.74 + (st.sub ? st.subH ?? 18 : 0) + 16 : 0;
   const rule = 130 - lower;
-  if (i.icon) s += icon(f.icon, 62, 14, 20, ic, 2.2);
-  const top = i.icon || b.bw ? 36 : 16;
+  if (i.icon) s += IC(f.icon, 62, 14, 20, ic, 2.2);
+  // (1.3) down as far as the icon or the badges grew, while two small lines of the name still fit over the rule
+  const top = i.icon || b.bw ? 36 + Math.min(nt(b, 20), Math.max(0, rule - 4 - 36 - 28)) : 16;
   const ns = fitName(b, o, 22, 112, 800, rule - 4 - top);
   s += linesSvg(ns, 72, top + Math.max(0, (rule - 4 - top - nameH(ns)) / 2) + (ns ? ns.size * 0.74 : 0), "middle", fg, 800);
   if (lower) {
     s += `<path d="M 16 ${n(rule)} H 128" stroke="${fg}" stroke-opacity="0.45" stroke-width="1.5"/>`;
-    if (b.lv !== null) s += `<path d="M 16 ${n(rule)} H ${n(16 + 112 * b.lv)}" stroke="${fg}" stroke-width="3" stroke-linecap="round"/>`;
+    if (b.lv !== null) s += barEl(16, rule - 1.5, 112, 3, (_y, h) => `<path d="M 16 ${n(rule)} H ${n(16 + 112 * b.lv!)}" stroke="${fg}" stroke-width="${n(h)}" stroke-linecap="round"/>`);
     s += statBlock(f, st, 72, "middle", rule + 8, 130, 112, b.lit ? P.bg : f.stateColour ?? b.off ?? P.text, b.lit ? P.panel2 : P.dim, b.lit ? P.panel2 : P.dim).svg;
   }
   s += badges(f, i, DARK, 12, true);
@@ -2513,17 +2654,17 @@ function note(f: Face, o: LookOpts): string {
   for (let y = 36; y < 140; y += 22) s += `<path d="M 4 ${y} H 140" stroke="${X.paperLine}" stroke-width="1"/>`;
   s += `<path d="M 16 4 V 140" stroke="${P.crit}" stroke-opacity="0.55" stroke-width="1.2"/>`;
   const ic = b.lit ? b.c : !f.online ? X.inkCrit : b.off ?? X.inkMuted;
-  if (b.alone) return doc(s + icon(f.icon, 42, 40, 60, ic, 2) + badges(f, i, ink2, 12, true));
-  const col = column(f, o, b, { x: 24, anchor: "start", top: b.bw ? 34 : 12, bottom: 136, maxW: 112, size: 22, weight: 750, nameFill: X.ink, statFill: f.stateColour && b.lit ? f.stateColour : b.lit ? X.ink : b.off ?? X.inkDim, unitFill: X.inkDim, subFill: X.inkDim, crit: X.inkCrit, statSizes: [24, 22, 20, 18, 16], gap: 10 });
+  if (b.alone) return doc(s + IC(f.icon, 42, 40, 60, ic, 2) + badges(f, i, ink2, 12, true));
+  const col = column(f, o, b, { x: 24, anchor: "start", top: b.bw ? 34 + eg("badges", 25) : 12, top0: b.bw ? 34 : 12, bottom: 136 - (i.icon && b.bw && ek("badges") > 1 ? 22 + ig(16) : 0), maxW: 112, size: 22, weight: 750, nameFill: X.ink, statFill: f.stateColour && b.lit ? f.stateColour : b.lit ? X.ink : b.off ?? X.inkDim, unitFill: X.inkDim, subFill: X.inkDim, crit: X.inkCrit, statSizes: [24, 22, 20, 18, 16], gap: 10 });
   // the highlighter behind the status
   if (col.st.size && f.online) {
     const tw = statW(col.st);
     const hl = b.lit ? b.base : b.off;
     if (hl) s += rect(20, col.statY - col.st.size * 0.62, Math.min(118, tw + 10), col.st.size * 0.72, 3, hl, `fill-opacity="${b.lit ? 0.42 : 0.3}"`);
-    if (b.lv !== null) s += rect(20, col.statY + 4, Math.min(118, tw + 10) * b.lv, 2.5, 1.2, b.lit ? b.base : greyOr(b, X.inkMuted));
+    if (b.lv !== null) s += barEl(20, col.statY + 4, Math.min(118, tw + 10), 2.5, (y, h) => rect(20, y, Math.min(118, tw + 10) * b.lv!, h, h * 0.48, b.lit ? b.base : greyOr(b, X.inkMuted)), "bar", "top");
   }
   s += col.svg;
-  if (i.icon) s += icon(f.icon, 118, 114, 16, ic, 2);
+  if (i.icon) s += IC(f.icon, 118, 114, 16, ic, 2);
   s += badges(f, i, ink2, 10, true);
   return doc(s);
 }
@@ -2534,14 +2675,14 @@ function pass(f: Face, o: LookOpts): string {
   let s = rect(0, 0, 144, 144, 0, X.night) + rect(8, 4, 128, 136, 12, P.panel, `${edge(f, b, b.c)} stroke-width="1.2"`);
   s += rect(58, 10, 28, 6, 3, X.night);
   const ic = iconInk(f, b, b.lit ? P.bg : b.base);
-  const st = b.alone ? null : statOf(f, i, [22, 20, 18, 16], i.icon ? 84 : 108);
+  const st = b.alone ? null : statOf(f, i, [22, 20, 18, 16], i.icon ? 84 - ig(18) : 108);
   const bandH = st && st.size ? 36 : 14;
   s += rect(9, 22, 126, bandH, 0, b.lit ? b.base : P.panel2);
   if (b.off) s += rect(9, 22, 126, bandH, 0, b.off, 'fill-opacity="0.35"');
-  if (b.lv !== null) s += rect(9, 22 + bandH - 3, 126 * b.lv, 3, 0, b.lit ? P.bg : greyOr(b, P.muted), b.lit ? 'fill-opacity="0.35"' : "");
-  if (b.alone) return doc(s + icon(f.icon, 44, 66, 56, iconInk(f, b, b.base), 2) + badges(f, i, DARK, 2, true));
-  if (i.icon) s += icon(f.icon, 17, 22 + bandH / 2 - 9, 18, ic, 2.2);
-  if (st && st.size) s += statSvg(st, f, i.icon ? 42 : 72, 22 + bandH / 2 + st.size * 0.36, b.lit ? P.bg : f.stateColour ?? b.off ?? P.text, b.lit ? P.panel2 : P.dim, i.icon ? "start" : "middle");
+  if (b.lv !== null) s += barEl(9, 22 + bandH - 3, 126, 3, (y, h) => rect(9, y, 126 * b.lv!, h, 0, b.lit ? P.bg : greyOr(b, P.muted), b.lit ? 'fill-opacity="0.35"' : ""), "bar", "foot");
+  if (b.alone) return doc(s + IC(f.icon, 44, 66, 56, iconInk(f, b, b.base), 2) + badges(f, i, DARK, 2, true));
+  if (i.icon) s += IC(f.icon, 17, 22 + bandH / 2 - 9, 18, ic, 2.2);
+  if (st && st.size) s += statSvg(st, f, i.icon ? 42 + ig(18) : 72, 22 + bandH / 2 + st.size * 0.36, b.lit ? P.bg : f.stateColour ?? b.off ?? P.text, b.lit ? P.panel2 : P.dim, i.icon ? "start" : "middle");
   const top = 22 + bandH + 6;
   const ns = fitName(b, o, 22, 116, 800, 134 - top - (st?.sub ? st.subH ?? 18 : 0));
   const sub = st?.sub ?? "";
@@ -2570,14 +2711,17 @@ function glow(f: Face, o: LookOpts): string {
   if (b.lit) s += rect(0, 0, 144, 144, 0, "url(#gw)");
   s += f.online && b.lv !== null ? footBar(b, 30, 137.5, 84, 3) : rect(30, 138, 84, 2, 1, f.online ? (b.lit ? b.c : greyOr(b, P.line)) : P.crit);
   const ic = iconInk(f, b, b.base);
-  if (b.alone) return doc(s + icon(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true), defs);
-  if (i.icon) s += icon(f.icon, 64, b.bw ? 34 : 10, 16, ic, 2.2);
+  if (b.alone) return doc(s + IC(f.icon, 40, 40, 64, ic, 2) + badges(f, i, DARK, 12, true), defs);
+  if (i.icon) s += IC(f.icon, 64, b.bw ? 34 : 10, 16, ic, 2.2);
   const halo = b.lit ? `stroke="${b.base}" stroke-opacity="0.3" stroke-width="4" stroke-linejoin="round"` : "";
-  const top = i.icon ? (b.bw ? 54 : 30) : b.bw ? 34 : 12;
   const st = statOf(f, i, [22, 20, 18, 16, 15], 124, 40);
   const lowerH = st.size ? 8 + st.size * 0.74 + (st.sub ? st.subH ?? 18 : 0) : 0;
+  // (1.3) down as far as the icon or the badges grew, while the name still fits as it is
+  const top0 = i.icon ? (b.bw ? 54 : 30) : b.bw ? 34 : 12;
+  const ns0 = fitName(b, o, 22, 124, 750, 132 - top0 - lowerH);
+  const top = top0 + Math.min(nt(b, 16), Math.max(0, 132 - top0 - lowerH - nameH(ns0)));
   // (1.3) bigger text than the key holds: the name smaller first
-  const ns = fitName(b, o, 22, 124, 750, 132 - top - lowerH);
+  const ns = top === top0 ? ns0 : fitName(b, o, 22, 124, 750, 132 - top - lowerH);
   const H = nameH(ns) + lowerH;
   let y = top + Math.max(0, (132 - top - H) / 2);
   const ny = y + (ns ? ns.size * 0.74 : 0);
@@ -2609,8 +2753,11 @@ export function renderLook(theme: string, f: Face, o: LookOpts): string {
   const was = T;
   T = o.ts ?? ONE;
   try {
-    const svg = draw(f, { ...o, info });
-    return f.badge ? svg.replace(/<\/svg>$/, unreadPill(f, f.badge, 8, T.badge) + "</svg>") : svg;
+    // (1.3) the elements at their sizes, placed once the rest is drawn
+    return withElems(o.es, () => {
+      const svg = draw(f, { ...o, info });
+      return f.badge ? svg.replace(/<\/svg>$/, unreadPill(f, f.badge, 8, T.badge) + "</svg>") : svg;
+    });
   } finally {
     T = was;
   }
@@ -2622,11 +2769,13 @@ export function unreadPill(f: Pick<Face, "allowed" | "online" | "hold" | "accent
   // (1.3) the count in the badge's own size, the pill round it
   const z = grow(13, k, 13 * CAPF.badge), d = z - 13;
   const w = Math.max(24 + d, textWidth(t, z, 800) + 14);
-  const shift = (f.allowed ? 0 : 22) + (f.online ? 0 : 22) + (f.hold ? 22 : 0);
+  // (1.3) left of the other badges at their size
+  const shift = ((f.allowed ? 0 : 22) + (f.online ? 0 : 22) + (f.hold ? 22 : 0)) * ek("badges");
   const x = 136 - shift - w;
-  return rect(x - 2, top - 2, w + 4, 26 + d, 13 + d / 2, P.bg)
+  // (1.3) one of the badges: their size, grown from its top right
+  return scaled("badges", rect(x - 2, top - 2, w + 4, 26 + d, 13 + d / 2, P.bg)
     + rect(x, top, w, 22 + d, 11 + d / 2, f.online ? f.accent : P.crit)
-    + text(x + w / 2, top + 15.5 + d * 0.75, t, { size: z, weight: 800, fill: P.bg, anchor: "middle", role: "badge" });
+    + text(x + w / 2, top + 15.5 + d * 0.75, t, { size: z, weight: 800, fill: P.bg, anchor: "middle", role: "badge" }), { x: x - 2, y: top - 2, w: w + 4, h: 26 + d }, { ax: 136 - shift, ay: top - 2 });
 }
 
 /** The short card a press can show on a thermostat: its mode, the target, what it measures and where. */
