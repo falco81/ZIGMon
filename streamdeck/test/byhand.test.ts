@@ -263,3 +263,48 @@ describe("(1.3) Next mode goes round only the chosen ones", () => {
     assert.equal(sent.at(-1)?.value, "off", "comfort -> max -> off");
   });
 });
+
+describe("(1.3.2) an air conditioner of an ESP32 gateway (ZIGMon 5.60, climate)", () => {
+  function ac(mode: string, current: number | null = 26.5): Item {
+    return parseItem({
+      id: "esp:a1b2c3d4e5f6:ir.ac_living", name: "AC living room", room: null, kind: "thermostat", icon: "thermostat", cap: "climate",
+      actions: ["set", "step", "toggle", "on", "off"], allowed: true, hold: false,
+      attrs: [{ key: "target", label: "Target", type: "number", unit: "°C", min: 16, max: 30, step: 1 },
+              { key: "mode", label: "Mode", type: "enum", values: ["off", "cool", "heat", "dry", "fan", "auto"] },
+              { key: "fan", label: "Fan", type: "enum", values: ["auto", "low", "medium", "high"] },
+              { key: "swing", label: "Swing", type: "enum", values: ["off", "on"] }],
+      state: { on: mode !== "off", value: current, value_text: current === null ? null : current + " °C", online: true,
+               attrs: { mode, target: 24, fan: "auto", swing: "off", current, local_temperature: current, value: mode } },
+    });
+  }
+  it("cools in cool and dry, heats only in heat, and says its mode with its fan", () => {
+    const cool = key("thermostat", ac("cool"), {}).v.thermoModel();
+    assert.equal(cool.cooling, true);
+    assert.equal(cool.heating, false);
+    assert.equal(cool.mode, "Cool · fan auto");
+    assert.equal(cool.current, 26.5);
+    assert.equal(cool.target, 24);
+    assert.equal(key("thermostat", ac("dry"), {}).v.thermoModel().cooling, true);
+    const heat = key("thermostat", ac("heat"), {}).v.thermoModel();
+    assert.equal(heat.heating, true);
+    assert.equal(heat.cooling, false);
+    const off = key("thermostat", ac("off"), {}).v.thermoModel();
+    assert.equal(off.heating || off.cooling, false);
+  });
+  it("its key draws the snowflake while it cools, the flame while it heats", () => {
+    const cool = key("thermostat", ac("cool"), {}).s.images.at(-1) ?? "";
+    const heat = key("thermostat", ac("heat"), {}).s.images.at(-1) ?? "";
+    assert.notEqual(cool, heat);
+  });
+  it("the Thermostat key goes round its modes with set, its dial turns the target", async () => {
+    const sent: Sent[] = [];
+    const k = key("thermostat", ac("cool"), { press: "mode" }, sent);
+    k.v.keyDown();
+    k.v.keyUp();
+    await sleep(CYCLE_SETTLE_MS + 400);
+    assert.deepEqual({ action: sent.at(-1)?.action, attr: sent.at(-1)?.attr, value: sent.at(-1)?.value },
+                     { action: "set", attr: "mode", value: "heat" });
+    const it0 = ac("cool");
+    assert.equal(k.v.stepFor(it0.attrs[0]!), 1);
+  });
+});
