@@ -165,14 +165,14 @@ try:
     KEY2, KID2 = out['key'], out['id']
     code, out = call('/api/notifier/keys', session=S)
     rows = {k['id']: k for k in out.get('keys') or []}
-    check(rows[KID]['sms'] == {'read': False, 'send': False, 'contacts': False}, 'a new key is not all off: %r' % rows[KID])
-    check(rows[KID2]['sms'] == {'read': True, 'send': False, 'contacts': False}, 'a key made with read: %r' % rows[KID2])
+    check(rows[KID]['sms'] == {'read': False, 'send': False, 'contacts': False, 'contacts_edit': False}, 'a new key is not all off: %r' % rows[KID])
+    check(rows[KID2]['sms'] == {'read': True, 'send': False, 'contacts': False, 'contacts_edit': False}, 'a key made with read: %r' % rows[KID2])
     check(out.get('sms_ready') is True and out.get('deck_installs') == [], 'the keys page: %r' % [out.get('sms_ready'),
                                                                                                  out.get('deck_installs')])
     stored = {k['id']: k for k in d.notifier_keys()}
     check('sms' not in stored[KID], 'a key with nothing granted got an sms block: %r' % stored[KID])
     code, out = call('/api/notifier/hello', key=KEY)
-    check(code == 200 and out.get('sms') == {'read': False, 'send': False, 'contacts': False, 'ready': True},
+    check(code == 200 and out.get('sms') == {'read': False, 'send': False, 'contacts': False, 'contacts_edit': False, 'ready': True},
           'hello.sms: %s %r' % (code, out.get('sms')))
     for path in ('/api/notifier/sms', '/api/notifier/contacts'):
         code, out = call(path, key=KEY)
@@ -192,7 +192,7 @@ try:
     check(any("owner changed the desktop notifier key 'OFFICE-PC' (every sensor; SMS: read, send, contacts)" in e
               for e in events()), 'the grant is not in the events')
     code, out = call('/api/notifier/hello', key=KEY)
-    check(out.get('sms') == {'read': True, 'send': True, 'contacts': True, 'ready': True}, 'hello after: %r' % out.get('sms'))
+    check(out.get('sms') == {'read': True, 'send': True, 'contacts': True, 'contacts_edit': False, 'ready': True}, 'hello after: %r' % out.get('sms'))
     code, out = call('/api/notifier/keys', {'action': 'update', 'id': KID, 'name': 'OFFICE-PC'}, session=S)
     check(d.notifier_sms_flags(d.notifier_key_by_id(KID))['send'] is True, 'a rename took the flags away')
 
@@ -239,7 +239,9 @@ try:
           and out.get('groups') == ['Family', 'Work'] and out['contacts'][1]['numbers'][1]['number'] == '+420602111333',
           'contacts: %s %r' % (code, out))
     code, out = call('/api/notifier/contacts', {'action': 'delete', 'id': 'c_5f2a9e'}, key=KEY)
-    check(code in (400, 405), 'the contacts are not read-only: %s %r' % (code, out))
+    # (5.59.6) a change is asked by POST, and only a key with sms.contacts_edit may (test/review560_contacts_app.py)
+    check(code == 403 and not d.notifier_sms_flags(d.notifier_key_by_id(KID))['contacts_edit']
+          and any(c['id'] == 'c_5f2a9e' for c in d.contacts()), 'the contacts are not read-only: %s %r' % (code, out))
 
     print('sending')
     LOG.clear()
@@ -761,7 +763,7 @@ const job = %(job)s;
             check(rows.get(KID, {}).get('on') == ['read', 'send', 'contacts'] and 'SMS: read' in rows[KID]['sms']
                   and ('asked by 1 Stream Deck (automatic)' if n == 'desktop' else 'asked by 1 Stream Deck') in rows[KID]['sms'], '%s: the row’s switches: %r' % (n, rows.get(KID)))
             dl = x.get('dlg') or {}
-            check(dl.get('cards') == ['sensors', 'rules', 'sms-read', 'sms-send', 'sms-contacts', 'decks']
+            check(dl.get('cards') == ['sensors', 'rules', 'sms-read', 'sms-send', 'sms-contacts', 'sms-contacts-edit', 'decks']
                   and len(dl.get('presets') or []) == 3 and dl.get('chosen') == 'all'
                   and set(dl.get('on') or []) >= {'sensors', 'sms-read', 'sms-send', 'sms-contacts', 'decks'}
                   and 'writes and answers SMS' in dl.get('summary', '') and 'What OFFICE-PC may do' in dl.get('title', ''),
@@ -789,7 +791,7 @@ const job = %(job)s;
         check(dx.get('afterSwitch') == ['read'] and d.notifier_sms_flags(d.notifier_key_by_id(KID3))['read'] is True,
               'the row’s switch did not save: %r' % dx.get('afterSwitch'))
         made = [k for k in d.notifier_keys() if k['name'] == 'KITCHEN']
-        check(made and d.notifier_sms_flags(made[0]) == {'read': True, 'send': False, 'contacts': False}
+        check(made and d.notifier_sms_flags(made[0]) == {'read': True, 'send': False, 'contacts': False, 'contacts_edit': False}
               and made[0]['devices'] == ['0x00158d0001a2b3c4'], 'the key made in the browser: %r' % made)
         check(dx.get('afterTick', {}).get('ticked') == [KID, KID2] and dx['afterTick'].get('back') is True
               and next(i for i in d.deck_installs() if i['id'] == INSTALL).get('apps') == [KID, KID2],

@@ -1125,17 +1125,20 @@ if (isset($_GET['api'])) {
         header('Cache-Control: no-store');
         $do = (string) ($_GET['do'] ?? '');
         $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
-        /* (5.59.4) sms-send - a text message sent from the app - is the one road asked by POST */
-        if ($do === 'sms-send' ? $method !== 'POST' : $method !== 'GET') {
+        /* (5.59.4) sms-send - a text message sent from the app - and (5.59.6) contacts-save - a
+           contact saved, removed or a file imported from the app - are the roads asked by POST */
+        $byPost = ($do === 'sms-send' || $do === 'contacts-save');
+        if ($byPost ? $method !== 'POST' : $method !== 'GET') {
             http_response_code(405);
-            echo json_encode(['ok' => false, 'error' => $do === 'sms-send' ? 'sms-send is asked by POST'
-                                                                           : 'the notifier asks by GET']);
+            echo json_encode(['ok' => false, 'error' => $byPost ? $do . ' is asked by POST'
+                                                                : 'the notifier asks by GET']);
             exit;
         }
-        if (!in_array($do, ['hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms-send'], true)) {
+        if (!in_array($do, ['hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms-send',
+                            'contacts-save', 'contacts-export'], true)) {
             http_response_code(400);
-            echo json_encode(['ok' => false, 'error' => 'do is hello, sensors, wait, update, download, sms, contacts '
-                              . 'or sms-send']);
+            echo json_encode(['ok' => false, 'error' => 'do is hello, sensors, wait, update, download, sms, contacts, '
+                              . 'sms-send, contacts-save or contacts-export']);
             exit;
         }
         $key = substr(preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($_SERVER['HTTP_X_ZIGMON_NOTIFIER'] ?? '')), 0, 80);
@@ -1156,6 +1159,30 @@ if (isset($_GET['api'])) {
             }
             /* each recipient waits its turn at the gateway: the relay is given its time */
             zigmon_relay('/api/notifier/sms/send', 'POST', $in, 240.0, ['X-Zigmon-Notifier: ' . $key]);
+            exit;
+        }
+        if ($do === 'contacts-save') {
+            /* (5.59.6) an import is a file of at most 2 MB, written into JSON: room for its escapes */
+            $raw = (string) file_get_contents('php://input', false, null, 0, 6 * 1024 * 1024 + 1);
+            if (strlen($raw) > 6 * 1024 * 1024) {
+                http_response_code(413);
+                echo json_encode(['ok' => false, 'error' => 'The file is larger than 2 MB.']);
+                exit;
+            }
+            $in = $raw === '' ? [] : json_decode($raw, true);
+            if (!is_array($in)) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'The app sent something ZIGMon cannot read (not a JSON object).']);
+                exit;
+            }
+            zigmon_relay('/api/notifier/contacts', 'POST', $in, 60.0, ['X-Zigmon-Notifier: ' . $key]);
+            exit;
+        }
+        if ($do === 'contacts-export') {
+            /* (5.59.6) the contacts as a file: vCard 3.0 or Google's CSV */
+            $fmt = ((string) ($_GET['format'] ?? '')) === 'csv' ? 'csv' : 'vcf';
+            zigmon_relay_download('/api/notifier/contacts/export?format=' . $fmt, 30, '', ['X-Zigmon-Notifier: ' . $key],
+                                  'contacts.' . $fmt);
             exit;
         }
         if ($do === 'sms' || $do === 'contacts') {
@@ -6224,6 +6251,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dk-cap-note.warn{color:var(--warn)}
   .dk-cap[data-cap=sms-send].on,.dk-cap[data-cap=sms].on{border-color:rgba(88,166,255,.45);
     background:linear-gradient(180deg,rgba(88,166,255,.08),transparent 70%),var(--panel2)}
+  .dk-cap[data-cap=sms-contacts-edit].on{border-color:rgba(210,153,34,.5);
+    background:linear-gradient(180deg,rgba(210,153,34,.09),transparent 70%),var(--panel2)}
   .dk-asks{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px}
   .dk-asks-k{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut)}
   .dk-asks-app{display:inline-flex;gap:6px;align-items:center;padding:3px 10px;border-radius:999px;background:var(--panel);
@@ -39915,7 +39944,8 @@ function ntfSummary(name, mode, nsens, nrules, sms, decks) {
   if (nrules) parts[0] += ' and ' + nrules + ' condition' + (nrules === 1 ? '' : 's') + ' of its own';
   if (sms.read) parts.push('shows each incoming SMS and the history');
   if (sms.send) parts.push('writes and answers SMS');
-  if (sms.contacts) parts.push('looks up the contacts');
+  if (sms.contacts_edit) parts.push('looks up and edits the contacts');
+  else if (sms.contacts) parts.push('looks up the contacts');
   if (decks.length) parts.push('may be asked by ' + decks.length + ' Stream Deck' + (decks.length === 1 ? '' : 's'));
   var none = !sms.read && !sms.send && !sms.contacts;
   return who + ' ' + parts[0] + (parts.length > 2 ? ', ' : parts.length > 1 ? ' and ' : '')
@@ -39932,7 +39962,7 @@ function ntfEdit(k) {
   name.id = 'ntf-name';
   name.maxLength = 60;
   var mode = (k && (k.devices || []).length) ? 'some' : 'all';
-  var sms = Object.assign({read: false, send: false, contacts: false}, (k && k.sms) || {});
+  var sms = Object.assign({read: false, send: false, contacts: false, contacts_edit: false}, (k && k.sms) || {});
   var decks = k ? (k.decks || []).map(function (x) { return x.id; }) : [];
   var decksTouched = false;
   var rules = (k && k.rules) || [];
@@ -39942,6 +39972,7 @@ function ntfEdit(k) {
   var presets = capPresets(NTF_PRESETS, function (pid) {
     sms.read = pid !== 'alerts';
     sms.send = sms.contacts = pid === 'all';
+    if (pid !== 'all') sms.contacts_edit = false;   /* (5.59.6) never given by a preset, taken by the narrow ones */
     if (pid === 'all') {
       if (!decks.length) decks = ntfDecksAuto(name.value).length ? ntfDecksAuto(name.value)
         : installs.map(function (x) { return x.id; });
@@ -39956,8 +39987,8 @@ function ntfEdit(k) {
   var tell = function () {
     summary.textContent = ntfSummary(name.value.trim(), mode, Object.keys(chosen).length, rules.length, sms, decks);
     capPresetsMark(presets, function (pid) {
-      if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !decks.length;
-      if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !decks.length;
+      if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length;
+      if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length;
       return sms.read && sms.send && sms.contacts && (!installs.length || decks.length > 0);
     });
   };
@@ -40067,12 +40098,23 @@ function ntfEdit(k) {
   [['read', '📥', 'SMS: read', 'Each incoming text pops up on this computer, and the app shows the history - with whole numbers.'],
    ['send', '📤', 'SMS: send', 'Write and answer texts from this computer, through ZIGMon’s gateway, its daily cap and its queue - '
      + 'at most 10 a minute. Each send is written into the events with the key’s name, never the text.'],
-   ['contacts', '👥', 'Contacts', 'The app may read ZIGMon’s contacts (never change them), to show names and pick whom to write to.']]
+   ['contacts', '👥', 'Contacts', 'The app may read ZIGMon’s contacts, to show names and pick whom to write to.'],
+   /* (5.59.6) the address book changed from the app: editing implies seeing */
+   ['contacts_edit', '✏️', 'Contacts: edit', 'The app may also add, change, delete, import and export contacts, as an '
+     + 'administrator does here - and nothing else of an administrator’s. Each change goes into the events with the '
+     + 'key’s name, never a name or a number.']]
     .forEach(function (f) {
-      var card = capCard({cap: 'sms-' + f[0], icon: f[1], title: f[2], desc: f[3], on: sms[f[0]],
-                          onSwitch: function (on) { sms[f[0]] = on; card.sync(); tell(); }});
+      var card = capCard({cap: 'sms-' + f[0].replace('_', '-'), icon: f[1], title: f[2], desc: f[3], on: sms[f[0]],
+                          onSwitch: function (on) {
+                            sms[f[0]] = on;
+                            if (f[0] === 'contacts_edit' && on) sms.contacts = true;
+                            if (f[0] === 'contacts' && !on) sms.contacts_edit = false;
+                            if (cards['sms-contacts']) cards['sms-contacts'].sync();
+                            if (cards['sms-contacts_edit']) cards['sms-contacts_edit'].sync();
+                            card.sync(); tell();
+                          }});
       card.sw.input.dataset.sms = f[0];
-      if (noGate && f[0] !== 'contacts') card.more.appendChild(el('p', 'dk-cap-note warn', 'No text gateway is set up yet '
+      if (noGate && f[0].indexOf('contacts') !== 0) card.more.appendChild(el('p', 'dk-cap-note warn', 'No text gateway is set up yet '
         + '(Settings - SMS): granted, it works once one is.'));
       card.sync = function () {
         card.classList.toggle('on', !!sms[f[0]]);
@@ -40152,7 +40194,8 @@ function ntfEdit(k) {
         if (mode === 'some' && !devs.length) { zmodalSaid(new Error('choose at least one sensor, or Every sensor'), gen); return; }
         var body = k ? {action: 'update', id: k.id, name: name.value.trim(), devices: devs}
                      : {action: 'create', name: name.value.trim(), devices: devs};
-        body.sms = {read: !!sms.read, send: !!sms.send, contacts: !!sms.contacts};
+        body.sms = {read: !!sms.read, send: !!sms.send, contacts: !!sms.contacts || !!sms.contacts_edit,
+                    contacts_edit: !!sms.contacts_edit};
         /* the links are sent only when they may have changed: an automatic one stays automatic */
         if (decksTouched || (k && decks.join() !== (k.decks || []).map(function (x) { return x.id; }).join())) body.decks = decks;
         ntfAsk(body, b).then(function (x) {
@@ -40168,17 +40211,21 @@ function ntfEdit(k) {
 function ntfSmsRow(k) {
   var row = el('div', 'ntf-smsrow');
   row.appendChild(el('span', 'ntf-smsrow-k', '💬 SMS'));
-  var flags = Object.assign({read: false, send: false, contacts: false}, k.sms || {});
-  [['read', 'SMS: read'], ['send', 'send'], ['contacts', 'contacts']].forEach(function (f) {
+  var flags = Object.assign({read: false, send: false, contacts: false, contacts_edit: false}, k.sms || {});
+  [['read', 'SMS: read'], ['send', 'send'], ['contacts', 'contacts'], ['contacts_edit', 'edit contacts']].forEach(function (f) {
     var sw = makeSwitch(flags[f[0]], function (on, box) {
       box.disabled = true;
       var want = Object.assign({}, flags);
       want[f[0]] = on;
+      /* (5.59.6) editing implies seeing */
+      if (f[0] === 'contacts_edit' && on) want.contacts = true;
+      if (f[0] === 'contacts' && !on) want.contacts_edit = false;
       ntfAsk({action: 'update', id: k.id, sms: want}, null).then(function (x) { if (x.message) toast(x.message, true); },
         function (e) { box.checked = !on; box.disabled = false; zoops(e); });
     }, {small: true, title: {read: 'Incoming texts pop up on this computer, and the app shows the history',
                              send: 'The app may write and answer texts through ZIGMon (at most 10 a minute)',
-                             contacts: 'The app may read ZIGMon’s contacts'}[f[0]]});
+                             contacts: 'The app may read ZIGMon’s contacts',
+                             contacts_edit: 'The app may add, change, import and export ZIGMon’s contacts'}[f[0]]});
     sw.input.dataset.sms = f[0];
     var lab = el('span', 'ntf-smsflag' + (flags[f[0]] ? ' on' : ''));
     lab.appendChild(sw);

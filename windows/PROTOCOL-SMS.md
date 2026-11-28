@@ -1,4 +1,4 @@
-# SMS, contacts, the desktop app and the Stream Deck together (ZIGMon 5.59.4)
+# SMS, contacts, the desktop app and the Stream Deck together (ZIGMon 5.59.4; section 2a 5.59.6)
 
 The contract between ZIGMon (`zigmon.py`, `web/index.php`), the desktop app (`windows/`,
 ZIGMon Notifier 1.4.0) and the Stream Deck plugin (`streamdeck/`, 1.3.0). Everything here is
@@ -53,7 +53,7 @@ the key's dialog a card for each). Every flag defaults to false; a key without t
 nothing with SMS:
 
 ```json
-"sms": {"read": true, "send": true, "contacts": true}
+"sms": {"read": true, "send": true, "contacts": true, "contacts_edit": false}
 ```
 
 The administrator's API is the existing `POST /api/notifier/keys` (session, PIN, administrator):
@@ -68,6 +68,9 @@ that installation has the cap `sms`, `auto` whether its links are automatic).
 - `send`: the app may send. `POST /api/notifier/sms/send {"to": [...], "text": "...", "reply_to": "<sms id>"}`.
 - `contacts`: `GET /api/notifier/contacts` gives `{"ok": true, "contacts": [...], "groups": [...]}`
   (read-only; each contact as in section 1).
+- `contacts_edit` (5.59.6, ZIGMon Notifier 1.4.2): the app may also change the contacts - section 2a.
+  Editing implies seeing: a key with `contacts_edit` reads the contacts as if `contacts` were on, and
+  ZIGMon keeps `contacts` on whenever `contacts_edit` is granted.
 
 Through the relay (`web/index.php`), with the key in `X-Zigmon-Notifier` as for every other road:
 
@@ -111,8 +114,9 @@ the message, as for every text ZIGMon sends.
 The reads are refused with 403 and `{"ok": false, "error": "This desktop app may not read SMS - ..."}`
 (or `... see the contacts ...`) without their flag.
 
-`hello` gains `"sms": {"read": bool, "send": bool, "contacts": bool, "ready": bool}`, where
-`ready` means the SMS gateway is set up.
+`hello` gains `"sms": {"read": bool, "send": bool, "contacts": bool, "contacts_edit": bool, "ready": bool}`,
+where `ready` means the SMS gateway is set up (`contacts_edit` since 5.59.6; an older ZIGMon leaves it
+out, and the app then takes it as false).
 
 An incoming SMS in the app's wait looks like this:
 
@@ -132,6 +136,56 @@ message, as before.
 `GET /api/notifier/sms` gives
 `{"ok": true, "ready": bool, "messages": [{"id","dir":"in"|"out","number","contact":{id,name}|null,"text","at","ok"}]}`,
 newest first, with whole numbers (`ok` is null while the gateway has not answered).
+
+## 2a. The desktop app edits the contacts (ZIGMon 5.59.6, app 1.4.2)
+
+Additive: an older app never asks these roads, and a newer app with an older ZIGMon sees no
+`contacts_edit` in `hello` and stays read-only.
+
+A key with `sms.contacts_edit` may do to the contacts what the administrator's API of section 1
+does, and nothing else of an administrator's. It is off until an administrator grants it: in the
+key's dialog the card **Contacts: edit**, in the key's row the fourth switch ("edit contacts").
+Switching it on switches **Contacts** on too; switching **Contacts** off takes it away too. No preset
+grants it.
+
+- `POST /api/notifier/contacts` takes the bodies of `POST /api/contacts` without the PIN and the session:
+  - `{"action": "save", "contact": {...}}`: create when there is no id, update when there is one;
+  - `{"action": "delete", "id": "..."}`;
+  - `{"action": "import", "format": "vcf"|"csv", "text": "...", "mode": "merge"|"replace", "dry": true|false}`.
+  The same checks and limits as the administrator's: a name of 1-80 characters, unique ignoring case;
+  1-5 numbers, each a phone number (6-15 digits), labels of at most 20 characters; a group of at most
+  40 and a note of at most 200; at most 2000 contacts; a file of at most 2 MB and 5000 cards or rows.
+  The answer is the administrator's, and the book as `GET /api/notifier/contacts` gives it:
+  `{"ok": true, "contact": {...}, "message": "saved", "contacts": [...], "groups": [...]}`;
+  an import's `{"added", "updated", "unchanged", "removed", "skipped": [{"line", "why"}], "skipped_n",
+  "dry", "mode", "read", "message"}`, and with `dry` also `plan`:
+  `[{"line", "name", "numbers": [...], "group", "action": "add"|"update"|"same"|"skip", "why"?}]`.
+  A replace that is not dry keeps the book it replaces as meta `contacts_before_replace`, as the
+  administrator's does.
+- `GET /api/notifier/contacts/export?format=vcf|csv` gives the administrator's file: vCard 3.0 or
+  Google's CSV, as a download (`Content-Disposition: attachment; filename="contacts.vcf"`).
+
+| status | when |
+|---|---|
+| 400 | a body that is not JSON, an unknown action, a contact that fails a check (the words say which), a format that is not vcf or csv, a mode that is not merge or replace, a file over 2 MB |
+| 403 | the key has no `sms.contacts_edit`: `{"ok": false, "error": "This desktop app may not change the contacts - an administrator allows it in ZIGMon under Settings - Messages - Desktop app (Contacts: edit)."}` |
+| 404 | `save` with an id, or `delete`, of a contact that is not there |
+| 405 | `contacts/export` by POST |
+| 429 | more than 60 POSTs a minute from this key (a dry import counts; a read does not) |
+
+Each change is written into the events as `contacts changed from the desktop app '<key name>' (1 added)`
+(`1 changed`, `1 removed`, `imported: 2 added, 1 updated[, 1 skipped][, 3 removed]`) - never a name or
+a number - and nothing of it goes to the log file. A dry import writes nothing.
+
+Through the relay, with the key in `X-Zigmon-Notifier`:
+
+| relay | daemon |
+|---|---|
+| `POST index.php?api=notifier&do=contacts-save` (JSON body, at most 6 MB: a 2 MB file and its escapes) | `POST /api/notifier/contacts` |
+| `GET index.php?api=notifier&do=contacts-export&format=vcf` (or `csv`), a download | `GET /api/notifier/contacts/export?format=…` |
+
+`contacts-save` is asked by POST only and `contacts-export` by GET only (405 otherwise). The home
+network lock of 5.59.3 applies to both (403).
 
 ## 3. The Stream Deck asks the desktop app
 
