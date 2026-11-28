@@ -109,6 +109,12 @@ public partial class TrayMenu : Window
         UnreadText.Text = unread > 99 ? "99+" : unread.ToString(System.Globalization.CultureInfo.InvariantCulture);
         UnreadBadge.Visibility = unread > 0 ? Visibility.Visible : Visibility.Collapsed;
         MessagesRow.ToolTip = readWhy ?? (unread > 0 ? unread + (unread == 1 ? " new SMS" : " new SMS") : "SMS in and out, by person");
+        // (1.4.2) the contacts: dimmed with the reason when not shared; "read-only" without "Contacts: edit"
+        string? seeWhy = sms.ContactsLockedReason(edit: false);
+        ContactsRow.Opacity = seeWhy is null ? 1 : 0.55;
+        ContactsNote.Text = seeWhy is null && !sms.ContactsEdit ? "read-only" : "";
+        ContactsRow.ToolTip = seeWhy ?? (sms.ContactsEdit ? "ZIGMon's contacts: find, add, change, import and export"
+            : "ZIGMon's contacts, read-only. " + sms.ContactsLockedReason(edit: true));
 
         bool paused = _app.IsPaused;
         PauseNote.Text = paused ? _app.PauseText : "";
@@ -185,6 +191,12 @@ public partial class TrayMenu : Window
         var why = _app.Sms.LockedReason(send: false);
         if (why is not null) NoticeWindow.ShowSmsLocked("Messages", why);
         else _app.ShowMessages();
+    });
+    private void OnContacts(object sender, RoutedEventArgs e) => Then(() =>
+    {
+        var why = _app.Sms.ContactsLockedReason(edit: false);
+        if (why is not null) NoticeWindow.ShowSmsLocked("Contacts", why);
+        else _app.ShowContacts();
     });
     private void OnTest(object sender, RoutedEventArgs e) => Then(_app.TestAlert);
     private void OnOpen(object sender, RoutedEventArgs e) => Then(_app.OpenDashboard);

@@ -24,6 +24,23 @@ public sealed record SmsPermissions(bool Read, bool Send, bool Contacts, bool Re
     /// whatever this key may do with it.</summary>
     public bool Offered { get; init; }
 
+    /// <summary>(1.4.2) hello.sms.contacts_edit (ZIGMon 5.59.6): the app may add, change, delete, import and
+    /// export the contacts. Editing implies seeing: the parser turns <see cref="Contacts"/> on with it.</summary>
+    public bool ContactsEdit { get; init; }
+
+    /// <summary>(1.4.2) Why the Contacts window can't be opened (<paramref name="edit"/> false) or can't change
+    /// anything (true), in words that say what to switch on in ZIGMon - or null when it can.</summary>
+    public string? ContactsLockedReason(bool edit)
+    {
+        const string where = "In ZIGMon: Settings → Messages → Desktop app → this computer's key → ";
+        if (!Offered) return "This ZIGMon is older than 5.59.4: contacts in the desktop app need 5.59.4 or newer.";
+        if (!Contacts && !ContactsEdit) return "ZIGMon does not allow this computer to see the contacts. " + where + "switch on \"Contacts\".";
+        if (edit && !ContactsEdit)
+            return "Read-only: ZIGMon does not allow this computer to change the contacts. " + where
+                + "switch on \"Contacts: edit\" (ZIGMon 5.59.6 or newer).";
+        return null;
+    }
+
     /// <summary>(1.4.1) Why "Write an SMS…" (send) or "Messages…" (read) can't be used now, in words that
     /// say where to change it - or null when it can. The rows are always in the menu; this is what a
     /// click on one that is locked says.</summary>

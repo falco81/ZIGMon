@@ -26,6 +26,7 @@ public partial class ConnectionWindow : Window
         InitializeComponent();
         Ui.ApplyIcon(this);
         _app = app;
+        WindowPlacer.Attach(this, WindowPlacement.Connection, app); // (1.4.2) where it was, on which monitor
         Mark.Data = Ui.Geometry(Icons.Radar);
         SourceInitialized += (_, _) => Native.DarkTitleBar(this);
         Closed += (_, _) =>

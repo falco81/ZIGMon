@@ -85,6 +85,12 @@ public sealed class NotifierSettings
     /// <summary>(1.4.1) Conversations and messages deleted in this app's Messages (ZIGMon keeps its log).</summary>
     public SmsHiddenSettings SmsHidden { get; set; } = new();
 
+    /// <summary>(1.4.2) Where each window was (by its name: <see cref="WindowPlacement.Messages"/>, …), to open there again.</summary>
+    public Dictionary<string, WindowPlace> Windows { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>(1.4.2) How the Contacts window lists them: "cards" or "list".</summary>
+    public string ContactsView { get; set; } = "cards";
+
     /// <summary>Whether an incoming SMS should pop up now (switched on, and alerts not paused).</summary>
     public bool ShowsSmsPopup(DateTimeOffset now) => SmsPopups && !IsPaused(now);
 
@@ -146,6 +152,8 @@ public sealed class NotifierSettings
         Monitor = Monitor is AlertChoices.MonitorPrimary or AlertChoices.MonitorCursor ? Monitor : CleanMonitor(Monitor);
         if (!AlarmSounds.IsKnown(SmsSoundId)) SmsSoundId = AlarmSounds.DefaultId;
         SmsHidden = SmsHiding.Sanitize(SmsHidden);
+        Windows = WindowPlacement.Sanitize(Windows);
+        ContactsView = ContactsView == "list" ? "list" : "cards";
     }
 
     private static WatchedSensor CleanWatched(WatchedSensor w)
