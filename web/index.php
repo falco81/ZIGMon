@@ -42877,7 +42877,7 @@ function tvAddDialog() {
   zmodal('Add a Samsung TV', function (body) {
     body.classList.add('tv-wiz');
     var hero = el('div', 'esp-wiz-hero');
-    var art = el('div', 'esp-hero-art'); art.style.color = '#a371f7'; art.innerHTML = tvSvg('tv', 40);
+    var art = el('div', 'tv-empty-art'); art.innerHTML = tvSvg('tv', 40);
     hero.appendChild(art);
     var ht = el('div', 'esp-hero-t');
     ht.appendChild(el('b', '', 'A Samsung Smart TV from 2016 on'));
