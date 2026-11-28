@@ -99,7 +99,10 @@ void describe(JsonObject out) {
     o["id"] = m->id();
     o["name"] = m->name();
     o["version"] = m->version();
-    m->describe(o["entities"].to<JsonArray>());
+    o["enabled"] = m->enabled();                      // (1.1.0) PROTOCOL.md 11.5
+    if (m->description()) o["description"] = m->description();
+    JsonArray ents = o["entities"].to<JsonArray>();
+    if (m->enabled()) m->describe(ents);
   }
 }
 

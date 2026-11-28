@@ -6,7 +6,9 @@ over Bluetooth LE, several locks per gateway. The second is the **Status LED**: 
 LED, off by default, a status signal or a colour from ZIGMon, and **Identify** to find the board
 (section 8a). Firmware 1.0.2: network, time and the network tests (section 8b). Firmware
 **1.0.3**: updates over the network, from ZIGMon or the web UI, with an automatic rollback, and
-every setting set from ZIGMon (section 8c).
+every setting set from ZIGMon (section 8c). Firmware **1.1.0**: **Infrared** (AC units as
+thermostats, learned remote buttons) and **433 MHz** (remote sockets, doorbells, PIR and door
+sensors; a CC1101 or a plain OOK pair) - both off until you switch them on (section 8d).
 
 - **Secure:** HTTPS only, with a certificate the ESP makes for itself (ZIGMon pins its
   fingerprint); every ZIGMon request and every answer is signed (HMAC-SHA256, replay-proof);
@@ -26,7 +28,8 @@ Contents: [1 Hardware](#1-hardware) · [2 Arduino IDE](#2-arduino-ide-board-and-
 [5 Password](#5-the-admin-password) · [6 Web UI](#6-open-the-web-ui) ·
 [7 Locks](#7-add-the-locks) · [8 ZIGMon](#8-pair-with-zigmon) ·
 [8a Status LED](#8a-the-status-led-and-identify) ·
-[8c Updates](#8c-firmware-updates-and-remote-configuration-103) · [9 CLI](#9-the-serial-cli) ·
+[8c Updates](#8c-firmware-updates-and-remote-configuration-103) ·
+[8d IR and 433 MHz](#8d-infrared-and-433-mhz-110) · [9 CLI](#9-the-serial-cli) ·
 [10 Factory reset](#10-factory-reset) · [11 Troubleshooting](#11-troubleshooting) ·
 [12 Security](#12-security-notes) · [13 New modules](#13-writing-a-new-module) ·
 [14 Developing](#14-developing-and-tests) · [15 Credits](#15-credits)
@@ -56,6 +59,22 @@ is a BLE device and NimBLE is a BLE-only stack. The firmware uses the PSRAM for 
    |---|---|---|
    | **NimBLE-Arduino** by h2zero | **2.x** (the current one) or **1.4.x** | BLE. Both work: the calls that differ go through `core_nimble.h`. |
    | **ArduinoJson** by Benoit Blanchon | **7.4.2** (any 7.x) | JSON with size caps and filters |
+   | **IRremoteESP8266** by David Conran, Sebastien Warin, Mark Szabo, Ken Shirriff | **2.8.6** or newer, **see the note** | (1.1.0) the `ir` module: IRsend, IRrecv, IRac |
+   | **rc-switch** by sui77 | **2.6.4** | (1.1.0) the `rf433` module: 433 MHz fixed codes |
+   | **SmartRC-CC1101-Driver-Lib** by LSatan | **2.5.7** (any 2.5.x) | (1.1.0) the `rf433` module's CC1101 |
+
+   **IRremoteESP8266 and core 3.x.** The library supports the ESP32-S3 (IRsend bit-bangs the
+   carrier, IRrecv uses a GPIO interrupt and a hardware timer). Its last Library Manager release,
+   2.8.6, predates Arduino core 3.x, whose timer API changed (`timerBegin(frequency)`,
+   `timerAlarm()`): if *Verify* stops in `IRrecv.cpp` at `timerBegin` / `timerAlarmWrite`,
+   install the library's current `master` from its GitHub repository instead (*Code > Download
+   ZIP*, then *Sketch > Include Library > Add .ZIP Library*), which builds on core 3, or a newer
+   release once one is out. Nothing else in the firmware depends on the version.
+   **Flash size:** IRac brings in every AC protocol (about 300-400 KB). The S3's 3 MB app slot
+   has room; on a classic ESP32 or a C3 with 1.9 MB app slots it may not fit - set
+   `GW_WITH_IR 0` in `gw_config.h` (the `ir` module is then listed but cannot be switched on),
+   or trim the library's protocols (`_IR_ENABLE_DEFAULT_` in `IRremoteESP8266.h`).
+   `GW_WITH_RF433 0` likewise builds without rc-switch and the CC1101 library.
 
    Everything else comes with the core: WiFi, Preferences, ESPmDNS, mbedTLS,
    esp_https_server / esp_http_server, esp_http_client and the certificate bundle, esp_random.
@@ -410,6 +429,117 @@ characters. ZIGMon can also reboot the gateway, sync its clock, factory-reset it
 the gateway's id), set a new admin password or have one generated (all web sessions are logged
 out), read the log, and run a network test (DNS, TCP, HTTPS, NTP, ping) as the Network page does.
 
+## 8d. Infrared and 433 MHz (1.1.0)
+
+Two modules, **both off by default**: while off, no pin is touched, no task or radio runs, no
+memory is taken, and they have no entities (ZIGMon sees them in `describe` as
+`"enabled": false`). Switch one on with the toggle on its page, `ir on` / `rf433 on` in the CLI,
+or from ZIGMon (its remote configuration: the `enabled` field). Everything below can be set the
+same three ways; ZIGMon's remote configuration also carries the AC units (add, edit, remove)
+and the learned buttons and 433 MHz codes (rename, regroup, remove) as lists of objects
+(PROTOCOL.md 11.5/11.6).
+
+**Pins.** The gateway keeps a pin registry (PROTOCOL.md 11.4): every module records the GPIOs it
+uses, and a module refuses a pin another one holds ("GPIO 4 is used by ir (IR send)"), besides the
+usual rules (no flash/PSRAM 26-37, no USB 19/20, no console 43/44, no strapping 0/3/45/46 on an
+S3). The Status LED's pin finder skips pins in use. Free S3 pins: 1, 2, 4-18, 21, 38-42, 47.
+
+### Infrared (`ir`)
+
+Wiring (the web page draws it too):
+
+```
+Send: an IR LED (940 nm) through an NPN (2N2222, BC337, S8050)
+  5V ─[47 Ω]─ LED+ ▷| LED- ──── collector
+  GPIO 4 ─[1 kΩ]─┬───────────── base
+                 └─[10 kΩ]─ GND
+  GND ─────────────────────────── emitter
+
+Receive: a TSOP38238 / VS1838B (38 kHz)
+  OUT ── GPIO 5
+  GND ── GND
+  VS  ── 3V3   (the pin order differs between parts: check yours)
+```
+
+A GPIO alone gives an IR LED ~10 mA and a range of a metre; the transistor gives it ~70 mA
+pulses (the duty cycle is low) and several metres. The 10 kΩ keeps the LED dark while the GPIO
+floats at boot. Several LEDs in series (with a smaller resistor, from 5 V) cover a room.
+The receiver must run on 3.3 V (its output goes straight to the GPIO).
+
+**Settings:** enabled, send GPIO, receive GPIO, carrier (kHz, for learned raw codes: a receiver
+cannot measure it; 38 for most remotes, 36 for RC5/RC6, 40 for Sony), report received codes.
+
+**AC units** (*Add AC unit*): a name, the **brand/protocol** (the dropdown is the list of the
+installed IRremoteESP8266's `IRac`, filtered as you type), the model (`-1` = the protocol's
+default; some protocols - Panasonic, Fujitsu, Gree, LG, Whirlpool, Mitsubishi Heavy... - have
+model variants, numbered as in the library's model enums), and the temperature range. Brands the
+library sends (2.8.x): Airton, Airwell, Amcor, Argo, Bosch, Carrier, Coolix (many Midea-made
+units: Beko, Toshiba, Kaisai...), Corona, Daikin (all its variants), Delonghi, Ecoclim, Electra
+(AUX), Fujitsu, Goodweather, Gree, Haier, Hitachi, Kelon, Kelvinator, LG, Midea, Mirage,
+Mitsubishi (AC, 112, 136, Heavy 88/152), Neoclima, Panasonic, Rhoss, Samsung, Sanyo, Sharp, TCL,
+Technibel, Teco, Teknopoint, Toshiba, Transcold, Trotec, Truma, Vestel, Voltas, Whirlpool, York.
+Not sure which one? Learn a button of the unit's remote (below): the capture names the protocol.
+
+Each unit is a **`climate` entity** (PROTOCOL.md 11.2): mode (off, cool, heat, dry, fan, auto),
+target °C, fan (auto, low, medium, high), swing (off, on), on/off. IR is one-way, so the
+gateway keeps what it last sent as the unit's state, saved in NVS (so a reboot keeps it).
+Changes while the unit is off are kept and sent with the next "on". If someone used the unit's
+own remote, **Send again** (`resend`) sends the whole state and re-syncs it. The page shows a
+control card per unit: power, mode, target −/+, fan, swing.
+
+**Learn** (*Start learning*, 5 minutes; or `ir learn` in the CLI): point a remote at the receiver
+and press a button. Each code caught shows its protocol and bits with the value (NEC, SONY,
+SAMSUNG, RC5, ...), an AC remote's whole state (GREE, DAIKIN, ...), or, for a protocol the
+library does not know, the raw marks and spaces. *Test* sends it back, *Save as button* keeps it:
+a **`button` entity** (`press`) with a name and a **remote** (the group it shows in, e.g.
+"Living room TV"). Raw codes are packed (a TV code takes ~60 bytes) and capped (400 marks and
+spaces, 256 bytes); learned codes may take 6 KB of NVS in all (40 buttons at most).
+
+**Received codes:** with *Report received codes* on, every code received is an `ir_received`
+event for ZIGMon's rules, named after the learned button when it matches one (PROTOCOL.md 11.5).
+
+### 433 MHz (`rf433`)
+
+Two kinds of radio:
+
+```
+CC1101 (3.3 V only)    ESP32-S3          Plain OOK pair
+  VCC ──────────────── 3V3                 FS1000A DATA ── GPIO 6, VCC 5V, GND
+  GND ──────────────── GND                 RXB6 DATA ─[10 kΩ]─┬─ GPIO 7
+  SCK ──────────────── GPIO 12                                └[20 kΩ]─ GND
+  MISO (SO) ────────── GPIO 13             RXB6 VCC 5V, GND
+  MOSI (SI) ────────── GPIO 11
+  CSN ──────────────── GPIO 10             Antennas: 17.3 cm wires
+  GDO0 ─────────────── GPIO 6  data
+  GDO2 ─────────────── GPIO 7  optional
+```
+
+- **CC1101** on SPI: sends and receives, on any frequency it tunes (300-348, 387-464, 779-928
+  MHz; 433.92 by default, 868.30 works for 868 MHz devices that use these simple codes). The
+  S3's FSPI defaults 10-13 are safe. GDO0 carries the data both ways; GDO2 (optional) is a
+  separate receive line. **Its pins are not 5 V tolerant.**
+- **A plain OOK pair**: an FS1000A-style transmitter and a superheterodyne receiver (RXB6,
+  SRX882; the cheap regenerative ones hear little). A 5 V receiver's DATA goes through a
+  divider. Either one may be left out (send only, receive only).
+
+**Settings:** enabled, radio, its pins, frequency (kHz), repeats per send (most sockets want
+5-10), report received codes (on by default).
+
+**Learn** (5 minutes, or `rf433 learn`): press the remote's buttons, ring the doorbell, walk past
+the PIR. Each code shows its protocol, bits, value and pulse length (rc-switch's protocols 1-12:
+PT2262, EV1527, HT6P20B and the like; rolling codes - car keys, most gate remotes - cannot be
+replayed and are not decoded). Keep a code as:
+
+- a **button** (`press` sends it): a doorbell chime, a gate with a fixed code;
+- a **switch** (a remote socket): choose its ON and its OFF code (the page suggests two codes
+  that look like a pair). The state is **assumed**: the last code sent, or heard from the
+  socket's own remote;
+- a **sensor** - a `binary_sensor`: **true for N seconds** after its code (5 s by default; a PIR,
+  a door contact, a doorbell button).
+
+Every new code received is also an `rf_received` event (PROTOCOL.md 11.5). Codes can be typed
+in too, in the CLI: `rf433 add lamp | Lamp | switch | 1:24:5393:350 | 1:24:5396:350`.
+
 ## 9. The serial CLI
 
 115200 baud, one command per line; Backspace works, quotes `"..."` / `'...'` and `\` escapes
@@ -451,6 +581,10 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `led red pin <gpio> [low]` | its GPIO (`-1` = none); `low` = lit when the pin is LOW |
 | `led red test` / `led red find` | blink it for 3 s / blink every allowed GPIO for 2 s each to find it (section 8a) |
 | `identify [s]` | blink the LED white/cyan for s seconds (1-120, default 10) |
+| `ir info` / `ir on\|off` / `ir pins <send> <recv>` | (1.1.0) the infrared module: its state, on/off, its GPIOs |
+| `ir learn [stop]` / `ir send <button>` / `ir ac <unit> on\|off\|resend\|<mode>\|<°C>` | learn codes (printed here), send a button, control an AC unit |
+| `rf433 info` / `rf433 on\|off` / `rf433 learn [stop]` | (1.1.0) the 433 MHz module |
+| `rf433 send <p:bits:value[:µs]>` / `rf433 add <id \| name \| kind \| code...>` | send a code once; add a learned code by hand |
 | `log [error\|warn\|info\|debug]` | set the level, show recent lines |
 | `fw` | firmware: the running and the other slot (version, build, valid), an update in progress, the trial, the last outcome, what ZIGMon offers |
 | `fw rollback` | boot the firmware in the other slot (on trial, like an update) |
@@ -568,7 +702,7 @@ module's `cliCommand()`.
 The contract a module keeps:
 
 - **Entities** (`describe`): `id` = `<module>.<item>`, `type` one of `lock`, `switch`, `sensor`,
-  `binary_sensor`, `button`, `cover`, `number`, `select`, `text`; `actions`; `attrs`
+  `binary_sensor`, `button`, `cover`, `number`, `select`, `text`, (1.1.0) `climate`; `actions`; `attrs`
   (`{key,label,type,unit,min,max}`); `confirm` (actions ZIGMon must confirm). A `number` may
   carry `unit`, `min`, `max`, `step`; a `select` its `options`; a `set` action gets
   `args: {"value": v}` (PROTOCOL.md section 8).
@@ -594,6 +728,9 @@ The contract a module keeps:
   (flash), 19/20 (native USB), 43/44 (UART0, the CLI on the COM port); 0, 3, 45, 46 are strapping
   pins (avoid as outputs at boot). Good free pins: 1, 2, 4-18, 21, 38-42, 47, 48 (48 drives the
   RGB LED on many boards).
+  (1.1.0) Record the pins your module drives in the pin registry (`core_pins.h`: `pins::set()`
+  while it runs, `pins::clear()` when it stops) and check new ones with `pins::problem()`, so
+  modules never share a GPIO.
 
 ## 14. Developing and tests
 
@@ -614,15 +751,20 @@ NTP lists, POSIX time zones and every preset, date/time formats, TX power, TLS e
 the safe-apply timer; (1.0.3) the firmware marker built at compile time and found across chunk
 boundaries, version compare and downgrade detection, the image header check, chunk offsets, the
 1 MB/min rate bucket, the trial timer and the rollback's boot decision, a signed 16 KB binary
-chunk, the remote configuration's field checks and error mapping, the generated password) against a vendored SHA-256/SHA-1, asserting the
+chunk, the remote configuration's field checks and error mapping, the generated password; 1.1.0, in
+`test_irrf.cpp`: raw IR timing packing and its caps, the code text forms and records, the climate
+state machine and its NVS record, the binary_sensor hold, the repeat filter, on/off pair matching,
+the ir/rf433 settings checks, the /config list lines and the pin registry) against a vendored SHA-256/SHA-1, asserting the
 vectors of `PROTOCOL.md` section 7; then it syntax-checks every source file for the S3, the
 ESP32 and the C3 against the stub headers in `tests/stubs/` (Arduino core 3.x, ESP-IDF 5,
-mbedTLS 3, NimBLE-Arduino 1.4 and 2.x, ArduinoJson 7), also with the bootloader's app rollback
+mbedTLS 3, NimBLE-Arduino 1.4 and 2.x, ArduinoJson 7; 1.1.0: IRremoteESP8266, rc-switch,
+SmartRC-CC1101-Driver-Lib, also built without them), also with the bootloader's app rollback
 on (1.0.3; else the NVS fallback is built), with a core whose mbedTLS cannot
 move to PSRAM and without PSRAM task stacks; then it checks that `web_assets.h` is current, that
 the page carries exactly one inline script whose SHA-256 is in its CSP, and that the script
 parses. The web UI is served as one file: `tools/esp32-embed-web.py` inlines `app.css` and
-`app.js` into `index.html`. `webmock.py`'s `fw-*` states show the Firmware page (an upload there really runs begin / chunk /
+`app.js` into `index.html`. `webmock.py`'s `irrf` and `irrf-learn` states show the Infrared and 433 MHz pages on (they are off
+in every other state); its `fw-*` states show the Firmware page (an upload there really runs begin / chunk /
 finish; `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin` makes a fake image).
 `test/mockesp.py` is ZIGMon's fake gateway: it speaks all of `PROTOCOL.md` 10. `webmock.py` with `WEB_DIR=<unpacked dir>` (from
 `tests/unpack_assets.py`) serves exactly those bytes with the firmware's CSP.
@@ -630,9 +772,11 @@ finish; `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin` makes a fake image).
 Source map: `core_*` is the core (config, net, crypto, cert, https, auth, pairing, events, CLI,
 log, jobs, BLE task, registry, signal; 1.0.2: `netcfg` the portable settings checks, `settings`
 the JSON sections, `nettest` the network tests, `worker` the network worker, `memdiag` memory; 1.0.3: `ota` the updates and the rollback, `otalogic` their portable rules,
-`marker` the firmware marker, `cfgschema` the remote configuration's fields), `api_*` the request handlers
+`marker` the firmware marker, `cfgschema` the remote configuration's fields; 1.1.0: `pins` the pin
+registry), `api_*` the request handlers
 (1.0.3: `api_fw` the updates, `api_config` the remote configuration), `mod_*` the modules,
-`yeelock_*` the Yeelock protocol, `led_*` the Status LED's logic and its write layer, `web/` the
+`yeelock_*` the Yeelock protocol, `led_*` the Status LED's logic and its write layer, `irrf_*`
+(1.1.0) the IR and 433 MHz modules' portable logic (code storage, climate, matching, settings), `web/` the
 web UI.
 
 ## 15. Credits

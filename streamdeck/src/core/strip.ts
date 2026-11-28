@@ -100,7 +100,8 @@ export function thermoFeedback(m: ThermoModel, accent?: string, info?: Info, off
   const f = (v: number | null) => (v === null ? 0 : Math.max(0, Math.min(1, (v - m.min) / span)));
   const a0 = -135, a1 = 135;
   const heat = accent ?? P.orange;
-  const off = !m.heating && m.online ? offAccent : undefined;
+  const cool = !!m.cooling && !m.heating;
+  const off = !m.heating && !cool && m.online ? offAccent : undefined;
   accent = m.heating ? heat : off ?? P.info;
   let s = "";
   let gdefs = "";
@@ -121,14 +122,15 @@ export function thermoFeedback(m: ThermoModel, accent?: string, info?: Info, off
   }
   // (1.3) the icon inside the arc at its size, as far as the arc holds it
   const ik = sk("icon", 1.5);
-  if (info?.icon !== false) s += m.heating ? icon("flame", cx - 12 * ik, cy - 13 * ik, 24 * ik, heat, 2) : icon("thermo", cx - 11 * ik, cy - 12 * ik, 22 * ik, off ?? P.muted, 2);
+  if (info?.icon !== false) s += m.heating ? icon("flame", cx - 12 * ik, cy - 13 * ik, 24 * ik, heat, 2)
+    : cool ? icon("snow", cx - 12 * ik, cy - 12 * ik, 24 * ik, P.info, 2) : icon("thermo", cx - 11 * ik, cy - 12 * ik, 22 * ik, off ?? P.muted, 2);
   const defs = `<linearGradient id="arc" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="${off ?? P.info}"/><stop offset="1" stop-color="${m.heating ? heat : off ?? P.water}"/></linearGradient>` + gdefs;
   return {
     art: dataUri(svgDoc(200, 100, s, defs)),
     name: { value: m.name },
     value: { value: m.online ? fmtTemp(m.current) + (m.unit ? " " + m.unit : "") : "Offline", color: m.online ? P.text : P.crit },
     target: { value: m.online ? "→ " + fmtTemp(m.target) + (m.unit ? " " + m.unit : "") : "", color: accent },
-    mode: { value: m.mode ? m.mode + (m.heating ? " · heating" : "") : m.heating ? "heating" : "" },
+    mode: { value: m.mode ? m.mode + (m.heating ? " · heating" : cool ? " · cooling" : "") : m.heating ? "heating" : cool ? "cooling" : "" },
   };
 }
 
