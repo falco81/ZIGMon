@@ -1795,7 +1795,7 @@
     const isLock = e.type === 'lock';
     const value = st.value;
     const iconClass = busy ? 'busy' : st.available === false ? 'off' : value === 'locked' ? 'locked' : value === 'unlocked' ? 'unlocked' : '';
-    const valueBadge = st.available === false ? badge('Unreachable', 'crit') : busy ? badge('Working', 'info')
+    const valueBadge = st.available === false ? badge('Unreachable', 'crit') : busy ? badge(st.step ? cap(st.step) + '\u2026' : 'Working', 'info')
       : value === 'locked' ? badge('Locked', 'ok') : value === 'unlocked' ? badge('Unlocked', 'warn') : badge(value === undefined || value === 'unknown' ? 'Unknown' : String(value), 'plain');
     const attrs = st.attrs || {};
     const meta = h('div.ent-meta');

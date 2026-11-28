@@ -13,6 +13,7 @@ class NimBLEUUID {
   NimBLEUUID(uint16_t uuid);
   NimBLEUUID(const char* uuid);
   bool operator==(const NimBLEUUID& rhs) const;
+  std::string toString() const;
 };
 class NimBLEAddress {
  public:
@@ -45,6 +46,7 @@ class NimBLERemoteCharacteristic {
 };
 class NimBLERemoteService {
  public:
+  NimBLEUUID getUUID();
   NimBLERemoteCharacteristic* getCharacteristic(const NimBLEUUID& uuid);
   std::vector<NimBLERemoteCharacteristic*>* getCharacteristics(bool refresh = false);
 };

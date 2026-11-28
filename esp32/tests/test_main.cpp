@@ -19,6 +19,7 @@
 #include "../ZigmonGateway/core_util.h"
 #include "../ZigmonGateway/led_logic.h"
 #include "../ZigmonGateway/yeelock_codes.h"
+#include "../ZigmonGateway/yeelock_fast.h"
 #include "../ZigmonGateway/yeelock_proto.h"
 
 using namespace gw;
@@ -1609,6 +1610,73 @@ static void testGeneratedPassword() {
   }
 }
 
+// ---- (1.1.0) a quick Yeelock command: steps, timings, the kept address and connection --------------
+static void testYeelockFast() {
+  printf("Yeelock: steps, timings, the address kept in NVS, the battery, the kept connection (1.1.0)\n");
+  using namespace yeelock;
+  CHECK_STR(stepName(STEP_CONNECTING), "connecting");
+  CHECK_STR(stepName(STEP_SENDING), "sending");
+  CHECK_STR(stepName(STEP_WAITING), "waiting");
+  CHECK_STR(stepName(STEP_NONE), "");
+  CHECK_STR(stepName(99), "");
+  Timing t;
+  memset(&t, 0, sizeof t);
+  t.connectMs = 1240; t.sendMs = 35; t.answerMs = 610; t.totalMs = 1900;
+  strcpy(t.answer, "UNLOCK_CMP");
+  char s[120];
+  timingText(t, s, sizeof s);
+  CHECK_STR(s, "connect 1240 ms, send 35 ms, UNLOCK_CMP after 610 ms, total 1.9 s");
+  // a kept connection, a scan, the battery after, no answer; a long total in whole seconds
+  memset(&t, 0, sizeof t);
+  t.reused = true; t.sendMs = 12; t.batteryMs = 180; t.totalMs = 4210;
+  timingText(t, s, sizeof s);
+  CHECK_STR(s, "kept connection, send 12 ms, no answer, battery 180 ms, total 4.2 s");
+  memset(&t, 0, sizeof t);
+  t.scanMs = 5003; t.connectMs = 900; t.discoverMs = 420; t.sendMs = 20; t.answerMs = 700; t.totalMs = 12345;
+  strcpy(t.answer, "LOCK_CMP");
+  timingText(t, s, sizeof s);
+  CHECK_STR(s, "scan 5003 ms, connect 900 ms, discover 420 ms, send 20 ms, LOCK_CMP after 700 ms, total 12 s");
+  char tiny[12];
+  timingText(t, tiny, sizeof tiny);
+  CHECK(strlen(tiny) == sizeof tiny - 1);   // cut, terminated
+  // the address record
+  uint8_t rec[ADDR_RECORD];
+  CHECK(packAddr("E7:2A:11:00:9F:C4", 1, rec));
+  CHECK(rec[0] == 0xE7 && rec[5] == 0xC4 && rec[6] == 1);
+  char a[18];
+  uint8_t ty = 9;
+  CHECK(unpackAddr(rec, a, &ty) && ty == 1);
+  CHECK_STR(a, "e7:2a:11:00:9f:c4");
+  CHECK(packAddr(a, 0, rec) && unpackAddr(rec, a, &ty) && ty == 0);   // round trip
+  CHECK(!packAddr("e7:2a:11:00:9f", 0, rec) && !packAddr("e7-2a-11-00-9f-c4", 0, rec) && !packAddr("e7:2a:11:00:9f:cg", 0, rec));
+  CHECK(!packAddr(nullptr, 0, rec) && !packAddr("e7:2a:11:00:9f:c4", 7, rec));
+  uint8_t none[ADDR_RECORD] = {0};
+  CHECK(!unpackAddr(none, a, &ty));                                    // never stored
+  uint8_t bad[ADDR_RECORD] = {1, 2, 3, 4, 5, 6, 0xFF};
+  CHECK(!unpackAddr(bad, a, &ty));                                     // a broken type
+  // the battery: never read, or older than an hour (millis() wrapping too)
+  const uint32_t H = 3600000;
+  CHECK(batteryDue(false, 0, 5000, H));
+  CHECK(!batteryDue(true, 1000, 1000 + H - 1, H));
+  CHECK(batteryDue(true, 1000, 1000 + H, H));
+  CHECK(!batteryDue(true, 0xFFFFF000u, 0x00100000u, H));
+  // the kept connection
+  KeepWindow w;
+  CHECK(!w.active() && !w.canReuse("front", 0) && !w.expired(0) && w.leftMs(0) == 0);
+  w.open("front", 1000, 20000);
+  CHECK(w.active() && w.canReuse("front", 1000) && w.canReuse("front", 20999));
+  CHECK(!w.canReuse("cabinet", 2000));                                // another lock: never
+  CHECK(w.leftMs(6000) == 15000 && !w.expired(20999));
+  CHECK(w.expired(21000) && !w.canReuse("front", 21000) && w.leftMs(21000) == 0);
+  w.close();
+  CHECK(!w.active() && !w.expired(99999));
+  w.open("front", 0xFFFFF000u, 20000);                                 // across the wrap
+  CHECK(w.canReuse("front", 0x00000100u) && !w.expired(0x00000100u));
+  CHECK(w.expired(0x00004000u));
+  w.open("front", 5, 0);                                               // 0 s: nothing kept
+  CHECK(!w.active() && !w.canReuse("front", 5));
+}
+
 int main() {
   testRequestSig();
   testResponseSig();
@@ -1630,6 +1698,7 @@ int main() {
   testSignedChunk();
   testConfigFields();
   testGeneratedPassword();
+  testYeelockFast();
   printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

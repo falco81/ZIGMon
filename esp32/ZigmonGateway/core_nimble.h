@@ -51,6 +51,24 @@ template <class D> auto maxPower(int) -> decltype(D::setPower(int8_t(9)), void()
 template <class D> auto maxPower(long) -> decltype(D::setPower(ESP_PWR_LVL_P9), void()) { D::setPower(ESP_PWR_LVL_P9); }  // 1.4
 inline void maxPower() { maxPower<NimBLEDevice>(0); }
 
+// (1.1.0) The full GATT discovery - the fallback when a characteristic's service is not known: the
+// characteristics `ua` and `ub` of any service, and the UUID of the service that holds `ua`.
+template <class C, class RC>
+bool findChars(C* cl, const NimBLEUUID& ua, const NimBLEUUID& ub, RC** a, RC** b, std::string* svc) {
+  *a = *b = nullptr;
+  for (auto* s : deref(cl->getServices(true))) {
+    for (auto* c : deref(s->getCharacteristics(true))) {
+      if (c->getUUID() == ua) {
+        *a = c;
+        if (svc) *svc = s->getUUID().toString();
+      } else if (c->getUUID() == ub) {
+        *b = c;
+      }
+    }
+  }
+  return *a && *b;
+}
+
 // ---- (1.1.0) the shared passive scan (core_blescan.cpp) ------------------------------------------
 template <class T, class = void> struct Complete : std::false_type {};
 template <class T> struct Complete<T, decltype(void(sizeof(T)))> : std::true_type {};

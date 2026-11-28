@@ -33,7 +33,7 @@ echo "== unit tests"
   "$sketch/core_util.cpp" "$sketch/core_netcfg.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_proto.cpp" \
   "$sketch/core_eventring.cpp" "$sketch/core_mem.cpp" "$sketch/core_cliline.cpp" \
   "$sketch/core_authlogic.cpp" "$sketch/yeelock_proto.cpp" "$sketch/yeelock_codes.cpp" \
-  "$sketch/core_otalogic.cpp" "$sketch/core_cfgschema.cpp" \
+  "$sketch/core_otalogic.cpp" "$sketch/core_cfgschema.cpp" "$sketch/yeelock_fast.cpp" \
   -o "$out/unit"
 "$out/unit"
 # (1.1.0) The BLE sensor formats and the presence logic, against advertisement byte vectors.

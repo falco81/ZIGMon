@@ -19,6 +19,9 @@ class Job {
   virtual ~Job() {}
   virtual void run() = 0;        // on the BLE task, WITHOUT the gateway lock
   virtual void dropped() {}      // called instead of run() if the job could not be queued
+  // (1.1.0) True when the job may use what the job before it kept open (see hold()); it then
+  // calls releaseHeld() itself when it can't. Otherwise the core releases it before run().
+  virtual bool keepsHold() const { return false; }
 };
 
 bool begin();                    // NimBLE init + the task; false if BLE is unavailable
@@ -35,6 +38,14 @@ void ensureUp();                 // NimBLE started (it starts with the first job
 bool up();
 // Wakes the BLE task (it re-reads what the scan should do). Any task.
 void wake();
+
+// (1.1.0) Something a job keeps after it ends - a Yeelock connection, for the next command - for
+// `ms`. On the BLE task only. `release` runs on the BLE task when the time is up, before a job that
+// does not keep it, or on releaseHeld(). While something is held the passive scan waits.
+typedef void (*ReleaseFn)();
+void hold(uint32_t ms, ReleaseFn release);
+void releaseHeld();
+bool holding();
 
 }  // namespace ble
 }  // namespace gw
