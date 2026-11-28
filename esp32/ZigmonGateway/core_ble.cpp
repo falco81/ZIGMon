@@ -16,12 +16,27 @@ namespace ble {
 static QueueHandle_t g_q = nullptr;
 static volatile bool g_running = false;
 static bool g_ok = false;
+static volatile bool g_up = false;   // NimBLE itself started (on the first job, not at boot)
+
+// (1.0.1) NimBLE is started on the BLE task when the first job needs it - not in setup(). A gateway
+// whose radio stack fails then still boots, joins Wi-Fi and serves its web UI and the ZIGMon API;
+// the steps are logged, so a failure shows where it happened.
+static void bringUp() {
+  if (g_up) return;
+  LOGI("ble", "starting NimBLE (first BLE job)");
+  NimBLEDevice::init("");                // no advertising name: we are a central only
+  LOGI("ble", "NimBLE host up; setting the TX power");
+  nb::maxPower();                        // max TX power; drawers are often behind wood
+  g_up = true;
+  LOGI("ble", "NimBLE ready");
+}
 
 static void task(void*) {
   for (;;) {
     Job* j = nullptr;
     if (xQueueReceive(g_q, &j, portMAX_DELAY) != pdTRUE || !j) continue;
     g_running = true;
+    bringUp();
     j->run();
     delete j;
     g_running = false;
@@ -30,14 +45,12 @@ static void task(void*) {
 
 bool begin() {
   if (g_ok) return true;
-  NimBLEDevice::init("");                // no advertising name: we are a central only
-  nb::maxPower();                        // max TX power; drawers are often behind wood
   g_q = xQueueCreate(GW_BLE_QUEUE, sizeof(Job*));
   if (!g_q) return false;
   // Not pinned: works on the single-core C3 and the dual-core ESP32/S3 alike.
   if (xTaskCreate(task, "gw_ble", GW_BLE_TASK_STACK, nullptr, 3, nullptr) != pdPASS) return false;
   g_ok = true;
-  LOGI("ble", "NimBLE ready");
+  LOGI("ble", "BLE task ready; NimBLE starts with the first lock job or scan");
   return true;
 }
 
