@@ -14,6 +14,7 @@
 #include "core_net.h"
 #include "core_pairing.h"
 #include "core_registry.h"
+#include "core_signal.h"
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
@@ -83,6 +84,7 @@ static const Cmd kCmds[] = {
     {"time", "time [unix]", "show or set the clock (UTC)"},
     {"modules", "modules", "each module, its version and its entities"},
     {"log", "log [error|warn|info|debug]", "show or set the log level; prints the recent log"},
+    {"identify", "identify [s]", "blink the status LED white/cyan for s seconds (1-120, default 10)"},
     {"reboot", "reboot", "restart the gateway"},
     {"factory-reset", "factory-reset", "erase everything (asked twice: factory-reset, then factory-reset YES)"},
 };
@@ -329,7 +331,17 @@ static void run(char* line) {
   } else if (strcmp(c, "time") == 0) { Guard g; cmdTime(argc, argv); }
   else if (strcmp(c, "modules") == 0) { Guard g; cmdModules(); }
   else if (strcmp(c, "log") == 0) cmdLog(argc, argv);
-  else if (strcmp(c, "reboot") == 0) { Serial.println("rebooting"); Serial.flush(); delay(100); ESP.restart(); }
+  else if (strcmp(c, "identify") == 0) {
+    uint32_t s = 10;
+    if (argc > 2 || (argc == 2 && (!parseU32(argv[1], &s) || s < 1 || s > 120))) {
+      Serial.println("usage: identify [seconds 1-120]");
+    } else {
+      Guard g;
+      String err;
+      if (signal::identify(s, "CLI", err)) Serial.printf("blinking for %lu s\n", (unsigned long)s);
+      else Serial.println(err);
+    }
+  } else if (strcmp(c, "reboot") == 0) { Serial.println("rebooting"); Serial.flush(); delay(100); ESP.restart(); }
   else if (strcmp(c, "factory-reset") == 0) cmdFactoryReset(argc, argv);
   else {
     Module* m = registry::find(c);

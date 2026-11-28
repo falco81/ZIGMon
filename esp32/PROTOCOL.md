@@ -1,4 +1,4 @@
-# ZIGMon ESP32 Gateway: the contract (protocol v1, ZIGMon 5.59.4, firmware 1.0.0)
+# ZIGMon ESP32 Gateway: the contract (protocol v1, ZIGMon 5.59.4, firmware 1.0.1)
 
 This is the contract between the firmware (`esp32/ZigmonGateway/`, an Arduino IDE sketch) and
 ZIGMon (`zigmon.py`, `web/index.php`). Both sides build from this document and test against the
@@ -102,6 +102,8 @@ contact, an IR blaster, a sensor) needs no change in ZIGMon to be shown and cont
 | `time [unix]` | shows or sets the clock |
 | `modules` | each module, its version and its entities |
 | `<module> ...` | the module's own commands, e.g. `yeelock list`, `yeelock add <name> <SN> <signkeyhex>`, `yeelock del <id>`, `yeelock scan`, `yeelock do <id> open\|unlock\|lock\|battery` |
+| `led info\|off\|status\|manual`, `led pin <n>`, `led bright <n>`, `led color <name>`, `led test [colour]` | the Status LED (section 9.2, firmware 1.0.1) |
+| `identify [s]` | blink the LED for s seconds (section 9.1, firmware 1.0.1) |
 | `log [error\|warn\|info\|debug]` | |
 | `reboot` | |
 | `factory-reset` | see above |
@@ -137,6 +139,7 @@ The Yeelock page:
 | `GET /zigmon/v1/events?after=<seq>&wait=<s ≤ 25>` | long poll: `{"v":1,"boot":"<8 hex per boot>","seq":n,"events":[{"seq","entity","state":STATE,"what":"…"}]}`. A changed `boot` means re-describe. |
 | `POST /zigmon/v1/command` | `{"entity","action","args":{}}` → `202 {"ok":true,"job":"<id>"}`, then the result as an event; or `4xx {"ok":false,"error":"…"}` (busy 409, unknown 404, bad 400) |
 | `POST /zigmon/v1/unpair` | `{"ok":true}` |
+| `POST /zigmon/v1/identify` | `{"seconds": 1-120}` → `{"ok":true,"seconds":n}`: blink the LED (section 9.1, firmware 1.0.1; `hello` says `"identify": true`) |
 
 ENTITY:
 
@@ -250,3 +253,68 @@ Additive fields the firmware sends (older ZIGMon ignores them):
   sign key: the job fails at once, without a retry). `value` follows UNLOCK_CMP / LOCK_CMP; an
   open (mode 00) ends with LOCK_CMP, so it ends `locked`.
 - mDNS: `_https._tcp` and `_zigmon-gw._tcp` on port 443, TXT `id`, `v`, `fw`.
+
+## 9. Identify and the Status LED module (firmware 1.0.1, additive)
+
+### 9.1 Identify
+
+`POST /zigmon/v1/identify` (signed, like every request) with `{"seconds": n}`, n 1-120; an empty
+body or no `seconds` means 10.
+
+- The gateway blinks its LED bright white/cyan (250 ms each, full brightness whatever the
+  brightness setting) for n seconds, then the LED shows again what it showed before.
+- Answers `200 {"ok":true,"seconds":n}`; `400` for a bad `seconds`; `409` when there is nothing
+  to blink (no LED pin set). A new identify while one runs starts the time again.
+- `hello` carries `"identify": true` when the gateway can do it (a gateway without it omits the
+  field; an older ZIGMon ignores it). ZIGMon shows its Identify button only then.
+- The same from the serial CLI (`identify [s]`) and the web UI (System → "Identify (blink the
+  LED)", `POST /api/system/identify`).
+- While it runs, `led.status`'s attr `identify` holds the seconds left; a `state` event goes out
+  when it starts and when it ends.
+
+### 9.2 The `led` module (Status LED)
+
+The board's addressable RGB LED (WS2812): **GPIO 48** on the ESP32-S3-DevKitC-1 and most N16R8
+boards, **GPIO 38** on some revisions and clones. Settings in NVS namespace `m_led`:
+
+| Setting | Values | Default |
+|---|---|---|
+| `pin` | -1 (no LED) or a GPIO that may drive it | the board's `RGB_BUILTIN`/`PIN_RGB_LED`, else 48 on the S3, else -1 |
+| `mode` | `off`, `status`, `manual` | **`off`** |
+| `brightness` | 1-255; every colour and signal is scaled by it | 32 |
+| `color` | the manual colour: `white`, `red`, `green`, `blue`, `yellow`, `cyan`, `magenta`, `orange` | `white` |
+
+Pins refused: on the S3 the strapping pins 0, 3, 45, 46, the SPI flash/PSRAM 26-32 and 33-37
+(35-37 hold the octal PSRAM of an N16R8), USB 19/20, UART0 43/44 and 22-25 (not there); on the
+classic ESP32 6-11, 0, 2, 5, 12, 15, 1, 3, 16, 17, 34-39; on the C3 12-17, 2, 8, 9, 18-21 - except
+the board's own LED pin (the C3 DevKitM-1 has it on the strapping pin 8).
+
+At boot the firmware writes the LED dark **first thing in `setup()`**, before anything else, so a
+board that lights it at power-up does not stay lit.
+
+Entities (generic types; ZIGMon needs no LED-specific code to show and control them):
+
+| Entity | Type | Actions | `value` |
+|---|---|---|---|
+| `led.status` "Status LED" | `switch` | `on` (mode `manual`, the manual colour), `off` (mode `off`) | `"on"` unless the mode is `off`; attrs `mode`, `color`, `brightness`, `pin`, `identify` |
+| `led.mode` "LED mode" | `select`, options `off`, `status`, `manual` | `set` | the mode |
+| `led.color` "LED colour" | `select`, options `off` and the colours | `set`: a colour → that colour, mode `manual`; `off` → mode `off` | the colour while `manual`, else `"off"` |
+| `led.brightness` "LED brightness" | `number`, `min` 1, `max` 255, `step` 1 | `set` | 1-255 |
+
+- A command answers `202` with a job as usual; the result event follows at once (8.4), and the
+  other three entities get a `state` event. `available` is false while `pin` is -1.
+- Changes from ZIGMon **persist in NVS** like those from the CLI and the web UI, but debounced:
+  written at most once every 2 s, and always after the last change (a dragged slider does not
+  wear the flash).
+- Status mode (in order of priority; all scaled by the brightness):
+
+| Signal | Shown |
+|---|---|
+| no certificate or HTTPS down | red, solid |
+| a pairing code is open | white pulse |
+| a job failed (e.g. a wrong Yeelock key) | amber blink, for 4 s |
+| Wi-Fi connecting | blue blink (1 s) |
+| a BLE job running | a short magenta flash |
+| Wi-Fi up, not paired with ZIGMon | slow cyan breath |
+| paired, ZIGMon not heard for 2 min | dim green, slow breath |
+| paired, ZIGMon talking to it | dim green (a third of the brightness), solid |

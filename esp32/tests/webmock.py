@@ -81,11 +81,39 @@ CLOUD = [
     {'sn': 'TEST0006', 'name': 'Office desk', 'key': 'set (..e2)', 'has_key': True, 'known': False, 'in_range': False},
     {'sn': 'TEST0001', 'name': 'Front drawer', 'key': 'set (..3f)', 'has_key': True, 'known': True, 'in_range': True, 'rssi': -61},
 ]
-LOG = ['     2.1 I boot: ZIGMon Gateway 1.0.0 on esp32s3 (PSRAM found)', '     2.4 I cert: certificate loaded',
+LOG = ['     2.1 I boot: ZIGMon Gateway 1.0.1 on esp32s3 (PSRAM found)', '     2.4 I cert: certificate loaded',
        '     2.9 I modules: yeelock 1.0.0 started', '     3.0 I ble: NimBLE ready', '     4.8 I wifi: connected to "Home Wi-Fi", IP 192.168.1.50, RSSI -58 dBm',
        '     4.9 I mdns: zigmon-gw-d4e5f6.local', '    12.3 I auth: web login', '   340.2 I job: j5d6e7f8 yeelock.front open: ok - opened, locked again',
        '   902.7 W job: j1a2b3c4 yeelock.cabinet check: FAILED - reachable, but the sign key is WRONG (TX_SIGN_INVALID)',
        '   950.0 E yeelock: lock garage not found']
+
+
+LED_MOD = {'id': 'led', 'name': 'Status LED', 'version': '1.0.0', 'icon': 'bolt',
+           'overview': {'text': 'Off, GPIO 48', 'level': 'info'}}
+COLOURS = ['off', 'white', 'red', 'green', 'blue', 'yellow', 'cyan', 'magenta', 'orange']
+LED_ENTS = [
+    {'id': 'led.status', 'module': 'led', 'type': 'switch', 'name': 'Status LED', 'actions': ['on', 'off'],
+     'attrs': [{'key': 'mode', 'label': 'Mode', 'type': 'string'}, {'key': 'color', 'label': 'Colour', 'type': 'string'},
+               {'key': 'brightness', 'label': 'Brightness', 'type': 'number'}, {'key': 'pin', 'label': 'GPIO', 'type': 'number'},
+               {'key': 'identify', 'label': 'Identify', 'type': 'number', 'unit': 's'}]},
+    {'id': 'led.mode', 'module': 'led', 'type': 'select', 'name': 'LED mode', 'actions': ['set'], 'options': ['off', 'status', 'manual']},
+    {'id': 'led.color', 'module': 'led', 'type': 'select', 'name': 'LED colour', 'actions': ['set'], 'options': COLOURS},
+    {'id': 'led.brightness', 'module': 'led', 'type': 'number', 'name': 'LED brightness', 'actions': ['set'], 'min': 1, 'max': 255, 'step': 1}]
+LED_STATES = {
+    'led.status': {'available': True, 'value': 'off', 'busy': False, 'last': None,
+                   'attrs': {'mode': 'off', 'color': 'white', 'brightness': 32, 'pin': 48, 'identify': 0}},
+    'led.mode': {'available': True, 'value': 'off', 'busy': False, 'last': None},
+    'led.color': {'available': True, 'value': 'off', 'busy': False, 'last': None},
+    'led.brightness': {'available': True, 'value': 32, 'busy': False, 'last': None}}
+LED_SCHEMA = {'settings': [
+    {'key': 'pin', 'label': 'GPIO', 'type': 'number', 'min': -1, 'max': 48,
+     'help': "The LED's data pin: 48 on the ESP32-S3-DevKitC-1 and most N16R8 boards, 38 on some revisions and clones. -1 = no LED."},
+    {'key': 'mode', 'label': 'Mode', 'type': 'select', 'options': [{'value': 'off', 'label': 'Off'}, {'value': 'status', 'label': 'Status'},
+                                                                   {'value': 'manual', 'label': 'Manual'}]},
+    {'key': 'brightness', 'label': 'Brightness', 'type': 'number', 'min': 1, 'max': 255},
+    {'key': 'color', 'label': 'Manual colour', 'type': 'select', 'options': [{'value': c, 'label': c} for c in COLOURS[1:]]},
+    {'key': 'test', 'label': 'Test colour', 'type': 'select', 'help': 'Shown for 3 s when you save, to check the pin.',
+     'options': [{'value': '', 'label': '(none)'}] + [{'value': c, 'label': c} for c in COLOURS[1:]]}]}
 
 
 def overview():
@@ -128,16 +156,16 @@ class H(BaseHTTPRequestHandler):
         if p == '/session':
             return self.send(200, {'ok': True, 'v': 1, 'password_set': MODE != 'setup', 'setup_open': True, 'setup_left': 540,
                                    'logged_in': MODE not in ('login', 'setup'), 'csrf': 'c' * 32, 'lockout': 0,
-                                   'name': 'Hall gateway', 'fw': '1.0.0'})
+                                   'name': 'Hall gateway', 'fw': '1.0.1'})
         if p in ('/login', '/setup'):
             return self.send(200, {'ok': True, 'csrf': 'c' * 32})
         if p == '/modules':
-            return self.send(200, {'ok': True, 'modules': [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}]})
+            return self.send(200, {'ok': True, 'modules': [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]})
         if p == '/overview':
-            return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': '1.0.0', 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True},
+            return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': '1.0.1', 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True},
                                    'wifi': {'configured': True, 'ssid': 'Home Wi-Fi', 'connected': True, 'ip': '192.168.1.50', 'rssi': -58, 'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True},
                                    'time': {'set': True, 'now': NOW()}, 'zigmon': {'paired': MODE != 'pairing', 'name': 'ZIGMon (home)'},
-                                   'modules': [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}],
+                                   'modules': [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD],
                                    'jobs': JOBS if LOCKS else []})
         if p == '/state':
             return self.send(200, {'ok': True, 'seq': 42, 'entities': {k: v for k, v in STATES.items() if any(l['entity'] == k for l in LOCKS)}, 'jobs': JOBS})
@@ -146,6 +174,10 @@ class H(BaseHTTPRequestHandler):
                                    'schema': SCHEMA, 'settings': {'scan_s': 5, 'conn_s': 10, 'battery_h': 12}, 'items': LOCKS,
                                    'entities': [entity(l) for l in LOCKS], 'states': {l['entity']: STATES[l['entity']] for l in LOCKS},
                                    'discover': {'running': False, 'at': 0, 'results': []}})
+        if p == '/m/led':
+            return self.send(200, {'ok': True, 'module': {k: LED_MOD[k] for k in ('id', 'name', 'version', 'icon')},
+                                   'schema': LED_SCHEMA, 'settings': {'pin': 48, 'mode': 'off', 'brightness': 32, 'color': 'white', 'test': ''},
+                                   'items': [], 'entities': LED_ENTS, 'states': LED_STATES, 'discover': {}})
         if p == '/m/yeelock/discover':
             return self.send(200, {'ok': True, 'running': False, 'at': NOW(), 'results': FOUND})
         if p == '/m/yeelock/x/cloud':
@@ -165,10 +197,10 @@ class H(BaseHTTPRequestHandler):
                                    'id': 'a1b2c3d4e5f6', 'ip': '192.168.1.50', 'hostname': 'zigmon-gw-d4e5f6',
                                    'pairing': {'active': active, 'code': '482913', 'expires_in': 512, 'locked_for': 0} if active else {'active': False, 'locked_for': 0}})
         if p == '/system':
-            return self.send(200, {'ok': True, 'fw': '1.0.0', 'model': 'esp32s3', 'cores': 2, 'revision': 2, 'flash': 16777216, 'psram': 8388608,
+            return self.send(200, {'ok': True, 'fw': '1.0.1', 'model': 'esp32s3', 'cores': 2, 'revision': 2, 'flash': 16777216, 'psram': 8388608,
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
-                                   'sdk': 'v5.3.2', 'log': LOG})
+                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True})
         if body is not None:
             return self.send(200 if '/x/check' not in p and p != '/command' else 202, {'ok': True, 'job': 'jdeadbeef', 'added': 1, 'id': 'new'})
         return self.send(404, {'ok': False, 'error': 'not found'})

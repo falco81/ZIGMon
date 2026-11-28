@@ -2,7 +2,9 @@
 
 ESP32 ve vaší Wi-Fi, které se spáruje se ZIGMonem; ZIGMon zjistí, co umí, a ovládá to.
 Funkce jsou **moduly**; první je **Yeelock** – otevírá zámky šuplíků a skříněk Xiaomi Yeelock
-přes Bluetooth LE, více zámků na jedno ESP.
+přes Bluetooth LE, více zámků na jedno ESP. Druhý je **Status LED**: RGB LED na desce – ve
+výchozím stavu zhasnutá, volitelně stavová signalizace nebo barva ze ZIGMonu, a **Identify** pro
+nalezení desky (kap. 8a). Firmware **1.0.1**.
 
 - **Bezpečně:** jen HTTPS s certifikátem, který si ESP vyrobí samo (ZIGMon si ověří a zapamatuje
   jeho otisk); každý požadavek ZIGMonu i každá odpověď jsou podepsané (HMAC-SHA256, bez
@@ -166,6 +168,61 @@ podepsaným požadavkem, nebo tlačítko *Use this browser's time* na Přehledu.
 Chybný kód se tím spotřebuje; po pěti chybných kódech je párování zablokované 15 minut.
 **Unpair** (nebo `unpair`) klíč ZIGMonu zapomene.
 
+## 8a. Stavová LED a Identifikace
+
+Většina desek ESP32-S3-N16R8 (ESP32-S3-DevKitC-1 a jejich klony) má adresovatelnou RGB LED
+(WS2812). Ovládá ji modul **Status LED**. **Ve výchozím stavu nesvítí:** firmware ji úplně
+prvním krokem po startu zhasne (některé desky ji po zapnutí rozsvítí) a zhasnutá zůstane, dokud
+nezvolíte jinak.
+
+| Režim | LED |
+|---|---|
+| `off` (výchozí) | nesvítí, jen při Identifikaci blikne |
+| `status` | nenápadně ukazuje stav brány (legenda níže) |
+| `manual` | jedna barva, nastavená ze ZIGMonu, webu nebo konzole |
+
+**Jas** 1–255 (výchozí 32) ztlumí všechny barvy i signály. Režim, jas a barva se ukládají do
+flash (NVS, jmenný prostor `m_led`) – ať je nastavíte z konzole, z webu (*Modules > Status LED*)
+nebo ze ZIGMonu; změny ze ZIGMonu se zapisují nejvýš jednou za 2 s a vždy po té poslední, takže
+posouvání jezdce jasu flash neopotřebuje.
+
+Legenda režimu `status` (podle priority; vše ztlumené jasem):
+
+| Signál | Význam |
+|---|---|
+| červená, trvale | chybí certifikát nebo neběží HTTPS server |
+| bílé pulzování | je otevřený kód pro párování |
+| oranžové blikání (4 s) | úloha selhala, např. zámek odmítl podpisový klíč |
+| modré blikání | připojování k Wi-Fi |
+| krátký fialový záblesk | běží úloha BLE (otevírá se zámek) |
+| pomalé azurové „dýchání“ | Wi-Fi je, se ZIGMonem nespárováno |
+| tlumená zelená, pomalé dýchání | spárováno, ale ZIGMon se 2 minuty neozval |
+| tlumená zelená, trvale | spárováno, ZIGMon s bránou mluví |
+
+**Který GPIO.** Datový pin LED je na ESP32-S3-DevKitC-1 a většině desek N16R8 **GPIO 48**, na
+některých revizích a klonech **GPIO 38**. Výchozí je `RGB_BUILTIN` desky, pokud ho definice
+desky uvádí, jinak 48. **Když LED nereaguje** (`led test` nic neukáže), nastavte druhý pin:
+
+```
+zgw> led pin 38
+zgw> led test
+```
+
+nebo na webu *Modules > Status LED > GPIO* (vyberte *Test colour* a uložte – barva se na 3 s
+ukáže). `-1` znamená bez LED. Piny, které deska potřebuje na něco jiného, brána odmítne:
+strapping piny, piny flash a PSRAM (na N16R8 patří GPIO 35–37 oktální PSRAM) a piny USB/sériové
+konzole.
+
+**V ZIGMonu** má karta brány (Přehled i *Nastavení > Zařízení > ESP32 brány*) blok **Status
+LED**: režim (Off / Status / Manual), jezdec jasu, barvy v ručním režimu a **Identify**. Entity
+modulu se navíc ukážou jako každé jiné zařízení: `led.status` (vypínač), `led.mode` a
+`led.color` (výběr), `led.brightness` (číslo).
+
+**Identifikace (Identify)** rozbliká LED jasně bíle/azurově na 10 sekund (lze 1–120), pak LED
+ukazuje zase to, co předtím – abyste poznali, která deska je která. Ze ZIGMonu (tlačítko
+Identify nebo `Hala.identify(10)` ve skriptu; ZIGMon to zapíše do událostí), z webu (*System >
+Identify (blink the LED)*) nebo z konzole (`identify [s]`). Funguje v každém režimu, i v `off`.
+
 ## 9. Sériová konzole (CLI)
 
 115200 baudů, jeden příkaz na řádek; funguje Backspace, uvozovky `"..."` / `'...'` a `\`,
@@ -190,6 +247,12 @@ Chybný kód se tím spotřebuje; po pěti chybných kódech je párování zabl
 | `yeelock check <id>` | test dosahu a klíče (nikdy neodemkne) |
 | `yeelock do <id> open\|unlock\|lock\|battery` | provést akci |
 | `yeelock fetch <předvolba> <telefon>` / `yeelock import <SN>...\|all` | import z účtu Yeelock |
+| `led info` | pin, režim, jas a barva LED |
+| `led off\|status\|manual` | režim LED (výchozí `off`) |
+| `led pin <gpio>` | datový pin LED: na desce S3 48 nebo 38, `-1` = bez LED |
+| `led bright <1-255>` / `led color <barva>` | jas / ruční barva (a režim `manual`) |
+| `led test [barva]` | 3 s červená, zelená, modrá, bílá (nebo jedna barva): je pin správně? |
+| `identify [s]` | rozbliká LED bíle/azurově na s sekund (1–120, výchozí 10) |
 | `log [error\|warn\|info\|debug]` | úroveň logu, poslední řádky |
 | `reboot` | restart |
 | `factory-reset` | smazat vše (ptá se dvakrát) |
@@ -221,6 +284,8 @@ restartuje se jako nová. V ZIGMonu bránu odeberte a spárujte znovu.
 | „Wrong sign key“ | Klíč nepatří k zámku (nebo byl zámek znovu přidán do účtu a klíč se změnil): naimportujte ho znovu. |
 | „clock is not set“ | Bez NTP: spárujte ZIGMon (nastaví čas) nebo *Use this browser's time*. |
 | ZIGMon hlásí změněný certifikát | Brána prošla továrním nastavením: spárujte znovu a porovnejte nový otisk. |
+| RGB LED nesvítí | To je výchozí stav (režim `off`). Když nic neukáže ani `led test`, je LED na druhém pinu: `led pin 38` (nebo `48`) a znovu `led test` (kap. 8a). |
+| RGB LED po zapnutí svítí | Jen první okamžik – firmware ji hned zhasne. Když svítí dál, `led pin` ukazuje jiný pin než LED: nastavte správný. |
 
 ## 12. Bezpečnost
 

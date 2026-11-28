@@ -1,0 +1,94 @@
+// ZIGMon ESP32 Gateway - writing the addressable (WS2812) RGB LED.
+//
+// Arduino core for ESP32 3.1+ has rgbLedWrite(pin, r, g, b); 2.x and 3.0.x have
+// neopixelWrite(pin, r, g, b) (3.1+ keeps it as a deprecated alias). Which one is used is
+// decided at compile time; force it with -DGW_LED_RGBLEDWRITE=0 or =1.
+//
+// The board's own LED: RGB_BUILTIN (pins_arduino.h; on the core's boards it is
+// SOC_GPIO_PIN_COUNT + the GPIO, so digitalWrite() knows it is the RGB LED) and PIN_RGB_LED
+// (the plain GPIO). GW_LED_BOARD_PIN is the plain GPIO, or -1 when the board names none.
+//
+// Header only, in an unnamed namespace: each translation unit gets its own copy (the native
+// tests build it against both APIs, with rgbLedWrite/neopixelWrite stubs that record calls).
+#pragma once
+
+#if __has_include(<Arduino.h>)
+#  include <Arduino.h>
+#endif
+#include <stdint.h>
+#if __has_include("esp_arduino_version.h")
+#  include "esp_arduino_version.h"
+#endif
+
+#ifndef GW_LED_RGBLEDWRITE
+#  if defined(ESP_ARDUINO_VERSION_MAJOR) && \
+      (ESP_ARDUINO_VERSION_MAJOR > 3 || (ESP_ARDUINO_VERSION_MAJOR == 3 && ESP_ARDUINO_VERSION_MINOR >= 1))
+#    define GW_LED_RGBLEDWRITE 1
+#  else
+#    define GW_LED_RGBLEDWRITE 0
+#  endif
+#endif
+
+#ifndef GW_LED_BOARD_PIN
+#  if defined(PIN_RGB_LED)
+#    define GW_LED_BOARD_PIN (PIN_RGB_LED)
+#  elif defined(RGB_BUILTIN) && defined(SOC_GPIO_PIN_COUNT)
+#    define GW_LED_BOARD_PIN ((RGB_BUILTIN) >= (SOC_GPIO_PIN_COUNT) ? (RGB_BUILTIN) - (SOC_GPIO_PIN_COUNT) : (RGB_BUILTIN))
+#  elif defined(RGB_BUILTIN)
+#    define GW_LED_BOARD_PIN (RGB_BUILTIN)
+#  else
+#    define GW_LED_BOARD_PIN (-1)
+#  endif
+#endif
+
+namespace gw {
+namespace led {
+namespace {
+
+// The default pin of this build: the board's RGB LED, else GPIO 48 on the S3 (the
+// ESP32-S3-DevKitC-1 and most N16R8 clones; some use 38), else none.
+inline int defaultPin() {
+  if (GW_LED_BOARD_PIN >= 0) return GW_LED_BOARD_PIN;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+  return 48;
+#else
+  return -1;
+#endif
+}
+
+inline void hwWrite(int pin, uint8_t r, uint8_t g, uint8_t b) {
+  if (pin < 0) return;
+#if GW_LED_RGBLEDWRITE
+  rgbLedWrite((uint8_t)pin, r, g, b);
+#else
+  neopixelWrite((uint8_t)pin, r, g, b);
+#endif
+}
+
+// Writes only what changed; a pin change darkens the old pin first.
+class Out {
+ public:
+  void write(int pin, uint8_t r, uint8_t g, uint8_t b) {
+    if (pin != pin_) {
+      if (pin_ >= 0) hwWrite(pin_, 0, 0, 0);
+      pin_ = pin;
+      known_ = false;
+    }
+    if (pin < 0) return;
+    if (known_ && r == r_ && g == g_ && b == b_) return;
+    hwWrite(pin, r, g, b);
+    r_ = r; g_ = g; b_ = b;
+    known_ = true;
+  }
+  void forget() { known_ = false; }
+  int pin() const { return pin_; }
+
+ private:
+  int pin_ = -1;
+  bool known_ = false;
+  uint8_t r_ = 0, g_ = 0, b_ = 0;
+};
+
+}  // namespace
+}  // namespace led
+}  // namespace gw

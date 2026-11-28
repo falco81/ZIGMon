@@ -19,6 +19,7 @@
 #include "core_net.h"
 #include "core_pairing.h"
 #include "core_registry.h"
+#include "core_signal.h"
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
@@ -275,6 +276,7 @@ void systemGet(Ctx& c) {
   d["time_set"] = clockSet();
   d["now"] = nowUnix();
   d["log_level"] = log::levelName(log::level());
+  d["identify"] = signal::identifyAvailable();
   d["sdk"] = ESP.getSdkVersion();
   LogCtx lc{d["log"].to<JsonArray>()};
   log::tail(addLine, &lc, 80);
@@ -328,6 +330,19 @@ void systemLog(Ctx& c) {
   if (!log::parseLevel(jstr(c.in, "level", 8), &l)) { https::error(*c.r, 400, "level: error|warn|info|debug"); return; }
   log::setLevel(l);
   config::setLogLevel(l);
+  okEmpty(*c.r);
+}
+
+// POST /api/system/identify {"seconds": 1-120}: blink the status LED (default 10 s).
+void systemIdentify(Ctx& c) {
+  uint32_t s = 10;
+  JsonVariantConst v = c.in["seconds"];
+  if (!v.isNull()) {
+    if (!v.is<int>() || v.as<int>() < 1 || v.as<int>() > 120) { https::error(*c.r, 400, "seconds: 1 to 120"); return; }
+    s = (uint32_t)v.as<int>();
+  }
+  String err;
+  if (!signal::identify(s, "web UI", err)) { https::error(*c.r, 409, err.c_str()); return; }
   okEmpty(*c.r);
 }
 
@@ -527,6 +542,7 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/system/names") == 0 && post) systemNames(c);
     else if (strcmp(route, "/system/time") == 0 && post) systemTime(c);
     else if (strcmp(route, "/system/log") == 0 && post) systemLog(c);
+    else if (strcmp(route, "/system/identify") == 0 && post) systemIdentify(c);
     else if (strcmp(route, "/system/reboot") == 0 && post) systemReboot(c);
     else if (strcmp(route, "/system/factory-reset") == 0 && post) systemFactoryReset(c);
     else if (strcmp(route, "/modules") == 0 && !post) modulesList(c);

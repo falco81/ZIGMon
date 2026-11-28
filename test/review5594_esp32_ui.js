@@ -61,9 +61,72 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
     ok(beam && beam.tag === 'gone' && beam.main === 'gone' && /esp-t-unknown/.test(beam.cls), W + 'the gone thing: ' + JSON.stringify(beam));
     ok(beam && beam.acts.some(c => /danger/.test(c)), W + 'the gone thing has no Remove: ' + JSON.stringify(beam && beam.acts));
     const gw = await p.evaluate(() => { const c = document.querySelector('#overview-custom .esp-gwtile'); return c ? c.textContent : null; });
-    ok(gw && /ESP32 Gateway · ESP32-S3/.test(gw) && /online/.test(gw) && /v1\.0\.0/.test(gw) && /synced/.test(gw)
+    ok(gw && /ESP32 Gateway · ESP32-S3/.test(gw) && /online/.test(gw) && /v1\.0\.1/.test(gw) && /synced/.test(gw)
        && /Yeelock locks/.test(gw) && /Relay/.test(gw), W + 'the gateway\'s card: ' + gw);
     ok(await p.evaluate(() => document.getElementById('esp-dash').hidden), W + 'the locks drawn twice on the Overview');
+    // ---- (firmware 1.0.1) the Status LED block on the gateway's card
+    const ledOf = sel => p.evaluate(sel => {
+      const c = document.querySelector(sel + ' .esp-led');
+      if (!c) return null;
+      return {seg: Array.from(c.querySelectorAll('.esp-seg button')).map(b => b.textContent + (b.classList.contains('on') ? '*' : '')),
+              slider: (c.querySelector('input[type=range]') || {}).value, min: (c.querySelector('input[type=range]') || {}).min,
+              max: (c.querySelector('input[type=range]') || {}).max, swatches: c.querySelectorAll('.esp-swatch').length,
+              identify: !!c.querySelector('.esp-identify'), text: c.textContent,
+              disabled: Array.from(c.querySelectorAll('button,input')).filter(x => x.disabled).length};
+    }, sel);
+    const L0 = await ledOf('#overview-custom .esp-gwtile');
+    if (ok(L0, W + 'no Status LED block on the gateway\'s card')) {
+      // the desktop pass sees what the Python half set (status, 90); the phone's what the desktop's clicks left
+      const first = vw[2] === 'desktop';
+      ok(L0.seg.join(',') === (first ? 'Off,Status*,Manual' : 'Off,Status,Manual*'), W + 'the mode, as the gateway reports it: ' + L0.seg);
+      ok(L0.slider === (first ? '90' : '140') && L0.min === '1' && L0.max === '255', W + 'the brightness slider: ' + JSON.stringify(L0));
+      ok(L0.swatches === (first ? 0 : 8), W + 'colours offered only while manual: ' + L0.swatches);
+      ok(L0.identify && /GPIO 48/.test(L0.text) && L0.disabled === 0, W + 'Identify, the pin: ' + JSON.stringify(L0));
+    }
+    // LED entities drawn by their type alone: a switch, two choices, a number
+    const ledKinds = await p.evaluate(gwid => ['status', 'mode', 'color', 'brightness'].map(k => {
+      const c = document.querySelector('#overview-custom .esp-dev[data-esp="esp:' + gwid + ':led.' + k + '"]');
+      return c ? [k, c.className, !!c.querySelector('.esp-setbox'), !!c.querySelector('.esp-acts .sw')] : [k, null];
+    }), cfg.gwid);
+    const LK = {}; ledKinds.forEach(k => { LK[k[0]] = k; });
+    ok(LK.status[1] && LK.status[3], W + 'led.status as a switch: ' + JSON.stringify(LK.status));
+    ok(LK.mode[1] && LK.mode[2] && LK.color[1] && LK.color[2], W + 'led.mode / led.color as choices: ' + JSON.stringify(ledKinds));
+    ok(LK.brightness[1] && /esp-t-number/.test(LK.brightness[1]) && LK.brightness[2], W + 'led.brightness as a number: ' + JSON.stringify(LK.brightness));
+    if (vw[2] === 'desktop') {
+      // Manual: sent at once, the colours appear once the gateway says so
+      await p.click('#overview-custom .esp-gwtile .esp-led .esp-seg button:has-text("Manual")');
+      let L1 = null;
+      for (let i = 0; i < 40; i++) { await wait(250); L1 = await ledOf('#overview-custom .esp-gwtile'); if (L1 && L1.swatches) break; }
+      ok(L1 && L1.seg.join(',') === 'Off,Status,Manual*' && L1.swatches === 8, W + 'Manual, the colours: ' + JSON.stringify(L1));
+      // a colour that the gateway refuses: put back, with the error
+      let fail = true;
+      await p.route(u => u.search.indexOf('api=esp-command') >= 0, route => {
+        if (fail) { fail = false; return route.fulfill({status: 502, contentType: 'application/json', body: JSON.stringify({ok: false, error: 'the gateway said no'})}); }
+        return route.continue();
+      });
+      await p.click('#overview-custom .esp-gwtile .esp-led .esp-seg button:has-text("Off")');
+      await wait(700);
+      const L2 = await ledOf('#overview-custom .esp-gwtile');
+      ok(L2 && L2.seg.join(',') === 'Off,Status,Manual*', W + 'a failed change not put back: ' + JSON.stringify(L2 && L2.seg));
+      const t = await p.evaluate(() => document.body.textContent);
+      ok(/the gateway said no/.test(t), W + 'the error not said');
+      await p.unroute(u => u.search.indexOf('api=esp-command') >= 0);
+      // the brightness: the slider, sent once it rests
+      await p.evaluate(() => {
+        const s = document.querySelector('#overview-custom .esp-gwtile .esp-led input[type=range]');
+        [100, 120, 140].forEach(v => { s.value = v; s.dispatchEvent(new Event('input')); });
+      });
+      let L3 = null;
+      for (let i = 0; i < 40; i++) { await wait(250); L3 = await p.evaluate(gwid => {
+        const e = ((STATE.status.esp || {}).entities || []).filter(x => x.id === 'esp:' + gwid + ':led.brightness')[0];
+        return e ? e.value : null; }, cfg.gwid); if (L3 === 140) break; }
+      ok(L3 === 140, W + 'the brightness from the slider: ' + L3);
+      // Identify from the card
+      await p.click('#overview-custom .esp-gwtile .esp-led .esp-identify');
+      await wait(1200);
+      const t2 = await p.evaluate(() => document.body.textContent);
+      ok(/blinks its LED for 10 s/.test(t2), W + 'Identify not said');
+    }
     // an unknown type in a card: a number and a choice by their type
     const kinds = await p.evaluate(() => {
       const st = JSON.parse(JSON.stringify(STATE.status));
@@ -153,6 +216,19 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
               switches: g.querySelectorAll('.esp-ent .sw').length, tests: Array.from(g.querySelectorAll('.esp-ent-tools .btn')).map(x => x.textContent.trim()),
               fold: !!g.querySelector('.esp-gw-fold')};
     });
+    if (process.env.H_SHOT) {            // H_SHOT=<dir>: pictures of the LED block, to look at
+      const sh = async (sel, name) => { const e = await p.$(sel); if (e) await e.screenshot({path: process.env.H_SHOT + '/' + vw[2] + '-' + name + '.png'}); };
+      await sh('#esp-card .esp-gw .esp-led', 'settings-led');
+      await p.evaluate(() => showTab('overview'));
+      await wait(1200);
+      await sh('#overview-custom .esp-gwtile', 'overview-gateway');
+      await sh('#overview-custom .esp-dev[data-esp="esp:' + cfg.gwid + ':led.brightness"]', 'led-brightness');
+      await sh('#overview-custom .esp-dev[data-esp="esp:' + cfg.gwid + ':led.mode"]', 'led-mode');
+      await p.evaluate(() => { showTab('control'); showControlSection('dev-devices'); });
+      await wait(1500);
+    }
+    const LS = await ledOf('#esp-card .esp-gw');
+    ok(LS && LS.seg.length === 3 && LS.identify && LS.slider, W + 'no Status LED block in Settings: ' + JSON.stringify(LS));
     if (ok(tree, W + 'no gateway in Settings')) {
       const M = {}; tree.mods.forEach(m => { M[m[0]] = m; });
       ok(M['Yeelock locks'] && M['Yeelock locks'][1] === 3 && M['Relay'] && M['Relay'][1] === 2

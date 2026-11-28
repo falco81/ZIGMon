@@ -610,6 +610,9 @@
       withBusy(reboot, async () => { await api('/system/reboot', {}); toast('Rebooting...', 'ok'); setTimeout(boot, 12000); });
     } }, icon('power'), 'Reboot');
     const reset = h('button.danger', { onclick: () => factoryReset() }, icon('trash'), 'Factory reset');
+    const ident = s.identify ? h('button', { title: 'Blinks the status LED white/cyan for 10 s, to find this board', onclick: () => {
+      withBusy(ident, async () => { await api('/system/identify', { seconds: 10 }); toast('Blinking the LED for 10 s', 'ok'); });
+    } }, icon('bolt'), 'Identify (blink the LED)') : null;
 
     add(page, h('div.grid.two',
       h('div.card', h('h2', icon('chip'), 'Gateway'), kv([['Firmware', s.fw], ['Model', s.model.toUpperCase() + ' rev ' + s.revision + ', ' + s.cores + ' core' + (s.cores > 1 ? 's' : '')],
@@ -618,7 +621,7 @@
       h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)), h('div.help', 'SHA-256 of the HTTPS certificate this gateway made for itself.')),
       names, pwForm));
     add(page, [section('Log', lvl), log,
-      section('Power and reset'), h('div.card', h('div.row', reboot, h('div.spacer'), reset),
+      section('Power and reset'), h('div.card', h('div.row', reboot, ident, h('div.spacer'), reset),
         h('div.help', 'Factory reset erases Wi-Fi, the password, the ZIGMon pairing, every module\'s settings (locks and keys) and the certificate.'))]);
     setTimeout(() => { log.scrollTop = log.scrollHeight; }, 0);
   }
@@ -747,11 +750,13 @@
 
     const acts = h('div.acts');
     for (const a of e.actions || []) {
+      if (a === 'set') continue;  // a value to set: the module's settings form does it
       const info = ACT[a] || { icon: 'bolt', label: cap(a), verb: cap(a) };
       const b = h('button' + (a === 'open' ? '.ok' : ''), { disabled: busy, title: info.label, onclick: () => runAction(ctx, e, a, b) }, icon(info.icon), info.label);
       acts.appendChild(b);
     }
-    if (e.actions && e.actions.length && e.actions.length < 4) acts.style.gridTemplateColumns = 'repeat(' + e.actions.length + ',1fr)';
+    const nActs = acts.childNodes.length;
+    if (nActs && nActs < 4) acts.style.gridTemplateColumns = 'repeat(' + nActs + ',1fr)';
 
     const last = st.last;
     let lastEl = null;
@@ -766,7 +771,7 @@
         h('div.spacer'), valueBadge),
       meta.childNodes.length ? meta : null,
       problem && PROBLEM[problem] ? banner(problem === 'wrong_key' ? 'crit' : 'warn', problem === 'wrong_key' ? 'key' : 'alert', PROBLEM[problem]) : null,
-      e.actions && e.actions.length ? acts : null,
+      nActs ? acts : null,
       lastEl,
       item ? h('div.ent-foot',
         ctx.col.check ? h('button.small.ghost', { disabled: busy, title: ctx.col.check.hint, onclick: (ev) => checkItem(ctx, item, ev.currentTarget) }, icon('check'), ctx.col.check.label || 'Check') : null,

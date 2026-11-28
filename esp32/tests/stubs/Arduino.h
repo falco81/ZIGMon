@@ -32,6 +32,14 @@ void delay(uint32_t ms);
 void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t val);
 int digitalRead(uint8_t pin);
+// The RGB LED (esp32-hal-rgb-led.h). Strict on purpose: only the API of the core version
+// being stubbed exists, so the firmware's compile-time choice is checked.
+#include "esp_arduino_version.h"
+#if ESP_ARDUINO_VERSION_MAJOR > 3 || (ESP_ARDUINO_VERSION_MAJOR == 3 && ESP_ARDUINO_VERSION_MINOR >= 1)
+void rgbLedWrite(uint8_t pin, uint8_t red_val, uint8_t green_val, uint8_t blue_val);
+#else
+void neopixelWrite(uint8_t pin, uint8_t red_val, uint8_t green_val, uint8_t blue_val);
+#endif
 void configTime(long gmtOffset_sec, int daylightOffset_sec, const char* server1,
                 const char* server2 = nullptr, const char* server3 = nullptr);
 

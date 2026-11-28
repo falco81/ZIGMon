@@ -1,7 +1,8 @@
-// ZIGMon ESP32 Gateway firmware 1.0.0 (protocol v1): see esp32/README.md and esp32/PROTOCOL.md.
+// ZIGMon ESP32 Gateway firmware 1.0.1 (protocol v1): see esp32/README.md and esp32/PROTOCOL.md.
 //
 // An ESP32 on your Wi-Fi that ZIGMon pairs with, detects and controls. Its features are
-// modules; the first is Yeelock (Xiaomi Yeelock BLE locks, several per gateway).
+// modules: Yeelock (Xiaomi Yeelock BLE locks, several per gateway) and the Status LED (the
+// board's RGB LED: off by default, a status signal, or set from ZIGMon; Identify blinks it).
 //
 //   Primary target: ESP32-S3-N16R8 (16 MB flash, 8 MB octal PSRAM), board "ESP32S3 Dev Module".
 //   Also: classic ESP32 and ESP32-C3 (anything with BLE).
@@ -25,20 +26,26 @@
 #include "core_mem.h"
 #include "core_net.h"
 #include "core_registry.h"
+#include "core_signal.h"
 #include "core_sys.h"
 #include "gw_config.h"
 
 // ---- Modules: one line each. Adding a module = its mod_<id>.cpp + one line here. -----------
+#include "mod_led.h"
 #include "mod_yeelock.h"
 
 static void registerModules() {
   gw::registry::add(gw::yeelockModule());
+  gw::registry::add(gw::ledModule());
   // gw::registry::add(gw::relayModule());   // e.g. a future mod_relay.cpp
 }
 
 // ----------------------------------------------------------------------------------------------
 
 void setup() {
+  // Before anything else: some boards light their RGB LED at power-up; it must not stay lit.
+  gw::ledEarlyOff();
+
   Serial.begin(115200);
   // USB CDC (native USB on the S3/C3) needs a moment for the host to open the port.
   uint32_t t0 = millis();
@@ -63,6 +70,8 @@ void setup() {
     LOGE("boot", "no TLS certificate: the web UI and the ZIGMon API are off");
   } else if (!gw::https::begin()) {
     LOGE("boot", "the HTTPS server did not start");
+  } else {
+    gw::signal::setHttpsUp(true);   // else the status LED shows red
   }
   LOGI("boot", "id %s, hostname %s.local, cert %.16s...", gw::gatewayId(), gw::config::net().hostname,
        gw::cert::fingerprint());

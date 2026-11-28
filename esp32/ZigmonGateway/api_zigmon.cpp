@@ -11,6 +11,7 @@
 #include "core_pairing.h"
 #include "core_proto.h"
 #include "core_registry.h"
+#include "core_signal.h"
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
@@ -73,6 +74,29 @@ static void hello(https::Response& r) {
   d["boot"] = bootId();  // additive
   JsonArray mods = d["modules"].to<JsonArray>();  // additive: ids only
   for (size_t i = 0; i < registry::count(); i++) mods.add(registry::at(i)->id());
+  if (signal::identifyAvailable()) d["identify"] = true;  // additive: POST /identify works
+  serializeJson(d, r.body);
+}
+
+// POST /zigmon/v1/identify {"seconds": 1-120} (default 10): blink the LED (PROTOCOL.md 9).
+static void identify(JsonObjectConst body, https::Response& r) {
+  uint32_t s = 10;
+  JsonVariantConst v = body.isNull() ? JsonVariantConst() : body["seconds"];
+  if (!v.isNull()) {
+    if (!v.is<int>() || v.as<int>() < 1 || v.as<int>() > 120) {
+      https::error(r, 400, "seconds: 1 to 120");
+      return;
+    }
+    s = (uint32_t)v.as<int>();
+  }
+  String err;
+  if (!signal::identify(s, "ZIGMon", err)) {
+    https::error(r, 409, err.c_str());
+    return;
+  }
+  JsonDocument d(jsonAlloc());
+  d["ok"] = true;
+  d["seconds"] = s;
   serializeJson(d, r.body);
 }
 
@@ -156,6 +180,7 @@ esp_err_t zigmon(httpd_req_t* req) {
       return https::send(req, r);
     }
     if (!clockSet()) setClock(reqTs, "ZIGMon");  // no NTP in this home: trust the signed ts
+    signal::zigmonContact();                     // the status LED: ZIGMon talks to us
 
     if (strcmp(route, "/zigmon/v1/hello") == 0 && !post) {
       hello(r);
@@ -180,6 +205,12 @@ esp_err_t zigmon(httpd_req_t* req) {
       String err;
       if (!parseJsonObject(d, body.c_str(), body.length(), err)) https::error(r, 400, err.c_str());
       else command(d.as<JsonObjectConst>(), r);
+    } else if (strcmp(route, "/zigmon/v1/identify") == 0 && post) {
+      JsonDocument d(jsonAlloc());
+      String err;
+      if (body.length() == 0) identify(JsonObjectConst(), r);
+      else if (!parseJsonObject(d, body.c_str(), body.length(), err)) https::error(r, 400, err.c_str());
+      else identify(d.as<JsonObjectConst>(), r);
     } else if (strcmp(route, "/zigmon/v1/unpair") == 0 && post) {
       memcpy(r.key, config::deviceKey(), 32);  // sign the answer with the key being dropped
       r.keySet = true;
@@ -188,7 +219,8 @@ esp_err_t zigmon(httpd_req_t* req) {
     } else if (strncmp(route, "/zigmon/v1/", 11) == 0) {
       bool known = strcmp(route, "/zigmon/v1/hello") == 0 || strcmp(route, "/zigmon/v1/describe") == 0 ||
                    strcmp(route, "/zigmon/v1/state") == 0 || strcmp(route, "/zigmon/v1/events") == 0 ||
-                   strcmp(route, "/zigmon/v1/command") == 0 || strcmp(route, "/zigmon/v1/unpair") == 0;
+                   strcmp(route, "/zigmon/v1/command") == 0 || strcmp(route, "/zigmon/v1/unpair") == 0 ||
+                   strcmp(route, "/zigmon/v1/identify") == 0;
       https::error(r, known ? 405 : 404, known ? "method not allowed" : "not found");
     }
   }

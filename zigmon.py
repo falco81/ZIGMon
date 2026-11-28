@@ -10490,8 +10490,9 @@ class EspGateways(object):
                         'paired_at': r.get('paired_at'), 'paired_by': r.get('paired_by') or '',
                         'enabled': r.get('enabled', True) is not False, 'described_at': (r.get('described') or {}).get('at'),
                         'modules': modules, 'entities': len(self.esp_entities(r)), 'used': len(self.esp_used(r)),
-                        'hello': {k: hello.get(k) for k in ('fw', 'model', 'mac_tail', 'rssi', 'uptime', 'time_set', 'name')
-                                  if k in hello},
+                        'hello': {k: hello.get(k) for k in ('fw', 'model', 'mac_tail', 'rssi', 'uptime', 'time_set', 'name',
+                                                             'identify') if k in hello},
+                        'identify': hello.get('identify') is True, 'led': self._esp_led(r, rt),
                         'online': rt.get('online'), 'error': rt.get('error') or '', 'cert_bad': rt.get('kind') == 'cert',
                         'since': rt.get('since') or None, 'last_ok': rt.get('last_ok') or None, 'boot': r.get('boot') or '',
                         # (5.59.4) what it no longer describes: kept, offline, until removed here
@@ -10519,6 +10520,8 @@ class EspGateways(object):
                         'time_set': hello.get('time_set'), 'since': rt.get('since') or None,
                         'last_ok': rt.get('last_ok') or None, 'error': (rt.get('error') or '') if not on else '',
                         'cert_bad': rt.get('kind') == 'cert',
+                        # (firmware 1.0.1) Identify, and the Status LED block when it has the led module
+                        'identify': hello.get('identify') is True, 'led': self._esp_led(r, rt),
                         'module_list': [{'id': m.get('id'), 'name': m.get('name') or m.get('id'), 'version': m.get('version'),
                                          'entities': len(m.get('entities') or []),
                                          'used': len([e for e in used if e.get('module') == m.get('id')])} for m in mods],
@@ -10542,11 +10545,69 @@ class EspGateways(object):
                              'name': self._esp_name_of(r, e), 'actions': e.get('actions') or [],
                              'confirm': e.get('confirm') or [], 'attrs': e.get('attrs') or [],
                              'options': e.get('options'), 'unit': e.get('unit'),
+                             'min': e.get('min'), 'max': e.get('max'), 'step': e.get('step'),
                              'value': st.get('value'), 'busy': bool(st.get('busy')),
                              'available': on and st.get('available', True) is not False, 'gw_online': on,
                              'values': st.get('attrs') or {}, 'last': st.get('last'),
                              'asked': {a: p['at'] for a, p in ((rt.get('pending') or {}).get(e['id']) or {}).items()}})
         return {'gateways': gws, 'entities': ents}
+
+    @staticmethod
+    def _esp_led_parts(row):
+        mods = (row.get('described') or {}).get('modules') or []
+        return next((m for m in mods if m.get('id') == 'led'), None)
+
+    def _esp_led(self, row, rt):
+        """(firmware 1.0.1, PROTOCOL.md 9.2) the gateway's Status LED, for its block on the gateway's
+        card and its row in Settings: drawn from what its led module described - its entities by
+        their names (status, mode, color, brightness), their options and limits, what the gateway
+        reported - nothing known here of a board, a pin or a colour. None without the module."""
+        m = self._esp_led_parts(row)
+        if m is None:
+            return None
+        use = row.get('use') or {}
+        states = rt.get('states') or {}
+        on = bool(rt.get('online')) and row.get('enabled', True) is not False
+        out = {}
+        for e in m.get('entities') or []:
+            part = e['id'].split('.', 1)[1] if '.' in e['id'] else e['id']
+            if not re.match(r'^[a-z0-9_]{1,24}$', part):
+                continue
+            st = states.get(e['id']) or {}
+            out[part] = {'device': self.esp_device_id(row['id'], e['id']), 'type': e['type'], 'name': e.get('name'),
+                         'value': st.get('value'), 'options': list(e.get('options') or []), 'actions': e.get('actions') or [],
+                         'min': e.get('min'), 'max': e.get('max'), 'step': e.get('step'),
+                         'used': use.get(e['id'], True) is not False,
+                         'available': on and st.get('available', True) is not False, 'last': st.get('last')}
+        attrs = (states.get('led.status') or {}).get('attrs') or {}
+        return {'parts': out, 'pin': attrs.get('pin'), 'identify_left': attrs.get('identify') or 0,
+                'available': any(p['available'] for p in out.values())}
+
+    def esp_identify(self, gwid, seconds=None, origin='the dashboard'):
+        """(firmware 1.0.1) POST /identify: the gateway blinks its LED for a few seconds - (ok, words)."""
+        row = self.esp_row(gwid)
+        if row is None:
+            return False, 'no such gateway'
+        name = row.get('name') or gwid
+        if row.get('enabled', True) is False:
+            return False, '%s is switched off in ZIGMon' % name
+        hello = dict(row.get('hello') or {}, **(self._esp_rt_of(gwid).get('hello') or {}))
+        if hello.get('identify') is not True:
+            return False, '%s cannot identify itself (its firmware has no Identify)' % name
+        if seconds in (None, ''):
+            seconds = 10
+        num = numeric(seconds)
+        if num is None or num != int(num) or not 1 <= int(num) <= 120:
+            return False, 'Identify takes 1 to 120 seconds'
+        seconds = int(num)
+        try:
+            self._esp_call(row, 'POST', '/identify', {'seconds': seconds})
+        except EspError as e:
+            return False, '%s: %s' % (name, e.words)
+        self.store.add_event('device', 'ESP32 gateway %s: identify (%d s) %s' % (name, seconds, self._esp_by(origin)),
+                             'info', self.esp_device_id(gwid))
+        self.bump()
+        return True, '%s blinks its LED for %d s' % (name, seconds)
 
     def esp_targets(self):
         """Every entity that does something, as the editors offer targets (switch_targets)."""
@@ -10660,6 +10721,8 @@ class EspGateways(object):
                 out[k] = int(v)
         if 'time_set' in h:
             out['time_set'] = h.get('time_set') is True
+        # (firmware 1.0.1, PROTOCOL.md 9.1) it can blink its LED: POST /identify
+        out['identify'] = h.get('identify') is True
         out['at'] = int(time.time())
         return out
 
@@ -10881,6 +10944,9 @@ class EspGateways(object):
             func('since', stamp(rt.get('since')) if values else None, doc='online or offline since',
                  use='{%s.since}' % name)
             proc('detect', '%s.detect()' % name, 'ask it again what its modules carry', direct=True)
+            if hello.get('identify') is True:
+                proc('identify', '%s.identify(10)' % name, 'blink its LED for a few seconds (1-120, 10 when left out), '
+                     'to find it', direct=True, takes='seconds')
             return
         info = self.esp_entity_of(oid)
         row = self.esp_row(got[0])
@@ -10930,6 +10996,11 @@ class EspGateways(object):
         member = str(member or '').lower()
         got = self.esp_split(oid)
         if got is None:
+            if member == 'identify':
+                ok, words = self.esp_identify(str(oid)[4:], str(args or '').strip() or None, origin=origin)
+                if not ok:
+                    raise ValueError(words)
+                return words
             if member != 'detect':
                 return None
             out = self.esp_detect(str(oid)[4:], by=origin)
@@ -11291,11 +11362,17 @@ class EspGateways(object):
         if act == 'delete':
             self._esp_forget(row, 'forgotten here (the gateway still holds its key until it is unpaired there)', by)
             return {'ok': True, 'message': '%s forgotten' % name}
+        if act == 'identify':
+            ok, words = self.esp_identify(gwid, body.get('seconds'), origin=by or 'the dashboard')
+            if not ok:
+                raise ValueError(words)
+            return {'ok': True, 'message': words}
         if act == 'reconnect':
             self._esp_rt_of(gwid)['online'] = None
             self.esp_restart(gwid)
             return {'ok': True, 'message': 'asking %s again' % name}
-        raise ValueError('action is one of probe, pair, detect, use, forget_entity, rename, enable, disable, unpair, delete')
+        raise ValueError('action is one of probe, pair, detect, use, forget_entity, rename, enable, disable, unpair, delete, '
+                         'reconnect, identify')
 
     def _esp_forget(self, row, why, by):
         gwid = row['id']
@@ -11320,7 +11397,16 @@ class EspGateways(object):
         self.bump()
 
     def esp_dashboard_command(self, body, who):
-        """POST /api/esp/command: {id: esp:<gw>:<entity>, action, args?, confirmed?} from the page."""
+        """POST /api/esp/command: {id: esp:<gw>:<entity>, action, args?, confirmed?} from the page -
+        or {id: esp:<gw>, action: identify, seconds?}: the gateway blinks its LED (firmware 1.0.1)."""
+        gw_only = re.match(r'^esp:([0-9a-f]{12})$', str(body.get('id') or body.get('target') or ''))
+        if gw_only:
+            if str(body.get('action') or '').strip().lower() != 'identify':
+                raise ValueError('a gateway itself takes identify')
+            if self.esp_row(gw_only.group(1)) is None:
+                return 404, {'ok': False, 'error': 'there is no such gateway'}
+            ok, words = self.esp_identify(gw_only.group(1), body.get('seconds'), who or 'the dashboard')
+            return (200 if ok else 502), {'ok': ok, 'message' if ok else 'error': words}
         got = self.esp_split(body.get('id') or body.get('target'))
         if got is None:
             raise ValueError('id is esp:<gateway>:<entity>')

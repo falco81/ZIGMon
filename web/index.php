@@ -6458,6 +6458,27 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-gw-fact b{font-weight:650}
   .esp-gw-fact.ok b{color:var(--ok)} .esp-gw-fact.warn b{color:var(--warn)}
   .esp-gw-err{color:var(--crit)}
+  /* (firmware 1.0.1) the gateway's Status LED: the mode, the brightness, the colour, Identify */
+  .esp-led{display:flex;flex-direction:column;gap:9px;margin-top:10px;padding:10px 12px;border:1px solid var(--line);
+    border-radius:12px;background:var(--panel2);min-width:0}
+  .esp-led-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+  .esp-led-h b{font-weight:650}
+  .esp-led-dot{width:12px;height:12px;border-radius:50%;border:1px solid var(--line);flex:0 0 auto;background:#000}
+  .esp-led-sub{color:var(--tx-mut);font-size:12px}
+  .esp-led-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+  .esp-led-row .k{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--tx-mut);font-weight:700;min-width:74px}
+  .esp-seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+  .esp-seg button{font:inherit;font-size:12.5px;padding:5px 12px;background:transparent;color:var(--tx-dim);border:0;cursor:pointer;min-height:30px}
+  .esp-seg button + button{border-left:1px solid var(--line)}
+  .esp-seg button.on{background:var(--info);color:#0d1117;font-weight:650}
+  .esp-seg button:disabled{cursor:default;opacity:.55}
+  .esp-led-bri{display:flex;align-items:center;gap:8px;flex:1 1 160px;min-width:0}
+  .esp-led-bri input{flex:1 1 auto;min-width:0;width:auto;accent-color:var(--info)}
+  .esp-led-bri b{font-size:12.5px;min-width:30px;text-align:right}
+  .esp-swatches{display:flex;gap:6px;flex-wrap:wrap}
+  .esp-swatch{width:24px;height:24px;border-radius:50%;border:2px solid var(--line);cursor:pointer;padding:0}
+  .esp-swatch.on{border-color:var(--tx);box-shadow:0 0 0 2px var(--panel2) inset}
+  .esp-swatch:disabled{cursor:default;opacity:.5}
   /* Settings - Devices: a gateway, its modules folded under it, their things under each */
   .esp-gw-fold{appearance:none;border:0;background:none;color:var(--tx-mut);cursor:pointer;font:inherit;font-size:13px;width:18px;padding:0;flex:0 0 auto}
   .esp-gw-body{display:flex;flex-direction:column;gap:12px}
@@ -41293,7 +41314,156 @@ var ESP_ACT = {open: ['Open', 'open', 'unlocks it and lets it lock again by itse
                press: ['Press', 'button', 'presses it'], on: ['On', 'switch', 'switches it on'],
                off: ['Off', 'switch', 'switches it off'], toggle: ['Toggle', 'switch', 'switches it over'],
                close: ['Close', 'cover', 'closes it'], stop: ['Stop', 'cover', 'stops it'], set: ['Set', 'number', 'sets it']};
-var ESP_MOD = {yeelock: 'Xiaomi Yeelock locks over Bluetooth - several on one gateway'};
+var ESP_MOD = {yeelock: 'Xiaomi Yeelock locks over Bluetooth - several on one gateway',
+               led: 'The board’s RGB LED: off, a status signal, or a colour set from here'};
+ESP_SVG.bulb = '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5 1.1 1.3 1.1 2.2h5c0-.9.5-1.7 1.1-2.2A6 6 0 0 0 12 3z"/>';
+/* (firmware 1.0.1) Identify: the gateway blinks its LED white/cyan for a few seconds - an
+   operator's, like its other commands; there only when its hello says it can */
+function espIdentifyBtn(g) {
+  if (!g || !g.identify) return null;
+  var b = espBtn('Identify', 'bulb', 'esp-identify');
+  b.title = 'Blink its LED for 10 s, to find it among other boards';
+  b.disabled = !g.enabled || g.online === false || !mayOperate();
+  if (!mayOperate()) b.title = 'Sign in as an operator to use it';
+  b.onclick = function (ev) {
+    if (ev) ev.stopPropagation();
+    withPin('Identify ' + g.name, '', function () {
+      zbusy(b, true);
+      return post('esp-command', {id: 'esp:' + g.id, action: 'identify', seconds: 10}).then(function (r) {
+        zbusy(b, false); return r.message || (g.name + ' blinks its LED');
+      }, function (x) { zbusy(b, false); throw x; });
+    });
+  };
+  return b;
+}
+/* (firmware 1.0.1) the gateway's Status LED, drawn from what its led module described (g.led:
+   its entities by their names, their options and limits, what the gateway reported). Each
+   change is sent at once (the brightness after the slider rests); the block shows what the
+   gateway reports back, and a change that fails goes back with the error. */
+var ESP_LED_RGB = {off: '#000', white: '#f4f6fb', red: '#f0483e', green: '#3fb950', blue: '#3b82f6', yellow: '#f2cc28',
+                   cyan: '#22d3ee', magenta: '#d946ef', orange: '#fb8c1e'};
+function espLedHeld(gwid) { return ((ESP.ledHold || {})[gwid] || 0) > Date.now(); }
+function espLedHold(gwid, ms) { ESP.ledHold = ESP.ledHold || {}; ESP.ledHold[gwid] = Date.now() + (ms || 2500); }
+function espLedSet(g, part, value, revert) {
+  espLedHold(g.id, 3000);
+  return post('esp-command', {id: part.device, action: 'set', args: {value: value}, confirmed: true}).then(function (r) {
+    espLedHold(g.id, 1200);
+    if (ESP.d) setTimeout(function () { loadEsp(true); }, 900);
+    refreshAfterAction();
+    return r;
+  }, function (x) {
+    ESP.ledHold[g.id] = 0;
+    if (revert) revert();
+    toast((part.name || 'The LED') + ': ' + (x.message || String(x)), false);
+  });
+}
+function espLedBlock(g) {
+  var L = g && g.led;
+  if (!L || !L.parts) return null;
+  var P = L.parts, may = mayOperate();
+  var on = g.enabled && g.online !== false;
+  var box = el('div', 'esp-led');
+  box.dataset.gw = g.id;
+  box.onclick = function (ev) { ev.stopPropagation(); };
+  var head = el('div', 'esp-led-h');
+  var mode = P.mode && P.mode.value;
+  var col = P.color && P.color.value;
+  var dot = el('span', 'esp-led-dot');
+  dot.style.background = mode === 'manual' && ESP_LED_RGB[col] ? ESP_LED_RGB[col] : mode === 'status' ? ESP_LED_RGB.green : '#000';
+  head.appendChild(dot);
+  head.appendChild(el('b', '', 'Status LED'));
+  var sub = L.pin === -1 ? 'no LED pin set on the gateway' : (isNum(L.pin) ? 'GPIO ' + L.pin : '');
+  if (L.identify_left) sub += (sub ? ' · ' : '') + 'identifying ' + L.identify_left + ' s';
+  head.appendChild(el('span', 'esp-led-sub', sub));
+  box.appendChild(head);
+  var can = function (part) { return part && part.used && part.available && on && may; };
+  if (P.mode && (P.mode.options || []).length && (P.mode.actions || []).indexOf('set') >= 0) {
+    var r1 = el('div', 'esp-led-row');
+    r1.appendChild(el('span', 'k', 'Mode'));
+    var seg = el('div', 'esp-seg');
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', 'LED mode');
+    var btns = [];
+    var mark = function (v) { btns.forEach(function (b) { b.classList.toggle('on', b.dataset.v === v); b.setAttribute('aria-pressed', b.dataset.v === v ? 'true' : 'false'); }); };
+    P.mode.options.forEach(function (o) {
+      var b = el('button', '', String(o).charAt(0).toUpperCase() + String(o).slice(1));
+      b.type = 'button'; b.dataset.v = o;
+      b.disabled = !can(P.mode);
+      b.onclick = function () {
+        var was = P.mode.value;
+        if (o === was) return;
+        mark(o); P.mode.value = o;
+        espLedSet(g, P.mode, o, function () { P.mode.value = was; mark(was); });
+      };
+      btns.push(b); seg.appendChild(b);
+    });
+    mark(mode);
+    r1.appendChild(seg);
+    box.appendChild(r1);
+  }
+  if (P.brightness && P.brightness.type === 'number' && (P.brightness.actions || []).indexOf('set') >= 0) {
+    var r2 = el('div', 'esp-led-row');
+    r2.appendChild(el('span', 'k', 'Brightness'));
+    var bw = el('div', 'esp-led-bri');
+    var sl = el('input');
+    sl.type = 'range';
+    sl.min = isNum(P.brightness.min) ? P.brightness.min : 1;
+    sl.max = isNum(P.brightness.max) ? P.brightness.max : 255;
+    sl.step = isNum(P.brightness.step) ? P.brightness.step : 1;
+    sl.value = isNum(P.brightness.value) ? P.brightness.value : sl.min;
+    sl.disabled = !can(P.brightness);
+    sl.setAttribute('aria-label', 'LED brightness');
+    var shown = el('b', '', String(sl.value));
+    var timer = null, sent = Number(sl.value);
+    sl.oninput = function () {
+      shown.textContent = sl.value;
+      espLedHold(g.id, 3000);
+      clearTimeout(timer);
+      timer = setTimeout(function () {
+        var v = Number(sl.value), was = sent;
+        if (v === sent) return;
+        sent = v;
+        espLedSet(g, P.brightness, v, function () { sent = was; sl.value = was; shown.textContent = String(was); });
+      }, 350);
+    };
+    bw.appendChild(sl); bw.appendChild(shown);
+    r2.appendChild(bw);
+    box.appendChild(r2);
+  }
+  if (P.color && (P.color.options || []).length && mode === 'manual') {
+    var r3 = el('div', 'esp-led-row');
+    r3.appendChild(el('span', 'k', 'Colour'));
+    var sw = el('div', 'esp-swatches');
+    var swb = [];
+    var markC = function (v) { swb.forEach(function (b) { b.classList.toggle('on', b.dataset.v === v); }); };
+    P.color.options.filter(function (o) { return o !== 'off'; }).forEach(function (o) {
+      var b = el('button', 'esp-swatch');
+      b.type = 'button'; b.dataset.v = o; b.title = o;
+      b.setAttribute('aria-label', 'LED colour ' + o);
+      b.style.background = ESP_LED_RGB[o] || o;
+      b.disabled = !can(P.color);
+      b.onclick = function () {
+        var was = P.color.value;
+        if (o === was) return;
+        markC(o); dot.style.background = ESP_LED_RGB[o] || o;
+        espLedSet(g, P.color, o, function () { markC(was); dot.style.background = ESP_LED_RGB[was] || '#000'; });
+      };
+      swb.push(b); sw.appendChild(b);
+    });
+    markC(col);
+    r3.appendChild(sw);
+    box.appendChild(r3);
+  }
+  var idb = espIdentifyBtn(g);
+  if (idb) {
+    var r4 = el('div', 'esp-led-row');
+    r4.appendChild(idb);
+    r4.appendChild(el('span', 'esp-led-sub', 'blinks it white/cyan for 10 s'));
+    box.appendChild(r4);
+  }
+  if (!may) box.appendChild(el('div', 'esp-led-sub', 'Sign in as an operator to change it.'));
+  return box;
+}
 function espSvg(k, size) {
   return '<svg viewBox="0 0 24 24" width="' + (size || 18) + '" height="' + (size || 18)
     + '" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
@@ -41477,7 +41647,12 @@ function espIndex(st) {
 function espSigFor(d, st) {
   if (!d || d.source !== 'esp') return 0;
   var ix = espIndex(st), e = ix.ent[d.id], g = e ? ix.gw[e.gw] : ix.gwByDev[d.id];
-  return [e || null, g || null];
+  // (firmware 1.0.1) the gateway's card is not drawn again while its LED is being set (a slider moved)
+  ESP.ledSig = ESP.ledSig || {};
+  if (g && !e && espLedHeld(g.id) && ESP.ledSig[g.id]) return ESP.ledSig[g.id];
+  var out = [e || null, g || null];
+  if (g && !e) ESP.ledSig[g.id] = out;
+  return out;
 }
 function espModelName(m) {
   var s = String(m || '').toLowerCase();
@@ -41753,6 +41928,10 @@ function espGatewayCard(d, st, g) {
        g.time_set === false ? 'Its clock is not set: it takes ZIGMon’s time from each signed request' : 'Its clock is set');
   card.appendChild(facts);
   if (!on && g.error) card.appendChild(el('div', 'muted small esp-gw-err', g.error));
+  // (firmware 1.0.1) its Status LED and Identify, when it has them
+  var ledb = espLedBlock(g);
+  if (ledb) card.appendChild(ledb);
+  else if (g.identify) { var idw = el('div', 'esp-gw-acts'); idw.appendChild(espIdentifyBtn(g)); card.appendChild(idw); }
   var foot = el('div', 'foot dfoot');
   var used = el('span', 'f-batt esp-gw-mods', (g.module_list || []).map(function (m) { return m.name + ' ' + m.used; }).join(' · ') || 'nothing detected');
   used.title = 'Its modules and how many of their things are devices here';
@@ -41828,6 +42007,11 @@ function drawEsp() {
   if (!host || !ESP.d) return;
   var gws = ESP.d.gateways || [];
   $('esp-add').hidden = !gws.length;
+  if (gws.some(function (g) { return espLedHeld(g.id); }) && host.children.length) {
+    clearTimeout(ESP.ledRedraw);
+    ESP.ledRedraw = setTimeout(drawEsp, 700);
+    return;
+  }
   var sig = JSON.stringify([gws.map(function (g) { return [g, Math.floor(Date.now() / 60000)]; })]);
   if (sig === ESP.sig && host.children.length) return;
   ESP.sig = sig;
@@ -41960,6 +42144,8 @@ function espGwCard(g) {
     box.appendChild(sb);
     secs.appendChild(box);
   });
+  var ledb = espLedBlock(g);
+  if (ledb) body.insertBefore(ledb, facts.nextSibling);
   if (mods.length) body.appendChild(secs);
   else body.appendChild(el('div', 'muted small', 'No module detected yet - Detect again asks it.'));
   var acts = el('div', 'esp-gw-acts');
@@ -41975,6 +42161,7 @@ function espGwCard(g) {
     espAsk({action: g.enabled ? 'disable' : 'enable', id: g.id}, dis).then(function (r) { toast(r.message, true); }, zoops);
   };
   acts.appendChild(dis);
+  if (!g.led && g.identify) acts.appendChild(espIdentifyBtn(g));
   acts.appendChild(el('span', 'esp-gap'));
   var un = espBtn('Unpair', 'unlock', 'danger');
   un.onclick = function () { espUnpair(g); };

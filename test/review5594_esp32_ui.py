@@ -14,6 +14,10 @@
     devices at once, said as "new module Relay (2 devices)"; a thing it no longer describes is kept,
     offline and marked gone, with its history, until it is removed;
   * a low battery and an offline gateway said in the health of the house like any device's;
+  * (firmware 1.0.1) the Status LED: its mode and brightness changed from ZIGMon, kept by the
+    gateway across its own restart; on the page, the "Status LED" block on the gateway's card and
+    in Settings (Off / Status / Manual, the brightness slider, the colours while manual,
+    Identify), a change sent from it and one that fails put back;
   * the page (Playwright, desktop and phone): the lock card in the Overview grid with its state in
     colour, its last action, Open / Unlock / Lock, its battery, "via Hall" and the gateway's Wi-Fi;
     the gateway's card; a switch, a sensor, a binary sensor, a button, a number and a select drawn by
@@ -174,7 +178,7 @@ try:
     check(code == 200, 'pairing: %s %r' % (code, out))
     KEY = (d.esp_row(GWID) or {}).get('key') or ''
     code, out = call('/api/esp', {'action': 'detect', 'id': GWID}, S)
-    check(code == 200 and out.get('entities') == 5, 'detect: %s %r' % (code, out))
+    check(code == 200 and out.get('entities') == 9, 'detect: %s %r' % (code, out))
     check(until(lambda: payload(FRONT).get('state') == 'locked' and payload(GAR).get('state') == 'unlocked'), 'the states')
     check(until(lambda: (d.esp_dashboard()['gateways'] or [{}])[0].get('fw') if 'model' in
                 (d.esp_dashboard()['gateways'] or [{}])[0] else None, 8), 'the hello')
@@ -186,7 +190,7 @@ try:
     check(g.get('model') == 'esp32s3' and g.get('uptime') == 1234 and g.get('time_set') is True
           and g.get('device') == GWDEV, 'the gateway for its card: %r' % g)
     mods = {m['id']: m for m in g.get('module_list') or []}
-    check(set(mods) == {'yeelock', 'climate'} and mods['yeelock']['version'] == '1.0.0'
+    check(set(mods) == {'yeelock', 'climate', 'led'} and mods['yeelock']['version'] == '1.0.0'
           and mods['yeelock']['entities'] == 3 and mods['yeelock']['used'] == 3, 'its modules: %r' % mods)
     ents = {e['id']: e for e in st['esp']['entities']}
     fr = ents.get(FRONT) or {}
@@ -251,7 +255,7 @@ try:
     for name, kind in (('firmware', None), ('modules', 'prop'), ('online', 'func'), ('devices', 'func'),
                        ('time_set', 'func'), ('detect', 'proc')):
         check(name in gm and (kind is None or gm[name]['kind'] == kind), 'the gateway\'s %s: %r' % (name, gm.get(name)))
-    check(gm.get('online', {}).get('value') is True and gm.get('devices', {}).get('value') == 5,
+    check(gm.get('online', {}).get('value') is True and gm.get('devices', {}).get('value') == 9,
           'the gateway\'s values: %r' % {k: gm[k].get('value') for k in gm})
     gar = members(GAR)
     check(gar.get('last_ok', {}).get('value') is False and gar.get('last_msg', {}).get('value') == 'wrong key',
@@ -337,6 +341,23 @@ try:
     code, out = call('/api/esp', {'action': 'forget_entity', 'id': GWID, 'entity': 'climate.ir'}, SO)
     check(code == 403, 'an operator removing: %s' % code)
 
+    # ---- 5b. the Status LED: set from ZIGMon, kept across the gateway's restart -----------------
+    print('the Status LED, set from ZIGMon and kept')
+    LMODE, LBRI = 'esp:%s:led.mode' % GWID, 'esp:%s:led.brightness' % GWID
+    until(lambda: payload(LMODE).get('state') == 'off', 6)
+    code, out = call('/api/esp/command', {'id': LMODE, 'action': 'set', 'args': {'value': 'status'}}, SO)
+    check(code == 202, 'the mode: %s %r' % (code, out))
+    code, out = call('/api/esp/command', {'id': LBRI, 'action': 'set', 'args': {'value': 90}}, SO)
+    check(code == 202, 'the brightness: %s %r' % (code, out))
+    check(until(lambda: gw.nvs.get('mode') == 'status' and gw.nvs.get('brightness') == 90, 6), 'not saved: %r' % gw.nvs)
+    gw.reboot()
+    check(until(lambda: any('Hall restarted' in e for e in events()), 8), 'the restart')
+    check(until(lambda: payload(LMODE).get('state') == 'status' and payload(LBRI).get('state') == 90, 8),
+          'not kept across the restart: %r %r' % (payload(LMODE), payload(LBRI)))
+    g = (d.status()['esp']['gateways'] or [{}])[0]
+    check(g.get('identify') is True and (g.get('led') or {}).get('parts', {}).get('brightness', {}).get('value') == 90,
+          'the LED block for the page: %r' % g.get('led'))
+
     # ---- 6. the page --------------------------------------------------------------------------
     print('the page')
     web = W / 'web'
@@ -355,7 +376,7 @@ try:
         check(False, 'no playwright here')
     else:
         (W / 'page.js').write_text((HERE / 'test' / 'review5594_esp32_ui.js').read_text())
-        cfg = {'base': 'http://127.0.0.1:%d' % PHP_PORT, 'front': FRONT, 'gar': GAR, 'gw': GWDEV, 'fan': FAN,
+        cfg = {'base': 'http://127.0.0.1:%d' % PHP_PORT, 'gwid': GWID, 'front': FRONT, 'gar': GAR, 'gw': GWDEV, 'fan': FAN,
                'lid': LID, 'box': BOX, 'beam': BEAM, 'key': KEY, 'fp': gw.fingerprint}
         got = subprocess.run(['node', str(W / 'page.js')], capture_output=True, text=True, timeout=600, cwd=str(W),
                              stdin=subprocess.DEVNULL, env=dict(os.environ, NODE_PATH=node_path, H_CFG=json.dumps(cfg)))
@@ -368,6 +389,10 @@ try:
         for line in res.get('said') or []:
             print('  ' + line)
         check(res.get('checked', 0) > 30, 'the page checked too little: %r' % res.get('checked'))
+    check(any(e.startswith('ESP32 gateway Hall: identify (10 s) by owner') for e in events()),
+          'the identify from the page not said: %r' % [e for e in events() if 'identify' in e])
+    check(until(lambda: gw.nvs.get('mode') == 'manual' and gw.nvs.get('brightness') == 140, 6),
+          'the LED as the page set it, not kept: %r' % gw.nvs)
     # after the page: the gone thing removed by the administrator (the page tried the operator's refusal)
     code, out = call('/api/esp', {'action': 'forget_entity', 'id': GWID, 'entity': 'climate.ir'}, S)
     check(code == 200 and (d.store.device(BEAM) is None or d.store.device(BEAM).get('removed')),

@@ -12,6 +12,7 @@
 #include "../ZigmonGateway/core_eventring.h"
 #include "../ZigmonGateway/core_proto.h"
 #include "../ZigmonGateway/core_util.h"
+#include "../ZigmonGateway/led_logic.h"
 #include "../ZigmonGateway/yeelock_codes.h"
 #include "../ZigmonGateway/yeelock_proto.h"
 
@@ -628,6 +629,175 @@ static void testUtil() {
   CHECK(strlen(rh) == 32 && isHex(rh, 32, true));
 }
 
+// ---- the Status LED (led_logic.h, led_write.h) ---------------------------------------------------
+struct HwCall { char api; int pin, r, g, b; };   // api: 'r' rgbLedWrite, 'n' neopixelWrite
+static std::vector<HwCall> g_hw;
+void rgbLedWrite(uint8_t pin, uint8_t r, uint8_t g, uint8_t b) { g_hw.push_back({'r', pin, r, g, b}); }
+void neopixelWrite(uint8_t pin, uint8_t r, uint8_t g, uint8_t b) { g_hw.push_back({'n', pin, r, g, b}); }
+int ledDefaultPinNew();
+int ledDefaultPinOld();
+void ledOutNew(int pin, uint8_t r, uint8_t g, uint8_t b);
+void ledOutOld(int pin, uint8_t r, uint8_t g, uint8_t b);
+void ledOutForgetNew();
+
+static void testLed() {
+  using namespace gw::led;
+  printf("status LED: pins, brightness, colours\n");
+  // the S3 (N16R8: octal PSRAM)
+  CHECK(pinProblem(-1, T_ESP32S3, -1) == nullptr);
+  CHECK(pinProblem(48, T_ESP32S3, -1) == nullptr);
+  CHECK(pinProblem(38, T_ESP32S3, -1) == nullptr);
+  CHECK(pinProblem(21, T_ESP32S3, -1) == nullptr);
+  CHECK(pinProblem(1, T_ESP32S3, -1) == nullptr);
+  for (int p : {35, 36, 37, 33, 34, 26, 30, 32}) CHECK(pinProblem(p, T_ESP32S3, -1) != nullptr);  // flash/PSRAM
+  for (int p : {0, 3, 45, 46}) CHECK(pinProblem(p, T_ESP32S3, -1) != nullptr);                  // strapping
+  for (int p : {19, 20, 43, 44, 22, 25, 49, -2, 200}) CHECK(pinProblem(p, T_ESP32S3, -1) != nullptr);
+  CHECK(pinProblem(35, T_ESP32S3, 35) != nullptr);   // not even as the "board pin": the PSRAM wins
+  CHECK(strstr(pinProblem(36, T_ESP32S3, -1), "PSRAM") != nullptr);
+  CHECK(strstr(pinProblem(45, T_ESP32S3, -1), "strapping") != nullptr);
+  // the classic ESP32
+  CHECK(pinProblem(4, T_ESP32, -1) == nullptr && pinProblem(27, T_ESP32, -1) == nullptr);
+  for (int p : {6, 11, 0, 2, 5, 12, 15, 1, 3, 34, 39, 40, 48, 20, 16}) CHECK(pinProblem(p, T_ESP32, -1) != nullptr);
+  // the C3: GPIO 8 is a strapping pin, but the DevKitM-1's own LED is there
+  CHECK(pinProblem(8, T_ESP32C3, -1) != nullptr);
+  CHECK(pinProblem(8, T_ESP32C3, 8) == nullptr);
+  CHECK(pinProblem(10, T_ESP32C3, 8) == nullptr);
+  for (int p : {12, 17, 18, 19, 20, 21, 22, 48, 2, 9}) CHECK(pinProblem(p, T_ESP32C3, 8) != nullptr);
+
+  CHECK(!brightnessOk(0) && brightnessOk(1) && brightnessOk(32) && brightnessOk(255) && !brightnessOk(256));
+  CHECK(!brightnessOk(-1));
+  CHECK(BRIGHT_DEFAULT == 32);
+  CHECK(parseMode("off") == M_OFF && parseMode("status") == M_STATUS && parseMode("manual") == M_MANUAL);
+  CHECK(parseMode("on") == -1 && parseMode(nullptr) == -1);
+  CHECK_STR(modeName(M_MANUAL), "manual");
+  CHECK(parseColour("off") == C_OFF && parseColour("orange") == C_ORANGE && parseColour("pink") == -1);
+  for (int c = 0; c < N_COLOURS; c++) CHECK(parseColour(colourName(c)) == c);
+  CHECK(colourRgb(C_RED, 255) == (Rgb{255, 0, 0}));
+  CHECK(colourRgb(C_WHITE, 32) == (Rgb{32, 32, 32}));
+  CHECK(colourRgb(C_GREEN, 1) == (Rgb{0, 1, 0}));          // never rounds a lit channel to 0
+  CHECK(colourRgb(C_OFF, 255).dark() && colourRgb(C_RED, 0).dark());
+
+  printf("status LED: identify\n");
+  Identify id;
+  CHECK(!id.active(0) && !id.ended(0));
+  CHECK(identifySecondsOk(1) && identifySecondsOk(120) && !identifySecondsOk(0) && !identifySecondsOk(121));
+  const uint32_t t0 = 0xFFFFF000u;                           // across the millis() wrap
+  id.start(t0, 10);
+  CHECK(id.active(t0) && id.remainingS(t0) == 10);
+  CHECK(id.colour(t0) == (Rgb{255, 255, 255}));              // white first, full brightness
+  CHECK(id.colour(t0 + 250) == (Rgb{0, 255, 255}));          // then cyan
+  CHECK(id.colour(t0 + 500) == (Rgb{255, 255, 255}));
+  CHECK(id.active(t0 + 9999) && id.remainingS(t0 + 9001) == 1);
+  CHECK(!id.ended(t0 + 5000));
+  CHECK(!id.active(t0 + 10000) && id.colour(t0 + 10000).dark());
+  CHECK(id.ended(t0 + 10000));                               // told once ...
+  CHECK(!id.ended(t0 + 10020));                              // ... not twice
+  id.start(100, 0);                                          // clamped to 1..120
+  CHECK(id.active(100 + 999) && !id.active(100 + 1000));
+  id.start(100, 500);
+  CHECK(id.remainingS(100) == 120);
+  // identify wins over every mode, then the mode comes back
+  View v;
+  StatusIn in;
+  in.wifiConnected = in.paired = true;
+  in.zigmonAgoS = 5;
+  v.mode = M_OFF;
+  id.start(1000, 2);
+  CHECK(render(v, id, in, 1000) == (Rgb{255, 255, 255}));
+  CHECK(render(v, id, in, 3000).dark());
+  v.mode = M_MANUAL; v.colour = C_BLUE; v.brightness = 100;
+  id.start(5000, 1);
+  CHECK(render(v, id, in, 5100) == (Rgb{255, 255, 255}));
+  CHECK(render(v, id, in, 6000) == (Rgb{0, 0, 100}));
+
+  printf("status LED: the status signals\n");
+  CHECK(statusSignal(in) == S_PAIRED_OK);
+  StatusIn q = in; q.zigmonAgoS = ZIGMON_RECENT_S + 1;
+  CHECK(statusSignal(q) == S_PAIRED_QUIET);
+  q = in; q.paired = false;               CHECK(statusSignal(q) == S_NOT_PAIRED);
+  q = in; q.bleBusy = true;               CHECK(statusSignal(q) == S_BLE_BUSY);
+  q = in; q.wifiConnected = false;        CHECK(statusSignal(q) == S_WIFI_CONNECTING);
+  q.bleBusy = true;                       CHECK(statusSignal(q) == S_WIFI_CONNECTING);
+  q = in; q.jobFailAgoMs = 100;           CHECK(statusSignal(q) == S_JOB_FAILED);
+  q.jobFailAgoMs = JOB_FAIL_MS;           CHECK(statusSignal(q) == S_PAIRED_OK);    // a few seconds only
+  q = in; q.pairingOpen = true; q.jobFailAgoMs = 0; CHECK(statusSignal(q) == S_PAIRING);
+  q.httpsUp = false;                      CHECK(statusSignal(q) == S_HTTPS_DOWN);   // above everything
+  StatusIn boot;                          // nothing yet: Wi-Fi connecting
+  CHECK(statusSignal(boot) == S_WIFI_CONNECTING);
+  // the colours, scaled by the brightness
+  CHECK(signalRgb(S_HTTPS_DOWN, 0, 40) == (Rgb{40, 0, 0}) && signalRgb(S_HTTPS_DOWN, 777, 40) == (Rgb{40, 0, 0}));
+  CHECK(signalRgb(S_WIFI_CONNECTING, 100, 40) == (Rgb{0, 0, 40}) && signalRgb(S_WIFI_CONNECTING, 600, 40).dark());
+  CHECK(signalRgb(S_PAIRED_OK, 0, 90) == (Rgb{0, 30, 0}) && signalRgb(S_PAIRED_OK, 5000, 90) == (Rgb{0, 30, 0}));
+  CHECK(signalRgb(S_PAIRED_OK, 0, 1) == (Rgb{0, 1, 0}));
+  CHECK(signalRgb(S_BLE_BUSY, 50, 200) == (Rgb{200, 0, 200}) && signalRgb(S_BLE_BUSY, 300, 200).dark());
+  Rgb amber = signalRgb(S_JOB_FAILED, 0, 255);
+  CHECK(amber.r == 255 && amber.g > 0 && amber.g < 128 && amber.b == 0 && signalRgb(S_JOB_FAILED, 250, 255).dark());
+  Rgb c0 = signalRgb(S_NOT_PAIRED, 0, 255), c1 = signalRgb(S_NOT_PAIRED, 1500, 255);
+  CHECK(c0.r == 0 && c0.g == c0.b && c0.g > 0 && c1.g == 255 && c0.g < c1.g);   // slow cyan, breathing
+  Rgb w0 = signalRgb(S_PAIRING, 0, 255), w1 = signalRgb(S_PAIRING, 600, 255);
+  CHECK(w0.r == w0.g && w0.g == w0.b && w0.r > 0 && w1.r == 255 && w0.r < w1.r);  // white pulse
+  Rgb g0 = signalRgb(S_PAIRED_QUIET, 0, 90), g1 = signalRgb(S_PAIRED_QUIET, 2000, 90);
+  CHECK(g0.r == 0 && g0.b == 0 && g0.g < g1.g && g1.g <= 30);
+  for (int s = 0; s < N_SIGNALS; s++)
+    for (uint32_t t = 0; t < 5000; t += 37) {
+      Rgb x = signalRgb((Signal)s, t, 32);
+      CHECK(x.r <= 32 && x.g <= 32 && x.b <= 32);               // nothing brighter than asked
+    }
+  v.mode = M_STATUS; v.brightness = 40;
+  Identify none;
+  CHECK(render(v, none, q, 0) == (Rgb{40, 0, 0}));
+  v.mode = M_OFF;
+  CHECK(render(v, none, q, 0).dark());                         // off is off, whatever goes on
+
+  printf("status LED: the save debounce\n");
+  SaveDebounce d;
+  CHECK(!d.pending() && !d.due(0));
+  d.changed();
+  CHECK(d.due(1000));                    // the first change is saved at once
+  d.saved(1000);
+  CHECK(!d.due(1001));
+  uint32_t saves = 0, lastSave = 1000;
+  // a slider dragged for 5 s, a change every 50 ms, the loop every 5 ms
+  for (uint32_t t = 1005; t <= 9000; t += 5) {
+    if (t <= 6000 && t % 50 == 0) d.changed();
+    if (d.due(t)) {
+      CHECK(t - lastSave >= SaveDebounce::GAP_MS);   // at most once every 2 s
+      d.saved(t);
+      lastSave = t;
+      saves++;
+    }
+  }
+  CHECK(saves == 3);                     // 3000, 5000, then 7000 for the last change at 6000
+  CHECK(lastSave >= 6000 && !d.pending());   // always after the last change
+  d.changed();
+  CHECK(d.due(lastSave + 2000) && !d.due(lastSave + 1999));
+  d.saved(0xFFFFFF00u);
+  d.changed();
+  CHECK(!d.due(0xFFFFFFF0u) && d.due(0x00000700u));            // across the millis() wrap
+
+  printf("status LED: writing the LED (rgbLedWrite / neopixelWrite stubs)\n");
+  g_hw.clear();
+  CHECK(ledDefaultPinNew() == 48);       // the S3 without RGB_BUILTIN: GPIO 48
+  CHECK(ledDefaultPinOld() == 8);        // RGB_BUILTIN = SOC_GPIO_PIN_COUNT + 8
+  ledOutNew(48, 0, 0, 0);
+  CHECK(g_hw.size() == 1 && g_hw[0].api == 'r' && g_hw[0].pin == 48 && !g_hw[0].r);
+  ledOutNew(48, 0, 0, 0);                // the same again: not written
+  CHECK(g_hw.size() == 1);
+  ledOutNew(48, 0, 9, 0);
+  CHECK(g_hw.size() == 2 && g_hw[1].g == 9);
+  ledOutNew(38, 1, 2, 3);                // a new pin: the old one darkened first
+  CHECK(g_hw.size() == 4 && g_hw[2].pin == 48 && !g_hw[2].g && g_hw[3].pin == 38 && g_hw[3].b == 3);
+  ledOutForgetNew();
+  ledOutNew(38, 1, 2, 3);                // forgotten: written again
+  CHECK(g_hw.size() == 5);
+  ledOutNew(-1, 255, 255, 255);          // no LED: the old pin dark, nothing else
+  CHECK(g_hw.size() == 6 && g_hw[5].pin == 38 && !g_hw[5].r);
+  ledOutNew(-1, 1, 1, 1);
+  CHECK(g_hw.size() == 6);
+  ledOutOld(8, 0, 0, 0);
+  CHECK(g_hw.size() == 7 && g_hw[6].api == 'n' && g_hw[6].pin == 8);
+}
+
 int main() {
   testRequestSig();
   testResponseSig();
@@ -640,6 +810,7 @@ int main() {
   testCli();
   testAuth();
   testUtil();
+  testLed();
   printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

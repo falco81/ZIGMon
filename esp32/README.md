@@ -2,7 +2,9 @@
 
 An ESP32 on your Wi-Fi that ZIGMon pairs with, detects and controls. Its features come as
 **modules**; the first one is **Yeelock**, which opens Xiaomi Yeelock drawer and cabinet locks
-over Bluetooth LE, several locks per gateway.
+over Bluetooth LE, several locks per gateway. The second is the **Status LED**: the board's RGB
+LED, off by default, a status signal or a colour from ZIGMon, and **Identify** to find the board
+(section 8a). Firmware **1.0.1**.
 
 - **Secure:** HTTPS only, with a certificate the ESP makes for itself (ZIGMon pins its
   fingerprint); every ZIGMon request and every answer is signed (HMAC-SHA256, replay-proof);
@@ -20,7 +22,8 @@ The wire protocol is [`PROTOCOL.md`](PROTOCOL.md) (protocol v1). Czech instructi
 Contents: [1 Hardware](#1-hardware) · [2 Arduino IDE](#2-arduino-ide-board-and-libraries) ·
 [3 Flash](#3-flash) · [4 Wi-Fi from the CLI](#4-wi-fi-from-the-serial-cli) ·
 [5 Password](#5-the-admin-password) · [6 Web UI](#6-open-the-web-ui) ·
-[7 Locks](#7-add-the-locks) · [8 ZIGMon](#8-pair-with-zigmon) · [9 CLI](#9-the-serial-cli) ·
+[7 Locks](#7-add-the-locks) · [8 ZIGMon](#8-pair-with-zigmon) ·
+[8a Status LED](#8a-the-status-led-and-identify) · [9 CLI](#9-the-serial-cli) ·
 [10 Factory reset](#10-factory-reset) · [11 Troubleshooting](#11-troubleshooting) ·
 [12 Security](#12-security-notes) · [13 New modules](#13-writing-a-new-module) ·
 [14 Developing](#14-developing-and-tests) · [15 Credits](#15-credits)
@@ -184,6 +187,62 @@ sets it with its first signed request, or *Use this browser's time* on the Overv
 A wrong code is spent anyway; five wrong codes lock pairing for 15 minutes. **Unpair** on the
 ZIGMon page (or `unpair`) makes the gateway forget ZIGMon's key.
 
+## 8a. The Status LED and Identify
+
+Most ESP32-S3-N16R8 boards (the ESP32-S3-DevKitC-1 and its clones) carry an addressable RGB LED
+(WS2812). The **Status LED** module drives it. **It is off by default**: the firmware writes it
+dark as the very first thing at boot (some boards light it at power-up), and it stays dark until
+you choose otherwise.
+
+| Mode | The LED |
+|---|---|
+| `off` (default) | dark, except while Identify blinks it |
+| `status` | a quiet signal of how the gateway is (the legend below) |
+| `manual` | one colour, set from ZIGMon, the web UI or the CLI |
+
+**Brightness** 1-255 (default 32) scales every colour and signal. Mode, brightness and colour
+are kept in flash (NVS, namespace `m_led`), whether they were set from the CLI, the web UI
+(*Modules > Status LED*) or ZIGMon; ZIGMon's changes are written at most once every 2 s and
+always after the last one, so dragging the brightness slider does not wear the flash.
+
+The status legend (in order of priority; all scaled by the brightness):
+
+| Signal | Means |
+|---|---|
+| red, solid | no certificate, or the HTTPS server is down |
+| white pulse | a pairing code is open |
+| amber blink (4 s) | a job failed, e.g. a lock rejected its sign key |
+| blue blink | Wi-Fi connecting |
+| a short magenta flash | a BLE job is running (a lock being opened) |
+| slow cyan breath | Wi-Fi up, not paired with ZIGMon |
+| dim green, slow breath | paired, but ZIGMon has not been heard for 2 minutes |
+| dim green, solid | paired, ZIGMon talking to it |
+
+**Which GPIO.** The LED's data pin is **GPIO 48** on the ESP32-S3-DevKitC-1 and most N16R8
+boards, and **GPIO 38** on some board revisions and clones. The default is the board's own
+`RGB_BUILTIN` when the board definition names one, else 48. **If the LED does not respond**
+(`led test` shows nothing), set the other pin:
+
+```
+zgw> led pin 38
+zgw> led test
+```
+
+or *Modules > Status LED > GPIO* in the web UI (pick a *Test colour* and save: it shows for 3 s).
+`-1` means no LED. Pins the board needs for something else are refused: the strapping pins, the
+flash and PSRAM pins (on an N16R8, GPIO 35-37 belong to the octal PSRAM) and the USB/serial
+console pins.
+
+**In ZIGMon** the gateway's card (Overview, and *Settings > Devices > ESP32 gateways*) has a
+**Status LED** block: the mode (Off / Status / Manual), a brightness slider, the colours while
+manual, and **Identify**. The module's entities also show up like any other device:
+`led.status` (a switch), `led.mode` and `led.color` (choices), `led.brightness` (a number).
+
+**Identify** blinks the LED bright white/cyan for 10 seconds (1-120 can be asked), then the LED
+goes back to what it showed: to find which board is which. From ZIGMon (the Identify button, or
+`Hall.identify(10)` in a script; ZIGMon writes it into its events), the web UI (*System >
+Identify (blink the LED)*) or the CLI (`identify [s]`). It works in every mode, `off` included.
+
 ## 9. The serial CLI
 
 115200 baud, one command per line; Backspace works, quotes `"..."` / `'...'` and `\` escapes
@@ -208,6 +267,12 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `yeelock check <id>` | reach + key test (never unlocks) |
 | `yeelock do <id> open\|unlock\|lock\|battery` | run an action |
 | `yeelock fetch <zone> <username>` / `yeelock import <SN>...\|all` | import from the Yeelock account |
+| `led info` | the LED's pin, mode, brightness and colour |
+| `led off\|status\|manual` | the LED's mode (`off` is the default) |
+| `led pin <gpio>` | the LED's data pin: 48 or 38 on an S3 board, `-1` = none |
+| `led bright <1-255>` / `led color <name>` | brightness / the manual colour (and mode `manual`) |
+| `led test [colour]` | red, green, blue, white for 3 s (or one colour): is the pin right? |
+| `identify [s]` | blink the LED white/cyan for s seconds (1-120, default 10) |
 | `log [error\|warn\|info\|debug]` | set the level, show recent lines |
 | `reboot` | restart |
 | `factory-reset` | erase everything (asked twice) |
@@ -240,6 +305,8 @@ and the certificate, then reboots as new. In ZIGMon, remove the gateway and pair
 | "the gateway's clock is not set" | No NTP: pair ZIGMon (it sets the time), or *Use this browser's time*. |
 | ZIGMon: "certificate changed" | The gateway was factory-reset (new certificate): re-pair in ZIGMon and compare the new fingerprint. |
 | Pairing "locked" | Five wrong codes: wait 15 minutes. |
+| The RGB LED stays dark | That is the default (mode `off`). If `led test` shows nothing either, the LED is on the other pin: `led pin 38` (or `48`), then `led test` again (section 8a). |
+| The RGB LED is lit at power-up | Only for the first moment: the firmware writes it dark first thing. If it stays lit, `led pin` names another pin than the LED's: set the right one. |
 
 ## 12. Security notes
 
@@ -353,15 +420,18 @@ python3 esp32/tests/webmock.py 8099   # the web UI against fake data at http://1
 `run.sh` builds and runs the unit tests of the portable parts (request signing and
 verification, the pairing proof and gate, PBKDF2, Yeelock packets and notification decoding,
 the cloud request's form encoding, the CLI tokenizer and line editor, the replay ring, the
-event ring, sessions and the login throttle) against a vendored SHA-256/SHA-1, asserting the
+event ring, sessions and the login throttle; the Status LED's pin rules, brightness, status
+signals, identify timing and save debounce, and its rgbLedWrite/neopixelWrite layer against
+recording stubs) against a vendored SHA-256/SHA-1, asserting the
 vectors of `PROTOCOL.md` section 7; then it syntax-checks every source file for the S3, the
 ESP32 and the C3 against the stub headers in `tests/stubs/` (Arduino core 3.x, ESP-IDF 5,
 mbedTLS 3, NimBLE-Arduino 1.4 and 2.x, ArduinoJson 7); then it checks that `web_assets.h` is current and
 that the served JavaScript parses.
 
 Source map: `core_*` is the core (config, net, crypto, cert, https, auth, pairing, events, CLI,
-log, jobs, BLE task, registry), `api_*` the request handlers, `mod_*` the modules, `yeelock_*`
-the Yeelock protocol, `web/` the web UI.
+log, jobs, BLE task, registry, signal), `api_*` the request handlers, `mod_*` the modules,
+`yeelock_*` the Yeelock protocol, `led_*` the Status LED's logic and its write layer, `web/` the
+web UI.
 
 ## 15. Credits
 

@@ -12,6 +12,11 @@
   * the Stream Deck: lock items under "locks", off by default, held by default and always held for
     what the entity names as sensitive; the other types under switch and view;
   * permissions: an administrator's settings, an operator's commands, a viewer neither;
+  * (firmware 1.0.1) the Status LED: its four entities by their generic types (switch, select,
+    number), the mode and the brightness set from ZIGMon and kept by the gateway across its
+    restart (saved debounced), the LED block in the views; Identify from the dashboard, the
+    administrator's road and a script (Hall.identify(5)), said as an event, refused for a viewer
+    and for a gateway whose hello has no identify;
   * the device key nowhere: not in the log, the events, the status, /api/esp, the export, a deck.
 
     python3 test/review5594_esp32.py < /dev/null
@@ -128,6 +133,7 @@ gw = mockesp.FakeGateway(GW_PORT).start()
 ADDR = '127.0.0.1:%d' % GW_PORT
 GWID = mockesp.GW_ID
 FRONT, CAB, BOX = ('esp:%s:yeelock.front' % GWID, 'esp:%s:yeelock.cabinet' % GWID, 'esp:%s:climate.box' % GWID)
+LST, LMODE, LCOL, LBRI = ['esp:%s:led.%s' % (GWID, x) for x in ('status', 'mode', 'color', 'brightness')]
 api = zigmon.ApiServer(d)
 api.start()
 time.sleep(0.3)
@@ -239,8 +245,8 @@ try:
     # ---- 4. detect ---------------------------------------------------------------------------
     print('detect')
     code, out = say('/api/esp', {'action': 'detect', 'id': GWID}, S)
-    check(code == 200 and [m['id'] for m in out.get('modules') or []] == ['yeelock', 'climate']
-          and out.get('entities') == 3, 'detect: %s %r' % (code, out))
+    check(code == 200 and [m['id'] for m in out.get('modules') or []] == ['yeelock', 'climate', 'led']
+          and out.get('entities') == 7, 'detect: %s %r' % (code, out))
     for dev_id, kind in ((FRONT, 'Lock'), (CAB, 'Lock'), (BOX, 'Sensor')):
         dev = d.store.device(dev_id) or {}
         check(dev.get('source') == 'esp' and dev.get('kind') == kind, '%s: %r' % (dev_id, dev))
@@ -249,7 +255,7 @@ try:
     check(until(lambda: ((d.live.get(BOX) or {}).get('payload') or {}).get('state') == 21.5), 'the sensor into live')
     st = d.status()
     ents = {e['id']: e for e in st['esp']['entities']}
-    check(set(ents) == {FRONT, CAB, BOX} and ents[FRONT]['confirm'] == ['open', 'unlock']
+    check(set(ents) == {FRONT, CAB, BOX, LST, LMODE, LCOL, LBRI} and ents[FRONT]['confirm'] == ['open', 'unlock']
           and ents[FRONT]['values'].get('battery') == 87, 'the dashboard: %r' % ents.get(FRONT))
     devs = {x['id']: x for x in st['devices']}
     check(FRONT in devs and devs[FRONT]['online'] and devs[FRONT]['battery'] == 87, 'the device row: %r' % devs.get(FRONT))
@@ -257,7 +263,7 @@ try:
           'the targets offered')
     # which are used
     code, out = say('/api/esp', {'action': 'use', 'id': GWID, 'use': {'climate.box': False}}, S)
-    check(code == 200 and out.get('used') == 2 and (d.store.device(BOX) is None or d.store.device(BOX).get('removed')),
+    check(code == 200 and out.get('used') == 6 and (d.store.device(BOX) is None or d.store.device(BOX).get('removed')),
           'not using the sensor: %s %r %r' % (code, out, d.store.device(BOX)))
     check(BOX not in {e['id'] for e in d.status()['esp']['entities']}, 'an unused entity on the dashboard')
     say('/api/esp', {'action': 'use', 'id': GWID, 'use': {'climate.box': True}}, S)
@@ -354,6 +360,93 @@ try:
         d._deck_clean_caps({'locks': {'on': True, 'all': False, 'targets': [FRONT], 'hold': True}})
     except ValueError as e:
         check(False, 'granting one lock: %s' % e)
+
+    # ---- 7b. the Status LED and Identify (firmware 1.0.1, PROTOCOL.md 9) -------------------------
+    print('the Status LED and Identify')
+    for dev_id, kind in ((LST, 'Switch'), (LMODE, 'Select'), (LCOL, 'Select'), (LBRI, 'Number')):
+        dev = d.store.device(dev_id) or {}
+        check(dev.get('source') == 'esp' and dev.get('kind') == kind, 'the LED\'s %s: %r' % (dev_id, dev))
+    ents = {e['id']: e for e in d.status()['esp']['entities']}
+    check(ents[LST]['type'] == 'switch' and ents[LST]['actions'] == ['on', 'off'] and ents[LST]['value'] == 'off',
+          'led.status, off by default: %r' % ents[LST])
+    check(ents[LMODE]['options'] == ['off', 'status', 'manual'] and ents[LMODE]['actions'] == ['set'],
+          'led.mode: %r' % ents[LMODE])
+    check(ents[LCOL]['options'][0] == 'off' and 'magenta' in ents[LCOL]['options'], 'led.color: %r' % ents[LCOL])
+    check(ents[LBRI]['type'] == 'number' and ents[LBRI]['min'] == 1 and ents[LBRI]['max'] == 255 and ents[LBRI]['value'] == 32,
+          'led.brightness: %r' % ents[LBRI])
+    g = (d.status()['esp']['gateways'] or [{}])[0]
+    led = g.get('led') or {}
+    check(g.get('identify') is True and set((led.get('parts') or {})) == {'status', 'mode', 'color', 'brightness'}
+          and led['parts']['mode']['value'] == 'off' and led['parts']['brightness']['value'] == 32 and led.get('pin') == 48,
+          'the LED block in the dashboard view: %r' % led)
+    check(((admin_gw(S) or {}).get('led') or {}).get('parts', {}).get('mode', {}).get('device') == LMODE
+          and (admin_gw(S) or {}).get('identify') is True, 'the LED block in the admin view: %r' % admin_gw(S).get('led'))
+    # the mode and the brightness from ZIGMon, by an operator
+    writes = gw.nvs_writes
+    code, out = say('/api/esp/command', {'id': LMODE, 'action': 'set', 'args': {'value': 'status'}}, SO)
+    check(code == 202, 'the mode set: %s %r' % (code, out))
+    check(until(lambda: ((d.live.get(LMODE) or {}).get('payload') or {}).get('state') == 'status', 5), 'the mode in live')
+    check(until(lambda: ((d.live.get(LST) or {}).get('payload') or {}).get('state') == 'on', 5), 'led.status follows the mode')
+    for v in (40, 60, 80, 120):        # a slider dragged: one after another, quickly
+        code, out = say('/api/esp/command', {'id': LBRI, 'action': 'set:%d' % v}, SO)
+        check(code == 202, 'the brightness %d: %s %r' % (v, code, out))
+    check(until(lambda: ((d.live.get(LBRI) or {}).get('payload') or {}).get('state') == 120, 5), 'the brightness in live')
+    check(until(lambda: gw.nvs == {'pin': 48, 'mode': 'status', 'brightness': 120, 'color': 'white'}, 6),
+          'the gateway did not keep it: %r' % gw.nvs)
+    check(gw.nvs_writes - writes <= 3, 'saved %d times for five changes in a moment' % (gw.nvs_writes - writes))
+    check(until(lambda: any(e.startswith('LED brightness: ') and 'jana' in e for e in events()), 6),
+          'the brightness said: %r' % events()[-4:])
+    code, out = say('/api/esp/command', {'id': LBRI, 'action': 'set', 'args': {'value': 999}}, SO)
+    check(code == 502, 'a brightness out of range: %s %r' % (code, out))
+    code, out = say('/api/esp/command', {'id': LMODE, 'action': 'set', 'args': {'value': 'disco'}}, SO)
+    check(code == 502, 'a mode it does not have: %s %r' % (code, out))
+    code, out = say('/api/esp/command', {'id': LMODE, 'action': 'set', 'args': {'value': 'manual'}}, SV)
+    check(code == 403, 'a viewer setting the LED: %s' % code)
+    # the gateway restarted: the LED as it was set
+    gw.reboot()
+    check(until(lambda: any('Hall restarted' in e for e in events()), 8), 'the restart for the LED')
+    check(until(lambda: ((d.live.get(LMODE) or {}).get('payload') or {}).get('state') == 'status'
+                and ((d.live.get(LBRI) or {}).get('payload') or {}).get('state') == 120, 8),
+          'after the restart: %r %r' % (d.live.get(LMODE), d.live.get(LBRI)))
+    check(gw.states['led.brightness']['value'] == 120 and gw.states['led.mode']['value'] == 'status', 'the gateway\'s own')
+    # a colour: manual
+    code, out = say('/api/esp/command', {'id': LCOL, 'action': 'set:green'}, SO)
+    check(code == 202 and until(lambda: ((d.live.get(LMODE) or {}).get('payload') or {}).get('state') == 'manual', 5),
+          'a colour makes it manual: %s %r' % (code, out))
+    code, out = say('/api/esp/command', {'id': LST, 'action': 'off'}, SO)
+    check(code == 202 and until(lambda: ((d.live.get(LMODE) or {}).get('payload') or {}).get('state') == 'off', 5),
+          'off: %s %r' % (code, out))
+    # Identify: an operator from the dashboard, the administrator's road, a script
+    n = len(events())
+    code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'identify', 'seconds': 10}, SO)
+    check(code == 200 and out.get('ok') and gw.identified[-1:] == [10], 'identify: %s %r %r' % (code, out, gw.identified))
+    check(until(lambda: 'ESP32 gateway Hall: identify (10 s) by jana' in events()[n:], 4),
+          'the identify event: %r' % events()[n:])
+    code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'identify'}, SV)
+    check(code == 403, 'a viewer identifying: %s' % code)
+    code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'identify', 'seconds': 500}, SO)
+    check(code == 502 and '1 to 120' in out.get('error', '') and gw.identified[-1:] == [10], 'identify 500 s: %s %r' % (code, out))
+    code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'reboot'}, SO)
+    check(code == 400, 'another action on the gateway itself: %s %r' % (code, out))
+    code, out = say('/api/esp', {'action': 'identify', 'id': GWID, 'seconds': 3}, S)
+    check(code == 200 and gw.identified[-1:] == [3], 'identify, the administrator\'s road: %s %r' % (code, out))
+    GWDEV = 'esp:' + GWID
+    gm = {m['name']: m for m in d._obj_members('device', GWDEV, d.store.device(GWDEV), values=True)}
+    check(gm.get('identify', {}).get('kind') == 'proc' and gm['identify'].get('takes') == 'seconds',
+          'the gateway\'s identify(): %r' % gm.get('identify'))
+    ran = d.run_script({'name': 'find it', 'body': 'Hall.identify(5)'}, {}, 'script find it')
+    check(not ran.get('faults') and gw.identified[-1:] == [5], 'Hall.identify(5) from a script: %r %r' % (ran, gw.identified))
+    check(until(lambda: any(e == 'ESP32 gateway Hall: identify (5 s) by script find it' for e in events()), 4),
+          'the script\'s identify said: %r' % events()[-3:])
+    out = d.object_call('Hall', 'identify', '', origin='the object view')
+    check('10 s' in out and gw.identified[-1:] == [10], 'Hall.identify() - 10 s: %r' % out)
+    # a gateway without it: no button, refused
+    gw.led = False
+    check(until(lambda: (admin_gw(S) or {}).get('identify') is False, 6), 'identify still offered: %r' % admin_gw(S))
+    code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'identify'}, SO)
+    check(code == 502 and 'cannot identify' in out.get('error', ''), 'identify without it: %s %r' % (code, out))
+    gw.led = True
+    check(until(lambda: (admin_gw(S) or {}).get('identify') is True, 6), 'identify back')
 
     # ---- 8. a bad signature, a replayed answer, the nonces ------------------------------------
     print('signatures and replays')

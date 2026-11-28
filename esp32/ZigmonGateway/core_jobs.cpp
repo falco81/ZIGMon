@@ -4,6 +4,7 @@
 #include "core_crypto.h"
 #include "core_events.h"
 #include "core_log.h"
+#include "core_signal.h"
 #include "core_sys.h"
 #include "core_util.h"
 
@@ -63,6 +64,7 @@ void finish(const char* id, bool ok, const char* msg) {
   j->ok = ok;
   copyStr(j->msg, sizeof j->msg, msg);
   j->at = nowUnix();
+  if (!ok) signal::jobFailed();  // the status LED's amber blink
   LOGI("job", "%s %s %s: %s%s%s", j->id, j->entity, j->action, ok ? "ok" : "FAILED",
        msg && *msg ? " - " : "", msg ? msg : "");
   events::emitEntity(j->entity, "result", j->id);

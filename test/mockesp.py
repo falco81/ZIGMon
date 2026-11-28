@@ -7,12 +7,16 @@ HTTPS on its own self-signed EC P-256 certificate (made here: the cryptography p
 is installed, else the openssl command), pairing by a 6-digit code (used once, 10 minutes, five
 wrong proofs lock pairing for 15 minutes), every later request's signature, time and nonce
 checked, every answer signed back with X-Gw-Sig, describe / state / events (a long poll) /
-command (202, then the result as an event) / unpair. Two fake Yeelock locks and a fake sensor.
+command (202, then the result as an event) / unpair. Two fake Yeelock locks and a fake sensor,
+and (firmware 1.0.1, PROTOCOL.md 9) the Status LED module - led.status, led.mode, led.color,
+led.brightness - with its settings kept in a fake NVS (saved at most once every 2 s, always after
+the last change, as the firmware does) that a reboot() reads back, and POST /identify.
 
 What the tests turn: stop() and start() (offline and back, or back with another certificate),
 reboot() (a new boot id, seq from 0, perhaps a new entity), bad_sig (answers signed wrong),
 replay (each answer is the one given to an earlier request), fail_next (a lock that does not
-answer), push() (a sensor's new value).
+answer), push() (a sensor's new value), led=False (a gateway without the LED module, and no
+identify in its hello), identified (each identify asked: its seconds), nvs (what is "in flash").
 """
 import collections
 import hashlib
@@ -31,6 +35,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
 
 GW_ID = 'a1b2c3d4e5f6'
+FW = '1.0.1'
+LED_MODES = ['off', 'status', 'manual']
+LED_COLOURS = ['off', 'white', 'red', 'green', 'blue', 'yellow', 'cyan', 'magenta', 'orange']
+LED_ENTITIES = [
+    {'id': 'led.status', 'module': 'led', 'type': 'switch', 'name': 'Status LED', 'actions': ['on', 'off'],
+     'attrs': [{'key': 'mode', 'label': 'Mode', 'type': 'string'}, {'key': 'color', 'label': 'Colour', 'type': 'string'},
+               {'key': 'brightness', 'label': 'Brightness', 'type': 'number'}, {'key': 'pin', 'label': 'GPIO', 'type': 'number'},
+               {'key': 'identify', 'label': 'Identify', 'type': 'number', 'unit': 's'}]},
+    {'id': 'led.mode', 'module': 'led', 'type': 'select', 'name': 'LED mode', 'actions': ['set'], 'options': LED_MODES},
+    {'id': 'led.color', 'module': 'led', 'type': 'select', 'name': 'LED colour', 'actions': ['set'], 'options': LED_COLOURS},
+    {'id': 'led.brightness', 'module': 'led', 'type': 'number', 'name': 'LED brightness', 'actions': ['set'],
+     'min': 1, 'max': 255, 'step': 1}]
+LED_SAVE_GAP_S = 2.0
 
 
 def make_cert(where, cn='zigmon-gw-d4e5f6'):
@@ -68,7 +85,7 @@ def sha(b):
 
 
 class FakeGateway(object):
-    def __init__(self, port, host='127.0.0.1', name='Hall gateway'):
+    def __init__(self, port, host='127.0.0.1', name='Hall gateway', led=True):
         self.port, self.host, self.name = port, host, name
         self.dir = tempfile.mkdtemp(prefix='mockesp-')
         self.new_cert()
@@ -108,6 +125,20 @@ class FakeGateway(object):
             'yeelock.cabinet': {'available': True, 'value': 'unknown', 'busy': False, 'attrs': {'battery': 41},
                                 'last': None},
             'climate.box': {'available': True, 'value': 21.5, 'busy': False, 'attrs': {}, 'last': None}}
+        # the Status LED: its settings "in NVS" (what survives a reboot) and as they run now
+        self.led = led
+        self.nvs = {'pin': 48, 'mode': 'off', 'brightness': 32, 'color': 'white'}
+        self.nvs_writes = 0
+        self.led_set = dict(self.nvs)
+        self.led_last = {}
+        self.led_dirty = False
+        self.led_saved_at = 0.0
+        self.led_timer = None
+        self.identified = []
+        self.identify_until = 0.0
+        if led:
+            self.entities += json.loads(json.dumps(LED_ENTITIES))
+            self._led_states()
 
     # -- the certificate, the code --
     def new_cert(self):
@@ -159,11 +190,21 @@ class FakeGateway(object):
             self.cond.notify_all()
 
     def reboot(self, add=None):
-        """A restart: a new boot id, the events from 0 - and perhaps a module that came with it."""
+        """A restart: a new boot id, the events from 0 - and perhaps a module that came with it. The
+        LED comes back as it is in NVS: a change not saved yet is lost, as on the real one."""
         with self.cond:
             self.boot = secrets.token_hex(4)
             self.seq = 0
             self.events = []
+            if self.led_timer is not None:
+                self.led_timer.cancel()
+                self.led_timer = None
+            self.led_dirty = False
+            self.led_set = dict(self.nvs)
+            self.led_last = {}
+            self.identify_until = 0.0
+            if self.led:
+                self._led_states()
             if add:
                 self.entities.append(add[0])
                 self.states[add[0]['id']] = add[1]
@@ -177,6 +218,80 @@ class FakeGateway(object):
             self.events.append({'seq': self.seq, 'entity': entity, 'state': json.loads(json.dumps(st)), 'what': what})
             self.events = self.events[-100:]
             self.cond.notify_all()
+
+    # -- the Status LED --
+    def _led_states(self):
+        st, left = self.led_set, max(0, int(round(self.identify_until - time.time())))
+        values = {'led.status': 'off' if st['mode'] == 'off' else 'on', 'led.mode': st['mode'],
+                  'led.color': st['color'] if st['mode'] == 'manual' else 'off', 'led.brightness': st['brightness']}
+        for eid, v in values.items():
+            one = {'available': st['pin'] >= 0, 'value': v, 'busy': False, 'attrs': {}, 'last': self.led_last.get(eid)}
+            if eid == 'led.status':
+                one['attrs'] = {'mode': st['mode'], 'color': st['color'], 'brightness': st['brightness'], 'pin': st['pin'],
+                                'identify': left}
+            self.states[eid] = one
+
+    def _led_save_maybe(self):
+        """At most once every 2 s, and always after the last change (PROTOCOL.md 9.2)."""
+        with self.cond:
+            self.led_timer = None
+            if not self.led_dirty:
+                return
+            wait = self.led_saved_at + LED_SAVE_GAP_S - time.time()
+            if wait > 0:
+                self.led_timer = threading.Timer(wait, self._led_save_maybe)
+                self.led_timer.daemon = True
+                self.led_timer.start()
+                return
+            self.nvs = dict(self.led_set)
+            self.nvs_writes += 1
+            self.led_saved_at = time.time()
+            self.led_dirty = False
+
+    def led_command(self, eid, action, args):
+        """(status, answer) of a command to led.*: done at once, its result an event straight after."""
+        st = dict(self.led_set)
+        value = (args or {}).get('value') if isinstance(args, dict) else None
+        if eid == 'led.status':
+            st['mode'] = 'manual' if action == 'on' else 'off'
+            msg = 'mode ' + st['mode']
+        elif eid == 'led.mode':
+            if value not in LED_MODES:
+                return 400, {'ok': False, 'error': 'value: off, status or manual'}
+            st['mode'] = value
+            msg = 'mode ' + value
+        elif eid == 'led.color':
+            if value not in LED_COLOURS:
+                return 400, {'ok': False, 'error': 'value: a colour'}
+            if value == 'off':
+                st['mode'] = 'off'
+            else:
+                st['color'], st['mode'] = value, 'manual'
+            msg = 'colour ' + value
+        else:
+            if isinstance(value, str) and value.strip().lstrip('-').isdigit():
+                value = int(value)
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 255:
+                return 400, {'ok': False, 'error': 'value: 1 to 255'}
+            st['brightness'] = value
+            msg = 'brightness %d' % value
+        job = secrets.token_hex(4)
+        with self.cond:
+            self.led_set = st
+            self.led_last[eid] = {'action': action, 'ok': True, 'at': int(time.time()), 'msg': msg}
+            self.led_dirty = True
+            if self.led_timer is None:
+                self.led_timer = threading.Timer(0, self._led_save_maybe)
+                self.led_timer.daemon = True
+                self.led_timer.start()
+            self._led_states()
+        for other in ('led.status', 'led.mode', 'led.color', 'led.brightness'):
+            if other != eid:
+                self.push(other, 'state')
+        self.push(eid, 'result')
+        return 202, {'ok': True, 'job': job}
 
     # -- answering --
     def answer(self, h, status, obj, nonce=None, sign=True):
@@ -230,12 +345,15 @@ class FakeGateway(object):
         except ValueError:
             return self.answer(h, 400, {'ok': False, 'error': 'bad json'}, nonce)
         if what == 'hello' and method == 'GET':
-            return self.answer(h, 200, {'v': 1, 'id': GW_ID, 'name': self.name, 'fw': '1.0.0', 'model': 'esp32s3',
-                                        'mac_tail': GW_ID[-6:], 'time_set': True, 'uptime': 1234, 'rssi': -58}, nonce)
+            hello = {'v': 1, 'id': GW_ID, 'name': self.name, 'fw': FW if self.led else '1.0.0', 'model': 'esp32s3',
+                     'mac_tail': GW_ID[-6:], 'time_set': True, 'uptime': 1234, 'rssi': -58}
+            if self.led:
+                hello['identify'] = True
+            return self.answer(h, 200, hello, nonce)
         if what == 'describe' and method == 'GET':
             mods = collections.OrderedDict()
             for e in self.entities:
-                m = mods.setdefault(e['module'], {'id': e['module'], 'name': {'yeelock': 'Yeelock locks'}.get(
+                m = mods.setdefault(e['module'], {'id': e['module'], 'name': {'yeelock': 'Yeelock locks', 'led': 'Status LED'}.get(
                     e['module'], e['module'].capitalize()), 'version': '1.0.0', 'entities': []})
                 m['entities'].append(e)
             return self.answer(h, 200, {'v': 1, 'modules': list(mods.values())}, nonce)
@@ -259,11 +377,24 @@ class FakeGateway(object):
             action = body.get('action')
             if action not in ent['actions']:
                 return self.answer(h, 400, {'ok': False, 'error': 'unknown action'}, nonce)
+            if ent['module'] == 'led':
+                code, out = self.led_command(ent['id'], action, body.get('args'))
+                return self.answer(h, code, out, nonce)
             if self.states[ent['id']].get('busy'):
                 return self.answer(h, 409, {'ok': False, 'error': 'busy'}, nonce)
             job = secrets.token_hex(4)
             threading.Thread(target=self.run_job, args=(ent['id'], action), daemon=True).start()
             return self.answer(h, 202, {'ok': True, 'job': job}, nonce)
+        if what == 'identify' and method == 'POST' and self.led:
+            secs = body.get('seconds', 10)
+            if not isinstance(secs, int) or isinstance(secs, bool) or not 1 <= secs <= 120:
+                return self.answer(h, 400, {'ok': False, 'error': 'seconds: 1 to 120'}, nonce)
+            with self.cond:
+                self.identified.append(secs)
+                self.identify_until = time.time() + secs
+                self._led_states()
+            self.push('led.status', 'state')
+            return self.answer(h, 200, {'ok': True, 'seconds': secs}, nonce)
         if what == 'unpair' and method == 'POST':
             self.answer(h, 200, {'ok': True}, nonce)
             with self.lock:
@@ -311,7 +442,8 @@ class FakeGateway(object):
             self.wrong = 0
             self.key = bytes.fromhex(body['key'])
             self.zigmon = body.get('zigmon')
-        return self.answer(h, 200, {'ok': True, 'id': GW_ID, 'name': self.name, 'fw': '1.0.0'}, sign=False)
+        return self.answer(h, 200, {'ok': True, 'id': GW_ID, 'name': self.name, 'fw': FW if self.led else '1.0.0'},
+                           sign=False)
 
     def _lock_maybe(self):
         if self.wrong >= 5:

@@ -22,9 +22,12 @@ SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
 echo "int main(){}" | "$CXX" -x c++ $SAN - -o "$out/san" 2>/dev/null || SAN=""
 
 echo "== unit tests"
+# The LED write layer twice: Arduino core 3.1+ (rgbLedWrite) and 2.x (neopixelWrite).
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -c "$here/test_led_hw.cpp" -o "$out/led_hw_new.o"
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DLED_HW_OLD=1 -c "$here/test_led_hw.cpp" -o "$out/led_hw_old.o"
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   -I"$here" \
-  "$here/test_main.cpp" "$here/shim_crypto.cpp" \
+  "$here/test_main.cpp" "$here/shim_crypto.cpp" "$out/led_hw_new.o" "$out/led_hw_old.o" "$sketch/led_logic.cpp" \
   "$sketch/core_util.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_proto.cpp" \
   "$sketch/core_eventring.cpp" "$sketch/core_mem.cpp" "$sketch/core_cliline.cpp" \
   "$sketch/core_authlogic.cpp" "$sketch/yeelock_proto.cpp" "$sketch/yeelock_codes.cpp" \
@@ -54,6 +57,10 @@ done
 # The optional builds: no async long poll (IDF < 5.1), no cloud import.
 check "ESP32S3, GW_HTTPD_ASYNC=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_HTTPD_ASYNC=0
 check "ESP32S3, GW_YEELOCK_CLOUD=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_YEELOCK_CLOUD=0
+# The status LED on Arduino core 2.x / 3.0 (neopixelWrite), and a board that names its LED.
+check "ESP32S3, core 2.x (neopixelWrite)" $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
+  -DESP_ARDUINO_VERSION_MAJOR=2 -DESP_ARDUINO_VERSION_MINOR=0
+check "ESP32C3, RGB_BUILTIN" $base -DCONFIG_IDF_TARGET_ESP32C3=1 -DSOC_GPIO_PIN_COUNT=22 -DRGB_BUILTIN=30
 # NimBLE-Arduino 2.x (what the Library Manager installs today) as well as 1.4
 STUBS_FIRST="$here/stubs-nimble2" check "ESP32S3, NimBLE-Arduino 2.x" $base -DCONFIG_IDF_TARGET_ESP32S3=1
 STUBS_FIRST="$here/stubs-nimble2" check "ESP32, NimBLE-Arduino 2.x" $base -DCONFIG_IDF_TARGET_ESP32=1
