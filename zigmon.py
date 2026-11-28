@@ -16601,7 +16601,7 @@ class Daemon(EspGateways):
     # ---- SMS for the desktop app (5.59.4, windows/PROTOCOL-SMS.md section 2) ----------------
     # A key may be given, flag by flag, the house's SMS: read (the history, and each incoming
     # SMS in its wait), send (through sms_send, its limits and its queue, at most
-    # NOTIFIER_SMS_RATE a minute for each key on top), contacts (read-only) and (5.59.7)
+    # NOTIFIER_SMS_RATE a minute for each key on top), contacts (read-only) and (5.60)
     # contacts_edit - the address book changed from the app, as an administrator changes it, and
     # nothing else of an administrator's; editing implies seeing. Every flag is off until an
     # administrator grants it. The history is ZIGMon's own SMS log: the modem is never read again
@@ -16617,7 +16617,7 @@ class Daemon(EspGateways):
         got = got if isinstance(got, dict) else {}
         out = {f: got.get(f) is True for f in cls.NOTIFIER_SMS_FLAGS}
         if out['contacts_edit']:
-            out['contacts'] = True                       # (5.59.7) editing implies seeing
+            out['contacts'] = True                       # (5.60) editing implies seeing
         return out
 
     def _ntf_clean_sms(self, v):
@@ -16636,7 +16636,7 @@ class Daemon(EspGateways):
                 raise ValueError('sms.%s is true or false' % f)
             out[f] = one
         if out['contacts_edit']:
-            out['contacts'] = True                       # (5.59.7) editing implies seeing
+            out['contacts'] = True                       # (5.60) editing implies seeing
         return out
 
     def _ntf_sms_said(self, key):
@@ -16746,10 +16746,10 @@ class Daemon(EspGateways):
         groups = sorted({r['group'] for r in rows if r['group']}, key=lambda g: g.lower())
         return {'ok': True, 'contacts': rows, 'groups': groups}
 
-    NOTIFIER_CONTACTS_RATE = 60       # (5.59.7) changes to the contacts a minute for each key (a dry import too)
+    NOTIFIER_CONTACTS_RATE = 60       # (5.60) changes to the contacts a minute for each key (a dry import too)
 
     def notifier_contacts_post(self, key, body):
-        """(status, answer) of POST /api/notifier/contacts (5.59.7): save, delete and import, as the
+        """(status, answer) of POST /api/notifier/contacts (5.60): save, delete and import, as the
         administrator's POST /api/contacts - its checks, its limits, the backup a replace keeps - for a
         key with sms.contacts_edit. The answer carries the book as GET /api/notifier/contacts gives it."""
         if not isinstance(body, dict):
@@ -22991,7 +22991,7 @@ class Daemon(EspGateways):
         return out
 
     def _contacts_said(self, app, default, changes):
-        """The event of a change to the address book: the administrator's own words, or (5.59.7)
+        """The event of a change to the address book: the administrator's own words, or (5.60)
         "contacts changed from the desktop app 'X' (1 changed)" - how many, never a name or a number."""
         if app is None:
             self.store.add_event('control', default)
@@ -23143,7 +23143,7 @@ class Daemon(EspGateways):
         return contacts_vcf(book).encode('utf-8'), 'contacts.vcf', 'text/vcard; charset=utf-8'
 
     def contacts_post(self, body, by='', app=None):
-        """POST /api/contacts: save, delete or import - and (5.59.7) POST /api/notifier/contacts,
+        """POST /api/contacts: save, delete or import - and (5.60) POST /api/notifier/contacts,
         the same for a desktop app key with sms.contacts_edit (app: its name, for the events)."""
         act = str(body.get('action') or '')
         if act == 'save':
@@ -56188,7 +56188,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         if which not in ('hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms/send',
                          'contacts/export'):
             return self._error(400, 'hello, sensors, wait, update, download, sms, contacts, contacts/export or sms/send')
-        # (5.59.4) a message is sent by POST, and only that is - and (5.59.7) a change to the
+        # (5.59.4) a message is sent by POST, and only that is - and (5.60) a change to the
         # contacts, by POST to contacts, whose GET is still the read
         if which == 'sms/send' and method != 'POST':
             return self._error(405, 'sms/send is asked by POST')
@@ -56217,7 +56217,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         if which == 'download':
             return self._send_notifier_app(d)
         if which == 'contacts/export' or (which == 'contacts' and method == 'POST'):
-            # (5.59.7) the contacts changed from the app - save, delete, import - and the whole
+            # (5.60) the contacts changed from the app - save, delete, import - and the whole
             # book as a file: a key granted sms.contacts_edit, which is the administrator's
             # contacts API for this key and nothing else of an administrator's
             if not d.notifier_sms_flags(key)['contacts_edit']:

@@ -313,7 +313,7 @@ internal sealed class AppController : IDisposable
         SmsChanged?.Invoke();
     }
 
-    // ---- (1.4.2) the contacts changed from here: ZIGMon 5.59.7, sms.contacts_edit ----------------------
+    // ---- (1.4.2) the contacts changed from here: ZIGMon 5.60, sms.contacts_edit ----------------------
 
     /// <summary>Why the contacts could not be read last time, or null.</summary>
     public string? ContactsProblem { get; private set; }

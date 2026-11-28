@@ -12,7 +12,7 @@ v okénku s tlačítkem Odpovědět, v okně **Messages** jsou konverzace a nov�
 se píší kontaktům uloženým v ZIGMonu, a klávesa na **Stream Decku** umí ukázat
 poslední SMS nebo otevřít novou zprávu. Viz „SMS a Stream Deck“ níže.
 
-Od verze 1.4.2 (se ZIGMonem 5.59.7) má okno **Contacts** (kontakty): procházení
+Od verze 1.4.2 (se ZIGMonem 5.60) má okno **Contacts** (kontakty): procházení
 kontaktů ze ZIGMonu, a když to správce povolí, i jejich přidávání, úpravy,
 mazání, import a export – stejně jako na stránce ZIGMonu. Viz „Kontakty“ níže.
 A každé okno si pamatuje svou velikost, polohu, zda bylo maximalizované a na
@@ -193,7 +193,7 @@ vše je ve výchozím stavu vypnuté). Se starším ZIGMonem se nic z toho neuk�
 Pravé tlačítko → **Contacts…**, v okně Messages tlačítko kontaktů (Ctrl+K), nebo
 na konverzaci pravé tlačítko → Open contact. K prohlížení stačí oprávnění klíče
 **Contacts** (ZIGMon 5.59.4), ke změnám je potřeba **Contacts: edit** (ZIGMon
-5.59.7: Settings → Messages → Desktop app → klíč → *Contacts: edit*; ve výchozím
+5.60: Settings → Messages → Desktop app → klíč → *Contacts: edit*; ve výchozím
 stavu vypnuté, a když ho zapnete, zapne se i *Contacts*). Bez něj je okno jen ke
 čtení a nahoře ztlumeně napíše, co v ZIGMonu zapnout – stejně jako řádky SMS
 v nabídce.

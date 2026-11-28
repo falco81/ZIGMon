@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 
 namespace ZigmonNotifier.Core;
 
-// ---- (1.4.2) the contacts changed from the app: ZIGMon 5.59.7, hello.sms.contacts_edit ----------
+// ---- (1.4.2) the contacts changed from the app: ZIGMon 5.60, hello.sms.contacts_edit ----------
 
 /// <summary>What an import does with each row: add, bring up to date, leave (the same), skip (with why).</summary>
 public enum ImportAction { Add, Update, Same, Skip }

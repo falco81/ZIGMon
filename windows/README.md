@@ -12,7 +12,7 @@ SMS comes in, with Reply; **Messages** lists the conversations and writes new
 SMS to the contacts kept in ZIGMon; and a **Stream Deck** key can make it show
 the latest SMS or open a new message. See "SMS and the Stream Deck" below.
 
-From 1.4.2 (with ZIGMon 5.59.7) a **Contacts** window looks through ZIGMon's
+From 1.4.2 (with ZIGMon 5.60) a **Contacts** window looks through ZIGMon's
 contacts and - where an administrator allows it - adds, changes, deletes,
 imports and exports them, as ZIGMon's own page does. See "Contacts" below.
 And every window remembers its size, its position, whether it was maximised
@@ -207,7 +207,7 @@ with an older ZIGMon (no `sms` in hello) every SMS feature stays hidden.
 Tray menu → **Contacts…**, or in Messages the contacts button (Ctrl+K), or a
 conversation's right-click → Open contact. Needs the key's **Contacts**
 permission to look (ZIGMon 5.59.4), and **Contacts: edit** to change anything
-(ZIGMon 5.59.7: Settings → Messages → Desktop app → the key → *Contacts: edit*,
+(ZIGMon 5.60: Settings → Messages → Desktop app → the key → *Contacts: edit*,
 off by default; switching it on switches *Contacts* on too). Without it the
 window is read-only and says, dimmed at the top, what to switch on - as the SMS
 rows of the tray menu do.
@@ -301,7 +301,7 @@ events of kind `sms` and of kind `deck` (key `sms`, what `last`|`compose`) in
 the wait; `GET do=sms&limit=N` (→ `/api/notifier/sms`), `GET do=contacts`
 (→ `/api/notifier/contacts`) and `POST do=sms-send` with
 `{"to": [...], "text": "...", "reply_to": "..."}` (→ `/api/notifier/sms/send`).
-1.4.2 adds (`PROTOCOL-SMS.md` section 2a, ZIGMon 5.59.7): `hello.sms.contacts_edit`;
+1.4.2 adds (`PROTOCOL-SMS.md` section 2a, ZIGMon 5.60): `hello.sms.contacts_edit`;
 `POST do=contacts-save` with `{"action": "save"|"delete"|"import", ...}`
 (→ `POST /api/notifier/contacts`) and `GET do=contacts-export&format=vcf|csv`
 (→ `/api/notifier/contacts/export`, a download).
