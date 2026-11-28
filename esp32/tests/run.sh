@@ -7,7 +7,8 @@
 #     (tests/vendor/mini_sha.h) instead of mbedTLS. They assert PROTOCOL.md section 7.
 #  2. A syntax check (g++ -fsyntax-only) of EVERY .cpp and the .ino of the sketch against the
 #     stub headers in tests/stubs/ (Arduino, ESP-IDF, mbedTLS, NimBLE-Arduino 1.4, ArduinoJson
-#     7). The stubs mirror the real signatures used, so most API mistakes are caught.
+#     7; 1.1.0: IRremoteESP8266 2.8, rc-switch 2.6, SmartRC-CC1101-Driver-Lib 2.5). The stubs mirror
+#     the real signatures used, so most API mistakes are caught.
 #
 # Usage: esp32/tests/run.sh            (needs only g++)
 set -euo pipefail
@@ -33,6 +34,11 @@ echo "== unit tests"
   "$sketch/core_authlogic.cpp" "$sketch/yeelock_proto.cpp" "$sketch/yeelock_codes.cpp" \
   "$sketch/core_otalogic.cpp" "$sketch/core_cfgschema.cpp" \
   -o "$out/unit"
+# (1.1.0) the ir and rf433 modules' portable parts: code storage, climate, the 433 MHz logic, pins
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
+  "$here/test_irrf.cpp" "$sketch/irrf_codes.cpp" "$sketch/irrf_logic.cpp" "$sketch/core_pins.cpp" \
+  "$sketch/led_logic.cpp" "$sketch/core_util.cpp" -o "$out/unit_irrf"
+"$out/unit_irrf"
 "$out/unit"
 
 echo
@@ -64,6 +70,10 @@ check "ESP32S3, no mbedTLS platform memory, no PSRAM stacks" $base -DCONFIG_IDF_
   -DSTUB_NO_MBEDTLS_PLATFORM_MEMORY=1 -DSTUB_NO_PSRAM_STACKS=1
 # (1.0.3) A core whose bootloader has ESP-IDF's app rollback (else the NVS-flag fallback is built).
 check "ESP32S3, bootloader app rollback" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DCONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=1
+# (1.1.0) Without the IR / 433 MHz libraries (GW_WITH_IR / GW_WITH_RF433 0), and with ESP32 defined
+# as the Arduino build defines it (IRrecv's constructor then takes the timer number).
+check "ESP32S3, without IRremoteESP8266 and rc-switch" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_WITH_IR=0 -DGW_WITH_RF433=0
+check "ESP32S3, ESP32 defined" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DESP32=1
 # The status LED on Arduino core 2.x / 3.0 (neopixelWrite), and a board that names its LED.
 check "ESP32S3, core 2.x (neopixelWrite)" $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
   -DESP_ARDUINO_VERSION_MAJOR=2 -DESP_ARDUINO_VERSION_MINOR=0

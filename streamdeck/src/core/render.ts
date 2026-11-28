@@ -338,6 +338,8 @@ export interface ThermoModel {
   unit: string;
   mode: string;
   heating: boolean;
+  /** (1.3.2) An air conditioner cooling (ZIGMon 5.60: an ESP32 gateway's climate in cool or dry). */
+  cooling?: boolean;
   min: number;
   max: number;
   online: boolean;
@@ -364,7 +366,8 @@ export function renderThermostat(m: ThermoModel, o: ClassicOpts = {}): string {
   const span = Math.max(0.5, m.max - m.min);
   const f = (v: number | null) => (v === null ? 0 : Math.max(0, Math.min(1, (v - m.min) / span)));
   const a0 = -135, a1 = 135;
-  const off = !m.heating && m.online ? o.offAccent : undefined;
+  const cool = !!m.cooling && !m.heating;
+  const off = !m.heating && !cool && m.online ? o.offAccent : undefined;
   const accent = m.heating ? heat : off ?? P.info;
   // (1.3) the arc is the gauge: its stroke at the gauge's size
   let body = ringEl(cx, cy, r, 9, (r, sw) => {
@@ -380,7 +383,7 @@ export function renderThermostat(m: ThermoModel, o: ClassicOpts = {}): string {
     const ang = ((a0 + (a1 - a0) * f(m.current) - 90) * Math.PI) / 180;
     body += `<circle cx="${n(cx + (r - 15) * Math.cos(ang))}" cy="${n(cy + (r - 15) * Math.sin(ang))}" r="2.6" fill="${P.dim}"/>`;
   }
-  if (i.icon) body += m.heating ? iconEl("flame", 62, 26, 20, heat, 2) : iconEl("thermo", 62, 26, 20, off ?? P.muted, 2);
+  if (i.icon) body += m.heating ? iconEl("flame", 62, 26, 20, heat, 2) : cool ? iconEl("snow", 62, 26, 20, P.info, 2) : iconEl("thermo", 62, 26, 20, off ?? P.muted, 2);
   const big = m.online ? fmtTemp(m.current) : "Offline";
   const bf = fitSized(T, "value", big, [34, 28, 22], 86, 750, roomAbove(80, i.icon ? 48 + ig(20) / 2 : 22));
   if (i.state) body += text(cx, 80, bf.text, { size: bf.size, weight: 750, fill: m.online ? P.text : P.crit, anchor: "middle", spacing: -0.5, role: "value" });
@@ -407,7 +410,7 @@ export function renderThermostat(m: ThermoModel, o: ClassicOpts = {}): string {
   if (bottom.length) body += mixLine(cx, 134, bottom, [13], 124, { weight: 600, fill: P.dim, anchor: "middle" }, T, (z) => z * CAPF.name).svg;
   body += badges({ hold: m.hold, allowed: m.allowed });
   const defs = `<linearGradient id="arc" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="${off ?? P.info}"/><stop offset="1" stop-color="${m.heating ? heat : off ?? P.water}"/></linearGradient>` + gdefs;
-  return keySvg(body, m.heating && m.online ? heat : undefined, defs, off);
+  return keySvg(body, m.heating && m.online ? heat : cool && m.online ? P.info : undefined, defs, off);
 }
 
 // ------------------------------------------------------------------ Dimmer / light
