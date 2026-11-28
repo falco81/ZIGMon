@@ -46,6 +46,11 @@ export const ACTIONS: { id: string; icon: string; accent: string; title: string;
   { id: "timer", icon: "stopwatch", accent: P.water, title: "Timer", line: "on for…" },
   { id: "room", icon: "sofa", accent: P.info, title: "Room", line: "at a glance" },
   { id: "sms", icon: "message", accent: A.indigo, title: "SMS", line: "messages" },
+  // (1.3.2) the Samsung TVs
+  { id: "tvpower", icon: "power", accent: P.purple, title: "TV Power", line: "on / off" },
+  { id: "tvkey", icon: "remote", accent: P.purple, title: "TV Key", line: "a remote key" },
+  { id: "tvapp", icon: "apps", accent: P.purple, title: "TV App", line: "start an app" },
+  { id: "tvremote", icon: "tv", accent: P.purple, title: "TV Remote", line: "volume · pad" },
 ];
 
 /** A plain stroke icon in a w x h box (action list 20, category 28): light strokes, no fill, as Stream Deck shows them. */

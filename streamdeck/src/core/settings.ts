@@ -3,6 +3,7 @@ import { cleanHex } from "./colour.js";
 import { cleanRecipient, NEW_KINDS } from "./kinds.js";
 import { sizesOf } from "./textsizes.js";
 import { normalizePin, type Pins } from "./tls.js";
+import { DIAL_PUSH, isAppId, isKeyCode, PAD_PLACES, TV_KINDS, TV_POWERS } from "./tv.js";
 
 /**
  * The plugin's global settings, kept by the Stream Deck app. The key itself is only ever
@@ -28,7 +29,7 @@ export interface GlobalSettings {
 
 export type SizeDefaults = Record<string, Record<string, number>>;
 /** (1.3) The action types (as the views name them) that may have default sizes. */
-export const ACTION_KINDS = ["control", "reading", "thermostat", "dimmer", "blinds", "scene", "status", ...NEW_KINDS, "computed"] as const;
+export const ACTION_KINDS = ["control", "reading", "thermostat", "dimmer", "blinds", "scene", "status", ...NEW_KINDS, "computed", ...TV_KINDS] as const;
 
 export function normalizeGlobal(raw: unknown): GlobalSettings {
   const o = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
@@ -135,6 +136,19 @@ export interface ActionSettings {
   sizeGraph?: number;
   sizeMeter?: number;
   sizeBar?: number;
+  /** (1.3.2) TV Power: what a press does - toggle (the default), on or off. */
+  tvPower?: string;
+  /** (1.3.2) TV Key: the key, a Samsung KEY_* code. */
+  tvKey?: string;
+  /** (1.3.2) TV Key / TV Remote: a volume or arrow key held down is sent again and again (on unless switched off). */
+  tvRepeat?: boolean;
+  /** (1.3.2) TV App: the app's id on the TV, and its name as it was when picked (the key says it while the TV is off). */
+  tvApp?: string;
+  tvAppName?: string;
+  /** (1.3.2) TV Remote on a key: its place on the d-pad, or the key beside it (volup, mute, home...). */
+  tvPad?: string;
+  /** (1.3.2) TV Remote on a dial: what a push does - mute (the default), OK, Home or Play. */
+  tvPush?: string;
 }
 
 export { cleanSize, cleanTextSize, ELEM_KEYS, elemScaleOf, SIZE_KEYS, sizesOf, TEXT_KEYS, TEXT_MAX, TEXT_MIN, TEXT_STEP, textScaleOf, textSizesOf } from "./textsizes.js";
@@ -240,6 +254,17 @@ export function normalizeAction(raw: unknown): ActionSettings {
   }
   const mute = finiteOrNull(o.muteMinutes);
   if (mute !== null && (MUTE_MINUTES as readonly number[]).includes(mute)) s.muteMinutes = mute;
+  // (1.3.2) the TV actions' own choices, each from its own list or shape
+  if (typeof o.tvPower === "string" && (TV_POWERS as readonly string[]).includes(o.tvPower)) s.tvPower = o.tvPower;
+  if (isKeyCode(o.tvKey)) s.tvKey = o.tvKey;
+  if (typeof o.tvRepeat === "boolean") s.tvRepeat = o.tvRepeat;
+  if (isAppId(o.tvApp)) {
+    s.tvApp = o.tvApp;
+    const an = cleanLabel(o.tvAppName);
+    if (an) s.tvAppName = an;
+  }
+  if (typeof o.tvPad === "string" && (PAD_PLACES as readonly string[]).includes(o.tvPad)) s.tvPad = o.tvPad;
+  if (typeof o.tvPush === "string" && (DIAL_PUSH as readonly string[]).includes(o.tvPush)) s.tvPush = o.tvPush;
   // (1.3) the sizes of the texts and the elements: 50-200 in steps of 5; 100, the default, is not kept
   Object.assign(s, sizesOf(o));
   return s;

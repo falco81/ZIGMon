@@ -973,6 +973,71 @@ the *reset view* button to return. The view survives the five-second
 refresh while it is zoomed. Nothing is re-fetched while panning. The tab icon is coloured by
 the overall verdict.
 
+## Samsung TVs
+
+ZIGMon controls Samsung Smart TVs from 2016 on (Tizen) over the local network - no cloud, no
+SmartThings, no extra software. Settings → Devices → **TVs**:
+
+- **Add TV** searches the network (SSDP, `urn:samsung.com:device:RemoteControlReceiver:1`) and
+  lists every TV that answers, or takes an address. ZIGMon reads `http://<tv>:8001/api/v2/`: the
+  name, the model, the MAC address, `PowerState` and whether the TV hands out tokens.
+- **Pair** opens the TV's remote-control websocket (`wss://<tv>:8002/api/v2/channels/samsung.remote.control`,
+  named "ZIGMon"). The TV asks on its screen whether to allow it; the page says *Allow on the TV
+  now…* and waits (40 s). The token the TV gives is kept as a secret - shown only as "set" and
+  its last two characters, never logged, never in an export, an answer or a deck - and the TV's
+  self-signed certificate is pinned (its SHA-256). A TV that later shows **another certificate**
+  raises a critical security event and gets nothing more until it is paired again (a factory
+  reset or a new main board does that; if you do not know why, something may be in between).
+  **Re-pair** asks again with the token (a TV that still knows it lets ZIGMon in at once);
+  Deny on the TV, and nobody answering, are said as such.
+- **Apps**: the TV's installed apps (`ed.installedApp.get`); a star makes one a favourite - the
+  favourites are the buttons on the TV's card, the first ones a Stream Deck offers and the apps
+  the editors list.
+- **Wake-on-LAN**: power on sends the magic packet with the TV's MAC (read from the TV while it
+  is on, or typed) to the broadcast address - 255.255.255.255, or the network's own
+  (192.168.1.255) - three times, and again each second until the TV answers. The TV must allow it:
+  *Settings → General → Network → Expert settings → Power on with mobile*. Power off is the TV's
+  power key, sent only while it is on.
+- Rename, switch it off in ZIGMon (left alone), remove (its token forgotten, its history kept).
+
+ZIGMon keeps **one websocket per TV** while the TV is on, opened again with a backoff when it
+drops; it looks at the power at a gentle pace (every 12 s): `on` or `standby` as the TV says it,
+`off` when it does not answer. The app in front is asked of the favourites (`/api/v2/applications/<id>`,
+`visible`). Everything is the standard library: the websocket client is ZIGMon's own few lines.
+
+Each TV is a **device of the house** (`tv:<id>`, source `tv`): its power is in the history
+(`state` ON / OFF, `power` on / standby / off, `app`), so a rule can watch it. Its **card** on the
+grid shows the power in colour, the app in front and a power button, a small remote - the d-pad,
+the volume −, mute and +, back, home and source - and the favourite apps; the volume and the
+arrows repeat while held. **The whole remote** opens in a sheet: numbers, the colour keys, the
+media keys, the channel, guide, info, tools, subtitles, the apps and a box that types text where
+the TV asks for it. The remote is an operator's (`POST /api/tv/command`); Settings is an
+administrator's (`/api/tv`, always locked).
+
+Rules, scenes, sequences, buttons, presence triggers, SMS commands and scripts target a TV like
+anything else, with these actions:
+
+| `do` | what it does |
+|---|---|
+| `on`, `off`, `toggle`, `power:on`, `power:off`, `power:toggle` | Wake-on-LAN / the power key |
+| `key:KEY_VOLUP` (any `KEY_*`), `key:KEY_POWER@2` | one key; `@seconds` holds it (Press, then Release) |
+| `app:Netflix` | an app by its name or its id (`ed.apps.launch`, or the HTTP API) |
+| `volume:up`, `volume:down`, `volume:mute`, `channel:up`, `channel:down` | the usual keys |
+
+In a script: `on Living room TV`, `Living room TV.key(KEY_HOME)`, `Living room TV.launch(YouTube)`,
+`Living room TV.volume(down)`, `{Living room TV.power}`, `{Living room TV.app}`.
+
+**Stream Deck**: each TV is an item under the new capability **`tv`** - off until granted (every
+TV, or one by name, with hold to confirm if wanted), like the others; the plugin's four TV
+actions (TV Power, TV Key, TV App, TV Remote, plugin 1.3.2) use it. Its catalogue item
+(`kind: "tv"`, `on`, the app in front, `tv.apps`) takes `key` (value `KEY_*`), `app` (value an
+app id), `power` (`on` / `off` / `toggle`) and `volume` (`up` / `down` / `mute`); a key, volume or
+channel press writes no event, so a held volume key does not flood them. ZIGMon's hello says
+`tv` when it has TVs.
+
+*Tested against a fake TV (`test/mocktv.py`: the same API, TLS, prompt, token and Wake-on-LAN);
+not yet against a real one.*
+
 ## Rooms and heating
 
 **A room is a name and the things in it.** Under Control → Automation, make

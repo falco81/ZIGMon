@@ -141,6 +141,14 @@ function summaryKey(s: Summary, o: ClassicOpts, mini: (i: Info, c: string, m: Mi
 
 export function renderExtra(s: Summary, o: ClassicOpts = {}): string {
   switch (s.kind) {
+    // (1.3.2) the TV actions
+    case "tvremote":
+      if (s.x.ring === true) return padKey(s, o);
+      return summaryKey(s, o, (i, c, m) => tvMini(s, o, i, c, m));
+    case "tvpower":
+    case "tvkey":
+    case "tvapp":
+      return summaryKey(s, o, (i, c, m) => tvMini(s, o, i, c, m));
     case "power":
       return powerKey(s, o);
     case "away":
@@ -213,6 +221,63 @@ export function renderExtra(s: Summary, o: ClassicOpts = {}): string {
         return barEl(m.x, 46, m.w, 8, (y, h) => rect(m.x, y, m.w, h, h / 2, s.active ? c : P.line) + rect(m.x, y, Math.max(h, m.w * f), h, h / 2, s.offAccent && !s.active ? s.offAccent : P.ok));
       }, s.active ? P.text : undefined);
   }
+}
+
+/** (1.3.2) Beside a TV key's tile: the TV's power as a small screen, lit while it is on, and what it says. */
+function tvMini(s: Summary, o: ClassicOpts, i: Info, c: string, m: Mini): string {
+  const on = s.x.power === "on";
+  const z = sized(o.ts ?? ONE, "mode", 11.5, 14);
+  let out = "";
+  if (i.graph) {
+    // the TV itself, small: a screen and its foot
+    const w = Math.min(28, m.w), h = Math.round(w * 0.62);
+    out += rect(m.x, 37, w, h, 3, on ? c : P.panel2, `fill-opacity="${on ? 0.25 : 1}" stroke="${on ? c : P.muted}" stroke-width="1.6"`)
+      + rect(m.x + w / 2 - 4, 37 + h + 2, 8, 2, 1, on ? c : P.muted);
+  }
+  // the power is the small TV's light (and the detail line says it): only a chosen press is said beside it
+  const word = s.mode;
+  if (i.mode && word) {
+    const dx = i.graph ? Math.min(28, m.w) + 6 : 0;
+    out += text(m.x + dx, i.graph ? 50 : 55, fit(word, z, m.w - dx, 700), { size: z, weight: 700, fill: on ? c : P.muted, role: "mode" });
+  }
+  return out;
+}
+
+/** (1.3.2) TV Remote on a key, a place of the d-pad: the pad's ring, the place lit, its arrow in it. Five keys in a cross make one pad. */
+function padKey(s: Summary, o: ClassicOpts): string {
+  const i = o.info ?? SHOW;
+  const T = o.ts ?? ONE;
+  const c = toneColour(s);
+  const lit = s.active && s.online;
+  const place = String(s.x.pad || "ok");
+  const cx = 72, cy = 62, r = 42, ri = 17;
+  const ink = s.online ? c : P.crit;
+  let body = "";
+  if (i.icon) {
+    // the ring, its four quarters, the chosen one in its colour
+    const q: Record<string, number> = { up: 0, right: 90, down: 180, left: 270 };
+    const sw = 22;
+    let ring = `<circle cx="${cx}" cy="${cy}" r="${r - sw / 2}" fill="none" stroke="${P.panel2}" stroke-width="${sw}"/>`;
+    ring += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${P.line}" stroke-width="1.5"/>`;
+    if (place in q) {
+      const a = q[place]!;
+      ring += `<path d="${arcPath(cx, cy, r - sw / 2, a - 42, a + 42)}" fill="none" stroke="${ink}" stroke-opacity="${lit ? 0.9 : 0.5}" stroke-width="${sw}"/>`;
+    }
+    ring += `<circle cx="${cx}" cy="${cy}" r="${ri}" fill="${place === "ok" ? ink : P.panel}" fill-opacity="${place === "ok" ? (lit ? 0.9 : 0.5) : 1}" stroke="${place === "ok" ? ink : P.line}" stroke-width="1.5"/>`;
+    // the arrows of the other places, quietly; the chosen one bright
+    const arrow = (dir: string, x: number, y: number) => {
+      const on = dir === place;
+      const name = dir === "up" ? "up" : dir === "down" ? "down" : dir === "left" ? "left" : "right";
+      return icon(name, x - 8, y - 8, 16, on ? (lit ? P.bg : P.text) : P.muted, on ? 2.6 : 2);
+    };
+    ring += arrow("up", cx, cy - r + 11) + arrow("down", cx, cy + r - 11) + arrow("left", cx - r + 11, cy) + arrow("right", cx + r - 11, cy);
+    ring += place === "ok" ? text(cx, cy + 4.5, "OK", { size: 12.5, weight: 800, fill: lit ? P.bg : P.text, anchor: "middle" }) : "";
+    body += scaled("icon", ring, { x: cx - r, y: cy - r, w: 2 * r, h: 2 * r }, { max: 1.25 });
+  }
+  body += badges(s, i).svg;
+  if (i.state && !s.online) body += text(cx, 128, "Offline", { size: sized(T, "value", 15, 20), weight: 750, fill: P.crit, anchor: "middle", role: "value" });
+  else body += footName(s, o, i, 132);
+  return keySvg(body, lit ? s.accent : undefined, "", !lit && s.online && s.offAccent ? s.offAccent : undefined);
 }
 
 /** A battery drawn lying down, filled to its level. */
