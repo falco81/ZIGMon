@@ -378,3 +378,67 @@ every web UI call; not part of the ZIGMon API):
   Nothing is stored; the user sets the pin they saw blink.
 - The CLI's `led red find` does the same and prints each GPIO as it is tried, then: "If none lit
   it, the red LED is the power LED and cannot be switched."
+
+## 10. Firmware updates and remote configuration (firmware 1.0.3, ZIGMon 5.59.6, additive)
+
+### 10.1 The firmware marker
+
+Every firmware image embeds one marker string in its rodata, kept by the linker:
+
+```
+ZGWFW1|<version>|<chip>|<protocol>|<build unix>|
+```
+
+For example, `ZGWFW1|1.0.3|esp32s3|1|1764400000|`.
+
+- `chip` is `esp32`, `esp32s3` or `esp32c3`.
+- ZIGMon and the gateway find the marker by scanning the `.bin`, which is the app image that
+  Arduino IDE's *Sketch → Export Compiled Binary* writes as `ZigmonGateway.ino.bin`.
+- An image without the marker, for another chip, or not starting with the ESP app-image magic
+  0xE9, is refused.
+
+### 10.2 Updating (OTA)
+
+The gateway writes the image to the inactive OTA partition (`esp_ota_begin` / `write` /
+`end`) and checks the SHA-256 of the whole image against the one announced. Only then does it
+set the boot partition and reboot.
+
+**Rollback:**
+- The new image boots in pending-verify state.
+- It marks itself valid (`esp_ota_mark_app_valid_cancel_rollback`) once Wi-Fi is up and its
+  HTTPS server runs, or, if it is paired, once ZIGMon has made a signed request.
+- If neither happens within 120 s, it reboots into the previous image.
+- This works even where the bootloader has no rollback support, through an NVS flag and
+  `esp_ota_set_boot_partition` of the previous partition.
+
+Signed API, at no more than 1 MB/min, and refused while a BLE job runs:
+
+| Method, path | Body / answer |
+|---|---|
+| `GET /zigmon/v1/firmware` | `{"running":{"version","chip","build","partition"},"other":{"version","build","valid":bool}\|null,"state":"idle"\|"receiving"\|"verifying"\|"rebooting"\|"pending_verify","progress":0-100,"offer":[...],"request":{...}\|null}` |
+| `POST /zigmon/v1/firmware/begin` | `{"size":n,"sha256":"64 hex","version":"x.y.z","downgrade":bool}` → `{"ok":true,"chunk":16384}`; 409 when busy; 400 when the chip or size is wrong. `downgrade` must be true when the version is lower than the running one. |
+| `POST /zigmon/v1/firmware/chunk?offset=N` | the raw bytes (≤ chunk), signed like any body → `{"ok":true,"received":n}`. Chunks come in order. A wrong offset gives 409 with `{"expect":n}`. |
+| `POST /zigmon/v1/firmware/finish` | `{}` → verifies the SHA-256 and the marker, then answers `{"ok":true,"rebooting":true}` and reboots about 1 s later; or 400 with the reason. |
+| `POST /zigmon/v1/firmware/abort` | `{}` → abandons the update. |
+| `POST /zigmon/v1/firmware/rollback` | `{}` → boots the other partition if it holds a valid image, and reboots. |
+| `POST /zigmon/v1/firmware/offer` | `{"versions":[{"version","chip","build","notes","size","sha256"}]}` (≤ 20) → kept in RAM and shown on the gateway's web UI. ZIGMon sends it after each hello and whenever its repository changes. |
+
+**Install requests from the gateway's own web UI:**
+- The admin clicks Install on an offered version.
+- The gateway puts `request: {"version","at","by":"web"}` into its firmware state and emits an
+  event `what:"fw_request"`.
+- ZIGMon, if it allows install requests from gateways, runs the update as if started from
+  ZIGMon, and logs that it was asked by the gateway.
+
+**The web UI's own manual upload** (System → Firmware, admin session plus CSRF) streams to the
+same OTA writer, with the same marker, SHA-256 and rollback rules.
+
+### 10.3 Remote configuration
+
+| Method, path | Body / answer |
+|---|---|
+| `GET /zigmon/v1/config` | `{"sections":[{"id","title","fields":[{"key","label","type":"text"\|"number"\|"bool"\|"select"\|"ip"\|"secret"\|"list","value","options","min","max","help","secret_set":bool,"secret_hint":"..ab"}]}]}`. It covers `net` (address/DNS/radio), `time`, `led`, every module's settings and `system` (name, hostname, log level). A secret's `value` is never sent. |
+| `POST /zigmon/v1/config` | `{"section":"net","values":{...},"safe":true}` → validated with the same validators as the web UI and the CLI. The answer is `{"ok":true,"applied":{...},"pending":{"revert_in":60}\|null}`, or 400 `{"errors":{"key":"why"}}`. Network changes always go through the safe apply (section 8 of the network page). Secrets are write-only. |
+| `POST /zigmon/v1/system` | `{"action":"reboot"\|"ntp_sync"\|"factory_reset","confirm":"<gateway id>"}` → `factory_reset` needs `confirm` equal to the gateway id, answers, then wipes and reboots. |
+| `POST /zigmon/v1/password` | `{"password":"..."}` (8-64 characters), or `{"generate":true}` → `{"ok":true,"password":"…"}`, given only for generate. Stored as PBKDF2; all web sessions are ended and the lockout cleared. |
+| `GET /zigmon/v1/log?lines=200` | the log tail, already free of secrets. |
