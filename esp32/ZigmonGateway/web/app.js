@@ -942,7 +942,7 @@
     const m = d.module, sc = d.schema || {}, col = sc.collection;
     const mod = S.modules.find((x) => x.id === id) || {};
     const ov = mod.overview || {};
-    setTitle(m.name, badge('v' + m.version, 'plain'));
+    setTitle(m.name, badge('module v' + m.version, 'plain'));
     const ctx = { id, d, col, token, cards: h('div.grid') };
 
     if (col) {
@@ -950,7 +950,6 @@
       const right = [addBtn];
       if (col.import) right.unshift(h('button.hide-phone', { onclick: () => itemSheet(ctx, null, 'import') }, icon('cloud'), 'Import'));
       add(page, section(col.title || 'Items', right));
-      if (ov.text && d.items.length) add(page, h('div.dim.small', { style: 'margin:-4px 0 12px' }, ov.text));
       page.appendChild(ctx.cards);
       drawItems(ctx);
     } else {
@@ -1039,7 +1038,7 @@
     let lastEl = null;
     if (last) {
       lastEl = h('div.last.' + (last.ok ? 'ok' : 'bad'), h('span', { style: 'color:' + (last.ok ? 'var(--ok)' : 'var(--crit)') }, last.ok ? '✓' : '✕'),
-        h('div', h('b', cap(last.action)), ' ', last.msg ? '- ' + last.msg : '', h('span.dim', last.at ? '  · ' + ago(last.at) : '')));
+        h('div', { title: cap(last.action) + (last.msg ? ' - ' + last.msg : '') }, h('b', cap(last.action)), ' ', last.msg ? '- ' + last.msg : '', h('span.dim', last.at ? '  · ' + ago(last.at) : '')));
     }
     const problem = st.problem || (last && !last.ok && last.problem);
     const card = h('div.card.ent',
@@ -1049,7 +1048,7 @@
       meta.childNodes.length ? meta : null,
       problem && PROBLEM[problem] ? banner(problem === 'wrong_key' ? 'crit' : 'warn', problem === 'wrong_key' ? 'key' : 'alert', PROBLEM[problem]) : null,
       nActs ? acts : null,
-      lastEl,
+      lastEl || (nActs ? h('div.last.none', h('span', '·'), h('div', 'No action yet')) : null),
       item ? h('div.ent-foot',
         ctx.col.check ? h('button.small.ghost', { disabled: busy, title: ctx.col.check.hint, onclick: (ev) => checkItem(ctx, item, ev.currentTarget) }, icon('check'), ctx.col.check.label || 'Check') : null,
         h('button.small.ghost', { onclick: () => itemSheet(ctx, item, 'hand') }, icon('edit'), 'Edit'),
