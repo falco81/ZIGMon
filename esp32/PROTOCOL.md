@@ -1,4 +1,4 @@
-# ZIGMon ESP32 Gateway: the contract (protocol v1, ZIGMon 5.59.4, firmware 1.0.1)
+# ZIGMon ESP32 Gateway: the contract (protocol v1, ZIGMon 5.59.4, firmware 1.0.2)
 
 This is the contract between the firmware (`esp32/ZigmonGateway/`, an Arduino IDE sketch) and
 ZIGMon (`zigmon.py`, `web/index.php`). Both sides build from this document and test against the
@@ -100,6 +100,8 @@ contact, an IR blaster, a sensor) needs no change in ZIGMon to be shown and cont
 | `fingerprint` | the certificate SHA-256 |
 | `pair` / `unpair` | shows a pairing code / forgets ZIGMon |
 | `time [unix]` | shows or sets the clock |
+| `net ...` | network and time settings and network tests (firmware 1.0.2; see README section 8b) |
+| `mem` | memory: internal RAM, PSRAM, the mbedTLS allocator, task stacks (firmware 1.0.2) |
 | `modules` | each module, its version and its entities |
 | `<module> ...` | the module's own commands, e.g. `yeelock list`, `yeelock add <name> <SN> <signkeyhex>`, `yeelock del <id>`, `yeelock scan`, `yeelock do <id> open\|unlock\|lock\|battery` |
 | `led info\|off\|status\|manual`, `led pin <n>`, `led bright <n>`, `led color <name>`, `led test [colour]` | the Status LED (section 9.2, firmware 1.0.1) |
@@ -116,12 +118,17 @@ info `#58A6FF`), and no external resources.
 
 Pages:
 - **Overview:** Wi-Fi, time, ZIGMon pairing, the modules' cards.
-- **Wi-Fi:** scan, choose, password, static IP.
+- **Wi-Fi:** scan, choose, password.
+- **Network** (firmware 1.0.2): DHCP or static IP, DNS automatic or manual (also with DHCP),
+  hostname, TX power, power save, the :80 redirect; NTP servers, interval, sync now, the POSIX
+  time zone, date and clock formats; network tests (DNS, TCP, HTTPS, NTP, ping). Wi-Fi, address,
+  DNS and TX power changes are tried and reverted after 60 s unless the gateway is connected
+  again (safe apply). Not part of the ZIGMon API in protocol v1.
 - **ZIGMon:** pair (shows the code big, with a countdown), the fingerprint, unpair.
 - **Modules:** each module's own page. Every module describes its settings as a small schema,
   so the UI draws forms generically.
-- **System:** firmware, change password, hostname, reboot, factory reset (typed confirmation),
-  and the log tail.
+- **System:** firmware, memory (internal RAM, PSRAM, task stacks; firmware 1.0.2), change
+  password, hostname, reboot, factory reset (typed confirmation), and the log tail.
 
 The Yeelock page:
 - the locks, each with its name, S/N, key set/unset (last 2), battery, last action and result,
