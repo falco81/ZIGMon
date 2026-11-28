@@ -10534,6 +10534,8 @@ def esp_clean_item_fields(raw):
         key = str(f.get('key') or '')
         if not ESP_CFG_KEY_RE.match(key) or any(x['key'] == key for x in out):
             continue
+        if f.get('type') == 'secret' or ESP_SECRETISH_RE.search(key):
+            continue                    # never a secret in an item: not shown, not sent back
         kind = f.get('type') if f.get('type') in ESP_CFG_ITEM_TYPES else 'text'
         one = {'key': key, 'label': esp_words(f.get('label') or key.replace('_', ' ').capitalize(), 40) or key,
                'type': kind, 'help': esp_words(f.get('help') or '', 160), 'readonly': f.get('readonly') is True}
@@ -11222,8 +11224,9 @@ class EspGateways(object):
                         exposes[k] = {'label': 'Mode %s' % o}
             if e['type'] == 'lock' and 'locked' not in exposes:
                 exposes['locked'] = {'label': 'Locked'}
-            exposes['busy'] = {'label': 'Busy'}
-            exposes['last_result'] = {'label': 'Last result'}
+            if e.get('actions'):
+                exposes['busy'] = {'label': 'Busy'}
+                exposes['last_result'] = {'label': 'Last result'}
             self.store.upsert_device({'id': dev_id, 'name': e['name'], 'source': 'esp',
                                       'kind': e['type'].replace('_', ' ').capitalize(),
                                       'vendor': row.get('name') or 'ESP32 gateway',
@@ -11528,7 +11531,10 @@ class EspGateways(object):
             # (5.60) a BLE tag a person carries: who is home is looked at again
             self._esp_presence_maybe(dev_id, (before.get('value'), before.get('available')),
                                      (st['value'], st['available']))
-        payload = {'state': st['value'], 'busy': st['busy']}
+        payload = {'state': st['value']}
+        if ent.get('actions'):
+            # (5.60) busy only of what can be asked to do something: a thermometer's history has no "Busy"
+            payload['busy'] = st['busy']
         for k, v in st['attrs'].items():
             payload[k] = v
         # (5.59.4) a lock's state as yes/no as well: the words are not a number, so "locked" is what
