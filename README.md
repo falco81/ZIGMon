@@ -2083,7 +2083,15 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.59.5**
+Current version: **5.59.6**
+
+5.59.6 — ESP32 gateways: firmware updates and remote configuration from ZIGMon (firmware 1.0.3); ZIGMon for Stream Deck 1.3.1.
+
+- **Firmware updates for ESP32 gateways.** Settings → Devices → ESP32 gateways → Firmware keeps a repository of gateway firmware: upload the `ZigmonGateway.ino.bin` that Arduino IDE's *Sketch → Export Compiled Binary* writes, and ZIGMon reads its version, chip and build from the marker inside it (anything else is refused). **Update…** installs a version on one gateway, a few or all with an older one, one after the other, with live progress, a cancel, and a confirm for a downgrade. The gateway writes it to its second partition, checks its SHA-256, and boots it on trial: if the new firmware does not report healthy within two minutes it goes back to the previous one by itself, and ZIGMon says so. Roll back, an *Update available* badge, install requests from the gateway's own page and automatic updates in a time window (both off by default) are there too. Gateways on firmware 1.0.2 or older need 1.0.3 flashed by USB once.
+- **Remote configuration.** Each gateway's **Configure** dialog is drawn from what the gateway describes: network (with its safe apply), time, the status LED, its modules and the system. Secrets are write-only. A section can be applied to several gateways, and saved as a template without secrets. Actions: reboot, time sync, identify, log, **reset the gateway's web password** (typed or generated and shown once) and factory reset (confirmed by typing its name).
+- **ESP32 gateway firmware 1.0.3** (`esp32/ZigmonGateway`): the above, plus a Firmware page on the gateway (both partitions, ZIGMon's offered versions with Install, a drag-and-drop upload, the trial with *Keep this version* / *Roll back now*), and since 1.0.2: mbedTLS in PSRAM (the `-0x7F00` TLS failures), a Network page (DHCP or static, DNS, NTP by name or IP, time zone and formats, TX power, network tests, safe apply), a cleaner layout of every page, a second GPIO LED with a pin finder, lock cards of one size that never say "unknown", and a lock's state as it happens (an Open shows Unlocked, then Locked).
+- **Locks on the Stream Deck:** the administrator's *Hold to confirm* for locks is obeyed (it comes on for them); a lock key says Locked / Unlocked.
+- **ZIGMon for Stream Deck 1.3.1** (updates itself): the size of each element too (icon, badges, graph, gauge, level bar) beside the text sizes, per key or per action type; Locked / Unlocked on lock keys; tidier spacing in the SMS and Timer settings.
 
 5.59.5 — ZIGMon Notifier 1.4.1 (SMS always in the menu, right-click menus, delete, pop-ups that close by themselves), scenes that toggle have a state on the Stream Deck, and no locks strip on the Overview.
 
