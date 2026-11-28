@@ -435,8 +435,9 @@ Two modules, **both off by default**: while off, no pin is touched, no task or r
 memory is taken, and they have no entities (ZIGMon sees them in `describe` as
 `"enabled": false`). Switch one on with the toggle on its page, `ir on` / `rf433 on` in the CLI,
 or from ZIGMon (its remote configuration: the `enabled` field). Everything below can be set the
-same three ways; ZIGMon's remote configuration also carries the AC units, the learned buttons
-and the 433 MHz codes as editable lists (one line each, see the field's help).
+same three ways; ZIGMon's remote configuration also carries the AC units (add, edit, remove)
+and the learned buttons and 433 MHz codes (rename, regroup, remove) as lists of objects
+(PROTOCOL.md 11.5/11.6).
 
 **Pins.** The gateway keeps a pin registry (PROTOCOL.md 11.4): every module records the GPIOs it
 uses, and a module refuses a pin another one holds ("GPIO 4 is used by ir (IR send)"), besides the
@@ -537,8 +538,7 @@ replayed and are not decoded). Keep a code as:
   a door contact, a doorbell button).
 
 Every new code received is also an `rf_received` event (PROTOCOL.md 11.5). Codes can be typed
-in too: `rf433 add lamp | Lamp | switch | 1:24:5393:350 | 1:24:5396:350`, or the list in ZIGMon's
-remote configuration.
+in too, in the CLI: `rf433 add lamp | Lamp | switch | 1:24:5393:350 | 1:24:5396:350`.
 
 ## 9. The serial CLI
 

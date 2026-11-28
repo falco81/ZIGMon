@@ -412,8 +412,8 @@ Dva moduly, **oba ve výchozím stavu vypnuté**: vypnutý modul nesahá na žá
 žádná úloha ani rádio, nezabírá paměť a nemá entity (ZIGMon ho v `describe` vidí jako
 `"enabled": false`). Zapnete ho přepínačem na jeho stránce, v konzoli `ir on` / `rf433 on`, nebo
 ze ZIGMonu (vzdálené nastavení, pole `enabled`). Vše níže jde nastavit těmito třemi cestami;
-vzdálené nastavení ZIGMonu navíc nese klimatizace, naučená tlačítka a kódy 433 MHz jako
-upravitelné seznamy (jeden řádek na položku, viz nápověda pole).
+vzdálené nastavení ZIGMonu navíc nese klimatizace (přidat, upravit, odebrat) a naučená tlačítka
+a kódy 433 MHz (přejmenovat, přeskupit, odebrat) jako seznamy objektů (PROTOCOL.md 11.5/11.6).
 
 **Piny.** Brána vede registr pinů (PROTOCOL.md 11.4): každý modul si zapíše GPIO, které používá,
 a modul odmítne pin, který drží jiný („GPIO 4 is used by ir (IR send)“) – navíc k obvyklým
@@ -513,9 +513,8 @@ vrat – zopakovat nejdou a nedekódují se). Kód uložíte jako:
 - **čidlo** – `binary_sensor`: **true po N sekund** od přijetí kódu (výchozí 5 s; PIR, dveřní
   kontakt, tlačítko zvonku).
 
-Každý nový přijatý kód je zároveň událost `rf_received` (PROTOCOL.md 11.5). Kódy lze i zapsat:
-`rf433 add lamp | Lampa | switch | 1:24:5393:350 | 1:24:5396:350`, nebo seznamem ve vzdáleném
-nastavení ZIGMonu.
+Každý nový přijatý kód je zároveň událost `rf_received` (PROTOCOL.md 11.5). Kódy lze i zapsat
+v konzoli: `rf433 add lamp | Lampa | switch | 1:24:5393:350 | 1:24:5396:350`.
 
 ## 9. Sériová konzole (CLI)
 
