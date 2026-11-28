@@ -65,7 +65,7 @@ code, .mono { font-family: var(--mono); font-size: .92em; }
 .nav a.on svg { color: var(--info); }
 .nav .sep { height: 1px; background: var(--line); margin: 8px 6px; }
 .nav .dot { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
-.nav .dot.ok { background: var(--ok); } .nav .dot.warn { background: var(--warn); } .nav .dot.crit { background: var(--crit); }
+.nav .dot.ok { background: var(--ok); } .nav .dot.info { background: var(--info); } .nav .dot.warn { background: var(--warn); } .nav .dot.crit { background: var(--crit); }
 .side-foot { margin-top: auto; padding: 10px; color: var(--dim); font-size: 12.5px; }
 .side-foot button { width: 100%; margin-top: 8px; }
 
@@ -426,6 +426,51 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 .gate .help { text-align: center; }
 .meter { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; margin: -8px 0 16px; }
 .meter i { display: block; height: 100%; width: 0; transition: width .25s, background .25s; }
+
+/* ---- (1.0.3) Firmware ------------------------------------------------------------------------------ */
+.fw-page > :not(.section) + :not(.section) { margin-top: var(--gap); }
+.fw-ver { font-size: 30px; font-weight: 700; letter-spacing: -.5px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.fw-ver.dim { color: var(--dim); }
+.fw-trial { border-color: rgba(210, 153, 34, .5); background: linear-gradient(135deg, rgba(210, 153, 34, .12), var(--panel) 60%); }
+.fw-trial-head { display: flex; gap: 16px; align-items: flex-start; }
+.fw-trial-ic { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; flex: none;
+  background: rgba(210, 153, 34, .16); color: var(--warn); }
+.fw-trial-ic svg { width: 22px; height: 22px; }
+.fw-trial .t, .fw-reboot .t { font-weight: 600; font-size: 16px; margin-bottom: 4px; }
+.fw-trial .help b { color: var(--text); font-variant-numeric: tabular-nums; }
+.fw-reboot { flex-direction: row; align-items: center; gap: 18px; padding: 26px var(--pad); }
+.fw-reboot .spin { width: 30px; height: 30px; }
+.fw-progress { border-color: rgba(88, 166, 255, .45); }
+.fw-bar { height: 10px; border-radius: 99px; background: var(--line); overflow: hidden; margin: 2px 0 12px; }
+.fw-bar i { display: block; height: 100%; border-radius: 99px; transition: width .3s var(--ease);
+  background: repeating-linear-gradient(-45deg, var(--info) 0 10px, #79b8ff 10px 20px); background-size: 28px 28px;
+  animation: fwstripes 1s linear infinite; }
+@keyframes fwstripes { to { background-position: 28px 0; } }
+.fw-sending { margin-top: var(--s4); }
+.fw-drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; text-align: center;
+  padding: 30px 16px; border: 2px dashed var(--line2); border-radius: 12px; cursor: pointer; background: var(--bg);
+  transition: border-color .15s, background .15s; }
+.fw-drop:hover, .fw-drop.over { border-color: var(--info); background: rgba(88, 166, 255, .06); }
+.fw-drop.off { opacity: .45; pointer-events: none; }
+.fw-drop svg { width: 34px; height: 34px; color: var(--info); margin-bottom: 6px; }
+.fw-drop .t { font-weight: 600; }
+.fw-drop .s { font-size: 13px; color: var(--dim); }
+.fw-detail > .banner { margin-top: var(--s4); }
+.fw-detail .kv dd { overflow-wrap: anywhere; }
+.fw-offer .item { align-items: flex-start; padding: 16px; }
+.fw-item-main { flex: 1; min-width: 0; }
+.fw-item .row { gap: 10px; flex-wrap: wrap; align-items: center; }
+.fw-item .t { font-size: 17px; }
+.fw-item > button { flex: none; margin-top: 2px; }
+.fw-notes { white-space: pre-line; color: #c3cad6; font-size: 13.5px; margin: 8px 0 6px; max-width: 80ch; }
+.fw-req { align-items: center; margin-bottom: var(--s3); }
+.fw-req > div { flex: 1; }
+.fw-req .help { margin-top: 2px; }
+.fw-page .help code { overflow-wrap: anywhere; }
+@media (max-width: 820px) {
+  .fw-offer .item { flex-direction: column; }
+  .fw-item > button { width: 100%; }
+}
 
 /* ---- sheet (dialog) ------------------------------------------------------------------------------- */
 .sheet { position: fixed; inset: 0; z-index: 30; background: rgba(1, 4, 9, .62); display: grid; place-items: center; padding: 20px; animation: fade .2s var(--ease); }

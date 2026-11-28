@@ -7,7 +7,12 @@ the UI in a browser and for the screenshots. Every name, serial number and key h
 state: "app" (logged in, default), "login", "setup", "empty" (logged in, no locks), "pairing",
 "lowmem" (the memory warning), "nettest-ok" (a passed test as the last result), "led2" (the
 Status LED in manual mode and a second LED on GPIO 2), "generic" (a demo module with a switch, a
-select and a number entity, to see the generic entity cards).
+select and a number entity, to see the generic entity cards); (1.0.3, the Firmware page) "fw-receiving"
+(ZIGMon sending an update), "fw-pending" (a new firmware on trial), "fw-request" (an install asked
+of ZIGMon), "fw-none" (nothing offered), "fw-nota" (no second app partition). An upload from the
+page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
+fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
+"restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down.
 Plain HTTP on 127.0.0.1 only; the real gateway serves the same files over HTTPS.
 """
 import json
@@ -16,8 +21,11 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import hashlib
 import os
 import re
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'test'))
+import mockesp  # noqa: E402  the marker and image checks, as ZIGMon's fake gateway has them
 WEB = Path(os.environ.get('WEB_DIR') or Path(__file__).resolve().parent.parent / 'ZigmonGateway' / 'web').resolve()
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 MODE = sys.argv[2] if len(sys.argv) > 2 else 'app'
@@ -124,11 +132,144 @@ CLOUD = [
     {'sn': 'TEST0006', 'name': 'Office desk', 'key': 'set (..e2)', 'has_key': True, 'known': False, 'in_range': False},
     {'sn': 'TEST0001', 'name': 'Front drawer', 'key': 'set (..3f)', 'has_key': True, 'known': True, 'in_range': True, 'rssi': -61},
 ]
-LOG = ['     2.1 I boot: ZIGMon Gateway 1.0.2 on esp32s3 (PSRAM found)', '     2.4 I cert: certificate loaded',
+LOG = ['     2.1 I boot: ZIGMon Gateway 1.0.3 on esp32s3 (PSRAM found)', '     2.4 I cert: certificate loaded',
        '     2.9 I modules: yeelock 1.0.0 started', '     3.0 I ble: NimBLE ready', '     4.8 I wifi: connected to "Home Wi-Fi", IP 192.168.1.50, RSSI -58 dBm',
        '     4.9 I mdns: zigmon-gw-d4e5f6.local', '    12.3 I auth: web login', '   340.2 I job: j5d6e7f8 yeelock.front open: ok - opened, locked again',
        '   902.7 W job: j1a2b3c4 yeelock.cabinet check: FAILED - reachable, but the sign key is WRONG (TX_SIGN_INVALID)',
        '   950.0 E yeelock: lock garage not found']
+
+
+# ---- (1.0.3) the Firmware page ----------------------------------------------------------------------
+FW_DELAY = float(os.environ.get('FW_CHUNK_DELAY') or 0)
+FW = {'running': {'version': '1.0.3', 'chip': 'esp32s3', 'build': NOW() - 3 * 86400, 'partition': 'app0', 'protocol': 1},
+      'other': {'version': '1.0.2', 'build': NOW() - 30 * 86400, 'valid': True, 'partition': 'app1'},
+      'state': 'idle', 'progress': 0, 'chunk': 16384, 'max_size': 3145728, 'rollback': 'nvs', 'update': None,
+      'last': {'ok': True, 'msg': 'firmware 1.0.3 confirmed (Wi-Fi and HTTPS are up)', 'at': NOW() - 3 * 86400 + 40},
+      'offer': [
+          {'version': '1.0.4', 'chip': 'esp32s3', 'build': NOW() - 86400, 'size': 1318912, 'sha256': '9f2c' + 'a1' * 30,
+           'notes': 'Firmware updates from ZIGMon: install, roll back, downgrade.\nRemote configuration of every setting.\n'
+                    'Fixes the second LED staying lit after Identify.'},
+          {'version': '1.0.3', 'chip': 'esp32s3', 'build': NOW() - 3 * 86400, 'size': 1306624, 'sha256': '41d0' + 'b7' * 30, 'notes': ''},
+          {'version': '1.0.2', 'chip': 'esp32s3', 'build': NOW() - 30 * 86400, 'size': 1271808, 'sha256': 'c3e9' + '5d' * 30,
+           'notes': 'Network page, memory diagnostics, the second LED.'},
+          {'version': '1.0.4', 'chip': 'esp32c3', 'build': NOW() - 86400, 'size': 1190000, 'sha256': '77aa' + '00' * 30, 'notes': ''}],
+      'request': None}
+FWX = {'data': bytearray(), 'want': '', 'until': 0.0, 'reboot_until': 0.0, 'next': None}
+if MODE == 'fw-receiving':
+    FW.update({'state': 'receiving', 'update': {'version': '1.0.4', 'size': 1318912, 'received': 606208, 'by': 'zigmon', 'downgrade': False},
+               'other': {'version': '', 'build': 0, 'valid': False, 'partition': 'app1'}})
+if MODE == 'fw-pending':
+    FW.update({'state': 'pending_verify', 'running': dict(FW['running'], version='1.0.4', build=NOW() - 86400, partition='app1'),
+               'other': {'version': '1.0.3', 'build': NOW() - 3 * 86400, 'valid': True, 'partition': 'app0'},
+               'last': {'ok': True, 'msg': 'firmware 1.0.4 installed from ZIGMon: restarting into it (on trial for 120 s)', 'at': NOW() - 30}})
+    FWX['until'] = time.time() + 87
+if MODE == 'fw-request':
+    FW['request'] = {'version': '1.0.4', 'at': NOW() - 25, 'by': 'web'}
+if MODE == 'fw-none':
+    FW['offer'] = []
+if MODE == 'fw-nota':
+    FW.update({'other': None, 'max_size': 0, 'offer': []})
+
+
+def fw_status():
+    now = time.time()
+    if FW['state'] == 'rebooting' and now >= FWX['reboot_until']:
+        nxt = FWX['next']
+        old = FW['running']
+        FW['other'] = {'version': old['version'], 'build': old['build'], 'valid': True, 'partition': old['partition']}
+        FW['running'] = dict(old, version=nxt['version'], build=nxt['build'], partition='app1' if old['partition'] == 'app0' else 'app0')
+        FW['state'], FW['update'] = 'pending_verify', None
+        FW['last'] = {'ok': True, 'msg': 'firmware %s installed from the web UI: restarting into it (on trial for 120 s)' % nxt['version'],
+                      'at': NOW()}
+        FWX['until'] = now + 120
+    if FW['state'] == 'pending_verify':
+        left = int(FWX['until'] - now)
+        if left <= 0:
+            FW['state'] = 'idle'
+            FW['last'] = {'ok': True, 'msg': 'firmware %s confirmed (Wi-Fi and HTTPS are up)' % FW['running']['version'], 'at': NOW()}
+        FW['pending_left'] = max(0, left)
+    if FW['state'] != 'pending_verify':
+        FW.pop('pending_left', None)
+    if FW['update']:
+        FW['progress'] = min(99, FW['update']['received'] * 100 // FW['update']['size'])
+    else:
+        FW['progress'] = 100 if FW['state'] != 'idle' else 0
+    return dict(FW, ok=True)
+
+
+def fw_api(p, body, raw=None, query=''):
+    """(status, answer) of /api/fw*, as the gateway (core_ota.cpp) answers."""
+    run = FW['running']
+    if p == '/fw':
+        return 200, fw_status()
+    if p == '/fw/begin':
+        if FW['state'] != 'idle':
+            return 409, {'ok': False, 'error': 'an update is already in progress (%s)' % FW['state']}
+        v, size = body.get('version'), body.get('size')
+        if mockesp.version_tuple(v) is None or not isinstance(size, int) or not 4096 <= size <= FW['max_size']:
+            return 400, {'ok': False, 'error': 'size or version not valid'}
+        if mockesp.version_tuple(v) < mockesp.version_tuple(run['version']) and not body.get('downgrade'):
+            return 400, {'ok': False, 'error': '%s is older than the running %s: a downgrade must be asked for' % (v, run['version']),
+                         'downgrade_required': True}
+        FW['state'] = 'receiving'
+        FW['update'] = {'version': v, 'size': size, 'received': 0, 'by': 'web', 'downgrade': bool(body.get('downgrade'))}
+        FW['request'] = None
+        FWX['data'], FWX['want'] = bytearray(), body.get('sha256', '')
+        return 200, {'ok': True, 'chunk': 16384}
+    if p == '/fw/chunk':
+        if FW['state'] != 'receiving':
+            return 409, {'ok': False, 'error': 'no update in progress: begin first'}
+        m = re.search(r'offset=(\d+)', query)
+        off = int(m.group(1)) if m else -1
+        if off != len(FWX['data']):
+            return 409, {'ok': False, 'error': 'wrong offset', 'expect': len(FWX['data'])}
+        if off == 0:
+            why = mockesp.image_problem(raw[:36], run['chip'])
+            if why:
+                FW['state'], FW['update'] = 'idle', None
+                return 400, {'ok': False, 'error': why}
+        time.sleep(FW_DELAY)
+        FWX['data'] += raw
+        FW['update']['received'] = len(FWX['data'])
+        return 200, {'ok': True, 'received': len(FWX['data'])}
+    if p == '/fw/finish':
+        mk = mockesp.find_marker(FWX['data'])
+        why = ('the SHA-256 of the image does not match the one announced' if hashlib.sha256(FWX['data']).hexdigest() != FWX['want'] else
+               'not a ZIGMon Gateway firmware (no ZGWFW1 marker in the image)' if not mk else '')
+        if why:
+            FW['state'], FW['update'] = 'idle', None
+            FW['last'] = {'ok': False, 'msg': 'update failed: ' + why, 'at': NOW()}
+            return 400, {'ok': False, 'error': why}
+        FW['state'] = 'rebooting'
+        FWX['next'], FWX['reboot_until'] = mk, time.time() + 6
+        return 200, {'ok': True, 'rebooting': True}
+    if p == '/fw/abort':
+        if FW['state'] == 'receiving':
+            FW['state'], FW['update'] = 'idle', None
+            FW['last'] = {'ok': False, 'msg': 'update abandoned: aborted (the web UI)', 'at': NOW()}
+        return 200, {'ok': True}
+    if p == '/fw/rollback':
+        oth = FW['other']
+        if not oth or not oth['valid']:
+            return 409, {'ok': False, 'error': 'the other partition holds no valid firmware'}
+        FW['state'] = 'rebooting'
+        FWX['next'], FWX['reboot_until'] = {'version': oth['version'], 'build': oth['build']}, time.time() + 6
+        return 200, {'ok': True, 'rebooting': True}
+    if p == '/fw/mark-valid':
+        if FW['state'] != 'pending_verify':
+            return 409, {'ok': False, 'error': 'nothing to confirm: the running firmware is not on trial'}
+        FW['state'] = 'idle'
+        FW['last'] = {'ok': True, 'msg': 'firmware %s confirmed (the web UI)' % run['version'], 'at': NOW()}
+        return 200, fw_status()
+    if p == '/fw/request':
+        if not any(o['version'] == body.get('version') and o['chip'] == run['chip'] for o in FW['offer']):
+            return 404, {'ok': False, 'error': 'ZIGMon does not offer that version for this chip'}
+        FW['request'] = {'version': body['version'], 'at': NOW(), 'by': 'web'}
+        return 200, fw_status()
+    if p == '/fw/request/cancel':
+        FW['request'] = None
+        return 200, fw_status()
+    return 404, {'ok': False, 'error': 'not found'}
 
 
 LED_MOD = {'id': 'led', 'name': 'Status LED', 'version': '1.0.0', 'icon': 'bolt',
@@ -269,21 +410,29 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get('Content-Length') or 0)
-        body = json.loads(self.rfile.read(n) or b'{}')
+        raw = self.rfile.read(n)
+        if self.path.startswith('/api/fw/chunk'):
+            return self.send(*fw_api('/fw/chunk', None, raw, self.path.partition('?')[2]))
+        body = json.loads(raw or b'{}')
         return self.api(self.path[4:].split('?')[0], body)
 
     def api(self, p, body):
+        if p == '/session' and FW['state'] == 'rebooting' and FWX['reboot_until'] - 4 < time.time() < FWX['reboot_until']:
+            return self.send(503, {'ok': False, 'error': 'restarting'})       # "away" while it restarts
+        if p == '/fw' or p.startswith('/fw/'):
+            return self.send(*fw_api(p, body or {}))
         if p == '/session':
+            fw_status()                                   # a restart may just have finished
             return self.send(200, {'ok': True, 'v': 1, 'password_set': MODE != 'setup', 'setup_open': True, 'setup_left': 540,
                                    'logged_in': MODE not in ('login', 'setup'), 'csrf': 'c' * 32, 'lockout': 0,
-                                   'name': 'Hall gateway', 'fw': '1.0.2', 'fmt': {'date': TIME['date'], 'h12': TIME['h12'], 'tz_off': TZ_OFF}})
+                                   'name': 'Hall gateway', 'fw': FW['running']['version'], 'fmt': {'date': TIME['date'], 'h12': TIME['h12'], 'tz_off': TZ_OFF}})
         if p in ('/login', '/setup'):
             return self.send(200, {'ok': True, 'csrf': 'c' * 32})
         if p == '/modules':
             return self.send(200, {'ok': True, 'modules': [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
                                    + ([DEMO_MOD] if MODE == 'generic' else [])})
         if p == '/overview':
-            return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': '1.0.2', 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True},
+            return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': FW['running']['version'], 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True},
                                    'wifi': {'configured': True, 'ssid': 'Home Wi-Fi', 'connected': True, 'ip': '192.168.1.50', 'rssi': -58, 'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True},
                                    'time': {'set': True, 'now': NOW()}, 'zigmon': {'paired': MODE != 'pairing', 'name': 'ZIGMon (home)'},
                                    'modules': [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
@@ -360,7 +509,7 @@ class H(BaseHTTPRequestHandler):
                                    'id': 'a1b2c3d4e5f6', 'ip': '192.168.1.50', 'hostname': 'zigmon-gw-d4e5f6',
                                    'pairing': {'active': active, 'code': '482913', 'expires_in': 512, 'locked_for': 0} if active else {'active': False, 'locked_for': 0}})
         if p == '/system':
-            return self.send(200, {'ok': True, 'fw': '1.0.2', 'model': 'esp32s3', 'cores': 2, 'revision': 2, 'flash': 16777216, 'psram': 8388608,
+            return self.send(200, {'ok': True, 'fw': FW['running']['version'], 'model': 'esp32s3', 'cores': 2, 'revision': 2, 'flash': 16777216, 'psram': 8388608,
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
                                    'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM})

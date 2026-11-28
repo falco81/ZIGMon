@@ -60,6 +60,7 @@
     globe: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20',
     gauge: 'M12 14l4-4M3.3 17a10 10 0 1 1 17.4 0M12 14h.01',
     play: 'M7 4v16l13-8z',
+    upload: 'M12 16V4M7 9l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
     chip: 'M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM9 9h6v6H9z',
   };
   function icon(name) {
@@ -266,7 +267,7 @@
     add(nav, [navLink('/', 'home', 'Overview'), navLink('/wifi', 'wifi', 'Wi-Fi'), navLink('/net', 'globe', 'Network'), navLink('/zigmon', 'link', 'ZIGMon'),
       h('div.sep'),
       S.modules.map((m) => navLink('/m/' + m.id, m.icon || 'box', shortName(m.name), (m.overview || {}).level)),
-      h('div.sep'), navLink('/system', 'cog', 'System')]);
+      h('div.sep'), navLink('/system', 'cog', 'System'), navLink('/firmware', 'upload', 'Firmware', S.fwDot)]);
     const foot = $('#sideFoot');
     foot.textContent = '';
     add(foot, [h('div', S.session ? S.session.name : ''), h('div', 'Firmware ' + (S.session ? S.session.fw : '')),
@@ -400,6 +401,11 @@
     if (g) g.remove();
     $('#app').hidden = false;
     try { S.modules = (await api('/modules')).modules || []; } catch (e) { S.modules = []; }
+    // (1.0.3) a dot on Firmware: on trial (warn), or ZIGMon offers a newer version (info)
+    try {
+      const f = await api('/fw'), run = f.running || {};
+      S.fwDot = f.state === 'pending_verify' ? 'warn' : (f.offer || []).some((o) => o.chip === run.chip && vcmp(o.version, run.version) > 0) ? 'info' : '';
+    } catch (e) { S.fwDot = ''; }
     drawNav();
     render();
   }
@@ -417,6 +423,7 @@
       else if (r.path === '/net') await networkPage(page, token);
       else if (r.path === '/zigmon') await zigmonPage(page, token);
       else if (r.path === '/system') await systemPage(page, token);
+      else if (r.path === '/firmware') await firmwarePage(page, token);
       else if (r.parts[0] === 'm' && r.parts[1]) await modulePage(page, r.parts[1], token);
       else { location.hash = '#/'; return; }
     } catch (e) {
@@ -898,7 +905,8 @@
     add(page, [h('div.grid.g3',
       h('div.card', h('h2', icon('chip'), 'Gateway', h('span.right', badge('v' + s.fw, 'plain'))), kv([['Model', s.model.toUpperCase() + ' rev ' + s.revision + ', ' + s.cores + ' core' + (s.cores > 1 ? 's' : '')],
         ['Flash', bytes(s.flash)], ['PSRAM', s.psram ? bytes(s.psram) : 'none'], ['Free heap', bytes(s.heap) + ' (min ' + bytes(s.heap_min) + ')'],
-        ['Up', dur(s.uptime)], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)]])),
+        ['Up', dur(s.uptime)], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)]]),
+        h('div.card-foot', h('a', { href: '#/firmware' }, 'Firmware and updates \u203a'))),
       memCard(s.mem || {}),
       h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)),
         h('div.help', { style: 'margin-top:12px' }, 'SHA-256 of the HTTPS certificate this gateway made for itself. Browsers and ZIGMon show the same when they ask; the CLI command ', h('code', 'fingerprint'), ' too.'),
@@ -947,6 +955,286 @@
         h('label.field', h('span', 'Type FACTORY RESET'), typed), h('label.field', h('span', 'Admin password'), pw),
         h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
     });
+  }
+
+  // ---- Firmware (1.0.3, PROTOCOL.md 10): the partitions, ZIGMon's offer, an upload, the trial --------------------
+  // The marker every image carries (10.1), found by scanning the file in the browser too.
+  const FW_MARK = /ZGWFW1\|([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})\|([a-z0-9]{3,11})\|([0-9]{1,3})\|([0-9]{1,10})\|/;
+  const CHIP_ID = { esp32: 0, esp32s2: 2, esp32c3: 5, esp32s3: 9, esp32c2: 12, esp32c6: 13 };
+  const CHIP_NAME = { esp32: 'ESP32', esp32s2: 'ESP32-S2', esp32c3: 'ESP32-C3', esp32s3: 'ESP32-S3', esp32c2: 'ESP32-C2', esp32c6: 'ESP32-C6' };
+  function vcmp(a, b) {
+    const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
+    for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0) ? -1 : 1;
+    return 0;
+  }
+  function chipName(c) { return CHIP_NAME[c] || String(c || '').toUpperCase(); }
+  function built(ts) { return ts ? fmtDate(ts) + ' ' + fmtTime(ts, false) : 'unknown'; }
+  // What a .bin is: its marker and whether the gateway would take it (the same checks as the gateway's).
+  function inspectImage(buf, chip) {
+    const out = { problems: [] };
+    if (buf.length < 36 || buf[0] !== 0xE9) out.problems.push('Not an ESP32 app image (it does not start with 0xE9). Use ZigmonGateway.ino.bin from Sketch › Export Compiled Binary.');
+    else {
+      const id = buf[12] | (buf[13] << 8);
+      const isChip = Object.keys(CHIP_ID).find((k) => CHIP_ID[k] === id);
+      if (id !== CHIP_ID[chip]) out.problems.push('The image is for the ' + (isChip ? chipName(isChip) : 'chip id ' + id) + '; this gateway is an ' + chipName(chip) + '.');
+      else if (!(buf[32] === 0x32 && buf[33] === 0x54 && buf[34] === 0xCD && buf[35] === 0xAB))
+        out.problems.push('This is a bootloader or a merged .bin, not the app. Use ZigmonGateway.ino.bin (not .merged.bin, .bootloader.bin or .partitions.bin).');
+    }
+    // latin1 keeps one character per byte, so the regular expression finds the marker anywhere
+    let text = '';
+    for (let i = 0; i < buf.length; i += 32768) text += String.fromCharCode.apply(null, buf.subarray(i, i + 32768));
+    const m = FW_MARK.exec(text);
+    if (!m) out.problems.push('No ZIGMon Gateway marker in it: this is not a ZIGMon Gateway firmware (or one older than 1.0.3).');
+    else {
+      out.version = m[1]; out.chip = m[2]; out.protocol = +m[3]; out.build = +m[4];
+      if (m[2] !== chip && !out.problems.length) out.problems.push('Built for the ' + chipName(m[2]) + '; this gateway is an ' + chipName(chip) + '.');
+    }
+    return out;
+  }
+  async function sha256Hex(buf) {
+    if (!(window.crypto && crypto.subtle)) throw new Error('this browser cannot compute SHA-256 here (it needs HTTPS)');
+    const d = new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
+    return Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  async function rawPost(path, bytes) {
+    let r;
+    try {
+      r = await fetch('/api' + path, { method: 'POST', credentials: 'same-origin', cache: 'no-store', body: bytes,
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Gw-Csrf': S.csrf || '1' } });
+    } catch (e) { throw new ApiError(0, { error: 'the gateway does not answer' }); }
+    let j = null;
+    try { j = await r.json(); } catch (e) { j = null; }
+    return { status: r.status, body: j || {} };
+  }
+  const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+
+  // The update as the browser sends it: begin, 16 KB chunks in order, finish (the gateway reboots).
+  async function sendImage(file, buf, info, sha, onProgress) {
+    const b = await api('/fw/begin', { size: buf.length, sha256: sha, version: info.version, chip: info.chip, downgrade: info.downgrade });
+    const chunk = b.chunk || 16384;
+    let off = 0, tries = 0;
+    S.fwSending = { size: buf.length, received: 0, version: info.version, cancel: false };
+    try {
+      while (off < buf.length) {
+        if (S.fwSending.cancel) { await api('/fw/abort', {}).catch(() => {}); throw new Error('upload cancelled'); }
+        const r = await rawPost('/fw/chunk?offset=' + off, buf.subarray(off, off + chunk));
+        if (r.status === 200) { off = r.body.received; tries = 0; }
+        else if (r.status === 409 && typeof r.body.expect === 'number') off = r.body.expect;        // an answer was lost
+        else if (r.status === 429) await sleep(1000 * (r.body.retry_in || 1));                        // BLE busy: wait
+        else if (r.status === 0 || r.status >= 500) { if (++tries > 4) throw new Error(r.body.error || 'the gateway stopped answering'); await sleep(1500); }
+        else throw new ApiError(r.status, r.body);
+        S.fwSending.received = off;
+        onProgress(off, buf.length);
+      }
+      onProgress(buf.length, buf.length, true);
+      await api('/fw/finish', {});
+    } finally {
+      S.fwSending = null;
+    }
+  }
+
+  // After a reboot: wait for the gateway to answer again, then reload the page (a new login: sessions
+  // live in RAM). The page says what is going on meanwhile.
+  function awaitReboot(what) {
+    stopPoll();
+    const started = Date.now();
+    let wentAway = false;
+    const card = h('div.card.fw-reboot', h('div.spin'), h('div', h('div.t', 'Restarting…'),
+      h('div.help', what + ' The page reloads by itself once the gateway is back (usually 10-20 s); log in again then.')));
+    const view = $('#view');
+    view.textContent = '';
+    view.appendChild(h('div', card));
+    setTitle('Firmware', badge('Restarting', 'info'));
+    const tick = async () => {
+      let up = false;
+      try { const r = await fetch('/api/session', { cache: 'no-store', credentials: 'same-origin' }); up = r.ok; } catch (e) { up = false; }
+      if (!up) wentAway = true;
+      if (up && (wentAway || Date.now() - started > 20000)) { location.hash = '#/firmware'; location.reload(); return; }
+      if (Date.now() - started > 180000) { add(card, banner('warn', 'alert', 'The gateway has not come back in 3 minutes. Check its power and the serial console (fw).')); return; }
+      setTimeout(tick, 2000);
+    };
+    setTimeout(tick, 3000);
+  }
+
+  function fwStateBadge(f, newer) {
+    if (f.state === 'pending_verify') return badge('On trial', 'warn');
+    if (f.state === 'receiving' || f.state === 'verifying') return badge('Updating', 'info');
+    if (f.state === 'rebooting') return badge('Restarting', 'info');
+    if (newer) return badge('Update available', 'info');
+    return badge('Up to date', 'ok');
+  }
+
+  async function firmwarePage(page, token) {
+    const f = await api('/fw');
+    if (token !== S.pageToken) return;
+    page.classList.add('fw-page');
+    if (f.state === 'rebooting' && !S.fwSending) { awaitReboot('The gateway is restarting into another firmware.'); return; }
+    const run = f.running || {}, oth = f.other;
+    const mine = (f.offer || []).filter((o) => o.chip === run.chip).sort((a, b) => vcmp(b.version, a.version));
+    const newest = mine.find((o) => vcmp(o.version, run.version) > 0);
+    setTitle('Firmware', fwStateBadge(f, newest));
+    const busy = f.state !== 'idle';
+
+    // ---- the trial, the last outcome, an update in progress ----
+    if (f.state === 'pending_verify') {
+      const left = h('b', dur(f.pending_left || 0));
+      const keep = h('button.primary', { onclick: () => withBusy(keep, async () => { await api('/fw/mark-valid', {}); toast('Firmware ' + run.version + ' kept', 'ok'); render(); }) }, icon('check'), 'Keep this version');
+      const back = h('button', { onclick: async () => {
+        if (!await confirmSheet('Roll back now?', 'The gateway restarts into ' + (oth && oth.version ? oth.version : 'the previous firmware') + ' and marks ' + run.version + ' as failed.', 'Roll back', 'danger')) return;
+        withBusy(back, async () => { await api('/fw/rollback', {}); awaitReboot('Going back to ' + (oth && oth.version ? oth.version : 'the previous firmware') + '.'); });
+      } }, icon('refresh'), 'Roll back now');
+      page.appendChild(h('div.card.fw-trial', h('div.fw-trial-head', h('div.fw-trial-ic', icon('shield')), h('div',
+        h('div.t', 'Firmware ' + run.version + ' is on trial'),
+        h('div.help', 'It confirms itself once Wi-Fi and HTTPS have run for 10 s, or when ZIGMon calls. If it is not confirmed, the gateway goes back to ' + (oth && oth.version ? oth.version : 'the previous firmware') + ' in ', left, '.'))),
+        foot(back, keep)));
+      const t0 = Date.now(), base = f.pending_left || 0;
+      const tick = () => { if (token !== S.pageToken) return; const l = Math.max(0, base - Math.round((Date.now() - t0) / 1000)); left.textContent = dur(l); if (l) setTimeout(tick, 1000); };
+      setTimeout(tick, 1000);
+    } else if (f.last && f.last.msg && !busy) {
+      page.appendChild(banner(f.last.ok ? 'ok' : 'crit', f.last.ok ? 'check' : 'alert', h('b', f.last.ok ? 'Last update: ' : 'Last update failed: '), f.last.msg,
+        f.last.at ? h('span.dim', ' · ' + ago(f.last.at)) : null));
+    }
+    if (f.update && (f.state === 'receiving' || f.state === 'verifying')) page.appendChild(progressCard(f, token));
+
+    // ---- the two partitions ----
+    const runCard = h('div.card', h('h2', icon('chip'), 'Running', h('span.right', badge(f.state === 'pending_verify' ? 'On trial' : 'Confirmed', f.state === 'pending_verify' ? 'warn' : 'ok'))),
+      h('div.fw-ver', run.version), h('div.dim.small', chipName(run.chip) + ' · protocol ' + (run.protocol || 1)),
+      h('div.gap'),
+      kv([['Built', built(run.build)], ['Partition', h('span.mono', run.partition || '?')],
+        ['Rollback', f.rollback === 'bootloader' ? 'by the bootloader' : 'by an NVS flag (fallback)'], ['Largest image', f.max_size ? bytes(f.max_size) : 'no OTA partition']]));
+    let othCard;
+    if (!oth) {
+      othCard = h('div.card', h('h2', icon('box'), 'Other partition'), h('div.empty', icon('alert'), 'This partition scheme has no second app partition, so the gateway cannot update itself. Build with a scheme that has OTA (Tools › Partition Scheme), the same one every time.'));
+    } else {
+      const valid = oth.valid && oth.version;
+      const rb = valid && f.state !== 'pending_verify' ? h('button', { disabled: busy, onclick: async () => {
+        const older = vcmp(oth.version, run.version) < 0;
+        if (!await confirmSheet('Roll back to ' + oth.version + '?', 'The gateway restarts into the firmware in ' + oth.partition + (older ? ' (older than the running ' + run.version + ')' : '') + '. It goes through the same trial: confirmed once it runs, else back to ' + run.version + '. Settings stay.', 'Roll back', 'primary')) return;
+        withBusy(rb, async () => { await api('/fw/rollback', {}); awaitReboot('Rolling back to ' + oth.version + '.'); });
+      } }, icon('refresh'), 'Roll back to ' + oth.version) : null;
+      othCard = h('div.card', h('h2', icon('box'), 'Other partition', h('span.right', badge(valid ? 'Valid' : oth.version ? 'Not bootable' : 'Empty', valid ? 'ok' : oth.version ? 'crit' : 'plain'))),
+        h('div.fw-ver' + (valid ? '' : '.dim'), oth.version || '—'), h('div.dim.small', valid ? 'the previous firmware, kept for a rollback' : oth.version ? 'it failed its trial, or does not verify' : 'nothing installed there yet'),
+        h('div.gap'),
+        kv([['Built', oth.build ? built(oth.build) : ''], ['Partition', h('span.mono', oth.partition || '?')]]),
+        rb ? foot(rb) : null);
+    }
+    add(page, h('div.grid.g2', runCard, othCard));
+
+    // ---- what ZIGMon offers ----
+    const check = h('button.small', { onclick: () => withBusy(check, async () => { await render(); toast(mine.length ? mine.length + ' version' + (mine.length === 1 ? '' : 's') + ' offered by ZIGMon' : 'ZIGMon offers nothing yet', 'ok'); }) }, icon('refresh'), 'Check for updates');
+    page.appendChild(section('Updates from ZIGMon', check));
+    if (f.request) {
+      const cancel = h('button.small', { onclick: () => withBusy(cancel, async () => { await api('/fw/request/cancel', {}); render(); }) }, 'Cancel');
+      page.appendChild(h('div.banner.info.fw-req', icon('clock'), h('div', h('b', 'Install of ' + f.request.version + ' asked'), ' · waiting for ZIGMon to send it',
+        f.request.at ? h('span.dim', ' (asked ' + ago(f.request.at) + ')') : null, h('div.help', 'ZIGMon installs it if it allows install requests from gateways (Settings › Devices › ESP32 gateways); you can follow it here.')), cancel));
+    }
+    if (!mine.length) {
+      page.appendChild(h('div.empty', icon('cloud'), h('div', 'ZIGMon has not offered any version yet.'),
+        h('div.help', { style: 'margin-top:6px' }, 'ZIGMon sends the versions in its firmware repository after it connects, and whenever the repository changes. Or upload a file below.')));
+    } else {
+      const list = h('div.list.fw-offer');
+      for (const o of mine) {
+        const c = vcmp(o.version, run.version);
+        const rel = c > 0 ? badge('Newer', 'info') : c < 0 ? badge('Older', 'warn') : badge('Installed', 'ok');
+        const asked = f.request && f.request.version === o.version;
+        const btn = c === 0 ? null : h('button' + (c > 0 ? '.primary' : ''), { disabled: busy || asked, onclick: async () => {
+          if (c < 0 && !await confirmSheet('Downgrade to ' + o.version + '?', o.version + ' is older than the running ' + run.version + '. Settings stay, but a setting the older version does not know is ignored by it.', 'Ask ZIGMon to downgrade', 'danger')) return;
+          withBusy(btn, async () => { await api('/fw/request', { version: o.version }); toast('Asked ZIGMon to install ' + o.version, 'ok'); render(); });
+        } }, icon(asked ? 'check' : c > 0 ? 'play' : 'refresh'), asked ? 'Asked' : c > 0 ? 'Install' : 'Downgrade');
+        list.appendChild(h('div.item.fw-item', h('div.fw-item-main',
+          h('div.row', h('span.t', o.version), rel, h('span.s', built(o.build) + ' · ' + bytes(o.size))),
+          o.notes ? h('div.fw-notes', o.notes) : null,
+          h('div.s.mono', 'SHA-256 ' + o.sha256.slice(0, 16) + '…')), btn));
+      }
+      page.appendChild(list);
+    }
+
+    // ---- upload a file ----
+    page.appendChild(section('Upload a firmware file'));
+    page.appendChild(uploadCard(f, run, busy));
+    if (busy) startPoll(() => { if (!S.fwSending) render(); }, 1500);
+    else if (f.state === 'pending_verify') startPoll(() => render(), 5000);
+    else if (f.request) startPoll(() => render(), 3000);   // ZIGMon picks it up: follow it
+  }
+
+  function progressCard(f, token) {
+    const u = f.update, pct = u.size ? Math.min(100, Math.round(u.received * 100 / u.size)) : 0;
+    const bar = h('i', { style: 'width:' + Math.max(2, pct) + '%' });
+    const card = h('div.card.fw-progress', h('h2', icon('cloud'), 'Installing ' + u.version + (u.downgrade ? ' (a downgrade)' : ''),
+      h('span.right', badge(f.state === 'verifying' ? 'Verifying' : 'Receiving', 'info'))),
+      h('div.mem-row', h('span', 'from ' + (u.by === 'web' ? 'this web UI' : 'ZIGMon')), h('b', bytes(u.received) + ' of ' + bytes(u.size) + ' · ' + pct + '%')),
+      h('div.fw-bar', bar),
+      h('div.help', f.state === 'verifying' ? 'Checking the SHA-256 and the image, then the gateway restarts into it.' : 'Keep the gateway powered. Its locks still work meanwhile; an update stalls while a BLE job runs.'));
+    if (u.by !== 'web' || !S.fwSending) {
+      const ab = h('button.small', { onclick: async () => {
+        if (!await confirmSheet('Abort the update?', 'The gateway keeps running ' + f.running.version + '; the partial image is discarded.', 'Abort', 'danger')) return;
+        withBusy(ab, async () => { await api('/fw/abort', {}); render(); });
+      } }, icon('x'), 'Abort');
+      add(card, foot(ab));
+    }
+    return card;
+  }
+
+  function uploadCard(f, run, busy) {
+    const inp = h('input', { type: 'file', accept: '.bin,application/octet-stream', hidden: true });
+    const zone = h('label.fw-drop', icon('upload'), h('div.t', 'Drop ZigmonGateway.ino.bin here'), h('div.s', 'or click to choose the file'), inp);
+    const detail = h('div.fw-detail');
+    const card = h('div.card', h('h2', icon('upload'), 'Install from a file'), zone, detail,
+      h('div.help', { style: 'margin-top:14px' }, 'In Arduino IDE: Sketch › Export Compiled Binary, then take ', h('code', 'build/esp32.esp32.esp32s3/ZigmonGateway.ino.bin'),
+        ' - not the .merged, .bootloader or .partitions file. Keep the same partition scheme as the one the gateway was flashed with.'));
+    if (busy) { zone.classList.add('off'); inp.disabled = true; }
+    const pick = async (file) => {
+      detail.textContent = '';
+      if (!file) return;
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const info = inspectImage(buf, run.chip);
+      if (f.max_size && buf.length > f.max_size) info.problems.push('It is ' + bytes(buf.length) + '; the app partition holds ' + bytes(f.max_size) + '.');
+      const rows = [['File', file.name], ['Size', bytes(buf.length)]];
+      if (info.version) rows.push(['Version', h('b', info.version)], ['Chip', chipName(info.chip)], ['Built', built(info.build)]);
+      const shaCell = h('span.mono.small', 'computing…');
+      rows.push(['SHA-256', shaCell]);
+      add(detail, [h('div.gap'), kv(rows)]);
+      let sha = '';
+      try { sha = await sha256Hex(buf); shaCell.textContent = sha; } catch (e) { shaCell.textContent = e.message; info.problems.push(e.message); }
+      if (info.problems.length) { add(detail, banner('crit', 'alert', info.problems[0])); return; }
+      const c = vcmp(info.version, run.version);
+      info.downgrade = c < 0;
+      if (c < 0) add(detail, banner('warn', 'alert', info.version + ' is older than the running ' + run.version + ': a downgrade. Settings stay.'));
+      if (c === 0) add(detail, banner('info', 'info', run.version + ' is the version running now: it is installed again.'));
+      const bar = h('i', { style: 'width:0%' }), pctEl = h('b', '');
+      const prog = h('div.fw-sending', { hidden: true }, h('div.mem-row', h('span', 'Sending to the gateway'), pctEl), h('div.fw-bar', bar));
+      const go = h('button.primary', { onclick: async () => {
+        if (c < 0 && !await confirmSheet('Downgrade to ' + info.version + '?', 'The gateway goes from ' + run.version + ' back to ' + info.version + '. A setting the older firmware does not know is ignored by it.', 'Downgrade', 'danger')) return;
+        go.disabled = true; zone.classList.add('off'); prog.hidden = false; cancel.hidden = false;
+        // nothing else on the page while it is sent (Install / Roll back would only be refused)
+        const others = [...document.querySelectorAll('#view button')].filter((b) => !detail.contains(b) && !b.disabled);
+        others.forEach((b) => { b.disabled = true; });
+        prog.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        window.onbeforeunload = () => 'The firmware is still being sent.';
+        try {
+          await sendImage(file, buf, info, sha, (n, total, done) => {
+            const p = Math.round(n * 100 / total);
+            bar.style.width = p + '%';
+            pctEl.textContent = done ? 'checking the image…' : bytes(n) + ' of ' + bytes(total) + ' · ' + p + '%';
+          });
+          window.onbeforeunload = null;
+          awaitReboot('Firmware ' + info.version + ' is installed; the gateway restarts into it and tries it for up to 2 minutes.');
+        } catch (e) {
+          window.onbeforeunload = null;
+          go.disabled = false; zone.classList.remove('off'); prog.hidden = true; cancel.hidden = true;
+          others.forEach((b) => { b.disabled = false; });
+          fail(e);
+          if (e.body && e.body.downgrade_required) toast('Choose Downgrade to install an older version', 'crit');
+        }
+      } }, icon('play'), c < 0 ? 'Downgrade to ' + info.version : 'Install ' + info.version);
+      const cancel = h('button', { hidden: true, onclick: () => { if (S.fwSending) S.fwSending.cancel = true; } }, 'Cancel');
+      add(detail, [prog, foot(cancel, go)]);
+    };
+    inp.addEventListener('change', () => pick(inp.files[0]));
+    zone.addEventListener('dragover', (e) => { e.preventDefault(); if (!inp.disabled) zone.classList.add('over'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+    zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('over'); if (!inp.disabled && e.dataTransfer.files[0]) pick(e.dataTransfer.files[0]); });
+    return card;
   }
 
   // ---- Module pages (generic) ---------------------------------------------------------------------------------------
