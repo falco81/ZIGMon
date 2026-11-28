@@ -645,3 +645,73 @@ after 15 minutes without a packet.
   already uses.
 - The BLE modules and Yeelock share NimBLE through the existing BLE task. Scanning is suspended
   during a lock job and resumed after it.
+
+### 11.5 Details pinned down for ZIGMon 5.60 (additive to 11.1-11.4)
+
+ZIGMon's side (and `test/mockesp_modules.py`, its fake of the four modules) does exactly this.
+
+1. **`describe`**: every module carries `"enabled": true|false` (on modules too), and may carry
+   `"description"` (one line, at most 160 characters) - ZIGMon shows it beside the module's switch.
+   A module that is off has `"entities": []`; ZIGMon keeps its devices, marked gone (their history
+   kept), and shows them again when the module is on and describes them.
+2. **The switch**: `POST /config {"section":"<module>","values":{"enabled":bool}}` (alone, or with
+   the section's other keys). When the change needs a restart, the answer is
+   `{"ok":true,"applied":{…},"pending":null,"reboot":true}`, sent before the gateway restarts about
+   1 s later (a new `boot`, as for `POST /system reboot`); a module switched at once answers without
+   `reboot` (or `"reboot": false`). ZIGMon describes the gateway again after either. Switching only
+   the `enabled` of a module whose firmware has no such field answers 400 `{"errors":{"enabled":…}}`
+   (ZIGMon says the firmware is older than 1.1.0).
+3. **The field type `objects`** in `GET /config`: a module's collection (sensors, tags, AC units,
+   learned codes) as a list of objects, each drawn from `item_fields`:
+
+   ```json
+   {"key":"devices","label":"Sensors","type":"objects","item_label":"sensor","max_items":16,
+    "can_add":true,"help":"…",
+    "item_fields":[{"key":"name","label":"Name","type":"text","max_len":40},
+                   {"key":"mac","label":"Address","type":"text","max_len":17},
+                   {"key":"kind","label":"Kind","type":"select","default":"pvvx",
+                    "options":[{"value":"pvvx","label":"PVVX"},{"value":"atc","label":"ATC"}]},
+                   {"key":"code","label":"Code","type":"text","readonly":true}],
+    "value":[{"name":"Living room","mac":"a4:c1:38:11:22:33","kind":"pvvx"}]}
+   ```
+
+   - An item field is `text`, `number`, `bool`, `select`, `ip` or `list` (no `secret`, no nesting),
+     with the keys of its type (`options`; `min`/`max`/`step`/`unit`; `max_len`; `max_items`), and
+     optionally `help`, `default` (the value a new item starts with) and `readonly` (shown, never
+     edited: a learned code, its protocol).
+   - `can_add: false`: new items only come from learning on the gateway; ZIGMon edits and removes.
+   - `item_label` names one item ("sensor", "AC unit", "code") on ZIGMon's Add button.
+   - **POST** sends the whole list: `{"values":{"devices":[{…},{…}]}}`, in its new order. Each item
+     that already existed comes back with its `readonly` fields exactly as GET gave them (the
+     gateway matches its items by them, so a collection whose identity matters has one: `id`, `mac`,
+     `code`); a new item has none. An item with `readonly` values the gateway does not know, under
+     `can_add: false`, is refused. Errors come per field key, the item named in the words:
+     `{"errors":{"devices":"item 2: not a MAC address"}}`.
+   - A `list` field (an array of strings) may carry `max_items` and `max_len` (each entry).
+   - A number field may carry `unit` (shown beside it).
+4. **Received codes** (11.3, with "report received codes" on): an event without `entity` and
+   without `state` (a ZIGMon before 5.60 skips it), with the module and the code:
+
+   ```json
+   {"seq":41,"what":"ir_received","module":"ir","at":1795900000,
+    "code":{"protocol":"NEC","bits":32,"value":"0x20DF10EF","name":"TV power"},"button":"ir.tv_power"}
+   {"seq":42,"what":"rf_received","module":"rf433","at":1795900003,
+    "code":{"protocol":"1","bits":24,"value":"5393","name":"Doorbell"},"sensor":"rf433.doorbell"}
+   ```
+
+   `code.value` is a string (IR: hex with `0x`; rc-switch: decimal). `code.name`, and `button` /
+   `sensor`, only when it matches a learned code. ZIGMon makes each a press of the module's
+   receiver (its device `esp:<gw>:<module>.received`), the word being `code.name`, else
+   `"<protocol> <value>"` - for its Buttons editor ("when the IR receiver hears TV power, …").
+   A sensor whose state changes because of the code says so in its own `state` event as well.
+5. **`climate`** (11.2): ZIGMon sends one attr per command, `{"attr":"mode","value":"cool"}`,
+   `{"attr":"target","value":22}` (a number, within the attr's `min`/`max`, on its `step`), and the
+   plain actions `on` / `off`; it reads `value` as the mode and the attrs `mode`, `target`, `fan`,
+   `swing` and `current`. An attr's `type: "select"` carries `options` (strings); `number` carries
+   `unit`, `min`, `max`, `step`.
+6. **`blesense`**: the entity's `value` is its `temperature` and the same number is in `attrs`;
+   ZIGMon records the attrs (temperature, humidity, battery…) as readings and not the value a second
+   time. `rssi` is the BLE signal of the sensor (not the gateway's Wi-Fi).
+7. **`blepresence`**: `value` is `true` (here) or `false` (away after "away after"); `available`
+   false only when the module cannot tell (its scan stopped). ZIGMon lets a person carry a tag:
+   home while it is here.
