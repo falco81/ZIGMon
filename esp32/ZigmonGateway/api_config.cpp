@@ -179,6 +179,24 @@ bool moduleField(JsonObjectConst fs, cfg::Field* f, Opts* opts) {
   return true;
 }
 
+// (1.1.0, PROTOCOL.md 11.5.3) A module's collection as a field of type "objects": passed through from
+// its schema (item_label, max_items, can_add, help, item_fields) with the items as its value.
+bool isObjects(JsonObjectConst fs) {
+  const char* t = fs["type"].as<const char*>();
+  return t && strcmp(t, "objects") == 0 && fs["key"].is<const char*>() && fs["item_fields"].is<JsonArrayConst>();
+}
+
+void putObjects(JsonArray fa, JsonObjectConst fs, JsonVariantConst value) {
+  JsonObject o = fa.add<JsonObject>();
+  o["key"] = fs["key"];
+  o["label"] = fs["label"] | fs["key"].as<const char*>();
+  o["type"] = "objects";
+  for (const char* k : {"item_label", "max_items", "can_add", "help", "item_fields"})
+    if (!fs[k].isNull()) o[k] = fs[k];
+  if (value.is<JsonArrayConst>()) o["value"] = value;
+  else o["value"].to<JsonArray>();
+}
+
 void moduleSectionOut(JsonArray secs, Module* m) {
   JsonDocument sd(jsonAlloc()), vd(jsonAlloc());
   registry::schemaOf(m, sd.to<JsonObject>());     // (1.1.0) "enabled" first (PROTOCOL.md 11.1)
@@ -192,6 +210,10 @@ void moduleSectionOut(JsonArray secs, Module* m) {
   for (JsonVariantConst fv : fields) {
     cfg::Field f;
     Opts opts;
+    if (isObjects(fv.as<JsonObjectConst>())) {
+      putObjects(fa, fv.as<JsonObjectConst>(), vd[fv["key"].as<const char*>()]);
+      continue;
+    }
     if (!moduleField(fv.as<JsonObjectConst>(), &f, &opts)) continue;
     if (f.type == cfg::Type::Secret) {
       bool set;
@@ -291,11 +313,29 @@ void configSet(JsonObjectConst in, https::Response& r) {
       const cfg::Field* cf = cfg::findField(*cs, key);
       if (cf) { f = *cf; found = true; }
     } else {
+      bool objs = false;
       for (JsonVariantConst fv : mfields) {
         JsonObjectConst fo = fv.as<JsonObjectConst>();
         const char* k = fo["key"].as<const char*>();
-        if (k && strcmp(k, key) == 0 && moduleField(fo, &f, &opts)) { found = true; break; }
+        if (!k || strcmp(k, key) != 0) continue;
+        if (isObjects(fo)) {   // the whole list; each item is checked by the module's settingsSet()
+          objs = true;
+          JsonVariantConst v = kv.value();
+          size_t maxItems = fo["max_items"] | 255;
+          if (!v.is<JsonArrayConst>()) eo[key] = "a list of objects";
+          else if (v.as<JsonArrayConst>().size() > maxItems) eo[key] = String("at most ") + maxItems;
+          else {
+            size_t i = 0;
+            for (JsonVariantConst it : v.as<JsonArrayConst>()) {
+              i++;
+              if (!it.is<JsonObjectConst>()) { eo[key] = String("item ") + i + ": not an object"; break; }
+            }
+          }
+          break;
+        }
+        if (moduleField(fo, &f, &opts)) { found = true; break; }
       }
+      if (objs) continue;
     }
     if (!found) { eo[key] = "unknown setting"; continue; }
     char why[72];
@@ -332,7 +372,14 @@ void configSet(JsonObjectConst in, https::Response& r) {
   }
   if (st == 400) {
     const char* key = cfg::errorKey(sid, err.c_str(), keys, nk);
-    sectionError(r, 400, key ? key : (nk ? keys[0] : "values"), err.c_str());
+    const char* why = err.c_str();
+    // (11.5.3) a collection's error names the item without repeating the key: "item 2: not a MAC address"
+    for (JsonVariantConst fv : mfields) {
+      if (!key || !isObjects(fv.as<JsonObjectConst>()) || strcmp(fv["key"].as<const char*>(), key) != 0) continue;
+      size_t kl = strlen(key);
+      if (strncmp(why, key, kl) == 0 && why[kl] == ':' && why[kl + 1] == ' ') why += kl + 2;
+    }
+    sectionError(r, 400, key ? key : (nk ? keys[0] : "values"), why);
     return;
   }
   if (st) { https::error(r, st, err.c_str()); return; }

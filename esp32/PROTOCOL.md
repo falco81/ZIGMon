@@ -715,3 +715,38 @@ ZIGMon's side (and `test/mockesp_modules.py`, its fake of the four modules) does
 7. **`blepresence`**: `value` is `true` (here) or `false` (away after "away after"); `available`
    false only when the module cannot tell (its scan stopped). ZIGMon lets a person carry a tag:
    home while it is here.
+
+### 11.6 Details pinned down by firmware 1.1.0 (additive)
+
+What the firmware does where 11.1-11.5 leave room; `test/mockesp.py`'s `Firmware110` fakes the same.
+
+1. **The switch.** `enabled` is kept in the module's NVS namespace. `blesense`, `blepresence` and
+   the Status LED switch at once (both ways); Yeelock switches on at once and off by a restart
+   (`"reboot": true`, about 1 s after the answer). Switching emits `"removed"` for each entity that
+   goes and `"added"` for each that comes. `GET /config`'s value of `enabled` is the switch as
+   saved (what the module is after a pending restart). The web UI's `POST /api/m/<id>/enabled`
+   `{"enabled":bool}` answers `{"ok":true,"enabled":bool,"reboot":bool}`. CLI: `<module> on|off`,
+   and `enable|disable` for every module (the LED's `led off` stays its mode).
+2. **`blesense`** in `GET /config`: `scan_window` (5-600 s), `scan_period` (5-3600 s; not above the
+   window = scan all the time), and `devices` (`objects`, `can_add: true`, at most 20): items
+   `{name, mac, format, id}`, `format` one of `auto`, `atc1441`, `pvvx`, `mibeacon`, `switchbot`,
+   `govee`, `bthome`; `id` read-only (the entity is `blesense.<id>`; an item with a known `id` keeps
+   it, an item without one gets an id from its name). STATE: `value` is `attrs.temperature` (or
+   `null` without one); `attrs` hold the quantities the device reports (`null` until heard) and
+   `rssi`; `available` is false until the first packet and after 15 minutes without one. A sensor
+   that starts reporting a quantity it did not describe emits `"added"` (describe again).
+3. **`blepresence`** in `GET /config`: `scan_window`, `scan_period` (default 60/60: all the time),
+   and `tags` (`objects`, at most 16): items `{name, kind: "ibeacon"|"mac", uuid, major, minor, mac,
+   threshold, away, id}`; `major`/`minor` -1 = any; `threshold` -110..-30 dBm (default -85), `away`
+   10-3600 s (default 120); `id` read-only. ENTITY carries `device_class: "presence"`. STATE:
+   `value` true while here; `attrs.rssi` the smoothed RSSI (or `null`), `attrs.last_seen` Unix s of
+   the last packet (or `null`); "here" needs the smoothed RSSI at the threshold, and holds down to
+   4 dB below it; away after `away` seconds without an in-range packet.
+4. **Yeelock** (1.1.0): the setting `keep_s` (0-120 s, default 20): the connection stays open that
+   long after a command (0 = closed at once). While a command runs, STATE carries `step`
+   (`scanning`, `connecting`, `sending`, `waiting`, `battery`) and each step emits a `"busy"`
+   event with the job's id; `attrs.timing` (text) says where the last command's time went
+   (`"connect 1240 ms, send 35 ms, UNLOCK_CMP after 610 ms, total 1.9 s"`). The lock's BLE address
+   is kept in NVS; the battery is read after the answer, when older than an hour.
+5. **The passive scan** is stopped the moment a BLE job arrives and resumes when the job queue is
+   empty and no connection is kept. `describe` gives a `description` for every module.

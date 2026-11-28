@@ -149,6 +149,9 @@ class Yeelock : public Module {
   const char* name() const override { return "Yeelock locks"; }
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "lock"; }
+  const char* description() const override {
+    return "Xiaomi Yeelock drawer and cabinet locks over BLE: open, unlock, lock, battery.";
+  }
 
   void begin() override {
     g_self = this;

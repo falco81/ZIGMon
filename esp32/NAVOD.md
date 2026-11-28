@@ -6,7 +6,10 @@ přes Bluetooth LE, více zámků na jedno ESP. Druhý je **Status LED**: RGB LE
 výchozím stavu zhasnutá, volitelně stavová signalizace nebo barva ze ZIGMonu, a **Identify** pro
 nalezení desky (kap. 8a). Firmware 1.0.2: síť, čas a testy sítě (kap. 8b). Firmware **1.0.3**:
 aktualizace po síti ze ZIGMonu nebo z webu s automatickým návratem a veškerá nastavení ze ZIGMonu
-(kap. 8c).
+(kap. 8c). Firmware **1.1.0**: každý modul jde zapnout a vypnout, a dva nové moduly – **BLE
+senzory** (teploměry a senzory květin čtené pasivně) a **BLE přítomnost** (kdo je doma podle
+štítků a iBeaconů), oba vypnuté, dokud je nezapnete (kap. 8d); zámky Yeelock reagují mnohem
+rychleji (kap. 11).
 
 - **Bezpečně:** jen HTTPS s certifikátem, který si ESP vyrobí samo (ZIGMon si ověří a zapamatuje
   jeho otisk); každý požadavek ZIGMonu i každá odpověď jsou podepsané (HMAC-SHA256, bez
@@ -388,6 +391,77 @@ bránu restartovat, synchronizovat čas, vrátit do továrního nastavení (mus�
 nastavit nové heslo správce nebo nechat vygenerovat (všechny relace webu se odhlásí), číst log a
 spustit test sítě.
 
+## 8d. Zapnutí a vypnutí modulů; BLE senzory a BLE přítomnost (1.1.0)
+
+**Každý modul má vypínač** (*Module on*): na stránce modulu, na kartách modulů v Přehledu, ze
+ZIGMonu (první pole sekce modulu v dialogu *Konfigurace*) a v konzoli (`<modul> on|off`; u LED,
+kde `led off` znamená režim, `led enable|disable`). Vypnutý modul vůbec neběží – žádná úloha,
+žádný čas rádia, žádná paměť kromě nastavení – a ZIGMon nevidí žádné jeho entity; nastavení a
+seznam (senzory, štítky, zámky) zůstávají a jdou upravovat. Nové moduly jsou **vypnuté**, dokud
+je nezapnete; Yeelock a Status LED zůstávají zapnuté jako dřív. Většina vypínačů platí hned;
+vypnutí Yeelocku bránu restartuje (může zrovna pracovat se zámkem) – stránka to řekne a sama se
+vrátí.
+
+### BLE senzory (`blesense`)
+
+Teploměry a senzory květin se čtou **pasivně** z toho, co samy vysílají: brána se k nim nepřipojuje
+ani nepáruje, jejich baterie to nepozná. Jedno BLE skenování krmí tento modul i BLE přítomnost;
+příkaz pro zámek má vždy přednost (skenování se kvůli němu okamžitě zastaví).
+
+| Senzor | Funguje | Poznámka |
+|---|---|---|
+| Xiaomi LYWSD03MMC s firmwarem **ATC1441** nebo **PVVX** | ano | nejlepší volba: levný, vysílá zhruba každých 10 s; teplota, vlhkost, baterie, napětí |
+| Xiaomi LYWSD03MMC s původním firmwarem | ne | vysílá šifrovaně (MiBeacon v5); *Find sensors* ho ukáže jako „encrypted“ |
+| Xiaomi MiJia LYWSDCGQ (kulatý, AAA), CGG1 a další s nešifrovaným MiBeaconem | ano | teplota, vlhkost, baterie (každá v jiném paketu) |
+| Xiaomi Mi Flora (HHCCJCY01) | ano, z vysílání | teplota, vlhkost půdy, hnojivost (vodivost), světlo; baterii ne (ta vyžaduje připojení) |
+| SwitchBot Meter, Meter Plus, Outdoor Meter | ano | teplota, vlhkost, baterie |
+| Govee H5072, H5074, H5075, H5101, H5102, H5174, H5177, H5179 | ano | teplota, vlhkost, baterie; u H5101/H5102/H5177, který nevysílá své jméno, zvolte formát *Govee* ručně |
+| Cokoli s **BTHome v2** bez šifrování (Shelly BLU, BTHome z PVVX, ESPHome) | ano | co hlásí z teploty, vlhkosti, baterie, napětí, vlhkosti půdy, vodivosti, světla |
+
+**Přidání senzorů:** zapněte modul a dejte *Find sensors*: 30 s poslouchá a vypíše každé
+zařízení, které umí přečíst, se signálem a hodnotami; *Add* ho přidá (přejmenovat jde později),
+nebo *Add by hand* s MAC adresou. Každý senzor je entita `blesense.<id>` (typ `sensor`): hodnota je
+teplota, atributy to, co hlásí, plus `rssi`; po 15 minutách bez paketu je nedostupný. *Scan for* /
+*Scan every* určují, jak velkou část času rádio poslouchá (výchozí 30 s každých 60 s; dvakrát
+stejné číslo = pořád).
+
+**Firmware ATC / PVVX na LYWSD03MMC.** Původní firmware vysílání šifruje; komunitní firmwary od
+atc1441 a pvvx vysílají čitelně (a na baterii často vydrží déle). Nahrání je **vaše volba a vaše
+odpovědnost**: nahradí firmware Xiaomi (původní jde nahrát zpět, ale spárování s aplikací Mi Home
+se ztratí). Dělá se bezdrátově z prohlížeče s Bluetooth (Chrome nebo Edge na počítači či
+Androidu): otevřete webovou stránku **Telink Flasher** od pvvx (`TelinkMiFlasher.html` v projektu
+pvvx/ATC_MiThermometer na GitHubu), *Connect* k teploměru, *Do Activation*, pak nahrajte nabízený
+firmware PVVX (nebo ATC). Zvolte formát vysílání „custom“, „ATC1441“ nebo BTHome – brána čte všechny
+tři. Nic z toho brána nedělá sama.
+
+**Umístění.** BLE dosáhne uvnitř asi 10 m, méně přes zdi, kov a vodu (lednice, akvárium, člověk).
+Senzory mějte do jedné dvou místností od brány, ne v plechových krabicích; senzor se signálem -90
+dBm a slabším pakety ztrácí. Bránu dejte výš, volně, ne za televizi nebo router. Signál každého
+senzoru je na jeho kartě (a v `blesense list`).
+
+### BLE přítomnost (`blepresence`)
+
+Kdo je doma – podle věcí, které vysílají přes BLE. Každý **štítek** je entita `blepresence.<id>`
+(typ `binary_sensor`, true = je tady) s atributy `rssi` (vyhlazené) a `last_seen`.
+
+- **Štítky, majáky, náramky:** cokoli s **pevnou** adresou – hledač klíčů, fitness náramek,
+  iBeacon. *Find nearby* vypíše, co je okolo, nejsilnější první; podržte štítek u brány, ať
+  poznáte, který to je, a dejte *Add*.
+- **Telefony:** vlastní Bluetooth adresa telefonu je náhodná a mění se každých pár minut, takže se
+  telefon sleduje přes **aplikaci iBeacon** v něm (např. „Beacon Simulator“ na Androidu; na iPhonu
+  musí většina aplikací běžet v popředí, proto jsou štítky spolehlivější). Poznamenejte si UUID,
+  major a minor, nebo ho vyberte ve *Find nearby*.
+- **Here from** (výchozí -85 dBm): vyhlazený signál, od kterého štítek platí jako přítomný; pak
+  platí až o 4 dB slabší (na hraně neposkakuje). -70 dBm je zhruba stejná místnost, -85 jedna dvě
+  místnosti. **Away after** (výchozí 120 s): tak dlouho nic v dosahu = pryč; štítky, které vysílají
+  zřídka, potřebují víc.
+- Skenování ve výchozím stavu poslouchá pořád (příchod se ukáže během sekund); *Scan for* / *Scan
+  every* jako u senzorů.
+
+Konzole: `blesense list|learn|found|add <MAC> <jméno>|del <id>|scan <okno> <perioda>` a
+`blepresence list|learn|found|add <jméno> ibeacon <UUID> [major] [minor]|add <jméno> mac <MAC>|set <id> <práh> <pryč>|del <id>`.
+Senzory i štítky upravuje jako seznamy i dialog *Konfigurace* ve ZIGMonu (PROTOCOL.md 11.5).
+
 ## 9. Sériová konzole (CLI)
 
 115200 baudů, jeden příkaz na řádek; funguje Backspace, uvozovky `"..."` / `'...'` a `\`,
@@ -413,7 +487,10 @@ spustit test sítě.
 | `fingerprint` | otisk certifikátu SHA-256 |
 | `pair` / `unpair` | kód pro párování / zapomenout ZIGMon |
 | `time [unix]` | ukáže čas (UTC a místní) nebo ho nastaví (Unix sekundy) |
-| `modules` | moduly, verze, entity |
+| `modules` | moduly (zapnuté i vypnuté), verze, entity |
+| `<modul> on\|off` (`led enable\|disable`) | zapne nebo vypne modul (1.1.0) |
+| `blesense list\|learn\|found\|add\|del\|scan` | BLE senzory (kap. 8d) |
+| `blepresence list\|learn\|found\|add\|set\|del` | BLE přítomnost (kap. 8d) |
 | `yeelock list` | zámky s baterií a posledním výsledkem |
 | `yeelock add <jméno> <SN> <klíč>` / `yeelock key <id> <klíč>` / `yeelock del <id>` | správa zámků |
 | `yeelock scan` | zámky `EL_*` v okolí (výsledek v logu) |
@@ -470,6 +547,21 @@ restartuje se jako nová. V ZIGMonu bránu odeberte a spárujte znovu.
 | Červená LED svítí pořád a nic ji nezhasne | Je to kontrolka napájení desky, zapojená na 3V3: žádný GPIO ji neovládá. `led red find` (nebo *Find the pin*) rozbliká každý povolený GPIO; když žádný z nich červenou LED nerozbliká, máte odpověď (kap. 8a). |
 | Druhá LED svítí, když nemá, a naopak | Je zapojená obráceně (active-low): `led red pin <gpio> low`, nebo zaškrtněte *Active low* a uložte. |
 | RGB LED po zapnutí svítí | Jen první okamžik – firmware ji hned zhasne. Když svítí dál, `led pin` ukazuje jiný pin než LED: nastavte správný. |
+| Zámek chvíli trvá, než zareaguje | Viz *Proč zámek chvíli trvá* níže; *Last command* na kartě zámku ukáže, kam čas šel. |
+| BLE senzor je „Waiting“ nebo „Unavailable“ | Zatím (nebo 15 min) neslyšen: je v dosahu (signál na kartě; -90 dBm a slabší ztrácí pakety)? LYWSD03MMC potřebuje firmware ATC/PVVX (kap. 8d); původní ukáže *Find sensors* jako „encrypted“. Modul musí být zapnutý. |
+| Štítek skáče mezi „tady“ a „pryč“ | Zvyšte *Away after* nebo snižte *Here from* o 5 dB; štítky, které vysílají jen v pohybu, potřebují minuty. |
+| Telefon nikdy není „tady“ | Jeho vlastní adresa se mění: použijte v něm aplikaci iBeacon, která vysílá (kap. 8d). |
+
+**Proč zámek chvíli trvá.** Příkaz je BLE spojení, paket s časem, paket s příkazem a odpověď
+zámku: obvykle 1–2 s, z toho nejvíc připojení. Od 1.1.0 si brána pamatuje adresu každého zámku
+(po restartu nehledá), najde jeho charakteristiky přímo, pošle oba pakety hned za sebou, baterii
+čte až po odpovědi (a nejvýš jednou za hodinu), během práce ukazuje „Connecting… / Sending… /
+Waiting…“ a spojení drží *Stay connected* sekund (výchozí 20), takže druhý příkaz je ještě
+rychlejší – stojí to zámek trochu baterie a aplikace Yeelock se mezitím nepřipojí; 0 = odpojit
+hned. Karta zámku ukazuje, kam čas posledního příkazu šel (*Last command*: „connect 1240 ms,
+send 35 ms, UNLOCK_CMP after 610 ms, total 1.9 s“), stejně tak log. První příkaz po přestěhování
+zámku nebo se slabým signálem (-85 dBm a hůř) trvá déle: znovu hledá (až *Scan time*) a připojuje
+se.
 
 ## 12. Bezpečnost
 
@@ -486,6 +578,8 @@ entity (`describe`), jejich stav (`stateOf`), přijímá příkazy (`command` �
 jobu a odpoví 202), popisuje nastavení schématem (`settingsSchema` – web z něj sám vykreslí
 formuláře, karty položek, sken, kontrolu i import) a může mít vlastní příkazy v konzoli.
 Úplný příklad (relé na GPIO) a pravidla jsou v [`README.md`, kapitola 13](README.md#13-writing-a-new-module).
+Od 1.1.0 dává jádro každému modulu vypínač: `begin()` jen načte nastavení, `start()` / `stop()`
+modul spustí a zastaví (false = jen restartem), `enabledByDefault()` je false.
 
 **Piny na ESP32-S3-N16R8:** **nepoužívejte GPIO 35, 36, 37** (obsazuje je octal PSRAM), ani
 26–32 (flash), 19/20 (nativní USB), 43/44 (UART0 – konzole na portu COM); 0, 3, 45, 46 jsou
@@ -499,6 +593,8 @@ python3 tools/esp32-embed-web.py   # po úpravě web/: přegeneruje web_assets.h
 python3 esp32/tests/webmock.py 8099   # web s falešnými daty na http://127.0.0.1:8099/
 python3 esp32/tests/webmock.py 8099 fw-pending   # stránka Firmware: fw-receiving, fw-pending, fw-request, fw-none, fw-nota
 python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin  # falešný obraz firmwaru (hlavička, značka) na zkoušku nahrání
+python3 esp32/tests/webmock.py 8099 ble   # (1.1.0) BLE senzory a přítomnost zapnuté („ble-empty“: zapnuté, prázdné)
+python3 test/mockesp.py 20361 --fw110     # (1.1.0) falešná brána pro ZIGMon s vypínači modulů a BLE moduly
 ```
 
 ## 15. Poděkování

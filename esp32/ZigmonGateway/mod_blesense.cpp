@@ -114,6 +114,9 @@ class BleSense : public Module, public blescan::Listener {
   const char* name() const override { return "BLE sensors"; }
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "thermo"; }
+  const char* description() const override {
+    return "BLE thermometers and plant sensors, read passively: LYWSD03MMC (ATC/PVVX), MiJia, SwitchBot, Govee, Mi Flora, BTHome.";
+  }
 
   void begin() override {
     g_self = this;
@@ -251,12 +254,27 @@ class BleSense : public Module, public blescan::Listener {
     numField(f, "scan_window", "Scan for", "How long each scan listens. The sensors send every few seconds to a minute.", 5, 600, "s");
     numField(f, "scan_period", "Scan every", "How often a scan starts. The same as \"Scan for\" (or less) = listen all the time. "
              "It pauses while a lock job runs.", 5, 3600, "s");
-    JsonObject l = f.add<JsonObject>();
-    l["key"] = "devices"; l["label"] = "Sensors"; l["type"] = "list"; l["max"] = 64; l["max_items"] = MAX_DEVICES;
+    JsonObject l = f.add<JsonObject>();   // (PROTOCOL.md 11.5.3) the sensors, for ZIGMon's remote configuration
+    l["key"] = "devices"; l["label"] = "Sensors"; l["type"] = "objects"; l["item_label"] = "sensor";
+    l["max_items"] = MAX_DEVICES; l["can_add"] = true;
     l["web"] = false;   // the web UI has its own list with learn
-    l["help"] = "One sensor per line: MAC|name|format, e.g. A4:C1:38:12:34:56|Living room|atc1441. Format: auto, "
-                "atc1441, pvvx, mibeacon, switchbot, govee or bthome (auto when left out). The list replaces the sensors; "
-                "a MAC kept keeps its entity.";
+    l["help"] = "Each sensor by its BLE address. Format Any reads whichever format it sends; pick one only for a Govee "
+                "H5101/H5102/H5177 that does not send its name. The id is the entity's (blesense.<id>).";
+    JsonArray itf = l["item_fields"].to<JsonArray>();
+    JsonObject f1 = itf.add<JsonObject>();
+    f1["key"] = "name"; f1["label"] = "Name"; f1["type"] = "text"; f1["max_len"] = 32;
+    JsonObject f2 = itf.add<JsonObject>();
+    f2["key"] = "mac"; f2["label"] = "Address"; f2["type"] = "text"; f2["max_len"] = 17; f2["help"] = "A4:C1:38:12:34:56";
+    JsonObject f3 = itf.add<JsonObject>();
+    f3["key"] = "format"; f3["label"] = "Format"; f3["type"] = "select"; f3["default"] = "auto";
+    JsonArray f3o = f3["options"].to<JsonArray>();
+    for (int k = 0; k < blesense::F_COUNT; k++) {
+      JsonObject o = f3o.add<JsonObject>();
+      o["value"] = blesense::formatName((uint8_t)k);
+      o["label"] = blesense::formatLabel((uint8_t)k);
+    }
+    JsonObject f4 = itf.add<JsonObject>();
+    f4["key"] = "id"; f4["label"] = "ID"; f4["type"] = "text"; f4["readonly"] = true;
 
     JsonObject c = s["collection"].to<JsonObject>();
     c["key"] = "devices";
@@ -293,17 +311,20 @@ class BleSense : public Module, public blescan::Listener {
     JsonArray l = v["devices"].to<JsonArray>();
     for (auto& d : devs_) {
       if (!d.used) continue;
-      char mac[18], line[80];
+      JsonObject o = l.add<JsonObject>();
+      char mac[18];
       bleadv::macStr(d.mac, mac);
-      snprintf(line, sizeof line, "%s|%s|%s", mac, d.name, blesense::formatName(d.format));
-      l.add(line);
+      o["name"] = d.name;
+      o["mac"] = mac;
+      o["format"] = blesense::formatName(d.format);
+      o["id"] = d.id;
     }
   }
 
   bool settingsSet(JsonObjectConst in, String& err) override {
     Settings s = set_;
     if (!num16(in, "scan_window", 5, 600, &s.windowS, err) || !num16(in, "scan_period", 5, 3600, &s.periodS, err)) return false;
-    if (!in["devices"].isNull() && !setList(in["devices"], err)) return false;
+    if (!in["devices"].isNull() && !setObjects(in["devices"], err)) return false;
     set_ = s;
     save();
     if (enabled()) blescan::subscribe(this, set_.windowS, set_.periodS);
@@ -690,71 +711,70 @@ class BleSense : public Module, public blescan::Listener {
     for (int i = 2; byId(out) >= 0 && i < 100; i++) snprintf(out, cap, "%s_%d", base, i);
   }
 
-  // "MAC|name|format" lines (remote configuration): the list replaces the sensors; a MAC already
-  // configured keeps its id, and so its entity.
-  bool setList(JsonVariantConst v, String& err) {
-    if (!v.is<JsonArrayConst>()) { err = "devices: a list"; return false; }
+  // (PROTOCOL.md 11.5.3) The whole list, in its new order: an item with a known id is that sensor
+  // (its entity stays), one without is new; a sensor left out is deleted.
+  bool setObjects(JsonVariantConst v, String& err) {
+    if (!v.is<JsonArrayConst>()) { err = "devices: a list of sensors"; return false; }
     JsonArrayConst a = v.as<JsonArrayConst>();
-    if (a.size() > MAX_DEVICES) { err = "devices: at most 20"; return false; }
+    if (a.size() > MAX_DEVICES) { err = "devices: at most 20 sensors"; return false; }
     Dev next[MAX_DEVICES];
+    int from[MAX_DEVICES];
     memset(next, 0, sizeof next);
     size_t n = 0;
     for (JsonVariantConst it : a) {
-      const char* s = it.as<const char*>();
-      char line[80];
-      if (!s || !copyStr(line, sizeof line, s)) { err = "devices: each one MAC|name|format, up to 64 characters"; return false; }
-      char* bar1 = strchr(line, '|');
-      if (!bar1) { err = String("devices: \"") + s + "\": MAC|name|format"; return false; }
-      *bar1 = 0;
-      char* nm = bar1 + 1;
-      char* bar2 = strchr(nm, '|');
-      const char* fs = "auto";
-      if (bar2) { *bar2 = 0; fs = bar2 + 1; }
+      String item = String("devices: item ") + (n + 1) + ": ";
+      if (!it.is<JsonObjectConst>()) { err = item + "not an object"; return false; }
+      JsonObjectConst o = it.as<JsonObjectConst>();
       Dev& d = next[n];
-      if (!bleadv::parseMac(line, d.mac)) { err = String("devices: \"") + s + "\": not a MAC address"; return false; }
-      int f = blesense::parseFormat(fs);
-      if (f < 0) { err = String("devices: \"") + s + "\": format auto, atc1441, pvvx, mibeacon, switchbot, govee or bthome"; return false; }
-      if (!*nm || !isCleanText(nm, 32)) { err = String("devices: \"") + s + "\": a name of 1 to 32 characters"; return false; }
-      for (size_t k = 0; k < n; k++)
-        if (memcmp(next[k].mac, d.mac, 6) == 0) { err = String("devices: ") + line + " is there twice"; return false; }
+      const char* id = o["id"] | "";
+      from[n] = *id ? byId(id) : -1;
+      const char* nm = o["name"] | "";
+      if (!*nm || !isCleanText(nm, 32)) { err = item + "a name of 1 to 32 characters"; return false; }
+      if (!bleadv::parseMac(o["mac"] | "", d.mac)) { err = item + "not a MAC address"; return false; }
+      int f = blesense::parseFormat(o["format"] | "auto");
+      if (f < 0) { err = item + "format: auto, atc1441, pvvx, mibeacon, switchbot, govee or bthome"; return false; }
+      for (size_t k = 0; k < n; k++) {
+        if (memcmp(next[k].mac, d.mac, 6) == 0) { err = item + "the same address as item " + (k + 1); return false; }
+        if (from[n] >= 0 && from[k] == from[n]) { err = item + "the same id as item " + (k + 1); return false; }
+      }
       d.used = true;
       d.format = (uint8_t)f;
       copyStr(d.name, sizeof d.name, nm);
-      int old = byMac(d.mac);
-      if (old >= 0) {
-        copyStr(d.id, sizeof d.id, devs_[old].id);
-        d.quantities = devs_[old].format == d.format ? devs_[old].quantities : 0;
+      if (from[n] >= 0) {
+        const Dev& old = devs_[from[n]];
+        copyStr(d.id, sizeof d.id, old.id);
+        d.quantities = memcmp(old.mac, d.mac, 6) == 0 && old.format == d.format ? old.quantities : 0;
       }
       n++;
     }
-    // what goes away, what stays where it was (its readings with it), what is new
+    // the readings move with their sensors
+    Live* moved = live_ ? (Live*)bigAlloc(sizeof(Live) * MAX_DEVICES) : nullptr;
+    if (live_ && !moved) { err = "devices: no memory"; return false; }
     for (size_t i = 0; i < MAX_DEVICES; i++) {
       if (!devs_[i].used) continue;
       bool kept = false;
-      for (size_t k = 0; k < n; k++) kept = kept || memcmp(next[k].mac, devs_[i].mac, 6) == 0;
-      if (!kept) {
-        String eid = entityId(devs_[i]);
-        memset(&devs_[i], 0, sizeof devs_[i]);
-        if (live_) memset(&live_[i], 0, sizeof(Live));
-        events::emitEntity(eid.c_str(), "removed");
-      }
+      for (size_t k = 0; k < n; k++) kept = kept || from[k] == (int)i;
+      if (!kept) events::emitEntity(entityId(devs_[i]).c_str(), "removed");
     }
+    Dev old[MAX_DEVICES];
+    memcpy(old, devs_, sizeof old);
+    memset(devs_, 0, sizeof devs_);
     for (size_t k = 0; k < n; k++) {
-      int i = byMac(next[k].mac);
-      if (i >= 0) {
-        bool renamed = strcmp(devs_[i].name, next[k].name) != 0 || devs_[i].format != next[k].format;
-        devs_[i] = next[k];
-        if (renamed) events::emitEntity(entityId(devs_[i]).c_str(), "added");
-        continue;
+      devs_[k] = next[k];
+      if (from[k] < 0) {
+        char id[21];
+        makeId(devs_[k].name, id, sizeof id);
+        copyStr(devs_[k].id, sizeof devs_[k].id, id);
+      } else if (moved && memcmp(old[from[k]].mac, devs_[k].mac, 6) == 0) {
+        moved[k] = live_[from[k]];
       }
-      Dev* d = freeSlot();
-      if (!d) break;
-      *d = next[k];
-      char id[21];
-      makeId(d->name, id, sizeof id);
-      copyStr(d->id, sizeof d->id, id);
-      if (live_) memset(&live_[d - devs_], 0, sizeof(Live));
-      events::emitEntity(entityId(*d).c_str(), "added");
+      bool same = from[k] >= 0 && strcmp(old[from[k]].name, devs_[k].name) == 0 && old[from[k]].format == devs_[k].format &&
+                  memcmp(old[from[k]].mac, devs_[k].mac, 6) == 0;
+      if (!same) events::emitEntity(entityId(devs_[k]).c_str(), "added");   // new, or describe it again
+    }
+    if (moved) {
+      memcpy(live_, moved, sizeof(Live) * MAX_DEVICES);
+      bigFree(moved);
     }
     return true;
   }

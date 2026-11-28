@@ -141,6 +141,9 @@ class Led : public Module {
   const char* name() const override { return "Status LED"; }
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "bolt"; }
+  const char* description() const override {
+    return "The board's RGB LED and a second LED: a status signal, a colour set from ZIGMon, identify.";
+  }
 
   void begin() override {
     g_self = this;

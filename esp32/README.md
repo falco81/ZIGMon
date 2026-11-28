@@ -6,7 +6,10 @@ over Bluetooth LE, several locks per gateway. The second is the **Status LED**: 
 LED, off by default, a status signal or a colour from ZIGMon, and **Identify** to find the board
 (section 8a). Firmware 1.0.2: network, time and the network tests (section 8b). Firmware
 **1.0.3**: updates over the network, from ZIGMon or the web UI, with an automatic rollback, and
-every setting set from ZIGMon (section 8c).
+every setting set from ZIGMon (section 8c). Firmware **1.1.0**: every module can be switched on
+or off, and two new modules, **BLE sensors** (thermometers and plant sensors read passively) and
+**BLE presence** (who is home, by tags and iBeacons), both off until you switch them on (section
+8d); Yeelock commands react much sooner (section 11).
 
 - **Secure:** HTTPS only, with a certificate the ESP makes for itself (ZIGMon pins its
   fingerprint); every ZIGMon request and every answer is signed (HMAC-SHA256, replay-proof);
@@ -26,7 +29,8 @@ Contents: [1 Hardware](#1-hardware) · [2 Arduino IDE](#2-arduino-ide-board-and-
 [5 Password](#5-the-admin-password) · [6 Web UI](#6-open-the-web-ui) ·
 [7 Locks](#7-add-the-locks) · [8 ZIGMon](#8-pair-with-zigmon) ·
 [8a Status LED](#8a-the-status-led-and-identify) ·
-[8c Updates](#8c-firmware-updates-and-remote-configuration-103) · [9 CLI](#9-the-serial-cli) ·
+[8c Updates](#8c-firmware-updates-and-remote-configuration-103) ·
+[8d BLE sensors and presence](#8d-modules-on-and-off-ble-sensors-and-ble-presence-110) · [9 CLI](#9-the-serial-cli) ·
 [10 Factory reset](#10-factory-reset) · [11 Troubleshooting](#11-troubleshooting) ·
 [12 Security](#12-security-notes) · [13 New modules](#13-writing-a-new-module) ·
 [14 Developing](#14-developing-and-tests) · [15 Credits](#15-credits)
@@ -410,6 +414,78 @@ characters. ZIGMon can also reboot the gateway, sync its clock, factory-reset it
 the gateway's id), set a new admin password or have one generated (all web sessions are logged
 out), read the log, and run a network test (DNS, TCP, HTTPS, NTP, ping) as the Network page does.
 
+## 8d. Modules on and off; BLE sensors and BLE presence (1.1.0)
+
+**Every module has a switch** (*Module on*): on each module's page, on the Overview's module
+cards, from ZIGMon (the first field of the module's section in its *Configure* dialog), and in
+the CLI (`<module> on|off`; for the LED, whose `led off` is its mode, `led enable|disable`). A
+module that is off does not run at all - no task, no radio time, no memory beyond its settings -
+and ZIGMon sees no entities of it; its settings and its list (sensors, tags, locks) stay and can
+be edited. The new modules are **off** until you switch them on; Yeelock and the Status LED stay
+on, as before. Most switches act at once; switching Yeelock off restarts the gateway (it may be in
+the middle of a lock job): the page says so and comes back by itself.
+
+### BLE sensors (`blesense`)
+
+Thermometers and plant sensors are read **passively** from what they broadcast anyway: the
+gateway never connects to them or pairs, so their batteries don't notice it. One BLE scan feeds
+this module and BLE presence; a lock command always comes first (the scan stops for it at once).
+
+| Sensor | Works | Notes |
+|---|---|---|
+| Xiaomi LYWSD03MMC with **ATC1441** or **PVVX** firmware | yes | the best choice: cheap, every 10 s or so; temperature, humidity, battery, voltage |
+| Xiaomi LYWSD03MMC, stock firmware | no | its packets are encrypted (MiBeacon v5); *Find sensors* lists it as "encrypted" |
+| Xiaomi MiJia LYWSDCGQ (round, AAA), CGG1 and others with unencrypted MiBeacon | yes | temperature, humidity, battery (each in its own packet) |
+| Xiaomi Mi Flora (HHCCJCY01) | yes, by its broadcasts | temperature, moisture, fertility (conductivity), light; no battery (that needs a connection) |
+| SwitchBot Meter, Meter Plus, Outdoor Meter | yes | temperature, humidity, battery |
+| Govee H5072, H5074, H5075, H5101, H5102, H5174, H5177, H5179 | yes | temperature, humidity, battery; for an H5101/H5102/H5177 that does not send its name, choose the format *Govee* by hand |
+| Anything with **BTHome v2**, unencrypted (Shelly BLU, PVVX's BTHome option, ESPHome) | yes | whatever it reports of temperature, humidity, battery, voltage, moisture, conductivity, light |
+
+**Add sensors:** switch the module on, then *Find sensors*: it listens for 30 s and lists every
+device it can read, with its signal and values; *Add* takes one in (rename it later), or *Add by
+hand* with its MAC address. Each sensor is an entity `blesense.<id>` (type `sensor`): its value is
+the temperature, its attrs what it reports plus `rssi`; it shows as unavailable after 15 minutes
+without a packet. *Scan for* / *Scan every* set how much of the time the radio listens (30 s every
+60 s by default; the same number twice = all the time).
+
+**ATC / PVVX firmware on the LYWSD03MMC.** The stock firmware encrypts its broadcasts; the
+community firmwares by atc1441 and pvvx send them readable (and often last longer on a battery).
+Flashing them is **your choice and your responsibility**: it replaces Xiaomi's firmware (you can
+flash the original back, but the Mi Home app pairing is lost). It is done over the air from a
+browser with Bluetooth (Chrome or Edge on a computer or Android): open pvvx's **Telink Flasher**
+web page (`TelinkMiFlasher.html` in the pvvx/ATC_MiThermometer project on GitHub), *Connect* to
+the thermometer, *Do Activation*, then flash the PVVX (or ATC) firmware it offers. Choose the
+"custom" or "ATC1441" advertising format, or BTHome: the gateway reads all three. Nothing of this
+is done by the gateway.
+
+**Placement.** BLE reaches about 10 m indoors, less through walls, metal and water (a fridge,
+an aquarium, a person). Keep sensors within a room or two of the gateway, not inside metal boxes;
+a sensor at -90 dBm or weaker will miss packets. The gateway itself: high up, in the open, not
+behind a TV or a router. The signal of each sensor is on its card (and in `blesense list`).
+
+### BLE presence (`blepresence`)
+
+Who is home, by things that broadcast over BLE. Each **tag** is an entity `blepresence.<id>`
+(type `binary_sensor`, true = here) with the attrs `rssi` (smoothed) and `last_seen`.
+
+- **Tags, beacons, bands:** anything with a **fixed** address - a key-finder tag, a fitness band,
+  an iBeacon. *Find nearby* lists what is around, strongest first; hold the tag next to the
+  gateway to see which one it is, then *Add*.
+- **Phones:** a phone's own Bluetooth address is random and changes every few minutes, so a phone
+  is followed through an **iBeacon app** on it (e.g. "Beacon Simulator" on Android; on iPhones
+  the app must stay running in the foreground for most apps, which makes tags the steadier
+  choice). Note its UUID, major and minor, or pick it from *Find nearby*.
+- **Here from** (default -85 dBm): the smoothed signal a tag must reach to count as here; once
+  here it stays so down to 4 dB weaker (no flapping at the edge). -70 dBm is roughly the same
+  room, -85 a room or two. **Away after** (default 120 s): nothing in range this long = away;
+  tags that broadcast rarely need more.
+- The scan listens all the time by default (arrivals show in seconds); *Scan for* / *Scan every*
+  as for the sensors.
+
+The CLI: `blesense list|learn|found|add <MAC> <name>|del <id>|scan <window> <period>` and
+`blepresence list|learn|found|add <name> ibeacon <UUID> [major] [minor]|add <name> mac <MAC>|set <id> <thr> <away>|del <id>`.
+ZIGMon's *Configure* dialog edits the sensors and tags as lists too (PROTOCOL.md 11.5).
+
 ## 9. The serial CLI
 
 115200 baud, one command per line; Backspace works, quotes `"..."` / `'...'` and `\` escapes
@@ -435,7 +511,10 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `fingerprint` | the certificate's SHA-256 |
 | `pair` / `unpair` | show a pairing code / forget ZIGMon |
 | `time [unix]` | show the clock (UTC and local) or set it (Unix seconds) |
-| `modules` | each module, its version and its entities |
+| `modules` | each module, on or off, its version and its entities |
+| `<module> on\|off` (`led enable\|disable`) | switch a module on or off (1.1.0) |
+| `blesense list\|learn\|found` / `blesense add <MAC> <name>` / `blesense del <id>` / `blesense scan <window> <period>` | BLE sensors (section 8d) |
+| `blepresence list\|learn\|found` / `blepresence add <name> ibeacon <UUID> [major] [minor]` / `blepresence add <name> mac <MAC>` / `blepresence set <id> <thr> <away>` / `blepresence del <id>` | BLE presence (section 8d) |
 | `yeelock list` | the locks with battery and last result |
 | `yeelock add <name> <SN> <signkeyhex>` / `yeelock key <id> <hex>` / `yeelock del <id>` | manage locks |
 | `yeelock scan` | nearby `EL_*` locks (results in the log) |
@@ -493,6 +572,22 @@ and the certificate, then reboots as new. In ZIGMon, remove the gateway and pair
 | The red LED is always on and nothing turns it off | It is the board's power LED, wired to 3V3: no GPIO switches it. `led red find` (or *Find the pin*) blinks every allowed GPIO; if none of them blinks the red LED, that is the answer (section 8a). |
 | The second LED is lit when it should be dark, and dark when lit | It is wired active-low: `led red pin <gpio> low`, or tick *Active low* and save. |
 | The RGB LED is lit at power-up | Only for the first moment: the firmware writes it dark first thing. If it stays lit, `led pin` names another pin than the LED's: set the right one. |
+| A lock takes a moment to react | See *Why a lock takes a moment* below; *Last command* on the lock's card says where the time went. |
+| A BLE sensor is "Waiting" or "Unavailable" | Not heard (yet, or for 15 min): is it in range (its signal on the card, -90 dBm and weaker misses packets)? A LYWSD03MMC needs ATC/PVVX firmware (section 8d); *Find sensors* says "encrypted" for the stock one. The module must be on. |
+| A tag flaps between here and away | Raise *Away after*, or lower *Here from* by 5 dB; tags that only send while moving need minutes. |
+| A phone is never "here" | Its own address changes: use an iBeacon app on it, advertising (section 8d). |
+
+**Why a lock takes a moment.** A command is a BLE connection, a time packet, the command packet
+and the lock's answer: usually 1-2 s, of which connecting is most. Since 1.1.0 the gateway keeps
+each lock's address (no scan after a reboot), finds the lock's characteristics directly, sends the
+two packets back to back, reads the battery only after the answer (and at most hourly), shows
+"Connecting... / Sending... / Waiting..." while it works, and keeps the connection for
+*Stay connected* seconds (default 20) so that a second command is quicker still - that costs the
+lock a little battery while it lasts, and the Yeelock app can't connect meanwhile; set 0 to
+disconnect at once. Each lock's card shows where the last command's time went (*Last command*:
+"connect 1240 ms, send 35 ms, UNLOCK_CMP after 610 ms, total 1.9 s"), and so does the log. A
+first command after a lock moved, or with a weak signal (-85 dBm and worse), takes longer: it
+rescans (up to *Scan time*) and connects again.
 
 ## 12. Security notes
 
@@ -590,6 +685,16 @@ The contract a module keeps:
 - **Secrets:** never log or print them; mask with `maskSecret()`; declare CLI arguments that
   carry one in `cliSecrets()` so the CLI echoes them as `*`; wipe buffers with `secureZero()`.
 - **NVS:** your namespace is `m_<id>` (`nvsNamespace()`); factory reset clears it.
+- **On and off (1.1.0):** the core gives every module the switch `enabled` (kept in its
+  namespace). `begin()` only loads the settings (it runs for an off module too); `start()` brings
+  the module up (tasks, tables, pins) at boot when it is on and when it is switched on; `stop()`
+  takes it down. Return false from either when that can't be done safely now: the gateway then
+  saves the switch and restarts. `enabledByDefault()` is false unless you override it.
+  `description()` is one line for ZIGMon. A collection may also be a settings field of type
+  `objects` (`item_fields`, `item_label`, `max_items`, `can_add`, PROTOCOL.md 11.5), which puts it
+  in ZIGMon's remote configuration; `"web": false` keeps a field out of the web UI's form.
+- **BLE advertisements (1.1.0):** subscribe a `blescan::Listener` (`core_blescan.h`) in `start()`
+  and unsubscribe in `stop()`; `onAdvert()` gets every advertisement with the gateway lock held.
 - **Pins** on the ESP32-S3-N16R8: **don't use GPIO 35, 36, 37** (the octal PSRAM), nor 26-32
   (flash), 19/20 (native USB), 43/44 (UART0, the CLI on the COM port); 0, 3, 45, 46 are strapping
   pins (avoid as outputs at boot). Good free pins: 1, 2, 4-18, 21, 38-42, 47, 48 (48 drives the
@@ -601,7 +706,15 @@ The contract a module keeps:
 esp32/tests/run.sh                 # needs only g++ (and python3, node for the web checks)
 python3 tools/esp32-embed-web.py   # after editing web/: regenerates web_assets.h
 python3 esp32/tests/webmock.py 8099   # the web UI against fake data at http://127.0.0.1:8099/
+python3 esp32/tests/webmock.py 8099 ble   # (1.1.0) BLE sensors and presence on ("ble-empty": on, nothing added)
+python3 test/mockesp.py 20361 --fw110  # (1.1.0) ZIGMon's fake gateway with the module switch and the BLE modules
 ```
+
+(1.1.0) `tests/test_ble.cpp` checks the BLE sensor formats against advertisement byte vectors
+(ATC1441, PVVX, MiBeacon, Mi Flora, SwitchBot, Govee, BTHome v2, encrypted and truncated frames,
+random bytes) and the presence logic (iBeacon, matching, the smoothed RSSI, threshold, hysteresis,
+the away timer across a millis() wrap); the unit tests also cover the Yeelock job's steps, its
+timing text, the kept address and connection window.
 
 `run.sh` builds and runs the unit tests of the portable parts (request signing and
 verification, the pairing proof and gate, PBKDF2, Yeelock packets and notification decoding,

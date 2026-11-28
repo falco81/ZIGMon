@@ -41,6 +41,8 @@ class Module {
   virtual const char* id() const = 0;
   virtual const char* name() const = 0;        // "Yeelock locks"
   virtual const char* version() const = 0;     // "1.0.0"
+  // (1.1.0, PROTOCOL.md 11.5.1) one line for ZIGMon beside the module's switch, at most 160 characters
+  virtual const char* description() const { return nullptr; }
   // A hint for the web UI's icon: lock, switch, sensor, bolt, box; (1.1.0) thermo, presence.
   virtual const char* icon() const { return "box"; }
   String nvsNamespace() const { return String("m_") + id(); }

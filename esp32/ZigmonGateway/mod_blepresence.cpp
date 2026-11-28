@@ -80,6 +80,9 @@ class BlePresence : public Module, public blescan::Listener {
   const char* name() const override { return "BLE presence"; }
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "presence"; }
+  const char* description() const override {
+    return "Who is here, by BLE tags and iBeacons (a phone with an iBeacon app): here or away, with the signal.";
+  }
 
   void begin() override {
     memset(tags_, 0, sizeof tags_);
@@ -202,12 +205,36 @@ class BlePresence : public Module, public blescan::Listener {
     numField(f, "scan_window", "Scan for", "How long each scan listens.", 5, 600, "s");
     numField(f, "scan_period", "Scan every", "How often a scan starts; the same as \"Scan for\" = listen all the time "
              "(the default: arrivals show within seconds). A tag's \"away after\" should be at least twice this.", 5, 3600, "s");
-    JsonObject l = f.add<JsonObject>();
-    l["key"] = "tags"; l["label"] = "Tags"; l["type"] = "list"; l["max"] = 96; l["max_items"] = MAX_TAGS;
+    JsonObject l = f.add<JsonObject>();   // (PROTOCOL.md 11.5.3) the tags, for ZIGMon's remote configuration
+    l["key"] = "tags"; l["label"] = "Tags"; l["type"] = "objects"; l["item_label"] = "tag";
+    l["max_items"] = MAX_TAGS; l["can_add"] = true;
     l["web"] = false;
-    l["help"] = "One tag per line: name|ibeacon:<UUID>[:<major>[:<minor>]]|threshold dBm|away after s, or "
-                "name|mac:<MAC>|threshold|away. A major or minor of * (or left out) is any. E.g. "
-                "Keys|ibeacon:e2c56db5-dffb-48d2-b060-d0f5a71096e0:1:*|-85|120. The list replaces the tags; a name kept keeps its entity.";
+    l["help"] = "An iBeacon (UUID, major and minor; -1 = any) or a device with a fixed MAC address. Here from: the smoothed "
+                "signal that counts as here; away after: seconds with nothing in range. The id is the entity's (blepresence.<id>).";
+    JsonArray itf = l["item_fields"].to<JsonArray>();
+    JsonObject f1 = itf.add<JsonObject>();
+    f1["key"] = "name"; f1["label"] = "Name"; f1["type"] = "text"; f1["max_len"] = 32;
+    JsonObject f2 = itf.add<JsonObject>();
+    f2["key"] = "kind"; f2["label"] = "Identified by"; f2["type"] = "select"; f2["default"] = "ibeacon";
+    JsonArray f2o = f2["options"].to<JsonArray>();
+    JsonObject k1 = f2o.add<JsonObject>(); k1["value"] = "ibeacon"; k1["label"] = "iBeacon";
+    JsonObject k2 = f2o.add<JsonObject>(); k2["value"] = "mac"; k2["label"] = "MAC address";
+    JsonObject f3 = itf.add<JsonObject>();
+    f3["key"] = "uuid"; f3["label"] = "iBeacon UUID"; f3["type"] = "text"; f3["max_len"] = 36;
+    JsonObject f4 = itf.add<JsonObject>();
+    f4["key"] = "major"; f4["label"] = "Major"; f4["type"] = "number"; f4["min"] = -1; f4["max"] = 65535; f4["step"] = 1; f4["default"] = -1;
+    JsonObject f5 = itf.add<JsonObject>();
+    f5["key"] = "minor"; f5["label"] = "Minor"; f5["type"] = "number"; f5["min"] = -1; f5["max"] = 65535; f5["step"] = 1; f5["default"] = -1;
+    JsonObject f6 = itf.add<JsonObject>();
+    f6["key"] = "mac"; f6["label"] = "MAC address"; f6["type"] = "text"; f6["max_len"] = 17;
+    JsonObject f7 = itf.add<JsonObject>();
+    f7["key"] = "threshold"; f7["label"] = "Here from"; f7["type"] = "number"; f7["min"] = -110; f7["max"] = -30; f7["step"] = 1;
+    f7["unit"] = "dBm"; f7["default"] = DEF_THRESHOLD;
+    JsonObject f8 = itf.add<JsonObject>();
+    f8["key"] = "away"; f8["label"] = "Away after"; f8["type"] = "number"; f8["min"] = 10; f8["max"] = 3600; f8["step"] = 1;
+    f8["unit"] = "s"; f8["default"] = DEF_AWAY_S;
+    JsonObject f9 = itf.add<JsonObject>();
+    f9["key"] = "id"; f9["label"] = "ID"; f9["type"] = "text"; f9["readonly"] = true;
 
     JsonObject c = s["collection"].to<JsonObject>();
     c["key"] = "tags";
@@ -251,19 +278,29 @@ class BlePresence : public Module, public blescan::Listener {
     v["scan_window"] = set_.windowS;
     v["scan_period"] = set_.periodS;
     JsonArray l = v["tags"].to<JsonArray>();
-    for (auto& t : tags_) {
-      if (!t.used) continue;
-      char ident[64], line[128];
-      identStr(t.tid, ident, sizeof ident);
-      snprintf(line, sizeof line, "%s|%s|%d|%u", t.name, ident, t.threshold, t.awayS);
-      l.add(line);
-    }
+    for (auto& t : tags_)
+      if (t.used) tagObject(t, l.add<JsonObject>());
+  }
+
+  static void tagObject(const Tag& t, JsonObject o) {
+    o["name"] = t.name;
+    o["kind"] = t.tid.kind == K_MAC ? "mac" : "ibeacon";
+    char u[37] = "", mac[18] = "";
+    if (t.tid.kind == K_IBEACON) uuidStr(t.tid.uuid, u);
+    else bleadv::macStr(t.tid.mac, mac);
+    o["uuid"] = u;
+    o["major"] = t.tid.kind == K_IBEACON ? t.tid.major : ANY;
+    o["minor"] = t.tid.kind == K_IBEACON ? t.tid.minor : ANY;
+    o["mac"] = mac;
+    o["threshold"] = t.threshold;
+    o["away"] = t.awayS;
+    o["id"] = t.id;
   }
 
   bool settingsSet(JsonObjectConst in, String& err) override {
     Settings s = set_;
     if (!num16(in, "scan_window", 5, 600, &s.windowS, err) || !num16(in, "scan_period", 5, 3600, &s.periodS, err)) return false;
-    if (!in["tags"].isNull() && !setList(in["tags"], err)) return false;
+    if (!in["tags"].isNull() && !setObjects(in["tags"], err)) return false;
     set_ = s;
     save();
     if (enabled()) blescan::subscribe(this, set_.windowS, set_.periodS);
@@ -319,42 +356,8 @@ class BlePresence : public Module, public blescan::Listener {
       t = freeSlot();
       if (!t) { err = "at most 16 tags"; return false; }
     }
-    Tag n = itemId ? *t : Tag{};
-    if (!itemId) { n.threshold = DEF_THRESHOLD; n.awayS = DEF_AWAY_S; n.tid.major = n.tid.minor = ANY; }
-    const char* kind = in["kind"] | (itemId ? (t->tid.kind == K_MAC ? "mac" : "ibeacon") : "ibeacon");
-    if (strcmp(kind, "mac") == 0) {
-      uint8_t mac[6];
-      const char* ms = in["mac"] | "";
-      if (!*ms && itemId && t->tid.kind == K_MAC) memcpy(mac, t->tid.mac, 6);
-      else if (!bleadv::parseMac(ms, mac)) { err = "mac: a MAC address like C3:11:22:33:44:55"; return false; }
-      memset(&n.tid, 0, sizeof n.tid);
-      n.tid.kind = K_MAC;
-      memcpy(n.tid.mac, mac, 6);
-    } else if (strcmp(kind, "ibeacon") == 0) {
-      uint8_t u[16];
-      const char* us = in["uuid"] | "";
-      if (!*us && itemId && t->tid.kind == K_IBEACON) memcpy(u, t->tid.uuid, 16);
-      else if (!parseUuid(us, u)) { err = "uuid: the iBeacon UUID, 32 hex digits"; return false; }
-      int32_t ma = n.tid.kind == K_IBEACON ? n.tid.major : ANY, mi = n.tid.kind == K_IBEACON ? n.tid.minor : ANY;
-      if (!optId(in["major"], &ma) || !optId(in["minor"], &mi)) { err = "major, minor: 0 to 65535, or -1 for any"; return false; }
-      memset(&n.tid, 0, sizeof n.tid);
-      n.tid.kind = K_IBEACON;
-      memcpy(n.tid.uuid, u, 16);
-      n.tid.major = ma;
-      n.tid.minor = mi;
-    } else {
-      err = "kind: ibeacon or mac";
-      return false;
-    }
-    JsonVariantConst tv = in["threshold"], av = in["away"];
-    if (!tv.isNull()) {
-      if (!tv.is<int>() || tv.as<int>() < -110 || tv.as<int>() > -30) { err = "threshold: -110 to -30 dBm"; return false; }
-      n.threshold = (int8_t)tv.as<int>();
-    }
-    if (!av.isNull()) {
-      if (!av.is<int>() || av.as<int>() < 10 || av.as<int>() > 3600) { err = "away: 10 to 3600 s"; return false; }
-      n.awayS = (uint16_t)av.as<int>();
-    }
+    Tag n;
+    if (!parseTag(in, itemId ? t : nullptr, &n, err)) return false;
     for (auto& o : tags_)
       if (o.used && &o != t && sameId(o.tid, n.tid)) { err = String("the same tag is already ") + o.name; return false; }
     if (!itemId) {
@@ -639,96 +642,112 @@ class BlePresence : public Module, public blescan::Listener {
     snprintf(out, cap, "ibeacon:%s:%s:%s", u, ma, mi);
   }
 
-  // "ibeacon:<uuid>[:major[:minor]]" or "mac:<MAC>"
-  static bool parseIdent(char* s, TagId* t) {
-    memset(t, 0, sizeof *t);
-    if (strncmp(s, "mac:", 4) == 0) {
-      t->kind = K_MAC;
-      return bleadv::parseMac(s + 4, t->mac);
+  // A tag's identity, threshold and away time from a form or a remote-configuration item; `base` is
+  // the tag it edits (its values stay where `in` leaves them out), or nullptr for a new one.
+  static bool parseTag(JsonObjectConst in, const Tag* base, Tag* out, String& err) {
+    Tag n = base ? *base : Tag{};
+    if (!base) { n.threshold = DEF_THRESHOLD; n.awayS = DEF_AWAY_S; n.tid.major = n.tid.minor = ANY; }
+    const char* kind = in["kind"] | (base ? (base->tid.kind == K_MAC ? "mac" : "ibeacon") : "ibeacon");
+    if (strcmp(kind, "mac") == 0) {
+      uint8_t mac[6];
+      const char* ms = in["mac"] | "";
+      if (!*ms && base && base->tid.kind == K_MAC) memcpy(mac, base->tid.mac, 6);
+      else if (!bleadv::parseMac(ms, mac)) { err = "mac: a MAC address like C3:11:22:33:44:55"; return false; }
+      memset(&n.tid, 0, sizeof n.tid);
+      n.tid.kind = K_MAC;
+      memcpy(n.tid.mac, mac, 6);
+    } else if (strcmp(kind, "ibeacon") == 0) {
+      uint8_t u[16];
+      const char* us = in["uuid"] | "";
+      if (!*us && base && base->tid.kind == K_IBEACON) memcpy(u, base->tid.uuid, 16);
+      else if (!parseUuid(us, u)) { err = "uuid: the iBeacon UUID, 32 hex digits"; return false; }
+      int32_t ma = n.tid.kind == K_IBEACON ? n.tid.major : ANY, mi = n.tid.kind == K_IBEACON ? n.tid.minor : ANY;
+      if (!optId(in["major"], &ma) || !optId(in["minor"], &mi)) { err = "major, minor: 0 to 65535, or -1 for any"; return false; }
+      memset(&n.tid, 0, sizeof n.tid);
+      n.tid.kind = K_IBEACON;
+      memcpy(n.tid.uuid, u, 16);
+      n.tid.major = ma;
+      n.tid.minor = mi;
+    } else {
+      err = "kind: ibeacon or mac";
+      return false;
     }
-    if (strncmp(s, "ibeacon:", 8) != 0) return false;
-    t->kind = K_IBEACON;
-    t->major = t->minor = ANY;
-    char* u = s + 8;
-    char* c1 = strchr(u, ':');
-    char* c2 = nullptr;
-    if (c1) { *c1 = 0; c2 = strchr(c1 + 1, ':'); if (c2) *c2 = 0; }
-    if (!parseUuid(u, t->uuid)) return false;
-    if (c1) {
-      uint32_t x;
-      const char* m = c1 + 1;
-      if (strcmp(m, "*") != 0 && *m) { if (!parseU32(m, &x) || x > 65535) return false; t->major = (int32_t)x; }
+    JsonVariantConst tv = in["threshold"], av = in["away"];
+    if (!tv.isNull()) {
+      if (!tv.is<int>() || tv.as<int>() < -110 || tv.as<int>() > -30) { err = "threshold: -110 to -30 dBm"; return false; }
+      n.threshold = (int8_t)tv.as<int>();
     }
-    if (c2) {
-      uint32_t x;
-      const char* m = c2 + 1;
-      if (strcmp(m, "*") != 0 && *m) { if (!parseU32(m, &x) || x > 65535) return false; t->minor = (int32_t)x; }
+    if (!av.isNull()) {
+      if (!av.is<int>() || av.as<int>() < 10 || av.as<int>() > 3600) { err = "away: 10 to 3600 s"; return false; }
+      n.awayS = (uint16_t)av.as<int>();
     }
+    *out = n;
     return true;
   }
 
-  bool setList(JsonVariantConst v, String& err) {
-    if (!v.is<JsonArrayConst>()) { err = "tags: a list"; return false; }
+  // (PROTOCOL.md 11.5.3) The whole list, in its new order: an item with a known id is that tag (its
+  // entity and tracker stay), one without is new; a tag left out is deleted.
+  bool setObjects(JsonVariantConst v, String& err) {
+    if (!v.is<JsonArrayConst>()) { err = "tags: a list of tags"; return false; }
     JsonArrayConst a = v.as<JsonArrayConst>();
-    if (a.size() > MAX_TAGS) { err = "tags: at most 16"; return false; }
+    if (a.size() > MAX_TAGS) { err = "tags: at most 16 tags"; return false; }
     Tag next[MAX_TAGS];
+    int from[MAX_TAGS];
     memset(next, 0, sizeof next);
     size_t n = 0;
     for (JsonVariantConst it : a) {
-      const char* s = it.as<const char*>();
-      char line[128];
-      String bad = String("tags: \"") + (s ? s : "") + "\": ";
-      if (!s || !copyStr(line, sizeof line, s)) { err = "tags: each one name|ident|threshold|away, up to 96 characters"; return false; }
-      char* f[4] = {line, nullptr, nullptr, nullptr};
-      int nf = 1;
-      for (char* q = line; *q && nf < 4; q++)
-        if (*q == '|') { *q = 0; f[nf++] = q + 1; }
-      if (nf < 2) { err = bad + "name|ident|threshold|away"; return false; }
-      Tag& t = next[n];
-      if (!*f[0] || !isCleanText(f[0], 32)) { err = bad + "a name of 1 to 32 characters"; return false; }
-      if (!parseIdent(f[1], &t.tid)) { err = bad + "ibeacon:<UUID>[:major[:minor]] or mac:<MAC>"; return false; }
-      long thr = nf > 2 && *f[2] ? strtol(f[2], nullptr, 10) : DEF_THRESHOLD;
-      long aw = nf > 3 && *f[3] ? strtol(f[3], nullptr, 10) : DEF_AWAY_S;
-      if (thr < -110 || thr > -30) { err = bad + "threshold -110 to -30"; return false; }
-      if (aw < 10 || aw > 3600) { err = bad + "away 10 to 3600 s"; return false; }
-      for (size_t k = 0; k < n; k++)
-        if (sameId(next[k].tid, t.tid) || strcmp(next[k].name, f[0]) == 0) { err = bad + "there twice"; return false; }
-      t.used = true;
-      t.threshold = (int8_t)thr;
-      t.awayS = (uint16_t)aw;
-      copyStr(t.name, sizeof t.name, f[0]);
+      String item = String("tags: item ") + (n + 1) + ": ";
+      if (!it.is<JsonObjectConst>()) { err = item + "not an object"; return false; }
+      JsonObjectConst o = it.as<JsonObjectConst>();
+      const char* id = o["id"] | "";
+      from[n] = *id ? byId(id) : -1;
+      const char* nm = o["name"] | "";
+      if (!*nm || !isCleanText(nm, 32)) { err = item + "a name of 1 to 32 characters"; return false; }
+      // a remote item carries every field: an empty uuid/mac of the other kind is not an error
+      JsonDocument d(jsonAlloc());
+      for (JsonPairConst kv : o) {
+        const char* k = kv.key().c_str();
+        if ((strcmp(k, "uuid") == 0 || strcmp(k, "mac") == 0) && !*(kv.value() | "")) continue;
+        d[k] = kv.value();
+      }
+      String why;
+      if (!parseTag(d.as<JsonObjectConst>(), from[n] >= 0 ? &tags_[from[n]] : nullptr, &next[n], why)) { err = item + why; return false; }
+      for (size_t k = 0; k < n; k++) {
+        if (sameId(next[k].tid, next[n].tid)) { err = item + "the same tag as item " + (k + 1); return false; }
+        if (from[n] >= 0 && from[k] == from[n]) { err = item + "the same id as item " + (k + 1); return false; }
+      }
+      next[n].used = true;
+      copyStr(next[n].name, sizeof next[n].name, nm);
       n++;
     }
-    // a tag whose name stays keeps its id (its entity) and its tracker
+    Tracker* moved = tr_ ? (Tracker*)bigAlloc(sizeof(Tracker) * MAX_TAGS) : nullptr;
+    if (tr_ && !moved) { err = "tags: no memory"; return false; }
     for (size_t i = 0; i < MAX_TAGS; i++) {
       if (!tags_[i].used) continue;
-      int k = -1;
-      for (size_t j = 0; j < n; j++)
-        if (strcmp(next[j].name, tags_[i].name) == 0) k = (int)j;
-      if (k < 0) {
-        String eid = entityId(tags_[i]);
-        memset(&tags_[i], 0, sizeof tags_[i]);
-        if (tr_) memset(&tr_[i], 0, sizeof(Tracker));
-        events::emitEntity(eid.c_str(), "removed");
+      bool kept = false;
+      for (size_t k = 0; k < n; k++) kept = kept || from[k] == (int)i;
+      if (!kept) events::emitEntity(entityId(tags_[i]).c_str(), "removed");
+    }
+    Tag old[MAX_TAGS];
+    memcpy(old, tags_, sizeof old);
+    memset(tags_, 0, sizeof tags_);
+    for (size_t k = 0; k < n; k++) {
+      tags_[k] = next[k];
+      if (from[k] < 0) {
+        char id[21];
+        makeId(tags_[k].name, id, sizeof id);
+        copyStr(tags_[k].id, sizeof tags_[k].id, id);
+        events::emitEntity(entityId(tags_[k]).c_str(), "added");
         continue;
       }
-      bool same = sameId(tags_[i].tid, next[k].tid);
-      copyStr(next[k].id, sizeof next[k].id, tags_[i].id);
-      tags_[i] = next[k];
-      next[k].used = false;   // placed
-      if (!same && tr_) memset(&tr_[i], 0, sizeof(Tracker));
-      events::emitEntity(entityId(tags_[i]).c_str(), "state");
+      copyStr(tags_[k].id, sizeof tags_[k].id, old[from[k]].id);
+      if (moved && sameId(old[from[k]].tid, tags_[k].tid)) moved[k] = tr_[from[k]];
+      if (strcmp(old[from[k]].name, tags_[k].name) != 0) events::emitEntity(entityId(tags_[k]).c_str(), "added");   // describe again
+      else events::emitEntity(entityId(tags_[k]).c_str(), "state");
     }
-    for (size_t j = 0; j < n; j++) {
-      if (!next[j].used) continue;
-      Tag* t = freeSlot();
-      if (!t) break;
-      *t = next[j];
-      char id[21];
-      makeId(t->name, id, sizeof id);
-      copyStr(t->id, sizeof t->id, id);
-      if (tr_) memset(&tr_[t - tags_], 0, sizeof(Tracker));
-      events::emitEntity(entityId(*t).c_str(), "added");
+    if (moved) {
+      memcpy(tr_, moved, sizeof(Tracker) * MAX_TAGS);
+      bigFree(moved);
     }
     return true;
   }

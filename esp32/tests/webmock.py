@@ -422,7 +422,7 @@ SCAN_FIELDS = lambda what: [
     {'key': 'scan_period', 'label': 'Scan every', 'type': 'number', 'min': 5, 'max': 3600, 'unit': 's',
      'help': 'How often a scan starts. The same as "Scan for" (or less) = listen all the time. It pauses while a lock job runs.'}]
 BS_SCHEMA = {'settings': SCAN_FIELDS('s') + [
-    {'key': 'devices', 'label': 'Sensors', 'type': 'list', 'max': 64, 'max_items': 20, 'web': False}],
+    {'key': 'devices', 'label': 'Sensors', 'type': 'objects', 'item_label': 'sensor', 'max_items': 20, 'can_add': True, 'web': False}],
     'collection': {'key': 'devices', 'title': 'Sensors', 'item': 'sensor', 'max': 20, 'entity_prefix': 'blesense.',
                    'fields': [{'key': 'name', 'label': 'Name', 'type': 'text', 'required': True, 'max': 32, 'placeholder': 'Living room'},
                               {'key': 'mac', 'label': 'MAC address', 'type': 'text', 'required': True, 'max': 17,
@@ -462,7 +462,7 @@ BS_FOUND = [
 BS_LEARN = {'start': 0.0}
 
 BP_SCHEMA = {'settings': SCAN_FIELDS('p') + [
-    {'key': 'tags', 'label': 'Tags', 'type': 'list', 'max': 96, 'max_items': 16, 'web': False}],
+    {'key': 'tags', 'label': 'Tags', 'type': 'objects', 'item_label': 'tag', 'max_items': 16, 'can_add': True, 'web': False}],
     'collection': {'key': 'tags', 'title': 'Tags', 'item': 'tag', 'max': 16, 'entity_prefix': 'blepresence.',
                    'fields': [{'key': 'name', 'label': 'Name', 'type': 'text', 'required': True, 'max': 32, 'placeholder': "Anna's keys"},
                               {'key': 'kind', 'label': 'Identified by', 'type': 'select', 'options': [{'value': 'ibeacon', 'label': 'iBeacon'}, {'value': 'mac', 'label': 'MAC address'}]},
@@ -578,9 +578,9 @@ def ble_api(p, body):
             disc = dict(learn_state(learn, found, total), scan=scan)
             if mid == 'blesense':
                 disc['results'] = [bs_known(x) for x in disc['results']]
-            settings = dict(sets, **({'devices': ['%s|%s|%s' % (s['mac'], s['name'], s['format']) for s in rows]} if mid == 'blesense' else
-                                     {'tags': ['%s|%s|%d|%d' % (t['name'], 'mac:' + t['mac'] if t['kind'] == 'mac' else 'ibeacon:%s:%s:%s' % (
-                                         t['uuid'], '*' if t['major'] < 0 else t['major'], '*' if t['minor'] < 0 else t['minor']), t['threshold'], t['away']) for t in rows]}))
+            settings = dict(sets, **({'devices': [{k: s[k] for k in ('name', 'mac', 'format', 'id')} for s in rows]} if mid == 'blesense' else
+                                     {'tags': [{k: t.get(k) for k in ('name', 'kind', 'uuid', 'major', 'minor', 'mac', 'threshold', 'away', 'id')}
+                                               for t in rows]}))
             return 200, module_answer({'ok': True, 'module': dict(mod), 'schema': schema, 'settings': settings, 'items': items_fn(),
                                        'entities': ents(), 'states': states(), 'discover': disc})
         if not on and not sub.startswith('/items'):

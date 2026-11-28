@@ -135,7 +135,7 @@ int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
   }
   LOGW("modules", "%s: rebooting to switch it %s", m->id(), on ? "on" : "off");
   g_rebootPending = true;
-  defer(Deferred::Reboot, 1500);
+  defer(Deferred::Reboot, 1000);   // after the answer (PROTOCOL.md 11.5.2)
   *reboot = true;
   return 0;
 }
@@ -218,6 +218,7 @@ void describe(JsonObject out) {
     o["name"] = m->name();
     o["version"] = m->version();
     o["enabled"] = m->enabled();
+    if (m->description()) o["description"] = m->description();
     JsonArray ents = o["entities"].to<JsonArray>();
     if (m->enabled()) m->describe(ents);
   }
