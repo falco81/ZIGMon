@@ -206,6 +206,44 @@ internal sealed class AppController : IDisposable
         StatusChanged?.Invoke();
     }
 
+    // ---- deleting in Messages (1.4.1): hidden on this computer; ZIGMon keeps its SMS log ----------
+
+    /// <summary>Whether this message was deleted in this app's Messages.</summary>
+    public bool IsHidden(SmsMessage m) => SmsHiding.IsHidden(Settings.SmsHidden, m);
+
+    /// <summary>Deletes a conversation here (up to its newest message; the next one brings it back).</summary>
+    public void HideConversation(SmsConversation c)
+    {
+        if (!SmsHiding.HideThread(Settings.SmsHidden, c)) return;
+        _unread.Remove(c.Key);
+        Save();
+        // its pop-up goes too, unless an answer is being written in it
+        if (Alerts.SmsCard(c.Key) is { } card && !(card.IsReplying && card.ReplyText.Trim().Length > 0)) card.Dismiss();
+        SmsChanged?.Invoke();
+        StatusChanged?.Invoke();
+    }
+
+    public void HideMessage(SmsMessage m)
+    {
+        if (!SmsHiding.HideMessage(Settings.SmsHidden, m)) return;
+        Save();
+        SmsChanged?.Invoke();
+    }
+
+    public void RestoreConversation(SmsConversation c)
+    {
+        if (!SmsHiding.RestoreThread(Settings.SmsHidden, c)) return;
+        Save();
+        SmsChanged?.Invoke();
+    }
+
+    public void RestoreMessage(SmsMessage m)
+    {
+        if (!SmsHiding.RestoreMessage(Settings.SmsHidden, m)) return;
+        Save();
+        SmsChanged?.Invoke();
+    }
+
     private void SetSmsPermissions(SmsPermissions p, bool fresh)
     {
         bool changed = p != _sms;
@@ -370,8 +408,9 @@ internal sealed class AppController : IDisposable
             return;
         }
         // "last": the latest SMS that came in, even when it was seen already
-        if (!SmsMessages.Any(m => m.Incoming)) await RefreshSmsAsync();
-        var latest = SmsMessages.Where(m => m.Incoming).OrderByDescending(m => m.At).FirstOrDefault();
+        if (!SmsMessages.Any(m => m.Incoming && !IsHidden(m))) await RefreshSmsAsync();
+        // (1.4.1) not one deleted in Messages
+        var latest = SmsMessages.Where(m => m.Incoming && !IsHidden(m)).OrderByDescending(m => m.At).FirstOrDefault();
         if (latest is null)
         {
             ShowMessages();

@@ -1,0 +1,74 @@
+<Window x:Class="ZigmonNotifier.Views.ConfirmWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Delete &#x2013; ZIGMon Notifier"
+        Width="440" SizeToContent="Height"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextBrush}" FontSize="13.5"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <!-- (1.4.1) "Delete conversation…" / "Delete message…": a question in the cards' style -->
+    <Grid x:Name="Root" Margin="14">
+        <Border CornerRadius="14" Background="{StaticResource PanelBrush}" Effect="{StaticResource CardShadow}" />
+        <Border CornerRadius="14" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                MouseLeftButtonDown="OnDrag">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="4" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" CornerRadius="13,0,0,13" Background="{StaticResource CritBrush}" />
+
+                <Grid Grid.Column="1" Margin="18,18,18,16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border Width="42" Height="42" CornerRadius="12" BorderThickness="1" VerticalAlignment="Top"
+                            Background="{StaticResource CritSoftBrush}" BorderBrush="{StaticResource CritEdgeBrush}">
+                        <TextBlock Style="{StaticResource Glyph}" FontSize="17" Foreground="{StaticResource CritBrush}" Text="&#xE74D;" />
+                    </Border>
+
+                    <StackPanel Grid.Column="1" Margin="14,0,0,0">
+                        <TextBlock x:Name="Heading" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Text="Delete this conversation?" />
+                        <TextBlock x:Name="Body" Style="{StaticResource Lede}" Margin="0,6,0,0" />
+                    </StackPanel>
+
+                    <!-- what it does not do -->
+                    <Border Grid.Row="1" Grid.ColumnSpan="2" Margin="0,14,0,0" CornerRadius="8" Padding="11,8" BorderThickness="1"
+                            Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource Glyph}" FontSize="13" VerticalAlignment="Top" Margin="0,1,0,0"
+                                       Foreground="{StaticResource InfoBrush}" Text="&#xE946;" />
+                            <TextBlock x:Name="Note" Grid.Column="1" Margin="9,0,0,0" FontSize="12.5" TextWrapping="Wrap"
+                                       Foreground="{StaticResource TextDimBrush}" />
+                        </Grid>
+                    </Border>
+
+                    <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+                        <Button x:Name="CancelButton" Style="{StaticResource GhostButton}" Padding="14,6" Content="_Cancel"
+                                IsCancel="True" Click="OnCancel" />
+                        <Button x:Name="DeleteButton" Style="{StaticResource DangerButton}" Padding="14,6" Margin="8,0,0,0" Click="OnDelete"
+                                Background="{StaticResource CritSoftBrush}" BorderBrush="{StaticResource CritEdgeBrush}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE74D;" />
+                                <AccessText x:Name="DeleteText" Margin="7,0,0,0" Text="_Delete" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

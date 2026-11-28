@@ -82,6 +82,8 @@ public sealed class NotifierSettings
     public bool SmsSound { get; set; } = true;
     /// <summary>The sound an SMS makes (an <see cref="AlarmSounds"/> id; not a file).</summary>
     public string SmsSoundId { get; set; } = AlarmSounds.DefaultId;
+    /// <summary>(1.4.1) Conversations and messages deleted in this app's Messages (ZIGMon keeps its log).</summary>
+    public SmsHiddenSettings SmsHidden { get; set; } = new();
 
     /// <summary>Whether an incoming SMS should pop up now (switched on, and alerts not paused).</summary>
     public bool ShowsSmsPopup(DateTimeOffset now) => SmsPopups && !IsPaused(now);
@@ -143,6 +145,7 @@ public sealed class NotifierSettings
         else if (!AlarmSounds.IsKnown(SoundId)) SoundId = AlarmSounds.DefaultId;
         Monitor = Monitor is AlertChoices.MonitorPrimary or AlertChoices.MonitorCursor ? Monitor : CleanMonitor(Monitor);
         if (!AlarmSounds.IsKnown(SmsSoundId)) SmsSoundId = AlarmSounds.DefaultId;
+        SmsHidden = SmsHiding.Sanitize(SmsHidden);
     }
 
     private static WatchedSensor CleanWatched(WatchedSensor w)

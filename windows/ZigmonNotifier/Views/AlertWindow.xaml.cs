@@ -15,7 +15,7 @@ public partial class AlertWindow : Window, IStackCard
     private readonly bool _test;
     private readonly DispatcherTimer _clock;
     private TriggerEvent _event;
-    private DateTimeOffset _shownAt;
+    private readonly AutoCloseClock _closeClock = new(DateTimeOffset.UtcNow);
     private int _count = 1;
     private bool _shown;
 
@@ -37,7 +37,6 @@ public partial class AlertWindow : Window, IStackCard
         _app = app;
         _test = test;
         _event = e;
-        _shownAt = DateTimeOffset.UtcNow;
         Fill();
 
         _clock = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
@@ -50,14 +49,16 @@ public partial class AlertWindow : Window, IStackCard
         Closed += (_, _) => _clock.Stop();
         // put the window on its monitor in pixels before it shows, so it takes that monitor's scale
         SourceInitialized += (_, _) => Native.MoveWindow(this, (int)Math.Round(Left * TargetScale), (int)Math.Round(Top * TargetScale));
-        MouseEnter += (_, _) => _shownAt = DateTimeOffset.UtcNow; // reading it: the auto-close waits
+        // reading it: the auto-close waits, and starts again when the mouse leaves
+        MouseEnter += (_, _) => _closeClock.Restart(DateTimeOffset.UtcNow);
+        MouseLeave += (_, _) => _closeClock.Restart(DateTimeOffset.UtcNow);
     }
 
     internal void Update(TriggerEvent e)
     {
         _event = e;
         _count++;
-        _shownAt = DateTimeOffset.UtcNow;
+        _closeClock.Restart(DateTimeOffset.UtcNow);
         Fill();
     }
 
@@ -97,53 +98,28 @@ public partial class AlertWindow : Window, IStackCard
         else if (_test) Meta.Text = "This is how alerts will look · " + when;
         else Meta.Text = string.IsNullOrEmpty(_event.Room) ? when : _event.Room + " · " + when;
 
-        int after = _app.Settings.AutoCloseSeconds;
-        if (after > 0 && !IsMouseOver && now - _shownAt > TimeSpan.FromSeconds(after)) Dismiss();
+        // Alert settings → "Close by itself after" (the same clock as the SMS cards')
+        if (_closeClock.ShouldClose(now, _app.Settings.AutoCloseSeconds, AutoCloseClock.AlertHold(IsMouseOver))) Dismiss();
     }
 
     // ---- showing, moving, leaving --------------------------------------------------------
 
     internal void Appear(double left, double top, bool takeFocus)
     {
-        Left = left + 56;
-        Top = top;
-        ShowActivated = takeFocus;
-        Show();
-        Left = left + 56; // again, in the units of the monitor it is now on
-        Top = top;
+        CardMotion.SlideIn(this, Root, left, top, takeFocus);
         _shown = true;
+        _closeClock.Restart(DateTimeOffset.UtcNow);
         _clock.Start();
-
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        BeginAnimation(LeftProperty, new DoubleAnimation(left, TimeSpan.FromMilliseconds(320)) { EasingFunction = ease });
-        Root.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(220)));
         Attention(takeFocus);
     }
 
-    public void MoveTo(double left, double top)
-    {
-        if (!_shown)
-        {
-            Left = left;
-            Top = top;
-            return;
-        }
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        if (Math.Abs(Top - top) > 0.5)
-            BeginAnimation(TopProperty, new DoubleAnimation(top, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
-    }
+    public void MoveTo(double left, double top) => CardMotion.MoveTo(this, _shown, left, top);
 
     /// <summary>Flash the taskbar button, pulse the ring, and take the focus when that is wanted.</summary>
     internal void Attention(bool takeFocus)
     {
         Native.Flash(this);
-        var grow = new DoubleAnimation(1, 1.35, TimeSpan.FromMilliseconds(900)) { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } };
-        var fade = new DoubleAnimation(0.9, 0, TimeSpan.FromMilliseconds(900));
-        grow.RepeatBehavior = new RepeatBehavior(2);
-        fade.RepeatBehavior = new RepeatBehavior(2);
-        PulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
-        PulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
-        Pulse.BeginAnimation(OpacityProperty, fade);
+        CardMotion.Pulse(Pulse, PulseScale, 1.35);
         if (takeFocus)
         {
             Activate();
@@ -156,10 +132,7 @@ public partial class AlertWindow : Window, IStackCard
         if (IsClosing) return;
         IsClosing = true;
         _clock.Stop();
-        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(170));
-        fade.Completed += (_, _) => Close();
-        BeginAnimation(LeftProperty, new DoubleAnimation(Left + 40, TimeSpan.FromMilliseconds(170)));
-        Root.BeginAnimation(OpacityProperty, fade);
+        CardMotion.SlideOut(this, Root);
     }
 
     private void OnDismiss(object sender, RoutedEventArgs e)

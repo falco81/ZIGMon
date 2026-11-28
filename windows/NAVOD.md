@@ -75,11 +75,21 @@ Pravé tlačítko → **Alert settings…** (vše se ukládá hned a aplikace si
   zvuk hned zastaví, stejně jako zavření posledního upozornění.
 * **Hlasitost** – 0–100 % hlasitosti Windows, tlačítko Test.
 * **Samo se zavře po** – nikdy, 10 s, 30 s, 1 min, 5 min, 15 min (čas běží
-  znovu, když se čidlo spustí znovu nebo je nad upozorněním myš).
+  znovu, když se čidlo spustí znovu, když do karty s SMS přibude další SMS, nebo
+  když je nad kartou myš – po odjetí myši má karta zase celý čas).
 * **Zobrazovat na** – hlavní monitor, monitor s kurzorem myši, nebo konkrétní
   monitor (podle čísla displeje ve Windows; když je odpojený, použije se hlavní,
   dokud se nevrátí). „Show me“ tam ukáže zkušební upozornění.
 * **Vytáhnout dopředu a převzít klávesnici.**
+
+**Okénka s SMS se řídí stejnými třemi nastaveními** (od 1.4.1; v části Messages
+(SMS) to stojí napsané): samy se zavřou po zvolené době – ale nikdy, dokud v nich
+píšete odpověď (pole pro odpověď je otevřené a je v něm text) nebo se odpověď
+odesílá, ani když je otevřená jejich nabídka pravého tlačítka – ukážou se na
+zvoleném monitoru a s „Vytáhnout dopředu“ převezmou klávesnici. Ve verzi 1.4.0
+čekala karta s SMS nejméně 30 s bez ohledu na nastavení, a když měla klávesnici,
+nezavřela se vůbec. Samostatné „okénko s SMS se zavře po“ záměrně není: jedno
+nastavení pro všechny karty je jednodušší.
 
 ## Používání
 
@@ -110,7 +120,9 @@ vše je ve výchozím stavu vypnuté). Se starším ZIGMonem se nic z toho neuk�
   (nebo Ctrl+Enter), **Copy**, **Dismiss** (nebo Esc) a tlačítko, které otevře
   celou konverzaci. Další SMS od stejného člověka se přidají do téže karty.
   Bez oprávnění posílat tlačítko Reply chybí. Když jsou upozornění pozastavená,
-  okénko nevyskočí (v Messages SMS najdete).
+  okénko nevyskočí (v Messages SMS najdete). Řídí se nastavením okna upozornění
+  (viz výše). **Pravé tlačítko** (od 1.4.1): Reply, Copy text, Open in Messages,
+  Dismiss.
 * **Messages** (pravé tlačítko → Messages…; od 1.4.1 je v nabídce vždy – když to ZIGMon
   nedovolí, je ztlumená a po kliknutí řekne, co povolit: Settings → Messages → Desktop
   app → klíč tohoto počítače → *SMS: read* / *SMS: send*): vlevo
@@ -122,6 +134,29 @@ vše je ve výchozím stavu vypnuté). Se starším ZIGMonem se nic z toho neuk�
   číslo), oblíbení jako rychlé štítky, a jde napsat i libovolné číslo. Po
   odeslání se ukáže výsledek slovy – i hlášení ZIGMonu, např. o denním limitu.
   F5 načte seznam znovu.
+* **Nabídky pravého tlačítka** (od 1.4.1), tmavé jako celá aplikace; otevře je i
+  Shift+F10 nebo klávesa Menu (v seznamu konverzací, na kartě, která má
+  klávesnici, v textovém poli):
+  * na **konverzaci**: Open (otevřít), Write to … (napsat), Copy number
+    (zkopírovat číslo), Copy name (jméno kontaktu), Mark as read (označit jako
+    přečtené), **Delete conversation…** (smazat; také klávesa Delete);
+  * na **zprávě**: Copy (označený text), Copy text (celý text), Reply (u
+    příchozí) nebo Send again (u neodeslané – poslat znovu), Forward… (nová zpráva
+    s tímto textem), Copy number, **Delete message…** (smazat zprávu);
+  * v **textových polích**: Cut, Copy, Paste, Select all;
+  * na prázdném místě seznamu: New message, Read again from ZIGMon, Show deleted
+    conversations.
+* **Mazání** (od 1.4.1) maže jen v této aplikaci: ZIGMon si svůj záznam SMS
+  ponechá a vymazat ho může správce v ZIGMonu. Říká to i otázka před smazáním.
+  Smazaná konverzace se na tomto počítači skryje až po svou nejnovější zprávu,
+  takže se vrátí (jen s novými zprávami), až dotyčný znovu napíše nebo mu napíšete
+  vy; smazaná zpráva se skryje podle svého id. **Show deleted conversations**
+  (pod seznamem, když je něco smazané; také v nabídce seznamu) je ukáže znovu,
+  ztlumené, a v jejich nabídce je Restore (obnovit). Co je smazané, si aplikace
+  pamatuje v `settings.json`: konverzace jako otisk SHA-256 kontaktu nebo čísla
+  (ne číslo samotné) s časem, zprávy podle id ze ZIGMonu – nejvýš 500 konverzací
+  a 2000 zpráv, nejstarší odcházejí první. Zprávu, která se teprve odesílá, samotnou
+  smazat nejde.
 * **Stream Deck.** Instalace Stream Decku se v ZIGMonu propojí s jednou nebo
   více aplikacemi (Settings → Messages → Stream Deck). Klávesa **poslední SMS**
   ukáže na tomto počítači poslední příchozí SMS (i už viděnou), klávesa **napsat
@@ -133,7 +168,8 @@ vše je ve výchozím stavu vypnuté). Se starším ZIGMonem se nic z toho neuk�
   okénka s SMS zapnout/vypnout, zvuk SMS (Chime, Doorbell, Bell nebo Beeps,
   jednou) a zda vůbec reagovat na SMS klávesy Stream Decku.
 * Text SMS, čísla ani kontakty se nikam neukládají ani nelogují; aplikace je
-  drží jen v paměti, dokud běží.
+  drží jen v paměti, dokud běží. (Co jste smazali, se pamatuje jen jako otisky
+  a id zpráv, viz Mazání výše.)
 
 ## Bezpečnost
 

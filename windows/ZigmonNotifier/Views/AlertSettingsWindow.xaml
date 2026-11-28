@@ -125,7 +125,7 @@
                         <TextBlock Style="{StaticResource Label}" Margin="0,14,0,6" Text="Close by itself after" />
                         <WrapPanel x:Name="CloseChoices" />
                         <TextBlock Style="{StaticResource Hint}" Margin="2,2,0,0"
-                                   Text="The time starts again when the sensor triggers again or the mouse is over the alert." />
+                                   Text="The time starts again when the sensor triggers again (for an SMS pop-up: another SMS joins it) or the mouse is over it." />
 
                         <TextBlock Style="{StaticResource Label}" Margin="0,16,0,6" Text="Show alerts on" />
                         <Grid>
@@ -170,7 +170,22 @@
                         <CheckBox x:Name="SmsPopupsOn" Style="{StaticResource Switch}" Margin="0,16,0,0" Click="OnSmsPopups"
                                   Content="Show a pop-up when an SMS comes in" />
                         <TextBlock Style="{StaticResource Hint}" Margin="44,2,0,0"
-                                   Text="With Reply, Copy and Dismiss, on the monitor chosen above. Not while alerts are paused; Messages lists them all the same." />
+                                   Text="With Reply, Copy and Dismiss. Not while alerts are paused; Messages lists them all the same." />
+                        <!-- (1.4.1) the SMS cards use the Alert window settings, with the same code as the alert cards -->
+                        <Border x:Name="SmsFollows" Margin="44,8,0,0" CornerRadius="8" Padding="10,7" BorderThickness="1"
+                                Background="{StaticResource InfoSoftBrush}" BorderBrush="{StaticResource InfoEdgeBrush}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                           Foreground="{StaticResource InfoBrush}" Text="&#xE7F4;" />
+                                <TextBlock x:Name="SmsFollowsText" Grid.Column="1" Margin="8,0,0,0" FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{StaticResource TextDimBrush}"
+                                           Text="The pop-ups follow the Alert window settings above: they close by themselves after the same time (never while you write or send a reply), show on the same monitor, and take the keyboard when that is on." />
+                            </Grid>
+                        </Border>
 
                         <CheckBox x:Name="SmsSoundOn" Style="{StaticResource Switch}" Margin="0,14,0,0" Click="OnSmsSound"
                                   Content="Play a sound for an SMS" />

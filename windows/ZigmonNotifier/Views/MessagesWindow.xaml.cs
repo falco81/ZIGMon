@@ -26,6 +26,12 @@ public sealed class ConversationRow
     public Visibility GlyphVisibility { get; init; }
     public Visibility UnreadVisibility { get; init; }
     public string Search { get; init; } = "";
+    /// <summary>(1.4.1) Shown only with "Show deleted conversations": deleted here, dimmed.</summary>
+    public bool Deleted { get; init; }
+    /// <summary>(1.4.1) Some of its messages were deleted here (shown with "Show deleted").</summary>
+    public bool HasDeleted { get; init; }
+    public double RowOpacity => Deleted ? 0.55 : 1;
+    public string? RowTip => Deleted ? "Deleted on this computer" : null;
 }
 
 /// <summary>One suggestion under the To box.</summary>
@@ -51,6 +57,10 @@ public partial class MessagesWindow : Window
     private readonly AppController _app;
     private readonly List<Recipient> _chips = new();
     private IReadOnlyList<SmsConversation> _threads = Array.Empty<SmsConversation>();
+    /// <summary>(1.4.1) Every conversation, deleted ones and deleted messages included.</summary>
+    private IReadOnlyList<SmsConversation> _allThreads = Array.Empty<SmsConversation>();
+    /// <summary>(1.4.1) "Show deleted conversations": what was deleted here is listed again, dimmed, to restore.</summary>
+    private bool _showDeleted;
     private string? _currentKey;
     private bool _composing = true;
     private bool _filling;
@@ -72,6 +82,8 @@ public partial class MessagesWindow : Window
         };
         Activated += (_, _) => { if (!_composing && _currentKey is not null) _app.MarkRead(_currentKey); };
         PreviewKeyDown += OnWindowKey;
+        // (1.4.1) right-click menus; the list builds its menu for the row it opens on
+        List.ContextMenu = Menus.New();
         ApplyPermissions();
         Refresh();
         ShowNew(Array.Empty<Recipient>());
@@ -105,7 +117,11 @@ public partial class MessagesWindow : Window
 
     private void Refresh()
     {
-        _threads = Sms.Read ? SmsThreads.Group(_app.SmsMessages) : Array.Empty<SmsConversation>();
+        var hidden = _app.Settings.SmsHidden;
+        _allThreads = Sms.Read ? SmsThreads.Group(_app.SmsMessages) : Array.Empty<SmsConversation>();
+        _threads = !Sms.Read ? Array.Empty<SmsConversation>()
+            : _showDeleted ? _allThreads
+            : SmsThreads.Group(SmsHiding.Visible(hidden, _app.SmsMessages));
         var now = DateTimeOffset.Now;
         var rows = new List<ConversationRow>();
         foreach (var t in _threads)
@@ -114,11 +130,15 @@ public partial class MessagesWindow : Window
             string initials = Avatars.Initials(t.ContactId is null ? null : t.Title);
             bool unread = _app.IsUnread(t.Key);
             var last = t.Last;
+            int gone = _showDeleted ? t.Messages.Count(m => SmsHiding.IsHidden(hidden, m)) : 0;
+            bool deleted = gone > 0 && gone == t.Messages.Count;
             rows.Add(new ConversationRow
             {
                 Key = t.Key,
                 Title = t.Title,
-                Preview = (last.Incoming ? "" : "You: ") + OneLine(last.Text),
+                Deleted = deleted,
+                HasDeleted = gone > 0,
+                Preview = (deleted ? "Deleted · " : "") + (last.Incoming ? "" : "You: ") + OneLine(last.Text),
                 When = ShortWhen(last.At, now),
                 Initials = initials,
                 GlyphVisibility = initials.Length == 0 ? Visibility.Visible : Visibility.Collapsed,
@@ -160,6 +180,7 @@ public partial class MessagesWindow : Window
         }
 
         if (!_composing && _currentKey is not null) ShowThreadBody();
+        UpdateDeletedBar();
         FavRow.Visibility = Sms.Contacts && Book.Contacts.Any(c => c.Favourite) ? Visibility.Visible : Visibility.Collapsed;
         BuildFavourites();
         UpdateFooter();
@@ -310,7 +331,7 @@ public partial class MessagesWindow : Window
                 prev = null;
             }
             bool sameSide = prev is not null && prev.Incoming == m.Incoming && m.At - prev.At < TimeSpan.FromMinutes(5);
-            Bubbles.Children.Add(Bubble(m, sameSide));
+            Bubbles.Children.Add(Bubble(t, m, sameSide));
             prev = m;
         }
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => ThreadScroll.ScrollToEnd()));
@@ -333,7 +354,7 @@ public partial class MessagesWindow : Window
         };
     }
 
-    private UIElement Bubble(SmsMessage m, bool sameSide)
+    private UIElement Bubble(SmsConversation t, SmsMessage m, bool sameSide)
     {
         bool failed = !m.Incoming && m.Ok == false;
         string accent = failed ? Palette.Crit : Palette.Info;
@@ -376,7 +397,226 @@ public partial class MessagesWindow : Window
         var stack = new StackPanel();
         stack.Children.Add(bubble);
         stack.Children.Add(meta);
+        // (1.4.1) with "Show deleted": what was deleted here, dimmed, to restore
+        bool deleted = _showDeleted && _app.IsHidden(m);
+        if (deleted)
+        {
+            stack.Opacity = 0.55;
+            meta.Text += " · Deleted";
+        }
+        // the right-click menu, on the text too (it would otherwise offer only Cut / Copy / Paste)
+        var menu = BubbleMenu(t, m, text, deleted);
+        text.ContextMenu = menu;
+        stack.ContextMenu = menu;
         return stack;
+    }
+
+    // ---- right-click menus (1.4.1) ---------------------------------------------------------
+
+    /// <summary>A name in a menu row: its underscores are not access keys.</summary>
+    private static string Plain(string s) => s.Replace("_", "__");
+
+    private static string Short(string s, int max) => s.Length <= max ? s : s[..(max - 1)].TrimEnd() + "…";
+
+    private ContextMenu BubbleMenu(SmsConversation t, SmsMessage m, TextBox text, bool deleted)
+    {
+        var menu = Menus.New();
+        bool canSend = Sms.CanSend;
+        // the selected words, when some are selected; else the whole text
+        var copySelection = Menus.Item("_Copy", "", () => text.Copy(), gesture: "Ctrl+C");
+        menu.Items.Add(copySelection);
+        menu.Items.Add(Menus.Item("Copy _text", "", () => Copied(Ui.CopyText(m.Text), "Text copied.")));
+        if (m.Incoming)
+            menu.Items.Add(Menus.Item("_Reply", "", () => Reply(t), enabled: canSend && t.Number.Length > 0));
+        else if (m.Ok == false)
+            menu.Items.Add(Menus.Item("Send _again", "", () => SendAgain(t, m), enabled: canSend && m.Number.Length > 0));
+        menu.Items.Add(Menus.Item("_Forward…", "", () => Forward(m), enabled: canSend));
+        if (m.Number.Length > 0)
+            menu.Items.Add(Menus.Item("Copy _number", "", () => Copied(Ui.CopyText(m.Number), "Number copied.")));
+        menu.Items.Add(Menus.Line());
+        if (!deleted)
+            menu.Items.Add(Menus.Item("_Delete message…", "", () => DeleteMessage(t, m), enabled: SmsHiding.CanHideById(m), danger: true));
+        else if (SmsHiding.HiddenByThread(_app.Settings.SmsHidden, m))
+            menu.Items.Add(Menus.Item("Re_store conversation", "", () => RestoreConversation(t.Key)));
+        else
+            menu.Items.Add(Menus.Item("Re_store message", "", () => _app.RestoreMessage(m)));
+        menu.Opened += (_, _) =>
+        {
+            copySelection.Visibility = text.SelectionLength > 0 ? Visibility.Visible : Visibility.Collapsed;
+            copySelection.IsEnabled = text.SelectionLength > 0;
+        };
+        return menu;
+    }
+
+    private void Copied(bool ok, string what)
+    {
+        if (ok) ShowFeedback(what, true);
+    }
+
+    private void Reply(SmsConversation t)
+    {
+        if (_composing || _currentKey != t.Key) OpenThread(t.Key, null);
+        FocusText();
+    }
+
+    /// <summary>A new message with this text, to whoever is chosen next (it takes the place of what the box held).</summary>
+    private void Forward(SmsMessage m)
+    {
+        if (!Sms.CanSend) return;
+        ShowNew(Array.Empty<Recipient>());
+        MessageText.Text = m.Text;
+        UpdateSendState();
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => Keyboard.Focus(ToBox)));
+    }
+
+    /// <summary>A message that was not sent, sent again as it was (the box keeps what is being written).</summary>
+    private async void SendAgain(SmsConversation t, SmsMessage m)
+    {
+        if (_sending || !Sms.CanSend || m.Number.Length == 0 || m.Text.Trim().Length == 0) return;
+        _sending = true;
+        UpdateSendState();
+        ShowFeedback("Sending again to " + t.Title + "…", false);
+        SmsSendResult r;
+        try
+        {
+            r = await _app.SendSmsAsync(new[] { m.Number }, m.Text, null);
+        }
+        finally
+        {
+            _sending = false;
+        }
+        if (r.Ok) ShowFeedback("Sent again to " + t.Title + (r.Message.Length > 0 && r.Message != "Sent." ? " · " + r.Message : ""), true);
+        else ShowFeedback("Not sent: " + r.Message, false, error: true);
+        UpdateSendState();
+    }
+
+    /// <summary>The row a right-click, or Shift+F10 / the Menu key (no event: the Delete key), is about, and its container.</summary>
+    private (ConversationRow? Row, ListBoxItem? Item) RowAt(ContextMenuEventArgs? e)
+    {
+        ListBoxItem? item = null;
+        bool keyboard = e is null || (e.CursorLeft < 0 && e.CursorTop < 0);
+        if (!keyboard && e!.OriginalSource is DependencyObject d)
+            item = ItemsControl.ContainerFromElement(List, d) as ListBoxItem;
+        else if (keyboard)
+        {
+            if (Keyboard.FocusedElement is DependencyObject f) item = ItemsControl.ContainerFromElement(List, f) as ListBoxItem;
+            if (item is null && List.SelectedItem is { } sel) item = List.ItemContainerGenerator.ContainerFromItem(sel) as ListBoxItem;
+        }
+        return (item?.DataContext as ConversationRow, item);
+    }
+
+    /// <summary>A right-click on a row only opens its menu: it does not open (and so mark read) the conversation.</summary>
+    private void OnListRightDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject d && ItemsControl.ContainerFromElement(List, d) is ListBoxItem) e.Handled = true;
+    }
+
+    private void OnListMenu(object sender, ContextMenuEventArgs e)
+    {
+        var (row, item) = RowAt(e);
+        var c = row is null ? null : _threads.FirstOrDefault(t => t.Key == row.Key);
+        var menu = row is not null && c is not null ? ConversationMenu(row, c) : ListMenu();
+        Menus.Open(menu, (UIElement?)item ?? List, e);
+    }
+
+    private ContextMenu ConversationMenu(ConversationRow row, SmsConversation c)
+    {
+        var menu = Menus.New();
+        bool canWrite = Sms.CanSend && c.Number.Length > 0;
+        menu.Items.Add(Menus.Item("_Open", "", () => OpenThread(c.Key, null), gesture: "Enter"));
+        menu.Items.Add(Menus.Item("_Write to " + Plain(Short(c.Title, 32)) + "…", "", () => Reply(c), enabled: canWrite));
+        menu.Items.Add(Menus.Line());
+        if (c.Number.Length > 0)
+            menu.Items.Add(Menus.Item("Copy _number", "", () => Copied(Ui.CopyText(c.Number), "Number copied.")));
+        if (c.ContactId is not null)
+            menu.Items.Add(Menus.Item("Copy n_ame", "", () => Copied(Ui.CopyText(c.Title), "Name copied.")));
+        menu.Items.Add(Menus.Item("Mark as _read", "", () => _app.MarkRead(c.Key), enabled: _app.IsUnread(c.Key)));
+        menu.Items.Add(Menus.Line());
+        if (row.Deleted)
+            menu.Items.Add(Menus.Item("Re_store conversation", "", () => RestoreConversation(c.Key)));
+        else
+        {
+            if (row.HasDeleted)
+                menu.Items.Add(Menus.Item("Re_store its deleted messages", "", () => RestoreConversation(c.Key)));
+            menu.Items.Add(Menus.Item("_Delete conversation…", "", () => DeleteConversation(c.Key), gesture: "Del", danger: true));
+        }
+        return menu;
+    }
+
+    /// <summary>The menu of the list's empty part.</summary>
+    private ContextMenu ListMenu()
+    {
+        var menu = Menus.New();
+        if (Sms.CanSend) menu.Items.Add(Menus.Item("_New message", "", () => ShowNew(Array.Empty<Recipient>()), gesture: "Ctrl+N"));
+        menu.Items.Add(Menus.Item("Read _again from ZIGMon", "", () => OnRefresh(this, new RoutedEventArgs()), gesture: "F5"));
+        if (Sms.Read)
+        {
+            menu.Items.Add(Menus.Line());
+            menu.Items.Add(Menus.Toggle("Show _deleted conversations", _showDeleted, () => SetShowDeleted(!_showDeleted)));
+        }
+        return menu;
+    }
+
+    private void OnListKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Delete || Keyboard.Modifiers != ModifierKeys.None) return;
+        var (row, _) = RowAt(null);
+        if (row is null) return;
+        e.Handled = true;
+        if (!row.Deleted) DeleteConversation(row.Key);
+    }
+
+    // ---- deleting here (1.4.1): hidden on this computer; ZIGMon keeps its SMS log ----------
+
+    private void DeleteConversation(string key)
+    {
+        var c = _allThreads.FirstOrDefault(t => t.Key == key);
+        if (c is null) return;
+        string who = Short(c.Title, 40);
+        int n = SmsHiding.Visible(_app.Settings.SmsHidden, c.Messages).Count;
+        string body = (n == 1 ? "Its message goes" : "Its " + n + " messages go") + " from this list. The conversation comes back when "
+            + who + " writes again, or with “Show deleted conversations”.";
+        if (!ConfirmWindow.Ask(this, "Delete the conversation with " + who + "?", body, "_Delete conversation")) return;
+        bool wasOpen = !_composing && _currentKey == key;
+        _app.HideConversation(c);
+        if (wasOpen && !_showDeleted) ShowNew(Array.Empty<Recipient>());
+        ShowFeedback("Deleted from this computer's Messages. ZIGMon keeps its SMS log.", true);
+    }
+
+    private void DeleteMessage(SmsConversation t, SmsMessage m)
+    {
+        string quote = m.Text.Length > 0 ? "“" + Short(OneLine(m.Text), 90) + "”" : "(an empty message)";
+        string body = quote + (m.Incoming ? " from " : " to ") + Short(t.Title, 40) + ", "
+            + m.At.ToLocalTime().ToString("g", CultureInfo.CurrentCulture) + ".";
+        if (!ConfirmWindow.Ask(this, "Delete this message?", body, "_Delete message")) return;
+        _app.HideMessage(m);
+        if (!_composing && Current is null) ShowNew(Array.Empty<Recipient>()); // that was its last one
+        ShowFeedback("Deleted from this computer's Messages. ZIGMon keeps its SMS log.", true);
+    }
+
+    private void RestoreConversation(string key)
+    {
+        var c = _allThreads.FirstOrDefault(t => t.Key == key);
+        if (c is null) return;
+        _app.RestoreConversation(c);
+        ShowFeedback("Restored: " + c.Title + ".", true);
+    }
+
+    private void OnShowDeleted(object sender, RoutedEventArgs e) => SetShowDeleted(ShowDeletedBox.IsChecked == true);
+
+    private void SetShowDeleted(bool on)
+    {
+        _showDeleted = on;
+        Refresh();
+        if (!_composing && Current is null) ShowNew(Array.Empty<Recipient>()); // the one shown was a deleted one
+    }
+
+    private void UpdateDeletedBar()
+    {
+        var count = SmsHiding.Count(_app.Settings.SmsHidden, _allThreads);
+        DeletedBar.Visibility = Sms.Read && (count.Any || _showDeleted) ? Visibility.Visible : Visibility.Collapsed;
+        ShowDeletedBox.IsChecked = _showDeleted;
+        ShowDeletedBox.Content = count.Any ? "Show _deleted · " + count.Text : "Show _deleted conversations";
     }
 
     private void OnCopyNumber(object sender, RoutedEventArgs e)

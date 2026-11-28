@@ -71,7 +71,7 @@ public partial class AlertSettingsWindow : Window
         foreach (int s in AlertChoices.CloseAfter)
         {
             var pill = new RadioButton { GroupName = "close", Style = (Style)FindResource("Choice"), Content = AlertChoices.CloseAfterText(s), Tag = s };
-            pill.Click += (_, _) => { S.AutoCloseSeconds = s; _app.Save(); };
+            pill.Click += (_, _) => { S.AutoCloseSeconds = s; _app.Save(); FillSms(); };
             CloseChoices.Children.Add(pill);
         }
         BuildMonitors();
@@ -146,6 +146,7 @@ public partial class AlertSettingsWindow : Window
         SmsSoundChoices.IsEnabled = S.SmsSound;
         SmsSoundChoices.Opacity = S.SmsSound ? 1 : 0.5;
         foreach (RadioButton p in SmsSoundChoices.Children) p.IsChecked = (string)p.Tag == S.SmsSoundId;
+        SmsFollowsText.Text = AutoCloseClock.SmsFollowsText(S.AutoCloseSeconds, S.BringToFront);
 
         var sms = _app.Sms;
         var can = new System.Collections.Generic.List<string>();
@@ -291,6 +292,7 @@ public partial class AlertSettingsWindow : Window
     {
         S.BringToFront = FrontOn.IsChecked == true;
         _app.Save();
+        FillSms();
     }
 
     private void OnTestAlert(object sender, RoutedEventArgs e) => _app.TestAlert();

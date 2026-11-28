@@ -1,4 +1,4 @@
-# ZIGMon Notifier 1.4.0 (Windows)
+# ZIGMon Notifier 1.4.1 (Windows)
 
 A small tray app for Windows 10 and 11. It sits next to the clock, watches the
 ZIGMon sensors you choose, and when one of them triggers (motion, a door opened,
@@ -85,11 +85,21 @@ Right-click -> **Alert settings...** (everything is saved at once and remembered
   Open ZIGMon or Esc stop it at once, and so does the last card closing.
 * **Volume** - 0-100 % of the Windows volume, with a Test button.
 * **Close by itself after** - never, 10 s, 30 s, 1 min, 5 min, 15 min (the time
-  starts again when the sensor fires again or the mouse is over the card).
+  starts again when the sensor fires again, or another SMS joins an SMS card, or
+  the mouse is over the card - it gets the whole time again once the mouse leaves).
 * **Show alerts on** - the primary monitor, the monitor with the mouse pointer,
   or a particular monitor (by its Windows display number; when it is unplugged,
   the primary one is used until it is back). "Show me" puts a test alert there.
 * **Bring to front and take the keyboard focus.**
+
+The **SMS pop-ups follow these same three** (1.4.1; the Messages (SMS) section
+says so): they close by themselves after the time chosen here - but never while
+a reply is being written in them (the reply box open with text in it) or sent,
+nor while their right-click menu is open - they show on the chosen monitor, and
+they take the keyboard when "Bring to front" is on. In 1.4.0 an SMS card waited
+at least 30 s whatever was chosen, and stayed for good once it had the keyboard.
+There is deliberately no separate "SMS pop-up closes after": one setting for
+every card in the stack is simpler, and is what was asked for.
 
 ## Use
 
@@ -125,6 +135,8 @@ with an older ZIGMon (no `sms` in hello) every SMS feature stays hidden.
   Esc), and a button that opens the conversation in Messages. Further SMS from
   the same person join that card. Without the `send` permission there is no
   Reply. While alerts are paused, no card pops up (Messages still lists them).
+  It follows the Alert window settings (see above). **Right-click** (1.4.1):
+  Reply, Copy text, Open in Messages, Dismiss.
 * **Messages** (tray menu → Messages…; since 1.4.1 always in the menu - dimmed when ZIGMon
   does not allow it, and a click says what to switch on: Settings → Messages → Desktop app →
   this computer's key → *SMS: read* / *SMS: send*):
@@ -137,6 +149,28 @@ with an older ZIGMon (no `sms` in hello) every SMS feature stays hidden.
   quick chips, and any typed number (+420 777 123 456, 777123456 ...). After
   Send the result is shown in words - ZIGMon's own, for example its daily
   limits. F5 reads the list again.
+* **Right-click menus** (1.4.1), dark like the rest of the app; Shift+F10 or the
+  Menu key open them too (on the conversation list, on a card that has the
+  keyboard, in a text box):
+  * on a **conversation**: Open, Write to …, Copy number, Copy name (a contact),
+    Mark as read, **Delete conversation…** (or the Delete key);
+  * on a **message**: Copy (the selected words), Copy text, Reply (an incoming
+    one) or Send again (one that was not sent), Forward… (a new message with
+    the text), Copy number, **Delete message…**;
+  * in the **text boxes**: Cut, Copy, Paste, Select all;
+  * on the list's empty part: New message, Read again from ZIGMon, Show deleted
+    conversations.
+* **Delete** (1.4.1) works in this app only: ZIGMon keeps its SMS log, and an
+  administrator can clear it in ZIGMon. The question before it says so. A
+  deleted conversation is hidden on this computer up to its newest message, so
+  it comes back (with just the new messages) when the person writes again or you
+  write to them; a deleted message is hidden by its id. **Show deleted
+  conversations** (under the list, when something is deleted; also in the
+  list's right-click menu) lists them again, dimmed, with Restore in their menu.
+  What is deleted is remembered in `settings.json`: the conversations by a
+  SHA-256 hash of their contact or number (not the number itself) and a time,
+  the messages by ZIGMon's ids - at most 500 conversations and 2000 messages,
+  the oldest going first. A message still being sent cannot be deleted alone.
 * **Stream Deck.** A Stream Deck installation is linked in ZIGMon to one or
   more desktop apps (Settings → Messages → Stream Deck). Its latest-SMS key (`sms:last`)
   makes this app show the latest incoming SMS (even one already seen); its
@@ -148,7 +182,8 @@ with an older ZIGMon (no `sms` in hello) every SMS feature stays hidden.
   SMS pop-ups on/off, the SMS sound on/off (Chime, Doorbell, Bell or Beeps,
   once), and whether to answer the Stream Deck's SMS keys at all.
 * The SMS text, the numbers and the contacts are only shown, never written to
-  a file or a log; the app keeps them in memory while it runs.
+  a file or a log; the app keeps them in memory while it runs. (What was deleted
+  is kept as hashes and message ids only, see Delete above.)
 
 ## Security
 
