@@ -34,7 +34,7 @@ LIBS=(
 )
 # chip | FQBN with the board menu (ids from the core's boards.txt) | the same in IDE words
 BUILDS=(
-    'esp32s3|esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc|{"board":"ESP32S3 Dev Module","flash_mode":"QIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"16M Flash (3MB APP/9.9MB FATFS)","psram":"OPI PSRAM","usb_cdc_on_boot":"Enabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None"}'
+    'esp32s3|esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default|{"board":"ESP32S3 Dev Module","flash_mode":"QIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"16M Flash (3MB APP/9.9MB FATFS)","psram":"OPI PSRAM","usb_cdc_on_boot":"Disabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None"}'
 )
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"

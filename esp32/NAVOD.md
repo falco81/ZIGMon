@@ -783,7 +783,7 @@ a zapíše `esp32/dist/` (jen poslední sestavení):
 Připnuto: **arduino-cli 1.6.0**, **jádro esp32 3.3.13**, NimBLE-Arduino **2.6.0**, ArduinoJson
 **7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**.
 Deska: ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *16M Flash (3MB APP/9.9MB FATFS)*, OPI PSRAM,
-**USB CDC On Boot: Enabled** (po aktualizaci tímto obrazem je konzole na nativním USB portu),
+**USB CDC On Boot: Disabled** (po aktualizaci tímto obrazem je konzole na UART portu),
 ostatní výchozí. `tools/build-firmware.sh --check` (a `tools/make-release.sh`, který jinak vydání
 odmítne) ověří, že `esp32/dist/` je sestavení současných zdrojáků.
 

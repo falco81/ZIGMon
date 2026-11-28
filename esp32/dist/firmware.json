@@ -6,18 +6,18 @@
  "builds": [
   {
    "file": "ZigmonGateway-1.1.0-esp32s3.bin",
-   "size": 1988336,
-   "sha256": "43beadfd976a7b1103a603562be2ed05b5a6fdd2ff1aef70f7715396b4918326",
+   "size": 1997472,
+   "sha256": "2f678d7ae172adffdfb234e26732cd420e1378071a6f2a717cf9fcea30fa43f2",
    "chip": "esp32s3",
-   "build": 1795907933,
-   "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc",
+   "build": 1795908796,
+   "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default",
    "board": {
     "board": "ESP32S3 Dev Module",
     "flash_mode": "QIO 80MHz",
     "flash_size": "16MB (128Mb)",
     "partition_scheme": "16M Flash (3MB APP/9.9MB FATFS)",
     "psram": "OPI PSRAM",
-    "usb_cdc_on_boot": "Enabled",
+    "usb_cdc_on_boot": "Disabled",
     "usb_mode": "Hardware CDC and JTAG",
     "cpu_frequency": "240MHz (WiFi)",
     "core_debug_level": "None"
@@ -27,7 +27,7 @@
  "source": {
   "file": "ZigmonGateway-1.1.0.zip",
   "size": 446802,
-  "sha256": "010bc136fb16ad376d4b816d65c86ba6a6203dc32301713459bc2bcfd53891d5",
+  "sha256": "b247b6068745f93c5df39f486690a3dad4530d964322e42b53df4babdbcd3a84",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {
@@ -42,5 +42,5 @@
   }
  },
  "sources_sha256": "28501a136518b0d82cbc388b5fee081cae81f3b855e1fa706f024346fdeb08c1",
- "built_at": 1795908001
+ "built_at": 1795908874
 }

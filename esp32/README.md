@@ -91,7 +91,7 @@ is a BLE device and NimBLE is a BLE-only stack. The firmware uses the PSRAM for 
    | Flash Size | **16MB (128Mb)** |
    | PSRAM | **OPI PSRAM** |
    | Partition Scheme | **16M Flash (3MB APP/9.9MB FATFS)** (or another 16 MB scheme with an app partition of 3 MB or more) |
-   | USB CDC On Boot | **Enabled** if you use the native USB port for the CLI, **Disabled** if you use the UART port (see below). The released build (section 14a) is **Enabled**: after an update from GitHub or ZIGMon's built-in firmware the CLI is on the native USB port |
+   | USB CDC On Boot | **Enabled** if you use the native USB port for the CLI, **Disabled** if you use the UART port (see below). The released build (section 14a) is **Disabled**: after an update from GitHub or ZIGMon's built-in firmware the CLI is on the UART port |
    | Upload Speed | **921600** |
    | CPU Frequency | 240 MHz |
    | Core Debug Level | None |
@@ -949,9 +949,9 @@ cache outside the repository (`$XDG_CACHE_HOME/zigmon-fw`, else `~/.cache/zigmon
 
 Pinned: **arduino-cli 1.6.0**, **esp32 core 3.3.13**, NimBLE-Arduino **2.6.0**, ArduinoJson
 **7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**.
-Board: `esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc`
+Board: `esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default`
 (ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *16M Flash (3MB APP/9.9MB FATFS)*, OPI PSRAM, USB CDC On
-Boot enabled, the rest default). `firmware.json` lists builds, so more chips can be added to
+Boot disabled, the rest default). `firmware.json` lists builds, so more chips can be added to
 `BUILDS` in the script. `tools/build-firmware.sh --check` (and `tools/make-release.sh`, which
 refuses to release otherwise) checks that `esp32/dist/` is the build of the sources as they are:
 the version is `GW_FW_VERSION`, `sources_sha256` matches, and every file is the one described.

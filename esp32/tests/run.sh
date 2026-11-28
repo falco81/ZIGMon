@@ -46,6 +46,17 @@ echo "== unit tests"
   "$here/test_ghupdate.cpp" "$sketch/core_ed25519.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" \
   "$sketch/core_util.cpp" -o "$out/unit_gh"
 "$out/unit_gh"
+# ... the released build has USB CDC On Boot disabled (the CLI stays on the UART port)
+python3 - "$here/../../tools/build-firmware.sh" "$here/../dist/firmware.json" <<'PY'
+import json, os, sys
+src = open(sys.argv[1]).read()
+assert 'CDCOnBoot=default' in src and 'CDCOnBoot=cdc' not in src, 'the release build must have USB CDC On Boot disabled'
+if os.path.exists(sys.argv[2]):
+    for b in json.load(open(sys.argv[2]))['builds']:
+        assert 'CDCOnBoot=default' in json.dumps(b) and '"Enabled"' not in json.dumps(b), 'esp32/dist was built with USB CDC On Boot enabled'
+print('the release build has USB CDC On Boot disabled')
+PY
+
 # ... and the release key compiled in is deploy/release-keys/zigmon-release-1.pub
 python3 - "$sketch/core_ghlogic.cpp" "$here/../../deploy/release-keys/zigmon-release-1.pub" <<'PY'
 import base64, re, sys
