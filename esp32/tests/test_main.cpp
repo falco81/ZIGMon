@@ -905,6 +905,15 @@ int ledDefaultPinOld();
 void ledOutNew(int pin, uint8_t r, uint8_t g, uint8_t b);
 void ledOutOld(int pin, uint8_t r, uint8_t g, uint8_t b);
 void ledOutForgetNew();
+// (1.0.2) the second LED: pinMode / digitalWrite recorded
+static const int INPUT_ = 0x01, OUTPUT_ = 0x03;   // as in Arduino.h
+struct PinCall { char what; int pin, val; };      // what: 'm' pinMode, 'w' digitalWrite
+static std::vector<PinCall> g_pins;
+void pinMode(uint8_t pin, uint8_t mode) { g_pins.push_back({'m', pin, mode}); }
+void digitalWrite(uint8_t pin, uint8_t val) { g_pins.push_back({'w', pin, val}); }
+void led2WriteNew(int pin, bool low, bool lit);
+void led2LevelNew(int pin, bool high);
+void led2ReleaseNew();
 
 static void testLed() {
   using namespace gw::led;
@@ -1062,6 +1071,117 @@ static void testLed() {
   CHECK(g_hw.size() == 6);
   ledOutOld(8, 0, 0, 0);
   CHECK(g_hw.size() == 7 && g_hw[6].api == 'n' && g_hw[6].pin == 8);
+
+  // ---- (1.0.2) the second LED: a plain GPIO ----
+  printf("second LED: pins\n");
+  CHECK(pin2Problem(-1, T_ESP32S3, 48) == nullptr);                 // none: the default
+  CHECK(pin2Problem(2, T_ESP32S3, 48) == nullptr && pin2Problem(21, T_ESP32S3, 48) == nullptr);
+  CHECK(pin2Problem(38, T_ESP32S3, 48) == nullptr);
+  CHECK(pin2Problem(48, T_ESP32S3, 48) != nullptr);                 // the RGB LED's own pin
+  CHECK(strstr(pin2Problem(48, T_ESP32S3, 48), "RGB") != nullptr);
+  CHECK(pin2Problem(48, T_ESP32S3, 38) == nullptr);
+  for (int p : {0, 3, 45, 46}) CHECK(strstr(pin2Problem(p, T_ESP32S3, 48), "strapping") != nullptr);
+  for (int p : {33, 34, 35, 36, 37}) CHECK(pin2Problem(p, T_ESP32S3, 48) != nullptr);   // flash/PSRAM
+  for (int p : {19, 20, 43, 44, 26, 32, 22, 49, -2}) CHECK(pin2Problem(p, T_ESP32S3, 48) != nullptr);
+  CHECK(pin2Problem(8, T_ESP32C3, 8) != nullptr);                   // no board-pin exception for it
+  CHECK(pin2Problem(2, T_ESP32, -1) != nullptr && pin2Problem(4, T_ESP32, -1) == nullptr);
+  CHECK(parseMode2("off") == M2_OFF && parseMode2("on") == M2_ON && parseMode2("status") == M2_STATUS);
+  CHECK(parseMode2("identify") == M2_IDENTIFY && parseMode2("manual") == -1 && parseMode2(nullptr) == -1);
+  for (int m = 0; m < N_MODES2; m++) CHECK(parseMode2(mode2Name(m)) == m);
+
+  printf("second LED: what it shows\n");
+  StatusIn ok2;
+  ok2.wifiConnected = ok2.paired = true;
+  ok2.zigmonAgoS = 5;
+  Identify noId;
+  CHECK(!render2(M2_OFF, noId, ok2, 0) && render2(M2_ON, noId, ok2, 0) && render2(M2_ON, noId, ok2, 123457));
+  CHECK(!render2(M2_IDENTIFY, noId, ok2, 0) && !render2(M2_IDENTIFY, noId, ok2, 5000));   // dark until identify
+  CHECK(render2(M2_STATUS, noId, ok2, 0) && render2(M2_STATUS, noId, ok2, 77777));         // paired, talking: on
+  // the patterns: count the lit time over a period and the edges
+  auto litMs = [](Signal sg, uint32_t from, uint32_t len) { uint32_t n = 0; for (uint32_t t = from; t < from + len; t++) n += signalLit(sg, t); return n; };
+  auto edges = [](Signal sg, uint32_t len) { int n = 0; bool l = signalLit(sg, 0); for (uint32_t t = 1; t < len; t++) { bool x = signalLit(sg, t); n += x != l; l = x; } return n; };
+  CHECK(litMs(S_WIFI_CONNECTING, 0, 2000) == 1000 && edges(S_WIFI_CONNECTING, 4000) == 3);   // slow: 1 s on / 1 s off
+  CHECK(litMs(S_HTTPS_DOWN, 0, 300) == 150 && edges(S_HTTPS_DOWN, 3000) >= 19);                // fast: an error
+  CHECK(litMs(S_JOB_FAILED, 0, 3000) == 1500 && edges(S_JOB_FAILED, 3000) >= 19);
+  CHECK(litMs(S_BLE_BUSY, 0, 600) == 60);                                                       // a flash: a job
+  CHECK(litMs(S_PAIRING, 0, 1000) == 500 && edges(S_PAIRING, 4000) == 7);
+  CHECK(litMs(S_NOT_PAIRED, 0, 3000) == 100);                                                   // a blip
+  CHECK(litMs(S_PAIRED_QUIET, 0, 4000) == 3850 && litMs(S_PAIRED_OK, 0, 4000) == 4000);
+  StatusIn wifi2;                                                                               // boot: connecting
+  CHECK(render2(M2_STATUS, noId, wifi2, 100) && !render2(M2_STATUS, noId, wifi2, 1100));
+  // identify blinks it in every mode but off, 250 ms on / 250 ms off
+  Identify id2;
+  id2.start(10000, 2);
+  for (uint8_t m : {M2_ON, M2_STATUS, M2_IDENTIFY}) {
+    CHECK(render2(m, id2, ok2, 10000) && render2(m, id2, ok2, 10249));
+    CHECK(!render2(m, id2, ok2, 10250) && !render2(m, id2, ok2, 10499) && render2(m, id2, ok2, 10500));
+  }
+  CHECK(!render2(M2_OFF, id2, ok2, 10000) && !render2(M2_OFF, id2, ok2, 10600));   // off is off
+  CHECK(!render2(M2_IDENTIFY, id2, ok2, 12000) && render2(M2_ON, id2, ok2, 12250));   // then back
+  // the test blink: 3 s, 200 ms on / 200 ms off
+  CHECK(testLit(0) && testLit(199) && !testLit(200) && testLit(400) && testLit(2800) && !testLit(TEST2_MS));
+
+  printf("second LED: the pin finder\n");
+  PinFinder f;
+  CHECK(!f.active() && f.step(0) == -1 && f.at(0) == -1);
+  const uint32_t f0 = 0xFFFFF000u;                           // across the millis() wrap
+  CHECK(f.start(f0, T_ESP32S3, 48));
+  CHECK(f.active() && f.count() > 10);
+  for (int i = 0; i < f.count(); i++) {
+    int p = f.pinAt(i);
+    CHECK(pin2Problem(p, T_ESP32S3, 48) == nullptr && p != 48);    // only allowed pins, never the RGB one
+    if (i) CHECK(p > f.pinAt(i - 1));
+  }
+  bool has2 = false, has21 = false, bad = false;
+  for (int i = 0; i < f.count(); i++) {
+    int p = f.pinAt(i);
+    has2 |= p == 2; has21 |= p == 21;
+    bad |= p == 0 || p == 3 || p == 19 || p == 20 || p == 43 || p == 44 || p == 45 || p == 46 || (p >= 26 && p <= 37);
+  }
+  CHECK(has2 && has21 && !bad);
+  CHECK(f.step(f0) == 0 && f.step(f0 + 1999) == 0 && f.step(f0 + 2000) == 1);    // 2 s each
+  CHECK(f.high(f0) && f.high(f0 + 249) && !f.high(f0 + 250) && f.high(f0 + 500) && !f.high(f0 + 1999));
+  CHECK(f.leftMs(f0) == (uint32_t)f.count() * PinFinder::STEP_MS && f.leftMs(f0 + 2000) == (uint32_t)(f.count() - 1) * 2000);
+  uint32_t fend = f0 + (uint32_t)f.count() * PinFinder::STEP_MS;
+  CHECK(f.at(fend - 1) == f.count() - 1 && f.at(fend) == -1 && f.active());       // at() only looks
+  CHECK(f.step(fend) == -1 && !f.active() && f.leftMs(fend) == 0);               // step() ends it
+  CHECK(f.start(0, T_ESP32S3, 38));
+  bool has48 = false;
+  for (int i = 0; i < f.count(); i++) has48 |= f.pinAt(i) == 48;
+  CHECK(has48);
+  f.stop();
+  CHECK(!f.active() && f.step(10) == -1);
+  CHECK(f.start(0, T_ESP32C3, 8));
+  for (int i = 0; i < f.count(); i++) CHECK(f.pinAt(i) != 8 && f.pinAt(i) != 9 && f.pinAt(i) != 2 && f.pinAt(i) < 18);
+
+  printf("second LED: writing it (pinMode / digitalWrite stubs), active high and low\n");
+  g_pins.clear();
+  led2WriteNew(-1, false, true);                             // no pin: nothing at all
+  CHECK(g_pins.empty());
+  led2WriteNew(2, false, false);                             // active high, dark: OUTPUT, LOW
+  CHECK(g_pins.size() == 2 && g_pins[0].what == 'm' && g_pins[0].pin == 2 && g_pins[0].val == OUTPUT_ && g_pins[1].what == 'w' && g_pins[1].val == 0);
+  led2WriteNew(2, false, false);                             // unchanged: not written
+  CHECK(g_pins.size() == 2);
+  led2WriteNew(2, false, true);                              // lit: HIGH
+  CHECK(g_pins.size() == 3 && g_pins[2].val == 1);
+  led2WriteNew(2, true, true);                               // active low now: released, then lit = LOW
+  CHECK(g_pins.size() == 7 && g_pins[3].what == 'w' && g_pins[3].val == 0 && g_pins[4].what == 'm' && g_pins[4].val == INPUT_);
+  CHECK(g_pins[5].what == 'm' && g_pins[5].val == OUTPUT_ && g_pins[6].what == 'w' && g_pins[6].pin == 2 && g_pins[6].val == 0);
+  led2WriteNew(2, true, false);                              // active low, dark: HIGH
+  CHECK(g_pins.size() == 8 && g_pins[7].val == 1);
+  led2WriteNew(21, true, false);                             // another pin: the old one dark (HIGH) and an input
+  CHECK(g_pins[8].pin == 2 && g_pins[8].val == 1 && g_pins[9].pin == 2 && g_pins[9].what == 'm' && g_pins[9].val == INPUT_);
+  CHECK(g_pins[10].pin == 21 && g_pins[10].val == OUTPUT_ && g_pins[11].pin == 21 && g_pins[11].val == 1);
+  size_t n0 = g_pins.size();
+  led2LevelNew(5, true);                                     // the finder: a level as such
+  CHECK(g_pins.size() == n0 + 4 && g_pins[n0 + 1].val == INPUT_ && g_pins[n0 + 3].pin == 5 && g_pins[n0 + 3].val == 1);
+  led2LevelNew(5, false);
+  CHECK(g_pins.back().pin == 5 && g_pins.back().val == 0);
+  led2ReleaseNew();                                          // let go: an input again
+  CHECK(g_pins.back().pin == 5 && g_pins.back().what == 'm' && g_pins.back().val == INPUT_);
+  n0 = g_pins.size();
+  led2ReleaseNew();
+  CHECK(g_pins.size() == n0);
 }
 
 int main() {

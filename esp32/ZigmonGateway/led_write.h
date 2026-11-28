@@ -89,6 +89,57 @@ class Out {
   uint8_t r_ = 0, g_ = 0, b_ = 0;
 };
 
+// (1.0.2) The second LED: a plain GPIO, active-high or active-low. Writes only what changed; a
+// pin change releases the old pin (dark, then an input again, as at reset), so a pin that was
+// only tried does not stay driven.
+class Out2 {
+ public:
+  void write(int pin, bool activeLow, bool lit) {
+    if (pin != pin_ || activeLow != low_) {
+      release();
+      pin_ = pin;
+      low_ = activeLow;
+      known_ = false;
+      if (pin < 0) return;
+      pinMode((uint8_t)pin, OUTPUT);
+    }
+    if (pin < 0) return;
+    if (known_ && lit == lit_) return;
+    digitalWrite((uint8_t)pin, lit != activeLow ? HIGH : LOW);
+    lit_ = lit;
+    known_ = true;
+  }
+  // Drives a level as such (the pin finder: either polarity blinks).
+  void level(int pin, bool high) {
+    if (pin != pin_) {
+      release();
+      pin_ = pin;
+      low_ = false;
+      if (pin < 0) return;
+      pinMode((uint8_t)pin, OUTPUT);
+      known_ = false;
+    }
+    if (pin < 0) return;
+    if (known_ && high == lit_) return;
+    digitalWrite((uint8_t)pin, high ? HIGH : LOW);
+    lit_ = high;
+    known_ = true;
+  }
+  void release() {
+    if (pin_ >= 0) {
+      digitalWrite((uint8_t)pin_, low_ ? HIGH : LOW);
+      pinMode((uint8_t)pin_, INPUT);
+    }
+    pin_ = -1;
+    known_ = false;
+  }
+  int pin() const { return pin_; }
+
+ private:
+  int pin_ = -1;
+  bool low_ = false, lit_ = false, known_ = false;
+};
+
 }  // namespace
 }  // namespace led
 }  // namespace gw
