@@ -44,24 +44,24 @@ logu, JSON); bez PSRAM použije vnitřní RAM.
 1. Arduino IDE 2.x: *Soubor > Předvolby > Další URL správce desek*:
    `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
 2. *Nástroje > Deska > Správce desek*: nainstalujte **esp32 by Espressif Systems** verze **3.x**
-   (3.0.0 nebo novější). Jádro 2.x podporované není.
+   (3.0.0 nebo novější). Jádro 2.x podporované není. Vydávaný firmware se sestavuje s **3.3.13**
+   (kap. 14a).
 3. *Nástroje > Spravovat knihovny*, přesně tyto:
 
    | Název ve Správci knihoven | Verze | Proč |
    |---|---|---|
    | **NimBLE-Arduino** od h2zero | **2.x** (aktuální) nebo **1.4.x** | BLE. Funguje s oběma – rozdílná volání řeší `core_nimble.h`. |
    | **ArduinoJson** od Benoit Blanchon | **7.4.2** (jakákoli 7.x) | JSON s limity a filtry |
-   | **IRremoteESP8266** od David Conran, Sebastien Warin, Mark Szabo, Ken Shirriff | **2.8.6** nebo novější, **viz poznámka** | (1.1.0) modul `ir`: IRsend, IRrecv, IRac |
+   | **IRremoteESP8266** od David Conran, Sebastien Warin, Mark Szabo, Ken Shirriff | **2.9.0** (ne 2.8.6, **viz poznámka**) | (1.1.0) modul `ir`: IRsend, IRrecv, IRac |
    | **rc-switch** od sui77 | **2.6.4** | (1.1.0) modul `rf433`: pevné kódy 433 MHz |
    | **SmartRC-CC1101-Driver-Lib** od LSatan | **2.5.7** (jakákoli 2.5.x) | (1.1.0) CC1101 pro modul `rf433` |
 
    **IRremoteESP8266 a jádro 3.x.** Knihovna ESP32-S3 podporuje (IRsend generuje nosnou
-   programově, IRrecv používá přerušení GPIO a hardwarový časovač). Její poslední vydání ve
-   Správci knihoven, 2.8.6, je starší než jádro 3.x, kterému se změnilo API časovačů
-   (`timerBegin(frequency)`, `timerAlarm()`): pokud se *Ověřit* zastaví v `IRrecv.cpp` na
-   `timerBegin` / `timerAlarmWrite`, nainstalujte místo ní aktuální `master` z jejího repozitáře na
-   GitHubu (*Code > Download ZIP*, pak *Projekt > Přidat knihovnu > Přidat .ZIP knihovnu*), který s
-   jádrem 3 jde přeložit, případně novější vydání, až vyjde. Na verzi nic jiného nezávisí.
+   programově, IRrecv používá přerušení GPIO a hardwarový časovač). **Verze 2.8.6 se s jádrem 3.x
+   nepřeloží** (ověřeno s 3.3.13: *Ověřit* skončí v `IRrecv.cpp` na `timerAlarmEnable`,
+   `timerBegin`, `timerAlarmWrite`, `timerAttachInterrupt` – jádro 3 změnilo API časovačů).
+   **Verze 2.9.0** se přeloží a s ní se sestavuje vydávaný firmware: ve Správci knihoven ji vyberte
+   v seznamu verzí (nebo novější). Na verzi nic jiného nezávisí.
    **Velikost:** IRac přidá všechny protokoly klimatizací (asi 300–400 KB). Na S3 s 3MB oddílem
    aplikace je místa dost; na klasickém ESP32 nebo C3 s 1,9MB oddíly se nemusí vejít – nastavte
    `GW_WITH_IR 0` v `gw_config.h` (modul `ir` pak je v seznamu, ale zapnout nejde), nebo omezte
@@ -391,6 +391,32 @@ jednou nahrajte kabelem se schématem s OTA a pak už ho neměňte.
   kterákoli kontrola selže, nezmění se nic. Během úlohy BLE aktualizace nezačne; ZIGMon posílá
   nejvýš 1 MB za minutu.
 
+**Aktualizace přímo z GitHubu (1.1.0, ve výchozím stavu vypnuté).** Každé vydání ZIGMonu nese
+přeložený firmware (`esp32/dist/`, kap. 14a) a brána si ho odtud umí vzít sama: *Firmware >
+Updates from GitHub* (nebo `fw github on` v konzoli, nebo sekce *Updates* v dialogu *Configure*
+v ZIGMonu). *Check GitHub* stáhne `firmware.json` a jeho podpis, ověří podpis **vydávacím klíčem
+ZIGMonu zabudovaným ve firmwaru** (Ed25519) a ukáže nejnovější verzi a zda je novější než
+běžící. *Install* udělá totéž znovu, pak stáhne obraz pro svůj čip rovnou do druhého
+aplikačního oddílu a během stahování kontroluje velikost a SHA-256 uvedené v podepsaném
+`firmware.json`, pak hlavičku a značku jako u každé aktualizace; starší verze chce potvrzení
+(downgrade). Pak následuje obvyklý zkušební běh a návrat. Při jakékoli chybě se rozpracovaný
+obraz zahodí a běžící firmware zůstane nedotčený. Zdroj je ve výchozím stavu repozitář ZIGMonu
+(`https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/`); jiná složka `https://` se
+stejnými soubory jde nastavit (*Source* na stránce, `fw github url <...>`), ale i tak musí nést
+podpis vydávacím klíčem. Brána potřebuje nastavené hodiny (NTP), aby ověřila certifikát GitHubu,
+nesleduje přesměrování a otevírá jen jedno TLS spojení naráz. Sama od sebe se nedívá: jen když
+stisknete *Check GitHub* nebo *Install*.
+
+**Vestavěný firmware v ZIGMonu (5.60).** V ZIGMonu v *Nastavení > Zařízení > Firmware* je
+**Get latest from GitHub**: ZIGMon stáhne totéž podepsané `firmware.json` z repozitáře, odkud
+bere své vlastní aktualizace, ověří podpis svými vydávacími klíči, stáhne každý obraz a uloží ho
+do repozitáře firmwaru jako *vestavěnou* položku (štítek *from GitHub, signed*). Další stažení ji
+nahradí; ručně nahrané soubory se nikdy nemění. Pak na ni funguje obvyklé *Update...*,
+automatické aktualizace i žádosti o instalaci z brány. *Look on GitHub every day* (ve výchozím
+stavu vypnuté) stahuje jednou denně samo. **Download source for Arduino IDE** dá soubor
+`ZigmonGateway.zip` – složku `ZigmonGateway/` přesně s těmito zdrojáky, ověřenou proti
+podepsanému `firmware.json` – k otevření v Arduino IDE (deska a knihovny: kap. 2).
+
 **Zkušební běh a návrat.** Nový firmware startuje *na zkoušku* (On trial). Potvrdí se sám, když
 Wi-Fi a HTTPS server běží 10 s, hned když se ozve ZIGMon, nebo tlačítkem *Keep this version*
 (v konzoli `fw mark-valid`). Když se nic z toho nestane do **120 s**, nebo se před tím
@@ -642,6 +668,11 @@ v konzoli: `rf433 add lamp | Lampa | switch | 1:24:5393:350 | 1:24:5396:350`.
 | `fw` | firmware: běžící a druhý oddíl (verze, sestavení, platnost), probíhající aktualizace, zkušební běh, poslední výsledek, co nabízí ZIGMon |
 | `fw rollback` | spustit firmware z druhého oddílu (na zkoušku, jako aktualizace) |
 | `fw mark-valid` | potvrdit firmware na zkoušku hned |
+| `fw github` | (1.1.0) aktualizace z GitHubu: zapnuto/vypnuto, zdroj, nejnovější viděná verze, poslední chyba |
+| `fw github on` / `off` | zapnout/vypnout aktualizace z GitHubu (výchozí: vypnuto) |
+| `fw github url <https://.../>` / `default` | složka s `firmware.json` (výchozí: repozitář ZIGMonu) |
+| `fw github check` | podívat se na GitHub hned (výsledek ukáže `fw github`) |
+| `fw github install [downgrade]` | nainstalovat nejnovější verzi z GitHubu (`downgrade` přijme i starší) |
 | `reboot` | restart |
 | `factory-reset` | smazat vše (ptá se dvakrát) |
 
@@ -727,7 +758,34 @@ python3 esp32/tests/webmock.py 8099 fw-pending   # stránka Firmware: fw-receivi
 python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin  # falešný obraz firmwaru (hlavička, značka) na zkoušku nahrání
 python3 esp32/tests/webmock.py 8099 ble   # (1.1.0) BLE senzory a přítomnost zapnuté („ble-empty“: zapnuté, prázdné)
 python3 test/mockesp.py 20361 --fw110     # (1.1.0) falešná brána pro ZIGMon s vypínači modulů a BLE moduly
+python3 esp32/tests/webmock.py 8099 fw-github   # (1.1.0) sekce Updates from GitHub („fw-github-error“: odmítnutý podpis)
 ```
+
+`tests/test_ghupdate.cpp` (1.1.0) ověřuje Ed25519 proti podpisům z OpenSSL a vektoru z RFC 8032
+(i pozměněné zprávy a podpisy), SHA-512, čtení `firmware.json`, adresu zdroje, verze a čip;
+`run.sh` navíc kontroluje, že klíč zabudovaný v `core_ghlogic.cpp` je
+`deploy/release-keys/zigmon-release-1.pub`.
+
+## 14a. Vydávaný firmware (`esp32/dist/`)
+
+`tools/build-firmware.sh` přeloží firmware tak, jak ho nese každé vydání, bez instalace čehokoli
+do systému: připnutou verzi `arduino-cli` a vše potřebné uloží do cache mimo repozitář
+(`$XDG_CACHE_HOME/zigmon-fw`, jinak `~/.cache/zigmon-fw`; jinam `ZIGMON_FW_CACHE`), přeloží
+a zapíše `esp32/dist/` (jen poslední sestavení):
+
+| Soubor | Co |
+|---|---|
+| `ZigmonGateway-<verze>-esp32s3.bin` | obraz aplikace pro OTA (co dá *Exportovat zkompilovaný binární soubor*), se značkou `ZGWFW1` |
+| `ZigmonGateway-<verze>.zip` | zdrojáky pro Arduino IDE: jedna složka `ZigmonGateway/` přesně se soubory `esp32/ZigmonGateway/`, nic navíc (ZIGMon ho prohlížeči dá jako `ZigmonGateway.zip`) |
+| `firmware.json` | verze, protokol, každé sestavení (čip, soubor, velikost, SHA-256, čas, FQBN, nastavení desky), zdrojový balík, čím bylo sestaveno, `sources_sha256` (otisk zdrojáků) |
+| `firmware.json.sig` | jeho podpis Ed25519 vydávacím klíčem, dělá ho `tools/make-release.sh` |
+
+Připnuto: **arduino-cli 1.6.0**, **jádro esp32 3.3.13**, NimBLE-Arduino **2.6.0**, ArduinoJson
+**7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**.
+Deska: ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *16M Flash (3MB APP/9.9MB FATFS)*, OPI PSRAM,
+**USB CDC On Boot: Enabled** (po aktualizaci tímto obrazem je konzole na nativním USB portu),
+ostatní výchozí. `tools/build-firmware.sh --check` (a `tools/make-release.sh`, který jinak vydání
+odmítne) ověří, že `esp32/dist/` je sestavení současných zdrojáků.
 
 ## 15. Poděkování
 

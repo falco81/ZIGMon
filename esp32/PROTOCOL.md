@@ -440,7 +440,7 @@ same OTA writer, with the same marker, SHA-256 and rollback rules.
 
 | Method, path | Body / answer |
 |---|---|
-| `GET /zigmon/v1/config` | `{"sections":[{"id","title","fields":[{"key","label","type":"text"\|"number"\|"bool"\|"select"\|"ip"\|"secret"\|"list","value","options","min","max","help","secret_set":bool,"secret_hint":"..ab"}]}]}`. It covers `net` (address/DNS/radio), `time`, `led`, every module's settings and `system` (name, hostname, log level). A secret's `value` is never sent. |
+| `GET /zigmon/v1/config` | `{"sections":[{"id","title","fields":[{"key","label","type":"text"\|"number"\|"bool"\|"select"\|"ip"\|"secret"\|"list","value","options","min","max","help","secret_set":bool,"secret_hint":"..ab"}]}]}`. It covers `net` (address/DNS/radio), `time`, `led`, every module's settings and `system` (name, hostname, log level); (1.1.0) `updates` (section 12). A secret's `value` is never sent. |
 | `POST /zigmon/v1/config` | `{"section":"net","values":{...},"safe":true}` → validated with the same validators as the web UI and the CLI. The answer is `{"ok":true,"applied":{...},"pending":{"revert_in":60}\|null}`, or 400 `{"errors":{"key":"why"}}`. Network changes always go through the safe apply (section 8 of the network page). Secrets are write-only. |
 | `POST /zigmon/v1/system` | `{"action":"reboot"\|"ntp_sync"\|"factory_reset","confirm":"<gateway id>"}` → `factory_reset` needs `confirm` equal to the gateway id, answers, then wipes and reboots. |
 | `POST /zigmon/v1/password` | `{"password":"..."}` (8-64 characters), or `{"generate":true}` → `{"ok":true,"password":"…"}`, given only for generate. Stored as PBKDF2; all web sessions are ended and the lockout cleared. |
@@ -793,3 +793,48 @@ What the firmware does where 11.1-11.5 leave room (for `ir` and `rf433` see 11.6
    is kept in NVS; the battery is read after the answer, when older than an hour.
 5. **The passive scan** is stopped the moment a BLE job arrives and resumes when the job queue is
    empty and no connection is kept. `describe` gives a `description` for every module.
+
+## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
+
+Nothing in sections 1-11 changes. Every ZIGMon release carries the compiled firmware in
+`esp32/dist/` of the repository (`tools/build-firmware.sh`, `README.md` section 14a):
+
+| File | |
+|---|---|
+| `firmware.json` | `{"product":"ZIGMon Gateway","name":"ZigmonGateway","version":"x.y.z","proto":1,"builds":[{"chip","file","size","sha256","build","fqbn","board":{...}}],"source":{"file","size","sha256","download_as":"ZigmonGateway.zip"},"built_with":{"core","arduino_cli","libs":{name:version}},"sources_sha256","built_at"}` - one build per chip; a reader ignores what it does not know. |
+| `firmware.json.sig` | the Ed25519 signature (64 raw bytes, `openssl pkeyutl -sign -rawin`) of `firmware.json`'s exact bytes by the release key (`deploy/release-keys/`). |
+| each `builds[].file` | the app image (`.bin`) with the `ZGWFW1` marker (10.1) of that version and chip. |
+| `source.file` | the Arduino IDE source package: one folder `ZigmonGateway/` with exactly the sketch's files. |
+
+Nothing is believed before the signature checks; then every file must be exactly the size and
+SHA-256 `firmware.json` names, and an image must carry the marker of that version and chip.
+
+1. **The gateway** (off by default). The core section **`updates`** of `GET /config` (10.3):
+   `github` (`bool`, default false) and `github_url` (`text`, at most 160: the `https://` folder
+   holding `firmware.json`, ending in `/`; `""` or `"default"` sets the default
+   `https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/`). `POST /zigmon/v1/config`
+   `{"section":"updates","values":{...}}` sets them as any section; errors `github_url: ...`.
+   The release public key is compiled into the firmware. The web UI's API (session and CSRF as
+   for the rest of `/api/`):
+   - `GET /api/fw/github` → `{"enabled","url","default_url","available","state":"idle"|"checking"|"downloading","running","chip","latest":{"version","offer":"newer"|"same"|"older","for_this_chip","size","build","sha256","file","checked_at","checked_ago"}|null,"progress":{"received","size"}?,"error"?,"error_at"?}`
+   - `POST /api/fw/github/check` `{}`, `POST /api/fw/github/install` `{"downgrade":bool}` → the same
+     object; the work goes on in the background (follow it with `GET`). 409 when off, busy, without
+     Wi-Fi or with the clock not set.
+   - `POST /api/fw/github/settings` `{"github"?:bool,"github_url"?:"..."}`.
+   An install writes through the same OTA writer as 10.2: `GET /firmware`'s `update.by` (and
+   `last.msg`) say `"github"` for it; the trial and the rollback are the same. Redirects are not
+   followed; one TLS connection at a time, verified against the core's certificate bundle.
+2. **ZIGMon** (5.60). `POST /api/esp` (an administrator's, as the rest of it):
+   - `{"action":"fw_github"}` → fetches `esp32/dist/` of the repository `upgrade_url` names (GitHub's
+     `https://github.com/O/R/tree/REF/...` → `https://raw.githubusercontent.com/O/R/REF/esp32/dist/`;
+     another address → `esp32/dist/` beside its `release` folder), checks the signature against
+     its release keys and each image, and keeps each one as the **built-in** entry of the
+     firmware repository for its chip: `origin: "github"`, `signed_by` the key's name. A new one
+     replaces the previous built-in entry of that chip; an uploaded entry is never changed, and a
+     release of a version uploaded by hand is not added beside it. `{"ok","message","added":[ids],"github":{...}}`.
+   - `{"action":"fw_source"}` → `{"ok","file":"ZigmonGateway.zip","version","size","sha256","signed_by","data":"<BASE64>"}`,
+     the zip checked against the signed SHA-256.
+   - `{"action":"fw_settings","github_auto":bool}`: the daily fetch (default off).
+   - `GET /api/esp`'s `firmware.repo[]` carries `origin` (`"github"` or `"upload"`) and `signed_by`;
+     `firmware.github` the last fetch: `{"at","ok","error","version","signed_by","base","core","libs"}`.
+   Redirects are followed only to `https://` on the same host or GitHub's own hosts.

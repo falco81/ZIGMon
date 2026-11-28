@@ -57,6 +57,21 @@ der = base64.b64decode(''.join(l for l in pem.splitlines() if not l.startswith('
 assert len(got) == 32 and got == der[-32:], 'RELEASE_KEY in core_ghlogic.cpp is not deploy/release-keys/zigmon-release-1.pub'
 print('the release key in core_ghlogic.cpp is deploy/release-keys/zigmon-release-1.pub')
 PY
+# ... and the Arduino IDE source package holds the folder ZigmonGateway/ with exactly the sketch's files
+python3 - "$here/../../tools" "$sketch" "$out/src.zip" <<'PY'
+import os, sys, zipfile
+sys.path.insert(0, sys.argv[1])
+import esp32_fw_dist as d
+d.make_src_zip(sys.argv[2], sys.argv[3])
+names = zipfile.ZipFile(sys.argv[3]).namelist()
+want = ['ZigmonGateway/'] + ['ZigmonGateway/' + f for f in d.sketch_files(sys.argv[2])]
+for root, dirs, _f in os.walk(sys.argv[2]):
+    for x in dirs:
+        want.append('ZigmonGateway/' + os.path.relpath(os.path.join(root, x), sys.argv[2]).replace(os.sep, '/') + '/')
+assert sorted(names) == sorted(want) == d.expected_zip_names(sys.argv[2]), 'the source zip is not exactly the sketch folder'
+assert all(n.startswith('ZigmonGateway/') for n in names) and 'ZigmonGateway/ZigmonGateway.ino' in names
+print('the source zip: ZigmonGateway/ and its %d files, nothing else' % (len(names) - names.count('ZigmonGateway/web/') - 1))
+PY
 "$out/unit"
 # (1.1.0) The BLE sensor formats and the presence logic, against advertisement byte vectors.
 echo

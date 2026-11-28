@@ -36,9 +36,6 @@ NAME = 'ZigmonGateway'
 CHIPS = ('esp32', 'esp32s3', 'esp32c3')
 MARKER_RE = re.compile(rb'ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|')
 VERSION_RE = re.compile(r'^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$')
-# the zip's entries all carry this time (2000-01-01 00:00 UTC, before any ZIP date problem), so
-# the same sources make the same zip
-ZIP_TIME = (2000, 1, 1, 0, 0, 0)
 
 
 def sketch_files(sketch=SKETCH):
@@ -77,15 +74,16 @@ def make_src_zip(sketch, out):
     sketch = Path(sketch)
     files = sketch_files(sketch)
     dirs = sorted({'/'.join(f.split('/')[:i]) for f in files for i in range(1, f.count('/') + 1)})
+    when = time.localtime()[:6]          # every entry dated the build's time, as a zip made by hand is
     tmp = Path(str(out) + '.part')
     with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for d in [''] + dirs:
-            zi = zipfile.ZipInfo(NAME + '/' + (d + '/' if d else ''), ZIP_TIME)
+            zi = zipfile.ZipInfo(NAME + '/' + (d + '/' if d else ''), when)
             zi.create_system = 3
             zi.external_attr = (0o40755 << 16) | 0x10
             z.writestr(zi, b'')
         for f in files:
-            zi = zipfile.ZipInfo(NAME + '/' + f, ZIP_TIME)
+            zi = zipfile.ZipInfo(NAME + '/' + f, when)
             zi.create_system = 3
             zi.external_attr = 0o100644 << 16
             zi.compress_type = zipfile.ZIP_DEFLATED

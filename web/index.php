@@ -43785,17 +43785,18 @@ function drawEspFw() {
       var v = el('span', 'espfw-v');
       v.appendChild(el('b', '', f.version));
       if (newest[f.chip] === f.version) v.appendChild(el('span', 'esp-tag ok', 'newest'));
-      if (f.origin === 'github') {                     // (5.60) the built-in entry
-        var gt = el('span', 'esp-tag info espfw-gh-tag', 'from GitHub, signed');
-        gt.title = 'Fetched from GitHub; its firmware.json is signed by the release key ' + (f.signed_by || '') + '. The next “Get latest from GitHub” replaces it.';
-        v.appendChild(gt);
-      }
       v.title = 'built ' + (f.build ? stamp(f.build) : '?') + ' · ' + (f.origin === 'github' ? 'fetched from GitHub ' : 'uploaded ') + stamp(f.uploaded_at) + (f.uploaded_by ? ' by ' + f.uploaded_by : '');
       tr.appendChild(v);
       tr.appendChild(el('span', 'espfw-chip', f.chip));
       tr.appendChild(el('span', 'espfw-num', sizeText(f.size)));
       var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; tr.appendChild(sh);
-      tr.appendChild(el('span', 'espfw-notes' + (f.notes ? '' : ' dim'), f.notes || '–'));
+      var nt = el('span', 'espfw-notes' + (f.notes || f.origin === 'github' ? '' : ' dim'), f.notes || (f.origin === 'github' ? '' : '–'));
+      if (f.origin === 'github') {                     // (5.60) the built-in entry
+        var gt = el('span', 'esp-tag info espfw-gh-tag', 'from GitHub, signed');
+        gt.title = 'Fetched from GitHub; its firmware.json is signed by the release key ' + (f.signed_by || '') + '. The next “Get latest from GitHub” replaces it.';
+        nt.insertBefore(gt, nt.firstChild);
+      }
+      tr.appendChild(nt);
       var on = el('span', 'espfw-on');
       if ((f.running_on || []).length) f.running_on.forEach(function (n) { on.appendChild(el('span', 'esp-gwpill on', n)).insertBefore(el('i'), on.lastChild.firstChild); });
       else on.appendChild(el('span', 'dim', 'none'));

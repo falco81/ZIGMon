@@ -10535,7 +10535,6 @@ def esp_gh_base(url=None):
 def esp_gh_get(url, limit, into=None):
     """The bytes at an https:// address (or into a file), at most limit of them. A redirect is
     followed only to https:// on the same host or one of GitHub's (ESP_GH_HOSTS), at most 3."""
-    import urllib.error
     import urllib.request
     first = (urlsplit(url).hostname or '').lower()
     if not str(url).startswith('https://'):
@@ -10548,8 +10547,7 @@ def esp_gh_get(url, limit, into=None):
             n = urlsplit(newurl)
             host = (n.hostname or '').lower()
             if n.scheme != 'https' or (host != first and host not in ESP_GH_HOSTS):
-                raise urllib.error.HTTPError(newurl, code, 'sent on to %s - not followed' % (host or newurl[:80]),
-                                             headers, fp)
+                raise ValueError('sent on to %s - a redirect off %s is not followed' % (host or newurl[:80], first))
             return urllib.request.HTTPRedirectHandler.redirect_request(self, req, fp, code, msg, headers, newurl)
 
     req = urllib.request.Request(url, headers={'User-Agent': 'zigmon/%s (+gateway firmware)' % __version__,

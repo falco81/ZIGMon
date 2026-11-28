@@ -36,7 +36,8 @@ Contents: [1 Hardware](#1-hardware) · [2 Arduino IDE](#2-arduino-ide-board-and-
 [8e IR and 433 MHz](#8e-infrared-and-433-mhz-110) · [9 CLI](#9-the-serial-cli) ·
 [10 Factory reset](#10-factory-reset) · [11 Troubleshooting](#11-troubleshooting) ·
 [12 Security](#12-security-notes) · [13 New modules](#13-writing-a-new-module) ·
-[14 Developing](#14-developing-and-tests) · [15 Credits](#15-credits)
+[14 Developing](#14-developing-and-tests) · [14a The released build](#14a-the-released-build-esp32dist) ·
+[15 Credits](#15-credits)
 
 ## 1. Hardware
 
@@ -56,24 +57,24 @@ is a BLE device and NimBLE is a BLE-only stack. The firmware uses the PSRAM for 
    `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
 2. *Tools > Board > Boards Manager*: install **esp32 by Espressif Systems**, version **3.x**
    (3.0.0 or newer; the firmware targets the ESP-IDF 5 APIs of core 3.x). Core 2.x is not
-   supported (see the notes in `core_https.h`, `core_cert.cpp`).
+   supported (see the notes in `core_https.h`, `core_cert.cpp`). The released builds are made
+   with **3.3.13** (section 14a).
 3. *Tools > Manage Libraries* (Library Manager), install exactly:
 
    | Library Manager name | Version | Why |
    |---|---|---|
    | **NimBLE-Arduino** by h2zero | **2.x** (the current one) or **1.4.x** | BLE. Both work: the calls that differ go through `core_nimble.h`. |
    | **ArduinoJson** by Benoit Blanchon | **7.4.2** (any 7.x) | JSON with size caps and filters |
-   | **IRremoteESP8266** by David Conran, Sebastien Warin, Mark Szabo, Ken Shirriff | **2.8.6** or newer, **see the note** | (1.1.0) the `ir` module: IRsend, IRrecv, IRac |
+   | **IRremoteESP8266** by David Conran, Sebastien Warin, Mark Szabo, Ken Shirriff | **2.9.0** (not 2.8.6, **see the note**) | (1.1.0) the `ir` module: IRsend, IRrecv, IRac |
    | **rc-switch** by sui77 | **2.6.4** | (1.1.0) the `rf433` module: 433 MHz fixed codes |
    | **SmartRC-CC1101-Driver-Lib** by LSatan | **2.5.7** (any 2.5.x) | (1.1.0) the `rf433` module's CC1101 |
 
    **IRremoteESP8266 and core 3.x.** The library supports the ESP32-S3 (IRsend bit-bangs the
-   carrier, IRrecv uses a GPIO interrupt and a hardware timer). Its last Library Manager release,
-   2.8.6, predates Arduino core 3.x, whose timer API changed (`timerBegin(frequency)`,
-   `timerAlarm()`): if *Verify* stops in `IRrecv.cpp` at `timerBegin` / `timerAlarmWrite`,
-   install the library's current `master` from its GitHub repository instead (*Code > Download
-   ZIP*, then *Sketch > Include Library > Add .ZIP Library*), which builds on core 3, or a newer
-   release once one is out. Nothing else in the firmware depends on the version.
+   carrier, IRrecv uses a GPIO interrupt and a hardware timer). **2.8.6 does not build on core
+   3.x** (checked with 3.3.13: *Verify* stops in `IRrecv.cpp` at `timerAlarmEnable`,
+   `timerBegin`, `timerAlarmWrite`, `timerAttachInterrupt` - the timer API changed in core 3).
+   **2.9.0** builds and is what the released firmware is built with: in the Library Manager pick
+   2.9.0 (or newer) in the version list. Nothing else in the firmware depends on the version.
    **Flash size:** IRac brings in every AC protocol (about 300-400 KB). The S3's 3 MB app slot
    has room; on a classic ESP32 or a C3 with 1.9 MB app slots it may not fit - set
    `GW_WITH_IR 0` in `gw_config.h` (the `ir` module is then listed but cannot be switched on),
@@ -90,7 +91,7 @@ is a BLE device and NimBLE is a BLE-only stack. The firmware uses the PSRAM for 
    | Flash Size | **16MB (128Mb)** |
    | PSRAM | **OPI PSRAM** |
    | Partition Scheme | **16M Flash (3MB APP/9.9MB FATFS)** (or another 16 MB scheme with an app partition of 3 MB or more) |
-   | USB CDC On Boot | **Enabled** if you use the native USB port for the CLI, **Disabled** if you use the UART port (see below) |
+   | USB CDC On Boot | **Enabled** if you use the native USB port for the CLI, **Disabled** if you use the UART port (see below). The released build (section 14a) is **Enabled**: after an update from GitHub or ZIGMon's built-in firmware the CLI is on the native USB port |
    | Upload Speed | **921600** |
    | CPU Frequency | 240 MHz |
    | Core Debug Level | None |
@@ -414,6 +415,33 @@ an OTA scheme to change that, then keep it.
   switch slots and restart. Nothing changes if any check fails. An update is refused while a
   BLE job runs, and ZIGMon sends at most 1 MB a minute.
 
+**Updates straight from GitHub (1.1.0, off by default).** Every ZIGMon release carries the
+compiled firmware (`esp32/dist/`, section 14a), and the gateway can take it from there itself:
+*Firmware > Updates from GitHub* (or `fw github on` in the CLI, or *Updates* in ZIGMon's
+*Configure* dialog). *Check GitHub* fetches `firmware.json` and its signature, checks the
+signature with the **ZIGMon release key compiled into the firmware** (Ed25519) and shows the
+newest version and whether it is newer than the running one. *Install* does the same afresh,
+then downloads the image for its chip straight into the other app slot, checking its size and
+the SHA-256 the signed `firmware.json` names as it streams, then the image header and the marker
+as for any update; an older version asks for a confirmation (a downgrade). Then the usual trial
+and rollback follow. On any failure the partial image is discarded and the running firmware is
+untouched. The source defaults to the ZIGMon repository
+(`https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/`); another `https://` folder
+with the same files can be set (*Source* on the page, `fw github url <...>`), but it must still
+carry a signature by the release key. The gateway needs its clock set (NTP) to check GitHub's
+certificate, follows no redirects, and opens one TLS connection at a time. It is not looked at
+by itself: only when you press *Check GitHub* or *Install*.
+
+**ZIGMon's built-in firmware (5.60).** ZIGMon's *Settings > Devices > Firmware* has **Get latest
+from GitHub**: ZIGMon fetches the same signed `firmware.json` from the repository its own
+upgrades come from, checks the signature with its release keys, downloads each image and keeps
+it in its firmware repository as the *built-in* entry (tagged *from GitHub, signed*). The next
+fetch replaces it; uploaded files are never touched. From there the usual *Update...*, automatic
+updates and install requests work on it. *Look on GitHub every day* (off by default) does the
+fetch daily. **Download source for Arduino IDE** gives `ZigmonGateway.zip` - the folder
+`ZigmonGateway/` of exactly these sources, checked against the signed `firmware.json` - to open
+in Arduino IDE (section 2 for the board and libraries).
+
 **The trial and the rollback.** The new firmware starts *on trial*. It confirms itself once
 Wi-Fi and its HTTPS server have run for 10 s, or at once when ZIGMon calls it, or when you press
 *Keep this version* (or `fw mark-valid` in the CLI). If none of that happens within **120 s**,
@@ -668,6 +696,11 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `fw` | firmware: the running and the other slot (version, build, valid), an update in progress, the trial, the last outcome, what ZIGMon offers |
 | `fw rollback` | boot the firmware in the other slot (on trial, like an update) |
 | `fw mark-valid` | keep a firmware on trial now |
+| `fw github` | (1.1.0) updates from GitHub: on or off, the source, the newest version seen, the last error |
+| `fw github on` / `off` | switch updates from GitHub on or off (off by default) |
+| `fw github url <https://.../>` / `default` | the folder holding `firmware.json` (default: the ZIGMon repository) |
+| `fw github check` | look on GitHub now (`fw github` shows the result) |
+| `fw github install [downgrade]` | install the newest version from GitHub (`downgrade` to accept an older one) |
 | `reboot` | restart |
 | `factory-reset` | erase everything (asked twice) |
 
@@ -882,15 +915,46 @@ finish; `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin` makes a fake image).
 `test/mockesp.py` is ZIGMon's fake gateway: it speaks all of `PROTOCOL.md` 10. `webmock.py` with `WEB_DIR=<unpacked dir>` (from
 `tests/unpack_assets.py`) serves exactly those bytes with the firmware's CSP.
 
+(1.1.0) `tests/test_ghupdate.cpp` checks the Ed25519 verification against signatures OpenSSL
+made (as `tools/make-release.sh` makes them) and RFC 8032's vector, with tampered messages,
+tampered signatures, a non-canonical `s` and a key that is not a point; SHA-512; `firmware.json`
+parsing (malformed, oversized, a build listed twice, a bad file name); the source URL; versions,
+the chip and the install rules. `run.sh` also checks that the release key compiled into
+`core_ghlogic.cpp` is `deploy/release-keys/zigmon-release-1.pub`. `webmock.py`'s `fw-github` and
+`fw-github-error` states show the GitHub section on the Firmware page.
+
 Source map: `core_*` is the core (config, net, crypto, cert, https, auth, pairing, events, CLI,
 log, jobs, BLE task, registry, signal; 1.0.2: `netcfg` the portable settings checks, `settings`
 the JSON sections, `nettest` the network tests, `worker` the network worker, `memdiag` memory; 1.0.3: `ota` the updates and the rollback, `otalogic` their portable rules,
 `marker` the firmware marker, `cfgschema` the remote configuration's fields; 1.1.0: `pins` the pin
-registry), `api_*` the request handlers
+registry, `ed25519` signature verification, `ghlogic` and `ghupdate` the updates from GitHub), `api_*` the request handlers
 (1.0.3: `api_fw` the updates, `api_config` the remote configuration), `mod_*` the modules,
 `yeelock_*` the Yeelock protocol, `led_*` the Status LED's logic and its write layer, `irrf_*`
 (1.1.0) the IR and 433 MHz modules' portable logic (code storage, climate, matching, settings), `web/` the
 web UI.
+
+## 14a. The released build (`esp32/dist/`)
+
+`tools/build-firmware.sh` compiles the firmware the way every release carries it, with nothing
+installed on the system: it puts a pinned `arduino-cli` and everything the build needs into a
+cache outside the repository (`$XDG_CACHE_HOME/zigmon-fw`, else `~/.cache/zigmon-fw`;
+`ZIGMON_FW_CACHE` overrides it), compiles, and writes `esp32/dist/` (only the latest build):
+
+| File | What |
+|---|---|
+| `ZigmonGateway-<ver>-esp32s3.bin` | the OTA app image (what *Export Compiled Binary* gives); carries the `ZGWFW1` marker |
+| `ZigmonGateway-<ver>.zip` | the source package for Arduino IDE: one folder `ZigmonGateway/` with exactly the files of `esp32/ZigmonGateway/`, nothing added (ZIGMon hands it to the browser as `ZigmonGateway.zip`) |
+| `firmware.json` | the version, the protocol, each build (chip, file, size, SHA-256, build time, FQBN, board settings), the source package, what it was built with, `sources_sha256` (a hash over the sketch's files) |
+| `firmware.json.sig` | its Ed25519 signature by the release key, made by `tools/make-release.sh` |
+
+Pinned: **arduino-cli 1.6.0**, **esp32 core 3.3.13**, NimBLE-Arduino **2.6.0**, ArduinoJson
+**7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**.
+Board: `esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc`
+(ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *16M Flash (3MB APP/9.9MB FATFS)*, OPI PSRAM, USB CDC On
+Boot enabled, the rest default). `firmware.json` lists builds, so more chips can be added to
+`BUILDS` in the script. `tools/build-firmware.sh --check` (and `tools/make-release.sh`, which
+refuses to release otherwise) checks that `esp32/dist/` is the build of the sources as they are:
+the version is `GW_FW_VERSION`, `sources_sha256` matches, and every file is the one described.
 
 ## 15. Credits
 

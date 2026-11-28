@@ -16,6 +16,25 @@ is committed. It writes `release/zigmon-X.Y.Z.tar.gz` and puts `MANIFEST` and
 the package unpacked. The key is only read by openssl, never copied or
 printed. Commit the three files and push.
 
+(5.60) With `esp32/dist/firmware.json` present it is signed into
+`esp32/dist/firmware.json.sig` too (as `windows/dist/notifier.json` and
+`streamdeck/dist/plugin.json` are) - and the release is refused unless
+`esp32/dist/` is the build of the gateway's sources as they are: run
+`tools/build-firmware.sh` and commit `esp32/dist/` first.
+
+## build-firmware.sh
+
+The ESP32 gateway firmware compiled the way every release carries it, into
+`esp32/dist/` (the OTA image, the Arduino IDE source zip, `firmware.json`):
+
+    tools/build-firmware.sh            # install what is missing, compile, write esp32/dist/
+    tools/build-firmware.sh --check    # does esp32/dist/ match the sources?
+
+arduino-cli, the esp32 core and the libraries are pinned in the script and
+installed into `~/.cache/zigmon-fw` (`ZIGMON_FW_CACHE`), outside the
+repository. `esp32_fw_dist.py` holds the rules the script, make-release.sh and
+the tests share. See `esp32/README.md` section 14a.
+
 ## probe-front.py
 
 Run it against the hostname your one-tap **front** server answers on, **from
