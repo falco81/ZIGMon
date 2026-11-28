@@ -4,7 +4,9 @@ An ESP32 on your Wi-Fi that ZIGMon pairs with, detects and controls. Its feature
 **modules**; the first one is **Yeelock**, which opens Xiaomi Yeelock drawer and cabinet locks
 over Bluetooth LE, several locks per gateway. The second is the **Status LED**: the board's RGB
 LED, off by default, a status signal or a colour from ZIGMon, and **Identify** to find the board
-(section 8a). Firmware **1.0.2**: network, time and the network tests (section 8b).
+(section 8a). Firmware 1.0.2: network, time and the network tests (section 8b). Firmware
+**1.0.3**: updates over the network, from ZIGMon or the web UI, with an automatic rollback, and
+every setting set from ZIGMon (section 8c).
 
 - **Secure:** HTTPS only, with a certificate the ESP makes for itself (ZIGMon pins its
   fingerprint); every ZIGMon request and every answer is signed (HMAC-SHA256, replay-proof);
@@ -23,7 +25,8 @@ Contents: [1 Hardware](#1-hardware) · [2 Arduino IDE](#2-arduino-ide-board-and-
 [3 Flash](#3-flash) · [4 Wi-Fi from the CLI](#4-wi-fi-from-the-serial-cli) ·
 [5 Password](#5-the-admin-password) · [6 Web UI](#6-open-the-web-ui) ·
 [7 Locks](#7-add-the-locks) · [8 ZIGMon](#8-pair-with-zigmon) ·
-[8a Status LED](#8a-the-status-led-and-identify) · [9 CLI](#9-the-serial-cli) ·
+[8a Status LED](#8a-the-status-led-and-identify) ·
+[8c Updates](#8c-firmware-updates-and-remote-configuration-103) · [9 CLI](#9-the-serial-cli) ·
 [10 Factory reset](#10-factory-reset) · [11 Troubleshooting](#11-troubleshooting) ·
 [12 Security](#12-security-notes) · [13 New modules](#13-writing-a-new-module) ·
 [14 Developing](#14-developing-and-tests) · [15 Credits](#15-credits)
@@ -70,8 +73,10 @@ is a BLE device and NimBLE is a BLE-only stack. The firmware uses the PSRAM for 
    | Core Debug Level | None |
 
    Other boards: classic ESP32 = "ESP32 Dev Module", ESP32-C3 = "ESP32C3 Dev Module", with
-   Partition Scheme **"Huge APP (3MB No OTA/1MB SPIFFS)"** (or **"Minimal SPIFFS (1.9MB APP
-   with OTA)"**); the firmware is about 1.6-1.9 MB, more than the default 1.2 MB app slot.
+   Partition Scheme **"Minimal SPIFFS (1.9MB APP with OTA)"** (two app slots: updates over the
+   network work, section 8c); the firmware is about 1.6-1.9 MB, more than the default 1.2 MB app
+   slot. "Huge APP (3MB No OTA/1MB SPIFFS)" fits too, but then the gateway cannot update itself.
+   **Keep the scheme you chose:** an update over the network never changes it.
 
 **The two USB ports of an S3 board.** Most N16R8 boards have two USB-C sockets:
 
@@ -348,6 +353,61 @@ since boot, PSRAM free, where mbedTLS allocates, and how much of each task's sta
 The log has a `mem ...` line at each boot step, around the NimBLE start and before each outgoing
 TLS call, and a warning when internal RAM is low.
 
+## 8c. Firmware updates and remote configuration (1.0.3)
+
+From 1.0.3 the gateway updates itself over the network: from ZIGMon (its firmware repository,
+several gateways at once, a downgrade too) or from its own web UI (*Firmware*). The cable is
+needed once, for the first 1.0.3.
+
+**Prepare an update file.** In Arduino IDE, with the same board settings as for flashing
+(section 2), choose *Sketch > Export Compiled Binary*. The IDE writes the files into
+`esp32/ZigmonGateway/build/<board>/`; for the S3 that is
+`build/esp32.esp32.esp32s3/ZigmonGateway.ino.bin`. **Use only that file.** The same folder
+also has `ZigmonGateway.ino.merged.bin`, `.bootloader.bin` and `.partitions.bin`: those are for
+a cable flash, and the gateway refuses them. Every image carries a marker
+(`ZGWFW1|<version>|<chip>|<protocol>|<build time>|`), so the gateway and ZIGMon see its version
+and chip before installing it; an image for another chip, or without the marker, is refused.
+
+**Keep the same partition scheme.** An update only replaces the app; the partition table stays
+as it was flashed. The scheme must have two app slots (OTA): on the ESP32-S3-N16R8 the
+recommended **16M Flash (3MB APP/9.9MB FATFS)** has (`app0`/`app1`, 3 MB each). On the classic
+ESP32 and the C3 choose **Minimal SPIFFS (1.9MB APP with OTA)**; "Huge APP (3MB No OTA)" has a
+single slot, so the gateway cannot update itself (*Firmware* says so) - flash once by cable with
+an OTA scheme to change that, then keep it.
+
+**Install it:**
+- **From ZIGMon:** add the `.bin` to ZIGMon's firmware repository and install it on one gateway
+  or several (ZIGMon also offers a downgrade). ZIGMon tells each gateway which versions it has;
+  the gateway's *Firmware* page lists them, and *Install* there asks ZIGMon to send that version
+  (if ZIGMon allows install requests from gateways).
+- **On the gateway:** *Firmware > Install from a file*: drop the `.bin` (or click to pick it).
+  The page shows its version, chip, build time and SHA-256 and checks it before anything is
+  sent; an older version asks for a confirmation (a downgrade). Then it is sent in 16 KB pieces
+  with a progress bar, and the gateway restarts into it; the page reloads by itself.
+- The gateway writes the image into the other app slot, checks its SHA-256 against the one
+  announced, the image header, the marker, and ESP-IDF's own image check. Only then does it
+  switch slots and restart. Nothing changes if any check fails. An update is refused while a
+  BLE job runs, and ZIGMon sends at most 1 MB a minute.
+
+**The trial and the rollback.** The new firmware starts *on trial*. It confirms itself once
+Wi-Fi and its HTTPS server have run for 10 s, or at once when ZIGMon calls it, or when you press
+*Keep this version* (or `fw mark-valid` in the CLI). If none of that happens within **120 s**,
+or it restarts before (a crash), the gateway goes back to the previous firmware by itself. With
+the bootloader's rollback (ESP-IDF's app rollback, when the Arduino core has it) the bootloader
+does it; otherwise an NVS flag does the same job (*Firmware* shows which). The previous firmware
+stays in the other slot: *Roll back to x.y.z* (or `fw rollback`) boots it again any time - it
+goes through the same trial. Settings are kept across updates, rollbacks and downgrades (an
+older firmware ignores a setting it does not know).
+
+**Remote configuration from ZIGMon** (`PROTOCOL.md` 10.3): ZIGMon reads every setting the web UI
+has - Wi-Fi, network, time, system (name, hostname, log level) and each module's settings - and
+sets them through the same checks as the web UI and the CLI. Network and Wi-Fi changes go
+through the safe apply (back after 60 s unless the gateway is connected again). Secrets (the
+Wi-Fi password, the admin password) are write-only: ZIGMon sees only "set" and the last two
+characters. ZIGMon can also reboot the gateway, sync its clock, factory-reset it (it must name
+the gateway's id), set a new admin password or have one generated (all web sessions are logged
+out), and read the log.
+
 ## 9. The serial CLI
 
 115200 baud, one command per line; Backspace works, quotes `"..."` / `'...'` and `\` escapes
@@ -390,6 +450,9 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `led red test` / `led red find` | blink it for 3 s / blink every allowed GPIO for 2 s each to find it (section 8a) |
 | `identify [s]` | blink the LED white/cyan for s seconds (1-120, default 10) |
 | `log [error\|warn\|info\|debug]` | set the level, show recent lines |
+| `fw` | firmware: the running and the other slot (version, build, valid), an update in progress, the trial, the last outcome, what ZIGMon offers |
+| `fw rollback` | boot the firmware in the other slot (on trial, like an update) |
+| `fw mark-valid` | keep a firmware on trial now |
 | `reboot` | restart |
 | `factory-reset` | erase everything (asked twice) |
 
@@ -546,19 +609,27 @@ signals, identify timing and save debounce, and its rgbLedWrite/neopixelWrite la
 recording stubs; the second LED's pin rules, modes and blink patterns, the pin finder's steps and
 its GPIO writes, active-high and active-low; the network, time and format settings: addresses, masks, DNS, host names, URLs,
 NTP lists, POSIX time zones and every preset, date/time formats, TX power, TLS error texts, and
-the safe-apply timer) against a vendored SHA-256/SHA-1, asserting the
+the safe-apply timer; (1.0.3) the firmware marker built at compile time and found across chunk
+boundaries, version compare and downgrade detection, the image header check, chunk offsets, the
+1 MB/min rate bucket, the trial timer and the rollback's boot decision, a signed 16 KB binary
+chunk, the remote configuration's field checks and error mapping, the generated password) against a vendored SHA-256/SHA-1, asserting the
 vectors of `PROTOCOL.md` section 7; then it syntax-checks every source file for the S3, the
 ESP32 and the C3 against the stub headers in `tests/stubs/` (Arduino core 3.x, ESP-IDF 5,
-mbedTLS 3, NimBLE-Arduino 1.4 and 2.x, ArduinoJson 7), also with a core whose mbedTLS cannot
+mbedTLS 3, NimBLE-Arduino 1.4 and 2.x, ArduinoJson 7), also with the bootloader's app rollback
+on (1.0.3; else the NVS fallback is built), with a core whose mbedTLS cannot
 move to PSRAM and without PSRAM task stacks; then it checks that `web_assets.h` is current, that
 the page carries exactly one inline script whose SHA-256 is in its CSP, and that the script
 parses. The web UI is served as one file: `tools/esp32-embed-web.py` inlines `app.css` and
-`app.js` into `index.html`. `webmock.py` with `WEB_DIR=<unpacked dir>` (from
+`app.js` into `index.html`. `webmock.py`'s `fw-*` states show the Firmware page (an upload there really runs begin / chunk /
+finish; `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin` makes a fake image).
+`test/mockesp.py` is ZIGMon's fake gateway: it speaks all of `PROTOCOL.md` 10. `webmock.py` with `WEB_DIR=<unpacked dir>` (from
 `tests/unpack_assets.py`) serves exactly those bytes with the firmware's CSP.
 
 Source map: `core_*` is the core (config, net, crypto, cert, https, auth, pairing, events, CLI,
 log, jobs, BLE task, registry, signal; 1.0.2: `netcfg` the portable settings checks, `settings`
-the JSON sections, `nettest` the network tests, `worker` the network worker, `memdiag` memory), `api_*` the request handlers, `mod_*` the modules,
+the JSON sections, `nettest` the network tests, `worker` the network worker, `memdiag` memory; 1.0.3: `ota` the updates and the rollback, `otalogic` their portable rules,
+`marker` the firmware marker, `cfgschema` the remote configuration's fields), `api_*` the request handlers
+(1.0.3: `api_fw` the updates, `api_config` the remote configuration), `mod_*` the modules,
 `yeelock_*` the Yeelock protocol, `led_*` the Status LED's logic and its write layer, `web/` the
 web UI.
 
