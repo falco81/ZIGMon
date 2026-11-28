@@ -99,13 +99,16 @@ public partial class TrayMenu : Window
         SensorsRow.IsEnabled = _app.Settings.HasConnection;
 
         var sms = _app.Sms;
-        SmsSection.Visibility = sms.Any ? Visibility.Visible : Visibility.Collapsed;
-        ComposeRow.Visibility = sms.CanSend ? Visibility.Visible : Visibility.Collapsed;
-        MessagesRow.Visibility = sms.Read || sms.CanSend ? Visibility.Visible : Visibility.Collapsed;
+        // (1.4.1) always there once connected; dimmed, saying why, when ZIGMon does not allow them
+        SmsSection.Visibility = _app.Settings.HasConnection ? Visibility.Visible : Visibility.Collapsed;
+        string? sendWhy = sms.LockedReason(send: true), readWhy = sms.LockedReason(send: false);
+        ComposeRow.Opacity = sendWhy is null ? 1 : 0.55;
+        ComposeRow.ToolTip = sendWhy ?? "A new SMS through ZIGMon, to your contacts or any number";
+        MessagesRow.Opacity = readWhy is null ? 1 : 0.55;
         int unread = _app.UnreadSms;
         UnreadText.Text = unread > 99 ? "99+" : unread.ToString(System.Globalization.CultureInfo.InvariantCulture);
         UnreadBadge.Visibility = unread > 0 ? Visibility.Visible : Visibility.Collapsed;
-        MessagesRow.ToolTip = unread > 0 ? unread + (unread == 1 ? " new SMS" : " new SMS") : "SMS in and out, by person";
+        MessagesRow.ToolTip = readWhy ?? (unread > 0 ? unread + (unread == 1 ? " new SMS" : " new SMS") : "SMS in and out, by person");
 
         bool paused = _app.IsPaused;
         PauseNote.Text = paused ? _app.PauseText : "";
@@ -171,8 +174,18 @@ public partial class TrayMenu : Window
 
     private void OnSensors(object sender, RoutedEventArgs e) => Then(_app.ShowSensors);
     private void OnConnection(object sender, RoutedEventArgs e) => Then(_app.ShowConnection);
-    private void OnCompose(object sender, RoutedEventArgs e) => Then(() => _app.ShowCompose(System.Array.Empty<Recipient>()));
-    private void OnMessages(object sender, RoutedEventArgs e) => Then(() => _app.ShowMessages());
+    private void OnCompose(object sender, RoutedEventArgs e) => Then(() =>
+    {
+        var why = _app.Sms.LockedReason(send: true);
+        if (why is not null) NoticeWindow.ShowSmsLocked("Write an SMS", why);
+        else _app.ShowCompose(System.Array.Empty<Recipient>());
+    });
+    private void OnMessages(object sender, RoutedEventArgs e) => Then(() =>
+    {
+        var why = _app.Sms.LockedReason(send: false);
+        if (why is not null) NoticeWindow.ShowSmsLocked("Messages", why);
+        else _app.ShowMessages();
+    });
     private void OnTest(object sender, RoutedEventArgs e) => Then(_app.TestAlert);
     private void OnOpen(object sender, RoutedEventArgs e) => Then(_app.OpenDashboard);
     private void OnExit(object sender, RoutedEventArgs e) => Then(_app.RequestExit);

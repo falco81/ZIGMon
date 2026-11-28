@@ -19,6 +19,27 @@ public sealed record SmsPermissions(bool Read, bool Send, bool Contacts, bool Re
 
     /// <summary>"Write an SMS…" is offered: the key may send and the gateway is set up.</summary>
     public bool CanSend => Send && Ready;
+
+    /// <summary>(1.4.1) ZIGMon knows SMS for the desktop app at all (hello carries "sms", 5.59.4 or newer),
+    /// whatever this key may do with it.</summary>
+    public bool Offered { get; init; }
+
+    /// <summary>(1.4.1) Why "Write an SMS…" (send) or "Messages…" (read) can't be used now, in words that
+    /// say where to change it - or null when it can. The rows are always in the menu; this is what a
+    /// click on one that is locked says.</summary>
+    public string? LockedReason(bool send)
+    {
+        const string where = "In ZIGMon: Settings → Messages → Desktop app → this computer's key → ";
+        if (!Offered) return "This ZIGMon is older than 5.59.4: SMS in the desktop app needs 5.59.4 or newer.";
+        if (send)
+        {
+            if (!Send) return "ZIGMon does not allow this computer to send SMS. " + where + "switch on \"SMS: send\".";
+            if (!Ready) return "ZIGMon's SMS gateway is not set up yet (Settings → Messages → SMS gateway).";
+            return null;
+        }
+        if (!Read && !Send) return "ZIGMon does not allow this computer to read SMS. " + where + "switch on \"SMS: read\".";
+        return null;
+    }
 }
 
 /// <summary>A contact as an SMS names it: its id and name (or null when the number is nobody's).</summary>

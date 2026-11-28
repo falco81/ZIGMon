@@ -111,7 +111,9 @@ vše je ve výchozím stavu vypnuté). Se starším ZIGMonem se nic z toho neuk�
   celou konverzaci. Další SMS od stejného člověka se přidají do téže karty.
   Bez oprávnění posílat tlačítko Reply chybí. Když jsou upozornění pozastavená,
   okénko nevyskočí (v Messages SMS najdete).
-* **Messages** (pravé tlačítko → Messages…; jen když to ZIGMon dovolí): vlevo
+* **Messages** (pravé tlačítko → Messages…; od 1.4.1 je v nabídce vždy – když to ZIGMon
+  nedovolí, je ztlumená a po kliknutí řekne, co povolit: Settings → Messages → Desktop
+  app → klíč tohoto počítače → *SMS: read* / *SMS: send*): vlevo
   konverzace podle kontaktu nebo čísla, nejnovější nahoře, nepřečtené s
   tečkou; vpravo vybraná konverzace v bublinách (vaše vpravo, neodeslaná
   červeně) a pole pro psaní s počítadlem. **New** (Ctrl+N nebo pravé tlačítko

@@ -125,7 +125,9 @@ with an older ZIGMon (no `sms` in hello) every SMS feature stays hidden.
   Esc), and a button that opens the conversation in Messages. Further SMS from
   the same person join that card. Without the `send` permission there is no
   Reply. While alerts are paused, no card pops up (Messages still lists them).
-* **Messages** (tray menu → Messages…; shown only when ZIGMon allows it):
+* **Messages** (tray menu → Messages…; since 1.4.1 always in the menu - dimmed when ZIGMon
+  does not allow it, and a click says what to switch on: Settings → Messages → Desktop app →
+  this computer's key → *SMS: read* / *SMS: send*):
   the conversations on the left, by contact or number, newest first, with a
   dot on new ones; the chosen one on the right as bubbles (yours on the right,
   a failed one in red); the box to write in, with the same counter. **New**

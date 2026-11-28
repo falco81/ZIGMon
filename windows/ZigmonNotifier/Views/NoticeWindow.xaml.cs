@@ -46,6 +46,13 @@ public partial class NoticeWindow : Window
         w.Appear();
     }
 
+    /// <summary>(1.4.1) An SMS row clicked that ZIGMon does not allow: what is needed, and where.</summary>
+    internal static void ShowSmsLocked(string what, string why)
+    {
+        var w = new NoticeWindow(what, "Not available yet", why, Icons.Alert);
+        w.Appear();
+    }
+
     private void Appear()
     {
         // measure first, so the card's bottom sits on the work area's bottom

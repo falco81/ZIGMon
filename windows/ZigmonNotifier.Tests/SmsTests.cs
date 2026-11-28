@@ -23,7 +23,7 @@ public class SmsParserTests
     {
         using var d = Doc("{" + HelloBase + ",\"sms\":{\"read\":true,\"send\":true,\"contacts\":false,\"ready\":true}}");
         var h = ProtocolParser.Hello(d.RootElement);
-        Assert.Equal(new SmsPermissions(true, true, false, true), h.Sms);
+        Assert.Equal(new SmsPermissions(true, true, false, true) { Offered = true }, h.Sms);
         Assert.True(h.Sms.CanSend);
         Assert.True(h.Sms.Any);
     }
@@ -640,5 +640,20 @@ public class SmsXamlTests
         Assert.Equal("Wrap", (string?)body.Attribute("TextWrapping"));
         Assert.Equal(P + "StackPanel", body.Parent!.Name);
         Assert.Equal(P + "ScrollViewer", body.Parent!.Parent!.Name);
+    }
+
+    [Fact]
+    public void TheSmsRowsSayWhyTheyAreLocked()
+    {
+        Assert.Contains("5.59.4", SmsPermissions.None.LockedReason(send: true));
+        var off = new SmsPermissions(false, false, false, true) { Offered = true };
+        Assert.Contains("SMS: send", off.LockedReason(send: true));
+        Assert.Contains("SMS: read", off.LockedReason(send: false));
+        var noGateway = new SmsPermissions(true, true, true, false) { Offered = true };
+        Assert.Contains("gateway", noGateway.LockedReason(send: true));
+        Assert.Null(noGateway.LockedReason(send: false));
+        var all = new SmsPermissions(true, true, true, true) { Offered = true };
+        Assert.Null(all.LockedReason(send: true));
+        Assert.Null(all.LockedReason(send: false));
     }
 }

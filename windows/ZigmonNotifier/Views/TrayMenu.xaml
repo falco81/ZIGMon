@@ -93,7 +93,7 @@
                     </Grid>
                 </Button>
 
-                <!-- (1.4.0) SMS, only when ZIGMon allows this computer -->
+                <!-- (1.4.0) SMS; (1.4.1) always shown once connected, dimmed with the reason when not allowed -->
                 <StackPanel x:Name="SmsSection" Visibility="Collapsed">
                     <Border Style="{StaticResource Rule}" />
                     <Button x:Name="ComposeRow" Style="{StaticResource MenuRow}" Click="OnCompose"

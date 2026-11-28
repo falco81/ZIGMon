@@ -194,7 +194,10 @@ public static class ProtocolParser
     private static SmsPermissions SmsPerms(JsonElement root)
     {
         if (!root.TryGetProperty("sms", out var o) || o.ValueKind != JsonValueKind.Object) return SmsPermissions.None;
-        return new SmsPermissions(Bool(o, "read") == true, Bool(o, "send") == true, Bool(o, "contacts") == true, Bool(o, "ready") == true);
+        return new SmsPermissions(Bool(o, "read") == true, Bool(o, "send") == true, Bool(o, "contacts") == true, Bool(o, "ready") == true)
+        {
+            Offered = true,
+        };
     }
 
     private static TriggerEvent? Special(JsonElement e, long seq, string device, string kind)
