@@ -12,6 +12,12 @@ v okénku s tlačítkem Odpovědět, v okně **Messages** jsou konverzace a nov�
 se píší kontaktům uloženým v ZIGMonu, a klávesa na **Stream Decku** umí ukázat
 poslední SMS nebo otevřít novou zprávu. Viz „SMS a Stream Deck“ níže.
 
+Od verze 1.4.2 (se ZIGMonem 5.59.6) má okno **Contacts** (kontakty): procházení
+kontaktů ze ZIGMonu, a když to správce povolí, i jejich přidávání, úpravy,
+mazání, import a export – stejně jako na stránce ZIGMonu. Viz „Kontakty“ níže.
+A každé okno si pamatuje svou velikost, polohu, zda bylo maximalizované a na
+kterém monitoru (viz „Okna si pamatují, kde byla“).
+
 ## Instalace
 
 1. **Stáhněte aplikaci ze svého ZIGMonu:** Settings → Messages → Desktop app →
@@ -105,6 +111,17 @@ nastavení pro všechny karty je jednodušší.
   Messages → Desktop app má každý klíč tlačítko **Test alert**. Počítač s tímto
   klíčem hned ukáže upozornění „Test alert“ – i když nesleduje žádné čidlo, je
   pozastavený nebo ztlumený. Starší verze aplikace se nejdřív sama aktualizuje.
+* **Okna si pamatují, kde byla** (od 1.4.2): Messages, Contacts, Alert settings,
+  Watched sensors a Connection se otevřou znovu ve velikosti a na místě, kde jste
+  je nechali, maximalizovaná, pokud byla, na stejném monitoru – i mezi monitory
+  s různým zvětšením (125 %, 150 % …). Když tento monitor už připojený není, nebo
+  by okno bylo z větší části mimo obrazovku, otevře se na monitoru pod myší
+  (jinak na hlavním), celé uvnitř jeho pracovní plochy, a pokud se vejde, ve
+  stejné velikosti; nikdy menší, než je jeho minimum. Ukládá se do
+  `settings.json` (oddíl `windows`) chvíli po posunutí nebo změně velikosti a při
+  zavření; minimalizované okno se jako minimalizované nikdy neuloží. Vyskakovací
+  karty (upozornění, SMS) se tím neřídí – drží se monitoru zvoleného v Alert
+  settings – a malé otázky (Delete …?) se otevřou nad oknem, ke kterému patří.
 
 ## SMS a Stream Deck (od verze 1.4.0)
 
@@ -170,6 +187,57 @@ vše je ve výchozím stavu vypnuté). Se starším ZIGMonem se nic z toho neuk�
 * Text SMS, čísla ani kontakty se nikam neukládají ani nelogují; aplikace je
   drží jen v paměti, dokud běží. (Co jste smazali, se pamatuje jen jako otisky
   a id zpráv, viz Mazání výše.)
+
+## Kontakty (od verze 1.4.2)
+
+Pravé tlačítko → **Contacts…**, v okně Messages tlačítko kontaktů (Ctrl+K), nebo
+na konverzaci pravé tlačítko → Open contact. K prohlížení stačí oprávnění klíče
+**Contacts** (ZIGMon 5.59.4), ke změnám je potřeba **Contacts: edit** (ZIGMon
+5.59.6: Settings → Messages → Desktop app → klíč → *Contacts: edit*; ve výchozím
+stavu vypnuté, a když ho zapnete, zapne se i *Contacts*). Bez něj je okno jen ke
+čtení a nahoře ztlumeně napíše, co v ZIGMonu zapnout – stejně jako řádky SMS
+v nabídce.
+
+* **Hledání** (Ctrl+F) nedbá na diakritiku ani velikost písmen („novakova“ najde
+  Nováková) a hledá ve jménech, skupinách, poznámkách a popiscích čísel; tři a
+  více číslic najdou číslo, ať je napsané jakkoli (+420 777 …, 777123…). Štítky
+  pod ním filtrují **Everybody** (všichni), **Favourites** (oblíbení) a každou
+  **skupinu**, u každého je počet. Jména jsou seřazená česky (Č za C, Ch za H).
+* **Karty nebo seznam** (dvě tlačítka nahoře; aplikace si volbu pamatuje): u
+  každého kontaktu kulatý avatar s iniciálami v barvě podle jména, první číslo s
+  popiskem, „+2 more“, skupina jako barevný štítek, první řádek poznámky a
+  hvězdička u oblíbených. Seznam dává nad každou skupinu jmen počáteční písmeno.
+* **Úpravy** se otevřou po straně (Enter, dvojklik, nebo New contact / Ctrl+N):
+  jméno (nejvýš 80 znaků), až **5 čísel**, každé s popiskem – při psaní nabízí
+  mobile, home, work, work mobile, main, other a popisky, které už kontakty
+  používají –, **skupina** s rychlými štítky existujících skupin, **poznámka**
+  s počítadlem (200) a **Favourite** (oblíbený). Aplikace zkontroluje totéž co
+  ZIGMon (jméno, telefonní číslo o 6–15 číslicích, jméno, které nemá jiný
+  kontakt, délky) a chybu ukáže u pole; odpověď ZIGMonu ukáže jeho slovy.
+  Save (Enter, Ctrl+S), **Write SMS** (nová zpráva kontaktu v Messages),
+  **Delete** (smazat – zeptá se předem: maže v ZIGMonu, pro všechny). Rozepsané
+  a neuložené změny nikdy nezahodí bez zeptání.
+* **Import** souboru `.vcf` nebo `.csv` (z telefonu, Googlu, Outlooku, iCloudu)
+  tlačítkem Import nebo **přetažením souboru na okno**. ZIGMon soubor nejdřív jen
+  přečte a nic nezmění: náhled ukáže, kolik kontaktů by přidal, aktualizoval,
+  nechal beze změny a přeskočil, a tabulku všech řádků s *new / update / same /
+  skip* a důvodem přeskočení. **Merge** (sloučit) přidá a aktualizuje, nikoho
+  neodebere. **Replace** (nahradit) udělá ze souboru celý adresář: náhled
+  červeně napíše, kolik kontaktů by se odebralo, a před provedením se aplikace
+  ještě jednou zeptá (ZIGMon si původní adresář nechá jako jednu zálohu). Nejvýš
+  2 MB.
+* **Export** všech kontaktů do souboru: vCard (.vcf) nebo CSV (sloupce Googlu).
+* **Pravé tlačítko** na kontaktu (tmavé nabídky; i Shift+F10): Write SMS, Edit,
+  Copy number (každé číslo, má-li jich víc), Copy name, Favourite, Delete…; na
+  prázdném místě: New contact, Import, Export, karty nebo seznam, Read again
+  (F5). **Del** smaže vybraný kontakt, **Enter** ho otevře.
+* **Živě**: co se tu uloží, vrátí ZIGMon i s celým adresářem, takže okno, pole
+  Komu v Messages i jména u SMS se změní hned; okno adresář načte znovu i když
+  přijde do popředí a každé 2 minuty. Když správce mezitím oprávnění odebere,
+  další změna to řekne a okno přejde do režimu jen pro čtení.
+* Jména a čísla se jen ukazují, nikdy nelogují: ZIGMon do událostí zapíše jen
+  „contacts changed from the desktop app '<klíč>' (1 added)“ a aplikace loguje
+  jen, že se o něco pokusila a jak to dopadlo.
 
 ## Bezpečnost
 
