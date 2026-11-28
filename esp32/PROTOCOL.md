@@ -553,3 +553,95 @@ this. All of it is additive to 10.1-10.3.
     `"downgrade": true` without asking again.
 19. **Firmware 1.0.2 and older have none of section 10**: ZIGMon tells the user to flash 1.0.3 by
     USB once (Arduino IDE, Upload); every later version can come over the network.
+
+## 11. More modules: BLE sensors, BLE presence, IR, 433 MHz (firmware 1.1.0, ZIGMon 5.60, additive)
+
+### 11.1 Every module can be switched on or off
+
+- Every module except the core has a setting **`enabled`** (bool), kept in its NVS namespace.
+- **Off is the default** for the four new modules. Yeelock and the Status LED keep their current
+  behaviour: on, as before.
+- A module that is off:
+  - does not start (no task, no BLE scan, no radio, no RAM beyond its descriptor);
+  - describes **no entities**;
+  - shows in `describe` as `{"id","name","version","enabled":false,"entities":[]}`.
+- Switching a module on or off takes effect at once where it safely can, else after an automatic
+  reboot. The answer says `{"reboot":true}` when it will reboot.
+- The switch lives in `GET`/`POST /zigmon/v1/config`, as the first field of the module's section
+  (`{"key":"enabled","type":"bool"}`), in the web UI (a toggle on each module card and on the
+  Modules overview) and in the CLI (`<module> on|off`).
+- `describe` lists every module the firmware has, on or off, so ZIGMon can offer to switch it on.
+
+### 11.2 New entity type `climate` (air conditioning, and later any thermostat-like device)
+
+```json
+{"id":"ir.ac_living","type":"climate","name":"AC living room",
+ "actions":["set","on","off"],
+ "attrs":[{"key":"mode","type":"select","options":["off","cool","heat","dry","fan","auto"]},
+          {"key":"target","type":"number","unit":"°C","min":16,"max":30,"step":1},
+          {"key":"fan","type":"select","options":["auto","low","medium","high"]},
+          {"key":"swing","type":"select","options":["off","on"]}],
+ "confirm":[]}
+```
+
+- STATE: `value` is the mode, or "off". `attrs` holds the mode, target, fan and swing, and
+  `current` (°C) when the module knows it (e.g. a linked BLE sensor).
+- The `set` action takes `args: {"attr": "<key>", "value": v}`; several can be combined in
+  `{"values": {...}}`.
+- ZIGMon shows it like a thermostat: a tile, history of target and current, rule conditions,
+  scenes, and the Stream Deck **Thermostat** action (cap `climate`).
+
+### 11.3 The modules
+
+**`blesense`: BLE sensors.** Passive BLE scan, no pairing. Devices:
+- Xiaomi LYWSD03MMC with **ATC1441 / PVVX** custom firmware (both advertising formats);
+- Xiaomi MiJia via MiBeacon v2/v3, unencrypted only;
+- SwitchBot Meter / Meter Plus / Outdoor;
+- Govee H5075 / H5074 / H5101 / H5102 / H5177 / H5179;
+- Xiaomi Mi Flora (HHCCJCY01), by its advertisements where it provides them;
+- BTHome v2, unencrypted.
+
+Settings: enabled, scan window/duty (default 30 s every 60 s; it pauses while a lock job runs),
+the device list, and "learn": a scan that shows the devices it can read, with RSSI, to add.
+
+Each device is a `sensor` entity with attrs as it reports them: `temperature` (°C), `humidity`
+(%), `battery` (%), `voltage` (V), `moisture` (%), `conductivity` (µS/cm), `illuminance` (lx),
+`rssi` (dBm). The entity's `value` is its temperature when it has one. A device is unavailable
+after 15 minutes without a packet.
+
+**`blepresence`: BLE presence.** Passive scan for configured tags.
+- Tags are identified by iBeacon UUID+major+minor, or by a static MAC address (a phone's random
+  MAC can't be followed).
+- Each tag has a name, an RSSI threshold (default -85 dBm), and an "away after" time (default 120 s).
+- Each tag is a `binary_sensor` (`value` true = here), with attrs `rssi` and `last_seen`.
+- Shares the BLE scan with `blesense` (one scanner, both modules fed).
+
+**`ir`: infrared send and receive.**
+- Settings: the send pin (an IR LED through a transistor), the receive pin (a TSOP 38 kHz
+  receiver), and "learn".
+- Library: IRremoteESP8266, which handles the common protocols and the AC protocols through its
+  `IRac` class (Daikin, Mitsubishi, Panasonic, LG, Samsung, Gree, Midea, Fujitsu, Toshiba, Haier,
+  Hitachi, Sharp, Coolix, …).
+- Entities:
+  - **AC units:** each configured with brand/protocol and model; a `climate` entity per unit.
+  - **Learned buttons:** a code captured from a remote with "learn", given a name; a `button`
+    entity each (action `press`). Several buttons can be grouped as a "remote".
+  - A received known code can be raised as an event (`what: "ir_received"`) for ZIGMon's rules,
+    when "report received codes" is on.
+
+**`rf433`: 433 MHz** (CC1101 module on SPI, or a simple OOK receiver/transmitter pair).
+- Settings: the radio type and pins, and learn.
+- Library: rc-switch, plus SmartRC-CC1101-Driver-Lib for the CC1101.
+- Entities:
+  - learned codes as `button` entities (send);
+  - learned on/off code pairs as `switch` entities (remote sockets; the state is assumed from the
+    last code sent);
+  - received codes from sensors (doorbells, PIR, door contacts) as `binary_sensor` entities
+    (true for N seconds after the code, default 5 s) and as `rf_received` events.
+
+### 11.4 Pins and resources
+
+- The modules propose only safe GPIOs (the existing pin rules) and refuse a pin another module
+  already uses.
+- The BLE modules and Yeelock share NimBLE through the existing BLE task. Scanning is suspended
+  during a lock job and resumed after it.
