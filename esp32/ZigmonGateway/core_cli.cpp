@@ -11,9 +11,13 @@
 #include "core_json.h"
 #include "core_log.h"
 #include "core_mem.h"
+#include "core_memdiag.h"
 #include "core_net.h"
+#include "core_netcfg.h"
+#include "core_nettest.h"
 #include "core_pairing.h"
 #include "core_registry.h"
+#include "core_settings.h"
 #include "core_signal.h"
 #include "core_sys.h"
 #include "core_util.h"
@@ -33,6 +37,8 @@ static bool g_promptShown = false;
 static char g_secretPrompt[48];
 static SecretFn g_secretFn = nullptr;
 static void* g_secretCtx = nullptr;
+static bool g_waitTest = false;      // a `net test` result is to be printed when it is in
+static uint32_t g_testSeq = 0;
 
 static void out(const char* s, size_t n, void*) { Serial.write((const uint8_t*)s, n); }
 
@@ -76,12 +82,18 @@ static const Cmd kCmds[] = {
     {"wifi", "wifi scan | set <ssid> [password] | forget | static <ip> <mask> <gw> [dns] | dhcp",
      "Wi-Fi: quote an SSID with spaces, e.g. wifi set \"My Home\" secret"},
     {"hostname", "hostname <name>", "mDNS name (<name>.local); default zigmon-gw-xxxxxx"},
+    {"net", "net | net dns auto|<dns1> [dns2] | net ntp <s1> [s2] [s3] | net ntp interval <min> | net ntp sync | "
+            "net tz <POSIX>|<Area/City>|list | net fmt 24h|12h [dmy|mdy|ymd] | net txpower auto|<dBm> | "
+            "net powersave on|off | net redirect on|off | net test dns <host> | net test tcp <host> <port> | "
+            "net test https <url> | net test ntp | net ping [ip]",
+     "network and time settings, and network tests (see `net` for the current values)"},
+    {"mem", "mem", "internal RAM and PSRAM: free, largest block, lowest since boot; task stacks"},
     {"password", "password", "set the web UI's admin password (asked twice, never echoed)"},
     {"webinit", "webinit", "re-open the first-run password page for 10 minutes"},
     {"fingerprint", "fingerprint", "the HTTPS certificate's SHA-256 (compare it in ZIGMon)"},
     {"pair", "pair", "show a 6-digit pairing code for ZIGMon (10 minutes, single use)"},
     {"unpair", "unpair", "forget ZIGMon"},
-    {"time", "time [unix]", "show or set the clock (UTC)"},
+    {"time", "time [unix]", "show the clock (UTC and local), or set it (Unix seconds, UTC)"},
     {"modules", "modules", "each module, its version and its entities"},
     {"log", "log [error|warn|info|debug]", "show or set the log level; prints the recent log"},
     {"identify", "identify [s]", "blink the status LED white/cyan for s seconds (1-120, default 10)"},
@@ -120,7 +132,9 @@ static void cmdStatus() {
                 havePsram() ? "PSRAM" : "no PSRAM");
   Serial.print("  uptime    ");
   printUptime(Serial, millis() / 1000);
-  Serial.printf("   heap %lu B free\n", (unsigned long)ESP.getFreeHeap());
+  mem::Stats ms = mem::stats();
+  Serial.printf("   internal RAM %lu KB free (largest %lu KB)%s\n", (unsigned long)(ms.intFree / 1024),
+                (unsigned long)(ms.intLargest / 1024), mem::warning()[0] ? "  [low: see `mem`]" : "");
   if (!n.ssid[0]) Serial.println("  wifi      not configured (wifi set <ssid> <password>)");
   else if (net::connected())
     Serial.printf("  wifi      \"%s\"  IP %s  RSSI %d dBm  %s\n", n.ssid, net::ip().c_str(), net::rssi(),
@@ -133,8 +147,8 @@ static void cmdStatus() {
     time_t tt = (time_t)t;
     struct tm tm;
     gmtime_r(&tt, &tm);
-    Serial.printf("  time      %04d-%02d-%02d %02d:%02d:%02d UTC (%lu)\n", tm.tm_year + 1900, tm.tm_mon + 1,
-                  tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, (unsigned long)t);
+    Serial.printf("  time      %s local, %04d-%02d-%02d %02d:%02d:%02d UTC (%lu)\n", net::formatLocal(t).c_str(),
+                  tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, (unsigned long)t);
   } else {
     Serial.println("  time      not set (NTP, ZIGMon or `time <unix>` will set it)");
   }
@@ -152,6 +166,14 @@ static bool ipArg(const char* s, uint8_t out[4], const char* what) {
   return false;
 }
 
+static void safe(const NetConfig& next, const char* what) {
+  String err;
+  if (!net::safeApply(next, "CLI", err)) { Serial.println(err); return; }
+  if (net::pending()) Serial.printf("%s; trying it: back to the previous settings in %lu s unless connected\n", what,
+                                    (unsigned long)netcfg::SafeApply::TIMEOUT_S);
+  else Serial.printf("%s; saved, connecting\n", what);
+}
+
 static void cmdWifi(int argc, char** argv) {
   NetConfig& n = config::net();
   const char* sub = argc >= 2 ? argv[1] : "";
@@ -167,41 +189,50 @@ static void cmdWifi(int argc, char** argv) {
     return;
   }
   Guard g;
+  NetConfig next = n;
   if (strcmp(sub, "set") == 0 && (argc == 3 || argc == 4)) {
     const char* ssid = argv[2];
     const char* pass = argc == 4 ? argv[3] : "";
     if (!*ssid || strlen(ssid) > 32) { Serial.println("SSID: 1 to 32 bytes"); return; }
     size_t pl = strlen(pass);
     if (pl > 63 || (pl && pl < 8)) { Serial.println("a WPA password has 8 to 63 characters"); return; }
-    copyStr(n.ssid, sizeof n.ssid, ssid);
-    copyStr(n.pass, sizeof n.pass, pass);
-    config::saveNet();
+    copyStr(next.ssid, sizeof next.ssid, ssid);
+    copyStr(next.pass, sizeof next.pass, pass);
     secureZero(argv[argc - 1], strlen(argv[argc - 1]));
-    Serial.printf("saved; connecting to \"%s\" (password %s)\n", n.ssid, pl ? "set" : "none");
-    net::apply();
+    char what[80];
+    snprintf(what, sizeof what, "Wi-Fi \"%s\" (password %s)", next.ssid, pl ? "set" : "none");
+    safe(next, what);
   } else if (strcmp(sub, "forget") == 0) {
+    if (net::pending()) { Serial.println("a network change is being tried: wait"); return; }
     n.ssid[0] = 0;
     secureZero(n.pass, sizeof n.pass);
     config::saveNet();
     net::apply();
     Serial.println("Wi-Fi forgotten");
   } else if (strcmp(sub, "static") == 0 && (argc == 5 || argc == 6)) {
-    uint8_t ip[4], mask[4], gw4[4], dns[4] = {0};
-    if (!ipArg(argv[2], ip, "ip") || !ipArg(argv[3], mask, "mask") || !ipArg(argv[4], gw4, "gw")) return;
-    if (argc == 6 && !ipArg(argv[5], dns, "dns")) return;
-    n.dhcp = false;
-    memcpy(n.ip, ip, 4);
-    memcpy(n.mask, mask, 4);
-    memcpy(n.gw, gw4, 4);
-    memcpy(n.dns, dns, 4);
-    config::saveNet();
-    Serial.println("static IP saved; reconnecting");
-    net::apply();
+    netcfg::AddrInput ai{"static", argv[2], argv[3], argv[4], argc == 6 ? "manual" : (n.dnsManual ? "manual" : "auto"),
+                         argc == 6 ? argv[5] : "", ""};
+    char d1[16], d2[16];
+    if (argc == 5 && n.dnsManual) {
+      snprintf(d1, sizeof d1, "%u.%u.%u.%u", n.dns[0], n.dns[1], n.dns[2], n.dns[3]);
+      snprintf(d2, sizeof d2, "%u.%u.%u.%u", n.dns2[0], n.dns2[1], n.dns2[2], n.dns2[3]);
+      ai.dns1 = d1;
+      ai.dns2 = d2;
+    }
+    netcfg::AddrSettings a;
+    const char* e = netcfg::validateAddr(ai, a);
+    if (e) { Serial.println(e); return; }
+    next.dhcp = false;
+    memcpy(next.ip, a.ip, 4);
+    memcpy(next.mask, a.mask, 4);
+    memcpy(next.gw, a.gw, 4);
+    next.dnsManual = a.dnsManual;
+    memcpy(next.dns, a.dns1, 4);
+    memcpy(next.dns2, a.dns2, 4);
+    safe(next, "static IP");
   } else if (strcmp(sub, "dhcp") == 0) {
-    n.dhcp = true;
-    config::saveNet();
-    Serial.println("DHCP; reconnecting");
-    net::apply();
+    next.dhcp = true;
+    safe(next, "DHCP");
   } else {
     Serial.println("usage: wifi scan | set <ssid> [password] | forget | static <ip> <mask> <gw> [dns] | dhcp");
   }
@@ -210,6 +241,7 @@ static void cmdWifi(int argc, char** argv) {
 static void cmdHostname(int argc, char** argv) {
   NetConfig& n = config::net();
   if (argc < 2) { Serial.printf("%s.local\n", n.hostname); return; }
+  if (net::pending()) { Serial.println("a network change is being tried: wait"); return; }
   if (!isHostLabel(argv[1])) { Serial.println("a-z, 0-9 and -, up to 32 characters"); return; }
   bool nameWasHost = strcmp(n.name, n.hostname) == 0;
   copyStr(n.hostname, sizeof n.hostname, argv[1]);
@@ -218,6 +250,125 @@ static void cmdHostname(int argc, char** argv) {
   net::restartMdns();
   WiFi.setHostname(n.hostname);  // DHCP hostname: from the next connection
   Serial.printf("hostname %s (https://%s.local/)\n", n.hostname, n.hostname);
+}
+
+// ---- (1.0.2) net, mem ------------------------------------------------------------------------
+
+static void netShow() {
+  JsonDocument d(jsonAlloc());
+  settings::netGet(d["n"].to<JsonObject>());
+  settings::timeGet(d["t"].to<JsonObject>());
+  JsonObject st = d["n"]["status"], s = d["n"]["settings"], t = d["t"]["settings"], p = d["n"]["pending"];
+  if (st["connected"] | false)
+    Serial.printf("  now       IP %s  mask %s  router %s\n            DNS %s %s  RSSI %d dBm  ch %d  BSSID %s\n",
+                  (const char*)(st["ip"] | ""), (const char*)(st["mask"] | ""), (const char*)(st["gw"] | ""),
+                  (const char*)(st["dns1"] | ""), (const char*)(st["dns2"] | ""), (int)(st["rssi"] | 0),
+                  (int)(st["channel"] | 0), (const char*)(st["bssid"] | ""));
+  else Serial.println("  now       not connected");
+  if (p["active"] | false) Serial.printf("  PENDING   a change is being tried: reverted in %u s unless connected\n", (unsigned)(p["left"] | 0));
+  Serial.printf("  address   %s", (const char*)(s["mode"] | ""));
+  if (strcmp(s["mode"] | "", "static") == 0)
+    Serial.printf(" %s / %s, router %s", (const char*)(s["ip"] | ""), (const char*)(s["mask"] | ""), (const char*)(s["gw"] | ""));
+  Serial.printf("\n  DNS       %s", (const char*)(s["dns_mode"] | ""));
+  if (strcmp(s["dns_mode"] | "", "manual") == 0) Serial.printf(" %s %s", (const char*)(s["dns1"] | ""), (const char*)(s["dns2"] | ""));
+  Serial.printf("\n  hostname  %s.local   TX power %s   power save %s%s   redirect :80 %s\n", (const char*)(s["hostname"] | ""),
+                (const char*)(s["tx_power"] | ""), (s["power_save"] | true) ? "on" : "off",
+                (d["n"]["sleep_forced"] | false) ? " (on while BLE runs)" : "", (s["http_redirect"] | true) ? "on" : "off");
+  Serial.printf("  NTP       %s %s %s, every %u min; last sync %s\n", (const char*)(t["ntp"][0] | ""),
+                (const char*)(t["ntp"][1] | ""), (const char*)(t["ntp"][2] | ""), (unsigned)(t["ntp_interval"] | 0),
+                (d["t"]["last_sync"] | 0u) ? net::formatLocal(d["t"]["last_sync"] | 0u).c_str() : "none since boot");
+  Serial.printf("  zone      %s %s%s%s\n  format    %s, %s   now %s\n", (const char*)(t["tz"] | ""),
+                *(t["tz_name"] | "") ? "(" : "", (const char*)(t["tz_name"] | ""), *(t["tz_name"] | "") ? ")" : "",
+                (t["h12"] | false) ? "12 h" : "24 h", (const char*)(t["date"] | ""), (const char*)(d["t"]["local"] | ""));
+}
+
+static void netApply(JsonDocument& in, bool time) {
+  String err;
+  int st = time ? settings::timeSet(in.as<JsonObjectConst>(), "CLI", err) : settings::netSet(in.as<JsonObjectConst>(), "CLI", err);
+  if (st) { Serial.println(err); return; }
+  if (!time && net::pending())
+    Serial.printf("trying it: back to the previous settings in %lu s unless connected\n", (unsigned long)net::pendingLeft());
+  else Serial.println("saved");
+}
+
+static void netTestStart(const char* kind, const char* host, const char* port, const char* url) {
+  String err;
+  if (!nettest::start(kind, host, port, url, "CLI", err)) { Serial.println(err); return; }
+  Serial.println("running... (the result follows)");
+  g_testSeq = nettest::seq();
+  g_waitTest = true;
+}
+
+static void cmdNet(int argc, char** argv) {
+  const char* sub = argc >= 2 ? argv[1] : "";
+  JsonDocument in(jsonAlloc());
+  if (!*sub) { Guard g; netShow(); return; }
+  if (strcmp(sub, "test") == 0 && argc >= 3) {
+    const char* k = argv[2];
+    if (strcmp(k, "dns") == 0) netTestStart("dns", argc >= 4 ? argv[3] : "", "", "");
+    else if (strcmp(k, "tcp") == 0 && argc == 5) netTestStart("tcp", argv[3], argv[4], "");
+    else if (strcmp(k, "https") == 0) netTestStart("https", "", "", argc >= 4 ? argv[3] : "");
+    else if (strcmp(k, "ntp") == 0) netTestStart("ntp", "", "", "");
+    else if (strcmp(k, "last") == 0) nettest::print(Serial);
+    else Serial.println("usage: net test dns <host> | tcp <host> <port> | https <url> | ntp | last");
+    return;
+  }
+  if (strcmp(sub, "ping") == 0) { netTestStart("ping", argc >= 3 ? argv[2] : "", "", ""); return; }
+  Guard g;
+  if (strcmp(sub, "dns") == 0 && argc >= 3) {
+    if (strcmp(argv[2], "auto") == 0) in["dns_mode"] = "auto";
+    else {
+      in["dns_mode"] = "manual";
+      in["dns1"] = argv[2];
+      in["dns2"] = argc >= 4 ? argv[3] : "";
+    }
+    netApply(in, false);
+  } else if (strcmp(sub, "ntp") == 0 && argc >= 3) {
+    if (strcmp(argv[2], "sync") == 0) { netTestStart("ntp", "", "", ""); return; }
+    if (strcmp(argv[2], "interval") == 0 && argc == 4) {
+      uint32_t m;
+      if (!parseU32(argv[3], &m)) { Serial.println("minutes: 5 to 1440"); return; }
+      in["ntp_interval"] = m;
+    } else {
+      JsonArray a = in["ntp"].to<JsonArray>();
+      for (int i = 2; i < argc && i < 5; i++) a.add(argv[i]);
+      if (argc > 5) { Serial.println("at most 3 servers"); return; }
+    }
+    netApply(in, true);
+  } else if (strcmp(sub, "tz") == 0 && argc >= 3) {
+    if (strcmp(argv[2], "list") == 0) {
+      size_t n = 0;
+      const netcfg::TzPreset* z = netcfg::tzPresets(&n);
+      for (size_t i = 0; i < n; i++) Serial.printf("  %-22s %s\n", z[i].name, z[i].tz);
+      return;
+    }
+    in["tz"] = argv[2];
+    netApply(in, true);
+  } else if (strcmp(sub, "fmt") == 0 && argc >= 3) {
+    for (int i = 2; i < argc; i++) {
+      if (strcmp(argv[i], "12h") == 0) in["h12"] = true;
+      else if (strcmp(argv[i], "24h") == 0) in["h12"] = false;
+      else in["date"] = argv[i];
+    }
+    netApply(in, true);
+  } else if (strcmp(sub, "txpower") == 0 && argc == 3) {
+    in["tx_power"] = argv[2];
+    netApply(in, false);
+  } else if ((strcmp(sub, "powersave") == 0 || strcmp(sub, "redirect") == 0) && argc == 3 &&
+             (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
+    in[sub[0] == 'p' ? "power_save" : "http_redirect"] = strcmp(argv[2], "on") == 0;
+    netApply(in, false);
+  } else {
+    Serial.println("usage: net | net dns auto|<dns1> [dns2] | net ntp <s1> [s2] [s3] | net ntp interval <min> | net ntp sync");
+    Serial.println("       net tz <POSIX>|<Area/City>|list | net fmt 24h|12h [dmy|mdy|ymd] | net txpower auto|<dBm>");
+    Serial.println("       net powersave on|off | net redirect on|off");
+    Serial.println("       net test dns <host> | net test tcp <host> <port> | net test https <url> | net test ntp | net ping [ip]");
+  }
+}
+
+static void cmdMem() {
+  Serial.println("Memory:");
+  mem::print(Serial);
 }
 
 static void cmdTime(int argc, char** argv) {
@@ -230,8 +381,9 @@ static void cmdTime(int argc, char** argv) {
   time_t tt = (time_t)nowUnix();
   struct tm tm;
   gmtime_r(&tt, &tm);
-  Serial.printf("%lu  %04d-%02d-%02d %02d:%02d:%02d UTC\n", (unsigned long)tt, tm.tm_year + 1900, tm.tm_mon + 1,
-                tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+  Serial.printf("%lu  %04d-%02d-%02d %02d:%02d:%02d UTC  =  %s %s\n", (unsigned long)tt, tm.tm_year + 1900,
+                tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, net::formatLocal((uint32_t)tt).c_str(),
+                config::timeCfg().tz);
 }
 
 static void cmdModules() {
@@ -308,6 +460,8 @@ static void run(char* line) {
   else if (strcmp(c, "status") == 0) { Guard g; cmdStatus(); }
   else if (strcmp(c, "wifi") == 0) cmdWifi(argc, argv);
   else if (strcmp(c, "hostname") == 0) { Guard g; cmdHostname(argc, argv); }
+  else if (strcmp(c, "net") == 0) cmdNet(argc, argv);
+  else if (strcmp(c, "mem") == 0) cmdMem();
   else if (strcmp(c, "password") == 0) {
     g_mode = Mode::Password1;
     g_ed.setPasswordMode(true);
@@ -440,6 +594,12 @@ void loop() {
     prompt();
   }
   if (g_factoryArmed && monoS() - g_factoryArmed > GW_FACTORY_CONFIRM_S) g_factoryArmed = 0;
+  if (g_waitTest && nettest::seq() != g_testSeq) {
+    g_waitTest = false;
+    Serial.print("\r");
+    nettest::print(Serial);
+    prompt();
+  }
 }
 
 }  // namespace cli

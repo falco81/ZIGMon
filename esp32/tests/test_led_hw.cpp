@@ -5,6 +5,12 @@
 
 void rgbLedWrite(uint8_t pin, uint8_t r, uint8_t g, uint8_t b);     // recording stubs: test_main.cpp
 void neopixelWrite(uint8_t pin, uint8_t r, uint8_t g, uint8_t b);
+void pinMode(uint8_t pin, uint8_t mode);                            // (1.0.2) the second LED
+void digitalWrite(uint8_t pin, uint8_t val);
+#define INPUT 0x01
+#define OUTPUT 0x03
+#define HIGH 0x1
+#define LOW 0x0
 
 #if LED_HW_OLD
 #  define ESP_ARDUINO_VERSION_MAJOR 2
@@ -23,7 +29,11 @@ void neopixelWrite(uint8_t pin, uint8_t r, uint8_t g, uint8_t b);
 #include "../ZigmonGateway/led_write.h"
 
 static gw::led::Out g_out;
+static gw::led::Out2 g_out2;
 
 int FN(ledDefaultPin)() { return gw::led::defaultPin(); }
 void FN(ledOut)(int pin, uint8_t r, uint8_t g, uint8_t b) { g_out.write(pin, r, g, b); }
 void FN(ledOutForget)() { g_out.forget(); }
+void FN(led2Write)(int pin, bool low, bool lit) { g_out2.write(pin, low, lit); }
+void FN(led2Level)(int pin, bool high) { g_out2.level(pin, high); }
+void FN(led2Release)() { g_out2.release(); }

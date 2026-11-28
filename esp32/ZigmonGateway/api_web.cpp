@@ -16,12 +16,16 @@
 #include "core_json.h"
 #include "core_log.h"
 #include "core_mem.h"
+#include "core_memdiag.h"
 #include "core_net.h"
+#include "core_nettest.h"
 #include "core_pairing.h"
 #include "core_registry.h"
+#include "core_settings.h"
 #include "core_signal.h"
 #include "core_sys.h"
 #include "core_util.h"
+#include "core_worker.h"
 #include "gw_config.h"
 
 #include "esp_chip_info.h"
@@ -60,6 +64,7 @@ void sessionInfo(Ctx& c) {
   d["lockout"] = auth::lockoutLeft();
   d["name"] = config::net().name;
   d["fw"] = GW_FW_VERSION;
+  settings::formatJson(d["fmt"].to<JsonObject>());
   ok(*c.r, d);
 }
 
@@ -173,43 +178,66 @@ void wifiGet(Ctx& c) {
   ipStr(s, "mask", n.mask);
   ipStr(s, "gw", n.gw);
   ipStr(s, "dns", n.dns);
+  net::pendingJson(w["pending"].to<JsonObject>());
   ok(*c.r, d);
 }
 
+// A 202-style answer for a change that is being tried (safe apply): the UI counts down.
+void okPending(https::Response& r) {
+  JsonDocument d(jsonAlloc());
+  net::pendingJson(d["pending"].to<JsonObject>());
+  ok(r, d);
+}
+
 void wifiSet(Ctx& c) {
-  bool okS, okP;
-  const char* ssid = jstr(c.in, "ssid", 32, &okS);
-  const char* pass = jstr(c.in, "password", 63, &okP);
-  if (!okS || !*ssid) { https::error(*c.r, 400, "SSID: 1 to 32 bytes"); return; }
-  if (!okP) { https::error(*c.r, 400, "password: at most 63 characters"); return; }
-  size_t pl = strlen(pass);
-  if (pl && pl < 8) { https::error(*c.r, 400, "a WPA password has at least 8 characters"); return; }
-  NetConfig& n = config::net();
-  bool dhcp = c.in["dhcp"] | true;
-  uint8_t ip[4] = {0}, mask[4] = {0}, gw[4] = {0}, dns[4] = {0};
-  if (!dhcp) {
-    if (!parseIPv4(jstr(c.in, "ip", 15), ip) || !parseIPv4(jstr(c.in, "mask", 15), mask) ||
-        !parseIPv4(jstr(c.in, "gw", 15), gw)) {
-      https::error(*c.r, 400, "static IP: ip, mask and gateway are required");
+  String err;
+  int st = settings::wifiSet(c.in, "web UI", err);
+  if (st) { https::error(*c.r, st, err.c_str()); return; }
+  okPending(*c.r);
+}
+
+// ---- (1.0.2) network, time, tests ----------------------------------------------------------------
+
+void netGet(Ctx& c) {
+  JsonDocument d(jsonAlloc());
+  settings::netGet(d.to<JsonObject>());
+  nettest::get(d["test"].to<JsonObject>());
+  ok(*c.r, d);
+}
+
+void netSet(Ctx& c) {
+  String err;
+  int st = settings::netSet(c.in, "web UI", err);
+  if (st) { https::error(*c.r, st, err.c_str()); return; }
+  okPending(*c.r);
+}
+
+void netTest(Ctx& c) {
+  if (c.post) {
+    String err;
+    if (!nettest::start(jstr(c.in, "kind", 8), jstr(c.in, "host", 63), jstr(c.in, "port", 5), jstr(c.in, "url", 200),
+                        "web UI", err)) {
+      https::error(*c.r, 409, err.c_str());
       return;
     }
-    const char* d = jstr(c.in, "dns", 15);
-    if (*d && !parseIPv4(d, dns)) { https::error(*c.r, 400, "DNS: an IPv4 address"); return; }
+    c.r->status = 202;
   }
-  bool sameNet = strcmp(n.ssid, ssid) == 0;
-  // An empty password keeps the stored one for the same network ("unchanged").
-  bool keep = pl == 0 && sameNet && !(c.in["open"] | false);
-  copyStr(n.ssid, sizeof n.ssid, ssid);
-  if (!keep) copyStr(n.pass, sizeof n.pass, pass);
-  n.dhcp = dhcp;
-  memcpy(n.ip, ip, 4);
-  memcpy(n.mask, mask, 4);
-  memcpy(n.gw, gw, 4);
-  memcpy(n.dns, dns, 4);
-  if (!config::saveNet()) { https::error(*c.r, 500, "could not save"); return; }
-  LOGI("wifi", "settings changed from the web UI");
-  defer(Deferred::WifiApply, 1500);  // after this answer is out
-  okEmpty(*c.r);
+  JsonDocument d(jsonAlloc());
+  nettest::get(d.to<JsonObject>());
+  ok(*c.r, d);
+}
+
+void timeGet(Ctx& c) {
+  JsonDocument d(jsonAlloc());
+  settings::timeGet(d.to<JsonObject>());
+  ok(*c.r, d);
+}
+
+void timeSet(Ctx& c) {
+  String err;
+  int st = settings::timeSet(c.in, "web UI", err);
+  if (st) { https::error(*c.r, st, err.c_str()); return; }
+  timeGet(c);
 }
 
 void wifiScan(Ctx& c) {
@@ -278,6 +306,10 @@ void systemGet(Ctx& c) {
   d["log_level"] = log::levelName(log::level());
   d["identify"] = signal::identifyAvailable();
   d["sdk"] = ESP.getSdkVersion();
+  JsonObject m = d["mem"].to<JsonObject>();
+  mem::toJson(m);
+  m["worker"] = worker::mode();
+  d["local"] = net::formatLocal(nowUnix());
   LogCtx lc{d["log"].to<JsonArray>()};
   log::tail(addLine, &lc, 80);
   ok(*c.r, d);
@@ -309,6 +341,7 @@ void systemNames(Ctx& c) {
     return;
   }
   if (!okN || !isCleanText(name, 40)) { https::error(*c.r, 400, "name: up to 40 printable characters"); return; }
+  if (net::pending()) { https::error(*c.r, 409, "a network change is being tried: wait"); return; }
   NetConfig& n = config::net();
   bool hostChanged = *host && strcmp(host, n.hostname) != 0;
   if (*host) copyStr(n.hostname, sizeof n.hostname, host);
@@ -533,6 +566,9 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/command") == 0 && post) command(c.in, r);
     else if (strcmp(route, "/wifi") == 0) { if (post) wifiSet(c); else wifiGet(c); }
     else if (strcmp(route, "/wifi/scan") == 0) wifiScan(c);
+    else if (strcmp(route, "/net") == 0) { if (post) netSet(c); else netGet(c); }
+    else if (strcmp(route, "/net/test") == 0) netTest(c);
+    else if (strcmp(route, "/time") == 0) { if (post) timeSet(c); else timeGet(c); }
     else if (strcmp(route, "/zigmon") == 0 && !post) zigmonGet(c);
     else if (strcmp(route, "/zigmon/pair") == 0 && post) zigmonPair(c);
     else if (strcmp(route, "/zigmon/cancel") == 0 && post) { pairing::cancel(); zigmonGet(c); }

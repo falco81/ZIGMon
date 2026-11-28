@@ -28,6 +28,7 @@
 #include "core_sys.h"
 #include "core_cli.h"
 #include "core_util.h"
+#include "core_worker.h"
 #include "yeelock_cloud.h"
 #include "yeelock_codes.h"
 #include "yeelock_proto.h"
@@ -353,6 +354,7 @@ class Yeelock : public Module {
       copyStr(l->id, sizeof l->id, id);
       l->battery = -1;
       l->available = true;
+      l->value = V_LOCKED;  // (1.0.2) a Yeelock is locked unless it was unlocked: no "unknown"
     }
     bool snChanged = strcmp(l->sn, sn) != 0;
     copyStr(l->name, sizeof l->name, nm);
@@ -619,6 +621,10 @@ class Yeelock : public Module {
       l.keyLen = r.keyLen;
       l.battery = -1;
       l.available = true;
+      // (1.0.2) the last state the lock reported, kept beside it; locked when none was kept
+      char vk[4] = {'v', (char)('0' + i), 0};
+      uint8_t v = p.getUChar(vk, (uint8_t)V_LOCKED);
+      l.value = v == V_UNLOCKED ? V_UNLOCKED : V_LOCKED;
       secureZero(&r, sizeof r);
     }
     p.end();
@@ -643,14 +649,37 @@ class Yeelock : public Module {
       memcpy(r.key, l.key, l.keyLen);
       char k[4] = {'l', (char)('0' + n), 0};
       p.putBytes(k, &r, sizeof r);
+      char vk[4] = {'v', (char)('0' + n), 0};
+      p.putUChar(vk, l.value == V_UNLOCKED ? (uint8_t)V_UNLOCKED : (uint8_t)V_LOCKED);
       secureZero(&r, sizeof r);
       n++;
     }
     for (size_t i = n; i < MAX_LOCKS; i++) {
       char k[4] = {'l', (char)('0' + i), 0};
       if (p.isKey(k)) p.remove(k);
+      char vk[4] = {'v', (char)('0' + i), 0};
+      if (p.isKey(vk)) p.remove(vk);
     }
     p.end();
+  }
+
+ public:
+  // (1.0.2) one lock's state written beside it when it changes (a byte; rare: on a lock or unlock)
+  void saveValue(const Lock& which) {
+    size_t n = 0;
+    for (auto& l : locks_) {
+      if (!l.used) continue;
+      if (&l == &which) {
+        Preferences p;
+        String ns = nvsNamespace();
+        if (!p.begin(ns.c_str(), false)) return;
+        char vk[4] = {'v', (char)('0' + n), 0};
+        p.putUChar(vk, l.value == V_UNLOCKED ? (uint8_t)V_UNLOCKED : (uint8_t)V_LOCKED);
+        p.end();
+        return;
+      }
+      n++;
+    }
   }
 };
 
@@ -873,6 +902,20 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
             }
             done = oc.feed(k, mode);
             if (mode == 0 && k == yeelock::Notif::UnlockDone) deadline = millis() + 8000;
+            // (1.0.2) the lock's state as it happens: an Open shows Unlocked at UNLOCK_CMP and Locked
+            // again at LOCK_CMP, instead of only "locked" once the job ends
+            if (k == yeelock::Notif::UnlockDone || k == yeelock::Notif::LockDone) {
+              const Value now = k == yeelock::Notif::UnlockDone ? V_UNLOCKED : V_LOCKED;
+              Guard g;
+              Lock* live = byId(lockId);
+              if (live) {
+                if (live->value != now) {
+                  live->value = now;
+                  saveValue(*live);
+                }
+                events::emitEntity(entityId(*live).c_str(), "state");
+              }
+            }
           }
           if (mode == 3) {
             // A check: only a rejection is conclusive; silence after a time sync is normal.
@@ -915,10 +958,12 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
         l->lastBatteryMs = millis();
       }
       // The value follows what the lock reported (UNLOCK_CMP / LOCK_CMP); an open ends locked.
+      const Value before = l->value;
       if (oc.locked) l->value = V_LOCKED;
       else if (oc.unlocked) l->value = act == A_OPEN ? V_LOCKED : V_UNLOCKED;
       else if (ok && act == A_UNLOCK) l->value = V_UNLOCKED;
       else if (ok && (act == A_LOCK || act == A_OPEN)) l->value = V_LOCKED;
+      if (l->value != before) saveValue(*l);
       if (problem == P_WRONG_KEY || act == A_CHECK) l->problem = problem;
       else if (ok) l->problem = P_NONE;
       // Internal battery checks (no job) don't overwrite the user's last result.
@@ -1001,7 +1046,7 @@ static void cloudTask(void* arg) {
     secureZero(got, sizeof(yeelock::CloudLock) * MAXC);
     bigFree(got);
   }
-  vTaskDelete(nullptr);
+  // (1.0.2) runs on the network worker (core_worker.h): returns instead of deleting a task
 }
 
 bool Yeelock::cloudStart(const char* zone, const char* user, const char* pass, String& err) {
@@ -1031,8 +1076,8 @@ bool Yeelock::cloudStart(const char* zone, const char* user, const char* pass, S
   copyStr(r->pass, sizeof r->pass, pass);
   cloudWipe();
   cloudRunning_ = true;
-  // TLS needs a deep stack; the task lives only for the two requests.
-  if (xTaskCreate(cloudTask, "yl_cloud", 12288, r, 2, nullptr) != pdPASS) {
+  // TLS needs a deep stack: the network worker has one (in PSRAM where the core allows it).
+  if (!worker::submit(cloudTask, r)) {
     secureZero(r, sizeof *r);
     free(r);
     cloudRunning_ = false;

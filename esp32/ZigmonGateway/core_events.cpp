@@ -9,6 +9,7 @@
 #include "core_https.h"
 #include "core_json.h"
 #include "core_log.h"
+#include "core_memdiag.h"
 #include "core_mem.h"
 #include "core_registry.h"
 #include "core_sys.h"
@@ -39,6 +40,7 @@ void begin() {
   if (!g_ring.begin(cap)) LOGE("events", "no memory for the event ring");
 #if GW_HTTPD_ASYNC
   xTaskCreate(waiterTask, "gw_poll", 6144, nullptr, 4, &g_task);
+  mem::registerTask("gw_poll", g_task);
 #endif
 }
 

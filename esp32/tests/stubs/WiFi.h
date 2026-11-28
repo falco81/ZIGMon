@@ -9,6 +9,12 @@ typedef enum { WIFI_MODE_NULL = 0, WIFI_MODE_STA, WIFI_MODE_AP, WIFI_MODE_APSTA 
 typedef enum { WIFI_AUTH_OPEN = 0, WIFI_AUTH_WEP, WIFI_AUTH_WPA_PSK, WIFI_AUTH_WPA2_PSK } wifi_auth_mode_t;
 #define WIFI_SCAN_RUNNING (-1)
 #define WIFI_SCAN_FAILED (-2)
+typedef enum {
+  WIFI_POWER_21dBm = 84, WIFI_POWER_20_5dBm = 82, WIFI_POWER_20dBm = 80, WIFI_POWER_19_5dBm = 78,
+  WIFI_POWER_19dBm = 76, WIFI_POWER_18_5dBm = 74, WIFI_POWER_17dBm = 68, WIFI_POWER_15dBm = 60,
+  WIFI_POWER_13dBm = 52, WIFI_POWER_11dBm = 44, WIFI_POWER_8_5dBm = 34, WIFI_POWER_7dBm = 28,
+  WIFI_POWER_5dBm = 20, WIFI_POWER_2dBm = 8, WIFI_POWER_MINUS_1dBm = -4
+} wifi_power_t;
 class WiFiClass {
  public:
   bool mode(wifi_mode_t);
@@ -24,6 +30,14 @@ class WiFiClass {
   bool reconnect();
   wl_status_t status();
   IPAddress localIP();
+  IPAddress subnetMask();
+  IPAddress gatewayIP();
+  IPAddress dnsIP(uint8_t dns_no = 0);
+  String macAddress();
+  String BSSIDstr();
+  int32_t channel();
+  bool setTxPower(wifi_power_t power);
+  wifi_power_t getTxPower();
   String SSID() const;
   int8_t RSSI();
   int16_t scanNetworks(bool async = false, bool show_hidden = false, bool passive = false,

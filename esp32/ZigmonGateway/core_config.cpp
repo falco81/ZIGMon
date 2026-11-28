@@ -7,6 +7,7 @@
 #include "nvs_flash.h"
 
 #include "core_log.h"
+#include "core_netcfg.h"
 #include "core_registry.h"
 #include "core_sys.h"
 #include "core_util.h"
@@ -30,8 +31,20 @@ static const char* K_ZNAME = "z_name";
 static const char* K_CERT = "tls_cert";
 static const char* K_TLSKEY = "tls_key";
 static const char* K_LOG = "log";
+// (1.0.2)
+static const char* K_DNSM = "w_dnsm";
+static const char* K_DNS2 = "w_dns2";
+static const char* K_TXP = "w_txp";
+static const char* K_PS = "w_ps";
+static const char* K_REDIR = "http_rd";
+static const char* K_NTP[3] = {"ntp1", "ntp2", "ntp3"};
+static const char* K_NTPMIN = "ntp_min";
+static const char* K_TZ = "tz";
+static const char* K_DATE = "fmt_date";
+static const char* K_H12 = "fmt_12h";
 
 static NetConfig g_net;
+static TimeConfig g_time;
 static uint8_t g_key[32];
 static bool g_paired = false;
 static char g_zname[65];
@@ -46,9 +59,20 @@ static void getStr(Preferences& p, const char* k, char* buf, size_t cap) {
   if (p.isKey(k) && p.getString(k, buf, cap) == 0) buf[0] = 0;
 }
 
+static void timeDefaults() {
+  memset(&g_time, 0, sizeof g_time);
+  for (size_t i = 0; i < 3; i++) copyStr(g_time.ntp[i], sizeof g_time.ntp[i], netcfg::NTP_DEFAULTS[i]);
+  g_time.ntpMin = netcfg::NTP_DEFAULT_INTERVAL_MIN;
+  copyStr(g_time.tz, sizeof g_time.tz, netcfg::TZ_DEFAULT);
+  g_time.dateOrder = netcfg::DMY;
+  g_time.h12 = false;
+}
+
 void begin() {
   memset(&g_net, 0, sizeof g_net);
   g_net.dhcp = true;
+  g_net.httpRedirect = true;
+  timeDefaults();
   Preferences p;
   // Read-write so the namespace exists on first boot (a read-only begin() on a missing
   // namespace fails and logs an error).
@@ -70,6 +94,26 @@ void begin() {
     g_paired = p.getBytesLength(K_DEVKEY) == 32 && p.getBytes(K_DEVKEY, g_key, 32) == 32;
     getStr(p, K_ZNAME, g_zname, sizeof g_zname);
     g_log = p.getUChar(K_LOG, 2);
+    // (1.0.2) A 1.0.1 static setup with a DNS entry keeps using it as the manual DNS.
+    g_net.dnsManual = p.isKey(K_DNSM) ? p.getBool(K_DNSM, false) : (!g_net.dhcp && !netcfg::isZeroIp(g_net.dns));
+    if (p.getBytesLength(K_DNS2) == 4) p.getBytes(K_DNS2, g_net.dns2, 4);
+    g_net.txPower = p.getChar(K_TXP, 0);
+    if (!netcfg::validTxPower(g_net.txPower)) g_net.txPower = 0;
+    g_net.powerSave = p.getBool(K_PS, true);
+    g_net.httpRedirect = p.getBool(K_REDIR, true);
+    for (size_t i = 0; i < 3; i++)
+      if (p.isKey(K_NTP[i])) getStr(p, K_NTP[i], g_time.ntp[i], sizeof g_time.ntp[i]);
+    const char* ntp[3] = {g_time.ntp[0], g_time.ntp[1], g_time.ntp[2]};
+    if (netcfg::checkNtpList(ntp, 3)) {
+      for (size_t i = 0; i < 3; i++) copyStr(g_time.ntp[i], sizeof g_time.ntp[i], netcfg::NTP_DEFAULTS[i]);
+    }
+    g_time.ntpMin = p.getUShort(K_NTPMIN, netcfg::NTP_DEFAULT_INTERVAL_MIN);
+    if (!netcfg::validNtpInterval(g_time.ntpMin)) g_time.ntpMin = netcfg::NTP_DEFAULT_INTERVAL_MIN;
+    if (p.isKey(K_TZ)) getStr(p, K_TZ, g_time.tz, sizeof g_time.tz);
+    if (netcfg::checkPosixTz(g_time.tz)) copyStr(g_time.tz, sizeof g_time.tz, netcfg::TZ_DEFAULT);
+    g_time.dateOrder = p.getUChar(K_DATE, netcfg::DMY);
+    if (g_time.dateOrder > netcfg::YMD) g_time.dateOrder = netcfg::DMY;
+    g_time.h12 = p.getBool(K_H12, false);
     p.end();
   }
   if (!isHostLabel(g_net.hostname)) snprintf(g_net.hostname, sizeof g_net.hostname, "zigmon-gw-%s", macTail());
@@ -94,8 +138,32 @@ bool saveNet() {
   p.putBytes(K_IP, ipb, 16);
   p.putString(K_HOST, g_net.hostname);
   p.putString(K_NAME, g_net.name);
+  p.putBool(K_DNSM, g_net.dnsManual);
+  p.putBytes(K_DNS2, g_net.dns2, 4);
+  p.putChar(K_TXP, g_net.txPower);
+  p.putBool(K_PS, g_net.powerSave);
+  p.putBool(K_REDIR, g_net.httpRedirect);
   p.end();
   if (!ok) LOGE("config", "saving the network settings failed");
+  return ok;
+}
+
+TimeConfig& timeCfg() { return g_time; }
+
+bool saveTime() {
+  Preferences p;
+  if (!open(p, false)) return false;
+  bool ok = true;
+  for (size_t i = 0; i < 3; i++) {
+    if (g_time.ntp[i][0]) ok &= p.putString(K_NTP[i], g_time.ntp[i]) == strlen(g_time.ntp[i]);
+    else p.putString(K_NTP[i], "");
+  }
+  ok &= p.putUShort(K_NTPMIN, g_time.ntpMin) > 0;
+  ok &= p.putString(K_TZ, g_time.tz) == strlen(g_time.tz);
+  ok &= p.putUChar(K_DATE, g_time.dateOrder) > 0;
+  ok &= p.putBool(K_H12, g_time.h12) > 0;
+  p.end();
+  if (!ok) LOGE("config", "saving the time settings failed");
   return ok;
 }
 

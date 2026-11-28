@@ -34,7 +34,7 @@ const char* chipModel();     // "esp32s3" | "esp32c3" | "esp32" | CONFIG_IDF_TAR
 const char* bootId();        // 8 hex, random per boot
 
 // ---- Deferred actions (run from loop(), after the HTTP answer is out) ------------------------
-enum class Deferred : uint8_t { None, Reboot, FactoryReset, WifiApply, MdnsRestart };
+enum class Deferred : uint8_t { None, Reboot, FactoryReset, WifiApply, MdnsRestart, RedirectApply };
 void defer(Deferred what, uint32_t delayMs);
 void runDeferred();          // called from loop()
 

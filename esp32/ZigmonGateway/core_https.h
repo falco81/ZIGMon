@@ -18,6 +18,13 @@ namespace https {
 
 bool begin();
 
+// (1.0.2) Closes every open client session of the HTTPS server (browsers reconnect by
+// themselves). The last resort when an outgoing TLS call finds no memory for its session.
+void dropSessions();
+// (1.0.2) The plain-HTTP redirect on :80 (config::net().httpRedirect); runs from loop().
+void applyRedirect();
+bool redirectRunning();
+
 struct Response {
   int status = 200;
   String body;
@@ -31,6 +38,7 @@ struct Response {
   size_t assetLen = 0;
   const char* cacheControl = "no-store";
   bool html = false;             // add the page-only headers
+  const char* csp = nullptr;     // the page's Content-Security-Policy (inline script hash)
 };
 
 // Sends r with the security headers. Safe from another task for an async request copy.

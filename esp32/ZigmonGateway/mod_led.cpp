@@ -9,6 +9,11 @@
 // Settings live in NVS namespace m_led; changes from ZIGMon are saved debounced (at most once
 // every 2 s, always after the last change).
 //
+// (1.0.2) A second output: a plain GPIO LED (pin2, active-high or low), with its own mode: off,
+// on, status (blink patterns) or identify. Entities led.red (switch) and led.red_mode (select).
+// On most ESP32-S3 N16R8 boards the red LED is the power LED (3V3, not switchable); the pin
+// finder (`led red find`, the web UI) blinks every allowed GPIO in turn to find out.
+//
 // The LED is written only from the loop task (setup(), loop(), the CLI); the HTTPS task only
 // changes the settings, under the gateway lock.
 #include "mod_led.h"
@@ -37,8 +42,8 @@ const uint32_t FRAME_MS = 20;      // the LED is recomputed this often
 const uint32_t INPUTS_MS = 100;    // the status facts are gathered this often
 const uint32_t TEST_MS = 3000;     // a test colour shows this long
 
-enum Ent : uint8_t { E_STATUS = 0, E_MODE, E_COLOR, E_BRIGHT, N_ENT };
-const char* const kEntIds[N_ENT] = {"led.status", "led.mode", "led.color", "led.brightness"};
+enum Ent : uint8_t { E_STATUS = 0, E_MODE, E_COLOR, E_BRIGHT, E_RED, E_RED_MODE, N_ENT };
+const char* const kEntIds[N_ENT] = {"led.status", "led.mode", "led.color", "led.brightness", "led.red", "led.red_mode"};
 
 // NVS record (version 1).
 struct Settings {
@@ -47,6 +52,14 @@ struct Settings {
   uint8_t brightness;  // 1-255
   uint8_t mode;        // led::Mode
   uint8_t colour;      // led::Colour, the manual colour (never C_OFF)
+};
+
+// (1.0.2) The second LED, its own NVS record ("cfg2", version 1), so a 1.0.1 record stays valid.
+struct Settings2 {
+  uint8_t ver;
+  int8_t pin;          // -1 = none (the default)
+  uint8_t activeLow;   // 0 / 1
+  uint8_t mode;        // led::Mode2
 };
 
 struct Last {
@@ -75,6 +88,26 @@ bool loadSettings(Settings& s) {
   s = r;
   return true;
 }
+
+bool loadSettings2(Settings2& s, int rgbPin) {
+  Preferences p;
+  if (!p.begin("m_led", true)) return false;
+  bool ok = p.getBytesLength("cfg2") == sizeof(Settings2);
+  Settings2 r;
+  if (ok) {
+    p.getBytes("cfg2", &r, sizeof r);
+    ok = r.ver == 1;
+  }
+  p.end();
+  if (!ok) return false;
+  if (led::pin2Problem(r.pin, led::buildTarget(), rgbPin)) r.pin = -1;
+  r.activeLow = r.activeLow ? 1 : 0;
+  if (r.mode >= led::N_MODES2) r.mode = led::M2_OFF;
+  s = r;
+  return true;
+}
+
+Settings2 defaults2() { return Settings2{1, -1, 0, (uint8_t)led::M2_OFF}; }
 
 Settings defaults() {
   int pin = led::defaultPin();
@@ -113,10 +146,14 @@ class Led : public Module {
     g_self = this;
     set_ = defaults();
     loadSettings(set_);
+    set2_ = defaults2();
+    loadSettings2(set2_, set_.pin);
     memset(last_, 0, sizeof last_);
     out_.write(set_.pin, 0, 0, 0);
+    out2_.write(set2_.pin, set2_.activeLow, false);
     signal::setIdentify(&Led::identifyThunk, &Led::availableThunk);
-    LOGI(MOD_ID, "pin %d, mode %s, brightness %u", set_.pin, led::modeName(set_.mode), set_.brightness);
+    LOGI(MOD_ID, "pin %d, mode %s, brightness %u; second LED pin %d%s, mode %s", set_.pin, led::modeName(set_.mode),
+         set_.brightness, set2_.pin, set2_.activeLow ? " (active low)" : "", led::mode2Name(set2_.mode));
   }
 
   void loop() override {
@@ -124,20 +161,54 @@ class Led : public Module {
     if (now - lastFrame_ < FRAME_MS) return;
     lastFrame_ = now;
     led::Rgb c;
-    int pin;
+    int pin, pin2, findPin = -1, findStep = -1;
+    bool low2, lit2, findHigh = false;
     {
       Guard g;
       if (!haveIn_ || now - lastIn_ >= INPUTS_MS) gather(now);
-      if (ident_.ended(now)) events::emitEntity(kEntIds[E_STATUS], "state");
+      if (ident_.ended(now)) {
+        events::emitEntity(kEntIds[E_STATUS], "state");
+        events::emitEntity(kEntIds[E_RED], "state");
+      }
       if (testOn_ && now - testStart_ >= TEST_MS) testOn_ = false;
+      if (test2On_ && now - test2Start_ >= led::TEST2_MS) test2On_ = false;
       if (deb_.due(now)) {
         save();
         deb_.saved(now);
       }
       c = frame(now);
       pin = set_.pin;
+      pin2 = set2_.pin;
+      low2 = set2_.activeLow;
+      lit2 = test2On_ ? led::testLit(now - test2Start_) : led::render2(set2_.mode, ident_, in_, now);
+      if (finder_.active()) {
+        findStep = finder_.step(now);
+        if (findStep >= 0) {
+          findPin = finder_.pinAt(findStep);
+          findHigh = finder_.high(now);
+        } else {
+          findEnded();
+        }
+        if (findStep != findLast_) {
+          findLast_ = findStep;
+          if (findStep >= 0) {
+            LOGI(MOD_ID, "pin finder: GPIO %d (%d of %d)", findPin, findStep + 1, finder_.count());
+            if (findCli_) Serial.printf("GPIO %2d  (%d of %d) blinking...\n", findPin, findStep + 1, finder_.count());
+          }
+        }
+      }
     }
     out_.write(pin, c.r, c.g, c.b);
+    if (findPin >= 0) {
+      out2_.level(findPin, findHigh);
+      finding_ = true;
+    } else {
+      if (finding_) {            // the finder ended or was stopped: let go of the pin it tried
+        out2_.release();
+        finding_ = false;
+      }
+      out2_.write(pin2, low2, lit2);
+    }
   }
 
   // ---- entities ------------------------------------------------------------------------------
@@ -168,6 +239,20 @@ class Led : public Module {
     b["min"] = led::BRIGHT_MIN;
     b["max"] = led::BRIGHT_MAX;
     b["step"] = 1;
+
+    JsonObject r = entity(out, E_RED, "switch", "Second LED");
+    JsonArray ra = r["actions"].to<JsonArray>();
+    ra.add("on");
+    ra.add("off");
+    JsonArray rt = r["attrs"].to<JsonArray>();
+    attr(rt, "mode", "Mode", "string", nullptr);
+    attr(rt, "pin", "GPIO", "number", nullptr);
+    attr(rt, "active_low", "Active low", "bool", nullptr);
+
+    JsonObject rm = entity(out, E_RED_MODE, "select", "Second LED mode");
+    rm["actions"].to<JsonArray>().add("set");
+    JsonArray rmo = rm["options"].to<JsonArray>();
+    for (int i = 0; i < led::N_MODES2; i++) rmo.add(led::mode2Name(i));
   }
 
   void state(JsonObject out) override {
@@ -185,8 +270,21 @@ class Led : public Module {
     int e = entOf(eid);
     if (e < 0) return CommandResult::fail(404, "unknown entity");
     Settings s = set_;
+    Settings2 s2 = set2_;
     char msg[48] = "";
-    if (e == E_STATUS) {
+    if (e == E_RED) {
+      if (strcmp(action, "on") == 0) s2.mode = led::M2_ON;
+      else if (strcmp(action, "off") == 0) s2.mode = led::M2_OFF;
+      else return CommandResult::fail(400, "unknown action (on, off)");
+      snprintf(msg, sizeof msg, "second LED %s", led::mode2Name(s2.mode));
+    } else if (e == E_RED_MODE) {
+      if (strcmp(action, "set") != 0) return CommandResult::fail(400, "unknown action (set)");
+      JsonVariantConst v = args.isNull() ? JsonVariantConst() : args["value"];
+      int m = v.is<const char*>() ? led::parseMode2(v.as<const char*>()) : -1;
+      if (m < 0) return CommandResult::fail(400, "value: off, on, status or identify");
+      s2.mode = (uint8_t)m;
+      snprintf(msg, sizeof msg, "second LED mode %s", led::mode2Name(m));
+    } else if (e == E_STATUS) {
       if (strcmp(action, "on") == 0) s.mode = led::M_MANUAL;
       else if (strcmp(action, "off") == 0) s.mode = led::M_OFF;
       else return CommandResult::fail(400, "unknown action (on, off)");
@@ -213,6 +311,7 @@ class Led : public Module {
       }
     }
     set_ = s;
+    set2_ = s2;
     deb_.changed();            // saved to NVS by loop(), debounced
     char job[12];
     jobs::create(eid, action, job);
@@ -268,6 +367,24 @@ class Led : public Module {
     JsonArray to = t["options"].to<JsonArray>();
     option(to, "", "(none)");
     for (int i = 1; i < led::N_COLOURS; i++) option(to, led::colourName(i), nullptr);
+
+    JsonObject p2 = f.add<JsonObject>();
+    p2["key"] = "pin2"; p2["label"] = "Second LED GPIO"; p2["type"] = "number"; p2["min"] = -1; p2["max"] = 48;
+    p2["help"] = "A plain (single-colour) LED on a GPIO, -1 = none. On most ESP32-S3 N16R8 boards the red LED "
+                 "is the power LED and no GPIO switches it; some clones have a user LED on 2 or 21. "
+                 "Use Find the pin to see.";
+    JsonObject l2 = f.add<JsonObject>();
+    l2["key"] = "pin2_active_low"; l2["label"] = "Second LED is active low"; l2["type"] = "bool";
+    l2["help"] = "On when the pin is LOW (the LED wired from 3V3 to the pin).";
+    JsonObject m2 = f.add<JsonObject>();
+    m2["key"] = "mode2"; m2["label"] = "Second LED mode"; m2["type"] = "select";
+    m2["help"] = "Off, On, Status (slow blink: Wi-Fi connecting; a flash: a job; fast blink: an error) "
+                 "or Identify (dark except while identify runs).";
+    JsonArray mo2 = m2["options"].to<JsonArray>();
+    option(mo2, "off", "Off");
+    option(mo2, "on", "On");
+    option(mo2, "status", "Status");
+    option(mo2, "identify", "Identify");
   }
 
   void settingsGet(JsonObject v) override {
@@ -276,6 +393,9 @@ class Led : public Module {
     v["brightness"] = set_.brightness;
     v["color"] = led::colourName(set_.colour);
     v["test"] = "";
+    v["pin2"] = set2_.pin;
+    v["pin2_active_low"] = set2_.activeLow != 0;
+    v["mode2"] = led::mode2Name(set2_.mode);
   }
 
   bool settingsSet(JsonObjectConst in, String& err) override {
@@ -301,6 +421,27 @@ class Led : public Module {
       if (c <= 0) { err = "color: white, red, green, blue, yellow, cyan, magenta or orange"; return false; }
       s.colour = (uint8_t)c;
     }
+    Settings2 s2 = set2_;
+    if (!in["pin2"].isNull()) {
+      if (!numberOf(in["pin2"], &x)) { err = "pin2: a number"; return false; }
+      const char* why = led::pin2Problem((int)x, led::buildTarget(), s.pin);
+      if (x < -1 || x > 127 || why) { err = String("pin2 ") + x + ": " + (why ? why : "no such GPIO"); return false; }
+      s2.pin = (int8_t)x;
+    } else if (s2.pin >= 0 && s2.pin == s.pin) {
+      err = "pin: the second LED uses that GPIO";
+      return false;
+    }
+    if (!in["pin2_active_low"].isNull()) {
+      JsonVariantConst lv = in["pin2_active_low"];
+      if (!lv.is<bool>()) { err = "pin2_active_low: true or false"; return false; }
+      s2.activeLow = lv.as<bool>() ? 1 : 0;
+    }
+    if (!in["mode2"].isNull()) {
+      int m = led::parseMode2(in["mode2"].as<const char*>());
+      if (m < 0) { err = "mode2: off, on, status or identify"; return false; }
+      s2.mode = (uint8_t)m;
+    }
+    bool test2 = !in["test2"].isNull() && in["test2"].as<bool>();
     int test = 0;
     const char* tv = in["test"].isNull() ? "" : in["test"].as<const char*>();
     if (tv && *tv) {
@@ -308,9 +449,11 @@ class Led : public Module {
       if (test <= 0) { err = "test: a colour"; return false; }
     }
     set_ = s;
+    set2_ = s2;
     save();
     deb_.saved((uint32_t)millis());
     if (test > 0) startTest(test);
+    if (test2) startTest2();
     for (int i = 0; i < N_ENT; i++) events::emitEntity(kEntIds[i], "state");
     return true;
   }
@@ -323,6 +466,11 @@ class Led : public Module {
     p.println("led bright <1-255>              the brightness");
     p.println("led color <name>                manual colour (white red green blue yellow cyan magenta orange)");
     p.println("led test [colour]               red, green, blue, white for 3 s (or one colour)");
+    p.println("led red info                    the second (plain GPIO) LED: pin, polarity, mode");
+    p.println("led red on|off|status|identify  its mode (identify: dark except while identify runs)");
+    p.println("led red pin <gpio> [low]        its GPIO (-1 = none); low = active low");
+    p.println("led red test                    blink it for 3 s");
+    p.println("led red find                    blink every allowed GPIO for 2 s each, to find the LED");
     p.println("identify [s]                    blink the LED white/cyan for s seconds (default 10)");
   }
 
@@ -334,6 +482,7 @@ class Led : public Module {
       return true;
     }
     const char* sub = argv[1];
+    if (strcmp(sub, "red") == 0) return cliRed(p, argc, argv);
     JsonDocument d(jsonAlloc());
     if (led::parseMode(sub) >= 0 && argc == 2) d["mode"] = sub;
     else if (strcmp(sub, "pin") == 0 && argc == 3) d["pin"] = argv[2];
@@ -363,21 +512,56 @@ class Led : public Module {
 
   // ---- identify ------------------------------------------------------------------------------
   bool identifyNow(uint32_t seconds, String& err) {
-    if (set_.pin < 0) {
+    if (!canIdentify()) {
       err = "no LED pin set (led pin 48, or 38)";
       return false;
     }
     ident_.start((uint32_t)millis(), seconds);
     events::emitEntity(kEntIds[E_STATUS], "state");
+    events::emitEntity(kEntIds[E_RED], "state");
     return true;
   }
+  bool canIdentify() const { return set_.pin >= 0 || (set2_.pin >= 0 && set2_.mode != led::M2_OFF); }
   static bool identifyThunk(uint32_t s, String& err) { return g_self && g_self->identifyNow(s, err); }
-  static bool availableThunk() { return g_self && g_self->set_.pin >= 0; }
+  static bool availableThunk() { return g_self && g_self->canIdentify(); }
 
-  void earlyPin(int pin) { out_.write(pin, 0, 0, 0); }
+  void earlyPin(int pin, int pin2, bool low2) {
+    out_.write(pin, 0, 0, 0);
+    out2_.write(pin2, low2, false);
+  }
+
+  // ---- web calls (1.0.2): the second LED's test blink and the pin finder ----------------------
+  // POST x/test2: blink it 3 s. GET x/find: the finder's state; POST x/find {"stop":true} stops
+  // it, else starts it.
+  int webCall(const char* name, bool post, JsonObjectConst in, JsonObject out, String& err) override {
+    if (strcmp(name, "test2") == 0 && post) {
+      if (set2_.pin < 0) { err = "no second LED pin set"; return 409; }
+      startTest2();
+      out["seconds"] = led::TEST2_MS / 1000;
+      return 200;
+    }
+    if (strcmp(name, "find") == 0) {
+      if (post) {
+        if (!in["stop"].isNull() && in["stop"].as<bool>()) stopFind();
+        else if (!startFind(false)) { err = "no GPIO to try on this chip"; return 409; }
+      }
+      findState(out);
+      return 200;
+    }
+    err = "not found";
+    return 404;
+  }
 
  private:
   Settings set_;
+  Settings2 set2_;
+  led::Out2 out2_;
+  bool test2On_ = false;
+  uint32_t test2Start_ = 0;
+  led::PinFinder finder_;
+  int findLast_ = -1;
+  bool finding_ = false;       // loop task only: out2_ drives a pin the finder tries
+  bool findCli_ = false;
   Last last_[N_ENT];
   led::Identify ident_;
   led::SaveDebounce deb_;
@@ -418,9 +602,18 @@ class Led : public Module {
 
   void fillState(Ent e, JsonObject st) {
     uint32_t now = (uint32_t)millis();
-    st["available"] = set_.pin >= 0;
+    st["available"] = (e == E_RED || e == E_RED_MODE) ? set2_.pin >= 0 : set_.pin >= 0;
     st["busy"] = false;
     switch (e) {
+      case E_RED: {
+        st["value"] = set2_.mode == led::M2_OFF ? "off" : "on";
+        JsonObject a = st["attrs"].to<JsonObject>();
+        a["mode"] = led::mode2Name(set2_.mode);
+        a["pin"] = set2_.pin;
+        a["active_low"] = set2_.activeLow != 0;
+        break;
+      }
+      case E_RED_MODE: st["value"] = led::mode2Name(set2_.mode); break;
       case E_STATUS: {
         st["value"] = set_.mode == led::M_OFF ? "off" : "on";
         JsonObject a = st["attrs"].to<JsonObject>();
@@ -433,7 +626,8 @@ class Led : public Module {
       }
       case E_MODE: st["value"] = led::modeName(set_.mode); break;
       case E_COLOR: st["value"] = set_.mode == led::M_MANUAL ? led::colourName(set_.colour) : "off"; break;
-      default: st["value"] = set_.brightness; break;
+      case E_BRIGHT: st["value"] = set_.brightness; break;
+      default: break;
     }
     const Last& l = last_[e];
     if (l.have) {
@@ -457,6 +651,92 @@ class Led : public Module {
     in_.zigmonAgoS = signal::zigmonAgoS();
     lastIn_ = now;
     haveIn_ = true;
+  }
+
+  void startTest2() {
+    test2On_ = true;
+    test2Start_ = (uint32_t)millis();
+  }
+
+  bool startFind(bool fromCli) {
+    if (!finder_.start((uint32_t)millis(), led::buildTarget(), set_.pin)) return false;
+    findLast_ = -1;
+    findCli_ = fromCli;
+    LOGI(MOD_ID, "pin finder: %d GPIOs, %lu s each", finder_.count(), (unsigned long)(led::PinFinder::STEP_MS / 1000));
+    return true;
+  }
+  void stopFind() {
+    if (!finder_.active()) return;
+    finder_.stop();
+    findLast_ = -1;
+    if (findCli_) Serial.println("pin finder stopped");
+    findCli_ = false;          // loop() lets go of the pin (the LED is written from the loop task only)
+  }
+  void findEnded() {
+    findLast_ = -1;
+    if (findCli_) {
+      Serial.println("done. If one blinked, set it: led red pin <gpio> (add `low` if it lit when LOW).");
+      Serial.println("If none lit it, the red LED is the power LED and cannot be switched.");
+    }
+    findCli_ = false;
+    LOGI(MOD_ID, "pin finder: done");
+  }
+  void findState(JsonObject out) {
+    uint32_t now = (uint32_t)millis();
+    int i = finder_.at(now);    // read only: loop() advances and ends it
+    out["running"] = i >= 0;
+    out["pin"] = i >= 0 ? finder_.pinAt(i) : -1;
+    out["index"] = i;
+    out["count"] = finder_.count();
+    out["step_ms"] = led::PinFinder::STEP_MS;
+    out["left_ms"] = finder_.leftMs(now);
+    JsonArray ps = out["pins"].to<JsonArray>();
+    for (int k = 0; k < finder_.count(); k++) ps.add(finder_.pinAt(k));
+  }
+
+  // led red ...
+  bool cliRed(Print& p, int argc, char** argv) {
+    const char* w = argc >= 3 ? argv[2] : "info";
+    if (strcmp(w, "info") == 0 && argc <= 3) {
+      if (set2_.pin < 0) p.println("second LED: no pin set (led red find, then led red pin <gpio>)");
+      else p.printf("second LED: GPIO %d, active %s, mode %s\n", set2_.pin, set2_.activeLow ? "low" : "high",
+                    led::mode2Name(set2_.mode));
+      return true;
+    }
+    if (strcmp(w, "find") == 0 && argc == 3) {
+      if (finder_.active()) { stopFind(); return true; }
+      if (!startFind(true)) { p.println("no GPIO to try on this chip"); return true; }
+      p.printf("Blinking %d GPIOs one by one, %lu s each (about %lu s); watch the LED. `led red find` again stops.\n",
+               finder_.count(), (unsigned long)(led::PinFinder::STEP_MS / 1000),
+               (unsigned long)(finder_.count() * led::PinFinder::STEP_MS / 1000));
+      p.println("Skipped: strapping, flash/PSRAM, USB and console pins, and the RGB LED's pin.");
+      return true;
+    }
+    if (strcmp(w, "test") == 0 && argc == 3) {
+      if (set2_.pin < 0) { p.println("no second LED pin set: led red pin <gpio>"); return true; }
+      startTest2();
+      p.printf("blinking GPIO %d for 3 s\n", set2_.pin);
+      return true;
+    }
+    JsonDocument d(jsonAlloc());
+    if (led::parseMode2(w) >= 0 && argc == 3) d["mode2"] = w;
+    else if (strcmp(w, "pin") == 0 && (argc == 4 || argc == 5)) {
+      d["pin2"] = argv[3];
+      if (argc == 5) {
+        if (strcmp(argv[4], "low") == 0) d["pin2_active_low"] = true;
+        else if (strcmp(argv[4], "high") == 0) d["pin2_active_low"] = false;
+        else { p.println("led red pin <gpio> [low|high]"); return true; }
+      } else {
+        d["pin2_active_low"] = false;
+      }
+    } else {
+      p.println("led red info|on|off|status|identify|test|find, led red pin <gpio> [low]");
+      return true;
+    }
+    String err;
+    if (!settingsSet(d.as<JsonObjectConst>(), err)) { p.println(err); return true; }
+    char* info[3] = {argv[0], argv[1], (char*)"info"};
+    return cliRed(p, 3, info);
   }
 
   void startTest(int colour) {
@@ -487,6 +767,7 @@ class Led : public Module {
     String ns = nvsNamespace();
     if (!p.begin(ns.c_str(), false)) { LOGE(MOD_ID, "NVS open failed"); return; }
     p.putBytes("cfg", &set_, sizeof set_);
+    p.putBytes("cfg2", &set2_, sizeof set2_);
     p.end();
     LOGD(MOD_ID, "saved: pin %d, mode %s, brightness %u, colour %s", set_.pin, led::modeName(set_.mode),
          set_.brightness, led::colourName(set_.colour));
@@ -503,7 +784,9 @@ Module* ledModule() {
 void ledEarlyOff() {
   Settings s = defaults();
   loadSettings(s);
-  static_cast<Led*>(ledModule())->earlyPin(s.pin);
+  Settings2 s2 = defaults2();
+  loadSettings2(s2, s.pin);
+  static_cast<Led*>(ledModule())->earlyPin(s.pin, s2.pin, s2.activeLow);
 }
 
 }  // namespace gw

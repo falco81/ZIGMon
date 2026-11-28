@@ -4,7 +4,7 @@ An ESP32 on your Wi-Fi that ZIGMon pairs with, detects and controls. Its feature
 **modules**; the first one is **Yeelock**, which opens Xiaomi Yeelock drawer and cabinet locks
 over Bluetooth LE, several locks per gateway. The second is the **Status LED**: the board's RGB
 LED, off by default, a status signal or a colour from ZIGMon, and **Identify** to find the board
-(section 8a). Firmware **1.0.1**.
+(section 8a). Firmware **1.0.2**: network, time and the network tests (section 8b).
 
 - **Secure:** HTTPS only, with a certificate the ESP makes for itself (ZIGMon pins its
   fingerprint); every ZIGMon request and every answer is signed (HMAC-SHA256, replay-proof);
@@ -105,7 +105,8 @@ zgw> status
 
 Quote an SSID with spaces. The password is echoed as `*` while you type it and never printed.
 `status` shows the IP address and the name `zigmon-gw-xxxxxx.local`. A fixed address:
-`wifi static 192.168.1.50 255.255.255.0 192.168.1.1 [dns]`; back to DHCP: `wifi dhcp`.
+`wifi static 192.168.1.50 255.255.255.0 192.168.1.1 [dns]`; back to DHCP: `wifi dhcp`. DNS, NTP,
+the time zone and the rest: section 8b.
 
 ## 5. The admin password
 
@@ -131,8 +132,11 @@ the CLI command `webinit`). 8-64 characters; it is stored only as PBKDF2-HMAC-SH
 3. Log in. Five wrong passwords lock the login for 60 s, doubling up to an hour.
 
 Pages: **Overview** (Wi-Fi, time, ZIGMon, modules, recent activity), **Wi-Fi** (scan,
-choose, static IP), **ZIGMon** (pair, fingerprint, unpair), one page per **module**, and
-**System** (names, password, log, reboot, factory reset).
+choose), **Network** (address, DNS, hostname, radio, time, network tests: section 8b), **ZIGMon**
+(pair, fingerprint, unpair), one page per **module**, and **System** (memory, names, password,
+log, reboot, factory reset). The layout fills a wide screen (up to 1400 px, centred) and becomes a
+single column on a phone. On a module's page each entity has a control of its type: a choice
+for a `select`, a slider for a `number`, a toggle for a `switch`.
 
 ## 7. Add the locks
 
@@ -228,10 +232,15 @@ zgw> led pin 38
 zgw> led test
 ```
 
-or *Modules > Status LED > GPIO* in the web UI (pick a *Test colour* and save: it shows for 3 s).
+or on the web UI's *Status LED* page: enter the *GPIO* in the Status LED card and *Save pin* (it
+shows white for 3 s); *Test (3 s)* shows the current colour again.
 `-1` means no LED. Pins the board needs for something else are refused: the strapping pins, the
 flash and PSRAM pins (on an N16R8, GPIO 35-37 belong to the octal PSRAM) and the USB/serial
 console pins.
+
+**On the web UI's Status LED page** the RGB LED has one card: the mode (Off / Status / Manual),
+the colours as swatches (picking one switches to Manual), a brightness slider, its GPIO,
+*Identify* and *Test*. Changes apply at once.
 
 **In ZIGMon** the gateway's card (Overview, and *Settings > Devices > ESP32 gateways*) has a
 **Status LED** block: the mode (Off / Status / Manual), a brightness slider, the colours while
@@ -241,7 +250,103 @@ manual, and **Identify**. The module's entities also show up like any other devi
 **Identify** blinks the LED bright white/cyan for 10 seconds (1-120 can be asked), then the LED
 goes back to what it showed: to find which board is which. From ZIGMon (the Identify button, or
 `Hall.identify(10)` in a script; ZIGMon writes it into its events), the web UI (*System >
-Identify (blink the LED)*) or the CLI (`identify [s]`). It works in every mode, `off` included.
+Identify*, or *Identify* on the Status LED page) or the CLI (`identify [s]`). It works in every
+mode, `off` included.
+
+### The second LED (a plain GPIO LED, 1.0.2)
+
+Many boards have a second, single-colour LED, usually red. **Most often it cannot be switched:**
+on the ESP32-S3-DevKitC-1 and most N16R8 clones the red LED is the **power LED**, wired straight
+to 3V3, lit whenever the board has power; no GPIO reaches it, so no firmware can turn it off. A
+red LED that flickers while data goes over the serial port is a UART TX/RX activity light: not
+switchable either. Some clones do put a user LED on a GPIO (often **GPIO 2**, sometimes 21).
+
+The Status LED module can drive such a LED as a second output. It is **off and without a pin by
+default**. To find out whether your board has one, run the **pin finder**:
+
+```
+zgw> led red find
+Blinking 24 GPIOs one by one, 2 s each (about 48 s); watch the LED. `led red find` again stops.
+Skipped: strapping, flash/PSRAM, USB and console pins, and the RGB LED's pin.
+GPIO  1  (1 of 24) blinking...
+GPIO  2  (2 of 24) blinking...
+...
+done. If one blinked, set it: led red pin <gpio> (add `low` if it lit when LOW).
+If none lit it, the red LED is the power LED and cannot be switched.
+```
+
+or *Find the pin* in the web UI's *Second LED (GPIO)* card, which shows the GPIO being tried as it
+goes. Each allowed GPIO blinks for 2 s (HIGH and LOW in turn, so either wiring blinks), then is
+let go. It skips the pins the board needs (strapping, flash/PSRAM, USB and console pins) and the
+RGB LED's pin. If the red LED blinked, note the GPIO shown at that moment and set it:
+
+```
+zgw> led red pin 2          (add `low` if the LED is wired from 3V3 to the pin: lit when LOW)
+zgw> led red test           (blinks it for 3 s)
+zgw> led red status
+```
+
+Its modes: `off` (dark, always), `on`, `status` (slow blink: Wi-Fi connecting; a short flash: a
+BLE job; fast blink: an error such as a failed job or HTTPS down; a blip every 3 s: not paired;
+steady: paired and ZIGMon talking) and `identify` (dark, blinking along with Identify). Identify
+blinks it in every mode but `off`. The web UI card has the same: an on/off toggle, the mode,
+the GPIO with *Active low*, *Test (3 s)* and *Find the pin*. ZIGMon sees it as `led.red` (a
+switch) and `led.red_mode` (a choice). The pin is kept in NVS with the other LED settings.
+
+## 8b. Network, time and the network tests (1.0.2)
+
+Everything is on the web UI's **Network** page and in the CLI (`net`), and stored in NVS.
+
+**Address and DNS.** DHCP or a static address (IP, mask, router). DNS is *automatic* (what DHCP
+hands out; with a static address, the router) or *manual* with DNS 1 and an optional DNS 2;
+manual DNS works with DHCP too and replaces the DHCP servers. The checks (a contiguous mask
+/8-/30, the router in the same subnet, no network or broadcast address, unicast DNS) are the
+same in the web UI and the CLI.
+
+**Safe apply.** A change of the Wi-Fi network, the address, DNS or the TX power is *tried*: the
+gateway reconnects with it and saves it only once it is connected again. If it is not connected
+within **60 seconds**, it goes back to the previous settings by itself (they were never
+overwritten in NVS, so a reboot in between also brings them back). The web UI shows "Reverting in
+N s unless the gateway is reachable"; when a new static address was set it also shows the link to
+it. While a change is being tried, other network changes wait. When the gateway was not
+connected before the change (first setup), the change is simply saved.
+
+**Name and radio.** Hostname (`<name>.local`), Wi-Fi TX power (automatic = maximum, or 19.5 down
+to 2 dBm), Wi-Fi power save, and the plain-HTTP redirect on port 80 (off: no server on :80 at all,
+which also frees its memory). Power save **off** holds only until the first BLE job: Wi-Fi and
+BLE on one radio need modem sleep, so the gateway turns it back on when NimBLE starts (until
+the next reboot).
+
+**Time.** Up to three NTP servers (host names or IPv4 addresses; default `pool.ntp.org`,
+`time.cloudflare.com`, `time.google.com`), the sync interval (5-1440 minutes, default 60) and
+**Sync now**. The time zone is a POSIX TZ string, picked from a list of common zones or typed
+(Europe/Prague, the default, is `CET-1CEST,M3.5.0,M10.5.0/3`: the offset is written *west* of
+UTC, then the summer-time rules). The date format (DMY `28.11.2026`, MDY `11/28/2026`, YMD
+`2026-11-28`) and the 12/24-hour clock apply to the web UI, the CLI and the log lines (which show
+the local time once the clock is set, the uptime before). Inside, every clock stays UTC epoch
+seconds: signatures, Yeelock and ZIGMon are not affected by the zone.
+
+**Network tests.** Each runs on the gateway, one at a time, with a timeout, and shows its result:
+
+| Test | CLI | Shows |
+|---|---|---|
+| DNS | `net test dns <host>` | the addresses, the DNS servers in use, the time (8 s) |
+| TCP | `net test tcp <host> <port>` | connected / refused / no answer (5 s) |
+| HTTPS | `net test https <url>` | a verified GET (the ESP-IDF certificate bundle): the HTTP status, or the esp_tls error name, the mbedTLS code and the certificate verify flags in words, and the free RAM (12 s) |
+| NTP | `net test ntp` (= `net ntp sync`) | synced or not, the correction (10 s) |
+| Ping | `net ping [ip]` | ICMP echo x4 to the router (or the address): replies, min/avg/max |
+
+`net` alone shows what the gateway has now (IP, mask, router, DNS, RSSI, channel, BSSID) and every
+setting. Default test host: `api.yeeloc.com`, the Yeelock cloud.
+
+**Memory.** TLS sessions are the gateway's biggest memory users (~40 KB each). With PSRAM (the
+N16R8 has 8 MB; Arduino IDE: *PSRAM: OPI PSRAM*) the firmware moves mbedTLS's allocations to PSRAM
+at boot; the web UI is a single file, so a browser needs only one TLS session; the cloud import
+and the tests run on a worker whose stack is in PSRAM where the core allows it. The **System**
+page's *Memory* block and the CLI command `mem` show internal RAM free / largest block / lowest
+since boot, PSRAM free, where mbedTLS allocates, and how much of each task's stack was never used.
+The log has a `mem ...` line at each boot step, around the NimBLE start and before each outgoing
+TLS call, and a warning when internal RAM is low.
 
 ## 9. The serial CLI
 
@@ -255,11 +360,19 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `wifi scan` / `wifi set <ssid> [password]` / `wifi forget` | Wi-Fi |
 | `wifi static <ip> <mask> <gw> [dns]` / `wifi dhcp` | addressing |
 | `hostname <name>` | mDNS `<name>.local` |
+| `net` | what the gateway has now and every network / time setting (section 8b) |
+| `net dns auto` / `net dns <dns1> [dns2]` | DNS from DHCP / manual (also with DHCP) |
+| `net ntp <s1> [s2] [s3]` / `net ntp interval <min>` / `net ntp sync` | NTP servers, interval, sync now |
+| `net tz <POSIX>\|<Area/City>\|list` | the time zone, e.g. `net tz Europe/Prague` |
+| `net fmt 24h\|12h [dmy\|mdy\|ymd]` | clock and date format |
+| `net txpower auto\|<dBm>` / `net powersave on\|off` / `net redirect on\|off` | radio, power save, the :80 redirect |
+| `net test dns <host>` / `net test tcp <host> <port>` / `net test https <url>` / `net test ntp` / `net ping [ip]` | network tests (`net test last` repeats the result) |
+| `mem` | internal RAM and PSRAM, the mbedTLS allocator, task stacks |
 | `password` | set the admin password (asked twice, echoed as `*`) |
 | `webinit` | re-open the first-run password page for 10 minutes |
 | `fingerprint` | the certificate's SHA-256 |
 | `pair` / `unpair` | show a pairing code / forget ZIGMon |
-| `time [unix]` | show or set the clock (UTC) |
+| `time [unix]` | show the clock (UTC and local) or set it (Unix seconds) |
 | `modules` | each module, its version and its entities |
 | `yeelock list` | the locks with battery and last result |
 | `yeelock add <name> <SN> <signkeyhex>` / `yeelock key <id> <hex>` / `yeelock del <id>` | manage locks |
@@ -272,6 +385,9 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `led pin <gpio>` | the LED's data pin: 48 or 38 on an S3 board, `-1` = none |
 | `led bright <1-255>` / `led color <name>` | brightness / the manual colour (and mode `manual`) |
 | `led test [colour]` | red, green, blue, white for 3 s (or one colour): is the pin right? |
+| `led red info\|on\|off\|status\|identify` | the second (plain GPIO) LED: its settings, its mode |
+| `led red pin <gpio> [low]` | its GPIO (`-1` = none); `low` = lit when the pin is LOW |
+| `led red test` / `led red find` | blink it for 3 s / blink every allowed GPIO for 2 s each to find it (section 8a) |
 | `identify [s]` | blink the LED white/cyan for s seconds (1-120, default 10) |
 | `log [error\|warn\|info\|debug]` | set the level, show recent lines |
 | `reboot` | restart |
@@ -297,15 +413,20 @@ and the certificate, then reboots as new. In ZIGMon, remove the gateway and pair
 | NimBLE compile errors (`getServices`, `getDevice`...) | An old firmware (1.0.0) with NimBLE-Arduino 2.x: use this firmware, which takes 1.4.x and 2.x. |
 | `httpd_req_async_handler_begin` not declared | Very old core (ESP-IDF < 5.1): add `#define GW_HTTPD_ASYNC 0` at the top of `gw_config.h`; ZIGMon then polls instead of long polling. |
 | `esp_crt_bundle.h` not found / `esp_crt_bundle_attach` undefined | The core lacks the certificate bundle: `#define GW_YEELOCK_CLOUD 0` in `yeelock_cloud.h` (the manual and yeehack ways remain). |
+| Log: `mbedtls_ssl_setup returned -0x7F00`, `ESP_ERR_MBEDTLS_SSL_SETUP_FAILED`, `httpd_accept_conn: session creation failed`, or the cloud import "ran out of memory for the TLS session" | Internal RAM is exhausted (-0x7F00 = `MBEDTLS_ERR_SSL_ALLOC_FAILED`). Check that PSRAM is enabled (*Tools > PSRAM: OPI PSRAM* on an N16R8; the boot line says "PSRAM found"), then `mem`: "mbedTLS PSRAM first" means TLS uses PSRAM. Close other browser tabs on the gateway, turn off the :80 redirect (`net redirect off`). The cloud import retries once after closing the web sessions. |
 | Browser says 431 / "header too large" | Too many cookies for the gateway's address: open it by IP or in a private window. |
 | Web UI "set the admin password first" | No password and the 10-minute window passed: `password` or `webinit` in the CLI. |
 | Lock "not found" | Out of range or wrong S/N; wake the lock (touch it) and *Scan*. BLE range through a drawer is ~5 m. |
 | "could not connect" | The Yeelock app on a phone holds the connection: close it. |
 | "Wrong sign key" | The key does not belong to this lock (or the lock was re-added to an account, which changes the key): import it again. |
-| "the gateway's clock is not set" | No NTP: pair ZIGMon (it sets the time), or *Use this browser's time*. |
+| "the gateway's clock is not set" | No NTP: pair ZIGMon (it sets the time), or *Use this browser's time*. *Network > Network tests > NTP* (`net test ntp`) shows whether UDP 123 gets through; try another NTP server. |
+| Cloud import: "does not resolve" / "no connection" / "certificate" | *Network > Network tests*: DNS, TCP 443, then HTTPS for `api.yeeloc.com`. A DNS failure: set manual DNS (e.g. 1.1.1.1). Certificate flags "not yet valid / expired": the clock (NTP test). |
+| Network settings came back after a minute | Safe apply: the gateway was not connected with the new ones within 60 s (wrong router, mask or DNS?); the previous ones returned. |
 | ZIGMon: "certificate changed" | The gateway was factory-reset (new certificate): re-pair in ZIGMon and compare the new fingerprint. |
 | Pairing "locked" | Five wrong codes: wait 15 minutes. |
 | The RGB LED stays dark | That is the default (mode `off`). If `led test` shows nothing either, the LED is on the other pin: `led pin 38` (or `48`), then `led test` again (section 8a). |
+| The red LED is always on and nothing turns it off | It is the board's power LED, wired to 3V3: no GPIO switches it. `led red find` (or *Find the pin*) blinks every allowed GPIO; if none of them blinks the red LED, that is the answer (section 8a). |
+| The second LED is lit when it should be dark, and dark when lit | It is wired active-low: `led red pin <gpio> low`, or tick *Active low* and save. |
 | The RGB LED is lit at power-up | Only for the first moment: the firmware writes it dark first thing. If it stays lit, `led pin` names another pin than the LED's: set the right one. |
 
 ## 12. Security notes
@@ -422,14 +543,22 @@ verification, the pairing proof and gate, PBKDF2, Yeelock packets and notificati
 the cloud request's form encoding, the CLI tokenizer and line editor, the replay ring, the
 event ring, sessions and the login throttle; the Status LED's pin rules, brightness, status
 signals, identify timing and save debounce, and its rgbLedWrite/neopixelWrite layer against
-recording stubs) against a vendored SHA-256/SHA-1, asserting the
+recording stubs; the second LED's pin rules, modes and blink patterns, the pin finder's steps and
+its GPIO writes, active-high and active-low; the network, time and format settings: addresses, masks, DNS, host names, URLs,
+NTP lists, POSIX time zones and every preset, date/time formats, TX power, TLS error texts, and
+the safe-apply timer) against a vendored SHA-256/SHA-1, asserting the
 vectors of `PROTOCOL.md` section 7; then it syntax-checks every source file for the S3, the
 ESP32 and the C3 against the stub headers in `tests/stubs/` (Arduino core 3.x, ESP-IDF 5,
-mbedTLS 3, NimBLE-Arduino 1.4 and 2.x, ArduinoJson 7); then it checks that `web_assets.h` is current and
-that the served JavaScript parses.
+mbedTLS 3, NimBLE-Arduino 1.4 and 2.x, ArduinoJson 7), also with a core whose mbedTLS cannot
+move to PSRAM and without PSRAM task stacks; then it checks that `web_assets.h` is current, that
+the page carries exactly one inline script whose SHA-256 is in its CSP, and that the script
+parses. The web UI is served as one file: `tools/esp32-embed-web.py` inlines `app.css` and
+`app.js` into `index.html`. `webmock.py` with `WEB_DIR=<unpacked dir>` (from
+`tests/unpack_assets.py`) serves exactly those bytes with the firmware's CSP.
 
 Source map: `core_*` is the core (config, net, crypto, cert, https, auth, pairing, events, CLI,
-log, jobs, BLE task, registry, signal), `api_*` the request handlers, `mod_*` the modules,
+log, jobs, BLE task, registry, signal; 1.0.2: `netcfg` the portable settings checks, `settings`
+the JSON sections, `nettest` the network tests, `worker` the network worker, `memdiag` memory), `api_*` the request handlers, `mod_*` the modules,
 `yeelock_*` the Yeelock protocol, `led_*` the Status LED's logic and its write layer, `web/` the
 web UI.
 

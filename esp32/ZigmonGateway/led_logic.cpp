@@ -159,5 +159,84 @@ Rgb render(const View& v, const Identify& id, const StatusIn& in, uint32_t nowMs
   }
 }
 
+// ---- the second LED --------------------------------------------------------------------------------------
+static const char* const kModes2[N_MODES2] = {"off", "on", "status", "identify"};
+const char* mode2Name(int m) { return m >= 0 && m < N_MODES2 ? kModes2[m] : "off"; }
+int parseMode2(const char* s) {
+  for (int i = 0; s && i < N_MODES2; i++)
+    if (strcmp(s, kModes2[i]) == 0) return i;
+  return -1;
+}
+
+const char* pin2Problem(int pin, Target t, int rgbPin) {
+  const char* why = pinProblem(pin, t, -1);
+  if (why) return why;
+  if (pin >= 0 && pin == rgbPin) return "the RGB LED's pin";
+  return nullptr;
+}
+
+static bool blink(uint32_t nowMs, uint32_t periodMs, uint32_t onMs) { return nowMs % periodMs < onMs; }
+
+bool signalLit(Signal s, uint32_t nowMs) {
+  switch (s) {
+    case S_HTTPS_DOWN:
+    case S_JOB_FAILED: return blink(nowMs, 300, 150);
+    case S_PAIRING: return blink(nowMs, 1000, 500);
+    case S_WIFI_CONNECTING: return blink(nowMs, 2000, 1000);
+    case S_BLE_BUSY: return blink(nowMs, 600, 60);
+    case S_NOT_PAIRED: return blink(nowMs, 3000, 100);
+    case S_PAIRED_QUIET: return !blink(nowMs, 4000, 150);
+    case S_PAIRED_OK: return true;
+  }
+  return false;
+}
+
+bool identifyLit(const Identify& id, uint32_t nowMs) {
+  // white/cyan halves of the RGB blink: lit on the white half
+  return id.active(nowMs) && id.colour(nowMs) == kFull[C_WHITE];
+}
+
+bool testLit(uint32_t sinceMs) { return sinceMs < TEST2_MS && sinceMs % 400 < 200; }
+
+bool render2(uint8_t mode2, const Identify& id, const StatusIn& in, uint32_t nowMs) {
+  if (mode2 == M2_OFF) return false;
+  if (id.active(nowMs)) return identifyLit(id, nowMs);
+  switch (mode2) {
+    case M2_ON: return true;
+    case M2_STATUS: return signalLit(statusSignal(in), nowMs);
+    default: return false;  // identify: dark until identify runs
+  }
+}
+
+// ---- the pin finder ----------------------------------------------------------------------------------------
+bool PinFinder::start(uint32_t nowMs, Target t, int rgbPin) {
+  n_ = 0;
+  for (int p = 0; p < 64 && n_ < MAX_PINS; p++)
+    if (!pin2Problem(p, t, rgbPin)) pins_[n_++] = (int8_t)p;
+  on_ = n_ > 0;
+  start_ = nowMs;
+  return on_;
+}
+
+int PinFinder::at(uint32_t nowMs) const {
+  if (!on_) return -1;
+  uint32_t i = (nowMs - start_) / STEP_MS;
+  return i >= (uint32_t)n_ ? -1 : (int)i;
+}
+
+int PinFinder::step(uint32_t nowMs) {
+  int i = at(nowMs);
+  if (i < 0) on_ = false;
+  return i;
+}
+
+bool PinFinder::high(uint32_t nowMs) const { return on_ && ((nowMs - start_) % STEP_MS) / HALF_MS % 2 == 0; }
+
+uint32_t PinFinder::leftMs(uint32_t nowMs) const {
+  if (!on_) return 0;
+  uint32_t total = (uint32_t)n_ * STEP_MS, el = nowMs - start_;
+  return el >= total ? 0 : total - el;
+}
+
 }  // namespace led
 }  // namespace gw

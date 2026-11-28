@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway firmware 1.0.1 (protocol v1): see esp32/README.md and esp32/PROTOCOL.md.
+// ZIGMon ESP32 Gateway firmware 1.0.2 (protocol v1): see esp32/README.md and esp32/PROTOCOL.md.
 //
 // An ESP32 on your Wi-Fi that ZIGMon pairs with, detects and controls. Its features are
 // modules: Yeelock (Xiaomi Yeelock BLE locks, several per gateway) and the Status LED (the
@@ -24,10 +24,12 @@
 #include "core_https.h"
 #include "core_log.h"
 #include "core_mem.h"
+#include "core_memdiag.h"
 #include "core_net.h"
 #include "core_registry.h"
 #include "core_signal.h"
 #include "core_sys.h"
+#include "core_worker.h"
 #include "gw_config.h"
 
 // ---- Modules: one line each. Adding a module = its mod_<id>.cpp + one line here. -----------
@@ -45,6 +47,9 @@ static void registerModules() {
 void setup() {
   // Before anything else: some boards light their RGB LED at power-up; it must not stay lit.
   gw::ledEarlyOff();
+  // (1.0.2) Before any TLS: mbedTLS allocates in PSRAM (when the core and the board allow it),
+  // so the web server's and the cloud import's TLS sessions don't exhaust internal RAM.
+  gw::mem::begin();
 
   Serial.begin(115200);
   // USB CDC (native USB on the S3/C3) needs a moment for the host to open the port.
@@ -56,16 +61,21 @@ void setup() {
   Serial.println();
   Serial.printf("ZIGMon Gateway %s on %s (%s)\n", GW_FW_VERSION, gw::chipModel(),
                 gw::havePsram() ? "PSRAM found" : "no PSRAM");
+  LOGI("mem", "mbedTLS allocations: %s", gw::mem::tlsAllocator());
+  gw::mem::log("boot", "at start");
 
   gw::config::begin();
   gw::log::setLevel((gw::log::Level)gw::config::logLevel());
   gw::events::begin();
   gw::auth::begin();
+  gw::worker::begin();        // the network worker (cloud import, network tests)
 
   registerModules();
-  gw::registry::beginAll();   // modules load their NVS settings; Yeelock starts BLE
+  gw::registry::beginAll();   // modules load their NVS settings; the BLE task waits for a job
+  gw::mem::log("boot", "after the modules");
 
   gw::net::begin();           // Wi-Fi up (lwIP is needed by the servers)
+  gw::mem::log("boot", "after Wi-Fi");
   if (!gw::cert::ensure()) {
     LOGE("boot", "no TLS certificate: the web UI and the ZIGMon API are off");
   } else if (!gw::https::begin()) {
@@ -75,6 +85,8 @@ void setup() {
   }
   LOGI("boot", "id %s, hostname %s.local, cert %.16s...", gw::gatewayId(), gw::config::net().hostname,
        gw::cert::fingerprint());
+  gw::mem::log("boot", "after the HTTPS server");
+  gw::mem::selfCheck("at boot");   // warns in the log and on the System page
   if (!gw::auth::passwordSet())
     LOGW("boot", "no admin password yet: run `password` here (or use the first-run page for 10 min)");
   gw::cli::begin();

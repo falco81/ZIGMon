@@ -127,5 +127,66 @@ struct View {
 // Identify wins; then the mode: off = dark, manual = its colour, status = the signal.
 Rgb render(const View& v, const Identify& id, const StatusIn& in, uint32_t nowMs);
 
+// ---- the second LED: a plain GPIO LED (1.0.2) ------------------------------------------------------
+// Many boards have a single-colour LED besides the RGB one. On the ESP32-S3-DevKitC-1 and most
+// N16R8 clones the red one is the POWER LED, wired to 3V3: no GPIO switches it. Some clones put a
+// user LED on a GPIO (often 2, sometimes 21). This output drives such a LED, active-high or low.
+enum Mode2 : uint8_t { M2_OFF = 0, M2_ON = 1, M2_STATUS = 2, M2_IDENTIFY = 3 };
+static const int N_MODES2 = 4;
+const char* mode2Name(int m);          // "off" | "on" | "status" | "identify"
+int parseMode2(const char* s);         // -1 if unknown
+
+// nullptr when `pin` may drive the second LED, else why not: the same rules as pinProblem()
+// (no board-pin exception: that pin is the RGB LED's), and never the RGB LED's own pin.
+const char* pin2Problem(int pin, Target t, int rgbPin);
+
+// Whether the plain LED is lit for a status signal at nowMs. One LED, no colour, so patterns:
+//   error (HTTPS down, a job failed)  fast blink, 150 ms on / 150 ms off
+//   pairing code open                 blink, 500 / 500
+//   Wi-Fi connecting                  slow blink, 1 s / 1 s
+//   a BLE job running                 a 60 ms flash every 600 ms
+//   not paired                        a 100 ms blip every 3 s
+//   paired, ZIGMon quiet              on, with a 150 ms dip every 4 s
+//   paired, ZIGMon talking            on
+bool signalLit(Signal s, uint32_t nowMs);
+
+// Identify blinks it 250 ms on / 250 ms off.
+bool identifyLit(const Identify& id, uint32_t nowMs);
+
+// What the second LED shows. off: dark, always (even during identify); on: lit; status: the
+// signal; identify: dark except while identify runs. Identify wins over on and status too.
+// A test blink (TEST2_MS, 200 ms on / 200 ms off) wins over everything but the pin finder.
+static const uint32_t TEST2_MS = 3000;
+bool render2(uint8_t mode2, const Identify& id, const StatusIn& in, uint32_t nowMs);
+bool testLit(uint32_t sinceMs);        // the test blink, sinceMs after it started
+
+// ---- the pin finder ------------------------------------------------------------------------------------
+// `led red find` and the web UI's "Find the pin": every GPIO the second LED may use (pin2Problem()
+// says nullptr), one after the other, each blinked for STEP_MS (250 ms high, 250 ms low, so either
+// polarity blinks), so the user sees which one drives the LED. Nothing is changed until they set it.
+class PinFinder {
+ public:
+  static const uint32_t STEP_MS = 2000, HALF_MS = 250;
+  static const int MAX_PINS = 64;
+  // Fills the candidates; false (and inactive) when there are none.
+  bool start(uint32_t nowMs, Target t, int rgbPin);
+  void stop() { on_ = false; }
+  // The step at nowMs: the index of the candidate being tried, or -1 once all were tried (it
+  // then turns inactive). Call it from the loop; compare with the last index to see a change.
+  int step(uint32_t nowMs);
+  int at(uint32_t nowMs) const;        // the same index, without ending it (-1 when inactive or over)
+  bool active() const { return on_; }
+  int pinAt(int i) const { return i >= 0 && i < n_ ? pins_[i] : -1; }
+  int count() const { return n_; }
+  bool high(uint32_t nowMs) const;     // the level to drive the current pin to
+  uint32_t leftMs(uint32_t nowMs) const;
+
+ private:
+  bool on_ = false;
+  uint32_t start_ = 0;
+  int n_ = 0;
+  int8_t pins_[MAX_PINS];
+};
+
 }  // namespace led
 }  // namespace gw

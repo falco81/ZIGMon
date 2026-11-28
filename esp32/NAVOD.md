@@ -4,7 +4,7 @@ ESP32 ve vaší Wi-Fi, které se spáruje se ZIGMonem; ZIGMon zjistí, co umí, 
 Funkce jsou **moduly**; první je **Yeelock** – otevírá zámky šuplíků a skříněk Xiaomi Yeelock
 přes Bluetooth LE, více zámků na jedno ESP. Druhý je **Status LED**: RGB LED na desce – ve
 výchozím stavu zhasnutá, volitelně stavová signalizace nebo barva ze ZIGMonu, a **Identify** pro
-nalezení desky (kap. 8a). Firmware **1.0.1**.
+nalezení desky (kap. 8a). Firmware **1.0.2**: síť, čas a testy sítě (kap. 8b).
 
 - **Bezpečně:** jen HTTPS s certifikátem, který si ESP vyrobí samo (ZIGMon si ověří a zapamatuje
   jeho otisk); každý požadavek ZIGMonu i každá odpověď jsou podepsané (HMAC-SHA256, bez
@@ -92,7 +92,8 @@ zgw> status
 
 Název sítě s mezerami dejte do uvozovek. Heslo se při psaní zobrazuje jako `*` a nikdy se
 nevypisuje. `status` ukáže IP adresu a jméno `zigmon-gw-xxxxxx.local`. Pevná adresa:
-`wifi static 192.168.1.50 255.255.255.0 192.168.1.1 [dns]`; zpět na DHCP: `wifi dhcp`.
+`wifi static 192.168.1.50 255.255.255.0 192.168.1.1 [dns]`; zpět na DHCP: `wifi dhcp`. DNS, NTP,
+časové pásmo a další: kap. 8b.
 
 ## 5. Heslo správce
 
@@ -115,9 +116,12 @@ nebo na úvodní stránce webu, která je otevřená jen **10 minut po startu** 
    prohlížeči (klik na varování / zámek > certifikát). Shodují-li se, přijměte.
 3. Přihlaste se. Po 5 chybných heslech je přihlášení zablokované 60 s, pak dvojnásobně až na hodinu.
 
-Stránky: **Přehled** (Wi-Fi, čas, ZIGMon, moduly, poslední akce), **Wi-Fi** (hledání sítí,
-pevná IP), **ZIGMon** (párování, otisk, zrušení), stránka každého **modulu** a **Systém**
-(jména, heslo, log, restart, tovární nastavení).
+Stránky: **Přehled** (Wi-Fi, čas, ZIGMon, moduly, poslední akce), **Wi-Fi** (hledání sítí),
+**Network** (adresa, DNS, hostname, rádio, čas, testy sítě: kap. 8b), **ZIGMon** (párování,
+otisk, zrušení), stránka každého **modulu** a **Systém** (paměť, jména, heslo, log, restart,
+tovární nastavení). Rozložení využije i široký monitor (až 1400 px, na střed) a na telefonu je
+v jednom sloupci. Na stránce modulu má každá entita ovládání podle svého typu: volbu pro
+`select`, jezdec pro `number`, přepínač pro `switch`.
 
 ## 7. Přidání zámků
 
@@ -208,10 +212,14 @@ zgw> led pin 38
 zgw> led test
 ```
 
-nebo na webu *Modules > Status LED > GPIO* (vyberte *Test colour* a uložte – barva se na 3 s
-ukáže). `-1` znamená bez LED. Piny, které deska potřebuje na něco jiného, brána odmítne:
+nebo na webu na stránce *Status LED*: v kartě Status LED zadejte *GPIO* a dejte *Save pin*
+(LED se na 3 s rozsvítí bíle); *Test (3 s)* ukáže znovu aktuální barvu. `-1` znamená bez LED. Piny, které deska potřebuje na něco jiného, brána odmítne:
 strapping piny, piny flash a PSRAM (na N16R8 patří GPIO 35–37 oktální PSRAM) a piny USB/sériové
 konzole.
+
+**Na stránce Status LED webového rozhraní** má RGB LED jednu kartu: režim (Off / Status /
+Manual), barvy jako kolečka (volba barvy přepne na Manual), jezdec jasu, její GPIO, *Identify*
+a *Test*. Změny platí hned.
 
 **V ZIGMonu** má karta brány (Přehled i *Nastavení > Zařízení > ESP32 brány*) blok **Status
 LED**: režim (Off / Status / Manual), jezdec jasu, barvy v ručním režimu a **Identify**. Entity
@@ -221,7 +229,103 @@ modulu se navíc ukážou jako každé jiné zařízení: `led.status` (vypína�
 **Identifikace (Identify)** rozbliká LED jasně bíle/azurově na 10 sekund (lze 1–120), pak LED
 ukazuje zase to, co předtím – abyste poznali, která deska je která. Ze ZIGMonu (tlačítko
 Identify nebo `Hala.identify(10)` ve skriptu; ZIGMon to zapíše do událostí), z webu (*System >
-Identify (blink the LED)*) nebo z konzole (`identify [s]`). Funguje v každém režimu, i v `off`.
+Identify*, nebo *Identify* na stránce Status LED) nebo z konzole (`identify [s]`). Funguje
+v každém režimu, i v `off`.
+
+### Druhá LED (obyčejná LED na GPIO, 1.0.2)
+
+Mnoho desek má ještě druhou, jednobarevnou LED, většinou červenou. **Nejčastěji ji ovládat
+nejde:** na ESP32-S3-DevKitC-1 a většině klonů N16R8 je červená LED **kontrolka napájení**,
+zapojená přímo na 3V3 a svítí vždy, když má deska napájení; žádný GPIO na ni nevede, takže ji
+žádný firmware nezhasne. Červená LED, která bliká při přenosu dat po sériové lince, je kontrolka
+UART TX/RX – ani ta se ovládat nedá. Některé klony ale mají uživatelskou LED na GPIO (často
+**GPIO 2**, někdy 21).
+
+Modul Status LED umí takovou LED řídit jako druhý výstup. **Ve výchozím stavu je vypnutá a bez
+pinu.** Zda ji vaše deska má, zjistí **hledání pinu**:
+
+```
+zgw> led red find
+Blinking 24 GPIOs one by one, 2 s each (about 48 s); watch the LED. `led red find` again stops.
+Skipped: strapping, flash/PSRAM, USB and console pins, and the RGB LED's pin.
+GPIO  1  (1 of 24) blinking...
+GPIO  2  (2 of 24) blinking...
+...
+done. If one blinked, set it: led red pin <gpio> (add `low` if it lit when LOW).
+If none lit it, the red LED is the power LED and cannot be switched.
+```
+
+nebo na webu tlačítko *Find the pin* v kartě *Second LED (GPIO)*, které průběžně ukazuje, který
+GPIO se právě zkouší. Každý povolený GPIO bliká 2 s (střídavě HIGH a LOW, takže blikne při
+jakémkoli zapojení) a pak se uvolní. Přeskočí piny, které deska potřebuje (strapping, flash/PSRAM,
+USB a konzole), i pin RGB LED. Když červená LED blikla, poznamenejte si GPIO, který byl v tu
+chvíli vidět, a nastavte ho:
+
+```
+zgw> led red pin 2          (přidejte `low`, když je LED zapojená z 3V3 na pin: svítí při LOW)
+zgw> led red test           (3 s blikání)
+zgw> led red status
+```
+
+Režimy: `off` (nesvítí nikdy), `on`, `status` (pomalé blikání: připojování k Wi-Fi; krátký
+záblesk: úloha BLE; rychlé blikání: chyba, např. selhaná úloha nebo nefunkční HTTPS; mrknutí
+každé 3 s: nespárováno; trvale: spárováno a ZIGMon s bránou mluví) a `identify` (nesvítí, bliká
+jen při Identifikaci). Identifikace ji rozbliká v každém režimu kromě `off`. Webová karta umí
+totéž: přepínač zapnuto/vypnuto, režim, GPIO s *Active low*, *Test (3 s)* a *Find the pin*.
+ZIGMon ji vidí jako `led.red` (vypínač) a `led.red_mode` (výběr). Pin se ukládá do NVS
+s ostatním nastavením LED.
+
+## 8b. Síť, čas a testy sítě (1.0.2)
+
+Vše je na stránce **Network** webového rozhraní a v konzoli (`net`); ukládá se do NVS.
+
+**Adresa a DNS.** DHCP nebo pevná adresa (IP, maska, router). DNS *automaticky* (co přidělí DHCP;
+u pevné adresy router) nebo *ručně* DNS 1 a volitelně DNS 2; ruční DNS funguje i s DHCP a
+nahradí servery z DHCP. Kontroly (souvislá maska /8–/30, router ve stejné podsíti, ne adresa
+sítě ani broadcast, unicast DNS) jsou stejné na webu i v konzoli.
+
+**Bezpečné použití (safe apply).** Změna Wi-Fi sítě, adresy, DNS nebo vysílacího výkonu se
+*zkusí*: brána se s ní znovu připojí a uloží ji, až když je opět připojená. Když se do
+**60 sekund** nepřipojí, vrátí se sama k předchozímu nastavení (v NVS nebylo přepsáno, takže ho
+vrátí i restart). Web ukazuje „Reverting in N s unless the gateway is reachable“ a u nové pevné
+adresy i odkaz na ni. Během zkoušky čekají ostatní změny sítě. Když brána před změnou připojená
+nebyla (první nastavení), změna se rovnou uloží.
+
+**Jméno a rádio.** Hostname (`<jméno>.local`), vysílací výkon Wi-Fi (automaticky = maximum, nebo
+19,5 až 2 dBm), úsporný režim Wi-Fi a přesměrování HTTP na portu 80 (vypnuto = na :80 neběží nic,
+což uvolní i jeho paměť). Úsporný režim **vypnutý** platí jen do první úlohy BLE: Wi-Fi a BLE na
+jednom rádiu potřebují modem sleep, takže ho brána se startem NimBLE zapne (do restartu).
+
+**Čas.** Až tři NTP servery (jména nebo IPv4 adresy; výchozí `pool.ntp.org`,
+`time.cloudflare.com`, `time.google.com`), interval synchronizace (5–1440 minut, výchozí 60) a
+**Sync now**. Časové pásmo je řetězec POSIX TZ ze seznamu běžných pásem nebo vlastní
+(Europe/Prague, výchozí, je `CET-1CEST,M3.5.0,M10.5.0/3`: posun se píše *západně* od UTC, pak
+pravidla letního času). Formát data (DMY `28.11.2026`, MDY `11/28/2026`, YMD `2026-11-28`) a
+12/24hodinový čas platí pro web, konzoli i řádky logu (ty po nastavení hodin ukazují místní čas,
+předtím dobu od startu). Uvnitř zůstávají všechny časy v UTC (Unix sekundy): podpisy, Yeelock
+ani ZIGMon pásmo neovlivní.
+
+**Testy sítě.** Běží na bráně, po jednom, každý s časovým limitem, a ukážou výsledek:
+
+| Test | Konzole | Ukáže |
+|---|---|---|
+| DNS | `net test dns <host>` | adresy, použité DNS servery, čas (8 s) |
+| TCP | `net test tcp <host> <port>` | spojeno / odmítnuto / bez odpovědi (5 s) |
+| HTTPS | `net test https <url>` | ověřený GET (balík certifikátů ESP-IDF): stav HTTP, nebo název chyby esp_tls, kód mbedTLS a příznaky ověření certifikátu slovy a volnou RAM (12 s) |
+| NTP | `net test ntp` (= `net ntp sync`) | synchronizováno nebo ne, korekce (10 s) |
+| Ping | `net ping [ip]` | ICMP echo 4× na router (nebo adresu): odpovědi, min/prům/max |
+
+Samotné `net` ukáže, co brána právě má (IP, maska, router, DNS, RSSI, kanál, BSSID), a všechna
+nastavení. Výchozí testovaný host: `api.yeeloc.com`, cloud Yeelock.
+
+**Paměť.** Největší spotřebou paměti jsou relace TLS (~40 KB každá). S PSRAM (N16R8 má 8 MB;
+Arduino IDE: *PSRAM: OPI PSRAM*) firmware při startu přesune alokace mbedTLS do PSRAM; web je
+jediný soubor, takže prohlížeči stačí jedna relace TLS; import z cloudu a testy běží na pracovní
+úloze se zásobníkem v PSRAM, kde to jádro dovolí. Blok *Memory* na stránce **System** a příkaz
+`mem` ukážou volnou interní RAM / největší blok / minimum od startu, volnou PSRAM, kam alokuje
+mbedTLS a kolik zásobníku jednotlivých úloh zůstalo nevyužito. Log má řádek `mem ...` u každého
+kroku startu, kolem startu NimBLE a před každým odchozím TLS spojením, a varování při nedostatku
+interní RAM.
 
 ## 9. Sériová konzole (CLI)
 
@@ -235,11 +339,19 @@ Identify (blink the LED)*) nebo z konzole (`identify [s]`). Funguje v každém r
 | `wifi scan` / `wifi set <ssid> [heslo]` / `wifi forget` | Wi-Fi |
 | `wifi static <ip> <maska> <brána> [dns]` / `wifi dhcp` | adresa |
 | `hostname <jméno>` | mDNS `<jméno>.local` |
+| `net` | co brána právě má a všechna nastavení sítě a času (kap. 8b) |
+| `net dns auto` / `net dns <dns1> [dns2]` | DNS z DHCP / ručně (i s DHCP) |
+| `net ntp <s1> [s2] [s3]` / `net ntp interval <min>` / `net ntp sync` | NTP servery, interval, synchronizovat hned |
+| `net tz <POSIX>\|<Oblast/Město>\|list` | časové pásmo, např. `net tz Europe/Prague` |
+| `net fmt 24h\|12h [dmy\|mdy\|ymd]` | formát času a data |
+| `net txpower auto\|<dBm>` / `net powersave on\|off` / `net redirect on\|off` | rádio, úsporný režim, přesměrování :80 |
+| `net test dns <host>` / `net test tcp <host> <port>` / `net test https <url>` / `net test ntp` / `net ping [ip]` | testy sítě (`net test last` zopakuje výsledek) |
+| `mem` | interní RAM a PSRAM, alokátor mbedTLS, zásobníky úloh |
 | `password` | heslo správce (dvakrát, zobrazuje `*`) |
 | `webinit` | znovu otevře úvodní stránku hesla na 10 minut |
 | `fingerprint` | otisk certifikátu SHA-256 |
 | `pair` / `unpair` | kód pro párování / zapomenout ZIGMon |
-| `time [unix]` | ukáže nebo nastaví čas (UTC) |
+| `time [unix]` | ukáže čas (UTC a místní) nebo ho nastaví (Unix sekundy) |
 | `modules` | moduly, verze, entity |
 | `yeelock list` | zámky s baterií a posledním výsledkem |
 | `yeelock add <jméno> <SN> <klíč>` / `yeelock key <id> <klíč>` / `yeelock del <id>` | správa zámků |
@@ -252,6 +364,9 @@ Identify (blink the LED)*) nebo z konzole (`identify [s]`). Funguje v každém r
 | `led pin <gpio>` | datový pin LED: na desce S3 48 nebo 38, `-1` = bez LED |
 | `led bright <1-255>` / `led color <barva>` | jas / ruční barva (a režim `manual`) |
 | `led test [barva]` | 3 s červená, zelená, modrá, bílá (nebo jedna barva): je pin správně? |
+| `led red info\|on\|off\|status\|identify` | druhá LED (obyčejná, na GPIO): nastavení, režim |
+| `led red pin <gpio> [low]` | její GPIO (`-1` = žádná); `low` = svítí, když je pin LOW |
+| `led red test` / `led red find` | 3 s blikání / rozbliká postupně každý povolený GPIO na 2 s, aby se LED našla (kap. 8a) |
 | `identify [s]` | rozbliká LED bíle/azurově na s sekund (1–120, výchozí 10) |
 | `log [error\|warn\|info\|debug]` | úroveň logu, poslední řádky |
 | `reboot` | restart |
@@ -277,14 +392,19 @@ restartuje se jako nová. V ZIGMonu bránu odeberte a spárujte znovu.
 | Chyby kompilace NimBLE (`getServices`, `getDevice`…) | Starý firmware 1.0.0 s NimBLE-Arduino 2.x – použijte tento firmware, umí 1.4.x i 2.x. |
 | `httpd_req_async_handler_begin` neznámé | Velmi staré jádro: na začátek `gw_config.h` `#define GW_HTTPD_ASYNC 0`. |
 | `esp_crt_bundle.h` chybí | Jádro bez balíku certifikátů: `#define GW_YEELOCK_CLOUD 0` v `yeelock_cloud.h` (ruční cesta zůstane). |
+| Log: `mbedtls_ssl_setup returned -0x7F00`, `ESP_ERR_MBEDTLS_SSL_SETUP_FAILED`, `httpd_accept_conn: session creation failed`, nebo import z cloudu „ran out of memory for the TLS session“ | Došla interní RAM (-0x7F00 = `MBEDTLS_ERR_SSL_ALLOC_FAILED`). Zkontrolujte zapnutou PSRAM (*Tools > PSRAM: OPI PSRAM* u N16R8; řádek po startu říká „PSRAM found“), pak `mem`: „mbedTLS PSRAM first“ znamená, že TLS používá PSRAM. Zavřete další záložky s bránou, vypněte přesměrování :80 (`net redirect off`). Import z cloudu to po zavření webových relací jednou zkusí znovu. |
 | Prohlížeč hlásí 431 | Moc cookies pro adresu brány: otevřete ji přes IP nebo v anonymním okně. |
 | Web chce nejdřív heslo | 10 minut uplynulo: `password` nebo `webinit` v konzoli. |
 | Zámek „not found“ | Mimo dosah nebo špatné S/N; probuďte zámek dotykem a dejte *Hledat*. |
 | „could not connect“ | K zámku je připojený telefon s aplikací Yeelock – zavřete ji. |
 | „Wrong sign key“ | Klíč nepatří k zámku (nebo byl zámek znovu přidán do účtu a klíč se změnil): naimportujte ho znovu. |
-| „clock is not set“ | Bez NTP: spárujte ZIGMon (nastaví čas) nebo *Use this browser's time*. |
+| „clock is not set“ | Bez NTP: spárujte ZIGMon (nastaví čas) nebo *Use this browser's time*. *Network > Network tests > NTP* (`net test ntp`) ukáže, zda projde UDP 123; zkuste jiný NTP server. |
+| Import z cloudu: „does not resolve“ / „no connection“ / „certificate“ | *Network > Network tests*: DNS, TCP 443, pak HTTPS pro `api.yeeloc.com`. Selže DNS: nastavte ruční DNS (např. 1.1.1.1). Příznaky certifikátu „not yet valid / expired“: hodiny (test NTP). |
+| Nastavení sítě se po minutě vrátilo | Safe apply: brána se s novým nastavením do 60 s nepřipojila (špatný router, maska, DNS?); vrátilo se předchozí. |
 | ZIGMon hlásí změněný certifikát | Brána prošla továrním nastavením: spárujte znovu a porovnejte nový otisk. |
 | RGB LED nesvítí | To je výchozí stav (režim `off`). Když nic neukáže ani `led test`, je LED na druhém pinu: `led pin 38` (nebo `48`) a znovu `led test` (kap. 8a). |
+| Červená LED svítí pořád a nic ji nezhasne | Je to kontrolka napájení desky, zapojená na 3V3: žádný GPIO ji neovládá. `led red find` (nebo *Find the pin*) rozbliká každý povolený GPIO; když žádný z nich červenou LED nerozbliká, máte odpověď (kap. 8a). |
+| Druhá LED svítí, když nemá, a naopak | Je zapojená obráceně (active-low): `led red pin <gpio> low`, nebo zaškrtněte *Active low* a uložte. |
 | RGB LED po zapnutí svítí | Jen první okamžik – firmware ji hned zhasne. Když svítí dál, `led pin` ukazuje jiný pin než LED: nastavte správný. |
 
 ## 12. Bezpečnost

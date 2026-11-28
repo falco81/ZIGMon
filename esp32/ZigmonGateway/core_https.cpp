@@ -9,6 +9,7 @@
 #include "core_cert.h"
 #include "core_config.h"
 #include "core_log.h"
+#include "core_memdiag.h"
 #include "core_proto.h"
 #include "core_sys.h"
 #include "core_util.h"
@@ -91,10 +92,13 @@ esp_err_t send(httpd_req_t* req, Response& r) {
   httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
   httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer");
   httpd_resp_set_hdr(req, "Cache-Control", r.cacheControl);
+  // (1.0.2) Say it: the whole UI then comes over this one TLS session.
+  httpd_resp_set_hdr(req, "Connection", "keep-alive");
   if (r.html) {
     httpd_resp_set_hdr(req, "Content-Security-Policy",
-                       "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-                       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+                       r.csp ? r.csp
+                             : "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                               "frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   } else {
     httpd_resp_set_hdr(req, "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
   }
@@ -168,25 +172,52 @@ bool begin() {
   conf.httpd.recv_wait_timeout = 10;
   conf.httpd.send_wait_timeout = 10;
   conf.httpd.ctrl_port = 32768;
+  mem::log("https", "before the HTTPS server");
   esp_err_t e = httpd_ssl_start(&g_https, &conf);
   if (e != ESP_OK) {
     LOGE("https", "server start failed: %s", esp_err_to_name(e));
     return false;
   }
   registerAll(g_https, onRequest, true);
-  LOGI("https", "listening on :%d", GW_HTTPS_PORT);
-
-  httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
-  hc.server_port = GW_HTTP_REDIRECT_PORT;
-  hc.ctrl_port = 32769;                    // must differ from the HTTPS server's
-  hc.uri_match_fn = httpd_uri_match_wildcard;
-  hc.max_open_sockets = 2;
-  hc.max_uri_handlers = 2;
-  hc.stack_size = 4096;
-  hc.lru_purge_enable = true;
-  if (httpd_start(&g_http, &hc) == ESP_OK) registerAll(g_http, onRedirect, false);
-  else LOGW("http", "redirect server on :80 not started");
+  LOGI("https", "listening on :%d (at most %d sessions)", GW_HTTPS_PORT, GW_HTTPD_MAX_SOCKETS);
+  applyRedirect();
   return true;
+}
+
+void applyRedirect() {
+  bool want = config::net().httpRedirect;
+  if (want && !g_http) {
+    httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
+    hc.server_port = GW_HTTP_REDIRECT_PORT;
+    hc.ctrl_port = 32769;                    // must differ from the HTTPS server's
+    hc.uri_match_fn = httpd_uri_match_wildcard;
+    hc.max_open_sockets = 2;
+    hc.max_uri_handlers = 2;
+    hc.stack_size = 4096;
+    hc.lru_purge_enable = true;
+    if (httpd_start(&g_http, &hc) == ESP_OK) {
+      registerAll(g_http, onRedirect, false);
+      LOGI("http", "redirect :%d -> https", GW_HTTP_REDIRECT_PORT);
+    } else {
+      g_http = nullptr;
+      LOGW("http", "redirect server on :80 not started");
+    }
+  } else if (!want && g_http) {
+    httpd_stop(g_http);   // its task and its 4 KB stack go away
+    g_http = nullptr;
+    LOGI("http", "redirect on :%d off", GW_HTTP_REDIRECT_PORT);
+  }
+}
+
+bool redirectRunning() { return g_http != nullptr; }
+
+void dropSessions() {
+  if (!g_https) return;
+  size_t n = GW_HTTPD_MAX_SOCKETS + 2;
+  int fds[GW_HTTPD_MAX_SOCKETS + 2];
+  if (httpd_get_client_list(g_https, &n, fds) != ESP_OK) return;
+  for (size_t i = 0; i < n; i++) httpd_sess_trigger_close(g_https, fds[i]);
+  LOGW("https", "closed %u web session(s) to free memory for TLS", (unsigned)n);
 }
 
 }  // namespace https

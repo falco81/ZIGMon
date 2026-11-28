@@ -1,7 +1,13 @@
 // stub: the target comes from -DCONFIG_IDF_TARGET_<X>=1 (tests/run.sh)
 #pragma once
+#define CONFIG_BT_ENABLED 1
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 #define CONFIG_IDF_TARGET "esp32s3"
+// Arduino's S3 build with PSRAM; -DSTUB_NO_PSRAM_STACKS checks the other branch.
+#define CONFIG_SPIRAM 1
+#if !defined(STUB_NO_PSRAM_STACKS)
+#define CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY 1
+#endif
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
 #define CONFIG_IDF_TARGET "esp32c3"
 #define CONFIG_FREERTOS_UNICORE 1

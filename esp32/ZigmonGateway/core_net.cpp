@@ -1,12 +1,23 @@
-// ZIGMon ESP32 Gateway - network: Wi-Fi station, mDNS, NTP.
+// ZIGMon ESP32 Gateway - network: Wi-Fi station, addressing, DNS, mDNS, NTP and the time zone.
 #include "core_net.h"
 
 #include <ESPmDNS.h>
 #include <WiFi.h>
+#include <stdlib.h>
 #include <time.h>
 
+#include "esp_netif.h"
+#if __has_include("esp_sntp.h")
+#  include "esp_sntp.h"
+#  define GW_HAVE_SNTP 1
+#else
+#  define GW_HAVE_SNTP 0
+#endif
+
 #include "core_config.h"
+#include "core_https.h"
 #include "core_log.h"
+#include "core_netcfg.h"
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
@@ -18,6 +29,16 @@ static bool g_wasConnected = false;
 static bool g_mdns = false;
 static uint32_t g_lastAttempt = 0;
 static bool g_scanning = false;
+static volatile bool g_bleUp = false;
+static uint32_t g_dnsCheckAt = 0;
+
+static volatile uint32_t g_lastSync = 0, g_syncCount = 0;
+static uint32_t g_loggedSync = 0;
+
+static netcfg::SafeApply g_safe;
+static NetConfig g_prev;            // what comes back on a revert
+static bool g_safeArm = false;      // start the timer when the deferred apply runs
+static char g_safeSource[16];
 
 static IPAddress toIp(const uint8_t b[4]) { return IPAddress(b[0], b[1], b[2], b[3]); }
 
@@ -28,26 +49,60 @@ int rssi() { return connected() ? WiFi.RSSI() : 0; }
 String ssid() { return connected() ? WiFi.SSID() : String(""); }
 const char* hostname() { return config::net().hostname; }
 
+// ---- DNS ------------------------------------------------------------------------------------
+
+static esp_netif_t* staNetif() { return esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"); }
+
+static void setDns(esp_netif_dns_type_t which, const uint8_t b[4]) {
+  esp_netif_t* n = staNetif();
+  if (!n) return;
+  esp_netif_dns_info_t d;
+  memset(&d, 0, sizeof d);
+  d.ip.type = ESP_IPADDR_TYPE_V4;
+  d.ip.u_addr.ip4.addr = ESP_IP4TOADDR(b[0], b[1], b[2], b[3]);
+  esp_netif_set_dns_info(n, which, &d);
+}
+
+// Manual DNS with DHCP: set after every lease (DHCP writes its own servers on each renewal),
+// and checked again every 30 s.
+static void assertManualDns(bool log) {
+  NetConfig& c = config::net();
+  if (!c.dnsManual || !connected()) return;
+  IPAddress want = toIp(c.dns);
+  if (WiFi.dnsIP(0) == want && (netcfg::isZeroIp(c.dns2) || WiFi.dnsIP(1) == toIp(c.dns2))) return;
+  setDns(ESP_NETIF_DNS_MAIN, c.dns);
+  if (!netcfg::isZeroIp(c.dns2)) setDns(ESP_NETIF_DNS_BACKUP, c.dns2);
+  if (log) LOGI("net", "DNS %s%s%s (manual)", want.toString().c_str(), netcfg::isZeroIp(c.dns2) ? "" : ", ",
+                netcfg::isZeroIp(c.dns2) ? "" : toIp(c.dns2).toString().c_str());
+}
+
+// ---- connect --------------------------------------------------------------------------------
+
 static void connectNow() {
   NetConfig& c = config::net();
   if (!c.ssid[0]) return;
   if (!c.dhcp) {
-    // Arduino's order is (ip, gateway, subnet, dns); the CLI takes ip mask gw [dns].
-    WiFi.config(toIp(c.ip), toIp(c.gw), toIp(c.mask), toIp(c.dns[0] ? c.dns : c.gw));
+    // Arduino's order is (ip, gateway, subnet, dns1, dns2). Without a manual DNS the router is it.
+    IPAddress d1 = c.dnsManual ? toIp(c.dns) : toIp(c.gw);
+    IPAddress d2 = c.dnsManual && !netcfg::isZeroIp(c.dns2) ? toIp(c.dns2) : IPAddress((uint32_t)0);
+    WiFi.config(toIp(c.ip), toIp(c.gw), toIp(c.mask), d1, d2);
   } else {
     WiFi.config(IPAddress((uint32_t)0), IPAddress((uint32_t)0), IPAddress((uint32_t)0));
   }
-  LOGI("wifi", "connecting to \"%s\"", c.ssid);
+  LOGI("wifi", "connecting to \"%s\" (%s%s)", c.ssid, c.dhcp ? "DHCP" : "static", c.dnsManual ? ", manual DNS" : "");
   WiFi.begin(c.ssid, c.pass[0] ? c.pass : nullptr);
+  applyRadio();   // TX power takes effect once the station runs
   g_lastAttempt = millis();
 }
 
 void begin() {
+  // The time zone first: from here on every log line and the UI show local time.
+  applyTime();
   // The hostname must be set before the station interface starts (core 3.x).
   WiFi.setHostname(config::net().hostname);
   WiFi.persistent(false);       // our NVS keeps the credentials, not the driver's
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(true);          // modem sleep is required while BLE is active (coexistence)
+  applyRadio();
   WiFi.setAutoReconnect(true);
   if (configured()) connectNow();
   else LOGW("wifi", "not configured: use the CLI command  wifi set \"<ssid>\" <password>");
@@ -58,10 +113,162 @@ void apply() {
   delay(50);
   WiFi.setHostname(config::net().hostname);
   g_wasConnected = false;
+  if (g_safeArm) {
+    g_safeArm = false;
+    g_safe.start(monoS());
+    LOGI("net", "trying the new network settings (%s): reverting in %lu s unless connected", g_safeSource,
+         (unsigned long)netcfg::SafeApply::TIMEOUT_S);
+  }
   if (configured()) connectNow();
   else LOGI("wifi", "forgotten; not connecting");
   restartMdns();
 }
+
+// ---- safe apply -----------------------------------------------------------------------------
+
+bool safeApply(const NetConfig& next, const char* source, String& err) {
+  if (g_safe.active() || g_safeArm) {
+    err = String("a network change is being tried: wait ") + (g_safe.left(monoS()) + 1) + " s";
+    return false;
+  }
+  NetConfig& cur = config::net();
+  copyStr(g_safeSource, sizeof g_safeSource, source);
+  if (!connected() || !cur.ssid[0]) {
+    // Nothing that works to go back to (first setup, or already offline): just use it.
+    cur = next;
+    config::saveNet();
+    defer(Deferred::WifiApply, 1500);
+    LOGI("net", "network settings changed (%s)", source);
+    return true;
+  }
+  g_prev = cur;
+  cur = next;            // in RAM only, until it is kept
+  g_safeArm = true;
+  defer(Deferred::WifiApply, 1500);  // after the answer is out
+  return true;
+}
+
+bool pending() { return g_safe.active() || g_safeArm; }
+uint32_t pendingLeft() { return g_safeArm ? netcfg::SafeApply::TIMEOUT_S : g_safe.left(monoS()); }
+
+void pendingJson(JsonObject o) {
+  o["active"] = pending();
+  o["left"] = pendingLeft();
+  o["timeout"] = netcfg::SafeApply::TIMEOUT_S;
+  o["outcome"] = g_safe.outcome() == 1 ? "kept" : g_safe.outcome() == 2 ? "reverted" : "";
+  o["source"] = g_safeSource;
+}
+
+static void safePoll() {
+  bool up = connected() && (uint32_t)WiFi.localIP() != 0;
+  switch (g_safe.poll(monoS(), up)) {
+    case netcfg::SafeApply::Commit:
+      config::saveNet();
+      LOGI("net", "the new network settings work: saved (IP %s)", WiFi.localIP().toString().c_str());
+      break;
+    case netcfg::SafeApply::Revert:
+      LOGW("net", "not connected within %lu s: back to the previous network settings",
+           (unsigned long)netcfg::SafeApply::TIMEOUT_S);
+      config::net() = g_prev;   // NVS still holds these
+      secureZero(&g_prev, sizeof g_prev);
+      apply();
+      https::applyRedirect();
+      break;
+    case netcfg::SafeApply::None:
+      break;
+  }
+}
+
+// ---- radio ----------------------------------------------------------------------------------
+
+void applyRadio() {
+  NetConfig& c = config::net();
+  // Modem sleep is required while BLE runs (Wi-Fi/BLE coexistence); off only until then.
+  WiFi.setSleep(c.powerSave || g_bleUp);
+  if (c.txPower) WiFi.setTxPower((wifi_power_t)c.txPower);
+}
+
+void bleStarting() {
+  g_bleUp = true;
+  if (!config::net().powerSave) LOGI("wifi", "power save back on: BLE needs Wi-Fi modem sleep");
+  WiFi.setSleep(true);
+}
+
+bool sleepForced() { return g_bleUp && !config::net().powerSave; }
+
+// ---- time -----------------------------------------------------------------------------------
+
+#if GW_HAVE_SNTP
+static void onSync(struct timeval*) {
+  g_lastSync = (uint32_t)time(nullptr);
+  g_syncCount = g_syncCount + 1;
+}
+#endif
+
+void applyTime() {
+  TimeConfig& t = config::timeCfg();
+  setenv("TZ", t.tz, 1);
+  tzset();
+  log::setClockFormat(true, t.h12);
+#if GW_HAVE_SNTP
+  sntp_set_sync_interval((uint32_t)t.ntpMin * 60000UL);
+  sntp_set_time_sync_notification_cb(onSync);
+#endif
+  if (!connected()) return;   // started on the next connection
+  const char* s[3] = {nullptr, nullptr, nullptr};
+  size_t n = 0;
+  for (size_t i = 0; i < 3; i++)
+    if (t.ntp[i][0]) s[n++] = t.ntp[i];
+  // Re-initialises SNTP, which asks the servers at once (also "sync now").
+  configTzTime(t.tz, s[0] ? s[0] : netcfg::NTP_DEFAULTS[0], s[1], s[2]);
+}
+
+uint32_t lastSync() { return g_lastSync; }
+uint32_t syncCount() { return g_syncCount; }
+
+int32_t localOffset(uint32_t t) {
+  time_t tt = (time_t)t;
+  struct tm lt;
+  localtime_r(&tt, &lt);
+  int64_t asUtc = netcfg::civilToEpoch(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min, lt.tm_sec);
+  return (int32_t)(asUtc - (int64_t)t);
+}
+
+String formatLocal(uint32_t t) {
+  if (t < GW_CLOCK_VALID_FROM) return String("not set");
+  TimeConfig& c = config::timeCfg();
+  time_t tt = (time_t)t;
+  struct tm lt;
+  localtime_r(&tt, &lt);
+  char d[16], h[16];
+  netcfg::formatDate(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, c.dateOrder, d, sizeof d);
+  netcfg::formatTime(lt.tm_hour, lt.tm_min, lt.tm_sec, c.h12, h, sizeof h);
+  return String(d) + " " + h;
+}
+
+// ---- status ---------------------------------------------------------------------------------
+
+void statusJson(JsonObject o) {
+  NetConfig& c = config::net();
+  bool up = connected();
+  o["connected"] = up;
+  o["ssid"] = up ? WiFi.SSID() : String(c.ssid);
+  o["hostname"] = c.hostname;
+  o["mac"] = WiFi.macAddress();
+  if (!up) return;
+  o["ip"] = WiFi.localIP().toString();
+  o["mask"] = WiFi.subnetMask().toString();
+  o["gw"] = WiFi.gatewayIP().toString();
+  o["dns1"] = WiFi.dnsIP(0).toString();
+  o["dns2"] = (uint32_t)WiFi.dnsIP(1) ? WiFi.dnsIP(1).toString() : String("");
+  o["rssi"] = WiFi.RSSI();
+  o["channel"] = WiFi.channel();
+  o["bssid"] = WiFi.BSSIDstr();
+  o["tx_dbm"] = (float)WiFi.getTxPower() / 4.0f;
+  o["sleep"] = c.powerSave || g_bleUp;
+}
+
+// ---- mDNS, loop -----------------------------------------------------------------------------
 
 void restartMdns() {
   if (g_mdns) {
@@ -86,15 +293,25 @@ void restartMdns() {
 void loop() {
   bool now = connected();
   if (now && !g_wasConnected) {
-    LOGI("wifi", "connected to \"%s\", IP %s, RSSI %d dBm", WiFi.SSID().c_str(),
-         WiFi.localIP().toString().c_str(), WiFi.RSSI());
-    // UTC is all we need (Yeelock and the signatures use Unix time).
-    configTime(0, 0, "pool.ntp.org", "time.cloudflare.com", "time.google.com");
+    LOGI("wifi", "connected to \"%s\", IP %s, RSSI %d dBm, channel %d", WiFi.SSID().c_str(),
+         WiFi.localIP().toString().c_str(), WiFi.RSSI(), (int)WiFi.channel());
+    assertManualDns(true);
+    applyTime();   // NTP servers and the zone (Unix time stays UTC inside)
     restartMdns();
+    g_dnsCheckAt = millis();
   } else if (!now && g_wasConnected) {
     LOGW("wifi", "disconnected");
   }
   g_wasConnected = now;
+  if (now && millis() - g_dnsCheckAt > 30000) {
+    g_dnsCheckAt = millis();
+    assertManualDns(false);
+  }
+  if (g_syncCount != g_loggedSync) {
+    g_loggedSync = g_syncCount;
+    LOGI("time", "NTP sync: %s", formatLocal(g_lastSync).c_str());
+  }
+  safePoll();
   // Auto-reconnect normally does it; this catches a stuck driver (and a first failed join).
   if (!now && configured() && !g_scanning && millis() - g_lastAttempt > 30000) connectNow();
 }

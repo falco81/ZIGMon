@@ -15,6 +15,7 @@
 
 #include "core_config.h"
 #include "core_crypto.h"
+#include "core_https.h"
 #include "core_log.h"
 #include "core_net.h"
 #include "core_util.h"
@@ -103,9 +104,13 @@ void runDeferred() {
       break;
     case Deferred::WifiApply:
       net::apply();
+      https::applyRedirect();
       break;
     case Deferred::MdnsRestart:
       net::restartMdns();
+      break;
+    case Deferred::RedirectApply:
+      https::applyRedirect();
       break;
     case Deferred::None:
       break;

@@ -9,6 +9,17 @@
 #include "freertos/task.h"
 
 #include "core_log.h"
+#include "core_memdiag.h"
+#include "core_net.h"
+
+// (1.0.2) The classic ESP32 has Bluetooth Classic; its controller memory (~30-40 KB of internal
+// RAM) is released before NimBLE starts, since only BLE is used. The S3 and C3 have no Classic BT.
+#if defined(CONFIG_IDF_TARGET_ESP32) && defined(CONFIG_BT_ENABLED) && __has_include("esp_bt.h")
+#  include "esp_bt.h"
+#  define GW_RELEASE_CLASSIC_BT 1
+#else
+#  define GW_RELEASE_CLASSIC_BT 0
+#endif
 
 namespace gw {
 namespace ble {
@@ -24,11 +35,20 @@ static volatile bool g_up = false;   // NimBLE itself started (on the first job,
 static void bringUp() {
   if (g_up) return;
   LOGI("ble", "starting NimBLE (first BLE job)");
+  mem::log("ble", "before NimBLE");
+#if GW_RELEASE_CLASSIC_BT
+  // Allowed only while the controller is idle (before init); harmless if already released.
+  esp_err_t rel = esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
+  LOGI("ble", "Classic BT memory released: %s", esp_err_to_name(rel));
+#endif
+  net::bleStarting();                    // Wi-Fi modem sleep is required with BLE
   NimBLEDevice::init("");                // no advertising name: we are a central only
   LOGI("ble", "NimBLE host up; setting the TX power");
   nb::maxPower();                        // max TX power; drawers are often behind wood
   g_up = true;
   LOGI("ble", "NimBLE ready");
+  mem::log("ble", "after NimBLE");
+  mem::selfCheck("after NimBLE started");
 }
 
 static void task(void*) {
@@ -48,7 +68,9 @@ bool begin() {
   g_q = xQueueCreate(GW_BLE_QUEUE, sizeof(Job*));
   if (!g_q) return false;
   // Not pinned: works on the single-core C3 and the dual-core ESP32/S3 alike.
-  if (xTaskCreate(task, "gw_ble", GW_BLE_TASK_STACK, nullptr, 3, nullptr) != pdPASS) return false;
+  TaskHandle_t h = nullptr;
+  if (xTaskCreate(task, "gw_ble", GW_BLE_TASK_STACK, nullptr, 3, &h) != pdPASS) return false;
+  mem::registerTask("gw_ble", h);
   g_ok = true;
   LOGI("ble", "BLE task ready; NimBLE starts with the first lock job or scan");
   return true;

@@ -7,16 +7,28 @@
 
 #include <Arduino.h>
 
+#include "core_netcfg.h"
+
 namespace gw {
 
 struct NetConfig {
   char ssid[33];
   char pass[65];      // secret: never printed, never sent to the web UI
   bool dhcp;
-  uint8_t ip[4], mask[4], gw[4], dns[4];
+  uint8_t ip[4], mask[4], gw[4], dns[4];   // dns = the primary DNS when dnsManual
   char hostname[33];  // mDNS name, default zigmon-gw-<mac tail>
   char name[41];      // friendly name shown to ZIGMon; default = hostname
+  // (1.0.2)
+  bool dnsManual;     // false: the DNS DHCP hands out (static IP: the gateway's address)
+  uint8_t dns2[4];    // secondary DNS when dnsManual (0.0.0.0 = none)
+  int8_t txPower;     // Wi-Fi TX power in quarter dBm (wifi_power_t); 0 = the driver's default
+  bool powerSave;     // Wi-Fi modem sleep; forced on once BLE runs (coexistence needs it)
+  bool httpRedirect;  // serve http://:80 -> https:// (off: no :80 server at all)
 };
+
+// (1.0.2) Time: NTP, the time zone (POSIX, default Europe/Prague) and how times are shown.
+// Clocks stay UTC epoch inside. Validated by netcfg::validateTime().
+typedef netcfg::TimeSettings TimeConfig;
 
 namespace config {
 
@@ -24,6 +36,9 @@ void begin();
 
 NetConfig& net();
 bool saveNet();
+
+TimeConfig& timeCfg();
+bool saveTime();
 
 // Admin password (PBKDF2-HMAC-SHA256).
 bool hasPassword();

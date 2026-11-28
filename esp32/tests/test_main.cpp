@@ -10,6 +10,7 @@
 #include "../ZigmonGateway/core_cliline.h"
 #include "../ZigmonGateway/core_crypto.h"
 #include "../ZigmonGateway/core_eventring.h"
+#include "../ZigmonGateway/core_netcfg.h"
 #include "../ZigmonGateway/core_proto.h"
 #include "../ZigmonGateway/core_util.h"
 #include "../ZigmonGateway/led_logic.h"
@@ -629,6 +630,271 @@ static void testUtil() {
   CHECK(strlen(rh) == 32 && isHex(rh, 32, true));
 }
 
+// ---- network, time and format settings (core_netcfg.h) -------------------------------------------
+static void testNetcfg() {
+  using namespace gw::netcfg;
+  printf("network settings: addresses, DNS, NTP, time zones, formats, TX power, TLS errors\n");
+  uint8_t m[4], ip[4], gwy[4];
+  CHECK(parseMask("255.255.255.0", m) && maskPrefix(m) == 24);
+  CHECK(parseMask("255.255.252.0", m) && maskPrefix(m) == 22);
+  CHECK(parseMask("255.0.0.0", m));
+  CHECK(!parseMask("255.255.0.255", m));      // not contiguous
+  CHECK(!parseMask("255.255.255.255", m));    // /32: no room for a host
+  CHECK(!parseMask("0.0.0.0", m));
+  CHECK(!parseMask("255.255.255.254", m));    // /31
+  CHECK(!parseMask("nonsense", m));
+  uint8_t mm[4] = {255, 0, 255, 0};
+  CHECK(maskPrefix(mm) == -1);
+  uint8_t d[4];
+  CHECK(parseDns("1.1.1.1", d) && d[0] == 1);
+  CHECK(parseDns("192.168.1.1", d));
+  CHECK(!parseDns("0.0.0.0", d));
+  CHECK(!parseDns("127.0.0.1", d));
+  CHECK(!parseDns("224.0.0.251", d));
+  CHECK(!parseDns("169.254.1.1", d));
+  CHECK(!parseDns("8.8.8", d));
+  parseIPv4("192.168.1.50", ip);
+  parseIPv4("255.255.255.0", m);
+  parseIPv4("192.168.1.1", gwy);
+  CHECK(checkStatic(ip, m, gwy) == nullptr);
+  parseIPv4("192.168.2.1", gwy);
+  CHECK(checkStatic(ip, m, gwy) != nullptr);          // another subnet
+  parseIPv4("192.168.1.255", ip);
+  parseIPv4("192.168.1.1", gwy);
+  CHECK(checkStatic(ip, m, gwy) != nullptr);          // broadcast
+  parseIPv4("192.168.1.0", ip);
+  CHECK(checkStatic(ip, m, gwy) != nullptr);          // network
+  parseIPv4("192.168.1.1", ip);
+  CHECK(checkStatic(ip, m, gwy) != nullptr);          // the same as the gateway
+  parseIPv4("10.0.0.7", ip);
+  parseIPv4("255.0.0.0", m);
+  parseIPv4("10.200.0.1", gwy);
+  CHECK(checkStatic(ip, m, gwy) == nullptr);
+  uint8_t zero[4] = {0, 0, 0, 0};
+  CHECK(isZeroIp(zero) && !isZeroIp(ip));
+
+  CHECK(isHostName("api.yeeloc.com"));
+  CHECK(isHostName("pool.ntp.org"));
+  CHECK(isHostName("ntp1"));
+  CHECK(isHostName("192.168.1.1"));
+  CHECK(isHostName("a-b.c-d.example"));
+  CHECK(!isHostName(""));
+  CHECK(!isHostName("-bad.example"));
+  CHECK(!isHostName("bad-.example"));
+  CHECK(!isHostName("two..dots"));
+  CHECK(!isHostName("trailing.dot."));
+  CHECK(!isHostName("space here"));
+  CHECK(!isHostName("under_score.com"));
+  CHECK(!isHostName("1.2.3"));
+  CHECK(!isHostName("1.2.3.999"));
+  std::string longName(64, 'a');
+  CHECK(!isHostName(longName.c_str()));
+  uint16_t port = 0;
+  CHECK(parsePort("443", &port) && port == 443);
+  CHECK(parsePort("65535", &port) && port == 65535);
+  CHECK(!parsePort("0", &port));
+  CHECK(!parsePort("65536", &port));
+  CHECK(!parsePort("80a", &port));
+  char host[64];
+  CHECK(parseHttpsUrl("https://api.yeeloc.com/", host, sizeof host, &port) && std::string(host) == "api.yeeloc.com" && port == 443);
+  CHECK(parseHttpsUrl("https://example.com", host, sizeof host, &port) && port == 443);
+  CHECK(parseHttpsUrl("https://example.com:8443/a/b?c=d", host, sizeof host, &port) && port == 8443);
+  CHECK(parseHttpsUrl("https://10.0.0.1/x", host, sizeof host, &port) && std::string(host) == "10.0.0.1");
+  CHECK(!parseHttpsUrl("http://example.com/", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://exa mple.com/", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://example.com:0/", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://example.com:99999/", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://example.com:/", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://bad_host/", host, sizeof host, &port));
+  CHECK(!parseHttpsUrl("https://example.com/\"x", host, sizeof host, &port));
+
+  CHECK(checkNtpList(NTP_DEFAULTS, 3) == nullptr);
+  const char* one[] = {"", "time.google.com", ""};
+  CHECK(checkNtpList(one, 3) == nullptr);
+  const char* none[] = {"", "", ""};
+  CHECK(checkNtpList(none, 3) != nullptr);
+  const char* dup[] = {"pool.ntp.org", "POOL.ntp.org", ""};
+  CHECK(checkNtpList(dup, 3) != nullptr);
+  const char* bad[] = {"pool.ntp.org", "not a host", ""};
+  CHECK(checkNtpList(bad, 3) != nullptr);
+  const char* four[] = {"a.b", "c.d", "e.f", "g.h"};
+  CHECK(checkNtpList(four, 4) != nullptr);
+  CHECK(validNtpInterval(5) && validNtpInterval(60) && validNtpInterval(1440));
+  CHECK(!validNtpInterval(4) && !validNtpInterval(1441) && !validNtpInterval(0));
+
+  CHECK(checkPosixTz(TZ_DEFAULT) == nullptr);
+  CHECK_STR(TZ_DEFAULT, "CET-1CEST,M3.5.0,M10.5.0/3");
+  CHECK(checkPosixTz("UTC0") == nullptr);
+  CHECK(checkPosixTz("<+03>-3") == nullptr);
+  CHECK(checkPosixTz("IST-5:30") == nullptr);
+  CHECK(checkPosixTz("NST3:30NDT,M3.2.0,M11.1.0") == nullptr);
+  CHECK(checkPosixTz("IST-2IDT,M3.4.4/26,M10.5.0") == nullptr);
+  CHECK(checkPosixTz("EST5EDT") == nullptr);
+  CHECK(checkPosixTz("XXX3YYY2,J60/2,300") == nullptr);
+  CHECK(checkPosixTz("<-03>3<-02>,M10.1.0/0,M2.3.0/0") == nullptr);
+  CHECK(checkPosixTz("") != nullptr);
+  CHECK(checkPosixTz("Europe/Prague") != nullptr);     // an IANA name, not POSIX
+  CHECK(checkPosixTz("CET") != nullptr);               // no offset
+  CHECK(checkPosixTz("CE-1") != nullptr);              // name too short
+  CHECK(checkPosixTz("CET-25") != nullptr);
+  CHECK(checkPosixTz("CET-1CEST,M3.5.0") != nullptr);  // one rule only
+  CHECK(checkPosixTz("CET-1CEST,M13.5.0,M10.5.0/3") != nullptr);
+  CHECK(checkPosixTz("CET-1CEST,M3.6.0,M10.5.0/3") != nullptr);
+  CHECK(checkPosixTz("CET-1CEST,M3.5.7,M10.5.0/3") != nullptr);
+  CHECK(checkPosixTz("CET-1CEST,M3.5.0,M10.5.0/3 ") != nullptr);
+  CHECK(checkPosixTz("CET-1:60") != nullptr);
+  CHECK(checkPosixTz("<+0>-3") != nullptr);
+  std::string longTz = "CET-1CEST,M3.5.0,M10.5.0/3" + std::string(40, 'x');
+  CHECK(checkPosixTz(longTz.c_str()) != nullptr);
+  size_t nz = 0;
+  const TzPreset* zs = tzPresets(&nz);
+  CHECK(nz >= 30);
+  for (size_t i = 0; i < nz; i++) {
+    if (checkPosixTz(zs[i].tz) != nullptr) { g_fail++; printf("  FAIL preset %s: %s\n", zs[i].name, zs[i].tz); }
+    else g_pass++;
+  }
+  CHECK_STR(tzPresetName("CET-1CEST,M3.5.0,M10.5.0/3"), "Europe/Prague");
+  CHECK(tzPresetName("XYZ-7") == nullptr);
+  CHECK_STR(tzPresetByName("america/new_york"), "EST5EDT,M3.2.0,M11.1.0");
+  CHECK(tzPresetByName("Mars/Olympus") == nullptr);
+
+  uint8_t o = 9;
+  CHECK(parseDateOrder("DMY", &o) && o == DMY);
+  CHECK(parseDateOrder("mdy", &o) && o == MDY);
+  CHECK(parseDateOrder("ymd", &o) && o == YMD);
+  CHECK(!parseDateOrder("ydm", &o));
+  CHECK_STR(dateOrderName(MDY), "mdy");
+  CHECK_STR(dateOrderName(42), "dmy");
+  char buf[32];
+  formatDate(2026, 11, 8, DMY, buf, sizeof buf);
+  CHECK_STR(buf, "8.11.2026");
+  formatDate(2026, 11, 8, MDY, buf, sizeof buf);
+  CHECK_STR(buf, "11/08/2026");
+  formatDate(2026, 11, 8, YMD, buf, sizeof buf);
+  CHECK_STR(buf, "2026-11-08");
+  formatTime(14, 3, 5, false, buf, sizeof buf);
+  CHECK_STR(buf, "14:03:05");
+  formatTime(14, 3, 5, true, buf, sizeof buf);
+  CHECK_STR(buf, "2:03:05 PM");
+  formatTime(0, 0, 0, true, buf, sizeof buf);
+  CHECK_STR(buf, "12:00:00 AM");
+  formatTime(12, 30, 0, true, buf, sizeof buf);
+  CHECK_STR(buf, "12:30:00 PM");
+  CHECK(civilToEpoch(1970, 1, 1, 0, 0, 0) == 0);
+  CHECK(civilToEpoch(2026, 11, 28, 12, 0, 0) == 1795867200LL);
+  CHECK(civilToEpoch(2000, 2, 29, 0, 0, 0) == 951782400LL);
+
+  size_t nt = 0;
+  const int8_t* tx = txPowerSteps(&nt);
+  CHECK(nt == 11 && tx[0] == 78 && tx[nt - 1] == 8);
+  int q = -1;
+  CHECK(parseTxPowerDbm("auto", &q) && q == 0);
+  CHECK(parseTxPowerDbm("19.5", &q) && q == 78);
+  CHECK(parseTxPowerDbm("19,5", &q) && q == 78);
+  CHECK(parseTxPowerDbm("17", &q) && q == 68);
+  CHECK(parseTxPowerDbm("8.5", &q) && q == 34);
+  CHECK(!parseTxPowerDbm("20", &q));
+  CHECK(!parseTxPowerDbm("19.4", &q));
+  CHECK(!parseTxPowerDbm("-1", &q));
+  CHECK(!parseTxPowerDbm("", &q));
+  CHECK(validTxPower(0) && validTxPower(52) && !validTxPower(53));
+
+  CHECK_STR(mbedtlsErrName(-0x7F00), "SSL_ALLOC_FAILED (out of memory)");
+  CHECK_STR(mbedtlsErrName(-0x2700), "X509_CERT_VERIFY_FAILED");
+  CHECK_STR(mbedtlsErrName(-0x1234), "");
+  char fl[96];
+  CHECK_STR(x509FlagsText(0, fl, sizeof fl), "");
+  CHECK_STR(x509FlagsText(0x08, fl, sizeof fl), "not trusted");
+  CHECK_STR(x509FlagsText(0x01 | 0x04 | 0x08, fl, sizeof fl), "expired, name mismatch, not trusted");
+  CHECK_STR(x509FlagsText(0x200, fl, sizeof fl), "not yet valid");
+  char tiny[8];
+  x509FlagsText(0x01 | 0x08, tiny, sizeof tiny);
+  CHECK_STR(tiny, "expired");
+  CHECK(tlsOutOfMemory(-0x7F00, ""));
+  CHECK(tlsOutOfMemory(0, "ESP_ERR_MBEDTLS_SSL_SETUP_FAILED"));
+  CHECK(tlsOutOfMemory(0, "ESP_ERR_NO_MEM"));
+  CHECK(!tlsOutOfMemory(-0x2700, "ESP_ERR_MBEDTLS_SSL_HANDSHAKE_FAILED"));
+  CHECK(!tlsOutOfMemory(0, nullptr));
+
+  // whole sections
+  AddrSettings as{};
+  AddrInput ai{"static", "192.168.1.50", "255.255.255.0", "192.168.1.1", "manual", "1.1.1.1", "8.8.8.8"};
+  CHECK(validateAddr(ai, as) == nullptr && !as.dhcp && as.dnsManual && as.dns2[0] == 8 && as.ip[3] == 50);
+  ai.gw = "10.0.0.1";
+  AddrSettings keep = as;
+  CHECK(validateAddr(ai, as) != nullptr && memcmp(&as, &keep, sizeof as) == 0);   // untouched on error
+  ai = AddrInput{"dhcp", "", "", "", "manual", "9.9.9.9", ""};
+  CHECK(validateAddr(ai, as) == nullptr && as.dhcp && as.dnsManual && as.dns1[0] == 9 && isZeroIp(as.dns2));
+  ai = AddrInput{"dhcp", "garbage", "", "", "auto", "", ""};
+  CHECK(validateAddr(ai, as) == nullptr && as.dhcp && !as.dnsManual && isZeroIp(as.ip));
+  ai = AddrInput{"dhcp", "", "", "", "manual", "", ""};
+  CHECK(validateAddr(ai, as) != nullptr);                // manual DNS needs DNS 1
+  ai = AddrInput{"dhcp", "", "", "", "manual", "1.1.1.1", "1.1.1"};
+  CHECK(validateAddr(ai, as) != nullptr);
+  ai = AddrInput{"auto", "", "", "", "auto", "", ""};
+  CHECK(validateAddr(ai, as) != nullptr);
+  ai = AddrInput{"static", "192.168.1.50", "255.255.255.0", "192.168.1.1", "auto", "", ""};
+  CHECK(validateAddr(ai, as) == nullptr && !as.dnsManual);
+  ai = AddrInput{"static", "192.168.1.50", "255.255.0.255", "192.168.1.1", "auto", "", ""};
+  CHECK(validateAddr(ai, as) != nullptr);
+  AddrSettings a1{}, a2{};
+  AddrInput x1{"dhcp", "1.2.3.4", "", "", "auto", "", ""}, x2{"dhcp", "", "", "", "auto", "", ""};
+  validateAddr(x1, a1);
+  validateAddr(x2, a2);
+  CHECK(sameAddr(a1, a2));                               // DHCP: the stored static fields don't matter
+  x2.dnsMode = "manual"; x2.dns1 = "1.1.1.1";
+  validateAddr(x2, a2);
+  CHECK(!sameAddr(a1, a2));
+
+  RadioSettings rs{};
+  CHECK(validateRadio(RadioInput{"zigmon-gw-hall", "auto", true, true}, rs) == nullptr && rs.txPower == 0 &&
+        std::string(rs.hostname) == "zigmon-gw-hall");
+  CHECK(validateRadio(RadioInput{"zigmon-gw-hall", "15", false, false}, rs) == nullptr && rs.txPower == 60 && !rs.powerSave);
+  CHECK(validateRadio(RadioInput{"Bad_Host", "auto", true, true}, rs) != nullptr);
+  CHECK(validateRadio(RadioInput{"ok", "21", true, true}, rs) != nullptr);
+
+  TimeSettings ts{};
+  TimeInput ti{{"", "time.google.com", "192.168.1.1"}, 60, "Europe/Prague", "dmy", false};
+  CHECK(validateTime(ti, ts) == nullptr);
+  CHECK_STR(ts.ntp[0], "time.google.com");               // compacted
+  CHECK_STR(ts.ntp[1], "192.168.1.1");                   // plain IPv4 servers are fine
+  CHECK_STR(ts.ntp[2], "");
+  CHECK_STR(ts.tz, "CET-1CEST,M3.5.0,M10.5.0/3");        // a preset name becomes its POSIX string
+  ti.tz = "EST5EDT,M3.2.0,M11.1.0";
+  ti.dateOrder = "mdy";
+  ti.h12 = true;
+  CHECK(validateTime(ti, ts) == nullptr && ts.dateOrder == MDY && ts.h12);
+  ti.ntpMin = 2;
+  CHECK(validateTime(ti, ts) != nullptr);
+  ti.ntpMin = 60;
+  ti.tz = "Europe/Nowhere";
+  CHECK(validateTime(ti, ts) != nullptr);
+  ti.tz = "UTC0";
+  ti.dateOrder = "dym";
+  CHECK(validateTime(ti, ts) != nullptr);
+  ti.dateOrder = "ymd";
+  ti.ntp[0] = "bad host"; 
+  CHECK(validateTime(ti, ts) != nullptr);
+
+  // safe apply: kept when connected after the grace time, reverted at the timeout
+  SafeApply sa;
+  CHECK(!sa.active() && sa.poll(10, true) == SafeApply::None);
+  sa.start(100);
+  CHECK(sa.active() && sa.left(100) == 60 && sa.left(130) == 30);
+  CHECK(sa.poll(101, true) == SafeApply::None);          // the old link, still up
+  CHECK(sa.poll(103, false) == SafeApply::None);
+  CHECK(sa.poll(110, true) == SafeApply::Commit && !sa.active() && sa.outcome() == 1);
+  CHECK(sa.poll(111, true) == SafeApply::None);
+  sa.start(200);
+  CHECK(sa.poll(259, false) == SafeApply::None);
+  CHECK(sa.poll(260, false) == SafeApply::Revert && sa.outcome() == 2 && sa.left(260) == 0);
+  sa.start(300, 1);
+  CHECK(sa.left(300) == SafeApply::GRACE_S + 1);         // never shorter than the grace time
+  sa.cancel();
+  CHECK(!sa.active());
+}
+
 // ---- the Status LED (led_logic.h, led_write.h) ---------------------------------------------------
 struct HwCall { char api; int pin, r, g, b; };   // api: 'r' rgbLedWrite, 'n' neopixelWrite
 static std::vector<HwCall> g_hw;
@@ -639,6 +905,15 @@ int ledDefaultPinOld();
 void ledOutNew(int pin, uint8_t r, uint8_t g, uint8_t b);
 void ledOutOld(int pin, uint8_t r, uint8_t g, uint8_t b);
 void ledOutForgetNew();
+// (1.0.2) the second LED: pinMode / digitalWrite recorded
+static const int INPUT_ = 0x01, OUTPUT_ = 0x03;   // as in Arduino.h
+struct PinCall { char what; int pin, val; };      // what: 'm' pinMode, 'w' digitalWrite
+static std::vector<PinCall> g_pins;
+void pinMode(uint8_t pin, uint8_t mode) { g_pins.push_back({'m', pin, mode}); }
+void digitalWrite(uint8_t pin, uint8_t val) { g_pins.push_back({'w', pin, val}); }
+void led2WriteNew(int pin, bool low, bool lit);
+void led2LevelNew(int pin, bool high);
+void led2ReleaseNew();
 
 static void testLed() {
   using namespace gw::led;
@@ -796,6 +1071,117 @@ static void testLed() {
   CHECK(g_hw.size() == 6);
   ledOutOld(8, 0, 0, 0);
   CHECK(g_hw.size() == 7 && g_hw[6].api == 'n' && g_hw[6].pin == 8);
+
+  // ---- (1.0.2) the second LED: a plain GPIO ----
+  printf("second LED: pins\n");
+  CHECK(pin2Problem(-1, T_ESP32S3, 48) == nullptr);                 // none: the default
+  CHECK(pin2Problem(2, T_ESP32S3, 48) == nullptr && pin2Problem(21, T_ESP32S3, 48) == nullptr);
+  CHECK(pin2Problem(38, T_ESP32S3, 48) == nullptr);
+  CHECK(pin2Problem(48, T_ESP32S3, 48) != nullptr);                 // the RGB LED's own pin
+  CHECK(strstr(pin2Problem(48, T_ESP32S3, 48), "RGB") != nullptr);
+  CHECK(pin2Problem(48, T_ESP32S3, 38) == nullptr);
+  for (int p : {0, 3, 45, 46}) CHECK(strstr(pin2Problem(p, T_ESP32S3, 48), "strapping") != nullptr);
+  for (int p : {33, 34, 35, 36, 37}) CHECK(pin2Problem(p, T_ESP32S3, 48) != nullptr);   // flash/PSRAM
+  for (int p : {19, 20, 43, 44, 26, 32, 22, 49, -2}) CHECK(pin2Problem(p, T_ESP32S3, 48) != nullptr);
+  CHECK(pin2Problem(8, T_ESP32C3, 8) != nullptr);                   // no board-pin exception for it
+  CHECK(pin2Problem(2, T_ESP32, -1) != nullptr && pin2Problem(4, T_ESP32, -1) == nullptr);
+  CHECK(parseMode2("off") == M2_OFF && parseMode2("on") == M2_ON && parseMode2("status") == M2_STATUS);
+  CHECK(parseMode2("identify") == M2_IDENTIFY && parseMode2("manual") == -1 && parseMode2(nullptr) == -1);
+  for (int m = 0; m < N_MODES2; m++) CHECK(parseMode2(mode2Name(m)) == m);
+
+  printf("second LED: what it shows\n");
+  StatusIn ok2;
+  ok2.wifiConnected = ok2.paired = true;
+  ok2.zigmonAgoS = 5;
+  Identify noId;
+  CHECK(!render2(M2_OFF, noId, ok2, 0) && render2(M2_ON, noId, ok2, 0) && render2(M2_ON, noId, ok2, 123457));
+  CHECK(!render2(M2_IDENTIFY, noId, ok2, 0) && !render2(M2_IDENTIFY, noId, ok2, 5000));   // dark until identify
+  CHECK(render2(M2_STATUS, noId, ok2, 0) && render2(M2_STATUS, noId, ok2, 77777));         // paired, talking: on
+  // the patterns: count the lit time over a period and the edges
+  auto litMs = [](Signal sg, uint32_t from, uint32_t len) { uint32_t n = 0; for (uint32_t t = from; t < from + len; t++) n += signalLit(sg, t); return n; };
+  auto edges = [](Signal sg, uint32_t len) { int n = 0; bool l = signalLit(sg, 0); for (uint32_t t = 1; t < len; t++) { bool x = signalLit(sg, t); n += x != l; l = x; } return n; };
+  CHECK(litMs(S_WIFI_CONNECTING, 0, 2000) == 1000 && edges(S_WIFI_CONNECTING, 4000) == 3);   // slow: 1 s on / 1 s off
+  CHECK(litMs(S_HTTPS_DOWN, 0, 300) == 150 && edges(S_HTTPS_DOWN, 3000) >= 19);                // fast: an error
+  CHECK(litMs(S_JOB_FAILED, 0, 3000) == 1500 && edges(S_JOB_FAILED, 3000) >= 19);
+  CHECK(litMs(S_BLE_BUSY, 0, 600) == 60);                                                       // a flash: a job
+  CHECK(litMs(S_PAIRING, 0, 1000) == 500 && edges(S_PAIRING, 4000) == 7);
+  CHECK(litMs(S_NOT_PAIRED, 0, 3000) == 100);                                                   // a blip
+  CHECK(litMs(S_PAIRED_QUIET, 0, 4000) == 3850 && litMs(S_PAIRED_OK, 0, 4000) == 4000);
+  StatusIn wifi2;                                                                               // boot: connecting
+  CHECK(render2(M2_STATUS, noId, wifi2, 100) && !render2(M2_STATUS, noId, wifi2, 1100));
+  // identify blinks it in every mode but off, 250 ms on / 250 ms off
+  Identify id2;
+  id2.start(10000, 2);
+  for (uint8_t m : {M2_ON, M2_STATUS, M2_IDENTIFY}) {
+    CHECK(render2(m, id2, ok2, 10000) && render2(m, id2, ok2, 10249));
+    CHECK(!render2(m, id2, ok2, 10250) && !render2(m, id2, ok2, 10499) && render2(m, id2, ok2, 10500));
+  }
+  CHECK(!render2(M2_OFF, id2, ok2, 10000) && !render2(M2_OFF, id2, ok2, 10600));   // off is off
+  CHECK(!render2(M2_IDENTIFY, id2, ok2, 12000) && render2(M2_ON, id2, ok2, 12250));   // then back
+  // the test blink: 3 s, 200 ms on / 200 ms off
+  CHECK(testLit(0) && testLit(199) && !testLit(200) && testLit(400) && testLit(2800) && !testLit(TEST2_MS));
+
+  printf("second LED: the pin finder\n");
+  PinFinder f;
+  CHECK(!f.active() && f.step(0) == -1 && f.at(0) == -1);
+  const uint32_t f0 = 0xFFFFF000u;                           // across the millis() wrap
+  CHECK(f.start(f0, T_ESP32S3, 48));
+  CHECK(f.active() && f.count() > 10);
+  for (int i = 0; i < f.count(); i++) {
+    int p = f.pinAt(i);
+    CHECK(pin2Problem(p, T_ESP32S3, 48) == nullptr && p != 48);    // only allowed pins, never the RGB one
+    if (i) CHECK(p > f.pinAt(i - 1));
+  }
+  bool has2 = false, has21 = false, bad = false;
+  for (int i = 0; i < f.count(); i++) {
+    int p = f.pinAt(i);
+    has2 |= p == 2; has21 |= p == 21;
+    bad |= p == 0 || p == 3 || p == 19 || p == 20 || p == 43 || p == 44 || p == 45 || p == 46 || (p >= 26 && p <= 37);
+  }
+  CHECK(has2 && has21 && !bad);
+  CHECK(f.step(f0) == 0 && f.step(f0 + 1999) == 0 && f.step(f0 + 2000) == 1);    // 2 s each
+  CHECK(f.high(f0) && f.high(f0 + 249) && !f.high(f0 + 250) && f.high(f0 + 500) && !f.high(f0 + 1999));
+  CHECK(f.leftMs(f0) == (uint32_t)f.count() * PinFinder::STEP_MS && f.leftMs(f0 + 2000) == (uint32_t)(f.count() - 1) * 2000);
+  uint32_t fend = f0 + (uint32_t)f.count() * PinFinder::STEP_MS;
+  CHECK(f.at(fend - 1) == f.count() - 1 && f.at(fend) == -1 && f.active());       // at() only looks
+  CHECK(f.step(fend) == -1 && !f.active() && f.leftMs(fend) == 0);               // step() ends it
+  CHECK(f.start(0, T_ESP32S3, 38));
+  bool has48 = false;
+  for (int i = 0; i < f.count(); i++) has48 |= f.pinAt(i) == 48;
+  CHECK(has48);
+  f.stop();
+  CHECK(!f.active() && f.step(10) == -1);
+  CHECK(f.start(0, T_ESP32C3, 8));
+  for (int i = 0; i < f.count(); i++) CHECK(f.pinAt(i) != 8 && f.pinAt(i) != 9 && f.pinAt(i) != 2 && f.pinAt(i) < 18);
+
+  printf("second LED: writing it (pinMode / digitalWrite stubs), active high and low\n");
+  g_pins.clear();
+  led2WriteNew(-1, false, true);                             // no pin: nothing at all
+  CHECK(g_pins.empty());
+  led2WriteNew(2, false, false);                             // active high, dark: OUTPUT, LOW
+  CHECK(g_pins.size() == 2 && g_pins[0].what == 'm' && g_pins[0].pin == 2 && g_pins[0].val == OUTPUT_ && g_pins[1].what == 'w' && g_pins[1].val == 0);
+  led2WriteNew(2, false, false);                             // unchanged: not written
+  CHECK(g_pins.size() == 2);
+  led2WriteNew(2, false, true);                              // lit: HIGH
+  CHECK(g_pins.size() == 3 && g_pins[2].val == 1);
+  led2WriteNew(2, true, true);                               // active low now: released, then lit = LOW
+  CHECK(g_pins.size() == 7 && g_pins[3].what == 'w' && g_pins[3].val == 0 && g_pins[4].what == 'm' && g_pins[4].val == INPUT_);
+  CHECK(g_pins[5].what == 'm' && g_pins[5].val == OUTPUT_ && g_pins[6].what == 'w' && g_pins[6].pin == 2 && g_pins[6].val == 0);
+  led2WriteNew(2, true, false);                              // active low, dark: HIGH
+  CHECK(g_pins.size() == 8 && g_pins[7].val == 1);
+  led2WriteNew(21, true, false);                             // another pin: the old one dark (HIGH) and an input
+  CHECK(g_pins[8].pin == 2 && g_pins[8].val == 1 && g_pins[9].pin == 2 && g_pins[9].what == 'm' && g_pins[9].val == INPUT_);
+  CHECK(g_pins[10].pin == 21 && g_pins[10].val == OUTPUT_ && g_pins[11].pin == 21 && g_pins[11].val == 1);
+  size_t n0 = g_pins.size();
+  led2LevelNew(5, true);                                     // the finder: a level as such
+  CHECK(g_pins.size() == n0 + 4 && g_pins[n0 + 1].val == INPUT_ && g_pins[n0 + 3].pin == 5 && g_pins[n0 + 3].val == 1);
+  led2LevelNew(5, false);
+  CHECK(g_pins.back().pin == 5 && g_pins.back().val == 0);
+  led2ReleaseNew();                                          // let go: an input again
+  CHECK(g_pins.back().pin == 5 && g_pins.back().what == 'm' && g_pins.back().val == INPUT_);
+  n0 = g_pins.size();
+  led2ReleaseNew();
+  CHECK(g_pins.size() == n0);
 }
 
 int main() {
@@ -810,6 +1196,7 @@ int main() {
   testCli();
   testAuth();
   testUtil();
+  testNetcfg();
   testLed();
   printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
