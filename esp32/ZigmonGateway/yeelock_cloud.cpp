@@ -11,6 +11,7 @@
 
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include <time.h>
 
 #include "core_json.h"
 #include "core_log.h"
@@ -23,8 +24,27 @@ namespace yeelock {
 
 static const size_t MAX_ANSWER = 16384;
 
+// (1.0.1) Why the last exchange failed, in words: the DNS, the connection, the certificate.
+static String g_why;
+
+static String transportWhy(esp_err_t openErr, esp_err_t tlsErr, int tlsCode, int tlsFlags) {
+  String n = String(esp_err_to_name(tlsErr != ESP_OK ? tlsErr : openErr));
+  String what;
+  if (n.indexOf("RESOLVE") >= 0 || n.indexOf("DNS") >= 0) what = "the name api.yeeloc.com does not resolve (DNS)";
+  else if (tlsFlags != 0 || n.indexOf("VERIFY") >= 0 || n.indexOf("CERT") >= 0)
+    what = "its certificate is not trusted by the gateway's certificate bundle";
+  else if (n.indexOf("CONNECT") >= 0 || n.indexOf("TIMEOUT") >= 0 || n.indexOf("SOCKET") >= 0)
+    what = "no connection to api.yeeloc.com (a firewall, or no internet on this Wi-Fi?)";
+  else if (n.indexOf("HANDSHAKE") >= 0) what = "the TLS handshake failed";
+  else what = "a transport error";
+  char tail[96];
+  snprintf(tail, sizeof tail, " [%s, mbedTLS -0x%04X, flags 0x%X]", n.c_str(), (unsigned)(tlsCode < 0 ? -tlsCode : tlsCode),
+           (unsigned)tlsFlags);
+  return what + tail;
+}
+
 // One HTTPS exchange. The answer goes into a PSRAM buffer the caller frees (and wipes).
-// Returns the HTTP status, or -1 on a transport/TLS error.
+// Returns the HTTP status, or -1 on a transport/TLS error (g_why says which).
 static int exchange(const char* url, bool post, const char* body, size_t bodyLen, const char* bearer,
                     char** answer, size_t* answerLen) {
   *answer = nullptr;
@@ -48,7 +68,15 @@ static int exchange(const char* url, bool post, const char* body, size_t bodyLen
     esp_http_client_set_header(c, "Authorization", auth.c_str());
   }
   int status = -1;
-  if (esp_http_client_open(c, post ? (int)bodyLen : 0) == ESP_OK) {
+  g_why = "";
+  const esp_err_t openErr = esp_http_client_open(c, post ? (int)bodyLen : 0);
+  if (openErr != ESP_OK) {
+    int code = 0, flags = 0;
+    const esp_err_t tlsErr = esp_http_client_get_and_clear_last_tls_error(c, &code, &flags);
+    g_why = transportWhy(openErr, tlsErr, code, flags);
+    LOGW("yeelock", "cloud: %s", g_why.c_str());
+  }
+  if (openErr == ESP_OK) {
     bool sent = !post || esp_http_client_write(c, body, (int)bodyLen) == (int)bodyLen;
     if (sent && esp_http_client_fetch_headers(c) >= 0) {
       status = esp_http_client_get_status_code(c);
@@ -83,6 +111,11 @@ int cloudFetch(const char* zone, const char* username, const char* password, Clo
                size_t max, String& err) {
   if (!validZone(zone)) { err = "zone: the country calling code, digits only (e.g. 420)"; return -1; }
   if (!validUsername(username)) { err = "username: the phone number without the country code"; return -1; }
+  // a certificate can't be checked against a clock in 1970: say so instead of "not trusted"
+  if ((long)time(nullptr) < 1700000000L) {
+    err = "the gateway's clock is not set yet (no NTP?): wait a minute, or pair it with ZIGMon, which sets it";
+    return -1;
+  }
   const size_t CAP = 768;
   char* body = (char*)bigAlloc(CAP);
   char* url = (char*)bigAlloc(CAP + 64);
@@ -105,7 +138,11 @@ int cloudFetch(const char* zone, const char* username, const char* password, Clo
       secureZero(url, CAP + 64);
     }
     secureZero(body, CAP);
-    if (st < 0) { dropAnswer(ans, al); err = "could not reach api.yeeloc.com (Wi-Fi? DNS? certificate?)"; break; }
+    if (st < 0) {
+      dropAnswer(ans, al);
+      err = String("could not reach api.yeeloc.com: ") + (g_why.length() ? g_why : String("a transport error"));
+      break;
+    }
     {
       JsonDocument filter;
       filter["access_token"] = true;
