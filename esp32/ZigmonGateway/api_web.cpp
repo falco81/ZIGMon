@@ -127,6 +127,20 @@ void addWifi(JsonObject w) {
   w["dhcp"] = n.dhcp;
 }
 
+// (1.1.0) A module's card: on/off (PROTOCOL.md 11.1) and its one-line overview.
+void moduleOverview(Module* m, JsonObject o) {
+  o["enabled"] = m->enabled();
+  bool want = registry::wantEnabled(m);
+  if (want != m->enabled()) o["pending"] = want ? "on" : "off";   // waits for the reboot
+  JsonObject ov = o["overview"].to<JsonObject>();
+  if (m->enabled()) {
+    m->overview(ov);
+  } else {
+    ov["text"] = want ? "Switching on (restarting)" : "Switched off";
+    ov["level"] = "off";
+  }
+}
+
 void overview(Ctx& c) {
   JsonDocument d(jsonAlloc());
   JsonObject g = d["gateway"].to<JsonObject>();
@@ -152,7 +166,7 @@ void overview(Ctx& c) {
     o["name"] = m->name();
     o["version"] = m->version();
     o["icon"] = m->icon();
-    m->overview(o["overview"].to<JsonObject>());
+    moduleOverview(m, o);
   }
   jobs::recent(d["jobs"].to<JsonArray>(), 6);
   ok(*c.r, d);
@@ -411,7 +425,7 @@ void modulesList(Ctx& c) {
     o["name"] = m->name();
     o["version"] = m->version();
     o["icon"] = m->icon();
-    m->overview(o["overview"].to<JsonObject>());
+    moduleOverview(m, o);
   }
   ok(*c.r, d);
 }
@@ -423,16 +437,32 @@ void moduleGet(Ctx& c, Module* m) {
   mo["name"] = m->name();
   mo["version"] = m->version();
   mo["icon"] = m->icon();
-  m->settingsSchema(d["schema"].to<JsonObject>());
-  m->settingsGet(d["settings"].to<JsonObject>());
-  m->itemsGet(d["items"].to<JsonArray>());
-  m->describe(d["entities"].to<JsonArray>());
-  m->state(d["states"].to<JsonObject>());
-  m->discoverGet(d["discover"].to<JsonObject>());
+  mo["enabled"] = m->enabled();
+  bool want = registry::wantEnabled(m);
+  if (want != m->enabled()) mo["pending"] = want ? "on" : "off";
+  registry::schemaOf(m, d["schema"].to<JsonObject>());
+  registry::settingsOf(m, d["settings"].to<JsonObject>());
+  m->itemsGet(d["items"].to<JsonArray>());   // the configured items, also while it is off
+  JsonArray ents = d["entities"].to<JsonArray>();
+  JsonObject sts = d["states"].to<JsonObject>();
+  JsonObject disc = d["discover"].to<JsonObject>();
+  if (m->enabled()) {
+    m->describe(ents);
+    m->state(sts);
+    m->discoverGet(disc);
+  }
   ok(*c.r, d);
 }
 
-// /api/m/<id>[/settings|/items[/<item>[/delete]]|/discover]
+// (1.1.0) {"ok":true,"enabled":bool,"reboot":bool}
+void switchAnswer(Ctx& c, Module* m, bool reboot) {
+  JsonDocument d(jsonAlloc());
+  d["enabled"] = registry::wantEnabled(m);
+  d["reboot"] = reboot;
+  ok(*c.r, d);
+}
+
+// /api/m/<id>[/settings|/enabled|/items[/<item>[/delete]]|/discover|/x/<call>]
 void moduleRoute(Ctx& c) {
   const char* rest = c.route + 3;  // after "/m/"
   char id[16];
@@ -445,10 +475,23 @@ void moduleRoute(Ctx& c) {
   String err;
   if (!*sub && !c.post) { moduleGet(c, m); return; }
   if (strcmp(sub, "/settings") == 0 && c.post) {
-    if (!m->settingsSet(c.in, err)) https::error(*c.r, 400, err.c_str());
-    else okEmpty(*c.r);
+    bool reboot = false;
+    int st = registry::applySettings(m, c.in, "web UI", &reboot, err);
+    if (st) https::error(*c.r, st, err.c_str());
+    else switchAnswer(c, m, reboot);
     return;
   }
+  if (strcmp(sub, "/enabled") == 0 && c.post) {
+    JsonVariantConst en = c.in["enabled"];
+    if (!en.is<bool>()) { https::error(*c.r, 400, "enabled: true or false"); return; }
+    bool reboot = false;
+    int st = registry::setEnabled(m, en.as<bool>(), "web UI", &reboot, err);
+    if (st) https::error(*c.r, st, err.c_str());
+    else switchAnswer(c, m, reboot);
+    return;
+  }
+  bool offOk = strncmp(sub, "/items", 6) == 0;   // the configured items can be edited while it is off
+  if (!m->enabled() && !offOk) { https::error(*c.r, 409, "the module is switched off"); return; }
   if (strcmp(sub, "/discover") == 0) {
     if (c.post) {
       if (!m->discoverStart(err)) { https::error(*c.r, 409, err.c_str()); return; }

@@ -181,8 +181,8 @@ bool moduleField(JsonObjectConst fs, cfg::Field* f, Opts* opts) {
 
 void moduleSectionOut(JsonArray secs, Module* m) {
   JsonDocument sd(jsonAlloc()), vd(jsonAlloc());
-  m->settingsSchema(sd.to<JsonObject>());
-  m->settingsGet(vd.to<JsonObject>());
+  registry::schemaOf(m, sd.to<JsonObject>());     // (1.1.0) "enabled" first (PROTOCOL.md 11.1)
+  registry::settingsOf(m, vd.to<JsonObject>());
   JsonArrayConst fields = sd["settings"].as<JsonArrayConst>();
   if (fields.isNull() || !fields.size()) return;
   JsonObject o = secs.add<JsonObject>();
@@ -264,7 +264,7 @@ void configSet(JsonObjectConst in, https::Response& r) {
   JsonArrayConst mfields;
   Opts tx;
   if (m) {
-    m->settingsSchema(sd.to<JsonObject>());
+    registry::schemaOf(m, sd.to<JsonObject>());
     mfields = sd["settings"].as<JsonArrayConst>();
   } else if (strcmp(cs->id, "net") == 0) {
     JsonDocument tmp(jsonAlloc());
@@ -315,8 +315,9 @@ void configSet(JsonObjectConst in, https::Response& r) {
   // 2. The section's own validate-and-apply.
   String err;
   int st = 0;
+  bool reboot = false;
   if (m) {
-    if (!m->settingsSet(vals, err)) st = 400;
+    st = registry::applySettings(m, vals, "ZIGMon", &reboot, err);
   } else if (strcmp(cs->id, "wifi") == 0) {
     JsonDocument w(jsonAlloc());
     w["ssid"] = vals["ssid"].isNull() ? (const char*)config::net().ssid : vals["ssid"].as<const char*>();
@@ -344,7 +345,7 @@ void configSet(JsonObjectConst in, https::Response& r) {
   JsonDocument now(jsonAlloc());
   JsonObjectConst cur;
   if (m) {
-    m->settingsGet(now.to<JsonObject>());
+    registry::settingsOf(m, now.to<JsonObject>());
     cur = now.as<JsonObjectConst>();
   } else {
     Opts unused;
@@ -367,6 +368,7 @@ void configSet(JsonObjectConst in, https::Response& r) {
   }
   if (net::pending()) d["pending"]["revert_in"] = net::pendingLeft();
   else d["pending"] = nullptr;
+  if (reboot) d["reboot"] = true;   // (1.1.0) the module switch is applied by a restart (PROTOCOL.md 11.1)
   serializeJson(d, r.body);
 }
 

@@ -46,8 +46,32 @@ class Module {
   String nvsNamespace() const { return String("m_") + id(); }
 
   // ---- lifecycle ---------------------------------------------------------------------------
-  virtual void begin() = 0;   // load settings from NVS; called once from setup()
-  virtual void loop() {}      // called from loop(), WITHOUT the gateway lock
+  // begin(): load the settings from NVS; called once from setup(), also for a module that is
+  // switched off (its settings can be edited while it is off), so it must not allocate, start a
+  // task, touch a pin or the radio. start() does that.
+  virtual void begin() = 0;
+  // loop(): called from loop(), WITHOUT the gateway lock, once the module has been started -
+  // and still after a stop() at run time, so check enabled() (under the lock) in it.
+  virtual void loop() {}
+
+  // ---- on/off (PROTOCOL.md 11.1, firmware 1.1.0) -------------------------------------------------
+  // The switch "enabled" is the core's: kept in the module's namespace (key "enabled"), the first
+  // field of its settings, `<id> on|off` in the CLI. A module that is off is not started, describes
+  // no entities and owns none (commands answer 404).
+  virtual bool enabledByDefault() const { return false; }   // new modules start off
+  // start(): bring the module up (tasks, tables, pins, the BLE scan): at boot when it is on, and when
+  // it is switched on. stop(): take it down again and free what start() took. Both run with the
+  // gateway lock. Returning false means "not safely possible now": the gateway saves the switch and
+  // reboots to apply it (the answer says {"reboot":true}).
+  virtual bool start() { return true; }
+  virtual bool stop() { return false; }
+  // True when "<id> on|off" already mean something to the module (the LED's mode); its switch is
+  // then only "<id> enable|disable".
+  virtual bool cliOwnsOnOff() const { return false; }
+  bool enabled() const { return enabled_; }   // running now
+  bool started() const { return started_; }   // start() has run since boot
+  // For the registry only (core_registry.cpp).
+  void setRunState(bool enabled, bool started) { enabled_ = enabled; started_ = started; }
 
   // ---- entities (ZIGMon API) ---------------------------------------------------------------
   virtual void describe(JsonArray entities) = 0;              // append ENTITY objects
@@ -101,6 +125,10 @@ class Module {
   // ---- factory reset --------------------------------------------------------------------------
   // Default: clears the module's namespace. The core erases all of NVS afterwards anyway.
   virtual void factoryReset();
+
+ private:
+  bool enabled_ = false;
+  bool started_ = false;
 };
 
 }  // namespace gw

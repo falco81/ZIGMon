@@ -377,9 +377,40 @@ def pend():
     return {'active': left > 0, 'left': left, 'timeout': 60, 'outcome': PENDING['outcome'], 'source': 'web UI'}
 
 
+# (1.1.0) the module switch (PROTOCOL.md 11.1): Yeelock and the LED on, as before
+ENABLED = {'yeelock': True, 'led': True, 'demo': True}
+ENABLED_FIELD = {'key': 'enabled', 'label': 'Module on', 'type': 'bool',
+                 'help': 'Off: the module does not run, takes no memory or radio time and has no entities.'}
+
+
+def with_switch(mod):
+    on = ENABLED.get(mod['id'], False)
+    m = dict(mod, enabled=on)
+    if not on:
+        m['overview'] = {'text': 'Switched off', 'level': 'off'}
+    return m
+
+
+def module_answer(d):
+    """A /m/<id> answer as the firmware gives it: the switch first in the schema, nothing live while off."""
+    mid = d['module']['id']
+    on = ENABLED.get(mid, False)
+    d = dict(d, module=dict(d['module'], enabled=on), schema=dict(d['schema'], settings=[ENABLED_FIELD] + d['schema'].get('settings', [])),
+             settings=dict(d['settings'], enabled=on))
+    if not on:
+        d.update(entities=[], states={}, discover={})
+    return d
+
+
 def overview():
     n = len(LOCKS)
     return {'text': '%d locks, wrong sign key' % n if n else 'No locks yet', 'level': 'crit' if n else 'info', 'count': n}
+
+
+def all_modules():
+    mods = [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
+    mods += [DEMO_MOD] if MODE == 'generic' else []
+    return [with_switch(m) for m in mods]
 
 
 class H(BaseHTTPRequestHandler):
@@ -428,15 +459,17 @@ class H(BaseHTTPRequestHandler):
                                    'name': 'Hall gateway', 'fw': FW['running']['version'], 'fmt': {'date': TIME['date'], 'h12': TIME['h12'], 'tz_off': TZ_OFF}})
         if p in ('/login', '/setup'):
             return self.send(200, {'ok': True, 'csrf': 'c' * 32})
+        m = re.match(r'^/m/(\w+)/enabled$', p)
+        if m and body is not None:
+            ENABLED[m.group(1)] = bool(body.get('enabled'))
+            return self.send(200, {'ok': True, 'enabled': ENABLED[m.group(1)], 'reboot': m.group(1) == 'yeelock' and not body.get('enabled')})
         if p == '/modules':
-            return self.send(200, {'ok': True, 'modules': [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
-                                   + ([DEMO_MOD] if MODE == 'generic' else [])})
+            return self.send(200, {'ok': True, 'modules': all_modules()})
         if p == '/overview':
             return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': FW['running']['version'], 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True},
                                    'wifi': {'configured': True, 'ssid': 'Home Wi-Fi', 'connected': True, 'ip': '192.168.1.50', 'rssi': -58, 'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True},
                                    'time': {'set': True, 'now': NOW()}, 'zigmon': {'paired': MODE != 'pairing', 'name': 'ZIGMon (home)'},
-                                   'modules': [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
-                                   + ([DEMO_MOD] if MODE == 'generic' else []),
+                                   'modules': all_modules(),
                                    'jobs': JOBS if LOCKS else []})
         if p == '/state':
             ents = {k: v for k, v in STATES.items() if any(l['entity'] == k for l in LOCKS)}
@@ -450,8 +483,8 @@ class H(BaseHTTPRequestHandler):
             IDENT['until'] = NOW() + int(body.get('seconds', 10))
             return self.send(200, {'ok': True, 'seconds': int(body.get('seconds', 10))})
         if p == '/m/demo':
-            return self.send(200, {'ok': True, 'module': {k: DEMO_MOD[k] for k in ('id', 'name', 'version', 'icon')}, 'schema': {'settings': []},
-                                   'settings': {}, 'items': [], 'entities': DEMO_ENTS, 'states': DEMO_STATES, 'discover': {}})
+            return self.send(200, module_answer({'ok': True, 'module': {k: DEMO_MOD[k] for k in ('id', 'name', 'version', 'icon')}, 'schema': {'settings': []},
+                                                 'settings': {}, 'items': [], 'entities': DEMO_ENTS, 'states': DEMO_STATES, 'discover': {}}))
         if p == '/m/led/settings' and body is not None:
             if 'pin2' in body:
                 if body['pin2'] in (0, 3, 19, 20, 43, 44, 45, 46) or 26 <= body['pin2'] <= 37:
@@ -478,15 +511,15 @@ class H(BaseHTTPRequestHandler):
         if p == '/m/led/x/test2':
             return self.send(200, {'ok': True, 'seconds': 3})
         if p == '/m/yeelock':
-            return self.send(200, {'ok': True, 'module': {'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock'},
-                                   'schema': SCHEMA, 'settings': {'scan_s': 5, 'conn_s': 10, 'battery_h': 12}, 'items': LOCKS,
-                                   'entities': [entity(l) for l in LOCKS], 'states': {l['entity']: STATES[l['entity']] for l in LOCKS},
-                                   'discover': {'running': False, 'at': 0, 'results': []}})
+            return self.send(200, module_answer({'ok': True, 'module': {'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock'},
+                                                 'schema': SCHEMA, 'settings': {'scan_s': 5, 'conn_s': 10, 'battery_h': 12}, 'items': LOCKS,
+                                                 'entities': [entity(l) for l in LOCKS], 'states': {l['entity']: STATES[l['entity']] for l in LOCKS},
+                                                 'discover': {'running': False, 'at': 0, 'results': []}}))
         if p == '/m/led':
-            return self.send(200, {'ok': True, 'module': {k: LED_MOD[k] for k in ('id', 'name', 'version', 'icon')},
-                                   'schema': LED_SCHEMA, 'settings': {'pin': LED['pin'], 'mode': LED['mode'], 'brightness': LED['brightness'], 'color': LED['color'],
-                                                                      'test': '', 'pin2': LED2['pin'], 'pin2_active_low': LED2['low'], 'mode2': LED2['mode']},
-                                   'items': [], 'entities': LED_ENTS, 'states': led_states(), 'discover': {}})
+            return self.send(200, module_answer({'ok': True, 'module': {k: LED_MOD[k] for k in ('id', 'name', 'version', 'icon')},
+                                                 'schema': LED_SCHEMA, 'settings': {'pin': LED['pin'], 'mode': LED['mode'], 'brightness': LED['brightness'], 'color': LED['color'],
+                                                                                    'test': '', 'pin2': LED2['pin'], 'pin2_active_low': LED2['low'], 'mode2': LED2['mode']},
+                                                 'items': [], 'entities': LED_ENTS, 'states': led_states(), 'discover': {}}))
         if p == '/m/yeelock/discover':
             return self.send(200, {'ok': True, 'running': False, 'at': NOW(), 'results': FOUND})
         if p == '/m/yeelock/x/cloud':

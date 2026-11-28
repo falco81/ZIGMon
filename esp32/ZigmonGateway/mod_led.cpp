@@ -149,11 +149,26 @@ class Led : public Module {
     set2_ = defaults2();
     loadSettings2(set2_, set_.pin);
     memset(last_, 0, sizeof last_);
+    LOGI(MOD_ID, "pin %d, mode %s, brightness %u; second LED pin %d%s, mode %s", set_.pin, led::modeName(set_.mode),
+         set_.brightness, set2_.pin, set2_.activeLow ? " (active low)" : "", led::mode2Name(set2_.mode));
+  }
+
+  // (1.1.0) On by default, as before; switched off, both LEDs go dark and identify has no LED.
+  bool enabledByDefault() const override { return true; }
+  bool cliOwnsOnOff() const override { return true; }   // "led off" is the mode: "led disable" switches it
+  bool start() override {
     out_.write(set_.pin, 0, 0, 0);
     out2_.write(set2_.pin, set2_.activeLow, false);
     signal::setIdentify(&Led::identifyThunk, &Led::availableThunk);
-    LOGI(MOD_ID, "pin %d, mode %s, brightness %u; second LED pin %d%s, mode %s", set_.pin, led::modeName(set_.mode),
-         set_.brightness, set2_.pin, set2_.activeLow ? " (active low)" : "", led::mode2Name(set2_.mode));
+    dark_ = false;
+    return true;
+  }
+  bool stop() override {
+    signal::setIdentify(nullptr, nullptr);
+    ident_.stop();
+    testOn_ = test2On_ = false;
+    if (finder_.active()) finder_.stop();
+    return true;   // loop() darkens the pins on the loop task
   }
 
   void loop() override {
@@ -165,6 +180,16 @@ class Led : public Module {
     bool low2, lit2, findHigh = false;
     {
       Guard g;
+      if (!enabled()) {          // switched off at run time: dark once, then nothing
+        pin = set_.pin;
+        if (!dark_) {
+          out_.write(pin, 0, 0, 0);
+          out2_.release();
+          finding_ = false;
+          dark_ = true;
+        }
+        return;
+      }
       if (!haveIn_ || now - lastIn_ >= INPUTS_MS) gather(now);
       if (ident_.ended(now)) {
         events::emitEntity(kEntIds[E_STATUS], "state");
@@ -561,6 +586,7 @@ class Led : public Module {
   uint32_t test2Start_ = 0;
   led::PinFinder finder_;
   int findLast_ = -1;
+  bool dark_ = false;          // (1.1.0) off: the pins were darkened
   bool finding_ = false;       // loop task only: out2_ drives a pin the finder tries
   bool findCli_ = false;
   Last last_[N_ENT];

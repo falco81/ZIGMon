@@ -95,7 +95,7 @@ static const Cmd kCmds[] = {
     {"pair", "pair", "show a 6-digit pairing code for ZIGMon (10 minutes, single use)"},
     {"unpair", "unpair", "forget ZIGMon"},
     {"time", "time [unix]", "show the clock (UTC and local), or set it (Unix seconds, UTC)"},
-    {"modules", "modules", "each module, its version and its entities"},
+    {"modules", "modules", "each module, on or off, its version and its entities (<module> on|off switches one)"},
     {"log", "log [error|warn|info|debug]", "show or set the log level; prints the recent log"},
     {"identify", "identify [s]", "blink the status LED white/cyan for s seconds (1-120, default 10)"},
     {"fw", "fw | fw rollback | fw mark-valid",
@@ -110,6 +110,14 @@ static void printUptime(Print& p, uint32_t s) {
            (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
 }
 
+// A module's help, and its switch (1.1.0).
+static void moduleHelp(Module* m) {
+  if (m->enabled()) m->cliHelp(Serial);
+  else Serial.printf("%s is switched off\n", m->name());
+  String sw = String(m->id()) + (m->cliOwnsOnOff() ? " enable|disable" : " on|off");
+  Serial.printf("%-42s switch the module on or off\n", sw.c_str());
+}
+
 static void cmdHelp(int argc, char** argv) {
   if (argc >= 2) {
     for (const auto& c : kCmds)
@@ -118,7 +126,7 @@ static void cmdHelp(int argc, char** argv) {
         return;
       }
     Module* m = registry::find(argv[1]);
-    if (m) { m->cliHelp(Serial); return; }
+    if (m) { moduleHelp(m); return; }
     Serial.printf("no such command: %s\n", argv[1]);
     return;
   }
@@ -126,7 +134,7 @@ static void cmdHelp(int argc, char** argv) {
   for (const auto& c : kCmds) Serial.printf("  %-14s %s\n", c.name, c.help);
   for (size_t i = 0; i < registry::count(); i++) {
     Module* m = registry::at(i);
-    Serial.printf("  %-14s %s module (help %s)\n", m->id(), m->name(), m->id());
+    Serial.printf("  %-14s %s module%s (help %s)\n", m->id(), m->name(), m->enabled() ? "" : ", off", m->id());
   }
 }
 
@@ -160,7 +168,7 @@ static void cmdStatus() {
   else Serial.println("  ZIGMon    not paired (pair)");
   Serial.print("  modules  ");
   for (size_t i = 0; i < registry::count(); i++)
-    Serial.printf(" %s %s", registry::at(i)->id(), registry::at(i)->version());
+    Serial.printf(" %s %s%s", registry::at(i)->id(), registry::at(i)->version(), registry::at(i)->enabled() ? "" : " (off)");
   Serial.println();
 }
 
@@ -394,10 +402,10 @@ static void cmdModules() {
   JsonDocument d(jsonAlloc());
   registry::describe(d.to<JsonObject>());
   for (JsonObject m : d["modules"].as<JsonArray>()) {
-    Serial.printf("%s %s - %s\n", (const char*)(m["id"] | ""), (const char*)(m["version"] | ""),
-                  (const char*)(m["name"] | ""));
+    Serial.printf("%s %s - %s%s\n", (const char*)(m["id"] | ""), (const char*)(m["version"] | ""),
+                  (const char*)(m["name"] | ""), (m["enabled"] | true) ? "" : "  [off]");
     JsonArray ents = m["entities"].as<JsonArray>();
-    if (ents.size() == 0) Serial.println("  (no entities)");
+    if (ents.size() == 0) Serial.println((m["enabled"] | true) ? "  (no entities)" : "  (switched off: `<id> on`)");
     for (JsonObject e : ents) {
       Serial.printf("  %-28s %-8s %s  [", (const char*)(e["id"] | ""), (const char*)(e["type"] | ""),
                     (const char*)(e["name"] | ""));
@@ -523,7 +531,22 @@ static void run(char* line) {
     Module* m = registry::find(c);
     if (m) {
       Guard g;
-      if (argc < 2 || !m->cliCommand(Serial, argc, argv)) m->cliHelp(Serial);
+      // (1.1.0) the module switch, PROTOCOL.md 11.1: "<id> on|off" (or enable|disable)
+      const char* w = argc >= 2 ? argv[1] : "";
+      bool sw = strcmp(w, "enable") == 0 || strcmp(w, "disable") == 0 ||
+                (!m->cliOwnsOnOff() && (strcmp(w, "on") == 0 || strcmp(w, "off") == 0));
+      if (sw && argc == 2) {
+        bool on = strcmp(w, "on") == 0 || strcmp(w, "enable") == 0;
+        bool reboot = false;
+        String err;
+        if (registry::setEnabled(m, on, "CLI", &reboot, err)) Serial.println(err);
+        else if (reboot) Serial.printf("%s switched %s: restarting to apply it\n", m->id(), on ? "on" : "off");
+        else Serial.printf("%s is %s\n", m->id(), on ? "on" : "off");
+      } else if (!m->enabled() && argc >= 2) {
+        Serial.printf("%s is switched off: `%s %s` switches it on\n", m->id(), m->id(), m->cliOwnsOnOff() ? "enable" : "on");
+      } else if (argc < 2 || !m->cliCommand(Serial, argc, argv)) {
+        moduleHelp(m);
+      }
     } else {
       Serial.printf("unknown command: %s (help lists them)\n", c);
     }

@@ -140,8 +140,14 @@ class Yeelock : public Module {
     memset(locks_, 0, sizeof locks_);
     set_ = Settings{1, 5, 10, 12};
     load();
-    g_ntf = xQueueCreate(8, sizeof(Notif));
+  }
+
+  // (1.1.0) On by default, as before. Switching it off at run time reboots (a BLE job may be running).
+  bool enabledByDefault() const override { return true; }
+  bool start() override {
+    if (!g_ntf) g_ntf = xQueueCreate(8, sizeof(Notif));
     if (!ble::begin()) LOGE(MOD_ID, "BLE is not available: locks can't be reached");
+    return true;
   }
 
   void loop() override;

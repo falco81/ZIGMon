@@ -266,7 +266,7 @@
     nav.textContent = '';
     add(nav, [navLink('/', 'home', 'Overview'), navLink('/wifi', 'wifi', 'Wi-Fi'), navLink('/net', 'globe', 'Network'), navLink('/zigmon', 'link', 'ZIGMon'),
       h('div.sep'),
-      S.modules.map((m) => navLink('/m/' + m.id, m.icon || 'box', shortName(m.name), (m.overview || {}).level)),
+      S.modules.map((m) => { const a = navLink('/m/' + m.id, m.icon || 'box', shortName(m.name), m.enabled === false ? null : (m.overview || {}).level); if (m.enabled === false) a.classList.add('off'); return a; }),
       h('div.sep'), navLink('/system', 'cog', 'System'), navLink('/firmware', 'upload', 'Firmware', S.fwDot)]);
     const foot = $('#sideFoot');
     foot.textContent = '';
@@ -465,10 +465,12 @@
     const nm = o.modules.length;
     const mods = h(nm % 3 === 0 || nm >= 5 ? 'div.grid.g3' : 'div.grid.g2');   // no empty third column
     for (const m of o.modules) {
-      const ov = m.overview || {};
-      add(mods, h('div.card.link', { onclick: () => { location.hash = '#/m/' + m.id; } },
-        h('h2', icon(m.icon), m.name, h('span.right', badge(ov.level === 'ok' ? 'OK' : ov.level === 'crit' ? 'Attention' : ov.level === 'warn' ? 'Check' : 'Set up', ov.level || 'info'))),
-        h('div', ov.text || ''), footLink('version ' + m.version)));
+      const ov = m.overview || {}, on = m.enabled !== false;
+      const st = !on ? badge(m.pending === 'on' ? 'Restarting' : 'Off', 'plain')
+        : badge(ov.level === 'ok' ? 'OK' : ov.level === 'crit' ? 'Attention' : ov.level === 'warn' ? 'Check' : 'Set up', ov.level || 'info');
+      add(mods, h('div.card.link' + (on ? '' : '.mod-off'), { onclick: () => { location.hash = '#/m/' + m.id; } },
+        h('h2', icon(m.icon), m.name, h('span.right', st, moduleToggle(m))),
+        h('div' + (on ? '' : '.dim'), ov.text || ''), footLink('version ' + m.version)));
     }
     if (!o.modules.length) mods.appendChild(h('div.empty', 'No modules in this firmware.'));
     page.appendChild(mods);
@@ -1035,7 +1037,7 @@
 
   // After a reboot: wait for the gateway to answer again, then reload the page (a new login: sessions
   // live in RAM). The page says what is going on meanwhile.
-  function awaitReboot(what) {
+  function awaitReboot(what, title, back) {
     stopPoll();
     const started = Date.now();
     let wentAway = false;
@@ -1044,12 +1046,12 @@
     const view = $('#view');
     view.textContent = '';
     view.appendChild(h('div', card));
-    setTitle('Firmware', badge('Restarting', 'info'));
+    setTitle(title || 'Firmware', badge('Restarting', 'info'));
     const tick = async () => {
       let up = false;
       try { const r = await fetch('/api/session', { cache: 'no-store', credentials: 'same-origin' }); up = r.ok; } catch (e) { up = false; }
       if (!up) wentAway = true;
-      if (up && (wentAway || Date.now() - started > 20000)) { location.hash = '#/firmware'; location.reload(); return; }
+      if (up && (wentAway || Date.now() - started > 20000)) { location.hash = back || '#/firmware'; location.reload(); return; }
       if (Date.now() - started > 180000) { add(card, banner('warn', 'alert', 'The gateway has not come back in 3 minutes. Check its power and the serial console (fw).')); return; }
       setTimeout(tick, 2000);
     };
@@ -1416,6 +1418,26 @@
     }
   }
 
+  // (1.1.0) A module's on/off switch (PROTOCOL.md 11.1): live, or by a restart the answer announces.
+  function moduleToggle(m, onDone) {
+    const want = m.pending ? m.pending === 'on' : m.enabled !== false;
+    const t = h('input.toggle', { type: 'checkbox', checked: want, title: m.name + ': ' + (want ? 'on' : 'off'), 'aria-label': m.name + ' on/off' });
+    t.addEventListener('click', (e) => e.stopPropagation());
+    t.addEventListener('change', async () => {
+      const on = t.checked;
+      t.disabled = true;
+      try {
+        const r = await api('/m/' + m.id + '/enabled', { enabled: on });
+        if (r.reboot) { awaitReboot(m.name + ' is switched ' + (on ? 'on' : 'off') + '; the gateway restarts to apply it.', m.name, '#/m/' + m.id); return; }
+        toast(m.name + ' ' + (on ? 'on' : 'off'), 'ok');
+        S.modules = (await api('/modules')).modules || S.modules;
+        drawNav();
+        if (onDone) onDone(on); else render();
+      } catch (e) { fail(e); t.checked = !on; t.disabled = false; }
+    });
+    return t;
+  }
+
   async function modulePage(page, id, token) {
     const d = await api('/m/' + encodeURIComponent(id));
     const m = d.module, sc = d.schema || {}, col = sc.collection;
@@ -1423,8 +1445,18 @@
     const ov = mod.overview || {};
     setTitle(m.name, badge('module v' + m.version, 'plain'));
     const ctx = { id, d, col, token, cards: h('div.grid.g3'), view: MODULE_VIEWS[id] || null };
-
-    if (col) {
+    const on = m.enabled !== false;
+    add(page, h('div.card.mod-switch' + (on ? '' : '.mod-off'),
+      h('div.ent-icon.' + (on ? 'on' : 'none'), icon(m.icon || 'box')),
+      h('div', { style: 'min-width:0' }, h('div.ent-name', on ? m.name + ' is on' : m.pending === 'on' ? m.name + ': switching on (restarting)' : m.name + ' is off'),
+        h('div.ent-sub', on ? 'Switch it off to stop it completely: no task, no radio time, no memory, no entities.'
+          : 'Off: it does not run and ZIGMon sees no entities of it. Its settings below are kept.')),
+      h('div.spacer'), moduleToggle(m)));
+    if (!on) {
+      ctx.view = null;
+    } else if (ctx.view && ctx.view.page) {
+      ctx.view.page(page, ctx);
+    } else if (col) {
       const addBtn = h('button.primary', { onclick: () => itemSheet(ctx, null, 'hand') }, icon('plus'), 'Add ' + (col.item || 'item'));
       const right = [addBtn];
       if (col.import) right.unshift(h('button.hide-phone', { onclick: () => itemSheet(ctx, null, 'import') }, icon('cloud'), 'Import'));
@@ -1440,8 +1472,8 @@
       page.appendChild(ctx.cards);
       drawEntities(ctx);
     }
-    // (a module view draws some settings as controls of its own; the form has the rest)
-    const fields = (sc.settings || []).filter((f) => !(ctx.view && ctx.view.keys.includes(f.key)));
+    // (a module view draws some settings as controls of its own; the form has the rest; the switch is the card above)
+    const fields = (sc.settings || []).filter((f) => f.key !== 'enabled' && f.web !== false && !(ctx.view && ctx.view.keys.includes(f.key)));
     if (fields.length) {
       add(page, section('Settings'));
       const form = h('form.card');
@@ -1464,7 +1496,7 @@
       noteJobs(st.jobs || []);
       if (force || !interacting(ctx)) drawItemsOrEntities(ctx);
     };
-    startPoll(() => { if (token === S.pageToken) ctx.refresh(); }, 2000);
+    if (on) startPoll(() => { if (token === S.pageToken) ctx.refresh(); }, ctx.view && ctx.view.poll || 2000);
   }
   // A slider being dragged, a field being typed in, a command just sent: no redraw now.
   function interacting(ctx) {
