@@ -152,9 +152,10 @@ int cloudFetch(const char* zone, const char* username, const char* password, Clo
 
     char* ans = nullptr;
     size_t al = 0;
+    // A form body (works with the real cloud, seen on a real gateway). yeehack sends the same
+    // fields as URL parameters; a server that wants them there answers invalid_request, and
+    // then (only then) we ask once more that way. The URL is never logged.
     int st = exchange(CLOUD_TOKEN_URL, true, body, bl, nullptr, &ans, &al);
-    // yeehack sends these as URL parameters; a server that wants them there answers
-    // invalid_request to a form body. Then (only then) ask once more that way.
     if (st == 400 && ans && strstr(ans, "invalid_request")) {
       dropAnswer(ans, al);
       snprintf(url, CAP + 64, "%s?%s", CLOUD_TOKEN_URL, body);
@@ -171,7 +172,9 @@ int cloudFetch(const char* zone, const char* username, const char* password, Clo
       JsonDocument filter;
       filter["access_token"] = true;
       filter["error"] = true;
+      filter["error_description"] = true;
       filter["message"] = true;
+      filter["msg"] = true;
       JsonDocument d(jsonAlloc());
       DeserializationError e = ans ? deserializeJson(d, ans, al, DeserializationOption::Filter(filter))
                                    : DeserializationError(DeserializationError::EmptyInput);
@@ -179,6 +182,17 @@ int cloudFetch(const char* zone, const char* username, const char* password, Clo
       if (st != 200 || !t || !*t || strlen(t) >= sizeof token) {
         if (st == 400 || st == 401) err = "the Yeelock account rejected the login (zone, phone number, password?)";
         else err = String("unexpected answer from the Yeelock cloud (HTTP ") + st + ")";
+        // what the cloud itself said, so a wrong password and a wrong request look different -
+        // printable characters only, at most 120, and never anything that holds the password
+        const char* said = nullptr;
+        for (const char* k : {"error_description", "message", "msg", "error"}) {
+          if (!e && d[k].is<const char*>() && *d[k].as<const char*>()) { said = d[k].as<const char*>(); break; }
+        }
+        if (said && !(password && *password && strstr(said, password))) {
+          String s;
+          for (const char* q = said; *q && s.length() < 120; q++) s += (*q >= 32 && *q < 127) ? *q : '?';
+          err += String(" - the cloud said: \"") + s + "\" (HTTP " + st + ")";
+        }
         d.clear();
         dropAnswer(ans, al);
         break;
