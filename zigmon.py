@@ -10137,9 +10137,12 @@ class EspError(Exception):
     """A gateway that could not be spoken to, in words: kind is net, tls, cert (not the pinned
     certificate), sig (an answer not signed with the key), auth (the key refused), http, bad."""
 
-    def __init__(self, kind, words, status=None):
+    def __init__(self, kind, words, status=None, data=None):
         Exception.__init__(self, words)
         self.kind, self.words, self.status = kind, words, status
+        # (5.59.6) a signed error answer's own JSON (a chunk's {"expect": n}, a setting's
+        # {"errors": {...}}) - only ever from an answer whose signature checked
+        self.data = data if isinstance(data, dict) else {}
 
 
 def esp_words(text, most=120):
@@ -10277,15 +10280,18 @@ def esp_fingerprint(host, port, timeout=8.0):
         conn.close()
 
 
-def esp_signed(host, port, pin, key_hex, method, path, obj=None, timeout=10.0):
-    """One signed request, its answer's signature checked: (status, the answer's JSON object)."""
-    raw = b'' if obj is None else json.dumps(obj, separators=(',', ':'), sort_keys=True).encode('utf-8')
+def esp_signed(host, port, pin, key_hex, method, path, obj=None, timeout=10.0, raw=None):
+    """One signed request, its answer's signature checked: (status, the answer's JSON object).
+    (5.59.6) raw: bytes sent as they are (a firmware chunk), signed like any body."""
+    octets = raw is not None
+    if not octets:
+        raw = b'' if obj is None else json.dumps(obj, separators=(',', ':'), sort_keys=True).encode('utf-8')
     key = bytes.fromhex(key_hex)
     ts, nonce = str(int(time.time())), secrets.token_hex(16)
     headers = {'X-Zigmon-Ts': ts, 'X-Zigmon-Nonce': nonce, 'X-Zigmon-Sig': esp_sign(key, method, path, ts, nonce, raw),
                'Accept': 'application/json'}
     if raw:
-        headers['Content-Type'] = 'application/json'
+        headers['Content-Type'] = 'application/octet-stream' if octets else 'application/json'
     status, heads, body = esp_https(host, port, method, path, raw, headers, pin=pin, timeout=timeout)
     got = str(heads.get('x-gw-sig') or '').strip().lower()
     signed = bool(got) and hmac.compare_digest(esp_answer_sig(key, nonce, status, body), got)
@@ -10303,7 +10309,7 @@ def esp_signed(host, port, pin, key_hex, method, path, obj=None, timeout=10.0):
     if not isinstance(data, dict):
         raise EspError('bad', 'its answer is not a JSON object', status)
     if status >= 300:
-        raise EspError('http', esp_words(data.get('error')) or 'it answered HTTP %d' % status, status)
+        raise EspError('http', esp_words(data.get('error')) or 'it answered HTTP %d' % status, status, data)
     return status, data
 
 
@@ -10383,6 +10389,183 @@ def esp_clean_state(raw):
             'attrs': attrs, 'last': last}
 
 
+# ---------------------------------------------------------------------------
+# (5.59.6) ESP32 gateways: firmware updates and remote configuration
+# (esp32/PROTOCOL.md section 10, firmware 1.0.3)
+# ---------------------------------------------------------------------------
+# The firmware repository: .bin files (the app image Arduino IDE exports) kept
+# beside the database's backups, each one checked to be an ESP app image (magic
+# 0xE9) carrying the one marker ZGWFW1|<version>|<chip>|<protocol>|<build>| its
+# version and chip are read from - anything else is refused. An update goes to
+# one gateway at a time, in signed chunks; the gateway checks the SHA-256 of
+# the whole image before it boots it, and keeps the old one to fall back on.
+# Remote configuration is drawn from what the gateway describes (GET /config):
+# nothing here knows a field. A secret's value never comes back from the
+# gateway, and never goes into the log, an event, a template or meta.
+ESP_FW_MAGIC = 0xE9
+ESP_FW_MOST = 4 * 1024 * 1024
+ESP_FW_CHIPS = ('esp32', 'esp32s3', 'esp32c3')
+# esp_image_header_t.chip_id (bytes 12-13, little-endian) - only to catch a marker that lies
+ESP_FW_CHIP_IDS = {0x0000: 'esp32', 0x0002: 'esp32s2', 0x0005: 'esp32c3', 0x0009: 'esp32s3', 0x000C: 'esp32c2',
+                   0x000D: 'esp32c6', 0x0010: 'esp32h2'}
+ESP_FW_MARKER_RE = re.compile(rb'ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|')
+ESP_VERSION_RE = re.compile(r'^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$')
+ESP_FW_ID_RE = re.compile(r'^[0-9a-f]{12}$')
+ESP_CFG_TYPES = ('text', 'number', 'bool', 'select', 'ip', 'secret', 'list')
+ESP_CFG_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
+# what a template never carries, whatever its type says: what names a secret, and what makes
+# one gateway itself (two with the same hostname or address are a fault, not a template)
+ESP_SECRETISH_RE = re.compile(r'(^|_)(pass|passwd|password|secret|token|psk|key|keys|pin|signkey)(_|$)')
+ESP_IDENTITY_KEYS = frozenset(('name', 'hostname', 'ip', 'address', 'static_ip', 'mac'))
+ESP_FW_STATES = ('idle', 'receiving', 'verifying', 'rebooting', 'pending_verify')
+
+
+class EspRefusal(ValueError):
+    """A refusal with more to say than words: the HTTP status and fields for the page (a
+    downgrade to confirm, the errors of a form)."""
+
+    def __init__(self, words, status=400, **extra):
+        ValueError.__init__(self, words)
+        self.status, self.extra = status, extra
+
+
+def esp_version_key(text):
+    """(1, 0, 3) of "1.0.3" - None for anything else."""
+    text = str(text or '').strip()
+    if not ESP_VERSION_RE.match(text):
+        return None
+    return tuple(int(x) for x in text.split('.'))
+
+
+def esp_fw_inspect(data):
+    """What a .bin says it is: {version, chip, protocol, build, size, sha256} - or ValueError
+    in words. PROTOCOL.md 10.1: the ESP app-image magic, one ZGWFW1 marker, a known chip."""
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise ValueError('the file is empty')
+    if len(data) > ESP_FW_MOST:
+        raise ValueError('the file is %.1f MB - a gateway firmware is at most %d MB' % (len(data) / 1048576.0,
+                                                                                         ESP_FW_MOST // 1048576))
+    if data[0] != ESP_FW_MAGIC or len(data) < 24:
+        raise ValueError('not an ESP32 firmware image (it does not start with the app-image magic 0xE9) - use '
+                         'Sketch → Export Compiled Binary, the ZigmonGateway.ino.bin file')
+    found = {m.groups() for m in ESP_FW_MARKER_RE.finditer(bytes(data))}
+    if not found:
+        raise ValueError('an ESP32 image, but not a ZIGMon gateway firmware (no ZGWFW1 marker in it)')
+    if len(found) > 1:
+        raise ValueError('the image carries %d different ZGWFW1 markers - refused' % len(found))
+    version, chip, proto, build = [x.decode('ascii', 'replace') for x in found.pop()]
+    if esp_version_key(version) is None:
+        raise ValueError('its marker gives the version %r - a version is like 1.0.3' % esp_words(version, 24))
+    if chip not in ESP_FW_CHIPS:
+        raise ValueError('its marker names the chip %r - a gateway is an esp32, esp32s3 or esp32c3' % esp_words(chip, 16))
+    if not proto.isdigit() or not build.isdigit():
+        raise ValueError('its marker is not well formed (the protocol and the build are numbers)')
+    head_chip = ESP_FW_CHIP_IDS.get(data[12] | (data[13] << 8))
+    if head_chip is not None and head_chip != chip:
+        raise ValueError('its marker says %s, but the image is built for %s - refused' % (chip, head_chip))
+    return {'version': version, 'chip': chip, 'protocol': int(proto), 'build': int(build), 'size': len(data),
+            'sha256': hashlib.sha256(bytes(data)).hexdigest()}
+
+
+def esp_clean_config(raw):
+    """GET /config as it may be shown: sections of fields by type, checked one by one. A
+    secret's value is dropped whatever the gateway sent; of its hint only the last two
+    characters are kept."""
+    out = []
+    raw = raw if isinstance(raw, dict) else {}
+    for s in (raw.get('sections') or [])[:24] if isinstance(raw.get('sections'), list) else []:
+        if not isinstance(s, dict):
+            continue
+        sid = str(s.get('id') or '')
+        if not ESP_CFG_KEY_RE.match(sid) or any(x['id'] == sid for x in out):
+            continue
+        fields = []
+        for f in (s.get('fields') or [])[:64] if isinstance(s.get('fields'), list) else []:
+            if not isinstance(f, dict):
+                continue
+            key = str(f.get('key') or '')
+            if not ESP_CFG_KEY_RE.match(key) or any(x['key'] == key for x in fields):
+                continue
+            kind = f.get('type') if f.get('type') in ESP_CFG_TYPES else 'text'
+            one = {'key': key, 'label': esp_words(f.get('label') or key.replace('_', ' ').capitalize(), 60) or key,
+                   'type': kind, 'help': esp_words(f.get('help') or '', 240)}
+            v = f.get('value')
+            if kind == 'secret':
+                one['secret_set'] = f.get('secret_set') is True
+                hint = re.sub(r'[^\x21-\x7e]', '', str(f.get('secret_hint') or '')).lstrip('.')
+                one['secret_hint'] = hint[-2:] if one['secret_set'] and len(hint) >= 2 else ''
+            elif kind == 'number':
+                one['value'] = v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+            elif kind == 'bool':
+                one['value'] = v is True
+            elif kind == 'list':
+                one['value'] = [esp_words(x, 120) for x in v[:32] if isinstance(x, (str, int, float)) and not
+                                isinstance(x, bool)] if isinstance(v, list) else []
+            else:
+                one['value'] = '' if v is None or isinstance(v, (dict, list)) else esp_words(v, 240)
+            if kind == 'select':
+                opts = []
+                for o in (f.get('options') or [])[:64] if isinstance(f.get('options'), list) else []:
+                    if isinstance(o, dict) and isinstance(o.get('value'), (str, int, float)) and not isinstance(o.get('value'), bool):
+                        opts.append({'value': esp_words(o['value'], 60), 'label': esp_words(o.get('label') or o['value'], 60)})
+                    elif isinstance(o, (str, int, float)) and not isinstance(o, bool):
+                        opts.append({'value': esp_words(o, 60), 'label': esp_words(o, 60)})
+                one['options'] = opts
+            for lim in ('min', 'max', 'step'):
+                n = f.get(lim)
+                if isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n):
+                    one[lim] = n
+            fields.append(one)
+        out.append({'id': sid, 'title': esp_words(s.get('title') or sid.capitalize(), 60) or sid, 'fields': fields})
+    return out
+
+
+def esp_cfg_value(field, v):
+    """(value, None) of what was typed for one field, as the gateway takes it - or (None, why)."""
+    kind = field['type']
+    if kind == 'secret':
+        if not isinstance(v, str) or len(v) > 128 or re.search(r'[\x00-\x1f\x7f]', v):
+            return None, 'text of at most 128 characters'
+        return v, None
+    if kind == 'number':
+        n = v if isinstance(v, (int, float)) and not isinstance(v, bool) else numeric(v) if isinstance(v, str) and v.strip() else None
+        if n is None or (isinstance(n, float) and not math.isfinite(n)):
+            return None, 'a number'
+        if 'min' in field and n < field['min']:
+            return None, 'at least %s' % field['min']
+        if 'max' in field and n > field['max']:
+            return None, 'at most %s' % field['max']
+        return (int(n) if float(n).is_integer() else n), None
+    if kind == 'bool':
+        if not isinstance(v, bool):
+            return None, 'yes or no'
+        return v, None
+    if kind == 'select':
+        allowed = [o['value'] for o in field.get('options') or []]
+        v = str(v if v is not None else '')
+        if allowed and v not in allowed:
+            return None, 'one of %s' % ', '.join(allowed[:12])
+        return v, None
+    if kind == 'list':
+        if isinstance(v, str):
+            v = [x.strip() for x in re.split(r'[,\n]', v) if x.strip()]
+        if not isinstance(v, list) or len(v) > 32 or not all(isinstance(x, str) and len(x) <= 120 for x in v):
+            return None, 'a list of at most 32 entries'
+        return [esp_words(x, 120) for x in v], None
+    if not isinstance(v, (str, int, float)) or isinstance(v, bool):
+        return None, 'text'
+    v = str(v).strip()
+    if len(v) > 240 or re.search(r'[\x00-\x1f\x7f]', v):
+        return None, 'at most 240 characters on one line'
+    if kind == 'ip' and v:
+        try:
+            ipaddress.ip_address(v)
+        except ValueError:
+            return None, 'an IP address, like 192.168.1.40'
+    return v, None
+
+
+
 class EspGateways(object):
     """The ESP32 gateways, mixed into the Daemon: kept in meta esp_gateways, one thread each."""
     ESP_WAIT_S = 25                 # the long poll the gateway holds (the contract's most)
@@ -10459,10 +10642,10 @@ class EspGateways(object):
                     if ESP_ACTION_RE.match(a) and a not in BINDING_ACTIONS:
                         ESP_ACTION_WORDS.add(a)
 
-    def _esp_call(self, row, method, path, obj=None, timeout=None):
+    def _esp_call(self, row, method, path, obj=None, timeout=None, raw=None):
         host, port, _ = esp_address(row['address'])
         return esp_signed(host, port, row['fingerprint'], row['key'], method, ESP_BASE + path, obj,
-                          timeout or self.ESP_TIMEOUT_S)
+                          timeout or self.ESP_TIMEOUT_S, raw=raw)
 
     def _esp_name_of(self, row, ent):
         dev = self.store.device(self.esp_device_id(row['id'], ent['id'])) or {}
@@ -10495,11 +10678,17 @@ class EspGateways(object):
                         'identify': hello.get('identify') is True, 'led': self._esp_led(r, rt),
                         'online': rt.get('online'), 'error': rt.get('error') or '', 'cert_bad': rt.get('kind') == 'cert',
                         'since': rt.get('since') or None, 'last_ok': rt.get('last_ok') or None, 'boot': r.get('boot') or '',
+                        # (5.59.6) its firmware: what it runs, what the repository has newer, an update going on
+                        'fw': self._esp_fw_gw(r, rt, hello),
                         # (5.59.4) what it no longer describes: kept, offline, until removed here
                         'gone': [{'id': eid, 'name': g.get('name') or eid, 'type': g.get('type') or 'unknown',
                                   'module': g.get('module'), 'at': g.get('at'), 'device': self.esp_device_id(r['id'], eid)}
                                  for eid, g in sorted((r.get('gone') or {}).items())]})
-        return {'ok': True, 'gateways': out, 'most': self.ESP_MOST, 'types': list(ESP_TYPES)}
+        return {'ok': True, 'gateways': out, 'most': self.ESP_MOST, 'types': list(ESP_TYPES),
+                'firmware': self.esp_fw_view(),
+                'templates': [{'id': t['id'], 'name': t['name'], 'at': t.get('at'), 'by': t.get('by'), 'from': t.get('from'),
+                               'sections': sorted(t.get('sections') or {}), 'titles': t.get('titles') or {}}
+                              for t in self.esp_templates()]}
 
     def esp_dashboard(self):
         """The gateways and the entities in use, for every page: no key, no fingerprint, no address."""
@@ -10522,6 +10711,9 @@ class EspGateways(object):
                         'cert_bad': rt.get('kind') == 'cert',
                         # (firmware 1.0.1) Identify, and the Status LED block when it has the led module
                         'identify': hello.get('identify') is True, 'led': self._esp_led(r, rt),
+                        # (5.59.6) a newer firmware for its chip in the repository: the badge
+                        'fw_update': (self._esp_fw_newest(self._esp_chip(r), hello.get('fw')) or {}).get('version')
+                        if hello.get('fw') and rt.get('fw_api') is not False else None,
                         'module_list': [{'id': m.get('id'), 'name': m.get('name') or m.get('id'), 'version': m.get('version'),
                                          'entities': len(m.get('entities') or []),
                                          'used': len([e for e in used if e.get('module') == m.get('id')])} for m in mods],
@@ -11160,6 +11352,10 @@ class EspGateways(object):
                 log('ESP32 gateway %s: %s' % (r.get('name'), e), 'warn')
             if r.get('enabled', True) is not False:
                 self.esp_restart(r['id'])
+        q = self._esp_fwq()
+        if q.get('auto') is None:
+            q['auto'] = threading.Thread(target=self._esp_fw_auto_loop, name='esp-fw-auto', daemon=True)
+            q['auto'].start()
 
     def esp_restart(self, gwid):
         """The gateway's thread started afresh (the old one ends at its next turn)."""
@@ -11199,6 +11395,9 @@ class EspGateways(object):
         gw_dev = self.esp_device_id(row['id'])
         name = row.get('name') or row['id']
         state = 'online' if online else 'offline'
+        # (5.59.6) away because it was told to restart (a firmware update, a reboot from here):
+        # its own event says so, not "offline" and "back"
+        quiet = bool(rt.get('fw_busy')) or time.time() < (rt.get('quiet_until') or 0)
         for e in self.esp_used(row):
             dev_id = self.esp_device_id(row['id'], e['id'])
             entry = self.live.setdefault(dev_id, {'payload': {}, 'ts': None, 'availability': None})
@@ -11211,9 +11410,13 @@ class EspGateways(object):
                 pass
         if was is None and online:
             self.live.setdefault(gw_dev, {'payload': {}, 'ts': None, 'availability': None})['availability'] = 'online'
+        elif quiet and kind != 'cert':
+            self.live.setdefault(gw_dev, {'payload': {}, 'ts': None, 'availability': None})['availability'] = state
         elif self.store.device(gw_dev):
             self.set_availability(gw_dev, state, name)
-        if not online:
+        if quiet and kind != 'cert':
+            log('ESP32 gateway %s is %s (restarting as asked)' % (name, state), 'debug')
+        elif not online:
             self.store.add_event('device', 'ESP32 gateway %s is offline: %s' % (name, error or 'no answer'),
                                  'crit' if kind == 'cert' else 'warn', gw_dev)
             log('ESP32 gateway %s is offline: %s' % (name, error), 'warn')
@@ -11240,6 +11443,10 @@ class EspGateways(object):
                     self._esp_gw_record(row, rt['hello'])
                     if after is None:
                         after = self._esp_full_state(row)
+                    # (5.59.6) its firmware (what it runs, a request) and the repository's offer,
+                    # after each hello - not while it is being updated
+                    if not rt.get('fw_busy'):
+                        self._esp_fw_after_hello(row)
                 if not self._esp_current(gwid, gen):
                     return
                 _s, ev = self._esp_call(row, 'GET', '/events?after=%d&wait=%d' % (after, self.ESP_WAIT_S),
@@ -11256,14 +11463,20 @@ class EspGateways(object):
                     if kept:
                         # it started again: what it has may have changed - described again, all its state read again
                         log('ESP32 gateway %s restarted (boot %s): describing it again' % (row.get('name'), boot))
-                        self.store.add_event('device', 'ESP32 gateway %s restarted - its modules read again'
-                                             % row.get('name'), 'info', self.esp_device_id(gwid))
+                        if rt.get('fw_api') is False:
+                            rt['fw_api'] = None              # another firmware, perhaps: asked again
+                        if not (rt.get('fw_busy') or time.time() < (rt.get('quiet_until') or 0)):
+                            self.store.add_event('device', 'ESP32 gateway %s restarted - its modules read again'
+                                                 % row.get('name'), 'info', self.esp_device_id(gwid))
                         self.esp_detect(gwid, quiet=True)
                         after = None
                         continue
                 seq = ev.get('seq')
                 for one in (ev.get('events') or [])[:200]:
-                    if isinstance(one, dict) and isinstance(one.get('entity'), str):
+                    if isinstance(one, dict) and one.get('what') == 'fw_request':
+                        # (5.59.6) Install pressed on its own page
+                        self._esp_fw_request_event(row, one)
+                    elif isinstance(one, dict) and isinstance(one.get('entity'), str):
                         self._esp_apply(row, one['entity'], one.get('state'), one.get('what'))
                 if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0:
                     after = None if seq < after else seq
@@ -11287,6 +11500,26 @@ class EspGateways(object):
                 log('ESP32 gateway %s: %s%s' % (gwid, type(e).__name__, fault_where(e)), 'warn')
                 rt['wake'].wait(self.ESP_BACKOFF_S[1])
 
+    def _esp_fw_after_hello(self, row):
+        try:
+            self._esp_fw_read(row)
+            self._esp_fw_offer(row)
+        except Exception as e:                           # noqa: BLE001 - the long poll goes on
+            log('ESP32 gateway %s: its firmware state: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+
+    def _esp_fw_request_event(self, row, one):
+        try:
+            req = one.get('request') if isinstance(one.get('request'), dict) else None
+            if req and esp_version_key(req.get('version')):
+                at = req.get('at')
+                self._esp_fw_requested(row, {'version': esp_words(req['version'], 20),
+                                             'at': int(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0,
+                                             'by': esp_words(req.get('by') or 'web', 20)})
+            else:
+                self._esp_fw_read(row)
+        except Exception as e:                           # noqa: BLE001
+            log('ESP32 gateway %s: an install request: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'warn')
+
     def _esp_gw_record(self, row, hello):
         """The gateway itself, a device of the house: its signal and its uptime as readings."""
         vals = {k: hello[k] for k in ('rssi', 'uptime') if isinstance(hello.get(k), int)}
@@ -11306,6 +11539,31 @@ class EspGateways(object):
         if act == 'pair':
             return self.esp_pair(body.get('address'), body.get('code'), body.get('fingerprint'),
                                  body.get('confirmed'), by=by, name=body.get('name') or '')
+        # (5.59.6) the firmware repository, updates, templates, settings to several gateways
+        ids = lambda: [str(x).lower() for x in (body.get('ids') or [])[:64] if isinstance(x, str)] \
+            if isinstance(body.get('ids'), list) else []
+        if act == 'fw_delete':
+            return self.esp_fw_delete(str(body.get('fw') or ''), by)
+        if act == 'fw_notes':
+            return self.esp_fw_notes(str(body.get('fw') or ''), body.get('notes'), by)
+        if act == 'fw_settings':
+            return self.esp_fw_set_settings(body, by)
+        if act == 'fw_update':
+            return self.esp_fw_start(ids() or [gwid], str(body.get('fw') or ''), by or 'the dashboard',
+                                     downgrade=body.get('downgrade') is True)
+        if act == 'fw_cancel':
+            return self.esp_fw_cancel(str(body.get('batch') or '') or None, gwid if ESP_ID_RE.match(gwid) else None, by)
+        if act == 'config_bulk':
+            return self.esp_config_bulk(ids(), str(body.get('section') or ''), body.get('values'), by)
+        if act == 'template_import':
+            return self.esp_template_import(body.get('file'), by)
+        if act == 'template_export':
+            return self.esp_template_export(str(body.get('template') or ''))
+        if act == 'template_delete':
+            return self.esp_template_delete(str(body.get('template') or ''), by)
+        if act == 'template_apply':
+            only = [str(x) for x in body.get('sections') or []] if isinstance(body.get('sections'), list) else None
+            return self.esp_template_apply(str(body.get('template') or ''), ids() or [gwid], only, by)
         row = self.esp_row(gwid) if ESP_ID_RE.match(gwid) else None
         if row is None:
             raise ValueError('no such gateway')
@@ -11371,8 +11629,29 @@ class EspGateways(object):
             self._esp_rt_of(gwid)['online'] = None
             self.esp_restart(gwid)
             return {'ok': True, 'message': 'asking %s again' % name}
+        # (5.59.6) its firmware, its settings, its system
+        if act == 'fw_rollback':
+            self._esp_fw_read(row)
+            return self.esp_fw_start([gwid], None, by or 'the dashboard', kind='rollback')
+        if act == 'fw_read':
+            return {'ok': True, 'state': self._esp_fw_read(row)}
+        if act == 'config_get':
+            return self.esp_config_get(gwid)
+        if act == 'config_set':
+            return self.esp_config_set(gwid, str(body.get('section') or ''), body.get('values'), by,
+                                       safe=body.get('safe') is not False)
+        if act == 'template_save':
+            return self.esp_template_save(gwid, body.get('name'), by)
+        if act in ('reboot', 'ntp_sync', 'factory_reset'):
+            return self.esp_system(gwid, act, by, confirm_name=body.get('confirm_name'))
+        if act == 'password':
+            return self.esp_password(gwid, body.get('password'), body.get('generate') is True, by)
+        if act == 'log':
+            return self.esp_log(gwid, body.get('lines') or 200)
         raise ValueError('action is one of probe, pair, detect, use, forget_entity, rename, enable, disable, unpair, delete, '
-                         'reconnect, identify')
+                         'reconnect, identify, fw_update, fw_cancel, fw_rollback, fw_delete, fw_notes, fw_settings, '
+                         'config_get, config_set, config_bulk, template_save, template_apply, template_import, '
+                         'template_export, template_delete, reboot, ntp_sync, factory_reset, password, log')
 
     def _esp_forget(self, row, why, by):
         gwid = row['id']
@@ -11420,6 +11699,1006 @@ class EspGateways(object):
         ok, words = self.esp_command(got[0], got[1], action, 'the dashboard (%s)' % (who or 'somebody'),
                                      body.get('args') if isinstance(body.get('args'), dict) else None)
         return (202 if ok else 502), {'ok': ok, 'message' if ok else 'error': words}
+
+    # -- (5.59.6) the firmware repository (PROTOCOL.md 10.1) --
+    ESP_FW_PAUSE_S = 15             # between two gateways of one update
+    ESP_FW_RATE_BPS = 1048576 / 60.0  # the contract's most: 1 MB a minute (0: as fast as it takes them)
+    ESP_FW_REBOOT_S = 200           # its reboot and the rollback window (120 s), awaited this long
+    ESP_FW_POLL_S = 2.0             # asked this often while it reboots
+    ESP_FW_AUTO_TICK_S = 60         # the automatic updates looked at this often
+    ESP_FW_KEEP = 40                # firmware files kept at most
+    ESP_FW_BATCHES = 8              # the updates remembered, for the page
+    ESP_TEMPLATES_MOST = 32
+
+    def esp_fw_dir(self):
+        """Beside the database and its backups: <data>/esp-firmware."""
+        return db_path().parent / 'esp-firmware'
+
+    def esp_fw_repo(self):
+        try:
+            rows = json.loads(self.store.get_meta('esp_firmware') or '[]')
+        except ValueError:
+            rows = []
+        out = [dict(r) for r in rows if isinstance(r, dict) and ESP_FW_ID_RE.match(str(r.get('id') or ''))
+               and esp_version_key(r.get('version')) and r.get('chip') in ESP_FW_CHIPS] if isinstance(rows, list) else []
+        out.sort(key=lambda r: (r['chip'], esp_version_key(r['version'])), reverse=True)
+        return out
+
+    def _esp_fw_put(self, rows):
+        self.store.set_meta('esp_firmware', json.dumps(rows))
+
+    def esp_fw_settings(self):
+        try:
+            got = json.loads(self.store.get_meta('esp_fw_settings') or '{}')
+        except ValueError:
+            got = {}
+        got = got if isinstance(got, dict) else {}
+        hm = lambda v, d: v if isinstance(v, str) and re.match(r'^([01][0-9]|2[0-3]):[0-5][0-9]$', v) else d
+        return {'allow_requests': got.get('allow_requests') is True, 'auto': got.get('auto') is True,
+                'auto_from': hm(got.get('auto_from'), '02:00'), 'auto_to': hm(got.get('auto_to'), '05:00')}
+
+    def _esp_fw_file(self, fw):
+        name = str(fw.get('file') or '')
+        if not re.match(r'^zgw-[a-z0-9]+-[0-9.]+-[0-9a-f]{12}\.bin$', name):
+            raise ValueError('the repository entry has no file')
+        return self.esp_fw_dir() / name
+
+    def esp_fw_upload(self, part, of, data_b64, upload_id, notes='', by=''):
+        """A .bin arriving in BASE64 pieces (no web server's body limit in the way): the last
+        piece makes it whole, and only a checked image joins the repository."""
+        uid = re.sub(r'[^0-9A-Za-z]', '', str(upload_id or ''))[:32]
+        if not uid:
+            raise ValueError('missing upload id')
+        directory = self.esp_fw_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        tmp = directory / ('.upload-%s.part' % uid)
+        part, of, piece = upload_piece(part, of, data_b64)
+        with open(tmp, 'ab' if part > 1 else 'wb') as fh:
+            fh.write(piece)
+        if tmp.stat().st_size > ESP_FW_MOST:
+            tmp.unlink()
+            raise ValueError('larger than %d MB - a gateway firmware is at most that' % (ESP_FW_MOST // 1048576))
+        if part < of:
+            return {'ok': True, 'received': part, 'of': of}
+        try:
+            data = tmp.read_bytes()
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        info = esp_fw_inspect(data)
+        notes = esp_words(notes, 300)
+        self._esp_init()
+        with self._esp_lock:
+            repo = self.esp_fw_repo()
+            same = next((r for r in repo if r['version'] == info['version'] and r['chip'] == info['chip']), None)
+            if same is not None:
+                raise EspRefusal('firmware %s for %s is in the repository already (uploaded %s) - delete it first to '
+                                 'replace it' % (info['version'], info['chip'], time.strftime(
+                                     '%Y-%m-%d', time.localtime(same.get('uploaded_at') or 0))), 409, duplicate=same['id'])
+            if len(repo) >= self.ESP_FW_KEEP:
+                raise ValueError('the repository holds %d firmware files already - delete an old one' % len(repo))
+            fid = secrets.token_hex(6)
+            fw = dict(info, id=fid, notes=notes, uploaded_at=int(time.time()), uploaded_by=esp_words(by, 60),
+                      file='zgw-%s-%s-%s.bin' % (info['chip'], info['version'], info['sha256'][:12]))
+            target = self._esp_fw_file(fw)
+            part_file = directory / ('.%s.new' % fid)
+            with open(part_file, 'wb') as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(str(part_file), str(target))
+            repo.append(fw)
+            self._esp_fw_put(repo)
+        self.store.add_event('device', 'ESP32 gateway firmware %s for %s added to the repository by %s (%d kB, sha256 %s…)'
+                             % (fw['version'], fw['chip'], esp_words(by, 60) or 'somebody', (fw['size'] + 1023) // 1024,
+                                fw['sha256'][:12]), 'info')
+        log('ESP32 gateway firmware %s (%s) added to the repository' % (fw['version'], fw['chip']))
+        self._esp_fw_offer_all()
+        self.bump()
+        return {'ok': True, 'firmware': fw, 'message': 'firmware %s for %s added' % (fw['version'], fw['chip'])}
+
+    def _esp_fw_running(self):
+        """{(version, chip): [gateway names]} - what each gateway runs, as it last said."""
+        out = {}
+        for r in self.esp_rows():
+            rt = self._esp_rt_of(r['id'])
+            hello = dict(r.get('hello') or {}, **(rt.get('hello') or {}))
+            fs = (rt.get('fw_state') or {}).get('running') or {}
+            v, chip = fs.get('version') or hello.get('fw'), fs.get('chip') or hello.get('model')
+            if v and chip:
+                out.setdefault((v, chip), []).append(r.get('name') or r['id'])
+        return out
+
+    def esp_fw_delete(self, fid, by=''):
+        with self._esp_lock:
+            repo = self.esp_fw_repo()
+            fw = next((r for r in repo if r['id'] == fid), None)
+            if fw is None:
+                raise ValueError('no such firmware in the repository')
+            using = self._esp_fw_running().get((fw['version'], fw['chip'])) or []
+            if using:
+                raise EspRefusal('%s run%s firmware %s - it is kept while a gateway runs it' % (
+                    ', '.join(using), '' if len(using) > 1 else 's', fw['version']), 409)
+            if any(not b['done'] and b.get('fw') == fid for b in self._esp_fwq()['batches']):
+                raise EspRefusal('an update with firmware %s is going on' % fw['version'], 409)
+            self._esp_fw_put([r for r in repo if r['id'] != fid])
+        try:
+            self._esp_fw_file(fw).unlink()
+        except (OSError, ValueError):
+            pass
+        self.store.add_event('device', 'ESP32 gateway firmware %s for %s deleted from the repository by %s'
+                             % (fw['version'], fw['chip'], esp_words(by, 60) or 'somebody'), 'info')
+        self._esp_fw_offer_all()
+        self.bump()
+        return {'ok': True, 'message': 'firmware %s for %s deleted' % (fw['version'], fw['chip'])}
+
+    def esp_fw_notes(self, fid, notes, by=''):
+        with self._esp_lock:
+            repo = self.esp_fw_repo()
+            fw = next((r for r in repo if r['id'] == fid), None)
+            if fw is None:
+                raise ValueError('no such firmware in the repository')
+            fw['notes'] = esp_words(notes, 300)
+            self._esp_fw_put(repo)
+        self._esp_fw_offer_all()
+        return {'ok': True, 'message': 'the notes of %s saved' % fw['version']}
+
+    def esp_fw_set_settings(self, body, by=''):
+        s = self.esp_fw_settings()
+        for k in ('allow_requests', 'auto'):
+            if isinstance(body.get(k), bool):
+                s[k] = body[k]
+        for k in ('auto_from', 'auto_to'):
+            if body.get(k) is not None:
+                v = str(body.get(k))
+                if not re.match(r'^([01][0-9]|2[0-3]):[0-5][0-9]$', v):
+                    raise ValueError('the time window is from HH:MM to HH:MM')
+                s[k] = v
+        if s['auto'] and s['auto_from'] == s['auto_to']:
+            raise ValueError('the window of the automatic updates is empty (from and to are the same)')
+        self.store.set_meta('esp_fw_settings', json.dumps(s))
+        self.store.add_event('device', 'ESP32 gateway firmware settings changed by %s: install requests from gateways %s, '
+                             'automatic updates %s' % (esp_words(by, 60) or 'somebody',
+                                                       'allowed' if s['allow_requests'] else 'ignored',
+                                                       ('on, %s-%s' % (s['auto_from'], s['auto_to'])) if s['auto'] else 'off'),
+                             'info')
+        self.bump()
+        return {'ok': True, 'settings': s, 'message': 'saved'}
+
+    def _esp_chip(self, row):
+        rt = self._esp_rt_of(row['id'])
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        return ((rt.get('fw_state') or {}).get('running') or {}).get('chip') or hello.get('model')
+
+    def _esp_fw_newest(self, chip, above=None):
+        """The newest repository firmware for chip, newer than above - or None."""
+        floor = esp_version_key(above) if above else None
+        best = None
+        for fw in self.esp_fw_repo():
+            k = esp_version_key(fw['version'])
+            if fw['chip'] != chip or (floor is not None and k <= floor):
+                continue
+            if best is None or k > esp_version_key(best['version']):
+                best = fw
+        return best
+
+    # -- the offer: what the gateway's own page shows --
+    def _esp_fw_offer(self, row):
+        chip = self._esp_chip(row)
+        if chip not in ESP_FW_CHIPS:
+            return False
+        rt = self._esp_rt_of(row['id'])
+        if rt.get('fw_api') is False:
+            return False
+        versions = [{'version': fw['version'], 'chip': fw['chip'], 'build': fw.get('build'), 'notes': fw.get('notes') or '',
+                     'size': fw['size'], 'sha256': fw['sha256']}
+                    for fw in self.esp_fw_repo() if fw['chip'] == chip][:20]
+        try:
+            self._esp_call(row, 'POST', '/firmware/offer', {'versions': versions})
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['fw_api'] = False         # firmware older than 1.0.3: asked again after its next restart
+            return False
+        rt['offered'] = {'at': int(time.time()), 'versions': [v['version'] for v in versions]}
+        return True
+
+    def _esp_fw_offer_all(self):
+        def run():
+            for r in self.esp_rows():
+                rt = self._esp_rt_of(r['id'])
+                if r.get('enabled', True) is not False and rt.get('online') and not rt.get('fw_busy'):
+                    try:
+                        self._esp_fw_offer(r)
+                    except Exception as e:                 # noqa: BLE001
+                        log('ESP32 gateway %s: the offer: %s' % (r.get('name'), e), 'debug')
+        threading.Thread(target=run, name='esp-offer', daemon=True).start()
+
+    def _esp_fw_read(self, row):
+        """GET /firmware into memory: what it runs, what the other partition holds, a request."""
+        rt = self._esp_rt_of(row['id'])
+        if rt.get('fw_api') is False:
+            return None
+        try:
+            _s, f = self._esp_call(row, 'GET', '/firmware')
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['fw_api'] = False
+            return None
+        rt['fw_api'] = True
+        run = f.get('running') if isinstance(f.get('running'), dict) else {}
+        other = f.get('other') if isinstance(f.get('other'), dict) else None
+        prog = f.get('progress')
+        st = {'running': {'version': esp_words(run.get('version'), 20), 'chip': esp_words(run.get('chip'), 12),
+                          'build': run.get('build') if isinstance(run.get('build'), int) else None,
+                          'partition': esp_words(run.get('partition'), 16)},
+              'other': {'version': esp_words(other.get('version'), 20),
+                        'build': other.get('build') if isinstance(other.get('build'), int) else None,
+                        'valid': other.get('valid') is True} if other else None,
+              'state': f.get('state') if f.get('state') in ESP_FW_STATES else 'idle',
+              'progress': int(prog) if isinstance(prog, (int, float)) and not isinstance(prog, bool) and 0 <= prog <= 100 else 0,
+              'at': int(time.time())}
+        req = f.get('request') if isinstance(f.get('request'), dict) else None
+        st['request'] = {'version': esp_words(req.get('version'), 20),
+                         'at': int(req['at']) if isinstance(req.get('at'), (int, float)) and not isinstance(req.get('at'), bool) else 0,
+                         'by': esp_words(req.get('by') or 'web', 20)} if req and esp_version_key(req.get('version')) else None
+        rt['fw_state'] = st
+        if st['request']:
+            self._esp_fw_requested(row, st['request'])
+        return st
+
+    def _esp_fw_requested(self, row, req):
+        """(PROTOCOL.md 10.2) Install, pressed on the gateway's own page: honoured only while
+        "Allow install requests from gateways" is on - and said either way."""
+        key = '%s@%s' % (req.get('version'), req.get('at'))
+        rt = self._esp_rt_of(row['id'])
+        if (self.esp_row(row['id']) or {}).get('fw_req_seen') == key or rt.get('fw_req_seen') == key:
+            return None
+        rt['fw_req_seen'] = key
+        self._esp_change(row['id'], fw_req_seen=key)
+        name = row.get('name') or row['id']
+        chip = self._esp_chip(row)
+        fw = next((f for f in self.esp_fw_repo() if f['version'] == req.get('version') and f['chip'] == chip), None)
+        if not self.esp_fw_settings()['allow_requests']:
+            self.store.add_event('device', 'ESP32 gateway %s asked to install firmware %s from its own page - ignored: '
+                                 'install requests from gateways are not allowed' % (name, req.get('version')), 'info',
+                                 self.esp_device_id(row['id']))
+            log('ESP32 gateway %s asked for firmware %s: ignored (not allowed)' % (name, req.get('version')))
+            return None
+        if fw is None:
+            self.store.add_event('device', 'ESP32 gateway %s asked to install firmware %s from its own page - it is not '
+                                 'in the repository for %s' % (name, req.get('version'), chip or 'its chip'), 'warn',
+                                 self.esp_device_id(row['id']))
+            return None
+        self.store.add_event('device', 'ESP32 gateway %s asked to install firmware %s from its own page - started'
+                             % (name, fw['version']), 'info', self.esp_device_id(row['id']))
+        log('ESP32 gateway %s asked for firmware %s: started' % (name, fw['version']))
+        try:
+            # asked for on the gateway itself, by its administrator: a lower version too
+            return self.esp_fw_start([row['id']], fw['id'], 'the gateway %s itself (asked on its own page)' % name,
+                                     downgrade=True)
+        except ValueError as e:
+            self.store.add_event('device', 'ESP32 gateway %s: firmware %s failed: %s' % (name, fw['version'], e), 'warn',
+                                 self.esp_device_id(row['id']))
+            return None
+
+    # -- updating (PROTOCOL.md 10.2): one gateway at a time --
+    def _esp_fwq(self):
+        self._esp_init()
+        q = self.__dict__.get('_esp_fwq_')
+        if q is None:
+            with self._esp_lock:
+                q = self.__dict__.get('_esp_fwq_')
+                if q is None:
+                    q = self.__dict__['_esp_fwq_'] = {'batches': [], 'thread': None, 'wake': threading.Event()}
+        return q
+
+    def esp_fw_busy(self):
+        return any(not b['done'] for b in self._esp_fwq()['batches'])
+
+    def esp_fw_start(self, gwids, fid, origin, downgrade=False, kind='update'):
+        """Queue an update (or a roll back) of these gateways: each one checked now, run in turn."""
+        fw = None
+        if kind == 'update':
+            fw = next((f for f in self.esp_fw_repo() if f['id'] == fid), None)
+            if fw is None:
+                raise ValueError('no such firmware in the repository')
+        rows = []
+        for g in gwids:
+            r = self.esp_row(str(g or '').lower()) if ESP_ID_RE.match(str(g or '').lower()) else None
+            if r is None:
+                raise ValueError('no such gateway: %s' % esp_words(g, 20))
+            if r not in rows:
+                rows.append(r)
+        if not rows:
+            raise ValueError('choose the gateways to update')
+        busy = {it['gw'] for b in self._esp_fwq()['batches'] if not b['done'] for it in b['items']
+                if it['state'] in ('queued', 'waiting', 'starting', 'sending', 'finishing', 'rebooting')}
+        items, lower, wrong = [], [], []
+        for r in rows:
+            name = r.get('name') or r['id']
+            if r['id'] in busy:
+                raise EspRefusal('%s is being updated already' % name, 409)
+            rt = self._esp_rt_of(r['id'])
+            hello = dict(r.get('hello') or {}, **(rt.get('hello') or {}))
+            cur = ((rt.get('fw_state') or {}).get('running') or {}).get('version') or hello.get('fw')
+            if kind == 'update':
+                chip = self._esp_chip(r)
+                if chip and chip != fw['chip']:
+                    wrong.append('%s is an %s' % (name, chip))
+                k, ck = esp_version_key(fw['version']), esp_version_key(cur)
+                if ck is not None and k < ck:
+                    lower.append('%s (%s)' % (name, cur))
+                to = fw['version']
+            else:
+                other = (rt.get('fw_state') or {}).get('other') or {}
+                if not other.get('valid') or not other.get('version'):
+                    raise EspRefusal('%s holds no earlier firmware to go back to' % name, 409)
+                to = other['version']
+            items.append({'gw': r['id'], 'name': name, 'state': 'queued', 'progress': 0, 'from': cur or '', 'to': to,
+                          'error': '', 'started': None, 'ended': None, 'sent': 0})
+        if wrong:
+            raise EspRefusal('firmware %s is for %s: %s' % (fw['version'], fw['chip'], '; '.join(wrong)), 400)
+        if lower and downgrade is not True:
+            raise EspRefusal('firmware %s is older than what %s run%s - a downgrade: confirm it to go on' % (
+                fw['version'], ', '.join(lower), 's' if len(lower) == 1 else ''), 409, downgrade=lower)
+        batch = {'id': secrets.token_hex(4), 'kind': kind, 'fw': fid if kind == 'update' else None,
+                 'version': fw['version'] if fw else '', 'chip': fw['chip'] if fw else '',
+                 'origin': esp_words(origin, 100), 'at': int(time.time()), 'downgrade': bool(lower),
+                 'items': items, 'cancel': False, 'done': False}
+        q = self._esp_fwq()
+        with self._esp_lock:
+            q['batches'].append(batch)
+            done = [b for b in q['batches'] if b['done']]
+            while len(q['batches']) > self.ESP_FW_BATCHES and done:
+                q['batches'].remove(done.pop(0))
+            t = q.get('thread')
+            if t is None or not t.is_alive():
+                q['thread'] = threading.Thread(target=self._esp_fw_runner, name='esp-firmware', daemon=True)
+                q['thread'].start()
+        q['wake'].set()
+        what = ('firmware %s' % fw['version']) if fw else 'a roll back'
+        log('ESP32 gateways: %s for %s %s' % (what, ', '.join(i['name'] for i in items), self._esp_by(origin)))
+        self.bump()
+        return {'ok': True, 'batch': self._esp_fw_batch_view(batch),
+                'message': '%s for %s - %s' % (what, ', '.join(i['name'] for i in items),
+                                               'one at a time' if len(items) > 1 else 'started')}
+
+    def esp_fw_cancel(self, bid=None, gwid=None, by=''):
+        """Cancel: what is still queued is not done; the one being sent is abandoned (abort) as long
+        as it has not been finished - a gateway that is installing is let finish."""
+        hit = []
+        for b in self._esp_fwq()['batches']:
+            if b['done'] or (bid and b['id'] != bid):
+                continue
+            for it in b['items']:
+                if gwid and it['gw'] != gwid:
+                    continue
+                if it['state'] in ('queued', 'waiting'):
+                    it['state'], it['error'], it['ended'] = 'cancelled', 'cancelled by %s' % (esp_words(by, 60) or 'somebody'), int(time.time())
+                    hit.append(it['name'])
+                elif it['state'] in ('starting', 'sending'):
+                    it['cancel'] = esp_words(by, 60) or 'somebody'
+                    hit.append(it['name'])
+            if not gwid:
+                b['cancel'] = esp_words(by, 60) or 'somebody'
+        self._esp_fwq()['wake'].set()
+        if not hit:
+            late = [it['name'] for b in self._esp_fwq()['batches'] if not b['done'] for it in b['items']
+                    if (not gwid or it['gw'] == gwid) and it['state'] in ('finishing', 'rebooting')]
+            if late:
+                raise EspRefusal('%s is installing it already - too late to cancel' % ', '.join(late), 409)
+            raise ValueError('nothing to cancel')
+        self.bump()
+        return {'ok': True, 'message': 'cancelled: %s' % ', '.join(hit)}
+
+    def _esp_fw_runner(self):
+        q = self._esp_fwq()
+        first = True
+        while not self._stop.is_set():
+            with self._esp_lock:
+                batch = next((b for b in q['batches'] if not b['done']), None)
+                if batch is None:
+                    q['thread'] = None           # esp_fw_start makes another, under the same lock
+                    return
+            for it in batch['items']:
+                if it['state'] != 'queued':
+                    continue
+                if batch['cancel']:
+                    it['state'], it['error'], it['ended'] = 'cancelled', 'cancelled by %s' % batch['cancel'], int(time.time())
+                    continue
+                if not first and self.ESP_FW_PAUSE_S > 0:
+                    it['state'] = 'waiting'
+                    it['until'] = time.time() + self.ESP_FW_PAUSE_S
+                    self.bump()
+                    while time.time() < it['until'] and it['state'] == 'waiting' and not self._stop.is_set():
+                        q['wake'].clear()
+                        q['wake'].wait(min(1.0, max(0.05, it['until'] - time.time())))
+                    it.pop('until', None)
+                    if it['state'] != 'waiting':
+                        continue                       # cancelled while it waited
+                    it['state'] = 'queued'
+                first = False
+                try:
+                    self._esp_fw_one(batch, it)
+                except Exception as e:                   # noqa: BLE001 - the queue goes on
+                    log('ESP32 gateway %s: the update: %s%s' % (it['name'], type(e).__name__, fault_where(e)), 'warn')
+                    if it['state'] not in ('done', 'failed', 'rolled_back', 'cancelled', 'skipped'):
+                        self._esp_fw_end(batch, it, 'failed', 'ZIGMon could not go on (%s)' % type(e).__name__)
+                self.bump()
+            batch['done'] = True
+            batch['ended'] = int(time.time())
+            self.bump()
+
+    def _esp_fw_end(self, batch, it, state, error=''):
+        it['state'], it['error'], it['ended'] = state, esp_words(error, 200), int(time.time())
+        rt = self._esp_rt_of(it['gw'])
+        rt['fw_busy'] = None
+        rt['quiet_until'] = time.time() + 60
+        row = self.esp_row(it['gw'])
+        name = (row or {}).get('name') or it['name']
+        how = self._esp_by(batch['origin'])
+        dev = self.esp_device_id(it['gw'])
+        if batch['kind'] == 'rollback':
+            words = {'done': 'firmware rolled back to %s (was %s) %s' % (it['to'], it['from'], how),
+                     'failed': 'the roll back failed: %s' % it['error'],
+                     'cancelled': 'the roll back cancelled'}.get(state, state)
+        else:
+            words = {'done': 'firmware %s installed (was %s) %s' % (it['to'], it['from'] or '?', how),
+                     'rolled_back': 'firmware %s rolled back to %s%s' % (it['to'], it['from'] or 'the one before',
+                                                                        (' (%s)' % it['error']) if it['error'] else ''),
+                     'failed': 'firmware %s failed: %s' % (it['to'], it['error']),
+                     'cancelled': 'firmware %s %s - it runs %s as before' % (
+                         it['to'], it['error'] or 'cancelled', it['from'] or 'what it ran'),
+                     'skipped': 'firmware %s not sent: %s' % (it['to'], it['error'])}.get(state, state)
+        words = re.sub(r'\s+', ' ', words).strip()
+        level = 'info' if state in ('done', 'skipped', 'cancelled') else 'warn'
+        self.store.add_event('device', 'ESP32 gateway %s: %s' % (name, words), level, dev)
+        log('ESP32 gateway %s: %s' % (name, words), 'info' if level == 'info' else 'warn')
+        if row is not None:
+            self._esp_change(it['gw'], fw_last={'state': state, 'kind': batch['kind'], 'from': it['from'], 'to': it['to'],
+                                                'error': it['error'], 'at': it['ended'], 'origin': batch['origin']})
+        self.bump()
+
+    def _esp_fw_abort(self, row):
+        try:
+            self._esp_call(row, 'POST', '/firmware/abort', {})
+        except EspError:
+            pass
+
+    def _esp_fw_one(self, batch, it):
+        row = self.esp_row(it['gw'])
+        if row is None:
+            return self._esp_fw_end(batch, it, 'failed', 'it is not paired any more')
+        if row.get('enabled', True) is False:
+            return self._esp_fw_end(batch, it, 'failed', 'it is switched off in ZIGMon')
+        it['state'], it['started'] = 'starting', int(time.time())
+        rt = self._esp_rt_of(row['id'])
+        rt['fw_busy'] = {'batch': batch['id'], 'state': 'starting'}
+        self.bump()
+        data, fw = None, None
+        if batch['kind'] == 'update':
+            fw = next((f for f in self.esp_fw_repo() if f['id'] == batch['fw']), None)
+            if fw is None:
+                return self._esp_fw_end(batch, it, 'failed', 'the firmware was deleted from the repository meanwhile')
+            try:
+                data = self._esp_fw_file(fw).read_bytes()
+            except (OSError, ValueError):
+                return self._esp_fw_end(batch, it, 'failed', 'its file is missing from the repository')
+            if hashlib.sha256(data).hexdigest() != fw['sha256']:
+                return self._esp_fw_end(batch, it, 'failed', 'its file in the repository is not the one uploaded '
+                                                             '(the SHA-256 differs)')
+        try:
+            _s, hello = self._esp_call(row, 'GET', '/hello')
+        except EspError as e:
+            return self._esp_fw_end(batch, it, 'failed', 'it does not answer (%s)' % e.words)
+        cur = esp_words(hello.get('fw'), 20)
+        it['from'] = cur
+        boot0 = esp_words(hello.get('boot'), 16)
+        up0 = hello.get('uptime')
+        # how long it had been up, as of when it said so: a restart shows as an uptime that went back
+        it['_up0'] = (up0, time.time()) if isinstance(up0, int) and not isinstance(up0, bool) else None
+        if batch['kind'] == 'update':
+            if hello.get('model') and hello.get('model') != fw['chip']:
+                return self._esp_fw_end(batch, it, 'failed', 'it is an %s - firmware %s is for %s' % (
+                    esp_words(hello.get('model'), 12), fw['version'], fw['chip']))
+            if cur == fw['version']:
+                return self._esp_fw_end(batch, it, 'skipped', 'it runs %s already' % cur)
+            ck = esp_version_key(cur)
+            down = ck is not None and esp_version_key(fw['version']) < ck
+            if down and not batch['downgrade']:
+                return self._esp_fw_end(batch, it, 'failed', 'a downgrade from %s, not confirmed' % cur)
+            try:
+                _s, b = self._esp_call(row, 'POST', '/firmware/begin', {'size': fw['size'], 'sha256': fw['sha256'],
+                                                                         'version': fw['version'], 'downgrade': bool(down)},
+                                       timeout=60.0)
+            except EspError as e:
+                if e.status == 409:
+                    return self._esp_fw_end(batch, it, 'failed', 'it is busy (%s) - try again later' % e.words)
+                return self._esp_fw_end(batch, it, 'failed', 'it refused to begin: %s' % e.words)
+            chunk = b.get('chunk')
+            chunk = int(chunk) if isinstance(chunk, int) and not isinstance(chunk, bool) else 16384
+            chunk = max(512, min(65536, chunk))
+            it['state'] = 'sending'
+            rt['fw_busy']['state'] = 'sending'
+            off, t0, again = 0, time.time(), 0
+            while off < len(data):
+                if it.get('cancel') or self._stop.is_set():
+                    self._esp_fw_abort(row)
+                    return self._esp_fw_end(batch, it, 'cancelled', 'cancelled by %s' % (it.get('cancel') or 'ZIGMon stopping'))
+                piece = data[off:off + chunk]
+                try:
+                    _s, a = self._esp_call(row, 'POST', '/firmware/chunk?offset=%d' % off, raw=piece, timeout=30.0)
+                except EspError as e:
+                    want = e.data.get('expect')
+                    if e.status == 409 and isinstance(want, int) and not isinstance(want, bool) \
+                            and 0 <= want <= len(data) and again < 3:
+                        again += 1
+                        off = want
+                        continue
+                    self._esp_fw_abort(row)
+                    return self._esp_fw_end(batch, it, 'failed', 'a chunk at %d was refused: %s - it runs %s as before'
+                                            % (off, e.words, cur or 'what it ran'))
+                off += len(piece)
+                it['sent'] = off
+                it['progress'] = int(off * 100 / len(data))
+                if self.ESP_FW_RATE_BPS and self.ESP_FW_RATE_BPS > 0:
+                    ahead = t0 + off / float(self.ESP_FW_RATE_BPS) - time.time()
+                    if ahead > 0:
+                        self._stop.wait(ahead)
+            if it.get('cancel'):
+                self._esp_fw_abort(row)
+                return self._esp_fw_end(batch, it, 'cancelled', 'cancelled by %s' % it['cancel'])
+            it['state'] = 'finishing'
+            rt['fw_busy']['state'] = 'finishing'
+            self.bump()
+            try:
+                self._esp_call(row, 'POST', '/firmware/finish', {}, timeout=60.0)
+            except EspError as e:
+                self._esp_fw_abort(row)
+                return self._esp_fw_end(batch, it, 'failed', 'it did not take the image: %s - it runs %s as before'
+                                        % (e.words, cur or 'what it ran'))
+            target = fw['version']
+        else:
+            target = it['to']
+            it['state'] = 'finishing'
+            try:
+                self._esp_call(row, 'POST', '/firmware/rollback', {}, timeout=30.0)
+            except EspError as e:
+                return self._esp_fw_end(batch, it, 'failed', 'it refused: %s' % e.words)
+        it['state'], it['progress'] = 'rebooting', 100
+        rt['fw_busy']['state'] = 'rebooting'
+        self.bump()
+        return self._esp_fw_await(batch, it, row, cur, target, boot0)
+
+    def _esp_fw_await(self, batch, it, row, cur, target, boot0):
+        """Its reboot, then a signed hello with the new version - the signed request that also
+        lets the new image mark itself valid. The old version back after a reboot: rolled back."""
+        finished = time.time()
+        deadline = finished + self.ESP_FW_REBOOT_S
+        seen_down = False
+        self._stop.wait(min(1.0, self.ESP_FW_POLL_S))
+        while time.time() < deadline and not self._stop.is_set():
+            try:
+                _s, hello = self._esp_call(row, 'GET', '/hello', timeout=8.0)
+            except EspError as e:
+                if e.kind == 'cert':
+                    return self._esp_fw_end(batch, it, 'failed', 'it came back with another certificate - pair it again')
+                seen_down = True
+                self._stop.wait(self.ESP_FW_POLL_S)
+                continue
+            v = esp_words(hello.get('fw'), 20)
+            up = hello.get('uptime')
+            boot = esp_words(hello.get('boot'), 16)
+            up0 = it.get('_up0')
+            rebooted = seen_down or (boot and boot0 and boot != boot0) or bool(
+                up0 and isinstance(up, int) and not isinstance(up, bool) and up + 2 < up0[0] + (time.time() - up0[1]))
+            if v == target and (rebooted or v != cur):
+                st = self._esp_fw_read(row) or {}
+                if st.get('state') == 'pending_verify':
+                    self._stop.wait(self.ESP_FW_POLL_S)
+                    continue
+                rt = self._esp_rt_of(row['id'])
+                rt['hello'] = self._esp_hello_clean(hello)
+                self._esp_change(row['id'], hello=self._esp_hello_clean(hello, row.get('hello')))
+                return self._esp_fw_end(batch, it, 'done')
+            if rebooted and v == cur:
+                return self._esp_fw_end(batch, it, 'rolled_back' if batch['kind'] == 'update' else 'failed',
+                                        'it did not start properly and went back by itself' if batch['kind'] == 'update'
+                                        else 'it came back with %s still' % cur)
+            if rebooted and v:
+                return self._esp_fw_end(batch, it, 'failed', 'it came back with %s' % v)
+            self._stop.wait(self.ESP_FW_POLL_S)
+        return self._esp_fw_end(batch, it, 'failed', 'it did not come back with %s within %d s' % (
+            target, int(self.ESP_FW_REBOOT_S)))
+
+    def _esp_fw_auto_loop(self):
+        """(5.59.6) The automatic updates, when they are on: within their window, every gateway with
+        a newer firmware for its chip in the repository - never a downgrade - one at a time."""
+        tried = {}
+        while not self._stop.wait(self.ESP_FW_AUTO_TICK_S):
+            try:
+                self._esp_fw_auto_once(tried)
+            except Exception as e:                       # noqa: BLE001
+                log('ESP32 gateways, the automatic update: %s%s' % (type(e).__name__, fault_where(e)), 'warn')
+
+    @staticmethod
+    def _esp_in_window(now, frm, to):
+        m = now.tm_hour * 60 + now.tm_min
+        a = int(frm[:2]) * 60 + int(frm[3:])
+        b = int(to[:2]) * 60 + int(to[3:])
+        return a <= m < b if a < b else (m >= a or m < b)
+
+    def _esp_fw_auto_once(self, tried, now=None):
+        s = self.esp_fw_settings()
+        if not s['auto'] or self.esp_fw_busy():
+            return None
+        if not self._esp_in_window(now or time.localtime(), s['auto_from'], s['auto_to']):
+            return None
+        by_fw = {}
+        for r in self.esp_rows():
+            rt = self._esp_rt_of(r['id'])
+            if r.get('enabled', True) is False or not rt.get('online') or rt.get('fw_api') is False:
+                continue
+            hello = dict(r.get('hello') or {}, **(rt.get('hello') or {}))
+            fw = self._esp_fw_newest(self._esp_chip(r), hello.get('fw'))
+            if fw is None or time.time() - tried.get((r['id'], fw['id']), 0) < 86400:
+                continue
+            tried[(r['id'], fw['id'])] = time.time()
+            by_fw.setdefault(fw['id'], []).append(r['id'])
+        out = []
+        for fid, gws in by_fw.items():
+            out.append(self.esp_fw_start(gws, fid, 'the automatic update'))
+        return out
+
+    def _esp_fw_batch_view(self, b):
+        items = []
+        for it in b['items']:
+            one = {k: it.get(k) for k in ('gw', 'name', 'state', 'progress', 'from', 'to', 'error', 'started', 'ended', 'sent')}
+            if it.get('until'):
+                one['wait_s'] = max(0, int(round(it['until'] - time.time())))
+            items.append(one)
+        return {'id': b['id'], 'kind': b['kind'], 'fw': b['fw'], 'version': b['version'], 'chip': b['chip'],
+                'origin': b['origin'], 'at': b['at'], 'downgrade': b['downgrade'], 'done': b['done'],
+                'ended': b.get('ended'), 'cancel': bool(b['cancel']), 'items': items}
+
+    def esp_fw_view(self):
+        running = self._esp_fw_running()
+        repo = []
+        for fw in self.esp_fw_repo():
+            repo.append(dict({k: fw.get(k) for k in ('id', 'version', 'chip', 'build', 'protocol', 'size', 'sha256', 'notes',
+                                                     'uploaded_at', 'uploaded_by')},
+                             running_on=running.get((fw['version'], fw['chip'])) or []))
+        return {'repo': repo, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(),
+                'batches': [self._esp_fw_batch_view(b) for b in self._esp_fwq()['batches']][::-1],
+                'most': ESP_FW_MOST, 'chips': list(ESP_FW_CHIPS)}
+
+    def _esp_fw_gw(self, row, rt, hello):
+        """The firmware block of one gateway, for Settings."""
+        st = rt.get('fw_state') or {}
+        chip = self._esp_chip(row)
+        cur = (st.get('running') or {}).get('version') or hello.get('fw')
+        newer = self._esp_fw_newest(chip, cur) if chip else None
+        job = None
+        for b in self._esp_fwq()['batches'][::-1]:
+            it = next((x for x in b['items'] if x['gw'] == row['id']), None)
+            if it is not None:
+                job = dict(self._esp_fw_batch_view(dict(b, items=[it]))['items'][0], batch=b['id'], kind=b['kind'],
+                           done=b['done'], version=b['version'])
+                break
+        return {'version': cur, 'chip': chip, 'api': rt.get('fw_api'), 'state': st.get('state'),
+                'partition': (st.get('running') or {}).get('partition'), 'other': st.get('other'),
+                'request': st.get('request'), 'update': newer['version'] if newer else None,
+                'update_id': newer['id'] if newer else None, 'job': job, 'last': row.get('fw_last'),
+                'offered': (rt.get('offered') or {}).get('versions')}
+
+    # -- (5.59.6) remote configuration (PROTOCOL.md 10.3) --
+    def esp_config_get(self, gwid):
+        row = self._esp_row_on(gwid)
+        _s, raw = self._esp_call(row, 'GET', '/config')
+        return {'ok': True, 'id': gwid, 'sections': esp_clean_config(raw)}
+
+    def _esp_row_on(self, gwid):
+        row = self.esp_row(gwid)
+        if row is None:
+            raise ValueError('no such gateway')
+        if row.get('enabled', True) is False:
+            raise ValueError('%s is switched off in ZIGMon' % (row.get('name') or gwid))
+        return row
+
+    def esp_config_set(self, gwid, sid, values, by='', safe=True, quiet=False, sections=None):
+        """One section of the gateway's settings: what was typed checked here against the field
+        it is for, then by the gateway with its own validators. Errors come back field by field."""
+        row = self._esp_row_on(gwid)
+        name = row.get('name') or gwid
+        if not isinstance(values, dict) or not values:
+            raise ValueError('nothing to save')
+        if sections is None:
+            sections = esp_clean_config(self._esp_call(row, 'GET', '/config')[1])
+        sec = next((s for s in sections if s['id'] == sid), None)
+        if sec is None:
+            raise EspRefusal('%s has no settings section %s' % (name, esp_words(sid, 32)), 400, errors={})
+        fields = {f['key']: f for f in sec['fields']}
+        clean, errors, secret_keys = {}, {}, []
+        for k, v in list(values.items())[:64]:
+            k = str(k)
+            f = fields.get(k)
+            if f is None:
+                errors[esp_words(k, 32)] = 'not a setting of %s' % sec['title']
+                continue
+            if f['type'] == 'secret':
+                if v in (None, ''):
+                    continue                             # left as it is
+                secret_keys.append(k)
+            got, why = esp_cfg_value(f, v)
+            if why:
+                errors[k] = why
+            else:
+                clean[k] = got
+        if errors:
+            raise EspRefusal('%s: check the fields marked' % sec['title'], 400, errors=errors)
+        if not clean:
+            return {'ok': True, 'applied': {}, 'pending': None, 'message': 'nothing changed'}
+        try:
+            _s, out = self._esp_call(row, 'POST', '/config', {'section': sid, 'values': clean, 'safe': safe is not False},
+                                     timeout=20.0)
+        except EspError as e:
+            errs = e.data.get('errors') if isinstance(e.data.get('errors'), dict) else None
+            if e.status == 400 and errs is not None:
+                raise EspRefusal('%s: %s did not take it - check the fields marked' % (sec['title'], name), 400,
+                                 errors={esp_words(k, 32): esp_words(v, 160) for k, v in list(errs.items())[:64]})
+            raise
+        pending = out.get('pending') if isinstance(out.get('pending'), dict) else None
+        revert = pending.get('revert_in') if pending else None
+        pending = {'revert_in': int(revert)} if isinstance(revert, (int, float)) and not isinstance(revert, bool) \
+            and 0 < revert <= 600 else None
+        applied = out.get('applied') if isinstance(out.get('applied'), dict) else {}
+        # what was changed, by its labels - never a value: a secret said only as "a secret"
+        plain = [fields[k]['label'] for k in clean if k not in secret_keys]
+        words = ', '.join(plain[:10]) + (('; ' if plain else '') + 'a secret (%s)' % ', '.join(
+            fields[k]['label'] for k in secret_keys) if secret_keys else '')
+        if not quiet:
+            self.store.add_event('device', 'ESP32 gateway %s: settings %s changed %s - %s%s' % (
+                name, sec['title'], self._esp_by(by), words, ' (tried for %d s, kept if it stays reachable)'
+                % pending['revert_in'] if pending else ''), 'info', self.esp_device_id(gwid))
+        log('ESP32 gateway %s: settings %s changed (%s)' % (name, sid, ', '.join(sorted(clean))))
+        return {'ok': True, 'applied': sorted(k for k in applied if k in clean) or sorted(clean), 'pending': pending,
+                'message': '%s: %s saved%s' % (name, sec['title'], ' - kept if it stays reachable for %d s'
+                                                  % pending['revert_in'] if pending else '')}
+
+    def esp_config_bulk(self, gwids, sid, values, by=''):
+        """One section's values to several gateways, one after the other; each says how it went."""
+        if not isinstance(values, dict) or not values:
+            raise ValueError('nothing to apply')
+        rows = [self.esp_row(str(g)) for g in gwids or [] if ESP_ID_RE.match(str(g))]
+        rows = [r for r in rows if r]
+        if not rows:
+            raise ValueError('choose the gateways')
+        results = []
+        for r in rows:
+            one = {'id': r['id'], 'name': r.get('name') or r['id']}
+            try:
+                sections = esp_clean_config(self._esp_call(self._esp_row_on(r['id']), 'GET', '/config')[1])
+                sec = next((s for s in sections if s['id'] == sid), None)
+                keys = {f['key'] for f in (sec or {}).get('fields') or []}
+                mine = {k: v for k, v in values.items() if k in keys}
+                one['skipped'] = sorted(k for k in values if k not in keys)
+                if not mine:
+                    raise ValueError('it has none of these settings')
+                got = self.esp_config_set(r['id'], sid, mine, by, quiet=False, sections=sections)
+                one.update(ok=True, pending=got.get('pending'), message=got.get('message'))
+            except EspRefusal as e:
+                one.update(ok=False, error=str(e), errors=e.extra.get('errors') or {})
+            except (EspError, ValueError) as e:
+                one.update(ok=False, error=getattr(e, 'words', None) or str(e))
+            results.append(one)
+        n = len([x for x in results if x.get('ok')])
+        return {'ok': True, 'results': results, 'message': '%d of %d gateways took it' % (n, len(results))}
+
+    # -- templates: a gateway's settings, without its secrets and without what makes it itself --
+    def esp_templates(self):
+        try:
+            got = json.loads(self.store.get_meta('esp_templates') or '[]')
+        except ValueError:
+            got = []
+        return [t for t in got if isinstance(t, dict) and re.match(r'^[0-9a-f]{8}$', str(t.get('id') or ''))] \
+            if isinstance(got, list) else []
+
+    @staticmethod
+    def _esp_tpl_sections(raw, fields_by=None):
+        """{section: {key: value}} kept for a template: never a secret, never a gateway's identity."""
+        out = {}
+        if not isinstance(raw, dict):
+            return out
+        for sid, vals in list(raw.items())[:24]:
+            if not ESP_CFG_KEY_RE.match(str(sid)) or not isinstance(vals, dict):
+                continue
+            keep = {}
+            for k, v in list(vals.items())[:64]:
+                k = str(k)
+                if not ESP_CFG_KEY_RE.match(k) or ESP_SECRETISH_RE.search(k) or k in ESP_IDENTITY_KEYS:
+                    continue
+                f = (fields_by or {}).get((sid, k))
+                if f is not None and f['type'] == 'secret':
+                    continue
+                if isinstance(v, bool) or (isinstance(v, (int, float)) and math.isfinite(v)):
+                    keep[k] = v
+                elif isinstance(v, str):
+                    keep[k] = esp_words(v, 240)
+                elif isinstance(v, list) and all(isinstance(x, str) for x in v[:32]):
+                    keep[k] = [esp_words(x, 120) for x in v[:32]]
+            if keep:
+                out[str(sid)] = keep
+        return out
+
+    def esp_template_save(self, gwid, name, by=''):
+        row = self._esp_row_on(gwid)
+        label = esp_words(name, 60)
+        if not label:
+            raise ValueError('the template needs a name')
+        sections = esp_clean_config(self._esp_call(row, 'GET', '/config')[1])
+        fields_by = {(s['id'], f['key']): f for s in sections for f in s['fields']}
+        raw = {s['id']: {f['key']: f.get('value') for f in s['fields'] if f['type'] != 'secret'} for s in sections}
+        return self._esp_template_keep(label, self._esp_tpl_sections(raw, fields_by), by, row.get('name') or gwid,
+                                       {s['id']: s['title'] for s in sections})
+
+    def _esp_template_keep(self, label, secs, by, source, titles=None):
+        if not secs:
+            raise ValueError('nothing to keep in a template')
+        with self._esp_lock:
+            rows = [t for t in self.esp_templates() if t.get('name') != label]
+            if len(rows) >= self.ESP_TEMPLATES_MOST:
+                raise ValueError('at most %d templates - delete one' % self.ESP_TEMPLATES_MOST)
+            t = {'id': secrets.token_hex(4), 'name': label, 'at': int(time.time()), 'by': esp_words(by, 60),
+                 'from': esp_words(source, 60), 'sections': secs,
+                 'titles': {k: esp_words(v, 60) for k, v in (titles or {}).items() if k in secs}}
+            rows.append(t)
+            self.store.set_meta('esp_templates', json.dumps(rows))
+        self.store.add_event('device', 'ESP32 gateway settings template %s saved %s (from %s; %d sections, no secrets)' % (
+            label, self._esp_by(by), source, len(secs)), 'info')
+        return {'ok': True, 'template': t, 'message': 'template %s saved' % label}
+
+    def esp_template_import(self, obj, by=''):
+        if not isinstance(obj, dict) or obj.get('zigmon_esp_template') != 1:
+            raise ValueError('not a ZIGMon ESP32 settings template (zigmon_esp_template: 1)')
+        secs = self._esp_tpl_sections(obj.get('sections'))
+        titles = obj.get('titles') if isinstance(obj.get('titles'), dict) else {}
+        return self._esp_template_keep(esp_words(obj.get('name'), 60) or 'Imported', secs, by, 'a file',
+                                       {k: v for k, v in titles.items() if isinstance(v, str)})
+
+    def esp_template_export(self, tid):
+        t = next((x for x in self.esp_templates() if x['id'] == tid), None)
+        if t is None:
+            raise ValueError('no such template')
+        return {'ok': True, 'file': {'zigmon_esp_template': 1, 'name': t['name'], 'from': t.get('from'), 'at': t.get('at'),
+                                     'titles': t.get('titles') or {}, 'sections': t['sections']}}
+
+    def esp_template_delete(self, tid, by=''):
+        with self._esp_lock:
+            rows = self.esp_templates()
+            t = next((x for x in rows if x['id'] == tid), None)
+            if t is None:
+                raise ValueError('no such template')
+            self.store.set_meta('esp_templates', json.dumps([x for x in rows if x['id'] != tid]))
+        self.store.add_event('device', 'ESP32 gateway settings template %s deleted %s' % (t['name'], self._esp_by(by)), 'info')
+        return {'ok': True, 'message': 'template %s deleted' % t['name']}
+
+    def esp_template_apply(self, tid, gwids, only=None, by=''):
+        t = next((x for x in self.esp_templates() if x['id'] == tid), None)
+        if t is None:
+            raise ValueError('no such template')
+        secs = {k: v for k, v in t['sections'].items() if not only or k in only}
+        if not secs:
+            raise ValueError('choose the sections to apply')
+        results = []
+        for g in gwids or []:
+            row = self.esp_row(str(g)) if ESP_ID_RE.match(str(g)) else None
+            if row is None:
+                continue
+            one = {'id': row['id'], 'name': row.get('name') or row['id'], 'sections': {}}
+            try:
+                sections = esp_clean_config(self._esp_call(self._esp_row_on(row['id']), 'GET', '/config')[1])
+            except (EspError, ValueError) as e:
+                one.update(ok=False, error=getattr(e, 'words', None) or str(e))
+                results.append(one)
+                continue
+            have = {s['id']: {f['key']: f for f in s['fields']} for s in sections}
+            ok = True
+            for sid, vals in secs.items():
+                mine = {k: v for k, v in vals.items() if k in have.get(sid, {}) and have[sid][k]['type'] != 'secret'}
+                if not mine:
+                    one['sections'][sid] = 'nothing of it on this gateway'
+                    continue
+                try:
+                    got = self.esp_config_set(row['id'], sid, mine, by, quiet=True, sections=sections)
+                    one['sections'][sid] = 'saved' + (' (tried for %d s)' % got['pending']['revert_in']
+                                                      if got.get('pending') else '')
+                except EspRefusal as e:
+                    ok = False
+                    one['sections'][sid] = '%s: %s' % (e, ', '.join('%s %s' % kv for kv in
+                                                                    sorted((e.extra.get('errors') or {}).items())))
+                except (EspError, ValueError) as e:
+                    ok = False
+                    one['sections'][sid] = getattr(e, 'words', None) or str(e)
+            one['ok'] = ok
+            self.store.add_event('device', 'ESP32 gateway %s: settings template %s applied %s - %s' % (
+                one['name'], t['name'], self._esp_by(by), '; '.join('%s %s' % kv for kv in sorted(one['sections'].items()))),
+                'info' if ok else 'warn', self.esp_device_id(row['id']))
+            results.append(one)
+        if not results:
+            raise ValueError('choose the gateways')
+        n = len([x for x in results if x.get('ok')])
+        return {'ok': True, 'results': results, 'message': 'template %s: %d of %d gateways took it' % (t['name'], n, len(results))}
+
+    # -- its system: reboot, the clock, the web password, the log, a factory reset --
+    def esp_system(self, gwid, act, by='', confirm_name=None):
+        row = self._esp_row_on(gwid)
+        name = row.get('name') or gwid
+        rt = self._esp_rt_of(gwid)
+        if act == 'factory_reset':
+            typed = esp_words(confirm_name, 60)
+            if not typed or typed.lower() != name.lower():
+                raise EspRefusal('type the gateway’s name (%s) to confirm a factory reset' % name, 400, confirm=True)
+            self._esp_call(row, 'POST', '/system', {'action': 'factory_reset', 'confirm': gwid}, timeout=20.0)
+            self.store.add_event('security', 'ESP32 gateway %s: factory reset %s - it forgets everything, its key and its '
+                                 'certificate too, and is forgotten here' % (name, self._esp_by(by)), 'warn',
+                                 self.esp_device_id(gwid))
+            self._esp_forget(row, 'factory reset', by)
+            return {'ok': True, 'message': '%s is wiping itself and restarting; pair it again once it is set up' % name}
+        if act not in ('reboot', 'ntp_sync'):
+            raise ValueError('the system action is reboot, ntp_sync or factory_reset')
+        if act == 'reboot':
+            rt['quiet_until'] = time.time() + 90
+        self._esp_call(row, 'POST', '/system', {'action': act}, timeout=15.0)
+        words = {'reboot': 'restarted', 'ntp_sync': 'asked to set its clock from NTP'}[act]
+        self.store.add_event('device', 'ESP32 gateway %s %s %s' % (name, words, self._esp_by(by)), 'info',
+                             self.esp_device_id(gwid))
+        self.bump()
+        return {'ok': True, 'message': '%s %s' % (name, words)}
+
+    def esp_password(self, gwid, password=None, generate=False, by=''):
+        """(PROTOCOL.md 10.3) The gateway's web password, reset: one typed here (8-64 characters),
+        or one the gateway makes and shows once - handed back to the page, kept nowhere."""
+        row = self._esp_row_on(gwid)
+        name = row.get('name') or gwid
+        if generate is True:
+            obj = {'generate': True}
+        else:
+            pw = password if isinstance(password, str) else ''
+            if not 8 <= len(pw) <= 64 or re.search(r'[\x00-\x1f\x7f]', pw):
+                raise EspRefusal('the password is 8 to 64 characters, on one line', 400, errors={'password': '8 to 64 characters'})
+            obj = {'password': pw}
+        _s, out = self._esp_call(row, 'POST', '/password', obj, timeout=20.0)
+        got = out.get('password') if generate is True and isinstance(out.get('password'), str) else None
+        if generate is True and (not got or len(got) > 128):
+            raise EspError('bad', 'it did not hand back the password it made')
+        self.store.add_event('security', 'ESP32 gateway %s: its web password was reset %s%s - its web sessions ended' % (
+            name, self._esp_by(by), ' (a new one made by the gateway, shown once)' if got else ''), 'warn',
+            self.esp_device_id(gwid))
+        log('ESP32 gateway %s: its web password was reset' % name)
+        res = {'ok': True, 'message': '%s: the web password is reset' % name}
+        if got:
+            res['password'] = got
+        return res
+
+    def esp_log(self, gwid, lines=200):
+        row = self._esp_row_on(gwid)
+        try:
+            n = max(10, min(500, int(lines)))
+        except (TypeError, ValueError):
+            n = 200
+        _s, out = self._esp_call(row, 'GET', '/log?lines=%d' % n, timeout=15.0)
+        got = out.get('lines')
+        if not isinstance(got, list):
+            text = out.get('log') if isinstance(out.get('log'), str) else out.get('text') if isinstance(out.get('text'), str) else ''
+            got = text.splitlines()
+        rows = []
+        for x in got[-n:]:
+            if isinstance(x, dict):
+                x = ' '.join(str(x.get(k)) for k in ('at', 'level', 'msg') if x.get(k) is not None)
+            rows.append(re.sub(r'[\x00-\x08\x0b-\x1f\x7f]', ' ', str(x))[:400])
+        return {'ok': True, 'id': gwid, 'lines': rows}
 
     # -- the Stream Deck --
     def _deck_esp_items(self, rooms):
@@ -54042,7 +55321,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         # a settings import or a backup piece may be big; everything else is tiny
         limit = 6 * 1024 * 1024 if self.path.split('?')[0] in (
             '/api/db/backup/upload', '/api/import', '/api/trial', '/api/upgrade/upload',
-            '/api/fullbackup/upload', '/api/tls', '/api/contacts') else 65536
+            '/api/fullbackup/upload', '/api/tls', '/api/contacts', '/api/esp/firmware') else 65536
         if length > limit:
             raise ValueError('body too large')
         raw = self.rfile.read(length)
@@ -57069,10 +58348,35 @@ class ApiHandler(BaseHTTPRequestHandler):
                     out = d.esp_admin_post(body, by)
                 except EspError as e:
                     return self._error(502 if e.kind in ('net', 'tls') else 409, e.words[:300])
+                except EspRefusal as e:
+                    return self._send(e.status, dict(e.extra, ok=False, error=str(e)[:400]))
                 except ValueError as e:
                     return self._error(400, str(e)[:300])
                 view = d.esp_admin_view()
-                out = dict(out, ok=out.get('ok', True), gateways=view['gateways'])
+                out = dict(out, ok=out.get('ok', True), gateways=view['gateways'], firmware=view['firmware'],
+                           templates=view['templates'])
+                return self._send(200, out)
+            if path == '/api/esp/firmware':
+                # (5.59.6) a gateway firmware uploaded into the repository, in BASE64 pieces: an
+                # administrator's, the sign-in and the role both asked (its body may be 6 MB)
+                err = d.check_pin(body.get('pin'), body.get('session'))
+                if err:
+                    return self._error(403, err)
+                if not (REQUEST_CALLER.cli or d.may(body.get('session') or self.headers.get('X-Zigmon-Session') or '',
+                                                    'admin')):
+                    return self._error(403, 'only an administrator adds gateway firmware')
+                me = d.session_get(body.get('session')) or {}
+                by = me.get('name') or ('the command line' if getattr(REQUEST_CALLER, 'cli', False)
+                                        else self._caller())
+                try:
+                    out = d.esp_fw_upload(body.get('part') or 1, body.get('of') or 1, body.get('data'),
+                                          body.get('upload_id'), body.get('notes') or '', by)
+                except EspRefusal as e:
+                    return self._send(e.status, dict(e.extra, ok=False, error=str(e)[:400]))
+                except (ValueError, OSError) as e:
+                    return self._error(400, str(e)[:300])
+                if 'firmware' in out:
+                    out = dict(out, repository=d.esp_fw_view())
                 return self._send(200, out)
             if path == '/api/esp/command':
                 # (5.59.4) a gateway's lock, switch or button from the dashboard: an operator's
