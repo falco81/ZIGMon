@@ -902,6 +902,20 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
             }
             done = oc.feed(k, mode);
             if (mode == 0 && k == yeelock::Notif::UnlockDone) deadline = millis() + 8000;
+            // (1.0.2) the lock's state as it happens: an Open shows Unlocked at UNLOCK_CMP and Locked
+            // again at LOCK_CMP, instead of only "locked" once the job ends
+            if (k == yeelock::Notif::UnlockDone || k == yeelock::Notif::LockDone) {
+              const Value now = k == yeelock::Notif::UnlockDone ? V_UNLOCKED : V_LOCKED;
+              Guard g;
+              Lock* live = byId(lockId);
+              if (live) {
+                if (live->value != now) {
+                  live->value = now;
+                  saveValue(*live);
+                }
+                events::emitEntity(entityId(*live).c_str(), "state");
+              }
+            }
           }
           if (mode == 3) {
             // A check: only a rejection is conclusive; silence after a time sync is normal.
