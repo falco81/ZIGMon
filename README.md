@@ -2148,7 +2148,19 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.59.6**
+Current version: **5.60.0**
+
+5.60.0 — ESP32 gateway firmware 1.1.0 with new modules (BLE sensors, BLE presence, infrared with air conditioners, 433 MHz), faster locks, firmware builds in every release with updates from GitHub, Samsung TVs, a contacts editor in ZIGMon Notifier 1.4.2, and ZIGMon for Stream Deck 1.3.2.
+
+- **Gateway modules can be switched on and off.** Every module of an ESP32 gateway has its own switch, on the gateway's web UI, its CLI and in ZIGMon's Configure dialog; the new modules are all off by default. ZIGMon shows each module's description, and a module that is off has no devices. A module's settings can now hold lists (sensors, tags, air conditioners, learned codes), edited in place from ZIGMon.
+- **BLE sensors** (`blesense`): Xiaomi thermometers with ATC/PVVX or their own firmware, Mi Flora, SwitchBot, Govee and BTHome v2, read from their advertisements, with a learn scan and one-click add. Encrypted frames are recognised and said to be unreadable. They become ordinary sensors in ZIGMon, with history.
+- **BLE presence** (`blepresence`): a phone (iBeacon) or a BLE tag is *here* or *away*, with a signal threshold and an away timer; usable in rules like any presence.
+- **Infrared** (`ir`): air conditioners of the brands IRremoteESP8266 knows become a new **climate** device (mode, target, fan, swing, power), with a card on the Overview, rules and the Stream Deck's Thermostat key; any remote's buttons can be learned and pressed from ZIGMon. **433 MHz** (`rf433`, a CC1101 or a plain receiver and transmitter): learned codes become buttons, switches or sensors. Received codes can be reported as events. A gateway refuses a GPIO another module already uses.
+- **Faster locks.** The gateway remembers each lock's address and command service, sends without the old pauses, reads the battery only after the action and at most hourly, and keeps the connection for 20 s (*Stay connected*) so a second command is immediate. A lock shows each step while a command runs, and each command's timing goes to the log.
+- **Firmware in every release.** Each release carries the gateway firmware compiled (`esp32/dist`, ESP32-S3 16 MB, core 3.3.13) and its Arduino IDE source package `ZigmonGateway.zip`, laid out as before; both are listed in `firmware.json`, signed with the release key. In Settings → Devices → Firmware, **Get latest from GitHub** downloads it into the repository, checked against the signature, as the built-in version (it replaces the previous built-in one; uploaded files stay), and **Download source for Arduino IDE** gives you the zip. A daily look is there too, off by default. The gateway itself can also check and install from GitHub (*Updates from GitHub*, off by default), verifying the signature on the board. IRremoteESP8266 must be 2.9.0 or newer on core 3.x (2.8.6 does not compile).
+- **Samsung TVs** (2016 and later, over the network): Settings → Devices → TVs finds a TV or adds it by address and pairs it (allow it on the TV). The token is a secret and the TV's certificate is pinned. An Overview card with power, d-pad, volume and favourite apps, a full remote, Wake-on-LAN, and `tv:` targets in rules, scenes, buttons and scripts.
+- **ZIGMon Notifier 1.4.2** (updates itself): a full **contacts editor** (search, groups, favourites, cards or a list, import with a preview, export to vCard or CSV), allowed by the new *Contacts: edit* permission of the app's key, off by default. Windows remember their size, maximised state and position, on several monitors too.
+- **ZIGMon for Stream Deck 1.3.2** (updates itself): an air conditioner on the Thermostat key, and four TV actions (TV Power, TV Key, TV App, TV Remote, with a Stream Deck + dial), with every look, colour and size; the new `tv` permission is off by default.
 
 5.59.6 — ESP32 gateways: firmware updates and remote configuration from ZIGMon (firmware 1.0.3); ZIGMon for Stream Deck 1.3.1.
 
