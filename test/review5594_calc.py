@@ -347,7 +347,9 @@ try:
           'a state that named it did not watch it: %r' % sorted(d._deck_calc_watch))
     iid = 'calc:avg:temperature:inside'
     d._deck_calc_rings.clear()
-    t0 = (int(time.time() // 3600) - 2) * 3600
+    # two hours of samples that end just before now, on a half hour (the 24 h span groups them by it):
+    # an hour's history read at the real "now" then always holds them, whatever minute the test runs at
+    t0 = int((time.time() - 119 * 60) // 1800) * 1800
     d.deck_calc_watch([iid])
     for k in range(120):
         d.deck_calc_sample(now=t0 + k * 60, items=[{'id': iid, 'state': {'value': 20.0 + k / 10.0}}])
