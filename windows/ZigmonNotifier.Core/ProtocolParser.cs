@@ -10,7 +10,7 @@ namespace ZigmonNotifier.Core;
 /// missing, every string is cleaned and capped, lists are bounded. Nothing the
 /// server sends is trusted to be well-formed.
 /// </summary>
-public static class ProtocolParser
+public static partial class ProtocolParser
 {
     public const int MaxSensors = 2000;
     public const int MaxEvents = 200;
@@ -194,9 +194,11 @@ public static class ProtocolParser
     private static SmsPermissions SmsPerms(JsonElement root)
     {
         if (!root.TryGetProperty("sms", out var o) || o.ValueKind != JsonValueKind.Object) return SmsPermissions.None;
-        return new SmsPermissions(Bool(o, "read") == true, Bool(o, "send") == true, Bool(o, "contacts") == true, Bool(o, "ready") == true)
+        bool edit = Bool(o, "contacts_edit") == true;   // (5.60) absent from an older ZIGMon: read-only
+        return new SmsPermissions(Bool(o, "read") == true, Bool(o, "send") == true, Bool(o, "contacts") == true || edit, Bool(o, "ready") == true)
         {
             Offered = true,
+            ContactsEdit = edit,
         };
     }
 
@@ -306,7 +308,10 @@ public static class ProtocolParser
                     }
                 }
                 if (numbers.Count == 0) continue; // nothing to write to
-                list.Add(new Contact(id, name, numbers, Str(c, "group", Recipients.GroupMax), Str(c, "note", 200), Bool(c, "favourite") == true));
+                // (1.4.2) a note keeps its lines, for the editor
+                string note = c.TryGetProperty("note", out var nt) && nt.ValueKind == JsonValueKind.String
+                    ? SafeText.CleanMultiline(nt.GetString(), ContactLimits.Note) : "";
+                list.Add(new Contact(id, name, numbers, Str(c, "group", Recipients.GroupMax), note, Bool(c, "favourite") == true));
             }
         }
         if (root.TryGetProperty("groups", out var gs) && gs.ValueKind == JsonValueKind.Array)

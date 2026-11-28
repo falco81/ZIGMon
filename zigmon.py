@@ -16601,11 +16601,12 @@ class Daemon(EspGateways):
     # ---- SMS for the desktop app (5.59.4, windows/PROTOCOL-SMS.md section 2) ----------------
     # A key may be given, flag by flag, the house's SMS: read (the history, and each incoming
     # SMS in its wait), send (through sms_send, its limits and its queue, at most
-    # NOTIFIER_SMS_RATE a minute for each key on top) and contacts (read-only). Every flag is
-    # off until an administrator grants it. The history is ZIGMon's own SMS log: the modem is
-    # never read again for this. What is written into the events names the key, never the
-    # text and never a number.
-    NOTIFIER_SMS_FLAGS = ('read', 'send', 'contacts')
+    # NOTIFIER_SMS_RATE a minute for each key on top), contacts (read-only) and (5.60)
+    # contacts_edit - the address book changed from the app, as an administrator changes it, and
+    # nothing else of an administrator's; editing implies seeing. Every flag is off until an
+    # administrator grants it. The history is ZIGMon's own SMS log: the modem is never read again
+    # for this. What is written into the events names the key, never the text and never a number.
+    NOTIFIER_SMS_FLAGS = ('read', 'send', 'contacts', 'contacts_edit')
     NOTIFIER_SMS_RATE = 10            # messages a minute for each key
     NOTIFIER_SMS_TO_MOST = 10         # recipients of one send, after the contacts and groups are expanded
     NOTIFIER_SMS_ONLINE_S = 60        # a key that asked within this is "running" for a Stream Deck's ask
@@ -16614,22 +16615,28 @@ class Daemon(EspGateways):
     def notifier_sms_flags(cls, key):
         got = (key or {}).get('sms')
         got = got if isinstance(got, dict) else {}
-        return {f: got.get(f) is True for f in cls.NOTIFIER_SMS_FLAGS}
+        out = {f: got.get(f) is True for f in cls.NOTIFIER_SMS_FLAGS}
+        if out['contacts_edit']:
+            out['contacts'] = True                       # (5.60) editing implies seeing
+        return out
 
     def _ntf_clean_sms(self, v):
         if v in (None, ''):
             return {f: False for f in self.NOTIFIER_SMS_FLAGS}
         if not isinstance(v, dict):
-            raise ValueError('sms is an object: {"read": true|false, "send": ..., "contacts": ...}')
+            raise ValueError('sms is an object: {"read": true|false, "send": ..., "contacts": ..., '
+                             '"contacts_edit": ...}')
         unknown = [k for k in v if k not in self.NOTIFIER_SMS_FLAGS]
         if unknown:
-            raise ValueError('sms.%s is not a permission (read, send, contacts)' % str(unknown[0])[:20])
+            raise ValueError('sms.%s is not a permission (read, send, contacts, contacts_edit)' % str(unknown[0])[:20])
         out = {}
         for f in self.NOTIFIER_SMS_FLAGS:
             one = v.get(f, False)
             if not isinstance(one, bool):
                 raise ValueError('sms.%s is true or false' % f)
             out[f] = one
+        if out['contacts_edit']:
+            out['contacts'] = True                       # (5.60) editing implies seeing
         return out
 
     def _ntf_sms_said(self, key):
@@ -16738,6 +16745,33 @@ class Daemon(EspGateways):
         rows = self._ntf_contacts()
         groups = sorted({r['group'] for r in rows if r['group']}, key=lambda g: g.lower())
         return {'ok': True, 'contacts': rows, 'groups': groups}
+
+    NOTIFIER_CONTACTS_RATE = 60       # (5.60) changes to the contacts a minute for each key (a dry import too)
+
+    def notifier_contacts_post(self, key, body):
+        """(status, answer) of POST /api/notifier/contacts (5.60): save, delete and import, as the
+        administrator's POST /api/contacts - its checks, its limits, the backup a replace keeps - for a
+        key with sms.contacts_edit. The answer carries the book as GET /api/notifier/contacts gives it."""
+        if not isinstance(body, dict):
+            return 400, {'ok': False, 'error': 'the body is a JSON object'}
+        now = time.time()
+        rates = self.__dict__.setdefault('_ntf_contacts_rates', {})
+        with self._ntf_cond:
+            times = [t for t in rates.get(key['id'], []) if now - t < 60]
+            if len(times) >= self.NOTIFIER_CONTACTS_RATE:
+                rates[key['id']] = times
+                return 429, {'ok': False, 'error': 'At most %d changes to the contacts a minute from this desktop app '
+                                                   '- wait a moment and try again.' % self.NOTIFIER_CONTACTS_RATE}
+            rates[key['id']] = times + [now]
+        try:
+            out = self.contacts_post(body, "the desktop app '%s'" % (key.get('name') or ''), app=key.get('name') or '')
+        except KeyError as e:
+            return 404, {'ok': False, 'error': str(e.args[0] if e.args else 'there is no such contact')}
+        except ValueError as e:
+            return 400, {'ok': False, 'error': str(e)[:300]}
+        book = self.notifier_contacts_for(key)
+        out.update(ok=True, contacts=book['contacts'], groups=book['groups'])
+        return 200, out
 
     def _ntf_sms_rate_ok(self, kid, n):
         now = time.time()
@@ -22956,7 +22990,16 @@ class Daemon(EspGateways):
                     unknown.append(s)
         return out
 
-    def contact_save(self, raw, by=''):
+    def _contacts_said(self, app, default, changes):
+        """The event of a change to the address book: the administrator's own words, or (5.60)
+        "contacts changed from the desktop app 'X' (1 changed)" - how many, never a name or a number."""
+        if app is None:
+            self.store.add_event('control', default)
+        else:
+            self.store.add_event('control', "contacts changed from the desktop app '%s' (%s)"
+                                 % (str(app)[:60], changes), 'info')
+
+    def contact_save(self, raw, by='', app=None):
         """Make a contact (no id) or change one (its id). Names are unique, ignoring case."""
         c, why = contact_clean(raw, strict=True)
         if c is None:
@@ -22977,17 +23020,18 @@ class Daemon(EspGateways):
                 c['id'] = self._contact_new_id(book)
                 book.append(c)
             self._contacts_keep(book)
-        self.store.add_event('control', 'a contact %s' % ('changed' if given else 'added'))
+        self._contacts_said(app, 'a contact %s' % ('changed' if given else 'added'),
+                            '1 %s' % ('changed' if given else 'added'))
         return c
 
-    def contact_delete(self, cid, by=''):
+    def contact_delete(self, cid, by='', app=None):
         with CONTACTS_LOCK:
             book = self.contacts()
             kept = [x for x in book if x['id'] != str(cid or '')]
             if len(kept) == len(book):
                 raise KeyError('there is no such contact')
             self._contacts_keep(kept)
-        self.store.add_event('control', 'a contact removed')
+        self._contacts_said(app, 'a contact removed', '1 removed')
 
     @staticmethod
     def _contact_merge(old, new):
@@ -23009,7 +23053,7 @@ class Daemon(EspGateways):
         out['favourite'] = bool(old.get('favourite') or new.get('favourite'))
         return out, out != old
 
-    def contacts_import(self, fmt, text, mode='merge', dry=False, by=''):
+    def contacts_import(self, fmt, text, mode='merge', dry=False, by='', app=None):
         """Read a vCard or CSV file into the contacts: merge (add the new, bring the known up to
         date) or replace (the file is the whole book; a name kept keeps its id, so a
         contact:<id> still finds it). dry says what would happen and changes nothing."""
@@ -23077,9 +23121,10 @@ class Daemon(EspGateways):
                                         json.dumps(before, ensure_ascii=False, separators=(',', ':')))
                 self._contacts_keep(book)
         if not dry:
-            self.store.add_event('control', 'contacts imported: %d added, %d updated%s%s' % (
+            said = '%d added, %d updated%s%s' % (
                 added, updated, (', %d skipped' % len(skipped)) if skipped else '',
-                (', %d removed' % removed) if removed else ''))
+                (', %d removed' % removed) if removed else '')
+            self._contacts_said(app, 'contacts imported: ' + said, 'imported: ' + said)
         out = {'added': added, 'updated': updated, 'unchanged': same, 'removed': removed,
                'skipped': skipped[:500], 'skipped_n': len(skipped), 'dry': bool(dry), 'mode': mode,
                'read': len(rows)}
@@ -23097,19 +23142,20 @@ class Daemon(EspGateways):
             raise ValueError('format is vcf or csv')
         return contacts_vcf(book).encode('utf-8'), 'contacts.vcf', 'text/vcard; charset=utf-8'
 
-    def contacts_post(self, body, by=''):
-        """POST /api/contacts: save, delete or import."""
+    def contacts_post(self, body, by='', app=None):
+        """POST /api/contacts: save, delete or import - and (5.60) POST /api/notifier/contacts,
+        the same for a desktop app key with sms.contacts_edit (app: its name, for the events)."""
         act = str(body.get('action') or '')
         if act == 'save':
             if not isinstance(body.get('contact'), dict):
                 raise ValueError('contact is an object')
-            return {'contact': self.contact_save(body['contact'], by), 'message': 'saved'}
+            return {'contact': self.contact_save(body['contact'], by, app=app), 'message': 'saved'}
         if act == 'delete':
-            self.contact_delete(body.get('id'), by)
+            self.contact_delete(body.get('id'), by, app=app)
             return {'message': 'the contact is removed'}
         if act == 'import':
             out = self.contacts_import(body.get('format'), body.get('text'), body.get('mode') or 'merge',
-                                       dry=body.get('dry') is True, by=by)
+                                       dry=body.get('dry') is True, by=by, app=app)
             out['message'] = ('%d to add, %d to update' if out['dry'] else '%d added, %d updated') % (
                 out['added'], out['updated'])
             return out
@@ -55895,7 +55941,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         # a settings import or a backup piece may be big; everything else is tiny
         limit = 6 * 1024 * 1024 if self.path.split('?')[0] in (
             '/api/db/backup/upload', '/api/import', '/api/trial', '/api/upgrade/upload',
-            '/api/fullbackup/upload', '/api/tls', '/api/contacts', '/api/esp/firmware') else 65536
+            '/api/fullbackup/upload', '/api/tls', '/api/contacts', '/api/esp/firmware',
+            '/api/notifier/contacts') else 65536
         if length > limit:
             raise ValueError('body too large')
         raw = self.rfile.read(length)
@@ -56138,11 +56185,15 @@ class ApiHandler(BaseHTTPRequestHandler):
         the view is set to - and it can only look. A wrong one is counted as a wrong one-tap
         secret is, against the address the request really came from."""
         who = self._caller()
-        if which not in ('hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms/send'):
-            return self._error(400, 'hello, sensors, wait, update, download, sms, contacts or sms/send')
-        # (5.59.4) a message is sent by POST, and only that is
-        if (which == 'sms/send') != (method == 'POST'):
-            return self._error(405, 'sms/send is asked by POST' if which == 'sms/send' else '%s is asked by GET' % which)
+        if which not in ('hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms/send',
+                         'contacts/export'):
+            return self._error(400, 'hello, sensors, wait, update, download, sms, contacts, contacts/export or sms/send')
+        # (5.59.4) a message is sent by POST, and only that is - and (5.60) a change to the
+        # contacts, by POST to contacts, whose GET is still the read
+        if which == 'sms/send' and method != 'POST':
+            return self._error(405, 'sms/send is asked by POST')
+        if which not in ('sms/send', 'contacts') and method != 'GET':
+            return self._error(405, '%s is asked by GET' % which)
         if not d.notifier_enabled():
             # (5.59.1) switched off: every road says so, the app's own update too
             return self._send(403, {'ok': False, 'off': True,
@@ -56165,6 +56216,32 @@ class ApiHandler(BaseHTTPRequestHandler):
             return self._send(200, d.notifier_update())
         if which == 'download':
             return self._send_notifier_app(d)
+        if which == 'contacts/export' or (which == 'contacts' and method == 'POST'):
+            # (5.60) the contacts changed from the app - save, delete, import - and the whole
+            # book as a file: a key granted sms.contacts_edit, which is the administrator's
+            # contacts API for this key and nothing else of an administrator's
+            if not d.notifier_sms_flags(key)['contacts_edit']:
+                return self._send(403, {'ok': False, 'error': 'This desktop app may not change the contacts - an '
+                                        'administrator allows it in ZIGMon under Settings - Messages - Desktop app '
+                                        '(Contacts: edit).'})
+            if which == 'contacts':
+                status, out = d.notifier_contacts_post(key, body)
+                return self._send(status, out)
+            try:
+                data, name, kind = d.contacts_export(q.get('format') or 'vcf')
+            except ValueError as e:
+                return self._error(400, str(e))
+            try:
+                self.send_response(200)
+                self.send_header('Content-Type', kind)
+                self.send_header('Content-Disposition', 'attachment; filename="%s"' % name)
+                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         if which in ('sms', 'contacts'):
             # (5.59.4) the SMS history and the contacts, each for a key granted it
             flag = 'read' if which == 'sms' else 'contacts'

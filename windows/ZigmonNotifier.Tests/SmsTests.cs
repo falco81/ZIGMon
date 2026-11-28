@@ -620,6 +620,7 @@ public class SmsXamlTests
     [Theory]
     [InlineData("Views/SmsWindow.xaml")]
     [InlineData("Views/MessagesWindow.xaml")]
+    [InlineData("Views/ContactsWindow.xaml")]
     public void EveryStaticResourceIsInTheTheme(string file)
     {
         var theme = Xaml("Theme.xaml").Descendants().Select(e => (string?)e.Attribute(X + "Key")).Where(k => k is not null).ToHashSet();

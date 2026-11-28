@@ -72,6 +72,7 @@ public partial class MessagesWindow : Window
         InitializeComponent();
         Ui.ApplyIcon(this);
         _app = app;
+        WindowPlacer.Attach(this, WindowPlacement.Messages, app); // (1.4.2) where it was, on which monitor
         SourceInitialized += (_, _) => Native.DarkTitleBar(this);
         _app.SmsChanged += Refresh;
         _app.StatusChanged += ApplyPermissions;
@@ -109,6 +110,10 @@ public partial class MessagesWindow : Window
                 : "ZIGMon's SMS gateway is not set up yet, so nothing can be sent just now.";
         FavRow.Visibility = p.Contacts && Book.Contacts.Any(c => c.Favourite) ? Visibility.Visible : Visibility.Collapsed;
         ToBox.Tag = p.Contacts ? "Name, group or number" : "Phone number";
+        // (1.4.2) the Contacts window: dimmed, saying why, when the contacts are not shared
+        string? contactsWhy = p.ContactsLockedReason(edit: false);
+        ContactsButton.Opacity = contactsWhy is null ? 1 : 0.5;
+        ContactsButton.ToolTip = contactsWhy ?? (p.ContactsEdit ? "Contacts - find, add, change, import, export (Ctrl+K)" : "Contacts, read-only (Ctrl+K)");
         UpdateFooter();
         UpdateSendState();
     }
@@ -250,6 +255,11 @@ public partial class MessagesWindow : Window
         else if (e.Key == Key.F5)
         {
             OnRefresh(sender, e);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.K && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            OnContacts(sender, e);
             e.Handled = true;
         }
         else if (e.Key == Key.Escape && Suggest.IsOpen)
@@ -530,7 +540,10 @@ public partial class MessagesWindow : Window
             menu.Items.Add(Menus.Item("Copy _number", "", () => Copied(Ui.CopyText(c.Number), "Number copied.")));
         if (c.ContactId is not null)
             menu.Items.Add(Menus.Item("Copy n_ame", "", () => Copied(Ui.CopyText(c.Title), "Name copied.")));
-        menu.Items.Add(Menus.Item("Mark as _read", "", () => _app.MarkRead(c.Key), enabled: _app.IsUnread(c.Key)));
+        // (1.4.2) the person in the Contacts window
+        if (c.ContactId is { } cid && Sms.Contacts)
+            menu.Items.Add(Menus.Item("Open _contact", "", () => OpenContacts(cid)));
+        menu.Items.Add(Menus.Item("Mark as _read","", () => _app.MarkRead(c.Key), enabled: _app.IsUnread(c.Key)));
         menu.Items.Add(Menus.Line());
         if (row.Deleted)
             menu.Items.Add(Menus.Item("Re_store conversation", "", () => RestoreConversation(c.Key)));
@@ -549,6 +562,7 @@ public partial class MessagesWindow : Window
         var menu = Menus.New();
         if (Sms.CanSend) menu.Items.Add(Menus.Item("_New message", "", () => ShowNew(Array.Empty<Recipient>()), gesture: "Ctrl+N"));
         menu.Items.Add(Menus.Item("Read _again from ZIGMon", "", () => OnRefresh(this, new RoutedEventArgs()), gesture: "F5"));
+        if (Sms.Contacts) menu.Items.Add(Menus.Item("_Contacts…", "", () => OpenContacts(null), gesture: "Ctrl+K"));
         if (Sms.Read)
         {
             menu.Items.Add(Menus.Line());
@@ -637,6 +651,15 @@ public partial class MessagesWindow : Window
     // ---- a new message -------------------------------------------------------------------
 
     private void OnNew(object sender, RoutedEventArgs e) => ShowNew(Array.Empty<Recipient>());
+
+    /// <summary>(1.4.2) The Contacts window (or, when the contacts are not shared, why not).</summary>
+    private void OnContacts(object sender, RoutedEventArgs e) => OpenContacts(null);
+
+    private void OpenContacts(string? contactId)
+    {
+        if (Sms.ContactsLockedReason(edit: false) is { } why) NoticeWindow.ShowSmsLocked("Contacts", why);
+        else _app.ShowContacts(contactId);
+    }
 
     /// <summary>A new message, to these people (the Stream Deck's, or none); the cursor goes to the text when they are given.</summary>
     internal void ShowNew(IReadOnlyList<Recipient> to)

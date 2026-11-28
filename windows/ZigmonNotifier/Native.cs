@@ -160,6 +160,32 @@ internal static class Native
         return list;
     }
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+
+    /// <summary>(1.4.2) A window's bounds in screen pixels (per-monitor aware: real pixels), or null before it has a handle.</summary>
+    public static Core.PixelRect? WindowRect(Window w)
+    {
+        IntPtr h = new WindowInteropHelper(w).Handle;
+        if (h == IntPtr.Zero || !GetWindowRect(h, out var r) || r.Right <= r.Left || r.Bottom <= r.Top) return null;
+        return new Core.PixelRect(r.Left, r.Top, r.Right, r.Bottom);
+    }
+
+    /// <summary>
+    /// (1.4.2) Puts a window at these screen pixels. Moving it onto a monitor of another scale makes Windows
+    /// send WM_DPICHANGED, and WPF then resizes it to keep its size in WPF units - so it is placed twice:
+    /// the first lands it on its monitor (at that monitor's DPI), the second gives it exactly these pixels.
+    /// </summary>
+    public static void PlaceWindow(Window w, Core.PixelRect r, bool size)
+    {
+        IntPtr h = new WindowInteropHelper(w).Handle;
+        if (h == IntPtr.Zero) return;
+        uint flags = SWP_NOZORDER | SWP_NOACTIVATE | (size ? 0 : SWP_NOSIZE);
+        SetWindowPos(h, IntPtr.Zero, r.Left, r.Top, r.Width, r.Height, flags);
+        SetWindowPos(h, IntPtr.Zero, r.Left, r.Top, r.Width, r.Height, flags);
+    }
+
     public static void MoveWindow(Window w, int x, int y)
     {
         IntPtr h = new WindowInteropHelper(w).Handle;

@@ -48,6 +48,15 @@ public sealed class FakeZigmon : HttpMessageHandler
     /// <summary>How sms-send answers (status, body); the default sends to every "to".</summary>
     public Func<JsonElement, (int Status, string Body)>? SendAnswer { get; set; }
     public ConcurrentQueue<string> Methods { get; } = new();
+
+    // ---- the contacts changed from the app (5.60) ----
+    /// <summary>The bodies POSTed to contacts-save, as text.</summary>
+    public ConcurrentQueue<string> ContactBodies { get; } = new();
+    /// <summary>How contacts-save answers (status, body); the default is ok with an empty book.</summary>
+    public Func<JsonElement, (int Status, string Body)>? ContactsAnswer { get; set; }
+    /// <summary>The file contacts-export answers with (when <see cref="ExportStatus"/> is 200).</summary>
+    public byte[] ExportBytes { get; set; } = Encoding.UTF8.GetBytes("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Jana\r\nEND:VCARD\r\n");
+    public int ExportStatus { get; set; } = 200;
     public ConcurrentQueue<string?> ContentTypes { get; } = new();
     /// <summary>The /update answer (JSON); null answers 400 like a ZIGMon from before updates.</summary>
     public string? UpdateJson { get; set; }
@@ -139,7 +148,25 @@ public sealed class FakeZigmon : HttpMessageHandler
                     failed = Array.Empty<string>(), message = "1 sent", error = (string?)null }));
             return Json(st, body);
         }
+        if (q["do"] == "contacts-save")
+        {
+            // (5.60) a change to the contacts
+            if (request.Method != HttpMethod.Post) return Json(405, "{\"ok\":false,\"error\":\"contacts-save is asked by POST\"}");
+            string text = await request.Content!.ReadAsStringAsync(ct);
+            ContactBodies.Enqueue(text);
+            using var asked = JsonDocument.Parse(text);
+            var (st, body) = ContactsAnswer?.Invoke(asked.RootElement)
+                ?? (200, "{\"ok\":true,\"message\":\"saved\",\"contacts\":[],\"groups\":[]}");
+            return Json(st, body);
+        }
         if (request.Method != HttpMethod.Get) return Json(405, "{\"ok\":false,\"error\":\"the notifier asks by GET\"}");
+        if (q["do"] == "contacts-export")
+        {
+            if (ExportStatus != 200) return Json(ExportStatus, "{\"ok\":false,\"error\":\"This desktop app may not change the contacts\"}");
+            var file = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(ExportBytes) };
+            file.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            return file;
+        }
         if (q["api"] != "notifier") return Json(400, "{\"ok\":false,\"error\":\"no such api\"}");
         switch (q["do"])
         {
