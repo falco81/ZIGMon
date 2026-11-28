@@ -1278,7 +1278,15 @@ if (isset($_GET['api'])) {
                        'wifi-config', 'wifi-test', 'wifi-clients', 'people', 'presence-triggers', 'messages', 'alerts-clear', 'hold-release',
                        'wifi-detail', 'wifi-order', 'wifi-sshkey', 'target-set', 'person-token', 'object-set', 'object-call',
                        'rooms-save', 'wifi-forget', 'heating-save', 'monthly', 'heat-calibrate', 'groups-save', 'plug-mqtt-setup', 'plug-mqtt-test', 'snapshot-restore', 'snapshot-drop', 'sensor-groups', 'action-groups', 'sms-commands', 'sms-test', 'sms-send', 'sms-poll', 'sms-try', 'sms-forget', 'sms-raw', 'modem-status', 'modem-reset-data', 'sms-ussd', 'acl-mend', 'zigbee-configure', 'zigbee-forget', 'zigbee-reload', 'taps-save', 'taps-address', 'taps-keys', 'taps-duo-test', 'secrets', 'approvals-stop', 'blocked', 'blocked-router', 'blocked-fold', 'trial', 'mikrotik', 'scripts', 'proxy', 'feeds-fetch', 'feeds-accept', 'geo-fetch', 'address-look', 'address-intel', 'zigbee-baseline', 'what-if', 'plug-diagnose', 'outbox-drop', 'outbox-flush', 'firewall-do', 'tls-do', 'upgrade-do', 'notices-do', 'upgrade-upload', 'fullbackup-do', 'fullbackup-upload', 'net-do', 'ntp-do', 'power-do', 'change-do', 'rbackup-do', 'about-do', 'acme-do', 'osup-do', 'webproxy-do', 'acmepush-do', 'osroots-do', 'selinux-do', 'shellybackup-do', 'shelly-tls',
-                       'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
+                       'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        /* (5.59.6) a piece of a gateway firmware is the one body here allowed past 6 MB's edge:
+           the rest stay as small as they are; nginx's client_max_body_size is 6m */
+        if ($what === 'esp-firmware' && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 6291456) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code(413);
+            echo json_encode(['ok' => false, 'error' => 'a piece of a firmware upload is at most 6 MB']);
+            exit;
+        }
         $in = json_decode((string) file_get_contents('php://input'), true);
         $paths = ['target-set' => '/api/target/set', 'person-token' => '/api/people/token', 'object-set' => '/api/object/set', 'object-call' => '/api/object/call',   /* target-set carries hold_s for a room */
                   'rooms-save' => '/api/rooms', 'heating-save' => '/api/heating',   /* away_from / away_to ride along */ 'monthly' => '/api/energy/monthly',
@@ -1340,6 +1348,7 @@ if (isset($_GET['api'])) {
                   'deck-admin' => '/api/deck/admin',          /* (5.59) Stream Deck: switch, approve, permissions, revoke */
                   'esp-admin' => '/api/esp',                  /* (5.59.4) ESP32 gateways: probe, pair, detect, rename, unpair */
                   'esp-command' => '/api/esp/command',        /* (5.59.4) a gateway's lock or switch, from the dashboard */
+                  'esp-firmware' => '/api/esp/firmware',      /* (5.59.6) a gateway firmware into the repository, in pieces */
                   'contacts' => '/api/contacts',              /* (5.59.4) the contacts: save, delete, import */
                   /* passkeys (5.43): making one (signed in), the options of a sign-in
                      (nobody signed in yet), renaming and removing one */
@@ -1350,7 +1359,9 @@ if (isset($_GET['api'])) {
         // with openssl: longer than an ordinary save
         $slow = strpos($what, 'db-') === 0 || in_array($what, ['upgrade-upload', 'fullbackup-upload', 'tls-do', 'firewall-do', 'upgrade-do', 'fullbackup-do',
                                                                     'net-do', 'ntp-do', 'power-do', 'rbackup-do', 'acme-do', 'osup-do',
-                                                                    'webproxy-do', 'acmepush-do', 'osroots-do'], true);
+                                                                    'webproxy-do', 'acmepush-do', 'osroots-do',
+                                                                    /* (5.59.6) settings to several gateways, one after the other */
+                                                                    'esp-admin', 'esp-firmware'], true);
         zigmon_relay($paths[$what], 'POST', $body, $slow ? 180.0 : 30.0);
         exit;
     }
@@ -6487,6 +6498,158 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-gw .section-head{padding-left:12px}
   .esp-gw .section-body{padding:0 0 4px}
   .esp-gw .section .esp-ent:first-child{border-top:1px solid var(--line)}
+  /* (5.59.6) firmware updates and remote configuration of the ESP32 gateways */
+  .espfw{display:flex;flex-direction:column;gap:12px;margin-top:16px;padding:14px 16px;border-radius:14px;border:1px solid var(--line);background:var(--panel)}
+  .espfw-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .espfw-art{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--info-bg);color:var(--info);border:1px solid rgba(88,166,255,.35)}
+  .espfw-ht{display:flex;flex-direction:column;min-width:0;flex:1 1 220px} .espfw-ht b{font-size:15.5px} .espfw-ht span{font-size:12.5px;color:var(--tx-dim)}
+  .espfw-h .btn.cmd{padding:7px 14px;font-size:13px}
+  .espfw-drop{display:flex;align-items:center;gap:14px;padding:16px 18px;border-radius:12px;border:1.5px dashed var(--line);background:var(--panel2);cursor:pointer;color:var(--tx-dim);transition:border-color .15s,background .15s}
+  .espfw-drop:hover,.espfw-drop.over{border-color:var(--info);background:var(--info-bg);color:var(--tx)}
+  .espfw-drop-ic{color:var(--info);display:inline-flex;flex:0 0 auto}
+  .espfw-drop-t{display:flex;flex-direction:column;gap:2px;min-width:0} .espfw-drop-t b{color:var(--tx);font-size:14px} .espfw-drop-t span{font-size:12px}
+  .espfw-prev{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border-radius:12px;border:1px solid rgba(63,185,80,.4);background:linear-gradient(180deg,rgba(63,185,80,.07),transparent 70%),var(--panel2)}
+  .espfw-prev.bad{border-color:rgba(248,81,73,.45);background:var(--crit-bg)}
+  .espfw-prev-ic{width:46px;height:46px;border-radius:13px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--ok-bg);color:var(--ok)}
+  .espfw-prev.bad .espfw-prev-ic{background:var(--crit-bg);color:var(--crit)}
+  .espfw-prev-t{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1 1 260px}
+  .espfw-prev.bad .espfw-prev-t > b{color:var(--crit)}
+  .espfw-fname{color:var(--tx-dim);font-size:12px}
+  .espfw-prev-big{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .espfw-prev-big b{font-size:22px;font-weight:700;letter-spacing:.01em}
+  .espfw-why{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
+  .espfw-prev input.espfw-notes-in{font:inherit;font-size:13px;padding:7px 10px;margin-top:2px;width:100%;max-width:520px;background:var(--panel);color:var(--tx);border:1px solid var(--line);border-radius:9px}
+  .espfw-prev input.espfw-notes-in:focus{outline:none;border-color:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.18)}
+  .espfw-prev-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
+  .espfw-prev-acts .btn.cmd{padding:7px 12px;font-size:13px}
+  .espfw-up-prog{font-size:12.5px;color:var(--info);font-variant-numeric:tabular-nums}
+  .esp-tag.ok{background:var(--ok-bg);color:var(--ok);border-color:rgba(63,185,80,.35)}
+  .espfw-repo{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel2)}
+  .espfw-tr{display:grid;grid-template-columns:minmax(110px,1fr) 80px 70px 120px minmax(120px,2fr) minmax(110px,1.4fr) auto;gap:10px;align-items:center;padding:9px 12px;border-top:1px solid var(--line);font-size:13px;min-width:0}
+  .espfw-tr > *{min-width:0}
+  .espfw-th{border-top:0;background:rgba(255,255,255,.015);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut);font-weight:700;padding:7px 12px}
+  .espfw-v{display:flex;align-items:center;gap:7px} .espfw-v b{font-size:14px}
+  .espfw-chip{color:var(--tx-dim)} .espfw-num{font-variant-numeric:tabular-nums;color:var(--tx-dim)}
+  .espfw-sha{color:var(--tx-mut);font-size:12px}
+  .espfw-notes{color:var(--tx-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .espfw-notes.dim,.espfw-on .dim{color:var(--tx-mut)}
+  .espfw-on{display:flex;gap:5px;flex-wrap:wrap}
+  .espfw-acts{display:flex;gap:6px;justify-content:flex-end}
+  .espfw-acts .btn{padding:4px 9px;font-size:12px;min-height:28px;display:inline-flex;align-items:center;gap:5px}
+  .espfw-set{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:10px}
+  .espfw-set-i{display:flex;gap:12px;align-items:flex-start;padding:11px 13px;border-radius:12px;border:1px solid var(--line);background:var(--panel2)}
+  .espfw-set-t{display:flex;flex-direction:column;gap:3px;min-width:0} .espfw-set-t b{font-size:13.5px} .espfw-set-t > span{font-size:12px;color:var(--tx-dim);line-height:1.5}
+  input.espfw-time{width:auto;display:inline-block;padding:2px 6px;font-size:12.5px;margin:0 2px;background:var(--panel);color:var(--tx);border:1px solid var(--line);border-radius:7px}
+  .espfw-batch{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:12px;border:1px solid rgba(88,166,255,.45);background:linear-gradient(180deg,rgba(88,166,255,.07),transparent 60%),var(--panel2)}
+  .espfw-batch.done{border-color:var(--line);background:var(--panel2)}
+  .espfw-batch-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap} .espfw-batch-h b{font-size:14px}
+  .espfw-ft{font-size:12px;color:var(--tx-dim)}
+  .espfw-batch-h .btn{padding:4px 10px;font-size:12px;display:inline-flex;align-items:center;gap:5px}
+  .espfw-item{display:flex;flex-direction:column;gap:6px;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--panel)}
+  .espfw-item.ok{border-color:rgba(63,185,80,.4)} .espfw-item.crit{border-color:rgba(248,81,73,.5)} .espfw-item.warn{border-color:rgba(210,153,34,.5)} .espfw-item.busy{border-color:rgba(88,166,255,.5)}
+  .espfw-item-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0} .espfw-item-h > .esp-ic{color:var(--info)} .espfw-item-h b{font-size:13.5px}
+  .espfw-st{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:650;padding:2px 9px;border-radius:999px;border:1px solid var(--line);white-space:nowrap;font-variant-numeric:tabular-nums}
+  .espfw-st i{width:7px;height:7px;border-radius:50%;background:var(--tx-mut)}
+  .espfw-st.ok{color:var(--ok);background:var(--ok-bg);border-color:rgba(63,185,80,.35)} .espfw-st.ok i{background:var(--ok)}
+  .espfw-st.crit{color:var(--crit);background:var(--crit-bg);border-color:rgba(248,81,73,.4)} .espfw-st.crit i{background:var(--crit)}
+  .espfw-st.warn{color:var(--warn);background:var(--warn-bg);border-color:rgba(210,153,34,.4)} .espfw-st.warn i{background:var(--warn)}
+  .espfw-st.busy{color:var(--info);background:var(--info-bg);border-color:rgba(88,166,255,.4)} .espfw-st.busy i{background:var(--info);animation:esp-wave 1s infinite}
+  .espfw-st.dim{color:var(--tx-dim)}
+  .espfw-bar{height:6px;border-radius:99px;background:var(--panel2);overflow:hidden;border:1px solid var(--line)}
+  .espfw-bar span{display:block;height:100%;border-radius:99px;background:var(--info);transition:width .5s ease}
+  .espfw-item.ok .espfw-bar span{background:var(--ok)} .espfw-item.crit .espfw-bar span{background:var(--crit)} .espfw-item.warn .espfw-bar span{background:var(--warn)}
+  .espfw-bar span.pulse{animation:esp-wave 1.2s ease-in-out infinite}
+  .espfw-say{font-size:12px;color:var(--tx-dim);line-height:1.4} .espfw-item.crit .espfw-say{color:var(--crit)}
+  .espfw-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel2)}
+  .espfw-row.upd{border-color:rgba(88,166,255,.45);background:linear-gradient(90deg,rgba(88,166,255,.08),transparent 70%),var(--panel2)}
+  .espfw-row-ic{color:var(--info);display:inline-flex;flex:0 0 auto}
+  .espfw-row-t{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 220px}
+  .espfw-row-top{display:flex;align-items:center;gap:7px;flex-wrap:wrap} .espfw-row-top b{font-size:13.5px}
+  .espfw-row-sub{font-size:12px;color:var(--tx-dim);line-height:1.45}
+  .espfw-row-acts{display:flex;gap:6px;flex-wrap:wrap}
+  .espfw-row-acts .btn.cmd{padding:6px 11px;font-size:12.5px}
+  .espfw-row-job{flex:1 1 100%}
+  .espfw-badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;color:#0d1117;background:var(--info);white-space:nowrap}
+  .espfw-badge::before{content:'';width:6px;height:6px;border-radius:50%;background:#0d1117;opacity:.55}
+  .tag.esp-fw-tag{background:var(--info-bg);color:var(--info);margin-left:6px;vertical-align:1px}
+  #zmodal .body.espfw-dlg{gap:12px}
+  #zmodal .espfw-sel{font-size:14px}
+  .espfw-pick-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .espfw-pick-tools .btn{padding:4px 10px;font-size:12px;display:inline-flex;gap:5px;align-items:center}
+  .espfw-pick{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel2)}
+  .espfw-gw{display:flex;align-items:center;gap:11px;padding:9px 12px;border-top:1px solid var(--line);cursor:pointer;min-width:0}
+  .espfw-gw:first-child{border-top:0} .espfw-gw:hover{background:var(--panel)} .espfw-gw.on{background:var(--ok-bg)}
+  .espfw-gw.off{cursor:default;opacity:.55}
+  #zmodal .espfw-gw input{width:auto;margin:0;flex:0 0 auto;accent-color:var(--ok);transform:scale(1.15)}
+  .espfw-gw-n{display:flex;flex-direction:column;min-width:0} .espfw-gw-n b{font-size:13.5px} .espfw-gw-n span{font-size:12px;color:var(--tx-dim)}
+  .espfw-down{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border-radius:12px;background:var(--warn-bg);border:1px solid rgba(210,153,34,.5);color:var(--warn)}
+  .espfw-down > svg{flex:0 0 auto}
+  .espfw-down > div{display:flex;flex-direction:column;gap:6px;min-width:0;color:var(--tx)} .espfw-down > div > span{font-size:12.5px;color:var(--tx-dim)}
+  .espfw-down .esp-tick:has(input:checked){border-color:rgba(210,153,34,.6);background:rgba(210,153,34,.16);color:var(--warn)}
+  #zmodal .espfw-down .esp-tick input{accent-color:var(--warn)}
+  .espfw-seq{font-size:12.5px;color:var(--tx-dim);margin:0}
+  #zmodal .body.espcfg{gap:14px;min-height:min(560px,70vh)}
+  .espcfg-tabs{display:flex;gap:6px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--line)}
+  .espcfg-tab{display:inline-flex;align-items:center;gap:7px;font:inherit;font-size:13px;padding:7px 13px;border-radius:999px;border:1px solid var(--line);background:var(--panel2);color:var(--tx-dim);cursor:pointer}
+  .espcfg-tab:hover{color:var(--tx)} .espcfg-tab.on{background:var(--info);border-color:var(--info);color:#0d1117;font-weight:650}
+  .espcfg-pane{display:flex;flex-direction:column;gap:14px}
+  .espcfg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:14px 16px}
+  .espcfg-f{display:flex;flex-direction:column;gap:5px;min-width:0}
+  .espcfg-f > label{font-size:12px;font-weight:650;color:var(--tx-dim);letter-spacing:.02em}
+  .espcfg-f input,.espcfg-f select,.espcfg-f textarea{font-size:14px}
+  .espcfg-f textarea.espcfg-list{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;resize:vertical}
+  .espcfg-boolrow{display:flex;align-items:center;gap:10px;min-height:38px}
+  .espcfg-help{font-size:11.5px;color:var(--tx-mut);line-height:1.4}
+  .espcfg-err{font-size:12px;color:var(--crit);font-weight:600} .espcfg-err:empty{display:none}
+  .espcfg-f.bad input,.espcfg-f.bad select,.espcfg-f.bad textarea{border-color:var(--crit) !important;box-shadow:0 0 0 3px rgba(248,81,73,.18)}
+  .espcfg-f.espcfg-secret input::placeholder{color:var(--ok);opacity:.8}
+  .espcfg-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--line)}
+  .espcfg-bar .btn.cmd{padding:8px 14px;font-size:13px}
+  .espcfg-safe{font-size:12px;color:var(--tx-dim);flex:1 1 260px}
+  .espcfg-pend{display:flex;align-items:center;gap:14px;padding:12px 14px;border-radius:12px;border:1px solid rgba(210,153,34,.5);background:var(--warn-bg);color:var(--warn)}
+  .espcfg-pend > svg{flex:0 0 auto}
+  .espcfg-pend > div{display:flex;flex-direction:column;gap:3px;flex:1 1 auto;min-width:0;color:var(--tx)} .espcfg-pend > div span{font-size:12.5px;color:var(--tx-dim)}
+  .espcfg-ring{--p:100;width:46px;height:46px;border-radius:50%;flex:0 0 auto;display:flex;align-items:center;justify-content:center;font-weight:700;font-variant-numeric:tabular-nums;color:var(--warn);
+    background:radial-gradient(closest-side,var(--panel2) 78%,transparent 80%),conic-gradient(var(--warn) calc(var(--p) * 1%),rgba(210,153,34,.15) 0)}
+  .espcfg-acts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:10px}
+  .espcfg-act{display:flex;align-items:flex-start;gap:12px;text-align:left;font:inherit;color:var(--tx);padding:13px 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);cursor:pointer;transition:border-color .15s,background .15s}
+  .espcfg-act:hover{border-color:var(--info);background:var(--info-bg)}
+  .espcfg-act-ic{width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--info-bg);color:var(--info)}
+  .espcfg-act-t{display:flex;flex-direction:column;gap:3px;min-width:0} .espcfg-act-t b{font-size:14px} .espcfg-act-t span{font-size:12px;color:var(--tx-dim);line-height:1.45}
+  .espcfg-act.warn .espcfg-act-ic{background:var(--warn-bg);color:var(--warn)} .espcfg-act.warn:hover{border-color:var(--warn);background:var(--warn-bg)}
+  .espcfg-act.danger .espcfg-act-ic{background:var(--crit-bg);color:var(--crit)} .espcfg-act.danger:hover{border-color:var(--crit);background:var(--crit-bg)}
+  .espcfg-act.danger b{color:var(--crit)}
+  .espcfg-act.busy{opacity:.6;pointer-events:none}
+  .espcfg-pickf{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:6px}
+  .espcfg-pf{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);cursor:pointer;min-width:0;font-size:13px}
+  #zmodal .espcfg-pf input{width:auto;margin:0;flex:0 0 auto;accent-color:var(--ok)}
+  .espcfg-pf .esp-mono{margin-left:auto;color:var(--tx-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .espcfg-res{display:flex;flex-direction:column;gap:6px}
+  .espcfg-res-r{display:flex;gap:10px;align-items:flex-start;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel2)}
+  .espcfg-res-r > svg{flex:0 0 auto;margin-top:2px} .espcfg-res-r.ok > svg{color:var(--ok)} .espcfg-res-r.bad > svg{color:var(--crit)}
+  .espcfg-res-r > div{display:flex;flex-direction:column;gap:2px;min-width:0} .espcfg-res-r span{font-size:12.5px;color:var(--tx-dim);overflow-wrap:anywhere}
+  .espcfg-tsave{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel2)}
+  .espcfg-tsave .espcfg-bar{border-top:0;padding-top:4px}
+  .espcfg-tlist{display:flex;flex-direction:column;gap:8px}
+  .espcfg-t{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel2)}
+  .espcfg-t-n{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 200px} .espcfg-t-n b{font-size:14px} .espcfg-t-n span{font-size:12px;color:var(--tx-dim)}
+  .espcfg-t-acts{display:flex;gap:6px} .espcfg-t-acts .btn{padding:4px 9px;font-size:12px;display:inline-flex;gap:5px;align-items:center}
+  .espcfg-seg{align-self:flex-start}
+  .espcfg-once{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:16px;border-radius:12px;background:var(--bg);border:1px solid rgba(63,185,80,.45)}
+  .espcfg-pw{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:22px;letter-spacing:.06em;color:#fff;flex:1 1 auto;overflow-wrap:anywhere;user-select:all}
+  .esplog-pre{min-height:220px}
+  .esplog-l.e{color:var(--crit)} .esplog-l.w{color:var(--warn)}
+  #zmodal .body.esplog{gap:10px}
+  @media (max-width:860px){
+    .espfw-tr.espfw-th{display:none}
+    .espfw-tr{display:flex;flex-wrap:wrap;gap:4px 10px;padding:10px 12px;align-items:center}
+    .espfw-tr .espfw-v{order:1;flex:1 1 calc(100% - 150px)} .espfw-tr .espfw-acts{order:2}
+    .espfw-tr .espfw-chip{order:3} .espfw-tr .espfw-num{order:4} .espfw-tr .espfw-sha{order:5}
+    .espfw-tr .espfw-chip,.espfw-tr .espfw-num,.espfw-tr .espfw-sha{font-size:12px}
+    .espfw-tr .espfw-notes{order:6;flex:1 1 100%;white-space:normal}
+    .espfw-tr .espfw-on{order:7;flex:1 1 100%}
+    .espfw-prev-acts{margin-left:0;width:100%;justify-content:flex-end}
+    .espcfg-tab span{display:none} .espcfg-tab.on span{display:inline}
+  }
+  .esp-gw-fact.info b{color:var(--info)}
+  #zmodal .espcfg-f input[type=number]{font:inherit;font-size:13.5px;background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:9px;padding:8px 11px;width:100%;max-width:100%}
   .esp-ent-tools{display:inline-flex;align-items:center;gap:6px;flex:0 0 auto}
   .esp-ent-tools .btn{padding:4px 9px;font-size:12px;min-height:28px}
   .esp-ent.gone .esp-ent-n b{text-decoration:line-through;text-decoration-color:var(--crit)}
@@ -7327,6 +7490,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <h2>ESP32 gateways <button class="btn cmd primary esp-h-add" id="esp-add" type="button" hidden>Add gateway</button></h2>
       <p class="note">An ESP32 on the house’s Wi-Fi that carries <b>modules</b> - the first drives <b>Xiaomi Yeelock</b> locks over Bluetooth, several on one gateway. Paired here by comparing its certificate’s fingerprint and typing the 6-digit code it shows; then everything goes over HTTPS pinned to that certificate, each request and each answer signed with a key only ZIGMon and the gateway hold. <b>Detect</b> asks what its modules expose, and each thing becomes a device of the house: on the dashboard, in the history, in rules, scenes, buttons and on a Stream Deck.</p>
       <div id="esp-host"></div>
+      <div id="esp-fw-host"></div>
     </div>
     <div class="card full" data-sec="dev-devices" data-old="devices" id="plug-control" hidden>
       <h2>Smart plugs</h2>
@@ -8488,7 +8652,8 @@ function api(what, options) {
         VIEWLOCK.asking = true;
         unlockFlow(function () { VIEWLOCK.asking = false; tick(true); });
       }
-      if (!r.ok && data && data.error) { var e1 = new Error(data.error); e1.status = r.status; throw e1; }
+      // (5.59.6) what else the refusal said - a form's errors field by field, a downgrade to confirm
+      if (!r.ok && data && data.error) { var e1 = new Error(data.error); e1.status = r.status; e1.data = data; throw e1; }
       if (!r.ok) { var e2 = new Error('HTTP ' + r.status); e2.status = r.status; throw e2; }
       return data;
     });
@@ -12600,6 +12765,10 @@ function deviceRow(d) {
     var rssi = d.source === 'esp' ? espRowRssi(d, STATE.status || {}) : null;
     tr.innerHTML = '<td id="name-' + cssId(d.id) + '">' + (espKid ? '<span class="esp-kid-mark" aria-hidden="true">\u2514</span>' : '')
       + '<b>' + esc(d.name) + '</b>' + objMarkHtml(devRef(d), d.name)
+      + (function () {   // (5.59.6) a gateway with a newer firmware in the repository
+          var gg = d.source === 'esp' ? espIndex(STATE.status || {}).gwByDev[d.id] : null;
+          return gg && gg.fw_update ? '<span class="tag esp-fw-tag" title="firmware ' + esc(gg.fw_update) + ' is in the repository">update ' + esc(gg.fw_update) + '</span>' : '';
+        })()
       + (d.alias ? '<br><span class="muted small">topic: ' + esc(d.topic_name) + '</span>' : '')
       + (function () { var sub = [d.description, gatewayFirmware(d)].filter(Boolean).join(' · ');
                        return sub ? '<br><span class="muted small">' + esc(sub) + '</span>' : ''; })() + '</td>'
@@ -12653,7 +12822,8 @@ function renderDevices(st) {
     // are not on this table at all
     var sig = JSON.stringify([d.name, d.alias, d.topic_name, d.description, gatewayFirmware(d),
                               d.vendor, d.model, d.source, d.kind, d.id, d.level, d.reasons,
-                              d.battery, d.linkquality, d.last_seen, d.first_seen, unlocked, espRowRssi(d, st)]);
+                              d.battery, d.linkquality, d.last_seen, d.first_seen, unlocked, espRowRssi(d, st),
+                              d.source === 'esp' ? (espIndex(st).gwByDev[d.id] || {}).fw_update : 0]);
     var had = kept[d.id];
     var row = (had && had.sig === sig) ? had.node : deviceRow(d);
     next[d.id] = {sig: sig, node: row};
@@ -41928,6 +42098,7 @@ function espGatewayCard(d, st, g) {
     facts.appendChild(f);
   };
   fact('firmware', g.fw ? 'v' + g.fw : '–');
+  if (g.fw_update) fact('update', g.fw_update, 'info', 'Firmware ' + g.fw_update + ' is in the repository: Settings → Devices → ESP32 gateways');   // (5.59.6)
   fact('up', isNum(g.uptime) ? runtimeText(g.uptime) : '–');
   fact('clock', g.time_set === true ? 'synced' : g.time_set === false ? 'not set' : '–', g.time_set === false ? 'warn' : g.time_set ? 'ok' : '',
        g.time_set === false ? 'Its clock is not set: it takes ZIGMon’s time from each signed request' : 'Its clock is set');
@@ -41996,7 +42167,12 @@ function espAsk(body, b) {
   zbusy(b, true);
   return post('esp-admin', body).then(function (x) {
     zbusy(b, false);
-    if (x && x.gateways) { ESP.d = Object.assign({}, ESP.d || {}, {gateways: x.gateways}); drawEsp(); }
+    if (x && x.gateways) {
+      var keep = {gateways: x.gateways};
+      if (x.firmware) keep.firmware = x.firmware;      // (5.59.6)
+      if (x.templates) keep.templates = x.templates;
+      ESP.d = Object.assign({}, ESP.d || {}, keep); drawEsp();
+    }
     return x;
   }, function (e) { zbusy(b, false); throw e; });
 }
@@ -42012,6 +42188,7 @@ function drawEsp() {
   if (!host || !ESP.d) return;
   var gws = ESP.d.gateways || [];
   $('esp-add').hidden = !gws.length;
+  drawEspFw();                         // (5.59.6) the Firmware section under the gateways
   if (gws.some(function (g) { return espLedHeld(g.id); }) && host.children.length) {
     clearTimeout(ESP.ledRedraw);
     ESP.ledRedraw = setTimeout(drawEsp, 700);
@@ -42060,6 +42237,12 @@ function espGwCard(g) {
   pill.appendChild(el('i'));
   pill.appendChild(el('span', '', stt[1]));
   if (g.since) pill.title = 'since ' + stamp(g.since);
+  // (5.59.6) a newer firmware for its chip in the repository
+  if (g.fw && g.fw.update && g.fw.api !== false) {
+    var fb = el('span', 'espfw-badge', 'Update ' + g.fw.update);
+    fb.title = 'Firmware ' + g.fw.update + ' is in the repository; it runs ' + (g.fw.version || '?');
+    h.appendChild(fb);
+  }
   h.appendChild(pill);
   card.appendChild(h);
   if (g.cert_bad) {
@@ -42151,6 +42334,7 @@ function espGwCard(g) {
   });
   var ledb = espLedBlock(g);
   if (ledb) body.insertBefore(ledb, facts.nextSibling);
+  body.insertBefore(espFwRow(g), facts.nextSibling);      // (5.59.6) its firmware, Update / Roll back
   if (mods.length) body.appendChild(secs);
   else body.appendChild(el('div', 'muted small', 'No module detected yet - Detect again asks it.'));
   var acts = el('div', 'esp-gw-acts');
@@ -42161,6 +42345,11 @@ function espGwCard(g) {
   var ren = espBtn('Rename', 'text');
   ren.onclick = function () { espRename(g); };
   acts.appendChild(ren);
+  // (5.59.6) its settings, drawn from what it describes, and its system actions
+  var cfg = espBtn('Configure', 'gear', 'esp-cfg-btn');
+  cfg.disabled = !g.enabled || g.cert_bad || g.online === false;
+  cfg.onclick = function () { espConfigDialog(g); };
+  acts.appendChild(cfg);
   var dis = espBtn(g.enabled ? 'Switch off' : 'Switch on', 'switch');
   dis.onclick = function () {
     espAsk({action: g.enabled ? 'disable' : 'enable', id: g.id}, dis).then(function (r) { toast(r.message, true); }, zoops);
@@ -42258,6 +42447,1013 @@ function espUnpair(g) {
       } else zoops(e);
     });
   });
+}
+
+/* ==========================================================================
+   (5.59.6) ESP32 gateways: firmware updates and remote configuration (esp32/PROTOCOL.md 10).
+   The Firmware section of the ESP32 gateways card - the repository (each .bin checked here for
+   its marker before it goes, and by the daemon again), Update... for one gateway or many, one
+   after the other, with the progress live - and for each gateway its firmware row and its
+   Configuration, drawn from what the gateway itself describes (GET /config): nothing here knows
+   a field. A secret is write-only: "set ••ab" is all that is ever shown of it.
+   ========================================================================== */
+ESP_SVG.upload = '<path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 16v3a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-3"/>';
+ESP_SVG.update = '<path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/><path d="M12 8v5l3 2"/>';
+ESP_SVG.back = '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>';
+ESP_SVG.gear = '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>';
+ESP_SVG.power = '<path d="M12 3v8"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/>';
+ESP_SVG.clock = '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>';
+ESP_SVG.key = '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/>';
+ESP_SVG.doc = '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 12h6M9 16h6"/>';
+ESP_SVG.pulse = '<path d="M3 12h4l3-7 4 14 3-7h4"/>';
+ESP_SVG.trash = '<path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/>';
+ESP_SVG.reset = '<path d="M4 4v6h6"/><path d="M4.8 15a8 8 0 1 0 1.9-8.3L4 10"/>';
+ESP_SVG.layers = '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>';
+ESP_SVG.download = '<path d="M12 4v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/>';
+ESP_SVG.warn = '<path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5"/><path d="M12 17.2h.01"/>';
+ESP_SVG.save = '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/>';
+var ESP_FW_STATE = {queued: ['Queued', 'dim'], waiting: ['Next in a moment', 'dim'], starting: ['Starting', 'busy'],
+                    sending: ['Sending', 'busy'], finishing: ['Verifying', 'busy'], rebooting: ['Restarting', 'busy'],
+                    done: ['Installed', 'ok'], failed: ['Failed', 'crit'], rolled_back: ['Rolled back', 'warn'],
+                    cancelled: ['Cancelled', 'dim'], skipped: ['Not needed', 'dim']};
+function espVer(v) { return String(v || '').split('.').map(function (x) { return parseInt(x, 10) || 0; }); }
+function espVerCmp(a, b) {
+  var x = espVer(a), y = espVer(b);
+  for (var i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0) ? -1 : 1; }
+  return 0;
+}
+function espFwData() { return (ESP.d && ESP.d.firmware) || {repo: [], settings: {}, batches: []}; }
+/* the marker of a .bin, read here before it is sent (PROTOCOL.md 10.1) - the daemon reads it again */
+var ESP_CHIP_IDS = {0: 'esp32', 2: 'esp32s2', 5: 'esp32c3', 9: 'esp32s3', 12: 'esp32c2', 13: 'esp32c6', 16: 'esp32h2'};
+function espFwParse(buf) {
+  var b = new Uint8Array(buf);
+  if (!b.length) return {error: 'The file is empty.'};
+  if (b.length > (espFwData().most || 4194304)) return {error: 'The file is ' + sizeText(b.length) + ' - a gateway firmware is at most 4 MB.'};
+  if (b[0] !== 0xE9 || b.length < 24) return {error: 'Not an ESP32 firmware image: it does not start with the app-image magic 0xE9. Use Sketch → Export Compiled Binary, the ZigmonGateway.ino.bin file.'};
+  var text = '', found = {}, m, re = /ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|/g;
+  for (var i = 0; i < b.length; i += 65536) text += String.fromCharCode.apply(null, b.subarray(i, Math.min(b.length, i + 65536)));
+  while ((m = re.exec(text))) found[m.slice(1).join('|')] = m.slice(1);
+  var keys = Object.keys(found);
+  if (!keys.length) return {error: 'An ESP32 image, but not a ZIGMon gateway firmware: there is no ZGWFW1 marker in it.'};
+  if (keys.length > 1) return {error: 'The image carries ' + keys.length + ' different ZGWFW1 markers.'};
+  var f = found[keys[0]], chip = f[1], head = ESP_CHIP_IDS[b[12] | (b[13] << 8)];
+  if (!/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(f[0])) return {error: 'Its marker gives the version “' + f[0] + '” - a version is like 1.0.3.'};
+  if ((espFwData().chips || ['esp32', 'esp32s3', 'esp32c3']).indexOf(chip) < 0) return {error: 'Its marker names the chip “' + chip + '” - a gateway is an esp32, esp32s3 or esp32c3.'};
+  if (head && head !== chip) return {error: 'Its marker says ' + chip + ', but the image is built for ' + head + '.'};
+  return {version: f[0], chip: chip, protocol: +f[2], build: +f[3], size: b.length};
+}
+function espHex(buf) { return Array.prototype.map.call(new Uint8Array(buf), function (x) { return ('0' + x.toString(16)).slice(-2); }).join(''); }
+function espFwStateChip(it) {
+  var s = ESP_FW_STATE[it.state] || [it.state, 'dim'];
+  var w = el('span', 'espfw-st ' + s[1]);
+  w.appendChild(el('i'));
+  w.appendChild(el('span', '', it.state === 'sending' ? 'Sending ' + (it.progress || 0) + '%' : it.state === 'waiting' && it.wait_s ? 'Next in ' + it.wait_s + ' s' : s[0]));
+  return w;
+}
+/* one gateway's line of an update: its name, from → to, a bar, what it says */
+function espFwItemRow(it) {
+  var row = el('div', 'espfw-item ' + ((ESP_FW_STATE[it.state] || [])[1] || 'dim'));
+  row.dataset.gw = it.gw;
+  var top = el('div', 'espfw-item-h');
+  top.appendChild(espIcon('chip', 16));
+  top.appendChild(el('b', '', it.name));
+  top.appendChild(el('span', 'espfw-ft', (it.from || '?') + ' → ' + (it.to || '?')));
+  top.appendChild(el('span', 'esp-gap'));
+  top.appendChild(espFwStateChip(it));
+  row.appendChild(top);
+  var bar = el('div', 'espfw-bar');
+  var fill = el('span');
+  var pct = it.state === 'done' || it.state === 'rebooting' || it.state === 'finishing' ? 100 : it.progress || 0;
+  fill.style.width = pct + '%';
+  if (it.state === 'rebooting' || it.state === 'finishing') fill.className = 'pulse';
+  bar.appendChild(fill);
+  if (['queued', 'cancelled', 'skipped'].indexOf(it.state) < 0) row.appendChild(bar);
+  var say = it.error || ({sending: sizeText(it.sent || 0) + ' sent, each piece signed', finishing: 'the gateway checks the SHA-256 of the whole image',
+    rebooting: 'it restarts into the new firmware; waiting for its signed hello', done: 'running ' + it.to + ' - and it said so, signed',
+    waiting: 'one gateway at a time, with a pause between them', queued: 'waits its turn', starting: 'asking it to begin'}[it.state] || '');
+  if (say) row.appendChild(el('div', 'espfw-say', say));
+  return row;
+}
+function espFwBusyPoll() {
+  clearTimeout(ESP.fwPoll);
+  if (!espFwData().busy) return;
+  ESP.fwPoll = setTimeout(function () {
+    api('esp-admin').then(function (d) { ESP.d = d; drawEsp(); }).catch(function () {}).then(espFwBusyPoll);
+  }, 1200);
+}
+
+/* ---- the Firmware section --------------------------------------------------------- */
+function drawEspFw() {
+  var host = $('esp-fw-host');
+  if (!host || !ESP.d) return;
+  var fw = espFwData(), gws = ESP.d.gateways || [];
+  var sig = JSON.stringify([fw, gws.map(function (g) { return [g.id, g.name, g.fw, g.online, g.hello && g.hello.fw]; }), ESP.fwPick && ESP.fwPick.sig]);
+  if (sig === ESP.fwSig && host.children.length) return;
+  ESP.fwSig = sig;
+  host.innerHTML = '';
+  if (!gws.length && !(fw.repo || []).length) return;
+  var box = el('div', 'espfw');
+  var h = el('div', 'espfw-h');
+  var art = el('span', 'espfw-art'); art.innerHTML = espSvg('layers', 22); h.appendChild(art);
+  var t = el('div', 'espfw-ht');
+  t.appendChild(el('b', '', 'Firmware'));
+  var s = fw.settings || {};
+  t.appendChild(el('span', '', (fw.repo || []).length + ' version' + ((fw.repo || []).length === 1 ? '' : 's') + ' in the repository · install requests '
+    + (s.allow_requests ? 'allowed' : 'ignored') + ' · automatic updates ' + (s.auto ? s.auto_from + '–' + s.auto_to : 'off')));
+  h.appendChild(t);
+  var up = espBtn('Update…', 'update', 'primary');
+  up.disabled = !(fw.repo || []).length || !gws.length;
+  up.onclick = function () { espFwUpdateDialog({}); };
+  h.appendChild(up);
+  box.appendChild(h);
+  // what is going on now, live
+  var live = (fw.batches || []).filter(function (b) { return !b.done || (b.ended && Date.now() / 1000 - b.ended < 600); });
+  // what runs, or else the last one that ended (the rest are in the events)
+  var running = live.filter(function (b) { return !b.done; });
+  (running.length ? running : live.slice(0, 1)).forEach(function (b) { box.appendChild(espFwBatchBox(b)); });
+  // the drop zone, and the preview of a file picked
+  box.appendChild(espFwDrop());
+  // the repository
+  var repo = fw.repo || [];
+  if (repo.length) {
+    var tbl = el('div', 'espfw-repo');
+    var head = el('div', 'espfw-tr espfw-th');
+    ['Version', 'Chip', 'Size', 'SHA-256', 'Notes', 'Running on', ''].forEach(function (x) { head.appendChild(el('span', '', x)); });
+    tbl.appendChild(head);
+    var newest = {};
+    repo.forEach(function (f) { if (!newest[f.chip] || espVerCmp(f.version, newest[f.chip]) > 0) newest[f.chip] = f.version; });
+    repo.forEach(function (f) {
+      var tr = el('div', 'espfw-tr');
+      tr.dataset.fw = f.id;
+      var v = el('span', 'espfw-v');
+      v.appendChild(el('b', '', f.version));
+      if (newest[f.chip] === f.version) v.appendChild(el('span', 'esp-tag ok', 'newest'));
+      v.title = 'built ' + (f.build ? stamp(f.build) : '?') + ' · uploaded ' + stamp(f.uploaded_at) + (f.uploaded_by ? ' by ' + f.uploaded_by : '');
+      tr.appendChild(v);
+      tr.appendChild(el('span', 'espfw-chip', f.chip));
+      tr.appendChild(el('span', 'espfw-num', sizeText(f.size)));
+      var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; tr.appendChild(sh);
+      tr.appendChild(el('span', 'espfw-notes' + (f.notes ? '' : ' dim'), f.notes || '–'));
+      var on = el('span', 'espfw-on');
+      if ((f.running_on || []).length) f.running_on.forEach(function (n) { on.appendChild(el('span', 'esp-gwpill on', n)).insertBefore(el('i'), on.lastChild.firstChild); });
+      else on.appendChild(el('span', 'dim', 'none'));
+      tr.appendChild(on);
+      var acts = el('span', 'espfw-acts');
+      var u = el('button', 'btn small'); u.type = 'button'; u.innerHTML = espSvg('update', 13) + ' Update…';
+      u.onclick = function () { espFwUpdateDialog({fw: f.id}); };
+      acts.appendChild(u);
+      var del = el('button', 'btn small danger'); del.type = 'button'; del.innerHTML = espSvg('trash', 13);
+      del.title = (f.running_on || []).length ? 'Kept while ' + f.running_on.join(', ') + ' run' + (f.running_on.length === 1 ? 's' : '') + ' it' : 'Delete it from the repository';
+      del.disabled = !!(f.running_on || []).length;
+      del.onclick = function () {
+        zconfirm('Delete firmware ' + f.version + ' for ' + f.chip + '?', 'The file goes from the repository, and the gateways stop offering it on their own page. No gateway runs it.', 'Delete', function () {
+          espAsk({action: 'fw_delete', fw: f.id}, del).then(function (r) { toast(r.message, true); }, zoops);
+        });
+      };
+      acts.appendChild(del);
+      tr.appendChild(acts);
+      tbl.appendChild(tr);
+    });
+    box.appendChild(tbl);
+  }
+  box.appendChild(espFwSettingsRow(s));
+  host.appendChild(box);
+  espFwBusyPoll();
+}
+function espFwBatchBox(b) {
+  var w = el('div', 'espfw-batch' + (b.done ? ' done' : ''));
+  w.dataset.batch = b.id;
+  var h = el('div', 'espfw-batch-h');
+  h.appendChild(el('b', '', b.kind === 'rollback' ? 'Roll back' : 'Firmware ' + b.version + ' · ' + b.chip));
+  var n = b.items.filter(function (i) { return ESP_FW_STATE[i.state] && ['done', 'failed', 'rolled_back', 'cancelled', 'skipped'].indexOf(i.state) >= 0; }).length;
+  h.appendChild(el('span', 'espfw-ft', (b.done ? 'ended ' + ago(b.ended) : n + ' of ' + b.items.length + ' done') + ' · ' + (b.origin ? (/^the /.test(b.origin) ? 'from ' : 'by ') + b.origin : '')));
+  h.appendChild(el('span', 'esp-gap'));
+  if (!b.done && b.items.some(function (i) { return ['queued', 'waiting', 'starting', 'sending'].indexOf(i.state) >= 0; })) {
+    var c = el('button', 'btn small danger'); c.type = 'button'; c.innerHTML = iconMarkup('close', 13) + ' Cancel';
+    c.title = 'What is still being sent is abandoned, and what waits is not done. A gateway already installing is let finish.';
+    c.onclick = function () { espAsk({action: 'fw_cancel', batch: b.id}, c).then(function (r) { toast(r.message, true); espFwBusyPoll(); }, zoops); };
+    h.appendChild(c);
+  }
+  w.appendChild(h);
+  b.items.forEach(function (it) { w.appendChild(espFwItemRow(it)); });
+  return w;
+}
+function espFwDrop() {
+  var wrap = el('div', 'espfw-drop-w');
+  var pick = ESP.fwPick;
+  if (pick) { wrap.appendChild(espFwPreview(pick)); return wrap; }
+  var drop = el('label', 'espfw-drop');
+  var file = el('input'); file.type = 'file'; file.accept = '.bin,application/octet-stream'; file.hidden = true;
+  drop.appendChild(file);
+  var ic = el('span', 'espfw-drop-ic'); ic.innerHTML = espSvg('upload', 26); drop.appendChild(ic);
+  var tx = el('span', 'espfw-drop-t');
+  tx.appendChild(el('b', '', 'Drop a firmware here, or choose a file'));
+  tx.appendChild(el('span', '', 'ZigmonGateway.ino.bin from Arduino IDE’s Sketch → Export Compiled Binary · at most 4 MB · its version and chip are read from the file'));
+  drop.appendChild(tx);
+  var take = function (f) {
+    if (!f) return;
+    var rd = new FileReader();
+    rd.onerror = function () { toast('could not read the file', false); };
+    rd.onload = function () {
+      var info = espFwParse(rd.result);
+      ESP.fwPick = {name: f.name, size: f.size, buf: rd.result, info: info, sig: f.name + f.size + f.lastModified, notes: ''};
+      var done = function () { ESP.fwSig = ''; drawEspFw(); };
+      if (info.error || !(window.crypto && crypto.subtle)) { done(); return; }
+      crypto.subtle.digest('SHA-256', rd.result).then(function (h) { ESP.fwPick.sha = espHex(h); done(); }, done);
+    };
+    rd.readAsArrayBuffer(f);
+  };
+  file.onchange = function () { take(file.files && file.files[0]); };
+  drop.ondragover = function (ev) { ev.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = function () { drop.classList.remove('over'); };
+  drop.ondrop = function (ev) { ev.preventDefault(); drop.classList.remove('over'); take(ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0]); };
+  wrap.appendChild(drop);
+  return wrap;
+}
+function espFwPreview(p) {
+  var info = p.info || {};
+  var w = el('div', 'espfw-prev' + (info.error ? ' bad' : ''));
+  var ic = el('span', 'espfw-prev-ic'); ic.innerHTML = espSvg(info.error ? 'warn' : 'chip', 26); w.appendChild(ic);
+  var t = el('div', 'espfw-prev-t');
+  t.appendChild(el('span', 'esp-mono espfw-fname', p.name + ' · ' + sizeText(p.size)));
+  if (info.error) {
+    t.appendChild(el('b', '', 'Not taken'));
+    t.appendChild(el('span', 'espfw-why', info.error));
+  } else {
+    var big = el('div', 'espfw-prev-big');
+    big.appendChild(el('b', '', info.version));
+    big.appendChild(el('span', 'esp-tag', info.chip));
+    big.appendChild(el('span', 'esp-tag', 'protocol ' + info.protocol));
+    var same = (espFwData().repo || []).filter(function (f) { return f.version === info.version && f.chip === info.chip; })[0];
+    if (same) big.appendChild(el('span', 'esp-tag warn', 'in the repository already'));
+    t.appendChild(big);
+    t.appendChild(el('span', 'espfw-why', 'built ' + (info.build ? stamp(info.build) : '?') + (p.sha ? ' · SHA-256 ' + p.sha.slice(0, 16) + '…' : '')));
+    var notes = zText(p.notes || '', 'Notes - what changed (shown on the gateways’ own page too)', 'espfw-notes-in');
+    notes.maxLength = 300;
+    notes.oninput = function () { p.notes = notes.value; };
+    t.appendChild(notes);
+  }
+  w.appendChild(t);
+  var acts = el('div', 'espfw-prev-acts');
+  var no = espBtn(info.error ? 'Choose another' : 'Cancel', 'refresh');
+  no.onclick = function () { ESP.fwPick = null; ESP.fwSig = ''; drawEspFw(); };
+  acts.appendChild(no);
+  if (!info.error) {
+    var go = espBtn('Upload ' + info.version, 'upload', 'primary');
+    var prog = el('span', 'espfw-up-prog');
+    go.onclick = function () {
+      espGo('Upload firmware ' + info.version, '', function () {
+        zbusy(go, true);
+        return espFwSend(p, function (pct) { prog.textContent = pct + '%'; }).then(function (r) {
+          zbusy(go, false); ESP.fwPick = null; ESP.fwSig = '';
+          if (r.repository) ESP.d = Object.assign({}, ESP.d, {firmware: r.repository});
+          drawEspFw(); loadEsp(true);
+          return r.message || 'uploaded';
+        }, function (e) { zbusy(go, false); prog.textContent = ''; throw e; });
+      });
+    };
+    acts.appendChild(prog);
+    acts.appendChild(go);
+  }
+  w.appendChild(acts);
+  return w;
+}
+/* the file in BASE64 pieces of 1.5 MB (a 4 MB image: three requests) */
+function espFwSend(p, onPct) {
+  var CH = 1536 * 1024, parts = Math.max(1, Math.ceil(p.buf.byteLength / CH)), uid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36), i = 0;
+  var b64 = function (u8) { var s = ''; for (var k = 0; k < u8.length; k += 32768) s += String.fromCharCode.apply(null, u8.subarray(k, k + 32768)); return btoa(s); };
+  var next = function () {
+    var piece = new Uint8Array(p.buf, i * CH, Math.min(CH, p.buf.byteLength - i * CH));
+    return post('esp-firmware', {part: i + 1, of: parts, upload_id: uid, data: b64(piece), notes: p.notes || ''}).then(function (r) {
+      i += 1; if (onPct) onPct(Math.round(i / parts * 100));
+      return i < parts ? next() : r;
+    });
+  };
+  return next();
+}
+function espFwSettingsRow(s) {
+  var row = el('div', 'espfw-set');
+  var a = el('div', 'espfw-set-i');
+  var req = makeSwitch(!!s.allow_requests, function (on, box) {
+    box.disabled = true;
+    espAsk({action: 'fw_settings', allow_requests: on}, null).then(function (r) { toast(on ? 'Install requests from gateways are honoured' : 'Install requests from gateways are ignored', true); }, function (e) { box.disabled = false; box.checked = !on; zoops(e); });
+  }, {small: true});
+  a.appendChild(req);
+  var at = el('div', 'espfw-set-t');
+  at.appendChild(el('b', '', 'Allow install requests from gateways'));
+  at.appendChild(el('span', '', 'Install, pressed on a gateway’s own page for a version offered from here, runs the update as if started here - and says it was asked by the gateway.'));
+  a.appendChild(at);
+  row.appendChild(a);
+  var b = el('div', 'espfw-set-i');
+  var from = el('input', 'espfw-time'); from.type = 'time'; from.value = s.auto_from || '02:00';
+  var to = el('input', 'espfw-time'); to.type = 'time'; to.value = s.auto_to || '05:00';
+  var save = function (on, box) {
+    if (box) box.disabled = true;
+    espAsk({action: 'fw_settings', auto: on, auto_from: from.value, auto_to: to.value}, null).then(function () {
+      toast(on ? 'Automatic updates ' + from.value + '–' + to.value : 'Automatic updates off', true);
+    }, function (e) { if (box) { box.disabled = false; box.checked = !on; } zoops(e); });
+  };
+  var auto = makeSwitch(!!s.auto, save, {small: true});
+  b.appendChild(auto);
+  var bt = el('div', 'espfw-set-t');
+  bt.appendChild(el('b', '', 'Automatic updates'));
+  var win = el('span', 'espfw-win');
+  win.appendChild(document.createTextNode('the newest version for each gateway’s chip, between '));
+  win.appendChild(from); win.appendChild(document.createTextNode(' and ')); win.appendChild(to);
+  win.appendChild(document.createTextNode(' · one at a time · never a downgrade'));
+  from.onchange = to.onchange = function () { if (auto.input.checked) save(true, null); };
+  bt.appendChild(win);
+  b.appendChild(bt);
+  row.appendChild(b);
+  return row;
+}
+
+/* ---- Update...: a version, the gateways, a downgrade confirmed, then the progress ---- */
+function espFwUpdateDialog(pre) {
+  var fw = espFwData(), repo = (fw.repo || []).slice(), gws = (ESP.d.gateways || []).slice();
+  if (!repo.length) { toast('Upload a firmware first', false); return; }
+  var pickFw = repo.filter(function (f) { return f.id === pre.fw; })[0];
+  if (!pickFw && pre.gw) {
+    var g0 = gws.filter(function (g) { return g.id === pre.gw; })[0], chip0 = g0 && g0.fw && g0.fw.chip;
+    pickFw = repo.filter(function (f) { return f.chip === chip0; }).sort(function (a, b) { return espVerCmp(b.version, a.version); })[0];
+  }
+  pickFw = pickFw || repo[0];
+  var chosen = {};
+  if (pre.gw) chosen[pre.gw] = true;
+  var gen, state = {fw: pickFw.id, confirm: false};
+  var redraw;
+  zmodal('Update ESP32 gateways', function (body) {
+    body.classList.add('espfw-dlg');
+    var sel = zSelect(repo.map(function (f) { return [f.id, f.version + ' · ' + f.chip + ' · ' + sizeText(f.size) + (f.notes ? ' · ' + f.notes.slice(0, 40) : '')]; }), state.fw);
+    sel.className = 'espfw-sel';
+    body.appendChild(zField('Firmware', sel, 'From the repository. Each gateway gets it in signed pieces and checks the SHA-256 of the whole image before it restarts into it.'));
+    var list = el('div', 'espfw-pick');
+    var tools = el('div', 'espfw-pick-tools');
+    var older = el('button', 'btn small'); older.type = 'button'; older.innerHTML = espSvg('update', 13) + ' All with an older version';
+    var none = el('button', 'btn small'); none.type = 'button'; none.textContent = 'None';
+    tools.appendChild(el('b', '', 'Gateways'));
+    tools.appendChild(el('span', 'esp-gap'));
+    tools.appendChild(older); tools.appendChild(none);
+    body.appendChild(tools);
+    body.appendChild(list);
+    var warn = el('div', 'espfw-down');
+    body.appendChild(warn);
+    var note = el('p', 'note espfw-seq', 'One gateway at a time, with a pause between them. Each restarts into the new firmware and must say so in a signed hello within its rollback window - a gateway whose new firmware does not start goes back to the one it ran.');
+    body.appendChild(note);
+    redraw = function () {
+      var f = repo.filter(function (x) { return x.id === state.fw; })[0];
+      list.innerHTML = '';
+      var downs = [];
+      gws.forEach(function (g) {
+        var cur = (g.fw && g.fw.version) || (g.hello && g.hello.fw) || '', chip = g.fw && g.fw.chip;
+        var why = !g.enabled ? 'switched off' : g.online === false ? 'offline' : g.fw && g.fw.api === false ? 'its firmware ' + cur + ' cannot be updated remotely' : chip && chip !== f.chip ? 'an ' + chip : (g.fw && g.fw.job && !g.fw.job.done) ? 'being updated' : '';
+        var cmp = cur ? espVerCmp(f.version, cur) : 1;
+        if (why) delete chosen[g.id];
+        var row = el('label', 'espfw-gw' + (why ? ' off' : '') + (chosen[g.id] ? ' on' : ''));
+        row.dataset.gw = g.id;
+        var box = el('input'); box.type = 'checkbox'; box.checked = !!chosen[g.id]; box.disabled = !!why;
+        box.onchange = function () { if (box.checked) chosen[g.id] = true; else delete chosen[g.id]; redraw(); };
+        row.appendChild(box);
+        var n = el('span', 'espfw-gw-n'); n.appendChild(el('b', '', g.name));
+        n.appendChild(el('span', '', why || (chip || '') + ' · runs ' + (cur || '?')));
+        row.appendChild(n);
+        row.appendChild(el('span', 'esp-gap'));
+        if (!why) row.appendChild(el('span', 'esp-tag ' + (cmp > 0 ? 'ok' : cmp < 0 ? 'warn' : ''), cmp > 0 ? cur + ' → ' + f.version : cmp < 0 ? 'downgrade ' + cur + ' → ' + f.version : 'runs it already'));
+        list.appendChild(row);
+        if (chosen[g.id] && cmp < 0) downs.push(g.name + ' (' + cur + ')');
+      });
+      older.onclick = function () {
+        chosen = {};
+        gws.forEach(function (g) {
+          var cur = (g.fw && g.fw.version) || (g.hello && g.hello.fw) || '';
+          if (g.enabled && g.online !== false && !(g.fw && g.fw.api === false) && (!g.fw || !g.fw.chip || g.fw.chip === f.chip) && espVerCmp(f.version, cur) > 0) chosen[g.id] = true;
+        });
+        redraw();
+      };
+      none.onclick = function () { chosen = {}; redraw(); };
+      warn.innerHTML = '';
+      warn.hidden = !downs.length;
+      if (downs.length) {
+        warn.innerHTML = espSvg('warn', 22);
+        var wt = el('div', '');
+        wt.appendChild(el('b', '', 'A downgrade: ' + f.version + ' is older than what ' + downs.join(', ') + (downs.length === 1 ? ' runs' : ' run')));
+        wt.appendChild(el('span', '', 'An older firmware may not read the settings a newer one saved, and goes without what came after it. Only when you know why.'));
+        var tick = el('label', 'esp-tick');
+        var cb = el('input'); cb.type = 'checkbox'; cb.checked = state.confirm; cb.onchange = function () { state.confirm = cb.checked; };
+        tick.appendChild(cb); tick.appendChild(el('span', '', 'Yes, install the older version'));
+        wt.appendChild(tick);
+        warn.appendChild(wt);
+      } else state.confirm = false;
+    };
+    sel.onchange = function () { state.fw = sel.value; state.confirm = false; redraw(); };
+    redraw();
+  }, [{words: 'Cancel', close: true}, {words: 'Start the update', cls: 'primary', icon: 'check', go: function (b) {
+    var ids = Object.keys(chosen);
+    if (!ids.length) { zmodalSaid(new Error('choose the gateways to update'), gen); return; }
+    espGo('Update ' + ids.length + ' gateway' + (ids.length === 1 ? '' : 's'), '', function () {
+      zbusy(b, true);
+      return post('esp-admin', {action: 'fw_update', ids: ids, fw: state.fw, downgrade: state.confirm}).then(function (r) {
+        zbusy(b, false);
+        if (r.gateways) ESP.d = Object.assign({}, ESP.d, {gateways: r.gateways, firmware: r.firmware || ESP.d.firmware});
+        espFwProgressDialog(r.batch.id);
+        drawEsp();
+        return r.message;
+      }, function (e) { zbusy(b, false); zmodalSaid(e, gen); throw {stopped: true, message: ''}; });
+    });
+  }}], 'medium');
+  gen = ZM.gen;
+}
+/* the live progress of one update, in the dialog it was started from */
+function espFwProgressDialog(bid) {
+  var gen;
+  var paint = function (body) {
+    var b = (espFwData().batches || []).filter(function (x) { return x.id === bid; })[0];
+    body.innerHTML = '';
+    body.classList.add('espfw-dlg');
+    if (!b) { body.appendChild(el('p', 'note', 'Waiting for the first word…')); return; }
+    body.appendChild(espFwBatchBox(b));
+    if (b.done) {
+      var ok = b.items.filter(function (i) { return i.state === 'done'; }).length;
+      body.appendChild(el('p', 'note ' + (ok === b.items.length ? 'good' : 'warn'), ok + ' of ' + b.items.length + ' updated. Each outcome is in the events too.'));
+    }
+  };
+  zmodal('Updating', function (body) { paint(body); }, [{words: 'Close', close: true}], 'medium');
+  gen = ZM.gen;
+  var tickIt = function () {
+    if (ZM.gen !== gen) return;
+    api('esp-admin').then(function (d) {
+      if (ZM.gen !== gen) return;
+      ESP.d = d; drawEsp();
+      paint($('zmodal-body'));
+      var b = (d.firmware.batches || []).filter(function (x) { return x.id === bid; })[0];
+      if (!b || !b.done) setTimeout(tickIt, 900);
+    }, function () { setTimeout(tickIt, 2000); });
+  };
+  setTimeout(tickIt, 500);
+}
+
+/* ---- a gateway's firmware row, in its card --------------------------------------- */
+function espFwRow(g) {
+  var f = g.fw || {};
+  var row = el('div', 'espfw-row' + (f.update ? ' upd' : ''));
+  var ic = el('span', 'espfw-row-ic'); ic.innerHTML = espSvg('layers', 18); row.appendChild(ic);
+  var t = el('div', 'espfw-row-t');
+  var top = el('div', 'espfw-row-top');
+  top.appendChild(el('b', '', 'Firmware ' + (f.version || (g.hello || {}).fw || '?')));
+  if (f.chip) top.appendChild(el('span', 'esp-tag', f.chip));
+  if (f.partition) top.appendChild(el('span', 'esp-tag', f.partition));
+  if (f.update && f.api !== false) { var bd = el('span', 'espfw-badge', 'Update available · ' + f.update); top.appendChild(bd); }
+  t.appendChild(top);
+  var sub = '';
+  if (f.api === false) sub = 'This firmware cannot be updated from here - flash 1.0.3 or newer by USB once' + (f.update ? ' (' + f.update + ' is in the repository)' : '') + '.';
+  else if (f.other && f.other.valid) sub = 'The other partition holds ' + f.other.version + ' - it can go back to it.';
+  else sub = 'Signed updates from the repository; a new firmware that does not start goes back by itself.';
+  if (f.last && f.last.at && (!f.job || f.job.done)) {
+    var lw = {done: 'installed', rolled_back: 'rolled back by itself', failed: 'failed', cancelled: 'cancelled', skipped: 'not needed'}[f.last.state] || f.last.state;
+    sub = 'Last: ' + (f.last.kind === 'rollback' ? 'roll back to ' : '') + f.last.to + ' ' + lw + ' ' + ago(f.last.at) + (f.last.error ? ' - ' + f.last.error : '') + '. ' + sub;
+  }
+  if (f.request) sub = 'It asked to install ' + f.request.version + ' from its own page ' + ago(f.request.at) + '. ' + sub;
+  t.appendChild(el('span', 'espfw-row-sub', sub));
+  row.appendChild(t);
+  var acts = el('div', 'espfw-row-acts');
+  var ok = g.enabled && g.online !== false && !g.cert_bad && f.api !== false;
+  var busy = f.job && !f.job.done;
+  var u = espBtn('Update…', 'update', f.update ? 'primary' : '');
+  u.disabled = !ok || busy || !(espFwData().repo || []).length;
+  u.onclick = function () { espFwUpdateDialog({gw: g.id}); };
+  acts.appendChild(u);
+  if (f.other && f.other.valid && f.other.version) {
+    var rb = espBtn('Roll back', 'back');
+    rb.title = 'Restart into ' + f.other.version + ', the firmware in its other partition';
+    rb.disabled = !ok || busy;
+    rb.onclick = function () {
+      zconfirm('Roll ' + g.name + ' back to ' + f.other.version + '?', g.name + ' restarts into the firmware in its other partition (' + f.other.version + '), and runs ' + (f.version || 'its current one') + ' no longer.', 'Roll back', function () {
+        espAsk({action: 'fw_rollback', id: g.id}, rb).then(function (r) { toast(r.message, true); if (r.batch) espFwProgressDialog(r.batch.id); }, zoops);
+      });
+    };
+    acts.appendChild(rb);
+  }
+  row.appendChild(acts);
+  if (busy) {
+    var w = el('div', 'espfw-row-job');
+    w.appendChild(espFwItemRow(f.job));
+    row.appendChild(w);
+  }
+  return row;
+}
+
+/* ---- Configuration: drawn from GET /config --------------------------------------- */
+var ESP_CFG_IC = {net: 'wifi', time: 'clock', led: 'bulb', system: 'gear', yeelock: 'lock'};
+function espCfgInput(f, onChange) {
+  var i;
+  if (f.type === 'bool') {
+    i = makeSwitch(!!f.value, function () { onChange(); }, {});
+    i._get = function () { return i.input.checked; };
+    i._input = i.input;
+    return i;
+  }
+  if (f.type === 'select') {
+    i = zSelect((f.options || []).map(function (o) { return [o.value, o.label]; }), f.value);
+    i._get = function () { return i.value; };
+  } else if (f.type === 'secret') {
+    i = zSecret(f.secret_set ? 'set ••' + (f.secret_hint || '') + ' - type to change' : 'not set - type to set');
+    i._get = function () { return i.value; };
+  } else if (f.type === 'list') {
+    i = el('textarea', 'espcfg-list'); i.rows = Math.max(2, Math.min(5, (f.value || []).length + 1));
+    i.value = (f.value || []).join('\n'); i.placeholder = 'one per line';
+    i._get = function () { return i.value.split(/[\n,]/).map(function (x) { return x.trim(); }).filter(Boolean); };
+  } else if (f.type === 'number') {
+    i = el('input', 'espcfg-num'); i.type = 'number'; i.value = f.value === null || f.value === undefined ? '' : f.value;
+    if (f.min !== undefined) i.min = f.min; if (f.max !== undefined) i.max = f.max; i.step = f.step || 'any';
+    i._get = function () { return i.value === '' ? '' : Number(i.value); };
+  } else {
+    i = zText(f.value, f.type === 'ip' ? 'e.g. 192.168.1.40' : '', f.type === 'ip' ? 'mono' : '');
+    i._get = function () { return i.value.trim(); };
+  }
+  i.addEventListener('input', onChange); i.addEventListener('change', onChange);
+  return i;
+}
+function espCfgSame(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+function espConfigDialog(g, tab) {
+  var C = {g: g, tab: tab || null, sections: null, error: null, gen: 0};
+  ESP.cfg = C;
+  zmodal('Configure ' + g.name, function (body) {
+    body.classList.add('espcfg');
+    body.appendChild(el('div', 'esp-detecting', '')).innerHTML = '<span class="esp-spin"></span> Asking ' + esc(g.name) + ' what it can set…';
+  }, [{words: 'Close', close: true}], 'large');
+  C.gen = ZM.gen;
+  post('esp-admin', {action: 'config_get', id: g.id}).then(function (r) {
+    if (ZM.gen !== C.gen) return;
+    C.sections = r.sections || [];
+    espCfgPaint(C);
+  }, function (e) {
+    if (ZM.gen !== C.gen) return;
+    C.sections = [];
+    C.error = e.message || String(e);
+    espCfgPaint(C);
+  });
+}
+function espCfgPaint(C) {
+  var body = $('zmodal-body');
+  if (!body || ZM.gen !== C.gen) return;
+  body.innerHTML = '';
+  var tabs = el('div', 'espcfg-tabs');
+  var secs = C.sections || [];
+  var all = secs.map(function (s) { return [s.id, s.title, ESP_CFG_IC[s.id] || 'gear']; })
+    .concat([['_actions', 'Actions', 'power'], ['_templates', 'Templates', 'layers']]);
+  if (!C.tab || !all.some(function (x) { return x[0] === C.tab; })) C.tab = secs.length ? secs[0].id : '_actions';
+  all.forEach(function (x) {
+    var b = el('button', 'espcfg-tab' + (C.tab === x[0] ? ' on' : '')); b.type = 'button';
+    b.innerHTML = espSvg(x[2], 15) + '<span>' + esc(x[1]) + '</span>';
+    b.dataset.tab = x[0];
+    b.onclick = function () { C.tab = x[0]; espCfgPaint(C); };
+    tabs.appendChild(b);
+  });
+  body.appendChild(tabs);
+  var pane = el('div', 'espcfg-pane');
+  body.appendChild(pane);
+  if (C.error && C.tab !== '_actions' && C.tab !== '_templates') {
+    pane.appendChild(el('p', 'note bad', C.error + (/unknown|404/.test(C.error) ? ' - its firmware has no remote configuration (1.0.3 or newer has).' : '')));
+    return;
+  }
+  if (C.tab === '_actions') return espCfgActions(C, pane);
+  if (C.tab === '_templates') return espCfgTemplates(C, pane);
+  var s = secs.filter(function (x) { return x.id === C.tab; })[0];
+  espCfgSection(C, s, pane);
+}
+function espCfgSection(C, s, pane) {
+  var inputs = {}, errs = {};
+  if (C.pending && C.pending.section === s.id && C.pending.until > Date.now()) pane.appendChild(espCfgCountdown(C));
+  var grid = el('div', 'espcfg-grid');
+  var save, bulk;
+  var changed = function () {
+    var out = {};
+    s.fields.forEach(function (f) {
+      var v = inputs[f.key]._get();
+      if (f.type === 'secret') { if (v) out[f.key] = v; return; }
+      if (!espCfgSame(v, f.value)) out[f.key] = v;
+    });
+    return out;
+  };
+  var mark = function () {
+    var n = Object.keys(changed()).length;
+    save.disabled = !n;
+    // the words only, never the button's insides: a blur that changes them between a press and its
+    // release would take the click away with the node it landed on
+    var sp = save.querySelector('span'), w = n ? 'Save ' + s.title + ' (' + n + ')' : 'Save ' + s.title;
+    if (sp && sp.textContent !== w) sp.textContent = w;
+  };
+  s.fields.forEach(function (f) {
+    var item = el('div', 'espcfg-f espcfg-' + f.type);
+    item.dataset.key = f.key;
+    var lab = el('label', '', f.label);
+    var inp = espCfgInput(f, function () { item.classList.remove('bad'); err.textContent = ''; mark(); });
+    var target = inp._input || inp;
+    target.id = 'espcfg-' + s.id + '-' + f.key; lab.htmlFor = target.id;
+    inputs[f.key] = inp;
+    item.appendChild(lab);
+    var range = f.type === 'number' && (f.min !== undefined || f.max !== undefined)
+      ? (f.min !== undefined ? f.min : '…') + '–' + (f.max !== undefined ? f.max : '…') : '';
+    var help = f.type === 'secret' ? 'Write-only: never shown, never kept by ZIGMon.' + (f.help ? ' ' + f.help : '')
+      : [f.help, range].filter(Boolean).join(' · ');
+    if (f.type === 'bool') { var r = el('div', 'espcfg-boolrow'); r.appendChild(inp); r.appendChild(el('span', 'espcfg-help', help)); item.appendChild(r); }
+    else { item.appendChild(inp); if (help) item.appendChild(el('div', 'espcfg-help', help)); }
+    var err = el('div', 'espcfg-err');
+    errs[f.key] = [item, err];
+    item.appendChild(err);
+    grid.appendChild(item);
+  });
+  pane.appendChild(grid);
+  var bar = el('div', 'espcfg-bar');
+  if (s.id === 'net') bar.appendChild(el('span', 'espcfg-safe', 'Network changes are tried first: the gateway goes back to what it had after 60 s unless it is reachable again.'));
+  bar.appendChild(el('span', 'esp-gap'));
+  bulk = espBtn('Apply to other gateways…', 'layers');
+  bulk.onclick = function () { espCfgBulkDialog(C, s, inputs); };
+  bar.appendChild(bulk);
+  save = espBtn('Save ' + s.title, 'save', 'primary');
+  save.onclick = function () {
+    var vals = changed();
+    Object.keys(errs).forEach(function (k) { errs[k][0].classList.remove('bad'); errs[k][1].textContent = ''; });
+    espGo('Save ' + s.title + ' on ' + C.g.name, '', function () {
+      zbusy(save, true);
+      return post('esp-admin', {action: 'config_set', id: C.g.id, section: s.id, values: vals}).then(function (r) {
+        zbusy(save, false);
+        s.fields.forEach(function (f) { if (f.key in vals) { if (f.type === 'secret') { f.secret_set = true; f.secret_hint = String(vals[f.key]).slice(-2); } else f.value = vals[f.key]; } });
+        if (r.pending && r.pending.revert_in) C.pending = {section: s.id, until: Date.now() + r.pending.revert_in * 1000, secs: r.pending.revert_in};
+        espCfgPaint(C);
+        return r.message || 'saved';
+      }, function (e) {
+        zbusy(save, false);
+        if (e && e.data && e.data.errors) C.showErrors(e.data.errors);
+        throw e;
+      });
+    });
+  };
+  bar.appendChild(save);
+  pane.appendChild(bar);
+  C.showErrors = function (errors) {
+    Object.keys(errors || {}).forEach(function (k) {
+      if (errs[k]) { errs[k][0].classList.add('bad'); errs[k][1].textContent = errors[k]; }
+    });
+    var first = pane.querySelector('.espcfg-f.bad input, .espcfg-f.bad select, .espcfg-f.bad textarea');
+    if (first) try { first.focus(); } catch (e) {}
+  };
+  mark();
+}
+/* the safe apply: the network change counted down, then the gateway asked what it kept */
+function espCfgCountdown(C) {
+  var w = el('div', 'espcfg-pend');
+  w.innerHTML = espSvg('clock', 22);
+  var t = el('div', '');
+  var big = el('b', '', '');
+  t.appendChild(big);
+  t.appendChild(el('span', '', 'The gateway tries the new network settings. Kept if it stays reachable; otherwise it goes back to what it had by itself.'));
+  w.appendChild(t);
+  var ring = el('span', 'espcfg-ring');
+  w.appendChild(ring);
+  var tickIt = function () {
+    if (!document.body.contains(w)) return;
+    var left = Math.max(0, Math.round((C.pending.until - Date.now()) / 1000));
+    big.textContent = left ? 'Trying them - ' + left + ' s left' : 'Asking what it kept…';
+    ring.style.setProperty('--p', String(Math.round(100 * left / (C.pending.secs || 60))));
+    ring.textContent = left ? String(left) : '…';
+    if (left) { setTimeout(tickIt, 1000); return; }
+    post('esp-admin', {action: 'config_get', id: C.g.id}).then(function (r) {
+      C.sections = r.sections || C.sections; C.pending = null;
+      toast(C.g.name + ': the network settings are in force', true);
+      espCfgPaint(C);
+    }, function (e) { C.pending = null; toast(C.g.name + ' does not answer after the change (' + (e.message || e) + ') - it goes back by itself', false); espCfgPaint(C); });
+  };
+  setTimeout(tickIt, 0);                // once it is on the page
+  return w;
+}
+function espGwPickList(except, chosen, filter) {
+  var list = el('div', 'espfw-pick');
+  (ESP.d.gateways || []).forEach(function (g) {
+    var why = !g.enabled ? 'switched off' : g.online === false ? 'offline' : g.fw && g.fw.api === false ? 'no remote configuration in its firmware' : (filter ? filter(g) : '');
+    var row = el('label', 'espfw-gw' + (why ? ' off' : ''));
+    row.dataset.gw = g.id;
+    var box = el('input'); box.type = 'checkbox'; box.disabled = !!why;
+    box.checked = !why && !!chosen[g.id];
+    box.onchange = function () { if (box.checked) chosen[g.id] = true; else delete chosen[g.id]; row.classList.toggle('on', box.checked); };
+    if (box.checked) row.classList.add('on');
+    row.appendChild(box);
+    var n = el('span', 'espfw-gw-n'); n.appendChild(el('b', '', g.name + (g.id === except ? ' (this one)' : ''))); n.appendChild(el('span', '', why || g.address));
+    row.appendChild(n);
+    list.appendChild(row);
+  });
+  return list;
+}
+function espCfgResults(results) {
+  var w = el('div', 'espcfg-res');
+  results.forEach(function (r) {
+    var row = el('div', 'espcfg-res-r ' + (r.ok ? 'ok' : 'bad'));
+    row.innerHTML = espSvg(r.ok ? 'check' : 'warn', 16);
+    var t = el('div', '');
+    t.appendChild(el('b', '', r.name));
+    var said = r.ok ? (r.message || 'saved') : (r.error || 'refused');
+    if (r.errors && Object.keys(r.errors).length) said += ': ' + Object.keys(r.errors).map(function (k) { return k + ' ' + r.errors[k]; }).join('; ');
+    if (r.sections) said = Object.keys(r.sections).map(function (k) { return k + ' ' + r.sections[k]; }).join(' · ');
+    if (r.skipped && r.skipped.length) said += ' (it has no ' + r.skipped.join(', ') + ')';
+    t.appendChild(el('span', '', said));
+    row.appendChild(t);
+    w.appendChild(row);
+  });
+  return w;
+}
+function espCfgBulkDialog(C, s, inputs) {
+  var pick = {}, chosen = {};
+  var ID = {name: 1, hostname: 1, ip: 1, address: 1, static_ip: 1};
+  s.fields.forEach(function (f) { if (f.type !== 'secret' && !ID[f.key]) pick[f.key] = true; if (f.type === 'secret' && inputs[f.key]._get()) pick[f.key] = true; });
+  (ESP.d.gateways || []).forEach(function (g) { if (g.id !== C.g.id) chosen[g.id] = true; });
+  var gen;
+  zmodal('Apply ' + s.title + ' to other gateways', function (body) {
+    body.classList.add('espfw-dlg');
+    body.appendChild(el('p', 'note', 'The values as they stand in ' + C.g.name + '’s form, for the settings ticked, to each gateway chosen - one after the other, each with its own validators. A secret goes only when typed. What makes a gateway itself (its name, hostname, address) is left unticked.'));
+    var fl = el('div', 'espcfg-pickf');
+    s.fields.forEach(function (f) {
+      var v = inputs[f.key]._get();
+      var row = el('label', 'espcfg-pf');
+      var box = el('input'); box.type = 'checkbox'; box.checked = !!pick[f.key];
+      box.disabled = f.type === 'secret' && !v;
+      box.onchange = function () { if (box.checked) pick[f.key] = true; else delete pick[f.key]; };
+      row.appendChild(box);
+      row.appendChild(el('b', '', f.label));
+      row.appendChild(el('span', 'esp-mono', f.type === 'secret' ? (v ? '•••• (typed)' : 'not typed') : Array.isArray(v) ? v.join(', ') : f.type === 'bool' ? (v ? 'on' : 'off') : String(v === '' ? '–' : v)));
+      fl.appendChild(row);
+    });
+    body.appendChild(fl);
+    body.appendChild(el('h4', '', 'To'));
+    body.appendChild(espGwPickList(C.g.id, chosen));
+    body.appendChild(el('div', 'espcfg-out'));
+  }, [{words: 'Close', close: true}, {words: 'Apply', cls: 'primary', icon: 'check', go: function (b) {
+    var vals = {}, ids = Object.keys(chosen);
+    s.fields.forEach(function (f) { if (pick[f.key]) vals[f.key] = inputs[f.key]._get(); });
+    if (!ids.length || !Object.keys(vals).length) { zmodalSaid(new Error('choose the settings and the gateways'), gen); return; }
+    espGo('Apply ' + s.title, '', function () {
+      zbusy(b, true);
+      return post('esp-admin', {action: 'config_bulk', ids: ids, section: s.id, values: vals}).then(function (r) {
+        zbusy(b, false);
+        var out = $('zmodal-body').querySelector('.espcfg-out');
+        if (out && ZM.gen === gen) { out.innerHTML = ''; out.appendChild(espCfgResults(r.results || [])); }
+        return r.message;
+      }, function (e) { zbusy(b, false); zmodalSaid(e, gen); throw {stopped: true}; });
+    });
+  }}], 'medium');
+  gen = ZM.gen;
+}
+/* ---- the actions of a gateway ----------------------------------------------------- */
+function espCfgActions(C, pane) {
+  var g = C.g;
+  var grid = el('div', 'espcfg-acts');
+  var tile = function (icon, title, words, cls, go) {
+    var t = el('button', 'espcfg-act' + (cls ? ' ' + cls : '')); t.type = 'button';
+    var ic = el('span', 'espcfg-act-ic'); ic.innerHTML = espSvg(icon, 22); t.appendChild(ic);
+    var tx = el('span', 'espcfg-act-t'); tx.appendChild(el('b', '', title)); tx.appendChild(el('span', '', words)); t.appendChild(tx);
+    t.onclick = function () { go(t); };
+    grid.appendChild(t);
+    return t;
+  };
+  var simple = function (act, words) {
+    return function (t) {
+      espGo(words + ' ' + g.name, '', function () {
+        zbusy(t, true);
+        return post('esp-admin', {action: act, id: g.id}).then(function (r) { zbusy(t, false); return r.message; }, function (e) { zbusy(t, false); throw e; });
+      });
+    };
+  };
+  tile('power', 'Reboot', 'Restart it now; it is back in a few seconds.', '', function (t) {
+    zconfirm('Restart ' + g.name + '?', 'Its locks and switches do not answer for the few seconds it takes.', 'Restart', function () { simple('reboot', 'Restart')(t); }, false);
+  });
+  tile('clock', 'Sync time', 'Set its clock from its NTP servers now.', '', simple('ntp_sync', 'Sync the time of'));
+  if (g.identify) tile('bulb', 'Identify', 'Blink its LED for 10 s, to find it.', '', function (t) {
+    zbusy(t, true);
+    post('esp-admin', {action: 'identify', id: g.id, seconds: 10}).then(function (r) { zbusy(t, false); toast(r.message, true); }, function (e) { zbusy(t, false); zoops(e); });
+  });
+  tile('pulse', 'Network tests', 'What its network tests and its link said, from its log.', '', function () { espLogDialog(g, true); });
+  tile('doc', 'Show log', 'The last 200 lines of its log - already free of secrets.', '', function () { espLogDialog(g, false); });
+  tile('key', 'Reset web password', 'Set its web page’s admin password, or let it make one.', 'warn', function () { espPasswordDialog(g); });
+  tile('reset', 'Factory reset', 'It forgets everything - Wi-Fi, settings, its key - and is forgotten here.', 'danger', function () { espFactoryDialog(g); });
+  tile('unlock', 'Unpair', 'It forgets ZIGMon’s key; its devices leave the dashboard.', 'danger', function () { closeZModal(); espUnpair(g); });
+  pane.appendChild(grid);
+}
+function espLogDialog(g, net) {
+  var gen, all = [];
+  var paint = function () {
+    var body = $('zmodal-body'); if (!body || ZM.gen !== gen) return;
+    var q = (body.querySelector('.esplog-q') || {}).value || '';
+    var re = net ? /\b(net|dns|tcp|https?|ntp|ping|wifi|wi-fi|ip|gateway|test)\b/i : null;
+    var lines = all.filter(function (x) { return (!re || re.test(x)) && (!q || x.toLowerCase().indexOf(q.toLowerCase()) >= 0); });
+    var pre = body.querySelector('pre');
+    pre.innerHTML = '';
+    lines.forEach(function (x) {
+      var s = el('span', 'esplog-l ' + (/^E\b|\berror\b/i.test(x) ? 'e' : /^W\b|\bwarn/i.test(x) ? 'w' : ''), x);
+      pre.appendChild(s); pre.appendChild(document.createTextNode('\n'));
+    });
+    if (!lines.length) pre.textContent = all.length ? 'Nothing matches.' : 'Asking…';
+  };
+  var load = function () {
+    post('esp-admin', {action: 'log', id: g.id, lines: 300}).then(function (r) { all = r.lines || []; paint(); }, function (e) { all = []; paint(); zmodalSaid(e, gen); });
+  };
+  zmodal((net ? 'Network tests · ' : 'Log · ') + g.name, function (body) {
+    body.classList.add('esplog');
+    if (net) body.appendChild(el('p', 'note', 'The network tests run on the gateway’s own Network page (DNS, TCP, HTTPS, NTP, ping); what they found, and what its link has said, is in its log - shown here. Its address, DNS and radio are set under Configuration → Network.'));
+    var q = zText('', 'Filter…', 'esplog-q'); q.oninput = paint;
+    body.appendChild(q);
+    body.appendChild(el('pre', 'zlines esplog-pre', 'Asking…'));
+  }, [{words: 'Refresh', icon: 'refresh', go: function () { load(); }}, {words: 'Close', close: true}], 'medium');
+  gen = ZM.gen;
+  load();
+}
+function espPasswordDialog(g) {
+  var gen, mode = 'generate';
+  var a = zSecret('8 to 64 characters'), b = zSecret('the same again');
+  zmodal('Reset the web password of ' + g.name, function (body) {
+    body.classList.add('espfw-dlg');
+    body.appendChild(el('p', 'note', 'The password of the gateway’s own web page. All its web sessions end, and its sign-in lockout is cleared. ZIGMon keeps no copy and writes none into its log or its events.'));
+    var seg = el('div', 'esp-seg espcfg-seg');
+    var forms = el('div', '');
+    var paint = function () {
+      Array.prototype.forEach.call(seg.children, function (x) { x.classList.toggle('on', x.dataset.m === mode); });
+      forms.innerHTML = '';
+      if (mode === 'type') { forms.appendChild(zField('New password', a)); forms.appendChild(zField('Again', b)); setTimeout(function () { a.focus(); }, 0); }
+      else forms.appendChild(el('p', 'note', 'The gateway makes a strong one and hands it back once: it is shown here, once, and never again.'));
+    };
+    [['generate', 'Let the gateway make one'], ['type', 'Type one']].forEach(function (x) {
+      var bt = el('button', '', x[1]); bt.type = 'button'; bt.dataset.m = x[0];
+      bt.onclick = function () { mode = x[0]; paint(); };
+      seg.appendChild(bt);
+    });
+    body.appendChild(seg);
+    body.appendChild(forms);
+    paint();
+  }, [{words: 'Cancel', close: true}, {words: 'Reset it', cls: 'primary', icon: 'check', go: function (btn) {
+    var body = {action: 'password', id: g.id};
+    if (mode === 'type') {
+      if (a.value.length < 8 || a.value.length > 64) { zmodalSaid(new Error('the password is 8 to 64 characters'), gen); return; }
+      if (a.value !== b.value) { zmodalSaid(new Error('the two are not the same'), gen); return; }
+      body.password = a.value;
+    } else body.generate = true;
+    espGo('Reset the web password of ' + g.name, '', function () {
+      zbusy(btn, true);
+      return post('esp-admin', body).then(function (r) {
+        zbusy(btn, false); a.value = b.value = '';
+        if (r.password) espShowOnce(g, r.password); else closeZModal();
+        r.password = null;
+        return r.message;
+      }, function (e) { zbusy(btn, false); zmodalSaid(e, gen); throw {stopped: true}; });
+    });
+  }}], 'narrow');
+  gen = ZM.gen;
+}
+/* the password the gateway made: shown once, in this box only, and gone when it closes */
+function espShowOnce(g, pw) {
+  zmodal('The new web password of ' + g.name, function (body) {
+    body.classList.add('espfw-dlg');
+    var w = el('div', 'espcfg-once');
+    var code = el('code', 'espcfg-pw', pw);
+    w.appendChild(code);
+    var cp = el('button', 'btn small'); cp.type = 'button'; cp.innerHTML = iconMarkup('copy', 13) + ' Copy';
+    cp.onclick = function () { copyText(code.textContent); };
+    w.appendChild(cp);
+    body.appendChild(w);
+    body.appendChild(el('p', 'note warn', 'Shown only now. ZIGMon keeps no copy: close this and it is gone. Its web page asks for it at the next sign-in (https://' + g.address + '/).'));
+  }, [{words: 'I have noted it', cls: 'primary', close: true}], 'narrow');
+  ZM.onClose = function () { var c = document.querySelector('.espcfg-pw'); if (c) c.textContent = ''; };
+}
+function espFactoryDialog(g) {
+  var gen;
+  var name = zText('', g.name);
+  zmodal('Factory reset ' + g.name + '?', function (body) {
+    body.classList.add('espfw-dlg');
+    var w = el('div', 'esp-certbad');
+    w.innerHTML = espSvg('reset', 26);
+    var t = el('div', '');
+    t.appendChild(el('b', '', 'It forgets everything'));
+    t.appendChild(el('span', '', 'Its Wi-Fi, its settings, its modules’ settings (the Yeelock sign keys too), ZIGMon’s key and its certificate - then it restarts as new. ZIGMon forgets it too: its ' + g.used + ' device(s) leave the dashboard, their history stays. To use it again, set it up on its own page and pair it again.'));
+    w.appendChild(t);
+    body.appendChild(w);
+    body.appendChild(zField('Type its name to confirm: ' + g.name, name));
+  }, [{words: 'Cancel', close: true}, {words: 'Factory reset', cls: 'danger', icon: 'trash', once: true, go: function (b) {
+    if (name.value.trim().toLowerCase() !== String(g.name).toLowerCase()) { zmodalSaid(new Error('type ' + g.name + ' to confirm'), gen); return; }
+    espGo('Factory reset ' + g.name, '', function () {
+      zbusy(b, true);
+      return post('esp-admin', {action: 'factory_reset', id: g.id, confirm_name: name.value.trim()}).then(function (r) {
+        zbusy(b, false); closeZModal(); loadEsp(true); return r.message;
+      }, function (e) { zbusy(b, false); zmodalSaid(e, gen); throw {stopped: true}; });
+    });
+  }}], 'narrow');
+  gen = ZM.gen;
+}
+/* ---- templates: a gateway's settings without its secrets and its identity ----------- */
+function espCfgTemplates(C, pane) {
+  var g = C.g, tpls = (ESP.d && ESP.d.templates) || [];
+  var save = el('div', 'espcfg-tsave');
+  var name = zText('', 'Standard, Upstairs, …');
+  name.maxLength = 60;
+  save.appendChild(zField('Save ' + g.name + '’s settings as a template', name, 'Every section, without its secrets (passwords, keys) and without what makes it itself (name, hostname, address).'));
+  var sb = espBtn('Save template', 'save', 'primary');
+  sb.onclick = function () {
+    if (!name.value.trim()) { toast('the template needs a name', false); return; }
+    espGo('Save template', '', function () {
+      zbusy(sb, true);
+      return post('esp-admin', {action: 'template_save', id: g.id, name: name.value.trim()}).then(function (r) {
+        zbusy(sb, false); ESP.d.templates = r.templates || ESP.d.templates; espCfgPaint(C); return r.message;
+      }, function (e) { zbusy(sb, false); throw e; });
+    });
+  };
+  var imp = espBtn('Import…', 'upload');
+  var file = el('input'); file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true;
+  imp.onclick = function () { file.value = ''; file.click(); };
+  file.onchange = function () {
+    var f = file.files && file.files[0]; if (!f) return;
+    var rd = new FileReader();
+    rd.onload = function () {
+      var obj; try { obj = JSON.parse(rd.result); } catch (e) { toast('that file is not JSON', false); return; }
+      espGo('Import template', '', function () {
+        return post('esp-admin', {action: 'template_import', file: obj}).then(function (r) { ESP.d.templates = r.templates || ESP.d.templates; espCfgPaint(C); return r.message; });
+      });
+    };
+    rd.readAsText(f);
+  };
+  var row = el('div', 'espcfg-bar'); row.appendChild(file); row.appendChild(imp); row.appendChild(el('span', 'esp-gap')); row.appendChild(sb);
+  save.appendChild(row);
+  pane.appendChild(save);
+  var list = el('div', 'espcfg-tlist');
+  if (!tpls.length) list.appendChild(el('p', 'note', 'No template yet.'));
+  tpls.forEach(function (t) {
+    var r = el('div', 'espcfg-t');
+    r.dataset.template = t.id;
+    var ic = el('span', 'espcfg-act-ic'); ic.innerHTML = espSvg('layers', 18); r.appendChild(ic);
+    var tx = el('div', 'espcfg-t-n');
+    tx.appendChild(el('b', '', t.name));
+    tx.appendChild(el('span', '', (t.sections || []).map(function (x) { return (t.titles || {})[x] || x; }).join(' · ') + ' · from ' + (t.from || '?') + ' · ' + ago(t.at)));
+    r.appendChild(tx);
+    var ap = el('button', 'btn small'); ap.type = 'button'; ap.innerHTML = espSvg('check', 13) + ' Apply…';
+    ap.onclick = function () { espTplApplyDialog(C, t); };
+    var ex = el('button', 'btn small'); ex.type = 'button'; ex.innerHTML = espSvg('download', 13) + ' Export';
+    ex.onclick = function () {
+      post('esp-admin', {action: 'template_export', template: t.id}).then(function (x) {
+        var blob = new Blob([JSON.stringify(x.file, null, 2)], {type: 'application/json'});
+        var a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+        a.download = 'zigmon-esp-template-' + t.name.replace(/[^A-Za-z0-9_-]+/g, '-') + '.json';
+        document.body.appendChild(a); a.click(); a.remove();
+      }, zoops);
+    };
+    var del = el('button', 'btn small danger'); del.type = 'button'; del.innerHTML = espSvg('trash', 13);
+    del.title = 'Delete the template';
+    del.onclick = function () {
+      espGo('Delete template ' + t.name, '', function () {
+        return post('esp-admin', {action: 'template_delete', template: t.id}).then(function (x) { ESP.d.templates = x.templates || []; espCfgPaint(C); return x.message; });
+      });
+    };
+    var acts = el('span', 'espcfg-t-acts'); acts.appendChild(ap); acts.appendChild(ex); acts.appendChild(del);
+    r.appendChild(acts);
+    list.appendChild(r);
+  });
+  pane.appendChild(list);
+}
+function espTplApplyDialog(C, t) {
+  var chosen = {}, secs = {};
+  chosen[C.g.id] = true;
+  (t.sections || []).forEach(function (x) { secs[x] = true; });
+  var gen;
+  zmodal('Apply template ' + t.name, function (body) {
+    body.classList.add('espfw-dlg');
+    var sl = el('div', 'espcfg-pickf');
+    (t.sections || []).forEach(function (x) {
+      var row = el('label', 'espcfg-pf');
+      var box = el('input'); box.type = 'checkbox'; box.checked = true;
+      box.onchange = function () { if (box.checked) secs[x] = true; else delete secs[x]; };
+      row.appendChild(box); row.appendChild(el('b', '', (t.titles || {})[x] || x));
+      sl.appendChild(row);
+    });
+    body.appendChild(el('h4', '', 'Sections'));
+    body.appendChild(sl);
+    body.appendChild(el('h4', '', 'Gateways'));
+    body.appendChild(espGwPickList(C.g.id, chosen));
+    body.appendChild(el('div', 'espcfg-out'));
+  }, [{words: 'Close', close: true}, {words: 'Apply', cls: 'primary', icon: 'check', go: function (b) {
+    var ids = Object.keys(chosen), only = Object.keys(secs);
+    if (!ids.length || !only.length) { zmodalSaid(new Error('choose the sections and the gateways'), gen); return; }
+    espGo('Apply template ' + t.name, '', function () {
+      zbusy(b, true);
+      return post('esp-admin', {action: 'template_apply', template: t.id, ids: ids, sections: only}).then(function (r) {
+        zbusy(b, false);
+        var out = $('zmodal-body').querySelector('.espcfg-out');
+        if (out && ZM.gen === gen) { out.innerHTML = ''; out.appendChild(espCfgResults(r.results || [])); }
+        return r.message;
+      }, function (e) { zbusy(b, false); zmodalSaid(e, gen); throw {stopped: true}; });
+    });
+  }}], 'medium');
+  gen = ZM.gen;
+}
+
+/* an administrator's action from these panes: what it says said once (a toast); an error already
+   said in its own dialog ({stopped: true}) not said again */
+function espGo(title, text, fn) {
+  if (!signedIn()) { withPin(title, text, fn); return; }
+  fn('').then(function (m) { if (m) toast(m, true); }, function (e) { if (!(e && e.stopped)) zoops(e); });
 }
 
 /* ---- the wizard: address, fingerprint, code, detect, done ------------------------------ */
