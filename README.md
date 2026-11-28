@@ -2088,6 +2088,7 @@ Current version: **5.59.5**
 5.59.5 — ZIGMon Notifier 1.4.1: Write an SMS and Messages are always in the tray menu.
 
 - In 1.4.0 the two SMS rows were hidden until ZIGMon allowed this computer to read or send SMS, which looked as if the app could not do it without a Stream Deck. Now they are always there once the app is connected; while ZIGMon does not allow them they are dimmed, and a click says exactly what to switch on and where (Settings → Messages → Desktop app → the key → *SMS: read* / *SMS: send*), or that the SMS gateway is not set up, or that ZIGMon is older than 5.59.4.
+- The app now asks ZIGMon what it may do whenever the tray menu opens and every 2 minutes. Before, the SMS permissions were read only when it connected (and every 6 hours), so switching them on in ZIGMon showed nothing until the app was restarted.
 
 5.59.4 — SMS and contacts in the desktop app and on the Stream Deck, ESP32 gateways with Xiaomi Yeelock locks, and ZIGMon for Stream Deck 1.3.0.
 

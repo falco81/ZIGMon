@@ -591,6 +591,7 @@ internal sealed class AppController : IDisposable
 
     private void Housekeeping()
     {
+        LookAtPermissions(TimeSpan.FromMinutes(2));
         bool wasPaused = Settings.PausedUntil is not null;
         int mutes = Settings.Mutes.Count;
         Settings.Sanitize(DateTimeOffset.UtcNow);
@@ -734,6 +735,31 @@ internal sealed class AppController : IDisposable
         menu.Closed += (_, _) => { if (ReferenceEquals(_menu, menu)) _menu = null; };
         _menu = menu;
         menu.ShowAtCursor();
+        LookAtPermissions(TimeSpan.FromSeconds(5)); // what ZIGMon allows now: the menu redraws when it changes
+    }
+
+    private DateTimeOffset _lastPermLook = DateTimeOffset.MinValue;
+
+    /// <summary>(1.4.1) What ZIGMon allows this key now (its SMS permissions), asked again with a fresh
+    /// hello when the tray menu opens and every 2 minutes. Before, they were read only on connecting
+    /// and every 6 hours, so switching SMS on in ZIGMon showed nothing until the app restarted.</summary>
+    internal async void LookAtPermissions(TimeSpan notSooner)
+    {
+        var client = _client;
+        if (client is null || Status.State != ConnectionState.Connected) return;
+        var now = DateTimeOffset.UtcNow;
+        if (now - _lastPermLook < notSooner) return;
+        _lastPermLook = now;
+        try
+        {
+            var hello = await client.HelloAsync(CancellationToken.None);
+            if (!ReferenceEquals(client, _client)) return;
+            SetSmsPermissions(hello.Sms, fresh: false);
+        }
+        catch (Exception ex)
+        {
+            Log("permissions look: " + ex.GetType().Name); // the long poll reports connection trouble on its own
+        }
     }
 
     /// <summary>What a double-click (or a second start of the app) opens.</summary>
