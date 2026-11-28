@@ -44,6 +44,10 @@ class Module {
   // A hint for the web UI's icon: lock, switch, sensor, bolt, box.
   virtual const char* icon() const { return "box"; }
   String nvsNamespace() const { return String("m_") + id(); }
+  // (1.1.0, PROTOCOL.md 11.1/11.5) Whether the module runs (its "enabled" setting; a module without
+  // one is always on), and a one-line description for ZIGMon (at most 160 characters, or nullptr).
+  virtual bool enabled() const { return true; }
+  virtual const char* description() const { return nullptr; }
 
   // ---- lifecycle ---------------------------------------------------------------------------
   virtual void begin() = 0;   // load settings from NVS; called once from setup()

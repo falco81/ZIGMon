@@ -39,7 +39,8 @@ factory_reset_done, config (the values "in NVS").
 (Firmware 1.1.0, PROTOCOL.md section 11) the ir and rf433 modules, off by default: describe lists
 them with "enabled": false and no entities; ir=True / rf433=True, or POST /config {"section":"ir",
 "values":{"enabled":true}}, switch them on ("added" events): ir.living (climate), ir.tv_power and
-ir.tv_mute (buttons); rf433.lamp (switch), rf433.gate (button), rf433.pir (binary_sensor). Commands
+ir.tv_mute (buttons); rf433.lamp (switch), rf433.gate (button), rf433.pir (binary_sensor); their
+collections are "objects" fields (11.5). Commands
 answer 202, then busy and result events; irrf_sent records them. ir_receive() and rf_receive() fake
 a received code (ir_received / rf_received events; the PIR's code turns rf433.pir true for 5 s).
 
@@ -405,18 +406,23 @@ class FakeGateway(object):
     # switch, a button and a binary_sensor (rf433). ir_receive() / rf_receive() fake a received code.
     IRRF_NAMES = {'ir': 'Infrared', 'rf433': '433 MHz'}
 
+    def _irrf_mine(self):
+        # ZIGMon's fake of the 1.1.0 modules (test/mockesp_modules.py, a subclass) brings its own
+        # ir and rf433: these stay out of its way.
+        return not hasattr(self, 'mod_sections')
+
     def _irrf_init(self, ir, rf433):
         self.irrf_on = {'ir': False, 'rf433': False}
         self.config['ir'] = {'enabled': False, 'send_pin': 4, 'recv_pin': 5, 'carrier': 38, 'report': False,
-                             'ac_units': ['living | Living room | GREE | 1'],
-                             'buttons': ['tv_power | TV power | Living room TV | NEC:32:0x20DF10EF',
-                                         'tv_mute | TV mute | Living room TV | NEC:32:0x20DF906F']}
+                             'ac_units': [{'id': 'living', 'name': 'Living room', 'brand': 'GREE', 'model': 1, 'min': 16, 'max': 30}],
+                             'buttons': [{'id': 'tv_power', 'name': 'TV power', 'remote': 'Living room TV', 'code': 'NEC:32:0x20DF10EF'},
+                                         {'id': 'tv_mute', 'name': 'TV mute', 'remote': 'Living room TV', 'code': 'NEC:32:0x20DF906F'}]}
         self.config['rf433'] = {'enabled': False, 'radio': 'cc1101', 'sck': 12, 'miso': 13, 'mosi': 11, 'csn': 10,
                                 'gdo0': 6, 'gdo2': -1, 'tx_pin': -1, 'rx_pin': -1, 'freq_khz': 433920, 'repeat': 10,
                                 'report': True,
-                                'codes': ['lamp | Floor lamp | switch | 1:24:5393:350 | 1:24:5396:350',
-                                          'gate | Garden gate | button | 1:24:13982985:320',
-                                          'pir | Hall PIR | sensor | 1:24:9001234:350 | 5']}
+                                'codes': [{'id': 'lamp', 'name': 'Floor lamp', 'kind': 'switch', 'code': '1:24:5393:350 / 1:24:5396:350', 'hold_s': 0},
+                                          {'id': 'gate', 'name': 'Garden gate', 'kind': 'button', 'code': '1:24:13982985:320', 'hold_s': 0},
+                                          {'id': 'pir', 'name': 'Hall PIR', 'kind': 'sensor', 'code': '1:24:9001234:350', 'hold_s': 5}]}
         self.irrf_hold = {}             # binary_sensor -> until (time.time())
         self.irrf_sent = []             # (entity, action, args) of every command, for the tests
         for mod, on in (('ir', ir), ('rf433', rf433)):
@@ -485,15 +491,17 @@ class FakeGateway(object):
 
     def _irrf_describe(self, mods):
         """describe lists ir and rf433 always (firmware 1.1.0), with "enabled"; no entities while off."""
-        if vkey(self.fw) < (1, 1, 0):
+        if vkey(self.fw) < (1, 1, 0) or not self._irrf_mine():
             return
         for mod in ('ir', 'rf433'):
             m = mods.setdefault(mod, {'id': mod, 'name': self.IRRF_NAMES[mod], 'version': '1.0.0', 'entities': []})
             m['name'] = self.IRRF_NAMES[mod]
             m['enabled'] = self.irrf_on[mod]
+            m['description'] = {'ir': 'Air conditioners and remotes: sends and learns IR codes',
+                                'rf433': 'Remote sockets, doorbells and sensors on 433 MHz: sends and learns codes'}[mod]
 
     def _irrf_sections(self):
-        if vkey(self.fw) < (1, 1, 0):
+        if vkey(self.fw) < (1, 1, 0) or not self._irrf_mine():
             return []
         c = self.config
         pin = lambda k, l, v: {'key': k, 'label': l, 'type': 'number', 'value': v, 'min': -1, 'max': 48}
@@ -501,8 +509,21 @@ class FakeGateway(object):
               pin('send_pin', 'Send GPIO', c['ir']['send_pin']), pin('recv_pin', 'Receive GPIO', c['ir']['recv_pin']),
               {'key': 'carrier', 'label': 'Carrier', 'type': 'number', 'value': c['ir']['carrier'], 'min': 30, 'max': 56, 'unit': 'kHz'},
               {'key': 'report', 'label': 'Report received codes', 'type': 'bool', 'value': c['ir']['report']},
-              {'key': 'ac_units', 'label': 'AC units', 'type': 'list', 'value': c['ir']['ac_units'], 'max_len': 120, 'max_items': 6},
-              {'key': 'buttons', 'label': 'Learned buttons', 'type': 'list', 'value': c['ir']['buttons'], 'max_len': 640, 'max_items': 40}]
+              {'key': 'ac_units', 'label': 'AC units', 'type': 'objects', 'item_label': 'AC unit', 'max_items': 6, 'can_add': True,
+               'item_fields': [{'key': 'id', 'label': 'ID', 'type': 'text', 'readonly': True},
+                               {'key': 'name', 'label': 'Name', 'type': 'text', 'max_len': 32},
+                               {'key': 'brand', 'label': 'Brand / protocol', 'type': 'select',
+                                'options': [{'value': b, 'label': b.replace('_', ' ')} for b in ('DAIKIN', 'GREE', 'MIDEA', 'MITSUBISHI_AC', 'PANASONIC_AC')]},
+                               {'key': 'model', 'label': 'Model', 'type': 'number', 'min': -1, 'max': 99, 'default': -1},
+                               {'key': 'min', 'label': 'Min', 'type': 'number', 'min': 10, 'max': 30, 'default': 16, 'unit': '°C'},
+                               {'key': 'max', 'label': 'Max', 'type': 'number', 'min': 16, 'max': 35, 'default': 30, 'unit': '°C'}],
+               'value': c['ir']['ac_units']},
+              {'key': 'buttons', 'label': 'Learned buttons', 'type': 'objects', 'item_label': 'button', 'max_items': 40, 'can_add': False,
+               'item_fields': [{'key': 'id', 'label': 'ID', 'type': 'text', 'readonly': True},
+                               {'key': 'name', 'label': 'Name', 'type': 'text', 'max_len': 32},
+                               {'key': 'remote', 'label': 'Remote', 'type': 'text', 'max_len': 24},
+                               {'key': 'code', 'label': 'Code', 'type': 'text', 'readonly': True}],
+               'value': c['ir']['buttons']}]
         r = c['rf433']
         rf = [{'key': 'enabled', 'label': 'Enabled', 'type': 'bool', 'value': r['enabled']},
               {'key': 'radio', 'label': 'Radio', 'type': 'select', 'value': r['radio'],
@@ -511,11 +532,19 @@ class FakeGateway(object):
             + [{'key': 'freq_khz', 'label': 'Frequency', 'type': 'number', 'value': r['freq_khz'], 'min': 300000, 'max': 928000, 'unit': 'kHz'},
                {'key': 'repeat', 'label': 'Repeats per send', 'type': 'number', 'value': r['repeat'], 'min': 1, 'max': 30},
                {'key': 'report', 'label': 'Report received codes', 'type': 'bool', 'value': r['report']},
-               {'key': 'codes', 'label': 'Learned codes', 'type': 'list', 'value': r['codes'], 'max_len': 120, 'max_items': 32}]
+               {'key': 'codes', 'label': 'Learned codes', 'type': 'objects', 'item_label': 'code', 'max_items': 32, 'can_add': False,
+                'item_fields': [{'key': 'id', 'label': 'ID', 'type': 'text', 'readonly': True},
+                                {'key': 'name', 'label': 'Name', 'type': 'text', 'max_len': 32},
+                                {'key': 'kind', 'label': 'Kind', 'type': 'select', 'readonly': True,
+                                 'options': [{'value': 'button', 'label': 'Button'}, {'value': 'switch', 'label': 'Switch (on/off pair)'},
+                                             {'value': 'sensor', 'label': 'Sensor'}]},
+                                {'key': 'code', 'label': 'Code', 'type': 'text', 'readonly': True},
+                                {'key': 'hold_s', 'label': 'Hold', 'type': 'number', 'min': 0, 'max': 3600, 'unit': 's'}],
+                'value': r['codes']}]
         return [{'id': 'ir', 'title': 'Infrared', 'fields': ir}, {'id': 'rf433', 'title': '433 MHz', 'fields': rf}]
 
     def _irrf_config_applied(self, sid):
-        if sid in ('ir', 'rf433'):
+        if sid in ('ir', 'rf433') and self._irrf_mine():
             self._irrf_switch(sid, bool(self.config[sid]['enabled']))
 
     def irrf_command(self, ent, action, args):
@@ -561,34 +590,38 @@ class FakeGateway(object):
         return 202, {'ok': True, 'job': job}
 
     def push_gateway(self, what, data):
-        """A gateway event without an entity (ir_received, rf_received: PROTOCOL.md 11.5)."""
+        """An event without an entity and a state (ir_received, rf_received: PROTOCOL.md 11.5): data's
+        keys (module, code, button/sensor) beside seq, what and at."""
         with self.cond:
             self.seq += 1
-            self.events.append({'seq': self.seq, 'what': what, 'data': data, 'at': int(time.time())})
+            self.events.append(dict({'seq': self.seq, 'what': what, 'at': int(time.time())}, **data))
             self.events = self.events[-100:]
             self.cond.notify_all()
 
     def ir_receive(self, protocol='NEC', value='0x20DF10EF', bits=32):
-        data = {'module': 'ir', 'protocol': protocol, 'bits': bits, 'value': value}
+        data = {'module': 'ir', 'code': {'protocol': protocol, 'bits': bits, 'value': value}}
         if protocol == 'NEC' and value.upper() == '0X20DF10EF':
-            data.update({'name': 'TV power', 'entity': 'ir.tv_power'})
+            data['code']['name'] = 'TV power'
+            data['button'] = 'ir.tv_power'
         self.push_gateway('ir_received', data)
 
     def rf_receive(self, code='1:24:9001234:350'):
         """A 433 MHz code: the PIR's turns rf433.pir true for its hold (5 s), the lamp's pair moves its assumed state."""
         p, b, v, u = (code.split(':') + ['350'])[:4]
-        data = {'module': 'rf433', 'protocol': int(p), 'bits': int(b), 'value': int(v), 'pulse': int(u), 'code': code}
+        data = {'module': 'rf433', 'code': {'protocol': p, 'bits': int(b), 'value': v, 'pulse': int(u)}}
         if self.irrf_on['rf433']:
             if v == '9001234':
-                data.update({'name': 'Hall PIR', 'entity': 'rf433.pir'})
+                data['code']['name'] = 'Hall PIR'
+                data['sensor'] = 'rf433.pir'
                 self.push('rf433.pir', 'state', value=True, attrs=dict(self.states['rf433.pir']['attrs'], last_seen=int(time.time())))
                 until = time.time() + 5
                 self.irrf_hold['rf433.pir'] = until
                 threading.Timer(5.0, lambda: self.irrf_hold.get('rf433.pir') == until and 'rf433.pir' in self.states
                                 and self.push('rf433.pir', 'state', value=False)).start()
             elif v in ('5393', '5396'):
-                data.update({'name': 'Floor lamp', 'entity': 'rf433.lamp', 'switch': 'on' if v == '5393' else 'off'})
-                self.push('rf433.lamp', 'state', value=data['switch'])
+                data['code']['name'] = 'Floor lamp'
+                data.update({'switch': 'rf433.lamp', 'switched': 'on' if v == '5393' else 'off'})
+                self.push('rf433.lamp', 'state', value=data['switched'])
         self.push_gateway('rf_received', data)
 
     # -- the Status LED --

@@ -153,6 +153,14 @@ void coreSectionOut(JsonArray secs, const cfg::Section& s) {
   }
 }
 
+// (1.1.0) A module field of type "objects" (PROTOCOL.md 11.5): passed through as the module wrote it;
+// its items are checked by the module's settingsSet().
+bool isObjects(JsonVariantConst fs) {
+  const char* t = fs["type"].as<const char*>();
+  return t && strcmp(t, "objects") == 0 && fs["key"].is<const char*>() &&
+         !(fs["config"].is<bool>() && !fs["config"].as<bool>());
+}
+
 // A module schema FIELD as a cfg::Field (its strings stay in the schema document). False for a
 // field remote configuration leaves out ("config": false, or a type it does not know).
 bool moduleField(JsonObjectConst fs, cfg::Field* f, Opts* opts) {
@@ -194,6 +202,14 @@ void moduleSectionOut(JsonArray secs, Module* m) {
   for (JsonVariantConst fv : fields) {
     cfg::Field f;
     Opts opts;
+    if (isObjects(fv)) {
+      // (1.1.0, PROTOCOL.md 11.5) a collection: the schema's own description, and its value
+      JsonObject o2 = fa.add<JsonObject>();
+      for (JsonPairConst kv : fv.as<JsonObjectConst>())
+        if (strcmp(kv.key().c_str(), "web") != 0 && strcmp(kv.key().c_str(), "config") != 0) o2[kv.key().c_str()] = kv.value();
+      o2["value"] = vd[fv["key"].as<const char*>()];
+      continue;
+    }
     if (!moduleField(fv.as<JsonObjectConst>(), &f, &opts)) continue;
     if (f.type == cfg::Type::Secret) {
       bool set;
@@ -288,7 +304,7 @@ void configSet(JsonObjectConst in, https::Response& r) {
     if (nk < 24) keys[nk++] = key;
     cfg::Field f;
     Opts opts;
-    bool found = false;
+    bool found = false, objects = false;
     if (cs) {
       const cfg::Field* cf = cfg::findField(*cs, key);
       if (cf) { f = *cf; found = true; }
@@ -296,9 +312,20 @@ void configSet(JsonObjectConst in, https::Response& r) {
       for (JsonVariantConst fv : mfields) {
         JsonObjectConst fo = fv.as<JsonObjectConst>();
         const char* k = fo["key"].as<const char*>();
+        if (k && strcmp(k, key) == 0 && isObjects(fv)) {
+          objects = true;
+          int mx = fo["max_items"] | 0;
+          if (!kv.value().is<JsonArrayConst>()) eo[key] = "a list of objects";
+          else if (mx && (int)kv.value().as<JsonArrayConst>().size() > mx) eo[key] = String("at most ") + mx;
+          else
+            for (JsonVariantConst it : kv.value().as<JsonArrayConst>())
+              if (!it.is<JsonObjectConst>()) { eo[key] = "a list of objects"; break; }
+          break;
+        }
         if (k && strcmp(k, key) == 0 && moduleField(fo, &f, &opts)) { found = true; break; }
       }
     }
+    if (!found && objects) continue;
     if (!found) { eo[key] = "unknown setting"; continue; }
     char why[72];
     const Opts* o = strcmp(key, "tx_power") == 0 && cs ? &tx : (m && f.type == cfg::Type::Select ? &opts : nullptr);
@@ -333,7 +360,12 @@ void configSet(JsonObjectConst in, https::Response& r) {
   }
   if (st == 400) {
     const char* key = cfg::errorKey(sid, err.c_str(), keys, nk);
-    sectionError(r, 400, key ? key : (nk ? keys[0] : "values"), err.c_str());
+    const char* why = err.c_str();
+    // (1.1.0) "ac_units: item 2: ..." -> errors.ac_units = "item 2: ..." (PROTOCOL.md 11.5)
+    size_t kl = key ? strlen(key) : 0;
+    if (key && strncmp(why, key, kl) == 0 && why[kl] == ':' && why[kl + 1] == ' ' && strncmp(why + kl + 2, "item ", 5) == 0)
+      why += kl + 2;
+    sectionError(r, 400, key ? key : (nk ? keys[0] : "values"), why);
     return;
   }
   if (st) { https::error(r, st, err.c_str()); return; }

@@ -1,7 +1,7 @@
 // ZIGMon ESP32 Gateway - the logic of the ir and rf433 modules (firmware 1.1.0), without hardware or
 // libraries: the climate state machine and its NVS record (PROTOCOL.md 11.2), the settings checks,
 // the binary_sensor hold, matching a received 433 MHz code to a button, an on/off pair or a
-// sensor, the repeat filter, and the text lines of the /config lists. Portable, unit-tested
+// sensor, the repeat filter, and the one-line text forms of units, buttons and codes (CLI). Portable, unit-tested
 // (esp32/tests/test_irrf.cpp).
 #pragma once
 
@@ -148,7 +148,7 @@ Hit match(const RfEntry* e, size_t n, const RfCode& rx, size_t* index);
 // values that differ in at most 4 bits (most sockets flip one or two bits, some a nibble).
 bool looksLikePair(const RfCode& a, const RfCode& b);
 
-// ---- ids and the /config lists ---------------------------------------------------------------------------
+// ---- ids and the text lines (the CLI: `rf433 add`, `ir info`) ---------
 // An entity id part from a name: lower case, [a-z0-9_], at most 16; "item" when nothing is left.
 void makeId(const char* name, char out[ID_LEN]);
 

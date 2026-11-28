@@ -96,6 +96,8 @@ class Ir : public Module {
   const char* name() const override { return "Infrared"; }
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "remote"; }
+  bool enabled() const override { return set_.enabled; }
+  const char* description() const override { return "Air conditioners and remotes: sends and learns IR codes"; }
 
   void begin() override {
     g_self = this;
@@ -264,15 +266,51 @@ class Ir : public Module {
     k["min"] = 30; k["max"] = 56; k["unit"] = "kHz";
     fieldOut(f, "report", "Report received codes", "bool",
              "Every code the receiver decodes becomes an ir_received event for ZIGMon's rules.");
-    JsonObject au = fieldOut(f, "ac_units", "AC units", "list",
-                             "One per line: id | name | PROTOCOL | model (e.g. \"living | Living room | GREE | 1\"); "
-                             "the id may be left empty. PROTOCOL as IRremoteESP8266 names it.");
-    au["max"] = 120; au["max_items"] = (int)MAX_UNITS; au["web"] = false;
-    JsonObject bt = fieldOut(f, "buttons", "Learned buttons", "list",
-                             "One per line: id | name | remote | code, code as NEC:32:0x20DF10EF, GREE:state:<hex>, "
-                             "or raw:38:9000,4500,... A learned raw code shows as raw:38:#97: keep it as it is to keep "
-                             "the code. Leave a line out to delete that button.");
-    bt["max"] = 640; bt["max_items"] = (int)MAX_BUTTONS; bt["web"] = false;
+    // (1.1.0, PROTOCOL.md 11.5) the collections as "objects" fields, for ZIGMon's remote configuration
+    // (the web UI edits them one at a time through its own calls)
+    JsonObject au = fieldOut(f, "ac_units", "AC units", "objects",
+                             "Each AC unit is a thermostat (climate entity). The brand is the protocol its remote uses.");
+    au["item_label"] = "AC unit"; au["max_items"] = (int)MAX_UNITS; au["can_add"] = true; au["web"] = false;
+    JsonArray ai = au["item_fields"].to<JsonArray>();
+    JsonObject x = ai.add<JsonObject>();
+    x["key"] = "id"; x["label"] = "ID"; x["type"] = "text"; x["readonly"] = true;
+    x = ai.add<JsonObject>();
+    x["key"] = "name"; x["label"] = "Name"; x["type"] = "text"; x["max_len"] = (int)NAME_LEN - 1;
+    x = ai.add<JsonObject>();
+    x["key"] = "brand"; x["label"] = "Brand / protocol"; x["type"] = "select";
+    JsonArray bo = x["options"].to<JsonArray>();
+#if GW_WITH_IR
+    for (int t = 1; t <= (int)kLastDecodeType; t++)
+      if (IRac::isProtocolSupported((decode_type_t)t)) {
+        String nm = typeToString((decode_type_t)t);
+        JsonObject o = bo.add<JsonObject>();
+        o["value"] = nm;
+        nm.replace("_", " ");
+        o["label"] = nm;
+      }
+#else
+    (void)bo;
+#endif
+    x = ai.add<JsonObject>();
+    x["key"] = "model"; x["label"] = "Model"; x["type"] = "number"; x["min"] = -1; x["max"] = 99; x["default"] = -1;
+    x["help"] = "-1 = the protocol's default; else the number of the library's model list";
+    x = ai.add<JsonObject>();
+    x["key"] = "min"; x["label"] = "Min"; x["type"] = "number"; x["min"] = 10; x["max"] = 30; x["default"] = 16; x["unit"] = "°C";
+    x = ai.add<JsonObject>();
+    x["key"] = "max"; x["label"] = "Max"; x["type"] = "number"; x["min"] = 16; x["max"] = 35; x["default"] = 30; x["unit"] = "°C";
+    JsonObject bt = fieldOut(f, "buttons", "Learned buttons", "objects",
+                             "Buttons learned from remotes on the gateway (Infrared page, Learn): rename, regroup or remove them here.");
+    bt["item_label"] = "button"; bt["max_items"] = (int)MAX_BUTTONS; bt["can_add"] = false; bt["web"] = false;
+    JsonArray bi = bt["item_fields"].to<JsonArray>();
+    x = bi.add<JsonObject>();
+    x["key"] = "id"; x["label"] = "ID"; x["type"] = "text"; x["readonly"] = true;
+    x = bi.add<JsonObject>();
+    x["key"] = "name"; x["label"] = "Name"; x["type"] = "text"; x["max_len"] = (int)NAME_LEN - 1;
+    x = bi.add<JsonObject>();
+    x["key"] = "remote"; x["label"] = "Remote"; x["type"] = "text"; x["max_len"] = (int)GROUP_LEN - 1;
+    x["help"] = "The group it shows in (e.g. Living room TV); empty = none";
+    x = bi.add<JsonObject>();
+    x["key"] = "code"; x["label"] = "Code"; x["type"] = "text"; x["readonly"] = true;
   }
 
   void settingsGet(JsonObject v) override {
@@ -281,18 +319,34 @@ class Ir : public Module {
     v["recv_pin"] = set_.rxPin;
     v["carrier"] = set_.khz;
     v["report"] = set_.report;
-    char line[200];
     JsonArray au = v["ac_units"].to<JsonArray>();
+    auto unitOut = [&](const AcUnit& u) {
+      JsonObject o = au.add<JsonObject>();
+      o["id"] = u.id;
+      o["name"] = u.name;
+      o["brand"] = u.proto;
+      o["model"] = u.model;
+      o["min"] = u.tMin;
+      o["max"] = u.tMax;
+    };
     if (set_.enabled) {
-      for (size_t i = 0; i < nUnits_; i++) { unitLine(units_[i], line, sizeof line); au.add(line); }
+      for (size_t i = 0; i < nUnits_; i++) unitOut(units_[i]);
     } else {
       AcUnit tmp[MAX_UNITS];
       size_t n = loadUnits(tmp);
-      for (size_t i = 0; i < n; i++) { unitLine(tmp[i], line, sizeof line); au.add(line); }
+      for (size_t i = 0; i < n; i++) unitOut(tmp[i]);
     }
     JsonArray bl = v["buttons"].to<JsonArray>();
     withButtons([&](IrButton* b, size_t n) {
-      for (size_t i = 0; i < n; i++) { buttonLine(b[i], line, sizeof line); bl.add(line); }
+      char code[128];
+      for (size_t i = 0; i < n; i++) {
+        JsonObject o = bl.add<JsonObject>();
+        o["id"] = b[i].id;
+        o["name"] = b[i].name;
+        o["remote"] = b[i].remote;
+        buttonCode(b[i].code, code, sizeof code);
+        o["code"] = code;
+      }
     });
     v["learning"] = learning_;
 #if GW_WITH_IR
@@ -337,8 +391,8 @@ class Ir : public Module {
       if ((why = pins::problem(s.rxPin, true, MOD, buf, sizeof buf))) { err = String("recv_pin: ") + why; return false; }
     }
     // The lists (ZIGMon's remote configuration; the web UI edits them one item at a time).
-    if (!in["ac_units"].isNull() && !unitsFromLines(in["ac_units"].as<JsonArrayConst>(), err)) return false;
-    if (!in["buttons"].isNull() && !buttonsFromLines(in["buttons"].as<JsonArrayConst>(), err)) return false;
+    if (!in["ac_units"].isNull() && !unitsFromObjects(in["ac_units"].as<JsonArrayConst>(), err)) return false;
+    if (!in["buttons"].isNull() && !buttonsFromObjects(in["buttons"].as<JsonArrayConst>(), err)) return false;
     bool was = set_.enabled;
     set_ = s;
     saveCfg();
@@ -807,16 +861,17 @@ class Ir : public Module {
     if (set_.report && fresh) {
       JsonDocument d(jsonAlloc());
       d["module"] = MOD;
-      d["protocol"] = c.code.kind == K_RAW || c.code.kind == K_NONE ? "UNKNOWN" : c.code.proto;
-      d["bits"] = c.code.kind == K_PROTO || c.code.kind == K_STATE ? c.code.bits : 0;
+      JsonObject co = d["code"].to<JsonObject>();
+      co["protocol"] = c.code.kind == K_RAW || c.code.kind == K_NONE ? "UNKNOWN" : c.code.proto;
+      co["bits"] = c.code.kind == K_PROTO || c.code.kind == K_STATE ? c.code.bits : 0;
       char v[24];
       if (c.code.kind == K_PROTO) snprintf(v, sizeof v, "0x%llX", (unsigned long long)c.code.value);
       else snprintf(v, sizeof v, "0x%08lX", (unsigned long)c.hash);
-      d["value"] = v;
+      co["value"] = v;
       if (c.match[0]) {
-        d["name"] = c.match;
+        co["name"] = c.match;
         char eid[24];
-        d["entity"] = entId(c.matchId, eid);
+        d["button"] = entId(c.matchId, eid);
       }
       String json;
       serializeJson(d, json);
@@ -1157,10 +1212,32 @@ class Ir : public Module {
     return 200;
   }
 
-  // The "ac_units" list of /config: the whole list, replacing the units (states kept by id).
-  bool unitsFromLines(JsonArrayConst lines, String& err) {
-    if (lines.isNull()) { err = "ac_units: a list"; return false; }
-    if (lines.size() > MAX_UNITS) { err = "ac_units: at most 6"; return false; }
+  // A code as /config shows it (read-only): short, so a long AC state reads as its protocol and size.
+  static void buttonCode(const IrCode& c, char* out, size_t cap) {
+    if (c.kind == K_STATE && c.len > 24) snprintf(out, cap, "%s:state:%u bytes", c.proto, (unsigned)c.len);
+    else codeText(c, out, cap);
+  }
+
+  static bool itemText(JsonVariantConst v, size_t cap, bool required, char* out, String& why) {
+    if (v.isNull()) {
+      if (required) { why = "required"; return false; }
+      out[0] = 0;
+      return true;
+    }
+    const char* t = v.as<const char*>();
+    if (!v.is<const char*>() || strlen(t) >= cap || (*t && !isCleanText(t, cap - 1)) || (required && !*t)) {
+      why = String(required ? "1-" : "0-") + (unsigned)(cap - 1) + " characters";
+      return false;
+    }
+    copyStr(out, cap, t);
+    return true;
+  }
+
+  // The "ac_units" objects of /config (PROTOCOL.md 11.5): the whole list in its new order; an item
+  // with an id is that unit (its climate state kept), one without is new.
+  bool unitsFromObjects(JsonArrayConst items, String& err) {
+    if (items.isNull()) { err = "ac_units: a list of objects"; return false; }
+    if (items.size() > MAX_UNITS) { err = "ac_units: at most 6"; return false; }
     AcUnit nu[MAX_UNITS];
     climate::State ns[MAX_UNITS];
     size_t n = 0;
@@ -1170,19 +1247,51 @@ class Ir : public Module {
     climate::State cs[MAX_UNITS];
     for (size_t i = 0; i < MAX_UNITS; i++) cs[i] = set_.enabled ? cst_[i] : climate::defaults();
     if (!set_.enabled) loadStatesInto(cur, nc, cs);
-    for (JsonVariantConst v : lines) {
-      const char* why = nullptr;
-      if (!v.is<const char*>() || !parseUnitLine(v.as<const char*>(), &nu[n], &why)) {
-        err = String("ac_units: ") + (why ? why : "text lines");
-        return false;
+    for (JsonVariantConst v : items) {
+      String why, pre = String("ac_units: item ") + (unsigned)(n + 1) + ": ";
+      AcUnit& u = nu[n];
+      memset(&u, 0, sizeof u);
+      if (!v.is<JsonObjectConst>()) { err = pre + "an object"; return false; }
+      const char* id = v["id"] | "";
+      int k = -1;
+      if (*id) {
+        for (size_t i = 0; i < nc; i++)
+          if (strcmp(cur[i].id, id) == 0) k = (int)i;
+        if (k < 0) { err = pre + "unknown id (a new unit has none)"; return false; }
       }
-      if (!protoSupported(nu[n].proto)) { err = String("ac_units: ") + nu[n].proto + " is not an AC protocol IRremoteESP8266 can send"; return false; }
-      for (size_t k = 0; k < n; k++)
-        if (strcmp(nu[k].id, nu[n].id) == 0) { err = String("ac_units: id ") + nu[n].id + " twice"; return false; }
-      if (buttonIdTaken(nu[n].id)) { err = String("ac_units: id ") + nu[n].id + " is a button's"; return false; }
-      ns[n] = climate::defaults();
-      for (size_t k = 0; k < nc; k++)
-        if (strcmp(cur[k].id, nu[n].id) == 0) { ns[n] = cs[k]; break; }
+      if (!itemText(v["name"], NAME_LEN, true, u.name, why)) { err = pre + "name: " + why; return false; }
+      const char* brand = v["brand"] | "";
+      if (!*brand && k >= 0) brand = cur[k].proto;
+      if (!protoSupported(brand)) { err = pre + "brand: not an AC protocol IRremoteESP8266 can send"; return false; }
+      copyStr(u.proto, sizeof u.proto, brand);
+      long m = k >= 0 ? cur[k].model : -1, lo = k >= 0 ? cur[k].tMin : climate::T_MIN, hi = k >= 0 ? cur[k].tMax : climate::T_MAX;
+      if (!v["model"].isNull() && (!jsonLong(v["model"], &m) || m < -1 || m > 99)) { err = pre + "model: -1 to 99"; return false; }
+      if (!v["min"].isNull() && (!jsonLong(v["min"], &lo) || lo < 10 || lo > 30)) { err = pre + "min: 10 to 30 °C"; return false; }
+      if (!v["max"].isNull() && (!jsonLong(v["max"], &hi) || hi < 16 || hi > 35)) { err = pre + "max: 16 to 35 °C"; return false; }
+      if (hi <= lo) { err = pre + "max: above min"; return false; }
+      u.model = (int16_t)m;
+      u.tMin = (int8_t)lo;
+      u.tMax = (int8_t)hi;
+      if (k >= 0) {
+        copyStr(u.id, sizeof u.id, cur[k].id);
+        ns[n] = cs[k];
+      } else {
+        makeId(u.name, u.id);
+        char base[ID_LEN];
+        copyStr(base, sizeof base, u.id);
+        for (int d = 2; d < 100; d++) {
+          bool taken = buttonIdTaken(u.id);
+          for (size_t i = 0; i < nc && !taken; i++) taken = strcmp(cur[i].id, u.id) == 0;
+          for (size_t i = 0; i < n && !taken; i++) taken = strcmp(nu[i].id, u.id) == 0;
+          if (!taken) break;
+          snprintf(u.id, sizeof u.id, "%.12s_%d", base, d);
+        }
+        ns[n] = climate::defaults();
+      }
+      for (size_t i = 0; i < n; i++)
+        if (strcmp(nu[i].id, u.id) == 0) { err = pre + "the same unit twice"; return false; }
+      if (ns[n].target < u.tMin) ns[n].target = u.tMin;
+      if (ns[n].target > u.tMax) ns[n].target = u.tMax;
       n++;
     }
     if (set_.enabled) emitAll("removed");
@@ -1210,10 +1319,11 @@ class Ir : public Module {
     return taken;
   }
 
-  // The "buttons" list of /config: renames, regroups, deletes and codes typed in.
-  bool buttonsFromLines(JsonArrayConst lines, String& err) {
-    if (lines.isNull()) { err = "buttons: a list"; return false; }
-    if (lines.size() > MAX_BUTTONS) { err = "buttons: at most 40"; return false; }
+  // The "buttons" objects of /config (can_add false): rename, regroup, reorder, remove. Each item
+  // names a learned button by its id; its code stays as learned.
+  bool buttonsFromObjects(JsonArrayConst items, String& err) {
+    if (items.isNull()) { err = "buttons: a list of objects"; return false; }
+    if (items.size() > MAX_BUTTONS) { err = "buttons: at most 40"; return false; }
     IrButton* cur = (IrButton*)bigAlloc(sizeof(IrButton) * MAX_BUTTONS);
     IrButton* nb = (IrButton*)bigAlloc(sizeof(IrButton) * MAX_BUTTONS);
     if (!cur || !nb) { bigFree(cur); bigFree(nb); err = "no memory"; return false; }
@@ -1221,38 +1331,26 @@ class Ir : public Module {
     if (set_.enabled) { memcpy(cur, btn_, sizeof(IrButton) * nBtn_); nc = nBtn_; }
     else loadButtons(cur, &nc);
     bool ok = true;
-    for (JsonVariantConst v : lines) {
-      const char* why = nullptr;
-      bool keep = false;
-      if (!v.is<const char*>() || !parseButtonLine(v.as<const char*>(), &nb[n], &keep, &why)) {
-        err = String("buttons: ") + (why ? why : "text lines");
-        ok = false;
-        break;
-      }
-      if (keep) {
-        size_t k = 0;
-        while (k < nc && strcmp(cur[k].id, nb[n].id) != 0) k++;
-        if (k == nc) { err = String("buttons: ") + nb[n].id + ": a learned code can only be kept, not typed as #"; ok = false; break; }
-        nb[n].code = cur[k].code;
-        nb[n].repeat = cur[k].repeat;
-      } else if (nb[n].code.kind != K_RAW && !protoKnown(nb[n].code.proto)) {
-        err = String("buttons: ") + nb[n].code.proto + " is not a protocol IRremoteESP8266 knows";
-        ok = false;
-        break;
-      }
-      for (size_t k = 0; ok && k < n; k++)
-        if (strcmp(nb[k].id, nb[n].id) == 0) { err = String("buttons: id ") + nb[n].id + " twice"; ok = false; }
-      if (ok && unitIdTaken(nb[n].id)) { err = String("buttons: id ") + nb[n].id + " is an AC unit's"; ok = false; }
+    for (JsonVariantConst v : items) {
+      String why, pre = String("buttons: item ") + (unsigned)(n + 1) + ": ";
+      const char* id = v["id"] | "";
+      size_t k = 0;
+      while (k < nc && strcmp(cur[k].id, id) != 0) k++;
+      if (!v.is<JsonObjectConst>() || k == nc) { err = pre + "not a learned button (new ones come from learning)"; ok = false; break; }
+      for (size_t i = 0; ok && i < n; i++)
+        if (strcmp(nb[i].id, id) == 0) { err = pre + "the same button twice"; ok = false; }
       if (!ok) break;
+      nb[n] = cur[k];
+      if (!v["name"].isNull() && !itemText(v["name"], NAME_LEN, true, nb[n].name, why)) { err = pre + "name: " + why; ok = false; break; }
+      if (!v["remote"].isNull() && !itemText(v["remote"], GROUP_LEN, false, nb[n].remote, why)) { err = pre + "remote: " + why; ok = false; break; }
       n++;
     }
     if (ok) {
-      if (set_.enabled) {
+      if (set_.enabled)
         for (size_t i = 0; i < nBtn_; i++) {
           char eid[24];
           events::emitEntity(entId(btn_[i].id, eid), "removed");
         }
-      }
       ok = saveButtons(nb, n, err);
       if (ok && set_.enabled) {
         memcpy(btn_, nb, sizeof(IrButton) * n);
@@ -1277,14 +1375,6 @@ class Ir : public Module {
     for (size_t i = 0; i < n; i++)
       if (strcmp(tmp[i].id, id) == 0) return true;
     return false;
-  }
-
-  static bool protoKnown(const char* p) {
-#if GW_WITH_IR
-    return strToDecodeType(p) != decode_type_t::UNKNOWN;
-#else
-    return protoNameOk(p);
-#endif
   }
 
   // ---- NVS ----------------------------------------------------------------------------------------------------

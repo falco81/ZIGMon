@@ -84,6 +84,10 @@ class Rf : public Module {
   const char* name() const override { return "433 MHz"; }
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "radio"; }
+  bool enabled() const override { return set_.enabled; }
+  const char* description() const override {
+    return "Remote sockets, doorbells and sensors on 433 MHz: sends and learns codes";
+  }
 
   void begin() override {
     set_ = rfDefaults();
@@ -202,10 +206,27 @@ class Rf : public Module {
                              "rc-switch sends each code this many times (most sockets want 5-10).");
     rp["min"] = 1; rp["max"] = 30;
     fieldOut(f, "report", "Report received codes", "bool", "Every new code received becomes an rf_received event.");
-    JsonObject cl = fieldOut(f, "codes", "Learned codes", "list",
-                             "One per line: id | name | button | CODE, id | name | switch | ON | OFF, or "
-                             "id | name | sensor | CODE | hold s. CODE is protocol:bits:value[:pulse], e.g. 1:24:5393:350.");
-    cl["max"] = 120; cl["max_items"] = (int)MAX_ENTRIES; cl["web"] = false;
+    // (1.1.0, PROTOCOL.md 11.5) the learned codes as an "objects" field: new ones come from learning
+    JsonObject cl = fieldOut(f, "codes", "Learned codes", "objects",
+                             "Codes learned on the gateway (433 MHz page, Learn): a button, a switch (an on/off pair) "
+                             "or a sensor (true for its hold time after the code). Rename, set the hold or remove them here.");
+    cl["item_label"] = "code"; cl["max_items"] = (int)MAX_ENTRIES; cl["can_add"] = false; cl["web"] = false;
+    JsonArray it = cl["item_fields"].to<JsonArray>();
+    JsonObject x = it.add<JsonObject>();
+    x["key"] = "id"; x["label"] = "ID"; x["type"] = "text"; x["readonly"] = true;
+    x = it.add<JsonObject>();
+    x["key"] = "name"; x["label"] = "Name"; x["type"] = "text"; x["max_len"] = (int)NAME_LEN - 1;
+    x = it.add<JsonObject>();
+    x["key"] = "kind"; x["label"] = "Kind"; x["type"] = "select"; x["readonly"] = true;
+    JsonArray ko = x["options"].to<JsonArray>();
+    optionOut(ko, "button", "Button");
+    optionOut(ko, "switch", "Switch (on/off pair)");
+    optionOut(ko, "sensor", "Sensor");
+    x = it.add<JsonObject>();
+    x["key"] = "code"; x["label"] = "Code"; x["type"] = "text"; x["readonly"] = true;
+    x = it.add<JsonObject>();
+    x["key"] = "hold_s"; x["label"] = "Hold"; x["type"] = "number"; x["min"] = 0; x["max"] = (int)HOLD_MAX_S; x["unit"] = "s";
+    x["help"] = "A sensor: true this long after its code (0 for a button or a switch)";
   }
 
   void settingsGet(JsonObject v) override {
@@ -223,9 +244,23 @@ class Rf : public Module {
     v["repeat"] = set_.repeat;
     v["report"] = set_.report;
     JsonArray cl = v["codes"].to<JsonArray>();
-    char line[160];
     withEntries([&](RfEntry* e, size_t n) {
-      for (size_t i = 0; i < n; i++) { rfLine(e[i], line, sizeof line); cl.add(line); }
+      char a[24], b[24], code[52];
+      for (size_t i = 0; i < n; i++) {
+        JsonObject o = cl.add<JsonObject>();
+        o["id"] = e[i].id;
+        o["name"] = e[i].name;
+        o["kind"] = rfKindName(e[i].kind);
+        rfText(e[i].on, a, sizeof a);
+        if (e[i].kind == RK_SWITCH) {
+          rfText(e[i].off, b, sizeof b);
+          snprintf(code, sizeof code, "%s / %s", a, b);
+          o["code"] = code;
+        } else {
+          o["code"] = a;
+        }
+        o["hold_s"] = e[i].kind == RK_SENSOR ? e[i].holdS : 0;
+      }
     });
     v["learning"] = learning_;
     v["radio_ok"] = set_.enabled && radioUp_;
@@ -277,7 +312,7 @@ class Rf : public Module {
     if (s.enabled) { err = "enabled: this firmware was built without rc-switch (GW_WITH_RF433 0)"; return false; }
 #endif
     if (s.enabled && !pinsFree(s, err)) return false;
-    if (!in["codes"].isNull() && !entriesFromLines(in["codes"].as<JsonArrayConst>(), err)) return false;
+    if (!in["codes"].isNull() && !entriesFromObjects(in["codes"].as<JsonArrayConst>(), err)) return false;
     bool was = set_.enabled;
     bool radioChanged = memcmp(&s, &set_, sizeof s) != 0;
     set_ = s;
@@ -721,17 +756,22 @@ class Rf : public Module {
     if (set_.report) {
       JsonDocument d(jsonAlloc());
       d["module"] = MOD;
-      d["protocol"] = c.proto;
-      d["bits"] = c.bits;
-      d["value"] = c.value;
-      d["pulse"] = c.pulse;
+      JsonObject co = d["code"].to<JsonObject>();
       char t[24];
-      rfText(c, t, sizeof t);
-      d["code"] = t;
+      snprintf(t, sizeof t, "%u", (unsigned)c.proto);
+      co["protocol"] = t;
+      co["bits"] = c.bits;
+      snprintf(t, sizeof t, "%lu", (unsigned long)c.value);
+      co["value"] = t;
+      co["pulse"] = c.pulse;
       if (hit != H_NONE) {
-        d["name"] = ent_[i].name;
-        d["entity"] = eid;
-        if (hit == H_ON || hit == H_OFF) d["switch"] = hit == H_ON ? "on" : "off";
+        co["name"] = ent_[i].name;
+        if (hit == H_SENSOR) d["sensor"] = eid;
+        else if (hit == H_BUTTON) d["button"] = eid;
+        else {
+          d["switch"] = eid;                       // additive: its own remote switched it
+          d["switched"] = hit == H_ON ? "on" : "off";
+        }
       }
       String json;
       serializeJson(d, json);
@@ -947,27 +987,42 @@ class Rf : public Module {
     return 200;
   }
 
-  // The "codes" list of /config: the whole list.
-  bool entriesFromLines(JsonArrayConst lines, String& err) {
-    if (lines.isNull()) { err = "codes: a list"; return false; }
-    if (lines.size() > MAX_ENTRIES) { err = "codes: at most 32"; return false; }
+  // The "codes" objects of /config (can_add false): rename, change a sensor's hold, reorder, remove.
+  // Each item names a learned code by its id; the codes stay as learned.
+  bool entriesFromObjects(JsonArrayConst items, String& err) {
+    if (items.isNull()) { err = "codes: a list of objects"; return false; }
+    if (items.size() > MAX_ENTRIES) { err = "codes: at most 32"; return false; }
+    RfEntry* cur = (RfEntry*)bigAlloc(sizeof(RfEntry) * MAX_ENTRIES);
     RfEntry* ne = (RfEntry*)bigAlloc(sizeof(RfEntry) * MAX_ENTRIES);
-    if (!ne) { err = "no memory"; return false; }
-    size_t n = 0;
+    if (!cur || !ne) { bigFree(cur); bigFree(ne); err = "no memory"; return false; }
+    size_t nc = 0, n = 0;
+    if (set_.enabled && ent_) { memcpy(cur, ent_, sizeof(RfEntry) * nEnt_); nc = nEnt_; }
+    else nc = loadEntries(cur);
     bool ok = true;
-    for (JsonVariantConst v : lines) {
-      const char* why = nullptr;
-      if (!v.is<const char*>() || !parseRfLine(v.as<const char*>(), &ne[n], &why)) {
-        err = String("codes: ") + (why ? why : "text lines");
-        ok = false;
-        break;
-      }
-      for (size_t k = 0; ok && k < n; k++) {
-        if (strcmp(ne[k].id, ne[n].id) == 0) { err = String("codes: id ") + ne[n].id + " twice"; ok = false; }
-        else if (rfSame(ne[k].on, ne[n].on) || (ne[k].kind == RK_SWITCH && rfSame(ne[k].off, ne[n].on)))
-          { err = String("codes: ") + ne[n].name + " has the code of " + ne[k].name; ok = false; }
-      }
+    for (JsonVariantConst v : items) {
+      String pre = String("codes: item ") + (unsigned)(n + 1) + ": ";
+      const char* id = v["id"] | "";
+      size_t k = 0;
+      while (k < nc && strcmp(cur[k].id, id) != 0) k++;
+      if (!v.is<JsonObjectConst>() || k == nc) { err = pre + "not a learned code (new ones come from learning)"; ok = false; break; }
+      for (size_t i = 0; ok && i < n; i++)
+        if (strcmp(ne[i].id, id) == 0) { err = pre + "the same code twice"; ok = false; }
       if (!ok) break;
+      ne[n] = cur[k];
+      if (!v["name"].isNull()) {
+        const char* nm = v["name"].as<const char*>();
+        if (!v["name"].is<const char*>() || !*nm || strlen(nm) >= NAME_LEN || !isCleanText(nm, NAME_LEN - 1)) {
+          err = pre + "name: 1-32 characters";
+          ok = false;
+          break;
+        }
+        copyStr(ne[n].name, sizeof ne[n].name, nm);
+      }
+      if (ne[n].kind == RK_SENSOR && !v["hold_s"].isNull()) {
+        long h;
+        if (!jsonLong(v["hold_s"], &h) || h < 1 || h > HOLD_MAX_S) { err = pre + "hold_s: 1 to 3600 s"; ok = false; break; }
+        ne[n].holdS = (uint16_t)h;
+      }
       n++;
     }
     if (ok) ok = saveEntries(ne, n, err);
@@ -991,6 +1046,7 @@ class Rf : public Module {
       emitAll("added");
       deb_.changed();
     }
+    bigFree(cur);
     bigFree(ne);
     return ok;
   }

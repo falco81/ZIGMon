@@ -509,7 +509,7 @@ def ir_api(p, body):
             {'key': 'recv_pin', 'label': 'Receive GPIO', 'type': 'number', 'min': -1, 'max': 48},
             {'key': 'carrier', 'label': 'Carrier', 'type': 'number', 'min': 30, 'max': 56, 'unit': 'kHz'},
             {'key': 'report', 'label': 'Report received codes', 'type': 'bool'},
-            {'key': 'ac_units', 'label': 'AC units', 'type': 'list', 'web': False}, {'key': 'buttons', 'label': 'Learned buttons', 'type': 'list', 'web': False}]},
+            {'key': 'ac_units', 'label': 'AC units', 'type': 'objects', 'web': False}, {'key': 'buttons', 'label': 'Learned buttons', 'type': 'objects', 'web': False}]},
             'settings': settings, 'items': ir_items(), 'entities': ir_entities(), 'states': ir_states(), 'discover': {}}
     if p == '/m/ir/settings':
         for k in ('enabled', 'send_pin', 'recv_pin', 'carrier', 'report'):
@@ -592,7 +592,7 @@ def rf_api(p, body):
         settings = {k: RF[k] for k in ('enabled', 'radio', 'sck', 'miso', 'mosi', 'csn', 'gdo0', 'gdo2', 'tx_pin', 'rx_pin', 'freq_khz', 'repeat', 'report', 'learning')}
         settings.update({'library': True, 'radio_ok': RF['enabled'], 'radio_problem': '', 'codes': []})
         return 200, {'ok': True, 'module': RF_MOD, 'schema': {'settings': [{'key': 'enabled', 'label': 'Enabled', 'type': 'bool'},
-                                                                          {'key': 'codes', 'label': 'Learned codes', 'type': 'list', 'web': False}]},
+                                                                          {'key': 'codes', 'label': 'Learned codes', 'type': 'objects', 'web': False}]},
                      'settings': settings, 'items': RF_ITEMS if RF['enabled'] else [], 'entities': rf_entities(), 'states': rf_states(), 'discover': {}}
     if p == '/m/rf433/x/pins':
         return 200, {'ok': True, 'pins': irrf_pins()}
