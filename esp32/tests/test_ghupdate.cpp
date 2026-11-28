@@ -1,0 +1,222 @@
+// Native tests of updates from GitHub (1.1.0): Ed25519 verification against OpenSSL signatures
+// (and RFC 8032), SHA-512, firmware.json parsing, the source URL, versions and the chip check.
+// Run by esp32/tests/run.sh.
+#include <stdio.h>
+#include <string.h>
+
+#include <string>
+
+#include "../ZigmonGateway/core_ed25519.h"
+#include "../ZigmonGateway/core_ghlogic.h"
+#include "vectors_ed25519.h"
+
+using namespace gw;
+
+static int g_fail = 0, g_pass = 0;
+#define CHECK(cond)                                                          \
+  do {                                                                       \
+    if (cond) g_pass++;                                                      \
+    else { g_fail++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } \
+  } while (0)
+#define CHECK_STR(a, b)                                                                   \
+  do {                                                                                    \
+    std::string _a = (a) ? (a) : "(null)", _b = (b);                                      \
+    if (_a == _b) g_pass++;                                                               \
+    else { g_fail++; printf("  FAIL %s:%d: %s\n    got  %s\n    want %s\n", __FILE__, __LINE__, #a, _a.c_str(), _b.c_str()); } \
+  } while (0)
+
+static void testSha512() {
+  printf("SHA-512\n");
+  uint8_t out[64];
+  for (const EdVec& v : VEC) {
+    ed25519::Sha512 s;
+    ed25519::sha512Begin(&s);
+    ed25519::sha512Update(&s, (const uint8_t*)v.msg, v.len);
+    ed25519::sha512Finish(&s, out);
+    CHECK(memcmp(out, v.sha512, 64) == 0);
+    // in pieces of odd sizes: the same
+    ed25519::sha512Begin(&s);
+    for (size_t i = 0; i < v.len;) {
+      size_t k = (i % 7) + 1;
+      if (k > v.len - i) k = v.len - i;
+      ed25519::sha512Update(&s, (const uint8_t*)v.msg + i, k);
+      i += k;
+    }
+    ed25519::sha512Finish(&s, out);
+    CHECK(memcmp(out, v.sha512, 64) == 0);
+  }
+  ed25519::Sha512 s;
+  ed25519::sha512Begin(&s);
+  ed25519::sha512Finish(&s, out);
+  CHECK(memcmp(out, SHA512_EMPTY, 64) == 0);
+}
+
+static void testEd25519() {
+  printf("Ed25519: OpenSSL's signatures, tampered messages and signatures, RFC 8032\n");
+  CHECK(ed25519::verify(RFC1_SIG, RFC1_PUB, nullptr, 0));
+  for (const EdVec& v : VEC) {
+    const uint8_t* m = (const uint8_t*)v.msg;
+    CHECK(ed25519::verify(v.sig, VEC_PUB, m, v.len));
+    // the wrong key: the release key did not sign these
+    CHECK(!ed25519::verify(v.sig, gh::RELEASE_KEY, m, v.len));
+    // a message one bit off, one byte shorter, one byte longer
+    std::string t(v.msg, v.len);
+    t[v.len / 2] ^= 0x01;
+    CHECK(!ed25519::verify(v.sig, VEC_PUB, (const uint8_t*)t.data(), t.size()));
+    CHECK(!ed25519::verify(v.sig, VEC_PUB, m, v.len - 1));
+    std::string longer(v.msg, v.len);
+    longer += ' ';
+    CHECK(!ed25519::verify(v.sig, VEC_PUB, (const uint8_t*)longer.data(), longer.size()));
+    // each half of the signature tampered with
+    for (int at : {0, 17, 31, 32, 50, 63}) {
+      uint8_t sig[64];
+      memcpy(sig, v.sig, 64);
+      sig[at] ^= 0x40;
+      CHECK(!ed25519::verify(sig, VEC_PUB, m, v.len));
+    }
+    // s + L (the same point, a non-canonical scalar): refused, as OpenSSL and RFC 8032 do
+    {
+      static const uint8_t L[32] = {0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7,
+                                    0xa2, 0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10};
+      uint8_t sig[64];
+      memcpy(sig, v.sig, 64);
+      unsigned carry = 0;
+      for (int i = 0; i < 32; i++) {
+        unsigned x = sig[32 + i] + L[i] + carry;
+        sig[32 + i] = (uint8_t)x;
+        carry = x >> 8;
+      }
+      CHECK(!ed25519::verify(sig, VEC_PUB, m, v.len));
+    }
+    // a public key that is not a point
+    uint8_t bad[32];
+    memset(bad, 0xff, 32);
+    CHECK(!ed25519::verify(v.sig, bad, m, v.len));
+  }
+}
+
+static void testUrl() {
+  printf("the source URL\n");
+  CHECK(gh::urlProblem(gh::DEFAULT_URL) == nullptr);
+  CHECK(gh::urlProblem("https://example.org/fw/") == nullptr);
+  CHECK(gh::urlProblem("http://example.org/fw/") != nullptr);
+  CHECK(gh::urlProblem("https://example.org/fw") != nullptr);           // not a folder
+  CHECK(gh::urlProblem("https://user:pw@example.org/fw/") != nullptr);
+  CHECK(gh::urlProblem("https:///fw/") != nullptr);
+  CHECK(gh::urlProblem("https://example.org") != nullptr);
+  CHECK(gh::urlProblem("https://exa mple.org/fw/") != nullptr);
+  CHECK(gh::urlProblem("https://example.org/fw/?x=/") != nullptr);
+  CHECK(gh::urlProblem("") != nullptr && gh::urlProblem(nullptr) != nullptr);
+  std::string longUrl = "https://example.org/" + std::string(150, 'a') + "/";
+  CHECK(gh::urlProblem(longUrl.c_str()) != nullptr);
+  char out[200];
+  CHECK(gh::joinUrl(gh::DEFAULT_URL, "firmware.json", out, sizeof out));
+  CHECK_STR(out, "https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/firmware.json");
+  CHECK(!gh::joinUrl(gh::DEFAULT_URL, "../x.bin", out, sizeof out));
+  CHECK(!gh::joinUrl(gh::DEFAULT_URL, ".hidden", out, sizeof out));
+  CHECK(!gh::joinUrl(gh::DEFAULT_URL, "a/b.bin", out, sizeof out));
+  CHECK(!gh::joinUrl(gh::DEFAULT_URL, "firmware.json", out, 20));      // does not fit: nothing
+  CHECK_STR(out, "");
+  gh::urlHost(gh::DEFAULT_URL, out, sizeof out);
+  CHECK_STR(out, "raw.githubusercontent.com");
+  gh::urlHost("https://h.example:8443/x/", out, sizeof out);
+  CHECK_STR(out, "h.example");
+}
+
+static const char* M_OK =
+    "{\"product\":\"ZIGMon Gateway\",\"name\":\"ZigmonGateway\",\"version\":\"1.2.0\",\"proto\":1,"
+    "\"builds\":[{\"file\":\"ZigmonGateway-1.2.0-esp32.bin\",\"size\":1800000,\"chip\":\"esp32\","
+    "\"sha256\":\"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\",\"build\":1795900000},"
+    "{\"file\":\"ZigmonGateway-1.2.0-esp32s3.bin\",\"size\":1963168,\"chip\":\"esp32s3\","
+    "\"sha256\":\"CFBF91711F194E952C057D35F4A047D78DDE39345A023F1698350F240425193C\",\"build\":1795905915,"
+    "\"fqbn\":\"esp32:esp32:esp32s3:FlashSize=16M\",\"board\":{\"psram\":\"OPI PSRAM\",\"x\":[1,2.5,-3e2,true,null]}}],"
+    "\"source\":{\"file\":\"ZigmonGateway-1.2.0.zip\",\"size\":5,\"sha256\":\"ab\"},"
+    "\"built_with\":{\"core\":\"esp32:esp32@3.3.13\",\"libs\":{\"a\\\"b\":\"1\\u00e9\"}},\"sources_sha256\":\"x\"}";
+
+static void testManifest() {
+  printf("firmware.json\n");
+  gh::Manifest m;
+  char why[96] = {0};
+  CHECK(gh::parseManifest(M_OK, strlen(M_OK), "esp32s3", &m, why, sizeof why));
+  CHECK_STR(m.version, "1.2.0");
+  CHECK(m.proto == 1 && m.builds == 2 && m.hasBuild);
+  CHECK_STR(m.build.chip, "esp32s3");
+  CHECK_STR(m.build.file, "ZigmonGateway-1.2.0-esp32s3.bin");
+  CHECK(m.build.size == 1963168 && m.build.build == 1795905915);
+  CHECK_STR(m.build.sha256, "cfbf91711f194e952c057d35f4a047d78dde39345a023f1698350f240425193c");   // lower-cased
+  CHECK(gh::parseManifest(M_OK, strlen(M_OK), "esp32c3", &m, why, sizeof why) && !m.hasBuild);
+  // the real one, as tools/build-firmware.sh writes it
+  CHECK(gh::parseManifest(VEC[0].msg, VEC[0].len, "esp32s3", &m, why, sizeof why));
+  CHECK(m.hasBuild && m.build.size > 100000);
+
+  auto bad = [&](const std::string& s, const char* want) {
+    char w[96] = {0};
+    gh::Manifest x;
+    bool ok = gh::parseManifest(s.data(), s.size(), "esp32s3", &x, w, sizeof w);
+    CHECK(!ok);
+    if (!ok && want && !strstr(w, want)) {
+      g_fail++;
+      printf("  FAIL: %s\n    said %s, want ...%s...\n", s.substr(0, 60).c_str(), w, want);
+    }
+  };
+  std::string ok = M_OK;
+  auto rep = [&](const char* a, const char* b) {
+    std::string s = ok;
+    size_t at = s.find(a);
+    if (at == std::string::npos) { g_fail++; printf("  FAIL: no %s in the manifest\n", a); return s; }
+    return s.replace(at, strlen(a), b);
+  };
+  bad(rep("ZIGMon Gateway", "ZIGMon Notifier"), "not of the ZIGMon Gateway");
+  bad(rep("\"version\":\"1.2.0\"", "\"version\":\"1.2\""), "version");
+  bad(rep("\"size\":1963168", "\"size\":-1"), "whole number");
+  bad(rep("\"size\":1963168", "\"size\":1.5"), "whole number");
+  bad(rep("\"size\":1963168", "\"size\":99999999999"), "whole number");
+  bad(rep("\"size\":1963168", "\"size\":\"1963168\""), "whole number");
+  bad(rep("CFBF91711F", "ZZBF91711F"), "sha256");
+  bad(rep("ZigmonGateway-1.2.0-esp32s3.bin", "../evil.bin"), "file name");
+  bad(rep("\"chip\":\"esp32\"", "\"chip\":\"esp32s3\""), "two builds");
+  bad(rep(",\"chip\":\"esp32s3\"", ""), "lacks");
+  bad(ok.substr(0, ok.size() - 1), "does not read");
+  bad(ok + "x", "more after");
+  bad("[]", "not a JSON object");
+  bad("", "empty");
+  bad(std::string(20000, ' '), "too big");
+  bad(rep("\"proto\":1", "\"proto\":01"), nullptr);
+  bad(std::string(40, '[') + std::string(40, ']'), nullptr);
+  // nesting deeper than the reader goes, inside a value it skips
+  bad(rep("\"sources_sha256\":\"x\"", ("\"deep\":" + std::string(30, '[') + std::string(30, ']')).c_str()), "does not read");
+  bad(rep("\"builds\":[", "\"builds\":{"), "not a list");
+  bad(rep("\"name\":\"ZigmonGateway\"", "\"name\":\"Zigmon\\u0000Gateway\""), "not of the ZIGMon Gateway");
+}
+
+static void testVersions() {
+  printf("versions, the chip, the install rules\n");
+  CHECK(gh::offerOf("1.2.0", "1.1.0") == gh::Offer::Newer);
+  CHECK(gh::offerOf("1.10.0", "1.9.9") == gh::Offer::Newer);    // numbers, not text
+  CHECK(gh::offerOf("1.1.0", "1.1.0") == gh::Offer::Same);
+  CHECK(gh::offerOf("1.0.3", "1.1.0") == gh::Offer::Older);
+  CHECK(gh::offerOf("1.1", "1.1.0") == gh::Offer::Invalid);
+  CHECK_STR(gh::offerName(gh::Offer::Newer), "newer");
+  gh::Manifest m;
+  char why[96];
+  CHECK(gh::parseManifest(M_OK, strlen(M_OK), "esp32s3", &m, why, sizeof why));
+  bool down = false;
+  CHECK(gh::installProblem(m, "esp32s3", "1.1.0", false, 3145728, &down) == nullptr && !down);
+  CHECK(gh::installProblem(m, "esp32s3", "1.2.0", true, 3145728, &down) != nullptr);          // the same: no
+  CHECK(gh::installProblem(m, "esp32s3", "1.3.0", false, 3145728, &down) != nullptr && down);  // older: confirm
+  CHECK(gh::installProblem(m, "esp32s3", "1.3.0", true, 3145728, &down) == nullptr && !down);
+  CHECK(gh::installProblem(m, "esp32s3", "1.1.0", false, 1900000, &down) != nullptr);          // does not fit
+  CHECK(gh::installProblem(m, "esp32c3", "1.1.0", false, 3145728, &down) != nullptr);          // another chip
+  CHECK(gh::parseManifest(M_OK, strlen(M_OK), "esp32c3", &m, why, sizeof why));
+  CHECK(gh::installProblem(m, "esp32c3", "1.1.0", false, 3145728, &down) != nullptr);          // no build for it
+}
+
+int main() {
+  testSha512();
+  testEd25519();
+  testUrl();
+  testManifest();
+  testVersions();
+  printf("\n%d passed, %d failed\n", g_pass, g_fail);
+  return g_fail ? 1 : 0;
+}

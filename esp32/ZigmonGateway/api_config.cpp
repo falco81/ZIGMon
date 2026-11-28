@@ -13,6 +13,7 @@
 #include "core_cfgschema.h"
 #include "core_config.h"
 #include "core_crypto.h"
+#include "core_ghupdate.h"
 #include "core_json.h"
 #include "core_log.h"
 #include "core_net.h"
@@ -122,6 +123,9 @@ void coreValues(const char* id, JsonDocument& tmp, JsonObjectConst* vals, Opts* 
   } else if (strcmp(id, "time") == 0) {
     settings::timeGet(tmp.to<JsonObject>());
     *vals = tmp["settings"].as<JsonObjectConst>();
+  } else if (strcmp(id, "updates") == 0) {
+    ghupdate::settingsGet(tmp.to<JsonObject>());   // (1.1.0)
+    *vals = tmp.as<JsonObjectConst>();
   } else {
     tmp["name"] = n.name;
     tmp["hostname"] = n.hostname;
@@ -356,6 +360,8 @@ void configSet(JsonObjectConst in, https::Response& r) {
     st = settings::netSet(vals, "ZIGMon", err);
   } else if (strcmp(cs->id, "time") == 0) {
     st = settings::timeSet(vals, "ZIGMon", err);
+  } else if (strcmp(cs->id, "updates") == 0) {
+    st = ghupdate::settingsSet(vals, "ZIGMon", err);   // (1.1.0)
   } else {
     st = systemSet(vals, err);
   }

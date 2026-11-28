@@ -106,7 +106,7 @@ int netSet(JsonObjectConst in, const char* source, String& err) {
   ai.dns1 = opt(in, "dns1", 15, d1, &bad);
   ai.dns2 = opt(in, "dns2", 15, d2, &bad);
   // tx_power: "auto", "19.5" or a number of dBm
-  char txIn[12];
+  char txIn[16];   // "%g" of a float: up to 13 characters
   JsonVariantConst tv = in["tx_power"];
   if (tv.is<float>() && !tv.is<const char*>()) snprintf(txIn, sizeof txIn, "%g", tv.as<float>());
   else copyStr(txIn, sizeof txIn, opt(in, "tx_power", 8, tx, &bad));

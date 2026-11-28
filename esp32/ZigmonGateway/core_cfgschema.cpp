@@ -144,6 +144,13 @@ static const Field kTime[] = {
     SEL("date", "Date format", kDate, nullptr),
     BOOL("h12", "12-hour clock", nullptr),
 };
+// (1.1.0) updates straight from GitHub (core_ghupdate.h, PROTOCOL.md 12)
+static const Field kUpdates[] = {
+    BOOL("github", "Updates from GitHub",
+         "The gateway may check and install new firmware from GitHub itself (signed by the ZIGMon release key). Off by default."),
+    TXT("github_url", "GitHub source", 160,
+        "The https:// folder that holds firmware.json, ending in /. Empty: the ZIGMon repository's esp32/dist/."),
+};
 static const Field kSystem[] = {
     TXT("name", "Name shown in ZIGMon", 40, nullptr),
     TXT("hostname", "Hostname (mDNS)", 32, "a-z, 0-9 and -: <hostname>.local"),
@@ -151,12 +158,13 @@ static const Field kSystem[] = {
 };
 
 const Section* coreSections(size_t* n) {
-  static Section s[4];
+  static Section s[5];
   s[0] = {"wifi", "Wi-Fi", kWifi, sizeof kWifi / sizeof kWifi[0]};
   s[1] = {"net", "Network", kNet, sizeof kNet / sizeof kNet[0]};
   s[2] = {"time", "Time", kTime, sizeof kTime / sizeof kTime[0]};
   s[3] = {"system", "System", kSystem, sizeof kSystem / sizeof kSystem[0]};
-  *n = 4;
+  s[4] = {"updates", "Updates", kUpdates, sizeof kUpdates / sizeof kUpdates[0]};
+  *n = 5;
   return s;
 }
 

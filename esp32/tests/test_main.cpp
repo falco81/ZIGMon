@@ -1450,11 +1450,14 @@ static void testConfigFields() {
   char why[80];
   size_t n;
   const cfg::Section* secs = cfg::coreSections(&n);
-  CHECK(n == 4);
+  CHECK(n == 5);
   CHECK_STR(secs[0].id, "wifi");
   CHECK_STR(secs[1].id, "net");
   CHECK_STR(secs[2].id, "time");
   CHECK_STR(secs[3].id, "system");
+  CHECK_STR(secs[4].id, "updates");   // (1.1.0) updates from GitHub
+  CHECK(cfg::findField(secs[4], "github") && cfg::findField(secs[4], "github")->type == cfg::Type::Bool);
+  CHECK(cfg::findField(secs[4], "github_url") && cfg::findField(secs[4], "github_url")->maxLen == 160);
   // keys unique per section, every select with options (tx_power's come at run time)
   for (size_t s = 0; s < n; s++)
     for (size_t i = 0; i < secs[s].count; i++) {

@@ -790,7 +790,7 @@ class BlePresence : public Module, public blescan::Listener {
     base[n] = 0;
     if (!n) copyStr(base, sizeof base, "tag");
     copyStr(out, cap, base);
-    for (int i = 2; byId(out) >= 0 && i < 100; i++) snprintf(out, cap, "%s_%d", base, i);
+    for (int i = 2; byId(out) >= 0 && i < 100; i++) snprintf(out, cap, "%.16s_%d", base, i);   // 16 + "_99": fits the 20 of an id
   }
 
   static void numField(JsonArray f, const char* key, const char* label, const char* help, int mn, int mx, const char* unit) {

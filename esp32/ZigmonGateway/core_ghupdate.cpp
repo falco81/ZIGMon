@@ -1,0 +1,604 @@
+// ZIGMon ESP32 Gateway - updates straight from GitHub (see core_ghupdate.h).
+#include "core_ghupdate.h"
+
+#include <Preferences.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "esp_ota_ops.h"
+#if __has_include("esp_crt_bundle.h")
+#  include "esp_crt_bundle.h"
+#  include "esp_http_client.h"
+#  define GW_HAVE_GH_UPDATE 1
+#else
+#  define GW_HAVE_GH_UPDATE 0
+#endif
+
+#include "core_ed25519.h"
+#include "core_ghlogic.h"
+#include "core_json.h"
+#include "core_log.h"
+#include "core_marker.h"
+#include "core_mem.h"
+#include "core_memdiag.h"
+#include "core_net.h"
+#include "core_netcfg.h"
+#include "core_ota.h"
+#include "core_sys.h"
+#include "core_util.h"
+#include "gw_config.h"
+
+#ifndef GW_GH_STACK
+#  define GW_GH_STACK 12288      // TLS (~12 KB, as the network worker), in internal RAM: it writes the flash
+#endif
+#define GW_GH_PIECE 4096         // bytes handed to the OTA writer at a time
+#define GW_GH_TIMEOUT_MS 20000
+
+namespace gw {
+namespace ghupdate {
+
+namespace {
+
+const char* NS = "zgw_gh";
+
+enum class Phase : uint8_t { Idle, Checking, Downloading };
+
+struct State {
+  // the setting
+  bool on = false;
+  char url[gh::URL_MAX + 1] = {0};
+  // the job
+  Phase phase = Phase::Idle;
+  bool install = false, downgrade = false;
+  char who[32] = {0};
+  uint32_t received = 0, total = 0;
+  // the last look
+  bool known = false;
+  gh::Manifest latest;
+  uint32_t checkedAt = 0;          // unix (0: the clock was not set)
+  uint32_t checkedMono = 0;
+  char error[160] = {0};
+  uint32_t errorAt = 0;
+};
+State g;
+
+void setError(const char* fmt, const char* a = "", const char* b = "") {
+  char buf[160];
+  snprintf(buf, sizeof buf, fmt, a, b);
+  Guard gd;
+  copyStr(g.error, sizeof g.error, buf);
+  g.errorAt = clockSet() ? nowUnix() : 0;
+  LOGW("github", "%s", buf);
+}
+
+const char* phaseName(Phase p) {
+  switch (p) {
+    case Phase::Checking: return "checking";
+    case Phase::Downloading: return "downloading";
+    case Phase::Idle: break;
+  }
+  return "idle";
+}
+
+uint32_t partitionMax() {
+  const esp_partition_t* run = esp_ota_get_running_partition();
+  const esp_partition_t* oth = esp_ota_get_next_update_partition(nullptr);
+  return oth && oth != run ? oth->size : 0;
+}
+
+#if GW_HAVE_GH_UPDATE
+// ---- HTTPS ---------------------------------------------------------------------------------------
+
+struct Get {
+  esp_http_client_handle_t c = nullptr;
+  int64_t length = -1;
+};
+
+void closeGet(Get& r) {
+  if (r.c) {
+    esp_http_client_close(r.c);
+    esp_http_client_cleanup(r.c);
+  }
+  r.c = nullptr;
+}
+
+// Opens a GET of url and reads the headers. True on a 200; else why into err. Redirects are not
+// followed (a 3xx is an error), the certificate is checked against the core's bundle.
+bool openGetOnce(const char* url, Get& r, String& err, bool* oom) {
+  *oom = false;
+  esp_http_client_config_t cfg = {};
+  cfg.url = url;
+  cfg.method = HTTP_METHOD_GET;
+  cfg.timeout_ms = GW_GH_TIMEOUT_MS;
+  cfg.crt_bundle_attach = esp_crt_bundle_attach;   // verified TLS, hostname checked
+  cfg.buffer_size = 2048;
+  cfg.buffer_size_tx = 1024;
+  cfg.disable_auto_redirect = true;
+  r.c = esp_http_client_init(&cfg);
+  if (!r.c) {
+    err = "out of memory for the HTTP client";
+    return false;
+  }
+  esp_http_client_set_header(r.c, "User-Agent", "ZIGMon-Gateway/" GW_FW_VERSION);
+  esp_http_client_set_header(r.c, "Accept", "*/*");
+  mem::log("github", "before TLS");
+  esp_err_t e = esp_http_client_open(r.c, 0);
+  if (e != ESP_OK) {
+    int code = 0, flags = 0;
+    esp_err_t te = esp_http_client_get_and_clear_last_tls_error(r.c, &code, &flags);
+    const char* name = esp_err_to_name(te != ESP_OK ? te : e);
+    *oom = netcfg::tlsOutOfMemory(code, name);
+    char host[64];
+    gh::urlHost(url, host, sizeof host);
+    char fl[96];
+    if (*oom) err = "no memory for the TLS session (mbedTLS -0x7F00): see `mem`";
+    else if (flags) err = String("the certificate of ") + host + " is not accepted: " + netcfg::x509FlagsText((uint32_t)flags, fl, sizeof fl);
+    else err = String("no connection to ") + host + " (" + name + ")";
+    closeGet(r);
+    return false;
+  }
+  r.length = esp_http_client_fetch_headers(r.c);
+  int st = esp_http_client_get_status_code(r.c);
+  if (st != 200) {
+    err = String("HTTP ") + st + (st >= 300 && st < 400 ? " (a redirect: not followed)" : st == 404 ? " (not found)" : "");
+    closeGet(r);
+    return false;
+  }
+  return true;
+}
+
+bool openGet(const char* url, Get& r, String& err) {
+  bool oom = false;
+  if (openGetOnce(url, r, err, &oom)) return true;
+  if (!oom) return false;
+  https::dropSessions();          // the web server's sessions make room, once
+  delay(400);
+  return openGetOnce(url, r, err, &oom);
+}
+
+// A small file whole into a buffer of its own (bigAlloc; the caller frees). At most max bytes.
+bool fetchSmall(const char* url, size_t max, uint8_t** out, size_t* len, String& err) {
+  *out = nullptr;
+  *len = 0;
+  Get r;
+  if (!openGet(url, r, err)) return false;
+  if (r.length > (int64_t)max) {
+    err = String("the answer is bigger than ") + (unsigned)max + " bytes";
+    closeGet(r);
+    return false;
+  }
+  uint8_t* buf = (uint8_t*)bigAlloc(max + 1);
+  if (!buf) {
+    err = "out of memory";
+    closeGet(r);
+    return false;
+  }
+  size_t n = 0;
+  for (;;) {
+    int k = esp_http_client_read(r.c, (char*)buf + n, (int)(max + 1 - n));
+    if (k < 0) {
+      err = "the connection broke";
+      break;
+    }
+    if (k == 0) break;
+    n += (size_t)k;
+    if (n > max) {
+      err = String("the answer is bigger than ") + (unsigned)max + " bytes";
+      break;
+    }
+  }
+  closeGet(r);
+  if (err.length()) {
+    bigFree(buf);
+    return false;
+  }
+  if (r.length >= 0 && (int64_t)n != r.length) {
+    bigFree(buf);
+    err = "the answer was cut short";
+    return false;
+  }
+  *out = buf;
+  *len = n;
+  return true;
+}
+
+// firmware.json and its signature, verified, parsed for this chip.
+bool fetchManifest(const char* base, gh::Manifest* m, String& err) {
+  char u[gh::URL_MAX + 32];
+  uint8_t *man = nullptr, *sig = nullptr;
+  size_t manLen = 0, sigLen = 0;
+  if (!gh::joinUrl(base, "firmware.json", u, sizeof u)) {
+    err = "the source URL is not valid";
+    return false;
+  }
+  if (!fetchSmall(u, gh::MANIFEST_MAX, &man, &manLen, err)) {
+    err = String("firmware.json: ") + err;
+    return false;
+  }
+  gh::joinUrl(base, "firmware.json.sig", u, sizeof u);
+  if (!fetchSmall(u, 256, &sig, &sigLen, err)) {
+    bigFree(man);
+    err = String("firmware.json.sig: ") + err;
+    return false;
+  }
+  bool ok = false;
+  uint32_t t0 = millis();
+  if (sigLen != gh::SIG_LEN) {
+    err = String("firmware.json.sig is not a signature (") + (unsigned)sigLen + " bytes, not 64)";
+  } else if (!ed25519::verify(sig, gh::RELEASE_KEY, man, manLen)) {
+    err = "firmware.json is not signed by the ZIGMon release key: refused";
+  } else {
+    char why[96] = {0};
+    if (!gh::parseManifest((const char*)man, manLen, GW_CHIP_NAME, m, why, sizeof why)) err = why;
+    else ok = true;
+  }
+  LOGD("github", "signature checked in %lu ms", (unsigned long)(millis() - t0));
+  bigFree(man);
+  bigFree(sig);
+  return ok;
+}
+
+// The image into the other partition through core_ota's writer. True: finished (it reboots).
+bool download(const char* base, const gh::Manifest& m, bool downgrade, String& err) {
+  ota::BeginArgs a;
+  a.size = m.build.size;
+  a.sha256 = m.build.sha256;
+  a.version = m.version;
+  a.downgrade = downgrade;
+  a.chip = GW_CHIP_NAME;
+  bool needDown = false;
+  if (ota::beginUpdate(ota::By::GitHub, a, err, &needDown)) return false;
+  char u[gh::URL_MAX + 96];
+  Get r;
+  uint8_t* buf = nullptr;
+  bool ok = false;
+  uint32_t off = 0;
+  if (!gh::joinUrl(base, m.build.file, u, sizeof u)) {
+    err = "the file name in firmware.json is not valid";
+  } else if (!openGet(u, r, err)) {
+    err = String(m.build.file) + ": " + err;
+  } else if (r.length >= 0 && r.length != (int64_t)m.build.size) {
+    err = String(m.build.file) + " is " + (long)r.length + " bytes, firmware.json says " + (unsigned long)m.build.size;
+  } else if (!(buf = (uint8_t*)bigAlloc(GW_GH_PIECE))) {
+    err = "out of memory";
+  } else {
+    for (;;) {
+      size_t fill = 0;
+      while (fill < GW_GH_PIECE && off + fill < m.build.size) {
+        size_t want = GW_GH_PIECE - fill;
+        if (want > m.build.size - off - fill) want = m.build.size - off - fill;
+        int k = esp_http_client_read(r.c, (char*)buf + fill, (int)want);
+        if (k <= 0) break;
+        fill += (size_t)k;
+      }
+      if (fill == 0) break;
+      uint32_t received = 0, expect = 0, retry = 0;
+      if (ota::chunk(ota::By::GitHub, off, buf, fill, err, &received, &expect, &retry)) break;
+      off += (uint32_t)fill;
+      {
+        Guard gd;
+        g.received = off;
+      }
+      if (off >= m.build.size) break;
+    }
+    if (!err.length() && off != m.build.size)
+      err = String("the download stopped at ") + (unsigned long)off + " of " + (unsigned long)m.build.size + " bytes";
+    if (!err.length()) {
+      // one more byte would be more than firmware.json says: refused
+      char extra;
+      if (esp_http_client_read(r.c, &extra, 1) > 0) err = String(m.build.file) + " is longer than firmware.json says";
+    }
+    closeGet(r);
+    if (!err.length() && ota::finish(ota::By::GitHub, err) == 0) ok = true;
+  }
+  closeGet(r);
+  bigFree(buf);
+  if (!ok) ota::abort("GitHub");    // nothing is booted: the running firmware stays
+  return ok;
+}
+
+void task(void*) {
+  char base[gh::URL_MAX + 1];
+  bool install, downgrade;
+  {
+    Guard gd;
+    copyStr(base, sizeof base, g.url);
+    install = g.install;
+    downgrade = g.downgrade;
+  }
+  String err;
+  gh::Manifest m;
+  bool ok = fetchManifest(base, &m, err);
+  if (ok) {
+    Guard gd;
+    g.latest = m;
+    g.known = true;
+    g.checkedAt = clockSet() ? nowUnix() : 0;
+    g.checkedMono = monoS();
+    g.error[0] = 0;
+  }
+  if (ok && !m.hasBuild) {
+    ok = false;
+    err = String("GitHub has ") + m.version + ", but no build of it for " + GW_CHIP_NAME;
+  }
+  if (ok) LOGI("github", "GitHub has %s (%s, running %s)", m.version, gh::offerName(gh::offerOf(m.version, GW_FW_VERSION)),
+               GW_FW_VERSION);
+  if (ok && install) {
+    bool needDown = false;
+    const char* why = gh::installProblem(m, GW_CHIP_NAME, GW_FW_VERSION, downgrade, partitionMax(), &needDown);
+    if (why) {
+      ok = false;
+      err = why;
+    } else {
+      {
+        Guard gd;
+        g.phase = Phase::Downloading;
+        g.received = 0;
+        g.total = m.build.size;
+      }
+      LOGI("github", "installing %s from GitHub (%lu bytes)%s", m.version, (unsigned long)m.build.size,
+           downgrade ? ", a downgrade" : "");
+      ok = download(base, m, downgrade, err);
+    }
+  }
+  if (!ok) setError("%s%s", install ? "install: " : "", err.c_str());
+  {
+    Guard gd;
+    g.phase = Phase::Idle;
+    g.install = false;
+  }
+  vTaskDelete(nullptr);
+}
+
+int start(bool install, bool downgrade, const char* who, String& err) {
+  Guard gd;
+  if (!g.on) {
+    err = "updates from GitHub are off: switch them on first (Firmware, Updates from GitHub)";
+    return 409;
+  }
+  if (g.phase != Phase::Idle) {
+    err = "a GitHub check or install is already running";
+    return 409;
+  }
+  if (!net::connected()) {
+    err = "no Wi-Fi connection";
+    return 409;
+  }
+  if (!clockSet()) {
+    err = "the clock is not set yet (NTP): the certificate of GitHub cannot be checked";
+    return 409;
+  }
+  if (install && ota::busy()) {
+    err = "an update is already in progress";
+    return 409;
+  }
+  if (install && !partitionMax()) {
+    err = "this partition scheme has no second app (OTA) partition";
+    return 409;
+  }
+  g.phase = Phase::Checking;
+  g.install = install;
+  g.downgrade = downgrade;
+  g.received = g.total = 0;
+  g.error[0] = 0;
+  copyStr(g.who, sizeof g.who, who ? who : "");
+  TaskHandle_t h = nullptr;
+  if (xTaskCreate(task, "gw_github", GW_GH_STACK, nullptr, 2, &h) != pdPASS) {
+    g.phase = Phase::Idle;
+    err = "no memory for the update task";
+    return 503;
+  }
+  (void)h;   // short-lived: not in `mem`'s task list (it would outlive the task)
+  return 0;
+}
+#else
+int start(bool, bool, const char*, String& err) {
+  err = "this core has no certificate bundle (esp_crt_bundle.h): updates from GitHub are not built in";
+  return 409;
+}
+#endif
+
+void load() {
+  Preferences p;
+  g.on = false;
+  copyStr(g.url, sizeof g.url, gh::DEFAULT_URL);
+  if (!p.begin(NS, true)) return;
+  g.on = p.getBool("on", false);
+  char u[gh::URL_MAX + 1] = {0};
+  if (p.isKey("url") && p.getString("url", u, sizeof u) > 0 && !gh::urlProblem(u)) copyStr(g.url, sizeof g.url, u);
+  p.end();
+}
+
+bool save() {
+  Preferences p;
+  if (!p.begin(NS, false)) return false;
+  p.putBool("on", g.on);
+  if (strcmp(g.url, gh::DEFAULT_URL) == 0) p.remove("url");
+  else p.putString("url", g.url);
+  p.end();
+  return true;
+}
+
+void ok(https::Response& r) {
+  JsonDocument d(jsonAlloc());
+  status(d.to<JsonObject>());
+  d["ok"] = true;
+  serializeJson(d, r.body);
+}
+
+}  // namespace
+
+void begin() {
+  Guard gd;
+  load();
+  LOGI("github", "updates from GitHub %s%s%s", g.on ? "on (" : "off", g.on ? g.url : "", g.on ? ")" : "");
+}
+
+bool enabled() {
+  Guard gd;
+  return g.on;
+}
+
+void settingsGet(JsonObject o) {
+  Guard gd;
+  o["github"] = g.on;
+  o["github_url"] = g.url;
+}
+
+int settingsSet(JsonObjectConst vals, const char* who, String& err) {
+  JsonVariantConst on = vals["github"], url = vals["github_url"];
+  if (!on.isNull() && !on.is<bool>()) {
+    err = "github: true or false";
+    return 400;
+  }
+  char next[gh::URL_MAX + 1];
+  bool urlGiven = !url.isNull();
+  if (urlGiven) {
+    if (!url.is<const char*>()) {
+      err = "github_url: a URL";
+      return 400;
+    }
+    const char* u = url.as<const char*>();
+    if (!*u || strcmp(u, "default") == 0) u = gh::DEFAULT_URL;
+    const char* why = gh::urlProblem(u);
+    if (why) {
+      err = String("github_url: ") + why;
+      return 400;
+    }
+    copyStr(next, sizeof next, u);
+  }
+  Guard gd;
+  bool was = g.on;
+  if (!on.isNull()) g.on = on.as<bool>();
+  if (urlGiven && strcmp(next, g.url) != 0) {
+    copyStr(g.url, sizeof g.url, next);
+    g.known = false;     // what was seen came from the other source
+  }
+  if (!save()) {
+    err = "could not save the setting";
+    return 500;
+  }
+  if (was != g.on) LOGI("github", "updates from GitHub %s by %s", g.on ? "on" : "off", who ? who : "?");
+  return 0;
+}
+
+int startCheck(const char* who, String& err) { return start(false, false, who, err); }
+int startInstall(bool downgrade, const char* who, String& err) { return start(true, downgrade, who, err); }
+
+bool busy() {
+  Guard gd;
+  return g.phase != Phase::Idle;
+}
+
+void status(JsonObject o) {
+  Guard gd;
+  o["enabled"] = g.on;
+  o["url"] = g.url;
+  o["default_url"] = gh::DEFAULT_URL;
+  o["available"] = GW_HAVE_GH_UPDATE != 0;
+  o["state"] = phaseName(g.phase);
+  o["running"] = GW_FW_VERSION;
+  o["chip"] = GW_CHIP_NAME;
+  if (g.phase == Phase::Downloading) {
+    JsonObject p = o["progress"].to<JsonObject>();
+    p["received"] = g.received;
+    p["size"] = g.total;
+  }
+  if (g.known) {
+    JsonObject l = o["latest"].to<JsonObject>();
+    l["version"] = g.latest.version;
+    l["offer"] = gh::offerName(gh::offerOf(g.latest.version, GW_FW_VERSION));
+    l["for_this_chip"] = g.latest.hasBuild;
+    if (g.latest.hasBuild) {
+      l["size"] = g.latest.build.size;
+      l["build"] = g.latest.build.build;
+      l["sha256"] = g.latest.build.sha256;
+      l["file"] = g.latest.build.file;
+    }
+    l["checked_at"] = g.checkedAt;
+    l["checked_ago"] = monoS() - g.checkedMono;
+  } else {
+    o["latest"] = nullptr;
+  }
+  if (g.error[0]) {
+    o["error"] = g.error;
+    o["error_at"] = g.errorAt;
+  }
+}
+
+void printStatus(Print& p) {
+  Guard gd;
+  p.printf("github    updates from GitHub %s, from %s\n", g.on ? "ON" : "off", g.url);
+  if (g.phase != Phase::Idle)
+    p.printf("          %s%s", phaseName(g.phase), g.phase == Phase::Downloading ? "" : "\n");
+  if (g.phase == Phase::Downloading)
+    p.printf(" %lu of %lu bytes\n", (unsigned long)g.received, (unsigned long)g.total);
+  if (g.known)
+    p.printf("          GitHub has %s (%s than the running %s)%s\n", g.latest.version,
+             gh::offerOf(g.latest.version, GW_FW_VERSION) == gh::Offer::Newer   ? "newer"
+             : gh::offerOf(g.latest.version, GW_FW_VERSION) == gh::Offer::Same  ? "the same"
+                                                                                 : "older",
+             GW_FW_VERSION, g.latest.hasBuild ? "" : ", no build for this chip");
+  if (g.error[0]) p.printf("          last error: %s\n", g.error);
+}
+
+bool webRoute(const char* sub, bool post, JsonObjectConst in, https::Response& r) {
+  String err;
+  int st = 0;
+  if (!*sub) {
+    if (post) return false;
+    ok(r);
+    return true;
+  }
+  if (!post) return false;
+  if (strcmp(sub, "/check") == 0) {
+    st = startCheck("the web UI", err);
+  } else if (strcmp(sub, "/install") == 0) {
+    JsonVariantConst dg = in["downgrade"];
+    if (!dg.isNull() && !dg.is<bool>()) {
+      https::error(r, 400, "downgrade: true or false");
+      return true;
+    }
+    st = startInstall(dg | false, "the web UI", err);
+  } else if (strcmp(sub, "/settings") == 0) {
+    st = settingsSet(in, "the web UI", err);
+  } else {
+    return false;
+  }
+  if (st) https::error(r, st, err.c_str());
+  else ok(r);
+  return true;
+}
+
+void cliCommand(int argc, char** argv) {
+  String err;
+  const char* a = argc >= 3 ? argv[2] : "";
+  if (argc == 2) {
+    printStatus(Serial);
+    return;
+  }
+  if (strcmp(a, "on") == 0 || strcmp(a, "off") == 0) {
+    JsonDocument d(jsonAlloc());
+    d["github"] = strcmp(a, "on") == 0;
+    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) Serial.println(err);
+    else printStatus(Serial);
+  } else if (strcmp(a, "url") == 0 && argc == 4) {
+    JsonDocument d(jsonAlloc());
+    d["github_url"] = argv[3];
+    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) Serial.println(err);
+    else printStatus(Serial);
+  } else if (strcmp(a, "check") == 0 && argc == 3) {
+    if (startCheck("the CLI", err)) Serial.println(err);
+    else Serial.println("checking GitHub: `fw github` shows the result in a few seconds");
+  } else if (strcmp(a, "install") == 0 && (argc == 3 || (argc == 4 && strcmp(argv[3], "downgrade") == 0))) {
+    if (startInstall(argc == 4, "the CLI", err)) Serial.println(err);
+    else Serial.println("installing from GitHub: `fw` and `fw github` show the progress; it restarts when done");
+  } else {
+    Serial.println("usage: fw github | fw github on|off | fw github url <https://.../>|default | fw github check | "
+                   "fw github install [downgrade]");
+  }
+}
+
+}  // namespace ghupdate
+}  // namespace gw

@@ -41,6 +41,22 @@ echo "== unit tests"
   "$here/test_irrf.cpp" "$sketch/irrf_codes.cpp" "$sketch/irrf_logic.cpp" "$sketch/core_pins.cpp" \
   "$sketch/led_logic.cpp" "$sketch/core_util.cpp" -o "$out/unit_irrf"
 "$out/unit_irrf"
+# (1.1.0) updates from GitHub: Ed25519 against OpenSSL's signatures, firmware.json, the URL, versions
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
+  "$here/test_ghupdate.cpp" "$sketch/core_ed25519.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" \
+  "$sketch/core_util.cpp" -o "$out/unit_gh"
+"$out/unit_gh"
+# ... and the release key compiled in is deploy/release-keys/zigmon-release-1.pub
+python3 - "$sketch/core_ghlogic.cpp" "$here/../../deploy/release-keys/zigmon-release-1.pub" <<'PY'
+import base64, re, sys
+src = open(sys.argv[1]).read()
+body = re.search(r'RELEASE_KEY\[32\] = \{([^}]*)\}', src).group(1)
+got = bytes(int(x, 16) for x in re.findall(r'0x([0-9a-f]{2})', body))
+pem = open(sys.argv[2]).read()
+der = base64.b64decode(''.join(l for l in pem.splitlines() if not l.startswith('-----')))
+assert len(got) == 32 and got == der[-32:], 'RELEASE_KEY in core_ghlogic.cpp is not deploy/release-keys/zigmon-release-1.pub'
+print('the release key in core_ghlogic.cpp is deploy/release-keys/zigmon-release-1.pub')
+PY
 "$out/unit"
 # (1.1.0) The BLE sensor formats and the presence logic, against advertisement byte vectors.
 echo

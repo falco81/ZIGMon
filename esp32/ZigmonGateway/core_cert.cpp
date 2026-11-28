@@ -40,7 +40,7 @@ static bool generate(String& certPem, String& keyPem) {
   unsigned char* buf = (unsigned char*)malloc(BUF);
   char subject[64];
   snprintf(subject, sizeof subject, "CN=zigmon-gw-%s,O=ZIGMon", macTail());
-  int rc;
+  int rc = -1;   // set by every step below; -1 only if none ran
   do {
     if (!buf) break;
     if ((rc = mbedtls_pk_setup(&key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY))) != 0) break;

@@ -510,6 +510,11 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 .fw-req > div { flex: 1; }
 .fw-req .help { margin-top: 2px; }
 .fw-page .help code { overflow-wrap: anywhere; }
+/* (1.1.0) updates from GitHub */
+.fw-gh > * + * { margin-top: var(--s4); }
+.fw-gh-state { display: flex; align-items: center; gap: 12px; color: var(--dim); }
+.fw-gh-src summary { cursor: pointer; color: var(--dim); font-size: 13.5px; overflow-wrap: anywhere; }
+.fw-gh-src[open] summary { margin-bottom: var(--s3); }
 @media (max-width: 820px) {
   .fw-offer .item { flex-direction: column; }
   .fw-item > button { width: 100%; }

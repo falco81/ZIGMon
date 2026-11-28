@@ -1,0 +1,153 @@
+#!/bin/bash
+# build-firmware.sh - the ESP32 gateway firmware, compiled, into esp32/dist/ (only the latest).
+#
+#   tools/build-firmware.sh            install what is missing, compile, write esp32/dist/
+#   tools/build-firmware.sh --check    only say whether esp32/dist/ matches the sources
+#
+# Everything the build needs is pinned below and installed into a cache OUTSIDE the repository
+# (${ZIGMON_FW_CACHE:-${XDG_CACHE_HOME:-~/.cache}/zigmon-fw}): arduino-cli, the esp32 Arduino
+# core and the libraries. Nothing of the system is touched. Network: downloads.arduino.cc,
+# espressif.github.io and github.com release downloads (the core's toolchains); HTTPS_PROXY is
+# honoured.
+#
+# It writes:
+#   esp32/dist/ZigmonGateway-<ver>-esp32s3.bin  the OTA app image ("Export Compiled Binary")
+#   esp32/dist/ZigmonGateway-<ver>.zip          the source package for Arduino IDE (the folder
+#                                               ZigmonGateway/ with exactly the sketch's files)
+#   esp32/dist/firmware.json                    versions, sizes, SHA-256s, what it was built with
+# tools/make-release.sh signs firmware.json into firmware.json.sig with the release key and
+# refuses a build that is older than the sources (tools/esp32_fw_dist.py check).
+set -euo pipefail
+
+# ---- the pins -----------------------------------------------------------------------------
+CLI_VERSION="1.6.0"
+CLI_SHA256="321ee249f44c78053234fec0f36101092bc6021bf24939e15e0cc2449c5ed250"   # Linux_64bit.tar.gz
+CORE="esp32:esp32"
+CORE_VERSION="3.3.13"
+CORE_INDEX="https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+LIBS=(
+    "NimBLE-Arduino@2.6.0"
+    "ArduinoJson@7.4.3"
+    "IRremoteESP8266@2.9.0"             # 2.9.0: the first release that builds on core 3.x
+    "rc-switch@2.6.4"
+    "SmartRC-CC1101-Driver-Lib@2.5.7"
+)
+# chip | FQBN with the board menu (ids from the core's boards.txt) | the same in IDE words
+BUILDS=(
+    'esp32s3|esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc|{"board":"ESP32S3 Dev Module","flash_mode":"QIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"16M Flash (3MB APP/9.9MB FATFS)","psram":"OPI PSRAM","usb_cdc_on_boot":"Enabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None"}'
+)
+
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+SKETCH="$HERE/esp32/ZigmonGateway"
+DIST="$HERE/esp32/dist"
+if [[ "${1:-}" == "--check" ]]; then
+    exec python3 -I "$HERE/tools/esp32_fw_dist.py" check "$DIST" "$SKETCH"
+fi
+[[ $# -eq 0 ]] || { echo "usage: $0 [--check]"; exit 2; }
+
+CACHE="${ZIGMON_FW_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/zigmon-fw}"
+case "$CACHE/" in "$HERE"/*) echo "the cache ($CACHE) must be outside the repository"; exit 1 ;; esac
+mkdir -p "$CACHE/bin"
+CLI="$CACHE/bin/arduino-cli-$CLI_VERSION"
+if [[ ! -x "$CLI" ]]; then
+    echo "== arduino-cli $CLI_VERSION"
+    tgz="$CACHE/arduino-cli_${CLI_VERSION}.tar.gz"
+    curl -fsSL --retry 3 -o "$tgz" "https://downloads.arduino.cc/arduino-cli/arduino-cli_${CLI_VERSION}_Linux_64bit.tar.gz"
+    echo "$CLI_SHA256  $tgz" | sha256sum -c --quiet - || { rm -f "$tgz"; echo "arduino-cli: wrong SHA-256"; exit 1; }
+    tmp="$(mktemp -d)"
+    tar xzf "$tgz" -C "$tmp" arduino-cli
+    mv "$tmp/arduino-cli" "$CLI"
+    rm -rf "$tmp" "$tgz"
+fi
+CFG="$CACHE/arduino-cli.yaml"
+{
+    echo "board_manager:"
+    echo "  additional_urls: [$CORE_INDEX]"
+    echo "directories:"
+    echo "  data: $CACHE/data"
+    echo "  downloads: $CACHE/staging"
+    echo "  user: $CACHE/user"
+    echo "updater:"
+    echo "  enable_notification: false"
+    px="${HTTPS_PROXY:-${https_proxy:-}}"
+    if [[ -n "$px" ]]; then
+        echo "network:"
+        echo "  proxy: $px"
+    fi
+} > "$CFG"
+ac() { "$CLI" --config-file "$CFG" "$@"; }
+
+echo "== $CORE@$CORE_VERSION"
+if ! ac core list 2>/dev/null | grep -q "^$CORE  *$CORE_VERSION "; then
+    ac core update-index
+    ac core install "$CORE@$CORE_VERSION"
+fi
+echo "== libraries"
+have="$(ac lib list 2>/dev/null || true)"
+for l in "${LIBS[@]}"; do
+    n="${l%@*}" v="${l#*@}"
+    if ! grep -q "^$n  *$v " <<<"$have"; then
+        ac lib install "$l"
+    fi
+done
+# nothing else in the user's library folder: an extra library could be picked instead
+extra="$(ac lib list --format json 2>/dev/null | python3 -I -c '
+import json, sys
+want = set(sys.argv[1:])
+d = json.load(sys.stdin)
+rows = d.get("installed_libraries", d) if isinstance(d, dict) else d
+for r in rows or []:
+    lib = r.get("library") or {}
+    if lib.get("location") == "user" and lib.get("name") not in want:
+        print(lib.get("name"))
+' "${LIBS[@]%@*}")"
+[[ -z "$extra" ]] || { echo "the cache holds libraries that are not pinned: $extra (remove them from $CACHE/user/libraries)"; exit 1; }
+
+V="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import esp32_fw_dist as d; print(d.gw_version())' "$HERE/tools")"
+[[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "no GW_FW_VERSION in gw_config.h"; exit 1; }
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+# the sketch as the source package has it: a folder named like the .ino
+mkdir -p "$WORK/src"
+cp -r "$SKETCH" "$WORK/src/ZigmonGateway"
+NEW="$WORK/dist"
+mkdir -p "$NEW"
+specs=()
+for b in "${BUILDS[@]}"; do
+    chip="${b%%|*}" rest="${b#*|}"
+    fqbn="${rest%%|*}" board="${rest#*|}"
+    echo "== compiling $V for $chip ($fqbn)"
+    rc=0
+    ac compile --fqbn "$fqbn" --warnings all --build-path "$WORK/build-$chip" --output-dir "$WORK/out-$chip" \
+        "$WORK/src/ZigmonGateway" > "$WORK/compile-$chip.log" 2>&1 || rc=$?
+    # the sketch's own warnings and errors (the libraries' warnings are theirs)
+    grep -E "(src/ZigmonGateway/[^:]*:[0-9]+:[0-9]+: (warning|error))|error:|Sketch uses|Global variables" \
+        "$WORK/compile-$chip.log" | sed "s#$WORK/src/##" || true
+    [[ "$rc" -eq 0 ]] || { tail -n 40 "$WORK/compile-$chip.log"; echo "the compile failed"; exit 1; }
+    cp "$WORK/out-$chip/ZigmonGateway.ino.bin" "$NEW/ZigmonGateway-$V-$chip.bin"
+    specs+=("$chip|$NEW/ZigmonGateway-$V-$chip.bin|$fqbn|$board")
+done
+python3 -I "$HERE/tools/esp32_fw_dist.py" src-zip "$SKETCH" "$NEW/ZigmonGateway-$V.zip"
+libs_json="$(ac lib list --format json | python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+rows = d.get("installed_libraries", d) if isinstance(d, dict) else d
+out = {}
+for r in rows or []:
+    lib = r.get("library") or {}
+    if lib.get("location") == "user":
+        out[lib.get("name")] = lib.get("version")
+print(json.dumps(out, sort_keys=True))')"
+python3 -I -c 'import json, sys
+print(json.dumps({"core": sys.argv[1], "arduino_cli": sys.argv[2], "libs": json.loads(sys.argv[3])}))' \
+    "$CORE@$CORE_VERSION" "$CLI_VERSION" "$libs_json" > "$WORK/built_with.json"
+python3 -I "$HERE/tools/esp32_fw_dist.py" manifest "$NEW" "$SKETCH" "$V" "$WORK/built_with.json" "${specs[@]}"
+# esp32/dist/: only the latest - the old build and its signature go
+mkdir -p "$DIST"
+find "$DIST" -maxdepth 1 -type f \( -name 'ZigmonGateway-*' -o -name 'firmware.json' -o -name 'firmware.json.sig' \) -delete
+cp "$NEW"/* "$DIST/"
+python3 -I "$HERE/tools/esp32_fw_dist.py" check "$DIST" "$SKETCH"
+echo "== esp32/dist/"
+ls -l "$DIST"
+echo "now: git add esp32/dist && git commit; tools/make-release.sh signs firmware.json"

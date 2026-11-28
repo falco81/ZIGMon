@@ -1,0 +1,69 @@
+// ZIGMon ESP32 Gateway - updates from GitHub (1.1.0, PROTOCOL.md 12): the portable rules,
+// unit-tested natively. core_ghupdate.cpp does the network, the task and the settings around them.
+//
+// What is fetched, from the source URL (default: esp32/dist/ of the ZIGMon repository on main,
+// through raw.githubusercontent.com), is what tools/build-firmware.sh writes and
+// tools/make-release.sh signs:
+//   firmware.json       {"product":"ZIGMon Gateway","name":"ZigmonGateway","version":"1.1.0",
+//                        "proto":1,"builds":[{"chip":"esp32s3","file":"...bin","size":N,
+//                        "sha256":"<hex>","build":N,...}],...}
+//   firmware.json.sig   its Ed25519 signature (64 raw bytes) by the release key, which is
+//                       compiled in (RELEASE_KEY: deploy/release-keys/zigmon-release-1.pub)
+// Nothing in firmware.json is believed before its signature checks; the image then has to be
+// exactly the size and SHA-256 it names, for this chip, carrying the marker of that version.
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace gw {
+namespace gh {
+
+// The release public key (Ed25519, 32 bytes) - the one ZIGMon's packages are signed with.
+extern const uint8_t RELEASE_KEY[32];
+
+static const char* const DEFAULT_URL = "https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/";
+static const size_t URL_MAX = 160;              // the source URL, bytes
+static const size_t MANIFEST_MAX = 16384;       // firmware.json, bytes
+static const size_t SIG_LEN = 64;
+
+// nullptr when url is a source URL this takes (https://, a host without user info, no spaces,
+// quotes or control characters, ending in '/', at most URL_MAX bytes), else why.
+const char* urlProblem(const char* url);
+// base + file into out (file: [A-Za-z0-9._-], 1-80 characters, not starting with '.').
+bool joinUrl(const char* base, const char* file, char* out, size_t cap);
+// The host of an https:// URL into out ("" when there is none).
+void urlHost(const char* url, char* out, size_t cap);
+
+struct Build {
+  char chip[12];
+  char file[81];
+  uint32_t size;
+  char sha256[65];      // lower-case hex
+  uint32_t build;
+};
+struct Manifest {
+  char version[18];
+  uint32_t proto;
+  Build build;          // the one for the chip asked for
+  bool hasBuild;        // false: the manifest has no build for this chip
+  uint8_t builds;       // how many it lists
+};
+
+// Parses a (signed) firmware.json and picks the build for `chip`. False with why (user-facing)
+// when it is not a ZIGMon Gateway manifest, a field is missing or malformed, or a build is
+// listed twice for one chip. A manifest without a build for this chip parses (hasBuild false).
+bool parseManifest(const char* json, size_t n, const char* chip, Manifest* out, char* why, size_t cap);
+
+// What the newest version means for the running one.
+enum class Offer : uint8_t { Newer, Same, Older, Invalid };
+Offer offerOf(const char* latest, const char* running);
+const char* offerName(Offer o);   // "newer", "same", "older", "invalid"
+
+// Whether an install may go on: nullptr, or why not. downgradeRequired is set when an older
+// version was asked for without confirming the downgrade. maxSize: the OTA partition's size.
+const char* installProblem(const Manifest& m, const char* chip, const char* running, bool downgradeOk,
+                           uint32_t maxSize, bool* downgradeRequired);
+
+}  // namespace gh
+}  // namespace gw

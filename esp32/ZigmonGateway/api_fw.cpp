@@ -3,6 +3,7 @@
 // Called WITHOUT the gateway lock: the flash work (writing, verifying) must not hold it.
 #include "api.h"
 
+#include "core_ghupdate.h"
 #include "core_json.h"
 #include "core_log.h"
 #include "core_ota.h"
@@ -60,6 +61,9 @@ void beginFw(JsonObjectConst in, ota::By by, https::Response& r) {
 
 bool fwRoute(const char* sub, bool post, JsonObjectConst in, ota::By by, const char* who, https::Response& r) {
   String err;
+  // (1.1.0) updates straight from GitHub: the web UI's (core_ghupdate.h)
+  if (by == ota::By::Web && strncmp(sub, "/github", 7) == 0 && (sub[7] == 0 || sub[7] == '/'))
+    return ghupdate::webRoute(sub + 7, post, in, r);
   if (!*sub) {
     if (post) return false;
     statusOut(r);

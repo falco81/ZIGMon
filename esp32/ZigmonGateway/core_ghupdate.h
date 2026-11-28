@@ -1,0 +1,51 @@
+// ZIGMon ESP32 Gateway - updates straight from GitHub (1.1.0, PROTOCOL.md 12). Off by default.
+//
+// "Check GitHub" fetches firmware.json and firmware.json.sig from the source URL (default: the
+// ZIGMon repository's esp32/dist/ through raw.githubusercontent.com), verifies the signature
+// with the release key compiled in (core_ghlogic.h, core_ed25519.h) and says the newest version.
+// "Install" does the same afresh, then streams the image for this chip into the other OTA
+// partition through core_ota's writer (By::GitHub): its size, the SHA-256 the signed manifest
+// names, the image header and the marker are checked as for any update, a downgrade only when
+// confirmed, and the rollback trial follows the restart. Anything wrong: the partial image is
+// discarded and the running firmware is not touched.
+//
+// The work runs on a task of its own (internal-RAM stack: it writes the flash), created for the
+// job and gone after it; one job at a time, one TLS connection at a time (the core's certificate
+// bundle, redirects not followed). The setting (on/off, the URL) is in NVS namespace "zgw_gh",
+// and is reachable from the web UI, the CLI (`fw github ...`) and ZIGMon's remote configuration
+// (core section "updates").
+#pragma once
+
+#include <Arduino.h>
+#include <ArduinoJson.h>
+
+#include "core_https.h"
+
+namespace gw {
+namespace ghupdate {
+
+void begin();                 // from setup(), after config::begin(): reads the setting
+
+bool enabled();
+// The section "updates" of GET /config: {"github": bool, "github_url": "..."}.
+void settingsGet(JsonObject o);
+// Applies {"github"?, "github_url"?} ("" or "default": the default URL). 0 or 400 with err.
+int settingsSet(JsonObjectConst vals, const char* who, String& err);
+
+// Starts a job. 0 (started: follow status()), or 409 with err (off, busy, the clock not set).
+int startCheck(const char* who, String& err);
+int startInstall(bool downgrade, const char* who, String& err);
+bool busy();
+
+// GET /api/fw/github.
+void status(JsonObject o);
+void printStatus(Print& p);
+
+// The web UI's /api/fw/github[/check|/install|/settings] (sub: what follows /fw/github), from
+// api::fwRoute, without the gateway lock. False: not one of these (404).
+bool webRoute(const char* sub, bool post, JsonObjectConst in, https::Response& r);
+// The CLI's `fw github ...` (argv[0] is "fw", argv[1] "github").
+void cliCommand(int argc, char** argv);
+
+}  // namespace ghupdate
+}  // namespace gw

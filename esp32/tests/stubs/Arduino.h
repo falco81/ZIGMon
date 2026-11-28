@@ -20,6 +20,9 @@
 #include "sdkconfig.h"
 
 #define PROGMEM
+// the real Arduino.h has these as function-like macros: a function named cli() or sei() breaks
+#define sei() ((void)0)
+#define cli() ((void)0)
 typedef uint8_t byte;
 
 unsigned long millis();

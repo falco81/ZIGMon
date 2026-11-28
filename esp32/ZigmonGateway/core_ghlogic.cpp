@@ -1,0 +1,388 @@
+// ZIGMon ESP32 Gateway - updates from GitHub: the portable rules (see core_ghlogic.h).
+#include "core_ghlogic.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "core_otalogic.h"
+
+namespace gw {
+namespace gh {
+
+// deploy/release-keys/zigmon-release-1.pub (esp32/tests/run.sh checks it is that key)
+const uint8_t RELEASE_KEY[32] = {0x12, 0xb8, 0xec, 0x9b, 0xab, 0xee, 0xf8, 0x3f, 0xd7, 0xb9, 0x6c,
+                                 0xfb, 0xed, 0x96, 0x03, 0xd1, 0x08, 0x88, 0x70, 0x03, 0x7f, 0x4c,
+                                 0xd4, 0xa1, 0x51, 0xb7, 0x06, 0xad, 0x42, 0x5b, 0x84, 0xc7};
+
+namespace {
+
+void say(char* why, size_t cap, const char* fmt, const char* a = "") {
+  if (why && cap) snprintf(why, cap, fmt, a);
+}
+
+bool fileOk(const char* f) {
+  size_t n = f ? strlen(f) : 0;
+  if (n < 1 || n > 80 || f[0] == '.') return false;
+  for (size_t i = 0; i < n; i++) {
+    char c = f[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+          c == '-'))
+      return false;
+  }
+  return true;
+}
+
+bool chipOk(const char* s) {
+  size_t n = s ? strlen(s) : 0;
+  if (n < 3 || n > 11) return false;
+  for (size_t i = 0; i < n; i++)
+    if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'z'))) return false;
+  return true;
+}
+
+bool hex64(char* s) {
+  if (strlen(s) != 64) return false;
+  for (int i = 0; i < 64; i++) {
+    char c = s[i];
+    if (c >= 'A' && c <= 'F') s[i] = c = (char)(c - 'A' + 'a');
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return true;
+}
+
+// ---- a small, strict JSON reader: just what firmware.json needs ---------------------------------
+struct Reader {
+  const char* p;
+  const char* end;
+
+  void ws() {
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+  }
+  bool eat(char c) {
+    ws();
+    if (p < end && *p == c) {
+      p++;
+      return true;
+    }
+    return false;
+  }
+  char peek() {
+    ws();
+    return p < end ? *p : 0;
+  }
+  // A string into out (truncated to cap-1: *fits false then). \u escapes outside ASCII become '?'.
+  bool str(char* out, size_t cap, bool* fits) {
+    size_t n = 0;
+    if (fits) *fits = true;
+    if (!eat('"')) return false;
+    while (p < end) {
+      char c = *p++;
+      if (c == '"') {
+        if (out && cap) out[n < cap ? n : cap - 1] = 0;
+        return true;
+      }
+      if ((unsigned char)c < 0x20) return false;
+      if (c == '\\') {
+        if (p >= end) return false;
+        char e = *p++;
+        switch (e) {
+          case '"': case '\\': case '/': c = e; break;
+          case 'b': c = '\b'; break;
+          case 'f': c = '\f'; break;
+          case 'n': c = '\n'; break;
+          case 'r': c = '\r'; break;
+          case 't': c = '\t'; break;
+          case 'u': {
+            if (end - p < 4) return false;
+            unsigned v = 0;
+            for (int i = 0; i < 4; i++) {
+              char h = *p++;
+              v <<= 4;
+              if (h >= '0' && h <= '9') v |= (unsigned)(h - '0');
+              else if (h >= 'a' && h <= 'f') v |= (unsigned)(h - 'a' + 10);
+              else if (h >= 'A' && h <= 'F') v |= (unsigned)(h - 'A' + 10);
+              else return false;
+            }
+            c = (v >= 0x20 && v < 0x7f) ? (char)v : '?';
+            break;
+          }
+          default: return false;
+        }
+      }
+      if (out && cap) {
+        if (n + 1 < cap) out[n] = c;
+        else if (fits) *fits = false;
+      }
+      n++;
+    }
+    return false;
+  }
+  // A number; *u its value when it is a whole number 0..2^32-1 (*isU), whatever else it is.
+  bool num(uint32_t* u, bool* isU) {
+    ws();
+    const char* s = p;
+    bool neg = false, frac = false;
+    uint64_t v = 0;
+    bool big = false;
+    if (p < end && *p == '-') { neg = true; p++; }
+    if (p >= end || *p < '0' || *p > '9') return false;
+    if (*p == '0' && p + 1 < end && p[1] >= '0' && p[1] <= '9') return false;   // no leading zeros
+    while (p < end && *p >= '0' && *p <= '9') {
+      v = v * 10 + (uint64_t)(*p - '0');
+      if (v > 0xFFFFFFFFULL) big = true;
+      p++;
+    }
+    if (p < end && *p == '.') {
+      frac = true;
+      p++;
+      if (p >= end || *p < '0' || *p > '9') return false;
+      while (p < end && *p >= '0' && *p <= '9') p++;
+    }
+    if (p < end && (*p == 'e' || *p == 'E')) {
+      frac = true;
+      p++;
+      if (p < end && (*p == '+' || *p == '-')) p++;
+      if (p >= end || *p < '0' || *p > '9') return false;
+      while (p < end && *p >= '0' && *p <= '9') p++;
+    }
+    *isU = !neg && !frac && !big && p > s;
+    if (*isU) *u = (uint32_t)v;
+    return true;
+  }
+  bool word(const char* w) {
+    ws();
+    size_t n = strlen(w);
+    if ((size_t)(end - p) < n || strncmp(p, w, n) != 0) return false;
+    p += n;
+    return true;
+  }
+  bool skip(int depth) {
+    if (depth > 16) return false;
+    char c = peek();
+    if (c == '"') return str(nullptr, 0, nullptr);
+    if (c == '{') {
+      p++;
+      if (eat('}')) return true;
+      do {
+        if (!str(nullptr, 0, nullptr) || !eat(':') || !skip(depth + 1)) return false;
+      } while (eat(','));
+      return eat('}');
+    }
+    if (c == '[') {
+      p++;
+      if (eat(']')) return true;
+      do {
+        if (!skip(depth + 1)) return false;
+      } while (eat(','));
+      return eat(']');
+    }
+    if (c == 't') return word("true");
+    if (c == 'f') return word("false");
+    if (c == 'n') return word("null");
+    uint32_t u;
+    bool isU;
+    return num(&u, &isU);
+  }
+};
+
+// One entry of "builds".
+bool readBuild(Reader& r, Build* b, char* why, size_t cap) {
+  memset(b, 0, sizeof *b);
+  bool hasChip = false, hasFile = false, hasSize = false, hasSha = false;
+  if (!r.eat('{')) { say(why, cap, "firmware.json: a build is not an object"); return false; }
+  if (!r.eat('}')) {
+    do {
+      char key[24];
+      bool fits;
+      if (!r.str(key, sizeof key, &fits) || !r.eat(':')) { say(why, cap, "firmware.json does not read"); return false; }
+      if (strcmp(key, "chip") == 0) {
+        if (!r.str(b->chip, sizeof b->chip, &fits) || !fits || !chipOk(b->chip)) {
+          say(why, cap, "firmware.json: a build's chip is not valid");
+          return false;
+        }
+        hasChip = true;
+      } else if (strcmp(key, "file") == 0) {
+        if (!r.str(b->file, sizeof b->file, &fits) || !fits || !fileOk(b->file)) {
+          say(why, cap, "firmware.json: a build's file name is not valid");
+          return false;
+        }
+        hasFile = true;
+      } else if (strcmp(key, "sha256") == 0) {
+        if (!r.str(b->sha256, sizeof b->sha256, &fits) || !fits || !hex64(b->sha256)) {
+          say(why, cap, "firmware.json: a build's sha256 is not 64 hex digits");
+          return false;
+        }
+        hasSha = true;
+      } else if (strcmp(key, "size") == 0 || strcmp(key, "build") == 0) {
+        uint32_t u = 0;
+        bool isU = false;
+        if (!r.num(&u, &isU) || !isU) {
+          say(why, cap, "firmware.json: a build's %s is not a whole number", key);
+          return false;
+        }
+        if (key[0] == 's') {
+          b->size = u;
+          hasSize = true;
+        } else {
+          b->build = u;
+        }
+      } else if (!r.skip(1)) {
+        say(why, cap, "firmware.json does not read");
+        return false;
+      }
+    } while (r.eat(','));
+    if (!r.eat('}')) { say(why, cap, "firmware.json does not read"); return false; }
+  }
+  if (!hasChip || !hasFile || !hasSize || !hasSha || b->size == 0) {
+    say(why, cap, "firmware.json: a build lacks its chip, file, size or sha256");
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+const char* urlProblem(const char* url) {
+  size_t n = url ? strlen(url) : 0;
+  if (n == 0) return "a URL is needed";
+  if (n > URL_MAX) return "at most 160 characters";
+  if (strncmp(url, "https://", 8) != 0) return "it must start with https://";
+  for (size_t i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)url[i];
+    if (c <= 0x20 || c >= 0x7f || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\' || c == '`' || c == '#' ||
+        c == '?')
+      return "no spaces, quotes, ?, # or other special characters";
+  }
+  const char* host = url + 8;
+  const char* slash = strchr(host, '/');
+  if (!slash || slash == host) return "it needs a host, then a path";
+  for (const char* c = host; c < slash; c++)
+    if (*c == '@') return "no user name or password in it";
+  if (url[n - 1] != '/') return "it must end with / (the folder that holds firmware.json)";
+  return nullptr;
+}
+
+bool joinUrl(const char* base, const char* file, char* out, size_t cap) {
+  if (!out || !cap) return false;
+  out[0] = 0;
+  if (urlProblem(base) || !fileOk(file)) return false;
+  int k = snprintf(out, cap, "%s%s", base, file);
+  if (k < 0 || (size_t)k >= cap) {
+    out[0] = 0;
+    return false;
+  }
+  return true;
+}
+
+void urlHost(const char* url, char* out, size_t cap) {
+  if (!cap) return;
+  out[0] = 0;
+  if (!url || strncmp(url, "https://", 8) != 0) return;
+  const char* h = url + 8;
+  size_t n = 0;
+  while (h[n] && h[n] != '/' && h[n] != ':' && n + 1 < cap) {
+    out[n] = h[n];
+    n++;
+  }
+  out[n] = 0;
+}
+
+bool parseManifest(const char* json, size_t n, const char* chip, Manifest* out, char* why, size_t cap) {
+  memset(out, 0, sizeof *out);
+  if (!json || n == 0 || n > MANIFEST_MAX) {
+    say(why, cap, "firmware.json is empty or too big");
+    return false;
+  }
+  Reader r{json, json + n};
+  bool product = false, name = false, version = false, builds = false;
+  if (!r.eat('{')) { say(why, cap, "firmware.json is not a JSON object"); return false; }
+  if (!r.eat('}')) {
+    do {
+      char key[24];
+      bool fits;
+      if (!r.str(key, sizeof key, &fits) || !r.eat(':')) { say(why, cap, "firmware.json does not read"); return false; }
+      if (strcmp(key, "product") == 0 || strcmp(key, "name") == 0) {
+        char v[32];
+        if (!r.str(v, sizeof v, &fits)) { say(why, cap, "firmware.json does not read"); return false; }
+        if (key[0] == 'p') product = strcmp(v, "ZIGMon Gateway") == 0;
+        else name = strcmp(v, "ZigmonGateway") == 0;
+      } else if (strcmp(key, "version") == 0) {
+        if (!r.str(out->version, sizeof out->version, &fits) || !fits || !ota::parseVersion(out->version, nullptr)) {
+          say(why, cap, "firmware.json: the version is not x.y.z");
+          return false;
+        }
+        version = true;
+      } else if (strcmp(key, "proto") == 0) {
+        bool isU = false;
+        if (!r.num(&out->proto, &isU) || !isU) { say(why, cap, "firmware.json: proto is not a number"); return false; }
+      } else if (strcmp(key, "builds") == 0) {
+        if (!r.eat('[')) { say(why, cap, "firmware.json: builds is not a list"); return false; }
+        builds = true;
+        if (!r.eat(']')) {
+          do {
+            Build b;
+            if (!readBuild(r, &b, why, cap)) return false;
+            if (out->builds == 32) { say(why, cap, "firmware.json lists too many builds"); return false; }
+            out->builds++;
+            if (chip && strcmp(b.chip, chip) == 0) {
+              if (out->hasBuild) {
+                say(why, cap, "firmware.json lists two builds for %s", chip);
+                return false;
+              }
+              out->build = b;
+              out->hasBuild = true;
+            }
+          } while (r.eat(','));
+          if (!r.eat(']')) { say(why, cap, "firmware.json does not read"); return false; }
+        }
+      } else if (!r.skip(1)) {
+        say(why, cap, "firmware.json does not read");
+        return false;
+      }
+    } while (r.eat(','));
+    if (!r.eat('}')) { say(why, cap, "firmware.json does not read"); return false; }
+  }
+  r.ws();
+  if (r.p != r.end) { say(why, cap, "firmware.json has more after its end"); return false; }
+  if (!product || !name) { say(why, cap, "firmware.json is not of the ZIGMon Gateway"); return false; }
+  if (!version || !builds) { say(why, cap, "firmware.json lacks its version or builds"); return false; }
+  return true;
+}
+
+Offer offerOf(const char* latest, const char* running) {
+  ota::Version a, b;
+  if (!ota::parseVersion(latest, &a) || !ota::parseVersion(running, &b)) return Offer::Invalid;
+  int c = ota::compare(a, b);
+  return c > 0 ? Offer::Newer : c == 0 ? Offer::Same : Offer::Older;
+}
+
+const char* offerName(Offer o) {
+  switch (o) {
+    case Offer::Newer: return "newer";
+    case Offer::Same: return "same";
+    case Offer::Older: return "older";
+    case Offer::Invalid: break;
+  }
+  return "invalid";
+}
+
+const char* installProblem(const Manifest& m, const char* chip, const char* running, bool downgradeOk,
+                           uint32_t maxSize, bool* downgradeRequired) {
+  if (downgradeRequired) *downgradeRequired = false;
+  if (!m.hasBuild) return "GitHub has no build of this version for this chip";
+  if (!chip || strcmp(m.build.chip, chip) != 0) return "the build is for another chip";
+  if (m.build.size < 64 || (maxSize && m.build.size > maxSize)) return "the image does not fit the app partition";
+  switch (offerOf(m.version, running)) {
+    case Offer::Newer: return nullptr;
+    case Offer::Same: return "this version is already running";
+    case Offer::Older:
+      if (downgradeOk) return nullptr;
+      if (downgradeRequired) *downgradeRequired = true;
+      return "the version on GitHub is older than the running one: a downgrade must be confirmed";
+    case Offer::Invalid: break;
+  }
+  return "the version does not read";
+}
+
+}  // namespace gh
+}  // namespace gw

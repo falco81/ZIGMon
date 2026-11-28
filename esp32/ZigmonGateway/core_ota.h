@@ -23,7 +23,7 @@
 namespace gw {
 namespace ota {
 
-enum class By : uint8_t { Zigmon, Web };
+enum class By : uint8_t { Zigmon, Web, GitHub };   // GitHub: core_ghupdate.h (1.1.0)
 
 void begin();     // from setup(), right after config::begin(): the boot decision, the revert
 void loop();      // from loop(): confirm or revert a pending image, drop a stalled update

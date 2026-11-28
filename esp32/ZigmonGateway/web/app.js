@@ -1164,6 +1164,12 @@
       page.appendChild(list);
     }
 
+    // ---- (1.1.0) straight from GitHub ----
+    let gh = null;
+    try { gh = await api('/fw/github'); } catch (e) { gh = null; }
+    if (token !== S.pageToken) return;
+    if (gh) ghSection(page, gh, run, busy, token);
+
     // ---- upload a file ----
     page.appendChild(section('Upload a firmware file'));
     page.appendChild(uploadCard(f, run, busy));
@@ -1172,12 +1178,68 @@
     else if (f.request) startPoll(() => render(), 3000);   // ZIGMon picks it up: follow it
   }
 
+  // (1.1.0) Updates from GitHub (PROTOCOL.md 12): off by default; the gateway fetches firmware.json, checks the
+  // release key's signature over it, and streams the image for its chip into the other partition itself.
+  function ghSection(page, g, run, busy, token) {
+    const working = g.state !== 'idle';
+    const check = h('button.small', { disabled: !g.enabled || working || busy, onclick: () => withBusy(check, async () => {
+      await api('/fw/github/check', {});
+      render();
+    }) }, icon('refresh'), 'Check GitHub');
+    page.appendChild(section('Updates from GitHub', check));
+    const sw = h('input', { type: 'checkbox', checked: !!g.enabled, disabled: working });
+    sw.addEventListener('change', () => withBusy(null, async () => {
+      try { await api('/fw/github/settings', { github: sw.checked }); toast('Updates from GitHub ' + (sw.checked ? 'on' : 'off'), 'ok'); } catch (e) { sw.checked = !sw.checked; throw e; }
+      render();
+    }));
+    const card = h('div.card.fw-gh', switchFld(sw, 'Updates from GitHub', 'The gateway checks and installs new firmware from GitHub by itself. firmware.json must carry the ZIGMon release key’s signature, which this firmware checks before it installs anything; the image must then be exactly the one it describes.'));
+    if (!g.available) add(card, banner('warn', 'alert', 'This firmware was built on a core without the certificate bundle: updates from GitHub cannot work.'));
+    if (g.enabled) {
+      if (g.state === 'checking') add(card, h('div.fw-gh-state', h('div.spin'), h('span', 'Checking GitHub…')));
+      if (g.state === 'downloading') {
+        const p = g.progress || {}, pct = p.size ? Math.min(100, Math.round(p.received * 100 / p.size)) : 0;
+        add(card, h('div.fw-sending', h('div.mem-row', h('span', 'Downloading from GitHub'), h('b', bytes(p.received || 0) + ' of ' + bytes(p.size || 0) + ' · ' + pct + '%')),
+          h('div.fw-bar', h('i', { style: 'width:' + Math.max(2, pct) + '%' }))));
+      }
+      const l = g.latest;
+      if (l && l.for_this_chip) {
+        const c = vcmp(l.version, run.version);
+        const rel = c > 0 ? badge('Newer', 'info') : c < 0 ? badge('Older', 'warn') : badge('Installed', 'ok');
+        const btn = c === 0 ? null : h('button' + (c > 0 ? '.primary' : ''), { disabled: busy || working, onclick: async () => {
+          const down = c < 0;
+          if (!await confirmSheet((down ? 'Downgrade to ' : 'Install ') + l.version + ' from GitHub?',
+            (down ? l.version + ' is older than the running ' + run.version + '. A setting the older version does not know is ignored by it. ' : '') +
+            'The gateway downloads ' + bytes(l.size) + ', checks it against the signed firmware.json and restarts into it on trial (back to ' + run.version + ' if it does not come up).',
+            down ? 'Downgrade' : 'Install', down ? 'danger' : 'primary')) return;
+          withBusy(btn, async () => { await api('/fw/github/install', { downgrade: down }); toast('Downloading ' + l.version + ' from GitHub', 'ok'); render(); });
+        } }, icon(c > 0 ? 'play' : 'refresh'), c > 0 ? 'Install' : 'Downgrade');
+        add(card, h('div.list.fw-offer', h('div.item.fw-item', h('div.fw-item-main',
+          h('div.row', h('span.t', l.version), rel, badge('Signed', 'ok'), h('span.s', built(l.build) + ' · ' + bytes(l.size))),
+          h('div.s', 'on GitHub' + (l.checked_ago !== undefined ? ', checked ' + (l.checked_at ? ago(l.checked_at) : dur(l.checked_ago) + ' ago') : '')),
+          h('div.s.mono', 'SHA-256 ' + String(l.sha256 || '').slice(0, 16) + '…')), btn)));
+      } else if (l) {
+        add(card, banner('warn', 'alert', 'GitHub has ' + l.version + ', but no build of it for ' + chipName(run.chip) + '.'));
+      } else if (!working && !g.error) {
+        add(card, h('div.empty', icon('cloud'), h('div', 'Not checked yet.'), h('div.help', { style: 'margin-top:6px' }, 'Check GitHub shows the newest version there and whether it is newer than ' + run.version + '.')));
+      }
+      if (g.error && !working) add(card, banner('crit', 'alert', h('b', 'GitHub: '), g.error, g.error_at ? h('span.dim', ' · ' + ago(g.error_at)) : null));
+      // the source: the ZIGMon repository unless changed
+      const url = textIn(g.url, { type: 'url', maxlength: 160, placeholder: g.default_url });
+      const save = h('button.small', { onclick: () => withBusy(save, async () => { await api('/fw/github/settings', { github_url: url.value.trim() || 'default' }); toast('Source saved', 'ok'); render(); }) }, 'Save');
+      const dflt = g.url === g.default_url ? null : h('button.small', { onclick: () => withBusy(dflt, async () => { await api('/fw/github/settings', { github_url: 'default' }); render(); }) }, 'Default');
+      add(card, h('details.fw-gh-src', h('summary', 'Source: ', g.url === g.default_url ? 'the ZIGMon repository (esp32/dist on main)' : h('span.mono.small', g.url)),
+        fld('Folder with firmware.json', url, 'https://, ending in /. Default: ' + g.default_url), foot(dflt, save)));
+    }
+    page.appendChild(card);
+    if (working) startPoll(() => render(), 1500);
+  }
+
   function progressCard(f, token) {
     const u = f.update, pct = u.size ? Math.min(100, Math.round(u.received * 100 / u.size)) : 0;
     const bar = h('i', { style: 'width:' + Math.max(2, pct) + '%' });
     const card = h('div.card.fw-progress', h('h2', icon('cloud'), 'Installing ' + u.version + (u.downgrade ? ' (a downgrade)' : ''),
       h('span.right', badge(f.state === 'verifying' ? 'Verifying' : 'Receiving', 'info'))),
-      h('div.mem-row', h('span', 'from ' + (u.by === 'web' ? 'this web UI' : 'ZIGMon')), h('b', bytes(u.received) + ' of ' + bytes(u.size) + ' · ' + pct + '%')),
+      h('div.mem-row', h('span', 'from ' + (u.by === 'web' ? 'this web UI' : u.by === 'github' ? 'GitHub' : 'ZIGMon')), h('b', bytes(u.received) + ' of ' + bytes(u.size) + ' · ' + pct + '%')),
       h('div.fw-bar', bar),
       h('div.help', f.state === 'verifying' ? 'Checking the SHA-256 and the image, then the gateway restarts into it.' : 'Keep the gateway powered. Its locks still work meanwhile; an update stalls while a BLE job runs.'));
     if (u.by !== 'web' || !S.fwSending) {

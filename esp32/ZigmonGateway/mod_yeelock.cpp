@@ -1459,7 +1459,7 @@ bool Yeelock::cliCommand(Print& p, int argc, char** argv) {
     for (auto& l : locks_) {
       if (!l.used) continue;
       n++;
-      char bat[8];
+      char bat[12];
       if (l.battery >= 0) snprintf(bat, sizeof bat, "%d%%", l.battery);
       else copyStr(bat, sizeof bat, "?");
       p.printf("  %-16s %-22s SN %-10s key %-12s battery %-4s %s\n", l.id, l.name, l.sn, keyMask(l), bat,

@@ -8,6 +8,7 @@
 #include "core_cert.h"
 #include "core_cliline.h"
 #include "core_config.h"
+#include "core_ghupdate.h"
 #include "core_json.h"
 #include "core_log.h"
 #include "core_mem.h"
@@ -98,9 +99,9 @@ static const Cmd kCmds[] = {
     {"modules", "modules", "each module, on or off, its version and its entities (<module> on|off switches one)"},
     {"log", "log [error|warn|info|debug]", "show or set the log level; prints the recent log"},
     {"identify", "identify [s]", "blink the status LED white/cyan for s seconds (1-120, default 10)"},
-    {"fw", "fw | fw rollback | fw mark-valid",
+    {"fw", "fw | fw rollback | fw mark-valid | fw github [on|off|url <u>|check|install [downgrade]]",
      "firmware: the running and the other partition, an update in progress; boot the other one; "
-     "confirm a new firmware on trial (else it goes back after 120 s)"},
+     "confirm a new firmware on trial (else it goes back after 120 s); updates from GitHub (off by default)"},
     {"reboot", "reboot", "restart the gateway"},
     {"factory-reset", "factory-reset", "erase everything (asked twice: factory-reset, then factory-reset YES)"},
 };
@@ -170,12 +171,6 @@ static void cmdStatus() {
   for (size_t i = 0; i < registry::count(); i++)
     Serial.printf(" %s %s%s", registry::at(i)->id(), registry::at(i)->version(), registry::at(i)->enabled() ? "" : " (off)");
   Serial.println();
-}
-
-static bool ipArg(const char* s, uint8_t out[4], const char* what) {
-  if (parseIPv4(s, out)) return true;
-  Serial.printf("not an IPv4 address (%s): %s\n", what, s);
-  return false;
 }
 
 static void safe(const NetConfig& next, const char* what) {
@@ -410,7 +405,8 @@ static void cmdModules() {
       Serial.printf("  %-28s %-8s %s  [", (const char*)(e["id"] | ""), (const char*)(e["type"] | ""),
                     (const char*)(e["name"] | ""));
       bool first = true;
-      for (JsonVariant a : e["actions"].as<JsonArray>()) {
+      JsonArray acts = e["actions"].as<JsonArray>();   // a named array: no temporary to dangle
+      for (JsonVariant a : acts) {
         Serial.printf(first ? "%s" : " %s", a.as<const char*>());
         first = false;
       }
@@ -443,8 +439,10 @@ static void cmdFw(int argc, char** argv) {
   } else if (argc == 2 && strcmp(argv[1], "mark-valid") == 0) {
     if (ota::markValid("the CLI", err)) Serial.println(err);
     else Serial.printf("firmware %s confirmed: it stays\n", GW_FW_VERSION);
+  } else if (argc >= 2 && strcmp(argv[1], "github") == 0) {
+    ghupdate::cliCommand(argc, argv);   // (1.1.0) updates from GitHub
   } else {
-    Serial.println("usage: fw | fw rollback | fw mark-valid");
+    Serial.println("usage: fw | fw rollback | fw mark-valid | fw github ...");
   }
 }
 

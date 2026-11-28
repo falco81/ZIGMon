@@ -101,8 +101,8 @@ struct State {
 };
 State g;
 
-const char* byName(By b) { return b == By::Web ? "web" : "zigmon"; }
-const char* byWords(By b) { return b == By::Web ? "the web UI" : "ZIGMon"; }
+const char* byName(By b) { return b == By::Web ? "web" : b == By::GitHub ? "github" : "zigmon"; }
+const char* byWords(By b) { return b == By::Web ? "the web UI" : b == By::GitHub ? "GitHub" : "ZIGMon"; }
 
 // ---- NVS ---------------------------------------------------------------------------------------
 

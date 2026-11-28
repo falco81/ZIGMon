@@ -26,6 +26,7 @@
 #include "core_cli.h"
 #include "core_config.h"
 #include "core_events.h"
+#include "core_ghupdate.h"
 #include "core_https.h"
 #include "core_log.h"
 #include "core_mem.h"
@@ -81,6 +82,7 @@ void setup() {
   gw::config::begin();
   // (1.0.3) The boot decision of a firmware update: on trial, or back to the previous image.
   gw::ota::begin();
+  gw::ghupdate::begin();      // (1.1.0) updates from GitHub: the setting (off by default)
   gw::log::setLevel((gw::log::Level)gw::config::logLevel());
   gw::events::begin();
   gw::auth::begin();

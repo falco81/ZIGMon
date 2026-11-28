@@ -12,7 +12,9 @@ modules on, with sensors and tags; their learn scans take BLE_LEARN_S s here), "
 "irrf" (the Infrared and 433 MHz modules on, with AC units, learned buttons and codes; they are off in every other
 state), "irrf-learn" (the same, learning, with captures); (1.0.3, the Firmware page) "fw-receiving"
 (ZIGMon sending an update), "fw-pending" (a new firmware on trial), "fw-request" (an install asked
-of ZIGMon), "fw-none" (nothing offered), "fw-nota" (no second app partition). An upload from the
+of ZIGMon), "fw-none" (nothing offered), "fw-nota" (no second app partition); (1.1.0) "fw-github"
+(updates from GitHub on, a newer version seen there; Install downloads it and restarts), "fw-github-error"
+(on, the last check refused for its signature). An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down.
@@ -200,11 +202,79 @@ def fw_status():
     return dict(FW, ok=True)
 
 
+# (1.1.0) updates from GitHub (core_ghupdate.cpp): off by default; "fw-github" has them on and a newer
+# version seen, "fw-github-error" on with a refused signature. A check takes 2 s here, a download ~8 s.
+GH_DEFAULT = 'https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/'
+GH = {'enabled': MODE in ('fw-github', 'fw-github-error'), 'url': GH_DEFAULT, 'default_url': GH_DEFAULT,
+      'available': True, 'state': 'idle', 'chip': 'esp32s3', 'latest': None}
+GH_NEWER = {'version': '1.1.1', 'for_this_chip': True, 'size': 1987312, 'build': NOW() - 2 * 86400,
+            'sha256': '5be0' + 'c4' * 30, 'file': 'ZigmonGateway-1.1.1-esp32s3.bin'}
+GHX = {'until': 0.0, 'install': False, 'fail': MODE == 'fw-github-error'}
+if MODE == 'fw-github':
+    GH['latest'] = dict(GH_NEWER, offer='newer', checked_at=NOW() - 600, checked_ago=600)
+if MODE == 'fw-github-error':
+    GH.update(error='firmware.json is not signed by the ZIGMon release key: refused', error_at=NOW() - 40)
+
+
+def gh_status():
+    now = time.time()
+    if GH['state'] == 'checking' and now >= GHX['until']:
+        if GHX['fail']:
+            GH.update(state='idle', error='firmware.json is not signed by the ZIGMon release key: refused', error_at=NOW())
+        elif GHX['install']:
+            GH.update(state='downloading', progress={'received': 0, 'size': GH_NEWER['size']})
+            FW['state'] = 'receiving'
+            FW['update'] = {'version': GH_NEWER['version'], 'size': GH_NEWER['size'], 'received': 0, 'by': 'github', 'downgrade': False}
+            GHX['until'] = now + 8
+        else:
+            GH.update(state='idle', latest=dict(GH_NEWER, offer='newer', checked_at=NOW(), checked_ago=0))
+    if GH['state'] == 'downloading':
+        left = max(0.0, GHX['until'] - now)
+        got = int(GH_NEWER['size'] * (1 - left / 8))
+        GH['progress']['received'] = got
+        if FW['update']:
+            FW['update']['received'] = got
+        if left <= 0:
+            GH['state'] = 'idle'
+            GH.pop('progress', None)
+            FW['state'] = 'rebooting'
+            FWX['next'], FWX['reboot_until'] = {'version': GH_NEWER['version'], 'build': GH_NEWER['build']}, now + 6
+    return dict(GH, running=FW['running']['version'])
+
+
+def gh_api(p, body):
+    if p == '':
+        return 200, dict(gh_status(), ok=True)
+    if p == '/settings':
+        if isinstance(body.get('github'), bool):
+            GH['enabled'] = body['github']
+        if 'github_url' in body:
+            u = str(body['github_url'] or '')
+            u = GH_DEFAULT if u in ('', 'default') else u
+            if not re.match(r'^https://[^/@\s]+/\S*/$', u):
+                return 400, {'ok': False, 'error': 'github_url: it must start with https:// and end with /'}
+            GH['url'], GH['latest'] = u, None
+        return 200, dict(gh_status(), ok=True)
+    if p in ('/check', '/install'):
+        if not GH['enabled']:
+            return 409, {'ok': False, 'error': 'updates from GitHub are off: switch them on first (Firmware, Updates from GitHub)'}
+        if GH['state'] != 'idle' or FW['state'] != 'idle':
+            return 409, {'ok': False, 'error': 'a GitHub check or install is already running'}
+        GH.update(state='checking')
+        GH.pop('error', None)
+        GHX['until'], GHX['install'] = time.time() + 2, p == '/install'
+        return 200, dict(gh_status(), ok=True)
+    return 404, {'ok': False, 'error': 'not found'}
+
+
 def fw_api(p, body, raw=None, query=''):
     """(status, answer) of /api/fw*, as the gateway (core_ota.cpp) answers."""
     run = FW['running']
     if p == '/fw':
+        gh_status()
         return 200, fw_status()
+    if p == '/fw/github' or p.startswith('/fw/github/'):
+        return gh_api(p[len('/fw/github'):], body or {})
     if p == '/fw/begin':
         if FW['state'] != 'idle':
             return 409, {'ok': False, 'error': 'an update is already in progress (%s)' % FW['state']}
