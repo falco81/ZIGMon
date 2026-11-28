@@ -41600,6 +41600,11 @@ function espTile(e) {
 function renderEspDash(st) {
   var host = $('esp-dash');
   if (!host) return;
+  // (5.59.6) no "Locks and gateway controls" strip on the Overview: a gateway's locks and controls
+  // are cards of their own on the grid (Add to Overview), like every other device
+  host.hidden = true;
+  host.innerHTML = '';
+  if (host) return;
   // (5.59.4) a thing that has its own card on the Overview grid is not drawn twice
   var onGrid = {};
   overviewLayoutIds(st).forEach(function (id) { onGrid[id] = true; });

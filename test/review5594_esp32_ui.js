@@ -188,9 +188,9 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
       }, cfg.front);
       ok(pick && /Front drawer/.test(pick[0]) && pick[0].indexOf('🔒') === 0 && pick[1] === 'ESP32 gateway Hall'
          && pick[2] === 'ESP32 gateway Hall', W + 'the picker for the lock: ' + JSON.stringify(pick));
-      ok(await p.evaluate(id => !document.getElementById('esp-dash').hidden
-         && !!Array.from(document.querySelectorAll('#esp-dash .esp-tile b')).filter(b => b.textContent === 'Front drawer').length, cfg.front),
-         W + 'the lock taken off the grid is not on the locks card');
+      // (5.59.6) and no "Locks and gateway controls" strip draws it instead: it is back through Add to Overview
+      ok(await p.evaluate(() => document.getElementById('esp-dash').hidden && !document.querySelector('#esp-dash .esp-tile')),
+         W + 'the locks strip is still drawn on the Overview');
       await p.evaluate(id => { saveOverviewLayout(overviewLayoutIds(STATE.status).concat([id])); }, cfg.front);
       await wait(2000);
     }
