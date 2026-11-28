@@ -5,7 +5,8 @@
  * so they say the same thing in the same words. Server text is only ever text here; colours come
  * from palette.ts or the user's own settings.
  */
-import { countdown, minutesWord, spanWord, type NewKind } from "./kinds.js";
+import { countdown, minutesWord, spanWord, type ExtraKind } from "./kinds.js";
+import { KEY_COLOUR, PAD_KEY, PAD_RING, powerWord, tvKeyOf, type PadPlace } from "./tv.js";
 import { P, X, A } from "./palette.js";
 import type { AttrValue, Item, ItemState, SmsBook } from "./protocol.js";
 import type { Quantity } from "./scale.js";
@@ -22,8 +23,23 @@ export interface Member {
 }
 
 /** Everything a summary is made from. */
+/** (1.3.2) What a TV action's key or dial is set to. */
+export interface TvCtx {
+  /** TV Key: the key; TV Remote on a key: the key of its place. */
+  key?: string;
+  /** TV App: the app's id and name. */
+  app?: string;
+  appName?: string;
+  /** TV Power: toggle, on or off. */
+  press?: string;
+  /** TV Remote on a key: its place; on a dial: what a push does. */
+  pad?: string;
+  push?: string;
+  dial?: boolean;
+}
+
 export interface ExtraCtx {
-  kind: NewKind;
+  kind: ExtraKind;
   it: Item;
   st: ItemState;
   label: string;
@@ -53,12 +69,14 @@ export interface ExtraCtx {
   book?: SmsBook | null;
   /** SMS status: the hush a press sets. */
   muteMinutes: number;
+  /** (1.3.2) The TV actions: what the key is set to. */
+  tv?: TvCtx;
 }
 
 export type Tone = "ok" | "warn" | "crit" | "info" | "idle";
 
 export interface Summary {
-  kind: NewKind;
+  kind: ExtraKind;
   name: string;
   room: string | null;
   icon: string;
@@ -283,6 +301,71 @@ function summaryRaw(c: ExtraCtx): Summary {
     }
     case "sms":
       return smsSummary(c, base);
+    case "tvpower":
+    case "tvkey":
+    case "tvapp":
+    case "tvremote":
+      return tvSummary(c, base);
+  }
+}
+
+/** (1.3.2) A TV action: the TV's power, the key or app it sends, the app in front. */
+function tvSummary(c: ExtraCtx, base: Summary): Summary {
+  const { st } = c;
+  const a = st.attrs;
+  const f = c.forced;
+  const t = c.tv ?? {};
+  const power = f ? (f === "on" ? "on" : "off") : strOf(a.power) || (st.on === true ? "on" : st.on === false ? "off" : "");
+  const on = power === "on";
+  const app = f === "on" ? "Netflix" : on ? strOf(a.app) : "";
+  const pw = powerWord(power);
+  const x = { power, app, appId: strOf(a.app_id), canWake: a.can_wake !== false, certBad: a.cert_bad === true, paired: a.paired !== false };
+  // not usable: not paired, or another certificate - offline, said why
+  const online = f ? true : st.online && !x.certBad;
+  const acc = c.accent ?? P.purple;
+  const tone: Tone = on ? "info" : "idle";
+  switch (c.kind) {
+    case "tvpower": {
+      const press = t.press === "on" ? "on" : t.press === "off" ? "off" : "toggle";
+      return {
+        ...base, online, icon: "power", accent: acc, tone, active: on && online, state: pw, unit: "",
+        detail: on ? app || "on" : power === "standby" ? "in standby" : power === "off" ? (x.canWake ? "press: on" : "cannot wake it") : "",
+        mode: press === "toggle" ? "" : "press: " + press, x: { ...x, press },
+      };
+    }
+    case "tvkey": {
+      const k = tvKeyOf(t.key);
+      const colour = KEY_COLOUR[k.code];
+      return {
+        ...base, online, icon: k.icon, accent: c.accent ?? colour ?? acc, tone, active: on && online, state: k.short, unit: "",
+        detail: on ? app || "TV on" : "TV " + pw.toLowerCase(), mode: "", x: { ...x, key: k.code, keyName: k.name, repeat: k.repeat === true },
+      };
+    }
+    case "tvapp": {
+      const name = t.appName || t.app || "App";
+      const front = f ? f === "on" : on && !!t.app && x.appId === t.app;
+      return {
+        ...base, online, icon: "apps", accent: acc, tone: front ? "info" : tone, active: front && online, state: name, unit: "",
+        detail: front ? "on screen" : on ? (app ? "now: " + app : "TV on") : "TV " + pw.toLowerCase(), mode: "", x: { ...x, appName: name, front },
+      };
+    }
+    case "tvremote": {
+      if (t.dial) {
+        const push = t.push === "ok" ? "OK" : t.push === "home" ? "Home" : t.push === "play" ? "Play" : "Mute";
+        return {
+          ...base, online, icon: "remote", accent: acc, tone, active: on && online, state: on ? app || "On" : pw, unit: "",
+          detail: on ? "turn: volume" : "touch: power", mode: "", x: { ...x, push },
+        };
+      }
+      const place = (t.pad ?? "ok") as PadPlace;
+      const k = tvKeyOf(PAD_KEY[place] ?? "KEY_ENTER");
+      return {
+        ...base, online, icon: k.icon, accent: acc, tone, active: on && online, state: k.short, unit: "",
+        detail: on ? app || "TV on" : "TV " + pw.toLowerCase(), mode: "", x: { ...x, key: k.code, keyName: k.name, pad: place, ring: PAD_RING.has(place) },
+      };
+    }
+    default:
+      return base;
   }
 }
 
@@ -401,6 +484,20 @@ export function factsOf(c: ExtraCtx, s: Summary, members: Item[] = []): [string,
       for (const m of members.slice(0, 40)) add("·", m.name);
       break;
     }
+    case "tvpower":
+    case "tvkey":
+    case "tvapp":
+    case "tvremote":
+      add("Power", powerWord(s.x.power) + (s.x.power === "on" && s.x.app ? " · " + s.x.app : ""));
+      if (s.x.certBad) add("Certificate", "not the one paired with - pair it again in ZIGMon");
+      else if (!s.x.paired) add("Paired", "not yet - in ZIGMon, Settings → Devices → TVs");
+      if (c.kind === "tvpower") add("A press", s.x.press === "toggle" ? "on or off, the other way" : "turns it " + s.x.press);
+      if (c.kind === "tvkey" || (c.kind === "tvremote" && !c.tv?.dial)) add("Key", (s.x.keyName as string) + " (" + (s.x.key as string) + ")" + (s.x.repeat ? " · repeats while held" : ""));
+      if (c.kind === "tvapp") add("App", (s.x.appName as string) + (s.x.front ? " · on screen" : ""));
+      if (c.kind === "tvremote" && c.tv?.dial) add("Dial", "turn: volume · push: " + String(s.x.push).toLowerCase() + " · touch: power");
+      if (s.x.power !== "on" && c.kind !== "tvpower") add("While off", s.x.canWake ? "TV Power turns it on (Wake-on-LAN)" : "ZIGMon cannot wake it (no MAC known)");
+      add("Apps", c.it.tv ? c.it.tv.apps.length + (c.it.tv.apps.some((x) => x.fav) ? " · " + c.it.tv.apps.filter((x) => x.fav).length + " favourites" : "") : null);
+      break;
     case "sms":
       if (s.x.mode === "status") {
         add("Today", s.x.today as number);

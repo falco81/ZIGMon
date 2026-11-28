@@ -362,6 +362,35 @@ Stisk obnoví. Hodnoty potřebují **ZIGMon 5.59.4** se spočítanými hodnotami
 **view**: s *every thing* všechny, s *only these* každou jmenovitě (ve skupině *Computed*). Povolená
 hodnota se vždy počítá ze všech svých členů, i těch, které tento deck jednotlivě vidět nesmí.
 
+### Televize Samsung (1.3.2, ZIGMon se Samsung TV)
+
+Čtyři akce pro televize Samsung (Tizen, od roku 2016), které ZIGMon ovládá po síti. Televizi nejdřív
+přidejte a spárujte v ZIGMonu (**Settings → Devices → TVs**: *Add TV*, *Pair* a na televizi
+**Allow**) a správce musí tomuto Stream Decku povolit novou kategorii **TVs** (`tv`) - bez ní je
+televize vidět, ale stisk nic neudělá. V každé akci se nahoře vybere televize.
+
+- **TV Power** - zapne (Wake-on-LAN), vypne, nebo přepne. Na tlačítku je stav: **On** (svítí, pod
+  tím aplikace na obrazovce), **Standby**, **Off**. Co stisk dělá, se volí v *Options*
+  (*On / off*, *Turn on*, *Turn off*).
+- **TV Key** - jedna klávesa ovladače. V nastavení je **seznam všech kláves s ikonami a hledáním**
+  (*volume*, *OK*, *HDMI*, *5*…): hlasitost, šipky a OK, Back, Home, Source, Menu, kanály, přehrávání,
+  barevná tlačítka, čísla, vstupy HDMI. Hlasitost, kanály a šipky se **při podržení opakují**
+  (lze vypnout přepínačem *Held down, repeat it*); s potvrzením podržením se neopakují - podržení
+  potvrzuje jeden stisk.
+- **TV App** - spustí aplikaci. V nastavení je seznam aplikací televize, oblíbené (hvězdička
+  v ZIGMonu) nahoře; tlačítko ukazuje název aplikace a obecnou ikonu, a svítí, když je aplikace
+  právě na obrazovce. Seznam aplikací načte ZIGMon, když je televize zapnutá.
+- **TV Remote** - na **otočném ovladači Stream Decku +**: otočení = hlasitost (krok za cvaknutí),
+  stisk = ztlumit (nebo OK, Home, Play - volí se v *Options*), dotyk pásku = zapnout / vypnout.
+  Na **tlačítkách** je to místo křížového ovladače: vyberte *Up*, *Left*, *OK*, *Right*, *Down*
+  (nebo Back, Home, hlasitost, kanál, Source, Power) a pět tlačítek do kříže nakreslí jeden
+  d-pad - každé má rozsvícenou svou část.
+
+Všechny čtyři umí všechny vzhledy, barvy (On i Off), velikosti textů a prvků i potvrzení
+podržením jako ostatní akce. Vypnutá televize: klávesy a aplikace ZIGMon odmítne („TV is off“),
+TV Power ji probudí. Starší ZIGMon bez televizí: tlačítko napíše **Needs ZIGMon - with Samsung
+TVs**.
+
 ### Co tlačítka říkají
 
 | Tlačítko | Význam |

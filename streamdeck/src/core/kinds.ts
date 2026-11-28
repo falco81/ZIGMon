@@ -3,12 +3,19 @@
  * need of ZIGMon. Shared by the plugin and the property inspector (no Node, no SDK here).
  */
 import { CONTACT_ID_RE, GROUP_MOST, typedNumber } from "./smsbook.js";
+import { isTvKind, TV_NEEDS, type TvKind } from "./tv.js";
 
 export const NEW_KINDS = ["power", "security", "heatgroup", "away", "openings", "batteries", "zigbee", "timer", "room", "sms"] as const;
 export type NewKind = (typeof NEW_KINDS)[number];
 
 export function isNewKind(k: string): k is NewKind {
   return (NEW_KINDS as readonly string[]).includes(k);
+}
+
+/** (1.3.2) Every action drawn from a Summary (extra.ts): the ten of 1.3 and the four TV ones. */
+export type ExtraKind = NewKind | TvKind;
+export function isExtraKind(k: string): k is ExtraKind {
+  return isNewKind(k) || isTvKind(k);
 }
 
 /** The house's own summaries: one each, so the key needs no item picked. */
@@ -34,8 +41,14 @@ export function itemFor(kind: string, settings: { item?: unknown; smsMode?: unkn
 }
 
 /** What hello's features must say for each: the summaries ask for "extended"; the Timer sends `timer`. */
-export function needs(kind: NewKind): string[] {
+export function needs(kind: ExtraKind): string[] {
+  if (isTvKind(kind)) return [...TV_NEEDS];
   return kind === "timer" ? ["extended", "timer"] : ["extended"];
+}
+
+/** (1.3.2) The line under "Needs ZIGMon" on a key whose ZIGMon is too old. */
+export function needsWords(kind: ExtraKind): string {
+  return isTvKind(kind) ? "with Samsung TVs" : NEEDS_ZIGMON + " or newer";
 }
 
 /** The version that brought them, as the keys and the inspector say it. */

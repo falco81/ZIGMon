@@ -34,6 +34,8 @@ export function catalogMessage(hub: Hub, kind: ActionKind): PiReply {
       actions: i.actions, attrs: i.attrs, valueText: st.valueText, on: st.on, online: st.online, ...(i.act ? { act: i.act } : {}),
       // (1.3) a computed value: what over what, for the Computed builder
       ...(i.calc ? { calc: { ...i.calc } } : {}),
+      // (1.3.2) a TV: its apps, for the TV App picker
+      ...(i.tv ? { tv: { apps: i.tv.apps.map((a) => ({ ...a })) } } : {}),
     };
   });
   const msg: PiReply = { t: "catalog", kind, rooms: hub.allRooms().map((r) => r.name), items, phase: hub.currentPhase };

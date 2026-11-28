@@ -26,11 +26,17 @@ import {
 import { dataUri, svgDoc } from "./svg.js";
 import { factsOf, faceOfSummary, recipientWord, summaryOf, type Member, type Summary } from "./extra.js";
 import { extraFeedback, renderExtra } from "./extra-render.js";
-import { countdown, isNewKind, itemFor, NEEDS_ZIGMON, needs, POWER_SPANS, spanWord, stepMinutes, type NewKind } from "./kinds.js";
+import { countdown, isExtraKind, itemFor, NEEDS_ZIGMON, needs, needsWords, POWER_SPANS, spanWord, stepMinutes, type ExtraKind, type NewKind } from "./kinds.js";
+import { DIAL_PUSH_KEY, isTvKind, PAD_KEY, tvKeyOf, type PadPlace, type TvKind } from "./tv.js";
+import type { TvCtx } from "./extra.js";
 import { CALC_NEEDS, calcFacts, calcLook } from "./calc.js";
 
 /** (1.3, ZIGMon 5.59.4) "computed": a value ZIGMon computes over the house, shown as a Reading is (PROTOCOL-CALC.md). */
-export type ActionKind = "control" | "reading" | "thermostat" | "dimmer" | "blinds" | "scene" | "status" | NewKind | "computed";
+export type ActionKind = "control" | "reading" | "thermostat" | "dimmer" | "blinds" | "scene" | "status" | NewKind | "computed" | TvKind;
+
+/** (1.3.2) A TV key held down: sent again after this long, then every TV_REPEAT_MS until it is let go. */
+export const TV_REPEAT_DELAY_MS = 450;
+export const TV_REPEAT_MS = 200;
 
 /** (1.3) Reading and Computed: one face, one model, one strip - a computed value is drawn exactly as a reading. */
 export function readsLike(kind: ActionKind): boolean {
@@ -84,6 +90,12 @@ export function fits(kind: ActionKind, it: Pick<Item, "kind" | "cap" | "actions"
       return it.cap === "switch" && (it.actions.includes("timer") || it.actions.includes("toggle"));
     case "computed":
       return it.kind === "calc" && !!it.calc;
+    // (1.3.2) the TV actions: a TV
+    case "tvpower":
+    case "tvkey":
+    case "tvapp":
+    case "tvremote":
+      return it.kind === "tv";
   }
 }
 
@@ -99,12 +111,14 @@ const NOT_CHOSEN: Record<ActionKind, string> = {
   timer: "Pick a switch",
   room: "Pick a room",
   computed: "Pick a value",
+  tvpower: "Pick a TV", tvkey: "Pick a TV", tvapp: "Pick a TV", tvremote: "Pick a TV",
 };
 
 const LAYOUT_OF: Record<ActionKind, keyof typeof LAYOUTS> = {
   control: "control", reading: "reading", thermostat: "thermostat", dimmer: "dimmer", blinds: "blinds", scene: "control", status: "control",
   power: "power", security: "summary", heatgroup: "summary", away: "summary", openings: "summary", batteries: "summary", zigbee: "summary",
   timer: "timer", room: "room", sms: "summary", computed: "reading",
+  tvpower: "summary", tvkey: "summary", tvapp: "summary", tvremote: "summary",
 };
 
 /** (1.3) A summary ZIGMon has none of here: why, in its words. */
@@ -210,6 +224,11 @@ export class ActionView implements HubView {
   private ticker: ReturnType<typeof setInterval> | null = null;
   /** (1.3) The Room dial's member scrolled to. */
   private memberAt = 0;
+  /** (1.3.2) A TV key held down, sent again and again; a TV dial's volume steps still to send. */
+  private repeatWait: ReturnType<typeof setTimeout> | null = null;
+  private repeatTimer: ReturnType<typeof setInterval> | null = null;
+  private volSteps = 0;
+  private volBusy = false;
 
   constructor(
     readonly kind: ActionKind,
@@ -234,7 +253,7 @@ export class ActionView implements HubView {
 
   /** The item this key shows: (1.3) a new action's fixed summary or SMS mode's item, else the one picked. */
   itemId(): string | undefined {
-    return isNewKind(this.kind) ? itemFor(this.kind, this.settings) : this.settings.item;
+    return isExtraKind(this.kind) ? itemFor(this.kind, this.settings) : this.settings.item;
   }
 
   refresh(): void {
@@ -265,6 +284,8 @@ export class ActionView implements HubView {
     if (this.ticker) clearInterval(this.ticker);
     this.ticker = null;
     this.cycle = null;
+    this.stopRepeat();
+    this.volSteps = 0;
   }
 
   /** (1.1) The series this key draws, for the hub to ask ZIGMon for. */
@@ -405,8 +426,8 @@ export class ActionView implements HubView {
       return { icon: "deck", title: "Approve deck", lines: ["in ZIGMon →", "Settings → Stream Deck"], tone: "warn" };
     }
     // (1.3) the new actions need a ZIGMon that offers them; an older one is never asked
-    if (isNewKind(this.kind) && ph === "online" && this.hub.supports) {
-      for (const f of needs(this.kind)) if (this.hub.supports(f) === false) return { icon: "download", title: "Needs ZIGMon", lines: [NEEDS_ZIGMON + " or newer"], tone: "warn" };
+    if (isExtraKind(this.kind) && ph === "online" && this.hub.supports) {
+      for (const f of needs(this.kind)) if (this.hub.supports(f) === false) return { icon: "download", title: "Needs ZIGMon", lines: [needsWords(this.kind)], tone: "warn" };
     }
     // (1.3) Computed, likewise: a ZIGMon whose hello does not say "calc" computes nothing
     if (this.kind === "computed" && ph === "online" && this.hub.supports) {
@@ -414,6 +435,9 @@ export class ActionView implements HubView {
     }
     if (!this.itemId()) return { icon: "search", title: "Choose", lines: [NOT_CHOSEN[this.kind]], tone: "muted" };
     if (!this.item) return { icon: "search", title: "Not found", lines: NONE_HERE[this.kind] ?? ["ZIGMon does not", "show it to this deck"], tone: "muted" };
+    // (1.3.2) a TV key or app key with nothing chosen yet
+    if (this.kind === "tvkey" && !this.settings.tvKey) return { icon: "remote", title: "Choose", lines: ["Pick a key"], tone: "muted" };
+    if (this.kind === "tvapp" && !this.settings.tvApp) return { icon: "apps", title: "Choose", lines: ["Pick an app"], tone: "muted" };
     return null;
   }
 
@@ -524,7 +548,7 @@ export class ActionView implements HubView {
     if (this.kind === "dimmer") return P.warn;
     if (this.kind === "thermostat") return P.orange;
     if (this.kind === "blinds") return P.purple;
-    if (isNewKind(this.kind) && it) return this.summary().accent;
+    if (isExtraKind(this.kind) && it) return this.summary().accent;
     return it ? lookFor(it.kind, it.icon).accent : P.info;
   }
 
@@ -768,7 +792,7 @@ export class ActionView implements HubView {
   private drawKey(): string {
     if (this.theme !== "classic") return renderLook(this.theme, this.face(), { info: this.info(), fit: this.nameFit(), ts: this.textScale() });
     const o = this.classicOpts();
-    if (isNewKind(this.kind)) return renderExtra(this.summary(), o);
+    if (isExtraKind(this.kind)) return renderExtra(this.summary(), o);
     switch (this.kind) {
       case "control":
         return renderControl(this.controlModel(), o);
@@ -862,22 +886,35 @@ export class ActionView implements HubView {
     const g = cmd ? this.grantFor(cmd.id, cmd.action) : { allowed: it.allowed, hold: false };
     const hold = cmd ? this.holdFor(cmd) : this.settings.hold === true && acts(this.kind);
     return summaryOf({
-      kind: this.kind as NewKind, it, st, label: this.settings.label || it.name, accent: this.accentOverride(), offAccent: this.offOverride(),
+      kind: this.kind as ExtraKind, it, st, label: this.settings.label || it.name, accent: this.accentOverride(), offAccent: this.offOverride(),
       forced: this.forced, now: Date.now() / 1000, series: this.kind === "power" ? this.historyOf(it.id) : [], span: this.span(),
       hold: looksOnly(this.kind) ? false : hold, allowed: looksOnly(this.kind) || this.kind === "room" ? true : g.allowed,
       minutes: this.minutes(), total: this.timerTotal(st), cycle: this.cycle && this.cycle.id === it.id ? this.cycle.value : null,
       member: this.kind === "room" ? this.member() : null, to: this.settings.smsTo ?? [], book: this.hub.smsBook?.() ?? null, muteMinutes: this.settings.muteMinutes ?? 60,
+      ...(isTvKind(this.kind) ? { tv: this.tvCtx() } : {}),
     });
+  }
+
+  /** (1.3.2) What a TV action's key or dial is set to, for its summary. */
+  private tvCtx(): TvCtx {
+    const s = this.settings;
+    const app = typeof s.tvApp === "string" ? s.tvApp : undefined;
+    const known = app ? this.item?.tv?.apps.find((a) => a.id === app)?.name : undefined;
+    return {
+      ...(s.tvKey ? { key: s.tvKey } : {}), ...(app ? { app, appName: known ?? s.tvAppName ?? app } : {}),
+      press: s.tvPower ?? "toggle", pad: s.tvPad ?? "ok", push: s.tvPush ?? "mute", dial: this.surface.controller === "Encoder",
+    };
   }
 
   /** (1.3) The inspector's "Now": what the item says beyond the key (every window open, the whole latest alert...). */
   facts(): [string, string][] | null {
     if (this.kind === "computed" && !this.notice()) return calcFacts(this.item!, this.st ?? this.item!.state);
-    if (!isNewKind(this.kind) || this.notice()) return null;
+    if (!isExtraKind(this.kind) || this.notice()) return null;
     const it = this.item!;
     const s = this.summary();
     return factsOf({ kind: this.kind, it, st: this.st ?? it.state, label: s.name, forced: null, now: Date.now() / 1000, series: [], span: this.span(),
-      hold: s.hold, allowed: s.allowed, minutes: this.minutes(), total: null, cycle: null, member: null, to: this.settings.smsTo ?? [], book: this.hub.smsBook?.() ?? null, muteMinutes: 60 }, s, this.members());
+      hold: s.hold, allowed: s.allowed, minutes: this.minutes(), total: null, cycle: null, member: null, to: this.settings.smsTo ?? [], book: this.hub.smsBook?.() ?? null, muteMinutes: 60,
+      ...(isTvKind(this.kind) ? { tv: this.tvCtx() } : {}) }, s, this.members());
   }
 
   /** The strip of a new action: its own layout, with what a push does. */
@@ -901,7 +938,23 @@ export class ActionView implements HubView {
     const it = this.item;
     if (!it) return null;
     const st = this.st ?? it.state;
-    switch (this.kind as NewKind) {
+    switch (this.kind as ExtraKind) {
+      // (1.3.2) the TV actions: a power, a key, an app - the dial's push and a d-pad place a key too
+      case "tvpower":
+        return it.actions.includes("power") ? { id: it.id, action: "power", value: this.settings.tvPower ?? "toggle" } : null;
+      case "tvkey":
+        return this.settings.tvKey && it.actions.includes("key") ? { id: it.id, action: "key", value: this.settings.tvKey } : null;
+      case "tvapp":
+        return this.settings.tvApp && it.actions.includes("app") ? { id: it.id, action: "app", value: this.settings.tvApp } : null;
+      case "tvremote": {
+        if (this.surface.controller === "Encoder") {
+          const push = (this.settings.tvPush ?? "mute") as keyof typeof DIAL_PUSH_KEY;
+          return it.actions.includes("key") ? { id: it.id, action: "key", value: DIAL_PUSH_KEY[push] ?? "KEY_MUTE" } : null;
+        }
+        const place = (this.settings.tvPad ?? "ok") as PadPlace;
+        if (place === "power") return it.actions.includes("power") ? { id: it.id, action: "power", value: "toggle" } : null;
+        return it.actions.includes("key") ? { id: it.id, action: "key", value: PAD_KEY[place] ?? "KEY_ENTER" } : null;
+      }
       case "security":
         return it.actions.includes("ack") ? { id: it.id, action: "ack" } : null;
       case "heatgroup": {
@@ -979,7 +1032,7 @@ export class ActionView implements HubView {
 
   /** (1.1) What the key has to say, for the looks other than Classic. */
   face(): Face {
-    if (isNewKind(this.kind)) return faceOfSummary(this.summary());
+    if (isExtraKind(this.kind)) return faceOfSummary(this.summary());
     const it = this.item!;
     const st = this.st ?? it.state;
     const base = {
@@ -1167,7 +1220,7 @@ export class ActionView implements HubView {
   }
 
   private feedback(): Feedback {
-    if (isNewKind(this.kind)) return this.extraStrip();
+    if (isExtraKind(this.kind)) return this.extraStrip();
     switch (this.kind) {
       case "control": {
         const m = this.controlModel();
@@ -1257,6 +1310,22 @@ export class ActionView implements HubView {
         const m = this.smsMode();
         return m === "status" ? { push: "Hold: mute / unmute", touch: "Hold the dial" } : m === "compose" ? { push: "Write", touch: "Write" } : { push: "Show", touch: "Show" };
       }
+      // (1.3.2) the TV actions
+      case "tvpower": {
+        const p = this.settings.tvPower ?? "toggle";
+        const w = p === "on" ? "Turn on" : p === "off" ? "Turn off" : "On / off";
+        return { push: (this.needsHold(this.item) ? "Hold: " : "") + w, touch: w };
+      }
+      case "tvkey": {
+        const w = this.settings.tvKey ? tvKeyOf(this.settings.tvKey).name : "Key";
+        return { push: (this.needsHold(this.item) ? "Hold: " : "") + w, touch: w };
+      }
+      case "tvapp":
+        return { push: (this.needsHold(this.item) ? "Hold: " : "") + "Start the app", touch: "Start the app" };
+      case "tvremote": {
+        const p = this.settings.tvPush ?? "mute";
+        return { push: p === "ok" ? "OK" : p === "home" ? "Home" : p === "play" ? "Play" : "Mute", rotate: "Volume", touch: "Power" };
+      }
     }
   }
 
@@ -1339,7 +1408,7 @@ export class ActionView implements HubView {
       // (1.3) no Stream Deck green tick over the key any more: it covered it and looked out of place
       return;
     }
-    if (isNewKind(this.kind)) return this.pressNew(what);
+    if (isExtraKind(this.kind)) return this.pressNew(what);
     if (this.kind === "thermostat" && this.settings.press === "details" && !this.notice()) {
       this.showDetails();
       return;
@@ -1408,6 +1477,26 @@ export class ActionView implements HubView {
       return;
     }
     const held = this.holdFor(cmd);
+    // (1.3.2) a TV's volume, channel or arrow key held down: sent now, then again and again until it is let go
+    if (!held && this.repeats(cmd)) {
+      this.stopRepeat();
+      void this.run(cmd).then((r) => {
+        if (!r.ok) this.stopRepeat();
+      });
+      this.repeatWait = setTimeout(() => {
+        this.repeatWait = null;
+        if (this.disposed) return;
+        this.repeatTimer = setInterval(() => {
+          if (this.disposed) return this.stopRepeat();
+          void this.run(cmd).then((r) => {
+            if (!r.ok) this.stopRepeat();
+          });
+        }, TV_REPEAT_MS);
+        (this.repeatTimer as { unref?: () => void }).unref?.();
+      }, TV_REPEAT_DELAY_MS);
+      (this.repeatWait as { unref?: () => void }).unref?.();
+      return;
+    }
     if (this.kind === "heatgroup" && cmd.attr && typeof cmd.value === "string" && !(this.settings.press ?? "mode").startsWith("set:") && !held) {
       this.stepCycle(cmd.id, cmd.attr, cmd.value);
       return;
@@ -1459,6 +1548,41 @@ export class ActionView implements HubView {
 
   private pressEnd(): void {
     this.press?.up();
+    this.stopRepeat();
+  }
+
+  /** (1.3.2) Whether a press repeats while held: a TV key that does (the volume, the channel, an arrow), on a key, unless switched off. */
+  private repeats(cmd: Omit<Command, "deck">): boolean {
+    if (this.kind !== "tvkey" && this.kind !== "tvremote") return false;
+    if (this.surface.controller !== "Keypad" || this.settings.tvRepeat === false || cmd.action !== "key" || typeof cmd.value !== "string") return false;
+    return tvKeyOf(cmd.value).repeat === true;
+  }
+
+  private stopRepeat(): void {
+    if (this.repeatWait) clearTimeout(this.repeatWait);
+    if (this.repeatTimer) clearInterval(this.repeatTimer);
+    this.repeatWait = null;
+    this.repeatTimer = null;
+  }
+
+  /** (1.3.2) A TV Remote dial's turns: the volume, a step at a time, each sent once the one before is answered. */
+  private async pumpVolume(id: string): Promise<void> {
+    if (this.volBusy) return;
+    this.volBusy = true;
+    try {
+      while (this.volSteps !== 0 && !this.disposed) {
+        const up = this.volSteps > 0;
+        this.volSteps += up ? -1 : 1;
+        this.showToast(up ? "Volume +" : "Volume −", this.item?.name ?? "", "ok", 700);
+        const r = await this.run({ id, action: "volume", value: up ? "up" : "down" });
+        if (!r.ok) {
+          this.volSteps = 0;
+          break;
+        }
+      }
+    } finally {
+      this.volBusy = false;
+    }
   }
 
   /** A thermostat's mode, target, measured temperature and thermometer, on the key for DETAILS_MS. */
@@ -1485,7 +1609,7 @@ export class ActionView implements HubView {
   private keyCommand(): Omit<Command, "deck"> | null {
     const it = this.item;
     if (!it) return null;
-    if (isNewKind(this.kind)) return this.extraCommand();
+    if (isExtraKind(this.kind)) return this.extraCommand();
     switch (this.kind) {
       case "control": {
         const a = this.pressAction();
@@ -1569,7 +1693,15 @@ export class ActionView implements HubView {
 
   touch(_long: boolean): void {
     const it = this.item;
-    if (isNewKind(this.kind) && !looksOnly(this.kind) && it) {
+    if (this.kind === "tvremote" && it) {
+      // (1.3.2) a touch of a TV Remote's strip: the TV on or off
+      const cmd: Omit<Command, "deck"> = { id: it.id, action: "power", value: "toggle" };
+      if (!this.notice() && this.grantFor(cmd.id, cmd.action).allowed && this.holdFor(cmd)) return this.showToast("Hold the dial", "to confirm", "warn");
+      this.pressStart(() => cmd);
+      this.pressEnd();
+      return;
+    }
+    if (isExtraKind(this.kind) && !looksOnly(this.kind) && it) {
       // a quick press - one that must be held needs the dial itself held down
       const cmd = this.notice() ? null : this.keyCommand();
       if (cmd && this.grantFor(cmd.id, cmd.action).allowed && this.holdFor(cmd)) return this.showToast("Hold the dial", "to confirm", "warn");
@@ -1600,7 +1732,7 @@ export class ActionView implements HubView {
   /** One turn of the dial: the value moves at once; ZIGMon gets the sum as a `delta`. */
   rotate(ticks: number): void {
     if (readsLike(this.kind) || this.kind === "status" || this.kind === "scene") return;
-    if (isNewKind(this.kind)) return this.rotateNew(ticks);
+    if (isExtraKind(this.kind)) return this.rotateNew(ticks);
     const it = this.guard();
     if (!it) return;
     if (it.hold) {
@@ -1624,6 +1756,15 @@ export class ActionView implements HubView {
     if (this.notice() || !ticks) return;
     const it = this.item!;
     switch (this.kind) {
+      case "tvremote": {
+        // (1.3.2) the volume: a step a tick, at most ten waiting
+        if (!it.allowed) return this.showToast("Not allowed", "grant it in ZIGMon", "crit");
+        if (this.needsHold(it)) return this.showToast("Hold to confirm", "use the key / push", "warn");
+        if (!it.actions.includes("volume")) return this.showToast("Cannot adjust", "nothing to turn here", "warn");
+        this.volSteps = Math.max(-10, Math.min(10, this.volSteps + ticks));
+        void this.pumpVolume(it.id);
+        return;
+      }
       case "power": {
         const L = POWER_SPANS as readonly number[];
         const i = Math.max(0, L.indexOf(this.span()));
@@ -1693,6 +1834,7 @@ const ON_OFF_WORDS: Record<ActionKind, [string, string]> = {
   power: ["Using power", "Nothing on"], security: ["Alerts", "Quiet"], heatgroup: ["Heating", "Idle"], away: ["Away", "Home"], openings: ["Open", "Closed"],
   batteries: ["Low", "All OK"], zigbee: ["Offline", "All online"], timer: ["Running", "Idle"], room: ["Heating / on", "Quiet"], sms: ["Unread", "Read"],
   computed: ["Alert", "Normal"],
+  tvpower: ["On", "Off"], tvkey: ["TV on", "TV off"], tvapp: ["On screen", "Not shown"], tvremote: ["TV on", "TV off"],
 };
 const SMS_WORDS: Record<"last" | "compose" | "status", [string, string]> = { last: ["Unread", "Read"], compose: ["Pressed", "Ready"], status: ["Muted", "Listening"] };
 

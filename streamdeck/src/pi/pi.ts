@@ -9,7 +9,8 @@ import { cleanHex, hexToHsv, hsvToHex, type Hsv } from "../core/colour.js";
 import { ACCENTS, colourOf, P } from "../core/palette.js";
 import { lookFor } from "../core/render.js";
 import { THEMES } from "../core/themes.js";
-import { cleanRecipient, FIXED_ITEM, isNewKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type NewKind } from "../core/kinds.js";
+import { cleanRecipient, FIXED_ITEM, isExtraKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type ExtraKind, type NewKind } from "../core/kinds.js";
+import { isTvKind, KEY_COLOUR, PAD_KEY, PAD_PLACES, searchKeys, TV_GROUP_WORDS, TV_TITLES, tvKeyOf, type TvKey, type TvKind } from "../core/tv.js";
 import { chosenOf, fold, parseSmsBook, searchBook, SMS_TO_MOST, toggled, typedNumber, type SmsBook } from "../core/smsbook.js";
 import { cleanSize, ELEM_KEYS, SIZE_KEYS, TEXT_KEYS, TEXT_MAX, TEXT_MIN, TEXT_STEP } from "../core/textsizes.js";
 import { ELEM_ROLES, type ElemRole, type TextRole } from "../core/svg.js";
@@ -18,7 +19,7 @@ import {
   presetId, scopeWords, type CalcChoice, type CalcEntry,
 } from "../core/calc.js";
 
-type Kind = "control" | "reading" | "thermostat" | "dimmer" | "blinds" | "scene" | "status" | NewKind | "computed";
+type Kind = "control" | "reading" | "thermostat" | "dimmer" | "blinds" | "scene" | "status" | NewKind | "computed" | TvKind;
 
 interface PiAttr { key: string; label: string; type: string; unit: string; min: number | null; max: number | null; step: number | null; values: string[] }
 interface PiItem {
@@ -28,6 +29,8 @@ interface PiItem {
   act?: Record<string, { cap: string; allowed: boolean; hold: boolean }> | null;
   /** (1.3) A computed value's block (checked again by calcEntries: the id must say the same). */
   calc?: unknown;
+  /** (1.3.2) A TV's apps (shown with textContent only). */
+  tv?: { apps: { id: string; name: string; fav: boolean }[] } | null;
 }
 /** (1.3) A switch an Away key may turn off as well. */
 interface PiExtra { id: string; name: string; room: string | null; kind: string; icon: string; cap: string; allowed: boolean; hold: boolean }
@@ -217,14 +220,14 @@ function cleanFacts(v: unknown): [string, string][] {
 
 /** (1.3) The item this key shows: a new action's fixed summary (or SMS mode's item), else the one picked. */
 function currentId(): string | undefined {
-  return isNewKind(KIND) ? itemFor(KIND, settings) : typeof settings.item === "string" ? settings.item : undefined;
+  return isExtraKind(KIND) ? itemFor(KIND, settings) : typeof settings.item === "string" ? settings.item : undefined;
 }
 
 /** (1.3) This ZIGMon is too old for a new action: what it is, or "" when it offers what is needed. */
 function tooOld(): string {
-  if ((!isNewKind(KIND) && KIND !== "computed") || !status || status.phase !== "online") return "";
+  if ((!isExtraKind(KIND) && KIND !== "computed") || !status || status.phase !== "online") return "";
   const f = status.features ?? [];
-  const need: readonly string[] = KIND === "computed" ? CALC_NEEDS : needs(KIND as NewKind);
+  const need: readonly string[] = KIND === "computed" ? CALC_NEEDS : needs(KIND as ExtraKind);
   return need.every((x) => f.includes(x)) ? "" : status.zigmon || "older";
 }
 
@@ -297,6 +300,11 @@ const TITLES: Record<Kind, [string, string]> = {
   room: ["The room", "Temperature, humidity, what is on · dial: its items one by one"],
   sms: ["SMS", "In the desktop app linked to this Stream Deck"],
   computed: ["The value to compute", "What, how and where - ZIGMon adds it up over the house"],
+  // (1.3.2) the Samsung TVs
+  tvpower: ["The TV", "Press: on or off (Wake-on-LAN turns it on) · its state on the key"],
+  tvkey: ["The TV", "A key of its remote, picked below"],
+  tvapp: ["The TV", "An app of it, picked below - a press starts it"],
+  tvremote: ["The TV", "Dial: turn for the volume, push to mute, touch for power · keys: a d-pad place"],
 };
 
 // ------------------------------------------------------------------ the deck pictures
@@ -636,8 +644,10 @@ function picker(): HTMLElement {
   const [title, lede] = TITLES[KIND];
   const old = tooOld();
   if (old) {
-    card.append(h("h2", "", [ic(NEW_TITLES[KIND as NewKind]?.icon ?? "grid", "sm"), title]));
-    card.append(h("div", "note warn", [ic("download", "sm"), h("span", "", ["Needs ", h("b", "", ["ZIGMon " + NEEDS_ZIGMON]), " or newer. This one is " + old + ": the key says so until ZIGMon is updated."])]));
+    card.append(h("h2", "", [ic(NEW_TITLES[KIND as NewKind]?.icon ?? (isTvKind(KIND) ? TV_TITLES[KIND].icon : "grid"), "sm"), title]));
+    card.append(h("div", "note warn", [ic("download", "sm"), isTvKind(KIND)
+      ? h("span", "", ["Needs ", h("b", "", ["a ZIGMon with Samsung TVs"]), ". This one is " + old + ": the key says so until ZIGMon is updated."])
+      : h("span", "", ["Needs ", h("b", "", ["ZIGMon " + NEEDS_ZIGMON]), " or newer. This one is " + old + ": the key says so until ZIGMon is updated."])]));
     return card;
   }
   card.append(h("h2", "", [ic(KIND === "reading" ? "gauge" : KIND === "status" ? "heart" : "grid", "sm"), title, catalogLoaded ? h("span", "count", [String(items.length)]) : null]));
@@ -695,7 +705,7 @@ function kindWord(k: string): string {
   const w: Record<string, string> = {
     socket: "socket", light: "light", switch: "switch", dimmer: "dimmer", thermostat: "thermostat", cover: "blinds", scene: "scene",
     sequence: "sequence", group: "group of actions", rule: "rule", schedule: "schedule", message: "message", system: "system",
-    sensor: "sensor", reading: "reading", status: "ZIGMon status",
+    sensor: "sensor", reading: "reading", status: "ZIGMon status", tv: "Samsung TV",
     power: "house power", security: "network security", heatgroup: "heating", away: "away / home", openings: "windows & doors",
     batteries: "batteries", zigbee: "Zigbee network", room: "room", sms: "SMS",
   };
@@ -1025,6 +1035,24 @@ function optionsCard(): HTMLElement | null {
     case "room":
       card.append(h("div", "note", [ic("dial", "sm"), "On a Stream Deck +, turn the dial through the room's items; the strip shows the one chosen, and a push switches or runs it - each by its own permission and hold."]));
       break;
+    // (1.3.2) the Samsung TVs
+    case "tvpower":
+      card.append(...chips("A press of the key / dial", [["toggle", "On / off", "power"], ["on", "Turn on", "power"], ["off", "Turn off", "power"]], String(settings.tvPower ?? "toggle"), "tvPower"));
+      card.append(h("div", "note", [ic("info", "sm"), "ZIGMon turns a TV that is off on with Wake-on-LAN (the TV must allow it), and off with its power key. The key shows On, Standby or Off, and the app in front."]));
+      break;
+    case "tvkey":
+      card.append(...tvKeyPicker());
+      card.append(toggle("Held down, repeat it (the volume, the channel, the arrows)", "tvRepeat", true));
+      break;
+    case "tvapp":
+      card.append(...tvAppPicker(it));
+      break;
+    case "tvremote":
+      card.append(...chips("On a dial: a push", [["mute", "Mute", "mute"], ["ok", "OK", "okKey"], ["home", "Home", "home"], ["play", "Play", "play"]], String(settings.tvPush ?? "mute"), "tvPush"));
+      card.append(...tvPadPicker());
+      card.append(toggle("Held down, repeat it (the volume, the channel, the arrows)", "tvRepeat", true));
+      card.append(h("div", "note", [ic("dial", "sm"), "On a Stream Deck +: turn for the volume, push as chosen above, touch the strip to turn the TV on or off. On keys: put five TV Remote keys in a cross - Up, Left, OK, Right, Down - and they draw one d-pad."]));
+      break;
     case "sms": {
       const mode = String(settings.smsMode ?? "last");
       if (mode === "compose") card.append(...recipients());
@@ -1039,6 +1067,89 @@ function optionsCard(): HTMLElement | null {
   if ((KIND === "control" || KIND === "dimmer" || KIND === "timer") && it && it.cap === "switch") card.append(byHandSwitch());
   if (card.childElementCount <= 1) return null;
   return card;
+}
+
+// ------------------------------------------------------------------ (1.3.2) the TV pickers
+
+let keyQuery = "";
+
+/** TV Key: every key of the remote with its name and icon, searchable, grouped; the one chosen marked. */
+function tvKeyPicker(): HTMLElement[] {
+  const cur = typeof settings.tvKey === "string" ? settings.tvKey : "";
+  const search = h("input", "in") as HTMLInputElement;
+  search.type = "search";
+  search.placeholder = "Search: volume, OK, HDMI, 5…";
+  search.dataset.key = "keysearch";
+  search.value = keyQuery;
+  const list = h("div", "list keys");
+  const paint = () => {
+    list.replaceChildren();
+    const hits = searchKeys(keyQuery);
+    if (!hits.length) list.append(h("div", "empty", [ic("search"), "No key is called “" + keyQuery + "”"]));
+    let group = "";
+    for (const k of hits) {
+      if (k.group !== group) {
+        group = k.group;
+        list.append(h("div", "room", [ic("remote", "sm"), TV_GROUP_WORDS[k.group]]));
+      }
+      list.append(keyRow(k, k.code === cur));
+    }
+  };
+  search.addEventListener("input", () => {
+    keyQuery = search.value;
+    paint();
+  });
+  paint();
+  const chosen = cur ? tvKeyOf(cur) : null;
+  return [
+    h("label", "f", ["The key"]),
+    chosen ? h("div", "picked", [tile(chosen.icon, KEY_COLOUR[chosen.code] ?? P.purple), h("div", "grow", [h("div", "n", [chosen.name]), h("div", "s", [chosen.code + (chosen.repeat ? " · repeats while held" : "")])])]) : h("div", "note", [ic("remote", "sm"), "Pick the key this Stream Deck key presses."]),
+    h("div", "search", [ic("search", "sm"), search]), list,
+  ];
+}
+
+function keyRow(k: TvKey, on: boolean): HTMLElement {
+  const o = h("div", "opt" + (on ? " sel" : ""), [tile(k.icon, KEY_COLOUR[k.code] ?? P.purple, true), h("div", "grow", [h("div", "n", [k.name]), h("div", "s", [k.code])]), k.repeat ? h("span", "st", ["repeats"]) : null]);
+  o.addEventListener("click", () => saveSettings({ tvKey: k.code }));
+  return o;
+}
+
+/** TV App: the TV's apps, the favourites first, each with a generic icon; the one chosen marked. */
+function tvAppPicker(it: PiItem | undefined): HTMLElement[] {
+  const apps = (it?.tv?.apps ?? []).filter((a) => typeof a.id === "string" && typeof a.name === "string");
+  const cur = typeof settings.tvApp === "string" ? settings.tvApp : "";
+  if (!it) return [h("div", "note", [ic("search", "sm"), "Pick the TV above first."])];
+  if (!apps.length) return [h("div", "note warn", [ic("apps", "sm"), "ZIGMon knows no app of this TV yet: in ZIGMon, Settings → Devices → TVs, read its apps while it is on."]),
+    ...(cur ? [h("div", "picked", [tile("apps", P.purple), h("div", "grow", [h("div", "n", [String(settings.tvAppName ?? cur)]), h("div", "s", [cur])])])] : [])];
+  const list = h("div", "list");
+  const favs = apps.filter((a) => a.fav), rest = apps.filter((a) => !a.fav);
+  for (const [word, group] of [["Favourites", favs], ["Every app", rest]] as [string, typeof apps][]) {
+    if (!group.length) continue;
+    list.append(h("div", "room", [ic(word === "Favourites" ? "star" : "apps", "sm"), word, h("span", "c", [String(group.length)])]));
+    for (const a of group) {
+      const o = h("div", "opt" + (a.id === cur ? " sel" : ""), [tile("apps", P.purple, true), h("div", "grow", [h("div", "n", [a.name]), h("div", "s", [a.id])])]);
+      o.addEventListener("click", () => saveSettings({ tvApp: a.id, tvAppName: a.name }));
+      list.append(o);
+    }
+  }
+  return [h("label", "f", ["The app"]), list];
+}
+
+/** TV Remote on keys: the place of the d-pad (or a key beside it), chosen on a little remote. */
+function tvPadPicker(): HTMLElement[] {
+  const cur = String(settings.tvPad ?? "ok");
+  const words: Record<string, string> = { up: "Up", left: "Left", ok: "OK", right: "Right", down: "Down", back: "Back", home: "Home", volup: "Vol +", voldown: "Vol −",
+    mute: "Mute", chup: "CH +", chdown: "CH −", power: "Power", source: "Source" };
+  const cell = (pl: string) => {
+    const k = tvKeyOf(PAD_KEY[pl as keyof typeof PAD_KEY]);
+    const b = h("button", "chip" + (cur === pl ? " on" : ""), [ic(pl === "power" ? "power" : k.icon, "sm"), words[pl] ?? pl]);
+    b.type = "button";
+    b.addEventListener("click", () => saveSettings({ tvPad: pl }));
+    return b;
+  };
+  const pad = h("div", "padgrid", [h("span"), cell("up"), h("span"), cell("left"), cell("ok"), cell("right"), h("span"), cell("down"), h("span")]);
+  const more = h("div", "chips", PAD_PLACES.filter((x) => !["up", "down", "left", "right", "ok"].includes(x)).map(cell));
+  return [h("label", "f", ["On a key: its place"]), pad, more];
 }
 
 const MODE_CHIPS: Record<string, [string, string]> = {
@@ -1277,7 +1388,7 @@ function initials(name: string): string {
 
 /** (1.3) "Now": what the item says beyond the key - every window open, the whole latest alert, the room's items. */
 function factsCard(): HTMLElement | null {
-  if ((!isNewKind(KIND) && KIND !== "computed") || !facts.length) return null;
+  if ((!isExtraKind(KIND) && KIND !== "computed") || !facts.length) return null;
   const card = h("div", "card");
   card.append(h("h2", "", [ic("pulse", "sm"), "Now"]));
   const kv = h("dl", "kv");
@@ -1321,6 +1432,11 @@ const INFO: Record<Kind, [string, string, string][]> = {
   room: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Temperature", "thermo"], ["showDetail", "Humidity & on", "drop"], ["showMode", "Heating", "flame"]],
   sms: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Count / word", "message"], ["showDetail", "From / to", "person"], ["showMode", "Unread", "inbox"]],
   computed: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Value", "sigma"], ["showDetail", "Trend", "trendUp"], ["showGraph", "Graph", "pulse"]],
+  // (1.3.2) the Samsung TVs
+  tvpower: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "On / off", "power"], ["showDetail", "App", "apps"], ["showMode", "Press", "hand"], ["showGraph", "Small TV", "tv"]],
+  tvkey: [["showIcon", "Key icon", "remote"], ["showName", "Name", "edit"], ["showState", "Key", "edit"], ["showDetail", "App / power", "apps"], ["showMode", "Power word", "power"], ["showGraph", "Small TV", "tv"]],
+  tvapp: [["showIcon", "Icon", "apps"], ["showName", "Name", "edit"], ["showState", "App", "apps"], ["showDetail", "On screen", "tv"], ["showMode", "Power word", "power"], ["showGraph", "Small TV", "tv"]],
+  tvremote: [["showIcon", "Pad / icon", "remote"], ["showName", "Name", "edit"], ["showState", "App / key", "apps"], ["showDetail", "Detail", "info"], ["showMode", "Push", "hand"], ["showGraph", "Small TV", "tv"]],
 };
 const SPAN_WORDS: [number, string][] = [[3600, "1 h"], [21600, "6 h"], [86400, "24 h"], [604800, "7 d"]];
 
@@ -1425,12 +1541,17 @@ const TEXT_ROLES_OF: Record<Kind, [TextRole, string][]> = {
   timer: [["value", "Countdown"], ["unit", "min"], ["detail", "Off at"], ["name", "Name"], ["room", "Room"]],
   room: [["value", "Temperature"], ["unit", "°C"], ["detail", "Humidity & on"], ["mode", "Heating"], ["name", "Name"]],
   sms: [["value", "Count / word"], ["detail", "From / to"], ["mode", "Unread"], ["name", "Name"], ["badge", "Unread badge"]],
+  tvpower: [["value", "On / off"], ["detail", "App"], ["mode", "Press"], ["name", "Name"]],
+  tvkey: [["value", "Key"], ["detail", "App / power"], ["mode", "Power word"], ["name", "Name"]],
+  tvapp: [["value", "App"], ["detail", "On screen"], ["mode", "Power word"], ["name", "Name"]],
+  tvremote: [["value", "App / key"], ["detail", "Detail"], ["mode", "Push"], ["name", "Name"]],
 };
 /** What a key of each action type is called, for "every … key". */
 const ACTION_WORDS: Record<Kind, string> = {
   control: "Control", reading: "Reading", thermostat: "Thermostat", dimmer: "Dimmer", blinds: "Blinds", scene: "Scene", status: "ZIGMon status",
   power: "House power", security: "Security", heatgroup: "Heating", away: "Away / Home", openings: "Windows & doors", batteries: "Batteries",
   zigbee: "Zigbee", timer: "Timer", room: "Room", sms: "SMS", computed: "Computed",
+  tvpower: "TV Power", tvkey: "TV Key", tvapp: "TV App", tvremote: "TV Remote",
 };
 
 /** What each element is called in the rows. */

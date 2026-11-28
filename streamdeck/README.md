@@ -85,6 +85,10 @@ deck to control are shown with a lock, and a live preview shows the key.
 | **Room** *(1.3)* | Temperature, humidity, what is on, its heating. | Turn = through its items, push = switch the one shown. |
 | **SMS** *(1.3)* | Show the latest / write a new one in the desktop app, or the SMS status with mute (held). | Push = the same. |
 | **Computed** *(1.3)* | A value ZIGMon computes over the house - total power, lights on, the coldest room... - shown as a Reading; picked with a What / How / Where builder or one of the Popular ones. | Strip: as a Reading's. |
+| **TV Power** *(1.3.2)* | A Samsung TV's power (Wake-on-LAN on, the power key off); On, Standby or Off and the app in front on the key. Needs a ZIGMon with TVs and the `tv` permission. | Push: power. |
+| **TV Key** *(1.3.2)* | One key of the TV's remote, picked from a searchable list with names and icons; the volume, the channel and the arrows repeat while held. | Push: the key. |
+| **TV App** *(1.3.2)* | Starts one of the TV's apps (its favourites first); lit while the app is on screen. | Push: start it. |
+| **TV Remote** *(1.3.2)* | On keys, a place of a d-pad (five keys in a cross make one); on a dial the TV's remote. | Turn: volume · push: mute / OK / Home / Play · touch: power. |
 
 Turning a dial moves the value on the strip at once; the clicks are gathered and sent to
 ZIGMon as one change (ZIGMon keeps it within the item's range and step).

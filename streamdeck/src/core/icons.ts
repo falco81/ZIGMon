@@ -98,6 +98,27 @@ export const ICONS: Readonly<Record<string, string>> = {
   // (1.3) Computed: a sum sign
   sigma: '<path d="M17.5 6.5V4h-11l6.2 8-6.2 8h11v-2.5"/>',
   inbox: '<path d="M3.5 13.5 6 5h12l2.5 8.5V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19z"/><path d="M3.5 13.5h5l1.2 2.2h4.6l1.2-2.2h5"/>',
+  // (1.3.2) the TVs: the set, its remote, its apps, and the remote's keys
+  tv: '<rect x="2.5" y="4.5" width="19" height="12.5" rx="2"/><path d="M8.5 20.5h7"/><path d="M12 17v3.5"/>',
+  remote: '<rect x="7.5" y="2.5" width="9" height="19" rx="3"/><circle cx="12" cy="8.5" r="2.2"/><path d="M10 13.5h.01M14 13.5h.01M10 16.5h.01M14 16.5h.01"/>',
+  apps: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>',
+  volUp: '<path d="M3.5 9.5h3l4.5-4v13l-4.5-4h-3z"/><path d="M15 12h6M18 9v6"/>',
+  volDown: '<path d="M3.5 9.5h3l4.5-4v13l-4.5-4h-3z"/><path d="M15 12h6"/>',
+  mute: '<path d="M3.5 9.5h3l4.5-4v13l-4.5-4h-3z"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5"/>',
+  chUp: '<path d="M7 14.5l5-5 5 5"/><path d="M4 4.5h16"/>',
+  chDown: '<path d="M7 9.5l5 5 5-5"/><path d="M4 19.5h16"/>',
+  left: '<path d="M19 12H5"/><path d="M12 5l-7 7 7 7"/>',
+  right: '<path d="M5 12h14"/><path d="M12 5l7 7-7 7"/>',
+  back: '<path d="M9 6.5 4.5 11 9 15.5"/><path d="M5 11h9.5a5 5 0 0 1 0 10H12"/>',
+  source: '<rect x="3" y="4.5" width="18" height="11.5" rx="1.8"/><path d="M12 9v11M8.5 16.5 12 20l3.5-3.5"/>',
+  menu: '<path d="M5 7h14M5 12h14M5 17h14"/>',
+  okKey: '<circle cx="12" cy="12" r="8"/><path d="M8.6 12.2l2.3 2.3 4.6-4.8"/>',
+  pause: '<path d="M8.5 5.5v13M15.5 5.5v13"/>',
+  stopMedia: '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>',
+  rewind: '<path d="M11.5 6.5 5 12l6.5 5.5zM19.5 6.5 13 12l6.5 5.5z"/>',
+  forward: '<path d="M12.5 6.5 19 12l-6.5 5.5zM4.5 6.5 11 12l-6.5 5.5z"/>',
+  rec: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3"/>',
+  dotKey: '<rect x="4" y="8" width="16" height="8" rx="4"/>',
 };
 
 /** The dashboard's icon names (and a few others ZIGMon may send) mapped onto ours. */

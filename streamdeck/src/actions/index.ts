@@ -105,6 +105,32 @@ export class SmsAction extends ZigmonAction {
   readonly kind = "sms" as const;
 }
 
+// (1.3.2) the Samsung TVs
+
+/** 19. A TV's power: on (Wake-on-LAN), off, or the other way; its state on the key. */
+@action({ UUID: "com.zigmon.streamdeck.tvpower" })
+export class TvPowerAction extends ZigmonAction {
+  readonly kind = "tvpower" as const;
+}
+
+/** 20. One key of a TV's remote; the volume, the channel and the arrows repeat while held. */
+@action({ UUID: "com.zigmon.streamdeck.tvkey" })
+export class TvKeyAction extends ZigmonAction {
+  readonly kind = "tvkey" as const;
+}
+
+/** 21. An app of a TV, started by a press. */
+@action({ UUID: "com.zigmon.streamdeck.tvapp" })
+export class TvAppAction extends ZigmonAction {
+  readonly kind = "tvapp" as const;
+}
+
+/** 22. A TV's remote: on a dial, turn for the volume, push to mute (or OK), touch for power; on keys, a d-pad place. */
+@action({ UUID: "com.zigmon.streamdeck.tvremote" })
+export class TvRemoteAction extends ZigmonAction {
+  readonly kind = "tvremote" as const;
+}
+
 /** 18. A value ZIGMon computes over the house (the total power, the lights on, the coldest room...), shown as a Reading. */
 @action({ UUID: "com.zigmon.streamdeck.computed" })
 export class ComputedAction extends ZigmonAction {

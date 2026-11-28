@@ -5,8 +5,10 @@
  */
 import { CALC_MOST, parseCalc, type CalcInfo } from "./calc.js";
 import { parseSmsBook, type SmsBook } from "./smsbook.js";
+import { parseTv, type TvInfo } from "./tv.js";
 
 export type { CalcInfo } from "./calc.js";
+export type { TvInfo } from "./tv.js";
 export { parseSmsBook, type SmsBook, type SmsContact } from "./smsbook.js";
 
 export class ProtocolError extends Error {
@@ -20,7 +22,9 @@ export const CAPS = ["view", "switch", "dim", "climate", "cover", "scenes", "aut
   // (1.3, ZIGMon 5.59.4) the deck's SMS keys that ask the desktop app (windows/PROTOCOL-SMS.md section 3)
   "sms",
   // (1.3, ZIGMon 5.59.4) the locks of an ESP32 gateway (esp32/PROTOCOL.md): held to confirm by default
-  "locks"] as const;
+  "locks",
+  // (1.3.2) the Samsung TVs: power, the remote's keys, apps, the volume - off until granted
+  "tv"] as const;
 export type Cap = (typeof CAPS)[number];
 
 export const KINDS = [
@@ -32,6 +36,8 @@ export const KINDS = [
   "lock",
   // (1.3, ZIGMon 5.59.4) a value computed over the house (PROTOCOL-CALC.md)
   "calc",
+  // (1.3.2) a Samsung TV
+  "tv",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 
@@ -39,7 +45,9 @@ export const ACTIONS = ["toggle", "on", "off", "run", "set", "open", "close", "s
   // (1.3, ZIGMon 5.59.4) a switch's timer; a status item's acknowledge, mute and unmute (granted under system)
   "timer", "ack", "mute", "unmute",
   // (1.3) an ESP32 gateway's lock and button
-  "unlock", "lock", "refresh", "press"] as const;
+  "unlock", "lock", "refresh", "press",
+  // (1.3.2) a Samsung TV: a key (value: KEY_...), an app (value: its id), power and volume (value: a word), the channel
+  "key", "app", "power", "volume", "channel"] as const;
 export type ItemAction = (typeof ACTIONS)[number];
 
 export interface CapGrant {
@@ -95,6 +103,8 @@ export interface Item {
   members?: string[];
   /** (1.3, ZIGMon 5.59.4, extended catalogue) A computed value: what over what (PROTOCOL-CALC.md). */
   calc?: CalcInfo;
+  /** (1.3.2, extended catalogue) A TV: its apps (the favourites first). */
+  tv?: TvInfo;
 }
 
 export interface ActGrant {
@@ -373,6 +383,8 @@ export function parseItem(v: unknown): Item {
   const members = o.members === undefined || o.members === null ? undefined : parseMembers(o.members);
   // (1.3) a computed value's block, strictly: it must agree with the id, else the item is not one
   const calc = kind === "calc" ? parseCalc(o.calc, id) : null;
+  // (1.3.2) a TV's apps, strictly - only on an item that is a TV
+  const tv = kind === "tv" ? parseTv(o.tv) ?? { apps: [] } : undefined;
   return {
     id,
     name: str(o.name, 80) || id,
@@ -388,6 +400,7 @@ export function parseItem(v: unknown): Item {
     ...(act ? { act } : {}),
     ...(members ? { members } : {}),
     ...(calc ? { calc } : {}),
+    ...(tv ? { tv } : {}),
   };
 }
 

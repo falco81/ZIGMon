@@ -4123,6 +4123,9 @@ def valid_action(do):
         return do.lower()
     if do.lower() in ESP_ACTION_WORDS:          # (5.59.4) an ESP32 gateway's entity: its own action
         return do.lower()
+    tv_do = SamsungTVs.tv_valid_do(do)          # a Samsung TV: power:, key:, app:, volume:, channel:
+    if tv_do:
+        return tv_do
     if do.lower().startswith('set:') and 1 <= len(do[4:].strip()) <= 40:
         return 'set:' + do[4:].strip()
     for word in ('for:', 'off-for:'):
@@ -4198,7 +4201,8 @@ OPERATOR_ROADS = frozenset((
     '/api/plug/switch', '/api/scene/run', '/api/sequence/advance', '/api/sequence/reset',
     '/api/target/set', '/api/hold/release', '/api/alerts/clear', '/api/rule/dryrun',
     '/api/what-if', '/api/plug/diagnose', '/api/energy/monthly',
-    '/api/esp/command'))     # (5.59.4) a lock or a switch of an ESP32 gateway, from the dashboard
+    '/api/esp/command',      # (5.59.4) a lock or a switch of an ESP32 gateway, from the dashboard
+    '/api/tv/command'))      # a Samsung TV's remote, from the dashboard
 # What somebody who still has to change their first password may do.
 MUST_CHANGE_ROADS = ('/api/auth/password', '/api/auth/logout', '/api/auth/whoami')
 ACCOUNT_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$')
@@ -13608,6 +13612,1459 @@ class EspGateways(object):
         return action, '%s %s' % (verb, item['name']), item['_target']
 
 
+# ---- Samsung TVs (Tizen, 2016 and later) over the local network ---------------------
+# A TV answers plain HTTP on :8001 (/api/v2/: its name, model, MAC, PowerState) and a websocket
+# on :8002 over TLS with its own self-signed certificate. The first connection named "ZIGMon"
+# makes the TV ask on its screen whether to allow it; allowed, it hands back a token that
+# opens the door from then on. The token is a secret (meta samsung_tvs, never logged, shown as
+# "set" and its last two characters); the certificate's SHA-256 is pinned at pairing, and a
+# certificate that is not the one pinned stops the TV's websocket until it is paired again.
+# Power on is Wake-on-LAN (the TV's MAC, broadcast a few times); power off KEY_POWER while on.
+# Everything here is the standard library: the websocket client is the few lines below.
+TV_ID_RE = re.compile(r'^[0-9a-f]{12}$')
+TV_KEY_RE = re.compile(r'^KEY_[A-Z0-9_]{1,30}$')
+TV_APP_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
+TV_MAC_RE = re.compile(r'^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$')
+TV_FP_RE = re.compile(r'^[0-9a-f]{64}$')
+TV_TOKEN_RE = re.compile(r'^[A-Za-z0-9_.-]{1,128}$')
+TV_CLIENT_NAME = 'ZIGMon'
+TV_SSDP_ST = 'urn:samsung.com:device:RemoteControlReceiver:1'
+TV_POWERS = ('on', 'off', 'toggle')
+TV_VOLUMES = {'up': 'KEY_VOLUP', 'down': 'KEY_VOLDOWN', 'mute': 'KEY_MUTE'}
+TV_CHANNELS = {'up': 'KEY_CHUP', 'down': 'KEY_CHDOWN'}
+# The keys a person picks from, with the words the dashboard and the Stream Deck say. Any other
+# KEY_* the TV knows may still be sent (TV_KEY_RE); these are the ones named.
+TV_KEYS = (
+    ('KEY_POWER', 'Power', 'power'), ('KEY_HOME', 'Home', 'nav'), ('KEY_RETURN', 'Back', 'nav'),
+    ('KEY_EXIT', 'Exit', 'nav'), ('KEY_MENU', 'Menu', 'nav'), ('KEY_SOURCE', 'Source / input', 'nav'),
+    ('KEY_UP', 'Up', 'pad'), ('KEY_DOWN', 'Down', 'pad'), ('KEY_LEFT', 'Left', 'pad'), ('KEY_RIGHT', 'Right', 'pad'),
+    ('KEY_ENTER', 'OK', 'pad'), ('KEY_VOLUP', 'Volume up', 'sound'), ('KEY_VOLDOWN', 'Volume down', 'sound'),
+    ('KEY_MUTE', 'Mute', 'sound'), ('KEY_CHUP', 'Channel up', 'channel'), ('KEY_CHDOWN', 'Channel down', 'channel'),
+    ('KEY_PRECH', 'Previous channel', 'channel'), ('KEY_CH_LIST', 'Channel list', 'channel'), ('KEY_GUIDE', 'Guide', 'channel'),
+    ('KEY_INFO', 'Info', 'nav'), ('KEY_TOOLS', 'Tools', 'nav'), ('KEY_PLAY', 'Play', 'media'), ('KEY_PAUSE', 'Pause', 'media'),
+    ('KEY_STOP', 'Stop', 'media'), ('KEY_REWIND', 'Rewind', 'media'), ('KEY_FF', 'Fast forward', 'media'),
+    ('KEY_REC', 'Record', 'media'), ('KEY_RED', 'Red', 'colour'), ('KEY_GREEN', 'Green', 'colour'),
+    ('KEY_YELLOW', 'Yellow', 'colour'), ('KEY_CYAN', 'Blue', 'colour'), ('KEY_HDMI', 'HDMI', 'input'),
+    ('KEY_HDMI1', 'HDMI 1', 'input'), ('KEY_HDMI2', 'HDMI 2', 'input'), ('KEY_HDMI3', 'HDMI 3', 'input'),
+    ('KEY_HDMI4', 'HDMI 4', 'input'), ('KEY_TV', 'Live TV', 'input'), ('KEY_SUB_TITLE', 'Subtitles', 'media'),
+    ('KEY_AD', 'Audio description', 'media'), ('KEY_PICTURE_SIZE', 'Picture size', 'picture'),
+    ('KEY_SLEEP', 'Sleep timer', 'picture'), ('KEY_DTV', 'Digital TV', 'input')) + tuple(
+    ('KEY_%d' % i, str(i), 'number') for i in range(10))
+TV_KEY_NAMES = {k: n for k, n, _g in TV_KEYS}
+# apps a person may name by their name when the TV's own list has not been read yet
+TV_KNOWN_APPS = (('Netflix', '3201907018807'), ('YouTube', '111299001912'), ('Prime Video', '3201910019365'),
+                 ('Disney+', '3201901017640'), ('Spotify', '3201606009684'), ('Apple TV', '3201807016597'),
+                 ('Plex', '3201512006963'), ('Internet', 'org.tizen.browser'))
+TV_WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+
+
+class TvError(Exception):
+    """kind: net (not reachable), tls, cert (not the certificate pinned), denied (refused on the
+    TV), timeout (nobody answered the TV's prompt), closed, bad (an answer that makes no sense)."""
+
+    def __init__(self, kind, words):
+        Exception.__init__(self, words)
+        self.kind = kind
+        self.words = words
+
+
+def tv_words(text, most=60):
+    """What a TV said, as plain words to show: no control characters, cut at most."""
+    text = re.sub(r'[\x00-\x1f\x7f​-‏‪-‮⁦-⁩﻿]', ' ', str(text or ''))
+    text = re.sub(r'\s+', ' ', text).strip()
+    return text[:most]
+
+
+def tv_address(text):
+    """The TV's host as typed: an IPv4/IPv6 address or a host name - or ValueError."""
+    text = re.sub(r'^[a-z]+://', '', str(text or '').strip(), flags=re.I).split('/', 1)[0]
+    m = re.match(r'^\[([^\]]*)\](?::\d{1,5})?$', text)
+    if m:
+        text = m.group(1)                   # [fd00::5]:8001
+    elif text.count(':') == 1:
+        text = text.split(':', 1)[0]        # 192.168.1.50:8001 - the ports are kept apart
+    if not text or len(text) > 253:
+        raise ValueError('the TV’s address is needed, like 192.168.1.50')
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        pass
+    host = text.rstrip('.').lower()
+    if not re.match(r'^[a-z0-9.-]{1,253}$', host) or any(not l or len(l) > 63 or l.startswith('-') or l.endswith('-')
+                                                         for l in host.split('.')):
+        raise ValueError('%s is not an address: an IP like 192.168.1.50, or a name' % tv_words(text, 60))
+    return host
+
+
+def tv_mac(text):
+    """aa:bb:cc:dd:ee:ff from any of the usual spellings, or ''."""
+    hexes = re.sub(r'[^0-9a-f]', '', str(text or '').lower())
+    if len(hexes) != 12 or not hexes.strip('0') or not hexes.strip('f'):    # all noughts, or the broadcast
+        return ''
+    return ':'.join(hexes[i:i + 2] for i in range(0, 12, 2))
+
+
+def tv_http(host, port, method='GET', path='/api/v2/', timeout=3.0, most=262144):
+    """(status, JSON object or None) of one plain HTTP request to the TV's own API on :8001."""
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request(method, path, headers={'Accept': 'application/json', 'User-Agent': 'ZIGMon'})
+        r = conn.getresponse()
+        raw = r.read(most + 1)
+        if len(raw) > most:
+            raise TvError('bad', 'the TV answered with too much')
+        try:
+            data = json.loads(raw.decode('utf-8')) if raw else None
+        except (ValueError, UnicodeDecodeError):
+            data = None
+        return r.status, data if isinstance(data, dict) else None
+    except TvError:
+        raise
+    except (socket.timeout, TimeoutError):
+        raise TvError('net', 'no answer within %g s' % timeout)
+    except ConnectionRefusedError:
+        raise TvError('net', 'it refuses the connection (off, or not a Samsung TV)')
+    except (http.client.HTTPException, OSError) as e:
+        raise TvError('net', 'not reachable (%s)' % tv_words(getattr(e, 'strerror', None) or type(e).__name__, 60))
+    finally:
+        conn.close()
+
+
+def tv_info_clean(data):
+    """What /api/v2/ says, kept: name, model, MAC, PowerState, token support - plain words."""
+    data = data if isinstance(data, dict) else {}
+    dev = data.get('device') if isinstance(data.get('device'), dict) else {}
+    power = tv_words(dev.get('PowerState'), 12).lower()
+    name = tv_words(dev.get('name') or data.get('name'), 80)
+    name = re.sub(r'^\[TV\]\s*', '', name)
+    return {'name': name, 'model': tv_words(dev.get('modelName') or dev.get('model'), 40),
+            'mac': tv_mac(dev.get('wifiMac') or dev.get('mac')),
+            'power': power if power in ('on', 'standby') else '',
+            'token_auth': str(dev.get('TokenAuthSupport') or '').lower() == 'true',
+            'frame': str(dev.get('FrameTVSupport') or '').lower() == 'true',
+            'os': tv_words(dev.get('OS'), 20), 'uid': tv_words(dev.get('id') or data.get('id'), 80),
+            'version': tv_words(data.get('version'), 20), 'type': tv_words(dev.get('type') or data.get('type'), 40)}
+
+
+def tv_wol(mac, address='255.255.255.255', port=9, times=3, gap=0.08):
+    """The magic packet for `mac`, sent `times` times to `address`:`port` (a broadcast)."""
+    mac = tv_mac(mac)
+    if not mac:
+        raise ValueError('the TV’s MAC address is not known - it is read from the TV while it is on')
+    packet = b'\xff' * 6 + bytes.fromhex(mac.replace(':', '')) * 16
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for i in range(max(1, int(times))):
+            s.sendto(packet, (address, int(port)))
+            if i + 1 < times:
+                time.sleep(gap)
+    finally:
+        s.close()
+    return len(packet)
+
+
+def tv_ssdp(seconds=3.0, port=1900, group='239.255.255.250'):
+    """The addresses of the TVs on this network that answer an SSDP search for the remote
+    control receiver - {ip: the LOCATION they gave}."""
+    msg = ('M-SEARCH * HTTP/1.1\r\nHOST: %s:%d\r\nMAN: "ssdp:discover"\r\nMX: 2\r\nST: %s\r\n\r\n'
+           % (group, port, TV_SSDP_ST)).encode('ascii')
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    found = {}
+    try:
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        s.settimeout(0.4)
+        for _ in range(2):
+            s.sendto(msg, (group, port))
+        end = time.time() + max(0.5, min(float(seconds), 10.0))
+        while time.time() < end and len(found) < 32:
+            try:
+                raw, (ip, _p) = s.recvfrom(4096)
+            except (socket.timeout, TimeoutError):
+                continue
+            text = raw.decode('latin-1', 'replace')
+            if 'samsung' not in text.lower() and TV_SSDP_ST.lower() not in text.lower():
+                continue
+            loc = re.search(r'^location:\s*(\S+)', text, re.I | re.M)
+            found.setdefault(ip, tv_words(loc.group(1), 200) if loc else '')
+    except OSError as e:
+        log('Samsung TVs: the search could not be sent (%s)' % tv_words(getattr(e, 'strerror', None) or e, 60), 'debug')
+    finally:
+        s.close()
+    return found
+
+
+class TvSocket(object):
+    """One websocket to a TV (RFC 6455, the client's side): TLS on the TV's own certificate -
+    not checked against a CA, it is self-signed; its SHA-256 is what the caller pins.
+
+    One TLS connection must not be read and written by two threads at once, and a socket closed
+    under a thread still reading it frees a number the next connection of the process is given:
+    so every read and write holds `io` for at most IO_SLICE_S, and the socket is closed by the
+    one reading it (close() from another thread only marks it, and wakes the reader)."""
+    IO_SLICE_S = 0.1
+
+    def __init__(self, host, port, path, secure=True, timeout=8.0):
+        self.host, self.port, self.path, self.secure, self.timeout = host, int(port), path, secure, timeout
+        self.sock = None
+        self.fingerprint = None
+        self.buf = b''
+        self.io = threading.Lock()
+        self.closed = False
+        self._reading = False
+
+    def open(self):
+        try:
+            raw = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        except (socket.timeout, TimeoutError):
+            raise TvError('net', 'no answer within %g s' % self.timeout)
+        except ConnectionRefusedError:
+            raise TvError('net', 'it refuses the connection (off, or its remote control is not on)')
+        except OSError as e:
+            raise TvError('net', 'not reachable (%s)' % tv_words(getattr(e, 'strerror', None) or type(e).__name__, 60))
+        self.sock = raw
+        try:
+            if self.secure:
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                try:
+                    ctx.set_ciphers('DEFAULT:@SECLEVEL=1')     # the TVs' certificates are old
+                except ssl.SSLError:
+                    pass
+                self.sock = ctx.wrap_socket(raw, server_hostname=None)
+                der = self.sock.getpeercert(binary_form=True) or b''
+                self.fingerprint = hashlib.sha256(der).hexdigest()
+            key = base64.b64encode(secrets.token_bytes(16)).decode('ascii')
+            host = ('[%s]' % self.host) if ':' in self.host else self.host
+            self.sock.sendall(('GET %s HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                               'Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nUser-Agent: ZIGMon\r\n\r\n'
+                               % (self.path, host, self.port, key)).encode('ascii'))
+            head = b''
+            while b'\r\n\r\n' not in head:
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    raise TvError('closed', 'the TV closed the connection before answering')
+                head += chunk
+                if len(head) > 16384:
+                    raise TvError('bad', 'the TV’s answer has no end')
+            head, _, self.buf = head.partition(b'\r\n\r\n')
+            lines = head.decode('latin-1', 'replace').split('\r\n')
+            if not re.match(r'^HTTP/1\.[01] 101\b', lines[0]):
+                code = re.match(r'^HTTP/1\.[01] (\d{3})', lines[0])
+                raise TvError('bad', 'the TV did not open its remote control (HTTP %s)' % (code.group(1) if code else '?'))
+            want = base64.b64encode(hashlib.sha1((key + TV_WS_GUID).encode('ascii')).digest()).decode('ascii')
+            got = next((l.split(':', 1)[1].strip() for l in lines[1:] if l.lower().startswith('sec-websocket-accept:')), '')
+            if got != want:
+                raise TvError('bad', 'the TV’s websocket answer is not one')
+            return self.fingerprint
+        except ssl.SSLError as e:
+            self.close()
+            raise TvError('tls', 'TLS failed (%s)' % tv_words(getattr(e, 'reason', None) or e, 60))
+        except (socket.timeout, TimeoutError):
+            self.close()
+            raise TvError('net', 'the TV did not answer within %g s' % self.timeout)
+        except TvError:
+            self.close()
+            raise
+        except OSError as e:
+            self.close()
+            raise TvError('net', 'the connection broke (%s)' % tv_words(getattr(e, 'strerror', None) or type(e).__name__, 60))
+
+    def _write(self, data):
+        with self.io:
+            if self.sock is None or self.closed:
+                raise TvError('closed', 'the TV’s connection is closed')
+            try:
+                self.sock.settimeout(self.timeout)
+                self.sock.sendall(data)
+            except (OSError, ValueError):
+                self.closed = True
+                raise TvError('closed', 'the TV’s connection broke')
+
+    def send(self, obj):
+        data = json.dumps(obj, separators=(',', ':')).encode('utf-8')
+        mask = secrets.token_bytes(4)
+        n = len(data)
+        head = bytes([0x81]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + n.to_bytes(2, 'big')
+                                if n < 65536 else bytes([0x80 | 127]) + n.to_bytes(8, 'big'))
+        self._write(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def _fill(self, deadline):
+        """More bytes into the buffer: True when some came, False when `deadline` passed first."""
+        while True:
+            if self.closed or self.sock is None:
+                raise TvError('closed', 'the TV’s connection is closed')
+            left = deadline - time.time()
+            if left <= 0:
+                return False
+            with self.io:
+                if self.sock is None:
+                    raise TvError('closed', 'the TV’s connection is closed')
+                try:
+                    self.sock.settimeout(max(0.005, min(left, self.IO_SLICE_S)))
+                    chunk = self.sock.recv(65536)
+                except (socket.timeout, TimeoutError, ssl.SSLWantReadError):
+                    continue
+            if not chunk:
+                raise TvError('closed', 'the TV closed the connection')
+            self.buf += chunk
+            return True
+
+    def _need(self, count, deadline):
+        while len(self.buf) < count:
+            if not self._fill(deadline):
+                raise TvError('closed', 'the TV stopped in the middle of a message')
+        out, self.buf = self.buf[:count], self.buf[count:]
+        return out
+
+    def recv(self, timeout=1.0):
+        """The next JSON object the TV sends, or None when nothing came within `timeout`."""
+        if self.sock is None or self.closed:
+            raise TvError('closed', 'the TV’s connection is closed')
+        self._reading = True
+        try:
+            return self._recv(timeout)
+        except TvError:
+            self.closed = True
+            raise
+        except ssl.SSLError as e:
+            self.closed = True
+            raise TvError('closed', 'TLS broke (%s)' % tv_words(getattr(e, 'reason', None) or e, 40))
+        except (OSError, ValueError):
+            self.closed = True
+            raise TvError('closed', 'the TV’s connection broke')
+        finally:
+            self._reading = False
+            if self.closed:
+                self._hard_close()
+
+    def _recv(self, timeout):
+        deadline = time.time() + timeout
+        parts = []
+        while True:
+            if not self.buf and not parts and not self._fill(deadline):
+                return None
+            frame = time.time() + 5.0                   # a frame begun is read to its end
+            b1, b2 = self._need(2, frame)
+            op, n = b1 & 0x0F, b2 & 0x7F
+            if n == 126:
+                n = int.from_bytes(self._need(2, frame), 'big')
+            elif n == 127:
+                n = int.from_bytes(self._need(8, frame), 'big')
+            if n > 4 * 1024 * 1024:
+                raise TvError('bad', 'the TV sent a frame too big')
+            mask = self._need(4, frame) if b2 & 0x80 else None
+            payload = self._need(n, frame) if n else b''
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if op == 0x8:
+                raise TvError('closed', 'the TV closed the connection')
+            if op == 0x9:                       # ping: a masked pong with its payload
+                m = secrets.token_bytes(4)
+                body = payload[:125]
+                self._write(bytes([0x8A, 0x80 | len(body)]) + m + bytes(b ^ m[i % 4] for i, b in enumerate(body)))
+                continue
+            if op == 0xA:
+                continue
+            parts.append(payload)
+            if not b1 & 0x80:
+                continue                        # a fragment: the rest follows
+            try:
+                got = json.loads(b''.join(parts).decode('utf-8', 'replace'))
+            except ValueError:
+                got = None
+            return got if isinstance(got, dict) else {}
+
+    def _hard_close(self):
+        with self.io:
+            s, self.sock = self.sock, None
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    def close(self):
+        """Closed now - or, while another thread reads it, by that thread within IO_SLICE_S."""
+        self.closed = True
+        if not self._reading:
+            self._hard_close()
+
+
+class SamsungTVs(object):
+    """The Samsung TVs, mixed into the Daemon: kept in meta samsung_tvs, one thread each that
+    looks at the TV's power at a gentle pace and keeps one websocket open while it is on."""
+    TV_MOST = 16
+    TV_WS_PORT = 8002
+    TV_HTTP_PORT = 8001
+    TV_POLL_S = 12.0                # its power, asked this often (on, standby, off)
+    TV_HTTP_TIMEOUT_S = 2.5
+    TV_WS_TIMEOUT_S = 6.0
+    TV_PAIR_WAIT_S = 40.0           # how long the TV's Allow prompt is waited for
+    TV_BACKOFF_S = (2.0, 60.0)      # the websocket after a failure: from, to (doubled each time)
+    TV_APPS_WAIT_S = 6.0
+    TV_WAKE_S = 25.0                # after Wake-on-LAN: how long it is given to come on
+    TV_WOL_ROUNDS = 3               # magic packets: rounds of TV_WOL_TIMES each, a second apart
+    TV_WOL_TIMES = 3
+    TV_APPS_MOST = 200
+    TV_FAVOURITES_MOST = 12
+
+    # -- what is kept --
+    def _tv_init(self):
+        if self.__dict__.get('_tv_lock') is None:
+            self.__dict__['_tv_lock'] = threading.RLock()
+            self._tv_rt = {}
+            self._tv_gen = 0
+
+    def tv_rows(self):
+        try:
+            rows = json.loads(self.store.get_meta('samsung_tvs') or '[]')
+        except ValueError:
+            rows = []
+        return [dict(r) for r in rows if isinstance(r, dict) and TV_ID_RE.match(str(r.get('id') or ''))] \
+            if isinstance(rows, list) else []
+
+    def tv_row(self, tvid):
+        return next((r for r in self.tv_rows() if r['id'] == tvid), None)
+
+    def _tv_put(self, rows):
+        self.store.set_meta('samsung_tvs', json.dumps(rows))
+
+    def _tv_change(self, tvid, **fields):
+        self._tv_init()
+        with self._tv_lock:
+            rows = self.tv_rows()
+            for r in rows:
+                if r['id'] == tvid:
+                    r.update(fields)
+                    self._tv_put(rows)
+                    return r
+        return None
+
+    def _tv_rt_of(self, tvid):
+        self._tv_init()
+        with self._tv_lock:
+            return self._tv_rt.setdefault(tvid, {
+                'power': None, 'since': 0, 'app': '', 'app_id': '', 'ws': None, 'ws_next': 0.0, 'backoff': 0.0,
+                'error': '', 'kind': '', 'gen': 0, 'pair': None, 'waiting': {}, 'polled': 0, 'last_ok': 0,
+                'wake': threading.Event(), 'cert_said': False})
+
+    @staticmethod
+    def tv_device_id(tvid):
+        return 'tv:%s' % tvid
+
+    @staticmethod
+    def tv_split(spec):
+        m = re.match(r'^tv:([0-9a-f]{12})$', str(spec or ''))
+        return m.group(1) if m else None
+
+    def _tv_name(self, row):
+        dev = self.store.device(self.tv_device_id(row['id'])) or {}
+        return dev.get('alias') or row.get('name') or 'Samsung TV'
+
+    @staticmethod
+    def _tv_by(origin):
+        origin = tv_words(origin or '', 80)
+        if not origin:
+            return ''
+        return ('from ' + origin) if origin.startswith('the ') else ('by ' + origin)
+
+    # -- the views --
+    def _tv_apps_view(self, row):
+        favs = [a for a in row.get('favourites') or [] if isinstance(a, str)]
+        names = {a['id']: a['name'] for a in row.get('apps') or [] if isinstance(a, dict)}
+        out = [{'id': a['id'], 'name': a['name'], 'fav': a['id'] in favs} for a in row.get('apps') or []
+               if isinstance(a, dict) and a.get('id')]
+        fav_rows = [{'id': f, 'name': names.get(f) or next((n for n, i in TV_KNOWN_APPS if i == f), f), 'fav': True}
+                    for f in favs]
+        return out, fav_rows
+
+    def _tv_state_words(self, row, rt):
+        if row.get('enabled', True) is False:
+            return 'disabled'
+        return rt.get('power') or 'unknown'
+
+    def tv_admin_view(self):
+        """Every TV for Settings: never the token - "set" and its last two characters."""
+        out = []
+        for r in self.tv_rows():
+            rt = self._tv_rt_of(r['id'])
+            tok = str(r.get('token') or '')
+            apps, favs = self._tv_apps_view(r)
+            pair = rt.get('pair') or None
+            ws = rt.get('ws')
+            out.append({'id': r['id'], 'name': self._tv_name(r), 'host': r.get('host'), 'model': r.get('model') or '',
+                        'mac': r.get('mac') or '', 'device': self.tv_device_id(r['id']),
+                        'ws_port': r.get('ws_port') or self.TV_WS_PORT, 'http_port': r.get('http_port') or self.TV_HTTP_PORT,
+                        'wol_address': r.get('wol_address') or '255.255.255.255', 'wol_port': r.get('wol_port') or 9,
+                        'token_auth': bool(r.get('token_auth')), 'token_set': bool(tok), 'token_hint': tok[-2:] if len(tok) >= 6 else '',
+                        'paired': bool(r.get('paired_at')), 'paired_at': r.get('paired_at'), 'paired_by': r.get('paired_by') or '',
+                        'fingerprint': r.get('fingerprint') or '', 'cert_bad': rt.get('kind') == 'cert',
+                        'enabled': r.get('enabled', True) is not False, 'power': self._tv_state_words(r, rt),
+                        'since': rt.get('since') or None, 'app': rt.get('app') or '', 'app_id': rt.get('app_id') or '',
+                        'connected': bool(ws is not None and not ws.closed), 'error': rt.get('error') or '',
+                        'apps': apps, 'favourites': favs, 'apps_at': r.get('apps_at'),
+                        'pair': dict(pair) if pair else None, 'frame': bool(r.get('frame'))})
+        return {'ok': True, 'tvs': out, 'most': self.TV_MOST,
+                'keys': [{'key': k, 'name': n, 'group': g} for k, n, g in TV_KEYS]}
+
+    def tv_dashboard(self):
+        """The TVs for every page: their power, app and favourites - no token, no address, no certificate."""
+        out = []
+        for r in self.tv_rows():
+            rt = self._tv_rt_of(r['id'])
+            _apps, favs = self._tv_apps_view(r)
+            on = r.get('enabled', True) is not False
+            out.append({'id': r['id'], 'device': self.tv_device_id(r['id']), 'name': self._tv_name(r),
+                        'model': r.get('model') or '', 'power': self._tv_state_words(r, rt), 'enabled': on,
+                        'paired': bool(r.get('paired_at')), 'cert_bad': rt.get('kind') == 'cert',
+                        'app': rt.get('app') or '', 'app_id': rt.get('app_id') or '', 'since': rt.get('since') or None,
+                        'connected': bool(rt.get('ws') is not None and not rt['ws'].closed),
+                        'can_wake': bool(tv_mac(r.get('mac'))), 'favourites': favs,
+                        'apps': [{'id': a['id'], 'name': a['name']} for a in (r.get('apps') or [])[:self.TV_APPS_MOST]
+                                 if isinstance(a, dict)],
+                        'error': (rt.get('error') or '') if rt.get('kind') in ('cert', 'denied') else ''})
+        return {'tvs': out}
+
+    def tv_targets(self):
+        """Every TV as the editors offer targets (switch_targets): its favourites for app:."""
+        out = []
+        for r in self.tv_rows():
+            if r.get('enabled', True) is False:
+                continue
+            rt = self._tv_rt_of(r['id'])
+            _apps, favs = self._tv_apps_view(r)
+            out.append({'value': self.tv_device_id(r['id']), 'key': 'power', 'name': self._tv_name(r), 'kind': 'tv',
+                        'online': rt.get('power') == 'on', 'state': rt.get('power'),
+                        'tv': {'apps': [{'id': a['id'], 'name': a['name']} for a in favs] or
+                               [{'id': a['id'], 'name': a['name']} for a in (r.get('apps') or [])[:40] if isinstance(a, dict)]}})
+        return out
+
+    # -- discovery, adding, pairing --
+    def tv_probe(self, address, http_port=None):
+        host = tv_address(address)
+        port = int(http_port or self.TV_HTTP_PORT)
+        status, data = tv_http(host, port, timeout=4.0)
+        if status != 200 or not data:
+            raise TvError('bad', '%s answers, but not as a Samsung TV does (HTTP %d on :%d)' % (host, status, port))
+        info = tv_info_clean(data)
+        if 'samsung' not in (info['type'] + ' ' + info['name']).lower() and not info['model']:
+            raise TvError('bad', '%s is not a Samsung TV (it says %s)' % (host, info['type'] or 'nothing of itself'))
+        known = next((r for r in self.tv_rows() if r.get('host') == host or (info['mac'] and r.get('mac') == info['mac'])), None)
+        return {'ok': True, 'host': host, 'info': info, 'known': {'id': known['id'], 'name': known.get('name')} if known else None}
+
+    def tv_discover(self, seconds=3.0):
+        seen = tv_ssdp(seconds)
+        found = []
+        for ip in sorted(seen)[:24]:
+            try:
+                p = self.tv_probe(ip)
+            except (TvError, ValueError):
+                continue
+            found.append({'host': p['host'], 'name': p['info']['name'], 'model': p['info']['model'], 'mac': p['info']['mac'],
+                          'power': p['info']['power'] or 'on', 'token_auth': p['info']['token_auth'], 'known': p['known']})
+        return {'ok': True, 'found': found, 'asked': len(seen)}
+
+    def tv_add(self, address, name='', by='', ws_port=None, http_port=None, wol_address=None, wol_port=None):
+        self._tv_init()
+        host = tv_address(address)
+        ports = {}
+        for key, v, dflt in (('ws_port', ws_port, self.TV_WS_PORT), ('http_port', http_port, self.TV_HTTP_PORT),
+                             ('wol_port', wol_port, 9)):
+            if v in (None, ''):
+                continue
+            num = numeric(v)
+            if num is None or num != int(num) or not 0 < int(num) < 65536:
+                raise ValueError('%s is a port, 1 to 65535' % key.replace('_', ' '))
+            if int(num) != dflt:
+                ports[key] = int(num)
+        wol = self._tv_wol_address(wol_address)
+        p = self.tv_probe(host, ports.get('http_port'))
+        info = p['info']
+        with self._tv_lock:
+            rows = self.tv_rows()
+            old = next((r for r in rows if r.get('host') == host or (info['mac'] and r.get('mac') == info['mac'])), None)
+            if old is None and len(rows) >= self.TV_MOST:
+                raise ValueError('at most %d TVs' % self.TV_MOST)
+            tvid = old['id'] if old else (info['mac'].replace(':', '') if info['mac'] and
+                                          not any(r['id'] == info['mac'].replace(':', '') for r in rows)
+                                          else secrets.token_hex(6))
+            label = tv_words(name, 40) or (old or {}).get('name') or info['name'] or info['model'] or 'Samsung TV'
+            new = dict(old or {}, id=tvid, host=host, name=label, model=info['model'] or (old or {}).get('model') or '',
+                       mac=info['mac'] or (old or {}).get('mac') or '', token_auth=info['token_auth'], frame=info['frame'],
+                       enabled=True, added_by=(old or {}).get('added_by') or tv_words(by, 60),
+                       added_at=(old or {}).get('added_at') or int(time.time()))
+            for key in ('ws_port', 'http_port', 'wol_port'):
+                new.pop(key, None)
+            new.update(ports)
+            if wol:
+                new['wol_address'] = wol
+            else:
+                new.pop('wol_address', None)
+            new.setdefault('apps', [])
+            new.setdefault('favourites', [])
+            rows = [r for r in rows if r['id'] != tvid] + [new]
+            self._tv_put(rows)
+        self._tv_sync_device(new)
+        self.store.add_event('device', 'Samsung TV %s (%s) %s%s' % (label, host, 'updated' if old else 'added',
+                                                                  (' by %s' % tv_words(by, 60)) if by else ''), 'info',
+                             self.tv_device_id(tvid))
+        log('Samsung TV %s added at %s (%s)' % (label, host, info['model'] or 'model not said'))
+        self.tv_restart(tvid)
+        return {'ok': True, 'id': tvid, 'name': label, 'again': bool(old), 'info': info}
+
+    @staticmethod
+    def _tv_wol_address(text):
+        text = str(text or '').strip()
+        if not text or text == '255.255.255.255':
+            return ''
+        try:
+            ip = ipaddress.ip_address(text)
+        except ValueError:
+            raise ValueError('the Wake-on-LAN address is an IPv4 address - the broadcast of the TV’s network, '
+                             'like 192.168.1.255')
+        if ip.version != 4:
+            raise ValueError('Wake-on-LAN goes to an IPv4 broadcast, like 192.168.1.255')
+        return str(ip)
+
+    def _tv_path(self, row, token=None):
+        q = 'name=' + base64.b64encode(TV_CLIENT_NAME.encode('utf-8')).decode('ascii')
+        tok = row.get('token') if token is None else token
+        if tok:
+            q += '&token=' + quote(str(tok), safe='')
+        return '/api/v2/channels/samsung.remote.control?' + q
+
+    def _tv_open(self, row, token=None):
+        s = TvSocket(row['host'], row.get('ws_port') or self.TV_WS_PORT, self._tv_path(row, token),
+                     secure=row.get('secure', True) is not False, timeout=self.TV_WS_TIMEOUT_S)
+        s.open()
+        return s
+
+    def tv_pair(self, tvid, by=''):
+        """Pairing on a thread of its own: the TV shows "Allow"; the page asks how it went (pair)."""
+        row = self.tv_row(tvid)
+        if row is None:
+            raise ValueError('no such TV')
+        rt = self._tv_rt_of(tvid)
+        busy = rt.get('pair') or {}
+        if busy.get('state') == 'waiting' and time.time() - (busy.get('at') or 0) < self.TV_PAIR_WAIT_S + 10:
+            return {'ok': True, 'pair': dict(busy), 'message': 'already waiting for the TV'}
+        rt['pair'] = {'state': 'waiting', 'at': int(time.time()), 'words': 'Allow ZIGMon on the TV now…',
+                      'by': tv_words(by, 60)}
+        threading.Thread(target=self._tv_pair_run, args=(tvid, by), name='tv-pair', daemon=True).start()
+        self.bump()
+        return {'ok': True, 'pair': dict(rt['pair']), 'message': 'Allow ZIGMon on the TV now'}
+
+    def _tv_pair_run(self, tvid, by):
+        rt = self._tv_rt_of(tvid)
+        row = self.tv_row(tvid)
+        name = self._tv_name(row) if row else 'the TV'
+        state, words, sock, token, old_fp = 'error', '', None, None, None
+        try:
+            if row is None:
+                raise TvError('bad', 'the TV is gone')
+            self._tv_drop_ws(tvid)
+            # the token it gave last time first: a TV that still knows it lets ZIGMon in at once
+            sock = self._tv_open(row)
+            fp = sock.fingerprint
+            end = time.time() + self.TV_PAIR_WAIT_S
+            while True:
+                left = end - time.time()
+                if left <= 0:
+                    raise TvError('timeout', 'nobody answered the TV’s question in time')
+                msg = sock.recv(min(left, 2.0))
+                if msg is None:
+                    continue
+                ev = str(msg.get('event') or '')
+                if ev == 'ms.channel.connect':
+                    data = msg.get('data') if isinstance(msg.get('data'), dict) else {}
+                    tok = str(data.get('token') or '')
+                    token = tok if TV_TOKEN_RE.match(tok) else (row.get('token') or '')
+                    break
+                if ev in ('ms.channel.unauthorized', 'ms.error'):
+                    raise TvError('denied', 'the TV refused ZIGMon (Deny was chosen, or it is blocked in the TV’s '
+                                            'Device connection manager)')
+                if ev == 'ms.channel.timeOut':
+                    raise TvError('timeout', 'the TV stopped asking - nobody chose Allow')
+            with self._tv_lock:
+                rows = self.tv_rows()
+                for r in rows:
+                    if r['id'] == tvid:
+                        old_fp = r.get('fingerprint')
+                        r.update(token=token or '', fingerprint=fp or '', paired_at=int(time.time()),
+                                 paired_by=tv_words(by, 60))
+                        self._tv_put(rows)
+                        row = r
+                        break
+            rt['kind'], rt['error'], rt['cert_said'] = '', '', False
+            again = bool(old_fp)
+            self.store.add_event('security', 'Samsung TV %s paired%s%s - its certificate pinned%s' % (
+                name, ' again' if again else '', (' by %s' % tv_words(by, 60)) if by else '',
+                ' (a new one)' if again and old_fp != fp else ''), 'info', self.tv_device_id(tvid))
+            log('Samsung TV %s paired (certificate %s…, token %s)' % (name, (fp or 'none')[:12],
+                                                                       'given' if token else 'not used by this TV'))
+            state, words = 'ok', 'Paired - ZIGMon may use %s now' % name
+            self._tv_adopt_ws(tvid, sock)
+            sock = None
+            threading.Thread(target=self._tv_apps_quiet, args=(tvid,), name='tv-apps', daemon=True).start()
+        except TvError as e:
+            state = {'denied': 'denied', 'timeout': 'timeout'}.get(e.kind, 'error')
+            words = e.words
+            self.store.add_event('security', 'Samsung TV %s: pairing %s (%s)' % (
+                name, 'refused' if state == 'denied' else 'not finished', e.words[:100]), 'warn', self.tv_device_id(tvid))
+            log('Samsung TV %s: pairing %s: %s' % (name, state, e.words), 'warn')
+        except Exception as e:                           # noqa: BLE001
+            words = 'pairing failed (%s)' % type(e).__name__
+            log('Samsung TV %s: pairing: %s%s' % (name, type(e).__name__, fault_where(e)), 'warn')
+        finally:
+            if sock is not None:
+                sock.close()
+        rt['pair'] = {'state': state, 'at': int(time.time()), 'words': words}
+        self.bump()
+
+    # -- the websocket --
+    def _tv_drop_ws(self, tvid):
+        rt = self._tv_rt_of(tvid)
+        with self._tv_lock:
+            ws, rt['ws'] = rt.get('ws'), None
+        if ws is not None:
+            ws.close()
+
+    def _tv_adopt_ws(self, tvid, sock):
+        """A connection that is in, made the TV's one websocket: a reader thread of its own."""
+        rt = self._tv_rt_of(tvid)
+        with self._tv_lock:
+            old, rt['ws'] = rt.get('ws'), sock
+            rt['backoff'] = 0.0
+        if old is not None and old is not sock:
+            old.close()
+        threading.Thread(target=self._tv_reader, args=(tvid, sock), name='tv-ws-%s' % tvid[-4:], daemon=True).start()
+
+    def _tv_connect(self, tvid, quick=False):
+        """The TV's websocket, opened when it is not: pinned to the certificate paired with, the
+        token in. TvError when it cannot be (off, refused, another certificate)."""
+        rt = self._tv_rt_of(tvid)
+        ws = rt.get('ws')
+        if ws is not None and not ws.closed:
+            return ws
+        row = self.tv_row(tvid)
+        if row is None:
+            raise TvError('bad', 'the TV is gone')
+        if not row.get('paired_at'):
+            raise TvError('denied', '%s is not paired yet - Pair it in Settings → Devices → TVs' % self._tv_name(row))
+        if rt.get('kind') == 'cert':
+            raise TvError('cert', rt.get('error') or 'its certificate is not the one paired with')
+        with self._tv_lock:
+            ws = rt.get('ws')
+            if ws is not None and not ws.closed:
+                return ws
+            if not quick and time.time() < rt.get('ws_next', 0):
+                raise TvError('net', rt.get('error') or 'not reachable just now')
+            try:
+                sock = self._tv_open(row)
+            except TvError as e:
+                lo, hi = self.TV_BACKOFF_S
+                rt['backoff'] = min(hi, max(lo, rt.get('backoff', 0) * 2))
+                rt['ws_next'] = time.time() + rt['backoff']
+                rt['error'] = e.words
+                raise
+            pin = row.get('fingerprint') or ''
+            if sock.fingerprint and pin and not hmac.compare_digest(sock.fingerprint, pin):
+                sock.close()
+                self._tv_cert_bad(row, sock.fingerprint)
+                raise TvError('cert', rt['error'])
+            if sock.fingerprint and not pin:
+                # paired before a certificate was kept (a TV without TLS then): pinned on first use
+                self._tv_change(tvid, fingerprint=sock.fingerprint)
+            try:
+                end = time.time() + self.TV_WS_TIMEOUT_S
+                while True:
+                    msg = sock.recv(max(0.05, end - time.time()))
+                    if msg is None:
+                        if time.time() >= end:
+                            raise TvError('denied', 'the TV did not let ZIGMon in - Pair it again (its token may be forgotten)')
+                        continue
+                    ev = str(msg.get('event') or '')
+                    if ev == 'ms.channel.connect':
+                        data = msg.get('data') if isinstance(msg.get('data'), dict) else {}
+                        tok = str(data.get('token') or '')
+                        if tok and TV_TOKEN_RE.match(tok) and tok != row.get('token'):
+                            self._tv_change(tvid, token=tok)      # (a TV that renews it)
+                        break
+                    if ev in ('ms.channel.unauthorized', 'ms.error', 'ms.channel.timeOut'):
+                        raise TvError('denied', 'the TV no longer lets ZIGMon in - Pair it again')
+            except TvError as e:
+                sock.close()
+                lo, hi = self.TV_BACKOFF_S
+                rt['backoff'] = min(hi, max(lo, rt.get('backoff', 0) * 2))
+                rt['ws_next'] = time.time() + rt['backoff']
+                rt['error'] = e.words
+                if e.kind == 'denied':
+                    rt['kind'] = 'denied'
+                raise
+            rt['error'], rt['kind'] = '', ''
+            rt['last_ok'] = int(time.time())
+            self._tv_adopt_ws(tvid, sock)
+            log('Samsung TV %s: connected' % self._tv_name(row), 'debug')
+            self.bump()
+            return sock
+
+    def _tv_cert_bad(self, row, seen):
+        rt = self._tv_rt_of(row['id'])
+        rt['kind'] = 'cert'
+        rt['error'] = ('its certificate is not the one paired with (%s… now, %s… pinned) - nothing is sent '
+                       'to it until it is paired again' % (seen[:12], (row.get('fingerprint') or '')[:12]))
+        if not rt.get('cert_said'):
+            rt['cert_said'] = True
+            self.store.add_event('security', 'Samsung TV %s: %s' % (self._tv_name(row), rt['error']), 'crit',
+                                 self.tv_device_id(row['id']))
+            log('Samsung TV %s: a certificate that is not the one pinned - stopped until it is paired again'
+                % self._tv_name(row), 'warn')
+        self.bump()
+
+    def _tv_reader(self, tvid, sock):
+        rt = self._tv_rt_of(tvid)
+        try:
+            while not sock.closed and not self._stop.is_set():
+                try:
+                    msg = sock.recv(30.0)
+                except TvError:
+                    break
+                if not msg:
+                    continue
+                ev = str(msg.get('event') or '')
+                waiting = rt['waiting'].get(ev)
+                if waiting:
+                    waiting['msg'] = msg
+                    waiting['done'].set()
+        finally:
+            sock.close()
+            with self._tv_lock:
+                if rt.get('ws') is sock:
+                    rt['ws'] = None
+            self.bump()
+
+    def _tv_send(self, tvid, obj, quick=True):
+        ws = self._tv_connect(tvid, quick=quick)
+        try:
+            ws.send(obj)
+        except TvError:
+            # it broke under us: once more, on a fresh connection
+            ws = self._tv_connect(tvid, quick=True)
+            ws.send(obj)
+
+    def _tv_ask(self, tvid, obj, event, wait):
+        """Send `obj` and wait for the TV's `event` answer: its message, or None."""
+        rt = self._tv_rt_of(tvid)
+        slot = {'done': threading.Event(), 'msg': None}
+        rt['waiting'][event] = slot
+        try:
+            self._tv_send(tvid, obj)
+            slot['done'].wait(wait)
+            return slot['msg']
+        finally:
+            if rt['waiting'].get(event) is slot:
+                rt['waiting'].pop(event, None)
+
+    # -- the device of the house --
+    def _tv_sync_device(self, row):
+        self.store.upsert_device({'id': self.tv_device_id(row['id']), 'name': row.get('name') or 'Samsung TV',
+                                  'source': 'tv', 'kind': 'TV', 'vendor': 'Samsung', 'model': row.get('model') or 'Smart TV',
+                                  'description': 'a Samsung TV on the network (%s)' % (row.get('host') or ''),
+                                  'exposes': {'state': {'label': 'Power', 'values': ['ON', 'OFF']},
+                                              'power': {'label': 'Power state', 'values': ['on', 'standby', 'off']},
+                                              'app': {'label': 'App'}}})
+
+    def _tv_mark(self, row, power, app='', app_id=''):
+        """Its power and app as seen now: into the house (history, rules, the pages) on a change."""
+        rt = self._tv_rt_of(row['id'])
+        was, was_app = rt.get('power'), rt.get('app')
+        rt['polled'] = int(time.time())
+        name = self._tv_name(row)
+        dev_id = self.tv_device_id(row['id'])
+        if power != 'on':
+            app, app_id = '', ''
+        rt['app'], rt['app_id'] = app, app_id
+        if self.store.device(dev_id) is None:
+            self._tv_sync_device(row)
+        entry = self.live.get(dev_id) or {}
+        if was != power or was_app != app or not entry.get('ts') or time.time() - (entry.get('ts') or 0) > 600:
+            self.record(dev_id, name, {'state': 'ON' if power == 'on' else 'OFF', 'power': power, 'app': app or ''})
+        if was == power:
+            if was_app != app:
+                self.bump()
+            return
+        rt['power'] = power
+        rt['since'] = int(time.time())
+        if was is not None:
+            self.store.add_event('device', 'Samsung TV %s is %s' % (name, {'on': 'on', 'standby': 'in standby',
+                                                                          'off': 'off'}.get(power, power)),
+                                 'info', dev_id)
+            log('Samsung TV %s is %s' % (name, power))
+        if power != 'on':
+            self._tv_drop_ws(row['id'])
+        self.bump()
+
+    def _tv_poll(self, row):
+        """on, standby or off: PowerState where it says it, else whether it answers; and the app in front."""
+        try:
+            status, data = tv_http(row['host'], row.get('http_port') or self.TV_HTTP_PORT, timeout=self.TV_HTTP_TIMEOUT_S)
+        except TvError:
+            return 'off', '', ''
+        info = tv_info_clean(data)
+        power = info['power'] or ('on' if status == 200 else 'off')
+        changes = {}
+        if info['mac'] and info['mac'] != row.get('mac'):
+            changes['mac'] = info['mac']
+        if info['model'] and info['model'] != row.get('model'):
+            changes['model'] = info['model']
+        if changes:
+            self._tv_change(row['id'], **changes)
+        app = app_id = ''
+        if power == 'on':
+            names = {a['id']: a['name'] for a in row.get('apps') or [] if isinstance(a, dict)}
+            for aid in (row.get('favourites') or [])[:8]:
+                try:
+                    s, d = tv_http(row['host'], row.get('http_port') or self.TV_HTTP_PORT,
+                                   path='/api/v2/applications/%s' % quote(aid, safe=''), timeout=1.5)
+                except TvError:
+                    break
+                if s == 200 and d and d.get('visible') is True:
+                    app_id, app = aid, tv_words(d.get('name'), 40) or names.get(aid) or aid
+                    break
+        return power, app, app_id
+
+    # -- the threads --
+    def tv_start(self):
+        self._tv_init()
+        for r in self.tv_rows():
+            try:
+                self._tv_sync_device(r)
+            except Exception as e:                       # noqa: BLE001
+                log('Samsung TV %s: %s' % (r.get('name'), e), 'warn')
+            if r.get('enabled', True) is not False:
+                self.tv_restart(r['id'])
+
+    def tv_restart(self, tvid):
+        self._tv_init()
+        with self._tv_lock:
+            self._tv_gen += 1
+            rt = self._tv_rt_of(tvid)
+            rt['gen'] = self._tv_gen
+            gen = rt['gen']
+            rt['wake'].set()
+            rt['wake'] = threading.Event()
+        row = self.tv_row(tvid)
+        if row is None or row.get('enabled', True) is False:
+            return
+        threading.Thread(target=self._tv_loop, args=(tvid, gen), name='tv-%s' % tvid[-4:], daemon=True).start()
+
+    def _tv_current(self, tvid, gen):
+        return self._tv_rt_of(tvid).get('gen') == gen and not self._stop.is_set()
+
+    def _tv_loop(self, tvid, gen):
+        rt = self._tv_rt_of(tvid)
+        while self._tv_current(tvid, gen):
+            row = self.tv_row(tvid)
+            if row is None or row.get('enabled', True) is False:
+                return
+            try:
+                power, app, app_id = self._tv_poll(row)
+                if not self._tv_current(tvid, gen):
+                    return
+                self._tv_mark(row, power, app, app_id)
+                if power == 'on' and row.get('paired_at') and rt.get('kind') not in ('cert', 'denied') \
+                        and (rt.get('pair') or {}).get('state') != 'waiting':
+                    try:
+                        self._tv_connect(tvid)
+                    except TvError as e:
+                        log('Samsung TV %s: the websocket: %s' % (self._tv_name(row), e.words), 'debug')
+                        self.bump()
+            except Exception as e:                       # noqa: BLE001 - the thread stays
+                log('Samsung TV %s: %s%s' % (tvid, type(e).__name__, fault_where(e)), 'warn')
+            wait = self.TV_POLL_S
+            if rt.get('ws') is None and rt.get('power') == 'on' and rt.get('ws_next', 0) > time.time():
+                wait = min(wait, max(0.2, rt['ws_next'] - time.time() + 0.05))
+            rt['wake'].wait(wait)
+            if rt['wake'].is_set() and self._tv_current(tvid, gen):
+                rt['wake'].clear()
+
+    def _tv_kick(self, tvid):
+        """Look at the TV again now (after a command that changes its power)."""
+        self._tv_rt_of(tvid)['wake'].set()
+
+    # -- commands --
+    @staticmethod
+    def tv_valid_do(do):
+        """A TV's action as the editors keep it, or None: power:on|off|toggle, key:KEY_X (key:KEY_X@2 held
+        two seconds), app:<id or name>, volume:up|down|mute, channel:up|down."""
+        do = str(do or '').strip()
+        low = do.lower()
+        if ':' not in low:
+            return None
+        head, rest = low.split(':', 1)
+        raw_rest = do.split(':', 1)[1].strip()
+        if head == 'power' and rest in TV_POWERS:
+            return 'power:' + rest
+        if head == 'volume' and rest in TV_VOLUMES:
+            return 'volume:' + rest
+        if head == 'channel' and rest in TV_CHANNELS:
+            return 'channel:' + rest
+        if head == 'key':
+            key, _, held = raw_rest.upper().partition('@')
+            if not TV_KEY_RE.match(key):
+                return None
+            if held:
+                num = numeric(held.rstrip('S'))
+                if num is None or not 0.2 <= num <= 10:
+                    return None
+                return 'key:%s@%g' % (key, num)
+            return 'key:' + key
+        if head == 'app' and 1 <= len(raw_rest) <= 64 and not re.search(r'[\x00-\x1f\x7f]', raw_rest):
+            return 'app:' + raw_rest
+        return None
+
+    def _tv_app_of(self, row, want):
+        """(id, name, type) of an app named by its id or its name - or None."""
+        want = str(want or '').strip()
+        apps = [a for a in row.get('apps') or [] if isinstance(a, dict)]
+        hit = next((a for a in apps if a['id'] == want), None) or \
+            next((a for a in apps if a['name'].lower() == want.lower()), None) or \
+            next((a for a in apps if a['name'].lower().startswith(want.lower())), None) if want else None
+        if hit:
+            return hit['id'], hit['name'], hit.get('type')
+        known = next(((n, i) for n, i in TV_KNOWN_APPS if want.lower() in (n.lower(), i.lower())), None)
+        if known:
+            return known[1], known[0], None
+        if TV_APP_RE.match(want):
+            return want, want, None
+        return None
+
+    def tv_command(self, tvid, do, origin='the dashboard', value=None, quiet=False):
+        """One command: (ok, words). do: on, off, toggle, power:<x>, key:KEY_X[@s], app:<x>,
+        volume:<x>, channel:<x>, source - or key/app/power/volume/channel/text with `value`."""
+        row = self.tv_row(tvid)
+        if row is None:
+            return False, 'no such TV'
+        name = self._tv_name(row)
+        if row.get('enabled', True) is False:
+            return False, '%s is switched off in ZIGMon' % name
+        do = str(do or '').strip()
+        low = do.lower()
+        if value is not None and low in ('key', 'app', 'power', 'volume', 'channel', 'text'):
+            do = '%s:%s' % (low, str(value).strip())
+            low = do.lower()
+        if low in ('on', 'off', 'toggle'):
+            do = low = 'power:' + low
+        if low == 'source':
+            do = low = 'key:KEY_SOURCE'
+        rt = self._tv_rt_of(tvid)
+        how = self._tv_by(origin)
+        dev_id = self.tv_device_id(tvid)
+        try:
+            if low.startswith('text:'):
+                words = do[5:]
+                if not 1 <= len(words) <= 200:
+                    return False, 'the text is 1 to 200 characters'
+                self._tv_send(tvid, {'method': 'ms.remote.control', 'params': {
+                    'Cmd': base64.b64encode(words.encode('utf-8')).decode('ascii'), 'DataOfCmd': 'base64',
+                    'TypeOfRemote': 'SendInputString'}})
+                self._tv_send(tvid, {'method': 'ms.remote.control', 'params': {'TypeOfRemote': 'SendInputEnd'}})
+                return True, '%s: text typed' % name
+            checked = self.tv_valid_do(do)
+            if checked is None:
+                return False, '%s takes power:on|off|toggle, key:KEY_..., app:<name>, volume:up|down|mute or ' \
+                              'channel:up|down - not %s' % (name, tv_words(do, 30))
+            head, arg = checked.split(':', 1)
+            if head == 'power':
+                return self._tv_power(row, arg, origin)
+            if head in ('volume', 'channel'):
+                arg = (TV_VOLUMES if head == 'volume' else TV_CHANNELS)[arg]
+                head = 'key'
+            if head == 'key':
+                key, _, held = arg.partition('@')
+                if rt.get('power') != 'on' and key != 'KEY_POWER':
+                    return False, '%s is %s' % (name, rt.get('power') or 'not known yet')
+                if held:
+                    self._tv_send(tvid, self._tv_key_msg(key, 'Press'))
+                    time.sleep(float(held))
+                    self._tv_send(tvid, self._tv_key_msg(key, 'Release'))
+                else:
+                    self._tv_send(tvid, self._tv_key_msg(key, 'Click'))
+                if not quiet:
+                    log('%s: %s %s' % (name, key, how), 'debug')
+                if key == 'KEY_POWER':
+                    self._tv_after_power(tvid)
+                return True, '%s: %s' % (name, TV_KEY_NAMES.get(key, key))
+            if head == 'app':
+                got = self._tv_app_of(row, arg)
+                if got is None:
+                    return False, '%s has no app called %s' % (name, tv_words(arg, 40))
+                return self._tv_launch(row, got, origin)
+        except TvError as e:
+            words = {'cert': '%s: its certificate is not the one paired with - pair it again' % name,
+                     'denied': '%s: %s' % (name, e.words)}.get(e.kind, '%s is not reachable (%s)' % (name, e.words))
+            if not quiet:
+                self.store.add_event('control', '%s: %s was not done %s (%s)' % (name, tv_words(do, 40), how, e.words[:80]),
+                                     'warn', dev_id)
+            return False, words
+        return False, 'nothing to do'
+
+    @staticmethod
+    def _tv_key_msg(key, cmd='Click'):
+        return {'method': 'ms.remote.control', 'params': {'Cmd': cmd, 'DataOfCmd': key, 'Option': 'false',
+                                                           'TypeOfRemote': 'SendRemoteKey'}}
+
+    def _tv_after_power(self, tvid):
+        for later in (1.5, 4.0):
+            t = threading.Timer(later, self._tv_kick, args=(tvid,))
+            t.daemon = True
+            t.start()
+
+    def _tv_power(self, row, want, origin):
+        tvid = row['id']
+        name = self._tv_name(row)
+        rt = self._tv_rt_of(tvid)
+        dev_id = self.tv_device_id(tvid)
+        how = self._tv_by(origin)
+        now = rt.get('power')
+        if now is None:
+            now = self._tv_poll(row)[0]
+            self._tv_mark(row, now)
+        if want == 'toggle':
+            want = 'off' if now == 'on' else 'on'
+        if want == 'off':
+            if now != 'on':
+                return True, '%s is already %s' % (name, 'in standby' if now == 'standby' else 'off')
+            self._tv_send(tvid, self._tv_key_msg('KEY_POWER'))
+            self.store.add_event('control', '%s: turned off %s' % (name, how), 'info', dev_id)
+            self._tv_after_power(tvid)
+            return True, '%s: turned off' % name
+        if now == 'on':
+            return True, '%s is already on' % name
+        mac = tv_mac(row.get('mac'))
+        if not mac:
+            return False, '%s cannot be woken: its MAC address is not known yet (it is read while the TV is on)' % name
+        addr = row.get('wol_address') or '255.255.255.255'
+        port = row.get('wol_port') or 9
+        try:
+            tv_wol(mac, addr, port, self.TV_WOL_TIMES)
+        except OSError as e:
+            return False, '%s: Wake-on-LAN could not be sent (%s)' % (name, tv_words(getattr(e, 'strerror', None) or e, 60))
+        self.store.add_event('control', '%s: woken over the network %s' % (name, how), 'info', dev_id)
+        threading.Thread(target=self._tv_wake_more, args=(tvid, mac, addr, port), name='tv-wake', daemon=True).start()
+        return True, '%s: waking up' % name
+
+    def _tv_wake_more(self, tvid, mac, addr, port):
+        """The magic packet again, a second apart, until the TV answers (or TV_WAKE_S)."""
+        end = time.time() + self.TV_WAKE_S
+        rounds = 1
+        while time.time() < end and not self._stop.is_set():
+            time.sleep(1.0)
+            row = self.tv_row(tvid)
+            if row is None:
+                return
+            power = self._tv_poll(row)[0]
+            if power == 'on':
+                self._tv_mark(row, power)
+                self._tv_kick(tvid)
+                return
+            if rounds < self.TV_WOL_ROUNDS:
+                try:
+                    tv_wol(mac, addr, port, self.TV_WOL_TIMES)
+                except OSError:
+                    pass
+                rounds += 1
+
+    def _tv_launch(self, row, app, origin):
+        tvid = row['id']
+        name = self._tv_name(row)
+        aid, aname, atype = app
+        rt = self._tv_rt_of(tvid)
+        if rt.get('power') != 'on':
+            return False, '%s is %s - turn it on first' % (name, rt.get('power') or 'not known yet')
+        try:
+            self._tv_send(tvid, {'method': 'ms.channel.emit', 'params': {
+                'event': 'ed.apps.launch', 'to': 'host',
+                'data': {'appId': aid, 'action_type': 'NATIVE_LAUNCH' if atype == 4 else 'DEEP_LINK'}}})
+            how = 'websocket'
+        except TvError as e:
+            if e.kind == 'cert':
+                raise
+            status, _d = tv_http(row['host'], row.get('http_port') or self.TV_HTTP_PORT, 'POST',
+                                 '/api/v2/applications/%s' % quote(aid, safe=''), timeout=4.0)
+            if status not in (200, 201):
+                raise TvError('bad', 'the TV did not start %s (HTTP %d)' % (aname, status))
+            how = 'http'
+        self.store.add_event('control', '%s: %s started %s' % (name, aname, self._tv_by(origin)), 'info',
+                             self.tv_device_id(tvid))
+        log('%s: %s started over %s' % (name, aname, how), 'debug')
+        rt['app'], rt['app_id'] = aname, aid
+        t = threading.Timer(2.0, self._tv_kick, args=(tvid,))
+        t.daemon = True
+        t.start()
+        self.bump()
+        return True, '%s: %s' % (name, aname)
+
+    def tv_apps(self, tvid):
+        """The installed apps, asked of the TV (ed.installedApp.get) and kept."""
+        row = self.tv_row(tvid)
+        if row is None:
+            raise ValueError('no such TV')
+        msg = self._tv_ask(tvid, {'method': 'ms.channel.emit', 'params': {'event': 'ed.installedApp.get', 'to': 'host'}},
+                           'ed.installedApp.get', self.TV_APPS_WAIT_S)
+        if msg is None:
+            raise TvError('timeout', 'the TV did not list its apps (some models do not)')
+        data = msg.get('data') if isinstance(msg.get('data'), dict) else {}
+        raw = data.get('data') if isinstance(data.get('data'), list) else []
+        apps, seen = [], set()
+        for a in raw[:self.TV_APPS_MOST * 2]:
+            if not isinstance(a, dict):
+                continue
+            aid = str(a.get('appId') or '')
+            if not TV_APP_RE.match(aid) or aid in seen:
+                continue
+            seen.add(aid)
+            typ = a.get('app_type')
+            apps.append({'id': aid, 'name': tv_words(a.get('name'), 40) or aid,
+                         'type': typ if isinstance(typ, int) and not isinstance(typ, bool) else None})
+        apps.sort(key=lambda a: a['name'].lower())
+        apps = apps[:self.TV_APPS_MOST]
+        ids = {a['id'] for a in apps}
+        favs = [f for f in row.get('favourites') or [] if f in ids or not apps]
+        if not row.get('apps_at') and not favs:
+            # the first time: the well-known ones it has, as favourites to start from
+            favs = [i for _n, i in TV_KNOWN_APPS if i in ids][:6]
+        self._tv_change(tvid, apps=apps, favourites=favs, apps_at=int(time.time()))
+        self.bump()
+        return {'ok': True, 'apps': len(apps)}
+
+    def _tv_apps_quiet(self, tvid):
+        try:
+            self.tv_apps(tvid)
+        except (TvError, ValueError) as e:
+            log('Samsung TV %s: the apps: %s' % (tvid, getattr(e, 'words', e)), 'debug')
+
+    # -- Settings: the administrator's --
+    def tv_admin_post(self, body, by):
+        act = str(body.get('action') or '').strip().lower()
+        tvid = str(body.get('id') or '').strip().lower()
+        if act == 'discover':
+            num = numeric(body.get('seconds'))
+            return self.tv_discover(num if num is not None else 3.0)
+        if act == 'probe':
+            return self.tv_probe(body.get('address'), body.get('http_port'))
+        if act == 'add':
+            return self.tv_add(body.get('address'), body.get('name') or '', by, body.get('ws_port'), body.get('http_port'),
+                               body.get('wol_address'), body.get('wol_port'))
+        row = self.tv_row(tvid) if TV_ID_RE.match(tvid) else None
+        if row is None:
+            raise ValueError('no such TV')
+        name = self._tv_name(row)
+        dev_id = self.tv_device_id(tvid)
+        if act == 'pair':
+            return self.tv_pair(tvid, by)
+        if act == 'pair_status':
+            return {'ok': True, 'pair': dict(self._tv_rt_of(tvid).get('pair') or {})}
+        if act == 'apps':
+            return self.tv_apps(tvid)
+        if act == 'favourites':
+            favs = body.get('favourites')
+            if not isinstance(favs, list):
+                raise ValueError('favourites is a list of app ids')
+            ids = {a['id'] for a in row.get('apps') or [] if isinstance(a, dict)} | {i for _n, i in TV_KNOWN_APPS}
+            clean = []
+            for f in favs[:self.TV_FAVOURITES_MOST * 2]:
+                f = str(f or '').strip()
+                if f in ids and f not in clean:
+                    clean.append(f)
+            clean = clean[:self.TV_FAVOURITES_MOST]
+            self._tv_change(tvid, favourites=clean)
+            self.bump()
+            return {'ok': True, 'message': '%d favourite%s' % (len(clean), '' if len(clean) == 1 else 's')}
+        if act == 'rename':
+            label = tv_words(body.get('name'), 40)
+            if not label:
+                raise ValueError('a name is needed')
+            self._tv_change(tvid, name=label)
+            self._tv_sync_device(self.tv_row(tvid))
+            self.store.add_event('device', 'Samsung TV %s is now called %s (%s)' % (name, label, by or 'the dashboard'),
+                                 'info', dev_id)
+            self.bump()
+            return {'ok': True, 'message': 'renamed to %s' % label}
+        if act == 'wol':
+            changes = {'wol_address': self._tv_wol_address(body.get('wol_address'))}
+            if body.get('wol_port') not in (None, ''):
+                num = numeric(body.get('wol_port'))
+                if num is None or num != int(num) or not 0 < int(num) < 65536:
+                    raise ValueError('the Wake-on-LAN port is 1 to 65535 (9 is usual)')
+                changes['wol_port'] = int(num)
+            mac = body.get('mac')
+            if mac not in (None, ''):
+                if not tv_mac(mac):
+                    raise ValueError('the MAC address is six pairs of hex digits, like a4:30:7a:12:34:56')
+                changes['mac'] = tv_mac(mac)
+            self._tv_change(tvid, **changes)
+            self.bump()
+            return {'ok': True, 'message': 'Wake-on-LAN settings kept'}
+        if act in ('enable', 'disable'):
+            on = act == 'enable'
+            self._tv_change(tvid, enabled=on)
+            rt = self._tv_rt_of(tvid)
+            if on:
+                rt['power'] = None
+                self.tv_restart(tvid)
+            else:
+                with self._tv_lock:
+                    rt['gen'] = -1
+                    rt['wake'].set()
+                self._tv_drop_ws(tvid)
+            self.store.add_event('device', 'Samsung TV %s %s (%s)' % (name, 'switched on' if on else 'switched off',
+                                                                     by or 'the dashboard'), 'info', dev_id)
+            self.bump()
+            return {'ok': True, 'message': '%s %s in ZIGMon' % (name, 'switched on' if on else 'switched off')}
+        if act in ('remove', 'delete'):
+            with self._tv_lock:
+                self._tv_put([r for r in self.tv_rows() if r['id'] != tvid])
+                rt = self._tv_rt_of(tvid)
+                rt['gen'] = -1
+                rt['wake'].set()
+            self._tv_drop_ws(tvid)
+            with self._tv_lock:
+                self._tv_rt.pop(tvid, None)
+            if self.store.device(dev_id):
+                self.store.mark_removed(dev_id)
+            self.live.pop(dev_id, None)
+            self.store.add_event('security', 'Samsung TV %s removed - its token forgotten (%s)' % (name, by or 'the dashboard'),
+                                 'info')
+            self.bump()
+            return {'ok': True, 'message': '%s removed' % name}
+        if act == 'reconnect':
+            rt = self._tv_rt_of(tvid)
+            rt['ws_next'], rt['backoff'] = 0.0, 0.0
+            if rt.get('kind') == 'denied':
+                rt['kind'] = ''
+            self._tv_drop_ws(tvid)
+            self._tv_kick(tvid)
+            return {'ok': True, 'message': 'asking %s again' % name}
+        if act in ('key', 'app', 'power', 'volume', 'channel', 'text'):
+            ok, words = self.tv_command(tvid, act, by or 'the dashboard', value=body.get('value'))
+            if not ok:
+                raise TvError('bad', words)
+            return {'ok': True, 'message': words}
+        raise ValueError('action is one of discover, probe, add, pair, pair_status, apps, favourites, rename, wol, '
+                         'enable, disable, reconnect, remove, key, app, power, volume, channel, text')
+
+    def tv_dashboard_command(self, body, who):
+        """POST /api/tv/command: {id: tv:<id>, action: key|app|power|volume|channel|text, value}."""
+        tvid = self.tv_split(body.get('id') or body.get('target'))
+        if tvid is None:
+            raise ValueError('id is tv:<id>')
+        if self.tv_row(tvid) is None:
+            return 404, {'ok': False, 'error': 'there is no such TV'}
+        action = str(body.get('action') or '').strip().lower()
+        if action not in ('key', 'app', 'power', 'volume', 'channel', 'text'):
+            raise ValueError('action is key, app, power, volume, channel or text')
+        origin = 'the dashboard (%s)' % (who or 'somebody')
+        ok, words = self.tv_command(tvid, action, origin, value=body.get('value'), quiet=action in ('key', 'volume', 'channel'))
+        rt = self._tv_rt_of(tvid)
+        return (200 if ok else 409), {'ok': ok, 'message' if ok else 'error': words,
+                                      'power': rt.get('power'), 'app': rt.get('app') or ''}
+
+    # -- the object model: {Living TV.power}, Living TV.key(KEY_VOLUP) --
+    def _tv_obj_members(self, oid, item, name, out, prop, func, proc, values):
+        tvid = self.tv_split(oid)
+        row = self.tv_row(tvid) if tvid else None
+        if row is None:
+            return
+        rt = self._tv_rt_of(tvid)
+        have = {m['name'] for m in out}
+        if 'power' not in have:
+            func('power', rt.get('power') if values else None, doc='on, standby or off', use='{%s.power}' % name)
+        if 'app' not in have:
+            func('app', rt.get('app') if values else None, doc='the app in front, when the TV says', use='{%s.app}' % name)
+        proc('on', 'on %s' % oid, 'turn it on (Wake-on-LAN)')
+        proc('off', 'off %s' % oid, 'turn it off (standby)')
+        proc('toggle', 'toggle %s' % oid, 'on or off, the other way')
+        proc('key', '%s.key(KEY_VOLUP)' % name, 'press one key of its remote', direct=True, takes='key')
+        proc('launch', '%s.launch(Netflix)' % name, 'start an app, by its name or id', direct=True, takes='app')
+        proc('volume', '%s.volume(up)' % name, 'up, down or mute', direct=True, takes='how')
+
+    def _tv_obj_direct(self, oid, item, member, args, origin):
+        tvid = self.tv_split(oid)
+        member = str(member or '').lower()
+        if tvid is None or member not in ('key', 'launch', 'volume', 'app'):
+            return None
+        what = str(args or '').strip()
+        if not what:
+            raise ValueError('%s() needs what, between its brackets' % member)
+        ok, words = self.tv_command(tvid, 'app' if member == 'launch' else member, origin, value=what)
+        if not ok:
+            raise ValueError(words)
+        return words
+
+    # -- the Stream Deck --
+    def _deck_tv_items(self, rooms):
+        """Every TV, an item under its own capability "tv": off until granted."""
+        out = []
+        for r in self.tv_rows():
+            if r.get('enabled', True) is False:
+                continue
+            rt = self._tv_rt_of(r['id'])
+            dev_id = self.tv_device_id(r['id'])
+            power = rt.get('power')
+            apps, favs = self._tv_apps_view(r)
+            usable = bool(r.get('paired_at')) and rt.get('kind') != 'cert'
+            app = rt.get('app') or ''
+            vtext = app or {'on': 'On', 'standby': 'Standby', 'off': 'Off'}.get(power or '', '—')
+            out.append({'id': dev_id, 'name': self._tv_name(r), 'room': rooms.get(dev_id), 'kind': 'tv', 'icon': 'tv',
+                        'cap': 'tv', 'actions': ['toggle', 'on', 'off', 'power', 'key', 'app', 'volume', 'channel'],
+                        'attrs': [],
+                        'state': {'on': None if power is None else power == 'on', 'value': None, 'value_text': vtext,
+                                  'attrs': {'power': power or 'unknown', 'app': app, 'app_id': rt.get('app_id') or '',
+                                            'paired': bool(r.get('paired_at')), 'cert_bad': rt.get('kind') == 'cert',
+                                            'can_wake': bool(tv_mac(r.get('mac'))), 'model': r.get('model') or ''},
+                                  'online': usable, 'battery': None, 'at': rt.get('polled') or None},
+                        '_target': dev_id, '_do': 'tv', '_new': True,
+                        '_tv': {'apps': [{'id': a['id'], 'name': a['name'], 'fav': a['fav']} for a in
+                                         (favs + [x for x in apps if not x['fav']])][:self.TV_APPS_MOST]}})
+        return out
+
+    def _deck_tv_do(self, inst, mine, item, action, body):
+        """A TV item's press: power, a key, an app, the volume or the channel - done at once, so the
+        key hears whether the TV took it."""
+        tvid = self.tv_split(item['id'])
+        value = body.get('value')
+        if action in ('toggle', 'on', 'off'):
+            action, value = 'power', action
+        words_of = {'power': TV_POWERS, 'volume': tuple(TV_VOLUMES), 'channel': tuple(TV_CHANNELS)}
+        if action in words_of:
+            if not isinstance(value, str) or value.strip().lower() not in words_of[action]:
+                return 400, {'ok': False, 'error': '%s takes %s' % (action, ', '.join(words_of[action]))}
+            value = value.strip().lower()
+        elif action == 'key':
+            if not isinstance(value, str) or not TV_KEY_RE.match(value.strip().upper()):
+                return 400, {'ok': False, 'error': 'key is a Samsung key code, like KEY_VOLUP'}
+            value = value.strip().upper()
+        elif action == 'app':
+            if not isinstance(value, str) or not TV_APP_RE.match(value.strip()):
+                return 400, {'ok': False, 'error': 'app is the id of one of the TV’s apps'}
+            value = value.strip()
+        else:
+            return 400, {'ok': False, 'error': '%s takes %s' % (item['name'], ', '.join(item['actions']))}
+        origin = "Stream Deck '%s'" % (inst.get('name') or 'Stream Deck')
+        ok, words = self.tv_command(tvid, action, origin, value=value, quiet=action in ('key', 'volume', 'channel'))
+        if not ok:
+            return 409, {'ok': False, 'error': words, 'tv': True}
+        if action in ('key', 'volume', 'channel'):
+            # a volume key held down repeats: no event for each, the state as it is
+            self._deck_items_kept = None
+            now = next((it for it in self.deck_items() if it['id'] == item['id']), item)
+            return 200, {'ok': True, 'said': words, 'state': dict(now['state'])}
+        return self._deck_said(inst, mine, item['id'], item, words)
+
+
 # ---- contacts (5.59.4): the address book kept in ZIGMon ----------------------------------------
 # Kept as meta `contacts`, an administrator's (windows/PROTOCOL-SMS.md, section 1). What is read
 # from a file somebody hands in is read as data and nothing else: no eval, at most 2 MB, at most
@@ -14138,7 +15595,7 @@ def contacts_csv(book):
     return '\ufeff' + buf.getvalue()
 
 
-class Daemon(EspGateways):
+class Daemon(EspGateways, SamsungTVs):
     def __init__(self, storage=None):
         open_log()
         # every line from here on is written by a thread of its own, so that
@@ -17244,7 +18701,8 @@ class Daemon(EspGateways):
     DECK_RATE_S, DECK_RATE_MIN = 10, 300
     DECK_REVOKED_KEPT = 50
     DECK_CAPS = ('view', 'switch', 'dim', 'climate', 'cover', 'scenes', 'automations', 'messages', 'system',
-                 'status', 'locks', 'sms')   # (5.59.4) sms: ask the desktop app (PROTOCOL-SMS.md section 3)
+                 'status', 'locks', 'sms',   # (5.59.4) sms: ask the desktop app (PROTOCOL-SMS.md section 3)
+                 'tv')                       # the Samsung TVs: power, keys, apps, volume
     DECK_CAP_WORDS = {'view': 'see states and readings', 'switch': 'switch sockets, lights and relays',
                       'dim': 'dim lights and set their colour', 'climate': 'set the heating and thermostats',
                       'cover': 'move the blinds', 'scenes': 'run scenes, sequences and groups',
@@ -17253,7 +18711,8 @@ class Daemon(EspGateways):
                       'status': 'see ZIGMon’s own health',
                       # (5.59.4) the locks of the ESP32 gateways: off until granted, held by default
                       'locks': 'open, unlock and lock the locks',
-                      'sms': 'ask the desktop app on its computer to show or write a text message'}
+                      'sms': 'ask the desktop app on its computer to show or write a text message',
+                      'tv': 'use the TVs: power, the remote\u2019s keys, apps and the volume'}
     DECK_TYPES = {0: ('Stream Deck', 'Stream Deck'), 1: ('Stream Deck Mini', 'Mini'), 2: ('Stream Deck XL', 'XL'),
                   3: ('Stream Deck Mobile', 'Mobile'), 4: ('Corsair G-Keys', 'G-Keys'), 5: ('Stream Deck Pedal', 'Pedal'),
                   6: ('Corsair Voyager', 'Voyager'), 7: ('Stream Deck +', '+'), 8: ('SCUF controller', 'SCUF'),
@@ -18938,7 +20397,8 @@ class Daemon(EspGateways):
             return kept[1]
         rooms = self._ntf_rooms()
         out = []
-        for part in (self._deck_house_items, self._deck_zb_items, self._deck_reading_items, self._deck_esp_items):
+        for part in (self._deck_house_items, self._deck_zb_items, self._deck_reading_items, self._deck_esp_items,
+                     self._deck_tv_items):
             try:
                 out.extend(part(rooms))
             except Exception as e:                           # noqa: BLE001
@@ -19057,6 +20517,8 @@ class Daemon(EspGateways):
                 out['members'] = members
             if item.get('_calc'):
                 out['calc'] = dict(item['_calc'])      # (5.59.4) a computed value: what it is made of
+            if item.get('_tv'):
+                out['tv'] = {'apps': [dict(a) for a in item['_tv'].get('apps') or []]}   # a TV: its apps
         return out
 
     @staticmethod
@@ -19282,7 +20744,7 @@ class Daemon(EspGateways):
                            'cols': x.get('cols'), 'rows': x.get('rows')} for x in inst.get('decks') or []],
                 'plugin': None if plugin is None else {'version': plugin['version']},
                 # (5.59.4) what may be asked for beyond api 1: the summaries ("extended") and a timer
-                'features': ['extended', 'timer', 'summaries-5.59.4', 'calc']
+                'features': ['extended', 'timer', 'summaries-5.59.4', 'calc', 'tv']
                 # (5.59.4) the SMS keys, where they exist and this installation is granted them
                 + (['sms'] if self._deck_sms_keys_for(inst) else [])}
 
@@ -19498,6 +20960,8 @@ class Daemon(EspGateways):
             return self._deck_heatgroup_do(inst, mine, item, action, body, caps)
         if item.get('_do') == 'sms':
             return self._deck_sms_do(inst, mine, item, body)          # (5.59.4) handed to the desktop app
+        if item.get('_do') == 'tv':
+            return self._deck_tv_do(inst, mine, item, action, body)   # a Samsung TV: done at once
         was_on = item['state'].get('on')
         do, words, target = self._deck_command(item, action, body)
         if do is None:
@@ -43403,6 +44867,10 @@ class Daemon(EspGateways):
             return spec if self.sequence_by_id(spec[9:]) else None
         if spec.startswith('seq:'):
             return spec if self.sequence_by_id(spec[4:]) else None
+        if spec.startswith('tv:'):
+            # a Samsung TV: tv:<id>, power, keys, apps
+            tvid = self.tv_split(spec)
+            return spec if tvid and self.tv_row(tvid) is not None else None
         if spec.startswith('esp:'):
             # (5.59.4) an entity of an ESP32 gateway: esp:<gateway>:<entity>, one that does something
             got = self.esp_split(spec)
@@ -43733,6 +45201,9 @@ class Daemon(EspGateways):
         if spec.startswith('script:'):
             x = next((y for y in self.scripts() if str(y.get('id')) == spec[7:]), None)
             return ('the script "%s"' % x['name']) if x else 'a script that is gone'
+        if spec.startswith('tv:'):
+            row = self.tv_row(self.tv_split(spec) or '')
+            return self._tv_name(row) if row else 'a TV that is gone'
         if spec.startswith('esp:'):
             got = self.esp_split(spec)                       # (5.59.4)
             row = self.esp_row(got[0]) if got else None
@@ -43812,6 +45283,9 @@ class Daemon(EspGateways):
             return [('seqreset', spec[9:])]
         if spec.startswith('seq:'):
             return [('seq', spec[4:])]
+        if spec.startswith('tv:'):
+            tvid = self.tv_split(spec)
+            return [('tv', tvid)] if tvid else []
         if spec.startswith('esp:'):
             got = self.esp_split(spec)                       # (5.59.4)
             return [('esp', got[0], got[1])] if got else []
@@ -43981,6 +45455,11 @@ class Daemon(EspGateways):
                 else:
                     self.set_binding_group_enabled(ident, act, origin)
             threading.Thread(target=switched, name='switchable', daemon=True).start()
+            return
+        if target[0] == 'tv':
+            # a Samsung TV: power (Wake-on-LAN, KEY_POWER), a key, an app - over its pinned websocket
+            threading.Thread(target=self.tv_command, args=(target[1], do, origin),
+                             name='tv-command', daemon=True).start()
             return
         if target[0] == 'esp':
             # (5.59.4) an ESP32 gateway's entity: its action, signed, over HTTPS pinned to it
@@ -45843,6 +47322,8 @@ class Daemon(EspGateways):
             return 'script:%s' % oid
         if kind == 'heating':
             spec = 'heat:control'
+        if kind == 'device' and str(oid).startswith('tv:'):
+            spec = oid                       # a Samsung TV is switched as itself
         ok = self._valid_target(spec) if spec else None
         if not ok:
             raise ValueError('%s cannot be acted on from here' % name)
@@ -46061,6 +47542,10 @@ class Daemon(EspGateways):
         name = item.get('name') or item.get('alias') or oid
         if kind == 'device' and str(oid).startswith('esp:'):
             done = self._esp_obj_direct(oid, item, member, args, origin)
+            if done is not None:
+                return done
+        if kind == 'device' and str(oid).startswith('tv:'):
+            done = self._tv_obj_direct(oid, item, member, args, origin)
             if done is not None:
                 return done
         if kind == 'plug' and member in ('reboot', 'reset_counters'):
@@ -47265,6 +48750,10 @@ class Daemon(EspGateways):
             if item.get('source') == 'esp':
                 # (5.59.4) a thing of an ESP32 gateway: what it does is what it described, not on/off
                 self._esp_obj_members(oid, item, name, out, prop, func, proc, values)
+                exposes = {}
+            if item.get('source') == 'tv':
+                # a Samsung TV: its power and app; on, off, a key, an app, the volume
+                self._tv_obj_members(oid, item, name, out, prop, func, proc, values)
                 exposes = {}
             for key, info in sorted(exposes.items()):
                 access = (info or {}).get('access')
@@ -53188,9 +54677,11 @@ class Daemon(EspGateways):
             'rule_ops': RULE_OPS,
             # what is on trial, so the editors can mark it: {section: {id: file}}
             'trial_ids': self.trial_marks(),
-            'switch_targets': self.zigbee_targets() + self.heating_targets() + self.esp_targets(),
+            'switch_targets': self.zigbee_targets() + self.heating_targets() + self.esp_targets() + self.tv_targets(),
             # (5.59.4) the ESP32 gateways and what they carry: no key, address or fingerprint
             'esp': self.esp_dashboard(),
+            # the Samsung TVs: their power, app and favourites - no token, address or certificate
+            'tv': self.tv_dashboard(),
             # (5.60) the BLE tags a person can carry (binary sensors of the gateways)
             'esp_tags': self.esp_presence_tags(),
             'presence': self.presence_state(),
@@ -54461,6 +55952,10 @@ class Daemon(EspGateways):
             self.esp_start()                    # (5.59.4) a thread for each ESP32 gateway
         except Exception as e:                  # noqa: BLE001
             log('the ESP32 gateways: %s' % e, 'warn')
+        try:
+            self.tv_start()                     # a thread for each Samsung TV
+        except Exception as e:                  # noqa: BLE001
+            log('the Samsung TVs: %s' % e, 'warn')
         if self.plugs or self.sensors:
             self._plug_thread = threading.Thread(target=self.plug_loop, name='plugs', daemon=True)
             self._plug_thread.start()
@@ -55918,6 +57413,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                      '/api/deck/admin', '/api/deck/plugin',
                      # (5.59.4) the ESP32 gateways: their addresses, certificates and pairing
                      '/api/esp',
+                     # the Samsung TVs: their addresses, tokens and pairing
+                     '/api/tv',
                      # (5.59.4) the contacts: names and numbers of people, an administrator's
                      '/api/contacts', '/api/contacts/export')
     # /api/perf (5.43) is no longer here (5.43.1): whoever may see the
@@ -57476,6 +58973,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
                     return self._error(403, 'view locked \u2014 this one is for an administrator')
                 return self._send(200, d.esp_admin_view())
+            if path == '/api/tv':
+                # the Samsung TVs for Settings: an administrator's (ALWAYS_LOCKED), asked again here.
+                # Never a token - "set" and its last two characters
+                if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
+                    return self._error(403, 'view locked \u2014 this one is for an administrator')
+                return self._send(200, d.tv_admin_view())
             if path in ('/api/contacts', '/api/contacts/export'):
                 # (5.59.4) the contacts: an administrator's (ALWAYS_LOCKED), asked again here so
                 # a road moved out of that list never opens
@@ -59361,6 +60864,38 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if 'firmware' in out:
                     out = dict(out, repository=d.esp_fw_view())
                 return self._send(200, out)
+            if path == '/api/tv':
+                # the Samsung TVs: discover, add, pair, apps, favourites, rename, remove - an
+                # administrator's, the sign-in and the role both asked
+                err = d.check_pin(body.get('pin'), body.get('session'))
+                if err:
+                    return self._error(403, err)
+                if not (REQUEST_CALLER.cli or d.may(body.get('session') or self.headers.get('X-Zigmon-Session') or '',
+                                                    'admin')):
+                    return self._error(403, 'only an administrator adds, pairs and changes the TVs')
+                me = d.session_get(body.get('session')) or {}
+                by = me.get('name') or ('the command line' if getattr(REQUEST_CALLER, 'cli', False)
+                                        else self._caller())
+                try:
+                    out = d.tv_admin_post(body, by)
+                except TvError as e:
+                    return self._error(502 if e.kind in ('net', 'tls') else 409, e.words[:300])
+                except ValueError as e:
+                    return self._error(400, str(e)[:300])
+                out = dict(out, ok=out.get('ok', True), tvs=d.tv_admin_view()['tvs'])
+                return self._send(200, out)
+            if path == '/api/tv/command':
+                # a TV's remote from the dashboard: an operator's (OPERATOR_ROADS)
+                err = d.check_pin(body.get('pin'), body.get('session'))
+                if err:
+                    return self._error(403, err)
+                me = d.session_get(body.get('session')) or {}
+                who = me.get('name') or ('the command line' if getattr(REQUEST_CALLER, 'cli', False) else '')
+                try:
+                    code, out = d.tv_dashboard_command(body, who)
+                except ValueError as e:
+                    return self._error(400, str(e)[:300])
+                return self._send(code, out)
             if path == '/api/esp/command':
                 # (5.59.4) a gateway's lock, switch or button from the dashboard: an operator's
                 # (OPERATOR_ROADS); what the entity names as sensitive must come confirmed

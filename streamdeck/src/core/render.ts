@@ -78,6 +78,7 @@ export function lookFor(kind: string, iconName?: string, on?: boolean | null): L
     reading: { accent: P.water, icon: "gauge" },
     status: { accent: P.ok, icon: "heart" },
     lock: { accent: P.purple, icon: on ? "unlock" : "lock" },   // (1.3) an ESP32 gateway's lock; on = unlocked
+    tv: { accent: P.purple, icon: "tv" },                         // (1.3.2) a Samsung TV
   };
   const l = by[kind] ?? { accent: P.info, icon: "sensor" };
   // keep the light's own on/off bulb; otherwise prefer the dashboard's icon for the item
