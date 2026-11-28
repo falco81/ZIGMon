@@ -105,6 +105,7 @@ contact, an IR blaster, a sensor) needs no change in ZIGMon to be shown and cont
 | `modules` | each module, its version and its entities |
 | `<module> ...` | the module's own commands, e.g. `yeelock list`, `yeelock add <name> <SN> <signkeyhex>`, `yeelock del <id>`, `yeelock scan`, `yeelock do <id> open\|unlock\|lock\|battery` |
 | `led info\|off\|status\|manual`, `led pin <n>`, `led bright <n>`, `led color <name>`, `led test [colour]` | the Status LED (section 9.2, firmware 1.0.1) |
+| `led red info\|on\|off\|status\|identify\|test\|find`, `led red pin <n> [low]` | the second (plain GPIO) LED and its pin finder (section 9.3, firmware 1.0.2) |
 | `identify [s]` | blink the LED for s seconds (section 9.1, firmware 1.0.1) |
 | `log [error\|warn\|info\|debug]` | |
 | `reboot` | |
@@ -126,7 +127,10 @@ Pages:
   again (safe apply). Not part of the ZIGMon API in protocol v1.
 - **ZIGMon:** pair (shows the code big, with a countdown), the fingerprint, unpair.
 - **Modules:** each module's own page. Every module describes its settings as a small schema,
-  so the UI draws forms generically.
+  so the UI draws forms generically. (Firmware 1.0.2) Entity cards carry controls by type: a
+  `select` a segmented choice (or a dropdown for many options), a `number` a slider within its
+  `min`/`max`/`step` (sent at most every 300 ms while dragged, and on release), a `switch` an
+  on/off toggle. The Status LED page draws one control card per LED instead (section 9.3).
 - **System:** firmware, memory (internal RAM, PSRAM, task stacks; firmware 1.0.2), change
   password, hostname, reboot, factory reset (typed confirmation), and the log tail.
 
@@ -325,3 +329,52 @@ Entities (generic types; ZIGMon needs no LED-specific code to show and control t
 | Wi-Fi up, not paired with ZIGMon | slow cyan breath |
 | paired, ZIGMon not heard for 2 min | dim green, slow breath |
 | paired, ZIGMon talking to it | dim green (a third of the brightness), solid |
+
+### 9.3 The second LED: a plain GPIO (firmware 1.0.2, additive)
+
+Besides the RGB LED, the `led` module drives one single-colour LED on a GPIO. **Most often there
+is nothing to drive:** on the ESP32-S3-DevKitC-1 and most N16R8 clones the board's red LED is the
+**power LED**, wired to 3V3, lit whenever the board has power, and no GPIO reaches it. Some clones
+put a user LED on a GPIO (often 2, sometimes 21); a red LED that flickers with serial traffic is
+a UART TX/RX light, not switchable either. So the second LED is **off and without a pin** by
+default, and a pin finder tells which (if any) GPIO drives it.
+
+Settings (NVS namespace `m_led`, key `cfg2`, a record of its own: a 1.0.1 record stays valid):
+
+| Setting | Values | Default |
+|---|---|---|
+| `pin2` | -1 (none) or a GPIO: the rules of 9.2 (strapping, flash/PSRAM 26-37 on the S3, USB 19/20, console 43/44), without the board-pin exception, and never the RGB LED's `pin` | **-1** |
+| `pin2_active_low` | `false`: lit when the pin is HIGH; `true`: lit when LOW (the LED wired from 3V3 to the pin) | `false` |
+| `mode2` | `off`, `on`, `status`, `identify` | `off` |
+
+Entities (generic types, so an older ZIGMon shows them as a switch and a choice):
+
+| Entity | Type | Actions | `value` |
+|---|---|---|---|
+| `led.red` "Second LED" | `switch` | `on` (mode `on`), `off` (mode `off`) | `"on"` unless `mode2` is `off`; attrs `mode`, `pin`, `active_low` |
+| `led.red_mode` "Second LED mode" | `select`, options `off`, `on`, `status`, `identify` | `set` | `mode2` |
+
+`available` is false while `pin2` is -1. Commands, results and the save debounce work as in 9.2;
+a command to any `led.*` entity sends a `state` event for the others.
+
+What it shows:
+- `off`: dark, always (even during identify);
+- `on`: lit;
+- `status`: the signal of 9.2 as a pattern - an error (HTTPS down, a job failed) a fast blink
+  (150 ms on / 150 ms off), a pairing code open a blink (500 / 500), Wi-Fi connecting a slow
+  blink (1 s / 1 s), a BLE job a 60 ms flash every 600 ms, not paired a 100 ms blip every 3 s,
+  paired with ZIGMon quiet on with a 150 ms dip every 4 s, paired and talking steadily on;
+- `identify`: dark, except while identify runs.
+- Identify blinks it (250 ms on / 250 ms off, with the RGB LED's white half) in every mode but
+  `off`. `hello`'s `identify` is true when either LED can show it.
+
+Its test and the pin finder (web UI only, `GET`/`POST /api/m/led/x/<name>`, session and CSRF as
+every web UI call; not part of the ZIGMon API):
+- `POST x/test2` blinks it 200 ms on / 200 ms off for 3 s (`409` without a pin).
+- `POST x/find` starts the pin finder, `POST x/find {"stop":true}` stops it, `GET x/find` reads
+  it: `{"running", "pin", "index", "count", "step_ms", "left_ms", "pins"}`. It drives every GPIO
+  the rules allow (the RGB LED's pin excluded), one after the other for 2 s each, 250 ms HIGH and
+  250 ms LOW (so either polarity blinks), then lets each go (an input again, as after reset).
+  Nothing is stored; the user sets the pin they saw blink.
+- The CLI's `led red find` does the same and prints each GPIO as it is tried, then: "If none lit
+  it, the red LED is the power LED and cannot be switched."

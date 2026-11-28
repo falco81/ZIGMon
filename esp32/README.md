@@ -134,7 +134,9 @@ the CLI command `webinit`). 8-64 characters; it is stored only as PBKDF2-HMAC-SH
 Pages: **Overview** (Wi-Fi, time, ZIGMon, modules, recent activity), **Wi-Fi** (scan,
 choose), **Network** (address, DNS, hostname, radio, time, network tests: section 8b), **ZIGMon**
 (pair, fingerprint, unpair), one page per **module**, and **System** (memory, names, password,
-log, reboot, factory reset).
+log, reboot, factory reset). The layout fills a wide screen (up to 1400 px, centred) and becomes a
+single column on a phone. On a module's page each entity has a control of its type: a choice
+for a `select`, a slider for a `number`, a toggle for a `switch`.
 
 ## 7. Add the locks
 
@@ -230,10 +232,15 @@ zgw> led pin 38
 zgw> led test
 ```
 
-or *Modules > Status LED > GPIO* in the web UI (pick a *Test colour* and save: it shows for 3 s).
+or on the web UI's *Status LED* page: enter the *GPIO* in the Status LED card and *Save pin* (it
+shows white for 3 s); *Test (3 s)* shows the current colour again.
 `-1` means no LED. Pins the board needs for something else are refused: the strapping pins, the
 flash and PSRAM pins (on an N16R8, GPIO 35-37 belong to the octal PSRAM) and the USB/serial
 console pins.
+
+**On the web UI's Status LED page** the RGB LED has one card: the mode (Off / Status / Manual),
+the colours as swatches (picking one switches to Manual), a brightness slider, its GPIO,
+*Identify* and *Test*. Changes apply at once.
 
 **In ZIGMon** the gateway's card (Overview, and *Settings > Devices > ESP32 gateways*) has a
 **Status LED** block: the mode (Off / Status / Manual), a brightness slider, the colours while
@@ -243,7 +250,48 @@ manual, and **Identify**. The module's entities also show up like any other devi
 **Identify** blinks the LED bright white/cyan for 10 seconds (1-120 can be asked), then the LED
 goes back to what it showed: to find which board is which. From ZIGMon (the Identify button, or
 `Hall.identify(10)` in a script; ZIGMon writes it into its events), the web UI (*System >
-Identify (blink the LED)*) or the CLI (`identify [s]`). It works in every mode, `off` included.
+Identify*, or *Identify* on the Status LED page) or the CLI (`identify [s]`). It works in every
+mode, `off` included.
+
+### The second LED (a plain GPIO LED, 1.0.2)
+
+Many boards have a second, single-colour LED, usually red. **Most often it cannot be switched:**
+on the ESP32-S3-DevKitC-1 and most N16R8 clones the red LED is the **power LED**, wired straight
+to 3V3, lit whenever the board has power; no GPIO reaches it, so no firmware can turn it off. A
+red LED that flickers while data goes over the serial port is a UART TX/RX activity light: not
+switchable either. Some clones do put a user LED on a GPIO (often **GPIO 2**, sometimes 21).
+
+The Status LED module can drive such a LED as a second output. It is **off and without a pin by
+default**. To find out whether your board has one, run the **pin finder**:
+
+```
+zgw> led red find
+Blinking 24 GPIOs one by one, 2 s each (about 48 s); watch the LED. `led red find` again stops.
+Skipped: strapping, flash/PSRAM, USB and console pins, and the RGB LED's pin.
+GPIO  1  (1 of 24) blinking...
+GPIO  2  (2 of 24) blinking...
+...
+done. If one blinked, set it: led red pin <gpio> (add `low` if it lit when LOW).
+If none lit it, the red LED is the power LED and cannot be switched.
+```
+
+or *Find the pin* in the web UI's *Second LED (GPIO)* card, which shows the GPIO being tried as it
+goes. Each allowed GPIO blinks for 2 s (HIGH and LOW in turn, so either wiring blinks), then is
+let go. It skips the pins the board needs (strapping, flash/PSRAM, USB and console pins) and the
+RGB LED's pin. If the red LED blinked, note the GPIO shown at that moment and set it:
+
+```
+zgw> led red pin 2          (add `low` if the LED is wired from 3V3 to the pin: lit when LOW)
+zgw> led red test           (blinks it for 3 s)
+zgw> led red status
+```
+
+Its modes: `off` (dark, always), `on`, `status` (slow blink: Wi-Fi connecting; a short flash: a
+BLE job; fast blink: an error such as a failed job or HTTPS down; a blip every 3 s: not paired;
+steady: paired and ZIGMon talking) and `identify` (dark, blinking along with Identify). Identify
+blinks it in every mode but `off`. The web UI card has the same: an on/off toggle, the mode,
+the GPIO with *Active low*, *Test (3 s)* and *Find the pin*. ZIGMon sees it as `led.red` (a
+switch) and `led.red_mode` (a choice). The pin is kept in NVS with the other LED settings.
 
 ## 8b. Network, time and the network tests (1.0.2)
 
@@ -337,6 +385,9 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `led pin <gpio>` | the LED's data pin: 48 or 38 on an S3 board, `-1` = none |
 | `led bright <1-255>` / `led color <name>` | brightness / the manual colour (and mode `manual`) |
 | `led test [colour]` | red, green, blue, white for 3 s (or one colour): is the pin right? |
+| `led red info\|on\|off\|status\|identify` | the second (plain GPIO) LED: its settings, its mode |
+| `led red pin <gpio> [low]` | its GPIO (`-1` = none); `low` = lit when the pin is LOW |
+| `led red test` / `led red find` | blink it for 3 s / blink every allowed GPIO for 2 s each to find it (section 8a) |
 | `identify [s]` | blink the LED white/cyan for s seconds (1-120, default 10) |
 | `log [error\|warn\|info\|debug]` | set the level, show recent lines |
 | `reboot` | restart |
@@ -374,6 +425,8 @@ and the certificate, then reboots as new. In ZIGMon, remove the gateway and pair
 | ZIGMon: "certificate changed" | The gateway was factory-reset (new certificate): re-pair in ZIGMon and compare the new fingerprint. |
 | Pairing "locked" | Five wrong codes: wait 15 minutes. |
 | The RGB LED stays dark | That is the default (mode `off`). If `led test` shows nothing either, the LED is on the other pin: `led pin 38` (or `48`), then `led test` again (section 8a). |
+| The red LED is always on and nothing turns it off | It is the board's power LED, wired to 3V3: no GPIO switches it. `led red find` (or *Find the pin*) blinks every allowed GPIO; if none of them blinks the red LED, that is the answer (section 8a). |
+| The second LED is lit when it should be dark, and dark when lit | It is wired active-low: `led red pin <gpio> low`, or tick *Active low* and save. |
 | The RGB LED is lit at power-up | Only for the first moment: the firmware writes it dark first thing. If it stays lit, `led pin` names another pin than the LED's: set the right one. |
 
 ## 12. Security notes
@@ -490,7 +543,8 @@ verification, the pairing proof and gate, PBKDF2, Yeelock packets and notificati
 the cloud request's form encoding, the CLI tokenizer and line editor, the replay ring, the
 event ring, sessions and the login throttle; the Status LED's pin rules, brightness, status
 signals, identify timing and save debounce, and its rgbLedWrite/neopixelWrite layer against
-recording stubs; the network, time and format settings: addresses, masks, DNS, host names, URLs,
+recording stubs; the second LED's pin rules, modes and blink patterns, the pin finder's steps and
+its GPIO writes, active-high and active-low; the network, time and format settings: addresses, masks, DNS, host names, URLs,
 NTP lists, POSIX time zones and every preset, date/time formats, TX power, TLS error texts, and
 the safe-apply timer) against a vendored SHA-256/SHA-1, asserting the
 vectors of `PROTOCOL.md` section 7; then it syntax-checks every source file for the S3, the

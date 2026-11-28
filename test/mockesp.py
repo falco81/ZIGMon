@@ -10,13 +10,18 @@ checked, every answer signed back with X-Gw-Sig, describe / state / events (a lo
 command (202, then the result as an event) / unpair. Two fake Yeelock locks and a fake sensor,
 and (firmware 1.0.1, PROTOCOL.md 9) the Status LED module - led.status, led.mode, led.color,
 led.brightness - with its settings kept in a fake NVS (saved at most once every 2 s, always after
-the last change, as the firmware does) that a reboot() reads back, and POST /identify.
+the last change, as the firmware does) that a reboot() reads back, and POST /identify. (Firmware
+1.0.2, PROTOCOL.md 9.3) its second output, a plain GPIO LED: led.red (switch) and led.red_mode
+(select off/on/status/identify), not available while no pin is set (the default), its settings
+in a fake NVS of their own (nvs2).
 
 What the tests turn: stop() and start() (offline and back, or back with another certificate),
 reboot() (a new boot id, seq from 0, perhaps a new entity), bad_sig (answers signed wrong),
 replay (each answer is the one given to an earlier request), fail_next (a lock that does not
 answer), push() (a sensor's new value), led=False (a gateway without the LED module, and no
-identify in its hello), identified (each identify asked: its seconds), nvs (what is "in flash").
+identify in its hello), identified (each identify asked: its seconds), nvs (what is "in flash"),
+nvs2 (the second LED's: {'pin2': -1, 'active_low': False, 'mode2': 'off'}; set 'pin2' and reboot()
+to make it available).
 """
 import collections
 import hashlib
@@ -47,6 +52,13 @@ LED_ENTITIES = [
     {'id': 'led.color', 'module': 'led', 'type': 'select', 'name': 'LED colour', 'actions': ['set'], 'options': LED_COLOURS},
     {'id': 'led.brightness', 'module': 'led', 'type': 'number', 'name': 'LED brightness', 'actions': ['set'],
      'min': 1, 'max': 255, 'step': 1}]
+# (firmware 1.0.2) the second, plain GPIO LED of the same module
+LED2_MODES = ['off', 'on', 'status', 'identify']
+LED_ENTITIES += [
+    {'id': 'led.red', 'module': 'led', 'type': 'switch', 'name': 'Second LED', 'actions': ['on', 'off'],
+     'attrs': [{'key': 'mode', 'label': 'Mode', 'type': 'string'}, {'key': 'pin', 'label': 'GPIO', 'type': 'number'},
+               {'key': 'active_low', 'label': 'Active low', 'type': 'bool'}]},
+    {'id': 'led.red_mode', 'module': 'led', 'type': 'select', 'name': 'Second LED mode', 'actions': ['set'], 'options': LED2_MODES}]
 LED_SAVE_GAP_S = 2.0
 
 
@@ -129,7 +141,9 @@ class FakeGateway(object):
         self.led = led
         self.nvs = {'pin': 48, 'mode': 'off', 'brightness': 32, 'color': 'white'}
         self.nvs_writes = 0
+        self.nvs2 = {'pin2': -1, 'active_low': False, 'mode2': 'off'}
         self.led_set = dict(self.nvs)
+        self.led2_set = dict(self.nvs2)
         self.led_last = {}
         self.led_dirty = False
         self.led_saved_at = 0.0
@@ -201,6 +215,7 @@ class FakeGateway(object):
                 self.led_timer = None
             self.led_dirty = False
             self.led_set = dict(self.nvs)
+            self.led2_set = dict(self.nvs2)
             self.led_last = {}
             self.identify_until = 0.0
             if self.led:
@@ -230,6 +245,12 @@ class FakeGateway(object):
                 one['attrs'] = {'mode': st['mode'], 'color': st['color'], 'brightness': st['brightness'], 'pin': st['pin'],
                                 'identify': left}
             self.states[eid] = one
+        s2 = self.led2_set
+        for eid, v in (('led.red', 'off' if s2['mode2'] == 'off' else 'on'), ('led.red_mode', s2['mode2'])):
+            one = {'available': s2['pin2'] >= 0, 'value': v, 'busy': False, 'attrs': {}, 'last': self.led_last.get(eid)}
+            if eid == 'led.red':
+                one['attrs'] = {'mode': s2['mode2'], 'pin': s2['pin2'], 'active_low': s2['active_low']}
+            self.states[eid] = one
 
     def _led_save_maybe(self):
         """At most once every 2 s, and always after the last change (PROTOCOL.md 9.2)."""
@@ -244,6 +265,7 @@ class FakeGateway(object):
                 self.led_timer.start()
                 return
             self.nvs = dict(self.led_set)
+            self.nvs2 = dict(self.led2_set)
             self.nvs_writes += 1
             self.led_saved_at = time.time()
             self.led_dirty = False
@@ -251,8 +273,19 @@ class FakeGateway(object):
     def led_command(self, eid, action, args):
         """(status, answer) of a command to led.*: done at once, its result an event straight after."""
         st = dict(self.led_set)
+        st2 = dict(self.led2_set)
         value = (args or {}).get('value') if isinstance(args, dict) else None
-        if eid == 'led.status':
+        if eid == 'led.red':
+            if action not in ('on', 'off'):
+                return 400, {'ok': False, 'error': 'unknown action (on, off)'}
+            st2['mode2'] = action
+            msg = 'second LED ' + action
+        elif eid == 'led.red_mode':
+            if value not in LED2_MODES:
+                return 400, {'ok': False, 'error': 'value: off, on, status or identify'}
+            st2['mode2'] = value
+            msg = 'second LED mode ' + value
+        elif eid == 'led.status':
             st['mode'] = 'manual' if action == 'on' else 'off'
             msg = 'mode ' + st['mode']
         elif eid == 'led.mode':
@@ -280,6 +313,7 @@ class FakeGateway(object):
         job = secrets.token_hex(4)
         with self.cond:
             self.led_set = st
+            self.led2_set = st2
             self.led_last[eid] = {'action': action, 'ok': True, 'at': int(time.time()), 'msg': msg}
             self.led_dirty = True
             if self.led_timer is None:
@@ -287,7 +321,7 @@ class FakeGateway(object):
                 self.led_timer.daemon = True
                 self.led_timer.start()
             self._led_states()
-        for other in ('led.status', 'led.mode', 'led.color', 'led.brightness'):
+        for other in ('led.status', 'led.mode', 'led.color', 'led.brightness', 'led.red', 'led.red_mode'):
             if other != eid:
                 self.push(other, 'state')
         self.push(eid, 'result')

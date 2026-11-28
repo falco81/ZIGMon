@@ -119,7 +119,9 @@ nebo na úvodní stránce webu, která je otevřená jen **10 minut po startu** 
 Stránky: **Přehled** (Wi-Fi, čas, ZIGMon, moduly, poslední akce), **Wi-Fi** (hledání sítí),
 **Network** (adresa, DNS, hostname, rádio, čas, testy sítě: kap. 8b), **ZIGMon** (párování,
 otisk, zrušení), stránka každého **modulu** a **Systém** (paměť, jména, heslo, log, restart,
-tovární nastavení).
+tovární nastavení). Rozložení využije i široký monitor (až 1400 px, na střed) a na telefonu je
+v jednom sloupci. Na stránce modulu má každá entita ovládání podle svého typu: volbu pro
+`select`, jezdec pro `number`, přepínač pro `switch`.
 
 ## 7. Přidání zámků
 
@@ -210,10 +212,14 @@ zgw> led pin 38
 zgw> led test
 ```
 
-nebo na webu *Modules > Status LED > GPIO* (vyberte *Test colour* a uložte – barva se na 3 s
-ukáže). `-1` znamená bez LED. Piny, které deska potřebuje na něco jiného, brána odmítne:
+nebo na webu na stránce *Status LED*: v kartě Status LED zadejte *GPIO* a dejte *Save pin*
+(LED se na 3 s rozsvítí bíle); *Test (3 s)* ukáže znovu aktuální barvu. `-1` znamená bez LED. Piny, které deska potřebuje na něco jiného, brána odmítne:
 strapping piny, piny flash a PSRAM (na N16R8 patří GPIO 35–37 oktální PSRAM) a piny USB/sériové
 konzole.
+
+**Na stránce Status LED webového rozhraní** má RGB LED jednu kartu: režim (Off / Status /
+Manual), barvy jako kolečka (volba barvy přepne na Manual), jezdec jasu, její GPIO, *Identify*
+a *Test*. Změny platí hned.
 
 **V ZIGMonu** má karta brány (Přehled i *Nastavení > Zařízení > ESP32 brány*) blok **Status
 LED**: režim (Off / Status / Manual), jezdec jasu, barvy v ručním režimu a **Identify**. Entity
@@ -223,7 +229,51 @@ modulu se navíc ukážou jako každé jiné zařízení: `led.status` (vypína�
 **Identifikace (Identify)** rozbliká LED jasně bíle/azurově na 10 sekund (lze 1–120), pak LED
 ukazuje zase to, co předtím – abyste poznali, která deska je která. Ze ZIGMonu (tlačítko
 Identify nebo `Hala.identify(10)` ve skriptu; ZIGMon to zapíše do událostí), z webu (*System >
-Identify (blink the LED)*) nebo z konzole (`identify [s]`). Funguje v každém režimu, i v `off`.
+Identify*, nebo *Identify* na stránce Status LED) nebo z konzole (`identify [s]`). Funguje
+v každém režimu, i v `off`.
+
+### Druhá LED (obyčejná LED na GPIO, 1.0.2)
+
+Mnoho desek má ještě druhou, jednobarevnou LED, většinou červenou. **Nejčastěji ji ovládat
+nejde:** na ESP32-S3-DevKitC-1 a většině klonů N16R8 je červená LED **kontrolka napájení**,
+zapojená přímo na 3V3 a svítí vždy, když má deska napájení; žádný GPIO na ni nevede, takže ji
+žádný firmware nezhasne. Červená LED, která bliká při přenosu dat po sériové lince, je kontrolka
+UART TX/RX – ani ta se ovládat nedá. Některé klony ale mají uživatelskou LED na GPIO (často
+**GPIO 2**, někdy 21).
+
+Modul Status LED umí takovou LED řídit jako druhý výstup. **Ve výchozím stavu je vypnutá a bez
+pinu.** Zda ji vaše deska má, zjistí **hledání pinu**:
+
+```
+zgw> led red find
+Blinking 24 GPIOs one by one, 2 s each (about 48 s); watch the LED. `led red find` again stops.
+Skipped: strapping, flash/PSRAM, USB and console pins, and the RGB LED's pin.
+GPIO  1  (1 of 24) blinking...
+GPIO  2  (2 of 24) blinking...
+...
+done. If one blinked, set it: led red pin <gpio> (add `low` if it lit when LOW).
+If none lit it, the red LED is the power LED and cannot be switched.
+```
+
+nebo na webu tlačítko *Find the pin* v kartě *Second LED (GPIO)*, které průběžně ukazuje, který
+GPIO se právě zkouší. Každý povolený GPIO bliká 2 s (střídavě HIGH a LOW, takže blikne při
+jakémkoli zapojení) a pak se uvolní. Přeskočí piny, které deska potřebuje (strapping, flash/PSRAM,
+USB a konzole), i pin RGB LED. Když červená LED blikla, poznamenejte si GPIO, který byl v tu
+chvíli vidět, a nastavte ho:
+
+```
+zgw> led red pin 2          (přidejte `low`, když je LED zapojená z 3V3 na pin: svítí při LOW)
+zgw> led red test           (3 s blikání)
+zgw> led red status
+```
+
+Režimy: `off` (nesvítí nikdy), `on`, `status` (pomalé blikání: připojování k Wi-Fi; krátký
+záblesk: úloha BLE; rychlé blikání: chyba, např. selhaná úloha nebo nefunkční HTTPS; mrknutí
+každé 3 s: nespárováno; trvale: spárováno a ZIGMon s bránou mluví) a `identify` (nesvítí, bliká
+jen při Identifikaci). Identifikace ji rozbliká v každém režimu kromě `off`. Webová karta umí
+totéž: přepínač zapnuto/vypnuto, režim, GPIO s *Active low*, *Test (3 s)* a *Find the pin*.
+ZIGMon ji vidí jako `led.red` (vypínač) a `led.red_mode` (výběr). Pin se ukládá do NVS
+s ostatním nastavením LED.
 
 ## 8b. Síť, čas a testy sítě (1.0.2)
 
@@ -314,6 +364,9 @@ interní RAM.
 | `led pin <gpio>` | datový pin LED: na desce S3 48 nebo 38, `-1` = bez LED |
 | `led bright <1-255>` / `led color <barva>` | jas / ruční barva (a režim `manual`) |
 | `led test [barva]` | 3 s červená, zelená, modrá, bílá (nebo jedna barva): je pin správně? |
+| `led red info\|on\|off\|status\|identify` | druhá LED (obyčejná, na GPIO): nastavení, režim |
+| `led red pin <gpio> [low]` | její GPIO (`-1` = žádná); `low` = svítí, když je pin LOW |
+| `led red test` / `led red find` | 3 s blikání / rozbliká postupně každý povolený GPIO na 2 s, aby se LED našla (kap. 8a) |
 | `identify [s]` | rozbliká LED bíle/azurově na s sekund (1–120, výchozí 10) |
 | `log [error\|warn\|info\|debug]` | úroveň logu, poslední řádky |
 | `reboot` | restart |
@@ -350,6 +403,8 @@ restartuje se jako nová. V ZIGMonu bránu odeberte a spárujte znovu.
 | Nastavení sítě se po minutě vrátilo | Safe apply: brána se s novým nastavením do 60 s nepřipojila (špatný router, maska, DNS?); vrátilo se předchozí. |
 | ZIGMon hlásí změněný certifikát | Brána prošla továrním nastavením: spárujte znovu a porovnejte nový otisk. |
 | RGB LED nesvítí | To je výchozí stav (režim `off`). Když nic neukáže ani `led test`, je LED na druhém pinu: `led pin 38` (nebo `48`) a znovu `led test` (kap. 8a). |
+| Červená LED svítí pořád a nic ji nezhasne | Je to kontrolka napájení desky, zapojená na 3V3: žádný GPIO ji neovládá. `led red find` (nebo *Find the pin*) rozbliká každý povolený GPIO; když žádný z nich červenou LED nerozbliká, máte odpověď (kap. 8a). |
+| Druhá LED svítí, když nemá, a naopak | Je zapojená obráceně (active-low): `led red pin <gpio> low`, nebo zaškrtněte *Active low* a uložte. |
 | RGB LED po zapnutí svítí | Jen první okamžik – firmware ji hned zhasne. Když svítí dál, `led pin` ukazuje jiný pin než LED: nastavte správný. |
 
 ## 12. Bezpečnost

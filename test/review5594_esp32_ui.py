@@ -178,7 +178,7 @@ try:
     check(code == 200, 'pairing: %s %r' % (code, out))
     KEY = (d.esp_row(GWID) or {}).get('key') or ''
     code, out = call('/api/esp', {'action': 'detect', 'id': GWID}, S)
-    check(code == 200 and out.get('entities') == 9, 'detect: %s %r' % (code, out))
+    check(code == 200 and out.get('entities') == 11, 'detect: %s %r' % (code, out))   # (1.0.2: + led.red, led.red_mode)
     check(until(lambda: payload(FRONT).get('state') == 'locked' and payload(GAR).get('state') == 'unlocked'), 'the states')
     check(until(lambda: (d.esp_dashboard()['gateways'] or [{}])[0].get('fw') if 'model' in
                 (d.esp_dashboard()['gateways'] or [{}])[0] else None, 8), 'the hello')
@@ -255,7 +255,7 @@ try:
     for name, kind in (('firmware', None), ('modules', 'prop'), ('online', 'func'), ('devices', 'func'),
                        ('time_set', 'func'), ('detect', 'proc')):
         check(name in gm and (kind is None or gm[name]['kind'] == kind), 'the gateway\'s %s: %r' % (name, gm.get(name)))
-    check(gm.get('online', {}).get('value') is True and gm.get('devices', {}).get('value') == 9,
+    check(gm.get('online', {}).get('value') is True and gm.get('devices', {}).get('value') == 11,   # (1.0.2: + led.red, led.red_mode)
           'the gateway\'s values: %r' % {k: gm[k].get('value') for k in gm})
     gar = members(GAR)
     check(gar.get('last_ok', {}).get('value') is False and gar.get('last_msg', {}).get('value') == 'wrong key',

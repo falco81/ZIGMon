@@ -134,6 +134,7 @@ ADDR = '127.0.0.1:%d' % GW_PORT
 GWID = mockesp.GW_ID
 FRONT, CAB, BOX = ('esp:%s:yeelock.front' % GWID, 'esp:%s:yeelock.cabinet' % GWID, 'esp:%s:climate.box' % GWID)
 LST, LMODE, LCOL, LBRI = ['esp:%s:led.%s' % (GWID, x) for x in ('status', 'mode', 'color', 'brightness')]
+LRED, LRMODE = ['esp:%s:led.%s' % (GWID, x) for x in ('red', 'red_mode')]   # (firmware 1.0.2: the second LED)
 api = zigmon.ApiServer(d)
 api.start()
 time.sleep(0.3)
@@ -246,7 +247,7 @@ try:
     print('detect')
     code, out = say('/api/esp', {'action': 'detect', 'id': GWID}, S)
     check(code == 200 and [m['id'] for m in out.get('modules') or []] == ['yeelock', 'climate', 'led']
-          and out.get('entities') == 7, 'detect: %s %r' % (code, out))
+          and out.get('entities') == 9, 'detect: %s %r' % (code, out))   # (1.0.2: + led.red, led.red_mode)
     for dev_id, kind in ((FRONT, 'Lock'), (CAB, 'Lock'), (BOX, 'Sensor')):
         dev = d.store.device(dev_id) or {}
         check(dev.get('source') == 'esp' and dev.get('kind') == kind, '%s: %r' % (dev_id, dev))
@@ -255,7 +256,7 @@ try:
     check(until(lambda: ((d.live.get(BOX) or {}).get('payload') or {}).get('state') == 21.5), 'the sensor into live')
     st = d.status()
     ents = {e['id']: e for e in st['esp']['entities']}
-    check(set(ents) == {FRONT, CAB, BOX, LST, LMODE, LCOL, LBRI} and ents[FRONT]['confirm'] == ['open', 'unlock']
+    check(set(ents) == {FRONT, CAB, BOX, LST, LMODE, LCOL, LBRI, LRED, LRMODE} and ents[FRONT]['confirm'] == ['open', 'unlock']
           and ents[FRONT]['values'].get('battery') == 87, 'the dashboard: %r' % ents.get(FRONT))
     devs = {x['id']: x for x in st['devices']}
     check(FRONT in devs and devs[FRONT]['online'] and devs[FRONT]['battery'] == 87, 'the device row: %r' % devs.get(FRONT))
@@ -263,7 +264,7 @@ try:
           'the targets offered')
     # which are used
     code, out = say('/api/esp', {'action': 'use', 'id': GWID, 'use': {'climate.box': False}}, S)
-    check(code == 200 and out.get('used') == 6 and (d.store.device(BOX) is None or d.store.device(BOX).get('removed')),
+    check(code == 200 and out.get('used') == 8 and (d.store.device(BOX) is None or d.store.device(BOX).get('removed')),
           'not using the sensor: %s %r %r' % (code, out, d.store.device(BOX)))
     check(BOX not in {e['id'] for e in d.status()['esp']['entities']}, 'an unused entity on the dashboard')
     say('/api/esp', {'action': 'use', 'id': GWID, 'use': {'climate.box': True}}, S)
@@ -376,7 +377,8 @@ try:
           'led.brightness: %r' % ents[LBRI])
     g = (d.status()['esp']['gateways'] or [{}])[0]
     led = g.get('led') or {}
-    check(g.get('identify') is True and set((led.get('parts') or {})) == {'status', 'mode', 'color', 'brightness'}
+    # (firmware 1.0.2 adds led.red and led.red_mode: the contract is additive, so "at least these")
+    check(g.get('identify') is True and set((led.get('parts') or {})) >= {'status', 'mode', 'color', 'brightness'}
           and led['parts']['mode']['value'] == 'off' and led['parts']['brightness']['value'] == 32 and led.get('pin') == 48,
           'the LED block in the dashboard view: %r' % led)
     check(((admin_gw(S) or {}).get('led') or {}).get('parts', {}).get('mode', {}).get('device') == LMODE
