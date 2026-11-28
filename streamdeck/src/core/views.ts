@@ -12,7 +12,7 @@ import { LAYOUTS } from "./layouts.js";
 import { colourOf, P, X } from "./palette.js";
 import type { Attr, Item, ItemAction, ItemState } from "./protocol.js";
 import {
-  fmtTemp, lookFor, readingAccent, renderBlinds, renderControl, renderDimmer, renderHold, renderNotice, renderPair, renderReading, renderScene,
+  fmtTemp, lookFor, onOffWord, readingAccent, renderBlinds, renderControl, renderDimmer, renderHold, renderNotice, renderPair, renderReading, renderScene,
   renderStatus, renderThermostat, renderToast, type BlindsModel, type ClassicOpts, type ControlModel, type DimmerModel, type NoticeModel, type ReadingModel,
   type StatusModel, type ThermoModel,
 } from "./render.js";
@@ -846,8 +846,8 @@ export class ActionView implements HubView {
     let mem = null;
     if (m) {
       const look = lookFor(m.item.kind, m.item.icon, m.state.on);
-      const word = !m.state.online ? "Offline" : m.state.on === true ? "On" : m.state.on === false ? "Off" : m.state.valueText || "—";
-      const val = m.state.on !== null && m.state.valueText && m.state.online ? word + " · " + m.state.valueText : word;
+      const word = !m.state.online ? "Offline" : m.state.on === true || m.state.on === false ? onOffWord(m.item.kind, m.state.on) : m.state.valueText || "—";
+      const val = m.state.on !== null && m.state.valueText && m.state.online && m.item.kind !== "lock" ? word + " · " + m.state.valueText : word;
       mem = { name: m.item.name, icon: look.icon, colour: look.accent, state: m.item.allowed ? val : val + " · locked", lit: m.state.on === true && m.state.online, index: m.index, count: m.count };
     }
     return extraFeedback(s, hint, mem);
@@ -953,7 +953,7 @@ export class ActionView implements HubView {
         const raw = this.dial.shown ?? (a ? numOf(st.attrs[a.key]) : null);
         return {
           ...base, name: m.name, icon: look.icon, accent: acc ?? look.accent, active: m.on === true && m.online, online: m.online,
-          state: m.on === true ? "On" : m.on === false ? "Off" : m.valueText || "—", detail: m.on !== null ? m.valueText : "",
+          state: m.on === true || m.on === false ? onOffWord(m.kind, m.on) : m.valueText || "—", detail: m.on !== null && m.kind !== "lock" ? m.valueText : "",
           // (1.3) within the attribute's real range (a percentage: 0..100), else no level - 0..100 was assumed
           level: a && raw !== null ? levelIn(raw, a.min, a.max) ?? (a.unit === "%" ? levelIn(raw, 0, 100) : null) : null,
         };

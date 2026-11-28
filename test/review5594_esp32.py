@@ -340,7 +340,9 @@ try:
     loose = zigmon.Daemon.deck_default_caps()
     loose['locks'] = {'on': True, 'all': True, 'targets': [], 'hold': False}
     code, out = deck(loose, {'id': FRONT, 'action': 'unlock'})
-    check(code == 409 and out.get('hold') is True, 'unlock not held, the hold off: %s %r' % (code, out))
+    # (5.59.6) the hold switched off is obeyed for a lock's unlock too
+    check(code == 200, 'unlock with the hold switched off still asked for it: %s %r' % (code, out))
+    time.sleep(0.5)
     n = len(gw.requests)
     code, out = deck(loose, {'id': FRONT, 'action': 'lock'})
     check(code == 200, 'lock not held, the hold off: %s %r' % (code, out))
@@ -349,7 +351,7 @@ try:
     check(code == 200, 'unlock held: %s %r' % (code, out))
     check(until(lambda: "Front drawer: unlocked by Stream Deck 'DESK'" in events(), 6), 'the deck\'s event: %r' % events()[-3:])
     out_item = d.deck_item_out(loose, items[FRONT])
-    check(out_item['hold'] is True and out_item['allowed'] is True, 'the item as a deck sees it: %r' % out_item)
+    check(out_item['hold'] is False and out_item['allowed'] is True, 'the item as a deck sees it: %r' % out_item)
     held = zigmon.Daemon.deck_default_caps()
     held['locks'] = {'on': True, 'all': True, 'targets': [], 'hold': True}
     code, out = deck(held, {'id': FRONT, 'action': 'lock'})

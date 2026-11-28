@@ -16892,7 +16892,9 @@ class Daemon(EspGateways):
         out = {'id': item['id'], 'name': item['name'], 'room': item['room'], 'kind': item['kind'],
                'icon': item['icon'], 'cap': item['cap'], 'actions': list(item['actions']),
                'attrs': [dict(a) for a in item['attrs']], 'allowed': allowed,
-               'hold': (bool(((caps or {}).get(item['cap']) or {}).get('hold')) or bool(item.get('_confirm')))
+               # (5.59.6) the capability's hold decides, for a lock too (on by default for locks): the
+               # administrator who switches it off is obeyed
+               'hold': bool(((caps or {}).get(item['cap']) or {}).get('hold'))
                if item['cap'] not in ('view', 'status') else False,
                'state': self.deck_state_view(item['id'], item['state'], visible_ids)}
         if extended:
@@ -17339,9 +17341,9 @@ class Daemon(EspGateways):
             if not (action in ('open', 'close') and 'set' in item['actions'] and item['kind'] == 'cover') \
                     and not (action == 'timer' and self.deck_timer_ok(item)):
                 return 400, {'ok': False, 'error': '%s takes %s' % (item['name'], ', '.join(item['actions']))}
-        # (5.59.4) what a gateway's entity names as sensitive (a lock's open, unlock) is held
-        # whatever its capability says
-        if (caps.get(item['cap']) or {}).get('hold') or action in (item.get('_confirm') or ()):
+        # (5.59.6) the capability's hold, for a gateway's lock as well: it comes on for locks, and an
+        # administrator may switch it off (5.59.4 held a lock's open and unlock whatever was set)
+        if (caps.get(item['cap']) or {}).get('hold'):
             held = body.get('held_ms')
             if not (isinstance(held, (int, float)) and not isinstance(held, bool) and held >= self.DECK_HOLD_MS):
                 return 409, {'ok': False, 'error': 'Hold the key to confirm', 'hold': True}
