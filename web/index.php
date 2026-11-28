@@ -698,6 +698,12 @@ if (isset($_GET['api'])) {
         zigmon_relay('/api/esp', 'GET', null, 15.0);
         exit;
     }
+    if ($what === 'tv-admin' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // the Samsung TVs: their addresses, apps and pairing - never a token - an
+        // administrator's, behind the sign-in in the daemon
+        zigmon_relay('/api/tv', 'GET', null, 15.0);
+        exit;
+    }
     if ($what === 'contacts' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         // (5.59.4) the contacts: names and numbers - an administrator's, behind the sign-in
         // in the daemon
@@ -1278,7 +1284,7 @@ if (isset($_GET['api'])) {
                        'wifi-config', 'wifi-test', 'wifi-clients', 'people', 'presence-triggers', 'messages', 'alerts-clear', 'hold-release',
                        'wifi-detail', 'wifi-order', 'wifi-sshkey', 'target-set', 'person-token', 'object-set', 'object-call',
                        'rooms-save', 'wifi-forget', 'heating-save', 'monthly', 'heat-calibrate', 'groups-save', 'plug-mqtt-setup', 'plug-mqtt-test', 'snapshot-restore', 'snapshot-drop', 'sensor-groups', 'action-groups', 'sms-commands', 'sms-test', 'sms-send', 'sms-poll', 'sms-try', 'sms-forget', 'sms-raw', 'modem-status', 'modem-reset-data', 'sms-ussd', 'acl-mend', 'zigbee-configure', 'zigbee-forget', 'zigbee-reload', 'taps-save', 'taps-address', 'taps-keys', 'taps-duo-test', 'secrets', 'approvals-stop', 'blocked', 'blocked-router', 'blocked-fold', 'trial', 'mikrotik', 'scripts', 'proxy', 'feeds-fetch', 'feeds-accept', 'geo-fetch', 'address-look', 'address-intel', 'zigbee-baseline', 'what-if', 'plug-diagnose', 'outbox-drop', 'outbox-flush', 'firewall-do', 'tls-do', 'upgrade-do', 'notices-do', 'upgrade-upload', 'fullbackup-do', 'fullbackup-upload', 'net-do', 'ntp-do', 'power-do', 'change-do', 'rbackup-do', 'about-do', 'acme-do', 'osup-do', 'webproxy-do', 'acmepush-do', 'osroots-do', 'selinux-do', 'shellybackup-do', 'shelly-tls',
-                       'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
+                       'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'tv-admin', 'tv-command', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
         /* (5.59.6) a piece of a gateway firmware is the one body here allowed past 6 MB's edge:
            the rest stay as small as they are; nginx's client_max_body_size is 6m */
         if ($what === 'esp-firmware' && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 6291456) {
@@ -1349,6 +1355,8 @@ if (isset($_GET['api'])) {
                   'esp-admin' => '/api/esp',                  /* (5.59.4) ESP32 gateways: probe, pair, detect, rename, unpair */
                   'esp-command' => '/api/esp/command',        /* (5.59.4) a gateway's lock or switch, from the dashboard */
                   'esp-firmware' => '/api/esp/firmware',      /* (5.59.6) a gateway firmware into the repository, in pieces */
+                  'tv-admin' => '/api/tv',                    /* the Samsung TVs: discover, add, pair, apps, rename, remove */
+                  'tv-command' => '/api/tv/command',          /* a TV's remote, from the dashboard */
                   'contacts' => '/api/contacts',              /* (5.59.4) the contacts: save, delete, import */
                   /* passkeys (5.43): making one (signed in), the options of a sign-in
                      (nobody signed in yet), renaming and removing one */
@@ -1361,7 +1369,9 @@ if (isset($_GET['api'])) {
                                                                     'net-do', 'ntp-do', 'power-do', 'rbackup-do', 'acme-do', 'osup-do',
                                                                     'webproxy-do', 'acmepush-do', 'osroots-do',
                                                                     /* (5.59.6) settings to several gateways, one after the other */
-                                                                    'esp-admin', 'esp-firmware'], true);
+                                                                    'esp-admin', 'esp-firmware',
+                                                                    /* the network searched for TVs, a TV's apps read */
+                                                                    'tv-admin'], true);
         zigmon_relay($paths[$what], 'POST', $body, $slow ? 180.0 : 30.0);
         exit;
     }
@@ -6498,6 +6508,161 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-gw .section-head{padding-left:12px}
   .esp-gw .section-body{padding:0 0 4px}
   .esp-gw .section .esp-ent:first-child{border-top:1px solid var(--line)}
+  /* Samsung TVs: Settings - Devices - TVs, the TV's card on the grid and its remote */
+  .tv-card h2{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .tv-card h2 .tv-h-add{padding:6px 12px;font-size:13px;margin-left:6px}
+  .tv-ic{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;line-height:0}
+  .tv-empty{display:flex;gap:22px;align-items:center;padding:20px 22px;border-radius:16px;border:1px dashed var(--line);
+    background:radial-gradient(120% 140% at 0% 0%,rgba(163,113,247,.12),transparent 55%),
+               radial-gradient(120% 140% at 100% 100%,rgba(88,166,255,.08),transparent 55%),var(--panel2)}
+  .tv-empty-art{color:#a371f7;flex:0 0 auto;display:flex;align-items:center;gap:6px}
+  .tv-empty-art .tv-waves{color:var(--tx-mut);animation:esp-wave 2.4s ease-in-out infinite;display:inline-flex}
+  .tv-empty-t{display:flex;flex-direction:column;gap:10px;align-items:flex-start;min-width:0}
+  .tv-empty-t b{font-size:16px}
+  .tv-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,460px),1fr));gap:12px;align-items:start}
+  .tv-row{display:flex;flex-direction:column;gap:12px;padding:14px 16px;border-radius:14px;border:1px solid var(--line);background:var(--panel);min-width:0}
+  .tv-row.on{border-color:rgba(163,113,247,.45);background:linear-gradient(180deg,rgba(163,113,247,.07),transparent 45%),var(--panel)}
+  .tv-row.crit{border-color:rgba(248,81,73,.6);box-shadow:0 0 0 1px rgba(248,81,73,.25) inset}
+  .tv-row.dis{opacity:.7}
+  .tv-row-h{display:flex;align-items:center;gap:12px}
+  .tv-screen{width:56px;height:40px;border-radius:8px;flex:0 0 auto;position:relative;display:flex;align-items:center;justify-content:center;
+    background:#0a0d12;border:2px solid #30363d;color:var(--tx-mut);box-shadow:0 6px 0 -4px #30363d}
+  .tv-screen::after{content:'';position:absolute;left:50%;bottom:-8px;width:16px;height:3px;border-radius:2px;background:#30363d;transform:translateX(-50%)}
+  .tv-screen.on{border-color:#a371f7;color:#fff;background:radial-gradient(120% 120% at 30% 20%,rgba(163,113,247,.65),rgba(88,166,255,.25) 60%,#0a0d12);
+    box-shadow:0 0 18px rgba(163,113,247,.35),0 6px 0 -4px #a371f7}
+  .tv-screen.on::after{background:#a371f7}
+  .tv-screen.standby{border-color:rgba(210,153,34,.55)}
+  .tv-screen.standby i{position:absolute;right:5px;bottom:4px;width:5px;height:5px;border-radius:50%;background:var(--warn);box-shadow:0 0 6px var(--warn)}
+  .tv-screen.crit{border-color:var(--crit);color:var(--crit)}
+  .tv-screen b{font-size:10px;letter-spacing:.04em;max-width:48px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 3px}
+  .tv-n{display:flex;flex-direction:column;min-width:0;flex:1 1 auto} .tv-n b{font-size:15.5px;overflow-wrap:anywhere}
+  .tv-n span{color:var(--tx-dim);font-size:12.5px}
+  .tv-status{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:999px;font-size:12.5px;font-weight:600;white-space:nowrap;
+    border:1px solid var(--line);background:var(--panel2);color:var(--tx-dim)}
+  .tv-status i{width:8px;height:8px;border-radius:50%;background:var(--tx-mut)}
+  .tv-status.on{color:#c9a7ff;background:rgba(163,113,247,.14);border-color:rgba(163,113,247,.45)} .tv-status.on i{background:#a371f7;box-shadow:0 0 0 3px rgba(163,113,247,.22)}
+  .tv-status.standby{color:var(--warn);background:var(--warn-bg);border-color:rgba(210,153,34,.4)} .tv-status.standby i{background:var(--warn)}
+  .tv-status.crit{color:#fff;background:var(--crit);border-color:var(--crit)} .tv-status.crit i{background:#fff}
+  .tv-status.wait i{background:var(--info);animation:esp-wave 1.2s infinite}
+  .tv-facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
+  .tv-fact{display:flex;flex-direction:column;gap:3px;padding:8px 10px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);min-width:0}
+  .tv-fact .k{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut)}
+  .tv-fact .v{font-size:13px;font-weight:600;overflow-wrap:anywhere}
+  .tv-fact.ok .v{color:var(--ok)} .tv-fact.warn .v{color:var(--warn)} .tv-fact.crit .v{color:var(--crit)}
+  .tv-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+  .tv-acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .tv-acts .btn.cmd{padding:7px 12px;font-size:13px}
+  .tv-gap{flex:1 1 auto}
+  .tv-apps{border:1px solid var(--line);border-radius:12px;background:var(--panel2);overflow:hidden}
+  .tv-apps-h{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:13px}
+  .tv-apps-h b{font-size:13.5px} .tv-apps-h span{color:var(--tx-mut);font-size:12px}
+  .tv-apps-g{display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;max-height:190px;overflow:auto}
+  .tv-chip{display:inline-flex;align-items:center;gap:7px;padding:4px 10px 4px 4px;border-radius:999px;border:1px solid var(--line);
+    background:var(--panel);color:var(--tx-dim);font-size:12.5px;cursor:pointer;user-select:none}
+  .tv-chip:hover{border-color:var(--tx-mut);color:var(--tx)}
+  .tv-chip.fav{border-color:rgba(210,153,34,.55);color:var(--tx);background:linear-gradient(90deg,rgba(210,153,34,.12),transparent),var(--panel)}
+  .tv-chip .star{color:var(--tx-mut);font-size:13px} .tv-chip.fav .star{color:#f2cc60}
+  .tv-av{width:22px;height:22px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:11px;color:#fff;flex:0 0 auto}
+  .tv-certbad{display:flex;gap:12px;align-items:center;padding:11px 13px;border-radius:12px;background:var(--crit-bg);border:1px solid rgba(248,81,73,.45);color:var(--crit)}
+  .tv-certbad > div{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto;color:var(--tx)}
+  .tv-certbad > div span{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
+  .tv-certbad .btn{white-space:nowrap;flex:0 0 auto}
+  .tv-err{font-size:12.5px;color:var(--warn);padding:7px 11px;border-radius:10px;background:var(--warn-bg)}
+  /* adding, pairing */
+  #zmodal .body.tv-wiz{gap:14px}
+  .tv-found{display:flex;flex-direction:column;gap:8px}
+  .tv-found-row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);cursor:pointer}
+  .tv-found-row:hover,.tv-found-row.sel{border-color:#a371f7;background:rgba(163,113,247,.08)}
+  .tv-found-row .tv-n span{font-size:12px}
+  .tv-searching{display:flex;align-items:center;gap:10px;color:var(--tx-dim);font-size:13px;padding:6px 2px}
+  .tv-pair{display:flex;flex-direction:column;align-items:center;gap:14px;padding:6px 0 4px;text-align:center}
+  .tv-pair-art{position:relative;width:230px;height:150px}
+  .tv-pair-tv{position:absolute;left:15px;top:6px;width:200px;height:116px;border-radius:12px;background:#0a0d12;border:3px solid #30363d;overflow:hidden}
+  .tv-pair-tv.lit{border-color:#a371f7;box-shadow:0 0 30px rgba(163,113,247,.35)}
+  .tv-pair-stand{position:absolute;left:95px;top:124px;width:40px;height:16px;border-radius:0 0 6px 6px;background:#30363d}
+  .tv-pair-box{position:absolute;left:28px;top:24px;width:138px;padding:9px 10px;border-radius:9px;background:rgba(22,27,34,.96);border:1px solid #484f58;text-align:left;
+    animation:tv-rise .5s ease-out both}
+  .tv-pair-box b{display:block;font-size:10.5px;color:#fff;margin-bottom:6px}
+  .tv-pair-box span{display:flex;gap:6px}
+  .tv-pair-box span i{flex:1 1 0;font-style:normal;font-size:9.5px;text-align:center;padding:3px 0;border-radius:5px;background:#21262d;color:var(--tx-dim)}
+  .tv-pair-box span i.allow{background:#a371f7;color:#fff;animation:tv-pulse 1.4s ease-in-out infinite}
+  @keyframes tv-rise{from{transform:translateY(12px);opacity:0}to{transform:none;opacity:1}}
+  @keyframes tv-pulse{0%,100%{box-shadow:0 0 0 0 rgba(163,113,247,.6)}50%{box-shadow:0 0 0 5px rgba(163,113,247,0)}}
+  .tv-pair-t{display:flex;flex-direction:column;gap:5px;max-width:420px}
+  .tv-pair-t b{font-size:17px} .tv-pair-t span{font-size:13px;color:var(--tx-dim);line-height:1.5}
+  .tv-pair-bar{width:260px;height:5px;border-radius:3px;background:var(--line);overflow:hidden}
+  .tv-pair-bar i{display:block;height:100%;background:#a371f7;transition:width 1s linear}
+  .tv-pair.ok .tv-pair-t b{color:var(--ok)} .tv-pair.bad .tv-pair-t b{color:var(--crit)}
+  /* the TV's card on the grid */
+  .dev.tv-dev .head{align-items:center}
+  .tv-dev .tv-screen{width:48px;height:34px}
+  .tv-dev .tv-screen b{font-size:9px}
+  .tv-dev-state{display:flex;align-items:center;gap:12px;margin:2px 0 4px}
+  .tv-dev-state .w{display:flex;flex-direction:column;min-width:0;flex:1 1 auto}
+  .tv-dev-state .w b{font-size:22px;font-weight:700;letter-spacing:.01em;line-height:1.15}
+  .tv-dev-state .w span{font-size:12.5px;color:var(--tx-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tv-dev-state.on .w b{color:#c9a7ff} .tv-dev-state.standby .w b{color:var(--warn)} .tv-dev-state.off .w b{color:var(--tx-mut)}
+  .tv-pwr{width:44px;height:44px;border-radius:50%;border:2px solid var(--line);background:var(--panel2);color:var(--tx-dim);display:inline-flex;
+    align-items:center;justify-content:center;cursor:pointer;flex:0 0 auto;transition:all .15s}
+  .tv-pwr:hover{border-color:var(--tx-mut);color:var(--tx)}
+  .tv-pwr.on{border-color:#a371f7;color:#fff;background:#a371f7;box-shadow:0 0 14px rgba(163,113,247,.45)}
+  .tv-pwr:disabled{opacity:.45;cursor:default}
+  .tv-mini{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:center}
+  .tv-pad{display:grid;grid-template-columns:repeat(3,30px);grid-template-rows:repeat(3,30px);gap:3px;padding:4px;border-radius:50%;background:var(--panel2);border:1px solid var(--line)}
+  .tv-k{border:1px solid var(--line);background:var(--panel);color:var(--tx);border-radius:9px;display:inline-flex;align-items:center;justify-content:center;
+    cursor:pointer;font-size:12.5px;font-weight:600;padding:0;min-width:0;transition:background .1s,border-color .1s,transform .06s}
+  .tv-k:hover{border-color:var(--tx-mut);background:var(--panel2)}
+  .tv-k:active,.tv-k.hit{transform:scale(.93);background:rgba(163,113,247,.25);border-color:#a371f7}
+  .tv-k:disabled{opacity:.4;cursor:default}
+  .tv-pad .tv-k{border-radius:8px}
+  .tv-pad .ok{border-radius:50%;background:#a371f7;border-color:#a371f7;color:#fff;font-size:11px}
+  .tv-side{display:flex;flex-direction:column;gap:7px;min-width:0}
+  .tv-vol{display:flex;gap:5px}
+  .tv-vol .tv-k{flex:1 1 0;height:32px}
+  .tv-nav{display:flex;gap:5px}
+  .tv-nav .tv-k{flex:1 1 0;height:30px;font-size:12px;gap:4px}
+  .tv-favs{display:flex;gap:6px;flex-wrap:wrap}
+  .tv-fav{display:inline-flex;align-items:center;gap:6px;padding:3px 9px 3px 3px;border-radius:999px;border:1px solid var(--line);background:var(--panel2);
+    color:var(--tx);font-size:12px;cursor:pointer;max-width:100%}
+  .tv-fav:hover{border-color:#a371f7}
+  .tv-fav.front{border-color:#a371f7;background:rgba(163,113,247,.16)}
+  .tv-fav span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tv-fav:disabled{opacity:.45;cursor:default}
+  /* the remote */
+  #zmodal .body.tv-remote-body{align-items:center}
+  .tv-remote{width:min(100%,330px);margin:0 auto;padding:18px 18px 22px;border-radius:38px;display:flex;flex-direction:column;gap:14px;
+    background:linear-gradient(180deg,#1c2129,#12161c);border:1px solid #30363d;box-shadow:0 18px 40px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06)}
+  .tv-remote-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .tv-remote-top .tv-st{font-size:12px;color:var(--tx-dim);display:flex;align-items:center;gap:6px;min-width:0}
+  .tv-remote-top .tv-st i{width:7px;height:7px;border-radius:50%;background:var(--tx-mut);flex:0 0 auto}
+  .tv-remote-top .tv-st.on i{background:#a371f7;box-shadow:0 0 6px #a371f7} .tv-remote-top .tv-st.standby i{background:var(--warn)}
+  .tv-remote-top .tv-st span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tv-remote .tv-k{height:38px;border-radius:12px;background:#21262d;border-color:#30363d}
+  .tv-remote .tv-k:hover{background:#2a313a}
+  .tv-remote .tv-k.red{background:#da3633;border-color:#da3633} .tv-remote .tv-k.green{background:#238636;border-color:#238636}
+  .tv-remote .tv-k.yellow{background:#d29922;border-color:#d29922} .tv-remote .tv-k.blue{background:#1f6feb;border-color:#1f6feb}
+  .tv-remote .tv-row3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .tv-remote .tv-row4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  .tv-remote .tv-colours .tv-k{height:14px;border-radius:7px}
+  .tv-bigpad{position:relative;width:200px;height:200px;margin:2px auto;border-radius:50%;background:radial-gradient(circle,#2a313a 0 34%,#1b2027 35% 100%);
+    border:1px solid #30363d;box-shadow:inset 0 2px 8px rgba(0,0,0,.5)}
+  .tv-bigpad .tv-k{position:absolute;background:transparent;border:0;border-radius:50%;width:56px;height:56px;color:var(--tx-dim)}
+  .tv-bigpad .tv-k:hover{color:#fff;background:rgba(255,255,255,.04)}
+  .tv-bigpad .u{left:72px;top:6px} .tv-bigpad .d{left:72px;bottom:6px} .tv-bigpad .l{left:6px;top:72px} .tv-bigpad .r{right:6px;top:72px}
+  .tv-bigpad .ok{left:58px;top:58px;width:84px;height:84px;background:#2f3741;border:1px solid #444c56;color:#fff;font-size:15px}
+  .tv-bigpad .ok:hover{background:#3a434e}
+  .tv-rockers{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:center}
+  .tv-rocker{display:flex;flex-direction:column;border-radius:16px;overflow:hidden;border:1px solid #30363d;background:#21262d}
+  .tv-rocker .tv-k{border:0;border-radius:0;height:44px;background:transparent}
+  .tv-rocker .tv-k + .tv-k{border-top:1px solid #30363d}
+  .tv-rocker .lab{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--tx-mut);text-align:center;padding:3px 0;border-top:1px solid #30363d;border-bottom:1px solid #30363d}
+  .tv-mid{display:flex;flex-direction:column;gap:8px;align-items:center}
+  .tv-mid .tv-k{width:58px}
+  .tv-remote .tv-apps-row{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+  .tv-type{display:flex;gap:6px}
+  .tv-type input{flex:1 1 auto;min-width:0;background:#0d1117;border:1px solid #30363d;border-radius:10px;padding:8px 10px;color:var(--tx);font-size:13px}
+  .tv-type .tv-k{padding:0 12px}
+  .tv-remote .sect{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--tx-mut);text-align:center;margin-bottom:-6px}
   /* (5.59.6) firmware updates and remote configuration of the ESP32 gateways */
   .espfw{display:flex;flex-direction:column;gap:12px;margin-top:16px;padding:14px 16px;border-radius:14px;border:1px solid var(--line);background:var(--panel)}
   .espfw-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -7491,6 +7656,12 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <p class="note">An ESP32 on the house’s Wi-Fi that carries <b>modules</b> - the first drives <b>Xiaomi Yeelock</b> locks over Bluetooth, several on one gateway. Paired here by comparing its certificate’s fingerprint and typing the 6-digit code it shows; then everything goes over HTTPS pinned to that certificate, each request and each answer signed with a key only ZIGMon and the gateway hold. <b>Detect</b> asks what its modules expose, and each thing becomes a device of the house: on the dashboard, in the history, in rules, scenes, buttons and on a Stream Deck.</p>
       <div id="esp-host"></div>
       <div id="esp-fw-host"></div>
+    </div>
+    <!-- the Samsung TVs: found on the network, paired by Allow on the TV, their apps and favourites -->
+    <div class="card full tv-card" data-sec="dev-devices" id="tv-card">
+      <h2>TVs <button class="btn cmd primary tv-h-add" id="tv-add" type="button" hidden>Add TV</button></h2>
+      <p class="note">A <b>Samsung</b> Smart TV from 2016 on (Tizen), on this network: power on and off, the remote’s keys, the volume, its apps. ZIGMon talks to the TV’s own remote-control service - its websocket, over TLS on the TV’s certificate, pinned when it is paired. Pairing is choosing <b>Allow</b> on the TV; the token it gives stays a secret of ZIGMon’s. A TV that is off is woken with <b>Wake-on-LAN</b>. Each TV is a device of the house: on the dashboard, in the history, in rules, scenes, buttons, scripts and on a Stream Deck.</p>
+      <div id="tv-host"></div>
     </div>
     <div class="card full" data-sec="dev-devices" data-old="devices" id="plug-control" hidden>
       <h2>Smart plugs</h2>
@@ -11220,7 +11391,7 @@ function renderTab(name, st) {
   // cards show "x min ago" texts: repaint at least once a minute even if nothing else moved
   var minute = Math.floor(Date.now() / 60000), unlocked = isUnlocked();
   var cardsSig = [st.devices, st.plugs, st.order, st.overview_layout, minute, unlocked, REARRANGE, LINKS, st.thresholds,
-                  st.proxy_tile, PROXY_TILE.sig, st.esp];
+                  st.proxy_tile, PROXY_TILE.sig, st.esp, st.tv];
   // The sensor and button grids draw devices and nothing else - no socket
   // appears on either - but they shared the signature above, so the two
   // dozen sockets reporting their wattage several times a second rebuilt all
@@ -11235,7 +11406,7 @@ function renderTab(name, st) {
   var drawnDevices = (st.devices || []).filter(function (d) {
     return d.source !== 'plug' && d.source !== 'wifi';
   });
-  var devCardsSig = [drawnDevices, st.order, st.overview_layout, minute, unlocked, REARRANGE, LINKS, st.thresholds, st.esp];
+  var devCardsSig = [drawnDevices, st.order, st.overview_layout, minute, unlocked, REARRANGE, LINKS, st.thresholds, st.esp, st.tv];
   try { renderTabInner(name, st, cardsSig, minute, unlocked, devCardsSig); }
   catch (e) {
     // a bad record on one tab must not take the whole page down; say what and where
@@ -11611,6 +11782,8 @@ function buildDeviceCard(d, st) {
     // (5.59.4) a thing of an ESP32 gateway, or the gateway: a card by its type, in this card's style
     var espCard = d.source === 'esp' ? buildEspDeviceCard(d, st) : null;
     if (espCard) return espCard;
+    var tvCard = d.source === 'tv' ? buildTvDeviceCard(d, st) : null;      // a Samsung TV: its own card, with a remote
+    if (tvCard) return tvCard;
     var stale = !d.online;
     var card = el('div', 'card dev ' + d.level + (stale ? ' stale' : ''));
     // (5.53) the band on top: the state and the object mark, the chart button
@@ -11830,7 +12003,7 @@ function renderDeviceGrid(hostId, emptyId, list, kind, st) {
   var common = JSON.stringify([step, unlocked, st.thresholds, REARRANGE, LINKS], SIG_QUIET);
   sortByOrder(list, kind, function (d) { return d.id; }).forEach(function (d) {
     var sig;
-    try { sig = common + JSON.stringify([d, espSigFor(d, st), d.source === 'esp' ? mayOperate() : 0], SIG_QUIET); } catch (e) { sig = String(Math.random()); }
+    try { sig = common + JSON.stringify([d, espSigFor(d, st), d.source === 'esp' ? mayOperate() : 0, tvSigFor(d, st)], SIG_QUIET); } catch (e) { sig = String(Math.random()); }
     var had = kept[d.id], card;
     if (had && had.sig === sig && had.node.parentNode === host) card = had.node;
     else { card = buildDeviceCard(d, st); makeReorderable(card, host, kind, d.id); }
@@ -11915,7 +12088,7 @@ function plugRoleKind(nameOrPlug) {
 // The order every mixed list follows: what a person reaches for first, then
 // the rest by kind. Inside a kind the sort is by name.
 var KIND_ORDER = ['agroup', 'sgroup', 'person', 'plug', 'all', 'light', 'valve', 'zb', 'heat', 'scene', 'seq', 'seqreset',
-                  'bell', 'autoswitch', 'lock', 'relay', 'cover', 'thermo', 'motion', 'contact', 'knob', 'button', 'sensor',
+                  'bell', 'autoswitch', 'lock', 'relay', 'cover', 'tv', 'thermo', 'motion', 'contact', 'knob', 'button', 'sensor',
                   'modem', 'ap', 'router', 'coordinator', 'gateway', 'espgw', 'sslproxy'];
 function kindRankOfLabel(label) {
   label = String(label || '');
@@ -12005,6 +12178,7 @@ function devicesSorted(list) {
 function deviceCategory(d) {
   if (!d) return 'sensor';
   if (d.source === 'esp') return espCategory(d);
+  if (d.source === 'tv') return 'tv';
   if (d.source === 'sms') return 'modem';
   if (d.source === 'proxy') return 'sslproxy';
   if (d.source === 'group') return 'sgroup';
@@ -12024,7 +12198,7 @@ function deviceCategory(d) {
 }
 function deviceIcon(d) { return ICON[deviceCategory(d)] || ICON.sensor; }
 // (5.59.4) an ESP32 gateway and its things, by the type each was described with
-ICON.lock = '\ud83d\udd12'; ICON.espgw = '\ud83d\udcdf'; ICON.relay = '\ud83c\udf9a\ufe0f'; ICON.cover = '\ud83e\ude9f';
+ICON.tv = '\ud83d\udcfa'; ICON.lock = '\ud83d\udd12'; ICON.espgw = '\ud83d\udcdf'; ICON.relay = '\ud83c\udf9a\ufe0f'; ICON.cover = '\ud83e\ude9f';
 function espCategory(d) {
   var k = String(d.kind || '').toLowerCase();
   if (/^esp:[0-9a-f]{12}$/.test(String(d.id || '')) || k === 'esp32 gateway') return 'espgw';
@@ -12099,6 +12273,18 @@ function runsItsOwnSteps(doSel, target) {
 }
 
 function doOptionsFor(st, target, current) {
+  // a Samsung TV: its power, the volume, a few keys, and its favourite apps
+  if (String(target || '').indexOf('tv:') === 0) {
+    var tt = (st.switch_targets || []).filter(function (x) { return x.value === target; })[0];
+    var to = [['power:on', '\u23fb turn on'], ['power:off', '\u23fb turn off'], ['power:toggle', '\u21c4 on / off'],
+              ['volume:up', '\ud83d\udd0a volume up'], ['volume:down', '\ud83d\udd09 volume down'], ['volume:mute', '\ud83d\udd07 mute'],
+              ['channel:up', '\u2b06\ufe0f channel up'], ['channel:down', '\u2b07\ufe0f channel down'],
+              ['key:KEY_HOME', '\ud83c\udfe0 Home'], ['key:KEY_RETURN', '\u21a9 Back'], ['key:KEY_SOURCE', '\ud83d\udcfa Source'],
+              ['key:KEY_PLAY', '\u25b6 Play'], ['key:KEY_PAUSE', '\u23f8 Pause']];
+    (((tt || {}).tv || {}).apps || []).forEach(function (a) { to.push(['app:' + a.id, '\ud83d\udcf1 start ' + a.name]); });
+    if (current && to.every(function (o) { return o[0] !== current; })) to.push([current, current]);
+    return to;
+  }
   // (5.59.4) a thing of an ESP32 gateway: what it says it does, and nothing else
   if (String(target || '').indexOf('esp:') === 0) {
     var et = (st.switch_targets || []).filter(function (x) { return x.value === target; })[0];
@@ -12496,7 +12682,7 @@ function renderOverviewCustom(st) {
     } else {
       d = deviceById(id);
       if (!d) return;                  // gone (removed, disabled) - skip quietly
-      sig = JSON.stringify([0, d, minute, unlocked, REARRANGE, LINKS, d.via && d.via.name, espSigFor(d, st), d.source === 'esp' ? mayOperate() : 0], function (k, v) { return k === 'age_s' ? undefined : v; });
+      sig = JSON.stringify([0, d, minute, unlocked, REARRANGE, LINKS, d.via && d.via.name, espSigFor(d, st), d.source === 'esp' ? mayOperate() : 0, tvSigFor(d, st)], function (k, v) { return k === 'age_s' ? undefined : v; });
     }
     if (keep[id] && keep[id].sig === sig) { fresh[id] = keep[id]; order.push(keep[id].node); return; }
     if (isPlug) {
@@ -27030,6 +27216,7 @@ function targetOptions(st, current) {
     .map(function (p) { return [p.name, withIcon(plugRoleKind(p), p.name + (p.online ? '' : ' (unreachable)'))]; });
   (st.switch_targets || []).forEach(function (t) {
     if (t.value.indexOf('heat:') === 0 || t.value.indexOf('script:') === 0) return;
+    if (t.kind === 'tv') { out.push([t.value, withIcon('tv', t.name + ' (TV)')]); return; }
     out.push([t.value, withIcon('zb', t.name + (t.online ? '' : ' (offline)'))]);
   });
   // A script, which until now only an SMS command and a one-tap link could
@@ -40248,17 +40435,19 @@ var DK_CAPS = {
      and always for what a lock names as sensitive (open, unlock), whatever is chosen here */
   locks: ['🔐', 'Locks', 'The locks of the ESP32 gateways: open, unlock, lock. Hold to confirm comes on for them; switch it off here if you want a press to act at once.', 'lock'],
   /* (5.59.4) the keys that ask the desktop app on the deck's computer (windows/PROTOCOL-SMS.md, 3) */
+  /* the Samsung TVs (Settings - Devices - TVs): off until granted, like every other */
+  tv: ['📺', 'TVs', 'The Samsung TVs: power on and off, the remote’s keys, the volume, starting an app. A TV key held to repeat is the volume or an arrow.', 'TV'],
   sms: ['💬', 'SMS via the desktop app', 'Latest SMS and New SMS keys: ZIGMon Notifier on this computer shows the newest text '
     + 'or opens a new one. ZIGMon sends nothing by itself - the app does, if its own key may.', 'SMS key']
 };
-var DK_ORDER = ['view', 'switch', 'dim', 'climate', 'cover', 'locks', 'scenes', 'automations', 'messages', 'sms', 'system',
+var DK_ORDER = ['view', 'switch', 'dim', 'climate', 'cover', 'locks', 'tv', 'scenes', 'automations', 'messages', 'sms', 'system',
                 'status'];
 var DK_KIND_ICON = {socket: ICON.plug, light: ICON.light, 'switch': ICON.zb, dimmer: '🔆', thermostat: ICON.valve,
                     cover: '🪟', scene: ICON.scene, sequence: ICON.seq, group: ICON.agroup, rule: '⚡', schedule: '⏰',
                     message: ICON.bell, system: '⚙️', reading: ICON.thermo, sensor: ICON.sensor, status: '🩺', lock: '🔐',
                     /* (5.59.4) the summaries and the SMS keys */
                     power: '⚡', security: '🛡️', heatgroup: '🔥', away: '🧳', openings: '🚪', batteries: '🔋',
-                    zigbee: '📡', room: '🏠', sms: '💬',
+                    zigbee: '📡', room: '🏠', sms: '💬', tv: '📺',
                     /* (5.59.4) the computed values (streamdeck/PROTOCOL-CALC.md) */
                     calc: '🧮'};
 /* (5.59.4) the words under a thing in an "Only these" list: what it is, and what it does there */
@@ -42150,6 +42339,644 @@ function espForgetEntity(gwid, eid, name, b) {
   });
 }
 
+/* ==========================================================================
+   Samsung TVs (Tizen, 2016 and later) over the network. Settings - Devices - TVs keeps them:
+   found by the network's search or by an address, paired by choosing Allow on the TV (the
+   token it gives is the daemon's secret: "set" and its last two characters here, never more),
+   their apps read and the favourites chosen. Each TV is a device of the house: a card on the
+   grid with its power, the app in front, the volume and a small remote, and a full remote in
+   a sheet. Power on is Wake-on-LAN; off is the TV's own power key.
+   ========================================================================== */
+var TV = {d: null, sig: '', pairing: null, remote: null};
+var TV_SVG = {
+  tv: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/>',
+  power: '<path d="M12 3.5v8"/><path d="M6.7 6.9a7.4 7.4 0 1 0 10.6 0"/>',
+  volup: '<path d="M4 9.5h3l4.5-4v13L7 14.5H4z"/><path d="M15 12h6M18 9v6"/>',
+  voldown: '<path d="M4 9.5h3l4.5-4v13L7 14.5H4z"/><path d="M15 12h6"/>',
+  mute: '<path d="M4 9.5h3l4.5-4v13L7 14.5H4z"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5"/>',
+  up: '<path d="M6 15l6-6 6 6"/>', down: '<path d="M6 9l6 6 6-6"/>', left: '<path d="M15 6l-6 6 6 6"/>', right: '<path d="M9 6l6 6-6 6"/>',
+  home: '<path d="M4 11l8-6.5 8 6.5"/><path d="M6.5 9.5V19h11V9.5"/>',
+  back: '<path d="M9 7L4.5 11.5 9 16"/><path d="M5 11.5h9.5a5 5 0 0 1 0 10H12"/>',
+  source: '<rect x="3.5" y="5" width="17" height="11" rx="1.6"/><path d="M12 9v9M8.5 14.5L12 18l3.5-3.5"/>',
+  menu: '<path d="M5 7h14M5 12h14M5 17h14"/>', info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.4"/>',
+  guide: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 10h17M9 10v9"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5z"/>', pause: '<path d="M8 5.5v13M16 5.5v13"/>', stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>',
+  rew: '<path d="M11.5 6.5L5 12l6.5 5.5zM19.5 6.5L13 12l6.5 5.5z"/>', ff: '<path d="M12.5 6.5L19 12l-6.5 5.5zM4.5 6.5L11 12l-6.5 5.5z"/>',
+  rec: '<circle cx="12" cy="12" r="5.5" fill="currentColor"/>',
+  apps: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>',
+  remote: '<rect x="7.5" y="2.5" width="9" height="19" rx="3"/><circle cx="12" cy="9" r="2"/><path d="M10 14h.01M14 14h.01M10 17h.01M14 17h.01"/>',
+  keyboard: '<rect x="3" y="6.5" width="18" height="11" rx="2"/><path d="M6.5 10h.01M9.5 10h.01M12.5 10h.01M15.5 10h.01M17.5 10h.01M7.5 14h9"/>',
+  star: '<path d="M12 4l2.5 5.2 5.6.8-4 3.9 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4-3.9 5.6-.8z"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.6-4.4L4 8"/><path d="M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.6 4.4L20 16"/><path d="M20 20.5V16h-4.5"/>',
+  shield: '<path d="M12 2.8l7.5 2.8v5.6c0 4.8-3.2 8.1-7.5 9.9-4.3-1.8-7.5-5.1-7.5-9.9V5.6z"/><path d="M12 8.5v4.5M12 15.8v.4"/>',
+  wifi: '<path d="M2.5 9a14 14 0 0 1 19 0"/><path d="M5.5 12.5a9.5 9.5 0 0 1 13 0"/><path d="M8.6 16a5 5 0 0 1 6.8 0"/><circle cx="12" cy="19.2" r="1" fill="currentColor"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+  hand: '<path d="M8 11V5.5a1.5 1.5 0 0 1 3 0V11M11 10V4.5a1.5 1.5 0 0 1 3 0V11M14 10.5V6a1.5 1.5 0 0 1 3 0v7.5a6.5 6.5 0 0 1-6.5 6.5H10a5 5 0 0 1-4.3-2.5L3.6 14a1.4 1.4 0 0 1 2.3-1.6L8 14.5"/>',
+  chup: '<path d="M7 14l5-5 5 5"/>', chdown: '<path d="M7 10l5 5 5-5"/>'
+};
+function tvSvg(k, size) {
+  return '<svg viewBox="0 0 24 24" width="' + (size || 18) + '" height="' + (size || 18)
+    + '" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + (TV_SVG[k] || TV_SVG.tv) + '</svg>';
+}
+function tvBtn(label, icon, cls) {
+  var b = el('button', 'btn cmd esp-btn' + (cls ? ' ' + cls : ''));
+  b.type = 'button';
+  b.innerHTML = tvSvg(icon, 16) + '<span>' + esc(label) + '</span>';
+  return b;
+}
+/* an app's mark: its brand's colour where the app is a well-known one, else one from its name */
+var TV_APP_COLOUR = {netflix: '#e50914', youtube: '#ff0033', 'prime video': '#00a8e1', 'disney+': '#113ccf', spotify: '#1db954',
+                     plex: '#e5a00d', internet: '#3d7eff', 'apple tv': '#555', hbo: '#5822b4', max: '#002be7', twitch: '#9146ff'};
+function tvAppColour(name) {
+  var n = String(name || '').toLowerCase();
+  for (var k in TV_APP_COLOUR) if (n.indexOf(k) === 0) return TV_APP_COLOUR[k];
+  var h = 0;
+  for (var i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) % 360;
+  return 'hsl(' + h + ',55%,42%)';
+}
+function tvAvatar(name, size) {
+  var a = el('span', 'tv-av', String(name || '?').replace(/[^A-Za-z0-9ÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž+]/g, '').charAt(0).toUpperCase() || '?');
+  a.style.background = tvAppColour(name);
+  if (size) { a.style.width = a.style.height = size + 'px'; a.style.fontSize = Math.round(size * 0.48) + 'px'; }
+  return a;
+}
+function tvPowerWord(p) {
+  return {on: 'On', standby: 'Standby', off: 'Off', disabled: 'Switched off', unknown: 'Looking…'}[p] || 'Looking…';
+}
+function tvIndex(st) {
+  var out = {};
+  (((st || {}).tv || {}).tvs || []).forEach(function (t) { out[t.device] = t; });
+  return out;
+}
+function tvSigFor(d, st) {
+  if (!d || d.source !== 'tv') return 0;
+  return [tvIndex(st)[d.id] || null, mayOperate()];
+}
+/* one press of the remote: sent, the key lit a moment; a refusal is said, a success is not */
+function tvSend(t, action, value, b) {
+  var go = function () {
+    if (b) { b.classList.add('hit'); setTimeout(function () { b.classList.remove('hit'); }, 180); }
+    return post('tv-command', {id: t.device, action: action, value: value}).then(function (r) {
+      if (action === 'power' || action === 'app') setTimeout(function () { tick(true); }, 600);
+      return r;
+    }, function (e) { toast(String((e && e.message) || e), false); throw e; });
+  };
+  if (signedIn()) return go().catch(function () {});
+  withPin(t.name, '', function () { return go().then(function (r) { return r.message || t.name; }); });
+  return Promise.resolve();
+}
+/* a key that repeats while it is held: the volume, the channel, the arrows */
+var TV_REPEATS = {KEY_VOLUP: 1, KEY_VOLDOWN: 1, KEY_CHUP: 1, KEY_CHDOWN: 1, KEY_UP: 1, KEY_DOWN: 1, KEY_LEFT: 1, KEY_RIGHT: 1};
+function tvKey(t, key, inner, cls, title) {
+  var b = el('button', 'tv-k' + (cls ? ' ' + cls : ''));
+  b.type = 'button';
+  b.innerHTML = TV_SVG[inner] ? tvSvg(inner, 18) : esc(inner);
+  b.title = title || key;
+  b.setAttribute('aria-label', title || key);
+  b.disabled = !t.paired || t.cert_bad || (t.power !== 'on' && key !== 'KEY_POWER') || !t.enabled;
+  if (!mayOperate()) b.title = (title || key) + ' - sign in as an operator to use it';
+  var rep = null, wait = null;
+  var stop = function () { clearTimeout(wait); clearInterval(rep); wait = rep = null; };
+  b.onpointerdown = function (ev) {
+    if (b.disabled || ev.button > 0) return;
+    ev.preventDefault();
+    tvSend(t, 'key', key, b);
+    if (TV_REPEATS[key]) wait = setTimeout(function () { rep = setInterval(function () { tvSend(t, 'key', key, b); }, 220); }, 450);
+  };
+  b.onpointerup = b.onpointerleave = b.onpointercancel = stop;
+  b.onkeydown = function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); tvSend(t, 'key', key, b); } };
+  return b;
+}
+function tvPowerBtn(t, big) {
+  var b = el('button', 'tv-pwr' + (t.power === 'on' ? ' on' : ''));
+  b.type = 'button';
+  b.innerHTML = tvSvg('power', big ? 22 : 20);
+  var can = t.paired && !t.cert_bad && t.enabled && (t.power === 'on' || t.can_wake);
+  b.disabled = !can;
+  b.title = !t.paired ? 'Pair it in Settings → Devices → TVs first' : t.power === 'on' ? 'Turn it off'
+    : t.can_wake ? 'Turn it on (Wake-on-LAN)' : 'Its MAC address is not known yet: it is read while the TV is on';
+  b.onclick = function (ev) { ev.stopPropagation(); tvSend(t, 'power', 'toggle', b); };
+  return b;
+}
+function tvScreen(t, cls) {
+  var s = el('span', 'tv-screen ' + (t.cert_bad ? 'crit' : t.power === 'on' ? 'on' : t.power === 'standby' ? 'standby' : '') + (cls ? ' ' + cls : ''));
+  if (t.power === 'on' && t.app) s.appendChild(el('b', '', t.app));
+  else s.innerHTML = t.cert_bad ? tvSvg('shield', 18) : t.power === 'standby' ? '<i></i>' : '';
+  return s;
+}
+function tvFavButtons(t, max) {
+  var w = el('div', 'tv-favs');
+  (t.favourites || []).slice(0, max || 6).forEach(function (a) {
+    var f = el('button', 'tv-fav' + (t.app_id === a.id ? ' front' : ''));
+    f.type = 'button';
+    f.appendChild(tvAvatar(a.name, 20));
+    f.appendChild(el('span', '', a.name));
+    f.title = 'Start ' + a.name;
+    f.disabled = !t.paired || t.cert_bad || t.power !== 'on';
+    f.onclick = function (ev) { ev.stopPropagation(); tvSend(t, 'app', a.id, f); };
+    w.appendChild(f);
+  });
+  return w;
+}
+
+/* ---- the TV's card on the grid --------------------------------------------------------- */
+function buildTvDeviceCard(d, st) {
+  if (!d || d.source !== 'tv') return null;
+  var t = tvIndex(st)[d.id];
+  if (!t) return null;
+  var usable = t.paired && !t.cert_bad && t.enabled;
+  var card = el('div', 'card dev esp-dev tv-dev ' + (t.cert_bad ? 'crit' : d.level) + (usable ? '' : ' stale'));
+  var band = deviceBand(card);
+  var tag = t.cert_bad ? ['crit', 'certificate'] : !t.enabled ? ['warn', 'switched off'] : !t.paired ? ['warn', 'not paired']
+    : t.power === 'on' ? ['ok', 'on'] : t.power === 'standby' ? ['warn', 'standby'] : ['', t.power === 'off' ? 'off' : '…'];
+  band.left.appendChild(el('span', 'tag ' + tag[0], tag[1]));
+  band.left.appendChild(objMark(devRef(d), d.name));
+  if (linkAllowed(d)) {
+    var hist = el('button', 'dev-hist'); hist.type = 'button'; hist.innerHTML = iconMarkup('chart', 15);
+    hist.title = 'History of ' + d.name + ' - when it was on';
+    hist.onclick = function (ev) { ev.stopPropagation(); if (Date.now() - ORDER.justDropped < 500) return; STATE.hDevice = d.id; showTab('history'); };
+    band.right.appendChild(hist);
+  }
+  var head = el('div', 'head');
+  head.appendChild(tvScreen(t));
+  var nm = el('div', 'nm');
+  nm.appendChild(el('div', 'name', d.name));
+  nm.appendChild(el('div', 'model mdl', 'Samsung TV' + (t.model ? ' · ' + t.model : '')));
+  nm.appendChild(el('div', 'desc', t.cert_bad ? 'Another certificate - pair it again' : !t.paired ? 'Pair it in Settings → Devices → TVs'
+    : t.power === 'on' ? (t.app ? 'Watching ' + t.app : 'On') : t.power === 'standby' ? 'In standby' : t.power === 'off' ? 'Off - Wake-on-LAN turns it on' : 'Looking…'));
+  head.appendChild(nm);
+  card.appendChild(head);
+  var stt = el('div', 'tv-dev-state ' + (t.power || ''));
+  var w = el('div', 'w');
+  w.appendChild(el('b', '', tvPowerWord(t.power)));
+  w.appendChild(el('span', '', (t.since ? 'for ' + ago(t.since).replace(/ ago$/, '') : '') + (t.power === 'on' && t.connected ? (t.since ? ' · ' : '') + 'remote ready' : '')));
+  stt.appendChild(w);
+  stt.appendChild(tvPowerBtn(t));
+  card.appendChild(stt);
+  if (usable) {
+    var mini = el('div', 'tv-mini');
+    var pad = el('div', 'tv-pad');
+    [[null], ['KEY_UP', 'up', 'Up'], [null], ['KEY_LEFT', 'left', 'Left'], ['KEY_ENTER', 'OK', 'OK', 'ok'], ['KEY_RIGHT', 'right', 'Right'],
+     [null], ['KEY_DOWN', 'down', 'Down'], [null]].forEach(function (k) {
+      pad.appendChild(k[0] ? tvKey(t, k[0], k[1], k[3], k[2]) : el('span'));
+    });
+    mini.appendChild(pad);
+    var side = el('div', 'tv-side');
+    var vol = el('div', 'tv-vol');
+    vol.appendChild(tvKey(t, 'KEY_VOLDOWN', 'voldown', '', 'Volume down'));
+    vol.appendChild(tvKey(t, 'KEY_MUTE', 'mute', '', 'Mute'));
+    vol.appendChild(tvKey(t, 'KEY_VOLUP', 'volup', '', 'Volume up'));
+    side.appendChild(vol);
+    var nav = el('div', 'tv-nav');
+    nav.appendChild(tvKey(t, 'KEY_RETURN', 'back', '', 'Back'));
+    nav.appendChild(tvKey(t, 'KEY_HOME', 'home', '', 'Home'));
+    nav.appendChild(tvKey(t, 'KEY_SOURCE', 'source', '', 'Source'));
+    var more = el('button', 'tv-k');
+    more.type = 'button'; more.innerHTML = tvSvg('remote', 18); more.title = 'The whole remote'; more.setAttribute('aria-label', 'The whole remote');
+    more.onclick = function (ev) { ev.stopPropagation(); tvRemote(t.device); };
+    nav.appendChild(more);
+    side.appendChild(nav);
+    mini.appendChild(side);
+    card.appendChild(mini);
+    if ((t.favourites || []).length) card.appendChild(tvFavButtons(t, 6));
+  }
+  var foot = el('div', 'foot dfoot');
+  foot.appendChild(el('span', 'f-batt', t.power === 'on' ? (t.connected ? 'connected' : 'connecting…') : t.can_wake ? 'Wake-on-LAN ready' : 'MAC not known yet'));
+  foot.appendChild(el('span', 'via f-via', 'via the network'));
+  var notes = (d.reasons || []).slice();
+  if (t.cert_bad) notes.push('It shows another certificate than the one paired with: nothing is sent to it until it is paired again.');
+  footEnd(foot, ago(d.last_seen), notes, t.cert_bad ? 'crit' : notes.length ? 'warn' : '');
+  card.appendChild(foot);
+  attachCardMenu(card, {head: d.name, rows: [
+    ['🎛️ The whole remote', function () { tvRemote(t.device); }],
+    ['📈 History for this one', function () { showTab('history'); setTimeout(function () { pickHistoryDevice(d.id); }, 80); }],
+    ['⚡ A rule from this TV', function () { showTab('control'); setTimeout(function () { showControlSection('automation'); newRuleFor(d.id); }, 120); }],
+    ['⚙️ The TV in Settings', function () { showTab('control'); setTimeout(function () { showControlSection('dev-devices'); }, 120); }]
+  ]});
+  return card;
+}
+
+/* ---- the whole remote, in a sheet ------------------------------------------------------- */
+function tvRemote(dev) {
+  var find = function () { return tvIndex(STATE.status || {})[dev]; };
+  var t = find();
+  if (!t) return;
+  var paint = function (body) {
+    t = find() || t;
+    body.innerHTML = '';
+    body.classList.add('tv-remote-body');
+    var r = el('div', 'tv-remote');
+    var top = el('div', 'tv-remote-top');
+    var stl = el('div', 'tv-st ' + (t.power || ''));
+    stl.appendChild(el('i'));
+    stl.appendChild(el('span', '', t.name + ' · ' + tvPowerWord(t.power) + (t.power === 'on' && t.app ? ' · ' + t.app : '')));
+    top.appendChild(stl);
+    top.appendChild(tvPowerBtn(t, true));
+    r.appendChild(top);
+    var row = function (keys, cls) {
+      var w = el('div', cls || 'tv-row3');
+      keys.forEach(function (k) { w.appendChild(tvKey(t, k[0], k[1], k[3], k[2])); });
+      r.appendChild(w);
+    };
+    row([['KEY_SOURCE', 'source', 'Source'], ['KEY_HOME', 'home', 'Home'], ['KEY_MENU', 'menu', 'Menu']]);
+    var pad = el('div', 'tv-bigpad');
+    [['KEY_UP', 'up', 'Up', 'u'], ['KEY_LEFT', 'left', 'Left', 'l'], ['KEY_ENTER', 'OK', 'OK', 'ok'], ['KEY_RIGHT', 'right', 'Right', 'r'],
+     ['KEY_DOWN', 'down', 'Down', 'd']].forEach(function (k) { pad.appendChild(tvKey(t, k[0], k[1], k[3], k[2])); });
+    r.appendChild(pad);
+    row([['KEY_RETURN', 'back', 'Back'], ['KEY_INFO', 'info', 'Info'], ['KEY_GUIDE', 'guide', 'Guide']]);
+    var rk = el('div', 'tv-rockers');
+    var vol = el('div', 'tv-rocker');
+    vol.appendChild(tvKey(t, 'KEY_VOLUP', 'volup', '', 'Volume up'));
+    vol.appendChild(el('div', 'lab', 'Vol'));
+    vol.appendChild(tvKey(t, 'KEY_VOLDOWN', 'voldown', '', 'Volume down'));
+    rk.appendChild(vol);
+    var mid = el('div', 'tv-mid');
+    mid.appendChild(tvKey(t, 'KEY_MUTE', 'mute', '', 'Mute'));
+    mid.appendChild(tvKey(t, 'KEY_PRECH', 'PRE-CH', '', 'Previous channel'));
+    mid.appendChild(tvKey(t, 'KEY_CH_LIST', 'LIST', '', 'Channel list'));
+    rk.appendChild(mid);
+    var ch = el('div', 'tv-rocker');
+    ch.appendChild(tvKey(t, 'KEY_CHUP', 'chup', '', 'Channel up'));
+    ch.appendChild(el('div', 'lab', 'Ch'));
+    ch.appendChild(tvKey(t, 'KEY_CHDOWN', 'chdown', '', 'Channel down'));
+    rk.appendChild(ch);
+    r.appendChild(rk);
+    r.appendChild(el('div', 'sect', 'Numbers'));
+    row([['KEY_1', '1', '1'], ['KEY_2', '2', '2'], ['KEY_3', '3', '3']]);
+    row([['KEY_4', '4', '4'], ['KEY_5', '5', '5'], ['KEY_6', '6', '6']]);
+    row([['KEY_7', '7', '7'], ['KEY_8', '8', '8'], ['KEY_9', '9', '9']]);
+    row([['KEY_TOOLS', 'TOOLS', 'Tools'], ['KEY_0', '0', '0'], ['KEY_SUB_TITLE', 'SUB', 'Subtitles']]);
+    var colours = el('div', 'tv-row4 tv-colours');
+    [['KEY_RED', 'red', 'Red'], ['KEY_GREEN', 'green', 'Green'], ['KEY_YELLOW', 'yellow', 'Yellow'], ['KEY_CYAN', 'blue', 'Blue']].forEach(function (k) {
+      colours.appendChild(tvKey(t, k[0], '', k[1], k[2]));
+    });
+    r.appendChild(colours);
+    r.appendChild(el('div', 'sect', 'Media'));
+    row([['KEY_REWIND', 'rew', 'Rewind'], ['KEY_PLAY', 'play', 'Play'], ['KEY_FF', 'ff', 'Fast forward']]);
+    row([['KEY_REC', 'rec', 'Record', 'rec'], ['KEY_PAUSE', 'pause', 'Pause'], ['KEY_STOP', 'stop', 'Stop']]);
+    if ((t.favourites || []).length) {
+      r.appendChild(el('div', 'sect', 'Apps'));
+      var ap = tvFavButtons(t, 12);
+      ap.className = 'tv-apps-row';
+      r.appendChild(ap);
+    }
+    var ty = el('div', 'tv-type');
+    var inp = el('input');
+    inp.placeholder = 'Type on the TV (where it asks for text)';
+    inp.maxLength = 200;
+    var send = el('button', 'tv-k');
+    send.type = 'button'; send.innerHTML = tvSvg('keyboard', 18); send.title = 'Send the text';
+    send.disabled = t.power !== 'on' || !t.paired || t.cert_bad;
+    send.onclick = function () { if (inp.value) tvSend(t, 'text', inp.value, send).then(function () { inp.value = ''; }); };
+    inp.onkeydown = function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); send.onclick(); } };
+    ty.appendChild(inp); ty.appendChild(send);
+    r.appendChild(ty);
+    body.appendChild(r);
+  };
+  var m = zmodal(t.name + ' - remote', paint, [{words: 'Close', close: true}], 'narrow');
+  // the power and the app follow the house while it is open
+  var gen = ZM.gen, was = JSON.stringify(t);
+  TV.remote = setInterval(function () {
+    if (ZM.gen !== gen || $('zmodal').hidden) { clearInterval(TV.remote); TV.remote = null; return; }
+    var now = JSON.stringify(find() || {});
+    if (now !== was && !(document.activeElement && document.activeElement.tagName === 'INPUT')) { was = now; paint(m.body); }
+  }, 1000);
+}
+
+/* ---- Settings - Devices - TVs ------------------------------------------------------------ */
+function loadTvs(quiet) {
+  var host = $('tv-host');
+  if (!host) return;
+  rootTimer('dev-devices', function () { loadTvs(true); }, 6000);
+  if (!isUnlocked()) {
+    $('tv-add').hidden = true;
+    rootLocked(host, 'An administrator’s to see: a paired TV can be switched and watched from here.', loadTvs);
+    return;
+  }
+  rootUnlockedHost(host);
+  api('tv-admin').then(function (d) { TV.d = d; drawTvs(); }).catch(function (e) { if (!quiet) zoops(e); });
+}
+function tvAsk(body, b) {
+  zbusy(b, true);
+  return post('tv-admin', body).then(function (x) {
+    zbusy(b, false);
+    if (x && x.tvs) { TV.d = Object.assign({}, TV.d || {}, {tvs: x.tvs}); drawTvs(); }
+    return x;
+  }, function (e) { zbusy(b, false); throw e; });
+}
+function tvStatus(t) {
+  if (!t.enabled) return ['dis', 'Switched off'];
+  if (t.cert_bad) return ['crit', 'Certificate changed'];
+  if (!t.paired) return ['wait', 'Not paired'];
+  if (t.power === 'on') return ['on', t.connected ? 'On · connected' : 'On'];
+  if (t.power === 'standby') return ['standby', 'Standby'];
+  if (t.power === 'off') return ['', 'Off'];
+  return ['wait', 'Looking…'];
+}
+function drawTvs() {
+  var host = $('tv-host');
+  if (!host || !TV.d) return;
+  var tvs = TV.d.tvs || [];
+  $('tv-add').hidden = !tvs.length;
+  var sig = JSON.stringify([tvs, Math.floor(Date.now() / 60000), TV.open || {}]);
+  if (sig === TV.sig && host.children.length) return;
+  TV.sig = sig;
+  host.innerHTML = '';
+  if (!tvs.length) {
+    var empty = el('div', 'tv-empty');
+    var art = el('div', 'tv-empty-art');
+    art.innerHTML = tvSvg('remote', 34) + '<span class="tv-waves">' + tvSvg('wifi', 24) + '</span>' + tvSvg('tv', 48);
+    empty.appendChild(art);
+    var tx = el('div', 'tv-empty-t');
+    tx.appendChild(el('b', '', 'No TV added yet'));
+    var steps = el('ol', 'esp-steps');
+    ['Turn the Samsung TV on, on the same network as ZIGMon (a 2016 or newer one, Tizen).',
+     'Add TV here: ZIGMon looks for TVs on the network, or takes the TV’s address.',
+     'Pair: the TV asks whether to allow ZIGMon - choose Allow with its remote.'
+    ].forEach(function (s) { steps.appendChild(el('li', '', s)); });
+    tx.appendChild(steps);
+    var add = tvBtn('Add TV', 'tv', 'primary');
+    add.onclick = tvAddDialog;
+    tx.appendChild(add);
+    empty.appendChild(tx);
+    host.appendChild(empty);
+    return;
+  }
+  var list = el('div', 'tv-list');
+  tvs.forEach(function (t) { list.appendChild(tvRowCard(t)); });
+  host.appendChild(list);
+}
+function tvRowCard(t) {
+  var s = tvStatus(t);
+  var card = el('div', 'tv-row ' + (s[0] === 'on' ? 'on' : s[0]));
+  var h = el('div', 'tv-row-h');
+  h.appendChild(tvScreen(t));
+  var n = el('div', 'tv-n');
+  n.appendChild(el('b', '', t.name));
+  n.appendChild(el('span', 'tv-mono', t.host + (t.model ? ' · ' + t.model : '')));
+  h.appendChild(n);
+  var pill = el('span', 'tv-status ' + s[0]);
+  pill.appendChild(el('i')); pill.appendChild(el('span', '', s[1]));
+  if (t.since) pill.title = 'since ' + stamp(t.since);
+  h.appendChild(pill);
+  card.appendChild(h);
+  if (t.cert_bad) {
+    var warn = el('div', 'tv-certbad');
+    warn.innerHTML = tvSvg('shield', 26);
+    var wt = el('div', '');
+    wt.appendChild(el('b', '', 'It shows another certificate than the one paired with'));
+    wt.appendChild(el('span', '', 'Nothing is sent to it. A factory reset or a new main board gives a TV a new one - then pair it again. '
+      + 'If you do not know why, something may be standing between ZIGMon and the TV.'));
+    warn.appendChild(wt);
+    var again = tvBtn('Pair again', 'link', 'danger');
+    again.onclick = function () { tvPairDialog(t); };
+    warn.appendChild(again);
+    card.appendChild(warn);
+  } else if (t.error && t.paired && t.power === 'on' && !t.connected) {
+    card.appendChild(el('div', 'tv-err', t.error));
+  }
+  var facts = el('div', 'tv-facts');
+  var fact = function (k, v, cls, title) {
+    var f = el('div', 'tv-fact' + (cls ? ' ' + cls : ''));
+    f.appendChild(el('span', 'k', k)); f.appendChild(el('span', 'v', v));
+    if (title) f.title = title;
+    facts.appendChild(f);
+  };
+  fact('Token', t.token_set ? 'set' + (t.token_hint ? ' ••' + t.token_hint : '') : t.paired ? 'not used by it' : 'not paired', t.token_set ? 'ok' : t.paired ? '' : 'warn',
+       t.token_auth ? 'The TV hands out a token when Allow is chosen; ZIGMon keeps it as a secret' : 'This TV does not use tokens');
+  fact('Certificate', t.fingerprint ? t.fingerprint.slice(0, 4) + ' ' + t.fingerprint.slice(4, 8) + ' …' : '–', t.cert_bad ? 'crit' : t.fingerprint ? 'ok' : '',
+       t.fingerprint ? 'Pinned at pairing (SHA-256 ' + t.fingerprint + ')' : 'Pinned when it is paired');
+  fact('Wake-on-LAN', t.mac ? t.mac : 'MAC not known', t.mac ? '' : 'warn', 'The magic packet goes to ' + t.wol_address + ':' + t.wol_port);
+  fact('In front', t.power === 'on' ? (t.app || '–') : tvPowerWord(t.power));
+  card.appendChild(facts);
+  // the apps: a star makes one a favourite (the tile's buttons, the Stream Deck's first)
+  if (t.paired && (t.apps || []).length) {
+    var box = el('div', 'tv-apps');
+    var bh = el('div', 'tv-apps-h');
+    bh.innerHTML = tvSvg('apps', 16);
+    bh.appendChild(el('b', '', 'Apps'));
+    bh.appendChild(el('span', '', (t.apps || []).length + ' on the TV · ' + (t.favourites || []).length + ' favourite' + ((t.favourites || []).length === 1 ? '' : 's')));
+    bh.appendChild(el('span', 'tv-gap'));
+    var re = el('button', 'btn iconbtn'); re.type = 'button'; re.innerHTML = tvSvg('refresh', 15); re.title = 'Read the TV’s apps again';
+    re.disabled = t.power !== 'on';
+    re.onclick = function () { tvAsk({action: 'apps', id: t.id}, re).then(function (r) { toast((r.apps || 0) + ' apps read', true); }, zoops); };
+    bh.appendChild(re);
+    box.appendChild(bh);
+    var g = el('div', 'tv-apps-g');
+    var favIds = (t.favourites || []).map(function (a) { return a.id; });
+    (t.apps || []).forEach(function (a) {
+      var on = favIds.indexOf(a.id) >= 0;
+      var c = el('span', 'tv-chip' + (on ? ' fav' : ''));
+      c.appendChild(tvAvatar(a.name, 22));
+      c.appendChild(el('span', '', a.name));
+      c.appendChild(el('span', 'star', on ? '★' : '☆'));
+      c.title = on ? 'A favourite - click to take it off' : 'Click to make it a favourite';
+      c.onclick = function () {
+        var next = on ? favIds.filter(function (x) { return x !== a.id; }) : favIds.concat([a.id]);
+        tvAsk({action: 'favourites', id: t.id, favourites: next}).catch(zoops);
+      };
+      g.appendChild(c);
+    });
+    box.appendChild(g);
+    card.appendChild(box);
+  } else if (t.paired && t.power === 'on') {
+    var rd = tvBtn('Read its apps', 'apps', '');
+    rd.onclick = function () { tvAsk({action: 'apps', id: t.id}, rd).then(function (r) { toast((r.apps || 0) + ' apps read', true); }, zoops); };
+    var aw = el('div', 'tv-acts'); aw.appendChild(rd); card.appendChild(aw);
+  }
+  var acts = el('div', 'tv-acts');
+  if (!t.paired || t.cert_bad) {
+    var p = tvBtn(t.cert_bad ? 'Pair again' : 'Pair', 'link', 'primary');
+    p.onclick = function () { tvPairDialog(t); };
+    acts.appendChild(p);
+  } else {
+    var rem = tvBtn('Remote', 'remote', 'primary');
+    rem.onclick = function () { tvRemote(t.device); };
+    rem.disabled = !(tvIndex(STATE.status || {})[t.device]);
+    acts.appendChild(rem);
+    var rp = tvBtn('Re-pair', 'link', '');
+    rp.title = 'Ask the TV again - it asks whether to allow ZIGMon if it forgot its token';
+    rp.onclick = function () { tvPairDialog(t); };
+    acts.appendChild(rp);
+  }
+  acts.appendChild(el('span', 'tv-gap'));
+  var rn = el('button', 'btn iconbtn'); rn.type = 'button'; rn.innerHTML = iconMarkup('edit', 15); rn.title = 'Rename';
+  rn.onclick = function () { tvRename(t); };
+  acts.appendChild(rn);
+  var wl = el('button', 'btn iconbtn'); wl.type = 'button'; wl.innerHTML = tvSvg('power', 15); wl.title = 'Wake-on-LAN: where the magic packet goes';
+  wl.onclick = function () { tvWolDialog(t); };
+  acts.appendChild(wl);
+  var onoff = el('button', 'btn iconbtn'); onoff.type = 'button'; onoff.innerHTML = iconMarkup(t.enabled ? 'cancel' : 'play', 15);
+  onoff.title = t.enabled ? 'Switch it off in ZIGMon (it is left alone)' : 'Switch it on in ZIGMon';
+  onoff.onclick = function () { tvAsk({action: t.enabled ? 'disable' : 'enable', id: t.id}, onoff).then(function (r) { toast(r.message, true); }, zoops); };
+  acts.appendChild(onoff);
+  var del = el('button', 'btn iconbtn danger'); del.type = 'button'; del.innerHTML = iconMarkup('trash', 15); del.title = 'Remove';
+  del.onclick = function () {
+    withDangerConfirm('Remove ' + t.name, 'ZIGMon forgets the TV and its token; its history stays. To use it again, add it and choose Allow on the TV again.', function () {
+      return tvAsk({action: 'remove', id: t.id}, del).then(function (r) { return r.message; });
+    });
+  };
+  acts.appendChild(del);
+  card.appendChild(acts);
+  return card;
+}
+function tvRename(t) {
+  var inp = el('input'); inp.value = t.name; inp.maxLength = 40;
+  zmodal('Rename ' + t.name, function (body) { body.appendChild(zField('Name', inp)); },
+    [{words: 'Cancel', close: true}, {words: 'Rename', cls: 'primary', icon: 'check', go: function (b) {
+      tvAsk({action: 'rename', id: t.id, name: inp.value}, b).then(function (r) { closeZModal(); toast(r.message, true); }, function (e) { zmodalSaid(e); });
+    }}], 'narrow');
+}
+function tvWolDialog(t) {
+  var addr = el('input'); addr.value = t.wol_address === '255.255.255.255' ? '' : t.wol_address; addr.placeholder = '255.255.255.255';
+  var port = el('input'); port.value = t.wol_port; port.inputMode = 'numeric';
+  var mac = el('input'); mac.value = t.mac || ''; mac.placeholder = 'read from the TV while it is on';
+  zmodal('Wake-on-LAN for ' + t.name, function (body) {
+    body.appendChild(el('p', 'esp-lede', 'A TV that is off is woken by a “magic packet” with its MAC address, sent as a broadcast a few times. '
+      + 'The TV must allow it: Settings → General → Network → Expert settings → Power on with mobile (or Wake on LAN).'));
+    body.appendChild(zField('Broadcast address', addr, 'the broadcast of the TV’s network, like 192.168.1.255 - or empty for 255.255.255.255'));
+    body.appendChild(zField('Port', port, 'UDP; 9 is usual, 7 for some'));
+    body.appendChild(zField('MAC address', mac, 'the TV’s own network card, as /api/v2/ says it'));
+  }, [{words: 'Cancel', close: true}, {words: 'Keep', cls: 'primary', icon: 'check', go: function (b) {
+    tvAsk({action: 'wol', id: t.id, wol_address: addr.value, wol_port: port.value, mac: mac.value}, b)
+      .then(function (r) { closeZModal(); toast(r.message, true); }, function (e) { zmodalSaid(e); });
+  }}], 'narrow');
+}
+/* adding: the network's search (SSDP), or the address typed */
+function tvAddDialog() {
+  var chosen = {host: ''};
+  var addr = el('input', 'esp-addr'); addr.placeholder = '192.168.1.50'; addr.autocomplete = 'off';
+  var name = el('input'); name.placeholder = 'as the TV calls itself'; name.maxLength = 40;
+  var found = el('div', 'tv-found');
+  var search = function () {
+    found.innerHTML = '';
+    var w = el('div', 'tv-searching'); w.appendChild(el('span', 'esp-spin')); w.appendChild(el('span', '', 'Looking for Samsung TVs on the network…'));
+    found.appendChild(w);
+    post('tv-admin', {action: 'discover', seconds: 3}).then(function (r) {
+      found.innerHTML = '';
+      var list = r.found || [];
+      if (!list.length) { found.appendChild(el('div', 'muted small', 'None answered the search (a TV that is off, or on another network, does not). Type its address below.')); return; }
+      list.forEach(function (f) {
+        var row = el('div', 'tv-found-row');
+        row.appendChild(tvScreen({power: f.power, app: ''}));
+        var n = el('div', 'tv-n');
+        n.appendChild(el('b', '', f.name || f.model || f.host));
+        n.appendChild(el('span', 'tv-mono', f.host + (f.model ? ' · ' + f.model : '') + (f.known ? ' · added already' : '')));
+        row.appendChild(n);
+        row.onclick = function () {
+          Array.prototype.forEach.call(found.children, function (c) { c.classList.remove('sel'); });
+          row.classList.add('sel'); addr.value = f.host; if (!name.value) name.value = f.name || '';
+        };
+        found.appendChild(row);
+      });
+    }, function (e) { found.innerHTML = ''; found.appendChild(el('div', 'muted small', String(e.message || e))); });
+  };
+  zmodal('Add a Samsung TV', function (body) {
+    body.classList.add('tv-wiz');
+    var hero = el('div', 'esp-wiz-hero');
+    var art = el('div', 'esp-hero-art'); art.style.color = '#a371f7'; art.innerHTML = tvSvg('tv', 40);
+    hero.appendChild(art);
+    var ht = el('div', 'esp-hero-t');
+    ht.appendChild(el('b', '', 'A Samsung Smart TV from 2016 on'));
+    ht.appendChild(el('span', '', 'Turned on, on this network. ZIGMon talks to its own remote-control service - no cloud, no SmartThings.'));
+    hero.appendChild(ht);
+    body.appendChild(hero);
+    body.appendChild(found);
+    body.appendChild(zField('Address', addr, 'its IP address - the router lists it, or the TV: Settings → General → Network → Network status'));
+    body.appendChild(zField('Name', name, 'optional - what the dashboard calls it'));
+    search();
+  }, [{words: 'Search again', icon: 'refresh', go: function () { search(); }},
+      {spacer: true}, {words: 'Cancel', close: true},
+      {words: 'Add', cls: 'primary', icon: 'check', go: function (b) {
+        if (!addr.value.trim()) { zmodalSaid(new Error('the TV’s address is needed')); return; }
+        zbusy(b, true);
+        post('tv-admin', {action: 'add', address: addr.value, name: name.value}).then(function (r) {
+          zbusy(b, false);
+          if (r.tvs) { TV.d = Object.assign({}, TV.d || {}, {tvs: r.tvs}); drawTvs(); }
+          var t = (r.tvs || []).filter(function (x) { return x.id === r.id; })[0];
+          if (t && !t.paired) tvPairDialog(t); else { closeZModal(); toast(r.name + ' added', true); }
+        }, function (e) { zbusy(b, false); zmodalSaid(e); });
+      }}]);
+}
+/* pairing: the TV asks; the page waits, saying so, and tells how it ended */
+function tvPairDialog(t) {
+  var gen;
+  var paint = function (body, state, words, left) {
+    body.innerHTML = '';
+    var w = el('div', 'tv-pair' + (state === 'ok' ? ' ok' : state === 'denied' || state === 'timeout' || state === 'error' ? ' bad' : ''));
+    var art = el('div', 'tv-pair-art');
+    var scr = el('div', 'tv-pair-tv' + (state === 'waiting' || state === 'ok' ? ' lit' : ''));
+    if (state === 'waiting') {
+      var box = el('div', 'tv-pair-box');
+      box.appendChild(el('b', '', 'Allow ZIGMon to connect?'));
+      var bs = el('span'); bs.appendChild(el('i', 'allow', 'Allow')); bs.appendChild(el('i', '', 'Deny'));
+      box.appendChild(bs);
+      scr.appendChild(box);
+    } else if (state === 'ok') {
+      scr.innerHTML = '<div style="display:flex;height:100%;align-items:center;justify-content:center;color:var(--ok)">' + tvSvg('check', 54) + '</div>';
+    } else if (state && state !== 'start') {
+      scr.innerHTML = '<div style="display:flex;height:100%;align-items:center;justify-content:center;color:var(--crit)">' + tvSvg('close', 46) + '</div>';
+    }
+    art.appendChild(scr); art.appendChild(el('div', 'tv-pair-stand'));
+    w.appendChild(art);
+    var tx = el('div', 'tv-pair-t');
+    var head = {start: 'Pair ' + t.name, waiting: 'Allow on the TV now…', ok: 'Paired', denied: 'The TV said no', timeout: 'Nobody answered', error: 'It did not work'}[state] || 'Pair ' + t.name;
+    tx.appendChild(el('b', '', head));
+    tx.appendChild(el('span', '', state === 'start' ? 'ZIGMon connects to the TV; the TV then asks on its screen whether to allow it. Have its remote at hand.'
+      : state === 'waiting' ? 'A question is on ' + t.name + '’s screen: choose Allow with the TV’s remote. ZIGMon waits for it.'
+      : state === 'ok' ? (words || 'ZIGMon may use the TV now.') + ' Its certificate is pinned and its token kept as a secret.'
+      : state === 'denied' ? 'Deny was chosen, or ZIGMon is blocked on the TV: Settings → General → External device manager → Device connection manager → Device list. Then try again.'
+      : (words || 'Try again.')));
+    w.appendChild(tx);
+    if (state === 'waiting') {
+      var bar = el('div', 'tv-pair-bar'); var fill = el('i'); fill.style.width = Math.max(0, Math.min(100, left)) + '%';
+      bar.appendChild(fill); w.appendChild(bar);
+    }
+    body.appendChild(w);
+  };
+  var started = 0, LIMIT = 42;
+  var poll = function () {
+    if (ZM.gen !== gen) return;
+    post('tv-admin', {action: 'pair_status', id: t.id}).then(function (r) {
+      if (ZM.gen !== gen) return;
+      var p = r.pair || {};
+      var left = 100 - (Date.now() / 1000 - started) / LIMIT * 100;
+      paint($('zmodal-body'), p.state || 'waiting', p.words, left);
+      if (p.state === 'waiting' || !p.state) { setTimeout(poll, 1000); return; }
+      if (r.tvs) { TV.d = Object.assign({}, TV.d || {}, {tvs: r.tvs}); drawTvs(); }
+      foot(p.state);
+    }, function (e) { if (ZM.gen === gen) { paint($('zmodal-body'), 'error', String(e.message || e)); foot('error'); } });
+  };
+  var go = function (b) {
+    zbusy(b, true);
+    post('tv-admin', {action: 'pair', id: t.id}).then(function () {
+      started = Date.now() / 1000;
+      paint($('zmodal-body'), 'waiting', '', 100);
+      $('zmodal-foot').innerHTML = '';
+      setTimeout(poll, 900);
+    }, function (e) { zbusy(b, false); zmodalSaid(e); });
+  };
+  var foot = function (state) {
+    var f = $('zmodal-foot');
+    f.innerHTML = '';
+    var close = el('button', 'btn cmd' + (state === 'ok' ? ' primary' : '')); close.type = 'button';
+    setButtonIcon(close, state === 'ok' ? 'check' : 'close', state === 'ok' ? 'Done' : 'Close');
+    close.onclick = function () { closeZModal(); loadTvs(true); tick(true); };
+    if (state !== 'ok') {
+      var again = el('button', 'btn cmd primary'); again.type = 'button';
+      setButtonIcon(again, 'refresh', 'Try again');
+      again.onclick = function () { go(again); };
+      f.appendChild(again);
+    }
+    f.appendChild(close);
+  };
+  zmodal('Pair ' + t.name, function (body) { paint(body, 'start'); },
+    [{words: 'Cancel', close: true}, {words: 'Pair now', cls: 'primary', icon: 'link', go: function (b) { go(b); }}], 'narrow');
+  gen = ZM.gen;
+}
 /* ---- Settings - Devices - ESP32 gateways ---------------------------------------------- */
 function loadEsp(quiet) {
   var host = $('esp-host');
@@ -43735,7 +44562,7 @@ function rootPaneShown(sec) {
   if (sec === 'dev-backups') loadSbk(); else sbkPoll(false);
   if (sec === 'msg-desktop') loadNtf();
   if (sec === 'msg-deck') loadDeck();
-  if (sec === 'dev-devices') loadEsp();     // (5.59.4) the ESP32 gateways
+  if (sec === 'dev-devices') { loadEsp(); loadTvs(); }     // (5.59.4) the ESP32 gateways; the TVs
   if (sec === 'sys-backup') { fullWire(); loadFull(); loadRb(); }
   if (sec === 'sys-network') loadNet();
   if (sec === 'sys-proxy') drawProxy();
