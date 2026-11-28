@@ -50,6 +50,11 @@ export interface Look {
   icon: string;
 }
 
+/** (1.3) The word for on / off: a lock says Unlocked / Locked (its "on" is unlocked), the rest On / Off. */
+export function onOffWord(kind: string, on: boolean): string {
+  return kind === "lock" ? (on ? "Unlocked" : "Locked") : on ? "On" : "Off";
+}
+
 /** The accent and icon of a kind of item; the item's own dashboard icon name wins when we know it. */
 export function lookFor(kind: string, iconName?: string, on?: boolean | null): Look {
   const by: Record<string, Look> = {
@@ -187,8 +192,9 @@ export function controlBody(m: ControlModel, o: ClassicOpts = {}): { body: strin
   const l0 = lookFor(m.kind, m.icon, m.on);
   const look = { ...l0, accent: o.accent ?? l0.accent };
   const active = m.on === true && m.online;
-  const word = !m.online ? "Offline" : m.on === true ? "On" : m.on === false ? "Off" : m.valueText || "—";
-  const value = i.detail && m.on !== null && m.valueText && m.online ? m.valueText : "";
+  const word = !m.online ? "Offline" : m.on === true || m.on === false ? onOffWord(m.kind, m.on) : m.valueText || "—";
+  // a lock's "locked" / "unlocked" is already the word: not said twice
+  const value = i.detail && m.on !== null && m.valueText && m.online && m.kind !== "lock" ? m.valueText : "";
   const off = !active && m.online ? o.offAccent : undefined;
   let body = (i.icon ? tile(look.icon, look.accent, active, 14, 14, 46, off) : "") + badges({ online: m.online, battery: m.battery, hold: m.hold, allowed: m.allowed, taken: m.taken }, i.battery);
   // the state: a pill with a dot, then the value if there is one

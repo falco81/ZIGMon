@@ -40076,7 +40076,7 @@ var DK_CAPS = {
   status: ['🩺', 'ZIGMon’s health', 'Standing alerts, network security, the Zigbee network, the text gateway, the server in front.', ''],
   /* (5.59.4) the locks of the ESP32 gateways: off until granted, a long press by default -
      and always for what a lock names as sensitive (open, unlock), whatever is chosen here */
-  locks: ['🔐', 'Locks', 'The locks of the ESP32 gateways: open, unlock, lock. Open and unlock are always held to confirm.', 'lock'],
+  locks: ['🔐', 'Locks', 'The locks of the ESP32 gateways: open, unlock, lock. Hold to confirm comes on for them; switch it off here if you want a press to act at once.', 'lock'],
   /* (5.59.4) the keys that ask the desktop app on the deck's computer (windows/PROTOCOL-SMS.md, 3) */
   sms: ['💬', 'SMS via the desktop app', 'Latest SMS and New SMS keys: ZIGMon Notifier on this computer shows the newest text '
     + 'or opens a new one. ZIGMon sends nothing by itself - the app does, if its own key may.', 'SMS key']

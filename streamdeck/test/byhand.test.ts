@@ -213,6 +213,15 @@ describe("(1.3) a lock of an ESP32 gateway", () => {
     assert.deepEqual(it0.actions, ["open", "unlock", "lock", "refresh"]);
     assert.notEqual(key("control", lockItem("locked"), {}).s.svg, key("control", lockItem("unlocked"), {}).s.svg);
   });
+  it("says Locked / Unlocked, not Off / On, in Classic and the looks, and its icon follows", () => {
+    const locked = key("control", lockItem("locked"), {});
+    const open = key("control", lockItem("unlocked"), {});
+    assert.ok(locked.s.svg.includes("Locked") && !locked.s.svg.includes(">Off<"), "Classic locked");
+    assert.ok(open.s.svg.includes("Unlocked"), "Classic unlocked");
+    assert.equal(key("control", lockItem("locked"), { theme: "huge" }).v.face().state, "Locked");
+    assert.equal(key("control", lockItem("unlocked"), { theme: "huge" }).v.face().state, "Unlocked");
+    assert.equal(key("control", lockItem("unlocked"), { theme: "huge" }).v.face().detail, "");
+  });
   it("a press sends the chosen action, held as ZIGMon asks", async () => {
     const sent: Sent[] = [];
     const k = key("control", lockItem("locked"), { press: "unlock" }, sent);
