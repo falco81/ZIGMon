@@ -22,7 +22,7 @@ export function corpusHub(items: Item[], defaults?: (kind: string) => Record<str
     series: (id: string) => (id === "house:power" ? [400, 900, 1500, 2200, 1800, 1842] : null), supports: () => true,
     deckIsApproved: () => true, resubscribe: () => undefined, retryNow: () => undefined, allItems: () => [...map.values()], allRooms: () => [],
     command: async () => ({ ok: true, said: "", state: null }),
-    ...(defaults ? { textDefaults: defaults } : {}),
+    ...(defaults ? { sizeDefaults: defaults } : {}),
   } as unknown as Hub;
 }
 
@@ -76,7 +76,7 @@ export function* corpus(themes: readonly string[] = THEMES.map((t) => t.id), set
 }
 
 /** The key's SVG and the dial's feedback for one case, with extra settings on top. */
-export function drawCase(c: CorpusCase, extra: Record<string, unknown> = {}, defaults?: (kind: string) => Record<string, number> | null): { svg: string; feedback: string } {
+export function drawCase(c: CorpusCase, extra: Record<string, unknown> = {}, defaults?: (kind: string) => Record<string, number> | null, keyOnly = false): { svg: string; feedback: string } {
   const realNow = Date.now;
   Date.now = () => CORPUS_NOW * 1000;
   try {
@@ -85,6 +85,7 @@ export function drawCase(c: CorpusCase, extra: Record<string, unknown> = {}, def
     const kv = new ActionView(c.kind, hub, key, { ...c.settings, ...extra });
     kv.draw(true);
     kv.dispose();
+    if (keyOnly) return { svg: key.svg, feedback: "" };
     const dial = new MockSurface("Encoder", "D");
     const dv = new ActionView(c.kind, hub, dial, { ...c.settings, ...extra });
     dv.draw(true);

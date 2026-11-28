@@ -7,7 +7,7 @@
  */
 import { P } from "./palette.js";
 import { fitSized, keySvg, sized, sparkline, type ClassicOpts } from "./render.js";
-import { arcPath, dataUri, fit, fitSize, icon, n, nameLines, ONE, rect, roleAttr, svgDoc, text, textWidth, type TextScale } from "./svg.js";
+import { arcPath, barEl, dataUri, ek, element, fit, fitSize, icon, iconEl, n, nameLines, ONE, rect, ringEl, roleAttr, scaled, svgDoc, text, textWidth, type TextScale } from "./svg.js";
 import { graph, type Info } from "./themes.js";
 import { POWER_SCALE, type Summary, type Tone } from "./extra.js";
 import type { Feedback } from "./strip.js";
@@ -24,15 +24,18 @@ export function toneColour(s: Summary): string {
   return t[s.tone];
 }
 
-/** The icon tile: tinted with its colour when lit, in the Off colour when one is set, else a quiet panel. */
-function tile(s: Summary, x = 14, y = 14, size = 46, iconName = s.icon): string {
+/** (1.3) How much an icon `s` px big grows at its size (0 at 100 % and smaller): what lies beside it moves as much. */
+const ig = (s: number): number => (ek("icon") > 1 ? s * (ek("icon") - 1) : 0);
+
+/** The icon tile: tinted with its colour when lit, in the Off colour when one is set, else a quiet panel. (1.3) The icon element, at most `max` times its size. */
+function tile(s: Summary, x = 14, y = 14, size = 46, iconName = s.icon, max?: number): string {
   const c = toneColour(s);
   const lit = s.active && s.online;
   const tinted = lit || !!s.offAccent || s.tone === "ok" || !s.online;
   const fillOp = lit ? 0.2 : tinted ? 0.08 : 1;
   const ic = Math.round(size * 0.6);
-  return rect(x, y, size, size, 14, tinted ? c : P.panel, `fill-opacity="${fillOp}" stroke="${tinted ? c : P.line}" stroke-opacity="${lit ? 0.6 : tinted ? 0.4 : 1}" stroke-width="1.5"`)
-    + icon(iconName, x + (size - ic) / 2, y + (size - ic) / 2, ic, lit ? c : tinted ? c : P.dim, 1.9);
+  return scaled("icon", rect(x, y, size, size, 14, tinted ? c : P.panel, `fill-opacity="${fillOp}" stroke="${tinted ? c : P.line}" stroke-opacity="${lit ? 0.6 : tinted ? 0.4 : 1}" stroke-width="1.5"`)
+    + icon(iconName, x + (size - ic) / 2, y + (size - ic) / 2, ic, lit ? c : tinted ? c : P.dim, 1.9), { x, y, w: size, h: size }, { max });
 }
 
 /** The badges at the top right: lock, offline, low battery, hold, taken over. Returns how many. */
@@ -48,7 +51,8 @@ function badges(s: Summary, i: Info): { svg: string; count: number } {
   if (i.battery && s.battery !== null && s.battery <= 20) put("battery", s.battery <= 10 ? P.crit : P.warn);
   if (s.hold) put("hand", P.dim);
   if (s.taken) put("person", P.warn);
-  return { svg: out, count };
+  // (1.3) the row is an element of its own size, grown from its top right; `count` as wide as it is drawn
+  return { svg: scaled("badges", out, { x: x + 4, y: 15, w: 124 - x, h: 18 }, { ax: 128, ay: 15 }), count: count * ek("badges") };
 }
 
 /** The unread count on the corner of the tile, as an app's badge. */
@@ -58,8 +62,9 @@ function cornerBadge(s: Summary, cx: number, cy: number, T: TextScale = ONE): st
   // (1.3) the count in the badge's own size, the pill round it
   const z = sized(T, "badge", 12), d = z - 12;
   const w = Math.max(20 + d, textWidth(t, z, 800) + 11);
-  return rect(cx - w / 2 - 2, cy - 12 - d / 2, w + 4, 24 + d, 12 + d / 2, P.bg) + rect(cx - w / 2, cy - 10 - d / 2, w, 20 + d, 10 + d / 2, s.online ? s.accent : P.crit)
-    + text(cx, cy + 4.3 + d * 0.36, t, { size: z, weight: 800, fill: P.bg, anchor: "middle", role: "badge" });
+  // (1.3) one of the badges: their size, about its middle
+  return scaled("badges", rect(cx - w / 2 - 2, cy - 12 - d / 2, w + 4, 24 + d, 12 + d / 2, P.bg) + rect(cx - w / 2, cy - 10 - d / 2, w, 20 + d, 10 + d / 2, s.online ? s.accent : P.crit)
+    + text(cx, cy + 4.3 + d * 0.36, t, { size: z, weight: 800, fill: P.bg, anchor: "middle", role: "badge" }), { x: cx - w / 2 - 2, y: cy - 12 - d / 2, w: w + 4, h: 24 + d }, { ax: cx, ay: cy });
 }
 
 /** The big words with their unit as a smaller tspan. */
@@ -79,6 +84,11 @@ function escTspan(t: string, k = 1): string {
 
 /** A bar of `n` segments, `lit` of them coloured (rooms heating, windows open). */
 function segments(x: number, y: number, w: number, h: number, total: number, lit: number, colour: string, rest: string = P.line): string {
+  // (1.3) the level bar: as thick as its size
+  return barEl(x, y, w, h, (y, h) => segmentsAt(x, y, w, h, total, lit, colour, rest));
+}
+
+function segmentsAt(x: number, y: number, w: number, h: number, total: number, lit: number, colour: string, rest: string): string {
   const k = Math.max(1, Math.min(16, total));
   const gap = k > 10 ? 2 : 3;
   const sw = (w - gap * (k - 1)) / k;
@@ -90,9 +100,8 @@ function segments(x: number, y: number, w: number, h: number, total: number, lit
 
 /** A level bar: track, then the share in colour. */
 function bar(x: number, y: number, w: number, h: number, f: number | null, colour: string, rest: string = P.line): string {
-  let s = rect(x, y, w, h, h / 2, rest);
-  if (f !== null) s += rect(x, y, Math.max(h, w * Math.max(0, Math.min(1, f))), h, h / 2, colour);
-  return s;
+  // (1.3) the level bar: as thick as its size
+  return barEl(x, y, w, h, (y, h) => rect(x, y, w, h, h / 2, rest) + (f !== null ? rect(x, y, Math.max(h, w * Math.max(0, Math.min(1, f))), h, h / 2, colour) : ""));
 }
 
 /** The name at the foot of the key: one line, shrunk or cut as the key's setting says. */
@@ -114,10 +123,12 @@ function summaryKey(s: Summary, o: ClassicOpts, mini: (i: Info, c: string, m: Mi
   const T = o.ts ?? ONE;
   const c = toneColour(s);
   const b = badges(s, i);
-  let body = i.icon ? tile(s) + corner + cornerBadge(s, 58, 16, T) : "";
+  // (1.3) a bigger tile moves the small picture over (to half its width at most) and the words down
+  const gx = Math.min(ig(46), 30);
+  let body = i.icon ? tile(s, 14, 14, 46, s.icon, (52 + gx) / 46) + corner + cornerBadge(s, 58 + gx, 16, T) : "";
   body += b.svg;
-  if (s.online) body += mini(i, c, i.icon ? { x: 72, w: 58 } : { x: 14, w: 116 });
-  if (i.state) body += big(s, 14, 93, [38, 32, 27, 22], 118, s.active && s.online ? P.text : s.stateColour ?? (s.offAccent ?? P.dim), "start", T, (93 - (i.icon ? 63 : 30)) / 0.74);
+  if (s.online) body += mini(i, c, i.icon ? { x: 72 + gx, w: 58 - gx } : { x: 14, w: 116 });
+  if (i.state) body += big(s, 14, 93, [38, 32, 27, 22], 118, s.active && s.online ? P.text : s.stateColour ?? (s.offAccent ?? P.dim), "start", T, (93 - (i.icon ? 63 + Math.min(ig(46), gx) : 30)) / 0.74);
   const dz = sized(T, "detail", 13, 17);
   if (detailSvg) body += detailSvg(i, c);
   else if (i.detail && s.detail && s.online) body += text(14, 113 + (dz - 13) * 0.4, fit(s.detail, dz, 118, 600), { size: dz, weight: 600, fill: detailFill ?? (s.active ? c : P.dim), role: "detail" });
@@ -146,7 +157,7 @@ export function renderExtra(s: Summary, o: ClassicOpts = {}): string {
           if (!i.graph) return "";
           const down = s.x.modemDown === true;
           const z = sized(o.ts ?? ONE, "mode", 11.5, 14);
-          return `<circle cx="${n(m.x + 5)}" cy="51" r="4.5" fill="${down ? P.crit : P.ok}"/>` + text(m.x + 14, 55, (o.ts ?? ONE).mode === 1 ? (down ? "modem off" : "modem") : fit(down ? "modem off" : "modem", z, m.w - 14, 650), { size: z, weight: 650, fill: down ? P.crit : P.muted, role: "mode" });
+          return `<circle cx="${n(m.x + 5)}" cy="51" r="4.5" fill="${down ? P.crit : P.ok}"/>` + text(m.x + 14, 55, (o.ts ?? ONE).mode === 1 && m.w >= 58 ? (down ? "modem off" : "modem") : fit(down ? "modem off" : "modem", z, m.w - 14, 650), { size: z, weight: 650, fill: down ? P.crit : P.muted, role: "mode" });
         }
         const mz = sized(o.ts ?? ONE, "mode", 12, 15);
         return i.mode && s.mode ? text(m.x, 55, fit(s.mode, mz, m.w, 750), { size: mz, weight: 750, fill: s.badge ? s.accent : c, role: "mode" }) : "";
@@ -199,7 +210,7 @@ export function renderExtra(s: Summary, o: ClassicOpts = {}): string {
         const on = Number(s.x.online) || 0, off = Number(s.x.offline) || 0;
         if (!on && !off) return "";
         const f = on / (on + off);
-        return rect(m.x, 46, m.w, 8, 4, s.active ? c : P.line) + rect(m.x, 46, Math.max(8, m.w * f), 8, 4, s.offAccent && !s.active ? s.offAccent : P.ok);
+        return barEl(m.x, 46, m.w, 8, (y, h) => rect(m.x, y, m.w, h, h / 2, s.active ? c : P.line) + rect(m.x, y, Math.max(h, m.w * f), h, h / 2, s.offAccent && !s.active ? s.offAccent : P.ok));
       }, s.active ? P.text : undefined);
   }
 }
@@ -207,9 +218,10 @@ export function renderExtra(s: Summary, o: ClassicOpts = {}): string {
 /** A battery drawn lying down, filled to its level. */
 function batteryBar(x: number, y: number, w: number, h: number, f: number, colour: string): string {
   const bw = w - 5;
-  return rect(x, y, bw, h, 3.5, "none", `stroke="${P.dim}" stroke-opacity="0.7" stroke-width="1.6"`)
+  // (1.3) the level bar: as tall as its size
+  return barEl(x, y, w, h, (y, h) => rect(x, y, bw, h, 3.5, "none", `stroke="${P.dim}" stroke-opacity="0.7" stroke-width="1.6"`)
     + rect(x + bw + 1, y + h * 0.3, 3, h * 0.4, 1.2, P.dim)
-    + rect(x + 2.5, y + 2.5, Math.max(3, (bw - 5) * f), h - 5, 2, colour);
+    + rect(x + 2.5, y + 2.5, Math.max(3, (bw - 5) * f), h - 5, 2, colour));
 }
 
 /** House power: the figure big, today's kWh under it, the graph over its span at the foot. */
@@ -219,11 +231,11 @@ function powerKey(s: Summary, o: ClassicOpts): string {
   const lit = s.active && s.online;
   const c = lit ? s.accent : s.offAccent && s.online ? s.offAccent : P.muted;
   const b = badges(s, i);
-  let body = i.icon ? icon("bolt", 13, 13, 22, s.online ? (lit ? s.accent : c) : P.crit, 2.1) : "";
-  const nameW = 116 - (i.icon ? 26 : 0) - b.count * 22;
+  let body = i.icon ? iconEl("bolt", 13, 13, 22, s.online ? (lit ? s.accent : c) : P.crit, 2.1) : "";
+  const nameW = 116 - (i.icon ? 26 + ig(22) : 0) - b.count * 22;
   if (i.name && s.name) {
     const l = nameLines(s.name, o.fit && o.fit !== "cut" ? "fit" : "cut", sized(T, "name", 13.5, 18), nameW, 600, 1);
-    body += text(i.icon ? 40 : 14, 29 + (sized(T, "name", 13.5, 18) - 13.5) * 0.6, l.lines[0]!, { size: l.size, weight: 600, fill: P.dim, role: "name" });
+    body += text(i.icon ? 40 + ig(22) : 14, 29 + (sized(T, "name", 13.5, 18) - 13.5) * 0.6, l.lines[0]!, { size: l.size, weight: 600, fill: P.dim, role: "name" });
   }
   body += b.svg;
   const gOn = i.graph && s.online;
@@ -268,11 +280,12 @@ function awayKey(s: Summary, o: ClassicOpts): string {
   const cy = hasName ? 44 : 48;
   let body = "";
   if (i.icon) {
-    body += `<circle cx="72" cy="${cy}" r="30" fill="${c}" fill-opacity="${lit ? 0.24 : 0.1}" stroke="${c}" stroke-opacity="${lit ? 0.9 : 0.5}" stroke-width="${lit ? 2.6 : 1.8}"/>`;
-    if (lit) body += `<circle cx="72" cy="${cy}" r="37" fill="none" stroke="${c}" stroke-opacity="0.22" stroke-width="2"/>`;
-    body += icon(s.icon, 54, cy - 18, 36, c, 2);
+    let disc = `<circle cx="72" cy="${cy}" r="30" fill="${c}" fill-opacity="${lit ? 0.24 : 0.1}" stroke="${c}" stroke-opacity="${lit ? 0.9 : 0.5}" stroke-width="${lit ? 2.6 : 1.8}"/>`;
+    if (lit) disc += `<circle cx="72" cy="${cy}" r="37" fill="none" stroke="${c}" stroke-opacity="0.22" stroke-width="2"/>`;
+    body += iconEl(s.icon, 54, cy - 18, 36, c, 2, { under: disc, box: { x: 41, y: cy - 31, w: 62, h: 62 }, ax: 72, ay: cy });
   }
-  const top = i.icon ? cy + 50 : 70;
+  // (1.3) a bigger ring pushes the words down, as far as they have room
+  const top = i.icon ? cy + 50 + Math.min(ig(62) / 2, 14) : 70;
   if (i.state) {
     const words = s.online ? s.state : "Offline";
     const vf = fitSized(T, "value", words, [26, 22, 18], 124, 750, i.icon ? (top - cy - 32) / 0.74 : undefined);
@@ -309,29 +322,33 @@ function timerKey(s: Summary, o: ClassicOpts): string {
   const cx = 72, cy = hasName ? 60 : 68, r = hasName ? 44 : 50;
   let body = "";
   if (i.graph) {
-    body += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${P.line}" stroke-width="8"/>`;
-    // the minute marks, every 5 minutes of an hour
-    for (let k = 0; k < 12; k++) {
-      const a = (k * 30 - 90) * Math.PI / 180;
-      body += `<path d="M ${n(cx + (r - 11) * Math.cos(a))} ${n(cy + (r - 11) * Math.sin(a))} L ${n(cx + (r - 14) * Math.cos(a))} ${n(cy + (r - 14) * Math.sin(a))}" stroke="${P.muted}" stroke-opacity="${k % 3 ? 0.5 : 0.9}" stroke-width="1.6" stroke-linecap="round"/>`;
-    }
+    // (1.3) the ring is the gauge: its stroke at the gauge's size (the minute marks inside it stay)
     const f = run ? s.level ?? 0 : 0;
-    if (run && f > 0.002) body += f >= 0.999 ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="url(#tr)" stroke-width="8"/>`
-      : `<path d="${arcPath(cx, cy, r, 0, 360 * f)}" fill="none" stroke="url(#tr)" stroke-width="8" stroke-linecap="round"/>`;
-    if (run) {
-      const a = ((360 * f) - 90) * Math.PI / 180;
-      body += `<circle cx="${n(cx + r * Math.cos(a))}" cy="${n(cy + r * Math.sin(a))}" r="5.5" fill="${P.text}" stroke="${c}" stroke-width="2.5"/>`;
-    } else {
-      // idle: the share of two hours the press would start, faint
-      const share = Math.min(1, (Number(s.x.minutes) || 0) / 120);
-      body += `<path d="${arcPath(cx, cy, r, 0, 360 * share)}" fill="none" stroke="${c}" stroke-opacity="0.35" stroke-width="8" stroke-linecap="round"/>`;
-    }
+    body += ringEl(cx, cy, r, 8, (rr, sw) => {
+      let m = `<circle cx="${cx}" cy="${cy}" r="${n(rr)}" fill="none" stroke="${P.line}" stroke-width="${n(sw)}"/>`;
+      // the minute marks, every 5 minutes of an hour
+      for (let k = 0; k < 12; k++) {
+        const a = (k * 30 - 90) * Math.PI / 180;
+        m += `<path d="M ${n(cx + (r - 11) * Math.cos(a))} ${n(cy + (r - 11) * Math.sin(a))} L ${n(cx + (r - 14) * Math.cos(a))} ${n(cy + (r - 14) * Math.sin(a))}" stroke="${P.muted}" stroke-opacity="${k % 3 ? 0.5 : 0.9}" stroke-width="1.6" stroke-linecap="round"/>`;
+      }
+      if (run && f > 0.002) m += f >= 0.999 ? `<circle cx="${cx}" cy="${cy}" r="${n(rr)}" fill="none" stroke="url(#tr)" stroke-width="${n(sw)}"/>`
+        : `<path d="${arcPath(cx, cy, rr, 0, 360 * f)}" fill="none" stroke="url(#tr)" stroke-width="${n(sw)}" stroke-linecap="round"/>`;
+      if (run) {
+        const a = ((360 * f) - 90) * Math.PI / 180;
+        m += `<circle cx="${n(cx + rr * Math.cos(a))}" cy="${n(cy + rr * Math.sin(a))}" r="${n(5.5 * (sw / 8))}" fill="${P.text}" stroke="${c}" stroke-width="2.5"/>`;
+      } else {
+        // idle: the share of two hours the press would start, faint
+        const share = Math.min(1, (Number(s.x.minutes) || 0) / 120);
+        m += `<path d="${arcPath(cx, cy, rr, 0, 360 * share)}" fill="none" stroke="${c}" stroke-opacity="0.35" stroke-width="${n(sw)}" stroke-linecap="round"/>`;
+      }
+      return m;
+    });
   }
-  if (i.icon) body += icon("stopwatch", cx - 9, cy - (i.state ? 33 : 12), 18, run ? c : s.online ? c : P.crit, 2);
+  if (i.icon) body += iconEl("stopwatch", cx - 9, cy - (i.state ? 33 : 12), 18, run ? c : s.online ? c : P.crit, 2, { ax: cx, ay: cy - (i.state ? 33 : 3) });
   if (i.state) {
     const words = s.online ? s.state : "Offline";
     const vy = cy + (run ? 9 : 10);
-    const vf = fitSized(T, "value", words, run ? [28, 24, 20, 17] : [34, 28, 22], r * 1.62, 750, (vy - (i.icon ? cy - 14 : cy - r + 14)) / 0.74);
+    const vf = fitSized(T, "value", words, run ? [28, 24, 20, 17] : [34, 28, 22], r * 1.62, 750, (vy - (i.icon ? cy - 14 + ig(18) : cy - r + 14)) / 0.74);
     body += text(cx, vy, vf.text, { size: vf.size, weight: 750, fill: !s.online ? P.crit : run ? P.text : P.dim, anchor: "middle", spacing: -0.5, role: "value" });
     if (s.online && (run ? i.detail : true)) {
       // running, the time it goes off (a detail); idle, "min" - the unit of the minutes over it
@@ -365,11 +382,11 @@ function roomKey(s: Summary, o: ClassicOpts): string {
   const calling = s.x.calling === true;
   const c = lit ? s.accent : s.online && s.offAccent ? s.offAccent : P.info;
   const b = badges(s, i);
-  let body = i.icon ? icon(s.icon, 13, 12, 22, s.online ? c : P.crit, 2) : "";
+  let body = i.icon ? iconEl(s.icon, 13, 12, 22, s.online ? c : P.crit, 2) : "";
   if (i.name && s.name) {
     const nz = sized(T, "name", 14, 18);
-    const l = nameLines(s.name, o.fit && o.fit !== "cut" ? "fit" : "cut", nz, 116 - (i.icon ? 26 : 0) - b.count * 22, 650, 1);
-    body += text(i.icon ? 40 : 14, 29 + (nz - 14) * 0.6, l.lines[0]!, { size: l.size, weight: 650, fill: P.text, role: "name" });
+    const l = nameLines(s.name, o.fit && o.fit !== "cut" ? "fit" : "cut", nz, 116 - (i.icon ? 26 + ig(22) : 0) - b.count * 22, 650, 1);
+    body += text(i.icon ? 40 + ig(22) : 14, 29 + (nz - 14) * 0.6, l.lines[0]!, { size: l.size, weight: 650, fill: P.text, role: "name" });
   }
   body += b.svg;
   if (i.state) body += big({ ...s, unit: s.unit ? "°C" : "" }, 14, 76, [44, 38, 32, 26], 118, s.online ? P.text : P.crit, "start", T, (76 - 38) / 0.74);
@@ -406,15 +423,16 @@ function composeKey(s: Summary, o: ClassicOpts): string {
   const lit = s.active && s.online;
   let body = "";
   if (i.icon) {
-    body += `<circle cx="72" cy="50" r="32" fill="${c}" fill-opacity="${lit ? 0.3 : 0.14}" stroke="${c}" stroke-opacity="${lit ? 0.95 : 0.55}" stroke-width="2"/>`;
-    body += icon("send", 52, 30, 40, c, 1.9);
-    body += cornerBadge(s, 98, 26, T);
+    const disc = `<circle cx="72" cy="50" r="32" fill="${c}" fill-opacity="${lit ? 0.3 : 0.14}" stroke="${c}" stroke-opacity="${lit ? 0.95 : 0.55}" stroke-width="2"/>`;
+    body += iconEl("send", 52, 30, 40, c, 1.9, { under: disc, box: { x: 39, y: 17, w: 66, h: 66 }, ax: 72, ay: 50 });
+    // (the unread count on the ring's corner, as far out as the ring)
+    body += cornerBadge(s, 98 + Math.min(ig(66), 30) * 0.4, 26 - Math.min(ig(66), 30) * 0.4, T);
   }
   const lines: [string, "name" | "detail" | "value"][] = [];
   if (i.name && s.name) lines.push([s.name, "name"]);
   if (i.detail && s.detail && s.online) lines.push([s.detail, "detail"]);
   if (!s.online) lines.unshift(["Offline", "value"]);
-  const y0 = i.icon ? 108 : 72;
+  const y0 = i.icon ? 108 + Math.min(ig(66) / 2, 8) : 72;
   const z0 = lines[0] ? sized(T, lines[0][1], 15.5, 20) : 15.5;
   lines.slice(0, 2).forEach(([l, role], k) => {
     const z = k === 0 ? z0 : sized(T, role, 12.5, 16);
@@ -432,7 +450,8 @@ function stripValue(s: Summary): { value: string; color: string } {
 }
 
 export function iconPx(name: string, colour: string, size: number, tint?: string): string {
-  const pad = Math.round(size * 0.18);
+  // (1.3) the glyph at the icon's size, as far as its square holds it
+  const pad = ek("icon") === 1 ? Math.round(size * 0.18) : (size - (size - 2 * Math.round(size * 0.18)) * Math.min(ek("icon"), 1 / 0.64)) / 2;
   const body = (tint ? rect(0, 0, size, size, size * 0.3, tint, `fill-opacity="0.18" stroke="${tint}" stroke-opacity="0.5" stroke-width="1.2"`) : "")
     + icon(name, pad, pad, size - 2 * pad, colour, 1.9);
   return dataUri(svgDoc(size, size, body));
@@ -445,7 +464,9 @@ export function extraFeedback(s: Summary, hint: string, member: { name: string; 
   const ic = (name: string, size: number) => iconPx(name, s.online ? c : P.crit, size, lit || s.tone === "ok" || !!s.offAccent ? c : undefined);
   switch (s.kind) {
     case "power": {
-      const g = sparkline(s.series, 0, 74, 200, 24, lit ? s.accent : c, "sp", POWER_SCALE);
+      // (1.3) the graph as tall as its size, on the same foot
+      const gh = ek("graph") === 1 ? 24 : 24 * Math.min(ek("graph"), 3), gy = 98 - gh;
+      const g = sparkline(s.series, 0, gy, 200, gh, lit ? s.accent : c, "sp", POWER_SCALE);
       return {
         art: dataUri(svgDoc(200, 100, `<g opacity="0.9">${g.body}</g>`, g.defs)),
         icon: ic("bolt", 22),
@@ -458,11 +479,13 @@ export function extraFeedback(s: Summary, hint: string, member: { name: string; 
     case "timer": {
       const run = s.x.running === true && s.online;
       const cx = 160, cy = 50, r = 34;
-      let art = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${P.line}" stroke-width="7"/>`;
+      // (1.3) the ring's stroke at the gauge's size, the icon in it at the icon's
+      const sw = ek("meter") === 1 ? "7" : n(7 * Math.min(ek("meter"), 12 / 7)), is = 22 * Math.min(ek("icon"), 1.6);
+      let art = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${P.line}" stroke-width="${sw}"/>`;
       const f = run ? s.level ?? 0 : Math.min(1, (Number(s.x.minutes) || 0) / 120);
-      if (f > 0.002) art += f >= 0.999 ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${c}" stroke-width="7"/>`
-        : `<path d="${arcPath(cx, cy, r, 0, 360 * f)}" fill="none" stroke="${c}" stroke-opacity="${run ? 1 : 0.45}" stroke-width="7" stroke-linecap="round"/>`;
-      art += icon("stopwatch", cx - 11, cy - 11, 22, run ? c : P.muted, 2);
+      if (f > 0.002) art += f >= 0.999 ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${c}" stroke-width="${sw}"/>`
+        : `<path d="${arcPath(cx, cy, r, 0, 360 * f)}" fill="none" stroke="${c}" stroke-opacity="${run ? 1 : 0.45}" stroke-width="${sw}" stroke-linecap="round"/>`;
+      art += icon("stopwatch", cx - is / 2, cy - is / 2, is, run ? c : P.muted, 2);
       return {
         art: dataUri(svgDoc(200, 100, art)),
         name: { value: s.name },

@@ -7,7 +7,7 @@ import { P } from "./palette.js";
 import {
   blindsArt, fmtTemp, lookFor, seriesFace, sparkline, type BlindsModel, type ControlModel, type DimmerModel, type ReadingModel, type ThermoModel,
 } from "./render.js";
-import { arcPath, dataUri, icon, n, rect, svgDoc, text, type TextRole } from "./svg.js";
+import { arcPath, dataUri, ek, icon, n, rect, svgDoc, text, type TextRole } from "./svg.js";
 import { graph, type Info } from "./themes.js";
 
 export type Feedback = Record<string, string | number | { value?: string | number; color?: string; enabled?: boolean; opacity?: number; font?: { size: number; weight: number } }>;
@@ -15,8 +15,12 @@ export type Feedback = Record<string, string | number | { value?: string | numbe
 /** (1.3) What each text of the strip's layouts is, for its size. */
 export const STRIP_ROLES: Readonly<Record<string, TextRole>> = { name: "name", top: "name", value: "value", sub: "detail", target: "detail", mode: "mode", span: "mode" };
 
+/** (1.3) An element's factor on the strip, held to what its place there holds (`most`). */
+const sk = (role: "icon" | "graph" | "meter" | "bar", most: number): number => Math.min(ek(role), most);
+
 export function iconPix(name: string, colour: string, size: number, tint?: string): string {
-  const pad = Math.round(size * 0.18);
+  // (1.3) the glyph at the icon's size, as far as its square holds it
+  const pad = ek("icon") === 1 ? Math.round(size * 0.18) : (size - (size - 2 * Math.round(size * 0.18)) * sk("icon", 1 / 0.64)) / 2;
   const body = (tint ? rect(0, 0, size, size, size * 0.3, tint, `fill-opacity="0.18" stroke="${tint}" stroke-opacity="0.5" stroke-width="1.2"`) : "")
     + icon(name, pad, pad, size - 2 * pad, colour, 1.9);
   return dataUri(svgDoc(size, size, body));
@@ -26,10 +30,12 @@ export function iconPix(name: string, colour: string, size: number, tint?: strin
 export function sliderArt(w: number, h: number, f: number | null, colour: string, active: boolean, label = "", off?: string): string {
   const y = h / 2;
   const grey = !active && off ? off : P.muted;
-  let s = rect(0, y - 4, w, 8, 4, P.line);
+  // (1.3) the track as thick as the level bar's size
+  const t = ek("bar") === 1 ? 8 : 8 * sk("bar", (h - 2) / 8), r = t / 2;
+  let s = rect(0, y - r, w, t, r, P.line);
   if (f !== null) {
-    const x = Math.max(8, w * f);
-    s += rect(0, y - 4, x, 8, 4, active ? "url(#fill)" : grey);
+    const x = Math.max(t, w * f);
+    s += rect(0, y - r, x, t, r, active ? "url(#fill)" : grey);
     s += `<circle cx="${n(Math.min(w - 9, Math.max(9, x)))}" cy="${n(y)}" r="9" fill="${P.text}" stroke="${active ? colour : grey}" stroke-width="3"/>`;
   }
   if (label) s += text(w, y - 9, label, { size: 10, weight: 600, fill: P.dim, anchor: "end" });
@@ -70,7 +76,9 @@ export function controlFeedback(m: ControlModel, mainFraction: number | null, ma
 }
 
 export function readingFeedback(m: ReadingModel, info?: Info): Feedback {
-  const sp = info?.scale ? graph(seriesFace(m.history, null, m.scale), info, 0, 66, 200, 30, m.colour, STRIP_INK, "sp") : sparkline(m.history, 0, 66, 200, 30, m.colour, "sp", m.scale);
+  // (1.3) the graph as tall as its size, on the same foot (at most up to the trend)
+  const gh = ek("graph") === 1 ? 30 : 30 * sk("graph", 2), gy = 96 - gh;
+  const sp = info?.scale ? graph(seriesFace(m.history, null, m.scale), info, 0, gy, 200, gh, m.colour, STRIP_INK, "sp") : sparkline(m.history, 0, gy, 200, gh, m.colour, "sp", m.scale);
   let art = sp.body;
   if (m.trend && m.online) {
     const t = m.trend === "up" ? "trendUp" : m.trend === "down" ? "trendDown" : "trendFlat";
@@ -98,17 +106,22 @@ export function thermoFeedback(m: ThermoModel, accent?: string, info?: Info, off
   let gdefs = "";
   if (info?.graph && (m.history?.length ?? 0) >= 2) {
     // the measured temperature behind the words, the target dashed across it
-    const g = graph(seriesFace(m.history!, m.target, { unit: m.unit }), info, 4, 62, 116, 34, m.heating ? heat : off ?? P.water, STRIP_INK, "hist");
+    const gh = ek("graph") === 1 ? 34 : 34 * sk("graph", 2.5), gy = 96 - gh;
+    const g = graph(seriesFace(m.history!, m.target, { unit: m.unit }), info, 4, gy, 116, gh, m.heating ? heat : off ?? P.water, STRIP_INK, "hist");
     s += `<g opacity="0.55">${g.body}</g>`;
     gdefs = g.defs;
   }
-  s += `<path d="${arcPath(cx, cy, r, a0, a1)}" fill="none" stroke="${P.line}" stroke-width="7" stroke-linecap="round"/>`;
+  // (1.3) the arc's stroke at the gauge's size
+  const sw = ek("meter") === 1 ? "7" : n(7 * sk("meter", 12 / 7));
+  s += `<path d="${arcPath(cx, cy, r, a0, a1)}" fill="none" stroke="${P.line}" stroke-width="${sw}" stroke-linecap="round"/>`;
   if (m.target !== null && m.online) {
-    s += `<path d="${arcPath(cx, cy, r, a0, a0 + (a1 - a0) * f(m.target))}" fill="none" stroke="url(#arc)" stroke-width="7" stroke-linecap="round"/>`;
+    s += `<path d="${arcPath(cx, cy, r, a0, a0 + (a1 - a0) * f(m.target))}" fill="none" stroke="url(#arc)" stroke-width="${sw}" stroke-linecap="round"/>`;
     const ang = ((a0 + (a1 - a0) * f(m.target) - 90) * Math.PI) / 180;
     s += `<circle cx="${n(cx + r * Math.cos(ang))}" cy="${n(cy + r * Math.sin(ang))}" r="6" fill="${P.text}" stroke="${accent}" stroke-width="2.5"/>`;
   }
-  if (info?.icon !== false) s += m.heating ? icon("flame", cx - 12, cy - 13, 24, heat, 2) : icon("thermo", cx - 11, cy - 12, 22, off ?? P.muted, 2);
+  // (1.3) the icon inside the arc at its size, as far as the arc holds it
+  const ik = sk("icon", 1.5);
+  if (info?.icon !== false) s += m.heating ? icon("flame", cx - 12 * ik, cy - 13 * ik, 24 * ik, heat, 2) : icon("thermo", cx - 11 * ik, cy - 12 * ik, 22 * ik, off ?? P.muted, 2);
   const defs = `<linearGradient id="arc" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="${off ?? P.info}"/><stop offset="1" stop-color="${m.heating ? heat : off ?? P.water}"/></linearGradient>` + gdefs;
   return {
     art: dataUri(svgDoc(200, 100, s, defs)),

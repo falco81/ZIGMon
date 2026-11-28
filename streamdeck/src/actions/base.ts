@@ -58,7 +58,7 @@ export abstract class ZigmonAction extends SingletonAction<JsonObject> {
     return () => {
       const v = id ? this.views.get(id) : undefined;
       // (1.3) and what the new actions' items say beyond the key, for the inspector's "Now"
-      return v ? { image: v.previewImage(), looks: v.previewSet() ?? undefined, facts: v.facts() ?? undefined } : null;
+      return v ? { image: v.previewImage(), looks: v.previewSet() ?? undefined, facts: v.facts() ?? undefined, elems: v.elems() } : null;
     };
   }
 

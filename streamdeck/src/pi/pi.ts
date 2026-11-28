@@ -11,8 +11,8 @@ import { lookFor } from "../core/render.js";
 import { THEMES } from "../core/themes.js";
 import { cleanRecipient, FIXED_ITEM, isNewKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type NewKind } from "../core/kinds.js";
 import { chosenOf, fold, parseSmsBook, searchBook, SMS_TO_MOST, toggled, typedNumber, type SmsBook } from "../core/smsbook.js";
-import { cleanTextSize, TEXT_KEYS, TEXT_MAX, TEXT_MIN, TEXT_STEP } from "../core/textsizes.js";
-import type { TextRole } from "../core/svg.js";
+import { cleanSize, ELEM_KEYS, SIZE_KEYS, TEXT_KEYS, TEXT_MAX, TEXT_MIN, TEXT_STEP } from "../core/textsizes.js";
+import { ELEM_ROLES, type ElemRole, type TextRole } from "../core/svg.js";
 import {
   builderView, CALC_NEEDS, CALC_PRESETS, calcEntries, calcLook, choiceOf, fnWord, KIND_WORDS, METRIC_WORDS, NO_CHOICE, parseCalcId, pick, PLACE_WORDS,
   presetId, scopeWords, type CalcChoice, type CalcEntry,
@@ -167,15 +167,17 @@ function onMessage(ev: MessageEvent): void {
       preview = typeof p.image === "string" && p.image.startsWith("data:image/svg+xml") ? p.image : "";
       looks = cleanLooks(p.looks);
       facts = cleanFacts(p.facts);
+      // (1.3) the elements this key's look draws: a size row for each
+      elemRows = Array.isArray(p.elems) ? ELEM_ROLES.filter((r) => (p.elems as unknown[]).includes(r)) : elemRows;
       // (1.3) mid-pick the page is not rebuilt (it would drop the pointer, or what is half typed): only the pictures change
       if (picking()) {
         patchPictures();
         return;
       }
-    } else if (p.t === "textDefaults") {
-      // (1.3) this action type's default text sizes, as the plugin keeps them
+    } else if (p.t === "sizeDefaults") {
+      // (1.3) this action type's default sizes (the texts' and the elements'), as the plugin keeps them
       const sz = p.sizes && typeof p.sizes === "object" ? (p.sizes as Record<string, unknown>) : {};
-      textDefaults = Object.fromEntries(Object.values(TEXT_KEYS).flatMap((k) => (cleanTextSize(sz[k]) !== undefined ? [[k, sz[k] as number]] : [])));
+      sizeDefaults = Object.fromEntries(SIZE_KEYS.flatMap((k) => (cleanSize(sz[k]) !== undefined ? [[k, sz[k] as number]] : [])));
       if (picking()) return;
     } else if (p.t === "connect") {
       busy = false;
@@ -571,7 +573,12 @@ function fixedCard(): HTMLElement {
   card.append(h("h2", "", [ic(nt?.icon ?? "grid", "sm"), title, h("span", "count", ["1.3"])]));
   if (KIND === "sms") {
     const mode = String(settings.smsMode ?? "last");
-    card.append(...chips("What the key does", [["last", "Show latest", "inbox"], ["compose", "Write new", "send"], ["status", "Status & mute", "bellOff"]], mode, "smsMode"));
+    // three equal chips on one row (the full words as their tooltips)
+    const [lab, wrap] = chips("What the key does", [["last", "Latest", "inbox"], ["compose", "Write", "send"], ["status", "Status", "bellOff"]], mode, "smsMode");
+    wrap!.classList.add("trio");
+    const tips = ["Show the latest SMS", "Write a new SMS", "Status & mute the alerts"];
+    wrap!.querySelectorAll("button").forEach((b, i) => (b.title = tips[i]!));
+    card.append(lab!, wrap!);
   }
   const st = status;
   const id = currentId();
@@ -1426,30 +1433,35 @@ const ACTION_WORDS: Record<Kind, string> = {
   zigbee: "Zigbee", timer: "Timer", room: "Room", sms: "SMS", computed: "Computed",
 };
 
-/** This action type's default sizes (from the plugin's global settings), by their keys. */
-let textDefaults: Record<string, number> = {};
+/** What each element is called in the rows. */
+const ELEM_WORDS: Record<ElemRole, string> = { icon: "Icon", badges: "Badges", graph: "Graph", meter: "Gauge / ring", bar: "Level bar" };
+
+/** This action type's default sizes (from the plugin's global settings), by their keys: the texts' and the elements'. */
+let sizeDefaults: Record<string, number> = {};
+/** (1.3) The elements this key's look draws (from the preview): a size row for each. */
+let elemRows: ElemRole[] = ["icon", "badges"];
 /** A size slider is being dragged: the page is not rebuilt meanwhile. */
 let sizing = false;
 let sizeTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** A role's size now: the key's own, else the type's default, else 100; and where it comes from. */
-function sizeOf(role: TextRole): { v: number; from: "key" | "type" | "" } {
-  const own = cleanTextSize(settings[TEXT_KEYS[role]]);
+/** A size now (by its setting's key): the key's own, else the type's default, else 100; and where it comes from. */
+function sizeOf(key: string): { v: number; from: "key" | "type" | "" } {
+  const own = cleanSize(settings[key]);
   if (own !== undefined) return { v: own, from: "key" };
-  const d = cleanTextSize(textDefaults[TEXT_KEYS[role]]);
+  const d = cleanSize(sizeDefaults[key]);
   return d !== undefined ? { v: d, from: "type" } : { v: 100, from: "" };
 }
 
 /** The key's own sizes, as they are stored. */
 function ownSizes(): Record<string, number> {
-  return Object.fromEntries(Object.values(TEXT_KEYS).flatMap((k) => (cleanTextSize(settings[k]) !== undefined ? [[k, settings[k] as number]] : [])));
+  return Object.fromEntries(SIZE_KEYS.flatMap((k) => (cleanSize(settings[k]) !== undefined ? [[k, settings[k] as number]] : [])));
 }
 
 /** A size set: 100 (or the type's default) is "not set", the setting goes; sent at most every SEND_EVERY_MS while dragging. */
-function setSize(role: TextRole, v: number, live: boolean): void {
+function setSize(key: string, v: number, live: boolean): void {
   const c = Math.max(TEXT_MIN, Math.min(TEXT_MAX, Math.round(v / TEXT_STEP) * TEXT_STEP));
   // 100 is not stored: the key then follows its type's default, if there is one
-  settings = { ...settings, [TEXT_KEYS[role]]: cleanTextSize(c) };
+  settings = { ...settings, [key]: cleanSize(c) };
   for (const k of Object.keys(settings)) if (settings[k] === undefined) delete settings[k];
   paintSizes();
   if (!live) {
@@ -1471,8 +1483,7 @@ function setSize(role: TextRole, v: number, live: boolean): void {
 /** The rows brought up to date with the sizes now, without rebuilding them (a drag goes on). */
 function paintSizes(): void {
   document.querySelectorAll<HTMLElement>(".tsz-row").forEach((row) => {
-    const role = row.dataset.role as TextRole;
-    const { v, from } = sizeOf(role);
+    const { v, from } = sizeOf(row.dataset.key!);
     const r = row.querySelector<HTMLInputElement>("input[type=range]");
     if (r && Number(r.value) !== v) r.value = String(v);
     row.style.setProperty("--p", String(((v - TEXT_MIN) / (TEXT_MAX - TEXT_MIN)) * 100));
@@ -1488,61 +1499,72 @@ function paintSizes(): void {
   document.querySelector(".tsz .rsall")?.classList.toggle("hidden", !any);
 }
 
-/** One role's row: its name, − / slider / +, the percentage and a Reset. */
-function sizeRow(role: TextRole, word: string): HTMLElement {
-  const { v } = sizeOf(role);
+/** One size's row: its name, − / slider / +, the percentage and a Reset. `id` names its controls (the role). */
+function sizeRow(key: string, id: string, word: string, what: string): HTMLElement {
+  const { v } = sizeOf(key);
   const range = h("input", "") as HTMLInputElement;
   range.type = "range";
   range.min = String(TEXT_MIN);
   range.max = String(TEXT_MAX);
   range.step = String(TEXT_STEP);
   range.value = String(v);
-  range.dataset.key = "tsz-" + role;
-  range.setAttribute("aria-label", word + " text size");
+  range.dataset.key = "tsz-" + id;
+  range.setAttribute("aria-label", word + " " + what);
   range.addEventListener("pointerdown", () => (sizing = true));
-  range.addEventListener("input", () => setSize(role, Number(range.value), true));
+  range.addEventListener("input", () => setSize(key, Number(range.value), true));
   range.addEventListener("change", () => {
     sizing = false;
-    setSize(role, Number(range.value), false);
+    setSize(key, Number(range.value), false);
     patchPictures();
   });
-  const step = (d: number) => setSize(role, sizeOf(role).v + d, false);
-  const minus = btn("−", "ghost step minus", null, () => step(-TEXT_STEP), "tsz-m-" + role);
+  const step = (d: number) => setSize(key, sizeOf(key).v + d, false);
+  const minus = btn("−", "ghost step minus", null, () => step(-TEXT_STEP), "tsz-m-" + id);
   minus.setAttribute("aria-label", "Smaller");
-  const plus = btn("+", "ghost step plus", null, () => step(TEXT_STEP), "tsz-p-" + role);
+  const plus = btn("+", "ghost step plus", null, () => step(TEXT_STEP), "tsz-p-" + id);
   plus.setAttribute("aria-label", "Bigger");
   const reset = h("button", "lnk rs", ["Reset"]) as HTMLButtonElement;
   reset.type = "button";
-  reset.title = "Back to " + (cleanTextSize(textDefaults[TEXT_KEYS[role]]) ?? 100) + " %";
-  reset.addEventListener("click", () => saveSettings({ [TEXT_KEYS[role]]: undefined }));
+  reset.title = "Back to " + (cleanSize(sizeDefaults[key]) ?? 100) + " %";
+  reset.addEventListener("click", () => saveSettings({ [key]: undefined }));
   const row = h("div", "tsz-row", [h("span", "tl", [word]), minus, range, plus, h("span", "pc mono", [v + " %"]), reset]);
-  row.dataset.role = role;
+  row.dataset.key = key;
   return row;
 }
 
-/** (1.3) The Look section's text sizes: a row per kind of text this action draws, the key live beside them, and the type's default. */
+/**
+ * (1.3) The Look section's sizes: under Text a row per kind of text this action draws, under Elements a
+ * row per element its look draws (the icon, the badges, a graph, a gauge, a level bar); the key live
+ * beside them, Reset all, and the type's default for both.
+ */
 function sizesSection(): HTMLElement {
   const roles = TEXT_ROLES_OF[KIND];
+  const elems = elemRows.map((r) => [r, ELEM_WORDS[r]] as const);
   const wrap = h("div", "tsz");
   const all = h("button", "lnk rsall", ["Reset all"]) as HTMLButtonElement;
   all.type = "button";
-  all.addEventListener("click", () => saveSettings(Object.fromEntries(Object.values(TEXT_KEYS).map((k) => [k, undefined]))));
-  wrap.append(h("h2", "", [ic("edit", "sm"), "Text sizes", all]));
+  all.addEventListener("click", () => saveSettings(Object.fromEntries(SIZE_KEYS.map((k) => [k, undefined]))));
+  wrap.append(h("h2", "", [ic("edit", "sm"), "Sizes", all]));
   // the key, live, beside what the sizes do and the type's default (what every key of this type draws with, unless it sets its own)
-  const has = Object.keys(textDefaults).length > 0;
+  const has = Object.keys(sizeDefaults).length > 0;
   const word = ACTION_WORDS[KIND];
   const pic = preview ? picture(preview, "", "tpreview") : h("div", "ph", [ic("hourglass", "sm")]);
+  const named = [...roles.map(([r, w]) => [TEXT_KEYS[r], w] as const), ...ELEM_ROLES.map((r) => [ELEM_KEYS[r], ELEM_WORDS[r]] as const)];
   const def = h("div", "tsz-def", [
     h("span", "muted small", [has
-      ? "Default of every " + word + " key: " + roles.filter(([r]) => textDefaults[TEXT_KEYS[r]]).map(([r, w]) => w + " " + textDefaults[TEXT_KEYS[r]] + " %").join(", ") + ". A size of this key's own wins."
-      : "Each kind of text, 50 – 200 %. Too big for its place, it shrinks to fit."]),
+      ? "Default of every " + word + " key: " + named.filter(([k]) => sizeDefaults[k]).map(([k, w]) => w + " " + sizeDefaults[k] + " %").join(", ") + ". A size of this key's own wins."
+      : "Each kind of text and each element, 50 – 200 %. Too big for its place, it shrinks to fit; what is beside it gives way."]),
     h("div", "tsz-btns", [
-      btn("Use for every " + word + " key", "ghost", "layers", () => toPlugin({ t: "textDefaults", sizes: Object.fromEntries(roles.map(([r]) => [TEXT_KEYS[r], sizeOf(r).v])) }), "tsz-def"),
-      has ? btn("Clear the default", "ghost", "close", () => toPlugin({ t: "textDefaults", sizes: {} }), "tsz-undef") : null,
+      btn("Use for every " + word + " key", "ghost", "layers", () => toPlugin({ t: "sizeDefaults", sizes: Object.fromEntries(named.map(([k]) => [k, sizeOf(k).v])) }), "tsz-def"),
+      has ? btn("Clear the default", "ghost", "close", () => toPlugin({ t: "sizeDefaults", sizes: {} }), "tsz-undef") : null,
     ]),
   ]);
   wrap.append(h("div", "tsz-head", [h("div", "tsz-key", [pic]), def]));
-  wrap.append(h("div", "tsz-rows", roles.map(([r, w]) => sizeRow(r, w))));
+  wrap.append(h("div", "tsz-sub", ["Text"]));
+  wrap.append(h("div", "tsz-rows", roles.map(([r, w]) => sizeRow(TEXT_KEYS[r], r, w, "text size"))));
+  if (elems.length) {
+    wrap.append(h("div", "tsz-sub", ["Elements"]));
+    wrap.append(h("div", "tsz-rows", elems.map(([r, w]) => sizeRow(ELEM_KEYS[r], r, w, "size"))));
+  }
   queueMicrotask(paintSizes);
   return wrap;
 }
