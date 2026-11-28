@@ -24,7 +24,7 @@ public sealed record SmsPermissions(bool Read, bool Send, bool Contacts, bool Re
     /// whatever this key may do with it.</summary>
     public bool Offered { get; init; }
 
-    /// <summary>(1.4.2) hello.sms.contacts_edit (ZIGMon 5.59.6): the app may add, change, delete, import and
+    /// <summary>(1.4.2) hello.sms.contacts_edit (ZIGMon 5.59.7): the app may add, change, delete, import and
     /// export the contacts. Editing implies seeing: the parser turns <see cref="Contacts"/> on with it.</summary>
     public bool ContactsEdit { get; init; }
 
@@ -37,7 +37,7 @@ public sealed record SmsPermissions(bool Read, bool Send, bool Contacts, bool Re
         if (!Contacts && !ContactsEdit) return "ZIGMon does not allow this computer to see the contacts. " + where + "switch on \"Contacts\".";
         if (edit && !ContactsEdit)
             return "Read-only: ZIGMon does not allow this computer to change the contacts. " + where
-                + "switch on \"Contacts: edit\" (ZIGMon 5.59.6 or newer).";
+                + "switch on \"Contacts: edit\" (ZIGMon 5.59.7 or newer).";
         return null;
     }
 

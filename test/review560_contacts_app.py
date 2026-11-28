@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""5.59.6: the contacts edited from the desktop app (windows/PROTOCOL-SMS.md, section 2a).
+"""5.59.7: the contacts edited from the desktop app (windows/PROTOCOL-SMS.md, section 2a).
 
   * a desktop app key's new flag sms.contacts_edit - off until an administrator grants it (an
     operator cannot), editing implies seeing (contacts comes on with it), hello says it;

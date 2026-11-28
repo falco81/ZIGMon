@@ -10,12 +10,12 @@ using ZigmonNotifier.Core;
 
 namespace ZigmonNotifier.Tests;
 
-/// <summary>1.4.2: the contacts edited from the app (windows/PROTOCOL-SMS.md section 2a, ZIGMon 5.59.6).</summary>
+/// <summary>1.4.2: the contacts edited from the app (windows/PROTOCOL-SMS.md section 2a, ZIGMon 5.59.7).</summary>
 public class ContactsParserTests
 {
     private static JsonDocument Doc(string json) => ProtocolParser.ParseDocument(Encoding.UTF8.GetBytes(json));
 
-    private const string HelloBase = "\"ok\":true,\"api\":1,\"server\":\"zigmon\",\"version\":\"5.59.6\",\"house\":\"mqtt\",\"boot\":\"ab12\",\"seq\":3";
+    private const string HelloBase = "\"ok\":true,\"api\":1,\"server\":\"zigmon\",\"version\":\"5.59.7\",\"house\":\"mqtt\",\"boot\":\"ab12\",\"seq\":3";
 
     [Fact]
     public void HelloSaysContactsEdit()

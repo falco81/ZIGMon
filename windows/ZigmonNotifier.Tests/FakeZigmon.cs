@@ -49,7 +49,7 @@ public sealed class FakeZigmon : HttpMessageHandler
     public Func<JsonElement, (int Status, string Body)>? SendAnswer { get; set; }
     public ConcurrentQueue<string> Methods { get; } = new();
 
-    // ---- the contacts changed from the app (5.59.6) ----
+    // ---- the contacts changed from the app (5.59.7) ----
     /// <summary>The bodies POSTed to contacts-save, as text.</summary>
     public ConcurrentQueue<string> ContactBodies { get; } = new();
     /// <summary>How contacts-save answers (status, body); the default is ok with an empty book.</summary>
@@ -150,7 +150,7 @@ public sealed class FakeZigmon : HttpMessageHandler
         }
         if (q["do"] == "contacts-save")
         {
-            // (5.59.6) a change to the contacts
+            // (5.59.7) a change to the contacts
             if (request.Method != HttpMethod.Post) return Json(405, "{\"ok\":false,\"error\":\"contacts-save is asked by POST\"}");
             string text = await request.Content!.ReadAsStringAsync(ct);
             ContactBodies.Enqueue(text);

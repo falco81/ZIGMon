@@ -32,7 +32,7 @@ public sealed class ServerAddress : IEquatable<ServerAddress>
     {
         // (5.59.4) sms, contacts and sms-send: the relay hands them to /api/notifier/sms,
         // /api/notifier/contacts and /api/notifier/sms/send
-        // (5.59.6) contacts-save and contacts-export: /api/notifier/contacts by POST, /api/notifier/contacts/export
+        // (5.59.7) contacts-save and contacts-export: /api/notifier/contacts by POST, /api/notifier/contacts/export
         if (what is not ("hello" or "sensors" or "wait" or "update" or "download" or "sms" or "contacts" or "sms-send"
             or "contacts-save" or "contacts-export"))
             throw new ArgumentOutOfRangeException(nameof(what));

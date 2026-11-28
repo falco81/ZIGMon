@@ -1,4 +1,4 @@
-# SMS, contacts, the desktop app and the Stream Deck together (ZIGMon 5.59.4; section 2a 5.59.6)
+# SMS, contacts, the desktop app and the Stream Deck together (ZIGMon 5.59.4; section 2a 5.59.7)
 
 The contract between ZIGMon (`zigmon.py`, `web/index.php`), the desktop app (`windows/`,
 ZIGMon Notifier 1.4.0) and the Stream Deck plugin (`streamdeck/`, 1.3.0). Everything here is
@@ -68,7 +68,7 @@ that installation has the cap `sms`, `auto` whether its links are automatic).
 - `send`: the app may send. `POST /api/notifier/sms/send {"to": [...], "text": "...", "reply_to": "<sms id>"}`.
 - `contacts`: `GET /api/notifier/contacts` gives `{"ok": true, "contacts": [...], "groups": [...]}`
   (read-only; each contact as in section 1).
-- `contacts_edit` (5.59.6, ZIGMon Notifier 1.4.2): the app may also change the contacts - section 2a.
+- `contacts_edit` (5.59.7, ZIGMon Notifier 1.4.2): the app may also change the contacts - section 2a.
   Editing implies seeing: a key with `contacts_edit` reads the contacts as if `contacts` were on, and
   ZIGMon keeps `contacts` on whenever `contacts_edit` is granted.
 
@@ -115,7 +115,7 @@ The reads are refused with 403 and `{"ok": false, "error": "This desktop app may
 (or `... see the contacts ...`) without their flag.
 
 `hello` gains `"sms": {"read": bool, "send": bool, "contacts": bool, "contacts_edit": bool, "ready": bool}`,
-where `ready` means the SMS gateway is set up (`contacts_edit` since 5.59.6; an older ZIGMon leaves it
+where `ready` means the SMS gateway is set up (`contacts_edit` since 5.59.7; an older ZIGMon leaves it
 out, and the app then takes it as false).
 
 An incoming SMS in the app's wait looks like this:
@@ -137,7 +137,7 @@ message, as before.
 `{"ok": true, "ready": bool, "messages": [{"id","dir":"in"|"out","number","contact":{id,name}|null,"text","at","ok"}]}`,
 newest first, with whole numbers (`ok` is null while the gateway has not answered).
 
-## 2a. The desktop app edits the contacts (ZIGMon 5.59.6, app 1.4.2)
+## 2a. The desktop app edits the contacts (ZIGMon 5.59.7, app 1.4.2)
 
 Additive: an older app never asks these roads, and a newer app with an older ZIGMon sees no
 `contacts_edit` in `hello` and stays read-only.

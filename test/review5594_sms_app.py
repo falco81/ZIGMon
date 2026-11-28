@@ -239,7 +239,7 @@ try:
           and out.get('groups') == ['Family', 'Work'] and out['contacts'][1]['numbers'][1]['number'] == '+420602111333',
           'contacts: %s %r' % (code, out))
     code, out = call('/api/notifier/contacts', {'action': 'delete', 'id': 'c_5f2a9e'}, key=KEY)
-    # (5.59.6) a change is asked by POST, and only a key with sms.contacts_edit may (test/review560_contacts_app.py)
+    # (5.59.7) a change is asked by POST, and only a key with sms.contacts_edit may (test/review560_contacts_app.py)
     check(code == 403 and not d.notifier_sms_flags(d.notifier_key_by_id(KID))['contacts_edit']
           and any(c['id'] == 'c_5f2a9e' for c in d.contacts()), 'the contacts are not read-only: %s %r' % (code, out))
 

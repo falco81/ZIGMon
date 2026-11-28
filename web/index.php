@@ -1125,7 +1125,7 @@ if (isset($_GET['api'])) {
         header('Cache-Control: no-store');
         $do = (string) ($_GET['do'] ?? '');
         $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
-        /* (5.59.4) sms-send - a text message sent from the app - and (5.59.6) contacts-save - a
+        /* (5.59.4) sms-send - a text message sent from the app - and (5.59.7) contacts-save - a
            contact saved, removed or a file imported from the app - are the roads asked by POST */
         $byPost = ($do === 'sms-send' || $do === 'contacts-save');
         if ($byPost ? $method !== 'POST' : $method !== 'GET') {
@@ -1162,7 +1162,7 @@ if (isset($_GET['api'])) {
             exit;
         }
         if ($do === 'contacts-save') {
-            /* (5.59.6) an import is a file of at most 2 MB, written into JSON: room for its escapes */
+            /* (5.59.7) an import is a file of at most 2 MB, written into JSON: room for its escapes */
             $raw = (string) file_get_contents('php://input', false, null, 0, 6 * 1024 * 1024 + 1);
             if (strlen($raw) > 6 * 1024 * 1024) {
                 http_response_code(413);
@@ -1179,7 +1179,7 @@ if (isset($_GET['api'])) {
             exit;
         }
         if ($do === 'contacts-export') {
-            /* (5.59.6) the contacts as a file: vCard 3.0 or Google's CSV */
+            /* (5.59.7) the contacts as a file: vCard 3.0 or Google's CSV */
             $fmt = ((string) ($_GET['format'] ?? '')) === 'csv' ? 'csv' : 'vcf';
             zigmon_relay_download('/api/notifier/contacts/export?format=' . $fmt, 30, '', ['X-Zigmon-Notifier: ' . $key],
                                   'contacts.' . $fmt);
@@ -40105,7 +40105,7 @@ function ntfEdit(k) {
   var presets = capPresets(NTF_PRESETS, function (pid) {
     sms.read = pid !== 'alerts';
     sms.send = sms.contacts = pid === 'all';
-    if (pid !== 'all') sms.contacts_edit = false;   /* (5.59.6) never given by a preset, taken by the narrow ones */
+    if (pid !== 'all') sms.contacts_edit = false;   /* (5.59.7) never given by a preset, taken by the narrow ones */
     if (pid === 'all') {
       if (!decks.length) decks = ntfDecksAuto(name.value).length ? ntfDecksAuto(name.value)
         : installs.map(function (x) { return x.id; });
@@ -40232,7 +40232,7 @@ function ntfEdit(k) {
    ['send', '📤', 'SMS: send', 'Write and answer texts from this computer, through ZIGMon’s gateway, its daily cap and its queue - '
      + 'at most 10 a minute. Each send is written into the events with the key’s name, never the text.'],
    ['contacts', '👥', 'Contacts', 'The app may read ZIGMon’s contacts, to show names and pick whom to write to.'],
-   /* (5.59.6) the address book changed from the app: editing implies seeing */
+   /* (5.59.7) the address book changed from the app: editing implies seeing */
    ['contacts_edit', '✏️', 'Contacts: edit', 'The app may also add, change, delete, import and export contacts, as an '
      + 'administrator does here - and nothing else of an administrator’s. Each change goes into the events with the '
      + 'key’s name, never a name or a number.']]
@@ -40350,7 +40350,7 @@ function ntfSmsRow(k) {
       box.disabled = true;
       var want = Object.assign({}, flags);
       want[f[0]] = on;
-      /* (5.59.6) editing implies seeing */
+      /* (5.59.7) editing implies seeing */
       if (f[0] === 'contacts_edit' && on) want.contacts = true;
       if (f[0] === 'contacts' && !on) want.contacts_edit = false;
       ntfAsk({action: 'update', id: k.id, sms: want}, null).then(function (x) { if (x.message) toast(x.message, true); },

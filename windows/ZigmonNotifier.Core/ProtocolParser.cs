@@ -194,7 +194,7 @@ public static partial class ProtocolParser
     private static SmsPermissions SmsPerms(JsonElement root)
     {
         if (!root.TryGetProperty("sms", out var o) || o.ValueKind != JsonValueKind.Object) return SmsPermissions.None;
-        bool edit = Bool(o, "contacts_edit") == true;   // (5.59.6) absent from an older ZIGMon: read-only
+        bool edit = Bool(o, "contacts_edit") == true;   // (5.59.7) absent from an older ZIGMon: read-only
         return new SmsPermissions(Bool(o, "read") == true, Bool(o, "send") == true, Bool(o, "contacts") == true || edit, Bool(o, "ready") == true)
         {
             Offered = true,
