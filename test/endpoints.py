@@ -276,10 +276,14 @@ print('an address that carries a name or a token is blotted where it is written 
 # house's business, written in never_block and nowhere else; the only thing
 # the code may recognise on its own is the machine it is running on.
 import re as _re4
+# (5.61) an IPv6 address has colons: a word of hex letters alone ('added', 'faded') is not one
+_probe = _re4.findall(r"'((?:\d{1,3}\.){3}\d{1,3}(?:/\d+)?|::1|[0-9a-f]*:[0-9a-f:]*:[0-9a-f:]*(?:/\d+)?)'",
+                      "x in ('added', 'fe80::1', '10.0.0.1', 'dead:beef::/32')")
+assert _probe == ['fe80::1', '10.0.0.1', 'dead:beef::/32'], 'the address finder is wrong: %r' % _probe
 _allowed = {'127.0.0.1', '::1', '0.0.0.0'}
 _bad = []
 for _m in _re4.finditer(r"in \((?:'[^']*',?\s*)+\)", _daemon_src):
-    _addresses = _re4.findall(r"'((?:\d{1,3}\.){3}\d{1,3}(?:/\d+)?|::1|[0-9a-f:]{4,}(?:/\d+)?)'", _m.group(0))
+    _addresses = _re4.findall(r"'((?:\d{1,3}\.){3}\d{1,3}(?:/\d+)?|::1|[0-9a-f]*:[0-9a-f:]*:[0-9a-f:]*(?:/\d+)?)'", _m.group(0))
     for _one in _addresses:
         if _one not in _allowed:
             _bad.append(_one)

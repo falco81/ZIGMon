@@ -21,8 +21,12 @@ SLZB-06Mg26U on Ethernet: DHCP, no Wi-Fi set up, the EFR32 held in reset, 2 MB P
 same with the cable pulled: Wi-Fi joined as the fallback), "eth-static" (a generic board with a wired
 W5500, Ethernet first, a static address); (1.2.0) "lightremote" (the Light remotes module on: a cloned
 Mi-Light remote, a BLE lamp paired with an id of our own, a remote of learned keys), "lightremote-detect" (the same,
-detecting: remotes heard, 2.4 GHz sniffed, keys caught), "lightremote-ble" (on, no nRF24L01+: BLE lamps only); (1.3) "generic-modules" (GPIO, I2C sensors, 1-Wire and
-local rules on, two fallback Wi-Fi networks), "generic-off" (the four off), "safemode" (the safe-mode banner). An upload from the
+detecting: remotes heard, 2.4 GHz sniffed, keys caught, a BLE burst), "lightremote-ble" (on, no nRF24L01+: BLE lamps only);
+"lightremote-sniff" (Sniff unknown running: captures counted, nothing recognised), (diagnostics) "lightremote-activity"
+(the channel activity sweep: the remote on ch 20 and 71 beside Wi-Fi 6), "lightremote-target" (the targeted sniff of
+those: repeated packets, the bytes that change), "lightremote-quiet" (the targeted sniff: no packet repeats); (1.3) "generic-modules" (GPIO, I2C sensors,
+1-Wire and local rules on, two fallback Wi-Fi networks), "generic-off" (the four off), "safemode" (the safe-mode
+banner). An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down.
@@ -819,11 +823,13 @@ def rf_command(eid, action):
 # ---- (1.2.0) Light remotes: off by default; "lightremote" switches it on with a cloned Mi-Light remote, a BLE
 # lamp paired with an id of our own and a remote of learned keys; "lightremote-detect" also detects (with what
 # it heard, sniffed and caught); "lightremote-ble" has no nRF24L01+ (BLE only) ----
-LR_ON = MODE in ('lightremote', 'lightremote-detect', 'lightremote-ble')
+LR_ON = MODE in ('lightremote', 'lightremote-detect', 'lightremote-ble', 'lightremote-sniff', 'lightremote-activity', 'lightremote-target', 'lightremote-quiet')
 LR_MOD = {'id': 'lightremote', 'name': 'Light remotes', 'version': '1.0.0', 'icon': 'bulb',
           'description': 'Lamps of 2.4 GHz remotes and BLE lamps: clones the remote or pairs its own ID (nRF24L01+ optional)'}
 LR = {'enabled': LR_ON, 'nrf24': MODE != 'lightremote-ble', 'ble': True, 'sck': 12, 'miso': 13, 'mosi': 11, 'csn': 17, 'ce': 16, 'irq': -1,
-      'pa': '2', 'repeats': 20, 'report': True, 'detect': 'detect' if MODE == 'lightremote-detect' else 'off',
+      'pa': '2', 'repeats': 20, 'report': True,
+      'detect': {'lightremote-detect': 'detect', 'lightremote-sniff': 'sniff', 'lightremote-activity': 'activity', 'lightremote-target': 'target',
+                 'lightremote-quiet': 'target'}.get(MODE, 'off'),
       'detect_until': time.time() + 170}
 LR_FEAT = {
     'milight_rgb_cct': ['onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'color', 'saturation', 'night', 'white', 'full', 'half', 'modes', 'pair'],
@@ -978,17 +984,137 @@ LR_DETECT = {
          'len': 22, 'count': 11, 'rssi': -58, 'counter': -1, 'family': 'LampSmart Pro style (BLE)'}]}
 
 
+LR_BURST = {'n': 7, 'mac': 'C1:9E:42:07:3A:5D', 'random': True, 'rssi': -47, 'rssi_max': -41, 'base': 0, 'press': 64, 'base_10s': 0, 'press_10s': 128,
+            'burst': True, 'new': True, 'ago_ms': 300, 'data': '02010612fff0ff6db64378a5e8f1c2d3b04a09', 'company': 'fff0', 'mfr': '6db64378a5e8f1c2d3b04a09',
+            'payloads': ['02010612fff0ff6db64378a5e8f1c2d3b04a09', '02010612fff0ff6db64378a5e8f1c2d3b04a08', '02010612fff0ff6db64378a5e8f1c2d3b04a07'], 'changes': [18]}
+
+
 def lr_detect():
-    on = LR['detect'] != 'off' and time.time() < LR['detect_until']
-    if not on:
+    on = LR['detect'] in ('detect', 'sniff', 'listen') and time.time() < LR['detect_until']
+    if not on and LR['detect'] in ('detect', 'sniff', 'listen'):
         LR['detect'] = 'off'
-    d = {'ok': True, 'mode': LR['detect'], 'left_s': int(LR['detect_until'] - time.time()) if on else 0, 'nrf24': LR['nrf24'], 'ble': True, 'plus': True}
+    mode = LR['detect'] if LR['detect'] in ('detect', 'sniff', 'listen') else 'off'
+    d = {'ok': True, 'mode': mode, 'left_s': int(LR['detect_until'] - time.time()) if on else 0, 'nrf24': LR['nrf24'], 'ble': True, 'plus': True,
+         'phase': 'press', 'base_left_s': 0, 'bursts': [], 'counters': {}, 'listening': []}
+    if mode == 'detect':
+        d['listening'] = (['nRF24L01+: the Mi-Light PL1167 sync words at 1M, 4-byte address, CRC off, on ch 72/41/10 11/42/73 6/41/76 5/40/75, 20 ms each']
+                          if LR['nrf24'] else []) + ['BLE: passive scan of every advertiser; the lamp families\' headers decoded, any device that bursts while you press listed']
+        d['counters'] = {'nrf24_rx': 31, 'nrf24_decoded': 23, 'sniff_rx': 0, 'sniff_known': 0, 'ble_adverts': 1874, 'ble_lamp': 6, 'ble_devices': 19, 'ble_bursts': 1}
+    if mode == 'sniff':
+        d['listening'] = ['nRF24L01+: every channel 0-125 (2400-2525 MHz) at 1M, 2M and 250k, promiscuous (address 00 AA / 00 55, 2 bytes) and the XN297 '
+                          'preamble, CRC off, 32-byte payloads, 8 ms each (a round: 10 s)',
+                          'BLE: passive scan of every advertiser; the lamp families\' headers decoded, any device that bursts while you press listed']
+        d['counters'] = {'nrf24_rx': 0, 'nrf24_decoded': 0, 'sniff_rx': 1311, 'sniff_known': 0, 'ble_adverts': 2210, 'ble_lamp': 0, 'ble_devices': 21, 'ble_bursts': 0}
+        d['raw'] = {'groups': [], 'changes': [], 'counts': []}
     if MODE == 'lightremote-detect' or LR.get('found'):
+        d['bursts'] = [LR_BURST]
         heard = [x for x in LR_DETECT['heard'] if LR['nrf24'] or x['backend'] == 'ble']
         d.update(heard=heard, sniff=LR_DETECT['sniff'] if LR['nrf24'] else [], captures=[c for c in LR_DETECT['captures'] if LR['nrf24'] or c['backend'] == 'ble'])
     else:
         d.update(heard=[], sniff=[], captures=[])
     return d
+
+
+
+
+# ---- (diagnostics, PROTOCOL.md 11.9.5) "lightremote-activity": the channel activity sweep, pressing, the remote found on
+# ch 20 and 71 beside a busy Wi-Fi 6; "lightremote-target": the targeted sniff of those, with repeated packets;
+# "lightremote-quiet": the targeted sniff where the power detector saw the remote but no packet repeats ----
+def lr_activity(pressing=True):
+    import math
+    base, press, level, flags = [], [], [], ''
+    for c in range(126):
+        b = 0
+        if 26 <= c <= 48:
+            b = int(420 * math.exp(-((c - 37) / 6.0) ** 2))
+        if c in (2, 26, 80):
+            b = max(b, 60)
+        p = b
+        if c in (20, 71):
+            p = 860 if c == 20 else 930
+        elif c in (19, 21, 70, 72):
+            p = 120
+        base.append(b)
+        press.append(p if pressing else 0)
+        level.append(220 if c in (20, 71) and pressing else min(255, b // 3))
+        f = 'q'
+        if pressing and c in (20, 71, 19, 21, 70, 72) and b <= 20:
+            f = 'p'
+        elif b >= 20 or p >= 20:
+            f = 'b'
+        flags += f
+    chans = [{'ch': 71, 'mhz': 2471, 'flag': 'press', 'base': 0, 'press': 930}, {'ch': 20, 'mhz': 2420, 'flag': 'press', 'base': 0, 'press': 860},
+             {'ch': 21, 'mhz': 2421, 'flag': 'press', 'base': 0, 'press': 120, 'wifi': 1}, {'ch': 19, 'mhz': 2419, 'flag': 'press', 'base': 0, 'press': 120, 'wifi': 1}] if pressing else []
+    return {'phase': 'press' if pressing else 'base', 'sweeps': [48, 61 if pressing else 0], 'dwell_us': 1000, 'threshold_dbm': -64, 'level': level, 'base': base,
+            'press': press, 'flags': flags, 'channels': chans,
+            'wifi': [{'wifi': 1, 'from': 1, 'to': 23, 'own': False}, {'wifi': 6, 'from': 26, 'to': 48, 'own': True}, {'wifi': 11, 'from': 51, 'to': 73, 'own': False}],
+            'ble_adv': [2, 26, 80]}
+
+
+def lr_target(real=True):
+    groups, raw = [], []
+    if real:
+        groups = [
+            {'n': 412, 'variant': 'promisc_aa', 'rate': '1M', 'chs': [20, 71], 'count': 23, 'press': 23, 'base': 0, 'stable': 12, 'real': True,
+             'data': '9c3a51e201070021b40e55c33a18f0e21d7c9b04aa17d9e3c0115f2a', 'kind': None},
+            {'n': 398, 'variant': 'promisc_aa', 'rate': '1M', 'chs': [20], 'count': 9, 'press': 9, 'base': 0, 'stable': 12, 'real': True,
+             'data': '9c3a51e202080022b10e55c3e8019aa7cc2e4d0b8812f05ad7c3e94b'},
+            {'n': 371, 'variant': 'xn297', 'rate': '1M', 'chs': [71], 'count': 4, 'press': 4, 'base': 0, 'stable': 9, 'real': True,
+             'data': '7a8b1aa8f185bcf9e5a0c4d1e3f20b8a7c6d5e4f3a2b1c0d9e8f7a6b', 'xn297': '993aa142742150a9c74f8a10e3f20b8a7c6d5e4f3a2b1c0d9e8f7a6b'},
+            {'n': 300, 'variant': 'promisc_55', 'rate': '2M', 'chs': [20], 'count': 1, 'press': 1, 'base': 0, 'stable': 32, 'real': False,
+             'data': 'e2b1704c9f0d8a33215cb7e60f4a9d12873bc0ee5d21a76f0c39b84e'}]
+        for g in groups:
+            if not g.get('kind'):
+                g.pop('kind', None)
+    for i in range(24):
+        ch = [20, 71][i % 2]
+        if real and i % 3 == 0:
+            data = groups[i % 2 and 1 or 0]['data']
+        else:
+            data = ''.join('%02x' % ((i * 37 + k * 59 + 11) & 255) for k in range(32))
+        raw.append({'n': 412 - i, 'ago_ms': 120 * i, 'ch': ch, 'rate': ['1M', '2M', '250k'][i % 3], 'variant': ['promisc_aa', 'promisc_55', 'xn297'][(i // 3) % 3],
+                    'phase': 'press' if i < 18 else 'base', 'rpd': i % 3 == 0, 'data': data})
+    counts = [{'variant': 'promisc_aa', 'label': 'promiscuous 00 AA', 'rate': '1M', 'base': 11, 'press': 96, 'base_10s': 21, 'press_10s': 384 if real else 26},
+              {'variant': 'promisc_aa', 'label': 'promiscuous 00 AA', 'rate': '2M', 'base': 7, 'press': 9, 'base_10s': 14, 'press_10s': 18},
+              {'variant': 'promisc_aa', 'label': 'promiscuous 00 AA', 'rate': '250k', 'base': 3, 'press': 4, 'base_10s': 6, 'press_10s': 8},
+              {'variant': 'promisc_55', 'label': 'promiscuous 00 55', 'rate': '1M', 'base': 9, 'press': 14, 'base_10s': 18, 'press_10s': 28},
+              {'variant': 'xn297', 'label': 'XN297 preamble 71 0F 55', 'rate': '1M', 'base': 0, 'press': 4 if real else 0, 'base_10s': 0, 'press_10s': 16 if real else 0}]
+    changes = [{'variant': 'promisc_aa', 'rate': '1M', 'packets': 2, 'len': 12, 'bytes': [4, 5, 7, 9]}] if real else []
+    return {'channels': [20, 71], 'dwell_ms': 150, 'listen_ms': [5000, 25000], 'rx': 412 if real else 160, 'known': 4 if real else 0,
+            'counts': counts, 'groups': groups if real else [], 'changes': changes, 'raw': raw}
+
+
+LR_DIAG = {'mode': 'off'}
+if MODE == 'lightremote-activity':
+    LR_DIAG = {'mode': 'activity', 'until': time.time() + 150}
+elif MODE in ('lightremote-target', 'lightremote-quiet'):
+    LR_DIAG = {'mode': 'target', 'until': time.time() + 120}
+
+
+def lr_diag(dump=False):
+    on = LR_DIAG['mode'] != 'off' and time.time() < LR_DIAG.get('until', 0)
+    if not on:
+        LR_DIAG['mode'] = 'off'
+    seen = MODE in ('lightremote-activity', 'lightremote-target', 'lightremote-quiet') or LR_DIAG.get('ran')
+    d = {'ok': True, 'mode': LR_DIAG['mode'], 'left_s': int(LR_DIAG.get('until', 0) - time.time()) if on else 0, 'nrf24': LR['nrf24'], 'plus': True, 'ble': True,
+         'wifi_channel': 6, 'phase': LR_DIAG.get('phase', 'press'), 'base_left_s': 0,
+         'radio': {'read': True, 'after': 'promisc_aa', 'ch': 20, 'rate': '1M', 'ok': True,
+                   'regs': {'CONFIG': '0b', 'EN_AA': '00', 'EN_RXADDR': '02', 'SETUP_AW': '00', 'SETUP_RETR': '00', 'RF_CH': '14', 'RF_SETUP': '05', 'STATUS': '0e',
+                            'RPD': '00', 'RX_PW_P1': '20', 'DYNPD': '00', 'FEATURE': '00', 'RX_ADDR_P0': 'e7e7e7e7e7', 'RX_ADDR_P1': 'aa00c2c2c2'}},
+         'activity': lr_activity(True) if seen else {'phase': 'base', 'sweeps': [0, 0], 'dwell_us': 1000, 'threshold_dbm': -64, 'level': [0] * 126, 'base': [0] * 126,
+                                                     'press': [0] * 126, 'flags': 'q' * 126, 'channels': [], 'wifi': [], 'ble_adv': [2, 26, 80]},
+         'target': lr_target(MODE != 'lightremote-quiet') if MODE in ('lightremote-target', 'lightremote-quiet') or LR_DIAG.get('tran') else
+         {'channels': [], 'dwell_ms': 150, 'listen_ms': [0, 0], 'rx': 0, 'known': 0, 'counts': [], 'groups': [], 'changes': [], 'raw': []},
+         'listening': [], 'counters': {}, 'bursts': []}
+    if dump:
+        d.update(firmware='1.2.0', board='generic', uptime_s=3600, settings={k: LR[k] for k in ('sck', 'miso', 'mosi', 'csn', 'ce', 'irq', 'pa', 'repeats')},
+                 detect=lr_detect(), ble_all=[], keys=[])
+    return d
+
+
+LR_LAYOUT = {'layout': {'len': 12, 'same': [0, 1, 2, 3, 8, 10], 'cmd': [4, 5, 7, 9], 'counter': 6, 'id_from': 0, 'id_len': 4, 'check': 'sum8', 'check_from': 0, 'check_at': 11},
+             'keys': [{'id': 'hall_on', 'name': 'Hall on', 'data': '71c4a2085501000d42a00e17'}, {'id': 'hall_off', 'name': 'Hall off', 'data': '71c4a2085602000e43a00f1b'},
+                      {'id': 'hall_up', 'name': 'Hall brighter', 'data': '71c4a2085703000f44a01020'}]}
 
 
 def lr_api(p, body):
@@ -1035,6 +1161,31 @@ def lr_api(p, body):
             LR['detect_until'] = time.time() + 180
             LR['found'] = LR['detect'] != 'off' or LR.get('found')
         return 200, lr_detect()
+    if p == '/m/lightremote/x/diag':
+        if body:
+            if body.get('mode'):
+                LR_DIAG['mode'] = body['mode']
+                LR_DIAG['until'] = time.time() + 180
+                LR_DIAG['ran'] = LR_DIAG.get('ran') or body['mode'] == 'activity'
+                LR_DIAG['tran'] = LR_DIAG.get('tran') or body['mode'] == 'target'
+                LR['detect'] = body['mode']
+            if body.get('phase'):
+                LR_DIAG['phase'] = body['phase']
+        return 200, lr_diag()
+    if p == '/m/lightremote/x/diag_dump':
+        return 200, lr_diag(True)
+    if p == '/m/lightremote/x/diag_capture':
+        if body.get('burst') is not None:
+            return 200, {'ok': True, 'capture': {'n': 36, 'at': int(time.time()), 'backend': 'ble', 'code': 'ble 19 bytes', 'data': LR_BURST['data'], 'len': 19, 'count': 1, 'rssi': -47, 'counter': -1}}
+        return 200, {'ok': True, 'capture': {'n': 37, 'at': int(time.time()), 'backend': 'nrf24', 'code': 'nrf24 ch 20/71 1M addr 00aa len 12', 'data': '9c3a51e201070021b40e55c3',
+                                             'len': 12, 'count': 1, 'rssi': 0, 'counter': -1}}
+    if p == '/m/lightremote/x/layout':
+        return 200, dict(LR_LAYOUT, ok=True)
+    if p == '/m/lightremote/x/layout_clone':
+        r = {'id': 'hall_new', 'name': body.get('name') or 'Hall lamp new', 'protocol': 'raw', 'protocol_label': 'Learned keys (raw)', 'cloned': False, 'zones': 1, 'all': False,
+             'backend': 'nrf24', 'zone_names': [], 'keys': [dict(k, id=k['id'] + '_2') for k in LR_REMOTES[-1].get('keys', [])]}
+        LR_REMOTES.append(r)
+        return 200, {'ok': True, 'id': 'hall_new', 'remote_id': '5ab3e01c', 'keys': ['lightremote.' + k['id'] for k in r['keys']], 'layout': LR_LAYOUT['layout']}
     if p == '/m/lightremote/x/clone':
         h = next((x for x in LR_DETECT['heard'] if x['n'] == body.get('heard')), None)
         if h is None:

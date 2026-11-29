@@ -6,11 +6,11 @@
  "builds": [
   {
    "file": "ZigmonGateway-1.2.0-esp32s3.bin",
-   "size": 2219328,
-   "sha256": "5db61f2795c1c8f4b94d90fdd890c1137a372585793ace7ec4d9e9f039bd1c7a",
+   "size": 2249472,
+   "sha256": "86b5063fb17297cbb5d043a564cfa3bf7016d409ce78655e8367f451a78e1e71",
    "chip": "esp32s3",
    "board": "generic",
-   "build": 1795947692,
+   "build": 1795953641,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -28,11 +28,11 @@
  "board_builds": [
   {
    "file": "ZigmonGateway-1.2.0-esp32s3-slzb-06mg26u.bin",
-   "size": 2207520,
-   "sha256": "46dee105313a629b815c7f46db7ac2faa762492af59e840338fe3bef5abf418b",
+   "size": 2237680,
+   "sha256": "5ecbcbcb05f1832355b160f65dba198c453bb65e7087b6c6a5f088002364e670",
    "chip": "esp32s3",
    "board": "slzb-06mg26u",
-   "build": 1795947845,
+   "build": 1795953986,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -48,16 +48,16 @@
    },
    "factory": {
     "file": "ZigmonGateway-1.2.0-esp32s3-slzb-06mg26u-factory.bin",
-    "size": 2273056,
-    "sha256": "f21f604814e6687456105e7d0e7dea4df388d4d84c39cc9898f6e84366d65e87",
+    "size": 2303216,
+    "sha256": "7562a2016ab862b3339cb01f0c005198dea357f9aea513980247e62c0ba5cf4c",
     "offset": 0
    }
   }
  ],
  "source": {
   "file": "ZigmonGateway-1.2.0.zip",
-  "size": 584903,
-  "sha256": "c24c7284fd374a8ab7cb1b0803f33caea393f3fe765b6d4bf8f2d6071c9806ed",
+  "size": 624356,
+  "sha256": "606a328df037ba440e6c8b348eff38328a5b1d7ea9a284e5b37c86ebe816b4d4",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {
@@ -72,6 +72,6 @@
    "rc-switch": "2.6.4"
   }
  },
- "sources_sha256": "984af0b7969fd031b956abef744164517091c19cbf4d77688eb6826057a90536",
- "built_at": 1795947943
+ "sources_sha256": "fe2272d7b96d34f0b3cee4ea52bb9fff52e158263d2589df6c45aee13cf64fac",
+ "built_at": 1795954146
 }

@@ -728,6 +728,42 @@ Na stránce modulu:
    polovina...). Tlačítka zapnout/vypnout vytvoří světlo, ostatní jsou tlačítka. Bajt, který se
    s každým stiskem zvyšuje, se najde sám (stiskněte totéž tlačítko třikrát) a při přehrání se posune.
 
+### Diagnostika rádia: když není nic slyšet
+
+Pro ovladač, ze kterého Detect ani Sniff nic neukážou (například **IKK SN-RF002 „2.4G Smart Light
+Remote“**, bílý oválný ovladač stropních světel CCT se zónami A-D - jeho protokol je proprietární a
+s tímto modulem **zatím neověřený**), má stránka modulu kartu **Radio diagnostics** (jen s nRF24).
+Rozliší „nic nevysílá“ od „vysílá, ale nedá se dekódovat“:
+
+1. **Channel activity** opakovaně projíždí kanály 0-125 detektorem výkonu nRF24 (RPD: víc než
+   -64 dBm na kanálu; 1 ms na kanál). Prvních 6 s je **základ** - na ovladač nesahejte -, pak
+   **stiskněte a držte tlačítko**, ovladač 10-50 cm od antény modulu. Kanály, které se rozsvítí jen
+   při stisku (oranžově), jsou ovladače; Wi-Fi 1/6/11 (kanály nRF24 12/37/62 ±11, vaše Wi-Fi
+   označená) a reklamní kanály BLE (2, 26, 80) jsou zakreslené, aby se s ním nepletly. Nic se při tom
+   nemusí dekódovat: ukáže kanály jakéhokoli ovladače 2,4 GHz.
+2. Vyberte až čtyři takové kanály a **Sniff**: každá rychlost (1M, 2M, 250k) a každý způsob
+   poslechu má 150 ms - promiskuitní 00 AA / 00 55, preambule XN297 71 0F 55 jako adresa (data jsou
+   pak ukázaná i descramblovaná) a synchronizační slova Mi-Light. Tabulka ukazuje, kolik zachycení
+   za sekundu bylo před stiskem a při něm (víc při stisku = ovladač, i když se nic nedekóduje);
+   pakety, které se při stisku **opakují**, jsou v seznamu se zvýrazněnými bajty, jimiž se tlačítka
+   liší. **Save as key** je naučí.
+3. **Download diagnostics** uloží soubor JSON se vším (registry nRF24 přečtené zpět, aktivita
+   kanálů, surová zachycení, počítadla, zařízení BLE) - bez hesel, klíčů a jmen Wi-Fi. Ten pošlete.
+
+Když RPD ukazuje aktivitu, ale **žádný paket se neopakuje**, čip ovladače nejspíš není s nRF24
+kompatibilní (jiná modulace, delší preambule či synchronizační slovo - Telink, Panchip, některé
+LT8910 / BK). Pošlete diagnostický soubor.
+
+Detect teď píše, na čem a s jakým nastavením poslouchá, a počítá, co které rádio slyšelo (i
+nerozpoznané); vypíše i **každé zařízení BLE, které při stisku vysílá častěji** (nebo se objeví),
+s **Save as key (raw BLE)**.
+
+**Nové ID z naučeného ovladače** (ovladač naučených tlačítek → *Layout / new ID*): ze dvou a více
+tlačítek modul najde bajty stejné ve všech (navržené **ID**), bajty **příkazu**, **čítač** a
+**kontrolní součet**, pokud sedí některý běžný. *Make a new remote from this layout* zkopíruje
+tlačítka s náhodným ID a přepočteným součtem. Spárujte ho jako další ovladač: lampu vypněte a zapněte
+vypínačem a do 5 s stiskněte na novém ovladači On (nebo tlačítko zóny). Na skutečné lampě zatím neověřeno.
+
 ### Co čekat
 
 - **Stav je předpokládaný.** Tyto lampy nehlásí, co dělají: stav je to, co brána poslala, a co

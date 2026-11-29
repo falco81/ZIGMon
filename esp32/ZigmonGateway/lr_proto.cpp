@@ -558,7 +558,8 @@ bool classify(const uint8_t* buf, size_t n, Guess* g) {
     size_t have = (total - base) / 8;
     size_t pl = have > 5 ? have - 5 : 0;
     if (pl > 32) pl = 32;
-    for (size_t k = 0; k < pl; k++) g->payload[k] = (uint8_t)(byteAt(buf, base + 40 + 8 * k) ^ xn297Scramble(5 + k));
+    // the payload bytes are sent least significant bit first: descrambled, then bit-reversed
+    for (size_t k = 0; k < pl; k++) g->payload[k] = rev8((uint8_t)(byteAt(buf, base + 40 + 8 * k) ^ xn297Scramble(5 + k)));
     g->len = (uint8_t)pl;
     return true;
   }
