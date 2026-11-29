@@ -15,7 +15,7 @@ extern "C" {
 
 #define ZR_VER_MAJOR 1
 #define ZR_VER_MINOR 0
-#define ZR_VER_PATCH 1
+#define ZR_VER_PATCH 2
 
 void zr_init(void);           /* after the UART is up: sends ZR_EV_BOOT */
 void zr_uart_byte(uint8_t b); /* each received byte, from the main loop */

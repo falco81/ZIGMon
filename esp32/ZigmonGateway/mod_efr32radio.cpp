@@ -830,12 +830,14 @@ class Efr32Radio : public Module {
       if (i.hasExt) {   // (ZIGMon radio 1.0.1) where the radio stands, where packets go
         JsonObject r = f["radio"].to<JsonObject>();
         r["rail_init"] = i.railInit;
+        if (i.railInit) r["rail_init_step"] = efr::railStep(i.railInit);   // (1.3.0) the step by its name
         r["cal_status"] = i.calStatus;
         r["pa_status"] = i.paStatus;
         r["power_status"] = i.powerStatus;
         r["ant_status"] = i.antStatus;
         r["rf_path"] = i.rfPath;
         r["rx_status"] = i.rxStatus;
+        if (i.rxStatus && i.rxStatus != 0xFF) r["rx_status_name"] = efr::railStatusName(i.rxStatus);
         r["state"] = efr::radioStateName(i.radioState);
         r["hfxo_ready"] = (i.hfxo & 1) != 0;
         r["hfxo_sysclk"] = (i.hfxo & 2) != 0;
@@ -847,6 +849,7 @@ class Efr32Radio : public Module {
         if (i.lastError) {
           r["last_error_step"] = efr::railStep((uint8_t)(i.lastError >> 24));
           r["last_error"] = (uint32_t)(i.lastError & 0xFFFFFF);
+          r["last_error_name"] = efr::railStatusName(i.lastError & 0xFFFFFF);   // RAIL_Status_t is an sl_status_t
         }
         JsonObject rx = f["rx"].to<JsonObject>();
         rx["starts"] = i.rxStarts;
@@ -919,6 +922,8 @@ class Efr32Radio : public Module {
     if (s.haveSelfTest) {
       const efr::SelfTest& t = s.selfTest;
       stj["rx_status"] = t.rxStatus;
+      if (t.rxStatus && t.rxStatus != 0xFF) stj["rx_status_name"] = efr::railStatusName(t.rxStatus);
+      if (t.rxStep) stj["rx_step"] = efr::railStep(t.rxStep);
       stj["radio_state"] = efr::radioStateName(t.radioState);
       stj["rssi_valid"] = t.valid;
       stj["rssi_invalid"] = t.invalid;
@@ -928,6 +933,8 @@ class Efr32Radio : public Module {
         stj["rssi_avg"] = t.rssiAvg;
       }
       stj["tx_status"] = t.txStatus;
+      if (t.txStatus && t.txStatus != 0xFF) stj["tx_status_name"] = efr::railStatusName(t.txStatus);
+      if (t.txStep) stj["tx_step"] = efr::railStep(t.txStep);
       stj["tx_done"] = t.txDone == 1 ? "sent" : t.txDone == 2 ? "failed" : "none";
       stj["tx_ms"] = t.txMs;
       stj["rail_events"] = t.railEvents;
