@@ -64,6 +64,7 @@ RADIO_TARGET = 'efr32mg26'          # the SLZB-06Mg26U's EFR32MG26
 RADIO_BOARD = 'slzb-06mg26u'
 RADIO_PRODUCT = 'ZIGMon radio'
 RADIO_MAX = 1024 * 1024
+DIST_URL = 'https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/'   # core_ghlogic.h DEFAULT_URL
 
 
 def sketch_files(sketch=SKETCH):
@@ -244,6 +245,39 @@ def third_party_check(entry, data):
     if app and app[0] and not app[0] & THIRD_PARTY_MODES[entry['mode']]:
         raise ValueError('its application type 0x%x is not of the mode %s' % (app[0], entry['mode']))
     return app
+
+
+def third_party_dist_problems(dist=DIST, efr=EFR):
+    """(radio modes) the third-party images shipped in esp32/dist: each one a pin of efr32/third_party_images.json
+    ('images' or 'variants') names, exactly as pinned; a pin whose URL is esp32/dist's has its file there; no other
+    slzb06Mg26_*.gbl there."""
+    dist, bad = Path(dist), []
+    try:
+        m = json.loads((Path(efr) / 'third_party_images.json').read_text())
+    except (OSError, ValueError):
+        m = {}
+    pins = [e for e in list(m.get('images') or []) + list(m.get('variants') or []) if isinstance(e, dict)]
+    names = set()
+    for e in pins:
+        name = str(e.get('file') or '')
+        why = third_party_problem(e)
+        if why:
+            bad.append('efr32/third_party_images.json: %s: %s' % (name or e, why))
+            continue
+        names.add(name)
+        f = dist / name
+        if not f.is_file():
+            if str(e.get('url')) == DIST_URL + name:
+                bad.append('esp32/dist/%s is missing (its pin points there)' % name)
+            continue
+        try:
+            third_party_check(e, f.read_bytes())
+        except ValueError as x:
+            bad.append('esp32/dist/%s: %s' % (name, x))
+    stale = sorted(x.name for x in dist.glob('slzb06Mg26_*.gbl') if x.name not in names)
+    if stale:
+        bad.append('esp32/dist holds third-party images no pin names: %s' % ', '.join(stale))
+    return bad
 
 
 def radio_entry(path, efr=EFR):
@@ -462,9 +496,7 @@ def check(dist=DIST, sketch=SKETCH):
         bad.append(str(x))
     if want_tp is not None and list(m.get('radio_third_party') or []) != want_tp:
         bad.append('firmware.json\'s radio_third_party is not efr32/third_party_images.json\'s images (run tools/build-firmware.sh)')
-    for e in m.get('radio_third_party') or []:
-        if isinstance(e, dict) and (dist / str(e.get('file') or '-')).exists():
-            bad.append('esp32/dist holds the third-party image %s: they are pinned, never stored here' % e.get('file'))
+    bad += third_party_dist_problems(dist, efr)
     stale = sorted(x.name for x in dist.glob('zigmon-radio-*.gbl') if x.name not in {str(r.get('file')) for r in radios})
     if stale:
         bad.append('esp32/dist holds radio images firmware.json does not list: %s' % ', '.join(stale))

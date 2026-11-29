@@ -388,3 +388,17 @@ over every single target, nothing over 300 ms, the strip's four sockets within o
 answer of the box (5.61.0: the last of them 490-570 ms after the press), the
 slowest actions of the hour with their stages, the slower settings named.
 `ZIGMON_SRC=` runs it against another `zigmon.py`.
+
+## review563_radio_images_watch.py
+
+`python3 test/review563_radio_images_watch.py` - the weekly check for newer
+EFR32MG26 radio images (`tools/radio-images-update.py`,
+`.github/workflows/radio-images.yml`) without the network: the builder's file
+names and versions, the GBL checks (a bad image refused, nothing changed), an
+update stored in `esp32/dist/` and pinned deterministically into
+`efr32/third_party_images.json` (`firmware.json` and its signature untouched),
+the dist check of shipped images, no change for the same versions, ZIGMon's
+variant (`efr32/manifests/`, its defines and ranges, built and taken when its
+manifest or SDK changed), the build plan, the release lookup, the PR body, and
+the workflow's triggers (weekly, by hand, a push to the working branch),
+permissions and pinned actions.
