@@ -28,6 +28,34 @@ setTimeout(() => { out.bad.push('the page script took over 5 minutes'); console.
     await p.evaluate(ids => { showTab('overview'); saveOverviewLayout(overviewLayoutIds(STATE.status).filter(x => ids.indexOf(x) < 0).concat(ids)); }, [cfg.sofa, cfg.bed]);
     await p.waitForSelector('#overview-custom .esp-dev[data-esp="' + cfg.sofa + '"] .esp-light', {timeout: 20000});
     await wait(600);
+    // (5.62) a card is drawn again only when something it shows changes: the gateway answering its long poll
+    // (every second here) is not that - it rebuilt every gateway thing's card with every poll, a slider being
+    // dragged went with it
+    await p.waitForFunction(id => {         // the commands sent before have ended (their "asked" is part of the card)
+      const e = (STATE.status.esp.entities || []).find(x => x.id === id);
+      return e && !e.busy && !Object.keys(e.asked || {}).length;
+    }, cfg.sofa, {timeout: 20000}).catch(() => {});
+    await wait(500);
+    const steady = await p.evaluate(async id => {
+      const flat = (o, pre, acc) => { if (o && typeof o === 'object') { for (const k in o) flat(o[k], pre + '.' + k, acc); } else acc[pre] = o; return acc; };
+      const first = OVERVIEW_CARDS[id] && OVERVIEW_CARDS[id].node;
+      let swaps = 0, node = first, sig = OVERVIEW_CARDS[id] && OVERVIEW_CARDS[id].sig;
+      const why = [];
+      for (let i = 0; i < 24; i++) {
+        await new Promise(r => setTimeout(r, 250));
+        const c = OVERVIEW_CARDS[id];
+        if (c && c.node !== node) {
+          node = c.node;
+          const a = flat(JSON.parse(sig), '', {}), b2 = flat(JSON.parse(c.sig), '', {});
+          // the minute is in every card's signature (its ages are shown to the minute): that one is meant
+          const ks = Object.keys(Object.assign({}, a, b2)).filter(k => a[k] !== b2[k] && k !== '.2');
+          if (ks.length) { swaps++; why.push(ks.slice(0, 6).map(k => k + ' ' + a[k] + ' -> ' + b2[k]).join(', ')); }
+          sig = c.sig;
+        }
+      }
+      return {swaps, why, there: !!first && document.body.contains(node)};
+    }, cfg.sofa);
+    ok(steady.there && steady.swaps === 0, W + 'the Sofa card was drawn again ' + steady.swaps + ' times in 6 s with nothing changed: ' + steady.why.join(' | '));
     const card = await p.evaluate(ids => ids.map(id => {
       const c = document.querySelector('#overview-custom .esp-dev[data-esp="' + id + '"]');
       if (!c) return null;
@@ -46,12 +74,15 @@ setTimeout(() => { out.bad.push('the page script took over 5 minutes'); console.
     ok(bed && bed.ranges === 2 && !bed.color && (bed.keys || []).indexOf('White') < 0, W + 'the BLE lamp\'s card: ' + JSON.stringify(bed));
     ok(!sofa.over && !bed.over, W + 'something sticks out of a card');
     for (const [name, id] of [['light-card', cfg.sofa], ['ble-lamp-card', cfg.bed]]) {
-      const el = await p.$('#overview-custom .esp-dev[data-esp="' + id + '"]');
-      if (el) { await el.scrollIntoViewIfNeeded(); await el.screenshot({path: cfg.shots + '/' + vw[2] + '-' + name + '.png'}); }
+      // a locator, found again for each step (a card drawn again in between is not an error of the page)
+      const loc = p.locator('#overview-custom .esp-dev[data-esp="' + id + '"]');
+      if (ok(await loc.count() === 1, W + 'no card for ' + name)) {
+        await loc.scrollIntoViewIfNeeded(); await loc.screenshot({path: cfg.shots + '/' + vw[2] + '-' + name + '.png'});
+      }
     }
     if (vw[2] === 'desktop') {
       // the brightness slider sends set:brightness=<n>
-      const sl = await p.$('#overview-custom .esp-dev[data-esp="' + cfg.sofa + '"] .esp-light-row:not(.esp-light-ct) input[type=range]');
+      const sl = p.locator('#overview-custom .esp-dev[data-esp="' + cfg.sofa + '"] .esp-light-row:not(.esp-light-ct) input[type=range]');
       await sl.evaluate(r => { r.value = 35; r.dispatchEvent(new Event('change')); });
       await wait(400);
       const pin = await p.$('#zmodal .btn.primary, #pinbox button');
@@ -67,4 +98,4 @@ setTimeout(() => { out.bad.push('the page script took over 5 minutes'); console.
   }
   await b.close();
   console.log(JSON.stringify(out));
-})().catch(e => { out.bad.push('the script: ' + String(e).slice(0, 400)); console.log(JSON.stringify(out)); });
+})().catch(e => { out.bad.push('the script: ' + String(e).slice(0, 400)); console.log(JSON.stringify(out)); process.exit(0); });
