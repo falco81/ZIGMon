@@ -5,7 +5,7 @@ toggle inside their settings card).
 
 Against esp32/tests/webmock.py, on the generic board ("app") and the SLZB-06Mg26U ("slzb-max"), on a desktop and a
 phone, for every module page (Yeelock, Status LED, BLE sensors, BLE presence, Board button, Gateway health, Infrared,
-433 MHz, Light remotes, EFR32 radio (the SLZB), GPIO, I2C sensors, 1-Wire, Local rules, the Wi-Fi sniffer, and any
+433 MHz, Light remotes, EFR32 radio (the SLZB), GPIO, I2C sensors, 1-Wire, Local rules, the Wi-Fi sniffer, the Bluetooth remote, and any
 module the gateway lists; a page missing from the list fails):
 
   * exactly one switch bar, the page's first card, with the same parts (icon, "<Module> is on/off", one line, the

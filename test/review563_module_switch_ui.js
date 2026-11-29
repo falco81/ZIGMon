@@ -14,7 +14,7 @@ const OWN = ['ir', 'rf433', 'lightremote', 'gpio', 'i2c', 'onewire', 'localrules
 // every module page there is, on both boards (the EFR32 radio on the SLZB only); the Wi-Fi sniffer switches by
 // /m/wifisniff/enabled (its page draws all of its settings, but the switch is the Wi-Fi mode's: not with them)
 const PAGES = ['yeelock', 'led', 'blesense', 'blepresence', 'button', 'health', 'ir', 'rf433', 'lightremote', 'gpio', 'i2c',
-  'onewire', 'localrules', 'wifisniff'];
+  'onewire', 'localrules', 'wifisniff', 'blehid'];
 
 async function api(port, path, body) {
   const r = await fetch('http://127.0.0.1:' + port + '/api' + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
