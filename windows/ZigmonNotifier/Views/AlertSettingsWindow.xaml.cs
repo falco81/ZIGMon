@@ -25,9 +25,9 @@ public partial class AlertSettingsWindow : Window
         Closed += (_, _) =>
         {
             if (_testing) Sounds.Stop();
-            _app.StatusChanged -= FillSms;
+            _app.StatusChanged -= FillShared;
         };
-        _app.StatusChanged += FillSms;
+        _app.StatusChanged += FillShared;
         Build();
         Fill();
     }
@@ -138,6 +138,16 @@ public partial class AlertSettingsWindow : Window
         FillSms();
     }
 
+    /// <summary>(1.4.3) The switches the tray menu and Settings also have, when one of them changed them.</summary>
+    private void FillShared()
+    {
+        SoundOn.IsChecked = S.Sound;
+        SoundPanel.IsEnabled = S.Sound;
+        SoundPanel.Opacity = S.Sound ? 1 : 0.5;
+        FrontOn.IsChecked = S.BringToFront;
+        FillSms();
+    }
+
     /// <summary>(1.4.0) The SMS switches, and what ZIGMon allows this computer.</summary>
     private void FillSms()
     {
@@ -205,9 +215,7 @@ public partial class AlertSettingsWindow : Window
 
     private void OnSoundOn(object sender, RoutedEventArgs e)
     {
-        S.Sound = SoundOn.IsChecked == true;
-        _app.Save();
-        if (!S.Sound) Sounds.Stop();
+        _app.SetSoundOn(SoundOn.IsChecked == true, preview: false); // (1.4.3) the tray menu and Settings follow
         Fill();
     }
 
@@ -291,8 +299,7 @@ public partial class AlertSettingsWindow : Window
 
     private void OnFront(object sender, RoutedEventArgs e)
     {
-        S.BringToFront = FrontOn.IsChecked == true;
-        _app.Save();
+        _app.SetBringToFront(FrontOn.IsChecked == true);
         FillSms();
     }
 

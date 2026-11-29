@@ -193,6 +193,14 @@
                         <TextBlock Text="Alert settings…" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
+                <!-- (1.4.3) the one place for every setting, the tray icon's clicks among them -->
+                <Button x:Name="SettingsRow" Style="{StaticResource MenuRow}" Click="OnSettings"
+                        ToolTip="What the tray icon's clicks do, sound, start with Windows, updates, window positions">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE115;" />
+                        <TextBlock Text="Settings…" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
                 <ToggleButton x:Name="StartToggle" Style="{StaticResource MenuToggle}" Click="OnStart">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE7F4;" />
