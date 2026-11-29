@@ -7,10 +7,10 @@
   {
    "file": "ZigmonGateway-1.3.0-esp32s3.bin",
    "size": 2800560,
-   "sha256": "20c7e2425af19b1d0a2f952f3aa2ee02877f726381f93ecdf8efd4e5cecbc1cb",
+   "sha256": "4a7a55a83024b8f20c96705db2c7366d27e5f9284bd4660b9f7734377cb02336",
    "chip": "esp32s3",
    "board": "generic",
-   "build": 1795978691,
+   "build": 1795981846,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -29,10 +29,10 @@
   {
    "file": "ZigmonGateway-1.3.0-esp32s3-slzb-06mg26u.bin",
    "size": 2991072,
-   "sha256": "5558703d6a5214b01d9be854995bdb9763288623bdac2f31d31e7a05a6379c0c",
+   "sha256": "6ac7ae3e6a8d0748f91e8873d25e3c0d16a1e262a7f887bbd5146e5a9a481c20",
    "chip": "esp32s3",
    "board": "slzb-06mg26u",
-   "build": 1795978927,
+   "build": 1795982206,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -49,7 +49,7 @@
    "factory": {
     "file": "ZigmonGateway-1.3.0-esp32s3-slzb-06mg26u-factory.bin",
     "size": 3056608,
-    "sha256": "3c03e4eced4dbdea707ab3bc6a0c59b1cbdea327af304bcc9633e791790e18e3",
+    "sha256": "456a9492d313df6b8cf2a85e3c80115c0a3135dc4acd261824ff7f5dd5f109db",
     "offset": 0
    }
   }
@@ -63,13 +63,13 @@
    "version": "1.0.2",
    "size": 85268,
    "sha256": "405bf29926238b4a5de2c2d7388a2ef5971820f3ef99d2658c8f54c0daed6780",
-   "sources_sha256": "aa23e139f48d76d30d6459308065d54e5840bd76451487fd256b9c42b95d36e0"
+   "sources_sha256": "e66f1812d79483db852193c455278f0843bd8d81a2db2349d93ed837365924c0"
   }
  ],
  "source": {
   "file": "ZigmonGateway-1.3.0.zip",
   "size": 1192432,
-  "sha256": "6aebbca254249311886041a3589edecac2e95ddb4b6d4579e68c55833efeb94d",
+  "sha256": "d00da35ae3d89db053a0537178790a1a1a976d7476d2eee828990d3b11f68573",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {
@@ -85,5 +85,5 @@
   }
  },
  "sources_sha256": "52f66ddf7ebc76612a49864f72e2e76689d4e8634cbcc3a5d03b2e49931993bd",
- "built_at": 1795979083
+ "built_at": 1795982395
 }
