@@ -17,6 +17,7 @@
 #include "core_mem.h"
 #include "core_sys.h"
 #include "core_util.h"
+#include "efr_router.h"
 #define EFR32_FW_WANT_DATA
 #include "efr32_fw.h"
 
@@ -514,6 +515,241 @@ efr::Firmware probeSpinel(uint8_t* rx, size_t cap) {
   return efr::FW_SPINEL;
 }
 
+// ---- (radio modes) the Zigbee router image's console (efr_router.h) ------------------------------------------------------------
+// The task alone talks to it (one command at a time, each answer bounded in size and time); the web page asks for a job
+// (routerRequest) and reads the last results (routerJson). Everything lives in PSRAM (allocated at the first use).
+struct RouterState {
+  bool cli;                       // the console answered (else the router is only assumed to run)
+  efr::RtInfo info;
+  efr::RtChild child[efr::RT_CHILD_MAX];
+  int8_t nChild, childUsed, childSize;
+  efr::RtNeighbor neigh[efr::RT_NEIGHBOR_MAX];
+  int8_t nNeigh, neighUsed, neighSize;
+  efr::RtCounter cnt[efr::RT_COUNTER_MAX];
+  int8_t nCnt;
+  uint32_t refreshedAt, refreshedMono;
+  uint8_t job;                    // RT_* waiting (RT_NONE: none)
+  bool busy;                      // a job runs
+  char line[efr::RT_LINE_MAX + 1];   // the console box's line
+  char console[2048];             // its answer (shown to the admin on the page only, never logged)
+  char consoleLine[efr::RT_LINE_MAX + 1];
+  uint32_t consoleAt;
+  char action[16];                // the last action and how it went
+  bool actionOk;
+  char actionMsg[96];
+  uint32_t actionAt;
+  char events[8][96];             // what the image printed of its own (its debug lines: "Join network complete: 0x00")
+  uint8_t evHead, evCount;
+  char evPart[96];
+  uint8_t evPartN;
+};
+RouterState* g_rt = nullptr;
+const uint32_t RT_REFRESH_MIN_MS = 15000;   // a refresh at most this often (the page asks every 45 s while it is open)
+uint32_t g_rtLastMs = 0;
+
+RouterState* routerState() {   // under the lock
+  if (!g_rt) g_rt = (RouterState*)bigAlloc(sizeof(RouterState));   // zeroed
+  return g_rt;
+}
+
+void routerEventByte(RouterState* r, char c) {   // under the lock
+  if (c == '\n') {
+    if (r->evPartN) {
+      r->evPart[r->evPartN] = 0;
+      copyStr(r->events[r->evHead], sizeof r->events[0], r->evPart);
+      r->evHead = (uint8_t)((r->evHead + 1) % 8);
+      if (r->evCount < 8) r->evCount++;
+    }
+    r->evPartN = 0;
+  } else if (r->evPartN < sizeof r->evPart - 1) {
+    r->evPart[r->evPartN++] = c;
+  }
+}
+
+// What the image printed between commands: into the events (printable text only)
+void routerDrain(uint32_t waitMs) {
+  uint8_t b[128];
+  int n = uartRead(b, sizeof b, waitMs);
+  if (n <= 0) return;
+  char t[130];
+  size_t k = efr::cliText(b, (size_t)n, t, sizeof t);
+  Lock l;
+  RouterState* r = routerState();
+  if (!r) return;
+  for (size_t i = 0; i < k; i++) routerEventByte(r, t[i]);
+}
+
+// One command, its answer (printable text, NUL-terminated) into out: until the prompt and a short quiet, at most maxMs and
+// cap bytes. Its length (0: nothing answered).
+size_t routerCmd(const char* line, char* out, size_t cap, uint32_t maxMs) {
+  if (!cap) return 0;
+  out[0] = 0;
+  routerDrain(0);   // what came before is the image's own
+  uartWrite((const uint8_t*)line, strlen(line));
+  uartWrite((const uint8_t*)"\r\n", 2);
+  size_t k = 0;
+  uint8_t b[256];
+  uint32_t t0 = (uint32_t)millis(), lastByte = t0;
+  while ((uint32_t)millis() - t0 < maxMs && k + 1 < cap) {
+    int n = uartRead(b, sizeof b, 20);
+    uint32_t now = (uint32_t)millis();
+    if (n > 0) {
+      k += efr::cliText(b, (size_t)n, out + k, cap - k);
+      lastByte = now;
+    } else if (efr::answerDone(out, k) && now - lastByte >= 80) {
+      break;
+    }
+  }
+  return k;
+}
+
+// The console's first answer: the router image is there (its stack version into stack). Asked after a reset; it starts within
+// a second or two (the Zigbee stack and NVM3 first), so twice.
+bool probeRouter(uint8_t* rx, size_t cap, char* stack, size_t scap) {
+  if (!uartOpen(BOOT_BAUD)) return false;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    delay(attempt ? 1200 : 900);
+    size_t n = listen115((const uint8_t*)efr::RT_PROBE, strlen(efr::RT_PROBE), rx, cap, 700);
+    if (efr::routerAnswer(rx, n, stack, scap)) return true;
+  }
+  return false;
+}
+
+void routerAction(const char* what, bool ok, const char* msg) {
+  Lock l;
+  RouterState* r = routerState();
+  if (!r) return;
+  copyStr(r->action, sizeof r->action, what);
+  r->actionOk = ok;
+  copyStr(r->actionMsg, sizeof r->actionMsg, msg);
+  r->actionAt = clockSet() ? nowUnix() : 0;
+}
+
+// the first line of an answer that says something (for the action's result)
+void firstLine(const char* t, char* out, size_t cap) {
+  while (*t == '\n' || *t == ' ') t++;
+  size_t n = strcspn(t, "\n");
+  if (n >= 2 && !strncmp(t + n - 2, "> ", 2)) n -= 2;
+  if (n >= cap) n = cap - 1;
+  memcpy(out, t, n);
+  out[n] = 0;
+}
+
+void routerRefresh(char* t, size_t cap) {
+  efr::RtInfo info;
+  efr::RtChild* ch = (efr::RtChild*)bigAlloc(sizeof(efr::RtChild) * efr::RT_CHILD_MAX);
+  efr::RtNeighbor* nb = (efr::RtNeighbor*)bigAlloc(sizeof(efr::RtNeighbor) * efr::RT_NEIGHBOR_MAX);
+  efr::RtCounter* cn = (efr::RtCounter*)bigAlloc(sizeof(efr::RtCounter) * efr::RT_COUNTER_MAX);
+  if (!ch || !cn || !nb) { bigFree(ch); bigFree(cn); bigFree(nb); return; }
+  routerCmd(efr::RT_CMD_INFO, t, cap, 2500);
+  bool haveInfo = efr::parseRouterInfo(t, &info);
+  int cu = -1, cs = -1, nu = -1, ns = -1;
+  routerCmd(efr::RT_CMD_CHILDREN, t, cap, 3000);
+  int nc = efr::parseChildren(t, ch, efr::RT_CHILD_MAX, &cu, &cs);
+  routerCmd(efr::RT_CMD_NEIGHBORS, t, cap, 2500);
+  int nn = efr::parseNeighbors(t, nb, efr::RT_NEIGHBOR_MAX, &nu, &ns);
+  routerCmd(efr::RT_CMD_COUNTERS, t, cap, 2500);
+  int nk = efr::parseCounters(t, cn, efr::RT_COUNTER_MAX);
+  {
+    Lock l;
+    RouterState* r = routerState();
+    if (r) {
+      if (haveInfo) r->info = info;
+      r->cli = r->cli || haveInfo;
+      r->nChild = (int8_t)(nc < 0 ? -1 : nc);
+      if (nc > 0) memcpy(r->child, ch, sizeof(efr::RtChild) * (size_t)nc);
+      r->childUsed = (int8_t)cu;
+      r->childSize = (int8_t)(cs > 127 ? 127 : cs);
+      r->nNeigh = (int8_t)(nn < 0 ? -1 : nn);
+      if (nn > 0) memcpy(r->neigh, nb, sizeof(efr::RtNeighbor) * (size_t)nn);
+      r->neighUsed = (int8_t)nu;
+      r->neighSize = (int8_t)ns;
+      r->nCnt = (int8_t)nk;
+      if (nk > 0) memcpy(r->cnt, cn, sizeof(efr::RtCounter) * (size_t)nk);
+      r->refreshedAt = clockSet() ? nowUnix() : 0;
+      r->refreshedMono = monoS();
+    }
+  }
+  bigFree(ch);
+  bigFree(cn);
+  bigFree(nb);
+  if (haveInfo) {
+    Lock l;
+    if (info.stack[0]) snprintf(g_st.detail, sizeof g_st.detail, "EmberZNet %s", info.stack);
+  }
+}
+
+// The S_ROUTER state's work: a job asked by the page, the periodic refresh, else what the image prints of its own.
+void serviceRouter() {
+  uint8_t job;
+  bool cli;
+  char line[efr::RT_LINE_MAX + 1] = {0};
+  {
+    Lock l;
+    RouterState* r = routerState();
+    if (!r || !r->cli || !g_uartOpen) { job = efr32::RT_NONE; cli = false; }
+    else {
+      cli = true;
+      job = r->job;
+      r->job = efr32::RT_NONE;
+      if (job != efr32::RT_NONE) r->busy = true;
+      if (job == efr32::RT_CONSOLE) copyStr(line, sizeof line, r->line);
+    }
+  }
+  if (!cli) { vTaskDelay(pdMS_TO_TICKS(100)); return; }
+  if (job == efr32::RT_NONE) { routerDrain(50); return; }
+  char* t = (char*)bigAlloc(efr::RT_ANSWER_MAX);
+  if (!t) {
+    routerAction("refresh", false, "no memory for the answer");
+    Lock l;
+    if (g_rt) g_rt->busy = false;
+    return;
+  }
+  char msg[96] = {0};
+  switch (job) {
+    case efr32::RT_JOIN:
+      routerCmd(efr::RT_CMD_JOIN, t, efr::RT_ANSWER_MAX, 2500);
+      firstLine(t, msg, sizeof msg);
+      routerAction("join", t[0] != 0, msg[0] ? msg : "no answer");
+      LOGI(TAG, "router: network steering started (%s)", msg[0] ? msg : "no answer");
+      break;
+    case efr32::RT_LEAVE:
+      routerCmd(efr::RT_CMD_LEAVE, t, efr::RT_ANSWER_MAX, 2500);
+      firstLine(t, msg, sizeof msg);
+      routerAction("leave", t[0] != 0, msg[0] ? msg : "no answer");
+      LOGW(TAG, "router: asked to leave its Zigbee network (%s)", msg[0] ? msg : "no answer");
+      break;
+    case efr32::RT_IDENTIFY:
+      routerCmd(efr::RT_CMD_IDENTIFY, t, efr::RT_ANSWER_MAX, 2500);
+      firstLine(t, msg, sizeof msg);
+      routerAction("identify", t[0] != 0, msg[0] ? msg : "no answer");
+      break;
+    case efr32::RT_CONSOLE: {
+      routerCmd(line, t, efr::RT_ANSWER_MAX, 4000);
+      // never into the log: the answer may hold keys ("keys print"); only that a line was sent
+      LOGI(TAG, "router: a console line sent from the web UI (%u characters)", (unsigned)strlen(line));
+      Lock l;
+      RouterState* r = routerState();
+      if (r) {
+        copyStr(r->console, sizeof r->console, t);
+        copyStr(r->consoleLine, sizeof r->consoleLine, line);
+        r->consoleAt = clockSet() ? nowUnix() : 0;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  if (job != efr32::RT_CONSOLE) {   // a refresh after every action (the state it changed), at most every RT_REFRESH_MIN_MS by itself
+    if (job != efr32::RT_REFRESH) delay(300);
+    routerRefresh(t, efr::RT_ANSWER_MAX);
+    g_rtLastMs = (uint32_t)millis();
+  }
+  bigFree(t);
+  Lock l;
+  if (g_rt) g_rt->busy = false;
+}
+
 void doBootAs(int mode, uint32_t pingMs) {
   BootFlag bf;
   setState(S_STARTING);
@@ -531,17 +767,27 @@ void doBootAs(int mode, uint32_t pingMs) {
   }
   uint8_t* rx = (uint8_t*)malloc(1024);
   efr::Firmware fw = efr::FW_NONE;
-  bool cli = false;
+  bool cli = false, routerCli = false;
+  char stack[40] = {0};
   resetInto(false);
-  // a coordinator or an RCP is asked first, at its own speed (no pin discovery: that is ZIGMon radio's)
+  // a coordinator or an RCP is asked first, at its own speed (no pin discovery: that is ZIGMon radio's); the router its
+  // console: a real command ("version") - an empty line gets no answer from a CLI without echo
   if (rx && mode == efr::MODE_ZIGBEE_NCP) {
     delay(400);   // the NCP's start
     fw = probeAsh(rx, 1024);
   } else if (rx && mode == efr::MODE_THREAD_RCP) {
     delay(300);
     fw = probeSpinel(rx, 1024);
+  } else if (rx && mode == efr::MODE_ZIGBEE_ROUTER) {
+    routerCli = cli = probeRouter(rx, 1024, stack, sizeof stack);
+    if (routerCli) {
+      fw = efr::FW_OTHER;   // a text console: not ZIGMon radio, an NCP or an RCP
+      Lock l;
+      if (stack[0]) snprintf(g_st.detail, sizeof g_st.detail, "EmberZNet %s", stack);
+      else copyStr(g_st.detail, sizeof g_st.detail, "its console answers");
+    }
   }
-  if (fw != mi.expect || mi.expect == efr::FW_UNKNOWN) {
+  if (!routerCli && (fw != mi.expect || mi.expect == efr::FW_UNKNOWN)) {
     fw = efr::FW_NONE;
     if (mode == efr::MODE_ZIGBEE_NCP || mode == efr::MODE_THREAD_RCP) resetInto(false);
     delay(15);
@@ -597,11 +843,28 @@ void doBootAs(int mode, uint32_t pingMs) {
     LOGI(TAG, "%s runs: the bridge is %s", mi.label, efr32bridge::listening() ? "up" : "down");
     return;
   }
+  {
+    Lock l;   // (radio modes) the router's console: talked to in S_ROUTER (serviceRouter) when it answered
+    RouterState* r = routerState();
+    if (r) {
+      r->cli = routerCli;
+      r->job = routerCli ? (uint8_t)efr32::RT_REFRESH : (uint8_t)efr32::RT_NONE;
+      r->busy = false;
+      if (!routerCli) r->info.have = false;
+    }
+  }
+  if (routerCli && (d.state == efr::MS_RUNNING || d.state == efr::MS_ASSUMED)) {   // the UART stays open at 115200
+    g_rtLastMs = 0;
+    setState(S_ROUTER);
+    note("the Zigbee router answers on its console%s%s", stack[0] ? ": EmberZNet " : "", stack);
+    LOGI(TAG, "radio mode %s: its console answers (%s)", mi.id, stack[0] ? stack : "no version");
+    return;
+  }
   uartClose();
   if (d.state == efr::MS_RUNNING || d.state == efr::MS_ASSUMED) {   // the router: on its own
     setState(S_ROUTER);
     note(d.state == efr::MS_RUNNING ? "the Zigbee router image runs (its console answered)"
-                                    : "unknown: the Zigbee router assumed running (it says nothing over the UART)");
+                                    : "the Zigbee router assumed running: its console did not answer");
     LOGI(TAG, "radio mode %s: %s", mi.id, efr::modeStateName(d.state));
     return;
   }
@@ -848,7 +1111,10 @@ void doInstall() {
   if (data) bigFree(data);
   char msg[200];
   snprintf(msg, sizeof msg, "%s", o.msg);
-  if (o.ok && next.kind != efr::GBL_ZIGMON)
+  if (o.ok && next.kind != efr::GBL_ZIGMON && toMode > efr::MODE_ZIGMON)   // (radio modes) what the mode says, not "nothing answers"
+    snprintf(msg + strlen(msg), sizeof msg - strlen(msg), "; %s %s", efr::modeInfo(toMode).label,
+             g_st.modeState == efr::MS_ASSUMED ? "assumed running (its console did not answer)" : "answers");
+  else if (o.ok && next.kind != efr::GBL_ZIGMON)
     snprintf(msg + strlen(msg), sizeof msg - strlen(msg), "; now: %s", efr::firmwareLabel(g_st.firmware));
   Lock l;
   g_st.switchTo = g_st.switchFrom = -1;
@@ -970,6 +1236,7 @@ void taskMain(void*) {
       g_st.radioResets++;
     } else if (s == S_READY) serviceReady();
     else if (s == S_BRIDGE) efr32bridge::service(10);
+    else if (s == S_ROUTER) serviceRouter();   // (radio modes) the router's console: one job at a time
     else vTaskDelay(pdMS_TO_TICKS(100));
   }
   efr32bridge::close();
@@ -1204,6 +1471,125 @@ bool resetRadio(String& err) {
   if (g_st.state == S_FLASHING || g_imgPending) { err = "an install is running"; return false; }
   g_resetReq = true;
   return true;
+}
+
+bool routerRequest(int job, const char* line, String& err) {
+  ensureMutex();
+  Lock l;
+  if (!g_run) { err = "the EFR32 radio module is off"; return false; }
+  if (g_mode != efr::MODE_ZIGBEE_ROUTER || g_st.state != S_ROUTER) { err = "the EFR32 does not run the Zigbee router"; return false; }
+  RouterState* r = routerState();
+  if (!r) { err = "no memory"; return false; }
+  if (!r->cli) { err = "the router's console does not answer: Check again (it restarts the radio)"; return false; }
+  if (job == RT_REFRESH && (r->busy || r->job || (g_rtLastMs && (uint32_t)millis() - g_rtLastMs < RT_REFRESH_MIN_MS))) return true;
+  if (r->busy || r->job) { err = "the router is still busy with the last request"; return false; }
+  if (job == RT_CONSOLE) {
+    const char* why = efr::consoleLineProblem(line);
+    if (why) { err = String("line: ") + why; return false; }
+    copyStr(r->line, sizeof r->line, line);
+  } else if (job < RT_REFRESH || job > RT_IDENTIFY) {
+    err = "an unknown router request";
+    return false;
+  }
+  r->job = (uint8_t)job;
+  return true;
+}
+
+void routerJson(JsonObject o) {
+  ensureMutex();
+  Lock l;
+  RouterState* r = g_rt;
+  bool here = g_mode == efr::MODE_ZIGBEE_ROUTER && g_st.state == S_ROUTER;
+  o["running"] = here;
+  o["console"] = here && r && r->cli;   // false: assumed running (no answer on the UART)
+  o["busy"] = r && (r->busy || r->job);
+  if (!r) return;
+  const efr::RtInfo& i = r->info;
+  if (here && i.have) {
+    JsonObject n = o["network"].to<JsonObject>();
+    n["state"] = efr::netStateName(i.netState);
+    if (i.eui[0]) n["eui64"] = i.eui;
+    char h[8];
+    bool joined = i.netState == 2 || i.netState == 3;
+    if (joined) {
+      snprintf(h, sizeof h, "0x%04X", i.nodeId);
+      n["node_id"] = h;
+      snprintf(h, sizeof h, "0x%04X", i.panId);
+      n["pan_id"] = h;
+      if (i.xpan[0]) n["ext_pan_id"] = i.xpan;
+      if (i.channel >= 0) n["channel"] = i.channel;
+      if (i.haveParent && i.parentId != 0xFFFF) {
+        snprintf(h, sizeof h, "0x%04X", i.parentId);
+        n["parent_id"] = h;
+        n["parent_rssi"] = i.parentRssi;
+      }
+    }
+    if (i.power >= -128 && i.channel >= 0) n["tx_power"] = i.power;
+    if (i.stack[0]) n["stack"] = i.stack;
+    if (i.nodeType >= 0) n["node_type"] = i.nodeType;
+    if (i.mfg[0]) n["manufacturer"] = i.mfg;
+  } else {
+    o["network"] = nullptr;
+  }
+  if (here && r->nChild >= 0) {
+    JsonObject c = o["children"].to<JsonObject>();
+    c["used"] = r->childUsed >= 0 ? r->childUsed : r->nChild;
+    if (r->childSize >= 0) c["size"] = r->childSize;
+    JsonArray a = c["list"].to<JsonArray>();
+    char h[8];
+    for (int k = 0; k < r->nChild; k++) {
+      JsonObject e = a.add<JsonObject>();
+      e["eui64"] = r->child[k].eui;
+      snprintf(h, sizeof h, "0x%04X", r->child[k].id);
+      e["node_id"] = h;
+      e["type"] = r->child[k].type;
+    }
+  }
+  if (here && r->nNeigh >= 0) {
+    JsonObject c = o["neighbors"].to<JsonObject>();
+    c["used"] = r->neighUsed >= 0 ? r->neighUsed : r->nNeigh;
+    if (r->neighSize >= 0) c["size"] = r->neighSize;
+    JsonArray a = c["list"].to<JsonArray>();
+    char h[8];
+    for (int k = 0; k < r->nNeigh; k++) {
+      JsonObject e = a.add<JsonObject>();
+      snprintf(h, sizeof h, "0x%04X", r->neigh[k].id);
+      e["node_id"] = h;
+      e["eui64"] = r->neigh[k].eui;
+      e["lqi"] = r->neigh[k].lqi;
+      e["in_cost"] = r->neigh[k].inCost;
+      e["out_cost"] = r->neigh[k].outCost;
+      e["age"] = r->neigh[k].age;
+    }
+  }
+  if (here && r->nCnt > 0) {
+    JsonArray a = o["counters"].to<JsonArray>();
+    for (int k = 0; k < r->nCnt; k++) {
+      JsonObject e = a.add<JsonObject>();
+      e["name"] = r->cnt[k].name;
+      e["value"] = r->cnt[k].value;
+    }
+  }
+  if (r->refreshedMono) {
+    o["refreshed_at"] = r->refreshedAt;
+    o["refreshed_ago"] = monoS() - r->refreshedMono;
+  }
+  if (r->action[0]) {
+    JsonObject a = o["last_action"].to<JsonObject>();
+    a["action"] = r->action;
+    a["ok"] = r->actionOk;
+    a["msg"] = r->actionMsg;
+    a["at"] = r->actionAt;
+  }
+  if (r->consoleLine[0]) {
+    JsonObject c = o["console_last"].to<JsonObject>();
+    c["line"] = r->consoleLine;
+    c["answer"] = r->console;
+    c["at"] = r->consoleAt;
+  }
+  JsonArray ev = o["events"].to<JsonArray>();
+  for (int k = 0; k < r->evCount; k++) ev.add(r->events[(r->evHead + 8 - r->evCount + k) % 8]);
+  o["confirm_leave"] = efr::RT_CONFIRM_LEAVE;
 }
 
 void runningVersion(char* out, size_t cap) {

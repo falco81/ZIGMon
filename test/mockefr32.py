@@ -580,20 +580,93 @@ class MockRcp:
 
 
 class MockRouter:
-    """An EmberZNet standalone router (SoC) at 115200: a CLI without echo; nothing of its own on the UART otherwise."""
+    """An EmberZNet standalone router (SoC) at 115200, as darkxst/silabs-firmware-builder's src/zigbee_router builds it: a CLI
+    WITHOUT local echo (SL_CLI_LOCAL_ECHO 0). An empty line runs nothing and gets no answer at all - not even the prompt, which
+    the CLI prints only after a command ran (platform/service/cli/src/sl_cli.c) - so the gateway's old probe ("\\r\\n") heard
+    nothing. A command's answer is in the formats of the SDK's printf strings (core-cli.c, stack-diagnostics.c, counters-cli.c,
+    network-steering-cli.c), then the prompt "> "."""
 
     name = 'zigbee_router'
     BAUD = 115200
     SW_FLOW = False
     EMBERZNET = '8.0.3.0'
+    EUI = '8C65A3FFFE0A1B2C'
+
+    def __init__(self, joined=True, children=2):
+        self.buf = b''
+        self.joined = joined
+        self.state = 2 if joined else 0
+        self.identify = 0
+        self.lines = []          # every command it ran (the tests look at them)
+        self.children = [('Sleepy ', 0x7A31 + i, '00124B00123456%02X' % i) for i in range(children)]
+        self.neighbors = [(0x0000, 255, 1, 1, 3, '8C65A3FFFE000001'), (0xB1C4, 212, 3, 5, 7, '00158D0001020304')]
+        self.counters = [('Mac Rx Bcast', 1203), ('Mac Tx Bcast', 77), ('Mac Rx Ucast', 9914), ('Mac Tx Ucast Success', 9871),
+                         ('APS Decrypt Failure', 0)]
 
     def boot(self):
         return b''
 
     def feed(self, data):
-        return b'\r\nzigbee_router> ' if (b'\r' in data or b'\n' in data) else b''
+        out = b''
+        for c in data:
+            ch = bytes([c])
+            if ch in (b'\r', b'\n'):
+                line, self.buf = self.buf.decode('latin-1').strip(), b''
+                if line:                       # an empty line: nothing at all
+                    self.lines.append(line)
+                    out += self.run(line).encode() + b'> '
+            elif len(self.buf) < 127:
+                self.buf += ch
+        return out
+
+    def run(self, line):
+        w = line.split()
+        if line == 'version':
+            return 'stack ver. [%s GA build 413]\r\n' % self.EMBERZNET
+        if line == 'info':
+            node = 0x4F21 if self.joined else 0xFFFE
+            pan = 0x1A62 if self.joined else 0
+            return ('MFG String: SMLIGHT\r\nAppBuilder MFG Code: 0x1002\r\nnode [(>)%s] chan [%d] pwr [3]\r\n'
+                    'panID [0x%04X] nodeID [0x%04X] xpan [0x(>)%s]\r\nparentID [0x%04X] parentRssi [%d]\r\n'
+                    'stack ver. [%s GA build 413]\r\nnodeType [0x%02X]\r\nSecurity level [05]\r\n'
+                    'network state [%02X] Buffer bytes: 3818 / 4096\r\nEp cnt: 1\r\n'
+                    'ep 1 [endpoint enabled, device enabled] nwk [0] profile [0x0104] devId [0x0100] ver [0x01]\r\n'
+                    '    in (server) cluster: 0x0000 (Basic)\r\n    in (server) cluster: 0x0003 (Identify)\r\n'
+                    'Nwk cnt: 1\r\nnwk 0 [Primary (pro)]\r\n  nodeType [0x02]\r\n  securityProfile [0x05]\r\n'
+                    % (self.EUI, 15 if self.joined else 11, pan, node, 'DD11223344556677' if self.joined else '0' * 16,
+                       0 if self.joined else 0xFFFF, -48 if self.joined else 0, self.EMBERZNET, 2 if self.joined else 0, self.state))
+        if line == 'plugin stack-diagnostics child-table':
+            rows = ''.join('%d: %s 0x%04X (>)%s 4 min         3 min 0x00000010 \r\n' % (i, t, n, e) for i, (t, n, e) in enumerate(self.children))
+            return '\r\n#  type    id     eui64               timeout         remaining         framecounter\r\n%s\r\n%d of 32 entries used.\r\n' % (rows, len(self.children))
+        if line == 'plugin stack-diagnostics neighbor-table':
+            nb = self.neighbors if self.joined else []
+            rows = ''.join('%d: 0x%04X %d  %d   %d    %d    0x00001234  (>)%s\r\n' % (i, n, q, a, b, g, e) for i, (n, q, a, b, g, e) in enumerate(nb))
+            return '\r\n#  id     lqi  in  out  age  framecounter eui\r\n%s\r\n%d of 26 entries used.\r\n' % (rows, len(nb))
+        if line == 'plugin counters simple-print':
+            return ''.join('%d) %s: %d\r\n' % (i, n, v) for i, (n, v) in enumerate(self.counters))
+        if line == 'plugin network-steering start 0':
+            if not self.joined:
+                self.state = 1
+            return 'NWK Steering: Start: 0x00\r\n'
+        if line == 'network leave':
+            self.joined, self.state = False, 0
+            self.children = []
+            return 'leave 0x00\r\n'
+        if w[:1] == ['write'] and w[1:6] == ['1', '0x0003', '0x0000', '1', '0x21']:
+            self.identify = 10
+            return 'Identify start: endpoint=1, time=10\r\nIdentify run: endpoint=1, time=10\r\n'
+        if line == 'bootloader info':
+            return 'Gecko Bootloader v2.05.03\n'
+        if line == 'keys print':
+            return 'NWK Key: 00112233445566778899AABBCCDDEEFF\r\n'   # made up; the gateway never logs this answer
+        return 'No command found\n'
 
     def tick(self, ms):
+        if self.state == 1:          # joining: done after a while; its end devices find it again
+            self.joined, self.state = True, 2
+            if not self.children:
+                self.children = [('Sleepy ', 0x7A31 + i, '00124B00123456%02X' % i) for i in range(2)]
+            return b'Join network complete: 0x00\r\n'
         return b''
 
 
@@ -666,11 +739,13 @@ def modes_selftest(binary):
           'the NCP answers EZSP version: protocol 16, EmberZNet 8.0.3.0 (%r)' % (dec,))
     print('mockefr32: the NCP, RCP and router personalities against the gateway\'s detection (%s --classify)' % os.path.basename(binary))
     p = subprocess.Popen([binary, '--classify'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    spinel_req = ash_rst = None
-    for _ in range(2):
+    spinel_req = ash_rst = router_probe = None
+    for _ in range(3):
         k, v = p.stdout.readline().decode().split()
         if k == 'SPINEL_REQ':
             spinel_req = bytes.fromhex(v)
+        elif k == 'ROUTER_PROBE':
+            router_probe = bytes.fromhex(v)
         else:
             ash_rst = bytes.fromhex(v)
     check(ash_rst == bytes.fromhex('1ac038bc7e'), 'the gateway sends the ASH reset of PROTOCOL.md 14.6')
@@ -679,17 +754,25 @@ def modes_selftest(binary):
     def ask(data):
         p.stdin.write((data.hex() + '\n').encode())
         p.stdin.flush()
-        return dict(kv.split('=', 1) for kv in p.stdout.readline().decode().strip().split(' ', 4))
+        return dict(kv.split('=', 1) for kv in p.stdout.readline().decode().strip().split(' ', 5))
 
     r = ask(MockNcp().feed(ash_rst))
     check(r['fw'] == 'ezsp' and r['ash_reset'] == '11', 'an NCP is detected (EZSP/ASH, reset code 0x0B): %r' % r)
     r = ask(MockRcp().boot() + MockRcp().feed(spinel_req))
     check(r['fw'] == 'spinel' and r['spinel'] == '1' and MockRcp.VERSION.startswith(r['version']) and '2.5.3.0' in r['version'],
           'an RCP is detected, its version read (OpenThread 2.5.3.0; the gateway keeps 63 characters): %r' % r)
-    r = ask(MockRouter().feed(b'\r\n'))
-    check(r['cli'] == '1' and r['fw'] == 'other', 'a router answers with its console: %r' % r)
+    # (radio modes) the router's CLI has no echo: an empty line (the old probe) gets nothing at all - it was only "assumed"
+    check(MockRouter().feed(b'\r\n') == b'', 'a router says nothing to an empty line (no echo, no prompt)')
+    rt = MockRouter()
+    r = ask(rt.feed(router_probe))
+    check(r['router'] == '1' and r['version'] == '8.0.3.0 GA build 413' and rt.lines == ['version'],
+          'the gateway asks the router "version": its console answers, the stack version read: %r' % r)
     r = ask(GeckoBootloader().feed(b'\r\n'))
-    check(r['fw'] == 'bootloader' and r['cli'] == '0', 'the bootloader is not taken for a router\'s console: %r' % r)
+    check(r['fw'] == 'bootloader' and r['cli'] == '0' and r['router'] == '0', 'the bootloader is not taken for a router\'s console: %r' % r)
+    r = ask(GeckoBootloader().feed(router_probe))
+    check(r['router'] == '0', 'nor its answer to the router probe: %r' % r)
+    r = ask(MockNcp().feed(router_probe))
+    check(r['router'] == '0', 'an NCP is no router: %r' % r)
     r = ask(MockEfr32().feed(ash_rst))
     check(r['fw'] in ('none', 'other') and r['spinel'] == '0' and r['ash_reset'] == '-1', 'ZIGMon radio says nothing to an ASH reset: %r' % r)
     r = ask(MockNcp().feed(spinel_req))

@@ -1049,6 +1049,20 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
 .ws-track { display: grid; grid-template-columns: 1fr 200px 110px auto; gap: 8px; align-items: center; }
 .ws-away { display: flex; align-items: center; gap: 6px; }
 .ws-away input { width: 70px; }
+.ws-trackadd { gap: 8px; flex-wrap: wrap; }
+.ws-pick-bar { flex-wrap: wrap; }
+.ws-pick-bar .ws-search { flex: 1 1 220px; }
+.ws-pick-bar select { width: auto; flex: 0 1 auto; }
+.ws-pick-main .mono { white-space: nowrap; }
+.ws-pick-why { margin: 0 0 12px; }
+.ws-pick-why svg { width: 15px; height: 15px; vertical-align: -3px; }
+.ws-pick-st { margin: 6px 0 10px; }
+.ws-pick { max-height: 52vh; overflow-y: auto; }
+.ws-pick .item.ws-pick-row { align-items: flex-start; }
+.ws-pick-main { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.ws-pick-main .t { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.ws-pick-main .warn-t { color: var(--warn); margin-top: 4px; }
+.ws-pick-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex: none; }
 @media (max-width: 600px) {
   .ws-track { grid-template-columns: 1fr 1fr; }
   .ws-table :is(th, td) { padding: 7px 8px; }
@@ -1071,3 +1085,26 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
 .hid-k:active:not(:disabled) { background: var(--line2); }
 .hid-text input { flex: 1; min-width: 0; }
 @media (max-width: 560px) { .hid-remote { grid-template-columns: minmax(0, 1fr); } .hid-pad { max-width: 200px; margin: 0 auto; } }
+
+/* (radio modes) the EFR32 page per mode: the header, the router's cards, the bridge, the grouped settings */
+.efr-mode-name { font-size: 20px; font-weight: 700; margin: 2px 0 6px; overflow-wrap: anywhere; }
+.efr-mode .kv { margin-bottom: 6px; }
+.efr-mode .kv dd, .efr-router .kv dd, .efr-bridge .kv dd { overflow-wrap: anywhere; }
+.efr-panel { display: flex; flex-direction: column; gap: 16px; }
+.efr-bridge .sub-h, .efr-router .sub-h, .efr-rt-tables .sub-h, .efr-fw .sub-h { margin: 16px 0 8px; }
+.efr-bridge .banner, .efr-router .banner { margin: 8px 0; }
+.efr-rt-list { display: flex; flex-direction: column; gap: 6px; }
+.efr-rt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.efr-rt-eui { overflow-wrap: anywhere; color: var(--dim); }
+.efr-rt-lqi { display: inline-block; width: 64px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.efr-rt-lqi i { display: block; height: 100%; background: var(--ok); }
+.efr-rt-cnt { font-size: 13.5px; }
+.efr-rt-ev, .efr-rt-ans { flex: none; min-height: 0; height: auto; width: 100%; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
+.efr-rt-console .efr-addr-row input { flex: 1 1 220px; min-width: 0; }
+.efr-set .efr-set-g + .efr-set-g { margin-top: 6px; }
+.efr-set .sub-h { margin: 14px 0 8px; }
+.efr-set-other { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
+.efr-set-other summary { cursor: pointer; color: var(--dim); font-size: 13.5px; }
+.efr-settings { display: flex; flex-direction: column; }
+.efr-fw-row { flex-wrap: wrap; }
+.efr-fw-row > div { flex: 1 1 220px; min-width: 0; }

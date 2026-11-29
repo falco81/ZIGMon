@@ -1,6 +1,8 @@
 // ZIGMon ESP32 Gateway - updates from GitHub: the portable rules (see core_ghlogic.h).
 #include "core_ghlogic.h"
 
+#include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -675,6 +677,138 @@ const char* radioInstallProblem(const RadioManifest& m, const char* target, cons
     case Offer::Invalid: break;
   }
   return "the version does not read";
+}
+
+
+// ---- (1.3.0) why an HTTPS GET failed ----------------------------------------------------------------------
+namespace {
+const char* mbedtlsWhat(int code) {
+  switch (code < 0 ? -code : code) {
+    case 0x7880: return "the server ended the TLS session";
+    case 0x7F00: return "out of memory";
+    case 0x7780: return "the server sent a fatal TLS alert";
+    case 0x7200: return "a TLS record did not read";
+    case 0x7100: return "a TLS record is too big";
+    case 0x0050: return "connection reset";
+    case 0x004C: return "receiving failed";
+    case 0x004E: return "sending failed";
+    case 0x6800: return "a TLS read timed out";
+  }
+  return nullptr;
+}
+const char* errnoWhat(int e) {
+  switch (e) {
+    case ECONNRESET: return "connection reset";
+    case ECONNABORTED: return "connection aborted";
+    case ETIMEDOUT: return "timed out";
+    case ENOTCONN: return "not connected";
+    case EHOSTUNREACH: return "host unreachable";
+    case ENETUNREACH: return "network unreachable";
+    case ENOMEM: return "out of memory";
+    case ENOBUFS: return "no network buffers";
+    case EPIPE: return "broken pipe";
+    case EAGAIN: return "would block";
+  }
+  return nullptr;
+}
+bool has(const char* s, const char* sub) { return s && sub && strstr(s, sub); }
+bool named(const char* s) { return s && *s && strcmp(s, "ESP_OK") != 0; }
+void cat(char* out, size_t cap, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
+void cat(char* out, size_t cap, const char* fmt, ...) {
+  size_t n = strlen(out);
+  if (n + 1 >= cap) return;
+  va_list a;
+  va_start(a, fmt);
+  vsnprintf(out + n, cap - n, fmt, a);
+  va_end(a);
+}
+// " (mbedTLS -0x7F00: out of memory; errno 104: connection reset; ESP_ERR_...)": what the client captured
+void details(const GetFailure& f, char* out, size_t cap, const char* name) {
+  bool open = false;
+  if (named(name)) {
+    cat(out, cap, " (%s", name);
+    open = true;
+  }
+  if (f.tlsCode) {
+    int c = f.tlsCode < 0 ? -f.tlsCode : f.tlsCode;
+    const char* w = mbedtlsWhat(c);
+    cat(out, cap, "%smbedTLS -0x%04X%s%s", open ? "; " : " (", c, w ? ": " : "", w ? w : "");
+    open = true;
+  }
+  if (f.sockErrno) {
+    const char* w = f.tlsCode ? nullptr : errnoWhat(f.sockErrno);   // the mbedTLS reason says it already
+    cat(out, cap, "%serrno %d%s%s", open ? "; " : " (", f.sockErrno, w ? ": " : "", w ? w : "");
+    open = true;
+  }
+  if (open) cat(out, cap, ")");
+}
+}  // namespace
+
+void getFailureText(const GetFailure& f, const char* host, unsigned timeoutS, char* out, size_t cap) {
+  if (!out || !cap) return;
+  out[0] = 0;
+  const char* h = host && *host ? host : "the server";
+  switch (f.stage) {
+    case GetStage::Status:
+      cat(out, cap, "HTTP %d%s", f.status,
+          f.status >= 300 && f.status < 400 ? " (a redirect: not followed)" : f.status == 404 ? " (not found)" : "");
+      return;
+    case GetStage::Connect:
+      if (f.oom) {
+        cat(out, cap, "no memory for the TLS session (mbedTLS -0x7F00): see `mem`");
+      } else {
+        cat(out, cap, "no connection to %s", h);
+        details(f, out, cap, named(f.lastName) ? f.lastName : f.retName);
+      }
+      break;
+    case GetStage::Headers:
+    case GetStage::Body: {
+      if (f.stage == GetStage::Body) cat(out, cap, "the connection to %s broke during the answer", h);
+      else cat(out, cap, "no answer from %s", h);
+      const char* name = f.lastName;
+      if (f.stage == GetStage::Headers && f.ret == -HTTP_EAGAIN && !f.tlsCode) {
+        cat(out, cap, ": nothing within %u s", timeoutS);
+        name = nullptr;
+      } else if (has(f.lastName, "TCP_CLOSED_FIN")) {
+        cat(out, cap, ": it closed the connection");
+        name = nullptr;
+      } else if (has(f.lastName, "CONNECTION_TIMEOUT")) {
+        cat(out, cap, ": nothing within %u s", timeoutS);
+        name = nullptr;
+      } else if (f.oom || f.tlsCode) {
+        cat(out, cap, ": TLS read failed");
+        name = nullptr;   // ESP_ERR_MBEDTLS_SSL_READ_FAILED says the same
+      } else if (f.sockErrno) {
+        cat(out, cap, ": the socket failed");
+      } else if (!named(f.lastName)) {
+        cat(out, cap, ": the read failed (ESP_FAIL, no cause given)");
+      }
+      details(f, out, cap, name);
+      break;
+    }
+  }
+  if (f.intFree)
+    cat(out, cap, "; RAM free %lu KB, block %lu KB", (unsigned long)(f.intFree / 1024), (unsigned long)(f.intLargest / 1024));
+}
+
+uint32_t getRetryMs(const GetFailure& f, int tries, bool oomRetried, bool* dropSessions) {
+  if (dropSessions) *dropSessions = false;
+  if (tries >= GET_ATTEMPTS) return 0;
+  if (f.oom) {
+    if (oomRetried) return 0;
+    if (dropSessions) *dropSessions = true;
+    return GET_OOM_RETRY_MS;
+  }
+  // one retry for a broken connection (an out-of-memory retry made before does not count)
+  int brokenTries = oomRetried ? tries - 1 : tries;
+  if (brokenTries >= 2) return 0;
+  switch (f.stage) {
+    case GetStage::Connect: return f.tlsFlags ? 0 : GET_RETRY_MS;   // a refused certificate stays refused
+    case GetStage::Headers:
+    case GetStage::Body: return GET_RETRY_MS;
+    case GetStage::Status: return f.status >= 500 && f.status <= 599 ? GET_RETRY_MS : 0;
+  }
+  return 0;
 }
 
 }  // namespace gh

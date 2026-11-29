@@ -63,6 +63,7 @@ struct Station {
   uint8_t bssid[6];          // associated with (all zero: none seen)
   int16_t rssi16;
   int8_t rssiLast;
+  uint8_t ch;                // the channel it was last heard on (0 unknown); in the padding before firstS
   uint32_t firstS, lastS;
   uint32_t frames, bytes;    // bytes: the frames' lengths on air (headers' length fields; no payload read)
   uint32_t framesAtTick;

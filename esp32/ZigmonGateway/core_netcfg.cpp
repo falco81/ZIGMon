@@ -551,7 +551,7 @@ const char* x509FlagsText(uint32_t flags, char* out, size_t cap) {
 }
 
 bool tlsOutOfMemory(int code, const char* name) {
-  if (code == MBEDTLS_ALLOC_FAILED) return true;
+  if (code == MBEDTLS_ALLOC_FAILED || code == -MBEDTLS_ALLOC_FAILED) return true;   // esp-tls keeps it positive
   if (!name) return false;
   return strstr(name, "SSL_SETUP_FAILED") || strstr(name, "NO_MEM") || strstr(name, "ALLOC");
 }

@@ -143,6 +143,14 @@ bool switchMode(int mode, uint8_t* data, size_t n, const char* source, String& e
 // The RESET line pulsed (the chip restarts in the application; the bridge stays, its buffer dropped). False when off.
 bool resetRadio(String& err);
 
+// (radio modes) The Zigbee router image's console (efr_router.h), driven by the task one command at a time: a job asked
+// (RT_CONSOLE with its line: one line of printable ASCII; its answer only in routerJson, never in the log) - false with err
+// when the router does not run, its console does not answer or a job is still running. A refresh asked more often than
+// every 15 s is a no-op. routerJson: what the last refresh read (network, children, neighbors, counters), the last action.
+enum RouterJob : uint8_t { RT_NONE = 0, RT_REFRESH, RT_JOIN, RT_LEAVE, RT_IDENTIFY, RT_CONSOLE };
+bool routerRequest(int job, const char* line, String& err);
+void routerJson(JsonObject o);
+
 // The ZIGMon radio version answering now ("" when another firmware or nothing runs)
 void runningVersion(char* out, size_t cap);
 // (1.3.0) N pings and their round trips (the link test), and the radio self-test: started here, the result in status()

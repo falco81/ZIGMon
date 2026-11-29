@@ -369,6 +369,9 @@
     let input;
     if (f.type === 'bool') {
       input = h('input', { type: 'checkbox', id, checked: !!value });
+      // readForm finds a field by its data-key: without it every switch of every form was left out of the save
+      input.dataset.key = f.key;
+      input.dataset.type = f.type;
       return h('label.field.switch', { for: id }, input, h('span', f.label), f.help && h('div.help', f.help));
     }
     if (f.type === 'select') {
@@ -1915,7 +1918,7 @@
     onewire: { all: true, draw: (ctx) => owView(ctx), refresh: live13Refresh, poll: 5000 },
     localrules: { all: true, draw: (ctx) => rulesView(ctx), refresh: live13Refresh, poll: 5000 },
     // (EFR32) its state, the firmware (install, restore Zigbee), the spectrum; the settings form below
-    efr32radio: { keys: [], page: efrPage, draw: efrDraw, refresh: efrRefresh, poll: 1500 },
+    efr32radio: { keys: [], page: efrPage, draw: efrDraw, refresh: efrRefresh, poll: 1500, settings: (page, ctx, fields) => efrSettings(page, ctx, fields) },
     // (1.3.0) the Wi-Fi sniffer: tabs of live tables patched in place by a timer of its own (wsPage); drawn off too
     // (its Settings tab, the tracked devices), but switched as most modules are: /m/wifisniff/enabled (enabled: true)
     wifisniff: { all: true, enabled: true, page: wsPage, draw: () => {}, refresh: () => {}, poll: 60000 },
@@ -4041,14 +4044,20 @@
       c.conn.hidden = x.connected;
     }
   }
+  // (radio modes) The page follows the chosen mode: a header (the mode, its state, the chip, the bootloader, the image) and the
+  // switch; then only what belongs to the mode - ZIGMon radio: its status, the link test and self-test, the spectrum; the Zigbee
+  // router: its network, children and neighbours, Join / Leave / Identify / Restart and the console; a coordinator or an RCP:
+  // its TCP bridge. The settings below are grouped by mode (the others' are kept, folded away).
   function efrPage(page, ctx) {
     ctx.efr = ctx.efr || {};
     ctx.efrUi = null;
     ctx.efrTop = h('div.efr-top-w');
     ctx.efrSpec = h('div.card.efr-spec');
-    add(page, [ctx.efrTop, section('2.4 GHz spectrum', h('span.dim.small.hide-phone', '2400 - 2483 MHz')), ctx.efrSpec]);
+    ctx.efrSpecSec = h('div.efr-spec-sec', { hidden: true }, section('2.4 GHz spectrum', h('span.dim.small.hide-phone', '2400 - 2483 MHz')), ctx.efrSpec);
+    add(page, [ctx.efrTop, ctx.efrSpecSec]);
     efrRefresh(ctx, true);
   }
+  const efrModeOf = (ctx) => (ctx.efr.md && ctx.efr.md.mode) || (ctx.efr.st && ctx.efr.st.mode) || 'zigmon';
   async function efrRefresh(ctx, force) {
     const [st, fw, md] = await Promise.all([api('/m/efr32radio/x/status').catch(() => null), api('/m/efr32radio/x/fw').catch(() => null),
       api('/m/efr32radio/x/mode').catch(() => null)]);
@@ -4056,12 +4065,22 @@
     ctx.efr.st = st;
     if (fw) ctx.efr.fw = fw;
     if (md) ctx.efr.md = md;
+    const mode = efrModeOf(ctx);
     const on = !!(ctx.d.settings || {}).spectrum;
-    if (on && st.state === 'ready') ctx.efr.sp = await api('/m/efr32radio/x/spectrum').catch(() => ctx.efr.sp);
+    if (mode === 'zigmon' && on && st.state === 'ready') ctx.efr.sp = await api('/m/efr32radio/x/spectrum').catch(() => ctx.efr.sp);
+    // the router: what its console said (read from memory: cheap); a fresh read of the router asked every 45 s while the page is open
+    if (mode === 'zigbee_router') {
+      const now = Date.now();
+      if (st.state === 'router' && (!ctx.efr.rtAsk || now - ctx.efr.rtAsk > 45000)) {
+        ctx.efr.rtAsk = now;
+        api('/m/efr32radio/x/router_refresh', {}).catch(() => null);
+      }
+      ctx.efr.rt = await api('/m/efr32radio/x/router').catch(() => ctx.efr.rt);
+    }
     if (ctx.token !== S.pageToken) return;
     // (1.3.0) the cards are built once; each poll patches their values in place (typing, selecting and copying go on)
     efrDraw(ctx);
-    if (force || (!interacting(ctx) && $('#sheet').hidden && !ctx.efr.busy)) efrDrawSpec(ctx);
+    if (mode === 'zigmon' && (force || (!interacting(ctx) && $('#sheet').hidden && !ctx.efr.busy))) efrDrawSpec(ctx);
   }
   // ---- live values: set only what changed, so a selection or a focused field is never replaced ----
   const setText = (el, t) => patch(el, t === undefined || t === null ? '' : String(t));
@@ -4075,15 +4094,32 @@
   function efrDraw(ctx) {
     const st = ctx.efr.st;
     if (!st || !ctx.efrTop) return;
+    const mode = efrModeOf(ctx);
     if (!ctx.efrUi) {
       const ui = ctx.efrUi = {};
       clear(ctx.efrTop);
-      add(ctx.efrTop, [efrModeCard(ctx, ui), h('div.grid.g2.efr-top', efrStatusCard(ctx, ui), efrDiagCard(ctx, ui)), efrFwCard(ctx, ui)]);
+      ui.pZig = h('div.grid.g2.efr-top', efrStatusCard(ctx, ui), efrDiagCard(ctx, ui));
+      ui.pRouter = h('div.efr-panel', { hidden: true }, efrRouterCards(ctx, ui));
+      ui.pBridge = h('div.efr-panel', { hidden: true }, efrBridgeCard(ctx, ui));
+      add(ctx.efrTop, [efrModeCard(ctx, ui), ui.pZig, ui.pRouter, ui.pBridge, efrFwCard(ctx, ui)]);
     }
+    const ui = ctx.efrUi;
+    // only what belongs to the mode
+    showEl(ui.pZig, mode === 'zigmon');
+    showEl(ui.pRouter, mode === 'zigbee_router');
+    showEl(ui.pBridge, mode === 'zigbee_ncp' || mode === 'thread_rcp');
+    showEl(ctx.efrSpecSec, mode === 'zigmon');
     efrPatchMode(ctx, ctx.efr.md);
-    efrPatchStatus(ctx, st);
-    efrPatchDiag(ctx, st);
+    if (mode === 'zigmon') {
+      efrPatchStatus(ctx, st);
+      efrPatchDiag(ctx, st);
+    } else if (mode === 'zigbee_router') {
+      efrPatchRouter(ctx, st, ctx.efr.md, ctx.efr.rt);
+    } else {
+      efrPatchBridge(ctx, ctx.efr.md);
+    }
     efrPatchFw(ctx, st, ctx.efr.fw);
+    efrDrawSettings(ctx);
   }
   function efrStatusCard(ctx, ui) {
     ui.badge = h('span.badge.plain');
@@ -4124,6 +4160,7 @@
   // ---- (radio modes, PROTOCOL.md 14.8) ZIGMon radio, a Zigbee coordinator / router, a Thread RCP; the TCP bridge -----
   const MODE_IMG = { builtin: 'built in', pinned: 'pinned image (GitHub, SHA-256 checked)', upload: 'upload its .gbl' };
   const MODE_SHORT = { zigmon: 'ZIGMon radio', zigbee_ncp: 'Coordinator', zigbee_router: 'Router', thread_rcp: 'Thread RCP' };
+  const MODE_NAME = { zigmon: 'ZIGMon radio', zigbee_ncp: 'the Zigbee coordinator', zigbee_router: 'the Zigbee router', thread_rcp: 'the Thread RCP' };
   function copyText(t, what) {
     const ok = () => toast(what + ' copied', 'ok');
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok, () => toast('Select it and copy it by hand', 'warn'));
@@ -4134,25 +4171,40 @@
     const port = b.port || ((md.modes || []).find((m) => m.id === md.mode) || {}).port || 6638;
     return 'tcp://' + location.hostname + ':' + port;
   }
+  // The running mode's image in words: what the last switch installed (its pin, or the uploaded file's name:
+  // "slzb06Mg26_zigbee_router_8.0.3.0_64children_115200.gbl" -> "EmberZNet router 8.0.3.0 (64children)"), else the mode's product.
+  function efrImageLabel(md) {
+    const cur = ((md && md.modes) || []).find((m) => m.id === md.mode) || {};
+    const im = (md && md.image) || {};
+    let product = im.product || cur.product || cur.label || '', version = im.version || '', variant = '';
+    const f = im.file || '';
+    const m = f.match(/_(\d+\.\d+\.\d+(?:\.\d+)?)((?:_[A-Za-z0-9-]+)*?)_(\d{5,7})\.gbl$/);
+    if (m) {
+      if (!version) version = m[1];
+      variant = m[2].split('_').filter((x) => x && !/^(sw|flow|hw|GitHub-[0-9a-f]+|gsdk|\d{4}\.\d+\.\d+)$/i.test(x)).join(' ');
+    }
+    if (!version && md && md.mode === 'zigbee_router' && md.detail && /EmberZNet ([\d.]+)/.test(md.detail)) version = RegExp.$1;
+    return product + (version ? ' ' + version : '') + (variant ? ' (' + variant + ')' : '');
+  }
+  // what the mode's state means, in words
+  function efrModeWords(md) {
+    const ms = md.mode_state, mode = md.mode;
+    if (mode === 'zigbee_router') {
+      if (ms === 'running') return 'runs · its console answers';
+      if (ms === 'assumed') return 'is assumed to run: its console did not answer (Check again restarts it and asks again)';
+    }
+    return ({ running: 'runs', assumed: 'is assumed to run', needs_image: 'is chosen, but ' + (md.firmware_label || 'another firmware') + ' runs: switch to install its image',
+      bootloader: 'is chosen; only the bootloader runs', no_answer: 'is chosen; the EFR32 does not answer', starting: 'is starting', off: 'is chosen; the EFR32 radio module is off' })[ms] || ms || '';
+  }
   function efrModeCard(ctx, ui) {
     ui.mBadge = h('span.badge.plain');
+    ui.mTitle = h('div.efr-mode-name');
     ui.mState = h('div.efr-note');
+    ui.mKv = liveKv([['runs', 'Runs'], ['image', 'Image'], ['chip', 'Chip'], ['bl', 'Bootloader']]);
     ui.mOff = h('div', { hidden: true });
-    add(ui.mOff, banner('info', 'info', h('b', 'BLE, the 2.4 GHz remotes and the spectrum are off in this mode. '),
-      'They are ZIGMon radio\'s; the ESP32\'s own BLE scan takes over for BLE sensors and presence.'));
-    // the bridge: the address, the client, the counters, Zigbee2MQTT's settings
-    ui.bAddr = h('code.efr-addr');
-    ui.bCopy = h('button', { onclick: () => copyText(ui.bAddr.textContent, 'The address') }, icon('copy'), 'Copy');
-    ui.bKv = liveKv([['client', 'Client'], ['allow', 'Allowed'], ['moved', 'Passed'], ['loss', 'Not passed'], ['conn', 'Connections'], ['flow', 'Flow control']]);
-    ui.bNobody = h('div', { hidden: true });
-    add(ui.bNobody, banner('warn', 'alert', h('b', 'Nobody is let in yet. '),
-      'Put your Zigbee2MQTT / ZHA (or border router) host\'s IP address into "Bridge: allowed clients" below (the module\'s settings) - the bridge refuses every connection until then.'));
-    ui.bSnip = h('pre.efr-snip');
-    ui.bSnipCopy = h('button', { onclick: () => copyText(ui.bSnip.textContent, 'The settings') }, icon('copy'), 'Copy');
-    ui.bSnipT = h('div.sub-h');
-    ui.bReset = h('button', { onclick: (e) => efrModePost(ctx, 'bridge_reset', {}, e.currentTarget, 'Resetting the radio') }, icon('power'), 'Reset radio');
-    ui.bridge = h('div', { hidden: true }, h('div.sub-h', 'TCP serial bridge'), h('div.efr-addr-row', ui.bAddr, ui.bCopy), ui.bNobody, ui.bKv.el,
-      ui.bSnipT, h('div.efr-snip-row', ui.bSnip, ui.bSnipCopy));
+    add(ui.mOff, banner('info', 'info', h('b', 'ZIGMon radio\'s features are off in this mode: '),
+      'BLE through the EFR32, the 2.4 GHz remotes and the spectrum. The ESP32\'s own BLE scan takes over for BLE sensors and presence; ',
+      h('i', 'Switch…'), ' to ZIGMon radio brings them back.'));
     ui.mLast = h('div');
     ui.mProg = h('div.fw-sending', { hidden: true });
     ui.mProgT = h('span');
@@ -4162,26 +4214,37 @@
     ui.tiles = h('div.efr-modes');
     ui.tileEls = {};
     ui.mCheck = h('button', { onclick: (e) => efrModePost(ctx, 'mode_check', {}, e.currentTarget, 'Looking at the signed release') }, icon('refresh'), 'Check pinned images');
-    return h('div.card.efr-mode', h('h2', icon('radio'), 'Radio mode', h('span.right', ui.mBadge)), ui.mState, ui.mOff, ui.mProg, ui.mLast, ui.bridge,
+    ui.mAgain = h('button', { onclick: (e) => efrPost(ctx, 'check', {}, e.currentTarget, 'Checking the EFR32 again') }, icon('refresh'), 'Check again');
+    return h('div.card.efr-mode', h('h2', icon('radio'), 'Radio mode', h('span.right', ui.mBadge)), ui.mTitle, ui.mState, ui.mKv.el, ui.mOff, ui.mProg, ui.mLast,
       h('div.sub-h', 'Switch'), ui.tiles,
       foot(h('div.help', 'A switch installs the mode\'s image over the Gecko bootloader (never written). A coordinator or RCP that does not answer as one afterwards is replaced by ZIGMon radio again.'),
-        h('div.row', ui.mCheck, ui.bReset)));
+        h('div.row', ui.mAgain, ui.mCheck)));
   }
   function efrPatchMode(ctx, md) {
     const ui = ctx.efrUi;
     if (!ui || !ui.mBadge) return;
     if (!md) { setText(ui.mState, 'Not available on this gateway firmware.'); return; }
-    const cur = (md.modes || []).find((m) => m.id === md.mode) || {};
     const ms = md.mode_state;
     const short = MODE_SHORT[md.mode] || md.mode;
-    const [k, w] = md.switch ? ['info', 'Switching'] : ms === 'running' ? ['ok', short] : ms === 'assumed' ? ['ok', short + ' (assumed)']
+    const [k, w] = md.switch ? ['info', 'Switching'] : ms === 'running' ? ['ok', short + ' · running'] : ms === 'assumed' ? ['warn', short + ' · assumed']
       : ms === 'off' ? ['plain', 'Module off'] : ms === 'starting' ? ['info', 'Starting'] : ['warn', short + ': not running'];
     ui.mBadge.className = 'badge ' + k;
     setText(ui.mBadge, w);
-    const stateWords = { running: 'runs', assumed: 'is assumed to run (a router says nothing over the UART)', needs_image: 'is chosen, but ' + (md.firmware_label || 'another firmware') + ' runs: switch to install its image',
-      bootloader: 'is chosen; only the bootloader runs', no_answer: 'is chosen; the EFR32 does not answer', starting: 'is starting', off: 'is chosen; the EFR32 radio module is off' };
-    setText(ui.mState, (md.label || '') + ' ' + (stateWords[ms] || ms || '') + (md.detail ? ' · ' + md.detail : ''));
+    setText(ui.mTitle, md.label || '');
+    const words = efrModeWords(md);
+    setText(ui.mState, words.charAt(0).toUpperCase() + words.slice(1) + (md.detail && md.mode !== 'zigbee_router' ? ' · ' + md.detail : ''));
+    const third = md.mode !== 'zigmon';
+    const st = ctx.efr.st || {};
+    ui.mKv.set('runs', !third ? (st.firmware_label || '') + (st.info && st.info.version ? ' ' + st.info.version : '')
+      : md.mode === 'zigbee_router' && ms === 'assumed' ? md.label + ', assumed (its console did not answer; a router says nothing of its own over the UART)'
+      : ms === 'running' ? md.label + (md.detail ? ' · ' + md.detail : '') : md.firmware_label || '');
+    ui.mKv.set('image', third ? efrImageLabel(md) : '');
+    ui.mKv.set('chip', md.chip || 'EFR32MG26');
+    ui.mKv.set('bl', md.bootloader || st.bootloader ? 'Gecko bootloader ' + (md.bootloader || st.bootloader) : '');
     showEl(ui.mOff, md.zigmon_features === false);
+    showEl(ui.mAgain, third);
+    ui.mAgain.disabled = !md.module_on || !!md.switch;
+    showEl(ui.mCheck, third);
     // a switch going on
     const sw = md.switch;
     showEl(ui.mProg, !!sw);
@@ -4198,30 +4261,6 @@
       if (gh.state && gh.state !== 'idle') add(ui.mLast, banner('info', 'download', h('b', 'GitHub: '), gh.state + (gh.progress ? ' ' + Math.round(gh.progress.received * 100 / (gh.progress.size || 1)) + ' %' : '')));
       else if (gh.error) add(ui.mLast, banner('crit', 'alert', h('b', 'Pinned image: '), gh.error, gh.error_at ? h('span.dim', ' · ' + ago(gh.error_at)) : null));
     }
-    // the bridge
-    const b = md.bridge || {};
-    showEl(ui.bridge, !!cur.bridge);
-    showEl(ui.bReset, !!cur.bridge);
-    ui.bReset.disabled = !md.module_on || !!sw;
-    if (cur.bridge) {
-      const url = efrBridgeUrl(md);
-      setText(ui.bAddr, url);
-      const st = b.stats || {};
-      showEl(ui.bNobody, !b.allow_count);
-      ui.bKv.set('client', !b.running ? 'the bridge does not run (the mode\'s firmware does not answer)' : b.client ? b.client.ip + ' since ' + (b.client.since ? fmtDT(b.client.since) : '?') : 'none connected' + (b.listening ? ' · listening' : ''));
-      ui.bKv.set('allow', b.allow_count ? b.allow + (b.eth_only ? ' · over Ethernet only' : '') : 'nobody (set the allowed clients below)');
-      ui.bKv.set('moved', bytes(st.to_client || 0) + ' to the client · ' + bytes(st.to_radio || 0) + ' to the radio');
-      ui.bKv.set('loss', (st.overflow ? st.overflow + ' bytes dropped (the client did not read)' : 'nothing dropped') + (st.flushed ? ' · ' + st.flushed + ' left for a client before' : '') + ' · buffer peak ' + bytes((b.ring || {}).peak || 0));
-      ui.bKv.set('conn', (st.accepted || 0) + ' accepted, ' + (st.handovers || 0) + ' taken over, ' + (st.refused || 0) + ' refused' + (b.last_refused ? ' (last: ' + b.last_refused.ip + ', ' + b.last_refused.why.replace('refused: ', '') + ')' : '') + (md.radio_resets ? ' · ' + md.radio_resets + ' radio resets' : ''));
-      ui.bKv.set('flow', cur.flow === 'software' ? 'XON/XOFF from the NCP (' + (st.xoffs || 0) + ' XOFF' + (st.xoff_timeouts ? ', ' + st.xoff_timeouts + ' timed out' : '') + ') · ' + cur.baud + ' baud' : 'none · ' + (cur.baud || '') + ' baud');
-      if (md.mode === 'thread_rcp') {
-        setText(ui.bSnipT, 'An OpenThread border router on a host (a pseudo-terminal for otbr-agent)');
-        setText(ui.bSnip, 'socat -d pty,raw,echo=0,link=/tmp/ttyEFR32 ' + url.replace('tcp://', 'tcp:') + '\notbr-agent -I wpan0 -B eth0 \'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=' + (cur.baud || 460800) + '\'');
-      } else {
-        setText(ui.bSnipT, 'Zigbee2MQTT (configuration.yaml)');
-        setText(ui.bSnip, 'serial:\n  port: ' + url + '\n  adapter: ember');
-      }
-    }
     // the tiles: one per mode, the current one marked, its image's source
     for (const m of md.modes || []) {
       let t = ui.tileEls[m.id];
@@ -4237,6 +4276,263 @@
       t.btn.disabled = !md.module_on || !!sw;
     }
   }
+  // ---- (radio modes) the coordinator's and the RCP's TCP bridge ----
+  function efrBridgeCard(ctx, ui) {
+    ui.bTitle = h('span');
+    ui.bBadge = h('span.badge.plain');
+    ui.bAddr = h('code.efr-addr');
+    ui.bCopy = h('button', { onclick: () => copyText(ui.bAddr.textContent, 'The address') }, icon('copy'), 'Copy');
+    ui.bKv = liveKv([['client', 'Client'], ['active', 'Last activity'], ['allow', 'Allowed'], ['moved', 'Passed'], ['loss', 'Not passed'],
+      ['conn', 'Connections'], ['flow', 'UART'], ['radio', 'The radio']]);
+    ui.bNobody = h('div', { hidden: true });
+    ui.bNobodyT = h('div');
+    add(ui.bNobody, banner('warn', 'alert', h('b', 'Nobody can connect yet: the allow-list is empty. '), ui.bNobodyT));
+    ui.bSnip = h('pre.efr-snip');
+    ui.bSnipCopy = h('button', { onclick: () => copyText(ui.bSnip.textContent, 'The settings') }, icon('copy'), 'Copy');
+    ui.bSnipT = h('div.sub-h');
+    ui.bHint = h('div.help');
+    ui.bReset = h('button', { onclick: async (e) => {
+      const btn = e.currentTarget;
+      if (!await confirmSheet('Restart the radio?', 'The EFR32\'s RESET line is pulsed: the radio restarts in a second or two. The bridge stays; its client sees the radio reset and reconnects (Zigbee2MQTT and ZHA do that by themselves).', 'Restart radio', 'primary')) return;
+      efrModePost(ctx, 'bridge_reset', {}, btn, 'Restarting the radio');
+    } }, icon('power'), 'Restart radio');
+    return h('div.card.efr-bridge', h('h2', icon('link'), ui.bTitle, h('span.right', ui.bBadge)),
+      h('div.efr-addr-row', ui.bAddr, ui.bCopy), ui.bNobody, ui.bKv.el, ui.bSnipT, h('div.efr-snip-row', ui.bSnip, ui.bSnipCopy), ui.bHint,
+      foot(h('div.help', 'The gateway never talks to the radio while a client is connected: it only passes the bytes (there is no console in this mode). Its address and the allowed clients are in the settings below.'),
+        h('div.row', ui.bReset)));
+  }
+  function efrPatchBridge(ctx, md) {
+    const ui = ctx.efrUi;
+    if (!md) return;
+    const cur = (md.modes || []).find((m) => m.id === md.mode) || {};
+    const b = md.bridge || {}, st = b.stats || {}, rcp = md.mode === 'thread_rcp';
+    setText(ui.bTitle, rcp ? 'Thread RCP bridge' : 'Zigbee coordinator bridge');
+    const [bk, bw] = !b.running ? ['warn', 'Not running'] : !b.allow_count ? ['warn', 'Nobody allowed'] : b.client ? ['ok', 'Client connected'] : ['info', 'Listening'];
+    ui.bBadge.className = 'badge ' + bk;
+    setText(ui.bBadge, bw);
+    const url = efrBridgeUrl(md);
+    setText(ui.bAddr, url);
+    showEl(ui.bNobody, !b.allow_count);
+    setText(ui.bNobodyT, 'The bridge refuses every connection until you put your ' + (rcp ? 'border router (otbr-agent) host' : 'Zigbee2MQTT / Home Assistant host') +
+      '\'s IP address into "Bridge: allowed clients" (Settings › TCP bridge below), e.g. 192.168.1.20 or a network 192.168.1.0/24.');
+    const agoMs = (ms) => ms === undefined ? '' : ms < 1500 ? 'now' : dur(Math.round(ms / 1000)) + ' ago';
+    ui.bKv.set('client', !b.running ? 'the bridge does not run (the mode\'s firmware does not answer)' : b.client ? b.client.ip + (b.client.port ? ':' + b.client.port : '') + ' since ' + (b.client.since ? fmtDT(b.client.since) : '?') : 'none connected' + (b.listening ? ' · listening on TCP ' + (b.port || cur.port) : ''));
+    ui.bKv.set('active', b.client && (st.to_client_ago_ms !== undefined || st.to_radio_ago_ms !== undefined) ? 'to the client ' + (agoMs(st.to_client_ago_ms) || 'never') + ' · to the radio ' + (agoMs(st.to_radio_ago_ms) || 'never') : '');
+    ui.bKv.set('allow', b.allow_count ? b.allow + (b.eth_only ? ' · over Ethernet only' : '') : 'nobody (the allow-list is empty)');
+    ui.bKv.set('moved', bytes(st.to_client || 0) + ' to the client · ' + bytes(st.to_radio || 0) + ' to the radio');
+    ui.bKv.set('loss', (st.overflow ? st.overflow + ' bytes dropped (the client did not read)' : 'nothing dropped') + (st.flushed ? ' · ' + st.flushed + ' left for a client before' : '') + ' · buffer peak ' + bytes((b.ring || {}).peak || 0));
+    ui.bKv.set('conn', (st.accepted || 0) + ' accepted, ' + (st.handovers || 0) + ' reconnects (taken over), ' + (st.disconnects || 0) + ' closed, ' + (st.refused || 0) + ' refused' + (b.last_refused ? ' (last: ' + b.last_refused.ip + ', ' + b.last_refused.why.replace('refused: ', '') + ')' : '') + (md.radio_resets ? ' · ' + md.radio_resets + ' radio restarts' : ''));
+    ui.bKv.set('flow', cur.flow === 'software' ? cur.baud + ' baud, XON/XOFF from the NCP (' + (st.xoffs || 0) + ' XOFF' + (st.xoff_timeouts ? ', ' + st.xoff_timeouts + ' timed out' : '') + ')' : (cur.baud || '') + ' baud, no flow control');
+    ui.bKv.set('radio', md.detail ? (rcp ? 'Spinel: ' : 'EmberZNet NCP: ') + md.detail : '');
+    if (rcp) {
+      setText(ui.bSnipT, 'An OpenThread border router on a host (a pseudo-terminal for otbr-agent)');
+      setText(ui.bSnip, 'socat -d pty,raw,echo=0,link=/tmp/ttyEFR32 ' + url.replace('tcp://', 'tcp:') + '\notbr-agent -I wpan0 -B eth0 \'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=' + (cur.baud || 460800) + '\'');
+      setText(ui.bHint, 'Home Assistant\'s OpenThread Border Router add-on wants a serial device: run the socat line on the HA host (or a socat add-on) and give the add-on /tmp/ttyEFR32 at ' + (cur.baud || 460800) + ' baud, no flow control.');
+    } else {
+      setText(ui.bSnipT, 'Zigbee2MQTT (configuration.yaml)');
+      setText(ui.bSnip, 'serial:\n  port: ' + url + '\n  adapter: ember');
+      setText(ui.bHint, 'Home Assistant ZHA: Add integration › Zigbee Home Automation › Enter manually, radio type EZSP, serial path ' + url.replace('tcp://', 'socket://') + ' (115200 baud, software flow control).');
+    }
+    ui.bReset.disabled = !md.module_on || !!md.switch;
+  }
+  // ---- (radio modes) the Zigbee router: its network, children and neighbours read from its console; Join / Leave / Identify ----
+  function efrRouterCards(ctx, ui) {
+    ui.rBadge = h('span.badge.plain');
+    ui.rNote = h('div.efr-note');
+    ui.rSilent = h('div', { hidden: true }, banner('warn', 'alert', h('b', 'Its console does not answer. '),
+      'The router probably runs and routes (it says nothing of its own over the UART), but the gateway cannot read its network. Check again restarts it and asks again; if it stays silent, install its image again (Radio firmware below).'));
+    ui.rKv = liveKv([['state', 'Network'], ['node', 'Node ID'], ['eui', 'EUI64'], ['pan', 'PAN ID'], ['xpan', 'Extended PAN ID'], ['chan', 'Channel'],
+      ['tx', 'TX power'], ['parent', 'Parent'], ['children', 'Children'], ['neigh', 'Neighbors'], ['stack', 'Stack'], ['upd', 'Read']]);
+    ui.rLast = h('div');
+    const act = (call, what) => (e) => efrRouterPost(ctx, call, {}, e.currentTarget, what);
+    ui.rJoin = h('button.primary', { onclick: act('router_join', 'The router looks for an open network (permit joining in Zigbee2MQTT / ZHA)') }, icon('link'), 'Join a network');
+    ui.rIdent = h('button', { onclick: act('router_identify', 'The router\'s LED blinks for 10 s') }, icon('bulb'), 'Identify');
+    ui.rRefresh = h('button', { onclick: act('router_refresh', 'Reading the router') }, icon('refresh'), 'Refresh');
+    ui.rRestart = h('button', { onclick: async (e) => {
+      const btn = e.currentTarget;
+      if (!await confirmSheet('Restart the router?', 'The EFR32\'s RESET line is pulsed (the gateway keeps running). The router rejoins its network by itself within a few seconds; its children wait for it.', 'Restart router', 'primary')) return;
+      efrModePost(ctx, 'bridge_reset', {}, btn, 'Restarting the router');
+    } }, icon('power'), 'Restart router');
+    ui.rLeave = h('button.danger', { onclick: () => efrRouterLeave(ctx) }, icon('alert'), 'Leave network…');
+    const net = h('div.card.efr-router', h('h2', icon('radio'), 'Zigbee router', h('span.right', ui.rBadge)), ui.rNote, ui.rSilent, ui.rKv.el, ui.rLast,
+      foot(h('div.help', 'Read from the router\'s console every 45 s while this page is open, and after every action.'),
+        h('div.row.efr-actions', ui.rRefresh, ui.rIdent, ui.rRestart, ui.rLeave, ui.rJoin)));
+    ui.rChildT = h('span');
+    ui.rChild = h('div.efr-rt-list');
+    ui.rNeighT = h('span');
+    ui.rNeigh = h('div.efr-rt-list');
+    ui.rCnt = h('dl.kv.efr-rt-cnt');
+    ui.rEv = h('pre.efr-snip.efr-rt-ev', { hidden: true });
+    const tables = h('div.card.efr-rt-tables', h('h2', icon('box'), 'Children and neighbors'), h('div.sub-h', ui.rChildT), ui.rChild,
+      h('div.sub-h', ui.rNeighT), ui.rNeigh, h('div.sub-h', 'Counters'), ui.rCnt, h('div.sub-h', 'What it printed'), ui.rEv);
+    // the console: one line at a time (administrators only: this page is); the answer is shown here, never logged
+    ui.rLine = textIn('', { placeholder: 'info', 'aria-label': 'Console command', maxlength: 120 });
+    ui.rSend = h('button', { onclick: (e) => efrRouterConsole(ctx, e.currentTarget) }, icon('play'), 'Send');
+    ui.rLine.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ui.rSend.click(); } });
+    ui.rAns = h('pre.efr-snip.efr-rt-ans', { hidden: true });
+    ui.rAnsT = h('div.dim.small');
+    const cons = h('div.card.efr-rt-console', h('h2', icon('keyboard'), 'Router console'),
+      h('div.help', 'One line to the router image\'s CLI (EmberZNet: info, plugin stack-diagnostics child-table, plugin network-steering status, …). Administrators only; the answer is shown here and never written to the log (it may hold keys).'),
+      h('div.efr-addr-row', ui.rLine, ui.rSend), ui.rAnsT, ui.rAns);
+    return [h('div.grid.g2.efr-top', net, tables), cons];
+  }
+  const RT_STATE = { joined: ['ok', 'Joined'], joined_no_parent: ['warn', 'Joined, no parent'], joining: ['info', 'Joining'], no_network: ['warn', 'Not joined'],
+    leaving: ['info', 'Leaving'], unknown: ['plain', 'Unknown'] };
+  function efrPatchRouter(ctx, st, md, rt) {
+    const ui = ctx.efrUi;
+    rt = rt || {};
+    const n = rt.network || null, cons = !!rt.console, up = st.state === 'router';
+    const [k, w] = !up ? ['plain', st.state === 'flashing' ? 'Installing' : 'Not running'] : !cons ? ['warn', 'Console silent'] : n ? (RT_STATE[n.state] || RT_STATE.unknown) : ['info', 'Reading…'];
+    ui.rBadge.className = 'badge ' + k;
+    setText(ui.rBadge, w);
+    setText(ui.rNote, !up ? (st.note || '') : !cons ? '' : n ? (n.state === 'joined' ? 'Routing in its Zigbee network.' : n.state === 'no_network' ? 'In no network: Join a network, then permit joining in Zigbee2MQTT / ZHA (it also looks by itself every 15 s).' : '') : 'Asking its console…');
+    showEl(ui.rSilent, up && !cons);
+    const joined = n && (n.state === 'joined' || n.state === 'joined_no_parent');
+    ui.rKv.set('state', n ? (RT_STATE[n.state] || RT_STATE.unknown)[1] : '');
+    ui.rKv.set('node', joined ? n.node_id : '');
+    ui.rKv.set('eui', n ? n.eui64 : '');
+    ui.rKv.set('pan', joined ? n.pan_id : '');
+    ui.rKv.set('xpan', joined ? n.ext_pan_id : '');
+    ui.rKv.set('chan', joined && n.channel !== undefined ? n.channel + ' (' + (2405 + 5 * (n.channel - 11)) + ' MHz)' : '');
+    ui.rKv.set('tx', n && n.tx_power !== undefined ? n.tx_power + ' dBm (set by the router image)' : '');
+    ui.rKv.set('parent', joined && n.parent_id ? n.parent_id + (n.parent_id === '0x0000' ? ' (the coordinator)' : '') + ' · RSSI ' + n.parent_rssi + ' dBm' : '');
+    const c = rt.children, nb = rt.neighbors;
+    ui.rKv.set('children', c ? c.used + (c.size !== undefined ? ' of ' + c.size : '') : '');
+    ui.rKv.set('neigh', nb ? nb.used + (nb.size !== undefined ? ' of ' + nb.size : '') : '');
+    ui.rKv.set('stack', n && n.stack ? 'EmberZNet ' + n.stack : '');
+    ui.rKv.set('upd', rt.refreshed_ago !== undefined ? (rt.refreshed_at ? ago(rt.refreshed_at) : dur(rt.refreshed_ago) + ' ago') + (rt.busy ? ' · reading…' : '') : rt.busy ? 'reading…' : '');
+    const la = rt.last_action, lsig = la ? [la.action, la.ok, la.msg, la.at].join('|') : '';
+    if (ui.rLastSig !== lsig) {
+      ui.rLastSig = lsig;
+      clear(ui.rLast);
+      const names = { join: 'Join a network', leave: 'Leave network', identify: 'Identify', refresh: 'Refresh' };
+      if (la) add(ui.rLast, banner(la.ok ? 'ok' : 'warn', la.ok ? 'check' : 'alert', h('b', (names[la.action] || la.action) + ': '), la.msg || (la.ok ? 'done' : 'no answer'), la.at ? h('span.dim', ' · ' + ago(la.at)) : null));
+    }
+    const can = up && cons && !rt.busy && md && md.module_on;
+    ui.rJoin.disabled = ui.rIdent.disabled = ui.rLeave.disabled = ui.rRefresh.disabled = !can;
+    ui.rSend.disabled = !can;
+    ui.rRestart.disabled = !md || !md.module_on || !!md.switch;
+    ui.rJoin.className = joined ? '' : 'primary';
+    showEl(ui.rLeave, !!joined);
+    // the tables: rebuilt when they change
+    const tsig = JSON.stringify([c, nb, rt.counters, rt.events]);
+    if (ui.rTabSig !== tsig) {
+      ui.rTabSig = tsig;
+      setText(ui.rChildT, 'Children' + (c ? ' · ' + c.used + (c.size !== undefined ? ' of ' + c.size : '') : ''));
+      clear(ui.rChild);
+      if (!c) add(ui.rChild, h('div.help', cons ? 'Not read yet.' : 'Its console does not answer.'));
+      else if (!c.list.length) add(ui.rChild, h('div.help', 'No end devices have this router as their parent.'));
+      else for (const x of c.list) add(ui.rChild, h('div.efr-rt-row', h('span.mono', x.node_id), h('span.mono.efr-rt-eui', x.eui64), badge(x.type === 'Sleepy' ? 'Sleepy end device' : x.type === 'RxOn' ? 'End device (RX on)' : x.type, 'plain')));
+      setText(ui.rNeighT, 'Neighbors' + (nb ? ' · ' + nb.used + (nb.size !== undefined ? ' of ' + nb.size : '') : ''));
+      clear(ui.rNeigh);
+      if (!nb) add(ui.rNeigh, h('div.help', cons ? 'Not read yet.' : 'Its console does not answer.'));
+      else if (!nb.list.length) add(ui.rNeigh, h('div.help', 'No neighbors heard yet.'));
+      else for (const x of nb.list) add(ui.rNeigh, h('div.efr-rt-row', h('span.mono', x.node_id + (x.node_id === '0x0000' ? ' · coordinator' : '')), h('span.mono.efr-rt-eui', x.eui64),
+        h('span.efr-rt-lqi', h('i', { style: 'width:' + Math.round(100 * x.lqi / 255) + '%' })), h('span.dim.small', 'LQI ' + x.lqi + ' · cost ' + x.in_cost + '/' + x.out_cost + ' · age ' + x.age)));
+      clear(ui.rCnt);
+      for (const x of (rt.counters || []).slice(0, 12)) add(ui.rCnt, [h('dt', x.name), h('dd', Number(x.value).toLocaleString())]);
+      if (!(rt.counters || []).length) add(ui.rCnt, [h('dt', ''), h('dd.dim', 'Not read yet.')]);
+      const ev = rt.events || [];
+      showEl(ui.rEv, !!ev.length);
+      setText(ui.rEv, ev.join('\n'));
+    }
+    const cl = rt.console_last, csig = cl ? cl.line + '@' + cl.at + cl.answer.length : '';
+    if (ui.rAnsSig !== csig) {
+      ui.rAnsSig = csig;
+      showEl(ui.rAns, !!cl);
+      setText(ui.rAns, cl ? cl.answer.replace(/\n?> $/, '') || '(no answer)' : '');
+      setText(ui.rAnsT, cl ? '> ' + cl.line + (cl.at ? ' · ' + ago(cl.at) : '') : '');
+    }
+  }
+  async function efrRouterPost(ctx, call, body, btn, what) {
+    ctx.efr.busy = true;
+    try {
+      await withBusy(btn, async () => { ctx.efr.rt = await api('/m/efr32radio/x/' + call, body); toast(what, 'ok'); });
+    } catch (e) { /* withBusy showed it */ }
+    ctx.efr.busy = false;
+    setTimeout(() => efrRefresh(ctx, true), 600);
+  }
+  function efrRouterLeave(ctx) {
+    const word = (ctx.efr.rt && ctx.efr.rt.confirm_leave) || 'LEAVE';
+    openSheet((p, close) => {
+      const conf = textIn('', { autocomplete: 'off', placeholder: word, 'aria-label': 'Type ' + word });
+      const go = h('button.danger', { onclick: async () => {
+        if (conf.value.trim() !== word) { toast('Type ' + word + ' to confirm', 'warn'); conf.focus(); return; }
+        await withBusy(go, async () => { ctx.efr.rt = await api('/m/efr32radio/x/router_leave', { confirm: word }); toast('The router leaves its network', 'ok'); close(); });
+        efrRefresh(ctx, true);
+      } }, icon('alert'), h('span', 'Leave network'));
+      add(p, [h('h2', 'Leave the Zigbee network?'), h('p.lead', 'The router leaves its network: devices routed through it look for another way, and its children have to find a new parent. To come back it must join again (Join a network, with permit joining on in Zigbee2MQTT / ZHA).'),
+        fld('Type ' + word + ' to confirm', conf), h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
+    });
+  }
+  async function efrRouterConsole(ctx, btn) {
+    const ui = ctx.efrUi, line = ui.rLine.value.trim();
+    if (!line) { ui.rLine.focus(); return; }
+    await efrRouterPost(ctx, 'router_console', { line }, btn, 'Sent to the router');
+  }
+  // ---- (radio modes) the settings, grouped, only those of the mode (the others' stay saved, folded away) ----
+  const EFR_SET_GROUPS = [
+    { title: 'BLE receiver', modes: ['zigmon'], keys: ['ble_rx', 'esp_scan', 'rssi_min', 'dedup_ms', 'filters'] },
+    { title: 'BLE transmitter and 2.4 GHz remotes', modes: ['zigmon'], keys: ['ble_tx', 'gfsk'] },
+    { title: 'Spectrum', modes: ['zigmon'], keys: ['spectrum', 'sweep_ms', 'sweep_step'] },
+    { title: 'Radio', modes: ['zigmon'], keys: ['tx_power', 'rf_path'] },
+    { title: 'Beacon', modes: ['zigmon'], keys: ['beacon', 'beacon_ms', 'ibeacon_uuid', 'ibeacon_major', 'ibeacon_minor'] },
+    { title: 'TCP bridge', modes: ['zigbee_ncp'], keys: ['bridge_allow', 'bridge_eth_only', 'bridge_port'] },
+    { title: 'TCP bridge', modes: ['thread_rcp'], keys: ['bridge_allow', 'bridge_eth_only', 'thread_port'] },
+  ];
+  function efrSettings(page, ctx, fields) {
+    ctx.efrSet = { el: h('div.efr-settings'), fields, sig: '' };
+    add(page, ctx.efrSet.el);
+    efrDrawSettings(ctx);
+  }
+  function efrDrawSettings(ctx) {
+    const S2 = ctx.efrSet;
+    if (!S2) return;
+    const mode = efrModeOf(ctx);
+    if (S2.sig === mode || isBusy(S2.el) || S2.el.contains(document.activeElement)) return;
+    S2.sig = mode;
+    clear(S2.el);
+    const byKey = {};
+    for (const f of S2.fields) byKey[f.key] = f;
+    const used = new Set();
+    const mine = [], other = [];
+    for (const g of EFR_SET_GROUPS) {
+      const fs = g.keys.map((k) => byKey[k]).filter(Boolean);
+      if (!fs.length) continue;
+      if (g.modes.includes(mode)) { mine.push([g.title, fs]); fs.forEach((f) => used.add(f.key)); }
+    }
+    for (const g of EFR_SET_GROUPS) {
+      const fs = g.keys.map((k) => byKey[k]).filter((f) => f && !used.has(f.key));
+      if (!fs.length) continue;
+      const have = other.find((x) => x[0] === g.title);
+      if (have) for (const f of fs) { if (!have[1].includes(f)) have[1].push(f); } else other.push([g.title, fs.slice()]);
+      fs.forEach((f) => used.add(f.key));
+    }
+    const rest = S2.fields.filter((f) => !used.has(f.key));
+    if (rest.length) mine.push(['Other', rest]);
+    const form = h('form.card.efr-set');
+    const groupEl = ([title, fs]) => h('div.efr-set-g', h('div.sub-h', title), h('div.form-grid', fs.map((f) => fieldEl(f, ctx.d.settings[f.key], 'edit'))));
+    if (mine.length) add(form, mine.map(groupEl));
+    else add(form, h('div.help', mode === 'zigbee_router' ? 'Nothing to set here for the router: its channel, network and TX power are the router image\'s own (it takes them from the network it joins).' : 'Nothing to set for this mode.'));
+    if (other.length) {
+      const names = { zigmon: 'ZIGMon radio', zigbee_ncp: 'the coordinator', thread_rcp: 'the Thread RCP' };
+      const of = [...new Set(EFR_SET_GROUPS.filter((g) => !g.modes.includes(mode)).flatMap((g) => g.modes))].map((m) => names[m]).filter(Boolean).join(', ');
+      add(form, h('details.efr-set-other', h('summary', 'Settings of other modes (' + of + ')'), h('div.help', 'Kept as they are; they apply when the EFR32 runs in that mode.'), other.map(groupEl)));
+    }
+    const save = h('button.primary', { type: 'submit' }, 'Save settings');
+    add(form, h('div.card-foot', { style: 'padding-top:4px' }, save));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      withBusy(save, async () => {
+        await api('/m/efr32radio/settings', readForm(form, S2.fields, 'edit'));
+        ctx.d = await api('/m/efr32radio');
+        toast('Saved', 'ok');
+        S2.sig = '';
+        efrRefresh(ctx, true);
+      });
+    });
+    add(S2.el, [section('Settings', h('span.dim.small', 'for ' + (MODE_NAME[mode] || mode))), form]);
+  }
   async function efrModePost(ctx, call, body, btn, what) {
     ctx.efr.busy = true;
     try {
@@ -4251,7 +4547,7 @@
     openSheet((p, close) => {
       const srcs = id === 'zigmon' ? [['builtin', 'Built in']] : m.image === 'pinned' ? [['github', 'From GitHub (pinned)'], ['upload', 'Upload a .gbl']] : [['upload', 'Upload a .gbl']];
       srcs.push(['none', 'Already installed']);
-      let src = srcs[0][0], buf = null;
+      let src = srcs[0][0], buf = null, fname = '';
       const conf = textIn('', { autocomplete: 'off', placeholder: md.confirm_word || 'REPLACE', 'aria-label': 'Type REPLACE' });
       const inp = h('input', { type: 'file', accept: '.gbl', hidden: true });
       const fileInfo = h('div.fw-detail');
@@ -4269,6 +4565,7 @@
         const f = inp.files[0];
         if (!f) return;
         buf = new Uint8Array(await f.arrayBuffer());
+        fname = f.name;
         const g = efrGbl(buf);
         clear(fileInfo);
         if (!g.ok) { buf = null; add(fileInfo, banner('crit', 'alert', h('b', f.name + ': not installable'), h('div', g.why))); return; }
@@ -4292,7 +4589,7 @@
               }
             } catch (e) { api('/m/efr32radio/x/upload_cancel', {}).catch(() => {}); throw e; }
           }
-          ctx.efr.md = await api('/m/efr32radio/x/mode_set', { mode: id, source: src, confirm: conf.value.trim() });
+          ctx.efr.md = await api('/m/efr32radio/x/mode_set', Object.assign({ mode: id, source: src, confirm: conf.value.trim() }, src === 'upload' && fname ? { name: fname } : {}));
           toast('Switching to ' + m.label, 'ok');
           close();
         });
@@ -4330,7 +4627,7 @@
     ui.ping.disabled = ui.self.disabled = !ready || lt.running || t.running;
     setText(ui.pingOut, lt.sent ? lt.answered + ' of ' + lt.sent + ' answered' + (lt.retried ? ' (' + lt.retried + ' after a retry)' : '') +
       (lt.answered ? ' · round trip ' + (lt.min_us / 1000).toFixed(1) + ' / ' + (lt.avg_us / 1000).toFixed(1) + ' / ' + (lt.max_us / 1000).toFixed(1) + ' ms (min / avg / max)' : '') +
-      (lt.running ? ' · running…' : lt.at ? ' · ' + ago(lt.at) : '') : (lt.running ? 'running…' : ready ? 'Not run yet.' : 'Needs ZIGMon radio running.'));
+      (lt.running ? ' · running…' : lt.at ? ' · ' + ago(lt.at) : '') : (lt.running ? 'running…' : ready ? 'Not run yet.' : 'Needs ZIGMon radio running' + (st.mode && st.mode !== 'zigmon' ? ' (this mode: ' + (MODE_NAME[st.mode] || st.mode).replace(/^the /, '') + ')' : '') + '.'));
     const has = t.rssi_valid !== undefined;
     ui.selfKv.set('rx', has ? (t.rx_status === 255 ? 'the scan PHY did not load' + (t.rx_step ? ' (' + t.rx_step + ')' : '') : t.rx_status ? 'refused: ' + (t.rx_step || 'RAIL_StartRx') + ' ' + efrStatus(t.rx_status, t.rx_status_name) : 'started · ' + t.radio_state) : t.running ? 'running…' : '');
     ui.selfKv.set('rssi', has ? (t.rssi_valid ? t.rssi_valid + ' valid samples · ' + t.rssi_min + ' to ' + t.rssi_max + ' dBm, average ' + t.rssi_avg : 'no valid sample (' + t.rssi_invalid + ' invalid)') : '');
@@ -4355,6 +4652,15 @@
     ui.fwProgI = h('i', { style: 'width:2%' });
     add(ui.fwProg, [h('div.mem-row', ui.fwProgT, ui.fwProgB), h('div.fw-bar', ui.fwProgI)]);
     ui.fwLast = h('div');
+    ui.fwMode = h('div', { hidden: true });
+    ui.fwModeNote = h('div');
+    ui.fwPin = h('div');
+    ui.fwAgain = h('button.primary', { onclick: () => efrModeSheet(ctx, efrModeOf(ctx)) }, icon('upload'), h('span', 'Install again…'));
+    ui.fwPinCheck = h('button', { onclick: (e) => efrModePost(ctx, 'mode_check', {}, e.currentTarget, 'Looking at the signed release') }, icon('refresh'), 'Check pinned images');
+    ui.fwZigT = h('b');
+    ui.fwZigBtn = h('button', { onclick: () => efrModeSheet(ctx, 'zigmon') }, icon('radio'), 'Switch to ZIGMon radio…');
+    add(ui.fwMode, [ui.fwModeNote, h('div.sub-h', 'This mode\'s image'), ui.fwPin, h('div.row.efr-actions', ui.fwPinCheck, ui.fwAgain),
+      h('div.sub-h', 'ZIGMon radio'), h('div.efr-fw-row', h('div', ui.fwZigT, h('div.help', 'Built into this gateway firmware: BLE receive and send, the 2.4 GHz remotes, the spectrum. Switching to it replaces this mode\'s image.')), ui.fwZigBtn)]);
     ui.fwWarn = h('div.efr-warn', { hidden: true }, icon('alert'), h('div', h('b', 'It does not run ZIGMon radio'),
       h('div', 'Installing ZIGMon radio replaces it (Zigbee on this stick stops). The bootloader stays, so it can be put back any time (Upload a .gbl).')));
     ui.conf = textIn('', { autocomplete: 'off', placeholder: 'REPLACE', 'aria-label': 'Type REPLACE' });
@@ -4369,12 +4675,12 @@
     // a .gbl from disk: ZIGMon radio, or SMLIGHT's Zigbee to go back (the label follows what runs)
     ui.upBtn = h('button', { onclick: () => efrGblSheet(ctx, ctx.efr.st) }, icon('upload'), h('span', 'Install a .gbl'));
     const up = ui.upBtn;
-    return h('div.card.efr-fw', h('h2', icon('upload'), 'Radio firmware', h('span.right', ui.fwBadge)),
-      h('div.efr-fw-run', h('div', ui.fwRun, ui.fwRunSub)), ui.fwProg, ui.fwLast, ui.fwWarn,
-      h('div.sub-h', 'In this gateway firmware'),
+    ui.fwZig = h('div', h('div.sub-h', 'In this gateway firmware'),
       h('div.efr-fw-row', h('div', ui.biT, ui.biS, ui.keptT), ui.biBtn), ui.confFld,
       h('div.sub-h', 'Updates from ZIGMon'), ui.req, ui.offers,
-      h('div.sub-h', 'From GitHub'), ui.gh,
+      h('div.sub-h', 'From GitHub'), ui.gh);
+    return h('div.card.efr-fw', h('h2', icon('upload'), 'Radio firmware', h('span.right', ui.fwBadge)),
+      h('div.efr-fw-run', h('div', ui.fwRun, ui.fwRunSub)), ui.fwProg, ui.fwLast, ui.fwWarn, ui.fwMode, ui.fwZig,
       foot(h('div.help', 'Every install goes through the Gecko bootloader (never written). A ZIGMon radio that does not answer within a few seconds is replaced by the one that ran before.'), up));
   }
   function efrInstallBuiltin(ctx, btn) {
@@ -4389,6 +4695,10 @@
   function efrPatchFw(ctx, st, fw) {
     const ui = ctx.efrUi;
     fw = fw || {};
+    const md = ctx.efr.md || {}, mode = efrModeOf(ctx);
+    showEl(ui.fwMode, mode !== 'zigmon');
+    showEl(ui.fwZig, mode === 'zigmon');
+    if (mode !== 'zigmon') return efrPatchFwMode(ctx, st, fw, md);
     const run = fw.running || {}, b = fw.builtin || st.builtin || {}, ins = st.install || {};
     const ours = st.firmware === 'zigmon', rv = run.version || (ours && st.info ? st.info.version : '');
     const offers = (fw.offer || []).filter((o) => !o.board || o.board === fw.board).sort((x, y) => vcmp(y.version, x.version));
@@ -4464,6 +4774,64 @@
       }
     }
     efrPatchGh(ctx, st, fw, rv, ours, busy);
+  }
+  // (radio modes) a third-party mode: its image (product, version, variant when known), no alarm - it was chosen
+  function efrPatchFwMode(ctx, st, fw, md) {
+    const ui = ctx.efrUi, cur = (md.modes || []).find((m) => m.id === md.mode) || {}, ins = st.install || {}, sw = md.switch;
+    const busy = !!(sw || ins.running || st.state === 'flashing');
+    const ms = md.mode_state;
+    ui.fwBadge.className = 'badge ' + (busy ? 'info' : !st.on ? 'plain' : ms === 'running' ? 'ok' : ms === 'assumed' ? 'ok' : 'warn');
+    setText(ui.fwBadge, busy ? 'Installing' : !st.on ? 'Module off' : ms === 'running' ? 'Running' : ms === 'assumed' ? 'Assumed running' : 'Not running');
+    setText(ui.fwRun, efrImageLabel(md) || cur.label || '');
+    ui.fwRun.className = 'fw-ver efr-fw-other';
+    setText(ui.fwRunSub, !st.on ? 'the module is off: the EFR32 is held in reset' : (md.label || '') + ' · on the EFR32 · a Silicon Labs stack, not built by ZIGMon');
+    showEl(ui.fwWarn, false);
+    showEl(ui.fwProg, busy);
+    if (busy) {
+      const pct = sw ? sw.progress : ins.total ? Math.round(100 * ins.sent / ins.total) : 0;
+      setText(ui.fwProgT, 'Installing ' + (MODE_NAME[(sw && sw.to) || md.mode] || 'the image').replace(/^the /, 'the ') + ' · ' + ((sw && sw.phase) || ins.phase || 'writing'));
+      setText(ui.fwProgB, pct + '%');
+      ui.fwProgI.style.width = Math.max(2, pct) + '%';
+    }
+    // the last install, said as this mode's: "Installed the Zigbee router: 304 KB written"
+    const la = md.last, lsig = la && la.at && !busy ? ['m', la.ok, la.restored, la.msg, la.at, md.mode].join('|') : '';
+    if (ui.lastSig !== lsig) {
+      ui.lastSig = lsig;
+      clear(ui.fwLast);
+      if (lsig) {
+        const what = (la.msg || '').split(';')[0].replace(/^\s+|\s+$/g, '');
+        add(ui.fwLast, banner(la.ok ? 'ok' : la.restored ? 'warn' : 'crit', la.ok ? 'check' : 'alert',
+          h('b', la.ok ? 'Installed ' + (MODE_NAME[md.mode] || md.label) + ': ' : la.restored ? 'Not installed, ZIGMon radio is back: ' : 'Not installed: '), la.ok ? what : la.msg, la.at ? h('span.dim', ' · ' + ago(la.at)) : null));
+      }
+    }
+    const nsig = md.mode;
+    if (ui.fwNoteSig !== nsig) {
+      ui.fwNoteSig = nsig;
+      clear(ui.fwModeNote);
+      add(ui.fwModeNote, h('div.help', 'ZIGMon radio\'s features are off in this mode (BLE through the EFR32, the 2.4 GHz remotes, the spectrum); ',
+        h('i', 'Switch to ZIGMon radio…'), ' below brings them back - this mode\'s image is replaced, the Gecko bootloader stays.'));
+    }
+    // the pinned image of this mode in the signed release
+    const g = md.github || {}, pin = (g.images || []).find((x) => x.mode === md.mode);
+    const psig = JSON.stringify([pin, g.enabled, g.known, g.error, g.state, g.checked_at, busy]);
+    if (ui.fwPinSig !== psig && !isBusy(ui.fwPin)) {
+      ui.fwPinSig = psig;
+      clear(ui.fwPin);
+      if (!g.enabled) add(ui.fwPin, h('div.help', 'Updates from GitHub are off (', h('a', { href: '#/firmware' }, 'Firmware › Updates from GitHub'), '): upload the image with Install again….'));
+      else if (pin) add(ui.fwPin, h('div.list.fw-offer', h('div.item.fw-item', h('div.fw-item-main',
+        h('div.row', h('span.t', pin.product + ' ' + pin.version), badge('Pinned', 'ok'), h('span.s', bytes(pin.size || 0))),
+        h('div.s', pin.file), h('div.s', 'built by ' + (pin.source || 'others') + (g.checked_at ? ' · checked ' + ago(g.checked_at) : '')),
+        h('div.s.mono', 'SHA-256 ' + String(pin.sha256 || '').slice(0, 16) + '…')))));
+      else if (g.known) add(ui.fwPin, h('div.help', 'The signed release pins no image for this mode on this board: upload its .gbl with Install again….'));
+      else add(ui.fwPin, h('div.help', 'Not checked yet: Check pinned images reads the signed release.'));
+      if (g.error && g.state === 'idle') add(ui.fwPin, banner('crit', 'alert', h('b', 'Pinned image: '), g.error, g.error_at ? h('span.dim', ' · ' + ago(g.error_at)) : null));
+    }
+    ui.fwAgain.disabled = !md.module_on || busy;
+    ui.fwPinCheck.disabled = busy || (g.state && g.state !== 'idle');
+    const b = fw.builtin || st.builtin || {};
+    setText(ui.fwZigT, 'ZIGMon radio ' + (b.version || ''));
+    ui.fwZigBtn.disabled = !md.module_on || busy;
+    setText(ui.upBtn.lastChild, 'Install a .gbl');
   }
   function efrPatchGh(ctx, st, fw, rv, ours, busy) {
     const ui = ctx.efrUi, g = fw.github || {}, l = g.latest;
@@ -5062,13 +5430,28 @@
       const aw = h('input', { type: 'number', min: 1, max: 120, value: t.away || 10, 'aria-label': 'Away after (minutes)', inputmode: 'numeric' });
       const row = h('div.ws-track', nm, mc, h('label.ws-away', aw, h('span.dim.small', 'min')), h('button.small.ghost', { type: 'button', title: 'Remove', onclick: () => row.remove() }, icon('trash')));
       row._get = () => ({ name: nm.value.trim(), mac: mc.value.trim(), away: Number(aw.value) || 10, id: t.id || undefined });
+      row._set = (n, m) => { nm.value = n; mc.value = m; aw.value = 10; };
+      row._name = nm;
       rows.appendChild(row);
+      return row;
     };
+    // (1.3.0) a heard station picked in the sheet: into an empty row if there is one, else a new row; Save settings stores it
+    const pick = (name, mac) => {
+      const empty = Array.from(rows.children).find((r) => { const g = r._get(); return !g.name && !g.mac; });
+      const row = empty || addRow({});
+      row._set(name, mac);
+      row._name.focus();
+      row._name.select();
+      toast('Added ' + mac + ' \u2014 check the name, then Save settings', 'ok');
+    };
+    const maxTracks = ((sc.settings || []).find((f) => f.key === 'tracked') || {}).max_items || 8;
     for (const t of vals.tracked || []) addRow(t);
     const save = h('button.primary', { type: 'submit' }, 'Save settings');
     add(form, [fg, h('div.sub-h', { style: 'margin-top:18px' }, icon('presence'), 'Presence by Wi-Fi: tracked devices'),
       h('div.help', 'Fixed devices only: modern phones and laptops randomise their MAC address, so they cannot be followed this way (and should not be). A device is "here" while heard within its minutes.'),
-      rows, h('button.small', { type: 'button', onclick: () => addRow({}) }, icon('plus'), 'Add a device'),
+      rows, h('div.row.ws-trackadd', h('button.small', { type: 'button', onclick: () => addRow({}) }, icon('plus'), 'Add a device'),
+        h('button.small', { type: 'button', 'data-ws-pick': '', onclick: () => wsPickSheet(ctx, Array.from(rows.children).map((r) => r._get()), maxTracks, pick) },
+          icon('search'), 'Add from heard devices')),
       h('div.card-foot', { style: 'padding-top:4px' }, save)]);
     form.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -5081,6 +5464,80 @@
       });
     });
     return { el: h('div.card.ws-card', h('h2', icon('cog'), 'Settings'), form), update: null };
+  }
+  // (1.3.0) "Add from heard devices": the stations the sniffer heard (x/clients - on this gateway only, for the admin;
+  // nothing new goes to ZIGMon) to pick a tracked device from. A locally administered address (the second hex digit
+  // 2, 6, A or E) is a phone's or laptop's private, randomised one: it changes, so it is marked, sorted last and only
+  // added after "Add anyway". Rows already in the list (saved or not) are marked and cannot be added twice.
+  const WS_PICK_SORT = [['stable', 'Stable addresses first'], ['ago', 'Last seen'], ['rssi', 'Signal']];
+  function wsRandomMac(c) { return !!c.random || /^.[26AE]/i.test(c.mac || ''); }
+  function wsMacKey(m) { return String(m || '').toUpperCase().replace(/[^0-9A-F]/g, ''); }
+  function wsPickName(c) {
+    const n = c.vendor || c.ssid || (c.probes || [])[0] || '';
+    return n.length > 32 ? n.slice(0, 32).trim() : n;
+  }
+  function wsPickSheet(ctx, tracked, maxTracks, pick) {
+    openSheet((p, close) => {
+      const have = new Map();
+      for (const t of tracked) if (t.mac) have.set(wsMacKey(t.mac), t.name || t.mac);
+      const full = tracked.filter((t) => t.name || t.mac).length >= maxTracks;
+      const q = h('input', { type: 'search', placeholder: 'Filter: address, vendor, network', 'aria-label': 'Filter heard devices', autocomplete: 'off', spellcheck: 'false' });
+      const sort = h('select', { 'aria-label': 'Sort' }, WS_PICK_SORT.map(([k, l]) => h('option', { value: k }, l)));
+      const hide = h('input.toggle', { type: 'checkbox', 'aria-label': 'Hide those already tracked' });
+      const status = h('div.help.ws-pick-st', 'Loading...');
+      const list = h('div.list.learn-list.ws-pick');
+      const refresh = h('button', { type: 'button' }, icon('refresh'), 'Refresh');
+      let items = [], probesShown = false, armed = '';
+      add(p, [h('h2', 'Add from heard devices'),
+        h('p.lead', 'The stations this sniffer has heard. Pick a fixed device (a TV, a printer, a console); it fills a row below, and Save settings keeps it.'),
+        h('div.help.ws-pick-why', icon('info'), ' Addresses whose second hex digit is 2, 6, A or E are locally administered: phones and laptops make up such a private address per network and change it, so they cannot be tracked. Shown on this gateway only - nothing here is sent to ZIGMon.'),
+        full ? banner('warn', 'alert', maxTracks + ' tracked devices at most: remove one first.') : null,
+        h('div.ws-bar.ws-pick-bar', h('label.ws-search', icon('search'), q), sort),
+        h('label.learn-filter', hide, h('span', 'Hide those already tracked')),
+        status, list, h('div.actions', refresh, h('button.primary', { type: 'button', onclick: close }, 'Done'))]);
+      const draw = () => {
+        const words = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const key = sort.value;
+        let shown = items.filter((c) => !(hide.checked && have.has(wsMacKey(c.mac))));
+        if (words.length) shown = shown.filter((c) => { const t = [c.mac, c.vendor, c.ssid, c.bssid].concat(c.probes || []).filter(Boolean).join(' ').toLowerCase(); return words.every((w) => t.includes(w)); });
+        const byAgo = (a, b) => (a.ago || 0) - (b.ago || 0), byRssi = (a, b) => (b.rssi || -200) - (a.rssi || -200);
+        shown.sort(key === 'rssi' ? byRssi : key === 'ago' ? byAgo : (a, b) => (wsRandomMac(a) - wsRandomMac(b)) || byAgo(a, b));
+        clear(list);
+        const nRand = items.filter(wsRandomMac).length;
+        status.textContent = !items.length ? '' : items.length + ' heard (' + (items.length - nRand) + ' with a stable address, ' + nRand + ' randomised)' + (shown.length < items.length ? ', ' + shown.length + ' shown' : '') + '.';
+        if (!shown.length) { list.appendChild(h('div.item', h('span.dim', items.length ? 'Nothing matches.' : ctx.ws.st && ctx.ws.st.enabled === false ? 'The sniffer is off: switch the Wi-Fi mode to Sniffer (Wi-Fi page) and let it listen for a while.' : 'No stations heard yet. A device that only sends data frames is heard with "Data frame headers" on.'))); return; }
+        for (const c of shown) list.appendChild(wsPickRow(c, have.get(wsMacKey(c.mac)), full, probesShown, armed === c.mac, () => { armed = c.mac; draw(); }, () => { close(); pick(wsPickName(c), c.mac); }));
+      };
+      const load = () => withBusy(refresh, async () => {
+        const d = await api('/m/wifisniff/x/clients');
+        items = d.items || [];
+        probesShown = !!d.probes_shown;
+        if (d.running === false && !items.length) status.textContent = 'The sniffer is not running.';
+        draw();
+      });
+      q.addEventListener('input', draw);
+      sort.addEventListener('change', draw);
+      hide.addEventListener('change', draw);
+      refresh.addEventListener('click', load);
+      load();
+    });
+  }
+  function wsPickRow(c, trackedAs, full, probesShown, armed, arm, go) {
+    const rnd = wsRandomMac(c);
+    const net = c.bssid ? 'On ' + (c.ssid ? '"' + c.ssid + '" (' + c.bssid + ')' : c.bssid) : 'Not associated';
+    const seen = [c.rssi ? dbm(c.rssi) : 'signal -', c.ch ? 'ch ' + c.ch : '', (c.frames || 0) + ' frame' + (c.frames === 1 ? '' : 's'), 'seen ' + (c.ago < 5 ? 'now' : wsAgo(c.ago) + ' ago')].filter(Boolean).join(' · ');
+    const probes = probesShown && c.probes && c.probes.length ? h('div.s', 'Searches for: ' + c.probes.join(', ')) : null;
+    let right;
+    if (trackedAs) right = badge('tracked: ' + trackedAs, 'ok');
+    else if (full) right = null;
+    else if (!rnd) right = h('button.small.primary', { type: 'button', onclick: go }, icon('plus'), 'Add');
+    else if (!armed) right = h('button.small', { type: 'button', onclick: arm }, 'Add anyway...');
+    else right = h('button.small.danger', { type: 'button', onclick: go }, icon('plus'), 'Add anyway');
+    return h('div.item.ws-pick-row' + (rnd ? '.rot' : '') + (trackedAs ? '.dimmed' : ''), { 'data-mac': c.mac },
+      h('div.ws-pick-main', h('div.t', h('span.mono', c.mac), ' ', rnd ? h('span.chip.warn', 'random — changes, can\'t be tracked') : c.vendor ? h('span.dim', c.vendor) : null),
+        h('div.s', net), probes, h('div.s', seen),
+        armed && !trackedAs ? h('div.s.warn-t', 'This address is made up by the device and changes (per network, often every day or two): the tracked device would soon be "away" for good.') : null),
+      h('div.ws-pick-side', bars(c.rssi), right));
   }
   async function lrRefresh(ctx, force) {
     const d = await api('/m/lightremote').catch(() => null);
@@ -5127,7 +5584,9 @@
     }
     // (a module view draws some settings as controls of its own, or all of them; the form has the rest; the switch is the card above)
     const fields = (sc.settings || []).filter((f) => f.key !== 'enabled' && f.web !== false && !(ctx.view && (ctx.view.all || ctx.view.keys.includes(f.key))));
-    if (fields.length) {
+    if (fields.length && ctx.view && ctx.view.settings && (on || own)) {
+      ctx.view.settings(page, ctx, fields);   // (radio modes) the EFR32 page: its settings grouped by mode
+    } else if (fields.length) {
       add(page, section('Settings'));
       const form = h('form.card');
       const fg = h('div.form-grid');

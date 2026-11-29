@@ -504,6 +504,7 @@ void Db::onFrame(const Meta& m, const uint8_t* f, size_t n, uint32_t nowS, uint3
           s->rssi16 = smoothRssi(s->rssi16, m.rssi, s->frames == 1);
           s->rssiLast = m.rssi;
           s->lastS = nowS;
+          if (chn) s->ch = chn;
         }
         if (probe_.hit(h.a2, m.ms, cfg_.probeFlood, cfg_.holdS * 1000u, &cnt))
           raise(A_PROBE_FLOOD, chn, h.a2, nullptr, cnt, nullptr, 0, nowS, unixS, m.ms);
@@ -537,6 +538,7 @@ void Db::onFrame(const Meta& m, const uint8_t* f, size_t n, uint32_t nowS, uint3
             s->rssi16 = smoothRssi(s->rssi16, m.rssi, s->frames == 1);
             s->rssiLast = m.rssi;
             s->lastS = nowS;
+            if (chn) s->ch = chn;
             if ((h.subtype == ST_ASSOC_REQ || h.subtype == ST_REASSOC_REQ || h.subtype == ST_AUTH) && !isMulticast(h.a3))
               memcpy(s->bssid, h.a3, 6);
           }
@@ -558,6 +560,7 @@ void Db::onFrame(const Meta& m, const uint8_t* f, size_t n, uint32_t nowS, uint3
         s->rssiLast = m.rssi;
       }
       s->lastS = nowS;
+      if (chn) s->ch = chn;
       memcpy(s->bssid, apm, 6);
     }
     bool tmp;

@@ -205,7 +205,7 @@ python3 "$here/locklint.py" "$sketch"
 python3 "$here/../../test/mockefr32.py" --selftest "$out/efr32"
 # (radio modes, PROTOCOL.md 14.8) the modes, the detection of a coordinator / RCP / router, the TCP bridge's pump
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DESP_TESTS_DIR="\"$here\"" \
-  "$here/test_efr32modes.cpp" "$sketch/efr_modes.cpp" "$sketch/efr_bridge.cpp" "$sketch/efr_boot.cpp" "$sketch/efr_update.cpp" \
+  "$here/test_efr32modes.cpp" "$sketch/efr_modes.cpp" "$sketch/efr_router.cpp" "$sketch/efr_bridge.cpp" "$sketch/efr_boot.cpp" "$sketch/efr_update.cpp" \
   "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" "$sketch/core_ed25519.cpp" "$sketch/core_board.cpp" "$sketch/core_util.cpp" \
   "$sketch/led_logic.cpp" -o "$out/efr32modes"
 "$out/efr32modes"

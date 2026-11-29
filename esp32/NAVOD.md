@@ -493,6 +493,12 @@ podpis vydávacím klíčem. Brána potřebuje nastavené hodiny (NTP), aby ově
 nesleduje přesměrování a otevírá jen jedno TLS spojení naráz. Sama od sebe se nedívá: jen když
 stisknete *Check GitHub* nebo *Install*.
 
+**Když stažení z GitHubu selže** (1.3.0): každé stažení (`firmware.json`, `firmware.json.sig`, obraz) má vlastního
+klienta, který se uklidí dřív, než se otevře další; spojení, které se přeruší, vyprší nebo se zavře bez odpovědi, se po
+1,5 s zkusí ještě jednou. Chyba místo „HTTP -1“ řekne příčinu – např. `no answer from raw.githubusercontent.com: it closed
+the connection`, `: nothing within 20 s`, `: TLS read failed (mbedTLS -0x0050: connection reset; errno 104)` – a kolik bylo
+v tu chvíli volné vnitřní RAM. Týká se to *Check GitHub* na stránce Firmware i na stránce EFR32 radio.
+
 **Vestavěný firmware v ZIGMonu (5.60).** V ZIGMonu v *Nastavení > Zařízení > Firmware* je
 **Get latest from GitHub**: ZIGMon stáhne totéž podepsané `firmware.json` z repozitáře, odkud
 bere své vlastní aktualizace, ověří podpis svými vydávacími klíči, stáhne každý obraz a uloží ho
@@ -1701,14 +1707,34 @@ Na stránce *EFR32 radio* je karta **Radio mode** (režim rádia). Kromě ZIGMon
     adapter: ember
   ```
   (ZHA: rádio „EZSP“, cesta `socket://<adresa>:6638`.)
-- **Router Zigbee (EmberZNet)**: stick se sám připojí do vaší sítě Zigbee a rozšíří ji; nic se nepřemosťuje. Router po
-  UARTu sám nic neříká, proto stránka ukazuje *assumed* (předpokládá se, že běží), pokud neodpoví jeho konzole.
+- **Router Zigbee (EmberZNet)**: stick se sám připojí do vaší sítě Zigbee a rozšíří ji; nic se nepřemosťuje. Brána
+  mluví s konzolí routeru (115200, bez echa): po startu se zeptá `version` a karta **Zigbee router** ukazuje, co router
+  řekne – připojen/nepřipojen, Node ID, EUI64, PAN ID, rozšířené PAN ID, kanál, vysílací výkon, rodiče, **děti** (EUI64,
+  Node ID, typ; N z velikosti tabulky) a **sousedy** s LQI, čítače a co sám vypsal. Čte se každých 45 s, dokud je stránka
+  otevřená, a po každé akci. Tlačítka: **Join a network** (připojení do sítě; nejdřív povolte připojování v Zigbee2MQTT /
+  ZHA – bez sítě to router zkouší i sám každých 15 s), **Identify** (LED 10 s bliká), **Restart router** (pulz na RESET,
+  brána běží dál), **Leave network…** (napište LEAVE) a pole **konzole** (jeden řádek do CLI routeru; odpověď jen na
+  stránce, nikdy do logu). Router, jehož konzole neodpoví, se ukáže jako *assumed* (předpokládá se, že běží). (Do opravy
+  v 1.3.0 posílala brána prázdný řádek, na který CLI bez echa neodpoví vůbec nic – proto byl každý router jen „assumed“.)
 - **Thread RCP (OpenThread)** pro border router OpenThread na jiném počítači, přemostěný na **TCP 6639** (460800 Bd). Na
   počítači: `socat -d pty,raw,echo=0,link=/tmp/ttyEFR32 tcp:<brána>:6639` a pak `otbr-agent -I wpan0 -B eth0
   'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=460800'` (karta ukáže tyto řádky se správnou adresou).
 
 V těchto režimech jsou BLE příjem a vysílání EFR32, 2,4GHz ovladače i spektrum **vypnuté** (patří ZIGMon radio); BLE
 senzory a přítomnost převezme vlastní BLE sken ESP32.
+
+**Stránka se řídí režimem.** Hlavička (*Radio mode*) ukazuje režim, jeho stav (běží / předpokládá se / neodpovídá), co
+běží, obraz (např. *EmberZNet router 8.0.3.0* – z připíchnutí nebo z názvu nahraného souboru), čip a bootloader, a je v ní
+přepínač. Pod ní jen to, co k režimu patří: ZIGMon radio – stav, test linky a autotest rádia, spektrum; router – karty
+výše; koordinátor / RCP – karta **mostu** (adresa s kopírováním, klient s portem a od kdy, poslední provoz oběma směry,
+bajty, zahozené, znovupřipojení, odmítnutí, řízení toku, co NCP / RCP odpověděl, řádky pro Zigbee2MQTT a cesta pro ZHA,
+nebo řádky socat / otbr-agent a tip pro doplněk OTBR v HA, **Restart radio**; prázdný seznam povolených klientů je vidět
+červeně). Dokud je k mostu připojen klient, brána s rádiem nemluví. Karta *Radio firmware* ukazuje obraz režimu, jeho
+připíchnutí v podepsaném vydání, *Install again…* a *Check pinned images*; ZIGMon radio je o jedno *Switch…* dál (žádné
+varování „není ZIGMon radio“ v režimu, který jste si vybrali). **Nastavení** jsou seskupená a ukazují se jen pro daný
+režim (ZIGMon radio: BLE příjem, vysílání a ovladače, spektrum, rádio, beacon; koordinátor: most s portem 6638; RCP: most
+s portem 6639; router: nic – kanál, síť i výkon si určuje sám); nastavení ostatních režimů zůstávají uložená, schovaná pod
+*Settings of other modes*.
 
 **Most je ve výchozím stavu zavřený.** Nikdo se nepřipojí, dokud do nastavení *Bridge: allowed clients* (nastavení modulu
 nebo Konfigurace v ZIGMonu) nezadáte adresu klienta (adresy nebo sítě: `192.168.1.20, 10.0.0.0/24`). *Bridge: only over
@@ -1748,8 +1774,8 @@ se softwarovým řízením toku; když do 6 s neodpoví, vrátí se ZIGMon radio
 Zigbee2MQTT do *Bridge: allowed clients* (nebo *Allow ZIGMon's host*, běží-li vedle ZIGMonu); (5) v `configuration.yaml`
 Zigbee2MQTT: `serial: {port: tcp://<brána>:6638, adapter: ember}` (karta ukáže řádky se správnou adresou a tlačítkem pro
 kopírování). **Thread RCP** stejně (*Thread RCP*, pak dva řádky pro border router z karty; RCP musí odpovědět Spinel na
-460800). **Router**: *Zigbee router*, pak ve své síti Zigbee povolte připojení; karta ukáže *assumed* (router po UARTu nic
-neříká), pokud neodpoví jeho konzole.
+460800). **Router**: *Zigbee router*, pak ve své síti Zigbee povolte připojení (nebo *Join a network* na kartě routeru);
+karta ukáže síť, děti a sousedy, jakmile odpoví jeho konzole, jinak *assumed*.
 
 **Poznámky.** Tyto komunitní buildy **ZIGMon na této desce netestoval** (nastavení pro desku pocházejí z manifestů
 builderu pro SLZB-06Mg26: USART0 na PA05/PA06, krystal 39 MHz). Přepnutí nikdy nepřepisuje **bootloader Gecko** v EFR32,
@@ -1807,7 +1833,17 @@ Stránka **Wi-Fi sniffer** (vlastní modul, zapíná ho tento režim) má zálo�
   heslo správce, odkaz platí jednou.
 - **Nastavení**: kanály, prahy, přepínače a **přítomnost podle Wi-Fi**: pevná zařízení (televize, tiskárna,
   konzole) podle MAC adresy jako entity přítomnosti v ZIGMonu. Moderní telefony a notebooky mění adresu pro každou
-  síť, takže je takto sledovat nejde.
+  síť, takže je takto sledovat nejde. Tlačítko **Add from heard devices** ukáže stanice, které sniffer slyšel
+  (adresa, výrobce, síť, ke které je připojena, hledané sítě při zapnutém *Show probe requests*, signál, kanál,
+  počet rámců, kdy naposledy), s filtrem a řazením (nejdřív stálé adresy, podle posledního slyšení, podle signálu).
+  Náhodná adresa (lokálně spravovaná: druhá hexadecimální číslice je 2, 6, A nebo E) je označena *random - changes,
+  can't be tracked* a přidá se až po *Add anyway*; zařízení, které už v seznamu je, je označené (nebo skryté).
+  Výběr vyplní řádek (jméno podle výrobce nebo sítě, dá se změnit; 10 minut) a uloží ho *Save settings*. Seznam
+  zůstává v bráně (webová relace správce) – do ZIGMonu nejde nic nového. Pojme posledních 128 stanic na
+  SLZB-06Mg26U (384 s větší PSRAM, 48 bez ní): časem se nemažou, ale když je plný, uvolní místo ta slyšená nejdávněji,
+  takže kde chodí hodně telefonů, může tiché zařízení vypadnout – po jeho vysílání stiskněte *Refresh*. Zařízení,
+  které posílá jen datové rámce, je slyšet se zapnutým *Data frame headers*. Seznam zařízení, která ZIGMon už má
+  (11.11), se porovnává jen s adresami Bluetooth, proto ho výběr nepoužívá.
 
 ZIGMon dostane diagnostické senzory (viděné přístupové body a stanice, nejrušnější a nejklidnější kanál, vytížení
 vašeho kanálu, upozornění) – **jen počty**: adresy stanic a hledané sítě jen s přepínačem *Send station MACs to
