@@ -6777,6 +6777,13 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   /* (5.59.6) firmware updates and remote configuration of the ESP32 gateways */
   .espfw{display:flex;flex-direction:column;gap:12px;margin-top:16px;padding:14px 16px;border-radius:14px;border:1px solid var(--line);background:var(--panel)}
   .espfw-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  /* (5.62) the radios' firmware: a table of its own under the gateway firmware's */
+  .espfw-radio{display:flex;flex-direction:column;gap:10px;padding-top:12px;border-top:1px dashed var(--line)}
+  .espfw-radio-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .espfw-art.sm{width:32px;height:32px;border-radius:10px;background:var(--ok-bg, rgba(63,185,80,.12));color:var(--ok, #3fb950);border-color:rgba(63,185,80,.35)}
+  .espfw-radio .note{margin:0}
+  .espfw-rrepo .espfw-chip{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
+  .espfw-rrepo .espfw-board{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .espfw-art{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--info-bg);color:var(--info);border:1px solid rgba(88,166,255,.35)}
   .espfw-ht{display:flex;flex-direction:column;min-width:0;flex:1 1 220px} .espfw-ht b{font-size:15.5px} .espfw-ht span{font-size:12.5px;color:var(--tx-dim)}
   .espfw-h .btn.cmd{padding:7px 14px;font-size:13px}
@@ -44203,6 +44210,8 @@ function espGwCard(g) {
   var ledb = espLedBlock(g);
   if (ledb) body.insertBefore(ledb, facts.nextSibling);
   body.insertBefore(espFwRow(g), facts.nextSibling);      // (5.59.6) its firmware, Update / Roll back
+  var rrow = espRfwRow(g);                                 // (5.62) its second radio's firmware
+  if (rrow) body.insertBefore(rrow, facts.nextSibling.nextSibling);
   if (mods.length) body.appendChild(secs);
   else body.appendChild(el('div', 'muted small', 'No module detected yet - Detect again asks it.'));
   var acts = el('div', 'esp-gw-acts');
@@ -44428,6 +44437,7 @@ ESP_SVG.warn = '<path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5"/><path d="M12
 ESP_SVG.save = '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/>';
 var ESP_FW_STATE = {queued: ['Queued', 'dim'], waiting: ['Next in a moment', 'dim'], starting: ['Starting', 'busy'],
                     sending: ['Sending', 'busy'], finishing: ['Verifying', 'busy'], rebooting: ['Restarting', 'busy'],
+                    installing: ['Installing on the radio', 'busy'],
                     done: ['Installed', 'ok'], failed: ['Failed', 'crit'], rolled_back: ['Rolled back', 'warn'],
                     cancelled: ['Cancelled', 'dim'], skipped: ['Not needed', 'dim']};
 function espVer(v) { return String(v || '').split('.').map(function (x) { return parseInt(x, 10) || 0; }); }
@@ -44482,12 +44492,14 @@ function espFwItemRow(it) {
   var bar = el('div', 'espfw-bar');
   var fill = el('span');
   var pct = it.state === 'done' || it.state === 'rebooting' || it.state === 'finishing' ? 100 : it.progress || 0;
+  if (it.state === 'installing') pct = Math.max(50, it.progress || 0);   // (5.62) a radio: sent, now installed on it
   fill.style.width = pct + '%';
   if (it.state === 'rebooting' || it.state === 'finishing') fill.className = 'pulse';
   bar.appendChild(fill);
   if (['queued', 'cancelled', 'skipped'].indexOf(it.state) < 0) row.appendChild(bar);
   var say = it.error || ({sending: sizeText(it.sent || 0) + ' sent, each piece signed', finishing: 'the gateway checks the SHA-256 of the whole image',
     rebooting: 'it restarts into the new firmware; waiting for its signed hello', done: 'running ' + it.to + ' - and it said so, signed',
+    installing: 'the gateway writes it over the radio\'s bootloader and checks that it answers',
     waiting: 'one gateway at a time, with a pause between them', queued: 'waits its turn', starting: 'asking it to begin'}[it.state] || '');
   if (say) row.appendChild(el('div', 'espfw-say', say));
   return row;
@@ -44505,11 +44517,11 @@ function drawEspFw() {
   var host = $('esp-fw-host');
   if (!host || !ESP.d) return;
   var fw = espFwData(), gws = ESP.d.gateways || [];
-  var sig = JSON.stringify([fw, gws.map(function (g) { return [g.id, g.name, g.fw, g.online, g.hello && g.hello.fw]; }), ESP.fwPick && ESP.fwPick.sig]);
+  var sig = JSON.stringify([fw, gws.map(function (g) { return [g.id, g.name, g.fw, g.radio_fw, g.online, g.hello && g.hello.fw]; }), ESP.fwPick && ESP.fwPick.sig]);
   if (sig === ESP.fwSig && host.children.length) return;
   ESP.fwSig = sig;
   host.innerHTML = '';
-  if (!gws.length && !(fw.repo || []).length) return;
+  if (!gws.length && !(fw.repo || []).length && !(fw.radio || []).length) return;
   var box = el('div', 'espfw');
   var h = el('div', 'espfw-h');
   var art = el('span', 'espfw-art'); art.innerHTML = espSvg('layers', 22); h.appendChild(art);
@@ -44591,6 +44603,7 @@ function drawEspFw() {
     });
     box.appendChild(tbl);
   }
+  box.appendChild(espRfwTable(fw));        // (5.62) the second radio's firmware
   box.appendChild(espFwSettingsRow(s));
   host.appendChild(box);
   espFwBusyPoll();
@@ -44639,7 +44652,7 @@ function espFwBatchBox(b) {
   var w = el('div', 'espfw-batch' + (b.done ? ' done' : ''));
   w.dataset.batch = b.id;
   var h = el('div', 'espfw-batch-h');
-  h.appendChild(el('b', '', b.kind === 'rollback' ? 'Roll back' : 'Firmware ' + b.version + ' · ' + espFwFor(b)));
+  h.appendChild(el('b', '', b.kind === 'rollback' ? 'Roll back' : b.kind === 'radio' ? 'Radio firmware ' + b.version + ' · ' + espRfwFor(b) : 'Firmware ' + b.version + ' · ' + espFwFor(b)));
   var n = b.items.filter(function (i) { return ESP_FW_STATE[i.state] && ['done', 'failed', 'rolled_back', 'cancelled', 'skipped'].indexOf(i.state) >= 0; }).length;
   h.appendChild(el('span', 'espfw-ft', (b.done ? 'ended ' + ago(b.ended) : n + ' of ' + b.items.length + ' done') + ' · ' + (b.origin ? (/^the /.test(b.origin) ? 'from ' : 'by ') + b.origin : '')));
   h.appendChild(el('span', 'esp-gap'));
@@ -44658,19 +44671,20 @@ function espFwDrop() {
   var pick = ESP.fwPick;
   if (pick) { wrap.appendChild(espFwPreview(pick)); return wrap; }
   var drop = el('label', 'espfw-drop');
-  var file = el('input'); file.type = 'file'; file.accept = '.bin,application/octet-stream'; file.hidden = true;
+  var file = el('input'); file.type = 'file'; file.accept = '.bin,.gbl,application/octet-stream'; file.hidden = true;
   drop.appendChild(file);
   var ic = el('span', 'espfw-drop-ic'); ic.innerHTML = espSvg('upload', 26); drop.appendChild(ic);
   var tx = el('span', 'espfw-drop-t');
   tx.appendChild(el('b', '', 'Drop a firmware here, or choose a file'));
-  tx.appendChild(el('span', '', 'ZigmonGateway.ino.bin from Arduino IDE’s Sketch → Export Compiled Binary · at most 4 MB · its version and chip are read from the file'));
+  tx.appendChild(el('span', '', 'ZigmonGateway.ino.bin from Arduino IDE’s Sketch → Export Compiled Binary (at most 4 MB), or a ZIGMon radio .gbl for the second radio · its version is read from the file'));
   drop.appendChild(tx);
   var take = function (f) {
     if (!f) return;
     var rd = new FileReader();
     rd.onerror = function () { toast('could not read the file', false); };
     rd.onload = function () {
-      var info = espFwParse(rd.result);
+      var u8 = new Uint8Array(rd.result);
+      var info = u8.length >= 4 && u8[0] === 0xEB && u8[1] === 0x17 && u8[2] === 0xA6 && u8[3] === 0x03 ? espGblParse(rd.result) : espFwParse(rd.result);
       ESP.fwPick = {name: f.name, size: f.size, buf: rd.result, info: info, sig: f.name + f.size + f.lastModified, notes: ''};
       var done = function () { ESP.fwSig = ''; drawEspFw(); };
       if (info.error || !(window.crypto && crypto.subtle)) { done(); return; }
@@ -44697,13 +44711,20 @@ function espFwPreview(p) {
   } else {
     var big = el('div', 'espfw-prev-big');
     big.appendChild(el('b', '', info.version));
-    big.appendChild(el('span', 'esp-tag', info.chip));
-    if (info.board !== 'generic') big.appendChild(el('span', 'esp-tag info', espBoardName(info.board)));
-    big.appendChild(el('span', 'esp-tag', 'protocol ' + info.protocol));
-    var same = (espFwData().repo || []).filter(function (f) { return f.version === info.version && f.chip === info.chip && (f.board || 'generic') === info.board; })[0];
+    if (info.radio) {                       // (5.62) a radio image
+      big.appendChild(el('span', 'esp-tag info', 'ZIGMon radio'));
+      big.appendChild(el('span', 'esp-tag', espRfwName(info.target)));
+      big.appendChild(el('span', 'esp-tag info', espBoardName(info.board)));
+    } else {
+      big.appendChild(el('span', 'esp-tag', info.chip));
+      if (info.board !== 'generic') big.appendChild(el('span', 'esp-tag info', espBoardName(info.board)));
+      big.appendChild(el('span', 'esp-tag', 'protocol ' + info.protocol));
+    }
+    var same = info.radio ? espRfwData().filter(function (f) { return f.version === info.version && f.target === info.target; })[0]
+      : (espFwData().repo || []).filter(function (f) { return f.version === info.version && f.chip === info.chip && (f.board || 'generic') === info.board; })[0];
     if (same) big.appendChild(el('span', 'esp-tag warn', 'in the repository already'));
     t.appendChild(big);
-    t.appendChild(el('span', 'espfw-why', 'built ' + (info.build ? stamp(info.build) : '?') + (p.sha ? ' · SHA-256 ' + p.sha.slice(0, 16) + '…' : '')));
+    t.appendChild(el('span', 'espfw-why', (info.radio ? 'the second radio\'s firmware' : 'built ' + (info.build ? stamp(info.build) : '?')) + (p.sha ? ' · SHA-256 ' + p.sha.slice(0, 16) + '…' : '')));
     var notes = zText(p.notes || '', 'Notes - what changed (shown on the gateways’ own page too)', 'espfw-notes-in');
     notes.maxLength = 300;
     notes.oninput = function () { p.notes = notes.value; };
@@ -44715,7 +44736,7 @@ function espFwPreview(p) {
   no.onclick = function () { ESP.fwPick = null; ESP.fwSig = ''; drawEspFw(); };
   acts.appendChild(no);
   if (!info.error) {
-    var go = espBtn('Upload ' + info.version, 'upload', 'primary');
+    var go = espBtn('Upload ' + (info.radio ? 'radio ' : '') + info.version, 'upload', 'primary');
     var prog = el('span', 'espfw-up-prog');
     go.onclick = function () {
       espGo('Upload firmware ' + info.version, '', function () {
@@ -44793,15 +44814,188 @@ function espFwSettingsRow(s) {
   ct.appendChild(el('span', '', 'Get latest from GitHub by itself once a day; with automatic updates on, a newer version then goes to the gateways in their window.'));
   c.appendChild(ct);
   row.appendChild(c);
+  row.appendChild(espRfwAutoSetting(s));   // (5.62)
   return row;
 }
 
+/* (5.62) the radio firmware of the gateways' second radio (the SLZB-06Mg26U's EFR32: ZIGMon radio .gbl images, esp32
+   PROTOCOL.md 14.7) - in the same repository, fetched from GitHub with the gateway firmware, uploaded here, sent the
+   same way: Update, several gateways, the automatic window (its own switch), install requests, a downgrade confirmed */
+function espRfwData() { return espFwData().radio || []; }
+function espRfwName(t) { return (espFwData().radio_names || {})[t] || t; }
+function espRfwFor(f) { return espRfwName(f.target) + ' · ' + espBoardName(f.board); }
+/* a .gbl read here before it is sent: the GBL tags, the END CRC-32, no bootloader upgrade, ZIGMon radio inside -
+   the daemon and the gateway check it again */
+function espGblParse(buf) {
+  var b = new Uint8Array(buf), v = new DataView(buf);
+  if (b.length > (espFwData().radio_most || 1048576)) return {error: 'The file is ' + sizeText(b.length) + ' - a radio firmware is at most 1 MB.'};
+  var crcT = [], c, n, k;
+  for (n = 0; n < 256; n++) { c = n; for (k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; crcT[n] = c >>> 0; }
+  var crc = function (len) { var x = 0xFFFFFFFF; for (var i = 0; i < len; i++) x = crcT[(x ^ b[i]) & 0xFF] ^ (x >>> 8); return (x ^ 0xFFFFFFFF) >>> 0; };
+  var at = 0, first = true, ver = null, prod = '', start = null;
+  for (;;) {
+    if (at + 8 > b.length) return {error: 'Not a .gbl: it ends before its END tag.'};
+    var id = v.getUint32(at, true), len = v.getUint32(at + 4, true);
+    if (at + 8 + len > b.length) return {error: 'Not a .gbl: a tag runs past the end of the file.'};
+    if (first && id !== 0x03A617EB) return {error: 'Not a .gbl (no GBL header) - a radio firmware is a Gecko bootloader image.'};
+    first = false;
+    if (id === 0xF40A0AF4 && len >= 28) { ver = v.getUint32(at + 12, true); prod = String.fromCharCode.apply(null, b.subarray(at + 20, at + 36)).replace(/\0.*$/, ''); }
+    if (id === 0xF50909F5) return {error: 'It carries a bootloader upgrade - refused (the EFR32\'s bootloader is never written).'};
+    if (id === 0x5EA617EB) return {error: 'It carries a Secure Engine upgrade - refused.'};
+    if ((id === 0xFE0101FE || id === 0xFD0303FD) && len >= 4) { var a = v.getUint32(at + 8, true); start = start === null ? a : Math.min(start, a); }
+    if (id === 0xFC0404FC) { if (crc(at + 8) !== v.getUint32(at + 8, true)) return {error: 'The .gbl is damaged: its CRC does not match.'}; break; }
+    at += 8 + len;
+  }
+  if (start !== null && start < 0x08006000) return {error: 'It writes below the application area (into the bootloader) - refused.'};
+  if (prod.indexOf('ZIGMon radio') !== 0) return {error: 'A .gbl, but not ZIGMon radio (' + (prod || 'its application is not named') + '). Another firmware (Zigbee) is put back on the gateway\'s own EFR32 radio page.'};
+  return {radio: true, version: ((ver >>> 16) & 0xFFFF) + '.' + ((ver >>> 8) & 0xFF) + '.' + (ver & 0xFF), product: prod, size: b.length, target: 'efr32mg26', board: 'slzb-06mg26u'};
+}
+function espRfwTable(fw) {
+  var repo = espRfwData();
+  var wrap = el('div', 'espfw-radio');
+  var h = el('div', 'espfw-radio-h');
+  var art = el('span', 'espfw-art sm'); art.innerHTML = espSvg('radio', 18); h.appendChild(art);
+  var t = el('div', 'espfw-ht');
+  t.appendChild(el('b', '', 'Radio firmware'));
+  var s = fw.settings || {};
+  t.appendChild(el('span', '', 'ZIGMon radio for the second radio (the EFR32 of an SMLIGHT SLZB-06Mg26U) · ' + repo.length + ' version' + (repo.length === 1 ? '' : 's')
+    + ' · automatic radio updates ' + (s.radio_auto ? s.auto_from + '–' + s.auto_to : 'off')));
+  h.appendChild(t);
+  var up = espBtn('Update radios…', 'update', 'primary');
+  up.disabled = !repo.length || !(ESP.d.gateways || []).some(function (g) { return g.radio_fw; });
+  up.title = repo.length ? 'Choose a radio firmware and the gateways' : 'Get latest from GitHub, or upload a .gbl';
+  up.onclick = function () { espFwUpdateDialog({radio: true}); };
+  h.appendChild(up);
+  wrap.appendChild(h);
+  if (!repo.length) {
+    wrap.appendChild(el('p', 'note', 'None yet. Get latest from GitHub brings the one of the release; a ZIGMon radio .gbl can be dropped above. Only gateways whose board has the radio get it.'));
+    return wrap;
+  }
+  var tbl = el('div', 'espfw-repo espfw-rrepo');
+  var head = el('div', 'espfw-tr espfw-th');
+  ['Version', 'Radio · board', 'Size', 'SHA-256', 'Notes', 'Running on', ''].forEach(function (x) { head.appendChild(el('span', '', x)); });
+  tbl.appendChild(head);
+  var newest = {};
+  repo.forEach(function (f) { var k = espRfwFor(f); if (!newest[k] || espVerCmp(f.version, newest[k]) > 0) newest[k] = f.version; });
+  repo.forEach(function (f) {
+    var tr = el('div', 'espfw-tr');
+    tr.dataset.rfw = f.id;
+    var v = el('span', 'espfw-v');
+    v.appendChild(el('b', '', f.version));
+    if (newest[espRfwFor(f)] === f.version) v.appendChild(el('span', 'esp-tag ok', 'newest'));
+    v.title = (f.origin === 'github' ? 'fetched from GitHub ' : 'uploaded ') + stamp(f.uploaded_at) + (f.uploaded_by ? ' by ' + f.uploaded_by : '');
+    tr.appendChild(v);
+    var ch = el('span', 'espfw-chip', espRfwName(f.target));
+    var bt = el('span', 'esp-tag info espfw-board', f.board_name || espBoardName(f.board)); bt.title = 'For this board\'s radio only'; ch.appendChild(bt);
+    tr.appendChild(ch);
+    tr.appendChild(el('span', 'espfw-num', sizeText(f.size)));
+    var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; tr.appendChild(sh);
+    var nt = el('span', 'espfw-notes' + (f.notes || f.origin === 'github' ? '' : ' dim'), f.notes || (f.origin === 'github' ? '' : '–'));
+    if (f.origin === 'github') {
+      var gt = el('span', 'esp-tag info espfw-gh-tag', 'from GitHub, signed');
+      gt.title = 'Fetched from GitHub with the gateway firmware; its firmware.json is signed by the release key ' + (f.signed_by || '') + '. The next “Get latest from GitHub” replaces it.';
+      nt.insertBefore(gt, nt.firstChild);
+    }
+    tr.appendChild(nt);
+    var on = el('span', 'espfw-on');
+    if ((f.running_on || []).length) f.running_on.forEach(function (n) { on.appendChild(el('span', 'esp-gwpill on', n)).insertBefore(el('i'), on.lastChild.firstChild); });
+    else on.appendChild(el('span', 'dim', 'none'));
+    tr.appendChild(on);
+    var acts = el('span', 'espfw-acts');
+    var u = el('button', 'btn small'); u.type = 'button'; u.innerHTML = espSvg('update', 13) + ' Update…';
+    u.onclick = function () { espFwUpdateDialog({radio: true, fw: f.id}); };
+    acts.appendChild(u);
+    var dl = el('a', 'btn small espfw-dl'); dl.innerHTML = espSvg('download', 13);
+    dl.title = 'Download radio firmware ' + f.version + ' (' + espRfwFor(f) + ')';
+    dl.href = '?api=esp-fw-file&id=' + encodeURIComponent(f.id) + '&name=' + encodeURIComponent('zigmon-radio-' + f.version + '-' + f.target + '.gbl');
+    dl.setAttribute('download', '');
+    acts.appendChild(dl);
+    var del = el('button', 'btn small danger'); del.type = 'button'; del.innerHTML = espSvg('trash', 13);
+    del.title = (f.running_on || []).length ? 'Kept while ' + f.running_on.join(', ') + ' run' + (f.running_on.length === 1 ? 's' : '') + ' it' : 'Delete it from the repository';
+    del.disabled = !!(f.running_on || []).length;
+    del.onclick = function () {
+      zconfirm('Delete radio firmware ' + f.version + '?', 'The file goes from the repository, and the gateways stop offering it on their EFR32 radio page.', 'Delete', function () {
+        espAsk({action: 'fw_delete', fw: f.id}, del).then(function (r) { toast(r.message, true); }, zoops);
+      });
+    };
+    acts.appendChild(del);
+    tr.appendChild(acts);
+    tbl.appendChild(tr);
+  });
+  wrap.appendChild(tbl);
+  return wrap;
+}
+/* the automatic radio updates: their own switch, the same window */
+function espRfwAutoSetting(s) {
+  var c = el('div', 'espfw-set-i');
+  c.appendChild(makeSwitch(!!s.radio_auto, function (on, box) {
+    box.disabled = true;
+    espAsk({action: 'fw_settings', radio_auto: on}, null).then(function () { toast(on ? 'Automatic radio firmware updates ' + (s.auto_from || '02:00') + '–' + (s.auto_to || '05:00') : 'No automatic radio firmware updates', true); },
+      function (e) { box.disabled = false; box.checked = !on; zoops(e); });
+  }, {small: true}));
+  var ct = el('div', 'espfw-set-t');
+  ct.appendChild(el('b', '', 'Automatic radio firmware updates'));
+  ct.appendChild(el('span', '', 'In the same window: the newest ZIGMon radio for each gateway\'s second radio · never a downgrade · a radio that does not answer afterwards gets the one before back.'));
+  c.appendChild(ct);
+  return c;
+}
+/* a gateway's radio firmware row, in its card */
+function espRfwRow(g) {
+  var f = g.radio_fw;
+  if (!f) return null;
+  var row = el('div', 'espfw-row espfw-rrow' + (f.update ? ' upd' : ''));
+  var ic = el('span', 'espfw-row-ic'); ic.innerHTML = espSvg('radio', 18); row.appendChild(ic);
+  var t = el('div', 'espfw-row-t');
+  var top = el('div', 'espfw-row-top');
+  top.appendChild(el('b', '', f.version ? 'Radio firmware ' + f.version : 'Radio: ' + (f.label || 'not ZIGMon radio')));
+  top.appendChild(el('span', 'esp-tag', f.target_name || f.target));
+  if (f.update) top.appendChild(el('span', 'espfw-badge', 'Update available · ' + f.update));
+  t.appendChild(top);
+  var sub = f.module_on === false ? 'Its EFR32 radio module is off - switch it on to update the radio.' :
+    'ZIGMon radio over the EFR32\'s bootloader; one that does not answer afterwards gets the one before back' + (f.kept ? ' (' + f.kept + ' is kept)' : '') + '.';
+  if (f.last && f.last.at && (!f.job || f.job.done)) {
+    var lw = {done: 'installed', rolled_back: 'did not come up - the one before is back', failed: 'failed', cancelled: 'cancelled', skipped: 'not needed'}[f.last.state] || f.last.state;
+    sub = 'Last: ' + f.last.to + ' ' + lw + ' ' + ago(f.last.at) + (f.last.error && f.last.state !== 'rolled_back' ? ' - ' + f.last.error : '') + '. ' + sub;
+  }
+  if (f.request) sub = 'It asked to install radio firmware ' + f.request.version + ' from its own page ' + ago(f.request.at) + '. ' + sub;
+  t.appendChild(el('span', 'espfw-row-sub', sub));
+  row.appendChild(t);
+  var acts = el('div', 'espfw-row-acts');
+  var busy = f.job && !f.job.done;
+  var u = espBtn('Update…', 'update', f.update ? 'primary' : '');
+  u.disabled = !g.enabled || g.online === false || busy || !espRfwData().length;
+  u.onclick = function () { espFwUpdateDialog({radio: true, gw: g.id}); };
+  acts.appendChild(u);
+  row.appendChild(acts);
+  if (busy) { var w = el('div', 'espfw-row-job'); w.appendChild(espFwItemRow(f.job)); row.appendChild(w); }
+  return row;
+}
+/* (5.62) end of the radio firmware */
 /* ---- Update...: a version, the gateways, a downgrade confirmed, then the progress ---- */
 function espFwUpdateDialog(pre) {
-  var fw = espFwData(), repo = (fw.repo || []).slice(), gws = (ESP.d.gateways || []).slice();
-  if (!repo.length) { toast('Upload a firmware first', false); return; }
+  var fw = espFwData(), repo = (pre.radio ? fw.radio || [] : fw.repo || []).slice(), gws = (ESP.d.gateways || []).slice();
+  if (!repo.length) { toast(pre.radio ? 'Get the radio firmware from GitHub, or upload a .gbl, first' : 'Upload a firmware first', false); return; }
+  var forOf = pre.radio ? espRfwFor : espFwFor;
+  /* (5.62) what one gateway runs and why it may not take f: for its radio, or for itself */
+  var gwOf = function (g, f) {
+    if (pre.radio) {
+      var r = g.radio_fw, rc = (r && r.version) || '';
+      var rwhy = !g.enabled ? 'switched off' : g.online === false ? 'offline' : !r ? 'no second radio it updates'
+        : r.target !== f.target || (g.board || 'generic') !== f.board ? 'its radio is ' + espRfwName(r.target) + ' · ' + espBoardName(g.board)
+        : r.module_on === false ? 'its EFR32 radio module is off' : (r.job && !r.job.done) || (g.fw && g.fw.job && !g.fw.job.done) ? 'being updated' : '';
+      return {cur: rc, why: rwhy, what: (r ? r.target_name || r.target : '') + ' · radio runs ' + (rc || (r && r.label) || '?')};
+    }
+    var cur = (g.fw && g.fw.version) || (g.hello && g.hello.fw) || '', chip = g.fw && g.fw.chip, gb = (g.fw && g.fw.board) || g.board || 'generic';
+    var why = !g.enabled ? 'switched off' : g.online === false ? 'offline' : g.fw && g.fw.api === false ? 'its firmware ' + cur + ' cannot be updated remotely' : chip && chip !== f.chip ? 'an ' + chip
+      : gb !== (f.board || 'generic') ? 'it is ' + (gb === 'generic' ? 'a generic board' : espBoardName(gb)) : (g.fw && g.fw.job && !g.fw.job.done) ? 'being updated' : '';
+    return {cur: cur, why: why, what: (chip || '') + ' · runs ' + (cur || '?')};
+  };
   var pickFw = repo.filter(function (f) { return f.id === pre.fw; })[0];
-  if (!pickFw && pre.gw) {
+  if (!pickFw && pre.gw && pre.radio) {
+    var r0 = (gws.filter(function (g) { return g.id === pre.gw; })[0] || {}).radio_fw || {};
+    pickFw = repo.filter(function (f) { return f.target === r0.target; }).sort(function (a, b) { return espVerCmp(b.version, a.version); })[0];
+  }
+  if (!pickFw && pre.gw && !pre.radio) {
     var g0 = gws.filter(function (g) { return g.id === pre.gw; })[0], chip0 = g0 && g0.fw && g0.fw.chip, board0 = (g0 && g0.fw && g0.fw.board) || 'generic';
     pickFw = repo.filter(function (f) { return f.chip === chip0 && (f.board || 'generic') === board0; }).sort(function (a, b) { return espVerCmp(b.version, a.version); })[0];
   }
@@ -44810,11 +45004,13 @@ function espFwUpdateDialog(pre) {
   if (pre.gw) chosen[pre.gw] = true;
   var gen, state = {fw: pickFw.id, confirm: false};
   var redraw;
-  zmodal('Update ESP32 gateways', function (body) {
+  zmodal(pre.radio ? 'Update the gateways\' radios' : 'Update ESP32 gateways', function (body) {
     body.classList.add('espfw-dlg');
-    var sel = zSelect(repo.map(function (f) { return [f.id, f.version + ' · ' + espFwFor(f) + ' · ' + sizeText(f.size) + (f.notes ? ' · ' + f.notes.slice(0, 40) : '')]; }), state.fw);
+    var sel = zSelect(repo.map(function (f) { return [f.id, f.version + ' · ' + forOf(f) + ' · ' + sizeText(f.size) + (f.notes ? ' · ' + f.notes.slice(0, 40) : '')]; }), state.fw);
     sel.className = 'espfw-sel';
-    body.appendChild(zField('Firmware', sel, 'From the repository. Each gateway gets it in signed pieces and checks the SHA-256 of the whole image before it restarts into it.'));
+    body.appendChild(zField(pre.radio ? 'Radio firmware' : 'Firmware', sel, pre.radio
+      ? 'From the repository. Each gateway gets it in signed pieces, checks its SHA-256 and the .gbl, installs it over the EFR32\'s bootloader and checks that it answers - else the one before goes back.'
+      : 'From the repository. Each gateway gets it in signed pieces and checks the SHA-256 of the whole image before it restarts into it.'));
     var list = el('div', 'espfw-pick');
     var tools = el('div', 'espfw-pick-tools');
     var older = el('button', 'btn small'); older.type = 'button'; older.innerHTML = espSvg('update', 13) + ' All with an older version';
@@ -44826,16 +45022,16 @@ function espFwUpdateDialog(pre) {
     body.appendChild(list);
     var warn = el('div', 'espfw-down');
     body.appendChild(warn);
-    var note = el('p', 'note espfw-seq', 'One gateway at a time, with a pause between them. Each restarts into the new firmware and must say so in a signed hello within its rollback window - a gateway whose new firmware does not start goes back to the one it ran.');
+    var note = el('p', 'note espfw-seq', pre.radio ? 'One gateway at a time, with a pause between them. The gateway stays up; only its radio restarts. A radio that does not answer with the new version gets the one it ran written back.'
+      : 'One gateway at a time, with a pause between them. Each restarts into the new firmware and must say so in a signed hello within its rollback window - a gateway whose new firmware does not start goes back to the one it ran.');
     body.appendChild(note);
     redraw = function () {
       var f = repo.filter(function (x) { return x.id === state.fw; })[0];
       list.innerHTML = '';
       var downs = [];
       gws.forEach(function (g) {
-        var cur = (g.fw && g.fw.version) || (g.hello && g.hello.fw) || '', chip = g.fw && g.fw.chip, gb = (g.fw && g.fw.board) || g.board || 'generic';
-        var why = !g.enabled ? 'switched off' : g.online === false ? 'offline' : g.fw && g.fw.api === false ? 'its firmware ' + cur + ' cannot be updated remotely' : chip && chip !== f.chip ? 'an ' + chip
-          : gb !== (f.board || 'generic') ? 'it is ' + (gb === 'generic' ? 'a generic board' : espBoardName(gb)) : (g.fw && g.fw.job && !g.fw.job.done) ? 'being updated' : '';
+        var gi = gwOf(g, f), cur = gi.cur, why = gi.why;
+        if (pre.radio && !g.radio_fw) return;                // (5.62) a gateway without the radio: not listed
         var cmp = cur ? espVerCmp(f.version, cur) : 1;
         if (why) delete chosen[g.id];
         var row = el('label', 'espfw-gw' + (why ? ' off' : '') + (chosen[g.id] ? ' on' : ''));
@@ -44844,7 +45040,7 @@ function espFwUpdateDialog(pre) {
         box.onchange = function () { if (box.checked) chosen[g.id] = true; else delete chosen[g.id]; redraw(); };
         row.appendChild(box);
         var n = el('span', 'espfw-gw-n'); n.appendChild(el('b', '', g.name));
-        n.appendChild(el('span', '', why || (chip || '') + ' · runs ' + (cur || '?')));
+        n.appendChild(el('span', '', why || gi.what));
         row.appendChild(n);
         row.appendChild(el('span', 'esp-gap'));
         if (!why) row.appendChild(el('span', 'esp-tag ' + (cmp > 0 ? 'ok' : cmp < 0 ? 'warn' : ''), cmp > 0 ? cur + ' → ' + f.version : cmp < 0 ? 'downgrade ' + cur + ' → ' + f.version : 'runs it already'));
@@ -44854,9 +45050,8 @@ function espFwUpdateDialog(pre) {
       older.onclick = function () {
         chosen = {};
         gws.forEach(function (g) {
-          var cur = (g.fw && g.fw.version) || (g.hello && g.hello.fw) || '';
-          if (g.enabled && g.online !== false && !(g.fw && g.fw.api === false) && (!g.fw || !g.fw.chip || g.fw.chip === f.chip)
-            && ((g.fw && g.fw.board) || g.board || 'generic') === (f.board || 'generic') && espVerCmp(f.version, cur) > 0) chosen[g.id] = true;
+          var gi = gwOf(g, f);
+          if (!gi.why && (!pre.radio || g.radio_fw) && (!gi.cur || espVerCmp(f.version, gi.cur) > 0)) chosen[g.id] = true;
         });
         redraw();
       };
@@ -44867,7 +45062,7 @@ function espFwUpdateDialog(pre) {
         warn.innerHTML = espSvg('warn', 22);
         var wt = el('div', '');
         wt.appendChild(el('b', '', 'A downgrade: ' + f.version + ' is older than what ' + downs.join(', ') + (downs.length === 1 ? ' runs' : ' run')));
-        wt.appendChild(el('span', '', 'An older firmware may not read the settings a newer one saved, and goes without what came after it. Only when you know why.'));
+        wt.appendChild(el('span', '', pre.radio ? 'An older radio firmware goes without what came after it. Only when you know why.' : 'An older firmware may not read the settings a newer one saved, and goes without what came after it. Only when you know why.'));
         var tick = el('label', 'esp-tick');
         var cb = el('input'); cb.type = 'checkbox'; cb.checked = state.confirm; cb.onchange = function () { state.confirm = cb.checked; };
         tick.appendChild(cb); tick.appendChild(el('span', '', 'Yes, install the older version'));

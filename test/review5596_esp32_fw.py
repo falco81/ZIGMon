@@ -261,7 +261,7 @@ try:
     v = view().get('firmware') or {}
     check(len(v.get('repo') or []) == 4 and v['settings'] == {'allow_requests': False, 'auto': False,
                                                                'auto_from': '02:00', 'auto_to': '05:00',
-                                                               'github_auto': False},   # (5.60) off by default
+                                                               'github_auto': False, 'radio_auto': False},   # (5.60, 5.62) off by default
           'the view and its defaults: %r' % v)
     check([r['running_on'] for r in v['repo'] if r['version'] == '1.0.3'] == [['Hall', 'Garage']],
           'who runs 1.0.3: %r' % v['repo'])

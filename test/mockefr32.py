@@ -21,10 +21,11 @@ import sys
 
 PING, INFO, SET_RADIO, STOP, UART = 0x01, 0x02, 0x03, 0x04, 0x05
 BLE_SCAN, BLE_ADV, BLE_ADV_STOP = 0x10, 0x11, 0x12
-GFSK_CFG, GFSK_RX, GFSK_TX, ENERGY = 0x20, 0x21, 0x22, 0x30
+GFSK_CFG, GFSK_RX, GFSK_TX, ENERGY, SELFTEST = 0x20, 0x21, 0x22, 0x30, 0x31
 EV_BOOT, EV_ADV, EV_TXDONE, EV_GFSK, EV_ENERGY, EV_LOG = 0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5
 ST_OK, ST_BAD_LEN, ST_BAD_ARG, ST_UNSUPPORTED, ST_BUSY, ST_RADIO, ST_UNKNOWN = range(7)
-VERSION = (1, 0, 0)
+VERSION = (1, 0, 1)
+TX_UNSET = 0x7FFF            # (1.0.1) tx_ddbm before a power the radio took
 CAPS = 0x00FF & ~0x0040      # everything but flow control (the pins of RTS/CTS unknown here)
 PHYS = [(1, 250000), (1, 200000), (2, 400000), (0, 160000)]   # efr32/radio/zigmon.radioconf
 
@@ -134,7 +135,8 @@ class MockEfr32:
         self.gfsk_rx = []
         self.energy = None
         self.adv = {}
-        self.tx_ddbm = 100
+        self.tx_ddbm = TX_UNSET      # (1.0.1) "not set" until a SET_RADIO
+        self.rf_path, self.rx_starts, self.rssi_valid, self.rail_events, self.selftests = 0, 0, 0, 0, 0
         self.counters = dict(rx_adv=0, rx_gfsk=0, tx=0, dropped=0)
         self.out = bytearray(frame(EV_BOOT, self._ev(), bytes([1]) + bytes(VERSION) + bytes([1, 0x06, 0x05, 0xFF, 0xFF])))
 
@@ -174,15 +176,31 @@ class MockEfr32:
             c = self.counters
             return (st(ST_OK) + bytes([1]) + bytes(VERSION) + struct.pack('<HIhhBB', CAPS, self.t // 1000, 318, self.tx_ddbm, 0, active)
                     + struct.pack('<5I', c['rx_adv'], c['rx_gfsk'], c['tx'], c['dropped'], self.rx.bad)
-                    + bytes([0, 0x06, 0x05, 0xFF, 0xFF, 0, 1]) + struct.pack('<IH', 0x1A0004, 3200))
+                    + bytes([0, 0x06, 0x05, 0xFF, 0xFF, 0, 1]) + struct.pack('<IH', 0x1A0004, 3200)
+                    # (1.0.1) the extension: RAIL up, PA configured, RF path, RX state, HFXO, the counters
+                    + bytes([1, 0, 0, 0, 0, 0, self.rf_path, 0, 2 if (self.ble or self.gfsk_rx) else 1, 3, 39, 0, 0])
+                    + struct.pack('<10I', self.rx_starts, c['rx_adv'], 0, 0, self.rssi_valid, self.rail_events,
+                                  c.get('filtered', 0), 0, 0, 0)
+                    + struct.pack('<h', self.tx_ddbm))
         if t == SET_RADIO:
             if len(p) < 3:
                 return st(ST_BAD_LEN)
             want, ant = struct.unpack_from('<hB', p)
-            if ant:
-                return st(ST_UNSUPPORTED)
+            if ant > 1:
+                return st(ST_BAD_ARG)
+            self.rf_path = ant
             self.tx_ddbm = max(-300, min(200, want))
             return st(ST_OK) + struct.pack('<h', self.tx_ddbm)
+        if t == SELFTEST:
+            if len(p) < 3:
+                return st(ST_BAD_LEN)
+            ch, ms = struct.unpack_from('<BH', p)
+            if ch > 83 or not 10 <= ms <= 1500:
+                return st(ST_BAD_ARG)
+            self.selftests += 1
+            self.rssi_valid += 4000
+            self.rail_events += 3
+            return st(ST_OK) + struct.pack('<BBHHbbbBBHIIB', 0, 2, 4000, 2, -97, -38, -86, 0, 1, 1, 3, 0, self.rf_path)
         if t == STOP:
             self.ble, self.gfsk_rx, self.energy, self.adv = None, [], None, {}
             return st(ST_OK)
@@ -419,7 +437,9 @@ def selftest(binary=None):
     a = c.call(PING, b'ZGMN')
     check(a == b'\x00ZGMN', 'ping')
     a = c.call(INFO)
-    check(a and a[0] == 0 and len(a) == 1 + 49 and a[2:5] == bytes(VERSION), 'info: %r' % a)
+    check(a and a[0] == 0 and len(a) == 1 + 49 + 55 and a[2:5] == bytes(VERSION) and struct.unpack_from('<h', a, 13)[0] == TX_UNSET, 'info: %r' % a)
+    a = c.call(SELFTEST, struct.pack('<BH', 40, 1000))
+    check(a and a[0] == 0 and len(a) == 1 + 22 and struct.unpack_from('<H', a, 3)[0] == 4000, 'selftest: %r' % a)
     check(c.call(BLE_SCAN, struct.pack('<BBHbHB', 1, 7, 30, -90, 0, 1) + bytes([2, 0xA4, 0xC1])) == b'\x00', 'ble scan')
     check(d.hear_adv(37, -60, bytes.fromhex('a4c138123456'), bytes.fromhex('020106')), 'advert passed')
     check(not d.hear_adv(37, -60, bytes.fromhex('112233445566'), b'\x02\x01\x06'), 'filtered')

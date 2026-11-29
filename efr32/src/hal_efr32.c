@@ -17,6 +17,7 @@
 #include "rail.h"
 #include "rail_ble.h"
 #include "rail_config.h"
+#include "pa_conversions_efr32.h"
 
 #include "zr_app.h"
 #include "zr_pins.h"
@@ -26,9 +27,18 @@
 #define CTUNE_DEFAULT 140
 
 /* ---- time ------------------------------------------------------------------------------------------ */
-static volatile uint32_t g_ms;
-void SysTick_Handler(void) { g_ms++; }
-uint32_t zh_ms(void) { return g_ms; }
+/* (1.0.1) Milliseconds from the cycle counter, not an interrupt: whatever a bootloader leaves masked, time goes on.
+ * zh_ms is called from the main loop only, far more often than the counter wraps (110 s at 39 MHz). */
+static uint32_t g_cpuHz;
+static uint32_t g_lastCyc;
+static uint64_t g_cycTotal;
+uint32_t zh_ms(void) {
+  uint32_t c = DWT->CYCCNT;
+  g_cycTotal += (uint32_t)(c - g_lastCyc);
+  g_lastCyc = c;
+  uint32_t perMs = g_cpuHz ? g_cpuHz / 1000u : 39000u;
+  return (uint32_t)(g_cycTotal / perMs);
+}
 
 static void cycInit(void) {
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
@@ -36,7 +46,6 @@ static void cycInit(void) {
   DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 }
 static inline uint32_t cyc(void) { return DWT->CYCCNT; }
-static uint32_t g_cpuHz;
 void zh_delay_us(uint32_t us) {
   uint32_t t0 = cyc(), n = us * (g_cpuHz / 1000000u);
   while (cyc() - t0 < n) {}
@@ -189,6 +198,26 @@ static uint8_t g_rxCh;               /* the channel listened on (BLE: 37..39) */
 static uint8_t g_txFifo[512] __attribute__((aligned(4)));
 static volatile bool g_txDone, g_txFail;
 static int16_t g_power = 100;
+/* (1.0.1) what INFO reports of the radio (zr_hwinfo_t) */
+static uint8_t g_calSt, g_paSt = 0xFF, g_powSt = 0xFF, g_antSt = 0xFF, g_rfPath, g_rxSt = 0xFF;
+static uint8_t g_bootBasepri, g_bootPrimask;
+static volatile uint32_t g_rxStarts, g_rxPackets, g_rxCrc, g_railEvents, g_rssiValid;
+static uint32_t g_lastError;
+static int16_t g_txActual = ZR_TX_UNSET;
+static void railErr(uint8_t step, RAIL_Status_t st) {
+  if (st != RAIL_STATUS_NO_ERROR) g_lastError = (uint32_t)step << 24 | (uint32_t)st;
+}
+/* the power the radio took: ZR_TX_UNSET when it has no valid one */
+static int16_t txNow(void) {
+  RAIL_TxPower_t p = g_rail ? RAIL_GetTxPowerDbm(g_rail) : RAIL_TX_POWER_MIN;
+  return p == RAIL_TX_POWER_MIN || p < -400 || p > 300 ? (int16_t)ZR_TX_UNSET : (int16_t)p;
+}
+static void setPower(int16_t ddbm) {
+  RAIL_Status_t st = RAIL_SetTxPowerDbm(g_rail, ddbm);
+  g_powSt = (uint8_t)st;
+  railErr(6, st);
+  g_txActual = txNow();
+}
 
 /* received packets, from RAIL's callback to the main loop */
 #define PKTQ 16
@@ -212,9 +241,14 @@ static uint8_t rev8(uint8_t b) {
 }
 
 static void railEvents(RAIL_Handle_t h, RAIL_Events_t ev) {
+  g_railEvents++;
   if (ev & RAIL_EVENT_RX_PACKET_RECEIVED) {
     RAIL_RxPacketInfo_t info;
     RAIL_RxPacketHandle_t ph = RAIL_GetRxPacketInfo(h, RAIL_RX_PACKET_HANDLE_NEWEST, &info);
+    if (ph != RAIL_RX_PACKET_HANDLE_INVALID) {
+      if (info.packetStatus == RAIL_RX_PACKET_READY_SUCCESS) g_rxPackets++;
+      else if (info.packetStatus == RAIL_RX_PACKET_READY_CRC_ERROR) g_rxCrc++;
+    }
     if (ph != RAIL_RX_PACKET_HANDLE_INVALID && (info.packetStatus == RAIL_RX_PACKET_READY_SUCCESS ||
                                                 info.packetStatus == RAIL_RX_PACKET_READY_CRC_ERROR)) {
       uint8_t next = (uint8_t)((g_pqHead + 1) % PKTQ);
@@ -229,7 +263,13 @@ static void railEvents(RAIL_Handle_t h, RAIL_Events_t ev) {
         RAIL_RxPacketDetails_t det;
         memset(&det, 0, sizeof det);
         int8_t rssi = -127;
-        if (RAIL_GetRxPacketDetailsAlt(h, ph, &det) == RAIL_STATUS_NO_ERROR) rssi = det.rssi;
+        if (RAIL_GetRxPacketDetailsAlt(h, ph, &det) == RAIL_STATUS_NO_ERROR) {
+          rssi = det.rssi;
+        } else {
+          /* no details: the channel's RSSI now, so the RSSI filter does not drop it as -127 */
+          int16_t r = RAIL_GetRssi(h, false);
+          if (r != RAIL_RSSI_INVALID) rssi = (int8_t)(r / 4);
+        }
         p->mode = g_mode;
         p->ch = g_rxCh;
         p->n = (uint8_t)n;
@@ -246,21 +286,54 @@ static void railEvents(RAIL_Handle_t h, RAIL_Events_t ev) {
 
 static RAIL_Config_t g_railCfg = {.eventsCallback = &railEvents};
 
+/* the 2.4 GHz RF path (RAIL_ConfigAntenna's default path): what an SLC project's rail_util_rf_path does with its
+ * default (path 0); 1 for the other RF2G4 port */
+static RAIL_Status_t rfPath(uint8_t path) {
+  RAIL_AntennaConfig_t ac;
+  memset(&ac, 0, sizeof ac);
+  ac.defaultPath = path;
+  RAIL_Status_t st = RAIL_ConfigAntenna(g_rail, &ac);
+  g_antSt = (uint8_t)st;
+  railErr(7, st);
+  if (st == RAIL_STATUS_NO_ERROR) g_rfPath = path;
+  return st;
+}
+
+/* The PA for the PHY loaded, as an SLC project's channel-config-change callback does
+ * (sl_rail_util_pa_on_channel_config_change): the 2.4 GHz PA of sl_rail_util_pa_config.h (the 20 dBm one of the
+ * B420), the highest one there is when that one is refused. Called after RAIL_Init and after every PHY change. */
+static void paConfig(void) {
+  RAIL_TxPowerConfig_t pc = *sl_rail_util_pa_get_tx_power_config_2p4ghz();
+  RAIL_Status_t st = RAIL_ConfigTxPower(g_rail, &pc);
+  if (st != RAIL_STATUS_NO_ERROR) {
+    pc.mode = RAIL_TX_POWER_MODE_2P4GIG_HIGHEST;
+    st = RAIL_ConfigTxPower(g_rail, &pc);
+  }
+  g_paSt = (uint8_t)st;
+  railErr(3, st);
+}
+
 static void railInit(void) {
+  /* (1.0.1) the PA's power curves first (an SLC project's sl_rail_util_pa_init): without them no power converts
+   * and RAIL_GetTxPowerDbm says RAIL_TX_POWER_MIN (the -3276.8 dBm seen on the board) */
+  sl_rail_util_pa_init();
   g_rail = RAIL_Init(&g_railCfg, NULL);
   if (!g_rail) { g_err = 1; return; }
-  if (RAIL_ConfigCal(g_rail, RAIL_CAL_ALL) != RAIL_STATUS_NO_ERROR) g_err = 2;
-  RAIL_ConfigEvents(g_rail, RAIL_EVENTS_ALL,
-                    RAIL_EVENT_RX_PACKET_RECEIVED | RAIL_EVENT_TX_PACKET_SENT | RAIL_EVENT_TX_ABORTED |
-                        RAIL_EVENT_TX_BLOCKED | RAIL_EVENT_TX_UNDERFLOW | RAIL_EVENT_CAL_NEEDED);
+  RAIL_Status_t st = RAIL_ConfigCal(g_rail, RAIL_CAL_ALL);
+  g_calSt = (uint8_t)st;
+  railErr(1, st);
+  if (st != RAIL_STATUS_NO_ERROR) g_err = 2;
+  railErr(2, RAIL_ConfigEvents(g_rail, RAIL_EVENTS_ALL,
+                               RAIL_EVENT_RX_PACKET_RECEIVED | RAIL_EVENT_TX_PACKET_SENT | RAIL_EVENT_TX_ABORTED |
+                                   RAIL_EVENT_TX_BLOCKED | RAIL_EVENT_TX_UNDERFLOW | RAIL_EVENT_CAL_NEEDED));
+  rfPath(0);
   RAIL_SetTxFifo(g_rail, g_txFifo, 0, sizeof g_txFifo);
   RAIL_StateTransitions_t rx = {RAIL_RF_STATE_RX, RAIL_RF_STATE_RX};
   RAIL_StateTransitions_t tx = {RAIL_RF_STATE_IDLE, RAIL_RF_STATE_IDLE};
   RAIL_SetRxTransitions(g_rail, &rx);
   RAIL_SetTxTransitions(g_rail, &tx);
-  RAIL_TxPowerConfig_t pc = {.mode = RAIL_TX_POWER_MODE_2P4GIG_HP, .voltage = 3300, .rampTime = 10};
-  if (RAIL_ConfigTxPower(g_rail, &pc) != RAIL_STATUS_NO_ERROR) g_err = 3;
-  RAIL_SetTxPowerDbm(g_rail, g_power);
+  paConfig();
+  setPower(g_power);
 }
 
 static void idle(void) {
@@ -279,7 +352,9 @@ static int bleMode(void) {
   }
   g_mode = M_BLE;
   g_loadedPhy = 0xFF;
-  RAIL_SetTxPowerDbm(g_rail, g_power);
+  (void)RAIL_Calibrate(g_rail, NULL, RAIL_CAL_ALL_PENDING);   /* a new PHY: its pending calibrations (IR) */
+  paConfig();
+  setPower(g_power);
   return 0;
 }
 
@@ -306,7 +381,16 @@ static int gfskMode(uint8_t phy) {
   if (g_mode == M_GFSK && g_loadedPhy == phy) return 0;
   idle();
   if (g_mode == M_BLE) RAIL_BLE_Deinit(g_rail);
-  if (RAIL_ConfigChannels(g_rail, channelConfigs[phy], NULL) == 0) { g_err = 5; return ZR_ST_RADIO; }
+  g_mode = M_NONE;   /* BLE is gone: bleMode() sets it up again, whatever happens here */
+  g_loadedPhy = 0xFF;
+  /* (1.0.1) RAIL_ConfigChannels answers the first channel of the configuration - 0 for ours (2400 + n MHz, n from
+   * 0), which 1.0.0 took for a failure: no GFSK PHY ever loaded, so the energy scan read nothing (-110 on every
+   * channel) and the BLE PHY, already de-initialised, was never set up again. A failure is a channel RAIL does not
+   * take. */
+  (void)RAIL_ConfigChannels(g_rail, channelConfigs[phy], NULL);
+  RAIL_Status_t vs = RAIL_IsValidChannel(g_rail, 0);
+  railErr(5, vs);
+  if (vs != RAIL_STATUS_NO_ERROR) { g_err = 5; return ZR_ST_RADIO; }
   RAIL_ConfigRxOptions(g_rail, RAIL_RX_OPTIONS_ALL, RAIL_RX_OPTION_IGNORE_CRC_ERRORS);
   g_mode = M_GFSK;
   g_loadedPhy = phy;
@@ -319,8 +403,18 @@ static int gfskMode(uint8_t phy) {
     RAIL_SetFixedLength(g_rail, g_cfg.len);
     if (g_cfg.preambleBits) RAIL_SetTxAltPreambleLength(g_rail, g_cfg.preambleBits);
   }
-  RAIL_SetTxPowerDbm(g_rail, g_power);
+  (void)RAIL_Calibrate(g_rail, NULL, RAIL_CAL_ALL_PENDING);
+  paConfig();
+  setPower(g_power);
   return 0;
+}
+
+static int startRx(uint16_t ch) {
+  g_rxStarts++;
+  RAIL_Status_t st = RAIL_StartRx(g_rail, ch, NULL);
+  g_rxSt = (uint8_t)st;
+  railErr(8, st);
+  return st == RAIL_STATUS_NO_ERROR ? 0 : ZR_ST_RADIO;
 }
 
 void zh_idle(void) { idle(); }
@@ -333,7 +427,7 @@ int zh_rx_ble(uint8_t advCh) {
   g_rxCh = advCh;
   /* the RAIL BLE channel numbers are physical: 2402 + 2n MHz (37 -> 0, 38 -> 12, 39 -> 39) */
   uint16_t phys = advCh == 37 ? 0 : advCh == 38 ? 12 : 39;
-  return RAIL_StartRx(g_rail, phys, NULL) == RAIL_STATUS_NO_ERROR ? 0 : ZR_ST_RADIO;
+  return startRx(phys);
 }
 
 int zh_gfsk_cfg(const zr_gfsk_cfg_t* c, uint8_t* phy, uint32_t* dev) {
@@ -355,12 +449,12 @@ int zh_rx_gfsk(uint8_t ch) {
   if (st) return st;
   idle();
   g_rxCh = ch;
-  return RAIL_StartRx(g_rail, ch, NULL) == RAIL_STATUS_NO_ERROR ? 0 : ZR_ST_RADIO;
+  return startRx(ch);
 }
 
 static int txWait(void) {
-  uint32_t t0 = g_ms;
-  while (!g_txDone && g_ms - t0 < 10) {}
+  uint32_t t0 = cyc(), lim = 10u * (g_cpuHz / 1000u);
+  while (!g_txDone && cyc() - t0 < lim) {}
   return g_txDone && !g_txFail ? 0 : ZR_ST_RADIO;
 }
 
@@ -398,12 +492,15 @@ void zh_energy(uint8_t ch, uint16_t us, int8_t* avg, int8_t* peak) {
   if (g_haveCfg && g_cfg.rate != ZR_RATE_1M) phy = 0;   /* the 1 Mbps PHY: about 1.5 MHz wide */
   if (gfskMode(phy)) return;
   idle();
-  if (RAIL_StartRx(g_rail, ch, NULL) != RAIL_STATUS_NO_ERROR) return;
+  if (startRx(ch)) return;
+  /* (1.0.1) the receiver warms up and the AGC has its first RSSI: up to 1 ms before the dwell begins */
+  for (uint32_t w0 = cyc(), wl = g_cpuHz / 1000u; cyc() - w0 < wl && RAIL_GetRssi(g_rail, false) == RAIL_RSSI_INVALID;) {}
   int32_t sum = 0, n = 0, mx = -128 * 4;
   uint32_t t0 = cyc(), lim = (uint32_t)us * (g_cpuHz / 1000000u);
   while (cyc() - t0 < lim) {
     int16_t r = RAIL_GetRssi(g_rail, false);   /* quarter dBm */
     if (r == RAIL_RSSI_INVALID) continue;
+    g_rssiValid++;
     sum += r;
     n++;
     if (r > mx) mx = r;
@@ -417,13 +514,75 @@ void zh_energy(uint8_t ch, uint16_t us, int8_t* avg, int8_t* peak) {
 }
 
 int zh_power(int16_t ddbm, uint8_t antenna, int16_t* actual) {
-  if (antenna != 0) return ZR_ST_UNSUPPORTED;   /* one antenna on this board: no diversity */
+  if (antenna > 1) return ZR_ST_BAD_ARG;   /* the RF path: 0 or 1 */
   if (ddbm < -300 || ddbm > 200) return ZR_ST_BAD_ARG;
   if (!g_rail) return ZR_ST_RADIO;
   idle();
+  if (antenna != g_rfPath && rfPath(antenna) != RAIL_STATUS_NO_ERROR) return ZR_ST_RADIO;
   g_power = ddbm;
-  RAIL_SetTxPowerDbm(g_rail, ddbm);
-  *actual = RAIL_GetTxPowerDbm(g_rail);
+  setPower(ddbm);
+  *actual = g_txActual;
+  return 0;
+}
+
+int zh_selftest(uint8_t ch, uint16_t ms, const uint8_t* pdu, uint8_t n, zr_selftest_t* o) {
+  if (!g_rail) return ZR_ST_RADIO;
+  uint32_t ev0 = g_railEvents, pk0 = g_rxPackets;
+  o->rfPath = g_rfPath;
+  int st = gfskMode(0);   /* the 1 Mbps PHY, as the energy scan */
+  o->rxStatus = (uint8_t)st;
+  int32_t sum = 0, mn = 127 * 4, mx = -128 * 4;
+  if (!st) {
+    idle();
+    st = startRx(ch);
+    o->rxStatus = g_rxSt;
+    if (!st) {
+      for (uint32_t w0 = cyc(), wl = g_cpuHz / 1000u; cyc() - w0 < wl && RAIL_GetRssi(g_rail, false) == RAIL_RSSI_INVALID;) {}
+      o->radioState = (uint8_t)RAIL_GetRadioState(g_rail);
+      uint32_t t0 = cyc(), lim = (uint32_t)ms * (g_cpuHz / 1000u);
+      while (cyc() - t0 < lim) {
+        int16_t r = RAIL_GetRssi(g_rail, false);
+        if (r == RAIL_RSSI_INVALID) {
+          if (o->invalid < 0xFFFF) o->invalid++;
+        } else {
+          if (o->valid < 0xFFFF) o->valid++;
+          g_rssiValid++;
+          sum += r;
+          if (r < mn) mn = r;
+          if (r > mx) mx = r;
+        }
+        zh_delay_us(200);
+      }
+    }
+    idle();
+  }
+  o->rssiMin = o->valid ? (int8_t)(mn / 4) : -128;
+  o->rssiMax = o->valid ? (int8_t)(mx / 4) : -128;
+  o->rssiAvg = o->valid ? (int8_t)(sum / (int32_t)o->valid / 4) : -128;
+  /* one advertisement, and its TX done event */
+  int tst = bleMode();
+  if (!tst) {
+    idle();
+    tst = RAIL_BLE_ConfigChannelRadioParams(g_rail, 0x555555, 0x8E89BED6, 37, false) == RAIL_STATUS_NO_ERROR ? 0 : ZR_ST_RADIO;
+  }
+  if (!tst) {
+    RAIL_WriteTxFifo(g_rail, pdu, n, true);
+    g_txDone = g_txFail = false;
+    uint32_t t0 = cyc();
+    RAIL_Status_t ts = RAIL_StartTx(g_rail, 0, RAIL_TX_OPTIONS_DEFAULT, NULL);
+    o->txStatus = (uint8_t)ts;
+    railErr(9, ts);
+    if (ts == RAIL_STATUS_NO_ERROR) {
+      uint32_t lim = 20u * (g_cpuHz / 1000u);
+      while (!g_txDone && cyc() - t0 < lim) {}
+      o->txDone = g_txDone ? (g_txFail ? 2 : 1) : 0;
+      o->txMs = (uint16_t)((cyc() - t0) / (g_cpuHz / 1000u));
+    }
+  } else {
+    o->txStatus = 0xFF;
+  }
+  o->railEvents = g_railEvents - ev0;
+  o->rxPackets = g_rxPackets - pk0;
   return 0;
 }
 
@@ -444,6 +603,27 @@ void zh_info(zr_hwinfo_t* o) {
   o->flashKb = (uint16_t)(DEVINFO->MSIZE & 0xFFFF);
   o->caps = ZR_CAP_BLE_RX | ZR_CAP_BLE_TX | ZR_CAP_GFSK | ZR_CAP_ENERGY | ZR_CAP_250K | ZR_CAP_2M | ZR_CAP_TEMP |
             (g_pins[2] != ZR_PIN_NONE && g_pins[3] != ZR_PIN_NONE ? ZR_CAP_FLOW : 0);
+  o->railInit = g_err;
+  o->calStatus = g_calSt;
+  o->paStatus = g_paSt;
+  o->powerStatus = g_powSt;
+  o->antStatus = g_antSt;
+  o->rfPath = g_rfPath;
+  o->rxStatus = g_rxSt;
+  o->radioState = g_rail ? (uint8_t)RAIL_GetRadioState(g_rail) : 0;
+  o->hfxo = (uint8_t)(((HFXO0->STATUS & HFXO_STATUS_RDY) ? 1 : 0) | (CMU_ClockSelectGet(cmuClock_SYSCLK) == cmuSelect_HFXO ? 2 : 0) |
+                      ((DCDC->CTRL & DCDC_CTRL_MODE) ? 4 : 0) | ((DCDC->STATUS & DCDC_STATUS_BYPSW) ? 8 : 0));
+  o->cpuMhz = (uint8_t)(g_cpuHz / 1000000u);
+  o->bootBasepri = g_bootBasepri;
+  o->bootPrimask = g_bootPrimask;
+  o->rxStarts = g_rxStarts;
+  o->rxPackets = g_rxPackets;
+  o->rxCrc = g_rxCrc;
+  o->rxLost = g_pqLost;
+  o->rssiValid = g_rssiValid;
+  o->railEvents = g_railEvents;
+  o->lastError = g_lastError;
+  o->txActual = g_txActual;
 }
 
 /* ---- start-up and the main loop -------------------------------------------------------------------------- */
@@ -457,19 +637,25 @@ static void clocks(void) {
   hfxo.ctuneXoAna = (uint8_t)(ctune < 0 ? 0 : ctune > max ? max : ctune);
   SystemHFXOClockSet(39000000UL);
   CMU_HFXOInit(&hfxo);
+  CMU_HFXOPrecisionSet(50);   /* as sl_device_init_hfxo (the crystal's ppm, for RAIL's timing) */
   CMU_ClockSelectSet(cmuClock_SYSCLK, cmuSelect_HFXO);
   CMU_ClockSelectSet(cmuClock_EM01GRPACLK, cmuSelect_HFXO);
   g_cpuHz = SystemCoreClockGet();
-  SysTick_Config(g_cpuHz / 1000u);
 }
 
 int main(void) {
+  /* (1.0.1) whatever the bootloader left masked: every interrupt open (the radio's, the UART's) */
+  g_bootBasepri = (uint8_t)__get_BASEPRI();
+  g_bootPrimask = (uint8_t)__get_PRIMASK();
+  __set_BASEPRI(0);
+  __enable_irq();
   CHIP_Init();
   g_resetCause = (uint8_t)(EMU->RSTCAUSE & 0xFF);
   EMU->CMD = EMU_CMD_RSTCAUSECLR;
   cycInit();
   clocks();
   CMU_ClockEnable(cmuClock_GPIO, true);
+  CMU_ClockEnable(cmuClock_DCDC, true);   /* read only (INFO): the DCDC as the bootloader left it */
   discoverPins();
   uartInit();
   railInit();

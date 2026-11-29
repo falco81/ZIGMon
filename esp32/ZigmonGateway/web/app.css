@@ -884,6 +884,13 @@ button.round { border-radius: 50%; width: 46px; min-height: 46px; flex: none; }
 .efr-warn b { display: block; margin-bottom: 2px; }
 .efr-warn div div { color: #c3cad6; font-size: 13.5px; }
 .efr-fw-row { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; margin-bottom: 12px; }
+.efr-top-w { display: flex; flex-direction: column; gap: 16px; }
+.efr-fw .sub-h, .efr-diag .sub-h { margin: 16px 0 8px; }
+.efr-fw-run { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+.efr-fw .fw-sending { margin: 6px 0 12px; }
+.efr-fw .banner, .efr-diag .banner { margin: 8px 0; }
+.efr-fw-run .efr-fw-other { font-size: 19px; line-height: 1.3; }
+.efr-diag-line { font-size: 13.5px; color: var(--dim); overflow-wrap: anywhere; }
 .efr-actions { gap: 10px; flex-wrap: wrap; margin-top: 4px; }
 .efr-spec { padding-bottom: 16px; }
 .efr-head { display: flex; flex-wrap: wrap; gap: 8px 28px; align-items: baseline; margin-bottom: 10px; }

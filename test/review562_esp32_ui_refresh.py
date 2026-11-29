@@ -20,7 +20,7 @@ LEDs), BLE sensors, BLE presence, Infrared, 433 MHz, Light remotes, Board button
 
     python3 test/review562_esp32_ui_refresh.py < /dev/null
 
-Ports 21260-21265 (webmock). The web UI as the firmware serves it (web_assets.h unpacked, with its CSP).
+Ports 21260-21265 and 21249 (webmock). The web UI as the firmware serves it (web_assets.h unpacked, with its CSP).
 """
 import json
 import os
@@ -38,7 +38,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 W = Path(tempfile.mkdtemp(prefix='zigmon-uirefresh-'))
 STATES = {'app': (21260, 'app'), 'efr': (21261, 'efr32-zigbee'), 'efr2': (21262, 'efr32-zigbee'),
-          'slzb': (21263, 'slzb-max'), 'slzboff': (21264, 'slzb-max-off'), 'gen': (21265, 'generic-modules')}
+          'slzb': (21263, 'slzb-max'), 'slzboff': (21264, 'slzb-max-off'), 'gen': (21265, 'generic-modules'),
+          # (1.3.0) ZIGMon radio running: the Radio firmware card's offers and GitHub, the Diagnostics card
+          'efrok': (21249, 'efr32')}
 PASSWORD = 'gateway pass 1'      # webmock's admin password
 bad = []
 

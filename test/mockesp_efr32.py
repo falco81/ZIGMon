@@ -9,13 +9,28 @@
 
 Off by default, switched at once. What the tests turn: efr_on, efr (the settings), efr_state ('ready' or
 'foreign'), efr_noise (16 dBm values), efr_push() (a state event for each of its entities).
+
+(5.62, PROTOCOL.md 14.7) The radio's firmware, as the gateway takes it: hello says "radio_fw": true; GET
+/radio-firmware, POST /radio-firmware/begin, /chunk?offset=N (raw), /finish (the SHA-256, a ZIGMon radio .gbl of
+the version announced), /abort, /offer. After finish the "EFR32" installs it in rfw_install_s, then answers with it -
+unless its version is in rfw_crash: then the one before is put back ("restored"). What the tests turn: rfw_version
+(running; None for Zigbee), rfw_crash, rfw_fail ('begin'|'finish'), rfw_request_install(version) (Install pressed on
+its EFR32 radio page). What they read: rfw_offers, rfw_chunks, rfw_installed (each version written).
 """
+import hashlib
 import io
 import json
+import threading
 import time
 from urllib.parse import urlsplit
 
+import mockesp
 import mockesp_modules
+
+try:
+    import zigmon as _z                       # the GBL check as ZIGMon makes it (the same rules as the gateway's)
+except Exception:                             # noqa: BLE001
+    _z = None
 
 MID = 'efr32radio'
 
@@ -28,7 +43,127 @@ class Efr32Gateway(mockesp_modules.ModuleGateway):
         self.efr_state = 'ready'
         self.efr = {'ble_rx': True, 'esp_scan': False, 'spectrum': True, 'tx_power': 10, 'sweep_ms': 1000}
         self.efr_noise = [-61, -59, -60, -62, -95, -88, -75, -70, -66, -97, -74, -60, -63, -64, -96, -97]
+        # (5.62) the radio's firmware
+        self.rfw_version, self.rfw_builtin, self.rfw_kept = '1.0.1', '1.0.1', None
+        self.rfw_crash, self.rfw_fail, self.rfw_install_s = set(), None, 0.6
+        self.rfw_offers, self.rfw_chunks, self.rfw_installed = [], [], []
+        self.rfw_job, self.rfw_last, self.rfw_request, self.rfw_state = None, None, None, 'idle'
         mockesp_modules.ModuleGateway.__init__(self, port, **kw)
+
+    def answer(self, h, status, obj, nonce=None, sign=True):
+        if isinstance(obj, dict) and 'mac_tail' in obj and 'fw' in obj and 'model' in obj:
+            obj = dict(obj, radio_fw=True, radio_target='efr32mg26')     # hello: a second radio it updates
+        return mockesp_modules.ModuleGateway.answer(self, h, status, obj, nonce, sign)
+
+    def rfw_request_install(self, version):
+        with self.cond:
+            self.rfw_request = {'version': version, 'at': int(time.time()), 'by': 'web'}
+            self.seq += 1
+            self.events.append({'seq': self.seq, 'what': 'radio_fw_request', 'request': dict(self.rfw_request), 'at': int(time.time())})
+            self.cond.notify_all()
+
+    def rfw_status(self):
+        st = {'available': True, 'module_on': self.efr_on, 'target': 'efr32mg26', 'board': 'slzb-06mg26u',
+              'running': {'firmware': 'zigmon' if self.rfw_version else 'ezsp',
+                          'label': 'ZIGMon radio' if self.rfw_version else 'Zigbee NCP (EmberZNet, EZSP/ASH)', 'version': self.rfw_version},
+              'builtin': {'version': self.rfw_builtin, 'size': 84368, 'sha256': '0' * 64},
+              'kept': {'version': self.rfw_kept, 'size': 84368, 'data_partition': False} if self.rfw_kept else None,
+              'chunk': 16384, 'max_size': 1048576, 'verify_s': 6, 'state': self.rfw_state,
+              'progress': int(len(self.rfw_job['buf']) * 99 / max(1, self.rfw_job['size'])) if self.rfw_job else 0,
+              'update': None, 'last': self.rfw_last, 'offer': self.rfw_offers[-1] if self.rfw_offers else [],
+              'request': self.rfw_request}
+        return st
+
+    def _rfw_install(self, version):
+        time.sleep(self.rfw_install_s)
+        with self.lock:
+            before = self.rfw_version
+            self.rfw_installed.append(version)
+            if version in self.rfw_crash:
+                self.rfw_last = {'ok': False, 'restored': True, 'by': 'zigmon', 'version': version, 'from': before or '',
+                                 'msg': 'ZIGMon radio %s did not answer within 6 s: ZIGMon radio %s (the one that ran before) installed again'
+                                        % (version, before or self.rfw_builtin), 'at': int(time.time())}
+                self.rfw_version = before or self.rfw_builtin
+            else:
+                self.rfw_kept = version
+                self.rfw_version = version
+                self.rfw_last = {'ok': True, 'restored': False, 'by': 'zigmon', 'version': version, 'from': before or '',
+                                 'msg': 'ZIGMon radio %s installed and answering' % version, 'at': int(time.time())}
+            self.rfw_state = 'idle'
+
+    def rfw_handle(self, h, method, what, url, raw, body, nonce):
+        if what == 'radio-firmware' and method == 'GET':
+            with self.lock:
+                return self.answer(h, 200, self.rfw_status(), nonce)
+        if what == 'radio-firmware/offer' and method == 'POST':
+            vs = body.get('versions')
+            if not isinstance(vs, list) or len(vs) > 20 or any(v.get('target') != 'efr32mg26' for v in vs if isinstance(v, dict)):
+                return self.answer(h, 400, {'ok': False, 'error': 'versions: at most 20, for efr32mg26'}, nonce)
+            self.rfw_offers.append(vs)
+            if self.rfw_request and self.rfw_request['version'] not in [v.get('version') for v in vs]:
+                self.rfw_request = None
+            return self.answer(h, 200, {'ok': True, 'kept': len(vs)}, nonce)
+        if what == 'radio-firmware/begin' and method == 'POST':
+            if not self.efr_on:
+                return self.answer(h, 409, {'ok': False, 'error': 'the EFR32 radio module is off: switch it on first'}, nonce)
+            if self.rfw_job is not None or self.rfw_state != 'idle' or self.rfw_fail == 'begin':
+                return self.answer(h, 409, {'ok': False, 'error': 'busy'}, nonce)
+            size, digest, version = body.get('size'), str(body.get('sha256') or ''), str(body.get('version') or '')
+            if not isinstance(size, int) or not 64 <= size <= 1048576 or len(digest) != 64 or body.get('target', 'efr32mg26') != 'efr32mg26':
+                return self.answer(h, 400, {'ok': False, 'error': 'the size or target is wrong'}, nonce)
+            if self.rfw_version and mockesp.vkey(version) < mockesp.vkey(self.rfw_version) and body.get('downgrade') is not True:
+                return self.answer(h, 400, {'ok': False, 'error': 'a downgrade must be confirmed', 'downgrade_required': True}, nonce)
+            with self.lock:
+                self.rfw_job = {'size': size, 'sha256': digest, 'version': version, 'buf': bytearray()}
+                self.rfw_state, self.rfw_request = 'receiving', None
+            return self.answer(h, 200, {'ok': True, 'chunk': 16384}, nonce)
+        if what == 'radio-firmware/chunk' and method == 'POST':
+            from urllib.parse import parse_qs
+            off = int((parse_qs(url.query).get('offset') or ['-1'])[0])
+            with self.lock:
+                job = self.rfw_job
+                if job is None:
+                    return self.answer(h, 409, {'ok': False, 'error': 'no radio update is in progress'}, nonce)
+                if off != len(job['buf']):
+                    return self.answer(h, 409, {'ok': False, 'error': 'wrong offset', 'expect': len(job['buf'])}, nonce)
+                if len(raw) > 16384 or len(job['buf']) + len(raw) > job['size']:
+                    return self.answer(h, 400, {'ok': False, 'error': 'too much'}, nonce)
+                job['buf'] += raw
+                self.rfw_chunks.append((off, len(raw)))
+                return self.answer(h, 200, {'ok': True, 'received': len(job['buf'])}, nonce)
+        if what == 'radio-firmware/finish' and method == 'POST':
+            with self.lock:
+                job = self.rfw_job
+                if job is None:
+                    return self.answer(h, 409, {'ok': False, 'error': 'no update is in progress'}, nonce)
+                data = bytes(job['buf'])
+                why = None
+                if len(data) != job['size']:
+                    why = 'the image is short'
+                elif self.rfw_fail == 'finish' or hashlib.sha256(data).hexdigest() != job['sha256']:
+                    why = 'the SHA-256 does not match'
+                elif _z is not None:
+                    try:
+                        if _z.esp_gbl_inspect(data)['version'] != job['version']:
+                            why = 'the image carries another version than announced'
+                    except ValueError as e:
+                        why = str(e)
+                self.rfw_job = None
+                if why:
+                    self.rfw_state = 'idle'
+                    self.rfw_last = {'ok': False, 'restored': False, 'by': 'zigmon', 'version': job['version'], 'msg': why,
+                                     'at': int(time.time())}
+                    return self.answer(h, 400, {'ok': False, 'error': why}, nonce)
+                self.rfw_state = 'flashing'
+            threading.Thread(target=self._rfw_install, args=(job['version'],), daemon=True).start()
+            return self.answer(h, 200, {'ok': True, 'installing': True}, nonce)
+        if what == 'radio-firmware/abort' and method == 'POST':
+            with self.lock:
+                self.rfw_job = None
+                if self.rfw_state == 'receiving':
+                    self.rfw_state = 'idle'
+            return self.answer(h, 200, {'ok': True}, nonce)
+        return self.answer(h, 404, {'ok': False, 'error': 'unknown'}, nonce)
 
     def efr_entities(self):
         if not self.efr_on:
@@ -99,10 +234,16 @@ class Efr32Gateway(mockesp_modules.ModuleGateway):
         raw = h.rfile.read(n) if n else b''
         h.rfile = io.BytesIO(raw)
         try:
-            body = json.loads(raw) if raw and what != 'firmware/chunk' else {}
+            body = json.loads(raw) if raw and what not in ('firmware/chunk', 'radio-firmware/chunk') else {}
         except ValueError:
             body = {}
         body = body if isinstance(body, dict) else {}
+        if what.startswith('radio-firmware'):               # (5.62) the radio's firmware
+            self.requests.append((method, h.path))
+            nonce = self._check(h, method, raw)
+            if nonce is None:
+                return None
+            return self.rfw_handle(h, method, what, url, raw, body, nonce)
         mine = (what == 'config' and method == 'POST' and body.get('section') == MID) or \
                (what == 'command' and method == 'POST' and str(body.get('entity') or '').startswith(MID + '.'))
         if not mine:

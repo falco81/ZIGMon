@@ -29,7 +29,19 @@ typedef struct {
   uint32_t part;           /* DEVINFO->PART */
   uint16_t flashKb;
   uint16_t caps;           /* ZR_CAP_* the chip and build have */
+  /* (1.0.1) the radio's own state, for INFO's extension (zr_proto.h) */
+  uint8_t railInit, calStatus, paStatus, powerStatus, antStatus, rfPath, rxStatus, radioState, hfxo, cpuMhz;
+  uint8_t bootBasepri, bootPrimask;
+  uint32_t rxStarts, rxPackets, rxCrc, rxLost, rssiValid, railEvents, lastError;
+  int16_t txActual;        /* ZR_TX_UNSET: no power the radio took */
 } zr_hwinfo_t;
+
+typedef struct {
+  uint8_t rxStatus, radioState, txStatus, txDone, rfPath;
+  uint16_t valid, invalid, txMs;
+  int8_t rssiMin, rssiMax, rssiAvg;
+  uint32_t railEvents, rxPackets;
+} zr_selftest_t;
 
 uint32_t zh_ms(void);
 void zh_delay_us(uint32_t us);
@@ -50,8 +62,12 @@ int zh_tx_ble(uint8_t advCh, const uint8_t* pdu, uint8_t n);
 int zh_tx_gfsk(uint8_t ch, const uint8_t* p, uint8_t n);
 /* The energy on a channel (0..83 = 2400 + ch MHz) for `us`: the average and the peak, dBm. */
 void zh_energy(uint8_t ch, uint16_t us, int8_t* avg, int8_t* peak);
+/* antenna: the 2.4 GHz RF path (0 or 1, RAIL_ConfigAntenna's default path). *actual: what the radio took, ZR_TX_UNSET
+ * when it took none (no PA curves, a PA that did not configure). */
 int zh_power(int16_t ddbm, uint8_t antenna, int16_t* actual);
 int16_t zh_temp_c10(void);   /* 0x7FFF: unknown */
+/* (1.0.1) RX on ch for ms, then one BLE advertisement (pdu, n) on 37 (blocking). 0 or a ZR_ST_* status. */
+int zh_selftest(uint8_t ch, uint16_t ms, const uint8_t* pdu, uint8_t n, zr_selftest_t* out);
 
 /* zr_app.c's entry points, which the HAL calls back (from the main loop, never an interrupt) */
 void zr_on_ble(uint8_t advCh, int8_t rssi, const uint8_t* pdu, uint8_t n);

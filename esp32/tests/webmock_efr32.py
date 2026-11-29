@@ -84,12 +84,46 @@ class Efr:
               'scanner': {'esp_scan': self.settings['esp_scan'] or not self.settings['ble_rx'], 'external': 48213 if ready else 0,
                           'adverts': 51060, 'listeners': 2},
               'confirm_word': CONFIRM}
+        st['have_info'] = ready
+        st['rf_path'] = 0
+        st['link_test'] = {'running': False, 'sent': 50, 'answered': 50, 'retried': 0, 'min_us': 1180, 'avg_us': 1420, 'max_us': 2310,
+                           'at': int(self.t0)} if ready else {'running': False, 'sent': 0, 'answered': 0, 'retried': 0, 'at': 0}
+        st['self_test'] = {'running': False, 'at': int(self.t0), 'verdict': '', 'rx_status': 0, 'radio_state': 'rx', 'rssi_valid': 4012,
+                           'rssi_invalid': 2, 'rssi_min': -97, 'rssi_max': -38, 'rssi_avg': -86, 'tx_status': 0, 'tx_done': 'sent', 'tx_ms': 1,
+                           'rail_events': 14, 'rx_packets': 37, 'rf_path': 0} if ready else {'running': False, 'at': 0}
+        st['counters'].update(boot_requests=6 if ready else 0, boot_timeouts=2 if ready else 0)
         if ready:
-            st['info'] = {'version': '1.0.0', 'uptime': int(time.time() - self.t0) + 86400 + 4000, 'temperature': 31.8, 'tx_power': 10.0,
+            st['info'] = {'version': '1.0.1', 'uptime': int(time.time() - self.t0) + 86400 + 4000, 'temperature': 31.8, 'tx_power': 10.0,
                           'rx_adv': 48213, 'rx_gfsk': 0, 'tx': 3120, 'dropped': 0, 'bad_frames': 0, 'radio_error': 0, 'flow': False,
                           'part': '0x1A0004', 'flash_kb': 3200, 'caps': ['ble_rx', 'ble_tx', 'gfsk', 'energy', '250k', '2m', 'temp'],
-                          'pins': {'rx': 'PA06', 'tx': 'PA05', 'rts': 'PA04', 'cts': 'PA03'}}
+                          'pins': {'rx': 'PA05', 'tx': 'PA06', 'rts': 'PB00', 'cts': 'PB01'},
+                          'radio': {'rail_init': 0, 'cal_status': 0, 'pa_status': 0, 'power_status': 0, 'ant_status': 0, 'rf_path': 0,
+                                    'rx_status': 0, 'state': 'rx', 'hfxo_ready': True, 'hfxo_sysclk': True, 'dcdc': True, 'cpu_mhz': 39,
+                                    'boot_basepri': 0, 'boot_primask': 0, 'tx_actual': 10.0},
+                          'rx': {'starts': 91234, 'packets': 50311, 'crc_failed': 1840, 'queue_lost': 0, 'filtered': 1720, 'duplicates': 0,
+                                 'not_adverts': 378, 'forwarded': 48213, 'rssi_samples': 120400, 'rail_events': 143022}}
         return st
+
+    def fw(self):
+        ready = self.state == 'ready'
+        return {'available': True, 'module_on': self.on, 'target': 'efr32mg26', 'board': 'slzb-06mg26u',
+                'running': {'firmware': self.firmware, 'label': 'ZIGMon radio' if ready else 'Zigbee NCP (EmberZNet, EZSP/ASH)',
+                            'version': '1.0.1' if ready else None},
+                'builtin': {'version': '1.0.1', 'size': 84368, 'sha256': 'fd0155d212cf539f6661743ec59a2215a2775e7748c1cd598e58d9e4f5e3be27'},
+                'kept': {'version': '1.0.1', 'size': 84368, 'data_partition': True} if ready else None,
+                'chunk': 16384, 'max_size': 1048576, 'verify_s': 6, 'state': 'flashing' if self.flash['running'] else 'idle',
+                'efr32_state': self.state, 'progress': 100 * self.flash['sent'] // max(1, self.flash['total']) if self.flash['running'] else 0,
+                'update': None, 'last': {'ok': True, 'msg': 'ZIGMon radio 1.0.1 installed and answering', 'at': int(self.t0), 'restored': False,
+                                         'by': 'github', 'version': '1.0.1', 'from': '1.0.0'} if ready else None,
+                'offer': [{'version': '1.0.2', 'target': 'efr32mg26', 'board': 'slzb-06mg26u', 'size': 84400, 'notes': 'Faster BLE hopping',
+                           'sha256': 'ab' * 32}, {'version': '1.0.0', 'target': 'efr32mg26', 'board': 'slzb-06mg26u', 'size': 81924,
+                                                  'sha256': '87b505bf5e63f392dd414ffc1447390a45438d3a3eaef62097b7dca9f0998efd'}],
+                'request': getattr(self, 'request', None),
+                'github': {'enabled': True, 'url': 'https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/', 'available': True,
+                           'state': 'idle', 'busy': False, 'target': 'efr32mg26', 'board': 'slzb-06mg26u',
+                           'latest': {'release': '1.3.0', 'for_this_board': True, 'version': '1.0.1', 'size': 84368,
+                                      'sha256': 'fd0155d212cf539f6661743ec59a2215a2775e7748c1cd598e58d9e4f5e3be27',
+                                      'file': 'zigmon-radio-1.0.1.gbl', 'checked_at': int(time.time()) - 300, 'checked_ago': 300}}}
 
     def spectrum(self):
         if self.state == 'ready' and self.settings['spectrum']:
@@ -191,6 +225,14 @@ class Efr:
             if self.flash['running']:
                 self.flash['sent'] = min(self.flash['total'], self.flash['sent'] + 1500)
             return 200, dict(self.status(), ok=True)
+        if p == '/m/efr32radio/x/fw':            # (1.3.0) the Radio firmware card
+            return 200, dict(self.fw(), ok=True)
+        if p in ('/m/efr32radio/x/fw_request', '/m/efr32radio/x/fw_request_cancel'):
+            self.request = {'version': body.get('version'), 'at': int(time.time()), 'by': 'web'} if p.endswith('fw_request') else None
+            return 200, dict(self.fw(), ok=True)
+        if p in ('/m/efr32radio/x/link_test', '/m/efr32radio/x/self_test'):
+            self.tested = True
+            return 202, dict(self.status(), ok=True)
         if p == '/m/efr32radio/x/spectrum':
             return 200, dict(self.spectrum(), ok=True)
         if p in ('/m/efr32radio/x/check', '/m/efr32radio/x/bootloader'):

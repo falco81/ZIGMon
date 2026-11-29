@@ -23,6 +23,7 @@
 #include "core_util.h"
 #include "efr32_fw.h"
 #include "irrf_common.h"
+#include "core_radiofw.h"
 
 namespace gw {
 namespace {
@@ -118,6 +119,7 @@ class Efr32Radio : public Module {
       if (p.getBytesLength("cfg") == sizeof c && p.getBytes("cfg", &c, sizeof c) == sizeof c && c.ver == 1) cfg_ = c;
       String f = p.getString("flt", "");
       copyStr(filters_, sizeof filters_, f.c_str());
+      rfPath_ = p.getUChar("rfp", 0) ? 1 : 0;
       p.end();
     }
     LOGI(MOD, "%s (the EFR32 stays in reset while it is off)", enabled() ? "on" : "off (the default)");
@@ -142,6 +144,7 @@ class Efr32Radio : public Module {
     uint32_t now = (uint32_t)millis();
     if ((uint32_t)(now - tickAt_) < 1000) return;
     tickAt_ = now;
+    radiofw::loop();   // (1.3.0) an abandoned upload from ZIGMon, an old install request
     Guard g;
     if (!enabled()) return;
     efr32::Status s = efr32::status();
@@ -291,6 +294,11 @@ class Efr32Radio : public Module {
     optionOut(sto, "1", "1 MHz");
     optionOut(sto, "2", "2 MHz");
     numField(f, "tx_power", "TX power", "The EFR32's transmit power (it may give less at the band's top).", -30, 20, "dBm");
+    JsonObject rp = fieldOut(f, "rf_path", "RF path", "select", "The EFR32's 2.4 GHz RF port the radio uses (RAIL's default "
+                             "path). 0 is what an SDK project sets by default; the radio self-test shows whether it hears.");
+    JsonArray rpo = rp["options"].to<JsonArray>();
+    optionOut(rpo, "0", "Path 0 (default)");
+    optionOut(rpo, "1", "Path 1");
     JsonObject b = fieldOut(f, "beacon", "Beacon", "select", "A BLE beacon sent by the EFR32: iBeacon, or BTHome with its "
                             "temperature (Home Assistant and others pick that up).");
     JsonArray bo = b["options"].to<JsonArray>();
@@ -316,6 +324,7 @@ class Efr32Radio : public Module {
     v["sweep_ms"] = cfg_.sweepMs;
     v["sweep_step"] = cfg_.sweepStep == 2 ? "2" : "1";
     v["tx_power"] = cfg_.txDbm;
+    v["rf_path"] = rfPath_ ? "1" : "0";
     v["beacon"] = beaconName(cfg_.beacon);
     v["beacon_ms"] = cfg_.beaconMs;
     char u[37];
@@ -352,6 +361,14 @@ class Efr32Radio : public Module {
     if (!in["ibeacon_major"].isNull()) c.major = (uint16_t)n;
     if (!num(in, "ibeacon_minor", 0, 65535, &n, err)) return false;
     if (!in["ibeacon_minor"].isNull()) c.minor = (uint16_t)n;
+    uint8_t rfp = rfPath_;
+    JsonVariantConst rv = in["rf_path"];
+    if (!rv.isNull()) {
+      const char* t = rv.as<const char*>();
+      int k = rv.is<int>() ? rv.as<int>() : t && (!strcmp(t, "0") || !strcmp(t, "1")) ? atoi(t) : -1;
+      if (k != 0 && k != 1) { err = "rf_path: 0 or 1"; return false; }
+      rfp = (uint8_t)k;
+    }
     JsonVariantConst ss = in["sweep_step"];
     if (!ss.isNull()) {
       const char* t = ss.as<const char*>();
@@ -389,6 +406,7 @@ class Efr32Radio : public Module {
     if (spectrumChanged && enabled())   // the noise entities come or go
       for (uint8_t ch = 11; ch <= 26; ch++) emitNoise(ch, c.spectrum ? "added" : "removed");
     cfg_ = c;
+    rfPath_ = rfp;
     copyStr(filters_, sizeof filters_, flt);
     save();
     if (enabled()) {
@@ -405,6 +423,8 @@ class Efr32Radio : public Module {
   // ---- the page's calls ---------------------------------------------------------------------------------
   int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
     if (!strcmp(nm, "status")) { statusJson(out); return 200; }
+    // (1.3.0) the radio firmware card: the offers from ZIGMon, install requests, GitHub (core_radiofw.h)
+    if (!strncmp(nm, "fw", 2) && (!nm[2] || nm[2] == '_')) return radiofw::webCall(nm, post, in, out, err);
     if (!strcmp(nm, "spectrum")) {
       efr32::spectrumJson(out, true);
       out["on"] = cfg_.spectrum != 0;
@@ -414,6 +434,18 @@ class Efr32Radio : public Module {
     if (!strcmp(nm, "check")) { efr32::redetect(); statusJson(out); return 202; }
     if (!strcmp(nm, "bootloader")) { efr32::readBootloader(); statusJson(out); return 202; }
     if (!strcmp(nm, "upload_cancel")) { freeUpload(); return 200; }
+    if (!strcmp(nm, "link_test")) {   // (1.3.0) N pings, their round trips
+      long n = in["n"] | 50L;
+      if (n < 1 || n > 500) { err = "n: 1 to 500"; return 400; }
+      if (!efr32::linkTest((uint16_t)n, err)) return 409;
+      statusJson(out);
+      return 202;
+    }
+    if (!strcmp(nm, "self_test")) {   // (1.3.0) RX on 2440 MHz for 1 s, one advertisement
+      if (!efr32::radioSelfTest(err)) return 409;
+      statusJson(out);
+      return 202;
+    }
     if (!strcmp(nm, "upload_begin")) {
       long size = in["size"] | 0L;
       if (size < 64 || (size_t)size > UPLOAD_MAX) { err = "size: a .gbl of at most 1 MB"; return 400; }
@@ -454,6 +486,20 @@ class Efr32Radio : public Module {
         return 400;
       }
       bool needConfirm = !ours || (!strcmp(src, "upload") && !uploadIsOurs);
+      // (1.3.0) an older ZIGMon radio than the one running: confirmed (downgrade: true), as for the gateway's own
+      {
+        char run[12];
+        efr32::runningVersion(run, sizeof run);
+        efr::Image im;
+        size_t bn = 0;
+        const uint8_t* bd = !strcmp(src, "upload") ? up_ : efr32::builtinImage(&bn, nullptr);
+        efr::describe(bd, !strcmp(src, "upload") ? upSize_ : bn, src, &im);
+        if (im.kind == efr::GBL_ZIGMON && run[0] && efr::versionCmp(im.version, run) < 0 && !(in["downgrade"] | false)) {
+          err = String("downgrade: ZIGMon radio ") + im.version + " is older than the running " + run + " (confirm the downgrade)";
+          out["downgrade_required"] = true;
+          return 400;
+        }
+      }
       const char* conf = in["confirm"] | "";
       if (needConfirm && strcmp(conf, CONFIRM)) {
         err = String("confirm: type ") + CONFIRM + " (this replaces the EFR32's firmware)";
@@ -520,7 +566,8 @@ class Efr32Radio : public Module {
       const char* v = argv[3];
       if (!strcmp(v, "true") || !strcmp(v, "on")) d[k] = true;
       else if (!strcmp(v, "false") || !strcmp(v, "off")) d[k] = false;
-      else if ((isdigit((unsigned char)v[0]) || v[0] == '-') && strcmp(k, "sweep_step") && strcmp(k, "filters") && strcmp(k, "ibeacon_uuid")) d[k] = atol(v);
+      else if ((isdigit((unsigned char)v[0]) || v[0] == '-') && strcmp(k, "sweep_step") && strcmp(k, "rf_path") && strcmp(k, "filters") &&
+               strcmp(k, "ibeacon_uuid")) d[k] = atol(v);
       else d[k] = v;
       String err;
       if (!settingsSet(d.as<JsonObjectConst>(), err)) p.println(err);
@@ -537,6 +584,7 @@ class Efr32Radio : public Module {
  private:
   Cfg cfg_;
   char filters_[96];
+  uint8_t rfPath_ = 0;      // (1.3.0) the EFR32's 2.4 GHz RF path (RAIL_ConfigAntenna): 0, as an SDK project's default
   uint8_t* up_ = nullptr;
   size_t upSize_ = 0, upGot_ = 0;
   uint32_t tickAt_ = 0, beaconAt_ = 0, noiseAt_ = 0;
@@ -627,6 +675,7 @@ class Efr32Radio : public Module {
     w.sweepStep = cfg_.sweepStep;
     w.sweepPeriodMs = cfg_.sweepMs;
     w.txDdbm = (int16_t)(cfg_.txDbm * 10);
+    w.antenna = rfPath_;
     return w;
   }
 
@@ -635,6 +684,7 @@ class Efr32Radio : public Module {
     if (!p.begin(NVS, false)) return;
     p.putBytes("cfg", &cfg_, sizeof cfg_);
     p.putString("flt", filters_);
+    p.putUChar("rfp", rfPath_);
     p.end();
   }
 
@@ -695,7 +745,7 @@ class Efr32Radio : public Module {
       snprintf(v, sizeof v, "%u.%u.%u", s.info.ver[0], s.info.ver[1], s.info.ver[2]);
       a["version"] = v;
       if (s.info.tempC10 != 0x7FFF) a["temperature"] = s.info.tempC10 / 10.0;
-      a["tx_power"] = s.info.txDdbm / 10.0;
+      if (efr::txKnown(s.info.txDdbm)) a["tx_power"] = s.info.txDdbm / 10.0;
       a["adverts"] = s.info.rxAdv;
     }
     if (cfg_.spectrum) {
@@ -759,7 +809,7 @@ class Efr32Radio : public Module {
       f["version"] = v;
       f["uptime"] = i.uptimeS;
       if (i.tempC10 != 0x7FFF) f["temperature"] = i.tempC10 / 10.0;
-      f["tx_power"] = i.txDdbm / 10.0;
+      if (efr::txKnown(i.txDdbm)) f["tx_power"] = i.txDdbm / 10.0;   // (1.3.0) absent = "not set"
       f["rx_adv"] = i.rxAdv;
       f["rx_gfsk"] = i.rxGfsk;
       f["tx"] = i.tx;
@@ -777,6 +827,39 @@ class Efr32Radio : public Module {
           {efr::CAP_250K, "250k"}, {efr::CAP_2M, "2m"}, {efr::CAP_FLOW, "flow"}, {efr::CAP_TEMP, "temp"}};
       for (auto& c : C)
         if (i.caps & c.bit) caps.add(c.name);
+      if (i.hasExt) {   // (ZIGMon radio 1.0.1) where the radio stands, where packets go
+        JsonObject r = f["radio"].to<JsonObject>();
+        r["rail_init"] = i.railInit;
+        r["cal_status"] = i.calStatus;
+        r["pa_status"] = i.paStatus;
+        r["power_status"] = i.powerStatus;
+        r["ant_status"] = i.antStatus;
+        r["rf_path"] = i.rfPath;
+        r["rx_status"] = i.rxStatus;
+        r["state"] = efr::radioStateName(i.radioState);
+        r["hfxo_ready"] = (i.hfxo & 1) != 0;
+        r["hfxo_sysclk"] = (i.hfxo & 2) != 0;
+        r["dcdc"] = (i.hfxo & 4) != 0;
+        r["cpu_mhz"] = i.cpuMhz;
+        r["boot_basepri"] = i.bootBasepri;
+        r["boot_primask"] = i.bootPrimask;
+        if (efr::txKnown(i.txActual)) r["tx_actual"] = i.txActual / 10.0;
+        if (i.lastError) {
+          r["last_error_step"] = efr::railStep((uint8_t)(i.lastError >> 24));
+          r["last_error"] = (uint32_t)(i.lastError & 0xFFFFFF);
+        }
+        JsonObject rx = f["rx"].to<JsonObject>();
+        rx["starts"] = i.rxStarts;
+        rx["packets"] = i.rxPackets;
+        rx["crc_failed"] = i.rxCrc;
+        rx["queue_lost"] = i.rxLost;
+        rx["filtered"] = i.filtered;
+        rx["duplicates"] = i.dupes;
+        rx["not_adverts"] = i.notAdv;
+        rx["forwarded"] = i.rxAdv;
+        rx["rssi_samples"] = i.rssiValid;
+        rx["rail_events"] = i.railEvents;
+      }
       JsonObject pins = f["pins"].to<JsonObject>();
       const char* keys[4] = {"rx", "tx", "rts", "cts"};
       for (int k = 0; k < 4; k++) {
@@ -792,6 +875,8 @@ class Efr32Radio : public Module {
     c["lost"] = s.lost;
     c["requests"] = s.requests;
     c["timeouts"] = s.timeouts;
+    c["boot_requests"] = s.bootRequests;   // (1.3.0) while it started: not losses
+    c["boot_timeouts"] = s.bootTimeouts;
     c["resets"] = s.resets;
     JsonArray dr = o["drove"].to<JsonArray>();
     for (int k = 0; k < 4; k++) dr.add(s.drovePins[k]);
@@ -803,6 +888,52 @@ class Efr32Radio : public Module {
     fl["ok"] = s.flashOk;
     fl["result"] = s.flashResult;
     fl["at"] = s.flashAt;
+    fl["phase"] = s.flashPhase;
+    fl["source"] = s.flashSource;
+    fl["version"] = s.flashVersion;
+    fl["from"] = s.flashFrom;
+    fl["restored"] = s.flashRestored;
+    if (s.keptVersion[0]) {
+      JsonObject k = o["kept"].to<JsonObject>();
+      k["version"] = s.keptVersion;
+      k["size"] = s.keptSize;
+      k["data_partition"] = s.keptOnData;
+    }
+    o["have_info"] = s.haveInfo;
+    o["rf_path"] = rfPath_;
+    JsonObject lt = o["link_test"].to<JsonObject>();
+    lt["running"] = s.pingRunning;
+    lt["sent"] = s.ping.sent;
+    lt["answered"] = s.ping.answered;
+    lt["retried"] = s.ping.retried;
+    if (s.ping.answered) {
+      lt["min_us"] = s.ping.minUs;
+      lt["avg_us"] = s.ping.avgUs();
+      lt["max_us"] = s.ping.maxUs;
+    }
+    lt["at"] = s.pingAt;
+    JsonObject stj = o["self_test"].to<JsonObject>();
+    stj["running"] = s.selfTestRunning;
+    stj["at"] = s.selfTestAt;
+    if (s.selfTestAt) stj["verdict"] = s.selfTestVerdict;
+    if (s.haveSelfTest) {
+      const efr::SelfTest& t = s.selfTest;
+      stj["rx_status"] = t.rxStatus;
+      stj["radio_state"] = efr::radioStateName(t.radioState);
+      stj["rssi_valid"] = t.valid;
+      stj["rssi_invalid"] = t.invalid;
+      if (t.valid) {
+        stj["rssi_min"] = t.rssiMin;
+        stj["rssi_max"] = t.rssiMax;
+        stj["rssi_avg"] = t.rssiAvg;
+      }
+      stj["tx_status"] = t.txStatus;
+      stj["tx_done"] = t.txDone == 1 ? "sent" : t.txDone == 2 ? "failed" : "none";
+      stj["tx_ms"] = t.txMs;
+      stj["rail_events"] = t.railEvents;
+      stj["rx_packets"] = t.rxPackets;
+      stj["rf_path"] = t.rfPath;
+    }
     JsonObject b = o["builtin"].to<JsonObject>();
     b["version"] = EFR32_FW_VERSION;
     b["size"] = EFR32_FW_SIZE;

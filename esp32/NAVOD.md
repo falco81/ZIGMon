@@ -1446,6 +1446,8 @@ QSPI. Příkazy `board` a `mem` v konzoli a stránka Systém ukážou, co firmwa
 
 ## 17. EFR32 jako druhé rádio (SLZB-06Mg26U, modul `efr32radio`)
 
+> **Aktualizace firmwaru rádia (1.3.0):** viz oddíl 17.1 na konci této kapitoly.
+
 **EFR32MG26** v SLZB-06Mg26U je výborné rádio 2,4 GHz (+20 dBm, citlivější přijímač než rádio ESP32).
 Pokud stick nepoužíváte pro Zigbee, modul **EFR32 rádio** ho zapojí do práce s naším vlastním
 firmwarem **ZIGMon radio** (`efr32/`, sestavený ze Simplicity SDK od Silicon Labs; žádné Zigbee, žádný
@@ -1501,3 +1503,34 @@ ovladači Mi-Light/XN297, kalibrace RSSI spektra.
 5. Zapněte *Spectrum*: kanály Wi-Fi vašich přístupových bodů mají vystoupit.
 6. Dálkové ovladače světel, *2,4GHz rádio: EFR32*: Detect s vaším ovladačem Mi-Light.
 7. Obnovte Zigbee (výše) a ověřte, že cesta zpět funguje.
+
+### 17.1 Aktualizace firmwaru rádia (1.3.0)
+
+Stránka *EFR32 rádio* má kartu **Radio firmware** – dvojče stránky Firmware brány:
+
+- **Co běží** (ZIGMon radio a jeho verze, nebo *Zigbee NCP* / *unknown*) a **verze obsažená ve firmwaru brány**
+  (je vždy po ruce): *Install* / *Install again* / *Downgrade to …* (starší verze jen po potvrzení).
+- **Aktualizace ze ZIGMonu:** obrazy rádia z úložiště firmwaru v ZIGMonu, nabídnuté této bráně; *Install* požádá
+  ZIGMon, který ji nainstaluje, pokud povoluje žádosti o instalaci od bran (stejně jako u firmwaru brány).
+- **Z GitHubu:** *Check GitHub* / *Install* – stejný přepínač jako u firmwaru brány (*Firmware → Updates from
+  GitHub*, ve výchozím stavu vypnuto), stejný podepsaný `firmware.json` (jeho `radio_builds`), vše ověřeno dřív,
+  než se cokoli odešle do EFR32.
+- **Nahrát .gbl** (jako dosud): ZIGMon radio, nebo Zigbee od SMLIGHT pro návrat (s napsaným REPLACE).
+
+**Pojistka.** EFR32 má jen jedno místo pro aplikaci. Brána si proto drží obraz, který běžel předtím (poslední
+ZIGMon radio, které nainstalovala – v paměti a se zapnutým datovým oddílem i přes restart; jinak ten vestavěný).
+Po instalaci ZIGMon radio restartuje EFR32 a do 6 s čeká odpověď s novou verzí; když nepřijde, zapíše zpět ten
+předchozí a řekne to (*Not installed, the one before is back*).
+
+**Ze ZIGMonu** (Nastavení → Zařízení → ESP32 brány → Firmware): úložiště má tabulku **Radio firmware**. *Get
+latest from GitHub* přinese obraz rádia spolu s firmwarem brány (vestavěná položka, příště nahrazena novější;
+ručně nahraný obraz se nikdy nemění), soubor `.gbl` ZIGMon radio lze přetáhnout do úložiště, *Update radios…*
+pošle obraz jedné, několika nebo všem branám SLZB-06Mg26U (jen jim; jejich modul EFR32 rádio musí být zapnutý),
+s průběhem, zrušením a potvrzením downgradu, a *Automatic radio firmware updates* v okně automatických
+aktualizací (vlastní přepínač, ve výchozím stavu vypnuto).
+
+**Diagnostika** (karta *Diagnostics*): *Link test* (50 pingů přes UART a jejich doby odezvy) a *Radio self-test*
+(1 s příjmu na 2440 MHz – platné vzorky RSSI, minimum a maximum – a pak jedno reklamní vysílání a jeho TX done).
+Stavová karta ukazuje nastavení rádia (*RAIL up*, RF cestu, stav, krok, který selhal, a poslední chybu RAIL),
+*Received* (pakety, chyby CRC, odfiltrované, opakování, předané dál, události rádia) a čítače spojení, kde jsou
+dotazy během startu EFR32 počítány zvlášť. Nastavení *RF path* volí druhý 2,4GHz port EFR32.

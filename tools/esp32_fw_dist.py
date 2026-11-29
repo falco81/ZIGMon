@@ -8,6 +8,8 @@
           (BUILD = "chip|board|file.bin|factory.bin or empty|fqbn|{Arduino IDE settings as JSON}")
     python3 tools/esp32_fw_dist.py factory MERGED.bin APP.bin OUT.bin
     python3 tools/esp32_fw_dist.py check [DIST-DIR [SKETCH-DIR]]
+    python3 tools/esp32_fw_dist.py radio-inspect FILE.gbl
+          (1.3.0) manifest also takes "radio|<dist>/zigmon-radio-<ver>.gbl": the radio_builds entry
 
 esp32/dist/ holds only the latest build:
 
@@ -23,6 +25,14 @@ Every build names its board ("board": "generic" or a profile's id, esp32/ZigmonG
 the Arduino IDE settings are in "ide"). "builds" holds the generic builds, one per chip, as every
 reader has always taken them; the other boards' builds are in "board_builds", which older readers (a
 ZIGMon before 5.61, a gateway before the board profiles) skip, so they never pick them.
+
+(1.3.0) The board's second radio: "radio_builds" lists the ZIGMon radio images for the EFR32 (efr32/, built by
+tools/build-efr32.sh into efr32/dist/ and copied into esp32/dist/ by build-firmware.sh), one per radio chip
+("target") and board, each with its own version (efr32/src/zr_app.h ZR_VER_*) and the sources_sha256 of efr32/
+(efr32_sources_sha256: every file of efr32/ but dist/, build/, tests/ and the .md files, and tools/build-efr32.sh,
+which pins the SDK and the compiler). Readers before 1.3.0 (ZIGMon 5.60/5.61, firmware 1.1-1.2) skip the key.
+check() refuses a radio image older than efr32/ or other than efr32/dist's, and an ESP image whose embedded
+fallback (esp32/ZigmonGateway/efr32_fw.h) is not that image.
 
 sources_sha256 is the SHA-256 of the lines "<sha256 of the file>  <path>\\n" of every file of
 esp32/ZigmonGateway/ (paths relative to it, sorted bytewise, '/' separated): it says which
@@ -49,6 +59,11 @@ GENERIC = 'generic'
 BOARD_RE = re.compile(r'^[a-z][a-z0-9-]{2,15}$')
 APP_AT = 0x10000                 # the app's offset in the factory image (the core's partition table)
 VERSION_RE = re.compile(r'^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$')
+EFR = ROOT / 'efr32'
+RADIO_TARGET = 'efr32mg26'          # the SLZB-06Mg26U's EFR32MG26
+RADIO_BOARD = 'slzb-06mg26u'
+RADIO_PRODUCT = 'ZIGMon radio'
+RADIO_MAX = 1024 * 1024
 
 
 def sketch_files(sketch=SKETCH):
@@ -79,6 +94,109 @@ def gw_version(sketch=SKETCH):
 def gw_protocol(sketch=SKETCH):
     m = re.search(r'^#define\s+GW_PROTOCOL_VERSION\s+([0-9]+)', (Path(sketch) / 'gw_config.h').read_text(), re.M)
     return int(m.group(1)) if m else None
+
+
+def efr32_files(efr=EFR):
+    """The files of efr32/ a radio image is built from (relative, '/', sorted): not dist/, build/, tests/, the .md."""
+    efr = Path(efr)
+    out = []
+    for dirpath, dirnames, filenames in os.walk(efr):
+        rel = Path(dirpath).relative_to(efr).as_posix()
+        if rel.split('/')[0] in ('dist', 'build', 'tests', '__pycache__'):
+            dirnames[:] = []
+            continue
+        dirnames.sort()
+        for f in filenames:
+            q = Path(dirpath) / f
+            if q.is_file() and not q.is_symlink() and not f.endswith('.md') and not f.endswith('.pyc'):
+                out.append(q.relative_to(efr).as_posix())
+    return sorted(out, key=lambda x: x.encode('utf-8'))
+
+
+def efr32_sources_sha256(efr=EFR):
+    """The radio image's sources: efr32/ as efr32_files lists it, and tools/build-efr32.sh (the pins)."""
+    efr = Path(efr)
+    lines = ''.join('%s  %s\n' % (hashlib.sha256((efr / f).read_bytes()).hexdigest(), f) for f in efr32_files(efr))
+    bs = efr.parent / 'tools' / 'build-efr32.sh'
+    if bs.is_file():
+        lines += '%s  ../tools/build-efr32.sh\n' % hashlib.sha256(bs.read_bytes()).hexdigest()
+    return hashlib.sha256(lines.encode('utf-8')).hexdigest()
+
+
+def efr32_version(efr=EFR):
+    t = (Path(efr) / 'src' / 'zr_app.h').read_text()
+    got = [re.search(r'^#define\s+ZR_VER_%s\s+([0-9]+)' % k, t, re.M) for k in ('MAJOR', 'MINOR', 'PATCH')]
+    return '.'.join(m.group(1) for m in got) if all(got) else None
+
+
+def radio_inspect(data):
+    """What a .gbl says it is: {version, product, kind, size, sha256} of a ZIGMon radio image, or ValueError. The checks
+    of the gateway (esp32/ZigmonGateway/efr_boot.cpp gblCheck): the tags, the END CRC-32, no bootloader or Secure Engine
+    upgrade, nothing below the application at 0x08006000; then the application tag's product ZIGMon radio."""
+    import struct
+    import zlib
+    data = bytes(data)
+    if not 64 <= len(data) <= RADIO_MAX:
+        raise ValueError('a radio image is 64 bytes to 1 MB')
+    at, first, app, start, prog = 0, True, None, None, 0
+    while True:
+        if at + 8 > len(data):
+            raise ValueError('not a .gbl: it ends before its END tag')
+        tid, ln = struct.unpack_from('<II', data, at)
+        if ln > len(data) - at - 8:
+            raise ValueError('not a .gbl: a tag runs past the end of the file')
+        body = data[at + 8:at + 8 + ln]
+        if first:
+            if tid != 0x03A617EB or ln < 8 or (struct.unpack_from('<I', body)[0] & 0xFF000000) != 0x03000000:
+                raise ValueError('not a .gbl (no GBL v3 header)')
+            first = False
+        if tid == 0xFC0404FC:
+            if ln != 4 or zlib.crc32(data[:at + 8]) & 0xFFFFFFFF != struct.unpack_from('<I', body)[0]:
+                raise ValueError('the .gbl is damaged: its CRC does not match')
+            break
+        if tid == 0xF40A0AF4 and ln >= 28:
+            atype, aver = struct.unpack_from('<II', body)
+            app = (atype, aver, body[12:28].split(b'\x00')[0].decode('ascii', 'replace'))
+        elif tid in (0xFE0101FE, 0xFD0303FD, 0xFD0505FD, 0xFD0707FD):
+            addr = struct.unpack_from('<I', body)[0]
+            start = addr if start is None else min(start, addr)
+            prog += ln - 4
+        elif tid == 0xF50909F5:
+            raise ValueError('it carries a bootloader upgrade: refused (the bootloader is never written)')
+        elif tid == 0x5EA617EB:
+            raise ValueError('it carries a Secure Engine upgrade: refused')
+        at += 8 + ln
+    if start is not None and start < 0x08006000:
+        raise ValueError('it writes below the application area (into the bootloader): refused')
+    if not prog:
+        raise ValueError('it holds no application')
+    if not app or not app[2].startswith(RADIO_PRODUCT):
+        raise ValueError('not a ZIGMon radio image (its application is %r)' % (app[2] if app else 'not named'))
+    v = app[1]
+    return {'version': '%d.%d.%d' % ((v >> 16) & 0xFFFF, (v >> 8) & 0xFF, v & 0xFF), 'product': RADIO_PRODUCT,
+            'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+
+
+def radio_entry(path, efr=EFR):
+    data = Path(path).read_bytes()
+    info = radio_inspect(data)
+    want = efr32_version(efr)
+    if info['version'] != want:
+        raise ValueError('%s is ZIGMon radio %s, efr32/src/zr_app.h says %s' % (path, info['version'], want))
+    return {'target': RADIO_TARGET, 'board': RADIO_BOARD, 'product': RADIO_PRODUCT, 'file': Path(path).name,
+            'version': info['version'], 'size': info['size'], 'sha256': info['sha256'],
+            'sources_sha256': efr32_sources_sha256(efr)}
+
+
+def embedded_radio(sketch=SKETCH):
+    """(version, sha256) of the radio image the ESP image embeds (efr32_fw.h), or None."""
+    try:
+        t = (Path(sketch) / 'efr32_fw.h').read_text()
+    except OSError:
+        return None
+    v = re.search(r'^#define\s+EFR32_FW_VERSION\s+"([^"]+)"', t, re.M)
+    h = re.search(r'^#define\s+EFR32_FW_SHA256\s+"([0-9a-f]{64})"', t, re.M)
+    return (v.group(1), h.group(1)) if v and h else None
 
 
 def make_src_zip(sketch, out):
@@ -161,8 +279,9 @@ def _file_entry(path):
     return {'file': Path(path).name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
 
 
-def write_manifest(dist, sketch, version, built_with, builds):
-    """firmware.json: builds = [(chip, board, bin path, factory path or '', fqbn, Arduino IDE words)]."""
+def write_manifest(dist, sketch, version, built_with, builds, radios=()):
+    """firmware.json: builds = [(chip, board, bin path, factory path or '', fqbn, Arduino IDE words)]; (1.3.0) radios:
+    the paths of the ZIGMon radio .gbl files in dist (radio_builds)."""
     dist = Path(dist)
     out = {'product': PRODUCT, 'name': NAME, 'version': version, 'proto': gw_protocol(sketch), 'builds': []}
     others = []
@@ -183,6 +302,8 @@ def write_manifest(dist, sketch, version, built_with, builds):
         raise ValueError('two generic builds for one chip')
     if others:
         out['board_builds'] = others
+    if radios:
+        out['radio_builds'] = [radio_entry(r, Path(sketch).resolve().parent.parent / 'efr32') for r in radios]
     out['source'] = _file_entry(dist / ('%s-%s.zip' % (NAME, version)))
     out['source']['download_as'] = NAME + '.zip'
     out['built_with'] = built_with
@@ -223,6 +344,47 @@ def check(dist=DIST, sketch=SKETCH):
         if (e.get('chip'), board) in seen:
             bad.append('firmware.json lists two builds for %s, board %s' % (e.get('chip'), board))
         seen.add((e.get('chip'), board))
+    # (1.3.0) the radio images: current, the ones in efr32/dist, and the one the ESP images embed
+    efr = sketch.resolve().parent.parent / 'efr32'
+    radios = list(m.get('radio_builds') or [])
+    if (efr / 'src' / 'zr_app.h').is_file():
+        if len(radios) != 1 or radios[0].get('target') != RADIO_TARGET or radios[0].get('board') != RADIO_BOARD:
+            bad.append('firmware.json lists no radio build for %s / %s (run tools/build-firmware.sh)' % (RADIO_TARGET, RADIO_BOARD))
+        for r in radios:
+            name = str(r.get('file') or '')
+            if not re.match(r'^zigmon-radio-[0-9.]+\.gbl$', name):
+                bad.append('firmware.json names a radio file %r' % name)
+                continue
+            try:
+                data = (dist / name).read_bytes()
+            except OSError:
+                bad.append('esp32/dist/%s is missing' % name)
+                continue
+            if len(data) != r.get('size') or hashlib.sha256(data).hexdigest() != r.get('sha256'):
+                bad.append('esp32/dist/%s is not the file firmware.json describes (size or SHA-256)' % name)
+                continue
+            try:
+                info = radio_inspect(data)
+            except ValueError as x:
+                bad.append('esp32/dist/%s: %s' % (name, x))
+                continue
+            if info['version'] != r.get('version') or info['version'] != efr32_version(efr):
+                bad.append('esp32/dist/%s is ZIGMon radio %s, firmware.json says %s, efr32/src/zr_app.h %s'
+                           % (name, info['version'], r.get('version'), efr32_version(efr)))
+            if r.get('sources_sha256') != efr32_sources_sha256(efr):
+                bad.append('the radio build %s was made from other sources than efr32/ has now (run tools/build-efr32.sh and '
+                           'tools/build-firmware.sh)' % name)
+            try:
+                if (efr / 'dist' / name).read_bytes() != data:
+                    bad.append('esp32/dist/%s is not efr32/dist/%s' % (name, name))
+            except OSError:
+                bad.append('efr32/dist/%s is missing' % name)
+            emb = embedded_radio(sketch)
+            if not emb or emb != (info['version'], info['sha256']):
+                bad.append('esp32/ZigmonGateway/efr32_fw.h does not embed %s (run tools/build-efr32.sh)' % name)
+    stale = sorted(x.name for x in dist.glob('zigmon-radio-*.gbl') if x.name not in {str(r.get('file')) for r in radios})
+    if stale:
+        bad.append('esp32/dist holds radio images firmware.json does not list: %s' % ', '.join(stale))
     src = m.get('source') or {}
     factories = [dict(e['factory'], _app=e) for e in entries + others if isinstance(e.get('factory'), dict)]
     for e in entries + others + [src] + factories:
@@ -269,11 +431,16 @@ def main(argv):
         make_src_zip(argv[1], argv[2])
     elif len(argv) >= 6 and argv[0] == 'manifest':
         dist, sketch, version, bw = argv[1], argv[2], argv[3], json.loads(Path(argv[4]).read_text())
-        builds = []
+        builds, radios = [], []
         for b in argv[5:]:
+            if b.startswith('radio|'):          # (1.3.0) "radio|<path of the .gbl in dist>"
+                radios.append(b.split('|', 1)[1])
+                continue
             chip, board, path, factory, fqbn, ide = b.split('|', 5)
             builds.append((chip, board, path, factory, fqbn, json.loads(ide)))
-        write_manifest(dist, sketch, version, bw, builds)
+        write_manifest(dist, sketch, version, bw, builds, radios)
+    elif len(argv) == 2 and argv[0] == 'radio-inspect':
+        print(json.dumps(radio_inspect(Path(argv[1]).read_bytes())))
     elif len(argv) == 4 and argv[0] == 'factory':
         make_factory(argv[1], argv[2], argv[3])
     elif argv and argv[0] == 'check':

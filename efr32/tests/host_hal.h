@@ -22,6 +22,12 @@ typedef struct {
   zr_gfsk_cfg_t cfg;
   int bleTx, gfskTx, energyCalls;
   uint8_t lastTxCh, lastTx[64], lastTxN;
+  bool noPa;           /* (1.0.1) the radio takes no power (no PA curves): zh_power says ZR_TX_UNSET */
+  uint8_t rfPath;
+  uint32_t rxPackets, rxCrc;   /* what the "radio" counted */
+  int selftests;
+  uint8_t selftestCh;
+  uint16_t selftestMs;
 } host_t;
 
 extern host_t H;

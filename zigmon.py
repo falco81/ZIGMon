@@ -10734,9 +10734,101 @@ def esp_gh_manifest(data):
         src = {'file': src['file'], 'size': src['size'], 'sha256': src['sha256'].lower()}
     bw = m.get('built_with') if isinstance(m.get('built_with'), dict) else {}
     return {'version': m['version'], 'proto': m.get('proto') if isinstance(m.get('proto'), int) else None,
-            'builds': builds, 'source': src, 'core': esp_words(bw.get('core'), 40),
+            'builds': builds, 'source': src, 'radios': esp_gh_radios(m), 'core': esp_words(bw.get('core'), 40),
             'libs': {esp_words(k, 40): esp_words(v, 20) for k, v in list((bw.get('libs') or {}).items())[:16]}
             if isinstance(bw.get('libs'), dict) else {}}
+
+
+# (5.62, esp32 PROTOCOL.md 14.7) The firmware of a gateway's second radio: the EFR32's ZIGMon radio (efr32/), a Gecko
+# bootloader image (.gbl). The repository keeps them beside the gateway firmware (kind "radio"), from GitHub (the
+# radio_builds of the signed firmware.json) or uploaded; they go only to a gateway whose board has that radio and that
+# says so in its hello ("radio_fw"), over /zigmon/v1/radio-firmware*, with the same locks, permissions, batches, the
+# automatic window (its own switch) and install requests as the gateway firmware.
+ESP_RADIO_TARGETS = {'slzb-06mg26u': 'efr32mg26'}      # board -> its radio chip
+ESP_RADIO_NAMES = {'efr32mg26': 'EFR32MG26'}
+ESP_RADIO_MOST = 1024 * 1024
+ESP_RADIO_PRODUCT = 'ZIGMon radio'
+ESP_RADIO_TARGET_RE = re.compile(r'^[a-z0-9]{3,16}$')
+ESP_RFW_STATES = ('idle', 'receiving', 'flashing', 'verifying', 'restoring')
+
+
+def esp_gbl_inspect(data):
+    """What a .gbl says it is: {version, product, size, sha256} of a ZIGMon radio image - or ValueError in words. The
+    gateway's own checks (esp32/ZigmonGateway/efr_boot.cpp gblCheck): the GBL v3 tags, the END CRC-32, no bootloader or
+    Secure Engine upgrade, nothing below the application area (0x08006000); then the application named ZIGMon radio."""
+    import zlib
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise ValueError('the file is empty')
+    data = bytes(data)
+    if len(data) > ESP_RADIO_MOST:
+        raise ValueError('the file is %.1f MB - a radio firmware is at most 1 MB' % (len(data) / 1048576.0))
+    at, first, app, start, prog = 0, True, None, None, 0
+    while True:
+        if at + 8 > len(data):
+            raise ValueError('not a .gbl: it ends before its END tag')
+        tid, ln = struct.unpack_from('<II', data, at)
+        if ln > len(data) - at - 8:
+            raise ValueError('not a .gbl: a tag runs past the end of the file')
+        body = data[at + 8:at + 8 + ln]
+        if first:
+            if tid != 0x03A617EB or ln < 8 or (struct.unpack_from('<I', body)[0] & 0xFF000000) != 0x03000000:
+                raise ValueError('not a .gbl (no GBL v3 header) - a radio firmware is a Gecko bootloader image')
+            first = False
+        if tid == 0xFC0404FC:
+            if ln != 4 or zlib.crc32(data[:at + 8]) & 0xFFFFFFFF != struct.unpack_from('<I', body)[0]:
+                raise ValueError('the .gbl is damaged: its CRC does not match')
+            break
+        if tid == 0xF40A0AF4 and ln >= 28:
+            app = (struct.unpack_from('<I', body, 4)[0], body[12:28].split(b'\x00')[0].decode('ascii', 'replace'))
+        elif tid in (0xFE0101FE, 0xFD0303FD, 0xFD0505FD, 0xFD0707FD):
+            if ln < 4:
+                raise ValueError('not a .gbl: a bad PROG tag')
+            a = struct.unpack_from('<I', body)[0]
+            start = a if start is None else min(start, a)
+            prog += ln - 4
+        elif tid == 0xF50909F5:
+            raise ValueError('it carries a bootloader upgrade - refused (the EFR32\'s bootloader is never written)')
+        elif tid == 0x5EA617EB:
+            raise ValueError('it carries a Secure Engine upgrade - refused')
+        at += 8 + len(body)
+    if start is not None and start < 0x08006000:
+        raise ValueError('it writes below the application area (into the bootloader) - refused')
+    if not prog:
+        raise ValueError('it holds no application')
+    if not app or not app[1].startswith(ESP_RADIO_PRODUCT):
+        raise ValueError('a .gbl, but not ZIGMon radio (its application is %s) - another firmware (Zigbee) is put back on '
+                         'the gateway\'s own EFR32 radio page' % (esp_words(app[1], 16) or 'not named' if app else 'not named'))
+    v = app[0]
+    return {'version': '%d.%d.%d' % ((v >> 16) & 0xFFFF, (v >> 8) & 0xFF, v & 0xFF), 'product': ESP_RADIO_PRODUCT,
+            'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+
+
+def esp_gh_radios(m):
+    """(5.62) radio_builds of a (signed) firmware.json: [{target, board, file, version, size, sha256}] of the radio chips
+    ZIGMon knows - ValueError when one is malformed or listed twice."""
+    out, seen = [], set()
+    rows = m.get('radio_builds') if isinstance(m.get('radio_builds'), list) else []
+    for b in rows:
+        if not isinstance(b, dict) or b.get('target') not in ESP_RADIO_NAMES:
+            continue
+        board = esp_board(b.get('board'))
+        size = b.get('size')
+        if not (isinstance(b.get('file'), str) and ESP_GH_FILE_RE.match(b['file']) and b['file'].endswith('.gbl')
+                and isinstance(size, int) and not isinstance(size, bool) and 64 <= size <= ESP_RADIO_MOST
+                and isinstance(b.get('sha256'), str) and re.match(r'^[0-9a-fA-F]{64}$', b['sha256'])
+                and esp_version_key(b.get('version')) and board):
+            raise ValueError('firmware.json: the radio build for %s is not well formed' % b['target'])
+        if (b['target'], board) in seen:
+            raise ValueError('firmware.json lists two radio builds for %s, board %s' % (b['target'], board))
+        seen.add((b['target'], board))
+        out.append({'target': b['target'], 'board': board, 'file': b['file'], 'version': b['version'], 'size': size,
+                    'sha256': b['sha256'].lower()})
+    return out
+
+
+def esp_rfw_for(x):
+    """What a radio firmware is for, in words: 'EFR32MG26 (SMLIGHT SLZB-06Mg26U)'."""
+    return '%s (%s)' % (ESP_RADIO_NAMES.get(x.get('target'), x.get('target')), esp_board_name(x.get('board') or ESP_FW_BOARD))
 
 
 def _esp_cfg_options(f):
@@ -11105,6 +11197,8 @@ class EspGateways(object):
                         'since': rt.get('since') or None, 'last_ok': rt.get('last_ok') or None, 'boot': r.get('boot') or '',
                         # (5.59.6) its firmware: what it runs, what the repository has newer, an update going on
                         'fw': self._esp_fw_gw(r, rt, hello),
+                        # (5.62) its second radio's firmware (None without one)
+                        'radio_fw': self._esp_rfw_gw(r, rt),
                         # (5.59.4) what it no longer describes: kept, offline, until removed here
                         'gone': [{'id': eid, 'name': g.get('name') or eid, 'type': g.get('type') or 'unknown',
                                   'module': g.get('module'), 'at': g.get('at'), 'device': self.esp_device_id(r['id'], eid),
@@ -11388,6 +11482,11 @@ class EspGateways(object):
             out['board'] = h['board']
         if h.get('net') in ('eth', 'wifi'):
             out['net'] = h['net']
+        # (5.62, PROTOCOL.md 14.7) a second radio whose firmware it takes over /radio-firmware
+        if h.get('radio_fw') is True:
+            out['radio_fw'] = True
+            if isinstance(h.get('radio_target'), str) and ESP_RADIO_TARGET_RE.match(h['radio_target']):
+                out['radio_target'] = h['radio_target']
         for k in ('rssi', 'uptime'):
             v = h.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
@@ -12072,6 +12171,12 @@ class EspGateways(object):
 
     # -- (5.62) a firmware file of the repository, for an administrator to download --
     def esp_fw_download(self, fid):
+        rfw = next((r for r in self.esp_rfw_repo() if r['id'] == fid), None)
+        if rfw is not None:                                    # (5.62) a radio image: zigmon-radio-<ver>-<target>.gbl
+            path = self._esp_rfw_file(rfw)
+            if not path.is_file():
+                raise ValueError('the file of radio firmware %s is missing' % rfw['version'])
+            return path, re.sub(r'[^A-Za-z0-9._-]', '', 'zigmon-radio-%s-%s.gbl' % (rfw['version'], rfw['target']))
         fw = next((r for r in self.esp_fw_repo() if r['id'] == fid), None)
         if fw is None:
             raise ValueError('no such firmware in the repository')
@@ -12513,6 +12618,9 @@ class EspGateways(object):
                     elif isinstance(one, dict) and one.get('what') == 'localrule_fired':
                         # (5.62, PROTOCOL.md 15.5) a rule that ran on the gateway itself: said in the events
                         self._esp_localrule_event(row, one)
+                    elif isinstance(one, dict) and one.get('what') == 'radio_fw_request':
+                        # (5.62) ... for its radio's firmware
+                        self._esp_rfw_request_event(row, one)
                     elif isinstance(one, dict) and str(one.get('what') or '').endswith('_received'):
                         # (5.60, PROTOCOL.md 11.5) a code its IR or 433 MHz receiver heard: a press of
                         # the module's receiver, for the Buttons editor (and its state, when it says one)
@@ -12562,6 +12670,8 @@ class EspGateways(object):
         try:
             self._esp_fw_read(row)
             self._esp_fw_offer(row)
+            self._esp_rfw_read(row)                      # (5.62) the second radio's firmware
+            self._esp_rfw_offer(row)
         except Exception as e:                           # noqa: BLE001 - the long poll goes on
             log('ESP32 gateway %s: its firmware state: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
 
@@ -12774,6 +12884,7 @@ class EspGateways(object):
     ESP_FW_PAUSE_S = 15             # between two gateways of one update
     ESP_FW_RATE_BPS = 1048576 / 60.0  # the contract's most: 1 MB a minute (0: as fast as it takes them)
     ESP_FW_REBOOT_S = 200           # its reboot and the rollback window (120 s), awaited this long
+    ESP_RFW_INSTALL_S = 300         # (5.62) a radio install: XMODEM (~30 s), its check, perhaps the one before again
     ESP_FW_POLL_S = 2.0             # asked this often while it reboots
     ESP_FW_AUTO_TICK_S = 60         # the automatic updates looked at this often
     ESP_FW_KEEP = 40                # firmware files kept at most
@@ -12810,7 +12921,9 @@ class EspGateways(object):
         return {'allow_requests': got.get('allow_requests') is True, 'auto': got.get('auto') is True,
                 'auto_from': hm(got.get('auto_from'), '02:00'), 'auto_to': hm(got.get('auto_to'), '05:00'),
                 # (5.60) the firmware looked for on GitHub once a day - off unless switched on
-                'github_auto': got.get('github_auto') is True}
+                'github_auto': got.get('github_auto') is True,
+                # (5.62) the radios' firmware in the same window - off unless switched on
+                'radio_auto': got.get('radio_auto') is True}
 
     def _esp_fw_file(self, fw):
         name = str(fw.get('file') or '')
@@ -12842,6 +12955,8 @@ class EspGateways(object):
                 tmp.unlink()
             except OSError:
                 pass
+        if data[:4] == b'\xeb\x17\xa6\x03':                 # (5.62) a .gbl: the second radio's firmware
+            return self._esp_rfw_upload(data, notes, by)
         info = esp_fw_inspect(data)
         notes = esp_words(notes, 300)
         self._esp_init()
@@ -12888,6 +13003,8 @@ class EspGateways(object):
         return out
 
     def esp_fw_delete(self, fid, by=''):
+        if any(r['id'] == fid for r in self.esp_rfw_repo()):
+            return self.esp_rfw_delete(fid, by)                # (5.62) a radio image
         with self._esp_lock:
             repo = self.esp_fw_repo()
             fw = next((r for r in repo if r['id'] == fid), None)
@@ -12911,6 +13028,14 @@ class EspGateways(object):
         return {'ok': True, 'message': 'firmware %s for %s deleted' % (fw['version'], esp_fw_for(fw))}
 
     def esp_fw_notes(self, fid, notes, by=''):
+        if any(r['id'] == fid for r in self.esp_rfw_repo()):   # (5.62) a radio image
+            with self._esp_lock:
+                repo = self.esp_rfw_repo()
+                fw = next(r for r in repo if r['id'] == fid)
+                fw['notes'] = esp_words(notes, 300)
+                self._esp_rfw_put(repo)
+            self._esp_fw_offer_all()
+            return {'ok': True, 'message': 'the notes of %s saved' % fw['version']}
         with self._esp_lock:
             repo = self.esp_fw_repo()
             fw = next((r for r in repo if r['id'] == fid), None)
@@ -12923,7 +13048,7 @@ class EspGateways(object):
 
     def esp_fw_set_settings(self, body, by=''):
         s = self.esp_fw_settings()
-        for k in ('allow_requests', 'auto', 'github_auto'):
+        for k in ('allow_requests', 'auto', 'github_auto', 'radio_auto'):
             if isinstance(body.get(k), bool):
                 s[k] = body[k]
         for k in ('auto_from', 'auto_to'):
@@ -12939,7 +13064,8 @@ class EspGateways(object):
                              'automatic updates %s' % (esp_words(by, 60) or 'somebody',
                                                        'allowed' if s['allow_requests'] else 'ignored',
                                                        ('on, %s-%s' % (s['auto_from'], s['auto_to'])) if s['auto'] else 'off')
-                             + ', a daily look on GitHub %s' % ('on' if s['github_auto'] else 'off'),
+                             + ', a daily look on GitHub %s' % ('on' if s['github_auto'] else 'off')
+                             + ', automatic radio firmware updates %s' % ('on' if s['radio_auto'] else 'off'),
                              'info')
         self.bump()
         return {'ok': True, 'settings': s, 'message': 'saved'}
@@ -13036,6 +13162,9 @@ class EspGateways(object):
                 raise ValueError('%s carries firmware %s for %s, firmware.json says %s for %s - refused'
                                  % (b['file'], info['version'], esp_fw_for(info), man['version'], esp_fw_for(b)))
             got.append((info, data))
+        # (5.62) the radio images of radio_builds: checked and kept the same way
+        radio_added, radio_said = self._esp_rfw_github(base, man, key, by, directory)
+        said += radio_said
         added = []
         with self._esp_lock:
             repo = self.esp_fw_repo()
@@ -13081,6 +13210,7 @@ class EspGateways(object):
             except (OSError, ValueError):
                 pass
         st = self._esp_gh_said(at=int(time.time()), ok=True, error='', version=man['version'], signed_by=key,
+                               radio=[{'target': r['target'], 'board': r['board'], 'version': r['version']} for r in man.get('radios') or []],
                                base=base, core=man['core'], libs=man['libs'],
                                source={'size': man['source']['size']} if man['source'] else None)
         for fw in added:
@@ -13089,11 +13219,12 @@ class EspGateways(object):
                                  % (fw['version'], esp_fw_for(fw), key, esp_words(by, 60) or 'somebody',
                                     (' - in place of %s' % ', '.join(gone)) if gone else ''), 'info')
             log('ESP32 gateway firmware %s (%s) fetched from GitHub' % (fw['version'], esp_fw_for(fw)))
-        if added:
+        if added or radio_added:
             self._esp_fw_offer_all()
             self.bump()
-        msg = '; '.join(['firmware %s for %s fetched from GitHub' % (f['version'], esp_fw_for(f)) for f in added] + said)
-        return {'ok': True, 'message': msg or 'nothing new', 'added': [f['id'] for f in added], 'github': st}
+        msg = '; '.join(['firmware %s for %s fetched from GitHub' % (f['version'], esp_fw_for(f)) for f in added] +
+                        ['radio firmware %s for %s fetched from GitHub' % (f['version'], esp_rfw_for(f)) for f in radio_added] + said)
+        return {'ok': True, 'message': msg or 'nothing new', 'added': [f['id'] for f in added + radio_added], 'github': st}
 
     def esp_fw_source(self, by=''):
         """Download source for Arduino IDE: the zip firmware.json describes, fetched and checked
@@ -13187,6 +13318,7 @@ class EspGateways(object):
                 if r.get('enabled', True) is not False and rt.get('online') and not rt.get('fw_busy'):
                     try:
                         self._esp_fw_offer(r)
+                        self._esp_rfw_offer(r)             # (5.62) its radio's
                     except Exception as e:                 # noqa: BLE001
                         log('ESP32 gateway %s: the offer: %s' % (r.get('name'), e), 'debug')
         threading.Thread(target=run, name='esp-offer', daemon=True).start()
@@ -13278,7 +13410,13 @@ class EspGateways(object):
     def esp_fw_start(self, gwids, fid, origin, downgrade=False, kind='update'):
         """Queue an update (or a roll back) of these gateways: each one checked now, run in turn."""
         fw = None
-        if kind == 'update':
+        if kind == 'update' and any(f['id'] == fid for f in self.esp_rfw_repo()):
+            kind = 'radio'                                     # (5.62) the second radio's firmware
+        if kind == 'radio':
+            fw = next((f for f in self.esp_rfw_repo() if f['id'] == fid), None)
+            if fw is None:
+                raise ValueError('no such firmware in the repository')
+        elif kind == 'update':
             fw = next((f for f in self.esp_fw_repo() if f['id'] == fid), None)
             if fw is None:
                 raise ValueError('no such firmware in the repository')
@@ -13292,7 +13430,7 @@ class EspGateways(object):
         if not rows:
             raise ValueError('choose the gateways to update')
         busy = {it['gw'] for b in self._esp_fwq()['batches'] if not b['done'] for it in b['items']
-                if it['state'] in ('queued', 'waiting', 'starting', 'sending', 'finishing', 'rebooting')}
+                if it['state'] in ('queued', 'waiting', 'starting', 'sending', 'finishing', 'rebooting', 'installing')}
         items, lower, wrong = [], [], []
         for r in rows:
             name = r.get('name') or r['id']
@@ -13301,7 +13439,17 @@ class EspGateways(object):
             rt = self._esp_rt_of(r['id'])
             hello = dict(r.get('hello') or {}, **(rt.get('hello') or {}))
             cur = ((rt.get('fw_state') or {}).get('running') or {}).get('version') or hello.get('fw')
-            if kind == 'update':
+            if kind == 'radio':
+                target = self._esp_rfw_target(r)
+                cur = (((rt.get('rfw_state') or {}).get('running') or {}).get('version')) or ''
+                if not target:
+                    wrong.append('%s has no second radio whose firmware it takes' % name)
+                elif target != fw['target'] or self._esp_board(r) != fw['board']:
+                    wrong.append('%s has a radio of %s' % (name, esp_rfw_for({'target': target, 'board': self._esp_board(r)})))
+                elif cur and esp_version_key(fw['version']) < esp_version_key(cur):
+                    lower.append('%s (%s)' % (name, cur))
+                to = fw['version']
+            elif kind == 'update':
                 chip, board = self._esp_chip(r), self._esp_board(r)
                 if chip and chip != fw['chip']:
                     wrong.append('%s is an %s' % (name, chip))
@@ -13320,12 +13468,14 @@ class EspGateways(object):
             items.append({'gw': r['id'], 'name': name, 'state': 'queued', 'progress': 0, 'from': cur or '', 'to': to,
                           'error': '', 'started': None, 'ended': None, 'sent': 0})
         if wrong:
-            raise EspRefusal('firmware %s is for %s: %s' % (fw['version'], esp_fw_for(fw), '; '.join(wrong)), 400)
+            raise EspRefusal('%sfirmware %s is for %s: %s' % ('radio ' if kind == 'radio' else '', fw['version'],
+                                                               esp_rfw_for(fw) if kind == 'radio' else esp_fw_for(fw), '; '.join(wrong)), 400)
         if lower and downgrade is not True:
             raise EspRefusal('firmware %s is older than what %s run%s - a downgrade: confirm it to go on' % (
                 fw['version'], ', '.join(lower), 's' if len(lower) == 1 else ''), 409, downgrade=lower)
-        batch = {'id': secrets.token_hex(4), 'kind': kind, 'fw': fid if kind == 'update' else None,
-                 'version': fw['version'] if fw else '', 'chip': fw['chip'] if fw else '',
+        batch = {'id': secrets.token_hex(4), 'kind': kind, 'fw': fid if kind in ('update', 'radio') else None,
+                 'version': fw['version'] if fw else '', 'chip': fw.get('chip', '') if fw else '',
+                 'target': fw.get('target', '') if fw else '',
                  'board': fw['board'] if fw else '',
                  'origin': esp_words(origin, 100), 'at': int(time.time()), 'downgrade': bool(lower),
                  'items': items, 'cancel': False, 'done': False}
@@ -13340,7 +13490,7 @@ class EspGateways(object):
                 q['thread'] = threading.Thread(target=self._esp_fw_runner, name='esp-firmware', daemon=True)
                 q['thread'].start()
         q['wake'].set()
-        what = ('firmware %s' % fw['version']) if fw else 'a roll back'
+        what = (('radio firmware %s' if kind == 'radio' else 'firmware %s') % fw['version']) if fw else 'a roll back'
         log('ESP32 gateways: %s for %s %s' % (what, ', '.join(i['name'] for i in items), self._esp_by(origin)))
         self.bump()
         return {'ok': True, 'batch': self._esp_fw_batch_view(batch),
@@ -13422,7 +13572,14 @@ class EspGateways(object):
         name = (row or {}).get('name') or it['name']
         how = self._esp_by(batch['origin'])
         dev = self.esp_device_id(it['gw'])
-        if batch['kind'] == 'rollback':
+        if batch['kind'] == 'radio':
+            words = {'done': 'radio firmware (ZIGMon radio) %s installed (was %s) %s' % (it['to'], it['from'] or '?', how),
+                     'rolled_back': 'radio firmware %s did not come up - the one before is back (%s)' % (it['to'], it['error']),
+                     'failed': 'radio firmware %s failed: %s' % (it['to'], it['error']),
+                     'cancelled': 'radio firmware %s %s - its radio runs %s as before' % (
+                         it['to'], it['error'] or 'cancelled', it['from'] or 'what it ran'),
+                     'skipped': 'radio firmware %s not sent: %s' % (it['to'], it['error'])}.get(state, state)
+        elif batch['kind'] == 'rollback':
             words = {'done': 'firmware rolled back to %s (was %s) %s' % (it['to'], it['from'], how),
                      'failed': 'the roll back failed: %s' % it['error'],
                      'cancelled': 'the roll back cancelled'}.get(state, state)
@@ -13439,8 +13596,12 @@ class EspGateways(object):
         self.store.add_event('device', 'ESP32 gateway %s: %s' % (name, words), level, dev)
         log('ESP32 gateway %s: %s' % (name, words), 'info' if level == 'info' else 'warn')
         if row is not None:
-            self._esp_change(it['gw'], fw_last={'state': state, 'kind': batch['kind'], 'from': it['from'], 'to': it['to'],
-                                                'error': it['error'], 'at': it['ended'], 'origin': batch['origin']})
+            last = {'state': state, 'kind': batch['kind'], 'from': it['from'], 'to': it['to'], 'error': it['error'],
+                    'at': it['ended'], 'origin': batch['origin']}
+            if batch['kind'] == 'radio':
+                self._esp_change(it['gw'], rfw_last=last)
+            else:
+                self._esp_change(it['gw'], fw_last=last)
         self.bump()
 
     def _esp_fw_abort(self, row):
@@ -13460,6 +13621,21 @@ class EspGateways(object):
         rt['fw_busy'] = {'batch': batch['id'], 'state': 'starting'}
         self.bump()
         data, fw = None, None
+        if batch['kind'] == 'radio':                           # (5.62) the second radio's firmware: no restart of the gateway
+            fw = next((f for f in self.esp_rfw_repo() if f['id'] == batch['fw']), None)
+            if fw is None:
+                return self._esp_fw_end(batch, it, 'failed', 'the radio firmware was deleted from the repository meanwhile')
+            try:
+                data = self._esp_rfw_file(fw).read_bytes()
+            except (OSError, ValueError):
+                return self._esp_fw_end(batch, it, 'failed', 'its file is missing from the repository')
+            if hashlib.sha256(data).hexdigest() != fw['sha256']:
+                return self._esp_fw_end(batch, it, 'failed', 'its file in the repository is not the one uploaded (the SHA-256 differs)')
+            try:
+                self._esp_call(row, 'GET', '/hello')
+            except EspError as e:
+                return self._esp_fw_end(batch, it, 'failed', 'it does not answer (%s)' % e.words)
+            return self._esp_rfw_one(batch, it, row, fw, data)
         if batch['kind'] == 'update':
             fw = next((f for f in self.esp_fw_repo() if f['id'] == batch['fw']), None)
             if fw is None:
@@ -13622,14 +13798,24 @@ class EspGateways(object):
 
     def _esp_fw_auto_once(self, tried, now=None):
         s = self.esp_fw_settings()
-        if not s['auto'] or self.esp_fw_busy():
+        if not (s['auto'] or s['radio_auto']) or self.esp_fw_busy():
             return None
         if not self._esp_in_window(now or time.localtime(), s['auto_from'], s['auto_to']):
             return None
         by_fw = {}
         for r in self.esp_rows():
             rt = self._esp_rt_of(r['id'])
-            if r.get('enabled', True) is False or not rt.get('online') or rt.get('fw_api') is False:
+            if r.get('enabled', True) is False or not rt.get('online'):
+                continue
+            # (5.62) its radio's firmware, when that switch is on: the newest for its radio, never a downgrade
+            target = self._esp_rfw_target(r) if s['radio_auto'] else None
+            rst = rt.get('rfw_state') or {}
+            if target and rst.get('module_on') and (rst.get('running') or {}).get('version'):
+                rfw = self._esp_rfw_newest(target, self._esp_board(r), rst['running']['version'])
+                if rfw is not None and time.time() - tried.get((r['id'], rfw['id']), 0) >= 86400:
+                    tried[(r['id'], rfw['id'])] = time.time()
+                    by_fw.setdefault(rfw['id'], []).append(r['id'])
+            if not s['auto'] or rt.get('fw_api') is False:
                 continue
             hello = dict(r.get('hello') or {}, **(rt.get('hello') or {}))
             fw = self._esp_fw_newest(self._esp_chip(r), hello.get('fw'), self._esp_board(r))
@@ -13649,7 +13835,7 @@ class EspGateways(object):
             if it.get('until'):
                 one['wait_s'] = max(0, int(round(it['until'] - time.time())))
             items.append(one)
-        return {'id': b['id'], 'kind': b['kind'], 'fw': b['fw'], 'version': b['version'], 'chip': b['chip'],
+        return {'id': b['id'], 'kind': b['kind'], 'fw': b['fw'], 'version': b['version'], 'chip': b['chip'], 'target': b.get('target') or '',
                 'board': b.get('board') or '', 'origin': b['origin'], 'at': b['at'], 'downgrade': b['downgrade'], 'done': b['done'],
                 'ended': b.get('ended'), 'cancel': bool(b['cancel']), 'items': items}
 
@@ -13669,12 +13855,410 @@ class EspGateways(object):
             gh_base = esp_gh_base()
         except ValueError:
             gh_base = ''
-        return {'repo': repo, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(),
+        rrun = self._esp_rfw_running()
+        radio = [dict({k: fw.get(k) for k in ('id', 'kind', 'version', 'target', 'board', 'product', 'size', 'sha256', 'notes',
+                                              'uploaded_at', 'uploaded_by')},
+                      target_name=ESP_RADIO_NAMES.get(fw['target'], fw['target']), board_name=esp_board_name(fw['board']),
+                      running_on=rrun.get((fw['version'], fw['target'], fw['board'])) or [],
+                      origin='github' if fw.get('origin') == 'github' else 'upload',
+                      signed_by=fw.get('signed_by') if fw.get('origin') == 'github' else None) for fw in self.esp_rfw_repo()]
+        return {'repo': repo, 'radio': radio, 'radio_targets': dict(ESP_RADIO_TARGETS), 'radio_names': dict(ESP_RADIO_NAMES),
+                'radio_most': ESP_RADIO_MOST, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(),
                 'github': {'at': gh.get('at'), 'ok': gh.get('ok'), 'error': gh.get('error') or '',
                            'version': gh.get('version'), 'signed_by': gh.get('signed_by'), 'base': gh_base,
+                           'radio': gh.get('radio') if isinstance(gh.get('radio'), list) else [],
                            'core': gh.get('core') or '', 'libs': gh.get('libs') or {}},
                 'batches': [self._esp_fw_batch_view(b) for b in self._esp_fwq()['batches']][::-1],
                 'most': ESP_FW_MOST, 'chips': list(ESP_FW_CHIPS), 'boards': dict(ESP_FW_BOARD_NAMES)}
+
+    # -- (5.62, esp32 PROTOCOL.md 14.7) the second radio's firmware: the radio images of the repository --
+    def esp_rfw_repo(self):
+        try:
+            rows = json.loads(self.store.get_meta('esp_radio_firmware') or '[]')
+        except ValueError:
+            rows = []
+        out = [dict(r, kind='radio') for r in rows if isinstance(r, dict) and ESP_FW_ID_RE.match(str(r.get('id') or ''))
+               and esp_version_key(r.get('version')) and r.get('target') in ESP_RADIO_NAMES] if isinstance(rows, list) else []
+        for r in out:
+            r['board'] = esp_board(r.get('board')) or ESP_FW_BOARD
+        out.sort(key=lambda r: (r['target'], r['board'], esp_version_key(r['version'])), reverse=True)
+        return out
+
+    def _esp_rfw_put(self, rows):
+        self.store.set_meta('esp_radio_firmware', json.dumps([{k: v for k, v in r.items() if k != 'kind'} for r in rows]))
+
+    def _esp_rfw_file(self, fw):
+        name = str(fw.get('file') or '')
+        if not re.match(r'^zgr-[a-z0-9]+-[0-9.]+-[0-9a-f]{12}\.gbl$', name):
+            raise ValueError('the repository entry has no file')
+        return self.esp_fw_dir() / name
+
+    def esp_rfw_add(self, data, notes='', by='', origin='upload', signed_by=None, source=None, target='efr32mg26',
+                    board='slzb-06mg26u', replace=()):
+        """A checked ZIGMon radio image into the repository (under _esp_lock). replace: entries it takes the place of."""
+        info = esp_gbl_inspect(data)
+        repo = self.esp_rfw_repo()
+        if origin != 'github':
+            same = next((r for r in repo if r['version'] == info['version'] and r['target'] == target and r['board'] == board), None)
+            if same is not None:
+                raise EspRefusal('radio firmware %s for %s is in the repository already (since %s) - delete it first to replace it'
+                                 % (info['version'], esp_rfw_for({'target': target, 'board': board}), time.strftime(
+                                     '%Y-%m-%d', time.localtime(same.get('uploaded_at') or 0))), 409, duplicate=same['id'])
+        if len(repo) + len(self.esp_fw_repo()) - len(replace) >= self.ESP_FW_KEEP:
+            raise ValueError('the repository holds %d firmware files already - delete an old one' % (len(repo) + len(self.esp_fw_repo())))
+        fid = secrets.token_hex(6)
+        fw = dict(info, id=fid, kind='radio', target=target, board=board, notes=esp_words(notes, 300), uploaded_at=int(time.time()),
+                  uploaded_by=esp_words(by, 60), origin='github' if origin == 'github' else 'upload',
+                  file='zgr-%s-%s-%s.gbl' % (target, info['version'], info['sha256'][:12]))
+        if origin == 'github':
+            fw.update(signed_by=esp_words(signed_by, 60), source=esp_words(source, 200))
+        directory = self.esp_fw_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        part_file = directory / ('.%s.new' % fid)
+        with open(part_file, 'wb') as fh:
+            fh.write(bytes(data))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(str(part_file), str(self._esp_rfw_file(fw)))
+        ids = {r['id'] for r in replace}
+        self._esp_rfw_put([r for r in repo if r['id'] not in ids] + [fw])
+        return fw
+
+    def _esp_rfw_upload(self, data, notes, by):
+        self._esp_init()
+        with self._esp_lock:
+            fw = self.esp_rfw_add(data, notes, by)
+        self.store.add_event('device', 'ESP32 gateway radio firmware (ZIGMon radio) %s for %s added to the repository by %s (%d kB, '
+                             'sha256 %s…)' % (fw['version'], esp_rfw_for(fw), esp_words(by, 60) or 'somebody', (fw['size'] + 1023) // 1024,
+                                              fw['sha256'][:12]), 'info')
+        log('ESP32 gateway radio firmware %s (%s) added to the repository' % (fw['version'], esp_rfw_for(fw)))
+        self._esp_fw_offer_all()
+        self.bump()
+        return {'ok': True, 'firmware': fw, 'message': 'radio firmware %s for %s added' % (fw['version'], esp_rfw_for(fw))}
+
+    def _esp_rfw_running(self):
+        """{(version, target, board): [gateway names]} - what each gateway's second radio runs, as it last said."""
+        out = {}
+        for r in self.esp_rows():
+            st = self._esp_rt_of(r['id']).get('rfw_state') or {}
+            run = st.get('running') or {}
+            if run.get('version') and st.get('target'):
+                out.setdefault((run['version'], st['target'], self._esp_board(r)), []).append(r.get('name') or r['id'])
+        return out
+
+    def esp_rfw_delete(self, fid, by=''):
+        with self._esp_lock:
+            repo = self.esp_rfw_repo()
+            fw = next((r for r in repo if r['id'] == fid), None)
+            if fw is None:
+                raise ValueError('no such firmware in the repository')
+            using = self._esp_rfw_running().get((fw['version'], fw['target'], fw['board'])) or []
+            if using:
+                raise EspRefusal('%s run%s radio firmware %s - it is kept while a gateway runs it (the gateway keeps it to go '
+                                 'back to)' % (', '.join(using), '' if len(using) > 1 else 's', fw['version']), 409)
+            if any(not b['done'] and b.get('fw') == fid for b in self._esp_fwq()['batches']):
+                raise EspRefusal('an update with radio firmware %s is going on' % fw['version'], 409)
+            self._esp_rfw_put([r for r in repo if r['id'] != fid])
+        try:
+            self._esp_rfw_file(fw).unlink()
+        except (OSError, ValueError):
+            pass
+        self.store.add_event('device', 'ESP32 gateway radio firmware %s for %s deleted from the repository by %s'
+                             % (fw['version'], esp_rfw_for(fw), esp_words(by, 60) or 'somebody'), 'info')
+        self._esp_fw_offer_all()
+        self.bump()
+        return {'ok': True, 'message': 'radio firmware %s deleted' % fw['version']}
+
+    def _esp_rfw_github(self, base, man, key, by, directory):
+        """radio_builds of the signed firmware.json, fetched, checked and kept as the built-in radio entries."""
+        got, said = [], []
+        for b in man.get('radios') or []:
+            tmp = directory / ('.github-%s.part' % secrets.token_hex(4))
+            try:
+                try:
+                    esp_gh_get(base + b['file'], ESP_RADIO_MOST, into=tmp)
+                except Exception as e:                   # noqa: BLE001
+                    code = getattr(e, 'code', None)
+                    raise ValueError('%s: %s' % (b['file'], ('HTTP %d' % code) if isinstance(code, int)
+                                                 else _webproxy_error(getattr(e, 'reason', None) or e)))
+                data = tmp.read_bytes()
+            finally:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            if len(data) != b['size'] or hashlib.sha256(data).hexdigest() != b['sha256']:
+                raise ValueError('%s is not the file firmware.json describes (its size or SHA-256 differs) - refused' % b['file'])
+            info = esp_gbl_inspect(data)
+            if info['version'] != b['version']:
+                raise ValueError('%s carries ZIGMon radio %s, firmware.json says %s - refused' % (b['file'], info['version'], b['version']))
+            got.append((b, data))
+        added, drop = [], []
+        with self._esp_lock:
+            busy_ids = {bt.get('fw') for bt in self._esp_fwq()['batches'] if not bt['done']}
+            for b, data in got:
+                repo = self.esp_rfw_repo()
+                old = [r for r in repo if r.get('origin') == 'github' and r['target'] == b['target'] and r['board'] == b['board']]
+                if any(r['sha256'] == b['sha256'] for r in old):
+                    said.append('radio firmware %s for %s is the built-in one already' % (b['version'], esp_rfw_for(b)))
+                    continue
+                if any(r.get('origin') != 'github' and r['target'] == b['target'] and r['board'] == b['board']
+                       and r['version'] == b['version'] for r in repo):
+                    said.append('radio firmware %s for %s is in the repository already (uploaded by hand) - kept as it is'
+                                % (b['version'], esp_rfw_for(b)))
+                    continue
+                if any(r['id'] in busy_ids for r in old):
+                    raise EspRefusal('an update with the built-in radio firmware for %s is going on - fetch again once it is done'
+                                     % esp_rfw_for(b), 409)
+                fw = self.esp_rfw_add(data, '', by, origin='github', signed_by=key, source=base, target=b['target'],
+                                      board=b['board'], replace=old)
+                drop += old
+                added.append((fw, [r['version'] for r in old]))
+        keep = {r['file'] for r in self.esp_rfw_repo()}
+        for r in drop:
+            try:
+                if r.get('file') not in keep:
+                    self._esp_rfw_file(r).unlink()
+            except (OSError, ValueError):
+                pass
+        for fw, gone in added:
+            self.store.add_event('device', 'ESP32 gateway radio firmware (ZIGMon radio) %s for %s fetched from GitHub (signed by %s) by %s%s'
+                                 % (fw['version'], esp_rfw_for(fw), key, esp_words(by, 60) or 'somebody',
+                                    (' - in place of %s' % ', '.join(gone)) if gone else ''), 'info')
+            log('ESP32 gateway radio firmware %s (%s) fetched from GitHub' % (fw['version'], esp_rfw_for(fw)))
+        return [fw for fw, _g in added], said
+
+    # -- the gateways that take it --
+    def _esp_rfw_target(self, row):
+        """The radio chip of its second radio when it takes radio firmware (its hello says radio_fw), else None."""
+        rt = self._esp_rt_of(row['id'])
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        if hello.get('radio_fw') is not True or rt.get('rfw_api') is False:
+            return None
+        t = ESP_RADIO_TARGETS.get(self._esp_board(row))
+        return t if t and hello.get('radio_target', t) == t else None
+
+    def _esp_rfw_newest(self, target, board, above=None):
+        floor = esp_version_key(above) if above else None
+        best = None
+        for fw in self.esp_rfw_repo():
+            k = esp_version_key(fw['version'])
+            if fw['target'] != target or fw['board'] != board or (floor is not None and k <= floor):
+                continue
+            if best is None or k > esp_version_key(best['version']):
+                best = fw
+        return best
+
+    def _esp_rfw_offer(self, row):
+        target = self._esp_rfw_target(row)
+        if not target:
+            return False
+        board = self._esp_board(row)
+        versions = [{'version': fw['version'], 'target': fw['target'], 'board': fw['board'], 'size': fw['size'], 'sha256': fw['sha256'],
+                     'notes': fw.get('notes') or ''} for fw in self.esp_rfw_repo() if fw['target'] == target and fw['board'] == board][:20]
+        rt = self._esp_rt_of(row['id'])
+        try:
+            self._esp_call(row, 'POST', '/radio-firmware/offer', {'versions': versions})
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['rfw_api'] = False
+            return False
+        rt['rfw_offered'] = {'at': int(time.time()), 'versions': [v['version'] for v in versions]}
+        return True
+
+    def _esp_rfw_read(self, row):
+        """GET /radio-firmware into memory: what the radio runs, what is built in and kept, a request, the last outcome."""
+        rt = self._esp_rt_of(row['id'])
+        if not self._esp_rfw_target(row):
+            return None
+        try:
+            _s, f = self._esp_call(row, 'GET', '/radio-firmware')
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['rfw_api'] = False
+            return None
+        num = lambda v, hi: int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= hi else 0
+        run = f.get('running') if isinstance(f.get('running'), dict) else {}
+        last = f.get('last') if isinstance(f.get('last'), dict) else None
+        req = f.get('request') if isinstance(f.get('request'), dict) else None
+        b = f.get('builtin') if isinstance(f.get('builtin'), dict) else {}
+        k = f.get('kept') if isinstance(f.get('kept'), dict) else None
+        st = {'target': esp_words(f.get('target'), 16), 'module_on': f.get('module_on') is True,
+              'running': {'firmware': esp_words(run.get('firmware'), 16), 'label': esp_words(run.get('label'), 60),
+                          'version': esp_words(run.get('version'), 20) if esp_version_key(run.get('version')) else None},
+              'builtin': esp_words(b.get('version'), 20) if esp_version_key(b.get('version')) else None,
+              'kept': esp_words(k.get('version'), 20) if k and esp_version_key(k.get('version')) else None,
+              'state': f.get('state') if f.get('state') in ESP_RFW_STATES else 'idle', 'progress': num(f.get('progress'), 100),
+              'last': {'ok': last.get('ok') is True, 'restored': last.get('restored') is True, 'msg': esp_words(last.get('msg'), 200),
+                       'at': num(last.get('at'), 2 ** 40), 'version': esp_words(last.get('version'), 20)} if last else None,
+              'request': {'version': esp_words(req.get('version'), 20), 'at': num(req.get('at'), 2 ** 40),
+                          'by': esp_words(req.get('by') or 'web', 20)} if req and esp_version_key(req.get('version')) else None,
+              'at': int(time.time())}
+        rt['rfw_state'] = st
+        if st['request']:
+            self._esp_rfw_requested(row, st['request'])
+        return st
+
+    def _esp_rfw_requested(self, row, req):
+        """Install, pressed on the gateway's EFR32 radio page for an offered radio firmware: as for the gateway's own."""
+        key = 'radio:%s@%s' % (req.get('version'), req.get('at'))
+        rt = self._esp_rt_of(row['id'])
+        if (self.esp_row(row['id']) or {}).get('rfw_req_seen') == key or rt.get('rfw_req_seen') == key:
+            return None
+        rt['rfw_req_seen'] = key
+        self._esp_change(row['id'], rfw_req_seen=key)
+        name = row.get('name') or row['id']
+        target, board = self._esp_rfw_target(row), self._esp_board(row)
+        fw = next((f for f in self.esp_rfw_repo() if f['version'] == req.get('version') and f['target'] == target
+                   and f['board'] == board), None)
+        dev = self.esp_device_id(row['id'])
+        if not self.esp_fw_settings()['allow_requests']:
+            self.store.add_event('device', 'ESP32 gateway %s asked to install radio firmware %s from its own page - ignored: '
+                                 'install requests from gateways are not allowed' % (name, req.get('version')), 'info', dev)
+            return None
+        if fw is None:
+            self.store.add_event('device', 'ESP32 gateway %s asked to install radio firmware %s from its own page - it is not '
+                                 'in the repository for its radio' % (name, req.get('version')), 'warn', dev)
+            return None
+        self.store.add_event('device', 'ESP32 gateway %s asked to install radio firmware %s from its own page - started'
+                             % (name, fw['version']), 'info', dev)
+        try:
+            return self.esp_fw_start([row['id']], fw['id'], 'the gateway %s itself (asked on its own page)' % name, downgrade=True)
+        except ValueError as e:
+            self.store.add_event('device', 'ESP32 gateway %s: radio firmware %s failed: %s' % (name, fw['version'], e), 'warn', dev)
+            return None
+
+    def _esp_rfw_request_event(self, row, one):
+        try:
+            req = one.get('request') if isinstance(one.get('request'), dict) else None
+            if req and esp_version_key(req.get('version')):
+                at = req.get('at')
+                self._esp_rfw_requested(row, {'version': esp_words(req['version'], 20),
+                                              'at': int(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0,
+                                              'by': esp_words(req.get('by') or 'web', 20)})
+            else:
+                self._esp_rfw_read(row)
+        except Exception as e:                           # noqa: BLE001
+            log('ESP32 gateway %s: a radio install request: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'warn')
+
+    def _esp_rfw_one(self, batch, it, row, fw, data):
+        """One gateway's radio update: begin, the chunks, finish; then the gateway installs it over the EFR32's
+        bootloader, checks that it answers and puts the one before back when it does not - followed here."""
+        rt = self._esp_rt_of(row['id'])
+        st = self._esp_rfw_read(row)
+        if st is None:
+            return self._esp_fw_end(batch, it, 'failed', 'it does not answer about its radio firmware')
+        if not st['module_on']:
+            return self._esp_fw_end(batch, it, 'failed', 'its EFR32 radio module is off - switch it on first')
+        if st['state'] != 'idle':
+            return self._esp_fw_end(batch, it, 'failed', 'its radio is busy (%s) - try again later' % st['state'])
+        cur = (st['running'] or {}).get('version') or ''
+        it['from'] = cur or (st['running'] or {}).get('label') or ''
+        if cur == fw['version']:
+            return self._esp_fw_end(batch, it, 'skipped', 'its radio runs %s already' % cur)
+        down = bool(cur) and esp_version_key(fw['version']) < esp_version_key(cur)
+        if down and not batch['downgrade']:
+            return self._esp_fw_end(batch, it, 'failed', 'a downgrade from %s, not confirmed' % cur)
+        last0 = (st.get('last') or {}).get('at') or 0
+        try:
+            _s, b = self._esp_call(row, 'POST', '/radio-firmware/begin', {
+                'size': fw['size'], 'sha256': fw['sha256'], 'version': fw['version'], 'downgrade': down,
+                'target': fw['target'], 'board': fw['board']}, timeout=30.0)
+        except EspError as e:
+            return self._esp_fw_end(batch, it, 'failed', 'it refused to begin: %s' % e.words)
+        chunk = b.get('chunk')
+        chunk = max(512, min(16384, int(chunk))) if isinstance(chunk, int) and not isinstance(chunk, bool) else 16384
+        it['state'] = 'sending'
+        rt['fw_busy']['state'] = 'sending'
+        off, t0, again = 0, time.time(), 0
+        while off < len(data):
+            if it.get('cancel') or self._stop.is_set():
+                self._esp_call_quiet(row, '/radio-firmware/abort')
+                return self._esp_fw_end(batch, it, 'cancelled', 'cancelled by %s' % (it.get('cancel') or 'ZIGMon stopping'))
+            piece = data[off:off + chunk]
+            try:
+                self._esp_call(row, 'POST', '/radio-firmware/chunk?offset=%d' % off, raw=piece, timeout=30.0)
+            except EspError as e:
+                want = e.data.get('expect')
+                if e.status == 409 and isinstance(want, int) and not isinstance(want, bool) and 0 <= want <= len(data) and again < 3:
+                    again += 1
+                    off = want
+                    continue
+                self._esp_call_quiet(row, '/radio-firmware/abort')
+                return self._esp_fw_end(batch, it, 'failed', 'a chunk at %d was refused: %s - its radio runs %s as before'
+                                        % (off, e.words, cur or 'what it ran'))
+            off += len(piece)
+            it['sent'] = off
+            it['progress'] = int(off * 50 / len(data))          # sending is the first half; the install the second
+            if self.ESP_FW_RATE_BPS and self.ESP_FW_RATE_BPS > 0:
+                ahead = t0 + off / float(self.ESP_FW_RATE_BPS) - time.time()
+                if ahead > 0:
+                    self._stop.wait(ahead)
+        if it.get('cancel'):
+            self._esp_call_quiet(row, '/radio-firmware/abort')
+            return self._esp_fw_end(batch, it, 'cancelled', 'cancelled by %s' % it['cancel'])
+        it['state'] = 'finishing'
+        rt['fw_busy']['state'] = 'finishing'
+        self.bump()
+        try:
+            self._esp_call(row, 'POST', '/radio-firmware/finish', {}, timeout=30.0)
+        except EspError as e:
+            self._esp_call_quiet(row, '/radio-firmware/abort')
+            return self._esp_fw_end(batch, it, 'failed', 'it did not take the image: %s - its radio runs %s as before'
+                                    % (e.words, cur or 'what it ran'))
+        it['state'] = 'installing'
+        rt['fw_busy']['state'] = 'installing'
+        self.bump()
+        deadline = time.time() + self.ESP_RFW_INSTALL_S
+        while time.time() < deadline and not self._stop.is_set():
+            self._stop.wait(self.ESP_FW_POLL_S)
+            try:
+                st = self._esp_rfw_read(row)
+            except Exception:                            # noqa: BLE001 - asked again
+                st = None
+            if not st:
+                continue
+            it['progress'] = 50 + int(st['progress'] / 2) if st['state'] != 'idle' else it['progress']
+            last = st.get('last') or {}
+            if st['state'] == 'idle' and last.get('at', 0) >= last0 and last.get('msg') and (last.get('at', 0) > last0 or last.get('version') == fw['version']):
+                now = (st['running'] or {}).get('version')
+                if last.get('ok') and now == fw['version']:
+                    return self._esp_fw_end(batch, it, 'done')
+                if last.get('restored'):
+                    return self._esp_fw_end(batch, it, 'rolled_back', last.get('msg') or 'it did not answer')
+                return self._esp_fw_end(batch, it, 'failed', last.get('msg') or 'it was not installed')
+        return self._esp_fw_end(batch, it, 'failed', 'its radio did not say how the install went within %d s' % int(self.ESP_RFW_INSTALL_S))
+
+    def _esp_call_quiet(self, row, path):
+        try:
+            self._esp_call(row, 'POST', path, {})
+        except EspError:
+            pass
+
+    def _esp_rfw_gw(self, row, rt):
+        """The radio firmware block of one gateway, for Settings: None when it has no second radio it updates."""
+        target = self._esp_rfw_target(row)
+        if not target:
+            return None
+        st = rt.get('rfw_state') or {}
+        board = self._esp_board(row)
+        cur = (st.get('running') or {}).get('version')
+        newer = self._esp_rfw_newest(target, board, cur) if cur else self._esp_rfw_newest(target, board)
+        job = None
+        for b in self._esp_fwq()['batches'][::-1]:
+            if b.get('kind') != 'radio':
+                continue
+            it = next((x for x in b['items'] if x['gw'] == row['id']), None)
+            if it is not None:
+                job = dict(self._esp_fw_batch_view(dict(b, items=[it]))['items'][0], batch=b['id'], kind=b['kind'],
+                           done=b['done'], version=b['version'])
+                break
+        return {'target': target, 'target_name': ESP_RADIO_NAMES.get(target, target), 'version': cur,
+                'firmware': (st.get('running') or {}).get('firmware'), 'label': (st.get('running') or {}).get('label'),
+                'module_on': st.get('module_on'), 'state': st.get('state'), 'builtin': st.get('builtin'), 'kept': st.get('kept'),
+                'request': st.get('request'), 'last_install': st.get('last'),
+                'update': newer['version'] if newer else None, 'update_id': newer['id'] if newer else None, 'job': job,
+                'last': row.get('rfw_last'), 'offered': (rt.get('rfw_offered') or {}).get('versions')}
 
     def _esp_fw_gw(self, row, rt, hello):
         """The firmware block of one gateway, for Settings."""
@@ -78104,7 +78688,7 @@ FULL_TABLE = """What it holds, by part (--parts):
   system        the zigmon unit, its log rotation, its sudo line, whether the
                 console menu opens at login
   zigbee        every Zigbee2MQTT coordinator backup kept
-  esp_firmware  the ESP32 gateway firmware files (<data>/esp-firmware/*.bin)
+  esp_firmware  the ESP32 gateway firmware files (<data>/esp-firmware/*.bin, the radio images *.gbl)
   state         a certificate request's waiting key, the copies of the
                 broker's ACL from before zigmon changed it
   helper        root's own: the certificate kept from before ACME, the list
