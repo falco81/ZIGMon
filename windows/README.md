@@ -24,6 +24,11 @@ says what a click, double-click or middle click on the tray icon does (see
 quick actions and status only, and the Alert settings window became the
 **Alerts** section of Settings (see "Where each setting lives").
 
+From 1.4.4 (with ZIGMon 5.62) a **TV remote** controls the TVs ZIGMon knows and
+the gateways' Bluetooth remotes from this computer - a round pad, the volume,
+the channel, play, numbers, apps, typing on the TV, and the PC's own keyboard
+sent to the TV - where an administrator allows it (see "TV remote" below).
+
 ## Install
 
 1. **Download it from your ZIGMon:** Settings -> Messages -> Desktop app ->
@@ -91,8 +96,8 @@ it was on, delete the exe and `%APPDATA%\ZIGMon Notifier\`.
 
 Right-click -> **Settings...** opens the one place for the app's settings.
 Everything is saved at once. A list on the left goes to each section (Tray icon,
-Alerts with Sound / Pop-up window / SMS pop-ups, Start and updates, Connection,
-Windows) and marks the one at the top while the page scrolls. Settings
+Alerts with Sound / Pop-up window / SMS pop-ups, TV remote (1.4.4), Start and updates,
+Connection, Windows) and marks the one at the top while the page scrolls. Settings
 remembers its size and place like the other windows.
 
 ### Where each setting lives (1.4.4)
@@ -112,11 +117,14 @@ remembers its size and place like the other windows.
 | Reset window positions | Settings | Settings -> Windows |
 | Each sensor: watched, its sound, also when it clears | Watched sensors | Watched sensors (per sensor, not a global setting) |
 | Contacts: cards or list | Contacts | Contacts (a view of that window) |
+| TV remote: the shortcut, the mouse wheel, letters typed | - | Settings -> TV remote (1.4.4) |
+| TV remote: the TV chosen, Enter after, Send as you type, Keep on top | - | the remote itself (1.4.4) |
 
 The **tray menu** (right-click) is quick actions and status: the header (house,
 connection), an update ready to install, Watched sensors..., Connection... (only
 before set-up or while not connected), Write an SMS..., Messages... and
-Contacts... (dimmed with the reason when ZIGMon does not allow them), **Pause
+Contacts... (dimmed with the reason when ZIGMon does not allow them), **TV
+remote...** (1.4.4; once ZIGMon knows it, dimmed the same way), **Pause
 alerts** (15 min / 1 hour / until resumed, Resume), Test alert, Open ZIGMon,
 **Settings...**, and Exit with the version. `settings.json` did not change: a
 1.4.3 file loads as it was, and a click set to `alertSettings` opens Settings
@@ -125,7 +133,7 @@ at Alerts.
 * **Tray icon** - what each mouse action on the icon does: **Click**,
   **Double-click**, **Middle click**, **Ctrl + click** and **Shift + click**.
   Each one can: show the tray menu, open Messages, Write an SMS, Contacts,
-  Watched sensors, Open ZIGMon (in the browser), Settings: Alerts, pause / resume
+  the TV remote (1.4.4), Watched sensors, Open ZIGMon (in the browser), Settings: Alerts, pause / resume
   alerts (until resumed; a small card says which), show a Test alert, open
   Connection - or do nothing. **Right-click always opens the tray menu**, so the
   menu (and Settings) can never be lost.
@@ -161,7 +169,7 @@ follow Windows' own regional format.
 
 Kept in `settings.json` under `trayClicks` (`click`, `doubleClick`, `middleClick`,
 `ctrlClick`, `shiftClick`, each one of `menu`, `messages`, `compose`, `contacts`,
-`sensors`, `open`, `alertSettings`, `pause`, `test`, `connection`, `nothing`;
+`remote`, `sensors`, `open`, `alertSettings`, `pause`, `test`, `connection`, `nothing`;
 `alertSettings` opens Settings at Alerts); an unknown value is read as that
 click's default. Settings itself remembers its place like the other windows
 (`windows.settings`).
@@ -227,6 +235,89 @@ every card in the stack is simpler, and is what was asked for.
   **Test alert** button on each key. The computer holding that key shows a
   "Test alert" at once, whatever it watches, pauses or mutes (an event of kind
   `test`, device `zigmon-test`, sent to that key only).
+
+## TV remote (1.4.4)
+
+Needs ZIGMon 5.62 or newer and the administrator's permission for this
+computer's key: Settings -> Messages -> Desktop app -> the key -> **TV remote**
+(the keys, the volume, the channel, power, apps) and, separately, **TV remote:
+type text**. Both are **off** on every key until switched on, and ZIGMon checks
+them on every press; the key's dialog can also narrow it to some TVs and remotes.
+With an older ZIGMon (no `tv` in hello) the row stays hidden; with one that does
+not allow it, the row is dimmed and says what to switch on.
+
+Open it from the tray menu (**TV remote...**), a click on the tray icon set to
+**TV remote** (Settings -> Tray icon), Settings -> TV remote -> **Open the
+remote**, or - when switched on - a keyboard shortcut from anywhere.
+
+* **Which TV** - the drop-down lists the TVs ZIGMon has (Samsung, LG, Apple TV)
+  and the gateways' **Bluetooth remotes** that are no TV's (a PC, a streamer),
+  each with a dot (on, standby/off, not known) and how it is now ("On ·
+  Netflix · Bluetooth ready"). The line under it says how the keys go: over the
+  network, over the gateway's Bluetooth remote, or over the network with
+  Bluetooth as the fallback - as set for that TV in ZIGMon. The TV chosen last
+  is chosen again next time. The list is asked again every few seconds.
+* **The remote** - power (right-click: Turn on / Turn off), Source, Info,
+  Menu; a round pad with the arrows round **OK**; Back, Home, Mute, Exit; the
+  volume and the channel as rockers either side; previous / play-pause /
+  (pause) / stop / next (on a TV that has play and pause apart, play-pause is
+  Play and next / previous are fast forward / rewind). A key the chosen TV has
+  not is dimmed. **Hold** an arrow, the volume, the channel or Backspace and it
+  repeats (after 0.45 s, about six a second; a press still on its way is never
+  queued up behind, and a hold ends by itself after 20 s). OK, power and apps
+  never repeat.
+* **Numbers** (switch them on) - 1-9, 0, the previous channel and the channel
+  list where the TV has them, and the four colour keys.
+* **Apps** (network TVs) - the TV's favourites as chips (as chosen in ZIGMon's
+  Settings -> TVs), **All apps** for the rest; a click starts it.
+* **Type on TV** - a box, **Paste** (the clipboard), **Send** (or Enter),
+  **Enter after** (presses Enter on the TV after the text: a search starts),
+  **Send as you type** (each letter goes as it is typed; taking letters back
+  deletes them on the TV where it can - over Bluetooth), and the eye, which
+  hides what is typed (for a password). Samsung and LG type any letters over
+  the network; over a Bluetooth remote a US keyboard's letters, digits and
+  punctuation only (the app says so before sending). A Samsung takes a whole
+  text at a time, so "Send as you type" is offered for LG and Bluetooth only;
+  an Apple TV is typed on only through a Bluetooth remote linked to it.
+* **Use this keyboard on the TV** (Ctrl + Shift + K) - while the remote has
+  the focus, the PC's keyboard goes to the TV; the window's edge lights up and
+  a banner says so. Arrows and Enter move and OK; Esc and Backspace are Back
+  (Backspace deletes while typing over Bluetooth); Home / End are Home / Exit;
+  Page Up / Down the channel; Ctrl + up / down, + / - and the keyboard's volume
+  keys the volume; Space and the media keys play / pause, previous, next,
+  stop; the menu key, F1, F2 Menu, Info, Guide; letters and digits type on the
+  TV (or the digits are the number keys - Settings -> TV remote); **Ctrl + V**
+  pastes the clipboard as text. **Hold Esc** (about a second), or press
+  Ctrl + Shift + K, to give the keyboard back. Alt and Windows-key combinations
+  are never taken (Alt + Tab, Alt + F4 work), and when the window loses the
+  focus nothing more is sent - it goes on once it has the focus again. The
+  question-mark button lists the keys.
+* **The mouse wheel** over the remote: the volume (or the channel, the up / down
+  arrows, or nothing - Settings -> TV remote).
+* **Keep on top** (the pin) keeps the remote above other windows.
+* What ZIGMon says goes in a strip at the top: a TV in standby, a Bluetooth
+  host that does not hold the gateway's link, too many keys at once (ZIGMon takes
+  at most 12 keys a second and 600 a minute, 5 texts a second, 90 a minute and
+  3000 characters a minute from one key), a permission taken away (the app asks
+  ZIGMon again and dims what is no longer allowed). Screen readers hear each
+  key's name, the state line and these messages.
+
+**Settings -> TV remote**: what ZIGMon allows this computer; **A keyboard
+shortcut opens the remote from anywhere** (off by default; Ctrl + Alt + R,
+Ctrl + Shift + R, Ctrl + Alt + T or Ctrl + Alt + F12 - Windows' RegisterHotKey,
+so only that one combination is seen, never the other keys; if another app has
+it, Settings says so); the mouse wheel; whether letters and digits type on the
+TV while the keyboard goes to it. Kept in `settings.json` under `remote`
+(`lastDevice`, `hotkey`, `hotkeyId`, `wheel`, `typeLetters`, and the remote's own
+`live`, `enter`, `onTop`). The keyboard capture always starts off.
+
+**Security.** The app stays a client: it opens no port and listens for nothing;
+every press is a request to ZIGMon with the key in its header, from the home
+network only (the relay refuses anything else), and ZIGMon sends it to the TV.
+What is typed may be a password: the app never logs it, never keeps it (the box
+is emptied once it is sent, and when the window closes), and ZIGMon writes only
+how many characters it had - never the text - into its log; its events name the
+app for power and apps, never for keys or text.
 
 ## SMS and the Stream Deck (1.4.0)
 
@@ -397,6 +488,16 @@ the wait; `GET do=sms&limit=N` (→ `/api/notifier/sms`), `GET do=contacts`
 `POST do=contacts-save` with `{"action": "save"|"delete"|"import", ...}`
 (→ `POST /api/notifier/contacts`) and `GET do=contacts-export&format=vcf|csv`
 (→ `/api/notifier/contacts/export`, a download).
+1.4.4 adds (ZIGMon 5.62): `hello.tv` {control, text, ready}; `GET do=tv`
+(→ `/api/notifier/tv`: `allowed` {control, text} and `devices`, each with `id`
+`tv:<id>` or `remote:<gateway>:<host>`, `name`, `kind` tv|remote, `brand`, `power`,
+`on`, `app`, `route` network|ble|fallback|bluetooth, `bluetooth` {name, connected,
+present, via_word}, `caps` {keys, numbers, colours, channels, mute, volume,
+volume_level, playpause, power, wake, can_wake, apps, text, text_ascii, text_live,
+backspace, back_word, ok_word}, `apps`, `note`) and `POST do=tv-do` with
+`{"id", "action": "key"|"media"|"power"|"volume"|"channel"|"app"|"text", "value", "enter"}`
+(→ `/api/notifier/tv/do`; 403 without the permission, 404 for a TV the key may
+not use, 409 with ZIGMon's words when the TV did not take it, 429 past the limits).
 The app long-polls `wait` (the server holds it up to 25 s; the client gives up at
 60 s), continues from each answer's `seq`, re-reads `sensors` on `reset` or a new
 `boot`, backs off 1, 2, 4 ... 60 s on errors, waits at least a minute on 429, and

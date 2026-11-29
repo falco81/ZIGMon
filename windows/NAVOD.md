@@ -214,6 +214,78 @@ nastavení pro všechny karty je jednodušší.
   karty (upozornění, SMS) se tím neřídí – drží se monitoru zvoleného v Settings
   → Alerts – a malé otázky (Delete …?) se otevřou nad oknem, ke kterému patří.
 
+## Dálkový ovladač TV (od verze 1.4.4)
+
+Potřebuje ZIGMon 5.62 nebo novější a svolení správce pro klíč tohoto počítače:
+Settings → Messages → Desktop app → klíč → **TV remote** (tlačítka, hlasitost,
+kanály, zapnutí, aplikace) a zvlášť **TV remote: type text** (psaní na TV). Obojí
+je na každém klíči **vypnuté**, dokud ho správce nezapne, a ZIGMon to kontroluje
+při každém stisku; v dialogu klíče lze povolit jen některé TV a ovladače. Se
+starším ZIGMonem řádek v menu chybí; když ho ZIGMon nepovoluje, je zašedlý
+a řekne, co zapnout.
+
+Otevře se z menu ikony (**TV remote…**), kliknutím na ikonu nastaveným na
+**TV remote** (Settings → Tray icon), v Settings → TV remote → **Open the remote**,
+nebo – když ji zapnete – klávesovou zkratkou odkudkoli.
+
+* **Která TV** – rozbalovací seznam ukazuje televize, které ZIGMon zná (Samsung,
+  LG, Apple TV), a **Bluetooth ovladače** bran, které nepatří žádné TV (PC,
+  přehrávač), každou s tečkou (zapnutá, standby/vypnutá, neznámo) a stavem.
+  Řádek pod ním říká, jak tlačítka jdou: po síti, přes Bluetooth ovladač brány,
+  nebo po síti a Bluetooth jako záloha – jak je u té TV nastaveno v ZIGMonu.
+  Naposledy zvolená TV se příště zvolí znovu.
+* **Ovladač** – zapnutí (pravé tlačítko: zapnout / vypnout), Source, Info, Menu;
+  kulatý ovladač se šipkami kolem **OK**; Back, Home, ztlumení, Exit; hlasitost
+  a kanály jako kolébky po stranách; předchozí / přehrát-pauza / stop / další.
+  Tlačítko, které zvolená TV nemá, je zašedlé. **Podržená** šipka, hlasitost,
+  kanál nebo Backspace se opakuje (po 0,45 s asi šestkrát za sekundu; další
+  stisk se nikdy nehromadí za tím, který ještě nedošel, a podržení samo skončí
+  po 20 s). OK, zapnutí a aplikace se neopakují.
+* **Čísla** (zapnete přepínačem) – 1–9, 0, předchozí kanál a seznam kanálů, kde
+  je TV má, a čtyři barevná tlačítka.
+* **Aplikace** (TV po síti) – oblíbené aplikace TV jako tlačítka, **All apps** pro
+  ostatní; kliknutí ji spustí.
+* **Type on TV** (psaní na TV) – pole, **vložit ze schránky**, **Send** (nebo
+  Enter), **Enter after** (po textu stiskne na TV Enter: hledání začne),
+  **Send as you type** (každé písmeno odchází hned; smazané písmeno se na TV smaže,
+  kde to jde – přes Bluetooth) a oko, které skryje psaný text (heslo). Samsung
+  a LG po síti napíšou jakákoli písmena; přes Bluetooth ovladač jen písmena,
+  číslice a interpunkci americké klávesnice (aplikace to řekne předem). Samsung
+  bere celý text najednou, proto je „Send as you type“ jen pro LG a Bluetooth;
+  na Apple TV se píše jen přes Bluetooth ovladač, který je s ní propojený.
+* **Use this keyboard on the TV** (Ctrl + Shift + K) – dokud má ovladač fokus,
+  klávesnice PC jde do TV; okraj okna se rozsvítí a pruh to řekne. Šipky a Enter
+  posouvají a potvrzují; Esc a Backspace jsou Zpět (Backspace při psaní přes
+  Bluetooth maže); Home / End jsou Home / Exit; Page Up / Down kanál;
+  Ctrl + nahoru / dolů, + / − a klávesy hlasitosti hlasitost; mezerník a mediální
+  klávesy přehrávání; klávesa menu, F1, F2 jsou Menu, Info, Guide; písmena
+  a číslice se píšou na TV (nebo jsou číslice tlačítka čísel – Settings → TV
+  remote); **Ctrl + V** vloží schránku jako text. **Podržením Esc** (asi
+  sekundu) nebo Ctrl + Shift + K klávesnici vrátíte. Kombinace s Alt a klávesou
+  Windows se nikdy neberou (Alt + Tab, Alt + F4 fungují), a když okno ztratí
+  fokus, nic dalšího se neposílá. Tlačítko s otazníkem vypíše klávesy.
+* **Kolečko myši** nad ovladačem: hlasitost (nebo kanál, šipky nahoru / dolů, nebo
+  nic – Settings → TV remote).
+* **Připínáček** drží ovladač nad ostatními okny.
+* Co ZIGMon odpoví, ukáže pruh nahoře: TV ve standby, Bluetooth hostitel, který
+  zrovna nedrží spojení brány, příliš mnoho stisků najednou (ZIGMon vezme od
+  jednoho klíče nejvýš 12 tlačítek za sekundu a 600 za minutu, 5 textů za
+  sekundu, 90 za minutu a 3000 znaků za minutu), odebrané svolení. Čtečky
+  obrazovky slyší název každého tlačítka, stav a tyto zprávy.
+
+**Settings → TV remote**: co ZIGMon tomuto počítači povoluje; **klávesová zkratka
+otevře ovladač odkudkoli** (ve výchozím stavu vypnutá; Ctrl + Alt + R,
+Ctrl + Shift + R, Ctrl + Alt + T nebo Ctrl + Alt + F12 – Windows RegisterHotKey,
+takže aplikace vidí jen tu jednu kombinaci, nikdy jiné klávesy); kolečko myši;
+zda se písmena a číslice píšou na TV. Uloženo v `settings.json` pod `remote`.
+Posílání klávesnice do TV je po spuštění vždy vypnuté.
+
+**Bezpečnost.** Aplikace zůstává klientem: neotevírá žádný port a nic
+neposlouchá; každý stisk je dotaz na ZIGMon s klíčem v hlavičce, jen z domácí
+sítě, a ZIGMon ho pošle do TV. Psaný text může být heslo: aplikace ho nikdy
+nezapisuje do logu ani neukládá (pole se po odeslání a při zavření okna vyprázdní)
+a ZIGMon si do logu zapíše jen počet znaků – nikdy text.
+
 ## SMS a Stream Deck (od verze 1.4.0)
 
 Potřebuje ZIGMon 5.59.4 nebo novější a svolení správce pro daný klíč:

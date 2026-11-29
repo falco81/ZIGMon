@@ -22,6 +22,9 @@ public sealed record HelloInfo(
 
     /// <summary>What the key may do with SMS (hello.sms, ZIGMon 5.59.4); <see cref="SmsPermissions.None"/> from an older ZIGMon.</summary>
     public SmsPermissions Sms { get; init; } = SmsPermissions.None;
+
+    /// <summary>(1.4.4) What the key may do with the TVs (hello.tv, ZIGMon 5.62); <see cref="RemotePermissions.None"/> from an older ZIGMon.</summary>
+    public RemotePermissions Remote { get; init; } = RemotePermissions.None;
 }
 
 /// <summary>One sensor the key may see.</summary>

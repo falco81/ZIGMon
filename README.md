@@ -1185,6 +1185,26 @@ streamer) is a TV item on the Stream Deck under the `tv` permission: TV Key, TV 
 keys a Bluetooth remote has (no apps, no inputs). One host holds the gateway's link at a time: a key to another one
 says so.
 
+### The TV remote in the desktop app (5.62, ZIGMon Notifier 1.4.4)
+
+ZIGMon Notifier has a **TV remote** window: the TVs here and the gateways' Bluetooth remotes that are no TV's, a
+round pad with OK, Back / Home / Menu, the volume and the channel (held, they repeat), play, power, numbers and
+colours, the TV's apps, **typing on the TV** (a box with Paste, Enter after and *send as you type*), and the PC's own
+keyboard sent to the TV while the window has the focus (hold Esc to stop). Every press goes the way set for the TV
+here (the network, the Bluetooth remote, or the network with Bluetooth as the fallback), through
+`GET /api/notifier/tv` and `POST /api/notifier/tv/do` with the app's key in `X-Zigmon-Notifier` - the app opens no
+port of its own, and the relay takes it from the home network only.
+
+**Off until an administrator allows it**, per key: Settings → Messages → Desktop app → the key → **TV remote** (keys,
+volume, channel, power, apps) and **TV remote: type text**, each a card in the key's dialog and a switch on its row;
+the dialog can narrow it to some TVs and remotes ("Only these"). The narrow presets take it away again; "Everything"
+does not give it. ZIGMon checks the permission on every press (403 without it, 404 for a TV the key may not use), and
+holds each key to 12 presses a second and 600 a minute, and 5 texts a second, 90 a minute and 3000 characters a
+minute (429). **What is typed is never written anywhere** - not the log, not the events, not an answer: only how many
+characters it had (it may be a password). A Samsung and an LG type any letters over the network; a Bluetooth remote
+a US keyboard's (spaces at the end as its space key, Backspace and Tab its own); an Apple TV only through a Bluetooth
+remote linked to it. The Stream Deck keeps its own `tv` permission.
+
 ## Rooms and heating
 
 **A room is a name and the things in it.** Under Control → Automation, make

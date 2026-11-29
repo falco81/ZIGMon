@@ -157,6 +157,21 @@
                     </Button>
                 </StackPanel>
 
+                <!-- (1.4.4) the TV remote: once set up, when ZIGMon knows it; dimmed with the reason when not allowed -->
+                <Button x:Name="RemoteRow" Style="{StaticResource MenuRow}" Click="OnRemote" Visibility="Collapsed"
+                        AutomationProperties.Name="TV remote">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE7F4;" />
+                        <TextBlock Grid.Column="1" Text="TV remote&#x2026;" VerticalAlignment="Center" />
+                        <TextBlock x:Name="RemoteNote" Grid.Column="2" Style="{StaticResource RowNote}" />
+                    </Grid>
+                </Button>
+
                 <Border Style="{StaticResource Rule}" />
 
                 <!-- a quick action, and the one place to pause: Settings only says that alerts are paused -->

@@ -1,0 +1,600 @@
+<Window x:Class="ZigmonNotifier.Views.RemoteWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="TV remote &#x2013; ZIGMon Notifier"
+        Width="430" Height="860" MinWidth="380" MinHeight="560"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource BgBrush}"
+        FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextBrush}" FontSize="13.5"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <Window.Resources>
+        <!-- (1.4.4) the remote's keys: round, pressed they sink a little; a key the TV has not is dimmed -->
+        <Style x:Key="RKey" TargetType="Button">
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+            <Setter Property="Background" Value="{StaticResource Panel2Brush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Width" Value="52" />
+            <Setter Property="Height" Value="52" />
+            <Setter Property="Margin" Value="5" />
+            <Setter Property="FontFamily" Value="{StaticResource IconFont}" />
+            <Setter Property="FontSize" Value="17" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="26" RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform ScaleX="1" ScaleY="1" />
+                            </Border.RenderTransform>
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource TextMutedBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource PressedBrush}" />
+                                <Setter TargetName="Bd" Property="RenderTransform">
+                                    <Setter.Value>
+                                        <ScaleTransform ScaleX="0.93" ScaleY="0.93" />
+                                    </Setter.Value>
+                                </Setter>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoBrush}" />
+                                <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.3" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PowerKey" TargetType="Button" BasedOn="{StaticResource RKey}">
+            <Setter Property="Foreground" Value="{StaticResource CritBrush}" />
+            <Setter Property="Background" Value="{StaticResource CritSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource CritEdgeBrush}" />
+        </Style>
+        <!-- an arrow of the round pad: no ring of its own -->
+        <Style x:Key="PadKey" TargetType="Button" BasedOn="{StaticResource RKey}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Width" Value="64" />
+            <Setter Property="Height" Value="64" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="FontSize" Value="20" />
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+        </Style>
+        <Style x:Key="OkKey" TargetType="Button" BasedOn="{StaticResource RKey}">
+            <Setter Property="Width" Value="88" />
+            <Setter Property="Height" Value="88" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
+            <Setter Property="FontSize" Value="17" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{StaticResource InfoBrush}" />
+            <Setter Property="Background" Value="{StaticResource InfoSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource InfoEdgeBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="44" RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform ScaleX="1" ScaleY="1" />
+                            </Border.RenderTransform>
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource InfoSoftHoverBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource InfoEdgeBrush}" />
+                                <Setter TargetName="Bd" Property="RenderTransform">
+                                    <Setter.Value>
+                                        <ScaleTransform ScaleX="0.94" ScaleY="0.94" />
+                                    </Setter.Value>
+                                </Setter>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.3" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- a half of the volume and channel rockers -->
+        <Style x:Key="RockKey" TargetType="Button" BasedOn="{StaticResource RKey}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Width" Value="56" />
+            <Setter Property="Height" Value="50" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="FontSize" Value="15" />
+        </Style>
+        <!-- the number pad's keys, the colour keys and the apps: words -->
+        <Style x:Key="NumKey" TargetType="Button" BasedOn="{StaticResource RKey}">
+            <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
+            <Setter Property="FontSize" Value="16" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Width" Value="62" />
+            <Setter Property="Height" Value="40" />
+            <Setter Property="Margin" Value="4" />
+        </Style>
+        <Style x:Key="Chip" TargetType="Button" BasedOn="{StaticResource GhostButton}">
+            <Setter Property="Padding" Value="12,6" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="FontSize" Value="12.5" />
+        </Style>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource PanelBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="18" />
+            <Setter Property="Padding" Value="16,14" />
+            <Setter Property="Margin" Value="0,0,0,12" />
+        </Style>
+        <Style x:Key="CardTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}" />
+            <Setter Property="Margin" Value="2,0,0,8" />
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <DataTemplate x:Key="DeviceItem">
+            <Grid Margin="0,1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Ellipse Width="8" Height="8" VerticalAlignment="Center" Fill="{Binding DotBrush}" />
+                <StackPanel Grid.Column="1" Margin="9,0,0,0">
+                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding Sub}" FontSize="11.5" Foreground="{StaticResource TextDimBrush}" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
+    </Window.Resources>
+
+    <!-- the edge lights up while the keyboard goes to the TV -->
+    <Border x:Name="CaptureEdge" BorderThickness="2" BorderBrush="Transparent" Focusable="True" FocusVisualStyle="{x:Null}"
+            KeyboardNavigation.IsTabStop="False">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- ===== which TV, how it is ===== -->
+            <Grid Grid.Row="0" Margin="20,16,20,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ComboBox x:Name="DeviceBox" Style="{StaticResource Drop}" ItemTemplate="{StaticResource DeviceItem}"
+                          SelectionChanged="OnDevice" MaxDropDownHeight="420" MinHeight="48"
+                          AutomationProperties.Name="TV or remote" ToolTip="Which TV or Bluetooth remote the keys go to" />
+                <Button x:Name="RefreshButton" Grid.Column="1" Style="{StaticResource IconButton}" Width="34" Height="34" Margin="8,0,0,0"
+                        FontSize="13" Click="OnRefresh" ToolTip="Ask ZIGMon again" AutomationProperties.Name="Refresh">
+                    <TextBlock Text="&#xE72C;" />
+                </Button>
+                <ToggleButton x:Name="PinButton" Grid.Column="2" Width="34" Height="34" Margin="2,0,0,0" Cursor="Hand"
+                              Click="OnPin" ToolTip="Keep the remote above other windows" AutomationProperties.Name="Keep on top"
+                              FocusVisualStyle="{x:Null}">
+                    <ToggleButton.Template>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Border x:Name="Bd" CornerRadius="7" Background="Transparent">
+                                <TextBlock x:Name="G" FontFamily="{StaticResource IconFont}" FontSize="13" Text="&#xE718;"
+                                           Foreground="{StaticResource TextDimBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="G" Property="Foreground" Value="{StaticResource InfoBrush}" />
+                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource InfoSoftBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </ToggleButton.Template>
+                </ToggleButton>
+            </Grid>
+
+            <StackPanel Grid.Row="1" Margin="22,0,20,8">
+                <StackPanel Orientation="Horizontal">
+                    <Ellipse x:Name="StateDot" Width="8" Height="8" VerticalAlignment="Center" Fill="{StaticResource TextMutedBrush}" />
+                    <TextBlock x:Name="StateText" Margin="8,0,0,0" FontSize="12.5" Foreground="{StaticResource TextDimBrush}"
+                               TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" />
+                </StackPanel>
+                <TextBlock x:Name="RouteText" Margin="16,2,0,0" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"
+                           TextTrimming="CharacterEllipsis" />
+                <!-- what went wrong: ZIGMon's words; it fades after a while -->
+                <Border x:Name="ProblemBar" Margin="0,8,0,0" CornerRadius="10" Padding="11,8" BorderThickness="1"
+                        Background="{StaticResource WarnSoftBrush}" BorderBrush="{StaticResource WarnEdgeBrush}" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource Glyph}" FontSize="13" VerticalAlignment="Top" Margin="0,1,0,0"
+                                   Foreground="{StaticResource WarnBrush}" Text="&#xE7BA;" />
+                        <TextBlock x:Name="ProblemText" Grid.Column="1" Margin="9,0,0,0" FontSize="12.5" TextWrapping="Wrap"
+                                   Foreground="{StaticResource TextBrush}" AutomationProperties.LiveSetting="Assertive" />
+                    </Grid>
+                </Border>
+                <!-- the app may not use the TVs, or there is none: what to do, in words -->
+                <Border x:Name="LockedBar" Margin="0,8,0,0" CornerRadius="10" Padding="12,10" BorderThickness="1"
+                        Background="{StaticResource InfoSoftBrush}" BorderBrush="{StaticResource InfoEdgeBrush}" Visibility="Collapsed">
+                    <TextBlock x:Name="LockedText" FontSize="12.5" TextWrapping="Wrap" />
+                </Border>
+            </StackPanel>
+
+            <ScrollViewer x:Name="Scroller" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Focusable="False">
+                <StackPanel x:Name="Pad" Margin="18,4,18,6">
+                    <!-- ===== the remote ===== -->
+                    <Border x:Name="RemoteCard" Style="{StaticResource Card}" Padding="14,16" CornerRadius="26"
+                            PreviewMouseWheel="OnWheel" ToolTip="The wheel over the remote: as set in Settings → TV remote">
+                        <StackPanel HorizontalAlignment="Center">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="PowerKeyButton" Style="{StaticResource PowerKey}" Tag="power:toggle" ToolTip="Power (right-click: on or off)"
+                                        AutomationProperties.Name="Power">
+                                    <Button.ContextMenu>
+                                        <ContextMenu Style="{StaticResource DarkMenu}">
+                                            <MenuItem Style="{StaticResource DarkMenuItem}" Header="Turn on" Click="OnPowerOn" />
+                                            <MenuItem Style="{StaticResource DarkMenuItem}" Header="Turn off" Click="OnPowerOff" />
+                                        </ContextMenu>
+                                    </Button.ContextMenu>
+                                    <TextBlock Text="&#xE7E8;" />
+                                </Button>
+                                <Button Grid.Column="2" Style="{StaticResource RKey}" Tag="key:KEY_SOURCE" ToolTip="Source / input"
+                                        AutomationProperties.Name="Source">
+                                    <TextBlock Text="&#xE8AB;" />
+                                </Button>
+                                <Button Grid.Column="3" Style="{StaticResource RKey}" Tag="key:KEY_INFO" ToolTip="Info" AutomationProperties.Name="Info">
+                                    <TextBlock Text="&#xE946;" />
+                                </Button>
+                                <Button Grid.Column="4" Style="{StaticResource RKey}" Tag="key:KEY_MENU" ToolTip="Menu" AutomationProperties.Name="Menu">
+                                    <TextBlock Text="&#xE700;" />
+                                </Button>
+                            </Grid>
+
+                            <!-- the round pad: the arrows round OK -->
+                            <Grid Width="236" Height="236" Margin="0,12,0,10">
+                                <Ellipse Fill="{StaticResource Panel2Brush}" Stroke="{StaticResource LineBrush}" StrokeThickness="1" />
+                                <Ellipse Margin="62" Stroke="{StaticResource LineBrush}" StrokeThickness="1" />
+                                <Button Style="{StaticResource PadKey}" Tag="key:KEY_UP" VerticalAlignment="Top" HorizontalAlignment="Center"
+                                        Margin="0,6,0,0" ToolTip="Up" AutomationProperties.Name="Up">
+                                    <TextBlock Text="&#xE70E;" />
+                                </Button>
+                                <Button Style="{StaticResource PadKey}" Tag="key:KEY_DOWN" VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                                        Margin="0,0,0,6" ToolTip="Down" AutomationProperties.Name="Down">
+                                    <TextBlock Text="&#xE70D;" />
+                                </Button>
+                                <Button Style="{StaticResource PadKey}" Tag="key:KEY_LEFT" VerticalAlignment="Center" HorizontalAlignment="Left"
+                                        Margin="6,0,0,0" ToolTip="Left" AutomationProperties.Name="Left">
+                                    <TextBlock Text="&#xE76B;" />
+                                </Button>
+                                <Button Style="{StaticResource PadKey}" Tag="key:KEY_RIGHT" VerticalAlignment="Center" HorizontalAlignment="Right"
+                                        Margin="0,0,6,0" ToolTip="Right" AutomationProperties.Name="Right">
+                                    <TextBlock Text="&#xE76C;" />
+                                </Button>
+                                <Button x:Name="OkButton" Style="{StaticResource OkKey}" Tag="key:KEY_ENTER" ToolTip="OK"
+                                        AutomationProperties.Name="OK" HorizontalAlignment="Center" VerticalAlignment="Center" Content="OK" />
+                            </Grid>
+
+                            <!-- back, home, exit; the volume and the channel either side -->
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="VolumeRocker" CornerRadius="28" Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                        BorderThickness="1" Width="58" VerticalAlignment="Center">
+                                    <StackPanel>
+                                        <Button Style="{StaticResource RockKey}" Tag="volume:up" ToolTip="Volume up (wheel up)" AutomationProperties.Name="Volume up">
+                                            <TextBlock Text="&#xE710;" />
+                                        </Button>
+                                        <TextBlock Text="VOL" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}"
+                                                   HorizontalAlignment="Center" Margin="0,-2,0,-2" />
+                                        <Button Style="{StaticResource RockKey}" Tag="volume:down" ToolTip="Volume down (wheel down)" AutomationProperties.Name="Volume down">
+                                            <TextBlock Text="&#xE738;" />
+                                        </Button>
+                                    </StackPanel>
+                                </Border>
+                                <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                        <Button x:Name="BackButton" Style="{StaticResource RKey}" Tag="key:KEY_RETURN" ToolTip="Back (Esc)" AutomationProperties.Name="Back">
+                                            <TextBlock Text="&#xE72B;" />
+                                        </Button>
+                                        <Button Style="{StaticResource RKey}" Tag="key:KEY_HOME" ToolTip="Home" AutomationProperties.Name="Home">
+                                            <TextBlock Text="&#xE80F;" />
+                                        </Button>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                        <Button Style="{StaticResource RKey}" Tag="volume:mute" ToolTip="Mute" AutomationProperties.Name="Mute">
+                                            <TextBlock Text="&#xE74F;" />
+                                        </Button>
+                                        <Button Style="{StaticResource RKey}" Tag="key:KEY_EXIT" ToolTip="Exit" AutomationProperties.Name="Exit">
+                                            <TextBlock Text="&#xE711;" />
+                                        </Button>
+                                    </StackPanel>
+                                </StackPanel>
+                                <Border x:Name="ChannelRocker" Grid.Column="2" CornerRadius="28" Background="{StaticResource Panel2Brush}"
+                                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1" Width="58" VerticalAlignment="Center">
+                                    <StackPanel>
+                                        <Button Style="{StaticResource RockKey}" Tag="channel:up" ToolTip="Channel up (Page Up)" AutomationProperties.Name="Channel up">
+                                            <TextBlock Text="&#xE70E;" />
+                                        </Button>
+                                        <TextBlock Text="CH" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}"
+                                                   HorizontalAlignment="Center" Margin="0,-2,0,-2" />
+                                        <Button Style="{StaticResource RockKey}" Tag="channel:down" ToolTip="Channel down (Page Down)" AutomationProperties.Name="Channel down">
+                                            <TextBlock Text="&#xE70D;" />
+                                        </Button>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <!-- play and the rest -->
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0">
+                                <Button Style="{StaticResource RKey}" Tag="media:prev" ToolTip="Previous / rewind" AutomationProperties.Name="Previous">
+                                    <TextBlock Text="&#xE892;" />
+                                </Button>
+                                <Button Style="{StaticResource RKey}" Tag="media:playpause" ToolTip="Play / pause (Space)" AutomationProperties.Name="Play or pause"
+                                        Width="60" Height="60">
+                                    <TextBlock Text="&#xE768;" FontSize="20" />
+                                </Button>
+                                <Button x:Name="PauseKey" Style="{StaticResource RKey}" Tag="key:KEY_PAUSE" ToolTip="Pause" AutomationProperties.Name="Pause">
+                                    <TextBlock Text="&#xE769;" />
+                                </Button>
+                                <Button Style="{StaticResource RKey}" Tag="key:KEY_STOP" ToolTip="Stop" AutomationProperties.Name="Stop">
+                                    <TextBlock Text="&#xE71A;" />
+                                </Button>
+                                <Button Style="{StaticResource RKey}" Tag="media:next" ToolTip="Next / fast forward" AutomationProperties.Name="Next">
+                                    <TextBlock Text="&#xE893;" />
+                                </Button>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- ===== numbers and colours: shown when asked for ===== -->
+                    <Border x:Name="NumbersCard" Style="{StaticResource Card}">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Style="{StaticResource CardTitle}" Text="NUMBERS" VerticalAlignment="Center" Margin="2,0,0,0" />
+                                <CheckBox x:Name="NumbersOpen" Grid.Column="1" Style="{StaticResource Switch}" Click="OnNumbersOpen"
+                                          AutomationProperties.Name="Show the number keys" ToolTip="Show the number keys" />
+                            </Grid>
+                            <StackPanel x:Name="NumbersPanel" Margin="0,8,0,0" Visibility="Collapsed">
+                                <UniformGrid x:Name="NumberGrid" Columns="3" HorizontalAlignment="Center" />
+                                <StackPanel x:Name="ColourKeys" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
+                                    <Button Style="{StaticResource NumKey}" Tag="key:KEY_RED" Width="44" Height="22" Background="#CCF85149" BorderBrush="#FFF85149"
+                                            AutomationProperties.Name="Red" ToolTip="Red" />
+                                    <Button Style="{StaticResource NumKey}" Tag="key:KEY_GREEN" Width="44" Height="22" Background="#CC3FB950" BorderBrush="#FF3FB950"
+                                            AutomationProperties.Name="Green" ToolTip="Green" />
+                                    <Button Style="{StaticResource NumKey}" Tag="key:KEY_YELLOW" Width="44" Height="22" Background="#CCD29922" BorderBrush="#FFD29922"
+                                            AutomationProperties.Name="Yellow" ToolTip="Yellow" />
+                                    <Button Style="{StaticResource NumKey}" Tag="key:KEY_CYAN" Width="44" Height="22" Background="#CC58A6FF" BorderBrush="#FF58A6FF"
+                                            AutomationProperties.Name="Blue" ToolTip="Blue" />
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- ===== the TV's apps (network TVs) ===== -->
+                    <Border x:Name="AppsCard" Style="{StaticResource Card}">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Style="{StaticResource CardTitle}" Text="APPS" />
+                                <Button x:Name="MoreApps" Grid.Column="1" Style="{StaticResource GhostButton}" Padding="9,2" FontSize="11.5"
+                                        Click="OnMoreApps" Content="All apps" Margin="0,-4,0,4" />
+                            </Grid>
+                            <WrapPanel x:Name="AppsPanel" />
+                            <TextBlock x:Name="AppsNote" Style="{StaticResource Hint}" Visibility="Collapsed" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- ===== typing on the TV ===== -->
+                    <Border x:Name="TypeCard" Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource CardTitle}" Text="TYPE ON TV" />
+                            <!-- (1.4.4) the text gets the card's whole width and room for a few lines; its buttons go below it -->
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="TypeBox" Grid.ColumnSpan="4" Style="{StaticResource Field}" Tag="A search, a sign-in…" MaxLength="1000"
+                                         MinHeight="76" FontSize="16" Padding="12,10" TextWrapping="Wrap" AcceptsReturn="False"
+                                         VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxHeight="150"
+                                         TextChanged="OnTypeChanged" PreviewKeyDown="OnTypeKey" AutomationProperties.Name="Text to type on the TV" />
+                                <PasswordBox x:Name="SecretBox" Grid.ColumnSpan="4" Style="{StaticResource SecretField}" Visibility="Collapsed" MaxLength="200"
+                                             MinHeight="48" FontSize="16" Padding="12,10"
+                                             PasswordChanged="OnSecretChanged" PreviewKeyDown="OnTypeKey"
+                                             AutomationProperties.Name="Text to type on the TV, hidden" />
+                                <ToggleButton x:Name="HideToggle" Grid.Row="1" Grid.Column="1" Width="34" Height="34" Margin="6,8,0,0" Cursor="Hand" Click="OnHide"
+                                              ToolTip="Hide what is typed (a password)" AutomationProperties.Name="Hide what is typed" FocusVisualStyle="{x:Null}">
+                                    <ToggleButton.Template>
+                                        <ControlTemplate TargetType="ToggleButton">
+                                            <Border x:Name="Bd" CornerRadius="7" Background="Transparent">
+                                                <TextBlock x:Name="G" FontFamily="{StaticResource IconFont}" FontSize="13" Text="&#xE890;"
+                                                           Foreground="{StaticResource TextDimBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsChecked" Value="True">
+                                                    <Setter TargetName="G" Property="Text" Value="&#xED1A;" />
+                                                    <Setter TargetName="G" Property="Foreground" Value="{StaticResource InfoBrush}" />
+                                                </Trigger>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                                                </Trigger>
+                                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </ToggleButton.Template>
+                                </ToggleButton>
+                                <Button x:Name="PasteButton" Grid.Row="1" Grid.Column="2" Style="{StaticResource IconButton}" Width="34" Height="34" FontSize="13" Margin="0,8,0,0"
+                                        Click="OnPaste" ToolTip="Paste from the clipboard" AutomationProperties.Name="Paste">
+                                    <TextBlock Text="&#xE77F;" />
+                                </Button>
+                                <Button x:Name="SendButton" Grid.Row="1" Grid.Column="3" Style="{StaticResource PrimaryButton}" Padding="16,8" Margin="6,8,0,0"
+                                        Click="OnSendText" ToolTip="Type it on the TV (Enter)" AutomationProperties.Name="Send to TV">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE724;" />
+                                        <TextBlock Text="Send" Margin="7,0,0,0" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                            <WrapPanel Margin="0,10,0,0">
+                                <CheckBox x:Name="EnterAfter" Style="{StaticResource Tick}" Click="OnTypeOptions" Margin="0,0,18,4"
+                                          ToolTip="Press Enter on the TV after the text (a search starts at once)">
+                                    <TextBlock Text="Enter after" FontSize="12.5" Foreground="{StaticResource TextDimBrush}" />
+                                </CheckBox>
+                                <CheckBox x:Name="LiveBox" Style="{StaticResource Tick}" Click="OnTypeOptions" Margin="0,0,0,4"
+                                          ToolTip="Each letter goes to the TV as you type it">
+                                    <TextBlock Text="Send as you type" FontSize="12.5" Foreground="{StaticResource TextDimBrush}" />
+                                </CheckBox>
+                            </WrapPanel>
+                            <TextBlock x:Name="TypeNote" Style="{StaticResource Hint}" Margin="0,4,0,0" Visibility="Collapsed" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ===== the keyboard to the TV ===== -->
+            <Border Grid.Row="3" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="18,12,18,14"
+                    Background="{StaticResource PanelBrush}">
+                <StackPanel>
+                    <Border x:Name="CaptureBanner" CornerRadius="10" Padding="11,8" Margin="0,0,0,10" BorderThickness="1"
+                            Background="{StaticResource InfoSoftBrush}" BorderBrush="{StaticResource InfoEdgeBrush}" Visibility="Collapsed">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource Glyph}" FontSize="14" Foreground="{StaticResource InfoBrush}" Text="&#xE765;"
+                                       VerticalAlignment="Top" Margin="0,1,0,0" />
+                            <StackPanel Grid.Column="1" Margin="9,0,0,0">
+                                <TextBlock x:Name="CaptureText" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Assertive" />
+                                <TextBlock x:Name="CaptureHint" FontSize="12" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ToggleButton x:Name="CaptureToggle" Click="OnCapture" Cursor="Hand" FocusVisualStyle="{x:Null}" MinHeight="40"
+                                      AutomationProperties.Name="Use this keyboard on the TV"
+                                      ToolTip="While this window has the focus, the keyboard goes to the TV (Ctrl + Shift + K)">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border x:Name="Bd" CornerRadius="10" BorderThickness="1" Padding="14,8"
+                                            Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}">
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                            <TextBlock x:Name="G" FontFamily="{StaticResource IconFont}" FontSize="15" Text="&#xE765;"
+                                                       VerticalAlignment="Center" Foreground="{StaticResource TextDimBrush}" />
+                                            <TextBlock x:Name="W" Text="Use this keyboard on the TV" Margin="9,0,0,0" FontWeight="SemiBold"
+                                                       VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource InfoSoftBrush}" />
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoBrush}" />
+                                            <Setter TargetName="G" Property="Foreground" Value="{StaticResource InfoBrush}" />
+                                            <Setter TargetName="W" Property="Foreground" Value="{StaticResource InfoBrush}" />
+                                            <Setter TargetName="W" Property="Text" Value="Keyboard goes to the TV" />
+                                        </Trigger>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource TextMutedBrush}" />
+                                        </Trigger>
+                                        <Trigger Property="IsKeyboardFocused" Value="True">
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoBrush}" />
+                                        </Trigger>
+                                        <Trigger Property="IsEnabled" Value="False">
+                                            <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ToggleButton x:Name="KeysHelpToggle" Grid.Column="1" Width="40" Height="40" Margin="8,0,0,0" Cursor="Hand" Click="OnKeysHelp"
+                                      ToolTip="Which PC key does what" AutomationProperties.Name="Keys help" FocusVisualStyle="{x:Null}">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border x:Name="Bd" CornerRadius="10" BorderThickness="1" Background="{StaticResource Panel2Brush}"
+                                            BorderBrush="{StaticResource LineBrush}">
+                                        <TextBlock FontFamily="{StaticResource IconFont}" FontSize="14" Text="&#xE897;" HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center" Foreground="{StaticResource TextDimBrush}" />
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoBrush}" />
+                                        </Trigger>
+                                        <Trigger Property="IsKeyboardFocused" Value="True">
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoBrush}" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                    </Grid>
+                    <Grid x:Name="KeysHelp" Margin="2,10,0,0" Visibility="Collapsed" />
+                    <TextBlock x:Name="SaidText" Margin="2,8,0,0" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"
+                               TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Border>
+</Window>
