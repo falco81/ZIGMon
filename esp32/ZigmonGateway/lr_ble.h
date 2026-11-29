@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - BLE-advertisement lamps (firmware 1.2.0, PROTOCOL.md 11.8.5): many Chinese
+// ZIGMon ESP32 Gateway - BLE-advertisement lamps (firmware 1.2.0, PROTOCOL.md 11.9): many Chinese
 // ceiling lamps ("LampSmart Pro", "FanLamp Pro", "ZhiJia" apps and their remotes) take commands as
 // short non-connectable BLE advertisements, so the ESP32's own radio pairs with them and drives them
 // directly - no nRF24L01+ needed. A lamp pairs with a remote id: power it on, and within a few

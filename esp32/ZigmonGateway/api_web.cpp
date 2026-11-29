@@ -23,6 +23,7 @@
 #include "core_registry.h"
 #include "core_settings.h"
 #include "core_signal.h"
+#include "core_storage.h"
 #include "core_sys.h"
 #include "core_util.h"
 #include "core_worker.h"
@@ -323,6 +324,7 @@ void systemGet(Ctx& c) {
   JsonObject m = d["mem"].to<JsonObject>();
   mem::toJson(m);
   m["worker"] = worker::mode();
+  storage::toJson(d["storage"].to<JsonObject>());   // (1.1.1) the flash and its partitions
   d["local"] = net::formatLocal(nowUnix());
   LogCtx lc{d["log"].to<JsonArray>()};
   log::tail(addLine, &lc, 80);

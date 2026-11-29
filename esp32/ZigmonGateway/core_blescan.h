@@ -2,7 +2,8 @@
 //
 // One scanner feeds every module that listens to advertisements (`blesense`, `blepresence`):
 //  - it runs on the BLE task (core_ble.h) between jobs, passive (it never asks for a scan
-//    response, so the sensors' batteries don't pay for it), continuously or duty-cycled;
+//    response, so the sensors' batteries don't pay for it), continuously or duty-cycled; (1.1.1)
+//    only an active learn scan (Find nearby, 20 s) asks for scan responses, for the names;
 //  - a job (a Yeelock command, its scan) always comes first: the scan stops for it and starts
 //    again once the job queue is empty;
 //  - NimBLE's callback (on NimBLE's host task) only copies the advertisement into a small queue -
@@ -32,12 +33,15 @@ static const size_t MAX_LISTENERS = 4;
 // A listener already subscribed gets the new duty. False when the table is full.
 bool subscribe(Listener* l, uint16_t windowS, uint16_t periodS);
 void unsubscribe(Listener* l);
-// A learn scan: all the time for `seconds` (at most 120), whatever the duty.
-void learn(uint16_t seconds);
+// A learn scan: all the time for `seconds` (at most 120), whatever the duty. (1.1.1) active: ask
+// every device for its scan response (its name, often) while it runs - BLE presence's Find nearby;
+// the listeners' own scan stays passive.
+void learn(uint16_t seconds, bool active = false);
 uint32_t learnLeftS();
 
 struct Stats {
   bool scanning;          // the radio listens now
+  bool active;            // (1.1.1) ... and asks for scan responses (an active learn scan)
   bool wanted;            // a listener or a learn scan
   uint16_t windowS, periodS;   // the duty in effect (window == period: continuous)
   uint8_t listeners;

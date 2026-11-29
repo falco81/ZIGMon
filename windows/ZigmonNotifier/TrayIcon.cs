@@ -16,6 +16,8 @@ internal sealed class TrayIcon : IDisposable
 
     public event Action? MenuRequested;
     public event Action? DoubleClicked;
+    /// <summary>(1.4.3) A left (with Ctrl or Shift, or not) or middle click; not the second click of a double-click.</summary>
+    public event Action<TrayGesture>? Clicked;
 
     public TrayIcon()
     {
@@ -24,6 +26,13 @@ internal sealed class TrayIcon : IDisposable
         _icon.MouseUp += (_, e) =>
         {
             if (e.Button == MouseButtons.Right) MenuRequested?.Invoke();
+        };
+        _icon.MouseClick += (_, e) =>
+        {
+            var keys = Control.ModifierKeys;
+            var g = TrayActions.ForClick(e.Button == MouseButtons.Left, e.Button == MouseButtons.Middle,
+                (keys & Keys.Control) != 0, (keys & Keys.Shift) != 0);
+            if (g is { } gesture) Clicked?.Invoke(gesture);
         };
         _icon.MouseDoubleClick += (_, e) =>
         {

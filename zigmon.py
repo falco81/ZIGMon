@@ -10151,12 +10151,12 @@ ESP_TYPES = ('lock', 'switch', 'sensor', 'binary_sensor', 'button', 'cover', 'nu
              # (5.60, PROTOCOL.md 11.2) air conditioning, and later any thermostat-like thing: its mode,
              # target, fan and swing as attrs, set by the action set with {attr, value}
              'climate',
-             # (5.61, PROTOCOL.md 11.8) a lamp: on/off, brightness (%), colour temperature (mired), hue,
+             # (5.61, PROTOCOL.md 11.9) a lamp: on/off, brightness (%), colour temperature (mired), hue,
              # saturation and colour (#rrggbb), night/white - as its features say; its state may be assumed
              'light')
 ESP_ID_RE = re.compile(r'^[0-9a-f]{12}$')
 ESP_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
-# (5.61) what a light's features may say (PROTOCOL.md 11.8)
+# (5.61) what a light's features may say (PROTOCOL.md 11.9)
 ESP_LIGHT_FEATURES = ('onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'color', 'saturation',
                       'night', 'white', 'full', 'half', 'modes', 'pair')
 ESP_ENTITY_RE = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
@@ -11037,7 +11037,7 @@ class EspGateways(object):
                              'available': on and st.get('available', True) is not False, 'gw_online': on,
                              'values': st.get('attrs') or {}, 'last': st.get('last'),
                              'asked': {a: p['at'] for a, p in ((rt.get('pending') or {}).get(e['id']) or {}).items()},
-                             # (5.61) a light's features and remote family (PROTOCOL.md 11.8)
+                             # (5.61) a light's features and remote family (PROTOCOL.md 11.9)
                              **({'features': e.get('features') or [], 'assumed': e.get('assumed') is True,
                                  'protocol': e.get('protocol')} if e['type'] == 'light' else {})})
         return {'gateways': gws, 'entities': ents}
@@ -11458,7 +11458,7 @@ class EspGateways(object):
         code = one.get('code') if isinstance(one.get('code'), dict) else {}
         proto, value = esp_words(code.get('protocol') or '', 24), esp_words(code.get('value') or '', 40)
         if code.get('key') and not code.get('name'):
-            # (5.61, PROTOCOL.md 11.8) a lamp remote's key: "0x1a2b zone 1 on", its value beside
+            # (5.61, PROTOCOL.md 11.9) a lamp remote's key: "0x1a2b zone 1 on", its value beside
             zone = code.get('zone') if isinstance(code.get('zone'), int) and not isinstance(code.get('zone'), bool) else None
             value = esp_words(' '.join(str(x) for x in (code.get('remote') or '', 'zone %d' % zone if zone is not None else '',
                                                         code.get('key'), code.get('value') if code.get('value') is not None
@@ -13645,7 +13645,7 @@ class EspGateways(object):
                     cap, icon = 'switch', 'list'
                     attrs = [{'key': 'value', 'label': e['name'], 'type': 'enum', 'values': list(e['options'])}]
                 elif e['type'] == 'light':
-                    # (5.61, PROTOCOL.md 11.8) a lamp as a Zigbee light is: on/off and set/step of its
+                    # (5.61, PROTOCOL.md 11.9) a lamp as a Zigbee light is: on/off and set/step of its
                     # brightness (%), colour temperature (mired) and hue; night/white/colour as its mode
                     kind, cap, icon = 'light', 'switch', 'light'
                     settable = 'set' in acts

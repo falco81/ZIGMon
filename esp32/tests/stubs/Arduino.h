@@ -10,6 +10,12 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+// (1.1.1) the core pulls in newlib's <limits.h>, whose NAME_MAX is a macro: a constant of that
+// name in the sketch breaks the real build, so the stubs define it too
+#include <limits.h>
+#ifndef NAME_MAX
+#define NAME_MAX 255
+#endif
 
 #include <string>
 #include <vector>
@@ -222,12 +228,15 @@ class IPAddress {
   bool operator!=(const IPAddress& addr) const { return !(*this == addr); }
 };
 
+typedef enum { FM_QIO = 0x00, FM_QOUT = 0x01, FM_DIO = 0x02, FM_DOUT = 0x03, FM_FAST_READ = 0x04, FM_SLOW_READ = 0x05, FM_UNKNOWN = 0xff } FlashMode_t;
 class EspClass {
  public:
   void restart();
   uint32_t getFreeHeap();
   uint32_t getMinFreeHeap();
   uint32_t getFlashChipSize();
+  uint32_t getFlashChipSpeed();
+  FlashMode_t getFlashChipMode();
   uint32_t getPsramSize();
   const char* getSdkVersion();
   uint64_t getEfuseMac();

@@ -62,7 +62,7 @@ public static class WindowPlacement
     public const int GripPixels = 40;
     /// <summary>The names the windows are kept under.</summary>
     public const string Messages = "messages", Contacts = "contacts", AlertSettings = "alertSettings",
-        Sensors = "sensors", Connection = "connection";
+        Sensors = "sensors", Connection = "connection", Settings = "settings";
     public const int MaxWindows = 24;
 
     /// <summary>
@@ -226,5 +226,14 @@ public static class WindowPlacement
             if (place.Sane() is { } ok) outMap[key] = ok;
         }
         return outMap;
+    }
+
+    /// <summary>(1.4.3) Settings' "Reset window positions": every window opens where its XAML puts it again.
+    /// Returns how many places were forgotten.</summary>
+    public static int Forget(Dictionary<string, WindowPlace> places)
+    {
+        int n = places.Count;
+        places.Clear();
+        return n;
     }
 }

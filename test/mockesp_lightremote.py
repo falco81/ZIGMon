@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Light remotes module of firmware 1.2.0 (esp32/PROTOCOL.md section 11.8), faked for ZIGMon's side:
+"""The Light remotes module of firmware 1.2.0 (esp32/PROTOCOL.md section 11.9), faked for ZIGMon's side:
 a subclass of mockesp_modules.ModuleGateway that carries the module "lightremote" beside the four of 1.1.0.
 
     lightremote   each zone of a remote a "light" (on/off, brightness %, colour temperature in mired, hue,

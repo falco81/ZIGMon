@@ -180,24 +180,10 @@ public partial class TrayMenu : Window
 
     private void OnSensors(object sender, RoutedEventArgs e) => Then(_app.ShowSensors);
     private void OnConnection(object sender, RoutedEventArgs e) => Then(_app.ShowConnection);
-    private void OnCompose(object sender, RoutedEventArgs e) => Then(() =>
-    {
-        var why = _app.Sms.LockedReason(send: true);
-        if (why is not null) NoticeWindow.ShowSmsLocked("Write an SMS", why);
-        else _app.ShowCompose(System.Array.Empty<Recipient>());
-    });
-    private void OnMessages(object sender, RoutedEventArgs e) => Then(() =>
-    {
-        var why = _app.Sms.LockedReason(send: false);
-        if (why is not null) NoticeWindow.ShowSmsLocked("Messages", why);
-        else _app.ShowMessages();
-    });
-    private void OnContacts(object sender, RoutedEventArgs e) => Then(() =>
-    {
-        var why = _app.Sms.ContactsLockedReason(edit: false);
-        if (why is not null) NoticeWindow.ShowSmsLocked("Contacts", why);
-        else _app.ShowContacts();
-    });
+    // (1.4.3) the same path as a tray click set to them: locked, the notice says what to switch on in ZIGMon
+    private void OnCompose(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Compose));
+    private void OnMessages(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Messages));
+    private void OnContacts(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Contacts));
     private void OnTest(object sender, RoutedEventArgs e) => Then(_app.TestAlert);
     private void OnOpen(object sender, RoutedEventArgs e) => Then(_app.OpenDashboard);
     private void OnExit(object sender, RoutedEventArgs e) => Then(_app.RequestExit);
@@ -215,25 +201,14 @@ public partial class TrayMenu : Window
     private void OnPauseForever(object sender, RoutedEventArgs e) => Then(() => _app.Pause(null));
     private void OnResume(object sender, RoutedEventArgs e) => Then(_app.Resume);
 
-    private void OnSound(object sender, RoutedEventArgs e)
-    {
-        _app.Settings.Sound = SoundToggle.IsChecked == true;
-        _app.Save();
-        if (_app.Settings.Sound)
-        {
-            var (id, file) = _app.Settings.SoundFor(null);
-            Sounds.Play(id, file, _app.Settings.Volume, AlertChoices.Once);
-        }
-        else Sounds.Stop();
-    }
+    // (1.4.3) through the app, so an open Settings window follows (and the other way round)
+    private void OnSound(object sender, RoutedEventArgs e) => _app.SetSoundOn(SoundToggle.IsChecked == true);
 
-    private void OnFront(object sender, RoutedEventArgs e)
-    {
-        _app.Settings.BringToFront = FrontToggle.IsChecked == true;
-        _app.Save();
-    }
+    private void OnFront(object sender, RoutedEventArgs e) => _app.SetBringToFront(FrontToggle.IsChecked == true);
 
     private void OnAlertSettings(object sender, RoutedEventArgs e) => Then(_app.ShowAlertSettings);
+
+    private void OnSettings(object sender, RoutedEventArgs e) => Then(_app.ShowSettings);
 
     private void OnAutoUpdate(object sender, RoutedEventArgs e) => _app.SetAutoUpdate(AutoUpdateToggle.IsChecked == true);
 
@@ -247,7 +222,6 @@ public partial class TrayMenu : Window
 
     private void OnStart(object sender, RoutedEventArgs e)
     {
-        Autostart.Set(StartToggle.IsChecked == true);
-        StartToggle.IsChecked = Autostart.IsEnabled; // what the registry really says
+        StartToggle.IsChecked = _app.SetAutostart(StartToggle.IsChecked == true); // what the registry really says
     }
 }

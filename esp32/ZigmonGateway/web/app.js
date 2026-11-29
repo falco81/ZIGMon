@@ -74,6 +74,19 @@
     minus: 'M5 12h14',
     thermo: 'M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z',
     wave: 'M2 12c2-4 4-4 6 0s4 4 6 0 4-4 6 0M2 18c2-4 4-4 6 0s4 4 6 0 4-4 6 0',
+    disk: 'M12 8c4.4 0 8-1.3 8-3s-3.6-3-8-3-8 1.3-8 3 3.6 3 8 3zM4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
+    // (1.1.1) BLE device categories (Find nearby)
+    phone: 'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2',
+    laptop: 'M5 5h14a1 1 0 0 1 1 1v10H4V6a1 1 0 0 1 1-1zM2 19h20',
+    watch: 'M9 2h6l1 5M9 22h6l1-5M8 7l1-5M8 17l1 5M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 10v2l1 1',
+    headphones: 'M3 18v-6a9 9 0 0 1 18 0v6M21 19a2 2 0 0 1-2 2h-1v-6h3zM3 19a2 2 0 0 0 2 2h1v-6H3z',
+    keyboard: 'M3 6h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10',
+    mouse: 'M12 2a6 6 0 0 1 6 6v8a6 6 0 0 1-12 0V8a6 6 0 0 1 6-6zM12 6v4',
+    tag: 'M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8zM7 7h.01',
+    bt: 'M7 7l10 10-5 5V2l5 5L7 17',
+    heart: 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z',
+    bulb: 'M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z',
+    tv: 'M3 6h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM8 2l4 4 4-4',
     bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0',
     // (1.2.0) light remotes
     bulb: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1.1 1.3 1.1 2.2h5c0-.9.5-1.7 1.1-2.2A6 6 0 0 0 12 3z',
@@ -930,6 +943,7 @@
       h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)),
         h('div.help', { style: 'margin-top:12px' }, 'SHA-256 of the HTTPS certificate this gateway made for itself. Browsers and ZIGMon show the same when they ask; the CLI command ', h('code', 'fingerprint'), ' too.'),
         h('div.gap'), kv([['Address', h('span.mono', 'https://' + s.hostname + '.local/')]]))),
+      s.storage ? storageCard(s.storage) : null,
       section('Settings'), h('div.grid.g2', names, pwForm),
       section('Log', lvl), log,
       section('Power and reset'), h('div.card.danger-zone',
@@ -958,6 +972,76 @@
         ['TLS (mbedTLS) memory', m.tls_alloc], ['Network worker', m.worker]]),
       (m.tasks || []).length ? h('div.help', { style: 'margin-top:12px' }, 'Stack never used so far: ' + m.tasks.map((t) => t.name + ' ' + KB(t.free)).join(', ')) : null]);
     return c;
+  }
+  // (1.1.1) The flash and its partitions: a map of the whole chip, the app slots, NVS, the rest.
+  function storageCard(st) {
+    const parts = (st.partitions || []).slice().sort((a, b) => a.offset - b.offset);
+    const fl = st.flash || {};
+    const flash = fl.size || parts.reduce((m, p) => Math.max(m, p.offset + p.size), 0);
+    const hex = (n) => '0x' + (n >>> 0).toString(16);
+    const sz = (n) => n >= 1048576 ? +(n / 1048576).toFixed(n % 1048576 ? 1 : 0) + ' MB' : +(n / 1024).toFixed(n % 1024 ? 1 : 0) + ' KB';
+    const kindOf = (p) => 'k-' + (p.kind === 'fs' ? 'fs' + (p.mounted ? '' : '.k-off') : p.kind);
+    // the map: the bootloader and partition table before the first partition, gaps as free
+    const segs = [];
+    let at = 0;
+    for (const p of parts) {
+      if (p.offset > at) segs.push({ label: at === 0 ? 'boot' : 'free', size: p.offset - at, cls: at === 0 ? 'k-boot' : 'k-gap',
+        title: at === 0 ? 'Bootloader and partition table' : 'Not in any partition' });
+      segs.push({ label: p.label, size: p.size, cls: kindOf(p), title: p.label + ' (' + p.type + '/' + p.subtype + ')' });
+      at = Math.max(at, p.offset + p.size);
+    }
+    if (flash > at) segs.push({ label: 'free', size: flash - at, cls: 'k-gap', title: 'Not in any partition' });
+    const map = h('div.st-map', { role: 'img', 'aria-label': 'Flash map' }, segs.map((g) =>
+      h('i.' + g.cls, { style: 'flex-grow:' + g.size, title: g.title + ': ' + sz(g.size) }, g.size / flash > 0.07 ? h('span', g.label) : null)));
+    const legend = h('div.st-legend', segs.filter((g) => g.cls !== 'k-gap' || g.size >= 65536).map((g) =>
+      h('span', h('i.' + g.cls), h('b', g.label), ' ' + sz(g.size))));
+
+    const STATE = { valid: ['Valid', 'ok'], pending_verify: ['On trial', 'warn'], invalid: ['Invalid', 'crit'], new: ['New', 'info'], empty: ['Empty', 'plain'] };
+    const apps = parts.filter((p) => p.kind === 'app');
+    const appRow = (p) => {
+      const stt = STATE[p.state] || [p.state || '?', 'plain'];
+      const pct = p.size ? Math.min(100, Math.round((p.image || 0) / p.size * 100)) : 0;
+      return h('div.st-app' + (p.running ? '.run' : ''),
+        h('div.st-app-h', h('b', p.label), h('span.dim.mono', p.subtype),
+          h('span.st-tags', p.running ? badge('Running', 'info') : null, p.boot && !p.running ? badge('Boots next', 'warn') : null,
+            p.next ? badge('Next update', 'plain') : null, badge(stt[0], stt[1]))),
+        h('div.mem-row', h('span', p.image ? (p.version ? 'v' + p.version : 'Unknown version') : 'No firmware'),
+          h('b', p.image ? sz(p.image) + ' of ' + sz(p.size) + ' (' + pct + '%)' : sz(p.size))),
+        h('div.mem-bar.st-bar' + (pct > 90 ? '.low' : ''), h('i', { style: 'width:' + (p.image ? Math.max(2, pct) : 0) + '%' })));
+    };
+    const appsBox = h('div.st-box', h('div.sub-h', icon('upload'), 'App slots'),
+      apps.length ? apps.map(appRow) : h('div.help', 'No app partition found.'),
+      apps.length === 1 ? h('div.help', 'One app partition: updates over the network need two (ota_0 and ota_1).') : null);
+
+    const n = st.nvs;
+    const np = parts.find((p) => p.kind === 'nvs' && (!n || p.label === n.label));
+    const nvsBox = h('div.st-box', h('div.sub-h', icon('key'), 'NVS (settings)'),
+      n ? [h('div.mem-row', h('span', 'Entries used'), h('b', n.used + ' of ' + n.total + ' (' + (n.used_pct != null ? n.used_pct : Math.round(n.used / n.total * 100)) + '%)')),
+        h('div.mem-bar.st-bar' + (n.available < 32 ? '.low' : ''), h('i', { style: 'width:' + Math.max(2, Math.round(n.used / Math.max(1, n.total) * 100)) + '%' })),
+        kv([['Free entries', n.free + (n.available != null ? ' (' + n.available + ' usable)' : '')], ['Namespaces', String(n.namespaces)],
+          ['Partition', np ? np.label + ', ' + sz(np.size) : n.label]]),
+        h('div.help', { style: 'margin-top:10px' }, 'An entry is 32 bytes; a long text or blob takes several.')]
+        : h('div.help', 'NVS statistics are not available.'));
+
+    const others = parts.filter((p) => p.kind !== 'app' && p.kind !== 'nvs');
+    const what = (p) => p.kind === 'fs' ? (p.fs || p.subtype.toUpperCase()) + ' file system' : p.kind === 'otadata' ? 'Which app slot boots'
+      : p.kind === 'coredump' ? 'Crash dump' : p.kind === 'phy' ? 'Radio calibration' : p.kind === 'nvs_keys' ? 'NVS encryption keys' : p.type + '/' + p.subtype;
+    const dataBox = h('div.st-box', h('div.sub-h', icon('box'), 'Other partitions'),
+      others.length ? h('div.st-list', others.map((p) => h('div.st-item', h('i.st-dot.' + kindOf(p)),
+        h('div.st-item-m', h('b', p.label), h('div.help', what(p))),
+        h('div.st-item-r', h('b', sz(p.size)), p.kind === 'fs' ? (p.mounted && p.used != null
+          ? h('div.help', sz(p.used) + ' used, ' + sz(p.free) + ' free') : h('div.help', 'not used')) : null))))
+        : h('div.help', 'None.'));
+
+    const table = h('details.st-table', h('summary', 'Partition table (' + parts.length + ')'),
+      h('div.st-tw', h('table', h('thead', h('tr', h('th', 'Label'), h('th.st-ty', 'Type'), h('th', 'Offset'), h('th.r', 'Size'))),
+        h('tbody', parts.map((p) => h('tr', h('td', h('i.st-dot.' + kindOf(p)), p.label, h('div.st-ty2.mono', p.type + '/' + p.subtype)),
+          h('td.mono.st-ty', p.type + '/' + p.subtype),
+          h('td.mono', hex(p.offset)), h('td.r', h('span.mono.st-hex', hex(p.size) + ' '), h('span.dim', sz(p.size)))))))));
+
+    const chip = [fl.mode, fl.speed ? Math.round(fl.speed / 1e6) + ' MHz' : ''].filter(Boolean).join(' ');
+    return h('div.card.st-card', h('h2', icon('disk'), 'Storage', h('span.right', badge(sz(flash) + ' flash' + (chip ? ' \u00b7 ' + chip : ''), 'plain'))),
+      map, legend, h('div.grid.g3.st-grid', appsBox, nvsBox, dataBox), table);
   }
   function factoryReset() {
     openSheet((p, close) => {
@@ -1560,29 +1644,37 @@
     try { await api('/m/' + ctx.id + '/items/' + encodeURIComponent(it.id) + '/delete', {}); toast('Deleted', 'ok'); viewRefresh(ctx, true); } catch (e) { fail(e); }
   }
   // The learn scan: started, then read every 1.5 s while it runs (and once after).
-  function learnSheet(ctx, title, lead, row, emptyText) {
+  // (1.1.1) opts.filter: [label, keep(x)] - a switch above the list that hides what keep() refuses.
+  function learnSheet(ctx, title, lead, row, emptyText, opts) {
     openSheet((p, close) => {
       const bar = h('div.learn-bar', h('i'));
       const status = h('div.help', 'Starting...');
       const list = h('div.list.learn-list');
       const again = h('button', { type: 'button', hidden: true }, icon('refresh'), 'Listen again');
-      add(p, [h('h2', title), h('p.lead', lead), bar, status, h('div', { style: 'height:12px' }), list,
+      const flt = opts && opts.filter ? h('input.toggle', { type: 'checkbox', checked: !!S.learnFilter, 'aria-label': opts.filter[0] }) : null;
+      add(p, [h('h2', title), h('p.lead', lead), bar, status,
+        flt ? h('label.learn-filter', flt, h('span', opts.filter[0])) : null, h('div', { style: 'height:12px' }), list,
         h('div.actions', again, h('button.primary', { type: 'button', onclick: close }, 'Done'))]);
-      let total = 0, stopped = false;
+      let total = 0, stopped = false, last = null;
       const closeBtn = p.querySelector('.actions button.primary');
       closeBtn.addEventListener('click', () => { stopped = true; viewRefresh(ctx, true); });
       const draw = (r) => {
-        const res = r.results || [];
+        last = r;
+        const all = (r.results || []).slice().sort((a, b) => (b.rssi || -127) - (a.rssi || -127));
+        const res = flt && flt.checked ? all.filter(opts.filter[1]) : all;
         list.textContent = '';
-        if (!res.length) list.appendChild(h('div.item', h('span.dim', r.running ? 'Listening...' : emptyText)));
+        if (!res.length) list.appendChild(h('div.item', h('span.dim', r.running ? 'Listening...' : all.length ? 'All ' + all.length + ' hidden by the filter.' : emptyText)));
         for (const x of res) list.appendChild(row(x, () => api('/m/' + ctx.id + '/discover').then(draw).catch(() => {})));
         const left = r.left || 0;
         if (r.running && left > total) total = left;
         bar.firstChild.style.width = (r.running && total ? Math.max(4, 100 - left * 100 / total) : 100) + '%';
         bar.classList.toggle('done', !r.running);
-        status.textContent = r.running ? 'Listening... ' + left + ' s left · ' + res.length + ' found' : res.length + ' found. ' + (res.length ? 'Tap Add on the ones you want.' : '');
+        const hidden = all.length - res.length;
+        status.textContent = (r.running ? 'Listening... ' + left + ' s left · ' : '') + all.length + ' found' + (hidden ? ' (' + hidden + ' hidden)' : '')
+          + (r.running ? '' : '.') + (!r.running && res.length ? ' Tap Add on the ones you want.' : '');
         again.hidden = !!r.running;
       };
+      if (flt) flt.addEventListener('change', () => { S.learnFilter = flt.checked; if (last) draw(last); });
       const run = async () => {
         let r;
         try { r = await api('/m/' + ctx.id + '/discover', {}); } catch (e) { status.textContent = e.message; return; }
@@ -1671,11 +1763,12 @@
             toast(x.name + ' added', 'ok');
             redraw();
           }) }, icon('plus'), 'Add');
-        return h('div.item' + (x.readable ? '' : '.dimmed'), bars(x.rssi),
-          h('div', { style: 'min-width:0' }, h('div.t', x.label, h('span.dim.small', '  ' + (x.format_label || ''))),
+        return h('div.item.bt-row' + (x.readable ? '' : '.dimmed'), btIcon(x.category || 'sensor'),
+          h('div.bt-main', h('div.t', x.ble_name || x.label, h('span.dim.small', '  ' + (x.ble_name && x.label !== x.ble_name ? x.label + ' · ' : '') + (x.format_label || ''))),
             h('div.s', h('span.mono', x.mac), ' · ', x.rssi + ' dBm'),
+            btChips(x, [x.what, x.format_label, x.model, x.label]),
             h('div.s.vals', x.readable ? x.detail : 'Stock firmware encrypts its packets: flash ATC/PVVX (see the README) or use another sensor.')),
-          h('div.spacer'), right);
+          h('div.bt-side', bars(x.rssi), right));
       }, 'Nothing readable heard. Sensors send every few seconds to a minute: move closer, or wake a SwitchBot/Govee with its button.');
   }
 
@@ -1744,19 +1837,62 @@
         show();
       });
   }
+  // (1.1.1) What a BLE device is (ble_ident.h): an icon per category, a chips line, the address explained.
+  const BT_ICON = { phone: 'phone', computer: 'laptop', watch: 'watch', audio: 'headphones', keyboard: 'keyboard', mouse: 'mouse',
+    input: 'remote', tag: 'tag', sensor: 'thermo', beacon: 'radio', tv: 'tv', light: 'bulb', health: 'heart', appliance: 'box' };
+  function btIcon(cat) { return h('span.bt-ic.c-' + (BT_ICON[cat] ? cat : 'unknown'), { title: cat && cat !== 'unknown' ? cat : 'unknown kind' }, icon(BT_ICON[cat] || 'bt')); }
+  const ADDR = {
+    public: ['public address', 'The maker\'s fixed address: it stays.'],
+    static: ['static address', 'A random address that stays (until the device is reset).'],
+    rpa: ['rotating address', 'A private address that changes about every 15 minutes (phones, watches, earbuds): it can\'t be followed as a tag.'],
+    nrpa: ['non-resolvable', 'A throw-away random address: it changes all the time.'],
+  };
+  // skip: texts already shown in the title or elsewhere in the row
+  function btChips(x, skip) {
+    const seen = new Set((skip || []).filter(Boolean).map((t) => String(t).toLowerCase()));
+    const chips = [];
+    const chip = (t, cls, title) => {
+      if (!t || seen.has(String(t).toLowerCase())) return;
+      seen.add(String(t).toLowerCase());
+      chips.push(h('span.chip' + (cls ? '.' + cls : ''), title ? { title } : null, t));
+    };
+    chip(x.what);
+    chip(x.maker || (x.company_id ? 'maker ' + x.company_id : ''));
+    chip(x.appearance);
+    for (const sv of x.services || []) chip(sv);
+    if (x.tx !== undefined && x.tx !== null) chip('TX ' + x.tx + ' dBm');
+    const a = ADDR[x.addr];
+    if (a && x.kind !== 'ibeacon') chip(a[0], x.addr === 'rpa' || x.addr === 'nrpa' ? 'warn' : x.addr === 'public' ? 'ok' : '', a[1]);
+    return chips.length ? h('div.chips', chips) : null;
+  }
+  // a name worth offering as the tag's name: the device's own, else what it was recognised as
+  function btDefaultName(x) {
+    if (x.ble_name) return x.ble_name;
+    const t = x.title || '';
+    return t && t !== 'iBeacon' && !/ device$/.test(t) && !/^Apple device/.test(t) ? t : '';
+  }
   function learnTags(ctx) {
-    learnSheet(ctx, 'Find nearby', 'Listening for 20 s, strongest first. Hold the tag (or the phone with its iBeacon app) next to the gateway to see which one it is.',
+    learnSheet(ctx, 'Find nearby', 'Listening for 20 s, strongest first, asking each device for its name. Hold the tag (or the phone with its iBeacon app) next to the gateway to see which one it is.',
       (x) => {
-        const right = x.known ? badge('added: ' + x.known_as, 'ok') : h('button.small.primary', { type: 'button', onclick: () => {
-          const pre = x.kind === 'mac' ? { kind: 'mac', mac: x.mac, name: x.ble_name || '' } : { kind: 'ibeacon', uuid: x.uuid, major: x.major, minor: x.minor, name: x.ble_name || '' };
+        const rot = x.kind !== 'ibeacon' && (x.rotating || x.addr === 'nrpa');
+        const pre = x.kind === 'mac' ? { kind: 'mac', mac: x.mac, name: btDefaultName(x) } : { kind: 'ibeacon', uuid: x.uuid, major: x.major, minor: x.minor, name: btDefaultName(x) };
+        const right = x.known ? badge('added: ' + x.known_as, 'ok') : h('button.small' + (rot ? '' : '.primary'), { type: 'button', onclick: async () => {
+          if (rot && !await confirmSheet('Its address rotates', 'This device changes its address about every 15 minutes, so as a tag it would soon be "away" for good. '
+            + 'For a phone, run an iBeacon app on it (or use a key-finder tag) and add that instead. Add it anyway?', 'Add anyway')) return;
           tagSheet(ctx, null, pre);
         } }, icon('plus'), 'Add');
-        return h('div.item', bars(x.rssi),
-          h('div', { style: 'min-width:0' }, h('div.t', x.label, h('span.dim.small', x.kind === 'ibeacon' && x.label !== 'iBeacon' ? '  iBeacon' : '')),
-            h('div.s', x.kind === 'ibeacon' ? h('span.mono', x.uuid) : h('span.mono', x.mac)),
-            h('div.s', x.rssi + ' dBm · ' + (x.kind === 'ibeacon' ? 'major ' + x.major + ' · minor ' + x.minor : x.detail) + ' · ' + x.packets + ' packets')),
-          h('div.spacer'), right);
-      }, 'Nothing heard. A phone needs an iBeacon app that is advertising; many tags only send while they move.');
+        const title = x.kind === 'ibeacon' ? (x.ble_name || 'iBeacon') : (x.title || 'Unknown device');
+        const seen = x.rssi + ' dBm · ' + x.packets + ' packet' + (x.packets === 1 ? '' : 's');
+        const sub = x.kind === 'ibeacon' ? [h('div.s', h('span.mono', x.uuid)), h('div.s', 'major ' + x.major + ' · minor ' + x.minor + ' · ' + seen)]
+          : h('div.s', h('span.mono', x.mac), ' · ' + seen);
+        return h('div.item.bt-row' + (rot ? '.rot' : '') + (x.title || x.kind === 'ibeacon' ? '' : '.anon'), btIcon(x.kind === 'ibeacon' ? 'beacon' : x.category),
+          h('div.bt-main', h('div.t', title), sub,
+            // an iBeacon's Apple company id says nothing of the phone or beacon sending it
+            btChips(x.kind === 'ibeacon' ? Object.assign({}, x, { maker: '' }) : x, [title, x.kind === 'ibeacon' ? 'iBeacon' : '']),
+            x.info && x.kind !== 'ibeacon' ? h('div.s.vals', x.info) : null),
+          h('div.bt-side', bars(x.rssi), right));
+      }, 'Nothing heard. A phone needs an iBeacon app that is advertising; many tags only send while they move.',
+      { filter: ['Hide unnamed and rotating', (x) => x.known || x.kind === 'ibeacon' || (!x.rotating && x.addr !== 'nrpa' && !!(x.ble_name || x.what))] });
   }
 
   // (1.1.0) A module's on/off switch (PROTOCOL.md 11.1): live, or by a restart the answer announces.

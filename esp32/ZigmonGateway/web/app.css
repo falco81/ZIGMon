@@ -396,6 +396,33 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 .learn-list .item .s.vals { color: var(--text); opacity: .9; }
 .learn-list .item.dimmed { opacity: .62; }
 .learn-list .item > :last-child { flex: none; }
+/* (1.1.1) Find nearby / Find sensors: what each device is */
+.learn-filter { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 13.5px; color: var(--dim); cursor: pointer; }
+.learn-list .bt-row { align-items: flex-start; gap: 12px; padding: 12px 14px; }
+.bt-ic { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; flex: none; margin-top: 1px;
+  background: rgba(139, 148, 163, .14); color: var(--dim); }
+.bt-ic svg { width: 18px; height: 18px; }
+.bt-ic:is(.c-phone, .c-computer, .c-watch, .c-tv) { background: rgba(88, 166, 255, .14); color: var(--info); }
+.bt-ic:is(.c-audio, .c-keyboard, .c-mouse, .c-input) { background: rgba(163, 113, 247, .16); color: #b392f0; }
+.bt-ic:is(.c-tag, .c-beacon) { background: rgba(63, 185, 80, .14); color: var(--ok); }
+.bt-ic:is(.c-sensor, .c-light, .c-appliance) { background: rgba(210, 153, 34, .14); color: var(--warn); }
+.bt-ic.c-health { background: rgba(248, 81, 73, .13); color: #ff8a83; }
+.bt-main { flex: 1 1 auto; min-width: 0; }
+.bt-main .t { overflow-wrap: anywhere; }
+.bt-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex: none; }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.chip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 6px; font-size: 12px; white-space: nowrap;
+  background: var(--panel2); border: 1px solid var(--line); color: #c3cad6; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.chip.warn { color: var(--warn); border-color: rgba(210, 153, 34, .35); background: rgba(210, 153, 34, .08); }
+.chip.ok { color: var(--ok); border-color: rgba(63, 185, 80, .3); background: rgba(63, 185, 80, .07); }
+.learn-list .item.bt-row .s.vals { margin-top: 6px; }
+.learn-list .item.rot, .learn-list .item.anon { opacity: .55; }
+.learn-list .item.rot:hover, .learn-list .item.anon:hover { opacity: 1; }
+@media (max-width: 600px) {
+  .learn-list .bt-row { flex-wrap: wrap; row-gap: 8px; }
+  .learn-list .item.bt-row > .bt-main { flex: 1 1 0; }
+  .learn-list .bt-row .bt-side { order: 3; width: 100%; flex-direction: row; align-items: center; justify-content: flex-end; gap: 12px; }
+}
 .ent-meta { display: flex; gap: 14px; flex-wrap: wrap; color: var(--dim); font-size: 13px; align-items: center; }
 .ent-meta > span { display: inline-flex; align-items: center; gap: 6px; }
 .ent-ctl { display: flex; flex-direction: column; gap: 10px; }
@@ -469,6 +496,67 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 .gate .help { text-align: center; }
 .meter { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; margin: -8px 0 16px; }
 .meter i { display: block; height: 100%; width: 0; transition: width .25s, background .25s; }
+
+/* ---- (1.1.1) System > Storage: the flash map, the app slots, NVS, the other partitions ---------------- */
+.st-card { --c-app: var(--info); --c-nvs: var(--ok); --c-ota: #a371f7; --c-fs: var(--warn); --c-core: #f778ba; --c-boot: #6e7681; --c-other: #39c5cf; }
+.st-map { display: flex; gap: 2px; height: 30px; border-radius: 9px; overflow: hidden; background: var(--bg); border: 1px solid var(--line); padding: 3px; }
+.st-map i { display: flex; align-items: center; justify-content: center; min-width: 5px; border-radius: 5px; overflow: hidden;
+  font-style: normal; font-size: 11.5px; font-weight: 600; color: rgba(13, 17, 23, .88); white-space: nowrap; }
+.st-map i span { overflow: hidden; text-overflow: ellipsis; padding: 0 6px; }
+.st-card .k-app { background: var(--c-app); }
+.st-card .k-nvs { background: var(--c-nvs); }
+.st-card .k-otadata { background: var(--c-ota); }
+.st-card .k-fs { background: var(--c-fs); }
+.st-card .k-fs.k-off { background: repeating-linear-gradient(-45deg, rgba(210, 153, 34, .55) 0 6px, rgba(210, 153, 34, .3) 6px 12px); }
+.st-card .k-coredump { background: var(--c-core); }
+.st-card .k-boot { background: var(--c-boot); }
+.st-card :is(.k-phy, .k-nvs_keys, .k-other) { background: var(--c-other); }
+.st-card .k-gap { background: var(--line); }
+.st-map i.k-fs.k-off { color: var(--text); }
+.st-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 12px 0 var(--s5); font-size: 13px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.st-legend span { display: inline-flex; align-items: center; gap: 7px; }
+.st-legend i, .st-dot { width: 10px; height: 10px; border-radius: 3px; flex: none; display: inline-block; }
+.st-legend b { color: var(--text); font-weight: 600; }
+.st-grid { align-items: start; }
+.st-box { background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-width: 0; height: 100%; }
+.st-box .sub-h { margin-bottom: 14px; }
+.st-app + .st-app { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.st-app-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: 14px; }
+.st-app-h .mono { font-size: 12px; }
+.st-tags { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.st-tags .badge { height: 22px; font-size: 11.5px; padding: 0 8px; }
+.st-bar { margin-bottom: 0; }
+.st-app .mem-row b { font-weight: 500; color: var(--dim); }
+.st-app.run .mem-row span { color: var(--text); font-weight: 600; }
+.st-bar i { background: var(--info); }
+.st-bar.low i { background: var(--warn); }
+.st-box .kv { font-size: 13.5px; margin-top: 12px; }
+.st-list { display: flex; flex-direction: column; }
+.st-item { display: flex; align-items: center; gap: 12px; padding: 9px 0; }
+.st-item + .st-item { border-top: 1px solid var(--line); }
+.st-item:first-child { padding-top: 0; }
+.st-item-m { flex: 1; min-width: 0; font-size: 14px; }
+.st-item-m .help, .st-item-r .help { margin-top: 1px; font-size: 12.5px; }
+.st-item-r { text-align: right; font-size: 14px; font-variant-numeric: tabular-nums; }
+.st-item .st-dot { width: 12px; height: 12px; }
+.st-table { margin-top: var(--s5); }
+.st-table summary { cursor: pointer; color: var(--dim); font-size: 13.5px; font-weight: 600; }
+.st-table[open] summary { margin-bottom: var(--s3); }
+.st-tw { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+.st-table table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.st-table th { text-align: left; color: var(--dim); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .6px; background: var(--panel2); }
+.st-table :is(th, td) { padding: 8px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.st-table tr:last-child td { border-bottom: 0; }
+.st-table .r { text-align: right; }
+.st-table td .st-dot { margin-right: 8px; vertical-align: -1px; }
+.st-table td.mono { font-size: 12.5px; }
+.st-table .st-ty2 { display: none; color: var(--dim); font-size: 11.5px; margin: 2px 0 0 18px; }
+.st-app:not(.run) .st-bar i { opacity: .55; }
+@media (max-width: 820px) {
+  .st-table :is(th, td) { padding: 7px 8px; }
+  .st-table .st-hex, .st-table .st-ty { display: none; }
+  .st-table .st-ty2 { display: block; }
+}
 
 /* ---- (1.0.3) Firmware ------------------------------------------------------------------------------ */
 .fw-page > :not(.section) + :not(.section) { margin-top: var(--gap); }

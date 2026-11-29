@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - the Light remotes module's model (firmware 1.2.0, PROTOCOL.md 11.8): the
+// ZIGMon ESP32 Gateway - the Light remotes module's model (firmware 1.2.0, PROTOCOL.md 11.9): the
 // remotes and their zones, learned raw keys, the assumed state of each light, the settings, and
 // their NVS records. Portable, unit-tested natively (esp32/tests/test_lightremote.cpp).
 //

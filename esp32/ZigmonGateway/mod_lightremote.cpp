@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - the Light remotes module (firmware 1.2.0, PROTOCOL.md 11.8).
+// ZIGMon ESP32 Gateway - the Light remotes module (firmware 1.2.0, PROTOCOL.md 11.9).
 //
 // Lamps driven by 2.4 GHz wireless remotes, so that the lamp's own remote keeps working beside the
 // gateway: the gateway either CLONES the remote (the same remote id: the lamp takes both, and what
@@ -16,7 +16,7 @@
 //                                       on/off, brightness, colour temperature, colour, night/white
 //                                       as the remote's family has them; the state is ASSUMED
 //   lightremote.<key>            button a learned raw key (press sends it)
-// Heard keys are lr_received events (PROTOCOL.md 11.8.4).
+// Heard keys are lr_received events (PROTOCOL.md 11.9.4).
 //
 // Threading: the state is under the gateway lock; the nRF24 is driven from the loop task only (as
 // rf433's CC1101: the two share SPI without racing); BLE adverts are heard on the BLE task through the

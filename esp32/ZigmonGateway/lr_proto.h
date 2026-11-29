@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - the Light remotes module's radio formats (firmware 1.2.0, PROTOCOL.md 11.8).
+// ZIGMon ESP32 Gateway - the Light remotes module's radio formats (firmware 1.2.0, PROTOCOL.md 11.9).
 // Portable (no Arduino, no RF24, no NimBLE): unit-tested natively (esp32/tests/test_lightremote.cpp).
 //
 // 1. Mi-Light / LimitlessLED 2.4 GHz remotes. Their radio chip is a PL1167 (LT8900): GFSK at

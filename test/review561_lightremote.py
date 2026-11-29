@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""5.61: ZIGMon's side of esp32/PROTOCOL.md section 11.8 - the Light remotes module of firmware 1.2.0 and its
+"""5.61: ZIGMon's side of esp32/PROTOCOL.md section 11.9 - the Light remotes module of firmware 1.2.0 and its
 entity type "light" - against test/mockesp_lightremote.py.
 
   * the module: off by default, described with its description; switched on from ZIGMon, its lights appear

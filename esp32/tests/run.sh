@@ -6,6 +6,8 @@
 #     event ring, sessions/lockout), built with g++ against a vendored SHA-256/SHA-1
 #     (tests/vendor/mini_sha.h) instead of mbedTLS. They assert PROTOCOL.md section 7.
 #     (1.1.0) tests/test_ble.cpp: the BLE sensor formats and the presence logic.
+#     (1.1.1) tests/test_storage.cpp: the flash partitions (core_partlogic); tests/test_bleident.cpp:
+#     what a BLE device is (ble_ident).
 #  2. A syntax check (g++ -fsyntax-only) of EVERY .cpp and the .ino of the sketch against the
 #     stub headers in tests/stubs/ (Arduino, ESP-IDF, mbedTLS, NimBLE-Arduino 1.4, ArduinoJson
 #     7; 1.1.0: IRremoteESP8266 2.8, rc-switch 2.6, SmartRC-CC1101-Driver-Lib 2.5), and again with
@@ -52,6 +54,10 @@ echo "== unit tests"
   "$here/test_ghupdate.cpp" "$sketch/core_ed25519.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" \
   "$sketch/core_util.cpp" -o "$out/unit_gh"
 "$out/unit_gh"
+# (1.1.1) the flash partitions: names, the app image's size from its headers (also the released one's)
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
+  "$here/test_storage.cpp" "$sketch/core_partlogic.cpp" -o "$out/unit_storage"
+"$out/unit_storage" "$here"/../dist/ZigmonGateway-*-esp32s3.bin
 # ... the released build has USB CDC On Boot disabled (the CLI stays on the UART port)
 python3 - "$here/../../tools/build-firmware.sh" "$here/../dist/firmware.json" <<'PY'
 import json, os, sys
@@ -96,6 +102,12 @@ echo
   "$here/test_ble.cpp" "$sketch/ble_adv.cpp" "$sketch/blesense_parse.cpp" "$sketch/blepresence_logic.cpp" \
   -o "$out/ble"
 "$out/ble"
+# (1.1.1) what a BLE device is: names, makers, iBeacon/Eddystone/Apple/Microsoft/Google/... kinds
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
+  "$here/test_bleident.cpp" "$sketch/ble_ident.cpp" "$sketch/ble_adv.cpp" "$sketch/blesense_parse.cpp" "$sketch/blepresence_logic.cpp" \
+  -o "$out/bleident"
+"$out/bleident"
 
 echo
 echo "== syntax check of the whole sketch against tests/stubs"

@@ -41899,7 +41899,7 @@ var ESP_ACT = {open: ['Open', 'open', 'unlocks it and lets it lock again by itse
                press: ['Press', 'button', 'presses it'], on: ['On', 'switch', 'switches it on'],
                off: ['Off', 'switch', 'switches it off'], toggle: ['Toggle', 'switch', 'switches it over'],
                close: ['Close', 'cover', 'closes it'], stop: ['Stop', 'cover', 'stops it'], set: ['Set', 'number', 'sets it'],
-               // (5.61, PROTOCOL.md 11.8) a lamp of the Light remotes module
+               // (5.61, PROTOCOL.md 11.9) a lamp of the Light remotes module
                night: ['Night', 'moon', 'puts it into its night light'], white: ['White', 'bulb', 'turns it white'],
                full: ['Full', 'bulb', 'full brightness'], half: ['Half', 'bulb', 'half brightness'],
                mode: ['Effect', 'refresh', 'its next effect'], speed_up: ['Faster', 'refresh', 'the effect faster'],
@@ -42417,7 +42417,7 @@ function espClimateBox(e) {
   if (sub.children.length) w.appendChild(sub);
   return w;
 }
-/* (5.61, PROTOCOL.md 11.8) a lamp of the Light remotes module, as a light: on/off, the brightness, the
+/* (5.61, PROTOCOL.md 11.9) a lamp of the Light remotes module, as a light: on/off, the brightness, the
    colour temperature (warm to cold, in K; sent in mired) and the colour where it has them, its own
    keys (night, white, full, half) - each sent at once as set:<attr>=<value>. Its state is ASSUMED:
    what was sent, or heard from its own remote; the card says so. */
