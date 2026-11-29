@@ -1262,7 +1262,7 @@ their own counting seq; a gap is the number lost (a full UART buffer drops whole
 | 0x21 GFSK_RX | dwell_ms u16, n, channels[n ≤ 16] (0-83 = 2400+ch MHz); n = 0 stops | - |
 | 0x22 GFSK_TX | repeats u16, gap_us u16, nch, channels, n, data | - (then EV_TXDONE) |
 | 0x30 ENERGY | on, start, stop, step (channels as above), dwell_us u16 (50-5000), period_ms u16 (0: one sweep) | - |
-| 0x31 SELFTEST | (1.0.1) ch (0-83), rx_ms u16 (10-1500) | rx_status, radio_state, rssi_valid u16, rssi_invalid u16, rssi_min i8, rssi_max i8, rssi_avg i8 (-128: none), tx_status, tx_done (0 none, 1 sent, 2 failed), tx_ms u16, rail_events u32, rx_packets u32, rf_path - it blocks for rx_ms + ~20 ms (the gateway waits 1.6 s, no retry) |
+| 0x31 SELFTEST | (1.0.1) ch (0-83), rx_ms u16 (10-1500) | rx_status, radio_state, rssi_valid u16, rssi_invalid u16, rssi_min i8, rssi_max i8, rssi_avg i8 (-128: none), tx_status, tx_done (0 none, 1 sent, 2 failed), tx_ms u16, rail_events u32, rx_packets u32, rf_path; (1.0.2, additive) rx_step, tx_step (the step that kept RX / TX from starting, 0 none; rx_status / tx_status 0xFF then: no PHY) - it blocks for rx_ms + ~20 ms (the gateway waits 1.6 s, no retry) |
 
 (ZIGMon radio 1.0.1, additive) INFO's answer grows an extension after `flash_kb` (a reader of the base stops there):
 ext (1), rail_init (0: RAIL up, else the step that failed), cal_status, pa_status, power_status, ant_status, rf_path,
@@ -1271,8 +1271,19 @@ boot_basepri, boot_primask, then u32 rx_starts, rx_packets (good CRC), rx_crc, r
 rail_events, filtered, dupes, not_adv, last_error (step << 24 | RAIL status), and i16 tx_ddbm_actual. `tx_ddbm` of the
 base is **0x7FFF until a power was taken** ("not set"; 1.0.0 sent RAIL's minimum 0x8000, which the gateway also
 reads as not set). SET_RADIO's antenna byte is the 2.4 GHz **RF path** (0 or 1, `RAIL_ConfigAntenna`'s default
-path). The steps of last_error: 1 ConfigCal, 2 ConfigEvents, 3 ConfigTxPower, 5 ConfigChannels, 6 SetTxPowerDbm,
-7 ConfigAntenna, 8 StartRx, 9 StartTx.
+path). The steps (rail_init, last_error's, SELFTEST's; `ZR_STEP_*` in efr32/src/zr_proto.h, the gateway names them):
+1 RAIL_ConfigCal, 2 RAIL_ConfigEvents, 3 RAIL_ConfigTxPower, 4 RAIL_BLE_Init, 5 RAIL_ConfigChannels (our channels 0-83
+not all valid after it), 6 RAIL_SetTxPowerDbm, 7 RAIL_ConfigAntenna, 8 RAIL_StartRx, 9 RAIL_StartTx; (1.0.2)
+10 RAIL_BLE_ConfigPhy1MbpsViterbi, 11 RAIL_SetStateTiming, 12 RAIL_BLE_ConfigChannelRadioParams, 13 RAIL_ConfigSyncWords,
+14 RAIL_Init, 15 RAIL_BLE_Deinit. A RAIL status is an **sl_status_t** (not 0-5): 0x00 ok, 0x02 invalid state, 0x05 in
+progress, 0x06 aborted, 0x0E not available (RAIL's "invalid call"), 0x21 invalid parameter (e.g. a channel the loaded
+PHY does not have; ZIGMon radio 1.0.1's "RAIL_StartRx 33"); in a byte (rx_status, tx_status, ...) 0xFE stands for one
+above 0xFD. From 1.0.2 rail_init goes back to 0 once a later PHY switch works (RAIL_Init's and RAIL_ConfigCal's stay).
+The status JSON adds the names: `info.radio.rail_init_step`, `rx_status_name`, `last_error_name`, `self_test.rx_step`,
+`tx_step`, `rx_status_name`, `tx_status_name`.
+
+(1.0.2) An energy sweep runs in parts of ~20 ms with the UART served in between (requests are answered while it runs);
+BLE and GFSK receive wait until it is done, so the radio switches to the scan's PHY and back once a sweep.
 
 | Event | Payload |
 |---|---|

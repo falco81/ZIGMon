@@ -210,7 +210,7 @@ static void testBootPingInfo(void) {
   /* (1.0.1) the radio self-test: its answer, the channel and time asked; bad arguments refused */
   CHECK(ask(ZR_SELFTEST, (const uint8_t[]){40, 0xE8, 0x03}, 3) == ZR_ST_OK && H.selftestCh == 40 && H.selftestMs == 1000);
   a = find(ZR_ANSWER(ZR_SELFTEST));
-  CHECK(a && a->len == 1 + ZR_SELFTEST_LEN && (int16_t)zr_le16(a->payload + 3) == 4000 && (int8_t)a->payload[8] == -41 &&
+  CHECK(a && a->len == 1 + ZR_SELFTEST_LEN + ZR_SELFTEST_EXT_LEN && (int16_t)zr_le16(a->payload + 3) == 4000 && (int8_t)a->payload[8] == -41 &&
         a->payload[11] == 1);
   CHECK(H.lastTxN > 8 && (H.lastTx[0] & 0x0F) == 2 && H.lastTx[1] == H.lastTxN - 2);   /* ADV_NONCONN_IND */
   CHECK(ask(ZR_SELFTEST, (const uint8_t[]){84, 0xE8, 0x03}, 3) == ZR_ST_BAD_ARG);

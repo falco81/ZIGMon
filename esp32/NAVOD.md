@@ -1631,6 +1631,7 @@ aktualizací (vlastní přepínač, ve výchozím stavu vypnuto).
 
 **Diagnostika** (karta *Diagnostics*): *Link test* (50 pingů přes UART a jejich doby odezvy) a *Radio self-test*
 (1 s příjmu na 2440 MHz – platné vzorky RSSI, minimum a maximum – a pak jedno reklamní vysílání a jeho TX done).
-Stavová karta ukazuje nastavení rádia (*RAIL up*, RF cestu, stav, krok, který selhal, a poslední chybu RAIL),
+Stavová karta ukazuje nastavení rádia (*RAIL up*, RF cestu, stav, krok, který selhal, a poslední chybu RAIL – jménem:
+volání RAIL a jeho stav rozepsaný, např. *RAIL_StartRx invalid parameter (0x21)*),
 *Received* (pakety, chyby CRC, odfiltrované, opakování, předané dál, události rádia) a čítače spojení, kde jsou
 dotazy během startu EFR32 počítány zvlášť. Nastavení *RF path* volí druhý 2,4GHz port EFR32.

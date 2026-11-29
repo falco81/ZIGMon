@@ -1189,8 +1189,12 @@ void cliRun(Print& p, int argc, char** argv) {
                "%lu RSSI samples, %lu RAIL events\n", (unsigned long)i.rxStarts, (unsigned long)i.rxPackets, (unsigned long)i.rxCrc,
                (unsigned long)i.rxLost, (unsigned long)i.filtered, (unsigned long)i.dupes, (unsigned long)i.notAdv,
                (unsigned long)i.rssiValid, (unsigned long)i.railEvents);
-      if (i.lastError)
-        p.printf("          last RAIL error: %s, status %lu\n", efr::railStep((uint8_t)(i.lastError >> 24)), (unsigned long)(i.lastError & 0xFFFFFF));
+      if (i.railInit) p.printf("          set-up stopped at step %u %s\n", i.railInit, efr::railStep(i.railInit));
+      if (i.lastError) {
+        char e[80];
+        efr::railErrorText(i.lastError, e, sizeof e);
+        p.printf("          last RAIL error: %s\n", e);
+      }
     }
   }
   p.printf("link      %lu requests, %lu unanswered; at the start %lu, %lu unanswered (not losses)\n", (unsigned long)s.requests,

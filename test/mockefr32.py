@@ -24,7 +24,7 @@ BLE_SCAN, BLE_ADV, BLE_ADV_STOP = 0x10, 0x11, 0x12
 GFSK_CFG, GFSK_RX, GFSK_TX, ENERGY, SELFTEST = 0x20, 0x21, 0x22, 0x30, 0x31
 EV_BOOT, EV_ADV, EV_TXDONE, EV_GFSK, EV_ENERGY, EV_LOG = 0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5
 ST_OK, ST_BAD_LEN, ST_BAD_ARG, ST_UNSUPPORTED, ST_BUSY, ST_RADIO, ST_UNKNOWN = range(7)
-VERSION = (1, 0, 1)
+VERSION = (1, 0, 2)
 TX_UNSET = 0x7FFF            # (1.0.1) tx_ddbm before a power the radio took
 CAPS = 0x00FF & ~0x0040      # everything but flow control (the pins of RTS/CTS unknown here)
 PHYS = [(1, 250000), (1, 200000), (2, 400000), (0, 160000)]   # efr32/radio/zigmon.radioconf
@@ -200,7 +200,8 @@ class MockEfr32:
             self.selftests += 1
             self.rssi_valid += 4000
             self.rail_events += 3
-            return st(ST_OK) + struct.pack('<BBHHbbbBBHIIB', 0, 2, 4000, 2, -97, -38, -86, 0, 1, 1, 3, 0, self.rf_path)
+            # (1.0.2) then rx_step, tx_step: 0, nothing kept RX or TX from starting
+            return st(ST_OK) + struct.pack('<BBHHbbbBBHIIBBB', 0, 2, 4000, 2, -97, -38, -86, 0, 1, 1, 3, 0, self.rf_path, 0, 0)
         if t == STOP:
             self.ble, self.gfsk_rx, self.energy, self.adv = None, [], None, {}
             return st(ST_OK)
@@ -439,7 +440,7 @@ def selftest(binary=None):
     a = c.call(INFO)
     check(a and a[0] == 0 and len(a) == 1 + 49 + 55 and a[2:5] == bytes(VERSION) and struct.unpack_from('<h', a, 13)[0] == TX_UNSET, 'info: %r' % a)
     a = c.call(SELFTEST, struct.pack('<BH', 40, 1000))
-    check(a and a[0] == 0 and len(a) == 1 + 22 and struct.unpack_from('<H', a, 3)[0] == 4000, 'selftest: %r' % a)
+    check(a and a[0] == 0 and len(a) == 1 + 22 + 2 and struct.unpack_from('<H', a, 3)[0] == 4000, 'selftest: %r' % a)
     check(c.call(BLE_SCAN, struct.pack('<BBHbHB', 1, 7, 30, -90, 0, 1) + bytes([2, 0xA4, 0xC1])) == b'\x00', 'ble scan')
     check(d.hear_adv(37, -60, bytes.fromhex('a4c138123456'), bytes.fromhex('020106')), 'advert passed')
     check(not d.hear_adv(37, -60, bytes.fromhex('112233445566'), b'\x02\x01\x06'), 'filtered')
