@@ -1142,7 +1142,7 @@ if (isset($_GET['api'])) {
         $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
         /* (5.59.4) sms-send - a text message sent from the app - and (5.60) contacts-save - a
            contact saved, removed or a file imported from the app - are the roads asked by POST */
-        $byPost = ($do === 'sms-send' || $do === 'contacts-save');
+        $byPost = ($do === 'sms-send' || $do === 'contacts-save' || $do === 'tv-do');   /* (5.62) tv-do: the TV remote */
         if ($byPost ? $method !== 'POST' : $method !== 'GET') {
             http_response_code(405);
             echo json_encode(['ok' => false, 'error' => $byPost ? $do . ' is asked by POST'
@@ -1150,10 +1150,10 @@ if (isset($_GET['api'])) {
             exit;
         }
         if (!in_array($do, ['hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms-send',
-                            'contacts-save', 'contacts-export'], true)) {
+                            'contacts-save', 'contacts-export', 'tv', 'tv-do'], true)) {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'do is hello, sensors, wait, update, download, sms, contacts, '
-                              . 'sms-send, contacts-save or contacts-export']);
+                              . 'sms-send, contacts-save, contacts-export, tv or tv-do']);
             exit;
         }
         $key = substr(preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($_SERVER['HTTP_X_ZIGMON_NOTIFIER'] ?? '')), 0, 80);
@@ -1191,6 +1191,25 @@ if (isset($_GET['api'])) {
                 exit;
             }
             zigmon_relay('/api/notifier/contacts', 'POST', $in, 60.0, ['X-Zigmon-Notifier: ' . $key]);
+            exit;
+        }
+        if ($do === 'tv-do') {
+            /* (5.62) the TV remote: one press or one text. What is typed may be a password: it is
+               handed on as it came, and written nowhere here */
+            $raw = (string) file_get_contents('php://input', false, null, 0, 16385);
+            if (strlen($raw) > 16384) {
+                http_response_code(413);
+                echo json_encode(['ok' => false, 'error' => 'A remote\'s press is at most 16 KB.']);
+                exit;
+            }
+            $in = $raw === '' ? [] : json_decode($raw, true);
+            if (!is_array($in)) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'The app sent something ZIGMon cannot read (not a JSON object).']);
+                exit;
+            }
+            /* waking a TV or a key over Bluetooth takes its time: the relay is given it */
+            zigmon_relay('/api/notifier/tv/do', 'POST', $in, 45.0, ['X-Zigmon-Notifier: ' . $key]);
             exit;
         }
         if ($do === 'contacts-export') {
@@ -40622,6 +40641,7 @@ function ntfRow(k) {
   a.appendChild(gone);
   r.appendChild(a);
   r.appendChild(ntfSmsRow(k));         /* (5.59.4) what it may do with SMS, and the Stream Decks */
+  r.appendChild(ntfTvRow(k));          /* (5.62) the TV remote: control, type text */
   r.appendChild(ntfConds(k));          /* (5.58) its conditions on any sensor */
   return r;
 }
@@ -40638,7 +40658,7 @@ function ntfDecksAuto(name) {
     return x.auto && n && String(x.computer || '').trim().toLowerCase() === n;
   }).map(function (x) { return x.id; });
 }
-function ntfSummary(name, mode, nsens, nrules, sms, decks) {
+function ntfSummary(name, mode, nsens, nrules, sms, decks, tv) {
   var who = name || 'This computer';
   var parts = [mode === 'all' ? 'sees every sensor that can trigger' : 'sees ' + nsens + ' sensor' + (nsens === 1 ? '' : 's')];
   if (nrules) parts[0] += ' and ' + nrules + ' condition' + (nrules === 1 ? '' : 's') + ' of its own';
@@ -40647,6 +40667,11 @@ function ntfSummary(name, mode, nsens, nrules, sms, decks) {
   if (sms.contacts_edit) parts.push('looks up and edits the contacts');
   else if (sms.contacts) parts.push('looks up the contacts');
   if (decks.length) parts.push('may be asked by ' + decks.length + ' Stream Deck' + (decks.length === 1 ? '' : 's'));
+  /* (5.62) the TV remote */
+  if (tv && (tv.control || tv.text)) {
+    var which = (tv.devices || []).length ? (tv.devices.length + ' TV' + (tv.devices.length === 1 ? '' : 's')) : 'the TVs';
+    parts.push(tv.text ? 'controls and types on ' + which : 'controls ' + which);
+  }
   var none = !sms.read && !sms.send && !sms.contacts;
   return who + ' ' + parts[0] + (parts.length > 2 ? ', ' : parts.length > 1 ? ' and ' : '')
     + parts.slice(1, -1).join(', ') + (parts.length > 2 ? ' and ' : '') + (parts.length > 1 ? parts[parts.length - 1] : '')
@@ -40665,6 +40690,11 @@ function ntfEdit(k) {
   var sms = Object.assign({read: false, send: false, contacts: false, contacts_edit: false}, (k && k.sms) || {});
   var decks = k ? (k.decks || []).map(function (x) { return x.id; }) : [];
   var decksTouched = false;
+  /* (5.62) the TV remote: off until switched on here; every TV and remote, or the ones ticked */
+  var tvs = d.tv_devices || [];
+  var tv = Object.assign({control: false, text: false, devices: []}, (k && k.tv) || {});
+  tv.devices = (tv.devices || []).slice();
+  var tvMode = tv.devices.length ? 'some' : 'all';
   var rules = (k && k.rules) || [];
   var cards = {};
   var summary = el('div', 'dk-summary');
@@ -40673,6 +40703,7 @@ function ntfEdit(k) {
     sms.read = pid !== 'alerts';
     sms.send = sms.contacts = pid === 'all';
     if (pid !== 'all') sms.contacts_edit = false;   /* (5.60) never given by a preset, taken by the narrow ones */
+    if (pid !== 'all') { tv.control = false; tv.text = false; }   /* (5.62) the TV remote: the same */
     if (pid === 'all') {
       if (!decks.length) decks = ntfDecksAuto(name.value).length ? ntfDecksAuto(name.value)
         : installs.map(function (x) { return x.id; });
@@ -40685,10 +40716,11 @@ function ntfEdit(k) {
   });
   presets.id = 'ntf-presets';
   var tell = function () {
-    summary.textContent = ntfSummary(name.value.trim(), mode, Object.keys(chosen).length, rules.length, sms, decks);
+    summary.textContent = ntfSummary(name.value.trim(), mode, Object.keys(chosen).length, rules.length, sms, decks,
+                                     {control: tv.control, text: tv.text, devices: tvMode === 'some' ? tv.devices : []});
     capPresetsMark(presets, function (pid) {
-      if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length;
-      if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length;
+      if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control;
+      if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control;
       return sms.read && sms.send && sms.contacts && (!installs.length || decks.length > 0);
     });
   };
@@ -40824,6 +40856,74 @@ function ntfEdit(k) {
       cards['sms-' + f[0]] = card;
       list.appendChild(card);
     });
+  /* (5.62) the TV remote: the app's Remote window - and typing on the TV, a card of its own */
+  var tc = capCard({cap: 'tv-control', icon: '📺', title: 'TV remote', on: tv.control,
+                    desc: 'The app’s Remote window: the TVs’ keys, the volume, the channel, power and apps - and the '
+                      + 'gateways’ Bluetooth remotes. Each press goes the way set for the TV (the network, the Bluetooth '
+                      + 'remote, or the network with Bluetooth as the fallback), at most 12 a second.',
+                    onSwitch: function (on) {
+                      tv.control = on;
+                      if (!on) tv.text = false;
+                      tc.sync(); if (cards['tv-text']) cards['tv-text'].sync(); tell();
+                    }});
+  tc.sw.input.dataset.tv = 'control';
+  var tvModes = capScope('ntf-tvmode', [['all', 'Every TV and remote (' + tvs.length + ')'], ['some', 'Only these']], function (v) {
+    tvMode = v; tc.sync(); tell();
+  });
+  var tvList = el('div', 'dk-opts ntf-tvopts');
+  tvList.id = 'ntf-tvopts';
+  tvs.forEach(function (x) {
+    var lab = el('label', 'dk-opt');
+    lab.dataset.id = x.id;
+    var cb = el('input');
+    cb.type = 'checkbox';
+    cb.checked = tv.devices.indexOf(x.id) >= 0;
+    cb.onchange = function () {
+      tv.devices = tv.devices.filter(function (i) { return i !== x.id; });
+      if (cb.checked) tv.devices.push(x.id);
+      tell();
+    };
+    lab.appendChild(cb);
+    lab.appendChild(el('span', 'dk-oic', x.kind === 'remote' ? '🎮' : '📺'));
+    var t = el('span', 'dk-ot');
+    t.appendChild(el('b', '', x.name));
+    t.appendChild(el('span', '', x.brand_word || ''));
+    lab.appendChild(t);
+    tvList.appendChild(lab);
+  });
+  if (!tvs.length) tvList.appendChild(el('p', 'dk-none', 'No TV and no Bluetooth remote yet (Settings - Devices - TVs; a '
+    + 'gateway’s Bluetooth remote module).'));
+  tc.more.appendChild(tvModes);
+  tc.more.appendChild(tvList);
+  tc.more.appendChild(el('p', 'dk-cap-note', 'Off by default. The computer never listens for anything: the app asks ZIGMon, '
+    + 'from the home network only.'));
+  tc.sync = function () {
+    tc.classList.toggle('on', !!tv.control);
+    tc.sw.input.checked = !!tv.control;
+    tc.more.hidden = !tv.control;
+    Array.prototype.forEach.call(tvModes.querySelectorAll('input'), function (rb) { rb.checked = rb.value === tvMode; });
+    tvList.hidden = tvMode !== 'some';
+  };
+  cards['tv-control'] = tc;
+  /* shown once there is a TV or a Bluetooth remote to give - or the key has one already */
+  var tvShown = tvs.length > 0 || tv.control || tv.text;
+  if (tvShown) list.appendChild(tc);
+  var tt = capCard({cap: 'tv-text', icon: '⌨️', title: 'TV remote: type text', on: tv.text,
+                    desc: 'Type on the TV from this computer - a search, a sign-in. What is typed may be a password: '
+                      + 'ZIGMon never writes it into its log or the events, only how many characters it had.',
+                    onSwitch: function (on) {
+                      tv.text = on;
+                      if (on) tv.control = true;
+                      tt.sync(); tc.sync(); tell();
+                    }});
+  tt.sw.input.dataset.tv = 'text';
+  tt.sync = function () {
+    tt.classList.toggle('on', !!tv.text);
+    tt.sw.input.checked = !!tv.text;
+    tt.more.hidden = true;
+  };
+  cards['tv-text'] = tt;
+  if (tvShown) list.appendChild(tt);
   /* the Stream Decks that may ask it: the same link as under Settings - Stream Deck, from this end */
   var dc = capCard({cap: 'decks', icon: '🎛️', title: 'Stream Deck pop-ups', on: decks.length > 0,
                     desc: 'Which Stream Decks may ask this app to show the latest SMS or write a new one - their '
@@ -40896,6 +40996,10 @@ function ntfEdit(k) {
                      : {action: 'create', name: name.value.trim(), devices: devs};
         body.sms = {read: !!sms.read, send: !!sms.send, contacts: !!sms.contacts || !!sms.contacts_edit,
                     contacts_edit: !!sms.contacts_edit};
+        if (tvMode === 'some' && tv.control && !tv.devices.length) {
+          zmodalSaid(new Error('choose at least one TV or remote, or Every TV and remote'), gen); return;
+        }
+        body.tv = {control: !!tv.control || !!tv.text, text: !!tv.text, devices: tvMode === 'some' ? tv.devices : []};
         /* the links are sent only when they may have changed: an automatic one stays automatic */
         if (decksTouched || (k && decks.join() !== (k.decks || []).map(function (x) { return x.id; }).join())) body.decks = decks;
         ntfAsk(body, b).then(function (x) {
@@ -40936,6 +41040,34 @@ function ntfSmsRow(k) {
   var dk = el('span', 'ntf-smsdecks' + (n ? '' : ' none'), n ? '🎛️ asked by ' + n + ' Stream Deck' + (n === 1 ? '' : 's')
     + ((k.decks || []).some(function (x) { return x.auto; }) ? ' (automatic)' : '') : '🎛️ no Stream Deck asks it');
   row.appendChild(dk);
+  return row;
+}
+/* (5.62) A key's row: the TV remote - control and typing - as two switches, saved at once. */
+function ntfTvRow(k) {
+  var row = el('div', 'ntf-smsrow ntf-tvrow');
+  row.appendChild(el('span', 'ntf-smsrow-k', '📺 TV'));
+  var flags = Object.assign({control: false, text: false, devices: []}, k.tv || {});
+  [['control', 'remote'], ['text', 'type text']].forEach(function (f) {
+    var sw = makeSwitch(flags[f[0]], function (on, box) {
+      box.disabled = true;
+      var want = {control: flags.control, text: flags.text, devices: flags.devices || []};
+      want[f[0]] = on;
+      if (f[0] === 'text' && on) want.control = true;     /* typing is a remote's too */
+      if (f[0] === 'control' && !on) want.text = false;
+      ntfAsk({action: 'update', id: k.id, tv: want}, null).then(function (x) { if (x.message) toast(x.message, true); },
+        function (e) { box.checked = !on; box.disabled = false; zoops(e); });
+    }, {small: true, title: {control: 'The app’s Remote window: keys, volume, channels, power and apps of the TVs and the '
+                               + 'gateways’ Bluetooth remotes (off by default)',
+                             text: 'The app may type on the TVs - what it types is never logged, only its length'}[f[0]]});
+    sw.input.dataset.tv = f[0];
+    var lab = el('span', 'ntf-smsflag' + (flags[f[0]] ? ' on' : ''));
+    lab.appendChild(sw);
+    lab.appendChild(el('span', '', f[1]));
+    row.appendChild(lab);
+  });
+  var n = (flags.devices || []).length;
+  row.appendChild(el('span', 'ntf-smsdecks' + (flags.control ? '' : ' none'),
+    !flags.control ? 'no TV remote' : n ? n + ' TV' + (n === 1 ? '' : 's') + ' or remote' + (n === 1 ? '' : 's') : 'every TV and remote'));
   return row;
 }
 /* The key, this once: with the address, each copied by a click, and said plainly that it

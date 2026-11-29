@@ -63,7 +63,7 @@ public static class WindowPlacement
     /// <summary>The names the windows are kept under. (1.4.4: the Alert settings window, "alertSettings", is part of
     /// Settings now; a place an older version kept under that name is left as it is and goes with Reset.)</summary>
     public const string Messages = "messages", Contacts = "contacts",
-        Sensors = "sensors", Connection = "connection", Settings = "settings";
+        Sensors = "sensors", Connection = "connection", Settings = "settings", Remote = "remote";
     public const int MaxWindows = 24;
 
     /// <summary>

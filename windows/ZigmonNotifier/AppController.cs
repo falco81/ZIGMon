@@ -35,6 +35,9 @@ internal sealed class AppController : IDisposable
     private MessagesWindow? _messagesWindow;
     private ContactsWindow? _contactsWindow;
     private SettingsWindow? _settingsWindow;
+    private RemoteWindow? _remoteWindow;
+    private GlobalHotkey? _hotkey;
+    private RemotePermissions _remote = RemotePermissions.None;
     private readonly TrayClickDispatcher _clicks;
     private SmsPermissions _sms = SmsPermissions.None;
     /// <summary>Thread key → SMS that came in there since it was last looked at.</summary>
@@ -55,6 +58,8 @@ internal sealed class AppController : IDisposable
     public event Action? SmsChanged;
     /// <summary>(1.4.3) Settings' "Reset window positions": the open windows stop saving where they are until moved.</summary>
     public event Action? WindowPlacesReset;
+    /// <summary>(1.4.4) The TVs and remotes, or what this key may do with them, changed.</summary>
+    public event Action? RemoteChanged;
 
     public AppController(Dispatcher ui)
     {
@@ -80,6 +85,7 @@ internal sealed class AppController : IDisposable
         _updateTimer = new DispatcherTimer(DispatcherPriority.Background, ui) { Interval = UpdateManager.Period };
         _updateTimer.Tick += (_, _) => PeriodicUpdateLook();
         _updateTimer.Start();
+        ApplyHotkey();
         UpdateTray();
     }
 
@@ -138,6 +144,8 @@ internal sealed class AppController : IDisposable
         Contacts = ContactBook.Empty;
         _unread.Clear();
         _sms = SmsPermissions.None;
+        _remote = RemotePermissions.None;
+        Remotes = RemoteList.Empty;
         var cts = _cts;
         _cts = null;
         _service = null;
@@ -153,6 +161,7 @@ internal sealed class AppController : IDisposable
             _lastHello = hello;
             OnHello(hello);
             SetSmsPermissions(hello.Sms, fresh: true);
+            SetRemotePermissions(hello.Remote, fresh: true);
         }
         if (s.Hello is { } h && h.House.Length > 0 && h.House != Settings.House)
         {
@@ -758,7 +767,7 @@ internal sealed class AppController : IDisposable
     /// </summary>
     public void RunTrayAction(TrayAction a)
     {
-        var gate = TrayActionGate.Decide(a, Settings.HasConnection, Status.State == ConnectionState.Connected, Address is not null, _sms);
+        var gate = TrayActionGate.Decide(a, Settings.HasConnection, Status.State == ConnectionState.Connected, Address is not null, _sms, _remote);
         if (gate.Kind == TrayGateKind.Connect)
         {
             ShowConnection();
@@ -775,6 +784,7 @@ internal sealed class AppController : IDisposable
             case TrayAction.Messages: ShowMessages(); break;
             case TrayAction.Compose: ShowCompose(Array.Empty<Recipient>()); break;
             case TrayAction.Contacts: ShowContacts(); break;
+            case TrayAction.Remote: ShowRemote(); break;
             case TrayAction.Sensors: ShowSensors(); break;
             case TrayAction.OpenZigmon: OpenDashboard(); break;
             case TrayAction.AlertSettings: ShowAlertSettings(); break;
@@ -878,6 +888,7 @@ internal sealed class AppController : IDisposable
             _lastAutoCheck = DateTimeOffset.MinValue;
             OnHello(hello);
             SetSmsPermissions(hello.Sms, fresh: false);
+            SetRemotePermissions(hello.Remote, fresh: false);
         }
         catch (Exception ex)
         {
@@ -903,6 +914,137 @@ internal sealed class AppController : IDisposable
         StatusChanged?.Invoke();
         // the new version is running and waits for this one to let go of the single-instance lock
         if (result.State == UpdateState.Restarting) RequestExit();
+    }
+
+    // ---- (1.4.4) the TV remote: ZIGMon 5.62, tv.control and tv.text ---------------------------------
+
+    public RemotePermissions Remote => _remote;
+    /// <summary>The TVs and remotes this key may use, as ZIGMon last listed them.</summary>
+    public RemoteList Remotes { get; private set; } = RemoteList.Empty;
+    /// <summary>Why the list could not be read last time, or null.</summary>
+    public string? RemoteProblem { get; private set; }
+    public DateTimeOffset? RemotesReadAt { get; private set; }
+    /// <summary>Why the global shortcut does not work (another app has it), or null.</summary>
+    public string? HotkeyProblem => _hotkey?.Problem;
+
+    private void SetRemotePermissions(RemotePermissions p, bool fresh)
+    {
+        bool changed = p != _remote;
+        _remote = p;
+        if (!p.Control) Remotes = RemoteList.Empty;
+        if (changed)
+        {
+            RemoteChanged?.Invoke();
+            StatusChanged?.Invoke();
+        }
+        if ((fresh || changed) && _remoteWindow is not null) _ = RefreshRemotesAsync();
+    }
+
+    /// <summary>Reads the TVs and remotes again (when the key may use them).</summary>
+    public async Task RefreshRemotesAsync()
+    {
+        var client = _client;
+        if (client is null || !_remote.Control) return;
+        try
+        {
+            var list = await client.GetRemotesAsync(CancellationToken.None);
+            if (!ReferenceEquals(client, _client)) return;
+            Remotes = list;
+            RemoteProblem = null;
+            RemotesReadAt = DateTimeOffset.UtcNow;
+        }
+        catch (ZigmonException ex)
+        {
+            RemoteProblem = "The TVs could not be read: " + ex.Message;
+            Log("tv list: " + ex.Kind);
+            if (ex.Status == 403) LookAtPermissions(TimeSpan.Zero);
+        }
+        catch (Exception ex)
+        {
+            RemoteProblem = "The TVs could not be read just now.";
+            Log("tv list: " + ex.GetType().Name);
+        }
+        RemoteChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// One press or one text through ZIGMon. Its refusals come back as a result that is not Ok, in its words.
+    /// Logged: only what kind of command it was - never what is typed (it may be a password).
+    /// </summary>
+    public async Task<RemoteResult> SendRemoteAsync(string deviceId, RemoteCommand command)
+    {
+        var client = _client;
+        if (client is null || Status.State != ConnectionState.Connected)
+            return new RemoteResult(false, "Not connected to ZIGMon just now - nothing was sent.", 0);
+        string? why = command.IsText ? _remote.TextLockedReason() : _remote.LockedReason();
+        if (why is not null) return new RemoteResult(false, why, 403);
+        RemoteResult r;
+        try
+        {
+            r = await client.SendRemoteAsync(deviceId, command, CancellationToken.None);
+        }
+        catch (ZigmonException ex)
+        {
+            Log("tv " + (command.IsText ? "text" : command.Action) + ": " + ex.Kind);
+            r = new RemoteResult(false, ex.Message, ex.Status ?? 0);
+        }
+        catch (Exception ex)
+        {
+            Log("tv " + (command.IsText ? "text" : command.Action) + ": " + ex.GetType().Name);
+            r = new RemoteResult(false, "ZIGMon could not be asked just now.", 0);
+        }
+        if (!r.Ok) Log("tv " + (command.IsText ? "text" : command.Action) + ": refused " + r.Status);
+        if (r.NotAllowed) LookAtPermissions(TimeSpan.Zero);
+        return r;
+    }
+
+    /// <summary>(1.4.4) The TV remote: a window of its own; locked, the notice says what to switch on in ZIGMon.</summary>
+    public void ShowRemote()
+    {
+        if (_remoteWindow is null)
+        {
+            var w = new RemoteWindow(this);
+            w.Closed += (_, _) => { if (ReferenceEquals(_remoteWindow, w)) _remoteWindow = null; };
+            _remoteWindow = w;
+            w.Show();
+            _ = RefreshRemotesAsync();
+        }
+        BringForward(_remoteWindow);
+    }
+
+    /// <summary>The global shortcut pressed: as a tray click set to the remote.</summary>
+    private void OnHotkey() => _ui.BeginInvoke(() => RunTrayAction(TrayAction.Remote));
+
+    private void ApplyHotkey()
+    {
+        try
+        {
+            if (Settings.Remote.Hotkey) _hotkey ??= new GlobalHotkey(OnHotkey);
+            _hotkey?.Apply(Settings.Remote);
+        }
+        catch (Exception ex)
+        {
+            Log("hotkey: " + ex.GetType().Name);
+        }
+    }
+
+    /// <summary>(1.4.4) Settings → TV remote: the shortcut, the wheel, typing. Saved at once.</summary>
+    public void SetRemoteOption(Action<RemoteSettings> change)
+    {
+        change(Settings.Remote);
+        Settings.Remote = RemoteSettings.Sanitize(Settings.Remote);
+        Save();
+        ApplyHotkey();
+        RemoteChanged?.Invoke();
+        StatusChanged?.Invoke();
+    }
+
+    /// <summary>What the Remote window is like (the TV chosen, typing as you go, Enter, on top): kept by the window.</summary>
+    public void RememberRemote(Action<RemoteSettings> change)
+    {
+        change(Settings.Remote);
+        Settings.Remote = RemoteSettings.Sanitize(Settings.Remote);
+        Save();
     }
 
     // ---- the tray ------------------------------------------------------------------------
@@ -987,6 +1129,7 @@ internal sealed class AppController : IDisposable
             var hello = await client.HelloAsync(CancellationToken.None);
             if (!ReferenceEquals(client, _client)) return;
             SetSmsPermissions(hello.Sms, fresh: false);
+            SetRemotePermissions(hello.Remote, fresh: false);
         }
         catch (Exception ex)
         {
@@ -1081,6 +1224,8 @@ internal sealed class AppController : IDisposable
         _messagesWindow?.Close();
         _contactsWindow?.Close();
         _settingsWindow?.Close();
+        _remoteWindow?.Close();
+        _hotkey?.Dispose();
         _tray.Dispose();
     }
 }

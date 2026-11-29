@@ -15,6 +15,8 @@ public enum TrayMenuRow
     Compose,
     Messages,
     Contacts,
+    /// <summary>(1.4.4) The TV remote: once set up, when ZIGMon knows it (dimmed with the reason while it does not allow it).</summary>
+    Remote,
     /// <summary>Pause alerts (15 min, 1 h, until resumed) and Resume: a quick action, not a setting.</summary>
     Pause,
     TestAlert,
@@ -50,13 +52,14 @@ public static class TrayMenuModel
     }
 
     /// <summary>The rows shown now, top to bottom (the SMS rows once set up: dimmed with the reason when ZIGMon does not allow them).</summary>
-    public static IReadOnlyList<TrayMenuRow> Rows(bool hasConnection, bool connected, UpdateStatus update)
+    public static IReadOnlyList<TrayMenuRow> Rows(bool hasConnection, bool connected, UpdateStatus update, bool remoteOffered = false)
     {
         var rows = new List<TrayMenuRow>();
         if (UpdateRow(update) is not null) rows.Add(TrayMenuRow.Update);
         rows.Add(TrayMenuRow.Sensors);
         if (ShowsConnection(hasConnection, connected)) rows.Add(TrayMenuRow.Connection);
         if (hasConnection) rows.AddRange(new[] { TrayMenuRow.Compose, TrayMenuRow.Messages, TrayMenuRow.Contacts });
+        if (hasConnection && remoteOffered) rows.Add(TrayMenuRow.Remote);
         rows.AddRange(new[] { TrayMenuRow.Pause, TrayMenuRow.TestAlert, TrayMenuRow.OpenZigmon, TrayMenuRow.Settings, TrayMenuRow.Exit });
         return rows;
     }
@@ -69,7 +72,7 @@ public sealed record SettingsSection(string Id, string Label, bool Sub);
 public static class SettingsSections
 {
     public const string Tray = "tray", Alerts = "alerts", Sound = "sound", Popups = "popups", Sms = "sms",
-        Start = "start", Connection = "connection", Windows = "windows";
+        Remote = "remote", Start = "start", Connection = "connection", Windows = "windows";
 
     public static readonly IReadOnlyList<SettingsSection> All = new SettingsSection[]
     {
@@ -78,6 +81,7 @@ public static class SettingsSections
         new(Sound, "Sound", true),
         new(Popups, "Pop-up window", true),
         new(Sms, "SMS pop-ups", true),
+        new(Remote, "TV remote", false), // (1.4.4)
         new(Start, "Start and updates", false),
         new(Connection, "Connection", false),
         new(Windows, "Windows", false),

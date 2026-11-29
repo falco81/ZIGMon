@@ -43,6 +43,7 @@ public partial class SettingsWindow : Window
         BindSections();
         BuildGestures();
         BuildAlerts();
+        BuildRemote();
         Fill();
     }
 
@@ -55,7 +56,8 @@ public partial class SettingsWindow : Window
         var targets = new Dictionary<string, FrameworkElement>
         {
             [SettingsSections.Tray] = TraySection, [SettingsSections.Alerts] = AlertsSection, [SettingsSections.Sound] = SoundSection,
-            [SettingsSections.Popups] = PopupsSection, [SettingsSections.Sms] = SmsSection, [SettingsSections.Start] = StartSection,
+            [SettingsSections.Popups] = PopupsSection, [SettingsSections.Sms] = SmsSection, [SettingsSections.Remote] = RemoteSection,
+            [SettingsSections.Start] = StartSection,
             [SettingsSections.Connection] = ConnectionSection, [SettingsSections.Windows] = WindowsSection,
         };
         var navs = Nav.Children.OfType<RadioButton>().ToDictionary(r => (string)r.Tag);
@@ -146,7 +148,7 @@ public partial class SettingsWindow : Window
             var a = S.TrayClicks.Get(g);
             box.SelectedItem = ((IEnumerable<ComboBoxItem>)box.ItemsSource).FirstOrDefault(i => (TrayAction)i.Tag == a);
             // a choice ZIGMon does not allow now still can be chosen: the click then says what to switch on
-            var gate = TrayActionGate.Decide(a, S.HasConnection, connected, _app.Address is not null, _app.Sms);
+            var gate = TrayActionGate.Decide(a, S.HasConnection, connected, _app.Address is not null, _app.Sms, _app.Remote);
             string text = gate.Kind switch
             {
                 TrayGateKind.Locked => "Locked now – the click shows why. " + gate.Why,
@@ -280,7 +282,72 @@ public partial class SettingsWindow : Window
             _filling = false;
         }
         FillSms();
+        FillRemote();
     }
+
+    // ---- (1.4.4) the TV remote ----------------------------------------------------------------
+
+    private void BuildRemote()
+    {
+        HotkeyBox.ItemsSource = RemoteHotkeys.All.Select(h => new ComboBoxItem { Content = h.Label, Tag = h.Id }).ToList();
+        foreach (var (mode, id, label) in RemoteWheel.All)
+        {
+            var pill = new RadioButton { GroupName = "wheel", Style = (Style)FindResource("Choice"), Content = label, Tag = id };
+            pill.Click += (_, _) => _app.SetRemoteOption(r => r.Wheel = id);
+            WheelChoices.Children.Add(pill);
+        }
+    }
+
+    private void FillRemote()
+    {
+        bool was = _filling;
+        _filling = true;
+        try
+        {
+            var r = S.Remote;
+            HotkeyOn.IsChecked = r.Hotkey;
+            HotkeyBox.IsEnabled = r.Hotkey;
+            HotkeyBox.SelectedItem = ((IEnumerable<ComboBoxItem>)HotkeyBox.ItemsSource).FirstOrDefault(i => (string)i.Tag == RemoteHotkeys.For(r.HotkeyId).Id);
+            string? problem = r.Hotkey ? _app.HotkeyProblem : null;
+            HotkeyNote.Text = problem ?? (r.Hotkey ? RemoteHotkeys.For(r.HotkeyId).Label + " opens the TV remote from any app."
+                : "Off by default. Only this one combination is watched for - never the other keys.");
+            HotkeyNote.Foreground = problem is null ? Ui.Brush(Palette.TextMuted) : Ui.Brush(Palette.Warn);
+            foreach (RadioButton p in WheelChoices.Children) p.IsChecked = (string)p.Tag == r.Wheel;
+            TypeLettersOn.IsChecked = r.TypeLetters;
+
+            var perms = _app.Remote;
+            bool connected = _app.Status.State == ConnectionState.Connected;
+            RemoteAllowedText.Text = !connected ? "Connect to ZIGMon to see whether this computer may use the TVs. These choices are kept on this computer either way."
+                : perms.LockedReason() is { } why ? why
+                : "ZIGMon lets this computer control the TVs" + (perms.Text ? " and type on them." : " (not type on them: \"TV remote: type text\" is off).");
+            RemoteAllowed.BorderBrush = connected && perms.Control ? Ui.Brush(Palette.Ok, 0x59) : Ui.Brush(Palette.Line);
+            OpenRemoteButton.IsEnabled = S.HasConnection;
+        }
+        finally
+        {
+            _filling = was;
+        }
+    }
+
+    private void OnHotkey(object sender, RoutedEventArgs e)
+    {
+        bool on = HotkeyOn.IsChecked == true;
+        _app.SetRemoteOption(r => r.Hotkey = on);
+    }
+
+    private void OnHotkeyChoice(object sender, SelectionChangedEventArgs e)
+    {
+        if (_filling || HotkeyBox.SelectedItem is not ComboBoxItem { Tag: string id }) return;
+        _app.SetRemoteOption(r => r.HotkeyId = id);
+    }
+
+    private void OnTypeLetters(object sender, RoutedEventArgs e)
+    {
+        bool on = TypeLettersOn.IsChecked == true;
+        _app.SetRemoteOption(r => r.TypeLetters = on);
+    }
+
+    private void OnOpenRemote(object sender, RoutedEventArgs e) => _app.RunTrayAction(TrayAction.Remote);
 
     private void FillAlerts()
     {

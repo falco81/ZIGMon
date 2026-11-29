@@ -107,7 +107,7 @@ public class TrayClickSettingsTests
     {
         Assert.Equal(new[]
         {
-            "Show the tray menu", "Messages", "Write an SMS", "Contacts", "Watched sensors", "Open ZIGMon (browser)",
+            "Show the tray menu", "Messages", "Write an SMS", "Contacts", "TV remote", "Watched sensors", "Open ZIGMon (browser)",
             "Settings: Alerts", "Pause / resume alerts", "Test alert", "Connection", "Nothing",
         }, TrayActions.All.Select(a => a.Label));
         Assert.Equal(Enum.GetValues<TrayAction>().Length, TrayActions.All.Count);
