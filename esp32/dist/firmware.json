@@ -6,12 +6,13 @@
  "builds": [
   {
    "file": "ZigmonGateway-1.1.1-esp32s3.bin",
-   "size": 2018272,
-   "sha256": "034df4faf0fa174c3d385234c309ffa4cdd2cc48236bedcf6cad7326b2080553",
+   "size": 2134688,
+   "sha256": "c2db6dc95fa86366c52c4de24a65ea1c74db7b7cc84c1b57c249f8860ea8d085",
    "chip": "esp32s3",
-   "build": 1795942458,
+   "board": "generic",
+   "build": 1795944229,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default",
-   "board": {
+   "ide": {
     "board": "ESP32S3 Dev Module",
     "flash_mode": "QIO 80MHz",
     "flash_size": "16MB (128Mb)",
@@ -24,10 +25,39 @@
    }
   }
  ],
+ "board_builds": [
+  {
+   "file": "ZigmonGateway-1.1.1-esp32s3-slzb-06mg26u.bin",
+   "size": 2122944,
+   "sha256": "02c153551944b46bb3fa48bd4bee936bdbc302455e3e39be24ea6b18a7440733",
+   "chip": "esp32s3",
+   "board": "slzb-06mg26u",
+   "build": 1795944429,
+   "fqbn": "esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc",
+   "ide": {
+    "board": "ESP32S3 Dev Module",
+    "flash_mode": "DIO 80MHz",
+    "flash_size": "16MB (128Mb)",
+    "partition_scheme": "16M Flash (3MB APP/9.9MB FATFS)",
+    "psram": "QSPI PSRAM",
+    "usb_cdc_on_boot": "Enabled",
+    "usb_mode": "Hardware CDC and JTAG",
+    "cpu_frequency": "240MHz (WiFi)",
+    "core_debug_level": "None",
+    "defines": "GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"
+   },
+   "factory": {
+    "file": "ZigmonGateway-1.1.1-esp32s3-slzb-06mg26u-factory.bin",
+    "size": 2188480,
+    "sha256": "2ade4589aeef939798d9680b167d09ea9a75cd8aa98702e341444a0c87dee99c",
+    "offset": 0
+   }
+  }
+ ],
  "source": {
   "file": "ZigmonGateway-1.1.1.zip",
-  "size": 477115,
-  "sha256": "c8146edce48eae74a30964194f6d2bbed6c53b8294202075ab142018cd28ccf4",
+  "size": 510459,
+  "sha256": "e422cb78d54718c79291b961542b2de7948309324a2cf5250127534017a7de6e",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {
@@ -41,6 +71,6 @@
    "rc-switch": "2.6.4"
   }
  },
- "sources_sha256": "80642277a60bd98283f14e8ec835fbad9390089d60ec76032a59ab07326285da",
- "built_at": 1795942607
+ "sources_sha256": "5e8a059603cc4651b1eb895787e1217498b1878b832f99e3c9b1403673d5ea42",
+ "built_at": 1795944563
 }
