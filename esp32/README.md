@@ -1926,14 +1926,39 @@ from the coordinator **stops your Zigbee network** (its keys are in the NCP's fl
 first, and use the same image family when going back). The images:
 
 - **ZIGMon radio**: built in.
-- **EmberZNet NCP / router, OpenThread RCP**: Silicon Labs stacks, **not built by ZIGMon** and never stored in this
-  repository. A release may pin one per mode in the signed `firmware.json` (URL, size, SHA-256; efr32/README.md, "Radio
-  modes"); with *Updates from GitHub* on, the gateway fetches it and installs it only if it is exactly that file. Without
-  a pin (as now: none could be pinned yet, see efr32/README.md), **upload the .gbl yourself**: SMLIGHT's coordinator
-  firmware for the SLZB-06Mg26 (smlight.tech, its firmware list) or a community build of darkxst/silabs-firmware-builder
-  for `slzb06Mg26` (Zigbee NCP: 115200 with software flow control; router: 115200; OpenThread RCP: 460800). Its kind is
-  checked (a Zigbee application for the Zigbee modes, a Thread one for the RCP).
+- **EmberZNet NCP / router, OpenThread RCP**: Silicon Labs stacks, **not built by ZIGMon**. The release ships the
+  community builds of darkxst/silabs-firmware-builder (branch SiSDK, Simplicity SDK 2024.6.3) for the SLZB-06Mg26 in
+  `esp32/dist/`, unchanged, listed with size and SHA-256 in the signed `firmware.json` (efr32/README.md, "Radio modes";
+  licences in `esp32/dist/efr32-third-party-NOTICE.txt`):
+
+  | Mode | Image | UART |
+  |---|---|---|
+  | Zigbee coordinator | `slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl` (EmberZNet 8.0.3 NCP) | 115200, XON/XOFF |
+  | Zigbee router | `slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl` (EmberZNet 8.0.3) | 115200 |
+  | Thread RCP | `slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl` (OpenThread 2.5.3.0) | 460800, no flow control |
+
+  Where the switch takes it from: **Pinned in the signed release** - with *Updates from GitHub* on, the gateway fetches it
+  from its GitHub source (beside `firmware.json`) and installs it only if it is exactly that file and of the mode's kind;
+  or, from ZIGMon, **From ZIGMon's repository** - *Get latest from GitHub* in ZIGMon's Firmware card fetches them too
+  (radio images of the SLZB-06Mg26U only) and ZIGMon sends the one of the mode to the gateway (it needs no internet then).
+  Any other `.gbl` (SMLIGHT's coordinator firmware for the SLZB-06Mg26 from smlight.tech, another build) is **uploaded**
+  on the page; its kind is checked too (a Zigbee application for the Zigbee modes, a Thread one for the RCP).
 - *Already installed* only tells the gateway the mode (nothing written), e.g. after flashing with SMLIGHT's tools.
+
+**Step by step: the SLZB as Zigbee2MQTT's coordinator.** (1) Back up Zigbee2MQTT if it has a network on another
+adapter; (2) on the gateway's card in ZIGMon (or the EFR32 radio page) *Switch mode…* → *Zigbee coordinator*, image *From
+ZIGMon's repository* (or *Pinned in the signed release*), type REPLACE; (3) wait for *runs* - the NCP answered ASH at
+115200 with software flow control; if it does not answer within 6 s ZIGMon radio is put back and *Last switch* says so;
+(4) put Zigbee2MQTT's host into *Bridge: allowed clients* (or *Allow ZIGMon's host* when it runs beside ZIGMon); (5) in
+Zigbee2MQTT's `configuration.yaml`: `serial: {port: tcp://<gateway>:6638, adapter: ember}` (the card has the lines with
+the right address and a copy button). **The Thread RCP** the same way (*Thread RCP*, then the border router's two lines
+the card shows; the RCP must answer Spinel at 460800). **The router**: *Zigbee router*, then permit joining in your Zigbee
+network; the card says *assumed running* (a router says nothing over the UART) unless its console answers.
+
+**Notes.** These community builds are **not tested by ZIGMon on this board** (the board-specific settings come from the
+builder's SLZB-06Mg26 manifests: USART0 on PA05/PA06, the 39 MHz crystal). A switch never writes the EFR32's **Gecko
+bootloader**, so you can always go back: *Switch mode…* → *ZIGMon radio* (built in), or SMLIGHT's own firmware (uploaded,
+or SMLIGHT's flasher).
 
 CLI: `efr32radio mode`, `efr32radio mode zigmon REPLACE`, `efr32radio mode zigbee_ncp REPLACE` (the pinned image),
 `efr32radio reset`. PROTOCOL.md 14.8 has the details and ZIGMon's API.

@@ -377,7 +377,7 @@ bool fetchThirdParty(const char* base, String& err) {
 }
 
 // (radio modes) the pinned image of mode: into PSRAM, its SHA-256 as it streams, checked (efr::checkThirdParty), installed
-bool downloadThirdParty(int mode, String& err) {
+bool downloadThirdParty(const char* base, int mode, String& err) {
   efr::ThirdParty t;
   bool have = false;
   {
@@ -389,8 +389,12 @@ bool downloadThirdParty(int mode, String& err) {
     err = String("the signed firmware.json pins no image for ") + efr::modeInfo(mode).label + " on this board: upload its .gbl";
     return false;
   }
+  // shipped beside firmware.json (no url of its own): from the same source; else from its pinned URL
+  char url[gh::URL_MAX + 84];
+  if (t.url[0]) copyStr(url, sizeof url, t.url);
+  else if (!gh::joinUrl(base, t.file, url, sizeof url)) { err = "the source URL is not valid"; return false; }
   Get r;
-  if (!openGetFollow(t.url, r, err)) { err = String(t.file) + ": " + err; return false; }
+  if (!openGetFollow(url, r, err)) { err = String(t.file) + ": " + err; return false; }
   if (r.length >= 0 && r.length != (int64_t)t.size) {
     err = String(t.file) + " is " + (long)r.length + " bytes, its pin says " + (unsigned long)t.size;
     closeGet(r);
@@ -430,7 +434,7 @@ bool downloadThirdParty(int mode, String& err) {
 void modeJob(const char* base, int mode) {
   String err;
   bool ok = fetchThirdParty(base, err);
-  if (ok && mode >= 0 && mode < efr::MODE_COUNT) ok = downloadThirdParty(mode, err);
+  if (ok && mode >= 0 && mode < efr::MODE_COUNT) ok = downloadThirdParty(base, mode, err);
   Guard gd;
   if (ok) {
     g.tpError[0] = 0;
@@ -834,6 +838,7 @@ int startRadioMode(int mode, const char* who, String& err) {
 void radioModeStatus(JsonObject o) {
   Guard gd;
   o["enabled"] = g.on;
+  o["url"] = g.url;   // the source: the shipped images are fetched from it, beside firmware.json
   o["available"] = GW_HAVE_GH_UPDATE != 0;
 #if GW_WITH_EFR32
   o["state"] = g.modeJob >= 0 ? phaseName(g.phase) : "idle";
@@ -853,7 +858,8 @@ void radioModeStatus(JsonObject o) {
     e["product"] = t.product;
     e["version"] = t.version;
     e["file"] = t.file;
-    e["url"] = t.url;
+    e["kind"] = t.kind;
+    if (t.url[0]) e["url"] = t.url;   // else beside firmware.json, from the source "url" of this object
     e["size"] = t.size;
     e["sha256"] = t.sha256;
     e["source"] = t.source;

@@ -20,6 +20,10 @@ esp32/dist/ holds only the latest build:
   ZigmonGateway-<ver>.zip          the source package for Arduino IDE: one folder ZigmonGateway/
                                    with exactly the files of esp32/ZigmonGateway/, nothing added
   firmware.json                    what they are (signed by make-release.sh into firmware.json.sig)
+  zigmon-radio-<ver>.gbl           (1.3.0) the EFR32's ZIGMon radio (radio_builds)
+  slzb06Mg26_*.gbl, efr32-third-party-NOTICE.txt   (radio modes) the third-party images of the EFR32's radio modes
+                                   (not built here: shipped as they are, listed in efr32/third_party_images.json and
+                                   firmware.json's radio_third_party; check() refuses one that is not exactly its pin)
 
 Every build names its board ("board": "generic" or a profile's id, esp32/ZigmonGateway/core_board.h;
 the Arduino IDE settings are in "ide"). "builds" holds the generic builds, one per chip, as every
@@ -29,8 +33,9 @@ ZIGMon before 5.61, a gateway before the board profiles) skip, so they never pic
 (1.3.0) The board's second radio: "radio_builds" lists the ZIGMon radio images for the EFR32 (efr32/, built by
 tools/build-efr32.sh into efr32/dist/ and copied into esp32/dist/ by build-firmware.sh), one per radio chip
 ("target") and board, each with its own version (efr32/src/zr_app.h ZR_VER_*) and the sources_sha256 of efr32/
-(efr32_sources_sha256: every file of efr32/ but dist/, build/, tests/ and the .md files, and tools/build-efr32.sh,
-which pins the SDK and the compiler). Readers before 1.3.0 (ZIGMon 5.60/5.61, firmware 1.1-1.2) skip the key.
+(efr32_sources_sha256: every file of efr32/ but dist/, build/, tests/, manifests/, the pins and the .md files,
+and tools/build-efr32.sh, which pins the SDK and the compiler). Readers before 1.3.0 (ZIGMon 5.60/5.61, firmware
+1.1-1.2) skip the key.
 check() refuses a radio image older than efr32/ or other than efr32/dist's, and an ESP image whose embedded
 fallback (esp32/ZigmonGateway/efr32_fw.h) is not that image.
 
@@ -99,12 +104,13 @@ def gw_protocol(sketch=SKETCH):
 
 def efr32_files(efr=EFR):
     """The files of efr32/ a radio image is built from (relative, '/', sorted): not dist/, build/, tests/, the .md, nor
-    (radio modes) third_party_images.json - the pins of images that are not built here."""
+    (radio modes) third_party_images.json and manifests/ - the pins of images that are not built here and the community
+    builder's manifests of ZIGMon's variants of them."""
     efr = Path(efr)
     out = []
     for dirpath, dirnames, filenames in os.walk(efr):
         rel = Path(dirpath).relative_to(efr).as_posix()
-        if rel.split('/')[0] in ('dist', 'build', 'tests', '__pycache__'):
+        if rel.split('/')[0] in ('dist', 'build', 'tests', '__pycache__', 'manifests'):
             dirnames[:] = []
             continue
         dirnames.sort()
@@ -187,27 +193,37 @@ def gbl_walk(data):
     return app
 
 
-# (radio modes, PROTOCOL.md 14.8) third-party images for the EFR32's other modes: pinned in efr32/third_party_images.json
-# (never built or stored here), copied into firmware.json as "radio_third_party" (a key of its own: radio_builds keeps
-# one build per target and board, which firmware 1.3.0 requires)
+# (radio modes, PROTOCOL.md 14.8) third-party images for the EFR32's other modes: built elsewhere (the community builder),
+# shipped in esp32/dist/ beside the ZIGMon radio image (the bytes) and pinned in efr32/third_party_images.json (what each
+# is: mode, kind, version, size, SHA-256, source, licence - the one list of them; 'images' one per mode, 'variants'
+# ZIGMon's own builds of efr32/manifests), copied into firmware.json as "radio_third_party" (a key of its own:
+# radio_builds keeps one build per target and board, which firmware 1.3.0 requires). A pin without a URL is fetched from
+# the folder of firmware.json; one with a URL from there (the weekly workflow pins esp32/dist's raw URL, DIST_URL). They
+# are never rebuilt by tools/build-firmware.sh.
 THIRD_PARTY_MODES = {'zigbee_ncp': 1, 'zigbee_router': 1, 'thread_rcp': 2}   # the GBL application type bit each carries
-THIRD_PARTY_KEYS = ('mode', 'target', 'board', 'product', 'version', 'file', 'url', 'size', 'sha256', 'source', 'license')
+THIRD_PARTY_KIND = {'zigbee_ncp': 'zigbee_ncp', 'zigbee_router': 'zigbee_router', 'thread_rcp': 'openthread_rcp'}
+THIRD_PARTY_KEYS = ('mode', 'kind', 'target', 'board', 'product', 'version', 'file', 'url', 'size', 'sha256', 'source', 'license')
+THIRD_PARTY_NOTICE = 'efr32-third-party-NOTICE.txt'   # the licence note beside them in esp32/dist
 TEXT_RE = re.compile(r'^[^"\\<>\x00-\x1f\x7f-\uffff]{1,79}$')
 
 
 def third_party_problem(e):
-    """None when a pin is complete and plausible, else why."""
+    """None when a pin is complete and plausible, else why. Its kind, when named, must be its mode's; its URL, when it
+    has one, https."""
     if not isinstance(e, dict):
         return 'not an object'
     if e.get('mode') not in THIRD_PARTY_MODES:
         return 'its mode is none of %s' % ', '.join(THIRD_PARTY_MODES)
+    if e.get('kind', THIRD_PARTY_KIND[e['mode']]) != THIRD_PARTY_KIND[e['mode']]:
+        return 'its kind is not %s (the mode %s)' % (THIRD_PARTY_KIND[e['mode']], e['mode'])
     if e.get('target') != RADIO_TARGET or e.get('board') != RADIO_BOARD:
         return 'not for %s / %s' % (RADIO_TARGET, RADIO_BOARD)
-    if not re.match(r'^[A-Za-z0-9._-]{1,80}$', str(e.get('file') or '')) or str(e.get('file')).startswith('.'):
+    if not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,75}\.gbl$', str(e.get('file') or '')) or \
+            str(e.get('file')).startswith('zigmon-radio-'):
         return 'its file name'
-    if not re.match(r'^https://[^\s"<>\\]{4,190}$', str(e.get('url') or '')):
+    if 'url' in e and not re.match(r'^https://[^\s"<>\\]{4,190}$', str(e.get('url') or '')):
         return 'its URL (https only)'
-    if not isinstance(e.get('size'), int) or not 64 <= e['size'] <= RADIO_MAX:
+    if not isinstance(e.get('size'), int) or isinstance(e.get('size'), bool) or not 64 <= e['size'] <= RADIO_MAX:
         return 'its size'
     if not re.match(r'^[0-9a-f]{64}$', str(e.get('sha256') or '')):
         return 'its sha256'
@@ -217,8 +233,9 @@ def third_party_problem(e):
     return None
 
 
-def third_party_images(efr=EFR):
-    """The pins of efr32/third_party_images.json as firmware.json carries them (ValueError for a bad one)."""
+def third_party_pins(efr=EFR):
+    """The pins of efr32/third_party_images.json's 'images' (one per mode), checked (ValueError for a bad one, or two
+    for one mode), each with its kind."""
     try:
         m = json.loads((Path(efr) / 'third_party_images.json').read_text())
     except OSError:
@@ -230,27 +247,38 @@ def third_party_images(efr=EFR):
             raise ValueError('efr32/third_party_images.json: %s: %s' % (e.get('file') if isinstance(e, dict) else e, why))
         if any(x['mode'] == e['mode'] for x in out):
             raise ValueError('efr32/third_party_images.json pins two images for %s' % e['mode'])
-        out.append(dict({k: e[k] for k in THIRD_PARTY_KEYS}, third_party=True))
+        e = dict(e, kind=THIRD_PARTY_KIND[e['mode']])
+        out.append({k: e[k] for k in THIRD_PARTY_KEYS if k in e})
     return out
 
 
+def third_party_images(efr=EFR):
+    """The pins as firmware.json carries them."""
+    return [dict(e, third_party=True) for e in third_party_pins(efr)]
+
+
 def third_party_check(entry, data):
-    """An image fetched for its pin: exactly its size and SHA-256, a .gbl the gateway takes, of its mode's kind."""
+    """An image for its pin: exactly its size and SHA-256, a .gbl the gateway takes, of its mode's kind."""
     data = bytes(data)
-    if len(data) != entry['size'] or hashlib.sha256(data).hexdigest() != entry['sha256']:
-        raise ValueError('not the pinned file (size or SHA-256)')
+    if len(data) != entry['size']:
+        raise ValueError('it is %d bytes, its pin says %d' % (len(data), entry['size']))
+    if hashlib.sha256(data).hexdigest() != entry['sha256']:
+        raise ValueError('its SHA-256 is not the pinned one (a changed byte)')
     app = gbl_walk(data)
     if app and app[2].startswith(RADIO_PRODUCT):
         raise ValueError('a ZIGMon radio image is no third-party image')
-    if app and app[0] and not app[0] & THIRD_PARTY_MODES[entry['mode']]:
-        raise ValueError('its application type 0x%x is not of the mode %s' % (app[0], entry['mode']))
+    if not app or not app[0] & THIRD_PARTY_MODES[entry['mode']]:
+        raise ValueError('its application type %s is not of the mode %s (%s)'
+                         % ('0x%x' % app[0] if app else '(none)', entry['mode'],
+                            entry.get('kind') or THIRD_PARTY_KIND[entry['mode']]))
     return app
 
 
 def third_party_dist_problems(dist=DIST, efr=EFR):
     """(radio modes) the third-party images shipped in esp32/dist: each one a pin of efr32/third_party_images.json
-    ('images' or 'variants') names, exactly as pinned; a pin whose URL is esp32/dist's has its file there; no other
-    slzb06Mg26_*.gbl there."""
+    ('images' or 'variants') names, exactly as pinned (size, SHA-256, the gateway's GBL checks, the GBL application type
+    of its kind); a pin without a URL, or whose URL is esp32/dist's, has its file there; no other slzb06Mg26_*.gbl there.
+    The licence note beside them is check()'s."""
     dist, bad = Path(dist), []
     try:
         m = json.loads((Path(efr) / 'third_party_images.json').read_text())
@@ -267,8 +295,8 @@ def third_party_dist_problems(dist=DIST, efr=EFR):
         names.add(name)
         f = dist / name
         if not f.is_file():
-            if str(e.get('url')) == DIST_URL + name:
-                bad.append('esp32/dist/%s is missing (its pin points there)' % name)
+            if 'url' not in e or str(e.get('url')) == DIST_URL + name:
+                bad.append('esp32/dist/%s (the pinned %s image) is missing (its pin points there)' % (name, e['mode']))
             continue
         try:
             third_party_check(e, f.read_bytes())
@@ -278,6 +306,14 @@ def third_party_dist_problems(dist=DIST, efr=EFR):
     if stale:
         bad.append('esp32/dist holds third-party images no pin names: %s' % ', '.join(stale))
     return bad
+
+
+def third_party_notice_problems(dist=DIST):
+    """The licence note beside shipped third-party images ([] when there is none to note, or it is there)."""
+    dist = Path(dist)
+    if any(dist.glob('slzb06Mg26_*.gbl')) and not (dist / THIRD_PARTY_NOTICE).is_file():
+        return ['esp32/dist/%s (the licence note of the third-party radio images) is missing' % THIRD_PARTY_NOTICE]
+    return []
 
 
 def radio_entry(path, efr=EFR):
@@ -488,15 +524,17 @@ def check(dist=DIST, sketch=SKETCH):
             emb = embedded_radio(sketch)
             if not emb or emb != (info['version'], info['sha256']):
                 bad.append('esp32/ZigmonGateway/efr32_fw.h does not embed %s (run tools/build-efr32.sh)' % name)
-    # (radio modes) the third-party pins: exactly those of efr32/third_party_images.json (and no such binary in dist)
+    # (radio modes) the third-party images: shipped in dist, exactly as efr32/third_party_images.json pins them (size,
+    # SHA-256, the GBL checks, the kind), and firmware.json carries exactly those pins
     try:
-        want_tp = third_party_images(efr)
+        pins = third_party_pins(efr)
     except ValueError as x:
-        want_tp = None
+        pins = None
         bad.append(str(x))
-    if want_tp is not None and list(m.get('radio_third_party') or []) != want_tp:
+    if pins is not None and list(m.get('radio_third_party') or []) != [dict(e, third_party=True) for e in pins]:
         bad.append('firmware.json\'s radio_third_party is not efr32/third_party_images.json\'s images (run tools/build-firmware.sh)')
     bad += third_party_dist_problems(dist, efr)
+    bad += third_party_notice_problems(dist)
     stale = sorted(x.name for x in dist.glob('zigmon-radio-*.gbl') if x.name not in {str(r.get('file')) for r in radios})
     if stale:
         bad.append('esp32/dist holds radio images firmware.json does not list: %s' % ', '.join(stale))

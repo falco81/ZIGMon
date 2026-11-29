@@ -20,7 +20,10 @@
 #                                               ZigmonGateway/ with exactly the sketch's files)
 #   esp32/dist/zigmon-radio-<rver>.gbl          (1.3.0) the EFR32's ZIGMon radio (tools/build-efr32.sh, efr32/dist):
 #                                               radio_builds of firmware.json, also embedded into the SLZB image
-#   esp32/dist/firmware.json                    versions, sizes, SHA-256s, what it was built with
+#   esp32/dist/firmware.json                    versions, sizes, SHA-256s, what it was built with; (radio modes) the
+#                                               third-party images of efr32/third_party_images.json as radio_third_party
+# It never touches the third-party EFR32 images shipped in esp32/dist/ (slzb06Mg26_*.gbl and their licence note: not
+# built here, see tools/pin-radio-image.py); --check refuses them unless each is exactly its pin.
 # tools/make-release.sh signs firmware.json into firmware.json.sig with the release key and
 # refuses a build that is older than the sources (tools/esp32_fw_dist.py check).
 set -euo pipefail

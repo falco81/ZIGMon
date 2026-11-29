@@ -9,8 +9,10 @@
 //                  OpenThread border router on a host
 //
 // Every mode is installed the same way (a .gbl over the Gecko bootloader, PROTOCOL.md 14.6-14.7; the bootloader is never
-// written). The images of the three Silicon Labs stacks are not ours: they come pinned (URL, size, SHA-256) in the signed
-// firmware.json's "radio_third_party", or are uploaded by hand; nothing third-party is built into the gateway firmware.
+// written). The images of the three Silicon Labs stacks are not ours (the community builder's, shipped beside firmware.json
+// in the release folder): they come pinned (size, SHA-256) in the signed firmware.json's "radio_third_party" and are fetched
+// from the same source, sent by ZIGMon (its repository), or uploaded by hand; nothing third-party is built into the gateway
+// firmware.
 #pragma once
 
 #include <stddef.h>
@@ -90,13 +92,16 @@ struct ThirdParty {
   char board[17];       // "slzb-06mg26u"
   char product[40];     // "EmberZNet NCP"
   char version[24];     // the stack's version, free form ("8.0.2.0")
-  char file[81];        // its file name (for the page)
-  char url[200];        // https:// where it is fetched from (a GitHub release asset, say)
+  char kind[16];        // what the image is: "zigbee_ncp", "zigbee_router", "openthread_rcp" ("" when not named)
+  char file[81];        // its file name: fetched from the folder of firmware.json when it has no url
+  char url[200];        // https:// where it is fetched from when not beside firmware.json ("" for the shipped ones)
   uint32_t size;
   char sha256[65];
   char source[80];      // who built it ("darkxst/silabs-firmware-builder")
   char license[80];     // "Silicon Labs MSLA (binary redistribution)"
 };
+// The kind a third-party mode's image is ("zigbee_ncp", "zigbee_router", "openthread_rcp"; "" for zigmon or unknown).
+const char* thirdPartyKind(int mode);
 // The checks of a fetched (or uploaded) image against its pin: exactly the size, the SHA-256 (sha: computed as it came),
 // for this target, a .gbl efr::gblCheck takes, of the mode's kind. nullptr or why.
 const char* checkThirdParty(const ThirdParty& t, const char* target, const char* board, const uint8_t* d, size_t n,

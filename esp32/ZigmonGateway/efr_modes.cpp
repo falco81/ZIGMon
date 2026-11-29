@@ -225,10 +225,20 @@ const char* leaveWarning(int fromMode, int toMode) {
 }
 
 // ---- third-party images ----------------------------------------------------------------------------------------------------
+const char* thirdPartyKind(int mode) {
+  switch (mode) {
+    case MODE_ZIGBEE_NCP: return "zigbee_ncp";
+    case MODE_ZIGBEE_ROUTER: return "zigbee_router";
+    case MODE_THREAD_RCP: return "openthread_rcp";
+    default: return "";
+  }
+}
+
 const char* checkThirdParty(const ThirdParty& t, const char* target, const char* board, const uint8_t* d, size_t n,
                             const uint8_t sha[32]) {
   int m = modeFromId(t.mode);
   if (m <= MODE_ZIGMON) return "the pinned image is for no third-party radio mode";
+  if (t.kind[0] && strcmp(t.kind, thirdPartyKind(m))) return "the pinned image is of another kind than its mode";
   if (!target || strcmp(t.target, target)) return "the pinned image is for another radio chip";
   if (!board || strcmp(t.board, board)) return "the pinned image is for another board";
   if (n != t.size) return "the image is not the size its pin names: refused";

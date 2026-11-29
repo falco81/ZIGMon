@@ -459,14 +459,33 @@ def hdlc_frames(data):
     return out
 
 
+def ash_random(n):
+    """ASH's data randomization: the LFSR bytes XORed into a DATA frame's payload (seed 0x42)."""
+    out, r = bytearray(), 0x42
+    for _ in range(n):
+        out.append(r)
+        r = (r >> 1) ^ 0xB8 if r & 1 else r >> 1
+    return bytes(out)
+
+
+def ash_xor(data):
+    return bytes(a ^ b for a, b in zip(data, ash_random(len(data))))
+
+
 class MockNcp:
-    """An EmberZNet NCP (Zigbee coordinator) at 115200 with software flow control: an ASH reset (CANCEL, RST) is answered
-    with RSTACK (ASH version 2, reset code 0x0B: power on); data frames are taken, acknowledged (ACK), and answered with
-    a frame of the same length (an echo of sorts) - enough for the bridge's tests. It sends XOFF when more than `window`
-    bytes are waiting for it and XON once they are taken (tick)."""
+    """An EmberZNet NCP (Zigbee coordinator) at 115200 with software flow control - the personality of the shipped image
+    slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl (EmberZNet 8.0.3): an ASH reset (CANCEL, RST) is answered with RSTACK
+    (ASH version 2, reset code 0x0B: power on); data frames are taken and acknowledged (ACK); EZSP's version command (the
+    legacy frame a host sends first: seq, 0x00, frame id 0x00, the protocol version it wants) is answered with EZSP
+    protocol 16, stack type 2 and the stack version 8.0.3.0 (0x8030); any other frame with one of the same length (an echo
+    of sorts) - enough for the bridge's tests. It sends XOFF when more than `window` bytes are waiting for it and XON once
+    they are taken (tick)."""
 
     name = 'zigbee_ncp'
     BAUD = 115200
+    SW_FLOW = True
+    EMBERZNET = '8.0.3.0'
+    EZSP_PROTOCOL = 16
 
     def __init__(self, window=None):
         self.buf = bytearray()
@@ -506,7 +525,14 @@ class MockNcp:
                 out += self.boot()
             elif ctl & 0x80 == 0:                   # DATA: ACK it, answer
                 out += ash_frame([0x80 | ((((ctl >> 4) & 7) + 1) & 7)])
-                out += ash_frame(bytes([0x00]) + bytes(raw[1:-2]))
+                ezsp = ash_xor(bytes(raw[1:-2]))
+                if len(ezsp) == 4 and ezsp[1] == 0x00 and ezsp[2] == 0x00:   # EZSP version (legacy frame)
+                    v = [int(x) for x in self.EMBERZNET.split('.')]
+                    stack = (v[0] << 12) | (v[1] << 8) | (v[2] << 4) | v[3]
+                    out += ash_frame(bytes([0x01]) + ash_xor(bytes([ezsp[0], 0x80, 0x00, self.EZSP_PROTOCOL, 0x02,
+                                                                                 stack & 0xFF, stack >> 8])))
+                else:
+                    out += ash_frame(bytes([0x00]) + bytes(raw[1:-2]))
         if self.window is not None:
             self.waiting += len(data)
             if self.waiting > self.window and not self.xoff:
@@ -528,7 +554,9 @@ class MockRcp:
 
     name = 'thread_rcp'
     BAUD = 460800
-    VERSION = 'SL-OPENTHREAD/2.4.4.0_GitHub-mock; EFR32; Jan  1 2025 00:00:00'
+    SW_FLOW = False
+    # the shipped image slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl says this (its build)
+    VERSION = 'SL-OPENTHREAD/2.5.3.0_GitHub-1fceb225b; EFR32; Jan  1 2025 00:00:00'
 
     def boot(self):
         return hdlc_frame([0x80, 0x06, 0x00, 0x70])
@@ -556,6 +584,8 @@ class MockRouter:
 
     name = 'zigbee_router'
     BAUD = 115200
+    SW_FLOW = False
+    EMBERZNET = '8.0.3.0'
 
     def boot(self):
         return b''
@@ -569,6 +599,23 @@ class MockRouter:
 
 def personality(mode):
     return {'zigbee_ncp': MockNcp, 'thread_rcp': MockRcp, 'zigbee_router': MockRouter}[mode]()
+
+
+def personality_for_image(pin):
+    """The personality the EFR32 takes once a shipped image (an entry of efr32/third_party_images.json) runs, after a
+    check that it is that image's: its mode, the UART speed and flow control its file name says (..._sw_flow_115200.gbl,
+    ..._460800.gbl), the stack version. ValueError when they disagree."""
+    import re as _re
+    p = personality(pin['mode'])
+    name = pin['file']
+    baud = int(_re.search(r'_([0-9]{5,7})\.gbl$', name).group(1))
+    if baud != p.BAUD or ('_sw_flow_' in name) != p.SW_FLOW:
+        raise ValueError('%s: %d baud%s, the %s personality is %d%s' % (name, baud, ' with software flow control' if '_sw_flow_' in name else '',
+                                                                      pin['mode'], p.BAUD, ' with software flow control' if p.SW_FLOW else ''))
+    have = getattr(p, 'EMBERZNET', None) or p.VERSION.split('/')[1].split('_')[0]
+    if have != pin['version']:
+        raise ValueError('%s is %s %s, the personality says %s' % (name, pin['product'], pin['version'], have))
+    return p
 
 
 def modes_selftest(binary):
@@ -590,6 +637,33 @@ def modes_selftest(binary):
     flow = MockNcp(window=100)
     check(flow.feed(ash_frame([0x00, 0x42] + [0x55] * 120)).endswith(b'\x13') and flow.tick(10) == b'\x11',
           'the NCP with a small window says XOFF, then XON')
+    # (shipped) the personalities are those of the images the release ships (efr32/third_party_images.json)
+    import json as _json
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'efr32', 'third_party_images.json')) as fh:
+        pins = _json.load(fh)['images']
+    for pin in pins:
+        try:
+            per = personality_for_image(pin)
+            check(True, '%s: %s %s at %d%s' % (pin['file'], pin['product'], pin['version'], per.BAUD,
+                                               ', software flow control' if per.SW_FLOW else ''))
+        except ValueError as x:
+            check(False, str(x))
+    ver = ash_xor(bytes([0x00, 0x00, 0x00, 0x0D]))       # EZSP version, the legacy frame (seq 0, wants 13)
+    body = ash_frame(bytes([0x00]) + ver)
+    got = [f for f in MockNcp().feed(body).split(b'\x7e') if f]
+    dec = None
+    for f in got:
+        raw, esc = bytearray(), False
+        for c in f:
+            if c == 0x7D:
+                esc = True
+                continue
+            raw.append(c ^ 0x20 if esc else c)
+            esc = False
+        if raw and raw[0] & 0x80 == 0:
+            dec = ash_xor(bytes(raw[1:-2]))
+    check(dec is not None and dec[3] == MockNcp.EZSP_PROTOCOL and dec[4] == 2 and dec[5:7] == bytes([0x30, 0x80]),
+          'the NCP answers EZSP version: protocol 16, EmberZNet 8.0.3.0 (%r)' % (dec,))
     print('mockefr32: the NCP, RCP and router personalities against the gateway\'s detection (%s --classify)' % os.path.basename(binary))
     p = subprocess.Popen([binary, '--classify'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     spinel_req = ash_rst = None
@@ -610,8 +684,8 @@ def modes_selftest(binary):
     r = ask(MockNcp().feed(ash_rst))
     check(r['fw'] == 'ezsp' and r['ash_reset'] == '11', 'an NCP is detected (EZSP/ASH, reset code 0x0B): %r' % r)
     r = ask(MockRcp().boot() + MockRcp().feed(spinel_req))
-    check(r['fw'] == 'spinel' and r['spinel'] == '1' and r['version'] == MockRcp.VERSION,
-          'an RCP is detected, its version read: %r' % r)
+    check(r['fw'] == 'spinel' and r['spinel'] == '1' and MockRcp.VERSION.startswith(r['version']) and '2.5.3.0' in r['version'],
+          'an RCP is detected, its version read (OpenThread 2.5.3.0; the gateway keeps 63 characters): %r' % r)
     r = ask(MockRouter().feed(b'\r\n'))
     check(r['cli'] == '1' and r['fw'] == 'other', 'a router answers with its console: %r' % r)
     r = ask(GeckoBootloader().feed(b'\r\n'))

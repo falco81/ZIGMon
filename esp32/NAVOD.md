@@ -1682,14 +1682,39 @@ Zigbee** (její klíče jsou ve flash NCP: nejdřív zálohujte koordinátor v Z
 řady). Obrazy:
 
 - **ZIGMon radio**: je vestavěný.
-- **EmberZNet NCP / router, OpenThread RCP**: stacky Silicon Labs, které **ZIGMon nesestavuje** a v tomto repozitáři nejsou.
-  Vydání může pro každý režim „připíchnout“ obraz v podepsaném `firmware.json` (URL, velikost, SHA-256; efr32/README.md);
-  se zapnutými *Updates from GitHub* si ho brána stáhne a nainstaluje jen tehdy, je-li to přesně ten soubor. Bez takového
-  záznamu (zatím žádný není, viz efr32/README.md) **nahrajte .gbl sami**: firmware koordinátoru od SMLIGHT pro SLZB-06Mg26
-  (smlight.tech) nebo komunitní build darkxst/silabs-firmware-builder pro `slzb06Mg26` (Zigbee NCP: 115200 se softwarovým
-  řízením toku; router: 115200; OpenThread RCP: 460800). Kontroluje se druh obrazu (aplikace Zigbee pro režimy Zigbee,
-  Thread pro RCP).
+- **EmberZNet NCP / router, OpenThread RCP**: stacky Silicon Labs, které **ZIGMon nesestavuje**. Vydání s sebou nese
+  komunitní buildy darkxst/silabs-firmware-builder (větev SiSDK, Simplicity SDK 2024.6.3) pro SLZB-06Mg26 v `esp32/dist/`,
+  beze změny, s velikostí a SHA-256 v podepsaném `firmware.json` (efr32/README.md, „Radio modes“; licence v
+  `esp32/dist/efr32-third-party-NOTICE.txt`):
+
+  | Režim | Obraz | UART |
+  |---|---|---|
+  | Koordinátor Zigbee | `slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl` (EmberZNet 8.0.3 NCP) | 115200, XON/XOFF |
+  | Router Zigbee | `slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl` (EmberZNet 8.0.3) | 115200 |
+  | Thread RCP | `slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl` (OpenThread 2.5.3.0) | 460800, bez řízení toku |
+
+  Odkud ho přepnutí vezme: **Pinned in the signed release** – se zapnutými *Updates from GitHub* si ho brána stáhne ze
+  svého zdroje na GitHubu (vedle `firmware.json`) a nainstaluje jen tehdy, je-li to přesně ten soubor a druh obrazu sedí na
+  režim; nebo ze ZIGMonu **From ZIGMon's repository** – *Get latest from GitHub* na kartě Firmware v ZIGMonu je stáhne
+  také (jako rádiové obrazy jen pro SLZB-06Mg26U) a ZIGMon pošle obraz daného režimu bráně (ta pak internet nepotřebuje).
+  Jiný `.gbl` (firmware koordinátoru od SMLIGHT pro SLZB-06Mg26 ze smlight.tech, jiný build) se **nahraje** na stránce;
+  i u něj se kontroluje druh (aplikace Zigbee pro režimy Zigbee, Thread pro RCP).
 - *Already installed* bráně jen řekne režim (nic se nezapisuje), např. po nahrání nástroji SMLIGHT.
+
+**Krok za krokem: SLZB jako koordinátor pro Zigbee2MQTT.** (1) Má-li Zigbee2MQTT síť na jiném adaptéru, zazálohujte ho;
+(2) na kartě brány v ZIGMonu (nebo na stránce EFR32 radio) *Switch mode…* → *Zigbee coordinator*, obraz *From ZIGMon's
+repository* (nebo *Pinned in the signed release*), napište REPLACE; (3) počkejte na *runs* – NCP odpověděl ASH na 115200
+se softwarovým řízením toku; když do 6 s neodpoví, vrátí se ZIGMon radio a *Last switch* to řekne; (4) zadejte počítač se
+Zigbee2MQTT do *Bridge: allowed clients* (nebo *Allow ZIGMon's host*, běží-li vedle ZIGMonu); (5) v `configuration.yaml`
+Zigbee2MQTT: `serial: {port: tcp://<brána>:6638, adapter: ember}` (karta ukáže řádky se správnou adresou a tlačítkem pro
+kopírování). **Thread RCP** stejně (*Thread RCP*, pak dva řádky pro border router z karty; RCP musí odpovědět Spinel na
+460800). **Router**: *Zigbee router*, pak ve své síti Zigbee povolte připojení; karta ukáže *assumed* (router po UARTu nic
+neříká), pokud neodpoví jeho konzole.
+
+**Poznámky.** Tyto komunitní buildy **ZIGMon na této desce netestoval** (nastavení pro desku pocházejí z manifestů
+builderu pro SLZB-06Mg26: USART0 na PA05/PA06, krystal 39 MHz). Přepnutí nikdy nepřepisuje **bootloader Gecko** v EFR32,
+takže se vždy můžete vrátit: *Switch mode…* → *ZIGMon radio* (vestavěný), nebo k firmwaru od SMLIGHT (nahraný, nebo
+flasherem SMLIGHT).
 
 CLI: `efr32radio mode`, `efr32radio mode zigmon REPLACE`, `efr32radio mode zigbee_ncp REPLACE` (připíchnutý obraz),
 `efr32radio reset`. Podrobnosti a API pro ZIGMon jsou v PROTOCOL.md 14.8.
@@ -1697,6 +1722,8 @@ CLI: `efr32radio mode`, `efr32radio mode zigmon REPLACE`, `efr32radio mode zigbe
 V ZIGMonu (Nastavení → Zařízení → Brány ESP32) karta brány ukazuje režim rádia, u koordinátoru a RCP adresu mostu
 s tlačítkem pro kopírování, nastavení pro Zigbee2MQTT, klienta a čítače; režim přepne správce z karty nebo z Konfigurace
 (EFR32 radio) po napsání REPLACE. *Allow ZIGMon's host* přidá do povolených klientů adresu, ze které ZIGMon bránu vidí.
+Obrazy režimů z repozitáře ZIGMonu (karta Firmware → *Radio mode images*) se nabízejí jen bránám SLZB-06Mg26U s firmwarem,
+který je od ZIGMonu přijme; jsou i v plné záloze (`esp_firmware`).
 
 **Co je potřeba ověřit na desce:** obrazy NCP/RCP/routeru na tomto sticku, Zigbee2MQTT přes most pod zátěží (nativní testy
 protlačí pumpou 300 KB se zasekávajícím se klientem bez ztráty; skutečný UART a lwIP se tu netestují) a výzvu konzole routeru.

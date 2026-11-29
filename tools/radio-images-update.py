@@ -423,7 +423,7 @@ def apply_update(chosen, root=ROOT):
             e['variant'] = c['variant']
         e.update({'target': dist.RADIO_TARGET, 'board': dist.RADIO_BOARD, 'product': product, 'version': c['version'],
                   'file': c['name'], 'url': DIST_URL + c['name'], 'size': c['size'], 'sha256': c['sha256'],
-                  'source': BUILDER, 'license': PIN.LICENSE})
+                  'source': BUILDER, 'license': PIN.LICENSES.get(c['mode'], PIN.LICENSE)})
         why = dist.third_party_problem(e)
         if why:
             raise ValueError('%s: %s' % (c['name'], why))

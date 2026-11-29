@@ -96,6 +96,7 @@ static void hello(https::Response& r) {
     d["radio_fw"] = true;
     d["radio_target"] = radiofw::TARGET;
     d["radio_modes"] = true;        // (radio modes) PROTOCOL.md 14.8: /zigmon/v1/radio-mode*
+    d["radio_mode_images"] = true;  // (radio modes) a mode's image sent by ZIGMon: /radio-firmware/begin {"mode"}
   }
 #endif              // (1.0.3) 10.4.17: POST/GET /nettest
   d["board"] = board::key();        // (Ethernet) additive: "generic" | "slzb-06mg26u"

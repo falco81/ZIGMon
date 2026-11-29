@@ -1975,8 +1975,11 @@ MOST_FULL = 4 * 1024 ** 3
 ZIGBEE_MOST = 60
 ZIGBEE_RE = re.compile(r'^zigbee2mqtt-[0-9-]+\.zip$')
 ESP_FW_SUB = 'esp-firmware'
-# the gateway images (.bin) and (5.62) the second radio's ZIGMon radio images (.gbl, zgr-<target>-<ver>-<sha>.gbl)
-ESP_FW_RE = re.compile(r'^(zgw-[a-z0-9]+-[0-9.]+-[0-9a-f]{12}\.bin|zgr-[a-z0-9]+-[0-9.]+-[0-9a-f]{12}\.gbl)$')
+# the gateway images (.bin) and (5.62) the second radio's ZIGMon radio images (.gbl, zgr-<target>-<ver>-<sha>.gbl) and
+# (esp32 PROTOCOL.md 14.8) its radio modes' third-party images (zgr-<target>-<mode>-<ver>-<sha>.gbl)
+ESP_FW_RE = re.compile(r'^(zgw-[a-z0-9]+-[0-9.]+-[0-9a-f]{12}\.bin|zgr-[a-z0-9]+-[0-9.]+-[0-9a-f]{12}\.gbl|'
+                       r'zgr-[a-z0-9]+-(?:zigbee_ncp|zigbee_router|thread_rcp)-[0-9.]+-[0-9a-f]{12}\.gbl)$')
+ESP_FW_MODE_RE = re.compile(r'^zgr-[a-z0-9]+-(?:zigbee_ncp|zigbee_router|thread_rcp)-')
 ESP_FW_MOST = 4 * 1024 * 1024        # the daemon's own ESP_FW_MOST: a gateway firmware is at most that
 ESP_FW_COUNT = 100
 # the files of zigmon's own folder that are neither the database, nor a copy of it, nor work
@@ -2217,11 +2220,14 @@ def state_fd(sub, make_owner=None, mode=0o700):
 def esp_fw_ok(data, name=''):
     """What root checks of a firmware file it puts back - the daemon's own first checks
     (esp_fw_inspect): the ESP app-image magic, a ZGWFW1 marker, at most 4 MB. (5.62) A radio image (.gbl): the GBL
-    header and ZIGMon radio in it, at most 1 MB. The daemon sends one to a gateway only when its SHA-256 is the one
-    its repository row says."""
+    header and ZIGMon radio in it, at most 1 MB; (14.8) a radio mode's third-party image (its name says the mode) the
+    GBL header and no ZIGMon radio. The daemon sends one to a gateway only when its SHA-256 is the one its repository
+    row says."""
     if not data:
         return False
     if str(name).endswith('.gbl'):
+        if ESP_FW_MODE_RE.match(os.path.basename(str(name))):    # a radio mode's third-party image: not ZIGMon radio
+            return len(data) <= 1024 * 1024 and data[:4] == b'\xeb\x17\xa6\x03' and b'ZIGMon radio' not in data
         return len(data) <= 1024 * 1024 and data[:4] == b'\xeb\x17\xa6\x03' and b'ZIGMon radio' in data
     return len(data) <= ESP_FW_MOST and data[0] == 0xE9 and b'ZGWFW1|' in data
 
