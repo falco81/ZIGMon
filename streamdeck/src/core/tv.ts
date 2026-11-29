@@ -78,7 +78,7 @@ export const TV_KEYS: readonly TvKey[] = [
   { code: "KEY_PICTURE_SIZE", name: "Picture size", short: "Size", icon: "grid", group: "picture" },
   { code: "KEY_SLEEP", name: "Sleep timer", short: "Sleep", icon: "moon", group: "picture" },
   // (1.3.3) an Apple TV's own, and an LG's: ZIGMon names them in the same KEY_ way
-  { code: "KEY_PLAYPAUSE", name: "Play / Pause", short: "Play/Pause", icon: "play", group: "media" },
+  { code: "KEY_PLAYPAUSE", name: "Play / Pause", short: "Play ‖", icon: "play", group: "media" },
   { code: "KEY_SKIP_BACK", name: "Skip back 10 s", short: "−10 s", icon: "rewind", group: "media" },
   { code: "KEY_SKIP_FWD", name: "Skip forward 10 s", short: "+10 s", icon: "forward", group: "media" },
   { code: "KEY_PREV", name: "Previous", short: "Prev", icon: "rewind", group: "media" },

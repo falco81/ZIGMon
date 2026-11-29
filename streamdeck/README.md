@@ -85,10 +85,16 @@ deck to control are shown with a lock, and a live preview shows the key.
 | **Room** *(1.3)* | Temperature, humidity, what is on, its heating. | Turn = through its items, push = switch the one shown. |
 | **SMS** *(1.3)* | Show the latest / write a new one in the desktop app, or the SMS status with mute (held). | Push = the same. |
 | **Computed** *(1.3)* | A value ZIGMon computes over the house - total power, lights on, the coldest room... - shown as a Reading; picked with a What / How / Where builder or one of the Popular ones. | Strip: as a Reading's. |
-| **TV Power** *(1.3.2)* | A Samsung TV's power (Wake-on-LAN on, the power key off); On, Standby or Off and the app in front on the key. Needs a ZIGMon with TVs and the `tv` permission. | Push: power. |
-| **TV Key** *(1.3.2)* | One key of the TV's remote, picked from a searchable list with names and icons; the volume, the channel and the arrows repeat while held. | Push: the key. |
-| **TV App** *(1.3.2)* | Starts one of the TV's apps (its favourites first); lit while the app is on screen. | Push: start it. |
-| **TV Remote** *(1.3.2)* | On keys, a place of a d-pad (five keys in a cross make one); on a dial the TV's remote. | Turn: volume · push: mute / OK / Home / Play · touch: power. |
+| **TV Power** *(1.3.2)* | A TV's power - a Samsung's or an LG's (Wake-on-LAN on, the power key off), an Apple TV's (wake / sleep, 1.3.3); On, Standby (an Apple TV: Asleep) or Off and the app in front on the key. Needs a ZIGMon with TVs and the `tv` permission. | Push: power. |
+| **TV Key** *(1.3.2)* | One key of the TV's remote, picked from a searchable list with names and icons - **the keys that TV has** (1.3.3: an Apple TV's Select, Menu, the app switcher, Play / Pause, skip 10 s; an LG's Inputs, Recent); the volume, the channel and the arrows repeat while held. | Push: the key. |
+| **TV App** *(1.3.2)* | Starts one of the TV's apps (its favourites first; an Apple TV's by bundle id); lit while the app is on screen. | Push: start it. |
+| **TV Remote** *(1.3.2)* | On keys, a place of a d-pad (five keys in a cross make one; the places the TV has); on a dial the TV's remote. | Turn: volume · push: mute / OK (Select) / Home / Play / Play-Pause (1.3.3; an Apple TV, which has no mute: Play / Pause unless chosen) · touch: power. |
+
+**1.3.3 - Apple TV and LG.** ZIGMon 5.61 adds Apple TVs (tvOS 15+, paired with a PIN) and LG
+TVs (webOS) beside the Samsungs. The four TV actions take each TV's own keys from ZIGMon (the
+catalogue item's `tv.brand` and `tv.keys`): the key list, the pad's places and the dial's pushes
+show only what the TV has, named its way (an Apple TV's OK is *Select*, Back is *Menu*). Every
+look, colour and size option is kept. An older ZIGMon (no brand, no keys) is a Samsung, as before.
 
 Turning a dial moves the value on the strip at once; the clicks are gathered and sent to
 ZIGMon as one change (ZIGMon keeps it within the item's range and step).

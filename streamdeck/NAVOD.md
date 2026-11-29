@@ -388,8 +388,31 @@ televize vidět, ale stisk nic neudělá. V každé akci se nahoře vybere telev
 
 Všechny čtyři umí všechny vzhledy, barvy (On i Off), velikosti textů a prvků i potvrzení
 podržením jako ostatní akce. Vypnutá televize: klávesy a aplikace ZIGMon odmítne („TV is off“),
-TV Power ji probudí. Starší ZIGMon bez televizí: tlačítko napíše **Needs ZIGMon - with Samsung
-TVs**.
+TV Power ji probudí. Starší ZIGMon bez televizí: tlačítko napíše **Needs ZIGMon - with TVs**.
+
+### Apple TV a LG (1.3.3, ZIGMon 5.61)
+
+ZIGMon 5.61 umí kromě Samsungů také **Apple TV** (tvOS 15 a novější; párování **PINem**, který
+Apple TV ukáže na obrazovce - v ZIGMonu se zadá do čtyř políček) a televize **LG** s webOS
+(párování potvrzením **Accept** na televizi). Stejné čtyři akce fungují pro všechny tři značky
+a samy se přizpůsobí televizi, kterou vyberete:
+
+- **TV Key** nabízí jen klávesy, které daná televize má, a pojmenuje je po svém. Apple TV:
+  šipky, **Select** (místo OK), **Menu** (zpět), **Home** (tlačítko TV), **přepínač aplikací**
+  (Home dvakrát), **Play / Pause**, přeskočit o 10 s vzad a vpřed, předchozí / další, hlasitost
+  (ovládá televizi přes HDMI-CEC), kanály, Guide, spořič obrazovky. Čísla, barevná tlačítka ani
+  ztlumení Apple TV nemá. LG: vše jako Samsung, Source se jmenuje **Inputs**, navíc *Recent apps*.
+- **TV Remote** na otočném ovladači: stisk lze nastavit i na **Play / Pause**. Apple TV nemá
+  ztlumení - pokud je vybráno *Mute*, stisk pošle Play / Pause. Dotyk pásku Apple TV probudí nebo
+  uspí. Na tlačítkách se nabízejí jen místa, která televize má.
+- **TV Power** u Apple TV ukazuje **On** nebo **Asleep** (spí) a stisk ji probudí nebo uspí;
+  Wake-on-LAN se u Apple TV nepoužívá, probouzí se po síti.
+- **TV App** u Apple TV spouští aplikaci podle bundle id (`com.netflix.Netflix`); seznam načte
+  ZIGMon z Apple TV.
+
+Psaní textu na Apple TV ZIGMon neumí (tvOS bere text jen z klávesnice aplikace Ovladač) a název
+toho, co se právě přehrává, Apple TV po tomto protokolu neříká - na tlačítku je aplikace, kterou
+spustil ZIGMon. Starší ZIGMon (bez značky a seznamu kláves) se bere jako Samsung, jako dřív.
 
 ### Co tlačítka říkají
 
