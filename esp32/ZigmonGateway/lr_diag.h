@@ -133,7 +133,7 @@ uint8_t bleAdvAt(uint8_t ch);
 // "Found" (SPI answers) proves CSN, SCK, MOSI and MISO only; CE is never touched by it. So the test also
 // sends one packet (CE pulsed: TX_DS proves CE, the PLL and the transmitter) and listens on the gateway's
 // own Wi-Fi channel (RPD hits, and the promiscuous trick's noise "packets" a working receiver always
-// demodulates). R is RF24-like as above, plus wreg(reg, value), startFastWrite(buf, len, multicast, startTx),
+// demodulates). R is RF24-like as above, plus clearStatus() (RX_DR, TX_DS, MAX_RT), startFastWrite(buf, len, multicast, startTx),
 // flush_tx(), available(), read(buf, len) and breathe() (let the other tasks run: the test takes ~1.5 s).
 static const uint8_t ST_RX_DR = 0x40, ST_TX_DS = 0x20, ST_MAX_RT = 0x10;
 static const uint8_t FIFO_TX_FULL = 0x20, FIFO_TX_EMPTY = 0x10, FIFO_RX_EMPTY = 0x01;
@@ -166,7 +166,7 @@ template <class R> void txTest(R& rf, uint8_t ch, TxTest* t) {
   rf.setPayloadSize(32);
   rf.openWritingPipe(addr);
   rf.flush_tx();
-  rf.wreg(R_STATUS, (uint8_t)(ST_RX_DR | ST_TX_DS | ST_MAX_RT));
+  rf.clearStatus();   // RX_DR, TX_DS, MAX_RT
   // into the TX FIFO, CE still low; W_TX_PAYLOAD (not the NOACK command: that needs EN_DYN_ACK, else the
   // chip drops the payload) - auto-ack is off on pipe 0, so TX_DS comes as soon as it is sent
   rf.startFastWrite(pl, 32, false, false);
@@ -191,7 +191,7 @@ template <class R> void txTest(R& rf, uint8_t ch, TxTest* t) {
   t->fifo = rf.reg(R_FIFO_STATUS);
   if (t->res != TX_CE_HIGH) t->res = (st & ST_TX_DS) ? TX_OK : !(t->fifo & FIFO_TX_EMPTY) ? TX_NO_CE : TX_LOST;
   rf.flush_tx();
-  rf.wreg(R_STATUS, (uint8_t)(ST_RX_DR | ST_TX_DS | ST_MAX_RT));
+  rf.clearStatus();   // RX_DR, TX_DS, MAX_RT
 }
 
 // Promiscuous noise "packets" on ch in dwellUs (the chip already listening, applyListen with V_AA):

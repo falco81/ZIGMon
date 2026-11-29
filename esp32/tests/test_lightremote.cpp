@@ -661,7 +661,7 @@ struct FakeRF24 {
     t += us;
     if (txDoneAt && t >= txDoneAt) { txFifo--; sent++; r[dg::R_STATUS] |= dg::ST_TX_DS; txDoneAt = 0; ceHighTx = 0; }
   }
-  void wreg(uint8_t x, uint8_t v) { w(x, v); }
+  void clearStatus() { w(dg::R_STATUS, 0x70); }
   void openWritingPipe(const uint8_t* a) { memcpy(p0, a, addrWidth); }
   void startFastWrite(const void*, uint8_t, bool, bool startTx = true) { if (txFifo < 3) txFifo++; if (startTx) ceWrite(true); }
   uint8_t flush_tx() { txFifo = 0; txDoneAt = 0; return r[dg::R_STATUS]; }

@@ -32,7 +32,7 @@ class RF24Diag : public RF24 {
     if (cePin >= 0) digitalWrite((uint8_t)cePin, on ? HIGH : LOW);
   }
   void waitUs(uint32_t us) { delayMicroseconds(us); }
-  void wreg(uint8_t r, uint8_t v) { write_register(r, v); }
+  void clearStatus() { bool a, b, c; whatHappened(a, b, c); }   // write_register is private in RF24 1.4.11
   void breathe() { delay(1); }   // "Test radio" takes ~1.5 s on the loop task: the other tasks run meanwhile
 };
 #endif
