@@ -13,6 +13,9 @@
 #include "mod_blehid.h"
 
 #include <NimBLEDevice.h>
+#if __has_include(<NimBLEHIDDevice.h>)
+#  include <NimBLEHIDDevice.h>   // 2.x: not included by NimBLEDevice.h
+#endif
 #include "core_nimble.h"
 
 #include <Preferences.h>
