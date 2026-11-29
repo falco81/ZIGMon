@@ -396,6 +396,33 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 .learn-list .item .s.vals { color: var(--text); opacity: .9; }
 .learn-list .item.dimmed { opacity: .62; }
 .learn-list .item > :last-child { flex: none; }
+/* (1.1.1) Find nearby / Find sensors: what each device is */
+.learn-filter { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 13.5px; color: var(--dim); cursor: pointer; }
+.learn-list .bt-row { align-items: flex-start; gap: 12px; padding: 12px 14px; }
+.bt-ic { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; flex: none; margin-top: 1px;
+  background: rgba(139, 148, 163, .14); color: var(--dim); }
+.bt-ic svg { width: 18px; height: 18px; }
+.bt-ic:is(.c-phone, .c-computer, .c-watch, .c-tv) { background: rgba(88, 166, 255, .14); color: var(--info); }
+.bt-ic:is(.c-audio, .c-keyboard, .c-mouse, .c-input) { background: rgba(163, 113, 247, .16); color: #b392f0; }
+.bt-ic:is(.c-tag, .c-beacon) { background: rgba(63, 185, 80, .14); color: var(--ok); }
+.bt-ic:is(.c-sensor, .c-light, .c-appliance) { background: rgba(210, 153, 34, .14); color: var(--warn); }
+.bt-ic.c-health { background: rgba(248, 81, 73, .13); color: #ff8a83; }
+.bt-main { flex: 1 1 auto; min-width: 0; }
+.bt-main .t { overflow-wrap: anywhere; }
+.bt-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex: none; }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.chip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 6px; font-size: 12px; white-space: nowrap;
+  background: var(--panel2); border: 1px solid var(--line); color: #c3cad6; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.chip.warn { color: var(--warn); border-color: rgba(210, 153, 34, .35); background: rgba(210, 153, 34, .08); }
+.chip.ok { color: var(--ok); border-color: rgba(63, 185, 80, .3); background: rgba(63, 185, 80, .07); }
+.learn-list .item.bt-row .s.vals { margin-top: 6px; }
+.learn-list .item.rot, .learn-list .item.anon { opacity: .55; }
+.learn-list .item.rot:hover, .learn-list .item.anon:hover { opacity: 1; }
+@media (max-width: 600px) {
+  .learn-list .bt-row { flex-wrap: wrap; row-gap: 8px; }
+  .learn-list .item.bt-row > .bt-main { flex: 1 1 0; }
+  .learn-list .bt-row .bt-side { order: 3; width: 100%; flex-direction: row; align-items: center; justify-content: flex-end; gap: 12px; }
+}
 .ent-meta { display: flex; gap: 14px; flex-wrap: wrap; color: var(--dim); font-size: 13px; align-items: center; }
 .ent-meta > span { display: inline-flex; align-items: center; gap: 6px; }
 .ent-ctl { display: flex; flex-direction: column; gap: 10px; }

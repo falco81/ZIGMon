@@ -10,6 +10,12 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+// (1.1.1) the core pulls in newlib's <limits.h>, whose NAME_MAX is a macro: a constant of that
+// name in the sketch breaks the real build, so the stubs define it too
+#include <limits.h>
+#ifndef NAME_MAX
+#define NAME_MAX 255
+#endif
 
 #include <string>
 #include <vector>

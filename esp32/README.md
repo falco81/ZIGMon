@@ -522,7 +522,17 @@ Who is home, by things that broadcast over BLE. Each **tag** is an entity `blepr
 
 - **Tags, beacons, bands:** anything with a **fixed** address - a key-finder tag, a fitness band,
   an iBeacon. *Find nearby* lists what is around, strongest first; hold the tag next to the
-  gateway to see which one it is, then *Add*.
+  gateway to see which one it is, then *Add*. (1.1.1) It scans actively for its 20 s (each device
+  is asked for its scan response, where most names are; the presence tracking itself stays
+  passive) and says what each device is: its name, the maker (from the Bluetooth SIG company id or
+  service UUID), what it was recognised as (iBeacon, Eddystone, AirPods / Beats, AirTag / Find My,
+  an Apple device's nearby info or Handoff, a Windows PC or Swift Pair accessory, Google Fast Pair,
+  Samsung SmartTag, Tile, Chipolo, the Exposure Notification of a phone, and every sensor format
+  *Find sensors* reads, with its values), the Appearance and services, the TX power and the
+  address type with an icon per category. A **rotating** (resolvable private) address - phones,
+  watches, earbuds - is listed dimmed: as a tag it would be gone in 15 minutes, so *Add* warns
+  first; *Hide unnamed and rotating* leaves them out. *Add* takes the name shown as the tag's
+  name. *Find sensors* shows the same for the sensors it reads.
 - **Phones:** a phone's own Bluetooth address is random and changes every few minutes, so a phone
   is followed through an **iBeacon app** on it (e.g. "Beacon Simulator" on Android; on iPhones
   the app must stay running in the foreground for most apps, which makes tags the steadier
@@ -884,13 +894,18 @@ python3 esp32/tests/webmock.py 8099   # the web UI against fake data at http://1
 python3 esp32/tests/webmock.py 8099 ble   # (1.1.0) BLE sensors and presence on ("ble-empty": on, nothing added)
 python3 test/mockesp.py 20361 --fw110  # (1.1.0) ZIGMon's fake gateway with the module switch and the BLE modules
 python3 test/review5601_esp32_storage.py   # (1.1.1) the System page's Storage card (Playwright, webmock)
+python3 test/review5601_esp32_blenames.py  # (1.1.1) Find nearby / Find sensors: what each device is
 ```
 
 (1.1.0) `tests/test_ble.cpp` checks the BLE sensor formats against advertisement byte vectors
 (ATC1441, PVVX, MiBeacon, Mi Flora, SwitchBot, Govee, BTHome v2, encrypted and truncated frames,
 random bytes) and the presence logic (iBeacon, matching, the smoothed RSSI, threshold, hysteresis,
 the away timer across a millis() wrap); the unit tests also cover the Yeelock job's steps, its
-timing text, the kept address and connection window.
+timing text, the kept address and connection window. (1.1.1) `tests/test_bleident.cpp` checks what a device
+is said to be against vectors built from the public formats (names from the advertisement and the
+scan response, UTF-8 and the 32-byte cap, iBeacon, Eddystone UID/URL/TLM/EID, Apple Continuity,
+Swift Pair and CDP, Fast Pair, SmartTag, Tile, Chipolo, Exposure Notification, the sensor formats,
+Appearance, services, the company table, the address types, malformed and random packets).
 
 `run.sh` builds and runs the unit tests of the portable parts (request signing and
 verification, the pairing proof and gate, PBKDF2, Yeelock packets and notification decoding,
@@ -939,7 +954,8 @@ the JSON sections, `nettest` the network tests, `worker` the network worker, `me
 registry, `ed25519` signature verification, `ghlogic` and `ghupdate` the updates from GitHub), `api_*` the request handlers
 (1.0.3: `api_fw` the updates, `api_config` the remote configuration), `mod_*` the modules,
 `yeelock_*` the Yeelock protocol, `led_*` the Status LED's logic and its write layer, `irrf_*`
-(1.1.0) the IR and 433 MHz modules' portable logic (code storage, climate, matching, settings), `web/` the
+(1.1.0) the IR and 433 MHz modules' portable logic (code storage, climate, matching, settings), (1.1.1)
+`ble_ident` what a BLE device is (`ble_identjson.h` its JSON), `web/` the
 web UI.
 
 ## 14a. The released build (`esp32/dist/`)

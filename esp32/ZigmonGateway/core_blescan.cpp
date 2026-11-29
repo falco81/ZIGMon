@@ -31,10 +31,12 @@ struct Sub {
 Sub g_subs[MAX_LISTENERS];
 volatile uint8_t g_nSubs = 0;
 volatile uint32_t g_learnUntil = 0;   // millis(); 0 = no learn scan
+volatile bool g_learnActive = false;  // (1.1.1) the learn scan asks for scan responses
 
 // The BLE task's own
 QueueHandle_t g_q = nullptr;          // made the first time the scan is wanted, then kept
 bool g_scanning = false;
+bool g_activeNow = false;             // the running scan is active
 bool g_haveCycle = false;
 uint32_t g_cycleStart = 0;
 uint16_t g_win = 0, g_per = 0;
@@ -50,7 +52,7 @@ void onAdv(const uint8_t* data, size_t len, uint64_t addr, uint8_t type, int rss
   a.addrType = type;
   a.rssi = (int8_t)(rssi < -127 ? -127 : rssi > 127 ? 127 : rssi);
   a.len = (uint8_t)(len > bleadv::ADV_MAX ? bleadv::ADV_MAX : len);
-  if (data && a.len) memcpy(a.data, data, a.len);
+  if (data && a.len) memcpy(a.data, data, a.len);   // (1.1.1) with a scan response appended when active
   if (xQueueSend(g_q, &a, 0) != pdTRUE) g_dropped = g_dropped + 1;
 }
 
@@ -71,11 +73,14 @@ void stopScan() {
   g_scanning = false;
 }
 
-void startScan(uint32_t ms) {
+void startScan(uint32_t ms, bool active) {
   ble::ensureUp();
   NimBLEScan* s = NimBLEDevice::getScan();
   nb::setSink(s, &g_sink);
-  s->setActiveScan(false);           // passive: no scan requests, no extra battery for the sensors
+  // passive: no scan requests, no extra battery for the sensors; active only for a learn scan
+  // that wants the names (NimBLE then hands the advertisement and its scan response as one)
+  s->setActiveScan(active);
+  g_activeNow = active;
   s->setInterval(SCAN_INTERVAL_MS);
   s->setWindow(SCAN_WINDOW_MS);
   s->setDuplicateFilter(false);      // every packet: the sensors repeat the same address
@@ -128,8 +133,9 @@ void unsubscribe(Listener* l) {
   ble::wake();
 }
 
-void learn(uint16_t seconds) {
+void learn(uint16_t seconds, bool active) {
   if (seconds > 120) seconds = 120;
+  g_learnActive = active;
   uint32_t u = (uint32_t)millis() + seconds * 1000u;
   g_learnUntil = u ? u : 1;
   ble::begin();
@@ -144,6 +150,7 @@ uint32_t learnLeftS() {
 Stats stats() {
   Stats s;
   s.scanning = g_scanning;
+  s.active = g_scanning && g_activeNow;
   s.wanted = g_nSubs > 0 || learning((uint32_t)millis());
   s.windowS = g_win;
   s.periodS = g_per;
@@ -169,7 +176,8 @@ void beforeJob() {
 void tick() {
   uint32_t now = (uint32_t)millis();
   bool learn = learning(now);
-  if (!learn && g_learnUntil) g_learnUntil = 0;
+  if (!learn && g_learnUntil) { g_learnUntil = 0; g_learnActive = false; }
+  const bool active = learn && g_learnActive;
   // the duty: the longest window and the shortest period any listener asked for
   uint16_t win = 0, per = 0;
   size_t n;
@@ -201,11 +209,16 @@ void tick() {
     if (n) LOGI("blescan", "passive scan: %s", continuous ? "all the time" : "duty-cycled");
   }
   if (g_scanning && !NimBLEDevice::getScan()->isScanning()) g_scanning = false;   // a timed scan ended
+  if (g_scanning && g_activeNow != active) {     // a learn scan began or ended: the other kind of scan
+    stopScan();
+    g_haveCycle = false;                         // start the next one now
+    LOGI("blescan", "%s scan", active ? "active (learn)" : "passive");
+  }
   if (!g_scanning) {
     if (continuous || !g_haveCycle || now - g_cycleStart >= (uint32_t)per * 1000u) {
       g_cycleStart = now;
       g_haveCycle = true;
-      startScan(continuous ? 0 : (uint32_t)win * 1000u);
+      startScan(continuous ? 0 : (uint32_t)win * 1000u, active);
     }
   } else if (!continuous && now - g_cycleStart >= (uint32_t)win * 1000u) {
     stopScan();

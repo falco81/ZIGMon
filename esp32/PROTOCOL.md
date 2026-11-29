@@ -828,6 +828,22 @@ What the firmware does where 11.1-11.5 leave room (for `ir` and `rf433` see 11.6
 5. **The passive scan** is stopped the moment a BLE job arrives and resumes when the job queue is
    empty and no connection is kept. `describe` gives a `description` for every module.
 
+### 11.8 What a BLE device is (firmware 1.1.1, the web UI only)
+
+The learn lists of `blepresence` (*Find nearby*) and `blesense` (*Find sensors*) say what each
+device is (`ble_ident.h`). They are the web UI's (`GET /api/m/<id>/discover`); ZIGMon's API carries
+no learn results, so nothing changes for ZIGMon. Each result gains, additively:
+`title` (the name, else what it was recognised as, else "<maker> device", else ""), `what`
+("AirPods Pro", "Thermometer (PVVX)", ...), `info` (its details: values, a URL, ...), `maker`, or
+`company_id` ("0x1234") for a company not in the table, `ident` (`ibeacon`, `eddystone`, `apple`,
+`airpods`, `findmy`, `swiftpair`, `ms_cdp`, `fastpair`, `smarttag`, `tile`, `chipolo`, `exposure`,
+`sensor`), `category` (`phone`, `computer`, `watch`, `audio`, `keyboard`, `mouse`, `input`, `tag`,
+`sensor`, `beacon`, `tv`, `light`, `health`, `appliance`, `unknown`), `addr` (`public`, `static`,
+`rpa`, `nrpa`), `rotating` (bool, `rpa`), `tx` (dBm), `appearance`, `services` (names, or
+"0xFEED"), `ble_name` (at most 32 bytes of UTF-8). `blepresence` now lists devices on rotating
+addresses too (they used to be left out) and its learn scan is active; the scan object says
+`"active": true` while it is.
+
 ## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
 
 Nothing in sections 1-11 changes. Every ZIGMon release carries the compiled firmware in
