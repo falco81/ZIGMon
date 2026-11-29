@@ -122,8 +122,9 @@ let b = null;
       await wait(300);
       await shot(p.locator('#zmodal-box'), 'paired.png');
       await p.evaluate(() => closeZModal());
-      // adding: the search
+      // adding: (5.61) which kind of TV first - a Samsung - then the search
       await p.evaluate(() => tvAddDialog());
+      await p.click('#zmodal:not([hidden]) .tv-brand-tile[data-brand=samsung]');
       await p.waitForSelector('#zmodal:not([hidden]) .tv-found');
       await wait(4500);
       await shot(p.locator('#zmodal-box'), 'add.png');
