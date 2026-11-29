@@ -10155,6 +10155,10 @@ ESP_TYPES = ('lock', 'switch', 'sensor', 'binary_sensor', 'button', 'cover', 'nu
              # saturation and colour (#rrggbb), night/white - as its features say; its state may be assumed
              'light')
 ESP_ID_RE = re.compile(r'^[0-9a-f]{12}$')
+# (5.62) A gateway that took over another's place ("Replace gateway", esp32/PROTOCOL.md 15.4): its
+# devices keep the ids of the one it replaced (esp:<old>:<entity>), so their history, rules, scenes
+# and deck keys go on. new gateway id -> the id its devices are known by; refreshed from the rows.
+ESP_DEV_ALIAS = {}
 ESP_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 # (5.61) what a light's features may say (PROTOCOL.md 11.9)
 ESP_LIGHT_FEATURES = ('onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'color', 'saturation',
@@ -10403,6 +10407,13 @@ def esp_clean_entity(module, raw):
     unit = esp_words(raw.get('unit') or '', 8)
     if unit:
         out['unit'] = unit
+    # (5.62, PROTOCOL.md 14.4) the attr the value is (a meter's total, an I2C sensor's main quantity)
+    va = str(raw.get('value_attr') or '')
+    if ESP_ATTR_RE.match(va) and any(a['key'] == va for a in attrs):
+        out['value_attr'] = va
+    dc = str(raw.get('device_class') or '')
+    if re.match(r'^[a-z_]{1,20}$', dc):
+        out['device_class'] = dc
     for lim in ('min', 'max', 'step'):
         v = raw.get(lim)
         if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
@@ -10731,7 +10742,7 @@ def _esp_cfg_limits(one, f):
 def esp_clean_item_fields(raw):
     """(5.60) The fields of one item of an objects field: no secret, no nesting."""
     out = []
-    for f in (raw or [])[:16] if isinstance(raw, list) else []:
+    for f in (raw or [])[:32] if isinstance(raw, list) else []:     # (5.62) 32: a GPIO pin has 25
         if not isinstance(f, dict):
             continue
         key = str(f.get('key') or '')
@@ -10746,6 +10757,14 @@ def esp_clean_item_fields(raw):
             one['options'] = _esp_cfg_options(f)
         if 'default' in f:
             one['default'] = _esp_cfg_scalar(kind, f.get('default'))
+        # (5.62, PROTOCOL.md 14.2) the item kinds a field applies to: the editor shows it only for those
+        w = f.get('when') if isinstance(f.get('when'), dict) else {}
+        for wk, wv in list(w.items())[:2]:
+            if ESP_CFG_KEY_RE.match(str(wk)) and isinstance(wv, list):
+                vals = [esp_words(x, 30) for x in wv[:16] if isinstance(x, str) and x]
+                if vals:
+                    one['when'] = {str(wk): vals}
+                    break
         _esp_cfg_limits(one, f)
         out.append(one)
     return out
@@ -10912,8 +10931,13 @@ class EspGateways(object):
             rows = json.loads(self.store.get_meta('esp_gateways') or '[]')
         except ValueError:
             rows = []
-        return [dict(r) for r in rows if isinstance(r, dict) and ESP_ID_RE.match(str(r.get('id') or ''))] \
+        out = [dict(r) for r in rows if isinstance(r, dict) and ESP_ID_RE.match(str(r.get('id') or ''))] \
             if isinstance(rows, list) else []
+        alias = {r['id']: r['devices_of'] for r in out if ESP_ID_RE.match(str(r.get('devices_of') or ''))}
+        if alias != ESP_DEV_ALIAS:
+            ESP_DEV_ALIAS.clear()
+            ESP_DEV_ALIAS.update(alias)
+        return out
 
     def esp_row(self, gwid):
         return next((r for r in self.esp_rows() if r['id'] == gwid), None)
@@ -10951,13 +10975,18 @@ class EspGateways(object):
 
     @staticmethod
     def esp_device_id(gwid, eid=None):
+        gwid = ESP_DEV_ALIAS.get(gwid, gwid)       # (5.62) a replacement keeps the ids of the one it replaced
         return 'esp:%s' % gwid if eid is None else 'esp:%s:%s' % (gwid, eid)
 
     @staticmethod
     def esp_split(spec):
-        """(gateway id, entity id) of esp:<gw>:<entity>, or None."""
+        """(gateway id, entity id) of esp:<gw>:<entity>, or None. (5.62) The ids of a replaced gateway
+        are its replacement's."""
         m = re.match(r'^esp:([0-9a-f]{12}):([A-Za-z0-9_.-]{1,64})$', str(spec or ''))
-        return (m.group(1), m.group(2)) if m else None
+        if not m:
+            return None
+        gw = next((new for new, old in ESP_DEV_ALIAS.items() if old == m.group(1)), m.group(1))
+        return (gw, m.group(2))
 
     def _esp_learn_words(self, rows=None):
         for r in rows if rows is not None else self.esp_rows():
@@ -11275,6 +11304,13 @@ class EspGateways(object):
             out['time_set'] = h.get('time_set') is True
         # (firmware 1.0.1, PROTOCOL.md 9.1) it can blink its LED: POST /identify
         out['identify'] = h.get('identify') is True
+        # (5.62, firmware 1.3, PROTOCOL.md 15) its configuration backup (format 1), its fallback Wi-Fi networks
+        # and health sections, and safe mode
+        if isinstance(h.get('backup'), int) and not isinstance(h.get('backup'), bool) and 1 <= h['backup'] <= 9:
+            out['backup'] = h['backup']
+        for k in ('wifinets', 'health', 'safe_mode'):
+            if h.get(k) is True:
+                out[k] = True
         out['at'] = int(time.time())
         return out
 
@@ -11422,8 +11458,11 @@ class EspGateways(object):
                 continue
             exposes = {'state': {'label': {'lock': 'Lock', 'switch': 'State', 'cover': 'Position',
                                            'binary_sensor': 'State', 'select': 'Choice', 'text': 'Text',
-                                           'button': 'Last press', 'number': 'Value'}.get(e['type'], 'State'),
+                                           'button': 'Last press', 'number': 'Value',
+                                           'sensor': 'Value'}.get(e['type'], 'State'),        # (5.62) a sensor's: Value
                                  'unit': e.get('unit') or ''}}
+            if e['type'] == 'sensor' and e.get('value_attr'):
+                exposes.pop('state')                    # (5.62) recorded as its attr
             if e.get('options'):
                 exposes['state']['values'] = list(e['options'])
             for a in e.get('attrs') or []:
@@ -11478,7 +11517,7 @@ class EspGateways(object):
             if e.get('type') in ('button', 'binary_sensor', 'switch') and e.get('name') and e['name'] not in known:
                 known.append(e['name'])
         name = '%s %s' % (row.get('name') or row['id'], {'ir': 'IR receiver', 'rf433': '433 MHz receiver',
-                                                          'lightremote': 'light remotes'}.get(
+                                                          'lightremote': 'light remotes', 'gpio': 'GPIO buttons'}.get(
             mid, '%s receiver' % (mod.get('name') or mid)))
         self.store.upsert_device({'id': self._esp_receiver_id(row['id'], mid), 'name': esp_words(name, 60),
                                   'source': 'esp', 'kind': 'Receiver', 'vendor': row.get('name') or 'ESP32 gateway',
@@ -11799,6 +11838,9 @@ class EspGateways(object):
                 payload['power'] = st['value'] == 'on'
             if not isinstance(payload.get('heard'), (int, float)):
                 payload.pop('heard', None)
+        elif ent['type'] == 'sensor' and ent.get('value_attr') and ent['value_attr'] in st['attrs']:
+            # (5.62, PROTOCOL.md 14.4) the value is one of its attrs: recorded once, as that attr
+            payload.pop('state', None)
         elif ent['type'] == 'sensor' and ent.get('attrs') and isinstance(st['value'], (int, float)) \
                 and st['value'] == st['attrs'].get('temperature') and 'temperature' in st['attrs']:
             # (5.60) a BLE thermometer's value is its temperature (11.3): recorded once, as the
@@ -12142,6 +12184,9 @@ class EspGateways(object):
                     if isinstance(one, dict) and one.get('what') == 'fw_request':
                         # (5.59.6) Install pressed on its own page
                         self._esp_fw_request_event(row, one)
+                    elif isinstance(one, dict) and one.get('what') == 'localrule_fired':
+                        # (5.62, PROTOCOL.md 14.5) a rule that ran on the gateway itself: said in the events
+                        self._esp_localrule_event(row, one)
                     elif isinstance(one, dict) and str(one.get('what') or '').endswith('_received'):
                         # (5.60, PROTOCOL.md 11.5) a code its IR or 433 MHz receiver heard: a press of
                         # the module's receiver, for the Buttons editor (and its state, when it says one)
@@ -12176,6 +12221,15 @@ class EspGateways(object):
                 after = None
                 log('ESP32 gateway %s: %s%s' % (gwid, type(e).__name__, fault_where(e)), 'warn')
                 rt['wake'].wait(self.ESP_BACKOFF_S[1])
+
+    def _esp_localrule_event(self, row, one):
+        name = esp_words(one.get('name') or one.get('rule') or '', 60)
+        msg = esp_words(one.get('msg') or '', 120)
+        if not name:
+            return
+        self.store.add_event('device', 'ESP32 gateway %s ran its local rule %s: %s' % (
+            row.get('name') or row['id'], name, msg or ('done' if one.get('ok') else 'failed')),
+            'info' if one.get('ok') is not False else 'warn', self.esp_device_id(row['id']))
 
     def _esp_fw_after_hello(self, row):
         try:
@@ -71815,12 +71869,17 @@ def sbk_boxes(d):
     for one in boxes.values():
         one['label'] = ', '.join(one['names'][:3]) + (' +%d' % (len(one['names']) - 3) if len(one['names']) > 3 else '')
         one['dev'] = sbk_dev_of(one, states.get(one['box']) or {})
+    # (5.62) the paired ESP32 gateways, each a "box" of its own: its configuration from the gateway itself
+    for one in espbk_boxes(d):
+        boxes[one['box']] = one
     return boxes
 
 
 def sbk_dev_of(box, st):
     """The key the backups of a box are kept under: its own id (shellyplugsg3-aabbcc), which
     stays when its address changes; its address until it was ever reached."""
+    if box.get('kind') == 'esp32':
+        return box['dev']
     return str(st.get('id') or (box.get('info') or {}).get('id') or ('host:' + box['box']))
 
 
@@ -71992,7 +72051,7 @@ def sbk_rekey(d, box, look, by='zigmon'):
     that no configured box has now (the same box, its id spelled otherwise). Only on its own
     answer - an id is never guessed. Each move is an event."""
     dev = str(look.get('id') or '')
-    if not dev:
+    if not dev or box.get('kind') == 'esp32':
         return 0
     moved = 0
     configured = set(sbk_config_devs(d))
@@ -72091,6 +72150,8 @@ def sbk_check_box(d, box, quiet=False):
     """Look at one box now and keep what was seen; an event (and the notice) when its
     configuration starts to differ from its newest backup. A box that does not answer is
     "not reachable", which is not an error."""
+    if box.get('kind') == 'esp32':
+        return espbk_check(d, box, quiet)
     was = dict(sbk_states(d).get(box['box']) or {})
     now = int(time.time())
     try:
@@ -72289,6 +72350,8 @@ def sbk_reboot_risk(rpc, look):
 def sbk_backup_box(d, box, by, why, say=lambda w: None, careful=False):
     """CreateBackup, a restart, the archive downloaded and kept. careful: the scheduler's
     way - a box a restart would change is left alone, and why is said."""
+    if box.get('kind') == 'esp32':
+        return espbk_backup(d, box, by, why, say)
     if box.get('monitor_only') and careful:
         raise LookupError('monitor-only: zigmon never switches it, so it is not restarted on the clock - '
                           'back it up by hand')
@@ -72365,6 +72428,8 @@ def sbk_upload(rpc, raw):
 def sbk_restore_box(d, box, rid, by, say=lambda w: None):
     """A stored archive back into its own box: uploaded, its manifest looked at (another model
     is refused, another firmware said), then restored - the box wipes its files and restarts."""
+    if box.get('kind') == 'esp32':
+        return espbk_restore(d, box, rid, by, say)
     rows = sbk_rows(d, rid=rid, with_data=True)
     row = rows[0] if rows else None
     if not row or row['dev'] != box['dev']:
@@ -72471,25 +72536,31 @@ def sbk_run_backups(d, boxes, steps, by, why, careful):
         if step['state'] != 'waiting':
             continue
         step.update(state='working', said='starting', phase='look', at=int(time.time()))
-        dev = 'plug:' + b['names'][0]
+        dev = b.get('event_dev') or 'plug:' + b['names'][0]
         try:
             got = sbk_backup_box(d, b, by, why, sbk_say_into(step), careful=careful)
             step.update(state='done', said='kept: %d KB, firmware %s%s' % (
                 max(1, got['size'] // 1024), got['fw'] or '?',
                 ('; %d older one(s) let go' % got['dropped']) if got['dropped'] else ''))
             done += 1
-            d.store.add_event('plug', '%s backed up the configuration of the box (%s, firmware %s, %d KB) - it '
-                              'restarted for it' % (by, got['model'] or '?', got['fw'] or '?',
-                                                    max(1, got['size'] // 1024)), 'info', dev)
+            if b.get('kind') == 'esp32':
+                d.store.add_event('device', '%s backed up the configuration of the ESP32 gateway (%s, firmware %s, %d KB; '
+                                  'its secrets sealed with this installation\'s key)' % (
+                                      by, got['model'] or '?', got['fw'] or '?', max(1, got['size'] // 1024)), 'info', dev)
+            else:
+                d.store.add_event('plug', '%s backed up the configuration of the box (%s, firmware %s, %d KB) - it '
+                                  'restarted for it' % (by, got['model'] or '?', got['fw'] or '?',
+                                                        max(1, got['size'] // 1024)), 'info', dev)
         except LookupError as e:
             step.update(state='skipped', said=str(e)[:300])
             skipped += 1
-            d.store.add_event('plug', 'the configuration backup (%s) left it alone: %s' % (by, str(e)[:200]),
-                              'info', dev)
-        except (PlugError, ValueError, OSError, sqlite3.Error) as e:
-            step.update(state='failed', said=str(e)[:300])
+            d.store.add_event('device' if b.get('kind') == 'esp32' else 'plug',
+                              'the configuration backup (%s) left it alone: %s' % (by, str(e)[:200]), 'info', dev)
+        except (PlugError, EspError, ValueError, OSError, sqlite3.Error) as e:
+            step.update(state='failed', said=str(getattr(e, 'words', None) or e)[:300])
             failed += 1
-            d.store.add_event('plug', 'the configuration backup by %s failed: %s' % (by, str(e)[:200]), 'warn', dev)
+            d.store.add_event('device' if b.get('kind') == 'esp32' else 'plug', 'the configuration backup by %s failed: %s'
+                              % (by, str(getattr(e, 'words', None) or e)[:200]), 'warn', dev)
         step['at'] = int(time.time())
     return {'done': done, 'failed': failed, 'skipped': skipped}
 
@@ -72508,6 +72579,9 @@ def sbk_scheduled(d, steps_out, by='zigmon (on the clock)'):
             step.update(state='skipped', said='not reachable')
         elif not st.get('supported'):
             step.update(state='skipped', said='not supported: %s' % (st.get('why') or ''))
+        elif b.get('kind') == 'esp32' and st.get('fresh') and sbk_rows(d, b['dev']):
+            # (5.62) a gateway that came back empty is not backed up over its last good backup
+            step.update(state='skipped', said='it came back empty - restore its backup instead')
         elif st.get('provision') in SBK_GATED:
             step.update(state='skipped', said=st.get('why') or 'in its setup window')
         elif not st.get('differs') and sbk_rows(d, b['dev']):
@@ -72568,7 +72642,7 @@ def sbk_tick(d, now=None):
         sbk_orphans_sync(d)
     except Exception as e:                              # noqa: BLE001 - the rest still runs
         log('device backups: the orphans: %s' % e, 'debug')
-    if SBK_JOB['running'] or not d.plugs:
+    if SBK_JOB['running'] or not (d.plugs or espbk_rows_on(d)):     # (5.62) or ESP32 gateways
         return None
     day = sbk_due(d, now)
     if day:
@@ -72632,7 +72706,11 @@ def sbk_view(d):
         counts['never'] += 1 if status == 'never' else 0
         counts['unsupported'] += 1 if status == 'unsupported' else 0
         counts['unreachable'] += 1 if st and st.get('reachable') is False else 0
+        if b.get('kind') == 'esp32' and status != 'unknown' and st.get('fresh') and newest:
+            status = 'empty'          # (5.62) it came back empty: its backup is for restoring
         devices.append({
+            'kind': b.get('kind') or 'shelly', 'gwid': b.get('gwid'), 'auto_restore': bool(b.get('auto_restore')),
+            'secrets_set': b.get('kind') == 'esp32' and bool(newest),
             'box': b['box'], 'host': b['host'], 'names': b['names'], 'roles': b['roles'], 'label': b['label'],
             'dev': b['dev'], 'model': st.get('model') or (b['info'] or {}).get('model') or '',
             'app': st.get('app') or (b['info'] or {}).get('app') or '',
@@ -72654,7 +72732,9 @@ def sbk_view(d):
     orphans = sbk_orphans(d, boxes, rows=True)
     counts['orphaned'] = sum(o['count'] for o in orphans)
     counts['orphan_devices'] = len(orphans)
+    counts['gateways'] = sum(1 for x in devices if x.get('kind') == 'esp32')
     return {'ok': True, 'settings': s, 'devices': devices, 'orphans': orphans, 'counts': counts, 'job': job,
+            'esp_targets': espbk_targets(d),
             'checking': bool(SBK_CHECKING['on']), 'checking_box': SBK_CHECKING.get('box') or '', 'run': run if isinstance(run, dict) else {},
             'next': sbk_next(d), 'keep_most': 50, 'chunk': SBK_CHUNK}
 
@@ -72666,6 +72746,8 @@ def sbk_post(d, b, by):
         d.store.set_meta('sbk:used', '1')
     if act in ('backup', 'restore', 'delete', 'delete_device') and SBK_JOB['running']:
         raise ValueError('a backup or a restore is going on - wait for it to end')
+    if act in ('esp_replace', 'esp_auto'):
+        return espbk_post(d, act, b, by)
     if act == 'check':
         boxes = [sbk_find_box(d, b['box'])] if b.get('box') else None
         if SBK_JOB['running']:
@@ -72729,7 +72811,7 @@ def sbk_post(d, b, by):
 
         def work():
             step = steps[0]
-            dev = 'plug:' + box['names'][0]
+            dev = box.get('event_dev') or 'plug:' + box['names'][0]
             try:
                 got = sbk_restore_box(d, box, rid, by, sbk_say_into(step))
                 step.update(state='done', said='restored%s' % ('; ' + got['warn'] if got['warn'] else ''))
@@ -72738,10 +72820,10 @@ def sbk_post(d, b, by):
                                       by, time.strftime('%Y-%m-%d %H:%M', time.localtime(rows[0]['at'])),
                                       ' (%s)' % got['warn'] if got['warn'] else ''),
                                   'warn' if got['warn'] else 'info', dev)
-            except (PlugError, ValueError, OSError, sqlite3.Error) as e:
-                step.update(state='failed', said=str(e)[:300])
-                d.store.add_event('plug', 'restoring the configuration by %s failed: %s' % (by, str(e)[:200]),
-                                  'warn', dev)
+            except (PlugError, EspError, ValueError, OSError, sqlite3.Error) as e:
+                step.update(state='failed', said=str(getattr(e, 'words', None) or e)[:300])
+                d.store.add_event('device' if box.get('kind') == 'esp32' else 'plug', 'restoring the configuration by %s '
+                                  'failed: %s' % (by, str(getattr(e, 'words', None) or e)[:200]), 'warn', dev)
         sbk_job_start(d, 'restore', by, steps, work)
         return dict(sbk_view(d), message='restoring %s - it restarts with its files replaced' % box['label'])
     if act in ('download', 'delete'):
@@ -72760,6 +72842,8 @@ def sbk_post(d, b, by):
                 by, rid, r.get('name') or r['dev'], time.strftime('%Y-%m-%d %H:%M', time.localtime(r['at']))), 'info')
             sbk_orphans_sync(d, force=True)
             return dict(sbk_view(d), message='deleted')
+        if str(r['dev']).startswith('esp:'):
+            return espbk_download(d, r, b, by)          # (5.62) a gateway's: JSON, its secrets resealed or left out
         raw = bytes(r.get('data') or b'')
         safe = re.sub(r'[^A-Za-z0-9._-]', '', str(r['dev']))[:60] or 'shelly'
         d.store.add_event('control', '%s downloaded the configuration backup %d of %s - it holds the box\'s Wi-Fi '
@@ -72784,6 +72868,378 @@ def sbk_post(d, b, by):
         sbk_orphans_sync(d, force=True)
         return dict(sbk_view(d), message='deleted %d backup(s) of %s' % (n, one['label']), deleted=n)
     raise ValueError('unknown action %r' % act[:40])
+
+
+# ---- (5.62) the ESP32 gateways' configuration, backed up beside the Shelly boxes' ---------------
+# A gateway of firmware 1.3 hands over its whole configuration (esp32/PROTOCOL.md 15): every setting
+# in its NVS, section by section, as JSON. Its secrets (Wi-Fi passwords, the admin password's hash,
+# the ZIGMon pairing, the Yeelock sign keys) come sealed in the same file with AES-256-GCM under a key
+# from PBKDF2-HMAC-SHA256 (100 000 rounds) of the gateway's backup key - derived here from this
+# installation's own key (meta espbk:key, in the database, so ZIGMon's full backup carries it). The TLS
+# private key is never in it. The files are kept in shelly_backups (dev esp:<gateway id>, app esp32),
+# the newest N per device as for a box; whether a gateway differs from its newest is its own change
+# hash (secrets in its input, never their values out). Restored onto the same gateway, or onto a new
+# one that takes the old one's place: its devices keep the old ids (ESP_DEV_ALIAS) - their history,
+# rules, scenes and deck keys go on - and the old entry is retired. An administrator's alone, as the
+# Shelly backups are; a secret is never in the log, an event or an answer.
+ESPBK_CHUNK = 8192
+
+
+def espbk_master(d):
+    """This installation's key for the gateways' secrets: 32 random bytes, made on first use."""
+    k = str(d.store.get_meta('espbk:key') or '')
+    if not re.match(r'^[0-9a-f]{64}$', k):
+        k = secrets.token_hex(32)
+        d.store.set_meta('espbk:key', k)
+    return bytes.fromhex(k)
+
+
+def espbk_key(d, gwid):
+    """The backup key of one gateway (64 hex): what it seals its secrets under, sent with each backup."""
+    return hmac.new(espbk_master(d), ('zgw-backup|%s' % gwid).encode(), hashlib.sha256).hexdigest()
+
+
+def espbk_rows_on(d):
+    try:
+        return [r for r in d.esp_rows() if r.get('enabled', True) is not False]
+    except Exception:                                   # noqa: BLE001 - a daemon without gateways
+        return []
+
+
+def espbk_boxes(d):
+    out = []
+    for r in espbk_rows_on(d):
+        name = r.get('name') or r['id']
+        out.append({'kind': 'esp32', 'box': 'esp:' + r['id'], 'gwid': r['id'], 'host': r.get('address') or '',
+                    'password': '', 'names': [name], 'roles': ['gateway'], 'info': {}, 'monitor_only': False,
+                    'sockets': [], 'label': name, 'dev': 'esp:' + r['id'], 'event_dev': d.esp_device_id(r['id']),
+                    'auto_restore': bool(r.get('auto_restore'))})
+    return out
+
+
+def espbk_targets(d):
+    return [{'gwid': r['id'], 'name': r.get('name') or r['id'], 'board': (r.get('hello') or {}).get('board') or 'generic',
+             'backup': bool((r.get('hello') or {}).get('backup'))} for r in espbk_rows_on(d)]
+
+
+def _espbk_row(d, box):
+    row = d.esp_row(box['gwid'])
+    if row is None:
+        raise ValueError('%s is not paired any more' % box['label'])
+    return row
+
+
+def espbk_check(d, box, quiet=False):
+    """Look at one gateway: can it back up (firmware 1.3), its change hash, and whether it came back
+    empty. Offers the restore of a gateway that came back empty (or does it, when it is allowed to)."""
+    was = dict(sbk_states(d).get(box['box']) or {})
+    now = int(time.time())
+    row = d.esp_row(box['gwid']) or {}
+    hello = dict(row.get('hello') or {})
+    hello.update(d._esp_rt_of(box['gwid']).get('hello') or {})
+    st = dict(was, checked=now, id=box['dev'], app='esp32', model=str(hello.get('board') or 'generic'),
+              fw=str(hello.get('fw') or row.get('fw') or ''), gen=None, provision='', restore_ok=True, initial={})
+    if not hello.get('backup'):
+        st.update(supported=False, reachable=True, said='',
+                  why='its firmware (%s) has no configuration backup - 1.3 or newer has it' % (st['fw'] or '?'))
+        sbk_state_put(d, box['box'], st)
+        return st
+    try:
+        _s, info = d._esp_call(row, 'GET', '/backup/info', timeout=30.0)
+    except (EspError, ValueError, OSError) as e:
+        st.update(reachable=False, said=str(getattr(e, 'words', None) or e)[:200])
+        sbk_state_put(d, box['box'], st)
+        return st
+    fp = str(info.get('config_hash') or '')
+    st.update(supported=True, reachable=True, said='', why='', fp=fp if re.match(r'^[0-9a-f]{64}$', fp) else '',
+              fresh=info.get('module_entries') == 0 and bool(info.get('entries') is not None))
+    if was.get('fp') != st['fp']:
+        st['fp_since'] = now
+    newest = (sbk_rows(d, box['dev']) or [None])[0]
+    st['differs'] = bool(newest) and newest.get('fp') != st['fp']
+    sbk_state_put(d, box['box'], st)
+    if st.get('fresh') and newest and (newest.get('manifest') or {}).get('module_entries', 1):
+        if box.get('auto_restore') and not SBK_JOB['running']:
+            steps = [sbk_step(box, 'working', 'starting')]
+            rid = newest['id']
+
+            def work():
+                try:
+                    espbk_restore(d, box, rid, 'zigmon (it came back empty)', sbk_say_into(steps[0]))
+                    steps[0].update(state='done', said='restored')
+                    d.store.add_event('device', 'ESP32 gateway %s came back empty: its backup of %s was restored by '
+                                      'itself' % (box['label'], time.strftime('%Y-%m-%d %H:%M', time.localtime(newest['at']))),
+                                      'warn', box['event_dev'])
+                except (EspError, ValueError, OSError, sqlite3.Error) as e:
+                    steps[0].update(state='failed', said=str(getattr(e, 'words', None) or e)[:300])
+            try:
+                sbk_job_start(d, 'restore', 'zigmon (it came back empty)', steps, work)
+            except ValueError:
+                pass
+        elif not quiet:
+            d.notice_raise('espbk-empty-' + box['gwid'], 'warn', 'An ESP32 gateway came back empty',
+                           '%s has no module settings any more (a factory reset, or new hardware); its backup of %s is kept'
+                           % (box['label'], time.strftime('%Y-%m-%d %H:%M', time.localtime(newest['at']))),
+                           action='Settings - Devices - Device backups: Restore... on its row',
+                           link='#control/dev-backups', stamp=str(newest['id']))
+    else:
+        d.notice_clear('espbk-empty-' + box['gwid'])
+    try:
+        sbk_notice(d)
+    except Exception as e:                              # noqa: BLE001
+        log('device backups: the notice: %s' % e, 'debug')
+    return st
+
+
+def espbk_check_file(obj, gwid=None):
+    """A gateway's backup as it was handed over: the format, and whose it is."""
+    if not isinstance(obj, dict) or obj.get('zgw_backup') != 1:
+        raise ValueError('what the gateway sent is not a configuration backup (format 1)')
+    g = obj.get('gateway') if isinstance(obj.get('gateway'), dict) else {}
+    if not ESP_ID_RE.match(str(g.get('id') or '')):
+        raise ValueError('the backup does not say which gateway it is of')
+    if gwid and g['id'] != gwid:
+        raise ValueError('the backup is of another gateway (%s)' % g['id'])
+    if not isinstance(obj.get('sections'), list):
+        raise ValueError('the backup has no sections')
+    return g
+
+
+def espbk_backup(d, box, by, why, say=lambda w: None):
+    row = _espbk_row(d, box)
+    say('looking at it')
+    st = espbk_check(d, box, quiet=True)
+    if not st.get('supported'):
+        raise LookupError('not supported: ' + (st.get('why') or ''))
+    if not st.get('reachable'):
+        raise ValueError('not reachable: %s' % (st.get('said') or ''))
+    say('asking it for a backup (its secrets sealed)')
+    _s, obj = d._esp_call(row, 'POST', '/backup/export', {'secrets': True, 'key': espbk_key(d, box['gwid'])}, timeout=120.0)
+    g = espbk_check_file(obj, box['gwid'])
+    if not isinstance(obj.get('sealed'), dict):
+        raise ValueError('the gateway left its secrets out although they were asked for - not kept')
+    raw = json.dumps(obj, separators=(',', ':')).encode('utf-8')
+    secs = [x for x in obj['sections'] if isinstance(x, dict)]
+    manifest = {'kind': 'esp32', 'board': str(g.get('board') or 'generic')[:20], 'fw': str(g.get('fw') or '')[:16],
+                'sections': len(secs), 'secrets': True, 'secret_entries': int(obj.get('secret_entries') or 0),
+                'module_entries': sum(len(x.get('entries') or []) for x in secs if str(x.get('id') or '').startswith('m_')),
+                'created': obj.get('created')}
+    say('looking at it again')
+    look = {'id': box['dev'], 'model': manifest['board'], 'app': 'esp32', 'fw': manifest['fw'],
+            'fp': str(obj.get('config_hash') or '')}
+    rid, dropped = sbk_store(d, box, look, raw, manifest, obj.get('created'), by, why)
+    was = sbk_states(d).get(box['box']) or {}
+    sbk_state_put(d, box['box'], dict(was, differs=False, fp=look['fp'], checked=int(time.time()), fresh=False))
+    try:
+        sbk_notice(d)
+    except Exception as e:                              # noqa: BLE001
+        log('device backups: the notice: %s' % e, 'debug')
+    return {'id': rid, 'size': len(raw), 'model': manifest['board'], 'fw': manifest['fw'], 'dropped': dropped}
+
+
+def espbk_open(obj, key_hex):
+    """The sealed secrets of a backup, opened with its key (ValueError when it does not open)."""
+    s = obj.get('sealed') if isinstance(obj.get('sealed'), dict) else None
+    if s is None:
+        return []
+    g = obj.get('gateway') or {}
+    try:
+        salt, iv = base64.b64decode(s['salt']), base64.b64decode(s['iv'])
+        ct = base64.b64decode(s['data']) + base64.b64decode(s['tag'])
+        rounds = int(s.get('rounds') or 0)
+    except (KeyError, ValueError, TypeError):
+        raise ValueError('the sealed part is damaged')
+    if not 1000 <= rounds <= 1000000:
+        raise ValueError('the sealed part is damaged')
+    key = hashlib.pbkdf2_hmac('sha256', key_hex.encode(), salt, rounds, 32)
+    aad = ('zgw-backup-1|%s|%d' % (g.get('id') or '', int(obj.get('created') or 0))).encode()
+    plain = push_gcm_open(key, iv, ct, aad)
+    try:
+        got = json.loads(plain.decode('utf-8'))
+    except ValueError:
+        raise ValueError('the sealed part is damaged')
+    return got if isinstance(got, list) else []
+
+
+def espbk_seal(obj, entries, passphrase):
+    """obj with its secrets sealed again under a passphrase (a download for the gateway's own page)."""
+    salt, iv = secrets.token_bytes(16), secrets.token_bytes(12)
+    key = hashlib.pbkdf2_hmac('sha256', passphrase.encode(), salt, 100000, 32)
+    aad = ('zgw-backup-1|%s|%d' % ((obj.get('gateway') or {}).get('id') or '', int(obj.get('created') or 0))).encode()
+    ct = push_gcm_seal(key, iv, json.dumps(entries, separators=(',', ':')).encode(), aad)
+    out = dict(obj)
+    out['sealed'] = {'cipher': 'aes-256-gcm', 'kdf': 'pbkdf2-sha256', 'rounds': 100000,
+                     'salt': base64.b64encode(salt).decode(), 'iv': base64.b64encode(iv).decode(),
+                     'tag': base64.b64encode(ct[-16:]).decode(), 'data': base64.b64encode(ct[:-16]).decode()}
+    return out
+
+
+def espbk_restore(d, box, rid, by, say=lambda w: None, from_other=False):
+    """A stored backup onto a gateway (its own, or - from_other - another's onto it): sent in chunks, looked
+    at by the gateway (the preview), then every section it knows applied but the ZIGMon pairing (it is paired
+    here already); it restarts. Pins its board does not have are said."""
+    rows = sbk_rows(d, rid=rid, with_data=True)
+    row = rows[0] if rows else None
+    if not row or not str(row['dev']).startswith('esp:'):
+        raise ValueError('there is no gateway backup %s' % rid)
+    if row['dev'] != box['dev'] and not from_other:
+        raise ValueError('that backup is not one of %s' % box['label'])
+    raw = bytes(row.pop('data') or b'')
+    if hashlib.sha256(raw).hexdigest() != row.get('sha256'):
+        raise ValueError('the stored backup does not match its checksum - it is not sent')
+    obj = json.loads(raw.decode('utf-8'))
+    src = espbk_check_file(obj)['id']
+    gw = _espbk_row(d, box)
+    hello = d._esp_rt_of(box['gwid']).get('hello') or gw.get('hello') or {}
+    if not hello.get('backup'):
+        raise ValueError('its firmware (%s) cannot take a backup back - 1.3 or newer can' % (hello.get('fw') or '?'))
+    say('sending the backup')
+    off = 0
+    while off < len(raw) or off == 0:
+        piece = raw[off:off + ESPBK_CHUNK]
+        d._esp_call(gw, 'POST', '/backup/chunk?offset=%d' % off, raw=piece, timeout=30.0)
+        off += len(piece)
+        if not piece:
+            break
+    key = espbk_key(d, src)
+    say('looking at it')
+    _s, pv = d._esp_call(gw, 'POST', '/backup/preview', {'key': key}, timeout=120.0)
+    if pv.get('secrets') == 'wrong':
+        raise ValueError('its secrets do not open with the key kept here - nothing was restored')
+    secs = [x['id'] for x in pv.get('sections') or [] if isinstance(x, dict) and x.get('here') is not False
+            and not x.get('pairing') and isinstance(x.get('id'), str)]
+    flagged = ['GPIO %s (%s: %s)' % (p.get('pin'), p.get('role'), p.get('problem')) for x in pv.get('sections') or []
+               if isinstance(x, dict) for p in x.get('pins') or [] if isinstance(p, dict) and p.get('problem')]
+    say('restoring - it restarts with the settings')
+    d._esp_call(gw, 'POST', '/backup/apply', {'sections': secs, 'key': key, 'confirm': 'restore'}, timeout=120.0)
+    st = sbk_states(d).get(box['box']) or {}
+    sbk_state_put(d, box['box'], dict(st, fresh=False, differs=False, fp=row.get('fp') or st.get('fp')))
+    d.notice_clear('espbk-empty-' + box['gwid'])
+    warn = ('pins its board does not have stay off: %s' % '; '.join(flagged[:6])) if flagged else ''
+    return {'warn': warn, 'fw': hello.get('fw') or '', 'model': hello.get('board') or 'generic', 'reachable': True,
+            'differs': False, 'sections': secs}
+
+
+def espbk_takeover(d, old, new, by):
+    """The new gateway takes the old one's place: its devices are the old ones' (the same ids, so their
+    history, rules, scenes and deck keys go on), its backups move to it, the old entry is retired."""
+    d._esp_init()
+    with d._esp_lock:
+        rows = d.esp_rows()
+        o = next((r for r in rows if r['id'] == old), None)
+        n = next((r for r in rows if r['id'] == new), None)
+        if n is None:
+            raise ValueError('the new gateway is not paired')
+        if o is None and not any(str(x['dev']) == 'esp:' + old for x in sbk_rows(d)):
+            raise ValueError('there is nothing of %s to take over' % old)
+        made = [e['id'] for e in d.esp_entities(n)]
+        n['devices_of'] = (o or {}).get('devices_of') or old
+        for k in ('use', 'gone', 'receivers', 'auto_restore'):
+            if o and o.get(k) is not None:
+                n[k] = o[k]
+        if o and o.get('name'):
+            n['name'] = o['name']
+        rows = [r for r in rows if r['id'] != old]
+        d._esp_put(rows)
+        d.esp_rows()                                     # the alias, at once
+        rt = d._esp_rt.pop(old, None)
+        if rt:
+            rt['gen'] = -1
+            if rt.get('wake'):
+                rt['wake'].set()
+    # what the new one made of its own before it took over goes (its ids were its own)
+    for eid in made:
+        dev = 'esp:%s:%s' % (new, eid)
+        if dev != d.esp_device_id(new, eid) and d.store.device(dev):
+            d.store.mark_removed(dev)
+            d.live.pop(dev, None)
+    with d.store.lock:
+        moved = d.store.db.execute('UPDATE shelly_backups SET dev=? WHERE dev=?', ('esp:' + new, 'esp:' + old)).rowcount
+    with SBK_LOCK:
+        st = sbk_states(d)
+        st.pop('esp:' + old, None)
+        d.store.set_meta('sbk:state', json.dumps(st))
+    d.store.add_event('security', 'ESP32 gateway %s (%s) took the place of %s: its devices keep their ids, history, '
+                      'rules and keys; %d backup(s) moved to it (%s)' % (n.get('name') or new, new, old, moved, by), 'warn',
+                      d.esp_device_id(new))
+    try:
+        d.esp_detect(new, quiet=True)
+    except (EspError, ValueError) as e:
+        log('ESP32 gateway %s: describing it after the take-over: %s' % (new, getattr(e, 'words', None) or e), 'debug')
+    d.bump()
+    return moved
+
+
+def espbk_post(d, act, b, by):
+    if act == 'esp_auto':
+        box = sbk_find_box(d, b.get('box'))
+        if box.get('kind') != 'esp32':
+            raise ValueError('only a gateway restores by itself')
+        on = b.get('on') is True or str(b.get('on')) in ('1', 'true', 'on')
+        d._esp_change(box['gwid'], auto_restore=on)
+        d.store.add_event('control', '%s set %s to %s its backup by itself when it comes back empty' % (
+            by, box['label'], 'restore' if on else 'not restore'), 'info')
+        return dict(sbk_view(d), message='saved')
+    # esp_replace: the backup `id` (of the old gateway) onto the gateway `to`, which then takes its place
+    try:
+        rid = int(b.get('id'))
+    except (TypeError, ValueError):
+        raise ValueError('which backup?')
+    rows = sbk_rows(d, rid=rid)
+    if not rows or not str(rows[0]['dev']).startswith('esp:'):
+        raise ValueError('there is no gateway backup %s' % rid)
+    old = rows[0]['dev'][4:]
+    new = str(b.get('to') or '')
+    if not ESP_ID_RE.match(new) or d.esp_row(new) is None:
+        raise ValueError('which gateway takes its place? pair the new board first')
+    if new == old:
+        raise ValueError('that is the same gateway - Restore... puts its backup back')
+    if b.get('confirm') != 'replace':
+        raise ValueError('confirm: replace')
+    box = next((x for x in espbk_boxes(d) if x['gwid'] == new), None)
+    steps = [sbk_step(box, 'working', 'starting')]
+
+    def work():
+        step = steps[0]
+        try:
+            got = espbk_restore(d, box, rid, by, sbk_say_into(step), from_other=True)
+            moved = espbk_takeover(d, old, new, by)
+            step.update(state='done', said='restored, and it took the place of %s (%d backup(s) moved)%s'
+                        % (old, moved, '; ' + got['warn'] if got['warn'] else ''))
+        except (EspError, ValueError, OSError, sqlite3.Error) as e:
+            step.update(state='failed', said=str(getattr(e, 'words', None) or e)[:300])
+            d.store.add_event('device', 'replacing gateway %s by %s (%s) failed: %s' % (
+                old, box['label'], by, str(getattr(e, 'words', None) or e)[:200]), 'warn', box['event_dev'])
+    sbk_job_start(d, 'restore', by, steps, work)
+    return dict(sbk_view(d), message='restoring the backup of %s onto %s - it restarts, then takes its place' % (old, box['label']))
+
+
+def espbk_download(d, r, b, by):
+    """A gateway's backup to download: its secrets left out, or sealed again under a passphrase given
+    here (the gateway's own page restores it with that passphrase)."""
+    rows = sbk_rows(d, rid=r['id'], with_data=True)
+    obj = json.loads(bytes(rows[0]['data']).decode('utf-8'))
+    src = espbk_check_file(obj)['id']
+    pw = str(b.get('passphrase') or '')
+    if pw:
+        if not 8 <= len(pw) <= 64 or re.search(r'[\x00-\x1f\x7f]', pw):
+            raise ValueError('the passphrase: 8 to 64 characters')
+        entries = espbk_open(obj, espbk_key(d, src))
+        out = espbk_seal(obj, entries, pw)
+        words = 'its secrets sealed with the passphrase given'
+    else:
+        out = dict(obj)
+        out.pop('sealed', None)
+        out['secrets'] = False
+        words = 'without its secrets'
+    data = json.dumps(out, indent=1).encode('utf-8')
+    d.store.add_event('control', '%s downloaded the configuration backup %d of %s (%s)' % (
+        by, r['id'], r.get('name') or r['dev'], words), 'warn' if pw else 'info')
+    safe = re.sub(r'[^A-Za-z0-9._-]', '', str(r['dev']).replace(':', '-'))[:60] or 'esp'
+    return {'ok': True, 'name': 'zigmon-gw-%s-%s%s.json' % (safe, time.strftime('%Y%m%d-%H%M', time.localtime(r['at'])),
+                                                          '-sealed' if pw else ''),
+            'file': base64.b64encode(data).decode('ascii'), 'mime': 'application/json', 'bytes': len(data),
+            'sha256': hashlib.sha256(data).hexdigest()}
 
 
 # ---- mDNS discovery -------------------------------------------------------

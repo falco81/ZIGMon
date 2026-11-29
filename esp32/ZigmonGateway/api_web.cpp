@@ -15,6 +15,7 @@
 #include "core_config.h"
 #include "core_events.h"
 #include "core_jobs.h"
+#include "core_health.h"
 #include "core_json.h"
 #include "core_log.h"
 #include "core_mem.h"
@@ -157,6 +158,8 @@ void overview(Ctx& c) {
   g["psram"] = havePsram();
   g["board"] = board::key();            // (Ethernet)
   g["board_name"] = board::current().name;
+  d["safe_mode"] = health::safeMode();          // (1.3) the banner on every page
+  if (health::safeMode()) d["safe_reason"] = health::safeReason();
   addWifi(d["wifi"].to<JsonObject>());
   // (Ethernet) the network as a whole, and Ethernet's own card
   JsonObject nt = d["net"].to<JsonObject>();
@@ -584,7 +587,7 @@ void stateGet(Ctx& c) {
 
 // (1.0.3) POST /api/fw/chunk?offset=N: the raw bytes of a firmware upload. The session and the
 // CSRF token are checked before the body is read.
-esp_err_t fwChunkWeb(httpd_req_t* req, https::Response& r) {
+esp_err_t fwChunkWeb(httpd_req_t* req, https::Response& r, bool backupFile = false) {
   char cookie[512], tok[33], csrfHdr[40];
   https::header(req, "Cookie", cookie, sizeof cookie);
   auth::tokenFromCookie(cookie, tok);
@@ -603,7 +606,9 @@ esp_err_t fwChunkWeb(httpd_req_t* req, https::Response& r) {
   size_t n = 0;
   int st = https::readBodyRaw(req, GW_OTA_CHUNK, &raw, &n);
   if (st) https::error(r, st, st == 413 ? "a chunk is at most 16 KB" : st == 503 ? "no memory for the chunk" : "could not read the body");
+  else if (backupFile) backupChunk(req, raw, n, r);   // (1.3) a backup file being restored
   else fwChunk(req, ota::By::Web, raw, n, r);
+  if (backupFile && raw) secureZero(raw, n);
   bigFree(raw);
   return https::send(req, r);
 }
@@ -616,7 +621,9 @@ esp_err_t web(httpd_req_t* req) {
   routeOf(req->uri + 4, route, sizeof route);  // strip "/api"
   const bool post = req->method == HTTP_POST;
   if (post && strcmp(route, "/fw/chunk") == 0) return fwChunkWeb(req, r);
+  if (post && strcmp(route, "/backup/chunk") == 0) return fwChunkWeb(req, r, true);   // (1.3)
   bool firmware = false;   // (1.0.3) /api/fw*: answered outside the lock
+  bool backupLater = false;   // (1.3) /api/backup/*: likewise
 
   String body;
   int st = https::readBody(req, body);
@@ -688,8 +695,10 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/modules") == 0 && !post) modulesList(c);
     else if (strncmp(route, "/m/", 3) == 0) moduleRoute(c);
     else if (strncmp(route, "/fw", 3) == 0 && (route[3] == 0 || route[3] == '/')) firmware = true;
+    else if (extraWeb(route, post, c.in, r, &backupLater)) {}   // (1.3) Wi-Fi networks, health, backup
     else https::error(r, 404, "not found");
   }
+  if (backupLater) backupRoute(route + 7, post, in.as<JsonObjectConst>(), "the web UI", r);
   if (firmware && !fwRoute(route + 3, post, in.as<JsonObjectConst>(), ota::By::Web, "the web UI", r))
     https::error(r, 404, "not found");
 done:

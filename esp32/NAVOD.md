@@ -14,7 +14,10 @@ zvonky, PIR a dveřní čidla; CC1101 nebo obyčejná OOK dvojice, kap. 8e). Zá
 mnohem rychleji (kap. 11). **Profily desek:** stejný firmware i pro SMLIGHT **SLZB-06Mg26U** – na
 Ethernetu (W5500, PoE), jeho rádio Zigbee držené v resetu (kap. 16). Firmware **1.2.0**: **dálkové ovladače světel** - lampy s ovladačem 2,4 GHz,
 naklonované (původní ovladač funguje dál a aktualizuje stav) nebo spárované s vlastním ID brány;
-BLE lampy jen s ESP32, Mi-Light a jiné ovladače 2,4 GHz s nRF24L01+ (kap. 8f).
+BLE lampy jen s ESP32, Mi-Light a jiné ovladače 2,4 GHz s nRF24L01+ (kap. 8f). **Dále (1.3):** GPIO (relé, kontakty,
+tlačítka, stmívač, analogový vstup, impulzy měřičů), I2C senzory, teploměry 1-Wire a místní pravidla, vše vypnuté,
+dokud je nezapnete (kap. 8g); až pět sítí Wi-Fi, úplná záloha a obnova nastavení, týdenní restart, hlídání spojení
+a nouzový režim (kap. 8h).
 
 - **Bezpečně:** jen HTTPS s certifikátem, který si ESP vyrobí samo (ZIGMon si ověří a zapamatuje
   jeho otisk); každý požadavek ZIGMonu i každá odpověď jsou podepsané (HMAC-SHA256, bez
@@ -743,6 +746,176 @@ opakování, hlášení tlačítek, ovladače (`objects`: jméno, protokol, ID o
 jen pro čtení -, varianta BLE, zóny a jejich jména, světlo „všechny zóny“, opakování) a naučená
 tlačítka (`objects`: jméno, ovladač, zóna, co dělá, bajt čítače). CLI: `lightremote info|on|off`,
 `lightremote detect|sniff [stop]`, `lightremote pair <entita> [unpair]`, `lightremote do <entita> <akce> [atribut hodnota]`.
+
+## 8g. GPIO, I2C senzory, 1-Wire a místní pravidla (1.3)
+
+Čtyři moduly pro věci zapojené přímo do desky. **Všechny čtyři jsou ve výchozím stavu vypnuté**; každý má svůj
+vypínač (stránka modulu ve webovém rozhraní, `<modul> on|off` v konzoli, první pole jeho sekce v *Configure*
+ZIGMonu) a jeho seznamy jsou pole typu `objects`, takže je ZIGMon upravuje stejně jako stránka brány. Každý pin
+prochází registrem pinů (oddíl 8e): strapping piny, piny flash, PSRAM, USB a konzole jsou odmítnuty, stejně jako
+pin, který drží jiný modul. Na desce bez volné lišty GPIO (SLZB-06Mg26U) jde modul zapnout až po nastavení pinů
+(plošek, ke kterým jste připájeli dráty).
+
+**Doporučené volné piny ESP32-S3-DevKitC-1 (N16R8):**
+
+| Použití | GPIO |
+|---|---|
+| I2C SDA / SCL (výchozí) | **8 / 9** |
+| 1-Wire DQ (výchozí) | **14** |
+| relé, vstupy, tlačítka, PWM, čítače | 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 47 |
+| analogové vstupy (jen ADC1; ADC2 nejde používat při Wi-Fi) | 1, 2, 4, 5, 6, 7, 8, 9, 10 |
+| nikdy | 0, 3, 45, 46 (strapping), 19, 20 (USB), 26-37 (flash, oktální PSRAM), 43, 44 (UART), 48 (RGB LED) |
+
+Modul IR navrhuje 4 a 5, CC1101 pro 433 MHz 10-13 a 6/7, nRF24L01+ 11-13, 16, 17: vybírejte kolem toho, co už
+používáte.
+
+### GPIO (`gpio`)
+
+Každý pin je jedna položka (nejvýše 16; 12 na SLZB-06Mg26U) jednoho druhu:
+
+| Druh | Entita | Nastavení | Zapojení |
+|---|---|---|---|
+| `output` | `switch` (zapnout, vypnout, přepnout) | aktivní v nule, po zapnutí napájení (vypnuto / zapnuto / jak bylo), puls (zapnout na N ms, pak vypnout: brána, zvonek) | vstup IN desky relé; 5 V a GND z desky |
+| `input` | `binary_sensor` | pull-up / pull-down / žádný, debounce, invertovat, zobrazit jako (dveře, okno, pohyb, únik vody, kouř) | kontakt mezi GPIO a GND (pull-up, invertovat) |
+| `button` | `binary_sensor` (stisknuto) + stisky | jako vstup, navíc doby dlouhého a dvojitého stisku | tlačítko mezi GPIO a GND |
+| `pwm` | `light` (stmívač, jas %) nebo `number` (úroveň ventilátoru %) | frekvence (1 kHz LED, 25 kHz 4pinový ventilátor), nejnižší úroveň při zapnutí, aktivní v nule | gate MOSFETu, PWM vodič ventilátoru |
+| `adc` | `sensor` | měřítko a posun (hodnota = mV × měřítko + posun), jednotka, desetinná místa, každých N s | nejvýše 3,1 V na pinu; pro víc dělič |
+| `counter` | `sensor` (celkem; atributy rate, pulses) | impulzů na jednotku, jednotka a měřítko průtoku, nejkratší mezera, hrana; stav měřiče | výstup S0 (S0+ na GPIO, S0- na GND) nebo jazýčkový kontakt, pull-up |
+
+**Stisky tlačítka** rozlišuje brána sama: jednoduchý, dvojitý (druhý stisk do doby dvojitého stisku) a dlouhý
+(držení déle než doba dlouhého stisku). Každý stisk je událost `gpio_received` - ZIGMon z ní udělá stisk
+přijímače brány *GPIO buttons* („Doorbell double") pro svůj editor tlačítek - a místní událost pro pravidla brány.
+**Čítač** počítá v přerušení (nejkratší mezera je jeho debounce), celkový stav drží v NVS (nejvýše každých
+10 minut nebo 500 pulzů a při zastavení) a průtok měří od pulzu k pulzu (přesně, jakkoli je pomalý; po ustání
+pulzů klesá). *Reading* na jeho kartě nastaví celkový stav podle toho, co ukazuje měřič.
+
+Konzole: `gpio info`, `gpio on|off`, `gpio set <id> on|off|toggle|<0-100>`.
+
+### I2C senzory (`i2c`)
+
+Jedna sběrnice, SDA a SCL jako nastavení (100 nebo 400 kHz), na ní několik zařízení (nejvýše 12; 8 na
+SLZB-06Mg26U), každé `sensor`, jehož hodnota je jeho hlavní veličina a atributy vše, co měří. **Prohledání
+sběrnice** (stránka nebo `i2c scan`) zkusí každou adresu 0x08-0x77 a navrhne, co odpovídá: registry s ID čipu
+rozliší BME280 od BMP280 či BME680, INA226 od INA219, SHT4x od SHT3x.
+
+| Senzor | Adresa | Měří |
+|---|---|---|
+| BME280 / BMP280 | 0x76, 0x77 | teplotu, vlhkost (BME280), tlak |
+| BME680 (základní) | 0x76, 0x77 | teplotu, vlhkost, tlak, odpor plynu (jeden krok topení, 320 °C) |
+| SHT3x / SHT4x | 0x44, 0x45 (0x46) | teplotu, vlhkost |
+| AHT20 | 0x38 | teplotu, vlhkost |
+| BH1750 | 0x23, 0x5C | osvětlení |
+| VEML7700 | 0x10 | osvětlení (zisk 1/8, 100 ms: až ~120 klx) |
+| SCD40 / SCD41 | 0x62 | CO2, teplotu, vlhkost (hodnota každých 5 s) |
+| SGP40 | 0x59 | VOC - surový signál (SRAW), kompenzovaný vlhkostí a teplotou jiného senzoru na sběrnici; ne VOC index Sensirionu |
+| INA219 / INA226 | 0x40-0x4F | napětí sběrnice, proud, výkon (bočník v mΩ a největší očekávaný proud jako nastavení) |
+
+Každé zařízení má svůj interval, posun teploty / vlhkosti / tlaku a kalibrační koeficient hlavní hodnoty.
+Ovladače jsou vlastní (`drv_*.cpp`), napsané podle katalogových listů výrobců: žádnou knihovnu není třeba
+instalovat. Zapojení: SDA na SDA, SCL na SCL, 3V3 a GND; většina modulů má pull-upy na sobě.
+
+Konzole: `i2c info`, `i2c on|off`, `i2c pins <sda> <scl>`, `i2c scan`, `i2c add <druh> <0xadresa> <název>`.
+
+### 1-Wire (`onewire`)
+
+Teploměry DS18B20 (i DS1822, DS1825), několik na jednom GPIO: DQ na GPIO s **odporem 4,7 kΩ na 3,3 V**, VDD na
+3,3 V, GND na GND (parazitní napájení není podporováno). **Prohledání** vypíše ROM id na vodiči
+(„28-0000a1b2c3d4"); každý senzor se přidá podle ROM id s názvem, rozlišením (9-12 bitů: 0,5 až 0,0625 °C,
+94 až 750 ms) a posunem. Každý interval jde všem jeden Convert T a pak se každý čte podle ROM id; hodnota po
+zapnutí (85 °C) a chybějící senzor se nikdy neberou jako měření.
+
+Konzole: `onewire info`, `onewire on|off`, `onewire pin <gpio>`, `onewire scan`, `onewire add <rom> <název>`.
+
+### Místní pravidla (`localrules`)
+
+Pravidla „když → pak", která běží **přímo na bráně**, takže tlačítko přepne své relé, i když ZIGMon nebo síť
+nejsou dostupné. Nejvýše 24 (16 na SLZB-06Mg26U).
+
+| Když | Pak |
+|---|---|
+| se stiskne tlačítko (jednou, dvakrát, dlouze, jakkoli): GPIO tlačítko, BLE tlačítko | zapnout / vypnout / přepnout: výstup GPIO, lampu *Light remotes*, zásuvku 433 MHz |
+| binární senzor nebo spínač přejde do zapnuto / vypnuto | stisknout: naučený kód IR nebo 433 MHz |
+| hodnota stoupne nad / klesne pod práh, s hysterezí | noční světlo / plný jas: lampa |
+| v čase dne (místní, NTP) ve vybrané dny | stavová LED: identifikace, barva, vypnout, stav |
+| ZIGMon je nedostupný N minut | zamknout / odemknout / otevřít Yeelock - **jen se zapnutým *Allow locks*** (výchozí vypnuto) |
+
+Každé pravidlo běží *vždy* nebo *jen když je ZIGMon offline* (žádný podepsaný požadavek po dobu *ZIGMon offline
+after*, výchozí 3 minuty) a má prodlevu (cooldown). Pravidlo s prahem se spustí jednou při překročení a znovu až
+poté, co se hodnota vrátí o hysterezi (hodnota za prahem už při startu není překročení). Stránka ukazuje pravidla s
+vypínači, kolikrát a kdy se které spustilo; editor vybírá entity brány (a tlačítko jeho stisknutím). ZIGMon vidí
+každé pravidlo jako spínač (zapnuto = povoleno; atributy `count`, `fired_at`), upravuje je v *Configure* a každé
+spuštění (`localrule_fired`) zapíše do událostí.
+
+> **Allow locks** dovolí pravidlu otevřít zámek, aniž se kdo ptal. Nechte vypnuté, pokud to opravdu nechcete;
+> pravidla, která by hýbala zámkem, při vypnutém nic nedělají.
+
+Konzole: `localrules info`, `localrules on|off`, `localrules run <id>`, `localrules enable|disable <id>`.
+
+### Co z toho potřebuje skutečný hardware
+
+Ověřeno nativně (esp32/tests/test_generic.cpp): výpočty ovladačů proti vzorovým příkladům katalogových listů
+(kompenzace BMP280, CRC Sensirionu 0xBEEF → 0x92 a výchozí slova SGP40, příklad BH1750, tabulka teplot DS18B20 a
+příklad CRC od Maximu, kalibrace INA219 podle Adafruitu), identifikace při prohledání proti simulovaným čipům,
+hledání ROM na simulované sběrnici se čtyřmi DS18B20, debounce, druhy stisků, čítač pulzů, jádro pravidel.
+Neověřeno na skutečných čipech: časování I2C jednotlivých senzorů, plyn a rozložení kalibrace BME680, VEML7700 nad
+1000 lx, časování bitů 1-Wire na dlouhých kabelech, kalibrace ADC, PWM na skutečném ventilátoru.
+
+## 8h. Víc sítí Wi-Fi, záloha a obnova, zdraví (1.3)
+
+### Víc sítí Wi-Fi
+
+Síť ze stránky *Wi-Fi* je síť 1; pod ní lze nastavit **až čtyři další** (*Fallback networks*), každou s
+prioritou (1 = nejpreferovanější). Když se brána do sítě nepřipojí do 20 s (nebo vypadne a do 20 s se nevrátí),
+zkusí další podle priority; neúspěšná síť čeká 30 s, s každým dalším neúspěchem dvakrát déle až do 10 minut, a
+síť viděná při posledním skenu má přednost. Na záložní síti se každých 5 minut (*Switch back*) podívá po
+preferovanější síti v dosahu (RSSI -75 dBm nebo lepší) a vrátí se na ni. Záložní síť vždy používá DHCP (síť 1 si
+nechává svou statickou adresu a DNS). Hesla jdou jen zapsat: zobrazí se jako „set ••xy", nikdy v logu, nikdy v
+záloze bez hesla zálohy. ZIGMon: sekce `wifinets` v *Configure*.
+
+### Záloha a obnova
+
+*System → Backup and restore* stáhne **veškeré nastavení brány a jejích modulů**: síť, sítě Wi-Fi, čas, LED,
+nastavení desky, zdraví a každý modul s jeho zařízeními - zámky, BLE senzory a štítky, naučené kódy IR a 433 MHz,
+ID dálkových ovladačů světel a surové klávesy, místní pravidla, GPIO, I2C a 1-Wire - jako verzovaný JSON.
+**Include the secrets** (hesla Wi-Fi, hash hesla správce, spárování se ZIGMonem, podepisovací klíče Yeelocků) je
+zapečetí v souboru šifrou AES-256-GCM pod klíčem z PBKDF2-HMAC-SHA256 (100 000 kol) z hesla zálohy. Soukromý
+klíč TLS v záloze nikdy není: nový hardware si udělá vlastní certifikát.
+
+*Restore from a file…* soubor nahraje a ukáže po sekcích, co se změní, kolik tajemství přináší (po otevření heslem),
+které piny tato deska nemá (záloha jiného profilu desky: takové moduly zůstanou vypnuté a řeknou proč, dokud se
+piny nezmění) a spárování se ZIGMonem jako samostatnou volbu. Vyberte vše nebo část, napište `restore` a brána se
+restartuje s nimi.
+
+**ZIGMon** drží zálohy bran v *Settings → Devices → Device backups* vedle záloh krabiček Shelly: *Back up*,
+*Restore…*, stažení, *Back up all that differ*, plánovač, ponechat nejnovějších N a u každé brány *Restore by
+itself when it comes back empty* (výchozí vypnuto). Jejich tajemství jsou zapečetěna klíčem instalace ZIGMonu (v
+jeho databázi: nese ho i úplná záloha ZIGMonu); zálohovat, obnovit nebo stáhnout smí jen správce. **Replace
+gateway** (tlačítko ⇄ u zálohy): spárujte novou desku, zvolte „obnovit tuto zálohu na ni" a nová brána převezme
+místo staré - její zařízení si ponechají ID, historii, pravidla, scény a klávesy Stream Decku; stará položka se
+vyřadí.
+
+### Zdraví a obnova
+
+*System → Health and recovery*:
+
+- **Týdenní restart** (výchozí vypnuto): ve vybrané dny v daný čas (místní, potřebuje hodiny), nikdy do hodiny
+  od startu.
+- **Hlídání spojení** (výchozí vypnuto): restartuje bránu, když síť (žádná adresa na Wi-Fi ani Ethernetu) nebo
+  ZIGMon (spárováno, žádný podepsaný požadavek) chybí N minut; po každém restartu, který nepomohl, se čekání
+  zdvojnásobí až na den, takže ZIGMon nedostupný celé dny nenutí bránu restartovat se pořád dokola.
+- **Nouzový režim (safe mode)**: když poslední tři starty skončily pádem (panic, watchdog, brown-out) do minuty,
+  brána nastartuje jen se sítí a webovým rozhraním - žádný modul neběží - a každá stránka řekne proč. Podívejte se
+  do logu, vypněte nebo obnovte, co pád způsobilo, a pak *Restart normally*. Start, který vydrží minutu, počítadlo
+  vynuluje; vyžádaný restart také.
+
+ZIGMon: sekce `health` v *Configure*; hello hlásí `safe_mode`.
+
+### Paměť
+
+Vše výše si bere tabulky z PSRAM až po zapnutí (bigAlloc) a nic, když je vypnuté: GPIO ~4 KB, I2C ~3 KB, 1-Wire
+~1,5 KB (vnitřní RAM), místní pravidla ~8 KB, stav víc sítí Wi-Fi ~0,5 KB, nahrávaná záloha až 96 KB (64 KB na
+SLZB-06Mg26U) jen během obnovy a její JSON dvakrát tolik během čtení. Tabulky SLZB-06Mg26U jsou zmenšené
+(`board::scaled`). Obraz firmwaru narostl asi o 60 KB flash (2,43 MB z 3 MB oddílu aplikace).
 
 ## 9. Sériová konzole (CLI)
 

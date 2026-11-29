@@ -7,6 +7,7 @@
 
 #include "core_config.h"
 #include "core_events.h"
+#include "core_health.h"
 #include "core_json.h"
 #include "core_log.h"
 #include "core_mem.h"
@@ -84,6 +85,10 @@ static void hello(https::Response& r) {
   d["nettest"] = true;              // (1.0.3) 10.4.17: POST/GET /nettest
   d["board"] = board::key();        // (Ethernet) additive: "generic" | "slzb-06mg26u"
   d["net"] = net::activeName();     // (Ethernet) additive: "eth" | "wifi"
+  d["backup"] = 1;                  // (1.3) PROTOCOL.md 15: /backup/*, format 1
+  d["wifinets"] = true;             // (1.3) the config section "wifinets"
+  d["health"] = true;               // (1.3) the config section "health"
+  if (health::safeMode()) d["safe_mode"] = true;
   serializeJson(d, r.body);
 }
 
@@ -143,6 +148,9 @@ static const struct {
     {"/zigmon/v1/firmware/rollback", true}, {"/zigmon/v1/firmware/offer", true}, {"/zigmon/v1/config", false},
     {"/zigmon/v1/config", true},           {"/zigmon/v1/system", true},          {"/zigmon/v1/password", true},
     {"/zigmon/v1/log", false},             {"/zigmon/v1/nettest", false},        {"/zigmon/v1/nettest", true},
+    // (1.3) PROTOCOL.md 15
+    {"/zigmon/v1/backup/info", false},     {"/zigmon/v1/backup/export", true},   {"/zigmon/v1/backup/chunk", true},
+    {"/zigmon/v1/backup/preview", true},   {"/zigmon/v1/backup/apply", true},    {"/zigmon/v1/backup/clear", true},
 };
 
 // Frees the raw body of a firmware chunk on every return path.
@@ -177,7 +185,8 @@ esp_err_t zigmon(httpd_req_t* req) {
 
   // (1.0.3) A firmware chunk is raw bytes, up to 16 KB, signed like any body (its SHA-256 is
   // over exactly these bytes); an offer may be 16 KB of JSON. Every other body: 8 KB.
-  const bool isChunk = post && strcmp(route, "/zigmon/v1/firmware/chunk") == 0;
+  const bool isBackupChunk = post && strcmp(route, "/zigmon/v1/backup/chunk") == 0;   // (1.3) a backup's bytes
+  const bool isChunk = (post && strcmp(route, "/zigmon/v1/firmware/chunk") == 0) || isBackupChunk;
   const size_t cap = isChunk ? GW_OTA_CHUNK
                      : (post && strcmp(route, "/zigmon/v1/firmware/offer") == 0) ? GW_MAX_BODY_BIG : GW_MAX_BODY;
   String body;
@@ -204,6 +213,7 @@ esp_err_t zigmon(httpd_req_t* req) {
 
   bool waitForEvents = false;
   bool firmware = false;    // (1.0.3) answered below, outside the lock
+  bool backupLater = false;  // (1.3) likewise
   JsonDocument in(jsonAlloc());
   uint32_t after = 0, wait = 0;
   {
@@ -230,7 +240,13 @@ esp_err_t zigmon(httpd_req_t* req) {
     bool jsonOk = true;
     if (post && !isChunk && body.length()) jsonOk = parseJsonObject(in, body.c_str(), body.length(), perr);
 
-    if (strncmp(route, "/zigmon/v1/firmware", 19) == 0 && (route[19] == 0 || route[19] == '/')) {
+    if (strncmp(route, "/zigmon/v1/backup/", 18) == 0) {
+      bool known = false;
+      for (const auto& k : kRoutes) known = known || (strcmp(route, k.path) == 0 && k.post == post);
+      if (!known) https::error(r, 404, "not found");
+      else if (!jsonOk) https::error(r, 400, perr.c_str());
+      else backupLater = true;
+    } else if (strncmp(route, "/zigmon/v1/firmware", 19) == 0 && (route[19] == 0 || route[19] == '/')) {
       if (!jsonOk) https::error(r, 400, perr.c_str());
       else firmware = true;
     } else if (strcmp(route, "/zigmon/v1/hello") == 0 && !post) {
@@ -283,6 +299,13 @@ esp_err_t zigmon(httpd_req_t* req) {
     }
   }
 
+  if (backupLater) {
+    // (1.3) Outside the lock: the KDF and the NVS work take a while.
+    if (isBackupChunk) backupChunk(req, raw.p, raw.n, r);
+    else backupRoute(route + 17, post, in.as<JsonObjectConst>(), "ZIGMon", r);
+    if (raw.p) secureZero(raw.p, raw.n);
+    for (unsigned i = 0; i < body.length(); i++) body.setCharAt(i, 0);   // a key, maybe
+  }
   if (firmware) {
     // Outside the lock: writing and verifying the flash takes a while.
     if (isChunk) fwChunk(req, ota::By::Zigmon, raw.p, raw.n, r);

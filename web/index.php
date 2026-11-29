@@ -6118,12 +6118,17 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .sbk-orph .note{margin:0 0 10px;max-width:900px} .sbk-gone .sbk-ic{opacity:.55}
   .sbk-dlg ul{margin:6px 0 10px;padding-left:20px} .sbk-dlg li{margin:2px 0}
   .sbk-dlg .sbk-risk{color:var(--warn)}
+  /* (5.62) a gateway's row: restored by itself when it comes back empty; the Replace and Download dialogs */
+  .sbk-auto{grid-column:2 / -1;display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--tx-dim);cursor:pointer}
+  .sbk-auto input{width:16px;height:16px;margin:0}
+  .sbk-dlg select,.sbk-dlg input[type=password],.sbk-dlg #sbk-replace-confirm{width:100%;margin:4px 0 8px}
   @media (max-width:760px){
     .sbk-dev{grid-template-columns:32px minmax(0,1fr);grid-template-areas:'ic name' 'ic state' 'ic last' 'acts acts'}
     .sbk-dev .sbk-ic{grid-area:ic;align-self:start} .sbk-dev .sbk-name{grid-area:name}
     .sbk-dev .sbk-states{grid-area:state;justify-content:flex-start}
     .sbk-card .facts{grid-template-columns:repeat(2,minmax(0,1fr))}
     .sbk-dev .sbk-last{grid-area:last} .sbk-dev .sbk-acts{grid-area:acts;justify-content:flex-start}
+    .sbk-auto{grid-column:1 / -1}
     .sbk-card .sbk-top{margin-left:0}
   }
   /* ---- Settings - Messages - Desktop app (5.57): the keys of ZIGMon Notifier, drawn as the
@@ -21226,6 +21231,8 @@ var ICONS = {
   flask: '<path d="M9 3h6"/><path d="M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7 15h10"/>',
   // a stack of lines: a list of things kept
   list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
+  // (5.62) two arrows the other way round: one thing takes another's place
+  swap: '<path d="M7 7h11l-3-3"/><path d="M17 17H6l3 3"/>',
   // an arrow turning back: undo one thing that was done
   undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
   // two sheets: copy it
@@ -39735,7 +39742,8 @@ function sbkAsk(body, b) {
 }
 function sbkState(x) {
   var s = {same: ['ok', 'up to date'], differs: ['warn', 'differs since ' + (x.since ? ago(x.since) : 'its last backup')],
-           never: ['info', 'never backed up'], unsupported: ['', 'not supported'], unknown: ['', 'not looked at yet']}[x.status]
+           never: ['info', 'never backed up'], unsupported: ['', 'not supported'], unknown: ['', 'not looked at yet'],
+           empty: ['crit', 'came back empty - restore it']}[x.status]
     || ['', x.status];
   var p = el('span', 'sbk-state ' + s[0]);
   p.appendChild(el('span', 'dot'));
@@ -39744,6 +39752,7 @@ function sbkState(x) {
   return p;
 }
 function sbkIcon(x) {
+  if (x.kind === 'esp32') return '\ud83d\udcdf';            /* (5.62) an ESP32 gateway */
   var roles = x.roles || [];
   if (roles.length && roles.every(function (r) { return r === 'light'; })) return ICON.light;
   return deviceIcon({source: 'plug', name: (x.names || [])[0]}) || ICON.plug;
@@ -39771,9 +39780,10 @@ function drawSbk() {
   top.appendChild(all);
   h.appendChild(top);
   host.appendChild(h);
-  host.appendChild(el('p', 'note sbk-lede', 'The device makes its backup as it starts: a backup restarts it, and its outputs may blink for a moment. '
-    + 'Kept in this dashboard’s database, the newest ' + (s.keep || 5) + ' of each device. A backup holds the device’s Wi-Fi password and its cloud token - '
-    + 'only an administrator sees, restores or downloads one. On the server: zigmon --shelly-backup.'));
+  host.appendChild(el('p', 'note sbk-lede', 'A Shelly box makes its backup as it starts: a backup restarts it, and its outputs may blink for a moment. '
+    + 'An ESP32 gateway hands its whole configuration over without a restart; its secrets come sealed with this dashboard’s own key. '
+    + 'Kept in this dashboard’s database (and so in its full backup), the newest ' + (s.keep || 5) + ' of each device. A backup holds the device’s Wi-Fi password '
+    + '(a box: its cloud token, a gateway: its lock keys) - only an administrator sees, restores or downloads one. On the server: zigmon --shelly-backup.'));
   var tiles = el('div', 'facts');
   var last = (d.run || {}).at ? stamp(d.run.at).slice(0, 16) + ' - ' + (d.run.done || 0) + ' backed up' + ((d.run.failed) ? ', ' + d.run.failed + ' failed' : '') : 'none yet';
   [['Devices', String(c.devices || 0), ''], ['Backed up', String(c.backed_up || 0), c.backed_up ? 'ok' : 'dim'],
@@ -39791,7 +39801,7 @@ function drawSbk() {
   host.appendChild(sbkSched(s));
   var list = el('div', 'sbk-list');
   list.id = 'sbk-list';
-  if (!(d.devices || []).length) list.appendChild(el('p', 'note', 'No Shelly socket or light is configured (Settings → Devices).'));
+  if (!(d.devices || []).length) list.appendChild(el('p', 'note', 'No Shelly socket or light, and no ESP32 gateway, is configured (Settings → Devices).'));
   /* (5.52) the row being worked on: its step of the job, or the box being looked at */
   var steps = job.running ? (job.steps || []) : [];
   var queue = steps.filter(function (st) { return st.state === 'waiting' || st.state === 'working'; });
@@ -39978,7 +39988,8 @@ function sbkRow(x, busy, step, queue, kind, looking) {
   r.appendChild(el('div', 'sbk-ic', sbkIcon(x)));
   var n = el('div', 'sbk-name');
   n.appendChild(el('b', '', x.label));
-  n.appendChild(el('span', 'sbk-sub', [x.model || x.app || 'Shelly', x.fw ? 'fw ' + x.fw : '', x.host].filter(Boolean).join(' · ')));
+  n.appendChild(el('span', 'sbk-sub', [x.kind === 'esp32' ? 'ESP32 gateway' + (x.model && x.model !== 'generic' ? ' ' + x.model : '') : x.model || x.app || 'Shelly',
+    x.fw ? 'fw ' + x.fw : '', x.host].filter(Boolean).join(' · ')));
   r.appendChild(n);
   var st = el('div', 'sbk-states');
   if (working) {
@@ -40010,7 +40021,7 @@ function sbkRow(x, busy, step, queue, kind, looking) {
   var a = el('div', 'sbk-acts');
   var bk = cmdButton('Back up', 'archive', 'small');
   bk.disabled = busy || x.status === 'unsupported' || x.reachable === false;
-  bk.title = 'Restarts the device: its backup is made as it starts';
+  bk.title = x.kind === 'esp32' ? 'The gateway hands its configuration over; nothing restarts' : 'Restarts the device: its backup is made as it starts';
   bk.onclick = function () { sbkBackupAsk([x], false); };
   var rs = cmdButton('Restore…', 'undo', 'small');
   rs.disabled = busy || !x.count;
@@ -40020,28 +40031,41 @@ function sbkRow(x, busy, step, queue, kind, looking) {
   dl.onclick = function () { sbkDownloadAsk(x, (x.backups || [])[0]); };
   [bk, rs, dl].forEach(function (b) { a.appendChild(b); });
   r.appendChild(a);
+  if (x.kind === 'esp32') {
+    /* (5.62) restored by itself when it comes back empty (a factory reset, new hardware): off by default */
+    var ar = el('label', 'sbk-auto');
+    var cb = el('input'); cb.type = 'checkbox'; cb.checked = !!x.auto_restore; cb.disabled = busy;
+    cb.onchange = function () { sbkAsk({action: 'esp_auto', box: x.box, on: cb.checked}).catch(function () { cb.checked = !cb.checked; }); };
+    ar.appendChild(cb);
+    ar.appendChild(el('span', '', 'Restore by itself when it comes back empty'));
+    r.appendChild(ar);
+  }
   return r;
 }
 /* A backup by hand: asked first, every device that restarts named - and what a restart would
    do to one whose output is on and does not come back as it was. */
 function sbkBackupAsk(list, many) {
+  var gws = list.every(function (x) { return x.kind === 'esp32'; });
   zmodal(many ? 'Back up ' + list.length + ' device(s)?' : 'Back up ' + list[0].label + '?', function (body) {
     body.classList.add('sbk-dlg');
-    body.appendChild(el('p', 'note warn', (many ? 'Each of these restarts, one at a time' : 'The device restarts')
+    if (gws) body.appendChild(el('p', 'note', 'The gateway hands its whole configuration over - nothing restarts. Its secrets (Wi-Fi passwords, '
+      + 'the admin password, the lock keys) come sealed with this dashboard’s key.'));
+    else body.appendChild(el('p', 'note warn', (many ? 'Each Shelly box restarts, one at a time' : 'The device restarts')
       + ': the firmware makes its backup as it starts. Its outputs may blink for a few seconds, and it is away for up to a minute or two.'));
     var ul = el('ul');
     list.forEach(function (x) {
       var li = el('li');
       li.appendChild(el('b', '', x.label));
-      li.appendChild(document.createTextNode(' - ' + (x.model || 'Shelly') + (x.status === 'differs' ? ', differs from its last backup' : x.status === 'never' ? ', never backed up' : '')));
+      li.appendChild(document.createTextNode(' - ' + (x.kind === 'esp32' ? 'ESP32 gateway' : x.model || 'Shelly') + (x.status === 'differs' ? ', differs from its last backup' : x.status === 'never' ? ', never backed up' : '')));
       if (x.risk) { li.appendChild(el('br')); li.appendChild(el('span', 'sbk-risk', 'After the restart: ' + x.risk)); }
       if (x.monitor_only) { li.appendChild(el('br')); li.appendChild(el('span', 'sbk-risk', 'Monitor-only: zigmon never switches it - this restarts it all the same.')); }
       ul.appendChild(li);
     });
     body.appendChild(ul);
-    body.appendChild(el('p', 'note small', 'The backup is not encrypted on the device: it is kept here, behind the administrator’s sign-in.'));
+    body.appendChild(el('p', 'note small', gws ? 'Kept here, behind the administrator’s sign-in; the secrets stay sealed.'
+      : 'The backup is not encrypted on the device: it is kept here, behind the administrator’s sign-in.'));
   }, [{words: 'No, leave it', close: true},
-      {words: many ? 'Back them up (they restart)' : 'Back it up (it restarts)', cls: 'primary', icon: 'archive', close: true, go: function () {
+      {words: gws ? (many ? 'Back them up' : 'Back it up') : many ? 'Back them up (they restart)' : 'Back it up (it restarts)', cls: 'primary', icon: 'archive', close: true, go: function () {
         sbkAsk(many ? {action: 'backup', all: true} : {action: 'backup', box: list[0].box}).catch(function () {});
       }}], 'narrow');
 }
@@ -40081,13 +40105,20 @@ function sbkFillList(body, x) {
     rs.onclick = function () { sbkRestoreAsk(x, b); };
     var dl = iconButton('download', 'Download it (it holds the Wi-Fi password)');
     dl.onclick = function () { sbkDownloadAsk(x, b); };
+    var rp = null;
+    if (x.kind === 'esp32') {
+      /* (5.62) onto another (new) gateway, which takes this one's place */
+      rp = iconButton('swap', 'Replace gateway: restore this onto another gateway, which takes its place');
+      rp.disabled = !!((SBK.d || {}).job || {}).running;
+      rp.onclick = function () { sbkReplaceAsk(x, b); };
+    }
     var del = iconButton('trash', 'Delete it');
     del.onclick = function () {
       zconfirm('Delete this backup of ' + x.label + '?', 'The backup made ' + stamp(b.at).slice(0, 16) + ' is deleted from the database. The device is not touched.', 'Delete it', function () {
         sbkAsk({action: 'delete', id: b.id}).then(function () { sbkRestoreList(sbkDev(x.box) || x); }, function () {});
       });
     };
-    [rs, dl, del].forEach(function (y) { a.appendChild(y); });
+    [rs, dl, rp, del].forEach(function (y) { if (y) a.appendChild(y); });
     tr.appendChild(a);
     return tr;
   }, 'plain|No backup kept.');
@@ -40096,28 +40127,74 @@ function sbkFillList(body, x) {
 }
 function sbkDev(box) { return ((SBK.d || {}).devices || []).filter(function (y) { return y.box === box; })[0]; }
 function sbkRestoreAsk(x, b) {
+  if (x.kind === 'esp32') {
+    zconfirm('Restore ' + x.label + ' from ' + stamp(b.at).slice(0, 16) + '?',
+      'The gateway takes every section of the backup back - network, modules, locks, sensors, learned codes, rules and pins, with their secrets - '
+      + 'and restarts. Its pairing with this dashboard stays. Pins its board does not have are said, and stay off.',
+      'Restore it (it restarts)', function () { SBK.open = null; sbkAsk({action: 'restore', box: x.box, id: b.id}).catch(function () {}); });
+    return;
+  }
   var fw = b.fw && x.fw && b.fw !== x.fw ? ' It was made on firmware ' + b.fw + '; the device runs ' + x.fw + ' - a restore across firmware versions may not take everything.' : '';
   zconfirm('Restore ' + x.label + ' from ' + stamp(b.at).slice(0, 16) + '?',
     'The device restarts at once, and its files are wiped and replaced by the backup’s: its settings, schedules, webhooks, scripts and Wi-Fi, as they were then. '
     + 'What was changed since is gone. A backup of another model is refused before anything is sent.' + fw,
     'Restore it (it restarts)', function () { SBK.open = null; sbkAsk({action: 'restore', box: x.box, id: b.id}).catch(function () {}); });
 }
+/* (5.62) A gateway's backup onto another gateway (new hardware, paired first): it is restored there,
+   and the new one takes the old one's place - its devices keep their ids, history, rules and keys. */
+function sbkReplaceAsk(x, b) {
+  var others = ((SBK.d || {}).esp_targets || []).filter(function (t) { return 'esp:' + t.gwid !== x.box; });
+  zmodal('Replace ' + x.label + '?', function (body) {
+    body.classList.add('sbk-dlg');
+    if (!others.length) { body.appendChild(el('p', 'note warn', 'Pair the new board first (Settings → Devices → ESP32 gateways), then come back.')); return; }
+    body.appendChild(el('p', 'note', 'The backup of ' + stamp(b.at).slice(0, 16) + ' is restored onto the gateway chosen, which then takes ' + x.label
+      + '’s place: its devices keep their ids, history, rules, scenes and Stream Deck keys; ' + x.label + ' is retired.'));
+    var sel = el('select'); sel.id = 'sbk-replace-to';
+    others.forEach(function (t) { var o = el('option', '', t.name + ' (' + t.gwid + (t.backup ? '' : ', firmware without backup') + ')'); o.value = t.gwid; o.disabled = !t.backup; sel.appendChild(o); });
+    body.appendChild(sel);
+    body.appendChild(el('p', 'note small', 'Type replace to confirm.'));
+    var typed = el('input'); typed.id = 'sbk-replace-confirm'; typed.placeholder = 'replace';
+    body.appendChild(typed);
+  }, [{words: 'Cancel', close: true},
+      {words: 'Restore and take its place', cls: 'danger', icon: 'undo', close: false, go: function () {
+        var to = ($('sbk-replace-to') || {}).value, c = ($('sbk-replace-confirm') || {}).value;
+        if ((c || '').trim() !== 'replace') { toast('type replace to confirm'); return; }
+        closeZModal();
+        SBK.open = null;
+        sbkAsk({action: 'esp_replace', id: b.id, to: to, confirm: 'replace'}).catch(function () {});
+      }}], 'narrow');
+}
 function sbkDownloadAsk(x, b) {
   if (!b) return;
+  if (x.kind === 'esp32') {
+    zmodal('Download the backup of ' + x.label + '?', function (body) {
+      body.classList.add('sbk-dlg');
+      body.appendChild(el('p', 'note', 'Without a passphrase the file holds every setting but no secret. With one, the secrets are sealed with it '
+        + '(AES-256-GCM): the gateway’s own page restores the file with that passphrase. The download is written into the events, by your name.'));
+      var pw = el('input'); pw.type = 'password'; pw.id = 'sbk-dl-pass'; pw.placeholder = 'passphrase (optional, 8+ characters)'; pw.autocomplete = 'new-password';
+      body.appendChild(pw);
+    }, [{words: 'Cancel', close: true},
+        {words: 'Download', cls: 'primary', icon: 'download', close: true, go: function () {
+          var pw = ($('sbk-dl-pass') || {}).value || '';
+          post('shellybackup-do', {action: 'download', id: b.id, passphrase: pw}).then(sbkSave).catch(zoops);
+        }}], 'narrow');
+    return;
+  }
   zconfirm('Download the backup of ' + x.label + '?', 'The archive holds the device’s Wi-Fi password and its cloud token: keep it as you would a password. '
     + 'The download is written into the events, by your name.', 'Download it', function () {
-    post('shellybackup-do', {action: 'download', id: b.id}).then(function (r) {
-      var bin = atob(r.file), bytes = new Uint8Array(bin.length);
-      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      var a = el('a');
-      a.href = URL.createObjectURL(new Blob([bytes], {type: r.mime || 'application/zip'}));
-      a.download = r.name;
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
-      toast('downloaded: ' + r.name, true);
-    }).catch(zoops);
+    post('shellybackup-do', {action: 'download', id: b.id}).then(sbkSave).catch(zoops);
   }, false);
+}
+function sbkSave(r) {
+  var bin = atob(r.file), bytes = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  var a = el('a');
+  a.href = URL.createObjectURL(new Blob([bytes], {type: r.mime || 'application/zip'}));
+  a.download = r.name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  toast('downloaded: ' + r.name, true);
 }
 /* ---- Settings - Messages - Desktop app (5.57) --------------------------------------------
    ZIGMon Notifier, the Windows tray app, signs in with a key made here - one per computer.
@@ -44875,6 +44952,18 @@ function espCfgObjects(f, onChange) {
     return String(v) + (sf.unit ? ' ' + sf.unit : '');
   };
   var count = el('span', 'espcfg-help');
+  /* (5.62, PROTOCOL.md 14.2) a field may apply to some kinds of item only ({"when":{"kind":[...]}}):
+     shown for those, and the list painted again when the item's kind changes */
+  var whenKeys = {};
+  fields.forEach(function (sf) { if (sf.when) Object.keys(sf.when).forEach(function (k) { whenKeys[k] = true; }); });
+  var applies = function (sf, v) {
+    if (!sf.when) return true;
+    return Object.keys(sf.when).every(function (k) {
+      var kf = fields.filter(function (x) { return x.key === k; })[0] || {};
+      var cur = v[k] !== undefined ? v[k] : kf.default;
+      return sf.when[k].indexOf(String(cur)) >= 0;
+    });
+  };
   var paint = function () {
     list.innerHTML = '';
     if (!items.length) list.appendChild(el('div', 'muted small espcfg-obj-none', f.can_add === false
@@ -44885,6 +44974,7 @@ function espCfgObjects(f, onChange) {
       row.appendChild(el('span', 'espcfg-obj-n', String(idx + 1)));
       var grid = el('div', 'espcfg-obj-fs');
       fields.forEach(function (sf) {
+        if (!applies(sf, it.v)) return;
         var c = el('label', 'espcfg-obj-f');
         c.appendChild(el('span', 'espcfg-obj-l', sf.label + (sf.unit && !sf.readonly ? ' (' + sf.unit + ')' : '')));
         if (sf.readonly) {
@@ -44893,7 +44983,10 @@ function espCfgObjects(f, onChange) {
           c.appendChild(ro);
         } else {
           var cur = it.v[sf.key] !== undefined ? it.v[sf.key] : sf.default;
-          var inp = espCfgInput(Object.assign({}, sf, {value: cur}), function () { it.v[sf.key] = inp._get(); });
+          var inp = espCfgInput(Object.assign({}, sf, {value: cur}), function () {
+            it.v[sf.key] = inp._get();
+            if (whenKeys[sf.key]) { paint(); onChange(); }
+          });
           (inp._input || inp).dataset.field = sf.key;
           if (sf.help) (inp._input || inp).title = sf.help;
           c.appendChild(inp);

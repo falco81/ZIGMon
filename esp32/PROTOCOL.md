@@ -1027,3 +1027,173 @@ says no board is the **generic** board (every gateway and image from before).
 7. **Pins.** The pins a board wires to its own parts are claimed for `board` and `eth` (11.4): a module
    that asks for one is refused. On a board without a free GPIO header (`gpio_header: false`) `ir` and
    `rf433` switch on only once one of their pins is set; their `description` says so.
+
+## 14. GPIO, I2C sensors, 1-Wire, local rules; Wi-Fi networks, health (firmware 1.3, ZIGMon 5.62, additive)
+
+Nothing in 1-13 changes. A ZIGMon before 5.62 shows the new modules' entities by their types (switch,
+binary_sensor, light, number, sensor) and skips the new event kinds.
+
+### 14.1 The modules
+
+Four modules, each **off by default** and switched at once (no `reboot`), `enabled` first in its section;
+each keeps its switch in its settings as `ir` does (11.6.1), and describes itself with a `description`.
+
+| Module | Section fields (GET/POST /config) | Entities |
+|---|---|---|
+| `gpio` | `enabled`, `items` (objects, at most 16 / 12 on a small-PSRAM board) | `gpio.<id>` |
+| `i2c` | `enabled`, `sda`, `scl` (-1..48), `khz` (select `100` / `400`), `devices` (objects, at most 12 / 8) | `i2c.<id>` |
+| `onewire` | `enabled`, `pin` (-1..48), `interval_s` (5-3600), `sensors` (objects, at most 12 / 8) | `onewire.<id>` |
+| `localrules` | `enabled`, `allow_locks` (bool, default false), `offline_s` (30-3600, default 180), `rules` (objects, at most 24 / 16) | `localrules.<id>` |
+
+Every item has a read-only `id` (a new item has none: it is made from the name). Item fields:
+
+- **gpio** `items`: `name`, `kind` (`output` | `input` | `button` | `pwm` | `adc` | `counter`), `gpio` (0-48; named
+  so, not `pin`, because ZIGMon keeps item fields named like a secret out of its pages), `active_low`,
+  `power_on` (`off` | `on` | `last`), `pulse_ms` (0 or 50-3600000), `pull` (`up` | `down` | `none`), `invert`,
+  `debounce_ms` (0-1000), `device_class` (`""` | `door` | `window` | `motion` | `moisture` | `smoke`), `long_ms`
+  (300-10000), `double_ms` (0-1500), `pwm_as` (`light` | `fan`), `freq_hz` (100-40000), `min_pct`, `scale`,
+  `offset`, `unit`, `decimals` (0-4), `interval_s`, `per_unit`, `rate_unit`, `rate_scale`, `edge` (`falling` |
+  `rising`).
+- **i2c** `devices`: `name`, `kind` (`bme280` `bmp280` `bme680` `sht3x` `sht4x` `aht20` `bh1750` `veml7700` `scd4x`
+  `sgp40` `ina219` `ina226`), `address` (text, `0x76`), `interval_s`, `t_offset`, `h_offset`, `p_offset`, `factor`,
+  `shunt_mohm`, `max_a`.
+- **onewire** `sensors`: `name`, `rom` (`28-0000a1b2c3d4`, or 16 hex digits with a valid CRC), `resolution`
+  (select `9`-`12`), `offset`.
+- **localrules** `rules`: `name`, `enabled`, `trigger` (`press` | `state` | `above` | `below` | `time` | `offline`),
+  `source` (an entity), `match` (`any` | `single` | `double` | `long` | `on` | `off`), `attr` (a STATE attr, "" =
+  the value), `threshold`, `hysteresis`, `at` (`HH:MM` local), `days` (`daily` | `weekdays` | `weekend` |
+  `mon,tue,...`), `offline_min` (1-1440), `action` (`on` `off` `toggle` `press` `night` `full` `lock` `unlock` `open`
+  `led`), `target` (an entity), `arg` (the LED: `identify` | `off` | `status` | a colour), `when` (`always` |
+  `offline`), `cooldown_s` (0-65535), and read-only `count`, `fired_at`. A lock action does nothing while
+  `allow_locks` is false.
+
+### 14.2 `when`: an item field for some kinds only (additive to 11.5.3)
+
+An item field may carry `"when": {"kind": ["output", "pwm"]}`: it applies to an item whose `kind` (the item
+field of that key) is one of those; an editor shows it only then. A reader that does not know `when` shows the
+field always - the gateway ignores what does not apply. An objects field may have up to 32 item fields
+(ZIGMon 5.62 keeps 32; 5.61 kept 16).
+
+### 14.3 Entities and events
+
+| Entity | Type | Actions | STATE |
+|---|---|---|---|
+| gpio `output` | `switch` | on, off, toggle | `value` "on"/"off"; attrs `pin`, `pulse_ms` |
+| gpio `input` | `binary_sensor` (ENTITY `device_class`) | - | `value` bool; attrs `last_change` |
+| gpio `button` | `binary_sensor` (`device_class` "button") | - | `value` pressed; attrs `press` (the last: single/double/long), `presses`, `last_press` |
+| gpio `pwm` light | `light` (features onoff, brightness, brightness_step; `assumed` false) | on, off, toggle, set, step | as 11.9.4: `value` "on"/"off", attrs `brightness` |
+| gpio `pwm` fan | `number` (0-100 %, step 1) | set | `value` the level |
+| gpio `adc` | `sensor` (`unit`) | - | `value`; attrs `mv` |
+| gpio `counter` | `sensor` (`unit`, `value_attr` "total") | - | `value` = attrs `total`; attrs `rate`, `pulses` |
+| i2c | `sensor` (`unit`, `value_attr` = the main quantity, `kind`, `chip`, `address`) | - | `value` = that attr; attrs `temperature`, `humidity`, `pressure` (hPa), `illuminance`, `co2`, `voc_raw`, `voltage`, `current`, `power`, `gas` (kΩ) as measured, `last_seen`; `available` false after three failed reads |
+| onewire | `sensor` (`unit` °C, `value_attr` "temperature", `rom`) | - | `value` = attrs `temperature`; `last_seen` |
+| localrules | `switch` (on = the rule enabled) | on, off, toggle, run | attrs `count`, `fired_at`, `last_ok`, `trigger` |
+
+Events (beside the entities' own `state`):
+
+```json
+{"seq":51,"what":"gpio_received","module":"gpio","at":1795900000,
+ "code":{"protocol":"button","value":"double","name":"Doorbell double"},"sensor":"gpio.doorbell","press":"double"}
+{"seq":52,"what":"localrule_fired","module":"localrules","at":1795900001,
+ "rule":"bell_pump","name":"Bell toggles the pump","ok":true,"msg":"toggle gpio.relay","count":3}
+```
+
+`gpio_received` is a received code as 11.5.4: ZIGMon makes it a press of the module's receiver
+(`esp:<gw>:gpio.received`, named "<gateway> GPIO buttons"), the word `code.name`. ZIGMon 5.62 writes
+`localrule_fired` into its events.
+
+### 14.4 `value_attr` (additive)
+
+A `sensor` ENTITY may carry `"value_attr": "<attr>"`: its STATE `value` is that attr's. ZIGMon records it once,
+as that attr (its history: `total`, `co2`, `temperature`), not a second time as a nameless "state". ZIGMon 5.62
+also calls a sensor's plain value "Value". (Before, only a value equal to `temperature` was recognised.)
+
+### 14.5 Local events (the firmware's, `core_localevents.h`)
+
+Inside the firmware a module that sees a press publishes `(entity, kind)` into a small ring
+(`localevents::publish("gpio.doorbell", "double")`); the local rules read it with a cursor. Kinds: `single`,
+`double`, `long`, `press` (a button that tells no type), `on`, `off`. A BLE button, the gateway's own button
+publish the same way. Nothing of it is on the wire.
+
+### 14.6 The fallback Wi-Fi networks: section `wifinets`
+
+`main_priority` (1-5), `net2_ssid` … `net5_ssid` (text, 32), `net2_password` … `net5_password` (secret, 8-63; write
+only: GET says `secret_set` and the last two characters), `net2_priority` … `net5_priority` (1-5), `switch_back`
+(bool), `switch_back_min` (1-1440). Network 1 is section `wifi`'s. A fallback takes DHCP. The web UI:
+`GET/POST /api/wifi/nets` (the same keys under `settings`, and `networks`: `[{n, ssid, priority, password (masked),
+main, current, joining, fails, retry_in}]`). hello: `"wifinets": true`.
+
+### 14.7 Health: section `health`, safe mode
+
+`weekly_reboot` (bool, default false), `reboot_days` (`daily` | `weekdays` | `weekend` | `sun,mon,...`), `reboot_at`
+(`HH:MM`), `watchdog` (`off` | `network` | `zigmon`, default off), `watchdog_min` (5-1440). The watchdog's wait doubles
+after each watchdog restart in a row (up to 24 h) and starts again once the network / ZIGMon is back. **Safe mode**:
+three starts in a row that each ended by a crash (panic, interrupt or task watchdog, brown-out) within 60 s →
+the next start runs no module (`describe` lists every module off, a module's settings answer 409 "safe mode").
+hello carries `"safe_mode": true` then; the web UI: `GET/POST /api/health` (`{settings, safe_mode, safe_reason,
+last_reset, early_crashes, watchdog_streak, watchdog_missing_s, watchdog_wait_s}`), `POST /api/health/leave-safe`
+(the count cleared, a restart). hello: `"health": true`.
+
+## 15. The configuration backup (firmware 1.3, ZIGMon 5.62, additive)
+
+### 15.1 The file
+
+```json
+{"zgw_backup":1,
+ "gateway":{"id":"a1b2c3d4e5f6","name":"Hall gateway","fw":"1.3.0","board":"generic","chip":"esp32s3"},
+ "created":1795900000,"config_hash":"<64 hex>","secrets":true,"secret_entries":6,
+ "sections":[{"id":"zgw","title":"Network, names, time and the admin password",
+              "entries":[{"k":"w_ssid","t":"str","v":"HomeNet"},{"k":"w_ip","t":"blob","v":"wKgBMg=="}]},
+             {"id":"m_gpio","title":"GPIO","module":"gpio","pins":[{"pin":15,"role":"Garden pump"}],
+              "entries":[{"k":"on","t":"u8","v":1},{"k":"i0","t":"blob","v":"AXQ..."}]}],
+ "sealed":{"cipher":"aes-256-gcm","kdf":"pbkdf2-sha256","rounds":100000,
+           "salt":"<b64 16>","iv":"<b64 12>","tag":"<b64 16>","data":"<b64>"}}
+```
+
+- A **section** is an NVS namespace: `zgw` (network, names, time, the board settings, the admin password),
+  `zgw_wifi` (the fallback networks), `zgw_health`, `zgw_gh` (updates from GitHub), and each module's `m_<id>`.
+  Never in it: `zgw_ota` (the update state), the TLS certificate and key (`tls_cert`, `tls_key`), the boot
+  record of health.
+- An **entry**: `k` the key, `t` its type (`u8` `i8` `u16` `i16` `u32` `i32` `u64` `i64` - 64-bit ones as decimal
+  text - `str`, `blob` - Base64), `v` its value: exactly what the gateway reads at a start.
+- **Secrets** (`w_pass`, `pw_salt`, `pw_dk`, `pw_rounds`, `z_key`, `z_name` of `zgw`; `p2`-`p5` of `zgw_wifi`;
+  `l0`-`l7` of `m_yeelock`, the locks with their sign keys) are never in `sections`: with `secrets` true they are
+  in `sealed.data`, a JSON array `[{"ns","k","t","v"}]` sealed with AES-256-GCM, the key PBKDF2-HMAC-SHA256
+  (`rounds`, `salt`) of the passphrase, the additional data `zgw-backup-1|<gateway.id>|<created>`.
+- `pins` of a module's section: the GPIOs its settings use (number fields of -1/0..48 and each item's GPIO), for
+  the preview's check against another board.
+- `config_hash`: SHA-256 over every entry but the run-time state (a meter's total, a switch's assumed state, a
+  rule's count, a lock's last state and address), secrets included - the change detection; it never shows a value.
+
+### 15.2 The API (signed, as 5; the web UI's under `/api/backup/...` with session and CSRF)
+
+| Method, path | Body / answer |
+|---|---|
+| `GET /zigmon/v1/backup/info` | `{"config_hash","entries","module_entries","upload_cap","format":1}`; `module_entries` 0 = it came back empty |
+| `POST /zigmon/v1/backup/export` | `{"secrets":bool,"key":"<64 hex>"}` (or `"passphrase"`, 8-64) → the file |
+| `POST /zigmon/v1/backup/chunk?offset=N` | raw bytes (≤ 16 KB, in order; offset 0 starts again) → `{"ok","received"}`, 409 `{"expect"}` |
+| `POST /zigmon/v1/backup/preview` | `{"key"?\|"passphrase"?}` → `{"source":{id,name,fw,board,created},"same_gateway","board","same_board","secrets":"none"\|"locked"\|"open"\|"wrong","sections":[{id,title,module,here,entries,secrets,diff:{same,changed,new,gone},changes,pins:[{pin,role,problem?}],flagged}]}`; the pairing as a section `{"id":"zigmon","pairing":true}` |
+| `POST /zigmon/v1/backup/apply` | `{"sections":[ids],"key"?,"confirm":"restore"}` → `{"ok","written","removed","failed","reboot":true}`; it restarts about 2 s later |
+| `POST /zigmon/v1/backup/clear` | `{}`: the upload forgotten |
+
+hello: `"backup": 1`. A restore writes the chosen sections' entries; a module's own keys the backup has not are
+removed (its secrets only when the backup's are open); `zgw` is only written to. A section whose pins this board
+does not have is flagged; applied all the same, its module refuses those pins when it starts and stays off with
+the reason, so nothing is driven. The export and the KDF run outside the gateway lock (seconds).
+
+### 15.3 ZIGMon (5.62)
+
+- **Device backups** lists each paired gateway of firmware 1.3 beside the Shelly boxes (`kind` "esp32", the device
+  key `esp:<gateway id>`), backed up with `secrets: true` and the gateway's **backup key**:
+  HMAC-SHA256(the installation's key, `"zgw-backup|<gateway id>"`), the installation's key 32 random bytes in
+  ZIGMon's database (`meta espbk:key`) - so ZIGMon's own full backup carries both the files and the key.
+- Status: `never`, `same`, `differs` (its `config_hash` against the newest backup's), `empty` (came back with no
+  module settings and a backup is kept: a notice offers it; with *Restore by itself* on, it is restored at once).
+- Restore: the file in chunks, the preview with the key, then every section the gateway knows except the pairing.
+- **Replace gateway** (`POST /api/shellybackup {"action":"esp_replace","id":<backup>,"to":<new gateway id>,
+  "confirm":"replace"}`): the backup restored onto the new gateway, which then takes the old one's place - its row
+  gets `devices_of: <old id>`, so its devices keep the ids `esp:<old>:<entity>` (history, rules, scenes, deck keys);
+  the old row is removed (its devices are not), the backups move to the new key.
+- Download: without a passphrase the file without `sealed`; with one, the secrets opened with the gateway's key and
+  sealed again with the passphrase (the gateway's own page restores it). Every action is an administrator's
+  (`/api/shellybackup`, as the Shelly backups); a secret is never in the log, an event or an answer.

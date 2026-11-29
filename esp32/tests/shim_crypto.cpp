@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <new>
 
+#include "vendor/mini_aes_gcm.h"
 #include "vendor/mini_sha.h"
 
 namespace gw {
@@ -55,6 +56,24 @@ void randomBytes(void* out, size_t len) {
   FILE* f = fopen("/dev/urandom", "rb");
   if (!f || fread(out, 1, len, f) != len) abort();
   fclose(f);
+}
+
+// (1.3) AES-256-GCM: the vendored implementation (96-bit IVs only, as the firmware uses)
+bool aesGcmSeal(const uint8_t key[32], const uint8_t* iv, size_t ivLen, const uint8_t* aad, size_t aadLen,
+                const uint8_t* in, size_t n, uint8_t* out, uint8_t tag[16]) {
+  if (ivLen != 12) return false;
+  mini::gcm(key, iv, aad, aadLen, in, n, out, tag, true);
+  return true;
+}
+
+bool aesGcmOpen(const uint8_t key[32], const uint8_t* iv, size_t ivLen, const uint8_t* aad, size_t aadLen,
+                const uint8_t* in, size_t n, uint8_t* out, const uint8_t tag[16]) {
+  if (ivLen != 12) return false;
+  uint8_t t[16];
+  mini::gcm(key, iv, aad, aadLen, in, n, out, t, false);
+  uint8_t d = 0;
+  for (int i = 0; i < 16; i++) d |= (uint8_t)(t[i] ^ tag[i]);
+  return d == 0;
 }
 
 }  // namespace crypto

@@ -29,6 +29,7 @@
 #include "core_cli.h"
 #include "core_config.h"
 #include "core_events.h"
+#include "core_health.h"
 #include "core_ghupdate.h"
 #include "core_https.h"
 #include "core_log.h"
@@ -40,14 +41,19 @@
 #include "core_signal.h"
 #include "core_sys.h"
 #include "core_worker.h"
+#include "core_wifimulti.h"
 #include "gw_config.h"
 
 // ---- Modules: one line each. Adding a module = its mod_<id>.cpp + one line here. -----------
 #include "mod_blepresence.h"
 #include "mod_blesense.h"
+#include "mod_gpio.h"
+#include "mod_i2c.h"
 #include "mod_ir.h"
 #include "mod_led.h"
 #include "mod_lightremote.h"
+#include "mod_localrules.h"
+#include "mod_onewire.h"
 #include "mod_rf433.h"
 #include "mod_yeelock.h"
 
@@ -61,7 +67,10 @@ static void registerModules() {
 #if GW_WITH_LIGHTREMOTE
   gw::registry::add(gw::lightremoteModule());   // (1.2.0) off by default
 #endif
-  // gw::registry::add(gw::relayModule());   // e.g. a future mod_relay.cpp
+  gw::registry::add(gw::gpioModule());         // (1.3) off by default
+  gw::registry::add(gw::i2cModule());          // (1.3) off by default
+  gw::registry::add(gw::onewireModule());      // (1.3) off by default
+  gw::registry::add(gw::localrulesModule());   // (1.3) off by default
 }
 
 // ----------------------------------------------------------------------------------------------
@@ -90,6 +99,8 @@ void setup() {
   gw::mem::log("boot", "at start");
 
   gw::config::begin();
+  gw::health::begin();        // (1.3) this boot counted: three early crashes in a row = safe mode
+  gw::wifimulti::begin();     // (1.3) the fallback Wi-Fi networks
   {
     gw::Guard g;
     gw::board::begin();       // (Ethernet) the board's pins claimed, the radio logged
@@ -130,6 +141,7 @@ void loop() {
   gw::board::loop();          // (Ethernet) the link LED
   gw::ota::loop();            // (1.0.3) confirm or revert a firmware on trial
   gw::registry::loopAll();
+  gw::health::loop();         // (1.3) stable after 60 s, the weekly reboot, the watchdog
   gw::runDeferred();
   delay(5);
 }

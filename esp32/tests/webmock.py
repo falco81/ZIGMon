@@ -21,7 +21,8 @@ SLZB-06Mg26U on Ethernet: DHCP, no Wi-Fi set up, the EFR32 held in reset, 2 MB P
 same with the cable pulled: Wi-Fi joined as the fallback), "eth-static" (a generic board with a wired
 W5500, Ethernet first, a static address); (1.2.0) "lightremote" (the Light remotes module on: a cloned
 Mi-Light remote, a BLE lamp paired with an id of our own, a remote of learned keys), "lightremote-detect" (the same,
-detecting: remotes heard, 2.4 GHz sniffed, keys caught), "lightremote-ble" (on, no nRF24L01+: BLE lamps only). An upload from the
+detecting: remotes heard, 2.4 GHz sniffed, keys caught), "lightremote-ble" (on, no nRF24L01+: BLE lamps only); (1.3) "generic-modules" (GPIO, I2C sensors, 1-Wire and
+local rules on, two fallback Wi-Fi networks), "generic-off" (the four off), "safemode" (the safe-mode banner). An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down.
@@ -38,9 +39,12 @@ import os
 import re
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'test'))
 import mockesp  # noqa: E402  the marker and image checks, as ZIGMon's fake gateway has them
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import webmock_generic as gen  # noqa: E402  (1.3) GPIO, I2C, 1-Wire, local rules, Wi-Fi networks, health, backup
 WEB = Path(os.environ.get('WEB_DIR') or Path(__file__).resolve().parent.parent / 'ZigmonGateway' / 'web').resolve()
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 MODE = sys.argv[2] if len(sys.argv) > 2 else 'app'
+gen.setup(MODE)
 # With WEB_DIR (the unpacked web_assets.h), index.html carries its script inline: send the CSP the
 # firmware sends (WEB_INDEX_CSP), so a wrong script hash shows up as a blank page here too.
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'"
@@ -1371,7 +1375,7 @@ def all_modules():
     mods = [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
     mods += [DEMO_MOD] if MODE == 'generic' else []
     mods += [dict(BS_MOD, overview=bs_overview()), dict(BP_MOD, overview=bp_overview())]
-    return [with_switch(m) for m in mods] + irrf_modules()
+    return [with_switch(m) for m in mods] + irrf_modules() + gen.modules()
 
 
 class H(BaseHTTPRequestHandler):
@@ -1405,6 +1409,8 @@ class H(BaseHTTPRequestHandler):
         raw = self.rfile.read(n)
         if self.path.startswith('/api/fw/chunk'):
             return self.send(*fw_api('/fw/chunk', None, raw, self.path.partition('?')[2]))
+        if self.path.startswith('/api/backup/chunk'):
+            return self.send(*gen.api('/backup/chunk', {}, raw))
         body = json.loads(raw or b'{}')
         return self.api(self.path[4:].split('?')[0], body)
 
@@ -1431,6 +1437,9 @@ class H(BaseHTTPRequestHandler):
         r = ble_api(p, body)
         if r is not None:
             return self.send(*r)
+        r = gen.api(p, body)
+        if r is not None:
+            return self.send(*r)
         if p == '/overview':
             es = eth_status()
             return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': FW['running']['version'], 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True,
@@ -1441,7 +1450,7 @@ class H(BaseHTTPRequestHandler):
                                            'ip': es.get('ip') or ('192.168.1.50' if wifi_up() else ''), 'priority': ETH['priority']},
                                    'eth': {'available': True, 'board': BOARD['ethernet'], 'enabled': ETH['priority'] != 'wifi', 'dhcp': ETH['mode'] == 'dhcp', 'status': es},
                                    'time': {'set': True, 'now': NOW()}, 'zigmon': {'paired': MODE != 'pairing', 'name': 'ZIGMon (home)'},
-                                   'modules': all_modules(),
+                                   'modules': all_modules(), 'safe_mode': MODE == 'safemode',
                                    'jobs': JOBS if LOCKS else []})
         if p == '/state':
             ents = {k: v for k, v in STATES.items() if any(l['entity'] == k for l in LOCKS)}
@@ -1454,6 +1463,7 @@ class H(BaseHTTPRequestHandler):
             ents.update(ir_states())
             ents.update(rf_states())
             ents.update(lr_states())
+            ents.update(gen.states())
             return self.send(200, {'ok': True, 'seq': 42, 'entities': ents, 'jobs': JOBS})
         if p == '/command' and body is not None:
             eid = body.get('entity', '')
