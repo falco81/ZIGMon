@@ -1099,6 +1099,7 @@ Nothing in sections 1-11 changes. Every ZIGMon release carries the compiled firm
 | File | |
 |---|---|
 | `firmware.json` | `{"product":"ZIGMon Gateway","name":"ZigmonGateway","version":"x.y.z","proto":1,"builds":[{"chip","file","size","sha256","build","fqbn","board":{...}}],"source":{"file","size","sha256","download_as":"ZigmonGateway.zip"},"built_with":{"core","arduino_cli","libs":{name:version}},"sources_sha256","built_at"}` - one build per chip; a reader ignores what it does not know. (5.61: `"board"` became a string and `"board_builds"` was added, section 13.) |
+| `zigmon-radio-<v>.gbl` | (5.62) the EFR32's ZIGMon radio image, listed in `radio_builds` (14.7) |
 | `firmware.json.sig` | the Ed25519 signature (64 raw bytes, `openssl pkeyutl -sign -rawin`) of `firmware.json`'s exact bytes by the release key (`deploy/release-keys/`). |
 | each `builds[].file` | the app image (`.bin`) with the `ZGWFW1` marker (10.1) of that version and chip. |
 | `source.file` | the Arduino IDE source package: one folder `ZigmonGateway/` with exactly the sketch's files. |
@@ -1239,6 +1240,17 @@ their own counting seq; a gap is the number lost (a full UART buffer drops whole
 | 0x21 GFSK_RX | dwell_ms u16, n, channels[n ≤ 16] (0-83 = 2400+ch MHz); n = 0 stops | - |
 | 0x22 GFSK_TX | repeats u16, gap_us u16, nch, channels, n, data | - (then EV_TXDONE) |
 | 0x30 ENERGY | on, start, stop, step (channels as above), dwell_us u16 (50-5000), period_ms u16 (0: one sweep) | - |
+| 0x31 SELFTEST | (1.0.1) ch (0-83), rx_ms u16 (10-1500) | rx_status, radio_state, rssi_valid u16, rssi_invalid u16, rssi_min i8, rssi_max i8, rssi_avg i8 (-128: none), tx_status, tx_done (0 none, 1 sent, 2 failed), tx_ms u16, rail_events u32, rx_packets u32, rf_path - it blocks for rx_ms + ~20 ms (the gateway waits 1.6 s, no retry) |
+
+(ZIGMon radio 1.0.1, additive) INFO's answer grows an extension after `flash_kb` (a reader of the base stops there):
+ext (1), rail_init (0: RAIL up, else the step that failed), cal_status, pa_status, power_status, ant_status, rf_path,
+rx_status, radio_state, hfxo (bit 0 ready, 1 the system clock, 2 DC-DC regulating, 3 its bypass switch), cpu_mhz,
+boot_basepri, boot_primask, then u32 rx_starts, rx_packets (good CRC), rx_crc, rx_lost (queue full), rssi_valid,
+rail_events, filtered, dupes, not_adv, last_error (step << 24 | RAIL status), and i16 tx_ddbm_actual. `tx_ddbm` of the
+base is **0x7FFF until a power was taken** ("not set"; 1.0.0 sent RAIL's minimum 0x8000, which the gateway also
+reads as not set). SET_RADIO's antenna byte is the 2.4 GHz **RF path** (0 or 1, `RAIL_ConfigAntenna`'s default
+path). The steps of last_error: 1 ConfigCal, 2 ConfigEvents, 3 ConfigTxPower, 5 ConfigChannels, 6 SetTxPowerDbm,
+7 ConfigAntenna, 8 StartRx, 9 StartTx.
 
 | Event | Payload |
 |---|---|
@@ -1303,3 +1315,44 @@ ACK/NAK, 10 retries, 2 s per answer, padding 0xFF, EOT), then `Serial upload com
 with an error, then BOOT high, a reset and the detection again. A `.gbl` is checked first: the GBL v3
 tags, the END CRC-32; one with a BOOTLOADER or SE upgrade tag, or writing below 0x08006000, is refused -
 **the bootloader is never written**.
+
+### 14.7 Updating the radio firmware (firmware 1.3.0, ZIGMon 5.62, additive)
+
+The EFR32's firmware (ZIGMon radio, a `.gbl`) is updated the same ways as the gateway's own (section 10): sent by
+ZIGMon, offered by ZIGMon and asked for on the gateway's page, fetched from GitHub by the gateway, uploaded on the
+EFR32 radio page, or the one built into the gateway firmware. Every way ends in the install of 14.6 (its
+refusals unchanged) **with a safety net**, as the EFR32 has no second bank:
+
+- the image that ran before (the last ZIGMon radio this gateway installed, kept in PSRAM and, with the data
+  partition on, as `/blob/radio/good`; else the one built in) is at hand before anything is written;
+- after a ZIGMon radio image, the EFR32 restarts and must answer a PING **with the version written within 6 s**;
+  if it does not, or the transfer broke after it began, the image before is written back and checked the same
+  way (`last.restored`); nothing written (the bootloader did not answer) leaves what ran;
+- a foreign image (SMLIGHT's Zigbee, "Restore Zigbee") is not pinged: it needs the typed `REPLACE`.
+
+`hello` carries `"radio_fw": true, "radio_target": "efr32mg26"` on a board with the EFR32 (the SLZB-06Mg26U).
+Signed API, ZIGMon's (the same rules as `/firmware`: 16 KB chunks, an offer body of 16 KB, every other 8 KB):
+
+| Method, path | Body / answer |
+|---|---|
+| `GET /zigmon/v1/radio-firmware` | `{"available","module_on","target":"efr32mg26","board","running":{"firmware","label","version"\|null},"builtin":{"version","size","sha256"},"kept":{"version","size","data_partition"}\|null,"chunk":16384,"max_size":1048576,"verify_s":6,"state":"idle"\|"receiving"\|"flashing"\|"verifying"\|"restoring","efr32_state","progress":0-100,"update":{...}\|null,"last":{"ok","msg","at","restored","by","version","from"}\|null,"offer":[...],"request":{"version","at","by":"web"}\|null}` |
+| `POST /zigmon/v1/radio-firmware/begin` | `{"size","sha256","version","downgrade"?,"target"?,"board"?}` → `{"ok":true,"chunk":16384}`; 400 for a size outside 64 B..1 MB, a bad sha256 or version, another target or board, an older version without `"downgrade": true` (with `"downgrade_required": true`); 409 when the EFR32 radio module is off, the EFR32 busy, or an upload runs. |
+| `POST /zigmon/v1/radio-firmware/chunk?offset=N` | raw bytes, in order, ≤ 16 KB → `{"ok":true,"received":n}`; 409 `{"expect":n}` for a wrong offset. Kept in PSRAM, its SHA-256 as it comes; 60 s without a chunk abandons it. |
+| `POST /zigmon/v1/radio-firmware/finish` | `{}` → the SHA-256, the GBL checks (14.6), a ZIGMon radio image of the version announced (ZIGMon sends no other) → `{"ok":true,"installing":true}`, the install going on: follow `GET` until `state` is `idle` and `last` is new. 400 with the reason otherwise. |
+| `POST /zigmon/v1/radio-firmware/abort` | `{}` → `{"ok":true}` |
+| `POST /zigmon/v1/radio-firmware/offer` | `{"versions":[{"version","target","board"?,"size","sha256","notes"?}]}` (≤ 20; other targets left out) → `{"ok":true,"kept":n}` |
+
+**Install requests** from the EFR32 radio page: `request` as above and the event
+`{"seq","what":"radio_fw_request","request":{...}}` (as `fw_request`, 10.4.11); ZIGMon honours it when it allows
+install requests from gateways. A downgrade asked for there is confirmed there.
+
+**From GitHub** (section 12): `firmware.json` gains **`radio_builds`**:
+`[{"target":"efr32mg26","board":"slzb-06mg26u","product":"ZIGMon radio","file":"zigmon-radio-1.0.1.gbl","version":"1.0.1","size","sha256","sources_sha256"}]`
+- ignored by every older reader (ZIGMon 5.60/5.61 take `builds`/`board_builds` only, the firmware 1.1-1.2 skip
+  unknown keys). The gateway (the same switch "Updates from GitHub", the same URL, the same Ed25519 check) picks the
+  build of its target and board, streams it into PSRAM with its SHA-256, checks the size, the SHA-256, the GBL and the
+  version, then installs it as above. The web UI's calls (`/api/m/efr32radio/x/`): `fw` (GET: the object above plus
+  `github`), `fw_request {version}`, `fw_request_cancel`, `fw_github_check`, `fw_github_install {downgrade}`; `install`
+  takes `downgrade: true` for an older ZIGMon radio. Diagnostics: `link_test {n}` (n pings, the round trips) and
+  `self_test` (SELFTEST); `status` carries `info.radio`, `info.rx`, `counters.boot_requests/boot_timeouts` (requests
+  while the EFR32 was starting: not losses), `link_test`, `self_test`, `kept` and `install.phase/source/version/from/restored`.

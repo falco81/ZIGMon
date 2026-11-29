@@ -1964,7 +1964,7 @@ PART_WORDS = {'database': 'the database: history, events, every setting made on 
               'firewall': 'the firewall\'s saved rules',
               'system': 'the zigmon unit, its log rotation, its sudo line, the console at login',
               'zigbee': 'the Zigbee2MQTT coordinator backups',
-              'esp_firmware': 'the ESP32 gateway firmware repository (the .bin files)',
+              'esp_firmware': 'the ESP32 gateway firmware repository (the .bin files, and the radio .gbl files)',
               'state': 'zigmon\'s own files beside the database: a certificate request\'s waiting key, '
                        'the copies of the broker\'s ACL from before zigmon changed it',
               'helper': 'root\'s own: the certificate kept from before ACME, the firewalld rules '
@@ -1975,7 +1975,8 @@ MOST_FULL = 4 * 1024 ** 3
 ZIGBEE_MOST = 60
 ZIGBEE_RE = re.compile(r'^zigbee2mqtt-[0-9-]+\.zip$')
 ESP_FW_SUB = 'esp-firmware'
-ESP_FW_RE = re.compile(r'^zgw-[a-z0-9]+-[0-9.]+-[0-9a-f]{12}\.bin$')
+# the gateway images (.bin) and (5.62) the second radio's ZIGMon radio images (.gbl, zgr-<target>-<ver>-<sha>.gbl)
+ESP_FW_RE = re.compile(r'^(zgw-[a-z0-9]+-[0-9.]+-[0-9a-f]{12}\.bin|zgr-[a-z0-9]+-[0-9.]+-[0-9a-f]{12}\.gbl)$')
 ESP_FW_MOST = 4 * 1024 * 1024        # the daemon's own ESP_FW_MOST: a gateway firmware is at most that
 ESP_FW_COUNT = 100
 # the files of zigmon's own folder that are neither the database, nor a copy of it, nor work
@@ -2213,11 +2214,16 @@ def state_fd(sub, make_owner=None, mode=0o700):
     return fd
 
 
-def esp_fw_ok(data):
+def esp_fw_ok(data, name=''):
     """What root checks of a firmware file it puts back - the daemon's own first checks
-    (esp_fw_inspect): the ESP app-image magic, a ZGWFW1 marker, at most 4 MB. The daemon sends
-    one to a gateway only when its SHA-256 is the one its repository row says."""
-    return bool(data) and len(data) <= ESP_FW_MOST and data[0] == 0xE9 and b'ZGWFW1|' in data
+    (esp_fw_inspect): the ESP app-image magic, a ZGWFW1 marker, at most 4 MB. (5.62) A radio image (.gbl): the GBL
+    header and ZIGMon radio in it, at most 1 MB. The daemon sends one to a gateway only when its SHA-256 is the one
+    its repository row says."""
+    if not data:
+        return False
+    if str(name).endswith('.gbl'):
+        return len(data) <= 1024 * 1024 and data[:4] == b'\xeb\x17\xa6\x03' and b'ZIGMon radio' in data
+    return len(data) <= ESP_FW_MOST and data[0] == 0xE9 and b'ZGWFW1|' in data
 
 
 def hostname():
@@ -2534,7 +2540,7 @@ FULL_TABLE = """What it holds, by part (--parts):
   system        the zigmon unit, its log rotation, its sudo line, whether the
                 console menu opens at login
   zigbee        every Zigbee2MQTT coordinator backup kept
-  esp_firmware  the ESP32 gateway firmware files (<data>/esp-firmware/*.bin)
+  esp_firmware  the ESP32 gateway firmware files (<data>/esp-firmware/*.bin, the radio images *.gbl)
   state         a certificate request's waiting key, the copies of the
                 broker's ACL from before zigmon changed it
   helper        root's own: the certificate kept from before ACME, the list
@@ -3839,7 +3845,7 @@ def full_restore(path, parts, from_page=True, passphrase='', before=True, say=No
         for f in chosen:
             if f['part'] == 'esp_firmware':
                 with open(os.path.join(work, f['archive']), 'rb') as fh:
-                    if not esp_fw_ok(fh.read(ESP_FW_MOST + 1)):
+                    if not esp_fw_ok(fh.read(ESP_FW_MOST + 1), f['path']):
                         raise Refused('%s in the backup is not a gateway firmware' % os.path.basename(f['path']))
             if f['part'] == 'helper':
                 try:

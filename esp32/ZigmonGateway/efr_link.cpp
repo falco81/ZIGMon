@@ -1,6 +1,7 @@
 // ZIGMon ESP32 Gateway - the serial protocol to the EFR32 (see efr_link.h).
 #include "efr_link.h"
 
+#include <stdio.h>
 #include <string.h>
 
 namespace gw {
@@ -221,7 +222,8 @@ size_t buildSetRadio(int16_t ddbm, uint8_t antenna, uint8_t* out, size_t cap) {
 
 // ---- answers and events -----------------------------------------------------------------------------
 bool parseInfo(const uint8_t* p, size_t n, Info* o) {
-  if (n < 1 + INFO_LEN || p[0] != ST_OK) return false;
+  if (n < 1 + INFO_BASE_LEN || p[0] != ST_OK) return false;
+  memset(o, 0, sizeof *o);
   const uint8_t* q = p + 1;
   o->proto = *q++;
   memcpy(o->ver, q, 3); q += 3;
@@ -241,8 +243,96 @@ bool parseInfo(const uint8_t* p, size_t n, Info* o) {
   o->flow = *q++;
   o->resetCause = *q++;
   o->part = le32(q); q += 4;
-  o->flashKb = le16(q);
+  o->flashKb = le16(q); q += 2;
+  if (o->txDdbm == (int16_t)0x8000) o->txDdbm = TX_UNSET;   // a 1.0.0 radio sent RAIL's minimum for "none"
+  if (n < 1 + INFO_LEN || q[0] < 1) return true;
+  o->hasExt = true;
+  q++;
+  o->railInit = *q++; o->calStatus = *q++; o->paStatus = *q++; o->powerStatus = *q++; o->antStatus = *q++;
+  o->rfPath = *q++; o->rxStatus = *q++; o->radioState = *q++; o->hfxo = *q++; o->cpuMhz = *q++;
+  o->bootBasepri = *q++; o->bootPrimask = *q++;
+  uint32_t* f[10] = {&o->rxStarts, &o->rxPackets, &o->rxCrc, &o->rxLost, &o->rssiValid, &o->railEvents, &o->filtered,
+                     &o->dupes, &o->notAdv, &o->lastError};
+  for (int i = 0; i < 10; i++) { *f[i] = le32(q); q += 4; }
+  o->txActual = (int16_t)le16(q);
   return true;
+}
+
+const char* railStep(uint8_t step) {
+  switch (step) {
+    case 1: return "RAIL_ConfigCal";
+    case 2: return "RAIL_ConfigEvents";
+    case 3: return "RAIL_ConfigTxPower";
+    case 5: return "RAIL_ConfigChannels";
+    case 6: return "RAIL_SetTxPowerDbm";
+    case 7: return "RAIL_ConfigAntenna";
+    case 8: return "RAIL_StartRx";
+    case 9: return "RAIL_StartTx";
+    default: return "";
+  }
+}
+
+const char* radioStateName(uint8_t st) {
+  if (!st) return "inactive";
+  if (st & 0x08) return st & 0x02 ? "rx (active)" : "tx (active)";
+  if (st & 0x04) return "tx";
+  if (st & 0x02) return "rx";
+  if (st & 0x01) return "idle";
+  return "other";
+}
+
+size_t buildSelfTest(uint8_t ch, uint16_t ms, uint8_t* o, size_t cap) {
+  if (cap < 3 || ch > CH_MAX || ms < 10 || ms > 1500) return 0;
+  o[0] = ch;
+  o[1] = (uint8_t)ms;
+  o[2] = (uint8_t)(ms >> 8);
+  return 3;
+}
+
+bool parseSelfTest(const uint8_t* p, size_t n, SelfTest* o) {
+  if (n < 1 + SELFTEST_LEN || p[0] != ST_OK) return false;
+  const uint8_t* q = p + 1;
+  o->rxStatus = *q++;
+  o->radioState = *q++;
+  o->valid = le16(q); q += 2;
+  o->invalid = le16(q); q += 2;
+  o->rssiMin = (int8_t)*q++;
+  o->rssiMax = (int8_t)*q++;
+  o->rssiAvg = (int8_t)*q++;
+  o->txStatus = *q++;
+  o->txDone = *q++;
+  o->txMs = le16(q); q += 2;
+  o->railEvents = le32(q); q += 4;
+  o->rxPackets = le32(q); q += 4;
+  o->rfPath = *q;
+  return true;
+}
+
+void selfTestVerdict(const SelfTest& t, const Info* i, char* out, size_t cap) {
+  if (!cap) return;
+  out[0] = 0;
+  const char* why = "";
+  char buf[120];
+  if (i && i->hasExt && i->railInit) {
+    snprintf(buf, sizeof buf, "our RAIL set-up stopped at step %u%s%s", i->railInit, i->lastError ? ": " : "",
+             i->lastError ? railStep((uint8_t)(i->lastError >> 24)) : "");
+    why = buf;
+  } else if (t.rxStatus) {
+    snprintf(buf, sizeof buf, "our RAIL_StartRx was refused (RAIL status %u): the receiver never ran", t.rxStatus);
+    why = buf;
+  } else if (!t.valid) {
+    why = "the receiver gave no valid RSSI: our radio set-up did not reach RX (state, PHY or RF path)";
+  } else if (t.txStatus == 0xFF) {
+    why = "our BLE PHY did not load, so nothing was sent";
+  } else if (t.txStatus) {
+    snprintf(buf, sizeof buf, "our RAIL_StartTx was refused (RAIL status %u)", t.txStatus);
+    why = buf;
+  } else if (t.txDone != 1) {
+    why = t.txDone == 2 ? "the advertisement was aborted (TX error event)" : "no TX done event: the radio's interrupts do not reach our handler";
+  } else if (!t.railEvents) {
+    why = "no RAIL events at all: our event set-up does not deliver them";
+  }
+  snprintf(out, cap, "%s", why);
 }
 
 void pinName(uint8_t pin, char out[6]) {

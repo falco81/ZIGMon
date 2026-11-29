@@ -1563,3 +1563,33 @@ GFSK PHYs against real Mi-Light/XN297 remotes, the RSSI calibration of the spect
 5. *Spectrum* on: Wi-Fi channels should stand out where your access points are.
 6. Light remotes, *2.4 GHz radio: EFR32*: Detect with your Mi-Light remote.
 7. Restore Zigbee (above) to check the way back works.
+
+### 17.1 Updating the radio firmware (1.3.0)
+
+The EFR32 radio page has a **Radio firmware** card, the twin of the gateway's Firmware page:
+
+- **What runs** (ZIGMon radio and its version, or *Zigbee NCP* / *unknown*), and **the version in this gateway
+  firmware** (always at hand): *Install* / *Install again* / *Downgrade to …* (an older one only after a confirm).
+- **Updates from ZIGMon:** the radio images in ZIGMon's firmware repository, offered to this gateway; *Install* asks
+  ZIGMon, which installs it if it allows install requests (as for the gateway firmware).
+- **From GitHub:** *Check GitHub* / *Install* - the same switch as the gateway firmware (*Firmware → Updates from
+  GitHub*, off by default), the same signed `firmware.json` (its `radio_builds`), checked before anything is sent.
+- **Upload a .gbl** (as before): ZIGMon radio, or SMLIGHT's Zigbee to go back (typed REPLACE).
+
+**The safety net.** The EFR32 has one application slot. So the gateway keeps the image that ran before (the
+last ZIGMon radio it installed, in memory and, with the data partition on, across a restart; else the built-in
+one); after installing a ZIGMon radio it restarts the EFR32 and wants it to answer with the new version within
+6 s - if it does not, it writes the one before back and says so (*Not installed, the one before is back*).
+
+**From ZIGMon** (Settings → Devices → ESP32 gateways → Firmware): the repository has a **Radio firmware** table:
+*Get latest from GitHub* brings the radio image with the gateway firmware (the built-in entry, replaced by the
+next one; an uploaded image never touched), a ZIGMon radio `.gbl` can be dropped in, *Update radios…* sends one to
+one, several or all SLZB-06Mg26U gateways (only those; their EFR32 radio module must be on), with the progress, a
+cancel, a downgrade confirmed, and *Automatic radio firmware updates* in the update window (its own switch, off by
+default).
+
+**Diagnostics** (the *Diagnostics* card): *Link test* (50 pings over the UART, their round trips) and *Radio
+self-test* (1 s of receiving on 2440 MHz - valid RSSI samples, minimum and maximum - then one advertisement and its
+TX done). The status card shows the radio set-up (*RAIL up*, the RF path, the state, a step that failed and the last
+RAIL error), *Received* (packets, CRC failures, filtered, repeats, forwarded, radio events) and the link counters
+with the requests made while the EFR32 was starting apart. The setting *RF path* picks the EFR32's other 2.4 GHz port.

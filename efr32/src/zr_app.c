@@ -160,11 +160,12 @@ static void schedule(uint32_t now) {
 
 /* ---- received packets ------------------------------------------------------------------------------- */
 void zr_on_ble(uint8_t advCh, int8_t rssi, const uint8_t* pdu, uint8_t n) {
-  if (!S.bleOn || n < 8) return;
+  if (!S.bleOn) return;
+  if (n < 8) { S.st.notAdv++; return; }
   uint8_t type = pdu[0] & 0x0F, len = pdu[1];
-  if (len < 6 || (size_t)len + 2 > n) return;
+  if (len < 6 || (size_t)len + 2 > n) { S.st.notAdv++; return; }
   /* ADV_IND, ADV_NONCONN_IND, SCAN_RSP, ADV_SCAN_IND: an advertiser's address and its data */
-  if (type != 0 && type != 2 && type != 4 && type != 6) return;
+  if (type != 0 && type != 2 && type != 4 && type != 6) { S.st.notAdv++; return; }
   uint8_t mac[6];
   for (int i = 0; i < 6; i++) mac[i] = pdu[2 + 5 - i];   /* AdvA goes least significant byte first */
   const uint8_t* d = pdu + 8;
@@ -236,6 +237,22 @@ static void info(uint8_t seq) {
   *p++ = hw.resetCause;
   zr_put32(p, hw.part); p += 4;
   zr_put16(p, hw.flashKb); p += 2;
+  /* (1.0.1) the extension: where the radio stands, where packets go */
+  *p++ = 1;
+  *p++ = hw.railInit; *p++ = hw.calStatus; *p++ = hw.paStatus; *p++ = hw.powerStatus; *p++ = hw.antStatus;
+  *p++ = hw.rfPath; *p++ = hw.rxStatus; *p++ = hw.radioState; *p++ = hw.hfxo; *p++ = hw.cpuMhz;
+  *p++ = hw.bootBasepri; *p++ = hw.bootPrimask;
+  zr_put32(p, hw.rxStarts); p += 4;
+  zr_put32(p, hw.rxPackets); p += 4;
+  zr_put32(p, hw.rxCrc); p += 4;
+  zr_put32(p, hw.rxLost); p += 4;
+  zr_put32(p, hw.rssiValid); p += 4;
+  zr_put32(p, hw.railEvents); p += 4;
+  zr_put32(p, st.filtered); p += 4;
+  zr_put32(p, st.dupes); p += 4;
+  zr_put32(p, st.notAdv); p += 4;
+  zr_put32(p, hw.lastError); p += 4;
+  zr_put16(p, (uint16_t)hw.txActual); p += 2;
   answer(ZR_INFO, seq, a, (size_t)(p - a));
 }
 
@@ -377,6 +394,45 @@ static void reqEnergy(uint8_t seq, const uint8_t* p, uint8_t n) {
   status(ZR_ENERGY, seq, ZR_ST_OK);
 }
 
+/* (1.0.1) the radio self-test: RX on a channel for a while (RSSI), then one advertisement and its TX done */
+static void reqSelftest(uint8_t seq, const uint8_t* p, uint8_t n) {
+  if (n < 3) { status(ZR_SELFTEST, seq, ZR_ST_BAD_LEN); return; }
+  uint16_t ms = zr_le16(p + 1);
+  if (p[0] > ZR_CH_MAX || ms < 10 || ms > 1500) { status(ZR_SELFTEST, seq, ZR_ST_BAD_ARG); return; }
+  /* ADV_NONCONN_IND from a random static address, "ZIGMon test" as the complete local name */
+  static const uint8_t name[] = {'Z', 'I', 'G', 'M', 'o', 'n', ' ', 't', 'e', 's', 't'};
+  uint8_t pdu[8 + 3 + 2 + sizeof name];
+  pdu[0] = 0x42;
+  pdu[1] = (uint8_t)(sizeof pdu - 2);
+  const uint8_t mac[6] = {0x5A, 0x1E, 0x57, 0x4D, 0x47, 0xD2};
+  memcpy(pdu + 2, mac, 6);
+  pdu[8] = 2; pdu[9] = 0x01; pdu[10] = 0x06;
+  pdu[11] = (uint8_t)(1 + sizeof name); pdu[12] = 0x09;
+  memcpy(pdu + 13, name, sizeof name);
+  zr_selftest_t t;
+  memset(&t, 0, sizeof t);
+  int st = zh_selftest(p[0], ms, pdu, (uint8_t)sizeof pdu, &t);
+  S.restart = true;   /* the receive schedule goes on */
+  if (st) { status(ZR_SELFTEST, seq, (uint8_t)st); return; }
+  uint8_t a[1 + ZR_SELFTEST_LEN];
+  uint8_t* q = a;
+  *q++ = ZR_ST_OK;
+  *q++ = t.rxStatus;
+  *q++ = t.radioState;
+  zr_put16(q, t.valid); q += 2;
+  zr_put16(q, t.invalid); q += 2;
+  *q++ = (uint8_t)t.rssiMin;
+  *q++ = (uint8_t)t.rssiMax;
+  *q++ = (uint8_t)t.rssiAvg;
+  *q++ = t.txStatus;
+  *q++ = t.txDone;
+  zr_put16(q, t.txMs); q += 2;
+  zr_put32(q, t.railEvents); q += 4;
+  zr_put32(q, t.rxPackets); q += 4;
+  *q++ = t.rfPath;
+  answer(ZR_SELFTEST, seq, a, (size_t)(q - a));
+}
+
 static void stopAll(void) {
   S.bleOn = false;
   S.gN = 0;
@@ -406,7 +462,7 @@ static void request(const zr_frame_t* f) {
     case ZR_SET_RADIO: {
       if (n < 3) { status(f->type, f->seq, ZR_ST_BAD_LEN); return; }
       int16_t want = (int16_t)zr_le16(p), got = want;
-      if (p[2] > 2) { status(f->type, f->seq, ZR_ST_BAD_ARG); return; }
+      if (p[2] > 1) { status(f->type, f->seq, ZR_ST_BAD_ARG); return; }   /* the RF path: 0 or 1 */
       int st = zh_power(want, p[2], &got);
       if (st) { status(f->type, f->seq, (uint8_t)st); return; }
       S.txDdbm = got;
@@ -434,6 +490,7 @@ static void request(const zr_frame_t* f) {
     case ZR_GFSK_RX: reqGfskRx(f->seq, p, n); return;
     case ZR_GFSK_TX: reqGfskTx(f->seq, p, n); return;
     case ZR_ENERGY: reqEnergy(f->seq, p, n); return;
+    case ZR_SELFTEST: reqSelftest(f->seq, p, n); return;
     default: status(f->type, f->seq, ZR_ST_UNKNOWN); return;
   }
 }
@@ -505,6 +562,7 @@ void zr_init(void) {
   S.bleDwell = 30;
   S.gDwell = 20;
   S.rssiMin = -127;
+  S.txDdbm = ZR_TX_UNSET;   /* until a SET_RADIO the radio took */
   zr_hwinfo_t hw;
   memset(&hw, 0, sizeof hw);
   zh_info(&hw);

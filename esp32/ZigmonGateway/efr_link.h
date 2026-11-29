@@ -26,7 +26,7 @@ enum Type : uint8_t {
   PING = 0x01, INFO = 0x02, SET_RADIO = 0x03, STOP = 0x04, UART = 0x05,
   BLE_SCAN = 0x10, BLE_ADV = 0x11, BLE_ADV_STOP = 0x12,
   GFSK_CFG = 0x20, GFSK_RX = 0x21, GFSK_TX = 0x22,
-  ENERGY = 0x30,
+  ENERGY = 0x30, SELFTEST = 0x31,
   EV_BOOT = 0xC0, EV_ADV = 0xC1, EV_TXDONE = 0xC2, EV_GFSK = 0xC3, EV_ENERGY = 0xC4, EV_LOG = 0xC5,
 };
 inline uint8_t answerOf(uint8_t t) { return (uint8_t)(t | 0x80); }
@@ -39,7 +39,12 @@ enum Cap : uint16_t {
   CAP_BLE_RX = 0x0001, CAP_BLE_TX = 0x0002, CAP_GFSK = 0x0004, CAP_ENERGY = 0x0008,
   CAP_250K = 0x0010, CAP_2M = 0x0020, CAP_FLOW = 0x0040, CAP_TEMP = 0x0080,
 };
-static const size_t INFO_LEN = 1 + 3 + 2 + 4 + 2 + 2 + 1 + 1 + 4 * 5 + 1 + 4 + 1 + 1 + 4 + 2;
+static const size_t INFO_BASE_LEN = 1 + 3 + 2 + 4 + 2 + 2 + 1 + 1 + 4 * 5 + 1 + 4 + 1 + 1 + 4 + 2;
+// (ZIGMon radio 1.0.1) INFO's extension after the base (zr_proto.h); a 1.0.0 radio sends the base only
+static const size_t INFO_EXT_LEN = 13 + 4 * 10 + 2;
+static const size_t INFO_LEN = INFO_BASE_LEN + INFO_EXT_LEN;
+static const int16_t TX_UNSET = 0x7FFF;           // tx_ddbm: no power set (or one the radio did not take)
+static const size_t SELFTEST_LEN = 1 + 1 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 2 + 4 + 4 + 1;
 static const uint8_t PIN_NONE = 0xFF;
 static const uint8_t CH_MAX = 83;          // 2400 + 83 MHz
 static const uint8_t MAX_FILTERS = 8;
@@ -131,8 +136,59 @@ struct Info {
   uint8_t flow, resetCause;
   uint32_t part;
   uint16_t flashKb;
+  // (1.0.1) the extension (hasExt false from a 1.0.0 radio: all 0 then)
+  bool hasExt;
+  uint8_t railInit, calStatus, paStatus, powerStatus, antStatus, rfPath, rxStatus, radioState, hfxo, cpuMhz;
+  uint8_t bootBasepri, bootPrimask;
+  uint32_t rxStarts, rxPackets, rxCrc, rxLost, rssiValid, railEvents, filtered, dupes, notAdv, lastError;
+  int16_t txActual;
 };
 bool parseInfo(const uint8_t* p, size_t n, Info* out);   // p: the answer's payload, status first
+// tx_ddbm as the page may show it: false for "not set" (TX_UNSET, or RAIL's minimum 0x8000 a 1.0.0 radio sent)
+inline bool txKnown(int16_t ddbm) { return ddbm != TX_UNSET && ddbm > -400 && ddbm < 400; }
+// "RAIL_Init", "RAIL_ConfigCal", ... for the step of a last_error (step << 24 | status), "" for none
+const char* railStep(uint8_t step);
+const char* radioStateName(uint8_t st);   // RAIL_RadioState_t's bits: "idle", "rx", "tx", "rx (active)", ...
+
+// (1.0.1) the radio self-test (SELFTEST)
+struct SelfTest {
+  uint8_t rxStatus, radioState;
+  uint16_t valid, invalid;
+  int8_t rssiMin, rssiMax, rssiAvg;   // -128: none
+  uint8_t txStatus, txDone;           // txDone 0 no event, 1 sent, 2 failed
+  uint16_t txMs;
+  uint32_t railEvents, rxPackets;
+  uint8_t rfPath;
+};
+size_t buildSelfTest(uint8_t ch, uint16_t ms, uint8_t* out, size_t cap);
+bool parseSelfTest(const uint8_t* p, size_t n, SelfTest* out);   // status first
+// What a self-test says about our own init, in words: "" when the receiver and the transmitter work.
+void selfTestVerdict(const SelfTest& t, const Info* info, char* out, size_t cap);
+
+// (1.0.1) the link's counters, telling the start (the EFR32 booting, pin discovery) from real losses
+struct LinkStats {
+  uint32_t requests = 0, timeouts = 0;          // while it was up
+  uint32_t bootRequests = 0, bootTimeouts = 0;  // while it started (not losses)
+  void count(bool booting, bool answered) {
+    if (booting) { bootRequests++; if (!answered) bootTimeouts++; }
+    else { requests++; if (!answered) timeouts++; }
+  }
+};
+// N pings' round trips (the link self-test)
+struct PingStats {
+  uint32_t sent = 0, answered = 0, retried = 0;
+  uint32_t minUs = 0, maxUs = 0, sumUs = 0;
+  void add(bool ok, uint32_t us, bool retry) {
+    sent++;
+    if (retry) retried++;
+    if (!ok) return;
+    if (!answered || us < minUs) minUs = us;
+    if (us > maxUs) maxUs = us;
+    sumUs += us;
+    answered++;
+  }
+  uint32_t avgUs() const { return answered ? sumUs / answered : 0; }
+};
 void pinName(uint8_t pin, char out[6]);                    // "PA05", "-"
 
 struct Boot { uint8_t proto, ver[3], resetCause, pins[4]; };

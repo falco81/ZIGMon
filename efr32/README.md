@@ -33,8 +33,44 @@ PA conversion tables, the built-in BLE PHYs for a 39 MHz crystal) and links the 
 back; `tools/embed.py` turns it into the C header the gateway firmware embeds. The build is
 reproducible (the same bytes from the same sources).
 
-Output: `dist/zigmon-radio-1.0.0.gbl` (81 924 bytes; the application 81 824 bytes from 0x08006000)
-and `dist/SHA256SUMS`.
+Output: `dist/zigmon-radio-<version>.gbl` (1.0.1: 84 368 bytes; the application 84 268 bytes from
+0x08006000) and `dist/SHA256SUMS`. `tools/build-firmware.sh` runs `tools/build-efr32.sh --check` first (and the
+build when that differs), embeds the image into the gateway firmware (the fallback that is always at hand),
+copies it into `esp32/dist/` and lists it in `firmware.json` under `radio_builds`; `tools/make-release.sh`
+refuses a radio build older than `efr32/` (`tools/esp32_fw_dist.py check`).
+
+### The version, and when to bump it
+
+ZIGMon radio has its own version, `ZR_VER_MAJOR/MINOR/PATCH` in `src/zr_app.h` (written into the GBL's
+application tag as `major << 16 | minor << 8 | patch`, which the gateway and ZIGMon read). Bump it with every
+change that goes out in a release, so a gateway and ZIGMon can tell the images apart and offer the newer one:
+
+- **patch** (1.0.0 → 1.0.1): fixes and diagnostics, the protocol unchanged or extended additively (a request
+  or an INFO field an older gateway ignores);
+- **minor**: new capabilities (a new `ZR_CAP_*`, new requests the gateway uses when it sees them);
+- **major**: a change an older gateway firmware cannot talk to (`ZR_PROTO_VERSION` changes with it).
+
+Keep the version low (a bootloader with rollback protection refuses an application older than the newest it
+has run, so a low version never locks out SMLIGHT's own firmware or a downgrade). The ESP32 firmware's version
+(`GW_FW_VERSION`) is bumped separately; a new radio image changes the gateway's sources (`efr32_fw.h`), so both
+images in `esp32/dist/` are rebuilt with it.
+
+### 1.0.1 (fixes from the first run on the board)
+
+- RAIL's `RAIL_ConfigChannels` answers the first channel of the configuration; ours starts at channel 0, which
+  1.0.0 took for a failure: no GFSK PHY loaded (the energy scan read nothing: every Zigbee channel at the floor),
+  and the BLE PHY, de-initialised on the way, was not set up again. Now a channel RAIL does not take is the failure.
+- The PA's power curves are initialised (`sl_rail_util_pa_init`, as an SDK project does) and the PA is configured
+  after every PHY change, so the TX power converts; until a power is taken, INFO says "not set" (0x7FFF) instead of
+  RAIL's minimum (shown as -3276.8 dBm).
+- The 2.4 GHz RF path is set explicitly (`RAIL_ConfigAntenna`, path 0 as an SDK project's default; the module's
+  setting `rf_path` picks 1); calibrations pending after a PHY change run at once; the energy scan waits for a valid
+  RSSI before its dwell; HFXO precision is set as `sl_device_init_hfxo` does.
+- Time comes from the cycle counter (no interrupt needed); interrupts the bootloader may have left masked are opened.
+- INFO grows an extension (PROTOCOL.md 14.3): the RAIL set-up's result per step, the last RAIL error, the RF path,
+  the radio state, HFXO, and where packets go (RX starts, packets, CRC failures, queue losses, filtered, repeats,
+  not adverts, forwarded, RSSI samples, radio events); and a `SELFTEST` request (1 s RX on 2440 MHz, RSSI min/max,
+  one advertisement and its TX done).
 
 ## Layout
 

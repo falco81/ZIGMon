@@ -36,6 +36,12 @@ int settingsSet(JsonObjectConst vals, const char* who, String& err);
 int startCheck(const char* who, String& err);
 int startInstall(bool downgrade, const char* who, String& err);
 bool busy();
+// (1.3.0) the board's second radio (core_radiofw.h): its build of radio_builds in the same signed firmware.json, from
+// the same source, under the same switch. Checked: the signature, the target and board, the image's size and SHA-256
+// while it streams into PSRAM, a ZIGMon radio .gbl of that version; then core_efr32's install (and its safety net).
+// 0, or 409/400 with err. Without an EFR32: 409.
+int startRadio(bool install, bool downgrade, const char* who, String& err);
+void radioStatus(JsonObject o);   // {"enabled","url","state","target","board","running","latest":{...}|null,"error"?,...}
 
 // GET /api/fw/github.
 void status(JsonObject o);

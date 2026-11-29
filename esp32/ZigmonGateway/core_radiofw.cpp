@@ -1,0 +1,457 @@
+// ZIGMon ESP32 Gateway - the second radio's firmware (see core_radiofw.h, PROTOCOL.md 14.7).
+#include "core_radiofw.h"
+
+#if GW_WITH_EFR32
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+
+#include "core_config.h"
+#include "core_crypto.h"
+#include "core_efr32.h"
+#include "core_events.h"
+#include "core_ghupdate.h"
+#include "core_json.h"
+#include "core_log.h"
+#include "core_mem.h"
+#include "core_otalogic.h"
+#include "core_sys.h"
+#include "core_util.h"
+#include "efr32_fw.h"
+#include "efr_update.h"
+
+namespace gw {
+namespace radiofw {
+
+namespace {
+
+const char* const TAG = "radiofw";
+const size_t OFFER_MAX = 20;
+const size_t NOTES_MAX = 600;
+const uint32_t IDLE_S = 60;          // an upload without a chunk this long is abandoned
+const uint32_t REQUEST_S = 30 * 60;  // an install request is forgotten after this
+
+struct Offer {
+  char version[12];
+  char board[17];
+  uint32_t size;
+  char sha[65];
+  char notes[NOTES_MAX + 1];
+};
+
+SemaphoreHandle_t g_mx = nullptr;
+struct Lock {
+  Lock() {
+    if (!g_mx) g_mx = xSemaphoreCreateMutex();
+    xSemaphoreTake(g_mx, portMAX_DELAY);
+  }
+  ~Lock() { xSemaphoreGive(g_mx); }
+};
+
+Offer* g_offer = nullptr;
+size_t g_offerN = 0;
+bool g_req = false;
+char g_reqVersion[12] = {0};
+uint32_t g_reqAt = 0, g_reqMono = 0;
+// the image ZIGMon sends
+uint8_t* g_buf = nullptr;
+uint32_t g_size = 0, g_got = 0, g_lastMono = 0;
+char g_sha[65] = {0}, g_version[12] = {0};
+bool g_downgrade = false;
+crypto::Sha256* g_hash = nullptr;
+// the last outcome ZIGMon may ask about (also an upload refused before the EFR32 saw it)
+bool g_lastOk = false;
+char g_lastMsg[200] = {0};
+uint32_t g_lastAt = 0;
+
+void dropUpload() {
+  if (g_buf) bigFree(g_buf);
+  g_buf = nullptr;
+  g_size = g_got = 0;
+  if (g_hash) {
+    delete g_hash;
+    g_hash = nullptr;
+  }
+}
+
+void said(bool ok, const char* msg) {
+  g_lastOk = ok;
+  copyStr(g_lastMsg, sizeof g_lastMsg, msg);
+  g_lastAt = clockSet() ? nowUnix() : 0;
+}
+
+bool hex64(const char* s) { return s && strlen(s) == 64 && isHex(s, 64); }
+
+void json(https::Response& r, JsonDocument& d) {
+  r.body = "";
+  serializeJson(d, r.body);
+}
+
+int begin(JsonObjectConst in, String& err, bool* needDown) {
+  *needDown = false;
+  JsonVariantConst sz = in["size"], dg = in["downgrade"];
+  const char* sha = in["sha256"] | (const char*)nullptr;
+  const char* ver = in["version"] | (const char*)nullptr;
+  const char* tgt = in["target"] | TARGET;
+  const char* brd = in["board"] | GW_BOARD_KEY;
+  if (!efr32::available()) { err = "this board has no EFR32"; return 400; }
+  if (!sz.is<uint32_t>() || sz.as<uint32_t>() < 64 || sz.as<uint32_t>() > MAX_SIZE) { err = "size: a radio image of at most 1 MB"; return 400; }
+  if (!hex64(sha)) { err = "sha256: 64 hex digits"; return 400; }
+  if (!ota::parseVersion(ver, nullptr) || strlen(ver) >= sizeof g_version) { err = "version: x.y.z"; return 400; }
+  if (!dg.isNull() && !dg.is<bool>()) { err = "downgrade: true or false"; return 400; }
+  if (strcmp(tgt, TARGET) != 0) { err = String("the image is for the radio ") + tgt + ", this board's is " + TARGET; return 400; }
+  if (!board::sameBoard(brd, GW_BOARD_KEY)) { err = String("the image is for the board ") + brd + ", this gateway is " + GW_BOARD_KEY; return 400; }
+  if (!efr32::running()) { err = "the EFR32 radio module is off: switch it on first (Modules, EFR32 radio)"; return 409; }
+  efr32::Status s = efr32::status();
+  if (s.state == efr32::S_FLASHING || s.state == efr32::S_STARTING) { err = String("the EFR32 is busy (") + efr32::stateName(s.state) + ")"; return 409; }
+  char run[12];
+  efr32::runningVersion(run, sizeof run);
+  if (run[0] && efr::versionCmp(ver, run) < 0 && !(dg | false)) {
+    *needDown = true;
+    err = String("ZIGMon radio ") + ver + " is older than the running " + run + ": a downgrade must be confirmed";
+    return 400;
+  }
+  Lock l;
+  if (g_buf) { err = "an upload is already in progress"; return 409; }
+  g_buf = (uint8_t*)bigAlloc(sz.as<uint32_t>());
+  g_hash = new crypto::Sha256();
+  if (!g_buf || !g_hash) { dropUpload(); err = "no memory for the image"; return 503; }
+  g_hash->begin();
+  g_size = sz.as<uint32_t>();
+  g_got = 0;
+  g_lastMono = monoS();
+  for (int i = 0; i < 64; i++) g_sha[i] = (char)tolower((unsigned char)sha[i]);
+  g_sha[64] = 0;
+  copyStr(g_version, sizeof g_version, ver);
+  g_downgrade = dg | false;
+  g_req = false;   // begin clears the request
+  LOGI(TAG, "ZIGMon sends ZIGMon radio %s (%lu bytes)%s", g_version, (unsigned long)g_size, g_downgrade ? ", a downgrade" : "");
+  return 0;
+}
+
+int finish(String& err) {
+  uint8_t* d;
+  uint32_t n;
+  {
+    Lock l;
+    if (!g_buf) { err = "no update is in progress"; return 409; }
+    if (g_got != g_size) {
+      err = String("the image is short: ") + g_got + " of " + g_size + " bytes";
+      dropUpload();
+      said(false, err.c_str());
+      return 400;
+    }
+    uint8_t dig[32];
+    g_hash->finish(dig);
+    char hex[65];
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", dig[i]);
+    if (strcmp(hex, g_sha) != 0) {
+      err = "the SHA-256 does not match";
+      dropUpload();
+      said(false, err.c_str());
+      return 400;
+    }
+    efr::Image im;
+    const char* why = efr::describe(g_buf, g_size, "zigmon", &im);
+    if (!why && im.kind != efr::GBL_ZIGMON) why = "it is not a ZIGMon radio image (ZIGMon sends only those)";
+    if (!why && strcmp(im.version, g_version) != 0) why = "the image carries another version than announced";
+    if (why) {
+      err = why;
+      dropUpload();
+      said(false, why);
+      return 400;
+    }
+    d = g_buf;
+    n = g_size;
+    g_buf = nullptr;   // efr32 takes it over
+    dropUpload();
+    g_lastMsg[0] = 0;   // what the EFR32 says next is the outcome
+  }
+  if (!efr32::installFrom(d, n, "zigmon", err)) {   // frees d when refused
+    Lock l;
+    said(false, err.c_str());
+    return 409;
+  }
+  return 0;
+}
+
+int setOffer(JsonArrayConst vs, String& err, size_t* kept) {
+  if (vs.isNull() || vs.size() > OFFER_MAX) { err = "versions: a list of at most 20"; return 400; }
+  size_t n = vs.size();
+  Offer* list = n ? (Offer*)bigAlloc(n * sizeof(Offer)) : nullptr;
+  if (n && !list) { err = "no memory for the offer"; return 500; }
+  size_t i = 0;
+  for (JsonVariantConst v : vs) {
+    Offer& o = list[i];
+    const char* bad = nullptr;
+    const char* ver = v["version"] | (const char*)nullptr;
+    const char* sha = v["sha256"] | (const char*)nullptr;
+    JsonVariantConst notes = v["notes"];
+    if (!v.is<JsonObjectConst>()) bad = "";
+    else if (!ota::parseVersion(ver, nullptr) || strlen(ver) >= sizeof o.version) bad = "version";
+    else if (!v["target"].is<const char*>() || strlen(v["target"].as<const char*>()) > 16) bad = "target";
+    else if (!v["size"].is<uint32_t>() || v["size"].as<uint32_t>() == 0 || v["size"].as<uint32_t>() > MAX_SIZE) bad = "size";
+    else if (!hex64(sha)) bad = "sha256";
+    else if (!notes.isNull() && !notes.is<const char*>()) bad = "notes";
+    else if (!v["board"].isNull() && (!v["board"].is<const char*>() || !board::normKey(v["board"].as<const char*>()))) bad = "board";
+    if (bad) {
+      bigFree(list);
+      err = String("versions[") + i + "]" + (*bad ? "." : "") + bad + " is not valid";
+      return 400;
+    }
+    if (strcmp(v["target"].as<const char*>(), TARGET) != 0) continue;   // another radio's: not kept
+    copyStr(o.version, sizeof o.version, ver);
+    copyStr(o.board, sizeof o.board, v["board"] | "");
+    o.size = v["size"].as<uint32_t>();
+    for (int k = 0; k < 64; k++) o.sha[k] = (char)tolower((unsigned char)sha[k]);
+    o.sha[64] = 0;
+    const char* nt = notes.isNull() ? "" : notes.as<const char*>();
+    size_t nl = strlen(nt);
+    if (nl > NOTES_MAX) {
+      nl = NOTES_MAX;
+      while (nl && ((uint8_t)nt[nl] & 0xC0) == 0x80) nl--;
+    }
+    memcpy(o.notes, nt, nl);
+    o.notes[nl] = 0;
+    i++;
+  }
+  Lock l;
+  bigFree(g_offer);
+  g_offer = list;
+  g_offerN = i;
+  if (g_req) {
+    bool still = false;
+    for (size_t k = 0; k < i; k++) still = still || strcmp(list[k].version, g_reqVersion) == 0;
+    if (!still) g_req = false;
+  }
+  if (kept) *kept = i;
+  return 0;
+}
+
+int request(const char* version, String& err) {
+  char js[96];
+  {
+    Lock l;
+    if (!config::paired()) { err = "not paired with ZIGMon"; return 409; }
+    if (g_buf) { err = "not now: ZIGMon is sending an image"; return 409; }
+    const Offer* hit = nullptr;
+    for (size_t k = 0; k < g_offerN; k++)
+      if (strcmp(g_offer[k].version, version ? version : "") == 0 && board::sameBoard(g_offer[k].board, GW_BOARD_KEY)) hit = &g_offer[k];
+    if (!hit) { err = "ZIGMon does not offer that radio firmware for this board"; return 404; }
+    g_req = true;
+    copyStr(g_reqVersion, sizeof g_reqVersion, hit->version);
+    g_reqAt = clockSet() ? nowUnix() : 0;
+    g_reqMono = monoS();
+    snprintf(js, sizeof js, "{\"version\":\"%s\",\"at\":%lu,\"by\":\"web\"}", g_reqVersion, (unsigned long)g_reqAt);
+    LOGI(TAG, "install of ZIGMon radio %s requested from the web UI: waiting for ZIGMon", g_reqVersion);
+  }
+  events::emitGateway("radio_fw_request", js);
+  return 0;
+}
+
+}  // namespace
+
+void loop() {
+  Lock l;
+  uint32_t now = monoS();
+  if (g_buf && now - g_lastMono > IDLE_S) {
+    dropUpload();
+    said(false, "the upload from ZIGMon stopped: abandoned");
+    LOGW(TAG, "the radio image from ZIGMon stopped coming: abandoned");
+  }
+  if (g_req && now - g_reqMono > REQUEST_S) g_req = false;
+}
+
+void status(JsonObject o, bool withGithub) {
+  efr32::Status s = efr32::status();
+  o["available"] = efr32::available();
+  o["module_on"] = efr32::running();
+  o["target"] = TARGET;
+  o["board"] = GW_BOARD_KEY;
+  JsonObject run = o["running"].to<JsonObject>();
+  run["firmware"] = efr::firmwareName(s.firmware);
+  run["label"] = efr::firmwareLabel(s.firmware);
+  char v[12];
+  efr32::runningVersion(v, sizeof v);
+  if (v[0]) run["version"] = v;
+  else run["version"] = nullptr;
+  JsonObject b = o["builtin"].to<JsonObject>();
+  b["version"] = EFR32_FW_VERSION;
+  b["size"] = EFR32_FW_SIZE;
+  b["sha256"] = EFR32_FW_SHA256;
+  if (s.keptVersion[0]) {
+    JsonObject k = o["kept"].to<JsonObject>();
+    k["version"] = s.keptVersion;
+    k["size"] = s.keptSize;
+    k["data_partition"] = s.keptOnData;
+  } else {
+    o["kept"] = nullptr;
+  }
+  o["chunk"] = CHUNK;
+  o["max_size"] = MAX_SIZE;
+  o["verify_s"] = efr::VERIFY_MS / 1000;
+  const char* state = "idle";
+  Lock l;
+  if (g_buf) state = "receiving";
+  else if (s.state == efr32::S_FLASHING) state = !strcmp(s.flashPhase, "checking") ? "verifying" : !strcmp(s.flashPhase, "restoring") ? "restoring" : "flashing";
+  o["state"] = state;
+  o["efr32_state"] = efr32::stateName(s.state);
+  int progress = 0;
+  if (g_buf) progress = g_size ? (int)((uint64_t)g_got * 99 / g_size) : 0;
+  else if (s.state == efr32::S_FLASHING) progress = s.flashTotal ? (int)((uint64_t)s.flashSent * 100 / s.flashTotal) : 0;
+  o["progress"] = progress;
+  if (g_buf) {
+    JsonObject u = o["update"].to<JsonObject>();
+    u["version"] = g_version;
+    u["size"] = g_size;
+    u["received"] = g_got;
+    u["by"] = "zigmon";
+    u["downgrade"] = g_downgrade;
+  } else if (s.state == efr32::S_FLASHING) {
+    JsonObject u = o["update"].to<JsonObject>();
+    u["version"] = s.flashVersion;
+    u["size"] = s.flashTotal;
+    u["sent"] = s.flashSent;
+    u["by"] = s.flashSource;
+    u["phase"] = s.flashPhase;
+  } else {
+    o["update"] = nullptr;
+  }
+  // the last outcome: the EFR32's install, or a refusal before it (the newer one)
+  if (s.flashResult[0] || g_lastMsg[0]) {
+    JsonObject la = o["last"].to<JsonObject>();
+    bool mine = g_lastMsg[0] && (g_lastAt > s.flashAt || !s.flashResult[0]);
+    la["ok"] = mine ? g_lastOk : s.flashOk;
+    la["msg"] = mine ? g_lastMsg : s.flashResult;
+    la["at"] = mine ? g_lastAt : s.flashAt;
+    la["restored"] = !mine && s.flashRestored;
+    la["by"] = mine ? "zigmon" : s.flashSource;
+    la["version"] = mine ? g_version : s.flashVersion;
+    la["from"] = mine ? "" : s.flashFrom;
+  } else {
+    o["last"] = nullptr;
+  }
+  JsonArray of = o["offer"].to<JsonArray>();
+  for (size_t k = 0; k < g_offerN; k++) {
+    JsonObject e = of.add<JsonObject>();
+    e["version"] = g_offer[k].version;
+    e["target"] = TARGET;
+    if (g_offer[k].board[0]) e["board"] = g_offer[k].board;
+    e["size"] = g_offer[k].size;
+    e["sha256"] = g_offer[k].sha;
+    if (g_offer[k].notes[0]) e["notes"] = g_offer[k].notes;
+  }
+  if (g_req) {
+    JsonObject r = o["request"].to<JsonObject>();
+    r["version"] = g_reqVersion;
+    r["at"] = g_reqAt;
+    r["by"] = "web";
+  } else {
+    o["request"] = nullptr;
+  }
+  if (withGithub) ghupdate::radioStatus(o["github"].to<JsonObject>());
+}
+
+bool zigmonRoute(const char* sub, bool post, JsonObjectConst in, https::Response& r) {
+  String err;
+  if (!*sub) {
+    if (post) return false;
+    JsonDocument d(jsonAlloc());
+    status(d.to<JsonObject>(), false);
+    json(r, d);
+    return true;
+  }
+  if (!post) return false;
+  if (!strcmp(sub, "/begin")) {
+    bool needDown = false;
+    int st = begin(in, err, &needDown);
+    JsonDocument d(jsonAlloc());
+    if (st) {
+      d["ok"] = false;
+      d["error"] = err;
+      if (needDown) d["downgrade_required"] = true;
+      r.status = st;
+    } else {
+      d["ok"] = true;
+      d["chunk"] = CHUNK;
+    }
+    json(r, d);
+  } else if (!strcmp(sub, "/finish")) {
+    int st = finish(err);
+    if (st) https::error(r, st, err.c_str());
+    else r.body = "{\"ok\":true,\"installing\":true}";
+  } else if (!strcmp(sub, "/abort")) {
+    Lock l;
+    if (g_buf) said(false, "abandoned by ZIGMon");
+    dropUpload();
+    r.body = "{\"ok\":true}";
+  } else if (!strcmp(sub, "/offer")) {
+    size_t kept = 0;
+    int st = setOffer(in["versions"].as<JsonArrayConst>(), err, &kept);
+    if (st) { https::error(r, st, err.c_str()); return true; }
+    JsonDocument d(jsonAlloc());
+    d["ok"] = true;
+    d["kept"] = kept;
+    json(r, d);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+void zigmonChunk(uint32_t offset, const uint8_t* data, size_t len, https::Response& r) {
+  JsonDocument d(jsonAlloc());
+  Lock l;
+  int st = 0;
+  const char* err = nullptr;
+  bool expect = false;
+  if (!g_buf) { st = 409; err = "no radio update is in progress"; }
+  else if (offset != g_got) { st = 409; err = "wrong offset"; expect = true; }
+  else if (len > CHUNK) { st = 413; err = "more than a chunk"; }
+  else if (!len) { st = 400; err = "an empty chunk"; }
+  else if (g_got + len > g_size) {
+    st = 400;
+    err = "more than the size announced: abandoned";
+    dropUpload();
+    said(false, err);
+  }
+  if (st) {
+    d["ok"] = false;
+    d["error"] = err;
+    if (expect) d["expect"] = g_got;
+    r.status = st;
+  } else {
+    memcpy(g_buf + g_got, data, len);
+    g_hash->update(data, len);
+    g_got += (uint32_t)len;
+    g_lastMono = monoS();
+    d["ok"] = true;
+    d["received"] = g_got;
+  }
+  json(r, d);
+}
+
+int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) {
+  if (!strcmp(nm, "fw")) { status(out, true); return 200; }
+  if (!post) { err = "POST"; return 405; }
+  int st = 0;
+  if (!strcmp(nm, "fw_request")) st = request(in["version"] | "", err);
+  else if (!strcmp(nm, "fw_request_cancel")) { Lock l; g_req = false; }
+  else if (!strcmp(nm, "fw_github_check")) st = ghupdate::startRadio(false, false, "the web UI", err);
+  else if (!strcmp(nm, "fw_github_install")) {
+    JsonVariantConst dg = in["downgrade"];
+    if (!dg.isNull() && !dg.is<bool>()) { err = "downgrade: true or false"; return 400; }
+    st = ghupdate::startRadio(true, dg | false, "the web UI", err);
+  } else {
+    err = "not found";
+    return 404;
+  }
+  if (st) return st;
+  status(out, true);
+  return 200;
+}
+
+}  // namespace radiofw
+}  // namespace gw
+
+#endif  // GW_WITH_EFR32

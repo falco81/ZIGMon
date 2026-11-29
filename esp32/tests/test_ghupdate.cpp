@@ -186,6 +186,44 @@ static void testManifest() {
   // nesting deeper than the reader goes, inside a value it skips
   bad(rep("\"sources_sha256\":\"x\"", ("\"deep\":" + std::string(30, '[') + std::string(30, ']')).c_str()), "does not read");
   bad(rep("\"builds\":[", "\"builds\":{"), "not a list");
+
+  // (1.3.0) radio_builds: the gateway firmware's reader (as 1.1.0-1.2.0 have it) skips them; the radio reader picks
+  // the one of its target and board
+  const char* RB = "\"radio_builds\":[{\"target\":\"efr32mg26\",\"board\":\"slzb-06mg26u\",\"product\":\"ZIGMon radio\","
+                   "\"file\":\"zigmon-radio-1.0.1.gbl\",\"version\":\"1.0.1\",\"size\":81924,\"sha256\":\""
+                   "87B505BF5E63F392DD414FFC1447390A45438D3A3EAEF62097B7DCA9F0998EFD\",\"sources_sha256\":\"ab\","
+                   "\"extra\":{\"x\":[1,2]}},{\"target\":\"efr32mg21\",\"board\":\"slzb-07\",\"file\":\"r.gbl\","
+                   "\"version\":\"2.0.0\",\"size\":5000,\"sha256\":\""
+                   "0000000000000000000000000000000000000000000000000000000000000000\"}],";
+  std::string withRadio = ok;
+  withRadio.insert(withRadio.find("\"builds\":["), RB);
+  CHECK(gh::parseManifest(withRadio.data(), withRadio.size(), "esp32s3", &m, why, sizeof why) && m.builds == 2 && m.hasBuild);
+  gh::RadioManifest rm;
+  CHECK(gh::parseRadioManifest(withRadio.data(), withRadio.size(), "efr32mg26", "slzb-06mg26u", &rm, why, sizeof why));
+  CHECK(rm.hasBuild && rm.builds == 2 && rm.build.size == 81924);
+  CHECK_STR(rm.build.version, "1.0.1");
+  CHECK_STR(rm.build.file, "zigmon-radio-1.0.1.gbl");
+  CHECK_STR(rm.build.sha256, "87b505bf5e63f392dd414ffc1447390a45438d3a3eaef62097b7dca9f0998efd");
+  CHECK(gh::parseRadioManifest(withRadio.data(), withRadio.size(), "efr32mg26", "generic", &rm, why, sizeof why) && !rm.hasBuild);
+  CHECK(gh::parseRadioManifest(ok.data(), ok.size(), "efr32mg26", "slzb-06mg26u", &rm, why, sizeof why) && !rm.hasBuild && !rm.builds);
+  auto radioBad = [&](const std::string& s, const char* want) {
+    char w[96] = {0};
+    gh::RadioManifest x;
+    bool okp = gh::parseRadioManifest(s.data(), s.size(), "efr32mg26", "slzb-06mg26u", &x, w, sizeof w);
+    CHECK(!okp && strstr(w, want));
+    if (okp || !strstr(w, want)) printf("    said %s, want ...%s...\n", w, want);
+  };
+  auto repR = [&](const char* a, const char* b) {
+    std::string s = withRadio;
+    size_t at = s.find(a);
+    return at == std::string::npos ? s : s.replace(at, strlen(a), b);
+  };
+  radioBad(repR("\"target\":\"efr32mg21\",\"board\":\"slzb-07\"", "\"target\":\"efr32mg26\",\"board\":\"slzb-06mg26u\""), "two radio builds");
+  radioBad(repR("zigmon-radio-1.0.1.gbl", "../x.gbl"), "file name");
+  radioBad(repR("\"version\":\"1.0.1\"", "\"version\":\"1.0\""), "version");
+  radioBad(repR("\"size\":81924", "\"size\":99999999"), "lacks");
+  radioBad(repR("\"size\":5000", "\"size\":\"5000\""), "whole number");
+  radioBad(repR("ZIGMon Gateway", "ZIGMon Notifier"), "not of the ZIGMon Gateway");
   bad(rep("\"name\":\"ZigmonGateway\"", "\"name\":\"Zigmon\\u0000Gateway\""), "not of the ZIGMon Gateway");
 }
 
