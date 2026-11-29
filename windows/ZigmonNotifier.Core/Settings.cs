@@ -94,6 +94,9 @@ public sealed class NotifierSettings
     /// <summary>(1.4.3) What each mouse action on the tray icon does (Settings → Tray icon). The defaults are 1.4.2's.</summary>
     public TrayClickSettings TrayClicks { get; set; } = new();
 
+    /// <summary>(1.4.4) The TV remote: the device used last, the global shortcut (off), the wheel, typing.</summary>
+    public RemoteSettings Remote { get; set; } = new();
+
     /// <summary>Whether an incoming SMS should pop up now (switched on, and alerts not paused).</summary>
     public bool ShowsSmsPopup(DateTimeOffset now) => SmsPopups && !IsPaused(now);
 
@@ -158,6 +161,7 @@ public sealed class NotifierSettings
         Windows = WindowPlacement.Sanitize(Windows);
         ContactsView = ContactsView == "list" ? "list" : "cards";
         TrayClicks = TrayClickSettings.Sanitize(TrayClicks);
+        Remote = RemoteSettings.Sanitize(Remote);
     }
 
     private static WatchedSensor CleanWatched(WatchedSensor w)

@@ -133,6 +133,12 @@
                     <RadioButton Style="{StaticResource NavSub}" Tag="sound" Click="OnNav" Content="Sound" />
                     <RadioButton Style="{StaticResource NavSub}" Tag="popups" Click="OnNav" Content="Pop-up window" />
                     <RadioButton Style="{StaticResource NavSub}" Tag="sms" Click="OnNav" Content="SMS pop-ups" />
+                    <RadioButton Style="{StaticResource NavItem}" Tag="remote" Click="OnNav">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" FontSize="13" Width="18" Text="&#xE7F4;" />
+                            <TextBlock Text="TV remote" Margin="9,0,0,0" />
+                        </StackPanel>
+                    </RadioButton>
                     <RadioButton Style="{StaticResource NavItem}" Tag="start" Click="OnNav">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource Glyph}" FontSize="13" Width="18" Text="&#xE7F4;" />
@@ -381,6 +387,52 @@
                                       Content="Answer the Stream Deck's SMS keys" />
                             <TextBlock Style="{StaticResource Hint}" Margin="44,2,0,0"
                                        Text="A key on a Stream Deck linked to this computer in ZIGMon can show the latest SMS here, or open a new message to the people it names. Off: this computer ignores them." />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- ===== (1.4.4) the TV remote: the shortcut, the wheel, typing ===== -->
+                <StackPanel x:Name="RemoteSection" Style="{StaticResource Group}">
+                    <Grid Style="{StaticResource GroupHead}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE7F4;" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource SectionTitle}" Margin="10,0,0,0" Text="TV remote" />
+                        <Button x:Name="OpenRemoteButton" Grid.Column="2" Style="{StaticResource GhostButton}" Padding="10,4"
+                                Click="OnOpenRemote" Content="Open the remote" />
+                    </Grid>
+                    <Border Style="{StaticResource Section}">
+                        <StackPanel>
+                            <Border x:Name="RemoteAllowed" CornerRadius="8" Padding="11,8" BorderThickness="1"
+                                    Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}">
+                                <TextBlock x:Name="RemoteAllowedText" FontSize="12.5" TextWrapping="Wrap" Foreground="{StaticResource TextDimBrush}" />
+                            </Border>
+
+                            <CheckBox x:Name="HotkeyOn" Style="{StaticResource Switch}" Margin="0,16,0,0" Click="OnHotkey"
+                                      Content="A keyboard shortcut opens the remote from anywhere" />
+                            <Grid Margin="44,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="200" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="HotkeyBox" Style="{StaticResource Drop}" SelectionChanged="OnHotkeyChoice"
+                                          AutomationProperties.Name="The shortcut" />
+                            </Grid>
+                            <TextBlock x:Name="HotkeyNote" Style="{StaticResource Hint}" Margin="44,4,0,0"
+                                       Text="Off by default. Only this one combination is watched for - never the other keys." />
+
+                            <TextBlock Style="{StaticResource Label}" Margin="0,16,0,6" Text="The mouse wheel over the remote" />
+                            <WrapPanel x:Name="WheelChoices" />
+
+                            <CheckBox x:Name="TypeLettersOn" Style="{StaticResource Switch}" Margin="0,14,0,0" Click="OnTypeLetters"
+                                      Content="While the keyboard goes to the TV, letters and digits type there" />
+                            <TextBlock Style="{StaticResource Hint}" Margin="44,2,0,0"
+                                       Text="Where ZIGMon may type on that TV and it takes text a letter at a time (a Bluetooth remote, an LG). Off: the digits are the number keys." />
+                            <TextBlock Style="{StaticResource Hint}" Margin="0,12,0,0"
+                                       Text="The remote itself remembers the TV chosen last, Enter after, Send as you type and Keep on top. What is typed is never kept or logged - by this app or by ZIGMon." />
                         </StackPanel>
                     </Border>
                 </StackPanel>

@@ -125,6 +125,7 @@ public class TrayMenuXamlTests
         {
             [TrayMenuRow.Update] = "OnUpdateRow", [TrayMenuRow.Sensors] = "OnSensors", [TrayMenuRow.Connection] = "OnConnection",
             [TrayMenuRow.Compose] = "OnCompose", [TrayMenuRow.Messages] = "OnMessages", [TrayMenuRow.Contacts] = "OnContacts",
+            [TrayMenuRow.Remote] = "OnRemote", // (1.4.4)
             [TrayMenuRow.Pause] = "OnPauseRow", [TrayMenuRow.TestAlert] = "OnTest", [TrayMenuRow.OpenZigmon] = "OnOpen",
             [TrayMenuRow.Settings] = "OnSettings", [TrayMenuRow.Exit] = "OnExit",
         };
@@ -180,6 +181,9 @@ public class OneHomePerSettingTests
         ("Watched", @"\.SetWatched\(|\.SetAlsoWhenClears\(|\.SetSound\(", "SensorsWindow"),
         ("ContactsView", Assign("ContactsView"), "ContactsWindow"),
         ("SmsHidden", @"\.HideConversation\(|\.HideMessage\(|\.RestoreConversation\(|\.RestoreMessage\(", "MessagesWindow"),
+        // (1.4.4) the TV remote's shortcut, wheel and typing: Settings. What the Remote window is like (the TV
+        // chosen last, "send as you type", Enter, on top) is kept by the window itself, as ContactsView is
+        ("Remote", @"\.SetRemoteOption\(", "SettingsWindow"),
     };
 
     /// <summary>Kept by the app itself, not set in a window (or set with another key above).</summary>

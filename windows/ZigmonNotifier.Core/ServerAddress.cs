@@ -33,8 +33,9 @@ public sealed class ServerAddress : IEquatable<ServerAddress>
         // (5.59.4) sms, contacts and sms-send: the relay hands them to /api/notifier/sms,
         // /api/notifier/contacts and /api/notifier/sms/send
         // (5.60) contacts-save and contacts-export: /api/notifier/contacts by POST, /api/notifier/contacts/export
+        // (5.62) tv and tv-do: the TV remote, /api/notifier/tv and /api/notifier/tv/do by POST
         if (what is not ("hello" or "sensors" or "wait" or "update" or "download" or "sms" or "contacts" or "sms-send"
-            or "contacts-save" or "contacts-export"))
+            or "contacts-save" or "contacts-export" or "tv" or "tv-do"))
             throw new ArgumentOutOfRangeException(nameof(what));
         string q = "api=notifier&do=" + what + (string.IsNullOrEmpty(extraQuery) ? "" : "&" + extraQuery);
         return new Uri(Base + "/index.php?" + q, UriKind.Absolute);

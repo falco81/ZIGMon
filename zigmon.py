@@ -22909,6 +22909,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                    # (5.59.4) what it may do with SMS (every flag off unless granted), and the
                    # Stream Deck installations that may ask it - by hand, or by the computer's name
                    'sms': self.notifier_sms_flags(r), 'decks': self._ntf_decks_of(r)}
+            tv = self.notifier_tv_flags(r)
+            if tv['control']:
+                # (5.62) the TV remote (keys, typing) - only when granted, so a key without is as it was
+                row['tv'] = tv
             rules = [x for x in r.get('rules') or [] if isinstance(x, dict) and x.get('id')]
             if rules:
                 # (5.58) its conditions - only when it has some, so a key without is as it was
@@ -22993,6 +22997,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             devs = clean_devices(body.get('devices'))
             sms = self._ntf_clean_sms(body.get('sms')) if 'sms' in body else None     # (5.59.4)
             decks = self._ntf_clean_decks(body.get('decks')) if 'decks' in body else None
+            tv = self._ntf_clean_tv(body.get('tv')) if 'tv' in body else None          # (5.62)
             key = 'zmn_' + secrets.token_urlsafe(30)
             kid = secrets.token_hex(6)
             row = {'id': kid, 'name': name, 'devices': devs, 'created': time.time(), 'by': by or '',
@@ -23000,12 +23005,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                    'hash': hashlib.sha256(key.encode('utf-8')).hexdigest()}
             if sms is not None and any(sms.values()):
                 row['sms'] = sms
+            if tv is not None and (tv['control'] or tv['text']):
+                row['tv'] = tv
             rows.append(row)
             self._ntf_put(rows)
             if decks is not None:
                 self._ntf_link_decks(row, decks, by)
             self.store.add_event('control', "%s made the desktop notifier key '%s' (%s)"
-                                 % (by or 'somebody', name, said(devs) + self._ntf_sms_said(row)), 'info')
+                                 % (by or 'somebody', name, said(devs) + self._ntf_sms_said(row) + self._ntf_tv_said(row)),
+                                 'info')
             return {'key': key, 'id': kid, 'message': "the key '%s' is made" % name}
         kid = str(body.get('id') or '')
         mine = next((r for r in rows if r['id'] == kid), None)
@@ -23031,6 +23039,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 mine['devices'] = clean_devices(body.get('devices'))
             if 'sms' in body:                                                # (5.59.4)
                 mine['sms'] = self._ntf_clean_sms(body.get('sms'))
+            if 'tv' in body:                                                 # (5.62)
+                mine['tv'] = self._ntf_clean_tv(body.get('tv'))
             decks = self._ntf_clean_decks(body.get('decks')) if 'decks' in body else None
             self._ntf_put(rows)
             if decks is not None:
@@ -23038,7 +23048,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             with self._ntf_cond:
                 self._ntf_cond.notify_all()
             self.store.add_event('control', "%s changed the desktop notifier key '%s' (%s)"
-                                 % (by or 'somebody', mine['name'], said(mine['devices']) + self._ntf_sms_said(mine)),
+                                 % (by or 'somebody', mine['name'],
+                                    said(mine['devices']) + self._ntf_sms_said(mine) + self._ntf_tv_said(mine)),
                                  'info')
             return {'message': "the key '%s' is saved" % mine['name']}
         raise ValueError('what with the key? (create, update, delete, test, rule_add, rule_update, rule_delete; '
@@ -23113,7 +23124,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 # (5.57) the app this server hands out, for the app to update itself from
                 'app': None if app is None else {'version': app['version']},
                 # (5.59.4) what this key may do with SMS, and whether the gateway is set up
-                'sms': dict(self.notifier_sms_flags(key), ready=self.sms_ready())}
+                'sms': dict(self.notifier_sms_flags(key), ready=self.sms_ready()),
+                # (5.62) whether it may use the TVs and type on them, and whether there is any to use
+                'tv': self._ntf_tv_hello(key)}
+
+    def _ntf_tv_hello(self, key):
+        f = self.notifier_tv_flags(key)
+        ready = bool(f['control']) and any(self._ntf_tv_may(key, x['id']) for x in self.notifier_tv_candidates())
+        return {'control': f['control'], 'text': f['text'], 'ready': ready}
 
     # ---- the app itself (5.57): ZIGMon Notifier shipped with ZIGMon, fetched from here --------
     # install.sh puts the three files of windows/dist into <lib>/notifier/: the exe, its
@@ -23526,6 +23544,332 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         words = '%d sent%s' % (len(sent), (', %d failed' % len(failed)) if failed else '')
         return 200, {'ok': bool(sent), 'sent': sent, 'failed': failed, 'message': words,
                      'error': None if sent else ('Nothing could be sent%s' % (': ' + why if why else '.'))}
+
+    # -- (5.62) the TV remote in the desktop app: ZIGMon Notifier 1.4.4 --------------------------
+    # A key's "tv" block - control (keys, the volume, the channel, power, apps) and text (typing on
+    # the TV) - is off until an administrator grants it, as SMS is; "devices" narrows it to some TVs
+    # and remotes ([] for every one). GET /api/notifier/tv lists what the key may use and what each
+    # one can do; POST /api/notifier/tv/do does one thing, through tv_command / remote_send - the
+    # way chosen for the TV (the network, the gateway's Bluetooth remote, or the network with
+    # Bluetooth as the fallback), as the dashboard's remote and the Stream Deck do. What is typed may
+    # be a password: it is never written anywhere - neither the log, nor the events, nor an answer -
+    # only how many characters it had.
+    NOTIFIER_TV_FLAGS = ('control', 'text')
+    NOTIFIER_TV_DEVICES_MOST = 64
+    NOTIFIER_TV_RATE_S, NOTIFIER_TV_RATE_MIN = 12, 600        # keys: a held key repeats some 7 times a second
+    NOTIFIER_TV_TEXT_S, NOTIFIER_TV_TEXT_MIN = 5, 90          # texts: typing as you go sends a piece at a time
+    NOTIFIER_TV_TEXT_CHARS_MIN = 3000
+    NOTIFIER_TV_TEXT_MOST = 200
+    NOTIFIER_TV_SPACES_MOST = 10
+    # keys only a Bluetooth remote has (a keyboard's), by the names the gateway takes
+    NOTIFIER_TV_BLE_ONLY = {'KEY_BACKSPACE': 'backspace', 'KEY_SPACE': 'space', 'KEY_TAB': 'tab',
+                            'KEY_DELETE': 'delete', 'KEY_SEARCH': 'search'}
+    NOTIFIER_TV_ACTIONS = ('key', 'media', 'power', 'volume', 'channel', 'app', 'text')
+
+    @classmethod
+    def notifier_tv_flags(cls, key):
+        """What a key may do with the TVs: control, text (which implies control) and devices ([] = every one)."""
+        got = (key or {}).get('tv')
+        got = got if isinstance(got, dict) else {}
+        out = {f: got.get(f) is True for f in cls.NOTIFIER_TV_FLAGS}
+        if out['text']:
+            out['control'] = True
+        devs = got.get('devices') if isinstance(got.get('devices'), list) else []
+        out['devices'] = [str(x) for x in devs if isinstance(x, str)][:cls.NOTIFIER_TV_DEVICES_MOST]
+        return out
+
+    def _ntf_clean_tv(self, v):
+        if v in (None, ''):
+            return {'control': False, 'text': False, 'devices': []}
+        if not isinstance(v, dict):
+            raise ValueError('tv is an object: {"control": true|false, "text": ..., "devices": [...]}')
+        unknown = [k for k in v if k not in self.NOTIFIER_TV_FLAGS + ('devices',)]
+        if unknown:
+            raise ValueError('tv.%s is not a permission (control, text, devices)' % str(unknown[0])[:20])
+        out = {}
+        for f in self.NOTIFIER_TV_FLAGS:
+            one = v.get(f, False)
+            if not isinstance(one, bool):
+                raise ValueError('tv.%s is true or false' % f)
+            out[f] = one
+        if out['text']:
+            out['control'] = True
+        devs = v.get('devices')
+        if devs in (None, ''):
+            devs = []
+        if not isinstance(devs, list):
+            raise ValueError('tv.devices is a list of tv:<id> and remote:<gateway>:<host>')
+        known = {x['id'] for x in self.notifier_tv_candidates()}
+        clean = []
+        for one in devs[:self.NOTIFIER_TV_DEVICES_MOST * 2]:
+            one = str(one or '').strip()
+            if not (self.tv_split(one) or self.remote_split(one)):
+                raise ValueError('%s is not a TV or a Bluetooth remote' % tv_words(one, 40))
+            # one that is gone since the dialog was opened is left out, not refused
+            if one in known and one not in clean:
+                clean.append(one)
+        out['devices'] = clean[:self.NOTIFIER_TV_DEVICES_MOST]
+        return out
+
+    def _ntf_tv_said(self, key):
+        """'; TV remote: control, text' for the events - nothing when it may not use the TVs."""
+        f = self.notifier_tv_flags(key)
+        on = [x for x in self.NOTIFIER_TV_FLAGS if f[x]]
+        if not on:
+            return ''
+        return '; TV remote: %s%s' % (', '.join(on), (' (%d)' % len(f['devices'])) if f['devices'] else '')
+
+    def notifier_tv_candidates(self):
+        """Every TV and Bluetooth remote a key could be given: the TVs switched on in ZIGMon and the
+        gateways' hosts that are no TV's (a linked host's keys go through its TV)."""
+        out = []
+        for r in self.tv_rows():
+            if r.get('enabled', True) is False:
+                continue
+            brand = tv_brand(r)
+            out.append({'id': self.tv_device_id(r['id']), 'name': self._tv_name(r), 'kind': 'tv',
+                        'brand': brand, 'brand_word': TV_BRAND_WORDS[brand]})
+        linked = self._remote_linked()
+        for h in self.remote_hosts():
+            if (h['gw'], h['host']) in linked:
+                continue
+            out.append({'id': h['device'], 'name': h['name'], 'kind': 'remote', 'brand': 'remote',
+                        'brand_word': 'Bluetooth remote on %s' % h['gw_name']})
+        return out
+
+    def _ntf_tv_may(self, key, did):
+        f = self.notifier_tv_flags(key)
+        return not f['devices'] or did in f['devices']
+
+    def _ntf_tv_rate_ok(self, kid, chars=None):
+        """Keys at most NOTIFIER_TV_RATE_S a second and _MIN a minute; texts by their own count and characters."""
+        now = time.time()
+        self._ntf_setup()
+        rates = self.__dict__.setdefault('_ntf_tv_rates', {})
+        text = chars is not None
+        slot = ('t:' if text else 'k:') + kid
+        per_s, per_min = ((self.NOTIFIER_TV_TEXT_S, self.NOTIFIER_TV_TEXT_MIN) if text
+                          else (self.NOTIFIER_TV_RATE_S, self.NOTIFIER_TV_RATE_MIN))
+        with self._ntf_cond:
+            times = [x for x in rates.get(slot, []) if now - x[0] < 60]
+            if len(times) >= per_min or len([x for x in times if now - x[0] < 1]) >= per_s or \
+                    (text and sum(x[1] for x in times) + chars > self.NOTIFIER_TV_TEXT_CHARS_MIN):
+                rates[slot] = times
+                return False
+            rates[slot] = times + [(now, chars or 0)]
+            if len(rates) > 200:
+                for k in [k for k, v in rates.items() if not [x for x in v if now - x[0] < 60]]:
+                    rates.pop(k, None)
+        return True
+
+    def _ntf_tv_host_of(self, row, hosts):
+        """(link, host): a TV's link, and its host when its keys may go over Bluetooth (ble, fallback) and it is there."""
+        link = self._tv_ble_link(row)
+        if link is None or link['via'] == 'network':
+            return link, None
+        return link, hosts.get((link['gw'], link['host']))
+
+    def _ntf_tv_one(self, r, hosts):
+        """One TV as the app's remote sees it: what it is, how it is, and what it can do."""
+        brand = tv_brand(r)
+        rt = self._tv_rt_of(r['id'])
+        caps = tv_caps(brand, r)
+        link, h = self._ntf_tv_host_of(r, hosts)
+        via = link['via'] if link else 'network'
+        ble = h is not None
+        keys = [k for k, _n, _g in tv_brand_keys(brand)]
+        if ble:
+            have = set(h.get('keys') or TV_BLE_KEYS.values())
+            keys += [k for k, n in TV_BLE_KEYS.items() if n in have and k not in keys]
+            keys += [k for k, n in self.NOTIFIER_TV_BLE_ONLY.items() if n in have]
+        # typing: a Samsung and an LG over the network (any letters); over Bluetooth a US keyboard's
+        net_text = brand in ('samsung', 'lg')
+        text = (net_text and via != 'ble') or ble
+        ascii_only = text and (via == 'ble' or not net_text)
+        # typing as you go needs a TV that adds what it is given to what is there: an LG's IME and a
+        # keyboard do; a Samsung's input string is not known to (it may stand for the whole field)
+        live = text and (brand == 'lg' if net_text and via != 'ble' else True)
+        apps, favs = self._tv_apps_view(r)
+        listed = favs + [a for a in apps if not a['fav']]
+        power = self._tv_state_words(r, rt)
+        return {'id': self.tv_device_id(r['id']), 'name': self._tv_name(r), 'kind': 'tv', 'brand': brand,
+                'brand_word': TV_BRAND_WORDS[brand], 'model': r.get('model') or '',
+                'power': power, 'on': True if power == 'on' else False if power in ('off', 'standby') else None,
+                'app': rt.get('app') or '', 'connected': bool(rt.get('ws') is not None and not rt['ws'].closed),
+                'route': via, 'bluetooth': None if link is None else {
+                    'name': h['name'] if h else '', 'connected': bool(h and h['connected']), 'present': h is not None,
+                    'via_word': TV_BLE_VIA_WORDS[link['via']]},
+                'caps': {'keys': keys, 'numbers': caps['numbers'] or ble, 'colours': caps['colours'],
+                         'channels': caps['channels'], 'mute': caps['mute'] or ble, 'volume': True,
+                         'volume_level': caps['volume_level'], 'playpause': caps['playpause'] or ble,
+                         'power': True, 'wake': caps['wake'], 'can_wake': self._tv_can_wake(r, rt),
+                         'apps': True, 'text': text, 'text_ascii': ascii_only, 'text_live': live,
+                         'backspace': ble and 'KEY_BACKSPACE' in keys,
+                         'back_word': caps['back_word'], 'ok_word': caps['ok_word']},
+                'apps': [{'id': a['id'], 'name': a['name'], 'fav': a['fav']} for a in listed[:80]],
+                'note': '' if text else 'Typing on an Apple TV needs a gateway’s Bluetooth remote linked to it'
+                if brand == 'apple' else ''}
+
+    def _ntf_remote_one(self, h):
+        have = set(h.get('keys') or TV_BLE_KEYS.values())
+        keys = self._remote_tv_keys(h) + [k for k, n in self.NOTIFIER_TV_BLE_ONLY.items() if n in have]
+        return {'id': h['device'], 'name': h['name'], 'kind': 'remote', 'brand': 'remote',
+                'brand_word': 'Bluetooth remote', 'model': 'on %s' % h['gw_name'], 'gateway': h['gw_name'],
+                'power': 'unknown', 'on': None, 'app': '', 'connected': h['connected'], 'state': h['value'],
+                'route': 'bluetooth', 'bluetooth': {'name': h['name'], 'connected': h['connected'], 'present': True,
+                                                     'via_word': TV_BLE_VIA_WORDS['ble']},
+                'caps': {'keys': keys, 'numbers': True, 'colours': False, 'channels': True, 'mute': True, 'volume': True,
+                         'volume_level': False, 'playpause': True, 'power': True, 'wake': 'none', 'can_wake': False,
+                         'apps': False, 'text': True, 'text_ascii': True, 'text_live': True,
+                         'backspace': 'KEY_BACKSPACE' in keys, 'back_word': 'Back', 'ok_word': 'OK'},
+                'apps': [], 'note': '' if h['connected'] else
+                ('another host holds the gateway’s Bluetooth link' if h['value'] == 'idle' else
+                 'not connected - the gateway waits for it')}
+
+    def notifier_tv_list(self, key):
+        """GET /api/notifier/tv: the TVs and remotes this key may use - (status, answer)."""
+        f = self.notifier_tv_flags(key)
+        if not f['control']:
+            return 403, {'ok': False, 'allowed': False, 'error': 'This desktop app may not use the TVs - an administrator '
+                         'allows it in ZIGMon under Settings - Messages - Desktop app (TV remote).'}
+        hosts = {(h['gw'], h['host']): h for h in self.remote_hosts()}
+        linked = self._remote_linked()
+        out = []
+        for r in self.tv_rows():
+            if r.get('enabled', True) is False or not self._ntf_tv_may(key, self.tv_device_id(r['id'])):
+                continue
+            out.append(self._ntf_tv_one(r, hosts))
+        for (gw, host), h in hosts.items():
+            if (gw, host) in linked or not self._ntf_tv_may(key, h['device']):
+                continue
+            out.append(self._ntf_remote_one(h))
+        return 200, {'ok': True, 'allowed': {'control': True, 'text': f['text']}, 'devices': out,
+                     'limits': {'text_most': self.NOTIFIER_TV_TEXT_MOST, 'keys_per_s': self.NOTIFIER_TV_RATE_S,
+                                'texts_per_s': self.NOTIFIER_TV_TEXT_S}}
+
+    def notifier_tv_do(self, key, body):
+        """POST /api/notifier/tv/do {id, action, value, enter}: one press, or one text - (status, answer)."""
+        body = body if isinstance(body, dict) else {}
+        f = self.notifier_tv_flags(key)
+        if not f['control']:
+            return 403, {'ok': False, 'allowed': False, 'error': 'This desktop app may not use the TVs - an administrator '
+                         'allows it in ZIGMon under Settings - Messages - Desktop app (TV remote).'}
+        did = str(body.get('id') or '').strip()
+        action = str(body.get('action') or '').strip().lower()
+        if action not in self.NOTIFIER_TV_ACTIONS:
+            return 400, {'ok': False, 'error': 'action is %s' % ', '.join(self.NOTIFIER_TV_ACTIONS)}
+        if action == 'media':
+            action = 'key'
+        if action == 'text' and not f['text']:
+            return 403, {'ok': False, 'allowed': False, 'text': False, 'error': 'This desktop app may not type on the TVs '
+                         '- an administrator allows it in ZIGMon under Settings - Messages - Desktop app (TV remote: type text).'}
+        tvid, rem = self.tv_split(did), self.remote_split(did)
+        row = self.tv_row(tvid) if tvid else None
+        if row is not None and row.get('enabled', True) is False:
+            row = None
+        h = self.remote_host(*rem) if rem else None
+        if (row is None and h is None) or not self._ntf_tv_may(key, did) or \
+                (h is not None and (rem[0], rem[1]) in self._remote_linked()):
+            return 404, {'ok': False, 'error': 'there is no such TV or remote for this desktop app'}
+        value = body.get('value')
+        text = None
+        if action == 'text':
+            if not isinstance(value, str):
+                return 400, {'ok': False, 'error': 'text is the words to type'}
+            text = re.sub(r'[\x00-\x1f\x7f\u2028\u2029]', '',
+                          value.replace('\r\n', ' ').replace('\n', ' ').replace('\t', ' '))
+            if not 1 <= len(text) <= self.NOTIFIER_TV_TEXT_MOST:
+                return 400, {'ok': False, 'error': 'the text is 1 to %d characters' % self.NOTIFIER_TV_TEXT_MOST}
+        elif action == 'power':
+            if not isinstance(value, str) or value.strip().lower() not in TV_POWERS:
+                return 400, {'ok': False, 'error': 'power takes %s' % ', '.join(TV_POWERS)}
+            value = value.strip().lower()
+        elif action == 'volume':
+            if not isinstance(value, str) or value.strip().lower() not in TV_VOLUMES:
+                return 400, {'ok': False, 'error': 'volume takes up, down or mute'}
+            value = value.strip().lower()
+        elif action == 'channel':
+            if not isinstance(value, str) or value.strip().lower() not in TV_CHANNELS:
+                return 400, {'ok': False, 'error': 'channel takes up or down'}
+            value = value.strip().lower()
+        elif action == 'key':
+            if not isinstance(value, str) or not TV_KEY_RE.match(value.strip().upper()):
+                return 400, {'ok': False, 'error': 'key is a key code, like KEY_VOLUP'}
+            value = value.strip().upper()
+        else:
+            if h is not None:
+                return 400, {'ok': False, 'error': 'a Bluetooth remote sends keys and text - not apps (start it from '
+                             'the Home screen)'}
+            if not isinstance(value, str) or not TV_APP_RE.match(value.strip()):
+                return 400, {'ok': False, 'error': 'app is the id of one of the TV’s apps'}
+            value = value.strip()
+        if not self._ntf_tv_rate_ok(key['id'], len(text) if text is not None else None):
+            return 429, {'ok': False, 'error': ('too much typed at once - at most %d texts a second, %d a minute and %d '
+                                                'characters a minute' % (self.NOTIFIER_TV_TEXT_S, self.NOTIFIER_TV_TEXT_MIN,
+                                                                        self.NOTIFIER_TV_TEXT_CHARS_MIN))
+                         if text is not None else 'too many keys - at most %d a second and %d a minute'
+                         % (self.NOTIFIER_TV_RATE_S, self.NOTIFIER_TV_RATE_MIN)}
+        origin = "the desktop app '%s'" % (key.get('name') or 'desktop app')
+        hosts = {(x['gw'], x['host']): x for x in self.remote_hosts()}
+        if row is not None:
+            name = self._tv_name(row)
+            link, host = self._ntf_tv_host_of(row, hosts)
+            ble = None if host is None else (link['gw'], link['host'])
+        else:
+            name, ble = h['name'], (rem[0], rem[1])
+
+        def over_ble(do):
+            return self.remote_send(ble[0], ble[1], do, origin, quiet=True, label=name)
+
+        if text is not None:
+            # what is typed is never written anywhere; spaces at its end go as the space key where
+            # there is one (a command is trimmed on its way), and are left out over the network
+            body_text = text.rstrip(' ')
+            tail = min(len(text) - len(body_text), self.NOTIFIER_TV_SPACES_MOST)
+            if not body_text and ble is None:
+                return 409, {'ok': False, 'tv': True,
+                             'error': '%s: spaces alone are typed only over a Bluetooth remote' % name}
+            ok, words = True, '%s: text typed' % name
+            if body_text:
+                if row is not None:
+                    ok, words = self.tv_command(row['id'], 'text:' + body_text, origin, quiet=True)
+                else:
+                    ok, words = over_ble('text:' + body_text)
+            if ok and tail and ble is not None:
+                for _ in range(tail):
+                    ok, said = over_ble('key:space')
+                    if not ok:
+                        words = said
+                        break
+            if ok and body.get('enter') is True:
+                ok, said = (self.tv_command(row['id'], 'key', origin, value='KEY_ENTER', quiet=True) if row is not None
+                            else over_ble('key:KEY_ENTER'))
+                if not ok:
+                    words = said
+            log("the desktop app '%s' typed %d character%s on %s%s" % (
+                key.get('name') or '', len(text), '' if len(text) == 1 else 's', name, '' if ok else ' (not taken)'),
+                'debug')
+        elif action == 'key' and value in self.NOTIFIER_TV_BLE_ONLY:
+            if ble is None:
+                return 409, {'ok': False, 'tv': True,
+                             'error': '%s has no %s key - it is a keyboard’s, sent by a gateway’s Bluetooth remote '
+                                      'linked to the TV' % (name, value[4:].lower())}
+            ok, words = over_ble('key:' + self.NOTIFIER_TV_BLE_ONLY[value])
+        elif row is not None:
+            ok, words = self.tv_command(row['id'], action, origin, value=value,
+                                        quiet=action in ('key', 'volume', 'channel'))
+        else:
+            ok, words = self.remote_send(ble[0], ble[1], action, origin, quiet=action in ('key', 'volume', 'channel'),
+                                         value=value, label=name)
+        if row is not None:
+            rt = self._tv_rt_of(row['id'])
+            state = {'power': self._tv_state_words(row, rt), 'app': rt.get('app') or ''}
+        else:
+            now = self.remote_host(*rem) or h
+            state = {'power': 'unknown', 'connected': bool(now.get('connected')), 'value': now.get('value')}
+        if not ok:
+            return 409, {'ok': False, 'tv': True, 'error': str(words)[:300], 'state': state}
+        return 200, {'ok': True, 'said': str(words)[:300], 'state': state}
 
     # -- (5.59.4, section 3) a Stream Deck installation's desktop apps --
     def deck_linked_apps(self, inst, keys=None):
@@ -63185,13 +63529,14 @@ class ApiHandler(BaseHTTPRequestHandler):
         secret is, against the address the request really came from."""
         who = self._caller()
         if which not in ('hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms/send',
-                         'contacts/export'):
-            return self._error(400, 'hello, sensors, wait, update, download, sms, contacts, contacts/export or sms/send')
+                         'contacts/export', 'tv', 'tv/do'):
+            return self._error(400, 'hello, sensors, wait, update, download, sms, contacts, contacts/export, sms/send, '
+                                    'tv or tv/do')
         # (5.59.4) a message is sent by POST, and only that is - and (5.60) a change to the
         # contacts, by POST to contacts, whose GET is still the read
-        if which == 'sms/send' and method != 'POST':
-            return self._error(405, 'sms/send is asked by POST')
-        if which not in ('sms/send', 'contacts') and method != 'GET':
+        if which in ('sms/send', 'tv/do') and method != 'POST':
+            return self._error(405, '%s is asked by POST' % which)
+        if which not in ('sms/send', 'contacts', 'tv/do') and method != 'GET':
             return self._error(405, '%s is asked by GET' % which)
         if not d.notifier_enabled():
             # (5.59.1) switched off: every road says so, the app's own update too
@@ -63253,6 +63598,12 @@ class ApiHandler(BaseHTTPRequestHandler):
             return self._send(200, d.notifier_contacts_for(key))
         if which == 'sms/send':
             status, out = d.notifier_sms_send(key, body)
+            return self._send(status, out)
+        if which in ('tv', 'tv/do'):
+            # (5.62) the TV remote: a key granted tv.control (and tv.text to type) - each time
+            if int(self.headers.get('Content-Length') or 0) > 16384:
+                return self._error(413, 'a remote\'s press is at most 16 KB')
+            status, out = d.notifier_tv_list(key) if which == 'tv' else d.notifier_tv_do(key, body)
             return self._send(status, out)
         after = str(q.get('after') or '0').strip()
         boot = re.sub(r'[^0-9a-f]', '', str(q.get('boot') or '').lower())[:32]
@@ -64125,6 +64476,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                                         # (5.59.4) whether texts can be sent, and the Stream Deck
                                         # installations a key may be asked by (never a token)
                                         'sms_ready': d.sms_ready(), 'deck_enabled': d.deck_enabled(),
+                                        # (5.62) the TVs and remotes a key may be given
+                                        'tv_devices': d.notifier_tv_candidates(),
                                         'deck_installs': [{'id': r['id'], 'name': r.get('name') or '',
                                                            'computer': r.get('computer') or '',
                                                            'sms': bool(((r.get('caps') or {}).get('sms') or {}).get('on')),

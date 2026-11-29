@@ -99,7 +99,8 @@ public partial class TrayMenu : Window
         SensorsNote.Text = _app.Sensors.Count > 0 ? watched + " of " + _app.Sensors.Count : watched > 0 ? watched + " watched" : "";
         SensorsRow.IsEnabled = _app.Settings.HasConnection;
         // (1.4.4) the rows TrayMenuModel lists: Connection… only until set up and connected, the update row only with one
-        var rows = TrayMenuModel.Rows(_app.Settings.HasConnection, s.State == ConnectionState.Connected, _app.Update);
+        var rows = TrayMenuModel.Rows(_app.Settings.HasConnection, s.State == ConnectionState.Connected, _app.Update,
+            remoteOffered: _app.Remote.Offered);
         ConnectionRow.Visibility = rows.Contains(TrayMenuRow.Connection) ? Visibility.Visible : Visibility.Collapsed;
 
         var sms = _app.Sms;
@@ -119,6 +120,14 @@ public partial class TrayMenu : Window
         ContactsNote.Text = seeWhy is null && !sms.ContactsEdit ? "read-only" : "";
         ContactsRow.ToolTip = seeWhy ?? (sms.ContactsEdit ? "ZIGMon's contacts: find, add, change, import and export"
             : "ZIGMon's contacts, read-only. " + sms.ContactsLockedReason(edit: true));
+
+        // (1.4.4) the TV remote: dimmed, saying why, when ZIGMon does not allow it
+        RemoteRow.Visibility = rows.Contains(TrayMenuRow.Remote) ? Visibility.Visible : Visibility.Collapsed;
+        string? remoteWhy = _app.Remote.LockedReason();
+        RemoteRow.Opacity = remoteWhy is null ? 1 : 0.55;
+        RemoteNote.Text = _app.Settings.Remote.Hotkey ? RemoteHotkeys.For(_app.Settings.Remote.HotkeyId).Label : "";
+        RemoteRow.ToolTip = remoteWhy ?? (_app.Remote.Text ? "Control the TVs and type on them from this computer"
+            : "Control the TVs from this computer");
 
         bool paused = _app.IsPaused;
         PauseWords.Text = paused ? "Alerts paused" : "Pause alerts";
@@ -177,6 +186,7 @@ public partial class TrayMenu : Window
     private void OnCompose(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Compose));
     private void OnMessages(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Messages));
     private void OnContacts(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Contacts));
+    private void OnRemote(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Remote));
     private void OnTest(object sender, RoutedEventArgs e) => Then(_app.TestAlert);
     private void OnOpen(object sender, RoutedEventArgs e) => Then(_app.OpenDashboard);
     private void OnExit(object sender, RoutedEventArgs e) => Then(_app.RequestExit);

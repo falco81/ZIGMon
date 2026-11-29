@@ -18,6 +18,8 @@ public enum TrayAction
     PauseResume,
     TestAlert,
     Connection,
+    /// <summary>(1.4.4) The TV remote.</summary>
+    Remote,
 }
 
 /// <summary>(1.4.3) The mouse actions on the tray icon that can be set in Settings.</summary>
@@ -42,6 +44,7 @@ public static class TrayActions
         new(TrayAction.Messages, "messages", "Messages"),
         new(TrayAction.Compose, "compose", "Write an SMS"),
         new(TrayAction.Contacts, "contacts", "Contacts"),
+        new(TrayAction.Remote, "remote", "TV remote"), // (1.4.4)
         new(TrayAction.Sensors, "sensors", "Watched sensors"),
         new(TrayAction.OpenZigmon, "open", "Open ZIGMon (browser)"),
         new(TrayAction.AlertSettings, "alertSettings", "Settings: Alerts"), // (1.4.4) the Alert settings window is in Settings now; the id stays
@@ -243,10 +246,17 @@ public static class TrayActionGate
 {
     public const string NotConnected = "Not connected to ZIGMon just now. It works again once the app is connected.";
 
-    public static TrayGate Decide(TrayAction a, bool hasConnection, bool connected, bool hasAddress, SmsPermissions sms)
+    public static TrayGate Decide(TrayAction a, bool hasConnection, bool connected, bool hasAddress, SmsPermissions sms,
+        RemotePermissions? remote = null)
     {
         switch (a)
         {
+            case TrayAction.Remote:
+                // (1.4.4) as the SMS rows: Connection before it is set up; locked, the notice says what to switch on
+                if (!hasConnection) return new TrayGate(TrayGateKind.Connect);
+                string? lockedWhy = (remote ?? RemotePermissions.None).LockedReason();
+                if (lockedWhy is not null && !connected) lockedWhy = NotConnected;
+                return lockedWhy is null ? new TrayGate(TrayGateKind.Run) : new TrayGate(TrayGateKind.Locked, "TV remote", lockedWhy);
             case TrayAction.Messages:
             case TrayAction.Compose:
             case TrayAction.Contacts:
