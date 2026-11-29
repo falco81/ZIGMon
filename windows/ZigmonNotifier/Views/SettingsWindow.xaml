@@ -2,12 +2,13 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Settings &#x2013; ZIGMon Notifier"
-        Width="600" Height="780" MinWidth="520" MinHeight="480"
+        Width="840" Height="800" MinWidth="700" MinHeight="500"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource BgBrush}"
         FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextBrush}" FontSize="13.5"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
-    <!-- (1.4.3) the one place for the app's settings; the tray menu's switches stay and both follow each other -->
+    <!-- (1.4.3) the one place for the app's settings. (1.4.4) the only one: the tray menu has no switches any more and
+         the Alert settings window is the Alerts section here; the list on the left goes to each section -->
     <Window.Resources>
         <Style x:Key="Section" TargetType="Border">
             <Setter Property="Background" Value="{StaticResource PanelBrush}" />
@@ -15,7 +16,13 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="12" />
             <Setter Property="Padding" Value="18,16" />
-            <Setter Property="Margin" Value="0,0,0,14" />
+            <Setter Property="Margin" Value="0,0,0,12" />
+        </Style>
+        <Style x:Key="Group" TargetType="StackPanel">
+            <Setter Property="Margin" Value="0,0,0,18" />
+        </Style>
+        <Style x:Key="GroupHead" TargetType="Grid">
+            <Setter Property="Margin" Value="2,0,2,10" />
         </Style>
         <Style x:Key="SectionTitle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="15" />
@@ -23,9 +30,19 @@
             <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
+        <Style x:Key="SubTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
         <Style x:Key="SectionGlyph" TargetType="TextBlock" BasedOn="{StaticResource Glyph}">
             <Setter Property="FontSize" Value="16" />
             <Setter Property="Foreground" Value="{StaticResource InfoBrush}" />
+        </Style>
+        <Style x:Key="SubGlyph" TargetType="TextBlock" BasedOn="{StaticResource Glyph}">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
         </Style>
         <Style x:Key="Hint" TargetType="TextBlock">
             <Setter Property="FontSize" Value="12" />
@@ -38,6 +55,52 @@
             <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
+        <!-- (1.4.4) an entry of the section list: marked while its section is at the top of the page -->
+        <Style x:Key="NavItem" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Margin" Value="0,0,0,2" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="GroupName" Value="nav" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" CornerRadius="7" Padding="{TemplateBinding Padding}" Background="Transparent">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="Bar" Width="3" Height="14" CornerRadius="1.5" Margin="0,0,9,0"
+                                        Background="{StaticResource InfoBrush}" Visibility="Hidden" VerticalAlignment="Center" />
+                                <ContentPresenter Grid.Column="1" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource InfoSoftBrush}" />
+                                <Setter TargetName="Bar" Property="Visibility" Value="Visible" />
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="NavSub" TargetType="RadioButton" BasedOn="{StaticResource NavItem}">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Padding" Value="22,5,10,5" />
+        </Style>
     </Window.Resources>
 
     <Grid>
@@ -45,148 +108,342 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="208" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
 
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel Margin="26,22,26,8">
-                <TextBlock Style="{StaticResource Title}" Text="Settings" />
-                <TextBlock Style="{StaticResource Lede}" Margin="0,4,0,18"
-                           Text="What the tray icon does, and how the app behaves on this computer. Every change is saved at once; the tray menu's switches follow." />
+        <!-- (1.4.4) the sections: a click scrolls there; the page's scrolling marks where it is -->
+        <Border Grid.RowSpan="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0">
+            <StackPanel Margin="14,22,14,14">
+                <TextBlock Style="{StaticResource Title}" Margin="10,0,0,14" Text="Settings" />
+                <StackPanel x:Name="Nav" KeyboardNavigation.DirectionalNavigation="Cycle">
+                    <RadioButton Style="{StaticResource NavItem}" Tag="tray" Click="OnNav" IsChecked="True">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" FontSize="13" Width="18" Text="&#xE962;" />
+                            <TextBlock Text="Tray icon" Margin="9,0,0,0" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource NavItem}" Tag="alerts" Click="OnNav">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" FontSize="13" Width="18" Text="&#xEA8F;" />
+                            <TextBlock Text="Alerts" Margin="9,0,0,0" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource NavSub}" Tag="sound" Click="OnNav" Content="Sound" />
+                    <RadioButton Style="{StaticResource NavSub}" Tag="popups" Click="OnNav" Content="Pop-up window" />
+                    <RadioButton Style="{StaticResource NavSub}" Tag="sms" Click="OnNav" Content="SMS pop-ups" />
+                    <RadioButton Style="{StaticResource NavItem}" Tag="start" Click="OnNav">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" FontSize="13" Width="18" Text="&#xE7F4;" />
+                            <TextBlock Text="Start and updates" Margin="9,0,0,0" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource NavItem}" Tag="connection" Click="OnNav">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" FontSize="13" Width="18" Text="&#xE71B;" />
+                            <TextBlock Text="Connection" Margin="9,0,0,0" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource NavItem}" Tag="windows" Click="OnNav">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" FontSize="13" Width="18" Text="&#xE737;" />
+                            <TextBlock Text="Windows" Margin="9,0,0,0" />
+                        </StackPanel>
+                    </RadioButton>
+                </StackPanel>
+            </StackPanel>
+        </Border>
 
-                <!-- the tray icon's clicks -->
-                <Border Style="{StaticResource Section}">
-                    <StackPanel>
+        <ScrollViewer x:Name="Scroller" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      ScrollChanged="OnScrolled">
+            <StackPanel x:Name="Page" Margin="26,22,26,8">
+                <TextBlock Style="{StaticResource Lede}" Margin="2,2,0,18"
+                           Text="Every setting of the app on this computer, in one place." />
+
+                <!-- ===== the tray icon's clicks ===== -->
+                <StackPanel x:Name="TraySection" Style="{StaticResource Group}">
+                    <Grid Style="{StaticResource GroupHead}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE962;" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource SectionTitle}" Margin="10,0,0,0" Text="Tray icon" />
+                        <Button x:Name="DefaultsButton" Grid.Column="2" Style="{StaticResource GhostButton}" Padding="10,4"
+                                Content="Restore defaults" Click="OnTrayDefaults"
+                                ToolTip="Double-click opens Watched sensors, the other clicks do nothing" />
+                    </Grid>
+                    <Border Style="{StaticResource Section}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Hint}" Margin="0,0,0,10"
+                                       Text="What each mouse action on the icon next to the clock does. Right-click always opens the tray menu: quick actions, and Settings… to come here." />
+                            <!-- one row per mouse action: its name, a drop-down of the actions, and a note (built in code) -->
+                            <StackPanel x:Name="GestureRows" />
+                            <TextBlock x:Name="DelayNote" Style="{StaticResource Hint}" Margin="0,8,0,0" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- ===== alerts: (1.4.4) what the Alert settings window had, and the switches the tray menu had ===== -->
+                <StackPanel x:Name="AlertsSection" Style="{StaticResource Group}">
+                    <Grid Style="{StaticResource GroupHead}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xEA8F;" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource SectionTitle}" Margin="10,0,0,0" Text="Alerts" />
+                        <Button Grid.Column="2" Style="{StaticResource GhostButton}" Padding="10,4" Click="OnTestAlert"
+                                ToolTip="Shows a test alert, with these settings">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xEA8F;" />
+                                <TextBlock Text="Test alert" Margin="7,0,0,0" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                    <TextBlock Style="{StaticResource Hint}" Margin="2,-4,0,10"
+                               Text="How alerts sound and where they appear. Each sensor can have its own sound in Watched sensors." />
+
+                    <!-- only while paused: a status, not a second Pause (pausing is the tray menu's quick action) -->
+                    <Border x:Name="PausedBar" Margin="0,0,0,12" CornerRadius="10" Padding="12,8" BorderThickness="1"
+                            Background="{StaticResource WarnSoftBrush}" BorderBrush="{StaticResource WarnEdgeBrush}" Visibility="Collapsed">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE962;" />
-                            <TextBlock Grid.Column="1" Style="{StaticResource SectionTitle}" Margin="10,0,0,0" Text="Tray icon" />
-                            <Button x:Name="DefaultsButton" Grid.Column="2" Style="{StaticResource GhostButton}" Padding="10,4"
-                                    Content="Restore defaults" Click="OnTrayDefaults"
-                                    ToolTip="Double-click opens Watched sensors, the other clicks do nothing" />
-                        </Grid>
-                        <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,10"
-                                   Text="What each mouse action on the icon next to the clock does. Right-click always opens the tray menu." />
-                        <!-- one row per mouse action: its name, a drop-down of the actions, and a note (built in code) -->
-                        <StackPanel x:Name="GestureRows" />
-                        <TextBlock x:Name="DelayNote" Style="{StaticResource Hint}" Margin="0,8,0,0" />
-                    </StackPanel>
-                </Border>
-
-                <!-- alerts -->
-                <Border Style="{StaticResource Section}">
-                    <StackPanel>
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xEA8F;" />
-                            <TextBlock Grid.Column="1" Style="{StaticResource SectionTitle}" Margin="10,0,0,0" Text="Alerts" />
-                            <Button Grid.Column="2" Style="{StaticResource GhostButton}" Padding="10,4" Click="OnAlertSettings"
-                                    ToolTip="Sounds, volume, how long alerts stay, which monitor, SMS pop-ups">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="Alert settings" />
-                                    <TextBlock Style="{StaticResource Glyph}" FontSize="10" Margin="7,1,0,0" Text="&#xE76C;" />
-                                </StackPanel>
-                            </Button>
-                        </Grid>
-
-                        <CheckBox x:Name="SoundOn" Style="{StaticResource Switch}" Margin="0,16,0,0" Click="OnSound"
-                                  Content="Sound" />
-                        <TextBlock Style="{StaticResource Hint}" Margin="44,2,0,0"
-                                   Text="Which sound, how long and how loud: Alert settings." />
-
-                        <CheckBox x:Name="FrontOn" Style="{StaticResource Switch}" Margin="0,14,0,0" Click="OnFront"
-                                  Content="Bring to front and take focus" />
-                        <TextBlock Style="{StaticResource Hint}" Margin="44,2,0,0"
-                                   Text="Alerts are always on top. With this on they also take the keyboard, so Esc dismisses them." />
-
-                        <TextBlock Style="{StaticResource Label}" Margin="0,18,0,6" Text="Pause alerts" />
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Ellipse x:Name="PauseDot" Width="8" Height="8" VerticalAlignment="Center" Fill="{StaticResource OkBrush}" />
-                            <TextBlock x:Name="PauseText" Grid.Column="1" Margin="8,0,0,0" FontSize="12.5" TextWrapping="Wrap"
-                                       Foreground="{StaticResource TextDimBrush}" VerticalAlignment="Center" />
-                        </Grid>
-                        <WrapPanel Margin="0,8,0,0">
-                            <Button Style="{StaticResource GhostButton}" Padding="10,4" Margin="0,0,6,6" Content="15 minutes" Click="OnPause15" />
-                            <Button Style="{StaticResource GhostButton}" Padding="10,4" Margin="0,0,6,6" Content="1 hour" Click="OnPause60" />
-                            <Button Style="{StaticResource GhostButton}" Padding="10,4" Margin="0,0,6,6" Content="Until I resume them" Click="OnPauseForever" />
-                            <Button x:Name="ResumeButton" Style="{StaticResource GhostButton}" Padding="10,4" Margin="0,0,6,6" Click="OnResume">
+                            <TextBlock Style="{StaticResource Glyph}" FontSize="13" Foreground="{StaticResource WarnBrush}" Text="&#xE769;" />
+                            <TextBlock x:Name="PausedText" Grid.Column="1" Margin="10,0,10,0" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{StaticResource WarnBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                            <Button x:Name="ResumeButton" Grid.Column="2" Style="{StaticResource GhostButton}" Padding="10,4" Click="OnResume">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Style="{StaticResource Glyph}" FontSize="11" Foreground="{StaticResource OkBrush}" Text="&#xE768;" />
-                                    <TextBlock Text="Resume now" Margin="7,0,0,0" Foreground="{StaticResource OkBrush}" />
+                                    <TextBlock Text="Resume" Margin="7,0,0,0" Foreground="{StaticResource OkBrush}" />
                                 </StackPanel>
                             </Button>
-                        </WrapPanel>
-                    </StackPanel>
-                </Border>
+                        </Grid>
+                    </Border>
 
-                <!-- start with Windows, updates -->
-                <Border Style="{StaticResource Section}">
-                    <StackPanel>
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE7F4;" />
-                            <TextBlock Style="{StaticResource SectionTitle}" Margin="10,0,0,0" Text="Start and updates" />
+                    <!-- sound -->
+                    <Border x:Name="SoundSection" Style="{StaticResource Section}">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Style="{StaticResource SubGlyph}" Text="&#xE767;" />
+                                <TextBlock Grid.Column="1" Style="{StaticResource SubTitle}" Margin="10,0,0,0" Text="Sound" />
+                                <CheckBox x:Name="SoundOn" Grid.Column="2" Style="{StaticResource Switch}" Click="OnSound"
+                                          Content="Play a sound" />
+                            </Grid>
+
+                            <StackPanel x:Name="SoundPanel" Margin="0,14,0,0">
+                                <TextBlock Style="{StaticResource Label}" Text="Default sound" />
+                                <StackPanel x:Name="SoundList" />
+                                <RadioButton x:Name="FileChoice" GroupName="sound" Style="{StaticResource ChoiceRow}" Click="OnFileChoice">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="Own sound file" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="FileName" Style="{StaticResource Hint}" TextTrimming="CharacterEllipsis"
+                                                       TextWrapping="NoWrap" Text="A .wav file on this computer (up to 20 MB)" />
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Style="{StaticResource GhostButton}" Padding="10,4" Margin="8,0,6,0"
+                                                Content="Choose…" Click="OnChooseFile" />
+                                        <Button x:Name="FilePlay" Grid.Column="2" Style="{StaticResource IconButton}" Click="OnPlayFile"
+                                                ToolTip="Play it">
+                                            <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE768;" />
+                                        </Button>
+                                    </Grid>
+                                </RadioButton>
+                                <TextBlock x:Name="FileProblem" Style="{StaticResource Hint}" Foreground="{StaticResource WarnBrush}"
+                                           Margin="2,0,0,6" Visibility="Collapsed" />
+
+                                <TextBlock Style="{StaticResource Label}" Margin="0,12,0,6" Text="How long it plays" />
+                                <WrapPanel x:Name="LengthChoices" />
+                                <TextBlock Style="{StaticResource Hint}" Margin="2,2,0,0"
+                                           Text="Dismissing the alert (or Mute, or Open ZIGMon) stops the sound at once. “Until dismissed” stops by itself after 30 minutes." />
+
+                                <TextBlock Style="{StaticResource Label}" Margin="0,16,0,4" Text="Volume" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Style="{StaticResource Glyph}" FontSize="13" Foreground="{StaticResource TextDimBrush}" Text="&#xE992;" />
+                                    <Slider x:Name="VolumeSlider" Grid.Column="1" Style="{StaticResource Volume}" Margin="10,0"
+                                            ValueChanged="OnVolume" PreviewMouseUp="OnVolumeDone" KeyUp="OnVolumeDone" />
+                                    <TextBlock Grid.Column="2" Style="{StaticResource Glyph}" FontSize="13" Foreground="{StaticResource TextDimBrush}" Text="&#xE995;" />
+                                    <TextBlock x:Name="VolumeText" Grid.Column="3" Width="44" TextAlignment="Right" VerticalAlignment="Center"
+                                               FontWeight="SemiBold" Margin="8,0,10,0" />
+                                    <Button Grid.Column="4" Style="{StaticResource GhostButton}" Padding="12,5" Click="OnTestSound">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource Glyph}" FontSize="11" Text="&#xE768;" />
+                                            <TextBlock x:Name="TestSoundText" Text="Test" Margin="7,0,0,0" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                                <TextBlock Style="{StaticResource Hint}" Margin="2,4,0,0" Text="Of the Windows volume: Windows' own volume and mute still apply." />
+                            </StackPanel>
                         </StackPanel>
+                    </Border>
 
-                        <CheckBox x:Name="StartOn" Style="{StaticResource Switch}" Margin="0,16,0,0" Click="OnStart"
-                                  Content="Start with Windows" />
-                        <TextBlock Style="{StaticResource Hint}" Margin="44,2,0,0"
-                                   Text="Starts quietly next to the clock when you sign in to Windows." />
+                    <!-- the pop-up window: alerts, and the SMS cards follow it -->
+                    <Border x:Name="PopupsSection" Style="{StaticResource Section}">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource SubGlyph}" Text="&#xE7F4;" />
+                                <TextBlock Style="{StaticResource SubTitle}" Margin="10,0,0,0" Text="Pop-up window" />
+                            </StackPanel>
 
-                        <CheckBox x:Name="AutoUpdateOn" Style="{StaticResource Switch}" Margin="0,14,0,0" Click="OnAutoUpdate"
-                                  Content="Update automatically" />
-                        <TextBlock Style="{StaticResource Hint}" Margin="44,2,0,0"
-                                   Text="New versions come from your ZIGMon and are checked against ZIGMon's release key before they are installed." />
+                            <TextBlock Style="{StaticResource Label}" Margin="0,14,0,6" Text="Close by itself after" />
+                            <WrapPanel x:Name="CloseChoices" />
+                            <TextBlock Style="{StaticResource Hint}" Margin="2,2,0,0"
+                                       Text="The time starts again when the sensor triggers again (for an SMS pop-up: another SMS joins it) or the mouse is over it." />
 
-                        <Grid Margin="0,14,0,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <Ellipse x:Name="UpdateDot" Width="8" Height="8" VerticalAlignment="Center" Fill="{StaticResource TextMutedBrush}" />
-                            <TextBlock x:Name="UpdateText" Grid.Column="1" Margin="8,0,10,0" FontSize="12.5" TextWrapping="Wrap"
-                                       Foreground="{StaticResource TextDimBrush}" VerticalAlignment="Center" />
-                            <Button x:Name="UpdateButton" Grid.Column="2" Style="{StaticResource GhostButton}" Padding="12,5" Click="OnUpdate">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock x:Name="UpdateGlyph" Style="{StaticResource Glyph}" FontSize="12" Text="&#xE777;" />
-                                    <TextBlock x:Name="UpdateButtonText" Text="Check now" Margin="7,0,0,0" />
-                                </StackPanel>
-                            </Button>
-                        </Grid>
-                    </StackPanel>
-                </Border>
+                            <TextBlock Style="{StaticResource Label}" Margin="0,16,0,6" Text="Show alerts on" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="MonitorBox" Style="{StaticResource Drop}" SelectionChanged="OnMonitor" />
+                                <Button Grid.Column="1" Style="{StaticResource GhostButton}" Padding="12,5" Margin="8,0,0,0"
+                                        Content="Show me" Click="OnTestAlert" ToolTip="Show a test alert there" />
+                            </Grid>
+                            <TextBlock x:Name="MonitorNote" Style="{StaticResource Hint}" Margin="2,6,0,0" />
 
-                <!-- the connection -->
-                <Border Style="{StaticResource Section}">
-                    <StackPanel>
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE71B;" />
-                            <TextBlock Grid.Column="1" Style="{StaticResource SectionTitle}" Margin="10,0,0,0" Text="Connection" />
-                            <Button Grid.Column="2" Style="{StaticResource GhostButton}" Padding="10,4" Click="OnConnection"
-                                    ToolTip="ZIGMon's address and this computer's key">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="Connection" />
-                                    <TextBlock Style="{StaticResource Glyph}" FontSize="10" Margin="7,1,0,0" Text="&#xE76C;" />
-                                </StackPanel>
-                            </Button>
-                        </Grid>
-                        <Border Margin="0,12,0,0" CornerRadius="8" Padding="11,8" BorderThickness="1"
-                                Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}">
+                            <CheckBox x:Name="FrontOn" Style="{StaticResource Switch}" Margin="0,16,0,0" Click="OnFront"
+                                      Content="Bring to front and take focus" />
+                            <TextBlock Style="{StaticResource Hint}" Margin="44,2,0,0"
+                                       Text="Alerts are always on top. With this on they also take the keyboard, so Esc dismisses them." />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- (1.4.0) SMS and the Stream Deck: this computer's own switches -->
+                    <Border x:Name="SmsSection" Style="{StaticResource Section}">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource SubGlyph}" Text="&#xE8BD;" />
+                                <TextBlock Style="{StaticResource SubTitle}" Margin="10,0,0,0" Text="SMS pop-ups" />
+                            </StackPanel>
+                            <Border x:Name="SmsAllowed" Margin="0,12,0,0" CornerRadius="8" Padding="11,8" BorderThickness="1"
+                                    Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="SmsAllowedGlyph" Style="{StaticResource Glyph}" FontSize="13" VerticalAlignment="Top" Margin="0,1,0,0"
+                                               Foreground="{StaticResource TextDimBrush}" Text="&#xE946;" />
+                                    <TextBlock x:Name="SmsAllowedText" Grid.Column="1" Margin="9,0,0,0" FontSize="12.5" TextWrapping="Wrap"
+                                               Foreground="{StaticResource TextDimBrush}" />
+                                </Grid>
+                            </Border>
+
+                            <CheckBox x:Name="SmsPopupsOn" Style="{StaticResource Switch}" Margin="0,16,0,0" Click="OnSmsPopups"
+                                      Content="Show a pop-up when an SMS comes in" />
+                            <TextBlock Style="{StaticResource Hint}" Margin="44,2,0,0"
+                                       Text="With Reply, Copy and Dismiss. Not while alerts are paused; Messages lists them all the same." />
+                            <!-- (1.4.1) the SMS cards use the pop-up window settings, with the same code as the alert cards -->
+                            <Border x:Name="SmsFollows" Margin="44,8,0,0" CornerRadius="8" Padding="10,7" BorderThickness="1"
+                                    Background="{StaticResource InfoSoftBrush}" BorderBrush="{StaticResource InfoEdgeBrush}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Style="{StaticResource Glyph}" FontSize="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                               Foreground="{StaticResource InfoBrush}" Text="&#xE7F4;" />
+                                    <TextBlock x:Name="SmsFollowsText" Grid.Column="1" Margin="8,0,0,0" FontSize="12" TextWrapping="Wrap"
+                                               Foreground="{StaticResource TextDimBrush}" />
+                                </Grid>
+                            </Border>
+
+                            <CheckBox x:Name="SmsSoundOn" Style="{StaticResource Switch}" Margin="0,14,0,0" Click="OnSmsSound"
+                                      Content="Play a sound for an SMS" />
+                            <WrapPanel x:Name="SmsSoundChoices" Margin="44,8,0,0" />
+
+                            <CheckBox x:Name="DeckOn" Style="{StaticResource Switch}" Margin="0,14,0,0" Click="OnDeck"
+                                      Content="Answer the Stream Deck's SMS keys" />
+                            <TextBlock Style="{StaticResource Hint}" Margin="44,2,0,0"
+                                       Text="A key on a Stream Deck linked to this computer in ZIGMon can show the latest SMS here, or open a new message to the people it names. Off: this computer ignores them." />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- ===== start with Windows, updates, the version ===== -->
+                <StackPanel x:Name="StartSection" Style="{StaticResource Group}">
+                    <Grid Style="{StaticResource GroupHead}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE7F4;" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource SectionTitle}" Margin="10,0,0,0" Text="Start and updates" />
+                    </Grid>
+                    <Border Style="{StaticResource Section}">
+                        <StackPanel>
+                            <CheckBox x:Name="StartOn" Style="{StaticResource Switch}" Click="OnStart"
+                                      Content="Start with Windows" />
+                            <TextBlock Style="{StaticResource Hint}" Margin="44,2,0,0"
+                                       Text="Starts quietly next to the clock when you sign in to Windows." />
+
+                            <CheckBox x:Name="AutoUpdateOn" Style="{StaticResource Switch}" Margin="0,14,0,0" Click="OnAutoUpdate"
+                                      Content="Update automatically" />
+                            <TextBlock Style="{StaticResource Hint}" Margin="44,2,0,0"
+                                       Text="New versions come from your ZIGMon and are checked against ZIGMon's release key before they are installed. Off: the tray menu offers them." />
+
+                            <Border Margin="0,14,0,0" CornerRadius="8" Padding="11,9" BorderThickness="1"
+                                    Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Ellipse x:Name="UpdateDot" Width="8" Height="8" VerticalAlignment="Center" Fill="{StaticResource TextMutedBrush}" />
+                                    <StackPanel Grid.Column="1" Margin="10,0,10,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="VersionText" FontSize="13" FontWeight="SemiBold" />
+                                        <TextBlock x:Name="UpdateText" FontSize="12" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button x:Name="UpdateButton" Grid.Column="2" Style="{StaticResource GhostButton}" Padding="12,5" Click="OnUpdate">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock x:Name="UpdateGlyph" Style="{StaticResource Glyph}" FontSize="12" Text="&#xE777;" />
+                                            <TextBlock x:Name="UpdateButtonText" Text="Check now" Margin="7,0,0,0" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- ===== the connection: its status; the Connection window (a set-up wizard) changes it ===== -->
+                <StackPanel x:Name="ConnectionSection" Style="{StaticResource Group}">
+                    <Grid Style="{StaticResource GroupHead}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE71B;" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource SectionTitle}" Margin="10,0,0,0" Text="Connection" />
+                    </Grid>
+                    <Border Style="{StaticResource Section}">
+                        <StackPanel>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
@@ -198,54 +455,63 @@
                                     <TextBlock x:Name="ConnHouse" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                     <TextBlock x:Name="ConnStatus" FontSize="12" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <Button x:Name="OpenButton" Grid.Column="2" Style="{StaticResource GhostButton}" Padding="10,4" Click="OnOpen"
-                                        ToolTip="ZIGMon's dashboard in your browser">
+                                <Button x:Name="ConnectionButton" Grid.Column="2" Style="{StaticResource GhostButton}" Padding="12,5" Click="OnConnection"
+                                        ToolTip="ZIGMon's address and this computer's key: test, save, or remove">
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE774;" />
-                                        <TextBlock Text="Open ZIGMon" Margin="7,0,0,0" />
+                                        <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE71B;" />
+                                        <TextBlock Text="Connection…" Margin="7,0,0,0" />
                                     </StackPanel>
                                 </Button>
                             </Grid>
-                        </Border>
-                    </StackPanel>
-                </Border>
-
-                <!-- the windows' remembered places -->
-                <Border Style="{StaticResource Section}">
-                    <StackPanel>
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE737;" />
-                            <TextBlock Style="{StaticResource SectionTitle}" Margin="10,0,0,0" Text="Windows" />
+                            <TextBlock Style="{StaticResource Hint}" Margin="18,10,0,0"
+                                       Text="The dashboard's address and the desktop-app key are set, tested and removed in the Connection window." />
                         </StackPanel>
-                        <Grid Margin="0,12,0,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="PlacesText" Style="{StaticResource Hint}" FontSize="12.5" VerticalAlignment="Center"
-                                       Foreground="{StaticResource TextDimBrush}" Margin="0,0,12,0" />
-                            <Button x:Name="ResetPlacesButton" Grid.Column="1" Style="{StaticResource GhostButton}" Padding="12,5"
-                                    Click="OnResetPlaces">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE72C;" />
-                                    <TextBlock Text="Reset window positions" Margin="7,0,0,0" />
-                                </StackPanel>
-                            </Button>
-                        </Grid>
-                        <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,0"
-                                   Text="Messages, Contacts, Watched sensors and the other windows open where they were, on the same monitor. Reset: each opens centred again, the next time it opens." />
-                    </StackPanel>
-                </Border>
+                    </Border>
+                </StackPanel>
+
+                <!-- ===== the windows' remembered places ===== -->
+                <StackPanel x:Name="WindowsSection" Style="{StaticResource Group}">
+                    <Grid Style="{StaticResource GroupHead}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource SectionGlyph}" Text="&#xE737;" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource SectionTitle}" Margin="10,0,0,0" Text="Windows" />
+                    </Grid>
+                    <Border Style="{StaticResource Section}">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="PlacesText" Style="{StaticResource Hint}" FontSize="12.5" VerticalAlignment="Center"
+                                           Foreground="{StaticResource TextDimBrush}" Margin="0,0,12,0" />
+                                <Button x:Name="ResetPlacesButton" Grid.Column="1" Style="{StaticResource GhostButton}" Padding="12,5"
+                                        Click="OnResetPlaces">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE72C;" />
+                                        <TextBlock Text="Reset window positions" Margin="7,0,0,0" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                            <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,0"
+                                       Text="Messages, Contacts, Watched sensors and the other windows open where they were, on the same monitor. Reset: each opens centred again, the next time it opens." />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
 
-        <Border Grid.Row="1" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="26,14,26,18">
+        <Border Grid.Row="1" Grid.Column="1" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="26,14,26,18">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="VersionText" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource TextMutedBrush}" />
+                <TextBlock VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource TextMutedBrush}"
+                           Text="Saved as you go." />
                 <Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Content="Done" Click="OnDone" IsCancel="True" />
             </Grid>
         </Border>

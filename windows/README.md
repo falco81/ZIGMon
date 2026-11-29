@@ -1,4 +1,4 @@
-# ZIGMon Notifier 1.4.3 (Windows)
+# ZIGMon Notifier 1.4.4 (Windows)
 
 A small tray app for Windows 10 and 11. It sits next to the clock, watches the
 ZIGMon sensors you choose, and when one of them triggers (motion, a door opened,
@@ -20,7 +20,9 @@ and on which monitor (see "Windows remember where they were").
 
 From 1.4.3 a **Settings** window is the one place for the app's settings, and
 says what a click, double-click or middle click on the tray icon does (see
-"Settings" below).
+"Settings" below). From 1.4.4 nothing is set in two places: the tray menu is
+quick actions and status only, and the Alert settings window became the
+**Alerts** section of Settings (see "Where each setting lives").
 
 ## Install
 
@@ -53,14 +55,16 @@ one is moved into its place and started with `--updated <old version>`; it
 takes over, deletes the `.old` and shows "Updated to 1.x.y". If any step fails,
 the old exe is put back.
 
-The menu has an updates section: **Update automatically** (on by default; off:
-a new version is shown and installed when you click it), **Check for updates
-now**, and a status line ("Up to date – 1.2.0", "Updating to 1.3.0…", "Update
-failed: <reason>"). A ZIGMon from before updates (no `app` in hello) is asked
-only from "Check for updates now", and its "not known" answers count as "no
-updates".
+Settings -> **Start and updates** has **Update automatically** (on by default;
+off: a new version is shown and installed when you click it), **Check now**,
+the version and a status line ("Up to date", "Updating to 1.3.0…", "Update
+failed: <reason>"). While an update waits (automatic updates off) or is being
+installed, the tray menu shows it as one highlighted row at the top - "Update to
+1.x.y ready - Install" - and nothing else about updates. A ZIGMon from before
+updates (no `app` in hello) is asked only from "Check now", and its "not known"
+answers count as "no updates".
 
-To remove it: Exit from the tray menu, switch off "Start with Windows" first if
+To remove it: Exit from the tray menu, switch off "Start with Windows" (Settings) first if
 it was on, delete the exe and `%APPDATA%\ZIGMon Notifier\`.
 
 ## Set up
@@ -76,24 +80,52 @@ it was on, delete the exe and `%APPDATA%\ZIGMon Notifier\`.
    sensors that should alert. "Also when it clears" also alerts when the sensor
    goes quiet again (door closed, dry, no motion) or a condition is no longer
    met. Each watched sensor can have **its own sound** (the drop-down under it,
-   with a play button); "Default sound" uses the one from Alert settings.
+   with a play button); "Default sound" uses the one from Settings -> Alerts.
 4. Conditions (ZIGMon 5.58 and later) are made in ZIGMon, per key: Settings ->
    Messages -> Desktop app -> the key -> **Conditions** -> Add condition (any
    device, any attribute, > ≥ < ≤ = ≠, between, outside, contains, is on/off,
    changes, with hysteresis). They appear in Watched sensors with a gauge icon,
    the condition in words and the value now.
 
-## Settings (1.4.3)
+## Settings (1.4.3; 1.4.4: the only place)
 
-Right-click -> **Settings...** (just below Alert settings...) opens the one place
-for the app's settings. Everything is saved at once; the tray menu keeps its own
-switches (Sound, Bring to front, Start with Windows, Update automatically) and
-both always show the same - change one, the other follows.
+Right-click -> **Settings...** opens the one place for the app's settings.
+Everything is saved at once. A list on the left goes to each section (Tray icon,
+Alerts with Sound / Pop-up window / SMS pop-ups, Start and updates, Connection,
+Windows) and marks the one at the top while the page scrolls. Settings
+remembers its size and place like the other windows.
+
+### Where each setting lives (1.4.4)
+
+| Setting | Up to 1.4.3 | From 1.4.4 |
+| --- | --- | --- |
+| Tray icon clicks | Settings | Settings -> Tray icon |
+| Sound on/off | tray menu, Settings, Alert settings | Settings -> Alerts -> Sound |
+| Default sound, own .wav, how long, volume | Alert settings | Settings -> Alerts -> Sound |
+| Bring to front and take focus | tray menu, Settings, Alert settings | Settings -> Alerts -> Pop-up window |
+| Close by itself after, Show alerts on | Alert settings | Settings -> Alerts -> Pop-up window |
+| SMS pop-ups, SMS sound, Stream Deck keys | Alert settings | Settings -> Alerts -> SMS pop-ups |
+| Pause alerts (15 min, 1 h, until resumed) / Resume | tray menu, Settings | tray menu (a quick action); Settings shows "Alerts paused until 14:30 - Resume" only while paused |
+| Start with Windows | tray menu, Settings | Settings -> Start and updates |
+| Update automatically, Check now, the version | tray menu, Settings | Settings -> Start and updates (the tray menu shows only an update ready to install) |
+| Address and key | Connection window (tray menu, Settings) | Connection window, from Settings -> Connection; the tray menu has Connection... only until the app is set up and connected |
+| Reset window positions | Settings | Settings -> Windows |
+| Each sensor: watched, its sound, also when it clears | Watched sensors | Watched sensors (per sensor, not a global setting) |
+| Contacts: cards or list | Contacts | Contacts (a view of that window) |
+
+The **tray menu** (right-click) is quick actions and status: the header (house,
+connection), an update ready to install, Watched sensors..., Connection... (only
+before set-up or while not connected), Write an SMS..., Messages... and
+Contacts... (dimmed with the reason when ZIGMon does not allow them), **Pause
+alerts** (15 min / 1 hour / until resumed, Resume), Test alert, Open ZIGMon,
+**Settings...**, and Exit with the version. `settings.json` did not change: a
+1.4.3 file loads as it was, and a click set to `alertSettings` opens Settings
+at Alerts.
 
 * **Tray icon** - what each mouse action on the icon does: **Click**,
   **Double-click**, **Middle click**, **Ctrl + click** and **Shift + click**.
   Each one can: show the tray menu, open Messages, Write an SMS, Contacts,
-  Watched sensors, Open ZIGMon (in the browser), Alert settings, pause / resume
+  Watched sensors, Open ZIGMon (in the browser), Settings: Alerts, pause / resume
   alerts (until resumed; a small card says which), show a Test alert, open
   Connection - or do nothing. **Right-click always opens the tray menu**, so the
   menu (and Settings) can never be lost.
@@ -111,14 +143,14 @@ both always show the same - change one, the other follows.
     what to switch on in ZIGMon (Settings -> Messages -> Desktop app -> this
     computer's key). Before the app is set up they (and Watched sensors, Open
     ZIGMon) open Connection instead.
-* **Alerts** - Sound, Bring to front and take focus, **Pause alerts** (15 min /
-  1 hour / until resumed, Resume now), and a link to **Alert settings** for the
-  sound itself, volume, how long cards stay, the monitor and the SMS pop-ups.
-* **Start and updates** - Start with Windows, Update automatically, and **Check
-  now** (or **Install x.y.z** when automatic updates are off and one is waiting)
-  with the update status.
-* **Connection** - the house and how the connection goes, **Connection** (address
-  and key) and **Open ZIGMon**.
+* **Alerts** - **Sound**, **Pop-up window** and **SMS pop-ups** (below), a **Test
+  alert** button, and - only while alerts are paused - the line "Alerts paused
+  until 14:30" with **Resume**. Pausing itself is in the tray menu.
+* **Start and updates** - Start with Windows, Update automatically, the version,
+  and **Check now** (or **Install x.y.z** when one is waiting) with the update status.
+* **Connection** - the house and how the connection goes, and **Connection...**,
+  which opens the Connection window (the set-up wizard: address, key, test,
+  certificate, remove).
 * **Windows** - how many windows remember their place, and **Reset window
   positions**: every window forgets its size and place and opens centred again
   the next time it opens (a window open now saves its place again only once it
@@ -129,13 +161,14 @@ follow Windows' own regional format.
 
 Kept in `settings.json` under `trayClicks` (`click`, `doubleClick`, `middleClick`,
 `ctrlClick`, `shiftClick`, each one of `menu`, `messages`, `compose`, `contacts`,
-`sensors`, `open`, `alertSettings`, `pause`, `test`, `connection`, `nothing`);
-an unknown value is read as that click's default. Settings itself remembers its
-place like the other windows (`windows.settings`).
+`sensors`, `open`, `alertSettings`, `pause`, `test`, `connection`, `nothing`;
+`alertSettings` opens Settings at Alerts); an unknown value is read as that
+click's default. Settings itself remembers its place like the other windows
+(`windows.settings`).
 
-## Alert settings
+### Settings -> Alerts
 
-Right-click -> **Alert settings...** (everything is saved at once and remembered):
+Until 1.4.3 its own window (Alert settings); everything is saved at once and remembered:
 
 * **Sound** - on/off; the default sound: Chime, Doorbell, Bell, Beeps, Pulse,
   Alarm, Siren, Klaxon, or **your own .wav file** (uncompressed PCM or float,
@@ -150,9 +183,11 @@ Right-click -> **Alert settings...** (everything is saved at once and remembered
 * **Show alerts on** - the primary monitor, the monitor with the mouse pointer,
   or a particular monitor (by its Windows display number; when it is unplugged,
   the primary one is used until it is back). "Show me" puts a test alert there.
-* **Bring to front and take the keyboard focus.**
+* **Bring to front and take focus** (Pop-up window).
+* **SMS pop-ups** - a pop-up when an SMS comes in, the SMS sound (Chime,
+  Doorbell, Bell or Beeps), and answering the Stream Deck's SMS keys.
 
-The **SMS pop-ups follow these same three** (1.4.1; the Messages (SMS) section
+The **SMS pop-ups follow these same three** (1.4.1; the SMS pop-ups section
 says so): they close by themselves after the time chosen here - but never while
 a reply is being written in them (the reply box open with text in it) or sent,
 nor while their right-click menu is open - they show on the chosen monitor, and
@@ -165,9 +200,10 @@ every card in the stack is simpler, and is what was asked for.
 
 * **Tray icon** - the dot says how it goes: green connected, grey connecting,
   red a problem (hover for the reason), amber alerts paused.
-* **Right-click** - status, Watched sensors, Connection, Pause alerts (15 min /
-  1 hour / until resumed), Sound, Bring to front and take focus, Alert
-  settings..., Settings... (1.4.3), Start with Windows, Test alert, Open ZIGMon, Exit.
+* **Right-click** (1.4.4) - status, an update ready to install, Watched sensors,
+  Connection (until set up and connected), Write an SMS, Messages, Contacts,
+  Pause alerts (15 min / 1 hour / until resumed, Resume), Test alert, Open
+  ZIGMon, Settings..., Exit. No switches: they are all in Settings.
 * **Click, double-click, middle click** (1.4.3) - as set in Settings; by
   default a double-click opens Watched sensors.
 * **Alerts** - up to four stacked cards; a sensor that fires again updates its
@@ -176,8 +212,8 @@ every card in the stack is simpler, and is what was asked for.
   taskbar button flashes; with "Bring to front and take focus" they also take
   the focus.
 * Starting the exe a second time just opens the running one.
-* **Windows remember where they were** (1.4.2): Messages, Contacts, Alert
-  settings, Watched sensors and Connection open again with the size and at the
+* **Windows remember where they were** (1.4.2): Messages, Contacts, Settings,
+  Watched sensors and Connection open again with the size and at the
   place they were left, maximised if they were, on the same monitor - also
   across monitors of different scaling (125 %, 150 % ...). If that monitor is no
   longer connected, or the window would be mostly off-screen, it opens on the
@@ -185,7 +221,7 @@ every card in the stack is simpler, and is what was asked for.
   where it fits; never smaller than its minimum. Kept in `settings.json` under
   `windows`, a moment after a window is moved or resized and when it closes;
   a minimised window is never saved as minimised. The pop-up cards (alerts,
-  SMS) are not: they follow the monitor chosen in Alert settings, and the small
+  SMS) are not: they follow the monitor chosen in Settings -> Alerts, and the small
   questions (Delete …?) open over the window they belong to.
 * **Test alert from ZIGMon** (1.3.0): Settings → Messages → Desktop app has a
   **Test alert** button on each key. The computer holding that key shows a
@@ -200,7 +236,7 @@ all off by default). The app asks for nothing more than the key allows, and
 with an older ZIGMon (no `sms` in hello) every SMS feature stays hidden.
 
 * **SMS pop-up.** An incoming SMS shows as a card in the alerts' stack, on the
-  monitor chosen in Alert settings: the sender's avatar (initials), name or
+  monitor chosen in Settings -> Alerts: the sender's avatar (initials), name or
   number, the time, and the text (it scrolls when long). **Reply** opens a box
   in the card with a counter of characters and SMS parts (160 / 153 a part; a
   text with accents or emoji is sent as Unicode, 70 / 67 a part - counted the
@@ -208,7 +244,7 @@ with an older ZIGMon (no `sms` in hello) every SMS feature stays hidden.
   Esc), and a button that opens the conversation in Messages. Further SMS from
   the same person join that card. Without the `send` permission there is no
   Reply. While alerts are paused, no card pops up (Messages still lists them).
-  It follows the Alert window settings (see above). **Right-click** (1.4.1):
+  It follows the Pop-up window settings (see above). **Right-click** (1.4.1):
   Reply, Copy text, Open in Messages, Dismiss.
 * **Messages** (tray menu → Messages…; since 1.4.1 always in the menu - dimmed when ZIGMon
   does not allow it, and a click says what to switch on: Settings → Messages → Desktop app →
@@ -251,7 +287,7 @@ with an older ZIGMon (no `sms` in hello) every SMS feature stays hidden.
   key names, with the cursor in the text and the window in front. Pressed again, a
   key closes what it opened: the latest-SMS card (one with an answer being typed only
   comes to the front, so nothing is lost), or the Messages window, without sending.
-* **The switches** (Alert settings → Messages (SMS), kept on this computer):
+* **The switches** (Settings → Alerts → SMS pop-ups, kept on this computer):
   SMS pop-ups on/off, the SMS sound on/off (Chime, Doorbell, Bell or Beeps,
   once), and whether to answer the Stream Deck's SMS keys at all.
 * The SMS text, the numbers and the contacts are only shown, never written to

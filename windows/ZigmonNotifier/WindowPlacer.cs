@@ -10,7 +10,7 @@ namespace ZigmonNotifier;
 /// monitor - across several monitors of different scales. The rules are <see cref="WindowPlacement"/>'s
 /// (the Core, tested); this only reads and sets the window. Saved under its name in settings.json,
 /// a moment after it is moved or resized, and when it closes. The pop-up cards (alerts, SMS) are not
-/// placed here: they follow the monitor chosen in Alert settings.
+/// placed here: they follow the monitor chosen in Settings → Alerts.
 /// </summary>
 internal sealed class WindowPlacer
 {

@@ -4,20 +4,27 @@ using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using ZigmonNotifier.Core;
 
 namespace ZigmonNotifier.Views;
 
 /// <summary>
-/// (1.4.3) The one place for the app's settings: what the tray icon's clicks do, sound and focus,
-/// pausing, start with Windows, updates, the connection and the windows' remembered places.
-/// Saved at once. The tray menu's switches stay; both follow each other through StatusChanged.
+/// (1.4.3) The one place for the app's settings. (1.4.4) The only one: the tray menu keeps the quick
+/// actions (pause among them) and no switch, and the Alert settings window is the Alerts section here
+/// (sound, pop-up window, SMS pop-ups). Saved at once. The list on the left goes to a section and marks
+/// the one at the top while the page scrolls; <see cref="ShowSection"/> opens one (alert settings → Alerts).
 /// </summary>
 public partial class SettingsWindow : Window
 {
     private readonly AppController _app;
     private readonly Dictionary<TrayGesture, (ComboBox Box, TextBlock Note)> _rows = new();
+    private readonly Dictionary<string, RadioButton> _soundRows = new();
+    private readonly List<(string Id, FrameworkElement Target, RadioButton Nav)> _sections = new();
     private bool _filling;
+    private bool _testing;
+    /// <summary>A section the list was clicked to (or opened at): marked until the page is scrolled by hand.</summary>
+    private string? _navTarget;
 
     internal SettingsWindow(AppController app)
     {
@@ -27,13 +34,69 @@ public partial class SettingsWindow : Window
         WindowPlacer.Attach(this, WindowPlacement.Settings, app); // where it was, on which monitor
         SourceInitialized += (_, _) => Native.DarkTitleBar(this);
         _app.StatusChanged += Fill;
-        Closed += (_, _) => _app.StatusChanged -= Fill;
+        Closed += (_, _) =>
+        {
+            if (_testing) Sounds.Stop();
+            _app.StatusChanged -= Fill;
+        };
         VersionText.Text = AppInfo.Name + " " + AppInfo.Version;
+        BindSections();
         BuildGestures();
+        BuildAlerts();
         Fill();
     }
 
     private NotifierSettings S => _app.Settings;
+
+    // ---- the section list ----------------------------------------------------------------------
+
+    private void BindSections()
+    {
+        var targets = new Dictionary<string, FrameworkElement>
+        {
+            [SettingsSections.Tray] = TraySection, [SettingsSections.Alerts] = AlertsSection, [SettingsSections.Sound] = SoundSection,
+            [SettingsSections.Popups] = PopupsSection, [SettingsSections.Sms] = SmsSection, [SettingsSections.Start] = StartSection,
+            [SettingsSections.Connection] = ConnectionSection, [SettingsSections.Windows] = WindowsSection,
+        };
+        var navs = Nav.Children.OfType<RadioButton>().ToDictionary(r => (string)r.Tag);
+        foreach (var s in SettingsSections.All) _sections.Add((s.Id, targets[s.Id], navs[s.Id]));
+    }
+
+    /// <summary>Scrolls to a section (one of <see cref="SettingsSections"/>), once the page is laid out.</summary>
+    internal void ShowSection(string id)
+    {
+        if (!SettingsSections.IsKnown(id)) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => ScrollTo(id)));
+    }
+
+    private void ScrollTo(string id)
+    {
+        var s = _sections.FirstOrDefault(x => x.Id == id);
+        if (s.Target is null) return;
+        _navTarget = id;
+        s.Nav.IsChecked = true;
+        double top = s.Target.TransformToAncestor(Page).Transform(new Point(0, 0)).Y + Page.Margin.Top;
+        Scroller.ScrollToVerticalOffset(Math.Max(0, top - 14));
+    }
+
+    private void OnNav(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioButton { Tag: string id }) ScrollTo(id);
+    }
+
+    private void OnScrolled(object sender, ScrollChangedEventArgs e)
+    {
+        if (_sections.Count == 0 || !IsLoaded) return;
+        if (_navTarget is not null)
+        {
+            // the scroll the list asked for: its section stays marked (the last ones cannot reach the top)
+            if (e.VerticalChange != 0 || e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0) _navTarget = null;
+            return;
+        }
+        var tops = _sections.Select(s => s.Target.TransformToAncestor(Page).Transform(new Point(0, 0)).Y + Page.Margin.Top).ToList();
+        int at = SettingsSections.Current(tops, Scroller.VerticalOffset, Scroller.ViewportHeight, Scroller.ExtentHeight);
+        if (at >= 0) _sections[at].Nav.IsChecked = true;
+    }
 
     // ---- the tray icon -----------------------------------------------------------------------
 
@@ -112,6 +175,87 @@ public partial class SettingsWindow : Window
         Fill();
     }
 
+    // ---- alerts: (1.4.4) what the Alert settings window had ------------------------------------
+
+    private void BuildAlerts()
+    {
+        foreach (var a in AlarmSounds.All)
+        {
+            var row = new RadioButton { GroupName = "sound", Style = (Style)FindResource("ChoiceRow"), Tag = a.Id };
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            words.Children.Add(new TextBlock { Text = a.Name, FontWeight = FontWeights.SemiBold });
+            words.Children.Add(new TextBlock { Text = a.Note, Style = (Style)FindResource("Hint") });
+            grid.Children.Add(words);
+            var play = new Button { Style = (Style)FindResource("IconButton"), ToolTip = "Play " + a.Name, Tag = a.Id };
+            play.Content = new TextBlock { Style = (Style)FindResource("Glyph"), FontSize = 12, Text = "" };
+            play.Click += (_, e) =>
+            {
+                Sounds.Play(a.Id, null, S.Volume, AlertChoices.Once);
+                e.Handled = true;
+            };
+            Grid.SetColumn(play, 1);
+            grid.Children.Add(play);
+            row.Content = grid;
+            row.Click += (_, _) => Choose(a.Id);
+            _soundRows[a.Id] = row;
+            SoundList.Children.Add(row);
+        }
+
+        foreach (int s in AlertChoices.SoundLengths)
+        {
+            var pill = new RadioButton { GroupName = "length", Style = (Style)FindResource("Choice"), Content = AlertChoices.SoundLengthText(s), Tag = s };
+            pill.Click += (_, _) => { S.SoundSeconds = s; _app.Save(); };
+            LengthChoices.Children.Add(pill);
+        }
+        foreach (int s in AlertChoices.CloseAfter)
+        {
+            var pill = new RadioButton { GroupName = "close", Style = (Style)FindResource("Choice"), Content = AlertChoices.CloseAfterText(s), Tag = s };
+            pill.Click += (_, _) => { S.AutoCloseSeconds = s; _app.Save(); FillSms(); };
+            CloseChoices.Children.Add(pill);
+        }
+        BuildMonitors();
+
+        // (1.4.0) the SMS sound: the gentle ones only, once
+        foreach (var id in new[] { "chime", "doorbell", "bell", "beeps" })
+        {
+            var a = AlarmSounds.Find(id);
+            var pill = new RadioButton { GroupName = "smssound", Style = (Style)FindResource("Choice"), Content = a.Name, Tag = a.Id, ToolTip = a.Note };
+            pill.Click += (_, _) =>
+            {
+                S.SmsSoundId = a.Id;
+                _app.Save();
+                Sounds.Play(a.Id, null, S.Volume, AlertChoices.Once);
+            };
+            SmsSoundChoices.Children.Add(pill);
+        }
+    }
+
+    private void BuildMonitors()
+    {
+        _filling = true;
+        var monitors = MonitorChoice.Ordered(Native.Monitors());
+        var items = new List<ComboBoxItem>
+        {
+            new() { Content = "The primary monitor", Tag = AlertChoices.MonitorPrimary },
+            new() { Content = "The monitor with the mouse pointer", Tag = AlertChoices.MonitorCursor },
+        };
+        foreach (var m in monitors) items.Add(new ComboBoxItem { Content = MonitorChoice.Describe(m, monitors), Tag = m.Device });
+        // a monitor chosen earlier that is not connected now stays chosen (alerts use the primary meanwhile)
+        if (S.Monitor is { } dev && dev is not (AlertChoices.MonitorPrimary or AlertChoices.MonitorCursor)
+            && monitors.All(m => !string.Equals(m.Device, dev, StringComparison.OrdinalIgnoreCase)))
+            items.Add(new ComboBoxItem { Content = dev + " (not connected now)", Tag = dev });
+        MonitorBox.ItemsSource = items;
+        string want = S.Monitor ?? AlertChoices.MonitorPrimary;
+        MonitorBox.SelectedItem = items.FirstOrDefault(i => string.Equals((string)i.Tag, want, StringComparison.OrdinalIgnoreCase)) ?? items[0];
+        MonitorNote.Text = monitors.Count > 1
+            ? monitors.Count + " monitors connected. When the chosen one is unplugged, alerts show on the primary one."
+            : "One monitor connected. With more, choose here which one alerts show on.";
+        _filling = false;
+    }
+
     // ---- showing what is set -----------------------------------------------------------------
 
     private void Fill()
@@ -120,15 +264,7 @@ public partial class SettingsWindow : Window
         try
         {
             FillGestures();
-
-            SoundOn.IsChecked = S.Sound;
-            FrontOn.IsChecked = S.BringToFront;
-
-            bool paused = _app.IsPaused;
-            PauseText.Text = paused ? "Alerts are paused " + _app.PauseText + "." : "Alerts are on.";
-            PauseText.Foreground = paused ? Ui.Brush(Palette.Warn) : Ui.Brush(Palette.TextDim);
-            PauseDot.Fill = paused ? Ui.Brush(Palette.Warn) : Ui.Brush(Palette.Ok);
-            ResumeButton.Visibility = paused ? Visibility.Visible : Visibility.Collapsed;
+            FillAlerts();
 
             StartOn.IsChecked = Autostart.IsEnabled;
             FillUpdates();
@@ -143,18 +279,73 @@ public partial class SettingsWindow : Window
         {
             _filling = false;
         }
+        FillSms();
+    }
+
+    private void FillAlerts()
+    {
+        // paused: a status line with Resume (pausing itself is the tray menu's quick action)
+        bool paused = _app.IsPaused;
+        PausedBar.Visibility = paused ? Visibility.Visible : Visibility.Collapsed;
+        PausedText.Text = paused ? "Alerts paused " + _app.PauseText : "";
+
+        SoundOn.IsChecked = S.Sound;
+        SoundPanel.IsEnabled = S.Sound;
+        SoundPanel.Opacity = S.Sound ? 1 : 0.5;
+        foreach (var (id, row) in _soundRows) row.IsChecked = S.SoundId == id;
+        FileChoice.IsChecked = S.SoundId == AlarmSounds.FileId;
+        FileName.Text = S.SoundFile is { } f ? System.IO.Path.GetFileName(f) : "A .wav file on this computer (up to 20 MB)";
+        FileName.ToolTip = S.SoundFile;
+        FilePlay.IsEnabled = S.SoundFile is not null;
+        foreach (RadioButton p in LengthChoices.Children) p.IsChecked = (int)p.Tag == S.SoundSeconds;
+        foreach (RadioButton p in CloseChoices.Children) p.IsChecked = (int)p.Tag == S.AutoCloseSeconds;
+        VolumeSlider.Value = S.Volume;
+        VolumeText.Text = S.Volume + " %";
+        FrontOn.IsChecked = S.BringToFront;
+        ShowFileProblem();
+    }
+
+    /// <summary>(1.4.0) The SMS switches, and what ZIGMon allows this computer.</summary>
+    private void FillSms()
+    {
+        SmsPopupsOn.IsChecked = S.SmsPopups;
+        SmsSoundOn.IsChecked = S.SmsSound;
+        DeckOn.IsChecked = S.DeckPopups;
+        SmsSoundChoices.IsEnabled = S.SmsSound;
+        SmsSoundChoices.Opacity = S.SmsSound ? 1 : 0.5;
+        foreach (RadioButton p in SmsSoundChoices.Children) p.IsChecked = (string)p.Tag == S.SmsSoundId;
+        SmsFollowsText.Text = AutoCloseClock.SmsFollowsText(S.AutoCloseSeconds, S.BringToFront);
+
+        var sms = _app.Sms;
+        var can = new List<string>();
+        if (sms.Read) can.Add("read incoming and sent SMS");
+        if (sms.Send) can.Add(sms.Ready ? "send" : "send (once ZIGMon's SMS gateway is set up)");
+        if (sms.Contacts) can.Add("see the contacts");
+        bool connected = _app.Status.State == ConnectionState.Connected;
+        SmsAllowedText.Text = !connected
+            ? "Connect to ZIGMon to see what this computer may do with SMS. These switches are kept on this computer either way."
+            : can.Count == 0
+                ? "ZIGMon does not share SMS with this computer. An administrator can allow it: Settings → Messages → Desktop app → this key → SMS (ZIGMon 5.59.4 or newer)."
+                : "ZIGMon lets this computer " + string.Join(", ", can) + ". The switches below decide what it does with that.";
+        string accent = connected && can.Count > 0 ? Palette.Ok : Palette.TextDim;
+        SmsAllowedGlyph.Text = connected && can.Count > 0 ? "" : "";
+        SmsAllowedGlyph.Foreground = Ui.Brush(accent);
+        SmsAllowed.BorderBrush = connected && can.Count > 0 ? Ui.Brush(Palette.Ok, 0x59) : Ui.Brush(Palette.Line);
     }
 
     private void FillUpdates()
     {
         var u = _app.Update;
         AutoUpdateOn.IsChecked = _app.AutoUpdate;
-        bool offer = u.State == UpdateState.Available && !_app.AutoUpdate;
+        bool offer = u.State == UpdateState.Available;
         UpdateButtonText.Text = offer ? "Install " + u.Version : "Check now";
         UpdateGlyph.Text = offer ? "" : "";
         UpdateButton.IsEnabled = _app.CanCheckForUpdates;
         UpdateButton.ToolTip = S.HasConnection ? null : "Connect to ZIGMon first - updates come from it.";
-        UpdateText.Text = u.State == UpdateState.Idle ? "Version " + AppInfo.Version : u.Text;
+        UpdateText.Text = u.State == UpdateState.Idle
+            ? (S.HasConnection ? "Not checked yet. Updates come from your ZIGMon." : "Updates come from your ZIGMon, once connected.")
+            : u.Text;
+        UpdateText.Foreground = u.State == UpdateState.Failed ? Ui.Brush(Palette.Text) : Ui.Brush(Palette.TextDim);
         UpdateDot.Fill = u.State switch
         {
             UpdateState.UpToDate or UpdateState.NotOffered => Ui.Brush(Palette.Ok),
@@ -168,29 +359,140 @@ public partial class SettingsWindow : Window
     {
         string house = S.House ?? "";
         ConnHouse.Text = house.Length > 0 ? house : _app.Address?.Host ?? "Not connected yet";
-        ConnStatus.Text = _app.ShortStatus;
-        ConnDot.Fill = _app.Dot switch
+        // the connection only: a pause is the Alerts section's status, not this one's
+        bool connected = _app.Status.State == ConnectionState.Connected;
+        ConnStatus.Text = connected ? "Connected" + (_app.Address is { } a ? " to " + a.Host : "") : _app.ShortStatus;
+        ConnDot.Fill = connected ? Ui.Brush(Palette.Ok) : _app.Dot switch
         {
             Core.StatusDot.Green => Ui.Brush(Palette.Ok),
             Core.StatusDot.Red => Ui.Brush(Palette.Crit),
             Core.StatusDot.Amber => Ui.Brush(Palette.Warn),
             _ => Ui.Brush(Palette.TextDim),
         };
-        OpenButton.IsEnabled = _app.Address is not null;
     }
 
-    // ---- changes -------------------------------------------------------------------------------
+    private void ShowFileProblem()
+    {
+        string p = S.SoundId == AlarmSounds.FileId ? Sounds.FileProblem : "";
+        FileProblem.Text = p.Length > 0 ? p + " The default sound plays instead." : "";
+        FileProblem.Visibility = p.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ---- changes: alerts ---------------------------------------------------------------------
 
     private void OnSound(object sender, RoutedEventArgs e) => _app.SetSoundOn(SoundOn.IsChecked == true);
 
     private void OnFront(object sender, RoutedEventArgs e) => _app.SetBringToFront(FrontOn.IsChecked == true);
 
-    private void OnPause15(object sender, RoutedEventArgs e) => _app.Pause(TimeSpan.FromMinutes(15));
-    private void OnPause60(object sender, RoutedEventArgs e) => _app.Pause(TimeSpan.FromHours(1));
-    private void OnPauseForever(object sender, RoutedEventArgs e) => _app.Pause(null);
     private void OnResume(object sender, RoutedEventArgs e) => _app.Resume();
 
-    private void OnAlertSettings(object sender, RoutedEventArgs e) => _app.ShowAlertSettings();
+    private void OnTestAlert(object sender, RoutedEventArgs e) => _app.TestAlert();
+
+    private void Choose(string id)
+    {
+        S.SoundId = id;
+        _app.Save();
+        Fill();
+        Sounds.Play(id, null, S.Volume, AlertChoices.Once);
+    }
+
+    private void OnFileChoice(object sender, RoutedEventArgs e)
+    {
+        if (S.SoundFile is null)
+        {
+            OnChooseFile(sender, e);
+            return;
+        }
+        S.SoundId = AlarmSounds.FileId;
+        _app.Save();
+        Fill();
+    }
+
+    private void OnChooseFile(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        string? file = _app.PickSoundFile();
+        if (file is not null)
+        {
+            S.SoundFile = file;
+            S.SoundId = AlarmSounds.FileId;
+            _app.Save();
+            Sounds.Play(AlarmSounds.FileId, file, S.Volume, AlertChoices.Once);
+        }
+        Fill();
+    }
+
+    private void OnPlayFile(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (S.SoundFile is null) return;
+        Sounds.Play(AlarmSounds.FileId, S.SoundFile, S.Volume, AlertChoices.Once);
+        ShowFileProblem();
+    }
+
+    private void OnVolume(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_filling) return;
+        S.Volume = (int)Math.Round(VolumeSlider.Value);
+        VolumeText.Text = S.Volume + " %";
+    }
+
+    /// <summary>Let go of the slider: saved, and heard at the new volume.</summary>
+    private void OnVolumeDone(object sender, RoutedEventArgs e)
+    {
+        _app.Save();
+        var (id, file) = S.SoundFor(null);
+        Sounds.Play(id, file, S.Volume, AlertChoices.Once);
+    }
+
+    /// <summary>Plays the default sound for as long as set; a second click stops it.</summary>
+    private void OnTestSound(object sender, RoutedEventArgs e)
+    {
+        if (_testing)
+        {
+            Sounds.Stop();
+            _testing = false;
+            TestSoundText.Text = "Test";
+            return;
+        }
+        var (id, file) = S.SoundFor(null);
+        Sounds.Play(id, file, S.Volume, S.SoundSeconds);
+        ShowFileProblem();
+        if (S.SoundSeconds != AlertChoices.Once)
+        {
+            _testing = true;
+            TestSoundText.Text = "Stop";
+        }
+    }
+
+    private void OnMonitor(object sender, SelectionChangedEventArgs e)
+    {
+        if (_filling || MonitorBox.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        S.Monitor = tag == AlertChoices.MonitorPrimary ? null : tag;
+        _app.Save();
+    }
+
+    private void OnSmsPopups(object sender, RoutedEventArgs e)
+    {
+        S.SmsPopups = SmsPopupsOn.IsChecked == true;
+        _app.Save();
+    }
+
+    private void OnSmsSound(object sender, RoutedEventArgs e)
+    {
+        S.SmsSound = SmsSoundOn.IsChecked == true;
+        _app.Save();
+        FillSms();
+        if (S.SmsSound) Sounds.Play(S.SmsSoundId, null, S.Volume, AlertChoices.Once);
+    }
+
+    private void OnDeck(object sender, RoutedEventArgs e)
+    {
+        S.DeckPopups = DeckOn.IsChecked == true;
+        _app.Save();
+    }
+
+    // ---- changes: start, updates, connection, windows ----------------------------------------
 
     private void OnStart(object sender, RoutedEventArgs e) => StartOn.IsChecked = _app.SetAutostart(StartOn.IsChecked == true);
 
@@ -198,14 +500,12 @@ public partial class SettingsWindow : Window
 
     private void OnUpdate(object sender, RoutedEventArgs e)
     {
-        if (_app.Update.State == UpdateState.Available && !_app.AutoUpdate) _app.InstallUpdateNow();
+        if (_app.Update.State == UpdateState.Available) _app.InstallUpdateNow();
         else _app.CheckForUpdatesNow();
         FillUpdates();
     }
 
     private void OnConnection(object sender, RoutedEventArgs e) => _app.ShowConnection();
-
-    private void OnOpen(object sender, RoutedEventArgs e) => _app.OpenDashboard();
 
     private void OnResetPlaces(object sender, RoutedEventArgs e)
     {
