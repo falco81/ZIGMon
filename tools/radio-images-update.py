@@ -1,33 +1,37 @@
 #!/usr/bin/env python3
 """(radio modes, esp32/PROTOCOL.md 14.8) The weekly check for newer EFR32MG26 radio images of the SMLIGHT SLZB-06Mg26:
 the community builds of darkxst/silabs-firmware-builder (branch SiSDK, manifests/smlight/slzb06Mg26_*.yaml) for the
-gateway's third-party modes. Used by .github/workflows/radio-images.yml and runnable by hand:
+gateway's third-party modes, and ZIGMon's own variants of them (efr32/manifests/*.yaml, built with the same builder).
+Used by .github/workflows/radio-images.yml and runnable by hand:
 
     tools/radio-images-update.py fetch-release --out DIR
           the newest release of the builder that carries an image of each mode (slzb06Mg26_zigbee_ncp_*_sw_flow_115200,
           slzb06Mg26_zigbee_router_*_115200, slzb06Mg26_openthread_rcp_*_460800 .gbl): downloaded into DIR, with
           DIR/release-source.json (tag, page, URL of each file). Nothing found is no error.
     tools/radio-images-update.py plan --incoming DIR --builder BUILDER-CHECKOUT [--force-build] [--built-marker]
-          which modes must be built: those no downloaded image makes newer and whose builder manifest names another
-          SDK than the shipped image was built with (or one not known). Prints JSON; outputs build_manifests (a JSON
-          list for a matrix), need_build, builder_commit, sdk.
+          what must be built: a standard mode no downloaded image makes newer and whose builder manifest names another
+          SDK than the shipped image was built with (or one not known, unless --built-marker); a variant whose manifest
+          or SDK is not the one its shipped build was made from, or that has none. Prints JSON; outputs build_manifests
+          (a JSON list for a matrix, paths in the builder after efr32/manifests is copied into manifests/smlight),
+          need_build, standard_build, sdk.
     tools/radio-images-update.py update --incoming DIR [--body PR-BODY.md] [--dry-run]
                                         [--builder-commit SHA] [--build-run URL] [--container IMAGE]
-          every .gbl in DIR (recursively) checked; per mode the newest one, if it is newer than what firmware.json and
-          efr32/third_party_images.json ship, pinned into efr32/third_party_images.json and firmware.json's
-          radio_third_party. Outputs changed, branch, title (and the PR body into --body).
+          every .gbl in DIR (recursively) checked; per kind (a mode, or a mode and a variant) the one to take, stored
+          in esp32/dist/ and pinned in efr32/third_party_images.json ('images' for the standard modes, 'variants' for
+          ours). Outputs changed, branch, title (and the PR body into --body).
 
-Nothing is signed here: firmware.json.sig then no longer matches, and tools/make-release.sh signs it again with the
-release key (which never lives on GitHub) - merge the pull request, then make a release.
+esp32/dist/firmware.json and its signature are never touched: tools/build-firmware.sh writes firmware.json (its
+radio_third_party copied from the pins) and tools/make-release.sh signs it with the release key, which never lives on
+GitHub - merge the pull request, then make a release.
 
 Versions: the EmberZNet version in the NCP's and the router's file name (8.0.3.0), the OpenThread version and the SDK
 in the RCP's (slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-<commit>_gsdk_2024.6.3_460800.gbl: 2.5.3.0, then 2024.6.3).
-Only a newer one is taken; the same version again (another build, another commit) is skipped.
+A standard image is taken only when newer; the same version again (another build, another commit) is skipped. A
+variant (slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl from efr32/manifests/slzb06Mg26_zigbee_router_
+64children.yaml) is also taken when its manifest or SDK changed (its pin records manifest_sha256 and sdk).
 
-Where the file goes: a release asset is pinned by its download URL (nothing stored here), as tools/pin-radio-image.py
-pins one. A built image has no public URL, so it is stored in esp32/dist/ and pinned by its raw GitHub URL there
-(DIST_URL, the gateway's default update folder) - as is every image when the shipped ones already live in esp32/dist/.
-apply_update() is the one place that knows this layout.
+Variants are not in firmware.json's radio_third_party (a gateway takes one pin per mode and refuses two): they are
+shipped in esp32/dist/ for the radio page's upload. apply_update() is the one place that knows this layout.
 """
 import argparse
 import hashlib
@@ -60,40 +64,52 @@ PIN = _load('pin_radio_image', HERE / 'pin-radio-image.py')
 BUILDER = 'darkxst/silabs-firmware-builder'
 BUILDER_BRANCH = 'SiSDK'
 API = 'https://api.github.com'
-DIST_URL = 'https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/'
+DIST_URL = dist.DIST_URL                     # the gateway's default update folder (core_ghlogic.h DEFAULT_URL)
 MIN_SIZE = 16 * 1024                         # an EmberZNet or OpenThread image is hundreds of KB
 APP_AT = 0x08006000                          # the application area (the bootloader below it)
 MODES = ('zigbee_ncp', 'zigbee_router', 'thread_rcp')
 SHORT = {'zigbee_ncp': 'NCP', 'zigbee_router': 'router', 'thread_rcp': 'RCP'}
-MANIFESTS = {'zigbee_ncp': 'manifests/smlight/slzb06Mg26_zigbee_ncp.yaml',
-             'zigbee_router': 'manifests/smlight/slzb06Mg26_zigbee_router.yaml',
-             'thread_rcp': 'manifests/smlight/slzb06Mg26_openthread_rcp.yaml'}
+BASE = {'zigbee_ncp': 'zigbee_ncp', 'zigbee_router': 'zigbee_router', 'thread_rcp': 'openthread_rcp'}
+MODE_OF = {v: k for k, v in BASE.items()}
+MANIFEST_DIR = 'manifests/smlight'
+MANIFESTS = {m: '%s/slzb06Mg26_%s.yaml' % (MANIFEST_DIR, BASE[m]) for m in MODES}
 FW_TYPE = {'zigbee_ncp': 'zigbee_ncp', 'zigbee_router': 'zigbee_router', 'thread_rcp': 'openthread_rcp'}
 BAUD = {'zigbee_ncp': 115200, 'zigbee_router': 115200, 'thread_rcp': 460800}
 V = r'(\d{1,4}(?:\.\d{1,4}){2,3})'
+VAR = r'(?:([a-z0-9]{0,19}[a-z][a-z0-9]{0,19})_)?'          # a variant has a letter; a version has none
 NAME_RE = {
-    'zigbee_ncp': re.compile(r'^slzb06Mg26_zigbee_ncp_' + V + r'_sw_flow_115200\.gbl$'),
-    'zigbee_router': re.compile(r'^slzb06Mg26_zigbee_router_' + V + r'_115200\.gbl$'),
-    'thread_rcp': re.compile(r'^slzb06Mg26_openthread_rcp_' + V + r'(?:_([A-Za-z]{1,16})-([0-9a-fA-F]{6,40}))?'
+    'zigbee_ncp': re.compile(r'^slzb06Mg26_zigbee_ncp_' + VAR + V + r'_sw_flow_115200\.gbl$'),
+    'zigbee_router': re.compile(r'^slzb06Mg26_zigbee_router_' + VAR + V + r'_115200\.gbl$'),
+    'thread_rcp': re.compile(r'^slzb06Mg26_openthread_rcp_' + VAR + V + r'(?:_([A-Za-z]{1,16})-([0-9a-fA-F]{6,40}))?'
                              r'_gsdk_' + V + r'_460800\.gbl$'),
 }
+VARIANT_MANIFEST_RE = re.compile(r'^slzb06Mg26_(zigbee_ncp|zigbee_router|openthread_rcp)_([a-z0-9]{0,19}[a-z][a-z0-9]{0,19})'
+                                 r'\.yaml$')
 
 
 def vtuple(s):
     return tuple(int(x) for x in str(s).split('.'))
 
 
+def kind(mode, variant=''):
+    return mode + ('/' + variant if variant else '')
+
+
 def parse_name(name):
-    """{'mode','version','sdk','commit','key'} of a builder file name, or None. key orders versions of one mode."""
+    """{'mode','variant','kind','version','sdk','commit','key'} of a builder file name, or None."""
     for mode, rx in NAME_RE.items():
         m = rx.match(name)
         if not m:
             continue
         if mode == 'thread_rcp':
-            ver, _src, commit, sdk = m.groups()
-            return {'mode': mode, 'version': ver, 'sdk': sdk, 'commit': (commit or '').lower(),
-                    'key': (vtuple(ver), vtuple(sdk))}
-        return {'mode': mode, 'version': m.group(1), 'sdk': '', 'commit': '', 'key': (vtuple(m.group(1)),)}
+            variant, ver, _src, commit, sdk = m.groups()
+            key = (vtuple(ver), vtuple(sdk))
+        else:
+            variant, ver = m.groups()
+            sdk, commit, key = '', '', (vtuple(ver),)
+        variant = variant or ''
+        return {'mode': mode, 'variant': variant, 'kind': kind(mode, variant), 'version': ver, 'sdk': sdk,
+                'commit': (commit or '').lower(), 'key': key}
     return None
 
 
@@ -138,8 +154,7 @@ def gbl_metadata(data):
 
 
 def verify(name, data):
-    """The checks of a candidate image; its facts ({'mode','version','sdk','commit','key','size','sha256','app',
-    'metadata'}) or ValueError with why it is refused."""
+    """The checks of a candidate image; its facts (parse_name's and 'size','sha256','app','metadata') or ValueError."""
     data = bytes(data)
     p = parse_name(name)
     if not p:
@@ -176,31 +191,56 @@ def verify(name, data):
     return dict(p, sdk=sdk, size=len(data), sha256=sha, app=app, metadata=meta)
 
 
-# ---- what is shipped now
+# ---- our variants (efr32/manifests)
 
-def shipped(root=ROOT):
-    """{mode: (key, entry)}: the newest of firmware.json's radio_third_party and efr32/third_party_images.json's pins."""
+def variant_manifests(root=ROOT):
+    """{kind: path} of efr32/manifests/slzb06Mg26_<base>_<variant>.yaml."""
     out = {}
-    lists = []
-    for path, key in ((root / 'efr32' / 'third_party_images.json', 'images'),     # the pins first (they carry 'sdk')
-                      (root / 'esp32' / 'dist' / 'firmware.json', 'radio_third_party')):
-        try:
-            lists.append(json.loads(path.read_text()).get(key) or [])
-        except (OSError, ValueError):
-            pass
-    for lst in lists:
-        for e in lst:
-            if not isinstance(e, dict) or e.get('mode') not in MODES:
-                continue
-            k = entry_key(e)
-            if k is not None and (e['mode'] not in out or k > out[e['mode']][0]):
-                out[e['mode']] = (k, e)
+    d = Path(root) / 'efr32' / 'manifests'
+    for p in sorted(d.glob('*.yaml')) if d.is_dir() else []:
+        m = VARIANT_MANIFEST_RE.match(p.name)
+        if m:
+            out[kind(MODE_OF[m.group(1)], m.group(2))] = p
     return out
 
 
-def shipped_sdk(mode, root=ROOT):
-    """The SDK the shipped image of a mode was built with ('' when not known)."""
-    cur = shipped(root).get(mode)
+def file_sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+# ---- what is shipped now
+
+def _pins(root):
+    try:
+        return json.loads((Path(root) / 'efr32' / 'third_party_images.json').read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def shipped(root=ROOT):
+    """{kind: (key, entry)}: the standard modes from efr32/third_party_images.json's images and firmware.json's
+    radio_third_party (the newest of them), the variants from the pins' variants."""
+    out = {}
+    lists = [(_pins(root).get('images') or [], False)]
+    try:
+        lists.append((json.loads((Path(root) / 'esp32' / 'dist' / 'firmware.json').read_text()).get('radio_third_party') or [], False))
+    except (OSError, ValueError):
+        pass
+    lists.append((_pins(root).get('variants') or [], True))
+    for lst, variants in lists:
+        for e in lst:
+            if not isinstance(e, dict) or e.get('mode') not in MODES or bool(e.get('variant')) != variants:
+                continue
+            k = entry_key(e)
+            kd = kind(e['mode'], e.get('variant') or '')
+            if k is not None and (kd not in out or k > out[kd][0]):
+                out[kd] = (k, e)
+    return out
+
+
+def shipped_sdk(kd, root=ROOT):
+    """The SDK the shipped image of a kind was built with ('' when not known)."""
+    cur = shipped(root).get(kd)
     if not cur:
         return ''
     e = cur[1]
@@ -221,14 +261,15 @@ def http_get(url, token=None, accept=None):
 
 
 def release_assets(releases):
-    """{mode: (release, asset)}: per mode the newest non-draft, non-prerelease release that carries its image."""
+    """{mode: (release, asset)}: per standard mode the newest non-draft, non-prerelease release that carries its image
+    (a variant's name is never taken from a release: ours are built here)."""
     out = {}
     for rel in releases:
         if not isinstance(rel, dict) or rel.get('draft') or rel.get('prerelease'):
             continue
         for a in rel.get('assets') or []:
             p = parse_name(str(a.get('name') or ''))
-            if not p or not str(a.get('browser_download_url') or '').startswith('https://'):
+            if not p or p['variant'] or not str(a.get('browser_download_url') or '').startswith('https://'):
                 continue
             if p['mode'] not in out or p['key'] > parse_name(out[p['mode']][1]['name'])['key']:
                 out[p['mode']] = (rel, a)
@@ -264,10 +305,10 @@ def fetch_release(out_dir, repo=BUILDER, token=None, get=http_get):
 
 # ---- the plan: what must be built
 
-def manifest_sdk(builder, mode):
-    """The SDK version a builder manifest names ('2024.6.3' of sdk: "simplicity_sdk:2024.6.3"), or ''."""
+def manifest_sdk(path):
+    """The SDK version a manifest names ('2024.6.3' of sdk: "simplicity_sdk:2024.6.3"), or ''."""
     try:
-        text = (Path(builder) / MANIFESTS[mode]).read_text()
+        text = Path(path).read_text()
     except OSError:
         return ''
     m = re.search(r'^sdk:\s*["\']?[a-z_]+:([0-9.]+)["\']?\s*$', text, re.M)
@@ -282,12 +323,12 @@ def incoming(dir_):
 
 def plan(incoming_dir, builder, root=ROOT, force=False, built_marker=False):
     cur = shipped(root)
-    build, why = [], {}
+    build, why, standard = [], {}, False
     for mode in MODES:
         best = None
-        for path, name in incoming(incoming_dir):
+        for _path, name in incoming(incoming_dir):
             p = parse_name(name)
-            if p and p['mode'] == mode and (best is None or p['key'] > best['key']):
+            if p and p['kind'] == mode and (best is None or p['key'] > best['key']):
                 best = p
         old = cur.get(mode, (None, None))[0]
         if best and is_newer(best['key'], old):
@@ -296,7 +337,7 @@ def plan(incoming_dir, builder, root=ROOT, force=False, built_marker=False):
         if not (Path(builder) / MANIFESTS[mode]).is_file():
             why[mode] = 'the builder has no %s' % MANIFESTS[mode]
             continue
-        want, have = manifest_sdk(builder, mode), shipped_sdk(mode, root)
+        want, have = manifest_sdk(Path(builder) / MANIFESTS[mode]), shipped_sdk(mode, root)
         if force:
             why[mode] = 'build forced'
         elif not want:
@@ -311,119 +352,140 @@ def plan(incoming_dir, builder, root=ROOT, force=False, built_marker=False):
         else:
             why[mode] = 'SDK %s (shipped: %s)' % (want, have or 'not known')
         build.append(MANIFESTS[mode])
-    return {'build_manifests': build, 'need_build': bool(build), 'why': why,
-            'sdk': sorted({manifest_sdk(builder, m) for m in MODES} - {''})}
+        standard = True
+    sdks = {manifest_sdk(Path(builder) / MANIFESTS[m]) for m in MODES}
+    for kd, path in variant_manifests(root).items():      # ours: no release, built when anything of it changed
+        pin = cur.get(kd, (None, {}))[1]
+        want = manifest_sdk(path)
+        sdks.add(want)
+        base = Path(builder) / MANIFESTS[kd.split('/')[0]]
+        if not base.parent.is_dir():
+            why[kd] = 'the builder has no %s' % MANIFEST_DIR
+            continue
+        if force:
+            why[kd] = 'build forced'
+        elif not pin:
+            why[kd] = 'no build of it is shipped'
+        elif pin.get('manifest_sha256') != file_sha256(path):
+            why[kd] = 'its manifest changed'
+        elif want and pin.get('sdk') != want:
+            why[kd] = 'SDK %s (shipped: %s)' % (want, pin.get('sdk') or 'not known')
+        else:
+            why[kd] = 'built from this manifest and SDK already'
+            continue
+        build.append('%s/%s' % (MANIFEST_DIR, path.name))
+    return {'build_manifests': build, 'need_build': bool(build), 'standard_build': standard, 'why': why,
+            'sdk': sorted(sdks - {''})}
 
 
 # ---- the update
 
-def ships_in_dist(root=ROOT):
-    """True when the shipped third-party images already live in esp32/dist (the layout of the repository)."""
-    d = root / 'esp32' / 'dist'
-    return any((d / str(e.get('file') or '-')).is_file() for _k, e in shipped(root).values())
-
-
 def choose(candidates, root=ROOT):
-    """{mode: candidate} of the candidates that are newer than what is shipped (the newest per mode; a release
-    before a build of the same version)."""
+    """{kind: candidate} to take: per kind the newest (a release before a build of the same version); a standard one
+    only when newer than shipped, a variant also when its manifest or SDK is not its shipped build's."""
     cur = shipped(root)
     best = {}
     for c in candidates:
-        m = c['mode']
-        if m not in best or c['key'] > best[m]['key'] or (c['key'] == best[m]['key'] and c['source']['kind'] == 'release'
-                                                           and best[m]['source']['kind'] != 'release'):
-            best[m] = c
-    return {m: c for m, c in best.items() if is_newer(c['key'], cur.get(m, (None, None))[0])}
+        k = c['kind']
+        if k not in best or c['key'] > best[k]['key'] or (c['key'] == best[k]['key'] and c['source']['kind'] == 'release'
+                                                           and best[k]['source']['kind'] != 'release'):
+            best[k] = c
+    out = {}
+    for k, c in best.items():
+        old_key, old = cur.get(k, (None, None))
+        if is_newer(c['key'], old_key):
+            out[k] = c
+        elif c['variant'] and old_key == c['key'] and (old.get('manifest_sha256') != c.get('manifest_sha256')
+                                                       or (c['sdk'] and old.get('sdk') != c['sdk'])):
+            out[k] = c
+    return out
+
+
+def order(kinds):
+    """The kinds in a fixed order: the standard modes, then the variants by name."""
+    return sorted(kinds, key=lambda k: (MODES.index(k.split('/')[0]), '/' in k, k))
 
 
 def apply_update(chosen, root=ROOT):
-    """Writes the chosen images: their pins into efr32/third_party_images.json (replacing the pin of the mode, in place),
-    the .gbl into esp32/dist when it is stored here (the one it replaces removed), firmware.json's radio_third_party
-    copied from the pins as tools/esp32_fw_dist.py does. firmware.json.sig is left alone (stale until the release)."""
-    pins_path = root / 'efr32' / 'third_party_images.json'
+    """Writes the chosen images: each .gbl into esp32/dist (the file it replaces removed) and its pin, by its raw URL
+    there, into efr32/third_party_images.json - a standard mode's in 'images' (replacing the mode's pin in place), a
+    variant's in 'variants'. esp32/dist/firmware.json and firmware.json.sig are not touched."""
+    pins_path = Path(root) / 'efr32' / 'third_party_images.json'
     m = json.loads(pins_path.read_text())
-    images = list(m.get('images') or [])
-    store_all = ships_in_dist(root)
-    ddir = root / 'esp32' / 'dist'
-    for mode in MODES:
-        c = chosen.get(mode)
-        if not c:
-            continue
-        store = store_all or c['source']['kind'] != 'release'
-        e = {'mode': mode, 'target': dist.RADIO_TARGET, 'board': dist.RADIO_BOARD, 'product': PIN.PRODUCTS[mode],
-             'version': c['version'], 'file': c['name'], 'url': DIST_URL + c['name'] if store else c['source']['url'],
-             'size': c['size'], 'sha256': c['sha256'], 'source': BUILDER, 'license': PIN.LICENSE}
+    ddir = Path(root) / 'esp32' / 'dist'
+    for k in order(chosen):
+        c = chosen[k]
+        key = 'variants' if c['variant'] else 'images'
+        lst = list(m.get(key) or [])
+        product = PIN.PRODUCTS[c['mode']] + (' (%s)' % c['variant'] if c['variant'] else '')
+        e = {'mode': c['mode']}
+        if c['variant']:
+            e['variant'] = c['variant']
+        e.update({'target': dist.RADIO_TARGET, 'board': dist.RADIO_BOARD, 'product': product, 'version': c['version'],
+                  'file': c['name'], 'url': DIST_URL + c['name'], 'size': c['size'], 'sha256': c['sha256'],
+                  'source': BUILDER, 'license': PIN.LICENSE})
         why = dist.third_party_problem(e)
         if why:
             raise ValueError('%s: %s' % (c['name'], why))
         if c['sdk']:
             e['sdk'] = c['sdk']
+        if c['variant']:
+            e['manifest'] = 'efr32/manifests/%s' % c['manifest']
+            e['manifest_sha256'] = c['manifest_sha256']
         e['origin'] = c['source']['what']
-        old = next((x for x in images if x.get('mode') == mode), None)
+        old = next((x for x in lst if x.get('mode') == c['mode'] and (x.get('variant') or '') == c['variant']), None)
         if old and old.get('file') != c['name'] and (ddir / str(old.get('file'))).is_file():
             (ddir / str(old['file'])).unlink()
-        if store:
-            shutil.copyfile(str(c['path']), str(ddir / c['name']))
-        c['stored'] = store
-        c['url'] = e['url']
+        shutil.copyfile(str(c['path']), str(ddir / c['name']))
         if old is not None:
-            images[images.index(old)] = e
+            lst[lst.index(old)] = e
         else:
-            images.append(e)
-    m['images'] = images
+            lst.append(e)
+        m[key] = lst
     pins_path.write_text(json.dumps(m, indent=2, ensure_ascii=False) + '\n')
-    fw = ddir / 'firmware.json'
-    if fw.is_file():
-        man = json.loads(fw.read_text())
-        tp = dist.third_party_images(root / 'efr32')
-        if 'radio_third_party' in man:
-            man['radio_third_party'] = tp
-        else:                                           # after radio_builds, as write_manifest puts it
-            out = {}
-            for k, v in man.items():
-                if k == 'source':
-                    out['radio_third_party'] = tp
-                out[k] = v
-            out.setdefault('radio_third_party', tp)
-            man = out
-        if not tp:
-            man.pop('radio_third_party', None)
-        fw.write_text(json.dumps(man, indent=1, sort_keys=False) + '\n')
+
+
+def label(c):
+    s = SHORT[c['mode']] + (' ' + c['variant'] if c['variant'] else '')
+    return s, c['version'] + (' (SDK %s)' % c['sdk'] if c['mode'] == 'thread_rcp' and c['sdk'] else '')
 
 
 def branch_and_title(chosen):
-    parts = [(SHORT[m], chosen[m]) for m in MODES if m in chosen]
-    title = 'EFR32MG26 radio images: ' + ', '.join(
-        '%s %s' % (s, c['version'] + (' (SDK %s)' % c['sdk'] if c['mode'] == 'thread_rcp' and c['sdk'] else ''))
-        for s, c in parts)
-    branch = 'radio-images/' + '-'.join('%s-%s' % (s.lower(), c['version'] + ('-' + c['sdk'] if c['mode'] == 'thread_rcp'
-                                                                              and c['sdk'] else '')) for s, c in parts)
+    parts = [chosen[k] for k in order(chosen)]
+    title = 'EFR32MG26 radio images: ' + ', '.join('%s %s' % label(c) for c in parts)
+    branch = 'radio-images/' + '-'.join(
+        '%s-%s' % ((SHORT[c['mode']] + ('-' + c['variant'] if c['variant'] else '')).lower(),
+                   c['version'] + ('-' + c['sdk'] if c['mode'] == 'thread_rcp' and c['sdk'] else '')) for c in parts)
+    if any(c['variant'] for c in parts):                 # a changed manifest of the same version: a branch of its own
+        branch += '-' + hashlib.sha256(''.join(c.get('manifest_sha256') or c['sha256'] for c in parts).encode()).hexdigest()[:8]
     return re.sub(r'[^A-Za-z0-9._/-]', '-', branch), title
 
 
 def pr_body(chosen, before, skipped):
-    lines = ['New community builds of the EFR32MG26 images for the SMLIGHT SLZB-06Mg26 (the gateway\'s radio modes, '
-             'esp32/PROTOCOL.md 14.8), found by the weekly workflow `.github/workflows/radio-images.yml`.', '',
-             '| Mode | Was | Now | File | Size | SHA-256 | Source |', '|---|---|---|---|---|---|---|']
-    for mode in MODES:
-        c = chosen.get(mode)
-        if not c:
-            continue
-        old = before.get(mode)
+    lines = ['New builds of the EFR32MG26 images for the SMLIGHT SLZB-06Mg26 (the gateway\'s radio modes, '
+             'esp32/PROTOCOL.md 14.8), found by `.github/workflows/radio-images.yml`. Each `.gbl` is added to '
+             '`esp32/dist/` and pinned in `efr32/third_party_images.json`.', '',
+             '| Kind | Was | Now | File | Size | SHA-256 | Source |', '|---|---|---|---|---|---|---|']
+    for k in order(chosen):
+        c = chosen[k]
+        old = before.get(k)
         was = (old[1].get('file') or old[1].get('version')) if old else 'none'
         lines.append('| %s | `%s` | %s%s | `%s` | %d bytes | `%s` | %s |' % (
-            mode, was, c['version'], ' (SDK %s)' % c['sdk'] if c['sdk'] else '', c['name'], c['size'], c['sha256'],
-            c['source']['what'] + ('; stored in `esp32/dist/`' if c.get('stored') else '; pinned by its release URL')))
+            k, was, c['version'], ' (SDK %s)' % c['sdk'] if c['sdk'] else '', c['name'], c['size'], c['sha256'],
+            c['source']['what'] + ('; manifest `efr32/manifests/%s`' % c['manifest'] if c['variant'] else '')))
     if skipped:
         lines += ['', 'Not taken:'] + ['- %s' % s for s in skipped]
+    if any(c['variant'] for c in chosen.values()):
+        lines += ['', 'Variants (ZIGMon\'s own manifests in `efr32/manifests/`) are pinned under `variants`, not in '
+                  'firmware.json\'s `radio_third_party` (a gateway takes one pin per mode): install one with the EFR32 '
+                  'radio page\'s upload.']
     lines += ['', 'Each image was checked as the gateway checks it (`efr32/tools/gbl.py` and `tools/esp32_fw_dist.py`): '
               'the GBL parses and its END CRC is right, it writes from 0x08006000 only, no bootloader or Secure Engine '
               'upgrade, its application type is its mode\'s, its size is sane, and the builder\'s metadata agrees with '
               'the file name.', '',
-              '**Nothing is signed here** (the release key never lives on GitHub): `esp32/dist/firmware.json` now lists '
-              'the new `radio_third_party` and `firmware.json.sig` no longer matches it, so gateways and ZIGMon refuse '
-              'the manifest from `main` until it is signed. **Merge, then make a release to sign** '
-              '(`tools/make-release.sh` signs `firmware.json` again).', '',
+              '**Nothing is signed here** (the release key never lives on GitHub), and `esp32/dist/firmware.json` and '
+              '`firmware.json.sig` are not touched: `tools/build-firmware.sh` copies the pins into firmware.json\'s '
+              '`radio_third_party` and `tools/make-release.sh` signs it. **Merge, then make a release to sign.**', '',
               '**Hardware warning.** These are community builds (not SMLIGHT\'s, not tested on this board by ZIGMon). '
               'A coordinator (NCP) update with a new major EmberZNet / EZSP version may need a newer Zigbee2MQTT (the '
               '`ember` adapter); check its release notes before switching a gateway that runs the network. Switching '
@@ -432,26 +494,30 @@ def pr_body(chosen, before, skipped):
 
 
 def update(incoming_dir, root=ROOT, dry_run=False, provenance=None):
-    """(chosen, skipped, before): checks every incoming .gbl, applies the newer ones unless dry_run."""
+    """(chosen, skipped, before): checks every incoming .gbl, applies the ones to take unless dry_run."""
     provenance = provenance or {}
-    try:
-        rsrc = json.loads((Path(incoming_dir) / 'release-source.json').read_text())
-    except (OSError, ValueError):
-        rsrc = {}
-    for f in Path(incoming_dir).rglob('release-source.json'):
+    rsrc = {}
+    for f in sorted(Path(incoming_dir).rglob('release-source.json')):
         try:
             rsrc.update(json.loads(f.read_text()))
         except (OSError, ValueError):
             pass
+    variants = variant_manifests(root)
     cands, skipped = [], []
     for path, name in incoming(incoming_dir):
         try:
             c = verify(name, path.read_bytes())
+            if c['variant']:
+                if c['kind'] not in variants:
+                    raise ValueError('%s: no manifest efr32/manifests/slzb06Mg26_%s_%s.yaml for its variant'
+                                     % (name, BASE[c['mode']], c['variant']))
+                c['manifest'] = variants[c['kind']].name
+                c['manifest_sha256'] = file_sha256(variants[c['kind']])
         except ValueError as x:
             skipped.append('refused: %s' % x)
             continue
         r = rsrc.get(name)
-        if r and r.get('kind') == 'release' and str(r.get('url') or '').startswith('https://'):
+        if r and r.get('kind') == 'release' and not c['variant'] and str(r.get('url') or '').startswith('https://'):
             c['source'] = {'kind': 'release', 'url': r['url'],
                            'what': 'release %s of %s (%s)' % (r.get('tag'), BUILDER, r.get('page') or r['url'])}
         else:
@@ -466,10 +532,12 @@ def update(incoming_dir, root=ROOT, dry_run=False, provenance=None):
     before = shipped(root)
     chosen = choose(cands, root)
     for c in cands:
-        if c['mode'] not in chosen or chosen[c['mode']] is not c:
-            old = before.get(c['mode'])
-            skipped.append('%s: %s' % (c['name'], 'not newer than the shipped %s' % (old[1].get('file') or old[1].get(
-                'version')) if old and not is_newer(c['key'], old[0]) else 'another image of its mode is taken'))
+        if chosen.get(c['kind']) is not c:
+            old = before.get(c['kind'])
+            if old and chosen.get(c['kind']) is None:
+                skipped.append('%s: not newer than the shipped %s' % (c['name'], old[1].get('file') or old[1].get('version')))
+            else:
+                skipped.append('%s: another image of its kind is taken' % c['name'])
     if chosen and not dry_run:
         apply_update(chosen, root)
     return chosen, skipped, before
@@ -518,21 +586,20 @@ def main(argv):
         r = plan(a.incoming, a.builder, root, a.force_build, a.built_marker)
         print(json.dumps(r, indent=1))
         gh_output(build_manifests=r['build_manifests'], need_build='true' if r['need_build'] else 'false',
-                  sdk=','.join(r['sdk']))
+                  standard_build='true' if r['standard_build'] else 'false', sdk=','.join(r['sdk']))
         return 0
     chosen, skipped, before = update(a.incoming, root, a.dry_run, {'builder_commit': a.builder_commit,
                                                                    'build_run': a.build_run, 'container': a.container})
     for s in skipped:
         print(s)
     if not chosen:
-        print('nothing newer than what is shipped')
+        print('nothing to take')
         gh_output(changed='false')
         return 0
     branch, title = branch_and_title(chosen)
-    for m in MODES:
-        if m in chosen:
-            c = chosen[m]
-            print('%s: %s (%d bytes, sha256 %s)%s' % (m, c['name'], c['size'], c['sha256'], ' [dry run]' if a.dry_run else ''))
+    for k in order(chosen):
+        c = chosen[k]
+        print('%s: %s (%d bytes, sha256 %s)%s' % (k, c['name'], c['size'], c['sha256'], ' [dry run]' if a.dry_run else ''))
     if a.body:
         Path(a.body).write_text(pr_body(chosen, before, skipped))
     print('branch %s\ntitle %s' % (branch, title))

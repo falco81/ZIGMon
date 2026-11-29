@@ -6,16 +6,21 @@ efr32/README.md "New radio images"), without the network:
     router; OpenThread version, commit and SDK of the RCP), versions compared as numbers;
   * the checks: a damaged CRC, a bootloader upgrade, an image below 0x08006000, the wrong application type, metadata
     that contradicts the file name, a tiny file - refused, and nothing changes;
-  * an update: newer images pinned into efr32/third_party_images.json and firmware.json's radio_third_party (exactly
-    what tools/esp32_fw_dist.py would copy; every other key of firmware.json and firmware.json.sig untouched),
-    deterministic (two copies byte-identical), a release pinned by its URL, a build stored in esp32/dist (the one it
-    replaces removed); the same versions again (or another build of them, or an older one): no change at all;
+  * an update: newer images stored in esp32/dist (the one replaced removed) and pinned into
+    efr32/third_party_images.json by their raw URL there, deterministic (two copies byte-identical), firmware.json and
+    firmware.json.sig untouched; tools/esp32_fw_dist.py's dist check takes them, and refuses one damaged, missing or
+    named by no pin; the same versions again (or another build of them, or an older one): no change at all;
+  * our variant (efr32/manifests/slzb06Mg26_zigbee_router_64children.yaml): its defines within the SDK's ranges, the
+    builder's router manifest otherwise; built when none is shipped or its manifest or SDK changed, never taken from a
+    release; pinned under 'variants' (never in radio_third_party); a changed manifest of the same version taken;
   * the plan: build only what no release makes newer and whose manifest names another SDK than shipped (forced, or
     a builder commit built already); the release lookup (drafts and prereleases skipped, the newest per mode, a wrong
     digest refused);
   * the CLI's outputs (changed, branch, title) and the PR body (versions, sizes, SHA-256, source, "merge, then make a
     release to sign", the hardware warning);
-  * the workflow: YAML parses, schedule + workflow_dispatch, permissions minimal (none at the top, contents/
+  * the workflow: YAML parses, schedule + workflow_dispatch + push (the working branch, efr32/manifests and the
+    workflow), the PR against the branch run from, firmware.json guarded, our manifests added to the build, permissions
+    minimal (none at the top, contents/
     pull-requests write only where the PR is opened), every action pinned by a commit SHA, concurrency, timeouts,
     nothing signed, no secret but the run's own token.
 
@@ -105,12 +110,23 @@ def put(d, files, release=None):
     return d
 
 
-def repo(name):
-    """A copy of the repository's files the helper touches."""
+def repo(name, manifests=False):
+    """A copy of the repository's files the helper touches, with nothing third-party shipped yet (and our variant
+    manifests when asked)."""
     root = W / name
     (root / 'efr32').mkdir(parents=True)
-    shutil.copy(str(HERE / 'efr32' / 'third_party_images.json'), str(root / 'efr32'))
+    m = json.loads((HERE / 'efr32' / 'third_party_images.json').read_text())
+    m['images'], m['variants'] = [], []
+    (root / 'efr32' / 'third_party_images.json').write_text(json.dumps(m, indent=2, ensure_ascii=False) + '\n')
     shutil.copytree(str(HERE / 'esp32' / 'dist'), str(root / 'esp32' / 'dist'))
+    for f in (root / 'esp32' / 'dist').glob('slzb06Mg26_*.gbl'):
+        f.unlink()
+    fw = root / 'esp32' / 'dist' / 'firmware.json'
+    j = json.loads(fw.read_text())
+    if j.pop('radio_third_party', None) is not None:
+        fw.write_text(json.dumps(j, indent=1) + '\n')
+    if manifests:
+        shutil.copytree(str(HERE / 'efr32' / 'manifests'), str(root / 'efr32' / 'manifests'))
     return root
 
 
@@ -170,9 +186,9 @@ for what, name, data, words in refusals:
     except ValueError as x:
         check(words in str(x), '%s: %s' % (what, x))
 
-# ---- an update from a release (pinned by URL), deterministic
+# ---- an update from a release: stored in esp32/dist, pinned, deterministic, firmware.json untouched
 r1, r2 = repo('a'), repo('b')
-orig_fw = json.loads((r1 / 'esp32' / 'dist' / 'firmware.json').read_text())
+fw_before = (r1 / 'esp32' / 'dist' / 'firmware.json').read_bytes()
 sig_before = (r1 / 'esp32' / 'dist' / 'firmware.json.sig').read_bytes()
 inc = put(W / 'in-rel', good, release='20251124')
 results = []
@@ -182,23 +198,21 @@ for root in (r1, r2):
 check(results[0] == results[1] and results[0][0] == sorted(R.MODES), 'the release update: %r' % (results,))
 check(snapshot(r1) == snapshot(r2), 'two updates of two copies differ')
 pins = json.loads((r1 / 'efr32' / 'third_party_images.json').read_text())
-fw = json.loads((r1 / 'esp32' / 'dist' / 'firmware.json').read_text())
-check([e['mode'] for e in pins['images']] == list(R.MODES), 'the pins: %r' % [e.get('mode') for e in pins['images']])
-check(fw.get('radio_third_party') == dist.third_party_images(r1 / 'efr32'), 'firmware.json radio_third_party is not the pins')
+check([e['mode'] for e in pins['images']] == list(R.MODES) and pins['variants'] == [],
+      'the pins: %r' % [e.get('mode') for e in pins['images']])
 check(all(dist.third_party_problem(e) is None for e in pins['images']), 'a pin esp32_fw_dist refuses')
+check([e['mode'] for e in dist.third_party_images(r1 / 'efr32')] == list(R.MODES), 'build-firmware.sh would not take the pins')
 e = next(x for x in pins['images'] if x['mode'] == 'thread_rcp')
-check(e['url'] == 'https://github.com/%s/releases/download/20251124/%s' % (R.BUILDER, RCP % ('2.5.3.0', '2024.6.3'))
+check(e['url'] == R.DIST_URL + RCP % ('2.5.3.0', '2024.6.3') and R.DIST_URL == dist.DIST_URL
       and e['version'] == '2.5.3.0' and e['sdk'] == '2024.6.3' and e['size'] == len(good[e['file']])
       and e['sha256'] == hashlib.sha256(good[e['file']]).hexdigest() and 'release 20251124' in e['origin'],
       'the RCP pin: %r' % e)
-check(not any((r1 / 'esp32' / 'dist' / n).exists() for n in good), 'a release image was stored in esp32/dist')
-rest = {k: v for k, v in fw.items() if k != 'radio_third_party'}
-check(rest == {k: v for k, v in orig_fw.items() if k != 'radio_third_party'} and list(rest) == [k for k in orig_fw if k != 'radio_third_party'],
-      'firmware.json changed beyond radio_third_party')
-check(list(fw).index('radio_third_party') < list(fw).index('source'), 'radio_third_party not before source')
+check(all((r1 / 'esp32' / 'dist' / n).read_bytes() == d for n, d in good.items()), 'the images are not in esp32/dist')
+check((r1 / 'esp32' / 'dist' / 'firmware.json').read_bytes() == fw_before, 'firmware.json touched')
 check((r1 / 'esp32' / 'dist' / 'firmware.json.sig').read_bytes() == sig_before, 'firmware.json.sig touched')
-for f in ((r1 / 'efr32' / 'third_party_images.json'), (r1 / 'esp32' / 'dist' / 'firmware.json')):
-    check(f.read_text().endswith('}\n'), '%s does not end with a newline' % f.name)
+check((r1 / 'efr32' / 'third_party_images.json').read_text().endswith('}\n'), 'the pins do not end with a newline')
+check(dist.third_party_dist_problems(r1 / 'esp32' / 'dist', r1 / 'efr32') == [],
+      'the dist check refuses the shipped images: %r' % dist.third_party_dist_problems(r1 / 'esp32' / 'dist', r1 / 'efr32'))
 
 # ---- the same versions again, another build of them, older ones: nothing changes
 snap = snapshot(r1)
@@ -217,7 +231,7 @@ check(not chosen and snapshot(r1) == snap, 'another commit of the same RCP taken
 chosen, skipped, _b = R.update(put(W / 'in-bad', {NCP % '8.0.4.0': make_gbl(1, crc_ok=False)}), r1)
 check(not chosen and snapshot(r1) == snap and skipped and 'refused' in skipped[0], 'a bad image: %r' % skipped)
 
-# ---- a newer NCP built here: stored in esp32/dist, pinned by its raw URL; then a newer one replaces it
+# ---- a newer NCP built here: stored in esp32/dist; then a newer one replaces it (the old file removed)
 built = {NCP % '8.0.4.0': make_gbl(1, meta={'fw_type': 'zigbee_ncp', 'ezsp_version': '8.0.4.0'}, seed=b'4'),
          NCP % '8.0.3.5': make_gbl(1, seed=b'35'),
          RTR % '8.0.3.0': make_gbl(1, seed=b'rr')}
@@ -228,15 +242,31 @@ check(sorted(chosen) == ['zigbee_ncp'] and chosen['zigbee_ncp']['version'] == '8
 check(e['url'] == R.DIST_URL + NCP % '8.0.4.0' and (r1 / 'esp32' / 'dist' / (NCP % '8.0.4.0')).read_bytes() == built[NCP % '8.0.4.0']
       and ('f' * 40) in e['origin'], 'the built NCP pin: %r' % e)
 check([x['mode'] for x in pins['images']] == list(R.MODES), 'the pin replaced in place: %r' % [x['mode'] for x in pins['images']])
-check(json.loads((r1 / 'esp32' / 'dist' / 'firmware.json').read_text())['radio_third_party'] == dist.third_party_images(r1 / 'efr32'),
-      'firmware.json after the build')
-check(R.ships_in_dist(r1), 'the shipped images are now in esp32/dist')
+check((r1 / 'esp32' / 'dist' / 'firmware.json').read_bytes() == fw_before, 'firmware.json touched by the build')
 newer = {NCP % '8.1.0.0': make_gbl(1, seed=b'81')}
 chosen, skipped, _b = R.update(put(W / 'in-81', newer, release='20260105'), r1)
 check(sorted(chosen) == ['zigbee_ncp'] and not (r1 / 'esp32' / 'dist' / (NCP % '8.0.4.0')).exists()
       and (r1 / 'esp32' / 'dist' / (NCP % '8.1.0.0')).is_file(), 'the 8.0.4.0 file not replaced by 8.1.0.0')
 e = next(x for x in json.loads((r1 / 'efr32' / 'third_party_images.json').read_text())['images'] if x['mode'] == 'zigbee_ncp')
-check(e['url'] == R.DIST_URL + NCP % '8.1.0.0', 'once the images live in esp32/dist, a release one goes there too: %r' % e['url'])
+check(e['url'] == R.DIST_URL + NCP % '8.1.0.0' and dist.third_party_dist_problems(r1 / 'esp32' / 'dist', r1 / 'efr32') == [],
+      'after the replacement: %r' % e['url'])
+
+# ---- the dist check: a shipped image not as pinned, one no pin names, one missing
+d1 = r1 / 'esp32' / 'dist'
+keep = (d1 / (NCP % '8.1.0.0')).read_bytes()
+(d1 / (NCP % '8.1.0.0')).write_bytes(keep[:-1] + bytes([keep[-1] ^ 1]))
+check(any(NCP % '8.1.0.0' in x and 'pinned' in x for x in dist.third_party_dist_problems(d1, r1 / 'efr32')),
+      'a damaged shipped image: %r' % dist.third_party_dist_problems(d1, r1 / 'efr32'))
+(d1 / (NCP % '8.1.0.0')).unlink()
+check(any('missing' in x for x in dist.third_party_dist_problems(d1, r1 / 'efr32')), 'a missing shipped image')
+(d1 / (NCP % '8.1.0.0')).write_bytes(keep)
+(d1 / (RTR % '7.4.0.0')).write_bytes(make_gbl(1))
+check(any('no pin names' in x and RTR % '7.4.0.0' in x for x in dist.third_party_dist_problems(d1, r1 / 'efr32')), 'a stray image')
+(d1 / (RTR % '7.4.0.0')).unlink()
+check(dist.third_party_dist_problems(d1, r1 / 'efr32') == [], 'the dist check after the repairs')
+dsrc = (HERE / 'tools' / 'esp32_fw_dist.py').read_text()
+check('third_party_dist_problems(dist, efr)' in dsrc and 'they are pinned, never stored here' not in dsrc,
+      'esp32_fw_dist.check() still refuses shipped third-party images')
 
 # ---- a dry run changes nothing
 snap = snapshot(r1)
@@ -277,6 +307,93 @@ check(pl['build_manifests'] == [], 'this builder commit built already: %r' % pl)
 (W / 'builder' / R.MANIFESTS['thread_rcp']).unlink()
 pl = R.plan(empty, W / 'builder', r4)
 check(R.MANIFESTS['thread_rcp'] not in pl['build_manifests'], 'a manifest the builder lacks is built: %r' % pl)
+
+# ---- our variant: efr32/manifests/slzb06Mg26_zigbee_router_64children.yaml
+VMAN = HERE / 'efr32' / 'manifests' / 'slzb06Mg26_zigbee_router_64children.yaml'
+VAR = 'slzb06Mg26_zigbee_router_64children_%s_115200.gbl'
+p = R.parse_name(VAR % '8.0.3.0')
+check(p and p['mode'] == 'zigbee_router' and p['variant'] == '64children' and p['kind'] == 'zigbee_router/64children'
+      and p['version'] == '8.0.3.0', 'the variant name: %r' % p)
+check(R.parse_name(RTR % '8.0.3.0')['variant'] == '' and R.parse_name('slzb06Mg26_zigbee_router_64_8.0.3.0_115200.gbl') is None,
+      'a variant needs a letter')
+check(R.parse_name('slzb06Mg26_openthread_rcp_ftd_2.5.3.0_GitHub-55af6ce2c_gsdk_2024.6.3_460800.gbl')['kind'] == 'thread_rcp/ftd',
+      'an RCP variant')
+if check(VMAN.is_file(), 'efr32/manifests/slzb06Mg26_zigbee_router_64children.yaml missing'):
+    import yaml
+    vm = yaml.safe_load(VMAN.read_text())
+    cd = vm.get('c_defines') or {}
+    # the ranges of Simplicity SDK's config/sl_zigbee_pro_stack_config.h (component zigbee_pro_stack)
+    check(cd.get('SL_ZIGBEE_MAX_END_DEVICE_CHILDREN') == 64 and cd.get('SL_ZIGBEE_NEIGHBOR_TABLE_SIZE') in (16, 26)
+          and 1 <= cd.get('SL_ZIGBEE_ADDRESS_TABLE_SIZE', 0) <= 256 and 15 <= cd.get('SL_ZIGBEE_BROADCAST_TABLE_SIZE', 0) <= 254
+          and 1 <= cd.get('SL_ZIGBEE_APS_UNICAST_MESSAGE_COUNT', 0) <= 255, 'the variant defines: %r' % cd)
+    check(vm.get('base_project') == 'src/zigbee_router' and vm.get('gbl', {}).get('fw_type') == 'zigbee_router'
+          and vm.get('filename') == '{manifest_name}_{ezsp_version}_{baudrate}' and R.manifest_sdk(VMAN) == '2024.6.3',
+          'the variant manifest: %r' % {k: vm.get(k) for k in ('base_project', 'gbl', 'filename', 'sdk')})
+    up = Path('/home/user/darkxst/silabs-firmware-builder/manifests/smlight/slzb06Mg26_zigbee_router.yaml')
+    if up.is_file():                                      # the builder's own router manifest, when a clone is here
+        um = yaml.safe_load(up.read_text())
+        ours = {k: v for k, v in vm.items() if k not in ('name', 'c_defines')}
+        check(ours == {k: v for k, v in um.items() if k not in ('name', 'c_defines')}
+              and {k: v for k, v in cd.items() if not k.startswith(('SL_ZIGBEE_MAX_END', 'SL_ZIGBEE_NEIGHBOR', 'SL_ZIGBEE_ADDRESS',
+                                                                    'SL_ZIGBEE_BROADCAST', 'SL_ZIGBEE_APS_UNICAST'))}
+              == um['c_defines'], 'the variant differs from the builder\'s router manifest beyond its name and five defines')
+rv = repo('v', manifests=True)
+vk = 'zigbee_router/64children'
+check(list(R.variant_manifests(rv)) == [vk], 'the variant manifests: %r' % R.variant_manifests(rv))
+for mode, rel in R.MANIFESTS.items():
+    (W / 'builder' / rel).write_text('name: x\nsdk: "simplicity_sdk:2024.6.3"\n')
+vpath = '%s/%s' % (R.MANIFEST_DIR, VMAN.name)
+pl = R.plan(empty, W / 'builder', rv, built_marker=True)
+check(pl['build_manifests'] == [vpath] and pl['why'][vk] == 'no build of it is shipped' and not pl['standard_build'],
+      'no variant shipped: it is built: %r' % pl)
+pl = R.plan(put(W / 'in-vrel', {VAR % '9.0.0.0': make_gbl(1, seed=b'vr')}, release='20260201'), W / 'builder', rv, built_marker=True)
+check(vpath in pl['build_manifests'], 'a release named like the variant spares its build: %r' % pl)
+vimg = {VAR % '8.0.3.0': make_gbl(1, meta={'fw_type': 'zigbee_router', 'ezsp_version': '8.0.3.0', 'sdk_version': '2024.6.3'}, seed=b'v1')}
+fwv = (rv / 'esp32' / 'dist' / 'firmware.json').read_bytes()
+chosen, skipped, _b = R.update(put(W / 'in-var', vimg), rv, provenance={'builder_commit': 'b' * 40})
+pins = json.loads((rv / 'efr32' / 'third_party_images.json').read_text())
+ve = pins['variants'][0] if pins['variants'] else {}
+check(list(chosen) == [vk] and pins['images'] == [] and len(pins['variants']) == 1, 'the variant update: %r %r' % (list(chosen), skipped))
+check(ve.get('mode') == 'zigbee_router' and ve.get('variant') == '64children' and ve.get('version') == '8.0.3.0'
+      and ve.get('product') == 'EmberZNet router (64children)' and ve.get('url') == R.DIST_URL + VAR % '8.0.3.0'
+      and ve.get('sdk') == '2024.6.3' and ve.get('manifest') == 'efr32/manifests/' + VMAN.name
+      and ve.get('manifest_sha256') == hashlib.sha256(VMAN.read_bytes()).hexdigest()
+      and dist.third_party_problem(ve) is None, 'the variant pin: %r' % ve)
+check((rv / 'esp32' / 'dist' / (VAR % '8.0.3.0')).read_bytes() == vimg[VAR % '8.0.3.0'], 'the variant is not in esp32/dist')
+check(dist.third_party_images(rv / 'efr32') == [], 'a variant went into radio_third_party')
+check((rv / 'esp32' / 'dist' / 'firmware.json').read_bytes() == fwv, 'firmware.json touched by the variant')
+check(dist.third_party_dist_problems(rv / 'esp32' / 'dist', rv / 'efr32') == [], 'the dist check refuses the variant')
+pl = R.plan(empty, W / 'builder', rv, built_marker=True)
+check(pl['build_manifests'] == [] and 'already' in pl['why'][vk], 'the variant built from this manifest is built again: %r' % pl)
+pl = R.plan(empty, W / 'builder', rv, force=True)
+check(vpath in pl['build_manifests'] and pl['standard_build'], 'forced: %r' % pl)
+snap = snapshot(rv)
+chosen, skipped, _b = R.update(put(W / 'in-var2', {VAR % '8.0.3.0': make_gbl(1, seed=b'v2')}), rv)
+check(not chosen and snapshot(rv) == snap, 'the same variant version, same manifest: taken: %r' % skipped)
+vman_rv = rv / 'efr32' / 'manifests' / VMAN.name
+vman_rv.write_text(vman_rv.read_text().replace('SL_ZIGBEE_APS_UNICAST_MESSAGE_COUNT: 32', 'SL_ZIGBEE_APS_UNICAST_MESSAGE_COUNT: 40'))
+pl = R.plan(empty, W / 'builder', rv, built_marker=True)
+check(pl['build_manifests'] == [vpath] and pl['why'][vk] == 'its manifest changed', 'a changed manifest is not built: %r' % pl)
+chosen, skipped, _b = R.update(put(W / 'in-var3', {VAR % '8.0.3.0': make_gbl(1, seed=b'v3')}), rv)
+pins = json.loads((rv / 'efr32' / 'third_party_images.json').read_text())
+check(list(chosen) == [vk] and len(pins['variants']) == 1
+      and pins['variants'][0]['manifest_sha256'] == hashlib.sha256(vman_rv.read_bytes()).hexdigest(),
+      'a changed manifest of the same version not taken: %r' % skipped)
+b1, t1 = R.branch_and_title(chosen)
+check(b1.startswith('radio-images/router-64children-8.0.3.0-') and t1 == 'EFR32MG26 radio images: router 64children 8.0.3.0',
+      'the variant branch and title: %s / %s' % (b1, t1))
+for mode, rel in R.MANIFESTS.items():
+    (W / 'builder' / rel).write_text('name: x\nsdk: "simplicity_sdk:2024.6.3"\n')
+vman_rv.write_text(vman_rv.read_text().replace('simplicity_sdk:2024.6.3', 'simplicity_sdk:2025.6.2'))
+pins['variants'][0]['manifest_sha256'] = hashlib.sha256(vman_rv.read_bytes()).hexdigest()
+(rv / 'efr32' / 'third_party_images.json').write_text(json.dumps(pins, indent=2) + '\n')
+pl = R.plan(empty, W / 'builder', rv, built_marker=True)
+check(pl['build_manifests'] == [vpath] and 'SDK 2025.6.2' in pl['why'][vk], 'a new SDK of the variant is not built: %r' % pl)
+chosen, skipped, _b = R.update(put(W / 'in-var4', {'slzb06Mg26_zigbee_router_other_8.0.3.0_115200.gbl': make_gbl(1)}), rv)
+check(not chosen and 'no manifest' in ' '.join(skipped), 'a variant without its manifest: %r' % skipped)
+for mode, rel in R.MANIFESTS.items():                    # the builder as the CLI checks below expect it
+    (W / 'builder' / rel).write_text('name: x\nsdk: "simplicity_sdk:2025.6.2"\n')
+(W / 'builder' / R.MANIFESTS['thread_rcp']).unlink()
 
 # ---- the release lookup
 asset = lambda n, d, digest=None: {'name': n, 'size': len(d), 'browser_download_url': 'https://github.com/x/releases/download/t/' + n,
@@ -356,7 +473,11 @@ except ImportError:
     check(False, 'python yaml is not installed')
 if wf:
     on = wf.get('on', wf.get(True))
-    check(isinstance(on, dict) and set(on) == {'schedule', 'workflow_dispatch'}, 'triggers: %r' % on)
+    check(isinstance(on, dict) and set(on) == {'schedule', 'workflow_dispatch', 'push'}, 'triggers: %r' % on)
+    push = (on or {}).get('push') or {}
+    check(push.get('branches') == ['claude/adoring-bell-mrcunj']
+          and sorted(push.get('paths') or []) == ['.github/workflows/radio-images.yml', 'efr32/manifests/**'],
+          'the push trigger: %r' % push)
     crons = [s.get('cron') for s in on.get('schedule') or []]
     check(len(crons) == 1 and re.match(r'^\d+ \d+ \* \* [0-6]$', crons[0] or ''), 'once a week: %r' % crons)
     check(wf.get('permissions') == {}, 'top-level permissions: %r' % wf.get('permissions'))
@@ -374,7 +495,18 @@ if wf:
     check(len(writers) == 1 and wf['jobs'][writers[0]]['permissions'] == {'contents': 'write', 'pull-requests': 'write'},
           'write permissions: %r' % writers)
     text = WF.read_text()
-    check('secrets.' not in text and 'openssl' not in text and 'make-release' not in text, 'the workflow signs or uses a secret')
+    runs = '\n'.join(st.get('run', '') for job in wf['jobs'].values() for st in job.get('steps') or [])
+    check('secrets.' not in text and 'openssl' not in runs and 'make-release' not in runs and 'build-firmware' not in runs,
+          'the workflow signs or uses a secret')
+    pr = wf['jobs']['pull-request']
+    env = {k: v for st in pr['steps'] for k, v in (st.get('env') or {}).items()}
+    check(env.get('BASE') == '${{ github.ref_name }}', 'the PR does not target the branch the run was started from: %r' % env.get('BASE'))
+    check("git diff --quiet -- esp32/dist/firmware.json esp32/dist/firmware.json.sig" in runs
+          and 'git add -A efr32/third_party_images.json esp32/dist' in runs, 'no guard on firmware.json')
+    b = wf['jobs']['build']
+    check(any('.zigmon/efr32/manifests/*.yaml manifests/smlight/' in st.get('run', '') for st in b['steps'])
+          and any((st.get('with') or {}).get('sparse-checkout') == 'efr32/manifests' for st in b['steps']),
+          'the build does not add our manifests')
     check('tools/radio-images-update.py' in text and 'gh pr list' in text and '--state all' in text, 'no duplicate check')
     check('ghcr.io' in text and "hashFiles('.builder/Dockerfile')" in text and 'cut -c-16' in text,
           'the container tag not as the builder computes it')

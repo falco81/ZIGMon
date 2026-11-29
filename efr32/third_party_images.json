@@ -1,7 +1,8 @@
 {
   "schema": 1,
-  "about": "Third-party EFR32 images for the gateway's radio modes (esp32/PROTOCOL.md 14.8, efr32/README.md 'Radio modes'). Not built here and never committed: each is pinned by its URL, size and SHA-256 and fetched on demand; tools/esp32_fw_dist.py copies 'images' into the signed firmware.json as 'radio_third_party'. Add one with tools/pin-radio-image.py <mode> <url> <file.gbl> on a machine that can download it.",
+  "about": "Third-party EFR32 images for the gateway's radio modes (esp32/PROTOCOL.md 14.8, efr32/README.md 'Radio modes' and 'New radio images'). Each is pinned by its URL, size and SHA-256; tools/esp32_fw_dist.py copies 'images' (one per mode) into the signed firmware.json as 'radio_third_party'. 'variants' are ZIGMon's own builds from efr32/manifests (not in firmware.json: a gateway takes one pin per mode), shipped for the radio page's upload. A pinned file in esp32/dist must be exactly as pinned. The weekly workflow (.github/workflows/radio-images.yml, tools/radio-images-update.py) adds newer ones by pull request; by hand: tools/pin-radio-image.py <mode> <url> <file.gbl>.",
   "images": [],
+  "variants": [],
   "candidates": [
     {
       "mode": "zigbee_ncp",

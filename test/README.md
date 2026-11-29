@@ -395,7 +395,10 @@ slowest actions of the hour with their stages, the slower settings named.
 EFR32MG26 radio images (`tools/radio-images-update.py`,
 `.github/workflows/radio-images.yml`) without the network: the builder's file
 names and versions, the GBL checks (a bad image refused, nothing changed), an
-update pinned deterministically into `efr32/third_party_images.json` and
-`firmware.json`'s `radio_third_party` (the signature untouched), no change for
-the same versions, the build plan, the release lookup, the PR body, and the
-workflow's triggers, permissions and pinned actions.
+update stored in `esp32/dist/` and pinned deterministically into
+`efr32/third_party_images.json` (`firmware.json` and its signature untouched),
+the dist check of shipped images, no change for the same versions, ZIGMon's
+variant (`efr32/manifests/`, its defines and ranges, built and taken when its
+manifest or SDK changed), the build plan, the release lookup, the PR body, and
+the workflow's triggers (weekly, by hand, a push to the working branch),
+permissions and pinned actions.
