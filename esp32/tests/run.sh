@@ -189,6 +189,13 @@ PY
 EFR_GH_DIR="$out/radio_gh" "$out/efr32"
 make -s -C "$here/../../efr32" test B="$out/efr32fw" HOSTCC="${CC:-gcc}"
 python3 "$here/../../test/mockefr32.py" --selftest "$out/efr32"
+# (radio modes, PROTOCOL.md 14.8) the modes, the detection of a coordinator / RCP / router, the TCP bridge's pump
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DESP_TESTS_DIR="\"$here\"" \
+  "$here/test_efr32modes.cpp" "$sketch/efr_modes.cpp" "$sketch/efr_bridge.cpp" "$sketch/efr_boot.cpp" "$sketch/efr_update.cpp" \
+  "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" "$sketch/core_ed25519.cpp" "$sketch/core_board.cpp" "$sketch/core_util.cpp" \
+  "$sketch/led_logic.cpp" -o "$out/efr32modes"
+"$out/efr32modes"
+python3 "$here/../../test/mockefr32.py" --modes-selftest "$out/efr32modes"
 # (1.1.1) what a BLE device is: names, makers, iBeacon/Eddystone/Apple/Microsoft/Google/... kinds
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \

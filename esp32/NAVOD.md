@@ -1645,3 +1645,56 @@ Stavová karta ukazuje nastavení rádia (*RAIL up*, RF cestu, stav, krok, kter�
 volání RAIL a jeho stav rozepsaný, např. *RAIL_StartRx invalid parameter (0x21)*),
 *Received* (pakety, chyby CRC, odfiltrované, opakování, předané dál, události rádia) a čítače spojení, kde jsou
 dotazy během startu EFR32 počítány zvlášť. Nastavení *RF path* volí druhý 2,4GHz port EFR32.
+
+### 17.2 Režimy rádia: koordinátor Zigbee, router Zigbee, Thread RCP
+
+Na stránce *EFR32 radio* je karta **Radio mode** (režim rádia). Kromě ZIGMon radio může EFR32 běžet jako:
+
+- **Koordinátor Zigbee (EmberZNet NCP)** pro Zigbee2MQTT nebo ZHA. Brána přemostí UART koordinátoru (115200 Bd,
+  softwarové řízení toku) na **TCP port 6638**, stejně jako SLZB OS. V Zigbee2MQTT:
+
+  ```yaml
+  serial:
+    port: tcp://<adresa brány>:6638
+    adapter: ember
+  ```
+  (ZHA: rádio „EZSP“, cesta `socket://<adresa>:6638`.)
+- **Router Zigbee (EmberZNet)**: stick se sám připojí do vaší sítě Zigbee a rozšíří ji; nic se nepřemosťuje. Router po
+  UARTu sám nic neříká, proto stránka ukazuje *assumed* (předpokládá se, že běží), pokud neodpoví jeho konzole.
+- **Thread RCP (OpenThread)** pro border router OpenThread na jiném počítači, přemostěný na **TCP 6639** (460800 Bd). Na
+  počítači: `socat -d pty,raw,echo=0,link=/tmp/ttyEFR32 tcp:<brána>:6639` a pak `otbr-agent -I wpan0 -B eth0
+  'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=460800'` (karta ukáže tyto řádky se správnou adresou).
+
+V těchto režimech jsou BLE příjem a vysílání EFR32, 2,4GHz ovladače i spektrum **vypnuté** (patří ZIGMon radio); BLE
+senzory a přítomnost převezme vlastní BLE sken ESP32.
+
+**Most je ve výchozím stavu zavřený.** Nikdo se nepřipojí, dokud do nastavení *Bridge: allowed clients* (nastavení modulu
+nebo Konfigurace v ZIGMonu) nezadáte adresu klienta (adresy nebo sítě: `192.168.1.20, 10.0.0.0/24`). *Bridge: only over
+Ethernet* odmítne spojení přicházející přes Wi-Fi. Vždy jen jeden klient: znovu připojený Zigbee2MQTT hned převezme své
+staré spojení. Karta ukazuje klienta, přenesené bajty oběma směry, zahozené bajty, odmítnutí a XON/XOFF; **Reset radio**
+krátce stáhne linku RESET EFR32 (GPIO 21), klient zůstane připojený.
+
+**Přepnutí** (*Switch…* u režimu, napište REPLACE) nahraje obraz režimu přes bootloader Gecko. Koordinátor pak musí do 6 s
+odpovědět jako NCP (ASH), RCP jako RCP (Spinel), jinak se vrátí ZIGMon radio. Přepnutí z koordinátoru **zastaví vaši síť
+Zigbee** (její klíče jsou ve flash NCP: nejdřív zálohujte koordinátor v Zigbee2MQTT a při návratu použijte obraz stejné
+řady). Obrazy:
+
+- **ZIGMon radio**: je vestavěný.
+- **EmberZNet NCP / router, OpenThread RCP**: stacky Silicon Labs, které **ZIGMon nesestavuje** a v tomto repozitáři nejsou.
+  Vydání může pro každý režim „připíchnout“ obraz v podepsaném `firmware.json` (URL, velikost, SHA-256; efr32/README.md);
+  se zapnutými *Updates from GitHub* si ho brána stáhne a nainstaluje jen tehdy, je-li to přesně ten soubor. Bez takového
+  záznamu (zatím žádný není, viz efr32/README.md) **nahrajte .gbl sami**: firmware koordinátoru od SMLIGHT pro SLZB-06Mg26
+  (smlight.tech) nebo komunitní build darkxst/silabs-firmware-builder pro `slzb06Mg26` (Zigbee NCP: 115200 se softwarovým
+  řízením toku; router: 115200; OpenThread RCP: 460800). Kontroluje se druh obrazu (aplikace Zigbee pro režimy Zigbee,
+  Thread pro RCP).
+- *Already installed* bráně jen řekne režim (nic se nezapisuje), např. po nahrání nástroji SMLIGHT.
+
+CLI: `efr32radio mode`, `efr32radio mode zigmon REPLACE`, `efr32radio mode zigbee_ncp REPLACE` (připíchnutý obraz),
+`efr32radio reset`. Podrobnosti a API pro ZIGMon jsou v PROTOCOL.md 14.8.
+
+V ZIGMonu (Nastavení → Zařízení → Brány ESP32) karta brány ukazuje režim rádia, u koordinátoru a RCP adresu mostu
+s tlačítkem pro kopírování, nastavení pro Zigbee2MQTT, klienta a čítače; režim přepne správce z karty nebo z Konfigurace
+(EFR32 radio) po napsání REPLACE. *Allow ZIGMon's host* přidá do povolených klientů adresu, ze které ZIGMon bránu vidí.
+
+**Co je potřeba ověřit na desce:** obrazy NCP/RCP/routeru na tomto sticku, Zigbee2MQTT přes most pod zátěží (nativní testy
+protlačí pumpou 300 KB se zasekávajícím se klientem bez ztráty; skutečný UART a lwIP se tu netestují) a výzvu konzole routeru.
