@@ -38,8 +38,11 @@ const selectName = (n) => {
 };
 
 // A card's key holds the minute ("3 min ago" moves): mark only once a poll has run in this minute, so the cards
-// marked are the minute's own (a check that crosses into the next minute is skipped: sameMinute).
-async function freshMinute(p, poll) {
+// marked are the minute's own (a check that crosses into the next minute is skipped: sameMinute). Right after a
+// selection (busy): the page skipped its polls while it was there, so one poll interval first - a minute that
+// turned under the selection is drawn by the next poll, not after the mark.
+async function freshMinute(p, poll, busy) {
+  if (busy) await p.waitForTimeout(poll + 600);
   const s = await p.evaluate(() => { const d = new Date(); return d.getSeconds() + d.getMilliseconds() / 1000; });
   const need = poll / 1000 + 1.5;
   if (s < need) await p.waitForTimeout(Math.round((need - s) * 1000) + 200);
@@ -113,7 +116,7 @@ const PAGES = [
       await p.evaluate(() => window.getSelection().removeAllRanges());
       // ---- a change of state draws that card again, and only that one ----
       if (pg.change) {
-        await freshMinute(p, pg.poll);
+        await freshMinute(p, pg.poll, true);   // (after the selection above)
         await p.evaluate(mark, pg.title);
         const idx = pg.change === 'rule' ? 0 : after.subs.findIndex((t) => t.includes(pg.change));
         const toggleOf = (i) => {
