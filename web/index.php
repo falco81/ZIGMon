@@ -42477,7 +42477,7 @@ function espLightBox(e) {
     ci.setAttribute('aria-label', 'Colour of ' + e.name);
     ci.onchange = function () { espClimateSend(e, 'set:color=' + ci.value, ci, e.name + ': colour ' + ci.value); };
     cr.appendChild(ci);
-    cr.appendChild(el('span', 'esp-light-v small', v.mode === 'color' ? 'colour' : 'white light'));
+    cr.appendChild(el('span', 'esp-light-v small', v.mode === 'color' ? 'in use' : 'white now'));
     w.appendChild(cr);
   }
   var keys = el('div', 'esp-light-keys');
@@ -42586,6 +42586,7 @@ function espEntityCard(d, st, e, g) {
   var artCls = e.type === 'lock' && !e.gone ? (e.value === 'locked' ? 'ok' : e.value === 'unlocked' ? 'warn' : '')
     : cmode && !e.gone ? (cmode === 'off' ? '' : /heat/.test(cmode) ? 'heat' : 'cool') : '';
   if (cmode && cmode !== 'off' && ESP_MODE_IC[cmode]) icon = ESP_MODE_IC[cmode];
+  if (e.type === 'light' && !e.gone && e.value === 'on') artCls = 'warn';    // (5.61) a lamp that is on
   var art = el('span', 'esp-dev-art ' + artCls);
   art.innerHTML = espSvg(icon, 22);
   head.appendChild(art);
@@ -42609,6 +42610,8 @@ function espEntityCard(d, st, e, g) {
       && !(a.key === 'rssi' && (e.attrs || []).length > 2) && a.key !== 'last_seen';
   });
   if (e.type === 'climate' && bigKey === 'current' && isNum((e.values || {}).target)) others = [{key: 'target', label: 'target', unit: '\u00b0C'}];
+  // (5.61) a lamp: its brightness is the big reading, its colour temperature in K beside it (the controls below have the rest)
+  if (e.type === 'light') others = isNum((e.values || {}).kelvin) && (e.values || {}).mode !== 'color' ? [{key: 'kelvin', label: 'colour temp.', unit: 'K'}] : [];
   others.slice(0, e.type === 'lock' ? 1 : 2).forEach(function (a) {
     var av = (e.values || {})[a.key];
     if (av === undefined || av === null) return;

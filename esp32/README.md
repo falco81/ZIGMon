@@ -11,7 +11,9 @@ or off, and four new modules, all off until you switch them on: **BLE sensors** 
 plant sensors read passively) and **BLE presence** (who is home, by tags and iBeacons, section
 8d); **Infrared** (AC units as thermostats, learned remote buttons) and **433 MHz** (remote
 sockets, doorbells, PIR and door sensors; a CC1101 or a plain OOK pair, section 8e). Yeelock
-commands react much sooner (section 11).
+commands react much sooner (section 11). Firmware **1.2.0**: **Light remotes** - lamps of 2.4 GHz remotes, cloned (the original remote
+keeps working and updates the state) or paired with an ID of the gateway's own; BLE lamps with the
+ESP32 alone, Mi-Light and other 2.4 GHz remotes with an nRF24L01+ (section 8f).
 
 - **Secure:** HTTPS only, with a certificate the ESP makes for itself (ZIGMon pins its
   fingerprint); every ZIGMon request and every answer is signed (HMAC-SHA256, replay-proof);
@@ -68,6 +70,7 @@ is a BLE device and NimBLE is a BLE-only stack. The firmware uses the PSRAM for 
    | **IRremoteESP8266** by David Conran, Sebastien Warin, Mark Szabo, Ken Shirriff | **2.9.0** (not 2.8.6, **see the note**) | (1.1.0) the `ir` module: IRsend, IRrecv, IRac |
    | **rc-switch** by sui77 | **2.6.4** | (1.1.0) the `rf433` module: 433 MHz fixed codes |
    | **SmartRC-CC1101-Driver-Lib** by LSatan | **2.5.7** (any 2.5.x) | (1.1.0) the `rf433` module's CC1101 |
+   | **RF24** by TMRh20 | **1.4.11** (any 1.4.x) | (1.2.0) the `lightremote` module's nRF24L01+ (optional: `GW_WITH_RF24 0` builds without it; BLE lamps need nothing) |
 
    **IRremoteESP8266 and core 3.x.** The library supports the ESP32-S3 (IRsend bit-bangs the
    carrier, IRrecv uses a GPIO interrupt and a hardware timer). **2.8.6 does not build on core
@@ -644,6 +647,120 @@ replayed and are not decoded). Keep a code as:
 Every new code received is also an `rf_received` event (PROTOCOL.md 11.5). Codes can be typed
 in too, in the CLI: `rf433 add lamp | Lamp | switch | 1:24:5393:350 | 1:24:5396:350`.
 
+## 8f. Light remotes (1.2.0)
+
+The module **`lightremote`** ("Light remotes") drives lamps that come with a small 2.4 GHz wireless
+remote - the common Chinese ceiling lights, Mi-Light / MiBoxer bulbs and strips, lamps of the
+"LampSmart Pro", "FanLamp Pro" and "ZhiJia" apps - so that **the original remote keeps working**:
+
+- **Clone** the remote: the gateway uses the remote's own ID, the lamp takes both, and every key of
+  the original remote the gateway hears **updates the state** in ZIGMon (an `lr_received` event too).
+- Or **pair an ID of its own**: the gateway becomes one more remote of the lamp (power the lamp off
+  and on, press *Pair* within 3 s).
+- Or, for a remote of an unknown protocol, **learn its keys raw** and replay them.
+
+It is **off by default**, like the other modules. Each zone of a remote is a `light` entity in
+ZIGMon: on/off, brightness, colour temperature, colour, night/white - as the remote's family can.
+
+### Which lamps need what
+
+| Lamps | Needs | How |
+|---|---|---|
+| LampSmart Pro / FanLamp Pro / ZhiJia style lamps and their remotes (BLE advertisements) | **the ESP32 alone** (its own BLE radio) | *Add a light → BLE lamp*, pair directly; or Detect and clone the BLE remote |
+| Mi-Light / MiBoxer remotes (FUT092, FUT096, FUT089, FUT091, FUT007, RGBW, RGB) | an **nRF24L01+** | Detect and clone by protocol, or an ID of its own |
+| Other proprietary 2.4 GHz remotes (PL1167, XN297, nRF24 / Enhanced ShockBurst style chips) | an **nRF24L01+** | Sniff, then learn and replay the keys raw |
+
+Not sure which yours is? Switch BLE on (and the nRF24 if you have one), press **Detect** on the
+module's page and press the remote's keys: what the gateway hears tells you.
+
+The nRF24L01+ is **optional**: without one the module enables and works with BLE alone, and Detect
+skips that radio. `GW_WITH_RF24 0` (gw_config.h) builds without the RF24 library; `GW_WITH_LIGHTREMOTE 0`
+leaves the module out.
+
+### Wiring the nRF24L01+ to an ESP32-S3-DevKitC-1
+
+The common small black module (PCB antenna, a 2×4 header, a 16 MHz crystal; often a clone such as
+the Si24R1 - the gateway accepts those and says "nRF24L01+ (or compatible)"). The header seen from
+the top with the antenna pointing up:
+
+```
+         antenna
+   ┌───────────────┐
+   │  1 GND  2 VCC │
+   │  3 CE   4 CSN │
+   │  5 SCK  6 MOSI│
+   │  7 MISO 8 IRQ │
+   └───────────────┘
+```
+
+| Module pin | ESP32-S3 | Note |
+|---|---|---|
+| 1 GND | GND | |
+| 2 VCC | **3V3** (never 5 V) | a **10 µF** capacitor (or 10-47 µF) between VCC and GND **right at the module** |
+| 3 CE | **GPIO 16** | its own |
+| 4 CSN | **GPIO 17** | its own (not GPIO 10: that is the CC1101's CSN) |
+| 5 SCK | **GPIO 12** | may be shared with the 433 MHz CC1101 |
+| 6 MOSI | **GPIO 11** | shared likewise |
+| 7 MISO | **GPIO 13** | shared likewise |
+| 8 IRQ | not connected | optional; any free GPIO if you want it |
+
+These are the module's defaults. The SPI lines (12/13/11) may be the same wires as a CC1101 of the
+`rf433` module: each radio has its own CSN, and the pin registry accepts the shared lines (and
+refuses a pin taken for anything else). **Test radio** on the settings card reads the chip back:
+"nRF24L01+ (or compatible) found on SCK12/MISO13/MOSI11 CE16 CSN17" - or, when nothing answers,
+what to check: CSN and CE swapped, 3.3 V, the capacitor, MISO/MOSI crossed.
+
+- **3.3 V only**: its pins are not 5 V tolerant.
+- **The capacitor** matters: the radio draws short peaks the DevKit's 3.3 V regulator does not
+  follow; without it the module answers SPI but drops packets. Clones need it even more.
+- **Transmit power**: *High* by default, not *Max* - a plain module on a weak 3.3 V browns out at
+  Max. A **PA+LNA** module (with the external antenna) reaches much further but wants its own
+  3.3 V regulator (an AMS1117-3.3 from 5 V with 10 µF on both sides) and a capacitor.
+- **Range**: the PCB-antenna module covers a room or two; the PA+LNA one a flat.
+
+### Detect, clone, pair
+
+On the module's page:
+
+1. **Detect** (3 minutes): press the keys of your remote, a few times each. Each remote heard is a
+   row: its protocol (Mi-Light RGB+CCT, CCT, a BLE lamp variant...), its ID, the keys and zones
+   heard. **Clone this remote** makes it a remote of the gateway with that ID: its zones become
+   lights; the original keeps working and what it sends updates them.
+2. **Add a light** (own ID): choose the protocol (a BLE lamp works with the ESP32 alone); the
+   gateway makes an ID and shows the pairing: switch the lamp off at the wall, wait 5 s, switch it on,
+   and press **Pair now** within 3 s. The lamp blinks when it takes the ID. A BLE lamp's family is
+   not always known: **Try the next variant** sends the pairing of the next one (the gateway knows six:
+   LampSmart Pro v1/v3, FanLamp Pro v2/v3, ZhiJia v1/v2). **Unpair** the same way.
+3. **Sniff unknown** (nRF24): the nRF24 listens on every channel at 1, 2 and 250 kbps with the
+   "promiscuous" trick; what it hears is grouped by channel, rate and address, recognised where it can
+   be (a PL1167 sync word, an XN297 preamble, a valid Enhanced ShockBurst CRC), with the last payloads
+   (the bytes that changed from one press to the next in bold). **Listen here** tunes to one of
+   them; the keys caught can be **Saved as keys**: give each a name, its remote, its zone and what it
+   does (on, off, brighter, dimmer, warmer, cooler, night, full, half...). Keys with on/off make a light;
+   the others are buttons. A byte that counts up per press is found by itself (press the same key
+   three times) and advanced on replay.
+
+### What to expect
+
+- **The state is assumed.** These lamps never say what they do: the state is what the gateway sent
+  and what it heard the lamp's own remote send. Brighter/dimmer keys move the assumed value in steps.
+  A lamp switched at the wall, or a key pressed out of the gateway's reach, is not seen.
+- A light of a CCT remote has no brightness "by value": a value becomes steps from the assumed one
+  (all the way down first when nothing is known).
+- **What is verified**: the Mi-Light, PL1167, BLE-lamp and sniffer formats are implemented from the
+  community's public descriptions and checked by unit tests (`esp32/tests/test_lightremote.cpp`), not
+  against real lamps. A cloned Mi-Light remote keeps the last packet heard as a template, so a byte
+  the description gets wrong comes from the real remote. If a lamp does not answer, learn its keys
+  raw: that needs no knowledge of the format.
+- Rolling-code remotes whose counter is protected by a checksum or encryption cannot be replayed.
+
+**Settings** (also ZIGMon's Configure and the CLI): enabled, nRF24 on/off, BLE on/off, the pins,
+transmit power, repeats per command, report heard keys, the remotes (`objects`: name, protocol,
+remote ID - read-only once cloned -, BLE variant, zones and their names, an "all zones" light,
+repeats) and the learned keys (`objects`: name, remote, zone, what it does, counter byte).
+CLI: `lightremote info|on|off`, `lightremote detect|sniff [stop]`, `lightremote pair <entity> [unpair]`,
+`lightremote do <entity> <action> [attr value]`.
+
 ## 9. The serial CLI
 
 115200 baud, one command per line; Backspace works, quotes `"..."` / `'...'` and `\` escapes
@@ -948,7 +1065,7 @@ cache outside the repository (`$XDG_CACHE_HOME/zigmon-fw`, else `~/.cache/zigmon
 | `firmware.json.sig` | its Ed25519 signature by the release key, made by `tools/make-release.sh` |
 
 Pinned: **arduino-cli 1.6.0**, **esp32 core 3.3.13**, NimBLE-Arduino **2.6.0**, ArduinoJson
-**7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**.
+**7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**, RF24 **1.4.11**.
 Board: `esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default`
 (ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *16M Flash (3MB APP/9.9MB FATFS)*, OPI PSRAM, USB CDC On
 Boot disabled, the rest default). `firmware.json` lists builds, so more chips can be added to

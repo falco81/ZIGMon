@@ -11625,7 +11625,7 @@ class EspGateways(object):
         prop('module', next((m.get('name') for m in mods if m.get('id') == module), None) or module,
              doc='the module of the gateway it belongs to')
         prop('type', (ent or (row.get('gone') or {}).get(got[1]) or {}).get('type'),
-             doc='lock, switch, sensor, binary_sensor, button, cover, number, select, text or climate')
+             doc='lock, switch, sensor, binary_sensor, button, cover, number, select, text, climate or light')
         last = st.get('last') or {}
         on = bool(self._esp_rt_of(row['id']).get('online')) and row.get('enabled', True) is not False
         rows = (('state', st.get('value'), None, 'what it is now'),
@@ -11655,7 +11655,8 @@ class EspGateways(object):
                 proc(a, '%s.set(VALUE)' % name, doc, direct=True, takes='value')
                 # (5.60) each attr it takes on its own: AC.set_mode(cool), AC.set_target(22)
                 for at in (ent or {}).get('attrs') or []:
-                    if at['type'] not in ('number', 'enum', 'bool', 'color') or ('set_' + at['key']) in have:
+                    if at['type'] not in ('number', 'enum', 'bool', 'color') or ('set_' + at['key']) in have \
+                            or (at['key'] == 'assumed' and (ent or {}).get('type') == 'light'):
                         continue
                     words = ', '.join(at.get('options') or []) if at.get('options') else \
                         ('%s to %s%s' % (at.get('min'), at.get('max'), (' ' + at['unit']) if at.get('unit') else '')
@@ -12088,7 +12089,13 @@ class EspGateways(object):
                         after = None
                         continue
                 seq = ev.get('seq')
+                again = False
                 for one in (ev.get('events') or [])[:200]:
+                    # (5.61) an entity that came or went (a remote cloned or a key learned on the gateway's own
+                    # page): described again once the events are read
+                    if isinstance(one, dict) and one.get('what') in ('added', 'removed') and isinstance(one.get('entity'), str):
+                        known = any(e['id'] == one['entity'] for e in self.esp_used(row))
+                        again = again or (one['what'] == 'added') != known
                     if isinstance(one, dict) and one.get('what') == 'fw_request':
                         # (5.59.6) Install pressed on its own page
                         self._esp_fw_request_event(row, one)
@@ -12102,6 +12109,11 @@ class EspGateways(object):
                         self._esp_apply(row, one['entity'], one.get('state'), one.get('what'))
                 if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0:
                     after = None if seq < after else seq
+                if again:
+                    try:
+                        self.esp_detect(gwid, quiet=True)
+                    except (EspError, ValueError) as e:
+                        log('ESP32 gateway %s: describing it again: %s' % (row.get('name'), getattr(e, 'words', None) or e), 'debug')
             except EspError as e:
                 if not self._esp_current(gwid, gen):
                     return
@@ -13331,7 +13343,9 @@ class EspGateways(object):
                     % pending['revert_in'] if pending else '', ' - it restarts for it' if reboot else ''), 'info',
                     self.esp_device_id(gwid))
         log('ESP32 gateway %s: settings %s changed (%s)%s' % (name, sid, ', '.join(sorted(clean)), ' - restarting' if reboot else ''))
-        if switched and not reboot:
+        if (switched or mod is not None) and not reboot:
+            # (5.61) a module's own settings changed too (the Light remotes' remotes, its radios): what it
+            # carries may have changed - described again
             try:
                 self.esp_detect(gwid, quiet=True, by=by)
             except (EspError, ValueError) as e:
@@ -13642,6 +13656,8 @@ class EspGateways(object):
                                           'min': a.get('min'), 'max': a.get('max'), 'step': a.get('step') or 1})
                         elif a['key'] == 'mode' and a.get('options') and settable:
                             attrs.append({'key': 'mode', 'label': a['label'], 'type': 'enum', 'values': list(a['options'])})
+                        elif a['key'] == 'color' and a['type'] == 'color' and settable:
+                            attrs.append({'key': 'color', 'label': a['label'], 'type': 'text'})   # #rrggbb
                     if not settable:
                         attrs = [dict(a, readonly=True) for a in attrs]
                     num_attrs = []

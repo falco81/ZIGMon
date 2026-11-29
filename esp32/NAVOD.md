@@ -11,7 +11,9 @@ vypnuté, dokud je nezapnete: **BLE senzory** (teploměry a senzory květin čte
 přítomnost** (kdo je doma podle štítků a iBeaconů, kap. 8d); **infračervené ovládání**
 (klimatizace jako termostat, naučená tlačítka ovladačů) a **433 MHz** (dálkově ovládané zásuvky,
 zvonky, PIR a dveřní čidla; CC1101 nebo obyčejná OOK dvojice, kap. 8e). Zámky Yeelock reagují
-mnohem rychleji (kap. 11).
+mnohem rychleji (kap. 11). Firmware **1.2.0**: **dálkové ovladače světel** - lampy s ovladačem 2,4 GHz,
+naklonované (původní ovladač funguje dál a aktualizuje stav) nebo spárované s vlastním ID brány;
+BLE lampy jen s ESP32, Mi-Light a jiné ovladače 2,4 GHz s nRF24L01+ (kap. 8f).
 
 - **Bezpečně:** jen HTTPS s certifikátem, který si ESP vyrobí samo (ZIGMon si ověří a zapamatuje
   jeho otisk); každý požadavek ZIGMonu i každá odpověď jsou podepsané (HMAC-SHA256, bez
@@ -55,6 +57,7 @@ logu, JSON); bez PSRAM použije vnitřní RAM.
    | **IRremoteESP8266** od David Conran, Sebastien Warin, Mark Szabo, Ken Shirriff | **2.9.0** (ne 2.8.6, **viz poznámka**) | (1.1.0) modul `ir`: IRsend, IRrecv, IRac |
    | **rc-switch** od sui77 | **2.6.4** | (1.1.0) modul `rf433`: pevné kódy 433 MHz |
    | **SmartRC-CC1101-Driver-Lib** od LSatan | **2.5.7** (jakákoli 2.5.x) | (1.1.0) CC1101 pro modul `rf433` |
+   | **RF24** od TMRh20 | **1.4.11** (jakákoli 1.4.x) | (1.2.0) nRF24L01+ pro modul `lightremote` (volitelný: `GW_WITH_RF24 0` přeloží bez něj; BLE lampy nepotřebují nic) |
 
    **IRremoteESP8266 a jádro 3.x.** Knihovna ESP32-S3 podporuje (IRsend generuje nosnou
    programově, IRrecv používá přerušení GPIO a hardwarový časovač). **Verze 2.8.6 se s jádrem 3.x
@@ -616,6 +619,115 @@ vrat – zopakovat nejdou a nedekódují se). Kód uložíte jako:
 Každý nový přijatý kód je zároveň událost `rf_received` (PROTOCOL.md 11.5). Kódy lze i zapsat
 v konzoli: `rf433 add lamp | Lampa | switch | 1:24:5393:350 | 1:24:5396:350`.
 
+## 8f. Dálkové ovladače světel (1.2.0)
+
+Modul **`lightremote`** („Light remotes“) ovládá lampy, které mají malý bezdrátový ovladač 2,4 GHz -
+běžná čínská stropní světla, žárovky a pásky Mi-Light / MiBoxer, lampy aplikací „LampSmart Pro“,
+„FanLamp Pro“ a „ZhiJia“ - tak, aby **původní ovladač dál fungoval**:
+
+- **Klonování** ovladače: brána použije ID ovladače, lampa poslechne oba a každé tlačítko původního
+  ovladače, které brána zaslechne, **aktualizuje stav** v ZIGMonu (a je i událostí `lr_received`).
+- Nebo **spárování vlastního ID**: brána se stane dalším ovladačem lampy (lampu vypněte a zapněte
+  a do 3 s stiskněte *Spárovat*).
+- Nebo u ovladače neznámého protokolu **naučení tlačítek** a jejich přehrání.
+
+Modul je **ve výchozím stavu vypnutý**. Každá zóna ovladače je v ZIGMonu entita `light`:
+zapnutí/vypnutí, jas, teplota barvy, barva, noční/bílé světlo - podle toho, co rodina ovladače umí.
+
+### Co která lampa potřebuje
+
+| Lampy | Potřebuje | Jak |
+|---|---|---|
+| lampy typu LampSmart Pro / FanLamp Pro / ZhiJia a jejich ovladače (BLE reklamy) | **jen ESP32** (vlastní BLE rádio) | *Přidat světlo → BLE lampa*, spárovat přímo; nebo Detekovat a naklonovat BLE ovladač |
+| ovladače Mi-Light / MiBoxer (FUT092, FUT096, FUT089, FUT091, FUT007, RGBW, RGB) | **nRF24L01+** | Detekovat a naklonovat podle protokolu, nebo vlastní ID |
+| jiné proprietární ovladače 2,4 GHz (čipy typu PL1167, XN297, nRF24 / Enhanced ShockBurst) | **nRF24L01+** | Odposlech, pak naučit a přehrávat tlačítka |
+
+Nevíte, který máte? Zapněte BLE (a nRF24, máte-li ho), na stránce modulu stiskněte **Detect**
+a mačkejte tlačítka ovladače: co brána zaslechne, to prozradí.
+
+nRF24L01+ je **volitelný**: bez něj se modul zapne a funguje jen s BLE a detekce toto rádio
+přeskočí. `GW_WITH_RF24 0` (gw_config.h) přeloží firmware bez knihovny RF24; `GW_WITH_LIGHTREMOTE 0`
+modul vynechá.
+
+### Zapojení nRF24L01+ k ESP32-S3-DevKitC-1
+
+Běžný malý černý modul (anténa na desce, konektor 2×4, krystal 16 MHz; často klon jako Si24R1 -
+brána je přijme a hlásí „nRF24L01+ (or compatible)“). Konektor shora, anténou nahoru:
+
+```
+         anténa
+   ┌───────────────┐
+   │  1 GND  2 VCC │
+   │  3 CE   4 CSN │
+   │  5 SCK  6 MOSI│
+   │  7 MISO 8 IRQ │
+   └───────────────┘
+```
+
+| Pin modulu | ESP32-S3 | Poznámka |
+|---|---|---|
+| 1 GND | GND | |
+| 2 VCC | **3V3** (nikdy 5 V) | kondenzátor **10 µF** (10-47 µF) mezi VCC a GND **přímo u modulu** |
+| 3 CE | **GPIO 16** | vlastní |
+| 4 CSN | **GPIO 17** | vlastní (ne GPIO 10: to je CSN modulu CC1101) |
+| 5 SCK | **GPIO 12** | může být sdílený s CC1101 (433 MHz) |
+| 6 MOSI | **GPIO 11** | také sdílený |
+| 7 MISO | **GPIO 13** | také sdílený |
+| 8 IRQ | nezapojeno | volitelné |
+
+To jsou výchozí piny modulu. Linky SPI (12/13/11) mohou být tytéž dráty jako u CC1101 modulu
+`rf433`: každé rádio má vlastní CSN a registr pinů sdílené linky přijme (jiné obsazení odmítne).
+**Test radio** na kartě nastavení přečte čip zpět: „nRF24L01+ (or compatible) found on
+SCK12/MISO13/MOSI11 CE16 CSN17“ - nebo, když nic neodpovídá, co zkontrolovat: prohozené CSN a CE,
+3,3 V, kondenzátor, prohozené MISO/MOSI.
+
+- **Jen 3,3 V**: piny nesnesou 5 V.
+- **Kondenzátor** je důležitý: rádio odebírá krátké špičky, které stabilizátor desky nestíhá; bez
+  něj modul odpovídá na SPI, ale ztrácí pakety. Klony ho potřebují ještě víc.
+- **Vysílací výkon**: výchozí *High*, ne *Max* - obyčejný modul na slabých 3,3 V při Max padá.
+  Modul **PA+LNA** (s externí anténou) dosáhne mnohem dál, ale chce vlastní stabilizátor 3,3 V
+  (AMS1117-3.3 z 5 V s 10 µF na obou stranách) a kondenzátor.
+- **Dosah**: modul s anténou na desce pokryje pokoj či dva, PA+LNA celý byt.
+
+### Detekce, klonování, párování
+
+Na stránce modulu:
+
+1. **Detect** (3 minuty): mačkejte tlačítka ovladače, každé několikrát. Každý zaslechnutý ovladač
+   je řádek: protokol, ID, slyšená tlačítka a zóny. **Clone this remote** z něj udělá ovladač brány
+   s tím ID: jeho zóny jsou světla, původní ovladač funguje dál a to, co vysílá, je aktualizuje.
+2. **Add a light** (vlastní ID): zvolte protokol (BLE lampa stačí s ESP32); brána vytvoří ID a ukáže
+   párování: lampu vypněte vypínačem, počkejte 5 s, zapněte ji a do 3 s stiskněte **Pair now**.
+   Lampa zabliká, když ID přijme. Rodina BLE lampy není vždy známá: **Try the next variant** pošle
+   párování další varianty (brána zná šest: LampSmart Pro v1/v3, FanLamp Pro v2/v3, ZhiJia v1/v2).
+   **Unpair** stejně.
+3. **Sniff unknown** (nRF24): nRF24 poslouchá na všech kanálech při 1, 2 a 250 kb/s; co slyší, je
+   seskupeno podle kanálu, rychlosti a adresy, rozpoznáno, kde to jde (synchronizační slovo PL1167,
+   preambule XN297, platné CRC Enhanced ShockBurst), s posledními daty (změněné bajty tučně).
+   **Listen here** naladí jednu z nich; zachycená tlačítka lze **uložit jako tlačítka**: jméno,
+   ovladač, zóna a co dělají (zapnout, vypnout, jasněji, tmavěji, tepleji, chladněji, noc, plno,
+   polovina...). Tlačítka zapnout/vypnout vytvoří světlo, ostatní jsou tlačítka. Bajt, který se
+   s každým stiskem zvyšuje, se najde sám (stiskněte totéž tlačítko třikrát) a při přehrání se posune.
+
+### Co čekat
+
+- **Stav je předpokládaný.** Tyto lampy nehlásí, co dělají: stav je to, co brána poslala, a co
+  zaslechla od původního ovladače. Tlačítka jasněji/tmavěji posouvají předpokládanou hodnotu po
+  krocích. Lampa vypnutá vypínačem nebo tlačítko mimo dosah brány vidět není.
+- Světlo ovladače CCT nemá jas „na hodnotu“: hodnota se převede na kroky od té předpokládané.
+- **Co je ověřeno**: formáty Mi-Light, PL1167, BLE lamp a odposlechu jsou implementované podle
+  veřejných popisů komunity a ověřené jednotkovými testy (`esp32/tests/test_lightremote.cpp`), ne na
+  skutečných lampách. Naklonovaný ovladač Mi-Light si drží poslední zaslechnutý paket jako vzor, takže
+  bajt, který popis neodhadne správně, přijde ze skutečného ovladače. Když lampa neodpovídá, naučte
+  tlačítka přímo: to nepotřebuje znalost formátu.
+- Ovladače s plovoucím kódem chráněným kontrolním součtem či šifrou přehrát nelze.
+
+**Nastavení** (i v ZIGMonu v Konfiguraci a v CLI): zapnuto, nRF24, BLE, piny, vysílací výkon,
+opakování, hlášení tlačítek, ovladače (`objects`: jméno, protokol, ID ovladače - po naklonování
+jen pro čtení -, varianta BLE, zóny a jejich jména, světlo „všechny zóny“, opakování) a naučená
+tlačítka (`objects`: jméno, ovladač, zóna, co dělá, bajt čítače). CLI: `lightremote info|on|off`,
+`lightremote detect|sniff [stop]`, `lightremote pair <entita> [unpair]`, `lightremote do <entita> <akce> [atribut hodnota]`.
+
 ## 9. Sériová konzole (CLI)
 
 115200 baudů, jeden příkaz na řádek; funguje Backspace, uvozovky `"..."` / `'...'` a `\`,
@@ -781,7 +893,7 @@ a zapíše `esp32/dist/` (jen poslední sestavení):
 | `firmware.json.sig` | jeho podpis Ed25519 vydávacím klíčem, dělá ho `tools/make-release.sh` |
 
 Připnuto: **arduino-cli 1.6.0**, **jádro esp32 3.3.13**, NimBLE-Arduino **2.6.0**, ArduinoJson
-**7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**.
+**7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**, RF24 **1.4.11**.
 Deska: ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *16M Flash (3MB APP/9.9MB FATFS)*, OPI PSRAM,
 **USB CDC On Boot: Disabled** (po aktualizaci tímto obrazem je konzole na UART portu),
 ostatní výchozí. `tools/build-firmware.sh --check` (a `tools/make-release.sh`, který jinak vydání

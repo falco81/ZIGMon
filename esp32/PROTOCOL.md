@@ -165,7 +165,7 @@ ENTITY:
 ```
 
 - `type` is one of: `lock`, `switch`, `sensor`, `binary_sensor`, `button`, `cover`, `number`,
-  `select`, `text`. Unknown types are shown read-only.
+  `select`, `text`; (11.2) `climate`; (11.8) `light`. Unknown types are shown read-only.
 - `confirm` lists actions that ZIGMon should treat as sensitive: hold-to-confirm on the deck,
   a confirm dialog on the dashboard.
 
@@ -793,6 +793,90 @@ What the firmware does where 11.1-11.5 leave room (for `ir` and `rf433` see 11.6
    is kept in NVS; the battery is read after the answer, when older than an hour.
 5. **The passive scan** is stopped the moment a BLE job arrives and resumes when the job queue is
    empty and no connection is kept. `describe` gives a `description` for every module.
+
+### 11.8 Light remotes and the entity type `light` (firmware 1.2.0, ZIGMon 5.61, additive)
+
+Nothing in 11.1-11.7 changes. A ZIGMon before 5.61 shows a `light` read-only (an unknown type, 5).
+
+1. **The module `lightremote`** ("Light remotes"): lamps driven by 2.4 GHz wireless remotes. Off by
+   default, switched at once (no `reboot`), `enabled` first in its section; it keeps its switch in its
+   settings as `ir` and `rf433` do (11.6.1). Two radios, each optional:
+   - `nrf24`: an nRF24L01+ (or a compatible clone) on SPI - the Mi-Light family by protocol (PL1167
+     frames: `rgb_cct` FUT092/FUT096, `fut089` 8 zones, `fut091`, `rgbw`, `cct` FUT007, `rgb`), other
+     proprietary 2.4 GHz remotes sniffed and learned raw;
+   - `ble`: the ESP32's own radio - BLE-advertisement lamps (LampSmart Pro / FanLamp Pro / ZhiJia
+     style; six encoding variants) paired and driven directly, BLE remotes heard and learned raw.
+   A remote is **cloned** (its own id: the original keeps working and what it sends updates the state)
+   or has an **id of the gateway's own**, paired as one more remote of the lamp (`pair` / `unpair`
+   within a few seconds of the lamp's power-on).
+2. **`GET`/`POST /config`, section `lightremote`**: `enabled`, `nrf24` (bool, default true), `ble` (bool,
+   default false), `sck`, `miso`, `mosi`, `csn`, `ce`, `irq` (-1..48; defaults 12, 13, 11, 17, 16, -1 -
+   the SPI lines may be a CC1101's of `rf433` as well, each radio with its own CSN), `pa` (select `0`-`3`,
+   default `2`), `repeats` (1-100, default 20), `report` (bool, default true), and two `objects` fields:
+   - `remotes` (`item_label` "remote", `can_add: true`, at most 8): `id` (readonly), `name`, `protocol`
+     (`milight_rgb_cct` | `milight_rgbw` | `milight_cct` | `milight_fut089` | `milight_fut091` |
+     `milight_rgb` | `ble_lamp` | `raw`), `remote_id` (text: `0x1a2b`, a BLE lamp's `0x1a2b3c4d`; empty
+     on a new item = a fresh id of the gateway's own; refused when changed on a cloned remote), `variant`
+     (a BLE lamp's encoding: `lampsmart_v1`, `lampsmart_v3`, `fanlamp_v2`, `fanlamp_v3`, `zhijia_v1`,
+     `zhijia_v2`), `zones` (1..the family's: 4, 8 for fut089, 1 for rgb), `zone_names` (list, at most 8 of
+     24), `all` (bool: a light for all zones too), `repeats` (0 = the module's), `cloned` (readonly);
+   - `keys` (`item_label` "key", `can_add: false`, at most 40): `id` (readonly), `name`, `remote` (the id of
+     a `raw` remote), `zone` (0 = all), `func` (`none`, `on`, `off`, `toggle`, `bright_up`,
+     `bright_down`, `warmer`, `cooler`, `night`, `white`, `full`, `half`, `mode`, `speed_up`,
+     `speed_down`), `counter` (the byte that counts up per press, -1 = none), `code` (readonly).
+3. **Entities.** Each zone of a remote is `lightremote.<remote>_<zone>` (and `<remote>_all` with `all`):
+   ```json
+   {"id":"lightremote.living_1","module":"lightremote","type":"light","name":"Sofa",
+    "actions":["on","off","toggle","set","step","night","white","full","half","mode","speed_up","speed_down","pair","unpair"],
+    "attrs":[{"key":"brightness","type":"number","unit":"%","min":0,"max":100,"step":1},
+             {"key":"color_temp","type":"number","unit":"mired","min":153,"max":370,"step":1},
+             {"key":"hue","type":"number","unit":"°","min":0,"max":359,"step":1},
+             {"key":"saturation","type":"number","unit":"%","min":0,"max":100,"step":1},
+             {"key":"color","type":"color"},
+             {"key":"mode","type":"select","options":["white","color","night"]},
+             {"key":"assumed","type":"bool"}],
+    "features":["onoff","brightness","brightness_step","color_temp","color_temp_step","color","saturation","night","white","full","half","modes","pair"],
+    "protocol":"milight_rgb_cct","remote":"0x1a2b","zone":1,"assumed":true,"confirm":[]}
+   ```
+   The actions and attrs are what the family has (`features` says it in words; a `raw` remote's lights
+   have what their learned keys do: `brightness_step` without `brightness` = only up/down keys). A learned
+   raw key is `lightremote.<key>`, `type: "button"`, action `press`, with `group` (its remote) and `func`.
+4. **STATE of a light**: `value` `"on"` | `"off"`; `attrs`: `brightness`, `color_temp` (mired) and `kelvin`,
+   `hue`, `saturation`, `color` (`#rrggbb` of hue and saturation), `mode`, `night` (bool), **`assumed: true`**
+   (the lamp does not report: the state is what was sent, or heard from its own remote), `heard` (Unix s
+   the lamp's remote was last heard, or `null`), `source` (`"sent"` | `"heard"` | `"none"`), and a BLE lamp's
+   `variant`. Relative keys (brighter, warmer...) move the assumed value in steps of 10 % / a tenth of
+   the range.
+5. **Commands**: `on`, `off`, `toggle`, `night`, `white`, `full`, `half`, `mode`, `speed_up`, `speed_down`,
+   `pair`, `unpair` (no args); `set` with `{"attr","value"}` or `{"values":{...}}` (at most 4): `brightness`
+   (0-100; 0 = off), `color_temp` (153-370 mired) or `kelvin`, `hue` (0-359), `saturation` (0-100), `color`
+   (`#rrggbb`: its hue and saturation), `mode` (`white` | `color` | `night`), `on` (bool); `set` without
+   `attr` is the brightness; `step` with `{"attr","delta"}` from the assumed value. A family that only steps
+   (a CCT remote) gets a value as steps from the assumed one. 400 for what the light has not got.
+6. **Heard keys**: an event as 11.5.4 - `{"what":"lr_received","module":"lightremote","at",
+   "code":{"protocol":"milight_cct","remote":"0x1a2b","zone":1,"key":"off","value"?:40,"name"?:"<a learned
+   key's name>"},"light"?:"lightremote.living_1","button"?:"lightremote.<key>"}` - and the light's own
+   `"state"` event. ZIGMon makes it a press of the module's receiver (`esp:<gw>:lightremote.received`),
+   the word `"<remote> zone <n> <key> [value]"` (or the key's name).
+7. **The web UI's calls** (`/api/m/lightremote/x/...`, session and CSRF as the rest): `pins`, `variants`,
+   `detect` (GET; POST `{"mode":"detect"|"sniff"|"listen"|"off","sniff"?,"clear"?}` →
+   `{"mode","left_s","heard":[...],"sniff":[...],"captures":[...]}`), `clone {"heard"}`, `remote {...}`,
+   `remote_delete {"id"}`, `pair {"entity","unpair"?,"next"?}` (`next`: the next BLE variant), `save_key`,
+   `key`, `key_delete`, `test {"capture"|"key"}`, `radio_test` (POST starts the nRF24 again; GET
+   `{"running","ok","text"}`: "nRF24L01+ (or compatible) found on SCK12/MISO13/MOSI11 CE16 CSN17", or what
+   to check). CLI: `lightremote info|on|off`, `lightremote detect|sniff [stop]`,
+   `lightremote pair <entity> [unpair]`, `lightremote do <entity> <action> [attr value]`.
+8. **ZIGMon (5.61)** takes the type `light`: a device of kind Light (its history: `brightness`,
+   `color_temp`, `kelvin`, `hue`, `power` as yes/no), a card with its switch, brightness, colour temperature
+   (in K, sent in mired), colour and its keys, "assumed" said; the editors' target (`set to …` = brightness;
+   `set:color_temp=370`, `set:color=#ff8800`, `set:night`, `step:+10`), scripts (`Sofa.set_color(#ff8800)`),
+   and the Stream Deck item as a Zigbee light's (kind `light`, cap `switch`, attrs `brightness`, `color_temp`,
+   `hue`, `saturation`, `mode`, `color`). It describes a gateway again after a module section is saved and
+   after `added`/`removed` events of an entity it does not have / has.
+9. **Verified**: the formats are implemented from the public descriptions of these remotes and checked by
+   the native tests (`esp32/tests/test_lightremote.cpp`); they have not been checked against real lamps. A
+   cloned Mi-Light remote keeps the last packet heard (unscrambled) as a template for the bytes the
+   description only guesses. When a lamp does not answer, its keys learned raw need no knowledge of the format.
 
 ## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
 
