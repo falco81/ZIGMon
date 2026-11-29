@@ -6784,11 +6784,17 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-up-prog{font-size:12.5px;color:var(--info);font-variant-numeric:tabular-nums}
   .esp-tag.ok{background:var(--ok-bg);color:var(--ok);border-color:rgba(63,185,80,.35)}
   .espfw-repo{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel2)}
-  .espfw-tr{display:grid;grid-template-columns:minmax(110px,1fr) 80px 70px 120px minmax(120px,2fr) minmax(110px,1.4fr) auto;gap:10px;align-items:center;padding:9px 12px;border-top:1px solid var(--line);font-size:13px;min-width:0}
+  .espfw-tr{display:grid;grid-template-columns:minmax(110px,1fr) 150px 70px 120px minmax(120px,2fr) minmax(110px,1.4fr) auto;gap:10px;align-items:center;padding:9px 12px;border-top:1px solid var(--line);font-size:13px;min-width:0}
   .espfw-tr > *{min-width:0}
+  /* (5.62) one grid for the whole table, every row on its columns (subgrid): a board badge widens the CHIP · BOARD
+     column for all rows (or wraps in it) instead of running over SIZE, and the header lines up with the rows */
+  @supports (grid-template-columns:subgrid){
+    .espfw-repo{display:grid;grid-template-columns:minmax(110px,1fr) minmax(90px,auto) 70px 120px minmax(120px,2fr) minmax(110px,1.4fr) auto;column-gap:10px}
+    .espfw-tr{grid-column:1/-1;grid-template-columns:subgrid}
+  }
   .espfw-th{border-top:0;background:rgba(255,255,255,.015);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut);font-weight:700;padding:7px 12px}
   .espfw-v{display:flex;align-items:center;gap:7px} .espfw-v b{font-size:14px}
-  .espfw-chip{color:var(--tx-dim);display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0} .espfw-board{white-space:nowrap} .espfw-num{font-variant-numeric:tabular-nums;color:var(--tx-dim)}
+  .espfw-chip{color:var(--tx-dim);display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0} .espfw-board{white-space:normal;max-width:100%;overflow-wrap:anywhere;line-height:1.35} .espfw-num{font-variant-numeric:tabular-nums;color:var(--tx-dim)}
   .espfw-sha{color:var(--tx-mut);font-size:12px}
   .espfw-notes{color:var(--tx-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .espfw-notes.dim,.espfw-on .dim{color:var(--tx-mut)}
   .espfw-on{display:flex;gap:5px;flex-wrap:wrap}
@@ -6906,6 +6912,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esplog-l.e{color:var(--crit)} .esplog-l.w{color:var(--warn)}
   #zmodal .body.esplog{gap:10px}
   @media (max-width:860px){
+    .espfw-repo{display:flex}
     .espfw-tr.espfw-th{display:none}
     .espfw-tr{display:flex;flex-wrap:wrap;gap:4px 10px;padding:10px 12px;align-items:center}
     .espfw-tr .espfw-v{order:1;flex:1 1 calc(100% - 150px)} .espfw-tr .espfw-acts{order:2}
