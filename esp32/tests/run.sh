@@ -139,6 +139,9 @@ for root, dirs, _f in os.walk(sys.argv[2]):
         want.append('ZigmonGateway/' + os.path.relpath(os.path.join(root, x), sys.argv[2]).replace(os.sep, '/') + '/')
 assert sorted(names) == sorted(want) == d.expected_zip_names(sys.argv[2]), 'the source zip is not exactly the sketch folder'
 assert all(n.startswith('ZigmonGateway/') for n in names) and 'ZigmonGateway/ZigmonGateway.ino' in names
+# (5.62) the sketch's own partition table (2 x 6 MB app slots), next to the .ino where core 3.x looks for it
+assert 'ZigmonGateway/partitions.csv' in names, 'the source zip has no partitions.csv'
+assert zipfile.ZipFile(sys.argv[3]).read('ZigmonGateway/partitions.csv') == open(os.path.join(sys.argv[2], 'partitions.csv'), 'rb').read()
 print('the source zip: ZigmonGateway/ and its %d files, nothing else' % (len(names) - names.count('ZigmonGateway/web/') - 1))
 PY
 "$out/unit"

@@ -84,12 +84,21 @@ logu, JSON); bez PSRAM použije vnitřní RAM.
    | Board | **ESP32S3 Dev Module** |
    | Flash Size | **16MB (128Mb)** |
    | PSRAM | **OPI PSRAM** |
-   | Partition Scheme | **16M Flash (3MB APP/9.9MB FATFS)** (nebo jiné 16MB schéma s aplikací ≥ 3 MB) |
+   | Partition Scheme | nepoužívá se: platí partitions.csv projektu (2 × 6 MB pro aplikaci). Přesto nechte **16M Flash (3MB APP/9.9MB FATFS)**: IDE z menu bere jen limit velikosti (3 MB; výchozí 4MB schéma s 1,2 MB hlásí „Sketch too big“) |
    | USB CDC On Boot | **Enabled** pro konzoli na nativním USB, **Disabled** pro konzoli na UART portu (viz níže) |
    | Upload Speed | **921600** |
    | CPU Frequency | 240 MHz |
 
-   Jiné desky: klasické ESP32 = „ESP32 Dev Module“, ESP32-C3 = „ESP32C3 Dev Module“, Partition
+   **Tabulka oddílů je vlastní `partitions.csv` projektu** (v `esp32/ZigmonGateway/` vedle `.ino`;
+   zdrojový balík pro Arduino IDE ho má také). Jádro Arduino 3.x dává `partitions.csv` ze složky
+   projektu přednost před menu *Partition Scheme*, takže každé nahrání přes USB zapíše tuto
+   tabulku: NVS a otadata tam, kde byly vždy, `app0`/`app1` po 6 MB, oddíl FAT (firmware ho
+   nepoužívá) a coredump. Vydávané obrazy zůstávají pod 3 MB, aby je brány se starým rozložením
+   2 × 3 MB dál braly po síti (kap. 8c).
+
+   Jiné desky: klasické ESP32 = „ESP32 Dev Module“, ESP32-C3 = „ESP32C3 Dev Module“. **Nejdřív
+   smažte `partitions.csv` ze složky projektu**: je pro 16MB flash a jádro by ho zapsalo bez
+   ohledu na menu. Pak Partition
    Scheme **„Minimal SPIFFS (1.9MB APP with OTA)“** (dva aplikační oddíly: funguje aktualizace
    po síti, kap. 8c) – firmware má 1,6–1,9 MB, víc než výchozí 1,2 MB. „Huge APP (3MB No OTA)“
    se vejde také, ale pak se brána sama aktualizovat nemůže. **Zvolené schéma už neměňte:**
@@ -418,12 +427,39 @@ pro nahrání kabelem a brána je odmítne. Každý firmware nese značku
 (`ZGWFW1|<verze>|<čip>|<protokol>|<čas sestavení>|`), takže brána i ZIGMon znají jeho verzi a čip
 dřív, než ho nainstalují; firmware pro jiný čip nebo bez značky se odmítne.
 
-**Ponechte stejné schéma oddílů (Partition Scheme).** Aktualizace mění jen aplikaci, tabulka
-oddílů zůstává taková, jaká byla nahrána kabelem. Schéma musí mít dva aplikační oddíly (OTA):
-doporučené **16M Flash (3MB APP/9.9MB FATFS)** pro ESP32-S3-N16R8 je má (`app0`/`app1`, každý
-3 MB). Pro klasické ESP32 a C3 zvolte **Minimal SPIFFS (1.9MB APP with OTA)**; „Huge APP (3MB No
-OTA)“ má jen jeden oddíl, takže se brána sama aktualizovat nemůže (stránka *Firmware* to řekne) –
-jednou nahrajte kabelem se schématem s OTA a pak už ho neměňte.
+**Tabulka oddílů zůstává.** Aktualizace mění jen aplikaci, tabulka oddílů zůstává taková, jaká
+byla nahrána přes USB. Musí mít dva aplikační oddíly (OTA). Na ESP32-S3 je má `partitions.csv`
+projektu (`app0`/`app1`, každý 6 MB); brána nahraná dřív, než ho projekt měl, má staré
+**16M Flash (3MB APP/9.9MB FATFS)** (každý 3 MB) a **po síti se na něm dál aktualizuje**: každý
+vydaný obraz má pod 3 MB (`tools/build-firmware.sh` větší odmítne) a brána obraz větší, než je
+její volný oddíl, odmítne dřív, než cokoli zapíše. Pro klasické ESP32 a C3 (bez `partitions.csv`,
+kap. 2) zvolte **Minimal SPIFFS (1.9MB APP with OTA)**; „Huge APP (3MB No OTA)“ má jen jeden
+oddíl, takže se brána sama aktualizovat nemůže (stránka *Firmware* to řekne) – jednou nahrajte
+kabelem se schématem s OTA a pak už ho neměňte.
+
+**Přechod brány na rozložení 2 × 6 MB** (jednou, přes USB; nepovinné – staré rozložení funguje
+dál). Nahrání z Arduino IDE přes USB zapíše novou tabulku samo (s *Erase All Flash Before Sketch
+Upload* **Disabled**, což je výchozí: nastavení zůstane). Bez IDE, přes esptool (v4.8 nebo
+novější):
+
+1. Počkejte, až je běžící firmware potvrzený (*Firmware* neukazuje žádnou aktualizaci na zkoušku).
+2. Nejdřív zálohujte celou flash:
+   `esptool.py --chip esp32s3 --port /dev/ttyUSB0 read_flash 0 0x1000000 zaloha-brany.bin`
+   (vrácení všeho: `write_flash 0 zaloha-brany.bin`).
+3. *Projekt › Exportovat kompilovaný binární soubor* s nastavením desky z kap. 2; ve složce
+   `build/esp32.esp32.esp32s3/` pak jsou `ZigmonGateway.ino.partitions.bin`, `boot_app0.bin`
+   a `ZigmonGateway.ino.bin`.
+4. Zapište tabulku, boot_app0 (nasměruje start na `app0`) a aplikaci – nic jiného:
+
+```
+esptool.py --chip esp32s3 --port /dev/ttyUSB0 --baud 921600 write_flash 0x8000 ZigmonGateway.ino.partitions.bin 0xe000 boot_app0.bin 0x10000 ZigmonGateway.ino.bin
+```
+
+NVS (0x9000: Wi-Fi, heslo, spárování, nastavení modulů) se nemění, brána tedy naběhne tak, jak
+byla. **Nikdy kvůli tomu nedělejte `erase_flash`**: smazalo by nastavení i spárování. Potom karta
+*Storage* na stránce Systém ukáže `app0`/`app1` po 6 MB; druhý oddíl je až do příští aktualizace
+prázdný (do té doby není kam se vrátit). U SLZB-06Mg26U je port `/dev/ttyACM0` a soubory jsou ze
+sestavení pro ni (kap. 16).
 
 **Instalace:**
 - **Ze ZIGMonu:** přidejte `.bin` do úložiště firmwarů v ZIGMonu a nainstalujte ho na jednu
@@ -1282,7 +1318,7 @@ restartuje se jako nová. V ZIGMonu bránu odeberte a spárujte znovu.
 | Příznak | Příčina / řešení |
 |---|---|
 | Sériový monitor mlčí | Jiný USB port, než odpovídá *USB CDC On Boot* (kap. 2); rychlost 115200. |
-| „Sketch too big“ | Schéma oddílů s aplikací 3 MB (kap. 2). |
+| „Sketch too big“ | *Partition Scheme* **16M Flash (3MB APP/9.9MB FATFS)** (kap. 2): tabulka je stejně partitions.csv projektu, menu určuje limit velikosti. Nad 3 MB je firmware schválně příliš velký: brány se starým rozložením by ho po síti nevzaly. |
 | Chyby kompilace NimBLE (`getServices`, `getDevice`…) | Starý firmware 1.0.0 s NimBLE-Arduino 2.x – použijte tento firmware, umí 1.4.x i 2.x. |
 | `httpd_req_async_handler_begin` neznámé | Velmi staré jádro: na začátek `gw_config.h` `#define GW_HTTPD_ASYNC 0`. |
 | `esp_crt_bundle.h` chybí | Jádro bez balíku certifikátů: `#define GW_YEELOCK_CLOUD 0` v `yeelock_cloud.h` (ruční cesta zůstane). |
@@ -1376,7 +1412,10 @@ Připnuto: **arduino-cli 1.6.0**, **jádro esp32 3.3.13**, NimBLE-Arduino **2.6.
 **7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**, RF24 **1.4.11**.
 Deska: ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *16M Flash (3MB APP/9.9MB FATFS)*, OPI PSRAM,
 **USB CDC On Boot: Disabled** (po aktualizaci tímto obrazem je konzole na UART portu),
-ostatní výchozí. SLZB-06Mg26U: totéž s *DIO 80MHz*, *QSPI PSRAM*, **USB CDC On Boot: Enabled**
+ostatní výchozí. Tabulka oddílů je `partitions.csv` projektu (2 × 6 MB pro aplikaci; sestavení
+ověří, že ji vzalo); `PartitionScheme=app3M_fat9M_16MB` určuje jen limit velikosti 3 MB a
+`tools/build-firmware.sh` obraz nad 3 MB odmítne i sám (brány se starým rozložením 2 × 3 MB si ho
+při aktualizaci po síti nechávají, takže se do něj každé vydání musí vejít). SLZB-06Mg26U: totéž s *DIO 80MHz*, *QSPI PSRAM*, **USB CDC On Boot: Enabled**
 (jediný port je USB-C) a `-DGW_BOARD=GW_BOARD_SLZB06MG26U`. V `firmware.json` má každé sestavení
 `board` (`"generic"` nebo id profilu); `builds` drží obecná sestavení, jedno na čip (jak je čte
 ZIGMon 5.60 a firmware 1.1.0), `board_builds` sestavení ostatních desek (ty starší čtenáři přeskočí).
@@ -1481,7 +1520,8 @@ nikdy nevezme (obě kontrolují značku obrazu, `...|slzb-06mg26u|`).
 
 **Přes Arduino IDE:** v `gw_config.h` odkomentujte `#define GW_BOARD GW_BOARD_SLZB06MG26U`, pak
 *Nástroje*: **ESP32S3 Dev Module**, *Flash Mode* **DIO 80MHz**, *Flash Size* **16MB (128Mb)**,
-*Partition Scheme* **16M Flash (3MB APP/9.9MB FATFS)**, *PSRAM* **QSPI PSRAM**, *USB Mode*
+*Partition Scheme* **16M Flash (3MB APP/9.9MB FATFS)** (jen limit velikosti: tabulka je
+partitions.csv projektu, 2 × 6 MB pro aplikaci), *PSRAM* **QSPI PSRAM**, *USB Mode*
 **Hardware CDC and JTAG**, *USB CDC On Boot* **Enabled** (jediný sériový port je USB-C), napoprvé
 *Erase All Flash Before Sketch Upload* **Enabled**, ostatní výchozí. Nahrát.
 

@@ -244,6 +244,16 @@ static void testVersions() {
   CHECK(gh::installProblem(m, "esp32s3", "1.3.0", false, 3145728, &down) != nullptr && down);  // older: confirm
   CHECK(gh::installProblem(m, "esp32s3", "1.3.0", true, 3145728, &down) == nullptr && !down);
   CHECK(gh::installProblem(m, "esp32s3", "1.1.0", false, 1900000, &down) != nullptr);          // does not fit
+  // (5.62) the sketch's partitions.csv has 6 MB slots; a gateway still on the old layout has 3 MB ones and
+  // keeps them over the air: an image bigger than ITS slot is refused, one that fits the 6 MB slot taken
+  {
+    gh::Manifest b = m;
+    b.build.size = 3145728 + 1;
+    CHECK_STR(gh::installProblem(b, "esp32s3", "1.1.0", false, 3145728, &down), "the image does not fit the app partition");
+    CHECK(gh::installProblem(b, "esp32s3", "1.1.0", false, 6291456, &down) == nullptr);
+    b.build.size = 6291456 + 1;
+    CHECK(gh::installProblem(b, "esp32s3", "1.1.0", false, 6291456, &down) != nullptr);
+  }
   CHECK(gh::installProblem(m, "esp32c3", "1.1.0", false, 3145728, &down) != nullptr);          // another chip
   CHECK(gh::parseManifest(M_OK, strlen(M_OK), "esp32c3", &m, why, sizeof why));
   CHECK(gh::installProblem(m, "esp32c3", "1.1.0", false, 3145728, &down) != nullptr);          // no build for it

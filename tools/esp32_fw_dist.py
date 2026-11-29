@@ -7,6 +7,7 @@
     python3 tools/esp32_fw_dist.py manifest DIST-DIR SKETCH-DIR VERSION BUILT-WITH.json BUILD...
           (BUILD = "chip|board|file.bin|factory.bin or empty|fqbn|{Arduino IDE settings as JSON}")
     python3 tools/esp32_fw_dist.py factory MERGED.bin APP.bin OUT.bin
+    python3 tools/esp32_fw_dist.py app-size APP.bin...   (fails when an image is over OTA_MAX, 3 MB)
     python3 tools/esp32_fw_dist.py check [DIST-DIR [SKETCH-DIR]]
     python3 tools/esp32_fw_dist.py radio-inspect FILE.gbl
           (1.3.0) manifest also takes "radio|<dist>/zigmon-radio-<ver>.gbl": the radio_builds entry
@@ -38,6 +39,11 @@ and tools/build-efr32.sh, which pins the SDK and the compiler). Readers before 1
 1.1-1.2) skip the key.
 check() refuses a radio image older than efr32/ or other than efr32/dist's, and an ESP image whose embedded
 fallback (esp32/ZigmonGateway/efr32_fw.h) is not that image.
+The partition table is the sketch's own partitions.csv (esp32/ZigmonGateway/partitions.csv: two 6 MB
+app slots; Arduino core 3.x takes a partitions.csv in the sketch folder over the Partition Scheme menu),
+so a factory image must carry exactly it at 0x8000. An app image may not be over OTA_MAX (3 MB, the
+app slots of the old layout "16M Flash (3MB APP/9.9MB FATFS)"): an update over the air writes only the
+app, the gateway keeps the table it has, so a gateway still on the old layout must take every release.
 
 sources_sha256 is the SHA-256 of the lines "<sha256 of the file>  <path>\\n" of every file of
 esp32/ZigmonGateway/ (paths relative to it, sorted bytewise, '/' separated): it says which
@@ -63,6 +69,8 @@ MARKER_RE = re.compile(rb'ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{
 GENERIC = 'generic'
 BOARD_RE = re.compile(r'^[a-z][a-z0-9-]{2,15}$')
 APP_AT = 0x10000                 # the app's offset in the factory image (the core's partition table)
+PT_AT = 0x8000                   # the partition table's offset
+OTA_MAX = 0x300000               # the largest app image: the 3 MB slot of the old layout (app3M_fat9M_16MB)
 VERSION_RE = re.compile(r'^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$')
 EFR = ROOT / 'efr32'
 RADIO_TARGET = 'efr32mg26'          # the SLZB-06Mg26U's EFR32MG26
@@ -401,16 +409,75 @@ def make_factory(merged, app, out):
     Path(out).write_bytes(head + a)
 
 
-def check_factory(data, app):
+def check_factory(data, app, table=None):
     """None when data is the factory image of app (the bootloader, the partition table at 0x8000, the
-    app at 0x10000), else why."""
+    app at 0x10000), else why. table: the partition table it must carry (sketch_partitions()), if any."""
     if len(data) != APP_AT + len(app) or data[APP_AT:] != app:
         return 'it does not end with the app image at 0x10000'
     if data[0] != 0xE9:
         return 'it does not start with a bootloader at 0x0'
-    if data[0x8000:0x8002] != b'\xaa\x50':
+    if data[PT_AT:PT_AT + 2] != b'\xaa\x50':
         return 'it has no partition table at 0x8000'
+    if table is not None and read_partition_table(data[PT_AT:APP_AT]) != table:
+        return "its partition table is not the sketch's partitions.csv"
     return None
+
+
+def app_size_problem(size, name='the app image'):
+    """None when an app image of size bytes still goes over the air into a gateway on the old layout, else why."""
+    if size > OTA_MAX:
+        return ('%s is %d bytes, over %d (3 MB): gateways still on the old partition layout (2 x 3 MB app slots, '
+                '"16M Flash (3MB APP/9.9MB FATFS)") keep that table when they update over the air (an update writes '
+                'only the app), so they would refuse it. Make the firmware smaller; the 6 MB slots of the sketch\'s '
+                'partitions.csv are headroom, not a budget' % (name, size, OTA_MAX))
+    return None
+
+
+def _num(x):
+    x = x.strip()
+    if x[-1:] in ('K', 'k', 'M', 'm'):
+        return int(x[:-1], 0) * (1024 if x[-1] in 'Kk' else 1024 * 1024)
+    return int(x, 0)
+
+
+_PT_TYPES = {'app': 0x00, 'data': 0x01}
+_PT_SUBTYPES = {0x00: {'factory': 0x00, 'test': 0x20, **{'ota_%d' % i: 0x10 + i for i in range(16)}},
+                0x01: {'ota': 0x00, 'phy': 0x01, 'nvs': 0x02, 'coredump': 0x03, 'nvs_keys': 0x04, 'efuse': 0x05,
+                       'undefined': 0x06, 'esphttpd': 0x80, 'fat': 0x81, 'spiffs': 0x82, 'littlefs': 0x83}}
+
+
+def read_partitions_csv(path):
+    """[(name, type, subtype, offset, size)] of a partition table CSV (every offset written out, as ours are)."""
+    out = []
+    for line in Path(path).read_text().splitlines():
+        line = line.split('#', 1)[0].strip()
+        if not line:
+            continue
+        f = [x.strip() for x in line.split(',')]
+        t = _PT_TYPES.get(f[1], None)
+        t = int(f[1], 0) if t is None else t
+        st = _PT_SUBTYPES.get(t, {}).get(f[2])
+        st = int(f[2], 0) if st is None else st
+        out.append((f[0], t, st, _num(f[3]), _num(f[4])))
+    return out
+
+
+def read_partition_table(data):
+    """[(name, type, subtype, offset, size)] of the binary partition table at the start of data."""
+    out = []
+    for i in range(0, min(len(data), 0xC00), 32):
+        e = data[i:i + 32]
+        if e[:2] != b'\xaa\x50':
+            break
+        off, size = int.from_bytes(e[4:8], 'little'), int.from_bytes(e[8:12], 'little')
+        out.append((e[12:28].split(b'\x00', 1)[0].decode('ascii', 'replace'), e[2], e[3], off, size))
+    return out
+
+
+def sketch_partitions(sketch=SKETCH):
+    """The sketch's own partition table, or None when it has no partitions.csv."""
+    p = Path(sketch) / 'partitions.csv'
+    return read_partitions_csv(p) if p.is_file() else None
 
 
 def _file_entry(path):
@@ -429,10 +496,13 @@ def write_manifest(dist, sketch, version, built_with, builds, radios=()):
         v, mchip, proto, build, mboard = inspect_bin_board(data)
         if v != version or mchip != chip or mboard != board:
             raise ValueError('%s carries the marker %s/%s/%s, not %s/%s/%s' % (path, v, mchip, mboard, version, chip, board))
+        why = app_size_problem(len(data), str(path))
+        if why:
+            raise ValueError(why)
         e = _file_entry(path)
         e.update(chip=chip, board=board, build=build, fqbn=fqbn, ide=ide)
         if factory:
-            why = check_factory(Path(factory).read_bytes(), data)
+            why = check_factory(Path(factory).read_bytes(), data, sketch_partitions(sketch))
             if why:
                 raise ValueError('%s: %s' % (factory, why))
             e['factory'] = dict(_file_entry(factory), offset=0)
@@ -561,7 +631,7 @@ def check(dist=DIST, sketch=SKETCH):
                 app = (dist / str(e['_app'].get('file'))).read_bytes()
             except OSError:
                 continue
-            why = check_factory(data, app)
+            why = check_factory(data, app, sketch_partitions(sketch))
             if why or e.get('offset') != 0:
                 bad.append('esp32/dist/%s is not the factory image of %s: %s' % (name, e['_app'].get('file'), why or 'offset'))
         else:
@@ -572,6 +642,8 @@ def check(dist=DIST, sketch=SKETCH):
                 continue
             if v != m.get('version') or chip != e.get('chip') or chip not in CHIPS:
                 bad.append('esp32/dist/%s carries %s for %s' % (name, v, chip))
+            elif app_size_problem(len(data)):
+                bad.append(app_size_problem(len(data), 'esp32/dist/' + name))
             elif board != e.get('board'):
                 bad.append('esp32/dist/%s is for the board %s, firmware.json says %s' % (name, board, e.get('board')))
     return bad
@@ -596,6 +668,11 @@ def main(argv):
         print(json.dumps(radio_inspect(Path(argv[1]).read_bytes())))
     elif len(argv) == 4 and argv[0] == 'factory':
         make_factory(argv[1], argv[2], argv[3])
+    elif len(argv) >= 2 and argv[0] == 'app-size':
+        bad = [w for w in (app_size_problem(Path(f).stat().st_size, f) for f in argv[1:]) if w]
+        for b in bad:
+            print(b)
+        return 1 if bad else 0
     elif argv and argv[0] == 'check':
         bad = check(*(argv[1:3]))
         for b in bad:
