@@ -927,6 +927,33 @@ Nothing in 11.1-11.8 changes. A ZIGMon before 5.61 shows a `light` read-only (an
    the native tests (`esp32/tests/test_lightremote.cpp`); they have not been checked against real lamps. A
    cloned Mi-Light remote keeps the last packet heard (unscrambled) as a template for the bytes the
    description only guesses. When a lamp does not answer, its keys learned raw need no knowledge of the format.
+10. **(11.9.5) Radio diagnostics** (additive; ZIGMon does not use them). `detect` also answers `"phase"`
+   (`"base"` for the first 6 s of a run: nothing pressed; then `"press"`), `"base_left_s"`, `"listening"`
+   (what each radio listens on, with its settings, as text), `"counters"` (`nrf24_rx`, `nrf24_decoded`: packets
+   at the Mi-Light sync words / decoded; `sniff_rx`, `sniff_known`; `ble_adverts`, `ble_lamp`, `ble_devices`,
+   `ble_bursts`), `"bursts"` (BLE advertisers that appeared or advertise >= 3x faster while pressing:
+   `n, mac, random, rssi, rssi_max, base, press, base_10s, press_10s, burst, new, data, company?, mfr?, uuid?,
+   svc?, name?, payloads, changes` - byte indexes) and, sniffing, `"raw"` (`groups`, `changes`, `counts` as
+   below). Calls: `diag` (GET; POST `{"mode"?:"activity"|"target"|"off","channels"?:[ch,...] (target, 1-4),
+   "phase"?:"base"|"press","dwell_us"?:200-5000}`) → `{"mode","left_s","phase","base_left_s","nrf24","plus",
+   "wifi_channel","radio":{"read","after","ch","rate","ok","wrong"?,"why"?,"regs":{"CONFIG":"0b",...}},
+   "activity":{"phase","sweeps":[base,press],"dwell_us","threshold_dbm":-64,"level":[126],"base":[126],
+   "press":[126] (hits per 1000 sweeps),"flags":"qbmp..." (quiet, busy, more / only while pressing),
+   "channels":[{"ch","mhz","flag","base","press","wifi"?,"ble_adv"?}],"wifi":[{"wifi","from","to","own"}],
+   "ble_adv":[2,26,80]},"target":{"channels","dwell_ms","listen_ms":[base,press],"rx","known",
+   "counts":[{"variant","rate","base","press","base_10s","press_10s"}],"groups":[{"n","variant","rate","chs",
+   "count","press","base","stable","real","data","xn297"?,"kind"?}],"changes":[{"variant","rate","len",
+   "bytes"}],"raw":[{"n","ago_ms","ch","rate","variant","phase","rpd","data"}]}, ...detect's fields}`;
+   `diag_dump` (GET: the same with every raw capture, all BLE devices, `detect`, the learned keys' codes, the
+   firmware, the board, the pin and radio settings - no secrets); `diag_capture {"group"|"burst"}` →
+   `{"capture":{...}}` (then `save_key`); `layout {"remote"}` → `{"layout":{"len","same","cmd","counter",
+   "id_from","id_len","check","check_from"?,"check_at"?},"keys":[{"id","name","data"}]}`;
+   `layout_clone {"remote","name"?,"id"? (hex),"id_from"?,"id_len"?,"check"?,"check_from"?,"check_at"?}` →
+   a new remote of learned keys with the id bytes replaced and the checksum (`none`, `sum8`, `xor8`,
+   `negsum8`, `crc8`, `crc16`, `crc16le`) recomputed - also on every press after the counter moves (a key's
+   NVS record then ends in `C5 check from at`). Variants: `promisc_aa`, `promisc_55` (address width 2,
+   00 AA / 00 55), `xn297` (the address 71 0F 55), `pl_milight_rgb_cct|rgbw|cct|rgb` (a PL1167 sync word;
+   the PL1167's channel n is the nRF24's n + 2). (1.2.x fix) the Mi-Light radios listen and send on n + 2.
 
 ## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
 
