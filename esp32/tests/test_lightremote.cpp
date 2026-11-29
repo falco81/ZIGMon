@@ -22,6 +22,8 @@
 #include "../ZigmonGateway/lr_diag.h"
 #include "../ZigmonGateway/lr_model.h"
 #include "../ZigmonGateway/lr_proto.h"
+#include "../ZigmonGateway/lr_rf002.h"
+#include "nrf24_chip.h"
 
 using namespace gw;
 using namespace gw::lr;
@@ -573,140 +575,92 @@ static void testBleLamp() {
 }
 
 
-// ---- (diagnostics) lr_diag.h --------------------------------------------------------------------------------
-// A register model of RF24 1.4.11 on an nRF24L01+ (what its methods write, as RF24.cpp does), with CE
-// and a microsecond clock, so the set-up and the RPD sweep can be checked register by register. CE is a
-// wire of its own: what the GPIO drives (ce) reaches the chip only while ceWired; ceStuckHigh is pin 3 on
-// 3.3 V. The chip sends a TX FIFO payload only after CE was high >= 10 us in TX mode, receives (RPD,
-// noise captures) only with CE high in RX mode; rpdWorks false is an RPD-less clone.
-struct FakeRF24 {
-  uint8_t r[0x20];
-  uint8_t p0[5], p1[5];
-  uint8_t addrWidth = 5, cfg = 0;
-  bool ce = false, p0rx = false;
-  int fifo = 2;               // stale payloads from before
-  uint32_t t = 0, ceSince = 0, chAt = 0;
-  int writesInRx = 0;         // RF_CH / RF_SETUP / SETUP_AW / addresses written with CE high
-  int rpdEarly = 0;           // RPD read too soon after CE high or a channel change
-  bool onAir[126] = {false};
-  bool clone = false;         // a clone that ignores SETUP_AW 0
-  bool ceWired = true, ceStuckHigh = false, rpdWorks = true;
-  int txFifo = 0, sent = 0, breaths = 0;
-  uint32_t ceHighTx = 0, txDoneAt = 0, polls = 0;
-  int noiseEvery = 0;         // a noise capture every n-th available() while receiving (0: none)
-  bool noiseOnAirOnly = false; // ... only on the channels with something on the air
-  bool chipCe() const { return ceStuckHigh || (ceWired && ce); }
-  bool receiving() const { return chipCe() && (cfg & dg::CFG_PRIM_RX) && (cfg & dg::CFG_PWR_UP); }
-  FakeRF24() {
-    memset(r, 0, sizeof r);
-    r[dg::R_SETUP_AW] = 3; r[dg::R_EN_AA] = 0x3F; r[dg::R_EN_RXADDR] = 3; r[dg::R_RF_CH] = 76; r[dg::R_RF_SETUP] = 0x07;
-    r[dg::R_SETUP_RETR] = 0x5F; r[dg::R_STATUS] = 0x4E; r[dg::R_DYNPD] = 0x01; r[dg::R_FEATURE] = 0x04;
-    for (int i = 0; i < 6; i++) r[dg::R_RX_PW_P0 + i] = 32;
-    memset(p0, 0xE7, 5); memset(p1, 0xC2, 5);
-    cfg = dg::CFG_EN_CRC | dg::CFG_CRCO | dg::CFG_PWR_UP;
-    r[dg::R_CONFIG] = cfg;
-  }
-  void w(uint8_t reg, uint8_t v) {
-    if (ce && (reg == dg::R_RF_CH || reg == dg::R_RF_SETUP || reg == dg::R_SETUP_AW)) writesInRx++;
-    if (reg == dg::R_SETUP_AW && clone && v == 0) v = 1;
-    if (reg == dg::R_STATUS) { r[reg] = (uint8_t)(r[reg] & ~v); return; }
-    r[reg] = v;
-    if (reg == dg::R_RF_CH) chAt = t;
-  }
-  void stopListening() { ce = false; cfg = (uint8_t)(cfg & ~dg::CFG_PRIM_RX); w(dg::R_CONFIG, cfg); w(dg::R_EN_RXADDR, (uint8_t)(r[dg::R_EN_RXADDR] | 1)); }
-  void setAutoAck(bool e) { w(dg::R_EN_AA, e ? 0x3F : 0); }
-  void disableDynamicPayloads() { w(dg::R_FEATURE, 0); w(dg::R_DYNPD, 0); }
-  void disableCRC() { cfg = (uint8_t)(cfg & ~dg::CFG_EN_CRC); w(dg::R_CONFIG, cfg); }
-  void setRetries(uint8_t d, uint8_t c) { w(dg::R_SETUP_RETR, (uint8_t)((d & 0xF) << 4 | (c & 0xF))); }
-  void setAddressWidth(uint8_t a) {
-    a = (uint8_t)(a - 2);
-    if (a) { w(dg::R_SETUP_AW, a % 4); addrWidth = (uint8_t)(a % 4 + 2); }
-    else { w(dg::R_SETUP_AW, 0); addrWidth = 2; }
-  }
-  void setRate(uint8_t rate) {
-    uint8_t s = (uint8_t)(r[dg::R_RF_SETUP] & ~(dg::RF_DR_LOW | dg::RF_DR_HIGH));
-    if (rate == RATE_250K) s |= dg::RF_DR_LOW;
-    else if (rate == RATE_2M) s |= dg::RF_DR_HIGH;
-    w(dg::R_RF_SETUP, s);
-  }
-  void setChannel(uint8_t c) { w(dg::R_RF_CH, c > 125 ? 125 : c); }
-  void setPayloadSize(uint8_t n) { for (int i = 0; i < 6; i++) w((uint8_t)(dg::R_RX_PW_P0 + i), n < 1 ? 1 : n > 32 ? 32 : n); }
-  void closeReadingPipe(uint8_t p) { w(dg::R_EN_RXADDR, (uint8_t)(r[dg::R_EN_RXADDR] & ~(1 << p))); if (!p) p0rx = false; }
-  void openReadingPipe(uint8_t c, const uint8_t* a) {
-    if (ce) writesInRx++;
-    if (c == 0) { memcpy(p0, a, addrWidth); p0rx = true; }
-    if (c == 1) memcpy(p1, a, addrWidth);
-    w(dg::R_EN_RXADDR, (uint8_t)(r[dg::R_EN_RXADDR] | (1 << c)));
-  }
-  void flush_rx() { fifo = 0; }
-  void startListening() {
-    cfg |= dg::CFG_PRIM_RX | dg::CFG_PWR_UP;
-    w(dg::R_CONFIG, cfg);
-    w(dg::R_STATUS, 0x70);
-    ce = true; ceSince = t;
-    if (!p0rx) closeReadingPipe(0);
-  }
-  bool testRPD() {
-    uint32_t since = ceSince > chAt ? ceSince : chAt;
-    bool ok = ce && (cfg & dg::CFG_PRIM_RX) && t - since >= dg::RPD_SETTLE_US;
-    if (!ok) rpdEarly++;
-    return ok && receiving() && rpdWorks && onAir[r[dg::R_RF_CH]];
-  }
-  void ceWrite(bool on) { if (on && !ce) ceSince = t; ce = on; if (!on) ceHighTx = 0; }
-  void waitUs(uint32_t us) {
-    if ((cfg & dg::CFG_PWR_UP) && !(cfg & dg::CFG_PRIM_RX) && txFifo && !txDoneAt && chipCe()) {
-      ceHighTx += us;
-      if (ceHighTx >= 10) txDoneAt = t + 130 + 310;   // PLL settling, then 32 bytes and the header at 1 Mbps
-    }
-    t += us;
-    if (txDoneAt && t >= txDoneAt) { txFifo--; sent++; r[dg::R_STATUS] |= dg::ST_TX_DS; txDoneAt = 0; ceHighTx = 0; }
-  }
-  void clearStatus() { w(dg::R_STATUS, 0x70); }
-  void openWritingPipe(const uint8_t* a) { memcpy(p0, a, addrWidth); }
-  void startFastWrite(const void*, uint8_t, bool, bool startTx = true) { if (txFifo < 3) txFifo++; if (startTx) ceWrite(true); }
-  uint8_t flush_tx() { txFifo = 0; txDoneAt = 0; return r[dg::R_STATUS]; }
-  bool available() {
-    if (!receiving() || !noiseEvery) return false;
-    if (noiseOnAirOnly && !onAir[r[dg::R_RF_CH]]) return false;
-    return ++polls % (uint32_t)noiseEvery == 0;
-  }
-  void read(void* b, uint8_t n) { memset(b, 0, n); }
-  void breathe() { breaths++; }
-  uint8_t reg(uint8_t x) {
-    if (x == dg::R_FIFO_STATUS)
-      return (uint8_t)((txFifo == 0 ? dg::FIFO_TX_EMPTY : 0) | (txFifo >= 3 ? dg::FIFO_TX_FULL : 0) | (fifo == 0 ? dg::FIFO_RX_EMPTY : 0));
-    return x == dg::R_CONFIG ? cfg : r[x];
-  }
-  void regs(uint8_t x, uint8_t* b, uint8_t n) { memcpy(b, x == dg::R_RX_ADDR_P0 ? p0 : p1, n > 5 ? 5 : n); }
+// ---- (diagnostics, 1.3.0) the module's own nRF24 driver (lr_nrf24.h) against a byte-level model of the chip -----
+// (nrf24_chip.h: the commands and registers, CE as a wire of its own, a microsecond clock, power-up, the RX/TX
+// settling, RPD latched as the datasheet says, the RX FIFO, packets on the air)
+typedef nrf::Driver<ChipPort> Drv;
+struct Rig {
+  Nrf24Chip chip;
+  ChipPort port;
+  Drv rf;
+  bool ok = false;
+  char why[96] = "";
+  Rig() : port{&chip, 0}, rf(port) { chip.advance(120000); }
+  Rig& up() { ok = rf.begin(why, sizeof why); return *this; }
+};
+// a bus with nothing on it: MISO pulled up
+struct DeadPort {
+  uint8_t xfer(uint8_t) { return 0xFF; }
+  void select(bool) {}
+  void ce(bool) {}
+  void waitUs(uint32_t) {}
+  void breathe() {}
 };
 
+static void testDriver() {
+  Rig r;
+  r.up();
+  CHECK(r.ok && r.why[0] == 0 && r.rf.plus());
+  CHECK(r.chip.pwr && (r.chip.reg[nrf::CONFIG] & nrf::PWR_UP) && !(r.chip.reg[nrf::CONFIG] & nrf::EN_CRC) && !r.chip.ce);
+  CHECK(r.chip.reg[nrf::EN_AA] == 0 && r.chip.reg[nrf::DYNPD] == 0 && r.chip.reg[nrf::FEATURE] == 0);
+  // the set-up waits Tpd2stby before CE goes high: never raised early
+  dg::Listen l;
+  dg::listenFor(dg::V_AA, 10, RATE_1M, &l);
+  dg::applyListen(r.rf, l);
+  CHECK(r.chip.ceHighBeforeStandby == 0 && r.chip.ce && r.chip.standby(r.chip.now));
+  // powered down and back: Tpd2stby waited again
+  r.rf.powerDown();
+  CHECK(!r.chip.pwr && !r.chip.ce);
+  dg::applyListen(r.rf, l);
+  CHECK(r.chip.ceHighBeforeStandby == 0 && r.chip.pwr);
+  // a chip that browned out and reset in between: the next set-up writes everything again
+  uint32_t t = r.chip.now;
+  r.chip = Nrf24Chip();
+  r.chip.now = t;
+  r.chip.pwr = true;  // (powered, registers at their reset values)
+  r.chip.pwrAt = 0;
+  dg::applyListen(r.rf, l);
+  char why[64];
+  CHECK(dg::verifyListen(r.rf, l, why, sizeof why) == 0);
+  // nothing on the bus
+  DeadPort dp;
+  nrf::Driver<DeadPort> dead(dp);
+  char w[96];
+  CHECK(!dead.begin(w, sizeof w) && strstr(w, "STATUS reads FF"));
+  CHECK(nrf::rfSetup(RATE_2M, 3) == 0x0E && nrf::rfSetup(RATE_250K, 0) == 0x20 && nrf::rfSetup(RATE_1M, 9) == 0x06);
+}
+
 static void testListenRegs() {
-  // Goodspeed's promiscuous set-up: 2-byte address 00 AA, CRC and auto-ack off, 32 bytes, only pipe 1
-  FakeRF24 rf;
+  // Goodspeed's promiscuous set-up: 2-byte address 00 AA, CRC and auto-ack off, 32 bytes, only pipe 0
+  Rig rig;
+  rig.up();
+  Nrf24Chip& c = rig.chip;
   dg::Listen l;
   CHECK(dg::listenFor(dg::V_AA, 40, RATE_2M, &l) && l.aw == 2 && l.len == 32 && l.addr[0] == 0xAA && l.addr[1] == 0x00);
-  dg::applyListen(rf, l);
-  CHECK(rf.r[dg::R_SETUP_AW] == 0);                        // the "illegal" 2-byte width
-  CHECK(rf.p1[0] == 0xAA && rf.p1[1] == 0x00);             // register order: on the air 00 AA
-  CHECK(rf.r[dg::R_EN_AA] == 0 && !(rf.cfg & dg::CFG_EN_CRC));
-  CHECK(rf.r[dg::R_EN_RXADDR] == 0x02);                    // pipe 0 (its reset address E7E7) closed
-  CHECK(rf.r[dg::R_DYNPD] == 0 && rf.r[dg::R_FEATURE] == 0 && rf.r[dg::R_RX_PW_P1] == 32);
-  CHECK(rf.r[dg::R_RF_CH] == 40 && (rf.r[dg::R_RF_SETUP] & 0x28) == dg::RF_DR_HIGH);
-  CHECK((rf.cfg & (dg::CFG_PRIM_RX | dg::CFG_PWR_UP)) == (dg::CFG_PRIM_RX | dg::CFG_PWR_UP) && rf.ce);
-  CHECK(rf.fifo == 0 && (rf.r[dg::R_STATUS] & 0x70) == 0);  // stale payloads flushed, RX_DR cleared
-  CHECK(rf.writesInRx == 0);                               // every set-up register written in standby
+  c.rxq.push_back(std::vector<uint8_t>(32, 7));   // a stale payload from before
+  c.reg[nrf::STATUS] |= 0x40;
+  dg::applyListen(rig.rf, l);
+  CHECK(c.reg[nrf::SETUP_AW] == 0);                          // the "illegal" 2-byte width
+  CHECK(c.p0[0] == 0xAA && c.p0[1] == 0x00);                 // register order: on the air 00 AA
+  CHECK(c.reg[nrf::EN_AA] == 0 && !(c.reg[nrf::CONFIG] & nrf::EN_CRC));
+  CHECK(c.reg[nrf::EN_RXADDR] == 0x01);                      // pipe 0 only
+  CHECK(c.reg[nrf::DYNPD] == 0 && c.reg[nrf::FEATURE] == 0 && c.reg[nrf::RX_PW_P0] == 32);
+  CHECK(c.reg[nrf::RF_CH] == 40 && (c.reg[nrf::RF_SETUP] & 0x28) == nrf::DR_HIGH);
+  CHECK((c.reg[nrf::CONFIG] & (nrf::PRIM_RX | nrf::PWR_UP)) == (nrf::PRIM_RX | nrf::PWR_UP) && c.ce);
+  CHECK(c.rxq.empty() && (c.reg[nrf::STATUS] & 0x70) == 0);  // stale payloads flushed, RX_DR cleared
+  CHECK(c.writesInRx == 0);                                  // every set-up register written with CE low
   char why[64];
-  CHECK(dg::verifyListen(rf, l, why, sizeof why) == 0 && why[0] == 0);
+  CHECK(dg::verifyListen(rig.rf, l, why, sizeof why) == 0 && why[0] == 0);
   // 250 kbps: RF_DR_LOW alone; the 00 55 variant
   CHECK(dg::listenFor(dg::V_55, 3, RATE_250K, &l));
-  dg::applyListen(rf, l);
-  CHECK((rf.r[dg::R_RF_SETUP] & 0x28) == dg::RF_DR_LOW && rf.p1[0] == 0x55 && rf.r[dg::R_RF_CH] == 3);
-  CHECK(dg::verifyListen(rf, l, why, sizeof why) == 0);
+  dg::applyListen(rig.rf, l);
+  CHECK((c.reg[nrf::RF_SETUP] & 0x28) == nrf::DR_LOW && c.p0[0] == 0x55 && c.reg[nrf::RF_CH] == 3);
+  CHECK(dg::verifyListen(rig.rf, l, why, sizeof why) == 0 && c.writesInRx == 0);
   // the XN297's preamble 71 0F 55 as a 3-byte address (register order 55 0F 71)
   CHECK(dg::listenFor(dg::V_XN297, 77, RATE_1M, &l) && l.aw == 3);
-  dg::applyListen(rf, l);
-  CHECK(rf.r[dg::R_SETUP_AW] == 1 && rf.p1[0] == 0x55 && rf.p1[1] == 0x0F && rf.p1[2] == 0x71 && (rf.r[dg::R_RF_SETUP] & 0x28) == 0);
-  CHECK(dg::verifyListen(rf, l, why, sizeof why) == 0);
+  dg::applyListen(rig.rf, l);
+  CHECK(c.reg[nrf::SETUP_AW] == 1 && c.p0[0] == 0x55 && c.p0[1] == 0x0F && c.p0[2] == 0x71 && (c.reg[nrf::RF_SETUP] & 0x28) == 0);
+  CHECK(dg::verifyListen(rig.rf, l, why, sizeof why) == 0);
   // a Mi-Light sync word: 4 bytes, the radio's channels 2 MHz up (PL1167: 2402 + n)
   CHECK(dg::listenFor(dg::V_PL1, 11, RATE_1M, &l) && l.aw == 4);
   uint8_t a[5];
@@ -717,28 +671,58 @@ static void testListenRegs() {
   CHECK(!dg::varChannels(dg::V_AA, chs) && dg::plToNrf(9) == 11);
   CHECK(!dg::listenFor(dg::V_COUNT, 1, RATE_1M, &l) && !dg::listenFor(dg::V_AA, 126, RATE_1M, &l));
   // a clone that does not take the 2-byte width: the read-back says so
-  FakeRF24 cl;
-  cl.clone = true;
+  Rig cl;
+  cl.chip.clone = true;
+  cl.up();
   dg::listenFor(dg::V_AA, 10, RATE_1M, &l);
-  dg::applyListen(cl, l);
-  CHECK(dg::verifyListen(cl, l, why, sizeof why) == 1);
+  dg::applyListen(cl.rf, l);
+  CHECK(dg::verifyListen(cl.rf, l, why, sizeof why) == 1);
   CHECK_STR(why, "SETUP_AW reads 01, wrote 00");
   CHECK_STR(dg::varName(dg::V_XN297), "xn297");
 }
 
+// The RPD sweep: the user's symptom (every channel 0 on a chip that works) and its fix
 static void testRpd() {
-  FakeRF24 rf;
+  Rig rig;
+  rig.up();
   dg::Listen l;
   dg::listenFor(dg::V_AA, 0, RATE_1M, &l);
-  dg::applyListen(rf, l);
-  rf.onAir[37] = rf.onAir[38] = true;
+  dg::applyListen(rig.rf, l);
+  rig.chip.onAir[37] = rig.chip.onAir[38] = true;
+  // firmware 1.2.0-1.3.0's order: CE low, RF_CH, CE high, the dwell, RPD read with CE STILL HIGH - the chip
+  // latches RPD at the end of a receive period, so every read is 0, the carriers' channels too
+  int old = 0;
+  for (uint8_t c = 0; c < dg::NCH; c++) {
+    rig.rf.ceWrite(false);
+    rig.rf.w(nrf::RF_CH, c);
+    rig.rf.ceWrite(true);
+    rig.rf.waitUs(1000);
+    old += (rig.rf.reg(nrf::RPD) & 1) ? 1 : 0;
+  }
+  CHECK(old == 0);
+  // ours: receive periods ended by CE low, RPD read as latched
   int hits = 0;
-  for (uint8_t c = 0; c < dg::NCH; c++) hits += dg::rpdSample(rf, c, 50) ? 1 : 0;   // a too short dwell is raised to 170 us
-  CHECK(hits == 2 && rf.rpdEarly == 0 && rf.writesInRx == 0);
-  CHECK(rf.t >= (uint32_t)dg::NCH * dg::RPD_SETTLE_US);
-  // reading RPD right after a channel change is what the sweep must not do
-  rf.setChannel(37);
-  CHECK(!rf.testRPD() && rf.rpdEarly == 1);
+  for (uint8_t c = 0; c < dg::NCH; c++) hits += dg::rpdSample(rig.rf, c, 50) ? 1 : 0;   // a too short dwell is raised to 170 us
+  CHECK(hits == 2 && rig.chip.shortPeriods == 0 && rig.chip.writesInRx == 0);
+  // a chip that also gives RPD live: the same
+  rig.chip.rpdLatchOnly = false;
+  hits = 0;
+  for (uint8_t c = 0; c < dg::NCH; c++) hits += dg::rpdSample(rig.rf, c, 200) ? 1 : 0;
+  CHECK(hits == 2);
+  // a burst of 150 us (a remote's frame) in the middle of a 1 ms dwell: the dwell is several periods, one catches it
+  rig.chip.rpdLatchOnly = true;
+  rig.chip.onAir[37] = rig.chip.onAir[38] = false;
+  uint32_t t = rig.chip.now;
+  rig.chip.bursts.push_back({60, t + 400, t + 1100});
+  CHECK(dg::rpdSample(rig.rf, 60, 1500));
+  CHECK(!dg::rpdSample(rig.rf, 60, 1000));   // over
+  // CE not reaching the chip: nothing at all
+  Rig nc;
+  nc.chip.ceWired = false;
+  nc.up();
+  dg::applyListen(nc.rf, l);
+  nc.chip.onAir[37] = true;
+  CHECK(!dg::rpdSample(nc.rf, 37, 1000));
 }
 
 static void testActivity() {
@@ -799,34 +783,40 @@ static void testRadioTest() {
   auto none = [](uint32_t) {};
   dg::TxTest tx;
   // a good chip: the payload waits in the TX FIFO until the CE pulse, then TX_DS
-  FakeRF24 rf;
-  rf.startFastWrite("x", 1, true, false);
-  rf.cfg = (uint8_t)(rf.cfg & ~dg::CFG_PRIM_RX);
-  rf.waitUs(2000);
-  CHECK(rf.sent == 0 && !(rf.r[dg::R_STATUS] & dg::ST_TX_DS));   // CE low: nothing goes
-  rf.flush_tx();
-  dg::txTest(rf, 76, &tx);
-  CHECK(tx.res == dg::TX_OK && rf.sent == 1 && tx.us >= dg::CE_PULSE_US && tx.us < 1000);
-  CHECK(rf.r[dg::R_EN_AA] == 0 && rf.r[dg::R_RF_CH] == 76 && (rf.r[dg::R_SETUP_RETR] & 0x0F) == 0);   // auto-ack off, no retries
-  CHECK(rf.txFifo == 0 && !(rf.r[dg::R_STATUS] & dg::ST_TX_DS) && !rf.ce);   // flushed, cleared, CE low
+  Rig rf;
+  rf.up();
+  dg::txTest(rf.rf, 76, &tx);
+  CHECK(tx.res == dg::TX_OK && rf.chip.sent == 1 && rf.chip.sentCh == 76 && tx.us >= dg::CE_PULSE_US && tx.us < 1000);
+  CHECK(rf.chip.reg[nrf::EN_AA] == 0 && rf.chip.reg[nrf::RF_CH] == 76 && (rf.chip.reg[nrf::SETUP_RETR] & 0x0F) == 0);
+  CHECK(rf.chip.txn == 0 && !(rf.chip.reg[nrf::STATUS] & dg::ST_TX_DS) && !rf.chip.ce);   // flushed, cleared, CE low
   CHECK_STR(dg::txName(tx.res), "ok");
+  // a packet of our own (Mi-Light send): TX_DS each time, the bytes as given
+  uint8_t pkt[4] = {1, 2, 3, 4}, ad[5] = {9, 8, 7, 6, 5};
+  rf.rf.txSetup(RATE_1M, 4, ad);
+  uint32_t us = 0;
+  CHECK(rf.rf.txOnce(20, pkt, 4, &us) && rf.chip.sent == 2 && rf.chip.sentData.size() == 4 && rf.chip.sentData[3] == 4);
+  CHECK(rf.chip.reg[nrf::SETUP_AW] == 2 && rf.chip.tx[0] == 9 && rf.chip.tx[3] == 6);
   // the RX set-up comes back after it
   dg::Listen l;
   dg::listenFor(dg::V_AA, 0, RATE_1M, &l);
-  dg::applyListen(rf, l);
+  dg::applyListen(rf.rf, l);
   char why[64];
-  CHECK(dg::verifyListen(rf, l, why, sizeof why) == 0 && rf.receiving());
+  rf.chip.advance(200);
+  CHECK(dg::verifyListen(rf.rf, l, why, sizeof why) == 0 && rf.chip.receiving(rf.chip.now));
   // CE not wired: SPI fine, the packet stays in the FIFO
-  FakeRF24 nc;
-  nc.ceWired = false;
-  dg::txTest(nc, 76, &tx);
-  CHECK(tx.res == dg::TX_NO_CE && nc.sent == 0 && !(tx.fifo & dg::FIFO_TX_EMPTY) && tx.us >= dg::TX_WAIT_US);
-  CHECK(nc.txFifo == 0);   // flushed afterwards
+  Rig nc;
+  nc.chip.ceWired = false;
+  nc.up();
+  CHECK(nc.ok);   // "found": SPI alone
+  dg::txTest(nc.rf, 76, &tx);
+  CHECK(tx.res == dg::TX_NO_CE && nc.chip.sent == 0 && !(tx.fifo & dg::FIFO_TX_EMPTY) && tx.us >= dg::TX_WAIT_US);
+  CHECK(nc.chip.txn == 0);   // flushed afterwards
   // CE stuck high (pin 3 on 3.3 V): it goes before the pulse
-  FakeRF24 hi;
-  hi.ceStuckHigh = true;
-  dg::txTest(hi, 76, &tx);
-  CHECK(tx.res == dg::TX_CE_HIGH && hi.sent == 1);
+  Rig hi;
+  hi.chip.ceStuckHigh = true;
+  hi.up();
+  dg::txTest(hi.rf, 76, &tx);
+  CHECK(tx.res == dg::TX_CE_HIGH && hi.chip.sent == 1);
 
   // the receiver on the own Wi-Fi channel 6: nRF24 ch 27-47
   uint8_t from, to;
@@ -838,25 +828,28 @@ static void testRadioTest() {
   CHECK(from == 0 && to == 125);
   dg::rxBand(true, 0, &from, &to);
   CHECK(from == 0 && to == 125);
-  auto wifiOn = [](FakeRF24& f) { for (int c = 26; c <= 48; c++) f.onAir[c] = true; f.noiseEvery = 20; };
+  auto wifiOn = [](Nrf24Chip& f) { for (int c = 26; c <= 48; c++) f.onAir[c] = true; f.noiseEvery = 400; };
   dg::RxProbe p;
-  FakeRF24 good;
-  wifiOn(good);
+  Rig good;
+  good.up();
+  wifiOn(good.chip);
   int kicks = 0;
-  dg::rxProbe(good, 27, 47, 200, 1000, 4000, [&](uint32_t) { kicks++; }, &p);
-  CHECK(p.rpdHits == 200 && p.pkts > 0 && p.samples == 200 && kicks == 200 + 21 && good.breaths > 0 && good.rpdEarly == 0);
+  dg::rxProbe(good.rf, 27, 47, 200, 1000, 4000, [&](uint32_t) { kicks++; }, &p);
+  CHECK(p.rpdHits == 200 && p.pkts > 0 && p.samples == 200 && kicks == 200 + 21 && good.port.breaths > 0 && good.chip.shortPeriods == 0);
   CHECK(dg::rxVerdict(true, p.rpdHits, p.pkts) == dg::RXV_OK);
   // CE not wired: the receiver never listens - nothing
-  FakeRF24 deaf;
-  wifiOn(deaf);
-  deaf.ceWired = false;
-  dg::rxProbe(deaf, 27, 47, 200, 1000, 4000, none, &p);
+  Rig deaf;
+  deaf.chip.ceWired = false;
+  deaf.up();
+  wifiOn(deaf.chip);
+  dg::rxProbe(deaf.rf, 27, 47, 200, 1000, 4000, none, &p);
   CHECK(p.rpdHits == 0 && p.pkts == 0 && dg::rxVerdict(true, p.rpdHits, p.pkts) == dg::RXV_DEAF);
   // an RPD-less clone: noise captures, no RPD hit -> channel activity counts noise captures
-  FakeRF24 nordp;
-  wifiOn(nordp);
-  nordp.rpdWorks = false;
-  dg::rxProbe(nordp, 27, 47, 200, 1000, 4000, none, &p);
+  Rig nordp;
+  nordp.chip.rpdWorks = false;
+  nordp.up();
+  wifiOn(nordp.chip);
+  dg::rxProbe(nordp.rf, 27, 47, 200, 1000, 4000, none, &p);
   CHECK(p.rpdHits == 0 && p.pkts > 0);
   uint8_t v = dg::rxVerdict(true, p.rpdHits, p.pkts);
   CHECK(v == dg::RXV_NO_RPD && dg::measureFor(v) == dg::MS_NOISE && dg::measureFor(dg::RXV_OK) == dg::MS_RPD);
@@ -932,30 +925,41 @@ static void testActivityDeaf() {
   b.reset();
   for (int s = 0; s < 12; s++) for (uint8_t c = 0; c < dg::NCH; c++) b.sample(c, c == 37 && s % 3 == 0);
   CHECK(!dg::allSilent(b));                 // Wi-Fi heard in the baseline
-  // the user's chip seen through the model: CE not wired, Wi-Fi on the air, every sweep all zero
-  FakeRF24 rf;
-  rf.ceWired = false;
-  for (int c = 26; c <= 48; c++) rf.onAir[c] = true;
+  // CE not reaching the chip seen through the model: Wi-Fi on the air, every sweep all zero
+  Rig rf;
+  rf.chip.ceWired = false;
+  rf.up();
+  for (int c = 26; c <= 48; c++) rf.chip.onAir[c] = true;
   dg::Listen l;
   dg::listenFor(dg::V_AA, 0, RATE_1M, &l);
-  dg::applyListen(rf, l);
+  dg::applyListen(rf.rf, l);
   dg::Activity u;
   u.reset();
-  for (int s = 0; s < 12; s++) for (uint8_t c = 0; c < dg::NCH; c++) u.sample(c, dg::actSample(rf, dg::MS_RPD, c, 200));
+  for (int s = 0; s < 12; s++) for (uint8_t c = 0; c < dg::NCH; c++) u.sample(c, dg::actSample(rf.rf, dg::MS_RPD, c, 200));
   CHECK(dg::allSilent(u));
+  // the working chip: the own Wi-Fi's channels light up
+  Rig ok;
+  ok.up();
+  for (int c = 26; c <= 48; c++) ok.chip.onAir[c] = true;
+  dg::applyListen(ok.rf, l);
+  dg::Activity w;
+  w.reset();
+  for (int s = 0; s < 12; s++) for (uint8_t c = 0; c < dg::NCH; c++) w.sample(c, dg::actSample(ok.rf, dg::MS_RPD, c, 200));
+  CHECK(!dg::allSilent(w) && w.hits[0][37] == 12 && w.hits[0][60] == 0);
   // the fallback measure: an RPD-less clone hears the remote on 20 as noise captures, RPD sees nothing
-  FakeRF24 cl;
-  cl.rpdWorks = false;
-  cl.noiseEvery = 3;
-  cl.noiseOnAirOnly = true;
-  cl.onAir[20] = true;
-  dg::applyListen(cl, l);
+  Rig cl;
+  cl.chip.rpdWorks = false;
+  cl.chip.noiseEvery = 300;
+  cl.chip.noiseOnAirOnly = true;
+  cl.chip.onAir[20] = true;
+  cl.up();
+  dg::applyListen(cl.rf, l);
   dg::Activity r, n;
   r.reset(); n.reset();
-  for (int s = 0; s < 3; s++) for (uint8_t c = 0; c < dg::NCH; c++) r.sample(c, dg::actSample(cl, dg::MS_RPD, c, 200));
-  for (int s = 0; s < 3; s++) for (uint8_t c = 0; c < dg::NCH; c++) n.sample(c, dg::actSample(cl, dg::MS_NOISE, c, 200));
+  for (int s = 0; s < 3; s++) for (uint8_t c = 0; c < dg::NCH; c++) r.sample(c, dg::actSample(cl.rf, dg::MS_RPD, c, 200));
+  for (int s = 0; s < 3; s++) for (uint8_t c = 0; c < dg::NCH; c++) n.sample(c, dg::actSample(cl.rf, dg::MS_NOISE, c, 200));
   CHECK(r.hits[0][20] == 0 && n.hits[0][20] == 3 && n.hits[0][19] == 0 && n.hits[0][21] == 0);
-  CHECK(dg::noiseSample(cl, 20, 1000) > 0 && dg::noiseSample(cl, 30, 1000) == 0);
+  CHECK(dg::noiseSample(cl.rf, 20, 1000) > 0 && dg::noiseSample(cl.rf, 30, 1000) == 0);
   CHECK_STR(dg::measureName(dg::MS_NOISE), "noise");
 }
 
@@ -1115,7 +1119,299 @@ static void testLayout() {
   CHECK(strstr(code, "+check") != nullptr);
 }
 
+// ---- (1.3.0) the IKK / EYLM SN-RF002 remote, receive only (lr_rf002.h) ----------------------------------------
+// Made-up IDs and random rolling codes (never a real remote's).
+static const uint8_t ID_A[10] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0x0A};
+static const uint8_t ID_B[10] = {0xA0, 0xB1, 0xC2, 0xD3, 0xE4, 0xF5, 0x06, 0x17, 0x28, 0x39};
+static uint32_t g_rng = 12345;
+static uint8_t rnd8() { g_rng = g_rng * 1103515245u + 12345u; return (uint8_t)(g_rng >> 16); }
+static void rndRoll(uint8_t r[5]) { for (int i = 0; i < 5; i++) r[i] = rnd8(); }
+
+static void testRf002Frames() {
+  uint8_t a[5];
+  rf002::address(rf002::SYNC_DEFAULT, a);
+  CHECK(a[0] == 0x54 && a[1] == 0x29 && a[2] == 0x44 && a[3] == 0x41 && a[4] == 0);   // register order: 41 first on the air
+  char t[21];
+  rf002::syncText(rf002::SYNC_DEFAULT, t);
+  CHECK_STR(t, "41442954");
+  uint8_t s[4];
+  CHECK(rf002::parseSync("0A0b0C0d", s) && s[0] == 0x0A && s[3] == 0x0D && !rf002::parseSync("41442", s) && !rf002::parseSync("4144295g", s));
+  // the hop set: 12, 28, ... 124
+  CHECK(rf002::hopChannel(0) == 12 && rf002::hopChannel(7) == 124 && rf002::hopChannel(8) == 12);
+  CHECK(rf002::isHopChannel(44) && rf002::isHopChannel(124) && !rf002::isHopChannel(45) && !rf002::isHopChannel(140) && !rf002::isHopChannel(0));
+  // a frame: ID, key, rolling code, 0x40
+  uint8_t roll[5], f[32];
+  rndRoll(roll);
+  rf002::build(ID_A, 0x3222, roll, f);
+  CHECK(f[17] == 0x40 && f[10] == 0x32 && f[11] == 0x22 && memcmp(f, ID_A, 10) == 0);
+  rf002::Frame fr;
+  CHECK(rf002::parse(f, 18, &fr) && fr.cmd == 0x3222 && memcmp(fr.id, ID_A, 10) == 0);
+  // the nRF24 hands 32 bytes when listening for 32: the rest is noise, ignored
+  for (int i = 18; i < 32; i++) f[i] = rnd8();
+  rf002::Frame fr2;
+  CHECK(rf002::parse(f, 32, &fr2) && fr2.rollHash == fr.rollHash);
+  // not a frame: too short, the tail wrong, an ID of noise
+  CHECK(!rf002::parse(f, 17, &fr2));
+  f[17] = 0x41;
+  CHECK(!rf002::parse(f, 18, &fr2));
+  uint8_t z[18] = {0};
+  z[17] = 0x40;
+  CHECK(!rf002::parse(z, 18, &fr2));
+  memset(z, 0xFF, 17);
+  CHECK(!rf002::parse(z, 18, &fr2));
+  // another rolling code: another hash (the code itself is not kept in the frame)
+  uint8_t roll2[5];
+  rndRoll(roll2);
+  rf002::build(ID_A, 0x3222, roll2, f);
+  CHECK(rf002::parse(f, 18, &fr2) && fr2.rollHash != fr.rollHash);
+  CHECK(sizeof(rf002::Frame) <= 20);   // the ID, the key, a 32-bit hash: no room for 40 bits of rolling code
+  // ID and key as text
+  rf002::idText(ID_A, t);
+  CHECK_STR(t, "112233445566778899" "0a");
+  uint8_t id[10];
+  CHECK(rf002::parseId("112233445566778899" "0A", id) && memcmp(id, ID_A, 10) == 0 && !rf002::parseId("1122", id));
+  CHECK(rf002::idHash(ID_A) != rf002::idHash(ID_B) && rf002::idHash(ID_A) != 0);
+  char c[5];
+  rf002::cmdText(0xA021, c);
+  CHECK_STR(c, "a021");
+  uint16_t cmd;
+  CHECK(rf002::parseCmd("3222", &cmd) && cmd == 0x3222 && !rf002::parseCmd("322", &cmd));
+  char u[rf002::KEYNAME_LEN];
+  rf002::unnamed(0x3222, u);
+  CHECK_STR(u, "key_3222");
+  CHECK(rf002::keyNameOk(u) && rf002::keyNameOk("a_on") && !rf002::keyNameOk("A on") && !rf002::keyNameOk("1on") &&
+        !rf002::keyNameOk("") && !rf002::keyNameOk("abcdefghijklmnopqrstuvwxy"));
+}
+
+// The repeats of one press (~9 ms apart, the same rolling code) are ONE press; a held key too; the next press
+// (a new rolling code) is another, even right after; two remotes at once do not mix.
+static void testRf002Presses() {
+  rf002::Presses p;
+  p.reset();
+  uint8_t roll[5], f[18];
+  rf002::Frame fr;
+  rndRoll(roll);
+  rf002::build(ID_A, 0x3222, roll, f);
+  rf002::parse(f, 18, &fr);
+  int presses = 0;
+  for (int k = 0; k < 12; k++) presses += p.fresh(fr, 1000 + 9 * k) ? 1 : 0;   // 12 repeats
+  CHECK(presses == 1);
+  // repeats heard sparsely (a parked receiver hears 1 in 8): still one press
+  for (int k = 0; k < 5; k++) presses += p.fresh(fr, 1100 + 72 * k) ? 1 : 0;
+  CHECK(presses == 1);
+  // the same rolling code long after: another press (a replay of it would be refused by the lamp anyway)
+  CHECK(p.fresh(fr, 5000));
+  // the same key pressed again: a new rolling code, a new press at once
+  uint8_t roll2[5];
+  rndRoll(roll2);
+  rf002::Frame fr2;
+  rf002::build(ID_A, 0x3222, roll2, f);
+  rf002::parse(f, 18, &fr2);
+  CHECK(p.fresh(fr2, 5010) && !p.fresh(fr2, 5019));
+  // another key in the middle of nothing: a press
+  rf002::Frame fr3;
+  rndRoll(roll);
+  rf002::build(ID_A, 0x3020, roll, f);
+  rf002::parse(f, 18, &fr3);
+  CHECK(p.fresh(fr3, 5030));
+  // two remotes interleaved: each its own press, repeats of each grouped
+  rf002::Frame b1;
+  rndRoll(roll);
+  rf002::build(ID_B, 0x3222, roll, f);
+  rf002::parse(f, 18, &b1);
+  rndRoll(roll2);
+  rf002::build(ID_A, 0x3021, roll2, f);
+  rf002::Frame a1;
+  rf002::parse(f, 18, &a1);
+  int n = 0;
+  for (int k = 0; k < 10; k++) {
+    n += p.fresh(b1, 6000 + 9 * k) ? 1 : 0;
+    n += p.fresh(a1, 6004 + 9 * k) ? 1 : 0;
+  }
+  CHECK(n == 2);
+}
+
+// The receiver end to end through the driver and the chip model: parked on one channel of the hop set while the
+// remote hops over all 8, a press heard once; frames of another sync word, noise and other channels not.
+static void testRf002Receive() {
+  Rig rig;
+  rig.up();
+  uint8_t addr[5];
+  rf002::address(rf002::SYNC_DEFAULT, addr);
+  rf002::Park park;
+  park.reset(0);
+  uint32_t ms0 = rig.chip.now / 1000;
+  uint8_t ch = park.channel(ms0);
+  nrf::Rx rx;
+  memset(&rx, 0, sizeof rx);
+  rx.ch = ch; rx.rate = RATE_1M; rx.aw = rf002::AW; rx.len = rf002::FRAME_LEN;
+  memcpy(rx.addr, addr, 5);
+  rig.rf.listen(rx);
+  CHECK(rig.chip.reg[nrf::SETUP_AW] == 2 && rig.chip.reg[nrf::RX_PW_P0] == 18 && rig.chip.p0[0] == 0x54 && rig.chip.p0[3] == 0x41);
+  // three presses of A (on, off, on), 14 repeats each, 9 ms apart, frame k on channel 12 + 16 (k % 8)
+  uint32_t t0 = rig.chip.now + 1000;
+  uint16_t keys[3] = {0x3020, 0x3222, 0x3020};
+  for (int p = 0; p < 3; p++) {
+    uint8_t roll[5];
+    rndRoll(roll);
+    for (int k = 0; k < 14; k++) {
+      Nrf24Chip::Air a;
+      memset(&a, 0, sizeof a);
+      a.at = t0 + (uint32_t)p * 400000 + (uint32_t)k * 9000;
+      a.ch = rf002::hopChannel((uint8_t)(k + p));
+      a.rate = RATE_1M; a.aw = 4;
+      memcpy(a.addr, addr, 5);
+      rf002::build(ID_A, keys[p], roll, a.d);
+      a.n = 18;
+      rig.chip.air.push_back(a);
+    }
+  }
+  // another family's frame on the same channel (another sync word) and a frame with a bad tail
+  Nrf24Chip::Air o;
+  memset(&o, 0, sizeof o);
+  o.at = t0 + 1300000; o.ch = ch; o.rate = RATE_1M; o.aw = 4;
+  o.addr[0] = 0x14; o.addr[1] = 0x7A; o.addr[2] = 0x25; o.addr[3] = 0x8B;
+  uint8_t r0[5] = {1, 2, 3, 4, 5};
+  rf002::build(ID_B, 0x3222, r0, o.d);
+  o.n = 18;
+  rig.chip.air.push_back(o);
+  o.at += 5000;
+  memcpy(o.addr, addr, 5);
+  o.d[17] = 0x00;
+  rig.chip.air.push_back(o);
+  rf002::Presses pr;
+  pr.reset();
+  std::vector<uint16_t> got;
+  int frames = 0;
+  for (uint32_t ms = 0; ms < 1400; ms++) {
+    rig.chip.advance(1000);
+    while (rig.rf.available()) {
+      uint8_t b[18];
+      rig.rf.read(b, 18);
+      rf002::Frame f;
+      if (!rf002::parse(b, 18, &f)) continue;
+      frames++;
+      CHECK(memcmp(f.id, ID_A, 10) == 0);
+      if (pr.fresh(f, ms)) got.push_back(f.cmd);
+    }
+  }
+  CHECK(frames >= 3 && frames <= 9);   // parked: one or two of each press's 14
+  CHECK(got.size() == 3 && got[0] == 0x3020 && got[1] == 0x3222 && got[2] == 0x3020);
+  CHECK(rig.chip.drops == 0 && rig.chip.writesInRx == 0);
+  // the parking: on by itself every PARK_MS while nothing is heard; it stays where frames come
+  rf002::Park k;
+  k.reset(0);
+  CHECK(k.channel(0) == 12 && k.channel(rf002::PARK_MS - 1) == 12 && k.channel(rf002::PARK_MS) == 28);
+  k.heard(2000);
+  CHECK(k.channel(2000 + 3 * rf002::PARK_MS) == 28);
+  CHECK(k.channel(2000 + rf002::STAY_MS + 1) == 44);
+  for (int i = 0; i < 20; i++) CHECK(rf002::isHopChannel(k.channel(100000 + (uint32_t)i * rf002::PARK_MS)));
+}
+
+// "Name the keys": press each key once as the name is asked for; a key already named this round says so
+static void testRf002Learn() {
+  rf002::Learner l;
+  l.reset();
+  CHECK(l.current() == nullptr && l.press(0x3020) == rf002::LR_IDLE);
+  const char* names[] = {"on", "off", "Bad Name", "on", "a_on"};
+  CHECK(l.begin(names, 5) && l.n == 3);   // the bad one and the double left out
+  CHECK_STR(l.current(), "on");
+  CHECK(l.press(0x3020) == rf002::LR_NAMED);
+  CHECK_STR(l.current(), "off");
+  CHECK(l.press(0x3020) == rf002::LR_TAKEN);   // "on" again: already named
+  CHECK_STR(l.taken, "on");
+  CHECK_STR(l.current(), "off");
+  CHECK(l.press(0x3222) == rf002::LR_NAMED);
+  l.skip();                                    // no a_on on this remote
+  CHECK(!l.active && l.current() == nullptr && l.have[0] && l.have[1] && !l.have[2] && l.cmd[1] == 0x3222);
+  CHECK(l.begin(rf002::KEY_SET, rf002::N_KEY_SET) && l.n == 18);
+  for (uint8_t i = 0; i < 17; i++) CHECK(l.press((uint16_t)(0x2000 + i)) == rf002::LR_NAMED);
+  CHECK(l.press(0x2100) == rf002::LR_DONE && !l.active);
+  const char* none[] = {"X"};
+  CHECK(!l.begin(none, 1));
+}
+
+// What each named key does to the lamp's assumed state
+static void testRf002State() {
+  uint8_t op, zone;
+  rf002::funcOf("on", &op, &zone);
+  CHECK(op == OP_ON && zone == 0);
+  rf002::funcOf("c_off", &op, &zone);
+  CHECK(op == OP_OFF && zone == 3);
+  rf002::funcOf("sun", &op, &zone);
+  CHECK(op == OP_WHITE);
+  rf002::funcOf("left", &op, &zone);
+  CHECK(op == OP_WARMER);
+  rf002::funcOf("right", &op, &zone);
+  CHECK(op == OP_COOLER);
+  rf002::funcOf("e_on", &op, &zone);
+  CHECK(op == OP_NONE && zone == 0);
+  rf002::funcOf("key_3222", &op, &zone);
+  CHECK(op == OP_NONE);
+  auto press = [](Light& l, const char* name) {
+    uint8_t o, z;
+    rf002::funcOf(name, &o, &z);
+    Key k{o, z, 0};
+    return apply(&l, k);
+  };
+  Light l = lightDefaults();
+  l.on = false;
+  CHECK(press(l, "on") && l.on);
+  uint8_t b = l.bright;
+  press(l, "down");
+  press(l, "down");
+  CHECK(l.bright == b - 20 && l.on);
+  press(l, "up");
+  CHECK(l.bright == b - 10);
+  uint16_t m = l.mired;
+  press(l, "left");
+  CHECK(l.mired > m || l.mired == MIRED_MAX);
+  press(l, "right");
+  press(l, "right");
+  CHECK(l.mired < m || l.mired == MIRED_MIN);
+  CHECK(press(l, "night") && l.mode == LM_NIGHT && l.on);
+  CHECK(press(l, "full") && l.bright == 100 && l.mode == LM_WHITE);
+  CHECK(press(l, "half") && l.bright == 50);
+  press(l, "night");
+  CHECK(press(l, "sun") && l.mode == LM_WHITE);
+  CHECK(press(l, "off") && !l.on);
+  CHECK(!press(l, "key_3222"));   // a key without a function changes nothing
+  // RawKey records of this family: the key in data[0..1], no channels; never sent
+  RawKey k;
+  memset(&k, 0, sizeof k);
+  snprintf(k.id, sizeof k.id, "hall_on");
+  snprintf(k.name, sizeof k.name, "on");
+  snprintf(k.remote, sizeof k.remote, "hall");
+  k.backend = B_RF002;
+  k.len = 2; k.data[0] = 0x30; k.data[1] = 0x20; k.ctr = -1; k.func = OP_ON;
+  uint8_t buf[KEY_BYTES_MAX];
+  size_t n = encodeKey(k, buf, sizeof buf);
+  RawKey back;
+  CHECK(n > 0 && decodeKey(buf, n, &back) && back.backend == B_RF002 && back.data[0] == 0x30 && back.func == OP_ON);
+  char code[80];
+  keyCode(back, code, sizeof code);
+  CHECK_STR(code, "rf002 key 3020");
+  CHECK_STR(backendName(B_RF002), "rf002");
+  // the remote record keeps the ID (never a rolling code)
+  Remote r = remoteDefaults();
+  snprintf(r.id, sizeof r.id, "hall");
+  snprintf(r.name, sizeof r.name, "Hall");
+  r.proto = P_RF002;
+  r.zones = 4;
+  memcpy(r.xid, ID_A, 10);
+  r.rid = rf002::idHash(ID_A);
+  uint8_t rb[REMOTE_BYTES_MAX];
+  size_t rn = encodeRemote(r, rb, sizeof rb);
+  Remote rr;
+  CHECK(rn > 0 && decodeRemote(rb, rn, &rr) && rr.proto == P_RF002 && memcmp(rr.xid, ID_A, 10) == 0 && rr.zones == 4);
+  CHECK_STR(protoName(P_RF002), "rf002");
+  CHECK(capsOf(P_RF002).zones == 4 && !isMilight(P_RF002) && radioOf(P_RF002) == nullptr);
+  Feat f = featRaw(&back, 1, "hall", 1);
+  CHECK(f.onoff && !f.bright);
+}
+
 int main() {
+  testDriver();
   testListenRegs();
   testRpd();
   testActivity();
@@ -1138,6 +1434,11 @@ int main() {
   testRecords();
   testRawRemote();
   testSettingsAndPins();
+  testRf002Frames();
+  testRf002Presses();
+  testRf002Receive();
+  testRf002Learn();
+  testRf002State();
   printf("\nlightremote: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

@@ -72,7 +72,7 @@ is a BLE device and NimBLE is a BLE-only stack. The firmware uses the PSRAM for 
    | **IRremoteESP8266** by David Conran, Sebastien Warin, Mark Szabo, Ken Shirriff | **2.9.0** (not 2.8.6, **see the note**) | (1.1.0) the `ir` module: IRsend, IRrecv, IRac |
    | **rc-switch** by sui77 | **2.6.4** | (1.1.0) the `rf433` module: 433 MHz fixed codes |
    | **SmartRC-CC1101-Driver-Lib** by LSatan | **2.5.7** (any 2.5.x) | (1.1.0) the `rf433` module's CC1101 |
-   | **RF24** by TMRh20 | **1.4.11** (any 1.4.x) | (1.2.0) the `lightremote` module's nRF24L01+ (optional: `GW_WITH_RF24 0` builds without it; BLE lamps need nothing) |
+   | **RF24** by TMRh20 | **1.4.11** (any 1.4.x) | (1.2.0) the `lightremote` module's nRF24L01+. **No longer used since 1.3.0** (the module has its own driver, `lr_nrf24.h`); still pinned so that an older checkout builds |
 
    **IRremoteESP8266 and core 3.x.** The library supports the ESP32-S3 (IRsend bit-bangs the
    carrier, IRrecv uses a GPIO interrupt and a hardware timer). **2.8.6 does not build on core
@@ -686,13 +686,16 @@ ZIGMon: on/off, brightness, colour temperature, colour, night/white - as the rem
 | LampSmart Pro / FanLamp Pro / ZhiJia style lamps and their remotes (BLE advertisements) | **the ESP32 alone** (its own BLE radio) | *Add a light → BLE lamp*, pair directly; or Detect and clone the BLE remote |
 | Mi-Light / MiBoxer remotes (FUT092, FUT096, FUT089, FUT091, FUT007, RGBW, RGB) | an **nRF24L01+** | Detect and clone by protocol, or an ID of its own |
 | Other proprietary 2.4 GHz remotes (PL1167, XN297, nRF24 / Enhanced ShockBurst style chips) | an **nRF24L01+** | Sniff, then learn and replay the keys raw |
+| (1.3.0) IKK / EYLM **SN-RF002** "2.4G Smart Light Remote" | an **nRF24L01+** | **Receive only**: Find, add, name its keys - its presses drive ZIGMon, the lamp's state is followed. It can not be sent (below) |
 
 Not sure which yours is? Switch BLE on (and the nRF24 if you have one), press **Detect** on the
 module's page and press the remote's keys: what the gateway hears tells you.
 
 The nRF24L01+ is **optional**: without one the module enables and works with BLE alone, and Detect
-skips that radio. `GW_WITH_RF24 0` (gw_config.h) builds without the RF24 library; `GW_WITH_LIGHTREMOTE 0`
-leaves the module out.
+skips that radio. `GW_WITH_RF24 0` (gw_config.h) builds without the nRF24 support; `GW_WITH_LIGHTREMOTE 0`
+leaves the module out. (1.3.0) The nRF24 is driven by the module's own driver (`lr_nrf24.h`), modelled on a
+minimal driver proven on the same board and wiring, no longer by the RF24 library (see *The nRF24 heard
+nothing* below).
 
 ### Wiring the nRF24L01+ to an ESP32-S3-DevKitC-1
 
@@ -793,14 +796,12 @@ On the module's page:
 
 ### Radio diagnostics: when nothing is heard
 
-For a remote that Detect and Sniff show nothing of (for example the **IKK SN-RF002 "2.4G Smart
-Light Remote"**, a white oval CCT ceiling-light remote with zones A-D - its protocol is proprietary
-and **not yet verified** with this module), the module's page has a **Radio diagnostics** card
+For a remote that Detect and Sniff show nothing of, the module's page has a **Radio diagnostics** card
 (nRF24 only). It tells "nothing on the air" from "on the air, but not decoded":
 
 1. **Channel activity** sweeps channels 0-125 again and again with the nRF24's Received Power
-   Detector (RPD: more than -64 dBm on the channel; CE high 1 ms per channel, at least 170 µs after
-   each channel change) - or, for a clone whose RPD does not work (Test radio says so), with the
+   Detector (RPD: more than -64 dBm on the channel; 1 ms per channel as receive periods of 170 µs -
+   130 µs PLL settling + 40 µs AGC - each ended by CE low and RPD read as the chip latches it then) - or, for a clone whose RPD does not work (Test radio says so), with the
    promiscuous trick's captures per channel (*Channel activity measures*: Auto, RPD, Noise). Every
    channel 0 after the baseline is a deaf receiver (red banner): run **Test radio**. The first 6 s are a **baseline** - do not touch the remote - then **press and
    hold a key**, the remote 10-50 cm from the module's antenna. Channels that light up only while
@@ -839,6 +840,66 @@ every key with a random ID in those bytes and the checksum recomputed (also afte
 Pair it as one more remote: switch the lamp off and on at the wall, then within 5 s press the new
 remote's On key (or a zone key). Not yet verified on a real lamp.
 
+### IKK / EYLM SN-RF002: receive only (1.3.0)
+
+The **IKK / EYLM SN-RF002 "2.4G Smart Light Remote"** (a white oval CCT ceiling-light remote: on, off,
+full, half, sun, night, brighter/dimmer, warmer/cooler, groups A-D on/off) was decoded by a user with an
+nRF24L01+ on the gateway's own hardware:
+
+- GFSK **1 Mbps**, the standard preamble, a 4-byte sync word **`41 44 29 54`** (first byte first on the
+  air; the same for every remote of the family as far as is known - a setting, *SN-RF002 sync word*, in
+  case yours differs), hopping over the nRF24 channels **12, 28, 44, 60, 76, 92, 108, 124** (2412-2524 MHz).
+- 18 bytes after it: the remote's **ID** (10 bytes, constant), the **key** (2 bytes), a **40-bit rolling
+  code** (new at every press, the same in the repeats of one press, ~9 ms apart), and `0x40`.
+
+**Why receive only.** The lamp checks the rolling code and **rejects any code it has already seen**: a
+captured frame sent back within milliseconds - same code, right channel, right timing - is ignored (proved
+by an immediate echo: one press of "brighter" moved the lamp one step, not two). New codes would need the
+remote's unknown algorithm and key. So the gateway **follows** the remote - who pressed what, and what the
+lamp therefore likely is - but **can never send** as it: Clone, an ID of its own, Layout / new ID and
+replaying keys are switched off for this family, with that reason. To drive the lamp from ZIGMon, put a
+smart relay (Shelly, Zigbee) before its driver; the remote keeps working beside it.
+
+**How.** *Radio diagnostics* is not needed: on the module's page, card **IKK / EYLM SN-RF002 remotes** →
+**Find the remote** and press any key: the remote is listed by its ID → **Add** (its name, 1-4 lamps for
+groups A-D). Then **Name the keys**: the gateway asks for each key of the set (on, off, full, half, sun,
+night, up, down, left, right, a_on … d_off) and you press it once; *Skip* the ones your remote has not.
+A key not named yet still reports, as `key_<code>`.
+
+**In ZIGMon** the remote is a **button pressed elsewhere** (an input button, like the board button): its
+presses are the keys' names - the Buttons editor offers them (bindings), the rules and the action history
+see each press, the Stream Deck shows the last one. All repeats of one press are **one** press (the same
+rolling code within 150 ms). Its lamp (one per group) is a **light with no actions** whose state is
+**assumed** from the presses: on/off, brighter/dimmer in 10 % steps, warmer/cooler, night, full, half,
+sun (white). A command to it is refused with "receive only".
+
+The receiver parks on one channel of the hop set (a press is heard on any of them), moves on every 1.5 s
+while nothing comes and stays where the remote is heard (a channel under a busy Wi-Fi is left again).
+The rolling code is **never stored, logged or reported**: a frame is reduced to the ID, the key and a
+32-bit hash that only groups the repeats of one press, in RAM.
+
+### The nRF24 heard nothing (fixed in 1.3.0)
+
+Firmware 1.2.0 and the first 1.3.0 builds left an nRF24L01+ deaf that a minimal firmware on the **same
+board and wiring** used without trouble (spectrum, sniffing, transmitting): RPD 0 on every channel, no
+packet. The module's own receive path was at fault:
+
+- **RPD was read while CE was still high**, once, at the end of a 1 ms dwell. The chip **latches** RPD at
+  the end of a receive period (CE low, or a packet); read during the period, the user's chip said 0 - every channel
+  silent, the own Wi-Fi's too, and Test radio's receiver step "deaf". 1.3.0 ends each receive period
+  (≥ 170 µs) with CE low and reads RPD then, several periods per dwell (any one counts).
+- The RF24 library drove the chip with state it **cached** (its CONFIG copy: a chip that reset after a
+  supply dip was powered up again without the 1.5-5 ms start-up), pipe 1 beside pipe 0, 10/4 MHz SPI.
+  1.3.0 has its own driver (`lr_nrf24.h`) modelled on the proven one: SPI mode 0 at 8 MHz, every register
+  written with **CE low** and nothing cached, PWR_UP waited for (Tpd2stby), FIFOs flushed and STATUS
+  cleared before CE goes high, pipe 0 only, the chip's power-on reset waited for once after boot.
+- The SPI bus is **begun again on the module's pins at every start** (a bus begun before by someone else
+  or on the core's default pins would leave them unattached), and CE/CSN are made GPIO outputs again.
+
+`esp32/tests/test_lightremote.cpp` runs the driver byte for byte against a model of the chip (CE as a
+wire, the RPD latch, power-up, the FIFOs, packets on the air): the old order reads 0 on a carrier, the new
+one finds it. If Test radio still says "deaf" with 1.3.0, it is the hardware: the table above.
+
 ### What to expect
 
 - **The state is assumed.** These lamps never say what they do: the state is what the gateway sent
@@ -851,10 +912,11 @@ remote's On key (or a zone key). Not yet verified on a real lamp.
   against real lamps. A cloned Mi-Light remote keeps the last packet heard as a template, so a byte
   the description gets wrong comes from the real remote. If a lamp does not answer, learn its keys
   raw: that needs no knowledge of the format.
-- Rolling-code remotes whose counter is protected by a checksum or encryption cannot be replayed.
+- Rolling-code remotes whose counter is protected by a checksum or encryption cannot be replayed. The
+  SN-RF002 is one: it is followed, receive only (above).
 
 **Settings** (also ZIGMon's Configure and the CLI): enabled, nRF24 on/off, BLE on/off, the pins,
-transmit power, repeats per command, report heard keys, the remotes (`objects`: name, protocol,
+transmit power, repeats per command, report heard keys, (1.3.0) the SN-RF002 sync word, the remotes (`objects`: name, protocol,
 remote ID - read-only once cloned -, BLE variant, zones and their names, an "all zones" light,
 repeats) and the learned keys (`objects`: name, remote, zone, what it does, counter byte).
 CLI: `lightremote info|on|off`, `lightremote detect|sniff [stop]`, `lightremote pair <entity> [unpair]`,

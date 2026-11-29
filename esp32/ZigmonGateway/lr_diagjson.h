@@ -1,5 +1,5 @@
 // ZIGMon ESP32 Gateway - the Light remotes module's radio diagnostics as JSON (PROTOCOL.md 11.9.5),
-// and the nRF24 driver with the registers readable (RF24Diag). Arduino-side; the logic is lr_diag.h.
+// and the nRF24 driver's Arduino port (lr_nrf24.h). Arduino-side; the logic is lr_diag.h.
 #pragma once
 
 #include <Arduino.h>
@@ -9,7 +9,7 @@
 #include "lr_diag.h"
 
 #if GW_WITH_RF24
-#include <RF24.h>
+#include <SPI.h>
 #endif
 
 namespace gw {
@@ -17,24 +17,29 @@ namespace lr {
 namespace dg {
 
 #if GW_WITH_RF24
-// RF24 with what the diagnostics need: its registers read back (RF24's read_register is protected),
-// the data rate by our Rate, and CE driven directly for the RPD sweep (RF24's ce() is private; it
-// is a digitalWrite of the same pin). SPI at 4 MHz: breadboard wires and a clone's MISO are
-// happier there than at RF24's 10 MHz, and a 32-byte payload still reads in under 0.1 ms.
-class RF24Diag : public RF24 {
- public:
-  RF24Diag() : RF24(4000000) {}
-  int cePin = -1;
-  uint8_t reg(uint8_t r) { return read_register(r); }
-  void regs(uint8_t r, uint8_t* b, uint8_t n) { read_register(r, b, n); }
-  void setRate(uint8_t r) { setDataRate(r == RATE_2M ? RF24_2MBPS : r == RATE_250K ? RF24_250KBPS : RF24_1MBPS); }
-  void ceWrite(bool on) {
-    if (cePin >= 0) digitalWrite((uint8_t)cePin, on ? HIGH : LOW);
+// The nRF24 driver's port (lr_nrf24.h) on the Arduino core: SPI mode 0, MSB first, 8 MHz, on the core's SPI
+// (FSPI on an S3) begun on the module's own pins; CSN and CE plain GPIOs (pinMode'd by the module at every
+// start, so that whatever touched them in between does not leave them as something else).
+struct ArduinoPort {
+  SPIClass* spi = &SPI;
+  int csnPin = -1, cePin = -1;
+  void select(bool on) {
+    if (on) {
+      spi->beginTransaction(SPISettings(nrf::SPI_HZ, MSBFIRST, SPI_MODE0));
+      digitalWrite((uint8_t)csnPin, LOW);
+    } else {
+      digitalWrite((uint8_t)csnPin, HIGH);
+      spi->endTransaction();
+    }
+  }
+  uint8_t xfer(uint8_t b) { return spi->transfer(b); }
+  void ce(bool high) {
+    if (cePin >= 0) digitalWrite((uint8_t)cePin, high ? HIGH : LOW);
   }
   void waitUs(uint32_t us) { delayMicroseconds(us); }
-  void clearStatus() { bool a, b, c; whatHappened(a, b, c); }   // write_register is private in RF24 1.4.11
   void breathe() { delay(1); }   // "Test radio" takes ~1.5 s on the loop task: the other tasks run meanwhile
 };
+typedef nrf::Driver<ArduinoPort> Nrf24Driver;
 #endif
 
 // The registers that matter, read back (the loop task, after a set-up)

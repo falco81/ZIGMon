@@ -51,8 +51,9 @@ struct Feat {
 Feat featOf(int proto);
 
 // ---- learned raw keys -------------------------------------------------------------------------------------
-enum Backend : uint8_t { B_NRF24 = 0, B_BLE = 1 };
-const char* backendName(int b);       // "nrf24" | "ble"
+// B_RF002: a key of an SN-RF002 remote (lr_rf002.h): data[0..1] its key, heard only - never sent
+enum Backend : uint8_t { B_NRF24 = 0, B_BLE = 1, B_RF002 = 2 };
+const char* backendName(int b);       // "nrf24" | "ble" | "rf002"
 enum Rate : uint8_t { RATE_1M = 0, RATE_2M = 1, RATE_250K = 2 };
 const char* rateName(int r);          // "1M" "2M" "250k"
 int parseRate(const char* s);
@@ -105,11 +106,12 @@ struct Remote {
   uint8_t tlen;          // a packet heard from the real remote (unscrambled), its template
   uint8_t tmpl[9];
   char zname[MAX_ZONES][ZNAME_LEN];   // "" = "<name> <n>"
+  uint8_t xid[10];       // P_RF002: the remote's 10-byte ID (rid: a hash of it); never a rolling code
 };
 Remote remoteDefaults();
 size_t encodeRemote(const Remote& r, uint8_t* out, size_t cap);
 bool decodeRemote(const uint8_t* in, size_t n, Remote* r);
-static const size_t REMOTE_BYTES_MAX = 24 + ID_LEN + NAME_LEN + MAX_ZONES * ZNAME_LEN;
+static const size_t REMOTE_BYTES_MAX = 24 + ID_LEN + NAME_LEN + MAX_ZONES * ZNAME_LEN + 11;
 // nullptr when r is fine, else why (the key first: "zones: 1 to 4").
 const char* checkRemote(const Remote& r);
 // The zone's light id part: "<id>_<n>", "<id>_all" for zone 0; out at least ID_LEN + 5.

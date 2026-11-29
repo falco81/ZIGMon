@@ -62,6 +62,7 @@
 #include "lr_model.h"
 #include "lr_proto.h"
 #include "lr_radio.h"
+#include "lr_rf002.h"
 #if GW_WITH_EFR32
 #include "core_efr32.h"
 #include "mod_efr32radio.h"
@@ -70,7 +71,6 @@
 #include <WiFi.h>
 
 #if GW_WITH_RF24
-#include <RF24.h>
 #include <SPI.h>
 #endif
 
@@ -104,6 +104,10 @@ const char* rmodeName(int m) {
 const uint32_t BASE_MS = 6000;           // the diagnostics' baseline window (nothing pressed) before the pressing one
 const uint16_t TARGET_DWELL_MS = 150;    // the targeted sniff: per channel, rate and variant
 const uint32_t BUSY_US = 4000;           // sniffing: how long one loop() polls the radio at most
+// (1.3.0) the SN-RF002 family (lr_rf002.h): why nothing is ever sent for it
+const char* const RF002_NO_SEND =
+    "receive only: this remote uses a rolling code with anti-replay - the gateway can follow it but cannot send";
+const uint32_t RF002_LEARN_MS = 300000;  // "Name the keys" ends by itself after 5 min without a press
 
 struct LastR {
   bool have, ok;
@@ -171,6 +175,15 @@ struct Work {
   uint32_t capt;
   char job[12];
 };
+// (1.3.0) an SN-RF002 remote heard: its ID, the last key, where (never its rolling code)
+const size_t N_RFSEEN = 6;
+struct RfSeen {
+  uint32_t n, at;           // at: Unix s
+  uint8_t id[rf002::ID_BYTES];
+  uint16_t cmd;
+  uint8_t ch;
+  uint16_t presses;
+};
 struct Burst {
   uint8_t mac[6];
   uint32_t t[5];
@@ -187,6 +200,11 @@ struct Mem {
   Sniff sniff[N_SNIFF];
   Capt capt[N_CAPT];
   Burst burst[N_BURST];
+  // (1.3.0) the SN-RF002 remotes (lr_rf002.h): presses per remote, the last one's word; what "Find" heard
+  uint32_t rfCount[MAX_REMOTES];
+  char rfLast[MAX_REMOTES][rf002::KEYNAME_LEN];
+  uint32_t rfAt[MAX_REMOTES];
+  RfSeen rfSeen[N_RFSEEN];
   // the radio diagnostics (lr_diag.h)
   dg::Activity act;
   dg::RawRing raw;
@@ -223,8 +241,13 @@ class AdvJob : public ble::Job {
 bool submitAdv(AdvJob* j);
 
 // ---- the nRF24L01+ (loop task only) ------------------------------------------------------------------
+// (1.3.0) Our own driver (lr_nrf24.h), modelled on one proven on the same board and wiring, instead of RF24:
+// the SPI bus begun on our pins at every start (whoever began it before, on whatever pins), CE and CSN made
+// GPIO outputs at every start, the chip's power-on reset waited for once, every register written with CE low,
+// the RPD read as the chip latches it (after CE goes low).
 #if GW_WITH_RF24
-dg::RF24Diag g_rf;   // RF24 with its registers readable (lr_diagjson.h)
+dg::ArduinoPort g_port;
+dg::Nrf24Driver g_rf(g_port);
 #endif
 
 class Nrf24 : public lr::Radio24 {
@@ -246,24 +269,37 @@ class Nrf24 : public lr::Radio24 {
     up = false;
     problem[0] = 0;
 #if GW_WITH_RF24
-    bus();
-    if (!g_rf.begin(&SPI, (rf24_gpio_pin_t)s.ce, (rf24_gpio_pin_t)s.csn) || !g_rf.isChipConnected()) {
-      snprintf(problem, sizeof problem, "Nothing answers on SCK%d/MISO%d/MOSI%d CE%d CSN%d: CSN and CE swapped? 3.3 V? the 10 uF capacitor?",
-               s.sck, s.miso, s.mosi, s.ce, s.csn);
+    // the bus: ended and begun again on our pins (a bus begun by someone else, or on the core's default
+    // pins, would leave ours unattached while SPI.bus() says it is up)
+    if (SPI.bus()) SPI.end();
+    SPI.begin(s.sck, s.miso, s.mosi, -1);
+    g_port.spi = &SPI;
+    g_port.csnPin = s.csn;
+    g_port.cePin = s.ce;
+    pinMode((uint8_t)s.csn, OUTPUT);
+    digitalWrite((uint8_t)s.csn, HIGH);
+    pinMode((uint8_t)s.ce, OUTPUT);
+    digitalWrite((uint8_t)s.ce, LOW);
+    if (!porDone_) {
+      // the chip's power-on reset (100 ms at most) - only the first time since boot
+      uint32_t ms = (uint32_t)millis();
+      if (ms < nrf::T_POR_MS) delay(nrf::T_POR_MS - ms);
+      delay(10);
+      porDone_ = true;
+    }
+    g_rf.pa = s.pa;
+    char why[60];
+    if (!g_rf.begin(why, sizeof why)) {
+      snprintf(problem, sizeof problem, "Nothing answers on SCK%d/MISO%d/MOSI%d CE%d CSN%d: %.48s", s.sck, s.miso, s.mosi, s.ce,
+               s.csn, why);
       return false;
     }
-    plus_ = g_rf.isPVariant();
-    g_rf.cePin = s.ce;
+    plus_ = g_rf.plus();
     if (s.irq >= 0) pinMode((uint8_t)s.irq, INPUT_PULLUP);
-    g_rf.setAutoAck(false);       // no auto-ack, no dynamic payloads: what clones do alike
-    g_rf.disableDynamicPayloads();
-    g_rf.setRetries(0, 0);
-    g_rf.disableCRC();
-    g_rf.setPALevel(s.pa, true);
     up = true;
     return true;
 #else
-    copyStr(problem, sizeof problem, "built without RF24 (GW_WITH_RF24 0): BLE only");
+    copyStr(problem, sizeof problem, "built without the nRF24 (GW_WITH_RF24 0): BLE only");
     return false;
 #endif
   }
@@ -272,7 +308,6 @@ class Nrf24 : public lr::Radio24 {
 #if GW_WITH_RF24
     if (up) {
       bus();
-      g_rf.stopListening();
       g_rf.powerDown();
     }
     int8_t p[6];
@@ -287,17 +322,11 @@ class Nrf24 : public lr::Radio24 {
 
   // Listens: a channel, a rate, an address of aw bytes (register order), fixed payloads of len.
   void listen(uint8_t ch, uint8_t rate, uint8_t aw, const uint8_t* addr, uint8_t len) override {
-#if GW_WITH_RF24
-    if (!up) return;
-    bus();
     dg::Listen l;
     memset(&l, 0, sizeof l);
     l.ch = ch; l.rate = rate; l.aw = aw; l.len = len;
     memcpy(l.addr, addr, 5);
     listenL(l);
-#else
-    (void)ch; (void)rate; (void)aw; (void)addr; (void)len;
-#endif
   }
   void listenL(const dg::Listen& l) {
 #if GW_WITH_RF24
@@ -306,6 +335,16 @@ class Nrf24 : public lr::Radio24 {
     dg::applyListen(g_rf, l);   // the register order the tests check (lr_diag.h)
 #else
     (void)l;
+#endif
+  }
+  // the listening's channel moved (the same set-up otherwise)
+  void channel(uint8_t ch) {
+#if GW_WITH_RF24
+    if (!up) return;
+    bus();
+    g_rf.channel(ch);
+#else
+    (void)ch;
 #endif
   }
 
@@ -356,10 +395,10 @@ class Nrf24 : public lr::Radio24 {
     (void)t;
 #endif
   }
-  // RPD now (after a packet: the power on the channel while it came)
+  // RPD now (after a packet: the power on the channel while it came, as latched when it was received)
   bool rpdNow() {
 #if GW_WITH_RF24
-    return up && g_rf.testRPD();
+    return up && (g_rf.reg(nrf::RPD) & 1);
 #else
     return false;
 #endif
@@ -402,24 +441,16 @@ class Nrf24 : public lr::Radio24 {
 #if GW_WITH_RF24
     if (!up) return;
     bus();
-    g_rf.stopListening();
-    g_rf.setDataRate(rate == RATE_2M ? RF24_2MBPS : rate == RATE_250K ? RF24_250KBPS : RF24_1MBPS);
-    g_rf.setAddressWidth(aw < 3 ? 3 : aw);
-    g_rf.setPayloadSize(len);
-    g_rf.disableCRC();
-    g_rf.setAutoAck(false);
-    g_rf.openWritingPipe(addr);
+    g_rf.txSetup(rate, aw, addr);
     for (uint16_t r = 0; r < repeats; r++)
-      for (uint8_t c = 0; c < nch; c++) {
-        g_rf.setChannel(chs[c]);
-        g_rf.write(data, len, false);   // auto-ack is off; the NOACK command (true) needs EN_DYN_ACK, else the chip drops the payload
-      }
+      for (uint8_t c = 0; c < nch; c++) g_rf.txOnce(chs[c], data, len);
 #else
     (void)chs; (void)nch; (void)rate; (void)aw; (void)addr; (void)data; (void)len; (void)repeats;
 #endif
   }
 
  private:
+  bool porDone_ = false;
   // The CC1101 driver (rf433) ends the SPI bus after each of its register accesses: begin it
   // again on our pins whenever it is down. Both modules run on the loop task: no race.
   void bus() {
@@ -508,7 +539,8 @@ RadioHost g_nrf;
 
 // A slot the receiver cycles through.
 struct Slot {
-  uint8_t kind;          // 0 a Mi-Light radio, 1 a raw key's listening, 2 sniff (and the targeted sniff), 3 listen
+  uint8_t kind;          // 0 a Mi-Light radio, 1 a raw key's listening, 2 sniff (and the targeted sniff), 3 listen,
+                         // 4 the SN-RF002 family (one channel of its hop set at a time)
   uint8_t idx;           // the radio / the key
   uint8_t var;           // kind 2: the variant (lr_diag.h Var)
   uint8_t ch, rate, aw, len;
@@ -526,7 +558,8 @@ class Lr : public Module, public blescan::Listener {
   bool enabled() const override { return set_.enabled; }
   bool ownsSwitch() const override { return true; }
   const char* description() const override {
-    return "Lamps of 2.4 GHz remotes and BLE lamps: clones the remote or pairs its own ID (nRF24L01+ optional)";
+    return "Lamps of 2.4 GHz remotes and BLE lamps: clones the remote or pairs its own ID (nRF24L01+ optional); "
+           "follows SN-RF002 remotes (receive only)";
   }
 
   void begin() override {
@@ -547,6 +580,10 @@ class Lr : public Module, public blescan::Listener {
       if (clash || board::gpioProblem(false)) set_.sck = set_.miso = set_.mosi = set_.csn = set_.ce = set_.irq = -1;
     }
     loadCfg();
+    loadRfSync();
+    rfPress_.reset();
+    rfPark_.reset((uint32_t)millis());
+    rfLearn_.reset();
     if (set_.enabled) bringUp(false);
     LOGI(MOD, "%s; nRF24 %s, BLE %s", set_.enabled ? "on" : "off (the default)", set_.nrf ? "on" : "off", set_.ble ? "on" : "off");
   }
@@ -567,6 +604,12 @@ class Lr : public Module, public blescan::Listener {
     Guard g;
     if (!set_.enabled || !m_) return;
     if (deb_.due(now)) { saveStates(); deb_.saved(now); }
+    if (rfFindUntil_ && (int32_t)(now - rfFindUntil_) >= 0) { rfFindUntil_ = 0; slotsDirty_ = true; }
+    if (rfLearn_.active && now - rfLearnAt_ >= RF002_LEARN_MS) {
+      rfLearn_.active = false;
+      copyStr(rfLearnMsg_, sizeof rfLearnMsg_, "Stopped: no key pressed for 5 minutes.");
+      slotsDirty_ = true;
+    }
     if (mode_ != RM_IDLE && mode_ != RM_LISTEN && diagPhase_ == dg::PH_BASE && !phaseManual_ && now - diagStart_ >= BASE_MS)
       diagSetPhase(dg::PH_PRESS, now);
     if (mode_ != RM_IDLE && mode_ != RM_LISTEN && (int32_t)(now - modeUntil_) >= 0) setMode(RM_IDLE);
@@ -584,14 +627,17 @@ class Lr : public Module, public blescan::Listener {
         zoneName(r, z, nm, sizeof nm);
         JsonObject o = entityOut(out, lightEid(ri, z, eid), MOD, "light", nm);
         JsonArray a = o["actions"].to<JsonArray>();
-        if (f.onoff || f.toggle) { a.add("on"); a.add("off"); a.add("toggle"); }
-        if (f.bright || f.ct || f.color || f.sat) { a.add("set"); a.add("step"); }
-        if (f.night) a.add("night");
-        if (f.white) a.add("white");
-        if (f.full) a.add("full");
-        if (f.half) a.add("half");
-        if (f.modes) { a.add("mode"); a.add("speed_up"); a.add("speed_down"); }
-        if (f.pair) { a.add("pair"); a.add("unpair"); }
+        bool ro = r.proto == P_RF002;   // receive only: its state follows the remote, nothing to send
+        if (ro) o["receive_only"] = true;
+        if (ro) {
+        } else if (f.onoff || f.toggle) { a.add("on"); a.add("off"); a.add("toggle"); }
+        if (!ro && (f.bright || f.ct || f.color || f.sat)) { a.add("set"); a.add("step"); }
+        if (!ro && f.night) a.add("night");
+        if (!ro && f.white) a.add("white");
+        if (!ro && f.full) a.add("full");
+        if (!ro && f.half) a.add("half");
+        if (!ro && f.modes) { a.add("mode"); a.add("speed_up"); a.add("speed_down"); }
+        if (!ro && f.pair) { a.add("pair"); a.add("unpair"); }
         JsonArray at = o["attrs"].to<JsonArray>();
         if (f.bright || f.brightStep) numAttr(at, "brightness", "Brightness", "%", 0, 100, 1);
         if (f.ct || f.ctStep) numAttr(at, "color_temp", "Colour temperature", "mired", MIRED_MIN, MIRED_MAX, 1);
@@ -615,14 +661,34 @@ class Lr : public Module, public blescan::Listener {
         for (size_t i = 0; i < sizeof fv; i++)
           if (fv[i]) fe.add(fn[i]);
         o["protocol"] = protoName(r.proto);
-        if (r.proto != P_RAW) { char t[12]; ridText(r.rid, t); o["remote"] = t; }
+        if (r.proto == P_RF002) o["remote"] = r.id;
+        else if (r.proto != P_RAW) { char t[12]; ridText(r.rid, t); o["remote"] = t; }
         o["zone"] = z;
         o["assumed"] = true;
         o["confirm"].to<JsonArray>();
       }
     }
+    // (1.3.0, PROTOCOL.md 11.9.6) an SN-RF002 remote: a button pressed elsewhere (PROTOCOL.md 11.10), its
+    // presses the names its keys were given ("Name the keys"), a key not named yet "key_<hex>"
+    for (size_t ri = 0; ri < nRem_; ri++) {
+      const Remote& r = m_->rem[ri];
+      if (r.proto != P_RF002) continue;
+      JsonObject o = entityOut(out, remoteEid(ri, eid), MOD, "button", r.name);
+      o["actions"].to<JsonArray>();
+      o["input"] = true;
+      o["receive_only"] = true;
+      o["protocol"] = protoName(r.proto);
+      JsonArray pr = o["presses"].to<JsonArray>();
+      for (size_t ki = 0; ki < nKeys_; ki++)
+        if (m_->keys[ki].backend == B_RF002 && !strcmp(m_->keys[ki].remote, r.id) && pr.size() < 12) pr.add(m_->keys[ki].name);
+      JsonArray at = o["attrs"].to<JsonArray>();
+      attrOut(at, "press", "Last press", "string", nullptr);
+      attrOut(at, "presses", "Presses", "number", nullptr);
+      o["confirm"].to<JsonArray>();
+    }
     for (size_t ki = 0; ki < nKeys_; ki++) {
       const RawKey& k = m_->keys[ki];
+      if (k.backend == B_RF002) continue;   // a press of its remote's entity
       JsonObject o = entityOut(out, keyEid(ki, eid), MOD, "button", k.name);
       o["actions"].to<JsonArray>().add("press");
       JsonArray at = o["attrs"].to<JsonArray>();
@@ -640,20 +706,27 @@ class Lr : public Module, public blescan::Listener {
     for (size_t ri = 0; ri < nRem_; ri++)
       for (uint8_t z = 0; z <= m_->rem[ri].zones; z++)
         if (lightExists(ri, z)) lightState(ri, z, out[lightEid(ri, z, eid)].to<JsonObject>());
-    for (size_t ki = 0; ki < nKeys_; ki++) keyState(ki, out[keyEid(ki, eid)].to<JsonObject>());
+    for (size_t ki = 0; ki < nKeys_; ki++)
+      if (m_->keys[ki].backend != B_RF002) keyState(ki, out[keyEid(ki, eid)].to<JsonObject>());
+    for (size_t ri = 0; ri < nRem_; ri++)
+      if (m_->rem[ri].proto == P_RF002) remoteState(ri, out[remoteEid(ri, eid)].to<JsonObject>());
   }
 
   bool stateOf(const char* eid, JsonObject out) override {
     int ri, ki;
     uint8_t z;
     if (lightOf(eid, &ri, &z)) { lightState((size_t)ri, z, out); return true; }
-    if ((ki = keyOf(eid)) >= 0) { keyState((size_t)ki, out); return true; }
+    if ((ki = keyOf(eid)) >= 0 && m_->keys[ki].backend != B_RF002) { keyState((size_t)ki, out); return true; }
+    if ((ri = rfRemoteOf(eid)) >= 0) { remoteState((size_t)ri, out); return true; }
     return false;
   }
 
   CommandResult command(const char* eid, const char* action, JsonObjectConst args) override {
     int ri, ki;
     uint8_t z;
+    if (rfRemoteOf(eid) >= 0 || (lightOf(eid, &ri, &z) && m_->rem[ri].proto == P_RF002) ||
+        ((ki = keyOf(eid)) >= 0 && m_->keys[ki].backend == B_RF002))
+      return CommandResult::fail(409, RF002_NO_SEND);
     if ((ki = keyOf(eid)) >= 0) {
       if (strcmp(action, "press") != 0) return CommandResult::fail(400, "unknown action (press)");
       if (!canSendKey(m_->keys[ki])) return CommandResult::fail(409, "its radio is not up (lightremote settings)");
@@ -719,6 +792,10 @@ class Lr : public Module, public blescan::Listener {
     JsonObject rp = fieldOut(f, "repeats", "Repeats per command", "number", "Packets per command and channel (20 by default).");
     rp["min"] = 1; rp["max"] = 100;
     fieldOut(f, "report", "Report heard keys", "bool", "Each key heard from a remote: an lr_received event.");
+    JsonObject sy = fieldOut(f, "rf002_sync", "SN-RF002 sync word", "text",
+                             "The IKK / EYLM SN-RF002 remotes' 4-byte address as sent (41442954). Receive only: they use a "
+                             "rolling code with anti-replay - the gateway follows them, it cannot send.");
+    sy["max_len"] = 8;
     JsonObject rm = fieldOut(f, "remotes", "Remotes", "objects",
                              "Each remote's zones are lights. A remote with an empty remote_id gets an id of its own "
                              "(pair it with the lamp); a cloned remote keeps the original's id and protocol.");
@@ -781,6 +858,11 @@ class Lr : public Module, public blescan::Listener {
     v["pa"] = pa;
     v["repeats"] = set_.repeats;
     v["report"] = set_.report;
+    {
+      char t[9];
+      rf002::syncText(rfSync_, t);
+      v["rf002_sync"] = t;
+    }
     withData([&](const Remote* rem, size_t nr, const RawKey* keys, size_t nk) {
       JsonArray ra = v["remotes"].to<JsonArray>();
       char t[12];
@@ -791,6 +873,7 @@ class Lr : public Module, public blescan::Listener {
         o["name"] = r.name;
         o["protocol"] = protoName(r.proto);
         if (r.proto == P_RAW) o["remote_id"] = "";
+        else if (r.proto == P_RF002) { char x[21]; rf002::idText(r.xid, x); o["remote_id"] = x; }
         else { ridText(r.rid, t); o["remote_id"] = t; }
         o["variant"] = bl::variant(r.variant) ? bl::variant(r.variant)->name : "";
         o["zones"] = r.zones;
@@ -869,6 +952,19 @@ class Lr : public Module, public blescan::Listener {
       return false;
     }
     if (s.enabled && s.nrf && kind == RK_NRF24 && !pinsFree(s, err)) return false;
+    uint8_t sync[4];
+    memcpy(sync, rfSync_, 4);
+    if (!in["rf002_sync"].isNull() && !rf002::parseSync(in["rf002_sync"] | "", sync)) {
+      err = "rf002_sync: 8 hex digits (41442954 by default)";
+      return false;
+    }
+    if (memcmp(sync, rfSync_, 4)) {
+      Guard g;
+      memcpy(rfSync_, sync, 4);
+      saveRfSync();
+      slotsDirty_ = true;
+      g_nrf.cur = -1;
+    }
     if (!in["remotes"].isNull() && !remotesFromObjects(in["remotes"].as<JsonArrayConst>(), err)) return false;
     if (!in["keys"].isNull() && !keysFromObjects(in["keys"].as<JsonArrayConst>(), err)) return false;
     bool was = set_.enabled;
@@ -905,12 +1001,19 @@ class Lr : public Module, public blescan::Listener {
       o["name"] = r.name;
       o["protocol"] = protoName(r.proto);
       o["protocol_label"] = protoLabel(r.proto);
-      if (r.proto != P_RAW) { ridText(r.rid, t); o["remote_id"] = t; }
+      if (r.proto == P_RF002) { char x[21]; rf002::idText(r.xid, x); o["remote_id"] = x; }
+      else if (r.proto != P_RAW) { ridText(r.rid, t); o["remote_id"] = t; }
+      if (r.proto == P_RF002) {
+        o["receive_only"] = true;
+        o["entity"] = remoteEid(ri, eid);
+        o["presses"] = m_->rfCount[ri];
+        if (m_->rfLast[ri][0]) o["last_press"] = m_->rfLast[ri];
+      }
       if (r.proto == P_BLE) { o["variant"] = bl::variant(r.variant)->name; o["variant_label"] = bl::variant(r.variant)->label; }
       o["cloned"] = r.cloned;
       o["zones"] = r.zones;
       o["all"] = r.all;
-      o["backend"] = r.proto == P_BLE ? "ble" : r.proto == P_RAW ? rawBackend(r.id) : "nrf24";
+      o["backend"] = r.proto == P_BLE ? "ble" : r.proto == P_RAW ? rawBackend(r.id) : r.proto == P_RF002 ? "rf002" : "nrf24";
       JsonArray ls = o["lights"].to<JsonArray>();
       for (uint8_t z = 0; z <= r.zones; z++) {
         if (!lightExists(ri, z)) continue;
@@ -949,6 +1052,7 @@ class Lr : public Module, public blescan::Listener {
   // POST x/diag {mode?: activity|target|off, channels?: [ch], phase?: base|press, dwell_us?}
   //      x/diag_capture {group} | {burst}     a raw group / a BLE burst as a capture (then x/save_key)
   //      x/layout_clone {remote, name?, id?, id_from?, id_len?, check?, check_from?, check_at?}
+  // (1.3.0, PROTOCOL.md 11.9.6) GET/POST x/rf002: the SN-RF002 family, receive only (rfCall)
   int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
     if (strcmp(nm, "pins") == 0) {
       JsonArray a = out["pins"].to<JsonArray>();
@@ -971,7 +1075,8 @@ class Lr : public Module, public blescan::Listener {
       for (int i = 1; i < P_COUNT; i++) {
         JsonObject o = p.add<JsonObject>();
         o["name"] = protoName(i); o["label"] = protoLabel(i);
-        o["backend"] = i == P_BLE ? "ble" : i == P_RAW ? "any" : "nrf24";
+        o["backend"] = i == P_BLE ? "ble" : i == P_RAW ? "any" : i == P_RF002 ? "rf002" : "nrf24";
+        if (i == P_RF002) o["receive_only"] = true;
         Caps c = capsOf(i);
         o["zones"] = c.zones;
       }
@@ -1021,6 +1126,7 @@ class Lr : public Module, public blescan::Listener {
     }
     if (strcmp(nm, "diag_dump") == 0) { diagOut(out, true); return 200; }
     if (strcmp(nm, "layout") == 0) return layoutCall(in, out, err, false);
+    if (strcmp(nm, "rf002") == 0) return rfCall(post, in, out, err);
     if (!post) { err = "POST"; return 405; }
     if (strcmp(nm, "diag_capture") == 0) return diagCapture(in, out, err);
     if (strcmp(nm, "layout_clone") == 0) return layoutCall(in, out, err, true);
@@ -1204,6 +1310,15 @@ class Lr : public Module, public blescan::Listener {
   uint32_t nrfTestAt_ = 0;     // millis() it was asked; 0 = done
   uint32_t efrPoll_ = 0;       // (EFR32) when the EFR32's readiness was last looked at
   bool nrfTestOk_ = false;
+  // (1.3.0) the SN-RF002 receiver (lr_rf002.h)
+  uint8_t rfSync_[4] = {0x41, 0x44, 0x29, 0x54};
+  rf002::Presses rfPress_{};
+  rf002::Park rfPark_{};
+  rf002::Learner rfLearn_{};
+  char rfLearnRemote_[ID_LEN] = "";
+  char rfLearnMsg_[120] = "";
+  uint32_t rfLearnAt_ = 0, rfFindUntil_ = 0;
+  uint32_t rfFrames_ = 0, rfBad_ = 0, rfPresses_ = 0, rfSeenN_ = 0;
   dg::RadioTest test_ = {};    // ... step by step (lr_diag.h)
   uint8_t measureSet_ = 0;     // channel activity's measure: 0 auto (by the last test), 1 RPD, 2 noise captures
   uint8_t measure() const { return measureSet_ ? (uint8_t)(measureSet_ - 1) : test_.done ? dg::measureFor(test_.rxv) : (uint8_t)dg::MS_RPD; }
@@ -1290,7 +1405,7 @@ class Lr : public Module, public blescan::Listener {
   // ---- features ---------------------------------------------------------------------------------------------------
   Feat featFor(size_t ri, uint8_t z) const {
     const Remote& r = m_->rem[ri];
-    if (r.proto == P_RAW) return featRaw(m_->keys, nKeys_, r.id, z);
+    if (r.proto == P_RAW || r.proto == P_RF002) return featRaw(m_->keys, nKeys_, r.id, z);
     Feat f = featOf(r.proto);
     if (z == 0) f.pair = false;   // a lamp pairs with a zone
     return f;
@@ -1298,7 +1413,7 @@ class Lr : public Module, public blescan::Listener {
   bool lightExists(size_t ri, uint8_t z) const {
     const Remote& r = m_->rem[ri];
     if (z == 0 && !r.all) return false;
-    if (r.proto != P_RAW) return true;
+    if (r.proto != P_RAW && r.proto != P_RF002) return true;
     Feat f = featRaw(m_->keys, nKeys_, r.id, z);
     return f.onoff || f.toggle || f.bright || f.brightStep || f.ct || f.ctStep || f.night || f.full || f.half;
   }
@@ -1311,9 +1426,13 @@ class Lr : public Module, public blescan::Listener {
   bool canSendRemote(const Remote& r) const {
     if (r.proto == P_BLE) return set_.ble && ble::available();
     if (r.proto == P_RAW) return true;   // checked per key
+    if (r.proto == P_RF002) return false;   // receive only
     return set_.nrf && nrfUp_;
   }
-  bool canSendKey(const RawKey& k) const { return k.backend == B_BLE ? set_.ble && ble::available() : set_.nrf && nrfUp_; }
+  bool canSendKey(const RawKey& k) const {
+    if (k.backend == B_RF002) return false;   // receive only (a rolling code with anti-replay)
+    return k.backend == B_BLE ? set_.ble && ble::available() : set_.nrf && nrfUp_;
+  }
 
   static void numAttr(JsonArray at, const char* key, const char* label, const char* unit, int mn, int mx, int step) {
     JsonObject o = at.add<JsonObject>();
@@ -1334,7 +1453,7 @@ class Lr : public Module, public blescan::Listener {
     const Remote& r = m_->rem[ri];
     const Light& l = m_->lt[ri][z];
     Feat f = featFor(ri, z);
-    bool avail = r.proto == P_BLE ? set_.ble : r.proto == P_RAW ? true : set_.nrf && nrfUp_;
+    bool avail = r.proto == P_BLE ? set_.ble : r.proto == P_RAW || r.proto == P_RF002 ? true : set_.nrf && nrfUp_;
     if (r.proto == P_RAW) {
       int k = rawKeyFor(m_->keys, nKeys_, r.id, z, OP_ON);
       if (k < 0) k = rawKeyFor(m_->keys, nKeys_, r.id, z, OP_TOGGLE);
@@ -1518,7 +1637,10 @@ class Lr : public Module, public blescan::Listener {
     for (size_t ri = 0; ri < nRem_; ri++)
       for (uint8_t z = 0; z <= m_->rem[ri].zones; z++)
         if (lightExists(ri, z)) events::emitEntity(lightEid(ri, z, eid), what);
-    for (size_t ki = 0; ki < nKeys_; ki++) events::emitEntity(keyEid(ki, eid), what);
+    for (size_t ki = 0; ki < nKeys_; ki++)
+      if (m_->keys[ki].backend != B_RF002) events::emitEntity(keyEid(ki, eid), what);
+    for (size_t ri = 0; ri < nRem_; ri++)
+      if (m_->rem[ri].proto == P_RF002) events::emitEntity(remoteEid(ri, eid), what);
   }
 
   // ---- the assumed state ------------------------------------------------------------------------------------------------
@@ -1547,7 +1669,7 @@ class Lr : public Module, public blescan::Listener {
     JsonObject co = d["code"].to<JsonObject>();
     co["protocol"] = protoName(r.proto);
     char t[12], eid[48];
-    if (r.proto == P_RAW) co["remote"] = r.id;
+    if (r.proto == P_RAW || r.proto == P_RF002) co["remote"] = r.id;
     else { ridText(r.rid, t); co["remote"] = t; }
     co["zone"] = k.zone;
     co["key"] = opName(k.op);
@@ -1609,6 +1731,323 @@ class Lr : public Module, public blescan::Listener {
       report(ri, k, nullptr, -1);
     }
     if (!mine && known && mode_ != RM_IDLE) reportUnknown(m.proto, m.id, k);
+  }
+
+  // ---- (1.3.0) the SN-RF002 remotes: receive only (lr_rf002.h, PROTOCOL.md 11.9.6) ------------------------------------
+  const char* remoteEid(size_t ri, char out[48]) const {
+    snprintf(out, 48, "lightremote.%s", m_->rem[ri].id);
+    return out;
+  }
+  // the remote of an SN-RF002 input button entity, -1 for anything else
+  int rfRemoteOf(const char* eid) const {
+    if (!set_.enabled || !m_ || !eid || strncmp(eid, "lightremote.", 12) != 0) return -1;
+    int ri = remoteIndex(eid + 12);
+    return ri >= 0 && m_->rem[ri].proto == P_RF002 ? ri : -1;
+  }
+  void remoteState(size_t ri, JsonObject st) {
+    st["available"] = set_.nrf && nrfUp_;
+    st["value"] = m_->rfLast[ri][0] ? (const char*)m_->rfLast[ri] : nullptr;
+    st["busy"] = false;
+    JsonObject a = st["attrs"].to<JsonObject>();
+    if (m_->rfLast[ri][0]) a["press"] = (const char*)m_->rfLast[ri];
+    else a["press"] = nullptr;
+    a["presses"] = m_->rfCount[ri];
+    if (m_->rfAt[ri]) a["at"] = m_->rfAt[ri];
+    st["last"] = nullptr;
+  }
+  // something to listen for: a remote of the family, Find, or naming its keys
+  bool rfWanted() const {
+    if (rfFindUntil_ || rfLearn_.active) return true;
+    for (size_t i = 0; m_ && i < nRem_; i++)
+      if (m_->rem[i].proto == P_RF002) return true;
+    return false;
+  }
+  int rfKeyOf(size_t ri, uint16_t cmd) const {
+    for (size_t ki = 0; ki < nKeys_; ki++) {
+      const RawKey& k = m_->keys[ki];
+      if (k.backend == B_RF002 && !strcmp(k.remote, m_->rem[ri].id) && (uint16_t)(k.data[0] << 8 | k.data[1]) == cmd) return (int)ki;
+    }
+    return -1;
+  }
+
+  // Under the lock: a frame of the family heard (s: the slot it came on).
+  void onRf002(const Slot& s, const uint8_t* buf) {
+    rf002::Frame f;
+    if (!rf002::parse(buf, s.len, &f)) { rfBad_++; return; }
+    rfFrames_++;
+    uint32_t now = (uint32_t)millis();
+    rfPark_.heard(now);
+    if (!rfPress_.fresh(f, now)) return;   // a repeat of the press (the same rolling code)
+    rfPresses_++;
+    int ri = -1;
+    for (size_t i = 0; i < nRem_; i++)
+      if (m_->rem[i].proto == P_RF002 && !memcmp(m_->rem[i].xid, f.id, rf002::ID_BYTES)) ri = (int)i;
+    rfSeenAdd(f, s.ch);
+    if (ri < 0) return;
+    if (rfLearn_.active && !strcmp(rfLearnRemote_, m_->rem[ri].id)) rfLearnPress((size_t)ri, f.cmd);
+    rfPressed((size_t)ri, f.cmd);
+  }
+
+  void rfSeenAdd(const rf002::Frame& f, uint8_t ch) {
+    RfSeen* x = nullptr;
+    for (RfSeen& y : m_->rfSeen)
+      if (y.n && !memcmp(y.id, f.id, rf002::ID_BYTES)) { x = &y; break; }
+    if (!x) {
+      x = &m_->rfSeen[0];
+      for (RfSeen& y : m_->rfSeen) {
+        if (!y.n) { x = &y; break; }
+        if (y.at < x->at) x = &y;
+      }
+      memset(x, 0, sizeof *x);
+      memcpy(x->id, f.id, rf002::ID_BYTES);
+      x->n = ++rfSeenN_;
+    }
+    x->at = nowUnix();
+    x->cmd = f.cmd;
+    x->ch = ch;
+    if (x->presses < 0xFFFF) x->presses++;
+  }
+
+  // A press of a known remote: its word (the key's name, else key_<hex>), the press event, its light's state.
+  void rfPressed(size_t ri, uint16_t cmd) {
+    int ki = rfKeyOf(ri, cmd);
+    char word[rf002::KEYNAME_LEN];
+    if (ki >= 0) copyStr(word, sizeof word, m_->keys[ki].name);
+    else rf002::unnamed(cmd, word);
+    copyStr(m_->rfLast[ri], sizeof m_->rfLast[ri], word);
+    m_->rfCount[ri]++;
+    m_->rfAt[ri] = nowUnix();
+    Key key{OP_NONE, 0, 0};
+    if (ki >= 0) {
+      const RawKey& k = m_->keys[ki];
+      key.op = k.func;
+      key.zone = k.zone;
+      m_->kpress[ki]++;
+      if (k.func == OP_TOGGLE) key.op = m_->lt[ri][k.zone].on ? OP_OFF : OP_ON;
+      if (key.op != OP_NONE) applyKey(ri, key, SRC_HEARD);
+    }
+    char eid[48], extra[48];
+    snprintf(extra, sizeof extra, "{\"press\":\"%s\"}", word);
+    events::emitEntityWith(remoteEid(ri, eid), "press", extra);
+    char nm[NAME_LEN + rf002::KEYNAME_LEN + 2];
+    snprintf(nm, sizeof nm, "%s %s", m_->rem[ri].name, word);
+    report(ri, key, nm, -1);
+  }
+
+  // "Name the keys": the press of the key asked for
+  void rfLearnPress(size_t ri, uint16_t cmd) {
+    char name[rf002::KEYNAME_LEN];
+    copyStr(name, sizeof name, rfLearn_.current() ? rfLearn_.current() : "");
+    uint8_t r = rfLearn_.press(cmd);
+    if (r == rf002::LR_TAKEN) {
+      snprintf(rfLearnMsg_, sizeof rfLearnMsg_, "That key is \"%s\" already. Press the key for \"%s\".", rfLearn_.taken, name);
+      return;
+    }
+    if (r != rf002::LR_NAMED && r != rf002::LR_DONE) return;
+    rfNameKey(ri, cmd, name);
+    if (r == rf002::LR_DONE) snprintf(rfLearnMsg_, sizeof rfLearnMsg_, "\"%s\" named. All keys named.", name);
+    else snprintf(rfLearnMsg_, sizeof rfLearnMsg_, "\"%s\" named. Now press \"%s\".", name, rfLearn_.current());
+    rfLearnAt_ = (uint32_t)millis();
+  }
+
+  // The key cmd of remote ri is called name now (one key per name, one name per key), its function by the name.
+  void rfNameKey(size_t ri, uint16_t cmd, const char* name) {
+    Remote& r = m_->rem[ri];
+    for (size_t ki = nKeys_; ki-- > 0;) {
+      const RawKey& k = m_->keys[ki];
+      if (k.backend == B_RF002 && !strcmp(k.remote, r.id) && !strcmp(k.name, name) && (uint16_t)(k.data[0] << 8 | k.data[1]) != cmd)
+        dropKey(ki);
+    }
+    emitRemote(ri, "removed");
+    int ki = rfKeyOf(ri, cmd);
+    if (ki < 0) {
+      if (nKeys_ >= MAX_KEYS) { copyStr(rfLearnMsg_, sizeof rfLearnMsg_, "At most 40 keys: delete some first."); return; }
+      RawKey k;
+      memset(&k, 0, sizeof k);
+      k.backend = B_RF002;
+      k.len = 2;
+      k.data[0] = (uint8_t)(cmd >> 8);
+      k.data[1] = (uint8_t)cmd;
+      k.ctr = -1;
+      copyStr(k.remote, sizeof k.remote, r.id);
+      char c[5];
+      rf002::cmdText(cmd, c);
+      snprintf(k.id, sizeof k.id, "%.10s_%s", r.id, c);
+      uniqueId(k.id, -1, -1);
+      ki = (int)nKeys_;
+      m_->keys[nKeys_] = k;
+      m_->kpress[nKeys_] = 0;
+      memset(&m_->klast[nKeys_], 0, sizeof(LastR));
+      nKeys_++;
+    }
+    RawKey& k = m_->keys[ki];
+    copyStr(k.name, sizeof k.name, name);
+    uint8_t op, zone;
+    rf002::funcOf(name, &op, &zone);
+    k.func = op;
+    k.zone = zone;
+    if (zone > r.zones) { r.zones = zone; saveRemotes(); }
+    String err;
+    saveKeys(err);
+    emitRemote(ri, "added");
+  }
+
+  // GET x/rf002: the family's receiver, what it heard, the naming
+  // POST x/rf002 {op: find|add|learn|skip|stop|sync, ...}
+  //   find {seconds?}                 listen for any remote of the family (2 min): x/rf002 heard[] lists them
+  //   add {heard, name, zones?}       the remote heard as a remote of the gateway (its lights, its presses)
+  //   learn {remote, names?: [..]}    name its keys: press each key once as its name is asked for (KEY_SET)
+  //   skip / stop                     the current name left unnamed / the naming ended
+  //   sync {sync: "41442954"}         the family's sync word (a setting)
+  int rfCall(bool post, JsonObjectConst in, JsonObject out, String& err) {
+    if (post) {
+      const char* op = in["op"] | "";
+      uint32_t now = (uint32_t)millis();
+      if (!strcmp(op, "find")) {
+        if (!set_.nrf) { err = "the nRF24L01+ is switched off in these settings"; return 409; }
+        long sec = 120;
+        if (!in["seconds"].isNull() && (!jsonLong(in["seconds"], &sec) || sec < 0 || sec > 600)) { err = "seconds: 0 to 600"; return 400; }
+        rfFindUntil_ = sec ? (now + (uint32_t)sec * 1000u) | 1u : 0;
+        slotsDirty_ = true;
+      } else if (!strcmp(op, "add")) {
+        const RfSeen* x = nullptr;
+        uint32_t n = in["heard"] | 0u;
+        for (const RfSeen& y : m_->rfSeen)
+          if (y.n && y.n == n) x = &y;
+        if (!x) { err = "heard: a remote Find heard"; return 404; }
+        for (size_t i = 0; i < nRem_; i++)
+          if (m_->rem[i].proto == P_RF002 && !memcmp(m_->rem[i].xid, x->id, rf002::ID_BYTES)) {
+            err = String("this remote is ") + m_->rem[i].name + " already";
+            return 409;
+          }
+        Remote r = remoteDefaults();
+        r.proto = P_RF002;
+        memcpy(r.xid, x->id, rf002::ID_BYTES);
+        r.rid = rf002::idHash(r.xid);
+        copyStr(r.name, sizeof r.name, in["name"] | "Light remote");
+        if (!r.name[0] || !isCleanText(r.name, NAME_LEN - 1)) { err = "name: 1-32 characters"; return 400; }
+        long z = 1;
+        if (!in["zones"].isNull() && (!jsonLong(in["zones"], &z) || z < 1 || z > 4)) { err = "zones: 1 to 4"; return 400; }
+        r.zones = (uint8_t)z;
+        irrf::makeId(r.name, r.id);
+        uniqueId(r.id, -1, -1);
+        int st = addRemote(r, out, err);
+        if (st != 200) return st;
+        slotsDirty_ = true;
+      } else if (!strcmp(op, "learn")) {
+        int ri = remoteIndex(in["remote"] | "");
+        if (ri < 0 || m_->rem[ri].proto != P_RF002) { err = "remote: an SN-RF002 remote of the gateway"; return 404; }
+        const char* nm[rf002::MAX_LEARN];
+        size_t n = 0;
+        JsonArrayConst a = in["names"].as<JsonArrayConst>();
+        if (!a.isNull()) {
+          for (JsonVariantConst v : a) {
+            const char* s = v.as<const char*>();
+            if (!s || !rf002::keyNameOk(s)) { err = "names: each a-z, 0-9 and _ (24 at most), starting with a letter"; return 400; }
+            if (n < rf002::MAX_LEARN) nm[n++] = s;
+          }
+        } else {
+          for (size_t i = 0; i < rf002::N_KEY_SET; i++) nm[n++] = rf002::KEY_SET[i];
+        }
+        if (!rfLearn_.begin(nm, n)) { err = "names: none to ask for"; return 400; }
+        copyStr(rfLearnRemote_, sizeof rfLearnRemote_, m_->rem[ri].id);
+        snprintf(rfLearnMsg_, sizeof rfLearnMsg_, "Press \"%s\" on the remote.", rfLearn_.current());
+        rfLearnAt_ = now;
+        slotsDirty_ = true;
+      } else if (!strcmp(op, "skip")) {
+        if (!rfLearn_.active) { err = "not naming keys"; return 409; }
+        char was[rf002::KEYNAME_LEN];
+        copyStr(was, sizeof was, rfLearn_.current());
+        rfLearn_.skip();
+        rfLearnAt_ = now;
+        if (rfLearn_.active) snprintf(rfLearnMsg_, sizeof rfLearnMsg_, "\"%s\" skipped. Now press \"%s\".", was, rfLearn_.current());
+        else snprintf(rfLearnMsg_, sizeof rfLearnMsg_, "\"%s\" skipped. Done.", was);
+      } else if (!strcmp(op, "stop")) {
+        rfLearn_.active = false;
+        rfFindUntil_ = 0;
+        copyStr(rfLearnMsg_, sizeof rfLearnMsg_, "Stopped.");
+        slotsDirty_ = true;
+      } else if (!strcmp(op, "sync")) {
+        uint8_t sy[4];
+        if (!rf002::parseSync(in["sync"] | "", sy)) { err = "sync: 8 hex digits (41442954 by default)"; return 400; }
+        memcpy(rfSync_, sy, 4);
+        saveRfSync();
+        slotsDirty_ = true;
+        g_nrf.cur = -1;
+      } else {
+        err = "op: find, add, learn, skip, stop or sync";
+        return 400;
+      }
+    }
+    rfOut(out);
+    return 200;
+  }
+
+  void rfOut(JsonObject out) {
+    uint32_t now = (uint32_t)millis();
+    char t[24];
+    rf002::syncText(rfSync_, t);
+    out["sync"] = t;
+    out["sync_default"] = "41442954";
+    JsonArray ch = out["channels"].to<JsonArray>();
+    for (uint8_t i = 0; i < rf002::N_HOP; i++) ch.add(rf002::hopChannel(i));
+    out["receive_only"] = true;
+    out["why"] = RF002_NO_SEND;
+    bool on = set_.nrf && nrfUp_ && rfWanted() && (mode_ == RM_IDLE || mode_ == RM_DETECT);
+    out["listening"] = on;
+    if (on) out["channel"] = rfPark_.channel(now);
+    if (!(set_.nrf && nrfUp_)) out["problem"] = set_.nrf ? (nrfProblem_[0] ? nrfProblem_ : "the nRF24L01+ is not up") : "the nRF24L01+ is switched off";
+    else if (mode_ != RM_IDLE && mode_ != RM_DETECT) out["problem"] = "the radio diagnostics have the receiver now";
+    out["finding"] = rfFindUntil_ != 0;
+    if (rfFindUntil_) out["find_left_s"] = (int32_t)(rfFindUntil_ - now) > 0 ? (rfFindUntil_ - now) / 1000 : 0;
+    out["frames"] = rfFrames_;
+    out["presses"] = rfPresses_;
+    out["bad"] = rfBad_;
+    JsonArray h = out["heard"].to<JsonArray>();
+    for (const RfSeen& x : m_->rfSeen) {
+      if (!x.n) continue;
+      JsonObject o = h.add<JsonObject>();
+      o["n"] = x.n;
+      char id[21];
+      rf002::idText(x.id, id);
+      o["id"] = id;
+      rf002::cmdText(x.cmd, t);
+      o["key"] = t;
+      o["ch"] = x.ch;
+      o["at"] = x.at;
+      o["presses"] = x.presses;
+      for (size_t i = 0; i < nRem_; i++)
+        if (m_->rem[i].proto == P_RF002 && !memcmp(m_->rem[i].xid, x.id, rf002::ID_BYTES)) { o["remote"] = m_->rem[i].id; o["name"] = m_->rem[i].name; }
+    }
+    JsonObject l = out["learn"].to<JsonObject>();
+    l["active"] = rfLearn_.active;
+    l["remote"] = rfLearnRemote_;
+    l["message"] = rfLearnMsg_;
+    if (rfLearn_.current()) l["asking"] = rfLearn_.current();
+    l["index"] = rfLearn_.i;
+    JsonArray nm = l["names"].to<JsonArray>();
+    for (uint8_t i = 0; i < rfLearn_.n; i++) {
+      JsonObject o = nm.add<JsonObject>();
+      o["name"] = rfLearn_.names[i];
+      if (rfLearn_.have[i]) { rf002::cmdText(rfLearn_.cmd[i], t); o["key"] = t; }
+      o["state"] = rfLearn_.have[i] ? "named" : i < rfLearn_.i ? "skipped" : i == rfLearn_.i && rfLearn_.active ? "asking" : "waiting";
+    }
+    JsonArray ks = out["key_set"].to<JsonArray>();
+    for (size_t i = 0; i < rf002::N_KEY_SET; i++) ks.add(rf002::KEY_SET[i]);
+  }
+
+  void loadRfSync() {
+    Preferences p;
+    if (!p.begin(NVS, true)) return;
+    uint8_t b[4];
+    if (p.getBytesLength("rfsync") == 4 && p.getBytes("rfsync", b, 4) == 4) memcpy(rfSync_, b, 4);
+    p.end();
+  }
+  void saveRfSync() {
+    Preferences p;
+    if (!p.begin(NVS, false)) return;
+    p.putBytes("rfsync", rfSync_, 4);
+    p.end();
   }
 
   // ---- Detect, Sniff, Listen -------------------------------------------------------------------------------------------
@@ -2039,6 +2478,7 @@ class Lr : public Module, public blescan::Listener {
   // one more remote.
   int layoutCall(JsonObjectConst in, JsonObject out, String& err, bool clone) {
     int ri = remoteIndex(in["remote"] | "");
+    if (ri >= 0 && m_->rem[ri].proto == P_RF002) { err = String("no layout, no clone, no ID of its own: ") + RF002_NO_SEND; return 409; }
     if (ri < 0 || m_->rem[ri].proto != P_RAW) { err = "remote: a remote of learned keys"; return 404; }
     const Remote& src = m_->rem[ri];
     // its keys of the most common length and backend
@@ -2178,15 +2618,23 @@ class Lr : public Module, public blescan::Listener {
     if (nRem_ >= MAX_REMOTES) { err = "at most 8 remotes"; return 409; }
     m_->rem[nRem_] = r;
     for (uint8_t z = 0; z <= MAX_ZONES; z++) { m_->lt[nRem_][z] = lightDefaults(); memset(&m_->last[nRem_][z], 0, sizeof(LastR)); }
+    m_->rfCount[nRem_] = 0;
+    m_->rfAt[nRem_] = 0;
+    m_->rfLast[nRem_][0] = 0;
     nRem_++;
     if (!saveRemotes()) { nRem_--; err = "NVS full: not saved"; return 409; }
-    char eid[48], t[12];
+    char eid[48], t[21];
     for (uint8_t z = 0; z <= r.zones; z++)
       if (lightExists(nRem_ - 1, z)) events::emitEntity(lightEid(nRem_ - 1, z, eid), "added");
     out["id"] = r.id;
-    ridText(r.rid, t);
+    if (r.proto == P_RF002) rf002::idText(r.xid, t);
+    else ridText(r.rid, t);
     out["remote_id"] = t;
     JsonArray es = out["entities"].to<JsonArray>();
+    if (r.proto == P_RF002) {
+      events::emitEntity(remoteEid(nRem_ - 1, eid), "added");
+      es.add(eid);
+    }
     for (uint8_t z = 0; z <= r.zones; z++)
       if (lightExists(nRem_ - 1, z)) es.add(lightEid(nRem_ - 1, z, eid));
     slotsDirty_ = true;
@@ -2213,7 +2661,15 @@ class Lr : public Module, public blescan::Listener {
       if (v < 0) { err = "variant: unknown"; return false; }
       r.variant = (uint8_t)v;
     }
-    if (!in["remote_id"].isNull()) {
+    if (r.proto == P_RF002 && !in["remote_id"].isNull()) {
+      // (1.3.0) the SN-RF002's 10-byte ID as heard (20 hex digits)
+      const char* s = in["remote_id"].as<const char*>();
+      uint8_t xid[rf002::ID_BYTES];
+      if (s && *s) {
+        if (!rf002::parseId(s, xid)) { err = "remote_id: the remote's ID, 20 hex digits (Find the remote)"; return false; }
+        memcpy(r.xid, xid, sizeof xid);
+      }
+    } else if (!in["remote_id"].isNull()) {
       const char* s = in["remote_id"].as<const char*>();
       uint32_t rid = 0;
       if (s && *s) {
@@ -2222,7 +2678,13 @@ class Lr : public Module, public blescan::Listener {
         r.rid = rid;
       }
     }
-    if (r.proto != P_RAW && !ridOk(r.proto, r.rid)) {
+    if (r.proto == P_RF002) {
+      bool none = true;
+      for (uint8_t b : r.xid) none = none && b == 0;
+      if (none) { err = "remote_id: the remote's ID, 20 hex digits (Find the remote: press a key of it)"; return false; }
+      r.rid = rf002::idHash(r.xid);
+      r.cloned = false;
+    } else if (r.proto != P_RAW && !ridOk(r.proto, r.rid)) {
       uint32_t rnd;
       crypto::randomBytes(&rnd, sizeof rnd);
       r.rid = newRid(r.proto, rnd);
@@ -2234,7 +2696,7 @@ class Lr : public Module, public blescan::Listener {
       if (!jsonLong(in["zones"], &x) || x < 1 || x > c.zones) { err = String("zones: 1 to ") + c.zones; return false; }
       r.zones = (uint8_t)x;
     } else if (isNew) {
-      r.zones = r.proto == P_BLE || r.proto == P_RAW ? 1 : c.zones;
+      r.zones = r.proto == P_BLE || r.proto == P_RAW || r.proto == P_RF002 ? 1 : c.zones;
     }
     if (r.zones > c.zones) r.zones = c.zones;
     if (!in["zone_names"].isNull()) {
@@ -2291,6 +2753,7 @@ class Lr : public Module, public blescan::Listener {
 
   void emitRemote(size_t ri, const char* what) {
     char eid[48];
+    if (m_->rem[ri].proto == P_RF002) events::emitEntity(remoteEid(ri, eid), what);
     for (uint8_t z = 0; z <= m_->rem[ri].zones; z++)
       if (lightExists(ri, z)) events::emitEntity(lightEid(ri, z, eid), what);
   }
@@ -2306,6 +2769,9 @@ class Lr : public Module, public blescan::Listener {
       m_->rem[k] = m_->rem[k + 1];
       memcpy(m_->lt[k], m_->lt[k + 1], sizeof m_->lt[0]);
       memcpy(m_->last[k], m_->last[k + 1], sizeof m_->last[0]);
+      m_->rfCount[k] = m_->rfCount[k + 1];
+      m_->rfAt[k] = m_->rfAt[k + 1];
+      memcpy(m_->rfLast[k], m_->rfLast[k + 1], sizeof m_->rfLast[0]);
     }
     nRem_--;
     qn_ = 0;
@@ -2321,6 +2787,7 @@ class Lr : public Module, public blescan::Listener {
     int ri;
     uint8_t z;
     if (!lightOf(in["entity"] | "", &ri, &z)) { err = "unknown light"; return 404; }
+    if (m_->rem[ri].proto == P_RF002) { err = String("no pairing: ") + RF002_NO_SEND; return 409; }
     Remote& r = m_->rem[ri];
     if (!featFor((size_t)ri, z).pair) { err = "this light has no pairing (pair a zone, not \"all\")"; return 400; }
     if (r.cloned) { err = "a cloned remote is already the lamp's own: nothing to pair"; return 409; }
@@ -2411,6 +2878,8 @@ class Lr : public Module, public blescan::Listener {
     if (in["name"].is<const char*>()) {
       const char* nm = in["name"];
       if (!*nm || strlen(nm) >= NAME_LEN || !isCleanText(nm, NAME_LEN - 1)) { err = "name: 1-32 characters"; return 400; }
+      // an SN-RF002 key's name is its press as the rules see it
+      if (k.backend == B_RF002 && !rf002::keyNameOk(nm)) { err = "name: a-z, 0-9 and _ (24 at most), starting with a letter"; return 400; }
       copyStr(k.name, sizeof k.name, nm);
     }
     if (!applyKeyFields(in, k, err)) return 400;
@@ -2452,7 +2921,7 @@ class Lr : public Module, public blescan::Listener {
 
   void dropKey(size_t ki) {
     char eid[48];
-    events::emitEntity(keyEid(ki, eid), "removed");
+    if (m_->keys[ki].backend != B_RF002) events::emitEntity(keyEid(ki, eid), "removed");
     for (size_t k = ki; k + 1 < nKeys_; k++) {
       m_->keys[k] = m_->keys[k + 1];
       m_->klast[k] = m_->klast[k + 1];
@@ -2767,6 +3236,12 @@ class Lr : public Module, public blescan::Listener {
                       slots_[s].len == k.len);
       if (!dup) add(1, (uint8_t)ki, k.ch[0], k.rate, k.aw, k.addr, k.len, 40);
     }
+    if (rfWanted()) {
+      // (1.3.0) the SN-RF002 family: its sync word, 18 bytes, parked on a channel of its hop set
+      uint8_t a[5];
+      rf002::address(rfSync_, a);
+      add(4, 0, rfPark_.channel((uint32_t)millis()), RATE_1M, rf002::AW, a, rf002::FRAME_LEN, (uint16_t)rf002::PARK_MS);
+    }
   }
 
   void radioTick(uint32_t now) {
@@ -2850,6 +3325,11 @@ class Lr : public Module, public blescan::Listener {
         g_nrf.cur = -1;
       }
       cur = slots_[slotI_];
+      if (cur.kind == 4) {
+        // the SN-RF002 receiver moves on through the hop set by itself (or stays where the remote is heard)
+        uint8_t pc = rfPark_.channel(now);
+        if (pc != cur.ch) { slots_[slotI_].ch = pc; cur.ch = pc; g_nrf.cur = -1; }
+      }
     }
     if (g_nrf.cur < 0) {
       dg::Listen l;
@@ -2919,6 +3399,7 @@ class Lr : public Module, public blescan::Listener {
 
   // Under the lock.
   void onPacket(const Slot& s, const uint8_t* buf) {
+    if (s.kind == 4) { onRf002(s, buf); return; }
     if (s.kind == 0) {
       const Radio& r = *radioAt(s.idx);
       uint8_t pkt[9];
