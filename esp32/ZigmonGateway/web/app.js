@@ -1153,7 +1153,7 @@
         h('div.help', { style: 'margin-top:10px' }, 'An entry is 32 bytes; a long text or blob takes several.')]
         : h('div.help', 'NVS statistics are not available.'));
 
-    const others = parts.filter((p) => p.kind !== 'app' && p.kind !== 'nvs' && !(p.kind === 'fs' && st.data && st.data.label === p.label));
+    const others = parts.filter((p) => p.kind !== 'app' && p.kind !== 'nvs');
     const what = (p) => p.kind === 'fs' ? (p.fs || p.subtype.toUpperCase()) + ' file system' : p.kind === 'otadata' ? 'Which app slot boots'
       : p.kind === 'coredump' ? 'Crash dump' : p.kind === 'phy' ? 'Radio calibration' : p.kind === 'nvs_keys' ? 'NVS encryption keys' : p.type + '/' + p.subtype;
     const otherBox = h('div.st-box', h('div.sub-h', icon('box'), 'Other partitions'),
