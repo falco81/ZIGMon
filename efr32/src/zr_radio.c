@@ -166,9 +166,19 @@ static void paConfig(void) {
   railErr(ZR_STEP_CONFIG_TX_POWER, st);
 }
 
-/* after a PHY change: its pending calibrations (IR), the PA and the power again */
+/* RX stays in RX after a packet (and after an error), TX goes back to idle */
+static void transitions(void) {
+  RAIL_StateTransitions_t rx = {RAIL_RF_STATE_RX, RAIL_RF_STATE_RX};
+  RAIL_StateTransitions_t tx = {RAIL_RF_STATE_IDLE, RAIL_RF_STATE_IDLE};
+  RAIL_SetRxTransitions(g_rail, &rx);
+  RAIL_SetTxTransitions(g_rail, &tx);
+}
+
+/* after a PHY change: its pending calibrations (IR), the state transitions (a protocol's init may set its own), the
+ * PA and the power again */
 static void afterPhy(void) {
   (void)RAIL_Calibrate(g_rail, NULL, RAIL_CAL_ALL_PENDING);
+  transitions();
   paConfig();
   setPower(g_power);
 }
@@ -512,10 +522,7 @@ void zr_radio_init(void) {
   if (st != RAIL_STATUS_NO_ERROR && !g_err) g_err = ZR_STEP_CONFIG_EVENTS;
   rfPath(0);
   RAIL_SetTxFifo(g_rail, g_txFifo, 0, sizeof g_txFifo);
-  RAIL_StateTransitions_t rx = {RAIL_RF_STATE_RX, RAIL_RF_STATE_RX};
-  RAIL_StateTransitions_t tx = {RAIL_RF_STATE_IDLE, RAIL_RF_STATE_IDLE};
-  RAIL_SetRxTransitions(g_rail, &rx);
-  RAIL_SetTxTransitions(g_rail, &tx);
+  transitions();
   /* (1.0.2) a PHY from the start (ours, PHY 0), and the PA for it */
   if (gfskMode(0)) {
     paConfig();

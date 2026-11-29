@@ -1412,7 +1412,7 @@
         ['At', c.pc ? h('span.mono', c.pc) : ''], ['Address', c.vaddr ? h('span.mono', c.vaddr) : ''], ['Reason', c.reason || ''], ['Size', bytes(c.size || 0)]]),
       c.backtrace ? [h('div.sub', 'Backtrace'), h('div.mono.cd-bt', c.backtrace),
         h('div.help', 'Decode it with the ELF of the same build: xtensa-esp32s3-elf-addr2line -pfiaC -e ZigmonGateway.ino.elf <addresses>.')] : null,
-      h('div.card-foot', h('div.left', clear), dlButton('Download', { what: 'coredump' }, true)));
+      h('div.card-foot', h('div.left', dlButton('Download', { what: 'coredump' }, true)), clear));
   }
   function factoryReset() {
     openSheet((p, close) => {
@@ -1574,12 +1574,14 @@
     if (f.update && (f.state === 'receiving' || f.state === 'verifying')) page.appendChild(progressCard(f, token));
 
     // ---- the two partitions ----
+    // (1.3.0) one footer for both cards: Download at the left (full size, as the actions to its right)
+    const fwDl = (label) => h('div.left', dlButton('Download', { what: 'image', label }, false, '.fw-dl'));
     const runCard = h('div.card', h('h2', icon('chip'), 'Running', h('span.right', badge(f.state === 'pending_verify' ? 'On trial' : 'Confirmed', f.state === 'pending_verify' ? 'warn' : 'ok'))),
       h('div.fw-ver', run.version), h('div.dim.small', chipName(run.chip) + (run.board && run.board !== 'generic' ? ' · ' + run.board : '') + ' · protocol ' + (run.protocol || 1)),
       h('div.gap'),
       kv([['Built', built(run.build)], ['Partition', h('span.mono', run.partition || '?')],
         ['Rollback', f.rollback === 'bootloader' ? 'by the bootloader' : 'by an NVS flag (fallback)'], ['Largest image', f.max_size ? bytes(f.max_size) : 'no OTA partition']]),
-      run.partition ? foot(dlButton('Download', { what: 'image', label: run.partition }, false, '')) : null);
+      run.partition ? foot(fwDl(run.partition)) : null);
     let othCard;
     if (!oth) {
       othCard = h('div.card', h('h2', icon('box'), 'Other partition'), h('div.empty', icon('alert'), 'This partition scheme has no second app partition, so the gateway cannot update itself. Build with a scheme that has OTA (Tools › Partition Scheme), the same one every time.'));
@@ -1596,7 +1598,7 @@
         h('div.fw-ver', ver), h('div.dim.small', 'not ZIGMon\'s gateway firmware (no ZGWFW1 marker)'),
         banner('warn', 'alert', h('b', 'The other slot holds another firmware' + (mb ? ' (' + mb + ')' : '') + '. '), 'The next update overwrites it. Download it first to keep a copy, or boot it to go back to it without USB while it is still there.'),
         kv([['Partition', h('span.mono', oth.partition || '?')], ['Image', oth.image ? bytes(oth.image) : '']]),
-        foot(h('div.left', dlButton('Download', { what: 'image', label: oth.partition }, false, '')), boot));
+        foot(fwDl(oth.partition), boot));
     } else {
       const valid = oth.valid && oth.version;
       const rb = valid && f.state !== 'pending_verify' ? h('button', { disabled: busy, onclick: async () => {
@@ -1608,7 +1610,7 @@
         h('div.fw-ver' + (valid ? '' : '.dim'), oth.version || '—'), h('div.dim.small', valid ? 'the previous firmware, kept for a rollback' : oth.version ? 'it failed its trial, or does not verify' : 'nothing installed there yet'),
         h('div.gap'),
         kv([['Built', oth.build ? built(oth.build) : ''], ['Partition', h('span.mono', oth.partition || '?')]]),
-        valid || rb ? foot(valid ? h('div.left', dlButton('Download', { what: 'image', label: oth.partition }, false, '')) : null, rb) : null);
+        valid || rb ? foot(valid ? fwDl(oth.partition) : null, rb) : null);
     }
     add(page, h('div.grid.g2', runCard, othCard));
 
