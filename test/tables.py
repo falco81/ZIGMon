@@ -30,6 +30,10 @@ inner |= {'open', 'put', 'get', 'list', 'delete', 'close', '_cd', '_run', 'conne
 # the console (5.21) is a class of its own, and runs, reads a key, notes and
 # adds as the daemon, the palette and the backups' lists do in theirs
 inner |= {'run', 'key', 'note', 'add'}
+# (5.61) the TV links are classes of their own: the Samsung/LG socket and the
+# Apple TV Companion link each fill, read and start their own connection, as
+# the storage reads and a condition takes in theirs
+inner |= {'take', '_reader', '_fill', 'start'}
 dupes = [n for n, c in Counter(names).items() if c > 1 and n not in inner]
 print('%-16s %3d methods%s' % ('classes', len(names), '' if not dupes else '  <-- defined twice: ' + ', '.join(dupes)))
 if bad or dupes:
