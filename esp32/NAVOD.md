@@ -1055,7 +1055,8 @@ ZIGMon: sekce `recovery` v *Configure*; hello hlásí `safe_mode`.
 Vše výše si bere tabulky z PSRAM až po zapnutí (bigAlloc) a nic, když je vypnuté: GPIO ~4 KB, I2C ~3 KB, 1-Wire
 ~1,5 KB (vnitřní RAM), místní pravidla ~8 KB, stav víc sítí Wi-Fi ~0,5 KB, nahrávaná záloha až 96 KB (64 KB na
 SLZB-06Mg26U) jen během obnovy a její JSON dvakrát tolik během čtení. Tabulky SLZB-06Mg26U jsou zmenšené
-(`board::scaled`). Obraz firmwaru narostl asi o 60 KB flash (2,43 MB z 3 MB oddílu aplikace).
+(`board::scaled`). Tyto moduly a funkce přidávají do obrazu asi 220 KB (1.3.0 se vším: 2,62 MB z 3 MB oddílu aplikace) a ~1 KB
+vnitřní RAM (schránka místních událostí pro místní pravidla).
 
 ## 9. Sériová konzole (CLI)
 

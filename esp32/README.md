@@ -1118,8 +1118,9 @@ ZIGMon: the section `recovery` of *Configure*; hello says `safe_mode`.
 Everything here takes its tables from PSRAM when switched on (bigAlloc) and nothing when off: GPIO ~4 KB,
 I2C ~3 KB, 1-Wire ~1.5 KB (internal), local rules ~8 KB, the multi-Wi-Fi state ~0.5 KB, a backup being
 uploaded up to 96 KB (64 KB on the SLZB-06Mg26U) only while a restore runs, its JSON twice that while it is
-read. The SLZB-06Mg26U's tables are scaled down (`board::scaled`). The image grew by about 60 KB of flash
-(2.43 MB of the 3 MB app slot).
+read. The SLZB-06Mg26U's tables are scaled down (`board::scaled`). These modules and features add about 220 KB
+to the image (1.3.0 with all of it: 2.62 MB of the 3 MB app slot) and ~1 KB of internal RAM (the local rules'
+inbox of local events).
 
 ## 9. The serial CLI
 
@@ -1633,9 +1634,11 @@ RAM and 1.95 MB of PSRAM free after the start. PSRAM holds what is big and rarel
 | (1.3.0) BLE sensors' larger tables (every BTHome quantity: ~400 B a sensor, 20 sensors, 16 learn rows) | ~15 KB |
 | (1.3.0) the data partition when on: the log's buffer (4 KB) and LittleFS's caches (4 files open at most) | ~10 KB |
 | (1.3.0) a download: one 4 KB piece at a time | 4 KB |
+| (1.3.0) GPIO (12 items), I2C (8 devices), local rules (16) when on | ~10 KB |
+| (1.3.0) a configuration restore while it runs: the uploaded file (64 KB here) and its JSON | ~190 KB |
 
-That is about **0.55 MB of 2 MB**, so ~1.45 MB stays free (the board button, health, the core dump and the
-duty change add nothing worth counting). The System page's Memory card shows the
+That is about **0.55 MB of 2 MB** (0.75 MB for the minute a configuration restore runs), so ~1.25 MB stays
+free at the worst (the board button, health, the core dump and the duty change add nothing worth counting). The System page's Memory card shows the
 real figures, and warns when the build has less PSRAM than the board (a wrong *Tools > PSRAM*).
 
 ### What needs the real board
