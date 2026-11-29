@@ -37,6 +37,9 @@ bool available();        // this build can drive a W5500
 bool started();          // the W5500 answered and runs
 bool linkUp();           // a cable with a link partner
 bool up();               // ... and an IP address
+uint16_t linkMbps();     // (1.3.0) the link's speed, 0 without one
+uint32_t upForS();       // (1.3.0) seconds Ethernet has had an address without a break (0: not up)
+uint32_t dropsSinceBoot();   // (1.3.0) how often the link went down since boot
 String ip();             // "" when not up
 IPAddress localIP();
 IPAddress gatewayIP();

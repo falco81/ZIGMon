@@ -15,6 +15,7 @@ namespace gw {
 namespace log {
 
 static SemaphoreHandle_t g_mx = nullptr;
+static LineSink g_sink = nullptr;   // (1.3.0) the persistent log
 static char* g_ring = nullptr;    // lines x GW_LOG_LINE_LEN
 static size_t g_lines = 0;        // capacity
 static size_t g_next = 0;         // total lines written
@@ -100,7 +101,10 @@ void write(Level l, const char* tag, const char* fmt, ...) {
   Serial.println(line);
   if (g_mx) xSemaphoreGive(g_mx);
   if (g_hook) g_hook();
+  if (g_sink) g_sink(line);
 }
+
+void setLineSink(LineSink s) { g_sink = s; }
 
 void tail(LineFn fn, void* ctx, size_t maxLines) {
   if (!g_ring || !g_lines) return;

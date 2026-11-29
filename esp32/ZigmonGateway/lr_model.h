@@ -140,6 +140,9 @@ struct Settings {
   bool report;           // lr_received events
 };
 Settings settingsDefaults();
+// (1.3.0) The defaults on a board: one without a free GPIO header (board::gpioProblem, the SLZB-06Mg26U)
+// gets the BLE backend on, the nRF24 off and no pins at all - nothing is claimed until the user sets them.
+Settings settingsDefaults(bool freeGpio);
 const char* checkSettings(const Settings& s, char* buf, size_t cap);
 // The pins s uses with their roles; shared[i]: a bus line another SPI module may share.
 size_t settingsPins(const Settings& s, int8_t pins[6], const char* roles[6], bool inputs[6], bool shared[6]);

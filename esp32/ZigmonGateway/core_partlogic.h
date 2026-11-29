@@ -45,5 +45,61 @@ const char* flashModeName(uint8_t mode);
 // part of whole in percent, rounded, 0-100 (0 when whole is 0).
 uint8_t percent(uint64_t part, uint64_t whole);
 
+// ---- (1.3.0) the flash as the bootloader set it up --------------------------------------------------
+// The first 4 bytes of the bootloader's image header (at 0x0 on the S3/C3, 0x1000 on the ESP32): the
+// mode (byte 2: 0 QIO .. 5 SLOW_READ) and in byte 3 the size (high nibble: 0 = 1 MB .. 7 = 128 MB) and
+// the clock (low nibble: 0 40 MHz, 1 26 MHz, 2 20 MHz, 0xF 80 MHz). That is what runs - not what an
+// image of ours was built for (its own header says that, the bootloader may be another's).
+struct FlashHeader {
+  bool ok;            // the magic 0xE9 and known values
+  uint8_t mode;       // FlashMode_t numbering (flashModeName)
+  uint32_t speedHz;
+  uint32_t sizeBytes;
+};
+FlashHeader flashHeader(const uint8_t h[4]);
+
+// ---- (1.3.0) what an app slot holds --------------------------------------------------------------------
+// Whether the first len bytes hold our firmware's marker ("ZGWFW1|"): read in chunks, so a marker across
+// two reads is found too. False for another firmware (SLZB OS in the other slot), or nothing.
+bool hasMarker(ReadFn read, void* ctx, uint32_t len);
+
+// ---- (1.3.0) downloads ---------------------------------------------------------------------------------
+// A download's file name, [A-Za-z0-9._-] only:
+//   ours:     ZigmonGateway-<version>-<board>-<label>.bin   e.g. ZigmonGateway-1.3.0-slzb-06mg26u-app0.bin
+//   another:  other-firmware-<label>.bin                    e.g. other-firmware-app1.bin
+//   a partition: <hostname>-<label>.bin; the whole flash: <hostname>-flash-<yyyymmdd>[-nonvs].bin
+//   (unixTime 0: the clock is not set, no date)
+void imageFileName(bool ours, const char* version, const char* board, const char* label, char* out, size_t cap);
+void partFileName(const char* hostname, const char* label, char* out, size_t cap);
+void flashFileName(const char* hostname, uint32_t unixTime, bool withoutNvs, char* out, size_t cap);
+
+// A stream of [0, total) in chunks of at most `chunk` bytes, the ranges in `zero` (an NVS partition, for
+// a backup without secrets) sent as zeros instead of read. Portable: the HTTPS handler reads the flash
+// for each step that is not zero.
+struct Range {
+  uint32_t off, len;
+};
+class Streamer {
+ public:
+  Streamer(uint32_t total, uint32_t chunk, const Range* zero, size_t nZero)
+      : total_(total), chunk_(chunk ? chunk : 4096), zero_(zero), nZero_(nZero), at_(0) {}
+  // The next step: its offset and length, and whether it is zeros. False once everything was sent.
+  bool next(uint32_t* off, uint32_t* len, bool* zero);
+  uint32_t sent() const { return at_; }
+
+ private:
+  uint32_t total_, chunk_;
+  const Range* zero_;
+  size_t nZero_;
+  uint32_t at_;
+};
+
+// ---- (1.3.0) a core dump's summary in words -------------------------------------------------------------
+// The Xtensa exception causes (EXCCAUSE) the IDF's panic handler names; "" for an unknown one.
+const char* excCauseName(uint32_t cause);
+// "0x42001234:0x3fc91230 0x42005678:..." like the IDF's own "Backtrace:" line, from the PCs (the
+// stack pointers are not in the summary: the addresses alone, space separated, "0x" each).
+void backtraceText(const uint32_t* pcs, size_t n, bool corrupted, char* out, size_t cap);
+
 }  // namespace part
 }  // namespace gw

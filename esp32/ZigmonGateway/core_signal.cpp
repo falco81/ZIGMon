@@ -29,6 +29,18 @@ bool identify(uint32_t seconds, const char* by, String& err) {
   return true;
 }
 
+static ToggleFn g_toggle = nullptr;
+static volatile uint8_t g_hold = 0, g_holdLeft = 0;
+
+void setLedToggle(ToggleFn fn) { g_toggle = fn; }
+bool ledToggle() { return g_toggle && g_toggle(); }
+void setHold(uint8_t stage, uint8_t secondsLeft) {
+  g_hold = stage;
+  g_holdLeft = secondsLeft;
+}
+uint8_t holdStage() { return g_hold; }
+uint8_t holdLeft() { return g_holdLeft; }
+
 void zigmonContact() {
   g_zigmonS = monoS();
   g_zigmonSeen = true;

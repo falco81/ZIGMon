@@ -22,6 +22,7 @@
 
 #include "core_ble.h"
 #include "core_board.h"
+#include "core_board_hw.h"
 #include "core_config.h"
 #include "core_events.h"
 #include "core_jobs.h"
@@ -44,8 +45,34 @@ const uint32_t FRAME_MS = 20;      // the LED is recomputed this often
 const uint32_t INPUTS_MS = 100;    // the status facts are gathered this often
 const uint32_t TEST_MS = 3000;     // a test colour shows this long
 
-enum Ent : uint8_t { E_STATUS = 0, E_MODE, E_COLOR, E_BRIGHT, E_RED, E_RED_MODE, N_ENT };
-const char* const kEntIds[N_ENT] = {"led.status", "led.mode", "led.color", "led.brightness", "led.red", "led.red_mode"};
+enum Ent : uint8_t { E_STATUS = 0, E_MODE, E_COLOR, E_BRIGHT, E_RED, E_RED_MODE, E_LINK, N_ENT };
+const char* const kEntIds[N_ENT] = {"led.status", "led.mode", "led.color", "led.brightness", "led.red", "led.red_mode",
+                                    "led.link"};
+
+// (1.3.0) The board's link LED (the SLZB's LED2): what it shows. "link" = the Ethernet link (core_board_hw,
+// the default); the others as the second LED's modes.
+enum LinkMode : uint8_t { LM_LINK = 0, LM_OFF, LM_ON, LM_STATUS, LM_IDENTIFY, N_LINK_MODES };
+const char* const kLinkModes[N_LINK_MODES] = {"link", "off", "on", "status", "identify"};
+int parseLinkMode(const char* s) {
+  for (int i = 0; s && i < N_LINK_MODES; i++)
+    if (strcmp(s, kLinkModes[i]) == 0) return i;
+  return -1;
+}
+bool haveLink() { return board::current().linkLed >= 0; }
+// The second LED's name on this board: the board's own status LED ("LED1 (status)"), else "Second LED".
+const char* led2Name() {
+  const char* n = board::statusLedName(board::current());
+  return n ? n : "Second LED";
+}
+
+// While the board button is held long (core_signal.h): the LEDs count down. Stage 2 (the reboot zone):
+// a blink a second; stage 3 (the factory reset zone): fast flashing.
+bool holdLit(uint32_t now) {
+  const uint8_t st = signal::holdStage();
+  if (st == 3) return (now / 80) % 2 == 0;
+  if (st == 2) return (now % 1000) < 200;
+  return false;
+}
 
 // NVS record (version 1).
 struct Settings {
@@ -62,6 +89,12 @@ struct Settings2 {
   int8_t pin;          // -1 = none (the default)
   uint8_t activeLow;   // 0 / 1
   uint8_t mode;        // led::Mode2
+};
+
+// (1.3.0) The board's link LED, its own record ("cfg3", version 1).
+struct Settings3 {
+  uint8_t ver;
+  uint8_t linkMode;    // LinkMode
 };
 
 struct Last {
@@ -150,7 +183,8 @@ class Led : public Module {
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "bolt"; }
   const char* description() const override {
-    return "The board's RGB LED and a second LED: a status signal, a colour set from ZIGMon, identify.";
+    return board::hasRgb() ? "The board's RGB LED and a second LED: a status signal, a colour set from ZIGMon, identify."
+                           : "The board's own LEDs: a status signal, the Ethernet link, identify.";
   }
 
   void begin() override {
@@ -159,6 +193,17 @@ class Led : public Module {
     loadSettings(set_);
     set2_ = defaults2();
     loadSettings2(set2_, set_.pin);
+    set3_ = Settings3{1, LM_LINK};
+    {
+      Preferences pr;
+      if (pr.begin("m_led", true)) {
+        Settings3 r;
+        if (pr.getBytesLength("cfg3") == sizeof r && pr.getBytes("cfg3", &r, sizeof r) == sizeof r && r.ver == 1 &&
+            r.linkMode < N_LINK_MODES)
+          set3_ = r;
+        pr.end();
+      }
+    }
     memset(last_, 0, sizeof last_);
     LOGI(MOD_ID, "pin %d, mode %s, brightness %u; second LED pin %d%s, mode %s", set_.pin, led::modeName(set_.mode),
          set_.brightness, set2_.pin, set2_.activeLow ? " (active low)" : "", led::mode2Name(set2_.mode));
@@ -171,12 +216,15 @@ class Led : public Module {
     out_.write(set_.pin, 0, 0, 0);
     out2_.write(set2_.pin, set2_.activeLow, false);
     signal::setIdentify(&Led::identifyThunk, &Led::availableThunk);
+    signal::setLedToggle(&Led::toggleThunk);   // (1.3.0) the board button's "toggle the status LED"
     claimPins();
     dark_ = false;
     return true;
   }
   bool stop() override {
     signal::setIdentify(nullptr, nullptr);
+    signal::setLedToggle(nullptr);
+    board::setLinkOverride(-1);
     ident_.stop();
     testOn_ = test2On_ = false;
     if (finder_.active()) finder_.stop();
@@ -219,6 +267,22 @@ class Led : public Module {
       pin2 = set2_.pin;
       low2 = set2_.activeLow;
       lit2 = test2On_ ? led::testLit(now - test2Start_) : led::render2(set2_.mode, ident_, in_, now);
+      // (1.3.0) the board button held long: the LEDs count down over everything else
+      const bool holding = signal::holdStage() >= 2;
+      if (holding) {
+        lit2 = holdLit(now);
+        if (pin >= 0) c = holdLit(now) ? led::colourRgb(signal::holdStage() == 3 ? led::C_RED : led::C_ORANGE, 96) : led::BLACK;
+      }
+      // (1.3.0) the board's link LED, when its mode is not "link" (then core_board_hw follows the link)
+      if (haveLink()) {
+        int8_t o = -1;
+        if (holding) o = holdLit(now) ? 1 : 0;
+        else if (set3_.linkMode != LM_LINK) {
+          static const uint8_t kAs2[N_LINK_MODES] = {led::M2_OFF, led::M2_OFF, led::M2_ON, led::M2_STATUS, led::M2_IDENTIFY};
+          o = led::render2(kAs2[set3_.linkMode], ident_, in_, now) ? 1 : 0;
+        }
+        board::setLinkOverride(o);
+      }
       if (finder_.active()) {
         findStep = finder_.step(now);
         if (findStep >= 0) {
@@ -278,7 +342,7 @@ class Led : public Module {
     b["max"] = led::BRIGHT_MAX;
     b["step"] = 1;
 
-    JsonObject r = entity(out, E_RED, "switch", "Second LED");
+    JsonObject r = entity(out, E_RED, "switch", led2Name());
     JsonArray ra = r["actions"].to<JsonArray>();
     ra.add("on");
     ra.add("off");
@@ -287,14 +351,22 @@ class Led : public Module {
     attr(rt, "pin", "GPIO", "number", nullptr);
     attr(rt, "active_low", "Active low", "bool", nullptr);
 
-    JsonObject rm = entity(out, E_RED_MODE, "select", "Second LED mode");
+    JsonObject rm = entity(out, E_RED_MODE, "select", (String(led2Name()) + " mode").c_str());
     rm["actions"].to<JsonArray>().add("set");
     JsonArray rmo = rm["options"].to<JsonArray>();
     for (int i = 0; i < led::N_MODES2; i++) rmo.add(led::mode2Name(i));
+
+    if (haveLink()) {   // (1.3.0) the board's link LED (the SLZB's LED2)
+      JsonObject lk = entity(out, E_LINK, "select", (String(board::linkLedName(board::current())) + " mode").c_str());
+      lk["actions"].to<JsonArray>().add("set");
+      JsonArray lo = lk["options"].to<JsonArray>();
+      for (int i = 0; i < N_LINK_MODES; i++) lo.add(kLinkModes[i]);
+    }
   }
 
   void state(JsonObject out) override {
-    for (int i = 0; i < N_ENT; i++) fillState((Ent)i, out[kEntIds[i]].to<JsonObject>());
+    for (int i = 0; i < N_ENT; i++)
+      if (i != E_LINK || haveLink()) fillState((Ent)i, out[kEntIds[i]].to<JsonObject>());
   }
 
   bool stateOf(const char* eid, JsonObject out) override {
@@ -309,8 +381,16 @@ class Led : public Module {
     if (e < 0) return CommandResult::fail(404, "unknown entity");
     Settings s = set_;
     Settings2 s2 = set2_;
+    Settings3 s3 = set3_;
     char msg[48] = "";
-    if (e == E_RED) {
+    if (e == E_LINK) {
+      if (strcmp(action, "set") != 0) return CommandResult::fail(400, "unknown action (set)");
+      JsonVariantConst v = args.isNull() ? JsonVariantConst() : args["value"];
+      int m = v.is<const char*>() ? parseLinkMode(v.as<const char*>()) : -1;
+      if (m < 0) return CommandResult::fail(400, "value: link, off, on, status or identify");
+      s3.linkMode = (uint8_t)m;
+      snprintf(msg, sizeof msg, "link LED %s", kLinkModes[m]);
+    } else if (e == E_RED) {
       if (strcmp(action, "on") == 0) s2.mode = led::M2_ON;
       else if (strcmp(action, "off") == 0) s2.mode = led::M2_OFF;
       else return CommandResult::fail(400, "unknown action (on, off)");
@@ -350,6 +430,7 @@ class Led : public Module {
     }
     set_ = s;
     set2_ = s2;
+    set3_ = s3;
     deb_.changed();            // saved to NVS by loop(), debounced
     char job[12];
     jobs::create(eid, action, job);
@@ -360,13 +441,20 @@ class Led : public Module {
     l.at = nowUnix();
     copyStr(l.msg, sizeof l.msg, msg);
     for (int i = 0; i < N_ENT; i++)
-      if (i != e) events::emitEntity(kEntIds[i], "state");
+      if (i != e && (i != E_LINK || haveLink())) events::emitEntity(kEntIds[i], "state");
     jobs::finish(job, true, msg);  // the result event of this entity, with its job id
     return CommandResult::accepted(job);
   }
 
   void overview(JsonObject out) override {
     char t[64];
+    if (!board::hasRgb() && set2_.pin >= 0) {   // (1.3.0) the board's own LEDs (the SLZB's LED1/LED2)
+      snprintf(t, sizeof t, "%s: %s%s%s", led2Name(), led::mode2Name(set2_.mode), haveLink() ? ", LED2: " : "",
+               haveLink() ? kLinkModes[set3_.linkMode] : "");
+      out["text"] = t;
+      out["level"] = set2_.mode == led::M2_OFF ? "info" : "ok";
+      return;
+    }
     if (set_.pin < 0) snprintf(t, sizeof t, "No LED pin set");
     else if (set_.mode == led::M_MANUAL)
       snprintf(t, sizeof t, "Manual: %s, GPIO %d", led::colourName(set_.colour), set_.pin);
@@ -380,6 +468,21 @@ class Led : public Module {
   // ---- settings ------------------------------------------------------------------------------
   void settingsSchema(JsonObject s) override {
     JsonArray f = s["settings"].to<JsonArray>();
+    const board::Profile& bp = board::current();
+    // (1.3.0) the web UI draws the board's own LEDs by name; a board without a WS2812 has no RGB fields
+    s["rgb"] = board::hasRgb(bp);
+    JsonArray bl = s["board_leds"].to<JsonArray>();
+    if (bp.statusLed >= 0) {
+      JsonObject o = bl.add<JsonObject>();
+      o["key"] = "led1"; o["name"] = board::statusLedName(bp); o["pin"] = bp.statusLed; o["active_low"] = bp.statusLedLow;
+      o["role"] = "status"; o["setting"] = "mode2";
+    }
+    if (bp.linkLed >= 0) {
+      JsonObject o = bl.add<JsonObject>();
+      o["key"] = "led2"; o["name"] = board::linkLedName(bp); o["pin"] = bp.linkLed; o["active_low"] = bp.linkLedLow;
+      o["role"] = "link"; o["setting"] = "link_mode";
+    }
+    if (!board::hasRgb(bp)) { boardSchema(f, bp); return; }
     JsonObject p = f.add<JsonObject>();
     p["key"] = "pin"; p["label"] = "GPIO"; p["type"] = "number"; p["min"] = -1; p["max"] = 48;
     p["help"] = "The LED's data pin: 48 on the ESP32-S3-DevKitC-1 and most N16R8 boards, 38 on some "
@@ -426,7 +529,39 @@ class Led : public Module {
     option(mo2, "identify", "Identify");
   }
 
+  // (1.3.0) a board without a WS2812: its own LEDs only, by name, at their fixed pins
+  void boardSchema(JsonArray f, const board::Profile& bp) {
+    if (bp.statusLed >= 0) {
+      JsonObject m2 = f.add<JsonObject>();
+      m2["key"] = "mode2"; m2["label"] = String(board::statusLedName(bp)) + " mode"; m2["type"] = "select";
+      m2["help"] = String("GPIO ") + bp.statusLed + (bp.statusLedLow ? ", active low" : "") +
+                   ". Status: slow blink while connecting, a flash for a job, fast blink on an error, steady when all is well.";
+      JsonArray mo2 = m2["options"].to<JsonArray>();
+      option(mo2, "off", "Off");
+      option(mo2, "on", "On");
+      option(mo2, "status", "Status");
+      option(mo2, "identify", "Identify");
+    }
+    if (bp.linkLed >= 0) {
+      JsonObject lm = f.add<JsonObject>();
+      lm["key"] = "link_mode"; lm["label"] = String(board::linkLedName(bp)) + " mode"; lm["type"] = "select";
+      lm["help"] = String("GPIO ") + bp.linkLed + ". Link: lit while the Ethernet cable has a link (the default).";
+      JsonArray lo = lm["options"].to<JsonArray>();
+      option(lo, "link", "Ethernet link");
+      option(lo, "off", "Off");
+      option(lo, "on", "On");
+      option(lo, "status", "Status");
+      option(lo, "identify", "Identify");
+    }
+  }
+
   void settingsGet(JsonObject v) override {
+    if (!board::hasRgb()) {   // (1.3.0) the board's own LEDs
+      v["mode2"] = led::mode2Name(set2_.mode);
+      if (haveLink()) v["link_mode"] = kLinkModes[set3_.linkMode];
+      v["pin2"] = set2_.pin;
+      return;
+    }
     v["pin"] = set_.pin;
     v["mode"] = led::modeName(set_.mode);
     v["brightness"] = set_.brightness;
@@ -435,6 +570,7 @@ class Led : public Module {
     v["pin2"] = set2_.pin;
     v["pin2_active_low"] = set2_.activeLow != 0;
     v["mode2"] = led::mode2Name(set2_.mode);
+    if (haveLink()) v["link_mode"] = kLinkModes[set3_.linkMode];
   }
 
   bool settingsSet(JsonObjectConst in, String& err) override {
@@ -482,6 +618,12 @@ class Led : public Module {
       if (m < 0) { err = "mode2: off, on, status or identify"; return false; }
       s2.mode = (uint8_t)m;
     }
+    Settings3 s3 = set3_;
+    if (!in["link_mode"].isNull()) {
+      int m = haveLink() ? parseLinkMode(in["link_mode"].as<const char*>()) : -1;
+      if (m < 0) { err = haveLink() ? "link_mode: link, off, on, status or identify" : "link_mode: this board has no link LED"; return false; }
+      s3.linkMode = (uint8_t)m;
+    }
     bool test2 = !in["test2"].isNull() && in["test2"].as<bool>();
     int test = 0;
     const char* tv = in["test"].isNull() ? "" : in["test"].as<const char*>();
@@ -491,12 +633,14 @@ class Led : public Module {
     }
     set_ = s;
     set2_ = s2;
+    set3_ = s3;
     claimPins();
     save();
     deb_.saved((uint32_t)millis());
     if (test > 0) startTest(test);
     if (test2) startTest2();
-    for (int i = 0; i < N_ENT; i++) events::emitEntity(kEntIds[i], "state");
+    for (int i = 0; i < N_ENT; i++)
+      if (i != E_LINK || haveLink()) events::emitEntity(kEntIds[i], "state");
     return true;
   }
 
@@ -565,6 +709,22 @@ class Led : public Module {
   }
   bool canIdentify() const { return set_.pin >= 0 || (set2_.pin >= 0 && set2_.mode != led::M2_OFF); }
   static bool identifyThunk(uint32_t s, String& err) { return g_self && g_self->identifyNow(s, err); }
+  // (1.3.0) the board button: the status LED's mode off <-> status (the board's own LED1 where there is
+  // no RGB LED, else the RGB LED)
+  static bool toggleThunk() {
+    if (!g_self) return false;
+    Led& l = *g_self;
+    if (!board::hasRgb() || l.set_.pin < 0) {
+      if (l.set2_.pin < 0) return false;
+      l.set2_.mode = l.set2_.mode == led::M2_OFF ? led::M2_STATUS : led::M2_OFF;
+    } else {
+      l.set_.mode = l.set_.mode == led::M_OFF ? led::M_STATUS : led::M_OFF;
+    }
+    l.deb_.changed();
+    for (int i = 0; i < N_ENT; i++)
+      if (i != E_LINK || haveLink()) events::emitEntity(kEntIds[i], "state");
+    return true;
+  }
   static bool availableThunk() { return g_self && g_self->canIdentify(); }
 
   void earlyPin(int pin, int pin2, bool low2) {
@@ -597,6 +757,7 @@ class Led : public Module {
  private:
   Settings set_;
   Settings2 set2_;
+  Settings3 set3_;
   led::Out2 out2_;
   bool test2On_ = false;
   uint32_t test2Start_ = 0;
@@ -618,7 +779,7 @@ class Led : public Module {
 
   static int entOf(const char* eid) {
     for (int i = 0; eid && i < N_ENT; i++)
-      if (strcmp(eid, kEntIds[i]) == 0) return i;
+      if (strcmp(eid, kEntIds[i]) == 0) return i == E_LINK && !haveLink() ? -1 : i;
     return -1;
   }
 
@@ -645,7 +806,7 @@ class Led : public Module {
 
   void fillState(Ent e, JsonObject st) {
     uint32_t now = (uint32_t)millis();
-    st["available"] = (e == E_RED || e == E_RED_MODE) ? set2_.pin >= 0 : set_.pin >= 0;
+    st["available"] = e == E_LINK ? haveLink() : (e == E_RED || e == E_RED_MODE) ? set2_.pin >= 0 : set_.pin >= 0;
     st["busy"] = false;
     switch (e) {
       case E_RED: {
@@ -657,6 +818,7 @@ class Led : public Module {
         break;
       }
       case E_RED_MODE: st["value"] = led::mode2Name(set2_.mode); break;
+      case E_LINK: st["value"] = kLinkModes[set3_.linkMode]; break;
       case E_STATUS: {
         st["value"] = set_.mode == led::M_OFF ? "off" : "on";
         JsonObject a = st["attrs"].to<JsonObject>();
@@ -826,6 +988,7 @@ class Led : public Module {
     if (!p.begin(ns.c_str(), false)) { LOGE(MOD_ID, "NVS open failed"); return; }
     p.putBytes("cfg", &set_, sizeof set_);
     p.putBytes("cfg2", &set2_, sizeof set2_);
+    p.putBytes("cfg3", &set3_, sizeof set3_);
     p.end();
     LOGD(MOD_ID, "saved: pin %d, mode %s, brightness %u, colour %s", set_.pin, led::modeName(set_.mode),
          set_.brightness, led::colourName(set_.colour));

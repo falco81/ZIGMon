@@ -16,6 +16,23 @@ uint32_t seq();
 // what: "state" (changed), "busy" (a job started), "result" (a job ended), "added",
 // "removed" (no state). Safe from any task.
 void emitEntity(const char* entityId, const char* what, const char* job = "");
+// (1.3.0) The same with the keys of `extraJson` (an object, at most 47 bytes) beside the event's own:
+// a press of an input button, {"press":"double_press"} (PROTOCOL.md 11.10).
+void emitEntityWith(const char* entityId, const char* what, const char* extraJson);
+
+// (1.3.0) A hook that sees every event as it is pushed (the store-and-forward queue, core_datafs.h):
+// seq, at, entity, what, job, state JSON, extra JSON. Called with the gateway lock held.
+typedef void (*Tap)(uint32_t seq, uint32_t at, const char* entity, const char* what, const char* job,
+                    const char* state, const char* extra);
+void setTap(Tap t);
+// (1.3.0) When ZIGMon last asked for events (monoS(); 0 = never since boot), and up to which seq.
+uint32_t lastPollS();
+uint32_t lastPollAfter();
+// (1.3.0) GET /zigmon/v1/stored counts as ZIGMon being here, as an events poll does.
+void touchPoll();
+// (1.3.0) Hands each event still in the ring with after < seq < before to fn, oldest first (as the tap
+// would have seen it). With the gateway lock held.
+void replayAfter(uint32_t after, uint32_t before, Tap fn);
 
 // (1.0.3) An event of the gateway itself: no entity and no state in the answer, `json` (an object)
 // under "request" for what "fw_request" (PROTOCOL.md 10.4.11); (1.1.0) any other's keys sit beside

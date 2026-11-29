@@ -119,6 +119,15 @@ bool sameBoard(const char* a, const char* b) {
   return x && y && strcmp(x, y) == 0;
 }
 
+const char* statusLedName(const Profile& p) {
+  if (p.statusLed < 0) return nullptr;
+  return p.id == GW_BOARD_SLZB06MG26U ? "LED1 (status)" : "Status LED";
+}
+const char* linkLedName(const Profile& p) {
+  if (p.linkLed < 0) return nullptr;
+  return p.id == GW_BOARD_SLZB06MG26U ? "LED2 (link)" : "Link LED";
+}
+
 bool isBoardLed(const Profile& p, int pin) {
   return pin >= 0 && (pin == p.statusLed || pin == p.linkLed);
 }

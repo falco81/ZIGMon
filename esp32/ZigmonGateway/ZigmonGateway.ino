@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway firmware 1.2.0 (protocol v1): see esp32/README.md and esp32/PROTOCOL.md.
+// ZIGMon ESP32 Gateway firmware 1.3.0 (protocol v1): see esp32/README.md and esp32/PROTOCOL.md.
 //
 // An ESP32 on your Wi-Fi that ZIGMon pairs with, detects and controls. Its features are
 // modules: Yeelock (Xiaomi Yeelock BLE locks, several per gateway) and the Status LED (the
@@ -6,7 +6,9 @@
 // (1.1.0) BLE sensors (blesense) and BLE presence (blepresence), Infrared (AC units as
 // thermostats, learned remote buttons) and 433 MHz (remote sockets, doorbells, sensors; a CC1101 or
 // a plain OOK pair), all four off until switched on; (1.2.0) Light remotes (lamps of 2.4 GHz remotes
-// over an nRF24L01+, BLE lamps over the ESP32's own radio), off until switched on.
+// over an nRF24L01+, BLE lamps over the ESP32's own radio), off until switched on; (1.3.0) the board's
+// button and the gateway's health (chip temperature, diagnostics), off until switched on, and the data
+// partition (a persistent log, store-and-forward of events, room for learned codes), off until switched on.
 //
 //   Primary target: ESP32-S3-N16R8 (16 MB flash, 8 MB octal PSRAM), board "ESP32S3 Dev Module".
 //   Also: classic ESP32 and ESP32-C3 (anything with BLE); the SMLIGHT SLZB-06Mg26U (Ethernet/PoE,
@@ -28,6 +30,7 @@
 #include "core_cert.h"
 #include "core_cli.h"
 #include "core_config.h"
+#include "core_datafs.h"
 #include "core_events.h"
 #include "core_ghupdate.h"
 #include "core_https.h"
@@ -45,6 +48,8 @@
 // ---- Modules: one line each. Adding a module = its mod_<id>.cpp + one line here. -----------
 #include "mod_blepresence.h"
 #include "mod_blesense.h"
+#include "mod_button.h"
+#include "mod_health.h"
 #include "mod_ir.h"
 #include "mod_led.h"
 #include "mod_lightremote.h"
@@ -61,6 +66,8 @@ static void registerModules() {
 #if GW_WITH_LIGHTREMOTE
   gw::registry::add(gw::lightremoteModule());   // (1.2.0) off by default
 #endif
+  gw::registry::add(gw::buttonModule());   // (1.3.0) off by default
+  gw::registry::add(gw::healthModule());   // (1.3.0) off by default
   // gw::registry::add(gw::relayModule());   // e.g. a future mod_relay.cpp
 }
 
@@ -90,6 +97,7 @@ void setup() {
   gw::mem::log("boot", "at start");
 
   gw::config::begin();
+  gw::datafs::begin();        // (1.3.0) the data partition, when switched on (off by default)
   {
     gw::Guard g;
     gw::board::begin();       // (Ethernet) the board's pins claimed, the radio logged
@@ -130,6 +138,7 @@ void loop() {
   gw::board::loop();          // (Ethernet) the link LED
   gw::ota::loop();            // (1.0.3) confirm or revert a firmware on trial
   gw::registry::loopAll();
+  gw::datafs::loop();         // (1.3.0) its format, the persistent log's flush
   gw::runDeferred();
   delay(5);
 }

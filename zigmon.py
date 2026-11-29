@@ -6508,6 +6508,17 @@ class Storage(object):
     def store_sample(self, device_id, ts, values):
         self._defer(self._write_sample, device_id, ts, dict(values or {}))
 
+    def store_past_sample(self, device_id, ts, values):
+        """(5.62) A reading of the past (a gateway's store-and-forward): written at its own time, never
+        over another row, and what is newest of each series stays what it was."""
+        self._defer(self._write_past_sample, device_id, int(ts), dict(values or {}))
+
+    def _write_past_sample(self, device_id, ts, values):
+        with self.lock:
+            for key, value in values.items():
+                self.db.execute('INSERT OR IGNORE INTO samples (ts,device,key,value) VALUES (?,?,?,?)',
+                                (ts, device_id, key, value))
+
     def _write_sample(self, device_id, ts, values):
         """values: {key: float}. Honour sample_interval by replacing the row,
         and don't write down the same number twice in a row.
@@ -10160,6 +10171,15 @@ ESP_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 ESP_LIGHT_FEATURES = ('onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'color', 'saturation',
                       'night', 'white', 'full', 'half', 'modes', 'pair')
 ESP_ENTITY_RE = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
+# (5.62) a BLE tag as every gateway names it: by its MAC, or its iBeacon UUID, major and minor (-1 or 65535 = any)
+ESP_TAG_RE = re.compile(r'^(mac:([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|ibeacon:[0-9a-fA-F-]{32,36}:-?[0-9]{1,5}:-?[0-9]{1,5})$')
+# (5.62) a BLE sensor's binary sensors as the keys the rest of ZIGMon reads (Zigbee2MQTT's words): motion is
+# occupancy, a window or door is a contact (closed = true, so the value is inverted), smoke, a leak, ...
+ESP_BINARY_KEYS = {'motion': ('occupancy', False), 'occupancy': ('occupancy', False), 'presence': ('presence', False),
+                   'window': ('contact', True), 'door': ('contact', True), 'opening': ('contact', True),
+                   'garage_door': ('contact', True), 'smoke': ('smoke', False), 'moisture': ('water_leak', False),
+                   'gas': ('gas', False), 'carbon_monoxide': ('carbon_monoxide', False), 'tamper': ('tamper', False),
+                   'vibration': ('vibration', False), 'battery': ('battery_low', False)}
 ESP_ACTION_RE = re.compile(r'^[a-z][a-z0-9_]{0,23}$')
 ESP_ATTR_RE = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
 ESP_FP_RE = re.compile(r'^[0-9a-f]{64}$')
@@ -10407,6 +10427,19 @@ def esp_clean_entity(module, raw):
         v = raw.get(lim)
         if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
             out[lim] = v
+    # (5.62, PROTOCOL.md 11.10) a button pressed on the gateway (its board button, a BLE button) has no actions:
+    # its presses are events; a binary sensor's class (motion, window, smoke...); a BLE tag's identity, the same on
+    # every gateway that sees it
+    if kind == 'button' and raw.get('input') is True:
+        out['input'] = True
+        out['presses'] = [p for p in (esp_words(x, 24) for x in (raw.get('presses') or [])[:12]
+                                      if isinstance(x, str)) if ESP_ACTION_RE.match(p)] if isinstance(raw.get('presses'), list) else []
+    if isinstance(raw.get('device_class'), str) and re.match(r'^[a-z][a-z0-9_]{0,31}$', raw['device_class']):
+        out['device_class'] = raw['device_class']
+    if kind == 'binary_sensor' and isinstance(raw.get('tag'), str) and ESP_TAG_RE.match(raw['tag']):
+        out['tag'] = raw['tag'].lower()
+    if isinstance(raw.get('parent'), str) and ESP_ENTITY_RE.match(raw['parent']):
+        out['parent'] = raw['parent']
     if kind == 'light':
         # (5.61) what the lamp can do, the family of its remote, and that its state is assumed
         out['features'] = [f for f in ESP_LIGHT_FEATURES if f in (raw.get('features') or [])] \
@@ -10737,7 +10770,14 @@ def esp_clean_item_fields(raw):
         key = str(f.get('key') or '')
         if not ESP_CFG_KEY_RE.match(key) or any(x['key'] == key for x in out):
             continue
-        if f.get('type') == 'secret' or ESP_SECRETISH_RE.search(key):
+        if f.get('type') == 'secret':
+            # (5.62, PROTOCOL.md 11.10) a key of one item (a BLE sensor's): write-only - typed to set it,
+            # never shown, never kept in a template; the gateway says only whether one is set
+            out.append({'key': key, 'label': esp_words(f.get('label') or key.replace('_', ' ').capitalize(), 40) or key,
+                        'type': 'secret', 'help': esp_words(f.get('help') or '', 160), 'readonly': False,
+                        'max_len': f.get('max_len') if isinstance(f.get('max_len'), int) and 0 < f.get('max_len') <= 128 else 64})
+            continue
+        if ESP_SECRETISH_RE.search(key):
             continue                    # never a secret in an item: not shown, not sent back
         kind = f.get('type') if f.get('type') in ESP_CFG_ITEM_TYPES else 'text'
         one = {'key': key, 'label': esp_words(f.get('label') or key.replace('_', ' ').capitalize(), 40) or key,
@@ -10752,12 +10792,21 @@ def esp_clean_item_fields(raw):
 
 
 def esp_clean_objects(item_fields, v):
-    """(5.60) The items of an objects field as they may be shown: each item only its known keys."""
+    """(5.60) The items of an objects field as they may be shown: each item only its known keys. (5.62) A
+    secret field of an item is never a value: whether it is set ("<key>_set") and its last two characters."""
     out = []
     for it in (v or [])[:ESP_CFG_OBJECTS_MOST] if isinstance(v, list) else []:
         if not isinstance(it, dict):
             continue
-        out.append({f['key']: _esp_cfg_scalar(f['type'], it.get(f['key'])) for f in item_fields if f['key'] in it})
+        one = {}
+        for f in item_fields:
+            if f['type'] == 'secret':
+                one[f['key'] + '_set'] = it.get(f['key'] + '_set') is True
+                hint = re.sub(r'[^0-9A-Za-z]', '', str(it.get(f['key'] + '_hint') or ''))
+                one[f['key'] + '_hint'] = hint[-2:] if one[f['key'] + '_set'] and len(hint) >= 2 else ''
+            elif f['key'] in it:
+                one[f['key']] = _esp_cfg_scalar(f['type'], it.get(f['key']))
+        out.append(one)
     return out
 
 
@@ -10861,6 +10910,15 @@ def esp_cfg_value(field, v):
                     if kept is not None and f['key'] in had[kept]:
                         one[f['key']] = had[kept][f['key']]
                     continue
+                if f['type'] == 'secret':
+                    # (5.62) typed: set (or "-": removed); left empty or out: the gateway keeps what it has
+                    sv = it.get(f['key'])
+                    if sv in (None, ''):
+                        continue
+                    if not isinstance(sv, str) or len(sv) > f.get('max_len', 64) or re.search(r'[\x00-\x1f\x7f]', sv):
+                        return None, 'item %d, %s: text of at most %d characters' % (i + 1, f['label'], f.get('max_len', 64))
+                    one[f['key']] = sv
+                    continue
                 if f['key'] not in it:
                     if 'default' in f:
                         one[f['key']] = f['default']
@@ -10869,7 +10927,8 @@ def esp_cfg_value(field, v):
                 if why:
                     return None, 'item %d, %s: %s' % (i + 1, f['label'], why)
                 one[f['key']] = got
-            unknown = [k for k in it if k != '_was' and not any(f['key'] == k for f in fields)]
+            unknown = [k for k in it if k != '_was' and not any(f['key'] == k or (f['type'] == 'secret' and k in (f['key'] + '_set', f['key'] + '_hint'))
+                                                                 for f in fields)]
             if unknown:
                 return None, 'item %d: %s is not a field of it' % (i + 1, esp_words(unknown[0], 32))
             out.append(one)
@@ -11005,6 +11064,8 @@ class EspGateways(object):
                                                              'identify', 'board', 'net') if k in hello},
                         # (5.61) the board it is (hello's "board"; none said: generic)
                         'board': self._esp_board(r), 'board_name': esp_board_name(self._esp_board(r)),
+                        'room': r.get('room') or '',                 # (5.62) where it is, for the BLE tags' rooms
+                        'stored': hello.get('stored') if hello.get('store_forward') else None,
                         'identify': hello.get('identify') is True, 'led': self._esp_led(r, rt),
                         'online': rt.get('online'), 'error': rt.get('error') or '', 'cert_bad': rt.get('kind') == 'cert',
                         'since': rt.get('since') or None, 'last_ok': rt.get('last_ok') or None, 'boot': r.get('boot') or '',
@@ -11016,7 +11077,7 @@ class EspGateways(object):
                                   'module_off': bool(g.get('module_off'))}
                                  for eid, g in sorted((r.get('gone') or {}).items())]})
         return {'ok': True, 'gateways': out, 'most': self.ESP_MOST, 'types': list(ESP_TYPES),
-                'firmware': self.esp_fw_view(),
+                'firmware': self.esp_fw_view(), 'tags': self.esp_tag_list(),
                 'templates': [{'id': t['id'], 'name': t['name'], 'at': t.get('at'), 'by': t.get('by'), 'from': t.get('from'),
                                'sections': sorted(t.get('sections') or {}), 'titles': t.get('titles') or {}}
                               for t in self.esp_templates()]}
@@ -11275,6 +11336,11 @@ class EspGateways(object):
             out['time_set'] = h.get('time_set') is True
         # (firmware 1.0.1, PROTOCOL.md 9.1) it can blink its LED: POST /identify
         out['identify'] = h.get('identify') is True
+        # (5.62, PROTOCOL.md 5.2) store-and-forward: events it kept while ZIGMon was away
+        if h.get('store_forward') is True:
+            out['store_forward'] = True
+            n = h.get('stored')
+            out['stored'] = n if isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 10 ** 7 else 0
         out['at'] = int(time.time())
         return out
 
@@ -11452,6 +11518,14 @@ class EspGateways(object):
                     exposes['kelvin'] = {'label': 'Colour temperature', 'unit': 'K'}
             if e['type'] == 'lock' and 'locked' not in exposes:
                 exposes['locked'] = {'label': 'Locked'}
+            if e['type'] == 'button' and e.get('input'):
+                # (5.62) pressed on the gateway: what it sends, for the Buttons editor
+                exposes = {'action': {'label': 'Press', 'values': list(e.get('presses') or ['press'])},
+                           'presses': {'label': 'Presses'}}
+            if e['type'] == 'binary_sensor' and e.get('module') == 'blesense':
+                key = ESP_BINARY_KEYS.get(e.get('device_class') or '', (None, False))[0]
+                if key:
+                    exposes[key] = {'label': {'occupancy': 'Motion', 'contact': 'Closed', 'water_leak': 'Leak'}.get(key, key.replace('_', ' ').capitalize())}
             if e.get('actions'):
                 exposes['busy'] = {'label': 'Busy'}
                 exposes['last_result'] = {'label': 'Last result'}
@@ -11747,6 +11821,197 @@ class EspGateways(object):
         return words
 
     # -- the state flowing in --
+    # -- (5.62, PROTOCOL.md 5.2) store-and-forward: what the gateway kept while ZIGMon could not reach it --
+    ESP_STORED_MOST = 5000          # events taken in one go (the gateway keeps up to 512 KB)
+
+    def _esp_stored_fetch(self, row):
+        """Every event the gateway kept, oldest first, into the history at the time it happened; each is
+        acknowledged by asking for what comes after it. Nothing of it fires a rule, a binding or an alert."""
+        after, n, kept = 0, 0, 0
+        first = last = None
+        while n < self.ESP_STORED_MOST:
+            _s, got = self._esp_call(row, 'GET', '/stored?after=%d&max=20' % after)
+            evs = [e for e in (got.get('events') or [])[:20] if isinstance(e, dict)] if isinstance(got.get('events'), list) else []
+            for one in evs:
+                rid = one.get('rid')
+                if not isinstance(rid, int) or isinstance(rid, bool) or rid <= after:
+                    continue
+                after = rid
+                n += 1
+                at = one.get('at')
+                if one.get('replayed') is True and isinstance(at, int) and not isinstance(at, bool):
+                    kept += self._esp_replay(row, one, at)
+                    first = at if first is None else min(first, at)
+                    last = at if last is None else max(last, at)
+            if not evs or got.get('more') is not True:
+                break
+        if after:
+            try:
+                self._esp_call(row, 'GET', '/stored?after=%d&max=0' % after)    # the last ones acknowledged
+            except EspError as e:
+                log('ESP32 gateway %s: acknowledging its kept events: %s' % (row.get('name'), e.words), 'debug')
+        if n:
+            span = ' from %s to %s' % (time.strftime('%d.%m. %H:%M', time.localtime(first)),
+                                       time.strftime('%d.%m. %H:%M', time.localtime(last))) if first else ''
+            self.store.add_event('device', 'ESP32 gateway %s: %d event%s it kept while ZIGMon could not reach it%s, '
+                                 'added to the history at their own time' % (row.get('name') or row['id'], n,
+                                                                            '' if n == 1 else 's', span),
+                                 'info', self.esp_device_id(row['id']))
+        return n
+
+    def _esp_replay(self, row, one, at):
+        """One kept event into the history, as it was then: the entity's numbers and its presses."""
+        eid = one.get('entity')
+        if not isinstance(eid, str):
+            return 0
+        ent = next((e for e in self.esp_used(row) if e['id'] == eid), None)
+        if ent is None:
+            return 0
+        st = esp_clean_state(one.get('state'))
+        if not st['available']:
+            return 0
+        dev_id = self.esp_device_id(row['id'], eid)
+        if ent['type'] == 'button' and ent.get('input'):
+            word = esp_words(one.get('press'), 24) if one.get('what') == 'press' and isinstance(one.get('press'), str) else ''
+            return self.record_past(dev_id, self._esp_name_of(row, ent), {'action': word}, at) if word else 0
+        payload = {}
+        if isinstance(st['value'], (bool, int, float)) and not (ent['type'] == 'sensor' and 'temperature' in st['attrs']):
+            payload['state'] = st['value']
+        for k, v in st['attrs'].items():
+            payload[k] = v
+        if ent['type'] == 'binary_sensor' and ent.get('module') == 'blesense':
+            key, inv = ESP_BINARY_KEYS.get(ent.get('device_class') or '', (None, False))
+            if key and isinstance(st['value'], bool):
+                payload[key] = (not st['value']) if inv else st['value']
+        if ent['type'] == 'lock' and st['value'] in ('locked', 'unlocked'):
+            payload['locked'] = st['value'] == 'locked'
+        payload.pop('rssi', None) if ent.get('module') == 'blepresence' else None
+        return self.record_past(dev_id, self._esp_name_of(row, ent), payload, at)
+
+    # -- (5.62) the rooms of the BLE tags: several gateways see one tag, the strongest says where it is --
+    ESP_ROOM_ALPHA = 0.3            # the smoothing of each gateway's signal of a tag
+    ESP_ROOM_MARGIN = 6.0           # dB another gateway must be stronger by to take the tag over
+    ESP_ROOM_STALE_S = 150          # a gateway not hearing a tag this long does not count for it
+
+    def esp_tag_rooms(self):
+        try:
+            got = json.loads(self.store.get_meta('esp_tag_rooms') or '{}')
+        except ValueError:
+            got = {}
+        return {k: v for k, v in got.items() if isinstance(k, str) and ESP_TAG_RE.match(k) and isinstance(v, dict)} \
+            if isinstance(got, dict) else {}
+
+    @staticmethod
+    def esp_tag_device(tag):
+        return 'esp:tag:' + hashlib.sha256(tag.encode()).hexdigest()[:12]
+
+    def esp_room_choose(self, heard, current, now):
+        """The gateway a tag is with: the strongest of those that heard it lately and count it as here; the
+        one it is with keeps it until another is ESP_ROOM_MARGIN dB stronger. heard: {gwid: (rssi, at, here)}."""
+        live = {g: r for g, (r, at, here) in heard.items() if here and r is not None and now - at <= self.ESP_ROOM_STALE_S}
+        if not live:
+            return None
+        best = max(live, key=lambda g: live[g])
+        if current in live and live[best] < live[current] + self.ESP_ROOM_MARGIN:
+            return current
+        return best
+
+    def _esp_tag_heard(self, row, ent, st):
+        tag = ent['tag']
+        conf = self.esp_tag_rooms().get(tag)
+        if not conf or conf.get('on') is not True:
+            return
+        now = time.time()
+        rooms = self.__dict__.setdefault('_esp_rooms', {})
+        t = rooms.setdefault(tag, {'heard': {}, 'with': None})
+        rssi = st['attrs'].get('rssi')
+        rssi = float(rssi) if isinstance(rssi, (int, float)) and not isinstance(rssi, bool) else None
+        prev = t['heard'].get(row['id'])
+        smooth = rssi if prev is None or prev[0] is None or rssi is None else prev[0] + self.ESP_ROOM_ALPHA * (rssi - prev[0])
+        t['heard'][row['id']] = (smooth, now, st['value'] is True and st['available'])
+        was = t['with']
+        t['with'] = self.esp_room_choose(t['heard'], was, now)
+        if t['with'] == was and now - t.get('said', 0) < 60:
+            return
+        t['said'] = now
+        gw = self.esp_row(t['with']) if t['with'] else None
+        room = ((gw or {}).get('room') or (gw or {}).get('name') or t['with']) if gw else 'away'
+        dev_id = self.esp_tag_device(tag)
+        name = conf.get('name') or self._esp_name_of(row, ent)
+        if self.store.device(dev_id) is None or (self.store.device(dev_id) or {}).get('name') != name:
+            self.store.upsert_device({'id': dev_id, 'name': name, 'source': 'esp', 'kind': 'Presence tag', 'vendor': 'ESP32 gateways',
+                                      'model': tag.split(':')[0], 'description': 'a BLE tag the ESP32 gateways follow from room to room',
+                                      'exposes': {'room': {'label': 'Room'}, 'gateway': {'label': 'Gateway'}, 'rssi': {'label': 'Signal', 'unit': 'dBm'},
+                                                  'here': {'label': 'Here'}}})
+        payload = {'room': room, 'here': gw is not None, 'gateway': (gw or {}).get('name') or ''}
+        if gw is not None and t['heard'].get(t['with']) and t['heard'][t['with']][0] is not None:
+            payload['rssi'] = round(t['heard'][t['with']][0])
+        if t['with'] != was:
+            self.store.add_event('device', '%s is in %s' % (name, room) if gw else '%s is away' % name, 'info', dev_id)
+        self.record(dev_id, name, payload)
+
+    def esp_tag_list(self):
+        """Every BLE tag the gateways describe, once each, with the gateways that see it - for Settings."""
+        conf = self.esp_tag_rooms()
+        rooms = self.__dict__.get('_esp_rooms') or {}
+        out = {}
+        for r in self.esp_rows():
+            for e in self.esp_used(r):
+                if e['type'] != 'binary_sensor' or not e.get('tag'):
+                    continue
+                t = out.setdefault(e['tag'], {'tag': e['tag'], 'name': (conf.get(e['tag']) or {}).get('name') or self._esp_name_of(r, e),
+                                              'on': (conf.get(e['tag']) or {}).get('on') is True, 'gateways': [],
+                                              'device': self.esp_tag_device(e['tag'])})
+                t['gateways'].append({'id': r['id'], 'name': r.get('name') or r['id'], 'room': r.get('room') or ''})
+                w = (rooms.get(e['tag']) or {}).get('with')
+                if w:
+                    g = self.esp_row(w) or {}
+                    t['room'] = g.get('room') or g.get('name') or w
+        return sorted(out.values(), key=lambda t: t['name'].lower())
+
+    def esp_tag_rooms_set(self, tag, on, name, by):
+        tag = str(tag or '').lower()
+        if not ESP_TAG_RE.match(tag):
+            raise ValueError('not a tag (mac:AA:BB:CC:DD:EE:FF or ibeacon:<uuid>:<major>:<minor>)')
+        with self._esp_lock:
+            conf = self.esp_tag_rooms()
+            one = dict(conf.get(tag) or {})
+            one['on'] = on is True
+            label = esp_words(name, 40) if isinstance(name, str) else ''
+            if label:
+                one['name'] = label
+            conf[tag] = one
+            self.store.set_meta('esp_tag_rooms', json.dumps(conf))
+        if not one['on']:
+            (self.__dict__.get('_esp_rooms') or {}).pop(tag, None)
+        self.store.add_event('device', 'BLE tag %s: its room %s (%s)' % (one.get('name') or tag, 'followed across the gateways'
+                                                                       if one['on'] else 'not followed', by or 'the dashboard'), 'info')
+        self.bump()
+        return {'ok': True, 'message': 'the room of %s is %s' % (one.get('name') or tag, 'followed' if one['on'] else 'not followed')}
+
+    def esp_set_room(self, gwid, room, by):
+        row = self.esp_row(gwid)
+        if row is None:
+            raise ValueError('no such gateway')
+        label = esp_words(room, 40) if isinstance(room, str) else ''
+        self._esp_change(gwid, room=label)
+        self.store.add_event('device', 'ESP32 gateway %s is in %s (%s)' % (row.get('name') or gwid, label or 'no room',
+                                                                           by or 'the dashboard'), 'info', self.esp_device_id(gwid))
+        self.bump()
+        return {'ok': True, 'message': '%s: %s' % (row.get('name') or gwid, label or 'no room')}
+
+    # -- (5.62) a firmware file of the repository, for an administrator to download --
+    def esp_fw_download(self, fid):
+        fw = next((r for r in self.esp_fw_repo() if r['id'] == fid), None)
+        if fw is None:
+            raise ValueError('no such firmware in the repository')
+        path = self._esp_fw_file(fw)
+        if not path.is_file():
+            raise ValueError('the file of firmware %s is missing' % fw['version'])
+        board = fw.get('board') or ESP_FW_BOARD
+        name = 'ZigmonGateway-%s-%s%s.bin' % (fw['version'], fw['chip'], '' if board == ESP_FW_BOARD else '-' + board)
+        return path, re.sub(r'[^A-Za-z0-9._-]', '', name)
+
     def _esp_full_state(self, row):
         _s, st = self._esp_call(row, 'GET', '/state')
         ents = st.get('entities') if isinstance(st.get('entities'), dict) else {}
@@ -11755,7 +12020,7 @@ class EspGateways(object):
         seq = st.get('seq')
         return int(seq) if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0 else 0
 
-    def _esp_apply(self, row, eid, raw, what=None):
+    def _esp_apply(self, row, eid, raw, what=None, press=None):
         """One entity's STATE into the house: its device's payload (history, rules, the pages) and
         what is in memory for the dashboard; a command's result said as an event."""
         gwid = row['id']
@@ -11763,6 +12028,24 @@ class EspGateways(object):
         if ent is None or row.get('enabled', True) is False:
             return
         st = esp_clean_state(raw)
+        if ent['type'] == 'button' and ent.get('input'):
+            # (5.62, PROTOCOL.md 11.10) a button pressed on the gateway: its press is an action - the Buttons
+            # editor's bindings, the rules and the action history take it as any button's; its count and
+            # time beside it. A state read again (no press) says nothing new.
+            word = esp_words(press, 24) if isinstance(press, str) else ''
+            rt = self._esp_rt_of(gwid)
+            rt['states'][eid] = st
+            dev_id = self.esp_device_id(gwid, eid)
+            if word and ESP_ACTION_RE.match(word) and st['available']:
+                payload = {'action': word}
+                if isinstance(st['attrs'].get('presses'), int):
+                    payload['presses'] = st['attrs']['presses']
+                if isinstance(st['attrs'].get('steps'), int):
+                    payload['steps'] = st['attrs']['steps']
+                self.record(dev_id, self._esp_name_of(row, ent), payload)
+            elif not st['available'] and (self.live.get(dev_id) or {}).get('availability') != 'offline':
+                self.set_availability(dev_id, 'offline', self._esp_name_of(row, ent))
+            return
         rt = self._esp_rt_of(gwid)
         known = eid in rt['states']        # the first sight since a start is not news of a command
         before = (rt['states'].get(eid) or {})
@@ -11777,6 +12060,14 @@ class EspGateways(object):
         if ent.get('actions'):
             # (5.60) busy only of what can be asked to do something: a thermometer's history has no "Busy"
             payload['busy'] = st['busy']
+        if ent['type'] == 'binary_sensor' and ent.get('module') == 'blesense':
+            # (5.62) a BLE sensor's motion, window, smoke...: the key the rest of ZIGMon reads, beside its state
+            key, inv = ESP_BINARY_KEYS.get(ent.get('device_class') or '', (None, False))
+            if key and isinstance(st['value'], bool):
+                payload[key] = (not st['value']) if inv else st['value']
+        if ent['type'] == 'binary_sensor' and ent.get('tag'):
+            # (5.62) a BLE tag several gateways may see: which room it is in
+            self._esp_tag_heard(row, ent, st)
         for k, v in st['attrs'].items():
             payload[k] = v
         # (5.59.4) a lock's state as yes/no as well: the words are not a number, so "locked" is what
@@ -12102,6 +12393,9 @@ class EspGateways(object):
                     self._esp_mark(row, True)
                     self._esp_gw_record(row, rt['hello'])
                     if after is None:
+                        # (5.62) what it kept while ZIGMon was away goes into the history first, at its own time
+                        if rt['hello'].get('stored'):
+                            self._esp_stored_fetch(row)
                         after = self._esp_full_state(row)
                     # (5.59.6) its firmware (what it runs, a request) and the repository's offer,
                     # after each hello - not while it is being updated
@@ -12133,6 +12427,7 @@ class EspGateways(object):
                         continue
                 seq = ev.get('seq')
                 again = False
+                row = self.esp_row(gwid) or row      # (5.62) as it is now: described again meanwhile, perhaps
                 for one in (ev.get('events') or [])[:200]:
                     # (5.61) an entity that came or went (a remote cloned or a key learned on the gateway's own
                     # page): described again once the events are read
@@ -12149,7 +12444,8 @@ class EspGateways(object):
                         if isinstance(one.get('entity'), str) and isinstance(one.get('state'), dict):
                             self._esp_apply(row, one['entity'], one.get('state'), one.get('what'))
                     elif isinstance(one, dict) and isinstance(one.get('entity'), str):
-                        self._esp_apply(row, one['entity'], one.get('state'), one.get('what'))
+                        self._esp_apply(row, one['entity'], one.get('state'), one.get('what'),
+                                        press=one.get('press') if one.get('what') == 'press' else None)
                 if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0:
                     after = None if seq < after else seq
                 if again:
@@ -12221,6 +12517,8 @@ class EspGateways(object):
             if isinstance(body.get('ids'), list) else []
         if act == 'fw_delete':
             return self.esp_fw_delete(str(body.get('fw') or ''), by)
+        if act == 'tag_rooms':
+            return self.esp_tag_rooms_set(body.get('tag'), body.get('on'), body.get('name'), by)   # (5.62)
         if act == 'fw_notes':
             return self.esp_fw_notes(str(body.get('fw') or ''), body.get('notes'), by)
         if act == 'fw_settings':
@@ -12259,6 +12557,8 @@ class EspGateways(object):
             return self.esp_use(gwid, body.get('use'), by)
         if act == 'forget_entity':
             return self.esp_forget_entity(gwid, str(body.get('entity') or ''), by)
+        if act == 'room':
+            return self.esp_set_room(gwid, body.get('room'), by)                                    # (5.62)
         if act == 'rename':
             label = esp_words(body.get('name'), 40)
             if not label:
@@ -12332,7 +12632,7 @@ class EspGateways(object):
             return self.esp_password(gwid, body.get('password'), body.get('generate') is True, by)
         if act == 'log':
             return self.esp_log(gwid, body.get('lines') or 200)
-        raise ValueError('action is one of probe, pair, detect, use, forget_entity, rename, enable, disable, unpair, delete, '
+        raise ValueError('action is one of probe, pair, detect, use, forget_entity, room, tag_rooms, rename, enable, disable, unpair, delete, '
                          'reconnect, identify, module, fw_update, fw_cancel, fw_rollback, fw_delete, fw_notes, fw_settings, '
                          'config_get, config_set, config_bulk, template_save, template_apply, template_import, '
                          'template_export, template_delete, reboot, ntp_sync, factory_reset, password, log')
@@ -13499,6 +13799,7 @@ class EspGateways(object):
                     keep[k] = [{str(ik): (esp_words(iv, 240) if isinstance(iv, str) else iv)
                                 for ik, iv in list(x.items())[:16]
                                 if ESP_CFG_KEY_RE.match(str(ik)) and not ESP_SECRETISH_RE.search(str(ik))
+                                and not str(ik).endswith(('_set', '_hint'))
                                 and (isinstance(iv, (bool, str)) or (isinstance(iv, (int, float)) and math.isfinite(iv)))}
                                for x in v[:ESP_CFG_OBJECTS_MOST]]
             if keep:
@@ -23790,6 +24091,32 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                 self.say_event('device', 'back within its range (%s)' % words.split(',')[0], 'info', device_id,
                                about='climate', title='Back in range: %s' % label_of(),
                                dedup='climate|%s|%s|in' % key)
+
+    def record_past(self, device_id, name, payload, ts):
+        """(5.62) What a device said in the past (a gateway kept it while ZIGMon could not reach it): into
+        the history at its own time - its numbers and its presses - and nothing else. No rule, binding,
+        notifier or alert runs for it, the live state is not touched (the gateway's state, read right after,
+        is what is now). Returns how many values were kept."""
+        now = int(time.time())
+        if not isinstance(ts, int) or isinstance(ts, bool) or ts > now + 60 or ts < now - 90 * 86400:
+            return 0
+        n = 0
+        values = {}
+        for key, value in flatten(payload or {}).items():
+            if key in IGNORE_KEYS or key.startswith('update'):
+                continue
+            if key == 'action':
+                if value not in (None, ''):
+                    self.store.add_event('action', str(value)[:60], 'info', device_id, ts)
+                    n += 1
+                continue
+            v = numeric(value)
+            if v is not None:
+                values[key] = v
+        if values:
+            self.store.store_past_sample(device_id, ts, values)
+            n += len(values)
+        return n
 
     def record(self, device_id, name, payload):
         now = int(time.time())
@@ -59459,7 +59786,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                      # the Samsung TVs: their addresses, tokens and pairing
                      '/api/tv',
                      # (5.59.4) the contacts: names and numbers of people, an administrator's
-                     '/api/contacts', '/api/contacts/export')
+                     '/api/contacts', '/api/contacts/export',
+                     # (5.62) a gateway firmware of the repository, as a file
+                     '/api/esp/firmware/file')
     # /api/perf (5.43) is no longer here (5.43.1): whoever may see the
     # dashboard sees how busy the machine is; its insides are cut out below
 
@@ -61045,6 +61374,16 @@ class ApiHandler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     pass
                 return
+            if path == '/api/esp/firmware/file':
+                # (5.62) a firmware of the repository as a file: an administrator's (ALWAYS_LOCKED), asked
+                # again here; nothing of it is written to the log
+                if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
+                    return self._error(403, 'view locked \u2014 this one is for an administrator')
+                try:
+                    fpath, fname = d.esp_fw_download(str(q.get('id') or '')[:40])
+                except ValueError as e:
+                    return self._error(404, str(e)[:200])
+                return self._send_file(fpath, fname)
             if path == '/api/deck/plugin':
                 # (5.59) the plugin itself, as a download for the page: an administrator's
                 if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):

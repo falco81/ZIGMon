@@ -7,7 +7,12 @@
 #include <string>
 #include <vector>
 
+#include <initializer_list>
+#include <utility>
+
+#include "../ZigmonGateway/button_logic.h"
 #include "../ZigmonGateway/core_authlogic.h"
+#include "../ZigmonGateway/core_localevents.h"
 #include "../ZigmonGateway/core_cfgschema.h"
 #include "../ZigmonGateway/core_cliline.h"
 #include "../ZigmonGateway/core_crypto.h"
@@ -1698,7 +1703,104 @@ static void testYeelockFast() {
   CHECK(!w.active() && !w.canReuse("front", 5));
 }
 
+// ---- (1.3.0) the board button's presses, local events ----------------------------------------------------
+
+// Feeds a pattern: each pair (pressed, ms) holds that level that long, sampled every 10 ms; returns the presses.
+static std::vector<uint8_t> presses(gw::button::Detector& d, std::initializer_list<std::pair<bool, uint32_t>> steps,
+                                    uint32_t* now) {
+  std::vector<uint8_t> out;
+  for (auto& s : steps)
+    for (uint32_t t = 0; t < s.second; t += 10) {
+      uint8_t p = d.feed(*now, s.first);
+      if (p) out.push_back(p);
+      *now += 10;
+    }
+  return out;
+}
+
+static void testButton() {
+  printf("the board button: single, double, triple, long, the hold zones, bounce\n");
+  using namespace gw::button;
+  uint32_t now = 1000;
+  Detector d;
+  auto r = presses(d, {{false, 100}, {true, 120}, {false, 600}}, &now);
+  CHECK(r == std::vector<uint8_t>({P_SINGLE}));
+  CHECK_STR(pressName(P_SINGLE), "press");
+  r = presses(d, {{true, 100}, {false, 150}, {true, 100}, {false, 600}}, &now);
+  CHECK(r == std::vector<uint8_t>({P_DOUBLE}));
+  r = presses(d, {{true, 100}, {false, 150}, {true, 100}, {false, 150}, {true, 100}, {false, 600}}, &now);
+  CHECK(r == std::vector<uint8_t>({P_TRIPLE}));
+  CHECK_STR(pressName(P_TRIPLE), "triple_press");
+  r = presses(d, {{true, 1500}, {false, 600}}, &now);
+  CHECK(r == std::vector<uint8_t>({P_LONG}));
+  // bounce (shorter than the debounce) is no press
+  r = presses(d, {{true, 10}, {false, 20}, {true, 10}, {false, 600}}, &now);
+  CHECK(r.empty());
+  // a gap too long between two presses: two singles
+  r = presses(d, {{true, 100}, {false, 600}, {true, 100}, {false, 600}}, &now);
+  CHECK(r == std::vector<uint8_t>({P_SINGLE, P_SINGLE}));
+  // the hold: the stages while held, the countdown, the result on release
+  presses(d, {{true, 900}}, &now);
+  CHECK(d.down() && d.stage(now) == S_LONG && d.countdown(now) == 0);
+  presses(d, {{true, 9500}}, &now);
+  CHECK(d.stage(now) == S_REBOOT && d.countdown(now) >= 9 && d.countdown(now) <= 10);
+  r = presses(d, {{false, 100}}, &now);
+  CHECK(r == std::vector<uint8_t>({P_HOLD_REBOOT}));
+  presses(d, {{true, 20500}}, &now);
+  CHECK(d.stage(now) == S_FACTORY && d.countdown(now) == 0);
+  r = presses(d, {{false, 100}}, &now);
+  CHECK(r == std::vector<uint8_t>({P_HOLD_FACTORY}));
+  CHECK(!d.down() && d.stage(now) == S_NONE && d.heldMs(now) == 0);
+  // millis() wrapping while held
+  Detector w;
+  uint32_t t = 0xFFFFFF00u;
+  r = presses(w, {{true, 1000}, {false, 600}}, &t);
+  CHECK(r == std::vector<uint8_t>({P_LONG}));
+}
+
+struct LeSeen {
+  int n = 0;
+  std::string entity, word;
+  uint8_t kind = 0;
+  int32_t value = 0;
+};
+static void leOne(const gw::localevents::Event& e, void* ctx) {
+  LeSeen* s = (LeSeen*)ctx;
+  s->n++;
+  s->entity = e.entity;
+  s->word = e.word;
+  s->kind = e.kind;
+  s->value = e.value;
+}
+static void leUnsub(const gw::localevents::Event&, void* ctx) { gw::localevents::unsubscribe(leUnsub, ctx); }
+
+static void testLocalEvents() {
+  printf("local events: subscribe, publish, unsubscribe\n");
+  using namespace gw::localevents;
+  LeSeen a, b;
+  CHECK(subscribe(leOne, &a) && subscribe(leOne, &b) && !subscribe(leOne, &a) && !subscribe(nullptr, nullptr));
+  CHECK(publish(gw::localevents::Event{"button.boot", K_PRESS, "double_press", 3, 1795900000}) == 2);
+  CHECK(a.n == 1 && b.n == 1 && a.entity == "button.boot" && a.word == "double_press" && a.kind == K_PRESS && a.value == 3);
+  unsubscribe(leOne, &b);
+  publish(gw::localevents::Event{"blesense.hall_motion", K_BINARY, "on", 0, 0});
+  CHECK(a.n == 2 && b.n == 1 && a.word == "on" && subscribers() == 1);
+  CHECK(publish(gw::localevents::Event{nullptr, K_PRESS, "press", 0, 0}) == 0 && a.n == 2);   // no entity: nobody hears it
+  int x = 0;
+  CHECK(subscribe(leUnsub, &x) && subscribers() == 2);
+  publish(gw::localevents::Event{"button.boot", K_PRESS, "press", 1, 0});   // a subscriber that leaves while it runs
+  CHECK(subscribers() == 1 && a.n == 3);
+  unsubscribe(leOne, &a);
+  CHECK(subscribers() == 0);
+  for (size_t i = 0; i < MAX_SUBSCRIBERS; i++) CHECK(subscribe(leOne, (void*)(uintptr_t)(i + 1)));
+  CHECK(!subscribe(leOne, (void*)(uintptr_t)99));
+  for (size_t i = 0; i < MAX_SUBSCRIBERS; i++) unsubscribe(leOne, (void*)(uintptr_t)(i + 1));
+  CHECK_STR(kindName(K_PRESS), "press");
+  CHECK_STR(kindName(K_DIMMER), "dimmer");
+}
+
 int main() {
+  testButton();
+  testLocalEvents();
   testRequestSig();
   testResponseSig();
   testPairing();
