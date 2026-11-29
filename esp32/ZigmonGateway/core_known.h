@@ -1,0 +1,39 @@
+// ZIGMon ESP32 Gateway - what ZIGMon already has, kept in RAM (PROTOCOL.md 11.11; the logic is ble_known.h).
+//
+//  - POST /zigmon/v1/known {"devices":[{"mac","name","via","model"?,"match"?,"gw"?}]} replaces the list
+//    (at most capacity() entries: 512 with PSRAM, 64 without; the body up to GW_KNOWN_BODY bytes).
+//    Nothing of it is kept on the flash: a restart forgets it until ZIGMon sends it again (after hello).
+//  - GET /zigmon/v1/known: what the gateway heard of those devices (their address, signal, when).
+//  - The web UI's lists carry "zigmon": {...} on a row whose MAC is in the list (annotate()).
+// Every function wants the gateway lock (Guard), except push(), which parses outside it and takes it to swap.
+#pragma once
+
+#include <ArduinoJson.h>
+
+#include "ble_adv.h"
+#include "core_https.h"
+
+namespace gw {
+namespace known {
+
+size_t capacity();
+size_t count();
+
+// The signed POST's body (raw bytes): parsed, then the list replaced. Answers r. Takes the lock itself.
+void push(const uint8_t* body, size_t len, https::Response& r);
+// GET /zigmon/v1/known
+void seenGet(https::Response& r);
+// Unpaired: ZIGMon's list goes.
+void forget();
+
+// o["mac"] ("AA:BB:CC:DD:EE:FF") found in the list: o["zigmon"] = {name, via, model?, match, gw?, text}.
+void annotate(JsonObject o);
+void annotateAll(JsonArray a);
+// The same as a sentence for the CLI's lists ("Already in ZIGMon as ..."); false when mac is not in the list.
+bool text(const uint8_t mac[6], char* out, size_t cap);
+
+// Every advertisement (core_blescan.cpp, on the BLE task, the lock held): a known device's packet noted.
+void onAdvert(const bleadv::Advert& a, uint32_t nowMs);
+
+}  // namespace known
+}  // namespace gw

@@ -20,6 +20,7 @@
 #include "core_events.h"
 #include "core_jobs.h"
 #include "core_json.h"
+#include "core_known.h"
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_memdiag.h"
@@ -533,6 +534,9 @@ void moduleGet(Ctx& c, Module* m) {
     m->state(sts);
     m->discoverGet(disc);
   }
+  // (PROTOCOL.md 11.11) a row whose MAC ZIGMon already has by another route says so
+  known::annotateAll(d["items"].as<JsonArray>());
+  known::annotateAll(disc["results"].as<JsonArray>());
   ok(*c.r, d);
 }
 
@@ -581,6 +585,7 @@ void moduleRoute(Ctx& c) {
     }
     JsonDocument d(jsonAlloc());
     m->discoverGet(d.to<JsonObject>());
+    known::annotateAll(d["results"].as<JsonArray>());   // (PROTOCOL.md 11.11)
     ok(*c.r, d);
     return;
   }

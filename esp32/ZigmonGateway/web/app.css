@@ -417,6 +417,13 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 .chip.ok { color: var(--ok); border-color: rgba(63, 185, 80, .3); background: rgba(63, 185, 80, .07); }
 .learn-list .item.bt-row .s.vals { margin-top: 6px; }
 .learn-list .item.rot, .learn-list .item.anon { opacity: .55; }
+/* (PROTOCOL.md 11.11) a device ZIGMon already has by another route */
+.zk { margin-top: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); font-size: 13px; min-width: 0; }
+.zk.warn { border-color: rgba(210, 153, 34, .4); background: rgba(210, 153, 34, .07); }
+.zk.info { border-color: rgba(88, 166, 255, .35); background: rgba(88, 166, 255, .06); }
+.zk-t { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; color: var(--text); overflow-wrap: anywhere; }
+.zk-t .chip { flex: none; }
+.zk-h { margin-top: 4px; color: var(--dim); font-size: 12.5px; overflow-wrap: anywhere; }
 .learn-list .item.rot:hover, .learn-list .item.anon:hover { opacity: 1; }
 @media (max-width: 600px) {
   .learn-list .bt-row { flex-wrap: wrap; row-gap: 8px; }

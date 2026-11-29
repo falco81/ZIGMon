@@ -23,6 +23,7 @@
 #include "core_blescan.h"
 #include "core_events.h"
 #include "core_json.h"
+#include "core_known.h"
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_sys.h"
@@ -539,8 +540,10 @@ class BlePresence : public Module, public blescan::Listener {
           bleid::title(s.id, t, sizeof t);
           const char* m = bleid::maker(s.id);
           const bool sayMaker = m && !strstr(t, m);
-          p.printf("  %4d dBm  mac %s %-7s %s%s%s%s\n", s.rssi, mac, bleid::addrKindName(s.id.addr), t[0] ? t : "?",
-                   sayMaker ? " (" : "", sayMaker ? m : "", sayMaker ? ")" : "");
+          char zk[96];
+          bool z = known::text(s.mac, zk, sizeof zk);   // (PROTOCOL.md 11.11)
+          p.printf("  %4d dBm  mac %s %-7s %s%s%s%s%s%s\n", s.rssi, mac, bleid::addrKindName(s.id.addr), t[0] ? t : "?",
+                   sayMaker ? " (" : "", sayMaker ? m : "", sayMaker ? ")" : "", z ? "  - " : "", z ? zk : "");
         }
       }
       if (!n) p.println(learning(now) ? "nothing yet; still listening" : "nothing heard (blepresence learn first)");

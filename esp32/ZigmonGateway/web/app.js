@@ -2218,6 +2218,7 @@
         h('div.spacer'), avail ? badge('Live', 'ok') : stale ? badge('Unavailable', 'crit') : badge('Waiting', 'plain')),
       reading,
       chips.childNodes.length ? chips : null,
+      zkInfo(it.zigmon, 'blesense', true) ? zkBlock(it.zigmon, zkInfo(it.zigmon, 'blesense', true)) : null,   // (PROTOCOL.md 11.11)
       h('div.ent-meta', heard ? h('span', bars(it.rssi), dbm(it.rssi)) : null, h('span', icon('clock'), ageText(it.age)),
         stale ? h('span', 'no packet for 15 min') : null, it.key_set ? h('span', { title: 'Its packets are decrypted with the key set' }, icon('key'), 'key ' + (it.key || '')) : null,
         it.key_failed ? h('span.crit', 'the key does not fit') : null, (it.entities || []).length ? h('span', (it.entities.length) + ' more entit' + (it.entities.length === 1 ? 'y' : 'ies')) : null),
@@ -2239,19 +2240,23 @@
     learnSheet(ctx, 'Find sensors', 'Listening for 30 s. Readable devices appear with their signal and what they report; Add takes one in with the name shown (rename it later).',
       (x, redraw) => {
         // (1.3.0) an encrypted BTHome / Xiaomi device: added with its key
-        const right = x.known ? badge('added: ' + x.known_as, 'ok') : !x.readable && !x.needs_key ? badge('encrypted', 'warn')
+        const zi = zkInfo(x.zigmon, 'blesense');   // (PROTOCOL.md 11.11) ZIGMon has it by another route
+        const right = x.known ? badge('added: ' + x.known_as, 'ok') : zi && zi.add === 'none' ? badge('gateway', 'info')
+          : zi && (x.readable || x.needs_key) ? zkAdd(zi, x.ble_name || x.label, () => sensorSheet(ctx, null, { name: x.name, mac: x.mac, format: x.format }))
+          : !x.readable && !x.needs_key ? badge('encrypted', 'warn')
           : !x.readable ? h('button.small', { type: 'button', onclick: () => sensorSheet(ctx, null, { name: x.name, mac: x.mac, format: x.format }) }, icon('key'), 'Add with key')
           : h('button.small.primary', { type: 'button', onclick: (e) => withBusy(e.currentTarget, async () => {
             await api('/m/' + ctx.id + '/items', { name: x.name, mac: x.mac, format: x.format });
             toast(x.name + ' added', 'ok');
             redraw();
           }) }, icon('plus'), 'Add');
-        return h('div.item.bt-row' + (x.readable ? '' : '.dimmed'), btIcon(x.category || 'sensor'),
+        return h('div.item.bt-row' + (x.readable ? '' : '.dimmed') + (zi && !x.known ? '.zk-row' : ''), btIcon(x.category || 'sensor'),
           h('div.bt-main', h('div.t', x.ble_name || x.label, h('span.dim.small', '  ' + (x.ble_name && x.label !== x.ble_name ? x.label + ' · ' : '') + (x.format_label || ''))),
             h('div.s', h('span.mono', x.mac), ' · ', x.rssi + ' dBm'),
             btChips(x, [x.what, x.format_label, x.model, x.label]),
             h('div.s.vals', x.readable ? x.detail : x.needs_key ? 'Encrypted: add it with its key (BTHome: the Shelly app shows it; Xiaomi: the bindkey).'
-              : 'Stock firmware encrypts its packets: flash ATC/PVVX (see the README) or use another sensor.')),
+              : 'Stock firmware encrypts its packets: flash ATC/PVVX (see the README) or use another sensor.'),
+            zi && !x.known ? zkBlock(x.zigmon, zi) : null),
           h('div.bt-side', bars(x.rssi), right));
       }, 'Nothing readable heard. Sensors send every few seconds to a minute: move closer, or wake a SwitchBot/Govee with its button.');
   }
@@ -2295,6 +2300,7 @@
         h('div', { style: 'min-width:0' }, h('div.ent-name', it.name), h('div.ent-sub', who)),
         h('div.spacer'), here ? badge('Here', 'ok') : badge('Away', 'plain')),
       signalMeter(it.rssi, it.threshold),
+      zkInfo(it.zigmon, 'blepresence', true) ? zkBlock(it.zigmon, zkInfo(it.zigmon, 'blepresence', true)) : null,   // (PROTOCOL.md 11.11)
       h('div.ent-meta', h('span', icon('clock'), it.age !== undefined ? 'seen ' + ageText(it.age) : a.last_seen ? 'seen ' + ago(a.last_seen) : 'not seen since start'),
         h('span', 'away after ' + span(it.away))),
       h('div.ent-foot',
@@ -2349,6 +2355,43 @@
     if (a && x.kind !== 'ibeacon') chip(a[0], x.addr === 'rpa' || x.addr === 'nrpa' ? 'warn' : x.addr === 'public' ? 'ok' : '', a[1]);
     return chips.length ? h('div.chips', chips) : null;
   }
+  // (PROTOCOL.md 11.11) A device ZIGMon already has by another route (x.zigmon, from the list ZIGMon sends the
+  // gateway): a Shelly BLU ZB sensor that is a Zigbee device with its Bluetooth still on, a Shelly Wi-Fi device,
+  // one added on another gateway, a ZIGMon gateway. "likely" matches say "probably".
+  const ZK_VIA = { zigbee: 'Zigbee', shelly: 'Shelly Wi-Fi', ble: 'Bluetooth', gateway: 'gateway' };
+  // card: an item added here (the sensors / tags lists) rather than a row of a scan
+  function zkInfo(z, mod, card) {
+    if (!z || !z.name) return null;
+    const likely = z.match === 'likely', gw = z.gw || 'another gateway';
+    const pre = likely ? 'Probably ' : card ? 'Also ' : 'Already ';
+    if (z.via === 'gateway') {
+      return { chip: likely ? 'probably a ZIGMon gateway' : 'ZIGMon gateway', cls: 'info', add: 'none',
+        line: (likely ? 'Probably the gateway ' : 'This is the gateway ') + z.name, hint: 'One of ZIGMon\'s own gateways: nothing to add.' };
+    }
+    if (z.via === 'ble') {
+      const tag = mod === 'blepresence';
+      return { chip: 'on ' + gw, cls: 'info', add: tag ? 'too' : 'anyway',
+        line: pre + 'added on ' + gw + ' as ' + z.name,
+        hint: tag ? (card ? 'ZIGMon can follow it from room to room (switched on in ZIGMon\'s Settings).' : 'Add it here too and ZIGMon follows it from room to room.')
+          : card ? 'ZIGMon gets its readings twice: delete it here or there.' : 'It reports to ZIGMon through that gateway already: here it would be a second copy of the same sensor.' };
+    }
+    return { chip: likely ? 'probably in ZIGMon' : 'in ZIGMon', cls: 'warn', add: 'anyway',
+      line: pre + 'in ZIGMon as ' + z.name + ' (' + (ZK_VIA[z.via] || z.via) + ') \u2014 its Bluetooth is ' + (likely ? 'probably ' : '') + 'still on',
+      hint: z.via === 'zigbee' ? 'Switch Bluetooth off on the device (Shelly app / device settings) to save its battery and clear the air.'
+        : 'Switch its Bluetooth off (Shelly app, or its own page: Settings \u2192 Bluetooth) unless it works as a Bluetooth gateway for you.' };
+  }
+  function zkBlock(z, info) {
+    return h('div.zk.' + info.cls, h('div.zk-t', h('span.chip.' + info.cls, info.chip), h('span', info.line)),
+      h('div.zk-h', info.hint + (z.model ? ' (' + z.model + ')' : '')));
+  }
+  // The Add of a row ZIGMon already has: "Add anyway" asks first, "Add here too" (a tag on another gateway) does not.
+  function zkAdd(info, title, go) {
+    if (info.add === 'too') return h('button.small.primary', { type: 'button', onclick: go }, icon('plus'), 'Add here too');
+    return h('button.small', { type: 'button', onclick: async () => {
+      if (!await confirmSheet(title, info.line + '. ' + info.hint + ' Add it here anyway?', 'Add anyway')) return;
+      go();
+    } }, icon('plus'), 'Add anyway');
+  }
   // a name worth offering as the tag's name: the device's own, else what it was recognised as
   function btDefaultName(x) {
     if (x.ble_name) return x.ble_name;
@@ -2360,7 +2403,9 @@
       (x) => {
         const rot = x.kind !== 'ibeacon' && (x.rotating || x.addr === 'nrpa');
         const pre = x.kind === 'mac' ? { kind: 'mac', mac: x.mac, name: btDefaultName(x) } : { kind: 'ibeacon', uuid: x.uuid, major: x.major, minor: x.minor, name: btDefaultName(x) };
-        const right = x.known ? badge('added: ' + x.known_as, 'ok') : h('button.small' + (rot ? '' : '.primary'), { type: 'button', onclick: async () => {
+        const zi = x.kind === 'ibeacon' ? null : zkInfo(x.zigmon, 'blepresence');   // (PROTOCOL.md 11.11)
+        const right = x.known ? badge('added: ' + x.known_as, 'ok') : zi && zi.add === 'none' ? badge('gateway', 'info')
+          : zi ? zkAdd(zi, x.title || x.mac, () => tagSheet(ctx, null, pre)) : h('button.small' + (rot ? '' : '.primary'), { type: 'button', onclick: async () => {
           if (rot && !await confirmSheet('Its address rotates', 'This device changes its address about every 15 minutes, so as a tag it would soon be "away" for good. '
             + 'For a phone, run an iBeacon app on it (or use a key-finder tag) and add that instead. Add it anyway?', 'Add anyway')) return;
           tagSheet(ctx, null, pre);
@@ -2369,14 +2414,16 @@
         const seen = x.rssi + ' dBm · ' + x.packets + ' packet' + (x.packets === 1 ? '' : 's');
         const sub = x.kind === 'ibeacon' ? [h('div.s', h('span.mono', x.uuid)), h('div.s', 'major ' + x.major + ' · minor ' + x.minor + ' · ' + seen)]
           : h('div.s', h('span.mono', x.mac), ' · ' + seen);
-        return h('div.item.bt-row' + (rot ? '.rot' : '') + (x.title || x.kind === 'ibeacon' ? '' : '.anon'), btIcon(x.kind === 'ibeacon' ? 'beacon' : x.category),
+        return h('div.item.bt-row' + (rot ? '.rot' : '') + (x.title || x.kind === 'ibeacon' || zi ? '' : '.anon') + (zi && !x.known ? '.zk-row' : ''),
+          btIcon(x.kind === 'ibeacon' ? 'beacon' : x.category),
           h('div.bt-main', h('div.t', title), sub,
             // an iBeacon's Apple company id says nothing of the phone or beacon sending it
             btChips(x.kind === 'ibeacon' ? Object.assign({}, x, { maker: '' }) : x, [title, x.kind === 'ibeacon' ? 'iBeacon' : '']),
-            x.info && x.kind !== 'ibeacon' ? h('div.s.vals', x.info) : null),
+            x.info && x.kind !== 'ibeacon' ? h('div.s.vals', x.info) : null,
+            zi && !x.known ? zkBlock(x.zigmon, zi) : null),
           h('div.bt-side', bars(x.rssi), right));
       }, 'Nothing heard. A phone needs an iBeacon app that is advertising; many tags only send while they move.',
-      { filter: ['Hide unnamed and rotating', (x) => x.known || x.kind === 'ibeacon' || (!x.rotating && x.addr !== 'nrpa' && !!(x.ble_name || x.what))] });
+      { filter: ['Hide unnamed and rotating', (x) => x.known || !!x.zigmon || x.kind === 'ibeacon' || (!x.rotating && x.addr !== 'nrpa' && !!(x.ble_name || x.what))] });
   }
 
   // (1.1.0) A module's on/off switch (PROTOCOL.md 11.1): live, or by a restart the answer announces.

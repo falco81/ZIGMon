@@ -10217,6 +10217,36 @@ def esp_hash(body):
     return hashlib.sha256(body or b'').hexdigest()
 
 
+# (esp32 PROTOCOL.md 11.11) the Bluetooth address of what ZIGMon already has by another route
+def esp_mac12(text):
+    """'C02CED2126A8' from a MAC-48 spelt any usual way ('c0:2c:ed:21:26:a8', 'C0-2C-...'), else None."""
+    h = re.sub(r'[:\-.\s]', '', str(text or '')).upper()
+    return h if re.match(r'^[0-9A-F]{12}$', h) else None
+
+
+def esp_eui_to_mac(ieee):
+    """A Zigbee IEEE address (EUI-64) made from a MAC-48 has FF:FE in its middle (0xC02CEDFFFE2126A8 is
+    C0:2C:ED:21:26:A8): that MAC-48 as 12 hex digits - the address a Shelly BLU ZB device advertises from over
+    Bluetooth. None for any other EUI-64."""
+    h = re.sub(r'[:\-.\s]', '', str(ieee or '')).upper()
+    if h.startswith('0X'):
+        h = h[2:]
+    if not re.match(r'^[0-9A-F]{16}$', h) or h[6:10] != 'FFFE':
+        return None
+    return h[:6] + h[10:]
+
+
+def esp_mac_to_eui(mac):
+    """The other way: '0xc02cedfffe2126a8' from a MAC-48, else None."""
+    m = esp_mac12(mac)
+    return None if m is None else '0x' + (m[:6] + 'FFFE' + m[6:]).lower()
+
+
+def esp_mac_colons(mac):
+    m = esp_mac12(mac)
+    return ':'.join(m[i:i + 2] for i in range(0, 12, 2)) if m else ''
+
+
 def esp_sign(key, method, path, ts, nonce, body):
     """The request signature (PROTOCOL.md section 2) - key is the device key's 32 bytes."""
     msg = '%s\n%s\n%s\n%s\n%s' % (method, path, ts, nonce, esp_hash(body))
@@ -10586,6 +10616,9 @@ def esp_clean_entity(module, raw):
         out['device_class'] = raw['device_class']
     if kind == 'binary_sensor' and isinstance(raw.get('tag'), str) and ESP_TAG_RE.match(raw['tag']):
         out['tag'] = raw['tag'].lower()
+    # (PROTOCOL.md 11.11) a BLE sensor's address, so the other gateways can be told it is added here
+    if kind == 'sensor' and esp_mac12(raw.get('mac')):
+        out['mac'] = esp_mac_colons(raw['mac'])
     if isinstance(raw.get('parent'), str) and ESP_ENTITY_RE.match(raw['parent']):
         out['parent'] = raw['parent']
     if kind == 'light':
@@ -11320,6 +11353,9 @@ class EspGateways(object):
                         'since': rt.get('since') or None, 'last_ok': rt.get('last_ok') or None, 'boot': r.get('boot') or '',
                         # (5.59.6) its firmware: what it runs, what the repository has newer, an update going on
                         'fw': self._esp_fw_gw(r, rt, hello),
+                        # (PROTOCOL.md 11.11) the list of what ZIGMon has: sent, kept, when; false: its firmware has none
+                        'known': {'api': rt.get('known_api'), 'sent': rt.get('known_sent'), 'kept': rt.get('known_kept'),
+                                  'at': rt.get('known_at')},
                         # (5.62) its second radio's firmware (None without one)
                         'radio_fw': self._esp_rfw_gw(r, rt),
                         # (5.59.4) what it no longer describes: kept, offline, until removed here
@@ -11329,6 +11365,8 @@ class EspGateways(object):
                                  for eid, g in sorted((r.get('gone') or {}).items())]})
         return {'ok': True, 'gateways': out, 'most': self.ESP_MOST, 'types': list(ESP_TYPES),
                 'firmware': self.esp_fw_view(), 'tags': self.esp_tag_list(),
+                # (PROTOCOL.md 11.11) devices of ours a gateway hears over Bluetooth, and the notice's switch
+                'ble_known': {'notice': self.esp_ble_notice_on(), 'twins': self.esp_ble_twins()},
                 'templates': [{'id': t['id'], 'name': t['name'], 'at': t.get('at'), 'by': t.get('by'), 'from': t.get('from'),
                                'sections': sorted(t.get('sections') or {}), 'titles': t.get('titles') or {}}
                               for t in self.esp_templates()]}
@@ -11629,6 +11667,10 @@ class EspGateways(object):
         out['announce'] = h.get('announce') is True
         # (firmware 1.0.1, PROTOCOL.md 9.1) it can blink its LED: POST /identify
         out['identify'] = h.get('identify') is True
+        # (PROTOCOL.md 11.11) POST /known: how many devices of ZIGMon's it keeps
+        km = h.get('known_max')
+        if isinstance(km, int) and not isinstance(km, bool) and 0 < km <= 4096:
+            out['known_max'] = km
         # (5.62, PROTOCOL.md 5.2) store-and-forward: events it kept while ZIGMon was away
         if h.get('store_forward') is True:
             out['store_forward'] = True
@@ -12977,6 +13019,10 @@ class EspGateways(object):
                     # after each hello - not while it is being updated
                     if not rt.get('fw_busy'):
                         self._esp_fw_after_hello(row)
+                        self._esp_known_seen_safe(row, rt)       # (PROTOCOL.md 11.11) what it heard of ours
+                # (PROTOCOL.md 11.11) what ZIGMon already has: after hello, and whenever it changes (at most every 30 s)
+                if not rt.get('fw_busy'):
+                    self._esp_known_push_safe(row, rt)
                 if not self._esp_current(gwid, gen):
                     return
                 _s, ev = self._esp_call(row, 'GET', '/events?after=%d&wait=%d' % (after, self.ESP_WAIT_S),
@@ -12995,6 +13041,8 @@ class EspGateways(object):
                         log('ESP32 gateway %s restarted (boot %s): describing it again' % (row.get('name'), boot))
                         if rt.get('fw_api') is False:
                             rt['fw_api'] = None              # another firmware, perhaps: asked again
+                        # (PROTOCOL.md 11.11) its list of ours went with the restart: sent again after hello
+                        rt['known_api'], rt['known_try'], rt['known_sig'] = None, 0, None
                         if not (rt.get('fw_busy') or time.time() < (rt.get('quiet_until') or 0)):
                             self.store.add_event('device', 'ESP32 gateway %s restarted - its modules read again'
                                                  % row.get('name'), 'info', self.esp_device_id(gwid))
@@ -13059,6 +13107,193 @@ class EspGateways(object):
                 log('ESP32 gateway %s: %s%s' % (gwid, type(e).__name__, fault_where(e)), 'warn')
                 rt['wake'].wait(self.ESP_BACKOFF_S[1])
 
+    # -- (esp32 PROTOCOL.md 11.11) what ZIGMon already has by another route ------------------------------
+    # Each gateway is told which of its Bluetooth neighbours ZIGMon has already: Zigbee devices whose IEEE
+    # address is made from a MAC-48 (a Shelly BLU ZB sensor with its Bluetooth still on), Shelly Wi-Fi devices
+    # (Gen2+: their Bluetooth is the Wi-Fi MAC + 2), BLE devices added on another gateway, the other gateways.
+    # Its Find sensors / Find nearby lists then say so; it reports when it hears one, and the device here says
+    # "also heard over Bluetooth". Nothing secret goes: addresses, names, models.
+    ESP_KNOWN_EVERY_S = 30          # pushed at most this often (and only when it changed)
+    ESP_KNOWN_MOST = 512            # the most a gateway keeps (hello's known_max may say fewer)
+    ESP_KNOWN_KEEP_S = 7 * 86400    # what a gateway heard is shown this long
+    ESP_KNOWN_NOTICE_FRESH_S = 3600  # the notice counts what was heard this recently
+    ESP_KNOWN_NOTICE_EVERY_S = 86400
+
+    def esp_known_entries(self, gwid=None):
+        """[(entry, device id)] for gateway gwid (its own entry and entities left out), in the order a gateway
+        keeps them when there are more than it holds: the gateways, Zigbee, Shelly Wi-Fi, BLE devices of the
+        other gateways. One entry per address."""
+        gws, zb, sh, ble = [], [], [], []
+
+        def one(mac, name, via, dev, model='', gw=''):
+            e = {'mac': mac, 'name': esp_words(name, 32) or mac, 'via': via, 'match': 'exact'}
+            if model:
+                e['model'] = esp_words(model, 24)
+            if gw:
+                e['gw'] = esp_words(gw, 32)
+            return e, dev
+        for r in self.esp_rows():
+            if r['id'] == gwid:
+                continue
+            gws.append(one(r['id'].upper(), r.get('name') or r['id'], 'gateway', self.esp_device_id(r['id'])))
+            for e in self.esp_used(r):
+                mac = esp_mac12(e.get('mac')) if e.get('type') == 'sensor' else \
+                    esp_mac12(e['tag'][4:]) if str(e.get('tag') or '').startswith('mac:') else None
+                if mac:
+                    ble.append(one(mac, self._esp_name_of(r, e), 'ble', self.esp_device_id(r['id'], e['id']),
+                                   gw=r.get('name') or r['id']))
+        for d in self.store.devices():
+            if d.get('source') != 'zigbee' or d.get('kind') == 'Coordinator':
+                continue
+            mac = esp_eui_to_mac(d.get('id'))
+            if mac:
+                zb.append(one(mac, d.get('alias') or d.get('name'), 'zigbee', d['id'], model=d.get('model') or ''))
+        shelly = list((self.__dict__.get('plugs') or {}).values()) + list((self.__dict__.get('sensors') or {}).values())
+        for p in shelly:
+            info = getattr(p, 'info', None) or {}
+            cfg = getattr(p, 'cfg', None) or {}
+            gen = info.get('gen')
+            if isinstance(gen, int) and not isinstance(gen, bool) and gen < 2:
+                continue                                # Gen1 (ESP8266): no Bluetooth
+            mac = esp_mac12(info.get('mac') or cfg.get('mac'))
+            if mac:
+                dev = self.store.device(p.device_id) or {}
+                sh.append(one(mac, dev.get('alias') or p.name, 'shelly', p.device_id,
+                              model=info.get('model') or cfg.get('model') or ''))
+        out, have = [], set()
+        for e, dev in gws + zb + sh + ble:
+            if e['mac'] not in have:
+                have.add(e['mac'])
+                out.append((e, dev))
+        return out
+
+    def _esp_known_push(self, row, rt, now=None):
+        """POST /known when the list changed (or the gateway restarted), at most every ESP_KNOWN_EVERY_S. A firmware
+        without it (404/405) is not asked again until it restarts. True when it was sent."""
+        now = time.time() if now is None else now
+        if rt.get('known_api') is False or now - (rt.get('known_try') or 0) < self.ESP_KNOWN_EVERY_S:
+            return False
+        rt['known_try'] = now
+        hello = rt.get('hello') or {}
+        most = min(self.ESP_KNOWN_MOST, hello.get('known_max') or self.ESP_KNOWN_MOST)
+        pairs = self.esp_known_entries(row['id'])[:most]
+        devices = [e for e, _dev in pairs]
+        sig = esp_hash(json.dumps(devices, sort_keys=True).encode('utf-8')) + ':' + str(row.get('boot') or '')
+        if sig == rt.get('known_sig'):
+            return False
+        try:
+            _s, ans = self._esp_call(row, 'POST', '/known', {'devices': devices})
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['known_api'] = False             # an older firmware: asked again after its next restart
+                log('ESP32 gateway %s: no list of what ZIGMon has (firmware without /known)' % row.get('name'), 'debug')
+            else:
+                log('ESP32 gateway %s: the list of what ZIGMon has: %s' % (row.get('name'), e.words), 'debug')
+            return False
+        kept = ans.get('kept') if isinstance(ans, dict) else None
+        rt.update(known_api=True, known_sig=sig, known_at=int(now), known_sent=len(devices),
+                  known_kept=kept if isinstance(kept, int) and not isinstance(kept, bool) else None,
+                  known_map={e['mac']: dev for e, dev in pairs})
+        return True
+
+    def _esp_known_push_safe(self, row, rt):
+        try:
+            return self._esp_known_push(row, rt)
+        except Exception as e:                           # noqa: BLE001 - the long poll goes on
+            log('ESP32 gateway %s: the list of what ZIGMon has: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+            return False
+
+    def _esp_known_seen(self, row, rt, now=None):
+        """GET /known: which of ours it heard over Bluetooth (the address, the signal, how long ago) - into
+        self._esp_heard {device id: {gateway id: {...}}}. The number of records taken."""
+        if not rt.get('known_api'):
+            return 0
+        _s, ans = self._esp_call(row, 'GET', '/known')
+        now = time.time() if now is None else now
+        mp = rt.get('known_map') or {}
+        took = 0
+        seen = ans.get('seen') if isinstance(ans, dict) else None
+        self._esp_init()
+        with self._esp_lock:
+            heard = self.__dict__.setdefault('_esp_heard', {})
+            for one in (seen if isinstance(seen, list) else [])[:self.ESP_KNOWN_MOST]:
+                if not isinstance(one, dict):
+                    continue
+                dev = mp.get(esp_mac12(one.get('mac')))
+                ago, rssi = one.get('ago'), one.get('rssi')
+                if not dev or not isinstance(ago, int) or isinstance(ago, bool) or ago < 0 or \
+                        not isinstance(rssi, int) or isinstance(rssi, bool) or not -127 <= rssi <= 20:
+                    continue
+                heard.setdefault(dev, {})[row['id']] = {
+                    'gateway': row.get('name') or row['id'], 'gw': row['id'], 'rssi': rssi, 'at': int(now - ago),
+                    'ble': esp_mac_colons(one.get('ble')), 'likely': one.get('match') == 'likely'}
+                took += 1
+            if took:
+                self._esp_heard_rev = self.__dict__.get('_esp_heard_rev', 0) + 1
+        if took:
+            self._esp_known_notice(now)
+            self.bump()
+        return took
+
+    def _esp_known_seen_safe(self, row, rt):
+        try:
+            return self._esp_known_seen(row, rt)
+        except Exception as e:                           # noqa: BLE001
+            log('ESP32 gateway %s: what it heard of ours: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+            return 0
+
+    def esp_ble_heard_of(self, dev_id, now=None):
+        """The gateways that heard device dev_id over Bluetooth (strongest first), or None."""
+        got = (self.__dict__.get('_esp_heard') or {}).get(dev_id)
+        if not got:
+            return None
+        now = time.time() if now is None else now
+        names = {r['id']: r.get('name') or r['id'] for r in self.esp_rows()}
+        out = [dict(v, gateway=names.get(gw, v['gateway'])) for gw, v in list(got.items())
+               if gw in names and now - v['at'] < self.ESP_KNOWN_KEEP_S]
+        return sorted(out, key=lambda v: -v['rssi']) or None
+
+    def esp_ble_notice_on(self):
+        return self.store.get_meta('esp_ble_notice') == '1'
+
+    def esp_ble_notice_set(self, on, by):
+        self.store.set_meta('esp_ble_notice', '1' if on is True else '0')
+        self.__dict__['_esp_notice_last'] = None
+        self.store.add_event('device', 'The notice "Bluetooth still on" on Zigbee devices: %s (%s)'
+                             % ('on' if on is True else 'off', by or 'the dashboard'), 'info')
+        self.bump()
+        return {'ok': True, 'message': 'Bluetooth notice %s' % ('on' if on is True else 'off')}
+
+    def esp_ble_twins(self, now=None):
+        """The Zigbee and Shelly devices a gateway heard over Bluetooth lately, for Settings and the notice."""
+        now = time.time() if now is None else now
+        out = []
+        for dev_id in sorted(self.__dict__.get('_esp_heard') or {}):
+            heard = self.esp_ble_heard_of(dev_id, now)
+            dev = self.store.device(dev_id) if heard else None
+            if not dev or dev.get('source') not in ('zigbee', 'plug', 'shelly'):
+                continue
+            out.append({'id': dev_id, 'name': dev.get('alias') or dev.get('name') or dev_id, 'source': dev.get('source'),
+                        'model': dev.get('model') or '', 'heard': heard})
+        return out
+
+    def _esp_known_notice(self, now):
+        """(off by default) A low-priority event when Zigbee devices still have their Bluetooth on: when their number
+        changes, else at most once a day."""
+        if not self.esp_ble_notice_on():
+            return False
+        names = [t['name'] for t in self.esp_ble_twins(now) if t['source'] == 'zigbee'
+                 and any(now - h['at'] < self.ESP_KNOWN_NOTICE_FRESH_S for h in t['heard'])]
+        last = self.__dict__.get('_esp_notice_last')
+        if not names or (last and last[0] == len(names) and now - last[1] < self.ESP_KNOWN_NOTICE_EVERY_S):
+            return False
+        self.__dict__['_esp_notice_last'] = (len(names), now)
+        self.store.add_event('device', 'Bluetooth still on on %d Zigbee device%s: %s - switching it off on the device '
+                             '(Shelly app / device settings) saves its battery'
+                             % (len(names), '' if len(names) == 1 else 's', ', '.join(names[:8]) + (', ...' if len(names) > 8 else '')),
+                             'info')
+        return True
+
     def _esp_fw_after_hello(self, row):
         try:
             self._esp_fw_read(row)
@@ -13107,6 +13342,8 @@ class EspGateways(object):
             return self.esp_fw_delete(str(body.get('fw') or ''), by)
         if act == 'tag_rooms':
             return self.esp_tag_rooms_set(body.get('tag'), body.get('on'), body.get('name'), by)   # (5.62)
+        if act == 'ble_notice':
+            return self.esp_ble_notice_set(body.get('on'), by)                                     # (PROTOCOL.md 11.11)
         if act == 'fw_notes':
             return self.esp_fw_notes(str(body.get('fw') or ''), body.get('notes'), by)
         if act == 'fw_settings':
@@ -57779,7 +58016,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                  # clock itself, so a quiet house still hits the cache.
                  int(time.time() // 10),
                  str(getattr(self, 'parents', {}).get(dev['id']) or ''),
-                 self.zigbee_seen.get(dev['id']))
+                 self.zigbee_seen.get(dev['id']),
+                 self.__dict__.get('_esp_heard_rev', 0))        # (esp32 PROTOCOL.md 11.11) heard over Bluetooth
         cached = self._described.get(dev.get('id'))
         if cached and cached[0] == stamp:
             return cached[1]
@@ -57953,6 +58191,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                           if any(k.startswith('gw.') for k in payload) else None),
             'gateway': getattr(self, '_gw_info', {}).get(dev['id']),
             'last_action': self.store.last_action(dev['id']) if (actions or 'action' in exposes) else None,
+            # (esp32 PROTOCOL.md 11.11) an ESP32 gateway hears it over Bluetooth: its Bluetooth is still on
+            'ble_heard': self.esp_ble_heard_of(dev['id']) if self.__dict__.get('_esp_heard') else None,
         }
         self._described[dev.get('id')] = (stamp, out, time.time())
         return out
