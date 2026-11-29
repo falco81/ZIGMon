@@ -14,7 +14,10 @@ sockets, doorbells, PIR and door sensors; a CC1101 or a plain OOK pair, section 
 commands react much sooner (section 11). **Board profiles:** the same firmware for the SMLIGHT
 **SLZB-06Mg26U** - on Ethernet (W5500, PoE), its Zigbee radio kept in reset (section 16). Firmware **1.2.0**: **Light remotes** - lamps of 2.4 GHz remotes, cloned (the original remote
 keeps working and updates the state) or paired with an ID of the gateway's own; BLE lamps with the
-ESP32 alone, Mi-Light and other 2.4 GHz remotes with an nRF24L01+ (section 8f).
+ESP32 alone, Mi-Light and other 2.4 GHz remotes with an nRF24L01+ (section 8f). Firmware **1.3.0** also brings GPIO (relays,
+contacts, buttons, a dimmer, an analog input, meter pulses), I2C sensors, 1-Wire thermometers and local rules,
+all off until switched on (section 8h); up to five Wi-Fi networks, a full backup and restore of the configuration,
+a weekly reboot, a connectivity watchdog and safe mode (section 8i).
 
 - **Secure:** HTTPS only, with a certificate the ESP makes for itself (ZIGMon pins its
   fingerprint); every ZIGMon request and every answer is signed (HMAC-SHA256, replay-proof);
@@ -36,7 +39,10 @@ Contents: [1 Hardware](#1-hardware) · [2 Arduino IDE](#2-arduino-ide-board-and-
 [8a Status LED](#8a-the-status-led-and-identify) ·
 [8c Updates](#8c-firmware-updates-and-remote-configuration-103) ·
 [8d BLE sensors and presence](#8d-modules-on-and-off-ble-sensors-and-ble-presence-110) ·
-[8e IR and 433 MHz](#8e-infrared-and-433-mhz-110) · [9 CLI](#9-the-serial-cli) ·
+[8e IR and 433 MHz](#8e-infrared-and-433-mhz-110) ·
+[8g Firmware 1.3.0](#8g-firmware-130-the-board-button-health-the-data-partition-downloads-the-core-dump-ble-complete) ·
+[8h GPIO, I2C, 1-Wire, local rules](#8h-gpio-i2c-sensors-1-wire-and-local-rules-130) ·
+[8i Wi-Fi networks, backup, recovery](#8i-more-wi-fi-networks-backup-and-restore-restarts-and-recovery-130) · [9 CLI](#9-the-serial-cli) ·
 [10 Factory reset](#10-factory-reset) · [11 Troubleshooting](#11-troubleshooting) ·
 [12 Security](#12-security-notes) · [13 New modules](#13-writing-a-new-module) ·
 [14 Developing](#14-developing-and-tests) · [14a The released build](#14a-the-released-build-esp32dist) ·
@@ -1075,6 +1081,182 @@ Flashed through SLZB OS's own web page (*Flash the custom firmware*), our image 
 OS stays in the other**. The Firmware page says so - *The other slot holds another firmware (4.2 MB). The next update
 overwrites it.* - with *Download* (keep a copy) and **Boot the other firmware** (the boot partition set to it, a
 restart): the way back to SLZB OS without USB, while it is still there. ZIGMon's first update overwrites it.
+## 8h. GPIO, I2C sensors, 1-Wire and local rules (1.3.0)
+
+Four modules for things wired straight to the board. **All four are off by default**; each has its switch
+(the web UI's module page, `<module> on|off` in the CLI, the first field of its section in ZIGMon's
+*Configure*), and its lists are `objects` fields, so ZIGMon edits them like the gateway's own page does.
+Every pin goes through the pin registry (section 8e): strapping, flash, PSRAM, USB and console pins are
+refused, and so is a pin another module holds. On a board without a GPIO header (the SLZB-06Mg26U) a
+module can be switched on only once its pins are set (pads you soldered wires to).
+
+**Suggested free pins of an ESP32-S3-DevKitC-1 (N16R8):**
+
+| Use | GPIO |
+|---|---|
+| I2C SDA / SCL (the defaults) | **8 / 9** |
+| 1-Wire DQ (the default) | **14** |
+| relays, inputs, buttons, PWM, counters | 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 47 |
+| analog inputs (ADC1 only; ADC2 is unusable while Wi-Fi runs) | 1, 2, 4, 5, 6, 7, 8, 9, 10 |
+| never | 0, 3, 45, 46 (strapping), 19, 20 (USB), 26-37 (flash, octal PSRAM), 43, 44 (UART), 48 (the RGB LED) |
+
+The IR module suggests 4 and 5, the 433 MHz CC1101 10-13 and 6/7, the nRF24L01+ 11-13, 16, 17: pick
+around what you already use.
+
+### GPIO (`gpio`)
+
+Each pin is one item (at most 16; 12 on the SLZB-06Mg26U) of a kind:
+
+| Kind | Entity | Settings | Wiring |
+|---|---|---|---|
+| `output` | `switch` (on, off, toggle) | active low, at power-up (off / on / as it was), pulse (on for N ms, then off: a gate, a bell) | a relay board's IN; 5 V and GND to the board |
+| `input` | `binary_sensor` | pull-up / pull-down / none, debounce, invert, shows as (door, window, motion, water leak, smoke) | a contact between the GPIO and GND (pull-up, invert) |
+| `button` | `binary_sensor` (pressed) + presses | as an input, plus the long-press and double-press times | a push button between the GPIO and GND |
+| `pwm` | `light` (a dimmer, brightness %) or `number` (a fan's level %) | frequency (1 kHz LEDs, 25 kHz a 4-pin fan), the lowest level when on, active low | a MOSFET's gate, a fan's PWM wire |
+| `adc` | `sensor` | scale and offset (value = mV × scale + offset), unit, decimals, every N s | at most 3.1 V at the pin; a divider for more |
+| `counter` | `sensor` (its total; attrs rate, pulses) | impulses per unit, the rate's unit and scale, the shortest gap, the edge; the meter's reading | an S0 output (S0+ to the GPIO, S0- to GND) or a reed contact, pull-up |
+
+A **button's presses** are told apart on the gateway: single, double (a second press within the double-press
+time) and long (held past the long-press time). Each press is a `gpio_received` event - ZIGMon makes it a
+press of the gateway's *GPIO buttons* receiver ("Doorbell double") for its Buttons editor - and a local event
+for the gateway's own rules. A **counter** counts in an interrupt (with the shortest gap as its debounce),
+keeps its total in NVS (at most every 10 minutes or 500 pulses, and when it is stopped), and measures its
+rate from pulse to pulse (exact however slow the flow; it falls once the pulses stop). *Reading* on its card
+sets the total to what the meter shows.
+
+CLI: `gpio info`, `gpio on|off`, `gpio set <id> on|off|toggle|<0-100>`.
+
+### I2C sensors (`i2c`)
+
+One bus, SDA and SCL as settings (100 or 400 kHz), several devices on it (at most 12; 8 on the
+SLZB-06Mg26U), each a `sensor` whose value is its main quantity and whose attrs are everything it measures.
+**Scan the bus** (the page, or `i2c scan`) asks every address 0x08-0x77 and suggests what answers: the
+chip-id registers tell a BME280 from a BMP280 or a BME680, an INA226 from an INA219, a SHT4x from a SHT3x.
+
+| Sensor | Address | Measures |
+|---|---|---|
+| BME280 / BMP280 | 0x76, 0x77 | temperature, humidity (BME280), pressure |
+| BME680 (basic) | 0x76, 0x77 | temperature, humidity, pressure, gas resistance (one heater step, 320 °C) |
+| SHT3x / SHT4x | 0x44, 0x45 (0x46) | temperature, humidity |
+| AHT20 | 0x38 | temperature, humidity |
+| BH1750 | 0x23, 0x5C | illuminance |
+| VEML7700 | 0x10 | illuminance (gain 1/8, 100 ms: up to ~120 klx) |
+| SCD40 / SCD41 | 0x62 | CO2, temperature, humidity (a value every 5 s) |
+| SGP40 | 0x59 | VOC - the raw signal (SRAW), compensated with the humidity and temperature of another sensor on the bus; not Sensirion's VOC index |
+| INA219 / INA226 | 0x40-0x4F | bus voltage, current, power (the shunt in mΩ and the largest current expected as settings) |
+
+Each device has its interval, a temperature / humidity / pressure offset and a calibration factor for its
+main value. The drivers are the firmware's own (`drv_*.cpp`), written from the makers' datasheets: no library
+to install. Wiring: SDA to SDA, SCL to SCL, 3V3 and GND; most breakout boards carry their pull-ups.
+
+CLI: `i2c info`, `i2c on|off`, `i2c pins <sda> <scl>`, `i2c scan`, `i2c add <kind> <0xaddr> <name>`.
+
+### 1-Wire (`onewire`)
+
+DS18B20 thermometers (and DS1822, DS1825), several on one GPIO: DQ to the GPIO with a **4.7 kΩ resistor to
+3.3 V**, VDD to 3.3 V, GND to GND (parasite power is not supported). **Scan** lists the ROM ids on the wire
+("28-0000a1b2c3d4"); each sensor is added by its ROM id with a name, a resolution (9-12 bits: 0.5 to
+0.0625 °C, 94 to 750 ms) and an offset. Every interval one Convert T goes to all of them, then each is read
+by its ROM id; the power-on value (85 °C) and a missing sensor are never taken as readings.
+
+CLI: `onewire info`, `onewire on|off`, `onewire pin <gpio>`, `onewire scan`, `onewire add <rom> <name>`.
+
+### Local rules (`localrules`)
+
+"When → then" rules that run **on the gateway itself**, so a button still switches its relay while ZIGMon or
+the network is down. At most 24 (16 on the SLZB-06Mg26U).
+
+| When | Then |
+|---|---|
+| a button is pressed (single, double, long, any): a GPIO button, a BLE button | switch on / off / toggle: a GPIO output, a lamp of *Light remotes*, a 433 MHz socket |
+| a binary sensor or a switch becomes on / off | press: a learned IR or 433 MHz code |
+| a value rises above / falls below a threshold, with hysteresis | night light / full: a lamp |
+| a time of day (local, NTP) on chosen days | the Status LED: identify, a colour, off, status |
+| ZIGMon unreachable for N minutes | lock / unlock / open a Yeelock - **only with *Allow locks* on** (off by default) |
+
+Each rule runs *always* or *only while ZIGMon is offline* (no signed request for *ZIGMon offline after*,
+3 minutes by default), and has a cooldown. A threshold rule fires once when the value crosses it and again
+only after it came back by the hysteresis (a value already past it at a start is not a crossing). The page
+lists the rules with their switches, how often each fired and when; its editor picks the gateway's own
+entities (and a button by pressing it). ZIGMon sees each rule as a switch (on = enabled; attrs `count`,
+`fired_at`), edits them in *Configure*, and writes each firing (`localrule_fired`) into its events.
+
+> **Allow locks** lets a rule open a lock with nobody asked. Leave it off unless you mean it; the rules
+> that would move a lock do nothing while it is off.
+
+CLI: `localrules info`, `localrules on|off`, `localrules run <id>`, `localrules enable|disable <id>`.
+
+### What these need of the hardware
+
+Verified natively (esp32/tests/test_generic.cpp): the drivers' maths against the datasheets' worked examples
+(the BMP280 compensation example, the Sensirion CRC example 0xBEEF → 0x92 and the SGP40 default words, the
+BH1750 example, the DS18B20 temperature table and Maxim's CRC example, Adafruit's INA219 calibration), the
+scan's identification against simulated chips, the 1-Wire ROM search against a simulated bus of four
+DS18B20s, debounce, the press types, the pulse counter, the rules engine. Not checked against real chips:
+the I2C timing of each sensor, the BME680 gas and calibration layout, the VEML7700 above 1000 lx, the 1-Wire
+bit timing on long cables, the ADC's calibration, the PWM on a real fan.
+
+## 8i. More Wi-Fi networks, backup and restore, restarts and recovery (1.3.0)
+
+### More Wi-Fi networks
+
+The *Wi-Fi* page's network is network 1; **up to four more** can be set below it (*Fallback networks*), each
+with a priority (1 = preferred). When the gateway cannot join a network within 20 s (or it drops and does not
+come back within 20 s) it tries the next by priority; a failed one waits 30 s, doubling up to 10 minutes,
+before it is tried again, and one seen in the last scan goes first. On a fallback it looks every 5 minutes
+(*Switch back*) for a more preferred one in range (RSSI -75 dBm or better) and goes back to it. A fallback
+always takes DHCP (network 1 keeps its static address and DNS). The passwords are write-only: shown as
+"set ••xy", never logged, never in a backup without the passphrase. ZIGMon: the section `wifinets` of
+*Configure*.
+
+### Backup and restore
+
+*System → Backup and restore* downloads **every setting of the gateway and its modules**: the network, the
+Wi-Fi networks, time, the LED, the board settings, health, and each module with its devices - locks, BLE
+sensors and tags, learned IR and 433 MHz codes, light-remote ids and raw keys, local rules, GPIO, I2C and
+1-Wire - as versioned JSON. **Include the secrets** (Wi-Fi passwords, the admin password's hash, the ZIGMon
+pairing, the Yeelock sign keys) seals them in the file with AES-256-GCM under a key from PBKDF2-HMAC-SHA256
+(100 000 rounds) of a passphrase. The TLS private key is never in a backup: new hardware makes its own
+certificate.
+
+*Restore from a file…* uploads it and shows, per section, what would change, how many secrets it brings
+(after the passphrase opens them), which pins this board does not have (a backup of another board profile:
+those modules stay off and say why until the pins are changed), and the ZIGMon pairing as a choice of its own.
+Choose all or some, type `restore`, and the gateway restarts with them.
+
+**ZIGMon** keeps the gateways' backups in *Settings → Devices → Device backups*, beside the Shelly boxes':
+*Back up*, *Restore…*, download, *Back up all that differ*, the scheduler, keep the newest N, and per
+gateway *Restore by itself when it comes back empty* (off by default). Their secrets are sealed with a key
+of the ZIGMon installation (in its database: ZIGMon's full backup carries it); only an administrator
+backs up, restores or downloads. **Replace gateway** (the ⇄ button of a backup): pair the new board, choose
+"restore this onto it", and the new gateway takes the old one's place - its devices keep their ids, history,
+rules, scenes and Stream Deck keys; the old entry is retired.
+
+### Restarts and recovery
+
+*System → Restarts and recovery* (not the module *Gateway health* of section 8g):
+
+- **Weekly reboot** (off by default): on chosen days at a time (local, it needs the clock), never within an
+  hour of a start.
+- **Connectivity watchdog** (off by default): restarts the gateway when the network (no address on Wi-Fi or
+  Ethernet) or ZIGMon (paired, no signed request) has been missing for N minutes; after each restart that did
+  not help the wait doubles, up to a day, so a ZIGMon that is down for days does not make the gateway restart
+  all day.
+- **Safe mode**: when the last three starts each ended by a crash (a panic, a watchdog, a brown-out) within
+  a minute, the gateway starts with the network and the web UI only - no module runs - and every page says
+  why. Look at the log, switch off or restore what crashed it, then *Restart normally*. A start that runs a
+  minute clears the count; so does a reboot asked for.
+
+ZIGMon: the section `recovery` of *Configure*; hello says `safe_mode`.
+
+### Memory
+
+Everything here takes its tables from PSRAM when switched on (bigAlloc) and nothing when off: GPIO ~4 KB,
+I2C ~3 KB, 1-Wire ~1.5 KB (internal), local rules ~8 KB, the multi-Wi-Fi state ~0.5 KB, a backup being
+uploaded up to 96 KB (64 KB on the SLZB-06Mg26U) only while a restore runs, its JSON twice that while it is
+read. The SLZB-06Mg26U's tables are scaled down (`board::scaled`). These modules and features add about 220 KB
+to the image (1.3.0 with all of it: 2.70 MB of the 3 MB app slot; the SLZB-06Mg26U 2.87 MB with the EFR32's firmware) and ~1 KB of internal RAM (the local rules'
+inbox of local events).
 
 ## 9. The serial CLI
 
@@ -1589,9 +1771,11 @@ RAM and 1.95 MB of PSRAM free after the start. PSRAM holds what is big and rarel
 | (1.3.0) BLE sensors' larger tables (every BTHome quantity: ~400 B a sensor, 20 sensors, 16 learn rows) | ~15 KB |
 | (1.3.0) the data partition when on: the log's buffer (4 KB) and LittleFS's caches (4 files open at most) | ~10 KB |
 | (1.3.0) a download: one 4 KB piece at a time | 4 KB |
+| (1.3.0) GPIO (12 items), I2C (8 devices), local rules (16) when on | ~10 KB |
+| (1.3.0) a configuration restore while it runs: the uploaded file (64 KB here) and its JSON | ~190 KB |
 
-That is about **0.55 MB of 2 MB**, so ~1.45 MB stays free (the board button, health, the core dump and the
-duty change add nothing worth counting). The System page's Memory card shows the
+That is about **0.55 MB of 2 MB** (0.75 MB for the minute a configuration restore runs), so ~1.25 MB stays
+free at the worst (the board button, health, the core dump and the duty change add nothing worth counting). The System page's Memory card shows the
 real figures, and warns when the build has less PSRAM than the board (a wrong *Tools > PSRAM*).
 
 ### What needs the real board

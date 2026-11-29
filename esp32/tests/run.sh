@@ -10,6 +10,8 @@
 #     the marker's board field and the board-aware pick from firmware.json - for each board profile.
 #     (1.1.1) tests/test_storage.cpp: the flash partitions (core_partlogic); tests/test_bleident.cpp:
 #     what a BLE device is (ble_ident).
+#     (1.3) tests/test_generic.cpp: the I2C sensor drivers, 1-Wire, GPIO, the Wi-Fi networks, the backup,
+#     local rules and safe mode.
 #     (EFR32) tests/test_efr32.cpp: the EFR32 second radio - the ESP32's protocol code against the EFR32
 #     firmware's own (efr32/src, compiled for x86), XMODEM-CRC against a simulated Gecko bootloader, the
 #     banner, the EZSP/ASH and HDLC detection, .gbl checks, the spectrum, the Light remotes' EFR32 backend;
@@ -56,6 +58,18 @@ echo "== unit tests"
   "$here/test_lightremote.cpp" "$sketch/lr_proto.cpp" "$sketch/lr_model.cpp" "$sketch/lr_ble.cpp" "$sketch/lr_diag.cpp" "$sketch/lr_rf002.cpp" \
   "$sketch/core_pins.cpp" "$sketch/led_logic.cpp" "$sketch/core_board.cpp" "$sketch/core_util.cpp" -o "$out/unit_lr"
 "$out/unit_lr"
+# (1.3) the generic modules and core features: I2C drivers (datasheet maths), 1-Wire, GPIO, several Wi-Fi
+# networks, the backup (AES-256-GCM, the passphrase round trip, partial restore, pins across boards), local
+# rules, safe mode - once per board profile
+for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U; do
+  "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DGW_BOARD=$b -I"$here" \
+    "$here/test_generic.cpp" "$here/shim_crypto.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_util.cpp" \
+    "$sketch/core_localevents.cpp" "$sketch/drv_i2c.cpp" "$sketch/drv_bosch.cpp" "$sketch/drv_sensirion.cpp" \
+    "$sketch/drv_aht20.cpp" "$sketch/drv_light.cpp" "$sketch/drv_ina.cpp" "$sketch/drv_onewire.cpp" \
+    "$sketch/gpio_logic.cpp" "$sketch/wifimulti_logic.cpp" "$sketch/backup_logic.cpp" "$sketch/localrules_logic.cpp" \
+    "$sketch/health_logic.cpp" "$sketch/core_pins.cpp" "$sketch/led_logic.cpp" "$sketch/core_board.cpp" -o "$out/generic_$b"
+  "$out/generic_$b"
+done
 # (PROTOCOL.md 15) "Tell ZIGMon when my address changes": when a notice goes out, its body and signature, the URL
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_announce.cpp" "$here/shim_crypto.cpp" "$sketch/core_announce_logic.cpp" "$sketch/core_proto.cpp" \

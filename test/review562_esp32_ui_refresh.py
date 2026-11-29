@@ -5,7 +5,8 @@ it keeps refreshing and what I type disappears; I can't select and copy text eit
 The pages poll the gateway and draw their cards again. Against esp32/tests/webmock.py with CHURN=1 (the live numbers
 move on every answer, so every poll really draws something new), on every page - Overview, Wi-Fi, Network (Ethernet
 too), ZIGMon, System (storage, board), Firmware, and every module page: Yeelock, Status LED (RGB and the SLZB's own
-LEDs), BLE sensors, BLE presence, Infrared, 433 MHz, Light remotes, Board button, Gateway health, EFR32 radio:
+LEDs), BLE sensors, BLE presence, Infrared, 433 MHz, Light remotes, Board button, Gateway health, EFR32 radio, and
+(5.62) GPIO, I2C sensors, 1-Wire, local rules, the fallback Wi-Fi networks and the backup / recovery cards:
 
   * text typed into every field (and not saved) stays through three refreshes after the focus left it;
   * a focused field keeps its focus, value and caret through three refreshes, and typing goes on;
@@ -13,11 +14,13 @@ LEDs), BLE sensors, BLE presence, Infrared, 433 MHz, Light remotes, Board button
   * a text selection in a status card survives three refreshes (and the refreshes come back once it ends);
   * the card text is selectable; selecting text in an Overview card does not open the card;
   * the typed confirmations work: REPLACE on the EFR32 page (then Install) and in its .gbl sheet (Restore Zigbee),
-    erase for the data partition, FACTORY RESET with the admin password, the password asked again.
+    erase for the data partition, FACTORY RESET with the admin password, the password asked again; (5.62) a rule's
+    editor and a GPIO pin's editor while the page polls behind them, the backup's passphrase, and "restore" with the
+    passphrase that opens a backup's secrets in the restore sheet.
 
     python3 test/review562_esp32_ui_refresh.py < /dev/null
 
-Ports 21260-21264 and 21249 (webmock). The web UI as the firmware serves it (web_assets.h unpacked, with its CSP).
+Ports 21260-21265 and 21249 (webmock). The web UI as the firmware serves it (web_assets.h unpacked, with its CSP).
 """
 import json
 import os
@@ -35,7 +38,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 W = Path(tempfile.mkdtemp(prefix='zigmon-uirefresh-'))
 STATES = {'app': (21260, 'app'), 'efr': (21261, 'efr32-zigbee'), 'efr2': (21262, 'efr32-zigbee'),
-          'slzb': (21263, 'slzb-max'), 'slzboff': (21264, 'slzb-max-off'),
+          'slzb': (21263, 'slzb-max'), 'slzboff': (21264, 'slzb-max-off'), 'gen': (21265, 'generic-modules'),
           # (1.3.0) ZIGMon radio running: the Radio firmware card's offers and GitHub, the Diagnostics card
           'efrok': (21249, 'efr32')}
 PASSWORD = 'gateway pass 1'      # webmock's admin password
@@ -91,12 +94,15 @@ try:
     for mid in ('blesense', 'blepresence', 'button', 'health', 'ir', 'rf433', 'lightremote'):
         check(post(STATES['app'][0], '/m/%s/enabled' % mid, {'enabled': True}).get('enabled') is True, 'switching %s on' % mid)
     (W / 'zigbee.gbl').write_bytes(gbl())
+    # (5.62) a configuration backup with its secrets, for the restore sheet
+    (W / 'gateway-backup.json').write_text(json.dumps(post(STATES['gen'][0], '/backup/export', {'secrets': True, 'passphrase': 'correct horse'})))
 
     node_path = subprocess.run(['npm', 'root', '-g'], capture_output=True, text=True).stdout.strip()
     if not node_path or not (Path(node_path) / 'playwright').exists():
         check(False, 'no playwright here')
     else:
-        cfg = {'ports': {k: v[0] for k, v in STATES.items()}, 'password': PASSWORD, 'gbl': str(W / 'zigbee.gbl')}
+        cfg = {'ports': {k: v[0] for k, v in STATES.items()}, 'password': PASSWORD, 'gbl': str(W / 'zigbee.gbl'),
+               'backup': str(W / 'gateway-backup.json')}
         got = subprocess.run(['node', str(HERE / 'test' / 'review562_esp32_ui_refresh.js')], capture_output=True, text=True,
                              timeout=900, cwd=str(W), stdin=subprocess.DEVNULL,
                              env=dict(os.environ, NODE_PATH=node_path, H_CFG=json.dumps(cfg)))

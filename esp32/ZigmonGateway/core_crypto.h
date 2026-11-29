@@ -65,6 +65,14 @@ uint32_t randomBelow(uint32_t bound);
 // Fills out with 2*nBytes lowercase hex characters of random data, NUL-terminated.
 void randomHex(char* out, size_t nBytes);
 
+// (1.3) AES-256-GCM, for the passphrase-encrypted backup (core_backup.cpp): 12-byte IV, 16-byte tag.
+// In place is fine (out == in). Open returns false when the tag does not match (a wrong key, or data
+// that was changed); out is then not to be used.
+bool aesGcmSeal(const uint8_t key[32], const uint8_t* iv, size_t ivLen, const uint8_t* aad, size_t aadLen,
+                const uint8_t* in, size_t n, uint8_t* out, uint8_t tag[16]);
+bool aesGcmOpen(const uint8_t key[32], const uint8_t* iv, size_t ivLen, const uint8_t* aad, size_t aadLen,
+                const uint8_t* in, size_t n, uint8_t* out, const uint8_t tag[16]);
+
 // PBKDF2-HMAC-SHA256 (RFC 8018), portable on top of HmacSha256. dkLen <= 64.
 void pbkdf2Sha256(const uint8_t* pw, size_t pwLen, const uint8_t* salt, size_t saltLen,
                   uint32_t rounds, uint8_t* dk, size_t dkLen);

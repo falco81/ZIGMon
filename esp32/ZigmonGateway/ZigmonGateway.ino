@@ -33,6 +33,7 @@
 #include "core_config.h"
 #include "core_datafs.h"
 #include "core_events.h"
+#include "core_health.h"
 #include "core_ghupdate.h"
 #include "core_https.h"
 #include "core_log.h"
@@ -44,6 +45,7 @@
 #include "core_signal.h"
 #include "core_sys.h"
 #include "core_worker.h"
+#include "core_wifimulti.h"
 #include "gw_config.h"
 
 // ---- Modules: one line each. Adding a module = its mod_<id>.cpp + one line here. -----------
@@ -51,10 +53,14 @@
 #include "mod_blesense.h"
 #include "mod_efr32radio.h"
 #include "mod_button.h"
+#include "mod_gpio.h"
 #include "mod_health.h"
+#include "mod_i2c.h"
 #include "mod_ir.h"
 #include "mod_led.h"
 #include "mod_lightremote.h"
+#include "mod_localrules.h"
+#include "mod_onewire.h"
 #include "mod_rf433.h"
 #include "mod_yeelock.h"
 
@@ -68,6 +74,10 @@ static void registerModules() {
 #if GW_WITH_LIGHTREMOTE
   gw::registry::add(gw::lightremoteModule());   // (1.2.0) off by default
 #endif
+  gw::registry::add(gw::gpioModule());         // (1.3) off by default
+  gw::registry::add(gw::i2cModule());          // (1.3) off by default
+  gw::registry::add(gw::onewireModule());      // (1.3) off by default
+  gw::registry::add(gw::localrulesModule());   // (1.3) off by default
 #if GW_WITH_EFR32
   gw::registry::add(gw::efr32radioModule());    // (EFR32) the SLZB-06Mg26U's EFR32 as a second radio; off by default
 #endif
@@ -102,6 +112,8 @@ void setup() {
   gw::mem::log("boot", "at start");
 
   gw::config::begin();
+  gw::health::begin();        // (1.3) this boot counted: three early crashes in a row = safe mode
+  gw::wifimulti::begin();     // (1.3) the fallback Wi-Fi networks
   gw::datafs::begin();        // (1.3.0) the data partition, when switched on (off by default)
   {
     gw::Guard g;
@@ -144,6 +156,7 @@ void loop() {
   gw::board::loop();          // (Ethernet) the link LED
   gw::ota::loop();            // (1.0.3) confirm or revert a firmware on trial
   gw::registry::loopAll();
+  gw::health::loop();         // (1.3) stable after 60 s, the weekly reboot, the watchdog
   gw::datafs::loop();         // (1.3.0) its format, the persistent log's flush
   gw::announce::loop();       // (PROTOCOL.md 15) a notice to ZIGMon when the address changed (opt-in)
   gw::runDeferred();

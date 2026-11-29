@@ -851,6 +851,30 @@ button.round { border-radius: 50%; width: 46px; min-height: 46px; flex: none; }
 .bp-grid { display: grid; gap: 0 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .bp-grid input { padding-left: 10px; padding-right: 4px; }
 .bp-grid .field { margin-bottom: 8px; }
+/* (1.3) GPIO, I2C, 1-Wire, local rules; the Wi-Fi networks; the backup */
+.qgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin: 12px 0 4px; }
+.qgrid .q { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); min-width: 0; }
+.qgrid .q span { font-size: 11.5px; } .qgrid .q b { font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nets13 { display: grid; gap: 6px; margin-bottom: 12px; }
+.net13 { display: grid; grid-template-columns: 22px minmax(0, 1.3fr) minmax(0, 1fr) 72px 190px; gap: 8px; align-items: center; min-width: 0; }
+.net13.head { font-size: 11.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .5px; }
+.net13 > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) {
+  .net13 { grid-template-columns: 18px minmax(0, 1fr) 64px; }
+  .net13 > :nth-child(3) { grid-column: 2 / 4; }
+  .net13.head > :nth-child(3), .net13.head > :nth-child(5) { display: none; }
+}
+.rules13 { display: grid; gap: 8px; }
+.item.rule13 { align-items: flex-start; gap: 14px; flex-wrap: wrap; padding: 14px 16px; }
+.item.rule13 .s { line-height: 1.5; margin-top: 3px; overflow-wrap: anywhere; }
+.item.rule13 .rule-acts { gap: 4px; margin-left: auto; }
+@media (max-width: 640px) { .item.rule13 .rule-acts { width: 100%; justify-content: flex-end; } }
+.item13 .field.switch { align-self: end; }
+.preview13 { max-height: 46vh; overflow: auto; margin: 10px 0 14px; }
+.preview13 .item { display: flex; align-items: flex-start; gap: 12px; }
+.preview13 .item > div { flex: 1 1 auto; min-width: 0; }
+.preview13 .item .badge { flex: none; }
+.preview13 .s { overflow-wrap: anywhere; }
 
 /* ---- (EFR32) the EFR32 radio page: status, firmware, the 2.4 GHz spectrum -------------------------- */
 .efr-note { color: var(--dim); font-size: 13.5px; margin: -6px 0 12px; min-height: 1.2em; }

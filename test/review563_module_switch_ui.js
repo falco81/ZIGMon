@@ -1,7 +1,7 @@
 // The page half of test/review563_module_switch_ui.py: every module page of the gateway's web UI has one switch,
 // the same bar at the top (.card.mod-switch: the module's icon, "<Module> is on/off", one line, the toggle), on the
 // generic board and the SLZB-06Mg26U, on a desktop and a phone. No other master toggle and no "is off" banner on
-// the page. The bar's toggle calls the module's own endpoint: /m/<id>/enabled, or (ir, rf433, lightremote: they keep
+// the page. The bar's toggle calls the module's own endpoint: /m/<id>/enabled, or (ir, rf433, lightremote, gpio, i2c, onewire, localrules: they keep
 // their switch with their settings) /m/<id>/settings with "enabled" and the pins as typed. Off without pins, the
 // Infrared and 433 MHz bars' toggles are disabled and the bars say why ("Set the pins below first", or the board's
 // "no free GPIO header"), until the pins are typed in.
@@ -10,7 +10,7 @@ const { chromium } = require('playwright');
 const cfg = JSON.parse(process.env.H_CFG);
 const out = {bad: [], said: [], checked: 0};
 const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); return cond; };
-const OWN = ['ir', 'rf433', 'lightremote'];
+const OWN = ['ir', 'rf433', 'lightremote', 'gpio', 'i2c', 'onewire', 'localrules'];   // ownsSwitch()
 
 async function api(port, path, body) {
   const r = await fetch('http://127.0.0.1:' + port + '/api' + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});

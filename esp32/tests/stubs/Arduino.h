@@ -37,7 +37,22 @@ void delay(uint32_t ms);
 #define INPUT 0x01
 #define OUTPUT 0x03
 #define INPUT_PULLUP 0x05
+// (1.3) esp32-hal-gpio.h: the GPIO module, 1-Wire
 #define INPUT_PULLDOWN 0x09
+#define OUTPUT_OPEN_DRAIN 0x13
+#define RISING 0x01
+#define FALLING 0x02
+#define CHANGE 0x03
+#ifndef IRAM_ATTR
+#define IRAM_ATTR
+#endif
+void attachInterruptArg(uint8_t pin, void (*userFunc)(void*), void* arg, int mode);
+void detachInterrupt(uint8_t pin);
+// esp32-hal-adc.h, esp32-hal-ledc.h (core 3.x: the LEDC API by pin)
+uint32_t analogReadMilliVolts(uint8_t pin);
+bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution);
+bool ledcWrite(uint8_t pin, uint32_t duty);
+bool ledcDetach(uint8_t pin);
 float temperatureRead();
 #define HIGH 0x1
 #define LOW 0x0

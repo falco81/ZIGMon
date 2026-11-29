@@ -5,13 +5,13 @@ toggle inside their settings card).
 
 Against esp32/tests/webmock.py, on the generic board ("app") and the SLZB-06Mg26U ("slzb-max"), on a desktop and a
 phone, for every module page (Yeelock, Status LED, BLE sensors, BLE presence, Board button, Gateway health, Infrared,
-433 MHz, Light remotes, EFR32 radio, and any module the gateway lists):
+433 MHz, Light remotes, EFR32 radio, GPIO, I2C sensors, 1-Wire, Local rules, and any module the gateway lists):
 
   * exactly one switch bar, the page's first card, with the same parts (icon, "<Module> is on/off", one line, the
     toggle at its end, inside the window on a phone); no other master toggle, no "is off" banner;
   * its toggle calls the module's own endpoint: /m/<id>/enabled, or /m/<id>/settings with "enabled" (and the pins
-    as typed) for the modules that keep their switch with their settings (ir, rf433, lightremote); the mock has the
-    new state, the bar says so, and switching back works;
+    as typed) for the modules that keep their switch with their settings (ir, rf433, lightremote, gpio, i2c, onewire,
+    localrules); the mock has the new state, the bar says so, and switching back works;
   * Infrared and 433 MHz off without pins: the toggle is disabled and the bar says why (set the pins below first;
     on the SLZB, that it has no free GPIO header); typing the pins brings the toggle back.
 

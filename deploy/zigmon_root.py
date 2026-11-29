@@ -2425,8 +2425,9 @@ def holds_of(db, files):
                     'settings made on the dashboard (rows of meta: rules, scenes, schedules, rooms...)')
                 add('accounts', 'database', one('SELECT COUNT(*) FROM accounts') or 0, 'accounts of the dashboard')
                 add('passkeys', 'database', one('SELECT COUNT(*) FROM passkeys') or 0, 'passkeys of the accounts')
-                sbk_n = one('SELECT COUNT(*) FROM shelly_backups') or 0
-                sbk_d = one('SELECT COUNT(DISTINCT dev) FROM shelly_backups') or 0
+                # (5.62) the ESP32 gateways' backups share the table (app 'esp32', dev 'esp:<id>')
+                sbk_n = one("SELECT COUNT(*) FROM shelly_backups WHERE app IS NOT 'esp32'") or 0
+                sbk_d = one("SELECT COUNT(DISTINCT dev) FROM shelly_backups WHERE app IS NOT 'esp32'") or 0
                 add('shelly_backups', 'database', sbk_n,
                     'Shelly device backups: %d kept version(s) of %d device(s)' % (sbk_n, sbk_d))
                 s = meta('sbk:settings')
@@ -2434,10 +2435,11 @@ def holds_of(db, files):
                     'the Shelly backups\' schedule and how many are kept' +
                     (' (on at %s, %s kept)' % (s.get('at') or '-', s.get('keep') or '-')
                      if isinstance(s, dict) and s.get('on') else ' (off)' if isinstance(s, dict) else ' (never set)'))
-                esp_bk = [t for t in tables if re.match(r'^esp\w*backup', t)]
-                n = sum(one('SELECT COUNT(*) FROM "%s"' % t) or 0 for t in esp_bk)
-                add('esp_gateway_backups', 'database', n, 'ESP32 gateway backups%s' % (
-                    '' if esp_bk else ' (none in this version)'))
+                esp_n = one("SELECT COUNT(*) FROM shelly_backups WHERE app='esp32'") or 0
+                esp_d = one("SELECT COUNT(DISTINCT dev) FROM shelly_backups WHERE app='esp32'") or 0
+                add('esp_gateway_backups', 'database', esp_n,
+                    'ESP32 gateway backups: %d kept version(s) of %d gateway(s), their secrets sealed with the '
+                    'installation\'s key (meta espbk:key, in this database)' % (esp_n, esp_d))
                 add('esp_gateways', 'database', n_of(meta('esp_gateways')), 'ESP32 gateways and their keys')
                 add('esp_firmware_list', 'database', n_of(meta('esp_firmware')),
                     'the ESP32 firmware repository\'s list (the files: ESP32 firmware)')

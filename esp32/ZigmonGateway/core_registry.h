@@ -9,7 +9,7 @@
 namespace gw {
 namespace registry {
 
-static const size_t MAX_MODULES = 12;
+static const size_t MAX_MODULES = 16;   // (1.3) four more modules, and room for others
 
 // Registers a module (call in setup() before registry::beginAll()). False if the id is
 // invalid, taken, or the registry is full.

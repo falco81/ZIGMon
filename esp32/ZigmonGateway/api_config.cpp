@@ -16,6 +16,7 @@
 #include "core_config.h"
 #include "core_crypto.h"
 #include "core_ghupdate.h"
+#include "core_health.h"
 #include "core_json.h"
 #include "core_log.h"
 #include "core_net.h"
@@ -24,6 +25,7 @@
 #include "core_settings.h"
 #include "core_sys.h"
 #include "core_util.h"
+#include "core_wifimulti.h"
 #include "gw_config.h"
 
 namespace gw {
@@ -201,15 +203,47 @@ bool moduleField(JsonObjectConst fs, cfg::Field* f, Opts* opts) {
   return true;
 }
 
+// (1.3) Sections of the core described like a module's (a schema and values): the fallback Wi-Fi
+// networks and restarts and recovery (PROTOCOL.md 16.6, 16.7; not the module `health`).
+struct XSection {
+  const char* id;
+  const char* title;
+  void (*schema)(JsonObject);
+  void (*get)(JsonObject);
+  int (*set)(JsonObjectConst, const char*, String&);
+};
+const XSection kXSections[] = {
+    {"wifinets", "More Wi-Fi networks", wifimulti::schema, wifimulti::get, wifimulti::set},
+    {"recovery", "Restarts and recovery", health::schema, health::get, health::set},
+};
+const XSection* xsection(const char* id) {
+  for (const XSection& x : kXSections)
+    if (id && strcmp(id, x.id) == 0) return &x;
+  return nullptr;
+}
+
+void schemaSectionOut(JsonArray secs, const char* id, const char* title, JsonDocument& sd, JsonDocument& vd);
+
 void moduleSectionOut(JsonArray secs, Module* m) {
   JsonDocument sd(jsonAlloc()), vd(jsonAlloc());
   registry::schemaOf(m, sd.to<JsonObject>());     // (1.1.0) "enabled" first (PROTOCOL.md 11.1)
   registry::settingsOf(m, vd.to<JsonObject>());
+  schemaSectionOut(secs, m->id(), m->name(), sd, vd);
+}
+
+void xSectionOut(JsonArray secs, const XSection& x) {
+  JsonDocument sd(jsonAlloc()), vd(jsonAlloc());
+  x.schema(sd.to<JsonObject>());
+  x.get(vd.to<JsonObject>());
+  schemaSectionOut(secs, x.id, x.title, sd, vd);
+}
+
+void schemaSectionOut(JsonArray secs, const char* id, const char* title, JsonDocument& sd, JsonDocument& vd) {
   JsonArrayConst fields = sd["settings"].as<JsonArrayConst>();
   if (fields.isNull() || !fields.size()) return;
   JsonObject o = secs.add<JsonObject>();
-  o["id"] = m->id();
-  o["title"] = m->name();
+  o["id"] = id;
+  o["title"] = title;
   JsonArray fa = o["fields"].to<JsonArray>();
   for (JsonVariantConst fv : fields) {
     cfg::Field f;
@@ -276,6 +310,7 @@ void configGet(https::Response& r) {
   size_t n;
   const cfg::Section* cs = cfg::coreSections(&n);
   for (size_t i = 0; i < n; i++) coreSectionOut(secs, cs[i]);
+  for (const XSection& x : kXSections) xSectionOut(secs, x);   // (1.3)
   for (size_t i = 0; i < registry::count(); i++) moduleSectionOut(secs, registry::at(i));
   serializeJson(d, r.body);
 }
@@ -285,16 +320,18 @@ void configSet(JsonObjectConst in, https::Response& r) {
   const char* sid = jstr(in, "section", 15, &okId);
   JsonObjectConst vals = in["values"].as<JsonObjectConst>();
   const cfg::Section* cs = cfg::coreSection(sid);
-  Module* m = cs ? nullptr : registry::find(sid);
-  if (!cs && !m) { sectionError(r, 400, "section", "unknown section"); return; }
+  const XSection* xs = cs ? nullptr : xsection(sid);   // (1.3)
+  Module* m = cs || xs ? nullptr : registry::find(sid);
+  if (!cs && !m && !xs) { sectionError(r, 400, "section", "unknown section"); return; }
   if (vals.isNull() || !vals.size()) { sectionError(r, 400, "values", "an object of settings"); return; }
 
   // 1. Every field's type and range, each error by its key.
   JsonDocument sd(jsonAlloc());
   JsonArrayConst mfields;
   Opts tx;
-  if (m) {
-    registry::schemaOf(m, sd.to<JsonObject>());
+  if (m || xs) {
+    if (m) registry::schemaOf(m, sd.to<JsonObject>());
+    else xs->schema(sd.to<JsonObject>());
     mfields = sd["settings"].as<JsonArrayConst>();
   } else if (strcmp(cs->id, "net") == 0) {
     JsonDocument tmp(jsonAlloc());
@@ -340,7 +377,7 @@ void configSet(JsonObjectConst in, https::Response& r) {
     if (!found && objects) continue;
     if (!found) { eo[key] = "unknown setting"; continue; }
     char why[72];
-    const Opts* o = strcmp(key, "tx_power") == 0 && cs ? &tx : (m && f.type == cfg::Type::Select ? &opts : nullptr);
+    const Opts* o = strcmp(key, "tx_power") == 0 && cs ? &tx : ((m || xs) && f.type == cfg::Type::Select ? &opts : nullptr);
     if (!cfg::check(f, valueOf(kv.value()), o ? o->value : nullptr, o ? o->n : 0, why, sizeof why)) eo[key] = why;
   }
   if (eo.size()) {
@@ -359,6 +396,8 @@ void configSet(JsonObjectConst in, https::Response& r) {
   bool reboot = false;
   if (m) {
     st = registry::applySettings(m, vals, "ZIGMon", &reboot, err);   // (1.1.0) the switch, then the rest
+  } else if (xs) {
+    st = xs->set(vals, "ZIGMon", err);                               // (1.3)
   } else if (strcmp(cs->id, "wifi") == 0) {
     JsonDocument w(jsonAlloc());
     w["ssid"] = vals["ssid"].isNull() ? (const char*)config::net().ssid : vals["ssid"].as<const char*>();
@@ -396,8 +435,9 @@ void configSet(JsonObjectConst in, https::Response& r) {
   JsonObject ap = d["applied"].to<JsonObject>();
   JsonDocument now(jsonAlloc());
   JsonObjectConst cur;
-  if (m) {
-    registry::settingsOf(m, now.to<JsonObject>());
+  if (m || xs) {
+    if (m) registry::settingsOf(m, now.to<JsonObject>());
+    else xs->get(now.to<JsonObject>());
     cur = now.as<JsonObjectConst>();
   } else {
     Opts unused;
