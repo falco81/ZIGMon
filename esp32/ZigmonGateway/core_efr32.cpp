@@ -12,6 +12,7 @@
 #include "core_blescan.h"
 #include "core_board_hw.h"
 #include "core_datafs.h"
+#include "core_efr32bridge.h"
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_sys.h"
@@ -57,6 +58,10 @@ bool g_selfTestReq = false;
 volatile bool g_booting = false;        // doBoot runs: its timeouts are the start's, not losses
 efr::LinkStats g_lstats;
 efr::Spectrum g_spec;
+// (radio modes) what the EFR32 runs as; a switch's mode (the install going on); a reset under the bridge asked
+volatile int g_mode = efr::MODE_ZIGMON;
+int g_imgMode = -1;
+bool g_resetReq = false;
 
 // the Light remotes module's GFSK
 lr::GfskCfg g_lcfg = {};
@@ -481,23 +486,94 @@ struct BootFlag {
   ~BootFlag() { g_booting = false; }
 };
 
-void doBoot(uint32_t pingMs) {
+// (radio modes) the probes of a foreign firmware at its own speed; what they read into g_st.detail
+efr::Firmware probeAsh(uint8_t* rx, size_t cap) {
+  if (!uartOpen(BOOT_BAUD)) return efr::FW_NONE;
+  size_t n = listen115(efr::ASH_RST, sizeof efr::ASH_RST, rx, cap, 1200);
+  efr::Firmware fw = efr::classify115k(rx, n);
+  if (fw == efr::FW_EZSP) {
+    uint8_t av = 0;
+    int rc = efr::ashResetCode(rx, n, &av);
+    Lock l;
+    if (rc >= 0) snprintf(g_st.detail, sizeof g_st.detail, "ASH v%u, reset code 0x%02X", av, (unsigned)rc);
+    else copyStr(g_st.detail, sizeof g_st.detail, "ASH");
+  }
+  return fw;
+}
+
+efr::Firmware probeSpinel(uint8_t* rx, size_t cap) {
+  if (!uartOpen(efr::BAUD_RCP)) return efr::FW_NONE;
+  uint8_t req[16];
+  size_t m = efr::spinelVersionRequest(1, req, sizeof req);
+  size_t n = listen115(req, m, rx, cap, 600);
+  char ver[sizeof g_st.detail];
+  bool reset = false;
+  if (!efr::spinelVersion(rx, n, ver, sizeof ver, &reset) && !efr::looksHdlc(rx, n)) return n ? efr::FW_OTHER : efr::FW_NONE;
+  Lock l;
+  copyStr(g_st.detail, sizeof g_st.detail, ver[0] ? ver : "Spinel");
+  return efr::FW_SPINEL;
+}
+
+void doBootAs(int mode, uint32_t pingMs) {
   BootFlag bf;
   setState(S_STARTING);
-  note("starting: reset, pin discovery, looking for ZIGMon radio");
+  efr32bridge::close();
+  const efr::ModeInfo& mi = efr::modeInfo(mode);
+  note("starting: reset, looking for %s", mi.product);
   g_haveCfg = false;
   g_haveEvSeq = false;
   g_dec.reset();
+  {
+    Lock l;
+    g_st.detail[0] = 0;
+    g_st.cli = false;
+    g_st.mode = (uint8_t)mode;
+  }
+  uint8_t* rx = (uint8_t*)malloc(1024);
+  efr::Firmware fw = efr::FW_NONE;
+  bool cli = false;
   resetInto(false);
-  delay(15);
-  discovery();
-  if (!uartOpen(efr::BAUD)) { note("the UART did not start"); setState(S_NO_ANSWER); return; }
-  delay(10);
-  if (pingOurs(pingMs)) {
-    {
-      Lock l;
-      g_st.firmware = efr::FW_ZIGMON;
+  // a coordinator or an RCP is asked first, at its own speed (no pin discovery: that is ZIGMon radio's)
+  if (rx && mode == efr::MODE_ZIGBEE_NCP) {
+    delay(400);   // the NCP's start
+    fw = probeAsh(rx, 1024);
+  } else if (rx && mode == efr::MODE_THREAD_RCP) {
+    delay(300);
+    fw = probeSpinel(rx, 1024);
+  }
+  if (fw != mi.expect || mi.expect == efr::FW_UNKNOWN) {
+    fw = efr::FW_NONE;
+    if (mode == efr::MODE_ZIGBEE_NCP || mode == efr::MODE_THREAD_RCP) resetInto(false);
+    delay(15);
+    discovery();
+    if (!uartOpen(efr::BAUD)) { note("the UART did not start"); setState(S_NO_ANSWER); free(rx); return; }
+    delay(10);
+    if (pingOurs(pingMs)) {
+      fw = efr::FW_ZIGMON;
+    } else if (rx) {
+      // not ours: what then? SMLIGHT's Zigbee firmware (EZSP over ASH) at 115200; an RCP (HDLC); the bootloader
+      fw = probeAsh(rx, 1024);
+      if (fw == efr::FW_NONE || fw == efr::FW_OTHER) {
+        size_t n = listen115((const uint8_t*)"\r\n", 2, rx, 1024, 600);
+        if (n) fw = efr::classify115k(rx, n);
+        cli = efr::looksCli(rx, n);
+      }
+      if (fw == efr::FW_NONE || fw == efr::FW_OTHER) {
+        efr::Firmware f2 = probeSpinel(rx, 1024);   // an RCP at its 460800
+        if (f2 == efr::FW_SPINEL || fw == efr::FW_NONE) fw = f2;
+      }
     }
+  }
+  free(rx);
+  efr::Decision d = efr::decide(mode, fw, cli);
+  {
+    Lock l;
+    g_st.firmware = fw;
+    g_st.cli = cli;
+    g_st.modeState = d.state;
+    if (fw != efr::FW_ZIGMON) g_st.haveInfo = false;
+  }
+  if (fw == efr::FW_ZIGMON && d.state == efr::MS_RUNNING) {
     fetchInfo();
     g_appliedGen = g_appliedListen = 0xFFFFFFFF;
     setState(S_READY);
@@ -505,39 +581,47 @@ void doBoot(uint32_t pingMs) {
     LOGI(TAG, "ZIGMon radio %u.%u.%u is up", g_st.info.ver[0], g_st.info.ver[1], g_st.info.ver[2]);
     return;
   }
-  // not ours: what then? SMLIGHT's Zigbee firmware (EZSP over ASH) at 115200; an RCP (HDLC); the bootloader
-  uartOpen(BOOT_BAUD);
-  uint8_t* rx = (uint8_t*)malloc(1024);
-  efr::Firmware fw = efr::FW_NONE;
-  if (rx) {
-    size_t n = listen115(efr::ASH_RST, sizeof efr::ASH_RST, rx, 1024, 1200);
-    fw = efr::classify115k(rx, n);
-    if (fw == efr::FW_NONE || fw == efr::FW_OTHER) {
-      n = listen115((const uint8_t*)"\r\n", 2, rx, 1024, 600);
-      if (n) fw = efr::classify115k(rx, n);
-    }
-    free(rx);
-  }
-  {
+  if (fw == efr::FW_ZIGMON) {   // ours, in another mode
     Lock l;
-    g_st.firmware = fw;
     g_st.haveInfo = false;
   }
+  if (d.state == efr::MS_RUNNING && d.bridge) {
+    char err[96] = {0};
+    if (uartOpen(mi.baud) && efr32bridge::open(mode, (int)PORT, err, sizeof err)) {
+      setState(S_BRIDGE);
+      note("%s answers%s%s: bridged to TCP", mi.label, g_st.detail[0] ? ", " : "", g_st.detail);
+    } else {
+      setState(S_BRIDGE);
+      note("%s answers, but the bridge did not start: %s", mi.label, err[0] ? err : "the UART did not start");
+    }
+    LOGI(TAG, "%s runs: the bridge is %s", mi.label, efr32bridge::listening() ? "up" : "down");
+    return;
+  }
   uartClose();
-  if (fw == efr::FW_BOOTLOADER) {
+  if (d.state == efr::MS_RUNNING || d.state == efr::MS_ASSUMED) {   // the router: on its own
+    setState(S_ROUTER);
+    note(d.state == efr::MS_RUNNING ? "the Zigbee router image runs (its console answered)"
+                                    : "unknown: the Zigbee router assumed running (it says nothing over the UART)");
+    LOGI(TAG, "radio mode %s: %s", mi.id, efr::modeStateName(d.state));
+    return;
+  }
+  if (d.state == efr::MS_BOOTLOADER) {
     setState(S_BOOTLOADER);
     note("only the Gecko bootloader runs: install a firmware");
-  } else if (fw == efr::FW_NONE) {
+  } else if (d.state == efr::MS_NO_ANSWER) {
     holdReset();
     setState(S_NO_ANSWER);
     note("nothing answers (held in reset)");
   } else {
-    holdReset();   // quiet: it is no use to us running
+    holdReset();   // quiet: it is no use to this mode running
     setState(S_FOREIGN);
-    note("%s runs (held in reset): install ZIGMon radio to use it", efr::firmwareLabel(fw));
+    if (mode == efr::MODE_ZIGMON) note("%s runs (held in reset): install ZIGMon radio to use it", efr::firmwareLabel(fw));
+    else note("%s runs (held in reset): switch to %s to install its image", efr::firmwareLabel(fw), mi.label);
   }
-  LOGI(TAG, "no ZIGMon radio: %s", efr::firmwareLabel(fw));
+  LOGI(TAG, "radio mode %s: %s found", mi.id, efr::firmwareLabel(fw));
 }
+
+void doBoot(uint32_t pingMs) { doBootAs(g_mode, pingMs); }
 
 // The bootloader's menu; its version into g_st.bootloader. False when it does not answer.
 bool enterBootloader() {
@@ -672,7 +756,7 @@ class DevFlasher : public efr::Flasher {
     return TX_DONE;
   }
   bool bootOurs(uint32_t ms, uint8_t ver[3]) override {
-    doBoot(ms);
+    doBootAs(efr::MODE_ZIGMON, ms);
     Lock l;
     if (g_st.state != S_READY) return false;
     memcpy(ver, g_st.info.ver, 3);
@@ -682,16 +766,35 @@ class DevFlasher : public efr::Flasher {
     Lock l;
     copyStr(g_st.flashPhase, sizeof g_st.flashPhase, what);
   }
+  // (radio modes) the coordinator must answer ASH, the RCP Spinel (doBootAs asks it at its speed first, then everything)
+  bool bootForeign(uint8_t expect, uint32_t ms) override {
+    int m = expect == efr::FW_EZSP ? efr::MODE_ZIGBEE_NCP : expect == efr::FW_SPINEL ? efr::MODE_THREAD_RCP : -1;
+    if (m < 0) return true;
+    uint32_t t0 = (uint32_t)millis();
+    do {
+      doBootAs(m, 1500);
+      Lock l;
+      if (g_st.firmware == expect) return true;
+    } while ((uint32_t)millis() - t0 < ms);
+    return false;
+  }
 };
 
 void doInstall() {
+  efr32bridge::close();   // (radio modes) the bridge's client loses the radio while it is written
   uint8_t* data;
   size_t n;
   bool builtin;
   const char* source;
   char from[12];
+  int toMode, fromMode;
   {
     Lock l;
+    toMode = g_imgMode;
+    fromMode = g_mode;
+    g_imgMode = -1;
+    g_st.switchTo = (int8_t)toMode;
+    g_st.switchFrom = (int8_t)fromMode;
     data = g_img;
     n = g_imgN;
     builtin = g_imgBuiltin;
@@ -712,6 +815,7 @@ void doInstall() {
   loadKept();
   efr::Image next, bi, kept;
   efr::describe(builtin ? EFR32_FW : data, n, builtin ? "builtin" : source, &next);
+  if (toMode > efr::MODE_ZIGMON) next.expect = efr::modeInfo(toMode).expect;   // (radio modes) verified by detection
   efr::describe(EFR32_FW, EFR32_FW_SIZE, "builtin", &bi);
   bool haveKept = g_kept && !efr::describe(g_kept, g_keptN, "kept", &kept) && kept.kind == efr::GBL_ZIGMON;
   const efr::Image* fallback = efr::pickFallback(from, haveKept ? &kept : nullptr, &bi);
@@ -725,8 +829,14 @@ void doInstall() {
        fallback ? fallback->source : "nothing", fallback ? fallback->version : "");
   DevFlasher dev;
   efr::Outcome o = efr::installSafe(dev, next, fallback);
+  // (radio modes) the mode follows what runs: the switch's on success, ZIGMon radio when that was put back
+  if (toMode >= 0) {
+    int now = o.ok ? toMode : o.restored ? (int)efr::MODE_ZIGMON : o.wrote ? toMode : fromMode;
+    g_mode = now;
+    LOGI(TAG, "radio mode: %s (asked: %s)", efr::modeInfo(now).id, efr::modeInfo(toMode).id);
+  }
   // a foreign image, or one not ours that broke: what runs now is detected as at every start
-  if (g_st.state == S_FLASHING) doBoot();
+  if (g_st.state == S_FLASHING || (toMode >= 0 && g_st.mode != (uint8_t)g_mode)) doBoot();
   if (o.ok && next.kind == efr::GBL_ZIGMON) {
     if (builtin) keep(nullptr, 0, "");                        // the built-in one runs: it is the fallback itself
     else { keep(data, n, next.version); data = nullptr; }    // taken over
@@ -739,6 +849,7 @@ void doInstall() {
   if (o.ok && next.kind != efr::GBL_ZIGMON)
     snprintf(msg + strlen(msg), sizeof msg - strlen(msg), "; now: %s", efr::firmwareLabel(g_st.firmware));
   Lock l;
+  g_st.switchTo = g_st.switchFrom = -1;
   g_st.flashOk = o.ok;
   g_st.flashRestored = o.restored;
   copyStr(g_st.flashResult, sizeof g_st.flashResult, msg);
@@ -824,11 +935,13 @@ void serviceReady() {
 void taskMain(void*) {
   doBoot();
   while (g_run) {
-    bool inst, rd, bl, stt;
+    bool inst, rd, bl, stt, rst;
     uint16_t pings;
     State s;
     {
       Lock l;
+      rst = g_resetReq;
+      g_resetReq = false;
       inst = g_imgPending;
       rd = g_redetect;
       bl = g_readBl;
@@ -843,9 +956,21 @@ void taskMain(void*) {
     else if (stt && s == S_READY) doSelfTest();
     else if (bl) { enterBootloader(); doBoot(); }
     else if (rd) doBoot();
-    else if (s == S_READY) serviceReady();
+    else if (rst && s == S_BRIDGE) {   // (radio modes) "Reset radio": the RESET line pulsed, the bridge stays
+      resetInto(false);
+      efr32bridge::radioReset();
+      Lock l;
+      g_st.radioResets++;
+      LOGI(TAG, "the radio was reset (RESET pulsed) under the bridge");
+    } else if (rst) {
+      doBoot();
+      Lock l;
+      g_st.radioResets++;
+    } else if (s == S_READY) serviceReady();
+    else if (s == S_BRIDGE) efr32bridge::service(10);
     else vTaskDelay(pdMS_TO_TICKS(100));
   }
+  efr32bridge::close();
   uartClose();
   holdReset();
   if (wiring().boot >= 0) pinMode((uint8_t)wiring().boot, INPUT);   // left alone again, as the board does
@@ -869,6 +994,8 @@ class Link : public lr::GfskLink {
     Lock l;
     if (!g_run) return "the EFR32 radio module (efr32radio) is off";
     if (g_st.state == S_READY) return "";
+    if (g_mode != efr::MODE_ZIGMON)
+      return "the EFR32 runs in another radio mode (Zigbee or Thread): its BLE and 2.4 GHz features are off";
     if (g_st.state == S_FOREIGN) return "the EFR32 runs another firmware: install ZIGMon radio (EFR32 radio page)";
     return "the EFR32 is not ready yet";
   }
@@ -925,6 +1052,8 @@ const char* stateName(int s) {
     case S_BOOTLOADER: return "bootloader";
     case S_FLASHING: return "flashing";
     case S_NO_ANSWER: return "no_answer";
+    case S_BRIDGE: return "bridge";
+    case S_ROUTER: return "router";
     default: return "off";
   }
 }
@@ -970,6 +1099,8 @@ void start(const Want& w) {
     g_want = w;
     g_wantGen++;
     g_st.state = S_STARTING;
+    g_st.mode = (uint8_t)g_mode;
+    g_st.switchTo = g_st.switchFrom = -1;
     g_spec.clear();
   }
   g_run = true;
@@ -1030,6 +1161,46 @@ bool installFrom(uint8_t* data, size_t n, const char* source, String& err) {
   g_imgBuiltin = data == nullptr;
   g_imgSource = source ? source : (data ? "upload" : "builtin");
   g_imgPending = true;
+  return true;
+}
+
+void setMode(int m) {
+  if (m < 0 || m >= efr::MODE_COUNT) return;
+  ensureMutex();
+  Lock l;
+  if (g_mode == m && g_st.mode == (uint8_t)m) return;
+  g_mode = m;
+  g_st.mode = (uint8_t)m;
+  if (g_run) g_redetect = true;   // looked at again in this mode (nothing is written)
+}
+
+int mode() { return g_mode; }
+
+bool switchMode(int m, uint8_t* data, size_t n, const char* source, String& err) {
+  ensureMutex();
+  if (m < 0 || m >= efr::MODE_COUNT) { err = "an unknown radio mode"; if (data) bigFree(data); return false; }
+  if (m != efr::MODE_ZIGMON && !data) {
+    err = "this mode needs its image (fetched from its pin, or uploaded): none is built into the gateway";
+    return false;
+  }
+  const uint8_t* img = data ? data : EFR32_FW;
+  size_t len = data ? n : EFR32_FW_SIZE;
+  efr::GblInfo gi;
+  const char* why = efr::gblCheck(img, len, &gi);
+  if (!why) why = efr::imageForMode(m, gi.kind, true);
+  if (why) { err = why; if (data) bigFree(data); return false; }
+  if (!installFrom(data, n, source, err)) return false;   // freed there when refused
+  Lock l;
+  g_imgMode = m;
+  return true;
+}
+
+bool resetRadio(String& err) {
+  ensureMutex();
+  Lock l;
+  if (!g_run) { err = "the EFR32 radio module is off"; return false; }
+  if (g_st.state == S_FLASHING || g_imgPending) { err = "an install is running"; return false; }
+  g_resetReq = true;
   return true;
 }
 
@@ -1154,6 +1325,12 @@ void cliRun(Print& p, int argc, char** argv) {
     else p.println(err);
     return;
   }
+  if (!strcmp(sub, "reset")) {   // (radio modes) the RESET line pulsed
+    String err;
+    if (resetRadio(err)) p.println("resetting the radio (RESET pulsed); a bridge's client stays connected");
+    else p.println(err);
+    return;
+  }
   if (!strcmp(sub, "bootloader")) { readBootloader(); p.println("reading the bootloader's version, then booting the application again"); return; }
   if (!strcmp(sub, "install") && argc == 3 && !strcmp(argv[2], "zigmon")) {
     String err;
@@ -1162,13 +1339,24 @@ void cliRun(Print& p, int argc, char** argv) {
     return;
   }
   if (argc >= 2) {
-    p.println("efr32 | efr32 check | efr32 bootloader | efr32 install zigmon | efr32 ping [n] | efr32 selftest");
+    p.println("efr32 | efr32 check | efr32 bootloader | efr32 install zigmon | efr32 ping [n] | efr32 selftest | efr32 reset");
     p.println("  (a Zigbee .gbl is installed from the web UI's EFR32 radio page)");
     return;
   }
   Status s = status();
   p.printf("EFR32     %s: %s\n", stateName(s.state), s.note);
   p.printf("firmware  %s%s%s\n", efr::firmwareLabel(s.firmware), s.bootloader[0] ? ", Gecko bootloader " : "", s.bootloader);
+  p.printf("mode      %s: %s%s%s\n", efr::modeInfo(s.mode).label, efr::modeStateName(s.modeState), s.detail[0] ? " - " : "", s.detail);
+  if (s.state == S_BRIDGE) {
+    efr::BridgeStats b = efr32bridge::stats();
+    efr32bridge::Config c = efr32bridge::config();
+    char ip[16] = "-";
+    if (b.clientIp) efr::ip4Text(b.clientIp, ip, sizeof ip);
+    p.printf("bridge    TCP %u %s, client %s; %lu bytes to it, %lu to the radio, %lu overflow, %lu refused, %lu handovers%s\n",
+             (unsigned)(s.mode == efr::MODE_THREAD_RCP ? c.portThread : c.portZigbee), efr32bridge::listening() ? "listening" : "NOT listening", ip,
+             (unsigned long)b.toClient, (unsigned long)b.toRadio, (unsigned long)b.overflow, (unsigned long)b.refused,
+             (unsigned long)b.handovers, c.allow[0] ? "" : " (the allow-list is empty: nobody is let in)");
+  }
   if (s.haveInfo) {
     const efr::Info& i = s.info;
     char pn[4][6];

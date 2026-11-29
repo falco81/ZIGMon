@@ -418,6 +418,13 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 .chip.ok { color: var(--ok); border-color: rgba(63, 185, 80, .3); background: rgba(63, 185, 80, .07); }
 .learn-list .item.bt-row .s.vals { margin-top: 6px; }
 .learn-list .item.rot, .learn-list .item.anon { opacity: .55; }
+/* (PROTOCOL.md 11.11) a device ZIGMon already has by another route */
+.zk { margin-top: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); font-size: 13px; min-width: 0; }
+.zk.warn { border-color: rgba(210, 153, 34, .4); background: rgba(210, 153, 34, .07); }
+.zk.info { border-color: rgba(88, 166, 255, .35); background: rgba(88, 166, 255, .06); }
+.zk-t { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; color: var(--text); overflow-wrap: anywhere; }
+.zk-t .chip { flex: none; }
+.zk-h { margin-top: 4px; color: var(--dim); font-size: 12.5px; overflow-wrap: anywhere; }
 .learn-list .item.rot:hover, .learn-list .item.anon:hover { opacity: 1; }
 @media (max-width: 600px) {
   .learn-list .bt-row { flex-wrap: wrap; row-gap: 8px; }
@@ -957,3 +964,19 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
 .lr-learn-row.named svg { color: var(--ok); }
 .lr-learn-row.asking { color: var(--text); font-weight: 600; }
 .lr-rf-heard .s.mono { overflow-wrap: anywhere; }
+/* (radio modes, PROTOCOL.md 14.8) the Radio mode card: the bridge's address and settings, the modes */
+.efr-mode .sub-h { margin: 16px 0 8px; }
+.efr-mode .banner { margin: 8px 0; }
+.efr-addr-row, .efr-snip-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.efr-snip-row { align-items: flex-start; }
+.efr-addr { font-size: 15px; padding: 6px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); overflow-wrap: anywhere; }
+.efr-snip { flex: 1 1 260px; min-width: 0; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line);
+  font-family: var(--mono); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.efr-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.efr-tile { display: flex; flex-direction: column; gap: 10px; align-items: stretch; justify-content: space-between; padding: 10px 12px;
+  border-radius: 10px; border: 1px solid var(--line); min-width: 0; }
+.efr-tile > div { min-width: 0; }
+.efr-tile b { display: block; }
+.efr-tile.on { border-color: var(--info); background: rgba(88, 166, 255, .07); }
+.efr-tile button { flex: none; align-self: flex-start; }
+.efr-mode h2 .badge { white-space: normal; text-align: right; }

@@ -36,6 +36,7 @@
 #include "core_blescan.h"
 #include "core_events.h"
 #include "core_json.h"
+#include "core_known.h"
 #include "core_localevents.h"
 #include "core_log.h"
 #include "core_mem.h"
@@ -250,6 +251,9 @@ class BleSense : public Module, public blescan::Listener {
       e["module"] = MOD_ID;
       e["type"] = "sensor";
       e["name"] = d.name;
+      char em[18];
+      bleadv::macStr(d.mac, em);
+      e["mac"] = em;   // (PROTOCOL.md 11.11) additive: ZIGMon tells the other gateways it is added here
       e["actions"].to<JsonArray>();
       QMask q = quantities(d);
       if (q & blesense::Q_TEMP) e["unit"] = blesense::quantityUnit(0);
@@ -708,8 +712,10 @@ class BleSense : public Module, public blescan::Listener {
         char mac[18], sum[96];
         bleadv::macStr(l.mac, mac);
         blesense::summary(rd, sum, sizeof sum);
-        p.printf("  %s  %4d dBm  %-12s %-22s %s%s\n", mac, l.rssi, blesense::formatName(l.format), l.model, sum,
-                 byMac(l.mac) >= 0 ? "  (added)" : "");
+        char zk[96];
+        bool z = known::text(l.mac, zk, sizeof zk);   // (PROTOCOL.md 11.11)
+        p.printf("  %s  %4d dBm  %-12s %-22s %s%s%s%s\n", mac, l.rssi, blesense::formatName(l.format), l.model, sum,
+                 byMac(l.mac) >= 0 ? "  (added)" : "", z ? "  - " : "", z ? zk : "");
       }
       if (!n) p.println(learning(now) ? "nothing yet; still listening" : "nothing found (blesense learn first)");
       return true;

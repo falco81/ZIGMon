@@ -11,6 +11,8 @@
 #include "core_board.h"
 #include "core_module.h"
 
+#include <ArduinoJson.h>
+
 #if GW_WITH_EFR32
 namespace gw {
 
@@ -21,6 +23,12 @@ bool efr32radioBleTx();
 bool efr32radioGfsk();
 // The Light remotes' BLE advertisement, sent by the EFR32 (slot 0) for about ms; false when it cannot.
 bool efr32radioAdvertise(const uint8_t* adv, uint8_t n, uint16_t ms);
+// (radio modes, PROTOCOL.md 14.8) GET /zigmon/v1/radio-mode and the web UI's "mode": the modes, what runs, the bridge.
+void efr32radioModeJson(JsonObject o);
+// POST /zigmon/v1/radio-mode {mode, source, confirm}: as the web UI's mode_set. The HTTP status, err.
+int efr32radioModeSet(JsonObjectConst in, JsonObject out, String& err, const char* who);
+// POST /zigmon/v1/radio-mode/reset: the EFR32's RESET pulsed. The HTTP status.
+int efr32radioReset(String& err);
 
 }  // namespace gw
 #endif

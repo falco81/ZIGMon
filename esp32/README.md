@@ -581,6 +581,16 @@ Who is home, by things that broadcast over BLE. Each **tag** is an entity `blepr
   watches, earbuds - is listed dimmed: as a tag it would be gone in 15 minutes, so *Add* warns
   first; *Hide unnamed and rotating* leaves them out. *Add* takes the name shown as the tag's
   name. *Find sensors* shows the same for the sensors it reads.
+- **Already in ZIGMon** (PROTOCOL.md 11.11): ZIGMon tells the gateway what it already has by another
+  route, and *Find sensors* / *Find nearby* (and the sensors' and tags' cards) say so: a Shelly BLU ZB
+  sensor or button that ZIGMon has as a **Zigbee** device (its Zigbee address is its Bluetooth MAC with
+  FF:FE in the middle) - "Already in ZIGMon as Temp-Obyvak (Zigbee) - its Bluetooth is still on":
+  switch Bluetooth off on the device (Shelly app / device settings) to save its battery; a **Shelly
+  Wi-Fi** device (its Bluetooth is its Wi-Fi MAC + 2; + 1 / + 3 say "probably"); a sensor or tag added on
+  **another gateway**; a ZIGMon **gateway** itself (no Add). *Add* becomes *Add anyway* and asks first. In
+  ZIGMon, Settings → Devices → ESP32 gateways → *Heard over Bluetooth* lists such devices, the Devices
+  tab says "also heard over Bluetooth by ...", and an optional notice (off by default) reports Zigbee
+  devices with Bluetooth still on.
 - **Phones:** a phone's own Bluetooth address is random and changes every few minutes, so a phone
   is followed through an **iBeacon app** on it (e.g. "Beacon Simulator" on Android; on iPhones
   the app must stay running in the foreground for most apps, which makes tags the steadier
@@ -1497,6 +1507,9 @@ python3 esp32/tests/webmock.py 8099 ble   # (1.1.0) BLE sensors and presence on 
 python3 test/mockesp.py 20361 --fw110  # (1.1.0) ZIGMon's fake gateway with the module switch and the BLE modules
 python3 test/review5601_esp32_storage.py   # (1.1.1) the System page's Storage card (Playwright, webmock)
 python3 test/review5601_esp32_blenames.py  # (1.1.1) Find nearby / Find sensors: what each device is
+python3 esp32/tests/webmock.py 8099 ble-known   # (11.11) the BLE lists with what ZIGMon already has
+python3 test/review563_ble_known_ui.py     # (11.11) "Already in ZIGMon as ..." on the gateway's page (Playwright, webmock)
+python3 test/review563_ble_known.py        # (11.11) ZIGMon's side: the list it sends, what a gateway heard of it
 ```
 
 (1.1.0) `tests/test_ble.cpp` checks the BLE sensor formats against advertisement byte vectors
@@ -1876,3 +1889,54 @@ self-test* (1 s of receiving on 2440 MHz - valid RSSI samples, minimum and maxim
 TX done). The status card shows the radio set-up (*RAIL up*, the RF path, the state, a step that failed and the last
 RAIL error - by name: the RAIL call and its status decoded, e.g. *RAIL_StartRx invalid parameter (0x21)*), *Received* (packets, CRC failures, filtered, repeats, forwarded, radio events) and the link counters
 with the requests made while the EFR32 was starting apart. The setting *RF path* picks the EFR32's other 2.4 GHz port.
+
+### 17.2 Radio modes: Zigbee coordinator, Zigbee router, Thread RCP
+
+The EFR32 radio page has a **Radio mode** card. Besides ZIGMon radio, the EFR32 can run:
+
+- **Zigbee coordinator (EmberZNet NCP)** for Zigbee2MQTT or ZHA. The gateway bridges the NCP's UART (115200, software
+  flow control) to **TCP port 6638**, as SLZB OS does. In Zigbee2MQTT:
+
+  ```yaml
+  serial:
+    port: tcp://<the gateway's address>:6638
+    adapter: ember
+  ```
+  (ZHA: "EZSP" radio, the same `socket://<address>:6638` path.)
+- **Zigbee router (EmberZNet)**: the stick joins your Zigbee network on its own and extends the mesh; nothing is bridged.
+  A router says nothing over the UART, so the page says *assumed running* unless its console answers.
+- **Thread RCP (OpenThread)** for an OpenThread border router on another host, bridged to **TCP 6639** (460800 baud). On
+  the host: `socat -d pty,raw,echo=0,link=/tmp/ttyEFR32 tcp:<gateway>:6639`, then `otbr-agent -I wpan0 -B eth0
+  'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=460800'` (the card shows these lines with the right address).
+
+In these modes the EFR32's BLE receiver and transmitter, the 2.4 GHz remotes and the spectrum are **off** (they are ZIGMon
+radio's); the ESP32's own BLE scan takes over for BLE sensors and presence.
+
+**The bridge is closed by default.** Nobody connects until you put the client's address into *Bridge: allowed clients*
+(module settings, or ZIGMon's Configure; addresses or networks, `192.168.1.20, 10.0.0.0/24`). *Bridge: only over
+Ethernet* refuses connections that come in over Wi-Fi. One client at a time: a reconnecting Zigbee2MQTT takes over from
+its old connection at once. The card shows the client, the bytes passed both ways, anything dropped, refusals and
+XON/XOFF; **Reset radio** pulses the EFR32's RESET line (GPIO 21) with the client staying connected.
+
+**Switching** (*Switch…* on a mode, type REPLACE) installs the mode's image over the Gecko bootloader. The coordinator
+must then answer as an NCP (ASH), the RCP as an RCP (Spinel), within 6 s, or ZIGMon radio is put back. Switching away
+from the coordinator **stops your Zigbee network** (its keys are in the NCP's flash: back up Zigbee2MQTT's coordinator
+first, and use the same image family when going back). The images:
+
+- **ZIGMon radio**: built in.
+- **EmberZNet NCP / router, OpenThread RCP**: Silicon Labs stacks, **not built by ZIGMon** and never stored in this
+  repository. A release may pin one per mode in the signed `firmware.json` (URL, size, SHA-256; efr32/README.md, "Radio
+  modes"); with *Updates from GitHub* on, the gateway fetches it and installs it only if it is exactly that file. Without
+  a pin (as now: none could be pinned yet, see efr32/README.md), **upload the .gbl yourself**: SMLIGHT's coordinator
+  firmware for the SLZB-06Mg26 (smlight.tech, its firmware list) or a community build of darkxst/silabs-firmware-builder
+  for `slzb06Mg26` (Zigbee NCP: 115200 with software flow control; router: 115200; OpenThread RCP: 460800). Its kind is
+  checked (a Zigbee application for the Zigbee modes, a Thread one for the RCP).
+- *Already installed* only tells the gateway the mode (nothing written), e.g. after flashing with SMLIGHT's tools.
+
+CLI: `efr32radio mode`, `efr32radio mode zigmon REPLACE`, `efr32radio mode zigbee_ncp REPLACE` (the pinned image),
+`efr32radio reset`. PROTOCOL.md 14.8 has the details and ZIGMon's API.
+
+**What needs the board:** the NCP/RCP/router images on this stick (unsigned community builds install on SMLIGHT sticks;
+the 39 MHz crystal and PA05/PA06 as in their manifests), Zigbee2MQTT over the bridge under load (the native tests push
+300 KB through the pump with a stalling client and lose nothing; the real UART and lwIP are not tested here), and the
+router's console prompt.

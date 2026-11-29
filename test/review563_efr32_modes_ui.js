@@ -1,0 +1,74 @@
+// The page half of test/review563_efr32_modes.py: Settings → Devices → ESP32 gateways, a gateway whose EFR32 is the Zigbee
+// coordinator - its Radio mode block (the bridge's address and copy, the Zigbee2MQTT settings, the client), the switch
+// dialog (the warning, REPLACE asked for) and Configure → EFR32 radio - at a desktop's width and a phone's, with
+// screenshots into cfg.shots. Prints {bad, said, checked}.
+const { chromium } = require('playwright');
+const fs = require('fs');
+const cfg = JSON.parse(process.env.H_CFG);
+const out = {bad: [], said: [], checked: 0};
+const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); return cond; };
+fs.mkdirSync(cfg.shots, {recursive: true});
+(async () => {
+  const b = await chromium.launch();
+  for (const vw of [[1440, 1200, 'desktop'], [390, 1400, 'phone']]) {
+    const ctx = await b.newContext({viewport: {width: vw[0], height: vw[1]}, colorScheme: 'dark', deviceScaleFactor: vw[2] === 'phone' ? 2 : 1});
+    const p = await ctx.newPage();
+    const errors = [];
+    p.on('pageerror', (e) => errors.push(String(e).slice(0, 300)));
+    p.setDefaultTimeout(30000);
+    const W = vw[2] + ': ';
+    try {
+      await p.goto(cfg.base + '/');
+      await p.evaluate(async () => fetch('?api=login', {method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: 'owner', password: 'owner pass 12'})}));
+      await p.goto(cfg.base + '/');
+      await p.waitForFunction(() => window.STATE && STATE.status, null, {timeout: 20000});
+      await p.evaluate(() => { showTab('control'); showControlSection('dev-devices'); });
+      await p.waitForSelector('.esp-gw .esp-rmode', {timeout: 20000});
+      await p.evaluate(() => Array.from(document.querySelectorAll('body *')).forEach((x) => {
+        const c = getComputedStyle(x).position;
+        if ((c === 'sticky' || c === 'fixed') && !x.closest('#zmodal') && x.id !== 'toast') x.style.position = 'static';
+      }));
+      const blk = await p.$('.esp-gw .esp-rmode');
+      await blk.scrollIntoViewIfNeeded();
+      await blk.screenshot({path: cfg.shots + '/zigmon-radio-mode-' + vw[2] + '.png'});
+      const t = await p.evaluate(() => {
+        const e = document.querySelector('.esp-gw .esp-rmode');
+        return {text: e.innerText, wide: e.scrollWidth > e.clientWidth + 1 || document.documentElement.scrollWidth > window.innerWidth + 1,
+                code: (e.querySelector('.esp-rmode-addr code') || {}).textContent, pre: (e.querySelector('pre') || {}).textContent};
+      });
+      ok(t.code === 'tcp://127.0.0.1:6638', W + 'the address: ' + t.code);
+      ok((t.pre || '').includes('adapter: ember'), W + 'the Zigbee2MQTT settings: ' + t.pre);
+      ok(t.text.includes('192.0.2.10 since') && t.text.includes('Zigbee coordinator'), W + 'the client and the mode');
+      ok(!t.wide, W + 'the block is wider than the page');
+      // the switch dialog: its warning, REPLACE asked for (nothing sent without it)
+      await p.evaluate(() => Array.from(document.querySelectorAll('.esp-rmode .btn')).find((x) => x.textContent.includes('Switch mode')).click());
+      await p.waitForSelector('#zmodal:not([hidden]) select', {timeout: 5000});
+      await p.waitForTimeout(200);
+      const m = await p.$('#zmodal .box');
+      await m.screenshot({path: cfg.shots + '/zigmon-radio-mode-switch-' + vw[2] + '.png'});
+      const mt = await p.evaluate(() => document.querySelector('#zmodal').innerText);
+      ok(mt.includes('stops the Zigbee network') || mt.includes('This stops'), W + 'the warning in the dialog');
+      ok(/type replace to confirm/i.test(mt), W + 'REPLACE asked for');
+      await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal-foot .btn')).find((x) => x.textContent.includes('Switch')).click());
+      await p.waitForTimeout(400);
+      ok(await p.evaluate(() => !document.querySelector('#zmodal').hidden), W + 'the dialog closed without REPLACE');
+      await p.evaluate(() => closeZModal());
+      // Configure → EFR32 radio: the radio mode block first
+      await p.evaluate(() => Array.from(document.querySelectorAll('.esp-gw .esp-cfg-btn')).find((x) => !x.disabled).click());
+      await p.waitForSelector('#zmodal .espcfg-tab', {timeout: 15000});
+      await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espcfg-tab')).find((x) => x.dataset.tab === 'efr32radio').click());
+      await p.waitForSelector('#zmodal .esp-rmode.in-cfg', {timeout: 5000});
+      const cm = await p.$('#zmodal .box');
+      await cm.screenshot({path: cfg.shots + '/zigmon-configure-efr32-' + vw[2] + '.png'});
+      ok(await p.evaluate(() => !!Array.from(document.querySelectorAll('#zmodal .espcfg-f')).find((x) => x.dataset.key === 'bridge_allow')),
+         W + 'the bridge\'s allowed clients in Configure');
+    } catch (e) {
+      ok(false, W + String(e).slice(0, 300));
+    }
+    ok(!errors.length, W + 'page errors: ' + errors.join(' | '));
+    await ctx.close();
+  }
+  await b.close();
+  console.log(JSON.stringify(out));
+})();

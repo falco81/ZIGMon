@@ -9,7 +9,7 @@
 #     (Ethernet) tests/test_board.cpp: the board profiles, the W5500's pins, the network priority,
 #     the marker's board field and the board-aware pick from firmware.json - for each board profile.
 #     (1.1.1) tests/test_storage.cpp: the flash partitions (core_partlogic); tests/test_bleident.cpp:
-#     what a BLE device is (ble_ident).
+#     what a BLE device is (ble_ident); tests/test_known.cpp: what ZIGMon already has (ble_known, PROTOCOL.md 11.11).
 #     (1.3) tests/test_generic.cpp: the I2C sensor drivers, 1-Wire, GPIO, the Wi-Fi networks, the backup,
 #     local rules and safe mode.
 #     (EFR32) tests/test_efr32.cpp: the EFR32 second radio - the ESP32's protocol code against the EFR32
@@ -189,12 +189,23 @@ PY
 EFR_GH_DIR="$out/radio_gh" "$out/efr32"
 make -s -C "$here/../../efr32" test B="$out/efr32fw" HOSTCC="${CC:-gcc}"
 python3 "$here/../../test/mockefr32.py" --selftest "$out/efr32"
+# (radio modes, PROTOCOL.md 14.8) the modes, the detection of a coordinator / RCP / router, the TCP bridge's pump
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DESP_TESTS_DIR="\"$here\"" \
+  "$here/test_efr32modes.cpp" "$sketch/efr_modes.cpp" "$sketch/efr_bridge.cpp" "$sketch/efr_boot.cpp" "$sketch/efr_update.cpp" \
+  "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" "$sketch/core_ed25519.cpp" "$sketch/core_board.cpp" "$sketch/core_util.cpp" \
+  "$sketch/led_logic.cpp" -o "$out/efr32modes"
+"$out/efr32modes"
+python3 "$here/../../test/mockefr32.py" --modes-selftest "$out/efr32modes"
 # (1.1.1) what a BLE device is: names, makers, iBeacon/Eddystone/Apple/Microsoft/Google/... kinds
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_bleident.cpp" "$sketch/ble_ident.cpp" "$sketch/ble_adv.cpp" "$sketch/blesense_parse.cpp" "$sketch/blepresence_logic.cpp" \
   "$sketch/core_aesccm.cpp" -o "$out/bleident"
 "$out/bleident"
+# (PROTOCOL.md 11.11) what ZIGMon already has: EUI-64 <-> MAC-48, Wi-Fi + 2 = Bluetooth, the list, its cap, the lookup
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_known.cpp" "$sketch/ble_known.cpp" -o "$out/known"
+"$out/known"
 
 echo
 echo "== syntax check of the whole sketch against tests/stubs"

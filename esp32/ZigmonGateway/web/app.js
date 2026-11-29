@@ -169,6 +169,7 @@
 
   // Icons: constant SVG paths (never user data).
   const P = {
+    copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
     home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
     wifi: 'M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0M12 19h.01',
     link: 'M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1',
@@ -2238,6 +2239,7 @@
         h('div.spacer'), avail ? badge('Live', 'ok') : stale ? badge('Unavailable', 'crit') : badge('Waiting', 'plain')),
       reading,
       chips.childNodes.length ? chips : null,
+      zkInfo(it.zigmon, 'blesense', true) ? zkBlock(it.zigmon, zkInfo(it.zigmon, 'blesense', true)) : null,   // (PROTOCOL.md 11.11)
       h('div.ent-meta', heard ? h('span', bars(it.rssi), dbm(it.rssi)) : null, h('span', icon('clock'), ageText(it.age)),
         stale ? h('span', 'no packet for 15 min') : null, it.key_set ? h('span', { title: 'Its packets are decrypted with the key set' }, icon('key'), 'key ' + (it.key || '')) : null,
         it.key_failed ? h('span.crit', 'the key does not fit') : null, (it.entities || []).length ? h('span', (it.entities.length) + ' more entit' + (it.entities.length === 1 ? 'y' : 'ies')) : null),
@@ -2259,19 +2261,23 @@
     learnSheet(ctx, 'Find sensors', 'Listening for 30 s. Readable devices appear with their signal and what they report; Add takes one in with the name shown (rename it later).',
       (x, redraw) => {
         // (1.3.0) an encrypted BTHome / Xiaomi device: added with its key
-        const right = x.known ? badge('added: ' + x.known_as, 'ok') : !x.readable && !x.needs_key ? badge('encrypted', 'warn')
+        const zi = zkInfo(x.zigmon, 'blesense');   // (PROTOCOL.md 11.11) ZIGMon has it by another route
+        const right = x.known ? badge('added: ' + x.known_as, 'ok') : zi && zi.add === 'none' ? badge('gateway', 'info')
+          : zi && (x.readable || x.needs_key) ? zkAdd(zi, x.ble_name || x.label, () => sensorSheet(ctx, null, { name: x.name, mac: x.mac, format: x.format }))
+          : !x.readable && !x.needs_key ? badge('encrypted', 'warn')
           : !x.readable ? h('button.small', { type: 'button', onclick: () => sensorSheet(ctx, null, { name: x.name, mac: x.mac, format: x.format }) }, icon('key'), 'Add with key')
           : h('button.small.primary', { type: 'button', onclick: (e) => withBusy(e.currentTarget, async () => {
             await api('/m/' + ctx.id + '/items', { name: x.name, mac: x.mac, format: x.format });
             toast(x.name + ' added', 'ok');
             redraw();
           }) }, icon('plus'), 'Add');
-        return h('div.item.bt-row' + (x.readable ? '' : '.dimmed'), btIcon(x.category || 'sensor'),
+        return h('div.item.bt-row' + (x.readable ? '' : '.dimmed') + (zi && !x.known ? '.zk-row' : ''), btIcon(x.category || 'sensor'),
           h('div.bt-main', h('div.t', x.ble_name || x.label, h('span.dim.small', '  ' + (x.ble_name && x.label !== x.ble_name ? x.label + ' · ' : '') + (x.format_label || ''))),
             h('div.s', h('span.mono', x.mac), ' · ', x.rssi + ' dBm'),
             btChips(x, [x.what, x.format_label, x.model, x.label]),
             h('div.s.vals', x.readable ? x.detail : x.needs_key ? 'Encrypted: add it with its key (BTHome: the Shelly app shows it; Xiaomi: the bindkey).'
-              : 'Stock firmware encrypts its packets: flash ATC/PVVX (see the README) or use another sensor.')),
+              : 'Stock firmware encrypts its packets: flash ATC/PVVX (see the README) or use another sensor.'),
+            zi && !x.known ? zkBlock(x.zigmon, zi) : null),
           h('div.bt-side', bars(x.rssi), right));
       }, 'Nothing readable heard. Sensors send every few seconds to a minute: move closer, or wake a SwitchBot/Govee with its button.');
   }
@@ -2315,6 +2321,7 @@
         h('div', { style: 'min-width:0' }, h('div.ent-name', it.name), h('div.ent-sub', who)),
         h('div.spacer'), here ? badge('Here', 'ok') : badge('Away', 'plain')),
       signalMeter(it.rssi, it.threshold),
+      zkInfo(it.zigmon, 'blepresence', true) ? zkBlock(it.zigmon, zkInfo(it.zigmon, 'blepresence', true)) : null,   // (PROTOCOL.md 11.11)
       h('div.ent-meta', h('span', icon('clock'), it.age !== undefined ? 'seen ' + ageText(it.age) : a.last_seen ? 'seen ' + ago(a.last_seen) : 'not seen since start'),
         h('span', 'away after ' + span(it.away))),
       h('div.ent-foot',
@@ -2369,6 +2376,43 @@
     if (a && x.kind !== 'ibeacon') chip(a[0], x.addr === 'rpa' || x.addr === 'nrpa' ? 'warn' : x.addr === 'public' ? 'ok' : '', a[1]);
     return chips.length ? h('div.chips', chips) : null;
   }
+  // (PROTOCOL.md 11.11) A device ZIGMon already has by another route (x.zigmon, from the list ZIGMon sends the
+  // gateway): a Shelly BLU ZB sensor that is a Zigbee device with its Bluetooth still on, a Shelly Wi-Fi device,
+  // one added on another gateway, a ZIGMon gateway. "likely" matches say "probably".
+  const ZK_VIA = { zigbee: 'Zigbee', shelly: 'Shelly Wi-Fi', ble: 'Bluetooth', gateway: 'gateway' };
+  // card: an item added here (the sensors / tags lists) rather than a row of a scan
+  function zkInfo(z, mod, card) {
+    if (!z || !z.name) return null;
+    const likely = z.match === 'likely', gw = z.gw || 'another gateway';
+    const pre = likely ? 'Probably ' : card ? 'Also ' : 'Already ';
+    if (z.via === 'gateway') {
+      return { chip: likely ? 'probably a ZIGMon gateway' : 'ZIGMon gateway', cls: 'info', add: 'none',
+        line: (likely ? 'Probably the gateway ' : 'This is the gateway ') + z.name, hint: 'One of ZIGMon\'s own gateways: nothing to add.' };
+    }
+    if (z.via === 'ble') {
+      const tag = mod === 'blepresence';
+      return { chip: 'on ' + gw, cls: 'info', add: tag ? 'too' : 'anyway',
+        line: pre + 'added on ' + gw + ' as ' + z.name,
+        hint: tag ? (card ? 'ZIGMon can follow it from room to room (switched on in ZIGMon\'s Settings).' : 'Add it here too and ZIGMon follows it from room to room.')
+          : card ? 'ZIGMon gets its readings twice: delete it here or there.' : 'It reports to ZIGMon through that gateway already: here it would be a second copy of the same sensor.' };
+    }
+    return { chip: likely ? 'probably in ZIGMon' : 'in ZIGMon', cls: 'warn', add: 'anyway',
+      line: pre + 'in ZIGMon as ' + z.name + ' (' + (ZK_VIA[z.via] || z.via) + ') \u2014 its Bluetooth is ' + (likely ? 'probably ' : '') + 'still on',
+      hint: z.via === 'zigbee' ? 'Switch Bluetooth off on the device (Shelly app / device settings) to save its battery and clear the air.'
+        : 'Switch its Bluetooth off (Shelly app, or its own page: Settings \u2192 Bluetooth) unless it works as a Bluetooth gateway for you.' };
+  }
+  function zkBlock(z, info) {
+    return h('div.zk.' + info.cls, h('div.zk-t', h('span.chip.' + info.cls, info.chip), h('span', info.line)),
+      h('div.zk-h', info.hint + (z.model ? ' (' + z.model + ')' : '')));
+  }
+  // The Add of a row ZIGMon already has: "Add anyway" asks first, "Add here too" (a tag on another gateway) does not.
+  function zkAdd(info, title, go) {
+    if (info.add === 'too') return h('button.small.primary', { type: 'button', onclick: go }, icon('plus'), 'Add here too');
+    return h('button.small', { type: 'button', onclick: async () => {
+      if (!await confirmSheet(title, info.line + '. ' + info.hint + ' Add it here anyway?', 'Add anyway')) return;
+      go();
+    } }, icon('plus'), 'Add anyway');
+  }
   // a name worth offering as the tag's name: the device's own, else what it was recognised as
   function btDefaultName(x) {
     if (x.ble_name) return x.ble_name;
@@ -2380,7 +2424,9 @@
       (x) => {
         const rot = x.kind !== 'ibeacon' && (x.rotating || x.addr === 'nrpa');
         const pre = x.kind === 'mac' ? { kind: 'mac', mac: x.mac, name: btDefaultName(x) } : { kind: 'ibeacon', uuid: x.uuid, major: x.major, minor: x.minor, name: btDefaultName(x) };
-        const right = x.known ? badge('added: ' + x.known_as, 'ok') : h('button.small' + (rot ? '' : '.primary'), { type: 'button', onclick: async () => {
+        const zi = x.kind === 'ibeacon' ? null : zkInfo(x.zigmon, 'blepresence');   // (PROTOCOL.md 11.11)
+        const right = x.known ? badge('added: ' + x.known_as, 'ok') : zi && zi.add === 'none' ? badge('gateway', 'info')
+          : zi ? zkAdd(zi, x.title || x.mac, () => tagSheet(ctx, null, pre)) : h('button.small' + (rot ? '' : '.primary'), { type: 'button', onclick: async () => {
           if (rot && !await confirmSheet('Its address rotates', 'This device changes its address about every 15 minutes, so as a tag it would soon be "away" for good. '
             + 'For a phone, run an iBeacon app on it (or use a key-finder tag) and add that instead. Add it anyway?', 'Add anyway')) return;
           tagSheet(ctx, null, pre);
@@ -2389,14 +2435,16 @@
         const seen = x.rssi + ' dBm · ' + x.packets + ' packet' + (x.packets === 1 ? '' : 's');
         const sub = x.kind === 'ibeacon' ? [h('div.s', h('span.mono', x.uuid)), h('div.s', 'major ' + x.major + ' · minor ' + x.minor + ' · ' + seen)]
           : h('div.s', h('span.mono', x.mac), ' · ' + seen);
-        return h('div.item.bt-row' + (rot ? '.rot' : '') + (x.title || x.kind === 'ibeacon' ? '' : '.anon'), btIcon(x.kind === 'ibeacon' ? 'beacon' : x.category),
+        return h('div.item.bt-row' + (rot ? '.rot' : '') + (x.title || x.kind === 'ibeacon' || zi ? '' : '.anon') + (zi && !x.known ? '.zk-row' : ''),
+          btIcon(x.kind === 'ibeacon' ? 'beacon' : x.category),
           h('div.bt-main', h('div.t', title), sub,
             // an iBeacon's Apple company id says nothing of the phone or beacon sending it
             btChips(x.kind === 'ibeacon' ? Object.assign({}, x, { maker: '' }) : x, [title, x.kind === 'ibeacon' ? 'iBeacon' : '']),
-            x.info && x.kind !== 'ibeacon' ? h('div.s.vals', x.info) : null),
+            x.info && x.kind !== 'ibeacon' ? h('div.s.vals', x.info) : null,
+            zi && !x.known ? zkBlock(x.zigmon, zi) : null),
           h('div.bt-side', bars(x.rssi), right));
       }, 'Nothing heard. A phone needs an iBeacon app that is advertising; many tags only send while they move.',
-      { filter: ['Hide unnamed and rotating', (x) => x.known || x.kind === 'ibeacon' || (!x.rotating && x.addr !== 'nrpa' && !!(x.ble_name || x.what))] });
+      { filter: ['Hide unnamed and rotating', (x) => x.known || !!x.zigmon || x.kind === 'ibeacon' || (!x.rotating && x.addr !== 'nrpa' && !!(x.ble_name || x.what))] });
   }
 
   // (1.1.0) A module's on/off switch (PROTOCOL.md 11.1): live, or by a restart the answer announces.
@@ -3774,6 +3822,7 @@
   const EFR_STATE = {
     off: ['plain', 'Off'], starting: ['info', 'Starting'], ready: ['ok', 'ZIGMon radio'], foreign: ['warn', 'Another firmware'],
     bootloader: ['warn', 'Bootloader only'], flashing: ['info', 'Installing'], no_answer: ['crit', 'No answer'],
+    bridge: ['ok', 'Bridged'], router: ['ok', 'Router'],
   };
   const EFR_KIND = { zigmon: 'ZIGMon radio', zigbee: 'Zigbee (EmberZNet)', thread: 'Thread / OpenThread', bluetooth: 'Bluetooth', other: 'an application' };
   function efrPage(page, ctx) {
@@ -3785,10 +3834,12 @@
     efrRefresh(ctx, true);
   }
   async function efrRefresh(ctx, force) {
-    const [st, fw] = await Promise.all([api('/m/efr32radio/x/status').catch(() => null), api('/m/efr32radio/x/fw').catch(() => null)]);
+    const [st, fw, md] = await Promise.all([api('/m/efr32radio/x/status').catch(() => null), api('/m/efr32radio/x/fw').catch(() => null),
+      api('/m/efr32radio/x/mode').catch(() => null)]);
     if (!st || ctx.token !== S.pageToken) return;
     ctx.efr.st = st;
     if (fw) ctx.efr.fw = fw;
+    if (md) ctx.efr.md = md;
     const on = !!(ctx.d.settings || {}).spectrum;
     if (on && st.state === 'ready') ctx.efr.sp = await api('/m/efr32radio/x/spectrum').catch(() => ctx.efr.sp);
     if (ctx.token !== S.pageToken) return;
@@ -3811,8 +3862,9 @@
     if (!ctx.efrUi) {
       const ui = ctx.efrUi = {};
       clear(ctx.efrTop);
-      add(ctx.efrTop, [h('div.grid.g2.efr-top', efrStatusCard(ctx, ui), efrDiagCard(ctx, ui)), efrFwCard(ctx, ui)]);
+      add(ctx.efrTop, [efrModeCard(ctx, ui), h('div.grid.g2.efr-top', efrStatusCard(ctx, ui), efrDiagCard(ctx, ui)), efrFwCard(ctx, ui)]);
     }
+    efrPatchMode(ctx, ctx.efr.md);
     efrPatchStatus(ctx, st);
     efrPatchDiag(ctx, st);
     efrPatchFw(ctx, st, ctx.efr.fw);
@@ -3852,6 +3904,193 @@
     ui.kv.set('link', have ? (c.requests || 0) + ' requests, ' + (c.timeouts || 0) + ' unanswered' + (c.lost ? ', ' + c.lost + ' events lost' : '') +
       (c.boot_requests ? ' · at the start ' + c.boot_requests + ' (' + (c.boot_timeouts || 0) + ' while it booted)' : '') + (i.bad_frames ? ', ' + i.bad_frames + ' bad frames' : '') : '');
     ui.check.disabled = ui.blb.disabled = st.state === 'flashing';
+  }
+  // ---- (radio modes, PROTOCOL.md 14.8) ZIGMon radio, a Zigbee coordinator / router, a Thread RCP; the TCP bridge -----
+  const MODE_IMG = { builtin: 'built in', pinned: 'pinned image (GitHub, SHA-256 checked)', upload: 'upload its .gbl' };
+  const MODE_SHORT = { zigmon: 'ZIGMon radio', zigbee_ncp: 'Coordinator', zigbee_router: 'Router', thread_rcp: 'Thread RCP' };
+  function copyText(t, what) {
+    const ok = () => toast(what + ' copied', 'ok');
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok, () => toast('Select it and copy it by hand', 'warn'));
+    else toast('Select it and copy it by hand', 'warn');
+  }
+  function efrBridgeUrl(md) {
+    const b = (md && md.bridge) || {};
+    const port = b.port || ((md.modes || []).find((m) => m.id === md.mode) || {}).port || 6638;
+    return 'tcp://' + location.hostname + ':' + port;
+  }
+  function efrModeCard(ctx, ui) {
+    ui.mBadge = h('span.badge.plain');
+    ui.mState = h('div.efr-note');
+    ui.mOff = h('div', { hidden: true });
+    add(ui.mOff, banner('info', 'info', h('b', 'BLE, the 2.4 GHz remotes and the spectrum are off in this mode. '),
+      'They are ZIGMon radio\'s; the ESP32\'s own BLE scan takes over for BLE sensors and presence.'));
+    // the bridge: the address, the client, the counters, Zigbee2MQTT's settings
+    ui.bAddr = h('code.efr-addr');
+    ui.bCopy = h('button', { onclick: () => copyText(ui.bAddr.textContent, 'The address') }, icon('copy'), 'Copy');
+    ui.bKv = liveKv([['client', 'Client'], ['allow', 'Allowed'], ['moved', 'Passed'], ['loss', 'Not passed'], ['conn', 'Connections'], ['flow', 'Flow control']]);
+    ui.bNobody = h('div', { hidden: true });
+    add(ui.bNobody, banner('warn', 'alert', h('b', 'Nobody is let in yet. '),
+      'Put your Zigbee2MQTT / ZHA (or border router) host\'s IP address into "Bridge: allowed clients" below (the module\'s settings) - the bridge refuses every connection until then.'));
+    ui.bSnip = h('pre.efr-snip');
+    ui.bSnipCopy = h('button', { onclick: () => copyText(ui.bSnip.textContent, 'The settings') }, icon('copy'), 'Copy');
+    ui.bSnipT = h('div.sub-h');
+    ui.bReset = h('button', { onclick: (e) => efrModePost(ctx, 'bridge_reset', {}, e.currentTarget, 'Resetting the radio') }, icon('power'), 'Reset radio');
+    ui.bridge = h('div', { hidden: true }, h('div.sub-h', 'TCP serial bridge'), h('div.efr-addr-row', ui.bAddr, ui.bCopy), ui.bNobody, ui.bKv.el,
+      ui.bSnipT, h('div.efr-snip-row', ui.bSnip, ui.bSnipCopy));
+    ui.mLast = h('div');
+    ui.mProg = h('div.fw-sending', { hidden: true });
+    ui.mProgT = h('span');
+    ui.mProgB = h('b');
+    ui.mProgI = h('i', { style: 'width:2%' });
+    add(ui.mProg, [h('div.mem-row', ui.mProgT, ui.mProgB), h('div.fw-bar', ui.mProgI)]);
+    ui.tiles = h('div.efr-modes');
+    ui.tileEls = {};
+    ui.mCheck = h('button', { onclick: (e) => efrModePost(ctx, 'mode_check', {}, e.currentTarget, 'Looking at the signed release') }, icon('refresh'), 'Check pinned images');
+    return h('div.card.efr-mode', h('h2', icon('radio'), 'Radio mode', h('span.right', ui.mBadge)), ui.mState, ui.mOff, ui.mProg, ui.mLast, ui.bridge,
+      h('div.sub-h', 'Switch'), ui.tiles,
+      foot(h('div.help', 'A switch installs the mode\'s image over the Gecko bootloader (never written). A coordinator or RCP that does not answer as one afterwards is replaced by ZIGMon radio again.'),
+        h('div.row', ui.mCheck, ui.bReset)));
+  }
+  function efrPatchMode(ctx, md) {
+    const ui = ctx.efrUi;
+    if (!ui || !ui.mBadge) return;
+    if (!md) { setText(ui.mState, 'Not available on this gateway firmware.'); return; }
+    const cur = (md.modes || []).find((m) => m.id === md.mode) || {};
+    const ms = md.mode_state;
+    const short = MODE_SHORT[md.mode] || md.mode;
+    const [k, w] = md.switch ? ['info', 'Switching'] : ms === 'running' ? ['ok', short] : ms === 'assumed' ? ['ok', short + ' (assumed)']
+      : ms === 'off' ? ['plain', 'Module off'] : ms === 'starting' ? ['info', 'Starting'] : ['warn', short + ': not running'];
+    ui.mBadge.className = 'badge ' + k;
+    setText(ui.mBadge, w);
+    const stateWords = { running: 'runs', assumed: 'is assumed to run (a router says nothing over the UART)', needs_image: 'is chosen, but ' + (md.firmware_label || 'another firmware') + ' runs: switch to install its image',
+      bootloader: 'is chosen; only the bootloader runs', no_answer: 'is chosen; the EFR32 does not answer', starting: 'is starting', off: 'is chosen; the EFR32 radio module is off' };
+    setText(ui.mState, (md.label || '') + ' ' + (stateWords[ms] || ms || '') + (md.detail ? ' · ' + md.detail : ''));
+    showEl(ui.mOff, md.zigmon_features === false);
+    // a switch going on
+    const sw = md.switch;
+    showEl(ui.mProg, !!sw);
+    if (sw) {
+      setText(ui.mProgT, 'Switching to ' + ((md.modes || []).find((m) => m.id === sw.to) || {}).label + ' · ' + (sw.phase || 'writing'));
+      setText(ui.mProgB, sw.progress + ' %');
+      ui.mProgI.style.width = Math.max(2, sw.progress) + '%';
+    }
+    const gh = md.github || {};
+    const lastSig = JSON.stringify([md.last, gh.error, gh.state, sw ? 1 : 0]);
+    if (ui.mLastSig !== lastSig) {
+      ui.mLastSig = lastSig;
+      clear(ui.mLast);
+      if (gh.state && gh.state !== 'idle') add(ui.mLast, banner('info', 'download', h('b', 'GitHub: '), gh.state + (gh.progress ? ' ' + Math.round(gh.progress.received * 100 / (gh.progress.size || 1)) + ' %' : '')));
+      else if (gh.error) add(ui.mLast, banner('crit', 'alert', h('b', 'Pinned image: '), gh.error, gh.error_at ? h('span.dim', ' · ' + ago(gh.error_at)) : null));
+    }
+    // the bridge
+    const b = md.bridge || {};
+    showEl(ui.bridge, !!cur.bridge);
+    showEl(ui.bReset, !!cur.bridge);
+    ui.bReset.disabled = !md.module_on || !!sw;
+    if (cur.bridge) {
+      const url = efrBridgeUrl(md);
+      setText(ui.bAddr, url);
+      const st = b.stats || {};
+      showEl(ui.bNobody, !b.allow_count);
+      ui.bKv.set('client', !b.running ? 'the bridge does not run (the mode\'s firmware does not answer)' : b.client ? b.client.ip + ' since ' + (b.client.since ? fmtDT(b.client.since) : '?') : 'none connected' + (b.listening ? ' · listening' : ''));
+      ui.bKv.set('allow', b.allow_count ? b.allow + (b.eth_only ? ' · over Ethernet only' : '') : 'nobody (set the allowed clients below)');
+      ui.bKv.set('moved', bytes(st.to_client || 0) + ' to the client · ' + bytes(st.to_radio || 0) + ' to the radio');
+      ui.bKv.set('loss', (st.overflow ? st.overflow + ' bytes dropped (the client did not read)' : 'nothing dropped') + (st.flushed ? ' · ' + st.flushed + ' left for a client before' : '') + ' · buffer peak ' + bytes((b.ring || {}).peak || 0));
+      ui.bKv.set('conn', (st.accepted || 0) + ' accepted, ' + (st.handovers || 0) + ' taken over, ' + (st.refused || 0) + ' refused' + (b.last_refused ? ' (last: ' + b.last_refused.ip + ', ' + b.last_refused.why.replace('refused: ', '') + ')' : '') + (md.radio_resets ? ' · ' + md.radio_resets + ' radio resets' : ''));
+      ui.bKv.set('flow', cur.flow === 'software' ? 'XON/XOFF from the NCP (' + (st.xoffs || 0) + ' XOFF' + (st.xoff_timeouts ? ', ' + st.xoff_timeouts + ' timed out' : '') + ') · ' + cur.baud + ' baud' : 'none · ' + (cur.baud || '') + ' baud');
+      if (md.mode === 'thread_rcp') {
+        setText(ui.bSnipT, 'An OpenThread border router on a host (a pseudo-terminal for otbr-agent)');
+        setText(ui.bSnip, 'socat -d pty,raw,echo=0,link=/tmp/ttyEFR32 ' + url.replace('tcp://', 'tcp:') + '\notbr-agent -I wpan0 -B eth0 \'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=' + (cur.baud || 460800) + '\'');
+      } else {
+        setText(ui.bSnipT, 'Zigbee2MQTT (configuration.yaml)');
+        setText(ui.bSnip, 'serial:\n  port: ' + url + '\n  adapter: ember');
+      }
+    }
+    // the tiles: one per mode, the current one marked, its image's source
+    for (const m of md.modes || []) {
+      let t = ui.tileEls[m.id];
+      if (!t) {
+        t = ui.tileEls[m.id] = { b: h('b', m.label), s: h('div.dim.small'), btn: h('button', { onclick: () => efrModeSheet(ctx, m.id) }, 'Switch…') };
+        t.el = h('div.efr-tile', h('div', t.b, t.s), t.btn);
+        add(ui.tiles, t.el);
+      }
+      const here = m.id === md.mode;
+      t.el.classList.toggle('on', here);
+      setText(t.s, (here ? 'Chosen · ' : '') + (m.bridge ? 'TCP ' + m.port + ' · ' : '') + (MODE_IMG[m.image] || m.image) + (m.third_party ? ' · not ours' : ''));
+      setText(t.btn, here ? 'Install again…' : 'Switch…');
+      t.btn.disabled = !md.module_on || !!sw;
+    }
+  }
+  async function efrModePost(ctx, call, body, btn, what) {
+    ctx.efr.busy = true;
+    try {
+      await withBusy(btn, async () => { ctx.efr.md = await api('/m/efr32radio/x/' + call, body); toast(what, 'ok'); });
+    } catch (e) { /* withBusy showed it */ }
+    ctx.efr.busy = false;
+    setTimeout(() => efrRefresh(ctx, true), 400);
+  }
+  // the switch: where the image comes from, the warning when a coordinator stops, the typed confirm
+  function efrModeSheet(ctx, id) {
+    const md = ctx.efr.md || {}, m = (md.modes || []).find((x) => x.id === id) || {};
+    openSheet((p, close) => {
+      const srcs = id === 'zigmon' ? [['builtin', 'Built in']] : m.image === 'pinned' ? [['github', 'From GitHub (pinned)'], ['upload', 'Upload a .gbl']] : [['upload', 'Upload a .gbl']];
+      srcs.push(['none', 'Already installed']);
+      let src = srcs[0][0], buf = null;
+      const conf = textIn('', { autocomplete: 'off', placeholder: md.confirm_word || 'REPLACE', 'aria-label': 'Type REPLACE' });
+      const inp = h('input', { type: 'file', accept: '.gbl', hidden: true });
+      const fileInfo = h('div.fw-detail');
+      const zone = h('label.fw-drop', icon('upload'), h('div.t', 'Choose the .gbl'), h('div.s', m.product + ' for the EFR32MG26 of the SLZB-06Mg26' + (m.baud ? ' (' + m.baud + ' baud' + (m.flow ? ', software flow control' : '') + ')' : '')), inp);
+      const upBox = h('div', zone, fileInfo);
+      const help = h('div.help');
+      const showSrc = () => {
+        showEl(upBox, src === 'upload');
+        setText(help, src === 'github' ? 'The gateway fetches the image pinned in the signed release (Updates from GitHub must be on), checks its size and SHA-256, then installs it.'
+          : src === 'none' ? 'Nothing is written: the gateway only looks for ' + m.product + ' (for an image installed with other tools).'
+          : src === 'builtin' ? 'ZIGMon radio, built into this gateway firmware.' : 'Its kind is checked (a Zigbee image for the Zigbee modes, a Thread image for the RCP).');
+      };
+      const seg = segmented(srcs, src, (v) => { src = v; showSrc(); });
+      inp.addEventListener('change', async () => {
+        const f = inp.files[0];
+        if (!f) return;
+        buf = new Uint8Array(await f.arrayBuffer());
+        const g = efrGbl(buf);
+        clear(fileInfo);
+        if (!g.ok) { buf = null; add(fileInfo, banner('crit', 'alert', h('b', f.name + ': not installable'), h('div', g.why))); return; }
+        add(fileInfo, kv([['File', f.name], ['Size', bytes(buf.length)], ['Kind', EFR_KIND[g.kind] || g.kind]]));
+      });
+      const warn = m.warning ? banner('warn', 'alert', h('b', 'Before you switch: '), m.warning) : null;
+      const go = h('button.primary', { onclick: async () => {
+        if (conf.value.trim() !== (md.confirm_word || 'REPLACE') && (src !== 'none' || m.warning)) { toast('Type ' + (md.confirm_word || 'REPLACE') + ' to confirm', 'warn'); conf.focus(); return; }
+        if (src === 'upload' && !buf) { toast('Choose the .gbl first', 'warn'); return; }
+        await withBusy(go, async () => {
+          if (src === 'upload') {
+            try {
+              const b = await api('/m/efr32radio/x/upload_begin', { size: buf.length });
+              const chunk = b.chunk || 4096;
+              for (let o = 0; o < buf.length; o += chunk) {
+                const part = buf.subarray(o, Math.min(buf.length, o + chunk));
+                let s = '';
+                for (let i = 0; i < part.length; i++) s += String.fromCharCode(part[i]);
+                await api('/m/efr32radio/x/upload_chunk', { offset: o, data: btoa(s) });
+                go.lastChild.textContent = 'Uploading ' + Math.round((o + part.length) * 100 / buf.length) + '%';
+              }
+            } catch (e) { api('/m/efr32radio/x/upload_cancel', {}).catch(() => {}); throw e; }
+          }
+          ctx.efr.md = await api('/m/efr32radio/x/mode_set', { mode: id, source: src, confirm: conf.value.trim() });
+          toast('Switching to ' + m.label, 'ok');
+          close();
+        });
+        efrRefresh(ctx, true);
+      } }, icon('radio'), h('span', 'Switch'));
+      add(p, [h('h2', 'Switch to ' + m.label), h('p.lead', id === 'zigbee_ncp' ? 'The EFR32 becomes a Zigbee coordinator for Zigbee2MQTT or ZHA, reached over the network at TCP ' + m.port + ' (adapter "ember").'
+        : id === 'thread_rcp' ? 'The EFR32 becomes an OpenThread radio co-processor for a border router on another host, reached at TCP ' + m.port + '.'
+        : id === 'zigbee_router' ? 'The EFR32 becomes a Zigbee router that joins your network on its own: it extends the mesh; nothing is bridged.'
+        : 'ZIGMon\'s own radio firmware: BLE receive and send, the 2.4 GHz remotes, the spectrum.'),
+        m.third_party ? h('div.help', 'A Silicon Labs stack (EmberZNet / OpenThread), built by others (a community build or SMLIGHT\'s) - not by ZIGMon. ZIGMon only installs it and bridges its UART.') : null,
+        h('div.sub-h', 'The image'), seg.el, help, upBox, warn, fld('Type ' + (md.confirm_word || 'REPLACE') + ' to confirm', conf),
+        h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
+      showSrc();
+    });
   }
   // a RAIL status as the radio sent it (an sl_status_t): its name and its number in hex ("invalid parameter (0x21)")
   function efrStatus(n, name) {

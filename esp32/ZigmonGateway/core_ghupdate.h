@@ -42,6 +42,12 @@ bool busy();
 // 0, or 409/400 with err. Without an EFR32: 409.
 int startRadio(bool install, bool downgrade, const char* who, String& err);
 void radioStatus(JsonObject o);   // {"enabled","url","state","target","board","running","latest":{...}|null,"error"?,...}
+// (radio modes, PROTOCOL.md 14.8) the third-party images pinned in the same signed firmware.json ("radio_third_party"):
+// mode -1 just looks; a third-party mode fetches its image from its pinned URL (redirects followed), checks the size and
+// the SHA-256 as it streams, the GBL and the kind, then switches the radio to it (core_efr32's switchMode). Under the same
+// switch "Updates from GitHub". 0, or 409/400 with err.
+int startRadioMode(int mode, const char* who, String& err);
+void radioModeStatus(JsonObject o);   // {"enabled","state","mode"?,"progress"?,"known","checked_at","images":[...],"error"?}
 
 // GET /api/fw/github.
 void status(JsonObject o);

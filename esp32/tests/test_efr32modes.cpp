@@ -1,0 +1,648 @@
+// Native tests of the EFR32's radio modes (PROTOCOL.md 14.8): the modes and their state machine, the detection of an
+// EmberZNet NCP (ASH), an OpenThread RCP (Spinel/HDLC), a router's console and ZIGMon radio, the switch's checks and the
+// verified install (a coordinator that does not answer gets the one before back), the third-party image pins of the
+// signed firmware.json, and the TCP serial bridge: the ring, the allow-list, who is let in, no byte lost under load,
+// backpressure both ways, XON/XOFF, a handover. Run by run.sh.
+//
+//   test_efr32modes --classify    reads hex lines (what an EFR32 answered) from stdin and prints what the detection makes
+//                                 of each: test/mockefr32.py --selftest drives it with its NCP, RCP and router personalities.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <string>
+#include <vector>
+
+#include "../ZigmonGateway/core_ghlogic.h"
+#include "../ZigmonGateway/efr_boot.h"
+#include "../ZigmonGateway/efr_bridge.h"
+#include "../ZigmonGateway/efr_modes.h"
+#include "../ZigmonGateway/efr_update.h"
+#include "vendor/mini_sha.h"
+
+using namespace gw;
+
+static int g_fail = 0, g_pass = 0;
+#define CHECK(c)                                                         \
+  do {                                                                   \
+    if (c) g_pass++;                                                     \
+    else { g_fail++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } \
+  } while (0)
+
+// ---- helpers ------------------------------------------------------------------------------------------------------------------
+static uint16_t ccitt(const std::vector<uint8_t>& d) {
+  uint16_t c = 0xFFFF;
+  for (uint8_t b : d) {
+    c ^= (uint16_t)(b << 8);
+    for (int i = 0; i < 8; i++) c = (uint16_t)((c & 0x8000) ? (c << 1) ^ 0x1021 : c << 1);
+  }
+  return c;
+}
+static uint16_t x25(const std::vector<uint8_t>& d) {
+  uint16_t c = 0xFFFF;
+  for (uint8_t b : d) {
+    c ^= b;
+    for (int i = 0; i < 8; i++) c = (uint16_t)((c & 1) ? (c >> 1) ^ 0x8408 : c >> 1);
+  }
+  return (uint16_t)~c;
+}
+// an ASH frame as an NCP sends it: the body, its CRC, byte stuffing, the flag
+static std::vector<uint8_t> ash(std::vector<uint8_t> body) {
+  uint16_t c = ccitt(body);
+  body.push_back((uint8_t)(c >> 8));
+  body.push_back((uint8_t)c);
+  std::vector<uint8_t> o;
+  for (uint8_t b : body) {
+    if (b == 0x7E || b == 0x7D || b == 0x11 || b == 0x13 || b == 0x18 || b == 0x1A) { o.push_back(0x7D); o.push_back(b ^ 0x20); }
+    else o.push_back(b);
+  }
+  o.push_back(0x7E);
+  return o;
+}
+// an HDLC-lite frame as an OpenThread RCP sends it
+static std::vector<uint8_t> hdlc(std::vector<uint8_t> body) {
+  uint16_t c = x25(body);
+  body.push_back((uint8_t)c);
+  body.push_back((uint8_t)(c >> 8));
+  std::vector<uint8_t> o = {0x7E};
+  for (uint8_t b : body) {
+    if (b == 0x7E || b == 0x7D || b == 0x11 || b == 0x13 || b == 0xF8) { o.push_back(0x7D); o.push_back(b ^ 0x20); }
+    else o.push_back(b);
+  }
+  o.push_back(0x7E);
+  return o;
+}
+static std::vector<uint8_t> bytes(const char* s) { return std::vector<uint8_t>(s, s + strlen(s)); }
+
+static std::vector<uint8_t> makeGbl(size_t imageLen, uint32_t appType, const char* product, uint32_t appVersion = 0x00010000) {
+  std::vector<uint8_t> g;
+  auto u32 = [&](uint32_t v) { for (int i = 0; i < 4; i++) g.push_back((uint8_t)(v >> (8 * i))); };
+  u32(0x03A617EB); u32(8); u32(0x03000000); u32(0);
+  u32(0xF40A0AF4); u32(28); u32(appType); u32(appVersion); u32(0);
+  char pid[16] = {0};
+  strncpy(pid, product, 16);
+  g.insert(g.end(), pid, pid + 16);
+  u32(0xFE0101FE); u32((uint32_t)(4 + imageLen)); u32(0x08006000);
+  for (size_t i = 0; i < imageLen; i++) g.push_back((uint8_t)(i * 31 + 3));
+  u32(0xFC0404FC); u32(4);
+  u32(efr::crc32(g.data(), g.size()));
+  return g;
+}
+static void sha(const std::vector<uint8_t>& d, uint8_t out[32]) {
+  mini::Sha256 h;
+  h.init();
+  h.update(d.data(), d.size());
+  h.final(out);
+}
+static std::string hex(const uint8_t* p, size_t n) {
+  std::string s;
+  char b[3];
+  for (size_t i = 0; i < n; i++) { snprintf(b, sizeof b, "%02x", p[i]); s += b; }
+  return s;
+}
+
+// ---- the modes ------------------------------------------------------------------------------------------------------------------
+static void testModes() {
+  printf("radio modes: ids, speeds, ports, what each must answer\n");
+  CHECK(efr::modeFromId("zigmon") == efr::MODE_ZIGMON && efr::modeFromId("zigbee_ncp") == efr::MODE_ZIGBEE_NCP &&
+        efr::modeFromId("zigbee_router") == efr::MODE_ZIGBEE_ROUTER && efr::modeFromId("thread_rcp") == efr::MODE_THREAD_RCP);
+  CHECK(efr::modeFromId("matter") == -1 && efr::modeFromId("") == -1 && efr::modeFromId(nullptr) == -1);
+  const efr::ModeInfo& ncp = efr::modeInfo(efr::MODE_ZIGBEE_NCP);
+  CHECK(ncp.baud == 115200 && ncp.swFlow && ncp.bridge && ncp.defaultPort == 6638 && ncp.expect == efr::FW_EZSP && ncp.thirdParty);
+  const efr::ModeInfo& rcp = efr::modeInfo(efr::MODE_THREAD_RCP);
+  CHECK(rcp.baud == 460800 && !rcp.swFlow && rcp.bridge && rcp.defaultPort == 6639 && rcp.expect == efr::FW_SPINEL);
+  const efr::ModeInfo& rt = efr::modeInfo(efr::MODE_ZIGBEE_ROUTER);
+  CHECK(!rt.bridge && rt.defaultPort == 0 && rt.expect == efr::FW_UNKNOWN && rt.gblKind == efr::GBL_ZIGBEE);
+  CHECK(!efr::modeInfo(efr::MODE_ZIGMON).thirdParty && efr::modeInfo(efr::MODE_ZIGMON).expect == efr::FW_ZIGMON);
+  CHECK(&efr::modeInfo(99) == &efr::modeInfo(efr::MODE_ZIGMON));
+}
+
+// ---- detection ---------------------------------------------------------------------------------------------------------------------
+static void testDetect() {
+  printf("detection: an NCP's RSTACK, an RCP's Spinel, a router's console, the bootloader\n");
+  // the NCP answers our ASH reset: CANCEL noise, then RSTACK (0xC1, ASH version 2, reset code 0x0B power-on)
+  std::vector<uint8_t> rx = {0x1A, 0x11};
+  auto rs = ash({0xC1, 0x02, 0x0B});
+  rx.insert(rx.end(), rs.begin(), rs.end());
+  uint8_t av = 0;
+  CHECK(efr::classify115k(rx.data(), rx.size()) == efr::FW_EZSP);
+  CHECK(efr::ashResetCode(rx.data(), rx.size(), &av) == 0x0B && av == 2);
+  auto bad = rx;
+  bad[bad.size() - 2] ^= 1;   // a wrong CRC: not an NCP
+  CHECK(efr::ashResetCode(bad.data(), bad.size(), &av) == -1 && efr::classify115k(bad.data(), bad.size()) != efr::FW_EZSP);
+
+  // the gateway's Spinel request: an HDLC frame with a good FCS, CMD_PROP_VALUE_GET(PROP_NCP_VERSION)
+  uint8_t req[16], body[16];
+  size_t m = efr::spinelVersionRequest(1, req, sizeof req);
+  size_t at = 0;
+  size_t k = efr::hdlcFrame(req, m, &at, body, sizeof body);
+  CHECK(m >= 7 && req[0] == 0x7E && req[m - 1] == 0x7E && k == 3 && body[0] == 0x81 && body[1] == 2 && body[2] == 2);
+  CHECK(efr::looksHdlc(req, m));
+  // the RCP's boot notice (TID 0, VALUE_IS, LAST_STATUS, RESET_POWER_ON 0x70), then its answer with the version
+  std::vector<uint8_t> r2 = hdlc({0x80, 0x06, 0x00, 0x70});
+  std::vector<uint8_t> ver = {0x81, 0x06, 0x02};
+  const char* vs = "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Jan  1 2025";
+  ver.insert(ver.end(), vs, vs + strlen(vs));
+  ver.push_back(0);
+  auto vf = hdlc(ver);
+  r2.insert(r2.end(), vf.begin(), vf.end());
+  char v[64];
+  bool reset = false;
+  CHECK(efr::spinelVersion(r2.data(), r2.size(), v, sizeof v, &reset) && std::string(v) == vs);
+  CHECK(efr::looksHdlc(r2.data(), r2.size()) && efr::classify115k(r2.data(), r2.size()) == efr::FW_SPINEL);
+  auto boot = hdlc({0x80, 0x06, 0x00, 0x72});
+  CHECK(efr::spinelVersion(boot.data(), boot.size(), v, sizeof v, &reset) && reset && !v[0]);
+  auto escaped = hdlc({0x81, 0x06, 0x02, 'a', 0x7E, 0x11, 'b', 0});   // escapes inside: still read
+  CHECK(efr::spinelVersion(escaped.data(), escaped.size(), v, sizeof v, &reset) && std::string(v) == "a~?b");   // 0x7E is a tilde
+  auto broken = vf;
+  broken[5] ^= 0x40;
+  CHECK(!efr::spinelVersion(broken.data(), broken.size(), v, sizeof v, &reset));
+  // an ASH frame is no Spinel answer, a Spinel frame no RSTACK
+  CHECK(!efr::spinelVersion(rx.data(), rx.size(), v, sizeof v, &reset) && efr::ashResetCode(r2.data(), r2.size(), &av) == -1);
+
+  // a router's console (text and a prompt), not the bootloader's menu, not binary
+  auto cli = bytes("\r\nzigbee_router> ");
+  CHECK(efr::looksCli(cli.data(), cli.size()));
+  auto menu = bytes("\r\nGecko Bootloader v2.05.03\r\n1. upload gbl\r\n2. run\r\n3. ebl info\r\nBL > ");
+  CHECK(!efr::looksCli(menu.data(), menu.size()) && efr::classify115k(menu.data(), menu.size()) == efr::FW_BOOTLOADER);
+  CHECK(!efr::looksCli(rx.data(), rx.size()) && !efr::looksCli(r2.data(), r2.size()));
+  auto noeol = bytes("abcdef");
+  CHECK(!efr::looksCli(noeol.data(), noeol.size()));
+}
+
+// ---- the state machine ----------------------------------------------------------------------------------------------------------------
+static void testDecide() {
+  printf("the mode against what runs: running, needs its image, the router assumed\n");
+  using namespace efr;
+  Decision d = decide(MODE_ZIGBEE_NCP, FW_EZSP, false);
+  CHECK(d.state == MS_RUNNING && d.run && d.bridge && d.uart);
+  d = decide(MODE_ZIGBEE_NCP, FW_ZIGMON, false);
+  CHECK(d.state == MS_NEEDS_IMAGE && !d.run && !d.bridge);   // ours in the coordinator mode: held in reset
+  d = decide(MODE_ZIGBEE_NCP, FW_SPINEL, false);
+  CHECK(d.state == MS_NEEDS_IMAGE && !d.run);
+  d = decide(MODE_ZIGBEE_NCP, FW_NONE, false);
+  CHECK(d.state == MS_NO_ANSWER && !d.run);
+  d = decide(MODE_THREAD_RCP, FW_SPINEL, false);
+  CHECK(d.state == MS_RUNNING && d.bridge && d.run);
+  d = decide(MODE_THREAD_RCP, FW_EZSP, false);
+  CHECK(d.state == MS_NEEDS_IMAGE && !d.bridge);
+  d = decide(MODE_ZIGMON, FW_ZIGMON, false);
+  CHECK(d.state == MS_RUNNING && d.run && !d.bridge && d.uart);
+  d = decide(MODE_ZIGMON, FW_EZSP, false);
+  CHECK(d.state == MS_NEEDS_IMAGE && !d.run);   // as before: another firmware held in reset
+  for (int m = 0; m < MODE_COUNT; m++) {
+    d = decide(m, FW_BOOTLOADER, false);
+    CHECK(d.state == MS_BOOTLOADER && !d.bridge);
+  }
+  // the router: its console seen = running; silence = assumed (it must run: a router of a network)
+  d = decide(MODE_ZIGBEE_ROUTER, FW_OTHER, true);
+  CHECK(d.state == MS_RUNNING && d.run && !d.bridge && !d.uart);
+  d = decide(MODE_ZIGBEE_ROUTER, FW_NONE, false);
+  CHECK(d.state == MS_ASSUMED && d.run);
+  d = decide(MODE_ZIGBEE_ROUTER, FW_EZSP, false);
+  CHECK(d.state == MS_NEEDS_IMAGE && !d.run);   // an NCP answered: not the router
+  d = decide(MODE_ZIGBEE_ROUTER, FW_ZIGMON, false);
+  CHECK(d.state == MS_NEEDS_IMAGE);
+  CHECK(std::string(modeStateName(MS_ASSUMED)) == "assumed" && std::string(modeStateName(MS_NEEDS_IMAGE)) == "needs_image");
+}
+
+// ---- switching ---------------------------------------------------------------------------------------------------------------------------
+static void testSwitch() {
+  printf("switching: the image's kind against the mode, the warning when the coordinator stops\n");
+  using namespace efr;
+  CHECK(imageForMode(MODE_ZIGMON, GBL_ZIGMON, false) == nullptr);
+  CHECK(imageForMode(MODE_ZIGMON, GBL_ZIGBEE, true) != nullptr);
+  CHECK(imageForMode(MODE_ZIGBEE_NCP, GBL_ZIGBEE, false) == nullptr && imageForMode(MODE_ZIGBEE_ROUTER, GBL_ZIGBEE, false) == nullptr);
+  CHECK(imageForMode(MODE_ZIGBEE_NCP, GBL_ZIGMON, true) != nullptr);
+  CHECK(imageForMode(MODE_ZIGBEE_NCP, GBL_THREAD, true) != nullptr && imageForMode(MODE_THREAD_RCP, GBL_ZIGBEE, true) != nullptr);
+  CHECK(imageForMode(MODE_THREAD_RCP, GBL_THREAD, false) == nullptr);
+  CHECK(imageForMode(MODE_ZIGBEE_NCP, GBL_OTHER, false) != nullptr && imageForMode(MODE_ZIGBEE_NCP, GBL_OTHER, true) == nullptr);
+  CHECK(imageForMode(MODE_ZIGMON, GBL_OTHER, true) != nullptr && imageForMode(7, GBL_ZIGBEE, true) != nullptr);
+  CHECK(imageForMode(MODE_THREAD_RCP, GBL_BLUETOOTH, true) != nullptr);
+  CHECK(strstr(leaveWarning(MODE_ZIGBEE_NCP, MODE_ZIGMON), "stops the Zigbee network") != nullptr);
+  CHECK(strstr(leaveWarning(MODE_ZIGBEE_NCP, MODE_THREAD_RCP), "back it up") != nullptr);
+  CHECK(!*leaveWarning(MODE_ZIGBEE_NCP, MODE_ZIGBEE_NCP) && !*leaveWarning(MODE_ZIGMON, MODE_ZIGBEE_NCP));
+  CHECK(*leaveWarning(MODE_THREAD_RCP, MODE_ZIGMON) && *leaveWarning(MODE_ZIGBEE_ROUTER, MODE_ZIGMON));
+}
+
+// ---- the install, verified by detection ---------------------------------------------------------------------------------------------------
+struct ModeFlasher : efr::Flasher {
+  std::vector<uint8_t> app;
+  bool coordinatorWorks = true;   // the NCP / RCP image starts and answers
+  int foreignBoots = 0, flashes = 0;
+  std::vector<std::string> phases;
+  Tx flash(const uint8_t* d, size_t n, char* msg, size_t cap) override {
+    flashes++;
+    app.assign(d, d + n);
+    snprintf(msg, cap, "%u KB written", (unsigned)(n / 1024));
+    return TX_DONE;
+  }
+  bool bootOurs(uint32_t, uint8_t ver[3]) override {
+    efr::GblInfo gi;
+    if (efr::gblCheck(app.data(), app.size(), &gi) || gi.kind != efr::GBL_ZIGMON) return false;
+    ver[0] = (uint8_t)(gi.appVersion >> 16);
+    ver[1] = (uint8_t)(gi.appVersion >> 8);
+    ver[2] = (uint8_t)gi.appVersion;
+    return true;
+  }
+  bool bootForeign(uint8_t expect, uint32_t) override {
+    foreignBoots++;
+    efr::GblInfo gi;
+    if (efr::gblCheck(app.data(), app.size(), &gi)) return false;
+    if (expect == efr::FW_EZSP) return coordinatorWorks && gi.kind == efr::GBL_ZIGBEE;
+    if (expect == efr::FW_SPINEL) return coordinatorWorks && gi.kind == efr::GBL_THREAD;
+    return false;
+  }
+  void phase(const char* w) override { phases.push_back(w); }
+};
+
+static void testVerifiedInstall() {
+  printf("a switch's install: the coordinator / RCP must answer, else ZIGMon radio goes back\n");
+  auto ours = makeGbl(3000, 4, "ZIGMon radio", 0x00010001);
+  auto ncp = makeGbl(9000, 1, "");
+  auto rcp = makeGbl(7000, 2, "");
+  efr::Image b, in, ir;
+  CHECK(efr::describe(ours.data(), ours.size(), "builtin", &b) == nullptr && b.expect == efr::FW_UNKNOWN);
+  CHECK(efr::describe(ncp.data(), ncp.size(), "github", &in) == nullptr && in.kind == efr::GBL_ZIGBEE);
+  CHECK(efr::describe(rcp.data(), rcp.size(), "upload", &ir) == nullptr && ir.kind == efr::GBL_THREAD);
+  in.expect = efr::modeInfo(efr::MODE_ZIGBEE_NCP).expect;
+  ir.expect = efr::modeInfo(efr::MODE_THREAD_RCP).expect;
+  {  // the coordinator comes up: done, it answers
+    ModeFlasher f;
+    f.app = ours;
+    efr::Outcome o = efr::installSafe(f, in, &b, 6000);
+    CHECK(o.ok && !o.restored && o.wrote && f.foreignBoots == 1 && f.flashes == 1 && strstr(o.msg, "EZSP/ASH) answers"));
+    CHECK(f.phases.size() == 2 && f.phases[1] == "checking");
+  }
+  {  // it does not answer as an NCP: ZIGMon radio (the one before) is written back and answers
+    ModeFlasher f;
+    f.app = ours;
+    f.coordinatorWorks = false;
+    efr::Outcome o = efr::installSafe(f, in, &b, 6000);
+    CHECK(!o.ok && o.restored && f.flashes == 2 && std::string(o.running) == "1.0.1");
+    CHECK(strstr(o.msg, "did not answer within 6 s") && strstr(o.msg, "installed again"));
+  }
+  {  // the RCP likewise
+    ModeFlasher f;
+    f.app = ours;
+    efr::Outcome o = efr::installSafe(f, ir, &b, 6000);
+    CHECK(o.ok && f.foreignBoots == 1 && strstr(o.msg, "Spinel"));
+  }
+  {  // an image of before (no expect: "Restore Zigbee"): taken on trust as before, no detection
+    ModeFlasher f;
+    f.app = ours;
+    efr::Image plain;
+    efr::describe(ncp.data(), ncp.size(), "upload", &plain);
+    efr::Outcome o = efr::installSafe(f, plain, &b, 6000);
+    CHECK(o.ok && f.foreignBoots == 0 && f.flashes == 1);
+  }
+}
+
+// ---- the third-party pins -------------------------------------------------------------------------------------------------------------------
+static std::string manifest(const std::string& tp) {
+  return std::string("{\"product\":\"ZIGMon Gateway\",\"name\":\"ZigmonGateway\",\"version\":\"1.3.0\",\"proto\":1,\"builds\":[],"
+                     "\"radio_builds\":[{\"target\":\"efr32mg26\",\"board\":\"slzb-06mg26u\",\"product\":\"ZIGMon radio\","
+                     "\"file\":\"zigmon-radio-1.0.1.gbl\",\"version\":\"1.0.1\",\"size\":84368,\"sha256\":\"") +
+         std::string(64, 'a') + "\"}],\"radio_third_party\":" + tp + "}";
+}
+static std::string entry(const char* mode, const char* board, const std::string& sha, uint32_t size, const char* url = nullptr) {
+  char b[900];
+  snprintf(b, sizeof b,
+           "{\"mode\":\"%s\",\"target\":\"efr32mg26\",\"board\":\"%s\",\"product\":\"EmberZNet NCP\",\"version\":\"8.0.2.0\","
+           "\"file\":\"slzb06Mg26_zigbee_ncp_8.0.2.0_sw_flow_115200.gbl\",\"url\":\"%s\",\"size\":%u,\"sha256\":\"%s\","
+           "\"source\":\"darkxst/silabs-firmware-builder\",\"license\":\"Silicon Labs MSLA\",\"third_party\":true,\"notes\":\"x\"}",
+           mode, board, url ? url : "https://github.com/darkxst/silabs-firmware-builder/releases/download/x/a.gbl", (unsigned)size,
+           sha.c_str());
+  return b;
+}
+
+static void testThirdParty() {
+  printf("third-party images: pinned in the signed firmware.json, checked by size, SHA-256, target and kind\n");
+  auto ncp = makeGbl(12000, 1, "");
+  uint8_t dig[32];
+  sha(ncp, dig);
+  std::string h = hex(dig, 32);
+  std::string m = manifest("[" + entry("zigbee_ncp", "slzb-06mg26u", h, (uint32_t)ncp.size()) + "," +
+                           entry("zigbee_ncp", "slzb-07", h, 5000) + "," + entry("thread_rcp", "slzb-06mg26u", h, 70000) + "]");
+  efr::ThirdParty t[4];
+  char why[160] = {0};
+  int n = gh::parseRadioThirdParty(m.c_str(), m.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why);
+  CHECK(n == 2 && std::string(t[0].mode) == "zigbee_ncp" && std::string(t[1].mode) == "thread_rcp" && t[0].size == ncp.size());
+  CHECK(std::string(t[0].source) == "darkxst/silabs-firmware-builder" && std::string(t[0].license) == "Silicon Labs MSLA");
+  // the parser of 1.3.0 reads the same manifest, its radio build untouched (the third-party list is a key of its own)
+  gh::RadioManifest rm;
+  CHECK(gh::parseRadioManifest(m.c_str(), m.size(), "efr32mg26", "slzb-06mg26u", &rm, why, sizeof why) && rm.hasBuild &&
+        std::string(rm.build.version) == "1.0.1" && rm.builds == 1);
+  // the checks of the image against its pin
+  CHECK(efr::checkThirdParty(t[0], "efr32mg26", "slzb-06mg26u", ncp.data(), ncp.size(), dig) == nullptr);
+  auto other = ncp;
+  other[100] ^= 1;
+  uint8_t d2[32];
+  sha(other, d2);
+  CHECK(strstr(efr::checkThirdParty(t[0], "efr32mg26", "slzb-06mg26u", other.data(), other.size(), d2), "SHA-256"));
+  CHECK(strstr(efr::checkThirdParty(t[0], "efr32mg26", "slzb-06mg26u", ncp.data(), ncp.size() - 1, dig), "size"));
+  CHECK(strstr(efr::checkThirdParty(t[0], "efr32mg21", "slzb-06mg26u", ncp.data(), ncp.size(), dig), "radio chip"));
+  CHECK(strstr(efr::checkThirdParty(t[0], "efr32mg26", "slzb-07", ncp.data(), ncp.size(), dig), "board"));
+  // a pinned Thread image that carries a Zigbee application: refused, whatever its SHA-256
+  efr::ThirdParty wrong = t[0];
+  snprintf(wrong.mode, sizeof wrong.mode, "thread_rcp");
+  CHECK(efr::checkThirdParty(wrong, "efr32mg26", "slzb-06mg26u", ncp.data(), ncp.size(), dig) != nullptr);
+  // a ZIGMon radio image is never a third-party mode's
+  auto ours = makeGbl(3000, 4, "ZIGMon radio");
+  uint8_t d3[32];
+  sha(ours, d3);
+  efr::ThirdParty po = t[0];
+  po.size = (uint32_t)ours.size();
+  snprintf(po.sha256, sizeof po.sha256, "%s", hex(d3, 32).c_str());
+  CHECK(efr::checkThirdParty(po, "efr32mg26", "slzb-06mg26u", ours.data(), ours.size(), d3) != nullptr);
+  // refusals of the manifest
+  std::string dup = manifest("[" + entry("zigbee_ncp", "slzb-06mg26u", h, 9000) + "," + entry("zigbee_ncp", "slzb-06mg26u", h, 9000) + "]");
+  CHECK(gh::parseRadioThirdParty(dup.c_str(), dup.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why) == -1 && strstr(why, "two"));
+  std::string zm = manifest("[" + entry("zigmon", "slzb-06mg26u", h, 9000) + "]");
+  CHECK(gh::parseRadioThirdParty(zm.c_str(), zm.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why) == -1);
+  std::string http = manifest("[" + entry("zigbee_ncp", "slzb-06mg26u", h, 9000, "http://example.org/a.gbl") + "]");
+  CHECK(gh::parseRadioThirdParty(http.c_str(), http.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why) == -1);
+  std::string shortsha = manifest("[" + entry("zigbee_ncp", "slzb-06mg26u", "abc", 9000) + "]");
+  CHECK(gh::parseRadioThirdParty(shortsha.c_str(), shortsha.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why) == -1);
+  std::string none = manifest("[]");
+  CHECK(gh::parseRadioThirdParty(none.c_str(), none.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why) == 0);
+  // the repository's own pins (efr32/third_party_images.json, merged into firmware.json): what parses, parses
+  FILE* f = fopen(ESP_TESTS_DIR "/../../efr32/third_party_images.json", "rb");
+  CHECK(f != nullptr);
+  if (f) {
+    std::string s(65536, 0);
+    s.resize(fread(&s[0], 1, s.size(), f));
+    fclose(f);
+    // as firmware.json carries it: {"product":"ZIGMon Gateway", "radio_third_party": <its images>}
+    size_t a = s.find("\"images\"");
+    CHECK(a != std::string::npos);
+    if (a != std::string::npos) {
+      size_t lb = s.find('[', a);
+      int depth = 0;
+      size_t e = lb;
+      for (; e < s.size(); e++) {
+        if (s[e] == '[') depth++;
+        if (s[e] == ']' && --depth == 0) break;
+      }
+      std::string wrapped = "{\"product\":\"ZIGMon Gateway\",\"radio_third_party\":" + s.substr(lb, e - lb + 1) + "}";
+      int k = gh::parseRadioThirdParty(wrapped.c_str(), wrapped.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why);
+      CHECK(k >= 0);
+      printf("  efr32/third_party_images.json: %d pinned image(s) for the SLZB-06Mg26U%s%s\n", k, k < 0 ? ": " : "", k < 0 ? why : "");
+    }
+  }
+}
+
+// ---- the bridge ---------------------------------------------------------------------------------------------------------------------------
+static void testRingAllow() {
+  printf("the bridge: the ring, the allow-list, who is let in\n");
+  uint8_t buf[10];
+  efr::ByteRing r;
+  r.init(buf, sizeof buf);
+  const uint8_t a[] = {1, 2, 3, 4, 5, 6, 7};
+  CHECK(r.push(a, 7) == 7 && r.size() == 7 && r.space() == 3);
+  const uint8_t* p;
+  CHECK(r.peek(&p) == 7 && p[0] == 1);
+  r.drop(5);
+  CHECK(r.push(a, 7) == 7 && r.size() == 9);   // wraps
+  size_t k = r.peek(&p);
+  CHECK(k == 5 && p[0] == 6 && p[1] == 7 && p[2] == 1);
+  r.drop(k);
+  k = r.peek(&p);
+  CHECK(k == 4 && p[0] == 4 && p[3] == 7);
+  CHECK(r.push(a, 7) == 6 && r.size() == 10 && r.space() == 0);   // full: what does not fit is not taken
+  r.clear();
+  CHECK(r.size() == 0 && r.peek(&p) == 0);
+
+  efr::AllowList al;
+  CHECK(efr::parseAllow("", &al) == nullptr && al.n == 0);
+  CHECK(efr::parseAllow(nullptr, &al) == nullptr && al.n == 0);
+  CHECK(efr::parseAllow("192.168.1.20, 10.0.0.0/24 172.16.5.9/32;", &al) == nullptr && al.n == 3);
+  uint32_t ip;
+  CHECK(efr::parseIp4("192.168.1.20", 12, &ip) && ip == 0xC0A80114u);
+  CHECK(efr::allowed(al, 0xC0A80114u) && !efr::allowed(al, 0xC0A80115u));
+  CHECK(efr::parseIp4("10.0.0.77", 9, &ip) && efr::allowed(al, ip) && efr::parseIp4("10.0.1.1", 8, &ip) && !efr::allowed(al, ip));
+  char t[128];
+  efr::allowText(al, t, sizeof t);
+  CHECK(std::string(t) == "192.168.1.20, 10.0.0.0/24, 172.16.5.9");
+  CHECK(efr::parseAllow("10.0.0.5/24", &al) == nullptr && al.net[0] == 0x0A000000u);   // the network, not the host
+  CHECK(efr::parseAllow("0.0.0.0/0", &al) != nullptr);          // everybody: refused
+  CHECK(efr::parseAllow("10.0.0.0/4", &al) != nullptr);
+  CHECK(efr::parseAllow("192.168.1", &al) != nullptr && efr::parseAllow("192.168.1.256", &al) != nullptr);
+  CHECK(efr::parseAllow("192.168.01.2", &al) != nullptr && efr::parseAllow("zigbee2mqtt.local", &al) != nullptr);
+  CHECK(efr::parseAllow("fe80::1", &al) != nullptr && efr::parseAllow("255.255.255.255", &al) != nullptr);
+  CHECK(efr::parseAllow("1.1.1.1 1.1.1.2 1.1.1.3 1.1.1.4 1.1.1.5 1.1.1.6 1.1.1.7 1.1.1.8", &al) == nullptr && al.n == 8);
+  CHECK(efr::parseAllow("1.1.1.1 1.1.1.2 1.1.1.3 1.1.1.4 1.1.1.5 1.1.1.6 1.1.1.7 1.1.1.8 1.1.1.9", &al) != nullptr);
+
+  efr::AllowList none = {}, one;
+  efr::parseAllow("192.168.1.20", &one);
+  using namespace efr;
+  CHECK(admit(none, false, true, true, false, 0xC0A80114u) == ADMIT_REFUSE_EMPTY);   // secure by default: nobody
+  CHECK(admit(one, false, true, true, false, 0xC0A80114u) == ADMIT_NEW);
+  CHECK(admit(one, false, true, true, true, 0xC0A80114u) == ADMIT_HANDOVER);
+  CHECK(admit(one, false, true, true, false, 0xC0A80115u) == ADMIT_REFUSE_LIST);
+  CHECK(admit(one, true, false, true, false, 0xC0A80114u) == ADMIT_REFUSE_IFACE);    // over Wi-Fi, Ethernet only
+  CHECK(admit(one, true, true, true, false, 0xC0A80114u) == ADMIT_NEW);
+  CHECK(admit(one, false, true, false, false, 0xC0A80114u) == ADMIT_REFUSE_OFF);
+  CHECK(strstr(admitName(ADMIT_REFUSE_EMPTY), "empty") != nullptr);
+}
+
+// The EFR32 and the client, simulated: the UART at its speed (bytes per pass), the client reading and sending at random.
+struct FakeIo : efr::BridgeIo {
+  std::vector<uint8_t> fromRadio;      // what the EFR32 will send
+  size_t radioAt = 0, perPass = 64;
+  std::vector<uint8_t> atClient;       // what the client received
+  std::vector<uint8_t> fromClient;     // what the client will send
+  size_t clientAt = 0;
+  std::vector<uint8_t> atRadio;        // what the EFR32 received
+  size_t txRoom = 256;                 // the UART's free transmit buffer
+  int clientTakes = 1 << 20;           // the client's TCP buffer this pass (0: full)
+  bool gone = false;
+  int tcpReads = 0;
+  size_t uartRead(uint8_t* p, size_t cap) override {
+    size_t k = fromRadio.size() - radioAt;
+    if (k > perPass) k = perPass;
+    if (k > cap) k = cap;
+    if (k) memcpy(p, fromRadio.data() + radioAt, k);
+    radioAt += k;
+    return k;
+  }
+  size_t uartTxFree() override { return txRoom; }
+  size_t uartWrite(const uint8_t* p, size_t n) override {
+    if (n > txRoom) n = txRoom;
+    atRadio.insert(atRadio.end(), p, p + n);
+    return n;
+  }
+  int tcpRead(uint8_t* p, size_t cap) override {
+    tcpReads++;
+    if (gone) return -1;
+    size_t k = fromClient.size() - clientAt;
+    if (k > cap) k = cap;
+    if (k) memcpy(p, fromClient.data() + clientAt, k);
+    clientAt += k;
+    return (int)k;
+  }
+  int tcpWrite(const uint8_t* p, size_t n) override {
+    if (gone) return -1;
+    size_t k = n < (size_t)clientTakes ? n : (size_t)clientTakes;
+    atClient.insert(atClient.end(), p, p + k);
+    return (int)k;
+  }
+};
+
+static void testPump() {
+  printf("the bridge's pump: no byte lost under load, backpressure both ways, XON/XOFF, a handover\n");
+  std::vector<uint8_t> ring(64 * 1024);
+  {  // 300 KB from the EFR32 to a client that stalls at random (up to 40 passes), 100 KB the other way into a slow UART
+    efr::Bridge br;
+    br.begin(ring.data(), ring.size(), false);
+    FakeIo io;
+    srand(7);
+    for (int i = 0; i < 300000; i++) io.fromRadio.push_back((uint8_t)(rand() % 256 == 0x13 ? 0x14 : rand()));
+    for (int i = 0; i < 100000; i++) io.fromClient.push_back((uint8_t)rand());
+    br.attach(0xC0A80114u, 1, false);
+    int stall = 0;
+    uint32_t now = 0;
+    for (int pass = 0; pass < 200000 && (io.atClient.size() < io.fromRadio.size() || io.atRadio.size() < io.fromClient.size()); pass++) {
+      if (stall > 0) { stall--; io.clientTakes = 0; }
+      else if (rand() % 50 == 0) { stall = rand() % 40; io.clientTakes = 0; }
+      else io.clientTakes = rand() % 3000;
+      io.txRoom = (size_t)(rand() % 3 ? rand() % 200 : 0);
+      CHECK(br.step(io, now += 1));
+    }
+    CHECK(io.atClient == io.fromRadio && io.atRadio == io.fromClient);
+    CHECK(br.stats().overflow == 0 && br.stats().toClient == 300000 && br.stats().toRadio == 100000 && br.stats().ringPeak > 0);
+  }
+  {  // backpressure towards the client: the UART full, nothing is read from the socket (TCP's window holds the client)
+    efr::Bridge br;
+    br.begin(ring.data(), ring.size(), false);
+    FakeIo io;
+    io.fromClient.assign(5000, 0x55);
+    io.txRoom = 0;
+    br.attach(1, 1, false);
+    for (int i = 0; i < 50; i++) br.step(io, (uint32_t)i);
+    CHECK(io.tcpReads == 0 && io.atRadio.empty() && io.clientAt == 0);
+    io.txRoom = 100;
+    br.step(io, 60);
+    CHECK(io.atRadio.size() > 0 && io.atRadio.size() <= 1600 && io.clientAt == io.atRadio.size());
+  }
+  {  // a client that stops reading for long: the ring fills, what does not fit is dropped and counted (never silently)
+    std::vector<uint8_t> small(4096);
+    efr::Bridge br;
+    br.begin(small.data(), small.size(), false);
+    FakeIo io;
+    io.fromRadio.assign(10000, 0x42);
+    io.clientTakes = 0;
+    br.attach(1, 1, false);
+    for (int i = 0; i < 400; i++) br.step(io, (uint32_t)i);
+    CHECK(br.ringUsed() == 4096 && br.stats().overflow == 10000 - 4096 && br.stats().ringPeak == 4096);
+    io.clientTakes = 1 << 20;
+    br.step(io, 500);
+    CHECK(io.atClient.size() == 4096 && br.ringUsed() == 0);
+  }
+  {  // XON/XOFF of the NCP: nothing to the radio after XOFF, on after XON; a lost XON frees it after 1 s
+    efr::Bridge br;
+    br.begin(ring.data(), ring.size(), true);
+    FakeIo io;
+    br.attach(1, 1, false);
+    io.fromRadio = {0x7E, 0x13};
+    io.fromClient.assign(300, 0x21);
+    br.step(io, 1000);
+    CHECK(br.xoff() && io.atRadio.empty() && br.stats().xoffs == 1);
+    CHECK(io.atClient.size() == 2 && io.atClient[1] == 0x13);   // passed on as on a serial line
+    br.step(io, 1500);
+    CHECK(io.atRadio.empty());
+    io.fromRadio.push_back(0x11);   // XON
+    br.step(io, 1600);
+    CHECK(!br.xoff() && !io.atRadio.empty());
+    size_t had = io.atRadio.size();
+    io.fromRadio.push_back(0x13);
+    io.fromClient.assign(io.fromClient.size() + 300, 0x22);
+    br.step(io, 2000);
+    CHECK(br.xoff() && io.atRadio.size() == had);
+    br.step(io, 3001);              // no XON for a second: on again, counted
+    CHECK(!br.xoff() && br.stats().xoffTimeouts == 1 && io.atRadio.size() > had);
+    efr::Bridge plain;               // without software flow control (the RCP) 0x13 is data
+    plain.begin(ring.data(), ring.size(), false);
+    FakeIo io2;
+    plain.attach(1, 1, false);
+    io2.fromRadio = {0x13};
+    io2.fromClient = {1, 2, 3};
+    plain.step(io2, 10);
+    CHECK(!plain.xoff() && io2.atRadio.size() == 3);
+  }
+  {  // a handover: the bytes for the client before are never handed to the new one; nobody there: dropped, counted
+    efr::Bridge br;
+    br.begin(ring.data(), ring.size(), false);
+    FakeIo io;
+    io.fromRadio.assign(100, 0x01);
+    br.step(io, 1);
+    CHECK(br.stats().noClient == 100 && br.ringUsed() == 0);
+    br.attach(0x0A000001u, 5, false);
+    io.fromRadio.assign(io.fromRadio.size() + 500, 0x02);
+    io.clientTakes = 0;
+    br.step(io, 2);
+    CHECK(br.ringUsed() == 500);
+    br.attach(0x0A000002u, 9, true);   // Zigbee2MQTT restarted: the new connection takes over
+    CHECK(br.ringUsed() == 0 && br.stats().handovers == 1 && br.stats().flushed == 500 && br.stats().clientIp == 0x0A000002u &&
+          br.stats().clientSince == 9 && br.stats().accepted == 2);
+    io.fromRadio.assign(io.fromRadio.size() + 7, 0x03);
+    io.clientTakes = 1 << 20;
+    io.atClient.clear();
+    br.step(io, 3);
+    CHECK(io.atClient.size() == 7 && io.atClient[0] == 0x03);
+    io.gone = true;                    // the client closed: detached, counted
+    io.fromRadio.push_back(4);
+    CHECK(!br.step(io, 4) && !br.connected() && br.stats().disconnects == 1 && br.stats().clientIp == 0);
+    br.refused(0x0B000001u, efr::ADMIT_REFUSE_LIST);
+    CHECK(br.stats().refused == 1 && br.stats().lastRefused == efr::ADMIT_REFUSE_LIST);
+    br.attach(0x0A000001u, 10, false);
+    io.gone = false;
+    io.fromRadio.assign(io.fromRadio.size() + 10, 5);
+    io.clientTakes = 0;
+    br.step(io, 5);
+    br.flush();                        // "Reset radio": the bytes of before go, the client stays
+    CHECK(br.ringUsed() == 0 && br.connected());
+  }
+}
+
+// ---- --classify: what the detection makes of bytes an EFR32 (the Python mock's personalities) answered -------------------------------------
+static int classify() {
+  uint8_t req[16];
+  size_t m = efr::spinelVersionRequest(1, req, sizeof req);
+  printf("SPINEL_REQ ");
+  for (size_t i = 0; i < m; i++) printf("%02x", req[i]);
+  printf("\nASH_RST ");
+  for (uint8_t b : efr::ASH_RST) printf("%02x", b);
+  printf("\n");
+  fflush(stdout);
+  char line[16384];
+  while (fgets(line, sizeof line, stdin)) {
+    std::vector<uint8_t> d;
+    for (char* p = line; p[0] && p[1] && p[0] != '\n'; p += 2) {
+      char b[3] = {p[0], p[1], 0};
+      d.push_back((uint8_t)strtoul(b, nullptr, 16));
+    }
+    char ver[64];
+    bool reset = false;
+    uint8_t av = 0;
+    bool sp = efr::spinelVersion(d.data(), d.size(), ver, sizeof ver, &reset);
+    printf("fw=%s ash_reset=%d spinel=%d cli=%d version=%s\n", efr::firmwareName(efr::classify115k(d.data(), d.size())),
+           efr::ashResetCode(d.data(), d.size(), &av), sp ? 1 : 0, efr::looksCli(d.data(), d.size()) ? 1 : 0, sp ? ver : "");
+    fflush(stdout);
+  }
+  return 0;
+}
+
+int main(int argc, char** argv) {
+  if (argc > 1 && !strcmp(argv[1], "--classify")) return classify();
+  testModes();
+  testDetect();
+  testDecide();
+  testSwitch();
+  testVerifiedInstall();
+  testThirdParty();
+  testRingAllow();
+  testPump();
+  printf("\nEFR32 radio modes: %d passed, %d failed\n", g_pass, g_fail);
+  return g_fail ? 1 : 0;
+}

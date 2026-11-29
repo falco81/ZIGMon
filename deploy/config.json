@@ -114,6 +114,6 @@
   "heating_enforce": "never",
   "heating_enforce_gap_s": 120,
   "heating_enforce_tries": 3,
-  "plug_commands_at_once": 1,
+  "plug_commands_at_once": 4,
   "plug_keepalive_s": 3
 }

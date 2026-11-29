@@ -155,6 +155,7 @@ The Yeelock page:
 | `POST /zigmon/v1/command` | `{"entity","action","args":{}}` → `202 {"ok":true,"job":"<id>"}`, then the result as an event; or `4xx {"ok":false,"error":"…"}` (busy 409, unknown 404, bad 400) |
 | `POST /zigmon/v1/unpair` | `{"ok":true}` |
 | `POST /zigmon/v1/identify` | `{"seconds": 1-120}` → `{"ok":true,"seconds":n}`: blink the LED (section 9.1, firmware 1.0.1; `hello` says `"identify": true`) |
+| `POST\|GET /zigmon/v1/known` | what ZIGMon already has by another route, and what the gateway heard of it (11.11) |
 
 ENTITY:
 
@@ -1113,6 +1114,51 @@ binary sensor, a sensor) and skips what it does not know.
    (`select`, the options above) is new on a board with a link LED.
 9. **`lightremote`** on a board without a free GPIO header: by default the BLE backend is on and the nRF24 off, no pins.
 
+### 11.11 What ZIGMon already has by another route (additive; GW_FW_VERSION unchanged)
+
+ZIGMon tells each gateway which of its Bluetooth neighbours it already has, so the gateway's BLE lists can say so - a
+Shelly BLU **ZB** sensor (SBHT-203C "BLU H&T ZB", SBBT-102C "BLU Button1 ZB", ...) that ZIGMon has as a Zigbee device
+and whose Bluetooth is still on (it drains the battery and fills the air), a Shelly Wi-Fi device, a device added on
+another gateway, another gateway. A ZIGMon that does not send it and a firmware that does not know it (404) change
+nothing. Nothing secret goes either way: addresses, names, models.
+
+1. **The rules** (deterministic, never by name; `ble_known.h`, unit-tested in `tests/test_known.cpp`):
+   - `zigbee`: an IEEE address (EUI-64) made from a MAC-48 has `FF:FE` in its middle: `0xC02CEDFFFE2126A8` is
+     `C0:2C:ED:21:26:A8`, and that is the address a Shelly BLU ZB device advertises from over Bluetooth (as observed on
+     these devices; not found in Shelly's documentation). An EUI-64 without `FF:FE` there matches nothing.
+   - `shelly` (Gen2+, ESP32) and `gateway`: the ESP32's base-MAC scheme - Wi-Fi STA = base, AP = +1, Bluetooth = +2,
+     Ethernet = +3. ZIGMon sends the Wi-Fi MAC (Shelly: `Shelly.GetDeviceInfo`'s `mac`; a gateway: its id); its + 2
+     is the match ZIGMon said, + 1 and + 3 are `likely`. ESP-IDF adds to the last byte (it wraps); the carried sum
+     matches too. Gen1 Shellies (ESP8266) have no Bluetooth and are not sent.
+   - `ble`: a device added on another gateway (a `blesense` sensor - its ENTITY now carries `"mac"`, additive - or a
+     `blepresence` tag `mac:...`): the same address.
+2. **`POST /zigmon/v1/known`** (signed): `{"devices":[{"mac","name","via":"zigbee"|"shelly"|"ble"|"gateway","model"?,
+   "match":"exact"|"likely"?,"gw"?}]}`. `mac`: 12 hex digits (separators allowed; a 16-digit EUI-64 is taken as its
+   MAC-48, or skipped); `name` ≤ 32 bytes and `model` ≤ 24 (cut on a UTF-8 boundary); `gw` (`ble`): the gateway it is
+   added on. The body may be 64 KB (read into PSRAM, parsed outside the gateway lock). The list **replaces** the one
+   before; at most `known_max` entries are kept (512 with PSRAM, 64 without; the rest counted as dropped), in RAM only:
+   a restart forgets it. Answer: `{"ok":true,"kept":n,"skipped":n,"dropped":n,"max":n}`; 400 for a body without a
+   `devices` list, 503 without memory. An unpair forgets it.
+3. **`hello`** adds `"known_max": n`.
+4. **`GET /zigmon/v1/known`**: what the gateway heard of the list, from every advertisement the scanner hands its
+   listeners (passive scans, learn scans, the EFR32's): `{"v":1,"count":n,"max":n,"at":<push, Unix s>,"age":s,
+   "seen":[{"mac":"<the entry's 12 hex>","via","ble":"AA:BB:..","rssi","best","match","at","ago","n"}]}` - only entries
+   heard, one record each (the last packet's signal and time, the best signal, the packets counted since the push).
+5. **The web UI** (`GET /api/m/<id>` items and learn results, `GET|POST /api/m/<id>/discover`): a row whose `mac` is in
+   the list carries `"zigmon": {"name","via","model"?,"match","gw"?,"text"}` (`text`: "Already in ZIGMon as Temp-Obyvak
+   (Zigbee)", "Probably in ZIGMon as ...", "Already added on Hall as ...", "This is the gateway Hall"). Find sensors /
+   Find nearby show a chip and that line with what to do ("switch Bluetooth off on the device (Shelly app / device
+   settings) to save its battery"); Add becomes *Add anyway* (it asks first), *Add here too* for a tag on another
+   gateway (a tag followed from room to room is meant to be on several), and is gone for a gateway. The sensors' and
+   tags' cards say "Also in ZIGMon as ...". The CLI's `blesense found` / `blepresence found` add the same words.
+6. **ZIGMon** sends the list after each `hello` and whenever it changes, at most once in 30 s and never unchanged
+   (again after the gateway restarts), the gateways first, then Zigbee, Shelly, BLE devices (one entry per address,
+   never the gateway itself or its own entities). A 404/405 is remembered until the gateway restarts. With each hello
+   (every 5 minutes) it asks `GET /known`; a device a gateway heard shows "also heard over Bluetooth by <gateway>
+   (RSSI, when)" on the Devices tab and in `/api/device` (`ble_heard`), and Settings → Devices → ESP32 gateways lists
+   them under *Heard over Bluetooth*, with the notice "Bluetooth still on on N Zigbee devices" (off by default; at
+   most once a day unless the number changes).
+
 ## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
 
 Nothing in sections 1-11 changes. Every ZIGMon release carries the compiled firmware in
@@ -1389,6 +1435,77 @@ install requests from gateways. A downgrade asked for there is confirmed there.
   takes `downgrade: true` for an older ZIGMon radio. Diagnostics: `link_test {n}` (n pings, the round trips) and
   `self_test` (SELFTEST); `status` carries `info.radio`, `info.rx`, `counters.boot_requests/boot_timeouts` (requests
   while the EFR32 was starting: not losses), `link_test`, `self_test`, `kept` and `install.phase/source/version/from/restored`.
+
+### 14.8 Radio modes: a Zigbee coordinator, a Zigbee router, a Thread RCP (additive)
+
+The EFR32 runs one of four **radio modes**; each is a `.gbl` installed as in 14.6-14.7 (the bootloader never written).
+Nothing in 14.1-14.7 changes: a gateway that does not know radio modes, or one left in the mode `zigmon` (the default), is
+what it was.
+
+| Mode | Firmware | UART | The gateway |
+|---|---|---|---|
+| `zigmon` | ZIGMon radio (ours, built in) | 460800, COBS frames (14.3) | as before: BLE, GFSK, the spectrum |
+| `zigbee_ncp` | an EmberZNet NCP (EZSP over ASH) | 115200 8N1, software flow control (XON/XOFF) | bridges the UART to **TCP 6638** |
+| `zigbee_router` | an EmberZNet standalone router (SoC) | 115200, a console at most | lets it run; nothing bridged |
+| `thread_rcp` | an OpenThread RCP (Spinel over HDLC-lite) | 460800 8N1, no flow control | bridges the UART to **TCP 6639** |
+
+In every mode but `zigmon` the EFR32's BLE receiver and transmitter, the GFSK radio and the spectrum are off (the ESP32's
+own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready).
+
+1. **Detection** (14.6, extended). In `zigbee_ncp` the gateway first sends the ASH reset at 115200 (no pin discovery):
+   an RSTACK (`C1`, ASH version, reset code) with a good CRC is the NCP; `detail` carries "ASH v2, reset code 0x0B". In
+   `thread_rcp` it first sends, at 460800, the Spinel `CMD_PROP_VALUE_GET(PROP_NCP_VERSION)` (`7E 81 02 02 <FCS> 7E`,
+   HDLC-lite, FCS-16 little-endian, `7E 7D 11 13 F8` escaped): a `CMD_PROP_VALUE_IS` answer is the RCP and its version
+   string goes into `detail`; its boot notice (`PROP_LAST_STATUS`, `STATUS_RESET_*`) counts too. Otherwise (and in
+   `zigmon`, `zigbee_router`) the whole detection of 14.6 runs, plus a newline at 115200 (a text console that is not the
+   bootloader's menu: a router's CLI) and the Spinel probe at 460800. A router says nothing of its own: when no other
+   firmware answers, it is **assumed** running (`mode_state: "assumed"`). The mode's firmware runs: the chip runs
+   (bridged or on its own); another one: held in reset, as before (`mode_state: "needs_image"`).
+2. **The TCP bridge** (`zigbee_ncp`, `thread_rcp`). A raw socket (no framing, no Telnet): the bytes pass untouched both
+   ways. One client at a time; a new allowed connection **takes over** (the one before is closed and what the EFR32 sent
+   for it is dropped, never handed on). Clients are let in only by the module's **allow-list** (`bridge_allow`: IPv4
+   addresses or networks /8../32, at most 8; **empty = nobody**, the default), and with `bridge_eth_only` only over
+   Ethernet. TCP keepalive (10 s idle, 5 s × 3), `TCP_NODELAY`. What the EFR32 sends waits in a 64 KB ring (PSRAM) for the
+   client; the client's bytes are read only as fast as the UART takes them (TCP's window holds it back); after an XOFF
+   from the NCP nothing goes to it until XON or 1 s. A ring full nonetheless drops and counts (`overflow`). Default ports:
+   6638 (the convention of SLZB OS and Zigbee2MQTT: `serial: {port: tcp://<gateway>:6638, adapter: ember}`) and 6639 for
+   the RCP (ours; an OpenThread border router reaches it through a PTY: `socat -d pty,raw,echo=0,link=/tmp/ttyEFR32
+   tcp:<gateway>:6639` and `otbr-agent ... 'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=460800'`).
+3. **Switching** installs the mode's image and checks it: the coordinator must answer ASH, the RCP Spinel, within 6 s of
+   the restart; if not, ZIGMon radio (the kept or the built-in one) is written back and the mode becomes `zigmon` (`last`
+   says so). A router image is taken on trust (detected afterwards). The image comes from: `builtin` (ZIGMon radio only),
+   `github` (pinned in the signed `firmware.json`, below), `upload` (the page's upload, 14.5; its GBL kind must be the
+   mode's: a Zigbee application for the Zigbee modes, a Thread one for the RCP, ZIGMon radio only for `zigmon`), or `none`
+   (nothing written: the mode set, the chip looked at again). Every source that writes, and leaving `zigbee_ncp`,
+   `zigbee_router` or `thread_rcp` in any case, needs `confirm: "REPLACE"`; the refusal carries the `warning` (leaving the
+   coordinator stops its Zigbee network: its keys live in the NCP's flash).
+4. **Third-party images.** The EmberZNet and OpenThread images are not ours and are never stored in this repository or
+   built into the gateway firmware. `efr32/third_party_images.json` pins each by URL, size, SHA-256, version, source and
+   licence; `firmware.json` (signed) carries them as **`radio_third_party`**:
+   `[{"mode","target","board","product","version","file","url","size","sha256","source","license","third_party":true}]`
+   - a key of its own, so `radio_builds` keeps one build per target and board (firmware 1.3.0 refuses two) and every older
+   reader skips it. The gateway (under the switch "Updates from GitHub") checks the signature, takes the pin of its target,
+   board and mode, fetches the URL (redirects followed, every certificate checked), streams it into PSRAM with its SHA-256,
+   and installs it only when the size, the SHA-256, the GBL checks of 14.6 and the kind all match.
+5. **Module `efr32radio`**: NVS `mode`; settings `bridge_allow`, `bridge_eth_only`, `bridge_port` (1024-65535, 6638),
+   `thread_port` (6639) - in the web UI, the CLI and ZIGMon's Configure. Web calls (`/api/m/efr32radio/x/`): `mode` (GET,
+   below), `mode_set {mode, source, confirm}`, `mode_check` (the pinned images looked at), `bridge_reset` (the RESET line
+   pulsed; the bridge and its client stay, the ring dropped). CLI: `efr32radio mode [<mode> REPLACE]`, `efr32radio
+   reset`, `efr32 reset`. `status` carries `mode`; core_efr32's states add `bridge` and `router`.
+6. **ZIGMon's API** (signed, `hello` says `"radio_modes": true`):
+
+| Method, path | Body / answer |
+|---|---|
+| `GET /zigmon/v1/radio-mode` | `{"available","module_on","mode","label","state","mode_state":"running"\|"assumed"\|"needs_image"\|"bootloader"\|"no_answer"\|"starting"\|"off","firmware","firmware_label","detail","note","radio_resets","zigmon_features","switch":{"to","from","phase","progress"}\|null,"last":{"ok","msg","at","restored"},"github":{"enabled","state","known","images":[pins],"error"?},"modes":[{"id","label","product","third_party","bridge","port"?,"baud"?,"flow"?,"image":"builtin"\|"pinned"\|"upload","warning"}],"bridge":{"listening","running","mode","port","port_zigbee","port_thread","allow","allow_count","eth_only","client":{"ip","since"}\|null,"stats":{"to_client","to_radio","overflow","no_client","flushed","accepted","handovers","refused","disconnects","xoffs","xoff_timeouts"},"ring":{"used","size","peak"},"last_refused":{"ip","why"}\|null,"error"?},"upload":{...},"confirm_word":"REPLACE"}` |
+| `POST /zigmon/v1/radio-mode` | `{"mode","source","confirm"}` → 202 and the object above; 400 (an unknown mode or source, no REPLACE: `{"error","warning"}`), 409 (the module off, an install running) |
+| `POST /zigmon/v1/radio-mode/reset` | `{}` → 202 |
+| `POST /zigmon/v1/radio-mode/check` | `{}` → 202 (the pinned images looked at; follow `GET`) |
+
+ZIGMon (Settings → Devices → ESP32 gateways) shows the mode on the gateway's card - for the coordinator and the RCP the
+bridge's address with a copy button, the Zigbee2MQTT settings (or the border router's lines), the client and the counters
+- and switches it from the card or from Configure → EFR32 radio (an administrator's, typed REPLACE; the warning when the
+coordinator stops); "Reset radio"; "Allow ZIGMon's host" adds the address ZIGMon reaches the gateway from to the
+allow-list. ZIGMon keeps no third-party binary: the gateway fetches and checks it.
 
 ## 15. When the gateway's address changes (ZIGMon 5.62, additive)
 
