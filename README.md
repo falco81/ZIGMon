@@ -1798,25 +1798,71 @@ path units.
 
 **The whole installation** (Control - Backup). The database, the
 configuration, nginx with the certificate and its key, the broker with its
-users and ACL, the firewall, the units and sudoers, and Zigbee2MQTT's backup,
-in one `zigmon-full-<host>-<time>.tar.gz` in `/var/backups/zigmon`, readable
+users and ACL, the firewall, the units and sudoers, every Zigbee2MQTT backup
+kept, the ESP32 gateway firmware and the few files of zigmon's and root's own
+beside them (the tables below), in one `zigmon-full-<host>-<time>.tar.gz` in `/var/backups/zigmon`, readable
 by root only and sealed with a key only root has (`/var/lib/zigmon-root`), so
 this machine knows its own. Made every night after the database backup
 (`full_backup_nightly`, keeping `full_backup_keep`), before every upgrade and
 before every restore. A download is handed over once, optionally locked with
 a password (AES-256, PBKDF2), and deleted after it. Any part of a backup made
 here can be put back from the page; from a file made elsewhere only the
-database, the configuration, the certificate (to the files nginx reads now)
-and Zigbee's backup - nginx, the broker, the firewall and the units only by
-root on the command line, because putting those back from an uploaded file
-would make any administrator of the page root.
+database, the configuration, the certificate (to the files nginx reads now),
+the Zigbee backups, the ESP32 firmware and zigmon's own files - nginx, the
+broker, the firewall, the units and root's own files only by root on the
+command line, because putting those back from an uploaded file would make any
+administrator of the page root.
 
 ```bash
 sudo zigmon --full-backup                 # one now
-sudo zigmon --full-inspect FILE           # what is in it, and whether this machine made it
-sudo zigmon --full-restore FILE --parts database,config,web,tls,broker,firewall,system,zigbee
+sudo zigmon --full-inspect FILE           # what is in it, item by item, and whether this machine made it
+sudo zigmon --full-restore FILE           # all of it (asks first; --yes does not)
+sudo zigmon --full-restore FILE --parts database,config,web,tls,broker,firewall,system,zigbee,esp_firmware,state,helper
 zigmon --root-status                      # what root last did, and what it saw
 ```
+
+#### What a full backup holds
+
+(5.62) Each backup counts what it holds item by item when it is made
+(`holds` in its `MANIFEST.json`): the dashboard shows it for the newest one
+under the list and for each one in the dialog that puts it back, and
+`--full-inspect` prints it. The same table travels in the `RESTORE.txt`
+inside every backup and beside every one sent to another machine.
+
+| Part (`--parts`) | What | Where it goes back | From the page, a backup made elsewhere |
+|---|---|---|---|
+| `database` | The whole database, a consistent copy: history, events, devices, every setting made on the dashboard (rules, scenes, schedules, rooms...), the accounts and their passkeys, the **Shelly device backups** (every version kept) and their schedule and retention, the **ESP32 gateways' backups** (their secrets sealed with the installation's key, which is in the database too), the **TVs and their pairing secrets** (Samsung, LG, Apple TV), the **contacts**, the **ZIGMon Notifier and Stream Deck keys**, the tap keys, the **ESP32 gateways** with their keys and the firmware repository's list, the **ACME account and its key**, **where the backups go with their passwords** (SMB, SFTP...), the firewall's rules and **the addresses kept out** (the blocking lists) | `db_file`, owned by the service, 0640 | yes |
+| `config` | `/etc/zigmon/config.json` (the password of the backups is in it) | where it was; from elsewhere this machine's own paths and port are kept | yes |
+| `web` | nginx's files for the dashboard, tap and ntfy, the dashboard's password file | where they were | no |
+| `tls` | the certificate, its chain and its private key | where they were; from elsewhere only to the files nginx reads now | yes |
+| `broker` | mosquitto's configuration, passwords and ACL | where they were | no |
+| `firewall` | the saved iptables rules, the firewalld zones | where they were | no |
+| `system` | the zigmon unit, its log rotation, its sudo line, `/etc/zigmon-console-login` (the console menu at login) | where they were | no |
+| `zigbee` | **every** Zigbee2MQTT coordinator backup kept (`backup_keep`, at most the newest 60) - not the newest alone: the newest may be the one a failing stick made | `/var/lib/zigmon/backups/`, the service's | yes |
+| `esp_firmware` | the ESP32 gateway firmware repository's files, `<data>/esp-firmware/zgw-*.bin` (its list is in the database: put both back) | `esp-firmware/` beside the database, the service's, 0640 at most; checked to be a gateway image first | yes |
+| `state` | zigmon's own files beside the database: a certificate request's waiting key (`tls/*pending.key`), the copies of the broker's ACL from before zigmon changed it (`acl-backups/`) | the same folders, the service's | yes |
+| `helper` | root's own (`/var/lib/zigmon-root`): the certificate kept from before ACME (`acme-before.json`), the list of the firewalld rules zigmon put in | root's own folder, 0600 | no |
+
+A database from another machine (a new one, most likely) brings its
+accounts back beside the ones there - those there win on a name - and the
+first administrator a fresh installation made (`first-login.txt`, never
+signed in with) gives way to the house's own; one made by this machine
+keeps the accounts as they are, as it always did. It also forgets what it
+says the old machine had done to itself - the time servers put into chrony,
+a change of the network half way - so zigmon puts the time servers and the
+time zone in again on the new machine, and never another machine's network.
+
+What it deliberately does not hold, and why:
+
+| Left out | Why |
+|---|---|
+| `/var/lib/zigmon-root/backup.key`, the key that seals the backups | The seal says "made by this machine". A backup carrying its own key would let anybody holding it seal a forged one. A new machine makes its own key, so a backup from the old one is put back whole by root on the command line (`--full-restore FILE`), or its database, configuration, certificate, Zigbee, firmware and state parts from the dashboard. |
+| The program and what `install.sh` writes: `/usr/local/lib/zigmon`, `/var/www/zigmon`, the root and upgrade units, PHP's settings, `/etc/profile.d/zz-zigmon-console.sh`, `/etc/zigmon-system.json` | Put in again by `./install.sh` of the same version or newer, which comes first on a new machine. |
+| The older copies of the database and the daily settings exports (`/var/lib/zigmon/backups/zigmon-db-*.sqlite`, `zigmon-settings-*.json`) | The database itself is in the backup, and each full backup kept is such a copy; the settings export is made from the database. |
+| Work in progress and caches: `root/` and `upgrade/` (requests and answers), `rbackup/`, ACME's work folders, half-sent uploads, `/run/zigmon` (the API token and the command line's key, made again at every start), `first-login.txt`, the logs | Nothing in them outlives what they were made for. |
+| What root keeps of SELinux (its local rules, what it put right) | Made again from the new machine's own audit log: another machine's refusals are not this one's. |
+| The network, the host name, `/etc/chrony.conf`, the system's trusted roots | The time servers, the time zone and the trusted roots are in the database and zigmon puts them in again on the new machine; its network is its own (another machine, another card). |
+| Other programs' own data: Zigbee2MQTT's data folder, mosquitto's retained messages, ntfy's users and `server.yml`, Suricata on the proxy | Not zigmon's. Zigbee2MQTT's coordinator backup (in `zigbee`) is the file that replaces a dead stick; the rest is that program's to back up. |
 
 **Network** (Control - Network, 5.21). The machine's address - set by hand or
 from DHCP - its gateway, DNS servers, search domains, IPv6 and host name, put

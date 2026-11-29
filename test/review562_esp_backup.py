@@ -343,6 +343,13 @@ else:
                          capture_output=True, text=True, env=dict(os.environ, **ROOT_ENV), timeout=300)
     made = json.loads((got.stdout.strip().splitlines() or ['{}'])[-1]) if got.returncode == 0 else {}
     check(made.get('file') and 'database' in made.get('parts', []), 'the full backup: %s %s' % (got.returncode, got.stderr[-600:]))
+    # what it holds (MANIFEST.json, --full-inspect): the gateways' backups counted as theirs, not as Shelly's
+    holds = {h.get('item'): h for h in (made.get('holds') or [])}
+    esp_n = (d.store.db.execute("SELECT COUNT(*) FROM shelly_backups WHERE app='esp32'").fetchone() or [0])[0]
+    check(esp_n and (holds.get('esp_gateway_backups') or {}).get('count') == esp_n,
+          'holds: ESP32 gateway backups %r, %d in the database' % (holds.get('esp_gateway_backups'), esp_n))
+    check((holds.get('shelly_backups') or {}).get('count') == 0,
+          'holds: the gateways\' backups counted as Shelly backups %r' % holds.get('shelly_backups'))
     # a fresh machine: another state directory, another root key
     STATE2, ETC2 = W / 'state2', W / 'etc2'
     for x in (STATE2 / 'root', STATE2 / 'backups', ETC2 / 'zigmon'):
