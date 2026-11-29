@@ -10375,6 +10375,151 @@ def esp_signed(host, port, pin, key_hex, method, path, obj=None, timeout=10.0, r
     return status, data
 
 
+ESP_HOSTNAME_RE = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$')
+
+
+def esp_announce_sig(key, gwid, ts, nonce, body):
+    """(esp32 PROTOCOL.md 15) the signature of a gateway's "my address changed" notice."""
+    msg = 'zigmon-gw-announce-v1\n%s\n%s\n%s\n%s' % (gwid, ts, nonce, esp_hash(body))
+    return hmac.new(key, msg.encode('utf-8'), hashlib.sha256).hexdigest()
+
+
+def esp_announce_answer_sig(key, nonce, result):
+    """(PROTOCOL.md 15) ZIGMon's answer to a notice, signed back so the gateway knows it arrived."""
+    msg = 'zigmon-announce-resp\n%s\n%s' % (nonce, result)
+    return hmac.new(key, msg.encode('utf-8'), hashlib.sha256).hexdigest()
+
+
+def _mdns_name(data, off, depth=0):
+    """(labels, the offset after the name) of a DNS name at off - compression followed, bounded."""
+    labels, end = [], None
+    for _ in range(64):
+        if off >= len(data):
+            raise ValueError('cut short')
+        n = data[off]
+        if n == 0:
+            off += 1
+            break
+        if n & 0xC0 == 0xC0:
+            if off + 1 >= len(data) or depth > 8:
+                raise ValueError('bad pointer')
+            ptr = ((n & 0x3F) << 8) | data[off + 1]
+            if end is None:
+                end = off + 2
+            more, _o = _mdns_name(data, ptr, depth + 1)
+            labels.extend(more)
+            off = None
+            break
+        labels.append(data[off + 1:off + 1 + n].decode('utf-8', 'replace'))
+        off += 1 + n
+    return labels, (end if end is not None else off)
+
+
+def esp_mdns_query(questions, dest=('224.0.0.251', 5353), timeout=1.5):
+    """(esp32 PROTOCOL.md 15) One mDNS question round, asked as a "legacy unicast" query (from a port of
+    our own, so the answers come straight back): questions are (name, qtype) - 1 (A) or 12 (PTR).
+    Every record of every answer, as dicts {name, type, data, ...}: A {ip}, PTR {target}, SRV {target,
+    port}, TXT {txt: {key: value}}. Nothing is trusted from it: an address found is only a candidate."""
+    q = struct.pack('>HHHHHH', secrets.randbelow(65536), 0, len(questions), 0, 0, 0)
+    for name, qtype in questions:
+        for label in str(name).rstrip('.').split('.'):
+            b = label.encode('utf-8')[:63]
+            q += bytes([len(b)]) + b
+        q += b'\x00' + struct.pack('>HH', qtype, 1)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    out = []
+    try:
+        try:
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+        except OSError:
+            pass
+        s.settimeout(0.2)
+        s.sendto(q, dest)
+        end = time.time() + timeout
+        while time.time() < end and len(out) < 200:
+            try:
+                data, _src = s.recvfrom(9000)
+            except (socket.timeout, TimeoutError):
+                continue
+            except OSError:
+                break
+            try:
+                out.extend(_mdns_records(data))
+            except (ValueError, IndexError, struct.error):
+                continue
+    finally:
+        s.close()
+    return out
+
+
+def _mdns_records(data):
+    if len(data) < 12:
+        raise ValueError('short')
+    _id, flags, qd, an, ns, ar = struct.unpack('>HHHHHH', data[:12])
+    if not flags & 0x8000:
+        return []                                          # a question, not an answer
+    off = 12
+    for _ in range(qd):
+        _n, off = _mdns_name(data, off)
+        off += 4
+    recs = []
+    for _ in range(min(an + ns + ar, 100)):
+        labels, off = _mdns_name(data, off)
+        rtype, _cls, _ttl, rdlen = struct.unpack('>HHIH', data[off:off + 10])
+        off += 10
+        rd = data[off:off + rdlen]
+        r = {'name': '.'.join(labels).lower(), 'type': rtype}
+        if rtype == 1 and rdlen == 4:
+            r['ip'] = socket.inet_ntoa(rd)
+        elif rtype == 12:
+            r['target'] = '.'.join(_mdns_name(data, off)[0]).lower()
+        elif rtype == 33 and rdlen >= 7:
+            r['port'] = struct.unpack('>H', rd[4:6])[0]
+            r['target'] = '.'.join(_mdns_name(data, off + 6)[0]).lower()
+        elif rtype == 16:
+            txt, i = {}, 0
+            while i < len(rd):
+                n = rd[i]
+                kv = rd[i + 1:i + 1 + n].decode('utf-8', 'replace')
+                i += 1 + n
+                if '=' in kv:
+                    k, v = kv.split('=', 1)
+                    txt[k.lower()] = v
+            r['txt'] = txt
+        off += rdlen
+        recs.append(r)
+    return recs
+
+
+def esp_mdns_find(gwid, hostname, dest=('224.0.0.251', 5353), timeout=1.5, port=443):
+    """(PROTOCOL.md 15) Where mDNS says the gateway is: [(how, host, port)] - its <hostname>.local first (at
+    port, the one it had: an address changes, its port does not), then the _zigmon-gw._tcp instance whose TXT
+    id is the gateway's (at its SRV port). Candidates only."""
+    qs = [('_zigmon-gw._tcp.local', 12)]
+    if hostname and ESP_HOSTNAME_RE.match(hostname):
+        qs.insert(0, ('%s.local' % hostname, 1))
+    recs = esp_mdns_query(qs, dest, timeout)
+    a = {}
+    for r in recs:
+        if r['type'] == 1 and r.get('ip'):
+            a.setdefault(r['name'], r['ip'])
+    found = []
+    if hostname and a.get('%s.local' % hostname):
+        found.append(('hostname', a['%s.local' % hostname], port))
+    srv = {r['name']: r for r in recs if r['type'] == 33}
+    for r in recs:
+        if r['type'] == 16 and str((r.get('txt') or {}).get('id') or '').lower() == gwid and r['name'] in srv:
+            s = srv[r['name']]
+            ip = a.get(s.get('target'))
+            if ip:
+                found.append(('mdns', ip, int(s.get('port') or 443)))
+    out = []
+    for f in found:
+        if not any(f[1:] == g[1:] for g in out):
+            out.append(f)
+    return out
+
+
 def esp_clean_entity(module, raw):
     """One ENTITY as the gateway described it, checked field by field - or None."""
     if not isinstance(raw, dict):
@@ -11061,6 +11206,13 @@ class EspGateways(object):
             out.append({'id': r['id'], 'name': r.get('name') or r['id'], 'address': r.get('address'),
                         'fingerprint': r.get('fingerprint'), 'key_set': bool(key), 'key_hint': key[-2:] if key else '',
                         'paired_at': r.get('paired_at'), 'paired_by': r.get('paired_by') or '',
+                        # (PROTOCOL.md 15) how its address was last set, its name, finding it again, its notices
+                        'address_how': r.get('address_how') or 'pairing',
+                        'address_how_words': self.ESP_ADDR_HOW.get(r.get('address_how') or 'pairing', ''),
+                        'address_at': r.get('address_at') or r.get('paired_at'), 'address_by': r.get('address_by') or '',
+                        'address_prev': r.get('address_prev') or '', 'hostname': r.get('hostname') or '',
+                        'refind': r.get('refind', True) is not False, 'refind_note': rt.get('refind'),
+                        'announce': r.get('announce') is True, 'announced': rt.get('announced'),
                         'enabled': r.get('enabled', True) is not False, 'described_at': (r.get('described') or {}).get('at'),
                         'modules': modules, 'entities': len(self.esp_entities(r)), 'used': len(self.esp_used(r)),
                         'hello': {k: hello.get(k) for k in ('fw', 'model', 'mac_tail', 'rssi', 'uptime', 'time_set', 'name',
@@ -11336,7 +11488,13 @@ class EspGateways(object):
                 or 'ESP32 gateway %s' % gwid[-6:]
             new = dict(old or {}, id=gwid, name=label, address=shown, fingerprint=fingerprint, key=key,
                        paired_at=int(time.time()), paired_by=esp_words(by, 60), enabled=True,
-                       hello=self._esp_hello_clean(hello, data))
+                       hello=self._esp_hello_clean(hello, data),
+                       # (PROTOCOL.md 15) how its address was set, its mDNS name for finding it again
+                       address_how='pairing', address_at=int(time.time()), address_by=esp_words(by, 60))
+            cleaned = new['hello']
+            if cleaned.get('hostname'):
+                new['hostname'] = cleaned['hostname']
+            new['announce'] = cleaned.get('announce') is True
             new.setdefault('use', {})
             new.setdefault('described', None)
             rows = [r for r in rows if r['id'] != gwid] + [new]
@@ -11365,6 +11523,11 @@ class EspGateways(object):
                 out[k] = int(v)
         if 'time_set' in h:
             out['time_set'] = h.get('time_set') is True
+        # (PROTOCOL.md 15) its mDNS name, and whether it announces its own address changes (opt-in there)
+        hn = str(h.get('hostname') or '').lower()
+        if ESP_HOSTNAME_RE.match(hn):
+            out['hostname'] = hn
+        out['announce'] = h.get('announce') is True
         # (firmware 1.0.1, PROTOCOL.md 9.1) it can blink its LED: POST /identify
         out['identify'] = h.get('identify') is True
         # (5.62, PROTOCOL.md 5.2) store-and-forward: events it kept while ZIGMon was away
@@ -11374,6 +11537,275 @@ class EspGateways(object):
             out['stored'] = n if isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 10 ** 7 else 0
         out['at'] = int(time.time())
         return out
+
+    # -- (esp32 PROTOCOL.md 15) its address: changed by hand, found again, announced --------------------
+    # An address is never trusted alone: a gateway is the one paired with only when it shows the pinned
+    # certificate AND a signed hello comes back signed with its device key and says its id.
+    ESP_REFIND_AFTER_S = 120        # unreachable this long: looked for (its name, mDNS)
+    ESP_REFIND_EVERY_S = 300        # ... at most this often
+    ESP_MDNS_DEST = ('224.0.0.251', 5353)
+    ESP_MDNS_WAIT_S = 1.5
+    ESP_REFIND_RESOLVER = True      # also the system's resolver for <hostname>.local (nss-mdns, a router's DNS)
+    ESP_CHECK_TIMEOUT_S = 6.0
+    ESP_ADDR_TRIES = (6, 60)        # manual changes of one gateway: at most 6 a minute
+    ESP_ANNOUNCE_GAP_S = 30         # one notice of a gateway handled this often
+    ESP_ANNOUNCE_MOST = (30, 60)    # notices of all of them: at most 30 a minute
+    ESP_ADDR_HOW = {'pairing': 'set at pairing', 'manual': 'changed by hand', 'mdns': 'found via mDNS',
+                    'hostname': 'found by its name', 'announced': 'announced by the gateway'}
+
+    def _esp_verify_at(self, row, host, port):
+        """The hello of the gateway of row at host:port - or EspError, its words saying why not."""
+        t = self.ESP_CHECK_TIMEOUT_S
+        try:
+            seen = esp_fingerprint(host, port, t)
+        except EspError as e:
+            raise EspError(e.kind, 'nothing answers as a gateway at %s: %s' % (esp_address('%s:%d' % (
+                ('[%s]' % host) if ':' in host else host, port))[2], e.words))
+        if not hmac.compare_digest(seen, str(row.get('fingerprint') or '')):
+            # whose certificate? our key asked under it (a signed hello: nothing secret goes)
+            ours = False
+            try:
+                _s, h = esp_signed(host, port, seen, row['key'], 'GET', ESP_BASE + '/hello', None, t)
+                ours = str(h.get('id') or '').lower() == row['id']
+            except EspError:
+                pass
+            if ours:
+                raise EspError('cert_new', 'the gateway answers there with its key, but it has made a new certificate '
+                                           '(%s…) - pair it again (Pair again) to trust it; the address was not changed'
+                               % seen[:12])
+            raise EspError('cert', 'a different device answers there: its certificate is not the one paired with '
+                                   '- nothing was changed (if this is the gateway after a factory reset, pair it again)')
+        try:
+            _s, hello = esp_signed(host, port, row['fingerprint'], row['key'], 'GET', ESP_BASE + '/hello', None, t)
+        except EspError as e:
+            if e.kind == 'auth':
+                raise EspError('auth', 'it shows the paired certificate but refused ZIGMon’s signature - is it still '
+                                       'paired with this ZIGMon? Nothing was changed')
+            if e.kind == 'sig':
+                raise EspError('sig', 'it shows the paired certificate but its answer is not signed with the key - refused')
+            raise
+        said = str(hello.get('id') or '').lower()
+        if said != row['id']:
+            raise EspError('id', 'it says it is gateway %s, not %s - refused' % (esp_words(said, 20) or '(none)', row['id']))
+        return hello
+
+    def _esp_addr_note(self, rt, **kw):
+        rt['refind'] = dict(kw, at=int(time.time()))
+
+    def esp_set_address(self, gwid, address, port=None, by='', how='manual', note=''):
+        """Its address changed, checked first (_esp_verify_at): only then kept, and the gateway asked there."""
+        self._esp_init()
+        row = self.esp_row(gwid)
+        if row is None:
+            raise ValueError('no such gateway')
+        text = str(address or '').strip()
+        if port not in (None, '', 0):
+            try:
+                p = int(str(port).strip())
+            except ValueError:
+                raise ValueError('the port is a number from 1 to 65535')
+            if not 0 < p < 65536:
+                raise ValueError('the port is a number from 1 to 65535')
+            h0, p0, _sh = esp_address(text)
+            if re.search(r':\d{1,5}$', text.split(']')[-1]) and p0 != p:
+                raise ValueError('two ports given: %d in the address and %d' % (p0, p))
+            text = ('[%s]' % h0 if ':' in h0 else h0) + ':%d' % p
+        host, port, shown = esp_address(text)
+        name = row.get('name') or gwid
+        rt = self._esp_rt_of(gwid)
+        if how == 'manual':
+            tries = [t for t in rt.get('addr_tries') or [] if time.time() - t < self.ESP_ADDR_TRIES[1]]
+            if len(tries) >= self.ESP_ADDR_TRIES[0]:
+                raise ValueError('too many tries for %s - wait a minute' % name)
+            rt['addr_tries'] = tries + [time.time()]
+        lock = rt.setdefault('addr_lock', threading.Lock())
+        if not lock.acquire(timeout=30):
+            raise ValueError('%s is being checked at another address just now - try again in a moment' % name)
+        try:
+            try:
+                hello = self._esp_verify_at(row, host, port)
+            except EspError as e:
+                if how == 'manual':
+                    self.store.add_event('security', 'ESP32 gateway %s: address %s refused (%s)%s' % (
+                        name, shown, e.words, (' (%s)' % esp_words(by, 60)) if by else ''), 'warn', self.esp_device_id(gwid))
+                raise
+            old = row.get('address') or ''
+            fields = {'address': shown, 'address_how': how, 'address_at': int(time.time()),
+                      'address_by': esp_words(by, 60), 'address_prev': old if old != shown else row.get('address_prev') or ''}
+            hn = str(hello.get('hostname') or '').lower()
+            if ESP_HOSTNAME_RE.match(hn):
+                fields['hostname'] = hn
+            if old == shown and how != 'manual':
+                fields = {}                  # nothing new: an announcement of the address it is at
+            if fields:
+                self._esp_change(gwid, **fields)
+            self._esp_addr_note(rt, ok=True, how=how, address=shown,
+                                words=('found again at %s %s' % (shown, {'mdns': 'via mDNS', 'hostname': 'by its name %s.local' % (
+                                    row.get('hostname') or hn), 'announced': 'as the gateway announced'}.get(how, 'by hand')))
+                                if old != shown else 'at %s, as before' % shown)
+        finally:
+            lock.release()
+        if old != shown:
+            via = {'manual': '', 'mdns': ' - found via mDNS', 'hostname': ' - found by its name %s.local' % (
+                row.get('hostname') or hn), 'announced': ' - as the gateway announced'}.get(how, '')
+            self.store.add_event('device', 'ESP32 gateway %s: address changed from %s to %s (checked: same certificate and key)%s%s%s'
+                                 % (name, old or '?', shown, via, (' by %s' % esp_words(by, 60)) if by else '',
+                                    (' %s' % note) if note else ''), 'info', self.esp_device_id(gwid))
+            log('ESP32 gateway %s: address %s -> %s (%s)' % (name, old, shown, how))
+        if old != shown or rt.get('online') is not True:
+            self.esp_restart(gwid)
+        self.bump()
+        return {'ok': True, 'id': gwid, 'address': shown, 'changed': old != shown,
+                'message': ('%s is now at %s - same certificate and key' % (name, shown)) if old != shown
+                else '%s is at %s already' % (name, shown)}
+
+    def esp_set_refind(self, gwid, on, by=''):
+        if not isinstance(on, bool):
+            raise ValueError('on is true or false')
+        row = self._esp_change(gwid, refind=on)
+        if row is None:
+            raise ValueError('no such gateway')
+        self.store.add_event('device', 'ESP32 gateway %s: finding it again by itself %s (%s)' % (
+            row.get('name') or gwid, 'on' if on else 'off', by or 'the dashboard'), 'info', self.esp_device_id(gwid))
+        self.bump()
+        return {'ok': True, 'message': 'finding %s again by itself: %s' % (row.get('name') or gwid, 'on' if on else 'off')}
+
+    def _esp_refind_maybe(self, row, rt):
+        """Unreachable for ESP_REFIND_AFTER_S: its name (<hostname>.local) and an mDNS browse for its id are
+        asked, at most every ESP_REFIND_EVERY_S - each address found taken only after _esp_verify_at.
+        True when it was found (its thread is started again)."""
+        if row.get('refind', True) is False or row.get('enabled', True) is False:
+            return False
+        now = time.time()
+        if rt.get('online') is not False or now - (rt.get('since') or now) < self.ESP_REFIND_AFTER_S:
+            return False
+        if now - (rt.get('refind_try') or 0) < self.ESP_REFIND_EVERY_S:
+            return False
+        rt['refind_try'] = now
+        name = row.get('name') or row['id']
+        hn = str(row.get('hostname') or '').lower()
+        cur = row.get('address') or ''
+        try:
+            cur_port = esp_address(cur)[1]
+        except ValueError:
+            cur_port = 443
+        try:
+            cands = esp_mdns_find(row['id'], hn, self.ESP_MDNS_DEST, self.ESP_MDNS_WAIT_S, cur_port)
+        except OSError as e:
+            cands = []
+            log('ESP32 gateway %s: mDNS: %s' % (name, e), 'debug')
+        if hn and self.ESP_REFIND_RESOLVER and not any(c[0] == 'hostname' for c in cands):
+            try:                                   # the system's resolver (nss-mdns, a router's DNS)
+                for _f, _t, _p, _c, sa in socket.getaddrinfo('%s.local' % hn, cur_port, socket.AF_INET, socket.SOCK_STREAM)[:2]:
+                    cands.append(('hostname', sa[0], cur_port))
+            except (OSError, UnicodeError):
+                pass
+        tried = []
+        for how, ip, port in cands:
+            shown = esp_address('%s:%d' % (ip, port))[2]
+            if shown == cur or shown in tried:
+                continue
+            tried.append(shown)
+            try:
+                self.esp_set_address(row['id'], shown, how=how)
+                log('ESP32 gateway %s found again at %s (%s)' % (name, shown, how))
+                return True
+            except (EspError, ValueError) as e:
+                words = getattr(e, 'words', None) or str(e)
+                log('ESP32 gateway %s: %s at %s refused: %s' % (name, how, shown, words), 'info')
+                if getattr(e, 'kind', '') in ('cert', 'cert_new', 'sig', 'id', 'auth'):
+                    self.store.add_event('security', 'ESP32 gateway %s: %s named %s, but %s' % (
+                        name, 'mDNS' if how == 'mdns' else 'its name %s.local' % hn, shown, words), 'warn',
+                        self.esp_device_id(row['id']))
+        self._esp_addr_note(rt, ok=False, how='search', words='looked for it %s: %s' % (
+            'by its name %s.local and over mDNS' % hn if hn else 'over mDNS',
+            'tried %s, not it' % ', '.join(tried) if tried else 'nothing found (mDNS reaches one network segment only)'))
+        self.bump()
+        return False
+
+    def esp_announce(self, heads, raw, came=''):
+        """(PROTOCOL.md 15) POST /api/esp/announce: a gateway says its address changed. Off unless a
+        gateway has the announcement on; signed with its device key; rate-limited; and the address it
+        names is taken only after the same check as a change by hand. (status, answer)."""
+        self._esp_init()
+        rows = [r for r in self.esp_rows() if r.get('announce') is True and r.get('enabled', True) is not False]
+        if not rows:
+            return 404, {'ok': False, 'error': 'no gateway announces its address here'}
+        now = time.time()
+        with self._esp_lock:
+            seen = self.__dict__.setdefault('_esp_ann_seen', collections.deque(maxlen=256))
+            hits = self.__dict__.setdefault('_esp_ann_hits', collections.deque(maxlen=200))
+            while hits and now - hits[0] > self.ESP_ANNOUNCE_MOST[1]:
+                hits.popleft()
+            if len(hits) >= self.ESP_ANNOUNCE_MOST[0]:
+                return 429, {'ok': False, 'error': 'too many notices', 'retry_in': self.ESP_ANNOUNCE_MOST[1]}
+            hits.append(now)
+        gwid = str(heads.get('x-gw-id') or '').strip().lower()
+        ts = str(heads.get('x-gw-ts') or '').strip()
+        nonce = str(heads.get('x-gw-nonce') or '').strip().lower()
+        sig = str(heads.get('x-gw-sig') or '').strip().lower()
+        if not (ESP_ID_RE.match(gwid) and re.match(r'^\d{1,10}$', ts) and re.match(r'^[0-9a-f]{32}$', nonce)
+                and re.match(r'^[0-9a-f]{64}$', sig)) or not isinstance(raw, (bytes, str)) or len(raw) > 2048:
+            return 400, {'ok': False, 'error': 'not a gateway notice'}
+        raw = raw.encode('utf-8') if isinstance(raw, str) else raw
+        row = next((r for r in rows if r['id'] == gwid), None)
+        if row is None:
+            return 403, {'ok': False, 'error': 'not accepted'}
+        key = bytes.fromhex(row['key'])
+        name = row.get('name') or gwid
+        if not hmac.compare_digest(esp_announce_sig(key, gwid, ts, nonce, raw), sig):
+            self.store.add_event('security', 'ESP32 gateway %s: a notice of a new address not signed with its key - '
+                                 'ignored (from %s)' % (name, esp_words(came, 60) or '?'), 'warn', self.esp_device_id(gwid))
+            return 401, {'ok': False, 'error': 'not accepted'}
+        t = int(ts)
+        if t >= 1700000000 and abs(now - t) > 300:
+            return 401, {'ok': False, 'error': 'its time is more than 5 minutes off - not accepted'}
+        with self._esp_lock:
+            if nonce in seen:
+                return 401, {'ok': False, 'error': 'seen already'}
+            seen.append(nonce)
+        rt = self._esp_rt_of(gwid)
+        if now - (rt.get('announce_at') or 0) < self.ESP_ANNOUNCE_GAP_S:
+            return 429, {'ok': False, 'error': 'one notice per %d s' % self.ESP_ANNOUNCE_GAP_S,
+                         'retry_in': int(self.ESP_ANNOUNCE_GAP_S - (now - rt['announce_at'])) + 1}
+        try:
+            body = json.loads(raw.decode('utf-8'))
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        if not isinstance(body, dict) or str(body.get('id') or '').lower() != gwid:
+            return 400, {'ok': False, 'error': 'the notice is not a JSON object with its id'}
+        ip = str(body.get('ip') or '')
+        try:
+            if ipaddress.ip_address(ip).version != 4:
+                raise ValueError(ip)
+        except ValueError:
+            return 400, {'ok': False, 'error': 'ip is an IPv4 address'}
+        p = body.get('port', 443)
+        if not isinstance(p, int) or isinstance(p, bool) or not 0 < p < 65536:
+            return 400, {'ok': False, 'error': 'port is 1-65535'}
+        rt['announce_at'] = now
+        shown = esp_address('%s:%d' % (ip, p))[2]
+        hn = str(body.get('hostname') or '').lower()
+        if ESP_HOSTNAME_RE.match(hn) and hn != row.get('hostname'):
+            self._esp_change(gwid, hostname=hn)
+        rt['announced'] = {'address': shown, 'at': int(now), 'why': esp_words(body.get('why'), 20)}
+        result = 'same' if shown == row.get('address') and rt.get('online') is True else 'checking'
+        log('ESP32 gateway %s announced %s (%s)%s' % (name, shown, esp_words(body.get('why'), 20) or '-',
+                                                     '' if result == 'checking' else ': where it is already'))
+        if result == 'checking':
+            def check():
+                try:
+                    self.esp_set_address(gwid, shown, how='announced')
+                except (EspError, ValueError) as e:
+                    words = getattr(e, 'words', None) or str(e)
+                    self._esp_addr_note(rt, ok=False, how='announced', address=shown, words='announced %s: %s' % (shown, words))
+                    self.store.add_event('security' if getattr(e, 'kind', '') in ('cert', 'cert_new', 'sig', 'id', 'auth')
+                                         else 'device', 'ESP32 gateway %s announced %s, not taken: %s' % (name, shown, words),
+                                         'warn', self.esp_device_id(gwid))
+                    self.bump()
+            threading.Thread(target=check, name='esp-ann-%s' % gwid[-6:], daemon=True).start()
+        return 202 if result == 'checking' else 200, {'ok': True, 'result': result,
+                                                      'sig': esp_announce_answer_sig(key, nonce, result)}
 
     # -- detecting what it has --
     def esp_detect(self, gwid, quiet=False, by=''):
@@ -12421,6 +12853,14 @@ class EspGateways(object):
                     _s, hello = self._esp_call(row, 'GET', '/hello')
                     rt['hello'] = self._esp_hello_clean(hello)
                     hello_at = time.time()
+                    # (PROTOCOL.md 15) its name and whether it announces itself, kept for finding it again
+                    keep = {}
+                    if rt['hello'].get('hostname') and rt['hello']['hostname'] != row.get('hostname'):
+                        keep['hostname'] = rt['hello']['hostname']
+                    if rt['hello']['announce'] != (row.get('announce') is True):
+                        keep['announce'] = rt['hello']['announce']
+                    if keep:
+                        row = self._esp_change(gwid, **keep) or row
                     self._esp_mark(row, True)
                     self._esp_gw_record(row, rt['hello'])
                     if after is None:
@@ -12490,6 +12930,13 @@ class EspGateways(object):
                 after = None
                 row = self.esp_row(gwid) or row
                 self._esp_mark(row, False, e.words, e.kind)
+                # (PROTOCOL.md 15) away for a while: perhaps its address changed - looked for by its name and mDNS
+                if e.kind == 'net':
+                    try:
+                        if self._esp_refind_maybe(row, rt):
+                            return
+                    except Exception as x:               # noqa: BLE001 - the thread stays
+                        log('ESP32 gateway %s: finding it again: %s%s' % (gwid, type(x).__name__, fault_where(x)), 'warn')
                 if e.kind == 'cert':
                     wait = self.ESP_CERT_BACKOFF_S
                 else:
@@ -12637,6 +13084,11 @@ class EspGateways(object):
             if not ok:
                 raise ValueError(words)
             return {'ok': True, 'message': words}
+        if act == 'address':
+            # (PROTOCOL.md 15) a new address: taken only when the same certificate and key answer there
+            return self.esp_set_address(gwid, body.get('address'), body.get('port'), by=by or 'the dashboard')
+        if act == 'refind':
+            return self.esp_set_refind(gwid, body.get('on'), by)
         if act == 'reconnect':
             self._esp_rt_of(gwid)['online'] = None
             self.esp_restart(gwid)
@@ -12664,7 +13116,7 @@ class EspGateways(object):
         if act == 'log':
             return self.esp_log(gwid, body.get('lines') or 200)
         raise ValueError('action is one of probe, pair, detect, use, forget_entity, room, tag_rooms, rename, enable, disable, unpair, delete, '
-                         'reconnect, identify, module, fw_update, fw_cancel, fw_rollback, fw_delete, fw_notes, fw_settings, '
+                         'reconnect, address, refind, identify, module, fw_update, fw_cancel, fw_rollback, fw_delete, fw_notes, fw_settings, '
                          'config_get, config_set, config_bulk, template_save, template_apply, template_import, '
                          'template_export, template_delete, reboot, ntp_sync, factory_reset, password, log')
 
@@ -61652,6 +62104,15 @@ class ApiHandler(BaseHTTPRequestHandler):
             if path.startswith('/api/deck/') and path != '/api/deck/admin':
                 # (5.59) ZIGMon for Stream Deck: its own header, no API token, no sign-in
                 return self._deck(d, path[len('/api/deck/'):], q, body, 'POST')
+            if path == '/api/esp/announce':
+                # (esp32 PROTOCOL.md 15) a gateway's "my address changed": signed with its device key, no
+                # API token, no sign-in; off unless a gateway announces itself; the address it names is
+                # taken only after the certificate and the signed id were checked there
+                heads = {k.lower(): self.headers.get(k) for k in ('X-Gw-Id', 'X-Gw-Ts', 'X-Gw-Nonce', 'X-Gw-Sig')}
+                raw = body.get('raw') if isinstance(body.get('raw'), str) else None
+                came = esp_words(body.get('from'), 60) or self._caller()
+                code, out = d.esp_announce(heads, raw, came)
+                return self._send(code, out)
             if path.startswith('/api/notifier/') and path not in ('/api/notifier/keys', '/api/notifier/app',
                                                                   '/api/notifier/attrs'):
                 # (5.59.4) the desktop app sends an SMS: its own key in its own header, as its reads
