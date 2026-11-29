@@ -935,7 +935,7 @@ implementace v C++; viz [`NOTICE`](NOTICE).
 SLZB-06Mg26U je koordinátor Zigbee: **ESP32-S3R2** (2 MB PSRAM quad, 16 MB flash), ethernetový čip
 **WIZnet W5500** (napájení **PoE 802.3af** nebo **USB-C**) a rádio Zigbee **EFR32MG26**. S tímto
 firmwarem je z něj brána ZIGMonu **na Ethernetu**: bez Zigbee (vaše Zigbee běží jinde); EFR32 je
-držen v resetu a firmware ho nikdy neflashuje ani s ním nekomunikuje.
+držen v resetu – nebo ho modul EFR32 rádio zapojí jako druhé rádio (oddíl 17).
 
 **Co funguje:** Ethernet (DHCP nebo pevná adresa, DNS, „nejdřív Ethernet“ s Wi-Fi jako zálohou,
 nebo „jen Ethernet“ s vypnutým rádiem Wi-Fi), Wi-Fi, webové rozhraní, párování a podepsané API
@@ -1067,3 +1067,61 @@ Mapa pinů je z uvedených zdrojů; logika je otestovaná nativně a proti simul
 přeložené. Na zařízení je třeba ověřit: start W5500 na těchto pinech, polaritu LED1 a LED linky,
 klidný EFR32 v resetu, napájení PoE/USB-C s GPIO 47/48 ponechanými být, konzoli na USB-C a 2 MB PSRAM
 QSPI. Příkazy `board` a `mem` v konzoli a stránka Systém ukážou, co firmware našel.
+
+## 17. EFR32 jako druhé rádio (SLZB-06Mg26U, modul `efr32radio`)
+
+**EFR32MG26** v SLZB-06Mg26U je výborné rádio 2,4 GHz (+20 dBm, citlivější přijímač než rádio ESP32).
+Pokud stick nepoužíváte pro Zigbee, modul **EFR32 rádio** ho zapojí do práce s naším vlastním
+firmwarem **ZIGMon radio** (`efr32/`, sestavený ze Simplicity SDK od Silicon Labs; žádné Zigbee, žádný
+BLE stack, jen rádio):
+
+- **Druhý přijímač BLE.** Každé reklamní vysílání BLE, které zachytí, jde tam, kam i to z ESP32: BLE
+  senzory, BLE přítomnost, Najít v okolí, BLE u dálkových ovladačů světel. S vypnutou volbou *Ponechat
+  vlastní BLE skenování ESP32* (výchozí) zůstane rádio ESP32 pro Wi-Fi a zámky Yeelock. Filtry (nejslabší
+  RSSI, začátky adres, opakování) běží přímo na EFR32.
+- **Vysílač BLE.** Příkazy pro BLE lampy jdou ven přes EFR32; volitelně maják (iBeacon, nebo BTHome
+  s teplotou EFR32).
+- **Ovladače Mi-Light a XN297 bez nRF24L01+.** Jeho surové rádio GFSK (250 kb/s, 1 a 2 Mb/s) je
+  2,4GHz rádiem modulu dálkových ovladačů světel (*2,4GHz rádio: EFR32*, na této desce výchozí):
+  klonování, párování, sniffer, naučené klávesy – stejně jako s nRF24.
+- **Stránka spektra 2,4 GHz.** Prochází 2400–2483 MHz po 1 nebo 2 MHz: živý sloupcový graf s drženou
+  špičkou, vyznačené kanály Wi-Fi 1/6/11 a kanály Zigbee, vodopád, nejtišší kanál Zigbee a nejtišší
+  z Wi-Fi 1/6/11 – pro volbu kanálu vaší Wi-Fi a sítě Zigbee. ZIGMon dostane šum každého kanálu
+  Zigbee jako senzor (`efr32radio.noise_11` .. `noise_26`), stav a teplotu EFR32.
+
+Vypnutý modul (výchozí) nechává EFR32 **držený v resetu** jako dosud.
+
+**Instalace ZIGMon radio** (jednou): stránka *EFR32 rádio* → zapnout. Najde firmware Zigbee od SMLIGHT
+(„Jiný firmware“) a čip opět drží v resetu. V kartě *Firmware* napište **REPLACE** a stiskněte
+**Install ZIGMon radio** (obraz ~80 KB je součástí firmwaru brány). Jde přes vlastní Gecko bootloader
+EFR32 (XMODEM, ~10 s), EFR32 se restartuje a stránka ukáže *ZIGMon radio* s verzí, teplotou a nalezenými
+piny UART. Konzole: `efr32radio on`, `efr32radio install zigmon REPLACE`, `efr32radio` (stav).
+
+**Zpět na Zigbee:** stáhněte od SMLIGHT firmware koordinátoru Zigbee pro SLZB-06Mg26 (soubor `.gbl`,
+EFR32MG26; smlight.tech – webový flasher / seznam firmwarů) a na stránce *EFR32 rádio* stiskněte
+**Restore Zigbee firmware**, vyberte soubor a napište REPLACE. Pak modul vypněte (čip je v resetu; pro
+Zigbee nastavte Systém → Deska → rádio *run*, nebo nahrajte zpět firmware ESP32 od SMLIGHT). ZIGMon ten
+soubor stáhnout neumí: nenašli jsme stálou veřejnou adresu, kterou by firmware mohl ověřit.
+
+**Rizika: nízká.** Zapisuje se jen oblast aplikace ve flash EFR32, **nikdy jeho bootloader** (`.gbl`
+s aktualizací bootloaderu či Secure Engine, nebo zapisující pod 0x08006000, se odmítne). Bootloader
+nastartuje vždy, když brána drží při resetu BOOT v nule, ať je aplikace jakákoli – `.gbl` jde tedy vždy
+nahrát znovu, i nástroji SMLIGHT. ESP32 nikdy nebudí linku, kterou může budit EFR32 (hledání pinů budí
+linky TX a RTS EFR32 jen tehdy, když jsou volné).
+
+**Co není ověřeno na skutečné desce** (kód je testován nativně a proti simulátorům, podrobnosti
+v `efr32/README.md`): piny UART na straně EFR32 (hledají se za běhu, PROTOCOL.md 14.2), zda bootloader
+SMLIGHT přijme nepodepsaný `.gbl` (komunitní buildy jsou nepodepsané a na sticky SMLIGHT se instalují;
+bootloader vyžadující podpis ho odmítne a nic se nezapíše), krystal 39 MHz, PHY GFSK se skutečnými
+ovladači Mi-Light/XN297, kalibrace RSSI spektra.
+
+**Postup na skutečné desce, od nejbezpečnějšího:**
+1. Zálohujte ESP32 (oddíl 16, krok 1). Zapněte modul: stránka má ukázat *Jiný firmware: Zigbee NCP
+   (EmberZNet, EZSP/ASH)* – jen čtení, nic se nezapisuje.
+2. *Bootloader version*: má ukázat `Gecko bootloader 2.x`. Pokud ne, skončete a pošlete log.
+3. Nainstalujte ZIGMon radio. Do ~15 s se má objevit *ZIGMon radio* a piny UART. Když ho bootloader
+   odmítne, ohlásí chybu a firmware Zigbee zůstane.
+4. Zapněte BLE senzory / přítomnost: jejich vysílání teď chodí (*BLE: N adverts to the scanner*).
+5. Zapněte *Spectrum*: kanály Wi-Fi vašich přístupových bodů mají vystoupit.
+6. Dálkové ovladače světel, *2,4GHz rádio: EFR32*: Detect s vaším ovladačem Mi-Light.
+7. Obnovte Zigbee (výše) a ověřte, že cesta zpět funguje.

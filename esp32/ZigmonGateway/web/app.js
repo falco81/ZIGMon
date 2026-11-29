@@ -2602,7 +2602,7 @@
     const needs = h('div.card.lr-needs',
       h('h2', icon('info'), 'Which lamps need what'),
       h('div.lr-need', h('b', icon('bulb'), 'The ESP32 alone (BLE)'), h('div.help', 'Lamps of the LampSmart Pro, FanLamp Pro and ZhiJia apps and their remotes (BLE advertisements): pair the gateway directly, or clone the lamp\'s BLE remote. Nothing to wire.')),
-      h('div.lr-need', h('b', icon('radio'), 'Needs an nRF24L01+'), h('div.help', 'Mi-Light / MiBoxer remotes (FUT0xx; RGB+CCT, CCT, RGBW, 8-zone), and other proprietary 2.4 GHz remotes (PL1167 / XN297 style chips): clone them by protocol, or sniff and learn their keys raw.')),
+      h('div.lr-need', h('b', icon('radio'), efrOk ? 'Needs the EFR32 (or an nRF24L01+)' : 'Needs an nRF24L01+'), h('div.help', 'Mi-Light / MiBoxer remotes (FUT0xx; RGB+CCT, CCT, RGBW, 8-zone), and other proprietary 2.4 GHz remotes (PL1167 / XN297 style chips): clone them by protocol, or sniff and learn their keys raw.')),
       h('div.help', 'Not sure? Switch BLE on, press Detect and press your remote\'s keys: what it hears tells.'));
     add(ctx.cards, [on ? null : offBanner('Light remotes', null),
       on && st.nrf24 && st.radio_problem ? banner('crit', 'alert', st.radio_problem) : null,

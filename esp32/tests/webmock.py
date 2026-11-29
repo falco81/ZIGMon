@@ -820,7 +820,7 @@ def rf_command(eid, action):
 # ---- (1.2.0) Light remotes: off by default; "lightremote" switches it on with a cloned Mi-Light remote, a BLE
 # lamp paired with an id of our own and a remote of learned keys; "lightremote-detect" also detects (with what
 # it heard, sniffed and caught); "lightremote-ble" has no nRF24L01+ (BLE only) ----
-LR_ON = MODE in ('lightremote', 'lightremote-detect', 'lightremote-ble')
+LR_ON = MODE in ('lightremote', 'lightremote-detect', 'lightremote-ble', 'efr32')
 LR_MOD = {'id': 'lightremote', 'name': 'Light remotes', 'version': '1.0.0', 'icon': 'bulb',
           'description': 'Lamps of 2.4 GHz remotes and BLE lamps: clones the remote or pairs its own ID (nRF24L01+ optional)'}
 LR = {'enabled': LR_ON, 'nrf24': MODE != 'lightremote-ble', 'ble': True, 'sck': 12, 'miso': 13, 'mosi': 11, 'csn': 17, 'ce': 16, 'irq': -1,
@@ -994,8 +994,10 @@ def lr_detect():
 
 def lr_api(p, body):
     if p == '/m/lightremote':
-        settings = {k: LR[k] for k in ('enabled', 'nrf24', 'ble', 'sck', 'miso', 'mosi', 'csn', 'ce', 'irq', 'pa', 'repeats', 'report', 'detect')}
-        settings.update({'library': True, 'radio_ok': LR['enabled'] and LR['nrf24'], 'radio_problem': '', 'chip': 'nRF24L01+ (or compatible)' if LR['nrf24'] else '',
+        settings = {k: LR[k] for k in ('enabled', 'nrf24', 'ble', 'sck', 'miso', 'mosi', 'csn', 'ce', 'irq', 'pa', 'repeats', 'report', 'detect', 'radio24', 'efr32_available')}
+        if LR['radio24'] == 'efr32':   # (EFR32) the board's EFR32 is the 2.4 GHz radio
+            settings.update({'chip': 'EFR32 (ZIGMon radio)', 'ble_via_efr32': True})
+        settings.update({'library': True, 'radio_ok': LR['enabled'] and LR['nrf24'], 'radio_problem': '', 'chip': settings.get('chip') or ('nRF24L01+ (or compatible)' if LR['nrf24'] else ''),
                          'ble_ok': LR['enabled'], 'remotes': [], 'keys': []})
         return 200, {'ok': True, 'module': dict(LR_MOD, enabled=LR['enabled']),
                      'schema': {'settings': [{'key': 'enabled', 'label': 'Enabled', 'type': 'bool'},

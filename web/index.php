@@ -43987,6 +43987,32 @@ function espGwCard(g) {
   fact('In use', g.used + ' of ' + g.entities);
   fact('Paired', g.paired_at ? stamp(g.paired_at) + (g.paired_by ? ' by ' + g.paired_by : '') : '–');
   fact('Key', g.key_set ? 'set ••' + g.key_hint : 'none', g.key_set ? 'ok' : 'warn');
+  // (esp32 PROTOCOL.md 14) the board's EFR32 as a second radio: its state, and the Zigbee channels' noise
+  if (g.radio2) {
+    var r2 = g.radio2;
+    var r2w = {ready: 'ZIGMon radio', foreign: 'another firmware (install ZIGMon radio)', bootloader: 'bootloader only',
+      flashing: 'installing', starting: 'starting', no_answer: 'no answer', off: 'off'}[r2.state] || (r2.state || '–');
+    fact('Second radio', 'EFR32: ' + r2w + (r2.version ? ' ' + r2.version : '') + (r2.temperature !== null && r2.temperature !== undefined ? ' · ' + r2.temperature + ' °C' : ''),
+      r2.state === 'ready' ? 'ok' : r2.state === 'foreign' || r2.state === 'no_answer' ? 'warn' : '');
+    if (r2.noise && r2.noise.length === 16) {
+      var nz = el('div', 'esp-r2-noise');
+      nz.setAttribute('style', 'display:flex;gap:3px;align-items:flex-end;height:46px;margin-top:4px');
+      nz.title = 'The noise of Zigbee channels 11-26, measured by the EFR32' + (r2.best_zigbee ? '; the quietest: ' + r2.best_zigbee : '');
+      r2.noise.forEach(function (v, k) {
+        var col = el('div', '');
+        col.setAttribute('style', 'flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:0');
+        var q = v === null ? 0 : Math.max(0, Math.min(1, (v + 100) / 45));
+        var bar = el('i', '');
+        bar.setAttribute('style', 'display:block;width:70%;border-radius:2px;height:' + Math.round(4 + q * 26) + 'px;background:' +
+          (11 + k === r2.best_zigbee ? '#3FB950' : v === null ? '#33405a' : 'hsl(' + Math.round(200 - q * 200) + ',75%,50%)'));
+        bar.title = 'Zigbee ' + (11 + k) + ': ' + (v === null ? '–' : v + ' dBm');
+        col.appendChild(bar);
+        col.appendChild(el('span', '', String(11 + k))).setAttribute('style', 'font-size:10px;opacity:.7');
+        nz.appendChild(col);
+      });
+      fact('Zigbee noise' + (r2.best_zigbee ? ' (quietest ' + r2.best_zigbee + (r2.best_wifi ? ', Wi-Fi ' + r2.best_wifi : '') + ')' : ''), nz);
+    }
+  }
   // (5.59.4) the gateway is the parent: its facts, then each module folded under it, and each
   // module's things under the module - the way a plug's channels sit under the plug
   var fold = el('button', 'esp-gw-fold');
