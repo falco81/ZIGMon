@@ -1027,6 +1027,28 @@ Nothing in 11.1-11.8 changes. A ZIGMon before 5.61 shows a `light` read-only (an
    NVS record then ends in `C5 check from at`). Variants: `promisc_aa`, `promisc_55` (address width 2,
    00 AA / 00 55), `xn297` (the address 71 0F 55), `pl_milight_rgb_cct|rgbw|cct|rgb` (a PL1167 sync word;
    the PL1167's channel n is the nRF24's n + 2). (1.2.x fix) the Mi-Light radios listen and send on n + 2.
+11. **(11.9.6, firmware 1.3.0) IKK / EYLM SN-RF002 remotes: receive only** (additive). The family's frames
+   (GFSK 1 Mbps, a 4-byte sync word `41 44 29 54` - the setting `rf002_sync`, 8 hex digits -, the nRF24 channels
+   12 + 16 k, 18 bytes: a 10-byte ID, a 2-byte key, a 40-bit rolling code, `0x40`) are heard and never sent: the lamp
+   rejects a rolling code it has seen. A remote of the protocol `rf002` (`remote_id`: the 20 hex digits of its ID;
+   `"receive_only": true` in `items`) is described as an entity `lightremote.<id>` of type `button` with
+   `"input": true`, no actions, `"receive_only": true` and `"presses"`: its keys' names (as 11.10.2: a press is a
+   `press` event with `"press":"<name>"` beside the state `{value: last press, attrs: {press, presses, at}}`; a key
+   not named yet presses as `key_<4 hex digits>`; the repeats of one press - the same rolling code within 150 ms -
+   are ONE press). Its lamps (`<id>_<zone>`, zones 1-4 for the groups A-D) are lights with **no actions** and
+   `"receive_only": true`, their assumed state moved by the named keys (on, off, full, half, sun = white, night,
+   up/down = brightness steps, left/right = warmer/cooler, a_on .. d_off = zone 1-4). A command to either is
+   refused: 409 `receive only: this remote uses a rolling code with anti-replay - the gateway can follow it but
+   cannot send`; so are `pair`, `layout`, `layout_clone` for it. The keys are learned keys of the backend `rf002`
+   (`code`: `rf002 key 3222`; NVS: `data` = the key, 2 bytes; a remote record of the protocol ends in `A2` + the
+   10-byte ID). The rolling code is not stored, logged nor reported. Call `rf002` (GET; POST `{"op":"find",
+   "seconds"?:0-600}` | `{"op":"add","heard":n,"name","zones"?:1-4}` | `{"op":"learn","remote","names"?:[...]}`
+   (the default set: on, off, full, half, sun, night, up, down, left, right, a_on .. d_off) | `{"op":"skip"}` |
+   `{"op":"stop"}` | `{"op":"sync","sync":"41442954"}`) → `{"sync","sync_default","channels":[8],"receive_only":true,
+   "why","listening","channel"?,"problem"?,"finding","find_left_s"?,"frames","presses","bad","heard":[{"n","id",
+   "key","ch","at","presses","remote"?,"name"?}],"learn":{"active","remote","message","asking"?,"index",
+   "names":[{"name","key"?,"state":"named"|"skipped"|"asking"|"waiting"}]},"key_set":[...]}`. ZIGMon 5.62 takes the
+   remote as any input button (bindings, rules, the action history, the deck) and its lamps as read-only lights.
 
 ### 11.10 Firmware 1.3.0: buttons pressed on the gateway, BLE sensors complete, the gateway's health (ZIGMon 5.62, additive)
 

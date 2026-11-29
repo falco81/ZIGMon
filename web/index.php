@@ -4095,6 +4095,9 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .preq-fields .v.bad{color:var(--crit)}
   .preq-ip{color:var(--info);cursor:pointer;text-decoration:underline dotted}
   #blocked-history tbody tr:hover{background:rgba(88,166,255,.07)}
+  /* (5.62) the Devices and Events tables mark the row under the mouse, as the other tables do */
+  #devices-table tbody tr:hover,#events-table tbody tr:hover{background:rgba(88,166,255,.07)}
+  #devices-table tbody tr:hover > td:first-child,#events-table tbody tr:hover > td:first-child{box-shadow:inset 3px 0 0 var(--info)}
   #blocked-history th:first-child, #blocked-history td:first-child{padding-left:7px}
   #blocked-history tbody tr:hover td:first-child{box-shadow:inset 3px 0 0 var(--info)}
   /* a box standing in a row of buttons: the same shape a box in Settings has,
