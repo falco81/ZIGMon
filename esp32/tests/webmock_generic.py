@@ -12,6 +12,7 @@ import time
 MODE = 'app'
 ON = False
 NOW = lambda: int(time.time())   # noqa: E731
+T0 = NOW()   # the moments things happened: fixed, as the gateway reports them (not moving with each answer)
 
 GPIO_ITEMS = [
     {'id': 'relay_1', 'name': 'Garden pump', 'kind': 'output', 'gpio': 15, 'active_low': True, 'power_on': 'off', 'pulse_ms': 0},
@@ -199,17 +200,17 @@ def states():
             a.update(total=val, rate=1840.0, pulses=v)
         elif it['kind'] == 'button':
             val = v
-            a.update(press='double', presses=12, last_press=NOW() - 420)
+            a.update(press='double', presses=12, last_press=T0 - 420)
         else:
             val = v
-            a['last_change'] = NOW() - 1800
+            a['last_change'] = T0 - 1800
         st['gpio.' + it['id']] = {'available': True, 'value': val, 'busy': False, 'attrs': a, 'last': None}
     for d in I2C_DEVS:
-        vals = dict(I2C_VAL[d['id']], last_seen=NOW() - 12)
+        vals = dict(I2C_VAL[d['id']], last_seen=T0 - 12)
         st['i2c.' + d['id']] = {'available': True, 'value': vals[I2C_PRIMARY[d['kind']]], 'busy': False, 'attrs': vals, 'last': None}
     for s in OW_SENS:
         st['onewire.' + s['id']] = {'available': s['id'] != 'outside' or True, 'value': OW_VAL[s['id']], 'busy': False,
-                                    'attrs': {'temperature': OW_VAL[s['id']], 'last_seen': NOW() - 20}, 'last': None}
+                                    'attrs': {'temperature': OW_VAL[s['id']], 'last_seen': T0 - 20}, 'last': None}
     for r in RULES:
         st['localrules.' + r['id']] = {'available': True, 'value': 'on' if r['enabled'] else 'off', 'busy': False,
                                        'attrs': {'count': r['count'], 'fired_at': r['fired_at']}, 'last': None}
@@ -260,6 +261,20 @@ def preview():
 
 def api(p, body, raw=None, query=''):
     """(code, answer) for a route of these, or None."""
+    if p == '/command' and body is not None:
+        # (live updates) an output switched, a rule switched: the next /state shows it
+        eid, act = str(body.get('entity') or ''), str(body.get('action') or '')
+        if eid.startswith('gpio.') and isinstance(GPIO_ST.get(eid[5:]), bool) and act in ('on', 'off', 'toggle'):
+            k = eid[5:]
+            GPIO_ST[k] = (not GPIO_ST[k]) if act == 'toggle' else act == 'on'
+            return 202, {'ok': True, 'job': 'jdeadbeef'}
+        for r in RULES:
+            if eid == 'localrules.' + r['id'] and act in ('on', 'off'):
+                r['enabled'] = act == 'on'
+                return 202, {'ok': True, 'job': 'jdeadbeef'}
+        if eid == 'gpio.meter' and act == 'pulse':     # the meter's pulses (the test's)
+            GPIO_ST['meter'] += 50
+            return 202, {'ok': True, 'job': 'jdeadbeef'}
     m = None
     for mid in INFO:
         if p == '/m/' + mid:

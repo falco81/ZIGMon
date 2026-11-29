@@ -1700,10 +1700,11 @@
     // (1.2.0) the remotes, their lights and keys, Detect / Sniff (lrView)
     lightremote: { all: true, draw: (ctx) => lrView(ctx), refresh: lrRefresh, poll: 2500 },
     // (1.3) the generic modules: their settings and lists drawn here, the state polled every 2 s
-    gpio: { all: true, draw: (ctx) => gpioView(ctx) },
-    i2c: { all: true, draw: (ctx) => i2cView(ctx), poll: 5000 },
-    onewire: { all: true, draw: (ctx) => owView(ctx), poll: 5000 },
-    localrules: { all: true, draw: (ctx) => rulesView(ctx), poll: 5000 },
+    // (a poll patches the live cards only - live13Refresh; the forms stay as the user left them)
+    gpio: { all: true, draw: (ctx) => gpioView(ctx), refresh: live13Refresh },
+    i2c: { all: true, draw: (ctx) => i2cView(ctx), refresh: live13Refresh, poll: 5000 },
+    onewire: { all: true, draw: (ctx) => owView(ctx), refresh: live13Refresh, poll: 5000 },
+    localrules: { all: true, draw: (ctx) => rulesView(ctx), refresh: live13Refresh, poll: 5000 },
     // (EFR32) its state, the firmware (install, restore Zigbee), the spectrum; the settings form below
     efr32radio: { keys: [], page: efrPage, draw: efrDraw, refresh: efrRefresh, poll: 1500 },
   };
@@ -4163,6 +4164,41 @@
     try { await saveList(ctx, key, listOf(ctx, key).filter((x) => x.id !== item.id), 'Deleted'); } catch (e) { fail(e); }
   }
   // The module's own card: its switch, its pins (as numbers), the rest of the scalar settings.
+  // (1.3) Live updates of the module pages. A page is drawn once (and again after a save); the poll only
+  // patches the regions that show live values (liveSlot13): each is drawn again when what it shows changed,
+  // and never while the user is in it - focused on a control, selecting its text - or while a command is
+  // being answered. The settings cards (modCard13) are never drawn again by a poll: typing survives.
+  function userIn13(el) {
+    const a = document.activeElement;
+    if (a && a !== document.body && el.contains(a)) return true;
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed && sel.rangeCount) {
+      const r = sel.getRangeAt(0);
+      if (el.contains(r.startContainer) || el.contains(r.endContainer)) return true;
+    }
+    return false;
+  }
+  // make() -> { key, el }: key says what el shows (a change of key draws it again)
+  function liveSlot13(ctx, make) {
+    let cur = make();
+    (ctx.live13 = ctx.live13 || []).push(() => {
+      if (!cur.el.isConnected || Date.now() < (ctx.hold || 0) || userIn13(cur.el)) return;
+      const nx = make();
+      if (nx.key === cur.key) return;
+      cur.el.replaceWith(nx.el);
+      cur = nx;
+    });
+    return cur.el;
+  }
+  const liveKey13 = (ctx, eid) => JSON.stringify(ST(ctx, eid)) + '|' + Math.floor(Date.now() / 60000);   // "3 min ago" moves too
+  async function live13Refresh(ctx, force) {
+    const st = await api('/state').catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    for (const k in st.entities) if (k.startsWith(ctx.id + '.')) ctx.d.states[k] = st.entities[k];
+    noteJobs(st.jobs || []);
+    if (force) return ctx.view.draw(ctx);
+    for (const p of ctx.live13 || []) p();
+  }
   function modCard13(ctx, title, ic, keys, notes) {
     const st = ctx.d.settings || {}, sc = (ctx.d.schema || {}).settings || [];
     const en = h('input.toggle', { type: 'checkbox', checked: !!st.enabled, 'aria-label': title + ' on or off' });
@@ -4206,6 +4242,7 @@
     const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
     ctx.cards.className = 'irrf';
     ctx.cards.textContent = '';
+    ctx.live13 = [];
     add(ctx.cards, [on ? null : offBanner('GPIO', null),
       st.problem ? banner('crit', 'alert', st.problem) : null,
       h('div.grid.g2', modCard13(ctx, 'GPIO', 'switch', [], 'Each pin is one item below: a relay, a contact, a button, a dimmer or fan, an analog input or a meter\'s pulses.'),
@@ -4216,7 +4253,7 @@
     add(ctx.cards, section('Pins', items.length ? badge(items.length + ' of ' + (st.max_items || 16), 'plain') : null, addBtn));
     const g = h('div.grid.g3');
     if (!items.length) g.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('switch'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No pin set up yet'), 'Add a relay, a door contact, a button, a dimmer, an analog input or a meter.'));
-    for (const it of items) g.appendChild(gpioCard(ctx, it, fields, on));
+    for (const it of items) g.appendChild(liveSlot13(ctx, () => ({ key: liveKey13(ctx, 'gpio.' + it.id), el: gpioCard(ctx, it, fields, on) })));
     ctx.cards.appendChild(g);
   }
   // what the gateway takes for a field left empty, by kind (gpio_logic.cpp defaults())
@@ -4317,6 +4354,7 @@
     const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
     ctx.cards.className = 'irrf';
     ctx.cards.textContent = '';
+    ctx.live13 = [];
     const scan = h('button', { type: 'button', disabled: !on || !st.bus_ok, onclick: () => i2cScan(ctx) }, icon('search'), 'Scan the bus');
     add(ctx.cards, [on ? null : offBanner('I2C sensors', null), on && st.bus_problem ? banner('crit', 'alert', st.bus_problem) : null,
       h('div.grid.g2', modCard13(ctx, 'I2C bus', 'chip', ['sda', 'scl', 'khz']), wiringCard('Wiring', I2C_WIRING, 'BME280/BMP280/BME680, SHT3x/SHT4x, AHT20, BH1750, VEML7700, SCD40/41, SGP40, INA219/INA226: datasheet maths, no extra library.', ctx.pins, 'i2c'))]);
@@ -4325,7 +4363,10 @@
     add(ctx.cards, section('Devices', scan, h('button.primary', { type: 'button', onclick: () => i2cSheet(ctx, { kind: 'bme280', address: '0x76' }, fields) }, icon('plus'), 'Add')));
     const g = h('div.grid.g3');
     if (!devs.length) g.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('thermo'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No device yet'), on ? 'Scan the bus: it lists what answers and suggests what each one is.' : 'Set SDA and SCL, switch it on, then scan.'));
-    for (const x of devs) g.appendChild(sensorCard13(ctx, 'i2c.' + x.id, x.name, (x.kind || '').toUpperCase() + ' at ' + x.address, () => i2cSheet(ctx, x, fields), () => deleteFromList(ctx, 'devices', x, 'ZIGMon loses this sensor.')));
+    for (const x of devs) {
+      g.appendChild(liveSlot13(ctx, () => ({ key: liveKey13(ctx, 'i2c.' + x.id),
+        el: sensorCard13(ctx, 'i2c.' + x.id, x.name, (x.kind || '').toUpperCase() + ' at ' + x.address, () => i2cSheet(ctx, x, fields), () => deleteFromList(ctx, 'devices', x, 'ZIGMon loses this sensor.')) })));
+    }
     ctx.cards.appendChild(g);
   }
   function i2cSheet(ctx, it, fields) {
@@ -4360,6 +4401,7 @@
     const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
     ctx.cards.className = 'irrf';
     ctx.cards.textContent = '';
+    ctx.live13 = [];
     const sens = st.sensors || [];
     const fields = objField(ctx, 'sensors').item_fields || [];
     const scan = h('button', { type: 'button', disabled: !on, onclick: () => scanSheet(ctx, 'Search the wire', 'Every ROM id on the 1-Wire bus (Maxim\'s search).', (x, close) =>
@@ -4370,7 +4412,10 @@
     add(ctx.cards, section('Sensors', scan, h('button.primary', { type: 'button', onclick: () => owSheet(ctx, { resolution: '12' }, fields) }, icon('plus'), 'Add')));
     const g = h('div.grid.g3');
     if (!sens.length) g.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('thermo'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No sensor yet'), 'Scan the wire and add the ROM ids it finds.'));
-    for (const x of sens) g.appendChild(sensorCard13(ctx, 'onewire.' + x.id, x.name, x.rom + ' · ' + x.resolution + ' bits', () => owSheet(ctx, x, fields), () => deleteFromList(ctx, 'sensors', x, 'ZIGMon loses this sensor.')));
+    for (const x of sens) {
+      g.appendChild(liveSlot13(ctx, () => ({ key: liveKey13(ctx, 'onewire.' + x.id),
+        el: sensorCard13(ctx, 'onewire.' + x.id, x.name, x.rom + ' · ' + x.resolution + ' bits', () => owSheet(ctx, x, fields), () => deleteFromList(ctx, 'sensors', x, 'ZIGMon loses this sensor.')) })));
+    }
     ctx.cards.appendChild(g);
   }
   function owSheet(ctx, it, fields) {
@@ -4404,6 +4449,7 @@
     const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
     ctx.cards.className = 'irrf';
     ctx.cards.textContent = '';
+    ctx.live13 = [];
     const rules = st.rules || [];
     const ents = ctx.ents || [];
     add(ctx.cards, [on ? null : offBanner('Local rules', null),
@@ -4414,19 +4460,26 @@
     add(ctx.cards, section('Rules', h('button.primary', { type: 'button', disabled: !on, onclick: () => ruleSheet(ctx, null) }, icon('plus'), 'Add a rule')));
     const list = h('div.list.rules13');
     if (!rules.length) list.appendChild(h('div.empty', icon('bolt'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No rule yet'), 'For example: when the GPIO button is pressed, toggle the relay - also while ZIGMon is down.'));
-    for (const r of rules) {
+    for (const r of rules) list.appendChild(liveSlot13(ctx, () => ({ key: liveKey13(ctx, 'localrules.' + r.id), el: ruleRow13(ctx, r, ents, on) })));
+    ctx.cards.appendChild(list);
+    if (!ctx.ents) rulesLoad(ctx).then(() => { if (ctx.token === S.pageToken && !ctx.dirty && !userIn13(ctx.cards)) rulesView(ctx); });
+  }
+  // One rule's row: its switch and how often it fired follow the state of localrules.<id> (attrs count, fired_at).
+  function ruleRow13(ctx, r0, ents, on) {
+    const s = ST(ctx, 'localrules.' + r0.id), a = s.attrs || {};
+    const r = Object.assign({}, r0, s.value === undefined ? {} : { enabled: s.value === 'on' || s.value === true },
+      a.count === undefined ? {} : { count: a.count }, a.fired_at === undefined ? {} : { fired_at: a.fired_at });
+    {
       const t = h('input.toggle', { type: 'checkbox', checked: r.enabled !== false, disabled: !on, 'aria-label': r.name + ' enabled' });
       t.addEventListener('change', () => withBusy(null, async () => { await api('/command', { entity: 'localrules.' + r.id, action: t.checked ? 'on' : 'off' }); toast(r.name + (t.checked ? ' enabled' : ' disabled'), 'ok'); }));
       const run = h('button.small.ghost', { type: 'button', disabled: !on, title: 'Run its action now' }, icon('play'), 'Run');
       run.addEventListener('click', () => withBusy(run, async () => { const x = await api('/m/localrules/x/run', { id: r.id }); toast(x.msg || 'Done', x.ok ? 'ok' : 'crit'); }));
-      add(list, h('div.item.rule13', t,
+      return h('div.item.rule13', t,
         h('div', { style: 'min-width:0;flex:1' }, h('div.t', r.name, r.when === 'offline' ? h('span', { style: 'margin-left:8px' }, badge('only while ZIGMon is offline', 'info')) : null), h('div.s', ruleSentence(r, ents)),
           h('div.s.dim', r.count ? 'fired ' + r.count + ' time' + (r.count === 1 ? '' : 's') + ', last ' + fmtWhen13(r.fired_at) : 'not fired yet', r.cooldown_s ? ' · cooldown ' + r.cooldown_s + ' s' : '')),
-        h('div.row.rule-acts', run, h('button.small.ghost', { type: 'button', onclick: () => ruleSheet(ctx, r) }, icon('edit'), 'Edit'),
-          h('button.small.ghost', { type: 'button', onclick: () => deleteFromList(ctx, 'rules', r, 'The rule is forgotten.') }, icon('trash'), 'Delete'))));
+        h('div.row.rule-acts', run, h('button.small.ghost', { type: 'button', onclick: () => ruleSheet(ctx, r0) }, icon('edit'), 'Edit'),
+          h('button.small.ghost', { type: 'button', onclick: () => deleteFromList(ctx, 'rules', r0, 'The rule is forgotten.') }, icon('trash'), 'Delete')));
     }
-    ctx.cards.appendChild(list);
-    if (!ctx.ents) rulesLoad(ctx).then(() => { if (ctx.token === S.pageToken && !ctx.dirty) rulesView(ctx); });
   }
   // The editor: what happens (a picker of the gateway's own entities), then what is done.
   async function ruleSheet(ctx, r) {
@@ -4460,8 +4513,8 @@
             for (let i = 0; i < 20; i++) {
               await sleep(500);
               const ev = await api('/m/localrules/x/events');
-              const n = (ev.events || []).filter((x) => x.seq > before && ['single', 'double', 'long', 'press'].includes(x.kind)).pop();
-              if (n) { it.source = n.entity; it.match = n.kind === 'press' ? 'any' : n.kind; draw(); return toast('Heard ' + n.entity + ' (' + n.kind + ')', 'ok'); }
+              const n = (ev.events || []).filter((x) => x.seq > before && ['single', 'double', 'long', 'triple', 'press'].includes(x.kind)).pop();
+              if (n) { it.source = n.entity; it.match = ['single', 'double', 'long'].includes(n.kind) ? n.kind : 'any'; draw(); return toast('Heard ' + n.entity + ' (' + n.kind + ')', 'ok'); }
             }
             toast('Nothing pressed in 10 s', 'crit');
           }));
