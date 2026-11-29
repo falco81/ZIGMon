@@ -57,6 +57,17 @@ void cancelRequest();
 
 bool busy();                         // receiving, verifying or rebooting
 bool pendingVerify();
+// (1.1.1) What an app partition holds, for the System page's Storage card (core_storage.cpp):
+// the running one is this firmware; another one what core_ota recorded for it (or, flashed by
+// USB, the ESP-IDF's version text). image: it holds an image (not the one being written now).
+struct Slot {
+  char version[18];
+  bool image;
+  bool valid;      // bootable as far as core_ota knows (the running one: true)
+  bool pending;    // the running one is on trial (pending verify)
+};
+void slot(const char* label, Slot* out);
+
 // GET /zigmon/v1/firmware and GET /api/fw (PROTOCOL.md 10.2, 10.4.4).
 void status(JsonObject o);
 void printStatus(Print& p);          // the CLI's `fw`

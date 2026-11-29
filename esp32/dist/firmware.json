@@ -1,15 +1,15 @@
 {
  "product": "ZIGMon Gateway",
  "name": "ZigmonGateway",
- "version": "1.1.0",
+ "version": "1.1.1",
  "proto": 1,
  "builds": [
   {
-   "file": "ZigmonGateway-1.1.0-esp32s3.bin",
-   "size": 1997472,
-   "sha256": "2f678d7ae172adffdfb234e26732cd420e1378071a6f2a717cf9fcea30fa43f2",
+   "file": "ZigmonGateway-1.1.1-esp32s3.bin",
+   "size": 2018272,
+   "sha256": "034df4faf0fa174c3d385234c309ffa4cdd2cc48236bedcf6cad7326b2080553",
    "chip": "esp32s3",
-   "build": 1795908796,
+   "build": 1795942458,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default",
    "board": {
     "board": "ESP32S3 Dev Module",
@@ -25,9 +25,9 @@
   }
  ],
  "source": {
-  "file": "ZigmonGateway-1.1.0.zip",
-  "size": 446802,
-  "sha256": "b247b6068745f93c5df39f486690a3dad4530d964322e42b53df4babdbcd3a84",
+  "file": "ZigmonGateway-1.1.1.zip",
+  "size": 477115,
+  "sha256": "c8146edce48eae74a30964194f6d2bbed6c53b8294202075ab142018cd28ccf4",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {
@@ -41,6 +41,6 @@
    "rc-switch": "2.6.4"
   }
  },
- "sources_sha256": "28501a136518b0d82cbc388b5fee081cae81f3b855e1fa706f024346fdeb08c1",
- "built_at": 1795908874
+ "sources_sha256": "80642277a60bd98283f14e8ec835fbad9390089d60ec76032a59ab07326285da",
+ "built_at": 1795942607
 }

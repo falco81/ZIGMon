@@ -18,6 +18,10 @@ mazání, import a export – stejně jako na stránce ZIGMonu. Viz „Kontakty�
 A každé okno si pamatuje svou velikost, polohu, zda bylo maximalizované a na
 kterém monitoru (viz „Okna si pamatují, kde byla“).
 
+Od verze 1.4.3 je okno **Settings** jedním místem pro všechna nastavení a určuje
+i to, co udělá klik, dvojklik nebo prostřední tlačítko na ikoně (viz „Nastavení“
+níže).
+
 ## Instalace
 
 1. **Stáhněte aplikaci ze svého ZIGMonu:** Settings → Messages → Desktop app →
@@ -69,6 +73,58 @@ V menu (pravé tlačítko) je oddíl s aktualizacemi: **Update automatically**
    vypnuto, změna; s hysterezí). V aplikaci se pak objeví mezi čidly s ikonou
    budíku, podmínkou slovy a aktuální hodnotou – stačí je zapnout.
 
+## Nastavení (od verze 1.4.3)
+
+Pravé tlačítko → **Settings…** (hned pod Alert settings…) otevře jedno místo pro
+všechna nastavení aplikace. Vše se ukládá hned; nabídka u ikony si své přepínače
+nechává (Sound, Bring to front, Start with Windows, Update automatically) a obojí
+ukazuje vždy totéž – co změníte na jednom místě, změní se i na druhém.
+
+* **Tray icon (ikona u hodin)** – co udělá které tlačítko myši na ikoně:
+  **Click** (klik), **Double-click** (dvojklik), **Middle click** (prostřední
+  tlačítko), **Ctrl + click** a **Shift + click**. Každé může: ukázat nabídku,
+  otevřít Messages, napsat SMS, Contacts, Watched sensors, otevřít ZIGMon
+  v prohlížeči, Alert settings, pozastavit / obnovit upozornění (do odvolání;
+  malá karta řekne, co se stalo), ukázat zkušební upozornění, otevřít Connection –
+  nebo nic. **Pravé tlačítko vždy otevře nabídku**, takže nabídka (a Settings)
+  se nikdy neztratí.
+  * Výchozí nastavení je přesně to, co dělala verze 1.4.2: **dvojklik otevře
+    Watched sensors** (dokud aplikace není nastavená, Connection), ostatní kliky
+    nedělají nic. **Restore defaults** je vrátí.
+  * **Klik a dvojklik.** Když má dvojklik nastavenou akci, klik počká dobu
+    dvojkliku z Windows (Nastavení → Bluetooth a zařízení → Myš; obvykle 500 ms),
+    než něco udělá – dvojklik tak udělá jen akci dvojkliku, nikdy navíc i akci
+    kliku. Bez akce dvojkliku klik reaguje hned. Ctrl/Shift + klik čekají stejně,
+    prostřední tlačítko nečeká nikdy.
+  * **Zamčené akce.** Messages, Write an SMS a Contacts jde vybrat, i když je
+    ZIGMon tomuto počítači nepovoluje; u řádku pak stojí „Locked now“ a klik
+    ukáže stejnou kartu jako zamčené řádky v nabídce – co zapnout v ZIGMonu
+    (Settings → Messages → Desktop app → klíč tohoto počítače). Dokud aplikace
+    není nastavená, otevřou (stejně jako Watched sensors a Open ZIGMon) okno
+    Connection.
+* **Alerts (upozornění)** – zvuk, vytáhnout dopředu a převzít klávesnici,
+  **pozastavení** (15 min / 1 h / do odvolání, Resume now) a odkaz na **Alert
+  settings**, kde je samotný zvuk, hlasitost, jak dlouho karty zůstávají, monitor
+  a okénka s SMS.
+* **Start and updates** – spouštění s Windows, automatické aktualizace a **Check
+  now** (nebo **Install x.y.z**, když jsou automatické aktualizace vypnuté a nová
+  verze čeká), se stavem aktualizace.
+* **Connection** – dům a stav připojení, tlačítko **Connection** (adresa a klíč)
+  a **Open ZIGMon**.
+* **Windows (okna)** – kolik oken si pamatuje své místo, a **Reset window
+  positions**: všechna okna zapomenou velikost a polohu a příště se otevřou zase
+  uprostřed (okno, které je právě otevřené, si místo znovu uloží, až ho posunete
+  nebo změníte jeho velikost).
+
+Nastavení jazyka ani formátu času aplikace nemá: mluví anglicky a časy se řídí
+místním formátem Windows.
+
+Ukládá se do `settings.json` (oddíl `trayClicks`: `click`, `doubleClick`,
+`middleClick`, `ctrlClick`, `shiftClick`, každé jedno z `menu`, `messages`,
+`compose`, `contacts`, `sensors`, `open`, `alertSettings`, `pause`, `test`,
+`connection`, `nothing`); neznámá hodnota se čte jako výchozí. Okno Settings si
+pamatuje své místo jako ostatní okna (`windows.settings`).
+
 ## Nastavení upozornění
 
 Pravé tlačítko → **Alert settings…** (vše se ukládá hned a aplikace si to pamatuje):
@@ -103,7 +159,10 @@ nastavení pro všechny karty je jednodušší.
   problém (najeďte myší pro důvod), **oranžová** upozornění pozastavena.
 * Pravé tlačítko: stav, výběr čidel, připojení, pozastavení (15 min / 1 h / do
   odvolání), zvuk, „vytáhnout dopředu a převzít klávesnici“, Alert settings…,
-  spouštění s Windows, zkušební upozornění, otevřít ZIGMon, ukončit.
+  Settings… (od 1.4.3), spouštění s Windows, zkušební upozornění, otevřít ZIGMon,
+  ukončit.
+* Klik, dvojklik, prostřední tlačítko (od 1.4.3): podle okna Settings; výchozí
+  je, že dvojklik otevře Watched sensors.
 * Upozornění: **Open ZIGMon**, **Mute 1 h** (jen toto čidlo na hodinu),
   **Dismiss** (nebo Esc). Najednou nejvýš čtyři; opakované spuštění téhož čidla
   jen zvýší počítadlo (×2, ×3 …).

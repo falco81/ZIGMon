@@ -35,6 +35,8 @@ internal sealed class AppController : IDisposable
     private AlertSettingsWindow? _alertSettingsWindow;
     private MessagesWindow? _messagesWindow;
     private ContactsWindow? _contactsWindow;
+    private SettingsWindow? _settingsWindow;
+    private readonly TrayClickDispatcher _clicks;
     private SmsPermissions _sms = SmsPermissions.None;
     /// <summary>Thread key → SMS that came in there since it was last looked at.</summary>
     private readonly Dictionary<string, int> _unread = new(StringComparer.Ordinal);
@@ -52,6 +54,8 @@ internal sealed class AppController : IDisposable
     public event Action? ExitRequested;
     /// <summary>(1.4.0) The SMS list, the contacts, the unread ones or the SMS permissions changed.</summary>
     public event Action? SmsChanged;
+    /// <summary>(1.4.3) Settings' "Reset window positions": the open windows stop saving where they are until moved.</summary>
+    public event Action? WindowPlacesReset;
 
     public AppController(Dispatcher ui)
     {
@@ -61,7 +65,12 @@ internal sealed class AppController : IDisposable
         Alerts = new AlertManager(this);
         _tray = new TrayIcon();
         _tray.MenuRequested += ShowMenu;
-        _tray.DoubleClicked += ShowMain;
+        // (1.4.3) the left, double and middle clicks do what Settings says (by default: as in 1.4.2)
+        _clicks = new TrayClickDispatcher(g => Settings.TrayClicks.Get(g),
+            () => TrayActions.DoubleClickDelay(System.Windows.Forms.SystemInformation.DoubleClickTime),
+            new DispatcherDelayTimer(ui), RunTrayAction);
+        _tray.Clicked += _clicks.OnClick;
+        _tray.DoubleClicked += _clicks.OnDoubleClick;
         _tick = new DispatcherTimer(DispatcherPriority.Background, ui) { Interval = TimeSpan.FromSeconds(20) };
         _tick.Tick += (_, _) => Housekeeping();
         _tick.Start();
@@ -694,6 +703,99 @@ internal sealed class AppController : IDisposable
 
     public bool IsPaused => Settings.IsPaused(DateTimeOffset.UtcNow);
 
+    // ---- (1.4.3) the switches shared by the tray menu and Settings: both follow StatusChanged ----------
+
+    /// <summary>Alerts play a sound; switched on (with <paramref name="preview"/>), the default sound is heard once.</summary>
+    public void SetSoundOn(bool on, bool preview = true)
+    {
+        Settings.Sound = on;
+        Save();
+        if (on && preview)
+        {
+            var (id, file) = Settings.SoundFor(null);
+            Sounds.Play(id, file, Settings.Volume, AlertChoices.Once);
+        }
+        else Sounds.Stop();
+        StatusChanged?.Invoke();
+    }
+
+    public void SetBringToFront(bool on)
+    {
+        if (Settings.BringToFront == on) return;
+        Settings.BringToFront = on;
+        Save();
+        StatusChanged?.Invoke();
+    }
+
+    /// <summary>Start with Windows; returns what the registry says now.</summary>
+    public bool SetAutostart(bool on)
+    {
+        Autostart.Set(on);
+        StatusChanged?.Invoke();
+        return Autostart.IsEnabled;
+    }
+
+    public void SetTrayAction(TrayGesture g, TrayAction a)
+    {
+        if (Settings.TrayClicks.Get(g) == a) return;
+        Settings.TrayClicks.Set(g, a);
+        Save();
+        StatusChanged?.Invoke();
+    }
+
+    /// <summary>Every window forgets where it was and opens where it first did. Returns how many were kept.</summary>
+    public int ResetWindowPlaces()
+    {
+        int n = WindowPlacement.Forget(Settings.Windows);
+        Save();
+        WindowPlacesReset?.Invoke();
+        return n;
+    }
+
+    /// <summary>
+    /// (1.4.3) A tray action - from a click on the icon (as Settings says) or a row of the tray menu - with
+    /// the menu rows' checks: an SMS or contacts one that ZIGMon does not allow shows the notice saying what
+    /// to switch on in ZIGMon; one that needs the connection opens Connection while there is none.
+    /// </summary>
+    public void RunTrayAction(TrayAction a)
+    {
+        var gate = TrayActionGate.Decide(a, Settings.HasConnection, Status.State == ConnectionState.Connected, Address is not null, _sms);
+        if (gate.Kind == TrayGateKind.Connect)
+        {
+            ShowConnection();
+            return;
+        }
+        if (gate.Kind == TrayGateKind.Locked)
+        {
+            NoticeWindow.ShowSmsLocked(gate.Title, gate.Why);
+            return;
+        }
+        switch (a)
+        {
+            case TrayAction.Menu: ShowMenu(); break;
+            case TrayAction.Messages: ShowMessages(); break;
+            case TrayAction.Compose: ShowCompose(Array.Empty<Recipient>()); break;
+            case TrayAction.Contacts: ShowContacts(); break;
+            case TrayAction.Sensors: ShowSensors(); break;
+            case TrayAction.OpenZigmon: OpenDashboard(); break;
+            case TrayAction.AlertSettings: ShowAlertSettings(); break;
+            case TrayAction.PauseResume:
+                if (IsPaused)
+                {
+                    Resume();
+                    NoticeWindow.ShowInfo("Alerts", "Alerts resumed", "Watched sensors alert again.");
+                }
+                else
+                {
+                    Pause(null);
+                    NoticeWindow.ShowInfo("Alerts", "Alerts paused", "Until you resume them: the same click again, or the tray menu.");
+                }
+                break;
+            case TrayAction.TestAlert: TestAlert(); break;
+            case TrayAction.Connection: ShowConnection(); break;
+        }
+    }
+
     public string PauseText => TimeText.Until(Settings.PausedUntil, Settings.PausedUntilResumed);
 
     /// <summary>Called by the Connection window once a test went well.</summary>
@@ -911,6 +1013,19 @@ internal sealed class AppController : IDisposable
         Bring(_sensorsWindow);
     }
 
+    /// <summary>(1.4.3) The one place for the app's settings: the tray icon's clicks, alerts, start, updates, windows.</summary>
+    public void ShowSettings()
+    {
+        if (_settingsWindow is null)
+        {
+            var w = new SettingsWindow(this);
+            w.Closed += (_, _) => { if (ReferenceEquals(_settingsWindow, w)) _settingsWindow = null; };
+            _settingsWindow = w;
+            w.Show();
+        }
+        Bring(_settingsWindow);
+    }
+
     public void ShowAlertSettings()
     {
         if (_alertSettingsWindow is null)
@@ -970,6 +1085,40 @@ internal sealed class AppController : IDisposable
         _alertSettingsWindow?.Close();
         _messagesWindow?.Close();
         _contactsWindow?.Close();
+        _settingsWindow?.Close();
         _tray.Dispose();
+    }
+}
+
+/// <summary>(1.4.3) The click dispatcher's wait, on the UI thread.</summary>
+internal sealed class DispatcherDelayTimer : IDelayTimer
+{
+    private readonly DispatcherTimer _timer;
+    private Action? _then;
+
+    public DispatcherDelayTimer(Dispatcher ui)
+    {
+        _timer = new DispatcherTimer(DispatcherPriority.Input, ui);
+        _timer.Tick += (_, _) =>
+        {
+            _timer.Stop();
+            var then = _then;
+            _then = null;
+            then?.Invoke();
+        };
+    }
+
+    public void Start(TimeSpan after, Action then)
+    {
+        _timer.Stop();
+        _then = then;
+        _timer.Interval = after;
+        _timer.Start();
+    }
+
+    public void Cancel()
+    {
+        _timer.Stop();
+        _then = null;
     }
 }

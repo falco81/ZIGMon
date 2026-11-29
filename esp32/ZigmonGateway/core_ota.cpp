@@ -748,6 +748,24 @@ bool busy() {
   return g.st != St::Idle || g.revertQueued;
 }
 
+void slot(const char* label, Slot* out) {
+  memset(out, 0, sizeof *out);
+  Guard gd;
+  const esp_partition_t* part = byLabel(label);
+  if (!part) return;
+  if (part == running()) {
+    copyStr(out->version, sizeof out->version, GW_FW_VERSION);
+    out->image = out->valid = true;
+    out->pending = g.verify.pending();
+    return;
+  }
+  PartInfo pi;
+  otherInfo(part, &pi);
+  copyStr(out->version, sizeof out->version, pi.version);
+  out->image = pi.version[0] != 0;
+  out->valid = pi.valid;
+}
+
 bool pendingVerify() {
   Guard gd;
   return g.verify.pending();

@@ -132,7 +132,8 @@ Pages:
   `select` a segmented choice (or a dropdown for many options), a `number` a slider within its
   `min`/`max`/`step` (sent at most every 300 ms while dragged, and on release), a `switch` an
   on/off toggle. The Status LED page draws one control card per LED instead (section 9.3).
-- **System:** firmware, memory (internal RAM, PSRAM, task stacks; firmware 1.0.2), change
+- **System:** firmware, memory (internal RAM, PSRAM, task stacks; firmware 1.0.2), (firmware
+  1.1.1) storage: the flash and every partition, the app slots, NVS (section 10.5), change
   password, hostname, reboot, factory reset (typed confirmation), and the log tail.
 - **Firmware** (firmware 1.0.3, section 10): the running and the other partition, upload a `.bin`,
   the versions ZIGMon offers (Install asks ZIGMon), roll back, the update's progress.
@@ -554,6 +555,39 @@ this. All of it is additive to 10.1-10.3.
 19. **Firmware 1.0.2 and older have none of section 10**: ZIGMon tells the user to flash 1.0.3 by
     USB once (Arduino IDE, Upload); every later version can come over the network.
 
+### 10.5 The flash and its partitions (firmware 1.1.1, additive)
+
+`GET /zigmon/v1/firmware` (signed, as in 10.2) also carries **`storage`**; the web UI's
+`GET /api/system` carries the same object (the System page's *Storage* card). A firmware before
+1.1.1 has no `storage`. Sizes and offsets are bytes.
+
+```
+"storage": {
+  "flash": {"size": 16777216, "mode": "QIO"|"QOUT"|"DIO"|"DOUT"|"FAST_READ"|"SLOW_READ"|"", "speed": 80000000},
+  "partitions": [            // the partition table, in its order (esp_partition_find)
+    {"label": "nvs", "type": "app"|"data"|"0x40", "subtype": "nvs"|"ota"|"ota_0"|"factory"|"fat"|"0x99"|...,
+     "kind": "app"|"nvs"|"otadata"|"coredump"|"phy"|"nvs_keys"|"fs"|"other", "offset": 36864, "size": 20480,
+     "encrypted": true?,
+     // kind "app" adds:
+     "running": bool, "boot": bool, "next": bool,      // next: where an update would go
+     "version": "1.1.1"|"",  "image": n,               // the image's length from its headers; 0 = none
+     "state": "valid"|"pending_verify"|"invalid"|"new"|"empty",
+     // kind "fs" adds:
+     "fs": "FAT"|"SPIFFS"|"LittleFS", "mounted": false   // (+ "used", "free" if a later firmware mounts it)
+    }, ...],
+  "nvs": {"label": "nvs", "used", "free", "available", "total", "namespaces", "used_pct"} | null   // entries (nvs_get_stats)
+}
+```
+
+- `version` of the running slot is the firmware's own; of another slot what the gateway recorded
+  when it wrote it (10.4), or for an image flashed by USB the ESP-IDF's version text.
+- `state`: `pending_verify` while the running image is on trial (10.2), `invalid` for one that
+  failed or was rolled back, `new` for one written but never booted, `empty` without an image.
+- Firmware 1.1.1 mounts no file system: the data partition (`ffat`, 9.9 MB on the 16 MB scheme
+  "3MB APP/9.9MB FATFS") is reported with `"mounted": false` and never mounted or formatted for this.
+- An NVS entry is 32 bytes; `available` is what can still be written (`free` less the page NVS
+  keeps for its garbage collection).
+
 ## 11. More modules: BLE sensors, BLE presence, IR, 433 MHz (firmware 1.1.0, ZIGMon 5.60, additive)
 
 ### 11.1 Every module can be switched on or off
@@ -793,6 +827,22 @@ What the firmware does where 11.1-11.5 leave room (for `ir` and `rf433` see 11.6
    is kept in NVS; the battery is read after the answer, when older than an hour.
 5. **The passive scan** is stopped the moment a BLE job arrives and resumes when the job queue is
    empty and no connection is kept. `describe` gives a `description` for every module.
+
+### 11.8 What a BLE device is (firmware 1.1.1, the web UI only)
+
+The learn lists of `blepresence` (*Find nearby*) and `blesense` (*Find sensors*) say what each
+device is (`ble_ident.h`). They are the web UI's (`GET /api/m/<id>/discover`); ZIGMon's API carries
+no learn results, so nothing changes for ZIGMon. Each result gains, additively:
+`title` (the name, else what it was recognised as, else "<maker> device", else ""), `what`
+("AirPods Pro", "Thermometer (PVVX)", ...), `info` (its details: values, a URL, ...), `maker`, or
+`company_id` ("0x1234") for a company not in the table, `ident` (`ibeacon`, `eddystone`, `apple`,
+`airpods`, `findmy`, `swiftpair`, `ms_cdp`, `fastpair`, `smarttag`, `tile`, `chipolo`, `exposure`,
+`sensor`), `category` (`phone`, `computer`, `watch`, `audio`, `keyboard`, `mouse`, `input`, `tag`,
+`sensor`, `beacon`, `tv`, `light`, `health`, `appliance`, `unknown`), `addr` (`public`, `static`,
+`rpa`, `nrpa`), `rotating` (bool, `rpa`), `tx` (dBm), `appearance`, `services` (names, or
+"0xFEED"), `ble_name` (at most 32 bytes of UTF-8). `blepresence` now lists devices on rotating
+addresses too (they used to be left out) and its learn scan is active; the scan object says
+`"active": true` while it is.
 
 ## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
 

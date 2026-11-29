@@ -14,10 +14,12 @@ state), "irrf-learn" (the same, learning, with captures); (1.0.3, the Firmware p
 (ZIGMon sending an update), "fw-pending" (a new firmware on trial), "fw-request" (an install asked
 of ZIGMon), "fw-none" (nothing offered), "fw-nota" (no second app partition); (1.1.0) "fw-github"
 (updates from GitHub on, a newer version seen there; Install downloads it and restarts), "fw-github-error"
-(on, the last check refused for its signature); (the board profiles) "slzb" (an SMLIGHT SLZB-06Mg26U on
-Ethernet: DHCP, no Wi-Fi set up, the EFR32 held in reset, 2 MB PSRAM), "slzb-wifi" (the same with the cable
-pulled: Wi-Fi joined as the fallback), "eth-static" (a generic board with a wired W5500, Ethernet first, a
-static address). An upload from the
+(on, the last check refused for its signature). (1.1.1) The System page's Storage card: the partitions of the 16 MB
+scheme, the app slots following the Firmware state ("fw-pending": the running one on trial, "fw-nota": one factory
+app partition and a SPIFFS one), NVS nearly full in "lowmem". (The board profiles) "slzb" (an SMLIGHT
+SLZB-06Mg26U on Ethernet: DHCP, no Wi-Fi set up, the EFR32 held in reset, 2 MB PSRAM), "slzb-wifi" (the
+same with the cable pulled: Wi-Fi joined as the fallback), "eth-static" (a generic board with a wired
+W5500, Ethernet first, a static address). An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down.
@@ -253,6 +255,42 @@ def fw_status():
     else:
         FW['progress'] = 100 if FW['state'] != 'idle' else 0
     return dict(FW, ok=True)
+
+
+# (1.1.1) the flash and its partitions (core_storage.cpp): the 16 MB scheme of the released build,
+# "16M Flash (3MB APP/9.9MB FATFS)" (app3M_fat9M_16MB.csv), the app slots following FW.
+IMAGE_SIZES = {'1.0.2': 1271808, '1.0.3': 1306624, '1.0.4': 1318912, '1.1.0': 1997472, '1.1.1': 2009440}
+
+
+def storage():
+    run, oth = FW['running'], FW['other']
+    upd = FW['state'] in ('receiving', 'verifying')
+    parts = [{'label': 'nvs', 'type': 'data', 'subtype': 'nvs', 'kind': 'nvs', 'offset': 0x9000, 'size': 0x5000},
+             {'label': 'otadata', 'type': 'data', 'subtype': 'ota', 'kind': 'otadata', 'offset': 0xe000, 'size': 0x2000}]
+    for k, label in enumerate(('app0', 'app1')):
+        x = {'label': label, 'type': 'app', 'subtype': 'ota_%d' % k, 'kind': 'app', 'offset': 0x10000 + k * 0x300000, 'size': 0x300000}
+        if label == run['partition']:
+            x.update(running=True, boot=FW['state'] != 'rebooting', next=False, version=run['version'],
+                     image=IMAGE_SIZES.get(run['version'], 1990000), state='pending_verify' if FW['state'] == 'pending_verify' else 'valid')
+        elif oth is None and MODE == 'fw-nota':
+            continue
+        else:
+            ver = (oth or {}).get('version', '')
+            x.update(running=False, boot=FW['state'] == 'rebooting', next=True, version='' if upd else ver,
+                     image=0 if upd or not ver else IMAGE_SIZES.get(ver, 1300000),
+                     state='empty' if upd or not ver else 'valid' if oth.get('valid') else 'invalid')
+        parts.append(x)
+    if MODE == 'fw-nota':      # one app partition, no OTA: the factory slot
+        parts[-1].update(label='factory', subtype='factory', size=0x600000)
+        parts += [{'label': 'spiffs', 'type': 'data', 'subtype': 'spiffs', 'kind': 'fs', 'offset': 0x610000, 'size': 0x9E0000, 'fs': 'SPIFFS', 'mounted': False}]
+    else:
+        parts.append({'label': 'ffat', 'type': 'data', 'subtype': 'fat', 'kind': 'fs', 'offset': 0x610000, 'size': 0x9E0000, 'fs': 'FAT', 'mounted': False})
+    parts.append({'label': 'coredump', 'type': 'data', 'subtype': 'coredump', 'kind': 'coredump', 'offset': 0xFF0000, 'size': 0x10000})
+    # 5 pages of 126 entries; one page is kept free for garbage collection
+    nvs = {'label': 'nvs', 'used': 214, 'free': 416, 'available': 290, 'total': 630, 'namespaces': 9, 'used_pct': 34}
+    if MODE == 'lowmem':
+        nvs.update(used=571, free=59, available=0, used_pct=91)
+    return {'flash': {'size': 16777216, 'mode': 'QIO', 'speed': 80000000}, 'partitions': parts, 'nvs': nvs}
 
 
 # (1.1.0) updates from GitHub (core_ghupdate.cpp): off by default; "fw-github" has them on and a newer
@@ -846,15 +884,24 @@ SENSORS = [] if MODE == 'ble-empty' else [
 ]
 BS_FOUND = [
     {'mac': 'A4:C1:38:5A:21:0F', 'rssi': -63, 'format': 'pvvx', 'format_label': 'PVVX firmware', 'model': 'LYWSD03MMC', 'readable': True,
-     'detail': '22.5 °C · 42 % · 87 % · 2.94 V', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC 210F'},
+     'detail': '22.5 °C · 42 % · 87 % · 2.94 V', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC 210F',
+     'title': 'Thermometer (PVVX)', 'what': 'Thermometer (PVVX)', 'maker': 'Xiaomi', 'category': 'sensor', 'addr': 'public', 'rotating': False,
+     'services': ['Environmental sensing']},
     {'mac': 'A4:C1:38:B7:02:3D', 'rssi': -69, 'format': 'atc1441', 'format_label': 'ATC1441 firmware', 'model': 'LYWSD03MMC', 'readable': True,
-     'detail': '19.8 °C · 52 % · 91 % · 2.97 V', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC 023D'},
+     'detail': '19.8 °C · 52 % · 91 % · 2.97 V', 'label': 'LYWSD03MMC', 'name': 'ATC_B7023D', 'ble_name': 'ATC_B7023D',
+     'title': 'ATC_B7023D', 'what': 'Thermometer (ATC)', 'maker': 'Xiaomi', 'category': 'sensor', 'addr': 'public', 'rotating': False,
+     'services': ['Environmental sensing']},
     {'mac': 'E3:60:59:88:41:07', 'rssi': -74, 'format': 'govee', 'format_label': 'Govee', 'model': 'H5075', 'readable': True, 'ble_name': 'GVH5075_4107',
-     'detail': '21.3 °C · 45 % · 100 %', 'label': 'H5075', 'name': 'H5075 4107'},
+     'detail': '21.3 °C · 45 % · 100 %', 'label': 'H5075', 'name': 'GVH5075_4107',
+     'title': 'GVH5075_4107', 'what': 'Thermometer (Govee H5075)', 'maker': 'Govee', 'category': 'sensor', 'addr': 'public', 'rotating': False},
     {'mac': 'F0:0B:5E:13:99:2C', 'rssi': -77, 'format': 'bthome', 'format_label': 'BTHome v2', 'model': '', 'readable': True,
-     'detail': '24.06 °C · 38 % · 97 %', 'label': 'BTHome v2', 'name': 'BTHome v2 992C'},
+     'detail': '24.06 °C · 38 % · 97 %', 'label': 'BTHome v2', 'name': 'BTHome v2 992C',
+     'title': 'Thermometer (BTHome)', 'what': 'Thermometer (BTHome)', 'maker': 'Shelly', 'category': 'sensor', 'addr': 'public', 'rotating': False,
+     'services': ['BTHome']},
     {'mac': 'A4:C1:38:41:EE:90', 'rssi': -81, 'format': 'mibeacon', 'format_label': 'Xiaomi MiBeacon', 'model': 'LYWSD03MMC', 'readable': False,
-     'detail': 'encrypted: not readable', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC EE90'},
+     'detail': 'encrypted: not readable', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC EE90',
+     'title': 'Sensor (Xiaomi LYWSD03MMC)', 'what': 'Sensor (Xiaomi LYWSD03MMC)', 'maker': 'Xiaomi', 'category': 'sensor', 'addr': 'public',
+     'rotating': False, 'services': ['MiBeacon']},
 ]
 BS_LEARN = {'start': 0.0}
 
@@ -872,7 +919,7 @@ BP_SCHEMA = {'settings': SCAN_FIELDS('p') + [
                               {'key': 'away', 'label': 'Away after', 'type': 'number', 'min': 10, 'max': 3600, 'unit': 's',
                                'help': 'Nothing in range this long = away. Tags send every 1-10 s; more makes it steadier.'},
                               {'key': 'id', 'label': 'ID', 'type': 'slug', 'max': 20, 'create_only': True}],
-                   'discover': {'label': 'Find nearby', 'hint': 'Listens for 20 s and lists the beacons and devices with a fixed address, strongest first.'}}}
+                   'discover': {'label': 'Find nearby', 'hint': 'Listens for 20 s and lists the beacons and devices around with what they are, strongest first.'}}}
 BP_SET = {'scan_window': 60, 'scan_period': 60}
 TAGS = [] if MODE == 'ble-empty' else [
     {'id': 'anna_phone', 'name': "Anna's phone", 'kind': 'ibeacon', 'uuid': 'fda50693-a4e2-4fb1-afcf-c6eb07647825', 'major': 10, 'minor': 7,
@@ -882,15 +929,47 @@ TAGS = [] if MODE == 'ble-empty' else [
     {'id': 'tom_band', 'name': "Tom's band", 'kind': 'mac', 'mac': 'E9:12:7B:33:C0:5D', 'threshold': -85, 'away': 300,
      'here': False, 'rssi': -97, 'raw_rssi': -99, 'age': 640},
 ]
+# (1.1.1) what each device is (ble_ident.h): an iPhone and AirPods on rotating addresses, an AirTag, a
+# Windows PC, iBeacons, a Mi thermometer on PVVX, a Tile, a Govee, a band, a keyboard, an unnamed device.
+# Every address, UUID and name here is made up.
+ADDR_TXT = {'public': 'public address', 'static': 'static random address', 'rpa': 'rotating private address',
+            'nrpa': 'non-resolvable random address'}
+
+
+def bp(mac, rssi, packets, addr, title='', **kw):
+    x = {'kind': 'mac', 'mac': mac, 'rssi': rssi, 'packets': packets, 'addr': addr, 'rotating': addr == 'rpa',
+         'title': title, 'label': title or mac, 'detail': ADDR_TXT[addr], 'category': 'unknown', 'known': False}
+    x.update(kw)
+    return x
+
+
 BP_FOUND = [
     {'kind': 'ibeacon', 'uuid': 'fda50693-a4e2-4fb1-afcf-c6eb07647825', 'major': 10, 'minor': 7, 'rssi': -61, 'packets': 188, 'mac': '5D:21:9A:0C:44:31',
-     'label': 'iBeacon', 'detail': 'fda50693… major 10 minor 7', 'known': True, 'known_as': "Anna's phone"},
+     'label': 'iBeacon', 'detail': 'fda50693\u2026 major 10 minor 7', 'known': True, 'known_as': "Anna's phone",
+     'title': 'iBeacon', 'what': 'iBeacon', 'info': 'fda50693\u2026 major 10 minor 7 \u00b7 -59 dBm at 1 m', 'maker': 'Apple', 'ident': 'ibeacon',
+     'category': 'beacon', 'addr': 'rpa', 'rotating': True},
+    bp('4E:8A:13:C2:77:01', -57, 64, 'rpa', 'Apple device (nearby info)', what='Apple device (nearby info)', maker='Apple', ident='apple',
+       category='phone', tx=12),
+    bp('6B:02:9F:11:3C:A4', -64, 39, 'rpa', 'AirPods Pro', what='AirPods Pro', maker='Apple', ident='airpods', category='audio'),
+    bp('A4:C1:38:5A:21:0F', -66, 52, 'public', 'ATC_5A210F', ble_name='ATC_5A210F', what='Thermometer (PVVX)', maker='Xiaomi', ident='sensor',
+       category='sensor', info='22.5 \u00b0C \u00b7 42 % \u00b7 87 % \u00b7 2.94 V', services=['Environmental sensing']),
     {'kind': 'ibeacon', 'uuid': 'e2c56db5-dffb-48d2-b060-d0f5a71096e0', 'major': 1, 'minor': 2, 'rssi': -70, 'packets': 95, 'mac': '6A:10:22:91:4F:03',
-     'label': 'iBeacon', 'detail': 'e2c56db5… major 1 minor 2', 'known': False},
-    {'kind': 'mac', 'mac': 'C8:FD:19:4A:0B:77', 'rssi': -76, 'packets': 41, 'label': 'Tile', 'ble_name': 'Tile', 'detail': 'public address',
-     'known': True, 'known_as': 'Car keys'},
-    {'kind': 'mac', 'mac': 'F4:5E:AB:20:C1:9E', 'rssi': -84, 'packets': 17, 'label': 'Mi Smart Band 6', 'ble_name': 'Mi Smart Band 6',
-     'detail': 'static random address', 'known': False},
+     'label': 'iBeacon', 'detail': 'e2c56db5\u2026 major 1 minor 2', 'known': False,
+     'title': 'iBeacon', 'what': 'iBeacon', 'info': 'e2c56db5\u2026 major 1 minor 2 \u00b7 -59 dBm at 1 m', 'maker': 'Apple', 'ident': 'ibeacon',
+     'category': 'beacon', 'addr': 'rpa', 'rotating': True},
+    bp('D9:4C:77:20:5E:13', -72, 21, 'static', 'AirTag / Find My', what='AirTag / Find My', info='Find My, away from its owner', maker='Apple',
+       ident='findmy', category='tag'),
+    bp('5A:30:C4:88:12:6F', -74, 30, 'rpa', 'Windows PC', what='Windows PC', maker='Microsoft', ident='ms_cdp', category='computer'),
+    bp('C8:FD:19:4A:0B:77', -76, 41, 'static', 'Tile', ble_name='Tile', what='Tile tracker', maker='Tile', ident='tile', category='tag',
+       services=['0xFEED'], known=True, known_as='Car keys'),
+    bp('D1:6E:42:0B:93:C8', -78, 12, 'static', 'Desk Keys', ble_name='Desk Keys', what='Swift Pair accessory', maker='Microsoft',
+       ident='swiftpair', category='keyboard', appearance='Keyboard', services=['HID', 'Battery']),
+    bp('E3:60:59:88:41:07', -80, 18, 'public', 'GVH5075_4107', ble_name='GVH5075_4107', what='Thermometer (Govee H5075)', maker='Govee',
+       ident='sensor', category='sensor', info='21.3 \u00b0C \u00b7 45 % \u00b7 100 %'),
+    bp('F4:5E:AB:20:C1:9E', -84, 17, 'static', 'Mi Smart Band 6', ble_name='Mi Smart Band 6', maker='Huami (Amazfit)', category='watch',
+       services=['0xFEE0']),
+    bp('F2:7D:0A:93:4B:E6', -88, 9, 'static', company_id='0x0F2C'),
+    bp('47:C1:05:6D:E2:9A', -91, 4, 'rpa', 'Samsung device', maker='Samsung', category='unknown'),
 ]
 BP_LEARN = {'start': 0.0}
 
@@ -1197,7 +1276,7 @@ class H(BaseHTTPRequestHandler):
                                    'psram': MEM['psram_total'], 'board': BOARD,
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
-                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM})
+                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM, 'storage': storage()})
         if p == '/net' and body is not None and 'eth' in body:
             e = body['eth']
             if e.get('priority') not in ('wifi', 'eth_first', 'eth_only'):

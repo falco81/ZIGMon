@@ -145,7 +145,12 @@ nebo na úvodní stránce webu, která je otevřená jen **10 minut po startu** 
 Stránky: **Přehled** (Wi-Fi, čas, ZIGMon, moduly, poslední akce), **Wi-Fi** (hledání sítí),
 **Network** (adresa, DNS, hostname, rádio, čas, testy sítě: kap. 8b), **ZIGMon** (párování,
 otisk, zrušení), stránka každého **modulu** a **Systém** (paměť, jména, heslo, log, restart,
-tovární nastavení). Rozložení využije i široký monitor (až 1400 px, na střed) a na telefonu je
+tovární nastavení). (1.1.1) Karta **Storage** na stránce Systém ukáže flash (velikost, režim,
+rychlost), mapu oddílů a tabulku oddílů (název, typ/podtyp, offset, velikost), u každého slotu
+aplikace, který běží a kam půjde další aktualizace, verzi a velikost obrazu proti velikosti slotu
+a stav (platný / na zkoušku / neplatný), obsazené položky NVS z celkového počtu a počet jmenných
+prostorů a velikost datového oddílu (oddíl FAT je „not used“: firmware žádný souborový systém
+nepřipojuje). ZIGMon dostane totéž v `GET /zigmon/v1/firmware` (PROTOCOL.md 10.5). Rozložení využije i široký monitor (až 1400 px, na střed) a na telefonu je
 v jednom sloupci. Na stránce modulu má každá entita ovládání podle svého typu: volbu pro
 `select`, jezdec pro `number`, přepínač pro `switch`.
 
@@ -491,7 +496,17 @@ Kdo je doma – podle věcí, které vysílají přes BLE. Každý **štítek** 
 
 - **Štítky, majáky, náramky:** cokoli s **pevnou** adresou – hledač klíčů, fitness náramek,
   iBeacon. *Find nearby* vypíše, co je okolo, nejsilnější první; podržte štítek u brány, ať
-  poznáte, který to je, a dejte *Add*.
+  poznáte, který to je, a dejte *Add*. (1.1.1) Po dobu svých 20 s skenuje aktivně (každé zařízení
+  požádá o scan response, kde bývá většina jmen; samotné sledování přítomnosti zůstává pasivní)
+  a u každého zařízení řekne, co je zač: jméno, výrobce (podle ID firmy od Bluetooth SIG nebo UUID
+  služby), co poznalo (iBeacon, Eddystone, AirPods / Beats, AirTag / Find My, zařízení Apple podle
+  nearby info nebo Handoff, počítač s Windows nebo příslušenství Swift Pair, Google Fast Pair,
+  Samsung SmartTag, Tile, Chipolo, telefon s aplikací Exposure Notification a každý formát
+  senzorů, který čte *Find sensors*, i s hodnotami), Appearance a služby, vysílací výkon a typ
+  adresy, s ikonou podle druhu. Zařízení s **rotující** (resolvable private) adresou – telefony,
+  hodinky, sluchátka – jsou ztlumená: jako štítek by za 15 minut zmizelo, proto *Add* nejdřív
+  varuje; *Hide unnamed and rotating* je skryje. *Add* předvyplní zobrazené jméno. Totéž ukazuje
+  i *Find sensors* u senzorů, které čte.
 - **Telefony:** vlastní Bluetooth adresa telefonu je náhodná a mění se každých pár minut, takže se
   telefon sleduje přes **aplikaci iBeacon** v něm (např. „Beacon Simulator“ na Androidu; na iPhonu
   musí většina aplikací běžet v popředí, proto jsou štítky spolehlivější). Poznamenejte si UUID,

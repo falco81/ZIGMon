@@ -347,6 +347,7 @@ public class MenuXamlTests
     [InlineData("Views/MessagesWindow.xaml")]
     [InlineData("Views/ContactsWindow.xaml")]
     [InlineData("Views/TrayMenu.xaml")]
+    [InlineData("Views/SettingsWindow.xaml")]
     public void EveryStaticResourceIsDefined(string file)
     {
         var theme = Xaml("Theme.xaml").Descendants().Select(e => (string?)e.Attribute(X + "Key")).Where(k => k is not null).ToHashSet();
