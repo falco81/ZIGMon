@@ -259,6 +259,24 @@ when changed, taken in from an upload with a password, and put back - from a
 file made elsewhere only the parts that cannot make anybody root. Needs nginx
 and openssl.
 
+## fullbackup_all.py
+
+`python3 test/fullbackup_all.py` (as root) - a backup of the whole
+installation holds everything a new machine needs (5.62): a test house with
+accounts and passkeys, Shelly device backups and their schedule, TVs with
+their pairing secrets, contacts, Notifier and Stream Deck keys, ESP32
+gateways, the ACME account, backup destinations with their passwords, a
+table this version does not know, the ESP32 firmware files, three Zigbee2MQTT
+backups, a certificate request's waiting key, the broker ACL's copies, root's
+certificate from before ACME and its firewalld rules, the console switch -
+backed up by root's helper, the machine wiped to a fresh installation, put
+back from the command line and (a backup made elsewhere) from the page, and
+read back through zigmon itself: byte for byte, with the service's owner and
+modes. What a backup holds item by item, in `--full-inspect`, the page's list
+and its restore dialog (Chromium, skipped without php and playwright); an
+older backup without the new parts still going back; the table of what a
+backup holds the same in both RESTORE.txt texts and README.md. Port 21101.
+
 ## upgrade.py
 
 `python3 test/upgrade.py` - a new version put in from the dashboard:

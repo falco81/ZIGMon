@@ -279,7 +279,8 @@ import re as _re4
 _allowed = {'127.0.0.1', '::1', '0.0.0.0'}
 _bad = []
 for _m in _re4.finditer(r"in \((?:'[^']*',?\s*)+\)", _daemon_src):
-    _addresses = _re4.findall(r"'((?:\d{1,3}\.){3}\d{1,3}(?:/\d+)?|::1|[0-9a-f:]{4,}(?:/\d+)?)'", _m.group(0))
+    # an IPv6 address has a colon in it: a word made of the letters a-f alone ('added') is not one
+    _addresses = _re4.findall(r"'((?:\d{1,3}\.){3}\d{1,3}(?:/\d+)?|::1|(?=[0-9a-f:]*:)[0-9a-f:]{4,}(?:/\d+)?)'", _m.group(0))
     for _one in _addresses:
         if _one not in _allowed:
             _bad.append(_one)

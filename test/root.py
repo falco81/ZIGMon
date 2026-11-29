@@ -399,7 +399,7 @@ check(set(st['made']['parts']) >= {'database', 'config', 'web', 'tls', 'broker',
 st = ask({'kind': 'full_inspect', 'id': 'e2', 'file': made})
 ins = st.get('inspected') or {}
 check(ins.get('trusted') is True, 'a backup this machine made is not taken as its own')
-check(ins.get('from_page') == ['database', 'config', 'web', 'tls', 'broker', 'firewall', 'zigbee'],
+check(ins.get('from_page') == ['database', 'config', 'web', 'tls', 'broker', 'firewall', 'zigbee', 'helper'],
       'what may be put back from the page is not every part: %r' % ins.get('from_page'))
 with tarfile.open(full) as t:
     names = t.getnames()

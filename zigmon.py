@@ -33369,7 +33369,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                 'status': mine, 'busy': st['busy'], 'progress': st['progress'], 'helper': st['helper'],
                 'ready': ready, 'nightly': bool(int(CONFIG.get('full_backup_nightly') or 0)),
                 'keep': int(CONFIG.get('full_backup_keep') or 7), 'look_at': look.get('at'),
-                'parts': ['database', 'config', 'web', 'tls', 'broker', 'firewall', 'system', 'zigbee']}
+                'parts': ['database', 'config', 'web', 'tls', 'broker', 'firewall', 'system', 'zigbee',
+                          'esp_firmware', 'state', 'helper']}
 
     def full_make(self, why='by hand'):
         """A copy of the database first, made here while the house runs; root
@@ -75615,7 +75616,9 @@ def build_parser():
                    help='the backups there are, or write one now')
     a.add_argument('--full-backup', action='store_true',
                    help='(root) a backup of the whole installation now: the database, /etc/zigmon, '
-                        'nginx, the certificate and its key, the broker, the firewall, the units')
+                        'nginx, the certificate and its key, the broker, the firewall, the units, '
+                        'the Zigbee2MQTT backups, the ESP32 gateway firmware (README.md: what a '
+                        'full backup holds)')
     a.add_argument('--full-restore', metavar='FILE',
                    help='(root) put a backup of the whole installation back; --parts a,b for some '
                         'of it, --passphrase-file F for one locked with a password')
@@ -77254,9 +77257,66 @@ def rb_retain(tr, keep, days, now=None, host=None):
     return gone
 
 
+# (5.62) What a backup of the whole installation holds, part by part, and what it leaves out
+# and why - the same words as deploy/zigmon_root.py's FULL_TABLE (in the RESTORE.txt inside
+# every backup) and README.md's table: test/fullbackup_all.py keeps the three one.
+FULL_TABLE = """What it holds, by part (--parts):
+
+  database      the whole database: history, events, devices, every setting
+                made on the dashboard, the accounts and their passkeys, the
+                Shelly device backups (every version kept) and their schedule,
+                the TVs and their pairing secrets (Samsung, LG, Apple), the
+                contacts, the Notifier and Stream Deck keys, the ESP32
+                gateways, their keys and the firmware repository's list, the
+                ACME account and its key, where the backups go with their
+                passwords, the firewall's rules and the addresses kept out
+  config        /etc/zigmon/config.json (the password of the backups in it)
+  web           nginx's files for the dashboard, tap and ntfy, the password file
+  tls           the certificate, its chain and its private key
+  broker        mosquitto's configuration, passwords and ACL
+  firewall      the firewall's saved rules (iptables files, firewalld zones)
+  system        the zigmon unit, its log rotation, its sudo line, whether the
+                console menu opens at login
+  zigbee        every Zigbee2MQTT coordinator backup kept
+  esp_firmware  the ESP32 gateway firmware files (<data>/esp-firmware/*.bin)
+  state         a certificate request's waiting key, the copies of the
+                broker's ACL from before zigmon changed it
+  helper        root's own: the certificate kept from before ACME, the list
+                of the firewalld rules zigmon put in
+
+Deliberately not in it:
+
+  the key that seals the backups (/var/lib/zigmon-root/backup.key) - the
+      seal says "made by this machine"; a backup carrying its own key would
+      let anybody holding it seal a forged one. A new machine makes its own,
+      so a backup from the old one is put back whole by root on the command
+      line, or its database, configuration, certificate, Zigbee, firmware and
+      state parts from the dashboard.
+  the program and what install.sh writes (/usr/local/lib/zigmon, the root
+      helper's units, PHP's settings, /etc/zigmon-system.json) - put in again
+      by ./install.sh of the same version or newer.
+  the older copies of the database and the daily settings exports
+      (/var/lib/zigmon/backups/zigmon-db-*.sqlite, zigmon-settings-*.json) -
+      the database itself is in it, and each full backup kept is a copy.
+  work in progress and caches: root/ and upgrade/ (requests and answers),
+      rbackup/, ACME's work folders, uploads half sent, the API token and
+      the command line's key in /run/zigmon (made again at every start),
+      first-login.txt (the accounts come back with the database), the logs.
+  what root keeps of SELinux (its local rules, what it put right) - made
+      again from the new machine's own audit log; and the network, the host
+      name, chrony and the system's trusted roots - set from the database
+      again by zigmon on the new machine (the time and the roots), or left as
+      the new machine has them (its network: another machine, another card).
+  other programs' own data: Zigbee2MQTT's data folder (its coordinator
+      backup is in it), mosquitto's retained messages, ntfy's users and its
+      server.yml, Suricata on the proxy.
+"""
+
+
 RB_RESTORE_TXT = """A backup of a whole zigmon installation: the database, the configuration,
 nginx, the certificate and its private key, the broker with its users, the
-firewall, the units and Zigbee2MQTT's backup. Locked with the password of the
+firewall, the units, Zigbee2MQTT's backups and the ESP32 gateway firmware
+(what it holds, part by part, below). Locked with the password of the
 backups (Control - Backup - When, how many, and the password), AES-256-CBC,
 PBKDF2 with 600000 rounds - without that password nobody can open it.
 
@@ -77282,8 +77342,11 @@ And with openssl alone, on any machine:
     openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in NAME -out PLAIN.tar.gz
 
 MANIFEST.json in it says what each file is and where it goes, with its owner,
-mode and SHA-256. Keep this file as carefully as the passwords it holds.
-"""
+mode and SHA-256, and "holds" counts what is in it item by item
+(zigmon --full-inspect shows it). Keep this file as carefully as the
+passwords it holds.
+
+""" + FULL_TABLE
 
 
 def rb_restore_txt(name='zigmon-full-HOST-STAMP.tar.gz.enc'):
