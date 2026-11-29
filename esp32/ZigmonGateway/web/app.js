@@ -1165,6 +1165,30 @@
         foot(z.paired ? h('div.left', unpairBtn) : null, pairBtn)),
       h('div.card', h('h2', icon('shield'), 'Certificate fingerprint (SHA-256)'), fp,
         h('div.help', { style: 'margin-top:12px' }, 'This gateway made its own certificate. When your browser or ZIGMon asks, compare this fingerprint; the CLI command ', h('code', 'fingerprint'), ' shows it too.'))));
+    if (z.announce) add(page, announceCard(z));
+  }
+
+  // (PROTOCOL.md 15) opt-in: tell ZIGMon when this gateway's address changes. Off by default - the gateway then
+  // never connects to ZIGMon (ZIGMon always asks it); ZIGMon finds it again by itself or is told by hand.
+  function announceCard(z) {
+    const a = z.announce, st = a.state || {};
+    const sw = h('input', { type: 'checkbox', checked: !!a.on, name: 'announce_on', disabled: !z.paired });
+    const url = h('input', { value: a.url || a.suggest || '', name: 'announce_url', maxlength: 120, placeholder: 'https://192.168.1.10', autocapitalize: 'off', spellcheck: 'false' });
+    const save = h('button.primary', { type: 'submit', disabled: !z.paired }, 'Save');
+    const now = h('button', { type: 'button', disabled: !a.on || !z.paired, onclick: () => withBusy(now, async () => { await api('/zigmon/announce/now', {}); toast('Telling ZIGMon in a moment', 'ok'); render(); }) }, icon('refresh'), 'Send now');
+    const live = h('div.announce-state.dim.small');
+    const said = [];
+    if (a.on && st.ip) said.push('This gateway is at ' + st.ip + (st.told === st.ip ? ' - ZIGMon has been told.' : st.sending ? ' - telling ZIGMon…' : st.gave_up ? ' - ZIGMon could not be told (gave up after ' + st.tries + ' tries).' : st.next_in ? ' - next try in ' + st.next_in + ' s.' : '.'));
+    if (st.last_msg) said.push('Last: ' + st.last_msg + (st.last_ago !== undefined ? ' (' + dur(st.last_ago) + ' ago)' : '') + '.');
+    patch(live, said.join(' '));
+    const form = h('form.card.announce', h('h2', icon('globe'), 'Address changes', h('span.right', badge(a.on ? 'On' : 'Off', a.on ? 'ok' : 'plain'))),
+      switchFld(sw, 'Tell ZIGMon when my address changes', 'On boot and whenever its address changes (Wi-Fi, Ethernet, a new DHCP address) this gateway sends ZIGMon a notice signed with the pairing key. ZIGMon takes the new address only after it has checked the certificate and the key there.'),
+      h('label.field', h('span', 'ZIGMon\'s address'), url, h('div.help', a.suggest ? 'ZIGMon last asked from ' + a.suggest.replace('https://', '') + '. ' : '', 'Its dashboard, e.g. https://192.168.1.10 or https://zigmon.lan:8443 - the notice goes to /index.php?api=esp-announce there.')),
+      banner('info', 'alert', h('b', 'It needs this gateway to reach ZIGMon'), ' (HTTPS, 443 unless the address says otherwise): in a separate VLAN that is an extra firewall rule. Without it ZIGMon finds the gateway by itself (its name over mDNS, within one network segment) or is told the new address by hand (Change address… on its card).'),
+      live, foot(now, save));
+    form.addEventListener('submit', (e) => { e.preventDefault(); withBusy(save, async () => { await api('/zigmon/announce', { on: sw.checked, url: url.value.trim() }); toast(sw.checked ? 'ZIGMon is told when the address changes' : 'Off: ZIGMon is not told', 'ok'); render(); }); });
+    if (a.on && (st.sending || st.next_in)) startPoll(() => render(), 4000);
+    return form;
   }
 
   // ---- System ---------------------------------------------------------------------------------------------------

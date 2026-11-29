@@ -40,10 +40,11 @@ page really goes through begin / chunk / finish here (checked as the gateway che
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down. (EFR32) "efr32" (an SLZB-06Mg26U
 with the efr32radio module on: ZIGMon radio on its EFR32, the spectrum on), "efr32-zigbee" (on, SMLIGHT's Zigbee firmware
-found), "efr32-flashing" (installing ZIGMon radio): esp32/tests/webmock_efr32.py. (1.3.0, the Wi-Fi mode and the Wi-Fi
-sniffer, an SLZB-06Mg26U on Ethernet) "wifi-off" (the Wi-Fi mode Off: priority eth_only), "sniffer" (the Wi-Fi mode Sniffer:
-access points, stations, channels heard), "sniffer-alerts" (the same under attack: a deauthentication flood, an evil twin
-and an open twin of the home network, a beacon flood): esp32/tests/webmock_wifisniff.py.
+found), "efr32-flashing" (installing ZIGMon radio): esp32/tests/webmock_efr32.py. (PROTOCOL.md 15) "announce" (the
+ZIGMon page's "Tell ZIGMon when my address changes" on, ZIGMon told; off in every other state). (1.3.0, PROTOCOL.md 16,
+the Wi-Fi mode and the Wi-Fi sniffer, an SLZB-06Mg26U on Ethernet) "wifi-off" (the Wi-Fi mode Off: priority eth_only),
+"sniffer" (the Wi-Fi mode Sniffer: access points, stations, channels heard), "sniffer-alerts" (the same under attack: a
+deauthentication flood, an evil twin and an open twin of the home network, a beacon flood): esp32/tests/webmock_wifisniff.py.
 Plain HTTP on 127.0.0.1 only; the real gateway serves the same files over HTTPS.
 """
 import json
@@ -78,6 +79,11 @@ NET = {'mode': 'dhcp', 'ip': '', 'mask': '', 'gw': '', 'dns_mode': 'manual', 'dn
 TIME = {'ntp': ['pool.ntp.org', 'time.cloudflare.com', 'time.google.com'], 'ntp_interval': 60,
         'tz': 'CET-1CEST,M3.5.0,M10.5.0/3', 'tz_name': 'Europe/Prague', 'date': 'dmy', 'h12': False}
 PENDING = {'until': 0, 'outcome': ''}
+# (PROTOCOL.md 15) "Tell ZIGMon when my address changes": off by default; state "announce" has it on
+ANNOUNCE = {'on': MODE == 'announce', 'url': 'https://192.168.1.10' if MODE == 'announce' else '', 'suggest': 'https://192.168.1.10',
+            'state': {'ip': '192.168.1.50', 'told': '192.168.1.50', 'sending': False, 'next_in': 0, 'gave_up': False, 'tries': 0,
+                      'last_ok': True, 'last_msg': 'ZIGMon got 192.168.1.50 (it knew it)', 'last_ago': 42} if MODE == 'announce'
+            else {'ip': '192.168.1.50', 'sending': False, 'next_in': 0, 'gave_up': False, 'tries': 0}}
 TEST = {'running': False, 'seq': 3, 'kind': 'https', 'target': 'https://api.yeeloc.com/', 'ok': False, 'ms': 412, 'age': 40,
         'summary': 'no memory for the TLS session (mbedTLS -0x7F00)',
         'details': [['esp_tls', 'ESP_ERR_MBEDTLS_SSL_SETUP_FAILED'], ['mbedTLS', '-0x7F00 SSL_ALLOC_FAILED (out of memory)'],
@@ -2181,9 +2187,25 @@ class H(BaseHTTPRequestHandler):
                 {'ssid': 'Home Wi-Fi', 'rssi': -58, 'secure': True, 'ch': 6}, {'ssid': 'Home Wi-Fi 5G-less IoT', 'rssi': -63, 'secure': True, 'ch': 11},
                 {'ssid': 'Neighbour', 'rssi': -81, 'secure': True, 'ch': 1}, {'ssid': 'Cafe guest', 'rssi': -88, 'secure': False, 'ch': 3}]})
         fp = 'ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89'.upper()
+        if p.startswith('/zigmon/announce') and body is not None:
+            # (PROTOCOL.md 15) the opt-in "Tell ZIGMon when my address changes" and ZIGMon's address
+            if p == '/zigmon/announce':
+                if not isinstance(body.get('on'), bool):
+                    return self.send(400, {'ok': False, 'error': 'on is true or false'})
+                url = str(body.get('url') or '').strip()
+                if url and not re.match(r'^(https?://)?[A-Za-z0-9._-]+(:\d{1,5})?(/[^\s"\\#]*)?$', url):
+                    return self.send(400, {'ok': False, 'error': "ZIGMon's address is not https://host[:port][/path]"})
+                if body['on'] and not url:
+                    return self.send(400, {'ok': False, 'error': "ZIGMon's address is needed, like https://192.168.1.10"})
+                ANNOUNCE.update(on=body['on'], url=url)
+                if body['on']:
+                    ANNOUNCE['state'] = {'ip': '192.168.1.50', 'told': '192.168.1.50', 'sending': False, 'next_in': 0, 'gave_up': False,
+                                         'tries': 0, 'last_ok': True, 'last_msg': 'ZIGMon got 192.168.1.50 (it knew it)', 'last_ago': 0}
+            body = None
         if p.startswith('/zigmon'):
             active = MODE == 'pairing'
             return self.send(200, {'ok': True, 'paired': not active, 'zigmon': 'ZIGMon (home)', 'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp,
+                                   'announce': ANNOUNCE,
                                    'id': 'a1b2c3d4e5f6', 'ip': '192.168.1.50', 'hostname': 'zigmon-gw-d4e5f6',
                                    'pairing': {'active': active, 'code': '482913', 'expires_in': 512, 'locked_for': 0} if active else {'active': False, 'locked_for': 0}})
         if p == '/system/board' and body is not None:

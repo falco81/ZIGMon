@@ -1379,11 +1379,111 @@ install requests from gateways. A downgrade asked for there is confirmed there.
   `self_test` (SELFTEST); `status` carries `info.radio`, `info.rx`, `counters.boot_requests/boot_timeouts` (requests
   while the EFR32 was starting: not losses), `link_test`, `self_test`, `kept` and `install.phase/source/version/from/restored`.
 
-## 15. The Wi-Fi mode and the Wi-Fi sniffer (firmware 1.3.0, ZIGMon 5.62, additive)
+## 15. When the gateway's address changes (ZIGMon 5.62, additive)
 
-Nothing in sections 1-14 changes; everything here is additive.
+ZIGMon pins a gateway by its **identity**: the certificate fingerprint pinned at pairing, the gateway id and the device
+key. An address is never trusted alone. A new address is taken only after ZIGMon has connected there and:
 
-### 15.1 The Wi-Fi mode
+1. the TLS certificate's SHA-256 equals the pinned one, and
+2. a signed `GET /zigmon/v1/hello` comes back signed with the device key (`X-Gw-Sig`) and says the same `id`.
+
+Then the address is kept, the gateway is asked there at once, and ZIGMon logs an event "ESP32 gateway <name>: address
+changed from A to B (checked: same certificate and key)". A refusal changes nothing and says why:
+
+- another certificate there, our key not taken (or not answered under it): "a different device answers there";
+- another certificate there, but a signed hello under it answers with our key and the gateway's id: the gateway made a
+  new certificate - pair it again to trust it (an address change never moves the pin);
+- the pinned certificate, but the answer not signed with the key, ZIGMon's signature refused (401), or another `id`.
+
+There are three ways to a new address; all end in the same check.
+
+### 15.1 By hand
+
+Settings → Devices → ESP32 gateways → a gateway → **Change address…**: an IP or a host name (`*.local` too, where
+ZIGMon's machine resolves mDNS names) and the port. `POST /api/esp` `{"action":"address","id","address","port"?}`,
+an administrator's (the same lock as every `/api/esp` action), at most 6 tries a minute per gateway. This always works:
+it needs nothing of the network beyond ZIGMon → gateway on the gateway's port.
+
+### 15.2 ZIGMon finds it again by itself (on by default per gateway: `{"action":"refind","id","on":bool}`)
+
+When a gateway has been unreachable (a network error, not a certificate) for 2 minutes, at most every 5 minutes ZIGMon
+asks, as a "legacy unicast" mDNS query (from a port of its own, so the answers come straight back) to 224.0.0.251:5353:
+
+1. `A <hostname>.local` - `hello` carries `"hostname"` (additive; ZIGMon keeps it at pairing and after each hello);
+   the candidate is that address at the gateway's present port; then the system's resolver for the same name;
+2. `PTR _zigmon-gw._tcp.local` - the gateway announces `_zigmon-gw._tcp` on its HTTPS port with TXT `id=<gateway
+   id>`, `v`, `fw` (section 8, since 1.0.0): the instance whose `id` is the gateway's, at its SRV target's address
+   and SRV port.
+
+Every candidate goes through the check above; a different device that answers to the gateway's name or id is
+refused and said as a security event. mDNS reaches **one network segment only** (one L2 broadcast domain): across
+VLANs it needs an mDNS reflector (Avahi's `enable-reflector`, a router's "mDNS repeater"), else 15.1 or 15.3.
+
+### 15.3 The gateway tells ZIGMon (opt-in on the gateway, firmware 1.3.0, off by default)
+
+The gateway otherwise **never opens a connection to ZIGMon**: ZIGMon always asks it (HTTPS to the gateway, the long poll
+included), so a gateway in a VLAN of its own needs no rule towards ZIGMon. With **"Tell ZIGMon when my address
+changes"** switched on and **ZIGMon's address** set (the gateway's ZIGMon page, an admin session + CSRF:
+`POST /api/zigmon/announce {"on":bool,"url":"https://..."}`, `POST /api/zigmon/announce/now`; the address suggested is
+where the last correctly signed ZIGMon request came from), the gateway sends a notice on boot and whenever its address
+changes (Wi-Fi or Ethernet, a DHCP renewal with another address). That needs the gateway to reach ZIGMon (HTTPS, 443
+unless ZIGMon's address says otherwise): between VLANs an extra firewall rule. `hello` then carries `"announce": true`.
+
+- **When**: an address that has stayed 5 s and that ZIGMon has not confirmed yet; one try at a time, at most one a
+  minute; after a failure 60, 120, 240, 480, then 600 s; after 8 failures for one address it waits for the next change
+  (or *Send now*).
+- **Where**: `POST <ZIGMon's address>/index.php?api=esp-announce` (an address without a path gets this path; one ending
+  in `index.php` gets `?api=esp-announce`; another path is taken as it is). HTTP/1.0, `Connection: close`. ZIGMon's
+  certificate is not checked (it is often self-signed): the notice carries nothing secret and is signed, ZIGMon's
+  answer is signed back, and ZIGMon checks the gateway before it takes the address.
+- **The notice**: the body (plain ASCII, at most 2 KB)
+  `{"v":1,"id","ip":"a.b.c.d","port":443,"hostname","net":"wifi"|"eth","fw","boot","why":"boot"|"changed"}`; the
+  headers `X-Gw-Id` (12 hex), `X-Gw-Ts` (Unix s; `0` while the gateway's clock is not set), `X-Gw-Nonce` (32 hex) and
+
+  ```
+  X-Gw-Sig = hex(HMAC-SHA256(device key, "zigmon-gw-announce-v1\n" + id + "\n" + ts + "\n" + nonce + "\n" + hex(SHA256(body))))
+  ```
+
+- **ZIGMon** (`/api/esp/announce` behind the relay; no sign-in, no API token: the signature is the authority) answers
+  **404** while no gateway says `"announce": true`; **400** for a malformed notice; **403** for a gateway that is not
+  paired, switched off or does not announce; **401** for a wrong signature (a security event), a time more than 5
+  minutes off (when it is set) or a nonce seen before; **429** `{"retry_in"}` for a second notice of a gateway within
+  30 s or more than 30 notices a minute in all. Otherwise **202** `{"ok":true,"result":"checking","sig"}` - the check
+  of section 15 runs (a refusal is an event; the address stays) - or **200** with `"result":"same"` when the gateway is
+  online at that address already, where
+
+  ```
+  sig = hex(HMAC-SHA256(device key, "zigmon-announce-resp\n" + nonce + "\n" + result))
+  ```
+
+  The gateway counts a notice as delivered only when that signature checks.
+
+If ZIGMon's own address changes, nothing breaks beyond today: ZIGMon asks the gateway as before; set ZIGMon's new
+address on the gateway's ZIGMon page for the notices.
+
+**Vector** (device key `000102…1f`, id `a1b2c3d4e5f6`, ts `1764340000`, nonce `00112233445566778899aabbccddeeff`):
+the body `{"v":1,"id":"a1b2c3d4e5f6","ip":"192.168.1.41","port":443,"hostname":"zigmon-gw-d4e5f6","net":"wifi","fw":"1.3.0","boot":"9f3a01c2","why":"changed"}`
+(SHA-256 `73f493f28221862099d2fbab3f8361c18a6cca177da9b9d80a43ce8d0281f20d`) →
+`X-Gw-Sig = a1b50f7c399962499fcbffcbb2c941f85733c0c79816788dc68be2e5d9b58219`; the answer with result `checking` →
+`sig = 307be0deda1510b4e2711329096c65a66385f8f7281d3169801688052ca7ebf3`.
+
+### 15.4 Every connection, its direction and its port
+
+| From → to | Port | When |
+|---|---|---|
+| ZIGMon → gateway | TCP 443 (HTTPS) | always (required): every request and the long poll |
+| browser → gateway | TCP 443, 80 | the gateway's web UI (80 only redirects; it can be switched off) |
+| gateway → DNS server | UDP/TCP 53 | names (NTP servers, GitHub, ZIGMon's address by name) |
+| gateway → NTP server | UDP 123 | optional: ZIGMon's signed timestamp sets the clock where there is no NTP |
+| gateway → raw.githubusercontent.com | TCP 443 | only with *Updates from GitHub* on |
+| gateway → ZIGMon | TCP 443 (or the port of ZIGMon's address) | only with *Tell ZIGMon when my address changes* on (15.3) |
+| mDNS, both ways | UDP 5353 multicast | the local segment: `<hostname>.local` and `_zigmon-gw._tcp`; ZIGMon's re-finding (15.2) |
+
+## 16. The Wi-Fi mode and the Wi-Fi sniffer (firmware 1.3.0, ZIGMon 5.62, additive)
+
+Nothing in sections 1-15 changes; everything here is additive.
+
+### 16.1 The Wi-Fi mode
 
 `off` | `client` | `sniffer` (`core_wifimode.h`). One setting with the network priority (13), not a second one:
 **off** is the priority `eth_only` (the radio stopped and its driver de-initialised); **client** is the station
@@ -1402,7 +1502,7 @@ Nothing in sections 1-14 changes; everything here is additive.
 - **BLE.** With Wi-Fi off the BLE scanner may use the whole radio ("Full radio time on Ethernet", 11.10); while the
   sniffer listens it keeps the coexistence share (40 %).
 
-### 15.2 The module `wifisniff`
+### 16.2 The module `wifisniff`
 
 Its switch is the Wi-Fi mode `sniffer` (switching the module on is `wifi mode sniffer`, by the rules above). The
 radio in promiscuous mode with management, control and data frames; channel hopping (all channels of the region -
@@ -1423,7 +1523,7 @@ EAPOL frame too). Tables in PSRAM, per board: 64 access points and 128 stations 
   `clear`. **The pcap**: `POST /api/dl {"what":"wifipcap","password":...}` (10.6: the admin password again, a
   one-time link) - libpcap 2.4, link type 127 (radiotap: flags, channel, dBm signal and noise).
 
-### 15.3 Entities
+### 16.3 Entities
 
 While the sniffer is on (each ENTITY `"category": "diagnostic"`): `wifisniff.aps` (access points heard; attrs
 `hidden`, `open`, `wpa3`), `wifisniff.stations` (stations heard; attr `randomised` - and `macs`, `probes`
@@ -1434,7 +1534,7 @@ While the sniffer is on (each ENTITY `"category": "diagnostic"`): `wifisniff.aps
 tracked device, `wifisniff.<id>`, `device_class: "presence"`, `tag: "wifi:AA:BB:CC:DD:EE:FF"`, attrs `rssi`,
 `last_seen` - here while heard within its minutes (a fixed device: phones randomise their address).
 
-### 15.4 Security events
+### 16.4 Security events
 
 A gateway event (10.4.11, 11.5): `{"seq", "what": "wifi_alert", "at", "kind", "level", "channel", "mac"?, "target"?,
 "count", "ssid"?, "text"}`, at most 370 bytes (the text is cut). `kind`: `deauth_flood`, `disassoc_flood` (crit),

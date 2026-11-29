@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - the `wifisniff` module (see mod_wifisniff.h, PROTOCOL.md 15).
+// ZIGMon ESP32 Gateway - the `wifisniff` module (see mod_wifisniff.h, PROTOCOL.md 16).
 //
 // Threads: the Wi-Fi driver's task calls onPkt() for every frame heard (promiscuous mode): it copies at
 // most captureLen() bytes (a management frame up to 512, a control frame whole, of a data frame its header
@@ -14,7 +14,7 @@
 // wifisniff.quietest (channels), wifisniff.own_util (the own network's channel, %), wifisniff.alerts
 // (security alerts since boot) - all "category":"diagnostic" - and with presence on one binary_sensor
 // per tracked device (wifisniff.<id>, device_class presence). Alerts of level warn/crit go to ZIGMon as
-// gateway events "wifi_alert" (PROTOCOL.md 15.4) when "Security alerts to ZIGMon" is on (default).
+// gateway events "wifi_alert" (PROTOCOL.md 16.4) when "Security alerts to ZIGMon" is on (default).
 // Web calls (/api/m/wifisniff/x/...): status, aps, clients, channels, alerts, trust, clear. The pcap
 // is a download ("what":"wifipcap", core_download.h: the admin password again, a one-time link).
 #include "mod_wifisniff.h"
@@ -1057,7 +1057,7 @@ class Sniff : public Module {
       char macs[240], probes[240];
       st["value"] = (uint32_t)g_db.stationSummary(set_.shareMacs, &rnd, macs, sizeof macs, probes, sizeof probes);
       a["randomised"] = (uint32_t)rnd;
-      if (set_.shareMacs) {   // only with the explicit switch (PROTOCOL.md 15.3)
+      if (set_.shareMacs) {   // only with the explicit switch (PROTOCOL.md 16.3)
         a["macs"] = macs;
         a["probes"] = probes;
       }

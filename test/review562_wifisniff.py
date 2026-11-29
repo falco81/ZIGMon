@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ZIGMon's side of esp32/PROTOCOL.md section 15 - the Wi-Fi sniffer (module wifisniff) of an SLZB-06Mg26U gateway on
+"""ZIGMon's side of esp32/PROTOCOL.md section 16 - the Wi-Fi sniffer (module wifisniff) of an SLZB-06Mg26U gateway on
 Ethernet, and the Wi-Fi mode in remote configuration - against test/mockesp_wifisniff.py.
 
   * the module: off by default, described with its description; switched on from ZIGMon: its six diagnostic sensors
