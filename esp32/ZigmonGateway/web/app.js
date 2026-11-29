@@ -2950,6 +2950,7 @@
       'Detect below and press your remote\'s keys to clone it, or Add a light to pair the gateway\'s own ID with a lamp.'));
     for (const it of items) g.appendChild(lrRemoteCard(ctx, it));
     ctx.cards.appendChild(g);
+    if (st.nrf24 && st.library !== false) ctx.cards.appendChild(lrRf002Find(ctx));
     add(ctx.cards, section('Detect'));
     ctx.cards.appendChild(lrDetectCard(ctx));
     if (st.nrf24 && st.library !== false) {
@@ -3063,7 +3064,158 @@
       setTimeout(() => ctx.refresh && ctx.refresh(), 700);
     }) }, label);
   }
+  // ---- (1.3.0) SN-RF002 remotes: receive only (PROTOCOL.md 11.9.6) -----------------------------------------
+  const LR_RF002_WHY = 'Receive only: this remote uses a rolling code with anti-replay - the gateway can follow it but cannot send.';
+  const LR_KEY_LABEL = { on: 'On', off: 'Off', full: 'Full', half: 'Half', sun: 'Sun (white)', night: 'Night', up: 'Brighter', down: 'Dimmer',
+    left: 'Warmer', right: 'Cooler', a_on: 'A on', a_off: 'A off', b_on: 'B on', b_off: 'B off', c_on: 'C on', c_off: 'C off', d_on: 'D on', d_off: 'D off' };
+  function lrKeyLabel(n) { return LR_KEY_LABEL[n] || n; }
+  // a light of a receive-only remote: what the lamp likely is, no controls
+  function lrRoLightRow(ctx, l) {
+    const st = lrSt(ctx, l.entity), a = st.attrs || {}, on = st.value === 'on';
+    const vals = [];
+    if (a.brightness !== undefined) vals.push(h('span.lr-ro-v', icon('sun'), a.brightness + ' %'));
+    if (a.kelvin) vals.push(h('span.lr-ro-v', icon('thermo'), a.kelvin + ' K'));
+    const mode = a.mode === 'night' && on ? badge('night', 'info') : null;
+    return h('div.lr-light' + (on ? '.on' : ''),
+      h('div.lr-light-head', h('div.ent-icon.' + (on ? 'on' : 'none'), icon('bulb')),
+        h('div', { style: 'min-width:0;flex:1' }, h('div.ent-name', l.name, mode, h('span.badge.plain.lr-assumed', { title: 'Followed from the remote\'s presses: the lamp itself does not report' }, 'assumed')),
+          h('div.ent-sub', a.heard ? 'remote heard ' + ago(a.heard) : 'not heard yet')),
+        badge(on ? 'on' : 'off', on ? 'ok' : 'plain')),
+      vals.length ? h('div.lr-ro-vals', vals) : null);
+  }
+  function lrRf002Card(ctx, it) {
+    const keys = it.keys || [];
+    const ent = lrEnt(ctx, it.entity), st = lrSt(ctx, it.entity), a = st.attrs || {};
+    const last = a.press || it.last_press;
+    return h('div.card.ent.lr-remote.lr-rf002',
+      h('div.ent-head', h('div.ent-icon.none', icon('remote')),
+        h('div.lr-rhead', h('div.ent-name', it.name), h('div.ent-sub', [it.protocol_label, 'ID ' + it.remote_id].join(' · ')),
+          h('div.lr-badges', badge('receive only', 'warn'), h('span.badge.plain', 'nRF24')))),
+      h('div.banner.info.lr-ro', icon('info'), h('div', LR_RF002_WHY)),
+      h('div.lr-rf-last', h('span.lbl', 'Last press'), last ? h('b', lrKeyLabel(last)) : h('span.dim', 'none yet'),
+        h('span.dim.small', ' · ' + (a.presses || it.presses || 0) + ' presses' + (a.at ? ' · ' + ago(a.at) : ''))),
+      h('div.lr-lights', (it.lights || []).map((l) => lrRoLightRow(ctx, l))),
+      !(it.lights || []).length ? h('div.help', 'Name the keys (on, off, brighter...) and the lamp\'s likely state shows here.') : null,
+      keys.length ? h('div.lr-rawkeys', h('div.lbl', 'Its keys (presses for ZIGMon\'s rules: ' + (ent.presses || []).length + ')'), h('div.list', keys.map((k) => h('div.item',
+        h('div', { style: 'min-width:0;flex:1' }, h('div.t', lrKeyLabel(k.name), h('span.mono.dim', ' ' + k.name)), h('div.s.mono', k.code + (k.func !== 'none' ? ' · ' + k.func + (k.zone ? ' zone ' + k.zone : '') : ''))),
+        h('div.cap-acts', h('button.small.ghost', { type: 'button', 'aria-label': 'Delete ' + k.name, onclick: () => deleteThing(ctx, 'key_delete', k, 'The key\'s name is forgotten: its presses come as key_<code> again.') }, icon('trash'))))))) : null,
+      h('div.ent-foot', h('button.small', { type: 'button', onclick: () => lrNameKeysSheet(ctx, it) }, icon('edit'), 'Name the keys'), h('div.spacer'),
+        h('button.small.ghost', { type: 'button', onclick: () => lrAddSheet(ctx, it) }, icon('edit'), 'Edit'),
+        h('button.small.ghost', { type: 'button', onclick: () => deleteThing(ctx, 'remote_delete', it, 'Its lights and presses go from ZIGMon. The remote keeps working the lamp.') }, icon('trash'), 'Delete')));
+  }
+  // Find: listen for any SN-RF002 remote; each one heard can be added
+  function lrRf002Find(ctx) {
+    const card = h('div.card.lr-find');
+    const draw = () => {
+      const r = ctx.rf || {};
+      if (isBusy(card)) return;
+      clear(card);
+      const heard = r.heard || [];
+      const go = h('button' + (r.finding ? '' : '.primary'), { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => {
+        ctx.rf = await api('/m/lightremote/x/rf002', r.finding ? { op: 'stop' } : { op: 'find' });
+        draw();
+        if (ctx.rf.finding) lrRfPoll(ctx, draw);
+      }) }, icon(r.finding ? 'x' : 'search'), r.finding ? 'Stop' : 'Find the remote');
+      add(card, [h('h2', icon('remote'), 'IKK / EYLM SN-RF002 remotes', h('span.right', badge('receive only', 'warn'))),
+        h('p.help', 'The "2.4G Smart Light Remote" (GFSK 1 Mbps, sync word ' + (r.sync || '41442954') + ', channels ' + (r.channels || [12, 28, 44, 60, 76, 92, 108, 124]).join(', ') + '). Press ',
+          h('b', 'Find the remote'), ', then any key of it: add it, then name its keys by pressing each once. Its presses become a button in ZIGMon (rules, bindings, scenes, the Stream Deck) and its lamp\'s likely state a light.'),
+        h('div.banner.info', icon('info'), h('div', LR_RF002_WHY + ' Cloning, an ID of its own and replaying keys are therefore off for it.')),
+        r.problem ? banner('warn', 'alert', r.problem) : null,
+        r.finding ? h('div.lr-finding', h('span.blink'), ' Listening on ch ' + (r.channel === undefined ? '…' : r.channel) + ' - press a key of the remote… (' + (r.find_left_s || 0) + ' s left)') : null,
+        heard.length ? h('div.list.lr-rf-heard', heard.map((x) => h('div.item',
+          h('div', { style: 'min-width:0;flex:1' }, h('div.t', x.name || 'An SN-RF002 remote'), h('div.s.mono', 'ID ' + x.id + ' · key ' + x.key + ' · ch ' + x.ch + ' · ' + x.presses + ' press' + (x.presses === 1 ? '' : 'es') + ' · ' + ago(x.at))),
+          x.remote ? badge('added', 'ok') : h('button.small.primary', { type: 'button', onclick: () => lrRfAddSheet(ctx, x) }, icon('plus'), 'Add')))) : null,
+        h('div.card-foot', h('div.help', (r.frames || 0) + ' frames, ' + (r.presses || 0) + ' presses heard'), go)]);
+    };
+    ctx.drawRf = draw;
+    draw();
+    if (!ctx.rf) api('/m/lightremote/x/rf002').then((r) => { ctx.rf = r; draw(); if (r.finding) lrRfPoll(ctx, draw); }).catch(() => null);
+    return card;
+  }
+  async function lrRfPoll(ctx, draw) {
+    if (ctx.rfPolling) return;
+    ctx.rfPolling = true;
+    try {
+      while (ctx.token === S.pageToken) {
+        await sleep(1000);
+        const r = await api('/m/lightremote/x/rf002').catch(() => null);
+        if (!r || ctx.token !== S.pageToken) break;
+        ctx.rf = r;
+        draw();
+        if (!r.finding && !(r.learn || {}).active) break;
+      }
+    } finally { ctx.rfPolling = false; }
+  }
+  function lrRfAddSheet(ctx, x) {
+    openSheet((p, close) => {
+      const nm = h('input', { type: 'text', maxlength: 32, value: 'Light remote', 'aria-label': 'Name' });
+      const zones = segmented([['1', '1 lamp'], ['2', '2'], ['3', '3'], ['4', '4 (A-D)']], '1', () => {});
+      const go = h('button.primary', { type: 'button' }, icon('plus'), 'Add');
+      go.addEventListener('click', () => withBusy(go, async () => {
+        const r = await api('/m/lightremote/x/rf002', { op: 'add', heard: x.n, name: nm.value.trim(), zones: Number(zones.value) });
+        close();
+        toast('Added ' + nm.value.trim() + ': now name its keys', 'ok');
+        await lrRefresh(ctx, true);
+        const it = ((ctx.d.items || []).find((y) => y.id === r.id));
+        if (it) lrNameKeysSheet(ctx, it);
+      }));
+      add(p, [h('h2', 'Add the remote'), h('p.lead', 'ID ' + x.id),
+        fld('Name', nm, 'Its button in ZIGMon is called so.'), h('div.field', h('span.lbl', 'Lamps (groups)'), zones.el, h('div.help', 'A-D on the remote are four groups; one lamp for most.')),
+        h('p.help', LR_RF002_WHY),
+        h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), go)]);
+    });
+  }
+  // "Name the keys": the gateway asks for one name at a time; press that key on the remote
+  function lrNameKeysSheet(ctx, it) {
+    openSheet((p, close) => {
+      const box = h('div.lr-learn');
+      let started = false, open = true;
+      const draw = () => {
+        const r = ctx.rf || {}, l = r.learn || {};
+        clear(box);
+        const mine = l.remote === it.id;
+        const names = mine ? l.names || [] : [];
+        add(box, [
+          mine && l.active ? h('div.lr-ask', h('div.dim.small', 'Press on the remote'), h('div.lr-ask-key', lrKeyLabel(l.asking)), h('div.mono.dim', l.asking)) :
+            mine && started ? h('div.lr-ask.done', icon('check'), ' Done') : h('div.help', 'The gateway asks for each key in turn; press it once on the remote. Keys this remote does not have: Skip.'),
+          mine && l.message ? h('div.help.lr-learn-msg', l.message) : null,
+          names.length ? h('div.lr-learn-list', names.map((x) => h('div.lr-learn-row.' + x.state,
+            icon(x.state === 'named' ? 'check' : x.state === 'asking' ? 'play' : x.state === 'skipped' ? 'minus' : 'clock'),
+            h('span', lrKeyLabel(x.name)), h('span.mono.dim', x.key || ''))) ) : null]);
+        skip.hidden = !(mine && l.active);
+        go.hidden = mine && l.active;
+        go.textContent = started ? 'Start again' : 'Start';
+      };
+      const skip = h('button', { type: 'button', hidden: true, onclick: (ev) => withBusy(ev.currentTarget, async () => { ctx.rf = await api('/m/lightremote/x/rf002', { op: 'skip' }); draw(); }) }, 'Skip');
+      const go = h('button.primary', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => {
+        ctx.rf = await api('/m/lightremote/x/rf002', { op: 'learn', remote: it.id });
+        started = true;
+        draw();
+        poll();
+      }) }, 'Start');
+      const stop = async () => {
+        open = false;
+        if (((ctx.rf || {}).learn || {}).active) await api('/m/lightremote/x/rf002', { op: 'stop' }).catch(() => null);
+        close();
+        lrRefresh(ctx, true);
+      };
+      const poll = async () => {
+        while (open && $('#sheet') && !$('#sheet').hidden) {
+          await sleep(700);
+          const r = await api('/m/lightremote/x/rf002').catch(() => null);
+          if (!r || !open) break;
+          ctx.rf = r;
+          draw();
+          if (!(r.learn || {}).active) break;
+        }
+      };
+      add(p, [h('h2', 'Name the keys of ' + it.name), box, h('p.help', LR_RF002_WHY),
+        h('div.actions', h('button', { type: 'button', onclick: stop }, 'Close'), skip, go)]);
+      draw();
+    });
+  }
   function lrRemoteCard(ctx, it) {
+    if (it.receive_only) return lrRf002Card(ctx, it);
     const sub = [it.protocol_label];
     if (it.remote_id) sub.push('ID ' + it.remote_id);
     if (it.variant_label) sub.push(it.variant_label);
