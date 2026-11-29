@@ -7,6 +7,9 @@ reading here is made up.
         the simulator against a client written here from PROTOCOL.md (independently of the C code),
         and - given the native test binary of esp32/tests (built by run.sh) - against the ESP32's
         own protocol code: the binary's --drive mode talks to it over a pipe.
+    python3 test/mockefr32.py --modes-selftest <esp32 radio-modes test binary>
+        (radio modes, PROTOCOL.md 14.8) the EFR32's other personalities - MockNcp (an EmberZNet NCP: ASH), MockRcp (an
+        OpenThread RCP: Spinel/HDLC), MockRouter (a router's console) - against the gateway's detection.
 
 As a module: MockEfr32().feed(bytes) -> the bytes it answers; .tick(ms) -> its events (adverts heard,
 sweeps, TX done). GeckoBootloader() is the bootloader's menu and XMODEM-CRC receiver. The web mock
@@ -401,6 +404,228 @@ def gbl_ok(data):
     return False
 
 
+# ---- (radio modes, esp32/PROTOCOL.md 14.8) the EFR32 running another firmware: personalities ---------------
+def crc_ccitt(data, crc=0xFFFF):
+    return crc16(data, crc)
+
+
+def fcs16(data):
+    c = 0xFFFF
+    for b in data:
+        c ^= b
+        for _ in range(8):
+            c = (c >> 1) ^ 0x8408 if c & 1 else c >> 1
+    return c ^ 0xFFFF
+
+
+def ash_frame(body):
+    """An ASH frame as an EmberZNet NCP sends it (CRC, byte stuffing, the flag)."""
+    raw = bytes(body) + struct.pack('>H', crc_ccitt(bytes(body)))
+    out = bytearray()
+    for b in raw:
+        if b in (0x7E, 0x7D, 0x11, 0x13, 0x18, 0x1A):
+            out += bytes([0x7D, b ^ 0x20])
+        else:
+            out.append(b)
+    return bytes(out) + b'\x7e'
+
+
+def hdlc_frame(body):
+    """An HDLC-lite frame as an OpenThread RCP sends it (FCS-16 little-endian, escapes)."""
+    raw = bytes(body) + struct.pack('<H', fcs16(bytes(body)))
+    out = bytearray(b'\x7e')
+    for b in raw:
+        if b in (0x7E, 0x7D, 0x11, 0x13, 0xF8):
+            out += bytes([0x7D, b ^ 0x20])
+        else:
+            out.append(b)
+    return bytes(out) + b'\x7e'
+
+
+def hdlc_frames(data):
+    """The good frames' bodies in data."""
+    out, cur, esc, open_ = [], bytearray(), False, False
+    for b in data:
+        if b == 0x7E:
+            if open_ and len(cur) >= 3 and struct.unpack('<H', bytes(cur[-2:]))[0] == fcs16(bytes(cur[:-2])):
+                out.append(bytes(cur[:-2]))
+            open_, cur, esc = True, bytearray(), False
+        elif open_:
+            if b == 0x7D:
+                esc = True
+            else:
+                cur.append(b ^ 0x20 if esc else b)
+                esc = False
+    return out
+
+
+class MockNcp:
+    """An EmberZNet NCP (Zigbee coordinator) at 115200 with software flow control: an ASH reset (CANCEL, RST) is answered
+    with RSTACK (ASH version 2, reset code 0x0B: power on); data frames are taken, acknowledged (ACK), and answered with
+    a frame of the same length (an echo of sorts) - enough for the bridge's tests. It sends XOFF when more than `window`
+    bytes are waiting for it and XON once they are taken (tick)."""
+
+    name = 'zigbee_ncp'
+    BAUD = 115200
+
+    def __init__(self, window=None):
+        self.buf = bytearray()
+        self.frames = 0
+        self.window = window
+        self.waiting = 0
+        self.xoff = False
+
+    def boot(self):
+        return ash_frame([0xC1, 0x02, 0x0B])     # an NCP says RSTACK after its own reset too
+
+    def feed(self, data):
+        out = bytearray()
+        for b in data:
+            if b == 0x1A:
+                self.buf = bytearray()
+                continue
+            if b in (0x11, 0x13):
+                continue
+            if b != 0x7E:
+                self.buf.append(b)
+                continue
+            raw, esc = bytearray(), False
+            for c in self.buf:
+                if c == 0x7D:
+                    esc = True
+                    continue
+                raw.append(c ^ 0x20 if esc else c)
+                esc = False
+            self.buf = bytearray()
+            if len(raw) < 3 or struct.unpack('>H', bytes(raw[-2:]))[0] != crc_ccitt(bytes(raw[:-2])):
+                out += ash_frame([0xC2, 0x02, 0x51])  # ERROR: a bad frame
+                continue
+            ctl = raw[0]
+            self.frames += 1
+            if ctl == 0xC0:                         # RST
+                out += self.boot()
+            elif ctl & 0x80 == 0:                   # DATA: ACK it, answer
+                out += ash_frame([0x80 | ((((ctl >> 4) & 7) + 1) & 7)])
+                out += ash_frame(bytes([0x00]) + bytes(raw[1:-2]))
+        if self.window is not None:
+            self.waiting += len(data)
+            if self.waiting > self.window and not self.xoff:
+                self.xoff = True
+                out += b'\x13'
+        return bytes(out)
+
+    def tick(self, ms):
+        if self.xoff and self.window is not None:
+            self.waiting = 0
+            self.xoff = False
+            return b'\x11'
+        return b''
+
+
+class MockRcp:
+    """An OpenThread RCP at 460800: a boot notice (LAST_STATUS, RESET_POWER_ON) when it starts, and Spinel
+    PROP_VALUE_GET answered: NCP_VERSION, PROTOCOL_VERSION, CAPS."""
+
+    name = 'thread_rcp'
+    BAUD = 460800
+    VERSION = 'SL-OPENTHREAD/2.4.4.0_GitHub-mock; EFR32; Jan  1 2025 00:00:00'
+
+    def boot(self):
+        return hdlc_frame([0x80, 0x06, 0x00, 0x70])
+
+    def feed(self, data):
+        out = bytearray()
+        for f in hdlc_frames(data):
+            if len(f) < 3 or f[0] & 0xC0 != 0x80:
+                continue
+            tid = f[0] & 0x0F
+            if f[1] == 0x02 and f[2] == 0x02:      # GET NCP_VERSION
+                out += hdlc_frame(bytes([0x80 | tid, 0x06, 0x02]) + self.VERSION.encode() + b'\0')
+            elif f[1] == 0x02 and f[2] == 0x01:    # GET PROTOCOL_VERSION: 4.3
+                out += hdlc_frame([0x80 | tid, 0x06, 0x01, 0x04, 0x03])
+            elif f[1] == 0x01:                     # RESET
+                out += self.boot()
+        return bytes(out)
+
+    def tick(self, ms):
+        return b''
+
+
+class MockRouter:
+    """An EmberZNet standalone router (SoC) at 115200: a CLI without echo; nothing of its own on the UART otherwise."""
+
+    name = 'zigbee_router'
+    BAUD = 115200
+
+    def boot(self):
+        return b''
+
+    def feed(self, data):
+        return b'\r\nzigbee_router> ' if (b'\r' in data or b'\n' in data) else b''
+
+    def tick(self, ms):
+        return b''
+
+
+def personality(mode):
+    return {'zigbee_ncp': MockNcp, 'thread_rcp': MockRcp, 'zigbee_router': MockRouter}[mode]()
+
+
+def modes_selftest(binary):
+    """The personalities against the gateway's own detection (the native test binary's --classify mode)."""
+    fails = 0
+
+    def check(c, what):
+        nonlocal fails
+        if not c:
+            fails += 1
+        print('  %s %s' % ('ok  ' if c else 'FAIL', what))
+
+    # first, on their own (written from PROTOCOL.md 14.8, independently of the C code)
+    ncp, rcp = MockNcp(), MockRcp()
+    back = ncp.feed(bytes.fromhex('1ac038bc7e'))
+    check(back == ash_frame([0xC1, 0x02, 0x0B]), 'the NCP answers the ASH reset with RSTACK')
+    check(any(f[:3] == bytes([0x81, 0x06, 0x02]) for f in hdlc_frames(rcp.feed(hdlc_frame([0x81, 0x02, 0x02])))),
+          'the RCP answers PROP_VALUE_GET(NCP_VERSION)')
+    flow = MockNcp(window=100)
+    check(flow.feed(ash_frame([0x00, 0x42] + [0x55] * 120)).endswith(b'\x13') and flow.tick(10) == b'\x11',
+          'the NCP with a small window says XOFF, then XON')
+    print('mockefr32: the NCP, RCP and router personalities against the gateway\'s detection (%s --classify)' % os.path.basename(binary))
+    p = subprocess.Popen([binary, '--classify'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    spinel_req = ash_rst = None
+    for _ in range(2):
+        k, v = p.stdout.readline().decode().split()
+        if k == 'SPINEL_REQ':
+            spinel_req = bytes.fromhex(v)
+        else:
+            ash_rst = bytes.fromhex(v)
+    check(ash_rst == bytes.fromhex('1ac038bc7e'), 'the gateway sends the ASH reset of PROTOCOL.md 14.6')
+    check(hdlc_frames(spinel_req) == [bytes([0x81, 0x02, 0x02])], 'the gateway sends Spinel GET(NCP_VERSION), its FCS good')
+
+    def ask(data):
+        p.stdin.write((data.hex() + '\n').encode())
+        p.stdin.flush()
+        return dict(kv.split('=', 1) for kv in p.stdout.readline().decode().strip().split(' ', 4))
+
+    r = ask(MockNcp().feed(ash_rst))
+    check(r['fw'] == 'ezsp' and r['ash_reset'] == '11', 'an NCP is detected (EZSP/ASH, reset code 0x0B): %r' % r)
+    r = ask(MockRcp().boot() + MockRcp().feed(spinel_req))
+    check(r['fw'] == 'spinel' and r['spinel'] == '1' and r['version'] == MockRcp.VERSION,
+          'an RCP is detected, its version read: %r' % r)
+    r = ask(MockRouter().feed(b'\r\n'))
+    check(r['cli'] == '1' and r['fw'] == 'other', 'a router answers with its console: %r' % r)
+    r = ask(GeckoBootloader().feed(b'\r\n'))
+    check(r['fw'] == 'bootloader' and r['cli'] == '0', 'the bootloader is not taken for a router\'s console: %r' % r)
+    r = ask(MockEfr32().feed(ash_rst))
+    check(r['fw'] in ('none', 'other') and r['spinel'] == '0' and r['ash_reset'] == '-1', 'ZIGMon radio says nothing to an ASH reset: %r' % r)
+    r = ask(MockNcp().feed(spinel_req))
+    check(r['spinel'] == '0', 'an NCP is no RCP: %r' % r)
+    p.stdin.close()
+    p.wait(timeout=10)
+    print('mockefr32 (radio modes): %s' % ('OK' if not fails else '%d failure(s)' % fails))
+    return fails
+
+
 # ---- the self-test -------------------------------------------------------------------------------------
 class Client:
     """The gateway's side, written from PROTOCOL.md 14."""
@@ -522,6 +747,8 @@ def selftest(binary=None):
 
 
 if __name__ == '__main__':
+    if len(sys.argv) >= 3 and sys.argv[1] == '--modes-selftest':
+        sys.exit(1 if modes_selftest(sys.argv[2]) else 0)
     if len(sys.argv) >= 2 and sys.argv[1] == '--selftest':
         sys.exit(1 if selftest(sys.argv[2] if len(sys.argv) > 2 else None) else 0)
     print(__doc__)

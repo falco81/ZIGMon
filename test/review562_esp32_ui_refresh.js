@@ -16,6 +16,10 @@ const PAGES = [
   ['app', '#/m/button', 2000, 1], ['app', '#/m/health', 2000, 1],
   ['efr', '#/m/efr32radio', 1500, 1], ['efr', '#/', 10000, 1], ['efrok', '#/m/efr32radio', 1500, 1],
   ['slzb', '#/', 10000, 1], ['slzb', '#/net', 0], ['slzb', '#/system', 0], ['slzb', '#/m/led', 2000], ['slzb', '#/firmware', 0],
+  // (5.62) GPIO, I2C sensors, 1-Wire, local rules (their poll patches the live cards only); the fallback Wi-Fi
+  // networks (#/wifi) and the backup / restarts and recovery cards (#/system)
+  ['gen', '#/m/gpio', 2000], ['gen', '#/m/i2c', 5000], ['gen', '#/m/onewire', 5000], ['gen', '#/m/localrules', 5000, 1],
+  ['gen', '#/wifi', 0], ['gen', '#/system', 0], ['gen', '#/', 10000, 1],
   // (1.3.0) the Wi-Fi mode, the Wi-Fi sniffer's tabs (its own 2 s timer patches the tables; the filters keep working)
   ['wifioff', '#/wifi', 0], ['sniff', '#/wifi', 0], ['sniff', '#/m/wifisniff/aps', 2000, 1], ['sniff', '#/m/wifisniff/clients', 2000, 1],
   ['sniff', '#/m/wifisniff/channels', 2000, 1], ['sniff', '#/m/wifisniff/security', 2000], ['sniff', '#/m/wifisniff/export', 2000],
@@ -245,11 +249,71 @@ async function confirms(b) {
   await ctx.close();
 }
 
+// (5.62) the editors of the generic modules while their pages poll behind them, the backup's passphrase and the
+// restore sheet's "restore"
+async function confirms13(b) {
+  const ctx = await b.newContext({viewport: {width: 1280, height: 900}});
+  const p = await ctx.newPage();
+  const errors = [];
+  p.on('pageerror', (e) => errors.push(String(e).slice(0, 300)));
+  const base = 'http://127.0.0.1:' + cfg.ports.gen + '/';
+  try {
+    for (const [hash, btn, text] of [['#/m/localrules', 'Add a rule', 'Porch light at dusk'], ['#/m/gpio', 'Add a pin', 'Garage door relay']]) {
+      await p.goto(base + hash);
+      await p.click('text=' + btn);
+      const nm = await p.waitForSelector('#sheet input:not([type=checkbox])', {timeout: 8000});
+      await p.waitForTimeout(500);   // the sheet slides in
+      await nm.focus();
+      await p.keyboard.type(text.slice(0, 6));
+      await p.waitForTimeout(2 * 5000 + 600);
+      await p.keyboard.type(text.slice(6));
+      ok(await nm.evaluate((e, t) => e.isConnected && e.value === t && document.activeElement === e, text), hash + ': the editor lost "' + text + '": ' + await nm.evaluate((e) => e.value));
+      // a select of the editor changed (it draws the editor again): the name stays
+      const sel = await p.$('#sheet select');
+      if (sel) {
+        const opts = await sel.evaluate((e) => Array.from(e.options).map((o) => o.value));
+        await sel.selectOption(opts[opts.length - 1]);
+        await p.waitForTimeout(400);
+        ok(await p.$eval('#sheet input:not([type=checkbox])', (e, t) => e.value === t, text), hash + ': the name was lost when the editor changed its fields');
+      }
+      await p.keyboard.press('Escape');
+      await p.waitForTimeout(300);
+    }
+    // the backup card: the passphrase typed twice, kept
+    await p.goto(base + '#/system');
+    const pw = await p.waitForSelector('#recovery13 input[type=password]', {timeout: 15000});
+    await p.click('#recovery13 >> text=Include the secrets');   // the passphrase fields open with it
+    await p.waitForTimeout(200);
+    await pw.focus();
+    await p.keyboard.type('correct horse');
+    await p.waitForTimeout(2500);
+    ok(await pw.evaluate((e) => e.isConnected && e.value === 'correct horse'), 'backup: the passphrase was lost');
+    // the restore sheet: the passphrase opens the secrets, "restore" typed and kept
+    await p.setInputFiles('#recovery13 input[type=file]', cfg.backup);
+    const pass = await p.waitForSelector('#sheet input[type=password]', {timeout: 8000});
+    await pass.fill('correct horse');
+    await p.click('#sheet button:has-text("Open the secrets")');
+    await p.waitForTimeout(1200);
+    const conf = await p.waitForSelector('#sheet input[aria-label="type restore"]', {timeout: 5000});
+    await conf.focus();
+    await p.keyboard.type('rest');
+    await p.waitForTimeout(2500);
+    await p.keyboard.type('ore');
+    ok(await conf.evaluate((e) => e.isConnected && e.value === 'restore'), 'restore: the typed word was lost: ' + await conf.evaluate((e) => e.value));
+    ok(await p.$eval('#sheet button.danger', (e) => !e.disabled), 'restore: the button stays disabled with "restore" typed');
+    await p.keyboard.press('Escape');
+  } catch (e) {
+    ok(false, 'the generic modules\' editors and the restore: ' + String(e).slice(0, 400));
+  }
+  ok(!errors.length, 'confirms13: page errors: ' + errors.join(' | '));
+  await ctx.close();
+}
+
 (async () => {
   const b = await chromium.launch();
   const queue = PAGES.slice();
   const workers = Array.from({length: 8}, async () => { while (queue.length) await onePage(b, queue.shift()); });
-  await Promise.all(workers.concat([confirms(b)]));
+  await Promise.all(workers.concat([confirms(b), confirms13(b)]));
   await b.close();
   console.log(JSON.stringify(out));
 })();

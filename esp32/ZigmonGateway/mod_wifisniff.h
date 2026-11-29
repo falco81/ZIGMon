@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - the `wifisniff` module (1.3.0, PROTOCOL.md 16): the Wi-Fi sniffer. Its switch is
+// ZIGMon ESP32 Gateway - the `wifisniff` module (1.3.0, PROTOCOL.md 18): the Wi-Fi sniffer. Its switch is
 // the Wi-Fi mode "sniffer" (core_wifimode.h, the Wi-Fi page): while Ethernet carries the network the
 // radio listens in promiscuous mode, hopping the 2.4 GHz channels (or one fixed); without Ethernet the
 // station stays connected and it listens on that channel only. It lists the access points and stations

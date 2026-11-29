@@ -155,6 +155,7 @@ The Yeelock page:
 | `POST /zigmon/v1/command` | `{"entity","action","args":{}}` → `202 {"ok":true,"job":"<id>"}`, then the result as an event; or `4xx {"ok":false,"error":"…"}` (busy 409, unknown 404, bad 400) |
 | `POST /zigmon/v1/unpair` | `{"ok":true}` |
 | `POST /zigmon/v1/identify` | `{"seconds": 1-120}` → `{"ok":true,"seconds":n}`: blink the LED (section 9.1, firmware 1.0.1; `hello` says `"identify": true`) |
+| `POST\|GET /zigmon/v1/known` | what ZIGMon already has by another route, and what the gateway heard of it (11.11) |
 
 ENTITY:
 
@@ -1113,6 +1114,51 @@ binary sensor, a sensor) and skips what it does not know.
    (`select`, the options above) is new on a board with a link LED.
 9. **`lightremote`** on a board without a free GPIO header: by default the BLE backend is on and the nRF24 off, no pins.
 
+### 11.11 What ZIGMon already has by another route (additive; GW_FW_VERSION unchanged)
+
+ZIGMon tells each gateway which of its Bluetooth neighbours it already has, so the gateway's BLE lists can say so - a
+Shelly BLU **ZB** sensor (SBHT-203C "BLU H&T ZB", SBBT-102C "BLU Button1 ZB", ...) that ZIGMon has as a Zigbee device
+and whose Bluetooth is still on (it drains the battery and fills the air), a Shelly Wi-Fi device, a device added on
+another gateway, another gateway. A ZIGMon that does not send it and a firmware that does not know it (404) change
+nothing. Nothing secret goes either way: addresses, names, models.
+
+1. **The rules** (deterministic, never by name; `ble_known.h`, unit-tested in `tests/test_known.cpp`):
+   - `zigbee`: an IEEE address (EUI-64) made from a MAC-48 has `FF:FE` in its middle: `0xC02CEDFFFE2126A8` is
+     `C0:2C:ED:21:26:A8`, and that is the address a Shelly BLU ZB device advertises from over Bluetooth (as observed on
+     these devices; not found in Shelly's documentation). An EUI-64 without `FF:FE` there matches nothing.
+   - `shelly` (Gen2+, ESP32) and `gateway`: the ESP32's base-MAC scheme - Wi-Fi STA = base, AP = +1, Bluetooth = +2,
+     Ethernet = +3. ZIGMon sends the Wi-Fi MAC (Shelly: `Shelly.GetDeviceInfo`'s `mac`; a gateway: its id); its + 2
+     is the match ZIGMon said, + 1 and + 3 are `likely`. ESP-IDF adds to the last byte (it wraps); the carried sum
+     matches too. Gen1 Shellies (ESP8266) have no Bluetooth and are not sent.
+   - `ble`: a device added on another gateway (a `blesense` sensor - its ENTITY now carries `"mac"`, additive - or a
+     `blepresence` tag `mac:...`): the same address.
+2. **`POST /zigmon/v1/known`** (signed): `{"devices":[{"mac","name","via":"zigbee"|"shelly"|"ble"|"gateway","model"?,
+   "match":"exact"|"likely"?,"gw"?}]}`. `mac`: 12 hex digits (separators allowed; a 16-digit EUI-64 is taken as its
+   MAC-48, or skipped); `name` ≤ 32 bytes and `model` ≤ 24 (cut on a UTF-8 boundary); `gw` (`ble`): the gateway it is
+   added on. The body may be 64 KB (read into PSRAM, parsed outside the gateway lock). The list **replaces** the one
+   before; at most `known_max` entries are kept (512 with PSRAM, 64 without; the rest counted as dropped), in RAM only:
+   a restart forgets it. Answer: `{"ok":true,"kept":n,"skipped":n,"dropped":n,"max":n}`; 400 for a body without a
+   `devices` list, 503 without memory. An unpair forgets it.
+3. **`hello`** adds `"known_max": n`.
+4. **`GET /zigmon/v1/known`**: what the gateway heard of the list, from every advertisement the scanner hands its
+   listeners (passive scans, learn scans, the EFR32's): `{"v":1,"count":n,"max":n,"at":<push, Unix s>,"age":s,
+   "seen":[{"mac":"<the entry's 12 hex>","via","ble":"AA:BB:..","rssi","best","match","at","ago","n"}]}` - only entries
+   heard, one record each (the last packet's signal and time, the best signal, the packets counted since the push).
+5. **The web UI** (`GET /api/m/<id>` items and learn results, `GET|POST /api/m/<id>/discover`): a row whose `mac` is in
+   the list carries `"zigmon": {"name","via","model"?,"match","gw"?,"text"}` (`text`: "Already in ZIGMon as Temp-Obyvak
+   (Zigbee)", "Probably in ZIGMon as ...", "Already added on Hall as ...", "This is the gateway Hall"). Find sensors /
+   Find nearby show a chip and that line with what to do ("switch Bluetooth off on the device (Shelly app / device
+   settings) to save its battery"); Add becomes *Add anyway* (it asks first), *Add here too* for a tag on another
+   gateway (a tag followed from room to room is meant to be on several), and is gone for a gateway. The sensors' and
+   tags' cards say "Also in ZIGMon as ...". The CLI's `blesense found` / `blepresence found` add the same words.
+6. **ZIGMon** sends the list after each `hello` and whenever it changes, at most once in 30 s and never unchanged
+   (again after the gateway restarts), the gateways first, then Zigbee, Shelly, BLE devices (one entry per address,
+   never the gateway itself or its own entities). A 404/405 is remembered until the gateway restarts. With each hello
+   (every 5 minutes) it asks `GET /known`; a device a gateway heard shows "also heard over Bluetooth by <gateway>
+   (RSSI, when)" on the Devices tab and in `/api/device` (`ble_heard`), and Settings → Devices → ESP32 gateways lists
+   them under *Heard over Bluetooth*, with the notice "Bluetooth still on on N Zigbee devices" (off by default; at
+   most once a day unless the number changes).
+
 ## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
 
 Nothing in sections 1-11 changes. Every ZIGMon release carries the compiled firmware in
@@ -1390,6 +1436,77 @@ install requests from gateways. A downgrade asked for there is confirmed there.
   `self_test` (SELFTEST); `status` carries `info.radio`, `info.rx`, `counters.boot_requests/boot_timeouts` (requests
   while the EFR32 was starting: not losses), `link_test`, `self_test`, `kept` and `install.phase/source/version/from/restored`.
 
+### 14.8 Radio modes: a Zigbee coordinator, a Zigbee router, a Thread RCP (additive)
+
+The EFR32 runs one of four **radio modes**; each is a `.gbl` installed as in 14.6-14.7 (the bootloader never written).
+Nothing in 14.1-14.7 changes: a gateway that does not know radio modes, or one left in the mode `zigmon` (the default), is
+what it was.
+
+| Mode | Firmware | UART | The gateway |
+|---|---|---|---|
+| `zigmon` | ZIGMon radio (ours, built in) | 460800, COBS frames (14.3) | as before: BLE, GFSK, the spectrum |
+| `zigbee_ncp` | an EmberZNet NCP (EZSP over ASH) | 115200 8N1, software flow control (XON/XOFF) | bridges the UART to **TCP 6638** |
+| `zigbee_router` | an EmberZNet standalone router (SoC) | 115200, a console at most | lets it run; nothing bridged |
+| `thread_rcp` | an OpenThread RCP (Spinel over HDLC-lite) | 460800 8N1, no flow control | bridges the UART to **TCP 6639** |
+
+In every mode but `zigmon` the EFR32's BLE receiver and transmitter, the GFSK radio and the spectrum are off (the ESP32's
+own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready).
+
+1. **Detection** (14.6, extended). In `zigbee_ncp` the gateway first sends the ASH reset at 115200 (no pin discovery):
+   an RSTACK (`C1`, ASH version, reset code) with a good CRC is the NCP; `detail` carries "ASH v2, reset code 0x0B". In
+   `thread_rcp` it first sends, at 460800, the Spinel `CMD_PROP_VALUE_GET(PROP_NCP_VERSION)` (`7E 81 02 02 <FCS> 7E`,
+   HDLC-lite, FCS-16 little-endian, `7E 7D 11 13 F8` escaped): a `CMD_PROP_VALUE_IS` answer is the RCP and its version
+   string goes into `detail`; its boot notice (`PROP_LAST_STATUS`, `STATUS_RESET_*`) counts too. Otherwise (and in
+   `zigmon`, `zigbee_router`) the whole detection of 14.6 runs, plus a newline at 115200 (a text console that is not the
+   bootloader's menu: a router's CLI) and the Spinel probe at 460800. A router says nothing of its own: when no other
+   firmware answers, it is **assumed** running (`mode_state: "assumed"`). The mode's firmware runs: the chip runs
+   (bridged or on its own); another one: held in reset, as before (`mode_state: "needs_image"`).
+2. **The TCP bridge** (`zigbee_ncp`, `thread_rcp`). A raw socket (no framing, no Telnet): the bytes pass untouched both
+   ways. One client at a time; a new allowed connection **takes over** (the one before is closed and what the EFR32 sent
+   for it is dropped, never handed on). Clients are let in only by the module's **allow-list** (`bridge_allow`: IPv4
+   addresses or networks /8../32, at most 8; **empty = nobody**, the default), and with `bridge_eth_only` only over
+   Ethernet. TCP keepalive (10 s idle, 5 s × 3), `TCP_NODELAY`. What the EFR32 sends waits in a 64 KB ring (PSRAM) for the
+   client; the client's bytes are read only as fast as the UART takes them (TCP's window holds it back); after an XOFF
+   from the NCP nothing goes to it until XON or 1 s. A ring full nonetheless drops and counts (`overflow`). Default ports:
+   6638 (the convention of SLZB OS and Zigbee2MQTT: `serial: {port: tcp://<gateway>:6638, adapter: ember}`) and 6639 for
+   the RCP (ours; an OpenThread border router reaches it through a PTY: `socat -d pty,raw,echo=0,link=/tmp/ttyEFR32
+   tcp:<gateway>:6639` and `otbr-agent ... 'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=460800'`).
+3. **Switching** installs the mode's image and checks it: the coordinator must answer ASH, the RCP Spinel, within 6 s of
+   the restart; if not, ZIGMon radio (the kept or the built-in one) is written back and the mode becomes `zigmon` (`last`
+   says so). A router image is taken on trust (detected afterwards). The image comes from: `builtin` (ZIGMon radio only),
+   `github` (pinned in the signed `firmware.json`, below), `upload` (the page's upload, 14.5; its GBL kind must be the
+   mode's: a Zigbee application for the Zigbee modes, a Thread one for the RCP, ZIGMon radio only for `zigmon`), or `none`
+   (nothing written: the mode set, the chip looked at again). Every source that writes, and leaving `zigbee_ncp`,
+   `zigbee_router` or `thread_rcp` in any case, needs `confirm: "REPLACE"`; the refusal carries the `warning` (leaving the
+   coordinator stops its Zigbee network: its keys live in the NCP's flash).
+4. **Third-party images.** The EmberZNet and OpenThread images are not ours and are never stored in this repository or
+   built into the gateway firmware. `efr32/third_party_images.json` pins each by URL, size, SHA-256, version, source and
+   licence; `firmware.json` (signed) carries them as **`radio_third_party`**:
+   `[{"mode","target","board","product","version","file","url","size","sha256","source","license","third_party":true}]`
+   - a key of its own, so `radio_builds` keeps one build per target and board (firmware 1.3.0 refuses two) and every older
+   reader skips it. The gateway (under the switch "Updates from GitHub") checks the signature, takes the pin of its target,
+   board and mode, fetches the URL (redirects followed, every certificate checked), streams it into PSRAM with its SHA-256,
+   and installs it only when the size, the SHA-256, the GBL checks of 14.6 and the kind all match.
+5. **Module `efr32radio`**: NVS `mode`; settings `bridge_allow`, `bridge_eth_only`, `bridge_port` (1024-65535, 6638),
+   `thread_port` (6639) - in the web UI, the CLI and ZIGMon's Configure. Web calls (`/api/m/efr32radio/x/`): `mode` (GET,
+   below), `mode_set {mode, source, confirm}`, `mode_check` (the pinned images looked at), `bridge_reset` (the RESET line
+   pulsed; the bridge and its client stay, the ring dropped). CLI: `efr32radio mode [<mode> REPLACE]`, `efr32radio
+   reset`, `efr32 reset`. `status` carries `mode`; core_efr32's states add `bridge` and `router`.
+6. **ZIGMon's API** (signed, `hello` says `"radio_modes": true`):
+
+| Method, path | Body / answer |
+|---|---|
+| `GET /zigmon/v1/radio-mode` | `{"available","module_on","mode","label","state","mode_state":"running"\|"assumed"\|"needs_image"\|"bootloader"\|"no_answer"\|"starting"\|"off","firmware","firmware_label","detail","note","radio_resets","zigmon_features","switch":{"to","from","phase","progress"}\|null,"last":{"ok","msg","at","restored"},"github":{"enabled","state","known","images":[pins],"error"?},"modes":[{"id","label","product","third_party","bridge","port"?,"baud"?,"flow"?,"image":"builtin"\|"pinned"\|"upload","warning"}],"bridge":{"listening","running","mode","port","port_zigbee","port_thread","allow","allow_count","eth_only","client":{"ip","since"}\|null,"stats":{"to_client","to_radio","overflow","no_client","flushed","accepted","handovers","refused","disconnects","xoffs","xoff_timeouts"},"ring":{"used","size","peak"},"last_refused":{"ip","why"}\|null,"error"?},"upload":{...},"confirm_word":"REPLACE"}` |
+| `POST /zigmon/v1/radio-mode` | `{"mode","source","confirm"}` → 202 and the object above; 400 (an unknown mode or source, no REPLACE: `{"error","warning"}`), 409 (the module off, an install running) |
+| `POST /zigmon/v1/radio-mode/reset` | `{}` → 202 |
+| `POST /zigmon/v1/radio-mode/check` | `{}` → 202 (the pinned images looked at; follow `GET`) |
+
+ZIGMon (Settings → Devices → ESP32 gateways) shows the mode on the gateway's card - for the coordinator and the RCP the
+bridge's address with a copy button, the Zigbee2MQTT settings (or the border router's lines), the client and the counters
+- and switches it from the card or from Configure → EFR32 radio (an administrator's, typed REPLACE; the warning when the
+coordinator stops); "Reset radio"; "Allow ZIGMon's host" adds the address ZIGMon reaches the gateway from to the
+allow-list. ZIGMon keeps no third-party binary: the gateway fetches and checks it.
+
 ## 15. When the gateway's address changes (ZIGMon 5.62, additive)
 
 ZIGMon pins a gateway by its **identity**: the certificate fingerprint pinned at pairing, the gateway id and the device
@@ -1490,11 +1607,185 @@ the body `{"v":1,"id":"a1b2c3d4e5f6","ip":"192.168.1.41","port":443,"hostname":"
 | gateway → ZIGMon | TCP 443 (or the port of ZIGMon's address) | only with *Tell ZIGMon when my address changes* on (15.3) |
 | mDNS, both ways | UDP 5353 multicast | the local segment: `<hostname>.local` and `_zigmon-gw._tcp`; ZIGMon's re-finding (15.2) |
 
-## 16. The Wi-Fi mode and the Wi-Fi sniffer (firmware 1.3.0, ZIGMon 5.62, additive)
+## 16. GPIO, I2C sensors, 1-Wire, local rules; Wi-Fi networks, recovery (firmware 1.3.0, ZIGMon 5.62, additive)
 
-Nothing in sections 1-15 changes; everything here is additive.
+Nothing in 1-13 changes. A ZIGMon before 5.62 shows the new modules' entities by their types (switch,
+binary_sensor, light, number, sensor) and skips the new event kinds.
 
-### 16.1 The Wi-Fi mode
+### 16.1 The modules
+
+Four modules, each **off by default** and switched at once (no `reboot`), `enabled` first in its section;
+each keeps its switch in its settings as `ir` does (11.6.1), and describes itself with a `description`.
+
+| Module | Section fields (GET/POST /config) | Entities |
+|---|---|---|
+| `gpio` | `enabled`, `items` (objects, at most 16 / 12 on a small-PSRAM board) | `gpio.<id>` |
+| `i2c` | `enabled`, `sda`, `scl` (-1..48), `khz` (select `100` / `400`), `devices` (objects, at most 12 / 8) | `i2c.<id>` |
+| `onewire` | `enabled`, `pin` (-1..48), `interval_s` (5-3600), `sensors` (objects, at most 12 / 8) | `onewire.<id>` |
+| `localrules` | `enabled`, `allow_locks` (bool, default false), `offline_s` (30-3600, default 180), `rules` (objects, at most 24 / 16) | `localrules.<id>` |
+
+Every item has a read-only `id` (a new item has none: it is made from the name). Item fields:
+
+- **gpio** `items`: `name`, `kind` (`output` | `input` | `button` | `pwm` | `adc` | `counter`), `gpio` (0-48; named
+  so, not `pin`, because ZIGMon keeps item fields named like a secret out of its pages), `active_low`,
+  `power_on` (`off` | `on` | `last`), `pulse_ms` (0 or 50-3600000), `pull` (`up` | `down` | `none`), `invert`,
+  `debounce_ms` (0-1000), `device_class` (`""` | `door` | `window` | `motion` | `moisture` | `smoke`), `long_ms`
+  (300-10000), `double_ms` (0-1500), `pwm_as` (`light` | `fan`), `freq_hz` (100-40000), `min_pct`, `scale`,
+  `offset`, `unit`, `decimals` (0-4), `interval_s`, `per_unit`, `rate_unit`, `rate_scale`, `edge` (`falling` |
+  `rising`).
+- **i2c** `devices`: `name`, `kind` (`bme280` `bmp280` `bme680` `sht3x` `sht4x` `aht20` `bh1750` `veml7700` `scd4x`
+  `sgp40` `ina219` `ina226`), `address` (text, `0x76`), `interval_s`, `t_offset`, `h_offset`, `p_offset`, `factor`,
+  `shunt_mohm`, `max_a`.
+- **onewire** `sensors`: `name`, `rom` (`28-0000a1b2c3d4`, or 16 hex digits with a valid CRC), `resolution`
+  (select `9`-`12`), `offset`.
+- **localrules** `rules`: `name`, `enabled`, `trigger` (`press` | `state` | `above` | `below` | `time` | `offline`),
+  `source` (an entity), `match` (`any` | `single` | `double` | `long` | `on` | `off`), `attr` (a STATE attr, "" =
+  the value), `threshold`, `hysteresis`, `at` (`HH:MM` local), `days` (`daily` | `weekdays` | `weekend` |
+  `mon,tue,...`), `offline_min` (1-1440), `action` (`on` `off` `toggle` `press` `night` `full` `lock` `unlock` `open`
+  `led`), `target` (an entity), `arg` (the LED: `identify` | `off` | `status` | a colour), `when` (`always` |
+  `offline`), `cooldown_s` (0-65535), and read-only `count`, `fired_at`. A lock action does nothing while
+  `allow_locks` is false.
+
+### 16.2 `when`: an item field for some kinds only (additive to 11.5.3)
+
+An item field may carry `"when": {"kind": ["output", "pwm"]}`: it applies to an item whose `kind` (the item
+field of that key) is one of those; an editor shows it only then. A reader that does not know `when` shows the
+field always - the gateway ignores what does not apply. An objects field may have up to 32 item fields
+(ZIGMon 5.62 keeps 32; 5.61 kept 16).
+
+### 16.3 Entities and events
+
+| Entity | Type | Actions | STATE |
+|---|---|---|---|
+| gpio `output` | `switch` | on, off, toggle | `value` "on"/"off"; attrs `pin`, `pulse_ms` |
+| gpio `input` | `binary_sensor` (ENTITY `device_class`) | - | `value` bool; attrs `last_change` |
+| gpio `button` | `binary_sensor` (`device_class` "button") | - | `value` pressed; attrs `press` (the last: single/double/long), `presses`, `last_press` |
+| gpio `pwm` light | `light` (features onoff, brightness, brightness_step; `assumed` false) | on, off, toggle, set, step | as 11.9.4: `value` "on"/"off", attrs `brightness` |
+| gpio `pwm` fan | `number` (0-100 %, step 1) | set | `value` the level |
+| gpio `adc` | `sensor` (`unit`) | - | `value`; attrs `mv` |
+| gpio `counter` | `sensor` (`unit`, `value_attr` "total") | - | `value` = attrs `total`; attrs `rate`, `pulses` |
+| i2c | `sensor` (`unit`, `value_attr` = the main quantity, `kind`, `chip`, `address`) | - | `value` = that attr; attrs `temperature`, `humidity`, `pressure` (hPa), `illuminance`, `co2`, `voc_raw`, `voltage`, `current`, `power`, `gas` (kΩ) as measured, `last_seen`; `available` false after three failed reads |
+| onewire | `sensor` (`unit` °C, `value_attr` "temperature", `rom`) | - | `value` = attrs `temperature`; `last_seen` |
+| localrules | `switch` (on = the rule enabled) | on, off, toggle, run | attrs `count`, `fired_at`, `last_ok`, `trigger` |
+
+Events (beside the entities' own `state`):
+
+```json
+{"seq":51,"what":"gpio_received","module":"gpio","at":1795900000,
+ "code":{"protocol":"button","value":"double","name":"Doorbell double"},"sensor":"gpio.doorbell","press":"double"}
+{"seq":52,"what":"localrule_fired","module":"localrules","at":1795900001,
+ "rule":"bell_pump","name":"Bell toggles the pump","ok":true,"msg":"toggle gpio.relay","count":3}
+```
+
+`gpio_received` is a received code as 11.5.4: ZIGMon makes it a press of the module's receiver
+(`esp:<gw>:gpio.received`, named "<gateway> GPIO buttons"), the word `code.name`. ZIGMon 5.62 writes
+`localrule_fired` into its events.
+
+### 16.4 `value_attr` (additive)
+
+A `sensor` ENTITY may carry `"value_attr": "<attr>"`: its STATE `value` is that attr's. ZIGMon records it once,
+as that attr (its history: `total`, `co2`, `temperature`), not a second time as a nameless "state". ZIGMon 5.62
+also calls a sensor's plain value "Value". (Before, only a value equal to `temperature` was recognised.)
+
+### 16.5 Local events (the firmware's, `core_localevents.h`)
+
+The GPIO module publishes into the firmware's local events (1.3.0, `localevents::publish`) like the board button
+and the BLE buttons do: a button's press as `K_PRESS` with the words `press`, `double_press`, `long_press`, an
+input's change as `K_BINARY` `on` / `off`, the entity id with them (`gpio.doorbell`). The local rules subscribe;
+their subscriber only copies each event into a ring of their own (16) and acts on it from their loop, never
+inside another module's publish. In the rules a press is `single` (`press`), `double`, `triple`, `long`
+(`long_press`, `hold_press`). Nothing of it is on the wire.
+
+### 16.6 The fallback Wi-Fi networks: section `wifinets`
+
+`main_priority` (1-5), `net2_ssid` … `net5_ssid` (text, 32), `net2_password` … `net5_password` (secret, 8-63; write
+only: GET says `secret_set` and the last two characters), `net2_priority` … `net5_priority` (1-5), `switch_back`
+(bool), `switch_back_min` (1-1440). Network 1 is section `wifi`'s. A fallback takes DHCP. The web UI:
+`GET/POST /api/wifi/nets` (the same keys under `settings`, and `networks`: `[{n, ssid, priority, password (masked),
+main, current, joining, fails, retry_in}]`). hello: `"wifinets": true`.
+
+### 16.7 Restarts and recovery: section `recovery`, safe mode
+
+(Not the module `health` of 11.10, the chip's temperature: the section has its own id.)
+
+`weekly_reboot` (bool, default false), `reboot_days` (`daily` | `weekdays` | `weekend` | `sun,mon,...`), `reboot_at`
+(`HH:MM`), `watchdog` (`off` | `network` | `zigmon`, default off), `watchdog_min` (5-1440). The watchdog's wait doubles
+after each watchdog restart in a row (up to 24 h) and starts again once the network / ZIGMon is back. **Safe mode**:
+three starts in a row that each ended by a crash (panic, interrupt or task watchdog, brown-out) within 60 s →
+the next start runs no module (`describe` lists every module off, a module's settings answer 409 "safe mode").
+hello carries `"safe_mode": true` then; the web UI: `GET/POST /api/recovery` (`{settings, safe_mode, safe_reason,
+last_reset, early_crashes, watchdog_streak, watchdog_missing_s, watchdog_wait_s}`), `POST /api/recovery/leave-safe`
+(the count cleared, a restart). hello: `"recovery": true`.
+
+## 17. The configuration backup (firmware 1.3, ZIGMon 5.62, additive)
+
+### 17.1 The file
+
+```json
+{"zgw_backup":1,
+ "gateway":{"id":"a1b2c3d4e5f6","name":"Hall gateway","fw":"1.3.0","board":"generic","chip":"esp32s3"},
+ "created":1795900000,"config_hash":"<64 hex>","secrets":true,"secret_entries":6,
+ "sections":[{"id":"zgw","title":"Network, names, time and the admin password",
+              "entries":[{"k":"w_ssid","t":"str","v":"HomeNet"},{"k":"w_ip","t":"blob","v":"wKgBMg=="}]},
+             {"id":"m_gpio","title":"GPIO","module":"gpio","pins":[{"pin":15,"role":"Garden pump"}],
+              "entries":[{"k":"on","t":"u8","v":1},{"k":"i0","t":"blob","v":"AXQ..."}]}],
+ "sealed":{"cipher":"aes-256-gcm","kdf":"pbkdf2-sha256","rounds":100000,
+           "salt":"<b64 16>","iv":"<b64 12>","tag":"<b64 16>","data":"<b64>"}}
+```
+
+- A **section** is an NVS namespace: `zgw` (network, names, time, the board settings, the admin password),
+  `zgw_wifi` (the fallback networks), `zgw_health`, `zgw_gh` (updates from GitHub), and each module's `m_<id>`.
+  Never in it: `zgw_ota` (the update state), the TLS certificate and key (`tls_cert`, `tls_key`), the boot
+  record of health.
+- An **entry**: `k` the key, `t` its type (`u8` `i8` `u16` `i16` `u32` `i32` `u64` `i64` - 64-bit ones as decimal
+  text - `str`, `blob` - Base64), `v` its value: exactly what the gateway reads at a start.
+- **Secrets** (`w_pass`, `pw_salt`, `pw_dk`, `pw_rounds`, `z_key`, `z_name` of `zgw`; `p2`-`p5` of `zgw_wifi`;
+  `l0`-`l7` of `m_yeelock`, the locks with their sign keys) are never in `sections`: with `secrets` true they are
+  in `sealed.data`, a JSON array `[{"ns","k","t","v"}]` sealed with AES-256-GCM, the key PBKDF2-HMAC-SHA256
+  (`rounds`, `salt`) of the passphrase, the additional data `zgw-backup-1|<gateway.id>|<created>`.
+- `pins` of a module's section: the GPIOs its settings use (number fields of -1/0..48 and each item's GPIO), for
+  the preview's check against another board.
+- `config_hash`: SHA-256 over every entry but the run-time state (a meter's total, a switch's assumed state, a
+  rule's count, a lock's last state and address), secrets included - the change detection; it never shows a value.
+
+### 17.2 The API (signed, as 5; the web UI's under `/api/backup/...` with session and CSRF)
+
+| Method, path | Body / answer |
+|---|---|
+| `GET /zigmon/v1/backup/info` | `{"config_hash","entries","module_entries","upload_cap","format":1}`; `module_entries` 0 = it came back empty |
+| `POST /zigmon/v1/backup/export` | `{"secrets":bool,"key":"<64 hex>"}` (or `"passphrase"`, 8-64) → the file |
+| `POST /zigmon/v1/backup/chunk?offset=N` | raw bytes (≤ 16 KB, in order; offset 0 starts again) → `{"ok","received"}`, 409 `{"expect"}` |
+| `POST /zigmon/v1/backup/preview` | `{"key"?\|"passphrase"?}` → `{"source":{id,name,fw,board,created},"same_gateway","board","same_board","secrets":"none"\|"locked"\|"open"\|"wrong","sections":[{id,title,module,here,entries,secrets,diff:{same,changed,new,gone},changes,pins:[{pin,role,problem?}],flagged}]}`; the pairing as a section `{"id":"zigmon","pairing":true}` |
+| `POST /zigmon/v1/backup/apply` | `{"sections":[ids],"key"?,"confirm":"restore"}` → `{"ok","written","removed","failed","reboot":true}`; it restarts about 2 s later |
+| `POST /zigmon/v1/backup/clear` | `{}`: the upload forgotten |
+
+hello: `"backup": 1`. A restore writes the chosen sections' entries; a module's own keys the backup has not are
+removed (its secrets only when the backup's are open); `zgw` is only written to. A section whose pins this board
+does not have is flagged; applied all the same, its module refuses those pins when it starts and stays off with
+the reason, so nothing is driven. The export and the KDF run outside the gateway lock (seconds).
+
+### 17.3 ZIGMon (5.62)
+
+- **Device backups** lists each paired gateway of firmware 1.3 beside the Shelly boxes (`kind` "esp32", the device
+  key `esp:<gateway id>`), backed up with `secrets: true` and the gateway's **backup key**:
+  HMAC-SHA256(the installation's key, `"zgw-backup|<gateway id>"`), the installation's key 32 random bytes in
+  ZIGMon's database (`meta espbk:key`) - so ZIGMon's own full backup carries both the files and the key.
+- Status: `never`, `same`, `differs` (its `config_hash` against the newest backup's), `empty` (came back with no
+  module settings and a backup is kept: a notice offers it; with *Restore by itself* on, it is restored at once).
+- Restore: the file in chunks, the preview with the key, then every section the gateway knows except the pairing.
+- **Replace gateway** (`POST /api/shellybackup {"action":"esp_replace","id":<backup>,"to":<new gateway id>,
+  "confirm":"replace"}`): the backup restored onto the new gateway, which then takes the old one's place - its row
+  gets `devices_of: <old id>`, so its devices keep the ids `esp:<old>:<entity>` (history, rules, scenes, deck keys);
+  the old row is removed (its devices are not), the backups move to the new key.
+- Download: without a passphrase the file without `sealed`; with one, the secrets opened with the gateway's key and
+  sealed again with the passphrase (the gateway's own page restores it). Every action is an administrator's
+  (`/api/shellybackup`, as the Shelly backups); a secret is never in the log, an event or an answer.
+
+## 18. The Wi-Fi mode and the Wi-Fi sniffer (firmware 1.3.0, ZIGMon 5.62, additive)
+
+Nothing in sections 1-17 changes; everything here is additive.
+
+### 18.1 The Wi-Fi mode
 
 `off` | `client` | `sniffer` (`core_wifimode.h`). One setting with the network priority (13), not a second one:
 **off** is the priority `eth_only` (the radio stopped and its driver de-initialised); **client** is the station
@@ -1513,7 +1804,7 @@ Nothing in sections 1-15 changes; everything here is additive.
 - **BLE.** With Wi-Fi off the BLE scanner may use the whole radio ("Full radio time on Ethernet", 11.10); while the
   sniffer listens it keeps the coexistence share (40 %).
 
-### 16.2 The module `wifisniff`
+### 18.2 The module `wifisniff`
 
 Its switch is the Wi-Fi mode `sniffer` (switching the module on is `wifi mode sniffer`, by the rules above). The
 radio in promiscuous mode with management, control and data frames; channel hopping (all channels of the region -
@@ -1534,7 +1825,7 @@ EAPOL frame too). Tables in PSRAM, per board: 64 access points and 128 stations 
   `clear`. **The pcap**: `POST /api/dl {"what":"wifipcap","password":...}` (10.6: the admin password again, a
   one-time link) - libpcap 2.4, link type 127 (radiotap: flags, channel, dBm signal and noise).
 
-### 16.3 Entities
+### 18.3 Entities
 
 While the sniffer is on (each ENTITY `"category": "diagnostic"`): `wifisniff.aps` (access points heard; attrs
 `hidden`, `open`, `wpa3`), `wifisniff.stations` (stations heard; attr `randomised` - and `macs`, `probes`
@@ -1545,7 +1836,7 @@ While the sniffer is on (each ENTITY `"category": "diagnostic"`): `wifisniff.aps
 tracked device, `wifisniff.<id>`, `device_class: "presence"`, `tag: "wifi:AA:BB:CC:DD:EE:FF"`, attrs `rssi`,
 `last_seen` - here while heard within its minutes (a fixed device: phones randomise their address).
 
-### 16.4 Security events
+### 18.4 Security events
 
 A gateway event (10.4.11, 11.5): `{"seq", "what": "wifi_alert", "at", "kind", "level", "channel", "mac"?, "target"?,
 "count", "ssid"?, "text"}`, at most 370 bytes (the text is cut). `kind`: `deauth_flood`, `disassoc_flood` (crit),

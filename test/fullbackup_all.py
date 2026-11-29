@@ -9,7 +9,7 @@ installation and putting the backup back, then reading each thing back through z
     pairing secrets (Samsung, LG, Apple TV), the contacts, the Notifier and Stream Deck keys,
     the ESP32 gateways, the ACME account and its key, where the backups go with their
     passwords, the addresses kept out - and every table and every row of meta, a table this
-    version does not know of yet included (the ESP32 gateway backups coming);
+    version does not know of yet included, and an ESP32 gateway's backup (beside the Shelly ones);
   * beside it: the ESP32 firmware repository's .bin files, byte for byte, owned by the service
     and 0640 at most, served by zigmon again (its SHA-256 checked); every Zigbee2MQTT backup
     kept, not the newest alone; a certificate request's waiting key; the copies of the broker's
@@ -190,9 +190,9 @@ def phase_fill():
                            "VALUES ('cred-jana-1', 'jana', 'Jana''s phone', '-----BEGIN PUBLIC KEY-----x', -7, 3, 1764000000)")
         d.store.db.execute("INSERT INTO blocked (ip, since, why, by) VALUES ('203.0.113.9', 1764000000, 'guessing', 'test')")
         # a table this version does not know: what another part of zigmon may keep in the database
-        # tomorrow (the ESP32 gateway backups) comes back as surely as the ones of today
-        d.store.db.execute('CREATE TABLE esp_gateway_backups (id INTEGER PRIMARY KEY, gw TEXT, data BLOB, key TEXT)')
-        d.store.db.execute("INSERT INTO esp_gateway_backups (gw, data, key) VALUES ('a1b2c3d4e5f6', x'00ff10', 'k-sealed')")
+        # tomorrow comes back as surely as the ones of today
+        d.store.db.execute('CREATE TABLE later_things (id INTEGER PRIMARY KEY, gw TEXT, data BLOB, key TEXT)')
+        d.store.db.execute("INSERT INTO later_things (gw, data, key) VALUES ('a1b2c3d4e5f6', x'00ff10', 'k-sealed')")
         d.store.db.commit()
     # the Shelly device backups: three versions of one box, two of another, and their schedule
     d.store.set_meta('sbk:settings', json.dumps({'on': True, 'at': '04:10', 'keep': 7}))
@@ -202,6 +202,12 @@ def phase_fill():
         zigmon.sbk_store(d, {'dev': dev, 'host': host, 'label': 'Box %d' % i}, {'id': dev, 'model': 'S3PL', 'fw': '1.%d' % i},
                          raw, {'v': i}, 1764000000 + i, 'test', 'by hand')
         SBK.append(sha(raw))
+    # (5.62) an ESP32 gateway's backup: the same table, app 'esp32', dev 'esp:<gateway id>'
+    raw = json.dumps({'format': 'zgw-backup', 'gateway': {'id': 'a1b2c3d4e5f6'}, 'sealed': {'ct': 'x'}}).encode()
+    zigmon.sbk_store(d, {'dev': 'esp:a1b2c3d4e5f6', 'host': '10.9.0.7', 'label': 'Hall gateway'},
+                     {'id': 'esp:a1b2c3d4e5f6', 'model': 'generic', 'app': 'esp32', 'fw': '1.3.0'},
+                     raw, {'kind': 'esp32'}, 1764000100, 'test', 'by hand')
+    SBK.append(sha(raw))
     # the TVs and their pairing secrets
     d.store.set_meta('samsung_tvs', json.dumps(TVS))
     d._contacts_keep([{'id': 'c1', 'name': 'Babička', 'numbers': [{'label': 'mobile', 'number': '+420600000001'}]},
@@ -280,7 +286,7 @@ def phase_check(what, how):
 
 def phase_old():
     d = daemon()
-    check(bool(d.login('jana', 'Jana-long-password-1', '192.168.40.10')[0]) and len(zigmon.sbk_rows(d)) == 5,
+    check(bool(d.login('jana', 'Jana-long-password-1', '192.168.40.10')[0]) and len(zigmon.sbk_rows(d)) == 6,
           'an older backup\'s database did not come back')
 
 

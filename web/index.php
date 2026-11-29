@@ -6160,12 +6160,17 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .sbk-orph .note{margin:0 0 10px;max-width:900px} .sbk-gone .sbk-ic{opacity:.55}
   .sbk-dlg ul{margin:6px 0 10px;padding-left:20px} .sbk-dlg li{margin:2px 0}
   .sbk-dlg .sbk-risk{color:var(--warn)}
+  /* (5.62) a gateway's row: restored by itself when it comes back empty; the Replace and Download dialogs */
+  .sbk-auto{grid-column:2 / -1;display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--tx-dim);cursor:pointer}
+  .sbk-auto input{width:16px;height:16px;margin:0}
+  .sbk-dlg select,.sbk-dlg input[type=password],.sbk-dlg #sbk-replace-confirm{width:100%;margin:4px 0 8px}
   @media (max-width:760px){
     .sbk-dev{grid-template-columns:32px minmax(0,1fr);grid-template-areas:'ic name' 'ic state' 'ic last' 'acts acts'}
     .sbk-dev .sbk-ic{grid-area:ic;align-self:start} .sbk-dev .sbk-name{grid-area:name}
     .sbk-dev .sbk-states{grid-area:state;justify-content:flex-start}
     .sbk-card .facts{grid-template-columns:repeat(2,minmax(0,1fr))}
     .sbk-dev .sbk-last{grid-area:last} .sbk-dev .sbk-acts{grid-area:acts;justify-content:flex-start}
+    .sbk-auto{grid-column:1 / -1}
     .sbk-card .sbk-top{margin-left:0}
   }
   /* ---- Settings - Messages - Desktop app (5.57): the keys of ZIGMon Notifier, drawn as the
@@ -6813,8 +6818,6 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-radio-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
   .espfw-art.sm{width:32px;height:32px;border-radius:10px;background:var(--ok-bg, rgba(63,185,80,.12));color:var(--ok, #3fb950);border-color:rgba(63,185,80,.35)}
   .espfw-radio .note{margin:0}
-  .espfw-rrepo .espfw-chip{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
-  .espfw-rrepo .espfw-board{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .espfw-art{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--info-bg);color:var(--info);border:1px solid rgba(88,166,255,.35)}
   .espfw-ht{display:flex;flex-direction:column;min-width:0;flex:1 1 220px} .espfw-ht b{font-size:15.5px} .espfw-ht span{font-size:12.5px;color:var(--tx-dim)}
   .espfw-h .btn.cmd{padding:7px 14px;font-size:13px}
@@ -6837,17 +6840,56 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-prev-acts .btn.cmd{padding:7px 12px;font-size:13px}
   .espfw-up-prog{font-size:12.5px;color:var(--info);font-variant-numeric:tabular-nums}
   .esp-tag.ok{background:var(--ok-bg);color:var(--ok);border-color:rgba(63,185,80,.35)}
-  .espfw-repo{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel2)}
-  .espfw-tr{display:grid;grid-template-columns:minmax(110px,1fr) 80px 70px 120px minmax(120px,2fr) minmax(110px,1.4fr) auto;gap:10px;align-items:center;padding:9px 12px;border-top:1px solid var(--line);font-size:13px;min-width:0}
-  .espfw-tr > *{min-width:0}
+  /* (5.62) the repository tables (the gateway firmware, the Radio firmware). Every row is its own grid, so every
+     column is sized from the table's width alone - no auto track, which took the width of its content and so came
+     out different in the header (empty) and in each row. The table is a container: narrower than the columns need,
+     the rows are stacked cards (the header hidden), whatever the window's width; a browser without container queries
+     stacks them below a window of 1140 px. Nothing in a cell is ever wider than its cell: the board badge, a gateway's
+     name and the notes wrap inside it, the SHA-256 is cut short (the whole of it in its title, a click copies it). */
+  .espfw-repo{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel2);
+    container-type:inline-size;container-name:espfw-repo;min-width:0}
+  .espfw-tr{display:grid;grid-template-columns:minmax(96px,1fr) minmax(140px,1.2fr) 72px 112px minmax(110px,2fr) minmax(110px,1.3fr) 172px;
+    gap:10px;align-items:center;padding:9px 12px;border-top:1px solid var(--line);font-size:13px;min-width:0}
+  .espfw-tr > *{min-width:0;max-width:100%}
   .espfw-th{border-top:0;background:rgba(255,255,255,.015);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut);font-weight:700;padding:7px 12px}
-  .espfw-v{display:flex;align-items:center;gap:7px} .espfw-v b{font-size:14px}
-  .espfw-chip{color:var(--tx-dim);display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0} .espfw-board{white-space:nowrap} .espfw-num{font-variant-numeric:tabular-nums;color:var(--tx-dim)}
-  .espfw-sha{color:var(--tx-mut);font-size:12px}
-  .espfw-notes{color:var(--tx-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .espfw-notes.dim,.espfw-on .dim{color:var(--tx-mut)}
-  .espfw-on{display:flex;gap:5px;flex-wrap:wrap}
-  .espfw-acts{display:flex;gap:6px;justify-content:flex-end}
-  .espfw-acts .btn{padding:4px 9px;font-size:12px;min-height:28px;display:inline-flex;align-items:center;gap:5px}
+  .espfw-th > span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .espfw-v{display:flex;align-items:center;flex-wrap:wrap;gap:4px 7px} .espfw-v b{font-size:14px;overflow-wrap:anywhere}
+  .espfw-chip{color:var(--tx-dim);display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
+  .espfw-chipn{max-width:100%;overflow-wrap:anywhere}
+  .espfw-tr .espfw-board{display:inline-block;max-width:100%;white-space:normal;overflow-wrap:anywhere;border-radius:8px;line-height:1.35}
+  .espfw-num{font-variant-numeric:tabular-nums;color:var(--tx-dim);white-space:nowrap}
+  .espfw-sha{color:var(--tx-mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:copy}
+  .espfw-sha:hover{color:var(--tx-dim)}
+  .espfw-notes{color:var(--tx-dim);overflow:hidden;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-height:1.45}
+  .espfw-notes .espfw-gh-tag{margin-right:5px}
+  .espfw-notes.dim,.espfw-on .dim{color:var(--tx-mut)}
+  .espfw-on{display:flex;gap:5px;flex-wrap:wrap;min-width:0}
+  .espfw-on .esp-gwpill{max-width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere;border-radius:9px}
+  .espfw-on .esp-gwpill i{flex:none}
+  .espfw-acts{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+  .espfw-acts .btn{padding:4px 9px;font-size:12px;min-height:28px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+  @container espfw-repo (max-width:899.98px){
+    .espfw-tr.espfw-th{display:none}
+    .espfw-tr{display:flex;flex-wrap:wrap;gap:6px 12px;padding:10px 12px;align-items:center}
+    .espfw-tr .espfw-v{order:1;flex:1 1 calc(100% - 200px)} .espfw-tr .espfw-acts{order:2;flex:0 1 auto;margin-left:auto}
+    .espfw-tr .espfw-chip{order:3;flex-direction:row;flex-wrap:wrap;align-items:center;flex:0 1 auto}
+    .espfw-tr .espfw-num{order:4} .espfw-tr .espfw-sha{order:5;flex:0 1 auto}
+    .espfw-tr .espfw-chip,.espfw-tr .espfw-num,.espfw-tr .espfw-sha{font-size:12px}
+    .espfw-tr .espfw-notes{order:6;flex:1 1 100%} .espfw-tr .espfw-notes.dim{display:none}
+    .espfw-tr .espfw-on{order:7;flex:1 1 100%}
+  }
+  @supports not (container-type:inline-size){
+    @media (max-width:1140px){
+      .espfw-tr.espfw-th{display:none}
+      .espfw-tr{display:flex;flex-wrap:wrap;gap:6px 12px;padding:10px 12px;align-items:center}
+      .espfw-tr .espfw-v{order:1;flex:1 1 calc(100% - 200px)} .espfw-tr .espfw-acts{order:2;flex:0 1 auto;margin-left:auto}
+      .espfw-tr .espfw-chip{order:3;flex-direction:row;flex-wrap:wrap;align-items:center;flex:0 1 auto}
+      .espfw-tr .espfw-num{order:4} .espfw-tr .espfw-sha{order:5;flex:0 1 auto}
+      .espfw-tr .espfw-chip,.espfw-tr .espfw-num,.espfw-tr .espfw-sha{font-size:12px}
+      .espfw-tr .espfw-notes{order:6;flex:1 1 100%} .espfw-tr .espfw-notes.dim{display:none}
+      .espfw-tr .espfw-on{order:7;flex:1 1 100%}
+    }
+  }
   /* (5.60) the firmware from GitHub */
   .espfw-gh{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border-radius:12px;border:1px solid rgba(88,166,255,.35);background:linear-gradient(180deg,rgba(88,166,255,.07),transparent 70%),var(--panel2)}
   .espfw-gh-ic{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;background:rgba(88,166,255,.12);color:var(--info,#58a6ff);flex:none}
@@ -6889,6 +6931,17 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-row-acts{display:flex;gap:6px;flex-wrap:wrap}
   .espfw-row-acts .btn.cmd{padding:6px 11px;font-size:12.5px}
   .espfw-row-job{flex:1 1 100%}
+  .esp-rmode{display:flex;flex-direction:column;gap:10px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);margin-top:8px}
+  .esp-rmode.in-cfg{margin:0 0 14px}
+  .esp-rmode-top{display:flex;gap:12px;align-items:flex-start} .esp-rmode-t{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+  .esp-rmode-bridge{display:flex;flex-direction:column;gap:8px;padding-left:30px}
+  .esp-rmode-addr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .esp-rmode-addr code{font-size:14px;padding:4px 9px;border-radius:8px;background:var(--bg,#0d1117);border:1px solid var(--line);overflow-wrap:anywhere}
+  .esp-rmode-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px 14px}
+  .esp-rmode-snip{display:flex;flex-direction:column;gap:5px;align-items:flex-start} .esp-rmode-snip .k{font-size:11.5px;color:var(--tx-dim)}
+  .esp-rmode-snip pre{margin:0;padding:8px 10px;border-radius:8px;background:var(--bg,#0d1117);border:1px solid var(--line);font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;box-sizing:border-box}
+  .esp-rmode-acts{display:flex;gap:6px;flex-wrap:wrap} .esp-rmode-acts .btn.cmd{padding:6px 11px;font-size:12.5px}
+  @media (max-width:640px){.esp-rmode-bridge{padding-left:0}}
   .espfw-badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;color:#0d1117;background:var(--info);white-space:nowrap}
   .espfw-badge::before{content:'';width:6px;height:6px;border-radius:50%;background:#0d1117;opacity:.55}
   .tag.esp-fw-tag{background:var(--info-bg);color:var(--info);margin-left:6px;vertical-align:1px}
@@ -6962,13 +7015,6 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esplog-l.e{color:var(--crit)} .esplog-l.w{color:var(--warn)}
   #zmodal .body.esplog{gap:10px}
   @media (max-width:860px){
-    .espfw-tr.espfw-th{display:none}
-    .espfw-tr{display:flex;flex-wrap:wrap;gap:4px 10px;padding:10px 12px;align-items:center}
-    .espfw-tr .espfw-v{order:1;flex:1 1 calc(100% - 150px)} .espfw-tr .espfw-acts{order:2}
-    .espfw-tr .espfw-chip{order:3} .espfw-tr .espfw-num{order:4} .espfw-tr .espfw-sha{order:5}
-    .espfw-tr .espfw-chip,.espfw-tr .espfw-num,.espfw-tr .espfw-sha{font-size:12px}
-    .espfw-tr .espfw-notes{order:6;flex:1 1 100%;white-space:normal}
-    .espfw-tr .espfw-on{order:7;flex:1 1 100%}
     .espfw-prev-acts{margin-left:0;width:100%;justify-content:flex-end}
     .espcfg-tab span{display:none} .espcfg-tab.on span{display:inline}
   }
@@ -7904,6 +7950,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <div id="esp-host"></div>
       <div id="esp-fw-host"></div>
       <div id="esp-tags-host"></div>
+      <div id="esp-bleknown-host"></div>
     </div>
     <!-- the Samsung TVs: found on the network, paired by Allow on the TV, their apps and favourites -->
     <div class="card full tv-card" data-sec="dev-devices" id="tv-card">
@@ -13269,7 +13316,11 @@ function deviceRow(d) {
         })()
       + (d.alias ? '<br><span class="muted small">topic: ' + esc(d.topic_name) + '</span>' : '')
       + (function () { var sub = [d.description, gatewayFirmware(d)].filter(Boolean).join(' · ');
-                       return sub ? '<br><span class="muted small">' + esc(sub) + '</span>' : ''; })() + '</td>'
+                       return sub ? '<br><span class="muted small">' + esc(sub) + '</span>' : ''; })()
+      // (esp32 PROTOCOL.md 11.11) an ESP32 gateway hears it over Bluetooth: its Bluetooth is still on
+      + ((d.ble_heard || []).length ? '<br><span class="muted small ble-heard" title="'
+        + esc(d.source === 'zigbee' ? 'Its Bluetooth is still on: switch it off on the device (Shelly app / device settings) to save its battery'
+          : 'Its Bluetooth is on') + '">' + esc(bleHeardText(d.ble_heard)) + '</span>' : '') + '</td>'
       + '<td>' + esc([d.vendor, d.model].filter(Boolean).join(' ') || '–') + '</td>'
       + '<td><span class="tag ' + (d.source === 'zigbee' ? 'zb' : 'info') + '">' + esc(d.source) + '</span> <span class="muted small">' + esc(d.kind || '') + '</span></td>'
       + '<td class="mono small">' + esc(d.id) + '</td>'
@@ -13321,7 +13372,8 @@ function renderDevices(st) {
     var sig = JSON.stringify([d.name, d.alias, d.topic_name, d.description, gatewayFirmware(d),
                               d.vendor, d.model, d.source, d.kind, d.id, d.level, d.reasons,
                               d.battery, d.linkquality, d.last_seen, d.first_seen, unlocked, espRowRssi(d, st),
-                              d.source === 'esp' ? (espIndex(st).gwByDev[d.id] || {}).fw_update : 0]);
+                              d.source === 'esp' ? (espIndex(st).gwByDev[d.id] || {}).fw_update : 0,
+                              d.ble_heard ? bleHeardText(d.ble_heard) : '']);
     var had = kept[d.id];
     var row = (had && had.sig === sig) ? had.node : deviceRow(d);
     next[d.id] = {sig: sig, node: row};
@@ -15003,6 +15055,37 @@ function renderLatency(st) {
     row('Box ' + host + ' said "too many requests"', limited[host].times + '\u00d7',
         '', 0, 0, 'The box asked the daemon to slow down. Each time, a command waited for it; '
         + 'the confirming reads after a switch are now one per box, which is usually what fixes this.');
+  });
+  // (5.62) what a snapshot misses: the slowest actions of the last hour, with where their time went
+  var acts = L.actions || {};
+  if ((acts.slowest || []).length) {
+    host.appendChild(el('div', 'lat-head', 'The slowest actions of the last hour'));
+    acts.slowest.forEach(function (x) {
+      var st = x.stages || {}, parts = [];
+      [['picked', 'taken by the worker'], ['gate_asked', 'asked for the box'], ['gate', 'let in by the box’s queue'],
+       ['sent', 'sent'], ['answered', 'answered']].forEach(function (k) {
+        if (isNum(st[k[0]])) parts.push(k[1] + ' ' + fmt(st[k[0]], 0));
+      });
+      row(x.origin + ' → ' + x.target, x.ms, ' ms', 120, 500,
+          (x.from_broker ? 'From the report: ' : 'From the press: ') + parts.join(', ') + (parts.length ? ' ms' : '')
+          + (x.how ? ' (' + x.how + ')' : '') + '. ' + new Date((x.at || 0) * 1000).toLocaleTimeString());
+    });
+  }
+  (acts.gc || []).forEach(function (g) {
+    row('Python’s collector stopped everything', g.ms, ' ms', 20, 100,
+        'A full walk of every object the daemon holds, at ' + new Date((g.at || 0) * 1000).toLocaleTimeString()
+        + '. Nothing is handled while it runs.');
+  });
+  (L.one_at_a_time || []).forEach(function (h) {
+    row('Box ' + h, 'one command at a time for now', '', 0, 0,
+        'It refused, or failed, while several commands were in flight to it: asked one at a time for two minutes.');
+  });
+  (L.slower_settings || []).forEach(function (x) {
+    var r = el('div', 'lat-row');
+    r.appendChild(el('span', 'k', x.key + ' = ' + JSON.stringify(x.value) + ' (default ' + JSON.stringify(x.default) + ')'));
+    r.appendChild(el('span', 'v warn', 'slower'));
+    host.appendChild(r);
+    host.appendChild(el('p', 'btnhelp', x.words));
   });
   var plugs = L.plugs || {};
   Object.keys(plugs).sort(function (a, b) { return plugs[b] - plugs[a]; }).forEach(function (n) {
@@ -21283,6 +21366,8 @@ var ICONS = {
   flask: '<path d="M9 3h6"/><path d="M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7 15h10"/>',
   // a stack of lines: a list of things kept
   list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
+  // (5.62) two arrows the other way round: one thing takes another's place
+  swap: '<path d="M7 7h11l-3-3"/><path d="M17 17H6l3 3"/>',
   // an arrow turning back: undo one thing that was done
   undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
   // two sheets: copy it
@@ -24380,7 +24465,7 @@ var SETTINGS_LAYOUT = [
     ['plug_warm_spare', 'Connections kept ready',
      'How many connections are kept ready to each box a rule, a binding or a scene switches, or that was switched in the last six hours (0 none). They are opened afresh every couple of seconds, so the first press after a quiet spell goes straight out instead of waiting for a new connection across the Wi-Fi. No request is made on them, a box nobody switches is left alone, and a box never gets more than the sockets of it that are switched. 4 lets a strip switched as one send all four at once'],
     ['plug_commands_at_once', 'Switch commands at once',
-     'How many switch commands one box may answer at once. A four-socket strip is four relays and will answer four requests: sent one at a time the last socket switched a second after the first (measured 1014 ms against 267), and when such a box is off the air the four timeouts add up instead of overlapping. A box that answers “too many requests” is taken at its word and asked one thing at a time for the next two minutes, by itself. 1 turns it off'],
+     'How many switch commands one box may answer at once. A four-socket strip is four relays and will answer four requests: sent one at a time the last socket switched a second after the first (measured 1014 ms against 267), and when such a box is off the air the four timeouts add up instead of overlapping. A box that answers “too many requests”, or fails one command while it answers another sent with it, is asked one thing at a time for the next two minutes, by itself. Since 5.62, 1 here means the default (4) — it held every box in the house to one at a time; for one box that cannot take company, give its entry "commands_at_once": 1'],
     ['plug_command_overtakes_poll', 'A press does not wait for a poll',
      'A poll is a reading and a press is somebody standing there waiting: with this on, a switch command goes out even while a poll of that box is still on the wire. Off, it waits its turn — for a box that cannot answer two things at once'],
     ['plug_command_patience_s', 'Keep asking a busy box for (s)',
@@ -33858,7 +33943,7 @@ function fwFam(f) {
 }
 function fwWhat(r) {
   var proto = r.proto === 'any' ? 'everything' : (r.proto === 'icmp' && Number(r.family) === 6 ? 'ICMPv6' : r.proto.toUpperCase());
-  return proto + (r.port ? ' ' + r.port : '');
+  return proto + (r.port ? ' ' + r.port : '') + (r.sport ? ' from port ' + r.sport : '');
 }
 function fwAction(a) { return el('span', 'fwact fwact-' + a, {accept: 'ACCEPT', drop: 'DROP', reject: 'REJECT'}[a] || a); }
 function fwRuleLine(r) {
@@ -34011,7 +34096,7 @@ function drawFwBody(d) {
   h2.appendChild(el('span', 'tag dim', n.name || ''));
   body.appendChild(h2);
   body.appendChild(el('p', 'note', 'Worked out from what is set up, and changed with it: the page lists above, the broker, '
-    + 'pushes from battery sensors switched on.'));
+    + 'pushes from battery sensors switched on, the TVs’ answers to a search, the ESP32 gateways that tell ZIGMon their address.'));
   var grid = el('div', 'fw-auto');
   (n.auto || []).forEach(function (item) {
     var card = el('div', 'fw-auto-card' + (item.on ? '' : ' off'));
@@ -39815,7 +39900,8 @@ function sbkAsk(body, b) {
 }
 function sbkState(x) {
   var s = {same: ['ok', 'up to date'], differs: ['warn', 'differs since ' + (x.since ? ago(x.since) : 'its last backup')],
-           never: ['info', 'never backed up'], unsupported: ['', 'not supported'], unknown: ['', 'not looked at yet']}[x.status]
+           never: ['info', 'never backed up'], unsupported: ['', 'not supported'], unknown: ['', 'not looked at yet'],
+           empty: ['crit', 'came back empty - restore it']}[x.status]
     || ['', x.status];
   var p = el('span', 'sbk-state ' + s[0]);
   p.appendChild(el('span', 'dot'));
@@ -39824,6 +39910,7 @@ function sbkState(x) {
   return p;
 }
 function sbkIcon(x) {
+  if (x.kind === 'esp32') return '\ud83d\udcdf';            /* (5.62) an ESP32 gateway */
   var roles = x.roles || [];
   if (roles.length && roles.every(function (r) { return r === 'light'; })) return ICON.light;
   return deviceIcon({source: 'plug', name: (x.names || [])[0]}) || ICON.plug;
@@ -39851,9 +39938,10 @@ function drawSbk() {
   top.appendChild(all);
   h.appendChild(top);
   host.appendChild(h);
-  host.appendChild(el('p', 'note sbk-lede', 'The device makes its backup as it starts: a backup restarts it, and its outputs may blink for a moment. '
-    + 'Kept in this dashboard’s database, the newest ' + (s.keep || 5) + ' of each device. A backup holds the device’s Wi-Fi password and its cloud token - '
-    + 'only an administrator sees, restores or downloads one. On the server: zigmon --shelly-backup.'));
+  host.appendChild(el('p', 'note sbk-lede', 'A Shelly box makes its backup as it starts: a backup restarts it, and its outputs may blink for a moment. '
+    + 'An ESP32 gateway hands its whole configuration over without a restart; its secrets come sealed with this dashboard’s own key. '
+    + 'Kept in this dashboard’s database (and so in its full backup), the newest ' + (s.keep || 5) + ' of each device. A backup holds the device’s Wi-Fi password '
+    + '(a box: its cloud token, a gateway: its lock keys) - only an administrator sees, restores or downloads one. On the server: zigmon --shelly-backup.'));
   var tiles = el('div', 'facts');
   var last = (d.run || {}).at ? stamp(d.run.at).slice(0, 16) + ' - ' + (d.run.done || 0) + ' backed up' + ((d.run.failed) ? ', ' + d.run.failed + ' failed' : '') : 'none yet';
   [['Devices', String(c.devices || 0), ''], ['Backed up', String(c.backed_up || 0), c.backed_up ? 'ok' : 'dim'],
@@ -39871,7 +39959,7 @@ function drawSbk() {
   host.appendChild(sbkSched(s));
   var list = el('div', 'sbk-list');
   list.id = 'sbk-list';
-  if (!(d.devices || []).length) list.appendChild(el('p', 'note', 'No Shelly socket or light is configured (Settings → Devices).'));
+  if (!(d.devices || []).length) list.appendChild(el('p', 'note', 'No Shelly socket or light, and no ESP32 gateway, is configured (Settings → Devices).'));
   /* (5.52) the row being worked on: its step of the job, or the box being looked at */
   var steps = job.running ? (job.steps || []) : [];
   var queue = steps.filter(function (st) { return st.state === 'waiting' || st.state === 'working'; });
@@ -40058,7 +40146,8 @@ function sbkRow(x, busy, step, queue, kind, looking) {
   r.appendChild(el('div', 'sbk-ic', sbkIcon(x)));
   var n = el('div', 'sbk-name');
   n.appendChild(el('b', '', x.label));
-  n.appendChild(el('span', 'sbk-sub', [x.model || x.app || 'Shelly', x.fw ? 'fw ' + x.fw : '', x.host].filter(Boolean).join(' · ')));
+  n.appendChild(el('span', 'sbk-sub', [x.kind === 'esp32' ? 'ESP32 gateway' + (x.model && x.model !== 'generic' ? ' ' + x.model : '') : x.model || x.app || 'Shelly',
+    x.fw ? 'fw ' + x.fw : '', x.host].filter(Boolean).join(' · ')));
   r.appendChild(n);
   var st = el('div', 'sbk-states');
   if (working) {
@@ -40090,7 +40179,7 @@ function sbkRow(x, busy, step, queue, kind, looking) {
   var a = el('div', 'sbk-acts');
   var bk = cmdButton('Back up', 'archive', 'small');
   bk.disabled = busy || x.status === 'unsupported' || x.reachable === false;
-  bk.title = 'Restarts the device: its backup is made as it starts';
+  bk.title = x.kind === 'esp32' ? 'The gateway hands its configuration over; nothing restarts' : 'Restarts the device: its backup is made as it starts';
   bk.onclick = function () { sbkBackupAsk([x], false); };
   var rs = cmdButton('Restore…', 'undo', 'small');
   rs.disabled = busy || !x.count;
@@ -40100,28 +40189,41 @@ function sbkRow(x, busy, step, queue, kind, looking) {
   dl.onclick = function () { sbkDownloadAsk(x, (x.backups || [])[0]); };
   [bk, rs, dl].forEach(function (b) { a.appendChild(b); });
   r.appendChild(a);
+  if (x.kind === 'esp32') {
+    /* (5.62) restored by itself when it comes back empty (a factory reset, new hardware): off by default */
+    var ar = el('label', 'sbk-auto');
+    var cb = el('input'); cb.type = 'checkbox'; cb.checked = !!x.auto_restore; cb.disabled = busy;
+    cb.onchange = function () { sbkAsk({action: 'esp_auto', box: x.box, on: cb.checked}).catch(function () { cb.checked = !cb.checked; }); };
+    ar.appendChild(cb);
+    ar.appendChild(el('span', '', 'Restore by itself when it comes back empty'));
+    r.appendChild(ar);
+  }
   return r;
 }
 /* A backup by hand: asked first, every device that restarts named - and what a restart would
    do to one whose output is on and does not come back as it was. */
 function sbkBackupAsk(list, many) {
+  var gws = list.every(function (x) { return x.kind === 'esp32'; });
   zmodal(many ? 'Back up ' + list.length + ' device(s)?' : 'Back up ' + list[0].label + '?', function (body) {
     body.classList.add('sbk-dlg');
-    body.appendChild(el('p', 'note warn', (many ? 'Each of these restarts, one at a time' : 'The device restarts')
+    if (gws) body.appendChild(el('p', 'note', 'The gateway hands its whole configuration over - nothing restarts. Its secrets (Wi-Fi passwords, '
+      + 'the admin password, the lock keys) come sealed with this dashboard’s key.'));
+    else body.appendChild(el('p', 'note warn', (many ? 'Each Shelly box restarts, one at a time' : 'The device restarts')
       + ': the firmware makes its backup as it starts. Its outputs may blink for a few seconds, and it is away for up to a minute or two.'));
     var ul = el('ul');
     list.forEach(function (x) {
       var li = el('li');
       li.appendChild(el('b', '', x.label));
-      li.appendChild(document.createTextNode(' - ' + (x.model || 'Shelly') + (x.status === 'differs' ? ', differs from its last backup' : x.status === 'never' ? ', never backed up' : '')));
+      li.appendChild(document.createTextNode(' - ' + (x.kind === 'esp32' ? 'ESP32 gateway' : x.model || 'Shelly') + (x.status === 'differs' ? ', differs from its last backup' : x.status === 'never' ? ', never backed up' : '')));
       if (x.risk) { li.appendChild(el('br')); li.appendChild(el('span', 'sbk-risk', 'After the restart: ' + x.risk)); }
       if (x.monitor_only) { li.appendChild(el('br')); li.appendChild(el('span', 'sbk-risk', 'Monitor-only: zigmon never switches it - this restarts it all the same.')); }
       ul.appendChild(li);
     });
     body.appendChild(ul);
-    body.appendChild(el('p', 'note small', 'The backup is not encrypted on the device: it is kept here, behind the administrator’s sign-in.'));
+    body.appendChild(el('p', 'note small', gws ? 'Kept here, behind the administrator’s sign-in; the secrets stay sealed.'
+      : 'The backup is not encrypted on the device: it is kept here, behind the administrator’s sign-in.'));
   }, [{words: 'No, leave it', close: true},
-      {words: many ? 'Back them up (they restart)' : 'Back it up (it restarts)', cls: 'primary', icon: 'archive', close: true, go: function () {
+      {words: gws ? (many ? 'Back them up' : 'Back it up') : many ? 'Back them up (they restart)' : 'Back it up (it restarts)', cls: 'primary', icon: 'archive', close: true, go: function () {
         sbkAsk(many ? {action: 'backup', all: true} : {action: 'backup', box: list[0].box}).catch(function () {});
       }}], 'narrow');
 }
@@ -40161,13 +40263,20 @@ function sbkFillList(body, x) {
     rs.onclick = function () { sbkRestoreAsk(x, b); };
     var dl = iconButton('download', 'Download it (it holds the Wi-Fi password)');
     dl.onclick = function () { sbkDownloadAsk(x, b); };
+    var rp = null;
+    if (x.kind === 'esp32') {
+      /* (5.62) onto another (new) gateway, which takes this one's place */
+      rp = iconButton('swap', 'Replace gateway: restore this onto another gateway, which takes its place');
+      rp.disabled = !!((SBK.d || {}).job || {}).running;
+      rp.onclick = function () { sbkReplaceAsk(x, b); };
+    }
     var del = iconButton('trash', 'Delete it');
     del.onclick = function () {
       zconfirm('Delete this backup of ' + x.label + '?', 'The backup made ' + stamp(b.at).slice(0, 16) + ' is deleted from the database. The device is not touched.', 'Delete it', function () {
         sbkAsk({action: 'delete', id: b.id}).then(function () { sbkRestoreList(sbkDev(x.box) || x); }, function () {});
       });
     };
-    [rs, dl, del].forEach(function (y) { a.appendChild(y); });
+    [rs, dl, rp, del].forEach(function (y) { if (y) a.appendChild(y); });
     tr.appendChild(a);
     return tr;
   }, 'plain|No backup kept.');
@@ -40176,28 +40285,74 @@ function sbkFillList(body, x) {
 }
 function sbkDev(box) { return ((SBK.d || {}).devices || []).filter(function (y) { return y.box === box; })[0]; }
 function sbkRestoreAsk(x, b) {
+  if (x.kind === 'esp32') {
+    zconfirm('Restore ' + x.label + ' from ' + stamp(b.at).slice(0, 16) + '?',
+      'The gateway takes every section of the backup back - network, modules, locks, sensors, learned codes, rules and pins, with their secrets - '
+      + 'and restarts. Its pairing with this dashboard stays. Pins its board does not have are said, and stay off.',
+      'Restore it (it restarts)', function () { SBK.open = null; sbkAsk({action: 'restore', box: x.box, id: b.id}).catch(function () {}); });
+    return;
+  }
   var fw = b.fw && x.fw && b.fw !== x.fw ? ' It was made on firmware ' + b.fw + '; the device runs ' + x.fw + ' - a restore across firmware versions may not take everything.' : '';
   zconfirm('Restore ' + x.label + ' from ' + stamp(b.at).slice(0, 16) + '?',
     'The device restarts at once, and its files are wiped and replaced by the backup’s: its settings, schedules, webhooks, scripts and Wi-Fi, as they were then. '
     + 'What was changed since is gone. A backup of another model is refused before anything is sent.' + fw,
     'Restore it (it restarts)', function () { SBK.open = null; sbkAsk({action: 'restore', box: x.box, id: b.id}).catch(function () {}); });
 }
+/* (5.62) A gateway's backup onto another gateway (new hardware, paired first): it is restored there,
+   and the new one takes the old one's place - its devices keep their ids, history, rules and keys. */
+function sbkReplaceAsk(x, b) {
+  var others = ((SBK.d || {}).esp_targets || []).filter(function (t) { return 'esp:' + t.gwid !== x.box; });
+  zmodal('Replace ' + x.label + '?', function (body) {
+    body.classList.add('sbk-dlg');
+    if (!others.length) { body.appendChild(el('p', 'note warn', 'Pair the new board first (Settings → Devices → ESP32 gateways), then come back.')); return; }
+    body.appendChild(el('p', 'note', 'The backup of ' + stamp(b.at).slice(0, 16) + ' is restored onto the gateway chosen, which then takes ' + x.label
+      + '’s place: its devices keep their ids, history, rules, scenes and Stream Deck keys; ' + x.label + ' is retired.'));
+    var sel = el('select'); sel.id = 'sbk-replace-to';
+    others.forEach(function (t) { var o = el('option', '', t.name + ' (' + t.gwid + (t.backup ? '' : ', firmware without backup') + ')'); o.value = t.gwid; o.disabled = !t.backup; sel.appendChild(o); });
+    body.appendChild(sel);
+    body.appendChild(el('p', 'note small', 'Type replace to confirm.'));
+    var typed = el('input'); typed.id = 'sbk-replace-confirm'; typed.placeholder = 'replace';
+    body.appendChild(typed);
+  }, [{words: 'Cancel', close: true},
+      {words: 'Restore and take its place', cls: 'danger', icon: 'undo', close: false, go: function () {
+        var to = ($('sbk-replace-to') || {}).value, c = ($('sbk-replace-confirm') || {}).value;
+        if ((c || '').trim() !== 'replace') { toast('type replace to confirm'); return; }
+        closeZModal();
+        SBK.open = null;
+        sbkAsk({action: 'esp_replace', id: b.id, to: to, confirm: 'replace'}).catch(function () {});
+      }}], 'narrow');
+}
 function sbkDownloadAsk(x, b) {
   if (!b) return;
+  if (x.kind === 'esp32') {
+    zmodal('Download the backup of ' + x.label + '?', function (body) {
+      body.classList.add('sbk-dlg');
+      body.appendChild(el('p', 'note', 'Without a passphrase the file holds every setting but no secret. With one, the secrets are sealed with it '
+        + '(AES-256-GCM): the gateway’s own page restores the file with that passphrase. The download is written into the events, by your name.'));
+      var pw = el('input'); pw.type = 'password'; pw.id = 'sbk-dl-pass'; pw.placeholder = 'passphrase (optional, 8+ characters)'; pw.autocomplete = 'new-password';
+      body.appendChild(pw);
+    }, [{words: 'Cancel', close: true},
+        {words: 'Download', cls: 'primary', icon: 'download', close: true, go: function () {
+          var pw = ($('sbk-dl-pass') || {}).value || '';
+          post('shellybackup-do', {action: 'download', id: b.id, passphrase: pw}).then(sbkSave).catch(zoops);
+        }}], 'narrow');
+    return;
+  }
   zconfirm('Download the backup of ' + x.label + '?', 'The archive holds the device’s Wi-Fi password and its cloud token: keep it as you would a password. '
     + 'The download is written into the events, by your name.', 'Download it', function () {
-    post('shellybackup-do', {action: 'download', id: b.id}).then(function (r) {
-      var bin = atob(r.file), bytes = new Uint8Array(bin.length);
-      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      var a = el('a');
-      a.href = URL.createObjectURL(new Blob([bytes], {type: r.mime || 'application/zip'}));
-      a.download = r.name;
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
-      toast('downloaded: ' + r.name, true);
-    }).catch(zoops);
+    post('shellybackup-do', {action: 'download', id: b.id}).then(sbkSave).catch(zoops);
   }, false);
+}
+function sbkSave(r) {
+  var bin = atob(r.file), bytes = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  var a = el('a');
+  a.href = URL.createObjectURL(new Blob([bytes], {type: r.mime || 'application/zip'}));
+  a.download = r.name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  toast('downloaded: ' + r.name, true);
 }
 /* ---- Settings - Messages - Desktop app (5.57) --------------------------------------------
    ZIGMon Notifier, the Windows tray app, signs in with a key made here - one per computer.
@@ -42027,6 +42182,8 @@ function ntfGuessType(rule) {
    ========================================================================== */
 var ESP = {d: null, sig: '', wiz: null};
 var ESP_SVG = {
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   download: '<path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
   chip: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9.5 3.5v3M12 3.5v3M14.5 3.5v3M9.5 17.5v3M12 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 12h3M3.5 14.5h3M17.5 9.5h3M17.5 12h3M17.5 14.5h3"/>',
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/><path d="M12 14.6v2.2"/>',
@@ -42425,7 +42582,14 @@ function espSigFor(d, st) {
   // (firmware 1.0.1) the gateway's card is not drawn again while its LED is being set (a slider moved)
   ESP.ledSig = ESP.ledSig || {};
   if (g && !e && espLedHeld(g.id) && ESP.ledSig[g.id]) return ESP.ledSig[g.id];
-  var out = [e || null, g || null];
+  // (5.62) only what the card shows of its gateway: an entity's card its Wi-Fi and whether it is online, the
+  // gateway's own card all but last_ok - the moment of its last answer, new with every long poll and drawn
+  // nowhere, which rebuilt every gateway thing's card on the Overview with every poll (a slider being dragged,
+  // a key being pressed went with it)
+  var gs = null;
+  if (g && e) gs = {online: g.online, rssi: g.rssi};
+  else if (g) { gs = {}; Object.keys(g).forEach(function (k) { if (k !== 'last_ok') gs[k] = g[k]; }); }
+  var out = [e || null, gs];
   if (g && !e) ESP.ledSig[g.id] = out;
   return out;
 }
@@ -43636,7 +43800,7 @@ function tvAddDialog(brandPicked) {
     post('tv-admin', {action: 'discover', brand: brand, seconds: 3}).then(function (r) {
       found.innerHTML = '';
       var list = r.found || [];
-      if (!list.length) { found.appendChild(el('div', 'muted small', 'None answered the search (a TV that is off, or on another network, does not). Type its address below.')); return; }
+      if (!list.length) { found.appendChild(el('div', 'muted small', 'None answered the search (a TV that is off, or on another network, does not). Type its address below.' + (r.firewall ? ' ' + r.firewall : ''))); return; }
       list.forEach(function (f) {
         var row = el('div', 'tv-found-row');
         row.appendChild(tvScreen({power: f.power, app: '', brand: brand}));
@@ -43981,6 +44145,7 @@ function drawEsp() {
   $('esp-add').hidden = !gws.length;
   drawEspFw();                         // (5.59.6) the Firmware section under the gateways
   drawEspTags();                       // (5.62) the BLE tags' rooms
+  drawEspBleKnown();                   // (esp32 PROTOCOL.md 11.11) our devices heard over Bluetooth
   if (gws.some(function (g) { return espLedHeld(g.id); }) && host.children.length) {
     clearTimeout(ESP.ledRedraw);
     ESP.ledRedraw = setTimeout(drawEsp, 700);
@@ -44174,6 +44339,8 @@ function espGwCard(g) {
   body.insertBefore(espFwRow(g), facts.nextSibling);      // (5.59.6) its firmware, Update / Roll back
   var rrow = espRfwRow(g);                                 // (5.62) its second radio's firmware
   if (rrow) body.insertBefore(rrow, facts.nextSibling.nextSibling);
+  var rmode = espRmodeBlock(g);                            // (esp32 PROTOCOL.md 14.8) its radio mode, the TCP bridge
+  if (rmode) body.insertBefore(rmode, (rrow || facts).nextSibling);
   if (mods.length) body.appendChild(secs);
   else body.appendChild(el('div', 'muted small', 'No module detected yet - Detect again asks it.'));
   var acts = el('div', 'esp-gw-acts');
@@ -44359,6 +44526,53 @@ function drawEspTags() {
     row.appendChild(sw);
     box.appendChild(row);
   });
+  host.appendChild(box);
+}
+/* ---- (esp32 PROTOCOL.md 11.11) Zigbee and Shelly devices a gateway hears over Bluetooth -------------------
+   ZIGMon tells each gateway what it already has (a Zigbee device whose IEEE address is made from its Bluetooth
+   MAC - a Shelly BLU ZB sensor -, a Shelly Wi-Fi device, BLE devices of the other gateways, the gateways); the
+   gateway's own Find sensors / Find nearby say so, and it reports when it hears one. Listed here, with the
+   (off by default) notice. */
+function bleHeardText(list) {
+  return 'also heard over Bluetooth by ' + (list || []).map(function (x) {
+    return x.gateway + ' (' + fmt(x.rssi, 0) + ' dBm, ' + ago(x.at) + (x.likely ? ', probably' : '') + ')';
+  }).join(', ');
+}
+function drawEspBleKnown() {
+  var host = $('esp-bleknown-host');
+  if (!host || !ESP.d) return;
+  var bk = ESP.d.ble_known || {twins: [], notice: false};
+  var gws = ESP.d.gateways || [];
+  var sig = JSON.stringify([bk, gws.length, Math.floor(Date.now() / 60000)]);
+  if (sig === ESP.bkSig && (host.children.length || !gws.length)) return;
+  ESP.bkSig = sig;
+  host.innerHTML = '';
+  if (!gws.length) return;
+  var box = el('div', 'esp-tags esp-bleknown');
+  box.appendChild(el('h3', 'esp-sub-h', 'Heard over Bluetooth'));
+  box.appendChild(el('p', 'note small', 'Each gateway is told which devices ZIGMon already has - Zigbee devices whose address is made from '
+    + 'their Bluetooth address (a Shelly BLU ZB sensor), Shelly Wi-Fi devices, the other gateways and their BLE devices - so its own '
+    + 'Find sensors and Find nearby say "already in ZIGMon" instead of offering them again. A Zigbee device heard here still has its '
+    + 'Bluetooth on: switching it off on the device (Shelly app / device settings) saves its battery.'));
+  var tw = bk.twins || [];
+  if (!tw.length) box.appendChild(el('p', 'note small dim', 'None of them heard over Bluetooth.'));
+  tw.forEach(function (t) {
+    var row = el('div', 'esp-tag-row esp-bk-row');
+    var nm = el('span', 'esp-tag-name');
+    nm.appendChild(el('b', '', t.name));
+    nm.appendChild(el('span', 'dim small', ' ' + (t.source === 'zigbee' ? 'Zigbee' : 'Shelly') + (t.model ? ' · ' + t.model : '')));
+    row.appendChild(nm);
+    row.appendChild(el('span', 'esp-tag-gws small', bleHeardText(t.heard)));
+    box.appendChild(row);
+  });
+  var nrow = el('div', 'esp-tag-row');
+  nrow.appendChild(el('span', 'esp-tag-name', 'Tell me when Zigbee devices still have Bluetooth on'));
+  nrow.appendChild(el('span', 'esp-tag-gws small dim', 'a low-priority event, at most once a day'));
+  nrow.appendChild(makeSwitch(!!bk.notice, function (on, sw) {
+    espAsk({action: 'ble_notice', on: on}, null).then(function (r) { toast(r.message, true); loadEsp(true); },
+      function (x) { sw.checked = !on; zoops(x); });
+  }, {small: true, title: 'The notice "Bluetooth still on"'}));
+  box.appendChild(nrow);
   host.appendChild(box);
 }
 /* (esp32 PROTOCOL.md 15) its address: how it was last set, a hint while it is unreachable, and Change
@@ -44598,12 +44812,13 @@ function drawEspFw() {
       if (newest[espFwFor(f)] === f.version) v.appendChild(el('span', 'esp-tag ok', 'newest'));
       v.title = 'built ' + (f.build ? stamp(f.build) : '?') + ' · ' + (f.origin === 'github' ? 'fetched from GitHub ' : 'uploaded ') + stamp(f.uploaded_at) + (f.uploaded_by ? ' by ' + f.uploaded_by : '');
       tr.appendChild(v);
-      var ch = el('span', 'espfw-chip', f.chip);
+      var ch = el('span', 'espfw-chip');
+      ch.appendChild(el('span', 'espfw-chipn', f.chip));
       if (f.board && f.board !== 'generic') { var bt = el('span', 'esp-tag info espfw-board', f.board_name || espBoardName(f.board)); bt.title = 'Built for this board only: ' + f.board; ch.appendChild(bt); }
       tr.appendChild(ch);
       tr.appendChild(el('span', 'espfw-num', sizeText(f.size)));
-      var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; tr.appendChild(sh);
-      var nt = el('span', 'espfw-notes' + (f.notes || f.origin === 'github' ? '' : ' dim'), f.notes || (f.origin === 'github' ? '' : '–'));
+      var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; sh.onclick = function () { copyText(f.sha256); }; tr.appendChild(sh);
+      var nt = el('span', 'espfw-notes' + (f.notes || f.origin === 'github' ? '' : ' dim'), f.notes || (f.origin === 'github' ? '' : '–')); if (f.notes) nt.title = f.notes;
       if (f.origin === 'github') {                     // (5.60) the built-in entry
         var gt = el('span', 'esp-tag info espfw-gh-tag', 'from GitHub, signed');
         gt.title = 'Fetched from GitHub; its firmware.json is signed by the release key ' + (f.signed_by || '') + '. The next “Get latest from GitHub” replaces it.';
@@ -44921,12 +45136,13 @@ function espRfwTable(fw) {
     if (newest[espRfwFor(f)] === f.version) v.appendChild(el('span', 'esp-tag ok', 'newest'));
     v.title = (f.origin === 'github' ? 'fetched from GitHub ' : 'uploaded ') + stamp(f.uploaded_at) + (f.uploaded_by ? ' by ' + f.uploaded_by : '');
     tr.appendChild(v);
-    var ch = el('span', 'espfw-chip', espRfwName(f.target));
+    var ch = el('span', 'espfw-chip');
+    ch.appendChild(el('span', 'espfw-chipn', espRfwName(f.target)));
     var bt = el('span', 'esp-tag info espfw-board', f.board_name || espBoardName(f.board)); bt.title = 'For this board\'s radio only'; ch.appendChild(bt);
     tr.appendChild(ch);
     tr.appendChild(el('span', 'espfw-num', sizeText(f.size)));
-    var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; tr.appendChild(sh);
-    var nt = el('span', 'espfw-notes' + (f.notes || f.origin === 'github' ? '' : ' dim'), f.notes || (f.origin === 'github' ? '' : '–'));
+    var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; sh.onclick = function () { copyText(f.sha256); }; tr.appendChild(sh);
+    var nt = el('span', 'espfw-notes' + (f.notes || f.origin === 'github' ? '' : ' dim'), f.notes || (f.origin === 'github' ? '' : '–')); if (f.notes) nt.title = f.notes;
     if (f.origin === 'github') {
       var gt = el('span', 'esp-tag info espfw-gh-tag', 'from GitHub, signed');
       gt.title = 'Fetched from GitHub with the gateway firmware; its firmware.json is signed by the release key ' + (f.signed_by || '') + '. The next “Get latest from GitHub” replaces it.';
@@ -45007,6 +45223,133 @@ function espRfwRow(g) {
   return row;
 }
 /* (5.62) end of the radio firmware */
+/* ---- (esp32 PROTOCOL.md 14.8) the EFR32's radio mode: ZIGMon radio, a Zigbee coordinator for Zigbee2MQTT / ZHA over
+   the gateway's TCP bridge, a Zigbee router, a Thread RCP; switched from here (an administrator's, typed REPLACE) ---- */
+var ESP_RMODE_WORDS = {running: 'runs', assumed: 'assumed running (a router says nothing over the UART)', needs_image: 'chosen - another firmware runs: switch to install its image',
+  bootloader: 'chosen - only the bootloader runs', no_answer: 'chosen - the EFR32 does not answer', starting: 'starting', off: 'chosen - its EFR32 radio module is off'};
+var ESP_RMODE_IMG = {builtin: 'built into its firmware', pinned: 'pinned in the signed release (the gateway fetches it, SHA-256 checked)', upload: 'upload the .gbl on the gateway’s own page'};
+function espRmodeBytes(n) { n = n || 0; return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B'; }
+function espRmodeBlock(g, inCfg) {
+  var r = g.radio_mode;
+  if (!r) return null;
+  var box = el('div', 'esp-rmode' + (inCfg ? ' in-cfg' : ''));
+  var cur = (r.modes || []).filter(function (m) { return m.id === r.mode; })[0] || {};
+  var top = el('div', 'esp-rmode-top');
+  var ic = el('span', 'espfw-row-ic'); ic.innerHTML = espSvg('radio', 18); top.appendChild(ic);
+  var t = el('div', 'esp-rmode-t');
+  var head = el('div', 'espfw-row-top');
+  head.appendChild(el('b', '', 'Radio mode: ' + r.label));
+  head.appendChild(el('span', 'esp-tag' + (r.mode_state === 'running' || r.mode_state === 'assumed' ? ' ok' : ''), r.switch ? 'switching ' + r.switch.progress + ' %' : (ESP_RMODE_WORDS[r.mode_state] || r.mode_state).split(' - ')[0]));
+  t.appendChild(head);
+  var sub = r.switch ? 'Switching to ' + ((r.modes || []).filter(function (m) { return m.id === r.switch.to; })[0] || {}).label + ' (' + (r.switch.phase || 'writing') + ').'
+    : (ESP_RMODE_WORDS[r.mode_state] || '') + (r.detail ? ' · ' + r.detail : '') + (r.zigmon_features === false ? ' · its BLE, 2.4 GHz remotes and spectrum are off in this mode' : '');
+  t.appendChild(el('span', 'espfw-row-sub', sub.charAt(0).toUpperCase() + sub.slice(1)));
+  if (r.last && r.last.msg && !r.switch) t.appendChild(el('span', 'espfw-row-sub', 'Last switch: ' + r.last.msg + (r.last.restored ? ' (ZIGMon radio was put back)' : '') + ' · ' + ago(r.last.at)));
+  top.appendChild(t);
+  box.appendChild(top);
+  if (r.bridge_url) {
+    var b = r.bridge || {}, st = b.stats || {};
+    var bw = el('div', 'esp-rmode-bridge');
+    var arow = el('div', 'esp-rmode-addr');
+    arow.appendChild(el('code', 'mono', r.bridge_url));
+    var cp = espBtn('Copy', 'copy'); cp.classList.add('small');
+    cp.onclick = function () { copyText(r.bridge_url); };
+    arow.appendChild(cp);
+    bw.appendChild(arow);
+    if (!b.allow_count) {
+      bw.appendChild(el('div', 'note warn', 'Nobody is let in yet: the bridge refuses every connection until its allowed clients are set (Configure → EFR32 radio → Bridge: allowed clients).'));
+    }
+    var facts = [['Client', !b.running ? 'the bridge does not run' : b.client ? b.client.ip + ' since ' + stamp(b.client.since) : 'none connected'],
+      ['Allowed', b.allow_count ? b.allow + (b.eth_only ? ' · Ethernet only' : '') : 'nobody'],
+      ['Passed', espRmodeBytes(st.to_client) + ' to the client · ' + espRmodeBytes(st.to_radio) + ' to the radio' + (st.overflow ? ' · ' + st.overflow + ' bytes dropped' : '')],
+      ['Connections', (st.accepted || 0) + ' accepted, ' + (st.handovers || 0) + ' taken over, ' + (st.refused || 0) + ' refused' + (b.last_refused ? ' (last ' + b.last_refused.ip + ')' : '')]];
+    var dl = el('div', 'esp-rmode-facts');
+    facts.forEach(function (f) { var d = el('div', 'esp-fact'); d.appendChild(el('span', 'k', f[0])); d.appendChild(el('span', 'v', f[1])); dl.appendChild(d); });
+    bw.appendChild(dl);
+    var sn = el('div', 'esp-rmode-snip');
+    sn.appendChild(el('span', 'k', r.mode === 'zigbee_ncp' ? 'Zigbee2MQTT (configuration.yaml)' : 'An OpenThread border router on a host'));
+    var pre = el('pre', 'mono', r.snippet || '');
+    sn.appendChild(pre);
+    var cp2 = espBtn('Copy', 'copy'); cp2.classList.add('small');
+    cp2.onclick = function () { copyText(r.snippet || ''); };
+    sn.appendChild(cp2);
+    bw.appendChild(sn);
+    box.appendChild(bw);
+  }
+  var acts = el('div', 'esp-rmode-acts');
+  var on = g.enabled && g.online !== false && !g.cert_bad;
+  var sw = espBtn('Switch mode…', 'radio', inCfg ? 'primary' : '');
+  sw.disabled = !on || !r.module_on || !!r.switch;
+  if (!r.module_on) sw.title = 'Its EFR32 radio module is off: switch it on first';
+  sw.onclick = function () { espRmodeDialog(g); };
+  acts.appendChild(sw);
+  if (r.bridge_url) {
+    var rs = espBtn('Reset radio', 'refresh');
+    rs.disabled = !on || !!r.switch;
+    rs.title = 'Pulses the EFR32’s RESET line: the coordinator / RCP restarts, the bridge’s client stays connected';
+    rs.onclick = function () { espGo('Reset the radio of ' + g.name, '', function () { return espAsk({action: 'radio_reset', id: g.id}, rs).then(function (x) { return x.message; }); }); };
+    acts.appendChild(rs);
+    var allowed = ((r.bridge || {}).allow || '').split(/[,\s]+/).indexOf(r.zigmon_ip) >= 0;
+    if (r.zigmon_ip && !allowed) {
+      var al = espBtn('Allow ZIGMon’s host (' + r.zigmon_ip + ')', 'plus');
+      al.disabled = !on;
+      al.title = 'For a Zigbee2MQTT / ZHA / border router running on this machine; another host goes into its allowed clients in Configure';
+      al.onclick = function () { espGo('Allow ' + r.zigmon_ip, '', function () { return espAsk({action: 'radio_allow', id: g.id, ip: r.zigmon_ip}, al).then(function (x) { loadEsp(true); return x.message; }); }); };
+      acts.appendChild(al);
+    }
+  }
+  var rd = espBtn('Refresh', 'refresh');
+  rd.disabled = !on;
+  rd.onclick = function () { espAsk({action: 'radio_mode_read', id: g.id}, rd).then(function () { loadEsp(true); }, zoops); };
+  acts.appendChild(rd);
+  box.appendChild(acts);
+  return box;
+}
+function espRmodeDialog(g) {
+  var r = g.radio_mode || {}, gen;
+  var modes = r.modes || [];
+  var pick = zSelect(modes.map(function (m) { return [m.id, m.label + (m.id === r.mode ? ' (now)' : '')]; }), modes.some(function (m) { return m.id !== r.mode; }) ? (modes.filter(function (m) { return m.id !== r.mode; })[0] || {}).id : r.mode);
+  var src = zSelect([['builtin', 'Built in (ZIGMon radio)']], 'builtin');
+  var conf = zText('', 'REPLACE');
+  var about = el('div', 'says');
+  var warn = el('div');
+  var paint = function () {
+    var m = modes.filter(function (x) { return x.id === pick.value; })[0] || {};
+    var opts = m.id === 'zigmon' ? [['builtin', 'Built in (ZIGMon radio)']] : m.image === 'pinned' ? [['github', 'Pinned in the signed release (fetched by the gateway)'], ['upload', 'The .gbl uploaded on its page']] : [['upload', 'The .gbl uploaded on its page']];
+    opts.push(['none', 'Already installed (nothing written)']);
+    var was = src.value;
+    src.innerHTML = '';
+    opts.forEach(function (o) { var e = el('option', '', o[1]); e.value = o[0]; src.appendChild(e); });
+    if (opts.some(function (o) { return o[0] === was; })) src.value = was;
+    about.textContent = (m.third_party ? 'A Silicon Labs stack built by others (a community build or SMLIGHT’s), not by ZIGMon: ZIGMon only installs it and bridges its UART. ' : '')
+      + (m.bridge ? 'Its UART is bridged to TCP ' + m.port + ' on the gateway' + (m.id === 'zigbee_ncp' ? ' (Zigbee2MQTT: adapter ember).' : '.') : m.id === 'zigbee_router' ? 'It joins a Zigbee network on its own; nothing is bridged.' : 'BLE receive and send, the 2.4 GHz remotes, the spectrum.')
+      + ' Its image: ' + (ESP_RMODE_IMG[m.image] || m.image) + '.';
+    warn.innerHTML = '';
+    var w = (modes.filter(function (x) { return x.id === r.mode; })[0] || {}).id !== m.id ? (modes.filter(function (x) { return x.id === m.id; })[0] || {}).warning : '';
+    if (w) warn.appendChild(el('p', 'note warn', w));
+  };
+  pick.onchange = paint;
+  zmodal('Radio mode of ' + g.name, function (body) {
+    body.classList.add('espfw-dlg');
+    body.appendChild(el('p', 'lead', 'Now: ' + r.label + ' (' + ((ESP_RMODE_WORDS[r.mode_state] || '').split(' - ')[0] || r.mode_state) + '). A switch installs the mode’s image over the EFR32’s Gecko bootloader (never written); a coordinator or RCP that does not answer as one afterwards is replaced by ZIGMon radio again.'));
+    body.appendChild(zField('Switch to', pick));
+    body.appendChild(zField('Its image', src));
+    body.appendChild(about);
+    body.appendChild(warn);
+    body.appendChild(zField('Type REPLACE to confirm', conf));
+  }, [{words: 'Cancel', close: true}, {words: 'Switch', cls: 'primary', icon: 'check', go: function (b) {
+    if (conf.value.trim() !== 'REPLACE') { zmodalSaid(new Error('type REPLACE to confirm'), gen); return; }
+    espGo('Switch the radio of ' + g.name, '', function () {
+      zbusy(b, true);
+      return post('esp-admin', {action: 'radio_mode', id: g.id, mode: pick.value, source: src.value, confirm: 'REPLACE'}).then(function (x) {
+        zbusy(b, false); closeZModal(); loadEsp(true); return x.message;
+      }, function (e) { zbusy(b, false); zmodalSaid(e, gen); throw {stopped: true}; });
+    });
+  }}], 'narrow');
+  gen = ZM.gen;
+  paint();
+}
+/* (esp32 PROTOCOL.md 14.8) end of the radio mode */
 /* ---- Update...: a version, the gateways, a downgrade confirmed, then the progress ---- */
 function espFwUpdateDialog(pre) {
   var fw = espFwData(), repo = (pre.radio ? fw.radio || [] : fw.repo || []).slice(), gws = (ESP.d.gateways || []).slice();
@@ -45299,6 +45642,18 @@ function espCfgObjects(f, onChange) {
     return String(v) + (sf.unit ? ' ' + sf.unit : '');
   };
   var count = el('span', 'espcfg-help');
+  /* (5.62, PROTOCOL.md 16.2) a field may apply to some kinds of item only ({"when":{"kind":[...]}}):
+     shown for those, and the list painted again when the item's kind changes */
+  var whenKeys = {};
+  fields.forEach(function (sf) { if (sf.when) Object.keys(sf.when).forEach(function (k) { whenKeys[k] = true; }); });
+  var applies = function (sf, v) {
+    if (!sf.when) return true;
+    return Object.keys(sf.when).every(function (k) {
+      var kf = fields.filter(function (x) { return x.key === k; })[0] || {};
+      var cur = v[k] !== undefined ? v[k] : kf.default;
+      return sf.when[k].indexOf(String(cur)) >= 0;
+    });
+  };
   var paint = function () {
     list.innerHTML = '';
     if (!items.length) list.appendChild(el('div', 'muted small espcfg-obj-none', f.can_add === false
@@ -45309,6 +45664,7 @@ function espCfgObjects(f, onChange) {
       row.appendChild(el('span', 'espcfg-obj-n', String(idx + 1)));
       var grid = el('div', 'espcfg-obj-fs');
       fields.forEach(function (sf) {
+        if (!applies(sf, it.v)) return;
         var c = el('label', 'espcfg-obj-f');
         c.appendChild(el('span', 'espcfg-obj-l', sf.label + (sf.unit && !sf.readonly ? ' (' + sf.unit + ')' : '')));
         if (sf.readonly) {
@@ -45317,7 +45673,10 @@ function espCfgObjects(f, onChange) {
           c.appendChild(ro);
         } else {
           var cur = it.v[sf.key] !== undefined ? it.v[sf.key] : sf.default;
-          var inp = espCfgInput(Object.assign({}, sf, {value: cur}), function () { it.v[sf.key] = inp._get(); });
+          var inp = espCfgInput(Object.assign({}, sf, {value: cur}), function () {
+            it.v[sf.key] = inp._get();
+            if (whenKeys[sf.key]) { paint(); onChange(); }
+          });
           (inp._input || inp).dataset.field = sf.key;
           if (sf.help) (inp._input || inp).title = sf.help;
           c.appendChild(inp);
@@ -45434,6 +45793,8 @@ function espCfgPaint(C) {
 }
 function espCfgSection(C, s, pane) {
   var inputs = {}, errs = {};
+  // (esp32 PROTOCOL.md 14.8) the EFR32's section: its radio mode first (switched on its own: it installs an image)
+  if (s.id === 'efr32radio' && C.g.radio_mode) pane.appendChild(espRmodeBlock(C.g, true));
   if (C.pending && C.pending.section === s.id && C.pending.until > Date.now()) pane.appendChild(espCfgCountdown(C));
   var grid = el('div', 'espcfg-grid');
   var save, bulk;

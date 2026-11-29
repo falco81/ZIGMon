@@ -169,6 +169,7 @@
 
   // Icons: constant SVG paths (never user data).
   const P = {
+    copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
     home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
     wifi: 'M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0M12 19h.01',
     link: 'M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1',
@@ -579,8 +580,17 @@
       const f = await api('/fw'), run = f.running || {};
       S.fwDot = f.state === 'pending_verify' ? 'warn' : (f.offer || []).some((o) => o.chip === run.chip && sameBoard(o.board, run.board) && vcmp(o.version, run.version) > 0) ? 'info' : '';
     } catch (e) { S.fwDot = ''; }
+    try { S.safe = await api('/recovery'); } catch (e) { S.safe = null; }   // (1.3) safe mode
     drawNav();
     render();
+  }
+  function safeBanner13(x) {
+    const leave = h('button.primary', { type: 'button' }, icon('power'), 'Restart normally');
+    leave.addEventListener('click', () => withBusy(leave, async () => { await api('/recovery/leave-safe', {}); awaitReboot('The gateway restarts normally, with its modules.', 'Safe mode', '#/'); }));
+    const b = banner('crit', 'shield', h('b', 'Safe mode. '), 'The gateway started with the network and this page only - no module runs - because ' + (x.safe_reason || 'it crashed early three times in a row') +
+      '. Look at the log (System), switch off or restore what crashed it, then restart normally.', h('div', { style: 'margin-top:10px' }, leave));
+    b.style.marginBottom = 'var(--gap)';
+    return b;
   }
 
   async function render() {
@@ -604,6 +614,7 @@
       add(page, banner('crit', 'alert', e.message));
     }
     if (token !== S.pageToken) return;
+    if (S.safe && S.safe.safe_mode) page.prepend(safeBanner13(S.safe));   // (1.3)
     // the same page drawn again (a poll, an action's answer): what the user had stays (clear), no fade-in
     const again = view.dataset.path === r.path;
     view.dataset.path = r.path;
@@ -753,6 +764,7 @@
       h('div.card', h('h2', icon('wifi'), 'Now', h('span.right', w.connected ? bars(w.rssi) : null)), kv([['Network', w.ssid || 'not set'], ['Status', w.connected ? 'connected' : wm === 'off' ? 'radio off (Ethernet only)' : wm === 'sniffer' ? 'the sniffer has the radio' : 'not connected'], ['IP', w.ip], ['Signal', w.connected ? w.rssi + ' dBm' : ''], ['Name', w.hostname + '.local'], ['Address', w.dhcp ? 'DHCP' : 'static']])),
       form));
     add(page, [section('Networks around', scanBtn), netsHint, nets]);
+    await wifiNetsCard(page);   // (1.3) the fallback networks
   }
 
   // (1.3.0) The Wi-Fi mode: Off (= the network priority "Ethernet only"), Client, Sniffer. Off and the sniffer's
@@ -1243,6 +1255,7 @@
       coredumpCard(s.coredump),
       s.board ? [section('Board'), boardCard(s.board)] : null,
       section('Settings'), h('div.grid.g2', names, pwForm),
+      h('div#recovery13'),
       section('Log', lvl), log,
       section('Power and reset'), h('div.card.danger-zone',
         h('div.zone', h('div', h('div.t', 'Restart'), h('div.help', 'Reboot: back in about 10 seconds; running BLE jobs are dropped.' + (ident ? ' Identify blinks the status LED for 10 s, to find this board.' : ''))),
@@ -1250,6 +1263,8 @@
         h('div.zone', h('div', h('div.t', { style: 'color:#ff8a83' }, 'Factory reset'), h('div.help', 'Erases Wi-Fi, the password, the ZIGMon pairing, every module\'s settings (locks and keys) and the certificate. Cannot be undone.')),
           h('div.row', reset)))]);
     setTimeout(() => { if (!log.scrollTop) log.scrollTop = log.scrollHeight; }, 0);   // (a redraw keeps where the user scrolled to: clear)
+    const rec = page.querySelector('#recovery13');   // (1.3) the backup, restarts and recovery
+    if (rec) await systemExtras13(rec, s);
   }
   // (Ethernet) The board profile: what it has, its pins (and where they come from), its hardware settings.
   function boardCard(b) {
@@ -1893,6 +1908,12 @@
     rf433: { all: true, draw: (ctx) => rfView(ctx) },
     // (1.2.0) the remotes, their lights and keys, Detect / Sniff (lrView)
     lightremote: { all: true, draw: (ctx) => lrView(ctx), refresh: lrRefresh, poll: 2500 },
+    // (1.3) the generic modules: their settings and lists drawn here, the state polled every 2 s
+    // (a poll patches the live cards only - live13Refresh; the forms stay as the user left them)
+    gpio: { all: true, draw: (ctx) => gpioView(ctx), refresh: live13Refresh },
+    i2c: { all: true, draw: (ctx) => i2cView(ctx), refresh: live13Refresh, poll: 5000 },
+    onewire: { all: true, draw: (ctx) => owView(ctx), refresh: live13Refresh, poll: 5000 },
+    localrules: { all: true, draw: (ctx) => rulesView(ctx), refresh: live13Refresh, poll: 5000 },
     // (EFR32) its state, the firmware (install, restore Zigbee), the spectrum; the settings form below
     efr32radio: { keys: [], page: efrPage, draw: efrDraw, refresh: efrRefresh, poll: 1500 },
     // (1.3.0) the Wi-Fi sniffer: tabs of live tables patched in place by a timer of its own (wsPage)
@@ -2259,6 +2280,7 @@
         h('div.spacer'), avail ? badge('Live', 'ok') : stale ? badge('Unavailable', 'crit') : badge('Waiting', 'plain')),
       reading,
       chips.childNodes.length ? chips : null,
+      zkInfo(it.zigmon, 'blesense', true) ? zkBlock(it.zigmon, zkInfo(it.zigmon, 'blesense', true)) : null,   // (PROTOCOL.md 11.11)
       h('div.ent-meta', heard ? h('span', bars(it.rssi), dbm(it.rssi)) : null, h('span', icon('clock'), ageText(it.age)),
         stale ? h('span', 'no packet for 15 min') : null, it.key_set ? h('span', { title: 'Its packets are decrypted with the key set' }, icon('key'), 'key ' + (it.key || '')) : null,
         it.key_failed ? h('span.crit', 'the key does not fit') : null, (it.entities || []).length ? h('span', (it.entities.length) + ' more entit' + (it.entities.length === 1 ? 'y' : 'ies')) : null),
@@ -2280,19 +2302,23 @@
     learnSheet(ctx, 'Find sensors', 'Listening for 30 s. Readable devices appear with their signal and what they report; Add takes one in with the name shown (rename it later).',
       (x, redraw) => {
         // (1.3.0) an encrypted BTHome / Xiaomi device: added with its key
-        const right = x.known ? badge('added: ' + x.known_as, 'ok') : !x.readable && !x.needs_key ? badge('encrypted', 'warn')
+        const zi = zkInfo(x.zigmon, 'blesense');   // (PROTOCOL.md 11.11) ZIGMon has it by another route
+        const right = x.known ? badge('added: ' + x.known_as, 'ok') : zi && zi.add === 'none' ? badge('gateway', 'info')
+          : zi && (x.readable || x.needs_key) ? zkAdd(zi, x.ble_name || x.label, () => sensorSheet(ctx, null, { name: x.name, mac: x.mac, format: x.format }))
+          : !x.readable && !x.needs_key ? badge('encrypted', 'warn')
           : !x.readable ? h('button.small', { type: 'button', onclick: () => sensorSheet(ctx, null, { name: x.name, mac: x.mac, format: x.format }) }, icon('key'), 'Add with key')
           : h('button.small.primary', { type: 'button', onclick: (e) => withBusy(e.currentTarget, async () => {
             await api('/m/' + ctx.id + '/items', { name: x.name, mac: x.mac, format: x.format });
             toast(x.name + ' added', 'ok');
             redraw();
           }) }, icon('plus'), 'Add');
-        return h('div.item.bt-row' + (x.readable ? '' : '.dimmed'), btIcon(x.category || 'sensor'),
+        return h('div.item.bt-row' + (x.readable ? '' : '.dimmed') + (zi && !x.known ? '.zk-row' : ''), btIcon(x.category || 'sensor'),
           h('div.bt-main', h('div.t', x.ble_name || x.label, h('span.dim.small', '  ' + (x.ble_name && x.label !== x.ble_name ? x.label + ' · ' : '') + (x.format_label || ''))),
             h('div.s', h('span.mono', x.mac), ' · ', x.rssi + ' dBm'),
             btChips(x, [x.what, x.format_label, x.model, x.label]),
             h('div.s.vals', x.readable ? x.detail : x.needs_key ? 'Encrypted: add it with its key (BTHome: the Shelly app shows it; Xiaomi: the bindkey).'
-              : 'Stock firmware encrypts its packets: flash ATC/PVVX (see the README) or use another sensor.')),
+              : 'Stock firmware encrypts its packets: flash ATC/PVVX (see the README) or use another sensor.'),
+            zi && !x.known ? zkBlock(x.zigmon, zi) : null),
           h('div.bt-side', bars(x.rssi), right));
       }, 'Nothing readable heard. Sensors send every few seconds to a minute: move closer, or wake a SwitchBot/Govee with its button.');
   }
@@ -2336,6 +2362,7 @@
         h('div', { style: 'min-width:0' }, h('div.ent-name', it.name), h('div.ent-sub', who)),
         h('div.spacer'), here ? badge('Here', 'ok') : badge('Away', 'plain')),
       signalMeter(it.rssi, it.threshold),
+      zkInfo(it.zigmon, 'blepresence', true) ? zkBlock(it.zigmon, zkInfo(it.zigmon, 'blepresence', true)) : null,   // (PROTOCOL.md 11.11)
       h('div.ent-meta', h('span', icon('clock'), it.age !== undefined ? 'seen ' + ageText(it.age) : a.last_seen ? 'seen ' + ago(a.last_seen) : 'not seen since start'),
         h('span', 'away after ' + span(it.away))),
       h('div.ent-foot',
@@ -2390,6 +2417,43 @@
     if (a && x.kind !== 'ibeacon') chip(a[0], x.addr === 'rpa' || x.addr === 'nrpa' ? 'warn' : x.addr === 'public' ? 'ok' : '', a[1]);
     return chips.length ? h('div.chips', chips) : null;
   }
+  // (PROTOCOL.md 11.11) A device ZIGMon already has by another route (x.zigmon, from the list ZIGMon sends the
+  // gateway): a Shelly BLU ZB sensor that is a Zigbee device with its Bluetooth still on, a Shelly Wi-Fi device,
+  // one added on another gateway, a ZIGMon gateway. "likely" matches say "probably".
+  const ZK_VIA = { zigbee: 'Zigbee', shelly: 'Shelly Wi-Fi', ble: 'Bluetooth', gateway: 'gateway' };
+  // card: an item added here (the sensors / tags lists) rather than a row of a scan
+  function zkInfo(z, mod, card) {
+    if (!z || !z.name) return null;
+    const likely = z.match === 'likely', gw = z.gw || 'another gateway';
+    const pre = likely ? 'Probably ' : card ? 'Also ' : 'Already ';
+    if (z.via === 'gateway') {
+      return { chip: likely ? 'probably a ZIGMon gateway' : 'ZIGMon gateway', cls: 'info', add: 'none',
+        line: (likely ? 'Probably the gateway ' : 'This is the gateway ') + z.name, hint: 'One of ZIGMon\'s own gateways: nothing to add.' };
+    }
+    if (z.via === 'ble') {
+      const tag = mod === 'blepresence';
+      return { chip: 'on ' + gw, cls: 'info', add: tag ? 'too' : 'anyway',
+        line: pre + 'added on ' + gw + ' as ' + z.name,
+        hint: tag ? (card ? 'ZIGMon can follow it from room to room (switched on in ZIGMon\'s Settings).' : 'Add it here too and ZIGMon follows it from room to room.')
+          : card ? 'ZIGMon gets its readings twice: delete it here or there.' : 'It reports to ZIGMon through that gateway already: here it would be a second copy of the same sensor.' };
+    }
+    return { chip: likely ? 'probably in ZIGMon' : 'in ZIGMon', cls: 'warn', add: 'anyway',
+      line: pre + 'in ZIGMon as ' + z.name + ' (' + (ZK_VIA[z.via] || z.via) + ') \u2014 its Bluetooth is ' + (likely ? 'probably ' : '') + 'still on',
+      hint: z.via === 'zigbee' ? 'Switch Bluetooth off on the device (Shelly app / device settings) to save its battery and clear the air.'
+        : 'Switch its Bluetooth off (Shelly app, or its own page: Settings \u2192 Bluetooth) unless it works as a Bluetooth gateway for you.' };
+  }
+  function zkBlock(z, info) {
+    return h('div.zk.' + info.cls, h('div.zk-t', h('span.chip.' + info.cls, info.chip), h('span', info.line)),
+      h('div.zk-h', info.hint + (z.model ? ' (' + z.model + ')' : '')));
+  }
+  // The Add of a row ZIGMon already has: "Add anyway" asks first, "Add here too" (a tag on another gateway) does not.
+  function zkAdd(info, title, go) {
+    if (info.add === 'too') return h('button.small.primary', { type: 'button', onclick: go }, icon('plus'), 'Add here too');
+    return h('button.small', { type: 'button', onclick: async () => {
+      if (!await confirmSheet(title, info.line + '. ' + info.hint + ' Add it here anyway?', 'Add anyway')) return;
+      go();
+    } }, icon('plus'), 'Add anyway');
+  }
   // a name worth offering as the tag's name: the device's own, else what it was recognised as
   function btDefaultName(x) {
     if (x.ble_name) return x.ble_name;
@@ -2401,7 +2465,9 @@
       (x) => {
         const rot = x.kind !== 'ibeacon' && (x.rotating || x.addr === 'nrpa');
         const pre = x.kind === 'mac' ? { kind: 'mac', mac: x.mac, name: btDefaultName(x) } : { kind: 'ibeacon', uuid: x.uuid, major: x.major, minor: x.minor, name: btDefaultName(x) };
-        const right = x.known ? badge('added: ' + x.known_as, 'ok') : h('button.small' + (rot ? '' : '.primary'), { type: 'button', onclick: async () => {
+        const zi = x.kind === 'ibeacon' ? null : zkInfo(x.zigmon, 'blepresence');   // (PROTOCOL.md 11.11)
+        const right = x.known ? badge('added: ' + x.known_as, 'ok') : zi && zi.add === 'none' ? badge('gateway', 'info')
+          : zi ? zkAdd(zi, x.title || x.mac, () => tagSheet(ctx, null, pre)) : h('button.small' + (rot ? '' : '.primary'), { type: 'button', onclick: async () => {
           if (rot && !await confirmSheet('Its address rotates', 'This device changes its address about every 15 minutes, so as a tag it would soon be "away" for good. '
             + 'For a phone, run an iBeacon app on it (or use a key-finder tag) and add that instead. Add it anyway?', 'Add anyway')) return;
           tagSheet(ctx, null, pre);
@@ -2410,14 +2476,16 @@
         const seen = x.rssi + ' dBm · ' + x.packets + ' packet' + (x.packets === 1 ? '' : 's');
         const sub = x.kind === 'ibeacon' ? [h('div.s', h('span.mono', x.uuid)), h('div.s', 'major ' + x.major + ' · minor ' + x.minor + ' · ' + seen)]
           : h('div.s', h('span.mono', x.mac), ' · ' + seen);
-        return h('div.item.bt-row' + (rot ? '.rot' : '') + (x.title || x.kind === 'ibeacon' ? '' : '.anon'), btIcon(x.kind === 'ibeacon' ? 'beacon' : x.category),
+        return h('div.item.bt-row' + (rot ? '.rot' : '') + (x.title || x.kind === 'ibeacon' || zi ? '' : '.anon') + (zi && !x.known ? '.zk-row' : ''),
+          btIcon(x.kind === 'ibeacon' ? 'beacon' : x.category),
           h('div.bt-main', h('div.t', title), sub,
             // an iBeacon's Apple company id says nothing of the phone or beacon sending it
             btChips(x.kind === 'ibeacon' ? Object.assign({}, x, { maker: '' }) : x, [title, x.kind === 'ibeacon' ? 'iBeacon' : '']),
-            x.info && x.kind !== 'ibeacon' ? h('div.s.vals', x.info) : null),
+            x.info && x.kind !== 'ibeacon' ? h('div.s.vals', x.info) : null,
+            zi && !x.known ? zkBlock(x.zigmon, zi) : null),
           h('div.bt-side', bars(x.rssi), right));
       }, 'Nothing heard. A phone needs an iBeacon app that is advertising; many tags only send while they move.',
-      { filter: ['Hide unnamed and rotating', (x) => x.known || x.kind === 'ibeacon' || (!x.rotating && x.addr !== 'nrpa' && !!(x.ble_name || x.what))] });
+      { filter: ['Hide unnamed and rotating', (x) => x.known || !!x.zigmon || x.kind === 'ibeacon' || (!x.rotating && x.addr !== 'nrpa' && !!(x.ble_name || x.what))] });
   }
 
   // (1.1.0) A module's on/off switch (PROTOCOL.md 11.1): live, or by a restart the answer announces.
@@ -3777,6 +3845,7 @@
   const EFR_STATE = {
     off: ['plain', 'Off'], starting: ['info', 'Starting'], ready: ['ok', 'ZIGMon radio'], foreign: ['warn', 'Another firmware'],
     bootloader: ['warn', 'Bootloader only'], flashing: ['info', 'Installing'], no_answer: ['crit', 'No answer'],
+    bridge: ['ok', 'Bridged'], router: ['ok', 'Router'],
   };
   const EFR_KIND = { zigmon: 'ZIGMon radio', zigbee: 'Zigbee (EmberZNet)', thread: 'Thread / OpenThread', bluetooth: 'Bluetooth', other: 'an application' };
   function efrPage(page, ctx) {
@@ -3788,10 +3857,12 @@
     efrRefresh(ctx, true);
   }
   async function efrRefresh(ctx, force) {
-    const [st, fw] = await Promise.all([api('/m/efr32radio/x/status').catch(() => null), api('/m/efr32radio/x/fw').catch(() => null)]);
+    const [st, fw, md] = await Promise.all([api('/m/efr32radio/x/status').catch(() => null), api('/m/efr32radio/x/fw').catch(() => null),
+      api('/m/efr32radio/x/mode').catch(() => null)]);
     if (!st || ctx.token !== S.pageToken) return;
     ctx.efr.st = st;
     if (fw) ctx.efr.fw = fw;
+    if (md) ctx.efr.md = md;
     const on = !!(ctx.d.settings || {}).spectrum;
     if (on && st.state === 'ready') ctx.efr.sp = await api('/m/efr32radio/x/spectrum').catch(() => ctx.efr.sp);
     if (ctx.token !== S.pageToken) return;
@@ -3814,8 +3885,9 @@
     if (!ctx.efrUi) {
       const ui = ctx.efrUi = {};
       clear(ctx.efrTop);
-      add(ctx.efrTop, [h('div.grid.g2.efr-top', efrStatusCard(ctx, ui), efrDiagCard(ctx, ui)), efrFwCard(ctx, ui)]);
+      add(ctx.efrTop, [efrModeCard(ctx, ui), h('div.grid.g2.efr-top', efrStatusCard(ctx, ui), efrDiagCard(ctx, ui)), efrFwCard(ctx, ui)]);
     }
+    efrPatchMode(ctx, ctx.efr.md);
     efrPatchStatus(ctx, st);
     efrPatchDiag(ctx, st);
     efrPatchFw(ctx, st, ctx.efr.fw);
@@ -3855,6 +3927,193 @@
     ui.kv.set('link', have ? (c.requests || 0) + ' requests, ' + (c.timeouts || 0) + ' unanswered' + (c.lost ? ', ' + c.lost + ' events lost' : '') +
       (c.boot_requests ? ' · at the start ' + c.boot_requests + ' (' + (c.boot_timeouts || 0) + ' while it booted)' : '') + (i.bad_frames ? ', ' + i.bad_frames + ' bad frames' : '') : '');
     ui.check.disabled = ui.blb.disabled = st.state === 'flashing';
+  }
+  // ---- (radio modes, PROTOCOL.md 14.8) ZIGMon radio, a Zigbee coordinator / router, a Thread RCP; the TCP bridge -----
+  const MODE_IMG = { builtin: 'built in', pinned: 'pinned image (GitHub, SHA-256 checked)', upload: 'upload its .gbl' };
+  const MODE_SHORT = { zigmon: 'ZIGMon radio', zigbee_ncp: 'Coordinator', zigbee_router: 'Router', thread_rcp: 'Thread RCP' };
+  function copyText(t, what) {
+    const ok = () => toast(what + ' copied', 'ok');
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok, () => toast('Select it and copy it by hand', 'warn'));
+    else toast('Select it and copy it by hand', 'warn');
+  }
+  function efrBridgeUrl(md) {
+    const b = (md && md.bridge) || {};
+    const port = b.port || ((md.modes || []).find((m) => m.id === md.mode) || {}).port || 6638;
+    return 'tcp://' + location.hostname + ':' + port;
+  }
+  function efrModeCard(ctx, ui) {
+    ui.mBadge = h('span.badge.plain');
+    ui.mState = h('div.efr-note');
+    ui.mOff = h('div', { hidden: true });
+    add(ui.mOff, banner('info', 'info', h('b', 'BLE, the 2.4 GHz remotes and the spectrum are off in this mode. '),
+      'They are ZIGMon radio\'s; the ESP32\'s own BLE scan takes over for BLE sensors and presence.'));
+    // the bridge: the address, the client, the counters, Zigbee2MQTT's settings
+    ui.bAddr = h('code.efr-addr');
+    ui.bCopy = h('button', { onclick: () => copyText(ui.bAddr.textContent, 'The address') }, icon('copy'), 'Copy');
+    ui.bKv = liveKv([['client', 'Client'], ['allow', 'Allowed'], ['moved', 'Passed'], ['loss', 'Not passed'], ['conn', 'Connections'], ['flow', 'Flow control']]);
+    ui.bNobody = h('div', { hidden: true });
+    add(ui.bNobody, banner('warn', 'alert', h('b', 'Nobody is let in yet. '),
+      'Put your Zigbee2MQTT / ZHA (or border router) host\'s IP address into "Bridge: allowed clients" below (the module\'s settings) - the bridge refuses every connection until then.'));
+    ui.bSnip = h('pre.efr-snip');
+    ui.bSnipCopy = h('button', { onclick: () => copyText(ui.bSnip.textContent, 'The settings') }, icon('copy'), 'Copy');
+    ui.bSnipT = h('div.sub-h');
+    ui.bReset = h('button', { onclick: (e) => efrModePost(ctx, 'bridge_reset', {}, e.currentTarget, 'Resetting the radio') }, icon('power'), 'Reset radio');
+    ui.bridge = h('div', { hidden: true }, h('div.sub-h', 'TCP serial bridge'), h('div.efr-addr-row', ui.bAddr, ui.bCopy), ui.bNobody, ui.bKv.el,
+      ui.bSnipT, h('div.efr-snip-row', ui.bSnip, ui.bSnipCopy));
+    ui.mLast = h('div');
+    ui.mProg = h('div.fw-sending', { hidden: true });
+    ui.mProgT = h('span');
+    ui.mProgB = h('b');
+    ui.mProgI = h('i', { style: 'width:2%' });
+    add(ui.mProg, [h('div.mem-row', ui.mProgT, ui.mProgB), h('div.fw-bar', ui.mProgI)]);
+    ui.tiles = h('div.efr-modes');
+    ui.tileEls = {};
+    ui.mCheck = h('button', { onclick: (e) => efrModePost(ctx, 'mode_check', {}, e.currentTarget, 'Looking at the signed release') }, icon('refresh'), 'Check pinned images');
+    return h('div.card.efr-mode', h('h2', icon('radio'), 'Radio mode', h('span.right', ui.mBadge)), ui.mState, ui.mOff, ui.mProg, ui.mLast, ui.bridge,
+      h('div.sub-h', 'Switch'), ui.tiles,
+      foot(h('div.help', 'A switch installs the mode\'s image over the Gecko bootloader (never written). A coordinator or RCP that does not answer as one afterwards is replaced by ZIGMon radio again.'),
+        h('div.row', ui.mCheck, ui.bReset)));
+  }
+  function efrPatchMode(ctx, md) {
+    const ui = ctx.efrUi;
+    if (!ui || !ui.mBadge) return;
+    if (!md) { setText(ui.mState, 'Not available on this gateway firmware.'); return; }
+    const cur = (md.modes || []).find((m) => m.id === md.mode) || {};
+    const ms = md.mode_state;
+    const short = MODE_SHORT[md.mode] || md.mode;
+    const [k, w] = md.switch ? ['info', 'Switching'] : ms === 'running' ? ['ok', short] : ms === 'assumed' ? ['ok', short + ' (assumed)']
+      : ms === 'off' ? ['plain', 'Module off'] : ms === 'starting' ? ['info', 'Starting'] : ['warn', short + ': not running'];
+    ui.mBadge.className = 'badge ' + k;
+    setText(ui.mBadge, w);
+    const stateWords = { running: 'runs', assumed: 'is assumed to run (a router says nothing over the UART)', needs_image: 'is chosen, but ' + (md.firmware_label || 'another firmware') + ' runs: switch to install its image',
+      bootloader: 'is chosen; only the bootloader runs', no_answer: 'is chosen; the EFR32 does not answer', starting: 'is starting', off: 'is chosen; the EFR32 radio module is off' };
+    setText(ui.mState, (md.label || '') + ' ' + (stateWords[ms] || ms || '') + (md.detail ? ' · ' + md.detail : ''));
+    showEl(ui.mOff, md.zigmon_features === false);
+    // a switch going on
+    const sw = md.switch;
+    showEl(ui.mProg, !!sw);
+    if (sw) {
+      setText(ui.mProgT, 'Switching to ' + ((md.modes || []).find((m) => m.id === sw.to) || {}).label + ' · ' + (sw.phase || 'writing'));
+      setText(ui.mProgB, sw.progress + ' %');
+      ui.mProgI.style.width = Math.max(2, sw.progress) + '%';
+    }
+    const gh = md.github || {};
+    const lastSig = JSON.stringify([md.last, gh.error, gh.state, sw ? 1 : 0]);
+    if (ui.mLastSig !== lastSig) {
+      ui.mLastSig = lastSig;
+      clear(ui.mLast);
+      if (gh.state && gh.state !== 'idle') add(ui.mLast, banner('info', 'download', h('b', 'GitHub: '), gh.state + (gh.progress ? ' ' + Math.round(gh.progress.received * 100 / (gh.progress.size || 1)) + ' %' : '')));
+      else if (gh.error) add(ui.mLast, banner('crit', 'alert', h('b', 'Pinned image: '), gh.error, gh.error_at ? h('span.dim', ' · ' + ago(gh.error_at)) : null));
+    }
+    // the bridge
+    const b = md.bridge || {};
+    showEl(ui.bridge, !!cur.bridge);
+    showEl(ui.bReset, !!cur.bridge);
+    ui.bReset.disabled = !md.module_on || !!sw;
+    if (cur.bridge) {
+      const url = efrBridgeUrl(md);
+      setText(ui.bAddr, url);
+      const st = b.stats || {};
+      showEl(ui.bNobody, !b.allow_count);
+      ui.bKv.set('client', !b.running ? 'the bridge does not run (the mode\'s firmware does not answer)' : b.client ? b.client.ip + ' since ' + (b.client.since ? fmtDT(b.client.since) : '?') : 'none connected' + (b.listening ? ' · listening' : ''));
+      ui.bKv.set('allow', b.allow_count ? b.allow + (b.eth_only ? ' · over Ethernet only' : '') : 'nobody (set the allowed clients below)');
+      ui.bKv.set('moved', bytes(st.to_client || 0) + ' to the client · ' + bytes(st.to_radio || 0) + ' to the radio');
+      ui.bKv.set('loss', (st.overflow ? st.overflow + ' bytes dropped (the client did not read)' : 'nothing dropped') + (st.flushed ? ' · ' + st.flushed + ' left for a client before' : '') + ' · buffer peak ' + bytes((b.ring || {}).peak || 0));
+      ui.bKv.set('conn', (st.accepted || 0) + ' accepted, ' + (st.handovers || 0) + ' taken over, ' + (st.refused || 0) + ' refused' + (b.last_refused ? ' (last: ' + b.last_refused.ip + ', ' + b.last_refused.why.replace('refused: ', '') + ')' : '') + (md.radio_resets ? ' · ' + md.radio_resets + ' radio resets' : ''));
+      ui.bKv.set('flow', cur.flow === 'software' ? 'XON/XOFF from the NCP (' + (st.xoffs || 0) + ' XOFF' + (st.xoff_timeouts ? ', ' + st.xoff_timeouts + ' timed out' : '') + ') · ' + cur.baud + ' baud' : 'none · ' + (cur.baud || '') + ' baud');
+      if (md.mode === 'thread_rcp') {
+        setText(ui.bSnipT, 'An OpenThread border router on a host (a pseudo-terminal for otbr-agent)');
+        setText(ui.bSnip, 'socat -d pty,raw,echo=0,link=/tmp/ttyEFR32 ' + url.replace('tcp://', 'tcp:') + '\notbr-agent -I wpan0 -B eth0 \'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=' + (cur.baud || 460800) + '\'');
+      } else {
+        setText(ui.bSnipT, 'Zigbee2MQTT (configuration.yaml)');
+        setText(ui.bSnip, 'serial:\n  port: ' + url + '\n  adapter: ember');
+      }
+    }
+    // the tiles: one per mode, the current one marked, its image's source
+    for (const m of md.modes || []) {
+      let t = ui.tileEls[m.id];
+      if (!t) {
+        t = ui.tileEls[m.id] = { b: h('b', m.label), s: h('div.dim.small'), btn: h('button', { onclick: () => efrModeSheet(ctx, m.id) }, 'Switch…') };
+        t.el = h('div.efr-tile', h('div', t.b, t.s), t.btn);
+        add(ui.tiles, t.el);
+      }
+      const here = m.id === md.mode;
+      t.el.classList.toggle('on', here);
+      setText(t.s, (here ? 'Chosen · ' : '') + (m.bridge ? 'TCP ' + m.port + ' · ' : '') + (MODE_IMG[m.image] || m.image) + (m.third_party ? ' · not ours' : ''));
+      setText(t.btn, here ? 'Install again…' : 'Switch…');
+      t.btn.disabled = !md.module_on || !!sw;
+    }
+  }
+  async function efrModePost(ctx, call, body, btn, what) {
+    ctx.efr.busy = true;
+    try {
+      await withBusy(btn, async () => { ctx.efr.md = await api('/m/efr32radio/x/' + call, body); toast(what, 'ok'); });
+    } catch (e) { /* withBusy showed it */ }
+    ctx.efr.busy = false;
+    setTimeout(() => efrRefresh(ctx, true), 400);
+  }
+  // the switch: where the image comes from, the warning when a coordinator stops, the typed confirm
+  function efrModeSheet(ctx, id) {
+    const md = ctx.efr.md || {}, m = (md.modes || []).find((x) => x.id === id) || {};
+    openSheet((p, close) => {
+      const srcs = id === 'zigmon' ? [['builtin', 'Built in']] : m.image === 'pinned' ? [['github', 'From GitHub (pinned)'], ['upload', 'Upload a .gbl']] : [['upload', 'Upload a .gbl']];
+      srcs.push(['none', 'Already installed']);
+      let src = srcs[0][0], buf = null;
+      const conf = textIn('', { autocomplete: 'off', placeholder: md.confirm_word || 'REPLACE', 'aria-label': 'Type REPLACE' });
+      const inp = h('input', { type: 'file', accept: '.gbl', hidden: true });
+      const fileInfo = h('div.fw-detail');
+      const zone = h('label.fw-drop', icon('upload'), h('div.t', 'Choose the .gbl'), h('div.s', m.product + ' for the EFR32MG26 of the SLZB-06Mg26' + (m.baud ? ' (' + m.baud + ' baud' + (m.flow ? ', software flow control' : '') + ')' : '')), inp);
+      const upBox = h('div', zone, fileInfo);
+      const help = h('div.help');
+      const showSrc = () => {
+        showEl(upBox, src === 'upload');
+        setText(help, src === 'github' ? 'The gateway fetches the image pinned in the signed release (Updates from GitHub must be on), checks its size and SHA-256, then installs it.'
+          : src === 'none' ? 'Nothing is written: the gateway only looks for ' + m.product + ' (for an image installed with other tools).'
+          : src === 'builtin' ? 'ZIGMon radio, built into this gateway firmware.' : 'Its kind is checked (a Zigbee image for the Zigbee modes, a Thread image for the RCP).');
+      };
+      const seg = segmented(srcs, src, (v) => { src = v; showSrc(); });
+      inp.addEventListener('change', async () => {
+        const f = inp.files[0];
+        if (!f) return;
+        buf = new Uint8Array(await f.arrayBuffer());
+        const g = efrGbl(buf);
+        clear(fileInfo);
+        if (!g.ok) { buf = null; add(fileInfo, banner('crit', 'alert', h('b', f.name + ': not installable'), h('div', g.why))); return; }
+        add(fileInfo, kv([['File', f.name], ['Size', bytes(buf.length)], ['Kind', EFR_KIND[g.kind] || g.kind]]));
+      });
+      const warn = m.warning ? banner('warn', 'alert', h('b', 'Before you switch: '), m.warning) : null;
+      const go = h('button.primary', { onclick: async () => {
+        if (conf.value.trim() !== (md.confirm_word || 'REPLACE') && (src !== 'none' || m.warning)) { toast('Type ' + (md.confirm_word || 'REPLACE') + ' to confirm', 'warn'); conf.focus(); return; }
+        if (src === 'upload' && !buf) { toast('Choose the .gbl first', 'warn'); return; }
+        await withBusy(go, async () => {
+          if (src === 'upload') {
+            try {
+              const b = await api('/m/efr32radio/x/upload_begin', { size: buf.length });
+              const chunk = b.chunk || 4096;
+              for (let o = 0; o < buf.length; o += chunk) {
+                const part = buf.subarray(o, Math.min(buf.length, o + chunk));
+                let s = '';
+                for (let i = 0; i < part.length; i++) s += String.fromCharCode(part[i]);
+                await api('/m/efr32radio/x/upload_chunk', { offset: o, data: btoa(s) });
+                go.lastChild.textContent = 'Uploading ' + Math.round((o + part.length) * 100 / buf.length) + '%';
+              }
+            } catch (e) { api('/m/efr32radio/x/upload_cancel', {}).catch(() => {}); throw e; }
+          }
+          ctx.efr.md = await api('/m/efr32radio/x/mode_set', { mode: id, source: src, confirm: conf.value.trim() });
+          toast('Switching to ' + m.label, 'ok');
+          close();
+        });
+        efrRefresh(ctx, true);
+      } }, icon('radio'), h('span', 'Switch'));
+      add(p, [h('h2', 'Switch to ' + m.label), h('p.lead', id === 'zigbee_ncp' ? 'The EFR32 becomes a Zigbee coordinator for Zigbee2MQTT or ZHA, reached over the network at TCP ' + m.port + ' (adapter "ember").'
+        : id === 'thread_rcp' ? 'The EFR32 becomes an OpenThread radio co-processor for a border router on another host, reached at TCP ' + m.port + '.'
+        : id === 'zigbee_router' ? 'The EFR32 becomes a Zigbee router that joins your network on its own: it extends the mesh; nothing is bridged.'
+        : 'ZIGMon\'s own radio firmware: BLE receive and send, the 2.4 GHz remotes, the spectrum.'),
+        m.third_party ? h('div.help', 'A Silicon Labs stack (EmberZNet / OpenThread), built by others (a community build or SMLIGHT\'s) - not by ZIGMon. ZIGMon only installs it and bridges its UART.') : null,
+        h('div.sub-h', 'The image'), seg.el, help, upBox, warn, fld('Type ' + (md.confirm_word || 'REPLACE') + ' to confirm', conf),
+        h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
+      showSrc();
+    });
   }
   // a RAIL status as the radio sent it (an sl_status_t): its name and its number in hex ("invalid parameter (0x21)")
   function efrStatus(n, name) {
@@ -5016,6 +5275,676 @@
           list, h('div.actions', h('button', { type: 'button', onclick: () => { api('/m/' + id + '/x/cloud_clear', {}).catch(() => {}); close(); } }, 'Cancel'), go)]);
       }
     });
+  }
+
+
+  // ==== (1.3) GPIO, I2C sensors, 1-Wire, local rules; more Wi-Fi networks; health; the backup =================
+  // The module pages draw their settings themselves (view.all); their lists are the "objects" fields of the
+  // module's schema (PROTOCOL.md 11.5.3), edited here item by item and saved as the whole list, as ZIGMon does.
+  const fmtWhen13 = (ts) => (ts ? fmtDT(ts) : 'never');
+  function objField(ctx, key) { return ((ctx.d.schema || {}).settings || []).find((f) => f.key === key) || { item_fields: [] }; }
+  function whenOk(f, item) { const w = f.when && f.when.kind; return !w || w.includes(item.kind); }
+  // one input for an item field (numbers keep their step: 0.001 for a scale)
+  function itemInput(f, v) {
+    if (f.type === 'bool') return h('input.toggle', { type: 'checkbox', checked: !!v, 'aria-label': f.label });
+    if (f.type === 'select') {
+      const s = h('select', { 'aria-label': f.label }, (f.options || []).map((o) => h('option', { value: o.value }, o.label || o.value)));
+      s.value = v === undefined || v === null ? (f.default !== undefined ? String(f.default) : ((f.options || [])[0] || {}).value || '') : String(v);
+      return s;
+    }
+    const a = { 'aria-label': f.label };
+    if (f.type === 'number') Object.assign(a, { type: 'number', inputmode: 'decimal', step: f.step || 1, min: f.min, max: f.max });
+    else Object.assign(a, { maxlength: f.max_len || 64, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+    const el = h('input', a);
+    const val = v === undefined || v === null ? f.default : v;
+    if (val !== undefined && val !== null) el.value = val;
+    return el;
+  }
+  function readItemInput(f, el) {
+    if (f.type === 'bool') return el.checked;
+    if (f.type === 'number') {
+      if (el.value === '') return undefined;
+      const n = Number(el.value);
+      if (!isFinite(n) || (f.min !== undefined && n < f.min) || (f.max !== undefined && n > f.max)) { el.classList.add('bad'); el.focus(); throw new Error(f.label + ': ' + (f.min !== undefined ? f.min + ' to ' + f.max : 'a number')); }
+      return n;
+    }
+    return el.value.trim();
+  }
+  // A sheet that edits one item of an objects field; the fields follow its kind (`when`).
+  function itemSheet13(title, lead, fields, item, onSave, extra) {
+    openSheet((p, close) => {
+      const it = Object.assign({}, item);
+      const form = h('form.pair-grid.item13');
+      const ins = {};
+      const draw = () => {
+        clear(form);
+        for (const f of fields) {
+          if (f.readonly || !whenOk(f, it)) continue;
+          const el = ins[f.key] || (ins[f.key] = itemInput(f, it[f.key]));
+          const wrap = f.type === 'bool' ? h('label.field.switch.wide', el, h('div', h('span', f.label), f.help ? h('div.help', { style: 'margin-top:2px' }, f.help) : null))
+            : h('label.field' + (f.type === 'text' && (f.max_len || 0) > 20 ? '.wide' : ''), h('span', f.label, f.unit ? ' (' + f.unit + ')' : ''), el, f.help ? h('div.help', f.help) : null);
+          form.appendChild(wrap);
+          if (f.key === 'kind' || f.key === 'trigger' || f.key === 'action') el.onchange = () => { it[f.key] = el.value; draw(); };
+        }
+        if (extra) extra(form, ins, it);
+        add(form, h('div.actions.wide', h('button', { type: 'button', onclick: close }, 'Cancel'), save));
+      };
+      const save = h('button.primary', { type: 'submit' }, item.id ? 'Save' : 'Add');
+      add(p, [h('h2', title), lead ? h('p.lead', lead) : null, form]);
+      draw();
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const out = Object.assign({}, item);
+        try {
+          for (const f of fields) {
+            if (f.readonly || !ins[f.key] || !whenOk(f, it)) continue;
+            const v = readItemInput(f, ins[f.key]);
+            if (v !== undefined) out[f.key] = v;
+          }
+        } catch (err) { return toast(err.message, 'crit'); }
+        withBusy(save, async () => { await onSave(out); close(); });
+      });
+    });
+  }
+  async function saveList(ctx, key, list, okText) {
+    await api('/m/' + ctx.id + '/settings', { [key]: list });
+    toast(okText || 'Saved', 'ok');
+    render();
+  }
+  function listOf(ctx, key) { return ((ctx.d.settings || {})[key] || []).map((x) => Object.assign({}, x)); }
+  async function deleteFromList(ctx, key, item, what) {
+    if (!await confirmSheet('Delete ' + item.name + '?', what, 'Delete', 'danger')) return;
+    try { await saveList(ctx, key, listOf(ctx, key).filter((x) => x.id !== item.id), 'Deleted'); } catch (e) { fail(e); }
+  }
+  // The module's own card: its switch, its pins (as numbers), the rest of the scalar settings.
+  // (1.3) Live updates of the module pages (with isBusy / clear, the rules at the top). A page is drawn once
+  // (and again after a save, through clear: what was typed stays); the poll only
+  // patches the regions that show live values (liveSlot13): each is drawn again when what it shows changed,
+  // and never while the user is in it - focused on a control, selecting its text - or while a command is
+  // being answered. The settings cards (modCard13) are never drawn again by a poll: typing survives.
+  function userIn13(el) {
+    if (isBusy(el)) return true;   // (the page's rule, app.js top) - and any control of the card focused:
+    const a = document.activeElement;
+    if (a && a !== document.body && el.contains(a)) return true;
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed && sel.rangeCount) {
+      const r = sel.getRangeAt(0);
+      if (el.contains(r.startContainer) || el.contains(r.endContainer)) return true;
+    }
+    return false;
+  }
+  // make() -> { key, el }: key says what el shows (a change of key draws it again)
+  function liveSlot13(ctx, make) {
+    let cur = make();
+    (ctx.live13 = ctx.live13 || []).push(() => {
+      if (!cur.el.isConnected || Date.now() < (ctx.hold || 0) || userIn13(cur.el)) return;
+      const nx = make();
+      if (nx.key === cur.key) return;
+      cur.el.replaceWith(nx.el);
+      cur = nx;
+    });
+    return cur.el;
+  }
+  const liveKey13 = (ctx, eid) => JSON.stringify(ST(ctx, eid)) + '|' + Math.floor(Date.now() / 60000);   // "3 min ago" moves too
+  async function live13Refresh(ctx, force) {
+    const st = await api('/state').catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    for (const k in st.entities) if (k.startsWith(ctx.id + '.')) ctx.d.states[k] = st.entities[k];
+    noteJobs(st.jobs || []);
+    if (force) return ctx.view.draw(ctx);
+    for (const p of ctx.live13 || []) p();
+  }
+  function modCard13(ctx, title, ic, keys, notes) {
+    const st = ctx.d.settings || {}, sc = (ctx.d.schema || {}).settings || [];
+    const en = h('input.toggle', { type: 'checkbox', checked: !!st.enabled, 'aria-label': title + ' on or off' });
+    const ins = {};
+    const grid = h('div.form-grid');
+    for (const k of keys) {
+      const f = sc.find((x) => x.key === k);
+      if (!f) continue;
+      const el = ins[k] = itemInput(f, st[k]);
+      grid.appendChild(f.type === 'bool' ? switchFld(el, f.label, f.help) : fld(f.label + (f.unit ? ' (' + f.unit + ')' : ''), el, f.help));
+    }
+    const values = () => {
+      const v = { enabled: en.checked };
+      for (const k of keys) { const f = sc.find((x) => x.key === k); if (f && ins[k]) { const x = readItemInput(f, ins[k]); if (x !== undefined) v[k] = f.type === 'select' && /^\d+$/.test(x) ? Number(x) : x; } }
+      return v;
+    };
+    const save = h('button.primary', { type: 'button' }, 'Save');
+    save.addEventListener('click', () => { let v; try { v = values(); } catch (e) { return fail(e); } saveModule(ctx, v, save, title + ': saved'); });
+    en.addEventListener('change', () => { let v; try { v = values(); } catch (e) { en.checked = !en.checked; return fail(e); } saveModule(ctx, v, null, title + (en.checked ? ' is on' : ' is off')); });
+    return dirtyOn(ctx, h('div.card', h('h2', icon(ic), title, h('span.right', en)), grid, notes ? h('div.help', notes) : null, h('div.card-foot', h('div.help', st.enabled ? 'On' : 'Off: no pin is touched.'), save)));
+  }
+  const ST = (ctx, eid) => (ctx.d.states || {})[eid] || {};
+  function valueLine(v, unit) { return v === null || v === undefined ? '-' : (typeof v === 'number' ? String(+v.toFixed(Math.abs(v) >= 1000 ? 1 : Math.abs(v) >= 10 ? 2 : 3)).replace(/^-/, '\u2212') : String(v)) + (unit ? ' ' + unit : ''); }
+
+  // ---- GPIO ----------------------------------------------------------------------------------------------------
+  const GPIO_WIRING = [
+    'ESP32-S3-DevKitC-1, free for wires:',
+    '  out/in/PWM  15 16 17 18 21 38-42 47',
+    '  ADC1        1 2 4-10',
+    '  never       0 3 45 46 19 20 26-37 43 44 48',
+    '',
+    'Relay board:  GPIO ── IN, 5V ── VCC',
+    'Contact:      GPIO ── contact ── GND',
+    '              (pull-up, invert)',
+    'S0 meter:     GPIO ── S0+, S0- ── GND',
+    'Analog:       at most 3.1 V at the pin',
+  ].join('\n');
+  const GPIO_KIND = { output: 'Output', input: 'Input', button: 'Button', pwm: 'PWM', adc: 'Analog', counter: 'Counter' };
+  const GPIO_ICON = { output: 'switch', input: 'shield', button: 'bolt', pwm: 'gauge', adc: 'wave', counter: 'drop' };
+  function gpioView(ctx) {
+    const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
+    ctx.cards.className = 'irrf';
+    clear(ctx.cards);
+    ctx.live13 = [];
+    add(ctx.cards, [on ? null : offBanner('GPIO', null),
+      st.problem ? banner('crit', 'alert', st.problem) : null,
+      h('div.grid.g2', modCard13(ctx, 'GPIO', 'switch', [], 'Each pin is one item below: a relay, a contact, a button, a dimmer or fan, an analog input or a meter\'s pulses.'),
+        wiringCard('Wiring', GPIO_WIRING, 'Strapping, flash and PSRAM pins are refused, and so is a pin another module holds.', ctx.pins, 'gpio'))]);
+    const items = st.items || [];
+    const fields = objField(ctx, 'items').item_fields || [];
+    const addBtn = h('button.primary', { type: 'button', onclick: () => gpioSheet(ctx, { kind: 'output' }, fields) }, icon('plus'), 'Add a pin');
+    add(ctx.cards, section('Pins', items.length ? badge(items.length + ' of ' + (st.max_items || 16), 'plain') : null, addBtn));
+    const g = h('div.grid.g3');
+    if (!items.length) g.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('switch'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No pin set up yet'), 'Add a relay, a door contact, a button, a dimmer, an analog input or a meter.'));
+    for (const it of items) g.appendChild(liveSlot13(ctx, () => ({ key: liveKey13(ctx, 'gpio.' + it.id), el: gpioCard(ctx, it, fields, on) })));
+    ctx.cards.appendChild(g);
+  }
+  // what the gateway takes for a field left empty, by kind (gpio_logic.cpp defaults())
+  const GPIO_DEF = {
+    output: { pulse_ms: 0 }, input: { debounce_ms: 30 }, button: { debounce_ms: 30, long_ms: 800, double_ms: 350 },
+    pwm: { freq_hz: 1000, min_pct: 0 }, adc: { scale: 1, offset: 0, unit: 'mV', decimals: 0, interval_s: 10 },
+    counter: { debounce_ms: 20, offset: 0, unit: 'kWh', decimals: 3, interval_s: 60, per_unit: 1000, rate_unit: 'W', rate_scale: 1000 },
+  };
+  function gpioSheet(ctx, it, fields) {
+    itemSheet13(it.id ? 'Edit ' + it.name : 'Add a pin', 'One GPIO: what it is wired to, and how it behaves.', fields, it, async (out) => {
+      const list = listOf(ctx, 'items');
+      const i = list.findIndex((x) => x.id === it.id);
+      if (it.id && i >= 0) list[i] = out; else list.push(out);
+      await saveList(ctx, 'items', list, it.id ? 'Saved' : 'Added ' + out.name);
+    }, (form, ins, cur) => {
+      const def = GPIO_DEF[cur.kind] || {};
+      for (const k in def) if (ins[k] && ins[k].tagName === 'INPUT') ins[k].placeholder = String(def[k]);
+      if (ins.gpio) ins.gpio.placeholder = cur.kind === 'adc' ? '1-10' : '15';
+    });
+  }
+  function gpioCard(ctx, it, fields, on) {
+    const eid = 'gpio.' + it.id, st = ST(ctx, eid), a = st.attrs || {};
+    const e = (ctx.d.entities || []).find((x) => x.id === eid) || { id: eid, name: it.name, actions: [] };
+    let head = null, body = null, lit = false;
+    if (it.kind === 'output') {
+      const t = h('input.toggle', { type: 'checkbox', checked: st.value === 'on', disabled: !on, 'aria-label': it.name });
+      t.addEventListener('change', () => sendCommand(ctx, e, t.checked ? 'on' : 'off'));
+      head = t;
+      lit = st.value === 'on';
+      body = h('div.ent-meta', h('span', 'GPIO ' + it.gpio), it.active_low ? h('span', 'active low') : null, it.pulse_ms ? h('span', 'pulse ' + it.pulse_ms + ' ms') : null, h('span', 'at power-up: ' + it.power_on));
+    } else if (it.kind === 'input' || it.kind === 'button') {
+      lit = st.value === true;
+      const words = it.kind === 'button' ? (lit ? 'Pressed' : 'Released') : it.device_class === 'door' || it.device_class === 'window' ? (lit ? 'Open' : 'Closed') : it.device_class === 'motion' ? (lit ? 'Motion' : 'Clear') : (lit ? 'On' : 'Off');
+      head = badge(words, lit ? 'warn' : 'plain');
+      body = h('div.ent-meta', h('span', 'GPIO ' + it.gpio + ', pull-' + it.pull + (it.invert ? ', inverted' : '')),
+        it.kind === 'button' ? h('span', a.presses ? a.presses + ' press' + (a.presses === 1 ? '' : 'es') + ', last ' + (a.press || '') + ' ' + ago(a.last_press) : 'not pressed yet') : h('span', a.last_change ? 'changed ' + ago(a.last_change) : 'no change yet'));
+    } else if (it.kind === 'pwm') {
+      const lvl = it.pwm_as === 'light' ? (st.value === 'on' ? a.brightness || 0 : 0) : Number(st.value || 0);
+      lit = lvl > 0;
+      head = badge(lvl + ' %', lit ? 'ok' : 'plain');
+      body = h('div.ent-ctl', slider(0, 100, 1, lvl, (v) => sendCommand(ctx, e, 'set', v), ctx, !on));
+    } else if (it.kind === 'adc') {
+      head = badge(st.available === false ? 'No reading' : valueLine(st.value, it.unit), 'plain');
+      body = h('div.ent-meta', h('span', 'GPIO ' + it.gpio), h('span', (a.mv !== undefined ? a.mv : '-') + ' mV at the pin'), h('span', 'x ' + it.scale + (it.offset ? ' + ' + it.offset : '')));
+    } else {
+      head = badge(valueLine(a.total, it.unit), 'plain');
+      body = h('div.ent-meta', h('span', 'rate ' + valueLine(a.rate, it.rate_unit)), h('span', (a.pulses || 0) + ' pulses'), h('span', it.per_unit + ' imp/' + (it.unit || 'unit')));
+    }
+    const setTotal = it.kind === 'counter' ? h('button.small.ghost', { type: 'button', title: 'Type what the meter shows', onclick: () => counterSheet(ctx, it, a.total) }, icon('gauge'), 'Reading') : null;
+    return h('div.card.ent',
+      h('div.ent-head', h('div.ent-icon.' + (lit ? 'on' : 'none'), icon(GPIO_ICON[it.kind] || 'switch')),
+        h('div', { style: 'min-width:0' }, h('div.ent-name', it.name), h('div.ent-sub', GPIO_KIND[it.kind] + ' · GPIO ' + it.gpio + ' · ' + eid)), h('div.spacer'), head),
+      body,
+      h('div.ent-foot', setTotal, h('div.spacer'),
+        h('button.small.ghost', { type: 'button', onclick: () => gpioSheet(ctx, it, fields) }, icon('edit'), 'Edit'),
+        h('button.small.ghost', { type: 'button', onclick: () => deleteFromList(ctx, 'items', it, 'The pin is let go; ZIGMon loses this entity.') }, icon('trash'), 'Delete')));
+  }
+  function counterSheet(ctx, it, total) {
+    openSheet((p, close) => {
+      const v = h('input', { type: 'number', step: 'any', inputmode: 'decimal', value: total || 0 });
+      const ok = h('button.primary', { type: 'button' }, 'Set');
+      ok.addEventListener('click', () => withBusy(ok, async () => { await api('/m/gpio/x/counter', { id: it.id, total: Number(v.value) }); close(); toast('The total follows the meter now', 'ok'); render(); }));
+      add(p, [h('h2', 'The meter reads'), h('p.lead', 'Type what the meter shows now; the counter continues from it (its offset is set).'), fld('Total (' + (it.unit || 'units') + ')', v), h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), ok)]);
+    });
+  }
+
+  // ---- I2C sensors and 1-Wire --------------------------------------------------------------------------------------
+  const I2C_WIRING = [
+    'I2C (3.3 V sensor boards)            DevKitC suggestion',
+    '  SDA ── SDA                          GPIO 8',
+    '  SCL ── SCL                          GPIO 9',
+    '  VCC ── 3V3,  GND ── GND',
+    '  Pull-ups: most breakout boards have 4.7-10 kΩ on board;',
+    '  several boards on one bus: one set of pull-ups is enough.',
+  ].join('\n');
+  const OW_WIRING = [
+    'DS18B20 (several on one wire)        DevKitC suggestion',
+    '  DQ  ── GPIO ──[4.7 kΩ]── 3V3        GPIO 14',
+    '  VDD ── 3V3   (not parasite power)',
+    '  GND ── GND',
+  ].join('\n');
+  async function scanSheet(ctx, title, lead, row) {
+    openSheet((p, close) => {
+      const list = h('div.list.learn-list');
+      const status = h('div.help', 'Scanning...');
+      add(p, [h('h2', title), h('p.lead', lead), status, h('div', { style: 'height:10px' }), list, h('div.actions', h('button.primary', { type: 'button', onclick: close }, 'Done'))]);
+      (async () => {
+        try { await api('/m/' + ctx.id + '/x/scan', {}); } catch (e) { status.textContent = e.message; return; }
+        let r = { running: true };
+        for (let i = 0; i < 30 && r.running; i++) { await sleep(700); r = await api('/m/' + ctx.id + '/x/scan').catch(() => ({ running: false, found: [] })); }
+        const found = r.found || [];
+        status.textContent = found.length ? found.length + ' found.' : 'Nothing answers: check the wiring, 3.3 V and the pull-ups.';
+        for (const x of found) list.appendChild(row(x, close));
+      })();
+    });
+  }
+  function i2cView(ctx) {
+    const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
+    ctx.cards.className = 'irrf';
+    clear(ctx.cards);
+    ctx.live13 = [];
+    const scan = h('button', { type: 'button', disabled: !on || !st.bus_ok, onclick: () => i2cScan(ctx) }, icon('search'), 'Scan the bus');
+    add(ctx.cards, [on ? null : offBanner('I2C sensors', null), on && st.bus_problem ? banner('crit', 'alert', st.bus_problem) : null,
+      h('div.grid.g2', modCard13(ctx, 'I2C bus', 'chip', ['sda', 'scl', 'khz']), wiringCard('Wiring', I2C_WIRING, 'BME280/BMP280/BME680, SHT3x/SHT4x, AHT20, BH1750, VEML7700, SCD40/41, SGP40, INA219/INA226: datasheet maths, no extra library.', ctx.pins, 'i2c'))]);
+    const devs = st.devices || [];
+    const fields = objField(ctx, 'devices').item_fields || [];
+    add(ctx.cards, section('Devices', scan, h('button.primary', { type: 'button', onclick: () => i2cSheet(ctx, { kind: 'bme280', address: '0x76' }, fields) }, icon('plus'), 'Add')));
+    const g = h('div.grid.g3');
+    if (!devs.length) g.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('thermo'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No device yet'), on ? 'Scan the bus: it lists what answers and suggests what each one is.' : 'Set SDA and SCL, switch it on, then scan.'));
+    for (const x of devs) {
+      g.appendChild(liveSlot13(ctx, () => ({ key: liveKey13(ctx, 'i2c.' + x.id),
+        el: sensorCard13(ctx, 'i2c.' + x.id, x.name, (x.kind || '').toUpperCase() + ' at ' + x.address, () => i2cSheet(ctx, x, fields), () => deleteFromList(ctx, 'devices', x, 'ZIGMon loses this sensor.')) })));
+    }
+    ctx.cards.appendChild(g);
+  }
+  function i2cSheet(ctx, it, fields) {
+    itemSheet13(it.id ? 'Edit ' + it.name : 'Add an I2C device', 'Its kind and address (Scan finds both), how often it is read and its corrections.', fields, it, async (out) => {
+      const list = listOf(ctx, 'devices');
+      const i = list.findIndex((x) => x.id === it.id);
+      if (it.id && i >= 0) list[i] = out; else list.push(out);
+      await saveList(ctx, 'devices', list, it.id ? 'Saved' : 'Added ' + out.name);
+    });
+  }
+  function i2cScan(ctx) {
+    const fields = objField(ctx, 'devices').item_fields || [];
+    scanSheet(ctx, 'Scan the I2C bus', 'Every address from 0x08 to 0x77 is asked; the chip-id registers tell most kinds apart.', (x, close) => {
+      const addBtn = x.suggest && !x.known ? h('button.small', { type: 'button', onclick: () => { close(); i2cSheet(ctx, { kind: x.suggest, address: x.hex, name: x.name }, fields); } }, icon('plus'), 'Add') : null;
+      return h('div.item', h('div.cap-n.mono', x.hex), h('div', h('div.t', x.name || 'Not a sensor this firmware knows'), h('div.s', x.what || (x.candidates || []).join(', ') || '')),
+        h('div.spacer'), x.known ? badge('added', 'info') : addBtn);
+    });
+  }
+  function sensorCard13(ctx, eid, name, sub, onEdit, onDelete) {
+    const st = ST(ctx, eid), a = st.attrs || {};
+    const e = (ctx.d.entities || []).find((x) => x.id === eid) || { attrs: [] };
+    const rows = (e.attrs || []).filter((x) => a[x.key] !== undefined).map((x) => h('div.q', h('span.dim', x.label), h('b', valueLine(a[x.key], x.unit))));
+    const ok = st.available !== false;
+    return h('div.card.ent',
+      h('div.ent-head', h('div.ent-icon.' + (ok ? 'on' : 'off'), icon('thermo')), h('div', { style: 'min-width:0' }, h('div.ent-name', name), h('div.ent-sub', sub)), h('div.spacer'),
+        ok ? badge(valueLine(st.value, e.unit), 'ok') : badge(st.problem_text || 'No reading', 'warn')),
+      rows.length ? h('div.qgrid', rows) : null,
+      h('div.ent-meta', h('span', a.last_seen ? 'read ' + ago(a.last_seen) : 'not read yet'), h('span.mono', eid)),
+      h('div.ent-foot', h('div.spacer'), h('button.small.ghost', { type: 'button', onclick: onEdit }, icon('edit'), 'Edit'), h('button.small.ghost', { type: 'button', onclick: onDelete }, icon('trash'), 'Delete')));
+  }
+  function owView(ctx) {
+    const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
+    ctx.cards.className = 'irrf';
+    clear(ctx.cards);
+    ctx.live13 = [];
+    const sens = st.sensors || [];
+    const fields = objField(ctx, 'sensors').item_fields || [];
+    const scan = h('button', { type: 'button', disabled: !on, onclick: () => scanSheet(ctx, 'Search the wire', 'Every ROM id on the 1-Wire bus (Maxim\'s search).', (x, close) =>
+      h('div.item', h('div', h('div.t.mono', x.rom), h('div.s', x.ds18b20 ? 'DS18B20' : 'family 0x' + Number(x.family).toString(16))), h('div.spacer'),
+        x.known ? badge(x.name || 'added', 'info') : h('button.small', { type: 'button', onclick: () => { close(); owSheet(ctx, { rom: x.rom, resolution: '12' }, fields); } }, icon('plus'), 'Add'))) }, icon('search'), 'Scan');
+    add(ctx.cards, [on ? null : offBanner('1-Wire', null), on && st.problem ? banner('warn', 'alert', st.problem) : null,
+      h('div.grid.g2', modCard13(ctx, '1-Wire', 'thermo', ['pin', 'interval_s']), wiringCard('Wiring', OW_WIRING, 'Up to ' + (st.max_items || 12) + ' sensors on one pin, each known by its ROM id.', ctx.pins, 'onewire'))]);
+    add(ctx.cards, section('Sensors', scan, h('button.primary', { type: 'button', onclick: () => owSheet(ctx, { resolution: '12' }, fields) }, icon('plus'), 'Add')));
+    const g = h('div.grid.g3');
+    if (!sens.length) g.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('thermo'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No sensor yet'), 'Scan the wire and add the ROM ids it finds.'));
+    for (const x of sens) {
+      g.appendChild(liveSlot13(ctx, () => ({ key: liveKey13(ctx, 'onewire.' + x.id),
+        el: sensorCard13(ctx, 'onewire.' + x.id, x.name, x.rom + ' · ' + x.resolution + ' bits', () => owSheet(ctx, x, fields), () => deleteFromList(ctx, 'sensors', x, 'ZIGMon loses this sensor.')) })));
+    }
+    ctx.cards.appendChild(g);
+  }
+  function owSheet(ctx, it, fields) {
+    itemSheet13(it.id ? 'Edit ' + it.name : 'Add a DS18B20', 'Its ROM id (from a scan), a name, the resolution and an offset.', fields, it, async (out) => {
+      const list = listOf(ctx, 'sensors');
+      const i = list.findIndex((x) => x.id === it.id);
+      if (it.id && i >= 0) list[i] = out; else list.push(out);
+      await saveList(ctx, 'sensors', list, it.id ? 'Saved' : 'Added ' + out.name);
+    });
+  }
+
+  // ---- Local rules --------------------------------------------------------------------------------------------------
+  const TRIG_WORDS = { press: 'pressed', state: 'changes', above: 'rises above', below: 'falls below', time: 'at', offline: 'ZIGMon unreachable for' };
+  const ACT_WORDS = { on: 'switch on', off: 'switch off', toggle: 'toggle', press: 'press', night: 'night light', full: 'full', lock: 'lock', unlock: 'unlock', open: 'open', led: 'Status LED' };
+  function ruleSentence(r, ents) {
+    const nm = (id) => { const e = ents.find((x) => x.id === id); return e ? e.name : id || '?'; };
+    let when;
+    if (r.trigger === 'press') when = nm(r.source) + ' is pressed' + (r.match && r.match !== 'any' ? ' (' + r.match + ')' : '');
+    else if (r.trigger === 'state') when = nm(r.source) + ' becomes ' + (r.match === 'on' ? 'on' : r.match === 'off' ? 'off' : 'on or off');
+    else if (r.trigger === 'above' || r.trigger === 'below') when = nm(r.source) + (r.attr ? ' ' + r.attr : '') + ' ' + TRIG_WORDS[r.trigger] + ' ' + r.threshold + (r.hysteresis ? ' (±' + r.hysteresis + ')' : '');
+    else if (r.trigger === 'time') when = 'at ' + r.at + ', ' + r.days;
+    else when = 'ZIGMon is unreachable for ' + r.offline_min + ' min';
+    const then = r.action === 'led' ? 'the Status LED: ' + r.arg : ACT_WORDS[r.action] + ' ' + nm(r.target);
+    return [h('b', 'When '), when, h('b', ' → '), then];
+  }
+  async function rulesLoad(ctx) {
+    if (!ctx.ents) ctx.ents = (await api('/m/localrules/x/entities').catch(() => ({ entities: [] }))).entities || [];
+    return ctx.ents;
+  }
+  function rulesView(ctx) {
+    const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
+    ctx.cards.className = 'irrf';
+    clear(ctx.cards);
+    ctx.live13 = [];
+    const rules = st.rules || [];
+    add(ctx.cards, [on ? null : offBanner('Local rules', null),
+      st.allow_locks ? banner('warn', 'lock', h('b', 'Locks are allowed in local rules. '), 'A rule can lock, unlock or open a Yeelock with nobody asked - check each one.') : null,
+      h('div.grid.g2', modCard13(ctx, 'Local rules', 'bolt', ['offline_s', 'allow_locks']),
+        h('div.card', h('h2', icon('info'), 'On the gateway itself'), h('div.help', 'These rules run here, so they work while ZIGMon or the network is down. ZIGMon shows each rule as a switch (on = enabled), with how often it fired.'),
+          h('div.gap'), kv([['ZIGMon now', st.zigmon_offline ? badge('Offline', 'warn') : badge('Online', 'ok')], ['Rules', rules.length + ' of ' + (st.max_items || 24)]])))]);
+    add(ctx.cards, section('Rules', h('button.primary', { type: 'button', disabled: !on, onclick: () => ruleSheet(ctx, null) }, icon('plus'), 'Add a rule')));
+    const list = h('div.list.rules13');
+    if (!rules.length) list.appendChild(h('div.empty', icon('bolt'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No rule yet'), 'For example: when the GPIO button is pressed, toggle the relay - also while ZIGMon is down.'));
+    // (the names of the entities arrive once: the rows are drawn again with them, the rest of the page stays)
+    for (const r of rules) list.appendChild(liveSlot13(ctx, () => ({ key: liveKey13(ctx, 'localrules.' + r.id) + '|' + (ctx.ents ? ctx.ents.length : -1), el: ruleRow13(ctx, r, ctx.ents || [], on) })));
+    ctx.cards.appendChild(list);
+    if (!ctx.ents) rulesLoad(ctx).then(() => { if (ctx.token === S.pageToken) for (const p of ctx.live13 || []) p(); });
+  }
+  // One rule's row: its switch and how often it fired follow the state of localrules.<id> (attrs count, fired_at).
+  function ruleRow13(ctx, r0, ents, on) {
+    const s = ST(ctx, 'localrules.' + r0.id), a = s.attrs || {};
+    const r = Object.assign({}, r0, s.value === undefined ? {} : { enabled: s.value === 'on' || s.value === true },
+      a.count === undefined ? {} : { count: a.count }, a.fired_at === undefined ? {} : { fired_at: a.fired_at });
+    {
+      const t = h('input.toggle', { type: 'checkbox', checked: r.enabled !== false, disabled: !on, 'aria-label': r.name + ' enabled' });
+      t.addEventListener('change', () => withBusy(null, async () => { await api('/command', { entity: 'localrules.' + r.id, action: t.checked ? 'on' : 'off' }); toast(r.name + (t.checked ? ' enabled' : ' disabled'), 'ok'); }));
+      const run = h('button.small.ghost', { type: 'button', disabled: !on, title: 'Run its action now' }, icon('play'), 'Run');
+      run.addEventListener('click', () => withBusy(run, async () => { const x = await api('/m/localrules/x/run', { id: r.id }); toast(x.msg || 'Done', x.ok ? 'ok' : 'crit'); }));
+      return h('div.item.rule13', t,
+        h('div', { style: 'min-width:0;flex:1' }, h('div.t', r.name, r.when === 'offline' ? h('span', { style: 'margin-left:8px' }, badge('only while ZIGMon is offline', 'info')) : null), h('div.s', ruleSentence(r, ents)),
+          h('div.s.dim', r.count ? 'fired ' + r.count + ' time' + (r.count === 1 ? '' : 's') + ', last ' + fmtWhen13(r.fired_at) : 'not fired yet', r.cooldown_s ? ' · cooldown ' + r.cooldown_s + ' s' : '')),
+        h('div.row.rule-acts', run, h('button.small.ghost', { type: 'button', onclick: () => ruleSheet(ctx, r0) }, icon('edit'), 'Edit'),
+          h('button.small.ghost', { type: 'button', onclick: () => deleteFromList(ctx, 'rules', r0, 'The rule is forgotten.') }, icon('trash'), 'Delete')));
+    }
+  }
+  // The editor: what happens (a picker of the gateway's own entities), then what is done.
+  async function ruleSheet(ctx, r) {
+    const ents = await rulesLoad(ctx);
+    const allowLocks = !!(ctx.d.settings || {}).allow_locks;
+    const it = Object.assign({ enabled: true, trigger: 'press', match: 'any', action: 'toggle', when: 'always', cooldown_s: 2, hysteresis: 0.5, at: '07:00', days: 'daily', offline_min: 5 }, r || {});
+    openSheet((p, close) => {
+      const body = h('div.pair-grid.item13');
+      const name = textIn(it.name || '', { maxlength: 32 });
+      const pick = (types, value, act) => {
+        const s = h('select', h('option', { value: '' }, '- choose -'), ents.filter((e) => types.includes(e.type) && (!act || (e.actions || []).some((a) => act.includes(a)))).map((e) => h('option', { value: e.id }, e.name + ' (' + e.id + ')')));
+        s.value = value || '';
+        return s;
+      };
+      const st = {};
+      const draw = () => {
+        clear(body);
+        add(body, fld('Name', name));
+        const trig = h('select', Object.entries({ press: 'A button is pressed', state: 'A sensor or switch changes', above: 'A value rises above', below: 'A value falls below', time: 'At a time of day', offline: 'ZIGMon is unreachable' }).map(([v, l]) => h('option', { value: v }, l)));
+        trig.value = it.trigger;
+        trig.onchange = () => { it.trigger = trig.value; draw(); };
+        add(body, fld('When', trig));
+        if (it.trigger === 'press') {
+          st.source = pick(['binary_sensor', 'button', 'sensor'], it.source);
+          st.match = h('select', [['any', 'Any press'], ['single', 'Single'], ['double', 'Double'], ['long', 'Long']].map(([v, l]) => h('option', { value: v }, l)));
+          st.match.value = ['single', 'double', 'long'].includes(it.match) ? it.match : 'any';
+          add(body, [fld('Button', st.source, 'A GPIO button (its presses), a BLE button.'), fld('Press', st.match)]);
+          const learn = h('button.small', { type: 'button' }, icon('search'), 'Press it now');
+          learn.addEventListener('click', () => withBusy(learn, async () => {
+            const before = (await api('/m/localrules/x/events')).last || 0;
+            for (let i = 0; i < 20; i++) {
+              await sleep(500);
+              const ev = await api('/m/localrules/x/events');
+              const n = (ev.events || []).filter((x) => x.seq > before && ['single', 'double', 'long', 'triple', 'press'].includes(x.kind)).pop();
+              if (n) { it.source = n.entity; it.match = ['single', 'double', 'long'].includes(n.kind) ? n.kind : 'any'; draw(); return toast('Heard ' + n.entity + ' (' + n.kind + ')', 'ok'); }
+            }
+            toast('Nothing pressed in 10 s', 'crit');
+          }));
+          add(body, h('div.field.wide', learn, h('div.help', 'Press the button within 10 s: it is picked with its press type.')));
+        } else if (it.trigger === 'state') {
+          st.source = pick(['binary_sensor', 'switch', 'lock', 'light'], it.source);
+          st.match = h('select', [['any', 'On or off'], ['on', 'On / open / true'], ['off', 'Off / closed / false']].map(([v, l]) => h('option', { value: v }, l)));
+          st.match.value = ['on', 'off'].includes(it.match) ? it.match : 'any';
+          add(body, [fld('Sensor or switch', st.source), fld('Becomes', st.match)]);
+        } else if (it.trigger === 'above' || it.trigger === 'below') {
+          st.source = pick(['sensor', 'number', 'climate'], it.source);
+          const e = ents.find((x) => x.id === it.source);
+          st.attr = h('select', h('option', { value: '' }, 'its value'), ((e || {}).attrs || []).map((k) => h('option', { value: k }, k)));
+          st.attr.value = it.attr || '';
+          st.source.onchange = () => { it.source = st.source.value; it.attr = ''; draw(); };
+          st.threshold = h('input', { type: 'number', step: 'any', inputmode: 'decimal', value: it.threshold !== undefined ? it.threshold : '' });
+          st.hysteresis = h('input', { type: 'number', step: 'any', min: 0, inputmode: 'decimal', value: it.hysteresis });
+          add(body, [fld('Sensor', st.source), fld('Value', st.attr), fld('Threshold', st.threshold), fld('Hysteresis', st.hysteresis, 'It fires again only after coming back this far.')]);
+        } else if (it.trigger === 'time') {
+          st.at = h('input', { type: 'time', value: it.at });
+          st.days = h('select', [['daily', 'Every day'], ['weekdays', 'Weekdays'], ['weekend', 'Weekend'], ['mon', 'Mondays'], ['sun', 'Sundays']].map(([v, l]) => h('option', { value: v }, l)));
+          st.days.value = it.days;
+          if (!st.days.value) { st.days.appendChild(h('option', { value: it.days }, it.days)); st.days.value = it.days; }
+          add(body, [fld('At', st.at, 'Local time: it needs the clock (NTP).'), fld('Days', st.days)]);
+        } else {
+          st.offline = h('input', { type: 'number', min: 1, max: 1440, value: it.offline_min });
+          add(body, fld('For (min)', st.offline));
+        }
+        const act = h('select', Object.entries(ACT_WORDS).filter(([v]) => allowLocks || !['lock', 'unlock', 'open'].includes(v)).map(([v, l]) => h('option', { value: v }, cap(l))));
+        act.value = it.action;
+        act.onchange = () => { it.action = act.value; draw(); };
+        add(body, fld('Then', act));
+        if (it.action === 'led') {
+          st.arg = h('select', ['identify', 'off', 'status', 'white', 'red', 'green', 'blue', 'yellow', 'cyan', 'magenta', 'orange'].map((v) => h('option', { value: v }, cap(v))));
+          st.arg.value = it.arg || 'identify';
+          add(body, fld('LED', st.arg));
+        } else {
+          const types = { on: ['switch', 'light'], off: ['switch', 'light'], toggle: ['switch', 'light'], press: ['button'], night: ['light'], full: ['light'], lock: ['lock'], unlock: ['lock'], open: ['lock'] }[it.action] || ['switch'];
+          st.target = pick(types, it.target, [it.action === 'toggle' ? 'on' : it.action]);
+          add(body, fld('Target', st.target, it.action === 'press' ? 'A learned IR or 433 MHz code.' : null));
+        }
+        st.when = h('select', h('option', { value: 'always' }, 'Always'), h('option', { value: 'offline' }, 'Only while ZIGMon is offline'));
+        st.when.value = it.when;
+        st.cool = h('input', { type: 'number', min: 0, max: 65535, value: it.cooldown_s });
+        add(body, [fld('Runs', st.when), fld('Cooldown (s)', st.cool, 'At most once in this time.')]);
+        if (['lock', 'unlock', 'open'].includes(it.action)) add(body, h('div.wide', banner('warn', 'lock', 'This rule moves a lock with nobody asked.')));
+        // what was chosen stays when the form is drawn again (another trigger or action)
+        const keep = { source: 'source', match: 'match', target: 'target', arg: 'arg', when: 'when', cool: 'cooldown_s', threshold: 'threshold', hysteresis: 'hysteresis', at: 'at', days: 'days', offline: 'offline_min' };
+        for (const k in keep) if (st[k] && !st[k].onchange) st[k].addEventListener('change', () => { it[keep[k]] = st[k].value; });
+      };
+      const read = () => {
+        const out = Object.assign({}, r || {}, { name: name.value.trim(), trigger: it.trigger, action: it.action, enabled: it.enabled !== false });
+        if (!out.name) throw new Error('Name: required');
+        if (st.source && ['press', 'state', 'above', 'below'].includes(it.trigger)) { out.source = st.source.value; if (!out.source) throw new Error('Choose what it watches'); }
+        if (st.match && ['press', 'state'].includes(it.trigger)) out.match = st.match.value;
+        if (it.trigger === 'above' || it.trigger === 'below') { out.attr = st.attr.value; out.threshold = Number(st.threshold.value); out.hysteresis = Number(st.hysteresis.value || 0); if (st.threshold.value === '') throw new Error('Threshold: a number'); }
+        if (it.trigger === 'time') { out.at = st.at.value; out.days = st.days.value; }
+        if (it.trigger === 'offline') out.offline_min = Number(st.offline.value);
+        if (it.action === 'led') out.arg = st.arg.value; else { out.target = st.target.value; if (!out.target) throw new Error('Choose the target'); }
+        out.when = st.when.value;
+        out.cooldown_s = Number(st.cool.value || 0);
+        return out;
+      };
+      const save = h('button.primary', { type: 'button' }, r ? 'Save' : 'Add');
+      save.addEventListener('click', () => {
+        let out;
+        try { out = read(); } catch (e) { return toast(e.message, 'crit'); }
+        withBusy(save, async () => {
+          const list = listOf(ctx, 'rules');
+          const i = r ? list.findIndex((x) => x.id === r.id) : -1;
+          if (i >= 0) list[i] = out; else list.push(out);
+          await saveList(ctx, 'rules', list, r ? 'Saved' : 'Added ' + out.name);
+          close();
+        });
+      });
+      add(p, [h('h2', r ? 'Edit ' + r.name : 'A new rule'), h('p.lead', 'When something happens on the gateway, do something on the gateway.'), body,
+        h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), save)]);
+      draw();
+    });
+  }
+
+  // ---- Wi-Fi: more networks -----------------------------------------------------------------------------------------
+  const hint13 = (m) => { const x = /\(\.\.(.{1,2})\)/.exec(m || ''); return x ? 'set ••' + x[1] : /^set/.test(m || '') ? 'set' : 'not set'; };
+  async function wifiNetsCard(page) {
+    let n;
+    try { n = await api('/wifi/nets'); } catch (e) { return; }
+    const s = n.settings || {};
+    const rows = [];
+    for (let i = 2; i <= 5; i++) {
+      const ssid = textIn(s['net' + i + '_ssid'] || '', { maxlength: 32, 'aria-label': 'Network ' + i + ' name' });
+      const pw = h('input', { type: 'password', autocomplete: 'new-password', maxlength: 63, placeholder: s['net' + i + '_ssid'] ? 'unchanged (' + hint13(s['net' + i + '_password']) + ')' : 'password', 'aria-label': 'Network ' + i + ' password' });
+      const pr = numIn(s['net' + i + '_priority'] || i, 1, 5, { 'aria-label': 'Network ' + i + ' priority' });
+      rows.push({ i, ssid, pw, pr });
+    }
+    const mp = numIn(s.main_priority || 1, 1, 5, { 'aria-label': 'Network 1 priority' });
+    const sb = h('input.toggle', { type: 'checkbox', checked: s.switch_back !== false });
+    const sbm = numIn(s.switch_back_min || 5, 1, 1440);
+    const state = {};
+    for (const x of n.networks || []) state[x.n] = x;
+    const stBadge = (k) => { const x = state[k]; if (!x) return null; return x.current ? badge('joined', 'ok') : x.joining ? badge('joining', 'info') : x.fails ? badge('failed ' + x.fails + 'x' + (x.retry_in ? ', again in ' + x.retry_in + ' s' : ''), 'warn') : null; };
+    const save = h('button.primary', { type: 'button' }, 'Save networks');
+    save.addEventListener('click', () => withBusy(save, async () => {
+      const v = { main_priority: Number(mp.value) || 1, switch_back: sb.checked, switch_back_min: Number(sbm.value) || 5 };
+      for (const r of rows) { v['net' + r.i + '_ssid'] = r.ssid.value.trim(); v['net' + r.i + '_priority'] = Number(r.pr.value) || r.i; if (r.pw.value) v['net' + r.i + '_password'] = r.pw.value; }
+      await api('/wifi/nets', v);
+      toast('Saved: the gateway falls back to these', 'ok');
+      render();
+    }));
+    const table = h('div.nets13',
+      h('div.net13.head', h('span', '#'), h('span', 'Network'), h('span', 'Password'), h('span', 'Priority'), h('span')),
+      h('div.net13', h('span.mono', '1'), h('span', (state[1] || {}).ssid || 'the network above'), h('span.dim', 'on the card above'), mp, stBadge(1)),
+      rows.map((r) => h('div.net13', h('span.mono', String(r.i)), r.ssid, r.pw, r.pr, stBadge(r.i))));
+    add(page, [section('More networks'), h('div.card',
+      h('h2', icon('wifi'), 'Fallback networks', h('span.right', n.active ? badge((n.networks || []).length + ' networks', 'info') : badge('none', 'plain'))),
+      h('div.help', { style: 'margin-bottom:10px' }, 'Up to four more networks. When the gateway cannot join one within 20 s it tries the next by priority (1 = preferred); a fallback always uses DHCP. Passwords are write-only.'),
+      table, h('div.form-grid', switchFld(sb, 'Switch back', 'On a fallback, look for a more preferred network and go back to it.'), fld('Look every (min)', sbm)),
+      foot(save))]);
+  }
+
+  // ---- System: health and the backup ---------------------------------------------------------------------------------
+  async function healthCard() {
+    let x;
+    try { x = await api('/recovery'); } catch (e) { return null; }
+    const s = x.settings || {};
+    const wk = h('input.toggle', { type: 'checkbox', checked: !!s.weekly_reboot });
+    const days = h('select', [['sun', 'Sundays'], ['mon', 'Mondays'], ['sat', 'Saturdays'], ['daily', 'Every day'], ['weekdays', 'Weekdays'], ['weekend', 'Weekends']].map(([v, l]) => h('option', { value: v }, l)));
+    days.value = s.reboot_days || 'sun';
+    if (!days.value) { days.appendChild(h('option', { value: s.reboot_days }, s.reboot_days)); days.value = s.reboot_days; }
+    const at = h('input', { type: 'time', value: s.reboot_at || '04:00' });
+    const wd = segmented([['off', 'Off'], ['network', 'No network'], ['zigmon', 'No ZIGMon']], s.watchdog || 'off');
+    const wdm = numIn(s.watchdog_min || 30, 5, 1440);
+    const save = h('button.primary', { type: 'button' }, 'Save');
+    save.addEventListener('click', () => withBusy(save, async () => {
+      await api('/recovery', { weekly_reboot: wk.checked, reboot_days: days.value, reboot_at: at.value, watchdog: wd.value, watchdog_min: Number(wdm.value) || 30 });
+      toast('Saved', 'ok');
+    }));
+    return h('div.card', h('h2', icon('shield'), 'Restarts and recovery', h('span.right', x.safe_mode ? badge('Safe mode', 'crit') : null)),
+      switchFld(wk, 'Weekly reboot', 'Off by default. It needs the clock (NTP).'), h('div.inline', fld('On', days), fld('At', at)),
+      h('div.field', h('span.lbl', 'Connectivity watchdog'), wd.el, h('div.help', 'Restarts the gateway when that has been missing this long; the wait doubles after each restart that did not help (up to a day).')),
+      fld('After (min)', wdm),
+      kv([['Last reset', x.last_reset], ['Early crashes in a row', String(x.early_crashes || 0)], ['Watchdog', x.watchdog_missing_s ? 'missing for ' + dur(x.watchdog_missing_s) : '']]),
+      foot(save));
+  }
+  function download13(name, text) {
+    const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'application/json' })), download: name });
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  async function backupCard(s) {
+    const info = await api('/backup/info').catch(() => ({}));
+    const sec = h('input.toggle', { type: 'checkbox' });
+    const pass = h('input', { type: 'password', autocomplete: 'new-password', placeholder: '8+ characters', disabled: true });
+    const pass2 = h('input', { type: 'password', autocomplete: 'new-password', disabled: true });
+    sec.addEventListener('change', () => { pass.disabled = pass2.disabled = !sec.checked; if (sec.checked) pass.focus(); });
+    const dl = h('button.primary', { type: 'button' }, icon('disk'), 'Download a backup');
+    dl.addEventListener('click', () => withBusy(dl, async () => {
+      if (sec.checked && pass.value !== pass2.value) throw new Error('The passphrases differ');
+      if (sec.checked && pass.value.length < 8) throw new Error('The passphrase: 8 characters or more');
+      const r = await fetch('/api/backup/export', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-Gw-Csrf': S.csrf || '1' },
+        body: JSON.stringify(sec.checked ? { secrets: true, passphrase: pass.value } : { secrets: false }) });
+      const text = await r.text();
+      if (!r.ok) { let m = 'HTTP ' + r.status; try { m = JSON.parse(text).error || m; } catch (e) { /* not JSON */ } throw new Error(m); }
+      pass.value = pass2.value = '';
+      download13('zigmon-gw-' + (s.hostname || s.id) + '-' + new Date().toISOString().slice(0, 10) + (sec.checked ? '-sealed' : '') + '.json', text);
+      toast('Backup downloaded', 'ok');
+    }));
+    const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
+    const rs = h('button', { type: 'button', onclick: () => file.click() }, icon('upload'), 'Restore from a file...');
+    file.addEventListener('change', () => { if (file.files[0]) restoreFlow(file.files[0]); file.value = ''; });
+    return h('div.card', h('h2', icon('disk'), 'Backup and restore'),
+      h('div.help', 'Every setting of the gateway and its modules: locks, sensors, tags, learned IR and 433 MHz codes, lamps, rules, pins. The TLS key is never in it (new hardware makes its own).'),
+      h('div.gap'), switchFld(sec, 'Include the secrets', 'Wi-Fi passwords, the admin password, the ZIGMon pairing, the lock keys - sealed with a passphrase (AES-256-GCM).'),
+      h('div.inline', fld('Passphrase', pass), fld('Repeat', pass2)),
+      kv([['Settings', String(info.entries || '-')], ['Config hash', info.config_hash ? h('span.mono', info.config_hash.slice(0, 16) + '…') : '']]),
+      h('div.card-foot', file, rs, dl));
+  }
+  async function restoreFlow(f) {
+    if (f.size > 128 * 1024) return toast('Not a gateway backup (too large)', 'crit');
+    const buf = new Uint8Array(await f.arrayBuffer());
+    try { const j = JSON.parse(new TextDecoder().decode(buf)); if (j.zgw_backup !== 1) throw new Error(); } catch (e) { return toast('Not a gateway backup', 'crit'); }
+    for (let off = 0; off < buf.length || off === 0; off += 8192) {
+      const r = await rawPost('/backup/chunk?offset=' + off, buf.slice(off, off + 8192));
+      if (r.status !== 200) return toast((r.body && r.body.error) || 'upload failed', 'crit');
+      if (off + 8192 >= buf.length) break;
+    }
+    let pv = await api('/backup/preview', {}).catch((e) => { fail(e); return null; });
+    if (!pv) return;
+    openSheet((p, close) => {
+      const pass = h('input', { type: 'password', autocomplete: 'off', placeholder: 'the backup\'s passphrase' });
+      const list = h('div.list.preview13');
+      const boxes = {};
+      const typed = textIn('', { placeholder: 'restore', 'aria-label': 'type restore' });
+      const go = h('button.danger', { type: 'button' }, 'Restore and restart');
+      const draw = () => {
+        clear(list);
+        for (const s of pv.sections || []) {
+          const d = s.diff || {};
+          const cb = boxes[s.id] || (boxes[s.id] = h('input', { type: 'checkbox', checked: s.here !== false && !s.flagged && !s.pairing }));
+          cb.disabled = s.here === false || (s.pairing && pv.secrets !== 'open');
+          const bad = (s.pins || []).filter((x) => x.problem);
+          add(list, h('label.item.pick', cb, h('div', { style: 'min-width:0;flex:1' }, h('div.t', s.title),
+            h('div.s', s.pairing ? (pv.secrets === 'open' ? 'Takes over the old gateway\'s pairing (ZIGMon keeps talking to it with the old key; it shows a new certificate)' : 'Sealed: give the passphrase')
+              : s.here === false ? 'Its module is not in this firmware' : (s.changes ? s.changes + ' change' + (s.changes === 1 ? '' : 's') : 'the same as now') + ' · ' + s.entries + ' setting' + (s.entries === 1 ? '' : 's') + (s.secrets ? ' + ' + s.secrets + ' secret' + (s.secrets === 1 ? '' : 's') : '')),
+            bad.length ? h('div.s', { style: 'color:var(--warn)' }, 'Pins not on this board: ' + bad.map((x) => 'GPIO ' + x.pin + ' (' + x.role + ': ' + x.problem + ')').join('; ') + ' - the module stays off until they are changed') : null),
+          s.pairing ? null : s.changes ? badge(d.changed + ' changed, ' + d.new + ' new' + (d.gone ? ', ' + d.gone + ' removed' : ''), 'info') : badge('same', 'plain')));
+        }
+      };
+      const open = h('button', { type: 'button' }, icon('key'), 'Open the secrets');
+      open.addEventListener('click', () => withBusy(open, async () => {
+        pv = await api('/backup/preview', { passphrase: pass.value });
+        if (pv.secrets === 'wrong') toast('Wrong passphrase', 'crit'); else toast('Secrets opened', 'ok');
+        draw();
+      }));
+      go.addEventListener('click', () => withBusy(go, async () => {
+        if (typed.value.trim() !== 'restore') throw new Error('Type restore to confirm');
+        const sections = Object.keys(boxes).filter((k) => boxes[k].checked && !boxes[k].disabled);
+        if (!sections.length) throw new Error('Choose at least one section');
+        await api('/backup/apply', { sections, passphrase: pass.value, confirm: 'restore' });
+        close();
+        awaitReboot('The backup is restored; the gateway restarts with it.', 'Restore', '#/system');
+      }));
+      const src = pv.source || {};
+      add(p, [h('h2', 'Restore a backup'),
+        h('p.lead', 'Of ', h('b', src.name || src.id), ' (' + (src.board || 'generic') + ', firmware ' + (src.fw || '?') + '), made ' + fmtWhen13(src.created) + '. ',
+          pv.same_gateway ? 'This gateway.' : 'Another gateway: its pins and its network settings come along.'),
+        !pv.same_board ? banner('warn', 'alert', 'Another board profile (' + src.board + ' to ' + pv.board + '): pins this board does not have are flagged below.') : null,
+        pv.secrets !== 'none' ? h('div.inline', fld('Passphrase', pass), h('div.field', h('span', ' '), open)) : h('div.help', 'This backup has no secrets: the gateway keeps its own Wi-Fi password, admin password and lock keys.'),
+        list, fld('Type restore to confirm', typed), h('div.actions', h('button', { type: 'button', onclick: () => { api('/backup/clear', {}).catch(() => {}); close(); } }, 'Cancel'), go)]);
+      draw();
+    });
+  }
+  async function systemExtras13(page, s) {
+    const [hc, bc] = await Promise.all([healthCard(), backupCard(s)]);
+    add(page, [section('Recovery'), h('div.grid.g2', bc, hc)]);
   }
 
   window.addEventListener('hashchange', () => { if (!$('#app').hidden) render(); });

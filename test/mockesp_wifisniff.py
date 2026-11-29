@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The wifisniff module (esp32/PROTOCOL.md section 16) faked for ZIGMon's side: an SLZB-06Mg26U gateway on Ethernet
+"""The wifisniff module (esp32/PROTOCOL.md section 18) faked for ZIGMon's side: an SLZB-06Mg26U gateway on Ethernet
 whose Wi-Fi mode is Sniffer - a subclass of mockesp_modules.ModuleGateway.
 
     wifisniff.aps        sensor: access points heard; attrs hidden, open, wpa3          ("category": "diagnostic")
@@ -8,7 +8,7 @@ whose Wi-Fi mode is Sniffer - a subclass of mockesp_modules.ModuleGateway.
     wifisniff.busiest / wifisniff.quietest / wifisniff.own_util / wifisniff.alerts      ("category": "diagnostic")
 
 Off by default. What the tests turn: ws_on, ws (the settings), ws_push() (a state event for each entity),
-ws_alert(kind, level, ...) (a gateway event "wifi_alert", PROTOCOL.md 16.4). Every address and name is made up.
+ws_alert(kind, level, ...) (a gateway event "wifi_alert", PROTOCOL.md 18.4). Every address and name is made up.
 """
 import io
 import json

@@ -8,6 +8,7 @@
 #include "core_util.h"
 
 #include <string.h>
+#include "mbedtls/gcm.h"
 #include "mbedtls/md.h"
 #if __has_include("esp_random.h")
 #  include "esp_random.h"  // IDF 5 (core 3.x)
@@ -91,6 +92,27 @@ void Sha256::update(const void* data, size_t len) { mbedtls_md_update(ctx(state_
 void Sha256::finish(uint8_t out[SHA256_LEN]) { mbedtls_md_finish(ctx(state_), out); }
 
 void randomBytes(void* out, size_t len) { esp_fill_random(out, len); }
+
+// (1.3) AES-256-GCM over mbedTLS (the ESP32's AES accelerator underneath)
+bool aesGcmSeal(const uint8_t key[32], const uint8_t* iv, size_t ivLen, const uint8_t* aad, size_t aadLen,
+                const uint8_t* in, size_t n, uint8_t* out, uint8_t tag[16]) {
+  mbedtls_gcm_context g;
+  mbedtls_gcm_init(&g);
+  bool ok = mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, key, 256) == 0 &&
+            mbedtls_gcm_crypt_and_tag(&g, MBEDTLS_GCM_ENCRYPT, n, iv, ivLen, aad, aadLen, in, out, 16, tag) == 0;
+  mbedtls_gcm_free(&g);
+  return ok;
+}
+
+bool aesGcmOpen(const uint8_t key[32], const uint8_t* iv, size_t ivLen, const uint8_t* aad, size_t aadLen,
+                const uint8_t* in, size_t n, uint8_t* out, const uint8_t tag[16]) {
+  mbedtls_gcm_context g;
+  mbedtls_gcm_init(&g);
+  bool ok = mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, key, 256) == 0 &&
+            mbedtls_gcm_auth_decrypt(&g, n, iv, ivLen, aad, aadLen, tag, 16, in, out) == 0;
+  mbedtls_gcm_free(&g);
+  return ok;
+}
 
 }  // namespace crypto
 }  // namespace gw

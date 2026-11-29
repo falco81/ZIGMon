@@ -369,3 +369,22 @@ and none put back - the file is the same byte for byte afterwards; what the
 older version does not know of is taken away once it answers, and nothing
 when it does not; the daemon offers only what root will do, and not while a
 change waits to be kept. Fails on 5.21.0.
+
+## review562_latency.py
+
+`python3 test/review562_latency.py < /dev/null` - a press and a movement, to a
+Shelly socket, a Shelly light, a Zigbee light, a Zigbee socket and the four
+sockets of one strip, with a stopwatch, in a noisy house: the whole daemon
+running (`Daemon.run`), seventy Zigbee devices talking at a house's rates, ten
+`mockplug.py` boxes in processes of their own (`MOCKPLUG_LATENCY_MS`,
+`MOCKPLUG_CONNECT_MS`, `MOCKPLUG_NOTIFY`: a box that answers in 40-90 ms, the
+strip in 100-200 ms, each Switch.Set told back as it arrives), two ESP32
+gateways (one offline under a name that does not resolve), three TVs that are
+not there, two Stream Deck plugins and the desktop app long-polling, and the
+settings of the house in the report (`plug_commands_at_once` 1,
+`plug_keepalive_s` 0). The broker is a thread that writes what the daemon
+publishes only once its callback has returned, as paho does. p95 under 50 ms
+over every single target, nothing over 300 ms, the strip's four sockets within one
+answer of the box (5.61.0: the last of them 490-570 ms after the press), the
+slowest actions of the hour with their stages, the slower settings named.
+`ZIGMON_SRC=` runs it against another `zigmon.py`.

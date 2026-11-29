@@ -4,6 +4,7 @@
 #include <Preferences.h>
 
 #include "core_events.h"
+#include "core_health.h"
 #include "core_json.h"
 #include "core_log.h"
 #include "core_sys.h"
@@ -87,6 +88,10 @@ void beginAll() {
   for (size_t i = 0; i < g_n; i++) {
     Guard g;
     Module* m = g_mods[i];
+    if (health::safeMode()) {       // (1.3) safe mode: no module runs, its settings are left alone
+      LOGW("modules", "%s: not started (safe mode)", m->id());
+      continue;
+    }
     bool on = wantEnabled(m);
     m->begin();   // settings only: an off module is configurable too
     if (m->ownsSwitch()) {          // it started itself in begin() when it is on
@@ -110,6 +115,7 @@ void beginAll() {
 int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
   *reboot = false;
   if (!m) { err = "unknown module"; return 404; }
+  if (health::safeMode()) { err = "safe mode: the modules are not running; restart normally first"; return 409; }
   if (m->ownsSwitch()) {
     if (on == m->enabled()) return 0;
     JsonDocument d(jsonAlloc());
@@ -176,6 +182,7 @@ void settingsOf(Module* m, JsonObject values) {
 
 int applySettings(Module* m, JsonObjectConst values, const char* by, bool* reboot, String& err) {
   *reboot = false;
+  if (health::safeMode()) { err = "safe mode: the modules are not running; restart normally first"; return 409; }
   if (m->ownsSwitch()) return m->settingsSet(values, err) ? 0 : 400;
   JsonVariantConst en = values["enabled"];
   if (!en.isNull() && !en.is<bool>()) { err = "enabled: true or false"; return 400; }
@@ -192,6 +199,7 @@ int applySettings(Module* m, JsonObjectConst values, const char* by, bool* reboo
 }
 
 void loopAll() {
+  if (health::safeMode()) return;
   for (size_t i = 0; i < g_n; i++)
     if (g_mods[i]->started()) g_mods[i]->loop();
 }

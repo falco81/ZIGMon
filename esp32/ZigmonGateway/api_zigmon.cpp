@@ -9,13 +9,17 @@
 #include "core_config.h"
 #include "core_datafs.h"
 #include "core_events.h"
+#include "core_health.h"
 #include "core_json.h"
+#include "core_known.h"
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_net.h"
 #include "core_pairing.h"
 #include "core_radiofw.h"
 #include "core_efr32.h"
+#include "core_ghupdate.h"
+#include "mod_efr32radio.h"
 #include "core_proto.h"
 #include "core_registry.h"
 #include "core_signal.h"
@@ -91,12 +95,18 @@ static void hello(https::Response& r) {
   if (efr32::available()) {
     d["radio_fw"] = true;
     d["radio_target"] = radiofw::TARGET;
+    d["radio_modes"] = true;        // (radio modes) PROTOCOL.md 14.8: /zigmon/v1/radio-mode*
   }
 #endif              // (1.0.3) 10.4.17: POST/GET /nettest
   d["board"] = board::key();        // (Ethernet) additive: "generic" | "slzb-06mg26u"
   d["net"] = net::activeName();     // (Ethernet) additive: "eth" | "wifi"
+  d["backup"] = 1;                  // (1.3) PROTOCOL.md 17: /backup/*, format 1
+  d["wifinets"] = true;             // (1.3) the config section "wifinets"
+  d["recovery"] = true;             // (1.3) the config section "recovery"
+  if (health::safeMode()) d["safe_mode"] = true;
   d["hostname"] = config::net().hostname;   // (PROTOCOL.md 15) additive: <hostname>.local, to find it again
   if (announce::enabled()) d["announce"] = true;   // (15) it tells ZIGMon when its address changes
+  d["known_max"] = known::capacity();   // (PROTOCOL.md 11.11) POST /known: what ZIGMon already has, at most this many
   if (datafs::mounted()) {          // (1.3.0, PROTOCOL.md 5.2) store-and-forward: events waiting
     d["store_forward"] = true;
     d["stored"] = (uint32_t)datafs::queued();
@@ -209,12 +219,65 @@ static const struct {
     {"/zigmon/v1/firmware/rollback", true}, {"/zigmon/v1/firmware/offer", true}, {"/zigmon/v1/config", false},
     {"/zigmon/v1/config", true},           {"/zigmon/v1/system", true},          {"/zigmon/v1/password", true},
     {"/zigmon/v1/log", false},             {"/zigmon/v1/nettest", false},        {"/zigmon/v1/nettest", true},
+    // (1.3) PROTOCOL.md 17
+    {"/zigmon/v1/backup/info", false},     {"/zigmon/v1/backup/export", true},   {"/zigmon/v1/backup/chunk", true},
+    {"/zigmon/v1/backup/preview", true},   {"/zigmon/v1/backup/apply", true},    {"/zigmon/v1/backup/clear", true},
     {"/zigmon/v1/stored", false},
+    {"/zigmon/v1/known", false},           {"/zigmon/v1/known", true},   // PROTOCOL.md 11.11
     // (1.3.0) the second radio's firmware (PROTOCOL.md 14.7)
     {"/zigmon/v1/radio-firmware", false},  {"/zigmon/v1/radio-firmware/begin", true},
     {"/zigmon/v1/radio-firmware/chunk", true}, {"/zigmon/v1/radio-firmware/finish", true},
     {"/zigmon/v1/radio-firmware/abort", true}, {"/zigmon/v1/radio-firmware/offer", true},
+    // (radio modes) the EFR32's radio mode and its TCP bridge (PROTOCOL.md 14.8)
+    {"/zigmon/v1/radio-mode", false},      {"/zigmon/v1/radio-mode", true},
+    {"/zigmon/v1/radio-mode/reset", true}, {"/zigmon/v1/radio-mode/check", true},
 };
+
+// (radio modes, PROTOCOL.md 14.8) GET/POST /zigmon/v1/radio-mode, POST .../reset, POST .../check. With the lock held.
+void radioMode(const char* sub, bool post, JsonObjectConst in, https::Response& r) {
+#if GW_WITH_EFR32
+  if (efr32::available()) {
+    JsonDocument d(jsonAlloc());
+    String err;
+    int st = 0;
+    if (!*sub && !post) {
+      efr32radioModeJson(d.to<JsonObject>());
+      st = 200;
+    } else if (!*sub && post) {
+      st = efr32radioModeSet(in, d.to<JsonObject>(), err, "ZIGMon");
+    } else if (!strcmp(sub, "/reset") && post) {
+      st = efr32radioReset(err);
+    } else if (!strcmp(sub, "/check") && post) {
+      st = ghupdate::startRadioMode(-1, "ZIGMon", err);
+      if (!st) st = 202;
+    } else {
+      https::error(r, 404, "not found");
+      return;
+    }
+    if (st >= 300) {
+      if (d["warning"].is<const char*>()) {   // the typed confirm: the warning goes with the refusal
+        JsonDocument e(jsonAlloc());
+        e["error"] = err.c_str();
+        e["warning"] = d["warning"];
+        r.status = st;
+        serializeJson(e, r.body);
+        return;
+      }
+      https::error(r, st, err.c_str());
+      return;
+    }
+    if (d.isNull() || !d.size()) efr32radioModeJson(d.to<JsonObject>());
+    d["ok"] = true;
+    r.status = st;
+    serializeJson(d, r.body);
+    return;
+  }
+#endif
+  (void)sub;
+  (void)post;
+  (void)in;
+  https::error(r, 404, "this board has no second radio");
+}
 
 // Frees the raw body of a firmware chunk on every return path.
 struct RawBody {
@@ -248,9 +311,13 @@ esp_err_t zigmon(httpd_req_t* req) {
 
   // (1.0.3) A firmware chunk is raw bytes, up to 16 KB, signed like any body (its SHA-256 is
   // over exactly these bytes); an offer may be 16 KB of JSON. Every other body: 8 KB.
+  const bool isBackupChunk = post && strcmp(route, "/zigmon/v1/backup/chunk") == 0;   // (1.3) a backup's bytes
   const bool isRadioChunk = post && strcmp(route, "/zigmon/v1/radio-firmware/chunk") == 0;   // (1.3.0)
-  const bool isChunk = (post && strcmp(route, "/zigmon/v1/firmware/chunk") == 0) || isRadioChunk;
-  const size_t cap = isChunk ? GW_OTA_CHUNK
+  const bool isFwChunk = (post && strcmp(route, "/zigmon/v1/firmware/chunk") == 0) || isBackupChunk || isRadioChunk;
+  // (11.11) what ZIGMon already has: up to 64 KB of JSON, read raw (PSRAM) and parsed outside the lock
+  const bool isKnown = post && strcmp(route, "/zigmon/v1/known") == 0;
+  const bool isChunk = isFwChunk || isKnown;
+  const size_t cap = isKnown ? GW_KNOWN_BODY : isFwChunk ? GW_OTA_CHUNK
                      : (post && (strcmp(route, "/zigmon/v1/firmware/offer") == 0 || strcmp(route, "/zigmon/v1/radio-firmware/offer") == 0))
                          ? GW_MAX_BODY_BIG
                          : GW_MAX_BODY;
@@ -278,7 +345,9 @@ esp_err_t zigmon(httpd_req_t* req) {
 
   bool waitForEvents = false;
   bool firmware = false;    // (1.0.3) answered below, outside the lock
+  bool backupLater = false;  // (1.3) likewise
   bool radioFw = false;     // (1.3.0) the same for the second radio's firmware
+  bool knownPush = false;   // (11.11) parsed below, outside the lock
   JsonDocument in(jsonAlloc());
   uint32_t after = 0, wait = 0;
   {
@@ -306,16 +375,28 @@ esp_err_t zigmon(httpd_req_t* req) {
     bool jsonOk = true;
     if (post && !isChunk && body.length()) jsonOk = parseJsonObject(in, body.c_str(), body.length(), perr);
 
-    if (strncmp(route, "/zigmon/v1/firmware", 19) == 0 && (route[19] == 0 || route[19] == '/')) {
+    if (strncmp(route, "/zigmon/v1/backup/", 18) == 0) {
+      bool known = false;
+      for (const auto& k : kRoutes) known = known || (strcmp(route, k.path) == 0 && k.post == post);
+      if (!known) https::error(r, 404, "not found");
+      else if (!jsonOk) https::error(r, 400, perr.c_str());
+      else backupLater = true;
+    } else if (strncmp(route, "/zigmon/v1/firmware", 19) == 0 && (route[19] == 0 || route[19] == '/')) {
       if (!jsonOk) https::error(r, 400, perr.c_str());
       else firmware = true;
     } else if (strncmp(route, "/zigmon/v1/radio-firmware", 25) == 0 && (route[25] == 0 || route[25] == '/')) {
       if (!jsonOk) https::error(r, 400, perr.c_str());
       else radioFw = true;
+    } else if (strncmp(route, "/zigmon/v1/radio-mode", 21) == 0 && (route[21] == 0 || route[21] == '/')) {
+      if (post && !jsonOk) https::error(r, 400, perr.c_str());
+      else radioMode(route + 21, post, in.as<JsonObjectConst>(), r);   // (radio modes)
     } else if (strcmp(route, "/zigmon/v1/hello") == 0 && !post) {
       hello(r);
     } else if (strcmp(route, "/zigmon/v1/stored") == 0 && !post) {   // (1.3.0)
       stored(req, r);
+    } else if (strcmp(route, "/zigmon/v1/known") == 0) {            // (11.11)
+      if (post) knownPush = true;
+      else known::seenGet(r);
     } else if (strcmp(route, "/zigmon/v1/describe") == 0 && !post) {
       describe(r);
     } else if (strcmp(route, "/zigmon/v1/state") == 0 && !post) {
@@ -364,6 +445,13 @@ esp_err_t zigmon(httpd_req_t* req) {
     }
   }
 
+  if (backupLater) {
+    // (1.3) Outside the lock: the KDF and the NVS work take a while.
+    if (isBackupChunk) backupChunk(req, raw.p, raw.n, r);
+    else backupRoute(route + 17, post, in.as<JsonObjectConst>(), "ZIGMon", r);
+    if (raw.p) secureZero(raw.p, raw.n);
+    for (unsigned i = 0; i < body.length(); i++) body.setCharAt(i, 0);   // a key, maybe
+  }
   if (radioFw) {
     bool done = false;
 #if GW_WITH_EFR32
@@ -386,9 +474,10 @@ esp_err_t zigmon(httpd_req_t* req) {
 #endif
     }
   }
+  if (knownPush) known::push(raw.p, raw.n, r);
   if (firmware) {
     // Outside the lock: writing and verifying the flash takes a while.
-    if (isChunk) fwChunk(req, ota::By::Zigmon, raw.p, raw.n, r);
+    if (isFwChunk) fwChunk(req, ota::By::Zigmon, raw.p, raw.n, r);
     else if (!fwRoute(route + 19, post, in.as<JsonObjectConst>(), ota::By::Zigmon, "ZIGMon", r)) {
       bool known = false;
       for (const auto& k : kRoutes) known = known || strcmp(route, k.path) == 0;

@@ -96,11 +96,23 @@ Outcome installSafe(Flasher& f, const Image& next, const Image* fallback, uint32
   }
   o.wrote = true;
   if (t == Flasher::TX_DONE) {
-    if (!ours) {
+    if (!ours && next.expect == FW_UNKNOWN) {
       // another firmware (Zigbee): not ours to ping - confirmed by typing, detected afterwards
       o.ok = true;
       cat(o.msg, sizeof o.msg, tx[0] ? tx : "written");
       return o;
+    }
+    if (!ours) {
+      // (radio modes) a coordinator or an RCP: it must answer as one, else what ran before goes back
+      f.phase("checking");
+      if (f.bootForeign(next.expect, verifyMs)) {
+        o.ok = true;
+        cat(o.msg, sizeof o.msg, tx[0] ? tx : "written");
+        cat(o.msg, sizeof o.msg, "; ");
+        cat(o.msg, sizeof o.msg, firmwareLabel(next.expect));
+        cat(o.msg, sizeof o.msg, " answers");
+        return o;
+      }
     }
     f.phase("checking");
     if (f.bootOurs(verifyMs, ver)) {
@@ -132,8 +144,13 @@ Outcome installSafe(Flasher& f, const Image& next, const Image* fallback, uint32
   } else {
     char secs[12];
     snprintf(secs, sizeof secs, "%u", (unsigned)(verifyMs / 1000));
-    cat(first, sizeof first, "ZIGMon radio ");
-    cat(first, sizeof first, next.version);
+    if (ours) {
+      cat(first, sizeof first, "ZIGMon radio ");
+      cat(first, sizeof first, next.version);
+    } else {
+      cat(first, sizeof first, "it was written, but ");
+      cat(first, sizeof first, firmwareLabel(next.expect));
+    }
     cat(first, sizeof first, " did not answer within ");
     cat(first, sizeof first, secs);
     cat(first, sizeof first, " s");

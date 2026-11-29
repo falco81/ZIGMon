@@ -9,8 +9,9 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'test'))
 import mockefr32  # noqa: E402
+import webmock_efr32modes  # noqa: E402  (radio modes) the coordinator, router and RCP states
 
-MODES = ('efr32', 'efr32-zigbee', 'efr32-flashing')
+MODES = ('efr32', 'efr32-zigbee', 'efr32-flashing') + webmock_efr32modes.STATES
 MOD = {'id': 'efr32radio', 'name': 'EFR32 radio', 'version': '1.0.0', 'icon': 'radio',
        'description': 'The board\'s EFR32 as a second 2.4 GHz radio (instead of Zigbee): BLE receive and send, Mi-Light/XN297 '
                       'for Light remotes, a spectrum view'}
@@ -21,8 +22,11 @@ class Efr:
     def __init__(self, mode):
         self.mode = mode
         self.on = mode in MODES
-        self.state = {'efr32': 'ready', 'efr32-zigbee': 'foreign', 'efr32-flashing': 'flashing'}.get(mode, 'off')
-        self.firmware = 'zigmon' if self.state == 'ready' else 'ezsp' if self.on else 'unknown'
+        self.rm = webmock_efr32modes.RadioMode(mode)
+        self.state = {'efr32': 'ready', 'efr32-zigbee': 'foreign', 'efr32-flashing': 'flashing'}.get(mode, self.rm.efr_state() or 'off')
+        self.firmware = 'zigmon' if self.state == 'ready' else self.rm.firmware() if mode in webmock_efr32modes.STATES else 'ezsp' if self.on else 'unknown'
+        if mode == 'efr32-switching':
+            self.firmware = 'zigmon'
         self.settings = {'ble_rx': True, 'esp_scan': False, 'rssi_min': -100, 'dedup_ms': 0, 'filters': '', 'ble_tx': True, 'gfsk': True,
                          'spectrum': mode == 'efr32', 'sweep_ms': 1000, 'sweep_step': '1', 'tx_power': 10, 'beacon': 'bthome',
                          'beacon_ms': 1000, 'ibeacon_uuid': '', 'ibeacon_major': 0, 'ibeacon_minor': 0}
@@ -69,11 +73,20 @@ class Efr:
         return int(round(10 * math.log10(sum(vals) / len(vals))))
 
     def status(self):
+        st = self._status()
+        if self.mode in webmock_efr32modes.STATES:   # (radio modes)
+            st.update(firmware=self.firmware, firmware_label=self.rm.label(), note=self.rm.note() or st['note'], mode=self.rm.mode)
+            if self.firmware != 'zigmon':
+                st['have_info'] = False
+                st.pop('info', None)
+        return st
+
+    def _status(self):
         ready = self.state == 'ready'
         st = {'state': self.state, 'firmware': self.firmware,
               'firmware_label': {'zigmon': 'ZIGMon radio', 'ezsp': 'Zigbee NCP (EmberZNet, EZSP/ASH)'}.get(self.firmware, 'not checked yet'),
               'note': {'ready': 'ZIGMon radio 1.0.0 answers', 'foreign': 'Zigbee NCP (EmberZNet, EZSP/ASH) runs (held in reset): install ZIGMon radio to use it',
-                       'flashing': 'installing over XMODEM (Gecko bootloader 2.04.02)', 'off': 'off'}[self.state],
+                       'flashing': 'installing over XMODEM (Gecko bootloader 2.04.02)', 'off': 'off'}.get(self.state, ''),
               'bootloader': '2.04.02' if self.state != 'off' else '', 'on': self.on,
               'counters': {'adverts': 48213 if ready else 0, 'gfsk': 0, 'sweeps': self.sweeps if ready else 0, 'lost': 3 if ready else 0,
                            'requests': 912 if ready else 4, 'timeouts': 1 if ready else 3, 'resets': 1},
@@ -153,7 +166,7 @@ class Efr:
              'options': [{'value': 'off', 'label': 'Off'}, {'value': 'ibeacon', 'label': 'iBeacon'}, {'value': 'bthome', 'label': 'BTHome (temperature)'}]},
             n('beacon_ms', 'Beacon interval', '', 100, 10240, 'ms'),
             {'key': 'ibeacon_uuid', 'label': 'iBeacon UUID', 'type': 'text', 'max_len': 36, 'help': '32 hex digits (dashes allowed).'},
-            n('ibeacon_major', 'iBeacon major', '', 0, 65535, ''), n('ibeacon_minor', 'iBeacon minor', '', 0, 65535, '')]}
+            n('ibeacon_major', 'iBeacon major', '', 0, 65535, ''), n('ibeacon_minor', 'iBeacon minor', '', 0, 65535, '')] + self.rm.schema()}
 
     def entities(self):
         if not self.on:
@@ -195,6 +208,13 @@ class Efr:
             ov = {'text': 'ZIGMon radio 1.0.0 · BLE receiver' + (' · spectrum' if self.settings['spectrum'] else ''), 'level': 'ok'}
         elif self.state == 'flashing':
             ov = {'text': 'Installing: %d %%' % (100 * self.flash['sent'] // self.flash['total']), 'level': 'ok'}
+        elif self.state == 'bridge':
+            ov = {'text': '%s · TCP %d · %s' % ('Zigbee coordinator (EmberZNet NCP)' if self.rm.mode == 'zigbee_ncp' else 'Thread RCP (OpenThread)',
+                                                self.rm.port if self.rm.mode == 'zigbee_ncp' else self.rm.tport,
+                                                'client 192.0.2.10' if self.mode == 'efr32-ncp' else 'no client' if self.rm.allow else 'nobody allowed yet'),
+                  'level': 'ok' if self.rm.allow else 'warn'}
+        elif self.state == 'router':
+            ov = {'text': 'Zigbee router (EmberZNet) (assumed running)', 'level': 'ok'}
         else:
             ov = {'text': 'Zigbee NCP (EmberZNet, EZSP/ASH): install ZIGMon radio', 'level': 'warn'}
         return dict(MOD, enabled=self.on, overview=ov)
@@ -206,7 +226,7 @@ class Efr:
                 if self.flash['sent'] >= self.flash['total']:
                     self.flash.update(running=False, ok=True, result='80 KB written', at=int(time.time()))
                     self.state, self.firmware = 'ready', 'zigmon'
-            s = dict(self.settings, enabled=self.on)
+            s = dict(self.settings, enabled=self.on, **self.rm.settings())
             return 200, {'ok': True, 'module': dict(MOD, enabled=self.on),
                          'schema': dict(self.schema(), settings=[enabled_field] + self.schema()['settings']),
                          'settings': s, 'items': [], 'entities': self.entities(), 'states': self.states(), 'discover': {}}
@@ -220,11 +240,16 @@ class Efr:
             for k, v in body.items():
                 if k in self.settings:
                     self.settings[k] = v
+            self.rm.set(body)
             return 200, {'ok': True, 'enabled': self.on, 'reboot': False}
         if p == '/m/efr32radio/x/status':
             if self.flash['running']:
                 self.flash['sent'] = min(self.flash['total'], self.flash['sent'] + 1500)
             return 200, dict(self.status(), ok=True)
+        if p == '/m/efr32radio/x/mode':          # (radio modes)
+            return 200, self.rm.view(self.on)
+        if p.startswith('/m/efr32radio/x/') and p[16:] in ('mode_set', 'mode_check', 'bridge_reset') and body is not None:
+            return self.rm.post(p[16:], body, self.on)
         if p == '/m/efr32radio/x/fw':            # (1.3.0) the Radio firmware card
             return 200, dict(self.fw(), ok=True)
         if p in ('/m/efr32radio/x/fw_request', '/m/efr32radio/x/fw_request_cancel'):

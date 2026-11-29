@@ -12,6 +12,7 @@
 #include "core_ble.h"
 #include "core_bleduty.h"
 #include "core_eth.h"
+#include "core_known.h"
 #include "core_net.h"
 #include "core_log.h"
 #include "core_sys.h"
@@ -128,6 +129,7 @@ void drain() {
   for (size_t n = 0; n < DRAIN_MAX && xQueueReceive(g_q, &a, 0) == pdTRUE; n++) {
     g_adverts = g_adverts + 1;
     for (size_t i = 0; i < g_nSubs; i++) g_subs[i].l->onAdvert(a, now);
+    known::onAdvert(a, now);   // a device ZIGMon already has by another route, heard (PROTOCOL.md 11.11)
   }
 }
 

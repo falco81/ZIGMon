@@ -342,8 +342,9 @@ DEFAULTS = {
     # five. A box that answers "too many requests" is asked one at a time for
     # the next two minutes, by itself. 1 turns the whole thing off.
     'plug_commands_at_once': 4,     # how many switch commands one box may be answering at once; a poll
-                                    # always has the box to itself. Most boxes are happiest with one -
-                                    # raise it only if yours is quicker with company
+                                    # always has the box to itself. (5.62) 1 is taken as the default: it
+                                    # held every box to one at a time - a box that cannot take company is
+                                    # found by itself, or is given "commands_at_once": 1 in its own entry
     'plug_command_overtakes_poll': True,   # a press does not wait out a poll already on the wire: the poll
                                     # is a read and the press is what somebody is standing there waiting
                                     # for. Off for a box that cannot answer two things at once
@@ -1718,6 +1719,98 @@ class SmsLoginFailed(RuntimeError):
 # started it when its command has taken its place in the box's queue.
 CMD_ORDER = threading.local()
 
+# (5.62) The way of one action - a press or a rule, to the thing it switches - with a stopwatch: the
+# thread doing it carries .trace, a dict of perf_counter stamps ('heard' when the report came off
+# the broker, 'picked' when the press or rule worker took it, 'gate' when the box let the command
+# in, 'sent' when it went on the wire, 'answered' when the box said so), and ACTION_TIMES keeps the
+# slowest of the last hour for the Diagnostics page and --diag. A dict and a few stamps per action;
+# nothing at all for a reading that switches nothing.
+ACTION_TRACE = threading.local()
+
+
+class ActionTimes(object):
+    KEEP = 6
+    SPAN_S = 3600.0
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.slowest = []            # [(total ms, record)], the slowest first, none older than SPAN_S
+        self.count = 0
+        self.gc = []                 # [(ms, when, generation)], the slowest collections of the last hour
+
+    @staticmethod
+    def stamp(key, only_first=True):
+        tr = getattr(ACTION_TRACE, 'trace', None)
+        if tr is not None and (not only_first or key not in tr):
+            tr[key] = time.perf_counter()
+        return tr
+
+    def finish(self, tr, target, how=''):
+        """One action finished (or failed): kept when it is among the slowest of the hour."""
+        if not tr:
+            return
+        start = tr.get('heard') or tr.get('picked')
+        end = tr.get('answered') or tr.get('sent')
+        if start is None or end is None:
+            return
+        stages = {}
+        for k in ('picked', 'gate_asked', 'gate', 'sent', 'answered'):
+            if tr.get(k) is not None:
+                stages[k] = round((tr[k] - start) * 1000, 1)
+        total = round((end - start) * 1000, 1)
+        rec = {'at': int(time.time()), 'origin': str(tr.get('origin') or '')[:80], 'target': str(target)[:60],
+               'ms': total, 'stages': stages, 'how': how or tr.get('how') or '',
+               'from_broker': tr.get('heard') is not None}
+        now = time.time()
+        with self.lock:
+            self.count += 1
+            keep = [x for x in self.slowest if now - x[1]['at'] < self.SPAN_S]
+            if len(keep) < self.KEEP or total > keep[-1][0]:
+                keep.append((total, rec))
+                keep.sort(key=lambda x: -x[0])
+                del keep[self.KEEP:]
+            self.slowest = keep
+
+    def gc_pause(self, ms, gen):
+        now = time.time()
+        with self.lock:
+            keep = [x for x in self.gc if now - x[1] < self.SPAN_S]
+            if len(keep) < 3 or ms > keep[-1][0]:
+                keep.append((round(ms, 1), int(now), gen))
+                keep.sort(key=lambda x: -x[0])
+                del keep[3:]
+            self.gc = keep
+
+    def view(self):
+        now = time.time()
+        with self.lock:
+            return {'actions': self.count,
+                    'slowest': [dict(r) for _ms, r in self.slowest if now - r['at'] < self.SPAN_S],
+                    'gc': [{'ms': ms, 'at': at, 'gen': gen} for ms, at, gen in self.gc if now - at < self.SPAN_S]}
+
+
+ACTION_TIMES = ActionTimes()
+
+
+def traced(fn, trace, target_label):
+    """fn to run on a thread of its own as part of the action `trace` (a copy of it: each target its
+    own stopwatch), finished into ACTION_TIMES when fn returns."""
+    if trace is None:
+        return fn
+
+    def run(*a, **k):
+        mine = dict(trace)
+        ACTION_TRACE.trace = mine
+        try:
+            return fn(*a, **k)
+        finally:
+            ACTION_TRACE.trace = None
+            try:
+                ACTION_TIMES.finish(mine, target_label)
+            except Exception:                    # noqa: BLE001 - a stopwatch never stops an action
+                pass
+    return run
+
 
 class ShellyRPC(object):
     """Minimal JSON-RPC client for a Shelly Gen2+ device, standard library only.
@@ -2097,7 +2190,11 @@ class ShellyRPC(object):
         body = json.dumps(payload).encode('utf-8')
         self._wait_turn()                     # pace outside the gate, never holding the box
         urgent_now = bool(self._priority)
+        if urgent_now:
+            ActionTimes.stamp('gate_asked')
         gate = self._enter_device(urgent_now)
+        if urgent_now:
+            ActionTimes.stamp('gate')
         try:
             known = self._challenges.get(self.host)
             auth = self._digest_header(known, 'POST', '/rpc') if known else None
@@ -2130,8 +2227,12 @@ class ShellyRPC(object):
                         auth = self._digest_header(known, 'POST', '/rpc')
                     try:
                         status, reply, headers = self._post(body, auth)
+                        if urgent_now and status == 200:
+                            self._note_crowded_maybe(ok=True)
                         break
                     except PlugError as e:
+                        if urgent_now and not getattr(e, 'final', False):
+                            self._note_crowded_maybe(gate)
                         if attempt + 1 >= len(ladder) or getattr(e, 'final', False):
                             raise
                         log('%s: no answer to %s in %.1fs; asking again' % (self.label, method, wait),
@@ -2261,11 +2362,64 @@ class ShellyRPC(object):
         sockets against 5 s.
 
         A box that answers "too many requests" is taken at its word and asked
-        one thing at a time for two minutes."""
-        want = max(1, int(CONFIG.get('plug_commands_at_once') or 1))
-        if want == 1:
+        one thing at a time for two minutes - and so is (5.62) a box a command
+        failed on while others were in flight to it.
+
+        (5.62) A setting of 1 no longer holds every box in the house to one at
+        a time: a configuration written years ago with 1 in it made the four
+        sockets of a strip switch one after another, 60 ms apart on the
+        house's own diagnostics (38, 103, 163, 227 ms), and a strip answering
+        in 100-200 ms took over half a second for one press. One box that
+        really cannot take company is found by itself (above) or is given
+        "commands_at_once": 1 in its own entry."""
+        hostname = cls.split_scheme(host)[0]
+        own = cls._own_at_once.get(hostname)
+        want = own if own else cls.at_once_setting()
+        if want <= 1:
             return 1
-        return 1 if cls._crowded.get(cls.split_scheme(host)[0], 0) > time.time() else want
+        return 1 if cls._crowded.get(hostname, 0) > time.time() else want
+
+    AT_ONCE_DEFAULT = 4
+    _own_at_once = {}           # (5.62) host -> the box's own limit, from its entry ("commands_at_once")
+
+    @classmethod
+    def at_once_setting(cls):
+        """(5.62) plug_commands_at_once as it is used: 2 to 16 as set, and 1 (or nothing) the default -
+        see at_once."""
+        try:
+            want = int(float(CONFIG.get('plug_commands_at_once') or 0))
+        except (TypeError, ValueError):
+            want = 0
+        return min(16, want) if want >= 2 else cls.AT_ONCE_DEFAULT
+
+    _cmd_ok_at = {}             # (5.62) host -> when a command to it was last answered
+    _cmd_fail_at = {}           # (5.62) host -> when a command failed with others in flight to it
+
+    def _note_crowded_maybe(self, gate=None, ok=False):
+        """(5.62) A command failed while other commands were in flight to the same box, and the box
+        answered another command a moment before or after: it is there, and it cannot take them
+        together. It is asked one thing at a time for two minutes, as after a "too many requests" -
+        this box only, never the house. A box that is simply off the air fails every one of them
+        and answers none, and keeps its commands together (their timeouts overlap)."""
+        now = time.time()
+        with self._gates_guard:
+            if ok:
+                self._cmd_ok_at[self.host] = now
+                failed = now - self._cmd_fail_at.get(self.host, 0) < 3.0
+            else:
+                try:
+                    others = int(gate.get('busy') or 0) - int(gate.get('polls') or 0) - 1
+                except (TypeError, ValueError, AttributeError):
+                    others = 0
+                if others <= 0:
+                    return
+                self._cmd_fail_at[self.host] = now
+                failed = now - self._cmd_ok_at.get(self.host, 0) < 3.0
+            if not failed or self._crowded.get(self.host, 0) > now:
+                return
+            self._crowded[self.host] = now + 120
+        log('%s: a command failed while the box answered another sent with it - asked one thing at a time '
+            'for two minutes' % self.host, 'info')
 
     @classmethod
     def cooling(cls, host, within=4.0):
@@ -2492,9 +2646,15 @@ class ShellyRPC(object):
                                                       debug_cut(body.decode('utf-8', 'replace'))), 'debug')
                 log('http    headers  %s' % header_line(headers), 'debug')
             try:
+                if getattr(self, '_priority', False):
+                    tr = ActionTimes.stamp('sent')
+                    if tr is not None:
+                        tr['how'] = 'a fresh connection' if fresh else 'a kept connection'
                 conn.request('POST', '/rpc', body=body, headers=headers)
                 response = conn.getresponse()
                 data = response.read()
+                if getattr(self, '_priority', False):
+                    ActionTimes.stamp('answered', only_first=False)
                 status, head = response.status, dict(response.getheaders())
                 if CONFIG.get('debug'):
                     log('http <- %s %s in %.1f ms %s' % (self.host, status,
@@ -2507,7 +2667,7 @@ class ShellyRPC(object):
                     with self._conn_guard:
                         pool = self._conns.setdefault(self.host, [])
                         pool.append((conn, time.time()))
-                        extra = pool[:-max(1, int(CONFIG.get('plug_commands_at_once') or 1))]
+                        extra = pool[:-max(1, self.at_once(self.host))]
                         del pool[:len(extra)]
                     for one, _used in extra:
                         try:
@@ -10166,6 +10326,10 @@ ESP_TYPES = ('lock', 'switch', 'sensor', 'binary_sensor', 'button', 'cover', 'nu
              # saturation and colour (#rrggbb), night/white - as its features say; its state may be assumed
              'light')
 ESP_ID_RE = re.compile(r'^[0-9a-f]{12}$')
+# (5.62) A gateway that took over another's place ("Replace gateway", esp32/PROTOCOL.md 17.4): its
+# devices keep the ids of the one it replaced (esp:<old>:<entity>), so their history, rules, scenes
+# and deck keys go on. new gateway id -> the id its devices are known by; refreshed from the rows.
+ESP_DEV_ALIAS = {}
 ESP_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 # (5.61) what a light's features may say (PROTOCOL.md 11.9)
 ESP_LIGHT_FEATURES = ('onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'color', 'saturation',
@@ -10207,6 +10371,84 @@ class EspError(Exception):
         self.data = data if isinstance(data, dict) else {}
 
 
+# (esp32 PROTOCOL.md 14.8) the EFR32's radio modes
+ESP_RMODE_IDS = ('zigmon', 'zigbee_ncp', 'zigbee_router', 'thread_rcp')
+ESP_RMODE_LABELS = {'zigmon': 'ZIGMon radio', 'zigbee_ncp': 'Zigbee coordinator (EmberZNet NCP)', 'zigbee_router': 'Zigbee router (EmberZNet)',
+                    'thread_rcp': 'Thread RCP (OpenThread)'}
+ESP_RMODE_PORTS = {'zigbee_ncp': 6638, 'thread_rcp': 6639}
+ESP_RMODE_LEAVE = {'zigbee_ncp': 'this stops the Zigbee network the coordinator runs (Zigbee2MQTT / ZHA lose their adapter; back it up first)',
+                   'zigbee_router': 'this takes the router out of its Zigbee network',
+                   'thread_rcp': 'this stops the Thread network the border router runs through it'}
+ESP_IPV4_RE = re.compile(r'^(?:[1-9]?[0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:\.(?:[1-9]?[0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])){3}$')
+ESP_ALLOW_RE = re.compile(r'^[0-9./, ]{0,127}$')
+
+
+def esp_local_ip_towards(host):
+    """The local IPv4 address the route to host leaves from (a UDP socket connected, nothing sent), or None."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect((host, 9))
+            ip = s.getsockname()[0]
+        finally:
+            s.close()
+        return ip if ESP_IPV4_RE.match(ip or '') and not ip.startswith('127.') else None
+    except (OSError, ValueError, UnicodeError):
+        return None
+
+
+def esp_rmode_clean(f):
+    """GET /radio-mode (or a mode_set answer) as ZIGMon keeps it: known keys only, every value checked."""
+    f = f if isinstance(f, dict) else {}
+    num = lambda v, hi: int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= hi else 0
+    ip = lambda v: v if isinstance(v, str) and ESP_IPV4_RE.match(v) else None
+    mode = f.get('mode') if f.get('mode') in ESP_RMODE_IDS else 'zigmon'
+    modes = []
+    for m in f.get('modes') or []:
+        if not isinstance(m, dict) or m.get('id') not in ESP_RMODE_IDS:
+            continue
+        modes.append({'id': m['id'], 'label': ESP_RMODE_LABELS[m['id']], 'third_party': m.get('third_party') is True,
+                      'bridge': m.get('bridge') is True, 'port': num(m.get('port'), 65535) or None,
+                      'baud': num(m.get('baud'), 4000000) or None, 'flow': 'software' if m.get('flow') == 'software' else None,
+                      'image': m.get('image') if m.get('image') in ('builtin', 'pinned', 'upload') else 'upload',
+                      'warning': esp_words(m.get('warning'), 300)})
+    if not modes:
+        modes = [{'id': k, 'label': ESP_RMODE_LABELS[k], 'third_party': k != 'zigmon', 'bridge': k in ESP_RMODE_PORTS,
+                  'port': ESP_RMODE_PORTS.get(k), 'baud': None, 'flow': None, 'image': 'builtin' if k == 'zigmon' else 'upload',
+                  'warning': ''} for k in ESP_RMODE_IDS]
+    b = f.get('bridge') if isinstance(f.get('bridge'), dict) else {}
+    cl = b.get('client') if isinstance(b.get('client'), dict) else None
+    lr = b.get('last_refused') if isinstance(b.get('last_refused'), dict) else None
+    stats = b.get('stats') if isinstance(b.get('stats'), dict) else {}
+    allow = b.get('allow') if isinstance(b.get('allow'), str) and ESP_ALLOW_RE.match(b.get('allow')) else ''
+    sw = f.get('switch') if isinstance(f.get('switch'), dict) else None
+    last = f.get('last') if isinstance(f.get('last'), dict) else None
+    gh = f.get('github') if isinstance(f.get('github'), dict) else {}
+    pins = []
+    for im in gh.get('images') or []:
+        if isinstance(im, dict) and im.get('mode') in ESP_RMODE_IDS:
+            pins.append({k: esp_words(im.get(k), 120) for k in ('mode', 'product', 'version', 'file', 'source', 'license')})
+    return {'mode': mode, 'label': ESP_RMODE_LABELS[mode], 'module_on': f.get('module_on') is True,
+            'mode_state': f.get('mode_state') if f.get('mode_state') in ('running', 'assumed', 'needs_image', 'bootloader', 'no_answer',
+                                                                          'starting', 'off') else 'off',
+            'state': esp_words(f.get('state'), 16), 'firmware_label': esp_words(f.get('firmware_label'), 80),
+            'detail': esp_words(f.get('detail'), 64), 'zigmon_features': f.get('zigmon_features') is not False,
+            'radio_resets': num(f.get('radio_resets'), 2 ** 31),
+            'switch': {'to': sw.get('to') if sw.get('to') in ESP_RMODE_IDS else None, 'from': sw.get('from') if sw.get('from') in ESP_RMODE_IDS else None,
+                       'phase': esp_words(sw.get('phase'), 12), 'progress': num(sw.get('progress'), 100)} if sw else None,
+            'last': {'ok': last.get('ok') is True, 'msg': esp_words(last.get('msg'), 200), 'at': num(last.get('at'), 2 ** 40),
+                     'restored': last.get('restored') is True} if last and last.get('at') else None,
+            'pins': pins, 'pin_error': esp_words(gh.get('error'), 160) if gh.get('error') else '',
+            'modes': modes,
+            'bridge': {'running': b.get('running') is True, 'listening': b.get('listening') is True, 'port': num(b.get('port'), 65535),
+                       'allow': allow, 'allow_count': num(b.get('allow_count'), 8), 'eth_only': b.get('eth_only') is True,
+                       'client': {'ip': ip(cl.get('ip')), 'since': num(cl.get('since'), 2 ** 40)} if cl and ip(cl.get('ip')) else None,
+                       'stats': {k: num(stats.get(k), 2 ** 40) for k in ('to_client', 'to_radio', 'overflow', 'accepted', 'handovers',
+                                                                          'refused', 'disconnects', 'xoffs')},
+                       'last_refused': {'ip': ip(lr.get('ip')), 'why': esp_words(lr.get('why'), 80)} if lr and ip(lr.get('ip')) else None},
+            'at': int(time.time())}
+
+
 def esp_words(text, most=120):
     """What a gateway says, as it may be shown: one line, no control characters, cut short."""
     text = re.sub(r'[\x00-\x1f\x7f]+', ' ', str(text if text is not None else ''))
@@ -10215,6 +10457,36 @@ def esp_words(text, most=120):
 
 def esp_hash(body):
     return hashlib.sha256(body or b'').hexdigest()
+
+
+# (esp32 PROTOCOL.md 11.11) the Bluetooth address of what ZIGMon already has by another route
+def esp_mac12(text):
+    """'C02CED2126A8' from a MAC-48 spelt any usual way ('c0:2c:ed:21:26:a8', 'C0-2C-...'), else None."""
+    h = re.sub(r'[:\-.\s]', '', str(text or '')).upper()
+    return h if re.match(r'^[0-9A-F]{12}$', h) else None
+
+
+def esp_eui_to_mac(ieee):
+    """A Zigbee IEEE address (EUI-64) made from a MAC-48 has FF:FE in its middle (0xC02CEDFFFE2126A8 is
+    C0:2C:ED:21:26:A8): that MAC-48 as 12 hex digits - the address a Shelly BLU ZB device advertises from over
+    Bluetooth. None for any other EUI-64."""
+    h = re.sub(r'[:\-.\s]', '', str(ieee or '')).upper()
+    if h.startswith('0X'):
+        h = h[2:]
+    if not re.match(r'^[0-9A-F]{16}$', h) or h[6:10] != 'FFFE':
+        return None
+    return h[:6] + h[10:]
+
+
+def esp_mac_to_eui(mac):
+    """The other way: '0xc02cedfffe2126a8' from a MAC-48, else None."""
+    m = esp_mac12(mac)
+    return None if m is None else '0x' + (m[:6] + 'FFFE' + m[6:]).lower()
+
+
+def esp_mac_colons(mac):
+    m = esp_mac12(mac)
+    return ':'.join(m[i:i + 2] for i in range(0, 12, 2)) if m else ''
 
 
 def esp_sign(key, method, path, ts, nonce, body):
@@ -10568,6 +10840,13 @@ def esp_clean_entity(module, raw):
     unit = esp_words(raw.get('unit') or '', 8)
     if unit:
         out['unit'] = unit
+    # (5.62, PROTOCOL.md 16.4) the attr the value is (a meter's total, an I2C sensor's main quantity)
+    va = str(raw.get('value_attr') or '')
+    if ESP_ATTR_RE.match(va) and any(a['key'] == va for a in attrs):
+        out['value_attr'] = va
+    dc = str(raw.get('device_class') or '')
+    if re.match(r'^[a-z_]{1,20}$', dc):
+        out['device_class'] = dc
     for lim in ('min', 'max', 'step'):
         v = raw.get(lim)
         if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
@@ -10586,6 +10865,9 @@ def esp_clean_entity(module, raw):
         out['device_class'] = raw['device_class']
     if kind == 'binary_sensor' and isinstance(raw.get('tag'), str) and ESP_TAG_RE.match(raw['tag']):
         out['tag'] = raw['tag'].lower()
+    # (PROTOCOL.md 11.11) a BLE sensor's address, so the other gateways can be told it is added here
+    if kind == 'sensor' and esp_mac12(raw.get('mac')):
+        out['mac'] = esp_mac_colons(raw['mac'])
     if isinstance(raw.get('parent'), str) and ESP_ENTITY_RE.match(raw['parent']):
         out['parent'] = raw['parent']
     if kind == 'light':
@@ -11004,7 +11286,7 @@ def _esp_cfg_limits(one, f):
 def esp_clean_item_fields(raw):
     """(5.60) The fields of one item of an objects field: no secret, no nesting."""
     out = []
-    for f in (raw or [])[:16] if isinstance(raw, list) else []:
+    for f in (raw or [])[:32] if isinstance(raw, list) else []:     # (5.62) 32: a GPIO pin has 25
         if not isinstance(f, dict):
             continue
         key = str(f.get('key') or '')
@@ -11026,6 +11308,14 @@ def esp_clean_item_fields(raw):
             one['options'] = _esp_cfg_options(f)
         if 'default' in f:
             one['default'] = _esp_cfg_scalar(kind, f.get('default'))
+        # (5.62, PROTOCOL.md 16.2) the item kinds a field applies to: the editor shows it only for those
+        w = f.get('when') if isinstance(f.get('when'), dict) else {}
+        for wk, wv in list(w.items())[:2]:
+            if ESP_CFG_KEY_RE.match(str(wk)) and isinstance(wv, list):
+                vals = [esp_words(x, 30) for x in wv[:16] if isinstance(x, str) and x]
+                if vals:
+                    one['when'] = {str(wk): vals}
+                    break
         _esp_cfg_limits(one, f)
         out.append(one)
     return out
@@ -11211,8 +11501,13 @@ class EspGateways(object):
             rows = json.loads(self.store.get_meta('esp_gateways') or '[]')
         except ValueError:
             rows = []
-        return [dict(r) for r in rows if isinstance(r, dict) and ESP_ID_RE.match(str(r.get('id') or ''))] \
+        out = [dict(r) for r in rows if isinstance(r, dict) and ESP_ID_RE.match(str(r.get('id') or ''))] \
             if isinstance(rows, list) else []
+        alias = {r['id']: r['devices_of'] for r in out if ESP_ID_RE.match(str(r.get('devices_of') or ''))}
+        if alias != ESP_DEV_ALIAS:
+            ESP_DEV_ALIAS.clear()
+            ESP_DEV_ALIAS.update(alias)
+        return out
 
     def esp_row(self, gwid):
         return next((r for r in self.esp_rows() if r['id'] == gwid), None)
@@ -11250,13 +11545,18 @@ class EspGateways(object):
 
     @staticmethod
     def esp_device_id(gwid, eid=None):
+        gwid = ESP_DEV_ALIAS.get(gwid, gwid)       # (5.62) a replacement keeps the ids of the one it replaced
         return 'esp:%s' % gwid if eid is None else 'esp:%s:%s' % (gwid, eid)
 
     @staticmethod
     def esp_split(spec):
-        """(gateway id, entity id) of esp:<gw>:<entity>, or None."""
+        """(gateway id, entity id) of esp:<gw>:<entity>, or None. (5.62) The ids of a replaced gateway
+        are its replacement's."""
         m = re.match(r'^esp:([0-9a-f]{12}):([A-Za-z0-9_.-]{1,64})$', str(spec or ''))
-        return (m.group(1), m.group(2)) if m else None
+        if not m:
+            return None
+        gw = next((new for new, old in ESP_DEV_ALIAS.items() if old == m.group(1)), m.group(1))
+        return (gw, m.group(2))
 
     def _esp_learn_words(self, rows=None):
         for r in rows if rows is not None else self.esp_rows():
@@ -11320,8 +11620,13 @@ class EspGateways(object):
                         'since': rt.get('since') or None, 'last_ok': rt.get('last_ok') or None, 'boot': r.get('boot') or '',
                         # (5.59.6) its firmware: what it runs, what the repository has newer, an update going on
                         'fw': self._esp_fw_gw(r, rt, hello),
+                        # (PROTOCOL.md 11.11) the list of what ZIGMon has: sent, kept, when; false: its firmware has none
+                        'known': {'api': rt.get('known_api'), 'sent': rt.get('known_sent'), 'kept': rt.get('known_kept'),
+                                  'at': rt.get('known_at')},
                         # (5.62) its second radio's firmware (None without one)
                         'radio_fw': self._esp_rfw_gw(r, rt),
+                        # (esp32 PROTOCOL.md 14.8) its radio mode and the TCP bridge (None without them)
+                        'radio_mode': self._esp_rmode_gw(r, rt),
                         # (5.59.4) what it no longer describes: kept, offline, until removed here
                         'gone': [{'id': eid, 'name': g.get('name') or eid, 'type': g.get('type') or 'unknown',
                                   'module': g.get('module'), 'at': g.get('at'), 'device': self.esp_device_id(r['id'], eid),
@@ -11329,6 +11634,8 @@ class EspGateways(object):
                                  for eid, g in sorted((r.get('gone') or {}).items())]})
         return {'ok': True, 'gateways': out, 'most': self.ESP_MOST, 'types': list(ESP_TYPES),
                 'firmware': self.esp_fw_view(), 'tags': self.esp_tag_list(),
+                # (PROTOCOL.md 11.11) devices of ours a gateway hears over Bluetooth, and the notice's switch
+                'ble_known': {'notice': self.esp_ble_notice_on(), 'twins': self.esp_ble_twins()},
                 'templates': [{'id': t['id'], 'name': t['name'], 'at': t.get('at'), 'by': t.get('by'), 'from': t.get('from'),
                                'sections': sorted(t.get('sections') or {}), 'titles': t.get('titles') or {}}
                               for t in self.esp_templates()]}
@@ -11616,6 +11923,9 @@ class EspGateways(object):
             out['radio_fw'] = True
             if isinstance(h.get('radio_target'), str) and ESP_RADIO_TARGET_RE.match(h['radio_target']):
                 out['radio_target'] = h['radio_target']
+        # (esp32 PROTOCOL.md 14.8) the EFR32's radio modes and their TCP bridge: /radio-mode
+        if h.get('radio_modes') is True:
+            out['radio_modes'] = True
         for k in ('rssi', 'uptime'):
             v = h.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
@@ -11629,6 +11939,17 @@ class EspGateways(object):
         out['announce'] = h.get('announce') is True
         # (firmware 1.0.1, PROTOCOL.md 9.1) it can blink its LED: POST /identify
         out['identify'] = h.get('identify') is True
+        # (5.62, firmware 1.3, PROTOCOL.md 17) its configuration backup (format 1), its fallback Wi-Fi networks
+        # and recovery (restarts, safe mode) sections, and safe mode
+        if isinstance(h.get('backup'), int) and not isinstance(h.get('backup'), bool) and 1 <= h['backup'] <= 9:
+            out['backup'] = h['backup']
+        for k in ('wifinets', 'recovery', 'safe_mode'):
+            if h.get(k) is True:
+                out[k] = True
+        # (PROTOCOL.md 11.11) POST /known: how many devices of ZIGMon's it keeps
+        km = h.get('known_max')
+        if isinstance(km, int) and not isinstance(km, bool) and 0 < km <= 4096:
+            out['known_max'] = km
         # (5.62, PROTOCOL.md 5.2) store-and-forward: events it kept while ZIGMon was away
         if h.get('store_forward') is True:
             out['store_forward'] = True
@@ -12050,8 +12371,11 @@ class EspGateways(object):
                 continue
             exposes = {'state': {'label': {'lock': 'Lock', 'switch': 'State', 'cover': 'Position',
                                            'binary_sensor': 'State', 'select': 'Choice', 'text': 'Text',
-                                           'button': 'Last press', 'number': 'Value'}.get(e['type'], 'State'),
+                                           'button': 'Last press', 'number': 'Value',
+                                           'sensor': 'Value'}.get(e['type'], 'State'),        # (5.62) a sensor's: Value
                                  'unit': e.get('unit') or ''}}
+            if e['type'] == 'sensor' and e.get('value_attr'):
+                exposes.pop('state')                    # (5.62) recorded as its attr
             if e.get('options'):
                 exposes['state']['values'] = list(e['options'])
             for a in e.get('attrs') or []:
@@ -12114,7 +12438,7 @@ class EspGateways(object):
             if e.get('type') in ('button', 'binary_sensor', 'switch') and e.get('name') and e['name'] not in known:
                 known.append(e['name'])
         name = '%s %s' % (row.get('name') or row['id'], {'ir': 'IR receiver', 'rf433': '433 MHz receiver',
-                                                          'lightremote': 'light remotes'}.get(
+                                                          'lightremote': 'light remotes', 'gpio': 'GPIO buttons'}.get(
             mid, '%s receiver' % (mod.get('name') or mid)))
         self.store.upsert_device({'id': self._esp_receiver_id(row['id'], mid), 'name': esp_words(name, 60),
                                   'source': 'esp', 'kind': 'Receiver', 'vendor': row.get('name') or 'ESP32 gateway',
@@ -12658,6 +12982,9 @@ class EspGateways(object):
                 payload['power'] = st['value'] == 'on'
             if not isinstance(payload.get('heard'), (int, float)):
                 payload.pop('heard', None)
+        elif ent['type'] == 'sensor' and ent.get('value_attr') and ent['value_attr'] in st['attrs']:
+            # (5.62, PROTOCOL.md 16.4) the value is one of its attrs: recorded once, as that attr
+            payload.pop('state', None)
         elif ent['type'] == 'sensor' and ent.get('attrs') and isinstance(st['value'], (int, float)) \
                 and st['value'] == st['attrs'].get('temperature') and 'temperature' in st['attrs']:
             # (5.60) a BLE thermometer's value is its temperature (11.3): recorded once, as the
@@ -12977,6 +13304,10 @@ class EspGateways(object):
                     # after each hello - not while it is being updated
                     if not rt.get('fw_busy'):
                         self._esp_fw_after_hello(row)
+                        self._esp_known_seen_safe(row, rt)       # (PROTOCOL.md 11.11) what it heard of ours
+                # (PROTOCOL.md 11.11) what ZIGMon already has: after hello, and whenever it changes (at most every 30 s)
+                if not rt.get('fw_busy'):
+                    self._esp_known_push_safe(row, rt)
                 if not self._esp_current(gwid, gen):
                     return
                 _s, ev = self._esp_call(row, 'GET', '/events?after=%d&wait=%d' % (after, self.ESP_WAIT_S),
@@ -12995,6 +13326,8 @@ class EspGateways(object):
                         log('ESP32 gateway %s restarted (boot %s): describing it again' % (row.get('name'), boot))
                         if rt.get('fw_api') is False:
                             rt['fw_api'] = None              # another firmware, perhaps: asked again
+                        # (PROTOCOL.md 11.11) its list of ours went with the restart: sent again after hello
+                        rt['known_api'], rt['known_try'], rt['known_sig'] = None, 0, None
                         if not (rt.get('fw_busy') or time.time() < (rt.get('quiet_until') or 0)):
                             self.store.add_event('device', 'ESP32 gateway %s restarted - its modules read again'
                                                  % row.get('name'), 'info', self.esp_device_id(gwid))
@@ -13014,8 +13347,11 @@ class EspGateways(object):
                         # (5.59.6) Install pressed on its own page
                         self._esp_fw_request_event(row, one)
                     elif isinstance(one, dict) and one.get('what') == 'wifi_alert':
-                        # (5.62, PROTOCOL.md 16.4) its Wi-Fi sniffer saw an attack: a security event of the house
+                        # (5.62, PROTOCOL.md 18.4) its Wi-Fi sniffer saw an attack: a security event of the house
                         self._esp_wifi_alert(row, one)
+                    elif isinstance(one, dict) and one.get('what') == 'localrule_fired':
+                        # (5.62, PROTOCOL.md 16.5) a rule that ran on the gateway itself: said in the events
+                        self._esp_localrule_event(row, one)
                     elif isinstance(one, dict) and one.get('what') == 'radio_fw_request':
                         # (5.62) ... for its radio's firmware
                         self._esp_rfw_request_event(row, one)
@@ -13062,12 +13398,208 @@ class EspGateways(object):
                 log('ESP32 gateway %s: %s%s' % (gwid, type(e).__name__, fault_where(e)), 'warn')
                 rt['wake'].wait(self.ESP_BACKOFF_S[1])
 
+    def _esp_localrule_event(self, row, one):
+        name = esp_words(one.get('name') or one.get('rule') or '', 60)
+        msg = esp_words(one.get('msg') or '', 120)
+        if not name:
+            return
+        self.store.add_event('device', 'ESP32 gateway %s ran its local rule %s: %s' % (
+            row.get('name') or row['id'], name, msg or ('done' if one.get('ok') else 'failed')),
+            'info' if one.get('ok') is not False else 'warn', self.esp_device_id(row['id']))
+    # -- (esp32 PROTOCOL.md 11.11) what ZIGMon already has by another route ------------------------------
+    # Each gateway is told which of its Bluetooth neighbours ZIGMon has already: Zigbee devices whose IEEE
+    # address is made from a MAC-48 (a Shelly BLU ZB sensor with its Bluetooth still on), Shelly Wi-Fi devices
+    # (Gen2+: their Bluetooth is the Wi-Fi MAC + 2), BLE devices added on another gateway, the other gateways.
+    # Its Find sensors / Find nearby lists then say so; it reports when it hears one, and the device here says
+    # "also heard over Bluetooth". Nothing secret goes: addresses, names, models.
+    ESP_KNOWN_EVERY_S = 30          # pushed at most this often (and only when it changed)
+    ESP_KNOWN_MOST = 512            # the most a gateway keeps (hello's known_max may say fewer)
+    ESP_KNOWN_KEEP_S = 7 * 86400    # what a gateway heard is shown this long
+    ESP_KNOWN_NOTICE_FRESH_S = 3600  # the notice counts what was heard this recently
+    ESP_KNOWN_NOTICE_EVERY_S = 86400
+
+    def esp_known_entries(self, gwid=None):
+        """[(entry, device id)] for gateway gwid (its own entry and entities left out), in the order a gateway
+        keeps them when there are more than it holds: the gateways, Zigbee, Shelly Wi-Fi, BLE devices of the
+        other gateways. One entry per address."""
+        gws, zb, sh, ble = [], [], [], []
+
+        def one(mac, name, via, dev, model='', gw=''):
+            e = {'mac': mac, 'name': esp_words(name, 32) or mac, 'via': via, 'match': 'exact'}
+            if model:
+                e['model'] = esp_words(model, 24)
+            if gw:
+                e['gw'] = esp_words(gw, 32)
+            return e, dev
+        for r in self.esp_rows():
+            if r['id'] == gwid:
+                continue
+            gws.append(one(r['id'].upper(), r.get('name') or r['id'], 'gateway', self.esp_device_id(r['id'])))
+            for e in self.esp_used(r):
+                mac = esp_mac12(e.get('mac')) if e.get('type') == 'sensor' else \
+                    esp_mac12(e['tag'][4:]) if str(e.get('tag') or '').startswith('mac:') else None
+                if mac:
+                    ble.append(one(mac, self._esp_name_of(r, e), 'ble', self.esp_device_id(r['id'], e['id']),
+                                   gw=r.get('name') or r['id']))
+        for d in self.store.devices():
+            if d.get('source') != 'zigbee' or d.get('kind') == 'Coordinator':
+                continue
+            mac = esp_eui_to_mac(d.get('id'))
+            if mac:
+                zb.append(one(mac, d.get('alias') or d.get('name'), 'zigbee', d['id'], model=d.get('model') or ''))
+        shelly = list((self.__dict__.get('plugs') or {}).values()) + list((self.__dict__.get('sensors') or {}).values())
+        for p in shelly:
+            info = getattr(p, 'info', None) or {}
+            cfg = getattr(p, 'cfg', None) or {}
+            gen = info.get('gen')
+            if isinstance(gen, int) and not isinstance(gen, bool) and gen < 2:
+                continue                                # Gen1 (ESP8266): no Bluetooth
+            mac = esp_mac12(info.get('mac') or cfg.get('mac'))
+            if mac:
+                dev = self.store.device(p.device_id) or {}
+                sh.append(one(mac, dev.get('alias') or p.name, 'shelly', p.device_id,
+                              model=info.get('model') or cfg.get('model') or ''))
+        out, have = [], set()
+        for e, dev in gws + zb + sh + ble:
+            if e['mac'] not in have:
+                have.add(e['mac'])
+                out.append((e, dev))
+        return out
+
+    def _esp_known_push(self, row, rt, now=None):
+        """POST /known when the list changed (or the gateway restarted), at most every ESP_KNOWN_EVERY_S. A firmware
+        without it (404/405) is not asked again until it restarts. True when it was sent."""
+        now = time.time() if now is None else now
+        if rt.get('known_api') is False or now - (rt.get('known_try') or 0) < self.ESP_KNOWN_EVERY_S:
+            return False
+        rt['known_try'] = now
+        hello = rt.get('hello') or {}
+        most = min(self.ESP_KNOWN_MOST, hello.get('known_max') or self.ESP_KNOWN_MOST)
+        pairs = self.esp_known_entries(row['id'])[:most]
+        devices = [e for e, _dev in pairs]
+        sig = esp_hash(json.dumps(devices, sort_keys=True).encode('utf-8')) + ':' + str(row.get('boot') or '')
+        if sig == rt.get('known_sig'):
+            return False
+        try:
+            _s, ans = self._esp_call(row, 'POST', '/known', {'devices': devices})
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['known_api'] = False             # an older firmware: asked again after its next restart
+                log('ESP32 gateway %s: no list of what ZIGMon has (firmware without /known)' % row.get('name'), 'debug')
+            else:
+                log('ESP32 gateway %s: the list of what ZIGMon has: %s' % (row.get('name'), e.words), 'debug')
+            return False
+        kept = ans.get('kept') if isinstance(ans, dict) else None
+        rt.update(known_api=True, known_sig=sig, known_at=int(now), known_sent=len(devices),
+                  known_kept=kept if isinstance(kept, int) and not isinstance(kept, bool) else None,
+                  known_map={e['mac']: dev for e, dev in pairs})
+        return True
+
+    def _esp_known_push_safe(self, row, rt):
+        try:
+            return self._esp_known_push(row, rt)
+        except Exception as e:                           # noqa: BLE001 - the long poll goes on
+            log('ESP32 gateway %s: the list of what ZIGMon has: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+            return False
+
+    def _esp_known_seen(self, row, rt, now=None):
+        """GET /known: which of ours it heard over Bluetooth (the address, the signal, how long ago) - into
+        self._esp_heard {device id: {gateway id: {...}}}. The number of records taken."""
+        if not rt.get('known_api'):
+            return 0
+        _s, ans = self._esp_call(row, 'GET', '/known')
+        now = time.time() if now is None else now
+        mp = rt.get('known_map') or {}
+        took = 0
+        seen = ans.get('seen') if isinstance(ans, dict) else None
+        self._esp_init()
+        with self._esp_lock:
+            heard = self.__dict__.setdefault('_esp_heard', {})
+            for one in (seen if isinstance(seen, list) else [])[:self.ESP_KNOWN_MOST]:
+                if not isinstance(one, dict):
+                    continue
+                dev = mp.get(esp_mac12(one.get('mac')))
+                ago, rssi = one.get('ago'), one.get('rssi')
+                if not dev or not isinstance(ago, int) or isinstance(ago, bool) or ago < 0 or \
+                        not isinstance(rssi, int) or isinstance(rssi, bool) or not -127 <= rssi <= 20:
+                    continue
+                heard.setdefault(dev, {})[row['id']] = {
+                    'gateway': row.get('name') or row['id'], 'gw': row['id'], 'rssi': rssi, 'at': int(now - ago),
+                    'ble': esp_mac_colons(one.get('ble')), 'likely': one.get('match') == 'likely'}
+                took += 1
+            if took:
+                self._esp_heard_rev = self.__dict__.get('_esp_heard_rev', 0) + 1
+        if took:
+            self._esp_known_notice(now)
+            self.bump()
+        return took
+
+    def _esp_known_seen_safe(self, row, rt):
+        try:
+            return self._esp_known_seen(row, rt)
+        except Exception as e:                           # noqa: BLE001
+            log('ESP32 gateway %s: what it heard of ours: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+            return 0
+
+    def esp_ble_heard_of(self, dev_id, now=None):
+        """The gateways that heard device dev_id over Bluetooth (strongest first), or None."""
+        got = (self.__dict__.get('_esp_heard') or {}).get(dev_id)
+        if not got:
+            return None
+        now = time.time() if now is None else now
+        names = {r['id']: r.get('name') or r['id'] for r in self.esp_rows()}
+        out = [dict(v, gateway=names.get(gw, v['gateway'])) for gw, v in list(got.items())
+               if gw in names and now - v['at'] < self.ESP_KNOWN_KEEP_S]
+        return sorted(out, key=lambda v: -v['rssi']) or None
+
+    def esp_ble_notice_on(self):
+        return self.store.get_meta('esp_ble_notice') == '1'
+
+    def esp_ble_notice_set(self, on, by):
+        self.store.set_meta('esp_ble_notice', '1' if on is True else '0')
+        self.__dict__['_esp_notice_last'] = None
+        self.store.add_event('device', 'The notice "Bluetooth still on" on Zigbee devices: %s (%s)'
+                             % ('on' if on is True else 'off', by or 'the dashboard'), 'info')
+        self.bump()
+        return {'ok': True, 'message': 'Bluetooth notice %s' % ('on' if on is True else 'off')}
+
+    def esp_ble_twins(self, now=None):
+        """The Zigbee and Shelly devices a gateway heard over Bluetooth lately, for Settings and the notice."""
+        now = time.time() if now is None else now
+        out = []
+        for dev_id in sorted(self.__dict__.get('_esp_heard') or {}):
+            heard = self.esp_ble_heard_of(dev_id, now)
+            dev = self.store.device(dev_id) if heard else None
+            if not dev or dev.get('source') not in ('zigbee', 'plug', 'shelly'):
+                continue
+            out.append({'id': dev_id, 'name': dev.get('alias') or dev.get('name') or dev_id, 'source': dev.get('source'),
+                        'model': dev.get('model') or '', 'heard': heard})
+        return out
+
+    def _esp_known_notice(self, now):
+        """(off by default) A low-priority event when Zigbee devices still have their Bluetooth on: when their number
+        changes, else at most once a day."""
+        if not self.esp_ble_notice_on():
+            return False
+        names = [t['name'] for t in self.esp_ble_twins(now) if t['source'] == 'zigbee'
+                 and any(now - h['at'] < self.ESP_KNOWN_NOTICE_FRESH_S for h in t['heard'])]
+        last = self.__dict__.get('_esp_notice_last')
+        if not names or (last and last[0] == len(names) and now - last[1] < self.ESP_KNOWN_NOTICE_EVERY_S):
+            return False
+        self.__dict__['_esp_notice_last'] = (len(names), now)
+        self.store.add_event('device', 'Bluetooth still on on %d Zigbee device%s: %s - switching it off on the device '
+                             '(Shelly app / device settings) saves its battery'
+                             % (len(names), '' if len(names) == 1 else 's', ', '.join(names[:8]) + (', ...' if len(names) > 8 else '')),
+                             'info')
+        return True
+
     def _esp_fw_after_hello(self, row):
         try:
             self._esp_fw_read(row)
             self._esp_fw_offer(row)
             self._esp_rfw_read(row)                      # (5.62) the second radio's firmware
             self._esp_rfw_offer(row)
+            self._esp_rmode_read(row)                    # (esp32 PROTOCOL.md 14.8) its radio mode, its bridge
         except Exception as e:                           # noqa: BLE001 - the long poll goes on
             log('ESP32 gateway %s: its firmware state: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
 
@@ -13088,7 +13620,7 @@ class EspGateways(object):
     ESP_WIFI_ALERTS_PER_HOUR = 30                # per gateway, on top of the gateway's own limit
 
     def _esp_wifi_alert(self, row, one):
-        """(5.62, esp32/PROTOCOL.md 16.4) A Wi-Fi security alert of the gateway's sniffer (a deauthentication flood,
+        """(5.62, esp32/PROTOCOL.md 18.4) A Wi-Fi security alert of the gateway's sniffer (a deauthentication flood,
         an evil twin of the home network, ...): one security event, rate-limited per kind and address. Only what the
         alert itself names is kept (the access point or transmitter, a single target); never station lists."""
         try:
@@ -13152,6 +13684,8 @@ class EspGateways(object):
             return self.esp_fw_delete(str(body.get('fw') or ''), by)
         if act == 'tag_rooms':
             return self.esp_tag_rooms_set(body.get('tag'), body.get('on'), body.get('name'), by)   # (5.62)
+        if act == 'ble_notice':
+            return self.esp_ble_notice_set(body.get('on'), by)                                     # (PROTOCOL.md 11.11)
         if act == 'fw_notes':
             return self.esp_fw_notes(str(body.get('fw') or ''), body.get('notes'), by)
         if act == 'fw_settings':
@@ -13266,6 +13800,15 @@ class EspGateways(object):
             return self.esp_template_save(gwid, body.get('name'), by)
         if act in ('reboot', 'ntp_sync', 'factory_reset'):
             return self.esp_system(gwid, act, by, confirm_name=body.get('confirm_name'))
+        # (esp32 PROTOCOL.md 14.8) the EFR32's radio mode: switched (typed confirm), the radio reset, a client allowed
+        if act == 'radio_mode':
+            return self.esp_radio_mode(gwid, body.get('mode'), body.get('source'), body.get('confirm'), by)
+        if act == 'radio_mode_read':
+            return {'ok': True, 'radio_mode': self._esp_rmode_gw(row, self._esp_rt_of(gwid), read=True)}
+        if act == 'radio_reset':
+            return self.esp_radio_reset(gwid, by)
+        if act == 'radio_allow':
+            return self.esp_radio_allow(gwid, body.get('ip'), by)
         if act == 'password':
             return self.esp_password(gwid, body.get('password'), body.get('generate') is True, by)
         if act == 'log':
@@ -13273,7 +13816,8 @@ class EspGateways(object):
         raise ValueError('action is one of probe, pair, detect, use, forget_entity, room, tag_rooms, rename, enable, disable, unpair, delete, '
                          'reconnect, address, refind, identify, module, fw_update, fw_cancel, fw_rollback, fw_delete, fw_notes, fw_settings, '
                          'config_get, config_set, config_bulk, template_save, template_apply, template_import, '
-                         'template_export, template_delete, reboot, ntp_sync, factory_reset, password, log')
+                         'template_export, template_delete, reboot, ntp_sync, factory_reset, password, log, '
+                         'radio_mode, radio_mode_read, radio_reset, radio_allow')
 
     def _esp_forget(self, row, why, by):
         gwid = row['id']
@@ -14702,6 +15246,113 @@ class EspGateways(object):
                 'request': st.get('request'), 'last_install': st.get('last'),
                 'update': newer['version'] if newer else None, 'update_id': newer['id'] if newer else None, 'job': job,
                 'last': row.get('rfw_last'), 'offered': (rt.get('rfw_offered') or {}).get('versions')}
+
+    # -- (esp32 PROTOCOL.md 14.8) the EFR32's radio modes: ZIGMon radio, a Zigbee coordinator / router, a Thread RCP --
+    ESP_RMODE_MIN_S = 3
+
+    def _esp_rmode_ok(self, row):
+        rt = self._esp_rt_of(row['id'])
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        return hello.get('radio_modes') is True and rt.get('rmode_api') is not False
+
+    def _esp_rmode_read(self, row):
+        """GET /radio-mode into memory, every value checked; nothing of it is logged."""
+        rt = self._esp_rt_of(row['id'])
+        if not self._esp_rmode_ok(row):
+            return None
+        try:
+            _s, f = self._esp_call(row, 'GET', '/radio-mode')
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['rmode_api'] = False
+            return None
+        rt['rmode_state'] = esp_rmode_clean(f)
+        return rt['rmode_state']
+
+    def _esp_rmode_gw(self, row, rt, read=False):
+        """The radio mode block of one gateway, for Settings: None when it has none."""
+        if not self._esp_rmode_ok(row):
+            return None
+        st = rt.get('rmode_state')
+        # asked by the page (its card open), at most every few seconds; the view itself never waits for the gateway
+        if read and (not st or time.time() - st.get('at', 0) >= self.ESP_RMODE_MIN_S):
+            st = self._esp_rmode_read(row) or st
+        if not st:
+            return None
+        host = esp_address(row.get('address') or '')[0]
+        out = dict(st)
+        cur = next((m for m in st['modes'] if m['id'] == st['mode']), None)
+        b = st.get('bridge') or {}
+        if cur and cur.get('bridge'):
+            port = b.get('port') or cur.get('port') or (ESP_RMODE_PORTS.get(st['mode']))
+            url = 'tcp://%s:%d' % (('[%s]' % host) if ':' in host else host, port)
+            out['bridge_url'] = url
+            if st['mode'] == 'zigbee_ncp':
+                out['snippet'] = 'serial:\n  port: %s\n  adapter: ember' % url
+            else:
+                out['snippet'] = ('socat -d pty,raw,echo=0,link=/tmp/ttyEFR32 tcp:%s:%d\n'
+                                  "otbr-agent -I wpan0 -B eth0 'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=%d'"
+                                  % (host, port, cur.get('baud') or 460800))
+        # the address ZIGMon's host reaches the gateway from (no packet sent: the route asked), for "Allow ZIGMon's host"
+        out['zigmon_ip'] = esp_local_ip_towards(host)
+        return out
+
+    def esp_radio_mode(self, gwid, mode, source, confirm, by=''):
+        row = self._esp_row_on(gwid)
+        name = row.get('name') or gwid
+        if not self._esp_rmode_ok(row):
+            raise ValueError('%s has no radio modes (an SLZB-06Mg26U with gateway firmware 1.3.0 or newer has)' % name)
+        if mode not in ESP_RMODE_IDS:
+            raise ValueError('mode is one of ' + ', '.join(ESP_RMODE_IDS))
+        if source not in ('builtin', 'github', 'upload', 'none'):
+            raise ValueError('source is builtin (ZIGMon radio), github (a pinned image), upload (one uploaded on its page) or none')
+        st = self._esp_rmode_read(row) or {}
+        cur = st.get('mode')
+        leaving = cur in ESP_RMODE_LEAVE and cur != mode
+        if (source != 'none' or leaving) and confirm != 'REPLACE':
+            raise EspRefusal('type REPLACE to switch %s to %s%s' % (name, ESP_RMODE_LABELS[mode],
+                             ' - ' + ESP_RMODE_LEAVE[cur] if leaving else ''), 400,
+                             confirm_required=True, warning=ESP_RMODE_LEAVE.get(cur, '') if leaving else '')
+        try:
+            _s, r = self._esp_call(row, 'POST', '/radio-mode', {'mode': mode, 'source': source, 'confirm': 'REPLACE' if confirm == 'REPLACE' else ''})
+        except EspError as e:
+            self.store.add_event('device', 'ESP32 gateway %s: switching its radio to %s refused: %s' % (name, ESP_RMODE_LABELS[mode], e.words[:160]),
+                                 'warn', self.esp_device_id(gwid))
+            raise
+        rt = self._esp_rt_of(gwid)
+        rt['rmode_state'] = esp_rmode_clean(r)
+        self.store.add_event('device', 'ESP32 gateway %s: its radio switches from %s to %s (%s, by %s)' % (
+            name, ESP_RMODE_LABELS.get(cur, cur or '?'), ESP_RMODE_LABELS[mode],
+            {'builtin': 'the built-in image', 'github': 'the pinned image from GitHub', 'upload': 'the uploaded image',
+             'none': 'nothing written'}[source], by or 'the dashboard'), 'warn' if leaving else 'info', self.esp_device_id(gwid))
+        self.bump()
+        return {'ok': True, 'message': '%s switches its radio to %s' % (name, ESP_RMODE_LABELS[mode]),
+                'radio_mode': self._esp_rmode_gw(row, rt, read=None)}
+
+    def esp_radio_reset(self, gwid, by=''):
+        row = self._esp_row_on(gwid)
+        name = row.get('name') or gwid
+        if not self._esp_rmode_ok(row):
+            raise ValueError('%s has no radio modes' % name)
+        self._esp_call(row, 'POST', '/radio-mode/reset', {})
+        self.store.add_event('device', 'ESP32 gateway %s: its radio reset (by %s)' % (name, by or 'the dashboard'), 'info', self.esp_device_id(gwid))
+        return {'ok': True, 'message': '%s resets its radio' % name}
+
+    def esp_radio_allow(self, gwid, ip, by=''):
+        """An IPv4 address added to the bridge's allow-list (the efr32radio module's bridge_allow)."""
+        row = self._esp_row_on(gwid)
+        name = row.get('name') or gwid
+        if not isinstance(ip, str) or not ESP_IPV4_RE.match(ip) or any(int(x) > 255 for x in ip.split('.')):
+            raise ValueError('ip: an IPv4 address (192.168.1.20)')
+        st = self._esp_rmode_read(row) or {}
+        have = [x for x in re.split(r'[,\s;]+', (st.get('bridge') or {}).get('allow') or '') if x]
+        if ip in have:
+            return {'ok': True, 'message': '%s already lets %s in' % (name, ip)}
+        if len(have) >= 8:
+            raise ValueError('%s lets 8 addresses or networks in already - edit the list in Configure' % name)
+        out = self.esp_config_set(gwid, 'efr32radio', {'bridge_allow': ', '.join(have + [ip])}, by)
+        self._esp_rmode_read(row)
+        return dict(out, message='%s lets %s into its radio bridge' % (name, ip))
 
     def _esp_fw_gw(self, row, rt, hello):
         """The firmware block of one gateway, for Settings."""
@@ -16712,6 +17363,7 @@ class LgTVs(object):
         raise err
 
     def lg_discover(self, seconds=3.0):
+        fw_note = self.fw_ssdp_used()
         seen = tv_ssdp(seconds, port=self.LG_SSDP_TO[1], group=self.LG_SSDP_TO[0], st=LG_SSDP_ST, match='lge')
         rows = [r for r in self.tv_rows() if tv_brand(r) == 'lg']
         found = []
@@ -16722,7 +17374,8 @@ class LgTVs(object):
             known = next((r for r in rows if r.get('host') == ip), None)
             found.append({'brand': 'lg', 'host': ip, 'name': info.get('name') or 'LG TV', 'model': info.get('model') or '',
                           'mac': '', 'power': 'on', 'known': {'id': known['id'], 'name': known.get('name')} if known else None})
-        return {'ok': True, 'found': found, 'asked': len(seen), 'brand': 'lg'}
+        return dict({'ok': True, 'found': found, 'asked': len(seen), 'brand': 'lg'},
+                    **({'firewall': fw_note} if fw_note and not found else {}))
 
     def lg_probe(self, address, port=None, plain_port=None):
         host = tv_address(address)
@@ -17455,6 +18108,7 @@ class SamsungTVs(object):
         return {'ok': True, 'host': host, 'info': info, 'known': {'id': known['id'], 'name': known.get('name')} if known else None}
 
     def tv_discover(self, seconds=3.0):
+        fw_note = self.fw_ssdp_used()
         seen = tv_ssdp(seconds)
         found = []
         for ip in sorted(seen)[:24]:
@@ -17464,7 +18118,8 @@ class SamsungTVs(object):
                 continue
             found.append({'brand': 'samsung', 'host': p['host'], 'name': p['info']['name'], 'model': p['info']['model'], 'mac': p['info']['mac'],
                           'power': p['info']['power'] or 'on', 'token_auth': p['info']['token_auth'], 'known': p['known']})
-        return {'ok': True, 'found': found, 'asked': len(seen), 'brand': 'samsung'}
+        return dict({'ok': True, 'found': found, 'asked': len(seen), 'brand': 'samsung'},
+                    **({'firewall': fw_note} if fw_note and not found else {}))
 
     def tv_add(self, address, name='', by='', ws_port=None, http_port=None, wol_address=None, wol_port=None):
         self._tv_init()
@@ -19473,6 +20128,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             log('mqtt -> %s qos%d%s %s' % (topic, qos, ' retain' if retain else '',
                                            debug_cut(body)), 'debug')
         info = self.client.publish(topic, payload, qos=qos, retain=retain)
+        if topic.endswith(('/set', '/rpc')):
+            tr = ActionTimes.stamp('sent')
+            if tr is not None:
+                tr.setdefault('how', 'MQTT')
         if qos and not retain and (topic.endswith('/set') or topic.endswith('/rpc')):
             # (5.44) when a command went out, by its message id: see _drop_late_commands
             sent = self.__dict__.setdefault('_cmd_mids', {})
@@ -31431,6 +32090,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
         the page. Nobody can see a dict that is never mutated in place.
         """
         self.apply_shelly_tls()
+        self._apply_own_at_once()
         with self._plug_lock:
             plugs, sensors = dict(self.plugs), dict(self.sensors)
             wanted = {e['name']: e for e in self.active_entries('plugs')}
@@ -31499,6 +32159,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                 self._plug_thread.start()
         self.warn_about_prefixes()
 
+
+    def _apply_own_at_once(self):
+        """(5.62) A box's own "commands_at_once" (any of its sockets' entries, the smallest wins)."""
+        own = {}
+        for e in self.active_entries('plugs'):
+            v = numeric(e.get('commands_at_once'))
+            if v is None or v < 1:
+                continue
+            host = ShellyRPC.split_scheme(str(e.get('host') or ''))[0]
+            if host:
+                own[host] = min(own.get(host, 16), int(v))
+        ShellyRPC._own_at_once = own
 
     def test_device(self, host, password='', tls=False):
         """One Shelly.GetDeviceInfo, so the dashboard can check an address before saving it."""
@@ -32242,13 +32914,81 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             # sender's to choose, and "from 5353" from anywhere let any UDP in that said so
             mdns += [dict(x, port='', sport='5353', note='mDNS answers')
                      for x in both('udp', '', 'mDNS answers', sources=MDNS_ANSWER_FROM)]
-        items.append({'key': 'mdns', 'title': 'mDNS', 'why': 'udp 5353: how a Shelly box on the '
-                      'network is found by its name - questions to port 5353 and the answers from it',
-                      'rules': mdns})
+        # (5.62) the TVs and the ESP32 gateways: what each of them sends this machine unasked
+        tvs, gws = self._fw_tvs_gws()
+        mdns_for = ['a Shelly box on the network is found by its name']
+        if gws:
+            mdns_for.append('an ESP32 gateway is found again by its name')
+        if any(tv_brand(r) == 'apple' for r in tvs):
+            mdns_for.append('an Apple TV is found')
+        items.append({'key': 'mdns', 'title': 'mDNS', 'why': 'udp 5353: how %s - questions to port 5353 '
+                      'and the answers from it' % ', '.join(mdns_for), 'rules': mdns})
+        # (5.62) a Samsung or LG TV answers the SSDP search (to 239.255.255.250:1900) by unicast,
+        # FROM port 1900 to the port the search went out of - which conntrack does not take for
+        # an answer to a multicast question, so INPUT dropped it and the search found nothing.
+        # From the private IPv4 networks only (the search is asked over IPv4 alone), and only
+        # once a TV is added or searched for: the first search happens before any TV is there
+        ssdp_tvs = [r for r in tvs if tv_brand(r) in ('samsung', 'lg')]
+        if (ssdp_tvs or self.store.get_meta('tv_ssdp_used')) and self.fw_sport_ok():
+            items.append({'key': 'ssdp', 'title': 'SSDP answers (TVs)',
+                          'why': 'udp from port 1900, from the private networks only: how a Samsung or LG '
+                                 'TV answers the search for it - on since a TV was %s' % (
+                                     'added' if ssdp_tvs else 'searched for'),
+                          'rules': [dict(x, port='', sport='1900', note='SSDP answers')
+                                    for x in both('udp', '', 'SSDP answers',
+                                                  sources=[n for n in MDNS_ANSWER_FROM if ':' not in n])]})
+        # (5.62, PROTOCOL.md 15.3) a gateway that tells ZIGMon its address POSTs to 443 - from
+        # the address it has, each one exactly (not its network): one in a VLAN outside the page
+        # lists' networks was dropped. nginx's dashboard list still decides past the firewall
+        ann = [r for r in gws if r.get('announce') is True and r.get('enabled', True) is not False]
+        if ann:
+            hosts = []
+            for r in ann:
+                try:
+                    host = esp_address(r.get('address'))[0]
+                    hosts.append(str(ipaddress.ip_address(host.split('%', 1)[0])))
+                except ValueError:
+                    continue                    # known by a name: no address to let in
+            hosts = list(dict.fromkeys(hosts))
+            items.append({'key': 'espannounce', 'title': 'ESP32 gateways announcing their address',
+                          'why': 'tcp 443 from the %s that tell%s ZIGMon when %s address changes, at the '
+                                 'address%s known now - the dashboard\'s page list has to let %s in as well'
+                                 % (('gateway', 's', 'its', '', 'it') if len(ann) == 1 else
+                                    ('gateways', '', 'their', 'es', 'them')),
+                          'rules': both('tcp', '443', 'ESP32 gateway announce', hosts) if hosts else []})
         for item in items:
             item['fixed'] = False
             item['on'] = item['key'] not in off
         return items
+
+    def _fw_tvs_gws(self):
+        """(5.62) The TVs and the ESP32 gateways set up, as the firewall's functions look at them."""
+        out = []
+        for name in ('tv_rows', 'esp_rows'):
+            try:
+                out.append(getattr(self, name)())
+            except (AttributeError, TypeError, ValueError):
+                out.append([])
+        return out[0], out[1]
+
+    def fw_ssdp_used(self):
+        """(5.62) A TV search over SSDP is about to be asked: from now on the firewall lets the TVs'
+        answers in. The first time, while zigmon looks after the firewall, root is asked to put that
+        in - the words to say when this search heard nothing (else '')."""
+        try:
+            if self.store.get_meta('tv_ssdp_used'):
+                return ''
+            self.store.set_meta('tv_ssdp_used', '1')
+            conf = self.fw_conf()
+            if not conf.get('on') or 'ssdp' in (conf.get('off') or []) or not self.fw_sport_ok() \
+                    or not self.root_installed():
+                return ''
+            self.root_apply(quiet=True)
+        except (OSError, ValueError, AttributeError) as e:
+            log('the firewall: the TVs\' answers are let in at root\'s next look (%s)' % e, 'debug')
+            return ''
+        return ('The firewall is only now being told to let the TVs\' answers in - search again in a '
+                'few seconds.')
 
     def fw_sport_ok(self):
         """Whether root's helper takes a rule by the port an answer comes from (5.53.3)."""
@@ -36966,6 +37706,65 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             self._polled_once = True
             self._stop.wait(max(0.5, interval - (time.time() - round_started)))
 
+    @staticmethod
+    def _watch_gc():
+        """(5.62) How long each run of Python's collector stopped the house, the slowest of the last
+        hour kept (ACTION_TIMES): a full collection walks every object there is, on whichever thread
+        happened to allocate, and a snapshot of the latency never catches one."""
+        import gc
+        if getattr(ActionTimes, '_gc_watched', False):
+            return
+        ActionTimes._gc_watched = True
+        began = {}
+
+        def watch(phase, info):
+            if phase == 'start':
+                began['t'] = time.perf_counter()
+            elif 't' in began:
+                ms = (time.perf_counter() - began.pop('t')) * 1000
+                if ms >= 5:
+                    ACTION_TIMES.gc_pause(ms, int(info.get('generation', -1)))
+        gc.callbacks.append(watch)
+
+    # (5.62) Settings that make a press slower than the defaults would: (key, is it so, the words)
+    SLOWER_SETTINGS = (
+        ('plug_commands_at_once', lambda v: numeric(v) is not None and numeric(v) <= 1,
+         'was the house\'s one-at-a-time for every box: the sockets of a strip switched one after another. Since '
+         '5.62 a 1 here is taken as the default (4) - a box that cannot take several commands is found by itself '
+         'and asked one at a time for two minutes, or give that box "commands_at_once": 1 in its own entry. '
+         'Remove it from the configuration, or set 4'),
+        ('plug_keepalive_s', lambda v: numeric(v) is not None and numeric(v) <= 0,
+         'every command opens a new connection to its box (a TCP handshake across the Wi-Fi before the relay '
+         'is asked), and no connection is kept ready for the next press (plug_warm_spare needs it). The default '
+         'is 3'),
+        ('plug_warm_spare', lambda v: numeric(v) is not None and numeric(v) <= 0,
+         'no connection is kept ready to the boxes rules and buttons switch: the first press after a quiet '
+         'spell waits for a handshake. The default is 1'),
+        ('plug_command_overtakes_poll', lambda v: v is False or str(v).lower() in ('0', 'false'),
+         'a press waits for a poll of its box already on the wire, up to plug_timeout. The default is on'),
+        ('gil_switch_ms', lambda v: numeric(v) is not None and numeric(v) > 1,
+         'Python hands over between threads this seldom, so a press waits behind the page\'s status being built. '
+         'The default is 0.1'),
+        ('presence_look_s', lambda v: numeric(v) is not None and numeric(v) > 1,
+         'rules gated on who is home may wait this long for the Wi-Fi controller, and the readings behind them '
+         'with them. The default is 0.4'),
+    )
+
+    def slower_settings(self):
+        """(5.62) The settings in force that make the way from a press to a light slower than the
+        defaults would - most often a configuration written long ago that still holds an old value."""
+        out = []
+        for key, slow, words in self.SLOWER_SETTINGS:
+            if key not in CONFIG:
+                continue
+            v = CONFIG.get(key)
+            try:
+                if v != DEFAULTS.get(key) and slow(v):
+                    out.append({'key': key, 'value': v, 'default': DEFAULTS.get(key), 'words': words})
+            except Exception:                            # noqa: BLE001
+                continue
+        return out
+
     def latency_report(self):
         """The numbers behind "is it slow, and where": the broker's round
         trip, the clock thread's lateness, how long each box takes to
@@ -36995,6 +37794,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                              for host, (when, times) in dict(ShellyRPC._rate_limited).items()
                              if time.time() - when < 3600},
             'threads': threading.active_count(),
+            # (5.62) the slowest actions of the last hour, each with where its time went, the
+            # collector's longest pauses, and the settings that make a press slower than it need be
+            'actions': ACTION_TIMES.view(),
+            'one_at_a_time': sorted(h for h, until in dict(ShellyRPC._crowded).items() if until > time.time()),
+            'slower_settings': self.slower_settings(),
         }
 
     @staticmethod
@@ -48851,8 +49655,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                 log('%s: scenes and sequences stop %d deep - something names itself'
                     % (origin, self.CHAIN_DEEP), 'warn')
                 return
-            threading.Thread(target=self.run_scene,
-                             args=(target[1], origin, hold_by, honour_hold, deep + 1),
+            threading.Thread(target=self._traced_scene(), args=(target[1], origin, hold_by, honour_hold, deep + 1),
                              name='scene', daemon=True).start()
             return
         if target[0] == 'tell':
@@ -48929,12 +49732,30 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             threading.Thread(target=self.esp_command, args=(target[1], target[2], do, origin),
                              name='esp-command', daemon=True).start()
             return
+        trace = getattr(ACTION_TRACE, 'trace', None)
         if target[0] == 'plug':
-            threading.Thread(target=self._run_binding, args=(target[1], do, origin, pulse_ms, stagger),
-                             name='binding', daemon=True).start()
+            threading.Thread(target=traced(self._run_binding, trace, getattr(target[1], 'name', '')),
+                             args=(target[1], do, origin, pulse_ms, stagger), name='binding', daemon=True).start()
         else:
-            threading.Thread(target=self._run_zigbee_switch, args=(target[1], target[2], do, origin, pulse_ms),
-                             name='binding-zb', daemon=True).start()
+            threading.Thread(target=traced(self._run_zigbee_switch, trace, '%s %s' % (
+                (self.store.device(target[1]) or {}).get('name') or target[1], target[2])) if trace else
+                self._run_zigbee_switch, args=(target[1], target[2], do, origin, pulse_ms),
+                name='binding-zb', daemon=True).start()
+
+    def _traced_scene(self):
+        """(5.62) run_scene on its thread with the stopwatch of the action that started it: each
+        socket it switches is timed from the report."""
+        trace = getattr(ACTION_TRACE, 'trace', None)
+        if trace is None:
+            return self.run_scene
+
+        def run(*a):
+            ACTION_TRACE.trace = dict(trace)
+            try:
+                return self.run_scene(*a)
+            finally:
+                ACTION_TRACE.trace = None
+        return run
 
     @property
     def _for_lock(self):
@@ -57103,6 +57924,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
         # reading, so the gated one wrote the warning afresh for every report
         # in the house for as long as it was behind.
         said = self.__dict__.setdefault('_rule_backlog_said', {})
+        heard = self._heard_now()
         for which, queue, kick in (('plain', self._rule_queue, self._rule_kick),
                                    ('gated', self._rule_queue_gated, self._rule_kick_gated)):
             if len(queue) >= self.RULE_BACKLOG:
@@ -57117,7 +57939,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                     self._for_queued = False
             elif len(queue) < self.RULE_BACKLOG // 2:
                 said[which] = False
-            queue.append((device_id, name, values))
+            queue.append((device_id, name, values, heard))
             kick.set()
 
     def rule_worker(self, gated=False):
@@ -57130,7 +57952,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             kick.wait(1.0)
             kick.clear()
             while queue:
-                device_id, name, values = queue.popleft()
+                item = queue.popleft()
+                device_id, name, values = item[0], item[1], item[2]
                 try:
                     if device_id == '__for__':
                         self._for_queued = False
@@ -57145,7 +57968,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                         # The plain worker does it, once, for both.
                         if not gated and not str(device_id).startswith('grp:'):
                             self.refresh_group(device_id, name, values)   # before the rules, so both see the same moment
-                        self.fire_rules(device_id, name, values, gated=gated)
+                        # (5.62) the stopwatch of whatever a rule here switches
+                        ACTION_TRACE.trace = {'heard': item[3] if len(item) > 3 else None,
+                                              'picked': time.perf_counter(), 'origin': 'rule on %s' % name}
+                        try:
+                            self.fire_rules(device_id, name, values, gated=gated)
+                        finally:
+                            ACTION_TRACE.trace = None
                 except Exception as e:
                     log('rules for %s: %s' % (name, e), 'error')
 
@@ -57460,8 +58289,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             self._press_queue = collections.deque()
             self._press_wake = threading.Event()
             threading.Thread(target=self._press_worker, name='presses', daemon=True).start()
-        self._press_queue.append((hits, name, action))
+        self._press_queue.append((hits, name, action, self._heard_now()))
         self._press_wake.set()
+
+    def _heard_now(self):
+        """(5.62) When the message being handled came off the broker (perf_counter), on the broker's
+        own thread; None anywhere else (a poll, the API, a deck)."""
+        if threading.current_thread().name.startswith('paho'):
+            return getattr(self, '_msg_t0', None)
+        return None
 
     def _press_worker(self):
         """The presses, in the order they arrived."""
@@ -57469,7 +58305,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             self._press_wake.wait(1.0)
             self._press_wake.clear()
             while self._press_queue:
-                hits, name, action = self._press_queue.popleft()
+                item = self._press_queue.popleft()
+                hits, name, action = item[0], item[1], item[2]
+                ACTION_TRACE.trace = {'heard': item[3] if len(item) > 3 else None, 'picked': time.perf_counter(),
+                                      'origin': 'button %s (%s)' % (name, action)}
                 try:
                     self._fire_bindings_now(hits, name, action)
                 except Exception as e:
@@ -57477,6 +58316,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                     # says so at error level. On a worker it went to the
                     # journal as a bare traceback and nowhere a person looks.
                     log('acting on a press of %s (%s): %s' % (name, action, e), 'error')
+                finally:
+                    ACTION_TRACE.trace = None
 
     def _fire_bindings_now(self, hits, name, action):
         for b in hits:
@@ -57824,7 +58665,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                  # clock itself, so a quiet house still hits the cache.
                  int(time.time() // 10),
                  str(getattr(self, 'parents', {}).get(dev['id']) or ''),
-                 self.zigbee_seen.get(dev['id']))
+                 self.zigbee_seen.get(dev['id']),
+                 self.__dict__.get('_esp_heard_rev', 0))        # (esp32 PROTOCOL.md 11.11) heard over Bluetooth
         cached = self._described.get(dev.get('id'))
         if cached and cached[0] == stamp:
             return cached[1]
@@ -57998,6 +58840,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                           if any(k.startswith('gw.') for k in payload) else None),
             'gateway': getattr(self, '_gw_info', {}).get(dev['id']),
             'last_action': self.store.last_action(dev['id']) if (actions or 'action' in exposes) else None,
+            # (esp32 PROTOCOL.md 11.11) an ESP32 gateway hears it over Bluetooth: its Bluetooth is still on
+            'ble_heard': self.esp_ble_heard_of(dev['id']) if self.__dict__.get('_esp_heard') else None,
         }
         self._described[dev.get('id')] = (stamp, out, time.time())
         return out
@@ -59420,6 +60264,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
         self.connect()
         server.start()
         self._running = True
+        self._watch_gc()
         # a minute in, once everything the daemon keeps for good is loaded
         t = threading.Timer(60, self.gc_settle)
         t.daemon = True
@@ -67027,6 +67872,18 @@ def cmd_check(args, pal):
     return 1 if problems else 0
 
 
+def action_stages_words(x):
+    """(5.62) One timed action's way as a line: when each stage was reached, in ms from the report."""
+    st = x.get('stages') or {}
+    words = []
+    for key, said in (('picked', 'taken by the worker'), ('gate_asked', 'asked for the box'),
+                      ('gate', 'let in by the box\'s queue'), ('sent', 'sent'), ('answered', 'answered')):
+        if st.get(key) is not None:
+            words.append('%s %.0f' % (said, st[key]))
+    head = 'from the report: ' if x.get('from_broker') else 'from the press: '
+    return head + ', '.join(words) + (' ms' if words else '') + ((' (%s)' % x['how']) if x.get('how') else '')
+
+
 def cmd_diag(args, pal):
     # where the time goes, first: it is what people run this for when it lags
     code, st = api_call('/api/status')
@@ -67054,6 +67911,20 @@ def cmd_diag(args, pal):
         line('zigbee command -> device echo' + (' (%s)' % L['set_rtt_what'] if L.get('set_rtt_what') else ''), L.get('set_rtt_ms'), ' ms', 300, 2000)
         for name, rtt in sorted((L.get('plugs') or {}).items(), key=lambda x: -x[1]):
             line('box %s' % name, rtt, ' ms', 150, 600)
+        # (5.62) what a snapshot misses: the slowest actions of the last hour, where their time went
+        acts = L.get('actions') or {}
+        if acts.get('slowest'):
+            print(pal.bold('The slowest actions of the last hour') + pal.dim('  (%d timed since the start)'
+                                                                           % (acts.get('actions') or 0)))
+            for x in acts['slowest']:
+                line('%s -> %s' % (str(x.get('origin'))[:24], str(x.get('target'))[:14]), x.get('ms'), ' ms', 120, 500)
+                print('    %s' % pal.dim(action_stages_words(x)))
+        for g in acts.get('gc') or []:
+            line('Python collector stopped everything (gen %s)' % g.get('gen'), g.get('ms'), ' ms', 20, 100)
+        for h in L.get('one_at_a_time') or []:
+            print('  ' + pal.warn('%-42s %s' % ('box %s' % h, 'asked one command at a time for now')))
+        for x in L.get('slower_settings') or []:
+            print('  ' + pal.warn('%s = %s in the configuration: %s' % (x['key'], json.dumps(x['value']), x['words'])))
         print()
     print(pal.bold('Configuration in force (%s)' % CONFIG_FILE))
     for key in sorted(CONFIG):
@@ -73276,12 +74147,17 @@ def sbk_boxes(d):
     for one in boxes.values():
         one['label'] = ', '.join(one['names'][:3]) + (' +%d' % (len(one['names']) - 3) if len(one['names']) > 3 else '')
         one['dev'] = sbk_dev_of(one, states.get(one['box']) or {})
+    # (5.62) the paired ESP32 gateways, each a "box" of its own: its configuration from the gateway itself
+    for one in espbk_boxes(d):
+        boxes[one['box']] = one
     return boxes
 
 
 def sbk_dev_of(box, st):
     """The key the backups of a box are kept under: its own id (shellyplugsg3-aabbcc), which
     stays when its address changes; its address until it was ever reached."""
+    if box.get('kind') == 'esp32':
+        return box['dev']
     return str(st.get('id') or (box.get('info') or {}).get('id') or ('host:' + box['box']))
 
 
@@ -73453,7 +74329,7 @@ def sbk_rekey(d, box, look, by='zigmon'):
     that no configured box has now (the same box, its id spelled otherwise). Only on its own
     answer - an id is never guessed. Each move is an event."""
     dev = str(look.get('id') or '')
-    if not dev:
+    if not dev or box.get('kind') == 'esp32':
         return 0
     moved = 0
     configured = set(sbk_config_devs(d))
@@ -73552,6 +74428,8 @@ def sbk_check_box(d, box, quiet=False):
     """Look at one box now and keep what was seen; an event (and the notice) when its
     configuration starts to differ from its newest backup. A box that does not answer is
     "not reachable", which is not an error."""
+    if box.get('kind') == 'esp32':
+        return espbk_check(d, box, quiet)
     was = dict(sbk_states(d).get(box['box']) or {})
     now = int(time.time())
     try:
@@ -73750,6 +74628,8 @@ def sbk_reboot_risk(rpc, look):
 def sbk_backup_box(d, box, by, why, say=lambda w: None, careful=False):
     """CreateBackup, a restart, the archive downloaded and kept. careful: the scheduler's
     way - a box a restart would change is left alone, and why is said."""
+    if box.get('kind') == 'esp32':
+        return espbk_backup(d, box, by, why, say)
     if box.get('monitor_only') and careful:
         raise LookupError('monitor-only: zigmon never switches it, so it is not restarted on the clock - '
                           'back it up by hand')
@@ -73826,6 +74706,8 @@ def sbk_upload(rpc, raw):
 def sbk_restore_box(d, box, rid, by, say=lambda w: None):
     """A stored archive back into its own box: uploaded, its manifest looked at (another model
     is refused, another firmware said), then restored - the box wipes its files and restarts."""
+    if box.get('kind') == 'esp32':
+        return espbk_restore(d, box, rid, by, say)
     rows = sbk_rows(d, rid=rid, with_data=True)
     row = rows[0] if rows else None
     if not row or row['dev'] != box['dev']:
@@ -73932,25 +74814,31 @@ def sbk_run_backups(d, boxes, steps, by, why, careful):
         if step['state'] != 'waiting':
             continue
         step.update(state='working', said='starting', phase='look', at=int(time.time()))
-        dev = 'plug:' + b['names'][0]
+        dev = b.get('event_dev') or 'plug:' + b['names'][0]
         try:
             got = sbk_backup_box(d, b, by, why, sbk_say_into(step), careful=careful)
             step.update(state='done', said='kept: %d KB, firmware %s%s' % (
                 max(1, got['size'] // 1024), got['fw'] or '?',
                 ('; %d older one(s) let go' % got['dropped']) if got['dropped'] else ''))
             done += 1
-            d.store.add_event('plug', '%s backed up the configuration of the box (%s, firmware %s, %d KB) - it '
-                              'restarted for it' % (by, got['model'] or '?', got['fw'] or '?',
-                                                    max(1, got['size'] // 1024)), 'info', dev)
+            if b.get('kind') == 'esp32':
+                d.store.add_event('device', '%s backed up the configuration of the ESP32 gateway (%s, firmware %s, %d KB; '
+                                  'its secrets sealed with this installation\'s key)' % (
+                                      by, got['model'] or '?', got['fw'] or '?', max(1, got['size'] // 1024)), 'info', dev)
+            else:
+                d.store.add_event('plug', '%s backed up the configuration of the box (%s, firmware %s, %d KB) - it '
+                                  'restarted for it' % (by, got['model'] or '?', got['fw'] or '?',
+                                                        max(1, got['size'] // 1024)), 'info', dev)
         except LookupError as e:
             step.update(state='skipped', said=str(e)[:300])
             skipped += 1
-            d.store.add_event('plug', 'the configuration backup (%s) left it alone: %s' % (by, str(e)[:200]),
-                              'info', dev)
-        except (PlugError, ValueError, OSError, sqlite3.Error) as e:
-            step.update(state='failed', said=str(e)[:300])
+            d.store.add_event('device' if b.get('kind') == 'esp32' else 'plug',
+                              'the configuration backup (%s) left it alone: %s' % (by, str(e)[:200]), 'info', dev)
+        except (PlugError, EspError, ValueError, OSError, sqlite3.Error) as e:
+            step.update(state='failed', said=str(getattr(e, 'words', None) or e)[:300])
             failed += 1
-            d.store.add_event('plug', 'the configuration backup by %s failed: %s' % (by, str(e)[:200]), 'warn', dev)
+            d.store.add_event('device' if b.get('kind') == 'esp32' else 'plug', 'the configuration backup by %s failed: %s'
+                              % (by, str(getattr(e, 'words', None) or e)[:200]), 'warn', dev)
         step['at'] = int(time.time())
     return {'done': done, 'failed': failed, 'skipped': skipped}
 
@@ -73969,6 +74857,9 @@ def sbk_scheduled(d, steps_out, by='zigmon (on the clock)'):
             step.update(state='skipped', said='not reachable')
         elif not st.get('supported'):
             step.update(state='skipped', said='not supported: %s' % (st.get('why') or ''))
+        elif b.get('kind') == 'esp32' and st.get('fresh') and sbk_rows(d, b['dev']):
+            # (5.62) a gateway that came back empty is not backed up over its last good backup
+            step.update(state='skipped', said='it came back empty - restore its backup instead')
         elif st.get('provision') in SBK_GATED:
             step.update(state='skipped', said=st.get('why') or 'in its setup window')
         elif not st.get('differs') and sbk_rows(d, b['dev']):
@@ -74029,7 +74920,7 @@ def sbk_tick(d, now=None):
         sbk_orphans_sync(d)
     except Exception as e:                              # noqa: BLE001 - the rest still runs
         log('device backups: the orphans: %s' % e, 'debug')
-    if SBK_JOB['running'] or not d.plugs:
+    if SBK_JOB['running'] or not (d.plugs or espbk_rows_on(d)):     # (5.62) or ESP32 gateways
         return None
     day = sbk_due(d, now)
     if day:
@@ -74093,7 +74984,11 @@ def sbk_view(d):
         counts['never'] += 1 if status == 'never' else 0
         counts['unsupported'] += 1 if status == 'unsupported' else 0
         counts['unreachable'] += 1 if st and st.get('reachable') is False else 0
+        if b.get('kind') == 'esp32' and status != 'unknown' and st.get('fresh') and newest:
+            status = 'empty'          # (5.62) it came back empty: its backup is for restoring
         devices.append({
+            'kind': b.get('kind') or 'shelly', 'gwid': b.get('gwid'), 'auto_restore': bool(b.get('auto_restore')),
+            'secrets_set': b.get('kind') == 'esp32' and bool(newest),
             'box': b['box'], 'host': b['host'], 'names': b['names'], 'roles': b['roles'], 'label': b['label'],
             'dev': b['dev'], 'model': st.get('model') or (b['info'] or {}).get('model') or '',
             'app': st.get('app') or (b['info'] or {}).get('app') or '',
@@ -74115,7 +75010,9 @@ def sbk_view(d):
     orphans = sbk_orphans(d, boxes, rows=True)
     counts['orphaned'] = sum(o['count'] for o in orphans)
     counts['orphan_devices'] = len(orphans)
+    counts['gateways'] = sum(1 for x in devices if x.get('kind') == 'esp32')
     return {'ok': True, 'settings': s, 'devices': devices, 'orphans': orphans, 'counts': counts, 'job': job,
+            'esp_targets': espbk_targets(d),
             'checking': bool(SBK_CHECKING['on']), 'checking_box': SBK_CHECKING.get('box') or '', 'run': run if isinstance(run, dict) else {},
             'next': sbk_next(d), 'keep_most': 50, 'chunk': SBK_CHUNK}
 
@@ -74127,6 +75024,8 @@ def sbk_post(d, b, by):
         d.store.set_meta('sbk:used', '1')
     if act in ('backup', 'restore', 'delete', 'delete_device') and SBK_JOB['running']:
         raise ValueError('a backup or a restore is going on - wait for it to end')
+    if act in ('esp_replace', 'esp_auto'):
+        return espbk_post(d, act, b, by)
     if act == 'check':
         boxes = [sbk_find_box(d, b['box'])] if b.get('box') else None
         if SBK_JOB['running']:
@@ -74190,7 +75089,7 @@ def sbk_post(d, b, by):
 
         def work():
             step = steps[0]
-            dev = 'plug:' + box['names'][0]
+            dev = box.get('event_dev') or 'plug:' + box['names'][0]
             try:
                 got = sbk_restore_box(d, box, rid, by, sbk_say_into(step))
                 step.update(state='done', said='restored%s' % ('; ' + got['warn'] if got['warn'] else ''))
@@ -74199,10 +75098,10 @@ def sbk_post(d, b, by):
                                       by, time.strftime('%Y-%m-%d %H:%M', time.localtime(rows[0]['at'])),
                                       ' (%s)' % got['warn'] if got['warn'] else ''),
                                   'warn' if got['warn'] else 'info', dev)
-            except (PlugError, ValueError, OSError, sqlite3.Error) as e:
-                step.update(state='failed', said=str(e)[:300])
-                d.store.add_event('plug', 'restoring the configuration by %s failed: %s' % (by, str(e)[:200]),
-                                  'warn', dev)
+            except (PlugError, EspError, ValueError, OSError, sqlite3.Error) as e:
+                step.update(state='failed', said=str(getattr(e, 'words', None) or e)[:300])
+                d.store.add_event('device' if box.get('kind') == 'esp32' else 'plug', 'restoring the configuration by %s '
+                                  'failed: %s' % (by, str(getattr(e, 'words', None) or e)[:200]), 'warn', dev)
         sbk_job_start(d, 'restore', by, steps, work)
         return dict(sbk_view(d), message='restoring %s - it restarts with its files replaced' % box['label'])
     if act in ('download', 'delete'):
@@ -74221,6 +75120,8 @@ def sbk_post(d, b, by):
                 by, rid, r.get('name') or r['dev'], time.strftime('%Y-%m-%d %H:%M', time.localtime(r['at']))), 'info')
             sbk_orphans_sync(d, force=True)
             return dict(sbk_view(d), message='deleted')
+        if str(r['dev']).startswith('esp:'):
+            return espbk_download(d, r, b, by)          # (5.62) a gateway's: JSON, its secrets resealed or left out
         raw = bytes(r.get('data') or b'')
         safe = re.sub(r'[^A-Za-z0-9._-]', '', str(r['dev']))[:60] or 'shelly'
         d.store.add_event('control', '%s downloaded the configuration backup %d of %s - it holds the box\'s Wi-Fi '
@@ -74245,6 +75146,378 @@ def sbk_post(d, b, by):
         sbk_orphans_sync(d, force=True)
         return dict(sbk_view(d), message='deleted %d backup(s) of %s' % (n, one['label']), deleted=n)
     raise ValueError('unknown action %r' % act[:40])
+
+
+# ---- (5.62) the ESP32 gateways' configuration, backed up beside the Shelly boxes' ---------------
+# A gateway of firmware 1.3 hands over its whole configuration (esp32/PROTOCOL.md 17): every setting
+# in its NVS, section by section, as JSON. Its secrets (Wi-Fi passwords, the admin password's hash,
+# the ZIGMon pairing, the Yeelock sign keys) come sealed in the same file with AES-256-GCM under a key
+# from PBKDF2-HMAC-SHA256 (100 000 rounds) of the gateway's backup key - derived here from this
+# installation's own key (meta espbk:key, in the database, so ZIGMon's full backup carries it). The TLS
+# private key is never in it. The files are kept in shelly_backups (dev esp:<gateway id>, app esp32),
+# the newest N per device as for a box; whether a gateway differs from its newest is its own change
+# hash (secrets in its input, never their values out). Restored onto the same gateway, or onto a new
+# one that takes the old one's place: its devices keep the old ids (ESP_DEV_ALIAS) - their history,
+# rules, scenes and deck keys go on - and the old entry is retired. An administrator's alone, as the
+# Shelly backups are; a secret is never in the log, an event or an answer.
+ESPBK_CHUNK = 8192
+
+
+def espbk_master(d):
+    """This installation's key for the gateways' secrets: 32 random bytes, made on first use."""
+    k = str(d.store.get_meta('espbk:key') or '')
+    if not re.match(r'^[0-9a-f]{64}$', k):
+        k = secrets.token_hex(32)
+        d.store.set_meta('espbk:key', k)
+    return bytes.fromhex(k)
+
+
+def espbk_key(d, gwid):
+    """The backup key of one gateway (64 hex): what it seals its secrets under, sent with each backup."""
+    return hmac.new(espbk_master(d), ('zgw-backup|%s' % gwid).encode(), hashlib.sha256).hexdigest()
+
+
+def espbk_rows_on(d):
+    try:
+        return [r for r in d.esp_rows() if r.get('enabled', True) is not False]
+    except Exception:                                   # noqa: BLE001 - a daemon without gateways
+        return []
+
+
+def espbk_boxes(d):
+    out = []
+    for r in espbk_rows_on(d):
+        name = r.get('name') or r['id']
+        out.append({'kind': 'esp32', 'box': 'esp:' + r['id'], 'gwid': r['id'], 'host': r.get('address') or '',
+                    'password': '', 'names': [name], 'roles': ['gateway'], 'info': {}, 'monitor_only': False,
+                    'sockets': [], 'label': name, 'dev': 'esp:' + r['id'], 'event_dev': d.esp_device_id(r['id']),
+                    'auto_restore': bool(r.get('auto_restore'))})
+    return out
+
+
+def espbk_targets(d):
+    return [{'gwid': r['id'], 'name': r.get('name') or r['id'], 'board': (r.get('hello') or {}).get('board') or 'generic',
+             'backup': bool((r.get('hello') or {}).get('backup'))} for r in espbk_rows_on(d)]
+
+
+def _espbk_row(d, box):
+    row = d.esp_row(box['gwid'])
+    if row is None:
+        raise ValueError('%s is not paired any more' % box['label'])
+    return row
+
+
+def espbk_check(d, box, quiet=False):
+    """Look at one gateway: can it back up (firmware 1.3), its change hash, and whether it came back
+    empty. Offers the restore of a gateway that came back empty (or does it, when it is allowed to)."""
+    was = dict(sbk_states(d).get(box['box']) or {})
+    now = int(time.time())
+    row = d.esp_row(box['gwid']) or {}
+    hello = dict(row.get('hello') or {})
+    hello.update(d._esp_rt_of(box['gwid']).get('hello') or {})
+    st = dict(was, checked=now, id=box['dev'], app='esp32', model=str(hello.get('board') or 'generic'),
+              fw=str(hello.get('fw') or row.get('fw') or ''), gen=None, provision='', restore_ok=True, initial={})
+    if not hello.get('backup'):
+        st.update(supported=False, reachable=True, said='',
+                  why='its firmware (%s) has no configuration backup - 1.3 or newer has it' % (st['fw'] or '?'))
+        sbk_state_put(d, box['box'], st)
+        return st
+    try:
+        _s, info = d._esp_call(row, 'GET', '/backup/info', timeout=30.0)
+    except (EspError, ValueError, OSError) as e:
+        st.update(reachable=False, said=str(getattr(e, 'words', None) or e)[:200])
+        sbk_state_put(d, box['box'], st)
+        return st
+    fp = str(info.get('config_hash') or '')
+    st.update(supported=True, reachable=True, said='', why='', fp=fp if re.match(r'^[0-9a-f]{64}$', fp) else '',
+              fresh=info.get('module_entries') == 0 and bool(info.get('entries') is not None))
+    if was.get('fp') != st['fp']:
+        st['fp_since'] = now
+    newest = (sbk_rows(d, box['dev']) or [None])[0]
+    st['differs'] = bool(newest) and newest.get('fp') != st['fp']
+    sbk_state_put(d, box['box'], st)
+    if st.get('fresh') and newest and (newest.get('manifest') or {}).get('module_entries', 1):
+        if box.get('auto_restore') and not SBK_JOB['running']:
+            steps = [sbk_step(box, 'working', 'starting')]
+            rid = newest['id']
+
+            def work():
+                try:
+                    espbk_restore(d, box, rid, 'zigmon (it came back empty)', sbk_say_into(steps[0]))
+                    steps[0].update(state='done', said='restored')
+                    d.store.add_event('device', 'ESP32 gateway %s came back empty: its backup of %s was restored by '
+                                      'itself' % (box['label'], time.strftime('%Y-%m-%d %H:%M', time.localtime(newest['at']))),
+                                      'warn', box['event_dev'])
+                except (EspError, ValueError, OSError, sqlite3.Error) as e:
+                    steps[0].update(state='failed', said=str(getattr(e, 'words', None) or e)[:300])
+            try:
+                sbk_job_start(d, 'restore', 'zigmon (it came back empty)', steps, work)
+            except ValueError:
+                pass
+        elif not quiet:
+            d.notice_raise('espbk-empty-' + box['gwid'], 'warn', 'An ESP32 gateway came back empty',
+                           '%s has no module settings any more (a factory reset, or new hardware); its backup of %s is kept'
+                           % (box['label'], time.strftime('%Y-%m-%d %H:%M', time.localtime(newest['at']))),
+                           action='Settings - Devices - Device backups: Restore... on its row',
+                           link='#control/dev-backups', stamp=str(newest['id']))
+    else:
+        d.notice_clear('espbk-empty-' + box['gwid'])
+    try:
+        sbk_notice(d)
+    except Exception as e:                              # noqa: BLE001
+        log('device backups: the notice: %s' % e, 'debug')
+    return st
+
+
+def espbk_check_file(obj, gwid=None):
+    """A gateway's backup as it was handed over: the format, and whose it is."""
+    if not isinstance(obj, dict) or obj.get('zgw_backup') != 1:
+        raise ValueError('what the gateway sent is not a configuration backup (format 1)')
+    g = obj.get('gateway') if isinstance(obj.get('gateway'), dict) else {}
+    if not ESP_ID_RE.match(str(g.get('id') or '')):
+        raise ValueError('the backup does not say which gateway it is of')
+    if gwid and g['id'] != gwid:
+        raise ValueError('the backup is of another gateway (%s)' % g['id'])
+    if not isinstance(obj.get('sections'), list):
+        raise ValueError('the backup has no sections')
+    return g
+
+
+def espbk_backup(d, box, by, why, say=lambda w: None):
+    row = _espbk_row(d, box)
+    say('looking at it')
+    st = espbk_check(d, box, quiet=True)
+    if not st.get('supported'):
+        raise LookupError('not supported: ' + (st.get('why') or ''))
+    if not st.get('reachable'):
+        raise ValueError('not reachable: %s' % (st.get('said') or ''))
+    say('asking it for a backup (its secrets sealed)')
+    _s, obj = d._esp_call(row, 'POST', '/backup/export', {'secrets': True, 'key': espbk_key(d, box['gwid'])}, timeout=120.0)
+    g = espbk_check_file(obj, box['gwid'])
+    if not isinstance(obj.get('sealed'), dict):
+        raise ValueError('the gateway left its secrets out although they were asked for - not kept')
+    raw = json.dumps(obj, separators=(',', ':')).encode('utf-8')
+    secs = [x for x in obj['sections'] if isinstance(x, dict)]
+    manifest = {'kind': 'esp32', 'board': str(g.get('board') or 'generic')[:20], 'fw': str(g.get('fw') or '')[:16],
+                'sections': len(secs), 'secrets': True, 'secret_entries': int(obj.get('secret_entries') or 0),
+                'module_entries': sum(len(x.get('entries') or []) for x in secs if str(x.get('id') or '').startswith('m_')),
+                'created': obj.get('created')}
+    say('looking at it again')
+    look = {'id': box['dev'], 'model': manifest['board'], 'app': 'esp32', 'fw': manifest['fw'],
+            'fp': str(obj.get('config_hash') or '')}
+    rid, dropped = sbk_store(d, box, look, raw, manifest, obj.get('created'), by, why)
+    was = sbk_states(d).get(box['box']) or {}
+    sbk_state_put(d, box['box'], dict(was, differs=False, fp=look['fp'], checked=int(time.time()), fresh=False))
+    try:
+        sbk_notice(d)
+    except Exception as e:                              # noqa: BLE001
+        log('device backups: the notice: %s' % e, 'debug')
+    return {'id': rid, 'size': len(raw), 'model': manifest['board'], 'fw': manifest['fw'], 'dropped': dropped}
+
+
+def espbk_open(obj, key_hex):
+    """The sealed secrets of a backup, opened with its key (ValueError when it does not open)."""
+    s = obj.get('sealed') if isinstance(obj.get('sealed'), dict) else None
+    if s is None:
+        return []
+    g = obj.get('gateway') or {}
+    try:
+        salt, iv = base64.b64decode(s['salt']), base64.b64decode(s['iv'])
+        ct = base64.b64decode(s['data']) + base64.b64decode(s['tag'])
+        rounds = int(s.get('rounds') or 0)
+    except (KeyError, ValueError, TypeError):
+        raise ValueError('the sealed part is damaged')
+    if not 1000 <= rounds <= 1000000:
+        raise ValueError('the sealed part is damaged')
+    key = hashlib.pbkdf2_hmac('sha256', key_hex.encode(), salt, rounds, 32)
+    aad = ('zgw-backup-1|%s|%d' % (g.get('id') or '', int(obj.get('created') or 0))).encode()
+    plain = push_gcm_open(key, iv, ct, aad)
+    try:
+        got = json.loads(plain.decode('utf-8'))
+    except ValueError:
+        raise ValueError('the sealed part is damaged')
+    return got if isinstance(got, list) else []
+
+
+def espbk_seal(obj, entries, passphrase):
+    """obj with its secrets sealed again under a passphrase (a download for the gateway's own page)."""
+    salt, iv = secrets.token_bytes(16), secrets.token_bytes(12)
+    key = hashlib.pbkdf2_hmac('sha256', passphrase.encode(), salt, 100000, 32)
+    aad = ('zgw-backup-1|%s|%d' % ((obj.get('gateway') or {}).get('id') or '', int(obj.get('created') or 0))).encode()
+    ct = push_gcm_seal(key, iv, json.dumps(entries, separators=(',', ':')).encode(), aad)
+    out = dict(obj)
+    out['sealed'] = {'cipher': 'aes-256-gcm', 'kdf': 'pbkdf2-sha256', 'rounds': 100000,
+                     'salt': base64.b64encode(salt).decode(), 'iv': base64.b64encode(iv).decode(),
+                     'tag': base64.b64encode(ct[-16:]).decode(), 'data': base64.b64encode(ct[:-16]).decode()}
+    return out
+
+
+def espbk_restore(d, box, rid, by, say=lambda w: None, from_other=False):
+    """A stored backup onto a gateway (its own, or - from_other - another's onto it): sent in chunks, looked
+    at by the gateway (the preview), then every section it knows applied but the ZIGMon pairing (it is paired
+    here already); it restarts. Pins its board does not have are said."""
+    rows = sbk_rows(d, rid=rid, with_data=True)
+    row = rows[0] if rows else None
+    if not row or not str(row['dev']).startswith('esp:'):
+        raise ValueError('there is no gateway backup %s' % rid)
+    if row['dev'] != box['dev'] and not from_other:
+        raise ValueError('that backup is not one of %s' % box['label'])
+    raw = bytes(row.pop('data') or b'')
+    if hashlib.sha256(raw).hexdigest() != row.get('sha256'):
+        raise ValueError('the stored backup does not match its checksum - it is not sent')
+    obj = json.loads(raw.decode('utf-8'))
+    src = espbk_check_file(obj)['id']
+    gw = _espbk_row(d, box)
+    hello = d._esp_rt_of(box['gwid']).get('hello') or gw.get('hello') or {}
+    if not hello.get('backup'):
+        raise ValueError('its firmware (%s) cannot take a backup back - 1.3 or newer can' % (hello.get('fw') or '?'))
+    say('sending the backup')
+    off = 0
+    while off < len(raw) or off == 0:
+        piece = raw[off:off + ESPBK_CHUNK]
+        d._esp_call(gw, 'POST', '/backup/chunk?offset=%d' % off, raw=piece, timeout=30.0)
+        off += len(piece)
+        if not piece:
+            break
+    key = espbk_key(d, src)
+    say('looking at it')
+    _s, pv = d._esp_call(gw, 'POST', '/backup/preview', {'key': key}, timeout=120.0)
+    if pv.get('secrets') == 'wrong':
+        raise ValueError('its secrets do not open with the key kept here - nothing was restored')
+    secs = [x['id'] for x in pv.get('sections') or [] if isinstance(x, dict) and x.get('here') is not False
+            and not x.get('pairing') and isinstance(x.get('id'), str)]
+    flagged = ['GPIO %s (%s: %s)' % (p.get('pin'), p.get('role'), p.get('problem')) for x in pv.get('sections') or []
+               if isinstance(x, dict) for p in x.get('pins') or [] if isinstance(p, dict) and p.get('problem')]
+    say('restoring - it restarts with the settings')
+    d._esp_call(gw, 'POST', '/backup/apply', {'sections': secs, 'key': key, 'confirm': 'restore'}, timeout=120.0)
+    st = sbk_states(d).get(box['box']) or {}
+    sbk_state_put(d, box['box'], dict(st, fresh=False, differs=False, fp=row.get('fp') or st.get('fp')))
+    d.notice_clear('espbk-empty-' + box['gwid'])
+    warn = ('pins its board does not have stay off: %s' % '; '.join(flagged[:6])) if flagged else ''
+    return {'warn': warn, 'fw': hello.get('fw') or '', 'model': hello.get('board') or 'generic', 'reachable': True,
+            'differs': False, 'sections': secs}
+
+
+def espbk_takeover(d, old, new, by):
+    """The new gateway takes the old one's place: its devices are the old ones' (the same ids, so their
+    history, rules, scenes and deck keys go on), its backups move to it, the old entry is retired."""
+    d._esp_init()
+    with d._esp_lock:
+        rows = d.esp_rows()
+        o = next((r for r in rows if r['id'] == old), None)
+        n = next((r for r in rows if r['id'] == new), None)
+        if n is None:
+            raise ValueError('the new gateway is not paired')
+        if o is None and not any(str(x['dev']) == 'esp:' + old for x in sbk_rows(d)):
+            raise ValueError('there is nothing of %s to take over' % old)
+        made = [e['id'] for e in d.esp_entities(n)]
+        n['devices_of'] = (o or {}).get('devices_of') or old
+        for k in ('use', 'gone', 'receivers', 'auto_restore'):
+            if o and o.get(k) is not None:
+                n[k] = o[k]
+        if o and o.get('name'):
+            n['name'] = o['name']
+        rows = [r for r in rows if r['id'] != old]
+        d._esp_put(rows)
+        d.esp_rows()                                     # the alias, at once
+        rt = d._esp_rt.pop(old, None)
+        if rt:
+            rt['gen'] = -1
+            if rt.get('wake'):
+                rt['wake'].set()
+    # what the new one made of its own before it took over goes (its ids were its own)
+    for eid in made:
+        dev = 'esp:%s:%s' % (new, eid)
+        if dev != d.esp_device_id(new, eid) and d.store.device(dev):
+            d.store.mark_removed(dev)
+            d.live.pop(dev, None)
+    with d.store.lock:
+        moved = d.store.db.execute('UPDATE shelly_backups SET dev=? WHERE dev=?', ('esp:' + new, 'esp:' + old)).rowcount
+    with SBK_LOCK:
+        st = sbk_states(d)
+        st.pop('esp:' + old, None)
+        d.store.set_meta('sbk:state', json.dumps(st))
+    d.store.add_event('security', 'ESP32 gateway %s (%s) took the place of %s: its devices keep their ids, history, '
+                      'rules and keys; %d backup(s) moved to it (%s)' % (n.get('name') or new, new, old, moved, by), 'warn',
+                      d.esp_device_id(new))
+    try:
+        d.esp_detect(new, quiet=True)
+    except (EspError, ValueError) as e:
+        log('ESP32 gateway %s: describing it after the take-over: %s' % (new, getattr(e, 'words', None) or e), 'debug')
+    d.bump()
+    return moved
+
+
+def espbk_post(d, act, b, by):
+    if act == 'esp_auto':
+        box = sbk_find_box(d, b.get('box'))
+        if box.get('kind') != 'esp32':
+            raise ValueError('only a gateway restores by itself')
+        on = b.get('on') is True or str(b.get('on')) in ('1', 'true', 'on')
+        d._esp_change(box['gwid'], auto_restore=on)
+        d.store.add_event('control', '%s set %s to %s its backup by itself when it comes back empty' % (
+            by, box['label'], 'restore' if on else 'not restore'), 'info')
+        return dict(sbk_view(d), message='saved')
+    # esp_replace: the backup `id` (of the old gateway) onto the gateway `to`, which then takes its place
+    try:
+        rid = int(b.get('id'))
+    except (TypeError, ValueError):
+        raise ValueError('which backup?')
+    rows = sbk_rows(d, rid=rid)
+    if not rows or not str(rows[0]['dev']).startswith('esp:'):
+        raise ValueError('there is no gateway backup %s' % rid)
+    old = rows[0]['dev'][4:]
+    new = str(b.get('to') or '')
+    if not ESP_ID_RE.match(new) or d.esp_row(new) is None:
+        raise ValueError('which gateway takes its place? pair the new board first')
+    if new == old:
+        raise ValueError('that is the same gateway - Restore... puts its backup back')
+    if b.get('confirm') != 'replace':
+        raise ValueError('confirm: replace')
+    box = next((x for x in espbk_boxes(d) if x['gwid'] == new), None)
+    steps = [sbk_step(box, 'working', 'starting')]
+
+    def work():
+        step = steps[0]
+        try:
+            got = espbk_restore(d, box, rid, by, sbk_say_into(step), from_other=True)
+            moved = espbk_takeover(d, old, new, by)
+            step.update(state='done', said='restored, and it took the place of %s (%d backup(s) moved)%s'
+                        % (old, moved, '; ' + got['warn'] if got['warn'] else ''))
+        except (EspError, ValueError, OSError, sqlite3.Error) as e:
+            step.update(state='failed', said=str(getattr(e, 'words', None) or e)[:300])
+            d.store.add_event('device', 'replacing gateway %s by %s (%s) failed: %s' % (
+                old, box['label'], by, str(getattr(e, 'words', None) or e)[:200]), 'warn', box['event_dev'])
+    sbk_job_start(d, 'restore', by, steps, work)
+    return dict(sbk_view(d), message='restoring the backup of %s onto %s - it restarts, then takes its place' % (old, box['label']))
+
+
+def espbk_download(d, r, b, by):
+    """A gateway's backup to download: its secrets left out, or sealed again under a passphrase given
+    here (the gateway's own page restores it with that passphrase)."""
+    rows = sbk_rows(d, rid=r['id'], with_data=True)
+    obj = json.loads(bytes(rows[0]['data']).decode('utf-8'))
+    src = espbk_check_file(obj)['id']
+    pw = str(b.get('passphrase') or '')
+    if pw:
+        if not 8 <= len(pw) <= 64 or re.search(r'[\x00-\x1f\x7f]', pw):
+            raise ValueError('the passphrase: 8 to 64 characters')
+        entries = espbk_open(obj, espbk_key(d, src))
+        out = espbk_seal(obj, entries, pw)
+        words = 'its secrets sealed with the passphrase given'
+    else:
+        out = dict(obj)
+        out.pop('sealed', None)
+        out['secrets'] = False
+        words = 'without its secrets'
+    data = json.dumps(out, indent=1).encode('utf-8')
+    d.store.add_event('control', '%s downloaded the configuration backup %d of %s (%s)' % (
+        by, r['id'], r.get('name') or r['dev'], words), 'warn' if pw else 'info')
+    safe = re.sub(r'[^A-Za-z0-9._-]', '', str(r['dev']).replace(':', '-'))[:60] or 'esp'
+    return {'ok': True, 'name': 'zigmon-gw-%s-%s%s.json' % (safe, time.strftime('%Y%m%d-%H%M', time.localtime(r['at'])),
+                                                          '-sealed' if pw else ''),
+            'file': base64.b64encode(data).decode('ascii'), 'mime': 'application/json', 'bytes': len(data),
+            'sha256': hashlib.sha256(data).hexdigest()}
 
 
 # ---- mDNS discovery -------------------------------------------------------

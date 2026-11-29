@@ -21,6 +21,7 @@
 #include "core_https.h"
 #include "core_log.h"
 #include "core_netcfg.h"
+#include "core_wifimulti.h"
 #include "core_sys.h"
 #include "core_wifimode.h"
 #include "core_util.h"
@@ -52,7 +53,7 @@ static bool g_haveOwnBssid = false;
 
 static IPAddress toIp(const uint8_t b[4]) { return IPAddress(b[0], b[1], b[2], b[3]); }
 
-bool configured() { return config::net().ssid[0] != 0; }
+bool configured() { return config::net().ssid[0] != 0 || wifimulti::active(); }   // (1.3) or a fallback network
 bool wifiConnected() { return g_wifiOn && WiFi.status() == WL_CONNECTED; }
 // (Ethernet) The gateway is on the network: Ethernet or Wi-Fi has an address.
 bool connected() { return eth::up() || wifiConnected(); }
@@ -96,8 +97,14 @@ static void assertManualDns(bool log) {
 
 static void connectNow() {
   NetConfig& c = config::net();
-  if (!c.ssid[0] || !g_wifiOn || g_radio == wifimode::R_SNIFF_HOP) return;
-  if (!c.dhcp) {
+  if (!configured() || !g_wifiOn || g_radio == wifimode::R_SNIFF_HOP) return;   // (1.3.0) the sniffer has the radio
+  // (1.3) several networks: the one to join now (a fallback takes DHCP; network 1 its own addressing)
+  const char* ssid = c.ssid;
+  const char* pass = c.pass[0] ? c.pass : nullptr;
+  bool main = true;
+  if (wifimulti::active() && !wifimulti::choose(&ssid, &pass, &main)) return;
+  if (!ssid[0]) return;
+  if (!c.dhcp && main) {
     // Arduino's order is (ip, gateway, subnet, dns1, dns2). Without a manual DNS the router is it.
     IPAddress d1 = c.dnsManual ? toIp(c.dns) : toIp(c.gw);
     IPAddress d2 = c.dnsManual && !netcfg::isZeroIp(c.dns2) ? toIp(c.dns2) : IPAddress((uint32_t)0);
@@ -105,8 +112,8 @@ static void connectNow() {
   } else {
     WiFi.config(IPAddress((uint32_t)0), IPAddress((uint32_t)0), IPAddress((uint32_t)0));
   }
-  LOGI("wifi", "connecting to \"%s\" (%s%s)", c.ssid, c.dhcp ? "DHCP" : "static", c.dnsManual ? ", manual DNS" : "");
-  WiFi.begin(c.ssid, c.pass[0] ? c.pass : nullptr);
+  LOGI("wifi", "connecting to \"%s\" (%s%s)", ssid, c.dhcp || !main ? "DHCP" : "static", c.dnsManual && main ? ", manual DNS" : "");
+  WiFi.begin(ssid, pass);
   applyRadio();   // TX power takes effect once the station runs
   g_lastAttempt = millis();
 }
@@ -412,6 +419,8 @@ void loop() {
     LOGI("time", "NTP sync: %s", formatLocal(g_lastSync).c_str());
   }
   safePoll();
+  // (1.3) several networks: a join that did not happen, or a more preferred network back in range
+  if (g_wifiOn && configured() && g_choose.wifiWanted() && !g_safe.active() && wifimulti::tick(now)) connectNow();
   // Auto-reconnect normally does it; this catches a stuck driver (and a first failed join).
   if (!now && configured() && g_wifiOn && g_choose.wifiWanted() && !g_scanning && millis() - g_lastAttempt > 30000)
     connectNow();

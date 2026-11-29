@@ -464,6 +464,133 @@ const char* installProblem(const Manifest& m, const char* chip, const char* boar
   return "the version does not read";
 }
 
+namespace {
+
+// printable ASCII, no quotes or backslashes (it is shown on the pages), at least one character
+bool textOk(const char* t) {
+  if (!t || !*t) return false;
+  for (; *t; t++)
+    if ((unsigned char)*t < 32 || (unsigned char)*t > 126 || *t == '"' || *t == '\\' || *t == '<' || *t == '>') return false;
+  return true;
+}
+
+bool httpsOk(const char* u) {
+  if (strncmp(u, "https://", 8) != 0 || strlen(u) < 12) return false;
+  for (const char* p = u; *p; p++)
+    if ((unsigned char)*p <= 32 || (unsigned char)*p > 126 || *p == '"' || *p == '\\' || *p == '<' || *p == '>') return false;
+  return true;
+}
+
+bool thirdPartyMode(const char* m) {
+  return !strcmp(m, "zigbee_ncp") || !strcmp(m, "zigbee_router") || !strcmp(m, "thread_rcp");
+}
+
+bool readThirdParty(Reader& r, efr::ThirdParty* t, char* why, size_t cap) {
+  memset(t, 0, sizeof *t);
+  bool hasSize = false;
+  if (!r.eat('{')) { say(why, cap, "firmware.json: a third-party radio image is not an object"); return false; }
+  if (!r.eat('}')) {
+    do {
+      char key[24];
+      bool fits = true;
+      if (!r.str(key, sizeof key, &fits) || !r.eat(':')) { say(why, cap, "firmware.json does not read"); return false; }
+      struct { const char* k; char* dst; size_t cap; } S[] = {
+          {"mode", t->mode, sizeof t->mode},          {"target", t->target, sizeof t->target},
+          {"board", t->board, sizeof t->board},       {"product", t->product, sizeof t->product},
+          {"version", t->version, sizeof t->version}, {"file", t->file, sizeof t->file},
+          {"url", t->url, sizeof t->url},             {"sha256", t->sha256, sizeof t->sha256},
+          {"source", t->source, sizeof t->source},    {"license", t->license, sizeof t->license}};
+      bool done = false;
+      for (auto& f : S) {
+        if (strcmp(key, f.k) != 0) continue;
+        if (!r.str(f.dst, f.cap, &fits) || !fits) {
+          say(why, cap, "firmware.json: a third-party radio image's %s does not read (or is too long)", f.k);
+          return false;
+        }
+        done = true;
+      }
+      if (done) continue;
+      if (strcmp(key, "size") == 0) {
+        bool isU = false;
+        if (!r.num(&t->size, &isU) || !isU) {
+          say(why, cap, "firmware.json: a third-party radio image's size is not a whole number");
+          return false;
+        }
+        hasSize = true;
+      } else if (!r.skip(1)) {
+        say(why, cap, "firmware.json does not read");
+        return false;
+      }
+    } while (r.eat(','));
+    if (!r.eat('}')) { say(why, cap, "firmware.json does not read"); return false; }
+  }
+  if (!thirdPartyMode(t->mode)) { say(why, cap, "firmware.json: a third-party radio image is for no known radio mode"); return false; }
+  if (!chipOk(t->target)) { say(why, cap, "firmware.json: a third-party radio image's target is not valid"); return false; }
+  if (!t->board[0]) snprintf(t->board, sizeof t->board, "%s", board::GENERIC);
+  if (!board::normKey(t->board)) { say(why, cap, "firmware.json: a third-party radio image's board is not valid"); return false; }
+  if (!fileOk(t->file) || !httpsOk(t->url) || !hex64(t->sha256) || !hasSize || t->size < 64 || t->size > RADIO_MAX) {
+    say(why, cap, "firmware.json: a third-party radio image lacks a valid file, https URL, size or sha256");
+    return false;
+  }
+  if (!textOk(t->product) || !textOk(t->version) || !textOk(t->source) || !textOk(t->license)) {
+    say(why, cap, "firmware.json: a third-party radio image lacks its product, version, source or licence");
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+int parseRadioThirdParty(const char* json, size_t n, const char* target, const char* boardId, efr::ThirdParty* out, int max,
+                         char* why, size_t cap) {
+  if (!json || n == 0 || n > MANIFEST_MAX) {
+    say(why, cap, "firmware.json is empty or too big");
+    return -1;
+  }
+  Reader r{json, json + n};
+  int count = 0;
+  bool product = false;
+  if (!r.eat('{')) { say(why, cap, "firmware.json is not a JSON object"); return -1; }
+  if (!r.eat('}')) {
+    do {
+      char key[24];
+      bool fits;
+      if (!r.str(key, sizeof key, &fits) || !r.eat(':')) { say(why, cap, "firmware.json does not read"); return -1; }
+      if (strcmp(key, "product") == 0) {
+        char v[32];
+        if (!r.str(v, sizeof v, &fits)) { say(why, cap, "firmware.json does not read"); return -1; }
+        product = strcmp(v, "ZIGMon Gateway") == 0;
+      } else if (strcmp(key, "radio_third_party") == 0) {
+        if (!r.eat('[')) { say(why, cap, "firmware.json: radio_third_party is not a list"); return -1; }
+        int listed = 0;
+        if (!r.eat(']')) {
+          do {
+            efr::ThirdParty t;
+            if (!readThirdParty(r, &t, why, cap)) return -1;
+            if (++listed > 32) { say(why, cap, "firmware.json lists too many third-party radio images"); return -1; }
+            if (!target || strcmp(t.target, target) != 0 || !board::sameBoard(t.board, boardId)) continue;
+            for (int i = 0; i < count; i++)
+              if (!strcmp(out[i].mode, t.mode)) {
+                say(why, cap, "firmware.json lists two third-party images for the mode %s", t.mode);
+                return -1;
+              }
+            if (count < max) out[count++] = t;
+          } while (r.eat(','));
+          if (!r.eat(']')) { say(why, cap, "firmware.json does not read"); return -1; }
+        }
+      } else if (!r.skip(1)) {
+        say(why, cap, "firmware.json does not read");
+        return -1;
+      }
+    } while (r.eat(','));
+    if (!r.eat('}')) { say(why, cap, "firmware.json does not read"); return -1; }
+  }
+  r.ws();
+  if (r.p != r.end) { say(why, cap, "firmware.json has more after its end"); return -1; }
+  if (!product) { say(why, cap, "firmware.json is not of the ZIGMon Gateway"); return -1; }
+  return count;
+}
+
 bool parseRadioManifest(const char* json, size_t n, const char* target, const char* boardId, RadioManifest* out,
                         char* why, size_t cap) {
   memset(out, 0, sizeof *out);
