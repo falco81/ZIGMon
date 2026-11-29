@@ -38,6 +38,7 @@ typedef struct {
 
 typedef struct {
   uint8_t rxStatus, radioState, txStatus, txDone, rfPath;
+  uint8_t rxStep, txStep;  /* (1.0.2) the ZR_STEP_* that kept RX / TX from starting, 0 none */
   uint16_t valid, invalid, txMs;
   int8_t rssiMin, rssiMax, rssiAvg;
   uint32_t railEvents, rxPackets;
