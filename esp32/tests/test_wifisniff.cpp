@@ -405,6 +405,9 @@ static void testAirtime() {
   CHECK(db.overlapLoad(1, 13) > db.overlapLoad(11, 13));
 }
 
+// the channel byte sits in the padding: a station is no bigger than before (128-384 of them in PSRAM)
+static_assert(sizeof(Station) == 176, "Station grew");
+
 static void testTables() {
   printf("the tables: access points, stations, probes, clients, hidden revealed, eviction\n");
   Ap aps[3];
@@ -452,6 +455,13 @@ static void testTables() {
   db.onFrame(meta(600, 6, -52, 1200), d.data(), captureLen(d.data(), d.size()), 6, 0);
   s = db.findStation(STA1);
   CHECK(s && memcmp(s->bssid, AP1, 6) == 0 && s->bytes == 1200 && s->rssiLast == -52);
+  // (the tracked-devices picker) the channel each station was last heard on: probes on 6, then data on 11
+  CHECK(s->ch == 6 && db.findStation(STA2)->ch == 6);
+  d = data(true, true, STA1, AP1, 0x0800, 0);
+  db.onFrame(meta(650, 11, -52, 1200), d.data(), captureLen(d.data(), d.size()), 6, 0);
+  CHECK(db.findStation(STA1)->ch == 11 && db.findStation(STA2)->ch == 6);
+  db.onFrame(meta(660, 0, -52, 1200), d.data(), captureLen(d.data(), d.size()), 6, 0);   // channel unknown: kept
+  CHECK(db.findStation(STA1)->ch == 11);
   db.tick(7);
   CHECK(db.findAp(AP1)->clients == 1);
   // what ZIGMon may get: counts always, addresses and probe SSIDs only when shared

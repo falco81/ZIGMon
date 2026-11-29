@@ -34,7 +34,8 @@ class Sniff:
                          'watch_ssids': '', 'trusted_bssids': '', 'watch_channels': '', 'deauth_threshold': 30, 'beacon_threshold': 30,
                          'probe_threshold': 60, 'alert_hold': 300, 'alerts_zigmon': True, 'eapol_alerts': True, 'share_macs': False,
                          'show_probes': True, 'pcap': True, 'presence': False,
-                         'tracked': [{'name': 'Living-room TV', 'mac': '00:1E:75:5A:6B:7C', 'away': 10, 'id': 'living_room_tv'}]}
+                         'tracked': [{'name': 'Living-room TV', 'mac': '00:00:5E:00:53:10', 'away': 10, 'id': 'living_room_tv'}]}
+        self.nvs_full = False   # (mock only: POST /m/wifisniff/x/mock_nvs_full) the next saves fail as the firmware's does
         r = self.rnd
         nets = [('Home Wi-Fi', 6, 'WPA2/WPA3', 'required', [0x3C, 0xA6, 0x2F], 'ax', 40, 2, True),
                 ('Home Wi-Fi', 11, 'WPA2/WPA3', 'required', [0x3C, 0xA6, 0x2F], 'ax', 20, 2, True),
@@ -63,17 +64,30 @@ class Sniff:
                                  trusted=False, clients=0, seen=95, cc='', sec='WPA2', pmf=''))
             self.aps.append(dict(self.aps[0], bssid='02:5E:AD:0B:EE:F2', ch=1, rssi=-49, min=-52, max=-46, vendor=None, random=True,
                                  trusted=False, clients=0, seen=40, cc='', sec='Open', pmf=''))
-        probes = ['Home Wi-Fi', 'Office', 'Train Wi-Fi', 'Hotel Lobby', 'Cafe guest', 'Gym']
+        # The stations heard (the tracked-devices picker lists them). Addresses from the documentation range of RFC 7042
+        # (00:00:5E:00:53:xx) - the stable ones as they are, the randomised ones with a locally administered first byte
+        # (second hex digit 2, 6, A or E); the vendors are made up for the page, as the firmware's OUI table would name them.
+        home, home11, vod = self.aps[0], self.aps[1], self.aps[3]
+        sta = [('00:00:5E:00:53:10', 'LG', home, 6, -58, 4, []),          # tracked already: the living-room TV
+               ('00:00:5E:00:53:21', 'Brother', home, 6, -64, 12, []),
+               ('00:00:5E:00:53:32', 'Sony', home11, 11, -71, 40, []),
+               ('00:00:5E:00:53:43', 'Espressif', home, 6, -49, 2, []),
+               ('00:00:5E:00:53:54', 'Raspberry Pi', None, 1, -83, 600, ['Workshop']),
+               ('00:00:5E:00:53:65', None, None, 11, -86, 3500, ['DIRECT-42-Printer']),
+               ('02:00:5E:00:53:A1', None, home, 6, -52, 1, []),
+               ('06:00:5E:00:53:B2', None, None, 1, -77, 30, ['Train Wi-Fi', 'Hotel Lobby']),
+               ('0A:00:5E:00:53:C3', None, None, 6, -80, 200, ['Office']),
+               ('0E:00:5E:00:53:D4', None, home11, 11, -60, 5, []),
+               ('12:00:5E:00:53:E5', None, None, 13, -88, 900, ['Gym']),
+               ('1E:00:5E:00:53:F6', None, vod, 1, -74, 60, [])]
         self.clients = []
-        for i in range(14):
-            randomised = i % 3 != 0
-            ap = self.aps[r.choice([0, 0, 1, 2, 3, 7])] if i % 4 else None
-            self.clients.append({'mac': mac(r, None if randomised else r.choice([[0xA4, 0x5E, 0x60], [0x00, 0x16, 0x32], [0x00, 0x1E, 0x75], [0xB8, 0x27, 0xEB]])),
-                                 'random': randomised, 'vendor': None if randomised else r.choice(['Apple', 'Samsung', 'LG', 'Raspberry Pi']),
-                                 'bssid': ap['bssid'] if ap else None, 'ssid': ap['ssid'] if ap and ap['ssid'] else None,
-                                 'rssi': r.randrange(-90, -45), 'fps': round(r.uniform(0, 30), 1), 'frames': r.randrange(10, 40000),
-                                 'bytes': r.randrange(800, 9000000), 'probes': r.sample(probes, r.randrange(0, 4)) if not ap else [],
-                                 'seen': r.randrange(30, 4000), 'ago': r.randrange(0, 90)})
+        for m, vendor, ap, ch, rssi, ago, pr in sta:
+            c = {'mac': m, 'random': bool(int(m[1], 16) & 2), 'bssid': ap['bssid'] if ap else None, 'ssid': ap['ssid'] if ap else None,
+                 'rssi': rssi, 'ch': ch, 'fps': round(r.uniform(0, 30), 1), 'frames': r.randrange(10, 40000), 'bytes': r.randrange(800, 9000000),
+                 'probes': pr, 'seen': ago + r.randrange(30, 4000), 'ago': ago}
+            if vendor:
+                c['vendor'] = vendor
+            self.clients.append(c)
         self.alerts = []
         if mode == 'sniffer-alerts':
             now = int(time.time())
@@ -251,6 +265,12 @@ class Sniff:
             s = dict(self.settings, enabled=self.on)
             return 200, {'ok': True, 'module': dict(MOD, enabled=self.on), 'schema': self.schema(enabled_field), 'settings': s, 'items': [],
                          'entities': self.entities(), 'states': self.states(), 'discover': {}}
+        if p == '/m/wifisniff/x/mock_nvs_full' and body is not None:
+            self.nvs_full = bool(body.get('on', True))
+            return 200, {'ok': True}
+        if p == '/m/wifisniff/settings' and body is not None and self.nvs_full:
+            # as mod_wifisniff.cpp's settingsSet() when NVS refuses the write: 400, nothing changed
+            return 400, {'ok': False, 'error': 'the settings could not be stored (NVS full or out of memory): nothing changed, try again'}
         if p in ('/m/wifisniff/enabled', '/m/wifisniff/settings') and body is not None:
             if 'enabled' in body:
                 code, r = self.set_mode('sniffer' if body.get('enabled') else 'client', eth_up)

@@ -1836,7 +1836,8 @@ EAPOL frame too). Tables in PSRAM, per board: 64 access points and 128 stations 
   `alert_hold` (s, 300), `alerts_zigmon` (default on), `eapol_alerts`, `share_macs` (default **off**),
   `show_probes`, `pcap`, `presence`, `tracked` (type `objects`: `name`, `mac`, `away` in minutes 1-120, `id`).
 - **Web calls** `/api/m/wifisniff/x/`: `status`, `aps`, `clients`, `channels`, `alerts`, `trust {bssid, trusted}`,
-  `clear`. **The pcap**: `POST /api/dl {"what":"wifipcap","password":...}` (10.6: the admin password again, a
+  `clear`. A `clients` row carries `ch` (the channel it was last heard on; additive) for the tracked-devices picker.
+  A settings save NVS refuses answers 400 (`the settings could not be stored ...`) and changes nothing. **The pcap**: `POST /api/dl {"what":"wifipcap","password":...}` (10.6: the admin password again, a
   one-time link) - libpcap 2.4, link type 127 (radiotap: flags, channel, dBm signal and noise).
 
 ### 18.3 Entities
