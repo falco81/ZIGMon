@@ -1426,8 +1426,9 @@ The **EFR32MG26** stays in reset here; using it as a second radio is separate wo
 
 ### Memory (2 MB PSRAM)
 
-The build: **about 82 KB of static internal RAM** (of 320 KB), the image ~2.0 MB (of the 3 MB app
-partition). PSRAM holds what is big and rarely touched; on this board it is planned like this
+The build (1.3.0): **about 92 KB of static internal RAM** (94 116 bytes of 320 KB), the image 2.39 MB (of the
+3 MB app partition of our scheme; SMLIGHT's slots are 6.3 MB). Measured on the board with 1.2.0: 154 KB of internal
+RAM and 1.95 MB of PSRAM free after the start. PSRAM holds what is big and rarely touched; on this board it is planned like this
 (the worst case, everything on at once):
 
 | In PSRAM | At most |
@@ -1439,8 +1440,12 @@ partition). PSRAM holds what is big and rarely touched; on this board it is plan
 | the event history (64 events here instead of 128) and the log (256 lines) | ~60 KB |
 | task stacks moved to PSRAM (the network worker) | ~12 KB |
 | the modules' tables when on (BLE sensors and presence: their learn lists are 16 / 24 here instead of 24 / 32; IR buttons; 433 MHz codes) | ~60 KB |
+| (1.3.0) BLE sensors' larger tables (every BTHome quantity: ~400 B a sensor, 20 sensors, 16 learn rows) | ~15 KB |
+| (1.3.0) the data partition when on: the log's buffer (4 KB) and LittleFS's caches (4 files open at most) | ~10 KB |
+| (1.3.0) a download: one 4 KB piece at a time | 4 KB |
 
-That is about **0.5 MB of 2 MB**, so ~1.5 MB stays free. The System page's Memory card shows the
+That is about **0.55 MB of 2 MB**, so ~1.45 MB stays free (the board button, health, the core dump and the
+duty change add nothing worth counting). The System page's Memory card shows the
 real figures, and warns when the build has less PSRAM than the board (a wrong *Tools > PSRAM*).
 
 ### What needs the real board

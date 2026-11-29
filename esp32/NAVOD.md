@@ -1217,6 +1217,10 @@ držený v resetu na GPIO 21, skenování BLE (rozpoznané BTHome senzory Shelly
 
 ### Paměť (2 MB PSRAM)
 
+(1.3.0) Sestavení: **asi 92 KB statické vnitřní RAM** (94 116 bajtů z 320 KB), obraz 2,39 MB. Naměřeno na desce s 1.2.0:
+po startu 154 KB volné vnitřní RAM a 1,95 MB volné PSRAM. Nové tabulky 1.3.0 (větší tabulky BLE senzorů ~15 KB, datový
+oddíl ~10 KB, stahování 4 KB) vezmou z PSRAM asi 30 KB; volných zůstává ~1,45 MB.
+
 Sestavení: **asi 82 KB statické vnitřní RAM** (z 320 KB), obraz ~2,0 MB (z 3MB oddílu). Do PSRAM jde,
 co je velké a málo používané; nejhorší případ (vše zapnuto): mbedTLS (tři relace HTTPS a jedna
 odchozí) ~170 KB, buffery Wi-Fi a lwIP ~100 KB (s „jen Ethernet“ žádné), dokumenty JSON jednoho
