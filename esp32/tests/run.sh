@@ -199,6 +199,9 @@ signed('other.json', [one('efr32mg21', 'slzb-07')])
 PY
 EFR_GH_DIR="$out/radio_gh" "$out/efr32"
 make -s -C "$here/../../efr32" test B="$out/efr32fw" HOSTCC="${CC:-gcc}"
+# (1.3.0) no task deletes itself while it holds a lock (the SLZB froze after "Check GitHub" on the EFR32 page)
+python3 "$here/locklint.py" --selftest
+python3 "$here/locklint.py" "$sketch"
 python3 "$here/../../test/mockefr32.py" --selftest "$out/efr32"
 # (radio modes, PROTOCOL.md 14.8) the modes, the detection of a coordinator / RCP / router, the TCP bridge's pump
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DESP_TESTS_DIR="\"$here\"" \

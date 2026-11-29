@@ -16,6 +16,7 @@ void begin();
 bool safeMode();
 // One line for the banner: "the last 3 starts ended in a crash (a panic) within a minute"
 const char* safeReason();
+const char* lastReset();   // (1.3.0) why the last start ended, in words (System, Gateway)
 // Leaves safe mode: the count is cleared and the gateway restarts normally (deferred).
 void leaveSafeMode(const char* by);
 void loop();

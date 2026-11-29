@@ -94,6 +94,17 @@ void begin() {
     p.end();
   }
   uint8_t kind = resetKind(esp_reset_reason(), &g_resetName);
+  {   // (1.3.0) core_sys's Guard restarted the gateway: its lock was held for minutes (a frozen gateway)
+    Preferences q;
+    if (q.begin(NS, false)) {
+      if (q.getUChar("stuck", 0)) {
+        q.remove("stuck");
+        g_resetName = "the gateway froze (its lock held for 2 minutes) and restarted itself";
+        kind = RK_CRASH;
+      }
+      q.end();
+    }
+  }
   BootRecord now = onBoot(last, kind, &g_safe);
   g_early = now.early;
   putBoot(now);
@@ -106,6 +117,7 @@ void begin() {
 }
 
 bool safeMode() { return g_safe; }
+const char* lastReset() { return g_resetName; }
 const char* safeReason() { return g_reason; }
 
 void leaveSafeMode(const char* by) {

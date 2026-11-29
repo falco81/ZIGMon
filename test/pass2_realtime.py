@@ -439,7 +439,10 @@ try:
         check(all(sorted(o) == [0, 1, 2, 3] for o in orders), 'a socket of the strip was missed: %r' % orders)
         if WARM:
             # four kept ready for a strip a scene switches as one: none of the four waits
+            # (5.62) four at once is an opt-in again (plug_commands_at_once, default 1: real boxes switched in a random
+            # order when asked four at once) - what is checked here is that four spares serve four at once
             zigmon.CONFIG['plug_warm_spare'] = 4
+            zigmon.CONFIG['plug_commands_at_once'] = 4
             lasts, conns = [], 0
             for _ in range(2):
                 quiet(QUIET)
@@ -448,6 +451,7 @@ try:
                     lasts.append(max(times))
                 conns += len(on_path)
             zigmon.CONFIG['plug_warm_spare'] = 1
+            zigmon.CONFIG['plug_commands_at_once'] = 1
             print('  with four kept ready: the last of four at %s ms, %d connects on the way'
                   % ([round(x, 1) for x in lasts], conns))
             check(len(lasts) == 2 and max(lasts) < HANDSHAKE * 1000 * 0.75 and not conns,

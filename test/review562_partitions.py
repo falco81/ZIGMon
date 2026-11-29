@@ -111,7 +111,9 @@ ok.unlink()
 # a manifest that was right, and then an image over 3 MB in its place (size and SHA-256 updated): check says why
 big.write_bytes(image(2 * MB, ver))
 d.write_manifest(dist, d.SKETCH, ver, {}, [('esp32s3', 'generic', str(big), '', 'fqbn', {})])
-check(d.check(dist) == [], 'a good dist: %r' % d.check(dist))
+# (this fake dist carries no radio images: what check says of those is another test's, review563_efr32_modes)
+noradio = lambda probs: [x for x in probs if 'radio' not in x and 'pinned' not in x]
+check(noradio(d.check(dist)) == [], 'a good dist: %r' % d.check(dist))
 big.write_bytes(image(d.OTA_MAX + 1, ver))
 m = json.loads((dist / 'firmware.json').read_text())
 m['builds'][0].update(size=big.stat().st_size, sha256=hashlib.sha256(big.read_bytes()).hexdigest())

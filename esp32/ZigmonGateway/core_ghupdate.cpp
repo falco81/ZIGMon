@@ -603,18 +603,22 @@ void task(void*) {
   }
   if (mj >= 0) {   // (radio modes)
     modeJob(base, mj);
-    Guard gd;
-    g.phase = Phase::Idle;
-    g.modeJob = -1;
+    {
+      Guard gd;   // given back before the task ends: a deleted task never gives its lock back (the gateway froze)
+      g.phase = Phase::Idle;
+      g.modeJob = -1;
+    }
     vTaskDelete(nullptr);
     return;
   }
   if (radio) {
     radioJob(base, install, downgrade);
-    Guard gd;
-    g.phase = Phase::Idle;
-    g.install = false;
-    g.radio = false;
+    {
+      Guard gd;   // given back before the task ends (as above)
+      g.phase = Phase::Idle;
+      g.install = false;
+      g.radio = false;
+    }
     vTaskDelete(nullptr);
     return;
   }

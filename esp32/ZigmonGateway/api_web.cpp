@@ -356,6 +356,7 @@ void systemGet(Ctx& c) {
   d["heap"] = (uint32_t)ESP.getFreeHeap();
   d["heap_min"] = (uint32_t)ESP.getMinFreeHeap();
   d["uptime"] = (uint32_t)(millis() / 1000);
+  d["last_reset"] = health::lastReset();   // (1.3.0)
   d["hostname"] = config::net().hostname;
   d["name"] = config::net().name;
   d["id"] = gatewayId();
