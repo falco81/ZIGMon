@@ -64,14 +64,14 @@ struct State {
   gh::Manifest latest;
   uint32_t checkedAt = 0;          // unix (0: the clock was not set)
   uint32_t checkedMono = 0;
-  char error[160] = {0};
+  char error[200] = {0};
   uint32_t errorAt = 0;
   // (1.3.0) the radio's job and its last look (the same task, one job at a time)
   bool radio = false;
   bool radioKnown = false;
   gh::RadioManifest radioLatest;
   uint32_t radioAt = 0, radioMono = 0;
-  char radioError[160] = {0};
+  char radioError[200] = {0};
   uint32_t radioErrorAt = 0;
 #if GW_WITH_EFR32
   // (radio modes, PROTOCOL.md 14.8) the third-party images pinned in the signed firmware.json: a look, or one fetched
@@ -80,14 +80,14 @@ struct State {
   efr::ThirdParty tp[4];
   uint8_t tpCount = 0;
   uint32_t tpAt = 0;
-  char tpError[160] = {0};
+  char tpError[200] = {0};
   uint32_t tpErrorAt = 0;
 #endif
 };
 State g;
 
 void setError(const char* fmt, const char* a = "", const char* b = "") {
-  char buf[160];
+  char buf[200];
   snprintf(buf, sizeof buf, fmt, a, b);
   Guard gd;
   copyStr(g.error, sizeof g.error, buf);
@@ -121,131 +121,213 @@ struct Get {
 void closeGet(Get& r) {
   if (r.c) {
     esp_http_client_close(r.c);
-    esp_http_client_cleanup(r.c);
+    esp_http_client_cleanup(r.c);   // the TLS context and its socket are freed here, before any next GET
   }
   r.c = nullptr;
 }
 
-// Opens a GET of url and reads the headers. True on a 200; else why into err. Redirects are not
-// followed (a 3xx is an error), the certificate is checked against the core's bundle.
-bool openGetOnce(const char* url, Get& r, String& err, bool* oom) {
-  *oom = false;
+// What the client says about a failure: the TLS layer's last error (cleared), the socket's errno, internal RAM.
+void collect(Get& r, gh::GetFailure& f) {
+  int code = 0, flags = 0;
+  esp_err_t te = r.c ? esp_http_client_get_and_clear_last_tls_error(r.c, &code, &flags) : ESP_OK;
+  f.lastName = te != ESP_OK ? esp_err_to_name(te) : nullptr;
+  f.tlsCode = code;
+  f.tlsFlags = flags;
+  f.sockErrno = r.c ? esp_http_client_get_errno(r.c) : 0;
+  if (f.sockErrno < 0) f.sockErrno = 0;
+  f.oom = netcfg::tlsOutOfMemory(code, f.lastName ? f.lastName : f.retName) || code == -netcfg::MBEDTLS_ALLOC_FAILED;
+  mem::Stats s = mem::stats();
+  f.intFree = s.intFree;
+  f.intLargest = s.intLargest;
+}
+
+// The reason of f as text into err (a certificate that is not accepted says which check failed).
+void failText(const gh::GetFailure& f, const char* url, String& err) {
+  char host[64];
+  gh::urlHost(url, host, sizeof host);
+  if (f.stage == gh::GetStage::Connect && f.tlsFlags && !f.oom) {
+    char fl[96];
+    err = String("the certificate of ") + host + " is not accepted: " + netcfg::x509FlagsText((uint32_t)f.tlsFlags, fl, sizeof fl);
+    return;
+  }
+  char t[170];
+  gh::getFailureText(f, host, GW_GH_TIMEOUT_MS / 1000, t, sizeof t);
+  err = t;
+}
+
+esp_http_client_handle_t newClient(const char* url, int rx, int tx, const char* accept) {
   esp_http_client_config_t cfg = {};
   cfg.url = url;
   cfg.method = HTTP_METHOD_GET;
   cfg.timeout_ms = GW_GH_TIMEOUT_MS;
   cfg.crt_bundle_attach = esp_crt_bundle_attach;   // verified TLS, hostname checked
-  cfg.buffer_size = 2048;
-  cfg.buffer_size_tx = 1024;
+  cfg.buffer_size = rx;
+  cfg.buffer_size_tx = tx;
   cfg.disable_auto_redirect = true;
-  r.c = esp_http_client_init(&cfg);
+  esp_http_client_handle_t c = esp_http_client_init(&cfg);
+  if (!c) return nullptr;
+  esp_http_client_set_header(c, "User-Agent", "ZIGMon-Gateway/" GW_FW_VERSION);
+  esp_http_client_set_header(c, "Accept", accept);
+  return c;
+}
+
+// One try: opens a GET of url and reads the headers. True on a 200; else f says why (the client is cleaned up).
+bool openGetOnce(const char* url, Get& r, gh::GetFailure& f) {
+  f = gh::GetFailure();
+  r.c = newClient(url, 2048, 1024, "*/*");
   if (!r.c) {
-    err = "out of memory for the HTTP client";
+    f.oom = true;
+    f.retName = "ESP_ERR_NO_MEM";
     return false;
   }
-  esp_http_client_set_header(r.c, "User-Agent", "ZIGMon-Gateway/" GW_FW_VERSION);
-  esp_http_client_set_header(r.c, "Accept", "*/*");
   mem::log("github", "before TLS");
   esp_err_t e = esp_http_client_open(r.c, 0);
   if (e != ESP_OK) {
-    int code = 0, flags = 0;
-    esp_err_t te = esp_http_client_get_and_clear_last_tls_error(r.c, &code, &flags);
-    const char* name = esp_err_to_name(te != ESP_OK ? te : e);
-    *oom = netcfg::tlsOutOfMemory(code, name);
-    char host[64];
-    gh::urlHost(url, host, sizeof host);
-    char fl[96];
-    if (*oom) err = "no memory for the TLS session (mbedTLS -0x7F00): see `mem`";
-    else if (flags) err = String("the certificate of ") + host + " is not accepted: " + netcfg::x509FlagsText((uint32_t)flags, fl, sizeof fl);
-    else err = String("no connection to ") + host + " (" + name + ")";
+    f.stage = gh::GetStage::Connect;
+    f.ret = e;
+    f.retName = esp_err_to_name(e);
+    collect(r, f);
     closeGet(r);
     return false;
   }
   r.length = esp_http_client_fetch_headers(r.c);
   int st = esp_http_client_get_status_code(r.c);
+  if (r.length < 0 || st < 0) {   // no status line read: this was "HTTP -1"
+    f.stage = gh::GetStage::Headers;
+    f.ret = (int)r.length;
+    collect(r, f);
+    f.status = st;
+    closeGet(r);
+    return false;
+  }
   if (st != 200) {
-    err = String("HTTP ") + st + (st >= 300 && st < 400 ? " (a redirect: not followed)" : st == 404 ? " (not found)" : "");
+    f.stage = gh::GetStage::Status;
+    f.status = st;
     closeGet(r);
     return false;
   }
   return true;
 }
 
-bool openGet(const char* url, Get& r, String& err) {
-  bool oom = false;
-  if (openGetOnce(url, r, err, &oom)) return true;
-  if (!oom) return false;
-  https::dropSessions();          // the web server's sessions make room, once
-  delay(400);
-  return openGetOnce(url, r, err, &oom);
+// Waits before the next try of url as gh::getRetryMs says; false: no more tries.
+bool retryAfter(const gh::GetFailure& f, const char* url, const String& err, int tries, bool* oomRetried) {
+  bool drop = false;
+  uint32_t ms = gh::getRetryMs(f, tries, *oomRetried, &drop);
+  if (!ms) return false;
+  char host[64];
+  gh::urlHost(url, host, sizeof host);
+  LOGW("github", "%s: %s; trying again in %lu ms", host, err.c_str(), (unsigned long)ms);
+  if (drop) {
+    https::dropSessions();          // the web server's sessions make room, once
+    *oomRetried = true;
+  }
+  delay(ms);
+  return true;
 }
 
-// A small file whole into a buffer of its own (bigAlloc; the caller frees). At most max bytes.
+// Opens a GET of url with a fresh client per try (gh::getRetryMs: once after an out-of-memory, once after a
+// connection that broke or closed without an answer). True on a 200; else why into err. Redirects are not followed
+// (a 3xx is an error), the certificate is checked against the core's bundle.
+bool openGet(const char* url, Get& r, String& err) {
+  bool oomRetried = false;
+  for (int tries = 1;; tries++) {
+    gh::GetFailure f;
+    if (openGetOnce(url, r, f)) return true;
+    failText(f, url, err);
+    if (!retryAfter(f, url, err, tries, &oomRetried)) return false;
+  }
+}
+
+// A small file whole into a buffer of its own (bigAlloc; the caller frees). At most max bytes. A connection that
+// breaks during the answer is tried once more.
 bool fetchSmall(const char* url, size_t max, uint8_t** out, size_t* len, String& err) {
   *out = nullptr;
   *len = 0;
-  Get r;
-  if (!openGet(url, r, err)) return false;
-  if (r.length > (int64_t)max) {
-    err = String("the answer is bigger than ") + (unsigned)max + " bytes";
-    closeGet(r);
-    return false;
-  }
   uint8_t* buf = (uint8_t*)bigAlloc(max + 1);
   if (!buf) {
     err = "out of memory";
-    closeGet(r);
     return false;
   }
-  size_t n = 0;
-  for (;;) {
-    int k = esp_http_client_read(r.c, (char*)buf + n, (int)(max + 1 - n));
-    if (k < 0) {
-      err = "the connection broke";
-      break;
-    }
-    if (k == 0) break;
-    n += (size_t)k;
-    if (n > max) {
+  bool oomRetried = false;
+  for (int tries = 1;; tries++) {
+    err = "";
+    Get r;
+    if (!openGet(url, r, err)) break;
+    if (r.length > (int64_t)max) {
       err = String("the answer is bigger than ") + (unsigned)max + " bytes";
+      closeGet(r);
       break;
     }
+    size_t n = 0;
+    bool broke = false;
+    gh::GetFailure f;
+    for (;;) {
+      int k = esp_http_client_read(r.c, (char*)buf + n, (int)(max + 1 - n));
+      if (k < 0) {
+        broke = true;
+        f.stage = gh::GetStage::Body;
+        f.ret = k;
+        collect(r, f);
+        break;
+      }
+      if (k == 0) break;
+      n += (size_t)k;
+      if (n > max) {
+        err = String("the answer is bigger than ") + (unsigned)max + " bytes";
+        break;
+      }
+    }
+    int64_t want = r.length;
+    closeGet(r);
+    if (err.length()) break;
+    if (!broke && want >= 0 && (int64_t)n != want) {
+      broke = true;
+      f = gh::GetFailure();
+      f.stage = gh::GetStage::Body;
+      f.lastName = "ESP_ERR_HTTP_INCOMPLETE_DATA";
+    }
+    if (!broke) {
+      *out = buf;
+      *len = n;
+      return true;
+    }
+    failText(f, url, err);
+    if (!retryAfter(f, url, err, tries, &oomRetried)) break;   // once (openGet has tries of its own)
   }
-  closeGet(r);
-  if (err.length()) {
-    bigFree(buf);
+  bigFree(buf);
+  return false;
+}
+
+// (1.3.0) firmware.json and firmware.json.sig, one after the other (each its own client, the first cleaned up before
+// the second opens), the signature checked by the caller. True with both (bigAlloc: the caller frees them).
+bool fetchSigned(const char* base, uint8_t** man, size_t* manLen, uint8_t** sig, size_t* sigLen, String& err) {
+  char u[gh::URL_MAX + 32];
+  *man = *sig = nullptr;
+  *manLen = *sigLen = 0;
+  if (!gh::joinUrl(base, "firmware.json", u, sizeof u)) {
+    err = "the source URL is not valid";
     return false;
   }
-  if (r.length >= 0 && (int64_t)n != r.length) {
-    bigFree(buf);
-    err = "the answer was cut short";
+  if (!fetchSmall(u, gh::MANIFEST_MAX, man, manLen, err)) {
+    err = String("firmware.json: ") + err;
     return false;
   }
-  *out = buf;
-  *len = n;
+  gh::joinUrl(base, "firmware.json.sig", u, sizeof u);
+  if (!fetchSmall(u, 256, sig, sigLen, err)) {
+    bigFree(*man);
+    *man = nullptr;
+    err = String("firmware.json.sig: ") + err;
+    return false;
+  }
   return true;
 }
 
 #if GW_WITH_EFR32
 // (1.3.0) firmware.json and its signature, then the radio build of this board (efr::checkSignedRadio).
 bool fetchRadioManifest(const char* base, gh::RadioManifest* m, String& err) {
-  char u[gh::URL_MAX + 32];
   uint8_t *man = nullptr, *sig = nullptr;
   size_t manLen = 0, sigLen = 0;
-  if (!gh::joinUrl(base, "firmware.json", u, sizeof u)) {
-    err = "the source URL is not valid";
-    return false;
-  }
-  if (!fetchSmall(u, gh::MANIFEST_MAX, &man, &manLen, err)) {
-    err = String("firmware.json: ") + err;
-    return false;
-  }
-  gh::joinUrl(base, "firmware.json.sig", u, sizeof u);
-  if (!fetchSmall(u, 256, &sig, &sigLen, err)) {
-    bigFree(man);
-    err = String("firmware.json.sig: ") + err;
-    return false;
-  }
+  if (!fetchSigned(base, &man, &manLen, &sig, &sigLen, err)) return false;
   char why[120] = {0};
   const char* bad = efr::checkSignedRadio((const char*)man, manLen, sig, sigLen, gh::RELEASE_KEY, radiofw::TARGET, GW_BOARD_KEY,
                                           m, why, sizeof why);
@@ -311,34 +393,37 @@ bool downloadRadio(const char* base, const gh::RadioManifest& m, String& err) {
 
 // (radio modes) A GET of an absolute https URL, following up to 4 redirects (a GitHub release asset answers 302 to its
 // storage host): the certificate of every host is checked; what is fetched is checked by its SHA-256 anyway.
-bool openGetFollow(const char* url, Get& r, String& err) {
-  esp_http_client_config_t cfg = {};
-  cfg.url = url;
-  cfg.method = HTTP_METHOD_GET;
-  cfg.timeout_ms = GW_GH_TIMEOUT_MS;
-  cfg.crt_bundle_attach = esp_crt_bundle_attach;
-  cfg.buffer_size = 4096;            // a redirect's Location is long (a signed storage URL)
-  cfg.buffer_size_tx = 2048;
-  cfg.disable_auto_redirect = true;
-  r.c = esp_http_client_init(&cfg);
-  if (!r.c) { err = "out of memory for the HTTP client"; return false; }
-  esp_http_client_set_header(r.c, "User-Agent", "ZIGMon-Gateway/" GW_FW_VERSION);
-  esp_http_client_set_header(r.c, "Accept", "application/octet-stream");
+bool openGetFollowOnce(const char* url, Get& r, String& err, gh::GetFailure& f) {
+  f = gh::GetFailure();
+  r.c = newClient(url, 4096, 2048, "application/octet-stream");   // a redirect's Location is long (a signed storage URL)
+  if (!r.c) { err = "out of memory for the HTTP client"; f.oom = true; return false; }
   for (int hop = 0; hop < 5; hop++) {
-    if (esp_http_client_open(r.c, 0) != ESP_OK) {
-      err = hop ? "no connection to where the download was redirected" : "no connection to the image's host";
-      closeGet(r);
-      return false;
+    esp_err_t e = esp_http_client_open(r.c, 0);
+    if (e != ESP_OK) {
+      f.stage = gh::GetStage::Connect;
+      f.ret = e;
+      f.retName = esp_err_to_name(e);
+      collect(r, f);
+    } else {
+      r.length = esp_http_client_fetch_headers(r.c);
+      int st = esp_http_client_get_status_code(r.c);
+      if (r.length < 0 || st < 0) {
+        f.stage = gh::GetStage::Headers;
+        f.ret = (int)r.length;
+        collect(r, f);
+      } else if (st == 200) {
+        return true;
+      } else if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) {
+        esp_http_client_set_redirection(r.c);   // the Location header becomes the URL
+        esp_http_client_close(r.c);
+        continue;
+      } else {
+        f.stage = gh::GetStage::Status;
+        f.status = st;
+      }
     }
-    r.length = esp_http_client_fetch_headers(r.c);
-    int st = esp_http_client_get_status_code(r.c);
-    if (st == 200) return true;
-    if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) {
-      esp_http_client_set_redirection(r.c);   // the Location header becomes the URL
-      esp_http_client_close(r.c);
-      continue;
-    }
-    err = String("HTTP ") + st + (st == 404 ? " (not found)" : "");
+    failText(f, url, err);
+    if (hop && f.stage != gh::GetStage::Status) err = String("where the download was redirected: ") + err;
     closeGet(r);
     return false;
   }
@@ -347,19 +432,20 @@ bool openGetFollow(const char* url, Get& r, String& err) {
   return false;
 }
 
+bool openGetFollow(const char* url, Get& r, String& err) {
+  bool oomRetried = false;
+  for (int tries = 1;; tries++) {
+    gh::GetFailure f;
+    if (openGetFollowOnce(url, r, err, f)) return true;
+    if (!retryAfter(f, url, err, tries, &oomRetried)) return false;
+  }
+}
+
 // (radio modes) firmware.json (signed), its third-party images for this target and board
 bool fetchThirdParty(const char* base, String& err) {
-  char u[gh::URL_MAX + 32];
   uint8_t *man = nullptr, *sig = nullptr;
   size_t manLen = 0, sigLen = 0;
-  if (!gh::joinUrl(base, "firmware.json", u, sizeof u)) { err = "the source URL is not valid"; return false; }
-  if (!fetchSmall(u, gh::MANIFEST_MAX, &man, &manLen, err)) { err = String("firmware.json: ") + err; return false; }
-  gh::joinUrl(base, "firmware.json.sig", u, sizeof u);
-  if (!fetchSmall(u, 256, &sig, &sigLen, err)) {
-    bigFree(man);
-    err = String("firmware.json.sig: ") + err;
-    return false;
-  }
+  if (!fetchSigned(base, &man, &manLen, &sig, &sigLen, err)) return false;
   bool good = sigLen == gh::SIG_LEN && ed25519::verify(sig, gh::RELEASE_KEY, man, manLen);
   efr::ThirdParty tp[4];
   char why[160] = {0};
@@ -480,7 +566,7 @@ void radioJob(const char* base, bool install, bool downgrade) {
     }
   }
   if (!ok) {
-    char buf[160];
+    char buf[200];
     snprintf(buf, sizeof buf, "%s%s", install ? "install: " : "", err.c_str());
     Guard gd;
     copyStr(g.radioError, sizeof g.radioError, buf);
@@ -492,23 +578,9 @@ void radioJob(const char* base, bool install, bool downgrade) {
 
 // firmware.json and its signature, verified, parsed for this chip.
 bool fetchManifest(const char* base, gh::Manifest* m, String& err) {
-  char u[gh::URL_MAX + 32];
   uint8_t *man = nullptr, *sig = nullptr;
   size_t manLen = 0, sigLen = 0;
-  if (!gh::joinUrl(base, "firmware.json", u, sizeof u)) {
-    err = "the source URL is not valid";
-    return false;
-  }
-  if (!fetchSmall(u, gh::MANIFEST_MAX, &man, &manLen, err)) {
-    err = String("firmware.json: ") + err;
-    return false;
-  }
-  gh::joinUrl(base, "firmware.json.sig", u, sizeof u);
-  if (!fetchSmall(u, 256, &sig, &sigLen, err)) {
-    bigFree(man);
-    err = String("firmware.json.sig: ") + err;
-    return false;
-  }
+  if (!fetchSigned(base, &man, &manLen, &sig, &sigLen, err)) return false;
   bool ok = false;
   uint32_t t0 = millis();
   if (sigLen != gh::SIG_LEN) {

@@ -155,7 +155,7 @@ void acceptOne() {
   }
   keepalive(s);
   g_client = s;
-  g_br.attach(ip, nowUnix(), how == efr::ADMIT_HANDOVER);
+  g_br.attach(ip, nowUnix(), how == efr::ADMIT_HANDOVER, ntohs(a.sin_port));
 }
 
 class Io : public efr::BridgeIo {
@@ -333,6 +333,7 @@ void json(JsonObject o) {
     efr::ip4Text(s.clientIp, ip, sizeof ip);
     cl["ip"] = ip;
     cl["since"] = s.clientSince;
+    if (s.clientPort) cl["port"] = s.clientPort;
   } else {
     o["client"] = nullptr;
   }
@@ -346,6 +347,10 @@ void json(JsonObject o) {
   st["handovers"] = s.handovers;
   st["refused"] = s.refused;
   st["disconnects"] = s.disconnects;
+  // (radio modes) how long ago bytes went each way (the pump's clock is millis())
+  uint32_t nowMs = (uint32_t)millis();
+  if (s.lastToClientMs) st["to_client_ago_ms"] = nowMs - s.lastToClientMs;
+  if (s.lastToRadioMs) st["to_radio_ago_ms"] = nowMs - s.lastToRadioMs;
   st["xoffs"] = s.xoffs;
   st["xoff_timeouts"] = s.xoffTimeouts;
   JsonObject r = o["ring"].to<JsonObject>();

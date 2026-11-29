@@ -88,6 +88,8 @@ struct BridgeStats {
   uint32_t ringPeak;                // the ring's fullest
   uint32_t clientIp;                // 0: none
   uint32_t clientSince;             // the client's connect time (the caller's clock, s)
+  uint16_t clientPort;              // (radio modes) its TCP port (0: none / not known)
+  uint32_t lastToClientMs, lastToRadioMs;   // the step's clock when bytes last went each way (0: never)
   uint32_t lastRefusedIp;
   uint8_t lastRefused;              // Admit
 };
@@ -100,7 +102,7 @@ class Bridge {
   void begin(uint8_t* ring, size_t cap, bool swFlow);
   void setSwFlow(bool on) { swFlow_ = on; xoff_ = false; }
   // A client in: the ring is cleared (a handover drops what was for the one before).
-  void attach(uint32_t ip, uint32_t nowS, bool handover);
+  void attach(uint32_t ip, uint32_t nowS, bool handover, uint16_t port = 0);
   void detach();                                  // the client is gone (or closed by us)
   void refused(uint32_t ip, Admit why);
   void flush() { st_.flushed += (uint32_t)ring_.size(); ring_.clear(); xoff_ = false; }   // the radio was reset under it

@@ -121,5 +121,35 @@ const char* radioInstallProblem(const RadioManifest& m, const char* target, cons
 int parseRadioThirdParty(const char* json, size_t n, const char* target, const char* board, efr::ThirdParty* out, int max,
                          char* why, size_t cap);
 
+
+// ---- (1.3.0) why an HTTPS GET failed, and whether to try once more -------------------------------------
+// esp_http_client gives -1 as the status when no status line was read (esp_http_client_fetch_headers failed: the server
+// closed the connection, the TLS read failed, or it timed out); "HTTP -1" told nothing. What core_ghupdate.cpp collects
+// from the client at a failure, turned into a sentence here (unit-tested), and the retry rule.
+enum class GetStage : uint8_t { Connect, Headers, Status, Body };
+static const int HTTP_EAGAIN = 0x7007;              // ESP_ERR_HTTP_EAGAIN: fetch_headers gives -0x7007 on a timeout
+struct GetFailure {
+  GetStage stage = GetStage::Connect;
+  int ret = 0;                    // Connect: esp_http_client_open's esp_err_t; Headers: fetch_headers' return
+  const char* retName = nullptr;  // esp_err_to_name(ret) (Connect)
+  const char* lastName = nullptr; // esp_err_to_name of esp_http_client_get_and_clear_last_tls_error (nullptr: ESP_OK)
+  int tlsCode = 0;                // the mbedTLS code it captured (esp-tls stores it positive: 0x7F00; either sign)
+  int tlsFlags = 0;               // certificate verification flags
+  int sockErrno = 0;              // esp_http_client_get_errno
+  int status = 0;                 // Status: the HTTP status
+  bool oom = false;               // no memory for the TLS session (netcfg::tlsOutOfMemory)
+  uint32_t intFree = 0, intLargest = 0;   // internal RAM at the failure, bytes (0: not known)
+};
+// The user-facing reason (no file name: the caller prefixes it). host: the URL's host. timeoutS: the client's timeout.
+void getFailureText(const GetFailure& f, const char* host, unsigned timeoutS, char* out, size_t cap);
+static const int GET_ATTEMPTS = 3;      // at most: the first, once after an out-of-memory, once after a broken connection
+static const uint32_t GET_RETRY_MS = 1500;
+static const uint32_t GET_OOM_RETRY_MS = 400;   // after the web server's TLS sessions were dropped
+// How long to wait before trying f's GET again with a fresh client (0: do not). tries: the attempts made so far
+// (1 after the first), oomRetried: an out-of-memory retry was made already. Out of memory: once (the caller drops the
+// web server's sessions first, *dropSessions); a connection that broke, timed out or closed without an answer, and
+// HTTP 5xx: once. Never for a certificate that is not accepted or another HTTP answer (404 stays 404).
+uint32_t getRetryMs(const GetFailure& f, int tries, bool oomRetried, bool* dropSessions);
+
 }  // namespace gh
 }  // namespace gw

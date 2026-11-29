@@ -521,6 +521,15 @@ carry a signature by the release key. The gateway needs its clock set (NTP) to c
 certificate, follows no redirects, and opens one TLS connection at a time. It is not looked at
 by itself: only when you press *Check GitHub* or *Install*.
 
+*When a fetch fails* (1.3.0): each GET (`firmware.json`, `firmware.json.sig`, an image) gets a client of its own,
+cleaned up before the next one opens; a connection that breaks, times out or closes before answering is tried once more
+after 1.5 s (a TLS set-up out of memory once after the web server's sessions are dropped; a refused certificate or an
+HTTP answer such as 404 never). The error names the cause rather than "HTTP -1" (what esp_http_client reports when no
+status line was read): `no answer from raw.githubusercontent.com: it closed the connection`, `: nothing within 20 s`,
+`: TLS read failed (mbedTLS -0x0050: connection reset; errno 104)`, `no connection to ... (ESP_ERR_...)`, with the
+internal RAM free at that moment. The same for the Firmware page's and the EFR32 radio page's *Check GitHub* and
+*Check pinned images*.
+
 **ZIGMon's built-in firmware (5.60).** ZIGMon's *Settings > Devices > Firmware* has **Get latest
 from GitHub**: ZIGMon fetches the same signed `firmware.json` from the repository its own
 upgrades come from, checks the signature with its release keys, downloads each image and keeps
@@ -1947,13 +1956,34 @@ The EFR32 radio page has a **Radio mode** card. Besides ZIGMon radio, the EFR32 
   ```
   (ZHA: "EZSP" radio, the same `socket://<address>:6638` path.)
 - **Zigbee router (EmberZNet)**: the stick joins your Zigbee network on its own and extends the mesh; nothing is bridged.
-  A router says nothing over the UART, so the page says *assumed running* unless its console answers.
+  The gateway talks to the router image's console (115200, no echo): after a start it asks `version`, and the page's
+  **Zigbee router** card shows what the router says - joined or not, node ID, EUI64, PAN ID, extended PAN ID, channel, TX
+  power, its parent, **children** (each EUI64, node ID, type; N of the table's size) and **neighbours** with LQI, counters
+  and what it printed of its own - read every 45 s while the page is open and after every action. Buttons: **Join a
+  network** (network steering; permit joining in Zigbee2MQTT / ZHA first - the image also tries by itself every 15 s while
+  it has no network), **Identify** (its LED blinks 10 s), **Restart router** (the RESET line pulsed; the gateway keeps
+  running), **Leave network…** (typed LEAVE), and a **console** box (one line to its CLI; the answer is shown on the page
+  only, never logged). A router whose console does not answer is shown *assumed running*. (Before 1.3.0's fix the probe
+  sent an empty line, which a CLI without echo answers with nothing at all, so every router was "assumed".)
 - **Thread RCP (OpenThread)** for an OpenThread border router on another host, bridged to **TCP 6639** (460800 baud). On
   the host: `socat -d pty,raw,echo=0,link=/tmp/ttyEFR32 tcp:<gateway>:6639`, then `otbr-agent -I wpan0 -B eth0
   'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=460800'` (the card shows these lines with the right address).
 
 In these modes the EFR32's BLE receiver and transmitter, the 2.4 GHz remotes and the spectrum are **off** (they are ZIGMon
 radio's); the ESP32's own BLE scan takes over for BLE sensors and presence.
+
+**The page follows the mode.** Its header (*Radio mode*) says the mode, its state (running / assumed / not answering),
+what runs, the image (e.g. *EmberZNet router 8.0.3.0*, from the pin or the uploaded file's name), the chip and the
+bootloader, and holds the switch. Below it only what belongs to the mode: ZIGMon radio - its status, the link test and
+self-test, the spectrum; the router - the cards above; the coordinator / the RCP - the **bridge** card (address and copy,
+the client with its port and since when, the last activity each way, bytes, drops, reconnects, refusals, flow control, what
+the NCP / RCP answered, the Zigbee2MQTT lines and the ZHA path, or the socat / otbr-agent lines and the HA OTBR add-on
+hint, **Restart radio**; an empty allow-list is said in red). The gateway never talks to the radio while a bridge client
+is connected. The *Radio firmware* card names the mode's image, its pin in the signed release, *Install again…* and
+*Check pinned images*; ZIGMon radio stays one *Switch…* away (no "not ZIGMon radio" alarm in a mode chosen on purpose).
+The **settings** are grouped and shown for the mode only (ZIGMon radio: BLE receiver, transmitter and remotes, spectrum,
+radio, beacon; coordinator: the bridge with port 6638; RCP: the bridge with port 6639; the router: none - its channel,
+network and TX power are its own); the other modes' settings stay saved, folded under *Settings of other modes*.
 
 **The bridge is closed by default.** Nobody connects until you put the client's address into *Bridge: allowed clients*
 (module settings, or ZIGMon's Configure; addresses or networks, `192.168.1.20, 10.0.0.0/24`). *Bridge: only over
@@ -2007,7 +2037,8 @@ CLI: `efr32radio mode`, `efr32radio mode zigmon REPLACE`, `efr32radio mode zigbe
 **What needs the board:** the NCP/RCP/router images on this stick (unsigned community builds install on SMLIGHT sticks;
 the 39 MHz crystal and PA05/PA06 as in their manifests), Zigbee2MQTT over the bridge under load (the native tests push
 300 KB through the pump with a stalling client and lose nothing; the real UART and lwIP are not tested here), and the
-router's console prompt.
+router's console (the samples the parsers are tested with are written from the Simplicity SDK's printf formats; the
+2024.6.3 image may word a line differently).
 
 ## 18. The Wi-Fi mode and the Wi-Fi sniffer (1.3.0, module `wifisniff`)
 

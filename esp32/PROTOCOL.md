@@ -1190,6 +1190,13 @@ SHA-256 `firmware.json` names, and an image must carry the marker of that versio
    An install writes through the same OTA writer as 10.2: `GET /firmware`'s `update.by` (and
    `last.msg`) say `"github"` for it; the trial and the rollback are the same. Redirects are not
    followed; one TLS connection at a time, verified against the core's certificate bundle.
+   (Firmware 1.3.0) Every GET (firmware.json, firmware.json.sig, an image) gets a fresh client per try, cleaned up before
+   the next opens; a connection that breaks, times out or closes before the status line is tried once more after 1.5 s
+   (an out-of-memory TLS set-up once after the web server's sessions are dropped; a refused certificate and an HTTP answer
+   other than 5xx never). An error names the cause instead of "HTTP -1" (the status esp_http_client keeps when no status
+   line was read): `no answer from <host>: it closed the connection` / `: nothing within 20 s` / `: TLS read failed
+   (mbedTLS -0x0050: connection reset; errno 104)`, `no connection to <host> (ESP_ERR_...)`, with the internal RAM at
+   the failure (`; RAM free 120 KB, block 40 KB`).
 2. **ZIGMon** (5.60). `POST /api/esp` (an administrator's, as the rest of it):
    - `{"action":"fw_github"}` → fetches `esp32/dist/` of the repository `upgrade_url` names (GitHub's
      `https://github.com/O/R/tree/REF/...` → `https://raw.githubusercontent.com/O/R/REF/esp32/dist/`;
@@ -1501,6 +1508,27 @@ own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready)
    below), `mode_set {mode, source, confirm}`, `mode_check` (the pinned images looked at), `bridge_reset` (the RESET line
    pulsed; the bridge and its client stay, the ring dropped). CLI: `efr32radio mode [<mode> REPLACE]`, `efr32radio
    reset`, `efr32 reset`. `status` carries `mode`; core_efr32's states add `bridge` and `router`.
+   (Firmware 1.3.0, additive) `mode` also carries `"chip":"EFR32MG26"`, `"bootloader"` (the Gecko bootloader's version, ""
+   when not read) and `"image":{"product","version"?,"file"?}|null` - the image the last switch installed for the current
+   mode (from the pin, or from `"name"`, the uploaded file's name, an optional field of `mode_set` with `"source":"upload"`);
+   `bridge.client` has `"port"`, `bridge.stats` `"to_client_ago_ms"` / `"to_radio_ago_ms"` (how long ago bytes went each way).
+   The `efr32radio.status` entity's attributes add `mode`, and for a router whose console answers `zigbee_network` (the
+   state below) and `children`.
+7. **The Zigbee router's console** (firmware 1.3.0, additive). The router image (darkxst/silabs-firmware-builder
+   `src/zigbee_router`, USART0 115200 8N1, no flow control) has a CLI **without local echo** (`SL_CLI_LOCAL_ECHO 0`): an
+   empty line gets no answer at all - not even the prompt, which the CLI prints only after a command ran - so the detection
+   now asks a real command: after the reset it sends `"\r\nversion\r\n"` (twice, ~0.9 s and ~2.1 s after it) and takes
+   `stack ver. [...]`, `No command found` or the prompt `> ` (never the Gecko bootloader's `BL > `) as the router: mode state
+   `running`, `detail` "EmberZNet 8.0.3.0 GA build 413", the UART stays open. A router that does not answer stays `assumed`.
+   The task then talks to it one command at a time (each answer cut to printable ASCII, at most 8 KB and a few seconds):
+   `info`, `plugin stack-diagnostics child-table`, `plugin stack-diagnostics neighbor-table`, `plugin counters simple-print`
+   (a refresh: asked by the page every 45 s, at most every 15 s), `plugin network-steering start 0` (join),
+   `network leave`, `write 1 0x0003 0x0000 1 0x21 {0A00}` (Identify 10 s: the image blinks its LED). Web calls:
+   - `GET router` → `{"running","console","busy","network":{"state":"joined"|"joined_no_parent"|"joining"|"no_network"|"leaving"|"unknown","eui64","node_id"?,"pan_id"?,"ext_pan_id"?,"channel"?,"parent_id"?,"parent_rssi"?,"tx_power"?,"stack"?,"node_type"?,"manufacturer"?}|null,"children":{"used","size","list":[{"eui64","node_id","type"}]}?,"neighbors":{"used","size","list":[{"node_id","eui64","lqi","in_cost","out_cost","age"}]}?,"counters":[{"name","value"}]?,"refreshed_at"?,"refreshed_ago"?,"last_action":{"action","ok","msg","at"}?,"console_last":{"line","answer","at"}?,"events":["what the image printed of its own"],"confirm_leave":"LEAVE"}`
+   - `POST router_refresh`, `router_join`, `router_identify` `{}`; `router_leave {"confirm":"LEAVE"}`;
+     `router_console {"line"}` (1-120 printable ASCII characters; its answer only in `console_last`, never in the log -
+     it may hold keys) → 202 and the object above; 400 (no LEAVE, a bad line), 409 (not the router, its console silent, a
+     request still running). "Restart router" is `bridge_reset` (the RESET line pulsed; the detection runs again).
 6. **ZIGMon's API** (signed, `hello` says `"radio_modes": true`):
 
 | Method, path | Body / answer |
