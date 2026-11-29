@@ -1,4 +1,5 @@
-// ZIGMon ESP32 Gateway - network: Wi-Fi station, addressing, DNS, mDNS, NTP and the time zone.
+// ZIGMon ESP32 Gateway - network: Wi-Fi station, Ethernet (core_eth.h) and which one carries the
+// gateway, addressing, DNS, mDNS, NTP and the time zone.
 #include "core_net.h"
 
 #include <ESPmDNS.h>
@@ -15,6 +16,8 @@
 #endif
 
 #include "core_config.h"
+#include "core_eth.h"
+#include "core_ethlogic.h"
 #include "core_https.h"
 #include "core_log.h"
 #include "core_netcfg.h"
@@ -39,14 +42,23 @@ static netcfg::SafeApply g_safe;
 static NetConfig g_prev;            // what comes back on a revert
 static bool g_safeArm = false;      // start the timer when the deferred apply runs
 static char g_safeSource[16];
+static eth::Chooser g_choose;       // Ethernet first: when Wi-Fi joins and leaves
+static bool g_wifiOn = true;        // the Wi-Fi radio is on (WIFI_STA); off with eth_only
+static bool g_wasEth = false;
 
 static IPAddress toIp(const uint8_t b[4]) { return IPAddress(b[0], b[1], b[2], b[3]); }
 
 bool configured() { return config::net().ssid[0] != 0; }
-bool connected() { return WiFi.status() == WL_CONNECTED; }
-String ip() { return connected() ? WiFi.localIP().toString() : String(""); }
-int rssi() { return connected() ? WiFi.RSSI() : 0; }
-String ssid() { return connected() ? WiFi.SSID() : String(""); }
+bool wifiConnected() { return g_wifiOn && WiFi.status() == WL_CONNECTED; }
+// (Ethernet) The gateway is on the network: Ethernet or Wi-Fi has an address.
+bool connected() { return eth::up() || wifiConnected(); }
+String ip() { return eth::up() ? eth::ip() : wifiConnected() ? WiFi.localIP().toString() : String(""); }
+int rssi() { return wifiConnected() ? WiFi.RSSI() : 0; }
+String ssid() { return wifiConnected() ? WiFi.SSID() : String(""); }
+const char* activeName() { return eth::Chooser::active(eth::up(), wifiConnected()); }
+bool wifiOff() { return !g_wifiOn; }
+IPAddress gatewayIP() { return eth::up() ? eth::gatewayIP() : WiFi.gatewayIP(); }
+IPAddress dnsIP(uint8_t n) { return eth::up() ? eth::dnsIP(n) : WiFi.dnsIP(n); }
 const char* hostname() { return config::net().hostname; }
 
 // ---- DNS ------------------------------------------------------------------------------------
@@ -67,7 +79,7 @@ static void setDns(esp_netif_dns_type_t which, const uint8_t b[4]) {
 // and checked again every 30 s.
 static void assertManualDns(bool log) {
   NetConfig& c = config::net();
-  if (!c.dnsManual || !connected()) return;
+  if (!c.dnsManual || !wifiConnected()) return;
   IPAddress want = toIp(c.dns);
   if (WiFi.dnsIP(0) == want && (netcfg::isZeroIp(c.dns2) || WiFi.dnsIP(1) == toIp(c.dns2))) return;
   setDns(ESP_NETIF_DNS_MAIN, c.dns);
@@ -80,7 +92,7 @@ static void assertManualDns(bool log) {
 
 static void connectNow() {
   NetConfig& c = config::net();
-  if (!c.ssid[0]) return;
+  if (!c.ssid[0] || !g_wifiOn) return;
   if (!c.dhcp) {
     // Arduino's order is (ip, gateway, subnet, dns1, dns2). Without a manual DNS the router is it.
     IPAddress d1 = c.dnsManual ? toIp(c.dns) : toIp(c.gw);
@@ -95,6 +107,23 @@ static void connectNow() {
   g_lastAttempt = millis();
 }
 
+// (Ethernet) The Wi-Fi radio on or off, by the priority: off only with eth_only while Ethernet runs
+// (when the W5500 did not start, Wi-Fi stays the way in).
+static void wifiRadio() {
+  bool on = !(g_choose.wifiOff() && eth::started());
+  if (on == g_wifiOn) return;
+  g_wifiOn = on;
+  if (on) {
+    WiFi.mode(WIFI_STA);
+    applyRadio();
+    LOGI("wifi", "radio on");
+  } else {
+    WiFi.disconnect(true, false);
+    WiFi.mode(WIFI_OFF);
+    LOGI("wifi", "radio off (network priority: Ethernet only)");
+  }
+}
+
 void begin() {
   // The time zone first: from here on every log line and the UI show local time.
   applyTime();
@@ -104,23 +133,33 @@ void begin() {
   WiFi.mode(WIFI_STA);
   applyRadio();
   WiFi.setAutoReconnect(true);
-  if (configured()) connectNow();
-  else LOGW("wifi", "not configured: use the CLI command  wifi set \"<ssid>\" <password>");
+  // (Ethernet) The W5500 when the priority uses it; Ethernet first gives it a moment before Wi-Fi.
+  eth::begin();
+  g_choose.reset(config::net().eth.priority, monoS());
+  wifiRadio();
+  if (configured() && g_choose.wifiWanted()) connectNow();
+  else if (!configured() && !eth::started())
+    LOGW("wifi", "not configured: use the CLI command  wifi set \"<ssid>\" <password>");
 }
 
 void apply() {
-  WiFi.disconnect(false, false);
+  if (g_wifiOn) WiFi.disconnect(false, false);
   delay(50);
   WiFi.setHostname(config::net().hostname);
   g_wasConnected = false;
+  // (Ethernet) started, stopped or readdressed; a new priority starts its timers again
+  eth::reconfigure();
+  g_wasEth = false;
+  if (config::net().eth.priority != g_choose.priority()) g_choose.reset(config::net().eth.priority, monoS());
+  wifiRadio();
   if (g_safeArm) {
     g_safeArm = false;
     g_safe.start(monoS());
     LOGI("net", "trying the new network settings (%s): reverting in %lu s unless connected", g_safeSource,
          (unsigned long)netcfg::SafeApply::TIMEOUT_S);
   }
-  if (configured()) connectNow();
-  else LOGI("wifi", "forgotten; not connecting");
+  if (configured() && g_choose.wifiWanted()) connectNow();
+  else if (!configured()) LOGI("wifi", "forgotten; not connecting");
   restartMdns();
 }
 
@@ -133,7 +172,7 @@ bool safeApply(const NetConfig& next, const char* source, String& err) {
   }
   NetConfig& cur = config::net();
   copyStr(g_safeSource, sizeof g_safeSource, source);
-  if (!connected() || !cur.ssid[0]) {
+  if (!connected()) {
     // Nothing that works to go back to (first setup, or already offline): just use it.
     cur = next;
     config::saveNet();
@@ -160,11 +199,12 @@ void pendingJson(JsonObject o) {
 }
 
 static void safePoll() {
-  bool up = connected() && (uint32_t)WiFi.localIP() != 0;
+  // (Ethernet) kept once the gateway has an address again, on either network
+  bool up = connected() && ip().length() > 0;
   switch (g_safe.poll(monoS(), up)) {
     case netcfg::SafeApply::Commit:
       config::saveNet();
-      LOGI("net", "the new network settings work: saved (IP %s)", WiFi.localIP().toString().c_str());
+      LOGI("net", "the new network settings work: saved (IP %s)", ip().c_str());
       break;
     case netcfg::SafeApply::Revert:
       LOGW("net", "not connected within %lu s: back to the previous network settings",
@@ -182,6 +222,7 @@ static void safePoll() {
 // ---- radio ----------------------------------------------------------------------------------
 
 void applyRadio() {
+  if (!g_wifiOn) return;
   NetConfig& c = config::net();
   // Modem sleep is required while BLE runs (Wi-Fi/BLE coexistence); off only until then.
   WiFi.setSleep(c.powerSave || g_bleUp);
@@ -190,6 +231,7 @@ void applyRadio() {
 
 void bleStarting() {
   g_bleUp = true;
+  if (!g_wifiOn) return;   // (Ethernet only) no Wi-Fi to share the radio with
   if (!config::net().powerSave) LOGI("wifi", "power save back on: BLE needs Wi-Fi modem sleep");
   WiFi.setSleep(true);
 }
@@ -250,7 +292,9 @@ String formatLocal(uint32_t t) {
 
 void statusJson(JsonObject o) {
   NetConfig& c = config::net();
-  bool up = connected();
+  bool up = wifiConnected();
+  o["active"] = activeName();      // (Ethernet) "eth", "wifi" or ""
+  o["wifi_off"] = !g_wifiOn;
   o["connected"] = up;
   o["ssid"] = up ? WiFi.SSID() : String(c.ssid);
   o["hostname"] = c.hostname;
@@ -290,8 +334,35 @@ void restartMdns() {
   LOGI("mdns", "%s.local", config::net().hostname);
 }
 
+// (Ethernet) Wi-Fi joins and leaves by the priority (core_ethlogic.h, Chooser).
+static void choose() {
+  bool ethUp = eth::up();
+  bool wanted = g_choose.wifiWanted();
+  g_choose.tick(monoS(), ethUp);
+  if (ethUp && !g_wasEth) {
+    applyTime();     // NTP servers and the zone, as on a Wi-Fi connection
+    restartMdns();
+  } else if (!ethUp && g_wasEth) {
+    LOGW("eth", "no address any more");
+    if (wifiConnected()) restartMdns();
+  }
+  g_wasEth = ethUp;
+  if (!g_wifiOn) return;
+  if (wanted && !g_choose.wifiWanted()) {
+    LOGI("net", "Ethernet has an address: Wi-Fi leaves (priority %s)", eth::priorityName(g_choose.priority()));
+    WiFi.disconnect(false, false);
+    g_wasConnected = false;
+    if (ethUp) eth::setDefault();
+  } else if (!wanted && g_choose.wifiWanted() && configured() && g_choose.priority() != eth::P_WIFI) {
+    LOGW("net", "no Ethernet address for %lu s: Wi-Fi joins as the fallback", (unsigned long)eth::Chooser::FALLBACK_S);
+    connectNow();
+  }
+}
+
 void loop() {
-  bool now = connected();
+  eth::loop();
+  choose();
+  bool now = wifiConnected();
   if (now && !g_wasConnected) {
     LOGI("wifi", "connected to \"%s\", IP %s, RSSI %d dBm, channel %d", WiFi.SSID().c_str(),
          WiFi.localIP().toString().c_str(), WiFi.RSSI(), (int)WiFi.channel());
@@ -313,10 +384,12 @@ void loop() {
   }
   safePoll();
   // Auto-reconnect normally does it; this catches a stuck driver (and a first failed join).
-  if (!now && configured() && !g_scanning && millis() - g_lastAttempt > 30000) connectNow();
+  if (!now && configured() && g_wifiOn && g_choose.wifiWanted() && !g_scanning && millis() - g_lastAttempt > 30000)
+    connectNow();
 }
 
 bool scanStart() {
+  if (!g_wifiOn) return false;   // (Ethernet only) the radio is off
   if (g_scanning) return true;
   WiFi.scanDelete();
   int r = WiFi.scanNetworks(true /* async */, false /* hidden */);
@@ -363,6 +436,7 @@ bool scanGet(JsonArray out) {
 }
 
 int scanBlocking(JsonArray out) {
+  if (!g_wifiOn) return 0;
   g_scanning = true;
   int n = WiFi.scanNetworks(false, false);
   g_scanning = false;

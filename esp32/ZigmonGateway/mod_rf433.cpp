@@ -20,6 +20,7 @@
 
 #include <Preferences.h>
 
+#include "core_board.h"
 #include "core_events.h"
 #include "core_jobs.h"
 #include "core_json.h"
@@ -87,7 +88,10 @@ class Rf : public Module {
   bool enabled() const override { return set_.enabled; }
   bool ownsSwitch() const override { return true; }   // its settings carry "enabled" (core_module.h)
   const char* description() const override {
-    return "Remote sockets, doorbells and sensors on 433 MHz: sends and learns codes";
+    // (Ethernet) a board without a free GPIO header says so (core_board.h)
+    static char d[160];
+    if (!d[0]) snprintf(d, sizeof d, "Remote sockets, doorbells and sensors on 433 MHz: sends and learns codes%s", board::gpioNote());
+    return d;
   }
 
   void begin() override {
@@ -309,6 +313,19 @@ class Rf : public Module {
     char buf[80];
     const char* why = checkRf(s, buf, sizeof buf);
     if (why) { err = why; return false; }
+    // (Ethernet) no free GPIO header: only once a pin is set (to a pad a wire was soldered to)
+    if (s.enabled && !set_.enabled) {
+      int8_t ps[8];
+      const char* rs[8];
+      bool ins[8];
+      size_t np = rfPins(s, ps, rs, ins);
+      bool any = false;
+      for (size_t i = 0; i < np; i++) any = any || ps[i] >= 0;
+      if ((why = board::gpioProblem(any))) {
+        err = String("enabled: ") + why;
+        return false;
+      }
+    }
 #if !GW_WITH_RF433
     if (s.enabled) { err = "enabled: this firmware was built without rc-switch (GW_WITH_RF433 0)"; return false; }
 #endif

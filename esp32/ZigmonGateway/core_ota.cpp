@@ -33,7 +33,7 @@
 // the linker's --gc-sections can drop it, so ZIGMon and the gateway find it in the exported .bin.
 extern const gw::marker::Text gw_fw_marker;
 __attribute__((used)) const gw::marker::Text gw_fw_marker =
-    gw::marker::make(GW_FW_VERSION, GW_CHIP_NAME, GW_PROTOCOL_VERSION, GW_BUILD_UNIX);
+    gw::marker::make(GW_FW_VERSION, GW_CHIP_NAME, GW_PROTOCOL_VERSION, GW_BUILD_UNIX, GW_MARKER_BOARD);
 
 // Arduino's initArduino() confirms a pending-verify image at once unless this says "later"
 // (only when the core's bootloader has rollback): the gateway confirms or reverts it itself.
@@ -51,6 +51,7 @@ enum class St : uint8_t { Idle, Receiving, Verifying, Rebooting };
 struct OfferEntry {
   char version[18];
   char chip[12];
+  char board[17];      // (Ethernet) "" = generic
   uint32_t build;
   uint32_t size;
   char sha[65];
@@ -79,6 +80,7 @@ struct State {
   bool downgrade = false;
   uint32_t lastMono = 0;
   bool writing = false, abortPending = false;
+  bool boardChecked = false;   // (Ethernet) the marker's board field was checked
   char abortWhy[96] = {0};
   RateBucket rate{GW_OTA_BURST, GW_OTA_RATE_PER_MIN};
 
@@ -500,6 +502,7 @@ int beginUpdate(By by, const BeginArgs& a, String& err, bool* downgradeRequired)
   g.target = target;
   g.sha.begin();
   g.scan.reset();
+  g.boardChecked = false;
   g.up.begin(a.size, GW_OTA_CHUNK);
   g.rate.reset(millis());
   g.lastMono = monoS();
@@ -587,6 +590,16 @@ int chunk(By by, uint32_t offset, const uint8_t* data, size_t len, String& err, 
     LOGI("ota", "marker found at %lu: %s for %s, built %lu", (unsigned long)g.scan.offset(), m.version, m.chip,
          (unsigned long)m.build);
   }
+  // (Ethernet) the marker's board field follows its five fields: checked as soon as it is known
+  if (g.scan.found() && g.scan.complete() && !g.boardChecked) {
+    g.boardChecked = true;
+    const Marker& m = g.scan.marker();
+    if (!board::sameBoard(m.board, GW_BOARD_KEY)) {
+      err = String("the image is for the board ") + (m.board[0] ? m.board : board::GENERIC) + ", this gateway is " + GW_BOARD_KEY;
+      abortLocked(err.c_str());
+      return 400;
+    }
+  }
   *received = g.up.received();
   return 0;
 }
@@ -615,6 +628,10 @@ int finish(By by, String& err) {
       if (!ctEqual(got, g.want, 32)) copyStr(why, sizeof why, "the SHA-256 of the image does not match the one announced");
       else if (!g.scan.found()) copyStr(why, sizeof why, "not a ZIGMon Gateway firmware (no ZGWFW1 marker in the image)");
       else if (strcmp(m.chip, GW_CHIP_NAME) != 0) snprintf(why, sizeof why, "the image is for %s, this gateway is %s", m.chip, GW_CHIP_NAME);
+      // (Ethernet) and for this board: never the other board's image (no board = the generic one)
+      else if (!board::sameBoard(m.board, GW_BOARD_KEY))
+        snprintf(why, sizeof why, "the image is for the board %s, this gateway is %s", board::normKey(m.board) ? board::normKey(m.board) : "?",
+                 GW_BOARD_KEY);
       else if (strcmp(m.version, g.version) != 0)
         snprintf(why, sizeof why, "the image is version %s, not %s as announced", m.version, g.version);
       else if (isDowngrade(m.version, GW_FW_VERSION) && !g.downgrade)
@@ -782,6 +799,9 @@ int setOffer(JsonArrayConst vs, String& err, size_t* kept) {
     else if (!v["size"].is<uint32_t>() || v["size"].as<uint32_t>() == 0) bad = "size";
     else if (!sha || strlen(sha) != 64 || !isHex(sha, 64)) bad = "sha256";
     else if (!notes.isNull() && !notes.is<const char*>()) bad = "notes";
+    // (Ethernet) optional: the board the image is for (missing = generic)
+    else if (!v["board"].isNull() && (!v["board"].is<const char*>() || !board::normKey(v["board"].as<const char*>())))
+      bad = "board";
     if (bad) {
       bigFree(list);
       err = String("versions[") + i + "]" + (*bad ? "." : "") + bad + " is not valid";
@@ -789,6 +809,7 @@ int setOffer(JsonArrayConst vs, String& err, size_t* kept) {
     }
     copyStr(o.version, sizeof o.version, ver);
     copyStr(o.chip, sizeof o.chip, chip);
+    copyStr(o.board, sizeof o.board, v["board"] | "");
     o.build = v["build"].as<uint32_t>();
     o.size = v["size"].as<uint32_t>();
     for (int k = 0; k < 64; k++) o.sha[k] = (char)tolower((unsigned char)sha[k]);
@@ -831,10 +852,11 @@ int requestInstall(const char* version, String& err) {
     }
     const OfferEntry* hit = nullptr;
     for (size_t k = 0; k < g.offerN; k++)
-      if (strcmp(g.offer[k].version, version ? version : "") == 0 && strcmp(g.offer[k].chip, GW_CHIP_NAME) == 0)
+      if (strcmp(g.offer[k].version, version ? version : "") == 0 && strcmp(g.offer[k].chip, GW_CHIP_NAME) == 0 &&
+          board::sameBoard(g.offer[k].board, GW_BOARD_KEY))   // (Ethernet) and this board
         hit = &g.offer[k];
     if (!hit) {
-      err = "ZIGMon does not offer that version for this chip";
+      err = "ZIGMon does not offer that version for this chip and board";
       return 404;
     }
     g.req = true;
@@ -862,6 +884,7 @@ void status(JsonObject o) {
   JsonObject r = o["running"].to<JsonObject>();
   r["version"] = GW_FW_VERSION;
   r["chip"] = GW_CHIP_NAME;
+  r["board"] = GW_BOARD_KEY;   // (Ethernet) additive
   r["build"] = buildUnix();
   r["partition"] = run ? run->label : "";
   r["protocol"] = GW_PROTOCOL_VERSION;
@@ -910,6 +933,7 @@ void status(JsonObject o) {
     JsonObject x = off.add<JsonObject>();
     x["version"] = e.version;
     x["chip"] = e.chip;
+    x["board"] = board::normKey(e.board) ? board::normKey(e.board) : board::GENERIC;   // (Ethernet)
     x["build"] = e.build;
     x["notes"] = e.notes;
     x["size"] = e.size;

@@ -20,6 +20,7 @@
 #include "ble_identjson.h"
 #include "blesense_parse.h"
 #include "core_ble.h"
+#include "core_board.h"
 #include "core_blescan.h"
 #include "core_events.h"
 #include "core_json.h"
@@ -36,7 +37,7 @@ using blesense::Reading;
 
 const char* const MOD_ID = "blesense";
 const size_t MAX_DEVICES = 20;
-const size_t MAX_LEARN = 24;
+const size_t MAX_LEARN = GW_SMALL_PSRAM ? 16 : 24;   // (Ethernet) 2 MB PSRAM: fewer
 const uint32_t STALE_MS = 15UL * 60UL * 1000UL;    // PROTOCOL.md 11.3: unavailable after 15 min
 const uint16_t LEARN_S = 30;
 const uint8_t CFG_VER = 1;

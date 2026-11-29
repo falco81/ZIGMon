@@ -18,7 +18,7 @@
 namespace gw {
 namespace pins {
 
-static const size_t MAX_CLAIMS = 32;
+static const size_t MAX_CLAIMS = 48;   // (Ethernet) a board claims its own pins too
 
 struct Claim {
   int8_t pin;

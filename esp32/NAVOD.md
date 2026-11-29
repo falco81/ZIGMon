@@ -11,7 +11,8 @@ vypnuté, dokud je nezapnete: **BLE senzory** (teploměry a senzory květin čte
 přítomnost** (kdo je doma podle štítků a iBeaconů, kap. 8d); **infračervené ovládání**
 (klimatizace jako termostat, naučená tlačítka ovladačů) a **433 MHz** (dálkově ovládané zásuvky,
 zvonky, PIR a dveřní čidla; CC1101 nebo obyčejná OOK dvojice, kap. 8e). Zámky Yeelock reagují
-mnohem rychleji (kap. 11). Firmware **1.2.0**: **dálkové ovladače světel** - lampy s ovladačem 2,4 GHz,
+mnohem rychleji (kap. 11). **Profily desek:** stejný firmware i pro SMLIGHT **SLZB-06Mg26U** – na
+Ethernetu (W5500, PoE), jeho rádio Zigbee držené v resetu (kap. 16). Firmware **1.2.0**: **dálkové ovladače světel** - lampy s ovladačem 2,4 GHz,
 naklonované (původní ovladač funguje dál a aktualizuje stav) nebo spárované s vlastním ID brány;
 BLE lampy jen s ESP32, Mi-Light a jiné ovladače 2,4 GHz s nRF24L01+ (kap. 8f).
 
@@ -791,6 +792,8 @@ tlačítka (`objects`: jméno, ovladač, zóna, co dělá, bajt čítače). CLI:
 | `ir learn [stop]` / `ir send <tlačítko>` / `ir ac <jednotka> on\|off\|resend\|<režim>\|<°C>` | učení kódů (vypisuje sem), vyslání tlačítka, ovládání klimatizace |
 | `rf433 info` / `rf433 on\|off` / `rf433 learn [stop]` | (1.1.0) modul 433 MHz |
 | `rf433 send <p:bity:hodnota[:µs]>` / `rf433 add <id \| název \| druh \| kód...>` | jednou vyslat kód; ručně přidat kód |
+| `eth` / `eth priority eth_first\|eth_only\|wifi` / `eth dhcp` / `eth static <ip> <maska> <brána> [dns1] [dns2]` / `eth dns auto\|<dns1> [dns2]` | Ethernet (W5500): stav, priorita sítě, adresa a DNS (kap. 16) |
+| `board` / `board radio reset\|run` / `board rj45 on\|off` / `board link <gpio\|-1>` / `board eth <sck> <miso> <mosi> <cs> [int] [rst]` | profil desky, rádio, LED RJ45 a linky, piny W5500 (od příštího startu) |
 | `log [error\|warn\|info\|debug]` | úroveň logu, poslední řádky |
 | `fw` | firmware: běžící a druhý oddíl (verze, sestavení, platnost), probíhající aktualizace, zkušební běh, poslední výsledek, co nabízí ZIGMon |
 | `fw rollback` | spustit firmware z druhého oddílu (na zkoušku, jako aktualizace) |
@@ -903,6 +906,8 @@ a zapíše `esp32/dist/` (jen poslední sestavení):
 | Soubor | Co |
 |---|---|
 | `ZigmonGateway-<verze>-esp32s3.bin` | obraz aplikace pro OTA (co dá *Exportovat zkompilovaný binární soubor*), se značkou `ZGWFW1` |
+| `ZigmonGateway-<verze>-esp32s3-slzb-06mg26u.bin` | totéž pro SLZB-06Mg26U; jeho značka končí `\|slzb-06mg26u\|` |
+| `ZigmonGateway-<verze>-esp32s3-slzb-06mg26u-factory.bin` | jeho první nahrání přes USB-C od adresy 0x0: zavaděč, tabulka oddílů, boot_app0, aplikace (kap. 16) |
 | `ZigmonGateway-<verze>.zip` | zdrojáky pro Arduino IDE: jedna složka `ZigmonGateway/` přesně se soubory `esp32/ZigmonGateway/`, nic navíc (ZIGMon ho prohlížeči dá jako `ZigmonGateway.zip`) |
 | `firmware.json` | verze, protokol, každé sestavení (čip, soubor, velikost, SHA-256, čas, FQBN, nastavení desky), zdrojový balík, čím bylo sestaveno, `sources_sha256` (otisk zdrojáků) |
 | `firmware.json.sig` | jeho podpis Ed25519 vydávacím klíčem, dělá ho `tools/make-release.sh` |
@@ -911,7 +916,11 @@ Připnuto: **arduino-cli 1.6.0**, **jádro esp32 3.3.13**, NimBLE-Arduino **2.6.
 **7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**, RF24 **1.4.11**.
 Deska: ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *16M Flash (3MB APP/9.9MB FATFS)*, OPI PSRAM,
 **USB CDC On Boot: Disabled** (po aktualizaci tímto obrazem je konzole na UART portu),
-ostatní výchozí. `tools/build-firmware.sh --check` (a `tools/make-release.sh`, který jinak vydání
+ostatní výchozí. SLZB-06Mg26U: totéž s *DIO 80MHz*, *QSPI PSRAM*, **USB CDC On Boot: Enabled**
+(jediný port je USB-C) a `-DGW_BOARD=GW_BOARD_SLZB06MG26U`. V `firmware.json` má každé sestavení
+`board` (`"generic"` nebo id profilu); `builds` drží obecná sestavení, jedno na čip (jak je čte
+ZIGMon 5.60 a firmware 1.1.0), `board_builds` sestavení ostatních desek (ty starší čtenáři přeskočí).
+`tools/build-firmware.sh --check` (a `tools/make-release.sh`, který jinak vydání
 odmítne) ověří, že `esp32/dist/` je sestavení současných zdrojáků.
 
 ## 15. Poděkování
@@ -920,3 +929,141 @@ Znalost protokolu Yeelock (pakety, kódy notifikací, GATT charakteristiky, clou
 pochází z **[aso824/yeehack](https://github.com/aso824/yeehack)** (Apache-2.0) a z původního
 reverse engineeringu **[cnrd/yeelock](https://github.com/cnrd/yeelock)**. Firmware je nezávislá
 implementace v C++; viz [`NOTICE`](NOTICE).
+
+## 16. SMLIGHT SLZB-06Mg26U (Ethernet, PoE)
+
+SLZB-06Mg26U je koordinátor Zigbee: **ESP32-S3R2** (2 MB PSRAM quad, 16 MB flash), ethernetový čip
+**WIZnet W5500** (napájení **PoE 802.3af** nebo **USB-C**) a rádio Zigbee **EFR32MG26**. S tímto
+firmwarem je z něj brána ZIGMonu **na Ethernetu**: bez Zigbee (vaše Zigbee běží jinde); EFR32 je
+držen v resetu a firmware ho nikdy neflashuje ani s ním nekomunikuje.
+
+**Co funguje:** Ethernet (DHCP nebo pevná adresa, DNS, „nejdřív Ethernet“ s Wi-Fi jako zálohou,
+nebo „jen Ethernet“ s vypnutým rádiem Wi-Fi), Wi-Fi, webové rozhraní, párování a podepsané API
+ZIGMonu, aktualizace (ze ZIGMonu, z webu i z GitHubu – vždy jen obraz pro tuto desku), mDNS, všechny
+BLE moduly (Yeelock, BLE senzory, BLE přítomnost), stavová LED (LED1) a LED linky (LED2), sériová
+konzole na USB-C. **Co ne:** Zigbee (EFR32 se nepoužívá); **infračervené ovládání a 433 MHz** (i nRF24
+modulu dálkových ovladačů světel) potřebují GPIO a deska **nemá volnou lištu GPIO** – tyto moduly jdou
+zapnout, až když jim nastavíte piny, tj. na plošky, ke kterým jste připájeli dráty.
+
+### Mapa pinů a odkud je
+
+Shodují se na všech pinech: vlastní definice desky od SMLIGHT pro ESPHome, řada 06xU
+([smlight-tech/slzb-esphome](https://github.com/smlight-tech/slzb-esphome), `hw_defs/06xu/r1_73.yaml`,
+revize 1.73), a nezávislý firmware pro SLZB-06MU
+([ostaninkf/slzb-06mu-bridge](https://github.com/ostaninkf/slzb-06mu-bridge), `main/board.h`, piny
+přečtené z běžící desky přes JTAG a porovnané se souborem SMLIGHT). SLZB-06Mg26U patří do této řady
+(stejná deska, jiný EFR32); přímo na tomto kusu ověřeno není, proto je **každý pin nastavení** (Systém >
+Deska, příkaz `board`, sekce `board` ve ZIGMonu) – chybný pin opravíte bez nového překladu.
+
+| GPIO | Co | Jistota |
+|---|---|---|
+| 42 / 41 / 39 | W5500 SCK / MISO / MOSI (SPI3, 20 MHz) | vysoká: oba zdroje |
+| 2 / 38 / 40 | W5500 CS / INT / RST | vysoká |
+| 46 | LED1, **svítí při LOW** (stav) | vysoká |
+| 45 | LED2, **svítí při LOW** (zde: svítí, když má Ethernet linku) | vysoká |
+| 1 | LED konektoru RJ45, zapnuté při LOW | vysoká |
+| 0 | tlačítko = BOOT pin ESP32-S3 (režim stahování) | vysoká |
+| 21 | RESET EFR32, aktivní v LOW (LOW = v resetu) | vysoká |
+| 16 | BOOT EFR32, aktivní v LOW: necháno jako vstup | vysoká |
+| 17 / 18 / 14 / 15 | UART EFR32: TX ESP / RX ESP / RTS / CTS | vysoká |
+| 43 / 44 | I2C SCL / SDA (UART0 není vyveden) | střední: jen SMLIGHT |
+| 4 / 5 | snímání CC1 / CC2 konektoru USB-C | střední: jen SMLIGHT |
+| 47 | přepínač USB host/zařízení: nechán být | střední: jen SMLIGHT |
+| 48 | průchod napájení PoE do USB: nechán být (proto zde žádná WS2812 na 48) | střední: jen SMLIGHT |
+
+### 1. Nejdřív zálohujte původní firmware SMLIGHT
+
+Celou 16MB flash přes USB-C nástrojem [esptool](https://docs.espressif.com/projects/esptool/)
+(`pip install esptool`, verze 4.8 nebo novější; verze 5 bere i `read-flash`). ESP32-S3 má vestavěný
+USB-Serial/JTAG: port je `/dev/ttyACM0` (Linux), `/dev/cu.usbmodem*` (macOS), `COMx` (Windows).
+esptool si desku do režimu stahování přepne sám; když se nepřipojí, viz krok 2.
+
+```
+esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 flash_id
+esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 read_flash 0 0x1000000 slzb-06mg26u-original.bin
+```
+
+`flash_id` musí ukázat 16 MB. Soubor má přesně 16 777 216 bajtů; uschovejte ho (i kopii). Je v něm
+firmware SMLIGHT, jeho nastavení i klíče sítě Zigbee z posledního použití EFR32.
+
+**Obnovení** (deska jako z výroby):
+
+```
+esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 write_flash 0 slzb-06mg26u-original.bin
+```
+
+Nebo webový flasher SMLIGHT (smlight.tech, *Flasher*: nahraje jejich aktuální firmware přes USB-C
+v prohlížeči Chromium), pak aktualizace v jejich webovém rozhraní.
+
+### 2. Režim stahování
+
+Obvykle netřeba: esptool ESP32-S3 do ROM zavaděče přepne přes USB-C sám. Když se nepřipojí:
+**odpojte** USB-C i síťový (PoE) kabel, **držte tlačítko** (GPIO 0 = BOOT), připojte **USB-C** a po
+vteřině tlačítko pusťte. ROM zavaděč pak zůstane na USB až do dalšího resetu. Na tlačítko dosáhnete
+otvorem v krabičce špendlíkem nebo kancelářskou sponkou.
+
+### 3. Nahrání tohoto firmwaru
+
+**Přes esptool** (bez Arduino IDE): v `esp32/dist/` je obraz pro první nahrání
+`ZigmonGateway-<verze>-esp32s3-slzb-06mg26u-factory.bin` (zavaděč, tabulka oddílů, boot_app0
+a aplikace, od adresy 0x0). Flash se nejdřív smaže: tabulka oddílů a nastavení SMLIGHT zmizí (máte je
+v záloze).
+
+```
+esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 erase_flash
+esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 write_flash --flash_mode dio --flash_size 16MB \
+    0x0 ZigmonGateway-1.1.0-esp32s3-slzb-06mg26u-factory.bin
+```
+
+Další aktualizace už bez kabelu: ZIGMon, stránka Firmware nebo GitHub nahrají
+`ZigmonGateway-<verze>-esp32s3-slzb-06mg26u.bin` (obraz pro OTA) – nikdy obecný, a obecná brána tento
+nikdy nevezme (obě kontrolují značku obrazu, `...|slzb-06mg26u|`).
+
+**Přes Arduino IDE:** v `gw_config.h` odkomentujte `#define GW_BOARD GW_BOARD_SLZB06MG26U`, pak
+*Nástroje*: **ESP32S3 Dev Module**, *Flash Mode* **DIO 80MHz**, *Flash Size* **16MB (128Mb)**,
+*Partition Scheme* **16M Flash (3MB APP/9.9MB FATFS)**, *PSRAM* **QSPI PSRAM**, *USB Mode*
+**Hardware CDC and JTAG**, *USB CDC On Boot* **Enabled** (jediný sériový port je USB-C), napoprvé
+*Erase All Flash Before Sketch Upload* **Enabled**, ostatní výchozí. Nahrát.
+
+### 4. První start: Ethernet
+
+Zapojte síťový kabel (switch nebo injektor PoE 802.3af desku napájí; bez PoE ji napájí USB-C). Bez
+nastavené Wi-Fi platí výchozí priorita desky **nejdřív Ethernet**: adresu dostane z DHCP a je hned
+dostupná – `https://zigmon-gw-xxxxxx.local/` nebo adresa, kterou ukáže router (LED2 svítí s linkou).
+Stránka pro první heslo je otevřená 10 minut po startu (nebo heslo nastavte příkazem `password`
+v sériovém monitoru na USB-C, 115200 Bd; `webinit` stránku otevře znovu). Přístupový bod (captive
+portal) tento firmware nemá: bez kabelu vede cesta přes sériovou konzoli na USB-C (`eth`,
+`wifi set ...`), stejně jako u každé desky.
+
+- **Stránka Síť:** *Priorita sítě*: **nejdřív Ethernet** (Wi-Fi se připojí, jen když Ethernet nemá
+  adresu 12 s, a odpojí se 10 s poté, co ji zase má), **jen Ethernet** (rádio Wi-Fi vypnuté: BLE má
+  celý vzduch pro sebe), **jen Wi-Fi**. Vlastní adresa Ethernetu (DHCP nebo pevná) a DNS. Změna se
+  nejdřív vyzkouší a zůstane, jen když má brána do 60 s zase adresu (na kterékoli síti).
+- **Konzole:** `eth` (stav), `eth priority eth_first|eth_only|wifi`, `eth dhcp`,
+  `eth static <ip> <maska> <brána> [dns1] [dns2]`, `eth dns auto|<dns1> [dns2]`; `board` (profil,
+  rádio, piny), `board radio reset|run`, `board rj45 on|off`, `board link <gpio|-1>`,
+  `board eth <sck> <miso> <mosi> <cs> [int] [rst]` (od příštího startu).
+- **PoE:** 802.3af (třída 0–3, nejvýš asi 13 W; deska bere 1–2 W). USB-C i PoE mohou být zapojené
+  současně: deska si napájení vybere sama (GPIO 48, který firmware nechává být). Na první nahrání
+  stačí samotné USB-C.
+- **Stavová LED** je LED1 (druhá LED modulu led, režim *status*: svítí, když je vše v pořádku, bliká
+  bez sítě nebo při párování); LED2 ukazuje linku Ethernetu; LED konektoru RJ45 svítí (Systém > Deska
+  je vypne).
+
+### Paměť (2 MB PSRAM)
+
+Sestavení: **asi 82 KB statické vnitřní RAM** (z 320 KB), obraz ~2,0 MB (z 3MB oddílu). Do PSRAM jde,
+co je velké a málo používané; nejhorší případ (vše zapnuto): mbedTLS (tři relace HTTPS a jedna
+odchozí) ~170 KB, buffery Wi-Fi a lwIP ~100 KB (s „jen Ethernet“ žádné), dokumenty JSON jednoho
+požadavku ~40 KB, tělo požadavku (16KB kus OTA) a 4KB kus stahování z GitHubu ~20 KB, historie
+událostí (zde 64 místo 128) a log ~60 KB, zásobníky úloh v PSRAM ~12 KB, tabulky zapnutých modulů
+(seznamy učení BLE zde 16 / 24 místo 24 / 32) ~60 KB. Celkem asi **0,5 MB ze 2 MB**. Karta Paměť
+na stránce Systém ukazuje skutečná čísla a varuje, když má sestavení méně PSRAM než deska (špatně
+zvolené *Nástroje > PSRAM*).
+
+### Co je potřeba ověřit na skutečné desce
+
+Mapa pinů je z uvedených zdrojů; logika je otestovaná nativně a proti simulacím a oba obrazy jsou
+přeložené. Na zařízení je třeba ověřit: start W5500 na těchto pinech, polaritu LED1 a LED linky,
+klidný EFR32 v resetu, napájení PoE/USB-C s GPIO 47/48 ponechanými být, konzoli na USB-C a 2 MB PSRAM
+QSPI. Příkazy `board` a `mem` v konzoli a stránka Systém ukážou, co firmware našel.

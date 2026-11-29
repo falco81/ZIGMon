@@ -16,6 +16,8 @@
 #  include <Arduino.h>
 #endif
 #include <stdint.h>
+
+#include "core_board.h"
 #if __has_include("esp_arduino_version.h")
 #  include "esp_arduino_version.h"
 #endif
@@ -46,8 +48,12 @@ namespace led {
 namespace {
 
 // The default pin of this build: the board's RGB LED, else GPIO 48 on the S3 (the
-// ESP32-S3-DevKitC-1 and most N16R8 clones; some use 38), else none.
+// ESP32-S3-DevKitC-1 and most N16R8 clones; some use 38), else none. (Ethernet) A board profile
+// without a WS2812 (the SLZB-06Mg26U: GPIO 48 switches its PoE power to USB) has none.
 inline int defaultPin() {
+#if GW_BOARD == GW_BOARD_SLZB06MG26U
+  return -1;
+#endif
   if (GW_LED_BOARD_PIN >= 0) return GW_LED_BOARD_PIN;
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
   return 48;

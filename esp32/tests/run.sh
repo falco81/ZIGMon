@@ -6,6 +6,8 @@
 #     event ring, sessions/lockout), built with g++ against a vendored SHA-256/SHA-1
 #     (tests/vendor/mini_sha.h) instead of mbedTLS. They assert PROTOCOL.md section 7.
 #     (1.1.0) tests/test_ble.cpp: the BLE sensor formats and the presence logic.
+#     (Ethernet) tests/test_board.cpp: the board profiles, the W5500's pins, the network priority,
+#     the marker's board field and the board-aware pick from firmware.json - for each board profile.
 #     (1.1.1) tests/test_storage.cpp: the flash partitions (core_partlogic); tests/test_bleident.cpp:
 #     what a BLE device is (ble_ident).
 #  2. A syntax check (g++ -fsyntax-only) of EVERY .cpp and the .ino of the sketch against the
@@ -32,7 +34,7 @@ echo "== unit tests"
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DLED_HW_OLD=1 -c "$here/test_led_hw.cpp" -o "$out/led_hw_old.o"
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   -I"$here" \
-  "$here/test_main.cpp" "$here/shim_crypto.cpp" "$out/led_hw_new.o" "$out/led_hw_old.o" "$sketch/led_logic.cpp" \
+  "$here/test_main.cpp" "$here/shim_crypto.cpp" "$out/led_hw_new.o" "$out/led_hw_old.o" "$sketch/led_logic.cpp" "$sketch/core_board.cpp" \
   "$sketch/core_util.cpp" "$sketch/core_netcfg.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_proto.cpp" \
   "$sketch/core_eventring.cpp" "$sketch/core_mem.cpp" "$sketch/core_cliline.cpp" \
   "$sketch/core_authlogic.cpp" "$sketch/yeelock_proto.cpp" "$sketch/yeelock_codes.cpp" \
@@ -41,7 +43,7 @@ echo "== unit tests"
 # (1.1.0) the ir and rf433 modules' portable parts: code storage, climate, the 433 MHz logic, pins
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_irrf.cpp" "$sketch/irrf_codes.cpp" "$sketch/irrf_logic.cpp" "$sketch/core_pins.cpp" \
-  "$sketch/led_logic.cpp" "$sketch/core_util.cpp" -o "$out/unit_irrf"
+  "$sketch/led_logic.cpp" "$sketch/core_board.cpp" "$sketch/core_util.cpp" -o "$out/unit_irrf"
 "$out/unit_irrf"
 # (1.2.0) the Light remotes module's portable parts: Mi-Light / PL1167 frames, the sniffer, BLE lamps,
 # the assumed light state, the records, the shared SPI pins
@@ -52,21 +54,41 @@ echo "== unit tests"
 # (1.1.0) updates from GitHub: Ed25519 against OpenSSL's signatures, firmware.json, the URL, versions
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_ghupdate.cpp" "$sketch/core_ed25519.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" \
-  "$sketch/core_util.cpp" -o "$out/unit_gh"
+  "$sketch/core_util.cpp" "$sketch/core_board.cpp" "$sketch/led_logic.cpp" -o "$out/unit_gh"
 "$out/unit_gh"
+# (Ethernet) the board profiles, Ethernet, the marker's board field: once per board profile
+for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U; do
+  "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DGW_BOARD=$b \
+    "$here/test_board.cpp" "$sketch/core_board.cpp" "$sketch/core_ethlogic.cpp" "$sketch/core_netcfg.cpp" \
+    "$sketch/core_util.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" "$sketch/led_logic.cpp" -o "$out/board_$b"
+  "$out/board_$b"
+done
+# ... the released generic build has USB CDC On Boot disabled (the CLI stays on the UART port); the
+# SLZB-06Mg26U's has it enabled (its only port is the USB-C of the native USB: GPIO 43/44 are its I2C),
+# and is built for the board (-DGW_BOARD), with QSPI PSRAM and DIO flash, listed under board_builds
 # (1.1.1) the flash partitions: names, the app image's size from its headers (also the released one's)
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_storage.cpp" "$sketch/core_partlogic.cpp" -o "$out/unit_storage"
 "$out/unit_storage" "$here"/../dist/ZigmonGateway-*-esp32s3.bin
-# ... the released build has USB CDC On Boot disabled (the CLI stays on the UART port)
 python3 - "$here/../../tools/build-firmware.sh" "$here/../dist/firmware.json" <<'PY'
-import json, os, sys
+import json, os, re, sys
 src = open(sys.argv[1]).read()
-assert 'CDCOnBoot=default' in src and 'CDCOnBoot=cdc' not in src, 'the release build must have USB CDC On Boot disabled'
+rows = re.findall(r"^\s+'([a-z0-9]+)\|([a-z0-9-]+)\|([^|']+)\|", src, re.M)
+byb = {b: (chip, fqbn) for chip, b, fqbn in rows}
+assert set(byb) == {'generic', 'slzb-06mg26u'}, 'build-firmware.sh: one build per board: %r' % sorted(byb)
+g, s = byb['generic'][1], byb['slzb-06mg26u'][1]
+assert 'CDCOnBoot=default' in g and 'CDCOnBoot=cdc' not in g, 'the generic release build must have USB CDC On Boot disabled'
+assert 'PSRAM=opi' in g and 'FlashMode=qio' in g
+assert 'CDCOnBoot=cdc' in s and 'PSRAM=enabled' in s and 'FlashMode=dio' in s and 'PartitionScheme=app3M_fat9M_16MB' in s
+assert 'FlashSize=16M' in s and byb['slzb-06mg26u'][0] == 'esp32s3'
 if os.path.exists(sys.argv[2]):
-    for b in json.load(open(sys.argv[2]))['builds']:
+    m = json.load(open(sys.argv[2]))
+    for b in m['builds']:
+        assert b.get('board', 'generic') == 'generic', 'builds[] holds the generic builds only'
         assert 'CDCOnBoot=default' in json.dumps(b) and '"Enabled"' not in json.dumps(b), 'esp32/dist was built with USB CDC On Boot enabled'
-print('the release build has USB CDC On Boot disabled')
+    for b in m.get('board_builds', []):
+        assert b['board'] != 'generic' and 'CDCOnBoot=cdc' in b['fqbn']
+print('the generic release build has USB CDC On Boot disabled; the SLZB-06Mg26U build enabled, QSPI PSRAM, DIO')
 PY
 
 # ... and the release key compiled in is deploy/release-keys/zigmon-release-1.pub
@@ -150,6 +172,20 @@ check "ESP32S3, ESP32 defined" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DESP32=1
 check "ESP32S3, core 2.x (neopixelWrite)" $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
   -DESP_ARDUINO_VERSION_MAJOR=2 -DESP_ARDUINO_VERSION_MINOR=0
 check "ESP32C3, RGB_BUILTIN" $base -DCONFIG_IDF_TARGET_ESP32C3=1 -DSOC_GPIO_PIN_COUNT=22 -DRGB_BUILTIN=30
+# (Ethernet) the SLZB-06Mg26U profile (W5500, the EFR32 kept in reset, no free GPIO header), a core
+# without the W5500 driver, and a build without Ethernet
+check "ESP32S3, GW_BOARD_SLZB06MG26U" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_BOARD=GW_BOARD_SLZB06MG26U
+check "ESP32S3, GW_BOARD_SLZB06MG26U, NimBLE 2.x, ESP32 defined" $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
+  -DGW_BOARD=GW_BOARD_SLZB06MG26U -DESP32=1 -I"$here/stubs-nimble2"
+check "ESP32S3, a core without the W5500 driver" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DSTUB_NO_ETH=1
+check "ESP32S3, GW_BOARD_SLZB06MG26U, GW_WITH_ETH=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_BOARD=GW_BOARD_SLZB06MG26U -DGW_WITH_ETH=0
+# ... and the SLZB-06Mg26U profile refuses another chip
+if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCONFIG_IDF_TARGET_ESP32=1 \
+    -DGW_BOARD=GW_BOARD_SLZB06MG26U -I"$here/stubs" -I"$sketch" -x c++ - 2>/dev/null; then
+  echo "FAIL GW_BOARD_SLZB06MG26U builds for a classic ESP32"; fails=$((fails + 1))
+else
+  echo "  GW_BOARD_SLZB06MG26U refuses a chip other than the ESP32-S3"
+fi
 # NimBLE-Arduino 2.x (what the Library Manager installs today) as well as 1.4
 STUBS_FIRST="$here/stubs-nimble2" check "ESP32S3, NimBLE-Arduino 2.x" $base -DCONFIG_IDF_TARGET_ESP32S3=1
 STUBS_FIRST="$here/stubs-nimble2" check "ESP32, NimBLE-Arduino 2.x" $base -DCONFIG_IDF_TARGET_ESP32=1

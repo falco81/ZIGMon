@@ -61,22 +61,32 @@ static bool allDigits(const char* s, size_t n, size_t maxN, uint32_t* out) {
   return true;
 }
 
+// (Ethernet) a board id: [a-z][a-z0-9-]{2,15}
+static bool boardOk(const char* s, size_t n) {
+  if (n < 3 || n > 16 || !(s[0] >= 'a' && s[0] <= 'z')) return false;
+  for (size_t i = 0; i < n; i++)
+    if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '-')) return false;
+  return true;
+}
+static bool boardChar(uint8_t c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }
+
 bool parseMarker(const char* s, size_t n, Marker* out) {
-  if (!s || n < PREFIX_LEN || n > MARKER_MAX || memcmp(s, PREFIX, PREFIX_LEN) != 0 || s[n - 1] != '|') return false;
-  const char* f[4];
-  size_t fl[4];
+  if (!s || n < PREFIX_LEN || n > MARKER_MAX + 17 || memcmp(s, PREFIX, PREFIX_LEN) != 0 || s[n - 1] != '|') return false;
+  const char* f[5];
+  size_t fl[5];
   size_t k = 0;
   const char* p = s + PREFIX_LEN;
   const char* end = s + n;
   while (p < end) {
     const char* bar = (const char*)memchr(p, '|', (size_t)(end - p));
-    if (!bar || k == 4) return false;
+    if (!bar || k == 5) return false;
     f[k] = p;
     fl[k] = (size_t)(bar - p);
     k++;
     p = bar + 1;
   }
-  if (k != 4) return false;
+  if (k != 4 && k != 5) return false;
+  if (k == 5 && !boardOk(f[4], fl[4])) return false;
   Marker m;
   memset(&m, 0, sizeof m);
   if (fl[0] >= sizeof m.version) return false;
@@ -89,6 +99,7 @@ bool parseMarker(const char* s, size_t n, Marker* out) {
   }
   memcpy(m.chip, f[1], fl[1]);
   if (!allDigits(f[2], fl[2], 3, &m.protocol) || !allDigits(f[3], fl[3], 10, &m.build)) return false;
+  if (k == 5) memcpy(m.board, f[4], fl[4]);
   if (out) *out = m;
   return true;
 }
@@ -97,6 +108,8 @@ void MarkerScanner::reset() {
   len_ = 0;
   pipes_ = 0;
   found_ = false;
+  tail_ = false;
+  tl_ = 0;
   pos_ = 0;
   start_ = 0;
   memset(&m_, 0, sizeof m_);
@@ -114,8 +127,21 @@ void MarkerScanner::restart(uint8_t c) {
 }
 
 void MarkerScanner::feed(const uint8_t* p, size_t n) {
-  for (size_t i = 0; i < n && !found_; i++, pos_++) {
+  for (size_t i = 0; i < n && (!found_ || tail_); i++, pos_++) {
     uint8_t c = p[i];
+    if (tail_) {
+      // (Ethernet) after the five fields: a board id and '|', or none
+      if (c == '|' && boardOk(tb_, tl_)) {
+        memcpy(m_.board, tb_, tl_);
+        m_.board[tl_] = 0;
+        tail_ = false;
+      } else if (boardChar(c) && tl_ < 16) {
+        tb_[tl_++] = (char)c;
+      } else {
+        tail_ = false;   // no board field: the generic board
+      }
+      continue;
+    }
     if (len_ == 0) {
       if (c != 'Z') {
         // Fast path: jump to the next 'Z' of this chunk.
@@ -144,6 +170,8 @@ void MarkerScanner::feed(const uint8_t* p, size_t n) {
       if (parseMarker(buf_, len_, &m)) {
         m_ = m;
         found_ = true;
+        tail_ = true;   // the board field may follow
+        tl_ = 0;
       } else {
         len_ = 0;
         pipes_ = 0;

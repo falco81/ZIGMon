@@ -9,6 +9,8 @@
 #include "api.h"
 
 #include "core_auth.h"
+#include "core_board_hw.h"
+#include "core_eth.h"
 #include "core_authlogic.h"
 #include "core_cfgschema.h"
 #include "core_config.h"
@@ -125,6 +127,12 @@ void coreValues(const char* id, JsonDocument& tmp, JsonObjectConst* vals, Opts* 
     *vals = tmp["settings"].as<JsonObjectConst>();
   } else if (strcmp(id, "updates") == 0) {
     ghupdate::settingsGet(tmp.to<JsonObject>());   // (1.1.0)
+    *vals = tmp.as<JsonObjectConst>();
+  } else if (strcmp(id, "eth") == 0) {
+    eth::settingsGet(tmp.to<JsonObject>());        // (Ethernet)
+    *vals = tmp.as<JsonObjectConst>();
+  } else if (strcmp(id, "board") == 0) {
+    board::settingsGet(tmp.to<JsonObject>());      // (Ethernet)
     *vals = tmp.as<JsonObjectConst>();
   } else {
     tmp["name"] = n.name;
@@ -362,6 +370,10 @@ void configSet(JsonObjectConst in, https::Response& r) {
     st = settings::timeSet(vals, "ZIGMon", err);
   } else if (strcmp(cs->id, "updates") == 0) {
     st = ghupdate::settingsSet(vals, "ZIGMon", err);   // (1.1.0)
+  } else if (strcmp(cs->id, "eth") == 0) {
+    st = eth::settingsSet(vals, "ZIGMon", err);        // (Ethernet) by the safe apply
+  } else if (strcmp(cs->id, "board") == 0) {
+    st = board::settingsSet(vals, "ZIGMon", err);      // (Ethernet) pins from the next start
   } else {
     st = systemSet(vals, err);
   }
@@ -418,7 +430,7 @@ void systemAction(JsonObjectConst in, https::Response& r) {
     LOGW("sys", "reboot asked by ZIGMon");
     defer(Deferred::Reboot, 1000);
   } else if (strcmp(act, "ntp_sync") == 0) {
-    if (!net::connected()) { https::error(r, 409, "Wi-Fi is not connected"); return; }
+    if (!net::connected()) { https::error(r, 409, "not on the network (no Wi-Fi or Ethernet address)"); return; }
     net::applyTime();   // restarts SNTP, which asks the servers at once
     LOGI("time", "NTP sync asked by ZIGMon");
   } else if (strcmp(act, "factory_reset") == 0) {

@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+#include "core_board.h"
+
 #if defined(ESP_PLATFORM)
 #  include "sdkconfig.h"
 #endif
@@ -169,7 +171,9 @@ int parseMode2(const char* s) {
 }
 
 const char* pin2Problem(int pin, Target t, int rgbPin) {
-  const char* why = pinProblem(pin, t, -1);
+  // (Ethernet) the board's own plain LEDs are fine where they are (the SLZB-06Mg26U's are on the
+  // strapping pins 45 and 46)
+  const char* why = pinProblem(pin, t, board::isBoardLed(pin) ? pin : -1);
   if (why) return why;
   if (pin >= 0 && pin == rgbPin) return "the RGB LED's pin";
   return nullptr;

@@ -344,6 +344,18 @@ class Lr : public Module, public blescan::Listener {
   void begin() override {
     g_self = this;
     set_ = settingsDefaults();
+    // the default pins are the generic S3's: on a board whose profile holds one of them (an SLZB's W5500,
+    // its radio), none until set
+    {
+      int8_t p[6];
+      const char* r[6];
+      bool in[6], sh[6];
+      size_t n = settingsPins(set_, p, r, in, sh);
+      char buf[96];
+      bool clash = false;
+      for (size_t i = 0; i < n; i++) clash = clash || pins::problem(p[i], in[i], MOD, buf, sizeof buf, sh[i] ? r[i] : nullptr) != nullptr;
+      if (clash) set_.sck = set_.miso = set_.mosi = set_.csn = set_.ce = set_.irq = -1;
+    }
     loadCfg();
     if (set_.enabled) bringUp(false);
     LOGI(MOD, "%s; nRF24 %s, BLE %s", set_.enabled ? "on" : "off (the default)", set_.nrf ? "on" : "off", set_.ble ? "on" : "off");

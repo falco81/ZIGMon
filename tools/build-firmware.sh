@@ -11,7 +11,11 @@
 # honoured.
 #
 # It writes:
-#   esp32/dist/ZigmonGateway-<ver>-esp32s3.bin  the OTA app image ("Export Compiled Binary")
+#   esp32/dist/ZigmonGateway-<ver>-esp32s3.bin  the OTA app image ("Export Compiled Binary"), generic board
+#   esp32/dist/ZigmonGateway-<ver>-esp32s3-<board>.bin          the same for a board profile (core_board.h):
+#                                                              the SMLIGHT SLZB-06Mg26U
+#   esp32/dist/ZigmonGateway-<ver>-esp32s3-<board>-factory.bin  ... and its first flash over USB:
+#                                                              bootloader, partitions and app, at 0x0
 #   esp32/dist/ZigmonGateway-<ver>.zip          the source package for Arduino IDE (the folder
 #                                               ZigmonGateway/ with exactly the sketch's files)
 #   esp32/dist/firmware.json                    versions, sizes, SHA-256s, what it was built with
@@ -33,10 +37,19 @@ LIBS=(
     "SmartRC-CC1101-Driver-Lib@2.5.7"
     "RF24@1.4.11"                       # (1.2.0) the Light remotes module's nRF24L01+ (GW_WITH_RF24)
 )
-# chip | FQBN with the board menu (ids from the core's boards.txt) | the same in IDE words
+# chip | board profile (core_board.h; "generic" = no -DGW_BOARD) | FQBN with the board menu (ids from
+# the core's boards.txt) | the same in IDE words
+#   generic       an ESP32-S3-N16R8: OPI PSRAM, QIO flash, USB CDC On Boot DISABLED on purpose (the CLI on
+#                 the UART port of the board's second USB socket)
+#   slzb-06mg26u  the SMLIGHT SLZB-06Mg26U: an ESP32-S3R2, 2 MB QSPI PSRAM (PSRAM=enabled), DIO flash (as
+#                 its stock bootloader), USB CDC On Boot ENABLED: its only port is the USB-C on the native
+#                 USB (its GPIO 43/44, UART0, are wired to the board's I2C)
 BUILDS=(
-    'esp32s3|esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default|{"board":"ESP32S3 Dev Module","flash_mode":"QIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"16M Flash (3MB APP/9.9MB FATFS)","psram":"OPI PSRAM","usb_cdc_on_boot":"Disabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None"}'
+    'esp32s3|generic|esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default|{"board":"ESP32S3 Dev Module","flash_mode":"QIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"16M Flash (3MB APP/9.9MB FATFS)","psram":"OPI PSRAM","usb_cdc_on_boot":"Disabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None"}'
+    'esp32s3|slzb-06mg26u|esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc|{"board":"ESP32S3 Dev Module","flash_mode":"DIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"16M Flash (3MB APP/9.9MB FATFS)","psram":"QSPI PSRAM","usb_cdc_on_boot":"Enabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"}'
 )
+# the -D of a board profile
+board_define() { case "$1" in generic) echo "" ;; slzb-06mg26u) echo "-DGW_BOARD=GW_BOARD_SLZB06MG26U" ;; *) return 1 ;; esac; }
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SKETCH="$HERE/esp32/ZigmonGateway"
@@ -116,18 +129,32 @@ NEW="$WORK/dist"
 mkdir -p "$NEW"
 specs=()
 for b in "${BUILDS[@]}"; do
-    chip="${b%%|*}" rest="${b#*|}"
-    fqbn="${rest%%|*}" board="${rest#*|}"
-    echo "== compiling $V for $chip ($fqbn)"
+    IFS='|' read -r chip prof fqbn ide <<<"$b"
+    def="$(board_define "$prof")" || { echo "unknown board profile $prof"; exit 1; }
+    tag="$chip" && [[ "$prof" == generic ]] || tag="$chip-$prof"
+    echo "== compiling $V for $chip, board $prof ($fqbn${def:+ $def})"
     rc=0
-    ac compile --fqbn "$fqbn" --warnings all --build-path "$WORK/build-$chip" --output-dir "$WORK/out-$chip" \
-        "$WORK/src/ZigmonGateway" > "$WORK/compile-$chip.log" 2>&1 || rc=$?
+    ac compile --fqbn "$fqbn" --warnings all --build-property "compiler.cpp.extra_flags=$def" \
+        --build-path "$WORK/build-$tag" --output-dir "$WORK/out-$tag" \
+        "$WORK/src/ZigmonGateway" > "$WORK/compile-$tag.log" 2>&1 || rc=$?
     # the sketch's own warnings and errors (the libraries' warnings are theirs)
     grep -E "(src/ZigmonGateway/[^:]*:[0-9]+:[0-9]+: (warning|error))|error:|Sketch uses|Global variables" \
-        "$WORK/compile-$chip.log" | sed "s#$WORK/src/##" || true
-    [[ "$rc" -eq 0 ]] || { tail -n 40 "$WORK/compile-$chip.log"; echo "the compile failed"; exit 1; }
-    cp "$WORK/out-$chip/ZigmonGateway.ino.bin" "$NEW/ZigmonGateway-$V-$chip.bin"
-    specs+=("$chip|$NEW/ZigmonGateway-$V-$chip.bin|$fqbn|$board")
+        "$WORK/compile-$tag.log" | sed "s#$WORK/src/##" || true
+    [[ "$rc" -eq 0 ]] || { tail -n 40 "$WORK/compile-$tag.log"; echo "the compile failed"; exit 1; }
+    if grep -qE "src/ZigmonGateway/[^:]*:[0-9]+:[0-9]+: warning" "$WORK/compile-$tag.log"; then
+        echo "the sketch has warnings (above): fix them"; exit 1
+    fi
+    cp "$WORK/out-$tag/ZigmonGateway.ino.bin" "$NEW/ZigmonGateway-$V-$tag.bin"
+    factory=""
+    if [[ "$prof" != generic ]]; then
+        # its first flash over USB: bootloader + partition table + boot_app0 (the first 64 KB of the
+        # core's merged image) and the app at 0x10000 - not padded to 16 MB
+        merged="$WORK/build-$tag/ZigmonGateway.ino.merged.bin"
+        [[ -f "$merged" ]] || { echo "no merged image ($merged)"; exit 1; }
+        factory="$NEW/ZigmonGateway-$V-$tag-factory.bin"
+        python3 -I "$HERE/tools/esp32_fw_dist.py" factory "$merged" "$NEW/ZigmonGateway-$V-$tag.bin" "$factory"
+    fi
+    specs+=("$chip|$prof|$NEW/ZigmonGateway-$V-$tag.bin|$factory|$fqbn|$ide")
 done
 python3 -I "$HERE/tools/esp32_fw_dist.py" src-zip "$SKETCH" "$NEW/ZigmonGateway-$V.zip"
 libs_json="$(ac lib list --format json | python3 -I -c '

@@ -58,6 +58,7 @@
     logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
     shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
     globe: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20',
+    eth: 'M3 5h18v11H3zM7 16v3h10v-3M7.5 9v2.5M10.5 9v2.5M13.5 9v2.5M16.5 9v2.5',
     gauge: 'M12 14l4-4M3.3 17a10 10 0 1 1 17.4 0M12 14h.01',
     play: 'M7 4v16l13-8z',
     upload: 'M12 16V4M7 9l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
@@ -434,7 +435,7 @@
     // (1.0.3) a dot on Firmware: on trial (warn), or ZIGMon offers a newer version (info)
     try {
       const f = await api('/fw'), run = f.running || {};
-      S.fwDot = f.state === 'pending_verify' ? 'warn' : (f.offer || []).some((o) => o.chip === run.chip && vcmp(o.version, run.version) > 0) ? 'info' : '';
+      S.fwDot = f.state === 'pending_verify' ? 'warn' : (f.offer || []).some((o) => o.chip === run.chip && sameBoard(o.board, run.board) && vcmp(o.version, run.version) > 0) ? 'info' : '';
     } catch (e) { S.fwDot = ''; }
     drawNav();
     render();
@@ -471,15 +472,31 @@
   // ---- Overview -------------------------------------------------------------------------------------------
   async function overviewPage(page, token) {
     const o = await api('/overview');
-    setTitle('Overview', badge(o.wifi.connected ? 'Online' : 'Offline', o.wifi.connected ? 'ok' : 'crit'));
-    const g = o.gateway, w = o.wifi, z = o.zigmon;
+    const online = o.net ? o.net.connected : o.wifi.connected;
+    setTitle('Overview', badge(online ? 'Online' : 'Offline', online ? 'ok' : 'crit'));
+    const g = o.gateway, w = o.wifi, z = o.zigmon, e = o.eth || {};
+    const showEth = e.available && (e.board || e.enabled);
     const cards = h('div.grid.g4');
+    const es = e.status || {};
+    // (Ethernet) the wired network's card: on a board with a W5500, or when it is in use
+    const ethCard = showEth ? h('div.card.link', { onclick: () => { location.hash = '#/net'; } },
+      h('h2', icon('eth'), 'Ethernet', h('span.right', badge(!e.enabled ? 'Off' : es.connected ? 'Connected' : es.link ? 'No address' : es.started ? 'No cable' : 'Not running',
+        !e.enabled ? 'plain' : es.connected ? 'ok' : 'warn'))),
+      es.connected ? h('div.row', h('div.big.mono', es.ip), h('div.spacer'), es.speed ? h('span.dim.small', es.speed + ' Mbit/s') : null)
+        : h('div.dim', !e.enabled ? 'Network priority: Wi-Fi only.' : es.error || (es.link ? 'Link up, waiting for DHCP...' : 'Plug in the network cable (PoE powers the board too).')),
+      h('div', { style: 'height:10px' }),
+      kv([['Router', es.gw && h('span.mono', es.gw)], ['Address', e.dhcp ? 'DHCP' : 'static'], ['Carries', o.net && o.net.active === 'eth' ? 'this gateway' : ''], ['MAC', es.mac && h('span.mono', es.mac)]]),
+      footLink('Network priority and address')) : null;
     add(cards, [
-      h('div.card.link', { onclick: () => { location.hash = '#/system'; } }, h('h2', icon('chip'), g.name), kv([['Model', g.model.toUpperCase()], ['Firmware', g.fw], ['Up', dur(g.uptime)],
+      h('div.card.link', { onclick: () => { location.hash = '#/system'; } }, h('h2', icon('chip'), g.name), kv([['Model', g.model.toUpperCase()],
+        ['Board', g.board && g.board !== 'generic' ? g.board_name : ''], ['Firmware', g.fw], ['Up', dur(g.uptime)],
         ['Free heap', bytes(g.heap)], ['PSRAM', g.psram ? 'yes' : 'no'], ['ID', h('span.mono', g.id)]]), footLink('System, memory, log')),
+      ethCard,
       h('div.card.link', { onclick: () => { location.hash = '#/wifi'; } },
-        h('h2', icon('wifi'), 'Wi-Fi', h('span.right', badge(w.connected ? 'Connected' : w.configured ? 'Connecting' : 'Not set', w.connected ? 'ok' : 'warn'))),
-        w.connected ? h('div.row', h('div.big', w.ssid), h('div.spacer'), bars(w.rssi)) : h('div.dim', w.configured ? 'Joining "' + w.ssid + '"...' : 'Use the CLI: wifi set "<ssid>" <password>'),
+        h('h2', icon('wifi'), 'Wi-Fi', h('span.right', badge(w.off ? 'Off' : w.connected ? 'Connected' : !w.configured ? 'Not set' : showEth && es.connected ? 'Standby' : 'Connecting',
+          w.connected ? 'ok' : w.off || (showEth && es.connected) ? 'plain' : 'warn'))),
+        w.connected ? h('div.row', h('div.big', w.ssid), h('div.spacer'), bars(w.rssi)) : h('div.dim', w.off ? 'The radio is off: Ethernet only.' : !w.configured ? (showEth ? 'Optional: a fallback when Ethernet has no address.' : 'Use the CLI: wifi set "<ssid>" <password>')
+          : showEth && es.connected ? 'Joins "' + w.ssid + '" only if Ethernet loses its address.' : 'Joining "' + w.ssid + '"...'),
         h('div', { style: 'height:10px' }),
         kv([['IP', w.ip && h('span.mono', w.ip)], ['Signal', w.connected ? w.rssi + ' dBm' : ''], ['Name', w.hostname + '.local'], ['Address', w.dhcp ? 'DHCP' : 'static']]),
         footLink('Network and address')),
@@ -657,7 +674,10 @@
     const t = await api('/time');   // one after the other: one connection to the gateway
     setFmt({ date: t.settings.date, h12: t.settings.h12, tz_off: t.tz_off });
     const st = n.status || {}, cfg = n.settings || {};
-    setTitle('Network', badge(st.connected ? 'Online' : 'Offline', st.connected ? 'ok' : 'crit'));
+    const eth = n.eth && n.eth.available ? n.eth : null;   // (Ethernet)
+    const est = (eth && eth.status) || {};
+    const online = st.connected || est.connected;
+    setTitle('Network', badge(online ? 'Online' + (eth ? (est.connected ? ' · Ethernet' : ' · Wi-Fi') : '') : 'Offline', online ? 'ok' : 'crit'));
     if (n.pending && n.pending.active) watchPending(n.pending, null);
 
     // -- address and DNS
@@ -709,16 +729,17 @@
 
     // -- status
     const stats = (pairs) => h('div.stats', pairs.filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => h('div.stat', h('span', k), h('b', v))));
-    const now = h('div.card', h('h2', icon('globe'), 'Now', h('span.right', bars(st.rssi))),
+    const now = h('div.card', h('h2', icon(eth ? 'wifi' : 'globe'), eth ? 'Wi-Fi now' : 'Now', h('span.right', st.wifi_off ? badge('Radio off', 'plain') : bars(st.rssi))),
       stats([['IP address', st.ip && h('span.mono', st.ip)], ['Mask', st.mask && h('span.mono', st.mask)], ['Router', st.gw && h('span.mono', st.gw)],
-        ['DNS', st.dns1 && h('span.mono', st.dns1 + (st.dns2 ? ', ' + st.dns2 : ''))], ['Wi-Fi', st.ssid], ['Signal', st.connected ? st.rssi + ' dBm' : 'not connected'],
+        ['DNS', st.dns1 && h('span.mono', st.dns1 + (st.dns2 ? ', ' + st.dns2 : ''))], ['Wi-Fi', st.ssid], ['Signal', st.connected ? st.rssi + ' dBm' : st.wifi_off ? 'radio off (Ethernet only)' : !st.ssid ? 'not set up' : est.connected ? 'standby: Ethernet carries the gateway' : 'not connected'],
         ['Channel', st.channel], ['Access point', st.bssid && h('span.mono', st.bssid)], ['MAC', st.mac && h('span.mono', st.mac)],
         ['TX power', st.tx_dbm ? st.tx_dbm + ' dBm' : ''], ['Power save', st.connected ? (st.sleep ? 'on' : 'off') : '']]));
 
+    if (eth) add(page, ethSection(eth, token));
     add(page, now);
-    add(page, [section('Settings'), h('div.card',
+    add(page, [section(eth ? 'Wi-Fi settings' : 'Settings'), h('div.card',
       h('div.split',
-        h('div', h('h2', icon('link'), 'Address and DNS'),
+        h('div', h('h2', icon('link'), eth ? 'Wi-Fi address and DNS' : 'Address and DNS'),
           h('div.field', h('span.lbl', 'Address'), mode.el), staticBox,
           h('div.field', { style: 'margin-bottom:8px' }, h('span.lbl', 'DNS servers'), dnsMode.el), dnsHelp, dnsBox),
         h('div', h('h2', icon('chip'), 'Name and radio'),
@@ -808,6 +829,67 @@
     S.resultEl = result;
     S.resultToken = token;
     if (n.test && n.test.running) pollTest(token);
+  }
+
+  // (Ethernet) The wired network: its state, the network priority, its own address and DNS. A change is
+  // tried as Wi-Fi's are: kept once the gateway has an address again (on either network), else undone.
+  const PRIO = [['eth_first', 'Ethernet first', 'Wi-Fi joins only while Ethernet has no address.'],
+    ['eth_only', 'Ethernet only', 'The Wi-Fi radio is off: more air time for BLE, less power.'],
+    ['wifi', 'Wi-Fi only', 'Ethernet is not used.']];
+  function ethSection(e, token) {
+    const s = e.settings || {}, st = e.status || {};
+    const out = [section('Ethernet')];
+    const stats = (pairs) => h('div.stats', pairs.filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => h('div.stat', h('span', k), h('b', v))));
+    const on = s.priority !== 'wifi';
+    const state = !on ? badge('Off', 'plain') : st.connected ? badge('Connected', 'ok') : st.link ? badge('No address', 'warn') : st.started ? badge('No cable', 'warn') : badge('Not running', 'crit');
+    const nowCard = h('div.card', h('h2', icon('eth'), 'Ethernet now', h('span.right', state)),
+      on && !st.started && st.error ? banner('warn', 'alert', st.error) : null,
+      !e.board && !e.pins_set ? h('div.help', { style: 'margin:0 0 10px' }, 'No W5500 on this board profile: wire one and set its pins on the ', h('a', { href: '#/system' }, 'System'), ' page (Board).') : null,
+      stats([['IP address', st.ip && h('span.mono', st.ip)], ['Mask', st.mask && h('span.mono', st.mask)], ['Router', st.gw && h('span.mono', st.gw)],
+        ['DNS', st.dns1 && h('span.mono', st.dns1 + (st.dns2 ? ', ' + st.dns2 : ''))], ['Link', st.link ? (st.speed ? st.speed + ' Mbit/s' : 'up') + (st.full_duplex === false ? ', half duplex' : '') : on ? 'down' : ''],
+        ['MAC', st.mac && h('span.mono', st.mac)]]));
+    // the priority: three choices, each with a line of why
+    const prioHelp = h('div.help', { style: 'margin:0 0 14px' });
+    const prio = segmented(PRIO.map(([v, l]) => [v, l]), s.priority || 'wifi', (v) => { drawPrio(v); });
+    const ip = textIn(s.ip, { placeholder: '192.168.1.60', inputmode: 'decimal' });
+    const mask = textIn(s.mask || '255.255.255.0', { inputmode: 'decimal' });
+    const gw = textIn(s.gw, { placeholder: '192.168.1.1', inputmode: 'decimal' });
+    const staticBox = h('div', h('div.inline', fld('IP address', ip), fld('Mask', mask)), fld('Router (gateway)', gw));
+    const mode = segmented([['dhcp', 'DHCP (automatic)'], ['static', 'Static IP']], s.mode || 'dhcp', (v) => { staticBox.hidden = v !== 'static'; });
+    staticBox.hidden = s.mode !== 'static';
+    const dns1 = textIn(s.dns1, { placeholder: '1.1.1.1', inputmode: 'decimal' });
+    const dns2 = textIn(s.dns2, { placeholder: 'optional, e.g. 8.8.8.8', inputmode: 'decimal' });
+    const dnsBox = h('div.inline', fld('DNS 1', dns1), fld('DNS 2', dns2));
+    const dnsMode = segmented([['auto', 'Automatic'], ['manual', 'Manual']], s.dns_mode || 'auto', (v) => { dnsBox.hidden = v !== 'manual'; });
+    dnsBox.hidden = s.dns_mode !== 'manual';
+    const addr = h('div', h('div.field', h('span.lbl', 'Ethernet address'), mode.el), staticBox,
+      h('div.field', { style: 'margin-bottom:8px' }, h('span.lbl', 'DNS servers'), dnsMode.el), dnsBox);
+    function drawPrio(v) {
+      const p = PRIO.find((x) => x[0] === v) || PRIO[2];
+      prioHelp.textContent = p[2];
+      addr.hidden = v === 'wifi';
+    }
+    drawPrio(prio.value);
+    const save = h('button.primary', { type: 'button' }, 'Save Ethernet settings');
+    save.addEventListener('click', () => withBusy(save, async () => {
+      const body = { priority: prio.value, mode: mode.value, dns_mode: dnsMode.value };
+      if (mode.value === 'static') Object.assign(body, { ip: ip.value.trim(), mask: mask.value.trim(), gw: gw.value.trim() });
+      if (dnsMode.value === 'manual') Object.assign(body, { dns1: dns1.value.trim(), dns2: dns2.value.trim() });
+      if (!await confirmSheet('Try the new Ethernet settings?',
+        'The gateway applies them. If it has no address on either network within 60 seconds, it goes back to the current settings by itself.', 'Try them')) return;
+      const r = await api('/net', { eth: body });
+      if (r.pending && r.pending.active) {
+        const newUrl = body.mode === 'static' && body.ip !== st.ip ? 'https://' + body.ip + '/' : null;
+        watchPending(r.pending, newUrl);
+      } else { toast('Saved', 'ok'); render(); }
+    }));
+    const form = h('div.card',
+      h('div.split',
+        h('div', h('h2', icon('globe'), 'Network priority'), h('div.field', { style: 'margin-bottom:8px' }, prio.el), prioHelp),
+        h('div', h('h2', icon('link'), 'Ethernet address and DNS'), addr)),
+      h('div.card-foot.between', h('div.help', 'Tried first: kept only if the gateway has an address again within 60 s.'), save));
+    out.push(nowCard, h('div', { style: 'height:16px' }), form, section('Wi-Fi'));
+    return out;
   }
 
   const TEST_NAMES = { dns: 'DNS', tcp: 'TCP', https: 'HTTPS', ntp: 'NTP', ping: 'Ping' };
@@ -944,6 +1026,7 @@
         h('div.help', { style: 'margin-top:12px' }, 'SHA-256 of the HTTPS certificate this gateway made for itself. Browsers and ZIGMon show the same when they ask; the CLI command ', h('code', 'fingerprint'), ' too.'),
         h('div.gap'), kv([['Address', h('span.mono', 'https://' + s.hostname + '.local/')]]))),
       s.storage ? storageCard(s.storage) : null,
+      s.board ? [section('Board'), boardCard(s.board)] : null,
       section('Settings'), h('div.grid.g2', names, pwForm),
       section('Log', lvl), log,
       section('Power and reset'), h('div.card.danger-zone',
@@ -952,6 +1035,42 @@
         h('div.zone', h('div', h('div.t', { style: 'color:#ff8a83' }, 'Factory reset'), h('div.help', 'Erases Wi-Fi, the password, the ZIGMon pairing, every module\'s settings (locks and keys) and the certificate. Cannot be undone.')),
           h('div.row', reset)))]);
     setTimeout(() => { log.scrollTop = log.scrollHeight; }, 0);
+  }
+  // (Ethernet) The board profile: what it has, its pins (and where they come from), its hardware settings.
+  function boardCard(b) {
+    const st = b.settings || {};
+    const radio = h('select', [['reset', 'Held in reset (quiet)'], ['run', 'Released (not used)']].map(([v, l]) => { const o = h('option', { value: v }, l); if (v === st.radio) o.selected = true; return o; }));
+    const rj = h('input', { type: 'checkbox', checked: st.rj45_leds !== false });
+    const pinIn = (v) => h('input', { type: 'number', min: -1, max: 48, value: v === undefined ? -1 : v, inputmode: 'numeric', style: 'min-width:0' });
+    const link = pinIn(st.link_led);
+    const keys = [['eth_sck', 'SCK'], ['eth_miso', 'MISO'], ['eth_mosi', 'MOSI'], ['eth_cs', 'CS'], ['eth_int', 'INT'], ['eth_rst', 'RST']];
+    const pins = {};
+    for (const [k] of keys) pins[k] = pinIn(st[k]);
+    const save = h('button.primary', { type: 'button' }, 'Save board settings');
+    save.addEventListener('click', () => withBusy(save, async () => {
+      const body = { radio: radio.value, rj45_leds: rj.checked, link_led: Number(link.value) };
+      for (const [k] of keys) body[k] = Number(pins[k].value);
+      const r = await api('/system/board', body);
+      toast(r.board && r.board.restart_needed ? 'Saved: the W5500 pins take effect after a reboot' : 'Saved', 'ok');
+      render();
+    }));
+    const hasRadio = (b.pins || []).some((p) => p[0] === 'radio RESET');
+    const list = h('div.bp-list', (b.pins || []).map(([role, pin, note]) => h('div.bp-row', h('span.mono.bp-no', pin < 0 ? '-' : 'GPIO ' + pin), h('span', role, note ? h('span.dim.small.bp-note', note) : null))));
+    const c = h('div.card.board-card', h('h2', icon('chip'), b.name, h('span.right', badge(b.id, b.id === 'generic' ? 'plain' : 'info'))),
+      b.restart_needed ? banner('info', 'info', 'The W5500 pins saved take effect after a reboot.') : null,
+      h('div.board-split', h('div', kv([['Profile', h('span.mono', b.id)], ['Ethernet', b.ethernet ? 'W5500 on the board' : 'none on the board (one can be wired)'],
+        ['GPIO header', b.gpio_header ? 'yes' : 'none: IR, 433 MHz and nRF24 need wires soldered to pads'],
+        ['PSRAM', b.psram_expected ? Math.round(b.psram_expected / 1048576) + ' MB ' + b.psram_mode : 'as the module has'],
+        ['Console', b.console === 'usb' ? 'USB-C (native USB, 115200)' : 'the UART USB port (115200)']]),
+      (b.pins || []).length ? [h('div.sub', 'Pins'), list] : null,
+      b.source ? h('div.help', { style: 'margin-top:8px' }, 'Pin map: ' + b.source + '. Unsure of one? Fix it on the right without a rebuild.') : null),
+      h('div', h('div.sub.first', 'Settings'),
+      hasRadio ? fld('Radio chip (EFR32)', radio, 'This firmware never flashes it or talks to it. Held in reset it stays quiet and draws least.') : null,
+      b.ethernet ? switchFld(rj, 'RJ45 LEDs', 'The jack\'s link and activity LEDs.') : null,
+      h('div.inline.stack-narrow', fld('Link LED (GPIO)', link, 'Lit while Ethernet has a link. -1 = none.')),
+      h('div.field', h('span.lbl', 'W5500 pins (from the next start; -1 = none)'), h('div.bp-grid', keys.map(([k, l]) => fld(l, pins[k])))))),
+      h('div.card-foot', save));
+    return c;
   }
   // (1.0.2) Where the RAM goes: TLS sessions need internal RAM unless mbedTLS uses PSRAM.
   function memCard(m) {
@@ -966,7 +1085,9 @@
     add(c, [
       h('div.mem-row', h('span', 'Internal RAM free'), h('b', KB(m.int_free) + (m.int_total ? ' of ' + KB(m.int_total) : ''))),
       meter(m.int_free, m.int_total, 40960),
-      m.psram_total ? [h('div.mem-row', h('span', 'PSRAM free'), h('b', KB(m.psram_free) + ' of ' + KB(m.psram_total))), meter(m.psram_free, m.psram_total, 262144)] : null,
+      m.psram_total ? [h('div.mem-row', h('span', 'PSRAM free'), h('b', KB(m.psram_free) + ' of ' + KB(m.psram_total))), meter(m.psram_free, m.psram_total, Math.min(262144, m.psram_total / 8))] : null,
+      // (Ethernet) the board says how much it has: missing PSRAM is a build setting (Tools > PSRAM)
+      m.psram_expected && m.psram_total + 524288 < m.psram_expected ? banner('warn', 'alert', 'The board has ' + Math.round(m.psram_expected / 1048576) + ' MB of PSRAM, but ' + (m.psram_total ? KB(m.psram_total) : 'none') + ' is in use: build with Tools \u203a PSRAM \u203a QSPI PSRAM.') : null,
       h('div', { style: 'height:4px' }),
       kv([['Largest internal block', KB(m.int_largest)], ['Internal, lowest since boot', KB(m.int_min)], ['All heaps, lowest since boot', KB(m.heap_min)],
         ['TLS (mbedTLS) memory', m.tls_alloc], ['Network worker', m.worker]]),
@@ -1062,7 +1183,9 @@
 
   // ---- Firmware (1.0.3, PROTOCOL.md 10): the partitions, ZIGMon's offer, an upload, the trial --------------------
   // The marker every image carries (10.1), found by scanning the file in the browser too.
-  const FW_MARK = /ZGWFW1\|([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})\|([a-z0-9]{3,11})\|([0-9]{1,3})\|([0-9]{1,10})\|/;
+  // (Ethernet) a board's own image carries its board as a sixth field; none = the generic board
+  const FW_MARK = /ZGWFW1\|([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})\|([a-z0-9]{3,11})\|([0-9]{1,3})\|([0-9]{1,10})\|(?:([a-z][a-z0-9-]{2,15})\|)?/;
+  function sameBoard(a, b) { return (a || 'generic') === (b || 'generic'); }
   const CHIP_ID = { esp32: 0, esp32s2: 2, esp32c3: 5, esp32s3: 9, esp32c2: 12, esp32c6: 13 };
   const CHIP_NAME = { esp32: 'ESP32', esp32s2: 'ESP32-S2', esp32c3: 'ESP32-C3', esp32s3: 'ESP32-S3', esp32c2: 'ESP32-C2', esp32c6: 'ESP32-C6' };
   function vcmp(a, b) {
@@ -1073,7 +1196,7 @@
   function chipName(c) { return CHIP_NAME[c] || String(c || '').toUpperCase(); }
   function built(ts) { return ts ? fmtDate(ts) + ' ' + fmtTime(ts, false) : 'unknown'; }
   // What a .bin is: its marker and whether the gateway would take it (the same checks as the gateway's).
-  function inspectImage(buf, chip) {
+  function inspectImage(buf, chip, board) {
     const out = { problems: [] };
     if (buf.length < 36 || buf[0] !== 0xE9) out.problems.push('Not an ESP32 app image (it does not start with 0xE9). Use ZigmonGateway.ino.bin from Sketch › Export Compiled Binary.');
     else {
@@ -1089,8 +1212,9 @@
     const m = FW_MARK.exec(text);
     if (!m) out.problems.push('No ZIGMon Gateway marker in it: this is not a ZIGMon Gateway firmware (or one older than 1.0.3).');
     else {
-      out.version = m[1]; out.chip = m[2]; out.protocol = +m[3]; out.build = +m[4];
+      out.version = m[1]; out.chip = m[2]; out.protocol = +m[3]; out.build = +m[4]; out.board = m[5] || 'generic';
       if (m[2] !== chip && !out.problems.length) out.problems.push('Built for the ' + chipName(m[2]) + '; this gateway is an ' + chipName(chip) + '.');
+      else if (!sameBoard(out.board, board) && !out.problems.length) out.problems.push('Built for the board ' + out.board + '; this gateway is ' + (board || 'generic') + ': the gateway refuses another board\'s image.');
     }
     return out;
   }
@@ -1173,7 +1297,7 @@
     page.classList.add('fw-page');
     if (f.state === 'rebooting' && !S.fwSending) { awaitReboot('The gateway is restarting into another firmware.'); return; }
     const run = f.running || {}, oth = f.other;
-    const mine = (f.offer || []).filter((o) => o.chip === run.chip).sort((a, b) => vcmp(b.version, a.version));
+    const mine = (f.offer || []).filter((o) => o.chip === run.chip && sameBoard(o.board, run.board)).sort((a, b) => vcmp(b.version, a.version));
     const newest = mine.find((o) => vcmp(o.version, run.version) > 0);
     setTitle('Firmware', fwStateBadge(f, newest));
     const busy = f.state !== 'idle';
@@ -1201,7 +1325,7 @@
 
     // ---- the two partitions ----
     const runCard = h('div.card', h('h2', icon('chip'), 'Running', h('span.right', badge(f.state === 'pending_verify' ? 'On trial' : 'Confirmed', f.state === 'pending_verify' ? 'warn' : 'ok'))),
-      h('div.fw-ver', run.version), h('div.dim.small', chipName(run.chip) + ' · protocol ' + (run.protocol || 1)),
+      h('div.fw-ver', run.version), h('div.dim.small', chipName(run.chip) + (run.board && run.board !== 'generic' ? ' · ' + run.board : '') + ' · protocol ' + (run.protocol || 1)),
       h('div.gap'),
       kv([['Built', built(run.build)], ['Partition', h('span.mono', run.partition || '?')],
         ['Rollback', f.rollback === 'bootloader' ? 'by the bootloader' : 'by an NVS flag (fallback)'], ['Largest image', f.max_size ? bytes(f.max_size) : 'no OTA partition']]));
@@ -1352,10 +1476,10 @@
       detail.textContent = '';
       if (!file) return;
       const buf = new Uint8Array(await file.arrayBuffer());
-      const info = inspectImage(buf, run.chip);
+      const info = inspectImage(buf, run.chip, run.board);
       if (f.max_size && buf.length > f.max_size) info.problems.push('It is ' + bytes(buf.length) + '; the app partition holds ' + bytes(f.max_size) + '.');
       const rows = [['File', file.name], ['Size', bytes(buf.length)]];
-      if (info.version) rows.push(['Version', h('b', info.version)], ['Chip', chipName(info.chip)], ['Built', built(info.build)]);
+      if (info.version) rows.push(['Version', h('b', info.version)], ['Chip', chipName(info.chip)], ['Board', info.board], ['Built', built(info.build)]);
       const shaCell = h('span.mono.small', 'computing…');
       rows.push(['SHA-256', shaCell]);
       add(detail, [h('div.gap'), kv(rows)]);

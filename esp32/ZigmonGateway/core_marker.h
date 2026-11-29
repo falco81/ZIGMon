@@ -1,6 +1,10 @@
 // ZIGMon ESP32 Gateway - the firmware marker (PROTOCOL.md 10.1), built at compile time.
 //
 //   ZGWFW1|<version>|<chip>|<protocol>|<build unix>|      e.g. ZGWFW1|1.0.3|esp32s3|1|1764400000|
+//   ZGWFW1|<version>|<chip>|<protocol>|<build unix>|<board>|   (Ethernet) a board's own image, e.g.
+//                                                  ZGWFW1|1.1.0|esp32s3|1|1795908796|slzb-06mg26u|
+// The generic board's marker is as it always was (no sixth field): every reader that knows five
+// fields still finds it, and "no board" means "generic" (core_board.h).
 //
 // core_ota.cpp keeps one instance in the image's rodata (__attribute__((used)) and referenced),
 // so ZIGMon and the gateway find it by scanning the exported ZigmonGateway.ino.bin. The build
@@ -11,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core_board.h"
 #include "gw_config.h"
 
 // The chip the sketch is built for, as the contract spells it.
@@ -77,7 +82,7 @@ constexpr size_t putNum(Text& t, size_t at, uint32_t v) {
   return at;
 }
 
-constexpr Text make(const char* version, const char* chip, uint32_t protocol, uint32_t build) {
+constexpr Text make(const char* version, const char* chip, uint32_t protocol, uint32_t build, const char* board = "") {
   Text t = {};
   size_t at = put(t, 0, "ZGWFW1|");
   at = put(t, at, version);
@@ -88,12 +93,23 @@ constexpr Text make(const char* version, const char* chip, uint32_t protocol, ui
   at = put(t, at, "|");
   at = putNum(t, at, build);
   at = put(t, at, "|");
+  if (board && board[0]) {   // (Ethernet) not for the generic board
+    at = put(t, at, board);
+    at = put(t, at, "|");
+  }
   t.s[at] = 0;
   return t;
 }
 
 }  // namespace marker
 }  // namespace gw
+
+// (Ethernet) The board field of this build's marker: none for the generic board.
+#if GW_BOARD == GW_BOARD_GENERIC_S3
+#  define GW_MARKER_BOARD ""
+#else
+#  define GW_MARKER_BOARD GW_BOARD_KEY
+#endif
 
 #ifndef GW_BUILD_UNIX
 #  define GW_BUILD_UNIX (::gw::marker::unixOf(__DATE__, __TIME__))

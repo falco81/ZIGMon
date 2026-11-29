@@ -230,7 +230,7 @@ bool fetchManifest(const char* base, gh::Manifest* m, String& err) {
     err = "firmware.json is not signed by the ZIGMon release key: refused";
   } else {
     char why[96] = {0};
-    if (!gh::parseManifest((const char*)man, manLen, GW_CHIP_NAME, m, why, sizeof why)) err = why;
+    if (!gh::parseManifest((const char*)man, manLen, GW_CHIP_NAME, GW_BOARD_KEY, m, why, sizeof why)) err = why;
     else ok = true;
   }
   LOGD("github", "signature checked in %lu ms", (unsigned long)(millis() - t0));
@@ -326,7 +326,7 @@ void task(void*) {
                GW_FW_VERSION);
   if (ok && install) {
     bool needDown = false;
-    const char* why = gh::installProblem(m, GW_CHIP_NAME, GW_FW_VERSION, downgrade, partitionMax(), &needDown);
+    const char* why = gh::installProblem(m, GW_CHIP_NAME, GW_BOARD_KEY, GW_FW_VERSION, downgrade, partitionMax(), &needDown);
     if (why) {
       ok = false;
       err = why;
@@ -362,7 +362,7 @@ int start(bool install, bool downgrade, const char* who, String& err) {
     return 409;
   }
   if (!net::connected()) {
-    err = "no Wi-Fi connection";
+    err = "not on the network (no Wi-Fi or Ethernet address)";
     return 409;
   }
   if (!clockSet()) {
@@ -500,6 +500,7 @@ void status(JsonObject o) {
   o["state"] = phaseName(g.phase);
   o["running"] = GW_FW_VERSION;
   o["chip"] = GW_CHIP_NAME;
+  o["board"] = GW_BOARD_KEY;   // (Ethernet) the build is picked for this chip and board
   if (g.phase == Phase::Downloading) {
     JsonObject p = o["progress"].to<JsonObject>();
     p["received"] = g.received;

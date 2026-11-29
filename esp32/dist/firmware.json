@@ -1,17 +1,18 @@
 {
  "product": "ZIGMon Gateway",
  "name": "ZigmonGateway",
- "version": "1.2.0",
+ "version": "1.1.1",
  "proto": 1,
  "builds": [
   {
-   "file": "ZigmonGateway-1.2.0-esp32s3.bin",
-   "size": 2103136,
-   "sha256": "89240e91bba5b179e74c496541a1648ac93fb0e5806152bb6a38a981faf21548",
+   "file": "ZigmonGateway-1.1.1-esp32s3.bin",
+   "size": 2134688,
+   "sha256": "c2db6dc95fa86366c52c4de24a65ea1c74db7b7cc84c1b57c249f8860ea8d085",
    "chip": "esp32s3",
-   "build": 1795944822,
+   "board": "generic",
+   "build": 1795944229,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default",
-   "board": {
+   "ide": {
     "board": "ESP32S3 Dev Module",
     "flash_mode": "QIO 80MHz",
     "flash_size": "16MB (128Mb)",
@@ -24,10 +25,39 @@
    }
   }
  ],
+ "board_builds": [
+  {
+   "file": "ZigmonGateway-1.1.1-esp32s3-slzb-06mg26u.bin",
+   "size": 2122944,
+   "sha256": "02c153551944b46bb3fa48bd4bee936bdbc302455e3e39be24ea6b18a7440733",
+   "chip": "esp32s3",
+   "board": "slzb-06mg26u",
+   "build": 1795944429,
+   "fqbn": "esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc",
+   "ide": {
+    "board": "ESP32S3 Dev Module",
+    "flash_mode": "DIO 80MHz",
+    "flash_size": "16MB (128Mb)",
+    "partition_scheme": "16M Flash (3MB APP/9.9MB FATFS)",
+    "psram": "QSPI PSRAM",
+    "usb_cdc_on_boot": "Enabled",
+    "usb_mode": "Hardware CDC and JTAG",
+    "cpu_frequency": "240MHz (WiFi)",
+    "core_debug_level": "None",
+    "defines": "GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"
+   },
+   "factory": {
+    "file": "ZigmonGateway-1.1.1-esp32s3-slzb-06mg26u-factory.bin",
+    "size": 2188480,
+    "sha256": "2ade4589aeef939798d9680b167d09ea9a75cd8aa98702e341444a0c87dee99c",
+    "offset": 0
+   }
+  }
+ ],
  "source": {
-  "file": "ZigmonGateway-1.2.0.zip",
-  "size": 551168,
-  "sha256": "addf03aca24ff24a7669ea560502ee858c1d6ddc1663bab604495bddffee34fa",
+  "file": "ZigmonGateway-1.1.1.zip",
+  "size": 510459,
+  "sha256": "e422cb78d54718c79291b961542b2de7948309324a2cf5250127534017a7de6e",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {
@@ -37,11 +67,10 @@
    "ArduinoJson": "7.4.3",
    "IRremoteESP8266": "2.9.0",
    "NimBLE-Arduino": "2.6.0",
-   "RF24": "1.4.11",
    "SmartRC-CC1101-Driver-Lib": "2.5.7",
    "rc-switch": "2.6.4"
   }
  },
- "sources_sha256": "0b1d53fda51bf17f62071cb40642d6a20511954795d4818d11bf73304e8b955e",
- "built_at": 1795944933
+ "sources_sha256": "5e8a059603cc4651b1eb895787e1217498b1878b832f99e3c9b1403673d5ea42",
+ "built_at": 1795944563
 }

@@ -177,18 +177,29 @@ def fake_image(version='1.0.4', chip='esp32s3', build=None, size=65536, protocol
     return bytes(out)
 
 
-def fw_image(version='1.0.3', chip='esp32s3', size=40000, build=1764400000, magic=0xE9, marker=True, chip_id=None):
-    """A fake gateway firmware: the ESP app-image header (magic, chip id), filler, the ZGWFW1 marker."""
+def fw_image(version='1.0.3', chip='esp32s3', size=40000, build=1764400000, magic=0xE9, marker=True, chip_id=None,
+             board=None):
+    """A fake gateway firmware: the ESP app-image header (magic, chip id), filler, the ZGWFW1 marker
+    (with a sixth field, the board, for a board's own image - ZIGMon 5.61)."""
     ids = {'esp32': 0x0000, 'esp32s3': 0x0009, 'esp32c3': 0x0005}
     cid = ids.get(chip, 0x0009) if chip_id is None else chip_id
     head = bytes([magic, 4, 2, 0x20]) + b'\x00\x00\x38\x40' + b'\xee\x00\x00\x00' + bytes([cid & 0xff, cid >> 8]) \
         + b'\x00' * 10
-    mark = ('ZGWFW1|%s|%s|1|%d|' % (version, chip, build)).encode() if marker else b''
+    mark = ('ZGWFW1|%s|%s|1|%d|%s' % (version, chip, build, (board + '|') if board else '')).encode() if marker else b''
+    if marker and not board:
+        mark += b'\x00'                     # as in rodata: a NUL after the five fields
     body = bytes((i * 7 + 3) & 0xff for i in range(max(0, size - len(head) - len(mark) - 16)))
     img = bytearray(head + body[:len(body) // 2] + mark + body[len(body) // 2:] + b'\x00' * 16)
     if magic == 0xE9 and len(img) > 36 + len(mark):
         img[32:36] = APP_DESC_MAGIC        # esp_app_desc_t's magic, as every app image has it (PROTOCOL.md 10.4.3)
     return bytes(img)
+
+
+def fw_board(data):
+    """The board of an image's marker (its sixth field), or None for none (the generic board)."""
+    import re
+    m = re.search(rb'ZGWFW1\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|([a-z][a-z0-9-]{2,15})\|', data or b'')
+    return m.group(1).decode() if m else None
 
 
 def fw_marker(data):
@@ -241,9 +252,12 @@ def sha(b):
 
 class FakeGateway(object):
     def __init__(self, port, host='127.0.0.1', name='Hall gateway', led=True, gw_id=GW_ID, fw=None, model='esp32s3',
-                 ir=False, rf433=False):
+                 ir=False, rf433=False, board=None):
         self.port, self.host, self.name = port, host, name
         self.gw_id, self.model = gw_id, model
+        # (ZIGMon 5.61) a board profile ('slzb-06mg26u'): said in hello and GET /firmware, and an image
+        # for another board refused at finish, as the firmware does; None = a gateway from before (generic)
+        self.board = board
         self.fw = fw or ('1.1.0' if ir or rf433 else FW if led else '1.0.0')
         self.booted_at = None             # set by a restart of its own: hello's uptime counts from it
         # (firmware 1.0.3) the OTA writer, the offer, a request; what the tests turn
@@ -787,6 +801,9 @@ class FakeGateway(object):
                 hello['fw_update'] = True        # (PROTOCOL.md 10.4.1) the firmware's additive flags
                 hello['config'] = True
                 hello['fw_build'] = 1764300000
+            if self.board:
+                hello['board'] = self.board
+                hello['net'] = 'eth'
             return self.answer(h, 200, hello, nonce)
         if what.startswith('firmware') or what in ('config', 'system', 'password', 'log'):
             if vkey(self.fw) < (1, 0, 3):
@@ -1015,8 +1032,10 @@ class FakeGateway(object):
                 prog = 0
                 if self.fw_job:
                     prog = int(len(self.fw_job['buf']) * 100 / max(1, self.fw_job['size']))
-                return self.answer(h, 200, {'running': {'version': self.fw, 'chip': self.model, 'build': 1764300000,
-                                                        'partition': self.fw_partition},
+                run = {'version': self.fw, 'chip': self.model, 'build': 1764300000, 'partition': self.fw_partition}
+                if self.board:
+                    run['board'] = self.board
+                return self.answer(h, 200, {'running': run,
                                             'other': self.fw_other, 'state': self.fw_state, 'progress': prog,
                                             'offer': self.offers[-1] if self.offers else [],
                                             'request': self.fw_request}, nonce)
@@ -1067,6 +1086,8 @@ class FakeGateway(object):
                     why = 'the SHA-256 does not match'
                 elif fw_marker(data) != (job['version'], self.model):
                     why = 'the marker is not %s for %s' % (job['version'], self.model)
+                elif (fw_board(data) or 'generic') != (self.board or 'generic'):
+                    why = 'the image is for the board %s, this gateway is %s' % (fw_board(data) or 'generic', self.board or 'generic')
                 if why:
                     self.fw_job, self.fw_state = None, 'idle'
                     return self.answer(h, 400, {'ok': False, 'error': why}, nonce)
