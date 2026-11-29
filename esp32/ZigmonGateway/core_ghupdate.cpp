@@ -84,14 +84,17 @@ struct State {
   uint32_t tpErrorAt = 0;
 #endif
 };
-State g;
+State& ghs() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
+  static State* p = bigNew<State>();
+  return *p;
+}
 
 void setError(const char* fmt, const char* a = "", const char* b = "") {
   char buf[200];
   snprintf(buf, sizeof buf, fmt, a, b);
   Guard gd;
-  copyStr(g.error, sizeof g.error, buf);
-  g.errorAt = clockSet() ? nowUnix() : 0;
+  copyStr(ghs().error, sizeof ghs().error, buf);
+  ghs().errorAt = clockSet() ? nowUnix() : 0;
   LOGW("github", "%s", buf);
 }
 
@@ -373,7 +376,7 @@ bool downloadRadio(const char* base, const gh::RadioManifest& m, String& err) {
     h.update(buf + off, (size_t)k);
     off += (uint32_t)k;
     Guard gd;
-    g.received = off;
+    ghs().received = off;
   }
   char extra;
   bool longer = off == m.build.size && esp_http_client_read(r.c, &extra, 1) > 0;
@@ -455,10 +458,10 @@ bool fetchThirdParty(const char* base, String& err) {
   if (!good) { err = "firmware.json is not signed by the ZIGMon release key: refused"; return false; }
   if (n < 0) { err = why; return false; }
   Guard gd;
-  memcpy(g.tp, tp, sizeof tp);
-  g.tpCount = (uint8_t)n;
-  g.tpKnown = true;
-  g.tpAt = clockSet() ? nowUnix() : 0;
+  memcpy(ghs().tp, tp, sizeof tp);
+  ghs().tpCount = (uint8_t)n;
+  ghs().tpKnown = true;
+  ghs().tpAt = clockSet() ? nowUnix() : 0;
   return true;
 }
 
@@ -468,8 +471,8 @@ bool downloadThirdParty(const char* base, int mode, String& err) {
   bool have = false;
   {
     Guard gd;
-    for (uint8_t i = 0; i < g.tpCount; i++)
-      if (efr::modeFromId(g.tp[i].mode) == mode) { t = g.tp[i]; have = true; }
+    for (uint8_t i = 0; i < ghs().tpCount; i++)
+      if (efr::modeFromId(ghs().tp[i].mode) == mode) { t = ghs().tp[i]; have = true; }
   }
   if (!have) {
     err = String("the signed firmware.json pins no image for ") + efr::modeInfo(mode).label + " on this board: upload its .gbl";
@@ -493,9 +496,9 @@ bool downloadThirdParty(const char* base, int mode, String& err) {
   uint32_t off = 0;
   {
     Guard gd;
-    g.phase = Phase::Downloading;
-    g.received = 0;
-    g.total = t.size;
+    ghs().phase = Phase::Downloading;
+    ghs().received = 0;
+    ghs().total = t.size;
   }
   while (off < t.size) {
     int k = esp_http_client_read(r.c, (char*)buf + off, (int)(t.size - off));
@@ -503,7 +506,7 @@ bool downloadThirdParty(const char* base, int mode, String& err) {
     h.update(buf + off, (size_t)k);
     off += (uint32_t)k;
     Guard gd;
-    g.received = off;
+    ghs().received = off;
   }
   char extra;
   bool longer = off == t.size && esp_http_client_read(r.c, &extra, 1) > 0;
@@ -523,10 +526,10 @@ void modeJob(const char* base, int mode) {
   if (ok && mode >= 0 && mode < efr::MODE_COUNT) ok = downloadThirdParty(base, mode, err);
   Guard gd;
   if (ok) {
-    g.tpError[0] = 0;
+    ghs().tpError[0] = 0;
   } else {
-    copyStr(g.tpError, sizeof g.tpError, err.c_str());
-    g.tpErrorAt = clockSet() ? nowUnix() : 0;
+    copyStr(ghs().tpError, sizeof ghs().tpError, err.c_str());
+    ghs().tpErrorAt = clockSet() ? nowUnix() : 0;
     LOGW("github", "radio mode image: %s", err.c_str());
   }
 }
@@ -538,12 +541,12 @@ void radioJob(const char* base, bool install, bool downgrade) {
   {
     Guard gd;
     if (ok || m.version[0]) {
-      g.radioLatest = m;
-      g.radioKnown = true;
-      g.radioAt = clockSet() ? nowUnix() : 0;
-      g.radioMono = monoS();
+      ghs().radioLatest = m;
+      ghs().radioKnown = true;
+      ghs().radioAt = clockSet() ? nowUnix() : 0;
+      ghs().radioMono = monoS();
     }
-    if (ok) g.radioError[0] = 0;
+    if (ok) ghs().radioError[0] = 0;
   }
   if (ok && install) {
     char run[12];
@@ -556,9 +559,9 @@ void radioJob(const char* base, bool install, bool downgrade) {
     } else {
       {
         Guard gd;
-        g.phase = Phase::Downloading;
-        g.received = 0;
-        g.total = m.build.size;
+        ghs().phase = Phase::Downloading;
+        ghs().received = 0;
+        ghs().total = m.build.size;
       }
       LOGI("github", "installing ZIGMon radio %s from GitHub (%lu bytes)%s", m.build.version, (unsigned long)m.build.size,
            downgrade ? ", a downgrade" : "");
@@ -569,8 +572,8 @@ void radioJob(const char* base, bool install, bool downgrade) {
     char buf[200];
     snprintf(buf, sizeof buf, "%s%s", install ? "install: " : "", err.c_str());
     Guard gd;
-    copyStr(g.radioError, sizeof g.radioError, buf);
-    g.radioErrorAt = clockSet() ? nowUnix() : 0;
+    copyStr(ghs().radioError, sizeof ghs().radioError, buf);
+    ghs().radioErrorAt = clockSet() ? nowUnix() : 0;
     LOGW("github", "radio firmware: %s", buf);
   }
 }
@@ -637,7 +640,7 @@ bool download(const char* base, const gh::Manifest& m, bool downgrade, String& e
       off += (uint32_t)fill;
       {
         Guard gd;
-        g.received = off;
+        ghs().received = off;
       }
       if (off >= m.build.size) break;
     }
@@ -662,23 +665,23 @@ void task(void*) {
   bool install, downgrade, radio;
   {
     Guard gd;
-    copyStr(base, sizeof base, g.url);
-    install = g.install;
-    downgrade = g.downgrade;
-    radio = g.radio;
+    copyStr(base, sizeof base, ghs().url);
+    install = ghs().install;
+    downgrade = ghs().downgrade;
+    radio = ghs().radio;
   }
 #if GW_WITH_EFR32
   int8_t mj;
   {
     Guard gd;
-    mj = g.modeJob;
+    mj = ghs().modeJob;
   }
   if (mj >= 0) {   // (radio modes)
     modeJob(base, mj);
     {
       Guard gd;   // given back before the task ends: a deleted task never gives its lock back (the gateway froze)
-      g.phase = Phase::Idle;
-      g.modeJob = -1;
+      ghs().phase = Phase::Idle;
+      ghs().modeJob = -1;
     }
     vTaskDelete(nullptr);
     return;
@@ -687,9 +690,9 @@ void task(void*) {
     radioJob(base, install, downgrade);
     {
       Guard gd;   // given back before the task ends (as above)
-      g.phase = Phase::Idle;
-      g.install = false;
-      g.radio = false;
+      ghs().phase = Phase::Idle;
+      ghs().install = false;
+      ghs().radio = false;
     }
     vTaskDelete(nullptr);
     return;
@@ -702,11 +705,11 @@ void task(void*) {
   bool ok = fetchManifest(base, &m, err);
   if (ok) {
     Guard gd;
-    g.latest = m;
-    g.known = true;
-    g.checkedAt = clockSet() ? nowUnix() : 0;
-    g.checkedMono = monoS();
-    g.error[0] = 0;
+    ghs().latest = m;
+    ghs().known = true;
+    ghs().checkedAt = clockSet() ? nowUnix() : 0;
+    ghs().checkedMono = monoS();
+    ghs().error[0] = 0;
   }
   if (ok && !m.hasBuild) {
     ok = false;
@@ -723,9 +726,9 @@ void task(void*) {
     } else {
       {
         Guard gd;
-        g.phase = Phase::Downloading;
-        g.received = 0;
-        g.total = m.build.size;
+        ghs().phase = Phase::Downloading;
+        ghs().received = 0;
+        ghs().total = m.build.size;
       }
       LOGI("github", "installing %s from GitHub (%lu bytes)%s", m.version, (unsigned long)m.build.size,
            downgrade ? ", a downgrade" : "");
@@ -735,19 +738,19 @@ void task(void*) {
   if (!ok) setError("%s%s", install ? "install: " : "", err.c_str());
   {
     Guard gd;
-    g.phase = Phase::Idle;
-    g.install = false;
+    ghs().phase = Phase::Idle;
+    ghs().install = false;
   }
   vTaskDelete(nullptr);
 }
 
 int start(bool install, bool downgrade, const char* who, String& err, bool radio = false, int mode = -1) {
   Guard gd;
-  if (!g.on) {
+  if (!ghs().on) {
     err = "updates from GitHub are off: switch them on first (Firmware, Updates from GitHub)";
     return 409;
   }
-  if (g.phase != Phase::Idle) {
+  if (ghs().phase != Phase::Idle) {
     err = "a GitHub check or install is already running";
     return 409;
   }
@@ -774,22 +777,22 @@ int start(bool install, bool downgrade, const char* who, String& err, bool radio
     if (mode < efr::MODE_COUNT && !efr32::running()) { err = "the EFR32 radio module is off: switch it on first"; return 409; }
     if (mode < efr::MODE_COUNT && efr32::status().state == efr32::S_FLASHING) { err = "the EFR32 is installing already"; return 409; }
   }
-  g.modeJob = (int8_t)mode;
+  ghs().modeJob = (int8_t)mode;
 #endif
   if (install && !radio && !partitionMax()) {
     err = "this partition scheme has no second app (OTA) partition";
     return 409;
   }
-  g.phase = Phase::Checking;
-  g.install = install;
-  g.downgrade = downgrade;
-  g.radio = radio;
-  g.received = g.total = 0;
-  g.error[0] = 0;
-  copyStr(g.who, sizeof g.who, who ? who : "");
+  ghs().phase = Phase::Checking;
+  ghs().install = install;
+  ghs().downgrade = downgrade;
+  ghs().radio = radio;
+  ghs().received = ghs().total = 0;
+  ghs().error[0] = 0;
+  copyStr(ghs().who, sizeof ghs().who, who ? who : "");
   TaskHandle_t h = nullptr;
   if (xTaskCreate(task, "gw_github", GW_GH_STACK, nullptr, 2, &h) != pdPASS) {
-    g.phase = Phase::Idle;
+    ghs().phase = Phase::Idle;
     err = "no memory for the update task";
     return 503;
   }
@@ -805,21 +808,21 @@ int start(bool, bool, const char*, String& err, bool = false, int = -1) {
 
 void load() {
   Preferences p;
-  g.on = false;
-  copyStr(g.url, sizeof g.url, gh::DEFAULT_URL);
+  ghs().on = false;
+  copyStr(ghs().url, sizeof ghs().url, gh::DEFAULT_URL);
   if (!p.begin(NS, true)) return;
-  g.on = p.getBool("on", false);
+  ghs().on = p.getBool("on", false);
   char u[gh::URL_MAX + 1] = {0};
-  if (p.isKey("url") && p.getString("url", u, sizeof u) > 0 && !gh::urlProblem(u)) copyStr(g.url, sizeof g.url, u);
+  if (p.isKey("url") && p.getString("url", u, sizeof u) > 0 && !gh::urlProblem(u)) copyStr(ghs().url, sizeof ghs().url, u);
   p.end();
 }
 
 bool save() {
   Preferences p;
   if (!p.begin(NS, false)) return false;
-  p.putBool("on", g.on);
-  if (strcmp(g.url, gh::DEFAULT_URL) == 0) p.remove("url");
-  else p.putString("url", g.url);
+  p.putBool("on", ghs().on);
+  if (strcmp(ghs().url, gh::DEFAULT_URL) == 0) p.remove("url");
+  else p.putString("url", ghs().url);
   p.end();
   return true;
 }
@@ -836,18 +839,18 @@ void ok(https::Response& r) {
 void begin() {
   Guard gd;
   load();
-  LOGI("github", "updates from GitHub %s%s%s", g.on ? "on (" : "off", g.on ? g.url : "", g.on ? ")" : "");
+  LOGI("github", "updates from GitHub %s%s%s", ghs().on ? "on (" : "off", ghs().on ? ghs().url : "", ghs().on ? ")" : "");
 }
 
 bool enabled() {
   Guard gd;
-  return g.on;
+  return ghs().on;
 }
 
 void settingsGet(JsonObject o) {
   Guard gd;
-  o["github"] = g.on;
-  o["github_url"] = g.url;
+  o["github"] = ghs().on;
+  o["github_url"] = ghs().url;
 }
 
 int settingsSet(JsonObjectConst vals, const char* who, String& err) {
@@ -873,18 +876,18 @@ int settingsSet(JsonObjectConst vals, const char* who, String& err) {
     copyStr(next, sizeof next, u);
   }
   Guard gd;
-  bool was = g.on;
-  if (!on.isNull()) g.on = on.as<bool>();
-  if (urlGiven && strcmp(next, g.url) != 0) {
-    copyStr(g.url, sizeof g.url, next);
-    g.known = false;     // what was seen came from the other source
-    g.radioKnown = false;
+  bool was = ghs().on;
+  if (!on.isNull()) ghs().on = on.as<bool>();
+  if (urlGiven && strcmp(next, ghs().url) != 0) {
+    copyStr(ghs().url, sizeof ghs().url, next);
+    ghs().known = false;     // what was seen came from the other source
+    ghs().radioKnown = false;
   }
   if (!save()) {
     err = "could not save the setting";
     return 500;
   }
-  if (was != g.on) LOGI("github", "updates from GitHub %s by %s", g.on ? "on" : "off", who ? who : "?");
+  if (was != ghs().on) LOGI("github", "updates from GitHub %s by %s", ghs().on ? "on" : "off", who ? who : "?");
   return 0;
 }
 
@@ -913,22 +916,22 @@ int startRadioMode(int mode, const char* who, String& err) {
 
 void radioModeStatus(JsonObject o) {
   Guard gd;
-  o["enabled"] = g.on;
-  o["url"] = g.url;   // the source: the shipped images are fetched from it, beside firmware.json
+  o["enabled"] = ghs().on;
+  o["url"] = ghs().url;   // the source: the shipped images are fetched from it, beside firmware.json
   o["available"] = GW_HAVE_GH_UPDATE != 0;
 #if GW_WITH_EFR32
-  o["state"] = g.modeJob >= 0 ? phaseName(g.phase) : "idle";
-  if (g.modeJob >= 0 && g.modeJob < efr::MODE_COUNT) o["mode"] = efr::modeInfo(g.modeJob).id;
-  if (g.modeJob >= 0 && g.phase == Phase::Downloading) {
+  o["state"] = ghs().modeJob >= 0 ? phaseName(ghs().phase) : "idle";
+  if (ghs().modeJob >= 0 && ghs().modeJob < efr::MODE_COUNT) o["mode"] = efr::modeInfo(ghs().modeJob).id;
+  if (ghs().modeJob >= 0 && ghs().phase == Phase::Downloading) {
     JsonObject p = o["progress"].to<JsonObject>();
-    p["received"] = g.received;
-    p["size"] = g.total;
+    p["received"] = ghs().received;
+    p["size"] = ghs().total;
   }
-  o["known"] = g.tpKnown;
-  o["checked_at"] = g.tpAt;
+  o["known"] = ghs().tpKnown;
+  o["checked_at"] = ghs().tpAt;
   JsonArray a = o["images"].to<JsonArray>();
-  for (uint8_t i = 0; i < g.tpCount && g.tpKnown; i++) {
-    const efr::ThirdParty& t = g.tp[i];
+  for (uint8_t i = 0; i < ghs().tpCount && ghs().tpKnown; i++) {
+    const efr::ThirdParty& t = ghs().tp[i];
     JsonObject e = a.add<JsonObject>();
     e["mode"] = t.mode;
     e["product"] = t.product;
@@ -941,50 +944,50 @@ void radioModeStatus(JsonObject o) {
     e["source"] = t.source;
     e["license"] = t.license;
   }
-  if (g.tpError[0]) {
-    o["error"] = g.tpError;
-    o["error_at"] = g.tpErrorAt;
+  if (ghs().tpError[0]) {
+    o["error"] = ghs().tpError;
+    o["error_at"] = ghs().tpErrorAt;
   }
 #endif
 }
 
 void radioStatus(JsonObject o) {
   Guard gd;
-  o["enabled"] = g.on;
-  o["url"] = g.url;
+  o["enabled"] = ghs().on;
+  o["url"] = ghs().url;
   o["available"] = GW_HAVE_GH_UPDATE != 0;
 #if GW_WITH_EFR32
-  o["state"] = g.radio && g.modeJob < 0 ? phaseName(g.phase) : "idle";
+  o["state"] = ghs().radio && ghs().modeJob < 0 ? phaseName(ghs().phase) : "idle";
 #else
-  o["state"] = g.radio ? phaseName(g.phase) : "idle";
+  o["state"] = ghs().radio ? phaseName(ghs().phase) : "idle";
 #endif
-  o["busy"] = g.phase != Phase::Idle;   // a job of either kind: one at a time
+  o["busy"] = ghs().phase != Phase::Idle;   // a job of either kind: one at a time
 #if GW_WITH_EFR32
   o["target"] = radiofw::TARGET;
   o["board"] = GW_BOARD_KEY;
-  if (g.radio && g.phase == Phase::Downloading) {
+  if (ghs().radio && ghs().phase == Phase::Downloading) {
     JsonObject p = o["progress"].to<JsonObject>();
-    p["received"] = g.received;
-    p["size"] = g.total;
+    p["received"] = ghs().received;
+    p["size"] = ghs().total;
   }
-  if (g.radioKnown) {
+  if (ghs().radioKnown) {
     JsonObject l = o["latest"].to<JsonObject>();
-    l["release"] = g.radioLatest.version;
-    l["for_this_board"] = g.radioLatest.hasBuild;
-    if (g.radioLatest.hasBuild) {
-      l["version"] = g.radioLatest.build.version;
-      l["size"] = g.radioLatest.build.size;
-      l["sha256"] = g.radioLatest.build.sha256;
-      l["file"] = g.radioLatest.build.file;
+    l["release"] = ghs().radioLatest.version;
+    l["for_this_board"] = ghs().radioLatest.hasBuild;
+    if (ghs().radioLatest.hasBuild) {
+      l["version"] = ghs().radioLatest.build.version;
+      l["size"] = ghs().radioLatest.build.size;
+      l["sha256"] = ghs().radioLatest.build.sha256;
+      l["file"] = ghs().radioLatest.build.file;
     }
-    l["checked_at"] = g.radioAt;
-    l["checked_ago"] = monoS() - g.radioMono;
+    l["checked_at"] = ghs().radioAt;
+    l["checked_ago"] = monoS() - ghs().radioMono;
   } else {
     o["latest"] = nullptr;
   }
-  if (g.radioError[0]) {
-    o["error"] = g.radioError;
-    o["error_at"] = g.radioErrorAt;
+  if (ghs().radioError[0]) {
+    o["error"] = ghs().radioError;
+    o["error_at"] = ghs().radioErrorAt;
   }
 #endif
 }
@@ -992,60 +995,60 @@ int startInstall(bool downgrade, const char* who, String& err) { return start(tr
 
 bool busy() {
   Guard gd;
-  return g.phase != Phase::Idle;
+  return ghs().phase != Phase::Idle;
 }
 
 void status(JsonObject o) {
   Guard gd;
-  o["enabled"] = g.on;
-  o["url"] = g.url;
+  o["enabled"] = ghs().on;
+  o["url"] = ghs().url;
   o["default_url"] = gh::DEFAULT_URL;
   o["available"] = GW_HAVE_GH_UPDATE != 0;
-  o["state"] = phaseName(g.phase);
+  o["state"] = phaseName(ghs().phase);
   o["running"] = GW_FW_VERSION;
   o["chip"] = GW_CHIP_NAME;
   o["board"] = GW_BOARD_KEY;   // (Ethernet) the build is picked for this chip and board
-  if (g.phase == Phase::Downloading) {
+  if (ghs().phase == Phase::Downloading) {
     JsonObject p = o["progress"].to<JsonObject>();
-    p["received"] = g.received;
-    p["size"] = g.total;
+    p["received"] = ghs().received;
+    p["size"] = ghs().total;
   }
-  if (g.known) {
+  if (ghs().known) {
     JsonObject l = o["latest"].to<JsonObject>();
-    l["version"] = g.latest.version;
-    l["offer"] = gh::offerName(gh::offerOf(g.latest.version, GW_FW_VERSION));
-    l["for_this_chip"] = g.latest.hasBuild;
-    if (g.latest.hasBuild) {
-      l["size"] = g.latest.build.size;
-      l["build"] = g.latest.build.build;
-      l["sha256"] = g.latest.build.sha256;
-      l["file"] = g.latest.build.file;
+    l["version"] = ghs().latest.version;
+    l["offer"] = gh::offerName(gh::offerOf(ghs().latest.version, GW_FW_VERSION));
+    l["for_this_chip"] = ghs().latest.hasBuild;
+    if (ghs().latest.hasBuild) {
+      l["size"] = ghs().latest.build.size;
+      l["build"] = ghs().latest.build.build;
+      l["sha256"] = ghs().latest.build.sha256;
+      l["file"] = ghs().latest.build.file;
     }
-    l["checked_at"] = g.checkedAt;
-    l["checked_ago"] = monoS() - g.checkedMono;
+    l["checked_at"] = ghs().checkedAt;
+    l["checked_ago"] = monoS() - ghs().checkedMono;
   } else {
     o["latest"] = nullptr;
   }
-  if (g.error[0]) {
-    o["error"] = g.error;
-    o["error_at"] = g.errorAt;
+  if (ghs().error[0]) {
+    o["error"] = ghs().error;
+    o["error_at"] = ghs().errorAt;
   }
 }
 
 void printStatus(Print& p) {
   Guard gd;
-  p.printf("github    updates from GitHub %s, from %s\n", g.on ? "ON" : "off", g.url);
-  if (g.phase != Phase::Idle)
-    p.printf("          %s%s", phaseName(g.phase), g.phase == Phase::Downloading ? "" : "\n");
-  if (g.phase == Phase::Downloading)
-    p.printf(" %lu of %lu bytes\n", (unsigned long)g.received, (unsigned long)g.total);
-  if (g.known)
-    p.printf("          GitHub has %s (%s than the running %s)%s\n", g.latest.version,
-             gh::offerOf(g.latest.version, GW_FW_VERSION) == gh::Offer::Newer   ? "newer"
-             : gh::offerOf(g.latest.version, GW_FW_VERSION) == gh::Offer::Same  ? "the same"
+  p.printf("github    updates from GitHub %s, from %s\n", ghs().on ? "ON" : "off", ghs().url);
+  if (ghs().phase != Phase::Idle)
+    p.printf("          %s%s", phaseName(ghs().phase), ghs().phase == Phase::Downloading ? "" : "\n");
+  if (ghs().phase == Phase::Downloading)
+    p.printf(" %lu of %lu bytes\n", (unsigned long)ghs().received, (unsigned long)ghs().total);
+  if (ghs().known)
+    p.printf("          GitHub has %s (%s than the running %s)%s\n", ghs().latest.version,
+             gh::offerOf(ghs().latest.version, GW_FW_VERSION) == gh::Offer::Newer   ? "newer"
+             : gh::offerOf(ghs().latest.version, GW_FW_VERSION) == gh::Offer::Same  ? "the same"
                                                                                  : "older",
-             GW_FW_VERSION, g.latest.hasBuild ? "" : ", no build for this chip");
-  if (g.error[0]) p.printf("          last error: %s\n", g.error);
+             GW_FW_VERSION, ghs().latest.hasBuild ? "" : ", no build for this chip");
+  if (ghs().error[0]) p.printf("          last error: %s\n", ghs().error);
 }
 
 bool webRoute(const char* sub, bool post, JsonObjectConst in, https::Response& r) {

@@ -30,6 +30,20 @@ void* bigAlloc(size_t n) {
   return p;
 }
 
+void* bigAllocAligned(size_t align, size_t n) {
+  if (align < 4) align = 4;
+  if (!n) n = 1;
+  void* p = nullptr;
+#if defined(ESP_PLATFORM)
+  if (havePsram()) p = heap_caps_aligned_alloc(align, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!p) p = heap_caps_aligned_alloc(align, n, MALLOC_CAP_8BIT);
+#else
+  p = aligned_alloc(align, (n + align - 1) / align * align);   // a multiple of the alignment
+#endif
+  if (p) memset(p, 0, n);
+  return p;
+}
+
 void* bigRealloc(void* p, size_t n) {
 #if defined(ESP_PLATFORM)
   void* q = nullptr;
@@ -48,5 +62,24 @@ void bigFree(void* p) {
   free(p);
 #endif
 }
+
+namespace mem {
+
+static size_t g_threshold = 4096;   // the Arduino core's CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL
+
+size_t mallocToPsramAbove(size_t bytes) {
+#if defined(ESP_PLATFORM)
+  if (!havePsram()) return g_threshold;
+  heap_caps_malloc_extmem_enable(bytes);
+  g_threshold = bytes;
+#else
+  (void)bytes;
+#endif
+  return g_threshold;
+}
+
+size_t mallocThreshold() { return g_threshold; }
+
+}  // namespace mem
 
 }  // namespace gw

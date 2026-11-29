@@ -10,6 +10,7 @@
 
 #include "core_log.h"
 #include "core_mem.h"
+#include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
 
@@ -18,7 +19,37 @@ namespace mem {
 
 static bool g_tlsPsram = false;
 static const char* g_tlsAlloc = "internal (the core's default)";
-static char g_warn[160];
+static char g_warn[200];
+
+// (1.3.0) the lowest point the banner names, and the samples over time
+static char g_lowWhere[40] = "";
+static uint32_t g_lowFree = 0, g_lowLargest = 0, g_lowAt = 0;   // g_lowAt: monoS(), 0 = never low
+static bool g_lowNow = false;
+static memwatch::Watch g_watch;
+static memwatch::Costs g_costs;
+static uint32_t g_lastSample = 0;
+static bool g_declineLogged = false;
+
+// ---- (1.3.0) failed allocations -------------------------------------------------------------------------
+// Called by the heap on any failed heap_caps_*alloc (also our own PSRAM-first attempts that then fall
+// back to internal RAM: those count apart, as "PSRAM"). In the allocating task: no locks, no allocation.
+static volatile uint32_t g_failInt = 0, g_failPsram = 0, g_failLogged = 0;
+static volatile uint32_t g_failSize = 0, g_failCaps = 0, g_failAt = 0;
+static char g_failTask[16] = "";
+
+static void onAllocFailed(size_t size, uint32_t caps, const char* fn) {
+  (void)fn;
+  if ((caps & MALLOC_CAP_SPIRAM) && !(caps & MALLOC_CAP_INTERNAL)) {
+    g_failPsram = g_failPsram + 1;
+    return;
+  }
+  g_failSize = (uint32_t)size;
+  g_failCaps = caps;
+  g_failAt = monoS();
+  const char* t = xPortInIsrContext() ? "an interrupt" : pcTaskGetName(nullptr);
+  copyStr(g_failTask, sizeof g_failTask, t ? t : "?");
+  g_failInt = g_failInt + 1;
+}
 
 // ---- mbedTLS to PSRAM ---------------------------------------------------------------------------
 // mbedtls_platform_set_calloc_free() exists when the library is built with MBEDTLS_PLATFORM_MEMORY
@@ -42,6 +73,7 @@ static void tlsFree(void* p) { heap_caps_free(p); }
 #endif
 
 void begin() {
+  heap_caps_register_failed_alloc_callback(onAllocFailed);
 #if GW_TLS_ALLOC_HOOK
   if (havePsram()) {
     if (mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree) == 0) {
@@ -56,6 +88,13 @@ void begin() {
 #else
   g_tlsAlloc = "internal (this core's mbedTLS has no MBEDTLS_PLATFORM_MEMORY)";
 #endif
+}
+
+void afterBoot() {
+  // Small allocations stay internal (the core's drivers' control blocks); a String body, a vector,
+  // a NimBLE-Arduino object list, a frame of the W5500 go to PSRAM: internal RAM stays in one piece.
+  size_t t = mallocToPsramAbove(GW_MALLOC_PSRAM_ABOVE);
+  if (havePsram()) LOGI("mem", "malloc() above %u bytes: PSRAM first", (unsigned)t);
 }
 
 bool tlsInPsram() { return g_tlsPsram; }
@@ -86,21 +125,88 @@ void log(const char* tag, const char* where) {
          (unsigned long)(s.intMin / 1024));
 }
 
-bool selfCheck(const char* where) {
-  Stats s = stats();
-  // A TLS session needs ~40 KB in internal RAM unless mbedTLS uses PSRAM; Wi-Fi and lwIP need
-  // some internal RAM anyway (their buffers are internal-only).
-  uint32_t needFree = g_tlsPsram ? GW_MEM_WARN_FREE : GW_MEM_WARN_FREE + 40 * 1024;
-  uint32_t needBlock = g_tlsPsram ? GW_MEM_WARN_BLOCK : 20 * 1024;
-  if (s.intFree >= needFree && s.intLargest >= needBlock) return true;
-  snprintf(g_warn, sizeof g_warn, "low internal RAM %s: %lu KB free, largest block %lu KB (TLS: %s)", where,
-           (unsigned long)(s.intFree / 1024), (unsigned long)(s.intLargest / 1024),
-           g_tlsPsram ? "PSRAM" : "internal RAM");
-  LOGW("mem", "%s", g_warn);
-  return false;
+// The banner from what is known: low now, or the last low point and now.
+static void renewBanner(const Stats& s) {
+  if (g_lowNow) {
+    memwatch::bannerText(g_warn, sizeof g_warn, true, g_lowWhere, s.intFree, s.intLargest, g_tlsPsram, 0, s.intFree, s.intLargest);
+  } else if (g_lowAt) {
+    memwatch::bannerText(g_warn, sizeof g_warn, false, g_lowWhere, g_lowFree, g_lowLargest, g_tlsPsram, monoS() - g_lowAt,
+                         s.intFree, s.intLargest);
+  } else {
+    g_warn[0] = 0;
+  }
 }
 
+static bool check(const char* where, const Stats& s, bool logIt) {
+  bool low = memwatch::low(s.intFree, s.intLargest, g_tlsPsram);
+  if (low) {
+    // the lowest point is what the banner keeps naming
+    if (!g_lowAt || s.intFree < g_lowFree) {
+      copyStr(g_lowWhere, sizeof g_lowWhere, where);
+      g_lowFree = s.intFree;
+      g_lowLargest = s.intLargest;
+      g_lowAt = monoS();
+    }
+    if (logIt || !g_lowNow)
+      LOGW("mem", "low internal RAM %s: %lu KB free, largest block %lu KB (TLS: %s)", where,
+           (unsigned long)(s.intFree / 1024), (unsigned long)(s.intLargest / 1024), g_tlsPsram ? "PSRAM" : "internal RAM");
+  } else if (g_lowNow) {
+    LOGI("mem", "internal RAM back: %lu KB free, largest block %lu KB", (unsigned long)(s.intFree / 1024),
+         (unsigned long)(s.intLargest / 1024));
+  }
+  g_lowNow = low;
+  renewBanner(s);
+  return !low;
+}
+
+bool selfCheck(const char* where) { return check(where, stats(), true); }
+
 const char* warning() { return g_warn; }
+
+void loop() {
+  uint32_t now = monoS();
+  if (g_lastSample && now - g_lastSample < 5) return;
+  g_lastSample = now;
+  Stats s = stats();
+  g_watch.sample(now, s.intFree, s.intLargest);
+  check("while running", s, false);
+  uint32_t f = g_failInt;
+  if (f != g_failLogged) {
+    g_failLogged = f;
+    LOGW("mem", "an allocation of %lu bytes failed in task %s (internal RAM: %lu KB free, largest block %lu KB; %lu failed "
+         "so far)", (unsigned long)g_failSize, g_failTask, (unsigned long)(s.intFree / 1024),
+         (unsigned long)(s.intLargest / 1024), (unsigned long)f);
+  }
+  uint32_t perHour = 0;
+  if (!g_declineLogged && g_watch.declining(6, 12 * 1024, &perHour)) {
+    g_declineLogged = true;
+    LOGW("mem", "internal RAM has fallen for 6 hours in a row (about %lu KB an hour): see System > Memory",
+         (unsigned long)(perHour / 1024));
+  }
+}
+
+// ---- what a start takes ---------------------------------------------------------------------------------
+
+uint32_t costBefore() { return (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
+
+void costAfter(uint8_t cost, uint32_t before) {
+  uint32_t after = costBefore();
+  g_costs.note(cost, before, after);
+  if (after < before)
+    LOGI("mem", "%s took %lu KB of internal RAM (%lu KB free now)", memwatch::costName(cost),
+         (unsigned long)((before - after) / 1024), (unsigned long)(after / 1024));
+}
+
+uint32_t costOf(uint8_t cost) { return g_costs.of(cost); }
+
+bool fits(uint8_t cost, uint32_t extraBytes, char* why, size_t cap) {
+  uint32_t freeB = costBefore();
+  uint32_t need = g_costs.of(cost) + extraBytes;
+  if (!memwatch::shortBy(freeB, need)) return true;
+  memwatch::shortText(why, cap, memwatch::costName(cost), freeB, need);
+  LOGW("mem", "%s", why);
+  return false;
+}
 
 // ---- task stacks --------------------------------------------------------------------------------
 
@@ -108,7 +214,7 @@ struct TaskRef {
   const char* name;
   TaskHandle_t h;
 };
-static TaskRef g_tasks[8];
+static TaskRef g_tasks[10];
 static size_t g_nTasks = 0;
 
 void registerTask(const char* name, void* handle) {
@@ -118,7 +224,10 @@ void registerTask(const char* name, void* handle) {
 }
 
 // Tasks of the core and of ESP-IDF, found by name (INCLUDE_xTaskGetHandle is on in ESP-IDF).
-static const char* const kSystemTasks[] = {"loopTask", "httpd", "nimble_host"};
+// (1.3.0) also the modules' own (when running) and ESP-IDF's network tasks
+static const char* const kSystemTasks[] = {"loopTask", "httpd", "nimble_host", "efr32", "gw_wsniff", "gw_hid",
+                                           "gw_github", "tiT", "w5500_tsk", "sys_evt"};
+static const size_t MAX_LINES = 20;
 
 struct TaskLine {
   const char* name;
@@ -131,6 +240,9 @@ static size_t collect(TaskLine* out, size_t cap) {
     if (g_tasks[i].h) out[n++] = {g_tasks[i].name, (uint32_t)uxTaskGetStackHighWaterMark(g_tasks[i].h)};
   for (const char* name : kSystemTasks) {
     if (n >= cap) break;
+    bool dup = false;
+    for (size_t i = 0; i < n && !dup; i++) dup = strcmp(out[i].name, name) == 0;
+    if (dup) continue;
     TaskHandle_t h = xTaskGetHandle(name);
     if (h) out[n++] = {name, (uint32_t)uxTaskGetStackHighWaterMark(h)};
   }
@@ -138,8 +250,8 @@ static size_t collect(TaskLine* out, size_t cap) {
 }
 
 void tasks(JsonArray out) {
-  TaskLine t[12];
-  size_t n = collect(t, 12);
+  TaskLine t[MAX_LINES];
+  size_t n = collect(t, MAX_LINES);
   for (size_t i = 0; i < n; i++) {
     JsonObject o = out.add<JsonObject>();
     o["name"] = t[i].name;
@@ -159,7 +271,45 @@ void toJson(JsonObject o) {
   o["heap_min"] = s.heapMin;
   o["tls_psram"] = g_tlsPsram;
   o["tls_alloc"] = g_tlsAlloc;
+  o["malloc_psram_above"] = havePsram() ? (uint32_t)mallocThreshold() : 0;
   o["warning"] = g_warn;
+  o["low_now"] = g_lowNow;
+  // (1.3.0) the lowest sample and when (uptime s), the minimum of each hour (oldest first)
+  if (g_watch.any()) {
+    JsonObject l = o["lowest"].to<JsonObject>();
+    l["free"] = g_watch.lowFree();
+    l["free_at"] = g_watch.lowFreeAt();
+    l["largest"] = g_watch.lowLargest();
+    l["largest_at"] = g_watch.lowLargestAt();
+    uint32_t f[memwatch::Watch::HOURS], b[memwatch::Watch::HOURS];
+    size_t n = g_watch.hours(f, b, memwatch::Watch::HOURS);
+    JsonArray h = o["hours"].to<JsonArray>();
+    for (size_t i = 0; i < n; i++) {
+      JsonArray r = h.add<JsonArray>();
+      r.add(f[i]);
+      r.add(b[i]);
+    }
+    uint32_t perHour = 0;
+    o["declining"] = g_watch.declining(6, 12 * 1024, &perHour);
+    o["decline_per_hour"] = perHour;
+  }
+  JsonObject fa = o["failed"].to<JsonObject>();
+  fa["count"] = (uint32_t)g_failInt;
+  fa["psram_first"] = (uint32_t)g_failPsram;   // a PSRAM-first attempt that fell back to internal RAM
+  if (g_failInt) {
+    fa["size"] = (uint32_t)g_failSize;
+    fa["caps"] = (uint32_t)g_failCaps;
+    fa["task"] = g_failTask;
+    fa["at"] = (uint32_t)g_failAt;
+  }
+  JsonArray c = o["costs"].to<JsonArray>();
+  for (uint8_t i = 0; i < memwatch::C_COUNT; i++) {
+    JsonObject e = c.add<JsonObject>();
+    e["what"] = memwatch::costName(i);
+    e["bytes"] = g_costs.of(i);
+    e["measured"] = g_costs.measured(i);
+  }
+  o["reserve"] = memwatch::RESERVE;
   tasks(o["tasks"].to<JsonArray>());
 }
 
@@ -174,9 +324,21 @@ void print(Print& p) {
     p.println("  PSRAM     none (in the Arduino IDE: Tools > PSRAM > OPI PSRAM for an N16R8)");
   p.printf("  all heaps lowest since boot %lu KB\n", (unsigned long)(s.heapMin / 1024));
   p.printf("  mbedTLS   %s\n", g_tlsAlloc);
+  if (havePsram()) p.printf("  malloc    above %u bytes: PSRAM first\n", (unsigned)mallocThreshold());
+  if (g_watch.any())
+    p.printf("  sampled   lowest %lu KB free (at %lu s), smallest largest block %lu KB (at %lu s)\n",
+             (unsigned long)(g_watch.lowFree() / 1024), (unsigned long)g_watch.lowFreeAt(),
+             (unsigned long)(g_watch.lowLargest() / 1024), (unsigned long)g_watch.lowLargestAt());
+  if (g_failInt)
+    p.printf("  failed    %lu allocations; the last: %lu bytes in task %s at %lu s\n", (unsigned long)g_failInt,
+             (unsigned long)g_failSize, g_failTask, (unsigned long)g_failAt);
+  p.print("  costs    ");
+  for (uint8_t i = 0; i < memwatch::C_COUNT; i++)
+    p.printf(" %s %lu KB%s%s", memwatch::costName(i), (unsigned long)(g_costs.of(i) / 1024), g_costs.measured(i) ? "" : " (est.)",
+             i + 1 < memwatch::C_COUNT ? "," : "\n");
   if (g_warn[0]) p.printf("  WARNING   %s\n", g_warn);
-  TaskLine t[12];
-  size_t n = collect(t, 12);
+  TaskLine t[MAX_LINES];
+  size_t n = collect(t, MAX_LINES);
   if (n) {
     p.print("  stacks (never used so far):");
     for (size_t i = 0; i < n; i++) p.printf(" %s %lu B%s", t[i].name, (unsigned long)t[i].freeBytes, i + 1 < n ? "," : "");

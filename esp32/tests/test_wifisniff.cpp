@@ -184,9 +184,33 @@ static void testWifiMode() {
   CHECK(radio(eth::P_ETH_FIRST, true, true, false, true, true) == R_SNIFF_SAME);
   CHECK(radio(eth::P_WIFI, true, false, false, true, true) == R_SNIFF_SAME);       // a Wi-Fi-only board
   CHECK(radio(eth::P_WIFI, false, false, false, true, true) == R_CLIENT);
+  // (1.3.0, RAM) eth_first while Ethernet carries the network: the idle station's driver is not kept (parked)
+  CHECK(radio(eth::P_ETH_FIRST, false, true, true, false, false) == R_PARKED);
+  CHECK(!radioOn(R_PARKED) && !radioOn(R_OFF) && radioOn(R_CLIENT) && radioOn(R_SNIFF_HOP) && radioOn(R_SNIFF_WAIT));
+  CHECK(radio(eth::P_ETH_FIRST, false, true, true, false, false, true) == R_CLIENT);   // a scan holds it on
+  CHECK(radio(eth::P_ETH_FIRST, false, true, true, true, false) == R_CLIENT);   // Wi-Fi wanted (Ethernet lost it 12 s)
+  CHECK(radio(eth::P_ETH_FIRST, false, true, true, false, true) == R_CLIENT);   // still connected: it leaves first
+  CHECK(radio(eth::P_ETH_FIRST, false, true, false, false, false) == R_CLIENT);   // no address on Ethernet: never parked
+  CHECK(radio(eth::P_ETH_FIRST, false, false, true, false, false) == R_CLIENT);   // no W5500 running
+  CHECK(radio(eth::P_WIFI, false, true, true, false, false) == R_CLIENT);       // "wifi": the station always
+  CHECK(radio(eth::P_ETH_FIRST, true, true, true, false, false) == R_SNIFF_HOP);   // the sniffer takes it back
+  CHECK_STR(radioName(R_PARKED), "parked");
+  CHECK_STR(radioName(R_SNIFF_WAIT), "sniffer_wait");
+  // (1.3.0, RAM) the sniffer refused when internal RAM is short, whatever else would allow it
+  {
+    wifimode::Facts e{true, true, false, false, eth::P_ETH_FIRST};
+    CHECK(e.ramShortBy == 0);
+    CHECK(wifimode::plan(wifimode::M_SNIFFER, e, &p, &sn) == nullptr && sn);
+    e.ramShortBy = 4096;
+    CHECK(wifimode::plan(wifimode::M_SNIFFER, e, &p, &sn) == wifimode::RAM_SHORT);
+    CHECK(wifimode::plan(wifimode::M_CLIENT, e, &p, &sn) == nullptr);   // only the sniffer needs it
+    CHECK(wifimode::plan(wifimode::M_OFF, e, &p, &sn) == nullptr);
+  }
   char c[80];
   chip(R_OFF, 1, 13, 13, 0, 1, c, sizeof c);
   CHECK_STR(c, "Wi-Fi off (Ethernet only)");
+  chip(R_PARKED, 1, 13, 13, 0, 1, c, sizeof c);
+  CHECK_STR(c, "Client \xE2\x80\x94 radio idle (Ethernet carries the network)");
   chip(R_SNIFF_HOP, 1, 13, 13, 0, 4, c, sizeof c);
   CHECK_STR(c, "Sniffer \xE2\x80\x94 hopping 1-13");
   chip(R_SNIFF_HOP, 1, 11, 3, 0, 6, c, sizeof c);

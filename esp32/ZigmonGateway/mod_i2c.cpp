@@ -861,10 +861,13 @@ class I2c : public Module {
   }
 };
 
-I2c g_i2c;
+I2c& i2cMod() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
+  static I2c* p = bigNew<I2c>();
+  return *p;
+}
 
 }  // namespace
 
-Module* i2cModule() { return &g_i2c; }
+Module* i2cModule() { return &i2cMod(); }
 
 }  // namespace gw

@@ -10,6 +10,7 @@ namespace gw {
 namespace wifimode {
 
 static const char* const kNames[] = {"client", "off", "sniffer"};
+const char* const RAM_SHORT = "not enough internal RAM for the Wi-Fi sniffer now (System > Memory)";
 
 const char* name(uint8_t m) { return m <= M_SNIFFER ? kNames[m] : kNames[0]; }
 
@@ -43,6 +44,7 @@ const char* plan(uint8_t want, const Facts& f, uint8_t* priority, bool* sniffer)
       if (f.priority == eth::P_ETH_ONLY) *priority = eth::P_ETH_FIRST;
       return nullptr;
     case M_SNIFFER:
+      if (f.ramShortBy) return RAM_SHORT;   // (1.3.0, RAM) the caller words it with the numbers
       if (f.ethUp && eth::usesEth(f.priority)) {
         *sniffer = true;   // the priority stays: eth_first keeps Wi-Fi as the fallback, eth_only none
         return nullptr;
@@ -61,13 +63,19 @@ const char* plan(uint8_t want, const Facts& f, uint8_t* priority, bool* sniffer)
 }
 
 const char* radioName(uint8_t r) {
-  static const char* const N[] = {"off", "client", "sniffer", "sniffer_same", "sniffer_wait"};
-  return r <= R_SNIFF_WAIT ? N[r] : N[1];
+  static const char* const N[] = {"off", "client", "sniffer", "sniffer_same", "sniffer_wait", "parked"};
+  return r <= R_PARKED ? N[r] : N[1];
 }
 
-uint8_t radio(uint8_t priority, bool sniffer, bool ethStarted, bool ethUp, bool chooserWifi, bool wifiConnected) {
+uint8_t radio(uint8_t priority, bool sniffer, bool ethStarted, bool ethUp, bool chooserWifi, bool wifiConnected,
+              bool hold) {
   const bool off = priority == eth::P_ETH_ONLY && ethStarted;   // eth_only while the W5500 runs
-  if (!sniffer) return off ? R_OFF : R_CLIENT;
+  if (!sniffer) {
+    if (off) return R_OFF;
+    // (1.3.0, RAM) eth_first with Ethernet carrying the network: the idle station costs internal RAM only
+    if (priority == eth::P_ETH_FIRST && ethStarted && ethUp && !chooserWifi && !wifiConnected && !hold) return R_PARKED;
+    return R_CLIENT;
+  }
   if (off) return R_SNIFF_HOP;                                  // no station at all: the radio is the sniffer's
   if (ethUp && eth::usesEth(priority) && !chooserWifi) return R_SNIFF_HOP;
   if (wifiConnected) return R_SNIFF_SAME;
@@ -78,6 +86,7 @@ void chip(uint8_t r, uint8_t first, uint8_t last, uint8_t count, uint8_t fixed, 
   switch (r) {
     case R_OFF: snprintf(out, cap, "Wi-Fi off (Ethernet only)"); break;
     case R_CLIENT: snprintf(out, cap, "Client"); break;
+    case R_PARKED: snprintf(out, cap, "Client \xE2\x80\x94 radio idle (Ethernet carries the network)"); break;
     case R_SNIFF_HOP:
       if (fixed) snprintf(out, cap, "Sniffer \xE2\x80\x94 channel %u", (unsigned)fixed);
       else if (count <= 1) snprintf(out, cap, "Sniffer \xE2\x80\x94 channel %u", (unsigned)(first ? first : now));

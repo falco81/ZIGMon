@@ -26,6 +26,8 @@
 #include "core_known.h"
 #include "core_log.h"
 #include "core_mem.h"
+#include "core_ble.h"
+#include "core_memdiag.h"
 #include "core_sys.h"
 #include "core_util.h"
 
@@ -94,6 +96,8 @@ class BlePresence : public Module, public blescan::Listener {
     load();
   }
 
+  // (1.3.0, RAM) the first BLE module starts NimBLE: it must fit
+  bool fitsToStart(char* why, size_t cap) override { return ble::up() || mem::fits(memwatch::C_NIMBLE, 0, why, cap); }
   bool start() override {
     tr_ = (Tracker*)bigAlloc(sizeof(Tracker) * MAX_TAGS);
     seen_ = (Seen*)bigAlloc(sizeof(Seen) * MAX_LEARN);
@@ -932,8 +936,7 @@ class BlePresence : public Module, public blescan::Listener {
 }  // namespace
 
 Module* blepresenceModule() {
-  static BlePresence m;
-  return &m;
+  return bigStatic<BlePresence>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
 }
 
 }  // namespace gw

@@ -18,3 +18,4 @@ void vPortEnterCritical(portMUX_TYPE* mux);
 void vPortExitCritical(portMUX_TYPE* mux);
 #define portENTER_CRITICAL(mux) vPortEnterCritical(mux)
 #define portEXIT_CRITICAL(mux) vPortExitCritical(mux)
+BaseType_t xPortInIsrContext(void);

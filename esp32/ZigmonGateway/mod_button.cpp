@@ -17,6 +17,7 @@
 #include <Preferences.h>
 
 #include "button_logic.h"
+#include "core_mem.h"
 #include "core_board.h"
 #include "core_events.h"
 #include "core_json.h"
@@ -332,8 +333,7 @@ class Button : public Module {
 }  // namespace
 
 Module* buttonModule() {
-  static Button m;
-  return &m;
+  return bigStatic<Button>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
 }
 
 }  // namespace gw

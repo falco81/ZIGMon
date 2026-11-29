@@ -574,7 +574,7 @@ static void run(char* line) {
       datafs::setEnabled(false, nullptr, "the CLI", err);
       Serial.println("not used any more");
     } else if (argc == 1) {
-      JsonDocument d;
+      JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
       datafs::toJson(d.to<JsonObject>());
       serializeJsonPretty(d, Serial);
       Serial.println();
@@ -587,7 +587,7 @@ static void run(char* line) {
       if (coredump::erase(err)) Serial.println(err);
       else Serial.println("cleared");
     } else {
-      JsonDocument d;
+      JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
       coredump::toJson(d.to<JsonObject>());
       serializeJsonPretty(d, Serial);
       Serial.println();

@@ -1182,8 +1182,7 @@ class Rf : public Module {
 }  // namespace
 
 Module* rf433Module() {
-  static Rf m;
-  return &m;
+  return bigStatic<Rf>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
 }
 
 }  // namespace gw

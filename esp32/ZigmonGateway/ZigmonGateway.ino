@@ -94,6 +94,11 @@ static void registerModules() {
 
 // ----------------------------------------------------------------------------------------------
 
+// (1.3.0) the loop task's stack: the core's 8 KB had only 1 KB never used (the CLI, the modules' loops)
+#if defined(SET_LOOP_TASK_STACK_SIZE)
+SET_LOOP_TASK_STACK_SIZE(GW_LOOP_STACK);
+#endif
+
 void setup() {
   // (Ethernet) The board's own parts first: a radio chip this firmware does not use held in reset,
   // its LEDs dark (core_board_hw.h).
@@ -151,6 +156,7 @@ void setup() {
        gw::cert::fingerprint());
   gw::mem::log("boot", "after the HTTPS server");
   gw::mem::selfCheck("at boot");   // warns in the log and on the System page
+  gw::mem::afterBoot();            // (1.3.0, RAM) from now on malloc() above 256 bytes: PSRAM first
   if (!gw::auth::passwordSet())
     LOGW("boot", "no admin password yet: run `password` here (or use the first-run page for 10 min)");
   gw::cli::begin();
@@ -166,5 +172,6 @@ void loop() {
   gw::datafs::loop();         // (1.3.0) its format, the persistent log's flush
   gw::announce::loop();       // (PROTOCOL.md 15) a notice to ZIGMon when the address changed (opt-in)
   gw::runDeferred();
+  gw::mem::loop();            // (1.3.0, RAM) samples internal RAM, renews the banner, logs a failed allocation
   delay(5);
 }

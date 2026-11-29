@@ -66,6 +66,10 @@ class Module {
   // gateway lock. Returning false means "not safely possible now": the gateway saves the switch and
   // reboots to apply it (the answer says {"reboot":true}).
   virtual bool start() { return true; }
+  // (1.3.0, RAM) Asked before the module is switched on: false (with the reason in `why`) when what it
+  // would start (NimBLE, a GATT server) does not fit into internal RAM now - the switch is then refused
+  // (409) instead of running the gateway out of RAM (core_memwatch.h).
+  virtual bool fitsToStart(char* why, size_t cap) { return true; }
   virtual bool stop() { return false; }
   // True when "<id> on|off" already mean something to the module (the LED's mode); its switch is
   // then only "<id> enable|disable".

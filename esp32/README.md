@@ -439,6 +439,17 @@ since boot, PSRAM free, where mbedTLS allocates, and how much of each task's sta
 The log has a `mem ...` line at each boot step, around the NimBLE start and before each outgoing
 TLS call, and a warning when internal RAM is low.
 
+(1.3.0) Internal RAM is kept for what only it can hold (the Wi-Fi and BLE controllers' buffers, task
+stacks): the modules' objects, the big tables and scratch buffers are made in PSRAM on first use (the
+sketch keeps ~11 KB of `.bss`/`.data`, was ~62 KB), and from the end of the boot every `malloc()` above
+256 bytes goes to PSRAM first. With the priority `eth_first` the Wi-Fi radio is switched off while
+Ethernet carries the network (*Radio idle*) and comes back by itself when Wi-Fi is needed (Ethernet
+without an address for 12 s, the sniffer, a Wi-Fi scan). Internal RAM is sampled every 5 s: the
+*Memory* block shows the lowest point and when, failed allocations (size and task, also logged) and a
+fall over 6 hours in a row. Switching on what would not fit is refused with the numbers (409): the
+first Bluetooth module (NimBLE takes ~40 KB), the BLE HID remote, the Wi-Fi sniffer - each must leave
+32 KB free; what a start really took on this boot replaces the estimate.
+
 ## 8c. Firmware updates and remote configuration (1.0.3)
 
 From 1.0.3 the gateway updates itself over the network: from ZIGMon (its firmware repository,

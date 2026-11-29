@@ -998,7 +998,8 @@ class Ir : public Module {
 
   bool sendCode(const IrCode& c, uint8_t repeat, char* msg, size_t cap) {
     if (c.kind == K_RAW) {
-      static uint16_t us[RAW_MAX];
+      uint16_t* us = bigScratch<uint16_t, RAW_MAX>();   // (1.3.0, RAM) in PSRAM, not in .bss
+      if (!us) { copyStr(msg, cap, "no memory for the raw code"); return false; }
       size_t n = unpackRaw(c.data, c.len, us, RAW_MAX);
       if (!n) { copyStr(msg, cap, "damaged raw code"); return false; }
       for (uint8_t r = 0; r <= repeat; r++) {
@@ -1528,11 +1529,12 @@ class Ir : public Module {
   static bool saveButtonsDatafs(const IrButton* b, size_t n, size_t* total) {
     uint8_t* blob = (uint8_t*)bigAlloc(CODE_BUDGET_DATAFS);
     if (!blob) return false;
-    static uint8_t buf[BUTTON_BYTES_MAX];
+    static uint8_t* buf = (uint8_t*)bigAlloc(BUTTON_BYTES_MAX);   // (1.3.0, RAM) in PSRAM, not in .bss
+    if (!buf) return false;
     size_t at = 0;
     bool ok = true;
     for (size_t i = 0; i < n && ok; i++) {
-      size_t k = encodeButton(b[i], buf, sizeof buf);
+      size_t k = encodeButton(b[i], buf, BUTTON_BYTES_MAX);
       if (!k || at + 2 + k > CODE_BUDGET_DATAFS) { ok = false; break; }
       blob[at] = (uint8_t)k;
       blob[at + 1] = (uint8_t)(k >> 8);
@@ -1551,12 +1553,13 @@ class Ir : public Module {
     *n = 0;
     Preferences p;
     if (!p.begin("m_ir", true)) return;
-    static uint8_t buf[BUTTON_BYTES_MAX];
+    static uint8_t* buf = (uint8_t*)bigAlloc(BUTTON_BYTES_MAX);   // (1.3.0, RAM) in PSRAM, not in .bss
+    if (!buf) return;
     for (size_t i = 0; i < MAX_BUTTONS; i++) {
       char key[6];
       snprintf(key, sizeof key, "b%u", (unsigned)i);
       size_t len = p.getBytesLength(key);
-      if (!len || len > sizeof buf) continue;
+      if (!len || len > BUTTON_BYTES_MAX) continue;
       if (p.getBytes(key, buf, len) == len && decodeButton(buf, len, &out[*n])) (*n)++;
     }
     p.end();
@@ -1564,9 +1567,10 @@ class Ir : public Module {
 
   // Writes b0..b(n-1) and removes the rest; refuses more than CODE_BUDGET bytes in all.
   static bool saveButtons(const IrButton* b, size_t n, String& err) {
-    static uint8_t buf[BUTTON_BYTES_MAX];
+    static uint8_t* buf = (uint8_t*)bigAlloc(BUTTON_BYTES_MAX);   // (1.3.0, RAM) in PSRAM, not in .bss
+    if (!buf) { err = "no memory to save the codes"; return false; }
     size_t total = 0;
-    for (size_t i = 0; i < n; i++) total += encodeButton(b[i], buf, sizeof buf);
+    for (size_t i = 0; i < n; i++) total += encodeButton(b[i], buf, BUTTON_BYTES_MAX);
     if (datafs::mounted()) {
       // (1.3.0) the data partition holds them all; NVS a copy only while they fit its 6 KB
       size_t used = 0;
@@ -1587,7 +1591,7 @@ class Ir : public Module {
       char key[6];
       snprintf(key, sizeof key, "b%u", (unsigned)i);
       if (i < n) {
-        size_t len = encodeButton(b[i], buf, sizeof buf);
+        size_t len = encodeButton(b[i], buf, BUTTON_BYTES_MAX);
         if (!len || p.putBytes(key, buf, len) != len) ok = false;
       } else if (p.isKey(key)) {
         p.remove(key);
@@ -1626,8 +1630,7 @@ class Ir : public Module {
 }  // namespace
 
 Module* irModule() {
-  static Ir m;
-  return &m;
+  return bigStatic<Ir>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
 }
 
 }  // namespace gw

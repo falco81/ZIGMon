@@ -273,7 +273,7 @@ class Efr32Radio : public Module {
   }
 
   CommandResult command(const char* eid, const char*, JsonObjectConst) override {
-    JsonDocument d;
+    JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
     if (!stateOf(eid, d.to<JsonObject>())) return CommandResult::fail(404, "unknown entity");
     return CommandResult::fail(400, "a sensor has no actions");
   }
@@ -679,11 +679,11 @@ class Efr32Radio : public Module {
                   "signed firmware.json, fetched from GitHub; or upload a .gbl on the web page)");
         return true;
       }
-      JsonDocument d;
+      JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
       d["mode"] = argv[2];
       d["source"] = efr::modeFromId(argv[2]) == efr::MODE_ZIGMON ? "builtin" : "github";
       if (argc >= 4) d["confirm"] = argv[3];
-      JsonDocument o;
+      JsonDocument o(jsonAlloc());   // (1.3.0, RAM) PSRAM
       String err;
       int st = modeSet(d.as<JsonObjectConst>(), o.to<JsonObject>(), err, "CLI");
       p.println(st < 300 ? "switching: `efr32radio` shows the progress" : err.c_str());
@@ -696,7 +696,7 @@ class Efr32Radio : public Module {
       return true;
     }
     if (!strcmp(sub, "set") && argc == 4) {
-      JsonDocument d;
+      JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
       const char* k = argv[2];
       const char* v = argv[3];
       if (!strcmp(v, "true") || !strcmp(v, "on")) d[k] = true;
@@ -937,7 +937,7 @@ class Efr32Radio : public Module {
       a["adverts"] = s.info.rxAdv;
     }
     if (cfg_.spectrum) {
-      JsonDocument d;
+      JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
       efr32::spectrumJson(d.to<JsonObject>(), false);
       if (d["best_zigbee"].as<int>()) a["best_zigbee"] = d["best_zigbee"].as<int>();
       if (d["best_wifi"].as<int>()) a["best_wifi"] = d["best_wifi"].as<int>();
@@ -1281,22 +1281,25 @@ class Efr32Radio : public Module {
   }
 };
 
-Efr32Radio g_mod;
+Efr32Radio& efrMod() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
+  static Efr32Radio* p = bigNew<Efr32Radio>();
+  return *p;
+}
 
 }  // namespace
 
-Module* efr32radioModule() { return &g_mod; }
+Module* efr32radioModule() { return &efrMod(); }
 
-bool efr32radioBleTx() { return g_mod.enabled() && g_mod.bleTxOn() && efr32::bleTxReady(); }
+bool efr32radioBleTx() { return efrMod().enabled() && efrMod().bleTxOn() && efr32::bleTxReady(); }
 
-bool efr32radioGfsk() { return g_mod.enabled() && g_mod.gfskOn() && efr32::mode() == efr::MODE_ZIGMON; }
+bool efr32radioGfsk() { return efrMod().enabled() && efrMod().gfskOn() && efr32::mode() == efr::MODE_ZIGMON; }
 
-void efr32radioModeJson(JsonObject o) { g_mod.modeJson(o); }
+void efr32radioModeJson(JsonObject o) { efrMod().modeJson(o); }
 
-int efr32radioModeSet(JsonObjectConst in, JsonObject out, String& err, const char* who) { return g_mod.modeSet(in, out, err, who); }
+int efr32radioModeSet(JsonObjectConst in, JsonObject out, String& err, const char* who) { return efrMod().modeSet(in, out, err, who); }
 
 int efr32radioReset(String& err) {
-  if (!g_mod.enabled()) { err = "the EFR32 radio module is off"; return 409; }
+  if (!efrMod().enabled()) { err = "the EFR32 radio module is off"; return 409; }
   return efr32::resetRadio(err) ? 202 : 409;
 }
 

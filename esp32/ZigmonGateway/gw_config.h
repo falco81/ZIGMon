@@ -119,8 +119,10 @@
 
 // ---- Memory (1.0.2) ---------------------------------------------------------------------
 #define GW_WORKER_STACK          12288    // the network worker (cloud import, network tests): TLS
-#define GW_MEM_WARN_FREE         (40 * 1024)   // boot self-check: internal RAM free below this
-#define GW_MEM_WARN_BLOCK        (16 * 1024)   // ... or its largest block below this
+// (1.3.0, RAM) the warning thresholds and the reserve a start must leave are in core_memwatch.h
+#define GW_MALLOC_PSRAM_ABOVE    256      // (1.3.0, RAM) malloc() above this many bytes: PSRAM first (from the end of setup())
+#define GW_LOOP_STACK            10240    // (1.3.0) the Arduino loop task's stack (the core's 8 KB had 1 KB left)
+#define GW_POLL_STACK            4096     // (1.3.0) the long-poll waiter (6 KB had 5 KB never used)
 
 // ---- Firmware updates (1.0.3, PROTOCOL.md 10) -------------------------------------------
 #define GW_OTA_CHUNK             16384    // POST /firmware/chunk: at most this many bytes, raw

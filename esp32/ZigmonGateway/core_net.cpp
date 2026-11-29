@@ -20,6 +20,7 @@
 #include "core_ethlogic.h"
 #include "core_https.h"
 #include "core_log.h"
+#include "core_memdiag.h"
 #include "core_netcfg.h"
 #include "core_wifimulti.h"
 #include "core_sys.h"
@@ -50,6 +51,8 @@ static bool g_wasEth = false;
 static uint8_t g_radio = wifimode::R_CLIENT;   // (1.3.0) what the radio does (core_wifimode.h)
 static uint8_t g_ownBssid[6];                   // (1.3.0) the access point the station last joined
 static bool g_haveOwnBssid = false;
+static volatile uint32_t g_holdUntil = 0;       // (1.3.0, RAM) millis(): a parked radio stays on (a scan was asked)
+static volatile bool g_scanAsked = false;       // ... and the scan starts once it is
 
 static IPAddress toIp(const uint8_t b[4]) { return IPAddress(b[0], b[1], b[2], b[3]); }
 
@@ -121,20 +124,31 @@ static void connectNow() {
 // (Ethernet) The Wi-Fi radio on or off, by the priority: off only with eth_only while Ethernet runs
 // (when the W5500 did not start, Wi-Fi stays the way in). (1.3.0) With the Wi-Fi mode "sniffer" the radio
 // stays on: the sniffer's while Ethernet carries the network, else the station's (core_wifimode.h).
-static void wifiRadio() {
+static bool holding() {
+  uint32_t u = g_holdUntil;
+  return u && (int32_t)(u - (uint32_t)millis()) > 0;
+}
+
+// join: from loop() - a radio back from parked joins at once (begin() and apply() join themselves)
+static void wifiRadio(bool join = false) {
   uint8_t r = wifimode::radio(g_choose.priority(), config::net().sniffer, eth::started(), eth::up(), g_choose.wifiWanted(),
-                              g_wifiOn && WiFi.status() == WL_CONNECTED);
-  bool on = r != wifimode::R_OFF;
+                              g_wifiOn && WiFi.status() == WL_CONNECTED, holding() || g_safe.active());
+  bool on = wifimode::radioOn(r);
   if (on != g_wifiOn) {
     g_wifiOn = on;
     if (on) {
+      uint32_t before = mem::costBefore();
       WiFi.mode(WIFI_STA);
       applyRadio();
+      mem::costAfter(memwatch::C_WIFI, before);
       LOGI("wifi", "radio on");
+      // (1.3.0) back from parked: join now if Wi-Fi is wanted (not 30 s later)
+      if (join && configured() && g_choose.wifiWanted()) connectNow();
     } else {
       WiFi.disconnect(true, false);
       WiFi.mode(WIFI_OFF);   // esp_wifi_stop + esp_wifi_deinit: the driver's RAM is free again
-      LOGI("wifi", "radio off (Wi-Fi mode off: Ethernet only)");
+      if (r == wifimode::R_PARKED) LOGI("wifi", "radio off while Ethernet carries the network (back when Wi-Fi is needed)");
+      else LOGI("wifi", "radio off (Wi-Fi mode off: Ethernet only)");
     }
   }
   if (r != g_radio) {
@@ -323,6 +337,7 @@ void statusJson(JsonObject o) {
   bool up = wifiConnected();
   o["active"] = activeName();      // (Ethernet) "eth", "wifi" or ""
   o["wifi_off"] = !g_wifiOn;
+  o["wifi_parked"] = g_radio == wifimode::R_PARKED;   // (1.3.0, RAM) off while Ethernet carries the network
   o["wifi_mode"] = wifimode::name(wifiMode());       // (1.3.0)
   o["radio"] = wifimode::radioName(g_radio);
   o["connected"] = up;
@@ -392,7 +407,11 @@ static void choose() {
 void loop() {
   eth::loop();
   choose();
-  wifiRadio();   // (1.3.0) the sniffer gets the radio, or gives it back, as Ethernet comes and goes
+  wifiRadio(true);   // (1.3.0) the sniffer gets the radio, or gives it back, as Ethernet comes and goes
+  if (g_scanAsked && g_wifiOn) {   // (1.3.0, RAM) a scan asked while the radio was parked
+    g_scanAsked = false;
+    scanStart();
+  }
   bool now = wifiConnected();
   if (now && !g_wasConnected) {
     const uint8_t* b = WiFi.BSSID();
@@ -427,7 +446,13 @@ void loop() {
 }
 
 bool scanStart() {
-  if (!g_wifiOn) return false;   // (Ethernet only) the radio is off
+  if (!g_wifiOn) {
+    if (g_radio != wifimode::R_PARKED) return false;   // (Ethernet only) the radio is off
+    // (1.3.0, RAM) parked: on for two minutes, the scan follows from loop() (the radio is loop()'s)
+    g_holdUntil = (uint32_t)millis() + 120000u;
+    g_scanAsked = true;
+    return true;
+  }
   if (sniffing()) return false;  // (1.3.0) the sniffer's access points are the list (its page)
   if (g_scanning) return true;
   WiFi.scanDelete();
@@ -467,6 +492,7 @@ static void collectSorted(int n, JsonArray out) {
 }
 
 bool scanGet(JsonArray out) {
+  if (g_scanAsked) return false;   // (1.3.0) the parked radio is coming up for it
   int n = WiFi.scanComplete();
   if (n == WIFI_SCAN_RUNNING) return false;
   g_scanning = false;
@@ -475,6 +501,10 @@ bool scanGet(JsonArray out) {
 }
 
 int scanBlocking(JsonArray out) {
+  if (!g_wifiOn && g_radio == wifimode::R_PARKED) {   // (1.3.0) the CLI runs in loop(): the radio can come up here
+    g_holdUntil = (uint32_t)millis() + 120000u;
+    wifiRadio();
+  }
   if (!g_wifiOn || sniffing()) return 0;
   g_scanning = true;
   int n = WiFi.scanNetworks(false, false);

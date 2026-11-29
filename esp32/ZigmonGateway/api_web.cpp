@@ -57,6 +57,12 @@ struct Ctx {
 
 void ok(https::Response& r, JsonDocument& d) {
   if (d["ok"].isNull()) d["ok"] = true;
+  if (d.overflowed()) {
+    // (1.3.0, RAM) a document that ran out of memory is cut short: say so instead of answering half of it
+    LOGW("api", "out of memory while building an answer (internal RAM %u KB free)", (unsigned)(mem::costBefore() / 1024));
+    https::error(r, 503, "the gateway ran out of memory building the answer: see System > Memory");
+    return;
+  }
   serializeJson(d, r.body);
 }
 

@@ -116,6 +116,11 @@ int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
   *reboot = false;
   if (!m) { err = "unknown module"; return 404; }
   if (health::safeMode()) { err = "safe mode: the modules are not running; restart normally first"; return 409; }
+  char why[220];
+  if (on && !m->enabled() && !m->fitsToStart(why, sizeof why)) {   // (1.3.0, RAM)
+    err = why;
+    return 409;
+  }
   if (m->ownsSwitch()) {
     if (on == m->enabled()) return 0;
     JsonDocument d(jsonAlloc());

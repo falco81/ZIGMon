@@ -40,6 +40,7 @@
 #include "core_localevents.h"
 #include "core_log.h"
 #include "core_mem.h"
+#include "core_memdiag.h"
 #include "core_sys.h"
 #include "core_util.h"
 
@@ -178,6 +179,8 @@ class BleSense : public Module, public blescan::Listener {
     load();
   }
 
+  // (1.3.0, RAM) the first BLE module starts NimBLE: it must fit
+  bool fitsToStart(char* why, size_t cap) override { return ble::up() || mem::fits(memwatch::C_NIMBLE, 0, why, cap); }
   bool start() override {
     live_ = (Live*)bigAlloc(sizeof(Live) * MAX_DEVICES);
     learn_ = (Learnt*)bigAlloc(sizeof(Learnt) * MAX_LEARN);
@@ -1341,8 +1344,7 @@ class BleSense : public Module, public blescan::Listener {
 }  // namespace
 
 Module* blesenseModule() {
-  static BleSense m;
-  return &m;
+  return bigStatic<BleSense>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
 }
 
 }  // namespace gw

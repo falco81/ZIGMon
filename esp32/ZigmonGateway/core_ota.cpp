@@ -102,7 +102,10 @@ struct State {
   char reqVersion[18] = {0};
   uint32_t reqAt = 0, reqMono = 0;
 };
-State g;
+State& otas() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
+  static State* p = bigNew<State>();
+  return *p;
+}
 
 const char* byName(By b) { return b == By::Web ? "web" : b == By::GitHub ? "github" : "zigmon"; }
 const char* byWords(By b) { return b == By::Web ? "the web UI" : b == By::GitHub ? "GitHub" : "ZIGMon"; }
@@ -175,15 +178,15 @@ void setTry(const char* tryLabel, const char* prevLabel) {
 }
 
 void setLast(bool ok, const char* msg) {
-  g.lastSet = true;
-  g.lastOk = ok;
-  copyStr(g.lastMsg, sizeof g.lastMsg, msg);
-  g.lastAt = clockSet() ? nowUnix() : 0;
+  otas().lastSet = true;
+  otas().lastOk = ok;
+  copyStr(otas().lastMsg, sizeof otas().lastMsg, msg);
+  otas().lastAt = clockSet() ? nowUnix() : 0;
   Preferences p;
   if (!p.begin(NS, false)) return;
   p.putBool("l_ok", ok);
-  p.putString("l_msg", g.lastMsg);
-  p.putUInt("l_at", g.lastAt);
+  p.putString("l_msg", otas().lastMsg);
+  p.putUInt("l_at", otas().lastAt);
   p.end();
   if (ok) LOGI("ota", "%s", msg);
   else LOGW("ota", "%s", msg);
@@ -252,7 +255,7 @@ void otherInfo(const esp_partition_t* part, PartInfo* out) {
     out->build = 0;
   }
   // The update being written goes there: nothing bootable until it is done.
-  if (g.st != St::Idle && g.target == part) {
+  if (otas().st != St::Idle && otas().target == part) {
     out->valid = false;
     out->version[0] = 0;
     out->build = 0;
@@ -264,21 +267,21 @@ void otherInfo(const esp_partition_t* part, PartInfo* out) {
 // Abandons the update (the lock is held). If a chunk is being written right now, the HTTPS task
 // finishes the abort when the write returns.
 void abortLocked(const char* why) {
-  if (g.st != St::Receiving && g.st != St::Verifying) return;
-  if (g.writing) {
-    g.abortPending = true;
-    copyStr(g.abortWhy, sizeof g.abortWhy, why);
+  if (otas().st != St::Receiving && otas().st != St::Verifying) return;
+  if (otas().writing) {
+    otas().abortPending = true;
+    copyStr(otas().abortWhy, sizeof otas().abortWhy, why);
     return;
   }
-  if (g.open) esp_ota_abort(g.h);
-  g.open = false;
-  g.h = 0;
+  if (otas().open) esp_ota_abort(otas().h);
+  otas().open = false;
+  otas().h = 0;
   char msg[128];
-  snprintf(msg, sizeof msg, "update to %s from %s abandoned: %s", g.version, byWords(g.by), why);
-  g.st = St::Idle;
-  g.up.clear();
-  g.target = nullptr;
-  g.abortPending = false;
+  snprintf(msg, sizeof msg, "update to %s from %s abandoned: %s", otas().version, byWords(otas().by), why);
+  otas().st = St::Idle;
+  otas().up.clear();
+  otas().target = nullptr;
+  otas().abortPending = false;
   setLast(false, msg);
 }
 
@@ -318,7 +321,7 @@ void revertNow(const char* why) {
   setLast(false, msg);
   {
     Guard gd;
-    g.st = St::Rebooting;
+    otas().st = St::Rebooting;
   }
   delay(200);
 #if GW_OTA_BOOTLOADER_ROLLBACK
@@ -331,17 +334,17 @@ void revertNow(const char* why) {
   }
   LOGE("ota", "could not go back to the previous image: staying on %s", GW_FW_VERSION);
   Guard gd;
-  g.st = St::Idle;
+  otas().st = St::Idle;
 }
 
 const char* stateName() {
-  switch (g.st) {
+  switch (otas().st) {
     case St::Receiving: return "receiving";
     case St::Verifying: return "verifying";
     case St::Rebooting: return "rebooting";
     case St::Idle: break;
   }
-  return g.verify.pending() ? "pending_verify" : "idle";
+  return otas().verify.pending() ? "pending_verify" : "idle";
 }
 
 bool chipOk(const char* s) {
@@ -370,10 +373,10 @@ void begin() {
       getStr(p, "prev", prevL, sizeof prevL);
       boots = p.getUChar("boots", 0);
       if (p.isKey("l_msg")) {
-        g.lastSet = true;
-        g.lastOk = p.getBool("l_ok", false);
-        getStr(p, "l_msg", g.lastMsg, sizeof g.lastMsg);
-        g.lastAt = p.getUInt("l_at", 0);
+        otas().lastSet = true;
+        otas().lastOk = p.getBool("l_ok", false);
+        getStr(p, "l_msg", otas().lastMsg, sizeof otas().lastMsg);
+        otas().lastAt = p.getUInt("l_at", 0);
       }
       p.end();
     }
@@ -427,7 +430,7 @@ void begin() {
         p.end();
       }
       saveInfo(run, GW_FW_VERSION, buildUnix(), GW_CHIP_NAME, true);
-      g.verify.begin(true, monoS());
+      otas().verify.begin(true, monoS());
       LOGW("ota", "this image is on trial: confirmed once Wi-Fi and HTTPS are up for %d s or ZIGMon calls, "
                   "else back to the previous one in %d s", GW_OTA_SETTLE_S, GW_OTA_VERIFY_S);
       break;
@@ -446,28 +449,28 @@ void loop() {
   char why[64] = {0};
   {
     Guard gd;
-    if (g.st == St::Receiving && !g.writing && monoS() - g.lastMono > GW_OTA_IDLE_S) {
+    if (otas().st == St::Receiving && !otas().writing && monoS() - otas().lastMono > GW_OTA_IDLE_S) {
       char w[48];
       snprintf(w, sizeof w, "no data for %d s", GW_OTA_IDLE_S);
       abortLocked(w);
     }
-    if (g.req && monoS() - g.reqMono > GW_OTA_REQUEST_TTL_S) g.req = false;
-    if (g.verify.pending()) {
+    if (otas().req && monoS() - otas().reqMono > GW_OTA_REQUEST_TTL_S) otas().req = false;
+    if (otas().verify.pending()) {
       bool up = net::connected() && signal::httpsUp();
-      copyStr(who, sizeof who, g.confirmBy[0] ? g.confirmBy : "Wi-Fi and HTTPS are up");
-      a = g.verify.tick(monoS(), up);
+      copyStr(who, sizeof who, otas().confirmBy[0] ? otas().confirmBy : "Wi-Fi and HTTPS are up");
+      a = otas().verify.tick(monoS(), up);
     }
-    if (g.revertQueued && (int32_t)(millis() - g.revertAtMs) >= 0) {
-      g.revertQueued = false;
+    if (otas().revertQueued && (int32_t)(millis() - otas().revertAtMs) >= 0) {
+      otas().revertQueued = false;
       revert = true;
-      copyStr(why, sizeof why, g.revertWhy);
+      copyStr(why, sizeof why, otas().revertWhy);
     }
   }
   // (1.3.0) the other slot, once, 20 s after the start and when no update runs (a few MB read)
   bool scan = false;
   {
     Guard gd;
-    scan = !g_other.checked && g.st == St::Idle && millis() > 20000;
+    scan = !g_other.checked && otas().st == St::Idle && millis() > 20000;
   }
   if (scan) scanOther();
   if (a == VerifyTimer::Action::MarkValid) confirmNow(who);
@@ -484,12 +487,12 @@ void loop() {
 int beginUpdate(By by, const BeginArgs& a, String& err, bool* downgradeRequired) {
   if (downgradeRequired) *downgradeRequired = false;
   Guard gd;
-  if (g.verify.pending()) {
+  if (otas().verify.pending()) {
     err = "the running firmware is not confirmed yet (pending verify): wait, or confirm it first";
     return 409;
   }
-  if (g.st != St::Idle || g.revertQueued) {
-    err = String("an update is already in progress (") + stateName() + ", from " + byWords(g.by) + ")";
+  if (otas().st != St::Idle || otas().revertQueued) {
+    err = String("an update is already in progress (") + stateName() + ", from " + byWords(otas().by) + ")";
     return 409;
   }
   if (ble::busy() || ble::queued()) {
@@ -533,23 +536,23 @@ int beginUpdate(By by, const BeginArgs& a, String& err, bool* downgradeRequired)
     err = String("could not start the update: ") + esp_err_to_name(e);
     return 500;
   }
-  fromHex(a.sha256, 64, g.want, 32);
-  copyStr(g.version, sizeof g.version, a.version);
-  g.downgrade = a.downgrade;
-  g.by = by;
-  g.h = h;
-  g.open = true;
-  g.target = target;
-  g.sha.begin();
-  g.scan.reset();
-  g.boardChecked = false;
-  g.up.begin(a.size, GW_OTA_CHUNK);
-  g.rate.reset(millis());
-  g.lastMono = monoS();
-  g.writing = g.abortPending = false;
-  g.st = St::Receiving;
+  fromHex(a.sha256, 64, otas().want, 32);
+  copyStr(otas().version, sizeof otas().version, a.version);
+  otas().downgrade = a.downgrade;
+  otas().by = by;
+  otas().h = h;
+  otas().open = true;
+  otas().target = target;
+  otas().sha.begin();
+  otas().scan.reset();
+  otas().boardChecked = false;
+  otas().up.begin(a.size, GW_OTA_CHUNK);
+  otas().rate.reset(millis());
+  otas().lastMono = monoS();
+  otas().writing = otas().abortPending = false;
+  otas().st = St::Receiving;
   g_other = OtherScan();   // (1.3.0) the other slot is being overwritten: checked again after
-  g.req = false;   // the update asked for (or another one) has started
+  otas().req = false;   // the update asked for (or another one) has started
   LOGI("ota", "update to %s from %s: %lu bytes into %s%s", a.version, byWords(by), (unsigned long)a.size, target->label,
        a.downgrade ? " (a downgrade)" : "");
   return 0;
@@ -561,20 +564,20 @@ int chunk(By by, uint32_t offset, const uint8_t* data, size_t len, String& err, 
   esp_ota_handle_t h;
   {
     Guard gd;
-    if (g.st != St::Receiving) {
+    if (otas().st != St::Receiving) {
       err = "no update in progress: begin first";
       return 409;
     }
-    if (g.by != by) {
-      err = String("an update from ") + byWords(g.by) + " is in progress";
+    if (otas().by != by) {
+      err = String("an update from ") + byWords(otas().by) + " is in progress";
       return 409;
     }
-    switch (g.up.check(offset, len)) {
+    switch (otas().up.check(offset, len)) {
       case Upload::Check::Ok: break;
       case Upload::Check::NotActive: err = "no update in progress"; return 409;
       case Upload::Check::WrongOffset:
-        *expect = g.up.received();
-        err = String("wrong offset ") + offset + ": the next byte is " + g.up.received();
+        *expect = otas().up.received();
+        err = String("wrong offset ") + offset + ": the next byte is " + otas().up.received();
         return 409;
       case Upload::Check::Empty: err = "an empty chunk"; return 400;
       case Upload::Check::TooBig: err = String("a chunk is at most ") + GW_OTA_CHUNK + " bytes"; return 413;
@@ -584,7 +587,7 @@ int chunk(By by, uint32_t offset, const uint8_t* data, size_t len, String& err, 
         return 400;
     }
     // (A BLE job meanwhile is fine: only begin waits for the radio to be free.)
-    if (by == By::Zigmon && !g.rate.take(millis(), (uint32_t)len, retryS)) {
+    if (by == By::Zigmon && !otas().rate.take(millis(), (uint32_t)len, retryS)) {
       err = "too fast: far more than 1 MB a minute";
       return 429;
     }
@@ -596,15 +599,15 @@ int chunk(By by, uint32_t offset, const uint8_t* data, size_t len, String& err, 
         return 400;
       }
     }
-    g.writing = true;
-    h = g.h;
+    otas().writing = true;
+    h = otas().h;
   }
   esp_err_t e = esp_ota_write(h, data, len);   // outside the lock: flash erase and write take a while
   Guard gd;
-  g.writing = false;
-  if (g.abortPending) {
+  otas().writing = false;
+  if (otas().abortPending) {
     char why[96];
-    copyStr(why, sizeof why, g.abortWhy);
+    copyStr(why, sizeof why, otas().abortWhy);
     abortLocked(why);
     err = String("the update was abandoned: ") + why;
     return 409;
@@ -616,32 +619,32 @@ int chunk(By by, uint32_t offset, const uint8_t* data, size_t len, String& err, 
     err = why;
     return 500;
   }
-  g.sha.update(data, len);
-  bool had = g.scan.found();
-  g.scan.feed(data, len);
-  g.up.accepted(len);
-  g.lastMono = monoS();
-  if (!had && g.scan.found()) {
-    const Marker& m = g.scan.marker();
+  otas().sha.update(data, len);
+  bool had = otas().scan.found();
+  otas().scan.feed(data, len);
+  otas().up.accepted(len);
+  otas().lastMono = monoS();
+  if (!had && otas().scan.found()) {
+    const Marker& m = otas().scan.marker();
     if (strcmp(m.chip, GW_CHIP_NAME) != 0) {
       err = String("the image is for ") + m.chip + ", this gateway is " + GW_CHIP_NAME;
       abortLocked(err.c_str());
       return 400;
     }
-    LOGI("ota", "marker found at %lu: %s for %s, built %lu", (unsigned long)g.scan.offset(), m.version, m.chip,
+    LOGI("ota", "marker found at %lu: %s for %s, built %lu", (unsigned long)otas().scan.offset(), m.version, m.chip,
          (unsigned long)m.build);
   }
   // (Ethernet) the marker's board field follows its five fields: checked as soon as it is known
-  if (g.scan.found() && g.scan.complete() && !g.boardChecked) {
-    g.boardChecked = true;
-    const Marker& m = g.scan.marker();
+  if (otas().scan.found() && otas().scan.complete() && !otas().boardChecked) {
+    otas().boardChecked = true;
+    const Marker& m = otas().scan.marker();
     if (!board::sameBoard(m.board, GW_BOARD_KEY)) {
       err = String("the image is for the board ") + (m.board[0] ? m.board : board::GENERIC) + ", this gateway is " + GW_BOARD_KEY;
       abortLocked(err.c_str());
       return 400;
     }
   }
-  *received = g.up.received();
+  *received = otas().up.received();
   return 0;
 }
 
@@ -651,31 +654,31 @@ int finish(By by, String& err) {
   Marker m;
   {
     Guard gd;
-    if (g.st != St::Receiving) {
+    if (otas().st != St::Receiving) {
       err = "no update in progress";
       return 409;
     }
-    if (g.by != by) {
-      err = String("an update from ") + byWords(g.by) + " is in progress";
+    if (otas().by != by) {
+      err = String("an update from ") + byWords(otas().by) + " is in progress";
       return 409;
     }
     char why[128] = {0};
     uint8_t got[32];
-    m = g.scan.marker();
-    if (!g.up.complete()) {
-      snprintf(why, sizeof why, "incomplete: %lu of %lu bytes", (unsigned long)g.up.received(), (unsigned long)g.up.size());
+    m = otas().scan.marker();
+    if (!otas().up.complete()) {
+      snprintf(why, sizeof why, "incomplete: %lu of %lu bytes", (unsigned long)otas().up.received(), (unsigned long)otas().up.size());
     } else {
-      g.sha.finish(got);
-      if (!ctEqual(got, g.want, 32)) copyStr(why, sizeof why, "the SHA-256 of the image does not match the one announced");
-      else if (!g.scan.found()) copyStr(why, sizeof why, "not a ZIGMon Gateway firmware (no ZGWFW1 marker in the image)");
+      otas().sha.finish(got);
+      if (!ctEqual(got, otas().want, 32)) copyStr(why, sizeof why, "the SHA-256 of the image does not match the one announced");
+      else if (!otas().scan.found()) copyStr(why, sizeof why, "not a ZIGMon Gateway firmware (no ZGWFW1 marker in the image)");
       else if (strcmp(m.chip, GW_CHIP_NAME) != 0) snprintf(why, sizeof why, "the image is for %s, this gateway is %s", m.chip, GW_CHIP_NAME);
       // (Ethernet) and for this board: never the other board's image (no board = the generic one)
       else if (!board::sameBoard(m.board, GW_BOARD_KEY))
         snprintf(why, sizeof why, "the image is for the board %s, this gateway is %s", board::normKey(m.board) ? board::normKey(m.board) : "?",
                  GW_BOARD_KEY);
-      else if (strcmp(m.version, g.version) != 0)
-        snprintf(why, sizeof why, "the image is version %s, not %s as announced", m.version, g.version);
-      else if (isDowngrade(m.version, GW_FW_VERSION) && !g.downgrade)
+      else if (strcmp(m.version, otas().version) != 0)
+        snprintf(why, sizeof why, "the image is version %s, not %s as announced", m.version, otas().version);
+      else if (isDowngrade(m.version, GW_FW_VERSION) && !otas().downgrade)
         snprintf(why, sizeof why, "%s is older than the running %s: a downgrade must be asked for", m.version, GW_FW_VERSION);
     }
     if (why[0]) {
@@ -683,10 +686,10 @@ int finish(By by, String& err) {
       err = why;
       return 400;
     }
-    g.st = St::Verifying;
-    h = g.h;
-    target = g.target;
-    g.open = false;   // esp_ota_end frees the handle whatever it returns
+    otas().st = St::Verifying;
+    h = otas().h;
+    target = otas().target;
+    otas().open = false;   // esp_ota_end frees the handle whatever it returns
   }
   esp_err_t e = esp_ota_end(h);                        // verifies the image itself (~1 s)
   if (e == ESP_OK) e = esp_ota_set_boot_partition(target);
@@ -694,7 +697,7 @@ int finish(By by, String& err) {
   if (e != ESP_OK) {
     err = e == ESP_ERR_OTA_VALIDATE_FAILED ? "the image does not verify: damaged, or not an app image for this chip"
                                            : String("could not finish the update: ") + esp_err_to_name(e);
-    g.st = St::Receiving;   // so abortLocked() ends it (the handle is already closed)
+    otas().st = St::Receiving;   // so abortLocked() ends it (the handle is already closed)
     abortLocked(err.c_str());
     return 400;
   }
@@ -703,17 +706,17 @@ int finish(By by, String& err) {
   setTry(target->label, run ? run->label : "");
   char msg[128];
   snprintf(msg, sizeof msg, "firmware %s installed from %s: restarting into it (on trial for %d s)", m.version,
-           byWords(g.by), GW_OTA_VERIFY_S);
+           byWords(otas().by), GW_OTA_VERIFY_S);
   setLast(true, msg);
-  g.st = St::Rebooting;
-  g.up.clear();
+  otas().st = St::Rebooting;
+  otas().up.clear();
   defer(Deferred::Reboot, 1000);
   return 0;
 }
 
 void abort(const char* who) {
   Guard gd;
-  if (g.st != St::Receiving) return;
+  if (otas().st != St::Receiving) return;
   char why[64];
   snprintf(why, sizeof why, "aborted (%s)", who);
   abortLocked(why);
@@ -724,17 +727,17 @@ int rollback(const char* who, String& err) {
   PartInfo bi;
   {
     Guard gd;
-    if (g.st != St::Idle || g.revertQueued) {
+    if (otas().st != St::Idle || otas().revertQueued) {
       err = String("an update is in progress (") + stateName() + ")";
       return 409;
     }
-    if (g.verify.pending()) {
+    if (otas().verify.pending()) {
       // On trial: back now, as the timer would (after the answer is out).
-      g.verify.begin(false, 0);
-      g.revertQueued = true;
-      g.revertAtMs = millis() + 1000;
-      snprintf(g.revertWhy, sizeof g.revertWhy, "was rolled back by %s", who);
-      g.st = St::Rebooting;
+      otas().verify.begin(false, 0);
+      otas().revertQueued = true;
+      otas().revertAtMs = millis() + 1000;
+      snprintf(otas().revertWhy, sizeof otas().revertWhy, "was rolled back by %s", who);
+      otas().st = St::Rebooting;
       return 0;
     }
     back = other();
@@ -743,12 +746,12 @@ int rollback(const char* who, String& err) {
       err = "the other partition holds no valid firmware";
       return 409;
     }
-    g.st = St::Rebooting;   // no update may begin meanwhile
+    otas().st = St::Rebooting;   // no update may begin meanwhile
   }
   esp_err_t e = esp_ota_set_boot_partition(back);       // checks the image (~1 s), outside the lock
   Guard gd;
   if (e != ESP_OK) {
-    g.st = St::Idle;
+    otas().st = St::Idle;
     setValid(back, false);
     err = String("the other image does not verify (") + esp_err_to_name(e) + ")";
     return 409;
@@ -765,12 +768,12 @@ int rollback(const char* who, String& err) {
 int markValid(const char* who, String& err) {
   {
     Guard gd;
-    if (!g.verify.pending()) {
+    if (!otas().verify.pending()) {
       err = "nothing to confirm: the running firmware is not on trial";
       return 409;
     }
-    g.verify.confirm();
-    g.verify.tick(monoS(), false);   // MarkValid: it is no longer pending
+    otas().verify.confirm();
+    otas().verify.tick(monoS(), false);   // MarkValid: it is no longer pending
   }
   confirmNow(who);
   return 0;
@@ -778,15 +781,15 @@ int markValid(const char* who, String& err) {
 
 void zigmonContact() {
   Guard gd;
-  if (g.verify.pending() && !g.confirmBy[0]) {
-    copyStr(g.confirmBy, sizeof g.confirmBy, "a signed request from ZIGMon");
-    g.verify.confirm();
+  if (otas().verify.pending() && !otas().confirmBy[0]) {
+    copyStr(otas().confirmBy, sizeof otas().confirmBy, "a signed request from ZIGMon");
+    otas().verify.confirm();
   }
 }
 
 bool busy() {
   Guard gd;
-  return g.st != St::Idle || g.revertQueued;
+  return otas().st != St::Idle || otas().revertQueued;
 }
 
 void slot(const char* label, Slot* out) {
@@ -797,7 +800,7 @@ void slot(const char* label, Slot* out) {
   if (part == running()) {
     copyStr(out->version, sizeof out->version, GW_FW_VERSION);
     out->image = out->valid = true;
-    out->pending = g.verify.pending();
+    out->pending = otas().verify.pending();
     return;
   }
   PartInfo pi;
@@ -822,7 +825,7 @@ int bootOther(const char* who, String& err) {
   const esp_partition_t* back;
   {
     Guard gd;
-    if (g.st != St::Idle || g.revertQueued) {
+    if (otas().st != St::Idle || otas().revertQueued) {
       err = String("an update is in progress (") + stateName() + ")";
       return 409;
     }
@@ -830,12 +833,12 @@ int bootOther(const char* who, String& err) {
     if (!g_other.image || !g_other.part) { err = "the other slot holds no firmware"; return 409; }
     if (g_other.ours) { err = "the other slot holds this firmware: use Roll back"; return 409; }
     back = g_other.part;
-    g.st = St::Rebooting;
+    otas().st = St::Rebooting;
   }
   esp_err_t e = esp_ota_set_boot_partition(back);
   Guard gd;
   if (e != ESP_OK) {
-    g.st = St::Idle;
+    otas().st = St::Idle;
     err = String("the other firmware does not verify (") + esp_err_to_name(e) + ")";
     return 409;
   }
@@ -850,7 +853,7 @@ int bootOther(const char* who, String& err) {
 
 bool pendingVerify() {
   Guard gd;
-  return g.verify.pending();
+  return otas().verify.pending();
 }
 
 // ---- the offer and the install request ----------------------------------------------------------------
@@ -907,13 +910,13 @@ int setOffer(JsonArrayConst vs, String& err, size_t* kept) {
     i++;
   }
   Guard gd;
-  bigFree(g.offer);
-  g.offer = list;
-  g.offerN = n;
-  if (g.req) {
+  bigFree(otas().offer);
+  otas().offer = list;
+  otas().offerN = n;
+  if (otas().req) {
     bool still = false;
-    for (size_t k = 0; k < n; k++) still = still || strcmp(list[k].version, g.reqVersion) == 0;
-    if (!still) g.req = false;
+    for (size_t k = 0; k < n; k++) still = still || strcmp(list[k].version, otas().reqVersion) == 0;
+    if (!still) otas().req = false;
   }
   if (kept) *kept = n;
   LOGD("ota", "ZIGMon offers %u version(s)", (unsigned)n);
@@ -928,25 +931,25 @@ int requestInstall(const char* version, String& err) {
       err = "not paired with ZIGMon";
       return 409;
     }
-    if (g.st != St::Idle || g.verify.pending()) {
+    if (otas().st != St::Idle || otas().verify.pending()) {
       err = String("not now: the firmware is ") + stateName();
       return 409;
     }
     const OfferEntry* hit = nullptr;
-    for (size_t k = 0; k < g.offerN; k++)
-      if (strcmp(g.offer[k].version, version ? version : "") == 0 && strcmp(g.offer[k].chip, GW_CHIP_NAME) == 0 &&
-          board::sameBoard(g.offer[k].board, GW_BOARD_KEY))   // (Ethernet) and this board
-        hit = &g.offer[k];
+    for (size_t k = 0; k < otas().offerN; k++)
+      if (strcmp(otas().offer[k].version, version ? version : "") == 0 && strcmp(otas().offer[k].chip, GW_CHIP_NAME) == 0 &&
+          board::sameBoard(otas().offer[k].board, GW_BOARD_KEY))   // (Ethernet) and this board
+        hit = &otas().offer[k];
     if (!hit) {
       err = "ZIGMon does not offer that version for this chip and board";
       return 404;
     }
-    g.req = true;
-    copyStr(g.reqVersion, sizeof g.reqVersion, hit->version);
-    g.reqAt = clockSet() ? nowUnix() : 0;
-    g.reqMono = monoS();
-    snprintf(json, sizeof json, "{\"version\":\"%s\",\"at\":%lu,\"by\":\"web\"}", g.reqVersion, (unsigned long)g.reqAt);
-    LOGI("ota", "install of %s requested from the web UI: waiting for ZIGMon", g.reqVersion);
+    otas().req = true;
+    copyStr(otas().reqVersion, sizeof otas().reqVersion, hit->version);
+    otas().reqAt = clockSet() ? nowUnix() : 0;
+    otas().reqMono = monoS();
+    snprintf(json, sizeof json, "{\"version\":\"%s\",\"at\":%lu,\"by\":\"web\"}", otas().reqVersion, (unsigned long)otas().reqAt);
+    LOGI("ota", "install of %s requested from the web UI: waiting for ZIGMon", otas().reqVersion);
   }
   events::emitGateway("fw_request", json);
   return 0;
@@ -954,8 +957,8 @@ int requestInstall(const char* version, String& err) {
 
 void cancelRequest() {
   Guard gd;
-  if (g.req) LOGI("ota", "install request for %s cancelled", g.reqVersion);
-  g.req = false;
+  if (otas().req) LOGI("ota", "install request for %s cancelled", otas().reqVersion);
+  otas().req = false;
 }
 
 // ---- status ----------------------------------------------------------------------------------------------
@@ -993,34 +996,34 @@ void status(JsonObject o) {
   }
   o["state"] = stateName();
   uint8_t prog = 0;
-  if (g.st == St::Receiving) prog = g.up.progress();
-  else if (g.st != St::Idle || g.verify.pending()) prog = 100;
+  if (otas().st == St::Receiving) prog = otas().up.progress();
+  else if (otas().st != St::Idle || otas().verify.pending()) prog = 100;
   o["progress"] = prog;
   o["chunk"] = GW_OTA_CHUNK;
   o["max_size"] = oth && oth != run ? oth->size : 0;
   o["rollback"] = GW_OTA_BOOTLOADER_ROLLBACK ? "bootloader" : "nvs";
-  if (g.st != St::Idle) {
+  if (otas().st != St::Idle) {
     JsonObject u = o["update"].to<JsonObject>();
-    u["version"] = g.version;
-    u["size"] = g.up.size();
-    u["received"] = g.up.received();
-    u["by"] = byName(g.by);
-    u["downgrade"] = g.downgrade;
+    u["version"] = otas().version;
+    u["size"] = otas().up.size();
+    u["received"] = otas().up.received();
+    u["by"] = byName(otas().by);
+    u["downgrade"] = otas().downgrade;
   } else {
     o["update"] = nullptr;
   }
-  if (g.verify.pending()) o["pending_left"] = g.verify.left(monoS());
-  if (g.lastSet) {
+  if (otas().verify.pending()) o["pending_left"] = otas().verify.left(monoS());
+  if (otas().lastSet) {
     JsonObject l = o["last"].to<JsonObject>();
-    l["ok"] = g.lastOk;
-    l["msg"] = g.lastMsg;
-    l["at"] = g.lastAt;
+    l["ok"] = otas().lastOk;
+    l["msg"] = otas().lastMsg;
+    l["at"] = otas().lastAt;
   } else {
     o["last"] = nullptr;
   }
   JsonArray off = o["offer"].to<JsonArray>();
-  for (size_t k = 0; k < g.offerN; k++) {
-    const OfferEntry& e = g.offer[k];
+  for (size_t k = 0; k < otas().offerN; k++) {
+    const OfferEntry& e = otas().offer[k];
     JsonObject x = off.add<JsonObject>();
     x["version"] = e.version;
     x["chip"] = e.chip;
@@ -1030,10 +1033,10 @@ void status(JsonObject o) {
     x["size"] = e.size;
     x["sha256"] = e.sha;
   }
-  if (g.req) {
+  if (otas().req) {
     JsonObject q = o["request"].to<JsonObject>();
-    q["version"] = g.reqVersion;
-    q["at"] = g.reqAt;
+    q["version"] = otas().reqVersion;
+    q["at"] = otas().reqAt;
     q["by"] = "web";
   } else {
     o["request"] = nullptr;
@@ -1059,17 +1062,17 @@ void printStatus(Print& p) {
     p.println("other     none: this partition scheme has no second app partition (no updates)");
   }
   p.printf("state     %s", stateName());
-  if (g.st == St::Receiving)
-    p.printf(" %s from %s: %lu of %lu bytes (%u%%)", g.version, byWords(g.by), (unsigned long)g.up.received(),
-             (unsigned long)g.up.size(), (unsigned)g.up.progress());
-  if (g.verify.pending()) p.printf(", back to the previous image in %lu s unless confirmed (`fw mark-valid`)",
-                                   (unsigned long)g.verify.left(monoS()));
+  if (otas().st == St::Receiving)
+    p.printf(" %s from %s: %lu of %lu bytes (%u%%)", otas().version, byWords(otas().by), (unsigned long)otas().up.received(),
+             (unsigned long)otas().up.size(), (unsigned)otas().up.progress());
+  if (otas().verify.pending()) p.printf(", back to the previous image in %lu s unless confirmed (`fw mark-valid`)",
+                                   (unsigned long)otas().verify.left(monoS()));
   p.println();
   p.printf("rollback  %s\n", GW_OTA_BOOTLOADER_ROLLBACK ? "by the bootloader (ESP-IDF app rollback)" : "by an NVS flag (the bootloader has none)");
-  if (g.lastSet) p.printf("last      %s: %s\n", g.lastOk ? "ok" : "FAILED", g.lastMsg);
-  for (size_t k = 0; k < g.offerN; k++)
-    p.printf("offered   %s (%s)%s\n", g.offer[k].version, g.offer[k].chip,
-             g.req && strcmp(g.reqVersion, g.offer[k].version) == 0 ? "  <- install requested" : "");
+  if (otas().lastSet) p.printf("last      %s: %s\n", otas().lastOk ? "ok" : "FAILED", otas().lastMsg);
+  for (size_t k = 0; k < otas().offerN; k++)
+    p.printf("offered   %s (%s)%s\n", otas().offer[k].version, otas().offer[k].chip,
+             otas().req && strcmp(otas().reqVersion, otas().offer[k].version) == 0 ? "  <- install requested" : "");
 }
 
 }  // namespace ota

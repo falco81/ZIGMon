@@ -12,6 +12,7 @@
 #include <Preferences.h>
 #include <math.h>
 
+#include "core_mem.h"
 #include "core_eth.h"
 #include "core_events.h"
 #include "core_log.h"
@@ -221,8 +222,7 @@ class Health : public Module {
 }  // namespace
 
 Module* healthModule() {
-  static Health m;
-  return &m;
+  return bigStatic<Health>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
 }
 
 }  // namespace gw

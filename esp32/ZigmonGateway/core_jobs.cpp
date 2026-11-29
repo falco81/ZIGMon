@@ -1,4 +1,5 @@
 // ZIGMon ESP32 Gateway - jobs.
+#include "core_mem.h"
 #include "core_jobs.h"
 
 #include "core_crypto.h"
@@ -22,20 +23,24 @@ struct Job {
   uint32_t order;
 };
 
-static Job g_jobs[KEEP];
+struct jobSlotsBox { Job a[KEEP]; };
+static Job (&jobSlots())[KEEP] {   // (1.3.0, RAM) in PSRAM, made on first use (was a .bss array)
+  static jobSlotsBox* p = bigNew<jobSlotsBox>();
+  return p->a;
+}
 static uint32_t g_order = 0;
 
 static Job* byId(const char* id) {
   if (!id || !*id) return nullptr;
-  for (auto& j : g_jobs)
+  for (auto& j : jobSlots())
     if (j.status && strcmp(j.id, id) == 0) return &j;
   return nullptr;
 }
 
 void create(const char* entity, const char* action, char id[12]) {
   Guard g;
-  Job* slot = &g_jobs[0];
-  for (auto& j : g_jobs) {
+  Job* slot = &jobSlots()[0];
+  for (auto& j : jobSlots()) {
     if (!j.status) { slot = &j; break; }
     if (j.order < slot->order) slot = &j;
   }
@@ -77,12 +82,12 @@ void recent(JsonArray out, size_t max) {
   for (size_t n = 0; n < max; n++) {
     int best = -1;
     for (size_t i = 0; i < KEEP; i++) {
-      if (!g_jobs[i].status || used[i]) continue;
-      if (best < 0 || g_jobs[i].order > g_jobs[best].order) best = (int)i;
+      if (!jobSlots()[i].status || used[i]) continue;
+      if (best < 0 || jobSlots()[i].order > jobSlots()[best].order) best = (int)i;
     }
     if (best < 0) break;
     used[best] = true;
-    const Job& j = g_jobs[best];
+    const Job& j = jobSlots()[best];
     JsonObject o = out.add<JsonObject>();
     o["id"] = j.id;
     o["entity"] = j.entity;

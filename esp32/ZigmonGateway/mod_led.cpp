@@ -20,6 +20,7 @@
 
 #include <Preferences.h>
 
+#include "core_mem.h"
 #include "core_ble.h"
 #include "core_board.h"
 #include "core_board_hw.h"
@@ -998,8 +999,7 @@ class Led : public Module {
 }  // namespace
 
 Module* ledModule() {
-  static Led m;
-  return &m;
+  return bigStatic<Led>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
 }
 
 void ledEarlyOff() {

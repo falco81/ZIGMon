@@ -37,6 +37,7 @@
 #include "core_json.h"
 #include "core_log.h"
 #include "core_mem.h"
+#include "core_memdiag.h"
 #include "core_net.h"
 #include "core_settings.h"
 #include "core_sys.h"
@@ -104,7 +105,10 @@ Set defaults() {
 // ---- shared with the driver's callback and the parse task ------------------------------------------------
 FrameQueue g_q;
 PcapRing g_ring;
-Db g_db;
+Db& sniffDb() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
+  static Db* p = bigNew<Db>();
+  return *p;
+}
 Hopper g_hop;
 SemaphoreHandle_t g_dbMux = nullptr;      // the Db and the hopper
 SemaphoreHandle_t g_ringMux = nullptr;    // the pcap ring
@@ -163,7 +167,7 @@ void parseTask(void*) {
     bool move = false;
     {
       DbLock l;
-      if (lastAcc) g_db.onListen(g_curCh, (now - lastAcc) * 1000u);
+      if (lastAcc) sniffDb().onListen(g_curCh, (now - lastAcc) * 1000u);
       lastAcc = now;
       if (g_hopAllowed) move = g_hop.due(now, &next);
     }
@@ -183,7 +187,7 @@ void parseTask(void*) {
       uint32_t unixS = clockSet() ? (uint32_t)(us / 1000000) : 0;
       {
         DbLock l;
-        g_db.onFrame(m, f, n, monoS(), unixS);
+        sniffDb().onFrame(m, f, n, monoS(), unixS);
       }
       if (g_rbuf && g_ring.enabled()) {
         xSemaphoreTake(g_ringMux, portMAX_DELAY);
@@ -194,7 +198,7 @@ void parseTask(void*) {
     if (now - lastTick >= 1000) {
       lastTick = now;
       DbLock l;
-      g_db.tick(monoS());
+      sniffDb().tick(monoS());
     }
     vTaskDelay(pdMS_TO_TICKS(k >= 64 ? 1 : 10));
   }
@@ -377,8 +381,8 @@ class Sniff : public Module {
       out["level"] = "info";
     } else {
       DbLock l;
-      snprintf(t, sizeof t, "%s: %u access points, %u stations", chip, (unsigned)g_db.apCount(), (unsigned)g_db.stationCount());
-      const Alert* a = g_db.alert(0);
+      snprintf(t, sizeof t, "%s: %u access points, %u stations", chip, (unsigned)sniffDb().apCount(), (unsigned)sniffDb().stationCount());
+      const Alert* a = sniffDb().alert(0);
       bool recent = a && monoS() - a->mono < 600 && strcmp(alertLevel(a->kind), "info") != 0;
       out["level"] = recent ? (strcmp(alertLevel(a->kind), "crit") == 0 ? "crit" : "warn") : "ok";
     }
@@ -617,8 +621,8 @@ class Sniff : public Module {
     if (strcmp(call, "clear") == 0 && post) {
       if (g_aps) {
         DbLock l;
-        g_db.clear();
-        g_db.started(monoS());
+        sniffDb().clear();
+        sniffDb().started(monoS());
       }
       if (g_rbuf) {
         xSemaphoreTake(g_ringMux, portMAX_DELAY);
@@ -677,7 +681,7 @@ class Sniff : public Module {
     DbLock l;
     size_t cap;
     if (!strcmp(sub, "aps")) {
-      const Ap* a = g_db.aps(&cap);
+      const Ap* a = sniffDb().aps(&cap);
       for (size_t i = 0; i < cap; i++) {
         if (!a[i].used) continue;
         char m[18];
@@ -688,7 +692,7 @@ class Sniff : public Module {
       return true;
     }
     if (!strcmp(sub, "stations")) {
-      const Station* s = g_db.stations(&cap);
+      const Station* s = sniffDb().stations(&cap);
       for (size_t i = 0; i < cap; i++) {
         if (!s[i].used) continue;
         char m[18], b[18];
@@ -701,17 +705,17 @@ class Sniff : public Module {
     }
     if (!strcmp(sub, "channels")) {
       for (uint8_t c = 1; c <= maxCh(); c++) {
-        const Channel& ch = g_db.channel(c);
-        out.printf("  ch %2u  %5.1f %%  %6.1f frames/s  noise %.0f dBm\n", (unsigned)c, (double)ch.util, (double)ch.fps, (double)g_db.noise(c));
+        const Channel& ch = sniffDb().channel(c);
+        out.printf("  ch %2u  %5.1f %%  %6.1f frames/s  noise %.0f dBm\n", (unsigned)c, (double)ch.util, (double)ch.fps, (double)sniffDb().noise(c));
       }
-      out.printf("  quietest for a new network: %u\n", (unsigned)g_db.recommend(maxCh()));
+      out.printf("  quietest for a new network: %u\n", (unsigned)sniffDb().recommend(maxCh()));
       return true;
     }
     if (!strcmp(sub, "alerts")) {
-      for (size_t i = 0; i < g_db.alertCount(); i++) {
+      for (size_t i = 0; i < sniffDb().alertCount(); i++) {
         char t[200];
-        alertText(*g_db.alert(i), t, sizeof t);
-        out.printf("  [%s] %s\n", alertLevel(g_db.alert(i)->kind), t);
+        alertText(*sniffDb().alert(i), t, sizeof t);
+        out.printf("  [%s] %s\n", alertLevel(sniffDb().alert(i)->kind), t);
       }
       return true;
     }
@@ -725,6 +729,7 @@ class Sniff : public Module {
   bool allocated_ = false, described_ = false;
   uint8_t radio_ = wifimode::R_CLIENT;
   uint32_t lastLoop_ = 0, lastSec_ = 0, lastSensors_ = 0;
+  uint32_t ramRefusedAt_ = 0;   // (1.3.0, RAM) millis(): the sniffer did not fit
   uint32_t alertsSent_ = 0, alertsTotal_ = 0;
 
   // ---- start and stop ----
@@ -751,8 +756,8 @@ class Sniff : public Module {
     }
     {
       DbLock l;
-      g_db.init(g_aps, g_maxAps, g_stas, g_maxStas, dbConfig());
-      g_db.setTracks(tracks_, nTracks_);
+      sniffDb().init(g_aps, g_maxAps, g_stas, g_maxStas, dbConfig());
+      sniffDb().setTracks(tracks_, nTracks_);
     }
     if (!g_task && xTaskCreatePinnedToCore(parseTask, "gw_wsniff", 5120, nullptr, 2, &g_task, 1) != pdPASS) {
       LOGE(MOD, "the parse task did not start");
@@ -775,7 +780,7 @@ class Sniff : public Module {
     if (g_frozenAt) return;   // a download reads the ring: later
     {
       DbLock l;
-      g_db.init(nullptr, 0, nullptr, 0, dbConfig());
+      sniffDb().init(nullptr, 0, nullptr, 0, dbConfig());
     }
     xSemaphoreTake(g_ringMux, portMAX_DELAY);
     g_ring.init(nullptr, 0);
@@ -792,12 +797,25 @@ class Sniff : public Module {
   }
 
   bool activate(uint8_t r) {
+    // (1.3.0, RAM) not into the last of internal RAM (NimBLE, Ethernet and a TLS session need it too): looked at
+    // again every minute while refused (the System page's banner and the log say why)
+    uint32_t before = mem::costBefore();
+    if (!allocated_) {
+      uint32_t now = (uint32_t)millis();
+      if (ramRefusedAt_ && now - ramRefusedAt_ < 60000) return false;
+      char why[220];
+      if (!mem::fits(memwatch::C_SNIFFER, 0, why, sizeof why)) {
+        ramRefusedAt_ = now ? now : 1;
+        return false;
+      }
+      ramRefusedAt_ = 0;
+    }
     if (!ensureAlloc()) return false;
     {
       DbLock l;
-      g_db.started(monoS());
+      sniffDb().started(monoS());
       uint8_t own[6];
-      if (net::ownBssid(own)) g_db.trustOwn(own);
+      if (net::ownBssid(own)) sniffDb().trustOwn(own);
       applyConfig();
       configureHop(r);
     }
@@ -818,6 +836,7 @@ class Sniff : public Module {
     char chip[80];
     chipText(chip, sizeof chip);
     LOGI(MOD, "listening: %s", chip);
+    mem::costAfter(memwatch::C_SNIFFER, before);
     return true;
   }
 
@@ -886,8 +905,8 @@ class Sniff : public Module {
   }
   // with g_dbMux
   void applyConfig() {
-    g_db.setConfig(dbConfig());
-    g_db.setTracks(tracks_, nTracks_);
+    sniffDb().setConfig(dbConfig());
+    sniffDb().setTracks(tracks_, nTracks_);
   }
 
   void save() { store(set_, tracks_, nTracks_); }
@@ -942,12 +961,12 @@ class Sniff : public Module {
       Guard g;
       if (!enabled()) return;
       DbLock l;
-      while (no < 6 && g_db.takeOutgoing(monoS(), &out[no])) no++;
+      while (no < 6 && sniffDb().takeOutgoing(monoS(), &out[no])) no++;
       int i;
-      while (nc < MAX_TRACK && (i = g_db.takeChangedTrack()) >= 0) changed[nc++] = i;
+      while (nc < MAX_TRACK && (i = sniffDb().takeChangedTrack()) >= 0) changed[nc++] = i;
       alertsTotal_ = 0;
       for (uint8_t k = 0; k < N_ALERT_KINDS; k++)
-        if (strcmp(alertLevel(k), "info") != 0) alertsTotal_ += g_db.alertsOf(k);
+        if (strcmp(alertLevel(k), "info") != 0) alertsTotal_ += sniffDb().alertsOf(k);
       uint32_t now = monoS();
       if (!lastSensors_ || now - lastSensors_ >= SENSOR_EVENT_S) {
         sensors = true;
@@ -1022,11 +1041,11 @@ class Sniff : public Module {
   uint8_t ownChannel() const {   // with g_dbMux
     uint8_t own[6];
     if (net::ownBssid(own)) {
-      const Ap* a = g_db.findAp(own);
+      const Ap* a = sniffDb().findAp(own);
       if (a && a->info.channel) return a->info.channel;
     }
     size_t cap;
-    const Ap* a = g_db.aps(&cap);
+    const Ap* a = sniffDb().aps(&cap);
     const Ap* best = nullptr;
     for (size_t i = 0; i < cap; i++)
       if (a[i].used && a[i].trusted && (!best || a[i].rssi16 > best->rssi16)) best = &a[i];
@@ -1047,7 +1066,7 @@ class Sniff : public Module {
     DbLock l;
     size_t cap;
     if (!strcmp(eid, E_APS)) {
-      const Ap* ap = g_db.aps(&cap);
+      const Ap* ap = sniffDb().aps(&cap);
       unsigned n = 0, hid = 0, open = 0, w3 = 0;
       for (size_t i = 0; i < cap; i++) {
         if (!ap[i].used) continue;
@@ -1063,27 +1082,27 @@ class Sniff : public Module {
     } else if (!strcmp(eid, E_STAS)) {
       size_t rnd = 0;
       char macs[240], probes[240];
-      st["value"] = (uint32_t)g_db.stationSummary(set_.shareMacs, &rnd, macs, sizeof macs, probes, sizeof probes);
+      st["value"] = (uint32_t)sniffDb().stationSummary(set_.shareMacs, &rnd, macs, sizeof macs, probes, sizeof probes);
       a["randomised"] = (uint32_t)rnd;
       if (set_.shareMacs) {   // only with the explicit switch (PROTOCOL.md 18.3)
         a["macs"] = macs;
         a["probes"] = probes;
       }
     } else if (!strcmp(eid, E_BUSY) || !strcmp(eid, E_QUIET)) {
-      uint8_t c = !strcmp(eid, E_BUSY) ? g_db.busiest(maxCh()) : g_db.recommend(maxCh());
+      uint8_t c = !strcmp(eid, E_BUSY) ? sniffDb().busiest(maxCh()) : sniffDb().recommend(maxCh());
       if (c) st["value"] = c;
       else st["value"] = nullptr;
-      a["util"] = c ? r1(g_db.channel(c).util) : 0;
+      a["util"] = c ? r1(sniffDb().channel(c).util) : 0;
     } else if (!strcmp(eid, E_OWN)) {
       uint8_t c = ownChannel();
-      if (c && g_db.channel(c).listenAtTick) st["value"] = r1(g_db.channel(c).util);
+      if (c && sniffDb().channel(c).listenAtTick) st["value"] = r1(sniffDb().channel(c).util);
       else st["value"] = nullptr;
       a["channel"] = c;
     } else if (!strcmp(eid, E_ALERTS)) {
       st["value"] = alertsTotal_;
       const Alert* al = nullptr;
-      for (size_t i = 0; i < g_db.alertCount() && !al; i++)
-        if (strcmp(alertLevel(g_db.alert(i)->kind), "info") != 0) al = g_db.alert(i);
+      for (size_t i = 0; i < sniffDb().alertCount() && !al; i++)
+        if (strcmp(alertLevel(sniffDb().alert(i)->kind), "info") != 0) al = sniffDb().alert(i);
       if (al) {
         char t[200];
         alertText(*al, t, sizeof t);
@@ -1097,7 +1116,7 @@ class Sniff : public Module {
       }
     } else {
       int i = trackOf(eid);
-      const Track* t = i >= 0 ? g_db.track((size_t)i) : nullptr;
+      const Track* t = i >= 0 ? sniffDb().track((size_t)i) : nullptr;
       st["value"] = t && t->here;
       if (t && t->lastS) {
         a["rssi"] = t->rssi;
@@ -1143,18 +1162,18 @@ class Sniff : public Module {
     p["psram"] = havePsram();
     if (!g_aps) return;
     DbLock l;
-    o["frames"] = g_db.framesSeen();
-    o["aps"] = (uint32_t)g_db.apCount();
-    o["stations"] = (uint32_t)g_db.stationCount();
-    o["eapol"] = g_db.eapolSeen();
+    o["frames"] = sniffDb().framesSeen();
+    o["aps"] = (uint32_t)sniffDb().apCount();
+    o["stations"] = (uint32_t)sniffDb().stationCount();
+    o["eapol"] = sniffDb().eapolSeen();
     o["alerts"] = alertsTotal_;
-    o["alert_seq"] = g_db.alertSeq();
-    o["learn_left"] = g_db.learnLeft(monoS());
+    o["alert_seq"] = sniffDb().alertSeq();
+    o["learn_left"] = sniffDb().learnLeft(monoS());
   }
 
   void apsOut(JsonObject o) {
     size_t cap;
-    const Ap* a = g_db.aps(&cap);
+    const Ap* a = sniffDb().aps(&cap);
     uint32_t now = monoS();
     o["running"] = (bool)g_active;
     JsonArray it = o["items"].to<JsonArray>();
@@ -1189,13 +1208,13 @@ class Sniff : public Module {
       r["seen"] = now - x.firstS;
       r["ago"] = now - x.lastS;
       r["trusted"] = x.trusted;
-      r["watched"] = g_db.watched(x.info.ssid);
+      r["watched"] = sniffDb().watched(x.info.ssid);
     }
   }
 
   void clientsOut(JsonObject o) {
     size_t cap;
-    const Station* s = g_db.stations(&cap);
+    const Station* s = sniffDb().stations(&cap);
     uint32_t now = monoS();
     o["running"] = (bool)g_active;
     o["probes_shown"] = set_.showProbes;
@@ -1210,7 +1229,7 @@ class Sniff : public Module {
       if (v) r["vendor"] = v;
       if (!isZero(x.bssid)) {
         macOut(r, "bssid", x.bssid);
-        const Ap* a = g_db.findAp(x.bssid);
+        const Ap* a = sniffDb().findAp(x.bssid);
         if (a && a->info.ssid[0]) r["ssid"] = a->info.ssid;
       }
       r["rssi"] = x.frames ? x.rssi16 / 16 : 0;
@@ -1234,13 +1253,13 @@ class Sniff : public Module {
     o["current"] = (uint8_t)g_curCh;
     uint16_t onCh[MAX_CH + 1] = {};
     size_t cap;
-    const Ap* a = g_db.aps(&cap);
+    const Ap* a = sniffDb().aps(&cap);
     for (size_t i = 0; i < cap; i++)
       if (a[i].used && a[i].info.channel <= MAX_CH) onCh[a[i].info.channel]++;
     JsonArray it = o["items"].to<JsonArray>();
     bool noisy = false;
     for (uint8_t c = 1; c <= mc; c++) {
-      const Channel& ch = g_db.channel(c);
+      const Channel& ch = sniffDb().channel(c);
       JsonObject r = it.add<JsonObject>();
       r["ch"] = c;
       r["util"] = r1(ch.util);
@@ -1251,14 +1270,14 @@ class Sniff : public Module {
       r["data"] = ch.data;
       r["beacons"] = ch.beacons;
       r["aps"] = onCh[c];
-      float nz = g_db.noise(c);
+      float nz = sniffDb().noise(c);
       if (nz) r["noise"] = r1(nz);
       if (nz > -85) noisy = true;
       r["listen_s"] = (uint32_t)(ch.listenUs / 1000000);
-      r["load"] = r1(g_db.overlapLoad(c, mc));
+      r["load"] = r1(sniffDb().overlapLoad(c, mc));
     }
-    o["busiest"] = g_db.busiest(mc);
-    o["recommend"] = g_db.recommend(mc);
+    o["busiest"] = sniffDb().busiest(mc);
+    o["recommend"] = sniffDb().recommend(mc);
     o["own"] = ownChannel();
     o["hint"] = noisy ? "A high noise floor on some channels: non-Wi-Fi interference (a microwave oven, a video sender, a "
                         "baby monitor) is likely there." : "";
@@ -1266,11 +1285,11 @@ class Sniff : public Module {
 
   void alertsOut(JsonObject o) {
     o["running"] = (bool)g_active;
-    o["seq"] = g_db.alertSeq();
+    o["seq"] = sniffDb().alertSeq();
     uint32_t now = monoS();
     JsonArray it = o["items"].to<JsonArray>();
-    for (size_t i = 0; i < g_db.alertCount(); i++) {
-      const Alert& a = *g_db.alert(i);
+    for (size_t i = 0; i < sniffDb().alertCount(); i++) {
+      const Alert& a = *sniffDb().alert(i);
       JsonObject r = it.add<JsonObject>();
       r["seq"] = a.seq;
       r["at"] = a.at;
@@ -1287,10 +1306,10 @@ class Sniff : public Module {
       r["text"] = t;
     }
     JsonObject k = o["per_kind"].to<JsonObject>();
-    for (uint8_t i = 0; i < N_ALERT_KINDS; i++) k[alertName(i)] = g_db.alertsOf(i);
-    o["eapol"] = g_db.eapolSeen();
+    for (uint8_t i = 0; i < N_ALERT_KINDS; i++) k[alertName(i)] = sniffDb().alertsOf(i);
+    o["eapol"] = sniffDb().eapolSeen();
     o["sent"] = alertsSent_;
-    o["held_back"] = g_db.outDropped();
+    o["held_back"] = sniffDb().outDropped();
   }
 
   // ---- settings helpers ----
@@ -1387,8 +1406,7 @@ class Sniff : public Module {
 }  // namespace
 
 Module* wifisniffModule() {
-  static Sniff m;
-  return &m;
+  return bigStatic<Sniff>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
 }
 
 }  // namespace gw

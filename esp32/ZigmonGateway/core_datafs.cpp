@@ -161,10 +161,10 @@ class FileBackend : public saf::Backend {
     if (!in) return false;
     File out = g_fs->open("/saf/queue.tmp", "w");
     if (!out) { in.close(); return false; }
-    static uint8_t buf[1024];
-    bool ok = in.seek(off);
+    uint8_t* buf = bigScratch<uint8_t, 1024>();   // (1.3.0, RAM) in PSRAM, not in .bss
+    bool ok = buf && in.seek(off);
     while (ok) {
-      size_t n = in.read(buf, sizeof buf);
+      size_t n = in.read(buf, 1024);
       if (!n) break;
       ok = out.write(buf, n) == n;
     }
@@ -245,7 +245,8 @@ void onEvent(uint32_t seq, uint32_t at, const char* entity, const char* what, co
 // ---- the log -----------------------------------------------------------------------------------------
 void flushLog() {
   if (!g_logBuf) return;
-  static char out[LOG_BUF];
+  char* out = bigScratch<char, LOG_BUF>();   // (1.3.0, RAM) in PSRAM, not in .bss
+  if (!out) return;   // kept in the RAM buffer for the next flush
   size_t n;
   {
     Hold h;
