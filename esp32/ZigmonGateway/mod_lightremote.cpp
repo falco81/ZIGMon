@@ -201,7 +201,7 @@ RF24 g_rf;
 class Nrf {
  public:
   bool up = false, plus = false;
-  char problem[64] = "";
+  char problem[112] = "";
   Settings hw;
 
   bool start(const Settings& s) {
@@ -211,7 +211,8 @@ class Nrf {
 #if GW_WITH_RF24
     bus();
     if (!g_rf.begin(&SPI, (rf24_gpio_pin_t)s.ce, (rf24_gpio_pin_t)s.csn) || !g_rf.isChipConnected()) {
-      copyStr(problem, sizeof problem, "nRF24L01+ not found: check the SPI wiring, 3.3 V and the 10 uF capacitor");
+      snprintf(problem, sizeof problem, "Nothing answers on SCK%d/MISO%d/MOSI%d CE%d CSN%d: CSN and CE swapped? 3.3 V? the 10 uF capacitor?",
+               s.sck, s.miso, s.mosi, s.ce, s.csn);
       return false;
     }
     plus = g_rf.isPVariant();
@@ -487,9 +488,9 @@ class Lr : public Module, public blescan::Listener {
     pinField(f, "sck", "nRF24 SCK", "S3: 12 (may be the CC1101's SCK too)");
     pinField(f, "miso", "nRF24 MISO", "S3: 13 (may be shared with the CC1101)");
     pinField(f, "mosi", "nRF24 MOSI", "S3: 11 (may be shared with the CC1101)");
-    pinField(f, "csn", "nRF24 CSN", "Its own GPIO. S3: 14");
-    pinField(f, "ce", "nRF24 CE", "Its own GPIO. S3: 21");
-    pinField(f, "irq", "nRF24 IRQ", "Optional (-1 = none). S3: 47");
+    pinField(f, "csn", "nRF24 CSN", "Its own GPIO (module pin 4). S3: 17 - not 10, the CC1101's CSN");
+    pinField(f, "ce", "nRF24 CE", "Its own GPIO (module pin 3). S3: 16");
+    pinField(f, "irq", "nRF24 IRQ", "Optional (module pin 8), -1 = not connected");
     JsonObject pa = fieldOut(f, "pa", "Transmit power", "select",
                              "High by default: Max can brown out a plain module on a weak 3.3 V; a PA+LNA module wants its "
                              "own 3.3 V regulator.");
@@ -690,7 +691,8 @@ class Lr : public Module, public blescan::Listener {
   }
 
   // ---- web calls ---------------------------------------------------------------------------------------------
-  // GET  x/pins, x/variants, x/detect
+  // GET  x/pins, x/variants, x/detect, x/radio_test (the last test's words)
+  // POST x/radio_test {}                       start the nRF24 again and read its registers back
   // POST x/detect {mode: detect|sniff|listen|off, sniff?: n, clear?}
   //      x/clone {heard, name?}                 a remote from what Detect heard (its id, protocol)
   //      x/remote {id?, name, protocol, remote_id?, variant?, zones, zone_names, all, repeats}
@@ -728,6 +730,19 @@ class Lr : public Module, public blescan::Listener {
       return 200;
     }
     if (!set_.enabled || !m_) { err = "the module is off: switch it on first"; return 409; }
+    if (strcmp(nm, "radio_test") == 0) {
+      // the loop task starts the radio again (isChipConnected, the + variant) and says what it found
+      if (post) {
+        if (!set_.nrf) { err = "the nRF24L01+ is switched off in these settings"; return 409; }
+        nrfTestAt_ = (uint32_t)millis() | 1u;
+        nrfTest_[0] = 0;
+        hwDirty_ = true;
+      }
+      out["running"] = nrfTestAt_ != 0;
+      out["ok"] = nrfTestOk_;
+      out["text"] = nrfTest_;
+      return post ? 202 : 200;
+    }
     if (strcmp(nm, "detect") == 0) {
       if (post) {
         const char* md = in["mode"] | "detect";
@@ -918,7 +933,10 @@ class Lr : public Module, public blescan::Listener {
   uint32_t findN_ = 0;
   bool hwDirty_ = true, slotsDirty_ = true;
   bool nrfUp_ = false, nrfPlus_ = false, bleSub_ = false;
-  char nrfProblem_[64] = "";
+  char nrfProblem_[112] = "";
+  char nrfTest_[112] = "";     // the last "Test radio" (x/radio_test), its words
+  uint32_t nrfTestAt_ = 0;     // millis() it was asked; 0 = done
+  bool nrfTestOk_ = false;
   led::SaveDebounce deb_;
   irrf::Repeat rep_;
   irrf::Repeat repNrf_;
@@ -2051,16 +2069,24 @@ class Lr : public Module, public blescan::Listener {
     }
     if (g_nrf.up) g_nrf.stop();
     bool up = false;
-    char problem[64] = "";
+    char problem[112] = "", found[112] = "";
     if (want.enabled && want.nrf) {
       up = g_nrf.start(want);
       copyStr(problem, sizeof problem, g_nrf.problem);
-      LOGI(MOD, "nRF24: %s", up ? (g_nrf.plus ? "nRF24L01+ (or compatible) up" : "nRF24L01 up") : problem);
+      if (up)
+        snprintf(found, sizeof found, "%s found on SCK%d/MISO%d/MOSI%d CE%d CSN%d", g_nrf.plus ? "nRF24L01+ (or compatible)"
+                 : "nRF24L01 (not the + variant)", want.sck, want.miso, want.mosi, want.ce, want.csn);
+      LOGI(MOD, "nRF24: %s", up ? found : problem);
     }
     Guard g;
     nrfUp_ = up;
     nrfPlus_ = up && g_nrf.plus;
     copyStr(nrfProblem_, sizeof nrfProblem_, problem);
+    if (nrfTestAt_) {
+      nrfTestAt_ = 0;
+      nrfTestOk_ = up;
+      copyStr(nrfTest_, sizeof nrfTest_, up ? found : problem[0] ? problem : "the nRF24L01+ is switched off");
+    }
     slotsDirty_ = true;
     if (set_.enabled && m_) emitAll("state");
   }

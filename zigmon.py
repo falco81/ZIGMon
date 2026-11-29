@@ -2873,7 +2873,35 @@ SETTABLE_KEYS = {
     'local_temperature_calibration', 'system_mode', 'preset', 'preset_mode', 'away_mode',
     'window_detection', 'child_lock', 'valve_detection', 'frost_protection', 'heating_stop',
     'boost_heating', 'brightness', 'color_temp', 'position',
+    'color',            # (5.61) a colour light's colour: set:<hue 0-359> or set:#rrggbb
 }
+
+
+def zb_hue(color):
+    """(5.61) The hue (0-359) of a Zigbee2MQTT colour report ({hue, saturation} or {x, y}), or None."""
+    if not isinstance(color, dict):
+        return None
+    h = color.get('hue')
+    if isinstance(h, (int, float)) and not isinstance(h, bool) and math.isfinite(h):
+        return int(round(h)) % 360
+    x, y = color.get('x'), color.get('y')
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (x, y)) or y <= 0:
+        return None
+    # CIE xy to linear sRGB (Y = 1), then the hue of that
+    X, Z = x / y, (1 - x - y) / y
+    r, g, b = 3.2406 * X - 1.5372 - 0.4986 * Z, -0.9689 * X + 1.8758 + 0.0415 * Z, 0.0557 * X - 0.2040 + 1.0570 * Z
+    r, g, b = (max(0.0, v) for v in (r, g, b))
+    mx, mn = max(r, g, b), min(r, g, b)
+    if mx <= 0 or mx - mn < 1e-6:
+        return 0
+    d = mx - mn
+    if mx == r:
+        hue = 60 * (((g - b) / d) % 6)
+    elif mx == g:
+        hue = 60 * ((b - r) / d + 2)
+    else:
+        hue = 60 * ((r - g) / d + 4)
+    return int(round(hue)) % 360
 
 
 def _grp(row):
@@ -10122,8 +10150,15 @@ ESP_BASE = '/zigmon/v1'
 ESP_TYPES = ('lock', 'switch', 'sensor', 'binary_sensor', 'button', 'cover', 'number', 'select', 'text',
              # (5.60, PROTOCOL.md 11.2) air conditioning, and later any thermostat-like thing: its mode,
              # target, fan and swing as attrs, set by the action set with {attr, value}
-             'climate')
+             'climate',
+             # (5.61, PROTOCOL.md 11.8) a lamp: on/off, brightness (%), colour temperature (mired), hue,
+             # saturation and colour (#rrggbb), night/white - as its features say; its state may be assumed
+             'light')
 ESP_ID_RE = re.compile(r'^[0-9a-f]{12}$')
+ESP_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
+# (5.61) what a light's features may say (PROTOCOL.md 11.8)
+ESP_LIGHT_FEATURES = ('onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'color', 'saturation',
+                      'night', 'white', 'full', 'half', 'modes', 'pair')
 ESP_ENTITY_RE = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
 ESP_ACTION_RE = re.compile(r'^[a-z][a-z0-9_]{0,23}$')
 ESP_ATTR_RE = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
@@ -10334,7 +10369,7 @@ def esp_clean_entity(module, raw):
         a = str(a or '')
         if ESP_ACTION_RE.match(a) and a not in actions:
             actions.append(a)
-    actions = actions[:12] if kind != 'unknown' else []           # an unknown type is shown read-only
+    actions = actions[:16 if kind == 'light' else 12] if kind != 'unknown' else []   # an unknown type is shown read-only
     attrs = []
     for a in (raw.get('attrs') or [])[:16]:
         if not isinstance(a, dict):
@@ -10343,7 +10378,7 @@ def esp_clean_entity(module, raw):
         if not ESP_ATTR_RE.match(key) or key in ESP_RESERVED_KEYS or key in ('state', 'value', 'busy'):
             continue
         one = {'key': key, 'label': esp_words(a.get('label') or key.replace('_', ' ').capitalize(), 40),
-               'type': a.get('type') if a.get('type') in ('number', 'string', 'bool', 'enum') else
+               'type': a.get('type') if a.get('type') in ('number', 'string', 'bool', 'enum', 'color') else
                'enum' if a.get('type') == 'select' else 'string',
                'unit': esp_words(a.get('unit') or '', 8)}
         for lim in ('min', 'max', 'step'):
@@ -10372,6 +10407,14 @@ def esp_clean_entity(module, raw):
         v = raw.get(lim)
         if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
             out[lim] = v
+    if kind == 'light':
+        # (5.61) what the lamp can do, the family of its remote, and that its state is assumed
+        out['features'] = [f for f in ESP_LIGHT_FEATURES if f in (raw.get('features') or [])] \
+            if isinstance(raw.get('features'), list) else []
+        out['assumed'] = raw.get('assumed') is True
+        for k in ('protocol', 'remote'):
+            if isinstance(raw.get(k), str) and raw[k]:
+                out[k] = esp_words(raw[k], 24)
     return out
 
 
@@ -10993,7 +11036,10 @@ class EspGateways(object):
                              'value': st.get('value'), 'busy': bool(st.get('busy')),
                              'available': on and st.get('available', True) is not False, 'gw_online': on,
                              'values': st.get('attrs') or {}, 'last': st.get('last'),
-                             'asked': {a: p['at'] for a, p in ((rt.get('pending') or {}).get(e['id']) or {}).items()}})
+                             'asked': {a: p['at'] for a, p in ((rt.get('pending') or {}).get(e['id']) or {}).items()},
+                             # (5.61) a light's features and remote family (PROTOCOL.md 11.8)
+                             **({'features': e.get('features') or [], 'assumed': e.get('assumed') is True,
+                                 'protocol': e.get('protocol')} if e['type'] == 'light' else {})})
         return {'gateways': gws, 'entities': ents}
 
     @staticmethod
@@ -11071,6 +11117,15 @@ class EspGateways(object):
                        'online': bool(rt.get('online')), 'state': st.get('value'), 'unit': e.get('unit'),
                        'values': e.get('options'), 'min': e.get('min'), 'max': e.get('max'),
                        'esp': {'type': e['type'], 'actions': e['actions'], 'confirm': e.get('confirm') or []}}
+                if e['type'] == 'light':
+                    # (5.61) a light: "set to …" is its brightness (%); its colour temperature, colour and
+                    # modes are offered one by one as set:<attr>=<value>
+                    br = next((a for a in e.get('attrs') or [] if a['key'] == 'brightness'), None)
+                    one.update(kind='number' if br is not None and 'set' in e['actions'] else 'switch', key='brightness',
+                               unit='%', min=0, max=100, state=st.get('value'), values=None)
+                    one['esp']['attrs'] = [{k: a[k] for k in ('key', 'label', 'type', 'options', 'unit', 'min', 'max', 'step')
+                                            if k in a} for a in e.get('attrs') or []]
+                    one['esp']['features'] = list(e.get('features') or [])
                 if e['type'] == 'climate' and 'set' in e['actions']:
                     # (5.60) a climate: "set to …" is its target; its words (mode, fan, swing) are
                     # offered one by one as set:<attr>=<word>
@@ -11346,6 +11401,12 @@ class EspGateways(object):
                     k = esp_mode_key(o)
                     if k:
                         exposes[k] = {'label': 'Mode %s' % o}
+            if e['type'] == 'light':
+                # (5.61) on/off as words and as yes/no; its numbers (brightness, colour temperature, hue)
+                exposes['state'].update(label='Light', values=['on', 'off'])
+                exposes['power'] = {'label': 'On'}
+                if any(a['key'] == 'color_temp' for a in e.get('attrs') or []):
+                    exposes['kelvin'] = {'label': 'Colour temperature', 'unit': 'K'}
             if e['type'] == 'lock' and 'locked' not in exposes:
                 exposes['locked'] = {'label': 'Locked'}
             if e.get('actions'):
@@ -11373,7 +11434,8 @@ class EspGateways(object):
         for e in mod.get('entities') or []:
             if e.get('type') in ('button', 'binary_sensor', 'switch') and e.get('name') and e['name'] not in known:
                 known.append(e['name'])
-        name = '%s %s' % (row.get('name') or row['id'], {'ir': 'IR receiver', 'rf433': '433 MHz receiver'}.get(
+        name = '%s %s' % (row.get('name') or row['id'], {'ir': 'IR receiver', 'rf433': '433 MHz receiver',
+                                                          'lightremote': 'light remotes'}.get(
             mid, '%s receiver' % (mod.get('name') or mid)))
         self.store.upsert_device({'id': self._esp_receiver_id(row['id'], mid), 'name': esp_words(name, 60),
                                   'source': 'esp', 'kind': 'Receiver', 'vendor': row.get('name') or 'ESP32 gateway',
@@ -11395,6 +11457,12 @@ class EspGateways(object):
             return
         code = one.get('code') if isinstance(one.get('code'), dict) else {}
         proto, value = esp_words(code.get('protocol') or '', 24), esp_words(code.get('value') or '', 40)
+        if code.get('key') and not code.get('name'):
+            # (5.61, PROTOCOL.md 11.8) a lamp remote's key: "0x1a2b zone 1 on", its value beside
+            zone = code.get('zone') if isinstance(code.get('zone'), int) and not isinstance(code.get('zone'), bool) else None
+            value = esp_words(' '.join(str(x) for x in (code.get('remote') or '', 'zone %d' % zone if zone is not None else '',
+                                                        code.get('key'), code.get('value') if code.get('value') is not None
+                                                        else '') if x != ''), 60)
         word = esp_words(code.get('name') or '', 60) or ('%s %s' % (proto, value)).strip()
         if not word:
             return
@@ -11504,7 +11572,13 @@ class EspGateways(object):
                      'unlock': 'leaves it unlocked until it is locked again', 'lock': 'locks it',
                      'refresh': 'asks it where it stands (and its battery)', 'press': 'presses it',
                      'on': 'switches it on', 'off': 'switches it off', 'toggle': 'switches it over',
-                     'close': 'closes it', 'stop': 'stops it', 'set': 'sets it: set(VALUE)'}
+                     'close': 'closes it', 'stop': 'stops it', 'set': 'sets it: set(VALUE)',
+                     # (5.61) a lamp of the Light remotes module
+                     'step': 'moves a value from where it is', 'night': 'its night light', 'white': 'white light',
+                     'full': 'full brightness', 'half': 'half brightness', 'mode': 'its next effect',
+                     'speed_up': 'the effect faster', 'speed_down': 'the effect slower',
+                     'pair': 'pairs the gateway with the lamp (power the lamp on just before)',
+                     'unpair': 'unpairs the gateway from the lamp (power it on just before)'}
 
     def _esp_obj_members(self, oid, item, name, out, prop, func, proc, values):
         """(5.59.4) What a gateway or one of its things has, beside a device's own members:
@@ -11581,7 +11655,7 @@ class EspGateways(object):
                 proc(a, '%s.set(VALUE)' % name, doc, direct=True, takes='value')
                 # (5.60) each attr it takes on its own: AC.set_mode(cool), AC.set_target(22)
                 for at in (ent or {}).get('attrs') or []:
-                    if at['type'] not in ('number', 'enum', 'bool') or ('set_' + at['key']) in have:
+                    if at['type'] not in ('number', 'enum', 'bool', 'color') or ('set_' + at['key']) in have:
                         continue
                     words = ', '.join(at.get('options') or []) if at.get('options') else \
                         ('%s to %s%s' % (at.get('min'), at.get('max'), (' ' + at['unit']) if at.get('unit') else '')
@@ -11675,6 +11749,12 @@ class EspGateways(object):
                     k = esp_mode_key(o)
                     if k:
                         payload[k] = mode == o
+        elif ent['type'] == 'light':
+            # (5.61) on or off as yes/no beside its brightness, colour temperature and hue (numbers)
+            if isinstance(st['value'], str) and st['value'] in ('on', 'off'):
+                payload['power'] = st['value'] == 'on'
+            if not isinstance(payload.get('heard'), (int, float)):
+                payload.pop('heard', None)
         elif ent['type'] == 'sensor' and ent.get('attrs') and isinstance(st['value'], (int, float)) \
                 and st['value'] == st['attrs'].get('temperature') and 'temperature' in st['attrs']:
             # (5.60) a BLE thermometer's value is its temperature (11.3): recorded once, as the
@@ -11796,6 +11876,16 @@ class EspGateways(object):
                 key, value = 'mode', word
             elif 'target' in attrs:
                 key = 'target'
+        elif ent['type'] == 'light':
+            # (5.61) set:40 / step:+10 is the brightness, set:#ff8800 the colour, set:night a mode
+            mode = attrs.get('mode') or {}
+            word = next((o for o in mode.get('options') or [] if o.lower() == value.lower()), None)
+            if word is not None and not step:
+                key, value = 'mode', word
+            elif ESP_COLOR_RE.match(value) and 'color' in attrs and not step:
+                key = 'color'
+            elif 'brightness' in attrs:
+                key = 'brightness'
         if key is None:
             if step:
                 if ent['type'] != 'number':
@@ -11840,6 +11930,11 @@ class EspGateways(object):
             got = next((o for o in key_attr['options'] if o.lower() == value.lower()), None)
             if got is None:
                 return '%s: %s is one of %s' % (name, label, ', '.join(key_attr['options'][:12]))
+        elif key_attr['type'] == 'color':
+            # (5.61) a colour: #rrggbb
+            if not ESP_COLOR_RE.match(value):
+                return '%s: %s is a colour, #rrggbb' % (name, label)
+            got = value.lower()
         else:
             got = value
         return {'attr': key, 'value': got} if key is not None else {'value': got}
@@ -13535,6 +13630,26 @@ class EspGateways(object):
                 elif e['type'] == 'select' and 'set' in acts and e.get('options'):
                     cap, icon = 'switch', 'list'
                     attrs = [{'key': 'value', 'label': e['name'], 'type': 'enum', 'values': list(e['options'])}]
+                elif e['type'] == 'light':
+                    # (5.61, PROTOCOL.md 11.8) a lamp as a Zigbee light is: on/off and set/step of its
+                    # brightness (%), colour temperature (mired) and hue; night/white/colour as its mode
+                    kind, cap, icon = 'light', 'switch', 'light'
+                    settable = 'set' in acts
+                    attrs = []
+                    for a in e.get('attrs') or []:
+                        if a['key'] in ('brightness', 'color_temp', 'hue', 'saturation') and a['type'] == 'number':
+                            attrs.append({'key': a['key'], 'label': a['label'], 'type': 'number', 'unit': a.get('unit') or None,
+                                          'min': a.get('min'), 'max': a.get('max'), 'step': a.get('step') or 1})
+                        elif a['key'] == 'mode' and a.get('options') and settable:
+                            attrs.append({'key': 'mode', 'label': a['label'], 'type': 'enum', 'values': list(a['options'])})
+                    if not settable:
+                        attrs = [dict(a, readonly=True) for a in attrs]
+                    num_attrs = []
+                    acts = [a for a in ('toggle', 'on', 'off') if a in acts or (a == 'toggle' and 'on' in acts)] + \
+                        (['set', 'step'] if settable else [])
+                    on = None if value not in ('on', 'off') else value == 'on'
+                    attrs_v['assumed'] = attrs_v.get('assumed') is True or e.get('assumed') is True
+                    value = None
                 elif e['type'] == 'climate':
                     # (5.60, PROTOCOL.md 11.2) an air conditioner as a thermostat: the target on the dial,
                     # its mode, fan and swing beside it, what it measures as its value
@@ -13564,7 +13679,12 @@ class EspGateways(object):
                     icon = 'contact' if e['type'] == 'binary_sensor' else 'sensor'
                     on = value if isinstance(value, bool) else None
                 vtext = None
-                if kind == 'thermostat':
+                if kind == 'light':
+                    br = attrs_v.get('brightness')
+                    vtext = '%d %%' % round(br) if on and isinstance(br, (int, float)) and not isinstance(br, bool) else None
+                    if on and attrs_v.get('mode') == 'night':
+                        vtext = 'night'
+                elif kind == 'thermostat':
                     tgt = attrs_v.get('target')
                     unit = next((a.get('unit') for a in attrs if a['key'] == 'target'), None) or '\u00b0C'
                     vtext = self._ntf_vtext(value, unit) if value is not None else \
@@ -13592,6 +13712,20 @@ class EspGateways(object):
 
     def _deck_esp_command(self, item, action, body):
         """(do, words, target) of a gateway's item: its action as it is; set as the executor's set:."""
+        if action in ('set', 'step') and item.get('kind') == 'light':
+            # (5.61) a lamp's brightness (its first attr, when none is asked), colour temperature, hue or
+            # mode, worked out as any other item's, sent as set:<attr>=<value>; a colour as #rrggbb
+            key = str(body.get('attr') or '') or (item['attrs'][0]['key'] if item['attrs'] else '')
+            if key == 'color' and action == 'set' and isinstance(body.get('value'), str) and ESP_COLOR_RE.match(body['value']):
+                return 'set:color=%s' % body['value'].lower(), 'set %s to %s' % (item['name'], body['value'].lower()), item['_target']
+            attr = next((a for a in item['attrs'] if a['key'] == key), None)
+            if attr is None or attr.get('readonly'):
+                return None, '%s has no %s to set' % (item['name'], key[:40]), None
+            one = dict(item, _esp=False, attrs=[attr], kind='light')
+            do, words, target = self._deck_command(one, action, dict(body, attr=attr['key']))
+            if do is None or not str(do).startswith('set:'):
+                return do, words, target
+            return 'set:%s=%s' % (attr['key'], do[4:].lstrip('=')), words, target
         if action in ('set', 'step') and item.get('kind') == 'thermostat':
             # (5.60) a climate: the attr asked (its target when none is), worked out as any other
             # item's, then sent as set:<attr>=<value>
@@ -19012,6 +19146,8 @@ class Daemon(EspGateways, SamsungTVs):
                     if k == 'brightness' and v is not None:
                         out[-1]['state']['value_text'] = self._deck_pct(v, a)
                     continue
+                if k == 'color':
+                    continue                      # (5.61) its own item below, beside the light's
                 if k == 'position':
                     if thermostat or 'state' in keys and cover:
                         continue                  # a valve's opening, or the blind's own card has it
@@ -19042,6 +19178,23 @@ class Daemon(EspGateways, SamsungTVs):
                         common(t['value'], t['name'], 'thermostat', 'thermostat', 'climate', ['set'], [a],
                                v if isinstance(v, (str, int, float, bool)) else None,
                                v if isinstance(v, bool) else None, extra)
+            # (5.61) a colour light: its hue (0-359) an item of its own under "dim", as its brightness is,
+            # and an attribute of the light's state item - set as {"color": {"hue", "saturation": 100}}
+            col = exposes.get('color') or {}
+            st_id = 'zb:%s:state' % did
+            if light and 'state' in keys and (col.get('access') is None or bool(col.get('access') & 2)) \
+                    and any(x in exposes for x in ('color.x', 'color.hue')):
+                hue = zb_hue(((self.live.get(did) or {}).get('payload') or {}).get('color'))
+                ha = {'key': 'hue', 'label': 'Colour', 'type': 'number', 'unit': '\u00b0', 'min': 0, 'max': 359, 'step': 1}
+                common('zb:%s:color' % did, '%s \u00b7 colour' % (dev.get('alias') or dev.get('name') or did), 'dimmer', 'light',
+                       'dim', ['set', 'step'], [ha], hue, None)
+                st_item = next((x for x in out if x['id'] == st_id), None)
+                if st_item is not None:
+                    st_item['attrs'].append(dict(ha, via='zb:%s:color' % did))
+                    if 'set' not in st_item['actions']:
+                        st_item['actions'] += ['set', 'step']
+                    if hue is not None:
+                        st_item['state']['attrs']['hue'] = hue
             # (5.59) a thermostat is one thing on a key: its set point's item carries the other
             # settings of the head as attributes (each set through its own item, under "climate"),
             # and says the temperature it measures as its value
@@ -45733,6 +45886,25 @@ class Daemon(EspGateways, SamsungTVs):
             # a target temperature, a mode, an offset: published as it is (a
             # number as a number), and read back from the device's own report
             raw = str(action)[4:].strip()
+            if key == 'color':
+                # (5.61) a colour light: #rrggbb, or a hue 0-359 (+/- from the one it reports)
+                if ESP_COLOR_RE.match(raw):
+                    value = {'hex': raw.lower()}
+                else:
+                    n = numeric(raw.lstrip('='))
+                    if n is None:
+                        return False, '%s: a colour is a hue (0-359) or #rrggbb' % label
+                    if raw[:1] in ('+', '-'):
+                        now = zb_hue((self.live.get(device_id, {}).get('payload') or {}).get('color'))
+                        if now is None:
+                            return False, '%s: its colour is not known yet to step from' % label
+                        n = now + n
+                    value = {'hue': int(round(n)) % 360, 'saturation': 100}
+                put(value)
+                self.store.add_event('switch', 'set colour to %s from %s' % (value.get('hex') or value['hue'], origin), 'info', device_id)
+                log('%s colour set to %s (%s)' % (label, value, origin))
+                self.bump()
+                return True, '%s colour set' % label
             # "+0.5" / "-0.5" step from where it is (a knob); "=-2.5" is that
             # value outright, since a bare minus already means "down by"
             absolute = raw[:1] == '='

@@ -660,3 +660,7 @@ button.round { border-radius: 50%; width: 46px; min-height: 46px; flex: none; }
 @container (max-width: 520px) { .lr-detect .item.cap .cap-acts { width: 100%; justify-content: flex-end; } .lr-assumed { display: none; } }
 .lr-rawkeys .item { flex-wrap: wrap; }
 @container (max-width: 520px) { .lr-rawkeys .item .cap-acts { width: 100%; justify-content: flex-end; } }
+.lr-test { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 12px; }
+.lr-test-res { flex: 1 1 200px; }
+.lr-test-res .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: 1px; }
+.lr-test-res .dot.ok { background: var(--ok); } .lr-test-res .dot.crit { background: var(--crit); }

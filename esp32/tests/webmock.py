@@ -723,7 +723,7 @@ def rf_command(eid, action):
 LR_ON = MODE in ('lightremote', 'lightremote-detect', 'lightremote-ble')
 LR_MOD = {'id': 'lightremote', 'name': 'Light remotes', 'version': '1.0.0', 'icon': 'bulb',
           'description': 'Lamps of 2.4 GHz remotes and BLE lamps: clones the remote or pairs its own ID (nRF24L01+ optional)'}
-LR = {'enabled': LR_ON, 'nrf24': MODE != 'lightremote-ble', 'ble': True, 'sck': 12, 'miso': 13, 'mosi': 11, 'csn': 14, 'ce': 21, 'irq': -1,
+LR = {'enabled': LR_ON, 'nrf24': MODE != 'lightremote-ble', 'ble': True, 'sck': 12, 'miso': 13, 'mosi': 11, 'csn': 17, 'ce': 16, 'irq': -1,
       'pa': '2', 'repeats': 20, 'report': True, 'detect': 'detect' if MODE == 'lightremote-detect' else 'off',
       'detect_until': time.time() + 170}
 LR_FEAT = {
@@ -922,6 +922,14 @@ def lr_api(p, body):
         return 200, {'ok': True}
     if not LR['enabled']:
         return 409, {'ok': False, 'error': 'the module is off: switch it on first'}
+    if p == '/m/lightremote/x/radio_test':
+        # the user's wiring answers; anything else stays silent, as a miswired module does
+        ok = (LR['sck'], LR['miso'], LR['mosi'], LR['ce'], LR['csn']) == (12, 13, 11, 16, 17)
+        where = 'SCK%d/MISO%d/MOSI%d CE%d CSN%d' % (LR['sck'], LR['miso'], LR['mosi'], LR['ce'], LR['csn'])
+        return (202 if body is not None else 200), {
+            'ok': ok, 'running': False,
+            'text': ('nRF24L01+ (or compatible) found on ' + where) if ok else
+                    ('Nothing answers on %s: CSN and CE swapped? 3.3 V? the 10 uF capacitor?' % where)}
     if p == '/m/lightremote/x/detect':
         if body is not None:
             LR['detect'] = body.get('mode', 'detect')

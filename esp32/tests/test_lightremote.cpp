@@ -463,9 +463,13 @@ static void testSettingsAndPins() {
   char buf[96];
   Settings s = settingsDefaults();
   CHECK(!s.enabled && s.nrf && !s.ble && s.pa == 2 && s.repeats == 20);
+  // the default pins: the user's S3 wiring (SCK 12, MISO 13, MOSI 11, CE 16, CSN 17, no IRQ); never GPIO 10
+  CHECK(s.sck == 12 && s.miso == 13 && s.mosi == 11 && s.ce == 16 && s.csn == 17 && s.irq == -1);
   CHECK(checkSettings(s, buf, sizeof buf) == nullptr);
   s.enabled = true;
-  CHECK(checkSettings(s, buf, sizeof buf) != nullptr);   // no pins
+  CHECK(checkSettings(s, buf, sizeof buf) == nullptr);
+  s.ce = -1;
+  CHECK(checkSettings(s, buf, sizeof buf) != nullptr);   // no CE
   s.sck = 12; s.miso = 13; s.mosi = 11; s.csn = 14; s.ce = 21; s.irq = 47;
   CHECK(checkSettings(s, buf, sizeof buf) == nullptr);
   s.ce = 14;
@@ -481,6 +485,17 @@ static void testSettingsAndPins() {
   pins::reset();
   pins::Claim cc[4] = {{12, false, "SCK", true}, {13, true, "MISO", true}, {11, false, "MOSI", true}, {10, false, "CSN"}};
   CHECK(pins::set("rf433", cc, 4));
+  // the default nRF24 pins all fit beside the CC1101 on the same bus (its CSN 10 is its own)
+  {
+    Settings d = settingsDefaults();
+    int8_t dp[6];
+    const char* dr[6];
+    bool di[6], ds[6];
+    size_t dn = settingsPins(d, dp, dr, di, ds);
+    bool all = true;
+    for (size_t i = 0; i < dn; i++) all = all && pins::problemFor(dp[i], di[i], "lightremote", led::T_ESP32S3, buf, sizeof buf, ds[i] ? dr[i] : nullptr) == nullptr;
+    CHECK(all);
+  }
   CHECK(pins::problemFor(12, false, "lightremote", led::T_ESP32S3, buf, sizeof buf, "SCK") == nullptr);
   CHECK(pins::problemFor(13, true, "lightremote", led::T_ESP32S3, buf, sizeof buf, "MISO") == nullptr);
   CHECK(pins::problemFor(12, false, "lightremote", led::T_ESP32S3, buf, sizeof buf) != nullptr);          // not as a bus line

@@ -6912,6 +6912,20 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   @media (max-width:560px){.espcfg-obj{padding:9px 10px;gap:8px} .espcfg-obj-n{display:none}}
   /* (5.60, PROTOCOL.md 11.2) an air conditioner's card: a thermostat, its mode, fan and swing */
   .esp-clim{display:flex;flex-direction:column;gap:9px;margin-top:2px}
+  /* (5.61) a lamp of the Light remotes module */
+  .esp-light{display:flex;flex-direction:column;gap:7px;margin-top:2px}
+  .esp-light-top{display:flex;align-items:center;gap:8px}
+  .esp-light-top .esp-assumed{margin-left:auto;font-size:11px;opacity:.75}
+  .esp-light-row{display:grid;grid-template-columns:88px minmax(0,1fr) 58px;align-items:center;gap:8px;font-size:12px}
+  .esp-light-l{color:var(--dim)}
+  .esp-light-v{text-align:right;font-variant-numeric:tabular-nums;font-size:12px}
+  .esp-light-v.small{font-weight:400;color:var(--dim)}
+  .esp-light-row input[type=range]{width:100%;accent-color:var(--warn)}
+  .esp-light-ct input[type=range]{accent-color:#e8b04a;background:linear-gradient(90deg,#ffb35c,#fff3e0 55%,#cfe3ff) center/100% 5px no-repeat;border-radius:4px}
+  .esp-light-row input[type=color]{width:42px;height:26px;padding:1px;border:1px solid var(--line);border-radius:6px;background:transparent}
+  .esp-light-keys{display:flex;flex-wrap:wrap;gap:5px}
+  .esp-light-keys .btn.on{border-color:var(--info);color:var(--info)}
+  .dev.esp-t-light.on-light .esp-dev-art{color:var(--warn)}
   .esp-clim-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .esp-clim-tgt{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:11px;background:var(--panel2);overflow:hidden}
   .esp-clim-tgt button{appearance:none;border:0;background:none;color:var(--tx);font:inherit;font-size:18px;font-weight:600;width:36px;height:34px;cursor:pointer}
@@ -12424,6 +12438,30 @@ function doOptionsFor(st, target, current) {
         eo.push(['step:+1', '\u2b06\ufe0f target one higher'], ['step:-1', '\u2b07\ufe0f target one lower']);
       }
       return eo;
+    }
+    if (((et || {}).esp || {}).type === 'light') {
+      // (5.61) a lamp: on, off, the other way round; "set to …" its brightness, a few brightnesses,
+      // colour temperatures and colours by name; brighter / dimmer from where it is; its own keys
+      var la = {};
+      (et.esp.attrs || []).forEach(function (a) { la[a.key] = a; });
+      var lo = [];
+      ['on', 'off', 'toggle'].forEach(function (a) { if (acts.indexOf(a) >= 0) lo.push([a, DO_LABELS[a] || a]); });
+      if (acts.indexOf('set') >= 0 && la.brightness) {
+        lo.push(['set:', '\ud83d\udd06 brightness \u2026 %']);
+        [100, 50, 10].forEach(function (p) { lo.push(['set:brightness=' + p, '\ud83d\udd06 brightness ' + p + ' %']); });
+        lo.push(['step:+10', '\u2b06\ufe0f brighter (+10 %)'], ['step:-10', '\u2b07\ufe0f dimmer (\u221210 %)']);
+      }
+      if (acts.indexOf('set') >= 0 && la.color_temp)
+        [[370, 'warm white (2700 K)'], [250, 'neutral (4000 K)'], [153, 'cold white (6500 K)']].forEach(function (c) {
+          lo.push(['set:color_temp=' + c[0], '\ud83c\udf21\ufe0f ' + c[1]]);
+        });
+      if (acts.indexOf('set') >= 0 && la.color)
+        [['#ff0000', 'red'], ['#ff8800', 'orange'], ['#00c000', 'green'], ['#0040ff', 'blue'], ['#a000ff', 'purple']].forEach(function (c) {
+          lo.push(['set:color=' + c[0], '\ud83c\udfa8 colour ' + c[1]]);
+        });
+      ['night', 'white', 'full', 'half', 'mode'].forEach(function (a) { if (acts.indexOf(a) >= 0) lo.push([a, ESP_ACT[a][0] + ' \u2014 ' + ESP_ACT[a][2]]); });
+      if (current && lo.every(function (o) { return o[0] !== current; }) && String(current).indexOf('set:') !== 0) lo.push([current, current]);
+      return lo;
     }
     if (acts.indexOf('set') >= 0) eo.unshift(['set:', 'set to \u2026']);
     return eo.length ? eo : [['on', 'on']];
@@ -41854,20 +41892,29 @@ var ESP_SVG = {
 var ESP_TYPE = {lock: ['Lock', 'lock'], 'switch': ['Switch', 'switch'], sensor: ['Sensor', 'sensor'],
                 binary_sensor: ['Contact', 'contact'], button: ['Button', 'button'], cover: ['Blind', 'cover'],
                 number: ['Number', 'number'], select: ['Choice', 'select'], text: ['Text', 'text'],
-                climate: ['Air conditioner', 'climate'], unknown: ['Read only', 'sensor']};
+                climate: ['Air conditioner', 'climate'], light: ['Light', 'bulb'], unknown: ['Read only', 'sensor']};
 var ESP_ACT = {open: ['Open', 'open', 'unlocks it and lets it lock again by itself'],
                unlock: ['Unlock', 'unlock', 'leaves it unlocked until it is locked again'],
                lock: ['Lock', 'lock', 'locks it'], refresh: ['Refresh', 'refresh', 'asks it where it stands'],
                press: ['Press', 'button', 'presses it'], on: ['On', 'switch', 'switches it on'],
                off: ['Off', 'switch', 'switches it off'], toggle: ['Toggle', 'switch', 'switches it over'],
-               close: ['Close', 'cover', 'closes it'], stop: ['Stop', 'cover', 'stops it'], set: ['Set', 'number', 'sets it']};
+               close: ['Close', 'cover', 'closes it'], stop: ['Stop', 'cover', 'stops it'], set: ['Set', 'number', 'sets it'],
+               // (5.61, PROTOCOL.md 11.8) a lamp of the Light remotes module
+               night: ['Night', 'moon', 'puts it into its night light'], white: ['White', 'bulb', 'turns it white'],
+               full: ['Full', 'bulb', 'full brightness'], half: ['Half', 'bulb', 'half brightness'],
+               mode: ['Effect', 'refresh', 'its next effect'], speed_up: ['Faster', 'refresh', 'the effect faster'],
+               speed_down: ['Slower', 'refresh', 'the effect slower'],
+               pair: ['Pair', 'chip', 'pairs the gateway with the lamp (power the lamp on just before)'],
+               unpair: ['Unpair', 'chip', 'unpairs the gateway from the lamp (power it on just before)'],
+               step: ['Step', 'number', 'moves it from where it is']};
 var ESP_MOD = {yeelock: 'Xiaomi Yeelock locks over Bluetooth - several on one gateway',
                led: 'The board’s RGB LED: off, a status signal, or a colour set from here',
                // (5.60, PROTOCOL.md 11.3) what each module is for, when its firmware does not say
                blesense: 'Thermometers and plant sensors over Bluetooth, read passively',
                blepresence: 'Tags and beacons a person carries: here while one is in range',
                ir: 'Air conditioners and remotes: sends and learns infrared codes',
-               rf433: 'Remote sockets, doorbells and sensors on 433 MHz'};
+               rf433: 'Remote sockets, doorbells and sensors on 433 MHz',
+               lightremote: 'Lamps of 2.4 GHz and BLE remotes: clones the remote or pairs its own ID'};
 ESP_SVG.climate = '<rect x="3" y="5" width="18" height="8.5" rx="2"/><path d="M6.5 10.5h11"/><path d="M8 16.5c0 1.4-1 1.6-1 3M12 16.5c0 1.4-1 1.6-1 3M16 16.5c0 1.4-1 1.6-1 3"/>';
 ESP_SVG.snow = '<path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/><path d="M9.5 4.5 12 6.5l2.5-2M9.5 19.5 12 17.5l2.5 2"/>';
 ESP_SVG.flame = '<path d="M12 21a6 6 0 0 0 6-6c0-3.5-2.5-5.5-3.5-8-1 1.6-1.8 2.4-3 2.8C11.8 7 11 4.6 9 3c0 3.8-3 6.2-3 12a6 6 0 0 0 6 6z"/>';
@@ -41876,7 +41923,9 @@ ESP_SVG.fan = '<circle cx="12" cy="12" r="1.6"/><path d="M12 10.4c-.6-3.4.4-6.4 
 ESP_SVG.auto = '<path d="M5 19 10 5h4l5 14"/><path d="M7.5 13h9"/>';
 ESP_SVG.tag = '<path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1 1 0 0 1 0 1.4l-7.1 7.1a1 1 0 0 1-1.4 0z"/><circle cx="8" cy="8" r="1.5"/>';
 ESP_SVG.radio = '<path d="M5.5 18.5a9 9 0 0 1 0-13M18.5 5.5a9 9 0 0 1 0 13M8.5 15.5a4.8 4.8 0 0 1 0-7M15.5 8.5a4.8 4.8 0 0 1 0 7"/><circle cx="12" cy="12" r="1.3"/>';
-var ESP_MOD_IC = {yeelock: 'lock', led: 'bulb', blesense: 'sensor', blepresence: 'tag', ir: 'climate', rf433: 'radio'};
+var ESP_MOD_IC = {yeelock: 'lock', led: 'bulb', blesense: 'sensor', blepresence: 'tag', ir: 'climate', rf433: 'radio',
+                  lightremote: 'bulb'};
+ESP_SVG.moon = '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>';
 var ESP_MODE_IC = {off: 'power', cool: 'snow', heat: 'flame', dry: 'drop', fan: 'fan', auto: 'auto', fan_only: 'fan', heat_cool: 'auto'};
 ESP_SVG.bulb = '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5 1.1 1.3 1.1 2.2h5c0-.9.5-1.7 1.1-2.2A6 6 0 0 0 12 3z"/>';
 /* (firmware 1.0.1) Identify: the gateway blinks its LED white/cyan for a few seconds - an
@@ -42368,6 +42417,83 @@ function espClimateBox(e) {
   if (sub.children.length) w.appendChild(sub);
   return w;
 }
+/* (5.61, PROTOCOL.md 11.8) a lamp of the Light remotes module, as a light: on/off, the brightness, the
+   colour temperature (warm to cold, in K; sent in mired) and the colour where it has them, its own
+   keys (night, white, full, half) - each sent at once as set:<attr>=<value>. Its state is ASSUMED:
+   what was sent, or heard from its own remote; the card says so. */
+function espLightSlider(e, attr, lo, hi, step, val, fmtv, send, cls) {
+  var w = el('label', 'esp-light-row' + (cls ? ' ' + cls : ''));
+  w.appendChild(el('span', 'esp-light-l', attr));
+  var r = el('input'); r.type = 'range'; r.min = lo; r.max = hi; r.step = step;
+  r.value = isNum(val) ? val : lo;
+  r.disabled = !e.available || !mayOperate();
+  r.setAttribute('aria-label', attr + ' of ' + e.name);
+  var out = el('b', 'esp-light-v', isNum(val) ? fmtv(val) : '–');
+  r.oninput = function () { out.textContent = fmtv(Number(r.value)); };
+  r.onchange = function () { send(Number(r.value), r); };
+  r.onclick = function (ev) { ev.stopPropagation(); };
+  w.appendChild(r);
+  w.appendChild(out);
+  return w;
+}
+function espLightBox(e) {
+  var v = e.values || {}, acts = e.actions || [], f = e.features || [];
+  var on = e.value === 'on', dis = !e.available || !!e.busy || !mayOperate();
+  var w = el('div', 'esp-light' + (e.busy || Object.keys(e.asked || {}).length ? ' esp-wait' : '') + (on ? ' on' : ''));
+  w.onclick = function (ev) { ev.stopPropagation(); };
+  var top = el('div', 'esp-light-top');
+  if (acts.indexOf('on') >= 0 || acts.indexOf('toggle') >= 0) {
+    var sw = makeSwitch(on, function (want, box) {
+      box.checked = on;
+      espClimateSend(e, want ? 'on' : 'off', sw, (want ? 'Switch on ' : 'Switch off ') + e.name);
+    }, {disabled: dis, title: on ? 'Switch it off' : 'Switch it on'});
+    top.appendChild(sw);
+    top.appendChild(el('span', 'esp-acts-l', on ? (v.mode === 'night' ? 'night' : 'on') : 'off'));
+  }
+  if (e.assumed) {
+    var as = el('span', 'tag esp-assumed', 'assumed');
+    as.title = 'These lamps do not report: what was sent from here, or heard from its own remote'
+      + (isNum(v.heard) ? ' (heard ' + ago(v.heard) + ')' : '');
+    top.appendChild(as);
+  }
+  w.appendChild(top);
+  var attrs = {};
+  (e.attrs || []).forEach(function (a) { attrs[a.key] = a; });
+  var can = acts.indexOf('set') >= 0;
+  if (attrs.brightness && can) {
+    w.appendChild(espLightSlider(e, 'Brightness', 1, 100, 1, v.brightness, function (x) { return Math.round(x) + ' %'; },
+      function (x, r) { espClimateSend(e, 'set:brightness=' + x, r, e.name + ': brightness ' + x + ' %'); }));
+  }
+  if (attrs.color_temp && can) {
+    var k = isNum(v.color_temp) && v.color_temp > 0 ? Math.round(1e6 / v.color_temp) : null;
+    w.appendChild(espLightSlider(e, 'Colour temp.', 2700, 6500, 100, k, function (x) { return Math.round(x) + ' K'; },
+      function (x, r) { espClimateSend(e, 'set:color_temp=' + Math.round(1e6 / x), r, e.name + ': ' + x + ' K'); }, 'esp-light-ct'));
+  }
+  if (attrs.color && can) {
+    var cr = el('label', 'esp-light-row');
+    cr.appendChild(el('span', 'esp-light-l', 'Colour'));
+    var ci = el('input'); ci.type = 'color'; ci.value = /^#[0-9a-f]{6}$/i.test(String(v.color || '')) ? v.color : '#ffffff';
+    ci.disabled = dis;
+    ci.setAttribute('aria-label', 'Colour of ' + e.name);
+    ci.onchange = function () { espClimateSend(e, 'set:color=' + ci.value, ci, e.name + ': colour ' + ci.value); };
+    cr.appendChild(ci);
+    cr.appendChild(el('span', 'esp-light-v small', v.mode === 'color' ? 'colour' : 'white light'));
+    w.appendChild(cr);
+  }
+  var keys = el('div', 'esp-light-keys');
+  ['night', 'white', 'full', 'half'].forEach(function (a) {
+    if (acts.indexOf(a) < 0) return;
+    var b = el('button', 'btn esp-mini' + (a === 'night' && on && v.mode === 'night' ? ' on' : ''));
+    b.type = 'button';
+    b.innerHTML = espSvg(ESP_ACT[a][1], 14) + '<span>' + ESP_ACT[a][0] + '</span>';
+    b.title = ESP_ACT[a][2];
+    b.disabled = dis;
+    b.onclick = function () { espClimateSend(e, a, b, e.name + ': ' + a); };
+    keys.appendChild(b);
+  });
+  if (keys.children.length) w.appendChild(keys);
+  return w;
+}
 /* the last thing done, as the second reading: "opened 2 min ago ✓", "wrong key ✗" */
 function espLastReading(e) {
   var last = e.last;
@@ -42395,6 +42521,13 @@ function espMainReading(e) {
     var cls = mode === 'off' ? 'dim' : /heat/.test(mode) ? 'heat' : 'cool';
     if (isNum(cv.current)) return espReading(fmt(cv.current, 1), '\u00b0C', 'measured', 'esp-v ' + cls);
     return espReading(isNum(cv.target) ? fmt(cv.target, 1) : '–', isNum(cv.target) ? '\u00b0C' : '', 'target', 'esp-v ' + cls);
+  }
+  if (t === 'light') {
+    // (5.61) a lamp: its brightness while on, night, or off - assumed (the lamp does not report)
+    var lv = e.values || {}, lon = v === 'on';
+    if (lon && lv.mode === 'night') return espReading('night', '', 'night light', 'esp-v info');
+    if (lon && isNum(lv.brightness)) return espReading(fmt(lv.brightness, 0), '%', 'on' + (e.assumed ? ' · assumed' : ''), 'esp-v ok');
+    return espReading(lon ? 'on' : v === 'off' ? 'off' : '–', '', e.assumed ? 'assumed' : 'light', 'esp-v ' + (lon ? 'ok' : 'dim'));
   }
   if (t === 'sensor' && isNum((e.values || {}).temperature)) {
     // (5.60) a BLE thermometer: its value is its temperature
@@ -42502,6 +42635,10 @@ function espEntityCard(d, st, e, g) {
   if (e.type === 'climate' && !e.gone) {
     card.appendChild(espClimateBox(e));     // (5.60) its own controls, under its readings
     list = [];
+  }
+  if (e.type === 'light' && !e.gone) {
+    card.appendChild(espLightBox(e));       // (5.61) on/off, brightness, colour temperature, colour, its modes
+    list = list.filter(function (a) { return a === 'refresh'; });
   }
   list.filter(function (a) { return a !== 'refresh' && a !== 'set'; }).forEach(function (a) {
     acts.appendChild(espMiniBtn(e, a));

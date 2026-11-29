@@ -2269,18 +2269,19 @@
   // own keys), Pair / Unpair for an id of our own, and the Detect panel: what it heard (Clone), what
   // the sniffer heard (Listen), and the raw captures (Save as key).
   const LR_WIRING = [
-    'nRF24L01+ (3.3 V only)   ESP32-S3',
+    'nRF24L01+ (3.3 V only)   ESP32-S3-DevKitC-1',
     '  seen from the top, antenna up:',
     '  1 GND ──────────────── GND',
     '  2 VCC ──┬───────────── 3V3',
     '          └─ 10 µF ─ GND (at the module)',
-    '  3 CE ───────────────── GPIO 21',
-    '  4 CSN ──────────────── GPIO 14',
-    '  5 SCK ──────────────── GPIO 12',
-    '  6 MOSI ─────────────── GPIO 11',
-    '  7 MISO ─────────────── GPIO 13',
-    '  8 IRQ ──────────────── GPIO 47 (optional)',
-    '  pins 1|2 top row, 3|4, 5|6, 7|8 down',
+    '  3 CE ───────────────── GPIO 16',
+    '  4 CSN ──────────────── GPIO 17',
+    '  5 SCK ──────────────── GPIO 12  ┐ shared with',
+    '  6 MOSI ─────────────── GPIO 11  │ a CC1101',
+    '  7 MISO ─────────────── GPIO 13  ┘ (433 MHz)',
+    '  8 IRQ    not connected (optional)',
+    '  header: 1|2 top row, 3|4, 5|6, 7|8 down',
+    '  (GPIO 10 stays the CC1101\'s CSN)',
   ].join('\n');
   const LR_FUNCS = [['none', 'Nothing (a button)'], ['on', 'On'], ['off', 'Off'], ['toggle', 'On/off (toggle)'], ['bright_up', 'Brighter'],
     ['bright_down', 'Dimmer'], ['warmer', 'Warmer'], ['cooler', 'Cooler'], ['night', 'Night'], ['white', 'White'], ['full', 'Full'],
@@ -2320,7 +2321,8 @@
         st.library === false ? null : switchFld(nrf, 'nRF24L01+ on SPI', 'Mi-Light and other proprietary 2.4 GHz remotes. Optional.')),
       ctx.lrNrf && st.library !== false ? [
         h('div.pin-grid', fld('SCK', P.sck), fld('MISO', P.miso), fld('MOSI', P.mosi), fld('CSN', P.csn), fld('CE', P.ce), fld('IRQ', P.irq)),
-        h('div.help', { style: 'margin:-4px 0 12px' }, 'SCK, MISO and MOSI may be the CC1101\'s (433 MHz) too; CSN and CE are its own. IRQ -1 = none.'),
+        h('div.help', { style: 'margin:-4px 0 12px' }, 'SCK, MISO and MOSI may be the CC1101\'s (433 MHz) too; CSN and CE are its own. IRQ -1 = not connected.'),
+        on && st.nrf24 ? lrTestRow(ctx) : null,
         h('div.field', h('span.lbl', 'Transmit power'), pa.el, h('div.help', 'High by default. Max can brown out a plain module on a weak 3.3 V.'))] : null,
       h('div.form-grid',
         fld('Repeats per command', reps, 'Packets per command (20 by default).'),
@@ -2347,6 +2349,25 @@
     ctx.cards.appendChild(g);
     add(ctx.cards, section('Detect'));
     ctx.cards.appendChild(lrDetectCard(ctx));
+  }
+  // "Test radio": the gateway starts the nRF24 again and reads its registers back
+  function lrTestRow(ctx) {
+    const res = h('div.lr-test-res.help', ctx.lrTest ? [h('span.dot.' + (ctx.lrTest.ok ? 'ok' : 'crit')), ' ', ctx.lrTest.text] : 'Reads a register back over SPI: tells whether the module answers, and which variant it is.');
+    const b = h('button.small', { type: 'button' }, icon('radio'), 'Test radio');
+    b.addEventListener('click', () => withBusy(b, async () => {
+      await api('/m/lightremote/x/radio_test', {});
+      let r = null;
+      for (let i = 0; i < 12; i++) {
+        await new Promise((ok) => setTimeout(ok, 400));
+        r = await api('/m/lightremote/x/radio_test').catch(() => null);
+        if (r && !r.running) break;
+      }
+      ctx.lrTest = r && !r.running ? r : { ok: false, text: 'No answer from the gateway in time' };
+      ctx.dirty = false;
+      res.textContent = '';
+      add(res, [h('span.dot.' + (ctx.lrTest.ok ? 'ok' : 'crit')), ' ', ctx.lrTest.text]);
+    }));
+    return h('div.lr-test', b, res);
   }
   function lrSt(ctx, eid) { return ctx.d.states[eid] || {}; }
   function lrEnt(ctx, eid) { return (ctx.d.entities || []).find((x) => x.id === eid) || { id: eid, actions: [], attrs: [], features: [] }; }
