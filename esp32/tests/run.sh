@@ -49,7 +49,7 @@ echo "== unit tests"
 # the assumed light state, the records, the shared SPI pins
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_lightremote.cpp" "$sketch/lr_proto.cpp" "$sketch/lr_model.cpp" "$sketch/lr_ble.cpp" \
-  "$sketch/core_pins.cpp" "$sketch/led_logic.cpp" "$sketch/core_util.cpp" -o "$out/unit_lr"
+  "$sketch/core_pins.cpp" "$sketch/led_logic.cpp" "$sketch/core_board.cpp" "$sketch/core_util.cpp" -o "$out/unit_lr"
 "$out/unit_lr"
 # (1.1.0) updates from GitHub: Ed25519 against OpenSSL's signatures, firmware.json, the URL, versions
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
