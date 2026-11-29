@@ -17,7 +17,8 @@ esp32/tests/webmock.py - the page as the firmware serves it (web_assets.h unpack
     python3 test/review5601_esp32_storage.py < /dev/null
     SHOTS=/some/dir python3 test/review5601_esp32_storage.py < /dev/null     # keeps the screenshots
 
-Ports 20710-20713 (webmock in the states app, fw-pending, fw-nota, lowmem). Every name is made up.
+Ports 20710-20714 (webmock in the states app - the old 2 x 3 MB layout -, fw-pending, fw-nota, lowmem and
+(5.62) fw-6mb, the sketch's partitions.csv with 2 x 6 MB app slots). Every name is made up.
 """
 import json
 import os
@@ -31,7 +32,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 W = Path(tempfile.mkdtemp(prefix='zigmon-gwstorage-'))
-STATES = {'app': 20710, 'fw-pending': 20711, 'fw-nota': 20712, 'lowmem': 20713}
+STATES = {'app': 20710, 'fw-pending': 20711, 'fw-nota': 20712, 'lowmem': 20713, 'fw-6mb': 20714}
 bad = []
 
 
@@ -70,6 +71,15 @@ try:
     labels = [p['label'] for p in s['partitions']]
     check(labels == ['nvs', 'otadata', 'app0', 'app1', 'ffat', 'coredump'], 'the partitions: %r' % labels)
     check(sum(p['size'] for p in s['partitions']) + 0x9000 == s['flash']['size'] == 16 << 20, 'the 16 MB scheme adds up')
+    # (5.62) the 2 x 6 MB layout: exactly the sketch's partitions.csv, and /fw's max_size its slot
+    sys.path.insert(0, str(HERE / 'tools'))
+    import esp32_fw_dist as fwd
+    s6 = json.load(urllib.request.urlopen('http://127.0.0.1:%d/api/system' % STATES['fw-6mb']))['storage']
+    got6 = [(p['label'], p['offset'], p['size']) for p in s6['partitions']]
+    check(got6 == [(p[0], p[3], p[4]) for p in fwd.sketch_partitions()], 'fw-6mb: not the sketch\'s partitions.csv: %r' % got6)
+    check(sum(p['size'] for p in s6['partitions']) + 0x9000 == 16 << 20, 'fw-6mb: the 16 MB scheme adds up')
+    f6 = json.load(urllib.request.urlopen('http://127.0.0.1:%d/api/fw' % STATES['fw-6mb']))
+    check(f6.get('max_size') == 0x600000 == fwd.OTA_MAX, 'fw-6mb: /api/fw max_size %r' % f6.get('max_size'))
     node_path = subprocess.run(['npm', 'root', '-g'], capture_output=True, text=True).stdout.strip()
     if not node_path or not (Path(node_path) / 'playwright').exists():
         check(False, 'no playwright here')

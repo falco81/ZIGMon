@@ -7,7 +7,8 @@
     python3 tools/esp32_fw_dist.py manifest DIST-DIR SKETCH-DIR VERSION BUILT-WITH.json BUILD...
           (BUILD = "chip|board|file.bin|factory.bin or empty|fqbn|{Arduino IDE settings as JSON}")
     python3 tools/esp32_fw_dist.py factory MERGED.bin APP.bin OUT.bin
-    python3 tools/esp32_fw_dist.py app-size APP.bin...   (fails when an image is over OTA_MAX, 3 MB)
+    python3 tools/esp32_fw_dist.py app-size APP.bin...   (fails when an image is over OTA_MAX, 6 MB; says so,
+          without failing, when it is over OLD_SLOT, 3 MB)
     python3 tools/esp32_fw_dist.py check [DIST-DIR [SKETCH-DIR]]
     python3 tools/esp32_fw_dist.py radio-inspect FILE.gbl
           (1.3.0) manifest also takes "radio|<dist>/zigmon-radio-<ver>.gbl": the radio_builds entry
@@ -41,9 +42,11 @@ check() refuses a radio image older than efr32/ or other than efr32/dist's, and 
 fallback (esp32/ZigmonGateway/efr32_fw.h) is not that image.
 The partition table is the sketch's own partitions.csv (esp32/ZigmonGateway/partitions.csv: two 6 MB
 app slots; Arduino core 3.x takes a partitions.csv in the sketch folder over the Partition Scheme menu),
-so a factory image must carry exactly it at 0x8000. An app image may not be over OTA_MAX (3 MB, the
-app slots of the old layout "16M Flash (3MB APP/9.9MB FATFS)"): an update over the air writes only the
-app, the gateway keeps the table it has, so a gateway still on the old layout must take every release.
+so a factory image must carry exactly it at 0x8000. An app image may not be over OTA_MAX (6 MB: the
+smallest app slot of the layouts in use - the sketch's 2 x 6 MB, SMLIGHT's 6.3 MB on the SLZB-06Mg26U).
+An image over OLD_SLOT (3 MB) is allowed but warned about: an update over the air writes only the app, so a
+gateway still on the old layout "16M Flash (3MB APP/9.9MB FATFS)" keeps its 3 MB slots and refuses such an
+image by itself (core_ota.cpp, installProblem's partition check); it is moved once over USB (esp32/README.md).
 
 sources_sha256 is the SHA-256 of the lines "<sha256 of the file>  <path>\\n" of every file of
 esp32/ZigmonGateway/ (paths relative to it, sorted bytewise, '/' separated): it says which
@@ -70,7 +73,8 @@ GENERIC = 'generic'
 BOARD_RE = re.compile(r'^[a-z][a-z0-9-]{2,15}$')
 APP_AT = 0x10000                 # the app's offset in the factory image (the core's partition table)
 PT_AT = 0x8000                   # the partition table's offset
-OTA_MAX = 0x300000               # the largest app image: the 3 MB slot of the old layout (app3M_fat9M_16MB)
+OTA_MAX = 0x600000               # the largest app image: the smallest app slot in use (2 x 6 MB, partitions.csv)
+OLD_SLOT = 0x300000              # the app slot of the old layout (app3M_fat9M_16MB): over it, only a warning
 VERSION_RE = re.compile(r'^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$')
 EFR = ROOT / 'efr32'
 RADIO_TARGET = 'efr32mg26'          # the SLZB-06Mg26U's EFR32MG26
@@ -424,12 +428,22 @@ def check_factory(data, app, table=None):
 
 
 def app_size_problem(size, name='the app image'):
-    """None when an app image of size bytes still goes over the air into a gateway on the old layout, else why."""
+    """None when an app image of size bytes fits the app slots of the layouts in use (OTA_MAX), else why."""
     if size > OTA_MAX:
-        return ('%s is %d bytes, over %d (3 MB): gateways still on the old partition layout (2 x 3 MB app slots, '
-                '"16M Flash (3MB APP/9.9MB FATFS)") keep that table when they update over the air (an update writes '
-                'only the app), so they would refuse it. Make the firmware smaller; the 6 MB slots of the sketch\'s '
-                'partitions.csv are headroom, not a budget' % (name, size, OTA_MAX))
+        return ('%s is %d bytes, over %d (6 MB): it does not fit the app slots of the 2 x 6 MB partition layout '
+                '(the sketch\'s partitions.csv; SMLIGHT\'s 6.3 MB slots on the SLZB-06Mg26U). Make the firmware '
+                'smaller. (A gateway still on the old 3 MB layout refuses an image over its slot by itself - '
+                'core_ota.cpp, installProblem\'s partition check - and is moved once over USB, esp32/README.md)'
+                % (name, size, OTA_MAX))
+    return None
+
+
+def app_size_warning(size, name='the app image'):
+    """None when an app image of size bytes also fits the old 3 MB slots (OLD_SLOT), else a warning (no failure)."""
+    if OTA_MAX >= size > OLD_SLOT:
+        return ('warning: %s is %d bytes, over %d (3 MB): gateways still on the old 3 MB layout '
+                '("16M Flash (3MB APP/9.9MB FATFS)") can\'t take this over the air - move them to the 6 MB layout '
+                'first (esp32/README.md: moving a gateway to the new layout, once over USB)' % (name, size, OLD_SLOT))
     return None
 
 
@@ -672,6 +686,9 @@ def main(argv):
         bad = [w for w in (app_size_problem(Path(f).stat().st_size, f) for f in argv[1:]) if w]
         for b in bad:
             print(b)
+        for w in (app_size_warning(Path(f).stat().st_size, f) for f in argv[1:]):
+            if w:
+                print(w)
         return 1 if bad else 0
     elif argv and argv[0] == 'check':
         bad = check(*(argv[1:3]))

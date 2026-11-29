@@ -1,5 +1,5 @@
-// The page half of test/review5601_esp32_storage.py: the gateway's System page, its Storage card in four
-// webmock states, at a desktop's width and a phone's, with a screenshot of the card into cfg.shots.
+// The page half of test/review5601_esp32_storage.py: the gateway's System page, its Storage card in five
+// webmock states (fw-6mb: the 2 x 6 MB layout), at a desktop's width and a phone's, with a screenshot of the card into cfg.shots.
 // Prints one JSON line: {bad: [...], said: [...], checked: n}.
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -83,6 +83,14 @@ const read = () => {
         ok(r.apps.length === 1 && /^factory factory Running Valid/.test(r.apps[0].text) && /6 MB/.test(r.apps[0].text), W + 'one factory slot: ' + (r.apps[0] || {}).text);
         ok(/One app partition: updates over the network need two/.test(r.appsHelp), W + 'the factory help: ' + r.appsHelp);
         ok(r.others.some((o) => o === 'spiffs SPIFFS file system 9.9 MB not used'), W + 'spiffs: ' + r.others);
+      } else if (state === 'fw-6mb') {
+        ok(r.legend.join('|') === 'boot 36 KB|nvs 20 KB|otadata 8 KB|app0 6 MB|app1 6 MB|ffat 3.9 MB|coredump 64 KB', W + 'the legend: ' + r.legend);
+        ok(r.apps.length === 2 && r.apps[0].run && /^app0 ota_0 Running Valid v1\.0\.3 1\.2 MB of 6 MB \(21%\)$/.test(r.apps[0].text), W + 'app0: ' + (r.apps[0] || {}).text);
+        ok(r.apps[0].bar === '21%', W + 'app0 bar: ' + r.apps[0].bar);
+        ok(/^app1 ota_1 Next update Valid v1\.0\.2 1\.2 MB of 6 MB/.test((r.apps[1] || {}).text), W + 'app1: ' + (r.apps[1] || {}).text);
+        ok(r.others.some((o) => o === 'ffat FAT file system 3.9 MB not used'), W + 'ffat: ' + r.others);
+        if (vw[2] === 'desktop') ok(JSON.stringify(r.rows.slice(2, 5)) === JSON.stringify([['app0', 'app/ota_0', '0x10000', '0x600000 6 MB'],
+          ['app1', 'app/ota_1', '0x610000', '0x600000 6 MB'], ['ffat', 'data/fat', '0xc10000', '0x3e0000 3.9 MB']]), W + 'the table: ' + JSON.stringify(r.rows));
       } else if (state === 'lowmem') {
         ok(/Entries used 571 of 630 \(91%\)/.test(r.nvs) && r.nvsLow, W + 'NVS nearly full, warned: ' + r.nvs + ' ' + r.nvsLow);
         ok(/Free entries 59 \(0 usable\)/.test(r.nvs), W + 'NVS free: ' + r.nvs);

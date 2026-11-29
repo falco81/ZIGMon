@@ -86,7 +86,7 @@ is a BLE device and NimBLE is a BLE-only stack. The firmware uses the PSRAM for 
    `timerBegin`, `timerAlarmWrite`, `timerAttachInterrupt` - the timer API changed in core 3).
    **2.9.0** builds and is what the released firmware is built with: in the Library Manager pick
    2.9.0 (or newer) in the version list. Nothing else in the firmware depends on the version.
-   **Flash size:** IRac brings in every AC protocol (about 300-400 KB). The S3's 3 MB app slot
+   **Flash size:** IRac brings in every AC protocol (about 300-400 KB). The S3's 6 MB app slot
    has room; on a classic ESP32 or a C3 with 1.9 MB app slots it may not fit - set
    `GW_WITH_IR 0` in `gw_config.h` (the `ir` module is then listed but cannot be switched on),
    or trim the library's protocols (`_IR_ENABLE_DEFAULT_` in `IRremoteESP8266.h`).
@@ -101,7 +101,7 @@ is a BLE device and NimBLE is a BLE-only stack. The firmware uses the PSRAM for 
    | Board | **ESP32S3 Dev Module** |
    | Flash Size | **16MB (128Mb)** |
    | PSRAM | **OPI PSRAM** |
-   | Partition Scheme | not used: the sketch's partitions.csv (2 × 6 MB app slots). Leave it at **16M Flash (3MB APP/9.9MB FATFS)** all the same: the IDE takes only its size limit from the menu (3 MB; the 4 MB default's 1.2 MB says "Sketch too big") |
+   | Partition Scheme | **Custom**: it uses the sketch's partitions.csv (2 × 6 MB app slots); the IDE then allows any size up to the flash (our build keeps the images ≤ 6 MB, the slot). The 4 MB default's 1.2 MB says "Sketch too big" |
    | USB CDC On Boot | **Enabled** if you use the native USB port for the CLI, **Disabled** if you use the UART port (see below). The released build (section 14a) is **Disabled**: after an update from GitHub or ZIGMon's built-in firmware the CLI is on the UART port |
    | Upload Speed | **921600** |
    | CPU Frequency | 240 MHz |
@@ -111,8 +111,9 @@ is a BLE device and NimBLE is a BLE-only stack. The firmware uses the PSRAM for 
    the `.ino`; the source package for Arduino IDE has it too). Arduino core 3.x takes a
    `partitions.csv` in the sketch folder over the *Partition Scheme* menu, so every upload over USB
    writes this table: NVS and otadata where they always were, `app0`/`app1` 6 MB each, a FAT
-   partition (not used by the firmware) and the coredump. The release images stay under 3 MB so
-   that gateways still on the old 2 × 3 MB layout take them over the air (section 8c).
+   partition (not used by the firmware) and the coredump. The release images stay ≤ 6 MB (the
+   slot); they may be over 3 MB, so a gateway still on the old 2 × 3 MB layout must be moved to
+   this one once over USB (section 8c).
 
    Other boards: classic ESP32 = "ESP32 Dev Module", ESP32-C3 = "ESP32C3 Dev Module". **Delete
    `partitions.csv` from the sketch folder first**: it is for a 16 MB flash, and the core would
@@ -458,15 +459,17 @@ and chip before installing it; an image for another chip, or without the marker,
 **The partition table stays.** An update only replaces the app; the partition table stays as it
 was flashed over USB. It must have two app slots (OTA). On the ESP32-S3 the sketch's
 `partitions.csv` has them (`app0`/`app1`, 6 MB each); a gateway flashed before it came with the
-sketch has the old **16M Flash (3MB APP/9.9MB FATFS)** (3 MB each) and **keeps updating over the
-air** on it: every released image is under 3 MB (`tools/build-firmware.sh` refuses a bigger one),
-and the gateway refuses an image bigger than its free slot before writing anything. On the classic
+sketch has the old **16M Flash (3MB APP/9.9MB FATFS)** (3 MB each). **Images may now be over
+3 MB** (`tools/build-firmware.sh` keeps them ≤ 6 MB and warns when one is over 3 MB), and such a
+gateway refuses an image bigger than its free slot by itself, before writing anything (*Firmware*
+says the image does not fit the app partition): **move it to the 2 × 6 MB layout once over USB**
+(below) before installing a release over 3 MB. On the classic
 ESP32 and the C3 (without `partitions.csv`, section 2) choose **Minimal SPIFFS (1.9MB APP with
 OTA)**; "Huge APP (3MB No OTA)" has a single slot, so the gateway cannot update itself
 (*Firmware* says so) - flash once by cable with an OTA scheme to change that, then keep it.
 
-**Moving a gateway to the 2 × 6 MB layout** (once, over USB; optional - the old layout keeps
-working). An upload from Arduino IDE over USB writes the new table by itself (with *Erase All
+**Moving a gateway to the 2 × 6 MB layout** (once, over USB; needed for every image over 3 MB -
+the old layout keeps running what it has, but cannot take those). An upload from Arduino IDE over USB writes the new table by itself (with *Erase All
 Flash Before Sketch Upload* **Disabled**, the default: the settings stay). Without the IDE, with
 esptool (v4.8 or newer):
 
@@ -1310,7 +1313,7 @@ Everything here takes its tables from PSRAM when switched on (bigAlloc) and noth
 I2C ~3 KB, 1-Wire ~1.5 KB (internal), local rules ~8 KB, the multi-Wi-Fi state ~0.5 KB, a backup being
 uploaded up to 96 KB (64 KB on the SLZB-06Mg26U) only while a restore runs, its JSON twice that while it is
 read. The SLZB-06Mg26U's tables are scaled down (`board::scaled`). These modules and features add about 220 KB
-to the image (1.3.0 with all of it: 2.70 MB of the 3 MB app slot; the SLZB-06Mg26U 2.87 MB with the EFR32's firmware) and ~1 KB of internal RAM (the local rules'
+to the image (1.3.0 with all of it: 2.70 MB of the 6 MB app slot; the SLZB-06Mg26U 2.87 MB with the EFR32's firmware) and ~1 KB of internal RAM (the local rules'
 inbox of local events).
 
 ## 9. The serial CLI
@@ -1394,7 +1397,7 @@ and the certificate, then reboots as new. In ZIGMon, remove the gateway and pair
 | Symptom | Cause / fix |
 |---|---|
 | Serial monitor silent | Wrong USB port for the *USB CDC On Boot* setting (section 2); baud 115200. |
-| "Sketch too big" | *Partition Scheme* **16M Flash (3MB APP/9.9MB FATFS)** (section 2): the table is the sketch's partitions.csv anyway, the menu sets the size limit. Over 3 MB the firmware is too big on purpose: gateways on the old layout could not take it over the air. |
+| "Sketch too big" | *Partition Scheme* **Custom** (section 2): it uses the sketch's partitions.csv (2 × 6 MB app slots) and the IDE then allows any size. Over 6 MB the firmware does not fit the app slot; an image over 3 MB does not go over the air into a gateway still on the old 3 MB layout - move it first (section 8c). |
 | NimBLE compile errors (`getServices`, `getDevice`...) | An old firmware (1.0.0) with NimBLE-Arduino 2.x: use this firmware, which takes 1.4.x and 2.x. |
 | `httpd_req_async_handler_begin` not declared | Very old core (ESP-IDF < 5.1): add `#define GW_HTTPD_ASYNC 0` at the top of `gw_config.h`; ZIGMon then polls instead of long polling. |
 | `esp_crt_bundle.h` not found / `esp_crt_bundle_attach` undefined | The core lacks the certificate bundle: `#define GW_YEELOCK_CLOUD 0` in `yeelock_cloud.h` (the manual and yeehack ways remain). |
@@ -1557,7 +1560,7 @@ python3 test/review5601_esp32_blenames.py  # (1.1.1) Find nearby / Find sensors:
 python3 esp32/tests/webmock.py 8099 ble-known   # (11.11) the BLE lists with what ZIGMon already has
 python3 test/review563_ble_known_ui.py     # (11.11) "Already in ZIGMon as ..." on the gateway's page (Playwright, webmock)
 python3 test/review563_ble_known.py        # (11.11) ZIGMon's side: the list it sends, what a gateway heard of it
-python3 test/review562_partitions.py   # the sketch's partitions.csv, the source package, the 3 MB image limit
+python3 test/review562_partitions.py   # the sketch's partitions.csv, the source package, the 6 MB image limit (a warning over 3 MB)
 ```
 
 (1.1.0) `tests/test_ble.cpp` checks the BLE sensor formats against advertisement byte vectors
@@ -1639,12 +1642,13 @@ cache outside the repository (`$XDG_CACHE_HOME/zigmon-fw`, else `~/.cache/zigmon
 
 Pinned: **arduino-cli 1.6.0**, **esp32 core 3.3.13**, NimBLE-Arduino **2.6.0**, ArduinoJson
 **7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**, RF24 **1.4.11**.
-Board: `esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default`
-(ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *16M Flash (3MB APP/9.9MB FATFS)*, OPI PSRAM, USB CDC On
-Boot disabled, the rest default). The partition table is the sketch's `partitions.csv` (2 × 6 MB app
-slots; the build checks it took it); `PartitionScheme=app3M_fat9M_16MB` only sets the size limit,
-3 MB, and `tools/build-firmware.sh` refuses an image over 3 MB on its own as well (gateways still on
-the old 2 × 3 MB layout keep it over the air, so every release must fit it). The SLZB-06Mg26U's: the same with *DIO 80MHz*, *QSPI PSRAM*
+Board: `esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=opi,CDCOnBoot=default`
+(ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *Custom*, OPI PSRAM, USB CDC On Boot disabled, the rest
+default). The partition table is the sketch's `partitions.csv` (2 × 6 MB app slots; the build checks
+it took it); `PartitionScheme=custom` takes it and sets no size limit of its own (16 MB), so
+`tools/build-firmware.sh` refuses an image over 6 MB itself, the app slot, and warns (without failing)
+when one is over 3 MB: gateways still on the old 2 × 3 MB layout cannot take it over the air and must
+be moved first (section 8c). The SLZB-06Mg26U's: the same with *DIO 80MHz*, *QSPI PSRAM*
 (`PSRAM=enabled`), *USB CDC On Boot* enabled (`CDCOnBoot=cdc`, its only port is the USB-C) and
 `-DGW_BOARD=GW_BOARD_SLZB06MG26U`. In `firmware.json` every build names its `board` (`"generic"`, or
 the profile's id; the Arduino IDE settings are in `ide`); `builds` holds the generic builds, one
@@ -1761,8 +1765,7 @@ generic gateway never takes this one (both check the image's marker, `...|slzb-0
 
 **With the Arduino IDE:** in `gw_config.h` uncomment `#define GW_BOARD GW_BOARD_SLZB06MG26U`, then
 *Tools*: **ESP32S3 Dev Module**, *Flash Mode* **DIO 80MHz**, *Flash Size* **16MB (128Mb)**,
-*Partition Scheme* **16M Flash (3MB APP/9.9MB FATFS)** (only the size limit: the table is the
-sketch's partitions.csv, 2 × 6 MB app slots), *PSRAM* **QSPI PSRAM**, *USB Mode*
+*Partition Scheme* **Custom** (it uses the sketch's partitions.csv, 2 × 6 MB app slots), *PSRAM* **QSPI PSRAM**, *USB Mode*
 **Hardware CDC and JTAG**, *USB CDC On Boot* **Enabled** (its only serial port is the USB-C), *Erase
 All Flash Before Sketch Upload* **Enabled** the first time, the rest default. Upload.
 
@@ -1820,7 +1823,7 @@ The **EFR32MG26** stays in reset here; using it as a second radio is separate wo
 ### Memory (2 MB PSRAM)
 
 The build (1.3.0): **about 92 KB of static internal RAM** (94 116 bytes of 320 KB), the image 2.39 MB (of the
-3 MB app partition of our scheme; SMLIGHT's slots are 6.3 MB). Measured on the board with 1.2.0: 154 KB of internal
+6 MB app partition of our scheme; SMLIGHT's slots are 6.3 MB). Measured on the board with 1.2.0: 154 KB of internal
 RAM and 1.95 MB of PSRAM free after the start. PSRAM holds what is big and rarely touched; on this board it is planned like this
 (the worst case, everything on at once):
 
@@ -2152,8 +2155,8 @@ asks the host for - the host decides.
 in standby); Power / Sleep only where the host maps them; text only as a US keyboard types it; switching the module
 off needs no restart (the services stay registered until one, unreachable). **Memory**: the GATT server and the HID
 services (a few KB of internal RAM), a 3 KB send task, the queues (~2 KB) - only while it is on. **Flash**: NimBLE's
-GATT server and the module add about 140 KB to the image (the generic one 2.84 MB, the SLZB-06Mg26U's 3.03 MB of its
-3 MB app slot - close to full); `GW_WITH_BLEHID 0` in `gw_config.h` (or `-DGW_WITH_BLEHID=0`) leaves it out.
+GATT server and the module add about 140 KB to the image (the generic one 2.84 MB, the SLZB-06Mg26U's 3.03 MB, over the
+old 3 MB slot: a gateway still on that layout must be moved first, section 8c); `GW_WITH_BLEHID 0` in `gw_config.h` (or `-DGW_WITH_BLEHID=0`) leaves it out.
 
 **What needs real hardware**: pairing and reconnecting with each host - **a Samsung TV especially** (which of Back /
 Escape, Home and Menu it takes, whether the power key or Sleep does anything, whether it reconnects after standby),

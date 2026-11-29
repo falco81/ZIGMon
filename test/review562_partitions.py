@@ -8,12 +8,13 @@ uploads with it as it is.
     app0/app1 6 MB each at 64 KB boundaries, nothing overlapping, all of it inside 16 MB;
   * the source package ("Download source for Arduino IDE": tools/esp32_fw_dist.py src-zip, served as it
     is by ZIGMon and linked from the gateway's page) holds ZigmonGateway/partitions.csv, byte for byte;
-  * an app image over 3 MB is refused - by the manifest, by `check` and by `app-size` (which
-    tools/build-firmware.sh runs after each compile) - because a gateway still on the old layout keeps
-    its table when it updates over the air and could not take it;
+  * an app image over 6 MB (OTA_MAX, the smallest app slot of the layouts in use: the sketch's 2 x 6 MB,
+    SMLIGHT's 6.3 MB) is refused - by the manifest, by `check` and by `app-size` (which
+    tools/build-firmware.sh runs after each compile); one over 3 MB only gets a warning from `app-size`
+    (exit 0): a gateway still on the old 3 MB layout refuses it by itself and is moved once over USB;
   * a factory image must carry exactly the sketch's table at 0x8000;
   * tools/build-firmware.sh checks the build took partitions.csv, says so in the Arduino IDE words, and
-    keeps PartitionScheme=app3M_fat9M_16MB, whose upload.maximum_size (3 MB) is the same limit;
+    builds with PartitionScheme=custom (no size limit of its own: app-size is the limit);
   * README.md and NAVOD.md tell how to move a gateway to the new layout once over USB, NVS kept."""
 import hashlib
 import json
@@ -55,7 +56,7 @@ for (a0, a1, an), (b0, b1, bn) in zip(spans, spans[1:]):
 check(bool(spans) and spans[0][0] >= 0x9000 and spans[-1][1] <= 16 * MB, 'the table does not fit 16 MB after 0x9000: %r' % spans)
 for p in table:
     if p[1] == 0x00:
-        check(p[3] % 0x10000 == 0 and p[4] >= d.OTA_MAX, '%s: an app slot at a 64 KB boundary, at least 3 MB' % p[0])
+        check(p[3] % 0x10000 == 0 and p[4] >= d.OTA_MAX, '%s: an app slot at a 64 KB boundary, at least OTA_MAX' % p[0])
 check(byname.get('app0', (0, 0, 0, 0))[3] == d.APP_AT, 'app0 is not at 0x10000, where the factory image puts the app')
 head = csv.read_text().splitlines()[0] if csv.is_file() else ''
 check(head.startswith('# Name') and 'Offset' in head and 'Flags' in head, 'partitions.csv: the header line: %r' % head)
@@ -73,11 +74,21 @@ with zipfile.ZipFile(work / 'src.zip') as z:
     # next to the .ino, where Arduino IDE (core 3.x, {build.source.path}) looks for it
     check('ZigmonGateway/ZigmonGateway.ino' in names, 'the source zip has no ZigmonGateway.ino')
 
-# ---- the 3 MB limit --------------------------------------------------------------------------------
-check(d.OTA_MAX == 3 * MB, 'OTA_MAX is not 3 MB: %r' % d.OTA_MAX)
-check(d.app_size_problem(d.OTA_MAX) is None, 'an image of exactly 3 MB is refused')
+# ---- the 6 MB limit, the 3 MB warning ---------------------------------------------------------------
+check(d.OTA_MAX == 6 * MB, 'OTA_MAX is not 6 MB: %r' % d.OTA_MAX)
+check(d.OLD_SLOT == 3 * MB, 'OLD_SLOT is not 3 MB: %r' % d.OLD_SLOT)
+# the smallest app slot of the layouts in use: the sketch's, and SMLIGHT's 6.3 MB on the SLZB-06Mg26U
+check(d.OTA_MAX == min(p[4] for p in table if p[1] == 0x00) if table else False, 'OTA_MAX is not the sketch\'s app slot')
+check(d.app_size_problem(d.OTA_MAX) is None, 'an image of exactly 6 MB is refused')
+check(d.app_size_problem(3 * MB + 1) is None, 'an image just over 3 MB is refused')
 why = d.app_size_problem(d.OTA_MAX + 1) or ''
-check('3 MB' in why and 'old partition layout' in why and 'over the air' in why, 'over 3 MB: %r' % why)
+check('6 MB' in why and '2 x 6 MB' in why and 'old 3 MB layout' in why and 'by itself' in why and 'USB' in why,
+      'over 6 MB: %r' % why)
+check(d.app_size_warning(3 * MB) is None and d.app_size_warning(2 * MB) is None, 'a warning for an image <= 3 MB')
+check(d.app_size_warning(d.OTA_MAX + 1) is None, 'a warning (beside the failure) for an image over 6 MB')
+w = d.app_size_warning(3 * MB + 1) or ''
+check(w.startswith('warning') and 'old 3 MB layout' in w and "can't take this over the air" in w
+      and 'move them to the 6 MB layout first' in w, 'the warning over 3 MB: %r' % w)
 
 
 def image(size, version='1.2.0', chip='esp32s3', board=None):
@@ -96,30 +107,37 @@ big = dist / ('ZigmonGateway-%s-esp32s3.bin' % ver)
 big.write_bytes(image(d.OTA_MAX + 4096, ver))
 try:
     d.write_manifest(dist, d.SKETCH, ver, {}, [('esp32s3', 'generic', str(big), '', 'fqbn', {})])
-    check(False, 'write_manifest took an image over 3 MB')
+    check(False, 'write_manifest took an image over 6 MB')
 except ValueError as e:
-    check('3 MB' in str(e), 'write_manifest: %s' % e)
-r = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'esp32_fw_dist.py'), 'app-size', str(big)],
-                   capture_output=True, text=True)
-check(r.returncode == 1 and 'old partition layout' in r.stdout, 'app-size of a 3 MB + 4 KB image: %s %s' % (r.returncode, r.stdout))
+    check('6 MB' in str(e), 'write_manifest: %s' % e)
+app_size = lambda f: subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'esp32_fw_dist.py'), 'app-size', str(f)],
+                                    capture_output=True, text=True)
+r = app_size(big)
+check(r.returncode == 1 and '2 x 6 MB' in r.stdout, 'app-size of a 6 MB + 4 KB image: %s %s' % (r.returncode, r.stdout))
 ok = dist / 'ok.bin'
 ok.write_bytes(image(d.OTA_MAX, ver))
-r = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'esp32_fw_dist.py'), 'app-size', str(ok)],
-                   capture_output=True, text=True)
-check(r.returncode == 0, 'app-size of a 3 MB image: %s %s' % (r.returncode, r.stdout))
+r = app_size(ok)
+check(r.returncode == 0 and 'move them to the 6 MB layout first' in r.stdout, 'app-size of a 6 MB image: %s %s' % (r.returncode, r.stdout))
+ok.write_bytes(image(3 * MB, ver))
+r = app_size(ok)
+check(r.returncode == 0 and r.stdout == '', 'app-size of a 3 MB image: %s %r' % (r.returncode, r.stdout))
 ok.unlink()
-# a manifest that was right, and then an image over 3 MB in its place (size and SHA-256 updated): check says why
+# an image over 3 MB (the SLZB-06Mg26U's is about that) goes into the manifest and passes check
+big.write_bytes(image(4 * MB, ver))
+d.write_manifest(dist, d.SKETCH, ver, {}, [('esp32s3', 'generic', str(big), '', 'fqbn', {})])
+noradio = lambda probs: [x for x in probs if 'radio' not in x and 'pinned' not in x]
+check(noradio(d.check(dist)) == [], 'a dist with a 4 MB image: %r' % d.check(dist))
+# a manifest that was right, and then an image over 6 MB in its place (size and SHA-256 updated): check says why
 big.write_bytes(image(2 * MB, ver))
 d.write_manifest(dist, d.SKETCH, ver, {}, [('esp32s3', 'generic', str(big), '', 'fqbn', {})])
 # (this fake dist carries no radio images: what check says of those is another test's, review563_efr32_modes)
-noradio = lambda probs: [x for x in probs if 'radio' not in x and 'pinned' not in x]
 check(noradio(d.check(dist)) == [], 'a good dist: %r' % d.check(dist))
 big.write_bytes(image(d.OTA_MAX + 1, ver))
 m = json.loads((dist / 'firmware.json').read_text())
 m['builds'][0].update(size=big.stat().st_size, sha256=hashlib.sha256(big.read_bytes()).hexdigest())
 (dist / 'firmware.json').write_text(json.dumps(m))
 got = d.check(dist)
-check(any('3 MB' in x and big.name in x for x in got), 'check of an image over 3 MB: %r' % got)
+check(any('6 MB' in x and big.name in x for x in got), 'check of an image over 6 MB: %r' % got)
 
 
 # ---- the factory image carries the sketch's table ---------------------------------------------------
@@ -150,15 +168,20 @@ check(d.check_factory(factory(old_rows, app), app) is None, 'check_factory witho
 
 # ---- tools/build-firmware.sh ------------------------------------------------------------------------
 sh = (ROOT / 'tools' / 'build-firmware.sh').read_text()
-rows = re.findall(r"^\s+'([a-z0-9]+)\|([a-z0-9-]+)\|([^|']+)\|(\{.*\})'$", sh, re.M)
-check(len(rows) == 2, 'build-firmware.sh: the two builds: %r' % [r_[:2] for r_ in rows])
-for chip, prof, fqbn, ide in rows:
+# BUILDS as bash reads it (a ' in the IDE words is written '\'' in the single-quoted string)
+r = subprocess.run(['bash', '-c', 'eval "$(sed -n "/^BUILDS=(/,/^)/p" "$1")"; printf "%s\\n" "${BUILDS[@]}"', '-',
+                    str(ROOT / 'tools' / 'build-firmware.sh')], capture_output=True, text=True)
+rows = [x.split('|', 3) for x in r.stdout.splitlines() if x]
+check(r.returncode == 0 and len(rows) == 2 and all(len(x) == 4 for x in rows),
+      'build-firmware.sh: the two builds: %s %r' % (r.returncode, [x[:2] for x in rows]))
+for chip, prof, fqbn, ide in (x for x in rows if len(x) == 4):
     words = json.loads(ide)
-    check('partitions.csv' in words.get('partition_scheme', '') and '6 MB' in words['partition_scheme'],
-          '%s: the Arduino IDE words do not say the sketch\'s partitions.csv is used: %r' % (prof, words.get('partition_scheme')))
-    # the menu's upload.maximum_size (3145728 for app3M_fat9M_16MB) is the same 3 MB limit
-    check('PartitionScheme=app3M_fat9M_16MB' in fqbn and 'FlashSize=16M' in fqbn, '%s: %s' % (prof, fqbn))
-check('esp32_fw_dist.py" app-size' in sh, 'build-firmware.sh does not check the app image against 3 MB')
+    check(words.get('partition_scheme') == "Custom (the sketch's partitions.csv: 2 x 6 MB app slots)",
+          '%s: the Arduino IDE words do not say Custom, the sketch\'s partitions.csv: %r' % (prof, words.get('partition_scheme')))
+    # boards.txt (core 3.3.13): PartitionScheme.custom has build.partitions empty, upload.maximum_size 16 MB
+    check('PartitionScheme=custom' in fqbn and 'app3M' not in fqbn and 'FlashSize=16M' in fqbn, '%s: %s' % (prof, fqbn))
+check('app3M_fat9M_16MB' not in sh.split('BUILDS=(')[1].split('\n)')[0], 'build-firmware.sh: a build keeps app3M_fat9M_16MB')
+check('esp32_fw_dist.py" app-size' in sh, 'build-firmware.sh does not check the app image against 6 MB')
 check('cmp -s "$SKETCH/partitions.csv" "$WORK/build-$tag/partitions.csv"' in sh,
       'build-firmware.sh does not check the build took the sketch\'s partitions.csv')
 
@@ -173,8 +196,16 @@ for doc in ('README.md', 'NAVOD.md'):
     check(len(blocks) == 1 and 'erase' not in blocks[0], '%s: the move\'s esptool lines: %r' % (doc, blocks))
     check(re.search(r'(Never|Nikdy)[^.]{0,40}`erase_flash`', t) is not None, '%s: does not say never to erase_flash' % doc)
     check('read_flash 0 0x1000000' in t and 'NVS' in t, '%s: no backup first / NVS kept' % doc)
+    # the Partition Scheme is Custom now, not the old 3 MB scheme for its size limit
+    check('**Custom**' in t, '%s: does not say to choose Partition Scheme **Custom**' % doc)
+    check(re.search(r'Partition Scheme\*? \*\*16M Flash \(3MB APP', t) is None and 'app3M_fat9M_16MB' not in t
+          and '| Partition Scheme | not used' not in t and '| Partition Scheme | nepoužívá se' not in t,
+          '%s: still tells to keep 16M Flash (3MB APP/9.9MB FATFS) for its size limit' % doc)
+    check(re.search(r'(keeps updating over the\s+air|po síti se na něm dál aktualizuje)', t) is None,
+          '%s: still says a gateway on the old layout keeps updating over the air' % doc)
+    check(re.search(r'(over|nad)\s+3\s+MB', t) is not None, '%s: does not say images may be over 3 MB' % doc)
 
-print('the sketch carries partitions.csv (2 x 6 MB app slots), the source package has it, images stay <= 3 MB')
+print('the sketch carries partitions.csv (2 x 6 MB app slots), the source package has it, images stay <= 6 MB (warned over 3 MB)')
 if bad:
     for b_ in bad:
         print('  FAILED: ' + b_)
