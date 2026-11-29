@@ -77,5 +77,34 @@ const char* installProblem(const Manifest& m, const char* chip, const char* runn
 const char* installProblem(const Manifest& m, const char* chip, const char* board, const char* running,
                            bool downgradeOk, uint32_t maxSize, bool* downgradeRequired);
 
+// ---- (1.3.0) the second radio's firmware (PROTOCOL.md 12.3) -------------------------------------------
+// firmware.json lists the EFR32's ZIGMon radio images in "radio_builds" (every reader before 1.3.0 skips it):
+//   {"target":"efr32mg26","board":"slzb-06mg26u","product":"ZIGMon radio","file":"zigmon-radio-1.0.0.gbl",
+//    "version":"1.0.0","size":N,"sha256":"<hex>","sources_sha256":"<hex>"}
+// A gateway picks the one of its radio's target AND its board; two for one target and board are refused.
+struct RadioBuild {
+  char target[17];
+  char board[17];
+  char file[81];
+  char version[18];
+  uint32_t size;
+  char sha256[65];
+};
+struct RadioManifest {
+  char version[18];     // the gateway firmware's version of the manifest (not the radio's)
+  RadioBuild build;     // the one for the target and board asked for
+  bool hasBuild;
+  uint8_t builds;       // how many radio builds it lists
+};
+static const uint32_t RADIO_MAX = 1024 * 1024;   // a radio image, bytes (a ZIGMon radio .gbl is about 82 KB)
+// Parses a (signed) firmware.json for its radio build of target and board. False with why when it is not a
+// ZIGMon Gateway manifest or a radio build is malformed or listed twice; none for them parses (hasBuild false).
+bool parseRadioManifest(const char* json, size_t n, const char* target, const char* board, RadioManifest* out,
+                        char* why, size_t cap);
+// Whether a radio install may go on: nullptr, or why not. running: the radio's ZIGMon radio version ("" when it runs
+// another firmware: anything is an upgrade then). downgradeRequired as for the gateway's own.
+const char* radioInstallProblem(const RadioManifest& m, const char* target, const char* board, const char* running,
+                                bool downgradeOk, bool* downgradeRequired);
+
 }  // namespace gh
 }  // namespace gw

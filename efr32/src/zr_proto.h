@@ -45,6 +45,9 @@
 #define ZR_GFSK_TX 0x22     /* u16 repeats, u16 gap_us, u8 nch, nch channels, u8 n, n bytes          */
 #define ZR_ENERGY 0x30      /* u8 on, u8 start, u8 stop, u8 step (channels as above), u16 dwell_us,
                                u16 period_ms (0 = one sweep)                                          */
+#define ZR_SELFTEST 0x31    /* (1.0.1) u8 ch (0..83), u16 rx_ms (<= 1500) -> status, zr_selftest (see
+                               ZR_SELFTEST_LEN): RX on ch for rx_ms, RSSI min/max/valid samples, then
+                               one BLE advertisement on 37 and its TX done. It blocks for rx_ms + ~20 ms. */
 
 /* ---- events (EFR32 -> ESP32) -------------------------------------------------------------------- */
 #define ZR_EV_BOOT 0xC0     /* u8 proto, u8 ver[3], u8 reset_cause, u8 pins[4]                      */
@@ -103,7 +106,23 @@
  *   u8 proto, u8 ver[3], u16 caps, u32 uptime_s, i16 temp_c10 (0x7FFF unknown), i16 tx_ddbm,
  *   u8 antenna, u8 active, u32 rx_adv, u32 rx_gfsk, u32 tx, u32 dropped, u32 bad_frames,
  *   u8 radio_err, u8 pins[4] (rx, tx, rts, cts), u8 flow, u8 reset_cause, u32 part (DEVINFO), u16 flash_kb */
-#define ZR_INFO_LEN (1 + 3 + 2 + 4 + 2 + 2 + 1 + 1 + 4 * 5 + 1 + 4 + 1 + 1 + 4 + 2)
+#define ZR_INFO_BASE_LEN (1 + 3 + 2 + 4 + 2 + 2 + 1 + 1 + 4 * 5 + 1 + 4 + 1 + 1 + 4 + 2)
+/* (1.0.1) then, additive (an older reader stops at the base):
+ *   u8 ext (1), u8 rail_init (0: RAIL up, else the step that failed), u8 cal_status, u8 pa_status
+ *   (RAIL_ConfigTxPower), u8 power_status (RAIL_SetTxPowerDbm), u8 ant_status (RAIL_ConfigAntenna),
+ *   u8 rf_path, u8 rx_status (the last RAIL_StartRx), u8 radio_state (RAIL_GetRadioState), u8 hfxo (bit 0
+ *   ready, bit 1 the system clock), u8 cpu_mhz, u8 boot_basepri, u8 boot_primask (as the bootloader left
+ *   them), u32 rx_starts, u32 rx_packets (good CRC), u32 rx_crc (CRC failed), u32 rx_lost (queue full),
+ *   u32 rssi_valid (energy samples), u32 rail_events, u32 filtered, u32 dupes, u32 not_adv, u32 last_error
+ *   (step << 24 | the RAIL status), i16 tx_ddbm_actual (0x7FFF: not set)
+ * tx_ddbm of the base is 0x7FFF until a power was set that the radio took. */
+#define ZR_INFO_EXT_LEN (13 + 4 * 10 + 2)
+#define ZR_INFO_LEN (ZR_INFO_BASE_LEN + ZR_INFO_EXT_LEN)
+#define ZR_TX_UNSET 0x7FFF
+/* SELFTEST answer after the status byte: u8 rx_status, u8 radio_state, u16 rssi_valid, u16 rssi_invalid,
+ * i8 rssi_min, i8 rssi_max, i8 rssi_avg (dBm; -128 none), u8 tx_status, u8 tx_done (0 no event, 1 sent,
+ * 2 failed), u16 tx_ms, u32 rail_events (during the test), u32 rx_packets (during the test), u8 rf_path */
+#define ZR_SELFTEST_LEN (1 + 1 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 2 + 4 + 4 + 1)
 
 /* ---- pin discovery (before the UART starts; esp32/PROTOCOL.md 14.2) ------------------------------
  * The ESP32 drives square waves on the lines it may drive; the EFR32 (all its free pins inputs)

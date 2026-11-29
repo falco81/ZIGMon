@@ -860,6 +860,13 @@ button.round { border-radius: 50%; width: 46px; min-height: 46px; flex: none; }
 .efr-warn b { display: block; margin-bottom: 2px; }
 .efr-warn div div { color: #c3cad6; font-size: 13.5px; }
 .efr-fw-row { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; margin-bottom: 12px; }
+.efr-top-w { display: flex; flex-direction: column; gap: 16px; }
+.efr-fw .sub-h, .efr-diag .sub-h { margin: 16px 0 8px; }
+.efr-fw-run { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+.efr-fw .fw-sending { margin: 6px 0 12px; }
+.efr-fw .banner, .efr-diag .banner { margin: 8px 0; }
+.efr-fw-run .efr-fw-other { font-size: 19px; line-height: 1.3; }
+.efr-diag-line { font-size: 13.5px; color: var(--dim); overflow-wrap: anywhere; }
 .efr-actions { gap: 10px; flex-wrap: wrap; margin-top: 4px; }
 .efr-spec { padding-bottom: 16px; }
 .efr-head { display: flex; flex-wrap: wrap; gap: 8px 28px; align-items: baseline; margin-bottom: 10px; }
@@ -906,3 +913,22 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
   .hint-card .row { flex-wrap: wrap; }
 }
 .reading .num.word { font-size: 30px; letter-spacing: -.3px; text-transform: capitalize; }
+/* (1.3.0) SN-RF002 remotes: receive only */
+.lr-ro { margin: 10px 0 4px; font-size: 13px; }
+.lr-rf-last { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.lr-ro-vals { display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 0 0 44px; color: var(--dim); font-size: 13px; }
+.lr-ro-v { display: inline-flex; align-items: center; gap: 4px; }
+.lr-ro-v svg { width: 14px; height: 14px; }
+.lr-finding { margin: 8px 0; }
+.lr-rf-heard { margin-top: 8px; }
+.lr-ask { text-align: center; padding: 14px 8px; border: 1px solid var(--line); border-radius: 12px; margin-bottom: 10px; }
+.lr-ask.done { color: var(--ok); font-weight: 600; }
+.lr-ask-key { font-size: 28px; font-weight: 700; margin: 4px 0; }
+.lr-learn-msg { margin-bottom: 8px; }
+.lr-learn-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 4px 10px; max-height: 40vh; overflow: auto; }
+.lr-learn-row { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--dim); min-width: 0; }
+.lr-learn-row svg { width: 14px; height: 14px; flex: none; }
+.lr-learn-row.named { color: var(--text); }
+.lr-learn-row.named svg { color: var(--ok); }
+.lr-learn-row.asking { color: var(--text); font-weight: 600; }
+.lr-rf-heard .s.mono { overflow-wrap: anywhere; }

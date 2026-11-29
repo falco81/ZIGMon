@@ -127,7 +127,7 @@ Feat featOf(int proto) {
 }
 
 // ---- raw keys ------------------------------------------------------------------------------------------
-const char* backendName(int b) { return b == B_BLE ? "ble" : "nrf24"; }
+const char* backendName(int b) { return b == B_BLE ? "ble" : b == B_RF002 ? "rf002" : "nrf24"; }
 const char* rateName(int r) { return r == RATE_2M ? "2M" : r == RATE_250K ? "250k" : "1M"; }
 int parseRate(const char* s) {
   if (!s) return -1;
@@ -149,6 +149,10 @@ bool funcOk(int op) {
 }
 
 void keyCode(const RawKey& k, char* out, size_t cap) {
+  if (k.backend == B_RF002) {
+    snprintf(out, cap, "rf002 key %02x%02x", k.data[0], k.data[1]);
+    return;
+  }
   if (k.backend == B_BLE) {
     snprintf(out, cap, "ble %u bytes%s", (unsigned)k.len, k.ctr >= 0 ? " +counter" : "");
     return;
@@ -203,9 +207,10 @@ bool decodeKey(const uint8_t* in, size_t n, RawKey* k) {
     if (!k->ck || k->ck >= dg::CK_COUNT || k->ckFrom >= k->ckAt || k->ckAt + dg::checkBytes(k->ck) > k->len) return false;
   }
   if (!r.ok || r.i != n || !idChars(k->id) || !idChars(k->remote) || !k->len) return false;
-  if (k->backend > B_BLE || k->zone > MAX_ZONES || !funcOk(k->func)) return false;
+  if (k->backend > B_RF002 || k->zone > MAX_ZONES || !funcOk(k->func)) return false;
   if (k->backend == B_NRF24 && (k->nch < 1 || k->nch > 3 || k->aw < 2 || k->aw > 5 || k->rate > RATE_250K)) return false;
   if (k->backend == B_BLE && k->len > 31) return false;
+  if (k->backend == B_RF002 && k->len != 2) return false;
   if (k->ctr >= (int8_t)k->len) return false;
   return true;
 }
@@ -241,6 +246,10 @@ size_t encodeRemote(const Remote& r, uint8_t* out, size_t cap) {
   w.b(r.repeats); w.b(r.seq); w.b(r.tlen);
   for (uint8_t i = 0; i < r.tlen && i < 9; i++) w.b(r.tmpl[i]);
   for (uint8_t z = 0; z < r.zones && z < MAX_ZONES; z++) w.s(r.zname[z], ZNAME_LEN - 1);
+  if (r.proto == P_RF002) {   // (1.3.0) the SN-RF002's ID
+    w.b(0xA2);
+    for (int i = 0; i < 10; i++) w.b(r.xid[i]);
+  }
   return w.ok ? w.n : 0;
 }
 
@@ -260,6 +269,10 @@ bool decodeRemote(const uint8_t* in, size_t n, Remote* r) {
   if (r->tlen > 9 || r->zones > MAX_ZONES) return false;
   for (uint8_t i = 0; i < r->tlen; i++) r->tmpl[i] = d.b();
   for (uint8_t z = 0; z < r->zones; z++) d.s(r->zname[z], ZNAME_LEN);
+  if (r->proto == P_RF002) {
+    if (d.b() != 0xA2) return false;
+    for (int i = 0; i < 10; i++) r->xid[i] = d.b();
+  }
   return d.ok && d.i == n && !checkRemote(*r);
 }
 

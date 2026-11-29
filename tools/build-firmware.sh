@@ -18,6 +18,8 @@
 #                                                              bootloader, partitions and app, at 0x0
 #   esp32/dist/ZigmonGateway-<ver>.zip          the source package for Arduino IDE (the folder
 #                                               ZigmonGateway/ with exactly the sketch's files)
+#   esp32/dist/zigmon-radio-<rver>.gbl          (1.3.0) the EFR32's ZIGMon radio (tools/build-efr32.sh, efr32/dist):
+#                                               radio_builds of firmware.json, also embedded into the SLZB image
 #   esp32/dist/firmware.json                    versions, sizes, SHA-256s, what it was built with
 # tools/make-release.sh signs firmware.json into firmware.json.sig with the release key and
 # refuses a build that is older than the sources (tools/esp32_fw_dist.py check).
@@ -117,6 +119,12 @@ for r in rows or []:
 ' "${LIBS[@]%@*}")"
 [[ -z "$extra" ]] || { echo "the cache holds libraries that are not pinned: $extra (remove them from $CACHE/user/libraries)"; exit 1; }
 
+# (1.3.0) the EFR32's radio firmware first: it is embedded into the sketch (efr32_fw.h), so it must be current before
+# the sketch is compiled. --check builds it afresh and compares; only when that differs is it built and written.
+if [[ -f "$HERE/efr32/src/zr_app.h" ]]; then
+    echo "== the EFR32 radio firmware (tools/build-efr32.sh)"
+    bash "$HERE/tools/build-efr32.sh" --check || bash "$HERE/tools/build-efr32.sh"
+fi
 V="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import esp32_fw_dist as d; print(d.gw_version())' "$HERE/tools")"
 [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "no GW_FW_VERSION in gw_config.h"; exit 1; }
 
@@ -157,6 +165,12 @@ for b in "${BUILDS[@]}"; do
     specs+=("$chip|$prof|$NEW/ZigmonGateway-$V-$tag.bin|$factory|$fqbn|$ide")
 done
 python3 -I "$HERE/tools/esp32_fw_dist.py" src-zip "$SKETCH" "$NEW/ZigmonGateway-$V.zip"
+# (1.3.0) the radio image beside them (radio_builds)
+for g in "$HERE"/efr32/dist/zigmon-radio-*.gbl; do
+    [[ -f "$g" ]] || continue
+    cp "$g" "$NEW/"
+    specs+=("radio|$NEW/$(basename "$g")")
+done
 libs_json="$(ac lib list --format json | python3 -I -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -173,7 +187,7 @@ print(json.dumps({"core": sys.argv[1], "arduino_cli": sys.argv[2], "libs": json.
 python3 -I "$HERE/tools/esp32_fw_dist.py" manifest "$NEW" "$SKETCH" "$V" "$WORK/built_with.json" "${specs[@]}"
 # esp32/dist/: only the latest - the old build and its signature go
 mkdir -p "$DIST"
-find "$DIST" -maxdepth 1 -type f \( -name 'ZigmonGateway-*' -o -name 'firmware.json' -o -name 'firmware.json.sig' \) -delete
+find "$DIST" -maxdepth 1 -type f \( -name 'ZigmonGateway-*' -o -name 'zigmon-radio-*.gbl' -o -name 'firmware.json' -o -name 'firmware.json.sig' \) -delete
 cp "$NEW"/* "$DIST/"
 python3 -I "$HERE/tools/esp32_fw_dist.py" check "$DIST" "$SKETCH"
 echo "== esp32/dist/"

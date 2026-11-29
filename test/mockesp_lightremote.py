@@ -11,6 +11,12 @@ Off by default, switched at once ("added"/"removed"). Its remotes:
     bedroom   a BLE lamp paired with an id of our own (no nRF24 needed)
 What the tests turn: lr_on, lr (the settings: nrf24, ble, remotes), lr_cmds (every command a light or key
 was sent), lr_hear(remote_id, zone, key, value=None) - the original remote pressed.
+
+(1.3.0, PROTOCOL.md 11.9.6) rf002=True adds an IKK / EYLM SN-RF002 remote, RECEIVE ONLY (a rolling code with
+anti-replay): "lightremote.desk_rc" a button pressed elsewhere ("input": true, no actions) whose presses are its keys'
+names, and its lamp "lightremote.desk_rc_1" a light with no actions ("receive_only") whose state is assumed from the
+presses. lr_rf002_press(word) - a key of it pressed (one press event, the light's state event when its function
+moves it). Its ID is made up.
 """
 import json
 import secrets
@@ -28,8 +34,13 @@ FEAT = {
 
 
 class LightGateway(mockesp_modules.ModuleGateway):
-    def __init__(self, port, **kw):
+    RF002_KEYS = ['on', 'off', 'up', 'down', 'night', 'full', 'a_on', 'a_off']
+    RF002_FUNC = {'on': 'on', 'off': 'off', 'up': 'bright_up', 'down': 'bright_down', 'night': 'night', 'full': 'full',
+                  'a_on': 'on', 'a_off': 'off'}
+
+    def __init__(self, port, rf002=False, **kw):
         kw.setdefault('fw', '1.2.0')
+        self.rf002 = rf002
         self.lr_on = False
         self.lr = {'nrf24': True, 'ble': True, 'repeats': 20, 'report': True, 'remotes': [
             {'id': 'living', 'name': 'Living room', 'protocol': 'milight_rgb_cct', 'remote_id': '0x1a2b', 'zones': 2,
@@ -69,9 +80,25 @@ class LightGateway(mockesp_modules.ModuleGateway):
                 out.append({'id': '%s.%s_%d' % (MID, r['id'], z), 'module': MID, 'type': 'light', 'name': name,
                             'actions': acts, 'attrs': attrs, 'features': f, 'protocol': r['protocol'],
                             'remote': r['remote_id'], 'zone': z, 'assumed': True, 'confirm': []})
+        if self.rf002 and self.lr['nrf24']:
+            out.append({'id': MID + '.desk_rc', 'module': MID, 'type': 'button', 'name': 'Desk remote', 'actions': [],
+                        'input': True, 'receive_only': True, 'protocol': 'rf002', 'presses': list(self.RF002_KEYS),
+                        'attrs': [{'key': 'press', 'label': 'Last press', 'type': 'string'},
+                                  {'key': 'presses', 'label': 'Presses', 'type': 'number'}], 'confirm': []})
+            out.append({'id': MID + '.desk_rc_1', 'module': MID, 'type': 'light', 'name': 'Desk lamp', 'actions': [],
+                        'receive_only': True,
+                        'attrs': [{'key': 'brightness', 'label': 'Brightness', 'type': 'number', 'unit': '%', 'min': 0, 'max': 100,
+                                   'step': 1},
+                                  {'key': 'mode', 'label': 'Mode', 'type': 'select', 'options': ['white', 'night']},
+                                  {'key': 'assumed', 'label': 'Assumed', 'type': 'bool'}],
+                        'features': ['onoff', 'brightness_step', 'night', 'full'], 'protocol': 'rf002', 'remote': 'desk_rc',
+                        'zone': 1, 'assumed': True, 'confirm': []})
         return out
 
     def lr_state(self, eid):
+        if eid == MID + '.desk_rc' and eid not in self.lr_lights:
+            self.lr_lights[eid] = {'available': True, 'value': None, 'busy': False, 'last': None,
+                                   'attrs': {'press': None, 'presses': 0}}
         if eid not in self.lr_lights:
             self.lr_lights[eid] = {'available': True, 'value': 'off', 'busy': False, 'last': None,
                                    'attrs': {'brightness': 100, 'color_temp': 250, 'kelvin': 4000, 'hue': 0, 'saturation': 100,
@@ -115,6 +142,25 @@ class LightGateway(mockesp_modules.ModuleGateway):
                              {'key': 'cloned', 'label': 'Cloned', 'type': 'bool', 'readonly': True}],
              'value': [{k: r.get(k) for k in ('id', 'name', 'protocol', 'remote_id', 'zones', 'zone_names', 'cloned')}
                        for r in self.lr['remotes']]}]}]
+
+    # -- (1.3.0) the SN-RF002 remote pressed: one press event (its repeats are one press on the gateway already) --
+    def lr_rf002_press(self, word):
+        eid, light = MID + '.desk_rc', MID + '.desk_rc_1'
+        with self.cond:
+            st = self.lr_state(eid)
+            st['value'] = word
+            st['attrs']['press'] = word
+            st['attrs']['presses'] = (st['attrs'].get('presses') or 0) + 1
+            st['attrs']['at'] = int(time.time())
+            self.states[eid] = st
+            self.seq += 1
+            self.events.append({'seq': self.seq, 'entity': eid, 'state': json.loads(json.dumps(st)), 'what': 'press',
+                                'press': word, 'at': int(time.time())})
+            self.cond.notify_all()
+        func = self.RF002_FUNC.get(word)
+        if func and light in self.states:
+            self._apply(light, func, None, 'heard')
+            self.push(light, 'state')
 
     # -- the original remote pressed --
     def lr_hear(self, remote_id, zone, key, value=None):
@@ -205,6 +251,9 @@ class LightGateway(mockesp_modules.ModuleGateway):
         if ent is None:
             return self.answer(h, 404, {'ok': False, 'error': 'unknown entity'}, nonce)
         action, args = body.get('action'), body.get('args') if isinstance(body.get('args'), dict) else {}
+        if ent.get('receive_only'):
+            return self.answer(h, 409, {'ok': False, 'error': 'receive only: this remote uses a rolling code with anti-replay - '
+                                                               'the gateway can follow it but cannot send'}, nonce)
         if action not in ent['actions']:
             return self.answer(h, 400, {'ok': False, 'error': 'unknown action'}, nonce)
         self.lr_cmds.append((ent['id'], action, json.loads(json.dumps(args))))

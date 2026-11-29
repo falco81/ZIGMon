@@ -14,7 +14,7 @@ const PAGES = [
   ['app', '#/firmware', 0], ['app', '#/m/yeelock', 2000, 1], ['app', '#/m/led', 2000], ['app', '#/m/blesense', 3000, 1],
   ['app', '#/m/blepresence', 2000, 1], ['app', '#/m/ir', 2000], ['app', '#/m/rf433', 2000], ['app', '#/m/lightremote', 2500],
   ['app', '#/m/button', 2000, 1], ['app', '#/m/health', 2000, 1],
-  ['efr', '#/m/efr32radio', 1500, 1], ['efr', '#/', 10000, 1],
+  ['efr', '#/m/efr32radio', 1500, 1], ['efr', '#/', 10000, 1], ['efrok', '#/m/efr32radio', 1500, 1],
   ['slzb', '#/', 10000, 1], ['slzb', '#/net', 0], ['slzb', '#/system', 0], ['slzb', '#/m/led', 2000], ['slzb', '#/firmware', 0],
 ];
 

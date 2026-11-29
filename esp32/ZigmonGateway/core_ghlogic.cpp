@@ -248,6 +248,67 @@ bool readBuild(Reader& r, Build* b, char* why, size_t cap) {
   return true;
 }
 
+// (1.3.0) One entry of "radio_builds".
+bool readRadio(Reader& r, RadioBuild* b, char* why, size_t cap) {
+  memset(b, 0, sizeof *b);
+  bool hasTarget = false, hasFile = false, hasSize = false, hasSha = false, hasVer = false;
+  if (!r.eat('{')) { say(why, cap, "firmware.json: a radio build is not an object"); return false; }
+  if (!r.eat('}')) {
+    do {
+      char key[24];
+      bool fits;
+      if (!r.str(key, sizeof key, &fits) || !r.eat(':')) { say(why, cap, "firmware.json does not read"); return false; }
+      if (strcmp(key, "target") == 0) {
+        if (!r.str(b->target, sizeof b->target, &fits) || !fits || !chipOk(b->target)) {
+          say(why, cap, "firmware.json: a radio build's target is not valid");
+          return false;
+        }
+        hasTarget = true;
+      } else if (strcmp(key, "board") == 0) {
+        if (!r.str(b->board, sizeof b->board, &fits) || !fits || !board::normKey(b->board) || !b->board[0]) {
+          say(why, cap, "firmware.json: a radio build's board is not valid");
+          return false;
+        }
+      } else if (strcmp(key, "file") == 0) {
+        if (!r.str(b->file, sizeof b->file, &fits) || !fits || !fileOk(b->file)) {
+          say(why, cap, "firmware.json: a radio build's file name is not valid");
+          return false;
+        }
+        hasFile = true;
+      } else if (strcmp(key, "version") == 0) {
+        if (!r.str(b->version, sizeof b->version, &fits) || !fits || !ota::parseVersion(b->version, nullptr)) {
+          say(why, cap, "firmware.json: a radio build's version is not x.y.z");
+          return false;
+        }
+        hasVer = true;
+      } else if (strcmp(key, "sha256") == 0) {
+        if (!r.str(b->sha256, sizeof b->sha256, &fits) || !fits || !hex64(b->sha256)) {
+          say(why, cap, "firmware.json: a radio build's sha256 is not 64 hex digits");
+          return false;
+        }
+        hasSha = true;
+      } else if (strcmp(key, "size") == 0) {
+        bool isU = false;
+        if (!r.num(&b->size, &isU) || !isU) {
+          say(why, cap, "firmware.json: a radio build's size is not a whole number");
+          return false;
+        }
+        hasSize = true;
+      } else if (!r.skip(1)) {
+        say(why, cap, "firmware.json does not read");
+        return false;
+      }
+    } while (r.eat(','));
+    if (!r.eat('}')) { say(why, cap, "firmware.json does not read"); return false; }
+  }
+  if (!hasTarget || !hasFile || !hasSize || !hasSha || !hasVer || b->size < 64 || b->size > RADIO_MAX) {
+    say(why, cap, "firmware.json: a radio build lacks its target, file, version, size or sha256");
+    return false;
+  }
+  if (!b->board[0]) snprintf(b->board, sizeof b->board, "%s", board::GENERIC);
+  return true;
+}
+
 }  // namespace
 
 const char* urlProblem(const char* url) {
@@ -398,6 +459,83 @@ const char* installProblem(const Manifest& m, const char* chip, const char* boar
       if (downgradeOk) return nullptr;
       if (downgradeRequired) *downgradeRequired = true;
       return "the version on GitHub is older than the running one: a downgrade must be confirmed";
+    case Offer::Invalid: break;
+  }
+  return "the version does not read";
+}
+
+bool parseRadioManifest(const char* json, size_t n, const char* target, const char* boardId, RadioManifest* out,
+                        char* why, size_t cap) {
+  memset(out, 0, sizeof *out);
+  if (!json || n == 0 || n > MANIFEST_MAX) {
+    say(why, cap, "firmware.json is empty or too big");
+    return false;
+  }
+  Reader r{json, json + n};
+  bool product = false, name = false;
+  if (!r.eat('{')) { say(why, cap, "firmware.json is not a JSON object"); return false; }
+  if (!r.eat('}')) {
+    do {
+      char key[24];
+      bool fits;
+      if (!r.str(key, sizeof key, &fits) || !r.eat(':')) { say(why, cap, "firmware.json does not read"); return false; }
+      if (strcmp(key, "product") == 0 || strcmp(key, "name") == 0) {
+        char v[32];
+        if (!r.str(v, sizeof v, &fits)) { say(why, cap, "firmware.json does not read"); return false; }
+        if (key[0] == 'p') product = strcmp(v, "ZIGMon Gateway") == 0;
+        else name = strcmp(v, "ZigmonGateway") == 0;
+      } else if (strcmp(key, "version") == 0) {
+        if (!r.str(out->version, sizeof out->version, &fits) || !fits || !ota::parseVersion(out->version, nullptr)) {
+          say(why, cap, "firmware.json: the version is not x.y.z");
+          return false;
+        }
+      } else if (strcmp(key, "radio_builds") == 0) {
+        if (!r.eat('[')) { say(why, cap, "firmware.json: radio_builds is not a list"); return false; }
+        if (!r.eat(']')) {
+          do {
+            RadioBuild b;
+            if (!readRadio(r, &b, why, cap)) return false;
+            if (out->builds == 16) { say(why, cap, "firmware.json lists too many radio builds"); return false; }
+            out->builds++;
+            if (target && strcmp(b.target, target) == 0 && board::sameBoard(b.board, boardId)) {
+              if (out->hasBuild) {
+                say(why, cap, "firmware.json lists two radio builds for %s", target);
+                return false;
+              }
+              out->build = b;
+              out->hasBuild = true;
+            }
+          } while (r.eat(','));
+          if (!r.eat(']')) { say(why, cap, "firmware.json does not read"); return false; }
+        }
+      } else if (!r.skip(1)) {
+        say(why, cap, "firmware.json does not read");
+        return false;
+      }
+    } while (r.eat(','));
+    if (!r.eat('}')) { say(why, cap, "firmware.json does not read"); return false; }
+  }
+  r.ws();
+  if (r.p != r.end) { say(why, cap, "firmware.json has more after its end"); return false; }
+  if (!product || !name) { say(why, cap, "firmware.json is not of the ZIGMon Gateway"); return false; }
+  return true;
+}
+
+const char* radioInstallProblem(const RadioManifest& m, const char* target, const char* boardId, const char* running,
+                                bool downgradeOk, bool* downgradeRequired) {
+  if (downgradeRequired) *downgradeRequired = false;
+  if (!m.hasBuild) return "GitHub has no radio firmware for this board's radio";
+  if (!target || strcmp(m.build.target, target) != 0) return "the radio firmware is for another radio chip";
+  if (!board::sameBoard(m.build.board, boardId)) return "the radio firmware is for another board";
+  if (m.build.size < 64 || m.build.size > RADIO_MAX) return "the radio firmware's size is not plausible";
+  if (!running || !*running) return nullptr;   // another firmware runs (Zigbee): ours is no downgrade of it
+  switch (offerOf(m.build.version, running)) {
+    case Offer::Newer: return nullptr;
+    case Offer::Same: return "this radio firmware version is already running";
+    case Offer::Older:
+      if (downgradeOk) return nullptr;
+      if (downgradeRequired) *downgradeRequired = true;
+      return "the radio firmware on GitHub is older than the running one: a downgrade must be confirmed";
     case Offer::Invalid: break;
   }
   return "the version does not read";

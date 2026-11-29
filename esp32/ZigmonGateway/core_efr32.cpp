@@ -11,6 +11,7 @@
 
 #include "core_blescan.h"
 #include "core_board_hw.h"
+#include "core_datafs.h"
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_sys.h"
@@ -46,6 +47,15 @@ bool g_redetect = false, g_readBl = false;
 uint8_t* g_img = nullptr;               // an install waiting (nullptr + g_imgBuiltin: the built-in one)
 size_t g_imgN = 0;
 bool g_imgBuiltin = false, g_imgPending = false;
+const char* g_imgSource = "";
+// (1.3.0) the last good ZIGMon radio image this gateway installed (bigAlloc; nullptr: the built-in one is the fallback)
+uint8_t* g_kept = nullptr;
+size_t g_keptN = 0;
+bool g_keptLoaded = false;              // looked for on the data partition once
+uint16_t g_pingN = 0;                   // a link test asked
+bool g_selfTestReq = false;
+volatile bool g_booting = false;        // doBoot runs: its timeouts are the start's, not losses
+efr::LinkStats g_lstats;
 efr::Spectrum g_spec;
 
 // the Light remotes module's GFSK
@@ -204,20 +214,20 @@ void readFrames(uint32_t waitMs) {
     if (g_dec.feed(buf[i], f) && efr::isEvent(f.type)) dispatch(f);
 }
 
-// A request and its answer's payload (ans): the status, or -1 when nothing answered (after RETRIES).
-int call(uint8_t type, const uint8_t* p, size_t n, efr::Frame* ans) {
+// A request and its answer's payload (ans): the status, or -1 when nothing answered (after RETRIES). timeoutMs: per
+// try (efr::TIMEOUT_MS; the self-test blocks the EFR32 longer); tries: how many.
+int call(uint8_t type, const uint8_t* p, size_t n, efr::Frame* ans, uint32_t timeoutMs = efr::TIMEOUT_MS,
+         uint8_t tries = efr::RETRIES, bool* retried = nullptr) {
   uint8_t w[efr::MAX_WIRE];
   uint8_t seq = g_seq++;
   size_t m = efr::frameBuild(type, seq, p, n, w, sizeof w);
   if (!m) return efr::ST_BAD_LEN;
-  {
-    Lock l;
-    g_st.requests++;
-  }
-  for (uint8_t attempt = 0; attempt < efr::RETRIES; attempt++) {
+  bool booting = g_booting;
+  for (uint8_t attempt = 0; attempt < tries; attempt++) {
+    if (retried) *retried = attempt > 0;
     uartWrite(w, m);
     uint32_t t0 = (uint32_t)millis();
-    while ((uint32_t)millis() - t0 < efr::TIMEOUT_MS) {
+    while ((uint32_t)millis() - t0 < timeoutMs) {
       uint8_t buf[256];
       int k = uartRead(buf, sizeof buf, 5);
       efr::Frame f;
@@ -226,6 +236,12 @@ int call(uint8_t type, const uint8_t* p, size_t n, efr::Frame* ans) {
         if (efr::isEvent(f.type)) { dispatch(f); continue; }
         if (f.type == efr::answerOf(type) && f.seq == seq) {
           if (ans) *ans = f;
+          {
+            Lock l;
+            g_lstats.count(booting, true);
+            g_st.requests = g_lstats.requests;
+            g_st.bootRequests = g_lstats.bootRequests;
+          }
           // the rest of what was read: more frames
           for (int j = i + 1; j < k; j++)
             if (g_dec.feed(buf[j], f) && efr::isEvent(f.type)) dispatch(f);
@@ -235,7 +251,11 @@ int call(uint8_t type, const uint8_t* p, size_t n, efr::Frame* ans) {
     }
   }
   Lock l;
-  g_st.timeouts++;
+  g_lstats.count(booting, false);
+  g_st.requests = g_lstats.requests;
+  g_st.timeouts = g_lstats.timeouts;
+  g_st.bootRequests = g_lstats.bootRequests;
+  g_st.bootTimeouts = g_lstats.bootTimeouts;
   return -1;
 }
 
@@ -455,7 +475,14 @@ size_t listen115(const uint8_t* p, size_t n, uint8_t* rx, size_t cap, uint32_t m
   return got;
 }
 
-void doBoot() {
+void doBoot(uint32_t pingMs = 1500);
+struct BootFlag {
+  BootFlag() { g_booting = true; }
+  ~BootFlag() { g_booting = false; }
+};
+
+void doBoot(uint32_t pingMs) {
+  BootFlag bf;
   setState(S_STARTING);
   note("starting: reset, pin discovery, looking for ZIGMon radio");
   g_haveCfg = false;
@@ -466,7 +493,7 @@ void doBoot() {
   discovery();
   if (!uartOpen(efr::BAUD)) { note("the UART did not start"); setState(S_NO_ANSWER); return; }
   delay(10);
-  if (pingOurs(1500)) {
+  if (pingOurs(pingMs)) {
     {
       Lock l;
       g_st.firmware = efr::FW_ZIGMON;
@@ -539,69 +566,94 @@ bool enterBootloader() {
   return ok;
 }
 
-void doInstall() {
-  uint8_t* data;
-  size_t n;
-  bool builtin;
-  {
-    Lock l;
-    data = g_img;
-    n = g_imgN;
-    builtin = g_imgBuiltin;
-    g_img = nullptr;
-    g_imgPending = false;
-    g_st.state = S_FLASHING;
-    g_st.flashTotal = (uint32_t)n;
-    g_st.flashSent = 0;
-    g_st.flashOk = false;
-    g_st.flashResult[0] = 0;
-  }
-  const uint8_t* img = builtin ? EFR32_FW : data;
-  efr::GblInfo gi;
-  efr::gblCheck(img, n, &gi);
-  {
-    Lock l;
-    g_st.flashKind = gi.kind;
-  }
-  auto finish = [&](bool ok, const char* msg) {
-    if (data) bigFree(data);
-    Lock l;
-    g_st.flashOk = ok;
-    copyStr(g_st.flashResult, sizeof g_st.flashResult, msg);
-    g_st.flashAt = nowUnix();
-    LOGI(TAG, "install: %s", msg);
-  };
-  note("installing: entering the bootloader");
-  if (!enterBootloader()) {
-    finish(false, "the Gecko bootloader did not answer (nothing was written)");
-    doBoot();
+// (1.3.0) The last good image on the data partition (blob "radio"/"good", its version in "goodver"): read once.
+void loadKept() {
+  if (g_keptLoaded || !datafs::mounted()) return;
+  g_keptLoaded = true;
+  char meta[48] = {0};
+  size_t m = datafs::blobGet("radio", "goodver", meta, sizeof meta - 1);
+  unsigned long size = 0;
+  char ver[12] = {0};
+  if (!m || sscanf(meta, "%11s %lu", ver, &size) != 2 || size < 64 || size > 1024 * 1024) return;
+  uint8_t* d = (uint8_t*)bigAlloc(size);
+  if (!d) return;
+  efr::Image im;
+  if (datafs::blobGet("radio", "good", d, size) != size || efr::describe(d, size, "kept", &im) || im.kind != efr::GBL_ZIGMON ||
+      strcmp(im.version, ver)) {
+    bigFree(d);
     return;
   }
-  note("installing over XMODEM (Gecko bootloader %s)", g_st.bootloader);
-  uartWrite((const uint8_t*)"1", 1);
-  efr::Xmodem x;
-  x.begin(img, n, (uint32_t)millis());
-  uint8_t out[efr::Xmodem::PACKET];
-  char tail[160];
-  size_t tn = 0;
-  uint32_t t0 = (uint32_t)millis();
-  while (x.state() != efr::Xmodem::DONE && x.state() != efr::Xmodem::FAILED && (uint32_t)millis() - t0 < 10u * 60u * 1000u) {
-    uint8_t buf[64];
-    int k = uartRead(buf, sizeof buf, 10);
-    for (int i = 0; i < k; i++) {
-      size_t o = x.onByte(buf[i], (uint32_t)millis(), out);
-      if (o) uartWrite(out, o);
-    }
-    size_t o = x.tick((uint32_t)millis(), out);
-    if (o) uartWrite(out, o);
-    Lock l;
-    g_st.flashSent = (uint32_t)x.sentBytes();
+  Lock l;
+  if (g_kept) bigFree(g_kept);
+  g_kept = d;
+  g_keptN = size;
+  copyStr(g_st.keptVersion, sizeof g_st.keptVersion, ver);
+  g_st.keptSize = (uint32_t)size;
+  g_st.keptOnData = true;
+}
+
+// After a good install: this image is the one to go back to next time (taken over; the built-in one is never copied).
+void keep(uint8_t* data, size_t n, const char* version) {
+  bool onData = false;
+  if (data && datafs::mounted()) {
+    char meta[48];
+    snprintf(meta, sizeof meta, "%s %lu", version, (unsigned long)n);
+    onData = datafs::blobPut("radio", "good", data, n) && datafs::blobPut("radio", "goodver", meta, strlen(meta));
+  } else if (!data && datafs::mounted()) {
+    datafs::blobRemove("radio", "good");
+    datafs::blobRemove("radio", "goodver");
   }
-  bool sent = x.state() == efr::Xmodem::DONE;
-  // the bootloader says how it went
-  uint32_t code = 0;
-  efr::UploadResult res = efr::UP_NONE;
-  if (sent) {
+  Lock l;
+  if (g_kept && g_kept != data) bigFree(g_kept);
+  g_kept = data;
+  g_keptN = data ? n : 0;
+  copyStr(g_st.keptVersion, sizeof g_st.keptVersion, data ? version : "");
+  g_st.keptSize = data ? (uint32_t)n : 0;
+  g_st.keptOnData = onData;
+}
+
+// The device's side of efr::installSafe: the Gecko bootloader over XMODEM, and a restart into the application.
+class DevFlasher : public efr::Flasher {
+ public:
+  Tx flash(const uint8_t* img, size_t n, char* msg, size_t cap) override {
+    {
+      Lock l;
+      g_st.state = S_FLASHING;
+      g_st.flashTotal = (uint32_t)n;
+      g_st.flashSent = 0;
+    }
+    note("installing: entering the bootloader");
+    if (!enterBootloader()) {
+      snprintf(msg, cap, "the Gecko bootloader did not answer");
+      return TX_NOT_STARTED;
+    }
+    note("installing over XMODEM (Gecko bootloader %s)", g_st.bootloader);
+    uartWrite((const uint8_t*)"1", 1);
+    efr::Xmodem x;
+    x.begin(img, n, (uint32_t)millis());
+    uint8_t out[efr::Xmodem::PACKET];
+    char tail[160];
+    size_t tn = 0;
+    uint32_t t0 = (uint32_t)millis();
+    while (x.state() != efr::Xmodem::DONE && x.state() != efr::Xmodem::FAILED && (uint32_t)millis() - t0 < 10u * 60u * 1000u) {
+      uint8_t buf[64];
+      int k = uartRead(buf, sizeof buf, 10);
+      for (int i = 0; i < k; i++) {
+        size_t o = x.onByte(buf[i], (uint32_t)millis(), out);
+        if (o) uartWrite(out, o);
+      }
+      size_t o = x.tick((uint32_t)millis(), out);
+      if (o) uartWrite(out, o);
+      Lock l;
+      g_st.flashSent = (uint32_t)x.sentBytes();
+    }
+    if (x.state() != efr::Xmodem::DONE) {
+      snprintf(msg, cap, "%s", x.state() == efr::Xmodem::FAILED ? x.error() : "it took longer than 10 minutes");
+      // no block taken: the bootloader wrote nothing
+      return x.sentBytes() == 0 ? TX_NOT_STARTED : TX_BROKEN;
+    }
+    uint32_t code = 0;
+    efr::UploadResult res = efr::UP_NONE;
     uint32_t t1 = (uint32_t)millis();
     while ((uint32_t)millis() - t1 < 4000 && res == efr::UP_NONE) {
       int k = uartRead((uint8_t*)tail + tn, sizeof tail - 1 - tn, 50);
@@ -612,19 +664,130 @@ void doInstall() {
       res = efr::parseUploadResult(tail, &code);
       if (tn > sizeof tail - 40) { memmove(tail, tail + 80, tn - 80); tn -= 80; }
     }
+    if (res == efr::UP_ABORTED) {
+      snprintf(msg, cap, "the bootloader refused the image (error 0x%02lX)", (unsigned long)code);
+      return TX_BROKEN;
+    }
+    snprintf(msg, cap, "%u KB written%s", (unsigned)(n / 1024), res == efr::UP_COMPLETE ? "" : " (no answer from the bootloader)");
+    return TX_DONE;
   }
-  char msg[160];
-  if (!sent) snprintf(msg, sizeof msg, "the transfer failed: %s", x.error());
-  else if (res == efr::UP_ABORTED) snprintf(msg, sizeof msg, "the bootloader refused the image (error 0x%02lX)", (unsigned long)code);
-  else snprintf(msg, sizeof msg, "%u KB written%s", (unsigned)(n / 1024), res == efr::UP_COMPLETE ? "" : " (no answer from the bootloader)");
-  doBoot();
-  bool ok = sent && res != efr::UP_ABORTED;
-  if (ok && gi.kind == efr::GBL_ZIGMON && g_st.state != S_READY) {
-    snprintf(msg, sizeof msg, "written, but ZIGMon radio does not answer (%s)", stateName(g_st.state));
-    ok = false;
+  bool bootOurs(uint32_t ms, uint8_t ver[3]) override {
+    doBoot(ms);
+    Lock l;
+    if (g_st.state != S_READY) return false;
+    memcpy(ver, g_st.info.ver, 3);
+    return true;
   }
-  if (ok && gi.kind != efr::GBL_ZIGMON) snprintf(msg + strlen(msg), sizeof msg - strlen(msg), "; now: %s", efr::firmwareLabel(g_st.firmware));
-  finish(ok, msg);
+  void phase(const char* what) override {
+    Lock l;
+    copyStr(g_st.flashPhase, sizeof g_st.flashPhase, what);
+  }
+};
+
+void doInstall() {
+  uint8_t* data;
+  size_t n;
+  bool builtin;
+  const char* source;
+  char from[12];
+  {
+    Lock l;
+    data = g_img;
+    n = g_imgN;
+    builtin = g_imgBuiltin;
+    source = g_imgSource;
+    g_img = nullptr;
+    g_imgPending = false;
+    from[0] = 0;
+    if (g_st.firmware == efr::FW_ZIGMON && g_st.haveInfo) efr::versionText3(g_st.info.ver, from, sizeof from);
+    g_st.state = S_FLASHING;
+    g_st.flashTotal = (uint32_t)n;
+    g_st.flashSent = 0;
+    g_st.flashOk = false;
+    g_st.flashRestored = false;
+    g_st.flashResult[0] = 0;
+    copyStr(g_st.flashSource, sizeof g_st.flashSource, source);
+    copyStr(g_st.flashFrom, sizeof g_st.flashFrom, from);
+  }
+  loadKept();
+  efr::Image next, bi, kept;
+  efr::describe(builtin ? EFR32_FW : data, n, builtin ? "builtin" : source, &next);
+  efr::describe(EFR32_FW, EFR32_FW_SIZE, "builtin", &bi);
+  bool haveKept = g_kept && !efr::describe(g_kept, g_keptN, "kept", &kept) && kept.kind == efr::GBL_ZIGMON;
+  const efr::Image* fallback = efr::pickFallback(from, haveKept ? &kept : nullptr, &bi);
+  {
+    Lock l;
+    g_st.flashKind = next.kind;
+    copyStr(g_st.flashVersion, sizeof g_st.flashVersion, next.version);
+  }
+  LOGI(TAG, "install: %s %s from %s (running %s; going back to %s %s if it does not answer)",
+       next.kind == efr::GBL_ZIGMON ? "ZIGMon radio" : efr::gblKindName(next.kind), next.version, source, from[0] ? from : "another firmware",
+       fallback ? fallback->source : "nothing", fallback ? fallback->version : "");
+  DevFlasher dev;
+  efr::Outcome o = efr::installSafe(dev, next, fallback);
+  // a foreign image, or one not ours that broke: what runs now is detected as at every start
+  if (g_st.state == S_FLASHING) doBoot();
+  if (o.ok && next.kind == efr::GBL_ZIGMON) {
+    if (builtin) keep(nullptr, 0, "");                        // the built-in one runs: it is the fallback itself
+    else { keep(data, n, next.version); data = nullptr; }    // taken over
+  } else if (o.restored && fallback == &bi) {
+    keep(nullptr, 0, "");
+  }
+  if (data) bigFree(data);
+  char msg[200];
+  snprintf(msg, sizeof msg, "%s", o.msg);
+  if (o.ok && next.kind != efr::GBL_ZIGMON)
+    snprintf(msg + strlen(msg), sizeof msg - strlen(msg), "; now: %s", efr::firmwareLabel(g_st.firmware));
+  Lock l;
+  g_st.flashOk = o.ok;
+  g_st.flashRestored = o.restored;
+  copyStr(g_st.flashResult, sizeof g_st.flashResult, msg);
+  g_st.flashAt = nowUnix();
+  g_st.flashPhase[0] = 0;
+  LOGI(TAG, "install: %s", msg);
+}
+
+// (1.3.0) the link test: n pings, each with its round trip
+void doLinkTest(uint16_t n) {
+  efr::PingStats ps;
+  const uint8_t hello[8] = {'Z', 'G', 'M', 'N', 'L', 'I', 'N', 'K'};
+  for (uint16_t i = 0; i < n && g_run; i++) {
+    efr::Frame a;
+    bool retried = false;
+    int64_t t0 = esp_timer_get_time();
+    int st = call(efr::PING, hello, sizeof hello, &a, efr::TIMEOUT_MS, efr::RETRIES, &retried);
+    uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
+    ps.add(st == efr::ST_OK && a.len == 1 + sizeof hello, us, retried);
+    {
+      Lock l;
+      g_st.ping = ps;
+    }
+    readFrames(2);
+  }
+  Lock l;
+  g_st.ping = ps;
+  g_st.pingRunning = false;
+  g_st.pingAt = nowUnix();
+}
+
+// (1.3.0) the radio self-test (SELFTEST): RX on 2440 MHz for 1 s, then one advertisement
+void doSelfTest() {
+  uint8_t p[4];
+  size_t n = efr::buildSelfTest(40, 1000, p, sizeof p);
+  efr::Frame a;
+  int st = call(efr::SELFTEST, p, n, &a, 1600, 1);
+  efr::SelfTest t;
+  memset(&t, 0, sizeof t);
+  bool ok = st == efr::ST_OK && efr::parseSelfTest(a.payload, a.len, &t);
+  fetchInfo();
+  Lock l;
+  g_st.selfTestRunning = false;
+  g_st.haveSelfTest = ok;
+  g_st.selfTest = t;
+  g_st.selfTestAt = nowUnix();
+  if (ok) efr::selfTestVerdict(t, g_st.haveInfo ? &g_st.info : nullptr, g_st.selfTestVerdict, sizeof g_st.selfTestVerdict);
+  else snprintf(g_st.selfTestVerdict, sizeof g_st.selfTestVerdict, "%s", st < 0 ? "no answer to the self-test" : "the self-test was refused (an older ZIGMon radio?)");
+  g_appliedGen = g_appliedListen = 0xFFFFFFFF;   // what it does is set again
 }
 
 void serviceReady() {
@@ -661,17 +824,23 @@ void serviceReady() {
 void taskMain(void*) {
   doBoot();
   while (g_run) {
-    bool inst, rd, bl;
+    bool inst, rd, bl, stt;
+    uint16_t pings;
     State s;
     {
       Lock l;
       inst = g_imgPending;
       rd = g_redetect;
       bl = g_readBl;
-      g_redetect = g_readBl = false;
+      pings = g_pingN;
+      stt = g_selfTestReq;
+      g_redetect = g_readBl = g_selfTestReq = false;
+      g_pingN = 0;
       s = g_st.state;
     }
     if (inst) doInstall();
+    else if (pings && s == S_READY) doLinkTest(pings);
+    else if (stt && s == S_READY) doSelfTest();
     else if (bl) { enterBootloader(); doBoot(); }
     else if (rd) doBoot();
     else if (s == S_READY) serviceReady();
@@ -844,7 +1013,9 @@ const uint8_t* builtinImage(size_t* n, const char** version) {
   return EFR32_FW;
 }
 
-bool install(uint8_t* data, size_t n, String& err) {
+bool install(uint8_t* data, size_t n, String& err) { return installFrom(data, n, data ? "upload" : "builtin", err); }
+
+bool installFrom(uint8_t* data, size_t n, const char* source, String& err) {
   ensureMutex();
   const uint8_t* img = data ? data : EFR32_FW;
   size_t len = data ? n : EFR32_FW_SIZE;
@@ -857,7 +1028,36 @@ bool install(uint8_t* data, size_t n, String& err) {
   g_img = data;
   g_imgN = len;
   g_imgBuiltin = data == nullptr;
+  g_imgSource = source ? source : (data ? "upload" : "builtin");
   g_imgPending = true;
+  return true;
+}
+
+void runningVersion(char* out, size_t cap) {
+  ensureMutex();
+  Lock l;
+  if (g_st.firmware == efr::FW_ZIGMON && g_st.haveInfo) efr::versionText3(g_st.info.ver, out, cap);
+  else if (cap) out[0] = 0;
+}
+
+bool linkTest(uint16_t n, String& err) {
+  ensureMutex();
+  Lock l;
+  if (g_st.state != S_READY) { err = "ZIGMon radio is not running"; return false; }
+  if (g_st.pingRunning || g_st.selfTestRunning) { err = "a test is already running"; return false; }
+  g_pingN = n < 1 ? 1 : n > 500 ? 500 : n;
+  g_st.pingRunning = true;
+  g_st.ping = efr::PingStats();
+  return true;
+}
+
+bool radioSelfTest(String& err) {
+  ensureMutex();
+  Lock l;
+  if (g_st.state != S_READY) { err = "ZIGMon radio is not running"; return false; }
+  if (g_st.pingRunning || g_st.selfTestRunning) { err = "a test is already running"; return false; }
+  g_selfTestReq = true;
+  g_st.selfTestRunning = true;
   return true;
 }
 
@@ -941,6 +1141,19 @@ lr::GfskLink* gfskLink() { return &g_link; }
 void cliRun(Print& p, int argc, char** argv) {
   const char* sub = argc >= 2 ? argv[1] : "";
   if (!strcmp(sub, "check")) { redetect(); p.println("checking: `efr32` shows the result in a few seconds"); return; }
+  if (!strcmp(sub, "ping")) {
+    String err;
+    int n = argc >= 3 ? atoi(argv[2]) : 50;
+    if (linkTest((uint16_t)(n > 0 ? n : 50), err)) p.printf("pinging the EFR32 %d times: `efr32` shows the round trips\n", n > 0 ? n : 50);
+    else p.println(err);
+    return;
+  }
+  if (!strcmp(sub, "selftest")) {
+    String err;
+    if (radioSelfTest(err)) p.println("the radio self-test runs (1 s RX on 2440 MHz, one advertisement): `efr32` shows it");
+    else p.println(err);
+    return;
+  }
   if (!strcmp(sub, "bootloader")) { readBootloader(); p.println("reading the bootloader's version, then booting the application again"); return; }
   if (!strcmp(sub, "install") && argc == 3 && !strcmp(argv[2], "zigmon")) {
     String err;
@@ -949,7 +1162,7 @@ void cliRun(Print& p, int argc, char** argv) {
     return;
   }
   if (argc >= 2) {
-    p.println("efr32 | efr32 check | efr32 bootloader | efr32 install zigmon");
+    p.println("efr32 | efr32 check | efr32 bootloader | efr32 install zigmon | efr32 ping [n] | efr32 selftest");
     p.println("  (a Zigbee .gbl is installed from the web UI's EFR32 radio page)");
     return;
   }
@@ -960,12 +1173,39 @@ void cliRun(Print& p, int argc, char** argv) {
     const efr::Info& i = s.info;
     char pn[4][6];
     for (int k = 0; k < 4; k++) efr::pinName(i.pins[k], pn[k]);
-    p.printf("ZIGMon    radio %u.%u.%u, up %lu s, %.1f C, TX %.1f dBm\n", i.ver[0], i.ver[1], i.ver[2], (unsigned long)i.uptimeS,
-             i.tempC10 == 0x7FFF ? 0.0 : i.tempC10 / 10.0, i.txDdbm / 10.0);
+    char tx[16];
+    if (efr::txKnown(i.txDdbm)) snprintf(tx, sizeof tx, "%.1f dBm", i.txDdbm / 10.0);
+    else snprintf(tx, sizeof tx, "not set");
+    p.printf("ZIGMon    radio %u.%u.%u, up %lu s, %.1f C, TX %s\n", i.ver[0], i.ver[1], i.ver[2], (unsigned long)i.uptimeS,
+             i.tempC10 == 0x7FFF ? 0.0 : i.tempC10 / 10.0, tx);
     p.printf("pins      RX %s TX %s RTS %s CTS %s (the EFR32's, found by discovery)\n", pn[0], pn[1], pn[2], pn[3]);
     p.printf("counters  adverts %lu, GFSK %lu, sent %lu, dropped %lu (EFR32), lost %lu, sweeps %lu\n", (unsigned long)i.rxAdv,
              (unsigned long)i.rxGfsk, (unsigned long)i.tx, (unsigned long)i.dropped, (unsigned long)s.lost, (unsigned long)s.sweeps);
+    if (i.hasExt) {
+      p.printf("radio     RAIL %s, cal %u, PA %u, power %u, RF path %u (%u), RX start %u, state %s, HFXO %s%s, %u MHz\n",
+               i.railInit ? "FAILED" : "up", i.calStatus, i.paStatus, i.powerStatus, i.rfPath, i.antStatus, i.rxStatus,
+               efr::radioStateName(i.radioState), (i.hfxo & 1) ? "ready" : "NOT ready", (i.hfxo & 2) ? " (system clock)" : "", i.cpuMhz);
+      p.printf("receive   %lu starts, %lu packets, %lu CRC failed, %lu lost, %lu filtered, %lu duplicates, %lu not adverts, "
+               "%lu RSSI samples, %lu RAIL events\n", (unsigned long)i.rxStarts, (unsigned long)i.rxPackets, (unsigned long)i.rxCrc,
+               (unsigned long)i.rxLost, (unsigned long)i.filtered, (unsigned long)i.dupes, (unsigned long)i.notAdv,
+               (unsigned long)i.rssiValid, (unsigned long)i.railEvents);
+      if (i.lastError)
+        p.printf("          last RAIL error: %s, status %lu\n", efr::railStep((uint8_t)(i.lastError >> 24)), (unsigned long)(i.lastError & 0xFFFFFF));
+    }
   }
+  p.printf("link      %lu requests, %lu unanswered; at the start %lu, %lu unanswered (not losses)\n", (unsigned long)s.requests,
+           (unsigned long)s.timeouts, (unsigned long)s.bootRequests, (unsigned long)s.bootTimeouts);
+  if (s.ping.sent)
+    p.printf("ping      %lu of %lu answered (%lu retried), round trip %lu / %lu / %lu us%s\n", (unsigned long)s.ping.answered,
+             (unsigned long)s.ping.sent, (unsigned long)s.ping.retried, (unsigned long)s.ping.minUs, (unsigned long)s.ping.avgUs(),
+             (unsigned long)s.ping.maxUs, s.pingRunning ? " (running)" : "");
+  if (s.haveSelfTest)
+    p.printf("selftest  RX %u (%s): %u valid RSSI, %d..%d dBm (avg %d); TX %u, %s in %u ms; %lu RAIL events%s%s\n", s.selfTest.rxStatus,
+             efr::radioStateName(s.selfTest.radioState), s.selfTest.valid, s.selfTest.rssiMin, s.selfTest.rssiMax, s.selfTest.rssiAvg,
+             s.selfTest.txStatus, s.selfTest.txDone == 1 ? "sent" : s.selfTest.txDone == 2 ? "failed" : "no TX done", s.selfTest.txMs,
+             (unsigned long)s.selfTest.railEvents, s.selfTestVerdict[0] ? ": " : "", s.selfTestVerdict);
+  else if (s.selfTestAt)
+    p.printf("selftest  %s\n", s.selfTestVerdict);
   if (s.state == S_FLASHING) p.printf("install   %lu / %lu bytes\n", (unsigned long)s.flashSent, (unsigned long)s.flashTotal);
   else if (s.flashAt) p.printf("install   %s: %s\n", s.flashOk ? "done" : "FAILED", s.flashResult);
 }
