@@ -16868,6 +16868,7 @@ class LgTVs(object):
         raise err
 
     def lg_discover(self, seconds=3.0):
+        fw_note = self.fw_ssdp_used()
         seen = tv_ssdp(seconds, port=self.LG_SSDP_TO[1], group=self.LG_SSDP_TO[0], st=LG_SSDP_ST, match='lge')
         rows = [r for r in self.tv_rows() if tv_brand(r) == 'lg']
         found = []
@@ -16878,7 +16879,8 @@ class LgTVs(object):
             known = next((r for r in rows if r.get('host') == ip), None)
             found.append({'brand': 'lg', 'host': ip, 'name': info.get('name') or 'LG TV', 'model': info.get('model') or '',
                           'mac': '', 'power': 'on', 'known': {'id': known['id'], 'name': known.get('name')} if known else None})
-        return {'ok': True, 'found': found, 'asked': len(seen), 'brand': 'lg'}
+        return dict({'ok': True, 'found': found, 'asked': len(seen), 'brand': 'lg'},
+                    **({'firewall': fw_note} if fw_note and not found else {}))
 
     def lg_probe(self, address, port=None, plain_port=None):
         host = tv_address(address)
@@ -17611,6 +17613,7 @@ class SamsungTVs(object):
         return {'ok': True, 'host': host, 'info': info, 'known': {'id': known['id'], 'name': known.get('name')} if known else None}
 
     def tv_discover(self, seconds=3.0):
+        fw_note = self.fw_ssdp_used()
         seen = tv_ssdp(seconds)
         found = []
         for ip in sorted(seen)[:24]:
@@ -17620,7 +17623,8 @@ class SamsungTVs(object):
                 continue
             found.append({'brand': 'samsung', 'host': p['host'], 'name': p['info']['name'], 'model': p['info']['model'], 'mac': p['info']['mac'],
                           'power': p['info']['power'] or 'on', 'token_auth': p['info']['token_auth'], 'known': p['known']})
-        return {'ok': True, 'found': found, 'asked': len(seen), 'brand': 'samsung'}
+        return dict({'ok': True, 'found': found, 'asked': len(seen), 'brand': 'samsung'},
+                    **({'firewall': fw_note} if fw_note and not found else {}))
 
     def tv_add(self, address, name='', by='', ws_port=None, http_port=None, wol_address=None, wol_port=None):
         self._tv_init()
@@ -32398,13 +32402,81 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             # sender's to choose, and "from 5353" from anywhere let any UDP in that said so
             mdns += [dict(x, port='', sport='5353', note='mDNS answers')
                      for x in both('udp', '', 'mDNS answers', sources=MDNS_ANSWER_FROM)]
-        items.append({'key': 'mdns', 'title': 'mDNS', 'why': 'udp 5353: how a Shelly box on the '
-                      'network is found by its name - questions to port 5353 and the answers from it',
-                      'rules': mdns})
+        # (5.62) the TVs and the ESP32 gateways: what each of them sends this machine unasked
+        tvs, gws = self._fw_tvs_gws()
+        mdns_for = ['a Shelly box on the network is found by its name']
+        if gws:
+            mdns_for.append('an ESP32 gateway is found again by its name')
+        if any(tv_brand(r) == 'apple' for r in tvs):
+            mdns_for.append('an Apple TV is found')
+        items.append({'key': 'mdns', 'title': 'mDNS', 'why': 'udp 5353: how %s - questions to port 5353 '
+                      'and the answers from it' % ', '.join(mdns_for), 'rules': mdns})
+        # (5.62) a Samsung or LG TV answers the SSDP search (to 239.255.255.250:1900) by unicast,
+        # FROM port 1900 to the port the search went out of - which conntrack does not take for
+        # an answer to a multicast question, so INPUT dropped it and the search found nothing.
+        # From the private IPv4 networks only (the search is asked over IPv4 alone), and only
+        # once a TV is added or searched for: the first search happens before any TV is there
+        ssdp_tvs = [r for r in tvs if tv_brand(r) in ('samsung', 'lg')]
+        if (ssdp_tvs or self.store.get_meta('tv_ssdp_used')) and self.fw_sport_ok():
+            items.append({'key': 'ssdp', 'title': 'SSDP answers (TVs)',
+                          'why': 'udp from port 1900, from the private networks only: how a Samsung or LG '
+                                 'TV answers the search for it - on since a TV was %s' % (
+                                     'added' if ssdp_tvs else 'searched for'),
+                          'rules': [dict(x, port='', sport='1900', note='SSDP answers')
+                                    for x in both('udp', '', 'SSDP answers',
+                                                  sources=[n for n in MDNS_ANSWER_FROM if ':' not in n])]})
+        # (5.62, PROTOCOL.md 15.3) a gateway that tells ZIGMon its address POSTs to 443 - from
+        # the address it has, each one exactly (not its network): one in a VLAN outside the page
+        # lists' networks was dropped. nginx's dashboard list still decides past the firewall
+        ann = [r for r in gws if r.get('announce') is True and r.get('enabled', True) is not False]
+        if ann:
+            hosts = []
+            for r in ann:
+                try:
+                    host = esp_address(r.get('address'))[0]
+                    hosts.append(str(ipaddress.ip_address(host.split('%', 1)[0])))
+                except ValueError:
+                    continue                    # known by a name: no address to let in
+            hosts = list(dict.fromkeys(hosts))
+            items.append({'key': 'espannounce', 'title': 'ESP32 gateways announcing their address',
+                          'why': 'tcp 443 from the %s that tell%s ZIGMon when %s address changes, at the '
+                                 'address%s known now - the dashboard\'s page list has to let %s in as well'
+                                 % (('gateway', 's', 'its', '', 'it') if len(ann) == 1 else
+                                    ('gateways', '', 'their', 'es', 'them')),
+                          'rules': both('tcp', '443', 'ESP32 gateway announce', hosts) if hosts else []})
         for item in items:
             item['fixed'] = False
             item['on'] = item['key'] not in off
         return items
+
+    def _fw_tvs_gws(self):
+        """(5.62) The TVs and the ESP32 gateways set up, as the firewall's functions look at them."""
+        out = []
+        for name in ('tv_rows', 'esp_rows'):
+            try:
+                out.append(getattr(self, name)())
+            except (AttributeError, TypeError, ValueError):
+                out.append([])
+        return out[0], out[1]
+
+    def fw_ssdp_used(self):
+        """(5.62) A TV search over SSDP is about to be asked: from now on the firewall lets the TVs'
+        answers in. The first time, while zigmon looks after the firewall, root is asked to put that
+        in - the words to say when this search heard nothing (else '')."""
+        try:
+            if self.store.get_meta('tv_ssdp_used'):
+                return ''
+            self.store.set_meta('tv_ssdp_used', '1')
+            conf = self.fw_conf()
+            if not conf.get('on') or 'ssdp' in (conf.get('off') or []) or not self.fw_sport_ok() \
+                    or not self.root_installed():
+                return ''
+            self.root_apply(quiet=True)
+        except (OSError, ValueError, AttributeError) as e:
+            log('the firewall: the TVs\' answers are let in at root\'s next look (%s)' % e, 'debug')
+            return ''
+        return ('The firewall is only now being told to let the TVs\' answers in - search again in a '
+                'few seconds.')
 
     def fw_sport_ok(self):
         """Whether root's helper takes a rule by the port an answer comes from (5.53.3)."""
