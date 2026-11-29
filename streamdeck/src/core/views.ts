@@ -27,7 +27,7 @@ import { dataUri, svgDoc } from "./svg.js";
 import { factsOf, faceOfSummary, recipientWord, summaryOf, type Member, type Summary } from "./extra.js";
 import { extraFeedback, renderExtra } from "./extra-render.js";
 import { countdown, isExtraKind, itemFor, NEEDS_ZIGMON, needs, needsWords, POWER_SPANS, spanWord, stepMinutes, type ExtraKind, type NewKind } from "./kinds.js";
-import { DIAL_PUSH_KEY, isTvKind, PAD_KEY, tvKeyOf, type PadPlace, type TvKind } from "./tv.js";
+import { dialPushKey, isTvKind, PAD_KEY, tvKeyFor, type PadPlace, type TvKind } from "./tv.js";
 import type { TvCtx } from "./extra.js";
 import { CALC_NEEDS, calcFacts, calcLook } from "./calc.js";
 
@@ -948,8 +948,7 @@ export class ActionView implements HubView {
         return this.settings.tvApp && it.actions.includes("app") ? { id: it.id, action: "app", value: this.settings.tvApp } : null;
       case "tvremote": {
         if (this.surface.controller === "Encoder") {
-          const push = (this.settings.tvPush ?? "mute") as keyof typeof DIAL_PUSH_KEY;
-          return it.actions.includes("key") ? { id: it.id, action: "key", value: DIAL_PUSH_KEY[push] ?? "KEY_MUTE" } : null;
+          return it.actions.includes("key") ? { id: it.id, action: "key", value: dialPushKey(this.settings.tvPush, it.tv) } : null;
         }
         const place = (this.settings.tvPad ?? "ok") as PadPlace;
         if (place === "power") return it.actions.includes("power") ? { id: it.id, action: "power", value: "toggle" } : null;
@@ -1317,14 +1316,17 @@ export class ActionView implements HubView {
         return { push: (this.needsHold(this.item) ? "Hold: " : "") + w, touch: w };
       }
       case "tvkey": {
-        const w = this.settings.tvKey ? tvKeyOf(this.settings.tvKey).name : "Key";
+        const w = this.settings.tvKey ? tvKeyFor(this.settings.tvKey, this.item?.tv).name : "Key";
         return { push: (this.needsHold(this.item) ? "Hold: " : "") + w, touch: w };
       }
       case "tvapp":
         return { push: (this.needsHold(this.item) ? "Hold: " : "") + "Start the app", touch: "Start the app" };
       case "tvremote": {
-        const p = this.settings.tvPush ?? "mute";
-        return { push: p === "ok" ? "OK" : p === "home" ? "Home" : p === "play" ? "Play" : "Mute", rotate: "Volume", touch: "Power" };
+        // (1.3.3) what the push sends on this TV: an Apple TV has no mute (its Select, Play / Pause)
+        const k = dialPushKey(this.settings.tvPush, this.item?.tv);
+        const apple = this.item?.tv?.brand === "apple";
+        return { push: k === "KEY_ENTER" ? (apple ? "Select" : "OK") : k === "KEY_HOME" ? "Home" : k === "KEY_PLAY" ? "Play" : k === "KEY_PLAYPAUSE" ? "Play/Pause" : "Mute",
+          rotate: "Volume", touch: apple ? "Wake / sleep" : "Power" };
       }
     }
   }
@@ -1555,7 +1557,7 @@ export class ActionView implements HubView {
   private repeats(cmd: Omit<Command, "deck">): boolean {
     if (this.kind !== "tvkey" && this.kind !== "tvremote") return false;
     if (this.surface.controller !== "Keypad" || this.settings.tvRepeat === false || cmd.action !== "key" || typeof cmd.value !== "string") return false;
-    return tvKeyOf(cmd.value).repeat === true;
+    return tvKeyFor(cmd.value, this.item?.tv).repeat === true;
   }
 
   private stopRepeat(): void {

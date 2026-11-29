@@ -48,7 +48,7 @@ export function needs(kind: ExtraKind): string[] {
 
 /** (1.3.2) The line under "Needs ZIGMon" on a key whose ZIGMon is too old. */
 export function needsWords(kind: ExtraKind): string {
-  return isTvKind(kind) ? "with Samsung TVs" : NEEDS_ZIGMON + " or newer";
+  return isTvKind(kind) ? "with TVs" : NEEDS_ZIGMON + " or newer";
 }
 
 /** The version that brought them, as the keys and the inspector say it. */

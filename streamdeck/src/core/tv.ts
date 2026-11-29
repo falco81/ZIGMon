@@ -1,5 +1,5 @@
 /**
- * (1.3.2) The Samsung TVs of ZIGMon: the four TV actions, the remote's keys as a person picks them
+ * (1.3.2) The TVs of ZIGMon (1.3.3: a Samsung, an Apple TV or an LG): the four TV actions, the remote's keys as a person picks them
  * (their codes, friendly names and icons), the TV block of a catalogue item parsed strictly, and
  * what each key or pad place sends. Shared by the plugin and the property inspector (no Node, no
  * SDK here). ZIGMon talks to the TV; the plugin only ever names a key, an app or a power.
@@ -77,6 +77,18 @@ export const TV_KEYS: readonly TvKey[] = [
   { code: "KEY_TV", name: "Live TV", short: "TV", icon: "tv", group: "input" },
   { code: "KEY_PICTURE_SIZE", name: "Picture size", short: "Size", icon: "grid", group: "picture" },
   { code: "KEY_SLEEP", name: "Sleep timer", short: "Sleep", icon: "moon", group: "picture" },
+  // (1.3.3) an Apple TV's own, and an LG's: ZIGMon names them in the same KEY_ way
+  { code: "KEY_PLAYPAUSE", name: "Play / Pause", short: "Play/Pause", icon: "play", group: "media" },
+  { code: "KEY_SKIP_BACK", name: "Skip back 10 s", short: "−10 s", icon: "rewind", group: "media" },
+  { code: "KEY_SKIP_FWD", name: "Skip forward 10 s", short: "+10 s", icon: "forward", group: "media" },
+  { code: "KEY_PREV", name: "Previous", short: "Prev", icon: "rewind", group: "media" },
+  { code: "KEY_NEXT", name: "Next", short: "Next", icon: "forward", group: "media" },
+  { code: "KEY_APP_SWITCHER", name: "App switcher", short: "Apps", icon: "grid", group: "nav" },
+  { code: "KEY_SCREENSAVER", name: "Screensaver", short: "Saver", icon: "moon", group: "nav" },
+  { code: "KEY_PAGEUP", name: "Page up", short: "Page ↑", icon: "up", group: "nav" },
+  { code: "KEY_PAGEDOWN", name: "Page down", short: "Page ↓", icon: "down", group: "nav" },
+  { code: "KEY_RECENT", name: "Recent apps", short: "Recent", icon: "apps", group: "nav" },
+  { code: "KEY_AD", name: "Audio description", short: "AD", icon: "message", group: "media" },
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((i): TvKey => ({ code: "KEY_" + i, name: "Number " + i, short: String(i), icon: "remote", group: "number" })),
 ];
 
@@ -107,11 +119,45 @@ export function tvKeyOf(code: string | undefined): TvKey {
   return { code: c, name: word.charAt(0).toUpperCase() + word.slice(1), short: word.slice(0, 8), icon: "remote", group: "nav" };
 }
 
-/** The keys matching what was typed in the inspector's search: by name, short word, code or group. */
-export function searchKeys(q: string): TvKey[] {
+/** (1.3.3) The TV brands ZIGMon has, and what a brand calls a key its own way (an Apple TV's OK is Select). */
+export const TV_BRANDS = ["samsung", "apple", "lg"] as const;
+export type TvBrand = (typeof TV_BRANDS)[number];
+const BRAND_NAMES: Readonly<Record<TvBrand, Readonly<Record<string, [string, string]>>>> = {
+  samsung: {},
+  apple: {
+    KEY_ENTER: ["Select", "Select"], KEY_MENU: ["Menu (Back)", "Menu"], KEY_RETURN: ["Back (Menu)", "Back"], KEY_HOME: ["Home (TV)", "Home"],
+    KEY_POWER: ["Power (wake / sleep)", "Power"], KEY_TV: ["TV app (Home)", "TV"],
+    KEY_REWIND: ["Rewind (back 10 s)", "Rew"], KEY_FF: ["Fast forward (on 10 s)", "FF"],
+  },
+  lg: { KEY_SOURCE: ["Inputs", "Inputs"], KEY_MENU: ["Settings menu", "Menu"], KEY_PICTURE_SIZE: ["Aspect ratio", "Aspect"] },
+};
+
+/** A key as a brand's TV calls it. */
+export function brandKey(k: TvKey, brand: TvBrand | undefined): TvKey {
+  const w = brand ? BRAND_NAMES[brand][k.code] : undefined;
+  return w ? { ...k, name: w[0], short: w[1] } : k;
+}
+
+/** (1.3.3) The keys a TV has (ZIGMon says which), in the list's order; an older ZIGMon says none: a Samsung's. */
+export function keysFor(tv: TvInfo | undefined): TvKey[] {
+  const brand = tv?.brand ?? "samsung";
+  const has = tv?.keys;
+  const base = has === undefined ? TV_KEYS.slice(0, TV_KEYS.findIndex((k) => k.code === "KEY_PLAYPAUSE")).concat(TV_KEYS.filter((k) => /^KEY_\d$/.test(k.code)))
+    : TV_KEYS.filter((k) => has.includes(k.code));
+  return base.map((k) => brandKey(k, brand));
+}
+
+/** A key by its code, as this TV calls it. */
+export function tvKeyFor(code: string | undefined, tv: TvInfo | undefined): TvKey {
+  return brandKey(tvKeyOf(code), tv?.brand);
+}
+
+/** The keys matching what was typed in the inspector's search: by name, short word, code or group - of this TV's keys. */
+export function searchKeys(q: string, tv?: TvInfo): TvKey[] {
   const t = q.trim().toLowerCase();
-  if (!t) return [...TV_KEYS];
-  return TV_KEYS.filter((k) => [k.name, k.short, k.code, TV_GROUP_WORDS[k.group]].some((s) => s.toLowerCase().includes(t)));
+  const keys = tv ? keysFor(tv) : [...TV_KEYS];
+  if (!t) return keys;
+  return keys.filter((k) => [k.name, k.short, k.code, TV_GROUP_WORDS[k.group]].some((s) => s.toLowerCase().includes(t)));
 }
 
 /** (1.3.2) TV Remote on keys: the place of a d-pad (or a remote's key beside it) each key is. */
@@ -124,9 +170,31 @@ export const PAD_KEY: Readonly<Record<PadPlace, string>> = {
 /** The places that are the pad itself (drawn as its ring, the place lit). */
 export const PAD_RING: ReadonlySet<string> = new Set(["up", "down", "left", "right", "ok"]);
 
-/** What a TV Remote dial's push does. */
-export const DIAL_PUSH = ["mute", "ok", "home", "play"] as const;
-export const DIAL_PUSH_KEY: Readonly<Record<(typeof DIAL_PUSH)[number], string>> = { mute: "KEY_MUTE", ok: "KEY_ENTER", home: "KEY_HOME", play: "KEY_PLAY" };
+/** What a TV Remote dial's push does (1.3.3: play / pause too - an Apple TV's, which has no mute). */
+export const DIAL_PUSH = ["mute", "ok", "home", "play", "playpause"] as const;
+export const DIAL_PUSH_KEY: Readonly<Record<(typeof DIAL_PUSH)[number], string>> = {
+  mute: "KEY_MUTE", ok: "KEY_ENTER", home: "KEY_HOME", play: "KEY_PLAY", playpause: "KEY_PLAYPAUSE",
+};
+
+/** (1.3.3) The places a TV has: those whose key it has (the power always). */
+export function padPlacesFor(tv: TvInfo | undefined): PadPlace[] {
+  const has = new Set(keysFor(tv).map((k) => k.code));
+  return PAD_PLACES.filter((p) => p === "power" || has.has(PAD_KEY[p]));
+}
+
+/** (1.3.3) The pushes a TV's dial may have: those whose key it has. */
+export function dialPushesFor(tv: TvInfo | undefined): (typeof DIAL_PUSH)[number][] {
+  const has = new Set(keysFor(tv).map((k) => k.code));
+  return DIAL_PUSH.filter((p) => has.has(DIAL_PUSH_KEY[p]) || (p === "playpause" && has.has("KEY_PLAY")));
+}
+
+/** (1.3.3) The key a dial's push sends: the one chosen, or - a TV without it (an Apple TV has no mute) - play / pause, else OK. */
+export function dialPushKey(push: string | undefined, tv: TvInfo | undefined): string {
+  const want = DIAL_PUSH_KEY[(push ?? "mute") as (typeof DIAL_PUSH)[number]] ?? "KEY_MUTE";
+  if (!tv?.keys) return want;
+  if (tv.keys.includes(want) || (want === "KEY_PLAYPAUSE" && tv.brand !== "apple")) return want;
+  return tv.keys.includes("KEY_PLAYPAUSE") ? "KEY_PLAYPAUSE" : "KEY_ENTER";
+}
 export const TV_POWERS = ["toggle", "on", "off"] as const;
 
 export interface TvApp {
@@ -136,6 +204,10 @@ export interface TvApp {
 }
 export interface TvInfo {
   apps: TvApp[];
+  /** (1.3.3) Which kind of TV; an older ZIGMon says none: a Samsung. */
+  brand?: TvBrand;
+  /** (1.3.3) The key codes it has; an older ZIGMon says none (a Samsung's, every one). */
+  keys?: string[];
 }
 
 function clean(v: unknown, max: number): string {
@@ -165,10 +237,19 @@ export function parseTv(v: unknown): TvInfo | undefined {
       apps.push({ id: o.id, name: clean(o.name, 40) || o.id, fav: o.fav === true });
     }
   }
-  return { apps };
+  const out: TvInfo = { apps };
+  const o = v as Record<string, unknown>;
+  if (typeof o.brand === "string" && (TV_BRANDS as readonly string[]).includes(o.brand)) out.brand = o.brand as TvBrand;
+  if (Array.isArray(o.keys)) {
+    const keys: string[] = [];
+    for (const k of o.keys.slice(0, 200)) if (isKeyCode(k) && !keys.includes(k)) keys.push(k);
+    out.keys = keys;
+  }
+  return out;
 }
 
-/** "On", "Standby", "Off" - the TV's power as the keys say it. */
-export function powerWord(p: unknown): string {
+/** "On", "Standby", "Off" - the TV's power as the keys say it (an Apple TV is "Asleep", or "Away" when not reachable). */
+export function powerWord(p: unknown, brand?: unknown): string {
+  if (brand === "apple") return p === "on" ? "On" : p === "standby" ? "Asleep" : p === "off" ? "Away" : "—";
   return p === "on" ? "On" : p === "standby" ? "Standby" : p === "off" ? "Off" : "—";
 }

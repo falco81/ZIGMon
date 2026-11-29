@@ -10,7 +10,7 @@ import { ACCENTS, colourOf, P } from "../core/palette.js";
 import { lookFor } from "../core/render.js";
 import { THEMES } from "../core/themes.js";
 import { cleanRecipient, FIXED_ITEM, isExtraKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type ExtraKind, type NewKind } from "../core/kinds.js";
-import { isTvKind, KEY_COLOUR, PAD_KEY, PAD_PLACES, searchKeys, TV_GROUP_WORDS, TV_TITLES, tvKeyOf, type TvKey, type TvKind } from "../core/tv.js";
+import { dialPushesFor, isTvKind, KEY_COLOUR, PAD_KEY, padPlacesFor, searchKeys, TV_GROUP_WORDS, TV_TITLES, tvKeyFor, type TvInfo, type TvKey, type TvKind } from "../core/tv.js";
 import { chosenOf, fold, parseSmsBook, searchBook, SMS_TO_MOST, toggled, typedNumber, type SmsBook } from "../core/smsbook.js";
 import { cleanSize, ELEM_KEYS, SIZE_KEYS, TEXT_KEYS, TEXT_MAX, TEXT_MIN, TEXT_STEP } from "../core/textsizes.js";
 import { ELEM_ROLES, type ElemRole, type TextRole } from "../core/svg.js";
@@ -30,7 +30,7 @@ interface PiItem {
   /** (1.3) A computed value's block (checked again by calcEntries: the id must say the same). */
   calc?: unknown;
   /** (1.3.2) A TV's apps (shown with textContent only). */
-  tv?: { apps: { id: string; name: string; fav: boolean }[] } | null;
+  tv?: TvInfo | null;
 }
 /** (1.3) A switch an Away key may turn off as well. */
 interface PiExtra { id: string; name: string; room: string | null; kind: string; icon: string; cap: string; allowed: boolean; hold: boolean }
@@ -1035,21 +1035,24 @@ function optionsCard(): HTMLElement | null {
     case "room":
       card.append(h("div", "note", [ic("dial", "sm"), "On a Stream Deck +, turn the dial through the room's items; the strip shows the one chosen, and a push switches or runs it - each by its own permission and hold."]));
       break;
-    // (1.3.2) the Samsung TVs
+    // (1.3.2) the TVs (1.3.3: a Samsung, an Apple TV or an LG - the keys each has)
     case "tvpower":
-      card.append(...chips("A press of the key / dial", [["toggle", "On / off", "power"], ["on", "Turn on", "power"], ["off", "Turn off", "power"]], String(settings.tvPower ?? "toggle"), "tvPower"));
-      card.append(h("div", "note", [ic("info", "sm"), "ZIGMon turns a TV that is off on with Wake-on-LAN (the TV must allow it), and off with its power key. The key shows On, Standby or Off, and the app in front."]));
+      card.append(...chips("A press of the key / dial", it?.tv?.brand === "apple" ? [["toggle", "Wake / sleep", "power"], ["on", "Wake", "power"], ["off", "Sleep", "power"]]
+        : [["toggle", "On / off", "power"], ["on", "Turn on", "power"], ["off", "Turn off", "power"]], String(settings.tvPower ?? "toggle"), "tvPower"));
+      card.append(h("div", "note", [ic("info", "sm"), it?.tv?.brand === "apple"
+        ? "ZIGMon wakes an Apple TV and puts it to sleep over its own network connection. The key shows On or Asleep, and the app ZIGMon started."
+        : "ZIGMon turns a TV that is off on with Wake-on-LAN (the TV must allow it), and off with its power key. The key shows On, Standby or Off, and the app in front."]));
       break;
     case "tvkey":
-      card.append(...tvKeyPicker());
+      card.append(...tvKeyPicker(it?.tv ?? undefined));
       card.append(toggle("Held down, repeat it (the volume, the channel, the arrows)", "tvRepeat", true));
       break;
     case "tvapp":
       card.append(...tvAppPicker(it));
       break;
     case "tvremote":
-      card.append(...chips("On a dial: a push", [["mute", "Mute", "mute"], ["ok", "OK", "okKey"], ["home", "Home", "home"], ["play", "Play", "play"]], String(settings.tvPush ?? "mute"), "tvPush"));
-      card.append(...tvPadPicker());
+      card.append(...tvPushChips(it?.tv ?? undefined));
+      card.append(...tvPadPicker(it?.tv ?? undefined));
       card.append(toggle("Held down, repeat it (the volume, the channel, the arrows)", "tvRepeat", true));
       card.append(h("div", "note", [ic("dial", "sm"), "On a Stream Deck +: turn for the volume, push as chosen above, touch the strip to turn the TV on or off. On keys: put five TV Remote keys in a cross - Up, Left, OK, Right, Down - and they draw one d-pad."]));
       break;
@@ -1074,7 +1077,17 @@ function optionsCard(): HTMLElement | null {
 let keyQuery = "";
 
 /** TV Key: every key of the remote with its name and icon, searchable, grouped; the one chosen marked. */
-function tvKeyPicker(): HTMLElement[] {
+/** (1.3.3) A dial's push: the pushes this TV has (an Apple TV: no mute; Select, Home, Play / Pause). */
+function tvPushChips(tv: TvInfo | undefined): HTMLElement[] {
+  const words: Record<string, [string, string]> = {
+    mute: ["Mute", "mute"], ok: [tv?.brand === "apple" ? "Select" : "OK", "okKey"], home: ["Home", "home"], play: ["Play", "play"], playpause: ["Play / Pause", "play"],
+  };
+  const have = dialPushesFor(tv);
+  const cur = String(settings.tvPush ?? (have.includes("mute") ? "mute" : "playpause"));
+  return chips("On a dial: a push", have.map((p) => [p, words[p]![0], words[p]![1]] as [string, string, string]), have.includes(cur as never) ? cur : have[0] ?? "ok", "tvPush");
+}
+
+function tvKeyPicker(tv?: TvInfo): HTMLElement[] {
   const cur = typeof settings.tvKey === "string" ? settings.tvKey : "";
   const search = h("input", "in") as HTMLInputElement;
   search.type = "search";
@@ -1084,7 +1097,7 @@ function tvKeyPicker(): HTMLElement[] {
   const list = h("div", "list keys");
   const paint = () => {
     list.replaceChildren();
-    const hits = searchKeys(keyQuery);
+    const hits = searchKeys(keyQuery, tv);
     if (!hits.length) list.append(h("div", "empty", [ic("search"), "No key is called “" + keyQuery + "”"]));
     let group = "";
     for (const k of hits) {
@@ -1100,7 +1113,7 @@ function tvKeyPicker(): HTMLElement[] {
     paint();
   });
   paint();
-  const chosen = cur ? tvKeyOf(cur) : null;
+  const chosen = cur ? tvKeyFor(cur, tv) : null;
   return [
     h("label", "f", ["The key"]),
     chosen ? h("div", "picked", [tile(chosen.icon, KEY_COLOUR[chosen.code] ?? P.purple), h("div", "grow", [h("div", "n", [chosen.name]), h("div", "s", [chosen.code + (chosen.repeat ? " · repeats while held" : "")])])]) : h("div", "note", [ic("remote", "sm"), "Pick the key this Stream Deck key presses."]),
@@ -1136,19 +1149,21 @@ function tvAppPicker(it: PiItem | undefined): HTMLElement[] {
 }
 
 /** TV Remote on keys: the place of the d-pad (or a key beside it), chosen on a little remote. */
-function tvPadPicker(): HTMLElement[] {
+function tvPadPicker(tv?: TvInfo): HTMLElement[] {
   const cur = String(settings.tvPad ?? "ok");
-  const words: Record<string, string> = { up: "Up", left: "Left", ok: "OK", right: "Right", down: "Down", back: "Back", home: "Home", volup: "Vol +", voldown: "Vol −",
-    mute: "Mute", chup: "CH +", chdown: "CH −", power: "Power", source: "Source" };
+  const apple = tv?.brand === "apple";
+  const words: Record<string, string> = { up: "Up", left: "Left", ok: apple ? "Select" : "OK", right: "Right", down: "Down", back: apple ? "Menu" : "Back", home: "Home", volup: "Vol +", voldown: "Vol −",
+    mute: "Mute", chup: "CH +", chdown: "CH −", power: "Power", source: tv?.brand === "lg" ? "Inputs" : "Source" };
+  const places = padPlacesFor(tv);
   const cell = (pl: string) => {
-    const k = tvKeyOf(PAD_KEY[pl as keyof typeof PAD_KEY]);
+    const k = tvKeyFor(PAD_KEY[pl as keyof typeof PAD_KEY], tv);
     const b = h("button", "chip" + (cur === pl ? " on" : ""), [ic(pl === "power" ? "power" : k.icon, "sm"), words[pl] ?? pl]);
     b.type = "button";
     b.addEventListener("click", () => saveSettings({ tvPad: pl }));
     return b;
   };
   const pad = h("div", "padgrid", [h("span"), cell("up"), h("span"), cell("left"), cell("ok"), cell("right"), h("span"), cell("down"), h("span")]);
-  const more = h("div", "chips", PAD_PLACES.filter((x) => !["up", "down", "left", "right", "ok"].includes(x)).map(cell));
+  const more = h("div", "chips", places.filter((x) => !["up", "down", "left", "right", "ok"].includes(x)).map(cell));
   return [h("label", "f", ["On a key: its place"]), pad, more];
 }
 

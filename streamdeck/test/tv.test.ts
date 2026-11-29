@@ -242,10 +242,10 @@ describe("what a press, a hold, a turn, a push and a touch send", () => {
 });
 
 describe("what the keys say", () => {
-  it("an older ZIGMon: Needs ZIGMon with Samsung TVs; nothing picked: Pick a key / an app", () => {
+  it("an older ZIGMon: Needs ZIGMon with TVs; nothing picked: Pick a key / an app", () => {
     const { s } = view("tvkey", [parseItem(tvRaw())], { item: "tv:a4307a5e91c2", tvKey: "KEY_HOME" }, { features: ["extended", "timer"] });
     assert.match(s.svg, /Needs ZIGMon/);
-    assert.match(s.svg, /with Samsung TVs/);
+    assert.match(s.svg, /with TVs/);                     // (1.3.3: a Samsung, an Apple TV or an LG)
     assert.match(view("tvkey", [parseItem(tvRaw())], { item: "tv:a4307a5e91c2" }).s.svg, /Pick a key/);
     assert.match(view("tvapp", [parseItem(tvRaw())], { item: "tv:a4307a5e91c2" }).s.svg, /Pick an app/);
   });

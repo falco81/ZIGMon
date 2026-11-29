@@ -324,6 +324,8 @@ class FakeAppleTV(object):
                 data, addr = self.udp.recvfrom(9000)
             except OSError:
                 return
+            if not addr or not data:
+                return
             self.mdns_asked += 1
             answers = []
             for svc, port, tx in (('_companion-link._tcp.local', self.port, {'rpMd': self.model, 'rpVr': '715.2',

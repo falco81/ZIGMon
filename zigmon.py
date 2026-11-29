@@ -15491,8 +15491,7 @@ class LgTVs(object):
             for port in (sp, pp):
                 try:
                     socket.create_connection((row['host'], port), timeout=min(2.0, self.TV_HTTP_TIMEOUT_S)).close()
-                    return (rt.get('power') if rt.get('kind') in ('cert', 'denied') and rt.get('power') else 'on'), \
-                        rt.get('app') or '', rt.get('app_id') or ''
+                    return 'on', rt.get('app') or '', rt.get('app_id') or ''
                 except OSError:
                     continue
             return 'off', '', ''
@@ -15525,6 +15524,8 @@ class LgTVs(object):
         rt = self._tv_rt_of(tvid)
         how = self._tv_by(origin)
         dev_id = self.tv_device_id(tvid)
+        if rt.get('kind') == 'cert':
+            raise TvError('cert', rt.get('error') or 'its certificate is not the one paired with')
         if head == 'power' or (head == 'key' and arg.partition('@')[0] == 'KEY_POWER'):
             return self._lg_power(row, arg if head == 'power' else 'toggle', origin)
         if rt.get('power') != 'on':
@@ -69654,7 +69655,8 @@ def tlv8_read(data):
 
 # OPACK (Apple's CoreUtils; pyatv's docs): one byte says what follows - 0x01 true, 0x02 false,
 # 0x04 null, 0x05 a UUID, 0x06 a date, 0x07 -1, 0x08-0x2F 0 to 39, 0x30-0x33 an integer of 1, 2,
-# 4 or 8 bytes, 0x35/0x36 floats, 0x40-0x64 text, 0x70-0x94 bytes, 0xA0-0xC4 a pointer back to an
+# 4 or 8 bytes, 0x35/0x36 floats, 0x40-0x64 text (a length of 1-4 bytes), 0x70-0x94 bytes (of 1, 2,
+# 4 or 8 - pyatv's reading, which its documents' table gives as 1-4), 0xA0-0xC4 a pointer back to an
 # object already read, 0xD0-0xDF a list, 0xE0-0xEF a dictionary (F: endless, to 0x03). Little
 # endian. What is written here uses no pointers (a reader takes that); what is read may.
 OPACK_DEPTH = 24
@@ -69715,7 +69717,7 @@ def _opack_put(obj, out, depth):
         _opack_len(out, 0x40, 0x20, ((0x61, 1), (0x62, 2), (0x63, 3), (0x64, 4)), len(raw))
         out += raw
     elif isinstance(obj, (bytes, bytearray)):
-        _opack_len(out, 0x70, 0x20, ((0x91, 1), (0x92, 2), (0x93, 3), (0x94, 4)), len(obj))
+        _opack_len(out, 0x70, 0x20, ((0x91, 1), (0x92, 2), (0x93, 4), (0x94, 8)), len(obj))   # (as pyatv: 4 and 8)
         out += bytes(obj)
     elif isinstance(obj, (list, tuple)):
         if len(obj) < 15:
@@ -69817,7 +69819,7 @@ def _opack_get(d, i, seen, depth):
         if t <= 0x90:
             n = t - 0x70
         else:
-            w = 1 << (t - 0x91)
+            w = 1 << (t - 0x91)                     # 1, 2, 4 or 8 bytes of length, as pyatv reads them
             n = int.from_bytes(take(w), 'little')
             i += w
         if n > OPACK_MOST:
