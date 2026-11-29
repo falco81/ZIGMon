@@ -517,6 +517,7 @@ try:
     atv.new_identity()
     atv.drop()
     check(until(lambda: rt().get('kind') == 'cert', 8), 'another Apple TV not noticed: %r' % {k: rt().get(k) for k in ('kind', 'error')})
+    until(lambda: any('not the Apple TV paired with' in e for e in events()), 4)
     with d.store.lock:
         lv = d.store.db.execute("SELECT level FROM events WHERE detail LIKE '%not the Apple TV paired with%'").fetchall()
     check(len(lv) == 1 and lv[0][0] == 'crit', 'the crit event, once: %r' % lv)

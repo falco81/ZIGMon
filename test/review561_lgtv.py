@@ -307,6 +307,7 @@ try:
     tv.new_cert()
     tv.restart()
     check(until(lambda: rt().get('kind') == 'cert', 8), 'another certificate not noticed: %r' % rt().get('kind'))
+    until(lambda: any('certificate is not the one paired' in e for e in events()), 4)
     with d.store.lock:
         lv = d.store.db.execute("SELECT level FROM events WHERE detail LIKE '%LG TV Bedroom LG: its certificate is not the one%'").fetchall()
     check(len(lv) == 1 and lv[0][0] == 'crit', 'the crit event, once: %r' % lv)
