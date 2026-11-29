@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #define BLE_ADDR_PUBLIC 0
+typedef struct { uint8_t type; uint8_t val[6]; } ble_addr_t;   // (BLE HID) NimBLE's C address
 typedef enum { ESP_PWR_LVL_N12 = 0, ESP_PWR_LVL_P3 = 5, ESP_PWR_LVL_P9 = 7 } esp_power_level_t;
 enum class NimBLETxPowerType { All = 0, Advertise = 1, Scan = 2, Connection = 3 };
 class NimBLEUUID {
@@ -21,6 +22,8 @@ class NimBLEUUID {
 class NimBLEAddress {
  public:
   NimBLEAddress();
+  NimBLEAddress(const uint64_t& address, uint8_t type);
+  NimBLEAddress(const ble_addr_t address);
   NimBLEAddress(const std::string& stringAddress, uint8_t type);
   std::string toString() const;
   uint8_t getType() const;
@@ -121,6 +124,68 @@ class NimBLEAdvertising {
   bool setAdvertisementData(const NimBLEAdvertisementData& advertisementData);
 };
 
+
+// (BLE HID, PROTOCOL.md 19) the peripheral side: a GATT server, NimBLE's HID device, security, bonds
+#define BLE_HS_IO_NO_INPUT_OUTPUT 3
+#define BLE_GAP_CONN_MODE_UND 2
+#define BLE_SM_PAIR_KEY_DIST_ENC 0x01
+#define BLE_SM_PAIR_KEY_DIST_ID 0x02
+#define BLE_HS_CONN_HANDLE_NONE 0xffff
+struct ble_gap_sec_state { unsigned encrypted : 1; unsigned authenticated : 1; unsigned bonded : 1; unsigned key_size : 5; };
+struct ble_gap_conn_desc {
+  struct ble_gap_sec_state sec_state;
+  ble_addr_t our_id_addr, peer_id_addr, our_ota_addr, peer_ota_addr;
+  uint16_t conn_handle, conn_itvl, conn_latency, supervision_timeout;
+  uint8_t role, master_clock_accuracy;
+};
+class NimBLECharacteristic {
+ public:
+  void setValue(const uint8_t* data, size_t size);
+  NimBLEAttValue getValue(time_t* timestamp = nullptr);
+  bool notify(uint16_t connHandle = BLE_HS_CONN_HANDLE_NONE) const;
+};
+class NimBLEConnInfo {
+ public:
+  NimBLEAddress getIdAddress() const;
+  uint16_t getConnHandle() const;
+  bool isBonded() const;
+  bool isEncrypted() const;
+};
+class NimBLEServer;
+class NimBLEServerCallbacks {
+ public:
+  virtual ~NimBLEServerCallbacks() {}
+  virtual void onConnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo);
+  virtual void onDisconnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo, int reason);
+  virtual uint32_t onPassKeyDisplay();
+  virtual void onConfirmPassKey(NimBLEConnInfo& connInfo, uint32_t pin);
+  virtual void onAuthenticationComplete(NimBLEConnInfo& connInfo);
+};
+class NimBLEServer {
+ public:
+  uint8_t getConnectedCount() const;
+  bool disconnect(uint16_t connHandle, uint8_t reason = 0x13) const;
+  void setCallbacks(NimBLEServerCallbacks* pCallbacks, bool deleteCallbacks = true);
+  void updateConnParams(uint16_t connHandle, uint16_t minInterval, uint16_t maxInterval, uint16_t latency, uint16_t timeout) const;
+  void advertiseOnDisconnect(bool enable);
+  bool start();
+};
+class NimBLEHIDDevice {
+ public:
+  NimBLEHIDDevice(NimBLEServer* server);
+  void setReportMap(uint8_t* map, uint16_t);
+  void startServices() __attribute__((deprecated("Services are now started by the server when start() is called")));
+  bool setManufacturer(const std::string& name);
+  void setPnp(uint8_t sig, uint16_t vid, uint16_t pid, uint16_t version);
+  void setHidInfo(uint8_t country, uint8_t flags);
+  void setBatteryLevel(uint8_t level, bool notify = false);
+  NimBLECharacteristic* getInputReport(uint8_t reportId);
+  NimBLECharacteristic* getOutputReport(uint8_t reportId);
+  NimBLECharacteristic* getProtocolMode();
+  NimBLECharacteristic* getBootInput();
+  NimBLECharacteristic* getBootOutput();
+};
+
 class NimBLEDevice {
  public:
   static NimBLEAdvertising* getAdvertising();
@@ -129,4 +194,14 @@ class NimBLEDevice {
   static NimBLEScan* getScan();
   static NimBLEClient* createClient();
   static bool deleteClient(NimBLEClient* pClient);
+  static NimBLEServer* createServer();
+  static bool setDeviceName(const std::string& deviceName);
+  static void setSecurityAuth(bool bonding, bool mitm, bool sc);
+  static void setSecurityIOCap(uint8_t iocap);
+  static void setSecurityInitKey(uint8_t init_key);
+  static void setSecurityRespKey(uint8_t init_key);
+  static bool startSecurity(uint16_t connHandle, int* rcPtr = nullptr);
+  static bool deleteBond(const NimBLEAddress& address);
+  static int getNumBonds();
+  static NimBLEAddress getBondedAddress(int index);
 };

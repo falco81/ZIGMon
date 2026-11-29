@@ -1846,3 +1846,117 @@ are `info` and stay on the gateway's page. Each kind and address once per `alert
 (the rest waits). **ZIGMon** (5.62) turns a `crit`/`warn` one into a security event of the house, "ESP32 gateway
 <name>, Wi-Fi: <text>", once per kind and address per 5 minutes and at most 30 an hour per gateway; it never asks
 for station lists.
+
+## 19. The Bluetooth remote: the gateway as a BLE HID device (module `blehid`, ZIGMon 5.63, additive)
+
+Nothing in sections 1-18 changes; everything here is additive. GW_FW_VERSION is unchanged; the module says `1.0.0`.
+
+### 19.1 What it is
+
+The gateway advertises and pairs as a Bluetooth LE **HID-over-GATT** device (HOGP: the HID service 0x1812, device
+information 0x180A, battery 0x180F at 100 %) - a keyboard with consumer control - to a TV, a streamer or a computer
+(the "host"): Samsung Tizen, Android TV / Google TV, Fire TV, Apple TV (as a keyboard), Windows, macOS, Linux.
+NimBLE-Arduino 1.4 and 2.x (`NimBLEHIDDevice`). **Off by default** (the switch of 11.1); switching it off stops the
+advertising and drops the link (the GATT services stay registered until a restart - nobody reaches them without
+advertising).
+
+- **The report map** (`hid_report.cpp`, 90 bytes): report 1 a boot-compatible keyboard (8 modifier bits, a reserved
+  byte, 6 key slots 0-101; 5 LED bits as output, read and ignored), report 2 consumer control (one 16-bit usage,
+  0-0x3FF). In the boot protocol (protocol mode 0) the keyboard goes to the boot input report.
+- **Keys** (`"key"` names, any case; aliases `enter`/`select` = `ok`, `return` = `back`, `escape` = `esc`, `vol_up`, ...):
+  keyboard page - `up` `down` `left` `right` `ok` (Enter) `esc` `context` (the Application key) `pageup` `pagedown`
+  `backspace` `delete` `tab` `space` `0`-`9` `f1`-`f12`; consumer page - `back` (AC Back 0x224) `home` (AC Home 0x223)
+  `menu` (0x40) `search` (0x221) `info` (0x60) `guide` (0x8D) `volup` (0xE9) `voldown` (0xEA) `mute` (0xE2) `playpause`
+  (0xCD) `play` `pause` `stop` `next` (0xB5) `prev` (0xB6) `ff` `rewind` `record` `chup` (0x9C) `chdown` (0x9D) `power`
+  (0x30) `sleep` (0x32). `media` keys are the consumer ones of sound, playback, channels and power. What a host does
+  with each is the host's: Power and Sleep only where it maps them.
+- **Text** is typed on a **US keyboard layout**: ASCII letters, digits, space and punctuation, 1-200 characters
+  (anything else refused, 400). A host set to another layout types other characters for some keys.
+- **Security and bonds**: "Just Works" (no display, no keys on the gateway: `BLE_HS_IO_NO_INPUT_OUTPUT`), LE Secure
+  Connections, the identity keys distributed both ways (a host behind a resolvable private address is known again);
+  NimBLE keeps the bonds in NVS. **Bonding is allowed only while the pairing window is open**; outside it a host that is
+  not paired can connect but not bond, and is dropped once its link is encrypted. Up to **3 hosts**, **one link at a
+  time**. The module keeps, per host: an id (`a1b2c3`, the identity address's last three bytes; a digit added on a
+  clash), a name (`Host DD:EE:FF` until renamed, at most 31 bytes), paired and last connected (NVS namespace
+  `m_blehid`, key `hosts`). At start its hosts are reconciled with NimBLE's bonds (one without a bond is forgotten).
+- **Advertising** (`hid_sched.h`): only while it can lead somewhere - the **pairing window** (default 120 s, 30-300;
+  discoverable, flags 0x06, every 20-30 ms), or **paired hosts and none connected** (connectable but *not
+  discoverable*, flags 0x04: a paired host reconnects, nobody new sees it; every 30-50 ms for 30 s after a link ends or
+  a switch, then every 250-312 ms). Never while a host holds the link, never during a BLE job. The AD: flags,
+  appearance 0x03C1 (keyboard), the 16-bit service UUID 0x1812, the name (the setting, default "ZIGMon Remote";
+  shortened to fit 31 bytes - the full name is the GAP device name).
+- **Who is let in**: a paired host; a new one only within the window (then the window closes - one pairing per window;
+  with 3 hosts paired, pairing is refused until one is forgotten); while a **switch** to another host goes on (30 s
+  after *connect* on a host) only that one. A link not encrypted within 15 s is dropped.
+
+### 19.2 Entities
+
+- `blehid.pair` - type `switch`, "Bluetooth remote: pairing": actions `on` (`args.seconds` 30-300, else the setting)
+  and `off`; value `on|off`; attrs `left` (s), `hosts`, `advertising` (`off|pairing|reconnecting|connected`). `on` is
+  refused (409) with 3 hosts paired.
+- `blehid.<host>` - **type `remote`** (new; additive to section 5's types), one per paired host, named as the host:
+  actions `key`, `media`, `text`, `connect`, `disconnect`; `"keys"`: the key names `key` takes; value `connected`
+  (it holds the link) | `advertising` (nobody does: the gateway advertises for the paired hosts) | `idle` (another host
+  holds the link); attrs `connected` (bool), `address` (the identity address), `last_key`, `last_seen` (unix s),
+  `preferred` (bool).
+  - `key`: `args` `{"key": name, "mode": "press"|"hold"|"down"|"up", "ms": 50-10000 (hold)}` - a press is the key down
+    for the setting *Key press* (default 40 ms), then up; `down` leaves it down (let go within 10 s, else released);
+  - `media`: the same, the consumer media keys only;
+  - `text`: `{"text": "..."}`;
+  - `connect`: make it the preferred host and drop another's link (the switch, above); `disconnect`.
+  A key or text to a host that does not hold the link answers **409** ("not connected: the gateway advertises for it"
+  or "another host is connected (one link at a time)"); a full send queue 409 busy. 202 otherwise, and the result event
+  once the reports are out.
+- A host paired or forgotten: `"added"` / `"removed"` events (ZIGMon describes again); renamed: `"added"`.
+
+### 19.3 Settings, web calls, CLI
+
+- **Settings**: `enabled`, `name` (1-29 characters), `pair_seconds` (30-300), `profile` (`balanced|fast|saver`, the
+  connection parameters asked for, 19.4), `press_ms` (20-300), `type_ms` (5-100, the pause after each typed
+  character's down and up).
+- **Web calls** `/api/m/blehid/x/`: `status` (GET: `on`, `server`, `name`, `advertising`, `pairing_left`, `most`,
+  `typing`, `switching`, `connected`, `hosts` [{`id`, `entity`, `name`, `address`, `random`, `connected`, `preferred`,
+  `paired_at`, `last_seen`, `last_key`}], `link` {`profile`, `min_ms`, `max_ms`, `latency`, `timeout_ms`}, `scan`
+  {`window_ms`, `interval_ms`, `pct`, `why`, `listening`}, `ble_jobs`), `keys` (GET: every key's name, label, group,
+  page, usage), and POST `pair` {`seconds`?}, `pair_stop`, `disconnect`, `select` {`host`}, `forget` {`host`}, `rename`
+  {`host`, `name`}, `key` and `text` (as the actions, to the connected host).
+- **CLI**: `blehid`, `blehid pair [s]`, `blehid stop`, `blehid select|forget <host>`, `blehid disconnect`,
+  `blehid key <name> [hold ms]`, `blehid text <words>`, `blehid keys`.
+
+### 19.4 Sharing the radio (`hid_sched.h`, `core_ble.h`'s `Peripheral`, `core_blescan.h`'s `setLinkUp`)
+
+The ESP32 has one radio and one BLE controller. The HID link is a long-lived connection in the **peripheral** role
+beside the **central** role of the Yeelock jobs, the passive scan (11.3, 11.4), a light remote's advertising bursts
+(11.9), and Wi-Fi. NimBLE runs both roles at once; the controller schedules the link's connection events first.
+
+- **Connection parameters** the gateway asks for 4 s after the link is up (the host decides): *balanced* 30-50 ms,
+  slave latency 4, supervision timeout 5 s (the default); *fast* 15-30 ms, latency 0, 4 s; *saver* 50-100 ms, latency
+  9, 6 s. Keys go out at the next connection event whatever the latency.
+- **The scan while a host is connected**: its window shrinks to 30 ms of every 100 beside Wi-Fi (was 40) and to 60 of
+  100 with the whole radio on Ethernet (was 100); `why` is `"hid link"`. A sensor that advertises rarely may be heard a
+  little less often.
+- **Jobs**: before each BLE job the advertising stops; after it, it starts again (with the HID data: a light remote's
+  burst changes the advertising). A Yeelock job runs while a host holds the link: the link goes on (the central
+  connection is a second one; NimBLE allows 3).
+- **Limits, honestly**: one HID link at a time; a host that is off cannot be woken over BLE (whether a TV in standby
+  listens for its paired keyboard is the TV's - many do not); `power` acts only where the host maps it; a host sees
+  the gateway as a keyboard and may ask for a keyboard layout; text only on a US layout; no microphone, no IR; switching
+  the module off needs no restart, but the GATT services stay registered until one.
+
+### 19.5 ZIGMon (5.63)
+
+- A host is a device of the house (`esp:<gw>:blehid.<host>`) and a **target** of its own, `remote:<gw>:<host>`, in
+  rules, scenes, scripts and the editors (`switch_targets` kind `remote`): `key:KEY_X[@s]` (the TV key codes, mapped:
+  KEY_ENTER `ok`, KEY_RETURN `back`, KEY_EXIT `esc`, KEY_HOME `home`, KEY_MENU `menu`, KEY_TOOLS `context`, ...; or the
+  gateway's own names, `key:up`), `volume:up|down|mute`, `channel:up|down`, `power:on|off|toggle` (the power key),
+  `text:...`; an app, an input or a message refused in words. It is no longer offered as an `esp:` target.
+- **A TV linked to a host** (Settings → Devices → TVs → *Bluetooth remote*; `POST /api/tv {"action": "ble", "id", "gw",
+  "host", "via"}`, an administrator's; `gw` empty unlinks; one TV per host): `via` `network` (the link kept, not
+  used), `ble` (keys, the volume, the channel, the power key and text over the gateway; an app, an input, a message
+  over the network; `power:on` / `off` send the power key only when ZIGMon does not know the TV to be so already) or
+  `fallback` (the network first; what it did not take - a TV in standby, not reachable - over Bluetooth, said as such).
+  Its `tv:` targets, the dashboard's remote and the Stream Deck go the way chosen.
+- **The Stream Deck** (the plugin unchanged, 1.3.3): a host not linked to a TV is an item under cap `tv`, id
+  `remote:<gw>:<host>`, kind `tv`, brand `remote` (drawn as a Samsung), `keys` the KEY_ codes of the HID key set; a
+  linked TV's item adds those keys and is usable while its host is connected. TV Key, TV Remote (keys and dial) and TV
+  Power work; held, the volume, the channels and the arrows repeat as for a network TV.

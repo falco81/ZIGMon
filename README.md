@@ -1162,6 +1162,19 @@ SRP, pair-verify, ChaCha20-Poly1305 frames, OPACK with pointers, mDNS; `test/moc
 the prompt, the pointer socket, SSDP, Wake-on-LAN) and the crypto against its RFCs' vectors; not yet
 against a real Apple TV or LG.*
 
+### A gateway's Bluetooth remote (5.63)
+
+An ESP32 gateway with its module **Bluetooth remote** on (esp32/README.md section 19) is a Bluetooth LE keyboard and
+remote a TV, a streamer or a computer pairs with. Each paired host is a device, and a target
+`remote:<gateway>:<host>` in rules, scenes and scripts: `key:KEY_VOLUP` (or the gateway's own names, `key:up`),
+`volume:up|down|mute`, `channel:up|down`, `power:toggle` (the power key), `text:...`. A TV here can be **linked** to a
+host - its card's *Bluetooth remote* strip: its keys go over the gateway's Bluetooth, over the network with Bluetooth
+as the fallback (a TV in standby, or not reachable over the network, still gets them), or over the network as before.
+Its `tv:` targets, the dashboard's remote and the Stream Deck go that way. A host that is not a TV's (a PC, a
+streamer) is a TV item on the Stream Deck under the `tv` permission: TV Key, TV Remote and TV Power work, with the
+keys a Bluetooth remote has (no apps, no inputs). One host holds the gateway's link at a time: a key to another one
+says so.
+
 ## Rooms and heating
 
 **A room is a name and the things in it.** Under Control → Automation, make

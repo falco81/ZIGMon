@@ -214,6 +214,12 @@ echo
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_known.cpp" "$sketch/ble_known.cpp" -o "$out/known"
 "$out/known"
+# (PROTOCOL.md 19) the BLE HID remote: the report map (a small descriptor parser), the keys and their usages, the
+# reports, text on a US layout, the hosts (3, forget, the preferred one, NimBLE's bonds), the BLE role scheduling
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_blehid.cpp" "$sketch/hid_report.cpp" "$sketch/hid_bonds.cpp" \
+  "$sketch/hid_sched.cpp" "$sketch/core_bleduty.cpp" -o "$out/blehid"
+"$out/blehid"
 
 echo
 echo "== syntax check of the whole sketch against tests/stubs"
