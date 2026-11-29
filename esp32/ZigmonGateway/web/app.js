@@ -2421,10 +2421,6 @@
       notes ? h('div.help', notes) : null,
       others.length ? h('div.help', { style: 'margin-top:10px' }, 'In use elsewhere: ', others.map((p, i) => [i ? ', ' : '', h('b', 'GPIO ' + p.pin), ' ' + p.module + ' (' + p.role + ')'])) : null);
   }
-  function offBanner(what, on) {
-    return banner('info', 'power', h('div', h('b', what + ' is off. '), 'Nothing runs and no pin is touched until you switch it on. Set the pins below, then switch it on.'),
-      on ? h('div', { style: 'margin-top:10px' }, on) : null);
-  }
   async function saveModule(ctx, values, btn, okText) {
     await withBusy(btn, async () => {
       await api('/m/' + ctx.id + '/settings', values);
@@ -2433,6 +2429,17 @@
       render();
     });
   }
+  // (ownsSwitch) the bar's switch: the settings with "enabled", as Save sends them; a refusal reaches the bar
+  async function ownSwitch(ctx, values, okText) {
+    await api('/m/' + ctx.id + '/settings', values);
+    ctx.dirty = false;
+    toast(okText, 'ok');
+    S.modules = (await api('/modules').catch(() => ({}))).modules || S.modules;
+    drawNav();
+    render();
+  }
+  // why it cannot be switched on yet: no pins (a board without a free GPIO header says so: board::gpioProblem)
+  function pinsFirst(st) { return st.gpio_problem ? cap(st.gpio_problem) + '.' : 'Set the pins below first, then switch it on.'; }
   function learnTimer(l) { const s = l.left_s | 0; return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
   async function learnToggle(ctx, on) {
     const r = await api('/m/' + ctx.id + '/x/learn', on ? { on: true, clear: !(ctx.learn && ctx.learn.captures && ctx.learn.captures.length) } : { on: false });
@@ -2507,16 +2514,20 @@
     ctx.cards.className = 'irrf';
     clear(ctx.cards);
     // -- settings
-    const en = h('input.toggle', { type: 'checkbox', checked: on, 'aria-label': 'Infrared on or off' });
     const tx = pinIn(st.send_pin), rx = pinIn(st.recv_pin);
     const khz = numIn(st.carrier || 38, 30, 56, { 'aria-label': 'kHz' });
     const rep = h('input', { type: 'checkbox', checked: !!st.report });
     const save = h('button.primary', { type: 'button' }, 'Save');
-    const values = () => ({ enabled: en.checked, send_pin: readPin(tx, 'Send GPIO'), recv_pin: readPin(rx, 'Receive GPIO'), carrier: Number(khz.value) || 38, report: rep.checked });
-    save.addEventListener('click', () => saveModule(ctx, values(), save, en.checked ? 'Infrared: saved' : 'Infrared: off'));
-    en.addEventListener('change', () => saveModule(ctx, values(), null, en.checked ? 'Infrared is on' : 'Infrared is off'));
+    const values = (en) => ({ enabled: en, send_pin: readPin(tx, 'Send GPIO'), recv_pin: readPin(rx, 'Receive GPIO'), carrier: Number(khz.value) || 38, report: rep.checked });
+    save.addEventListener('click', () => saveModule(ctx, values(on), save, 'Infrared: saved'));
+    // the switch is the bar at the top (modBar): on once a send or a receive GPIO is set
+    ctx.own = {
+      set: (en) => ownSwitch(ctx, values(en), en ? 'Infrared is on' : 'Infrared is off'),
+      why: () => st.library === false ? 'This firmware was built without IRremoteESP8266: it cannot be switched on.'
+        : Number(tx.value === '' ? -1 : tx.value) < 0 && Number(rx.value === '' ? -1 : rx.value) < 0 ? pinsFirst(st) : null,
+    };
     const setCard = dirtyOn(ctx, h('div.card',
-      h('h2', icon('remote'), 'Infrared', h('span.right', en)),
+      h('h2', icon('remote'), 'Infrared'),
       st.library === false ? banner('warn', 'alert', 'This firmware was built without IRremoteESP8266 (GW_WITH_IR 0).') : null,
       h('div.form-grid',
         fld('Send GPIO', tx, 'The IR LED\'s transistor. -1 = none.'),
@@ -2526,7 +2537,9 @@
       h('div.card-foot', h('div.help', on ? units.length + ' AC unit' + (units.length === 1 ? '' : 's') + ' · ' + buttons.length + ' button' + (buttons.length === 1 ? '' : 's') : 'Off: no pins are touched.'), save)));
     const top = h('div.grid.g2', setCard, wiringCard('Wiring', IR_WIRING,
       'A 10 kΩ from the base to GND keeps the LED dark while the GPIO floats (at boot). The receiver runs on 3.3 V. Free S3 pins: 1, 2, 4-18, 21, 38-42, 47.', ctx.pins, 'ir'));
-    add(ctx.cards, [on ? null : offBanner('Infrared', null), top]);
+    setCard.addEventListener('input', () => barSync(ctx));
+    add(ctx.cards, top);
+    queueMicrotask(() => barSync(ctx));   // after clear() has put back what was typed
     if (!on) return;
 
     // -- AC units
@@ -2748,28 +2761,33 @@
     ctx.cards.className = 'irrf';
     clear(ctx.cards);
     ctx.rfRadio = ctx.rfRadio || st.radio || 'cc1101';
-    const en = h('input.toggle', { type: 'checkbox', checked: on, 'aria-label': '433 MHz on or off' });
     const P = {};
     for (const k of ['sck', 'miso', 'mosi', 'csn', 'gdo0', 'gdo2', 'tx_pin', 'rx_pin']) P[k] = pinIn(st[k]);
     const mhz = h('input', { type: 'number', step: '0.01', min: 300, max: 928, inputmode: 'decimal', value: ((st.freq_khz || 433920) / 1000).toFixed(2), 'aria-label': 'MHz' });
     const reps = numIn(st.repeat || 10, 1, 30);
     const rep = h('input', { type: 'checkbox', checked: st.report !== false });
     const radioSeg = segmented([['cc1101', 'CC1101 (SPI)'], ['ook', 'Plain OOK pair']], ctx.rfRadio, (v) => { ctx.rfRadio = v; ctx.dirty = true; rfView(ctx); });
-    const values = () => {
-      const v = { enabled: en.checked, radio: ctx.rfRadio, freq_khz: Math.round(Number(mhz.value) * 1000), repeat: Number(reps.value) || 10, report: rep.checked };
+    const values = (en) => {
+      const v = { enabled: en, radio: ctx.rfRadio, freq_khz: Math.round(Number(mhz.value) * 1000), repeat: Number(reps.value) || 10, report: rep.checked };
       const keys = ctx.rfRadio === 'cc1101' ? ['sck', 'miso', 'mosi', 'csn', 'gdo0', 'gdo2'] : ['tx_pin', 'rx_pin'];
       for (const k of keys) v[k] = readPin(P[k], k.toUpperCase().replace('_PIN', ''));
       return v;
     };
     const save = h('button.primary', { type: 'button' }, 'Save');
-    save.addEventListener('click', () => saveModule(ctx, values(), save, en.checked ? '433 MHz: saved' : '433 MHz: off'));
-    en.addEventListener('change', () => saveModule(ctx, values(), null, en.checked ? '433 MHz is on' : '433 MHz is off'));
+    save.addEventListener('click', () => saveModule(ctx, values(on), save, '433 MHz: saved'));
     const cc = ctx.rfRadio === 'cc1101';
+    // the switch is the bar at the top (modBar): on once the radio's pins are set (as checkRf wants them)
+    const pin = (k) => Number(P[k].value === '' ? -1 : P[k].value);
+    ctx.own = {
+      set: (en) => ownSwitch(ctx, values(en), en ? '433 MHz is on' : '433 MHz is off'),
+      why: () => st.library === false ? 'This firmware was built without rc-switch: it cannot be switched on.'
+        : (cc ? ['sck', 'miso', 'mosi', 'csn', 'gdo0'].some((k) => pin(k) < 0) : pin('tx_pin') < 0 && pin('rx_pin') < 0) ? pinsFirst(st) : null,
+    };
     const pinsGrid = cc
       ? h('div.pin-grid', fld('SCK', P.sck), fld('MISO', P.miso), fld('MOSI', P.mosi), fld('CSN', P.csn), fld('GDO0', P.gdo0), fld('GDO2', P.gdo2))
       : h('div.pin-grid', fld('Transmitter DATA', P.tx_pin), fld('Receiver DATA', P.rx_pin));
     const setCard = dirtyOn(ctx, h('div.card',
-      h('h2', icon('radio'), '433 MHz', h('span.right', en)),
+      h('h2', icon('radio'), '433 MHz'),
       st.library === false ? banner('warn', 'alert', 'This firmware was built without rc-switch (GW_WITH_RF433 0).') : null,
       h('div.field', h('span.lbl', 'Radio'), radioSeg.el),
       pinsGrid,
@@ -2779,10 +2797,11 @@
         fld('Repeats per send', reps, 'Most sockets want 5-10.'),
         switchFld(rep, 'Report received codes', 'Each new code: an rf_received event.')),
       h('div.card-foot', h('div.help', on ? (st.radio_ok ? 'Radio up' : st.radio_problem || 'Starting the radio...') : 'Off: no pins are touched, no radio.'), save)));
-    add(ctx.cards, [on ? null : offBanner('433 MHz', null),
-      on && st.radio_problem ? banner('crit', 'alert', st.radio_problem) : null,
+    setCard.addEventListener('input', () => barSync(ctx));
+    add(ctx.cards, [on && st.radio_problem ? banner('crit', 'alert', st.radio_problem) : null,
       h('div.grid.g2', setCard, wiringCard('Wiring', RF_WIRING[ctx.rfRadio],
         cc ? 'Safe S3 SPI pins: the FSPI defaults 10-13. Keep the CC1101 on 3.3 V: its pins are not 5 V tolerant.' : 'A superheterodyne receiver (RXB6, SRX882) hears far better than the cheap regenerative ones.', ctx.pins, 'rf433'))]);
+    queueMicrotask(() => barSync(ctx));
     if (!on) return;
 
     add(ctx.cards, section('Learned codes', items.length ? badge(items.length + ' code' + (items.length === 1 ? '' : 's'), 'plain') : null));
@@ -2910,7 +2929,6 @@
     const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
     ctx.cards.className = 'irrf lr';
     clear(ctx.cards);
-    const en = h('input.toggle', { type: 'checkbox', checked: on, 'aria-label': 'Light remotes on or off' });
     if (ctx.lrNrf === undefined) ctx.lrNrf = !!st.nrf24;
     if (ctx.lrBle === undefined) ctx.lrBle = !!st.ble;
     // (EFR32) the 2.4 GHz radio: the board's EFR32 or an nRF24L01+
@@ -2927,20 +2945,21 @@
     const pa = segmented([['0', 'Min'], ['1', 'Low'], ['2', 'High'], ['3', 'Max']], ctx.lrPa, (v) => { ctx.lrPa = v; ctx.dirty = true; });
     const reps = numIn(st.repeats || 20, 1, 100);
     const rep = h('input', { type: 'checkbox', checked: st.report !== false });
-    const values = () => {
-      const v = { enabled: en.checked, nrf24: ctx.lrNrf, ble: ctx.lrBle, pa: Number(ctx.lrPa), repeats: Number(reps.value) || 20, report: rep.checked };
+    const values = (en) => {
+      const v = { enabled: en, nrf24: ctx.lrNrf, ble: ctx.lrBle, pa: Number(ctx.lrPa), repeats: Number(reps.value) || 20, report: rep.checked };
       if (efrOk) v.radio24 = ctx.lrR24;
       if (ctx.lrNrf && !viaEfr) for (const k of Object.keys(P)) v[k] = readPin(P[k], k.toUpperCase());
       return v;
     };
     const save = h('button.primary', { type: 'button' }, 'Save');
-    save.addEventListener('click', () => saveModule(ctx, values(), save, 'Light remotes: saved'));
-    en.addEventListener('change', () => saveModule(ctx, values(), null, en.checked ? 'Light remotes are on' : 'Light remotes are off'));
+    save.addEventListener('click', () => saveModule(ctx, values(on), save, 'Light remotes: saved'));
+    // the switch is the bar at the top (modBar); BLE needs no pins, so it can always be switched on
+    ctx.own = { set: (en) => ownSwitch(ctx, values(en), en ? 'Light remotes are on' : 'Light remotes are off'), why: () => null };
     const status = [];
     if (on && st.nrf24) status.push(st.radio_ok ? (st.chip || 'nRF24L01+') + ' up' : st.radio_problem || (viaEfr ? 'Waiting for the EFR32...' : 'Starting the nRF24...'));
     if (on && st.ble) status.push(st.ble_ok ? (st.ble_via_efr32 ? 'BLE ready (sent by the EFR32)' : 'BLE ready') : 'BLE starting...');
     const setCard = dirtyOn(ctx, h('div.card',
-      h('h2', icon('bulb'), 'Light remotes', h('span.right', en)),
+      h('h2', icon('bulb'), 'Light remotes'),
       st.library === false ? banner('info', 'info', 'Built without RF24 (GW_WITH_RF24 0): BLE lamps only.') : null,
       h('div.form-grid',
         switchFld(ble, 'BLE: the ESP32\'s own radio', 'BLE lamps paired and driven directly. No extra hardware.'),
@@ -2962,8 +2981,7 @@
       h('div.lr-need', h('b', icon('bulb'), 'The ESP32 alone (BLE)'), h('div.help', 'Lamps of the LampSmart Pro, FanLamp Pro and ZhiJia apps and their remotes (BLE advertisements): pair the gateway directly, or clone the lamp\'s BLE remote. Nothing to wire.')),
       h('div.lr-need', h('b', icon('radio'), efrOk ? 'Needs the EFR32 (or an nRF24L01+)' : 'Needs an nRF24L01+'), h('div.help', 'Mi-Light / MiBoxer remotes (FUT0xx; RGB+CCT, CCT, RGBW, 8-zone), and other proprietary 2.4 GHz remotes (PL1167 / XN297 style chips): clone them by protocol, or sniff and learn their keys raw.')),
       h('div.help', 'Not sure? Switch BLE on, press Detect and press your remote\'s keys: what it hears tells.'));
-    add(ctx.cards, [on ? null : offBanner('Light remotes', null),
-      on && st.nrf24 && st.radio_problem ? banner('crit', 'alert', st.radio_problem) : null,
+    add(ctx.cards, [on && st.nrf24 && st.radio_problem ? banner('crit', 'alert', st.radio_problem) : null,
       h('div.grid.g2', setCard, ctx.lrNrf && !viaEfr && st.library !== false ? wiringCard('Wiring the nRF24L01+', LR_WIRING,
         'Only 3.3 V: the module is not 5 V tolerant. Solder a 10 µF (or more) capacitor across VCC and GND right at the module: clones need it even more, and a PA+LNA module wants its own 3.3 V regulator. A PCB-antenna module reaches a room or two; the PA+LNA one much further.', ctx.pins, 'lightremote') : needs)]);
     if (ctx.lrNrf && !viaEfr && st.library !== false) ctx.cards.appendChild(needs);
@@ -4223,14 +4241,8 @@
     setTitle(m.name, badge('module v' + m.version, 'plain'));
     const ctx = { id, d, col, token, cards: h('div.grid.g3'), view: MODULE_VIEWS[id] || null };
     const on = m.enabled !== false;
-    const own = !!(ctx.view && ctx.view.all);   // a page that draws its own switch with its settings (ir, rf433)
-    if (!own) add(page, h('div.card.mod-switch' + (on ? '' : '.mod-off'),
-      h('div.ent-icon.' + (on ? 'on' : 'none'), icon(m.icon || 'box')),
-      h('div', { style: 'min-width:0' }, h('div.ent-name', on ? m.name + ' is on' : m.pending === 'on' ? m.name + ': switching on (restarting)' : m.name + ' is off'),
-        h('div.ent-sub', on ? 'Switch it off to stop it completely: no task, no radio time, no memory, no entities.'
-          : 'Off: it does not run and ZIGMon sees no entities of it. Its settings below are kept' +
-            (d.items && d.items.length ? ', and its ' + d.items.length + ' ' + ((col && col.item) || 'item') + (d.items.length === 1 ? '' : 's') + '.' : '.'))),
-      h('div.spacer'), moduleToggle(m)));
+    const own = !!(ctx.view && ctx.view.all);   // a module that keeps its switch with its settings (ir, rf433, lightremote)
+    add(page, modBar(ctx));                      // the switch, the same bar on every module page
     if (!on && !own) {
       ctx.view = null;
     } else if (ctx.view && ctx.view.page) {
@@ -4283,6 +4295,49 @@
     };
     if (ctx.view && ctx.view.refresh) ctx.refresh = (force) => ctx.view.refresh(ctx, force);
     if (on || own) startPoll(() => { if (token === S.pageToken) ctx.refresh(); }, ctx.view && ctx.view.poll || 2000);
+  }
+  // (1.3.0) The module's switch: the same bar at the top of every module page. Most modules switch with
+  // moduleToggle (/m/<id>/enabled: live, or by a restart). One that keeps its switch with its settings
+  // (ownsSwitch: ir, rf433, lightremote) sets ctx.own = { set(on), why() } in its view: set(on) saves its
+  // settings with "enabled", as its Save does; why() says what it needs before it can run (its pins), or null.
+  // barSync(ctx) draws that again: the view calls it once drawn, and as its pins are typed.
+  function modBar(ctx) {
+    const d = ctx.d, m = d.module, col = ctx.col, own = !!(ctx.view && ctx.view.all);
+    const on = own ? !!(d.settings || {}).enabled : m.enabled !== false;   // (theirs: the "enabled" of their settings)
+    const n = d.items && d.items.length;
+    const offText = 'Off: it does not run' + (own ? ', no pin is touched' : '') + ' and ZIGMon sees no entities of it. Its settings below are kept' +
+      (n ? ', and its ' + n + ' ' + ((col && col.item) || 'item') + (n === 1 ? '' : 's') + '.' : '.');
+    const sub = h('div.ent-sub', on ? 'Switch it off to stop it completely: no task, no radio time, no memory, no entities' + (own ? ', no pins' : '') + '.' : offText);
+    let t;
+    if (!own) t = moduleToggle(m);
+    else {
+      t = h('input.toggle', { type: 'checkbox', checked: on, title: m.name + ': ' + (on ? 'on' : 'off'), 'aria-label': m.name + ' on/off' });
+      t.addEventListener('change', async () => {
+        const want = t.checked;
+        t.disabled = true;
+        t.classList.add('busy');
+        try {
+          if (!ctx.own) throw new Error(m.name + ': the page is still loading');
+          await ctx.own.set(want);
+        } catch (e) { fail(e); t.checked = !want; t.disabled = false; } finally { t.classList.remove('busy'); barSync(ctx); }
+      });
+    }
+    const bar = h('div.card.mod-switch' + (on ? '' : '.mod-off'),
+      h('div.ent-icon.' + (on ? 'on' : 'none'), icon(m.icon || 'box')),
+      h('div', { style: 'min-width:0' }, h('div.ent-name', on ? m.name + ' is on' : m.pending === 'on' ? m.name + ': switching on (restarting)' : m.name + ' is off'), sub),
+      h('div.spacer'), t);
+    ctx.bar = { el: bar, t, sub, offText, on };
+    return bar;
+  }
+  // (ownsSwitch) off and not ready to run yet (no pins): the switch is disabled and the bar says why
+  function barSync(ctx) {
+    const b = ctx.bar;
+    if (!b || !ctx.own || b.on || b.t.classList.contains('busy')) return;
+    let why = null;
+    try { why = ctx.own.why ? ctx.own.why() : null; } catch (e) { why = null; }
+    b.t.disabled = !!why;
+    b.el.classList.toggle('mod-blocked', !!why);
+    patch(b.sub, why || b.offText);
   }
   // A slider being dragged, a field being typed in, a command just sent: no redraw now.
   // (1.3.0) the whole page counts, not only ctx.cards: the EFR32 card's typed REPLACE lives in ctx.efrTop,

@@ -357,6 +357,7 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 .mod-switch { flex-direction: row; align-items: center; gap: 14px; margin-bottom: 18px; }
 .mod-switch > div:nth-child(2) { min-width: 0; }
 .mod-off { opacity: .8; }
+.mod-switch.mod-blocked .ent-sub { color: var(--warn); }   /* off, and it needs its pins set first */
 .mod-off .ent-icon, .card.mod-off h2 svg { color: var(--dim); }
 .card h2 .right input.toggle { margin-left: 10px; }
 .card h2 .right { display: inline-flex; align-items: center; }

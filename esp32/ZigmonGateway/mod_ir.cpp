@@ -360,6 +360,9 @@ class Ir : public Module {
       }
     });
     v["learning"] = learning_;
+    // (1.3.0) a board without a free GPIO header: why the web UI's switch waits for the pins
+    const char* gp = board::gpioProblem(set_.txPin >= 0 || set_.rxPin >= 0);
+    v["gpio_problem"] = gp ? gp : "";
 #if GW_WITH_IR
     v["library"] = true;
 #else

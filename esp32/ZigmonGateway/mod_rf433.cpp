@@ -270,6 +270,16 @@ class Rf : public Module {
     v["learning"] = learning_;
     v["radio_ok"] = set_.enabled && radioUp_;
     v["radio_problem"] = problem_;
+    {   // (1.3.0) a board without a free GPIO header: why the web UI's switch waits for the pins
+      int8_t ps[8];
+      const char* rs[8];
+      bool ins[8];
+      size_t np = rfPins(set_, ps, rs, ins);
+      bool any = false;
+      for (size_t i = 0; i < np; i++) any = any || ps[i] >= 0;
+      const char* gp = board::gpioProblem(any);
+      v["gpio_problem"] = gp ? gp : "";
+    }
 #if GW_WITH_RF433
     v["library"] = true;
 #else
