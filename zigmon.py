@@ -10207,6 +10207,84 @@ class EspError(Exception):
         self.data = data if isinstance(data, dict) else {}
 
 
+# (esp32 PROTOCOL.md 14.8) the EFR32's radio modes
+ESP_RMODE_IDS = ('zigmon', 'zigbee_ncp', 'zigbee_router', 'thread_rcp')
+ESP_RMODE_LABELS = {'zigmon': 'ZIGMon radio', 'zigbee_ncp': 'Zigbee coordinator (EmberZNet NCP)', 'zigbee_router': 'Zigbee router (EmberZNet)',
+                    'thread_rcp': 'Thread RCP (OpenThread)'}
+ESP_RMODE_PORTS = {'zigbee_ncp': 6638, 'thread_rcp': 6639}
+ESP_RMODE_LEAVE = {'zigbee_ncp': 'this stops the Zigbee network the coordinator runs (Zigbee2MQTT / ZHA lose their adapter; back it up first)',
+                   'zigbee_router': 'this takes the router out of its Zigbee network',
+                   'thread_rcp': 'this stops the Thread network the border router runs through it'}
+ESP_IPV4_RE = re.compile(r'^(?:[1-9]?[0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:\.(?:[1-9]?[0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])){3}$')
+ESP_ALLOW_RE = re.compile(r'^[0-9./, ]{0,127}$')
+
+
+def esp_local_ip_towards(host):
+    """The local IPv4 address the route to host leaves from (a UDP socket connected, nothing sent), or None."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect((host, 9))
+            ip = s.getsockname()[0]
+        finally:
+            s.close()
+        return ip if ESP_IPV4_RE.match(ip or '') and not ip.startswith('127.') else None
+    except (OSError, ValueError, UnicodeError):
+        return None
+
+
+def esp_rmode_clean(f):
+    """GET /radio-mode (or a mode_set answer) as ZIGMon keeps it: known keys only, every value checked."""
+    f = f if isinstance(f, dict) else {}
+    num = lambda v, hi: int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= hi else 0
+    ip = lambda v: v if isinstance(v, str) and ESP_IPV4_RE.match(v) else None
+    mode = f.get('mode') if f.get('mode') in ESP_RMODE_IDS else 'zigmon'
+    modes = []
+    for m in f.get('modes') or []:
+        if not isinstance(m, dict) or m.get('id') not in ESP_RMODE_IDS:
+            continue
+        modes.append({'id': m['id'], 'label': ESP_RMODE_LABELS[m['id']], 'third_party': m.get('third_party') is True,
+                      'bridge': m.get('bridge') is True, 'port': num(m.get('port'), 65535) or None,
+                      'baud': num(m.get('baud'), 4000000) or None, 'flow': 'software' if m.get('flow') == 'software' else None,
+                      'image': m.get('image') if m.get('image') in ('builtin', 'pinned', 'upload') else 'upload',
+                      'warning': esp_words(m.get('warning'), 300)})
+    if not modes:
+        modes = [{'id': k, 'label': ESP_RMODE_LABELS[k], 'third_party': k != 'zigmon', 'bridge': k in ESP_RMODE_PORTS,
+                  'port': ESP_RMODE_PORTS.get(k), 'baud': None, 'flow': None, 'image': 'builtin' if k == 'zigmon' else 'upload',
+                  'warning': ''} for k in ESP_RMODE_IDS]
+    b = f.get('bridge') if isinstance(f.get('bridge'), dict) else {}
+    cl = b.get('client') if isinstance(b.get('client'), dict) else None
+    lr = b.get('last_refused') if isinstance(b.get('last_refused'), dict) else None
+    stats = b.get('stats') if isinstance(b.get('stats'), dict) else {}
+    allow = b.get('allow') if isinstance(b.get('allow'), str) and ESP_ALLOW_RE.match(b.get('allow')) else ''
+    sw = f.get('switch') if isinstance(f.get('switch'), dict) else None
+    last = f.get('last') if isinstance(f.get('last'), dict) else None
+    gh = f.get('github') if isinstance(f.get('github'), dict) else {}
+    pins = []
+    for im in gh.get('images') or []:
+        if isinstance(im, dict) and im.get('mode') in ESP_RMODE_IDS:
+            pins.append({k: esp_words(im.get(k), 120) for k in ('mode', 'product', 'version', 'file', 'source', 'license')})
+    return {'mode': mode, 'label': ESP_RMODE_LABELS[mode], 'module_on': f.get('module_on') is True,
+            'mode_state': f.get('mode_state') if f.get('mode_state') in ('running', 'assumed', 'needs_image', 'bootloader', 'no_answer',
+                                                                          'starting', 'off') else 'off',
+            'state': esp_words(f.get('state'), 16), 'firmware_label': esp_words(f.get('firmware_label'), 80),
+            'detail': esp_words(f.get('detail'), 64), 'zigmon_features': f.get('zigmon_features') is not False,
+            'radio_resets': num(f.get('radio_resets'), 2 ** 31),
+            'switch': {'to': sw.get('to') if sw.get('to') in ESP_RMODE_IDS else None, 'from': sw.get('from') if sw.get('from') in ESP_RMODE_IDS else None,
+                       'phase': esp_words(sw.get('phase'), 12), 'progress': num(sw.get('progress'), 100)} if sw else None,
+            'last': {'ok': last.get('ok') is True, 'msg': esp_words(last.get('msg'), 200), 'at': num(last.get('at'), 2 ** 40),
+                     'restored': last.get('restored') is True} if last and last.get('at') else None,
+            'pins': pins, 'pin_error': esp_words(gh.get('error'), 160) if gh.get('error') else '',
+            'modes': modes,
+            'bridge': {'running': b.get('running') is True, 'listening': b.get('listening') is True, 'port': num(b.get('port'), 65535),
+                       'allow': allow, 'allow_count': num(b.get('allow_count'), 8), 'eth_only': b.get('eth_only') is True,
+                       'client': {'ip': ip(cl.get('ip')), 'since': num(cl.get('since'), 2 ** 40)} if cl and ip(cl.get('ip')) else None,
+                       'stats': {k: num(stats.get(k), 2 ** 40) for k in ('to_client', 'to_radio', 'overflow', 'accepted', 'handovers',
+                                                                          'refused', 'disconnects', 'xoffs')},
+                       'last_refused': {'ip': ip(lr.get('ip')), 'why': esp_words(lr.get('why'), 80)} if lr and ip(lr.get('ip')) else None},
+            'at': int(time.time())}
+
+
 def esp_words(text, most=120):
     """What a gateway says, as it may be shown: one line, no control characters, cut short."""
     text = re.sub(r'[\x00-\x1f\x7f]+', ' ', str(text if text is not None else ''))
@@ -11170,6 +11248,8 @@ class EspGateways(object):
                         'fw': self._esp_fw_gw(r, rt, hello),
                         # (5.62) its second radio's firmware (None without one)
                         'radio_fw': self._esp_rfw_gw(r, rt),
+                        # (esp32 PROTOCOL.md 14.8) its radio mode and the TCP bridge (None without them)
+                        'radio_mode': self._esp_rmode_gw(r, rt),
                         # (5.59.4) what it no longer describes: kept, offline, until removed here
                         'gone': [{'id': eid, 'name': g.get('name') or eid, 'type': g.get('type') or 'unknown',
                                   'module': g.get('module'), 'at': g.get('at'), 'device': self.esp_device_id(r['id'], eid),
@@ -11458,6 +11538,9 @@ class EspGateways(object):
             out['radio_fw'] = True
             if isinstance(h.get('radio_target'), str) and ESP_RADIO_TARGET_RE.match(h['radio_target']):
                 out['radio_target'] = h['radio_target']
+        # (esp32 PROTOCOL.md 14.8) the EFR32's radio modes and their TCP bridge: /radio-mode
+        if h.get('radio_modes') is True:
+            out['radio_modes'] = True
         for k in ('rssi', 'uptime'):
             v = h.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
@@ -12618,6 +12701,7 @@ class EspGateways(object):
             self._esp_fw_offer(row)
             self._esp_rfw_read(row)                      # (5.62) the second radio's firmware
             self._esp_rfw_offer(row)
+            self._esp_rmode_read(row)                    # (esp32 PROTOCOL.md 14.8) its radio mode, its bridge
         except Exception as e:                           # noqa: BLE001 - the long poll goes on
             log('ESP32 gateway %s: its firmware state: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
 
@@ -12769,6 +12853,15 @@ class EspGateways(object):
             return self.esp_template_save(gwid, body.get('name'), by)
         if act in ('reboot', 'ntp_sync', 'factory_reset'):
             return self.esp_system(gwid, act, by, confirm_name=body.get('confirm_name'))
+        # (esp32 PROTOCOL.md 14.8) the EFR32's radio mode: switched (typed confirm), the radio reset, a client allowed
+        if act == 'radio_mode':
+            return self.esp_radio_mode(gwid, body.get('mode'), body.get('source'), body.get('confirm'), by)
+        if act == 'radio_mode_read':
+            return {'ok': True, 'radio_mode': self._esp_rmode_gw(row, self._esp_rt_of(gwid), read=True)}
+        if act == 'radio_reset':
+            return self.esp_radio_reset(gwid, by)
+        if act == 'radio_allow':
+            return self.esp_radio_allow(gwid, body.get('ip'), by)
         if act == 'password':
             return self.esp_password(gwid, body.get('password'), body.get('generate') is True, by)
         if act == 'log':
@@ -12776,7 +12869,8 @@ class EspGateways(object):
         raise ValueError('action is one of probe, pair, detect, use, forget_entity, room, tag_rooms, rename, enable, disable, unpair, delete, '
                          'reconnect, identify, module, fw_update, fw_cancel, fw_rollback, fw_delete, fw_notes, fw_settings, '
                          'config_get, config_set, config_bulk, template_save, template_apply, template_import, '
-                         'template_export, template_delete, reboot, ntp_sync, factory_reset, password, log')
+                         'template_export, template_delete, reboot, ntp_sync, factory_reset, password, log, '
+                         'radio_mode, radio_mode_read, radio_reset, radio_allow')
 
     def _esp_forget(self, row, why, by):
         gwid = row['id']
@@ -14205,6 +14299,113 @@ class EspGateways(object):
                 'request': st.get('request'), 'last_install': st.get('last'),
                 'update': newer['version'] if newer else None, 'update_id': newer['id'] if newer else None, 'job': job,
                 'last': row.get('rfw_last'), 'offered': (rt.get('rfw_offered') or {}).get('versions')}
+
+    # -- (esp32 PROTOCOL.md 14.8) the EFR32's radio modes: ZIGMon radio, a Zigbee coordinator / router, a Thread RCP --
+    ESP_RMODE_MIN_S = 3
+
+    def _esp_rmode_ok(self, row):
+        rt = self._esp_rt_of(row['id'])
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        return hello.get('radio_modes') is True and rt.get('rmode_api') is not False
+
+    def _esp_rmode_read(self, row):
+        """GET /radio-mode into memory, every value checked; nothing of it is logged."""
+        rt = self._esp_rt_of(row['id'])
+        if not self._esp_rmode_ok(row):
+            return None
+        try:
+            _s, f = self._esp_call(row, 'GET', '/radio-mode')
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['rmode_api'] = False
+            return None
+        rt['rmode_state'] = esp_rmode_clean(f)
+        return rt['rmode_state']
+
+    def _esp_rmode_gw(self, row, rt, read=False):
+        """The radio mode block of one gateway, for Settings: None when it has none."""
+        if not self._esp_rmode_ok(row):
+            return None
+        st = rt.get('rmode_state')
+        # asked by the page (its card open), at most every few seconds; the view itself never waits for the gateway
+        if read and (not st or time.time() - st.get('at', 0) >= self.ESP_RMODE_MIN_S):
+            st = self._esp_rmode_read(row) or st
+        if not st:
+            return None
+        host = esp_address(row.get('address') or '')[0]
+        out = dict(st)
+        cur = next((m for m in st['modes'] if m['id'] == st['mode']), None)
+        b = st.get('bridge') or {}
+        if cur and cur.get('bridge'):
+            port = b.get('port') or cur.get('port') or (ESP_RMODE_PORTS.get(st['mode']))
+            url = 'tcp://%s:%d' % (('[%s]' % host) if ':' in host else host, port)
+            out['bridge_url'] = url
+            if st['mode'] == 'zigbee_ncp':
+                out['snippet'] = 'serial:\n  port: %s\n  adapter: ember' % url
+            else:
+                out['snippet'] = ('socat -d pty,raw,echo=0,link=/tmp/ttyEFR32 tcp:%s:%d\n'
+                                  "otbr-agent -I wpan0 -B eth0 'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=%d'"
+                                  % (host, port, cur.get('baud') or 460800))
+        # the address ZIGMon's host reaches the gateway from (no packet sent: the route asked), for "Allow ZIGMon's host"
+        out['zigmon_ip'] = esp_local_ip_towards(host)
+        return out
+
+    def esp_radio_mode(self, gwid, mode, source, confirm, by=''):
+        row = self._esp_row_on(gwid)
+        name = row.get('name') or gwid
+        if not self._esp_rmode_ok(row):
+            raise ValueError('%s has no radio modes (an SLZB-06Mg26U with gateway firmware 1.3.0 or newer has)' % name)
+        if mode not in ESP_RMODE_IDS:
+            raise ValueError('mode is one of ' + ', '.join(ESP_RMODE_IDS))
+        if source not in ('builtin', 'github', 'upload', 'none'):
+            raise ValueError('source is builtin (ZIGMon radio), github (a pinned image), upload (one uploaded on its page) or none')
+        st = self._esp_rmode_read(row) or {}
+        cur = st.get('mode')
+        leaving = cur in ESP_RMODE_LEAVE and cur != mode
+        if (source != 'none' or leaving) and confirm != 'REPLACE':
+            raise EspRefusal('type REPLACE to switch %s to %s%s' % (name, ESP_RMODE_LABELS[mode],
+                             ' - ' + ESP_RMODE_LEAVE[cur] if leaving else ''), 400,
+                             confirm_required=True, warning=ESP_RMODE_LEAVE.get(cur, '') if leaving else '')
+        try:
+            _s, r = self._esp_call(row, 'POST', '/radio-mode', {'mode': mode, 'source': source, 'confirm': 'REPLACE' if confirm == 'REPLACE' else ''})
+        except EspError as e:
+            self.store.add_event('device', 'ESP32 gateway %s: switching its radio to %s refused: %s' % (name, ESP_RMODE_LABELS[mode], e.words[:160]),
+                                 'warn', self.esp_device_id(gwid))
+            raise
+        rt = self._esp_rt_of(gwid)
+        rt['rmode_state'] = esp_rmode_clean(r)
+        self.store.add_event('device', 'ESP32 gateway %s: its radio switches from %s to %s (%s, by %s)' % (
+            name, ESP_RMODE_LABELS.get(cur, cur or '?'), ESP_RMODE_LABELS[mode],
+            {'builtin': 'the built-in image', 'github': 'the pinned image from GitHub', 'upload': 'the uploaded image',
+             'none': 'nothing written'}[source], by or 'the dashboard'), 'warn' if leaving else 'info', self.esp_device_id(gwid))
+        self.bump()
+        return {'ok': True, 'message': '%s switches its radio to %s' % (name, ESP_RMODE_LABELS[mode]),
+                'radio_mode': self._esp_rmode_gw(row, rt, read=None)}
+
+    def esp_radio_reset(self, gwid, by=''):
+        row = self._esp_row_on(gwid)
+        name = row.get('name') or gwid
+        if not self._esp_rmode_ok(row):
+            raise ValueError('%s has no radio modes' % name)
+        self._esp_call(row, 'POST', '/radio-mode/reset', {})
+        self.store.add_event('device', 'ESP32 gateway %s: its radio reset (by %s)' % (name, by or 'the dashboard'), 'info', self.esp_device_id(gwid))
+        return {'ok': True, 'message': '%s resets its radio' % name}
+
+    def esp_radio_allow(self, gwid, ip, by=''):
+        """An IPv4 address added to the bridge's allow-list (the efr32radio module's bridge_allow)."""
+        row = self._esp_row_on(gwid)
+        name = row.get('name') or gwid
+        if not isinstance(ip, str) or not ESP_IPV4_RE.match(ip) or any(int(x) > 255 for x in ip.split('.')):
+            raise ValueError('ip: an IPv4 address (192.168.1.20)')
+        st = self._esp_rmode_read(row) or {}
+        have = [x for x in re.split(r'[,\s;]+', (st.get('bridge') or {}).get('allow') or '') if x]
+        if ip in have:
+            return {'ok': True, 'message': '%s already lets %s in' % (name, ip)}
+        if len(have) >= 8:
+            raise ValueError('%s lets 8 addresses or networks in already - edit the list in Configure' % name)
+        out = self.esp_config_set(gwid, 'efr32radio', {'bridge_allow': ', '.join(have + [ip])}, by)
+        self._esp_rmode_read(row)
+        return dict(out, message='%s lets %s into its radio bridge' % (name, ip))
 
     def _esp_fw_gw(self, row, rt, hello):
         """The firmware block of one gateway, for Settings."""

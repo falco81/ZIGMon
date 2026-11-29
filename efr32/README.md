@@ -126,3 +126,38 @@ address 0x8E89BED6, CRC init 0x555555, whitening).
 - **The PA**: the 2.4 GHz HP PA at 3.3 V (`RAIL_TX_POWER_MODE_2P4GIG_HP`); the board's RF path, unknown.
 - Everything above runs only in simulation: the protocol logic natively (`tests/test_zr.c`), against the gateway's
   code (`esp32/tests/test_efr32.cpp`) and the Python simulator (`test/mockefr32.py`).
+
+## Radio modes: the third-party images (esp32/PROTOCOL.md 14.8)
+
+Besides ZIGMon radio the gateway can run the EFR32 as a Zigbee coordinator (EmberZNet NCP, bridged to TCP 6638), a Zigbee
+router (EmberZNet SoC) or a Thread RCP (OpenThread, bridged to TCP 6639). Those images are **not built here**:
+
+- **Why not built from the cached Simplicity SDK.** The SDK v2025.6.2 holds what they need - EmberZNet's prebuilt
+  `cortex-m33` stack libraries (`protocol/zigbee/build/gcc/cortex-m33/...`), the NCP framework sources, OpenThread
+  (`util/third_party/openthread`) and its EFR32 platform. But an NCP, router or RCP project is assembled by SLC: each
+  `.slcp` names 6-28 components that pull in well over a hundred more (NVM3, the token manager, PSA crypto / SE manager,
+  iostream or UARTDRV with flow control, power and clock manager, sleeptimer, legacy HAL, the event system), each with its
+  configuration header, and SLC *generates* parts of the application (`sl_event_handler.c`, `sl_component_catalog.h`,
+  the Zigbee stack callback dispatcher and ZAP-generated tables). ZIGMon radio needs none of that (RAIL, emlib, a few
+  device files), which is why its Makefile works without SLC; doing the same for EmberZNet or OpenThread would mean
+  re-implementing SLC's component resolution and code generation - without hardware to check the result, and for a
+  coordinator that holds the user's Zigbee network. Not done; the community's and SMLIGHT's tested builds are used instead.
+- **Where they come from.** darkxst/silabs-firmware-builder (a fork of NabuCasa's) has SLZB-06Mg26 manifests
+  (`manifests/smlight/slzb06Mg26_zigbee_ncp.yaml` - 115200, software flow control, USART0 PA05/PA06, HFXO CTUNE 140;
+  `..._zigbee_router.yaml` - 115200, no flow control, LED PC0; `..._openthread_rcp.yaml` - 460800, no flow control); its
+  GitHub releases carry the `.gbl` files (and its web flasher's manifests point at them). SMLIGHT publishes its own
+  coordinator images (smlight.tech). **None is pinned yet:** from the machine this was written on, the builder's release
+  assets, its API and darkxst.github.io were not reachable, and its last tag (20250627) predates the NCP and RCP manifests
+  (only the router's existed then). `third_party_images.json` lists the candidates; pin one with
+  `tools/pin-radio-image.py <mode> <url> <the downloaded .gbl> --version <x>` (it checks the file as the gateway does),
+  then rebuild (`tools/build-firmware.sh`): the pins go into the signed `firmware.json` as `radio_third_party`, and the
+  gateway fetches and checks them on demand. Until then: upload the `.gbl` on the EFR32 radio page.
+- **Licences.** The EmberZNet and OpenThread images contain Silicon Labs' stack libraries and platform code under the
+  Silicon Labs Master Software License Agreement (MSLA), which permits redistributing them in binary form for use on
+  Silicon Labs devices; OpenThread itself is BSD-3-Clause; the builder's scripts are Apache-2.0. ZIGMon redistributes
+  none of them: it pins a URL and a SHA-256, and the gateway downloads the file from its publisher. Nothing of them is in
+  this repository, in `efr32/dist` or in `esp32/dist`.
+- **Checks.** A pinned image must be exactly its size and SHA-256 (in the Ed25519-signed manifest), pass the gateway's
+  GBL checks (no bootloader or Secure Engine upgrade, nothing below 0x08006000, the END CRC) and carry its mode's
+  application type (Zigbee for the NCP and the router, Thread for the RCP) when it names one. After the install the NCP
+  must answer ASH, the RCP Spinel, or ZIGMon radio goes back.

@@ -40,7 +40,8 @@ page really goes through begin / chunk / finish here (checked as the gateway che
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down. (EFR32) "efr32" (an SLZB-06Mg26U
 with the efr32radio module on: ZIGMon radio on its EFR32, the spectrum on), "efr32-zigbee" (on, SMLIGHT's Zigbee firmware
-found), "efr32-flashing" (installing ZIGMon radio): esp32/tests/webmock_efr32.py.
+found), "efr32-flashing" (installing ZIGMon radio): esp32/tests/webmock_efr32.py; (radio modes) "efr32-ncp", "efr32-ncp-nobody",
+"efr32-rcp", "efr32-router", "efr32-switching": esp32/tests/webmock_efr32modes.py.
 Plain HTTP on 127.0.0.1 only; the real gateway serves the same files over HTTPS.
 """
 import json

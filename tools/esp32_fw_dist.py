@@ -97,7 +97,8 @@ def gw_protocol(sketch=SKETCH):
 
 
 def efr32_files(efr=EFR):
-    """The files of efr32/ a radio image is built from (relative, '/', sorted): not dist/, build/, tests/, the .md."""
+    """The files of efr32/ a radio image is built from (relative, '/', sorted): not dist/, build/, tests/, the .md, nor
+    (radio modes) third_party_images.json - the pins of images that are not built here."""
     efr = Path(efr)
     out = []
     for dirpath, dirnames, filenames in os.walk(efr):
@@ -108,7 +109,8 @@ def efr32_files(efr=EFR):
         dirnames.sort()
         for f in filenames:
             q = Path(dirpath) / f
-            if q.is_file() and not q.is_symlink() and not f.endswith('.md') and not f.endswith('.pyc'):
+            if q.is_file() and not q.is_symlink() and not f.endswith('.md') and not f.endswith('.pyc') and \
+                    q.relative_to(efr).as_posix() != 'third_party_images.json':
                 out.append(q.relative_to(efr).as_posix())
     return sorted(out, key=lambda x: x.encode('utf-8'))
 
@@ -133,6 +135,17 @@ def radio_inspect(data):
     """What a .gbl says it is: {version, product, kind, size, sha256} of a ZIGMon radio image, or ValueError. The checks
     of the gateway (esp32/ZigmonGateway/efr_boot.cpp gblCheck): the tags, the END CRC-32, no bootloader or Secure Engine
     upgrade, nothing below the application at 0x08006000; then the application tag's product ZIGMon radio."""
+    app = gbl_walk(data)
+    if not app or not app[2].startswith(RADIO_PRODUCT):
+        raise ValueError('not a ZIGMon radio image (its application is %r)' % (app[2] if app else 'not named'))
+    v = app[1]
+    return {'version': '%d.%d.%d' % ((v >> 16) & 0xFFFF, (v >> 8) & 0xFF, v & 0xFF), 'product': RADIO_PRODUCT,
+            'size': len(data), 'sha256': hashlib.sha256(bytes(data)).hexdigest()}
+
+
+def gbl_walk(data):
+    """The gateway's checks of any .gbl (efr_boot.cpp gblCheck): its application tag (type, version, product) or None;
+    ValueError when it would be refused."""
     import struct
     import zlib
     data = bytes(data)
@@ -170,11 +183,67 @@ def radio_inspect(data):
         raise ValueError('it writes below the application area (into the bootloader): refused')
     if not prog:
         raise ValueError('it holds no application')
-    if not app or not app[2].startswith(RADIO_PRODUCT):
-        raise ValueError('not a ZIGMon radio image (its application is %r)' % (app[2] if app else 'not named'))
-    v = app[1]
-    return {'version': '%d.%d.%d' % ((v >> 16) & 0xFFFF, (v >> 8) & 0xFF, v & 0xFF), 'product': RADIO_PRODUCT,
-            'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+    return app
+
+
+# (radio modes, PROTOCOL.md 14.8) third-party images for the EFR32's other modes: pinned in efr32/third_party_images.json
+# (never built or stored here), copied into firmware.json as "radio_third_party" (a key of its own: radio_builds keeps
+# one build per target and board, which firmware 1.3.0 requires)
+THIRD_PARTY_MODES = {'zigbee_ncp': 1, 'zigbee_router': 1, 'thread_rcp': 2}   # the GBL application type bit each carries
+THIRD_PARTY_KEYS = ('mode', 'target', 'board', 'product', 'version', 'file', 'url', 'size', 'sha256', 'source', 'license')
+TEXT_RE = re.compile(r'^[^"\\<>\x00-\x1f\x7f-\uffff]{1,79}$')
+
+
+def third_party_problem(e):
+    """None when a pin is complete and plausible, else why."""
+    if not isinstance(e, dict):
+        return 'not an object'
+    if e.get('mode') not in THIRD_PARTY_MODES:
+        return 'its mode is none of %s' % ', '.join(THIRD_PARTY_MODES)
+    if e.get('target') != RADIO_TARGET or e.get('board') != RADIO_BOARD:
+        return 'not for %s / %s' % (RADIO_TARGET, RADIO_BOARD)
+    if not re.match(r'^[A-Za-z0-9._-]{1,80}$', str(e.get('file') or '')) or str(e.get('file')).startswith('.'):
+        return 'its file name'
+    if not re.match(r'^https://[^\s"<>\\]{4,190}$', str(e.get('url') or '')):
+        return 'its URL (https only)'
+    if not isinstance(e.get('size'), int) or not 64 <= e['size'] <= RADIO_MAX:
+        return 'its size'
+    if not re.match(r'^[0-9a-f]{64}$', str(e.get('sha256') or '')):
+        return 'its sha256'
+    for k in ('product', 'version', 'source', 'license'):
+        if not isinstance(e.get(k), str) or not TEXT_RE.match(e[k]):
+            return 'its %s' % k
+    return None
+
+
+def third_party_images(efr=EFR):
+    """The pins of efr32/third_party_images.json as firmware.json carries them (ValueError for a bad one)."""
+    try:
+        m = json.loads((Path(efr) / 'third_party_images.json').read_text())
+    except OSError:
+        return []
+    out = []
+    for e in m.get('images') or []:
+        why = third_party_problem(e)
+        if why:
+            raise ValueError('efr32/third_party_images.json: %s: %s' % (e.get('file') if isinstance(e, dict) else e, why))
+        if any(x['mode'] == e['mode'] for x in out):
+            raise ValueError('efr32/third_party_images.json pins two images for %s' % e['mode'])
+        out.append(dict({k: e[k] for k in THIRD_PARTY_KEYS}, third_party=True))
+    return out
+
+
+def third_party_check(entry, data):
+    """An image fetched for its pin: exactly its size and SHA-256, a .gbl the gateway takes, of its mode's kind."""
+    data = bytes(data)
+    if len(data) != entry['size'] or hashlib.sha256(data).hexdigest() != entry['sha256']:
+        raise ValueError('not the pinned file (size or SHA-256)')
+    app = gbl_walk(data)
+    if app and app[2].startswith(RADIO_PRODUCT):
+        raise ValueError('a ZIGMon radio image is no third-party image')
+    if app and app[0] and not app[0] & THIRD_PARTY_MODES[entry['mode']]:
+        raise ValueError('its application type 0x%x is not of the mode %s' % (app[0], entry['mode']))
+    return app
 
 
 def radio_entry(path, efr=EFR):
@@ -304,6 +373,9 @@ def write_manifest(dist, sketch, version, built_with, builds, radios=()):
         out['board_builds'] = others
     if radios:
         out['radio_builds'] = [radio_entry(r, Path(sketch).resolve().parent.parent / 'efr32') for r in radios]
+    tp = third_party_images(Path(sketch).resolve().parent.parent / 'efr32')   # (radio modes)
+    if tp:
+        out['radio_third_party'] = tp
     out['source'] = _file_entry(dist / ('%s-%s.zip' % (NAME, version)))
     out['source']['download_as'] = NAME + '.zip'
     out['built_with'] = built_with
@@ -382,6 +454,17 @@ def check(dist=DIST, sketch=SKETCH):
             emb = embedded_radio(sketch)
             if not emb or emb != (info['version'], info['sha256']):
                 bad.append('esp32/ZigmonGateway/efr32_fw.h does not embed %s (run tools/build-efr32.sh)' % name)
+    # (radio modes) the third-party pins: exactly those of efr32/third_party_images.json (and no such binary in dist)
+    try:
+        want_tp = third_party_images(efr)
+    except ValueError as x:
+        want_tp = None
+        bad.append(str(x))
+    if want_tp is not None and list(m.get('radio_third_party') or []) != want_tp:
+        bad.append('firmware.json\'s radio_third_party is not efr32/third_party_images.json\'s images (run tools/build-firmware.sh)')
+    for e in m.get('radio_third_party') or []:
+        if isinstance(e, dict) and (dist / str(e.get('file') or '-')).exists():
+            bad.append('esp32/dist holds the third-party image %s: they are pinned, never stored here' % e.get('file'))
     stale = sorted(x.name for x in dist.glob('zigmon-radio-*.gbl') if x.name not in {str(r.get('file')) for r in radios})
     if stale:
         bad.append('esp32/dist holds radio images firmware.json does not list: %s' % ', '.join(stale))

@@ -6856,6 +6856,17 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-row-acts{display:flex;gap:6px;flex-wrap:wrap}
   .espfw-row-acts .btn.cmd{padding:6px 11px;font-size:12.5px}
   .espfw-row-job{flex:1 1 100%}
+  .esp-rmode{display:flex;flex-direction:column;gap:10px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);margin-top:8px}
+  .esp-rmode.in-cfg{margin:0 0 14px}
+  .esp-rmode-top{display:flex;gap:12px;align-items:flex-start} .esp-rmode-t{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+  .esp-rmode-bridge{display:flex;flex-direction:column;gap:8px;padding-left:30px}
+  .esp-rmode-addr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .esp-rmode-addr code{font-size:14px;padding:4px 9px;border-radius:8px;background:var(--bg,#0d1117);border:1px solid var(--line);overflow-wrap:anywhere}
+  .esp-rmode-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px 14px}
+  .esp-rmode-snip{display:flex;flex-direction:column;gap:5px;align-items:flex-start} .esp-rmode-snip .k{font-size:11.5px;color:var(--tx-dim)}
+  .esp-rmode-snip pre{margin:0;padding:8px 10px;border-radius:8px;background:var(--bg,#0d1117);border:1px solid var(--line);font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;box-sizing:border-box}
+  .esp-rmode-acts{display:flex;gap:6px;flex-wrap:wrap} .esp-rmode-acts .btn.cmd{padding:6px 11px;font-size:12.5px}
+  @media (max-width:640px){.esp-rmode-bridge{padding-left:0}}
   .espfw-badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;color:#0d1117;background:var(--info);white-space:nowrap}
   .espfw-badge::before{content:'';width:6px;height:6px;border-radius:50%;background:#0d1117;opacity:.55}
   .tag.esp-fw-tag{background:var(--info-bg);color:var(--info);margin-left:6px;vertical-align:1px}
@@ -41994,6 +42005,8 @@ function ntfGuessType(rule) {
    ========================================================================== */
 var ESP = {d: null, sig: '', wiz: null};
 var ESP_SVG = {
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   download: '<path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
   chip: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9.5 3.5v3M12 3.5v3M14.5 3.5v3M9.5 17.5v3M12 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 12h3M3.5 14.5h3M17.5 9.5h3M17.5 12h3M17.5 14.5h3"/>',
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/><path d="M12 14.6v2.2"/>',
@@ -44138,6 +44151,8 @@ function espGwCard(g) {
   body.insertBefore(espFwRow(g), facts.nextSibling);      // (5.59.6) its firmware, Update / Roll back
   var rrow = espRfwRow(g);                                 // (5.62) its second radio's firmware
   if (rrow) body.insertBefore(rrow, facts.nextSibling.nextSibling);
+  var rmode = espRmodeBlock(g);                            // (esp32 PROTOCOL.md 14.8) its radio mode, the TCP bridge
+  if (rmode) body.insertBefore(rmode, (rrow || facts).nextSibling);
   if (mods.length) body.appendChild(secs);
   else body.appendChild(el('div', 'muted small', 'No module detected yet - Detect again asks it.'));
   var acts = el('div', 'esp-gw-acts');
@@ -44897,6 +44912,133 @@ function espRfwRow(g) {
   return row;
 }
 /* (5.62) end of the radio firmware */
+/* ---- (esp32 PROTOCOL.md 14.8) the EFR32's radio mode: ZIGMon radio, a Zigbee coordinator for Zigbee2MQTT / ZHA over
+   the gateway's TCP bridge, a Zigbee router, a Thread RCP; switched from here (an administrator's, typed REPLACE) ---- */
+var ESP_RMODE_WORDS = {running: 'runs', assumed: 'assumed running (a router says nothing over the UART)', needs_image: 'chosen - another firmware runs: switch to install its image',
+  bootloader: 'chosen - only the bootloader runs', no_answer: 'chosen - the EFR32 does not answer', starting: 'starting', off: 'chosen - its EFR32 radio module is off'};
+var ESP_RMODE_IMG = {builtin: 'built into its firmware', pinned: 'pinned in the signed release (the gateway fetches it, SHA-256 checked)', upload: 'upload the .gbl on the gateway’s own page'};
+function espRmodeBytes(n) { n = n || 0; return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B'; }
+function espRmodeBlock(g, inCfg) {
+  var r = g.radio_mode;
+  if (!r) return null;
+  var box = el('div', 'esp-rmode' + (inCfg ? ' in-cfg' : ''));
+  var cur = (r.modes || []).filter(function (m) { return m.id === r.mode; })[0] || {};
+  var top = el('div', 'esp-rmode-top');
+  var ic = el('span', 'espfw-row-ic'); ic.innerHTML = espSvg('radio', 18); top.appendChild(ic);
+  var t = el('div', 'esp-rmode-t');
+  var head = el('div', 'espfw-row-top');
+  head.appendChild(el('b', '', 'Radio mode: ' + r.label));
+  head.appendChild(el('span', 'esp-tag' + (r.mode_state === 'running' || r.mode_state === 'assumed' ? ' ok' : ''), r.switch ? 'switching ' + r.switch.progress + ' %' : (ESP_RMODE_WORDS[r.mode_state] || r.mode_state).split(' - ')[0]));
+  t.appendChild(head);
+  var sub = r.switch ? 'Switching to ' + ((r.modes || []).filter(function (m) { return m.id === r.switch.to; })[0] || {}).label + ' (' + (r.switch.phase || 'writing') + ').'
+    : (ESP_RMODE_WORDS[r.mode_state] || '') + (r.detail ? ' · ' + r.detail : '') + (r.zigmon_features === false ? ' · its BLE, 2.4 GHz remotes and spectrum are off in this mode' : '');
+  t.appendChild(el('span', 'espfw-row-sub', sub.charAt(0).toUpperCase() + sub.slice(1)));
+  if (r.last && r.last.msg && !r.switch) t.appendChild(el('span', 'espfw-row-sub', 'Last switch: ' + r.last.msg + (r.last.restored ? ' (ZIGMon radio was put back)' : '') + ' · ' + ago(r.last.at)));
+  top.appendChild(t);
+  box.appendChild(top);
+  if (r.bridge_url) {
+    var b = r.bridge || {}, st = b.stats || {};
+    var bw = el('div', 'esp-rmode-bridge');
+    var arow = el('div', 'esp-rmode-addr');
+    arow.appendChild(el('code', 'mono', r.bridge_url));
+    var cp = espBtn('Copy', 'copy'); cp.classList.add('small');
+    cp.onclick = function () { copyText(r.bridge_url); };
+    arow.appendChild(cp);
+    bw.appendChild(arow);
+    if (!b.allow_count) {
+      bw.appendChild(el('div', 'note warn', 'Nobody is let in yet: the bridge refuses every connection until its allowed clients are set (Configure → EFR32 radio → Bridge: allowed clients).'));
+    }
+    var facts = [['Client', !b.running ? 'the bridge does not run' : b.client ? b.client.ip + ' since ' + stamp(b.client.since) : 'none connected'],
+      ['Allowed', b.allow_count ? b.allow + (b.eth_only ? ' · Ethernet only' : '') : 'nobody'],
+      ['Passed', espRmodeBytes(st.to_client) + ' to the client · ' + espRmodeBytes(st.to_radio) + ' to the radio' + (st.overflow ? ' · ' + st.overflow + ' bytes dropped' : '')],
+      ['Connections', (st.accepted || 0) + ' accepted, ' + (st.handovers || 0) + ' taken over, ' + (st.refused || 0) + ' refused' + (b.last_refused ? ' (last ' + b.last_refused.ip + ')' : '')]];
+    var dl = el('div', 'esp-rmode-facts');
+    facts.forEach(function (f) { var d = el('div', 'esp-fact'); d.appendChild(el('span', 'k', f[0])); d.appendChild(el('span', 'v', f[1])); dl.appendChild(d); });
+    bw.appendChild(dl);
+    var sn = el('div', 'esp-rmode-snip');
+    sn.appendChild(el('span', 'k', r.mode === 'zigbee_ncp' ? 'Zigbee2MQTT (configuration.yaml)' : 'An OpenThread border router on a host'));
+    var pre = el('pre', 'mono', r.snippet || '');
+    sn.appendChild(pre);
+    var cp2 = espBtn('Copy', 'copy'); cp2.classList.add('small');
+    cp2.onclick = function () { copyText(r.snippet || ''); };
+    sn.appendChild(cp2);
+    bw.appendChild(sn);
+    box.appendChild(bw);
+  }
+  var acts = el('div', 'esp-rmode-acts');
+  var on = g.enabled && g.online !== false && !g.cert_bad;
+  var sw = espBtn('Switch mode…', 'radio', inCfg ? 'primary' : '');
+  sw.disabled = !on || !r.module_on || !!r.switch;
+  if (!r.module_on) sw.title = 'Its EFR32 radio module is off: switch it on first';
+  sw.onclick = function () { espRmodeDialog(g); };
+  acts.appendChild(sw);
+  if (r.bridge_url) {
+    var rs = espBtn('Reset radio', 'refresh');
+    rs.disabled = !on || !!r.switch;
+    rs.title = 'Pulses the EFR32’s RESET line: the coordinator / RCP restarts, the bridge’s client stays connected';
+    rs.onclick = function () { espGo('Reset the radio of ' + g.name, '', function () { return espAsk({action: 'radio_reset', id: g.id}, rs).then(function (x) { return x.message; }); }); };
+    acts.appendChild(rs);
+    var allowed = ((r.bridge || {}).allow || '').split(/[,\s]+/).indexOf(r.zigmon_ip) >= 0;
+    if (r.zigmon_ip && !allowed) {
+      var al = espBtn('Allow ZIGMon’s host (' + r.zigmon_ip + ')', 'plus');
+      al.disabled = !on;
+      al.title = 'For a Zigbee2MQTT / ZHA / border router running on this machine; another host goes into its allowed clients in Configure';
+      al.onclick = function () { espGo('Allow ' + r.zigmon_ip, '', function () { return espAsk({action: 'radio_allow', id: g.id, ip: r.zigmon_ip}, al).then(function (x) { loadEsp(true); return x.message; }); }); };
+      acts.appendChild(al);
+    }
+  }
+  var rd = espBtn('Refresh', 'refresh');
+  rd.disabled = !on;
+  rd.onclick = function () { espAsk({action: 'radio_mode_read', id: g.id}, rd).then(function () { loadEsp(true); }, zoops); };
+  acts.appendChild(rd);
+  box.appendChild(acts);
+  return box;
+}
+function espRmodeDialog(g) {
+  var r = g.radio_mode || {}, gen;
+  var modes = r.modes || [];
+  var pick = zSelect(modes.map(function (m) { return [m.id, m.label + (m.id === r.mode ? ' (now)' : '')]; }), modes.some(function (m) { return m.id !== r.mode; }) ? (modes.filter(function (m) { return m.id !== r.mode; })[0] || {}).id : r.mode);
+  var src = zSelect([['builtin', 'Built in (ZIGMon radio)']], 'builtin');
+  var conf = zText('', 'REPLACE');
+  var about = el('div', 'says');
+  var warn = el('div');
+  var paint = function () {
+    var m = modes.filter(function (x) { return x.id === pick.value; })[0] || {};
+    var opts = m.id === 'zigmon' ? [['builtin', 'Built in (ZIGMon radio)']] : m.image === 'pinned' ? [['github', 'Pinned in the signed release (fetched by the gateway)'], ['upload', 'The .gbl uploaded on its page']] : [['upload', 'The .gbl uploaded on its page']];
+    opts.push(['none', 'Already installed (nothing written)']);
+    var was = src.value;
+    src.innerHTML = '';
+    opts.forEach(function (o) { var e = el('option', '', o[1]); e.value = o[0]; src.appendChild(e); });
+    if (opts.some(function (o) { return o[0] === was; })) src.value = was;
+    about.textContent = (m.third_party ? 'A Silicon Labs stack built by others (a community build or SMLIGHT’s), not by ZIGMon: ZIGMon only installs it and bridges its UART. ' : '')
+      + (m.bridge ? 'Its UART is bridged to TCP ' + m.port + ' on the gateway' + (m.id === 'zigbee_ncp' ? ' (Zigbee2MQTT: adapter ember).' : '.') : m.id === 'zigbee_router' ? 'It joins a Zigbee network on its own; nothing is bridged.' : 'BLE receive and send, the 2.4 GHz remotes, the spectrum.')
+      + ' Its image: ' + (ESP_RMODE_IMG[m.image] || m.image) + '.';
+    warn.innerHTML = '';
+    var w = (modes.filter(function (x) { return x.id === r.mode; })[0] || {}).id !== m.id ? (modes.filter(function (x) { return x.id === m.id; })[0] || {}).warning : '';
+    if (w) warn.appendChild(el('p', 'note warn', w));
+  };
+  pick.onchange = paint;
+  zmodal('Radio mode of ' + g.name, function (body) {
+    body.classList.add('espfw-dlg');
+    body.appendChild(el('p', 'lead', 'Now: ' + r.label + ' (' + ((ESP_RMODE_WORDS[r.mode_state] || '').split(' - ')[0] || r.mode_state) + '). A switch installs the mode’s image over the EFR32’s Gecko bootloader (never written); a coordinator or RCP that does not answer as one afterwards is replaced by ZIGMon radio again.'));
+    body.appendChild(zField('Switch to', pick));
+    body.appendChild(zField('Its image', src));
+    body.appendChild(about);
+    body.appendChild(warn);
+    body.appendChild(zField('Type REPLACE to confirm', conf));
+  }, [{words: 'Cancel', close: true}, {words: 'Switch', cls: 'primary', icon: 'check', go: function (b) {
+    if (conf.value.trim() !== 'REPLACE') { zmodalSaid(new Error('type REPLACE to confirm'), gen); return; }
+    espGo('Switch the radio of ' + g.name, '', function () {
+      zbusy(b, true);
+      return post('esp-admin', {action: 'radio_mode', id: g.id, mode: pick.value, source: src.value, confirm: 'REPLACE'}).then(function (x) {
+        zbusy(b, false); closeZModal(); loadEsp(true); return x.message;
+      }, function (e) { zbusy(b, false); zmodalSaid(e, gen); throw {stopped: true}; });
+    });
+  }}], 'narrow');
+  gen = ZM.gen;
+  paint();
+}
+/* (esp32 PROTOCOL.md 14.8) end of the radio mode */
 /* ---- Update...: a version, the gateways, a downgrade confirmed, then the progress ---- */
 function espFwUpdateDialog(pre) {
   var fw = espFwData(), repo = (pre.radio ? fw.radio || [] : fw.repo || []).slice(), gws = (ESP.d.gateways || []).slice();
@@ -45324,6 +45466,8 @@ function espCfgPaint(C) {
 }
 function espCfgSection(C, s, pane) {
   var inputs = {}, errs = {};
+  // (esp32 PROTOCOL.md 14.8) the EFR32's section: its radio mode first (switched on its own: it installs an image)
+  if (s.id === 'efr32radio' && C.g.radio_mode) pane.appendChild(espRmodeBlock(C.g, true));
   if (C.pending && C.pending.section === s.id && C.pending.until > Date.now()) pane.appendChild(espCfgCountdown(C));
   var grid = el('div', 'espcfg-grid');
   var save, bulk;

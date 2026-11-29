@@ -5,7 +5,9 @@
 // spectrum runs - efr32radio.noise_11 .. noise_26 (the noise of each Zigbee channel, dBm; "category":
 // "diagnostic"). Settings (NVS m_efr32radio, "cfg" and "flt"): what the EFR32 does, from the web UI,
 // the CLI `efr32radio` and ZIGMon's Configure. Web calls (/api/m/efr32radio/x/...): status, spectrum,
-// check, bootloader, install, upload_begin / upload_chunk / upload_cancel.
+// check, bootloader, install, upload_begin / upload_chunk / upload_cancel; (radio modes, PROTOCOL.md 14.8) mode, mode_set,
+// mode_check, bridge_reset - the EFR32 as ZIGMon radio, a Zigbee coordinator (bridged to TCP 6638), a Zigbee router or a
+// Thread RCP (bridged to TCP 6639); the mode in NVS "mode", the bridge's settings "bport", "tport", "ballow", "beth".
 #include "mod_efr32radio.h"
 
 #if GW_WITH_EFR32
@@ -15,6 +17,8 @@
 #include "ble_adv.h"
 #include "core_blescan.h"
 #include "core_efr32.h"
+#include "core_efr32bridge.h"
+#include "core_ghupdate.h"
 #include "core_events.h"
 #include "core_json.h"
 #include "core_log.h"
@@ -120,14 +124,25 @@ class Efr32Radio : public Module {
       String f = p.getString("flt", "");
       copyStr(filters_, sizeof filters_, f.c_str());
       rfPath_ = p.getUChar("rfp", 0) ? 1 : 0;
+      // (radio modes)
+      uint8_t m = p.getUChar("mode", efr::MODE_ZIGMON);
+      mode_ = m < efr::MODE_COUNT ? m : (uint8_t)efr::MODE_ZIGMON;
+      bridge_.portZigbee = p.getUShort("bport", efr::PORT_ZIGBEE);
+      bridge_.portThread = p.getUShort("tport", efr::PORT_THREAD);
+      String al = p.getString("ballow", "");
+      copyStr(bridge_.allow, sizeof bridge_.allow, al.c_str());
+      bridge_.ethOnly = p.getBool("beth", false);
       p.end();
     }
+    efr32::setMode(mode_);
+    efr32bridge::configure(bridge_);
     LOGI(MOD, "%s (the EFR32 stays in reset while it is off)", enabled() ? "on" : "off (the default)");
   }
 
   bool start() override {
+    efr32::setMode(mode_);
     efr32::start(want());
-    blescan::setEspScan(cfg_.espScan || !cfg_.bleRx);
+    blescan::setEspScan(cfg_.espScan || !cfg_.bleRx || mode_ != efr::MODE_ZIGMON);   // (radio modes) no second receiver then
     beaconAt_ = 0;
     lastState_ = 0xFF;
     return true;
@@ -148,6 +163,15 @@ class Efr32Radio : public Module {
     Guard g;
     if (!enabled()) return;
     efr32::Status s = efr32::status();
+    // (radio modes) a switch ended in another mode (or the one before came back): kept for the next start
+    int m = efr32::mode();
+    if (m != mode_ && s.state != efr32::S_FLASHING) {
+      LOGI(MOD, "radio mode: %s (was %s)", efr::modeInfo(m).id, efr::modeInfo(mode_).id);
+      mode_ = (uint8_t)m;
+      save();
+      blescan::setEspScan(cfg_.espScan || !cfg_.bleRx || mode_ != efr::MODE_ZIGMON);
+      events::emitEntity("efr32radio.status", "state");
+    }
     if (s.state != lastState_) {
       bool wasReady = lastState_ == efr32::S_READY;
       lastState_ = s.state;
@@ -258,8 +282,19 @@ class Efr32Radio : public Module {
     if (s.state == efr32::S_READY && s.haveInfo) {
       snprintf(t, sizeof t, "ZIGMon radio %u.%u.%u%s%s", s.info.ver[0], s.info.ver[1], s.info.ver[2],
                cfg_.bleRx ? " · BLE receiver" : "", cfg_.spectrum ? " · spectrum" : "");
+    } else if (s.state == efr32::S_BRIDGE) {   // (radio modes)
+      efr::BridgeStats b = efr32bridge::stats();
+      char ip[16];
+      if (b.clientIp) efr::ip4Text(b.clientIp, ip, sizeof ip);
+      snprintf(t, sizeof t, "%s · TCP %u · %s%s", efr::modeInfo(s.mode).label,
+               (unsigned)(s.mode == efr::MODE_THREAD_RCP ? bridge_.portThread : bridge_.portZigbee),
+               b.clientIp ? "client " : (bridge_.allow[0] ? "no client" : "nobody allowed yet"), b.clientIp ? ip : "");
+      if (!bridge_.allow[0]) level = "warn";
+    } else if (s.state == efr32::S_ROUTER) {
+      snprintf(t, sizeof t, "%s%s", efr::modeInfo(s.mode).label, s.modeState == efr::MS_ASSUMED ? " (assumed running)" : " runs");
     } else if (s.state == efr32::S_FOREIGN || s.state == efr32::S_BOOTLOADER) {
-      snprintf(t, sizeof t, "%s: install ZIGMon radio", efr::firmwareLabel(s.firmware));
+      if (mode_ == efr::MODE_ZIGMON) snprintf(t, sizeof t, "%s: install ZIGMon radio", efr::firmwareLabel(s.firmware));
+      else snprintf(t, sizeof t, "%s: switch to %s", efr::firmwareLabel(s.firmware), efr::modeInfo(mode_).label);
       level = "warn";
     } else if (s.state == efr32::S_FLASHING) {
       snprintf(t, sizeof t, "Installing: %u %%", s.flashTotal ? (unsigned)(100ull * s.flashSent / s.flashTotal) : 0);
@@ -310,6 +345,15 @@ class Efr32Radio : public Module {
     u["max_len"] = 36;
     numField(f, "ibeacon_major", "iBeacon major", "", 0, 65535, "");
     numField(f, "ibeacon_minor", "iBeacon minor", "", 0, 65535, "");
+    // (radio modes, PROTOCOL.md 14.8) the TCP serial bridge of the coordinator / RCP modes (the mode itself is switched with
+    // its own call: it installs an image)
+    JsonObject ba = fieldOut(f, "bridge_allow", "Bridge: allowed clients", "text", "Who may connect to the bridge: IPv4 addresses or "
+                             "networks (192.168.1.20, 10.0.0.0/24), comma-separated - your Zigbee2MQTT / ZHA / border router host. "
+                             "Empty: nobody (the default).");
+    ba["max_len"] = 127;
+    boolField(f, "bridge_eth_only", "Bridge: only over Ethernet", "Refuse bridge connections that come in over Wi-Fi.");
+    numField(f, "bridge_port", "Bridge port (Zigbee coordinator)", "TCP; 6638 is what SLZB OS and Zigbee2MQTT use.", 1024, 65535, "");
+    numField(f, "thread_port", "Bridge port (Thread RCP)", "TCP; 6639 by default.", 1024, 65535, "");
   }
 
   void settingsGet(JsonObject v) override {
@@ -332,6 +376,10 @@ class Efr32Radio : public Module {
     v["ibeacon_uuid"] = u;
     v["ibeacon_major"] = cfg_.major;
     v["ibeacon_minor"] = cfg_.minor;
+    v["bridge_allow"] = bridge_.allow;
+    v["bridge_eth_only"] = bridge_.ethOnly;
+    v["bridge_port"] = bridge_.portZigbee;
+    v["thread_port"] = bridge_.portThread;
   }
 
   bool settingsSet(JsonObjectConst in, String& err) override {
@@ -400,6 +448,27 @@ class Efr32Radio : public Module {
       copyStr(flt, sizeof flt, t);
     }
     if (c.beacon == BC_IBEACON && isZero(c.uuid, 16)) { err = "ibeacon_uuid: needed for an iBeacon"; return false; }
+    // (radio modes) the bridge
+    efr32bridge::Config brc = bridge_;
+    JsonVariantConst bal = in["bridge_allow"];
+    if (!bal.isNull()) {
+      const char* t = bal.as<const char*>();
+      efr::AllowList al;
+      const char* why = t && strlen(t) <= 127 ? efr::parseAllow(t, &al) : "at most 127 characters";
+      if (!t || why) { err = String("bridge_allow: ") + (why ? why : "a text"); return false; }
+      efr::allowText(al, brc.allow, sizeof brc.allow);   // normalised
+    }
+    JsonVariantConst beo = in["bridge_eth_only"];
+    if (!beo.isNull()) {
+      if (!beo.is<bool>()) { err = "bridge_eth_only: true or false"; return false; }
+      brc.ethOnly = beo.as<bool>();
+    }
+    if (!num(in, "bridge_port", 1024, 65535, &n, err)) return false;
+    if (!in["bridge_port"].isNull()) brc.portZigbee = (uint16_t)n;
+    if (!num(in, "thread_port", 1024, 65535, &n, err)) return false;
+    if (!in["thread_port"].isNull()) brc.portThread = (uint16_t)n;
+    if (brc.portZigbee == brc.portThread) { err = "thread_port: another port than the Zigbee coordinator's"; return false; }
+    bool bridgeChanged = memcmp(&brc, &bridge_, sizeof brc) != 0;
     bool beaconChanged = c.beacon != cfg_.beacon || c.beaconMs != cfg_.beaconMs || memcmp(c.uuid, cfg_.uuid, 16) ||
                          c.major != cfg_.major || c.minor != cfg_.minor;
     bool spectrumChanged = c.spectrum != cfg_.spectrum;
@@ -408,6 +477,10 @@ class Efr32Radio : public Module {
     cfg_ = c;
     rfPath_ = rfp;
     copyStr(filters_, sizeof filters_, flt);
+    if (bridgeChanged) {
+      bridge_ = brc;
+      efr32bridge::configure(bridge_);
+    }
     save();
     if (enabled()) {
       efr32::setWant(want());
@@ -430,7 +503,21 @@ class Efr32Radio : public Module {
       out["on"] = cfg_.spectrum != 0;
       return 200;
     }
+    if (!strcmp(nm, "mode")) { modeJson(out); return 200; }   // (radio modes)
     if (!post) { err = "POST"; return 405; }
+    if (!strcmp(nm, "mode_set")) return modeSet(in, out, err, "web UI");
+    if (!strcmp(nm, "mode_check")) {   // the signed firmware.json's pinned images, looked at
+      int st = ghupdate::startRadioMode(-1, "web", err);
+      if (st) return st;
+      modeJson(out);
+      return 202;
+    }
+    if (!strcmp(nm, "bridge_reset")) {
+      if (!efr32::resetRadio(err)) return 409;
+      LOGI(MOD, "the radio is reset (web UI)");
+      modeJson(out);
+      return 202;
+    }
     if (!strcmp(nm, "check")) { efr32::redetect(); statusJson(out); return 202; }
     if (!strcmp(nm, "bootloader")) { efr32::readBootloader(); statusJson(out); return 202; }
     if (!strcmp(nm, "upload_cancel")) { freeUpload(); return 200; }
@@ -530,6 +617,8 @@ class Efr32Radio : public Module {
     p.println("  efr32radio check | bootloader        look again | read the Gecko bootloader's version");
     p.println("  efr32radio install zigmon            install the built-in ZIGMon radio firmware");
     p.println("  efr32radio spectrum                  the Zigbee channels' noise");
+    p.println("  efr32radio mode [<mode> REPLACE]     the radio mode: zigmon, zigbee_ncp, zigbee_router, thread_rcp");
+    p.println("  efr32radio reset                     pulse the EFR32's RESET line (a bridge's client stays)");
     p.println("  efr32radio set <key> <value>         a setting (ble_rx, esp_scan, spectrum, tx_power, ...)");
   }
 
@@ -552,6 +641,32 @@ class Efr32Radio : public Module {
       }
       char* a[3] = {(char*)"efr32", argv[1], argc >= 3 ? argv[2] : (char*)""};
       efr32::cliRun(p, argc >= 3 ? 3 : 2, a);
+      return true;
+    }
+    if (!strcmp(sub, "reset")) {
+      String err;
+      if (!enabled()) p.println("switch it on first: `efr32radio on`");
+      else if (efr32::resetRadio(err)) p.println("resetting the radio");
+      else p.println(err);
+      return true;
+    }
+    if (!strcmp(sub, "mode")) {   // (radio modes)
+      if (argc < 3) {
+        efr32::Status s = efr32::status();
+        p.printf("radio mode %s: %s%s%s\n", efr::modeInfo(mode_).label, efr::modeStateName(s.modeState), s.detail[0] ? " - " : "", s.detail);
+        for (int m = 0; m < efr::MODE_COUNT; m++) p.printf("  %-14s %s\n", efr::modeInfo(m).id, efr::modeInfo(m).label);
+        p.println("switch: `efr32radio mode <mode> REPLACE` (zigmon: the built-in image; the others: their image pinned in the "
+                  "signed firmware.json, fetched from GitHub; or upload a .gbl on the web page)");
+        return true;
+      }
+      JsonDocument d;
+      d["mode"] = argv[2];
+      d["source"] = efr::modeFromId(argv[2]) == efr::MODE_ZIGMON ? "builtin" : "github";
+      if (argc >= 4) d["confirm"] = argv[3];
+      JsonDocument o;
+      String err;
+      int st = modeSet(d.as<JsonObjectConst>(), o.to<JsonObject>(), err, "CLI");
+      p.println(st < 300 ? "switching: `efr32radio` shows the progress" : err.c_str());
       return true;
     }
     if (!strcmp(sub, "spectrum")) {
@@ -584,6 +699,8 @@ class Efr32Radio : public Module {
  private:
   Cfg cfg_;
   char filters_[96];
+  uint8_t mode_ = efr::MODE_ZIGMON;                     // (radio modes) the mode, as saved
+  efr32bridge::Config bridge_ = efr32bridge::defaults();
   uint8_t rfPath_ = 0;      // (1.3.0) the EFR32's 2.4 GHz RF path (RAIL_ConfigAntenna): 0, as an SDK project's default
   uint8_t* up_ = nullptr;
   size_t upSize_ = 0, upGot_ = 0;
@@ -685,6 +802,11 @@ class Efr32Radio : public Module {
     p.putBytes("cfg", &cfg_, sizeof cfg_);
     p.putString("flt", filters_);
     p.putUChar("rfp", rfPath_);
+    p.putUChar("mode", mode_);
+    p.putUShort("bport", bridge_.portZigbee);
+    p.putUShort("tport", bridge_.portThread);
+    p.putString("ballow", bridge_.allow);
+    p.putBool("beth", bridge_.ethOnly);
     p.end();
   }
 
@@ -793,9 +915,130 @@ class Efr32Radio : public Module {
     if (why) o["problem"] = why;
   }
 
+  // ---- (radio modes, PROTOCOL.md 14.8) ------------------------------------------------------------------------------
+ public:
+  void modeJson(JsonObject o) {
+    efr32::Status s = efr32::status();
+    const efr::ModeInfo& cur = efr::modeInfo(mode_);
+    o["available"] = efr32::available();
+    o["module_on"] = enabled();
+    o["mode"] = cur.id;
+    o["label"] = cur.label;
+    o["state"] = efr32::stateName(s.state);
+    o["mode_state"] = s.state == efr32::S_STARTING || s.state == efr32::S_FLASHING || s.state == efr32::S_OFF
+                          ? (s.state == efr32::S_OFF ? "off" : "starting") : efr::modeStateName(s.modeState);
+    o["firmware"] = efr::firmwareName(s.firmware);
+    o["firmware_label"] = efr::firmwareLabel(s.firmware);
+    o["detail"] = s.detail;
+    o["note"] = s.note;
+    o["radio_resets"] = s.radioResets;
+    o["zigmon_features"] = mode_ == efr::MODE_ZIGMON;   // BLE, GFSK, spectrum: only as ZIGMon radio
+    if (s.state == efr32::S_FLASHING && s.switchTo >= 0) {
+      JsonObject sw = o["switch"].to<JsonObject>();
+      sw["to"] = efr::modeInfo(s.switchTo).id;
+      sw["from"] = efr::modeInfo(s.switchFrom).id;
+      sw["phase"] = s.flashPhase;
+      sw["progress"] = s.flashTotal ? (unsigned)(100ull * s.flashSent / s.flashTotal) : 0;
+    } else {
+      o["switch"] = nullptr;
+    }
+    JsonObject last = o["last"].to<JsonObject>();
+    last["ok"] = s.flashOk;
+    last["msg"] = s.flashResult;
+    last["at"] = s.flashAt;
+    last["restored"] = s.flashRestored;
+    JsonObject gh = o["github"].to<JsonObject>();
+    ghupdate::radioModeStatus(gh);
+    JsonArray ms = o["modes"].to<JsonArray>();
+    for (int m = 0; m < efr::MODE_COUNT; m++) {
+      const efr::ModeInfo& mi = efr::modeInfo(m);
+      JsonObject e = ms.add<JsonObject>();
+      e["id"] = mi.id;
+      e["label"] = mi.label;
+      e["product"] = mi.product;
+      e["third_party"] = mi.thirdParty;
+      e["bridge"] = mi.bridge;
+      if (mi.bridge) e["port"] = m == efr::MODE_THREAD_RCP ? bridge_.portThread : bridge_.portZigbee;
+      if (mi.baud && m != efr::MODE_ZIGMON) e["baud"] = mi.baud;
+      if (mi.swFlow) e["flow"] = "software";
+      bool pinned = false;
+      for (JsonObject im : gh["images"].as<JsonArray>())
+        if (!strcmp(im["mode"] | "", mi.id)) pinned = true;
+      // where its image comes from: built in (ZIGMon radio), pinned in the signed firmware.json (fetched), or by hand
+      e["image"] = m == efr::MODE_ZIGMON ? "builtin" : pinned ? "pinned" : "upload";
+      e["warning"] = efr::leaveWarning(mode_, m);
+    }
+    JsonObject b = o["bridge"].to<JsonObject>();
+    efr32bridge::json(b);
+    b["running"] = s.state == efr32::S_BRIDGE;
+    JsonObject u = o["upload"].to<JsonObject>();
+    u["size"] = (uint32_t)upSize_;
+    u["got"] = (uint32_t)upGot_;
+    if (up_ && upGot_ == upSize_) uploadInfo(u["image"].to<JsonObject>());
+    o["confirm_word"] = efr::CONFIRM_SWITCH;
+  }
+
+  // {mode, source: "builtin"|"upload"|"github"|"none", confirm}. "none": the mode set, nothing written (its image is there
+  // already); every other writes the EFR32 and wants the typed confirm, as leaving a coordinator does in any case.
+  int modeSet(JsonObjectConst in, JsonObject out, String& err, const char* who) {
+    if (!enabled()) { err = "switch the EFR32 radio module on first"; return 409; }
+    int m = efr::modeFromId(in["mode"] | "");
+    if (m < 0) { err = "mode: zigmon, zigbee_ncp, zigbee_router or thread_rcp"; return 400; }
+    const char* src = in["source"] | "";
+    const char* conf = in["confirm"] | "";
+    bool writes = strcmp(src, "none") != 0;
+    bool leaves = *efr::leaveWarning(mode_, m) != 0;
+    if ((writes || leaves) && strcmp(conf, efr::CONFIRM_SWITCH)) {
+      err = String("confirm: type ") + efr::CONFIRM_SWITCH + (writes ? " (this replaces the EFR32's firmware)" : "") +
+            (leaves ? String(". ") + efr::leaveWarning(mode_, m) : String(""));
+      out["warning"] = efr::leaveWarning(mode_, m);
+      return 400;
+    }
+    if (efr32::status().state == efr32::S_FLASHING) { err = "an install is already running"; return 409; }
+    if (!strcmp(src, "none")) {
+      mode_ = (uint8_t)m;
+      save();
+      efr32::setMode(m);
+      blescan::setEspScan(cfg_.espScan || !cfg_.bleRx || mode_ != efr::MODE_ZIGMON);
+      LOGW(MOD, "radio mode set to %s, nothing installed (%s)", efr::modeInfo(m).id, who);
+      modeJson(out);
+      return 202;
+    }
+    if (!strcmp(src, "github")) {
+      if (m == efr::MODE_ZIGMON) { err = "source: ZIGMon radio is built in (builtin), or from GitHub on the Radio firmware card"; return 400; }
+      int st = ghupdate::startRadioMode(m, who, err);
+      if (st) return st;
+      LOGW(MOD, "switching the radio to %s: its pinned image from GitHub (%s)", efr::modeInfo(m).id, who);
+      modeJson(out);
+      return 202;
+    }
+    uint8_t* d = nullptr;
+    size_t n = 0;
+    if (!strcmp(src, "upload")) {
+      if (!up_ || upGot_ != upSize_) { err = "no complete upload: upload the mode's .gbl first"; return 409; }
+      efr::GblInfo gi;
+      const char* why = efr::gblCheck(up_, upSize_, &gi);
+      if (!why) why = efr::imageForMode(m, gi.kind, true);
+      if (why) { err = why; return 400; }
+      d = up_;
+      n = upSize_;
+      up_ = nullptr;
+      upSize_ = upGot_ = 0;
+    } else if (strcmp(src, "builtin") || m != efr::MODE_ZIGMON) {
+      err = "source: builtin (ZIGMon radio), github (a pinned image), upload or none";
+      return 400;
+    }
+    if (!efr32::switchMode(m, d, n, !strcmp(src, "upload") ? "upload" : "builtin", err)) return 409;   // takes d over
+    LOGW(MOD, "switching the radio to %s (%s image, %s)", efr::modeInfo(m).id, src, who);
+    modeJson(out);
+    return 202;
+  }
+
+ private:
   void statusJson(JsonObject o) {
     efr32::Status s = efr32::status();
     o["state"] = efr32::stateName(s.state);
+    o["mode"] = efr::modeInfo(mode_).id;   // (radio modes)
     o["firmware"] = efr::firmwareName(s.firmware);
     o["firmware_label"] = efr::firmwareLabel(s.firmware);
     o["note"] = s.note;
@@ -960,7 +1203,16 @@ Module* efr32radioModule() { return &g_mod; }
 
 bool efr32radioBleTx() { return g_mod.enabled() && g_mod.bleTxOn() && efr32::bleTxReady(); }
 
-bool efr32radioGfsk() { return g_mod.enabled() && g_mod.gfskOn(); }
+bool efr32radioGfsk() { return g_mod.enabled() && g_mod.gfskOn() && efr32::mode() == efr::MODE_ZIGMON; }
+
+void efr32radioModeJson(JsonObject o) { g_mod.modeJson(o); }
+
+int efr32radioModeSet(JsonObjectConst in, JsonObject out, String& err, const char* who) { return g_mod.modeSet(in, out, err, who); }
+
+int efr32radioReset(String& err) {
+  if (!g_mod.enabled()) { err = "the EFR32 radio module is off"; return 409; }
+  return efr32::resetRadio(err) ? 202 : 409;
+}
 
 bool efr32radioAdvertise(const uint8_t* adv, uint8_t n, uint16_t ms) {
   uint64_t m = ESP.getEfuseMac();

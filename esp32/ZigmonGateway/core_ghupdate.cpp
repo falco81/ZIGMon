@@ -73,6 +73,16 @@ struct State {
   uint32_t radioAt = 0, radioMono = 0;
   char radioError[160] = {0};
   uint32_t radioErrorAt = 0;
+#if GW_WITH_EFR32
+  // (radio modes, PROTOCOL.md 14.8) the third-party images pinned in the signed firmware.json: a look, or one fetched
+  int8_t modeJob = -1;             // -1 none, MODE_COUNT: just look, else the mode whose image is fetched and installed
+  bool tpKnown = false;
+  efr::ThirdParty tp[4];
+  uint8_t tpCount = 0;
+  uint32_t tpAt = 0;
+  char tpError[160] = {0};
+  uint32_t tpErrorAt = 0;
+#endif
 };
 State g;
 
@@ -299,6 +309,138 @@ bool downloadRadio(const char* base, const gh::RadioManifest& m, String& err) {
   return efr32::installFrom(buf, off, "github", err);   // takes buf over (freed when refused)
 }
 
+// (radio modes) A GET of an absolute https URL, following up to 4 redirects (a GitHub release asset answers 302 to its
+// storage host): the certificate of every host is checked; what is fetched is checked by its SHA-256 anyway.
+bool openGetFollow(const char* url, Get& r, String& err) {
+  esp_http_client_config_t cfg = {};
+  cfg.url = url;
+  cfg.method = HTTP_METHOD_GET;
+  cfg.timeout_ms = GW_GH_TIMEOUT_MS;
+  cfg.crt_bundle_attach = esp_crt_bundle_attach;
+  cfg.buffer_size = 4096;            // a redirect's Location is long (a signed storage URL)
+  cfg.buffer_size_tx = 2048;
+  cfg.disable_auto_redirect = true;
+  r.c = esp_http_client_init(&cfg);
+  if (!r.c) { err = "out of memory for the HTTP client"; return false; }
+  esp_http_client_set_header(r.c, "User-Agent", "ZIGMon-Gateway/" GW_FW_VERSION);
+  esp_http_client_set_header(r.c, "Accept", "application/octet-stream");
+  for (int hop = 0; hop < 5; hop++) {
+    if (esp_http_client_open(r.c, 0) != ESP_OK) {
+      err = hop ? "no connection to where the download was redirected" : "no connection to the image's host";
+      closeGet(r);
+      return false;
+    }
+    r.length = esp_http_client_fetch_headers(r.c);
+    int st = esp_http_client_get_status_code(r.c);
+    if (st == 200) return true;
+    if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) {
+      esp_http_client_set_redirection(r.c);   // the Location header becomes the URL
+      esp_http_client_close(r.c);
+      continue;
+    }
+    err = String("HTTP ") + st + (st == 404 ? " (not found)" : "");
+    closeGet(r);
+    return false;
+  }
+  err = "too many redirects";
+  closeGet(r);
+  return false;
+}
+
+// (radio modes) firmware.json (signed), its third-party images for this target and board
+bool fetchThirdParty(const char* base, String& err) {
+  char u[gh::URL_MAX + 32];
+  uint8_t *man = nullptr, *sig = nullptr;
+  size_t manLen = 0, sigLen = 0;
+  if (!gh::joinUrl(base, "firmware.json", u, sizeof u)) { err = "the source URL is not valid"; return false; }
+  if (!fetchSmall(u, gh::MANIFEST_MAX, &man, &manLen, err)) { err = String("firmware.json: ") + err; return false; }
+  gh::joinUrl(base, "firmware.json.sig", u, sizeof u);
+  if (!fetchSmall(u, 256, &sig, &sigLen, err)) {
+    bigFree(man);
+    err = String("firmware.json.sig: ") + err;
+    return false;
+  }
+  bool good = sigLen == gh::SIG_LEN && ed25519::verify(sig, gh::RELEASE_KEY, man, manLen);
+  efr::ThirdParty tp[4];
+  char why[160] = {0};
+  int n = good ? gh::parseRadioThirdParty((const char*)man, manLen, radiofw::TARGET, GW_BOARD_KEY, tp, 4, why, sizeof why) : -1;
+  bigFree(man);
+  bigFree(sig);
+  if (!good) { err = "firmware.json is not signed by the ZIGMon release key: refused"; return false; }
+  if (n < 0) { err = why; return false; }
+  Guard gd;
+  memcpy(g.tp, tp, sizeof tp);
+  g.tpCount = (uint8_t)n;
+  g.tpKnown = true;
+  g.tpAt = clockSet() ? nowUnix() : 0;
+  return true;
+}
+
+// (radio modes) the pinned image of mode: into PSRAM, its SHA-256 as it streams, checked (efr::checkThirdParty), installed
+bool downloadThirdParty(int mode, String& err) {
+  efr::ThirdParty t;
+  bool have = false;
+  {
+    Guard gd;
+    for (uint8_t i = 0; i < g.tpCount; i++)
+      if (efr::modeFromId(g.tp[i].mode) == mode) { t = g.tp[i]; have = true; }
+  }
+  if (!have) {
+    err = String("the signed firmware.json pins no image for ") + efr::modeInfo(mode).label + " on this board: upload its .gbl";
+    return false;
+  }
+  Get r;
+  if (!openGetFollow(t.url, r, err)) { err = String(t.file) + ": " + err; return false; }
+  if (r.length >= 0 && r.length != (int64_t)t.size) {
+    err = String(t.file) + " is " + (long)r.length + " bytes, its pin says " + (unsigned long)t.size;
+    closeGet(r);
+    return false;
+  }
+  uint8_t* buf = (uint8_t*)bigAlloc(t.size);
+  if (!buf) { err = "out of memory for the radio image"; closeGet(r); return false; }
+  crypto::Sha256 h;
+  h.begin();
+  uint32_t off = 0;
+  {
+    Guard gd;
+    g.phase = Phase::Downloading;
+    g.received = 0;
+    g.total = t.size;
+  }
+  while (off < t.size) {
+    int k = esp_http_client_read(r.c, (char*)buf + off, (int)(t.size - off));
+    if (k <= 0) break;
+    h.update(buf + off, (size_t)k);
+    off += (uint32_t)k;
+    Guard gd;
+    g.received = off;
+  }
+  char extra;
+  bool longer = off == t.size && esp_http_client_read(r.c, &extra, 1) > 0;
+  closeGet(r);
+  uint8_t dig[32];
+  h.finish(dig);
+  const char* bad = longer ? "the image is longer than its pin says: refused"
+                           : efr::checkThirdParty(t, radiofw::TARGET, GW_BOARD_KEY, buf, off, dig);
+  if (bad) { err = bad; bigFree(buf); return false; }
+  LOGI("github", "%s %s (%s) fetched and checked (%lu bytes): switching the radio", t.product, t.version, t.source, (unsigned long)off);
+  return efr32::switchMode(mode, buf, off, "github", err);   // takes buf over
+}
+
+void modeJob(const char* base, int mode) {
+  String err;
+  bool ok = fetchThirdParty(base, err);
+  if (ok && mode >= 0 && mode < efr::MODE_COUNT) ok = downloadThirdParty(mode, err);
+  Guard gd;
+  if (ok) {
+    g.tpError[0] = 0;
+  } else {
+    copyStr(g.tpError, sizeof g.tpError, err.c_str());
+    g.tpErrorAt = clockSet() ? nowUnix() : 0;
+    LOGW("github", "radio mode image: %s", err.c_str());
+  }
+}
+
 void radioJob(const char* base, bool install, bool downgrade) {
   String err;
   gh::RadioManifest m;
@@ -450,6 +592,19 @@ void task(void*) {
     radio = g.radio;
   }
 #if GW_WITH_EFR32
+  int8_t mj;
+  {
+    Guard gd;
+    mj = g.modeJob;
+  }
+  if (mj >= 0) {   // (radio modes)
+    modeJob(base, mj);
+    Guard gd;
+    g.phase = Phase::Idle;
+    g.modeJob = -1;
+    vTaskDelete(nullptr);
+    return;
+  }
   if (radio) {
     radioJob(base, install, downgrade);
     Guard gd;
@@ -506,7 +661,7 @@ void task(void*) {
   vTaskDelete(nullptr);
 }
 
-int start(bool install, bool downgrade, const char* who, String& err, bool radio = false) {
+int start(bool install, bool downgrade, const char* who, String& err, bool radio = false, int mode = -1) {
   Guard gd;
   if (!g.on) {
     err = "updates from GitHub are off: switch them on first (Firmware, Updates from GitHub)";
@@ -534,6 +689,12 @@ int start(bool install, bool downgrade, const char* who, String& err, bool radio
     if (install && !efr32::running()) { err = "the EFR32 radio module is off: switch it on first"; return 409; }
     if (install && efr32::status().state == efr32::S_FLASHING) { err = "the EFR32 is installing already"; return 409; }
   }
+  if (mode >= 0) {   // (radio modes)
+    if (!efr32::available()) { err = "this board has no EFR32"; return 409; }
+    if (mode < efr::MODE_COUNT && !efr32::running()) { err = "the EFR32 radio module is off: switch it on first"; return 409; }
+    if (mode < efr::MODE_COUNT && efr32::status().state == efr32::S_FLASHING) { err = "the EFR32 is installing already"; return 409; }
+  }
+  g.modeJob = (int8_t)mode;
 #endif
   if (install && !radio && !partitionMax()) {
     err = "this partition scheme has no second app (OTA) partition";
@@ -556,7 +717,7 @@ int start(bool install, bool downgrade, const char* who, String& err, bool radio
   return 0;
 }
 #else
-int start(bool, bool, const char*, String& err, bool = false) {
+int start(bool, bool, const char*, String& err, bool = false, int = -1) {
   err = "this core has no certificate bundle (esp_crt_bundle.h): updates from GitHub are not built in";
   return 409;
 }
@@ -659,12 +820,62 @@ int startRadio(bool install, bool downgrade, const char* who, String& err) {
 #endif
 }
 
+int startRadioMode(int mode, const char* who, String& err) {
+#if GW_WITH_EFR32
+  if (mode > efr::MODE_COUNT || mode == efr::MODE_ZIGMON) { err = "a third-party radio mode, or none to just look"; return 400; }
+  return start(mode < efr::MODE_COUNT, false, who, err, false, mode < 0 ? (int)efr::MODE_COUNT : mode);
+#else
+  (void)mode; (void)who;
+  err = "this board has no second radio";
+  return 409;
+#endif
+}
+
+void radioModeStatus(JsonObject o) {
+  Guard gd;
+  o["enabled"] = g.on;
+  o["available"] = GW_HAVE_GH_UPDATE != 0;
+#if GW_WITH_EFR32
+  o["state"] = g.modeJob >= 0 ? phaseName(g.phase) : "idle";
+  if (g.modeJob >= 0 && g.modeJob < efr::MODE_COUNT) o["mode"] = efr::modeInfo(g.modeJob).id;
+  if (g.modeJob >= 0 && g.phase == Phase::Downloading) {
+    JsonObject p = o["progress"].to<JsonObject>();
+    p["received"] = g.received;
+    p["size"] = g.total;
+  }
+  o["known"] = g.tpKnown;
+  o["checked_at"] = g.tpAt;
+  JsonArray a = o["images"].to<JsonArray>();
+  for (uint8_t i = 0; i < g.tpCount && g.tpKnown; i++) {
+    const efr::ThirdParty& t = g.tp[i];
+    JsonObject e = a.add<JsonObject>();
+    e["mode"] = t.mode;
+    e["product"] = t.product;
+    e["version"] = t.version;
+    e["file"] = t.file;
+    e["url"] = t.url;
+    e["size"] = t.size;
+    e["sha256"] = t.sha256;
+    e["source"] = t.source;
+    e["license"] = t.license;
+  }
+  if (g.tpError[0]) {
+    o["error"] = g.tpError;
+    o["error_at"] = g.tpErrorAt;
+  }
+#endif
+}
+
 void radioStatus(JsonObject o) {
   Guard gd;
   o["enabled"] = g.on;
   o["url"] = g.url;
   o["available"] = GW_HAVE_GH_UPDATE != 0;
+#if GW_WITH_EFR32
+  o["state"] = g.radio && g.modeJob < 0 ? phaseName(g.phase) : "idle";
+#else
   o["state"] = g.radio ? phaseName(g.phase) : "idle";
+#endif
   o["busy"] = g.phase != Phase::Idle;   // a job of either kind: one at a time
 #if GW_WITH_EFR32
   o["target"] = radiofw::TARGET;

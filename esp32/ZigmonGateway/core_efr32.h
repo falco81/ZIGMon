@@ -22,6 +22,7 @@
 
 #include "efr_boot.h"
 #include "efr_link.h"
+#include "efr_modes.h"
 #include "efr_spectrum.h"
 #include "efr_update.h"
 #include "lr_radio.h"
@@ -44,8 +45,11 @@ enum State : uint8_t {
   S_BOOTLOADER,     // only the bootloader answers (no application)
   S_FLASHING,       // installing a .gbl
   S_NO_ANSWER,      // nothing answers at all
+  S_BRIDGE,         // (radio modes) a Zigbee coordinator / Thread RCP answers: its UART is bridged to TCP (efr32bridge)
+  S_ROUTER,         // (radio modes) a Zigbee router image runs on its own (or is assumed to: it says nothing over the UART)
 };
-const char* stateName(int s);   // "off", "starting", "ready", "foreign", "bootloader", "flashing", "no_answer"
+// "off", "starting", "ready", "foreign", "bootloader", "flashing", "no_answer", "bridge", "router"
+const char* stateName(int s);
 
 // What the efr32radio module wants the chip to do (applied by the task whenever it changes).
 struct Want {
@@ -101,6 +105,14 @@ struct Status {
   efr::SelfTest selfTest;
   char selfTestVerdict[160];
   uint32_t selfTestAt;
+  // (radio modes, PROTOCOL.md 14.8)
+  uint8_t mode;             // efr::Mode the gateway runs the EFR32 in
+  uint8_t modeState;        // efr::ModeState: what runs against what the mode wants
+  bool cli;                 // a text console answered (a router image's CLI)
+  char detail[64];          // what detection read of a foreign firmware: the RCP's version, the NCP's ASH reset code
+  uint32_t radioResets;     // "Reset radio" (the RESET line pulsed under the bridge)
+  int8_t switchTo;          // a switch of mode going on (its install): the mode, -1 none
+  int8_t switchFrom;        // ... and the mode before
 };
 Status status();
 
@@ -120,6 +132,17 @@ bool install(uint8_t* data, size_t n, String& err);
 // through efr::installSafe: a ZIGMon radio image must answer within efr::VERIFY_MS, else the one before goes back.
 bool installFrom(uint8_t* data, size_t n, const char* source, String& err);
 const uint8_t* builtinImage(size_t* n, const char** version);
+// (radio modes, PROTOCOL.md 14.8) The mode, set (the module's setting; the chip is looked at again in it) and read.
+void setMode(int mode);
+int mode();
+// A switch of mode: the mode's image installed (data: the third-party .gbl, bigAlloc, taken over; nullptr for ZIGMon radio:
+// the built-in one) and verified by detection (the coordinator must answer ASH, the RCP Spinel). One that does not come up
+// gets the one before back (ZIGMon radio: the kept or the built-in one) and the mode ZIGMon radio. False with err when it
+// cannot start (checked first: the GBL, the image's kind against the mode).
+bool switchMode(int mode, uint8_t* data, size_t n, const char* source, String& err);
+// The RESET line pulsed (the chip restarts in the application; the bridge stays, its buffer dropped). False when off.
+bool resetRadio(String& err);
+
 // The ZIGMon radio version answering now ("" when another firmware or nothing runs)
 void runningVersion(char* out, size_t cap);
 // (1.3.0) N pings and their round trips (the link test), and the radio self-test: started here, the result in status()

@@ -932,3 +932,19 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
 .lr-learn-row.named svg { color: var(--ok); }
 .lr-learn-row.asking { color: var(--text); font-weight: 600; }
 .lr-rf-heard .s.mono { overflow-wrap: anywhere; }
+/* (radio modes, PROTOCOL.md 14.8) the Radio mode card: the bridge's address and settings, the modes */
+.efr-mode .sub-h { margin: 16px 0 8px; }
+.efr-mode .banner { margin: 8px 0; }
+.efr-addr-row, .efr-snip-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.efr-snip-row { align-items: flex-start; }
+.efr-addr { font-size: 15px; padding: 6px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); overflow-wrap: anywhere; }
+.efr-snip { flex: 1 1 260px; min-width: 0; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line);
+  font-family: var(--mono); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.efr-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.efr-tile { display: flex; flex-direction: column; gap: 10px; align-items: stretch; justify-content: space-between; padding: 10px 12px;
+  border-radius: 10px; border: 1px solid var(--line); min-width: 0; }
+.efr-tile > div { min-width: 0; }
+.efr-tile b { display: block; }
+.efr-tile.on { border-color: var(--info); background: rgba(88, 166, 255, .07); }
+.efr-tile button { flex: none; align-self: flex-start; }
+.efr-mode h2 .badge { white-space: normal; text-align: right; }

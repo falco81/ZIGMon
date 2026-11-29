@@ -15,6 +15,8 @@
 #include "core_pairing.h"
 #include "core_radiofw.h"
 #include "core_efr32.h"
+#include "core_ghupdate.h"
+#include "mod_efr32radio.h"
 #include "core_proto.h"
 #include "core_registry.h"
 #include "core_signal.h"
@@ -90,6 +92,7 @@ static void hello(https::Response& r) {
   if (efr32::available()) {
     d["radio_fw"] = true;
     d["radio_target"] = radiofw::TARGET;
+    d["radio_modes"] = true;        // (radio modes) PROTOCOL.md 14.8: /zigmon/v1/radio-mode*
   }
 #endif              // (1.0.3) 10.4.17: POST/GET /nettest
   d["board"] = board::key();        // (Ethernet) additive: "generic" | "slzb-06mg26u"
@@ -211,7 +214,56 @@ static const struct {
     {"/zigmon/v1/radio-firmware", false},  {"/zigmon/v1/radio-firmware/begin", true},
     {"/zigmon/v1/radio-firmware/chunk", true}, {"/zigmon/v1/radio-firmware/finish", true},
     {"/zigmon/v1/radio-firmware/abort", true}, {"/zigmon/v1/radio-firmware/offer", true},
+    // (radio modes) the EFR32's radio mode and its TCP bridge (PROTOCOL.md 14.8)
+    {"/zigmon/v1/radio-mode", false},      {"/zigmon/v1/radio-mode", true},
+    {"/zigmon/v1/radio-mode/reset", true}, {"/zigmon/v1/radio-mode/check", true},
 };
+
+// (radio modes, PROTOCOL.md 14.8) GET/POST /zigmon/v1/radio-mode, POST .../reset, POST .../check. With the lock held.
+void radioMode(const char* sub, bool post, JsonObjectConst in, https::Response& r) {
+#if GW_WITH_EFR32
+  if (efr32::available()) {
+    JsonDocument d(jsonAlloc());
+    String err;
+    int st = 0;
+    if (!*sub && !post) {
+      efr32radioModeJson(d.to<JsonObject>());
+      st = 200;
+    } else if (!*sub && post) {
+      st = efr32radioModeSet(in, d.to<JsonObject>(), err, "ZIGMon");
+    } else if (!strcmp(sub, "/reset") && post) {
+      st = efr32radioReset(err);
+    } else if (!strcmp(sub, "/check") && post) {
+      st = ghupdate::startRadioMode(-1, "ZIGMon", err);
+      if (!st) st = 202;
+    } else {
+      https::error(r, 404, "not found");
+      return;
+    }
+    if (st >= 300) {
+      if (d["warning"].is<const char*>()) {   // the typed confirm: the warning goes with the refusal
+        JsonDocument e(jsonAlloc());
+        e["error"] = err.c_str();
+        e["warning"] = d["warning"];
+        r.status = st;
+        serializeJson(e, r.body);
+        return;
+      }
+      https::error(r, st, err.c_str());
+      return;
+    }
+    if (d.isNull() || !d.size()) efr32radioModeJson(d.to<JsonObject>());
+    d["ok"] = true;
+    r.status = st;
+    serializeJson(d, r.body);
+    return;
+  }
+#endif
+  (void)sub;
+  (void)post;
+  (void)in;
+  https::error(r, 404, "this board has no second radio");
+}
 
 // Frees the raw body of a firmware chunk on every return path.
 struct RawBody {
@@ -308,6 +360,9 @@ esp_err_t zigmon(httpd_req_t* req) {
     } else if (strncmp(route, "/zigmon/v1/radio-firmware", 25) == 0 && (route[25] == 0 || route[25] == '/')) {
       if (!jsonOk) https::error(r, 400, perr.c_str());
       else radioFw = true;
+    } else if (strncmp(route, "/zigmon/v1/radio-mode", 21) == 0 && (route[21] == 0 || route[21] == '/')) {
+      if (post && !jsonOk) https::error(r, 400, perr.c_str());
+      else radioMode(route + 21, post, in.as<JsonObjectConst>(), r);   // (radio modes)
     } else if (strcmp(route, "/zigmon/v1/hello") == 0 && !post) {
       hello(r);
     } else if (strcmp(route, "/zigmon/v1/stored") == 0 && !post) {   // (1.3.0)

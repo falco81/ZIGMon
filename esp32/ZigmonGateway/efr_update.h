@@ -35,6 +35,8 @@ struct Image {
   uint8_t kind;          // GblKind
   char version[12];      // "1.0.0" for ZIGMon radio, "" for another firmware
   const char* source;    // "builtin", "upload", "github", "zigmon", "kept" (a static string)
+  uint8_t expect;        // (radio modes, PROTOCOL.md 14.8) another firmware: what detection must find after it (Firmware;
+                         // FW_UNKNOWN, the default: nothing checked, as before)
 };
 // Fills out from the file (efr::gblCheck): nullptr, or why it is refused.
 const char* describe(const uint8_t* d, size_t n, const char* source, Image* out);
@@ -53,6 +55,9 @@ class Flasher {
   virtual bool bootOurs(uint32_t ms, uint8_t ver[3]) = 0;
   // Where it is: "writing", "checking", "restoring" (for the status page).
   virtual void phase(const char* what) { (void)what; }
+  // (radio modes) Restarts into the application; true when the firmware detected within ms is `expect` (efr::Firmware:
+  // an EmberZNet NCP answering ASH, an RCP answering Spinel). The default (a flasher of before) takes it on trust.
+  virtual bool bootForeign(uint8_t expect, uint32_t ms) { (void)expect; (void)ms; return true; }
 };
 
 struct Outcome {
