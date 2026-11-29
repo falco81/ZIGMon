@@ -924,6 +924,15 @@ addresses (decode them with the ELF of the same build: `xtensa-esp32s3-elf-addr2
 <addresses>`), *Download* (the raw dump, for `esp-coredump info_corefile`) and *Clear*. A dump left by another
 firmware (SLZB OS before ours) says so.
 
+### For code on the gateway (module authors)
+
+- `core_localevents.h`: `localevents::subscribe(fn, ctx)` hears every press of the board button and of BLE buttons,
+  every turn of a BLE dimmer and every change of a BLE binary sensor (`{entity, kind, word, value, at}`), on the
+  publisher's task with the gateway lock held - what local rules build on.
+- `core_datafs.h`: `datafs::mounted()`, the persistent log (`logBytes`, `logRead`), the store-and-forward queue
+  (`queue()` with `lock()`/`unlock()`, `queued()`, `zigmonAway()`) and blobs (`blobPut`, `blobGet`, `blobRemove`) for
+  a module's own files.
+
 ### The other slot and SLZB OS
 
 Flashed through SLZB OS's own web page (*Flash the custom firmware*), our image goes into one app slot and **SLZB
