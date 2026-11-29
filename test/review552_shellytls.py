@@ -225,7 +225,9 @@ try:
     got = old_style.switch_status()
     check(got and got.get('apower') == 12.5, 'a plain HTTP call: %r' % (got,))
     kept = [c for c, _u in zigmon.ShellyRPC._conns.get(H_PLAIN) or []]
-    check(kept and all(type(c).__name__ == 'HTTPConnection' for c in kept),
+    # (5.62) ShellyHTTP: http.client's plain connection, with each request in one send()
+    check(kept and all(type(c).__name__ in ('HTTPConnection', 'ShellyHTTP') and not isinstance(c, ssl.SSLSocket)
+                       and 'HTTPS' not in ''.join(k.__name__ for k in type(c).__mro__) for c in kept),
           'the connection kept for a plain box is not the plain one: %r' % kept)
     check(d.plug_snapshot(d.plugs['Lamp'])['tls'] == {'on': False, 'pin': '', 'ca': False, 'changed': False,
                                                        'https_only': False},

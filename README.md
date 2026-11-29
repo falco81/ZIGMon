@@ -113,7 +113,17 @@ name, so the values are read back and compared.
 
 **Requests to a plug are paced.** Gen3 firmware with authentication answers
 429 when requests arrive closer together than about a second, and the digest
-challenge is reused rather than renegotiated on every call.
+challenge is reused rather than renegotiated on every call: one challenge per
+box, shared by every thread, its nonce count stepping on under a lock, kept
+while it is answered and replaced only by a new nonce in a 401. A 429 to a
+request that did not carry a digest the box has taken yet (a Power Strip Gen4
+answers those 401 and 429 by turns) asks for the challenge again a second
+later instead of putting the box into two minutes of one thing at a time.
+Each request goes to the socket in one write, head and body together - two
+writes are two TCP segments, and the strip drops the second and waits for
+it to be sent again (250-700 ms). A `Switch.Set` nobody answered is asked
+again after 1.5 s, 1.5 s and 2 s, never more than `plug_timeout` in all; a
+`Switch.Toggle` is asked once.
 
 **A missed reading does not blank the panel.** The last values stay on screen,
 greyed out and dated, and after a restart they come from the recorded
