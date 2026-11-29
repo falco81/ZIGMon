@@ -37,6 +37,14 @@ const selectName = (n) => {
   return s.toString();
 };
 
+// A card's key holds the minute ("3 min ago" moves): mark only once a poll has run in this minute, so the cards
+// marked are the minute's own (a check that crosses into the next minute is skipped: sameMinute).
+async function freshMinute(p, poll) {
+  const s = await p.evaluate(() => { const d = new Date(); return d.getSeconds() + d.getMilliseconds() / 1000; });
+  const need = poll / 1000 + 1.5;
+  if (s < need) await p.waitForTimeout(Math.round((need - s) * 1000) + 200);
+}
+
 async function open(b, vw, hash, wait) {
   const ctx = await b.newContext({viewport: {width: vw[0], height: vw[1]}, colorScheme: 'dark'});
   const p = await ctx.newPage();
@@ -91,6 +99,7 @@ const PAGES = [
         ok(r.v === '17' && r.same, W('the typed text after leaving the field: ' + JSON.stringify(r)));
       }
       // ---- a selection in a live card survives the polls ----
+      await freshMinute(p, pg.poll);
       await p.evaluate(mark, pg.title);
       const picked = await p.evaluate(selectName, 0);
       ok(picked.length > 0, W('nothing to select'));
@@ -104,6 +113,7 @@ const PAGES = [
       await p.evaluate(() => window.getSelection().removeAllRanges());
       // ---- a change of state draws that card again, and only that one ----
       if (pg.change) {
+        await freshMinute(p, pg.poll);
         await p.evaluate(mark, pg.title);
         const idx = pg.change === 'rule' ? 0 : after.subs.findIndex((t) => t.includes(pg.change));
         const toggleOf = (i) => {
