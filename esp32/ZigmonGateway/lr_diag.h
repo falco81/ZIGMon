@@ -1,21 +1,21 @@
 // ZIGMon ESP32 Gateway - the Light remotes module's radio diagnostics (PROTOCOL.md 11.9.5): what
 // the nRF24L01+ and the BLE scanner really hear, for a remote of an unknown protocol.
-// Portable (no Arduino, no RF24, no NimBLE): unit-tested natively (esp32/tests/test_lightremote.cpp).
+// Portable (no Arduino, no NimBLE): unit-tested natively (esp32/tests/test_lightremote.cpp).
 //
 //  1. The nRF24's listening set-ups (the sniffer's "variants") and the order their registers are
-//     written in, as templates over an RF24-like object, so the tests run the same sequence
-//     against a register model of RF24 1.4.11 and check every register it leaves behind:
+//     written in, through the module's own driver (lr_nrf24.h), so the tests run the same sequence
+//     byte for byte against a model of the chip and check every register it leaves behind:
 //       promisc_aa / promisc_55  Travis Goodspeed's promiscuous trick: SETUP_AW 0 (the datasheet's
 //                                "illegal" value, a 2-byte address), the address 0x00AA / 0x0055
 //                                (on the air "00 AA": the zeros a quiet channel demodulates to, then
 //                                the end of a preamble), CRC off, auto-ack off on every pipe, no
-//                                dynamic payloads, a fixed 32-byte payload, only pipe 1 open
+//                                dynamic payloads, a fixed 32-byte payload, only pipe 0 open
 //       xn297                    the XN297's preamble 71 0F 55 as a 3-byte address (what the
 //                                multiprotocol module's XN297 dump does): the payload is the XN297's
 //                                scrambled address and payload, aligned
 //       pl_<family>              a Mi-Light family's PL1167 sync word, bit-reversed, as the address
-//     plus the Received Power Detector sweep: CE low, RF_CH, CE high, >= 170 us (130 us PLL settling
-//     + 40 us AGC), then RPD (> -64 dBm somewhere in the dwell).
+//     plus the Received Power Detector sweep: CE low, RF_CH, then receive periods of CE high >= 170 us
+//     (130 us PLL settling + 40 us AGC) each ended by CE low and RPD read as latched (> -64 dBm in any).
 //  2. Channel activity: RPD hits per channel, in a baseline window (nothing pressed) and while a
 //     key is held; the channels that light up only while pressing are the remote's. Wi-Fi channels
 //     and the BLE advertising channels are named so that they are not mistaken for it.
@@ -32,6 +32,7 @@
 #include <stdint.h>
 
 #include "lr_model.h"
+#include "lr_nrf24.h"
 #include "lr_proto.h"
 
 namespace gw {
@@ -64,38 +65,28 @@ inline uint8_t plToNrf(uint8_t plCh) { return (uint8_t)(plCh + 2); }
 // A Mi-Light variant's channels on the nRF24 (3), nullptr-free: false for the other variants.
 bool varChannels(int var, uint8_t out[3]);
 
-// The listening set-up through an RF24-like object R (RF24 1.4.x's API, plus setRate(uint8_t Rate)).
-// The order matters: auto-ack off before CRC off (EN_CRC is forced on while any EN_AA bit is set),
-// the address width before the address (RF24 writes as many address bytes as the width it holds),
-// the FIFO flushed and STATUS cleared (startListening) before CE goes high.
-template <class R> void applyListen(R& rf, const Listen& l) {
-  rf.stopListening();              // CE low, PRIM_RX off: registers are written in standby
-  rf.setAutoAck(false);            // EN_AA = 0 on every pipe
-  rf.disableDynamicPayloads();     // DYNPD = 0, FEATURE = 0
-  rf.disableCRC();                 // EN_CRC = 0
-  rf.setRetries(0, 0);
-  rf.setAddressWidth(l.aw);        // 2 -> SETUP_AW 0
-  rf.setRate(l.rate);
-  rf.setChannel(l.ch);
-  rf.setPayloadSize(l.len);        // RX_PW_P0..5
-  rf.closeReadingPipe(0);          // only pipe 1: pipe 0 would hear its own (reset or TX) address
-  rf.openReadingPipe(1, l.addr);
-  rf.flush_rx();
-  rf.startListening();             // PRIM_RX, STATUS cleared, CE high (RX after 130 us)
+// The listening set-up through the driver (lr_nrf24.h, nrf::Driver): CE low while every register is written
+// (CRC and auto-ack off, the address width before the address, fixed payloads, pipe 0 only), the RX FIFO
+// flushed and STATUS cleared, then CE high (RX after 130 us).
+inline nrf::Rx rxOf(const Listen& l) {
+  nrf::Rx r;
+  memset(&r, 0, sizeof r);
+  r.ch = l.ch; r.rate = l.rate; r.aw = l.aw; r.len = l.len;
+  memcpy(r.addr, l.addr, 5);
+  return r;
 }
+template <class R> void applyListen(R& rf, const Listen& l) { rf.listen(rxOf(l)); }
 
 // The registers applyListen leaves, as read back from the chip: 0 when all are right, else the
 // number wrong and (why) the first one ("SETUP_AW reads 03, wrote 00").
 template <class R> int verifyListen(R& rf, const Listen& l, char* why, size_t cap);
 
-// One RPD sample on ch (the chip already listening, applyListen): CE low, the channel, CE high,
-// at least RPD_SETTLE_US, RPD. R also has ceWrite(bool) and waitUs(uint32_t).
+// One RPD sample on ch (the chip already listening, applyListen): receive periods of RPD_SETTLE_US with
+// CE high, RPD read after CE low each time (as the chip latches it), for dwellUs - any one above -64 dBm.
+// (1.2.0-1.3.0 read RPD once, with CE still high, at the end of the dwell: always 0 on the chips that only
+// latch it when CE goes low - every channel silent, the remote's too.)
 template <class R> bool rpdSample(R& rf, uint8_t ch, uint16_t dwellUs) {
-  rf.ceWrite(false);
-  rf.setChannel(ch);
-  rf.ceWrite(true);
-  rf.waitUs(dwellUs < RPD_SETTLE_US ? RPD_SETTLE_US : dwellUs);
-  return rf.testRPD();
+  return rf.rpd(ch, dwellUs < RPD_SETTLE_US ? RPD_SETTLE_US : dwellUs);
 }
 
 // ---- channel activity (RPD) ------------------------------------------------------------------------
@@ -133,8 +124,7 @@ uint8_t bleAdvAt(uint8_t ch);
 // "Found" (SPI answers) proves CSN, SCK, MOSI and MISO only; CE is never touched by it. So the test also
 // sends one packet (CE pulsed: TX_DS proves CE, the PLL and the transmitter) and listens on the gateway's
 // own Wi-Fi channel (RPD hits, and the promiscuous trick's noise "packets" a working receiver always
-// demodulates). R is RF24-like as above, plus clearStatus() (RX_DR, TX_DS, MAX_RT), startFastWrite(buf, len, multicast, startTx),
-// flush_tx(), available(), read(buf, len) and breathe() (let the other tasks run: the test takes ~1.5 s).
+// demodulates). R is the driver (nrf::Driver); breathe() lets the other tasks run (the test takes ~1.5 s).
 static const uint8_t ST_RX_DR = 0x40, ST_TX_DS = 0x20, ST_MAX_RT = 0x10;
 static const uint8_t FIFO_TX_FULL = 0x20, FIFO_TX_EMPTY = 0x10, FIFO_RX_EMPTY = 0x01;
 static const uint16_t CE_PULSE_US = 15;      // >= 10 us (the datasheet's Thce)
@@ -156,20 +146,13 @@ template <class R> void txTest(R& rf, uint8_t ch, TxTest* t) {
   uint8_t pl[32];
   for (uint8_t i = 0; i < 32; i++) pl[i] = (uint8_t)(0x5A ^ i);
   t->res = TX_SKIP; t->us = 0; t->status = 0; t->fifo = 0;
-  rf.stopListening();             // CE low, PRIM_RX off
-  rf.setAutoAck(false);           // no ACK awaited: TX_DS as soon as it is sent
-  rf.disableDynamicPayloads();
-  rf.setRetries(0, 0);
-  rf.setAddressWidth(5);
-  rf.setRate(RATE_1M);
-  rf.setChannel(ch);
-  rf.setPayloadSize(32);
-  rf.openWritingPipe(addr);
-  rf.flush_tx();
-  rf.clearStatus();   // RX_DR, TX_DS, MAX_RT
-  // into the TX FIFO, CE still low; W_TX_PAYLOAD (not the NOACK command: that needs EN_DYN_ACK, else the
-  // chip drops the payload) - auto-ack is off on pipe 0, so TX_DS comes as soon as it is sent
-  rf.startFastWrite(pl, 32, false, false);
+  rf.txSetup(RATE_1M, 5, addr);
+  rf.ceWrite(false);
+  rf.w(nrf::RF_CH, ch);
+  rf.clearStatus();
+  rf.flushTx();
+  // into the TX FIFO, CE still low: a CE stuck high sends it meanwhile
+  rf.command(nrf::C_W_TX_PAYLOAD, pl, nullptr, 32);
   rf.waitUs(TX_SELF_US);
   uint8_t st = rf.reg(R_STATUS);
   if (st & ST_TX_DS) {
@@ -190,17 +173,16 @@ template <class R> void txTest(R& rf, uint8_t ch, TxTest* t) {
   t->status = st;
   t->fifo = rf.reg(R_FIFO_STATUS);
   if (t->res != TX_CE_HIGH) t->res = (st & ST_TX_DS) ? TX_OK : !(t->fifo & FIFO_TX_EMPTY) ? TX_NO_CE : TX_LOST;
-  rf.flush_tx();
-  rf.clearStatus();   // RX_DR, TX_DS, MAX_RT
+  rf.flushTx();
+  rf.clearStatus();
 }
 
 // Promiscuous noise "packets" on ch in dwellUs (the chip already listening, applyListen with V_AA):
 // a working receiver demodulates noise into a capture now and then - an RPD-less clone too.
 template <class R> uint16_t noiseSample(R& rf, uint8_t ch, uint16_t dwellUs) {
   rf.ceWrite(false);
-  rf.setChannel(ch);
-  rf.flush_rx();
-  rf.ceWrite(true);
+  rf.flushRx();
+  rf.channel(ch);   // CE high again
   uint8_t b[32];
   uint16_t n = 0;
   for (uint32_t us = 0; us < dwellUs; us += 100) {
@@ -406,16 +388,16 @@ template <class R> int verifyListen(R& rf, const Listen& l, char* why, size_t ca
   want("CONFIG.EN_CRC", (uint8_t)(cfg & CFG_EN_CRC), 0);
   want("CONFIG.PRIM_RX|PWR_UP", (uint8_t)(cfg & (CFG_PRIM_RX | CFG_PWR_UP)), (uint8_t)(CFG_PRIM_RX | CFG_PWR_UP));
   want("EN_AA", rf.reg(R_EN_AA), 0);
-  want("EN_RXADDR", rf.reg(R_EN_RXADDR), 0x02);
-  want("SETUP_AW", rf.reg(R_SETUP_AW), (uint8_t)(l.aw - 2));
+  want("EN_RXADDR", rf.reg(R_EN_RXADDR), 0x01);
+  want("SETUP_AW", rf.reg(R_SETUP_AW), (uint8_t)(l.aw >= 3 ? l.aw - 2 : 0));
   want("RF_CH", rf.reg(R_RF_CH), l.ch);
   uint8_t dr = (uint8_t)(rf.reg(R_RF_SETUP) & (RF_DR_LOW | RF_DR_HIGH));
   want("RF_SETUP.RF_DR", dr, l.rate == RATE_250K ? RF_DR_LOW : l.rate == RATE_2M ? RF_DR_HIGH : 0);
-  want("RX_PW_P1", rf.reg(R_RX_PW_P1), l.len);
+  want("RX_PW_P0", rf.reg(R_RX_PW_P0), l.len);
   want("DYNPD", rf.reg(R_DYNPD), 0);
   uint8_t a[5] = {0};
-  rf.regs(R_RX_ADDR_P1, a, l.aw);
-  for (uint8_t i = 0; i < l.aw; i++) want("RX_ADDR_P1", a[i], l.addr[i]);
+  rf.regs(R_RX_ADDR_P0, a, l.aw);
+  for (uint8_t i = 0; i < l.aw; i++) want("RX_ADDR_P0", a[i], l.addr[i]);
   return bad;
 }
 }  // namespace dg

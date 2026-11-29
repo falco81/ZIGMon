@@ -660,13 +660,15 @@ zapnutí/vypnutí, jas, teplota barvy, barva, noční/bílé světlo - podle toh
 | lampy typu LampSmart Pro / FanLamp Pro / ZhiJia a jejich ovladače (BLE reklamy) | **jen ESP32** (vlastní BLE rádio) | *Přidat světlo → BLE lampa*, spárovat přímo; nebo Detekovat a naklonovat BLE ovladač |
 | ovladače Mi-Light / MiBoxer (FUT092, FUT096, FUT089, FUT091, FUT007, RGBW, RGB) | **nRF24L01+** | Detekovat a naklonovat podle protokolu, nebo vlastní ID |
 | jiné proprietární ovladače 2,4 GHz (čipy typu PL1167, XN297, nRF24 / Enhanced ShockBurst) | **nRF24L01+** | Odposlech, pak naučit a přehrávat tlačítka |
+| (1.3.0) IKK / EYLM **SN-RF002** „2.4G Smart Light Remote“ | **nRF24L01+** | **Jen příjem**: najít, přidat, pojmenovat tlačítka - jeho stisky ovládají ZIGMon, stav lampy se sleduje. Vysílat ho nelze (níže) |
 
 Nevíte, který máte? Zapněte BLE (a nRF24, máte-li ho), na stránce modulu stiskněte **Detect**
 a mačkejte tlačítka ovladače: co brána zaslechne, to prozradí.
 
 nRF24L01+ je **volitelný**: bez něj se modul zapne a funguje jen s BLE a detekce toto rádio
-přeskočí. `GW_WITH_RF24 0` (gw_config.h) přeloží firmware bez knihovny RF24; `GW_WITH_LIGHTREMOTE 0`
-modul vynechá.
+přeskočí. `GW_WITH_RF24 0` (gw_config.h) přeloží firmware bez podpory nRF24; `GW_WITH_LIGHTREMOTE 0`
+modul vynechá. (1.3.0) nRF24 obsluhuje vlastní ovladač modulu (`lr_nrf24.h`) podle minimálního ovladače
+ověřeného na stejné desce a zapojení, už ne knihovna RF24 (viz *nRF24 nic neslyšel* níže).
 
 ### Zapojení nRF24L01+ k ESP32-S3-DevKitC-1
 
@@ -762,13 +764,13 @@ Na stránce modulu:
 
 ### Diagnostika rádia: když není nic slyšet
 
-Pro ovladač, ze kterého Detect ani Sniff nic neukážou (například **IKK SN-RF002 „2.4G Smart Light
-Remote“**, bílý oválný ovladač stropních světel CCT se zónami A-D - jeho protokol je proprietární a
-s tímto modulem **zatím neověřený**), má stránka modulu kartu **Radio diagnostics** (jen s nRF24).
+Pro ovladač, ze kterého Detect ani Sniff nic neukážou, má stránka modulu kartu **Radio diagnostics**
+(jen s nRF24).
 Rozliší „nic nevysílá“ od „vysílá, ale nedá se dekódovat“:
 
 1. **Channel activity** opakovaně projíždí kanály 0-125 detektorem výkonu nRF24 (RPD: víc než
-   -64 dBm na kanálu; 1 ms na kanál) - nebo, u klonu bez funkčního RPD (řekne to Test radio),
+   -64 dBm na kanálu; 1 ms na kanál jako příjmové úseky po 170 µs, každý ukončený CE dole a RPD
+   přečteným tak, jak ho čip v tu chvíli zachytí) - nebo, u klonu bez funkčního RPD (řekne to Test radio),
    zachyceným šumem promiskuitního triku na kanál (*Channel activity measures*: Auto, RPD, Noise).
    Samé nuly po základu znamenají hluchý přijímač (červený pruh): spusťte **Test radio**. Prvních 6 s je **základ** - na ovladač nesahejte -, pak
    **stiskněte a držte tlačítko**, ovladač 10-50 cm od antény modulu. Kanály, které se rozsvítí jen
@@ -797,6 +799,66 @@ tlačítek modul najde bajty stejné ve všech (navržené **ID**), bajty **př�
 **kontrolní součet**, pokud sedí některý běžný. *Make a new remote from this layout* zkopíruje
 tlačítka s náhodným ID a přepočteným součtem. Spárujte ho jako další ovladač: lampu vypněte a zapněte
 vypínačem a do 5 s stiskněte na novém ovladači On (nebo tlačítko zóny). Na skutečné lampě zatím neověřeno.
+
+### IKK / EYLM SN-RF002: jen příjem (1.3.0)
+
+Ovladač **IKK / EYLM SN-RF002 „2.4G Smart Light Remote“** (bílý oválný ovladač stropních světel CCT:
+zap, vyp, plný, půl, slunce, noc, jas +/-, teplejší/studenější, skupiny A-D zap/vyp) rozluštil uživatel
+s nRF24L01+ přímo na hardwaru brány:
+
+- GFSK **1 Mbps**, běžná preambule, 4bajtové synchronizační slovo **`41 44 29 54`** (ve vzduchu první
+  bajt první; pro celou řadu nejspíš stejné - je to nastavení, *SN-RF002 sync word*, kdyby se vaše
+  lišilo), skáče po kanálech nRF24 **12, 28, 44, 60, 76, 92, 108, 124** (2412-2524 MHz).
+- Za ním 18 bajtů: **ID** ovladače (10 bajtů, stálé), **tlačítko** (2 bajty), **40bitový plovoucí kód**
+  (rolling code; nový při každém stisku, v opakováních jednoho stisku ~9 ms po sobě stejný) a `0x40`.
+
+**Proč jen příjem.** Lampa kód ověřuje a **odmítne každý, který už jednou viděla**: zachycený rámec
+poslaný zpět během milisekund - stejný kód, správný kanál, správné časování - lampa ignoruje (ověřeno
+okamžitým echem: jeden stisk „jas +“ posunul jas jen o jeden stupeň, ne o dva). Nové kódy by vyžadovaly
+neznámý algoritmus a klíč ovladače. Brána tedy ovladač **sleduje** - kdo co zmáčkl a v jakém stavu lampa
+nejspíš je - ale **nikdy za něj nevysílá**: klonování, vlastní ID, *Layout / new ID* i přehrávání
+tlačítek jsou pro tuto řadu vypnuté a UI řekne proč. Chcete-li lampu ovládat ze ZIGMonu, dejte před její
+zdroj chytré relé (Shelly, Zigbee); ovladač funguje dál vedle něj.
+
+**Jak.** *Radio diagnostics* netřeba: na stránce modulu karta **IKK / EYLM SN-RF002 remotes** →
+**Find the remote** a zmáčkněte libovolné tlačítko: ovladač se objeví se svým ID → **Add** (název,
+1-4 lampy pro skupiny A-D). Pak **Name the keys**: brána se ptá na jednotlivá tlačítka (on, off, full,
+half, sun, night, up, down, left, right, a_on … d_off) a vy každé jednou stisknete; která váš ovladač
+nemá, přeskočte (*Skip*). Tlačítko ještě nepojmenované se hlásí jako `key_<kód>`.
+
+**Ve ZIGMonu** je ovladač **tlačítko mačkané jinde** (vstupní tlačítko jako tlačítko desky): jeho stisky
+jsou názvy tlačítek - nabídne je editor tlačítek (vazby), stisky vidí pravidla i historie akcí, Stream
+Deck ukáže poslední. Všechna opakování jednoho stisku jsou **jeden** stisk (stejný plovoucí kód do
+150 ms). Jeho lampa (jedna na skupinu) je **světlo bez akcí**, jehož stav se **odhaduje** ze stisků:
+zap/vyp, jas po 10 %, teplejší/studenější, noc, plný, půl, slunce (bílá). Příkaz na ni brána odmítne
+slovy „receive only“.
+
+Přijímač stojí na jednom kanálu ze sady (stisk je slyšet na kterémkoli), když nic nepřijde, posune se
+po 1,5 s dál, a kde ovladač slyší, tam zůstane (kanál pod rušnou Wi-Fi zase opustí). Plovoucí kód se
+**nikde neukládá, neloguje ani nehlásí**: z rámce zůstane ID, tlačítko a 32bitový otisk, který jen
+v paměti seskupí opakování jednoho stisku.
+
+### nRF24 nic neslyšel (opraveno v 1.3.0)
+
+Firmware 1.2.0 a první sestavení 1.3.0 nechaly nRF24L01+ hluchý, ačkoli minimální firmware na **stejné
+desce a zapojení** s ním pracoval bez potíží (spektrum, odposlech, vysílání): RPD 0 na všech kanálech,
+žádný paket. Chyba byla v příjmové cestě modulu:
+
+- **RPD se četlo, dokud bylo CE ještě nahoře**, jednou na konci 1 ms. Čip RPD **zachytí na konci
+  příjmového úseku** (CE dolů, nebo paket); čteno během úseku vracel čip uživatele 0 - každý kanál
+  tichý, i vlastní Wi-Fi, a krok přijímače v Test radio „hluchý“. 1.3.0 každý úsek (≥ 170 µs) ukončí
+  CE dole a teprve pak RPD čte, několikrát za prodlevu (stačí jeden zásah).
+- Knihovna RF24 řídila čip podle stavu, který si **pamatovala** (svou kopii CONFIG: čip, který se po
+  poklesu napájení resetoval, zapnula bez 1,5-5 ms náběhu), roura 1 vedle roury 0, SPI 10/4 MHz. 1.3.0 má
+  vlastní ovladač (`lr_nrf24.h`) podle ověřeného: SPI režim 0 na 8 MHz, každý registr zapsaný s **CE
+  dole** a nic zapamatované, čekání na PWR_UP (Tpd2stby), FIFO vyprázdněné a STATUS smazaný, než CE
+  jde nahoru, jen roura 0, po startu jednou počkat na power-on reset čipu.
+- Sběrnice SPI se **při každém startu znovu spustí na pinech modulu** (sběrnice spuštěná dřív někým
+  jiným nebo na výchozích pinech jádra by je nechala nepřipojené) a CE/CSN se znovu nastaví jako výstupy.
+
+`esp32/tests/test_lightremote.cpp` pouští ovladač bajt po bajtu proti modelu čipu (CE jako vlastní
+drát, zachycení RPD, náběh, FIFO, pakety ve vzduchu): staré pořadí čte na nosné 0, nové ji najde.
+Když Test radio s 1.3.0 pořád hlásí „hluchý“, je to hardware: tabulka výše.
 
 ### Co čekat
 

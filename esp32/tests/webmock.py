@@ -33,7 +33,9 @@ to end) "lightremote-test-ok" (SPI, CE, transmitter and receiver work), "lightre
 TX_DS, it hears nothing), "lightremote-test-deaf" (it sends but hears nothing, not even its own Wi-Fi: the supply),
 "lightremote-test-clone" (an RPD-less clone: noise captures, no RPD hit; channel activity counts noise captures),
 "lightremote-test-eth" (Ethernet only: the own-Wi-Fi check skipped), "lightremote-silent" (channel activity: every channel 0
-after the baseline - the red banner); (1.3) "generic-modules" (GPIO, I2C sensors, 1-Wire and local rules on, two fallback
+after the baseline - the red banner); (1.3.0) "lightremote-rf002" (an IKK / EYLM SN-RF002 remote followed, receive only: its keys
+named, its presses, the lamps' assumed state; Find hears another one), "lightremote-rf002-learn" (the same, "Name the keys"
+running: a key "pressed" every 2 s); (1.3) "generic-modules" (GPIO, I2C sensors, 1-Wire and local rules on, two fallback
 Wi-Fi networks), "generic-off" (the four off), "safemode" (the safe-mode banner). An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
@@ -1012,7 +1014,8 @@ def rf_command(eid, action):
 # lamp paired with an id of our own and a remote of learned keys; "lightremote-detect" also detects (with what
 # it heard, sniffed and caught); "lightremote-ble" has no nRF24L01+ (BLE only) ----
 LR_TEST_MODES = ('lightremote-test-ok', 'lightremote-test-ce', 'lightremote-test-deaf', 'lightremote-test-clone', 'lightremote-test-eth')
-LR_ON = MODE in ('lightremote', 'lightremote-detect', 'lightremote-ble', 'lightremote-sniff', 'lightremote-activity', 'lightremote-target', 'lightremote-quiet',
+LR_RF002_MODES = ('lightremote-rf002', 'lightremote-rf002-learn')
+LR_ON = MODE in LR_RF002_MODES + ('lightremote', 'lightremote-detect', 'lightremote-ble', 'lightremote-sniff', 'lightremote-activity', 'lightremote-target', 'lightremote-quiet',
                  'lightremote-silent', 'efr32') + LR_TEST_MODES
 LR_MOD = {'id': 'lightremote', 'name': 'Light remotes', 'version': '1.0.0', 'icon': 'bulb',
           'description': 'Lamps of 2.4 GHz remotes and BLE lamps: clones the remote or pairs its own ID (nRF24L01+ optional)'}
@@ -1025,7 +1028,8 @@ LR_FEAT = {
     'milight_rgb_cct': ['onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'color', 'saturation', 'night', 'white', 'full', 'half', 'modes', 'pair'],
     'milight_cct': ['onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'night', 'full', 'half', 'pair'],
     'ble_lamp': ['onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'night', 'full', 'half', 'pair'],
-    'raw': ['onoff', 'brightness_step', 'night', 'full', 'half']}
+    'raw': ['onoff', 'brightness_step', 'night', 'full', 'half'],
+    'rf002': ['onoff', 'brightness_step', 'color_temp_step', 'night', 'white', 'full', 'half']}
 LR_REMOTES = [
     {'id': 'living', 'name': 'Living room', 'protocol': 'milight_rgb_cct', 'protocol_label': 'Mi-Light RGB+CCT (FUT092/FUT096)',
      'remote_id': '0x1a2b', 'cloned': True, 'zones': 2, 'all': False, 'backend': 'nrf24', 'zone_names': ['Sofa', 'Dining']},
@@ -1041,6 +1045,27 @@ LR_REMOTES = [
          {'id': 'hall_moon', 'name': 'Hall night', 'zone': 1, 'func': 'night', 'counter': 6, 'backend': 'nrf24', 'code': 'nrf24 ch 18/43/72 1M addr 71c4a2 len 12 +counter'}]}]
 if MODE == 'lightremote-ble':
     LR_REMOTES = [r for r in LR_REMOTES if r['backend'] == 'ble']
+# (1.3.0) an SN-RF002 remote, receive only; its ID and key codes are made up
+LR_RF002_ID = '5e1a0c3d7b29f4860a17'
+LR_RF002_NAMES = ['on', 'off', 'full', 'half', 'sun', 'night', 'up', 'down', 'left', 'right', 'a_on', 'a_off', 'b_on', 'b_off', 'c_on', 'c_off',
+                  'd_on', 'd_off']
+LR_RF002_FUNC = {'on': 'on', 'off': 'off', 'full': 'full', 'half': 'half', 'sun': 'white', 'night': 'night', 'up': 'bright_up', 'down': 'bright_down',
+                 'left': 'warmer', 'right': 'cooler'}
+
+
+def lr_rf002_key(name, i):
+    z = 'abcd'.index(name[0]) + 1 if name[1:2] == '_' else 0
+    return {'id': 'bedroom_rc_%04x' % (0x3020 + i), 'name': name, 'zone': z, 'func': LR_RF002_FUNC.get(name, name[2:] if z else 'none'), 'counter': -1,
+            'backend': 'rf002', 'code': 'rf002 key %04x' % (0x3020 + i)}
+
+
+if MODE in LR_RF002_MODES:
+    LR_REMOTES = [LR_REMOTES[0], {
+        'id': 'bedroom_rc', 'name': 'Bedroom remote', 'protocol': 'rf002', 'protocol_label': 'IKK / EYLM SN-RF002 (receive only)',
+        'remote_id': LR_RF002_ID, 'receive_only': True, 'entity': 'lightremote.bedroom_rc', 'cloned': False, 'zones': 2, 'all': False,
+        'backend': 'rf002', 'zone_names': ['Bed', 'Desk'], 'presses': 23, 'last_press': 'down',
+        'keys': [lr_rf002_key(n, i) for i, n in enumerate(LR_RF002_NAMES[:12 if MODE == 'lightremote-rf002' else 0])]}]
+LR_RF002 = {'finding': MODE == 'lightremote-rf002', 'until': time.time() + 95, 'learn': None, 'learn_at': 0}
 LR_LIGHT = {}
 
 
@@ -1078,8 +1103,14 @@ def lr_entities():
     out = []
     for r in LR_REMOTES:
         f = LR_FEAT[r['protocol']]
+        ro = r['protocol'] == 'rf002'
+        if ro:
+            out.append({'id': r['entity'], 'module': 'lightremote', 'type': 'button', 'name': r['name'], 'actions': [], 'input': True,
+                        'receive_only': True, 'protocol': 'rf002', 'presses': [k['name'] for k in r.get('keys', [])][:12],
+                        'attrs': [{'key': 'press', 'label': 'Last press', 'type': 'string'}, {'key': 'presses', 'label': 'Presses', 'type': 'number'}],
+                        'confirm': []})
         for l in lr_lights(r):
-            acts = ['on', 'off', 'toggle', 'set', 'step'] + [a for a in ('night', 'white', 'full', 'half') if a in f] + \
+            acts = [] if ro else ['on', 'off', 'toggle', 'set', 'step'] + [a for a in ('night', 'white', 'full', 'half') if a in f] + \
                 (['mode', 'speed_up', 'speed_down'] if 'modes' in f else []) + (['pair', 'unpair'] if 'pair' in f else [])
             attrs = [{'key': 'brightness', 'label': 'Brightness', 'type': 'number', 'unit': '%', 'min': 0, 'max': 100, 'step': 1}]
             if 'color_temp' in f:
@@ -1090,7 +1121,7 @@ def lr_entities():
                           {'key': 'color', 'label': 'Colour', 'type': 'color'}]
             out.append({'id': l['entity'], 'module': 'lightremote', 'type': 'light', 'name': l['name'], 'actions': acts, 'attrs': attrs,
                         'features': f, 'protocol': r['protocol'], 'remote': r.get('remote_id'), 'zone': l['zone'], 'assumed': True, 'confirm': []})
-        for k in r.get('keys', []):
+        for k in r.get('keys', []) if not ro else []:
             out.append({'id': 'lightremote.' + k['id'], 'module': 'lightremote', 'type': 'button', 'name': k['name'], 'actions': ['press'],
                         'group': r['id'], 'func': k['func'], 'confirm': []})
     return out
@@ -1117,6 +1148,10 @@ def lr_states():
                 a.update(hue=s['hue'], saturation=s['saturation'], color=lr_hex(s['hue'], s['saturation']))
             a['mode'] = s['mode']
             out[l['entity']] = {'available': r['backend'] == 'ble' or LR['nrf24'], 'value': 'on' if s['on'] else 'off', 'busy': False, 'attrs': a, 'last': None}
+        if r['protocol'] == 'rf002':
+            out[r['entity']] = {'available': LR['nrf24'], 'value': r.get('last_press'), 'busy': False,
+                                'attrs': {'press': r.get('last_press'), 'presses': r.get('presses', 0), 'at': int(time.time()) - 40}, 'last': None}
+            continue
         for k in r.get('keys', []):
             out['lightremote.' + k['id']] = {'available': True, 'value': None, 'busy': False, 'attrs': {'code': k['code'], 'presses': 3}, 'last': None}
     return out
@@ -1496,7 +1531,65 @@ def lr_api(p, body):
         return 200, {'ok': True, 'id': 'k', 'entity': 'lightremote.k'}
     if p == '/m/lightremote/x/test':
         return 202, {'ok': True, 'job': 'jdeadbeef'}
+    if p == '/m/lightremote/x/rf002':
+        return lr_rf002(body)
     return 404, {'ok': False, 'error': 'not found'}
+
+
+def lr_rf002(body):
+    """(1.3.0) x/rf002: the SN-RF002 receiver (receive only), Find, Name the keys (a key "pressed" every 2 s)."""
+    R = LR_RF002
+    rc = next((x for x in LR_REMOTES if x['protocol'] == 'rf002'), None)
+    if body:
+        op = body.get('op')
+        if op == 'find':
+            R['finding'], R['until'] = True, time.time() + 120
+        elif op == 'stop':
+            R['finding'] = False
+            if R['learn']:
+                R['learn']['active'] = False
+                R['learn']['message'] = 'Stopped.'
+        elif op == 'learn':
+            if not rc or body.get('remote') != rc['id']:
+                return 404, {'ok': False, 'error': 'remote: an SN-RF002 remote of the gateway'}
+            R['learn'] = {'active': True, 'remote': rc['id'], 'i': 0, 'names': [{'name': n, 'state': 'waiting'} for n in LR_RF002_NAMES],
+                          'message': 'Press "on" on the remote.'}
+            R['learn_at'] = time.time()
+        elif op == 'skip' and R['learn'] and R['learn']['active']:
+            L = R['learn']
+            L['names'][L['i']]['state'] = 'skipped'
+            L['i'] += 1
+            L['active'] = L['i'] < len(L['names'])
+            L['message'] = 'Skipped.'
+        elif op == 'add':
+            return 200, {'ok': True, 'id': 'hall_rc', 'remote_id': '9c04e1b2a37d5f6e8012'}
+    L = R['learn']
+    if L and L['active'] and (time.time() - R['learn_at'] >= 2 or MODE == 'lightremote-rf002-learn' and L['i'] < 5):
+        R['learn_at'] = time.time()
+        x = L['names'][L['i']]
+        x['state'], x['key'] = 'named', '%04x' % (0x3020 + L['i'])
+        if rc and not any(k['name'] == x['name'] for k in rc['keys']):
+            rc['keys'].append(lr_rf002_key(x['name'], L['i']))
+        L['i'] += 1
+        L['active'] = L['i'] < len(L['names'])
+        L['message'] = ('"%s" named. Now press "%s".' % (x['name'], L['names'][L['i']]['name'])) if L['active'] else '"%s" named. All keys named.' % x['name']
+    if L and L['active']:
+        L['names'][L['i']]['state'] = 'asking'
+    if R['finding'] and time.time() > R['until']:
+        R['finding'] = False
+    heard = [{'n': 4, 'id': '9c04e1b2a37d5f6e8012', 'key': '3222', 'ch': 44, 'at': int(time.time()) - 6, 'presses': 3}]
+    if rc:
+        heard.insert(0, {'n': 3, 'id': rc['remote_id'], 'key': '3027', 'ch': 44, 'at': int(time.time()) - 40, 'presses': rc.get('presses', 0),
+                         'remote': rc['id'], 'name': rc['name']})
+    out = {'ok': True, 'sync': '41442954', 'sync_default': '41442954', 'channels': [12 + 16 * i for i in range(8)], 'receive_only': True,
+           'why': 'receive only: this remote uses a rolling code with anti-replay - the gateway can follow it but cannot send',
+           'listening': LR['nrf24'], 'channel': 44, 'finding': R['finding'], 'find_left_s': max(0, int(R['until'] - time.time())),
+           'frames': 211, 'presses': 26, 'bad': 0, 'heard': heard if R['finding'] or rc else [], 'key_set': LR_RF002_NAMES,
+           'learn': {'active': False, 'remote': '', 'message': '', 'names': [], 'index': 0}}
+    if L:
+        out['learn'] = {'active': L['active'], 'remote': L['remote'], 'message': L['message'], 'index': L['i'],
+                        'asking': L['names'][L['i']]['name'] if L['active'] else None, 'names': L['names']}
+    return 200, out
 
 
 def pend():
