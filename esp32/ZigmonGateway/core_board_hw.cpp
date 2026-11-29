@@ -3,6 +3,7 @@
 
 #include <Preferences.h>
 
+#include "core_efr32.h"
 #include "core_eth.h"
 #include "core_log.h"
 #include "core_memdiag.h"
@@ -160,6 +161,11 @@ void begin() {
          (unsigned long)(p.psramBytes / 1024), p.psramOctal ? "OPI PSRAM" : "QSPI PSRAM");
 }
 
+void radioApply() {
+  load();
+  applyRadio(g_run.radio);
+}
+
 void loop() {
   if (g_linkOut < 0) return;
   writeLink(eth::linkUp());
@@ -247,7 +253,10 @@ int settingsSet(JsonObjectConst in, const char* source, String& err) {
   // At once: the radio, the RJ45 LEDs, the link LED. The W5500's pins: at the next start.
   if (s.radio != g_run.radio) {
     g_run.radio = s.radio;
-    applyRadio(s.radio);
+#if GW_WITH_EFR32
+    if (!efr32::running())   // the efr32radio module owns the line while it runs
+#endif
+      applyRadio(s.radio);
   }
   if (s.rj45Leds != g_run.rj45Leds) {
     g_run.rj45Leds = s.rj45Leds;

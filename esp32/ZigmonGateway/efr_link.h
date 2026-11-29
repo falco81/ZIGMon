@@ -1,0 +1,173 @@
+// ZIGMon ESP32 Gateway - the serial protocol to the EFR32 running the ZIGMon radio firmware
+// (PROTOCOL.md section 14; the EFR32's side is efr32/src/zr_proto.h, whose numbers these mirror -
+// esp32/tests/test_efr32.cpp checks that they agree and that both sides' frames decode on the other).
+// Portable: no Arduino.
+//
+// A frame on the wire: COBS(type seq payload crc16) 0x00. CRC-16/CCITT-FALSE over type, seq, payload.
+// Requests (0x01-0x7F) are answered with type | 0x80 and the same seq, the first payload byte a status;
+// events (0xC0-0xFF) come unasked with their own counting seq.
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace gw {
+namespace efr {
+
+static const uint32_t BAUD = 460800;
+static const uint32_t TIMEOUT_MS = 120;
+static const uint8_t RETRIES = 3;
+static const size_t MAX_PAYLOAD = 250;
+static const size_t MAX_RAW = 2 + MAX_PAYLOAD + 2;
+static const size_t MAX_WIRE = MAX_RAW + MAX_RAW / 254 + 2;
+static const uint8_t PROTO_VERSION = 1;
+
+enum Type : uint8_t {
+  PING = 0x01, INFO = 0x02, SET_RADIO = 0x03, STOP = 0x04, UART = 0x05,
+  BLE_SCAN = 0x10, BLE_ADV = 0x11, BLE_ADV_STOP = 0x12,
+  GFSK_CFG = 0x20, GFSK_RX = 0x21, GFSK_TX = 0x22,
+  ENERGY = 0x30,
+  EV_BOOT = 0xC0, EV_ADV = 0xC1, EV_TXDONE = 0xC2, EV_GFSK = 0xC3, EV_ENERGY = 0xC4, EV_LOG = 0xC5,
+};
+inline uint8_t answerOf(uint8_t t) { return (uint8_t)(t | 0x80); }
+inline bool isEvent(uint8_t t) { return t >= 0xC0; }
+
+enum Status : uint8_t { ST_OK = 0, ST_BAD_LEN, ST_BAD_ARG, ST_UNSUPPORTED, ST_BUSY, ST_RADIO, ST_UNKNOWN };
+const char* statusName(int st);   // "ok", "bad length", ... ; "no answer" for -1
+
+enum Cap : uint16_t {
+  CAP_BLE_RX = 0x0001, CAP_BLE_TX = 0x0002, CAP_GFSK = 0x0004, CAP_ENERGY = 0x0008,
+  CAP_250K = 0x0010, CAP_2M = 0x0020, CAP_FLOW = 0x0040, CAP_TEMP = 0x0080,
+};
+static const size_t INFO_LEN = 1 + 3 + 2 + 4 + 2 + 2 + 1 + 1 + 4 * 5 + 1 + 4 + 1 + 1 + 4 + 2;
+static const uint8_t PIN_NONE = 0xFF;
+static const uint8_t CH_MAX = 83;          // 2400 + 83 MHz
+static const uint8_t MAX_FILTERS = 8;
+static const uint8_t MAX_GFSK_CH = 16;
+static const uint8_t MAX_GFSK_LEN = 64;
+static const uint8_t MAX_ADV_DATA = 31;
+static const uint8_t ADV_SLOTS = 2;
+static const uint8_t SWEEP_MAX = 84;
+// pin discovery (14.2): the square waves the ESP32 drives on each line, Hz
+static const uint32_t DISC_HZ_RX = 1000, DISC_HZ_TX = 2000, DISC_HZ_CTS = 4000, DISC_HZ_RTS = 8000;
+
+// ---- framing ---------------------------------------------------------------------------------------
+uint16_t crc16(const uint8_t* p, size_t n, uint16_t crc = 0xFFFF);
+size_t cobsEncode(const uint8_t* in, size_t n, uint8_t* out, size_t cap);
+size_t cobsDecode(const uint8_t* in, size_t n, uint8_t* out, size_t cap);
+size_t frameBuild(uint8_t type, uint8_t seq, const uint8_t* payload, size_t n, uint8_t* out, size_t cap);
+
+struct Frame {
+  uint8_t type, seq, len;
+  uint8_t payload[MAX_PAYLOAD];
+};
+
+class Decoder {
+ public:
+  // true when b completed a valid frame (in f)
+  bool feed(uint8_t b, Frame& f);
+  void reset() { n_ = 0; over_ = false; }
+  uint32_t bad() const { return bad_; }
+  uint32_t zeros() const { return zeros_; }   // delimiters seen (a sign that COBS frames come)
+
+ private:
+  uint8_t enc_[MAX_WIRE];
+  uint16_t n_ = 0;
+  bool over_ = false;
+  uint32_t bad_ = 0, zeros_ = 0;
+};
+
+// ---- request payloads (return the length written; 0 when it does not fit or is invalid) --------------
+struct BleScan {
+  bool on;
+  uint8_t chmask;        // bit 0: 37, 1: 38, 2: 39
+  uint16_t dwellMs;
+  int8_t rssiMin;
+  uint16_t dedupMs;
+  uint8_t nf;
+  uint8_t flen[MAX_FILTERS];
+  uint8_t fpre[MAX_FILTERS][6];
+};
+size_t buildBleScan(const BleScan& s, uint8_t* out, size_t cap);
+
+struct BleAdv {
+  uint8_t slot, chmask;
+  uint16_t intervalMs, count;
+  uint8_t addrType;      // 0 public, 1 random
+  uint8_t mac[6];
+  uint8_t pdu;           // 2 ADV_NONCONN_IND, 6 ADV_SCAN_IND, 0 ADV_IND
+  uint8_t n;
+  uint8_t data[MAX_ADV_DATA];
+};
+size_t buildBleAdv(const BleAdv& a, uint8_t* out, size_t cap);
+
+struct GfskCfgReq {
+  uint8_t rate;          // 0 250k, 1 1M, 2 2M
+  uint32_t dev;
+  uint8_t syncBits;
+  uint32_t sync;
+  uint8_t len, flags;
+  uint16_t preamble;
+};
+size_t buildGfskCfg(const GfskCfgReq& c, uint8_t* out, size_t cap);
+size_t buildGfskRx(uint16_t dwellMs, const uint8_t* ch, uint8_t n, uint8_t* out, size_t cap);
+size_t buildGfskTx(uint16_t repeats, uint16_t gapUs, const uint8_t* ch, uint8_t nch, const uint8_t* d, uint8_t n,
+                   uint8_t* out, size_t cap);
+size_t buildEnergy(bool on, uint8_t start, uint8_t stop, uint8_t step, uint16_t dwellUs, uint16_t periodMs, uint8_t* out,
+                   size_t cap);
+size_t buildSetRadio(int16_t ddbm, uint8_t antenna, uint8_t* out, size_t cap);
+
+// ---- answers and events ------------------------------------------------------------------------------
+struct Info {
+  uint8_t proto, ver[3];
+  uint16_t caps;
+  uint32_t uptimeS;
+  int16_t tempC10;       // 0x7FFF unknown
+  int16_t txDdbm;
+  uint8_t antenna, active;
+  uint32_t rxAdv, rxGfsk, tx, dropped, badFrames;
+  uint8_t radioErr;
+  uint8_t pins[4];       // rx, tx, rts, cts: port << 4 | pin
+  uint8_t flow, resetCause;
+  uint32_t part;
+  uint16_t flashKb;
+};
+bool parseInfo(const uint8_t* p, size_t n, Info* out);   // p: the answer's payload, status first
+void pinName(uint8_t pin, char out[6]);                    // "PA05", "-"
+
+struct Boot { uint8_t proto, ver[3], resetCause, pins[4]; };
+bool parseBoot(const uint8_t* p, size_t n, Boot* out);
+
+struct Adv {
+  uint8_t ch;
+  int8_t rssi;
+  uint8_t pduType;       // 0 ADV_IND, 2 ADV_NONCONN_IND, 4 SCAN_RSP, 6 ADV_SCAN_IND
+  bool randomAddr;
+  uint8_t mac[6];        // printed order
+  uint8_t n;
+  uint8_t data[MAX_ADV_DATA];
+};
+bool parseAdv(const uint8_t* p, size_t n, Adv* out);
+
+struct Gfsk {
+  uint8_t ch;
+  int8_t rssi;
+  uint8_t n;
+  uint8_t data[MAX_GFSK_LEN];
+};
+bool parseGfsk(const uint8_t* p, size_t n, Gfsk* out);
+
+struct TxDone { uint8_t kind; uint16_t sent; uint8_t status; };
+bool parseTxDone(const uint8_t* p, size_t n, TxDone* out);
+
+struct Energy {
+  uint8_t start, step, n;
+  int8_t avg[SWEEP_MAX], peak[SWEEP_MAX];
+};
+bool parseEnergy(const uint8_t* p, size_t n, Energy* out);
+
+// The events' seq counts up by one: how many were lost between `last` and `seq` (0 for the next one).
+inline uint8_t lostBetween(uint8_t last, uint8_t seq) { return (uint8_t)(seq - last - 1); }
+
+}  // namespace efr
+}  // namespace gw

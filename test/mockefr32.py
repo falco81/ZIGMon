@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""A simulator of the EFR32 running ZIGMon radio (esp32/PROTOCOL.md section 14), and of its Gecko
+bootloader: what the gateway's core_efr32 talks to over the UART, in Python. Every address and
+reading here is made up.
+
+    python3 test/mockefr32.py --selftest [<esp32 test binary>]
+        the simulator against a client written here from PROTOCOL.md (independently of the C code),
+        and - given the native test binary of esp32/tests (built by run.sh) - against the ESP32's
+        own protocol code: the binary's --drive mode talks to it over a pipe.
+
+As a module: MockEfr32().feed(bytes) -> the bytes it answers; .tick(ms) -> its events (adverts heard,
+sweeps, TX done). GeckoBootloader() is the bootloader's menu and XMODEM-CRC receiver. The web mock
+(esp32/tests/webmock.py, state "efr32") draws its spectrum with spectrum_sweep().
+"""
+import math
+import os
+import random
+import struct
+import subprocess
+import sys
+
+PING, INFO, SET_RADIO, STOP, UART = 0x01, 0x02, 0x03, 0x04, 0x05
+BLE_SCAN, BLE_ADV, BLE_ADV_STOP = 0x10, 0x11, 0x12
+GFSK_CFG, GFSK_RX, GFSK_TX, ENERGY = 0x20, 0x21, 0x22, 0x30
+EV_BOOT, EV_ADV, EV_TXDONE, EV_GFSK, EV_ENERGY, EV_LOG = 0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5
+ST_OK, ST_BAD_LEN, ST_BAD_ARG, ST_UNSUPPORTED, ST_BUSY, ST_RADIO, ST_UNKNOWN = range(7)
+VERSION = (1, 0, 0)
+CAPS = 0x00FF & ~0x0040      # everything but flow control (the pins of RTS/CTS unknown here)
+PHYS = [(1, 250000), (1, 200000), (2, 400000), (0, 160000)]   # efr32/radio/zigmon.radioconf
+
+
+def crc16(data, crc=0xFFFF):
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def cobs_encode(data):
+    out = bytearray([0])
+    at, code = 0, 1
+    for b in data:
+        if b == 0:
+            out[at] = code
+            at, code = len(out), 1
+            out.append(0)
+        else:
+            out.append(b)
+            code += 1
+            if code == 0xFF:
+                out[at] = code
+                at, code = len(out), 1
+                out.append(0)
+    out[at] = code
+    return bytes(out)
+
+
+def cobs_decode(data):
+    out = bytearray()
+    i = 0
+    while i < len(data):
+        code = data[i]
+        i += 1
+        if code == 0 or i + code - 1 > len(data):
+            raise ValueError('bad COBS')
+        out += data[i:i + code - 1]
+        i += code - 1
+        if code != 0xFF and i < len(data):
+            out.append(0)
+    return bytes(out)
+
+
+def frame(t, seq, payload=b''):
+    raw = bytes([t, seq & 0xFF]) + payload
+    return cobs_encode(raw + struct.pack('<H', crc16(raw))) + b'\0'
+
+
+class Deframer:
+    def __init__(self):
+        self.buf = bytearray()
+        self.bad = 0
+
+    def feed(self, data):
+        out = []
+        for b in data:
+            if b:
+                self.buf.append(b)
+                continue
+            if self.buf:
+                try:
+                    raw = cobs_decode(bytes(self.buf))
+                    if len(raw) >= 4 and struct.unpack('<H', raw[-2:])[0] == crc16(raw[:-2]):
+                        out.append((raw[0], raw[1], raw[2:-2]))
+                    else:
+                        self.bad += 1
+                except ValueError:
+                    self.bad += 1
+            self.buf = bytearray()
+        return out
+
+
+def spectrum_sweep(start=0, stop=83, step=1, wifi=(1, 6, 11), zigbee=(15,), rnd=None):
+    """A believable sweep (dBm average, peak) per channel: Wi-Fi networks, a Zigbee network, a microwave oven."""
+    rnd = rnd or random.Random(1)
+    out = []
+    for ch in range(start, stop + 1, step):
+        mhz = 2400 + ch
+        p = -97 + rnd.uniform(-2, 2)
+        for w, lvl in zip(wifi, (-58, -71, -64)):
+            d = abs(mhz - (2412 + 5 * (w - 1)))
+            if d <= 10:
+                p = max(p, lvl - d * 0.6 + rnd.uniform(-3, 3))
+        for z in zigbee:
+            if abs(mhz - (2405 + 5 * (z - 11))) <= 1:
+                p = max(p, -80 + rnd.uniform(-2, 2))
+        if 2440 <= mhz <= 2470 and rnd.random() < 0.15:   # the oven, now and then
+            p = max(p, -50 + rnd.uniform(-5, 5))
+        out.append((int(round(p)), int(round(p + rnd.uniform(4, 12)))))
+    return out
+
+
+class MockEfr32:
+    """ZIGMon radio: requests in, answers and events out (bytes)."""
+
+    def __init__(self, seed=1):
+        self.rx = Deframer()
+        self.ev_seq = 0
+        self.last = None          # (seq, type, answer payload) for a repeated request
+        self.t = 0                # ms
+        self.rnd = random.Random(seed)
+        self.ble = None
+        self.gfsk_cfg = None
+        self.gfsk_rx = []
+        self.energy = None
+        self.adv = {}
+        self.tx_ddbm = 100
+        self.counters = dict(rx_adv=0, rx_gfsk=0, tx=0, dropped=0)
+        self.out = bytearray(frame(EV_BOOT, self._ev(), bytes([1]) + bytes(VERSION) + bytes([1, 0x06, 0x05, 0xFF, 0xFF])))
+
+    def _ev(self):
+        s = self.ev_seq
+        self.ev_seq = (self.ev_seq + 1) & 0xFF
+        return s
+
+    def _event(self, t, payload):
+        self.out += frame(t, self._ev(), payload)
+
+    def _answer(self, t, seq, payload):
+        self.last = (seq, t, payload)
+        self.out += frame(t | 0x80, seq, payload)
+
+    def feed(self, data):
+        for t, seq, p in self.rx.feed(data):
+            if t >= 0x80:
+                continue
+            if self.last and self.last[0] == seq and self.last[1] == t:
+                self.out += frame(t | 0x80, seq, self.last[2])
+                continue
+            self._answer(t, seq, self.request(t, p))
+        return self.take()
+
+    def take(self):
+        b = bytes(self.out)
+        self.out = bytearray()
+        return b
+
+    def request(self, t, p):
+        st = lambda s: bytes([s])
+        if t == PING:
+            return st(ST_OK) + p if len(p) <= 64 else st(ST_BAD_LEN)
+        if t == INFO:
+            active = (1 if self.ble else 0) | (2 if self.gfsk_rx else 0) | (4 if self.energy else 0) | (8 if self.adv else 0)
+            c = self.counters
+            return (st(ST_OK) + bytes([1]) + bytes(VERSION) + struct.pack('<HIhhBB', CAPS, self.t // 1000, 318, self.tx_ddbm, 0, active)
+                    + struct.pack('<5I', c['rx_adv'], c['rx_gfsk'], c['tx'], c['dropped'], self.rx.bad)
+                    + bytes([0, 0x06, 0x05, 0xFF, 0xFF, 0, 1]) + struct.pack('<IH', 0x1A0004, 3200))
+        if t == SET_RADIO:
+            if len(p) < 3:
+                return st(ST_BAD_LEN)
+            want, ant = struct.unpack_from('<hB', p)
+            if ant:
+                return st(ST_UNSUPPORTED)
+            self.tx_ddbm = max(-300, min(200, want))
+            return st(ST_OK) + struct.pack('<h', self.tx_ddbm)
+        if t == STOP:
+            self.ble, self.gfsk_rx, self.energy, self.adv = None, [], None, {}
+            return st(ST_OK)
+        if t == UART:
+            return st(ST_OK) if p and p[0] <= 1 else st(ST_BAD_ARG)
+        if t == BLE_SCAN:
+            if len(p) < 8:
+                return st(ST_BAD_LEN)
+            on, mask, dwell, rmin, dedup, nf = struct.unpack_from('<BBHbHB', p)
+            if nf > 8 or mask & ~7:
+                return st(ST_BAD_ARG)
+            o, flt = 8, []
+            for _ in range(nf):
+                if o >= len(p) or not 1 <= p[o] <= 6 or o + 1 + p[o] > len(p):
+                    return st(ST_BAD_ARG)
+                flt.append(p[o + 1:o + 1 + p[o]])
+                o += 1 + p[o]
+            self.ble = dict(mask=mask, rssi_min=rmin, dedup=dedup, filters=flt) if on and mask else None
+            return st(ST_OK)
+        if t == BLE_ADV:
+            if len(p) < 15:
+                return st(ST_BAD_LEN)
+            slot, mask, interval, count = struct.unpack_from('<BBHH', p)
+            n = p[14]
+            if slot > 1 or not mask or mask & ~7 or n > 31 or p[13] not in (0, 2, 6):
+                return st(ST_BAD_ARG)
+            if 15 + n > len(p):
+                return st(ST_BAD_LEN)
+            self.adv[slot] = dict(mask=mask, interval=max(20, interval), count=count, sent=0, next=self.t)
+            return st(ST_OK)
+        if t == BLE_ADV_STOP:
+            for k in list(self.adv):
+                if p and (p[0] == 0xFF or p[0] == k):
+                    del self.adv[k]
+            return st(ST_OK)
+        if t == GFSK_CFG:
+            if len(p) < 14:
+                return st(ST_BAD_LEN)
+            rate, dev, sbits, sync, ln, flags, pre = struct.unpack_from('<BIBIBBH', p)
+            if rate > 2 or not 8 <= sbits <= 32 or not 1 <= ln <= 64:
+                return st(ST_BAD_ARG)
+            cand = [i for i, (r, _) in enumerate(PHYS) if r == rate]
+            phy = min(cand, key=lambda i: abs(PHYS[i][1] - dev))
+            self.gfsk_cfg = dict(rate=rate, sync=sync, bits=sbits, len=ln, flags=flags)
+            return st(ST_OK) + bytes([phy]) + struct.pack('<I', PHYS[phy][1])
+        if t == GFSK_RX:
+            if len(p) < 3 or 3 + p[2] > len(p):
+                return st(ST_BAD_LEN)
+            chs = list(p[3:3 + p[2]])
+            if len(chs) > 16 or any(c > 83 for c in chs):
+                return st(ST_BAD_ARG)
+            if chs and not self.gfsk_cfg:
+                return st(ST_BUSY)
+            self.gfsk_rx = chs
+            return st(ST_OK)
+        if t == GFSK_TX:
+            if len(p) < 6:
+                return st(ST_BAD_LEN)
+            reps, gap, nch = struct.unpack_from('<HHB', p)
+            if 5 + nch + 1 > len(p):
+                return st(ST_BAD_LEN)
+            n = p[5 + nch]
+            if not self.gfsk_cfg:
+                return st(ST_BUSY)
+            if not nch or not n:
+                return st(ST_BAD_ARG)
+            reps = reps or 1
+            self.counters['tx'] += reps
+            self._pending_txdone = struct.pack('<BHB', 3, reps, 0)
+            return st(ST_OK)
+        if t == ENERGY:
+            if len(p) < 8:
+                return st(ST_BAD_LEN)
+            on, a, b, step, us, period = struct.unpack_from('<BBBBHH', p)
+            if on and (a > b or b > 83 or not step or not 50 <= us <= 5000):
+                return st(ST_BAD_ARG)
+            self.energy = dict(start=a, stop=b, step=step, period=period, next=self.t) if on else None
+            return st(ST_OK)
+        return st(ST_UNKNOWN)
+
+    def hear_adv(self, ch, rssi, mac, data, pdu=0, random_addr=True):
+        """An advertisement on the air: the filters, then the event."""
+        if not self.ble or rssi < self.ble['rssi_min']:
+            return False
+        if self.ble['filters'] and not any(mac[:len(f)] == f for f in self.ble['filters']):
+            return False
+        self.counters['rx_adv'] += 1
+        self._event(EV_ADV, bytes([ch, rssi & 0xFF, pdu | (0x40 if random_addr else 0)]) + mac + bytes([len(data)]) + data)
+        return True
+
+    def hear_gfsk(self, ch, rssi, data):
+        if not self.gfsk_rx or ch not in self.gfsk_rx:
+            return False
+        self.counters['rx_gfsk'] += 1
+        self._event(EV_GFSK, bytes([ch, rssi & 0xFF, len(data)]) + data)
+        return True
+
+    def tick(self, ms):
+        """Time passes: sweeps, adverts sent, TX done."""
+        self.t += ms
+        if getattr(self, '_pending_txdone', None):
+            self._event(EV_TXDONE, self._pending_txdone)
+            self._pending_txdone = None
+        e = self.energy
+        if e and self.t >= e['next']:
+            bins = spectrum_sweep(e['start'], e['stop'], e['step'], rnd=self.rnd)
+            self._event(EV_ENERGY, bytes([e['start'], e['step'], len(bins)]) + b''.join(struct.pack('<bb', a, pk) for a, pk in bins))
+            if e['period']:
+                e['next'] = self.t + e['period']
+            else:
+                self.energy = None
+        for slot, a in list(self.adv.items()):
+            while self.t >= a['next']:
+                a['sent'] += 1
+                self.counters['tx'] += 1
+                a['next'] += a['interval']
+                if a['count'] and a['sent'] >= a['count']:
+                    self._event(EV_TXDONE, struct.pack('<BHB', 1 + slot, a['sent'], 0))
+                    del self.adv[slot]
+                    break
+        return self.take()
+
+
+class GeckoBootloader:
+    """The Gecko bootloader's UART XMODEM interface: the menu, '1' and an XMODEM-CRC receive, '2'."""
+
+    MENU = b'\r\nGecko Bootloader v2.04.02\r\n1. upload gbl\r\n2. run\r\n3. ebl info\r\nBL > '
+
+    def __init__(self):
+        self.state = 'menu'
+        self.buf = bytearray()
+        self.image = bytearray()
+        self.expect = 1
+        self.ran = False
+
+    def feed(self, data):
+        out = bytearray()
+        for b in data:
+            if self.state == 'menu':
+                if b in (0x0D, 0x0A):
+                    out += self.MENU
+                elif b == ord('1'):
+                    out += b'1\r\nbegin upload\r\nC'
+                    self.state, self.image, self.expect, self.buf = 'rx', bytearray(), 1, bytearray()
+                elif b == ord('2'):
+                    self.ran = True
+                continue
+            if not self.buf and b == 0x04:      # EOT
+                out += b'\x06'
+                ok = gbl_ok(bytes(self.image))
+                out += b'\r\nSerial upload complete\r\n' if ok else b'\r\nSerial upload aborted\r\nError 0x0F\r\n'
+                out += self.MENU
+                self.state = 'menu'
+                continue
+            self.buf.append(b)
+            if len(self.buf) < 133:
+                continue
+            pk, self.buf = bytes(self.buf), bytearray()
+            good = pk[0] == 1 and (pk[1] + pk[2]) == 0xFF and struct.unpack('>H', pk[131:133])[0] == crc_xmodem(pk[3:131])
+            if not good:
+                out += b'\x15'
+            elif pk[1] == (self.expect - 1) & 0xFF:
+                out += b'\x06'
+            elif pk[1] == self.expect & 0xFF:
+                self.image += pk[3:131]
+                self.expect += 1
+                out += b'\x06'
+            else:
+                out += b'\x18\x18'
+                self.state = 'menu'
+        return bytes(out)
+
+
+def crc_xmodem(data):
+    c = 0
+    for b in data:
+        c ^= b << 8
+        for _ in range(8):
+            c = ((c << 1) ^ 0x1021) & 0xFFFF if c & 0x8000 else (c << 1) & 0xFFFF
+    return c
+
+
+def gbl_ok(data):
+    """The GBL parser's view, as efr32/tools/gbl.py has it (the padding after END ignored)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'efr32', 'tools'))
+    import gbl
+    o = 0
+    while o + 8 <= len(data):
+        tid, ln = struct.unpack_from('<II', data, o)
+        if tid == gbl.TAG_END:
+            try:
+                gbl.parse(data[:o + 12])
+                return True
+            except gbl.GblError:
+                return False
+        o += 8 + ln
+    return False
+
+
+# ---- the self-test -------------------------------------------------------------------------------------
+class Client:
+    """The gateway's side, written from PROTOCOL.md 14."""
+
+    def __init__(self, dev):
+        self.dev, self.seq, self.rx, self.events = dev, 0, Deframer(), []
+
+    def call(self, t, payload=b''):
+        seq = self.seq
+        self.seq = (self.seq + 1) & 0xFF
+        for f in self.rx.feed(self.dev.feed(frame(t, seq, payload))):
+            if f[0] == t | 0x80 and f[1] == seq:
+                return f[2]
+            self.events.append(f)
+        return None
+
+    def tick(self, ms):
+        self.events += self.rx.feed(self.dev.tick(ms))
+
+
+def selftest(binary=None):
+    fails = 0
+
+    def check(c, what):
+        nonlocal fails
+        if not c:
+            fails += 1
+            print('  FAIL', what)
+
+    print('mockefr32: the simulator against a client from PROTOCOL.md 14')
+    d = MockEfr32()
+    c = Client(d)
+    c.events += c.rx.feed(d.take())
+    check(c.events and c.events[0][0] == EV_BOOT, 'boot event')
+    a = c.call(PING, b'ZGMN')
+    check(a == b'\x00ZGMN', 'ping')
+    a = c.call(INFO)
+    check(a and a[0] == 0 and len(a) == 1 + 49 and a[2:5] == bytes(VERSION), 'info: %r' % a)
+    check(c.call(BLE_SCAN, struct.pack('<BBHbHB', 1, 7, 30, -90, 0, 1) + bytes([2, 0xA4, 0xC1])) == b'\x00', 'ble scan')
+    check(d.hear_adv(37, -60, bytes.fromhex('a4c138123456'), bytes.fromhex('020106')), 'advert passed')
+    check(not d.hear_adv(37, -60, bytes.fromhex('112233445566'), b'\x02\x01\x06'), 'filtered')
+    check(not d.hear_adv(37, -95, bytes.fromhex('a4c138123456'), b'\x02\x01\x06'), 'too weak')
+    c.tick(1)
+    advs = [e for e in c.events if e[0] == EV_ADV]
+    check(len(advs) == 1 and advs[0][2][3:9] == bytes.fromhex('a4c138123456'), 'ADV event')
+    a = c.call(GFSK_CFG, struct.pack('<BIBIBBH', 1, 160000, 32, 0x147A258C, 9, 0, 8))
+    check(a and a[0] == 0 and a[1] == 1 and struct.unpack('<I', a[2:6])[0] == 200000, 'gfsk cfg: nearest PHY %r' % a)
+    check(c.call(GFSK_RX, struct.pack('<HB', 50, 2) + bytes([9, 40])) == b'\x00', 'gfsk rx')
+    check(d.hear_gfsk(40, -70, bytes(range(9))) and not d.hear_gfsk(41, -70, b'x'), 'gfsk heard')
+    check(c.call(ENERGY, struct.pack('<BBBBHH', 1, 0, 83, 1, 400, 500)) == b'\x00', 'energy on')
+    c.events = []
+    c.tick(1)
+    en = [e for e in c.events if e[0] == EV_ENERGY]
+    check(en and en[0][2][2] == 84 and len(en[0][2]) == 3 + 168, 'a sweep of 84 bins')
+    check(c.call(BLE_ADV, struct.pack('<BBHHB', 0, 7, 20, 5, 1) + bytes(6) + bytes([2, 3]) + b'\x02\x01\x06') == b'\x00', 'adv')
+    c.events = []
+    for _ in range(10):
+        c.tick(20)
+    td = [e for e in c.events if e[0] == EV_TXDONE]
+    check(td and struct.unpack('<BHB', td[0][2]) == (1, 5, 0), 'tx done after 5 events')
+    check(c.call(0x7E) == bytes([ST_UNKNOWN]), 'unknown request')
+    seqs = [e[1] for e in c.events]
+    check(all((b - a) & 0xFF == 1 for a, b in zip(seqs, seqs[1:])), 'event seqs count up')
+
+    print('mockefr32: the Gecko bootloader: menu, XMODEM-CRC, a good and a damaged .gbl')
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'efr32', 'tools'))
+    import gbl
+    img = gbl.create(os.urandom(3000), 0x08006000, version=1)
+    for damaged in (False, True):
+        bl = GeckoBootloader()
+        check(b'Gecko Bootloader' in bl.feed(b'\r\n'), 'menu')
+        out = bl.feed(b'1')
+        check(out.endswith(b'C'), 'C handshake')
+        data = bytearray(img)
+        if damaged:
+            data[500] ^= 1
+        blocks = [bytes(data[i:i + 128]).ljust(128, b'\xff') for i in range(0, len(data), 128)]
+        for n, blk in enumerate(blocks, 1):
+            pk = bytes([1, n & 0xFF, 255 - (n & 0xFF)]) + blk + struct.pack('>H', crc_xmodem(blk))
+            check(bl.feed(pk) == b'\x06', 'block %d acked' % n)
+        res = bl.feed(b'\x04')
+        check((b'upload complete' in res) != damaged, 'upload %s' % ('refused' if damaged else 'complete'))
+
+    if binary:
+        print('mockefr32: the ESP32\'s own protocol code (%s --drive) against the simulator' % os.path.basename(binary))
+        # line protocol: the binary says "TX <hex>" (bytes for the EFR32) or "TICK <ms> [adv]" (time passes, an
+        # advert is heard) and gets "RX <hex>" (what the EFR32 sent back); it ends with "RESULT <words>"
+        d = MockEfr32(seed=3)
+        p = subprocess.Popen([binary, '--drive'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        boot = d.take()
+        done = None
+        for _ in range(5000):
+            line = p.stdout.readline().decode().strip()
+            if not line:
+                break
+            if line.startswith('RESULT '):
+                done = line[7:]
+                break
+            if line.startswith('TX '):
+                back = d.feed(bytes.fromhex(line[3:]))
+            elif line.startswith('TICK '):
+                parts = line.split()
+                if 'adv' in parts:
+                    d.hear_adv(38, -55, bytes.fromhex('a4c138aabbcc'), bytes.fromhex('0201060a16d2fc4002c409'))
+                back = boot + d.tick(int(parts[1]))
+                boot = b''
+            else:
+                continue
+            p.stdin.write(('RX %s\n' % back.hex()).encode())
+            p.stdin.flush()
+        p.stdin.close()
+        p.wait(timeout=10)
+        check(done == 'OK', 'the driver says %r' % done)
+
+    print('mockefr32: %s' % ('OK' if not fails else '%d failure(s)' % fails))
+    return fails
+
+
+if __name__ == '__main__':
+    if len(sys.argv) >= 2 and sys.argv[1] == '--selftest':
+        sys.exit(1 if selftest(sys.argv[2] if len(sys.argv) > 2 else None) else 0)
+    print(__doc__)

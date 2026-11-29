@@ -23,11 +23,14 @@ def render(data, version):
         '#define EFR32_FW_SIZE %du' % len(data),
         '#define EFR32_FW_SHA256 "%s"' % sha,
         '',
+        '// the bytes: only in the one file that defines EFR32_FW_WANT_DATA (core_efr32.cpp), so the image is in flash once',
+        '#ifdef EFR32_FW_WANT_DATA',
         'static const uint8_t EFR32_FW[EFR32_FW_SIZE] = {',
     ]
     for o in range(0, len(data), 20):
         lines.append('  ' + ', '.join('0x%02x' % b for b in data[o:o + 20]) + ',')
     lines.append('};')
+    lines.append('#endif')
     return '\n'.join(lines) + '\n'
 
 

@@ -47,8 +47,18 @@ struct Stats {
   uint8_t listeners;
   uint32_t adverts;       // handed to the listeners since boot
   uint32_t dropped;       // lost because the queue was full
+  uint32_t external;      // (EFR32) of the adverts, those a second receiver handed in (inject)
+  bool espScan;           // (EFR32) the ESP32's own radio scans (else only during an active learn scan)
 };
 Stats stats();
+
+// (EFR32) A second receiver (the EFR32, core_efr32.h) hands its advertisements in, from any task:
+// they reach the listeners as the ESP32's own do. False when no listener wants them now.
+bool inject(const bleadv::Advert& a);
+// (EFR32) false: the ESP32's own radio does not scan for the listeners (the second receiver does),
+// which leaves it to Wi-Fi and the Yeelock connections; an active learn scan (Find nearby) still uses
+// it, for the names. true (the default): as before.
+void setEspScan(bool on);
 
 // ---- for core_ble.cpp (the BLE task) ------------------------------------------------------------
 uint32_t idleWaitMs();    // how long the task may wait for a job: 0xFFFFFFFF = until one comes

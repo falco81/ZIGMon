@@ -24,7 +24,9 @@ Mi-Light remote, a BLE lamp paired with an id of our own, a remote of learned ke
 detecting: remotes heard, 2.4 GHz sniffed, keys caught), "lightremote-ble" (on, no nRF24L01+: BLE lamps only). An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
-"restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down.
+"restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down. (EFR32) "efr32" (an SLZB-06Mg26U
+with the efr32radio module on: ZIGMon radio on its EFR32, the spectrum on), "efr32-zigbee" (on, SMLIGHT's Zigbee firmware
+found), "efr32-flashing" (installing ZIGMon radio): esp32/tests/webmock_efr32.py.
 Plain HTTP on 127.0.0.1 only; the real gateway serves the same files over HTTPS.
 """
 import json
@@ -38,6 +40,8 @@ import os
 import re
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'test'))
 import mockesp  # noqa: E402  the marker and image checks, as ZIGMon's fake gateway has them
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import webmock_efr32  # noqa: E402  (EFR32) the efr32radio module
 WEB = Path(os.environ.get('WEB_DIR') or Path(__file__).resolve().parent.parent / 'ZigmonGateway' / 'web').resolve()
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 MODE = sys.argv[2] if len(sys.argv) > 2 else 'app'
@@ -76,7 +80,8 @@ MEM = {'int_total': 327680, 'int_free': 96256, 'int_largest': 45056, 'int_min': 
        'tasks': [{'name': 'gw_ble', 'free': 3420}, {'name': 'gw_poll', 'free': 3804}, {'name': 'gw_net', 'free': 5120},
                  {'name': 'loopTask', 'free': 4688}, {'name': 'httpd', 'free': 4100}, {'name': 'nimble_host', 'free': 1920}]}
 # (the board profiles) the SLZB-06Mg26U and Ethernet
-SLZB = MODE in ('slzb', 'slzb-wifi')
+SLZB = MODE in ('slzb', 'slzb-wifi') + webmock_efr32.MODES
+EFR = webmock_efr32.Efr(MODE)
 ETH_ON = SLZB or MODE == 'eth-static'
 BOARD = ({'id': 'slzb-06mg26u', 'name': 'SMLIGHT SLZB-06Mg26U', 'ethernet': True, 'gpio_header': False,
           'psram_expected': 2097152, 'psram_mode': 'quad', 'console': 'usb',
@@ -820,7 +825,7 @@ LR_MOD = {'id': 'lightremote', 'name': 'Light remotes', 'version': '1.0.0', 'ico
           'description': 'Lamps of 2.4 GHz remotes and BLE lamps: clones the remote or pairs its own ID (nRF24L01+ optional)'}
 LR = {'enabled': LR_ON, 'nrf24': MODE != 'lightremote-ble', 'ble': True, 'sck': 12, 'miso': 13, 'mosi': 11, 'csn': 17, 'ce': 16, 'irq': -1,
       'pa': '2', 'repeats': 20, 'report': True, 'detect': 'detect' if MODE == 'lightremote-detect' else 'off',
-      'detect_until': time.time() + 170}
+      'detect_until': time.time() + 170, 'radio24': 'efr32' if SLZB else 'nrf24', 'efr32_available': SLZB}
 LR_FEAT = {
     'milight_rgb_cct': ['onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'color', 'saturation', 'night', 'white', 'full', 'half', 'modes', 'pair'],
     'milight_cct': ['onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'night', 'full', 'half', 'pair'],
@@ -1371,7 +1376,7 @@ def all_modules():
     mods = [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
     mods += [DEMO_MOD] if MODE == 'generic' else []
     mods += [dict(BS_MOD, overview=bs_overview()), dict(BP_MOD, overview=bp_overview())]
-    return [with_switch(m) for m in mods] + irrf_modules()
+    return [with_switch(m) for m in mods] + irrf_modules() + ([EFR.module_entry()] if SLZB else [])
 
 
 class H(BaseHTTPRequestHandler):
@@ -1454,6 +1459,7 @@ class H(BaseHTTPRequestHandler):
             ents.update(ir_states())
             ents.update(rf_states())
             ents.update(lr_states())
+            ents.update(EFR.states() if SLZB else {})
             return self.send(200, {'ok': True, 'seq': 42, 'entities': ents, 'jobs': JOBS})
         if p == '/command' and body is not None:
             eid = body.get('entity', '')
@@ -1474,6 +1480,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(*rf_api(p, body))
         if p == '/m/lightremote' or p.startswith('/m/lightremote/'):
             return self.send(*lr_api(p, body))
+        if SLZB and (p == '/m/efr32radio' or p.startswith('/m/efr32radio/')):
+            return self.send(*EFR.api(p, body, ENABLED_FIELD))
         if p == '/m/demo':
             return self.send(200, module_answer({'ok': True, 'module': {k: DEMO_MOD[k] for k in ('id', 'name', 'version', 'icon')}, 'schema': {'settings': []},
                                                  'settings': {}, 'items': [], 'entities': DEMO_ENTS, 'states': DEMO_STATES, 'discover': {}}))

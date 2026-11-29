@@ -37,6 +37,7 @@ void delay(uint32_t ms);
 #define INPUT 0x01
 #define OUTPUT 0x03
 #define INPUT_PULLUP 0x05
+#define INPUT_PULLDOWN 0x09
 #define HIGH 0x1
 #define LOW 0x0
 void pinMode(uint8_t pin, uint8_t mode);

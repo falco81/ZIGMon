@@ -10,6 +10,10 @@
 #     the marker's board field and the board-aware pick from firmware.json - for each board profile.
 #     (1.1.1) tests/test_storage.cpp: the flash partitions (core_partlogic); tests/test_bleident.cpp:
 #     what a BLE device is (ble_ident).
+#     (EFR32) tests/test_efr32.cpp: the EFR32 second radio - the ESP32's protocol code against the EFR32
+#     firmware's own (efr32/src, compiled for x86), XMODEM-CRC against a simulated Gecko bootloader, the
+#     banner, the EZSP/ASH and HDLC detection, .gbl checks, the spectrum, the Light remotes' EFR32 backend;
+#     and the EFR32 firmware's own native tests (efr32/tests: the protocol logic, framing, pins, the GBL writer).
 #  2. A syntax check (g++ -fsyntax-only) of EVERY .cpp and the .ino of the sketch against the
 #     stub headers in tests/stubs/ (Arduino, ESP-IDF, mbedTLS, NimBLE-Arduino 1.4, ArduinoJson
 #     7; 1.1.0: IRremoteESP8266 2.8, rc-switch 2.6, SmartRC-CC1101-Driver-Lib 2.5), and again with
@@ -124,6 +128,19 @@ echo
   "$here/test_ble.cpp" "$sketch/ble_adv.cpp" "$sketch/blesense_parse.cpp" "$sketch/blepresence_logic.cpp" \
   -o "$out/ble"
 "$out/ble"
+# (EFR32) the second radio: both sides of PROTOCOL.md 14, the bootloader, the spectrum, the backend
+echo
+for f in zr_app zr_frame zr_pins; do
+  "${CC:-gcc}" -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Werror $SAN -c "$here/../../efr32/src/$f.c" -o "$out/efr_$f.o"
+done
+"${CC:-gcc}" -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Werror $SAN -c "$here/../../efr32/tests/host_hal.c" -o "$out/efr_host_hal.o"
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DESP_TESTS_DIR="\"$here\"" \
+  "$here/test_efr32.cpp" "$sketch/efr_link.cpp" "$sketch/efr_boot.cpp" "$sketch/efr_spectrum.cpp" "$sketch/lr_radio.cpp" \
+  "$sketch/lr_proto.cpp" "$sketch/lr_model.cpp" "$sketch/lr_ble.cpp" "$sketch/core_util.cpp" "$sketch/core_pins.cpp" \
+  "$sketch/led_logic.cpp" "$sketch/core_board.cpp" "$out"/efr_*.o -o "$out/efr32"
+"$out/efr32"
+make -s -C "$here/../../efr32" test B="$out/efr32fw" HOSTCC="${CC:-gcc}"
+python3 "$here/../../test/mockefr32.py" --selftest "$out/efr32"
 # (1.1.1) what a BLE device is: names, makers, iBeacon/Eddystone/Apple/Microsoft/Google/... kinds
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
@@ -179,6 +196,17 @@ check "ESP32S3, GW_BOARD_SLZB06MG26U, NimBLE 2.x, ESP32 defined" $base -DCONFIG_
   -DGW_BOARD=GW_BOARD_SLZB06MG26U -DESP32=1 -I"$here/stubs-nimble2"
 check "ESP32S3, a core without the W5500 driver" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DSTUB_NO_ETH=1
 check "ESP32S3, GW_BOARD_SLZB06MG26U, GW_WITH_ETH=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_BOARD=GW_BOARD_SLZB06MG26U -DGW_WITH_ETH=0
+# (EFR32) the SLZB-06Mg26U without the EFR32 module, and with it but without RF24 (the EFR32 is the 2.4 GHz radio)
+check "ESP32S3, GW_BOARD_SLZB06MG26U, GW_WITH_EFR32=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_BOARD=GW_BOARD_SLZB06MG26U -DGW_WITH_EFR32=0
+STUBS_FIRST="$here/stubs-nimble2" check "ESP32S3, GW_BOARD_SLZB06MG26U, NimBLE 2.x, without RF24" $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
+  -DGW_BOARD=GW_BOARD_SLZB06MG26U -DGW_WITH_RF24=0
+# ... and GW_WITH_EFR32 is refused on a board without an EFR32
+if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
+    -DGW_WITH_EFR32=1 -I"$here/stubs" -I"$sketch" -x c++ - 2>/dev/null; then
+  echo "FAIL GW_WITH_EFR32 builds on the generic board"; fails=$((fails + 1))
+else
+  echo "  GW_WITH_EFR32 refuses a board without an EFR32"
+fi
 # ... and the SLZB-06Mg26U profile refuses another chip
 if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCONFIG_IDF_TARGET_ESP32=1 \
     -DGW_BOARD=GW_BOARD_SLZB06MG26U -I"$here/stubs" -I"$sketch" -x c++ - 2>/dev/null; then
