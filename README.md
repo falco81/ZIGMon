@@ -2254,7 +2254,20 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.60.0**
+Current version: **5.61.0**
+
+5.61.0 — light remotes on the ESP32 gateway (firmware 1.2.0), lights with colour everywhere, Apple TV and LG TVs, the SLZB-06Mg26U as a gateway, ZIGMon Notifier 1.4.3 with a Settings window, and ZIGMon for Stream Deck 1.3.3.
+
+- **Light remotes** (`lightremote`, off by default): lamps driven by 2.4 GHz remotes, with the original remote still working. *Detect* listens while you press the remote's keys and shows its protocol, ID and zones; *Clone this remote* makes each zone a light that ZIGMon controls with the remote's own ID, and what the original remote sends updates the state. *Add a light* gives the gateway its own ID and pairs it with the lamp (power-cycle, then Pair), with *Try the next variant* for BLE lamps. Lamps that listen to Bluetooth need nothing but the ESP32; Mi-Light (FUT092/096, FUT089, FUT091, RGBW, CCT, RGB) and other proprietary 2.4 GHz remotes need an nRF24L01+ (default wiring SCK 12, MISO 13, MOSI 11, CE 16, CSN 17, with *Test radio*). *Sniff* and *Listen here* learn any other remote's keys and replay them. Their state is assumed (the lamps do not report it) and marked so. *Not yet tried with a real lamp.*
+- **Lights with brightness, white and colour everywhere.** A gateway's lights are ordinary ZIGMon lights: an Overview card with brightness, colour temperature, a colour picker and the lamp's modes, history, and rule, scene and script targets (`set:color=…`, `set:color_temp=…`, `step:+10`). Zigbee colour lights can now be set to a colour too.
+- **ZIGMon for Stream Deck 1.3.3** (updates itself): the Light action brightens, dims, warms, cools or sets a brightness, white or colour, for Zigbee and gateway lights alike; on a Stream Deck + the dial turns brightness, white or hue, its push toggles or switches what it turns, and the strip draws the light's own scale. The TV actions work for Apple TV and LG as well.
+- **Apple TV** (tvOS 15 and later): found on the network or added by address, paired with the PIN the Apple TV shows. The remote's buttons, play and pause, skip, volume, wake and sleep, and the apps. The keys are secrets, shown only as set. No text input and no "now playing".
+- **LG TVs** (webOS): paired by allowing ZIGMon on the TV; on by Wake-on-LAN and off, volume, channels, every key, apps, inputs and text. A TV can also show messages from ZIGMon (off until switched on per TV).
+- **ESP32 gateway firmware 1.2.0** (`esp32/ZigmonGateway`; compiled in `esp32/dist`):
+  - the System page shows the flash and its partitions: which app slot runs, the version and size in each, the settings storage (NVS) and the rest;
+  - *Find nearby* and *Find sensors* say what each Bluetooth device is: its name, maker, kind (AirPods, AirTag, a Windows PC, iBeacon, Tile, a thermometer with its values…), and whether its address rotates (a phone), in which case it cannot be followed;
+  - **the SMLIGHT SLZB-06Mg26U** can run the gateway firmware (without Zigbee): Ethernet with DHCP or a static address (Wi-Fi as a fallback or off), PoE, its LEDs, every Bluetooth module, and its own image in each release, which ZIGMon and the gateway never mix up with the other board's. Back up its original firmware first (`esp32/NAVOD.md` section 16). *Not yet tried on the device.*
+- **ZIGMon Notifier 1.4.3** (updates itself): a Settings window. Choose what a click, a double click, a middle click, Ctrl+click and Shift+click on the tray icon open (the menu, Messages, a new SMS, Contacts, Watched sensors, ZIGMon, alert settings, pause alerts, a test alert, Connection or nothing; by default as before), and every other setting in one place, including *Reset window positions*.
 
 5.60.0 — ESP32 gateway firmware 1.1.0 with new modules (BLE sensors, BLE presence, infrared with air conditioners, 433 MHz), faster locks, firmware builds in every release with updates from GitHub, Samsung TVs, a contacts editor in ZIGMon Notifier 1.4.2, and ZIGMon for Stream Deck 1.3.2.
 
