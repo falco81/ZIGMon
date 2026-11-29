@@ -48,6 +48,9 @@ static struct {
   uint8_t enStart, enStop, enStep;
   uint16_t enUs, enPeriod;
   uint32_t enNext;
+  bool enBusy;                 /* (1.0.2) a sweep is under way: enCh next, enK done */
+  uint8_t enCh, enK;
+  uint8_t enBins[2 * 84];
   /* advertising */
   adv_t adv[ZR_ADV_SLOTS];
   /* the receive schedule */
@@ -385,6 +388,7 @@ static void reqEnergy(uint8_t seq, const uint8_t* p, uint8_t n) {
     return;
   }
   S.enOn = p[0] != 0;
+  S.enBusy = false;          /* a sweep under way starts again with the new range */
   S.enStart = a;
   S.enStop = b;
   S.enStep = step;
@@ -414,7 +418,7 @@ static void reqSelftest(uint8_t seq, const uint8_t* p, uint8_t n) {
   int st = zh_selftest(p[0], ms, pdu, (uint8_t)sizeof pdu, &t);
   S.restart = true;   /* the receive schedule goes on */
   if (st) { status(ZR_SELFTEST, seq, (uint8_t)st); return; }
-  uint8_t a[1 + ZR_SELFTEST_LEN];
+  uint8_t a[1 + ZR_SELFTEST_LEN + ZR_SELFTEST_EXT_LEN];
   uint8_t* q = a;
   *q++ = ZR_ST_OK;
   *q++ = t.rxStatus;
@@ -430,6 +434,8 @@ static void reqSelftest(uint8_t seq, const uint8_t* p, uint8_t n) {
   zr_put32(q, t.railEvents); q += 4;
   zr_put32(q, t.rxPackets); q += 4;
   *q++ = t.rfPath;
+  *q++ = t.rxStep;   /* (1.0.2) */
+  *q++ = t.txStep;
   answer(ZR_SELFTEST, seq, a, (size_t)(q - a));
 }
 
@@ -536,21 +542,36 @@ static void gfskSend(void) {
   txDone(3, sent, bad ? ZR_ST_RADIO : ZR_ST_OK);
 }
 
+/* One sweep start..stop: every channel's average and peak, one event with all of them. (1.0.2) In parts of about
+ * SWEEP_PART_MS, the UART served in between (a request is answered while a sweep runs); the receive schedule waits
+ * until the sweep is done, so the radio stays on the scan's PHY for the whole of it (one PHY switch each way). */
+#define SWEEP_PART_MS 20u
 static void sweep(uint32_t now) {
-  if (!S.enOn || (int32_t)(now - S.enNext) < 0) return;
-  uint8_t e[3 + 2 * 84];
-  uint8_t k = 0;
-  for (unsigned ch = S.enStart; ch <= S.enStop && k < 84; ch += S.enStep) {
-    int8_t avg = -127, peak = -127;
-    zh_energy((uint8_t)ch, S.enUs, &avg, &peak);
-    e[3 + 2 * k] = (uint8_t)avg;
-    e[4 + 2 * k] = (uint8_t)peak;
-    k++;
+  if (!S.enOn) { S.enBusy = false; return; }
+  if (!S.enBusy) {
+    if ((int32_t)(now - S.enNext) < 0) return;
+    S.enBusy = true;
+    S.enCh = S.enStart;
+    S.enK = 0;
   }
+  uint32_t t0 = zh_ms();
+  while (S.enCh <= S.enStop && S.enK < 84) {
+    int8_t avg = -127, peak = -127;
+    zh_energy(S.enCh, S.enUs, &avg, &peak);
+    S.enBins[2 * S.enK] = (uint8_t)avg;
+    S.enBins[2 * S.enK + 1] = (uint8_t)peak;
+    S.enK++;
+    if ((unsigned)S.enCh + S.enStep > 255u) break;
+    S.enCh = (uint8_t)(S.enCh + S.enStep);
+    if (zh_ms() - t0 >= SWEEP_PART_MS) return;   /* the rest on the next poll */
+  }
+  uint8_t e[3 + 2 * 84];
   e[0] = S.enStart;
   e[1] = S.enStep;
-  e[2] = k;
-  event(ZR_EV_ENERGY, e, 3u + 2u * k);
+  e[2] = S.enK;
+  memcpy(e + 3, S.enBins, 2u * S.enK);
+  event(ZR_EV_ENERGY, e, 3u + 2u * S.enK);
+  S.enBusy = false;
   if (S.enPeriod) S.enNext = zh_ms() + S.enPeriod;
   else S.enOn = false;
   S.restart = true;
@@ -581,5 +602,5 @@ void zr_poll(void) {
   advertise(now);
   gfskSend();
   sweep(now);
-  schedule(zh_ms());
+  if (!S.enBusy) schedule(zh_ms());
 }

@@ -1690,5 +1690,5 @@ default).
 **Diagnostics** (the *Diagnostics* card): *Link test* (50 pings over the UART, their round trips) and *Radio
 self-test* (1 s of receiving on 2440 MHz - valid RSSI samples, minimum and maximum - then one advertisement and its
 TX done). The status card shows the radio set-up (*RAIL up*, the RF path, the state, a step that failed and the last
-RAIL error), *Received* (packets, CRC failures, filtered, repeats, forwarded, radio events) and the link counters
+RAIL error - by name: the RAIL call and its status decoded, e.g. *RAIL_StartRx invalid parameter (0x21)*), *Received* (packets, CRC failures, filtered, repeats, forwarded, radio events) and the link counters
 with the requests made while the EFR32 was starting apart. The setting *RF path* picks the EFR32's other 2.4 GHz port.
