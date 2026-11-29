@@ -48,6 +48,8 @@ static const char* K_EPRIO = "e_prio";
 static const char* K_EDHCP = "e_dhcp";
 static const char* K_EIP = "e_ip";
 static const char* K_EDNSM = "e_dnsm";
+// (1.3.0) the Wi-Fi mode "sniffer" (core_wifimode.h); "off" is the priority eth_only
+static const char* K_SNIFF = "w_sniff";
 
 static NetConfig g_net;
 static TimeConfig g_time;
@@ -125,6 +127,7 @@ void begin() {
     g_net.eth.priority = ep < eth::N_PRIORITIES ? ep : board::current().netPriority;
     g_net.eth.dhcp = p.getBool(K_EDHCP, true);
     g_net.eth.dnsManual = p.getBool(K_EDNSM, false);
+    g_net.sniffer = p.getBool(K_SNIFF, false);
     uint8_t eb[20] = {0};
     if (p.getBytesLength(K_EIP) == 20 && p.getBytes(K_EIP, eb, 20) == 20) {
       memcpy(g_net.eth.ip, eb, 4);
@@ -166,6 +169,7 @@ bool saveNet() {
   p.putUChar(K_EPRIO, g_net.eth.priority);
   p.putBool(K_EDHCP, g_net.eth.dhcp);
   p.putBool(K_EDNSM, g_net.eth.dnsManual);
+  p.putBool(K_SNIFF, g_net.sniffer);
   uint8_t eb[20];
   memcpy(eb, g_net.eth.ip, 4);
   memcpy(eb + 4, g_net.eth.mask, 4);

@@ -28,6 +28,9 @@ struct NetConfig {
   // Ethernet: the priority and its own addressing (core_ethlogic.h). The default priority is the
   // board's (core_board.h): Wi-Fi only, or on the SLZB-06Mg26U Ethernet first.
   eth::Config eth;
+  // (1.3.0) the Wi-Fi mode "sniffer" (core_wifimode.h): the radio is the Wi-Fi sniffer's while Ethernet
+  // carries the network; "off" is the priority eth_only, "client" the rest.
+  bool sniffer;
 };
 
 // (1.0.2) Time: NTP, the time zone (POSIX, default Europe/Prague) and how times are shown.

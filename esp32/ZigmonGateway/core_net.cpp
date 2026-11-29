@@ -22,6 +22,7 @@
 #include "core_log.h"
 #include "core_netcfg.h"
 #include "core_sys.h"
+#include "core_wifimode.h"
 #include "core_util.h"
 #include "gw_config.h"
 
@@ -45,6 +46,9 @@ static char g_safeSource[16];
 static eth::Chooser g_choose;       // Ethernet first: when Wi-Fi joins and leaves
 static bool g_wifiOn = true;        // the Wi-Fi radio is on (WIFI_STA); off with eth_only
 static bool g_wasEth = false;
+static uint8_t g_radio = wifimode::R_CLIENT;   // (1.3.0) what the radio does (core_wifimode.h)
+static uint8_t g_ownBssid[6];                   // (1.3.0) the access point the station last joined
+static bool g_haveOwnBssid = false;
 
 static IPAddress toIp(const uint8_t b[4]) { return IPAddress(b[0], b[1], b[2], b[3]); }
 
@@ -92,7 +96,7 @@ static void assertManualDns(bool log) {
 
 static void connectNow() {
   NetConfig& c = config::net();
-  if (!c.ssid[0] || !g_wifiOn) return;
+  if (!c.ssid[0] || !g_wifiOn || g_radio == wifimode::R_SNIFF_HOP) return;
   if (!c.dhcp) {
     // Arduino's order is (ip, gateway, subnet, dns1, dns2). Without a manual DNS the router is it.
     IPAddress d1 = c.dnsManual ? toIp(c.dns) : toIp(c.gw);
@@ -108,20 +112,37 @@ static void connectNow() {
 }
 
 // (Ethernet) The Wi-Fi radio on or off, by the priority: off only with eth_only while Ethernet runs
-// (when the W5500 did not start, Wi-Fi stays the way in).
+// (when the W5500 did not start, Wi-Fi stays the way in). (1.3.0) With the Wi-Fi mode "sniffer" the radio
+// stays on: the sniffer's while Ethernet carries the network, else the station's (core_wifimode.h).
 static void wifiRadio() {
-  bool on = !(g_choose.wifiOff() && eth::started());
-  if (on == g_wifiOn) return;
-  g_wifiOn = on;
-  if (on) {
-    WiFi.mode(WIFI_STA);
-    applyRadio();
-    LOGI("wifi", "radio on");
-  } else {
-    WiFi.disconnect(true, false);
-    WiFi.mode(WIFI_OFF);
-    LOGI("wifi", "radio off (network priority: Ethernet only)");
+  uint8_t r = wifimode::radio(g_choose.priority(), config::net().sniffer, eth::started(), eth::up(), g_choose.wifiWanted(),
+                              g_wifiOn && WiFi.status() == WL_CONNECTED);
+  bool on = r != wifimode::R_OFF;
+  if (on != g_wifiOn) {
+    g_wifiOn = on;
+    if (on) {
+      WiFi.mode(WIFI_STA);
+      applyRadio();
+      LOGI("wifi", "radio on");
+    } else {
+      WiFi.disconnect(true, false);
+      WiFi.mode(WIFI_OFF);   // esp_wifi_stop + esp_wifi_deinit: the driver's RAM is free again
+      LOGI("wifi", "radio off (Wi-Fi mode off: Ethernet only)");
+    }
   }
+  if (r != g_radio) {
+    if (r == wifimode::R_SNIFF_HOP && WiFi.status() == WL_CONNECTED) WiFi.disconnect(false, false);
+    LOGI("wifi", "radio: %s", wifimode::radioName(r));
+    g_radio = r;
+  }
+}
+
+uint8_t radioState() { return g_radio; }
+bool sniffing() { return g_radio == wifimode::R_SNIFF_HOP || g_radio == wifimode::R_SNIFF_SAME; }
+uint8_t wifiMode() { return wifimode::modeOf(config::net().eth.priority, config::net().sniffer); }
+bool ownBssid(uint8_t out[6]) {
+  if (g_haveOwnBssid) memcpy(out, g_ownBssid, 6);
+  return g_haveOwnBssid;
 }
 
 void begin() {
@@ -295,6 +316,8 @@ void statusJson(JsonObject o) {
   bool up = wifiConnected();
   o["active"] = activeName();      // (Ethernet) "eth", "wifi" or ""
   o["wifi_off"] = !g_wifiOn;
+  o["wifi_mode"] = wifimode::name(wifiMode());       // (1.3.0)
+  o["radio"] = wifimode::radioName(g_radio);
   o["connected"] = up;
   o["ssid"] = up ? WiFi.SSID() : String(c.ssid);
   o["hostname"] = c.hostname;
@@ -362,8 +385,14 @@ static void choose() {
 void loop() {
   eth::loop();
   choose();
+  wifiRadio();   // (1.3.0) the sniffer gets the radio, or gives it back, as Ethernet comes and goes
   bool now = wifiConnected();
   if (now && !g_wasConnected) {
+    const uint8_t* b = WiFi.BSSID();
+    if (b) {
+      memcpy(g_ownBssid, b, 6);
+      g_haveOwnBssid = true;
+    }
     LOGI("wifi", "connected to \"%s\", IP %s, RSSI %d dBm, channel %d", WiFi.SSID().c_str(),
          WiFi.localIP().toString().c_str(), WiFi.RSSI(), (int)WiFi.channel());
     assertManualDns(true);
@@ -390,6 +419,7 @@ void loop() {
 
 bool scanStart() {
   if (!g_wifiOn) return false;   // (Ethernet only) the radio is off
+  if (sniffing()) return false;  // (1.3.0) the sniffer's access points are the list (its page)
   if (g_scanning) return true;
   WiFi.scanDelete();
   int r = WiFi.scanNetworks(true /* async */, false /* hidden */);
@@ -436,7 +466,7 @@ bool scanGet(JsonArray out) {
 }
 
 int scanBlocking(JsonArray out) {
-  if (!g_wifiOn) return 0;
+  if (!g_wifiOn || sniffing()) return 0;
   g_scanning = true;
   int n = WiFi.scanNetworks(false, false);
   g_scanning = false;

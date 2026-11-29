@@ -16,6 +16,10 @@ const PAGES = [
   ['app', '#/m/button', 2000, 1], ['app', '#/m/health', 2000, 1],
   ['efr', '#/m/efr32radio', 1500, 1], ['efr', '#/', 10000, 1],
   ['slzb', '#/', 10000, 1], ['slzb', '#/net', 0], ['slzb', '#/system', 0], ['slzb', '#/m/led', 2000], ['slzb', '#/firmware', 0],
+  // (1.3.0) the Wi-Fi mode, the Wi-Fi sniffer's tabs (its own 2 s timer patches the tables; the filters keep working)
+  ['wifioff', '#/wifi', 0], ['sniff', '#/wifi', 0], ['sniff', '#/m/wifisniff/aps', 2000, 1], ['sniff', '#/m/wifisniff/clients', 2000, 1],
+  ['sniff', '#/m/wifisniff/channels', 2000, 1], ['sniff', '#/m/wifisniff/security', 2000], ['sniff', '#/m/wifisniff/export', 2000],
+  ['sniff', '#/m/wifisniff/settings', 2000],
 ];
 
 // in the page: the fields a user types into, in document order

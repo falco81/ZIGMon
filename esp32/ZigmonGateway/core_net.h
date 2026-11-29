@@ -24,6 +24,12 @@ int rssi();
 String ssid();
 const char* activeName();       // "eth", "wifi" or ""
 bool wifiOff();                 // the Wi-Fi radio is off (priority eth_only)
+// (1.3.0) The Wi-Fi mode (core_wifimode.h): what is set (wifimode::Mode) and what the radio does now
+// (wifimode::Radio); sniffing(): the sniffer listens (hopping, or on the station's channel).
+uint8_t wifiMode();
+uint8_t radioState();
+bool sniffing();
+bool ownBssid(uint8_t out[6]);  // the access point the station last joined (since boot)
 IPAddress gatewayIP();          // of the network that carries the gateway
 IPAddress dnsIP(uint8_t n);
 const char* hostname();

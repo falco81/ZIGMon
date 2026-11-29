@@ -38,7 +38,10 @@ page really goes through begin / chunk / finish here (checked as the gateway che
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down. (EFR32) "efr32" (an SLZB-06Mg26U
 with the efr32radio module on: ZIGMon radio on its EFR32, the spectrum on), "efr32-zigbee" (on, SMLIGHT's Zigbee firmware
-found), "efr32-flashing" (installing ZIGMon radio): esp32/tests/webmock_efr32.py.
+found), "efr32-flashing" (installing ZIGMon radio): esp32/tests/webmock_efr32.py. (1.3.0, the Wi-Fi mode and the Wi-Fi
+sniffer, an SLZB-06Mg26U on Ethernet) "wifi-off" (the Wi-Fi mode Off: priority eth_only), "sniffer" (the Wi-Fi mode Sniffer:
+access points, stations, channels heard), "sniffer-alerts" (the same under attack: a deauthentication flood, an evil twin
+and an open twin of the home network, a beacon flood): esp32/tests/webmock_wifisniff.py.
 Plain HTTP on 127.0.0.1 only; the real gateway serves the same files over HTTPS.
 """
 import json
@@ -54,6 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'test'))
 import mockesp  # noqa: E402  the marker and image checks, as ZIGMon's fake gateway has them
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import webmock_efr32  # noqa: E402  (EFR32) the efr32radio module
+import webmock_wifisniff  # noqa: E402  (1.3.0) the Wi-Fi mode and the Wi-Fi sniffer
 WEB = Path(os.environ.get('WEB_DIR') or Path(__file__).resolve().parent.parent / 'ZigmonGateway' / 'web').resolve()
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 MODE = sys.argv[2] if len(sys.argv) > 2 else 'app'
@@ -93,8 +97,9 @@ MEM = {'int_total': 327680, 'int_free': 96256, 'int_largest': 45056, 'int_min': 
                  {'name': 'loopTask', 'free': 4688}, {'name': 'httpd', 'free': 4100}, {'name': 'nimble_host', 'free': 1920}]}
 # (the board profiles) the SLZB-06Mg26U and Ethernet
 MAX = MODE in ('slzb-max', 'slzb-max-off')          # (1.3.0)
-SLZB = MODE in ('slzb', 'slzb-wifi') + webmock_efr32.MODES or MAX
+SLZB = MODE in ('slzb', 'slzb-wifi') + webmock_efr32.MODES + webmock_wifisniff.MODES or MAX
 EFR = webmock_efr32.Efr(MODE)
+WS = webmock_wifisniff.Sniff(MODE)
 ETH_ON = SLZB or MODE == 'eth-static'
 BOARD = ({'id': 'slzb-06mg26u', 'name': 'SMLIGHT SLZB-06Mg26U', 'ethernet': True, 'gpio_header': False,
           'psram_expected': 2097152, 'psram_mode': 'quad', 'console': 'usb',
@@ -114,7 +119,7 @@ BOARD = ({'id': 'slzb-06mg26u', 'name': 'SMLIGHT SLZB-06Mg26U', 'ethernet': True
           'settings': {'radio': 'reset', 'rj45_leds': True, 'link_led': -1, 'eth_sck': 12 if ETH_ON else -1, 'eth_miso': 13 if ETH_ON else -1,
                        'eth_mosi': 11 if ETH_ON else -1, 'eth_cs': 10 if ETH_ON else -1, 'eth_int': 9 if ETH_ON else -1, 'eth_rst': -1},
           'pins': [['W5500 SCK', 12], ['W5500 MISO', 13], ['W5500 MOSI', 11], ['W5500 CS', 10], ['W5500 INT', 9], ['W5500 RST', -1]] if ETH_ON else []})
-ETH = {'priority': 'eth_first' if ETH_ON else 'wifi', 'mode': 'static' if MODE == 'eth-static' else 'dhcp',
+ETH = {'priority': 'eth_only' if MODE == 'wifi-off' else 'eth_first' if ETH_ON else 'wifi', 'mode': 'static' if MODE == 'eth-static' else 'dhcp',
        'ip': '192.168.1.60' if MODE == 'eth-static' else '', 'mask': '255.255.255.0' if MODE == 'eth-static' else '',
        'gw': '192.168.1.1' if MODE == 'eth-static' else '', 'dns_mode': 'auto', 'dns1': '', 'dns2': ''}
 ETH_LINK = MODE != 'slzb-wifi'
@@ -711,6 +716,16 @@ def dl_name(what, label, nvs):
 
 def dl_offer(body):
     what, label = body.get('what'), body.get('label') or ''
+    if what == 'wifipcap':   # (1.3.0) the Wi-Fi sniffer's capture: the password again, a one-time link
+        if body.get('password') != ADMIN_PASSWORD:
+            return 403, {'ok': False, 'error': 'the admin password is needed for this download'}
+        if not WS.on:
+            return 409, {'ok': False, 'error': 'nothing captured yet'}
+        data = WS.pcap()
+        tok = os.urandom(16).hex()
+        name = 'zigmon-gw-d4e5f6-wifi-20261129-101500.pcap'
+        DL['tickets'][tok] = {'name': name, 'size': len(data), 'what': what, 'until': time.time() + 60, 'body': data}
+        return 200, {'ok': True, 'url': '/api/dl/' + tok, 'name': name, 'size': len(data), 'zero_nvs': False}
     parts = {p['label']: p for p in storage()['partitions']}
     secret = what in ('flash', 'coredump') or (what == 'part' and parts.get(label, {}).get('kind') in ('nvs', 'nvs_keys', 'coredump'))
     if what not in ('image', 'part', 'flash', 'log', 'coredump'):
@@ -1837,7 +1852,7 @@ def all_modules():
     mods += [DEMO_MOD] if MODE == 'generic' else []
     mods += [dict(BS_MOD, overview=bs_overview()), dict(BP_MOD, overview=bp_overview())]
     mods += [dict(BTN_MOD, overview=btn_overview()), dict(HEALTH_MOD, overview={'text': 'Chip 47.3 \u00b0C' + (', diagnostics on' if HEALTH_SET['diagnostics'] else ''), 'level': 'ok'})]
-    return [with_switch(m) for m in mods] + irrf_modules() + ([EFR.module_entry()] if SLZB else [])
+    return [with_switch(m) for m in mods] + irrf_modules() + ([EFR.module_entry()] if SLZB else []) + [WS.module_entry()]
 
 
 # CHURN=1: the live numbers move on every answer (uptime, heap, counters...), so every poll of the page draws
@@ -1891,7 +1906,7 @@ class H(BaseHTTPRequestHandler):
             if t is None or t['until'] < time.time():
                 return self.send(404, {'ok': False, 'error': 'no such download (it is used once, within 60 s)'})
             DL['log'].append(t)
-            body = (b'\xe9' + bytes(t['size'] - 1)) if t['what'] == 'image' else bytes(t['size'])
+            body = t['body'] if 'body' in t else (b'\xe9' + bytes(t['size'] - 1)) if t['what'] == 'image' else bytes(t['size'])
             self.send_response(200)
             self.send_header('Content-Type', 'text/plain' if t['what'] == 'log' else 'application/octet-stream')
             self.send_header('Content-Disposition', 'attachment; filename="%s"' % t['name'])
@@ -1965,7 +1980,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': FW['running']['version'], 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True,
                                                            'board': BOARD['id'], 'board_name': BOARD['name']},
                                    'wifi': {'configured': WIFI_SET, 'ssid': 'Home Wi-Fi' if WIFI_SET else '', 'connected': wifi_up(), 'ip': '192.168.1.50' if wifi_up() else '',
-                                            'rssi': -58 if wifi_up() else 0, 'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True, 'off': ETH['priority'] == 'eth_only'},
+                                            'rssi': -58 if wifi_up() else 0, 'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True, 'off': ETH['priority'] == 'eth_only', 'mode': 'off' if WS.off else 'sniffer' if WS.on else 'client'},
                                    'net': {'connected': wifi_up() or es['connected'], 'active': 'eth' if es['connected'] else 'wifi' if wifi_up() else '',
                                            'ip': es.get('ip') or ('192.168.1.50' if wifi_up() else ''), 'priority': ETH['priority']},
                                    'eth': {'available': True, 'board': BOARD['ethernet'], 'enabled': ETH['priority'] != 'wifi', 'dhcp': ETH['mode'] == 'dhcp', 'status': es},
@@ -1984,6 +1999,7 @@ class H(BaseHTTPRequestHandler):
             ents.update(rf_states())
             ents.update(lr_states())
             ents.update(EFR.states() if SLZB else {})
+            ents.update(WS.states())
             return self.send(200, {'ok': True, 'seq': 42, 'entities': ents, 'jobs': JOBS})
         if p == '/command' and body is not None:
             eid = body.get('entity', '')
@@ -2004,6 +2020,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(*rf_api(p, body))
         if p == '/m/lightremote' or p.startswith('/m/lightremote/'):
             return self.send(*lr_api(p, body))
+        if p == '/m/wifisniff' or p.startswith('/m/wifisniff/'):
+            return self.send(*WS.api(p, body, ENABLED_FIELD, eth_status()['connected']))
         if SLZB and (p == '/m/efr32radio' or p.startswith('/m/efr32radio/')):
             return self.send(*EFR.api(p, body, ENABLED_FIELD))
         if p == '/m/demo':
@@ -2050,11 +2068,20 @@ class H(BaseHTTPRequestHandler):
         if p == '/m/yeelock/x/cloud':
             return self.send(200 if body is None else 202, {'ok': True, 'running': False, 'age': 3, 'keep': 600, 'results': CLOUD})
         if p == '/wifi':
+            eu = eth_status()['connected']
+            if body is not None and list(body) == ['mode']:   # (1.3.0) the Wi-Fi mode
+                code, r = WS.set_mode(body.get('mode'), eu)
+                if code == 200:
+                    ETH['priority'] = 'eth_only' if WS.off else ('eth_first' if ETH['priority'] == 'eth_only' else ETH['priority'])
+                return self.send(code, r)
             if body is not None:
                 PENDING['until'] = NOW() + 60
                 return self.send(200, {'ok': True, 'pending': pend()})
-            return self.send(200, {'ok': True, 'configured': True, 'ssid': 'Home Wi-Fi', 'connected': True, 'ip': '192.168.1.50', 'rssi': -58,
+            con = wifi_up() if SLZB else True
+            return self.send(200, {'ok': True, 'configured': True, 'ssid': 'Home Wi-Fi', 'connected': con, 'ip': '192.168.1.50' if con else '',
+                                   'rssi': -58 if con else 0, 'off': WS.off, 'mode': WS.wifi_mode(eu)['mode'],
                                    'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True, 'password': 'set (..42)', 'pending': pend(),
+                                   'wifi_mode': WS.wifi_mode(eu), 'ble_full': MODE == 'wifi-off',
                                    'static': {'ip': '0.0.0.0', 'mask': '0.0.0.0', 'gw': '0.0.0.0', 'dns': '0.0.0.0'}})
         if p == '/wifi/scan':
             return self.send(200, {'ok': True, 'running': False, 'networks': [

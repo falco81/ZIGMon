@@ -24,6 +24,7 @@
 #include "core_settings.h"
 #include "core_sys.h"
 #include "core_util.h"
+#include "core_wifimode.h"
 #include "gw_config.h"
 
 namespace gw {
@@ -116,6 +117,7 @@ void coreValues(const char* id, JsonDocument& tmp, JsonObjectConst* vals, Opts* 
   NetConfig& n = config::net();
   if (strcmp(id, "wifi") == 0) {
     tmp["ssid"] = n.ssid;
+    tmp["mode"] = wifimode::name(net::wifiMode());   // (1.3.0)
     *vals = tmp.as<JsonObjectConst>();
   } else if (strcmp(id, "net") == 0) {
     settings::netGet(tmp.to<JsonObject>());
@@ -360,10 +362,15 @@ void configSet(JsonObjectConst in, https::Response& r) {
   if (m) {
     st = registry::applySettings(m, vals, "ZIGMon", &reboot, err);   // (1.1.0) the switch, then the rest
   } else if (strcmp(cs->id, "wifi") == 0) {
-    JsonDocument w(jsonAlloc());
-    w["ssid"] = vals["ssid"].isNull() ? (const char*)config::net().ssid : vals["ssid"].as<const char*>();
-    w["password"] = vals["password"] | "";
-    st = settings::wifiSet(w.as<JsonObjectConst>(), "ZIGMon", err);
+    // (1.3.0) the mode on its own (its safety rules), else the network to join
+    if (!vals["mode"].isNull()) st = settings::wifiModeSet(vals["mode"].as<const char*>(), "ZIGMon", err);
+    if (!st && (!vals["ssid"].isNull() || !vals["password"].isNull())) {
+      JsonDocument w(jsonAlloc());
+      w["ssid"] = vals["ssid"].isNull() ? (const char*)config::net().ssid : vals["ssid"].as<const char*>();
+      w["password"] = vals["password"] | "";
+      st = settings::wifiSet(w.as<JsonObjectConst>(), "ZIGMon", err);
+    }
+    if (st == 409) st = 400;   // a refused mode is about the field: errors.mode
   } else if (strcmp(cs->id, "net") == 0) {
     st = settings::netSet(vals, "ZIGMon", err);
   } else if (strcmp(cs->id, "time") == 0) {

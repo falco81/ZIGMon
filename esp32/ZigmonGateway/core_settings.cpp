@@ -10,6 +10,7 @@
 #include "core_netcfg.h"
 #include "core_sys.h"
 #include "core_util.h"
+#include "core_wifimode.h"
 #include "gw_config.h"
 
 namespace gw {
@@ -283,6 +284,68 @@ int wifiSet(JsonObjectConst in, const char* source, String& err) {
   if (!net::safeApply(n, source, err)) return 409;
   secureZero(&n, sizeof n);
   LOGI("wifi", "settings changed (%s)", source);
+  return 0;
+}
+
+// ---- (1.3.0) the Wi-Fi mode ---------------------------------------------------------------------
+
+namespace {
+wifimode::Facts facts() {
+  NetConfig& c = config::net();
+  wifimode::Facts f;
+  f.ethAvailable = eth::available() && eth::started();
+  f.ethUp = eth::up();
+  f.wifiConfigured = c.ssid[0] != 0;
+  f.wifiConnected = net::wifiConnected();
+  f.priority = c.eth.priority;
+  return f;
+}
+}  // namespace
+
+void wifiModeJson(JsonObject o) {
+  uint8_t r = net::radioState();
+  o["mode"] = wifimode::name(net::wifiMode());
+  o["radio"] = wifimode::radioName(r);
+  wifimode::Facts f = facts();
+  uint8_t p;
+  bool sn;
+  const char* why = wifimode::plan(wifimode::M_OFF, f, &p, &sn);
+  o["off_ok"] = why == nullptr;
+  o["off_why"] = why ? why : "";
+  why = wifimode::plan(wifimode::M_SNIFFER, f, &p, &sn);
+  o["sniffer_ok"] = why == nullptr;
+  o["sniffer_why"] = why ? why : "";
+  o["sniffer_kind"] = why ? "" : f.ethUp && eth::usesEth(f.priority) ? "hop" : "same";
+  o["eth_up"] = f.ethUp;
+  o["eth_available"] = f.ethAvailable;
+}
+
+int wifiModeSet(const char* mode, const char* source, String& err) {
+  uint8_t want;
+  if (!mode || !wifimode::parse(mode, &want)) { err = "mode: off, client or sniffer"; return 400; }
+  NetConfig& cur = config::net();
+  if (wifimode::modeOf(cur.eth.priority, cur.sniffer) == want) return 0;
+  uint8_t prio;
+  bool sniffer;
+  const char* why = wifimode::plan(want, facts(), &prio, &sniffer);
+  if (why) { err = why; return 409; }
+  if (net::pending()) {
+    err = String("a network change is being tried: wait ") + net::pendingLeft() + " s";
+    return 409;
+  }
+  if (prio != cur.eth.priority) {
+    // the priority changes (Off is eth_only): tried first, back after 60 s unless the gateway has an address
+    NetConfig n = cur;
+    n.eth.priority = prio;
+    n.sniffer = sniffer;
+    if (!net::safeApply(n, source, err)) return 409;
+    secureZero(&n, sizeof n);
+  } else {
+    // the sniffer on or off with the same priority: the network stays as it is (core_wifimode.h)
+    cur.sniffer = sniffer;
+    if (!config::saveNet()) { err = "could not save"; return 500; }
+  }
+  LOGI("wifi", "Wi-Fi mode %s (%s)", wifimode::name(want), source);
   return 0;
 }
 

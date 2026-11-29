@@ -32,6 +32,8 @@
 #include "core_sys.h"
 #include "core_util.h"
 #include "core_worker.h"
+#include "core_wifimode.h"
+#include "core_blescan.h"
 #include "gw_config.h"
 
 #include "esp_chip_info.h"
@@ -129,6 +131,8 @@ void addWifi(JsonObject w) {
   w["connected"] = net::wifiConnected();
   w["ip"] = net::wifiConnected() ? WiFi.localIP().toString() : String("");
   w["off"] = net::wifiOff();   // (Ethernet) the radio is off (priority eth_only)
+  w["mode"] = wifimode::name(net::wifiMode());          // (1.3.0) off | client | sniffer
+  w["radio"] = wifimode::radioName(net::radioState());
   w["rssi"] = net::rssi();
   w["hostname"] = n.hostname;
   w["dhcp"] = n.dhcp;
@@ -214,6 +218,8 @@ void wifiGet(Ctx& c) {
   ipStr(s, "gw", n.gw);
   ipStr(s, "dns", n.dns);
   net::pendingJson(w["pending"].to<JsonObject>());
+  settings::wifiModeJson(w["wifi_mode"].to<JsonObject>());   // (1.3.0)
+  w["ble_full"] = blescan::fullDuty();
   ok(*c.r, d);
 }
 
@@ -226,7 +232,10 @@ void okPending(https::Response& r) {
 
 void wifiSet(Ctx& c) {
   String err;
-  int st = settings::wifiSet(c.in, "web UI", err);
+  // (1.3.0) {"mode": "off" | "client" | "sniffer"} on its own: the Wi-Fi mode
+  JsonVariantConst mv = c.in["mode"];
+  int st = !mv.isNull() && c.in.size() == 1 ? settings::wifiModeSet(mv.as<const char*>(), "web UI", err)
+                                            : settings::wifiSet(c.in, "web UI", err);
   if (st) { https::error(*c.r, st, err.c_str()); return; }
   okPending(*c.r);
 }

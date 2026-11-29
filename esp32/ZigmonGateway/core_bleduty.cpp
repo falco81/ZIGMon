@@ -15,5 +15,13 @@ Duty choose(bool allowed, bool ethUp, bool wifiConnected, bool wifiOff) {
   return d;
 }
 
+Duty choose(bool allowed, bool ethUp, bool wifiConnected, bool wifiOff, bool sniffing) {
+  if (sniffing && !wifiOff) {
+    Duty d{INTERVAL_MS, COEX_WINDOW_MS, (uint8_t)(COEX_WINDOW_MS * 100 / INTERVAL_MS), "wifi sniffer"};
+    return d;
+  }
+  return choose(allowed, ethUp, wifiConnected, wifiOff);
+}
+
 }  // namespace bleduty
 }  // namespace gw

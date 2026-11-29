@@ -43,7 +43,7 @@ void loadFull() {
 
 bleduty::Duty wantDuty() {
   loadFull();
-  return bleduty::choose(g_fullAllowed, eth::up(), net::wifiConnected(), net::wifiOff());
+  return bleduty::choose(g_fullAllowed, eth::up(), net::wifiConnected(), net::wifiOff(), net::sniffing());
 }
 
 struct Sub {

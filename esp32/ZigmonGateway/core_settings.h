@@ -28,6 +28,13 @@ int timeSet(JsonObjectConst in, const char* source, String& err);
 // password).
 int wifiSet(JsonObjectConst in, const char* source, String& err);
 
+// (1.3.0) The Wi-Fi mode "off" | "client" | "sniffer" (core_wifimode.h): checked by its safety rules (Off
+// only while Ethernet has an address), a priority change by the safe apply. Also {"mode":...} in POST
+// /api/wifi and ZIGMon's section "wifi". wifiModeJson: {"mode","radio","chip","off_ok","off_why",
+// "sniffer_ok","sniffer_why","sniffer_kind":"hop"|"same"|""}.
+int wifiModeSet(const char* mode, const char* source, String& err);
+void wifiModeJson(JsonObject o);
+
 // The display settings every page needs: {"date","h12","tz_off"}.
 void formatJson(JsonObject o);
 

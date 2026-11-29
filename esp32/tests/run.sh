@@ -129,6 +129,14 @@ echo
   "$here/test_ble.cpp" "$sketch/ble_adv.cpp" "$sketch/blesense_parse.cpp" "$sketch/blepresence_logic.cpp" \
   "$sketch/core_aesccm.cpp" "$sketch/core_bleduty.cpp" -o "$out/ble"
 "$out/ble"
+# (1.3.0) the Wi-Fi mode (Off / Client / Sniffer and its safety rules) and the Wi-Fi sniffer: 802.11 frames, the
+# OUI table, air time, the tables, the hop scheduler, the alert detectors, presence by Wi-Fi, the queue, the pcap writer
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
+  "$here/test_wifisniff.cpp" "$sketch/core_wifisniff.cpp" "$sketch/core_wifisniffdb.cpp" "$sketch/core_wifipcap.cpp" \
+  "$sketch/core_wifimode.cpp" "$sketch/core_ethlogic.cpp" "$sketch/core_netcfg.cpp" "$sketch/core_util.cpp" \
+  "$sketch/core_bleduty.cpp" -o "$out/wifisniff"
+"$out/wifisniff"
 # (EFR32) the second radio: both sides of PROTOCOL.md 14, the bootloader, the spectrum, the backend
 echo
 for f in zr_app zr_frame zr_pins; do

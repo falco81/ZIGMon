@@ -55,6 +55,7 @@
 #include "mod_led.h"
 #include "mod_lightremote.h"
 #include "mod_rf433.h"
+#include "mod_wifisniff.h"
 #include "mod_yeelock.h"
 
 static void registerModules() {
@@ -72,6 +73,7 @@ static void registerModules() {
 #endif
   gw::registry::add(gw::buttonModule());   // (1.3.0) off by default
   gw::registry::add(gw::healthModule());   // (1.3.0) off by default
+  gw::registry::add(gw::wifisniffModule());   // (1.3.0) the Wi-Fi sniffer: its switch is the Wi-Fi mode, off by default
   // gw::registry::add(gw::relayModule());   // e.g. a future mod_relay.cpp
 }
 
