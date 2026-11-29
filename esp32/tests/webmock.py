@@ -1840,6 +1840,26 @@ def all_modules():
     return [with_switch(m) for m in mods] + irrf_modules() + ([EFR.module_entry()] if SLZB else [])
 
 
+# CHURN=1: the live numbers move on every answer (uptime, heap, counters...), so every poll of the page draws
+# something new, as a busy gateway does (test/review562_esp32_ui_refresh.py).
+CHURN = os.environ.get('CHURN') == '1'
+CHURN_N = [0]
+CHURN_KEYS = ('uptime', 'heap', 'packets', 'adverts', 'requests', 'int_free', 'age', 'seen', 'count')
+
+
+def churn(o):
+    CHURN_N[0] += 1
+    n = CHURN_N[0]
+
+    def walk(x):
+        if isinstance(x, dict):
+            return {k: (v + n if k in CHURN_KEYS and isinstance(v, int) and not isinstance(v, bool) else walk(v)) for k, v in x.items()}
+        if isinstance(x, list):
+            return [walk(v) for v in x]
+        return x
+    return walk(o)
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -1847,6 +1867,8 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def send(self, code, body, ctype='application/json'):
+        if CHURN and not isinstance(body, bytes):
+            body = churn(body)
         b = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header('Content-Type', ctype)
