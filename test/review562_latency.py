@@ -630,11 +630,11 @@ try:
             print('  %-7s -> %-13s first %s' % (src, road, first))
             print('  %-7s    %-13s last  %s' % ('', '', last))
             print('  %-7s    %-13s spread %s' % ('', '', spread))
-            # the box answers in 100-200 ms: all four sent together reach it within one answer,
-            # one at a time the fourth waits out three answers (300-600 ms)
-            check(not last['lost'] and last.get('p95', 1e9) < 150 and spread.get('p95', 1e9) < 90,
-                  '%s -> the four sockets of one strip: the last p95 %s ms, spread p95 %s ms (limits 150 / 90)'
-                  % (src, last.get('p95'), spread.get('p95')))
+            # (5.62) one at a time, in order, by default (concurrent commands came out in random order
+            # and tens of seconds late on real boxes): the fourth waits out three answers of 100-200 ms
+            check(not last['lost'] and last.get('p95', 1e9) < 1000,
+                  '%s -> the four sockets of one strip, one after another: the last p95 %s ms (limit 1000)'
+                  % (src, last.get('p95')))
             continue
         s = stats(xs)
         singles.extend(xs)
@@ -658,17 +658,19 @@ try:
     check(acts and all(a.get('stages', {}).get('sent') is not None and a.get('origin') and a.get('target')
                        for a in acts) and any(a.get('from_broker') for a in acts),
           'the slowest actions of the hour, each with its stages: %r' % acts[:1])
-    check(any(a['target'].startswith('PlugX4') for a in acts) and all(a['ms'] < 600 for a in acts),
-          'the slowest are the strip (its box is the slowest), none past 600 ms: %r'
+    check(any(a['target'].startswith('PlugX4') for a in acts) and all(a['ms'] < 1200 for a in acts),
+          'the slowest are the strip (its box is the slowest), none past 1200 ms: %r'
           % [(a['target'], a['ms']) for a in acts])
     slower = {x['key'] for x in L.get('slower_settings') or []}
-    check({'plug_commands_at_once', 'plug_keepalive_s'} <= slower, 'the slower settings named: %r' % sorted(slower))
-    check(zigmon.ShellyRPC.at_once('127.0.0.1:%d' % STRIP_PORT) == 4, 'plug_commands_at_once 1 is taken as 4')
+    check(not ({'plug_commands_at_once', 'plug_keepalive_s', 'plug_warm_spare'} & slower),
+          'one at a time and no kept connection are not called slower settings: %r' % sorted(slower))
+    check(zigmon.ShellyRPC.at_once('127.0.0.1:%d' % STRIP_PORT) == 1, 'plug_commands_at_once 1 is kept: one at a time')
     code, out = call('/api/status')
     check(code == 200 and 'actions' in ((out or {}).get('latency') or {}), 'the stages in /api/status')
 
     print('a box that cannot take several commands at once is found by itself, and only that box')
     R = zigmon.ShellyRPC
+    zigmon.CONFIG['plug_commands_at_once'] = 4             # a house that raised it on purpose
     off, picky = R('127.0.0.1:21638', '', 0, label='off'), R('127.0.0.1:21639', '', 0, label='picky')
     busy = {'busy': 4, 'polls': 0}
     for _ in range(4):
@@ -682,6 +684,10 @@ try:
     R._own_at_once = {'127.0.0.1:21637': 1}
     check(R.at_once('127.0.0.1:21637') == 1, 'a box given "commands_at_once": 1 in its entry')
     R._own_at_once = {}
+    zigmon.CONFIG['plug_commands_at_once'] = 1
+    check(R.at_once('127.0.0.1:%d' % STRIP_PORT) == 1, 'back to 1: one at a time again')
+    del zigmon.CONFIG['plug_commands_at_once']
+    check(R.at_once('127.0.0.1:%d' % STRIP_PORT) == 1, 'not set: the default, one at a time')
 finally:
     stop.set()
     d.stop()

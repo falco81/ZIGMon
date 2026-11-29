@@ -341,10 +341,11 @@ DEFAULTS = {
     # box is off the air the four timeouts add up to twenty seconds instead of
     # five. A box that answers "too many requests" is asked one at a time for
     # the next two minutes, by itself. 1 turns the whole thing off.
-    'plug_commands_at_once': 4,     # how many switch commands one box may be answering at once; a poll
-                                    # always has the box to itself. (5.62) 1 is taken as the default: it
-                                    # held every box to one at a time - a box that cannot take company is
-                                    # found by itself, or is given "commands_at_once": 1 in its own entry
+    'plug_commands_at_once': 1,     # how many switch commands one box may be answering at once; a poll
+                                    # always has the box to itself. (5.62) 1, as the shipped config always
+                                    # had: on real boxes 4 made a scene's sockets switch in random order and
+                                    # tens of seconds late. Raise it only for a box shown to cope (or give
+                                    # that box "commands_at_once" in its own entry)
     'plug_command_overtakes_poll': True,   # a press does not wait out a poll already on the wire: the poll
                                     # is a read and the press is what somebody is standing there waiting
                                     # for. Off for a box that cannot answer two things at once
@@ -2379,18 +2380,18 @@ class ShellyRPC(object):
             return 1
         return 1 if cls._crowded.get(hostname, 0) > time.time() else want
 
-    AT_ONCE_DEFAULT = 4
+    AT_ONCE_DEFAULT = 1         # (5.62) real boxes: several commands at once came out in random order, late by
+                                # tens of seconds (the user's house) - one at a time unless set higher
     _own_at_once = {}           # (5.62) host -> the box's own limit, from its entry ("commands_at_once")
 
     @classmethod
     def at_once_setting(cls):
-        """(5.62) plug_commands_at_once as it is used: 2 to 16 as set, and 1 (or nothing) the default -
-        see at_once."""
+        """(5.62) plug_commands_at_once as it is used: 1 to 16 as set, nothing the default (1)."""
         try:
             want = int(float(CONFIG.get('plug_commands_at_once') or 0))
         except (TypeError, ValueError):
             want = 0
-        return min(16, want) if want >= 2 else cls.AT_ONCE_DEFAULT
+        return min(16, want) if want >= 1 else cls.AT_ONCE_DEFAULT
 
     _cmd_ok_at = {}             # (5.62) host -> when a command to it was last answered
     _cmd_fail_at = {}           # (5.62) host -> when a command failed with others in flight to it
@@ -37683,18 +37684,6 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
 
     # (5.62) Settings that make a press slower than the defaults would: (key, is it so, the words)
     SLOWER_SETTINGS = (
-        ('plug_commands_at_once', lambda v: numeric(v) is not None and numeric(v) <= 1,
-         'was the house\'s one-at-a-time for every box: the sockets of a strip switched one after another. Since '
-         '5.62 a 1 here is taken as the default (4) - a box that cannot take several commands is found by itself '
-         'and asked one at a time for two minutes, or give that box "commands_at_once": 1 in its own entry. '
-         'Remove it from the configuration, or set 4'),
-        ('plug_keepalive_s', lambda v: numeric(v) is not None and numeric(v) <= 0,
-         'every command opens a new connection to its box (a TCP handshake across the Wi-Fi before the relay '
-         'is asked), and no connection is kept ready for the next press (plug_warm_spare needs it). The default '
-         'is 3'),
-        ('plug_warm_spare', lambda v: numeric(v) is not None and numeric(v) <= 0,
-         'no connection is kept ready to the boxes rules and buttons switch: the first press after a quiet '
-         'spell waits for a handshake. The default is 1'),
         ('plug_command_overtakes_poll', lambda v: v is False or str(v).lower() in ('0', 'false'),
          'a press waits for a poll of its box already on the wire, up to plug_timeout. The default is on'),
         ('gil_switch_ms', lambda v: numeric(v) is not None and numeric(v) > 1,
