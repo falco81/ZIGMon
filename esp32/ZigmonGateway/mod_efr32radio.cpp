@@ -962,7 +962,8 @@ class Efr32Radio : public Module {
       if (mi.baud && m != efr::MODE_ZIGMON) e["baud"] = mi.baud;
       if (mi.swFlow) e["flow"] = "software";
       bool pinned = false;
-      for (JsonObject im : gh["images"].as<JsonArray>())
+      JsonArray imgs = gh["images"].as<JsonArray>();
+      for (JsonObject im : imgs)
         if (!strcmp(im["mode"] | "", mi.id)) pinned = true;
       // where its image comes from: built in (ZIGMon radio), pinned in the signed firmware.json (fetched), or by hand
       e["image"] = m == efr::MODE_ZIGMON ? "builtin" : pinned ? "pinned" : "upload";

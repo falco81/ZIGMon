@@ -13,13 +13,17 @@ test/mockesp_efr32modes.py:
   * the radio reset; "Allow ZIGMon's host" (an address added to the bridge's allow-list through remote configuration),
     a bad address refused;
   * what a broken or hostile gateway answers is cleaned (no markup, no unknown mode, numbers in range);
-  * the card's script and the switch dialog parse (web/index.php's radio mode block).
+  * the card's script and the switch dialog parse (web/index.php's radio mode block); the page (Playwright, desktop and
+    phone): the block with the address and the Zigbee2MQTT settings, the switch dialog asking REPLACE, Configure's block;
+    screenshots into $SHOTS (NO_PAGE=1 leaves the page out).
 
     python3 test/review563_efr32_modes.py < /dev/null
 
-Ports 21550 (the API), 21551 (the gateway with radio modes), 21552 (one without). Every name and address is made up.
+Ports 21550 (the API), 21551 (the gateway with radio modes), 21552 (one without), 21553 (php -S). Every name and address is made up.
 """
 import json
+import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -33,7 +37,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / 'test'))
 W = Path(tempfile.mkdtemp(prefix='zigmon-efr32modes-'))
-API_PORT, GW_PORT, OLD_PORT = 21550, 21551, 21552
+API_PORT, GW_PORT, OLD_PORT, PHP_PORT = 21550, 21551, 21552, 21553
 bad = []
 
 
@@ -70,7 +74,7 @@ def port_free(port):
     return False
 
 
-for p in (API_PORT, GW_PORT, OLD_PORT):
+for p in (API_PORT, GW_PORT, OLD_PORT, PHP_PORT):
     if not port_free(p):
         print('port %d stays busy' % p)
         sys.exit(2)
@@ -254,6 +258,38 @@ try:
     p = subprocess.run(['node', '--check', '-'], input=page[a:b_], capture_output=True, text=True)
     check(p.returncode == 0, 'the radio mode block does not parse: ' + p.stderr[-400:])
     check('espRmodeBlock(g)' in page and "s.id === 'efr32radio' && C.g.radio_mode" in page, 'the block is not in the card and in Configure')
+
+    node_path = subprocess.run(['npm', 'root', '-g'], capture_output=True, text=True).stdout.strip()
+    if os.environ.get('NO_PAGE') or not node_path or not (Path(node_path) / 'playwright').exists():
+        print('(the page left out: NO_PAGE or no playwright)')
+    else:
+        print('the page: the radio mode block, the switch dialog, Configure')
+        gw.rm_mode, gw.rm_state, gw.rm_client, gw.rm_allow = 'zigbee_ncp', 'running', '192.0.2.10', '192.0.2.10, 192.0.2.77'
+        rmode()
+        web = W / 'web'
+        shutil.copytree(str(HERE / 'web'), str(web))
+        tx = (web / 'zigmon-api.php').read_text()
+        tx = tx.replace("const ZIGMON_PORT  = 9849;", "const ZIGMON_PORT  = %d;" % API_PORT)
+        tx = tx.replace("const ZIGMON_TOKEN = '/run/zigmon/api-token';", "const ZIGMON_TOKEN = '%s';" % (W / 'token'))
+        (web / 'zigmon-api.php').write_text(tx)
+        (W / 'token').write_text(d.token)
+        php = subprocess.Popen(['php', '-S', '127.0.0.1:%d' % PHP_PORT, '-t', str(web)], cwd=str(web), stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=dict(os.environ, PHP_CLI_SERVER_WORKERS='6'))
+        try:
+            until(lambda: socket.create_connection(('127.0.0.1', PHP_PORT), 0.2).close() or True, 10)
+            shots = os.environ.get('SHOTS') or str(W / 'shots')
+            got = subprocess.run(['node', str(HERE / 'test' / 'review563_efr32_modes_ui.js')], capture_output=True, text=True, timeout=600,
+                                 cwd=str(W), stdin=subprocess.DEVNULL,
+                                 env=dict(os.environ, NODE_PATH=node_path, H_CFG=json.dumps({'base': 'http://127.0.0.1:%d' % PHP_PORT, 'shots': shots})))
+            try:
+                res = json.loads((got.stdout.strip().splitlines() or ['{}'])[-1])
+            except ValueError:
+                res = {'bad': ['the page script: ' + (got.stdout + got.stderr)[-1500:]]}
+            for b_ in res.get('bad') or []:
+                check(False, 'page: ' + b_)
+            check(res.get('checked', 0) >= 16, 'the page checked too little: %r' % res.get('checked'))
+        finally:
+            php.terminate()
 finally:
     for g_ in (gw, old):
         g_.stop() if hasattr(g_, 'stop') else None
