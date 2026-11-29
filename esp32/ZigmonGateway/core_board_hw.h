@@ -29,6 +29,9 @@ void setLinkOverride(int8_t lit);
 int8_t linkPin();
 
 Settings& settings();            // as loaded (what runs)
+// (EFR32) The radio's RESET line as the setting says, again: the efr32radio module hands it back here
+// when it stops (while it runs, it owns the line and a change of the setting waits for it).
+void radioApply();
 bool restartNeeded();            // the saved pins differ from the running ones
 
 // The flat section for ZIGMon's remote configuration and the System page.

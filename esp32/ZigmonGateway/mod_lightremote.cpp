@@ -10,6 +10,9 @@
 //          The SPI lines may be shared with the rf433 module's CC1101 (pin registry, shared lines).
 //   ble    the ESP32's own radio: BLE-advertisement lamps (lr_ble.h) paired and driven directly, and
 //          BLE remotes heard and learned raw. No extra hardware.
+//   efr32  (EFR32) on a board with an EFR32 running ZIGMon radio (the efr32radio module): its raw GFSK
+//          radio instead of the nRF24 (lr_radio.h: the same nRF24 terms; setting "radio24"), and its
+//          BLE transmitter for the BLE lamps (the efr32radio setting ble_tx).
 //
 // Entities (only while the module is on; it is off by default, PROTOCOL.md 11.1):
 //   lightremote.<remote>_<zone>  light  each zone of a remote (and "<remote>_all" when asked for):
@@ -58,6 +61,11 @@
 #include "lr_diagjson.h"
 #include "lr_model.h"
 #include "lr_proto.h"
+#include "lr_radio.h"
+#if GW_WITH_EFR32
+#include "core_efr32.h"
+#include "mod_efr32radio.h"
+#endif
 
 #include <WiFi.h>
 
@@ -210,19 +218,30 @@ class AdvJob : public ble::Job {
   void run() override;
   void dropped() override;
 };
+// (EFR32) a BLE job: on the EFR32 when the efr32radio module sends for us (one advertisement), else the
+// ESP32's own radio (a BLE job). False: not taken (the caller finishes the work).
+bool submitAdv(AdvJob* j);
 
 // ---- the nRF24L01+ (loop task only) ------------------------------------------------------------------
 #if GW_WITH_RF24
 dg::RF24Diag g_rf;   // RF24 with its registers readable (lr_diagjson.h)
 #endif
 
-class Nrf {
+class Nrf24 : public lr::Radio24 {
  public:
-  bool up = false, plus = false;
+  bool up = false, plus_ = false;
   char problem[112] = "";
   Settings hw;
 
-  bool start(const Settings& s) {
+  const char* kind() const override { return "nrf24"; }
+  bool plus() const override { return plus_; }
+  bool start(const Settings& s, char* why, size_t cap) override {
+    bool ok = startNrf(s);
+    if (cap) copyStr(why, cap, problem);
+    return ok;
+  }
+
+  bool startNrf(const Settings& s) {
     hw = s;
     up = false;
     problem[0] = 0;
@@ -233,7 +252,7 @@ class Nrf {
                s.sck, s.miso, s.mosi, s.ce, s.csn);
       return false;
     }
-    plus = g_rf.isPVariant();
+    plus_ = g_rf.isPVariant();
     g_rf.cePin = s.ce;
     if (s.irq >= 0) pinMode((uint8_t)s.irq, INPUT_PULLUP);
     g_rf.setAutoAck(false);       // no auto-ack, no dynamic payloads: what clones do alike
@@ -242,7 +261,6 @@ class Nrf {
     g_rf.disableCRC();
     g_rf.setPALevel(s.pa, true);
     up = true;
-    cur = -1;
     return true;
 #else
     copyStr(problem, sizeof problem, "built without RF24 (GW_WITH_RF24 0): BLE only");
@@ -250,7 +268,7 @@ class Nrf {
 #endif
   }
 
-  void stop() {
+  void stop() override {
 #if GW_WITH_RF24
     if (up) {
       bus();
@@ -268,7 +286,7 @@ class Nrf {
   }
 
   // Listens: a channel, a rate, an address of aw bytes (register order), fixed payloads of len.
-  void listen(uint8_t ch, uint8_t rate, uint8_t aw, const uint8_t* addr, uint8_t len) {
+  void listen(uint8_t ch, uint8_t rate, uint8_t aw, const uint8_t* addr, uint8_t len) override {
 #if GW_WITH_RF24
     if (!up) return;
     bus();
@@ -334,7 +352,6 @@ class Nrf {
     dg::rxProbe(g_rf, from, to, 600, 1000, (uint16_t)slot, kick, &t.rx);
     dg::kickClose(fd);
     t.rxv = dg::rxVerdict(t.wifi, t.rx.rpdHits, t.rx.pkts);
-    cur = -1;
 #else
     (void)t;
 #endif
@@ -365,7 +382,7 @@ class Nrf {
 #endif
   }
 
-  bool poll(uint8_t* buf, uint8_t len) {
+  bool poll(uint8_t* buf, uint8_t len) override {
 #if GW_WITH_RF24
     if (!up) return false;
     if (hw.irq >= 0 && digitalRead((uint8_t)hw.irq) == HIGH) return false;   // IRQ low = data ready
@@ -381,7 +398,7 @@ class Nrf {
 
   // Sends data `repeats` times on each channel; the listening is set up again by the caller.
   void send(const uint8_t* chs, uint8_t nch, uint8_t rate, uint8_t aw, const uint8_t* addr, const uint8_t* data,
-            uint8_t len, uint16_t repeats) {
+            uint8_t len, uint16_t repeats) override {
 #if GW_WITH_RF24
     if (!up) return;
     bus();
@@ -397,13 +414,10 @@ class Nrf {
         g_rf.setChannel(chs[c]);
         g_rf.write(data, len, false);   // auto-ack is off; the NOACK command (true) needs EN_DYN_ACK, else the chip drops the payload
       }
-    cur = -1;
 #else
     (void)chs; (void)nch; (void)rate; (void)aw; (void)addr; (void)data; (void)len; (void)repeats;
 #endif
   }
-
-  int cur = -1;   // the listening slot set up now (-1: none)
 
  private:
   // The CC1101 driver (rf433) ends the SPI bus after each of its register accesses: begin it
@@ -414,7 +428,83 @@ class Nrf {
 #endif
   }
 };
-Nrf g_nrf;
+Nrf24 g_nrf24;
+
+// (EFR32) The module's 2.4 GHz radio: the nRF24 or the EFR32 (lr_radio.h), one at a time.
+enum Radio24Kind : uint8_t { RK_NRF24 = 0, RK_EFR32 = 1 };
+const char* radio24Name(int k) { return k == RK_EFR32 ? "efr32" : "nrf24"; }
+#if GW_WITH_EFR32
+lr::EfrRadio g_efr24(efr32::gfskLink());
+const uint8_t RK_DEFAULT = RK_EFR32;   // this board has no free GPIO header for an nRF24 anyway
+#else
+const uint8_t RK_DEFAULT = RK_NRF24;
+#endif
+
+class RadioHost {
+ public:
+  bool up = false, plus = false;
+  char problem[112] = "";
+  int cur = -1;   // the listening slot set up now (-1: none)
+  uint8_t kind = RK_DEFAULT;
+
+  bool start(const Settings& s) {
+    r_ = pick();
+    up = false;
+    problem[0] = 0;
+#if GW_WITH_EFR32
+    if (kind == RK_EFR32 && !efr32radioGfsk()) {
+      copyStr(problem, sizeof problem, "the EFR32 radio module is off, or its \"2.4 GHz remotes\" setting is");
+      return false;
+    }
+#endif
+    up = r_ && r_->start(s, problem, sizeof problem);
+    plus = up && r_->plus();
+    cur = -1;
+    return up;
+  }
+  void stop() {
+    if (r_ && up) r_->stop();
+    up = false;
+  }
+  void listen(uint8_t ch, uint8_t rate, uint8_t aw, const uint8_t* addr, uint8_t len) {
+    if (up) r_->listen(ch, rate, aw, addr, len);
+  }
+  bool poll(uint8_t* buf, uint8_t len) { return up && r_->poll(buf, len); }
+  void send(const uint8_t* chs, uint8_t nch, uint8_t rate, uint8_t aw, const uint8_t* addr, const uint8_t* data,
+            uint8_t len, uint16_t repeats) {
+    if (!up) return;
+    r_->send(chs, nch, rate, aw, addr, data, len, repeats);
+    cur = -1;
+  }
+  const char* name() const { return kind == RK_EFR32 ? "EFR32" : "nRF24"; }
+  bool efr() const { return kind == RK_EFR32; }
+  // the nRF24's diagnostics (lr_diag.h): with the EFR32, the listening only; no nRF24 registers, no RPD
+  // (the EFR32's own 2.4 GHz energy scan is the efr32radio module's spectrum page)
+  void listenL(const dg::Listen& l) {
+    if (!up) return;
+    if (efr()) r_->listen(l.ch, l.rate, l.aw, l.addr, l.len);
+    else g_nrf24.listenL(l);
+  }
+  void regs(dg::RegDump& d, const dg::Listen& l) {
+    if (up && !efr()) { g_nrf24.regs(d, l); return; }
+    memset(&d, 0, sizeof d);
+    if (efr()) copyStr(d.why, sizeof d.why, "the EFR32: no nRF24 registers");
+  }
+  size_t rpd(uint8_t from, uint16_t dwellUs, uint32_t budgetUs, bool* hits, size_t cap, uint8_t measure) {
+    return up && !efr() ? g_nrf24.rpd(from, dwellUs, budgetUs, hits, cap, measure) : 0;
+  }
+  bool rpdNow() { return up && !efr() && g_nrf24.rpdNow(); }
+
+ private:
+  lr::Radio24* pick() {
+#if GW_WITH_EFR32
+    if (kind == RK_EFR32) return &g_efr24;
+#endif
+    return &g_nrf24;
+  }
+  lr::Radio24* r_ = nullptr;
+};
+RadioHost g_nrf;
 
 // A slot the receiver cycles through.
 struct Slot {
@@ -463,6 +553,14 @@ class Lr : public Module, public blescan::Listener {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
+#if GW_WITH_EFR32
+    if (g_nrf.efr() && now - efrPoll_ >= 2000) {
+      efrPoll_ = now;
+      bool ready = efr32radioGfsk() && efr32::gfskLink()->ready();
+      Guard g;
+      if (set_.enabled && set_.nrf && ready != nrfUp_) hwDirty_ = true;   // up now, or gone
+    }
+#endif
     applyHw();
     radioTick(now);
     runWork();
@@ -581,8 +679,8 @@ class Lr : public Module, public blescan::Listener {
     size_t lights = 0;
     for (size_t ri = 0; m_ && ri < nRem_; ri++)
       for (uint8_t z = 0; z <= m_->rem[ri].zones; z++) lights += lightExists(ri, z) ? 1 : 0;
-    const char* radio = set_.nrf ? (nrfUp_ ? "nRF24" : "nRF24 down") : "BLE only";
-    if (set_.nrf && set_.ble) radio = nrfUp_ ? "nRF24 + BLE" : "nRF24 down, BLE";
+    const char* radio = set_.nrf ? (nrfUp_ ? (g_nrf.efr() ? "EFR32" : "nRF24") : (g_nrf.efr() ? "EFR32 down" : "nRF24 down")) : "BLE only";
+    if (set_.nrf && set_.ble) radio = nrfUp_ ? (g_nrf.efr() ? "EFR32 + BLE" : "nRF24 + BLE") : (g_nrf.efr() ? "EFR32 down, BLE" : "nRF24 down, BLE");
     snprintf(t, sizeof t, "%s: %u remote%s, %u light%s%s", radio, (unsigned)nRem_, nRem_ == 1 ? "" : "s", (unsigned)lights,
              lights == 1 ? "" : "s", mode_ != RM_IDLE ? ", detecting" : "");
     out["text"] = t;
@@ -596,6 +694,14 @@ class Lr : public Module, public blescan::Listener {
     fieldOut(f, "nrf24", "nRF24L01+", "bool",
              "An nRF24L01+ on SPI: Mi-Light remotes and other proprietary 2.4 GHz remotes (sniff, learn, replay). "
              "Not needed for BLE lamps.");
+#if GW_WITH_EFR32
+    JsonObject r24 = fieldOut(f, "radio24", "2.4 GHz radio", "select",
+                              "The board's EFR32 (the efr32radio module, its \"2.4 GHz remotes\" on) or an nRF24L01+ on "
+                              "soldered pads. Either is the Mi-Light / XN297 / sniffer radio.");
+    JsonArray r24o = r24["options"].to<JsonArray>();
+    optionOut(r24o, "efr32", "EFR32 (ZIGMon radio)");
+    optionOut(r24o, "nrf24", "nRF24L01+");
+#endif
     fieldOut(f, "ble", "BLE (the ESP32's own radio)", "bool",
              "BLE-advertisement lamps (LampSmart Pro / FanLamp Pro / ZhiJia style) paired and driven directly, BLE remotes "
              "heard and learned. No extra hardware.");
@@ -666,6 +772,8 @@ class Lr : public Module, public blescan::Listener {
   void settingsGet(JsonObject v) override {
     v["enabled"] = set_.enabled;
     v["nrf24"] = set_.nrf;
+    v["radio24"] = radio24Name(g_nrf.kind);
+    v["efr32_available"] = (bool)GW_WITH_EFR32;
     v["ble"] = set_.ble;
     v["sck"] = set_.sck; v["miso"] = set_.miso; v["mosi"] = set_.mosi;
     v["csn"] = set_.csn; v["ce"] = set_.ce; v["irq"] = set_.irq;
@@ -705,7 +813,10 @@ class Lr : public Module, public blescan::Listener {
     });
     v["radio_ok"] = set_.enabled && set_.nrf && nrfUp_;
     v["radio_problem"] = set_.enabled && set_.nrf ? nrfProblem_ : "";
-    v["chip"] = nrfUp_ ? (nrfPlus_ ? "nRF24L01+ (or compatible)" : "nRF24L01 (not the + variant: no 250 kbps)") : "";
+    v["chip"] = !nrfUp_ ? "" : g_nrf.efr() ? "EFR32 (ZIGMon radio)" : nrfPlus_ ? "nRF24L01+ (or compatible)" : "nRF24L01 (not the + variant: no 250 kbps)";
+#if GW_WITH_EFR32
+    v["ble_via_efr32"] = set_.enabled && set_.ble && efr32radioBleTx();
+#endif
     v["ble_ok"] = set_.enabled && set_.ble && ble::available();
     v["detect"] = rmodeName(mode_);
 #if GW_WITH_RF24
@@ -740,21 +851,33 @@ class Lr : public Module, public blescan::Listener {
       if (!jsonLong(in["repeats"], &x) || x < 1 || x > 100) { err = "repeats: 1 to 100"; return false; }
       s.repeats = (uint8_t)x;
     }
+    uint8_t kind = g_nrf.kind;
+    if (!in["radio24"].isNull()) {
+      const char* rk = in["radio24"].as<const char*>();
+      if (rk && !strcmp(rk, "nrf24")) kind = RK_NRF24;
+      else if (rk && !strcmp(rk, "efr32") && GW_WITH_EFR32) kind = RK_EFR32;
+      else { err = GW_WITH_EFR32 ? "radio24: nrf24 or efr32" : "radio24: nrf24 (this board has no EFR32)"; return false; }
+    }
     char buf[96];
     const char* why = checkSettings(s, buf, sizeof buf);
     if (why) { err = why; return false; }
     // (board profiles) the nRF24 needs free GPIOs; on a board without a header, only once its pins are set
     // (pads a wire was soldered to). BLE lamps need none.
-    if (s.enabled && s.nrf && (!set_.enabled || !set_.nrf) && (why = board::gpioProblem(s.csn >= 0 && s.ce >= 0))) {
+    if (s.enabled && s.nrf && kind == RK_NRF24 && (!set_.enabled || !set_.nrf || g_nrf.kind != RK_NRF24) &&
+        (why = board::gpioProblem(s.csn >= 0 && s.ce >= 0))) {
       err = String("nrf24: ") + why + " (BLE lamps need no pins: switch the nRF24 off)";
       return false;
     }
-    if (s.enabled && s.nrf && !pinsFree(s, err)) return false;
+    if (s.enabled && s.nrf && kind == RK_NRF24 && !pinsFree(s, err)) return false;
     if (!in["remotes"].isNull() && !remotesFromObjects(in["remotes"].as<JsonArrayConst>(), err)) return false;
     if (!in["keys"].isNull() && !keysFromObjects(in["keys"].as<JsonArrayConst>(), err)) return false;
     bool was = set_.enabled;
-    bool hwChanged = memcmp(&s, &set_, sizeof s) != 0;
+    bool hwChanged = memcmp(&s, &set_, sizeof s) != 0 || kind != g_nrf.kind;
     set_ = s;
+    if (kind != g_nrf.kind) {   // the other radio: the old one down first, on the loop task (applyHw)
+      Guard g;
+      g_nrf.kind = kind;
+    }
     saveCfg();
     if (s.enabled && !was) {
       bringUp(true);
@@ -812,7 +935,7 @@ class Lr : public Module, public blescan::Listener {
 
   // ---- web calls ---------------------------------------------------------------------------------------------
   // GET  x/pins, x/variants, x/detect, x/radio_test (the last test's words)
-  // POST x/radio_test {}                       start the nRF24 again and read its registers back
+  // POST x/radio_test {}                       start the nRF24 again, test it end to end (SPI, CE + TX, RX)
   // POST x/detect {mode: detect|sniff|listen|off, sniff?: n, clear?}
   //      x/clone {heard, name?}                 a remote from what Detect heard (its id, protocol)
   //      x/remote {id?, name, protocol, remote_id?, variant?, zones, zone_names, all, repeats}
@@ -1079,6 +1202,7 @@ class Lr : public Module, public blescan::Listener {
   char nrfProblem_[112] = "";
   char nrfTest_[320] = "";     // the last "Test radio" (x/radio_test), its one line
   uint32_t nrfTestAt_ = 0;     // millis() it was asked; 0 = done
+  uint32_t efrPoll_ = 0;       // (EFR32) when the EFR32's readiness was last looked at
   bool nrfTestOk_ = false;
   dg::RadioTest test_ = {};    // ... step by step (lr_diag.h)
   uint8_t measureSet_ = 0;     // channel activity's measure: 0 auto (by the last test), 1 RPD, 2 noise captures
@@ -2535,7 +2659,7 @@ class Lr : public Module, public blescan::Listener {
     int8_t p[6];
     const char* r[6];
     bool in[6], sh[6];
-    size_t n = set_.enabled ? settingsPins(set_, p, r, in, sh) : 0;
+    size_t n = set_.enabled && !g_nrf.efr() ? settingsPins(set_, p, r, in, sh) : 0;
     pins::Claim c[6];
     for (size_t i = 0; i < n; i++) c[i] = pins::Claim{p[i], in[i], r[i], sh[i]};
     pins::set(MOD, c, n);
@@ -2563,12 +2687,14 @@ class Lr : public Module, public blescan::Listener {
     if (want.enabled && want.nrf) {
       up = g_nrf.start(want);
       copyStr(problem, sizeof problem, g_nrf.problem);
-      if (up)
+      if (up && g_nrf.efr())
+        copyStr(found, sizeof found, "the EFR32 (ZIGMon radio's GFSK) is the 2.4 GHz radio");
+      else if (up)
         snprintf(found, sizeof found, "%s found on SCK%d/MISO%d/MOSI%d CE%d CSN%d", g_nrf.plus ? "nRF24L01+ (or compatible)"
                  : "nRF24L01 (not the + variant)", want.sck, want.miso, want.mosi, want.ce, want.csn);
-      LOGI(MOD, "nRF24: %s", up ? found : problem);
-      if (testing) {
-        // "Test radio" past SPI: CE and the transmitter, the receiver on the own Wi-Fi (lr_diag.h)
+      LOGI(MOD, "%s: %s", g_nrf.name(), up ? found : problem);
+      if (testing && !g_nrf.efr()) {
+        // "Test radio" past SPI: CE and the transmitter, the receiver on the own Wi-Fi (lr_diag.h; the nRF24 only)
         t.spi = up;
         t.plus = up && g_nrf.plus;
         t.ce = want.ce;
@@ -2576,7 +2702,8 @@ class Lr : public Module, public blescan::Listener {
         int ch = (int)WiFi.channel();
         t.wifi = !net::wifiOff() && net::wifiConnected() && ch >= 1 && ch <= 14;
         t.wifiCh = t.wifi ? (uint8_t)ch : 0;
-        if (up) g_nrf.radioTest(t);
+        if (up) g_nrf24.radioTest(t);
+        g_nrf.cur = -1;   // the listening is set up again
         t.done = true;
         char line[320];
         bool ok = dg::testSummary(t, line, sizeof line);
@@ -2594,9 +2721,9 @@ class Lr : public Module, public blescan::Listener {
         test_ = t;
         nrfTestOk_ = dg::testSummary(t, nrfTest_, sizeof nrfTest_);
       } else {
-        memset(&test_, 0, sizeof test_);
-        nrfTestOk_ = false;
-        copyStr(nrfTest_, sizeof nrfTest_, problem[0] ? problem : "the nRF24L01+ is switched off");
+        memset(&test_, 0, sizeof test_);   // off, or the EFR32: what it found
+        nrfTestOk_ = up;
+        copyStr(nrfTest_, sizeof nrfTest_, up ? found : problem[0] ? problem : "the nRF24L01+ is switched off");
       }
     }
     slotsDirty_ = true;
@@ -2924,7 +3051,7 @@ class Lr : public Module, public blescan::Listener {
         j->n = 1;
         j->ms = (uint16_t)(20 * (k.repeats ? k.repeats : set_.repeats) + 200);
         j->w = w;
-        if (!ble::submit(j)) { Guard g; finishWork(w, false, "busy: too many BLE jobs waiting"); }
+        if (!submitAdv(j)) { Guard g; finishWork(w, false, "busy: too many BLE jobs waiting"); }
         return;
       }
       uint8_t d[32];
@@ -2999,7 +3126,7 @@ class Lr : public Module, public blescan::Listener {
       }
       snprintf(msg, sizeof msg, "%u key press%s sent", (unsigned)nkeys, nkeys == 1 ? "" : "es");
       if (j) {
-        if (!ble::submit(j)) { Guard g; finishWork(w, false, "busy: too many BLE jobs waiting"); }
+        if (!submitAdv(j)) { Guard g; finishWork(w, false, "busy: too many BLE jobs waiting"); }
         return;
       }
       Guard g;
@@ -3035,7 +3162,7 @@ class Lr : public Module, public blescan::Listener {
       }
       j->ms = pair ? (uint16_t)PAIR_BLE_MS : (uint16_t)(20 * reps + 200);
       if (!j->n) { delete j; Guard g; finishWork(w, false, "nothing to send"); return; }
-      if (!ble::submit(j)) { Guard g; finishWork(w, false, "busy: too many BLE jobs waiting"); }
+      if (!submitAdv(j)) { Guard g; finishWork(w, false, "busy: too many BLE jobs waiting"); }
       return;
     }
     // Mi-Light over the nRF24
@@ -3118,9 +3245,13 @@ class Lr : public Module, public blescan::Listener {
       char buf[96];
       if (!checkSettings(s, buf, sizeof buf)) set_ = s;
     }
+    g_nrf.kind = p.getUChar("r24", RK_DEFAULT) == RK_EFR32 ? RK_EFR32 : RK_NRF24;
+#if !GW_WITH_EFR32
+    g_nrf.kind = RK_NRF24;
+#endif
     p.end();
     String err;
-    if (set_.enabled && set_.nrf && !pinsFree(set_, err)) {
+    if (set_.enabled && set_.nrf && !g_nrf.efr() && !pinsFree(set_, err)) {
       LOGW(MOD, "not started: %s", err.c_str());
       set_.enabled = false;
     }
@@ -3132,6 +3263,7 @@ class Lr : public Module, public blescan::Listener {
     Preferences p;
     if (!p.begin(NVS, false)) { LOGE(MOD, "NVS open failed"); return; }
     p.putBytes("cfg", &r, sizeof r);
+    p.putUChar("r24", g_nrf.kind);
     p.end();
   }
 
@@ -3274,6 +3406,18 @@ void AdvJob::run() {
   char msg[48];
   snprintf(msg, sizeof msg, ok ? "advertised %u x %u ms" : "BLE advertising did not start", (unsigned)n, (unsigned)ms);
   if (g_self) g_self->advDone(w, ok, msg);
+}
+
+bool submitAdv(AdvJob* j) {
+#if GW_WITH_EFR32
+  if (j->n == 1 && efr32radioBleTx() && efr32radioAdvertise(j->adv[0], j->len[0], j->ms)) {
+    Work w = j->w;
+    delete j;
+    if (g_self) g_self->advDone(w, true, "sent by the EFR32");
+    return true;
+  }
+#endif
+  return ble::submit(j);
 }
 
 void AdvJob::dropped() {

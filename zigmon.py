@@ -10427,6 +10427,9 @@ def esp_clean_entity(module, raw):
         v = raw.get(lim)
         if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
             out[lim] = v
+    # (esp32 PROTOCOL.md 14) a diagnostic entity (the EFR32's state, temperature, channel noise): shown with the gateway
+    if raw.get('category') == 'diagnostic':
+        out['category'] = 'diagnostic'
     # (5.62, PROTOCOL.md 11.10) a button pressed on the gateway (its board button, a BLE button) has no actions:
     # its presses are events; a binary sensor's class (motion, window, smoke...); a BLE tag's identity, the same on
     # every gateway that sees it
@@ -11067,6 +11070,8 @@ class EspGateways(object):
                         'room': r.get('room') or '',                 # (5.62) where it is, for the BLE tags' rooms
                         'stored': hello.get('stored') if hello.get('store_forward') else None,
                         'identify': hello.get('identify') is True, 'led': self._esp_led(r, rt),
+                        # (esp32 PROTOCOL.md 14) the board's EFR32 as a second radio: its state and the Zigbee channels' noise
+                        'radio2': self._esp_radio2(r, rt),
                         'online': rt.get('online'), 'error': rt.get('error') or '', 'cert_bad': rt.get('kind') == 'cert',
                         'since': rt.get('since') or None, 'last_ok': rt.get('last_ok') or None, 'boot': r.get('boot') or '',
                         # (5.59.6) its firmware: what it runs, what the repository has newer, an update going on
@@ -11138,8 +11143,34 @@ class EspGateways(object):
                              'asked': {a: p['at'] for a, p in ((rt.get('pending') or {}).get(e['id']) or {}).items()},
                              # (5.61) a light's features and remote family (PROTOCOL.md 11.9)
                              **({'features': e.get('features') or [], 'assumed': e.get('assumed') is True,
-                                 'protocol': e.get('protocol')} if e['type'] == 'light' else {})})
+                                 'protocol': e.get('protocol')} if e['type'] == 'light' else {}),
+                             # (esp32 PROTOCOL.md 14) a diagnostic entity (the EFR32's noise, state, temperature)
+                             **({'category': 'diagnostic'} if e.get('category') == 'diagnostic' else {})})
         return {'gateways': gws, 'entities': ents}
+
+    def _esp_radio2(self, row, rt):
+        """(esp32 PROTOCOL.md 14) the efr32radio module of an SLZB-06Mg26U gateway, for its card in Settings: the EFR32's
+        state, firmware and temperature, the noise of each Zigbee channel 11-26 (when its spectrum runs) and the
+        quietest Zigbee and Wi-Fi channels - drawn from its entities' states. None without the module, or while it is off."""
+        m = next((x for x in (row.get('described') or {}).get('modules') or [] if x.get('id') == 'efr32radio'), None)
+        if not m or m.get('enabled') is False:
+            return None
+        states = rt.get('states') or {}
+        st = states.get('efr32radio.status') or {}
+        a = st.get('attrs') or {}
+        noise = []
+        for ch in range(11, 27):
+            v = (states.get('efr32radio.noise_%d' % ch) or {}).get('value')
+            noise.append(v if isinstance(v, (int, float)) and not isinstance(v, bool) and -130 <= v <= 30 else None)
+        num = lambda v, lo, hi: v if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi else None
+        out = {'state': st.get('value') if isinstance(st.get('value'), str) else None,
+               'firmware': a.get('firmware') if isinstance(a.get('firmware'), str) else None,
+               'version': a.get('version') if isinstance(a.get('version'), str) else None,
+               'temperature': num(a.get('temperature'), -60, 150), 'tx_power': num(a.get('tx_power'), -40, 30),
+               'best_zigbee': num(a.get('best_zigbee'), 11, 26), 'best_wifi': num(a.get('best_wifi'), 1, 14),
+               'noise': noise if any(v is not None for v in noise) else [],
+               'online': bool(rt.get('online'))}
+        return out
 
     @staticmethod
     def _esp_led_parts(row):

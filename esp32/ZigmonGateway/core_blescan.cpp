@@ -68,6 +68,8 @@ uint16_t g_win = 0, g_per = 0;
 // NimBLE's host task -> the BLE task
 volatile bool g_accept = false;       // only our own passive scan's packets
 volatile uint32_t g_adverts = 0, g_dropped = 0;
+volatile uint32_t g_external = 0;     // (EFR32) handed in by a second receiver
+volatile bool g_espScan = true;       // (EFR32) the ESP32's own radio scans for the listeners
 
 void onAdv(const uint8_t* data, size_t len, uint64_t addr, uint8_t type, int rssi) {
   if (!g_accept || !g_q) return;
@@ -172,6 +174,24 @@ uint32_t learnLeftS() {
   return learning(now) ? (g_learnUntil - now + 999) / 1000 : 0;
 }
 
+bool inject(const bleadv::Advert& a) {
+  QueueHandle_t q = g_q;
+  if (!q || !g_nSubs) return false;
+  if (xQueueSend(q, &a, 0) != pdTRUE) {
+    g_dropped = g_dropped + 1;
+    return false;
+  }
+  g_external = g_external + 1;
+  return true;
+}
+
+void setEspScan(bool on) {
+  if (g_espScan == on) return;
+  g_espScan = on;
+  LOGI("blescan", "the ESP32's own radio %s", on ? "scans" : "does not scan (a second receiver feeds the listeners)");
+  ble::wake();
+}
+
 void setFullDuty(bool allowed) {
   loadFull();
   if (allowed == g_fullAllowed) return;
@@ -197,6 +217,8 @@ DutyNow dutyNow() {
 
 Stats stats() {
   Stats s;
+  s.external = g_external;
+  s.espScan = g_espScan;
   s.scanning = g_scanning;
   s.active = g_scanning && g_activeNow;
   s.wanted = g_nSubs > 0 || learning((uint32_t)millis());
@@ -255,6 +277,12 @@ void tick() {
     g_win = win;
     g_per = per;
     if (n) LOGI("blescan", "passive scan: %s", continuous ? "all the time" : "duty-cycled");
+  }
+  if (!g_espScan && !active) {                   // (EFR32) a second receiver feeds the queue
+    if (g_scanning) stopScan();
+    g_haveCycle = false;
+    drain();
+    return;
   }
   if (g_scanning && !NimBLEDevice::getScan()->isScanning()) g_scanning = false;   // a timed scan ended
   if (g_scanning && now - g_dutyCheck >= 2000) {  // (1.3.0) the network changed: the other duty

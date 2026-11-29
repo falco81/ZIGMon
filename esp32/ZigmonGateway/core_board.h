@@ -47,6 +47,15 @@
 // history are smaller (esp32/README.md section 16, the memory plan).
 #define GW_SMALL_PSRAM (GW_BOARD == GW_BOARD_SLZB06MG26U)
 
+// (EFR32) The EFR32 as a second radio (core_efr32.h, the efr32radio module): only on a board that has
+// one wired to the ESP32. -DGW_WITH_EFR32=0 builds it out there too.
+#ifndef GW_WITH_EFR32
+#  define GW_WITH_EFR32 (GW_BOARD == GW_BOARD_SLZB06MG26U)
+#endif
+#if GW_WITH_EFR32 && GW_BOARD != GW_BOARD_SLZB06MG26U
+#  error "GW_WITH_EFR32: only the SLZB-06Mg26U profile has an EFR32"
+#endif
+
 // The runtime id this build reports (hello, describe, the marker). Lower case, [a-z0-9-], 3-16.
 #if GW_BOARD == GW_BOARD_SLZB06MG26U
 #  define GW_BOARD_KEY "slzb-06mg26u"

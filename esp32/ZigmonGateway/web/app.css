@@ -850,6 +850,41 @@ button.round { border-radius: 50%; width: 46px; min-height: 46px; flex: none; }
 .bp-grid { display: grid; gap: 0 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .bp-grid input { padding-left: 10px; padding-right: 4px; }
 .bp-grid .field { margin-bottom: 8px; }
+
+/* ---- (EFR32) the EFR32 radio page: status, firmware, the 2.4 GHz spectrum -------------------------- */
+.efr-note { color: var(--dim); font-size: 13.5px; margin: -6px 0 12px; min-height: 1.2em; }
+.efr-status .kv dd { overflow-wrap: anywhere; }
+.efr-warn { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; margin-bottom: 14px; border-radius: 10px;
+  background: rgba(210, 153, 34, .1); border: 1px solid rgba(210, 153, 34, .4); }
+.efr-warn svg { width: 22px; height: 22px; color: var(--warn); flex: none; margin-top: 1px; }
+.efr-warn b { display: block; margin-bottom: 2px; }
+.efr-warn div div { color: #c3cad6; font-size: 13.5px; }
+.efr-fw-row { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; margin-bottom: 12px; }
+.efr-actions { gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+.efr-spec { padding-bottom: 16px; }
+.efr-head { display: flex; flex-wrap: wrap; gap: 8px 28px; align-items: baseline; margin-bottom: 10px; }
+.efr-head > :last-child { margin-left: auto; }
+.efr-big { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.efr-chart, .efr-fall { display: block; width: 100%; border-radius: 8px; background: var(--bg); }
+.efr-fall { image-rendering: pixelated; }
+.efr-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 4px; }
+.efr-legend .k::before { content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.efr-legend .lv::before { background: linear-gradient(90deg, hsl(220, 85%, 40%), hsl(110, 85%, 47%), hsl(0, 85%, 55%)); }
+.efr-legend .pk::before { background: rgba(230, 233, 239, .85); height: 3px; vertical-align: 2px; }
+.efr-legend .wf::before { background: rgba(88, 166, 255, .25); border: 1px solid rgba(88, 166, 255, .6); }
+.efr-legend .zg::before { background: var(--dim); width: 3px; }
+.efr-spec .sub-h { margin-top: 16px; margin-bottom: 8px; }
+.efr-zig { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 4px; align-items: end; }
+.efr-z { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 0 4px; border-radius: 8px; min-width: 0; }
+.efr-z i { display: block; width: 70%; max-width: 22px; border-radius: 3px 3px 1px 1px; }
+.efr-z b { font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.efr-z span { font-size: 10.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.efr-z.best { background: rgba(63, 185, 80, .12); outline: 1px solid rgba(63, 185, 80, .5); }
+@media (max-width: 600px) {
+  .efr-zig { grid-template-columns: repeat(8, minmax(0, 1fr)); row-gap: 8px; }
+  .efr-head > :last-child { margin-left: 0; width: 100%; }
+  .efr-big { font-size: 19px; }
+}
 /* (1.3.0) downloads, the data partition, the core dump, the board's own LEDs, hints */
 button.icon.st-dl { width: 30px; height: 30px; min-height: 30px; margin-left: 6px; vertical-align: middle; background: transparent; border-color: transparent; color: var(--dim); }
 button.icon.st-dl:hover { color: var(--text); border-color: var(--line); }
