@@ -3,6 +3,7 @@
 
 #include <WiFi.h>
 
+#include "core_announce.h"
 #include "core_board.h"
 
 #include "core_config.h"
@@ -95,10 +96,12 @@ static void hello(https::Response& r) {
 #endif              // (1.0.3) 10.4.17: POST/GET /nettest
   d["board"] = board::key();        // (Ethernet) additive: "generic" | "slzb-06mg26u"
   d["net"] = net::activeName();     // (Ethernet) additive: "eth" | "wifi"
-  d["backup"] = 1;                  // (1.3) PROTOCOL.md 16: /backup/*, format 1
+  d["backup"] = 1;                  // (1.3) PROTOCOL.md 17: /backup/*, format 1
   d["wifinets"] = true;             // (1.3) the config section "wifinets"
   d["recovery"] = true;             // (1.3) the config section "recovery"
   if (health::safeMode()) d["safe_mode"] = true;
+  d["hostname"] = config::net().hostname;   // (PROTOCOL.md 15) additive: <hostname>.local, to find it again
+  if (announce::enabled()) d["announce"] = true;   // (15) it tells ZIGMon when its address changes
   if (datafs::mounted()) {          // (1.3.0, PROTOCOL.md 5.2) store-and-forward: events waiting
     d["store_forward"] = true;
     d["stored"] = (uint32_t)datafs::queued();
@@ -211,7 +214,7 @@ static const struct {
     {"/zigmon/v1/firmware/rollback", true}, {"/zigmon/v1/firmware/offer", true}, {"/zigmon/v1/config", false},
     {"/zigmon/v1/config", true},           {"/zigmon/v1/system", true},          {"/zigmon/v1/password", true},
     {"/zigmon/v1/log", false},             {"/zigmon/v1/nettest", false},        {"/zigmon/v1/nettest", true},
-    // (1.3) PROTOCOL.md 16
+    // (1.3) PROTOCOL.md 17
     {"/zigmon/v1/backup/info", false},     {"/zigmon/v1/backup/export", true},   {"/zigmon/v1/backup/chunk", true},
     {"/zigmon/v1/backup/preview", true},   {"/zigmon/v1/backup/apply", true},    {"/zigmon/v1/backup/clear", true},
     {"/zigmon/v1/stored", false},
@@ -306,6 +309,7 @@ esp_err_t zigmon(httpd_req_t* req) {
     if (!clockSet()) setClock(reqTs, "ZIGMon");  // no NTP in this home: trust the signed ts
     signal::zigmonContact();                     // the status LED: ZIGMon talks to us
     ota::zigmonContact();                        // (1.0.3) confirms a firmware on trial
+    announce::noteZigmon(req);                   // (PROTOCOL.md 15) where ZIGMon is: suggested for its address
 
     // A JSON body for the POSTs that take one (an empty body is {}).
     String perr;

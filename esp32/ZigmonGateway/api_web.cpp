@@ -8,6 +8,7 @@
 
 #include <WiFi.h>
 
+#include "core_announce.h"
 #include "core_auth.h"
 #include "core_board_hw.h"
 #include "core_eth.h"
@@ -307,7 +308,18 @@ void zigmonGet(Ctx& c) {
     p["expires_in"] = pairing::expiresIn();
   }
   p["locked_for"] = pairing::lockedFor();
+  announce::json(d["announce"].to<JsonObject>());   // (PROTOCOL.md 15) opt-in: tell ZIGMon when the address changes
   ok(*c.r, d);
+}
+
+// (PROTOCOL.md 15) POST /zigmon/announce {"on":bool,"url":"https://..."}: the opt-in and ZIGMon's address.
+void zigmonAnnounce(Ctx& c) {
+  JsonVariantConst on = c.in["on"];
+  if (!on.is<bool>()) { https::error(*c.r, 400, "on is true or false"); return; }
+  const char* url = c.in["url"] | "";
+  String err;
+  if (!announce::set(on.as<bool>(), url, err)) { https::error(*c.r, 400, err.c_str()); return; }
+  zigmonGet(c);
 }
 
 void zigmonPair(Ctx& c) {
@@ -723,6 +735,8 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/zigmon/pair") == 0 && post) zigmonPair(c);
     else if (strcmp(route, "/zigmon/cancel") == 0 && post) { pairing::cancel(); zigmonGet(c); }
     else if (strcmp(route, "/zigmon/unpair") == 0 && post) { pairing::unpair("web UI"); zigmonGet(c); }
+    else if (strcmp(route, "/zigmon/announce") == 0 && post) zigmonAnnounce(c);                     // (PROTOCOL.md 15)
+    else if (strcmp(route, "/zigmon/announce/now") == 0 && post) { announce::kick(); zigmonGet(c); }
     else if (strcmp(route, "/system") == 0 && !post) systemGet(c);
     else if (strcmp(route, "/system/password") == 0 && post) systemPassword(c);
     else if (strcmp(route, "/system/names") == 0 && post) systemNames(c);

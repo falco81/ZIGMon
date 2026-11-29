@@ -973,6 +973,24 @@ the *reset view* button to return. The view survives the five-second
 refresh while it is zoomed. Nothing is re-fetched while panning. The tab icon is coloured by
 the overall verdict.
 
+## ESP32 gateways: when a gateway's address changes
+
+A gateway is known by its identity - the certificate pinned at pairing, its id and the pairing key - never by its address
+alone (`esp32/PROTOCOL.md` section 15). When it gets another address its card in Settings → Devices → ESP32 gateways
+says Offline, shows the address it had and how that was set (at pairing, by hand, found via mDNS or by its name,
+announced by the gateway), and offers **Change address…**: an IP or a name and the port; ZIGMon connects there and
+keeps the address only if the same certificate answers and a hello signed with the key comes back with the gateway's
+id - a different device ("a different device answers there") or a gateway that made a new certificate (pair it again)
+is refused, and the change or the refusal is an event. No unpairing.
+
+ZIGMon also **finds it again by itself** (on by default, per gateway): after 2 minutes unreachable, at most every 5
+minutes, it asks mDNS for the gateway's `<hostname>.local` and for the `_zigmon-gw._tcp` service with its id, and takes
+an address found only after the same check. mDNS reaches one network segment: across VLANs it needs an mDNS reflector.
+Opt-in on the gateway's own ZIGMon page, **"Tell ZIGMon when my address changes"** makes the gateway send ZIGMon a
+notice signed with the pairing key on boot and whenever its address changes (`?api=esp-announce`, refused unless a
+gateway has it on, rate-limited, checked the same way); it needs the gateway to reach ZIGMon, which a gateway in a VLAN
+of its own otherwise never does - ZIGMon always opens the connection (`esp32/README.md`, "How it talks").
+
 ## TVs: Samsung, Apple TV, LG
 
 *Settings → Devices → TVs → Add TV* asks first which kind: a Samsung, an Apple TV or an LG

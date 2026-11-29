@@ -236,6 +236,43 @@ sets it with its first signed request, or *Use this browser's time* on the Overv
 A wrong code is spent anyway; five wrong codes lock pairing for 15 minutes. **Unpair** on the
 ZIGMon page (or `unpair`) makes the gateway forget ZIGMon's key.
 
+### When its address changes (PROTOCOL.md section 15)
+
+ZIGMon knows the gateway by its certificate (pinned at pairing), its id and the pairing key - never by its address
+alone. When the gateway gets another address (a new DHCP lease, Ethernet instead of Wi-Fi), ZIGMon shows it Offline
+("nothing listens…", "No route to host") with a hint on its card, and there are three ways back - no new pairing:
+
+- **Change address…** on the gateway's card in ZIGMon (Settings → Devices → ESP32 gateways): its new IP or name
+  (`zigmon-gw-xxxxxx.local` where ZIGMon's machine resolves mDNS names) and the port. ZIGMon connects there and takes
+  it only if the same certificate answers and a hello signed with the key comes back with the gateway's id; else it
+  says why ("a different device answers there", or "it made a new certificate - pair it again"). This always works.
+- **ZIGMon finds it again by itself** (on by default, the switch is in the same dialog): after 2 minutes offline it
+  asks for `<hostname>.local` and browses mDNS for `_zigmon-gw._tcp` with the gateway's id, at most every 5 minutes,
+  and takes an address only after the same check. mDNS reaches one network segment: across VLANs it needs an mDNS
+  reflector (Avahi's `enable-reflector`, a router's mDNS repeater).
+- **"Tell ZIGMon when my address changes"** on the gateway's ZIGMon page (off by default): with ZIGMon's address set
+  there (it suggests where ZIGMon last asked from), the gateway sends ZIGMon a notice signed with the pairing key on
+  boot and whenever its address changes; ZIGMon checks the new address the same way before it takes it. **It needs the
+  gateway to reach ZIGMon** (HTTPS, 443 unless ZIGMon's address says otherwise) - in a separate VLAN an extra firewall
+  rule. Without it the gateway never opens a connection to ZIGMon.
+
+If ZIGMon's own address changes, nothing changes for the gateway (ZIGMon asks it); set ZIGMon's new address on the
+gateway's ZIGMon page only if the notices are on.
+
+### How it talks: every connection
+
+| From → to | Port | When |
+|---|---|---|
+| ZIGMon → gateway | TCP 443 | always (required): every request and the long poll; ZIGMon always starts it |
+| browser → gateway | TCP 443, 80 | the web UI (80 only redirects to 443; it can be switched off) |
+| gateway → DNS | UDP/TCP 53 | host names |
+| gateway → NTP | UDP 123 | optional: where there is no NTP, ZIGMon's signed timestamp sets the clock |
+| gateway → raw.githubusercontent.com | TCP 443 | only with *Updates from GitHub* on |
+| gateway → ZIGMon | TCP 443 (or the port of ZIGMon's address) | only with *Tell ZIGMon when my address changes* on |
+| mDNS | UDP 5353 multicast | the local segment: `<hostname>.local`, `_zigmon-gw._tcp`; ZIGMon finding it again |
+
+So a gateway in a VLAN of its own needs one rule: ZIGMon → gateway TCP 443 (plus the browser's, for its web UI).
+
 ## 8a. The Status LED and Identify
 
 Most ESP32-S3-N16R8 boards (the ESP32-S3-DevKitC-1 and its clones) carry an addressable RGB LED

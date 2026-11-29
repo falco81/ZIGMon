@@ -1379,12 +1379,112 @@ install requests from gateways. A downgrade asked for there is confirmed there.
   `self_test` (SELFTEST); `status` carries `info.radio`, `info.rx`, `counters.boot_requests/boot_timeouts` (requests
   while the EFR32 was starting: not losses), `link_test`, `self_test`, `kept` and `install.phase/source/version/from/restored`.
 
-## 15. GPIO, I2C sensors, 1-Wire, local rules; Wi-Fi networks, recovery (firmware 1.3.0, ZIGMon 5.62, additive)
+## 15. When the gateway's address changes (ZIGMon 5.62, additive)
+
+ZIGMon pins a gateway by its **identity**: the certificate fingerprint pinned at pairing, the gateway id and the device
+key. An address is never trusted alone. A new address is taken only after ZIGMon has connected there and:
+
+1. the TLS certificate's SHA-256 equals the pinned one, and
+2. a signed `GET /zigmon/v1/hello` comes back signed with the device key (`X-Gw-Sig`) and says the same `id`.
+
+Then the address is kept, the gateway is asked there at once, and ZIGMon logs an event "ESP32 gateway <name>: address
+changed from A to B (checked: same certificate and key)". A refusal changes nothing and says why:
+
+- another certificate there, our key not taken (or not answered under it): "a different device answers there";
+- another certificate there, but a signed hello under it answers with our key and the gateway's id: the gateway made a
+  new certificate - pair it again to trust it (an address change never moves the pin);
+- the pinned certificate, but the answer not signed with the key, ZIGMon's signature refused (401), or another `id`.
+
+There are three ways to a new address; all end in the same check.
+
+### 15.1 By hand
+
+Settings → Devices → ESP32 gateways → a gateway → **Change address…**: an IP or a host name (`*.local` too, where
+ZIGMon's machine resolves mDNS names) and the port. `POST /api/esp` `{"action":"address","id","address","port"?}`,
+an administrator's (the same lock as every `/api/esp` action), at most 6 tries a minute per gateway. This always works:
+it needs nothing of the network beyond ZIGMon → gateway on the gateway's port.
+
+### 15.2 ZIGMon finds it again by itself (on by default per gateway: `{"action":"refind","id","on":bool}`)
+
+When a gateway has been unreachable (a network error, not a certificate) for 2 minutes, at most every 5 minutes ZIGMon
+asks, as a "legacy unicast" mDNS query (from a port of its own, so the answers come straight back) to 224.0.0.251:5353:
+
+1. `A <hostname>.local` - `hello` carries `"hostname"` (additive; ZIGMon keeps it at pairing and after each hello);
+   the candidate is that address at the gateway's present port; then the system's resolver for the same name;
+2. `PTR _zigmon-gw._tcp.local` - the gateway announces `_zigmon-gw._tcp` on its HTTPS port with TXT `id=<gateway
+   id>`, `v`, `fw` (section 8, since 1.0.0): the instance whose `id` is the gateway's, at its SRV target's address
+   and SRV port.
+
+Every candidate goes through the check above; a different device that answers to the gateway's name or id is
+refused and said as a security event. mDNS reaches **one network segment only** (one L2 broadcast domain): across
+VLANs it needs an mDNS reflector (Avahi's `enable-reflector`, a router's "mDNS repeater"), else 15.1 or 15.3.
+
+### 15.3 The gateway tells ZIGMon (opt-in on the gateway, firmware 1.3.0, off by default)
+
+The gateway otherwise **never opens a connection to ZIGMon**: ZIGMon always asks it (HTTPS to the gateway, the long poll
+included), so a gateway in a VLAN of its own needs no rule towards ZIGMon. With **"Tell ZIGMon when my address
+changes"** switched on and **ZIGMon's address** set (the gateway's ZIGMon page, an admin session + CSRF:
+`POST /api/zigmon/announce {"on":bool,"url":"https://..."}`, `POST /api/zigmon/announce/now`; the address suggested is
+where the last correctly signed ZIGMon request came from), the gateway sends a notice on boot and whenever its address
+changes (Wi-Fi or Ethernet, a DHCP renewal with another address). That needs the gateway to reach ZIGMon (HTTPS, 443
+unless ZIGMon's address says otherwise): between VLANs an extra firewall rule. `hello` then carries `"announce": true`.
+
+- **When**: an address that has stayed 5 s and that ZIGMon has not confirmed yet; one try at a time, at most one a
+  minute; after a failure 60, 120, 240, 480, then 600 s; after 8 failures for one address it waits for the next change
+  (or *Send now*).
+- **Where**: `POST <ZIGMon's address>/index.php?api=esp-announce` (an address without a path gets this path; one ending
+  in `index.php` gets `?api=esp-announce`; another path is taken as it is). HTTP/1.0, `Connection: close`. ZIGMon's
+  certificate is not checked (it is often self-signed): the notice carries nothing secret and is signed, ZIGMon's
+  answer is signed back, and ZIGMon checks the gateway before it takes the address.
+- **The notice**: the body (plain ASCII, at most 2 KB)
+  `{"v":1,"id","ip":"a.b.c.d","port":443,"hostname","net":"wifi"|"eth","fw","boot","why":"boot"|"changed"}`; the
+  headers `X-Gw-Id` (12 hex), `X-Gw-Ts` (Unix s; `0` while the gateway's clock is not set), `X-Gw-Nonce` (32 hex) and
+
+  ```
+  X-Gw-Sig = hex(HMAC-SHA256(device key, "zigmon-gw-announce-v1\n" + id + "\n" + ts + "\n" + nonce + "\n" + hex(SHA256(body))))
+  ```
+
+- **ZIGMon** (`/api/esp/announce` behind the relay; no sign-in, no API token: the signature is the authority) answers
+  **404** while no gateway says `"announce": true`; **400** for a malformed notice; **403** for a gateway that is not
+  paired, switched off or does not announce; **401** for a wrong signature (a security event), a time more than 5
+  minutes off (when it is set) or a nonce seen before; **429** `{"retry_in"}` for a second notice of a gateway within
+  30 s or more than 30 notices a minute in all. Otherwise **202** `{"ok":true,"result":"checking","sig"}` - the check
+  of section 15 runs (a refusal is an event; the address stays) - or **200** with `"result":"same"` when the gateway is
+  online at that address already, where
+
+  ```
+  sig = hex(HMAC-SHA256(device key, "zigmon-announce-resp\n" + nonce + "\n" + result))
+  ```
+
+  The gateway counts a notice as delivered only when that signature checks.
+
+If ZIGMon's own address changes, nothing breaks beyond today: ZIGMon asks the gateway as before; set ZIGMon's new
+address on the gateway's ZIGMon page for the notices.
+
+**Vector** (device key `000102…1f`, id `a1b2c3d4e5f6`, ts `1764340000`, nonce `00112233445566778899aabbccddeeff`):
+the body `{"v":1,"id":"a1b2c3d4e5f6","ip":"192.168.1.41","port":443,"hostname":"zigmon-gw-d4e5f6","net":"wifi","fw":"1.3.0","boot":"9f3a01c2","why":"changed"}`
+(SHA-256 `73f493f28221862099d2fbab3f8361c18a6cca177da9b9d80a43ce8d0281f20d`) →
+`X-Gw-Sig = a1b50f7c399962499fcbffcbb2c941f85733c0c79816788dc68be2e5d9b58219`; the answer with result `checking` →
+`sig = 307be0deda1510b4e2711329096c65a66385f8f7281d3169801688052ca7ebf3`.
+
+### 15.4 Every connection, its direction and its port
+
+| From → to | Port | When |
+|---|---|---|
+| ZIGMon → gateway | TCP 443 (HTTPS) | always (required): every request and the long poll |
+| browser → gateway | TCP 443, 80 | the gateway's web UI (80 only redirects; it can be switched off) |
+| gateway → DNS server | UDP/TCP 53 | names (NTP servers, GitHub, ZIGMon's address by name) |
+| gateway → NTP server | UDP 123 | optional: ZIGMon's signed timestamp sets the clock where there is no NTP |
+| gateway → raw.githubusercontent.com | TCP 443 | only with *Updates from GitHub* on |
+| gateway → ZIGMon | TCP 443 (or the port of ZIGMon's address) | only with *Tell ZIGMon when my address changes* on (15.3) |
+| mDNS, both ways | UDP 5353 multicast | the local segment: `<hostname>.local` and `_zigmon-gw._tcp`; ZIGMon's re-finding (15.2) |
+
+## 16. GPIO, I2C sensors, 1-Wire, local rules; Wi-Fi networks, recovery (firmware 1.3.0, ZIGMon 5.62, additive)
 
 Nothing in 1-13 changes. A ZIGMon before 5.62 shows the new modules' entities by their types (switch,
 binary_sensor, light, number, sensor) and skips the new event kinds.
 
-### 15.1 The modules
+### 16.1 The modules
 
 Four modules, each **off by default** and switched at once (no `reboot`), `enabled` first in its section;
 each keeps its switch in its settings as `ir` does (11.6.1), and describes itself with a `description`.
@@ -1418,14 +1518,14 @@ Every item has a read-only `id` (a new item has none: it is made from the name).
   `offline`), `cooldown_s` (0-65535), and read-only `count`, `fired_at`. A lock action does nothing while
   `allow_locks` is false.
 
-### 15.2 `when`: an item field for some kinds only (additive to 11.5.3)
+### 16.2 `when`: an item field for some kinds only (additive to 11.5.3)
 
 An item field may carry `"when": {"kind": ["output", "pwm"]}`: it applies to an item whose `kind` (the item
 field of that key) is one of those; an editor shows it only then. A reader that does not know `when` shows the
 field always - the gateway ignores what does not apply. An objects field may have up to 32 item fields
 (ZIGMon 5.62 keeps 32; 5.61 kept 16).
 
-### 15.3 Entities and events
+### 16.3 Entities and events
 
 | Entity | Type | Actions | STATE |
 |---|---|---|---|
@@ -1453,13 +1553,13 @@ Events (beside the entities' own `state`):
 (`esp:<gw>:gpio.received`, named "<gateway> GPIO buttons"), the word `code.name`. ZIGMon 5.62 writes
 `localrule_fired` into its events.
 
-### 15.4 `value_attr` (additive)
+### 16.4 `value_attr` (additive)
 
 A `sensor` ENTITY may carry `"value_attr": "<attr>"`: its STATE `value` is that attr's. ZIGMon records it once,
 as that attr (its history: `total`, `co2`, `temperature`), not a second time as a nameless "state". ZIGMon 5.62
 also calls a sensor's plain value "Value". (Before, only a value equal to `temperature` was recognised.)
 
-### 15.5 Local events (the firmware's, `core_localevents.h`)
+### 16.5 Local events (the firmware's, `core_localevents.h`)
 
 The GPIO module publishes into the firmware's local events (1.3.0, `localevents::publish`) like the board button
 and the BLE buttons do: a button's press as `K_PRESS` with the words `press`, `double_press`, `long_press`, an
@@ -1468,7 +1568,7 @@ their subscriber only copies each event into a ring of their own (16) and acts o
 inside another module's publish. In the rules a press is `single` (`press`), `double`, `triple`, `long`
 (`long_press`, `hold_press`). Nothing of it is on the wire.
 
-### 15.6 The fallback Wi-Fi networks: section `wifinets`
+### 16.6 The fallback Wi-Fi networks: section `wifinets`
 
 `main_priority` (1-5), `net2_ssid` … `net5_ssid` (text, 32), `net2_password` … `net5_password` (secret, 8-63; write
 only: GET says `secret_set` and the last two characters), `net2_priority` … `net5_priority` (1-5), `switch_back`
@@ -1476,7 +1576,7 @@ only: GET says `secret_set` and the last two characters), `net2_priority` … `n
 `GET/POST /api/wifi/nets` (the same keys under `settings`, and `networks`: `[{n, ssid, priority, password (masked),
 main, current, joining, fails, retry_in}]`). hello: `"wifinets": true`.
 
-### 15.7 Restarts and recovery: section `recovery`, safe mode
+### 16.7 Restarts and recovery: section `recovery`, safe mode
 
 (Not the module `health` of 11.10, the chip's temperature: the section has its own id.)
 
@@ -1489,9 +1589,9 @@ hello carries `"safe_mode": true` then; the web UI: `GET/POST /api/recovery` (`{
 last_reset, early_crashes, watchdog_streak, watchdog_missing_s, watchdog_wait_s}`), `POST /api/recovery/leave-safe`
 (the count cleared, a restart). hello: `"recovery": true`.
 
-## 16. The configuration backup (firmware 1.3, ZIGMon 5.62, additive)
+## 17. The configuration backup (firmware 1.3, ZIGMon 5.62, additive)
 
-### 16.1 The file
+### 17.1 The file
 
 ```json
 {"zgw_backup":1,
@@ -1520,7 +1620,7 @@ last_reset, early_crashes, watchdog_streak, watchdog_missing_s, watchdog_wait_s}
 - `config_hash`: SHA-256 over every entry but the run-time state (a meter's total, a switch's assumed state, a
   rule's count, a lock's last state and address), secrets included - the change detection; it never shows a value.
 
-### 16.2 The API (signed, as 5; the web UI's under `/api/backup/...` with session and CSRF)
+### 17.2 The API (signed, as 5; the web UI's under `/api/backup/...` with session and CSRF)
 
 | Method, path | Body / answer |
 |---|---|
@@ -1536,7 +1636,7 @@ removed (its secrets only when the backup's are open); `zgw` is only written to.
 does not have is flagged; applied all the same, its module refuses those pins when it starts and stays off with
 the reason, so nothing is driven. The export and the KDF run outside the gateway lock (seconds).
 
-### 16.3 ZIGMon (5.62)
+### 17.3 ZIGMon (5.62)
 
 - **Device backups** lists each paired gateway of firmware 1.3 beside the Shelly boxes (`kind` "esp32", the device
   key `esp:<gateway id>`), backed up with `secrets: true` and the gateway's **backup key**:

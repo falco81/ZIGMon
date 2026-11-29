@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - the GPIO module (firmware 1.3, PROTOCOL.md 15).
+// ZIGMon ESP32 Gateway - the GPIO module (firmware 1.3, PROTOCOL.md 16).
 //
 // Items on the board's own pins, each an entity (only while the module is on; off by default):
 //   output   switch         a relay or a MOSFET: on/off/toggle; active low; on at power-up (off, on or
@@ -178,7 +178,7 @@ class Gpio : public Module {
           break;
         case gpio::K_COUNTER: {
           if (it.unit[0]) o["unit"] = it.unit;
-          o["value_attr"] = "total";   // (1.3) the value is attrs.total (PROTOCOL.md 15.4)
+          o["value_attr"] = "total";   // (1.3) the value is attrs.total (PROTOCOL.md 16.4)
           attrOut(at, "total", "Total", "number", it.unit[0] ? it.unit : nullptr);
           attrOut(at, "rate", "Rate", "number", it.rateUnit[0] ? it.rateUnit : nullptr);
           attrOut(at, "pulses", "Pulses", "number", nullptr);
@@ -700,7 +700,7 @@ class Gpio : public Module {
     localevents::publish(localevents::Event{eid, localevents::K_PRESS,
                                             p == gpio::PR_DOUBLE ? "double_press" : p == gpio::PR_LONG ? "long_press" : "press",
                                             p == gpio::PR_DOUBLE ? 2 : 1, nowUnix()});
-    // for ZIGMon: a press of the module's receiver, the word "<name> <type>" (PROTOCOL.md 11.5.4, 15.3)
+    // for ZIGMon: a press of the module's receiver, the word "<name> <type>" (PROTOCOL.md 11.5.4, 16.3)
     JsonDocument d(jsonAlloc());
     d["module"] = MOD;
     JsonObject co = d["code"].to<JsonObject>();

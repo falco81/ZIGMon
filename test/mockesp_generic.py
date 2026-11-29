@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Firmware 1.3's generic modules and its configuration backup (esp32/PROTOCOL.md sections 15 and 16),
+"""Firmware 1.3's generic modules and its configuration backup (esp32/PROTOCOL.md sections 16 and 17),
 faked for ZIGMon's side: a subclass of mockesp.FakeGateway.
 
     gpio        a relay (switch), a door contact and a button (binary_sensor, presses as gpio_received),

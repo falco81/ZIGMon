@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - the 1-Wire module (firmware 1.3, PROTOCOL.md 15): DS18B20 thermometers, several
+// ZIGMon ESP32 Gateway - the 1-Wire module (firmware 1.3, PROTOCOL.md 16): DS18B20 thermometers, several
 // on one pin, each by its ROM id.
 #pragma once
 

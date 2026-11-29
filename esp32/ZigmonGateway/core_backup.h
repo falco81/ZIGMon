@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - the configuration backup and restore (firmware 1.3, PROTOCOL.md 16).
+// ZIGMon ESP32 Gateway - the configuration backup and restore (firmware 1.3, PROTOCOL.md 17).
 //
 // A backup is every setting the gateway keeps in NVS, section by section (a namespace: the core's
 // network and names, the Wi-Fi networks, health, updates; each module's settings with its devices,
@@ -28,7 +28,7 @@ int exportJson(bool secrets, const char* pass, String& out, String& err);
 // the run-time state (a meter's total, a switch's assumed state) left out. 64 hex + NUL.
 void configHash(char out[65]);
 // The NVS entries a backup would hold, for the System page; *moduleEntries: those of the modules
-// (0 on a gateway that came back empty: ZIGMon offers its backup, PROTOCOL.md 16.5).
+// (0 on a gateway that came back empty: ZIGMon offers its backup, PROTOCOL.md 17.5).
 size_t entryCount(size_t* moduleEntries = nullptr);
 
 // ---- restore -------------------------------------------------------------------------------------------

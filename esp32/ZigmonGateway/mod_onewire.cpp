@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - the 1-Wire module (firmware 1.3, PROTOCOL.md 15).
+// ZIGMon ESP32 Gateway - the 1-Wire module (firmware 1.3, PROTOCOL.md 16).
 //
 // DS18B20 (and DS1822, DS1825) thermometers on one GPIO with a 4.7 kΩ pull-up to 3.3 V, powered from
 // VDD (parasite power is not supported). Each sensor is a `sensor` entity onewire.<id> with its name,

@@ -70,6 +70,11 @@ for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U; do
     "$sketch/health_logic.cpp" "$sketch/core_pins.cpp" "$sketch/led_logic.cpp" "$sketch/core_board.cpp" -o "$out/generic_$b"
   "$out/generic_$b"
 done
+# (PROTOCOL.md 15) "Tell ZIGMon when my address changes": when a notice goes out, its body and signature, the URL
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
+  "$here/test_announce.cpp" "$here/shim_crypto.cpp" "$sketch/core_announce_logic.cpp" "$sketch/core_proto.cpp" \
+  "$sketch/core_util.cpp" "$sketch/core_crypto_portable.cpp" -o "$out/unit_announce"
+"$out/unit_announce"
 # (1.1.0) updates from GitHub: Ed25519 against OpenSSL's signatures, firmware.json, the URL, versions
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_ghupdate.cpp" "$sketch/core_ed25519.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" \

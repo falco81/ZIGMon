@@ -307,6 +307,11 @@ class FakeGateway(object):
         self.fail_next = set()           # actions that fail once
         self.server = None
         self.clock_set = False
+        # (PROTOCOL.md 15) its address: hello says its hostname and whether it announces itself; move() takes it to
+        # another port (or address), start(new_cert=True) gives it another certificate, hello_id another id
+        self.say_hostname = True
+        self.announce = False
+        self.hello_id = None
         self.entities = [
             {'id': 'yeelock.front', 'module': 'yeelock', 'type': 'lock', 'name': 'Front drawer',
              'actions': ['open', 'unlock', 'lock', 'refresh'],
@@ -382,6 +387,26 @@ class FakeGateway(object):
         self.server = srv
         threading.Thread(target=srv.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
         return self
+
+    def move(self, port, host=None, new_cert=False):
+        """(PROTOCOL.md 15) its address changed: it answers at another port (or address) from now on."""
+        self.stop()
+        self.port = port
+        if host:
+            self.host = host
+        return self.start(new_cert=new_cert)
+
+    def notice(self, ip, port=443, why='changed', ts=None, nonce=None, key=None, gw_id=None):
+        """(PROTOCOL.md 15) the "my address changed" notice as the firmware sends it: (headers, body bytes)."""
+        gid = gw_id or self.gw_id
+        body = ('{"v":1,"id":"%s","ip":"%s","port":%d,"hostname":"%s","net":"wifi","fw":"%s","boot":"%s","why":"%s"}'
+                % (gid, ip, port, self.config['system']['hostname'], self.fw, self.boot, why)).encode()
+        ts = str(int(time.time()) if ts is None else ts)
+        nonce = nonce or secrets.token_hex(16)
+        k = key if key is not None else self.key
+        sig = hmac.new(k, ('zigmon-gw-announce-v1\n%s\n%s\n%s\n%s' % (gid, ts, nonce, sha(body))).encode(),
+                       hashlib.sha256).hexdigest()
+        return {'X-Gw-Id': gid, 'X-Gw-Ts': ts, 'X-Gw-Nonce': nonce, 'X-Gw-Sig': sig}, body
 
     def stop(self):
         srv, self.server = self.server, None
@@ -804,6 +829,12 @@ class FakeGateway(object):
             if self.board:
                 hello['board'] = self.board
                 hello['net'] = 'eth'
+            if self.say_hostname:
+                hello['hostname'] = self.config['system']['hostname']   # (PROTOCOL.md 15) additive
+            if self.announce:
+                hello['announce'] = True                               # (15) "Tell ZIGMon when my address changes"
+            if self.hello_id is not None:
+                hello['id'] = self.hello_id                            # the tests: a gateway that says another id
             return self.answer(h, 200, hello, nonce)
         if what.startswith('firmware') or what in ('config', 'system', 'password', 'log'):
             if vkey(self.fw) < (1, 0, 3):

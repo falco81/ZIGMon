@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""5.62: the ESP32 gateways in Settings - Devices - Device backups (esp32/PROTOCOL.md section 16), against two
+"""5.62: the ESP32 gateways in Settings - Devices - Device backups (esp32/PROTOCOL.md section 17), against two
 fake gateways of test/mockesp_generic.py.
 
   * the rows: each paired gateway beside the Shelly boxes, its status (never backed up, up to date, differs,

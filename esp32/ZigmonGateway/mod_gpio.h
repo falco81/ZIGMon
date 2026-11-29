@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - the GPIO module (firmware 1.3, PROTOCOL.md 15): relays, contacts, buttons,
+// ZIGMon ESP32 Gateway - the GPIO module (firmware 1.3, PROTOCOL.md 16): relays, contacts, buttons,
 // a PWM dimmer or fan, an ADC input and pulse counters on the board's own pins.
 #pragma once
 

@@ -1,5 +1,5 @@
 // ZIGMon ESP32 Gateway - (1.3) the routes of the fallback Wi-Fi networks, restarts and recovery (safe mode), and the
-// configuration backup, for both APIs (PROTOCOL.md 15.6, 15.7, 16):
+// configuration backup, for both APIs (PROTOCOL.md 16.6, 16.7, 17):
 //   web UI (session + CSRF)  GET/POST /api/wifi/nets, GET/POST /api/recovery, POST /api/recovery/leave-safe,
 //                            /api/backup/{info,export,chunk,preview,apply,clear}
 //   ZIGMon (signed)          /zigmon/v1/backup/{info,export,chunk,preview,apply,clear}

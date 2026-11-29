@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - health and recovery (firmware 1.3, PROTOCOL.md 15.7): a weekly reboot (off by
+// ZIGMon ESP32 Gateway - health and recovery (firmware 1.3, PROTOCOL.md 16.7): a weekly reboot (off by
 // default), a connectivity watchdog (off by default) and safe mode - after three boots in a row that
 // crashed early, the gateway starts with the network and the web UI only, no module, and says why.
 // health_logic.h has the decisions; NVS namespace zgw_health: "cfg" the settings, "boot" the boot
