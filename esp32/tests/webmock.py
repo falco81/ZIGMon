@@ -50,6 +50,8 @@ ZIGMon page's "Tell ZIGMon when my address changes" on, ZIGMon told; off in ever
 the Wi-Fi mode and the Wi-Fi sniffer, an SLZB-06Mg26U on Ethernet) "wifi-off" (the Wi-Fi mode Off: priority eth_only),
 "sniffer" (the Wi-Fi mode Sniffer: access points, stations, channels heard), "sniffer-alerts" (the same under attack: a
 deauthentication flood, an evil twin and an open twin of the home network, a beacon flood): esp32/tests/webmock_wifisniff.py.
+(PROTOCOL.md 19, the Bluetooth remote) "blehid" (a Samsung TV connected, a PC and a streamer paired), "blehid-pairing" (the
+pairing window open), "blehid-empty" (on, nothing paired): esp32/tests/webmock_blehid.py.
 Plain HTTP on 127.0.0.1 only; the real gateway serves the same files over HTTPS.
 """
 import json
@@ -67,6 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import webmock_generic as gen  # noqa: E402  (1.3) GPIO, I2C, 1-Wire, local rules, Wi-Fi networks, health, backup
 import webmock_efr32  # noqa: E402  (EFR32) the efr32radio module
 import webmock_wifisniff  # noqa: E402  (1.3.0) the Wi-Fi mode and the Wi-Fi sniffer
+import webmock_blehid  # noqa: E402  (PROTOCOL.md 19) the Bluetooth remote
 WEB = Path(os.environ.get('WEB_DIR') or Path(__file__).resolve().parent.parent / 'ZigmonGateway' / 'web').resolve()
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 MODE = sys.argv[2] if len(sys.argv) > 2 else 'app'
@@ -115,6 +118,7 @@ MAX = MODE in ('slzb-max', 'slzb-max-off')          # (1.3.0)
 SLZB = MODE in ('slzb', 'slzb-wifi') + webmock_efr32.MODES + webmock_wifisniff.MODES or MAX
 EFR = webmock_efr32.Efr(MODE)
 WS = webmock_wifisniff.Sniff(MODE)
+HID = webmock_blehid.Hid(MODE)
 ETH_ON = SLZB or MODE == 'eth-static'
 BOARD = ({'id': 'slzb-06mg26u', 'name': 'SMLIGHT SLZB-06Mg26U', 'ethernet': True, 'gpio_header': False,
           'psram_expected': 2097152, 'psram_mode': 'quad', 'console': 'usb',
@@ -2041,7 +2045,7 @@ def all_modules():
     mods += [DEMO_MOD] if MODE == 'generic' else []
     mods += [dict(BS_MOD, overview=bs_overview()), dict(BP_MOD, overview=bp_overview())]
     mods += [dict(BTN_MOD, overview=btn_overview()), dict(HEALTH_MOD, overview={'text': 'Chip 47.3 \u00b0C' + (', diagnostics on' if HEALTH_SET['diagnostics'] else ''), 'level': 'ok'})]
-    return [with_switch(m) for m in mods] + irrf_modules() + gen.modules() + ([EFR.module_entry()] if SLZB else []) + [WS.module_entry()]
+    return [with_switch(m) for m in mods] + irrf_modules() + gen.modules() + ([EFR.module_entry()] if SLZB else []) + [WS.module_entry(), HID.module_entry()]
 
 
 # CHURN=1: the live numbers move on every answer (uptime, heap, counters...), so every poll of the page draws
@@ -2138,7 +2142,7 @@ class H(BaseHTTPRequestHandler):
         if p in ('/login', '/setup'):
             return self.send(200, {'ok': True, 'csrf': 'c' * 32})
         m = re.match(r'^/m/(\w+)/enabled$', p)
-        if m and body is not None and not (SLZB and m.group(1) == 'efr32radio') and m.group(1) not in gen.INFO:   # (EFR32, 1.3 generic) their own, below
+        if m and body is not None and not (SLZB and m.group(1) == 'efr32radio') and m.group(1) not in gen.INFO and m.group(1) != 'blehid':   # (EFR32, 1.3 generic, blehid) their own, below
             ENABLED[m.group(1)] = bool(body.get('enabled'))
             if m.group(1) in ('ir', 'rf433', 'lightremote'):   # those keep their switch with their settings
                 {'ir': IR, 'rf433': RF, 'lightremote': LR}[m.group(1)]['enabled'] = bool(body.get('enabled'))
@@ -2195,6 +2199,7 @@ class H(BaseHTTPRequestHandler):
             ents.update(gen.states())
             ents.update(EFR.states() if SLZB else {})
             ents.update(WS.states())
+            ents.update(HID.states())
             return self.send(200, {'ok': True, 'seq': 42, 'entities': ents, 'jobs': JOBS})
         if p == '/command' and body is not None:
             eid = body.get('entity', '')
@@ -2215,6 +2220,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(*rf_api(p, body))
         if p == '/m/lightremote' or p.startswith('/m/lightremote/'):
             return self.send(*lr_api(p, body))
+        if p == '/m/blehid' or p.startswith('/m/blehid/'):
+            return self.send(*HID.api(p, body, ENABLED_FIELD))
         if p == '/m/wifisniff' or p.startswith('/m/wifisniff/'):
             return self.send(*WS.api(p, body, ENABLED_FIELD, eth_status()['connected']))
         if SLZB and (p == '/m/efr32radio' or p.startswith('/m/efr32radio/')):

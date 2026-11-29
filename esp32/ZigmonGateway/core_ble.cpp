@@ -78,10 +78,22 @@ void releaseHeld() {
 
 bool holding() { return g_release != nullptr; }
 
+// (BLE HID) the peripheral role's hooks (core_ble.h)
+static Peripheral* volatile g_periph = nullptr;
+void setPeripheral(Peripheral* p) {
+  g_periph = p;
+  wake();
+}
+
 static void task(void*) {
   for (;;) {
     Job* j = nullptr;
     uint32_t w = blescan::idleWaitMs();
+    Peripheral* per = g_periph;
+    if (per && g_up) {
+      uint32_t pw = per->waitMs();
+      if (pw < w) w = pw;
+    }
     if (g_release) {
       int32_t left = (int32_t)(g_holdUntil - (uint32_t)millis());
       uint32_t l = left > 0 ? (uint32_t)left : 0;
@@ -93,14 +105,19 @@ static void task(void*) {
       g_running = true;
       bringUp();
       blescan::beforeJob();
+      per = g_periph;
+      if (per) per->beforeJob();
       if (!j->keepsHold()) releaseHeld();
       j->run();
       delete j;
+      if (per) per->afterJob();
       g_running = false;
       continue;
     }
     if (g_release && (int32_t)((uint32_t)millis() - g_holdUntil) >= 0) releaseHeld();
     if (!g_release) blescan::tick();   // also after a wake-up (a null job)
+    per = g_periph;
+    if (per && g_up) per->tick();
   }
 }
 

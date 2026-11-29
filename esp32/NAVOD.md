@@ -1827,3 +1827,54 @@ upozornění (~6 KB) a úloha parseru s 5 KB zásobníkem. Režim *Vypnuto* vrá
 (četnosti rámců, ztráty při zátěži, hodnoty šumu ESP32-S3), koexistence s BLE při odposlechu, kolik RAM uvolní
 *Vypnuto*, odhad vytížení proti známému rušnému kanálu a upozornění proti zkušební deautentizaci z vlastního
 zařízení.
+
+## 19. Bluetooth ovladač (modul `blehid`, ZIGMon 5.63)
+
+Brána se umí tvářit jako **Bluetooth LE klávesnice a dálkový ovladač**: televize, přehrávač nebo počítač se s ní
+spáruje jako s každou Bluetooth klávesnicí a od té chvíle ZIGMon - dashboard, pravidla, scény, skripty, Stream Deck -
+mačká její klávesy: šipky, OK, Zpět, Domů, Menu, hlasitost a ztlumení, přehrát / pozastavit, další / předchozí,
+kanály, tlačítko napájení (pokud ho hostitel zná), číslice, a píše text do vyhledávacího pole. Ve výchozím stavu
+vypnuto (PROTOCOL.md 19).
+
+**Párování.** Zapněte modul (Moduly → *Bluetooth remote*), stiskněte **Pair a new device** (brána je 120 s viditelná
+jako „ZIGMon Remote“ - jméno je nastavení) a vyberte ji na hostiteli:
+
+- **Samsung** (Tizen): Nastavení → Připojení → Správce externích zařízení → Správce vstupních zařízení → Seznam
+  zařízení Bluetooth;
+- **Android TV / Google TV**: Nastavení → Dálkové ovladače a příslušenství → Spárovat;
+- **Fire TV**: Nastavení → Ovladače a zařízení Bluetooth → Další zařízení Bluetooth;
+- **Apple TV**: Nastavení → Ovladače a zařízení → Bluetooth (bere ji jako klávesnici: text, šipky, Menu);
+- **Windows / macOS / Linux**: Bluetooth → Přidat zařízení.
+
+Párování „Just Works“ (brána nemá displej): na bráně se nic nepotvrzuje. Spárované zůstanou až **3 hostitelé**,
+**připojený je vždy jen jeden**. Spárovaný hostitel se po zapnutí připojí sám: brána pro něj vysílá (připojitelná,
+ale pro nikoho nového neviditelná). **Connect** na kartě jiného hostitele přepne spojení na něj (30 s pustí jen jeho);
+**Forget** smaže jeho párování (odeberte bránu i ze seznamu na hostiteli); hostitele si můžete přejmenovat.
+
+Stránka ukazuje spojení, vysílání, požadované časování spojení a BLE skenování vedle něj, hostitele a **ovladač na
+vyzkoušení** (podržené šipky, hlasitost a kanály se opakují) s polem pro text (píše se jako na americké klávesnici:
+pro text nastavte na hostiteli rozložení angličtina (US)).
+
+**V ZIGMonu** je každý hostitel zařízením a cílem `remote:<brána>:<hostitel>` v pravidlech, scénách a skriptech
+(klávesy, hlasitost, kanál, tlačítko napájení, text). **Televizi** v ZIGMonu lze s hostitelem propojit (Nastavení →
+Zařízení → Televize → *Bluetooth remote*): její klávesy pak jdou **přes Bluetooth brány**, nebo **po síti a Bluetooth
+jako záloha** (televize v pohotovosti nebo po síti nedostupná klávesy stejně dostane), nebo po síti jako dřív.
+Akce Stream Decku TV Key, TV Remote a TV Power fungují pro obojí - nový plugin není potřeba.
+
+**Sdílení rádia.** Spojení HID je dlouhodobé, vedle úloh Yeelocku, skenování BLE senzorů a vysílání ovladačů světel.
+Dokud je hostitel připojen, skenování poslouchá 30 ms ze 100 vedle Wi-Fi (předtím 40), nebo 60 ze 100 na Ethernetu
+s celým rádiem (předtím 100); vysílání se během každé BLE úlohy přeruší; příkaz pro Yeelock funguje i při spojení.
+**Link timing** (výchozí *Balanced* 30-50 ms, *Fast*, *Saver*) je to, oč brána hostitele žádá - rozhoduje hostitel.
+
+**Omezení.** Jedno spojení naráz; vypnutého hostitele po Bluetooth neprobudíte (mnoho televizí v pohotovosti
+neposlouchá); Power / Sleep jen tam, kde je hostitel zná; text jen tak, jak ho napíše americká klávesnice; vypnutí
+modulu nepotřebuje restart (služby zůstanou zaregistrované, ale nedosažitelné, až do něj). **Paměť**: GATT server a
+služby HID (několik KB interní RAM), úloha pro odesílání 3 KB, fronty (~2 KB) - jen když je zapnutý. **Flash**: GATT
+server NimBLE a modul přidají do obrazu asi 140 KB (obecný 2,84 MB, SLZB-06Mg26U 3,03 MB z 3 MB slotu aplikace - skoro
+plný); `GW_WITH_BLEHID 0` v `gw_config.h` (nebo `-DGW_WITH_BLEHID=0`) ho vynechá.
+
+**Co je potřeba ověřit na skutečném hardwaru**: párování a znovupřipojení s každým hostitelem - **hlavně se
+Samsungem** (který z Back / Escape, Home a Menu bere, zda tlačítko napájení nebo Sleep něco dělá, zda se po
+pohotovosti připojí znovu), s Android TV, Fire TV, Apple TV, Windows a macOS; časování kláves (stisk 40 ms) a
+rychlost psaní; parametry spojení, které který hostitel povolí; BLE skenování a příkaz pro Yeelock při připojeném
+hostiteli; vysílání ovladače světel během inzerování.

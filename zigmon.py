@@ -10502,7 +10502,9 @@ ESP_TYPES = ('lock', 'switch', 'sensor', 'binary_sensor', 'button', 'cover', 'nu
              'climate',
              # (5.61, PROTOCOL.md 11.9) a lamp: on/off, brightness (%), colour temperature (mired), hue,
              # saturation and colour (#rrggbb), night/white - as its features say; its state may be assumed
-             'light')
+             'light',
+             # (5.63, PROTOCOL.md 19) a host of the gateway's Bluetooth remote: keys, media keys, text
+             'remote')
 ESP_ID_RE = re.compile(r'^[0-9a-f]{12}$')
 # (5.62) A gateway that took over another's place ("Replace gateway", esp32/PROTOCOL.md 17.4): its
 # devices keep the ids of the one it replaced (esp:<old>:<entity>), so their history, rules, scenes
@@ -11048,6 +11050,10 @@ def esp_clean_entity(module, raw):
         out['mac'] = esp_mac_colons(raw['mac'])
     if isinstance(raw.get('parent'), str) and ESP_ENTITY_RE.match(raw['parent']):
         out['parent'] = raw['parent']
+    if kind == 'remote':
+        # (5.63, PROTOCOL.md 19) the key names its action "key" takes
+        out['keys'] = [k for k in (raw.get('keys') or [])[:120] if isinstance(k, str) and REMOTE_KEY_RE.match(k)] \
+            if isinstance(raw.get('keys'), list) else []
     if kind == 'light':
         # (5.61) what the lamp can do, the family of its remote, and that its state is assumed
         out['features'] = [f for f in ESP_LIGHT_FEATURES if f in (raw.get('features') or [])] \
@@ -12031,7 +12037,7 @@ class EspGateways(object):
                 continue
             rt = self._esp_rt_of(r['id'])
             for e in self.esp_used(r):
-                if not e.get('actions'):
+                if not e.get('actions') or e['type'] == 'remote':      # (5.63) a remote: target of its own
                     continue
                 st = (rt.get('states') or {}).get(e['id']) or {}
                 kind = 'number' if e['type'] == 'number' else 'enum' if e['type'] == 'select' and e.get('options') \
@@ -16219,6 +16225,8 @@ class EspGateways(object):
                 continue
             rt = self._esp_rt_of(r['id'])
             for e in self.esp_used(r):
+                if e['type'] == 'remote':
+                    continue                     # (5.63) a TV's way in, or an item of its own (_deck_remote_items)
                 st = (rt.get('states') or {}).get(e['id']) or {}
                 dev_id = self.esp_device_id(r['id'], e['id'])
                 online = bool(rt.get('online')) and st.get('available', True) is not False
@@ -18515,8 +18523,13 @@ class SamsungTVs(object):
                         'secure': r.get('secure', True) is not False if brand == 'lg' else None,
                         'lg_ports': list(self._lg_ports(r)) if brand == 'lg' else None,
                         'toast': r.get('toast') is True, 'volume': rt.get('volume'), 'muted': rt.get('muted'),
-                        'inputs': [dict(i) for i in r.get('inputs') or [] if isinstance(i, dict)]})
+                        'inputs': [dict(i) for i in r.get('inputs') or [] if isinstance(i, dict)],
+                        'ble': self._tv_ble_view(r)})                  # (5.63) a gateway's Bluetooth remote
+        linked = {(b['gw'], b['host']): t['name'] for t in out for b in [t['ble']] if b}
         return {'ok': True, 'tvs': out, 'most': self.TV_MOST,
+                'ble_hosts': [{'gw': h['gw'], 'host': h['host'], 'name': h['name'], 'gw_name': h['gw_name'],
+                               'connected': h['connected'], 'value': h['value'], 'device': h['device'],
+                               'tv': linked.get((h['gw'], h['host']))} for h in self.remote_hosts()],
                 'keys': [{'key': k, 'name': n, 'group': g} for k, n, g in TV_KEYS],
                 'keysets': {b: [{'key': k, 'name': n, 'group': g} for k, n, g in tv_brand_keys(b)] for b in TV_BRANDS}}
 
@@ -18537,6 +18550,7 @@ class SamsungTVs(object):
                         'app': rt.get('app') or '', 'app_id': rt.get('app_id') or '', 'since': rt.get('since') or None,
                         'connected': bool(rt.get('ws') is not None and not rt['ws'].closed),
                         'can_wake': self._tv_can_wake(r, rt), 'favourites': favs,
+                        'ble': self._tv_ble_view(r),           # (5.63) keys over a gateway's Bluetooth remote
                         'apps': [{'id': a['id'], 'name': a['name']} for a in (r.get('apps') or [])[:self.TV_APPS_MOST]
                                  if isinstance(a, dict)],
                         'error': (rt.get('error') or '') if rt.get('kind') in ('cert', 'denied') else ''})
@@ -19100,7 +19114,27 @@ class SamsungTVs(object):
 
     def tv_command(self, tvid, do, origin='the dashboard', value=None, quiet=False):
         """One command: (ok, words). do: on, off, toggle, power:<x>, key:KEY_X[@s], app:<x>,
-        volume:<x>, channel:<x>, source - or key/app/power/volume/channel/text with `value`."""
+        volume:<x>, channel:<x>, source - or key/app/power/volume/channel/text with `value`. (5.63) A TV linked
+        to a gateway's Bluetooth remote: over it ("ble"), or over the network and then over it ("fallback")."""
+        row = self.tv_row(tvid)
+        link = self._tv_ble_link(row) if row is not None else None
+        if link is None or link['via'] == 'network' or row.get('enabled', True) is False:
+            return self._tv_command_net(tvid, do, origin, value, quiet)
+        full = self.remote_do_text(do, value)
+        if link['via'] == 'ble':
+            if not self._tv_ble_takes(full):
+                return self._tv_command_net(tvid, do, origin, value, quiet)   # an app, an input: the network's
+            return self._tv_ble_do(row, link, full, origin, quiet)
+        ok, words = self._tv_command_net(tvid, do, origin, value, quiet)
+        if ok or not self._tv_ble_takes(full):
+            return ok, words
+        ok2, words2 = self._tv_ble_do(row, link, full, origin, quiet)
+        if ok2:
+            return True, '%s - the network did not take it (%s)' % (words2, tv_words(words, 60))
+        return False, '%s; over Bluetooth: %s' % (words, words2)
+
+    def _tv_command_net(self, tvid, do, origin='the dashboard', value=None, quiet=False):
+        """One command over the network (the TV's own protocol): (ok, words)."""
         row = self.tv_row(tvid)
         if row is None:
             return False, 'no such TV'
@@ -19483,9 +19517,11 @@ class SamsungTVs(object):
             if not ok:
                 raise TvError('bad', words)
             return {'ok': True, 'message': words}
+        if act == 'ble':
+            return self.tv_ble_set(tvid, body, by)               # (5.63) a gateway's Bluetooth remote
         raise ValueError('action is one of discover, probe, add, pair, pair_status, pair_pin, pair_cancel, apps, '
                          'favourites, rename, wol, toast_opt, enable, disable, reconnect, remove, key, app, power, '
-                         'volume, channel, text, input, toast')
+                         'volume, channel, text, input, toast, ble')
 
     def tv_dashboard_command(self, body, who):
         """POST /api/tv/command: {id: tv:<id>, action: key|app|power|volume|channel|text, value}."""
@@ -19553,6 +19589,14 @@ class SamsungTVs(object):
             power = rt.get('power')
             apps, favs = self._tv_apps_view(r)
             usable = bool(r.get('paired_at')) and rt.get('kind') != 'cert'
+            ble = self._tv_ble_view(r)                     # (5.63) keys over a gateway's Bluetooth remote
+            keys = [k for k, _n, _g in tv_brand_keys(tv_brand(r))]
+            if ble and ble['via'] != 'network':
+                usable = (usable and ble['via'] == 'fallback') or ble['connected']
+                if ble['via'] == 'ble':
+                    keys = [k for k in keys if k in TV_BLE_KEYS] + [k for k in TV_BLE_KEYS if k not in keys]
+                else:
+                    keys = keys + [k for k in TV_BLE_KEYS if k not in keys]
             app = rt.get('app') or ''
             vtext = app or {'on': 'On', 'standby': 'Standby', 'off': 'Off'}.get(power or '', '—')
             out.append({'id': dev_id, 'name': self._tv_name(r), 'room': rooms.get(dev_id), 'kind': 'tv', 'icon': 'tv',
@@ -19561,13 +19605,15 @@ class SamsungTVs(object):
                         'state': {'on': None if power is None else power == 'on', 'value': None, 'value_text': vtext,
                                   'attrs': {'power': power or 'unknown', 'app': app, 'app_id': rt.get('app_id') or '',
                                             'paired': bool(r.get('paired_at')), 'cert_bad': rt.get('kind') == 'cert',
-                                            'can_wake': self._tv_can_wake(r, rt), 'model': r.get('model') or '',
-                                            'brand': tv_brand(r)},
+                                            'can_wake': self._tv_can_wake(r, rt) or bool(ble and ble['connected']),
+                                            'model': r.get('model') or '', 'brand': tv_brand(r),
+                                            'bluetooth': bool(ble and ble['via'] != 'network'),
+                                            'bluetooth_connected': bool(ble and ble['connected'])},
                                   'online': usable, 'battery': None, 'at': rt.get('polled') or None},
                         '_target': dev_id, '_do': 'tv', '_new': True,
                         '_tv': {'apps': [{'id': a['id'], 'name': a['name'], 'fav': a['fav']} for a in
                                          (favs + [x for x in apps if not x['fav']])][:self.TV_APPS_MOST],
-                                'brand': tv_brand(r), 'keys': [k for k, _n, _g in tv_brand_keys(tv_brand(r))]}})
+                                'brand': tv_brand(r), 'keys': keys}})
         return out
 
     def _deck_tv_do(self, inst, mine, item, action, body):
@@ -20136,7 +20182,317 @@ def contacts_csv(book):
     return '\ufeff' + buf.getvalue()
 
 
-class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
+# ---- (5.63, esp32/PROTOCOL.md 19) an ESP32 gateway's Bluetooth remote: a TV's other way in, and remote: targets ----
+# A gateway with the module `blehid` is a Bluetooth LE keyboard and remote paired with a TV, a streamer or a PC (a
+# "host"); each host is an entity of type `remote` (blehid.<host>: actions key, media, text, connect, disconnect).
+# A TV of ZIGMon may be linked to one: its keys then go over the gateway's Bluetooth ("ble"), or over the network
+# with Bluetooth as the fallback ("fallback"), or over the network as before ("network", the link kept). A host that
+# is not a TV is a target of its own, remote:<gateway>:<host>, in rules, scenes, scripts and on the Stream Deck.
+# The TV's key codes as Bluetooth HID keys (the names the gateway takes, hid_report.cpp); a remote: target also takes
+# the gateway's own names (key:up, key:volup).
+TV_BLE_KEYS = {'KEY_UP': 'up', 'KEY_DOWN': 'down', 'KEY_LEFT': 'left', 'KEY_RIGHT': 'right', 'KEY_ENTER': 'ok',
+               'KEY_RETURN': 'back', 'KEY_EXIT': 'esc', 'KEY_HOME': 'home', 'KEY_MENU': 'menu', 'KEY_INFO': 'info',
+               'KEY_GUIDE': 'guide', 'KEY_TOOLS': 'context', 'KEY_PAGEUP': 'pageup', 'KEY_PAGEDOWN': 'pagedown',
+               'KEY_VOLUP': 'volup', 'KEY_VOLDOWN': 'voldown', 'KEY_MUTE': 'mute', 'KEY_CHUP': 'chup',
+               'KEY_CHDOWN': 'chdown', 'KEY_POWER': 'power', 'KEY_PLAY': 'play', 'KEY_PAUSE': 'pause',
+               'KEY_PLAYPAUSE': 'playpause', 'KEY_STOP': 'stop', 'KEY_FF': 'ff', 'KEY_REWIND': 'rewind',
+               'KEY_REC': 'record', 'KEY_NEXT': 'next', 'KEY_PREV': 'prev',
+               **{'KEY_%d' % i: str(i) for i in range(10)}}
+TV_BLE_VIAS = ('network', 'ble', 'fallback')
+TV_BLE_VIA_WORDS = {'network': 'over the network', 'ble': 'over the gateway’s Bluetooth remote',
+                    'fallback': 'over the network, Bluetooth as the fallback'}
+REMOTE_HOST_RE = re.compile(r'^[a-z0-9]{1,8}$')
+REMOTE_KEY_RE = re.compile(r'^[a-z0-9_]{1,12}$')
+BLE_REMOTE_CAPS = {'numbers': True, 'colours': False, 'channels': True, 'mute': True, 'text': True, 'source': False,
+                   'inputs': False, 'toast': False, 'wake': 'none', 'volume_level': False, 'swipe': False,
+                   'back_word': 'Back', 'ok_word': 'OK', 'playpause': True, 'bluetooth': True}
+
+
+class BleRemotes(object):
+    """(5.63) The gateways' Bluetooth remotes, mixed into the Daemon (esp32/PROTOCOL.md 19)."""
+
+    # -- what there is --
+    @staticmethod
+    def remote_device_id(gwid, host):
+        return 'remote:%s:%s' % (ESP_DEV_ALIAS.get(gwid, gwid), host)
+
+    @staticmethod
+    def remote_split(spec):
+        """(gateway id, host id) of remote:<gw>:<host>, or None."""
+        m = re.match(r'^remote:([0-9a-f]{12}):([a-z0-9]{1,8})$', str(spec or ''))
+        if not m:
+            return None
+        gw = next((new for new, old in ESP_DEV_ALIAS.items() if old == m.group(1)), m.group(1))
+        return gw, m.group(2)
+
+    def remote_hosts(self, enabled_only=True):
+        """Every gateway host of the Bluetooth remote: {gw, host, eid, name, connected, value, gw_name, online}."""
+        out = []
+        for r in self.esp_rows():
+            if enabled_only and r.get('enabled', True) is False:
+                continue
+            rt = self._esp_rt_of(r['id'])
+            for e in self.esp_used(r):
+                if e.get('type') != 'remote' or e.get('module') != 'blehid' or not e['id'].startswith('blehid.'):
+                    continue
+                host = e['id'][7:]
+                if not REMOTE_HOST_RE.match(host):
+                    continue
+                st = (rt.get('states') or {}).get(e['id']) or {}
+                attrs = st.get('attrs') or {}
+                online = bool(rt.get('online')) and st.get('available', True) is not False
+                out.append({'gw': r['id'], 'host': host, 'eid': e['id'], 'name': self._esp_name_of(r, e),
+                            'gw_name': r.get('name') or r['id'], 'online': online,
+                            'connected': online and attrs.get('connected') is True,
+                            'value': st.get('value') if online else 'offline',
+                            'address': attrs.get('address') or '', 'keys': [k for k in e.get('keys') or []],
+                            'device': self.remote_device_id(r['id'], host)})
+        return out
+
+    def remote_host(self, gwid, host):
+        return next((x for x in self.remote_hosts(enabled_only=False) if x['gw'] == gwid and x['host'] == host), None)
+
+    def _tv_ble_link(self, row):
+        """A TV's link to a gateway's host, as kept: {gw, host, via} - or None."""
+        b = (row or {}).get('ble')
+        if not isinstance(b, dict) or not ESP_ID_RE.match(str(b.get('gw') or '')) or \
+                not REMOTE_HOST_RE.match(str(b.get('host') or '')) or b.get('via') not in TV_BLE_VIAS:
+            return None
+        return {'gw': b['gw'], 'host': b['host'], 'via': b['via']}
+
+    def _tv_ble_view(self, row):
+        link = self._tv_ble_link(row)
+        if link is None:
+            return None
+        h = self.remote_host(link['gw'], link['host'])
+        return dict(link, name=h['name'] if h else '', gw_name=h['gw_name'] if h else '',
+                    connected=bool(h and h['connected']), present=h is not None, via_word=TV_BLE_VIA_WORDS[link['via']])
+
+    def _remote_linked(self):
+        """(gw, host) of every host a TV is linked to (its keys go through the TV)."""
+        out = set()
+        for r in self.tv_rows():
+            link = self._tv_ble_link(r)
+            if link and link['via'] != 'network':
+                out.add((link['gw'], link['host']))
+        return out
+
+    # -- sending --
+    @staticmethod
+    def remote_do_text(do, value=None):
+        """A command as one text: key:KEY_X, volume:up, power:toggle, text:..., media:volup."""
+        do = str(do or '').strip()
+        low = do.lower()
+        if value is not None and low in ('key', 'app', 'power', 'volume', 'channel', 'text', 'input', 'toast', 'media'):
+            do = '%s:%s' % (low, str(value).strip() if low != 'text' else str(value))
+            low = do.lower()
+        if low in ('on', 'off', 'toggle'):
+            do = 'power:' + low
+        elif low == 'source':
+            do = 'key:KEY_SOURCE'
+        return do
+
+    @staticmethod
+    def remote_command_of(do, keys=None):
+        """(action, args, words) the gateway takes for a command - or (None, None, why)."""
+        low = do.lower()
+        head, _, rest = do.partition(':')
+        head = head.lower().strip()
+        if head == 'power' and rest.lower() in TV_POWERS:
+            return 'key', {'key': 'power'}, 'the power key'
+        if head == 'volume' and rest.lower() in ('up', 'down', 'mute'):
+            k = {'up': 'volup', 'down': 'voldown', 'mute': 'mute'}[rest.lower()]
+            return 'key', {'key': k}, {'volup': 'volume up', 'voldown': 'volume down', 'mute': 'mute'}[k]
+        if head == 'channel' and rest.lower() in ('up', 'down'):
+            return 'key', {'key': 'ch' + rest.lower()}, 'channel ' + rest.lower()
+        if head in ('key', 'media'):
+            key, _, held = rest.strip().partition('@')
+            name = TV_BLE_KEYS.get(key.upper()) if key.upper().startswith('KEY_') else key.lower()
+            if not name or not REMOTE_KEY_RE.match(name) or (keys and name not in keys):
+                return None, None, 'the Bluetooth remote has no key %s' % tv_words(key, 24)
+            args = {'key': name}
+            if held:
+                num = numeric(held.rstrip('sS'))
+                if num is None or not 0.2 <= num <= 10:
+                    return None, None, 'a key is held 0.2 to 10 s'
+                args.update(mode='hold', ms=int(num * 1000))
+            return ('media' if head == 'media' else 'key'), args, TV_KEY_NAMES.get(key.upper(), name)
+        if head == 'text':
+            words = rest
+            if not 1 <= len(words) <= 200:
+                return None, None, 'the text is 1 to 200 characters'
+            if any(not 0x20 <= ord(c) < 0x7f for c in words):
+                return None, None, 'the Bluetooth remote types ASCII letters, digits and punctuation only (a US keyboard layout)'
+            return 'text', {'text': words}, 'text typed'
+        if head in ('app', 'input', 'toast'):
+            return None, None, 'a Bluetooth remote sends keys and text - not %s' % {
+                'app': 'apps (start it from the TV’s Home)', 'input': 'inputs', 'toast': 'messages'}[head]
+        return None, None, 'a Bluetooth remote takes key:KEY_..., volume:up|down|mute, channel:up|down, power:toggle ' \
+                           'or text:... - not %s' % tv_words(low, 30)
+
+    def remote_send(self, gwid, host, do, origin='the dashboard', quiet=False, value=None, label=None):
+        """One command to a gateway's host: (ok, words)."""
+        row = self.esp_row(gwid)
+        if row is None:
+            return False, 'no such gateway'
+        if row.get('enabled', True) is False:
+            return False, '%s is switched off in ZIGMon' % (row.get('name') or gwid)
+        eid = 'blehid.' + host
+        ent = next((e for e in self.esp_used(row) if e['id'] == eid and e.get('type') == 'remote'), None)
+        if ent is None:
+            return False, 'the gateway %s has no Bluetooth host %s any more' % (row.get('name') or gwid, host)
+        name = label or self._esp_name_of(row, ent)
+        action, args, words = self.remote_command_of(self.remote_do_text(do, value), ent.get('keys') or None)
+        if action is None:
+            return False, '%s: %s' % (name, words)
+        if action not in (ent.get('actions') or []):
+            return False, '%s takes %s' % (name, ', '.join(ent.get('actions') or []) or 'nothing')
+        dev_id = self.esp_device_id(gwid, eid)
+        try:
+            self._esp_call(row, 'POST', '/command', {'entity': eid, 'action': action, 'args': args})
+        except EspError as e:
+            words_e = ('%s is busy - try again in a moment' % name) if e.status == 409 and 'busy' in e.words else \
+                ('%s: %s' % (name, e.words))
+            if not quiet:
+                self.store.add_event('control', '%s: %s was not sent over Bluetooth %s (%s)' % (
+                    name, words, self._esp_by(origin), e.words[:100]), 'warn', dev_id)
+            return False, words_e
+        if not quiet:
+            log('%s: %s over Bluetooth %s' % (name, words, self._esp_by(origin)), 'debug')
+        return True, '%s: %s (Bluetooth)' % (name, words)
+
+    # -- a TV linked to a host --
+    @staticmethod
+    def _tv_ble_takes(do):
+        return do.lower().partition(':')[0] in ('key', 'volume', 'channel', 'power', 'text')
+
+    def _tv_ble_do(self, row, link, do, origin, quiet):
+        """A TV's command over the gateway's Bluetooth remote. The power key is a toggle: on and off are sent only
+        when the TV is not already so, as far as ZIGMon knows."""
+        name = self._tv_name(row)
+        head, _, arg = do.partition(':')
+        if head.lower() == 'power':
+            now = self._tv_rt_of(row['id']).get('power')
+            arg = arg.lower()
+            if arg == 'on' and now == 'on':
+                return True, '%s is already on' % name
+            if arg == 'off' and now in ('off', 'standby'):
+                return True, '%s is already %s' % (name, 'in standby' if now == 'standby' else 'off')
+        if head.lower() == 'key' and arg.upper().partition('@')[0] == 'KEY_POWER':
+            self._tv_after_power(row['id'])
+        ok, words = self.remote_send(link['gw'], link['host'], do, origin, quiet, label=name)
+        if ok and head.lower() == 'power':
+            self._tv_after_power(row['id'])
+            if not quiet:
+                self.store.add_event('control', '%s: the power key over Bluetooth %s' % (name, self._tv_by(origin)), 'info',
+                                     self.tv_device_id(row['id']))
+        return ok, words
+
+    def tv_ble_set(self, tvid, body, by=''):
+        """Link a TV to a gateway's host (gw, host, via), or unlink it (gw empty)."""
+        row = self.tv_row(tvid)
+        if row is None:
+            raise ValueError('no such TV')
+        name = self._tv_name(row)
+        gw = str(body.get('gw') or '').strip().lower()
+        if not gw:
+            self._tv_change(tvid, ble=None)
+            self.store.add_event('device', '%s: no Bluetooth remote any more (%s)' % (name, by or 'the dashboard'), 'info',
+                                 self.tv_device_id(tvid))
+            self.bump()
+            return {'ok': True, 'message': '%s: keys over the network only' % name}
+        host = str(body.get('host') or '').strip().lower()
+        via = str(body.get('via') or 'fallback').strip().lower()
+        if via not in TV_BLE_VIAS:
+            raise ValueError('via is network, ble or fallback')
+        h = self.remote_host(gw, host) if ESP_ID_RE.match(gw) and REMOTE_HOST_RE.match(host) else None
+        if h is None:
+            raise ValueError('that gateway has no such Bluetooth host - pair the TV with the gateway’s Bluetooth remote first')
+        other = next((self._tv_name(r) for r in self.tv_rows() if r['id'] != tvid and (self._tv_ble_link(r) or {}).get('gw') == gw
+                      and (self._tv_ble_link(r) or {}).get('host') == host), None)
+        if other:
+            raise ValueError('%s is linked to that host already' % other)
+        self._tv_change(tvid, ble={'gw': gw, 'host': host, 'via': via})
+        self.store.add_event('device', '%s: keys %s (%s on %s; %s)' % (name, TV_BLE_VIA_WORDS[via], h['name'], h['gw_name'],
+                                                                        by or 'the dashboard'), 'info', self.tv_device_id(tvid))
+        self._deck_items_kept = None
+        self.bump()
+        return {'ok': True, 'message': '%s: keys %s' % (name, TV_BLE_VIA_WORDS[via])}
+
+    # -- targets (rules, scenes, scripts) --
+    def remote_targets(self):
+        """Every host as the editors offer targets: what a Bluetooth remote does (keys, volume, power, text)."""
+        out = []
+        for h in self.remote_hosts():
+            out.append({'value': h['device'], 'key': 'power', 'name': h['name'], 'kind': 'remote', 'online': h['connected'],
+                        'state': h['value'], 'gateway': h['gw_name'],
+                        'tv': {'apps': [], 'brand': 'remote', 'caps': dict(BLE_REMOTE_CAPS), 'inputs': [],
+                               'keys': self._remote_tv_keys(h)}})
+        return out
+
+    @staticmethod
+    def _remote_tv_keys(h):
+        """The KEY_ codes a host's keys are (for the Stream Deck's TV actions, whose keys are KEY_...)."""
+        have = set(h.get('keys') or TV_BLE_KEYS.values())
+        return [k for k, n in TV_BLE_KEYS.items() if n in have]
+
+    def remote_label(self, spec):
+        got = self.remote_split(spec)
+        h = self.remote_host(*got) if got else None
+        return ('%s (Bluetooth remote)' % h['name']) if h else 'a Bluetooth remote that is gone'
+
+    # -- the Stream Deck: a host that is not a TV's, as a TV item --
+    def _deck_remote_items(self, rooms):
+        out = []
+        linked = self._remote_linked()
+        for h in self.remote_hosts():
+            if (h['gw'], h['host']) in linked:
+                continue                       # its keys go through the TV's item
+            dev_id = h['device']
+            room = rooms.get(dev_id) or rooms.get(self.esp_device_id(h['gw'], h['eid']))
+            vtext = {'connected': 'Connected', 'advertising': 'Waiting', 'idle': 'Idle', 'offline': 'Offline'}.get(h['value'], '—')
+            out.append({'id': dev_id, 'name': h['name'], 'room': room, 'kind': 'tv', 'icon': 'tv', 'cap': 'tv',
+                        'actions': ['toggle', 'on', 'off', 'power', 'key', 'volume', 'channel'], 'attrs': [],
+                        'state': {'on': None, 'value': None, 'value_text': vtext,
+                                  'attrs': {'power': 'unknown', 'app': '', 'app_id': '', 'paired': True, 'cert_bad': False,
+                                            'can_wake': h['connected'], 'model': 'Bluetooth remote on %s' % h['gw_name'],
+                                            'brand': 'remote', 'bluetooth': True, 'connected': h['connected']},
+                                  'online': h['connected'], 'battery': None, 'at': None},
+                        '_target': dev_id, '_do': 'remote', '_new': True,
+                        '_tv': {'apps': [], 'brand': 'remote', 'keys': self._remote_tv_keys(h)}})
+        return out
+
+    def _deck_remote_do(self, inst, mine, item, action, body):
+        """A remote item's press: the power key, a key, the volume, the channel - at once, as a TV's."""
+        got = self.remote_split(item['id'])
+        if got is None:
+            return 404, {'ok': False, 'error': 'no such remote'}
+        value = body.get('value')
+        if action in ('toggle', 'on', 'off'):
+            action, value = 'power', action
+        words_of = {'power': TV_POWERS, 'volume': ('up', 'down', 'mute'), 'channel': ('up', 'down')}
+        if action in words_of:
+            if not isinstance(value, str) or value.strip().lower() not in words_of[action]:
+                return 400, {'ok': False, 'error': '%s takes %s' % (action, ', '.join(words_of[action]))}
+            value = value.strip().lower()
+        elif action == 'key':
+            if not isinstance(value, str) or not TV_KEY_RE.match(value.strip().upper()):
+                return 400, {'ok': False, 'error': 'key is a key code, like KEY_VOLUP'}
+            value = value.strip().upper()
+        else:
+            return 400, {'ok': False, 'error': '%s takes %s' % (item['name'], ', '.join(item['actions']))}
+        origin = "Stream Deck '%s'" % (inst.get('name') or 'Stream Deck')
+        ok, words = self.remote_send(got[0], got[1], action, origin, quiet=action in ('key', 'volume', 'channel'), value=value)
+        if not ok:
+            return 409, {'ok': False, 'error': words, 'tv': True}
+        if action in ('key', 'volume', 'channel'):
+            self._deck_items_kept = None
+            now = next((it for it in self.deck_items() if it['id'] == item['id']), item)
+            return 200, {'ok': True, 'said': words, 'state': dict(now['state'])}
+        return self._deck_said(inst, mine, item['id'], item, words)
+
+
+class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
     def __init__(self, storage=None):
         open_log()
         # every line from here on is written by a thread of its own, so that
@@ -24962,7 +25318,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
         rooms = self._ntf_rooms()
         out = []
         for part in (self._deck_house_items, self._deck_zb_items, self._deck_reading_items, self._deck_esp_items,
-                     self._deck_tv_items):
+                     self._deck_tv_items, self._deck_remote_items):
             try:
                 out.extend(part(rooms))
             except Exception as e:                           # noqa: BLE001
@@ -25528,6 +25884,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             return self._deck_sms_do(inst, mine, item, body)          # (5.59.4) handed to the desktop app
         if item.get('_do') == 'tv':
             return self._deck_tv_do(inst, mine, item, action, body)   # a Samsung TV: done at once
+        if item.get('_do') == 'remote':
+            return self._deck_remote_do(inst, mine, item, action, body)   # (5.63) a gateway's Bluetooth remote
         was_on = item['state'].get('on')
         do, words, target = self._deck_command(item, action, body)
         if do is None:
@@ -49606,6 +49964,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             # a Samsung TV: tv:<id>, power, keys, apps
             tvid = self.tv_split(spec)
             return spec if tvid and self.tv_row(tvid) is not None else None
+        if spec.startswith('remote:'):
+            # (5.63) a host of a gateway's Bluetooth remote: remote:<gateway>:<host>, keys, volume, power, text
+            got = self.remote_split(spec)
+            return spec if got and self.remote_host(*got) is not None else None
         if spec.startswith('esp:'):
             # (5.59.4) an entity of an ESP32 gateway: esp:<gateway>:<entity>, one that does something
             got = self.esp_split(spec)
@@ -49939,6 +50301,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
         if spec.startswith('tv:'):
             row = self.tv_row(self.tv_split(spec) or '')
             return self._tv_name(row) if row else 'a TV that is gone'
+        if spec.startswith('remote:'):
+            return self.remote_label(spec)                   # (5.63)
         if spec.startswith('esp:'):
             got = self.esp_split(spec)                       # (5.59.4)
             row = self.esp_row(got[0]) if got else None
@@ -50021,6 +50385,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
         if spec.startswith('tv:'):
             tvid = self.tv_split(spec)
             return [('tv', tvid)] if tvid else []
+        if spec.startswith('remote:'):
+            got = self.remote_split(spec)                    # (5.63)
+            return [('remote', got[0], got[1])] if got else []
         if spec.startswith('esp:'):
             got = self.esp_split(spec)                       # (5.59.4)
             return [('esp', got[0], got[1])] if got else []
@@ -50194,6 +50561,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             # a Samsung TV: power (Wake-on-LAN, KEY_POWER), a key, an app - over its pinned websocket
             threading.Thread(target=self.tv_command, args=(target[1], do, origin),
                              name='tv-command', daemon=True).start()
+            return
+        if target[0] == 'remote':
+            # (5.63) a gateway's Bluetooth remote: a key, the volume, the power key, text - to the host it is paired with
+            threading.Thread(target=self.remote_send, args=(target[1], target[2], do, origin),
+                             name='remote-command', daemon=True).start()
             return
         if target[0] == 'esp':
             # (5.59.4) an ESP32 gateway's entity: its action, signed, over HTTPS pinned to it
@@ -59471,7 +59843,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             'rule_ops': RULE_OPS,
             # what is on trial, so the editors can mark it: {section: {id: file}}
             'trial_ids': self.trial_marks(),
-            'switch_targets': self.zigbee_targets() + self.heating_targets() + self.esp_targets() + self.tv_targets(),
+            'switch_targets': self.zigbee_targets() + self.heating_targets() + self.esp_targets() + self.tv_targets() +
+            self.remote_targets(),
             # (5.59.4) the ESP32 gateways and what they carry: no key, address or fingerprint
             'esp': self.esp_dashboard(),
             # the Samsung TVs: their power, app and favourites - no token, address or certificate
