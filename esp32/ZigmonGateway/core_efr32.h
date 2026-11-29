@@ -147,7 +147,10 @@ bool resetRadio(String& err);
 // (RT_CONSOLE with its line: one line of printable ASCII; its answer only in routerJson, never in the log) - false with err
 // when the router does not run, its console does not answer or a job is still running. A refresh asked more often than
 // every 15 s is a no-op. routerJson: what the last refresh read (network, children, neighbors, counters), the last action.
-enum RouterJob : uint8_t { RT_NONE = 0, RT_REFRESH, RT_JOIN, RT_LEAVE, RT_IDENTIFY, RT_CONSOLE };
+// RT_CONSOLE and RT_LISTEN (diagnostics: what the EFR32 sends for 5 s, raw, after a RESET when line is "reset") are taken
+// with the console silent too: the admin's way to see what the image says, if anything (a console line that is answered
+// makes the console "answering" again).
+enum RouterJob : uint8_t { RT_NONE = 0, RT_REFRESH, RT_JOIN, RT_LEAVE, RT_IDENTIFY, RT_CONSOLE, RT_LISTEN };
 bool routerRequest(int job, const char* line, String& err);
 void routerJson(JsonObject o);
 

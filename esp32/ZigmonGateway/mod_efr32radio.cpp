@@ -512,14 +512,15 @@ class Efr32Radio : public Module {
     if (!strncmp(nm, "router_", 7)) {
       const char* a = nm + 7;
       int job = !strcmp(a, "refresh") ? efr32::RT_REFRESH : !strcmp(a, "join") ? efr32::RT_JOIN : !strcmp(a, "leave") ? efr32::RT_LEAVE
-              : !strcmp(a, "identify") ? efr32::RT_IDENTIFY : !strcmp(a, "console") ? efr32::RT_CONSOLE : -1;
+              : !strcmp(a, "identify") ? efr32::RT_IDENTIFY : !strcmp(a, "console") ? efr32::RT_CONSOLE
+              : !strcmp(a, "listen") ? efr32::RT_LISTEN : -1;
       if (job < 0) { err = "not found"; return 404; }
       if (job == efr32::RT_LEAVE && strcmp(in["confirm"] | "", efr::RT_CONFIRM_LEAVE)) {
         err = String("confirm: type ") + efr::RT_CONFIRM_LEAVE + " (the router leaves its Zigbee network; devices routed through it "
               "look for another way, and it must be paired again to come back)";
         return 400;
       }
-      if (!efr32::routerRequest(job, in["line"] | "", err)) return 409;
+      if (!efr32::routerRequest(job, job == efr32::RT_LISTEN ? ((in["reset"] | false) ? "reset" : "") : (in["line"] | ""), err)) return 409;
       if (job == efr32::RT_LEAVE) LOGW(MOD, "the Zigbee router is asked to leave its network (web UI)");
       else if (job == efr32::RT_JOIN) LOGI(MOD, "the Zigbee router looks for a network to join (web UI)");
       efr32::routerJson(out);

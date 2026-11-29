@@ -148,6 +148,10 @@ class RadioMode:
     def router_view(self):
         r = self.router
         out = {'ok': True, 'running': self.state in ROUTERS, 'console': r is not None, 'busy': False, 'confirm_leave': 'LEAVE', 'events': []}
+        if self.rt_console:
+            out['console_last'] = self.rt_console
+        if getattr(self, 'rt_raw', None):
+            out['raw_last'] = self.rt_raw
         if not r:
             out['network'] = None
             return out
@@ -170,17 +174,30 @@ class RadioMode:
             out['events'] = ['Identify start: endpoint=1, time=10', 'Identify run: endpoint=1, time=10']
         if self.rt_action:
             out['last_action'] = self.rt_action
-        if self.rt_console:
-            out['console_last'] = self.rt_console
         return out
 
     def router_post(self, call, body):
         if self.state not in ROUTERS:
             return 409, {'ok': False, 'error': 'the EFR32 does not run the Zigbee router'}
+        what = call[len('router_'):]
+        if what == 'listen':   # (diagnostics) the raw UART listen, as core_efr32's routerListen says it
+            if self.router:
+                heard = (self.router.feed(b'') or b'') + b'\r\n> '
+            else:   # the silent one: a little noise, as at a wrong speed
+                heard = b'\x00\xf0\xff\x80' if body.get('reset') else b''
+            self.rt_raw = {'bytes': len(heard), 'shown': len(heard), 'reset': bool(body.get('reset')), 'ms': 5000,
+                           'hex': ' '.join('%02X' % c for c in heard),
+                           'text': ''.join(chr(c) if c == 10 or 32 <= c < 127 else '.' for c in heard), 'at': int(time.time())}
+            return 202, self.router_view()
         if not self.router:
+            if what == 'console':   # with the console silent the line is still sent: nothing heard
+                line = str(body.get('line', ''))
+                if not line.strip() or len(line) > 120 or any(ord(c) < 32 or ord(c) > 126 for c in line):
+                    return 409, {'ok': False, 'error': 'line: printable ASCII only, one line'}
+                self.rt_console = {'line': line, 'answer': '(nothing heard in 4 s)', 'at': int(time.time())}
+                return 202, self.router_view()
             return 409, {'ok': False, 'error': 'the router\'s console does not answer: Check again (it restarts the radio)'}
         r = self.router
-        what = call[len('router_'):]
         if what == 'leave' and body.get('confirm') != 'LEAVE':
             return 400, {'ok': False, 'error': 'confirm: type LEAVE (the router leaves its Zigbee network)'}
         cmd = {'join': 'plugin network-steering start 0', 'leave': 'network leave', 'identify': 'write 1 0x0003 0x0000 1 0x21 {0A00}'}.get(what)
