@@ -6780,8 +6780,6 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-radio-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
   .espfw-art.sm{width:32px;height:32px;border-radius:10px;background:var(--ok-bg, rgba(63,185,80,.12));color:var(--ok, #3fb950);border-color:rgba(63,185,80,.35)}
   .espfw-radio .note{margin:0}
-  .espfw-rrepo .espfw-chip{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
-  .espfw-rrepo .espfw-board{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .espfw-art{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--info-bg);color:var(--info);border:1px solid rgba(88,166,255,.35)}
   .espfw-ht{display:flex;flex-direction:column;min-width:0;flex:1 1 220px} .espfw-ht b{font-size:15.5px} .espfw-ht span{font-size:12.5px;color:var(--tx-dim)}
   .espfw-h .btn.cmd{padding:7px 14px;font-size:13px}
@@ -6804,17 +6802,56 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-prev-acts .btn.cmd{padding:7px 12px;font-size:13px}
   .espfw-up-prog{font-size:12.5px;color:var(--info);font-variant-numeric:tabular-nums}
   .esp-tag.ok{background:var(--ok-bg);color:var(--ok);border-color:rgba(63,185,80,.35)}
-  .espfw-repo{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel2)}
-  .espfw-tr{display:grid;grid-template-columns:minmax(110px,1fr) 80px 70px 120px minmax(120px,2fr) minmax(110px,1.4fr) auto;gap:10px;align-items:center;padding:9px 12px;border-top:1px solid var(--line);font-size:13px;min-width:0}
-  .espfw-tr > *{min-width:0}
+  /* (5.62) the repository tables (the gateway firmware, the Radio firmware). Every row is its own grid, so every
+     column is sized from the table's width alone - no auto track, which took the width of its content and so came
+     out different in the header (empty) and in each row. The table is a container: narrower than the columns need,
+     the rows are stacked cards (the header hidden), whatever the window's width; a browser without container queries
+     stacks them below a window of 1140 px. Nothing in a cell is ever wider than its cell: the board badge, a gateway's
+     name and the notes wrap inside it, the SHA-256 is cut short (the whole of it in its title, a click copies it). */
+  .espfw-repo{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel2);
+    container-type:inline-size;container-name:espfw-repo;min-width:0}
+  .espfw-tr{display:grid;grid-template-columns:minmax(96px,1fr) minmax(140px,1.2fr) 72px 112px minmax(110px,2fr) minmax(110px,1.3fr) 172px;
+    gap:10px;align-items:center;padding:9px 12px;border-top:1px solid var(--line);font-size:13px;min-width:0}
+  .espfw-tr > *{min-width:0;max-width:100%}
   .espfw-th{border-top:0;background:rgba(255,255,255,.015);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut);font-weight:700;padding:7px 12px}
-  .espfw-v{display:flex;align-items:center;gap:7px} .espfw-v b{font-size:14px}
-  .espfw-chip{color:var(--tx-dim);display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0} .espfw-board{white-space:nowrap} .espfw-num{font-variant-numeric:tabular-nums;color:var(--tx-dim)}
-  .espfw-sha{color:var(--tx-mut);font-size:12px}
-  .espfw-notes{color:var(--tx-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .espfw-notes.dim,.espfw-on .dim{color:var(--tx-mut)}
-  .espfw-on{display:flex;gap:5px;flex-wrap:wrap}
-  .espfw-acts{display:flex;gap:6px;justify-content:flex-end}
-  .espfw-acts .btn{padding:4px 9px;font-size:12px;min-height:28px;display:inline-flex;align-items:center;gap:5px}
+  .espfw-th > span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .espfw-v{display:flex;align-items:center;flex-wrap:wrap;gap:4px 7px} .espfw-v b{font-size:14px;overflow-wrap:anywhere}
+  .espfw-chip{color:var(--tx-dim);display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
+  .espfw-chipn{max-width:100%;overflow-wrap:anywhere}
+  .espfw-tr .espfw-board{display:inline-block;max-width:100%;white-space:normal;overflow-wrap:anywhere;border-radius:8px;line-height:1.35}
+  .espfw-num{font-variant-numeric:tabular-nums;color:var(--tx-dim);white-space:nowrap}
+  .espfw-sha{color:var(--tx-mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:copy}
+  .espfw-sha:hover{color:var(--tx-dim)}
+  .espfw-notes{color:var(--tx-dim);overflow:hidden;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-height:1.45}
+  .espfw-notes .espfw-gh-tag{margin-right:5px}
+  .espfw-notes.dim,.espfw-on .dim{color:var(--tx-mut)}
+  .espfw-on{display:flex;gap:5px;flex-wrap:wrap;min-width:0}
+  .espfw-on .esp-gwpill{max-width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere;border-radius:9px}
+  .espfw-on .esp-gwpill i{flex:none}
+  .espfw-acts{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+  .espfw-acts .btn{padding:4px 9px;font-size:12px;min-height:28px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+  @container espfw-repo (max-width:899.98px){
+    .espfw-tr.espfw-th{display:none}
+    .espfw-tr{display:flex;flex-wrap:wrap;gap:6px 12px;padding:10px 12px;align-items:center}
+    .espfw-tr .espfw-v{order:1;flex:1 1 calc(100% - 200px)} .espfw-tr .espfw-acts{order:2;flex:0 1 auto;margin-left:auto}
+    .espfw-tr .espfw-chip{order:3;flex-direction:row;flex-wrap:wrap;align-items:center;flex:0 1 auto}
+    .espfw-tr .espfw-num{order:4} .espfw-tr .espfw-sha{order:5;flex:0 1 auto}
+    .espfw-tr .espfw-chip,.espfw-tr .espfw-num,.espfw-tr .espfw-sha{font-size:12px}
+    .espfw-tr .espfw-notes{order:6;flex:1 1 100%} .espfw-tr .espfw-notes.dim{display:none}
+    .espfw-tr .espfw-on{order:7;flex:1 1 100%}
+  }
+  @supports not (container-type:inline-size){
+    @media (max-width:1140px){
+      .espfw-tr.espfw-th{display:none}
+      .espfw-tr{display:flex;flex-wrap:wrap;gap:6px 12px;padding:10px 12px;align-items:center}
+      .espfw-tr .espfw-v{order:1;flex:1 1 calc(100% - 200px)} .espfw-tr .espfw-acts{order:2;flex:0 1 auto;margin-left:auto}
+      .espfw-tr .espfw-chip{order:3;flex-direction:row;flex-wrap:wrap;align-items:center;flex:0 1 auto}
+      .espfw-tr .espfw-num{order:4} .espfw-tr .espfw-sha{order:5;flex:0 1 auto}
+      .espfw-tr .espfw-chip,.espfw-tr .espfw-num,.espfw-tr .espfw-sha{font-size:12px}
+      .espfw-tr .espfw-notes{order:6;flex:1 1 100%} .espfw-tr .espfw-notes.dim{display:none}
+      .espfw-tr .espfw-on{order:7;flex:1 1 100%}
+    }
+  }
   /* (5.60) the firmware from GitHub */
   .espfw-gh{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border-radius:12px;border:1px solid rgba(88,166,255,.35);background:linear-gradient(180deg,rgba(88,166,255,.07),transparent 70%),var(--panel2)}
   .espfw-gh-ic{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;background:rgba(88,166,255,.12);color:var(--info,#58a6ff);flex:none}
@@ -6929,13 +6966,6 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esplog-l.e{color:var(--crit)} .esplog-l.w{color:var(--warn)}
   #zmodal .body.esplog{gap:10px}
   @media (max-width:860px){
-    .espfw-tr.espfw-th{display:none}
-    .espfw-tr{display:flex;flex-wrap:wrap;gap:4px 10px;padding:10px 12px;align-items:center}
-    .espfw-tr .espfw-v{order:1;flex:1 1 calc(100% - 150px)} .espfw-tr .espfw-acts{order:2}
-    .espfw-tr .espfw-chip{order:3} .espfw-tr .espfw-num{order:4} .espfw-tr .espfw-sha{order:5}
-    .espfw-tr .espfw-chip,.espfw-tr .espfw-num,.espfw-tr .espfw-sha{font-size:12px}
-    .espfw-tr .espfw-notes{order:6;flex:1 1 100%;white-space:normal}
-    .espfw-tr .espfw-on{order:7;flex:1 1 100%}
     .espfw-prev-acts{margin-left:0;width:100%;justify-content:flex-end}
     .espcfg-tab span{display:none} .espcfg-tab.on span{display:inline}
   }
@@ -44488,12 +44518,13 @@ function drawEspFw() {
       if (newest[espFwFor(f)] === f.version) v.appendChild(el('span', 'esp-tag ok', 'newest'));
       v.title = 'built ' + (f.build ? stamp(f.build) : '?') + ' · ' + (f.origin === 'github' ? 'fetched from GitHub ' : 'uploaded ') + stamp(f.uploaded_at) + (f.uploaded_by ? ' by ' + f.uploaded_by : '');
       tr.appendChild(v);
-      var ch = el('span', 'espfw-chip', f.chip);
+      var ch = el('span', 'espfw-chip');
+      ch.appendChild(el('span', 'espfw-chipn', f.chip));
       if (f.board && f.board !== 'generic') { var bt = el('span', 'esp-tag info espfw-board', f.board_name || espBoardName(f.board)); bt.title = 'Built for this board only: ' + f.board; ch.appendChild(bt); }
       tr.appendChild(ch);
       tr.appendChild(el('span', 'espfw-num', sizeText(f.size)));
-      var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; tr.appendChild(sh);
-      var nt = el('span', 'espfw-notes' + (f.notes || f.origin === 'github' ? '' : ' dim'), f.notes || (f.origin === 'github' ? '' : '–'));
+      var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; sh.onclick = function () { copyText(f.sha256); }; tr.appendChild(sh);
+      var nt = el('span', 'espfw-notes' + (f.notes || f.origin === 'github' ? '' : ' dim'), f.notes || (f.origin === 'github' ? '' : '–')); if (f.notes) nt.title = f.notes;
       if (f.origin === 'github') {                     // (5.60) the built-in entry
         var gt = el('span', 'esp-tag info espfw-gh-tag', 'from GitHub, signed');
         gt.title = 'Fetched from GitHub; its firmware.json is signed by the release key ' + (f.signed_by || '') + '. The next “Get latest from GitHub” replaces it.';
@@ -44811,12 +44842,13 @@ function espRfwTable(fw) {
     if (newest[espRfwFor(f)] === f.version) v.appendChild(el('span', 'esp-tag ok', 'newest'));
     v.title = (f.origin === 'github' ? 'fetched from GitHub ' : 'uploaded ') + stamp(f.uploaded_at) + (f.uploaded_by ? ' by ' + f.uploaded_by : '');
     tr.appendChild(v);
-    var ch = el('span', 'espfw-chip', espRfwName(f.target));
+    var ch = el('span', 'espfw-chip');
+    ch.appendChild(el('span', 'espfw-chipn', espRfwName(f.target)));
     var bt = el('span', 'esp-tag info espfw-board', f.board_name || espBoardName(f.board)); bt.title = 'For this board\'s radio only'; ch.appendChild(bt);
     tr.appendChild(ch);
     tr.appendChild(el('span', 'espfw-num', sizeText(f.size)));
-    var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; tr.appendChild(sh);
-    var nt = el('span', 'espfw-notes' + (f.notes || f.origin === 'github' ? '' : ' dim'), f.notes || (f.origin === 'github' ? '' : '–'));
+    var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; sh.onclick = function () { copyText(f.sha256); }; tr.appendChild(sh);
+    var nt = el('span', 'espfw-notes' + (f.notes || f.origin === 'github' ? '' : ' dim'), f.notes || (f.origin === 'github' ? '' : '–')); if (f.notes) nt.title = f.notes;
     if (f.origin === 'github') {
       var gt = el('span', 'esp-tag info espfw-gh-tag', 'from GitHub, signed');
       gt.title = 'Fetched from GitHub with the gateway firmware; its firmware.json is signed by the release key ' + (f.signed_by || '') + '. The next “Get latest from GitHub” replaces it.';
