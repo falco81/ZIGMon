@@ -5,11 +5,14 @@ toggle inside their settings card).
 
 Against esp32/tests/webmock.py, on the generic board ("app") and the SLZB-06Mg26U ("slzb-max"), on a desktop and a
 phone, for every module page (Yeelock, Status LED, BLE sensors, BLE presence, Board button, Gateway health, Infrared,
-433 MHz, Light remotes, EFR32 radio, GPIO, I2C sensors, 1-Wire, Local rules, and any module the gateway lists):
+433 MHz, Light remotes, EFR32 radio (the SLZB), GPIO, I2C sensors, 1-Wire, Local rules, the Wi-Fi sniffer, and any
+module the gateway lists; a page missing from the list fails):
 
   * exactly one switch bar, the page's first card, with the same parts (icon, "<Module> is on/off", one line, the
     toggle at its end, inside the window on a phone); no other master toggle, no "is off" banner;
-  * its toggle calls the module's own endpoint: /m/<id>/enabled, or /m/<id>/settings with "enabled" (and the pins
+  * (the Wi-Fi sniffer: its status card has no toggle of its own and no "The sniffer is off" banner; a toggle titled
+    "<Module>: on/off" outside the bar counts as a second switch too)
+  * its toggle calls the module's own endpoint: /m/<id>/enabled (the Wi-Fi sniffer too), or /m/<id>/settings with "enabled" (and the pins
     as typed) for the modules that keep their switch with their settings (ir, rf433, lightremote, gpio, i2c, onewire,
     localrules); the mock has the new state, the bar says so, and switching back works;
   * Infrared and 433 MHz off without pins: the toggle is disabled and the bar says why (set the pins below first;
@@ -17,7 +20,7 @@ phone, for every module page (Yeelock, Status LED, BLE sensors, BLE presence, Bo
 
     python3 test/review563_module_switch_ui.py < /dev/null
 
-Ports 21810-21811 (webmock). The web UI as the firmware serves it (web_assets.h unpacked, with its CSP).
+Ports 21810-21811 (webmock; ZIGMON_TEST_PORT=<n> moves them to n, n+1). The web UI as the firmware serves it (web_assets.h unpacked, with its CSP).
 """
 import json
 import os
@@ -31,7 +34,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 W = Path(tempfile.mkdtemp(prefix='zigmon-modswitch-'))
-STATES = {'generic': (21810, 'app'), 'slzb': (21811, 'slzb-max')}
+_P = int(os.environ.get('ZIGMON_TEST_PORT') or 21810)   # the first of two ports
+STATES = {'generic': (_P, 'app'), 'slzb': (_P + 1, 'slzb-max')}
 bad = []
 
 
