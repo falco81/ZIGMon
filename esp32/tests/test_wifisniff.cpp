@@ -454,6 +454,17 @@ static void testTables() {
   CHECK(s && memcmp(s->bssid, AP1, 6) == 0 && s->bytes == 1200 && s->rssiLast == -52);
   db.tick(7);
   CHECK(db.findAp(AP1)->clients == 1);
+  // what ZIGMon may get: counts always, addresses and probe SSIDs only when shared
+  char macs[200], probes[200];
+  size_t rnd = 9;
+  CHECK(db.stationSummary(false, &rnd, macs, sizeof macs, probes, sizeof probes) == 2 && rnd == 1);
+  CHECK(macs[0] == 0 && probes[0] == 0);
+  CHECK(db.stationSummary(true, &rnd, macs, sizeof macs, probes, sizeof probes) == 2);
+  CHECK(strstr(macs, "A4:5E:60:01:02:03") && strstr(macs, "DA:01:02:03:04:05") && strstr(probes, "Gym") && strstr(probes, "Office"));
+  const char* tr = strstr(probes, "Train");
+  CHECK(tr && !strstr(tr + 1, "Train"));   // once
+  char tiny[20];
+  CHECK(db.stationSummary(true, &rnd, tiny, sizeof tiny, probes, 8) == 2 && strlen(tiny) <= 17 && strlen(probes) < 8);
   CHECK(db.findStation(AP1) == nullptr);   // an AP is not a station
   // full: the station heard longest ago makes room
   const uint8_t S3[6] = {0x00, 0x16, 0x32, 9, 9, 9};

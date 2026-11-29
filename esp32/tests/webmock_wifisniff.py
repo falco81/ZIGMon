@@ -197,7 +197,7 @@ class Sniff:
               'channel': 1 + int(time.time() * 4) % 13, 'hopping': self.on, 'dwell_ms': 250, 'channels': list(range(1, 14)), 'max_channel': 13,
               'hops': self.hops, 'queue_kb': 32, 'dropped': 17 if self.on else 0, 'eth_up': eth_up, 'board_eth': True,
               'share_macs': self.settings['share_macs'], 'show_probes': self.settings['show_probes'],
-              'memory': {'aps_max': 64, 'stations_max': 128, 'tables_kb': 37},
+              'memory': {'aps_max': 64, 'stations_max': 128, 'tables_kb': 29},
               'pcap': {'on': self.on, 'setting': True, 'capacity': 262144, 'bytes': 187320 if self.on else 24, 'records': 1630 if self.on else 0, 'psram': True}}
         if self.on:
             st.update(frames=self.frames, aps=len(self.aps), stations=len(self.clients), eapol=4 if self.alerts else 0,

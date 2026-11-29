@@ -208,6 +208,10 @@ class Db {
   // The best channel for a new network: the least overlapped load among 1, 6, 11 (and 13 when allowed).
   uint8_t recommend(uint8_t maxCh) const;
   float overlapLoad(uint8_t c, uint8_t maxCh) const;   // the score recommend() minimises
+  // What ZIGMon may get of the stations (PROTOCOL.md 15.3): their count and how many are randomised; their
+  // addresses and the networks they search for (comma-separated, unique, cut at cap) ONLY with share - else both
+  // strings stay empty.
+  size_t stationSummary(bool share, size_t* randomised, char* macs, size_t macsCap, char* probes, size_t probesCap) const;
   uint32_t eapolSeen() const { return eapol_; }
   uint32_t framesSeen() const { return frames_; }
   uint32_t apsEvicted() const { return apEvicted_; }

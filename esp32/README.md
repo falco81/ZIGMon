@@ -988,6 +988,8 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `status` | firmware, uptime, Wi-Fi (SSID, IP, RSSI), time, pairing, modules |
 | `wifi scan` / `wifi set <ssid> [password]` / `wifi forget` | Wi-Fi |
 | `wifi static <ip> <mask> <gw> [dns]` / `wifi dhcp` | addressing |
+| `wifi mode [off\|client\|sniffer]` | (1.3.0) the Wi-Fi mode (section 18); `wifi mode client` always switches Wi-Fi back on |
+| `wifisniff` / `wifisniff aps\|stations\|channels\|alerts` / `wifisniff on\|off` | (1.3.0) the Wi-Fi sniffer |
 | `hostname <name>` | mDNS `<name>.local` |
 | `net` | what the gateway has now and every network / time setting (section 8b) |
 | `net dns auto` / `net dns <dns1> [dns2]` | DNS from DHCP / manual (also with DHCP) |
@@ -1563,3 +1565,63 @@ GFSK PHYs against real Mi-Light/XN297 remotes, the RSSI calibration of the spect
 5. *Spectrum* on: Wi-Fi channels should stand out where your access points are.
 6. Light remotes, *2.4 GHz radio: EFR32*: Detect with your Mi-Light remote.
 7. Restore Zigbee (above) to check the way back works.
+
+## 18. The Wi-Fi mode and the Wi-Fi sniffer (1.3.0, module `wifisniff`)
+
+On a gateway that Ethernet carries (the SLZB-06Mg26U, or a board with a W5500 wired), the Wi-Fi radio is free.
+The **Wi-Fi page** has a *Wi-Fi mode* card with three choices (also `wifi mode ...` in the CLI and the `wifi` section
+of ZIGMon's Configure; PROTOCOL.md 15):
+
+- **Client**: the station, as always. With the network priority *Ethernet first*, Wi-Fi waits as the fallback.
+- **Off**: the radio stops and its driver is unloaded (its RAM is free; BLE gets the whole radio - switch on *Full
+  radio time on Ethernet* in BLE sensors or BLE presence). It is the network priority *Ethernet only* - one setting,
+  the Network page shows the same. **Allowed only while Ethernet has an address**, and tried first: if the gateway
+  has no address within 60 s, Wi-Fi comes back. On the serial console, `wifi mode client` always switches it on.
+- **Sniffer**: the radio listens to the Wi-Fi around. While Ethernet carries the network it hops the 2.4 GHz
+  channels (1-13 in Europe; all, a list, or one fixed channel; 250 ms each). On a board **without Ethernet** the
+  station stays connected and the sniffer listens on its channel only - labelled *same channel*, never taking the
+  network away (so it sees your own channel's traffic and attacks on it, not the other channels). With *Ethernet
+  first* and the cable pulled, Wi-Fi rejoins as the fallback and the sniffer waits.
+
+The **Wi-Fi sniffer** page (its own module, switched by that mode) has tabs:
+
+- **Access points**: SSID (hidden ones marked, named once a probe response gives it away), BSSID, vendor (a compact
+  table of common makers; a locally administered address is *randomised*), channel and width, 802.11n/ac/ax and the
+  spatial streams, signal (smoothed, min/max), security (Open / WEP / WPA / WPA2 / WPA3 / WPA2+WPA3 / OWE, PMF,
+  Enterprise, WPS), beacon interval and beacons per second, country, stations seen (and its own BSS Load), first
+  and last seen. A row opens to all of it; for one of your networks, *Trust this access point*.
+- **Clients**: the station's address (randomised or a vendor), the network it talks to, signal, frames/s, volume
+  (the frames' lengths - no payload is read), the networks it searches for (probe requests; shown here only).
+- **Channels**: air time per channel (the frames' durations at their rates), frames/s, access points, the noise
+  floor (a high one: non-Wi-Fi interference), the overlap load, and the quietest channel for a new network (1 / 6 /
+  11, 13 where allowed); a chart in the style of the EFR32 spectrum.
+- **Security**: deauthentication and disassociation floods (from one transmitter, or spoofed from many), beacon
+  floods, **evil twins** (your SSID - the list in Settings, by default the gateway's own Wi-Fi - on an access point
+  that is not trusted; *weaker security* or no PMF where yours requires it is critical), a new access point on a
+  watched channel, probe floods, WPA handshakes seen (counted only). The BSSIDs of your SSIDs heard in the first 10
+  minutes are trusted unless you list them. Warnings and critical alerts go to ZIGMon as security events (a switch).
+- **Export**: a pcap for Wireshark (radiotap): management and control frames, and data frames cut to their 802.11
+  header - never a payload, never key material. A ring in PSRAM (256 KB on the SLZB, 1 MB with 8 MB PSRAM; none
+  without PSRAM); the admin password again, a one-time link.
+- **Settings**: channels, thresholds, the switches, and **presence by Wi-Fi**: fixed devices (a TV, a printer, a
+  console) by MAC address as ZIGMon presence entities. Modern phones and laptops randomise their address per
+  network, so they cannot be followed this way.
+
+ZIGMon gets diagnostic sensors (access points and stations seen, busiest and quietest channel, your channel's
+utilisation, alerts) - **counts only**: station addresses and the networks they search for only with *Send station
+MACs to ZIGMon* (off by default).
+
+**Legal and privacy.** Monitor only your own home and the networks you run. The sniffer never reads or keeps a
+payload: it parses headers and the management frames every access point broadcasts, counts WPA handshakes without
+storing them, and forgets what it heard on *Clear* or a restart. Probe requests reveal the networks a phone knows:
+they stay on the gateway's page unless you switch that on.
+
+**Memory on the SLZB-06Mg26U** (2 MB PSRAM): tables 64 access points × 104 B + 128 stations × 176 B ≈ 29 KB, the
+frame queue 32 KB and the pcap ring 256 KB, all in PSRAM, only while the sniffer is on (freed when it goes off);
+internal RAM: the database's channel and alert state (~6 KB) and a 5 KB parse task. *Off* gives back the Wi-Fi
+driver's internal RAM (typically 40-60 KB).
+
+**What needs the real board**: promiscuous mode and hopping while the W5500 carries the network (the frame rates,
+drops under load, the noise floor values of the ESP32-S3), the BLE coexistence while sniffing, the RAM *Off* frees,
+the air-time estimate against a known busy channel, and the alerts against a test deauthentication from your own
+equipment.

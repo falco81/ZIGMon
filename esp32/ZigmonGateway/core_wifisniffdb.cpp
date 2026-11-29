@@ -279,6 +279,32 @@ size_t Db::stationCount() const {
   return n;
 }
 
+size_t Db::stationSummary(bool share, size_t* randomised, char* macs, size_t macsCap, char* probes, size_t probesCap) const {
+  size_t n = 0, rnd = 0, ml = 0, pl = 0;
+  if (macsCap) macs[0] = 0;
+  if (probesCap) probes[0] = 0;
+  for (size_t i = 0; i < maxStas_; i++) {
+    const Station& s = stas_[i];
+    if (!s.used) continue;
+    n++;
+    rnd += isRandomised(s.mac);
+    if (!share) continue;
+    char m[18];
+    macStr(s.mac, m);
+    if (ml + 18 + 1 < macsCap) ml += (size_t)snprintf(macs + ml, macsCap - ml, "%s%s", ml ? "," : "", m);
+    for (uint8_t k = 0; k < s.nProbes && k < PROBES_PER_STA; k++) {
+      const char* p = s.probes[k];
+      size_t L = strlen(p);
+      bool have = false;
+      for (const char* q = probes; pl && (q = strstr(q, p)) != nullptr; q++)
+        if ((q == probes || q[-1] == ',') && (q[L] == ',' || q[L] == 0)) { have = true; break; }
+      if (!have && L && pl + L + 2 < probesCap) pl += (size_t)snprintf(probes + pl, probesCap - pl, "%s%s", pl ? "," : "", p);
+    }
+  }
+  if (randomised) *randomised = rnd;
+  return n;
+}
+
 // ---- Db: alerts -------------------------------------------------------------------------------------------
 
 bool Db::held(uint8_t kind, const uint8_t* mac, uint32_t nowMs) {

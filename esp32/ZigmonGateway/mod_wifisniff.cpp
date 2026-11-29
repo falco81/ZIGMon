@@ -174,7 +174,7 @@ void parseTask(void*) {
     Meta m;
     size_t n;
     int k = 0;
-    while (k < 64 && (n = g_q.pop(&m, f, sizeof f)) > 0) {
+    while (k < 64 && g_active && (n = g_q.pop(&m, f, sizeof f)) > 0) {
       k++;
       struct timeval tv;
       gettimeofday(&tv, nullptr);
@@ -750,7 +750,7 @@ class Sniff : public Module {
       g_db.init(g_aps, g_maxAps, g_stas, g_maxStas, dbConfig());
       g_db.setTracks(tracks_, nTracks_);
     }
-    if (!g_task && xTaskCreatePinnedToCore(parseTask, "gw_wsniff", 4096, nullptr, 2, &g_task, 1) != pdPASS) {
+    if (!g_task && xTaskCreatePinnedToCore(parseTask, "gw_wsniff", 5120, nullptr, 2, &g_task, 1) != pdPASS) {
       LOGE(MOD, "the parse task did not start");
       g_task = nullptr;
       release();
@@ -764,7 +764,10 @@ class Sniff : public Module {
   }
 
   void release() {
-    if (g_active) deactivate();
+    if (g_active) {
+      deactivate();
+      vTaskDelay(pdMS_TO_TICKS(50));   // a callback or the parse task still in its last frame
+    }
     if (g_frozenAt) return;   // a download reads the ring: later
     {
       DbLock l;
@@ -1050,25 +1053,10 @@ class Sniff : public Module {
       a["open"] = open;
       a["wpa3"] = w3;
     } else if (!strcmp(eid, E_STAS)) {
-      const Station* s = g_db.stations(&cap);
-      unsigned n = 0, rnd = 0;
-      String macs, probes;
-      for (size_t i = 0; i < cap; i++) {
-        if (!s[i].used) continue;
-        n++;
-        rnd += isRandomised(s[i].mac);
-        if (!set_.shareMacs) continue;
-        char m[18];
-        macStr(s[i].mac, m);
-        if (macs.length() < 200) { if (macs.length()) macs += ","; macs += m; }
-        for (uint8_t k = 0; k < s[i].nProbes && k < PROBES_PER_STA && probes.length() < 200; k++) {
-          if (probes.indexOf(s[i].probes[k]) >= 0) continue;
-          if (probes.length()) probes += ",";
-          probes += s[i].probes[k];
-        }
-      }
-      st["value"] = n;
-      a["randomised"] = rnd;
+      size_t rnd = 0;
+      char macs[240], probes[240];
+      st["value"] = (uint32_t)g_db.stationSummary(set_.shareMacs, &rnd, macs, sizeof macs, probes, sizeof probes);
+      a["randomised"] = (uint32_t)rnd;
       if (set_.shareMacs) {   // only with the explicit switch (PROTOCOL.md 15.3)
         a["macs"] = macs;
         a["probes"] = probes;

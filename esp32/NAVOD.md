@@ -930,6 +930,8 @@ přepne na něj, restart): cesta zpět k SLZB OS bez USB, dokud tam ještě je. 
 | `status` | firmware, doba běhu, Wi-Fi, čas, párování, moduly |
 | `wifi scan` / `wifi set <ssid> [heslo]` / `wifi forget` | Wi-Fi |
 | `wifi static <ip> <maska> <brána> [dns]` / `wifi dhcp` | adresa |
+| `wifi mode [off\|client\|sniffer]` | (1.3.0) režim Wi-Fi (oddíl 18); `wifi mode client` Wi-Fi vždy zase zapne |
+| `wifisniff` / `wifisniff aps\|stations\|channels\|alerts` / `wifisniff on\|off` | (1.3.0) Wi-Fi sniffer |
 | `hostname <jméno>` | mDNS `<jméno>.local` |
 | `net` | co brána právě má a všechna nastavení sítě a času (kap. 8b) |
 | `net dns auto` / `net dns <dns1> [dns2]` | DNS z DHCP / ručně (i s DHCP) |
@@ -1328,3 +1330,63 @@ ovladači Mi-Light/XN297, kalibrace RSSI spektra.
 5. Zapněte *Spectrum*: kanály Wi-Fi vašich přístupových bodů mají vystoupit.
 6. Dálkové ovladače světel, *2,4GHz rádio: EFR32*: Detect s vaším ovladačem Mi-Light.
 7. Obnovte Zigbee (výše) a ověřte, že cesta zpět funguje.
+
+## 18. Režim Wi-Fi a Wi-Fi sniffer (1.3.0, modul `wifisniff`)
+
+Když bránu nese Ethernet (SLZB-06Mg26U nebo deska s připojeným W5500), rádio Wi-Fi je volné. Stránka **Wi-Fi** má
+kartu *Režim Wi-Fi* se třemi volbami (také `wifi mode ...` v sériové konzoli a sekce `wifi` v Konfiguraci ZIGMonu;
+PROTOCOL.md 15):
+
+- **Klient**: stanice jako dosud. S prioritou sítě *Nejdřív Ethernet* čeká Wi-Fi jako záloha.
+- **Vypnuto**: rádio se zastaví a jeho ovladač se uvolní (paměť je volná, BLE dostane celé rádio – zapněte *Full
+  radio time on Ethernet* v BLE senzorech nebo BLE přítomnosti). Je to totéž co priorita sítě *Jen Ethernet* –
+  jedno nastavení, stránka Síť ukazuje totéž. **Jde zapnout jen tehdy, když má Ethernet adresu**, a nejdřív se
+  zkouší: když brána do 60 s nemá adresu, Wi-Fi se vrátí. V sériové konzoli `wifi mode client` Wi-Fi vždy zapne.
+- **Sniffer**: rádio poslouchá okolní Wi-Fi. Dokud síť nese Ethernet, přeskakuje kanály 2,4 GHz (v Evropě 1–13;
+  všechny, seznam, nebo jeden pevný; 250 ms na kanál). Na desce **bez Ethernetu** zůstane stanice připojená a sniffer
+  poslouchá jen na jejím kanálu – označeno *stejný kanál*, síť nikdy nevezme (vidí tedy provoz a útoky na vašem
+  kanálu, ne ostatní kanály). S *Nejdřív Ethernet* a vytaženým kabelem se Wi-Fi připojí jako záloha a sniffer čeká.
+
+Stránka **Wi-Fi sniffer** (vlastní modul, zapíná ho tento režim) má záložky:
+
+- **Přístupové body**: SSID (skryté označené; jméno se doplní, jakmile ho prozradí odpověď na probe), BSSID, výrobce
+  (malá tabulka běžných výrobců; lokálně spravovaná adresa = *náhodná*), kanál a šířka, 802.11n/ac/ax a počet
+  proudů, signál (vyhlazený, min/max), zabezpečení (Open / WEP / WPA / WPA2 / WPA3 / WPA2+WPA3 / OWE, PMF,
+  Enterprise, WPS), interval beaconů a beaconů za sekundu, země, viděné stanice (a jeho vlastní BSS Load), poprvé a
+  naposledy viděn. Řádek se rozbalí; u vlastní sítě tlačítko *Důvěřovat tomuto přístupovému bodu*.
+- **Klienti**: adresa stanice (náhodná, nebo výrobce), síť, se kterou mluví, signál, rámce/s, objem (jen délky
+  rámců – obsah se nečte), sítě, které hledá (probe requesty; jen na této stránce).
+- **Kanály**: vytížení vysílacího času na kanál (z délek rámců a jejich rychlostí), rámce/s, přístupové body,
+  šumové pozadí (vysoké = rušení mimo Wi-Fi), zatížení s překryvem a nejklidnější kanál pro novou síť (1 / 6 / 11,
+  kde je povolen i 13); graf ve stylu spektra EFR32.
+- **Bezpečnost**: záplavy deautentizací a disasociací (z jednoho vysílače i podvržené z mnoha), záplavy beaconů,
+  **zlá dvojčata** (vaše SSID – seznam v Nastavení, výchozí je vlastní Wi-Fi brány – na přístupovém bodu, kterému se
+  nedůvěřuje; *slabší zabezpečení* nebo chybějící PMF tam, kde ho vaše síť vyžaduje, je kritické), nový přístupový
+  bod na sledovaném kanálu, záplavy probe requestů, zachycené WPA handshaky (jen se počítají). BSSID vašich sítí
+  slyšené během prvních 10 minut se považují za důvěryhodné, pokud je nevypíšete. Varování a kritická upozornění
+  jdou do ZIGMonu jako bezpečnostní události (přepínač).
+- **Export**: pcap pro Wireshark (radiotap): řídicí a management rámce, datové rámce oříznuté na hlavičku 802.11 –
+  nikdy obsah, nikdy klíče. Kruhový buffer v PSRAM (256 KB na SLZB, 1 MB s 8 MB PSRAM, bez PSRAM žádný); znovu
+  heslo správce, odkaz platí jednou.
+- **Nastavení**: kanály, prahy, přepínače a **přítomnost podle Wi-Fi**: pevná zařízení (televize, tiskárna,
+  konzole) podle MAC adresy jako entity přítomnosti v ZIGMonu. Moderní telefony a notebooky mění adresu pro každou
+  síť, takže je takto sledovat nejde.
+
+ZIGMon dostane diagnostické senzory (viděné přístupové body a stanice, nejrušnější a nejklidnější kanál, vytížení
+vašeho kanálu, upozornění) – **jen počty**: adresy stanic a hledané sítě jen s přepínačem *Send station MACs to
+ZIGMon* (výchozí vypnuto).
+
+**Právo a soukromí.** Sledujte jen svou domácnost a sítě, které sami provozujete. Sniffer nikdy nečte ani neukládá
+obsah rámců: čte hlavičky a management rámce, které každý přístupový bod vysílá všem, WPA handshaky jen počítá a
+neukládá, a vše zapomene při *Vymazat* nebo restartu. Probe requesty prozrazují sítě, které telefon zná: zůstávají na
+stránce brány, dokud je sami nepošlete dál.
+
+**Paměť na SLZB-06Mg26U** (2 MB PSRAM): tabulky 64 přístupových bodů × 104 B + 128 stanic × 176 B ≈ 29 KB, fronta
+rámců 32 KB a pcap 256 KB, vše v PSRAM a jen když sniffer běží (po vypnutí se uvolní); interní RAM: stav kanálů a
+upozornění (~6 KB) a úloha parseru s 5 KB zásobníkem. Režim *Vypnuto* vrátí interní RAM ovladače Wi-Fi (obvykle
+40–60 KB).
+
+**Co je potřeba ověřit na skutečné desce**: promiskuitní režim a přeskakování kanálů, zatímco síť nese W5500
+(četnosti rámců, ztráty při zátěži, hodnoty šumu ESP32-S3), koexistence s BLE při odposlechu, kolik RAM uvolní
+*Vypnuto*, odhad vytížení proti známému rušnému kanálu a upozornění proti zkušební deautentizaci z vlastního
+zařízení.

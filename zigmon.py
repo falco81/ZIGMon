@@ -12468,6 +12468,9 @@ class EspGateways(object):
                     if isinstance(one, dict) and one.get('what') == 'fw_request':
                         # (5.59.6) Install pressed on its own page
                         self._esp_fw_request_event(row, one)
+                    elif isinstance(one, dict) and one.get('what') == 'wifi_alert':
+                        # (5.62, PROTOCOL.md 15.4) its Wi-Fi sniffer saw an attack: a security event of the house
+                        self._esp_wifi_alert(row, one)
                     elif isinstance(one, dict) and str(one.get('what') or '').endswith('_received'):
                         # (5.60, PROTOCOL.md 11.5) a code its IR or 433 MHz receiver heard: a press of
                         # the module's receiver, for the Buttons editor (and its state, when it says one)
@@ -12523,6 +12526,48 @@ class EspGateways(object):
                 self._esp_fw_read(row)
         except Exception as e:                           # noqa: BLE001
             log('ESP32 gateway %s: an install request: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'warn')
+
+    ESP_WIFI_ALERT_HOLD_S = 300                  # the same kind and address again after this
+    ESP_WIFI_ALERTS_PER_HOUR = 30                # per gateway, on top of the gateway's own limit
+
+    def _esp_wifi_alert(self, row, one):
+        """(5.62, esp32/PROTOCOL.md 15.4) A Wi-Fi security alert of the gateway's sniffer (a deauthentication flood,
+        an evil twin of the home network, ...): one security event, rate-limited per kind and address. Only what the
+        alert itself names is kept (the access point or transmitter, a single target); never station lists."""
+        try:
+            if row.get('enabled', True) is False:
+                return
+            kind = esp_words(one.get('kind') or '', 24)
+            if not re.match(r'^[a-z_]{3,24}$', kind):
+                return
+            level = one.get('level') if one.get('level') in ('crit', 'warn') else None
+            if level is None:
+                return                                  # info lines stay on the gateway's own page
+            mac = esp_words(one.get('mac') or '', 17).upper()
+            mac = mac if re.match(r'^([0-9A-F]{2}:){5}[0-9A-F]{2}$', mac) else ''
+            rt = self._esp_rt_of(row['id'])
+            seen = rt.setdefault('wifi_alerts', {})
+            now = time.time()
+            for k in [k for k, t in seen.items() if now - t > self.ESP_WIFI_ALERT_HOLD_S]:
+                seen.pop(k, None)
+            if (kind, mac) in seen:
+                return
+            hour = [t for t in rt.get('wifi_alert_times') or [] if now - t < 3600]
+            if len(hour) >= self.ESP_WIFI_ALERTS_PER_HOUR:
+                rt['wifi_alert_times'] = hour
+                return
+            seen[(kind, mac)] = now
+            rt['wifi_alert_times'] = hour + [now]
+            text = esp_words(one.get('text') or '', 240)
+            if not text:
+                ch = one.get('channel')
+                text = '%s%s%s' % (kind.replace('_', ' '), ' from ' + mac if mac else '',
+                                   ' on channel %d' % ch if isinstance(ch, int) and not isinstance(ch, bool) else '')
+            name = row.get('name') or row['id']
+            self.store.add_event('security', 'ESP32 gateway %s, Wi-Fi: %s' % (name, text), level, self.esp_device_id(row['id']))
+            log('ESP32 gateway %s: Wi-Fi alert %s' % (name, kind), 'warn')
+        except Exception as e:                           # noqa: BLE001 - the long poll goes on
+            log('ESP32 gateway %s: a Wi-Fi alert: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
 
     def _esp_gw_record(self, row, hello):
         """The gateway itself, a device of the house: its signal and its uptime as readings."""
