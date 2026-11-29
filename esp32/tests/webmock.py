@@ -817,6 +817,13 @@ IR_MOD = {'id': 'ir', 'name': 'Infrared', 'version': '1.0.0', 'icon': 'remote'}
 RF_MOD = {'id': 'rf433', 'name': '433 MHz', 'version': '1.0.0', 'icon': 'radio'}
 
 
+def gpio_problem(pins_set):
+    """(1.3.0) board::gpioProblem: a board without a free GPIO header wants the pins set first."""
+    if BOARD['gpio_header'] or pins_set:
+        return ''
+    return 'the SLZB-06Mg26U has no free GPIO header: set the pins (to pads you soldered wires to) first'
+
+
 def irrf_pins():
     out = [{'pin': 48, 'module': 'led', 'role': 'RGB LED'}]
     if IR['enabled']:
@@ -896,9 +903,9 @@ def ir_command(eid, action, args):
 def ir_api(p, body):
     if p == '/m/ir':
         settings = {k: IR[k] for k in ('enabled', 'send_pin', 'recv_pin', 'carrier', 'report', 'learning')}
-        settings.update({'library': True, 'ac_units': ['%s | %s | %s' % (u['id'], u['name'], u['protocol']) for u in IR_UNITS],
+        settings.update({'library': True, 'gpio_problem': gpio_problem(IR['send_pin'] >= 0 or IR['recv_pin'] >= 0), 'ac_units': ['%s | %s | %s' % (u['id'], u['name'], u['protocol']) for u in IR_UNITS],
                          'buttons': ['%s | %s | %s | %s' % (b['id'], b['name'], b['remote'], b['code']) for b in IR_BUTTONS]})
-        return 200, {'ok': True, 'module': IR_MOD, 'schema': {'settings': [
+        return 200, {'ok': True, 'module': dict(IR_MOD, enabled=IR['enabled']), 'schema': {'settings': [
             {'key': 'enabled', 'label': 'Enabled', 'type': 'bool'}, {'key': 'send_pin', 'label': 'Send GPIO', 'type': 'number', 'min': -1, 'max': 48},
             {'key': 'recv_pin', 'label': 'Receive GPIO', 'type': 'number', 'min': -1, 'max': 48},
             {'key': 'carrier', 'label': 'Carrier', 'type': 'number', 'min': 30, 'max': 56, 'unit': 'kHz'},
@@ -984,8 +991,9 @@ def rf_states():
 def rf_api(p, body):
     if p == '/m/rf433':
         settings = {k: RF[k] for k in ('enabled', 'radio', 'sck', 'miso', 'mosi', 'csn', 'gdo0', 'gdo2', 'tx_pin', 'rx_pin', 'freq_khz', 'repeat', 'report', 'learning')}
-        settings.update({'library': True, 'radio_ok': RF['enabled'], 'radio_problem': '', 'codes': []})
-        return 200, {'ok': True, 'module': RF_MOD, 'schema': {'settings': [{'key': 'enabled', 'label': 'Enabled', 'type': 'bool'},
+        settings.update({'library': True, 'radio_ok': RF['enabled'], 'radio_problem': '', 'codes': [],
+                         'gpio_problem': gpio_problem(any(RF[k] >= 0 for k in (('sck', 'miso', 'mosi', 'csn', 'gdo0', 'gdo2') if RF['radio'] == 'cc1101' else ('tx_pin', 'rx_pin'))))})
+        return 200, {'ok': True, 'module': dict(RF_MOD, enabled=RF['enabled']), 'schema': {'settings': [{'key': 'enabled', 'label': 'Enabled', 'type': 'bool'},
                                                                           {'key': 'codes', 'label': 'Learned codes', 'type': 'objects', 'web': False}]},
                      'settings': settings, 'items': RF_ITEMS if RF['enabled'] else [], 'entities': rf_entities(), 'states': rf_states(), 'discover': {}}
     if p == '/m/rf433/x/pins':
@@ -994,6 +1002,11 @@ def rf_api(p, body):
         for k in body:
             if k in RF:
                 RF[k] = body[k]
+        if RF['enabled'] and (any(RF[k] < 0 for k in ('sck', 'miso', 'mosi', 'csn', 'gdo0')) if RF['radio'] == 'cc1101'
+                              else RF['tx_pin'] < 0 and RF['rx_pin'] < 0):   # checkRf
+            RF['enabled'] = False
+            return 400, {'ok': False, 'error': 'sck: the CC1101 needs SCK, MISO, MOSI, CSN and GDO0' if RF['radio'] == 'cc1101'
+                         else "tx_pin: set the transmitter's or the receiver's GPIO (or both)"}
         return 200, {'ok': True}
     if p == '/m/rf433/x/learn':
         if body is not None:
@@ -2125,7 +2138,7 @@ class H(BaseHTTPRequestHandler):
         if p in ('/login', '/setup'):
             return self.send(200, {'ok': True, 'csrf': 'c' * 32})
         m = re.match(r'^/m/(\w+)/enabled$', p)
-        if m and body is not None:
+        if m and body is not None and not (SLZB and m.group(1) == 'efr32radio') and m.group(1) not in gen.INFO:   # (EFR32, 1.3 generic) their own, below
             ENABLED[m.group(1)] = bool(body.get('enabled'))
             if m.group(1) in ('ir', 'rf433', 'lightremote'):   # those keep their switch with their settings
                 {'ir': IR, 'rf433': RF, 'lightremote': LR}[m.group(1)]['enabled'] = bool(body.get('enabled'))

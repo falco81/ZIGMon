@@ -223,7 +223,7 @@ def settings(mid):
     if mid == 'i2c':
         return {'enabled': ON, 'sda': 8, 'scl': 9, 'khz': '100', 'devices': I2C_DEVS, 'bus_ok': ON, 'bus_problem': '', 'max_items': 12}
     if mid == 'onewire':
-        return {'enabled': ON, 'gpio': 14, 'interval_s': 30, 'sensors': OW_SENS, 'problem': '', 'max_items': 12}
+        return {'enabled': ON, 'pin': 14, 'interval_s': 30, 'sensors': OW_SENS, 'problem': '', 'max_items': 12}
     return {'enabled': ON, 'allow_locks': False, 'offline_s': 180, 'rules': RULES, 'zigmon_offline': False, 'max_items': 24}
 
 

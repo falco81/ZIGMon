@@ -9,8 +9,8 @@ fs.mkdirSync(cfg.shots, {recursive: true});
 
 // marks the settings card and every live card, so a later look can tell which were drawn again
 const mark = (title) => {
-  const set = document.querySelector('[aria-label="' + title + ' on or off"]');
-  const card = set && set.closest('.card');
+  // (the module's switch is the bar at the top: the settings card is the one with the module's title)
+  const card = Array.from(document.querySelectorAll('.card')).find((c) => { const t = c.querySelector(':scope > h2'); return !!t && t.textContent.trim() === title; });
   if (card) card.__mark = 'settings';
   const cards = Array.from(document.querySelectorAll('#app .card.ent, #app .item.rule13'));
   cards.forEach((c, i) => { c.__mark = 'live' + i; });
@@ -18,8 +18,8 @@ const mark = (title) => {
   return {settings: !!card, live: cards.length};
 };
 const marks = (title) => {
-  const set = document.querySelector('[aria-label="' + title + ' on or off"]');
-  const card = set && set.closest('.card');
+  // (the module's switch is the bar at the top: the settings card is the one with the module's title)
+  const card = Array.from(document.querySelectorAll('.card')).find((c) => { const t = c.querySelector(':scope > h2'); return !!t && t.textContent.trim() === title; });
   const cards = Array.from(document.querySelectorAll('#app .card.ent, #app .item.rule13'));
   return {settings: card ? card.__mark || null : 'gone', live: cards.map((c) => c.__mark || null),
     subs: cards.map((c) => c.textContent), sameMinute: window.__minute === Math.floor(Date.now() / 60000)};
@@ -74,16 +74,16 @@ const PAGES = [
       ok(m.settings && m.live > 0, W('the settings card and the live cards: ' + JSON.stringify(m)));
       // ---- typing into the settings card: two polls later the text and the element are still there ----
       if (pg.field) {
-        const sel = '[aria-label="' + pg.title + ' on or off"]';
+        const sel = pg.title;
         const input = await p.evaluateHandle(({sel}) => {
-          const card = document.querySelector(sel).closest('.card');
+          const card = Array.from(document.querySelectorAll('.card')).find((c) => { const t = c.querySelector(':scope > h2'); return !!t && t.textContent.trim() === sel; });
           return Array.from(card.querySelectorAll('input:not([type=checkbox]), select')).find((x) => x.tagName === 'INPUT');
         }, {sel});
         await input.asElement().click({clickCount: 3});
         await p.keyboard.type('17');
         await p.waitForTimeout(pg.poll * 2 + 600);
         let r = await p.evaluate(({sel}) => {
-          const card = document.querySelector(sel).closest('.card');
+          const card = Array.from(document.querySelectorAll('.card')).find((c) => { const t = c.querySelector(':scope > h2'); return !!t && t.textContent.trim() === sel; });
           const i = Array.from(card.querySelectorAll('input:not([type=checkbox])'))[0];
           return {v: i && i.value, same: card.__mark === 'settings', focused: document.activeElement === i};
         }, {sel});
@@ -92,7 +92,7 @@ const PAGES = [
         await p.evaluate(() => document.activeElement.blur());
         await p.waitForTimeout(pg.poll * 2 + 600);
         r = await p.evaluate(({sel}) => {
-          const card = document.querySelector(sel).closest('.card');
+          const card = Array.from(document.querySelectorAll('.card')).find((c) => { const t = c.querySelector(':scope > h2'); return !!t && t.textContent.trim() === sel; });
           const i = Array.from(card.querySelectorAll('input:not([type=checkbox])'))[0];
           return {v: i && i.value, same: card.__mark === 'settings'};
         }, {sel});
