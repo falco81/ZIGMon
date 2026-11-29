@@ -923,7 +923,7 @@ class Efr32Radio : public Module {
     a["firmware"] = efr::firmwareName(s.firmware);
     a["mode"] = efr::modeInfo(mode_).id;
     if (s.state == efr32::S_ROUTER) {   // (radio modes) the router's network and children, when its console answers
-      JsonDocument rd;
+      JsonDocument rd(jsonAlloc());   // (1.3.0, RAM) PSRAM
       efr32::routerJson(rd.to<JsonObject>());
       if (!rd["network"].isNull()) a["zigbee_network"] = rd["network"]["state"];
       if (!rd["children"].isNull()) a["children"] = rd["children"]["used"];
@@ -1079,7 +1079,7 @@ class Efr32Radio : public Module {
       int st = ghupdate::startRadioMode(m, who, err);
       if (st) return st;
       {
-        JsonDocument gd;
+        JsonDocument gd(jsonAlloc());   // (1.3.0, RAM) PSRAM
         ghupdate::radioModeStatus(gd.to<JsonObject>());
         for (JsonObject im : gd["images"].as<JsonArray>())
           if (!strcmp(im["mode"] | "", efr::modeInfo(m).id)) recordImage(m, im["product"] | "", im["version"] | "", im["file"] | "");
