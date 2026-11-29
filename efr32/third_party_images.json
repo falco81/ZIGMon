@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "about": "Third-party EFR32 images for the gateway's radio modes (esp32/PROTOCOL.md 14.8, efr32/README.md 'Radio modes'). Not built here: built by the community builder darkxst/silabs-firmware-builder (branch SiSDK, Simplicity SDK 2024.6.3) and shipped as they are in esp32/dist/ beside the ZIGMon radio image, with their licence note (esp32/dist/efr32-third-party-NOTICE.txt). This file is the one list of them: tools/esp32_fw_dist.py copies 'images' into the signed firmware.json as 'radio_third_party' and its check (tools/build-firmware.sh --check) refuses an image in esp32/dist that is not exactly its pin (size, SHA-256, the gateway's GBL checks, the GBL application type of its kind). Replace one with tools/pin-radio-image.py <mode> <file.gbl> --version <x>.",
+  "about": "Third-party EFR32 images for the gateway's radio modes (esp32/PROTOCOL.md 14.8, efr32/README.md 'Radio modes' and 'New radio images'). Not built here: built by the community builder darkxst/silabs-firmware-builder (branch SiSDK, Simplicity SDK 2024.6.3) and shipped as they are in esp32/dist/ beside the ZIGMon radio image, with their licence note (esp32/dist/efr32-third-party-NOTICE.txt). This file is the one list of them: tools/esp32_fw_dist.py copies 'images' (one per mode; without a url they are fetched beside firmware.json) into the signed firmware.json as 'radio_third_party', and its check (tools/build-firmware.sh --check) refuses an image in esp32/dist that is not exactly its pin (size, SHA-256, the gateway's GBL checks, the GBL application type of its kind). 'variants' are ZIGMon's own builds from efr32/manifests (not in firmware.json: a gateway takes one pin per mode), shipped for the radio page's upload. The weekly workflow (.github/workflows/radio-images.yml, tools/radio-images-update.py) adds newer ones by pull request; by hand: tools/pin-radio-image.py <mode> <file.gbl> --version <x>.",
   "images": [
     {
       "mode": "zigbee_ncp",
@@ -42,6 +42,7 @@
       "license": "OpenThread BSD-3-Clause; Silicon Labs platform and RAIL: Silicon Labs MSLA"
     }
   ],
+  "variants": [],
   "builds": {
     "zigbee_ncp": "manifests/smlight/slzb06Mg26_zigbee_ncp.yaml: USART0 TX PA05 RX PA06, 115200 8N1, software flow control (XON/XOFF), EmberZNet 8.0.3",
     "zigbee_router": "manifests/smlight/slzb06Mg26_zigbee_router.yaml: USART0 TX PA05 RX PA06, 115200 8N1, no flow control (a CLI), LED PC0",

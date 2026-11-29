@@ -105,7 +105,8 @@ check(sorted((e['mode'], e['kind'], e['version']) for e in PINS) == [('thread_rc
       'the pins: %r' % [(e['mode'], e['version']) for e in PINS])
 check(all(e['board'] == 'slzb-06mg26u' and e['target'] == 'efr32mg26' and 'url' not in e and
           e['source'] == 'darkxst/silabs-firmware-builder SiSDK, Simplicity SDK 2024.6.3' and e['license'] for e in PINS), 'the pins\' fields')
-check(dist.third_party_dist_problems(DIST_DIR, PINS) == [], 'the shipped images refused: %r' % dist.third_party_dist_problems(DIST_DIR, PINS))
+check(dist.third_party_dist_problems() == [] and dist.third_party_notice_problems() == [],
+      'the shipped images refused: %r' % dist.third_party_dist_problems())
 fw_json = json.loads((DIST_DIR / 'firmware.json').read_text())
 check(fw_json.get('radio_third_party') == dist.third_party_images(), 'firmware.json does not carry the pins')
 tp_bad = [b for b in dist.check() if 'slzb06' in b or 'third' in b or 'radio_third_party' in b or 'radio images' in b]
@@ -113,32 +114,43 @@ check(not tp_bad, 'the dist check complains of them: %r' % tp_bad)
 for e in PINS:                                              # what the gateway checks, independently: the GBL and its type
     app = dist.gbl_walk((DIST_DIR / e['file']).read_bytes())
     check(app and app[0] & dist.THIRD_PARTY_MODES[e['mode']] and not app[2], '%s: its application %r' % (e['file'], app))
-T = W / 'dist'
+T, TE = W / 'dist', W / 'efr'
 T.mkdir()
+TE.mkdir()
 for e in PINS:
     shutil.copy(str(DIST_DIR / e['file']), str(T / e['file']))
 shutil.copy(str(DIST_DIR / dist.THIRD_PARTY_NOTICE), str(T / dist.THIRD_PARTY_NOTICE))
-check(dist.third_party_dist_problems(T, PINS) == [], 'the copies refused')
+
+
+def probs(pins):
+    """The dist check of the copies in T against these pins."""
+    (TE / 'third_party_images.json').write_text(json.dumps({'images': pins, 'variants': []}))
+    return dist.third_party_dist_problems(T, TE)
+
+
+check(probs(PINS) == [], 'the copies refused: %r' % probs(PINS))
 NCP_PIN = next(e for e in PINS if e['mode'] == 'zigbee_ncp')
 RCP_PIN = next(e for e in PINS if e['mode'] == 'thread_rcp')
 raw_ncp = bytearray((T / NCP_PIN['file']).read_bytes())
 raw_ncp[len(raw_ncp) // 2] ^= 0x01
 (T / NCP_PIN['file']).write_bytes(bytes(raw_ncp))
-got = dist.third_party_dist_problems(T, PINS)
+got = probs(PINS)
 check(len(got) == 1 and 'SHA-256' in got[0] and NCP_PIN['file'] in got[0], 'a changed byte: %r' % got)
 shutil.copy(str(DIST_DIR / NCP_PIN['file']), str(T / NCP_PIN['file']))
-got = dist.third_party_dist_problems(T, [dict(NCP_PIN, size=NCP_PIN['size'] + 1)] + [e for e in PINS if e is not NCP_PIN])
+got = probs([dict(NCP_PIN, size=NCP_PIN['size'] + 1)] + [e for e in PINS if e is not NCP_PIN])
 check(len(got) == 1 and 'pin says' in got[0], 'a wrong size: %r' % got)
 check('kind' in (dist.third_party_problem(dict(RCP_PIN, kind='zigbee_ncp')) or ''), 'a wrong kind named')
+got = probs([dict(RCP_PIN, kind='zigbee_ncp')] + [e for e in PINS if e is not RCP_PIN])
+check(len(got) == 2 and any('kind' in g for g in got), 'a pin of the wrong kind in the list: %r' % got)
 wrong = dict(RCP_PIN, mode='zigbee_ncp', kind='zigbee_ncp')    # the RCP's file pinned as the coordinator
 check(dist.third_party_problem(wrong) is None, 'the wrong-kind pin is not well formed')
-got = dist.third_party_dist_problems(T, [wrong])
-check(len(got) == 1 and 'application type' in got[0], 'a Thread image taken for the coordinator: %r' % got)
-check('URL' in (dist.third_party_problem(dict(NCP_PIN, url='https://example.invalid/x.gbl')) or ''), 'a pin with a URL taken')
+got = probs([wrong] + [e for e in PINS if e is not RCP_PIN and e is not NCP_PIN])
+check(any('application type' in g and RCP_PIN['file'] in g for g in got), 'a Thread image taken for the coordinator: %r' % got)
+check('URL' in (dist.third_party_problem(dict(NCP_PIN, url='http://example.invalid/x.gbl')) or ''), 'a pin with a plain http URL taken')
 (T / dist.THIRD_PARTY_NOTICE).unlink()
-check(any('licence note' in b for b in dist.third_party_dist_problems(T, PINS)), 'no licence note, not said')
+check(any('licence note' in b for b in dist.third_party_notice_problems(T)), 'no licence note, not said')
 (T / (NCP_PIN['file'])).unlink()
-check(any('missing' in b for b in dist.third_party_dist_problems(T, PINS)), 'a missing image, not said')
+check(any('missing' in b for b in probs(PINS)), 'a missing image, not said')
 import mockefr32                                            # noqa: E402
 for e in PINS:                                              # the mock EFR32's personalities are those of the shipped images
     try:

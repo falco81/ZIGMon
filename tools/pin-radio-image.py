@@ -30,6 +30,7 @@ SOURCE = 'darkxst/silabs-firmware-builder SiSDK, Simplicity SDK 2024.6.3'
 LICENSES = {'zigbee_ncp': 'Silicon Labs MSLA (binary redistribution on Silicon Labs devices)',
             'zigbee_router': 'Silicon Labs MSLA (binary redistribution on Silicon Labs devices)',
             'thread_rcp': 'OpenThread BSD-3-Clause; Silicon Labs platform and RAIL: Silicon Labs MSLA'}   # 79 characters at most
+LICENSE = LICENSES['zigbee_ncp']   # the Silicon Labs one (tools/radio-images-update.py's pins)
 
 
 def main(argv):
@@ -45,7 +46,7 @@ def main(argv):
     path = dist.EFR / 'third_party_images.json'
     if a.check:
         pins = dist.third_party_pins()
-        bad = dist.third_party_dist_problems(dist.DIST, pins)
+        bad = dist.third_party_dist_problems() + dist.third_party_notice_problems()
         for b in bad:
             print(b)
         for e in pins:
