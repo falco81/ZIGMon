@@ -1,15 +1,15 @@
 {
  "product": "ZIGMon Gateway",
  "name": "ZigmonGateway",
- "version": "1.1.1",
+ "version": "1.2.0",
  "proto": 1,
  "builds": [
   {
-   "file": "ZigmonGateway-1.1.1-esp32s3.bin",
-   "size": 2018272,
-   "sha256": "034df4faf0fa174c3d385234c309ffa4cdd2cc48236bedcf6cad7326b2080553",
+   "file": "ZigmonGateway-1.2.0-esp32s3.bin",
+   "size": 2103136,
+   "sha256": "89240e91bba5b179e74c496541a1648ac93fb0e5806152bb6a38a981faf21548",
    "chip": "esp32s3",
-   "build": 1795942458,
+   "build": 1795944822,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default",
    "board": {
     "board": "ESP32S3 Dev Module",
@@ -25,9 +25,9 @@
   }
  ],
  "source": {
-  "file": "ZigmonGateway-1.1.1.zip",
-  "size": 477115,
-  "sha256": "c8146edce48eae74a30964194f6d2bbed6c53b8294202075ab142018cd28ccf4",
+  "file": "ZigmonGateway-1.2.0.zip",
+  "size": 551168,
+  "sha256": "addf03aca24ff24a7669ea560502ee858c1d6ddc1663bab604495bddffee34fa",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {
@@ -37,10 +37,11 @@
    "ArduinoJson": "7.4.3",
    "IRremoteESP8266": "2.9.0",
    "NimBLE-Arduino": "2.6.0",
+   "RF24": "1.4.11",
    "SmartRC-CC1101-Driver-Lib": "2.5.7",
    "rc-switch": "2.6.4"
   }
  },
- "sources_sha256": "80642277a60bd98283f14e8ec835fbad9390089d60ec76032a59ab07326285da",
- "built_at": 1795942607
+ "sources_sha256": "0b1d53fda51bf17f62071cb40642d6a20511954795d4818d11bf73304e8b955e",
+ "built_at": 1795944933
 }
