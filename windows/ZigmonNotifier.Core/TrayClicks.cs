@@ -44,7 +44,7 @@ public static class TrayActions
         new(TrayAction.Contacts, "contacts", "Contacts"),
         new(TrayAction.Sensors, "sensors", "Watched sensors"),
         new(TrayAction.OpenZigmon, "open", "Open ZIGMon (browser)"),
-        new(TrayAction.AlertSettings, "alertSettings", "Alert settings"),
+        new(TrayAction.AlertSettings, "alertSettings", "Settings: Alerts"), // (1.4.4) the Alert settings window is in Settings now; the id stays
         new(TrayAction.PauseResume, "pause", "Pause / resume alerts"),
         new(TrayAction.TestAlert, "test", "Test alert"),
         new(TrayAction.Connection, "connection", "Connection"),

@@ -98,7 +98,7 @@ public partial class AlertWindow : Window, IStackCard
         else if (_test) Meta.Text = "This is how alerts will look · " + when;
         else Meta.Text = string.IsNullOrEmpty(_event.Room) ? when : _event.Room + " · " + when;
 
-        // Alert settings → "Close by itself after" (the same clock as the SMS cards')
+        // Settings → Alerts → Pop-up window → "Close by itself after" (the same clock as the SMS cards')
         if (_closeClock.ShouldClose(now, _app.Settings.AutoCloseSeconds, AutoCloseClock.AlertHold(IsMouseOver))) Dismiss();
     }
 

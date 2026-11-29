@@ -73,7 +73,7 @@ public partial class SmsWindow : Window, IStackCard
         Root.ContextMenuOpening += OnMenu;
     }
 
-    /// <summary>What holds the card open now (Alert settings → "Close by itself after" waits for it).</summary>
+    /// <summary>What holds the card open now (Settings → Alerts → Pop-up window → "Close by itself after" waits for it).</summary>
     internal CardHold Hold => AutoCloseClock.SmsHold(IsMouseOver, IsReplying, ReplyBox.Text, _sending, _menuOpen);
 
     /// <summary>Another SMS from the same person: it joins this card.</summary>
@@ -151,7 +151,7 @@ public partial class SmsWindow : Window, IStackCard
         var now = DateTimeOffset.UtcNow;
         When.Text = "· " + TimeText.Ago(Latest.At, now);
         When.ToolTip = Latest.At.ToLocalTime().ToString("F", CultureInfo.CurrentCulture);
-        // Alert settings → "Close by itself after", as the alert cards - but never while the mouse is
+        // Settings → Alerts → Pop-up window → "Close by itself after", as the alert cards - but never while the mouse is
         // on it, an answer is being written or sent, or its menu is open (each starts the time again)
         if (_closeClock.ShouldClose(now, _app.Settings.AutoCloseSeconds, Hold)) Dismiss();
     }

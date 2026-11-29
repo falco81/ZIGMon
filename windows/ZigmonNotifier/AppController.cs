@@ -32,7 +32,6 @@ internal sealed class AppController : IDisposable
     private DateTimeOffset _lastAutoCheck = DateTimeOffset.MinValue;
     private ConnectionWindow? _connectionWindow;
     private SensorsWindow? _sensorsWindow;
-    private AlertSettingsWindow? _alertSettingsWindow;
     private MessagesWindow? _messagesWindow;
     private ContactsWindow? _contactsWindow;
     private SettingsWindow? _settingsWindow;
@@ -703,7 +702,7 @@ internal sealed class AppController : IDisposable
 
     public bool IsPaused => Settings.IsPaused(DateTimeOffset.UtcNow);
 
-    // ---- (1.4.3) the switches shared by the tray menu and Settings: both follow StatusChanged ----------
+    // ---- (1.4.3) the switches: (1.4.4) only in Settings now, which follows StatusChanged ------------------
 
     /// <summary>Alerts play a sound; switched on (with <paramref name="preview"/>), the default sound is heard once.</summary>
     public void SetSoundOn(bool on, bool preview = true)
@@ -1013,8 +1012,12 @@ internal sealed class AppController : IDisposable
         Bring(_sensorsWindow);
     }
 
-    /// <summary>(1.4.3) The one place for the app's settings: the tray icon's clicks, alerts, start, updates, windows.</summary>
-    public void ShowSettings()
+    /// <summary>
+    /// (1.4.3) The one place for the app's settings - (1.4.4) the only one: the tray icon's clicks, alerts
+    /// (sound, pop-up window, SMS pop-ups), start and updates, the connection, the windows. With a
+    /// <paramref name="section"/> (one of <see cref="SettingsSections"/>) it opens scrolled there.
+    /// </summary>
+    public void ShowSettings(string? section = null)
     {
         if (_settingsWindow is null)
         {
@@ -1023,19 +1026,12 @@ internal sealed class AppController : IDisposable
             _settingsWindow = w;
             w.Show();
         }
+        if (section is not null) _settingsWindow.ShowSection(section);
         Bring(_settingsWindow);
     }
 
-    public void ShowAlertSettings()
-    {
-        if (_alertSettingsWindow is null)
-        {
-            _alertSettingsWindow = new AlertSettingsWindow(this);
-            _alertSettingsWindow.Closed += (_, _) => _alertSettingsWindow = null;
-            _alertSettingsWindow.Show();
-        }
-        Bring(_alertSettingsWindow);
-    }
+    /// <summary>(1.4.4) The Alert settings window is the Alerts section of Settings: whatever opened it lands there.</summary>
+    public void ShowAlertSettings() => ShowSettings(SettingsSections.For(TrayAction.AlertSettings));
 
     public void ShowConnection()
     {
@@ -1082,7 +1078,6 @@ internal sealed class AppController : IDisposable
         _menu?.Close();
         _connectionWindow?.Close();
         _sensorsWindow?.Close();
-        _alertSettingsWindow?.Close();
         _messagesWindow?.Close();
         _contactsWindow?.Close();
         _settingsWindow?.Close();

@@ -20,7 +20,9 @@ kterém monitoru (viz „Okna si pamatují, kde byla“).
 
 Od verze 1.4.3 je okno **Settings** jedním místem pro všechna nastavení a určuje
 i to, co udělá klik, dvojklik nebo prostřední tlačítko na ikoně (viz „Nastavení“
-níže).
+níže). Od verze 1.4.4 se nic nenastavuje na dvou místech: nabídka u ikony má jen
+rychlé akce a stav a okno Alert settings se stalo oddílem **Alerts** v okně
+Settings (viz „Kde je které nastavení“).
 
 ## Instalace
 
@@ -48,10 +50,12 @@ podepsanou velikost a SHA-256. Nikdy nepřejde na starší verzi. Starý soubor
 přejmenuje na `ZigmonNotifier.exe.old`, nový spustí a starý smaže; když se
 cokoli nepovede, vrátí starou verzi zpět.
 
-V menu (pravé tlačítko) je oddíl s aktualizacemi: **Update automatically**
-(zapnuto; vypnuté = nová verze se jen ukáže a nainstaluje se kliknutím),
-**Check for updates now** a řádek se stavem („Up to date – 1.2.0“,
-„Updating to 1.3.0…“, „Update failed: …“).
+V okně Settings → **Start and updates** je **Update automatically** (zapnuto;
+vypnuté = nová verze se jen ukáže a nainstaluje se kliknutím), **Check now**,
+verze a řádek se stavem („Up to date“, „Updating to 1.3.0…“, „Update failed: …“).
+Když nová verze čeká (automatické aktualizace vypnuté) nebo se právě instaluje,
+nabídka u ikony ji ukáže jako jeden zvýrazněný řádek nahoře – „Update to 1.x.y
+ready – Install“ – a nic dalšího o aktualizacích.
 
 ## Nastavení
 
@@ -66,25 +70,52 @@ V menu (pravé tlačítko) je oddíl s aktualizacemi: **Update automatically**
    čidla, která mají upozorňovat. „Also when it clears“ upozorní i na návrat do
    klidu (dveře zavřeny, sucho, bez pohybu) nebo na to, že podmínka už neplatí.
    Každé sledované čidlo může mít **vlastní zvuk** (rozbalovací seznam pod ním,
-   vedle tlačítko pro přehrání); „Default sound“ = zvuk z Alert settings.
+   vedle tlačítko pro přehrání); „Default sound“ = zvuk ze Settings → Alerts.
 4. **Podmínky** (ZIGMon 5.58 a novější) se zakládají v ZIGMonu u klíče:
    Settings → Messages → Desktop app → klíč → **Conditions** → Add condition
    (libovolné zařízení a atribut; > ≥ < ≤ = ≠, mezi, mimo, obsahuje, zapnuto/
    vypnuto, změna; s hysterezí). V aplikaci se pak objeví mezi čidly s ikonou
    budíku, podmínkou slovy a aktuální hodnotou – stačí je zapnout.
 
-## Nastavení (od verze 1.4.3)
+## Nastavení (od verze 1.4.3; od 1.4.4 jediné místo)
 
-Pravé tlačítko → **Settings…** (hned pod Alert settings…) otevře jedno místo pro
-všechna nastavení aplikace. Vše se ukládá hned; nabídka u ikony si své přepínače
-nechává (Sound, Bring to front, Start with Windows, Update automatically) a obojí
-ukazuje vždy totéž – co změníte na jednom místě, změní se i na druhém.
+Pravé tlačítko → **Settings…** otevře jedno místo pro všechna nastavení
+aplikace. Vše se ukládá hned. Seznam vlevo přejde na každý oddíl (Tray icon,
+Alerts s pododdíly Sound / Pop-up window / SMS pop-ups, Start and updates,
+Connection, Windows) a při posouvání stránky označuje ten, který je právě
+nahoře. Okno si pamatuje velikost a místo jako ostatní okna.
+
+### Kde je které nastavení (od 1.4.4)
+
+| Nastavení | Do 1.4.3 | Od 1.4.4 |
+| --- | --- | --- |
+| Kliky na ikonu | Settings | Settings → Tray icon |
+| Zvuk zapnout/vypnout | nabídka, Settings, Alert settings | Settings → Alerts → Sound |
+| Výchozí zvuk, vlastní .wav, jak dlouho, hlasitost | Alert settings | Settings → Alerts → Sound |
+| Vytáhnout dopředu a převzít klávesnici | nabídka, Settings, Alert settings | Settings → Alerts → Pop-up window |
+| Samo se zavře po, Zobrazovat na | Alert settings | Settings → Alerts → Pop-up window |
+| Okénka s SMS, zvuk SMS, klávesy Stream Decku | Alert settings | Settings → Alerts → SMS pop-ups |
+| Pozastavit upozornění (15 min, 1 h, do odvolání) / Resume | nabídka, Settings | nabídka (rychlá akce); Settings jen během pozastavení ukáže „Alerts paused until 14:30 – Resume“ |
+| Spouštět s Windows | nabídka, Settings | Settings → Start and updates |
+| Automatické aktualizace, Check now, verze | nabídka, Settings | Settings → Start and updates (nabídka ukáže jen verzi připravenou k instalaci) |
+| Adresa a klíč | okno Connection (z nabídky, ze Settings) | okno Connection ze Settings → Connection; v nabídce je Connection… jen do nastavení a připojení |
+| Reset window positions | Settings | Settings → Windows |
+| U čidla: sledovat, vlastní zvuk, i při uklidnění | Watched sensors | Watched sensors (u jednotlivých čidel, ne celkové nastavení) |
+| Kontakty jako karty nebo seznam | Contacts | Contacts (zobrazení toho okna) |
+
+**Nabídka u ikony** (pravé tlačítko) má jen rychlé akce a stav: záhlaví (dům,
+připojení), verzi připravenou k instalaci, Watched sensors…, Connection… (jen
+před nastavením nebo bez připojení), Write an SMS…, Messages… a Contacts…
+(ztlumené s důvodem, když je ZIGMon nepovoluje), **Pause alerts** (15 min / 1 h /
+do odvolání, Resume), Test alert, Open ZIGMon, **Settings…** a Exit s číslem
+verze. `settings.json` se nezměnil: soubor z 1.4.3 se načte, jak byl, a klik
+nastavený na `alertSettings` otevře Settings v oddílu Alerts.
 
 * **Tray icon (ikona u hodin)** – co udělá které tlačítko myši na ikoně:
   **Click** (klik), **Double-click** (dvojklik), **Middle click** (prostřední
   tlačítko), **Ctrl + click** a **Shift + click**. Každé může: ukázat nabídku,
   otevřít Messages, napsat SMS, Contacts, Watched sensors, otevřít ZIGMon
-  v prohlížeči, Alert settings, pozastavit / obnovit upozornění (do odvolání;
+  v prohlížeči, Settings: Alerts, pozastavit / obnovit upozornění (do odvolání;
   malá karta řekne, co se stalo), ukázat zkušební upozornění, otevřít Connection –
   nebo nic. **Pravé tlačítko vždy otevře nabídku**, takže nabídka (a Settings)
   se nikdy neztratí.
@@ -102,15 +133,13 @@ ukazuje vždy totéž – co změníte na jednom místě, změní se i na druhé
     (Settings → Messages → Desktop app → klíč tohoto počítače). Dokud aplikace
     není nastavená, otevřou (stejně jako Watched sensors a Open ZIGMon) okno
     Connection.
-* **Alerts (upozornění)** – zvuk, vytáhnout dopředu a převzít klávesnici,
-  **pozastavení** (15 min / 1 h / do odvolání, Resume now) a odkaz na **Alert
-  settings**, kde je samotný zvuk, hlasitost, jak dlouho karty zůstávají, monitor
-  a okénka s SMS.
-* **Start and updates** – spouštění s Windows, automatické aktualizace a **Check
-  now** (nebo **Install x.y.z**, když jsou automatické aktualizace vypnuté a nová
-  verze čeká), se stavem aktualizace.
-* **Connection** – dům a stav připojení, tlačítko **Connection** (adresa a klíč)
-  a **Open ZIGMon**.
+* **Alerts (upozornění)** – **Sound**, **Pop-up window** a **SMS pop-ups** (viz
+  níže), tlačítko **Test alert** a – jen když jsou upozornění pozastavená – řádek
+  „Alerts paused until 14:30“ s **Resume**. Samotné pozastavení je v nabídce.
+* **Start and updates** – spouštění s Windows, automatické aktualizace, verze
+  a **Check now** (nebo **Install x.y.z**, když nová verze čeká), se stavem.
+* **Connection** – dům a stav připojení a tlačítko **Connection…**, které otevře
+  okno Connection (průvodce nastavením: adresa, klíč, test, certifikát, odebrání).
 * **Windows (okna)** – kolik oken si pamatuje své místo, a **Reset window
   positions**: všechna okna zapomenou velikost a polohu a příště se otevřou zase
   uprostřed (okno, které je právě otevřené, si místo znovu uloží, až ho posunete
@@ -122,12 +151,13 @@ místním formátem Windows.
 Ukládá se do `settings.json` (oddíl `trayClicks`: `click`, `doubleClick`,
 `middleClick`, `ctrlClick`, `shiftClick`, každé jedno z `menu`, `messages`,
 `compose`, `contacts`, `sensors`, `open`, `alertSettings`, `pause`, `test`,
-`connection`, `nothing`); neznámá hodnota se čte jako výchozí. Okno Settings si
-pamatuje své místo jako ostatní okna (`windows.settings`).
+`connection`, `nothing`; `alertSettings` otevře Settings v oddílu Alerts);
+neznámá hodnota se čte jako výchozí. Okno Settings si pamatuje své místo jako
+ostatní okna (`windows.settings`).
 
-## Nastavení upozornění
+### Settings → Alerts (nastavení upozornění)
 
-Pravé tlačítko → **Alert settings…** (vše se ukládá hned a aplikace si to pamatuje):
+Do verze 1.4.3 samostatné okno Alert settings; vše se ukládá hned a aplikace si to pamatuje:
 
 * **Zvuk** – zapnout/vypnout; výchozí zvuk: Chime, Doorbell, Bell, Beeps, Pulse,
   Alarm, Siren, Klaxon nebo **vlastní soubor .wav** (nekomprimovaný, do 20 MB;
@@ -142,10 +172,12 @@ Pravé tlačítko → **Alert settings…** (vše se ukládá hned a aplikace si
 * **Zobrazovat na** – hlavní monitor, monitor s kurzorem myši, nebo konkrétní
   monitor (podle čísla displeje ve Windows; když je odpojený, použije se hlavní,
   dokud se nevrátí). „Show me“ tam ukáže zkušební upozornění.
-* **Vytáhnout dopředu a převzít klávesnici.**
+* **Vytáhnout dopředu a převzít klávesnici** (Pop-up window).
+* **SMS pop-ups** – okénko při příchozí SMS, zvuk SMS (Chime, Doorbell, Bell nebo
+  Beeps) a reakce na SMS klávesy Stream Decku.
 
-**Okénka s SMS se řídí stejnými třemi nastaveními** (od 1.4.1; v části Messages
-(SMS) to stojí napsané): samy se zavřou po zvolené době – ale nikdy, dokud v nich
+**Okénka s SMS se řídí stejnými třemi nastaveními** (od 1.4.1; v části SMS
+pop-ups to stojí napsané): samy se zavřou po zvolené době – ale nikdy, dokud v nich
 píšete odpověď (pole pro odpověď je otevřené a je v něm text) nebo se odpověď
 odesílá, ani když je otevřená jejich nabídka pravého tlačítka – ukážou se na
 zvoleném monitoru a s „Vytáhnout dopředu“ převezmou klávesnici. Ve verzi 1.4.0
@@ -157,10 +189,10 @@ nastavení pro všechny karty je jednodušší.
 
 * Tečka na ikoně: **zelená** připojeno, **šedá** připojuje se, **červená**
   problém (najeďte myší pro důvod), **oranžová** upozornění pozastavena.
-* Pravé tlačítko: stav, výběr čidel, připojení, pozastavení (15 min / 1 h / do
-  odvolání), zvuk, „vytáhnout dopředu a převzít klávesnici“, Alert settings…,
-  Settings… (od 1.4.3), spouštění s Windows, zkušební upozornění, otevřít ZIGMon,
-  ukončit.
+* Pravé tlačítko (od 1.4.4): stav, verze připravená k instalaci, výběr čidel,
+  připojení (jen do nastavení a připojení), napsat SMS, Messages, Contacts,
+  pozastavení (15 min / 1 h / do odvolání, Resume), zkušební upozornění, otevřít
+  ZIGMon, Settings…, ukončit. Žádné přepínače: všechny jsou v okně Settings.
 * Klik, dvojklik, prostřední tlačítko (od 1.4.3): podle okna Settings; výchozí
   je, že dvojklik otevře Watched sensors.
 * Upozornění: **Open ZIGMon**, **Mute 1 h** (jen toto čidlo na hodinu),
@@ -170,7 +202,7 @@ nastavení pro všechny karty je jednodušší.
   Messages → Desktop app má každý klíč tlačítko **Test alert**. Počítač s tímto
   klíčem hned ukáže upozornění „Test alert“ – i když nesleduje žádné čidlo, je
   pozastavený nebo ztlumený. Starší verze aplikace se nejdřív sama aktualizuje.
-* **Okna si pamatují, kde byla** (od 1.4.2): Messages, Contacts, Alert settings,
+* **Okna si pamatují, kde byla** (od 1.4.2): Messages, Contacts, Settings,
   Watched sensors a Connection se otevřou znovu ve velikosti a na místě, kde jste
   je nechali, maximalizovaná, pokud byla, na stejném monitoru – i mezi monitory
   s různým zvětšením (125 %, 150 % …). Když tento monitor už připojený není, nebo
@@ -179,8 +211,8 @@ nastavení pro všechny karty je jednodušší.
   stejné velikosti; nikdy menší, než je jeho minimum. Ukládá se do
   `settings.json` (oddíl `windows`) chvíli po posunutí nebo změně velikosti a při
   zavření; minimalizované okno se jako minimalizované nikdy neuloží. Vyskakovací
-  karty (upozornění, SMS) se tím neřídí – drží se monitoru zvoleného v Alert
-  settings – a malé otázky (Delete …?) se otevřou nad oknem, ke kterému patří.
+  karty (upozornění, SMS) se tím neřídí – drží se monitoru zvoleného v Settings
+  → Alerts – a malé otázky (Delete …?) se otevřou nad oknem, ke kterému patří.
 
 ## SMS a Stream Deck (od verze 1.4.0)
 
@@ -240,7 +272,7 @@ vše je ve výchozím stavu vypnuté). Se starším ZIGMonem se nic z toho neuk�
   textu a okno vepředu, stačí napsat text a odeslat. Druhý stisk téže klávesy okno
   zavře: u poslední SMS kartu se zprávou (rozepsanou odpověď nezavře, jen ji
   přenese dopředu), u napsat SMS okno Messages – bez odeslání.
-* **Přepínače** (Alert settings → Messages (SMS), uložené v tomto počítači):
+* **Přepínače** (Settings → Alerts → SMS pop-ups, uložené v tomto počítači):
   okénka s SMS zapnout/vypnout, zvuk SMS (Chime, Doorbell, Bell nebo Beeps,
   jednou) a zda vůbec reagovat na SMS klávesy Stream Decku.
 * Text SMS, čísla ani kontakty se nikam neukládají ani nelogují; aplikace je

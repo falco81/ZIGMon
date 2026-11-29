@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -97,10 +98,13 @@ public partial class TrayMenu : Window
         int watched = _app.Settings.Watched.Count;
         SensorsNote.Text = _app.Sensors.Count > 0 ? watched + " of " + _app.Sensors.Count : watched > 0 ? watched + " watched" : "";
         SensorsRow.IsEnabled = _app.Settings.HasConnection;
+        // (1.4.4) the rows TrayMenuModel lists: Connection… only until set up and connected, the update row only with one
+        var rows = TrayMenuModel.Rows(_app.Settings.HasConnection, s.State == ConnectionState.Connected, _app.Update);
+        ConnectionRow.Visibility = rows.Contains(TrayMenuRow.Connection) ? Visibility.Visible : Visibility.Collapsed;
 
         var sms = _app.Sms;
         // (1.4.1) always there once connected; dimmed, saying why, when ZIGMon does not allow them
-        SmsSection.Visibility = _app.Settings.HasConnection ? Visibility.Visible : Visibility.Collapsed;
+        SmsSection.Visibility = rows.Contains(TrayMenuRow.Compose) ? Visibility.Visible : Visibility.Collapsed;
         string? sendWhy = sms.LockedReason(send: true), readWhy = sms.LockedReason(send: false);
         ComposeRow.Opacity = sendWhy is null ? 1 : 0.55;
         ComposeRow.ToolTip = sendWhy ?? "A new SMS through ZIGMon, to your contacts or any number";
@@ -117,37 +121,26 @@ public partial class TrayMenu : Window
             : "ZIGMon's contacts, read-only. " + sms.ContactsLockedReason(edit: true));
 
         bool paused = _app.IsPaused;
+        PauseWords.Text = paused ? "Alerts paused" : "Pause alerts";
         PauseNote.Text = paused ? _app.PauseText : "";
         PauseGlyph.Foreground = paused ? Ui.Brush(Palette.Warn) : Ui.Brush(Palette.TextDim);
         ResumeRow.Visibility = paused ? Visibility.Visible : Visibility.Collapsed;
 
-        SoundToggle.IsChecked = _app.Settings.Sound;
-        FrontToggle.IsChecked = _app.Settings.BringToFront;
-        StartToggle.IsChecked = Autostart.IsEnabled;
         OpenRow.IsEnabled = _app.Address is not null;
-        RefreshUpdates();
+        RefreshUpdate(rows.Contains(TrayMenuRow.Update));
     }
 
-    private void RefreshUpdates()
+    /// <summary>(1.4.4) An update waiting ("Update to 1.4.5 ready - Install") or being installed; the switch and the check are in Settings.</summary>
+    private void RefreshUpdate(bool shown)
     {
-        var u = _app.Update;
-        AutoUpdateToggle.IsChecked = _app.AutoUpdate;
-        bool offer = u.State == UpdateState.Available && !_app.AutoUpdate;
-        UpdateRowText.Text = offer ? "Install version " + u.Version : "Check for updates now";
-        UpdateGlyph.Text = offer ? "\uE896" : "\uE777";
-        UpdateGlyph.Foreground = offer ? Ui.Brush(Palette.Info) : Ui.Brush(Palette.TextDim);
-        UpdateRow.IsEnabled = _app.CanCheckForUpdates;
-        UpdateRow.ToolTip = _app.Settings.HasConnection ? null : "Connect to ZIGMon first - updates come from it.";
-
-        UpdateStatusText.Text = u.State == UpdateState.Idle ? "Version " + AppInfo.Version : u.Text;
-        UpdateDot.Fill = u.State switch
-        {
-            UpdateState.UpToDate or UpdateState.NotOffered => Ui.Brush(Palette.Ok),
-            UpdateState.Available or UpdateState.Checking or UpdateState.Updating or UpdateState.Restarting => Ui.Brush(Palette.Info),
-            UpdateState.Failed => Ui.Brush(Palette.Crit),
-            _ => Ui.Brush(Palette.TextMuted),
-        };
-        UpdateStatusText.Foreground = u.State == UpdateState.Failed ? Ui.Brush(Palette.Text) : Ui.Brush(Palette.TextDim);
+        var row = TrayMenuModel.UpdateRow(_app.Update);
+        UpdateSection.Visibility = shown && row is not null ? Visibility.Visible : Visibility.Collapsed;
+        if (row is null) return;
+        UpdateRowText.Text = row.Text;
+        UpdateAction.Text = row.Action;
+        UpdateRow.IsHitTestVisible = row.Clickable;
+        UpdateRow.Focusable = row.Clickable;
+        UpdateRow.ToolTip = row.Clickable ? "Checked against ZIGMon's release key before it is installed" : null;
     }
 
     private void OnKey(object sender, KeyEventArgs e)
@@ -159,7 +152,7 @@ public partial class TrayMenu : Window
         }
         else if ((e.Key == Key.Down || e.Key == Key.Up) && Keyboard.FocusedElement is not System.Windows.Controls.Primitives.ButtonBase)
         {
-            (SensorsRow.IsEnabled ? SensorsRow : ConnectionRow).Focus();
+            (SensorsRow.IsEnabled ? SensorsRow : ConnectionRow.IsVisible ? ConnectionRow : SettingsRow).Focus();
             e.Handled = true;
         }
     }
@@ -201,27 +194,11 @@ public partial class TrayMenu : Window
     private void OnPauseForever(object sender, RoutedEventArgs e) => Then(() => _app.Pause(null));
     private void OnResume(object sender, RoutedEventArgs e) => Then(_app.Resume);
 
-    // (1.4.3) through the app, so an open Settings window follows (and the other way round)
-    private void OnSound(object sender, RoutedEventArgs e) => _app.SetSoundOn(SoundToggle.IsChecked == true);
+    private void OnSettings(object sender, RoutedEventArgs e) => Then(() => _app.ShowSettings());
 
-    private void OnFront(object sender, RoutedEventArgs e) => _app.SetBringToFront(FrontToggle.IsChecked == true);
-
-    private void OnAlertSettings(object sender, RoutedEventArgs e) => Then(_app.ShowAlertSettings);
-
-    private void OnSettings(object sender, RoutedEventArgs e) => Then(_app.ShowSettings);
-
-    private void OnAutoUpdate(object sender, RoutedEventArgs e) => _app.SetAutoUpdate(AutoUpdateToggle.IsChecked == true);
-
-    /// <summary>Stays open: the status line below shows how the check goes.</summary>
+    /// <summary>(1.4.4) Only shown with an update waiting: install it (signed by ZIGMon, checked first).</summary>
     private void OnUpdateRow(object sender, RoutedEventArgs e)
     {
-        if (_app.Update.State == UpdateState.Available && !_app.AutoUpdate) _app.InstallUpdateNow();
-        else _app.CheckForUpdatesNow();
-        RefreshUpdates();
-    }
-
-    private void OnStart(object sender, RoutedEventArgs e)
-    {
-        StartToggle.IsChecked = _app.SetAutostart(StartToggle.IsChecked == true); // what the registry really says
+        if (_app.Update.State == UpdateState.Available) Then(_app.InstallUpdateNow);
     }
 }

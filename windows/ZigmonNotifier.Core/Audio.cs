@@ -265,7 +265,7 @@ public static class WavAudio
     }
 }
 
-/// <summary>The choices the Alert settings window offers, and how each is said.</summary>
+/// <summary>The choices Settings → Alerts offers, and how each is said.</summary>
 public static class AlertChoices
 {
     public const int Once = 0;

@@ -18,7 +18,7 @@ public enum CardHold
 }
 
 /// <summary>
-/// (1.4.1) "Close by itself after" (Alert settings → Alert window), for alert cards and SMS cards
+/// (1.4.1) "Close by itself after" (Settings → Alerts → Pop-up window), for alert cards and SMS cards
 /// alike. The time counts from the card's last news (shown, a new trigger, a new SMS joining it,
 /// the reply box closed or typed in); anything that holds the card starts it again, so the card
 /// gets the whole time once the mouse leaves or the reply is sent.
@@ -62,7 +62,7 @@ public sealed class AutoCloseClock
     }
 
     /// <summary>
-    /// (Alert settings → Messages) what the SMS pop-ups take from the Alert window settings: the
+    /// (Settings → Alerts → SMS pop-ups) what the SMS pop-ups take from the Pop-up window settings: the
     /// same "close by itself", the same monitor, the same "bring to front".
     /// </summary>
     public static string SmsFollowsText(int closeSeconds, bool bringToFront)
@@ -72,7 +72,7 @@ public sealed class AutoCloseClock
               + " (never while you write or send a reply)"
             : "stay until dismissed";
         string front = bringToFront ? "come to the front with the keyboard" : "show on top without taking the keyboard";
-        return "The pop-ups follow the Alert window settings above: they " + close + ", show on the same monitor, and " + front + ".";
+        return "The pop-ups follow the Pop-up window settings above: they " + close + ", show on the same monitor, and " + front + ".";
     }
 
     /// <summary>What holds an alert card: the mouse, its menu.</summary>

@@ -108,7 +108,7 @@ public class TrayClickSettingsTests
         Assert.Equal(new[]
         {
             "Show the tray menu", "Messages", "Write an SMS", "Contacts", "Watched sensors", "Open ZIGMon (browser)",
-            "Alert settings", "Pause / resume alerts", "Test alert", "Connection", "Nothing",
+            "Settings: Alerts", "Pause / resume alerts", "Test alert", "Connection", "Nothing",
         }, TrayActions.All.Select(a => a.Label));
         Assert.Equal(Enum.GetValues<TrayAction>().Length, TrayActions.All.Count);
         Assert.Equal(TrayActions.All.Count, TrayActions.All.Select(a => a.Id).Distinct().Count());
@@ -381,23 +381,29 @@ public class SettingsWindowTests
         var handlers = new Dictionary<string, string>
         {
             ["SoundOn"] = "OnSound", ["FrontOn"] = "OnFront", ["StartOn"] = "OnStart", ["AutoUpdateOn"] = "OnAutoUpdate",
-            ["UpdateButton"] = "OnUpdate", ["ResetPlacesButton"] = "OnResetPlaces", ["OpenButton"] = "OnOpen",
+            ["UpdateButton"] = "OnUpdate", ["ResetPlacesButton"] = "OnResetPlaces", ["ConnectionButton"] = "OnConnection",
             ["ResumeButton"] = "OnResume", ["DefaultsButton"] = "OnTrayDefaults",
+            // (1.4.4) what the Alert settings window had
+            ["FileChoice"] = "OnFileChoice", ["FilePlay"] = "OnPlayFile", ["SmsPopupsOn"] = "OnSmsPopups",
+            ["SmsSoundOn"] = "OnSmsSound", ["DeckOn"] = "OnDeck",
         };
         foreach (var (name, handler) in handlers)
         {
             Assert.Equal(handler, (string?)Named(doc, name).Attribute("Click"));
             Assert.Contains("private void " + handler + "(object sender, RoutedEventArgs e)", src);
         }
-        foreach (var h in new[] { "OnAlertSettings", "OnConnection", "OnPause15", "OnPause60", "OnPauseForever", "OnDone" })
+        foreach (var h in new[] { "OnChooseFile", "OnTestSound", "OnTestAlert", "OnNav", "OnDone" })
         {
             Assert.Contains(doc.Descendants(), e => (string?)e.Attribute("Click") == h);
             Assert.Contains("private void " + h + "(", src);
         }
+        Assert.Equal("OnMonitor", (string?)Named(doc, "MonitorBox").Attribute("SelectionChanged"));
+        Assert.Equal("OnVolume", (string?)Named(doc, "VolumeSlider").Attribute("ValueChanged"));
+        Assert.Equal("OnScrolled", (string?)Named(doc, "Scroller").Attribute("ScrollChanged"));
         Assert.Equal("CheckBox", Named(doc, "SoundOn").Name.LocalName);
         Assert.Equal("{StaticResource Switch}", (string?)Named(doc, "StartOn").Attribute("Style"));
-        Named(doc, "GestureRows");
-        Named(doc, "DelayNote");
+        foreach (var n in new[] { "GestureRows", "DelayNote", "SoundList", "LengthChoices", "CloseChoices", "SmsSoundChoices", "VersionText", "PausedBar" })
+            Named(doc, n);
         // remembers its own place, and the dark look of the other windows
         Assert.Contains("WindowPlacer.Attach(this, WindowPlacement.Settings, app)", src);
         Assert.Contains("Native.DarkTitleBar(this)", src);
@@ -405,7 +411,7 @@ public class SettingsWindowTests
         // the code-behind's own FindResource keys are defined too
         var keys = Xaml("Theme.xaml").Descendants().Concat(doc.Descendants()).Select(e => (string?)e.Attribute(X + "Key")).Where(k => k is not null).ToHashSet();
         foreach (Match m in Regex.Matches(src, @"FindResource\(""([A-Za-z]+)""\)")) Assert.Contains(m.Groups[1].Value, keys);
-        // switches through the app, so the tray menu follows
+        // switches through the app, so whatever else shows them follows
         foreach (var call in new[] { "_app.SetSoundOn(", "_app.SetBringToFront(", "_app.SetAutostart(", "_app.SetAutoUpdate(", "_app.SetTrayAction(", "_app.ResetWindowPlaces()" })
             Assert.Contains(call, src);
         Assert.Contains("_app.StatusChanged += Fill;", src);
@@ -413,34 +419,22 @@ public class SettingsWindowTests
     }
 
     [Fact]
-    public void TheTrayMenuHasSettingsNextToAlertSettings()
+    public void TheTrayMenuOpensSettings()
     {
         var doc = Xaml("Views/TrayMenu.xaml");
-        var items = Named(doc, "Items").Elements().ToList();
-        int alert = items.FindIndex(e => (string?)e.Attribute("Click") == "OnAlertSettings");
-        Assert.True(alert >= 0);
-        Assert.Equal("SettingsRow", (string?)items[alert + 1].Attribute(X + "Name"));
-        Assert.Equal("OnSettings", (string?)items[alert + 1].Attribute("Click"));
-        Assert.Contains(items[alert + 1].Descendants(P + "TextBlock"), t => (string?)t.Attribute("Text") == "Settings…");
+        var row = Named(doc, "SettingsRow");
+        Assert.Equal("OnSettings", (string?)row.Attribute("Click"));
+        Assert.Contains(row.Descendants(P + "TextBlock"), t => (string?)t.Attribute("Text") == "Settings…");
         string src = File.ReadAllText(App("Views/TrayMenu.xaml.cs"));
-        Assert.Contains("Then(_app.ShowSettings)", src);
+        Assert.Contains("Then(() => _app.ShowSettings())", src);
     }
 
     [Fact]
-    public void TheTrayMenuAndSettingsShareTheSwitches()
+    public void TheSwitchesGoThroughTheApp()
     {
         string tray = File.ReadAllText(App("Views/TrayMenu.xaml.cs"));
-        Assert.Contains("_app.SetSoundOn(SoundToggle.IsChecked == true)", tray);
-        Assert.Contains("_app.SetBringToFront(FrontToggle.IsChecked == true)", tray);
-        Assert.Contains("_app.SetAutostart(StartToggle.IsChecked == true)", tray);
-        Assert.DoesNotContain("_app.Settings.Sound =", tray);
-        Assert.DoesNotContain("_app.Settings.BringToFront =", tray);
         // the locked rows and a click set to them take one path
         foreach (var a in new[] { "Compose", "Messages", "Contacts" }) Assert.Contains("_app.RunTrayAction(TrayAction." + a + ")", tray);
-        string alerts = File.ReadAllText(App("Views/AlertSettingsWindow.xaml.cs"));
-        Assert.Contains("_app.SetSoundOn(", alerts);
-        Assert.Contains("_app.SetBringToFront(", alerts);
-        Assert.Contains("_app.StatusChanged += FillShared;", alerts);
 
         string ctl = File.ReadAllText(App("AppController.cs"));
         foreach (var m in new[] { "public void SetSoundOn(", "public void SetBringToFront(", "public bool SetAutostart(", "public void SetTrayAction(" })

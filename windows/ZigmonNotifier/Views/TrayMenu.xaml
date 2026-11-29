@@ -8,6 +8,7 @@
         WindowStartupLocation="Manual" Left="-32000" Top="-32000"
         FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextBrush}"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <!-- (1.4.4) quick actions and status only: every setting is in Settings… (TrayMenuModel says which rows show) -->
     <Window.Resources>
         <Style x:Key="RowGlyph" TargetType="TextBlock" BasedOn="{StaticResource Glyph}">
             <Setter Property="Width" Value="20" />
@@ -70,6 +71,24 @@
 
                 <Border Style="{StaticResource Rule}" />
 
+                <!-- (1.4.4) an update waiting or being installed: an action, so one highlighted row (the rest: Settings) -->
+                <StackPanel x:Name="UpdateSection" Visibility="Collapsed">
+                    <Button x:Name="UpdateRow" Style="{StaticResource MenuRow}" Click="OnUpdateRow" Background="{StaticResource InfoSoftBrush}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowGlyph}" Foreground="{StaticResource InfoBrush}" Text="&#xE896;" />
+                            <TextBlock x:Name="UpdateRowText" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="UpdateAction" Grid.Column="2" Margin="10,0,2,0" VerticalAlignment="Center"
+                                       FontWeight="SemiBold" Foreground="{StaticResource InfoBrush}" />
+                        </Grid>
+                    </Button>
+                    <Border Style="{StaticResource Rule}" />
+                </StackPanel>
+
                 <Button x:Name="SensorsRow" Style="{StaticResource MenuRow}" Click="OnSensors">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -82,7 +101,8 @@
                         <TextBlock x:Name="SensorsNote" Grid.Column="2" Style="{StaticResource RowNote}" />
                     </Grid>
                 </Button>
-                <Button x:Name="ConnectionRow" Style="{StaticResource MenuRow}" Click="OnConnection">
+                <!-- (1.4.4) only until the app is set up and connected: the first-run path. Connected: Settings → Connection -->
+                <Button x:Name="ConnectionRow" Style="{StaticResource MenuRow}" Click="OnConnection" Visibility="Collapsed">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -139,6 +159,7 @@
 
                 <Border Style="{StaticResource Rule}" />
 
+                <!-- a quick action, and the one place to pause: Settings only says that alerts are paused -->
                 <Button x:Name="PauseRow" Style="{StaticResource MenuRow}" Click="OnPauseRow">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -148,7 +169,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="PauseGlyph" Style="{StaticResource RowGlyph}" Text="&#xE769;" />
-                        <TextBlock Grid.Column="1" Text="Pause alerts" VerticalAlignment="Center" />
+                        <TextBlock x:Name="PauseWords" Grid.Column="1" Text="Pause alerts" VerticalAlignment="Center" />
                         <TextBlock x:Name="PauseNote" Grid.Column="2" Style="{StaticResource RowNote}" Foreground="{StaticResource WarnBrush}"
                                    MaxWidth="120" TextTrimming="CharacterEllipsis" />
                         <TextBlock x:Name="PauseChevron" Grid.Column="3" Style="{StaticResource Glyph}" FontSize="10" Margin="10,0,2,0"
@@ -160,97 +181,37 @@
                     </Grid>
                 </Button>
                 <StackPanel x:Name="PausePanel" Margin="32,0,0,2" Visibility="Collapsed">
-                    <Button Style="{StaticResource MenuRow}" Padding="10,6" Click="OnPause15" Content="For 15 minutes" />
-                    <Button Style="{StaticResource MenuRow}" Padding="10,6" Click="OnPause60" Content="For 1 hour" />
-                    <Button Style="{StaticResource MenuRow}" Padding="10,6" Click="OnPauseForever" Content="Until I resume them" />
                     <Button x:Name="ResumeRow" Style="{StaticResource MenuRow}" Padding="10,6" Click="OnResume">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource Glyph}" FontSize="12" Foreground="{StaticResource OkBrush}" Text="&#xE768;" />
                             <TextBlock Text="Resume alerts now" Margin="8,0,0,0" Foreground="{StaticResource OkBrush}" />
                         </StackPanel>
                     </Button>
+                    <Button Style="{StaticResource MenuRow}" Padding="10,6" Click="OnPause15" Content="For 15 minutes" />
+                    <Button Style="{StaticResource MenuRow}" Padding="10,6" Click="OnPause60" Content="For 1 hour" />
+                    <Button Style="{StaticResource MenuRow}" Padding="10,6" Click="OnPauseForever" Content="Until I resume them" />
                 </StackPanel>
-
-                <Border Style="{StaticResource Rule}" />
-
-                <ToggleButton x:Name="SoundToggle" Style="{StaticResource MenuToggle}" Click="OnSound">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE767;" />
-                        <TextBlock Text="Sound" VerticalAlignment="Center" />
-                    </StackPanel>
-                </ToggleButton>
-                <ToggleButton x:Name="FrontToggle" Style="{StaticResource MenuToggle}" Click="OnFront"
-                              ToolTip="Alerts always show on top. With this on they also take the keyboard focus.">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE8A7;" />
-                        <TextBlock Text="Bring to front and take focus" VerticalAlignment="Center" />
-                    </StackPanel>
-                </ToggleButton>
-                <Button Style="{StaticResource MenuRow}" Click="OnAlertSettings"
-                        ToolTip="Sounds, volume, how long alerts stay, which monitor">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE713;" />
-                        <TextBlock Text="Alert settings…" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-                <!-- (1.4.3) the one place for every setting, the tray icon's clicks among them -->
-                <Button x:Name="SettingsRow" Style="{StaticResource MenuRow}" Click="OnSettings"
-                        ToolTip="What the tray icon's clicks do, sound, start with Windows, updates, window positions">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE115;" />
-                        <TextBlock Text="Settings…" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-                <ToggleButton x:Name="StartToggle" Style="{StaticResource MenuToggle}" Click="OnStart">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE7F4;" />
-                        <TextBlock Text="Start with Windows" VerticalAlignment="Center" />
-                    </StackPanel>
-                </ToggleButton>
-
-                <Border Style="{StaticResource Rule}" />
-
-                <!-- updates: from the ZIGMon this app is connected to, signed with ZIGMon's release key -->
-                <ToggleButton x:Name="AutoUpdateToggle" Style="{StaticResource MenuToggle}" Click="OnAutoUpdate"
-                              ToolTip="Install new versions from your ZIGMon by themselves. Every update is checked against ZIGMon's release key first.">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE895;" />
-                        <TextBlock Text="Update automatically" VerticalAlignment="Center" />
-                    </StackPanel>
-                </ToggleButton>
-                <Button x:Name="UpdateRow" Style="{StaticResource MenuRow}" Click="OnUpdateRow">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="UpdateGlyph" Style="{StaticResource RowGlyph}" Text="&#xE777;" />
-                        <TextBlock x:Name="UpdateRowText" Grid.Column="1" Text="Check for updates now" VerticalAlignment="Center" />
-                    </Grid>
-                </Button>
-                <Grid Margin="42,0,10,6">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <Ellipse x:Name="UpdateDot" Width="6" Height="6" VerticalAlignment="Top" Margin="0,5,0,0"
-                             Fill="{StaticResource TextMutedBrush}" />
-                    <TextBlock x:Name="UpdateStatusText" Grid.Column="1" FontSize="12" Margin="7,0,0,0"
-                               Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" MaxWidth="220" />
-                </Grid>
-
-                <Border Style="{StaticResource Rule}" />
-
                 <Button Style="{StaticResource MenuRow}" Click="OnTest">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowGlyph}" Text="&#xEA8F;" />
                         <TextBlock Text="Test alert" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
+
+                <Border Style="{StaticResource Rule}" />
+
                 <Button x:Name="OpenRow" Style="{StaticResource MenuRow}" Click="OnOpen">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE774;" />
                         <TextBlock Text="Open ZIGMon" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <!-- (1.4.3; 1.4.4: the only way to a setting) the one place for every setting -->
+                <Button x:Name="SettingsRow" Style="{StaticResource MenuRow}" Click="OnSettings"
+                        ToolTip="Tray icon, alerts and sounds, start with Windows, updates, connection, windows">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE713;" />
+                        <TextBlock Text="Settings…" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
 
