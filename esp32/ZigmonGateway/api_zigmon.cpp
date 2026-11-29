@@ -3,6 +3,7 @@
 
 #include <WiFi.h>
 
+#include "core_announce.h"
 #include "core_board.h"
 
 #include "core_config.h"
@@ -94,6 +95,8 @@ static void hello(https::Response& r) {
 #endif              // (1.0.3) 10.4.17: POST/GET /nettest
   d["board"] = board::key();        // (Ethernet) additive: "generic" | "slzb-06mg26u"
   d["net"] = net::activeName();     // (Ethernet) additive: "eth" | "wifi"
+  d["hostname"] = config::net().hostname;   // (PROTOCOL.md 15) additive: <hostname>.local, to find it again
+  if (announce::enabled()) d["announce"] = true;   // (15) it tells ZIGMon when its address changes
   if (datafs::mounted()) {          // (1.3.0, PROTOCOL.md 5.2) store-and-forward: events waiting
     d["store_forward"] = true;
     d["stored"] = (uint32_t)datafs::queued();
@@ -296,6 +299,7 @@ esp_err_t zigmon(httpd_req_t* req) {
     if (!clockSet()) setClock(reqTs, "ZIGMon");  // no NTP in this home: trust the signed ts
     signal::zigmonContact();                     // the status LED: ZIGMon talks to us
     ota::zigmonContact();                        // (1.0.3) confirms a firmware on trial
+    announce::noteZigmon(req);                   // (PROTOCOL.md 15) where ZIGMon is: suggested for its address
 
     // A JSON body for the POSTs that take one (an empty body is {}).
     String perr;

@@ -25,6 +25,7 @@
 
 #include <Arduino.h>
 
+#include "core_announce.h"
 #include "core_auth.h"
 #include "core_board_hw.h"
 #include "core_cert.h"
@@ -113,6 +114,7 @@ void setup() {
   gw::events::begin();
   gw::auth::begin();
   gw::worker::begin();        // the network worker (cloud import, network tests)
+  gw::announce::begin();      // (PROTOCOL.md 15) "Tell ZIGMon when my address changes" (off by default)
 
   registerModules();
   gw::registry::beginAll();   // modules load their NVS settings; the BLE task waits for a job
@@ -143,6 +145,7 @@ void loop() {
   gw::ota::loop();            // (1.0.3) confirm or revert a firmware on trial
   gw::registry::loopAll();
   gw::datafs::loop();         // (1.3.0) its format, the persistent log's flush
+  gw::announce::loop();       // (PROTOCOL.md 15) a notice to ZIGMon when the address changed (opt-in)
   gw::runDeferred();
   delay(5);
 }
