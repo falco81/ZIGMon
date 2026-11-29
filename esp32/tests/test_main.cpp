@@ -822,6 +822,7 @@ static void testNetcfg() {
   x509FlagsText(0x01 | 0x08, tiny, sizeof tiny);
   CHECK_STR(tiny, "expired");
   CHECK(tlsOutOfMemory(-0x7F00, ""));
+  CHECK(tlsOutOfMemory(0x7F00, ""));   // esp-tls captures the mbedTLS code positive (-ret)
   CHECK(tlsOutOfMemory(0, "ESP_ERR_MBEDTLS_SSL_SETUP_FAILED"));
   CHECK(tlsOutOfMemory(0, "ESP_ERR_NO_MEM"));
   CHECK(!tlsOutOfMemory(-0x2700, "ESP_ERR_MBEDTLS_SSL_HANDSHAKE_FAILED"));

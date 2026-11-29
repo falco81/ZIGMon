@@ -1,6 +1,7 @@
 // Native tests of updates from GitHub (1.1.0): Ed25519 verification against OpenSSL signatures
 // (and RFC 8032), SHA-512, firmware.json parsing, the source URL, versions and the chip check.
 // Run by esp32/tests/run.sh.
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -259,12 +260,122 @@ static void testVersions() {
   CHECK(gh::installProblem(m, "esp32c3", "1.1.0", false, 3145728, &down) != nullptr);          // no build for it
 }
 
+// (1.3.0) An SLZB-06Mg26U said "firmware.json.sig: HTTP -1": the status esp_http_client keeps when no status line was
+// read. The reason is now what the client captured, and a broken connection is tried once more with a fresh client.
+static void testGetFailure() {
+  printf("HTTPS GET failures: the reason, the retry rule\n");
+  char t[160];
+  const char* H = "raw.githubusercontent.com";
+  gh::GetFailure f;
+  // fetch_headers failed, the server closed the connection (esp-tls: ESP_ERR_ESP_TLS_TCP_CLOSED_FIN)
+  f.stage = gh::GetStage::Headers;
+  f.ret = -1;
+  f.status = -1;
+  f.lastName = "ESP_ERR_ESP_TLS_TCP_CLOSED_FIN";
+  gh::getFailureText(f, H, 20, t, sizeof t);
+  CHECK_STR(t, "no answer from raw.githubusercontent.com: it closed the connection");
+  CHECK(strstr(t, "HTTP -1") == nullptr);
+  // the TLS read failed: mbedTLS code (esp-tls keeps it positive) and errno, with RAM
+  f.lastName = "ESP_ERR_MBEDTLS_SSL_READ_FAILED";
+  f.tlsCode = 0x50;
+  f.sockErrno = ECONNRESET;
+  f.intFree = 120 * 1024;
+  f.intLargest = 40 * 1024 + 5;
+  gh::getFailureText(f, H, 20, t, sizeof t);
+  char want[200];
+  snprintf(want, sizeof want, "no answer from raw.githubusercontent.com: TLS read failed ("
+           "mbedTLS -0x0050: connection reset; errno %d); RAM free 120 KB, block 40 KB", ECONNRESET);
+  CHECK_STR(t, want);
+  CHECK(strlen(t) < 170 && strlen(t) + strlen("install: firmware.json.sig: ") < 200);   // fits the status's error
+  // out of memory while reading (the sign does not matter)
+  f = gh::GetFailure();
+  f.stage = gh::GetStage::Headers;
+  f.ret = -1;
+  f.tlsCode = -0x7F00;
+  gh::getFailureText(f, H, 20, t, sizeof t);
+  CHECK_STR(t, "no answer from raw.githubusercontent.com: TLS read failed (mbedTLS -0x7F00: out of memory)");
+  // a timeout
+  f = gh::GetFailure();
+  f.stage = gh::GetStage::Headers;
+  f.ret = -gh::HTTP_EAGAIN;
+  gh::getFailureText(f, H, 20, t, sizeof t);
+  CHECK_STR(t, "no answer from raw.githubusercontent.com: nothing within 20 s");
+  // nothing captured at all
+  f = gh::GetFailure();
+  f.stage = gh::GetStage::Headers;
+  f.ret = -1;
+  gh::getFailureText(f, H, 20, t, sizeof t);
+  CHECK_STR(t, "no answer from raw.githubusercontent.com: the read failed (ESP_FAIL, no cause given)");
+  // the connection
+  f = gh::GetFailure();
+  f.stage = gh::GetStage::Connect;
+  f.ret = 0x7002;
+  f.retName = "ESP_ERR_HTTP_CONNECT";
+  f.lastName = "ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME";
+  gh::getFailureText(f, H, 20, t, sizeof t);
+  CHECK_STR(t, "no connection to raw.githubusercontent.com (ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME)");
+  f.lastName = nullptr;
+  gh::getFailureText(f, H, 20, t, sizeof t);
+  CHECK_STR(t, "no connection to raw.githubusercontent.com (ESP_ERR_HTTP_CONNECT)");
+  f.oom = true;
+  gh::getFailureText(f, H, 20, t, sizeof t);
+  CHECK_STR(t, "no memory for the TLS session (mbedTLS -0x7F00): see `mem`");
+  // HTTP answers as before
+  f = gh::GetFailure();
+  f.stage = gh::GetStage::Status;
+  f.status = 404;
+  gh::getFailureText(f, H, 20, t, sizeof t);
+  CHECK_STR(t, "HTTP 404 (not found)");
+  f.status = 302;
+  gh::getFailureText(f, H, 20, t, sizeof t);
+  CHECK_STR(t, "HTTP 302 (a redirect: not followed)");
+  // body
+  f = gh::GetFailure();
+  f.stage = gh::GetStage::Body;
+  f.lastName = "ESP_ERR_HTTP_INCOMPLETE_DATA";
+  gh::getFailureText(f, H, 20, t, sizeof t);
+  CHECK_STR(t, "the connection to raw.githubusercontent.com broke during the answer (ESP_ERR_HTTP_INCOMPLETE_DATA)");
+  // bounded
+  char small[24];
+  gh::getFailureText(f, H, 20, small, sizeof small);
+  CHECK(strlen(small) == sizeof small - 1);
+
+  printf("  the retry rule\n");
+  bool drop = true;
+  gh::GetFailure h;
+  h.stage = gh::GetStage::Headers;
+  h.ret = -1;
+  CHECK(gh::getRetryMs(h, 1, false, &drop) == gh::GET_RETRY_MS && !drop);   // the second GET that said -1: once more
+  CHECK(gh::getRetryMs(h, 2, false, &drop) == 0);                            // not twice
+  gh::GetFailure c;
+  c.stage = gh::GetStage::Connect;
+  CHECK(gh::getRetryMs(c, 1, false, &drop) == gh::GET_RETRY_MS);
+  c.tlsFlags = 8;                                                            // a refused certificate: never
+  CHECK(gh::getRetryMs(c, 1, false, &drop) == 0);
+  gh::GetFailure o;
+  o.oom = true;
+  CHECK(gh::getRetryMs(o, 1, false, &drop) == gh::GET_OOM_RETRY_MS && drop);  // drop the web sessions, once
+  CHECK(gh::getRetryMs(o, 2, true, &drop) == 0 && !drop);
+  CHECK(gh::getRetryMs(h, 2, true, &drop) == gh::GET_RETRY_MS);              // then a broken one still gets its retry
+  CHECK(gh::getRetryMs(h, 3, true, &drop) == 0);                             // at most three tries
+  gh::GetFailure s;
+  s.stage = gh::GetStage::Status;
+  s.status = 404;
+  CHECK(gh::getRetryMs(s, 1, false, &drop) == 0);
+  s.status = 503;
+  CHECK(gh::getRetryMs(s, 1, false, &drop) == gh::GET_RETRY_MS);
+  gh::GetFailure b;
+  b.stage = gh::GetStage::Body;
+  CHECK(gh::getRetryMs(b, 1, false, &drop) == gh::GET_RETRY_MS);
+}
+
 int main() {
   testSha512();
   testEd25519();
   testUrl();
   testManifest();
   testVersions();
+  testGetFailure();
   printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

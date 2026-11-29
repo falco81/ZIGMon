@@ -28,6 +28,7 @@
 #include "efr32_fw.h"
 #include "irrf_common.h"
 #include "core_radiofw.h"
+#include "efr_router.h"
 
 namespace gw {
 namespace {
@@ -132,6 +133,8 @@ class Efr32Radio : public Module {
       String al = p.getString("ballow", "");
       copyStr(bridge_.allow, sizeof bridge_.allow, al.c_str());
       bridge_.ethOnly = p.getBool("beth", false);
+      String im = p.getString("img", "");   // (radio modes) "mode|product|version|file" of the image the last switch installed
+      copyStr(img_, sizeof img_, im.c_str());
       p.end();
     }
     efr32::setMode(mode_);
@@ -504,7 +507,24 @@ class Efr32Radio : public Module {
       return 200;
     }
     if (!strcmp(nm, "mode")) { modeJson(out); return 200; }   // (radio modes)
+    if (!strcmp(nm, "router")) { efr32::routerJson(out); return 200; }   // (radio modes) the Zigbee router's console
     if (!post) { err = "POST"; return 405; }
+    if (!strncmp(nm, "router_", 7)) {
+      const char* a = nm + 7;
+      int job = !strcmp(a, "refresh") ? efr32::RT_REFRESH : !strcmp(a, "join") ? efr32::RT_JOIN : !strcmp(a, "leave") ? efr32::RT_LEAVE
+              : !strcmp(a, "identify") ? efr32::RT_IDENTIFY : !strcmp(a, "console") ? efr32::RT_CONSOLE : -1;
+      if (job < 0) { err = "not found"; return 404; }
+      if (job == efr32::RT_LEAVE && strcmp(in["confirm"] | "", efr::RT_CONFIRM_LEAVE)) {
+        err = String("confirm: type ") + efr::RT_CONFIRM_LEAVE + " (the router leaves its Zigbee network; devices routed through it "
+              "look for another way, and it must be paired again to come back)";
+        return 400;
+      }
+      if (!efr32::routerRequest(job, in["line"] | "", err)) return 409;
+      if (job == efr32::RT_LEAVE) LOGW(MOD, "the Zigbee router is asked to leave its network (web UI)");
+      else if (job == efr32::RT_JOIN) LOGI(MOD, "the Zigbee router looks for a network to join (web UI)");
+      efr32::routerJson(out);
+      return 202;
+    }
     if (!strcmp(nm, "mode_set")) return modeSet(in, out, err, "web UI");
     if (!strcmp(nm, "mode_check")) {   // the signed firmware.json's pinned images, looked at
       int st = ghupdate::startRadioMode(-1, "web", err);
@@ -703,6 +723,7 @@ class Efr32Radio : public Module {
   efr32bridge::Config bridge_ = efr32bridge::defaults();
   uint8_t rfPath_ = 0;      // (1.3.0) the EFR32's 2.4 GHz RF path (RAIL_ConfigAntenna): 0, as an SDK project's default
   uint8_t* up_ = nullptr;
+  char img_[160] = {0};   // (radio modes) recordImage
   size_t upSize_ = 0, upGot_ = 0;
   uint32_t tickAt_ = 0, beaconAt_ = 0, noiseAt_ = 0;
   uint8_t lastState_ = 0xFF;
@@ -807,7 +828,45 @@ class Efr32Radio : public Module {
     p.putUShort("tport", bridge_.portThread);
     p.putString("ballow", bridge_.allow);
     p.putBool("beth", bridge_.ethOnly);
+    p.putString("img", img_);
     p.end();
+  }
+
+  // (radio modes) what a switch installs, kept to name the running image ("EmberZNet router 8.0.3.0"): its mode, product,
+  // version and file name (from the pin, or the uploaded file's name). Only file-name characters are kept.
+  void recordImage(int m, const char* product, const char* version, const char* file) {
+    auto clean = [](const char* in, char* out, size_t cap) {
+      size_t k = 0;
+      for (; in && *in && k + 1 < cap; in++) {
+        char c = *in;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ' ' ||
+            c == '(' || c == ')')
+          out[k++] = c;
+      }
+      out[k] = 0;
+    };
+    char pr[40], ve[24], fi[84];
+    clean(product, pr, sizeof pr);
+    clean(version, ve, sizeof ve);
+    clean(file, fi, sizeof fi);
+    snprintf(img_, sizeof img_, "%s|%s|%s|%s", efr::modeInfo(m).id, pr, ve, fi);
+  }
+  // the image of the current mode, when the last switch recorded it
+  void imageJson(JsonObject o) {
+    char t[sizeof img_];
+    copyStr(t, sizeof t, img_);
+    char* f[4] = {t, nullptr, nullptr, nullptr};
+    for (int k = 1; k < 4 && f[k - 1]; k++) {
+      char* bar = strchr(f[k - 1], '|');
+      if (!bar) break;
+      *bar = 0;
+      f[k] = bar + 1;
+    }
+    if (!f[3] || strcmp(f[0], efr::modeInfo(mode_).id)) { o["image"] = nullptr; return; }
+    JsonObject im = o["image"].to<JsonObject>();
+    if (*f[1]) im["product"] = f[1];
+    if (*f[2]) im["version"] = f[2];
+    if (*f[3]) im["file"] = f[3];
   }
 
   void freeUpload() {
@@ -862,6 +921,13 @@ class Efr32Radio : public Module {
     st["busy"] = s.state == efr32::S_FLASHING || s.state == efr32::S_STARTING;
     JsonObject a = st["attrs"].to<JsonObject>();
     a["firmware"] = efr::firmwareName(s.firmware);
+    a["mode"] = efr::modeInfo(mode_).id;
+    if (s.state == efr32::S_ROUTER) {   // (radio modes) the router's network and children, when its console answers
+      JsonDocument rd;
+      efr32::routerJson(rd.to<JsonObject>());
+      if (!rd["network"].isNull()) a["zigbee_network"] = rd["network"]["state"];
+      if (!rd["children"].isNull()) a["children"] = rd["children"]["used"];
+    }
     if (s.haveInfo) {
       char v[12];
       snprintf(v, sizeof v, "%u.%u.%u", s.info.ver[0], s.info.ver[1], s.info.ver[2]);
@@ -933,6 +999,9 @@ class Efr32Radio : public Module {
     o["note"] = s.note;
     o["radio_resets"] = s.radioResets;
     o["zigmon_features"] = mode_ == efr::MODE_ZIGMON;   // BLE, GFSK, spectrum: only as ZIGMon radio
+    o["chip"] = "EFR32MG26";
+    o["bootloader"] = s.bootloader;
+    imageJson(o);   // (radio modes) the image the last switch installed for this mode, when known
     if (s.state == efr32::S_FLASHING && s.switchTo >= 0) {
       JsonObject sw = o["switch"].to<JsonObject>();
       sw["to"] = efr::modeInfo(s.switchTo).id;
@@ -1009,6 +1078,13 @@ class Efr32Radio : public Module {
       if (m == efr::MODE_ZIGMON) { err = "source: ZIGMon radio is built in (builtin), or from GitHub on the Radio firmware card"; return 400; }
       int st = ghupdate::startRadioMode(m, who, err);
       if (st) return st;
+      {
+        JsonDocument gd;
+        ghupdate::radioModeStatus(gd.to<JsonObject>());
+        for (JsonObject im : gd["images"].as<JsonArray>())
+          if (!strcmp(im["mode"] | "", efr::modeInfo(m).id)) recordImage(m, im["product"] | "", im["version"] | "", im["file"] | "");
+        save();
+      }
       LOGW(MOD, "switching the radio to %s: its pinned image from GitHub (%s)", efr::modeInfo(m).id, who);
       modeJson(out);
       return 202;
@@ -1025,6 +1101,8 @@ class Efr32Radio : public Module {
       n = upSize_;
       up_ = nullptr;
       upSize_ = upGot_ = 0;
+      recordImage(m, efr::modeInfo(m).product, "", in["name"] | "");   // the file's name says the version and the variant
+      save();
     } else if (strcmp(src, "builtin") || m != efr::MODE_ZIGMON) {
       err = "source: builtin (ZIGMon radio), github (a pinned image), upload or none";
       return 400;

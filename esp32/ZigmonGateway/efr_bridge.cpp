@@ -149,7 +149,7 @@ void Bridge::begin(uint8_t* ring, size_t cap, bool swFlow) {
   xoff_ = haveClient_ = false;
 }
 
-void Bridge::attach(uint32_t ip, uint32_t nowS, bool handover) {
+void Bridge::attach(uint32_t ip, uint32_t nowS, bool handover, uint16_t port) {
   if (handover) {
     st_.handovers++;
     st_.flushed += (uint32_t)ring_.size();
@@ -158,6 +158,7 @@ void Bridge::attach(uint32_t ip, uint32_t nowS, bool handover) {
   st_.accepted++;
   st_.clientIp = ip;
   st_.clientSince = nowS;
+  st_.clientPort = port;
   haveClient_ = true;
   xoff_ = false;
 }
@@ -166,6 +167,7 @@ void Bridge::detach() {
   if (!haveClient_) return;
   haveClient_ = false;
   st_.clientIp = 0;
+  st_.clientPort = 0;
   st_.disconnects++;
   st_.flushed += (uint32_t)ring_.size();
   ring_.clear();
@@ -215,6 +217,7 @@ bool Bridge::step(BridgeIo& io, uint32_t nowMs) {
     if (w == 0) break;
     ring_.drop((size_t)w);
     st_.toClient += (uint32_t)w;
+    st_.lastToClientMs = nowMs ? nowMs : 1;
   }
   // the client -> the EFR32, only as fast as the UART takes it and never after an XOFF
   if (xoff_ && nowMs - xoffAt_ >= XOFF_MAX_MS) {
@@ -229,6 +232,7 @@ bool Bridge::step(BridgeIo& io, uint32_t nowMs) {
     if (k == 0) break;
     size_t w = io.uartWrite(buf, (size_t)k);
     st_.toRadio += (uint32_t)w;
+    if (w) st_.lastToRadioMs = nowMs ? nowMs : 1;
     if (w < (size_t)k) st_.overflow += (uint32_t)((size_t)k - w);   // cannot happen: uartTxFree said there was room
   }
   return true;

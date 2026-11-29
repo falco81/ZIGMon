@@ -17,6 +17,7 @@
 #include "../ZigmonGateway/efr_boot.h"
 #include "../ZigmonGateway/efr_bridge.h"
 #include "../ZigmonGateway/efr_modes.h"
+#include "../ZigmonGateway/efr_router.h"
 #include "../ZigmonGateway/efr_update.h"
 #include "vendor/mini_sha.h"
 
@@ -561,6 +562,16 @@ static void testPump() {
     }
     CHECK(io.atClient == io.fromRadio && io.atRadio == io.fromClient);
     CHECK(br.stats().overflow == 0 && br.stats().toClient == 300000 && br.stats().toRadio == 100000 && br.stats().ringPeak > 0);
+    // (radio modes) the panel's last activity: when bytes last went each way, the step's clock
+    CHECK(br.stats().lastToClientMs > 0 && br.stats().lastToClientMs <= now && br.stats().lastToRadioMs > 0 && br.stats().lastToRadioMs <= now);
+  }
+  {  // (radio modes) the client's port is kept while it is connected
+    efr::Bridge br;
+    br.begin(ring.data(), ring.size(), false);
+    br.attach(0xC0000210u, 5, false, 51234);
+    CHECK(br.stats().clientPort == 51234 && br.stats().lastToClientMs == 0 && br.stats().lastToRadioMs == 0);
+    br.detach();
+    CHECK(br.stats().clientPort == 0 && br.stats().clientIp == 0);
   }
   {  // backpressure towards the client: the UART full, nothing is read from the socket (TCP's window holds the client)
     efr::Bridge br;
@@ -655,6 +666,117 @@ static void testPump() {
   }
 }
 
+
+// ---- (radio modes) the Zigbee router image's console: samples written from the SDK's printf formats (core-cli.c
+// sli_zigbee_af_cli_info_command, stack-diagnostics.c printChildTable / printNeighborTable, counters-cli.c, sl_cli.c) ----------
+static const char* RT_INFO =
+    "MFG String: SMLIGHT\r\n"
+    "AppBuilder MFG Code: 0x1002\r\n"
+    "node [(>)8C65A3FFFE0A1B2C] chan [15] pwr [3]\r\n"
+    "panID [0x1A62] nodeID [0x4F21] xpan [0x(>)DD11223344556677]\r\n"
+    "parentID [0x0000] parentRssi [-48]\r\n"
+    "stack ver. [8.0.3.0 GA build 413]\r\n"
+    "nodeType [0x02]\r\n"
+    "Security level [05]\r\n"
+    "network state [02] Buffer bytes: 3818 / 4096\r\n"
+    "Ep cnt: 1\r\n"
+    "ep 1 [endpoint enabled, device enabled] nwk [0] profile [0x0104] devId [0x0100] ver [0x01]\r\n"
+    "    in (server) cluster: 0x0000 (Basic)\r\n"
+    "    in (server) cluster: 0x0003 (Identify)\r\n"
+    "Nwk cnt: 1\r\n"
+    "nwk 0 [Primary (pro)]\r\n"
+    "  nodeType [0x02]\r\n"
+    "  securityProfile [0x05]\r\n"
+    "> ";
+static const char* RT_CHILDREN =
+    "\r\n#  type    id     eui64               timeout         remaining         framecounter\r\n"
+    "0: Sleepy  0x7A31 (>)00124B0012345678 4 min         3 min 0x00000010 \r\n"
+    "1: RxOn    0x9C02 (>)A4C1380011223344 10 sec         7 sec 0xFFFFFFFF \r\n"
+    "\r\n2 of 32 entries used.\r\n> ";
+static const char* RT_NEIGHBORS =
+    "\r\n#  id     lqi  in  out  age  framecounter eui\r\n"
+    "0: 0x0000 255  1   1   3    0x00001234  (>)8C65A3FFFE000001\r\n"
+    "1: 0xB1C4 212  3   5   7    0xFFFFFFFF  (>)00158D0001020304\r\n"
+    "\r\n2 of 26 entries used.\r\n> ";
+static const char* RT_COUNTERS =
+    "0) Mac Rx Bcast: 1203\r\n1) Mac Tx Bcast: 77\r\n2) Mac Rx Ucast: 9914\r\n3) Mac Tx Ucast Success: 9871\r\n"
+    "17) APS Decrypt Failure: 0\r\n> ";
+
+static void testRouterConsole() {
+  printf("the Zigbee router image's console\n");
+  char t[efr::RT_ANSWER_MAX];
+  // the old probe: an empty line - the CLI (no echo) runs nothing and says nothing; the new probe asks "version"
+  CHECK(std::string(efr::RT_PROBE).find("version") != std::string::npos);
+  const char* ver = "stack ver. [8.0.3.0 GA build 413]\r\n> ";
+  char stack[40];
+  CHECK(efr::routerAnswer((const uint8_t*)ver, strlen(ver), stack, sizeof stack) && std::string(stack) == "8.0.3.0 GA build 413");
+  CHECK(!efr::routerAnswer((const uint8_t*)"", 0, stack, sizeof stack));
+  const char* nf = "No command found\n> ";
+  CHECK(efr::routerAnswer((const uint8_t*)nf, strlen(nf), stack, sizeof stack) && !stack[0]);
+  const char* menu = "\r\nGecko Bootloader v2.05.03\r\n1. upload gbl\r\n2. run\r\n3. ebl info\r\nBL > ";
+  CHECK(!efr::routerAnswer((const uint8_t*)menu, strlen(menu), stack, sizeof stack));
+  // the prompt ends an answer; "(>)" of an EUI64 never does
+  CHECK(efr::answerDone("abc\r\n> ", 7) && efr::answerDone("> ", 2) && efr::answerDone("x\nzigbee_router> ", 17));
+  CHECK(!efr::answerDone("node [(>) ", 10) && !efr::answerDone("abc", 3));
+  // text: printable ASCII and line ends only, bounded
+  const uint8_t raw[] = {'o', 'k', 0x00, 0x1B, '\r', '\n', 0xC0, 'x'};
+  CHECK(efr::cliText(raw, sizeof raw, t, sizeof t) == 4 && std::string(t) == "ok\nx");
+  char small[4];
+  CHECK(efr::cliText((const uint8_t*)"abcdef", 6, small, sizeof small) == 3 && std::string(small) == "abc");
+  // info
+  efr::RtInfo in;
+  efr::cliText((const uint8_t*)RT_INFO, strlen(RT_INFO), t, sizeof t);
+  CHECK(efr::parseRouterInfo(t, &in) && in.have);
+  CHECK(std::string(in.eui) == "8C65A3FFFE0A1B2C" && in.channel == 15 && in.power == 3);
+  CHECK(in.panId == 0x1A62 && in.nodeId == 0x4F21 && std::string(in.xpan) == "DD11223344556677");
+  CHECK(in.haveParent && in.parentId == 0 && in.parentRssi == -48);
+  CHECK(std::string(in.stack) == "8.0.3.0 GA build 413" && in.nodeType == 2 && in.netState == 2 && std::string(in.mfg) == "SMLIGHT");
+  CHECK(std::string(efr::netStateName(in.netState)) == "joined" && std::string(efr::netStateName(0)) == "no_network");
+  // not joined: the stack prints 0xFFFE / channel of the last network; state 00
+  const char* none = "node [(>)8C65A3FFFE0A1B2C] chan [11] pwr [3]\r\npanID [0x0000] nodeID [0xFFFE] xpan [0x(>)0000000000000000]\r\n"
+                     "network state [00] Buffer bytes: 4096 / 4096\r\n> ";
+  CHECK(efr::parseRouterInfo(none, &in) && in.netState == 0 && in.nodeId == 0xFFFE && in.nodeType == -1 && !in.stack[0]);
+  CHECK(!efr::parseRouterInfo("garbage\n> ", &in) && !in.have);
+  // tables
+  efr::RtChild ch[efr::RT_CHILD_MAX];
+  int used = 0, size = 0;
+  efr::cliText((const uint8_t*)RT_CHILDREN, strlen(RT_CHILDREN), t, sizeof t);
+  int n = efr::parseChildren(t, ch, efr::RT_CHILD_MAX, &used, &size);
+  CHECK(n == 2 && used == 2 && size == 32);
+  CHECK(ch[0].index == 0 && std::string(ch[0].type) == "Sleepy" && ch[0].id == 0x7A31 && std::string(ch[0].eui) == "00124B0012345678");
+  CHECK(std::string(ch[1].type) == "RxOn" && ch[1].id == 0x9C02);
+  CHECK(efr::parseChildren("\r\n#  type    id     eui64\r\n\r\n0 of 32 entries used.\r\n> ", ch, 4, &used, &size) == 0 && used == 0 && size == 32);
+  CHECK(efr::parseChildren("No command found\n> ", ch, 4, &used, &size) == -1);
+  // bounded: more lines than room are counted, not written past
+  std::string many = "#  type    id     eui64\n";
+  for (int i = 0; i < 70; i++) {
+    char l[96];
+    snprintf(l, sizeof l, "%d: Sleepy  0x%04X (>)00124B00123456%02X 4 min         3 min 0x00000010 \n", i, 0x1000 + i, i);
+    many += l;
+  }
+  many += "70 of 64 entries used.\n> ";
+  CHECK(efr::parseChildren(many.c_str(), ch, efr::RT_CHILD_MAX, &used, &size) == efr::RT_CHILD_MAX && ch[63].id == 0x1000 + 63);
+  efr::RtNeighbor nb[efr::RT_NEIGHBOR_MAX];
+  efr::cliText((const uint8_t*)RT_NEIGHBORS, strlen(RT_NEIGHBORS), t, sizeof t);
+  n = efr::parseNeighbors(t, nb, efr::RT_NEIGHBOR_MAX, &used, &size);
+  CHECK(n == 2 && used == 2 && size == 26);
+  CHECK(nb[0].id == 0 && nb[0].lqi == 255 && nb[0].inCost == 1 && nb[0].outCost == 1 && nb[0].age == 3 && std::string(nb[0].eui) == "8C65A3FFFE000001");
+  CHECK(nb[1].id == 0xB1C4 && nb[1].lqi == 212 && nb[1].outCost == 5 && std::string(nb[1].eui) == "00158D0001020304");
+  // RECORD_LQI_RSSI builds print two more numbers before the frame counter: still read
+  const char* rssi = "#  id     lqi  in  out  age  lastRssi lastLqi framecounter eui\n0: 0x0000 250  1   1   3    -40      250     0x00000001  (>)8C65A3FFFE000001\n1 of 26 entries used.\n> ";
+  CHECK(efr::parseNeighbors(rssi, nb, 4, &used, &size) == 1 && nb[0].lqi == 250 && nb[0].age == 3);
+  efr::RtCounter cn[efr::RT_COUNTER_MAX];
+  efr::cliText((const uint8_t*)RT_COUNTERS, strlen(RT_COUNTERS), t, sizeof t);
+  n = efr::parseCounters(t, cn, efr::RT_COUNTER_MAX);
+  CHECK(n == 5 && std::string(cn[0].name) == "Mac Rx Bcast" && cn[0].value == 1203 && std::string(cn[4].name) == "APS Decrypt Failure" && cn[4].value == 0);
+  CHECK(efr::parseCounters(t, cn, 2) == 2);
+  // the console box: one line of printable ASCII; key material never to the log
+  CHECK(efr::consoleLineProblem("info") == nullptr && efr::consoleLineProblem("") && efr::consoleLineProblem("   "));
+  CHECK(efr::consoleLineProblem("info\nnetwork leave") && efr::consoleLineProblem("\x1b[A"));
+  CHECK(efr::consoleLineProblem(std::string(121, 'a').c_str()) && !efr::consoleLineProblem(std::string(120, 'a').c_str()));
+  CHECK(efr::sensitiveCommand("keys print") && efr::sensitiveCommand("Security") && !efr::sensitiveCommand("info"));
+}
+
 // ---- --classify: what the detection makes of bytes an EFR32 (the Python mock's personalities) answered -------------------------------------
 static int classify() {
   uint8_t req[16];
@@ -663,6 +785,8 @@ static int classify() {
   for (size_t i = 0; i < m; i++) printf("%02x", req[i]);
   printf("\nASH_RST ");
   for (uint8_t b : efr::ASH_RST) printf("%02x", b);
+  printf("\nROUTER_PROBE ");
+  for (const char* q = efr::RT_PROBE; *q; q++) printf("%02x", (uint8_t)*q);
   printf("\n");
   fflush(stdout);
   char line[16384];
@@ -676,8 +800,11 @@ static int classify() {
     bool reset = false;
     uint8_t av = 0;
     bool sp = efr::spinelVersion(d.data(), d.size(), ver, sizeof ver, &reset);
-    printf("fw=%s ash_reset=%d spinel=%d cli=%d version=%s\n", efr::firmwareName(efr::classify115k(d.data(), d.size())),
-           efr::ashResetCode(d.data(), d.size(), &av), sp ? 1 : 0, efr::looksCli(d.data(), d.size()) ? 1 : 0, sp ? ver : "");
+    char stack[40];
+    bool rt = efr::routerAnswer(d.data(), d.size(), stack, sizeof stack);
+    printf("fw=%s ash_reset=%d spinel=%d cli=%d router=%d version=%s\n", efr::firmwareName(efr::classify115k(d.data(), d.size())),
+           efr::ashResetCode(d.data(), d.size(), &av), sp ? 1 : 0, efr::looksCli(d.data(), d.size()) ? 1 : 0, rt ? 1 : 0,
+           sp ? ver : rt ? stack : "");
     fflush(stdout);
   }
   return 0;
@@ -693,6 +820,7 @@ int main(int argc, char** argv) {
   testThirdParty();
   testRingAllow();
   testPump();
+  testRouterConsole();
   printf("\nEFR32 radio modes: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

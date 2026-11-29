@@ -4,13 +4,20 @@
     efr32-ncp           the Zigbee coordinator (an EmberZNet NCP) runs, bridged to TCP 6638, Zigbee2MQTT connected
     efr32-ncp-nobody    the same, but the allow-list is empty: nobody is let in yet
     efr32-rcp           the Thread RCP (OpenThread) runs, bridged to TCP 6639, no client
-    efr32-router        the Zigbee router image, assumed running
+    efr32-router        the Zigbee router image, its console answering (test/mockefr32.py's MockRouter): joined, two children
+    efr32-router-assumed  the same image, its console silent: assumed running (the SLZB report: "nothing answers")
     efr32-switching     a switch to the Zigbee coordinator going on (its pinned image fetched, 46 % written)
 
 Made-up values only (documentation addresses: 192.0.2.x)."""
+import os
+import sys
 import time
 
-STATES = ('efr32-ncp', 'efr32-ncp-nobody', 'efr32-rcp', 'efr32-router', 'efr32-switching')
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'test'))
+import mockefr32  # noqa: E402  (radio modes) the router's console
+
+STATES = ('efr32-ncp', 'efr32-ncp-nobody', 'efr32-rcp', 'efr32-router', 'efr32-router-assumed', 'efr32-switching')
+ROUTERS = ('efr32-router', 'efr32-router-assumed')
 MODES = [('zigmon', 'ZIGMon radio', 'ZIGMon radio', False, False, 0, 0, None),
          ('zigbee_ncp', 'Zigbee coordinator (EmberZNet NCP)', 'EmberZNet NCP', True, True, 6638, 115200, 'software'),
          ('zigbee_router', 'Zigbee router (EmberZNet)', 'EmberZNet router', True, False, 0, 115200, None),
@@ -23,13 +30,24 @@ WARN = {'zigbee_ncp': 'This stops the Zigbee network the coordinator runs: Zigbe
 PIN = {'mode': 'zigbee_ncp', 'product': 'EmberZNet NCP', 'version': '8.0.2.0', 'file': 'slzb06Mg26_zigbee_ncp_8.0.2.0_sw_flow_115200.gbl',
        'url': 'https://example.invalid/slzb06Mg26_zigbee_ncp_8.0.2.0_sw_flow_115200.gbl', 'size': 393216, 'sha256': 'cd' * 32,
        'source': 'darkxst/silabs-firmware-builder', 'license': 'Silicon Labs MSLA (binary redistribution); builder Apache-2.0'}
+PIN_ROUTER = {'mode': 'zigbee_router', 'product': 'EmberZNet router', 'version': '8.0.3.0', 'file': 'slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl',
+              'size': 311296, 'sha256': 'ef' * 32, 'source': 'darkxst/silabs-firmware-builder',
+              'license': 'Silicon Labs MSLA (binary redistribution); builder Apache-2.0'}
+IMAGES = {'zigbee_ncp': {'product': 'EmberZNet NCP', 'version': '8.0.2.0', 'file': PIN['file']},
+          'zigbee_router': {'product': 'EmberZNet router', 'version': '8.0.3.0', 'file': PIN_ROUTER['file']},
+          'thread_rcp': {'product': 'OpenThread RCP', 'version': '2.5.3.0',
+                         'file': 'slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl'}}
 
 
 class RadioMode:
     def __init__(self, state):
         self.state = state
         self.mode = {'efr32-ncp': 'zigbee_ncp', 'efr32-ncp-nobody': 'zigbee_ncp', 'efr32-rcp': 'thread_rcp',
-                     'efr32-router': 'zigbee_router', 'efr32-switching': 'zigmon'}.get(state, 'zigmon')
+                     'efr32-router': 'zigbee_router', 'efr32-router-assumed': 'zigbee_router', 'efr32-switching': 'zigmon'}.get(state, 'zigmon')
+        self.router = mockefr32.MockRouter() if state == 'efr32-router' else None
+        self.rt_action = None
+        self.rt_console = None
+        self.rt_at = time.time()
         self.allow = '' if state == 'efr32-ncp-nobody' else '192.0.2.10, 192.0.2.64/27' if state in STATES else ''
         self.eth_only = state == 'efr32-ncp'
         self.port, self.tport = 6638, 6639
@@ -40,20 +58,22 @@ class RadioMode:
     # what core_efr32's status says in this state
     def efr_state(self):
         return {'efr32-ncp': 'bridge', 'efr32-ncp-nobody': 'bridge', 'efr32-rcp': 'bridge', 'efr32-router': 'router',
-                'efr32-switching': 'flashing'}.get(self.state)
+                'efr32-router-assumed': 'router', 'efr32-switching': 'flashing'}.get(self.state)
 
     def firmware(self):
-        return {'efr32-ncp': 'ezsp', 'efr32-ncp-nobody': 'ezsp', 'efr32-rcp': 'spinel', 'efr32-router': 'other'}.get(self.state, 'zigmon')
+        return {'efr32-ncp': 'ezsp', 'efr32-ncp-nobody': 'ezsp', 'efr32-rcp': 'spinel', 'efr32-router': 'other',
+                'efr32-router-assumed': 'none'}.get(self.state, 'zigmon')
 
     def label(self):
         return {'ezsp': 'Zigbee NCP (EmberZNet, EZSP/ASH)', 'spinel': 'a radio co-processor (Spinel/HDLC: OpenThread or multiprotocol RCP)',
-                'other': 'an unknown firmware', 'zigmon': 'ZIGMon radio'}[self.firmware()]
+                'other': 'an unknown firmware', 'none': 'nothing answers', 'zigmon': 'ZIGMon radio'}[self.firmware()]
 
     def note(self):
         return {'efr32-ncp': 'Zigbee coordinator (EmberZNet NCP) answers, ASH v2, reset code 0x0B: bridged to TCP',
                 'efr32-ncp-nobody': 'Zigbee coordinator (EmberZNet NCP) answers, ASH v2, reset code 0x0B: bridged to TCP',
                 'efr32-rcp': 'Thread RCP (OpenThread) answers, SL-OPENTHREAD/2.4.4.0_GitHub-mock; EFR32: bridged to TCP',
-                'efr32-router': 'unknown: the Zigbee router assumed running (it says nothing over the UART)',
+                'efr32-router': 'the Zigbee router answers on its console: EmberZNet 8.0.3.0 GA build 413',
+                'efr32-router-assumed': 'the Zigbee router assumed running: its console did not answer',
                 'efr32-switching': 'installing over XMODEM (Gecko bootloader 2.05.03)'}.get(self.state, '')
 
     def settings(self):
@@ -84,14 +104,14 @@ class RadioMode:
         cur = self.mode
         bridged = self.state in ('efr32-ncp', 'efr32-ncp-nobody', 'efr32-rcp')
         up = int(time.time() - self.t0)
-        client = {'ip': '192.0.2.10', 'since': int(self.t0) - 7200} if self.state == 'efr32-ncp' else None
+        client = {'ip': '192.0.2.10', 'port': 51234, 'since': int(self.t0) - 7200} if self.state == 'efr32-ncp' else None
         n_allow = len([x for x in self.allow.replace(',', ' ').split() if x])
-        ms = 'running' if self.state in ('efr32-ncp', 'efr32-ncp-nobody', 'efr32-rcp') else 'assumed' if self.state == 'efr32-router' \
+        ms = 'running' if self.state in ('efr32-ncp', 'efr32-ncp-nobody', 'efr32-rcp', 'efr32-router') else 'assumed' if self.state == 'efr32-router-assumed' \
             else 'starting' if self.switch else 'running'
         modes = []
         for mid, label, prod, tp, br, port, baud, flow in MODES:
             e = {'id': mid, 'label': label, 'product': prod, 'third_party': tp, 'bridge': br,
-                 'image': 'builtin' if mid == 'zigmon' else 'pinned' if mid == 'zigbee_ncp' else 'upload',
+                 'image': 'builtin' if mid == 'zigmon' else 'pinned' if mid in ('zigbee_ncp', 'zigbee_router') else 'upload',
                  'warning': WARN.get(cur, '') if mid != cur else ''}
             if br:
                 e['port'] = self.tport if mid == 'thread_rcp' else self.port
@@ -103,11 +123,14 @@ class RadioMode:
         return {'ok': True, 'available': True, 'module_on': on, 'mode': cur, 'label': dict((m[0], m[1]) for m in MODES)[cur],
                 'state': self.efr_state() or 'ready', 'mode_state': ms, 'firmware': self.firmware(), 'firmware_label': self.label(),
                 'detail': {'efr32-ncp': 'ASH v2, reset code 0x0B', 'efr32-ncp-nobody': 'ASH v2, reset code 0x0B',
-                           'efr32-rcp': 'SL-OPENTHREAD/2.4.4.0_GitHub-mock; EFR32'}.get(self.state, ''),
+                           'efr32-rcp': 'SL-OPENTHREAD/2.4.4.0_GitHub-mock; EFR32', 'efr32-router': 'EmberZNet 8.0.3.0 GA build 413'}.get(self.state, ''),
                 'note': self.note(), 'radio_resets': self.resets, 'zigmon_features': cur == 'zigmon', 'switch': self.switch,
-                'last': {'ok': True, 'msg': '384 KB written; Zigbee NCP (EmberZNet, EZSP/ASH) answers', 'at': int(self.t0) - 86400, 'restored': False},
+                'last': {'ok': True, 'msg': {'zigbee_router': '304 KB written; Zigbee router (EmberZNet) ' + ('answers' if self.router else 'assumed running (its console did not answer)'),
+                                             'thread_rcp': '352 KB written; Thread RCP (OpenThread) answers'}.get(cur, '384 KB written; Zigbee coordinator (EmberZNet NCP) answers'),
+                         'at': int(self.t0) - 86400, 'restored': False},
+                'chip': 'EFR32MG26', 'bootloader': '2.04.02', 'image': IMAGES.get(cur),
                 'github': {'enabled': True, 'available': True, 'state': 'downloading' if self.switch else 'idle', 'known': True,
-                           'checked_at': int(self.t0) - 600, 'images': [PIN],
+                           'checked_at': int(self.t0) - 600, 'images': [PIN, PIN_ROUTER],
                            **({'mode': 'zigbee_ncp', 'progress': {'received': 393216, 'size': 393216}} if self.switch else {})},
                 'modes': modes,
                 'bridge': {'listening': bridged, 'mode': cur if bridged else None, 'port': (self.tport if cur == 'thread_rcp' else self.port) if bridged else 0,
@@ -115,10 +138,67 @@ class RadioMode:
                            'eth_only': self.eth_only, 'client': client, 'running': bridged,
                            'stats': {'to_client': 1843 * up + 2_481_220 if client else 0, 'to_radio': 911 * up + 1_210_400 if client else 0,
                                      'overflow': 0, 'no_client': 46, 'flushed': 128, 'accepted': 3 if client else 0, 'handovers': 1 if client else 0,
-                                     'refused': 2 if bridged else 0, 'disconnects': 2 if client else 0, 'xoffs': 14 if client else 0, 'xoff_timeouts': 0},
+                                     'refused': 2 if bridged else 0, 'disconnects': 2 if client else 0, 'xoffs': 14 if client else 0, 'xoff_timeouts': 0,
+                                     **({'to_client_ago_ms': 400, 'to_radio_ago_ms': 900} if client else {})},
                            'ring': {'used': 0, 'size': 65536, 'peak': 2104 if client else 0},
                            'last_refused': {'ip': '198.51.100.7', 'why': 'refused: not on the allow-list'} if bridged else None},
                 'upload': {'size': 0, 'got': 0}, 'confirm_word': 'REPLACE'}
+
+    # (radio modes) what core_efr32's routerJson says: read from the mock router's console (test/mockefr32.py) as the gateway reads it
+    def router_view(self):
+        r = self.router
+        out = {'ok': True, 'running': self.state in ROUTERS, 'console': r is not None, 'busy': False, 'confirm_leave': 'LEAVE', 'events': []}
+        if not r:
+            out['network'] = None
+            return out
+        import re
+        info = r.run('info')
+        st = int(re.search(r'network state \[([0-9A-F]+)\]', info).group(1), 16)
+        name = {0: 'no_network', 1: 'joining', 2: 'joined', 3: 'joined_no_parent', 4: 'leaving'}[st]
+        n = {'state': name, 'eui64': r.EUI, 'stack': r.EMBERZNET + ' GA build 413', 'node_type': 2, 'manufacturer': 'SMLIGHT', 'tx_power': 3}
+        if name in ('joined', 'joined_no_parent'):
+            n.update(node_id='0x4F21', pan_id='0x1A62', ext_pan_id='DD11223344556677', channel=15, parent_id='0x0000', parent_rssi=-48)
+        out['network'] = n
+        out['children'] = {'used': len(r.children), 'size': 32, 'list': [{'eui64': e, 'node_id': '0x%04X' % i, 'type': t.strip()} for t, i, e in r.children]}
+        nb = r.neighbors if r.joined else []
+        out['neighbors'] = {'used': len(nb), 'size': 26, 'list': [{'node_id': '0x%04X' % i, 'eui64': e, 'lqi': q, 'in_cost': a, 'out_cost': b, 'age': g}
+                                                                  for i, q, a, b, g, e in nb]}
+        out['counters'] = [{'name': k, 'value': v} for k, v in r.counters]
+        out['refreshed_at'] = int(self.rt_at)
+        out['refreshed_ago'] = int(time.time() - self.rt_at)
+        if r.identify:
+            out['events'] = ['Identify start: endpoint=1, time=10', 'Identify run: endpoint=1, time=10']
+        if self.rt_action:
+            out['last_action'] = self.rt_action
+        if self.rt_console:
+            out['console_last'] = self.rt_console
+        return out
+
+    def router_post(self, call, body):
+        if self.state not in ROUTERS:
+            return 409, {'ok': False, 'error': 'the EFR32 does not run the Zigbee router'}
+        if not self.router:
+            return 409, {'ok': False, 'error': 'the router\'s console does not answer: Check again (it restarts the radio)'}
+        r = self.router
+        what = call[len('router_'):]
+        if what == 'leave' and body.get('confirm') != 'LEAVE':
+            return 400, {'ok': False, 'error': 'confirm: type LEAVE (the router leaves its Zigbee network)'}
+        cmd = {'join': 'plugin network-steering start 0', 'leave': 'network leave', 'identify': 'write 1 0x0003 0x0000 1 0x21 {0A00}'}.get(what)
+        if what == 'console':
+            line = str(body.get('line', ''))
+            if not line.strip() or len(line) > 120 or any(ord(c) < 32 or ord(c) > 126 for c in line):
+                return 409, {'ok': False, 'error': 'line: printable ASCII only, one line'}
+            ans = r.feed(line.encode() + b'\r\n').decode('latin-1').replace('\r', '')
+            self.rt_console = {'line': line, 'answer': ans, 'at': int(time.time())}
+        elif cmd:
+            ans = r.feed(cmd.encode() + b'\r\n').decode('latin-1').replace('\r', '').strip()
+            if what == 'join':
+                r.tick(10)
+            self.rt_action = {'action': what, 'ok': True, 'msg': ans.split('\n')[0], 'at': int(time.time())}
+        elif what != 'refresh':
+            return 404, {'ok': False, 'error': 'not found'}
+        self.rt_at = time.time()
+        return 202, self.router_view()
 
     def post(self, call, body, on):
         if call == 'mode_set':

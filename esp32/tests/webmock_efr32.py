@@ -214,7 +214,7 @@ class Efr:
                                                 'client 192.0.2.10' if self.mode == 'efr32-ncp' else 'no client' if self.rm.allow else 'nobody allowed yet'),
                   'level': 'ok' if self.rm.allow else 'warn'}
         elif self.state == 'router':
-            ov = {'text': 'Zigbee router (EmberZNet) (assumed running)', 'level': 'ok'}
+            ov = {'text': 'Zigbee router (EmberZNet) · ' + ('joined, 2 children' if self.rm.router else 'assumed running'), 'level': 'ok'}
         else:
             ov = {'text': 'Zigbee NCP (EmberZNet, EZSP/ASH): install ZIGMon radio', 'level': 'warn'}
         return dict(MOD, enabled=self.on, overview=ov)
@@ -250,6 +250,10 @@ class Efr:
             return 200, self.rm.view(self.on)
         if p.startswith('/m/efr32radio/x/') and p[16:] in ('mode_set', 'mode_check', 'bridge_reset') and body is not None:
             return self.rm.post(p[16:], body, self.on)
+        if p == '/m/efr32radio/x/router':        # (radio modes) the Zigbee router's console
+            return 200, self.rm.router_view()
+        if p.startswith('/m/efr32radio/x/router_') and body is not None:
+            return self.rm.router_post(p[16:], body)
         if p == '/m/efr32radio/x/fw':            # (1.3.0) the Radio firmware card
             return 200, dict(self.fw(), ok=True)
         if p in ('/m/efr32radio/x/fw_request', '/m/efr32radio/x/fw_request_cancel'):
