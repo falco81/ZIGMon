@@ -613,14 +613,14 @@ void doInstall() {
       if (tn > sizeof tail - 40) { memmove(tail, tail + 80, tn - 80); tn -= 80; }
     }
   }
-  char msg[80];
+  char msg[160];
   if (!sent) snprintf(msg, sizeof msg, "the transfer failed: %s", x.error());
   else if (res == efr::UP_ABORTED) snprintf(msg, sizeof msg, "the bootloader refused the image (error 0x%02lX)", (unsigned long)code);
   else snprintf(msg, sizeof msg, "%u KB written%s", (unsigned)(n / 1024), res == efr::UP_COMPLETE ? "" : " (no answer from the bootloader)");
   doBoot();
   bool ok = sent && res != efr::UP_ABORTED;
   if (ok && gi.kind == efr::GBL_ZIGMON && g_st.state != S_READY) {
-    snprintf(msg, sizeof msg, "written, but ZIGMon radio does not answer: %s", g_st.note);
+    snprintf(msg, sizeof msg, "written, but ZIGMon radio does not answer (%s)", stateName(g_st.state));
     ok = false;
   }
   if (ok && gi.kind != efr::GBL_ZIGMON) snprintf(msg + strlen(msg), sizeof msg - strlen(msg), "; now: %s", efr::firmwareLabel(g_st.firmware));
@@ -679,6 +679,7 @@ void taskMain(void*) {
   }
   uartClose();
   holdReset();
+  if (wiring().boot >= 0) pinMode((uint8_t)wiring().boot, INPUT);   // left alone again, as the board does
   board::radioApply();
   setState(S_OFF);
   note("off");
@@ -792,6 +793,9 @@ Status status() {
 void start(const Want& w) {
   ensureMutex();
   if (!available() || g_run) { setWant(w); return; }
+  // switched off a moment ago: the old task finishes first (an install it runs is never cut short)
+  for (int i = 0; i < 300 && g_task; i++) vTaskDelay(pdMS_TO_TICKS(10));
+  if (g_task) { LOGW(TAG, "the previous EFR32 task still runs: switch it on again in a moment"); return; }
   {
     Lock l;
     g_want = w;
