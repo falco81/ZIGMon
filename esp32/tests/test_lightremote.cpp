@@ -575,7 +575,10 @@ static void testBleLamp() {
 
 // ---- (diagnostics) lr_diag.h --------------------------------------------------------------------------------
 // A register model of RF24 1.4.11 on an nRF24L01+ (what its methods write, as RF24.cpp does), with CE
-// and a microsecond clock, so the set-up and the RPD sweep can be checked register by register.
+// and a microsecond clock, so the set-up and the RPD sweep can be checked register by register. CE is a
+// wire of its own: what the GPIO drives (ce) reaches the chip only while ceWired; ceStuckHigh is pin 3 on
+// 3.3 V. The chip sends a TX FIFO payload only after CE was high >= 10 us in TX mode, receives (RPD,
+// noise captures) only with CE high in RX mode; rpdWorks false is an RPD-less clone.
 struct FakeRF24 {
   uint8_t r[0x20];
   uint8_t p0[5], p1[5];
@@ -587,6 +590,13 @@ struct FakeRF24 {
   int rpdEarly = 0;           // RPD read too soon after CE high or a channel change
   bool onAir[126] = {false};
   bool clone = false;         // a clone that ignores SETUP_AW 0
+  bool ceWired = true, ceStuckHigh = false, rpdWorks = true;
+  int txFifo = 0, sent = 0, breaths = 0;
+  uint32_t ceHighTx = 0, txDoneAt = 0, polls = 0;
+  int noiseEvery = 0;         // a noise capture every n-th available() while receiving (0: none)
+  bool noiseOnAirOnly = false; // ... only on the channels with something on the air
+  bool chipCe() const { return ceStuckHigh || (ceWired && ce); }
+  bool receiving() const { return chipCe() && (cfg & dg::CFG_PRIM_RX) && (cfg & dg::CFG_PWR_UP); }
   FakeRF24() {
     memset(r, 0, sizeof r);
     r[dg::R_SETUP_AW] = 3; r[dg::R_EN_AA] = 0x3F; r[dg::R_EN_RXADDR] = 3; r[dg::R_RF_CH] = 76; r[dg::R_RF_SETUP] = 0x07;
@@ -640,11 +650,33 @@ struct FakeRF24 {
     uint32_t since = ceSince > chAt ? ceSince : chAt;
     bool ok = ce && (cfg & dg::CFG_PRIM_RX) && t - since >= dg::RPD_SETTLE_US;
     if (!ok) rpdEarly++;
-    return ok && onAir[r[dg::R_RF_CH]];
+    return ok && receiving() && rpdWorks && onAir[r[dg::R_RF_CH]];
   }
-  void ceWrite(bool on) { if (on && !ce) ceSince = t; ce = on; }
-  void waitUs(uint32_t us) { t += us; }
-  uint8_t reg(uint8_t x) { return x == dg::R_CONFIG ? cfg : r[x]; }
+  void ceWrite(bool on) { if (on && !ce) ceSince = t; ce = on; if (!on) ceHighTx = 0; }
+  void waitUs(uint32_t us) {
+    if ((cfg & dg::CFG_PWR_UP) && !(cfg & dg::CFG_PRIM_RX) && txFifo && !txDoneAt && chipCe()) {
+      ceHighTx += us;
+      if (ceHighTx >= 10) txDoneAt = t + 130 + 310;   // PLL settling, then 32 bytes and the header at 1 Mbps
+    }
+    t += us;
+    if (txDoneAt && t >= txDoneAt) { txFifo--; sent++; r[dg::R_STATUS] |= dg::ST_TX_DS; txDoneAt = 0; ceHighTx = 0; }
+  }
+  void clearStatus() { w(dg::R_STATUS, 0x70); }
+  void openWritingPipe(const uint8_t* a) { memcpy(p0, a, addrWidth); }
+  void startFastWrite(const void*, uint8_t, bool, bool startTx = true) { if (txFifo < 3) txFifo++; if (startTx) ceWrite(true); }
+  uint8_t flush_tx() { txFifo = 0; txDoneAt = 0; return r[dg::R_STATUS]; }
+  bool available() {
+    if (!receiving() || !noiseEvery) return false;
+    if (noiseOnAirOnly && !onAir[r[dg::R_RF_CH]]) return false;
+    return ++polls % (uint32_t)noiseEvery == 0;
+  }
+  void read(void* b, uint8_t n) { memset(b, 0, n); }
+  void breathe() { breaths++; }
+  uint8_t reg(uint8_t x) {
+    if (x == dg::R_FIFO_STATUS)
+      return (uint8_t)((txFifo == 0 ? dg::FIFO_TX_EMPTY : 0) | (txFifo >= 3 ? dg::FIFO_TX_FULL : 0) | (fifo == 0 ? dg::FIFO_RX_EMPTY : 0));
+    return x == dg::R_CONFIG ? cfg : r[x];
+  }
   void regs(uint8_t x, uint8_t* b, uint8_t n) { memcpy(b, x == dg::R_RX_ADDR_P0 ? p0 : p1, n > 5 ? 5 : n); }
 };
 
@@ -759,6 +791,172 @@ static void testActivity() {
   CHECK(dg::wifiCentre(1) == 12 && dg::wifiCentre(6) == 37 && dg::wifiCentre(11) == 62 && dg::wifiCentre(14) == 84);
   CHECK(dg::wifiCovers(6, 26) && dg::wifiCovers(6, 48) && !dg::wifiCovers(6, 49) && !dg::wifiCovers(1, 24));
   CHECK(dg::bleAdvAt(2) == 37 && dg::bleAdvAt(26) == 38 && dg::bleAdvAt(80) == 39 && dg::bleAdvAt(3) == 0);
+}
+
+// "Test radio" end to end: the CE line (a TX packet that only goes when CE is pulsed), the receiver
+// (RPD hits and noise captures on the gateway's own Wi-Fi), what the steps say, the all-zero activity.
+static void testRadioTest() {
+  auto none = [](uint32_t) {};
+  dg::TxTest tx;
+  // a good chip: the payload waits in the TX FIFO until the CE pulse, then TX_DS
+  FakeRF24 rf;
+  rf.startFastWrite("x", 1, true, false);
+  rf.cfg = (uint8_t)(rf.cfg & ~dg::CFG_PRIM_RX);
+  rf.waitUs(2000);
+  CHECK(rf.sent == 0 && !(rf.r[dg::R_STATUS] & dg::ST_TX_DS));   // CE low: nothing goes
+  rf.flush_tx();
+  dg::txTest(rf, 76, &tx);
+  CHECK(tx.res == dg::TX_OK && rf.sent == 1 && tx.us >= dg::CE_PULSE_US && tx.us < 1000);
+  CHECK(rf.r[dg::R_EN_AA] == 0 && rf.r[dg::R_RF_CH] == 76 && (rf.r[dg::R_SETUP_RETR] & 0x0F) == 0);   // auto-ack off, no retries
+  CHECK(rf.txFifo == 0 && !(rf.r[dg::R_STATUS] & dg::ST_TX_DS) && !rf.ce);   // flushed, cleared, CE low
+  CHECK_STR(dg::txName(tx.res), "ok");
+  // the RX set-up comes back after it
+  dg::Listen l;
+  dg::listenFor(dg::V_AA, 0, RATE_1M, &l);
+  dg::applyListen(rf, l);
+  char why[64];
+  CHECK(dg::verifyListen(rf, l, why, sizeof why) == 0 && rf.receiving());
+  // CE not wired: SPI fine, the packet stays in the FIFO
+  FakeRF24 nc;
+  nc.ceWired = false;
+  dg::txTest(nc, 76, &tx);
+  CHECK(tx.res == dg::TX_NO_CE && nc.sent == 0 && !(tx.fifo & dg::FIFO_TX_EMPTY) && tx.us >= dg::TX_WAIT_US);
+  CHECK(nc.txFifo == 0);   // flushed afterwards
+  // CE stuck high (pin 3 on 3.3 V): it goes before the pulse
+  FakeRF24 hi;
+  hi.ceStuckHigh = true;
+  dg::txTest(hi, 76, &tx);
+  CHECK(tx.res == dg::TX_CE_HIGH && hi.sent == 1);
+
+  // the receiver on the own Wi-Fi channel 6: nRF24 ch 27-47
+  uint8_t from, to;
+  dg::rxBand(true, 6, &from, &to);
+  CHECK(from == 27 && to == 47);
+  dg::rxBand(true, 1, &from, &to);
+  CHECK(from == 2 && to == 22);
+  dg::rxBand(false, 6, &from, &to);
+  CHECK(from == 0 && to == 125);
+  dg::rxBand(true, 0, &from, &to);
+  CHECK(from == 0 && to == 125);
+  auto wifiOn = [](FakeRF24& f) { for (int c = 26; c <= 48; c++) f.onAir[c] = true; f.noiseEvery = 20; };
+  dg::RxProbe p;
+  FakeRF24 good;
+  wifiOn(good);
+  int kicks = 0;
+  dg::rxProbe(good, 27, 47, 200, 1000, 4000, [&](uint32_t) { kicks++; }, &p);
+  CHECK(p.rpdHits == 200 && p.pkts > 0 && p.samples == 200 && kicks == 200 + 21 && good.breaths > 0 && good.rpdEarly == 0);
+  CHECK(dg::rxVerdict(true, p.rpdHits, p.pkts) == dg::RXV_OK);
+  // CE not wired: the receiver never listens - nothing
+  FakeRF24 deaf;
+  wifiOn(deaf);
+  deaf.ceWired = false;
+  dg::rxProbe(deaf, 27, 47, 200, 1000, 4000, none, &p);
+  CHECK(p.rpdHits == 0 && p.pkts == 0 && dg::rxVerdict(true, p.rpdHits, p.pkts) == dg::RXV_DEAF);
+  // an RPD-less clone: noise captures, no RPD hit -> channel activity counts noise captures
+  FakeRF24 nordp;
+  wifiOn(nordp);
+  nordp.rpdWorks = false;
+  dg::rxProbe(nordp, 27, 47, 200, 1000, 4000, none, &p);
+  CHECK(p.rpdHits == 0 && p.pkts > 0);
+  uint8_t v = dg::rxVerdict(true, p.rpdHits, p.pkts);
+  CHECK(v == dg::RXV_NO_RPD && dg::measureFor(v) == dg::MS_NOISE && dg::measureFor(dg::RXV_OK) == dg::MS_RPD);
+  // the combinations
+  CHECK(dg::rxVerdict(true, 5, 0) == dg::RXV_OK && dg::rxVerdict(true, 5, 9) == dg::RXV_OK);
+  CHECK(dg::rxVerdict(true, 0, 9) == dg::RXV_NO_RPD && dg::rxVerdict(true, 0, 0) == dg::RXV_DEAF);
+  CHECK(dg::rxVerdict(false, 0, 3) == dg::RXV_OK_NOWIFI && dg::rxVerdict(false, 2, 0) == dg::RXV_OK_NOWIFI);
+  CHECK(dg::rxVerdict(false, 0, 0) == dg::RXV_DEAF_NOWIFI);
+  CHECK_STR(dg::rxvName(dg::RXV_NO_RPD), "no_rpd");
+
+  // what the steps say
+  dg::RadioTest rt;
+  memset(&rt, 0, sizeof rt);
+  rt.done = rt.spi = rt.plus = true;
+  snprintf(rt.spiText, sizeof rt.spiText, "nRF24L01+ (or compatible) found on SCK12/MISO13/MOSI11 CE16 CSN17");
+  rt.ce = 16; rt.txCh = 76; rt.wifi = true; rt.wifiCh = 1;
+  rt.tx.res = dg::TX_OK; rt.tx.us = 465;
+  rt.rx.from = 2; rt.rx.to = 22; rt.rx.samples = 600; rt.rx.rpdHits = 412; rt.rx.pkts = 37;
+  rt.rxv = dg::rxVerdict(true, rt.rx.rpdHits, rt.rx.pkts);
+  char b[320];
+  CHECK(dg::testSummary(rt, b, sizeof b));
+  CHECK_STR(b, "nRF24L01+ (or compatible) found on SCK12/MISO13/MOSI11 CE16 CSN17. CE, transmitter and receiver work.");
+  CHECK(dg::testStep(rt, 1, b, sizeof b) == dg::LV_OK);
+  CHECK_STR(b, "CE (GPIO 16) works: a test packet went out on ch 76, 0.4 ms after the CE pulse (TX_DS).");
+  CHECK(dg::testStep(rt, 2, b, sizeof b) == dg::LV_OK && strstr(b, "412 RPD hits in 600 samples on ch 2-22") && strstr(b, "37 noise packets"));
+  CHECK(dg::testStep(rt, 3, b, sizeof b) == dg::LV_OK);
+  // the user's module: CE does not reach the chip, so it hears nothing either
+  rt.tx.res = dg::TX_NO_CE; rt.tx.fifo = 0x01; rt.rx.rpdHits = 0; rt.rx.pkts = 0;
+  rt.rxv = dg::rxVerdict(true, 0, 0);
+  CHECK(!dg::testSummary(rt, b, sizeof b));
+  CHECK(strstr(b, "CE (module pin 3) does not reach the chip: check the wire to GPIO 16") == b);
+  CHECK(dg::testStep(rt, 2, b, sizeof b) == dg::LV_FAIL && strstr(b, "not even the gateway's own Wi-Fi (ch 2-22, Wi-Fi channel 1)") &&
+        strstr(b, "Expected while CE does not reach the chip"));
+  CHECK(dg::testStep(rt, 3, b, sizeof b) == dg::LV_SKIP && strstr(b, "Fix CE first"));
+  // it sends but is deaf: the supply
+  rt.tx.res = dg::TX_OK;
+  CHECK(!dg::testSummary(rt, b, sizeof b) && strstr(b, "The receiver hears nothing") == b && !strstr(b, "Expected while CE"));
+  CHECK(dg::testStep(rt, 3, b, sizeof b) == dg::LV_WARN && strstr(b, "transmits but does not receive") && strstr(b, "10 uF") &&
+        strstr(b, "PA+LNA"));
+  // an RPD-less clone passes, with a warning
+  rt.rx.pkts = 14;
+  rt.rxv = dg::rxVerdict(true, 0, 14);
+  CHECK(dg::testSummary(rt, b, sizeof b) && strstr(b, "RPD-less clone: Channel activity counts noise packets instead"));
+  // Ethernet only: no own Wi-Fi to listen to
+  rt.wifi = false; rt.wifiCh = 0; rt.rx.from = 0; rt.rx.to = 125; rt.rx.rpdHits = 3; rt.rx.pkts = 20;
+  rt.rxv = dg::rxVerdict(false, 3, 20);
+  CHECK(dg::testStep(rt, 2, b, sizeof b) == dg::LV_OK && strstr(b, "No Wi-Fi of its own (Ethernet): the own-Wi-Fi check is skipped"));
+  // nothing answers on SPI: the rest is skipped
+  dg::RadioTest none0;
+  memset(&none0, 0, sizeof none0);
+  snprintf(none0.spiText, sizeof none0.spiText, "Nothing answers on SCK12/MISO13/MOSI11 CE16 CSN17");
+  CHECK(!dg::testSummary(none0, b, sizeof b) && strstr(b, "Nothing answers") == b);
+  CHECK(dg::testStep(none0, 1, b, sizeof b) == dg::LV_SKIP && dg::testStep(none0, 2, b, sizeof b) == dg::LV_SKIP);
+  CHECK_STR(dg::stepName(1), "ce_tx");
+  CHECK_STR(dg::levelName(dg::LV_FAIL), "fail");
+}
+
+// Channel activity: all zero after the baseline is a deaf receiver; an RPD-less clone counts noise captures
+static void testActivityDeaf() {
+  dg::Activity a;
+  a.reset();
+  for (int s = 0; s < dg::SILENT_SWEEPS - 1; s++) for (uint8_t c = 0; c < dg::NCH; c++) a.sample(c, false);
+  CHECK(!dg::allSilent(a));                 // the baseline is not over yet
+  for (uint8_t c = 0; c < dg::NCH; c++) a.sample(c, false);
+  CHECK(dg::allSilent(a));                  // 10 sweeps, every channel 0, the own Wi-Fi too
+  a.setPhase(dg::PH_PRESS);
+  for (int s = 0; s < 20; s++) for (uint8_t c = 0; c < dg::NCH; c++) a.sample(c, false);
+  CHECK(dg::allSilent(a));
+  a.sample(0, false);
+  a.sample(1, true);                        // one hit anywhere: not deaf
+  CHECK(!dg::allSilent(a));
+  dg::Activity b;
+  b.reset();
+  for (int s = 0; s < 12; s++) for (uint8_t c = 0; c < dg::NCH; c++) b.sample(c, c == 37 && s % 3 == 0);
+  CHECK(!dg::allSilent(b));                 // Wi-Fi heard in the baseline
+  // the user's chip seen through the model: CE not wired, Wi-Fi on the air, every sweep all zero
+  FakeRF24 rf;
+  rf.ceWired = false;
+  for (int c = 26; c <= 48; c++) rf.onAir[c] = true;
+  dg::Listen l;
+  dg::listenFor(dg::V_AA, 0, RATE_1M, &l);
+  dg::applyListen(rf, l);
+  dg::Activity u;
+  u.reset();
+  for (int s = 0; s < 12; s++) for (uint8_t c = 0; c < dg::NCH; c++) u.sample(c, dg::actSample(rf, dg::MS_RPD, c, 200));
+  CHECK(dg::allSilent(u));
+  // the fallback measure: an RPD-less clone hears the remote on 20 as noise captures, RPD sees nothing
+  FakeRF24 cl;
+  cl.rpdWorks = false;
+  cl.noiseEvery = 3;
+  cl.noiseOnAirOnly = true;
+  cl.onAir[20] = true;
+  dg::applyListen(cl, l);
+  dg::Activity r, n;
+  r.reset(); n.reset();
+  for (int s = 0; s < 3; s++) for (uint8_t c = 0; c < dg::NCH; c++) r.sample(c, dg::actSample(cl, dg::MS_RPD, c, 200));
+  for (int s = 0; s < 3; s++) for (uint8_t c = 0; c < dg::NCH; c++) n.sample(c, dg::actSample(cl, dg::MS_NOISE, c, 200));
+  CHECK(r.hits[0][20] == 0 && n.hits[0][20] == 3 && n.hits[0][19] == 0 && n.hits[0][21] == 0);
+  CHECK(dg::noiseSample(cl, 20, 1000) > 0 && dg::noiseSample(cl, 30, 1000) == 0);
+  CHECK_STR(dg::measureName(dg::MS_NOISE), "noise");
 }
 
 static void testRawGroups() {
@@ -921,6 +1119,8 @@ int main() {
   testListenRegs();
   testRpd();
   testActivity();
+  testRadioTest();
+  testActivityDeaf();
   testRawGroups();
   testBursts();
   testLayout();

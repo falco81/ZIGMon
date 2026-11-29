@@ -28,9 +28,13 @@ Mi-Light remote, a BLE lamp paired with an id of our own, a remote of learned ke
 detecting: remotes heard, 2.4 GHz sniffed, keys caught, a BLE burst), "lightremote-ble" (on, no nRF24L01+: BLE lamps only);
 "lightremote-sniff" (Sniff unknown running: captures counted, nothing recognised), (diagnostics) "lightremote-activity"
 (the channel activity sweep: the remote on ch 20 and 71 beside Wi-Fi 6), "lightremote-target" (the targeted sniff of
-those: repeated packets, the bytes that change), "lightremote-quiet" (the targeted sniff: no packet repeats); (1.3) "generic-modules" (GPIO, I2C sensors,
-1-Wire and local rules on, two fallback Wi-Fi networks), "generic-off" (the four off), "safemode" (the safe-mode
-banner). An upload from the
+those: repeated packets, the bytes that change), "lightremote-quiet" (the targeted sniff: no packet repeats); (Test radio, end
+to end) "lightremote-test-ok" (SPI, CE, transmitter and receiver work), "lightremote-test-ce" (CE does not reach the chip: no
+TX_DS, it hears nothing), "lightremote-test-deaf" (it sends but hears nothing, not even its own Wi-Fi: the supply),
+"lightremote-test-clone" (an RPD-less clone: noise captures, no RPD hit; channel activity counts noise captures),
+"lightremote-test-eth" (Ethernet only: the own-Wi-Fi check skipped), "lightremote-silent" (channel activity: every channel 0
+after the baseline - the red banner); (1.3) "generic-modules" (GPIO, I2C sensors, 1-Wire and local rules on, two fallback
+Wi-Fi networks), "generic-off" (the four off), "safemode" (the safe-mode banner). An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down. (EFR32) "efr32" (an SLZB-06Mg26U
@@ -1007,13 +1011,15 @@ def rf_command(eid, action):
 # ---- (1.2.0) Light remotes: off by default; "lightremote" switches it on with a cloned Mi-Light remote, a BLE
 # lamp paired with an id of our own and a remote of learned keys; "lightremote-detect" also detects (with what
 # it heard, sniffed and caught); "lightremote-ble" has no nRF24L01+ (BLE only) ----
-LR_ON = MODE in ('lightremote', 'lightremote-detect', 'lightremote-ble', 'lightremote-sniff', 'lightremote-activity', 'lightremote-target', 'lightremote-quiet', 'efr32')
+LR_TEST_MODES = ('lightremote-test-ok', 'lightremote-test-ce', 'lightremote-test-deaf', 'lightremote-test-clone', 'lightremote-test-eth')
+LR_ON = MODE in ('lightremote', 'lightremote-detect', 'lightremote-ble', 'lightremote-sniff', 'lightremote-activity', 'lightremote-target', 'lightremote-quiet',
+                 'lightremote-silent', 'efr32') + LR_TEST_MODES
 LR_MOD = {'id': 'lightremote', 'name': 'Light remotes', 'version': '1.0.0', 'icon': 'bulb',
           'description': 'Lamps of 2.4 GHz remotes and BLE lamps: clones the remote or pairs its own ID (nRF24L01+ optional)'}
 LR = {'enabled': LR_ON, 'nrf24': MODE != 'lightremote-ble', 'ble': True, 'sck': 12, 'miso': 13, 'mosi': 11, 'csn': 17, 'ce': 16, 'irq': -1,
       'pa': '2', 'repeats': 20, 'report': True,
       'detect': {'lightremote-detect': 'detect', 'lightremote-sniff': 'sniff', 'lightremote-activity': 'activity', 'lightremote-target': 'target',
-                 'lightremote-quiet': 'target'}.get(MODE, 'off'),
+                 'lightremote-quiet': 'target', 'lightremote-silent': 'activity'}.get(MODE, 'off'),
       'detect_until': time.time() + 170, 'radio24': 'efr32' if SLZB else 'nrf24', 'efr32_available': SLZB}
 LR_FEAT = {
     'milight_rgb_cct': ['onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'color', 'saturation', 'night', 'white', 'full', 'half', 'modes', 'pair'],
@@ -1268,8 +1274,78 @@ def lr_target(real=True):
             'counts': counts, 'groups': groups if real else [], 'changes': changes, 'raw': raw}
 
 
+# "Test radio" end to end (lr_diag.h RadioTest): the four steps as the firmware words them
+def lr_radio_test(kind):
+    where = 'SCK%d/MISO%d/MOSI%d CE%d CSN%d' % (LR['sck'], LR['miso'], LR['mosi'], LR['ce'], LR['csn'])
+    found = 'nRF24L01+ (or compatible) found on ' + where
+    ce = LR['ce']
+    if kind == 'spi':
+        txt = 'Nothing answers on %s: CSN and CE swapped? 3.3 V? the 10 uF capacitor?' % where
+        return {'done': True, 'ok': False, 'text': txt, 'steps': [
+            {'step': 'spi', 'label': 'SPI', 'level': 'fail', 'text': txt},
+            {'step': 'ce_tx', 'label': 'CE and transmitter', 'level': 'skip', 'text': 'Skipped: nothing answers on SPI.'},
+            {'step': 'rx', 'label': 'Receiver', 'level': 'skip', 'text': 'Skipped: nothing answers on SPI.'},
+            {'step': 'power', 'label': 'Power supply', 'level': 'skip', 'text': 'Skipped: nothing answers on SPI.'}]}
+    wifi = kind != 'eth'
+    band = (27, 47) if wifi else (0, 125)
+    tx = {'result': 'no_ce' if kind == 'ce' else 'ok', 'ch': 100, 'us': 4000 if kind == 'ce' else 465,
+          'status': '0e' if kind == 'ce' else '2e', 'fifo_status': '01' if kind == 'ce' else '11', 'ce': ce}
+    hits, noise = {'ok': (418, 63), 'ce': (0, 0), 'deaf': (0, 0), 'clone': (0, 41), 'eth': (7, 112)}[kind]
+    verdict = {'ok': 'ok', 'ce': 'deaf', 'deaf': 'deaf', 'clone': 'no_rpd', 'eth': 'ok_no_wifi'}[kind]
+    rx = {'verdict': verdict, 'wifi': wifi, 'wifi_channel': 6 if wifi else 0, 'from': band[0], 'to': band[1], 'samples': 600,
+          'rpd_hits': hits, 'noise': noise, 'listen_ms': 840 if wifi else 1008}
+    s_spi = {'step': 'spi', 'label': 'SPI', 'level': 'ok', 'text': found}
+    if kind == 'ce':
+        s_tx = {'step': 'ce_tx', 'label': 'CE and transmitter', 'level': 'fail',
+                'text': 'CE (module pin 3) does not reach the chip: check the wire to GPIO %d. The test packet stayed in the TX FIFO after a 15 us '
+                        'CE pulse (no TX_DS, FIFO_STATUS 01).' % ce}
+    else:
+        s_tx = {'step': 'ce_tx', 'label': 'CE and transmitter', 'level': 'ok',
+                'text': 'CE (GPIO %d) works: a test packet went out on ch 100, 0.4 ms after the CE pulse (TX_DS).' % ce}
+    ce_too = ' Expected while CE does not reach the chip: it listens only with CE high.' if kind == 'ce' else ''
+    s_rx = {'step': 'rx', 'label': 'Receiver', 'level': {'ok': 'ok', 'ce': 'fail', 'deaf': 'fail', 'clone': 'warn', 'eth': 'ok'}[kind], 'text': {
+        'ok': 'The receiver hears the 2.4 GHz band: 418 RPD hits in 600 samples on ch 27-47 (the gateway\'s own Wi-Fi, channel 6), 63 noise packets.',
+        'ce': 'The receiver hears nothing, not even the gateway\'s own Wi-Fi (ch 27-47, Wi-Fi channel 6): 0 RPD hits in 600 samples, 0 noise packets. '
+              'Power (3.3 V, the 10 uF capacitor at the module), the module, or an RPD-less clone.' + ce_too,
+        'deaf': 'The receiver hears nothing, not even the gateway\'s own Wi-Fi (ch 27-47, Wi-Fi channel 6): 0 RPD hits in 600 samples, 0 noise packets. '
+                'Power (3.3 V, the 10 uF capacitor at the module), the module, or an RPD-less clone.',
+        'clone': 'The receiver works but its power detector does not: 0 RPD hits on the gateway\'s own Wi-Fi (ch 27-47), yet 41 noise packets. '
+                 'An RPD-less clone: Channel activity counts noise packets instead.',
+        'eth': 'No Wi-Fi of its own (Ethernet): the own-Wi-Fi check is skipped. The receiver hears: 7 RPD hits on ch 0-125, 112 noise packets.'}[kind]}
+    s_pw = {'step': 'power', 'label': 'Power supply', 'level': {'ok': 'ok', 'ce': 'skip', 'deaf': 'warn', 'clone': 'ok', 'eth': 'ok'}[kind], 'text': {
+        'ce': 'Fix CE first: without it the chip neither sends nor receives (a hint, nothing is measured).',
+        'deaf': 'It transmits but does not receive: that is usually a noisy or weak 3.3 V. Solder a 10 uF (up to 47 uF) capacitor across VCC and GND '
+                'right at the module; a PA+LNA module needs its own 3.3 V regulator (a hint, nothing is measured).'}.get(
+        kind, 'It transmits and receives: the supply holds (a hint, nothing is measured).')}
+    steps = [s_spi, s_tx, s_rx, s_pw]
+    fail = next((x for x in steps if x['level'] == 'fail'), None)
+    warn = next((x for x in steps if x['level'] == 'warn'), None)
+    text = (fail or warn or {'text': found + '. CE, transmitter and receiver work.'})['text']
+    return {'done': True, 'ok': fail is None, 'text': text, 'steps': steps, 'tx': tx, 'rx': rx,
+            'measure': 'noise' if kind == 'clone' else 'rpd'}
+
+
+LR_TEST = {'last': lr_radio_test(MODE[len('lightremote-test-'):]) if MODE in LR_TEST_MODES else
+           lr_radio_test('ce') if MODE == 'lightremote-silent' else None}
+LR_MEASURE = {'set': 'auto'}
+
+
+def lr_measure():
+    if LR_MEASURE['set'] != 'auto':
+        return LR_MEASURE['set']
+    return (LR_TEST['last'] or {}).get('measure', 'rpd')
+
+
+def lr_silent():
+    z = [0] * 126
+    return {'phase': 'press', 'sweeps': [47, 38], 'dwell_us': 1000, 'threshold_dbm': -64, 'level': z, 'base': z, 'press': list(z), 'flags': 'q' * 126,
+            'channels': [], 'silent': True, 'measure': lr_measure(),
+            'wifi': [{'wifi': 1, 'from': 1, 'to': 23, 'own': False}, {'wifi': 6, 'from': 26, 'to': 48, 'own': True}, {'wifi': 11, 'from': 51, 'to': 73, 'own': False}],
+            'ble_adv': [2, 26, 80]}
+
+
 LR_DIAG = {'mode': 'off'}
-if MODE == 'lightremote-activity':
+if MODE in ('lightremote-activity', 'lightremote-silent'):
     LR_DIAG = {'mode': 'activity', 'until': time.time() + 150}
 elif MODE in ('lightremote-target', 'lightremote-quiet'):
     LR_DIAG = {'mode': 'target', 'until': time.time() + 120}
@@ -1279,17 +1355,17 @@ def lr_diag(dump=False):
     on = LR_DIAG['mode'] != 'off' and time.time() < LR_DIAG.get('until', 0)
     if not on:
         LR_DIAG['mode'] = 'off'
-    seen = MODE in ('lightremote-activity', 'lightremote-target', 'lightremote-quiet') or LR_DIAG.get('ran')
+    seen = MODE in ('lightremote-activity', 'lightremote-target', 'lightremote-quiet', 'lightremote-test-clone') or LR_DIAG.get('ran')
     d = {'ok': True, 'mode': LR_DIAG['mode'], 'left_s': int(LR_DIAG.get('until', 0) - time.time()) if on else 0, 'nrf24': LR['nrf24'], 'plus': True, 'ble': True,
          'wifi_channel': 6, 'phase': LR_DIAG.get('phase', 'press'), 'base_left_s': 0,
          'radio': {'read': True, 'after': 'promisc_aa', 'ch': 20, 'rate': '1M', 'ok': True,
                    'regs': {'CONFIG': '0b', 'EN_AA': '00', 'EN_RXADDR': '02', 'SETUP_AW': '00', 'SETUP_RETR': '00', 'RF_CH': '14', 'RF_SETUP': '05', 'STATUS': '0e',
                             'RPD': '00', 'RX_PW_P1': '20', 'DYNPD': '00', 'FEATURE': '00', 'RX_ADDR_P0': 'e7e7e7e7e7', 'RX_ADDR_P1': 'aa00c2c2c2'}},
-         'activity': lr_activity(True) if seen else {'phase': 'base', 'sweeps': [0, 0], 'dwell_us': 1000, 'threshold_dbm': -64, 'level': [0] * 126, 'base': [0] * 126,
+         'activity': lr_silent() if MODE == 'lightremote-silent' else dict(lr_activity(True), measure=lr_measure()) if seen else {'phase': 'base', 'sweeps': [0, 0], 'dwell_us': 1000, 'threshold_dbm': -64, 'level': [0] * 126, 'base': [0] * 126,
                                                      'press': [0] * 126, 'flags': 'q' * 126, 'channels': [], 'wifi': [], 'ble_adv': [2, 26, 80]},
          'target': lr_target(MODE != 'lightremote-quiet') if MODE in ('lightremote-target', 'lightremote-quiet') or LR_DIAG.get('tran') else
          {'channels': [], 'dwell_ms': 150, 'listen_ms': [0, 0], 'rx': 0, 'known': 0, 'counts': [], 'groups': [], 'changes': [], 'raw': []},
-         'listening': [], 'counters': {}, 'bursts': []}
+         'listening': [], 'counters': {}, 'bursts': [], 'measure': LR_MEASURE['set'], 'radio_test': LR_TEST['last'] or {'done': False}}
     if dump:
         d.update(firmware='1.2.0', board='generic', uptime_s=3600, settings={k: LR[k] for k in ('sck', 'miso', 'mosi', 'csn', 'ce', 'irq', 'pa', 'repeats')},
                  detect=lr_detect(), ble_all=[], keys=[])
@@ -1334,13 +1410,18 @@ def lr_api(p, body):
     if not LR['enabled']:
         return 409, {'ok': False, 'error': 'the module is off: switch it on first'}
     if p == '/m/lightremote/x/radio_test':
-        # the user's wiring answers; anything else stays silent, as a miswired module does
-        ok = (LR['sck'], LR['miso'], LR['mosi'], LR['ce'], LR['csn']) == (12, 13, 11, 16, 17)
-        where = 'SCK%d/MISO%d/MOSI%d CE%d CSN%d' % (LR['sck'], LR['miso'], LR['mosi'], LR['ce'], LR['csn'])
-        return (202 if body is not None else 200), {
-            'ok': ok, 'running': False,
-            'text': ('nRF24L01+ (or compatible) found on ' + where) if ok else
-                    ('Nothing answers on %s: CSN and CE swapped? 3.3 V? the 10 uF capacitor?' % where)}
+        # the user's wiring answers (SPI); anything else stays silent, as a miswired module does. The steps past SPI
+        # follow the state (lightremote-test-*); a POST "runs" for 1.6 s, as the gateway's test does
+        if body is not None:
+            ok = (LR['sck'], LR['miso'], LR['mosi'], LR['csn']) == (12, 13, 11, 17)
+            kind = MODE[len('lightremote-test-'):] if MODE in LR_TEST_MODES else 'ce' if MODE == 'lightremote-silent' else 'ok'
+            LR_TEST['last'] = lr_radio_test(kind if ok else 'spi')
+            LR_TEST['until'] = time.time() + 1.6
+            return 202, {'ok': False, 'running': True, 'text': ''}
+        if time.time() < LR_TEST.get('until', 0):
+            return 200, {'ok': False, 'running': True, 'text': ''}
+        last = LR_TEST['last']
+        return 200, dict(last, running=False) if last else {'ok': False, 'running': False, 'text': '', 'done': False}
     if p == '/m/lightremote/x/detect':
         if body is not None:
             LR['detect'] = body.get('mode', 'detect')
@@ -1357,6 +1438,10 @@ def lr_api(p, body):
                 LR['detect'] = body['mode']
             if body.get('phase'):
                 LR_DIAG['phase'] = body['phase']
+            if body.get('measure'):
+                if body['measure'] not in ('auto', 'rpd', 'noise'):
+                    return 400, {'ok': False, 'error': 'measure: auto, rpd or noise'}
+                LR_MEASURE['set'] = body['measure']
         return 200, lr_diag()
     if p == '/m/lightremote/x/diag_dump':
         return 200, lr_diag(True)

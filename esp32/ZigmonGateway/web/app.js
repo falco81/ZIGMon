@@ -2833,14 +2833,27 @@
       ctx.cards.appendChild(lrDiagCard(ctx));
     }
   }
-  // "Test radio": the gateway starts the nRF24 again and reads its registers back
-  function lrTestRow(ctx) {
-    const res = h('div.lr-test-res.help', ctx.lrTest ? [h('span.dot.' + (ctx.lrTest.ok ? 'ok' : 'crit')), ' ', ctx.lrTest.text] : 'Reads a register back over SPI: tells whether the module answers, and which variant it is.');
-    const b = h('button.small', { type: 'button' }, icon('radio'), 'Test radio');
-    b.addEventListener('click', () => withBusy(b, async () => {
+  // "Test radio", end to end: SPI (a register read back), CE and the transmitter (a packet sent with a CE
+  // pulse), the receiver (the gateway's own Wi-Fi heard), and what that says about the supply
+  const LR_STEP_IC = { ok: 'check', warn: 'alert', fail: 'x', skip: 'minus' };
+  function lrTestSteps(t) {
+    if (!t) return h('div.help', 'Checks the module end to end in about 2 s: SPI, the CE line and the transmitter (one test packet), the receiver (the gateway\'s own Wi-Fi) - and says which wire or part to look at.');
+    const steps = t.steps || [];
+    const fails = steps.filter((x) => x.level === 'fail').length, warns = steps.filter((x) => x.level === 'warn').length;
+    const cls = !t.ok ? 'bad' : warns ? 'warn' : 'ok';
+    return [h('div.res-sum.lr-test-sum.' + cls, icon(!t.ok ? 'alert' : warns ? 'alert' : 'check'),
+      h('div', h('div.t', !t.ok ? (steps.length ? 'Failed: ' + steps.find((x) => x.level === 'fail').label : 'Test radio failed') : warns ? 'It works, with a warning: ' + steps.find((x) => x.level === 'warn').label : 'The radio works end to end'),
+        h('div.dim.small', steps.length ? steps.length + ' steps · ' + ([fails ? fails + ' failed' : '', warns ? warns + ' warning' + (warns > 1 ? 's' : '') : ''].filter(Boolean).join(', ') || 'all passed') : t.text))),
+    steps.length ? h('ol.lr-tsteps', steps.map((x) => h('li.lr-tstep.' + x.level, h('span.lr-tic', icon(LR_STEP_IC[x.level] || 'minus')),
+      h('div', h('b', x.label, x.level === 'skip' ? h('span.dim', ' · skipped') : null), h('div.lr-ttext', x.text))))) : null];
+  }
+  async function lrRunTest(ctx, btn, res) {
+    await withBusy(btn, async () => {
+      res.textContent = '';
+      add(res, h('div.help.lr-test-run', 'Testing: SPI, then one packet with a CE pulse, then about a second of listening to the gateway\'s own Wi-Fi...'));
       await api('/m/lightremote/x/radio_test', {});
       let r = null;
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < 25; i++) {
         await new Promise((ok) => setTimeout(ok, 400));
         r = await api('/m/lightremote/x/radio_test').catch(() => null);
         if (r && !r.running) break;
@@ -2848,9 +2861,25 @@
       ctx.lrTest = r && !r.running ? r : { ok: false, text: 'No answer from the gateway in time' };
       ctx.dirty = false;
       res.textContent = '';
-      add(res, [h('span.dot.' + (ctx.lrTest.ok ? 'ok' : 'crit')), ' ', ctx.lrTest.text]);
-    }));
-    return h('div.lr-test', b, res);
+      add(res, lrTestSteps(ctx.lrTest));
+      if (ctx.drawDiag) { ctx.diag = await api('/m/lightremote/x/diag').catch(() => ctx.diag); ctx.drawDiag(); }
+    });
+  }
+  function lrTestRow(ctx) {
+    const res = h('div.lr-test-res', lrTestSteps(ctx.lrTest && ctx.lrTest.done !== false ? ctx.lrTest : null));
+    const b = h('button.small', { type: 'button' }, icon('radio'), 'Test radio');
+    b.addEventListener('click', () => lrRunTest(ctx, b, res));
+    ctx.lrTestBtn = b;
+    if (!ctx.lrTestLoaded) {
+      ctx.lrTestLoaded = true;
+      api('/m/lightremote/x/radio_test').then((r) => {
+        if (!r || r.running || !r.done || ctx.lrTest) return;
+        ctx.lrTest = r;
+        res.textContent = '';
+        add(res, lrTestSteps(r));
+      }).catch(() => null);
+    }
+    return h('div.lr-test', h('div.lr-test-head', b, h('span.help', 'SPI, CE, transmitter, receiver')), res);
   }
   function lrSt(ctx, eid) { return ctx.d.states[eid] || {}; }
   function lrEnt(ctx, eid) { return (ctx.d.entities || []).find((x) => x.id === eid) || { id: eid, actions: [], attrs: [], features: [] }; }
@@ -3193,6 +3222,16 @@
             : 'Needs the nRF24L01+ up: Test radio above.')), h('div.cap-acts', btns))]);
       if (g.radio && g.radio.read && !g.radio.ok) add(card, banner('crit', 'alert', h('b', 'The nRF24 did not take the sniffer\'s settings: '), g.radio.why + '. ',
         /SETUP_AW/.test(g.radio.why || '') ? 'This chip (a clone?) does not accept the 2-byte address of the promiscuous trick: the XN297 and Mi-Light variants still work.' : 'Check the wiring (MISO) and the 3.3 V supply.'));
+      if (up && (st.radio24 || 'nrf24') !== 'efr32') {   // the nRF24's measures (the EFR32 has its own spectrum page)
+        const m = segmented([['auto', 'Auto'], ['rpd', 'RPD'], ['noise', 'Noise']], g.measure || 'auto', async (v) => {
+          ctx.diag = await api('/m/lightremote/x/diag', { measure: v }).catch(fail) || ctx.diag;
+          ctx.drawDiag();
+        });
+        const eff = (g.activity || {}).measure || 'rpd';
+        add(card, h('div.lr-measure', h('span.lbl', 'Channel activity measures'), m.el,
+          h('div.help', (g.measure || 'auto') === 'auto' ? (eff === 'noise' ? 'Auto: noise captures - Test radio found a chip without a working power detector (RPD).' : 'Auto: the power detector (RPD); noise captures when Test radio finds an RPD-less clone.')
+            : eff === 'noise' ? 'Noise captures of the promiscuous trick per channel: for a clone whose power detector (RPD) does not work.' : 'The power detector (RPD, above -64 dBm) per channel.')));
+      }
       if (sweeps[0] + sweeps[1] > 0) add(card, lrActivity(ctx, g));
       if ((tg.counts || []).length || (tg.groups || []).length) add(card, lrTarget(ctx, g));
       if (g.radio && g.radio.read && g.radio.ok) add(card, h('div.help.lr-regs', 'Registers read back after the set-up: as written (SETUP_AW ' + g.radio.regs.SETUP_AW + ', EN_AA ' + g.radio.regs.EN_AA + ', CONFIG ' + g.radio.regs.CONFIG + ', RF_SETUP ' + g.radio.regs.RF_SETUP + ').'));
@@ -3218,6 +3257,16 @@
   }
   function lrActivity(ctx, g) {
     const a = g.activity, sel = ctx.diagSel;
+    if (a.silent) {
+      // every channel 0 after the baseline, the own Wi-Fi's too: the receiver is deaf, not the band quiet
+      const own = (a.wifi || []).find((w) => w.own);
+      const go = h('button.small', { type: 'button', onclick: () => { const b = ctx.lrTestBtn; if (b) { b.scrollIntoView({ behavior: 'smooth', block: 'center' }); b.click(); } } }, icon('radio'), 'Test radio');
+      return [h('div.lbl', { style: 'margin-top:14px' }, 'Channel activity'),
+        banner('crit', 'alert', h('b', 'The receiver hears nothing at all — run Test radio'),
+          h('div', a.sweeps[0] + ' baseline and ' + a.sweeps[1] + ' pressing sweeps, every one of the 126 channels 0' + (own ? ', the gateway\'s own Wi-Fi (channel ' + own.wifi + ', nRF24 ch ' + own.from + '-' + own.to + ') too' : '') +
+            '. A working nRF24 sees Wi-Fi a few cm away constantly: this is a deaf receiver, not a quiet band - usually CE (module pin 3) not reaching the chip, or the 3.3 V supply (the 10 µF capacitor at the module).'),
+          h('div.lr-banner-acts', go))];
+    }
     const press = a.phase === 'press' && a.sweeps[1] > 0;
     const vals = press ? a.press : a.base;
     const cols = [];
@@ -3241,7 +3290,7 @@
     const legend = h('div.lr-legend', h('span', h('i.f-p'), 'only while pressing'), h('span', h('i.f-m'), 'more while pressing'), h('span', h('i.f-b'), 'busy either way'),
       h('span', h('i.lr-lg-base'), 'baseline'), h('span', h('i.lr-lg-live'), 'now'));
     const out = [h('div.lbl', { style: 'margin-top:14px' }, 'Channel activity'),
-      h('div.help.lr-sub', a.sweeps[0] + ' baseline sweeps, ' + a.sweeps[1] + ' while pressing · the power detector (RPD, above ' + a.threshold_dbm + ' dBm), ' + (a.dwell_us / 1000).toFixed(1) + ' ms per channel · bars: % of sweeps' + (g.wifi_channel ? ' · your Wi-Fi: channel ' + g.wifi_channel : '')),
+      h('div.help.lr-sub', a.sweeps[0] + ' baseline sweeps, ' + a.sweeps[1] + ' while pressing · ' + (a.measure === 'noise' ? 'noise captures of the promiscuous trick (no working RPD), ' + Math.max(1, a.dwell_us / 1000).toFixed(1) : 'the power detector (RPD, above ' + a.threshold_dbm + ' dBm), ' + (a.dwell_us / 1000).toFixed(1)) + ' ms per channel · bars: % of sweeps' + (g.wifi_channel ? ' · your Wi-Fi: channel ' + g.wifi_channel : '')),
       h('div.lr-chart', h('div.lr-bars', cols), bands, ble),
       h('div.lr-axis', [0, 25, 50, 75, 100, 125].map((c) => h('span', { style: 'left:' + ((c + 0.5) / 126 * 100) + '%' }, String(c)))), legend];
     if (found.length && g.mode === 'target') {

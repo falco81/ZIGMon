@@ -129,6 +129,160 @@ bool wifiCovers(uint8_t w, uint8_t ch);
 // The BLE advertising channel (37-39) on nch, 0 if none: 2402, 2426, 2480 MHz.
 uint8_t bleAdvAt(uint8_t ch);
 
+// ---- "Test radio": SPI, CE and the transmitter, the receiver - end to end ----------------------------------
+// "Found" (SPI answers) proves CSN, SCK, MOSI and MISO only; CE is never touched by it. So the test also
+// sends one packet (CE pulsed: TX_DS proves CE, the PLL and the transmitter) and listens on the gateway's
+// own Wi-Fi channel (RPD hits, and the promiscuous trick's noise "packets" a working receiver always
+// demodulates). R is RF24-like as above, plus clearStatus() (RX_DR, TX_DS, MAX_RT), startFastWrite(buf, len, multicast, startTx),
+// flush_tx(), available(), read(buf, len) and breathe() (let the other tasks run: the test takes ~1.5 s).
+static const uint8_t ST_RX_DR = 0x40, ST_TX_DS = 0x20, ST_MAX_RT = 0x10;
+static const uint8_t FIFO_TX_FULL = 0x20, FIFO_TX_EMPTY = 0x10, FIFO_RX_EMPTY = 0x01;
+static const uint16_t CE_PULSE_US = 15;      // >= 10 us (the datasheet's Thce)
+static const uint16_t TX_SELF_US = 600;      // CE low this long first: a CE stuck high sends meanwhile (130 + ~310 us)
+static const uint16_t TX_WAIT_US = 4000;     // TX_DS within this after the pulse
+enum TxRes : uint8_t { TX_SKIP = 0, TX_OK, TX_NO_CE, TX_CE_HIGH, TX_LOST };
+const char* txName(int r);       // "skipped" "ok" "no_ce" "ce_high" "lost"
+struct TxTest {
+  uint8_t res;                   // TxRes
+  uint16_t us;                   // the pulse to TX_DS (or the time waited)
+  uint8_t status, fifo;          // STATUS and FIFO_STATUS at the end
+};
+
+// One packet out: TX mode (auto-ack off, no retries, 1 Mbps, 5-byte address, channel ch), the payload into
+// the TX FIFO with CE low, then a CE pulse, then STATUS polled for TX_DS. The listening is set up again by
+// the caller (applyListen).
+template <class R> void txTest(R& rf, uint8_t ch, TxTest* t) {
+  static const uint8_t addr[5] = {0xE1, 0xF0, 0xF0, 0xF0, 0xF0};
+  uint8_t pl[32];
+  for (uint8_t i = 0; i < 32; i++) pl[i] = (uint8_t)(0x5A ^ i);
+  t->res = TX_SKIP; t->us = 0; t->status = 0; t->fifo = 0;
+  rf.stopListening();             // CE low, PRIM_RX off
+  rf.setAutoAck(false);           // no ACK awaited: TX_DS as soon as it is sent
+  rf.disableDynamicPayloads();
+  rf.setRetries(0, 0);
+  rf.setAddressWidth(5);
+  rf.setRate(RATE_1M);
+  rf.setChannel(ch);
+  rf.setPayloadSize(32);
+  rf.openWritingPipe(addr);
+  rf.flush_tx();
+  rf.clearStatus();   // RX_DR, TX_DS, MAX_RT
+  // into the TX FIFO, CE still low; W_TX_PAYLOAD (not the NOACK command: that needs EN_DYN_ACK, else the
+  // chip drops the payload) - auto-ack is off on pipe 0, so TX_DS comes as soon as it is sent
+  rf.startFastWrite(pl, 32, false, false);
+  rf.waitUs(TX_SELF_US);
+  uint8_t st = rf.reg(R_STATUS);
+  if (st & ST_TX_DS) {
+    t->res = TX_CE_HIGH;          // it went without our pulse: CE is high on its own
+  } else {
+    rf.ceWrite(true);
+    rf.waitUs(CE_PULSE_US);
+    rf.ceWrite(false);
+    uint32_t us = CE_PULSE_US;
+    for (;;) {
+      st = rf.reg(R_STATUS);
+      if ((st & ST_TX_DS) || us >= TX_WAIT_US) break;
+      rf.waitUs(50);
+      us += 50;
+    }
+    t->us = (uint16_t)us;
+  }
+  t->status = st;
+  t->fifo = rf.reg(R_FIFO_STATUS);
+  if (t->res != TX_CE_HIGH) t->res = (st & ST_TX_DS) ? TX_OK : !(t->fifo & FIFO_TX_EMPTY) ? TX_NO_CE : TX_LOST;
+  rf.flush_tx();
+  rf.clearStatus();   // RX_DR, TX_DS, MAX_RT
+}
+
+// Promiscuous noise "packets" on ch in dwellUs (the chip already listening, applyListen with V_AA):
+// a working receiver demodulates noise into a capture now and then - an RPD-less clone too.
+template <class R> uint16_t noiseSample(R& rf, uint8_t ch, uint16_t dwellUs) {
+  rf.ceWrite(false);
+  rf.setChannel(ch);
+  rf.flush_rx();
+  rf.ceWrite(true);
+  uint8_t b[32];
+  uint16_t n = 0;
+  for (uint32_t us = 0; us < dwellUs; us += 100) {
+    while (n < 0xFFFF && rf.available()) { rf.read(b, 32); n++; }
+    rf.waitUs(100);
+  }
+  while (n < 0xFFFF && rf.available()) { rf.read(b, 32); n++; }
+  return n;
+}
+
+// The receiver: RPD sampled across ch from..to (dwellUs each; kick(i) before each sample lets the
+// gateway's own Wi-Fi send something), then the promiscuous trick on each channel for slotUs, counting captures.
+struct RxProbe {
+  uint8_t from, to;
+  uint16_t samples, rpdHits;
+  uint32_t pkts, listenUs;
+};
+template <class R, class K> void rxProbe(R& rf, uint8_t from, uint8_t to, uint16_t samples, uint16_t dwellUs, uint16_t slotUs, K kick,
+                                         RxProbe* p) {
+  if (to >= NCH) to = NCH - 1;
+  if (from > to) from = to;
+  p->from = from; p->to = to; p->samples = samples; p->rpdHits = 0; p->pkts = 0; p->listenUs = 0;
+  Listen l;
+  listenFor(V_AA, from, RATE_1M, &l);
+  applyListen(rf, l);
+  uint8_t n = (uint8_t)(to - from + 1);
+  for (uint16_t i = 0; i < samples; i++) {
+    kick(i);
+    if (rpdSample(rf, (uint8_t)(from + i % n), dwellUs)) p->rpdHits++;
+    if ((i & 31) == 31) rf.breathe();
+  }
+  for (uint16_t c = from; c <= to; c++) {
+    kick(c);
+    p->pkts += noiseSample(rf, (uint8_t)c, slotUs);
+    p->listenUs += slotUs;
+    rf.breathe();
+  }
+}
+
+// What the receiver test says: with the gateway's own Wi-Fi on the air an RPD hit is certain on a working
+// chip; noise captures without any RPD hit are an RPD-less clone; neither is a deaf receiver.
+enum RxVerdict : uint8_t { RXV_SKIP = 0, RXV_OK, RXV_NO_RPD, RXV_DEAF, RXV_OK_NOWIFI, RXV_DEAF_NOWIFI };
+const char* rxvName(int v);      // "skipped" "ok" "no_rpd" "deaf" "ok_no_wifi" "deaf_no_wifi"
+uint8_t rxVerdict(bool ownWifi, uint32_t rpdHits, uint32_t pkts);
+
+// Channel activity's measure: RPD hits, or (an RPD-less clone) noise captures per channel.
+enum Measure : uint8_t { MS_RPD = 0, MS_NOISE = 1 };
+inline uint8_t measureFor(uint8_t rxv) { return rxv == RXV_NO_RPD ? MS_NOISE : MS_RPD; }
+const char* measureName(int m);  // "rpd" "noise"
+// One channel activity sample by the measure: an RPD hit, or at least one noise capture in the dwell.
+template <class R> bool actSample(R& rf, uint8_t measure, uint8_t ch, uint16_t dwellUs) {
+  return measure == MS_NOISE ? noiseSample(rf, ch, dwellUs < 1000 ? 1000 : dwellUs) > 0 : rpdSample(rf, ch, dwellUs);
+}
+
+struct RadioTest {
+  bool done, spi, plus;
+  char spiText[112];             // found on ..., or the problem
+  TxTest tx;
+  uint8_t txCh;
+  bool wifi;                     // the gateway's own Wi-Fi was up (a station, connected)
+  uint8_t wifiCh;
+  RxProbe rx;
+  uint8_t rxv;                   // RxVerdict
+  int8_t ce;                     // the CE GPIO
+};
+// The channels the receiver test listens on: the own Wi-Fi channel's centre +-10 MHz, else all of them.
+void rxBand(bool wifi, uint8_t wifiCh, uint8_t* from, uint8_t* to);
+enum Level : uint8_t { LV_OK = 0, LV_WARN, LV_FAIL, LV_SKIP };
+const char* levelName(int l);    // "ok" "warn" "fail" "skip"
+static const int N_STEPS = 4;    // spi, ce_tx, rx, power
+const char* stepName(int s);     // "spi" "ce_tx" "rx" "power"
+const char* stepLabel(int s);    // "SPI", "CE and transmitter", "Receiver", "Power supply"
+// A step's words and level
+uint8_t testStep(const RadioTest& t, int s, char* buf, size_t cap);
+// The one line (the first failing step, else the first warning, else all well); true when nothing fails
+bool testSummary(const RadioTest& t, char* buf, size_t cap);
+
+// Channel activity heard nothing at all: every channel 0 in both windows after the baseline (>= 10
+// sweeps), the own Wi-Fi's channels included - a deaf receiver, not a quiet band.
+static const uint16_t SILENT_SWEEPS = 10;
+bool allSilent(const Activity& a);
+
 // ---- the targeted sniff: raw captures --------------------------------------------------------------------
 static const size_t N_RAW = 64, N_GROUP = 16, PREFIX = 6;
 struct Raw {

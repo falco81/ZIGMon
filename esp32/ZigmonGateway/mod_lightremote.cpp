@@ -47,6 +47,7 @@
 #include "core_json.h"
 #include "core_log.h"
 #include "core_mem.h"
+#include "core_net.h"
 #include "core_nimble.h"
 #include "core_pins.h"
 #include "core_sys.h"
@@ -308,21 +309,51 @@ class Nrf24 : public lr::Radio24 {
 #endif
   }
 
-  // (diagnostics) RPD samples of the channels from `from` on, dwellUs each, for up to budgetUs: how many
-  size_t rpd(uint8_t from, uint16_t dwellUs, uint32_t budgetUs, bool* hits, size_t cap) {
+  // (diagnostics) activity samples (RPD, or noise captures for an RPD-less clone) of the channels from
+  // `from` on, dwellUs each, for up to budgetUs: how many
+  size_t rpd(uint8_t from, uint16_t dwellUs, uint32_t budgetUs, bool* hits, size_t cap, uint8_t measure) {
 #if GW_WITH_RF24
     if (!up) return 0;
     bus();
     uint32_t t0 = (uint32_t)micros();
+    uint16_t each = measure == dg::MS_NOISE && dwellUs < 1000 ? 1000 : dwellUs;
     size_t n = 0;
-    while (n < cap && (n == 0 || (uint32_t)micros() - t0 + dwellUs + 60 < budgetUs)) {
-      hits[n] = dg::rpdSample(g_rf, (uint8_t)((from + n) % dg::NCH), dwellUs);
+    while (n < cap && (n == 0 || (uint32_t)micros() - t0 + each + 60 < budgetUs)) {
+      hits[n] = dg::actSample(g_rf, measure, (uint8_t)((from + n) % dg::NCH), dwellUs);
       n++;
     }
     return n;
 #else
-    (void)from; (void)dwellUs; (void)budgetUs; (void)hits; (void)cap;
+    (void)from; (void)dwellUs; (void)budgetUs; (void)hits; (void)cap; (void)measure;
     return 0;
+#endif
+  }
+  // "Test radio" past SPI (lr_diag.h): one packet sent with a CE pulse, then the receiver on the own
+  // Wi-Fi's channels (t.wifi, t.wifiCh set by the caller), ~1.5 s on the loop task. The listening is set
+  // up again by whoever comes next (cur = -1).
+  void radioTest(dg::RadioTest& t) {
+#if GW_WITH_RF24
+    if (!up) return;
+    bus();
+    t.txCh = 100;   // 2500 MHz: above every Wi-Fi channel
+    dg::txTest(g_rf, t.txCh, &t.tx);
+    uint8_t from, to;
+    dg::rxBand(t.wifi, t.wifiCh, &from, &to);
+    uint32_t n = (uint32_t)(to - from + 1);
+    uint32_t slot = 840000u / n;
+    if (slot < 4000) slot = 4000;
+    if (slot > 60000) slot = 60000;
+    int fd = t.wifi ? dg::kickOpen() : -1;
+    uint32_t last = 0;
+    auto kick = [&](uint32_t) {
+      uint32_t now = (uint32_t)micros();
+      if (fd >= 0 && now - last >= 2000) { dg::kickSend(fd); last = now; }
+    };
+    dg::rxProbe(g_rf, from, to, 600, 1000, (uint16_t)slot, kick, &t.rx);
+    dg::kickClose(fd);
+    t.rxv = dg::rxVerdict(t.wifi, t.rx.rpdHits, t.rx.pkts);
+#else
+    (void)t;
 #endif
   }
   // RPD now (after a packet: the power on the channel while it came)
@@ -381,7 +412,7 @@ class Nrf24 : public lr::Radio24 {
     for (uint16_t r = 0; r < repeats; r++)
       for (uint8_t c = 0; c < nch; c++) {
         g_rf.setChannel(chs[c]);
-        g_rf.write(data, len, true);
+        g_rf.write(data, len, false);   // auto-ack is off; the NOACK command (true) needs EN_DYN_ACK, else the chip drops the payload
       }
 #else
     (void)chs; (void)nch; (void)rate; (void)aw; (void)addr; (void)data; (void)len; (void)repeats;
@@ -459,8 +490,8 @@ class RadioHost {
     memset(&d, 0, sizeof d);
     if (efr()) copyStr(d.why, sizeof d.why, "the EFR32: no nRF24 registers");
   }
-  size_t rpd(uint8_t from, uint16_t dwellUs, uint32_t budgetUs, bool* hits, size_t cap) {
-    return up && !efr() ? g_nrf24.rpd(from, dwellUs, budgetUs, hits, cap) : 0;
+  size_t rpd(uint8_t from, uint16_t dwellUs, uint32_t budgetUs, bool* hits, size_t cap, uint8_t measure) {
+    return up && !efr() ? g_nrf24.rpd(from, dwellUs, budgetUs, hits, cap, measure) : 0;
   }
   bool rpdNow() { return up && !efr() && g_nrf24.rpdNow(); }
 
@@ -904,7 +935,7 @@ class Lr : public Module, public blescan::Listener {
 
   // ---- web calls ---------------------------------------------------------------------------------------------
   // GET  x/pins, x/variants, x/detect, x/radio_test (the last test's words)
-  // POST x/radio_test {}                       start the nRF24 again and read its registers back
+  // POST x/radio_test {}                       start the nRF24 again, test it end to end (SPI, CE + TX, RX)
   // POST x/detect {mode: detect|sniff|listen|off, sniff?: n, clear?}
   //      x/clone {heard, name?}                 a remote from what Detect heard (its id, protocol)
   //      x/remote {id?, name, protocol, remote_id?, variant?, zones, zone_names, all, repeats}
@@ -956,6 +987,7 @@ class Lr : public Module, public blescan::Listener {
         hwDirty_ = true;
       }
       out["running"] = nrfTestAt_ != 0;
+      if (!nrfTestAt_ && test_.done) dg::testOut(test_, out);   // ok, text, steps, tx, rx, measure
       out["ok"] = nrfTestOk_;
       out["text"] = nrfTest_;
       return post ? 202 : 200;
@@ -1168,10 +1200,13 @@ class Lr : public Module, public blescan::Listener {
   bool hwDirty_ = true, slotsDirty_ = true;
   bool nrfUp_ = false, nrfPlus_ = false, bleSub_ = false;
   char nrfProblem_[112] = "";
-  char nrfTest_[112] = "";     // the last "Test radio" (x/radio_test), its words
+  char nrfTest_[320] = "";     // the last "Test radio" (x/radio_test), its one line
   uint32_t nrfTestAt_ = 0;     // millis() it was asked; 0 = done
   uint32_t efrPoll_ = 0;       // (EFR32) when the EFR32's readiness was last looked at
   bool nrfTestOk_ = false;
+  dg::RadioTest test_ = {};    // ... step by step (lr_diag.h)
+  uint8_t measureSet_ = 0;     // channel activity's measure: 0 auto (by the last test), 1 RPD, 2 noise captures
+  uint8_t measure() const { return measureSet_ ? (uint8_t)(measureSet_ - 1) : test_.done ? dg::measureFor(test_.rxv) : (uint8_t)dg::MS_RPD; }
   led::SaveDebounce deb_;
   irrf::Repeat rep_;
   irrf::Repeat repNrf_;
@@ -1873,6 +1908,14 @@ class Lr : public Module, public blescan::Listener {
       if (!jsonLong(in["dwell_us"], &x) || x < 200 || x > 5000) { err = "dwell_us: 200 to 5000"; return 400; }
       dwellUs_ = (uint16_t)x;
     }
+    const char* ms = in["measure"] | "";
+    if (*ms) {
+      int m = !strcmp(ms, "auto") ? 0 : !strcmp(ms, "rpd") ? 1 : !strcmp(ms, "noise") ? 2 : -1;
+      if (m < 0) { err = "measure: auto, rpd or noise"; return 400; }
+      uint8_t was = measure();
+      measureSet_ = (uint8_t)m;
+      if (measure() != was && m_) m_->act.reset();   // the counts of one measure are not the other's
+    }
     const char* md = in["mode"] | "";
     if (*md) {
       int want = !strcmp(md, "activity") ? RM_ACTIVITY : !strcmp(md, "target") ? RM_TARGET : !strcmp(md, "off") ? RM_IDLE : -1;
@@ -1913,7 +1956,10 @@ class Lr : public Module, public blescan::Listener {
     if (own < 1 || own > 14) own = 0;
     out["wifi_channel"] = own;
     dg::regsOut(regs_, out["radio"].to<JsonObject>());
-    dg::activityOut(m_->act, out["activity"].to<JsonObject>(), own, dwellUs_);
+    dg::activityOut(m_->act, out["activity"].to<JsonObject>(), own, dwellUs_, measure());
+    out["measure"] = measureSet_ ? dg::measureName(measureSet_ - 1) : "auto";
+    JsonObject rt = out["radio_test"].to<JsonObject>();
+    dg::testOut(test_, rt);
     JsonObject t = out["target"].to<JsonObject>();
     JsonArray tc = t["channels"].to<JsonArray>();
     for (uint8_t i = 0; i < tn_; i++) tc.add(tch_[i]);
@@ -1935,7 +1981,6 @@ class Lr : public Module, public blescan::Listener {
     st["sck"] = set_.sck; st["miso"] = set_.miso; st["mosi"] = set_.mosi; st["csn"] = set_.csn; st["ce"] = set_.ce; st["irq"] = set_.irq;
     st["pa"] = set_.pa; st["repeats"] = set_.repeats;
     out["nrf24_problem"] = nrfProblem_;
-    out["radio_test"] = nrfTest_;
     dg::burstsOut(m_->bb, out["ble_all"].to<JsonArray>(), now, true);
     JsonObject d = out["detect"].to<JsonObject>();
     detectOut(d);
@@ -2632,6 +2677,13 @@ class Lr : public Module, public blescan::Listener {
     if (g_nrf.up) g_nrf.stop();
     bool up = false;
     char problem[112] = "", found[112] = "";
+    bool testing;
+    {
+      Guard g;
+      testing = nrfTestAt_ != 0;
+    }
+    dg::RadioTest t;
+    memset(&t, 0, sizeof t);
     if (want.enabled && want.nrf) {
       up = g_nrf.start(want);
       copyStr(problem, sizeof problem, g_nrf.problem);
@@ -2641,6 +2693,23 @@ class Lr : public Module, public blescan::Listener {
         snprintf(found, sizeof found, "%s found on SCK%d/MISO%d/MOSI%d CE%d CSN%d", g_nrf.plus ? "nRF24L01+ (or compatible)"
                  : "nRF24L01 (not the + variant)", want.sck, want.miso, want.mosi, want.ce, want.csn);
       LOGI(MOD, "%s: %s", g_nrf.name(), up ? found : problem);
+      if (testing && !g_nrf.efr()) {
+        // "Test radio" past SPI: CE and the transmitter, the receiver on the own Wi-Fi (lr_diag.h; the nRF24 only)
+        t.spi = up;
+        t.plus = up && g_nrf.plus;
+        t.ce = want.ce;
+        copyStr(t.spiText, sizeof t.spiText, up ? found : problem);
+        int ch = (int)WiFi.channel();
+        t.wifi = !net::wifiOff() && net::wifiConnected() && ch >= 1 && ch <= 14;
+        t.wifiCh = t.wifi ? (uint8_t)ch : 0;
+        if (up) g_nrf24.radioTest(t);
+        g_nrf.cur = -1;   // the listening is set up again
+        t.done = true;
+        char line[320];
+        bool ok = dg::testSummary(t, line, sizeof line);
+        LOGI(MOD, "Test radio: %s (TX %s, RX %s: %u RPD hits, %lu noise)", ok ? "ok" : "FAILED", dg::txName(t.tx.res), dg::rxvName(t.rxv),
+             t.rx.rpdHits, (unsigned long)t.rx.pkts);
+      }
     }
     Guard g;
     nrfUp_ = up;
@@ -2648,8 +2717,14 @@ class Lr : public Module, public blescan::Listener {
     copyStr(nrfProblem_, sizeof nrfProblem_, problem);
     if (nrfTestAt_) {
       nrfTestAt_ = 0;
-      nrfTestOk_ = up;
-      copyStr(nrfTest_, sizeof nrfTest_, up ? found : problem[0] ? problem : "the nRF24L01+ is switched off");
+      if (t.done) {
+        test_ = t;
+        nrfTestOk_ = dg::testSummary(t, nrfTest_, sizeof nrfTest_);
+      } else {
+        memset(&test_, 0, sizeof test_);   // off, or the EFR32: what it found
+        nrfTestOk_ = up;
+        copyStr(nrfTest_, sizeof nrfTest_, up ? found : problem[0] ? problem : "the nRF24L01+ is switched off");
+      }
     }
     slotsDirty_ = true;
     if (set_.enabled && m_) emitAll("state");
@@ -2831,7 +2906,12 @@ class Lr : public Module, public blescan::Listener {
       dwell = dwellUs_;
     }
     bool hits[dg::NCH];
-    size_t n = g_nrf.rpd(from, dwell, 5000, hits, (size_t)(dg::NCH - from));
+    uint8_t ms;
+    {
+      Guard g;
+      ms = measure();
+    }
+    size_t n = g_nrf.rpd(from, dwell, 5000, hits, (size_t)(dg::NCH - from), ms);
     Guard g;
     if (!m_ || mode_ != RM_ACTIVITY) return;
     for (size_t i = 0; i < n; i++) m_->act.sample((uint8_t)(from + i), hits[i]);

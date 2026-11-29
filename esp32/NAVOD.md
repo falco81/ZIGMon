@@ -696,9 +696,41 @@ brána je přijme a hlásí „nRF24L01+ (or compatible)“). Konektor shora, an
 
 To jsou výchozí piny modulu. Linky SPI (12/13/11) mohou být tytéž dráty jako u CC1101 modulu
 `rf433`: každé rádio má vlastní CSN a registr pinů sdílené linky přijme (jiné obsazení odmítne).
-**Test radio** na kartě nastavení přečte čip zpět: „nRF24L01+ (or compatible) found on
-SCK12/MISO13/MOSI11 CE16 CSN17“ - nebo, když nic neodpovídá, co zkontrolovat: prohozené CSN a CE,
-3,3 V, kondenzátor, prohozené MISO/MOSI.
+
+**Test radio** na kartě nastavení prověří modul od začátku do konce, krok po kroku (asi 2 s; je i
+v *Download diagnostics* jako `radio_test`):
+
+1. **SPI** - registr zapsaný a přečtený zpět a varianta čipu: „nRF24L01+ (or compatible) found on
+   SCK12/MISO13/MOSI11 CE16 CSN17“, nebo co zkontrolovat, když nic neodpovídá. Tím se ověří CSN,
+   SCK, MOSI a MISO - **nikdy CE**.
+2. **CE a vysílač** - jeden testovací paket: režim TX (bez auto-ack, bez opakování, kanál 100), data
+   do TX FIFO při CE dole, pak puls CE 15 µs a čekání na TX_DS ve STATUS. TX_DS dokazuje CE, PLL i
+   vysílač. Paket, který zůstal v TX FIFO, znamená **CE (pin 3 modulu) nedosahuje k čipu**; paket
+   odeslaný ještě před pulsem znamená, že CE je nahoře samo (pin 3 na 3,3 V).
+3. **Přijímač** - asi 1 s na kanálech nRF24 vlastní Wi-Fi brány (její kanál ±10 MHz; brána mezitím
+   pošle pár paketů routeru) a počítá zásahy RPD, pak asi 1 s promiskuitního triku a počítá
+   jakékoli zachycení (i šum: funkční přijímač občas dekóduje šum jako „paket“). Zásahy RPD: slyší.
+   Žádný zásah RPD, ale zachycený šum: klon bez funkčního detektoru výkonu - **Channel activity** pak
+   místo RPD počítá zachycený šum na kanál (*Auto*; ručně *RPD* / *Noise*). Ani jedno: přijímač
+   neslyší nic, ani vlastní Wi-Fi brány pár cm od sebe. Na Ethernetu bez Wi-Fi se část s vlastní
+   Wi-Fi vynechá (a test to řekne); poslouchá se pak na všech kanálech.
+4. **Napájení** - nic se neměří, jen nápověda: vysílá, ale nepřijímá, obvykle znamená zarušené nebo
+   slabé 3,3 V.
+
+Channel activity to řekne i z druhé strany: když je po základu všech 126 kanálů na nule, včetně
+kanálů vlastní Wi-Fi, ukáže místo prázdného grafu červené **„The receiver hears nothing at all -
+run Test radio“**.
+
+| Příznak (Test radio / Channel activity) | Příčina | Oprava |
+|---|---|---|
+| SPI: nic neodpovídá | prohozené CSN a CE, prohozené MISO/MOSI, chybí 3,3 V, uvolněný drát | tabulka zapojení výše; 3V3 a GND u modulu |
+| SPI najde čip, **CE: paket zůstal v TX FIFO** (žádné TX_DS); přijímač neslyší nic; aktivita samé nuly | CE (pin 3 modulu) nedosahuje k čipu: uvolněný Dupont drát, jiný GPIO, zaměněný pin 3 a 4 | drát z pinu 3 na nastavený GPIO CE (16); prozvonit; pole CE nastavit tam, kam drát opravdu vede |
+| CE: odesláno **před pulsem** | CE na 3,3 V nebo zkrat na VCC | CE na jeho GPIO; jinak modul neumí z RX do pohotovosti |
+| CE funguje, **přijímač neslyší nic** (ani vlastní Wi-Fi) | zarušené nebo slabé 3,3 V: PLL / LNA selhávají, SPI přitom funguje | kondenzátor 10 µF (až 47 µF) mezi VCC a GND **přímo u modulu**; krátké napájecí dráty; jiný pin 3V3 |
+| Totéž s modulem **PA+LNA** (externí anténa) | odebírá víc, než 3,3 V desky DevKit dá | vlastní stabilizátor 3,3 V (AMS1117-3.3 z 5 V, 10 µF na obou stranách), *Transmit power* High, ne Max |
+| Žádný zásah RPD, ale zachycený šum | klon (Si24R1 a jiné) bez funkčního detektoru výkonu | nic: Channel activity počítá zachycený šum (*Auto*) |
+| SETUP_AW po nastavení čte 01 | klon bez 2bajtové adresy promiskuitního triku | varianty XN297 a Mi-Light fungují dál |
+| CE nebo přijímač nefunguje ani po všech opravách | vadný nebo padělaný modul | jiný modul (klon od jiného výrobce) |
 
 - **Jen 3,3 V**: piny nesnesou 5 V.
 - **Kondenzátor** je důležitý: rádio odebírá krátké špičky, které stabilizátor desky nestíhá; bez
@@ -736,7 +768,9 @@ s tímto modulem **zatím neověřený**), má stránka modulu kartu **Radio dia
 Rozliší „nic nevysílá“ od „vysílá, ale nedá se dekódovat“:
 
 1. **Channel activity** opakovaně projíždí kanály 0-125 detektorem výkonu nRF24 (RPD: víc než
-   -64 dBm na kanálu; 1 ms na kanál). Prvních 6 s je **základ** - na ovladač nesahejte -, pak
+   -64 dBm na kanálu; 1 ms na kanál) - nebo, u klonu bez funkčního RPD (řekne to Test radio),
+   zachyceným šumem promiskuitního triku na kanál (*Channel activity measures*: Auto, RPD, Noise).
+   Samé nuly po základu znamenají hluchý přijímač (červený pruh): spusťte **Test radio**. Prvních 6 s je **základ** - na ovladač nesahejte -, pak
    **stiskněte a držte tlačítko**, ovladač 10-50 cm od antény modulu. Kanály, které se rozsvítí jen
    při stisku (oranžově), jsou ovladače; Wi-Fi 1/6/11 (kanály nRF24 12/37/62 ±11, vaše Wi-Fi
    označená) a reklamní kanály BLE (2, 26, 80) jsou zakreslené, aby se s ním nepletly. Nic se při tom

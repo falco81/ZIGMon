@@ -21,6 +21,8 @@ class RF24 {
   bool available(void);
   void read(void* buf, uint8_t len);
   bool write(const void* buf, uint8_t len, const bool multicast);
+  void whatHappened(bool& tx_ok, bool& tx_fail, bool& rx_ready);
+  void startFastWrite(const void* buf, uint8_t len, const bool multicast, bool startTx = 1);
   void openWritingPipe(const uint8_t* address);
   void openReadingPipe(uint8_t number, const uint8_t* address);
   void closeReadingPipe(uint8_t pipe);

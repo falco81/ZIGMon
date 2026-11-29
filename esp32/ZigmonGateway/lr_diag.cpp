@@ -120,6 +120,151 @@ bool wifiCovers(uint8_t w, uint8_t ch) {
 }
 uint8_t bleAdvAt(uint8_t ch) { return ch == 2 ? 37 : ch == 26 ? 38 : ch == 80 ? 39 : 0; }
 
+// ---- "Test radio" -------------------------------------------------------------------------------------------
+namespace {
+const char* const TX_NAMES[5] = {"skipped", "ok", "no_ce", "ce_high", "lost"};
+const char* const RXV_NAMES[6] = {"skipped", "ok", "no_rpd", "deaf", "ok_no_wifi", "deaf_no_wifi"};
+const char* const LEVELS[4] = {"ok", "warn", "fail", "skip"};
+const char* const STEP_NAMES[N_STEPS] = {"spi", "ce_tx", "rx", "power"};
+const char* const STEP_LABELS[N_STEPS] = {"SPI", "CE and transmitter", "Receiver", "Power supply"};
+}  // namespace
+
+const char* txName(int r) { return r >= 0 && r < 5 ? TX_NAMES[r] : "?"; }
+const char* rxvName(int v) { return v >= 0 && v < 6 ? RXV_NAMES[v] : "?"; }
+const char* levelName(int l) { return l >= 0 && l < 4 ? LEVELS[l] : "?"; }
+const char* stepName(int s) { return s >= 0 && s < N_STEPS ? STEP_NAMES[s] : "?"; }
+const char* stepLabel(int s) { return s >= 0 && s < N_STEPS ? STEP_LABELS[s] : "?"; }
+const char* measureName(int m) { return m == MS_NOISE ? "noise" : "rpd"; }
+
+uint8_t rxVerdict(bool ownWifi, uint32_t rpdHits, uint32_t pkts) {
+  if (ownWifi) return rpdHits ? RXV_OK : pkts ? RXV_NO_RPD : RXV_DEAF;
+  return rpdHits || pkts ? RXV_OK_NOWIFI : RXV_DEAF_NOWIFI;
+}
+
+void rxBand(bool wifi, uint8_t wifiCh, uint8_t* from, uint8_t* to) {
+  uint8_t c = wifi ? wifiCentre(wifiCh) : 0;
+  if (!c) { *from = 0; *to = NCH - 1; return; }
+  *from = (uint8_t)(c > 10 ? c - 10 : 0);
+  *to = (uint8_t)(c + 10 > NCH - 1 ? NCH - 1 : c + 10);
+}
+
+uint8_t testStep(const RadioTest& t, int s, char* b, size_t cap) {
+  if (!cap) return LV_SKIP;
+  b[0] = 0;
+  if (s == 0) {
+    snprintf(b, cap, "%s", t.spiText[0] ? t.spiText : t.spi ? "the chip answers" : "nothing answers");
+    return t.spi ? LV_OK : LV_FAIL;
+  }
+  if (!t.spi) {
+    snprintf(b, cap, "Skipped: nothing answers on SPI.");
+    return LV_SKIP;
+  }
+  const RxProbe& r = t.rx;
+  bool deaf = t.rxv == RXV_DEAF || t.rxv == RXV_DEAF_NOWIFI;
+  if (s == 1) {
+    switch (t.tx.res) {
+      case TX_OK:
+        snprintf(b, cap, "CE (GPIO %d) works: a test packet went out on ch %u, %u.%u ms after the CE pulse (TX_DS).", t.ce, t.txCh,
+                 t.tx.us / 1000, t.tx.us % 1000 / 100);
+        return LV_OK;
+      case TX_NO_CE:
+        snprintf(b, cap, "CE (module pin 3) does not reach the chip: check the wire to GPIO %d. The test packet stayed in the TX FIFO "
+                 "after a %u us CE pulse (no TX_DS, FIFO_STATUS %02x).", t.ce, (unsigned)CE_PULSE_US, t.tx.fifo);
+        return LV_FAIL;
+      case TX_CE_HIGH:
+        snprintf(b, cap, "CE is high on its own: the chip sent the test packet before GPIO %d pulsed it. Is module pin 3 wired to "
+                 "3.3 V, or shorted to VCC, instead of to GPIO %d?", t.ce, t.ce);
+        return LV_WARN;
+      case TX_LOST:
+        snprintf(b, cap, "The test packet left the TX FIFO but TX_DS never came (STATUS %02x): the chip may reset while it "
+                 "sends (power), or a clone.", t.tx.status);
+        return LV_WARN;
+      default:
+        snprintf(b, cap, "Skipped.");
+        return LV_SKIP;
+    }
+  }
+  if (s == 2) {
+    const char* ceToo = t.tx.res == TX_NO_CE ? " Expected while CE does not reach the chip: it listens only with CE high." : "";
+    switch (t.rxv) {
+      case RXV_OK:
+        snprintf(b, cap, "The receiver hears the 2.4 GHz band: %u RPD hits in %u samples on ch %u-%u (the gateway's own Wi-Fi, "
+                 "channel %u), %lu noise packets.", r.rpdHits, r.samples, r.from, r.to, t.wifiCh, (unsigned long)r.pkts);
+        return LV_OK;
+      case RXV_NO_RPD:
+        snprintf(b, cap, "The receiver works but its power detector does not: 0 RPD hits on the gateway's own Wi-Fi (ch %u-%u), "
+                 "yet %lu noise packets. An RPD-less clone: Channel activity counts noise packets instead.", r.from, r.to,
+                 (unsigned long)r.pkts);
+        return LV_WARN;
+      case RXV_DEAF:
+        snprintf(b, cap, "The receiver hears nothing, not even the gateway's own Wi-Fi (ch %u-%u, Wi-Fi channel %u): 0 RPD hits "
+                 "in %u samples, 0 noise packets. Power (3.3 V, the 10 uF capacitor at the module), the module, or an "
+                 "RPD-less clone.%s", r.from, r.to, t.wifiCh, r.samples, ceToo);
+        return LV_FAIL;
+      case RXV_OK_NOWIFI:
+        snprintf(b, cap, "No Wi-Fi of its own (Ethernet): the own-Wi-Fi check is skipped. The receiver hears: %u RPD hits on "
+                 "ch 0-125, %lu noise packets.", r.rpdHits, (unsigned long)r.pkts);
+        return LV_OK;
+      case RXV_DEAF_NOWIFI:
+        snprintf(b, cap, "No Wi-Fi of its own (Ethernet): the own-Wi-Fi check is skipped. Nothing heard on ch 0-125 (0 RPD hits, "
+                 "0 noise packets): power (3.3 V, the 10 uF capacitor), the module, or CE.%s", ceToo);
+        return LV_FAIL;
+      default:
+        snprintf(b, cap, "Skipped.");
+        return LV_SKIP;
+    }
+  }
+  if (s == 3) {
+    // nothing is measured electrically: what the two results usually mean
+    if (t.tx.res == TX_NO_CE) {
+      snprintf(b, cap, "Fix CE first: without it the chip neither sends nor receives (a hint, nothing is measured).");
+      return LV_SKIP;
+    }
+    if (t.tx.res == TX_LOST) {
+      snprintf(b, cap, "A chip that loses its packet while sending often browns out: a 10 uF (up to 47 uF) capacitor across "
+               "VCC and GND right at the module, a firm 3.3 V (a hint, nothing is measured).");
+      return LV_WARN;
+    }
+    if (deaf && t.tx.res == TX_OK) {
+      snprintf(b, cap, "It transmits but does not receive: that is usually a noisy or weak 3.3 V. Solder a 10 uF (up to 47 uF) "
+               "capacitor across VCC and GND right at the module; a PA+LNA module needs its own 3.3 V regulator (a hint, "
+               "nothing is measured).");
+      return LV_WARN;
+    }
+    if (deaf) {
+      snprintf(b, cap, "The 10 uF capacitor at the module and a firm 3.3 V first (a hint, nothing is measured).");
+      return LV_WARN;
+    }
+    snprintf(b, cap, "It transmits and receives: the supply holds (a hint, nothing is measured).");
+    return LV_OK;
+  }
+  return LV_SKIP;
+}
+
+bool testSummary(const RadioTest& t, char* b, size_t cap) {
+  char x[320];
+  int worst = -1, warn = -1;
+  for (int s = 0; s < N_STEPS; s++) {
+    uint8_t lv = testStep(t, s, x, sizeof x);
+    if (lv == LV_FAIL && worst < 0) worst = s;
+    if (lv == LV_WARN && warn < 0) warn = s;
+  }
+  if (worst >= 0 || warn >= 0) {
+    testStep(t, worst >= 0 ? worst : warn, b, cap);
+    return worst < 0;
+  }
+  snprintf(b, cap, "%s. CE, transmitter and receiver work.", t.spiText[0] ? t.spiText : "The chip answers");
+  return true;
+}
+
+bool allSilent(const Activity& a) {
+  if (a.sweeps[PH_BASE] < SILENT_SWEEPS) return false;
+  for (uint8_t p = 0; p < 2; p++)
+    for (uint8_t c = 0; c < NCH; c++)
+      if (a.hits[p][c]) return false;
+  return true;
+}
+
 // ---- raw captures --------------------------------------------------------------------------------------------
 void RawRing::reset() { memset(this, 0, sizeof *this); }
 
