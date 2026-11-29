@@ -1135,7 +1135,7 @@
         h('div.st-app-h', h('b', p.label), h('span.dim.mono', p.subtype),
           h('span.st-tags', p.running ? badge('Running', 'info') : null, p.boot && !p.running ? badge('Boots next', 'warn') : null,
             p.next ? badge('Next update', 'plain') : null, badge(stt[0], stt[1]))),
-        h('div.mem-row', h('span', p.image ? (p.version ? 'v' + p.version : 'Unknown version') : 'No firmware'),
+        h('div.mem-row', h('span', p.image ? (p.version ? (/^v/.test(p.version) ? '' : 'v') + p.version : 'Unknown version') : 'No firmware'),
           h('b', p.image ? sz(p.image) + ' of ' + sz(p.size) + ' (' + pct + '%)' : sz(p.size))),
         h('div.mem-bar.st-bar' + (pct > 90 ? '.low' : ''), h('i', { style: 'width:' + (p.image ? Math.max(2, pct) : 0) + '%' })));
     };
@@ -2028,11 +2028,21 @@
       chips.appendChild(h('div.chip' + (on ? '.on' : ''), h('span', cap(k.replace(/_/g, ' '))), h('b', on ? 'on' : 'off')));
     if (it.last_press && it.last_press.press)
       chips.appendChild(h('div.chip.on', h('span', it.last_press.button ? 'Button ' + it.last_press.button : 'Button'), h('b', it.last_press.press.replace(/_/g, ' '))));
+    // (1.3.0) without a temperature: what the device is for - its motion or window, its last press, its light
+    const bin = it.binary || {}, bk = Object.keys(bin)[0];
+    const BIN_WORDS = { motion: ['Motion', 'Clear'], occupancy: ['Occupied', 'Clear'], window: ['Open', 'Closed'], door: ['Open', 'Closed'],
+      opening: ['Open', 'Closed'], garage_door: ['Open', 'Closed'], smoke: ['Smoke!', 'No smoke'], wet: ['Wet!', 'Dry'], presence: ['Present', 'Away'] };
+    const lp = it.last_press;
     const reading = temp !== undefined && temp !== null ? h('div.reading', h('span.num', fmtNum(temp, 1)), h('span.unit', '°C'))
       : a.moisture !== undefined && a.moisture !== null ? h('div.reading', h('span.num', fmtNum(a.moisture, 0)), h('span.unit', '% moisture'))
-        : h('div.reading.none', h('span.num', '--'), h('span.unit', heard ? 'no reading yet' : 'waiting for a packet'));
+        : bk ? h('div.reading', h('span.num.word', (BIN_WORDS[bk] || [cap(bk) + ' on', cap(bk) + ' off'])[bin[bk] ? 0 : 1]),
+          h('span.unit', bk.replace(/_/g, ' ')))
+          : lp && lp.press ? h('div.reading', h('span.num.word', lp.press.replace(/_/g, ' ')), h('span.unit', (lp.button ? 'button ' + lp.button + ' · ' : '') + ageText(lp.age)))
+            : a.illuminance !== undefined && a.illuminance !== null ? h('div.reading', h('span.num', fmtNum(a.illuminance, 0)), h('span.unit', 'lx'))
+              : h('div.reading.none', h('span.num', '--'), h('span.unit', heard ? 'no reading yet' : 'waiting for a packet'));
+    const kindIcon = bk === 'motion' || bk === 'occupancy' || bk === 'presence' ? 'presence' : bk ? 'open' : lp || (it.entities || []).some((e) => /_button\d?$|_dimmer$/.test(e)) ? 'switch' : 'thermo';
     return h('div.card.ent.sensor-card' + (stale ? '.stale' : ''),
-      h('div.ent-head', h('div.ent-icon.' + (avail ? 'on' : stale ? 'off' : 'none'), icon('thermo')),
+      h('div.ent-head', h('div.ent-icon.' + (avail ? 'on' : stale ? 'off' : 'none'), icon(kindIcon)),
         h('div', { style: 'min-width:0' }, h('div.ent-name', it.name), h('div.ent-sub', it.model || FORMAT_NAMES[it.format] || 'BLE sensor'), h('div.ent-sub.mono', it.mac)),
         h('div.spacer'), avail ? badge('Live', 'ok') : stale ? badge('Unavailable', 'crit') : badge('Waiting', 'plain')),
       reading,

@@ -468,6 +468,15 @@ static void testSettingsAndPins() {
   CHECK(checkSettings(s, buf, sizeof buf) == nullptr);
   s.enabled = true;
   CHECK(checkSettings(s, buf, sizeof buf) == nullptr);
+  // (1.3.0) a board without a free GPIO header (the SLZB): BLE on, the nRF24 off, no pins claimed
+  Settings nb = settingsDefaults(false);
+  CHECK(!nb.enabled && !nb.nrf && nb.ble && nb.sck == -1 && nb.miso == -1 && nb.mosi == -1 && nb.csn == -1 && nb.ce == -1 && nb.irq == -1);
+  int8_t npp[6];
+  const char* nrr[6];
+  bool nii[6], nsh[6];
+  CHECK(settingsPins(nb, npp, nrr, nii, nsh) == 0);
+  Settings wb = settingsDefaults(true);
+  CHECK(wb.nrf && !wb.ble && wb.sck == 12);
   s.ce = -1;
   CHECK(checkSettings(s, buf, sizeof buf) != nullptr);   // no CE
   s.sck = 12; s.miso = 13; s.mosi = 11; s.csn = 14; s.ce = 21; s.irq = 47;

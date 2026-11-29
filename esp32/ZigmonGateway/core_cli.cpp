@@ -10,6 +10,8 @@
 #include "core_cert.h"
 #include "core_cliline.h"
 #include "core_config.h"
+#include "core_coredump.h"
+#include "core_datafs.h"
 #include "core_ghupdate.h"
 #include "core_json.h"
 #include "core_log.h"
@@ -109,6 +111,9 @@ static const Cmd kCmds[] = {
     {"fw", "fw | fw rollback | fw boot-other | fw mark-valid | fw github [on|off|url <u>|check|install [downgrade]]",
      "firmware: the running and the other partition, an update in progress; boot the other one; "
      "confirm a new firmware on trial (else it goes back after 120 s); updates from GitHub (off by default)"},
+    {"datafs", "datafs | datafs on erase | datafs off",
+     "the data partition (1.3.0, off by default): the persistent log, events kept for ZIGMon; switching it on ERASES it"},
+    {"coredump", "coredump | coredump clear", "the core dump of the last crash: task, cause, backtrace"},
     {"reboot", "reboot", "restart the gateway"},
     {"factory-reset", "factory-reset", "erase everything (asked twice: factory-reset, then factory-reset YES)"},
 };
@@ -540,6 +545,34 @@ static void run(char* line) {
     }
   } else if (strcmp(c, "fw") == 0) {
     cmdFw(argc, argv);
+  } else if (strcmp(c, "datafs") == 0) {    // (1.3.0)
+    Guard g;
+    String err;
+    if (argc == 3 && strcmp(argv[1], "on") == 0) {
+      if (datafs::setEnabled(true, argv[2], "the CLI", err)) Serial.println(err);
+      else Serial.printf("formatting %s: its contents are erased\n", datafs::label());
+    } else if (argc == 2 && strcmp(argv[1], "off") == 0) {
+      datafs::setEnabled(false, nullptr, "the CLI", err);
+      Serial.println("not used any more");
+    } else if (argc == 1) {
+      JsonDocument d;
+      datafs::toJson(d.to<JsonObject>());
+      serializeJsonPretty(d, Serial);
+      Serial.println();
+    } else {
+      Serial.println("datafs | datafs on erase | datafs off");
+    }
+  } else if (strcmp(c, "coredump") == 0) {  // (1.3.0)
+    String err;
+    if (argc == 2 && strcmp(argv[1], "clear") == 0) {
+      if (coredump::erase(err)) Serial.println(err);
+      else Serial.println("cleared");
+    } else {
+      JsonDocument d;
+      coredump::toJson(d.to<JsonObject>());
+      serializeJsonPretty(d, Serial);
+      Serial.println();
+    }
   } else if (strcmp(c, "reboot") == 0) { Serial.println("rebooting"); Serial.flush(); delay(100); ESP.restart(); }
   else if (strcmp(c, "factory-reset") == 0) cmdFactoryReset(argc, argv);
   else {

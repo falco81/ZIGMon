@@ -786,3 +786,4 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
   .st-backup > .row button { flex: 1 1 100%; }
   .hint-card .row { flex-wrap: wrap; }
 }
+.reading .num.word { font-size: 30px; letter-spacing: -.3px; text-transform: capitalize; }
