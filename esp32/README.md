@@ -581,6 +581,16 @@ Who is home, by things that broadcast over BLE. Each **tag** is an entity `blepr
   watches, earbuds - is listed dimmed: as a tag it would be gone in 15 minutes, so *Add* warns
   first; *Hide unnamed and rotating* leaves them out. *Add* takes the name shown as the tag's
   name. *Find sensors* shows the same for the sensors it reads.
+- **Already in ZIGMon** (PROTOCOL.md 11.11): ZIGMon tells the gateway what it already has by another
+  route, and *Find sensors* / *Find nearby* (and the sensors' and tags' cards) say so: a Shelly BLU ZB
+  sensor or button that ZIGMon has as a **Zigbee** device (its Zigbee address is its Bluetooth MAC with
+  FF:FE in the middle) - "Already in ZIGMon as Temp-Obyvak (Zigbee) - its Bluetooth is still on":
+  switch Bluetooth off on the device (Shelly app / device settings) to save its battery; a **Shelly
+  Wi-Fi** device (its Bluetooth is its Wi-Fi MAC + 2; + 1 / + 3 say "probably"); a sensor or tag added on
+  **another gateway**; a ZIGMon **gateway** itself (no Add). *Add* becomes *Add anyway* and asks first. In
+  ZIGMon, Settings → Devices → ESP32 gateways → *Heard over Bluetooth* lists such devices, the Devices
+  tab says "also heard over Bluetooth by ...", and an optional notice (off by default) reports Zigbee
+  devices with Bluetooth still on.
 - **Phones:** a phone's own Bluetooth address is random and changes every few minutes, so a phone
   is followed through an **iBeacon app** on it (e.g. "Beacon Simulator" on Android; on iPhones
   the app must stay running in the foreground for most apps, which makes tags the steadier
@@ -1497,6 +1507,9 @@ python3 esp32/tests/webmock.py 8099 ble   # (1.1.0) BLE sensors and presence on 
 python3 test/mockesp.py 20361 --fw110  # (1.1.0) ZIGMon's fake gateway with the module switch and the BLE modules
 python3 test/review5601_esp32_storage.py   # (1.1.1) the System page's Storage card (Playwright, webmock)
 python3 test/review5601_esp32_blenames.py  # (1.1.1) Find nearby / Find sensors: what each device is
+python3 esp32/tests/webmock.py 8099 ble-known   # (11.11) the BLE lists with what ZIGMon already has
+python3 test/review563_ble_known_ui.py     # (11.11) "Already in ZIGMon as ..." on the gateway's page (Playwright, webmock)
+python3 test/review563_ble_known.py        # (11.11) ZIGMon's side: the list it sends, what a gateway heard of it
 ```
 
 (1.1.0) `tests/test_ble.cpp` checks the BLE sensor formats against advertisement byte vectors

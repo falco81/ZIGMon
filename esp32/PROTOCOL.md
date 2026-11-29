@@ -155,6 +155,7 @@ The Yeelock page:
 | `POST /zigmon/v1/command` | `{"entity","action","args":{}}` → `202 {"ok":true,"job":"<id>"}`, then the result as an event; or `4xx {"ok":false,"error":"…"}` (busy 409, unknown 404, bad 400) |
 | `POST /zigmon/v1/unpair` | `{"ok":true}` |
 | `POST /zigmon/v1/identify` | `{"seconds": 1-120}` → `{"ok":true,"seconds":n}`: blink the LED (section 9.1, firmware 1.0.1; `hello` says `"identify": true`) |
+| `POST\|GET /zigmon/v1/known` | what ZIGMon already has by another route, and what the gateway heard of it (11.11) |
 
 ENTITY:
 
@@ -1112,6 +1113,51 @@ binary sensor, a sensor) and skips what it does not know.
    RGB settings are not offered. The entity `led.red` is named after the board's LED ("LED1 (status)"), and `led.link`
    (`select`, the options above) is new on a board with a link LED.
 9. **`lightremote`** on a board without a free GPIO header: by default the BLE backend is on and the nRF24 off, no pins.
+
+### 11.11 What ZIGMon already has by another route (additive; GW_FW_VERSION unchanged)
+
+ZIGMon tells each gateway which of its Bluetooth neighbours it already has, so the gateway's BLE lists can say so - a
+Shelly BLU **ZB** sensor (SBHT-203C "BLU H&T ZB", SBBT-102C "BLU Button1 ZB", ...) that ZIGMon has as a Zigbee device
+and whose Bluetooth is still on (it drains the battery and fills the air), a Shelly Wi-Fi device, a device added on
+another gateway, another gateway. A ZIGMon that does not send it and a firmware that does not know it (404) change
+nothing. Nothing secret goes either way: addresses, names, models.
+
+1. **The rules** (deterministic, never by name; `ble_known.h`, unit-tested in `tests/test_known.cpp`):
+   - `zigbee`: an IEEE address (EUI-64) made from a MAC-48 has `FF:FE` in its middle: `0xC02CEDFFFE2126A8` is
+     `C0:2C:ED:21:26:A8`, and that is the address a Shelly BLU ZB device advertises from over Bluetooth (as observed on
+     these devices; not found in Shelly's documentation). An EUI-64 without `FF:FE` there matches nothing.
+   - `shelly` (Gen2+, ESP32) and `gateway`: the ESP32's base-MAC scheme - Wi-Fi STA = base, AP = +1, Bluetooth = +2,
+     Ethernet = +3. ZIGMon sends the Wi-Fi MAC (Shelly: `Shelly.GetDeviceInfo`'s `mac`; a gateway: its id); its + 2
+     is the match ZIGMon said, + 1 and + 3 are `likely`. ESP-IDF adds to the last byte (it wraps); the carried sum
+     matches too. Gen1 Shellies (ESP8266) have no Bluetooth and are not sent.
+   - `ble`: a device added on another gateway (a `blesense` sensor - its ENTITY now carries `"mac"`, additive - or a
+     `blepresence` tag `mac:...`): the same address.
+2. **`POST /zigmon/v1/known`** (signed): `{"devices":[{"mac","name","via":"zigbee"|"shelly"|"ble"|"gateway","model"?,
+   "match":"exact"|"likely"?,"gw"?}]}`. `mac`: 12 hex digits (separators allowed; a 16-digit EUI-64 is taken as its
+   MAC-48, or skipped); `name` ≤ 32 bytes and `model` ≤ 24 (cut on a UTF-8 boundary); `gw` (`ble`): the gateway it is
+   added on. The body may be 64 KB (read into PSRAM, parsed outside the gateway lock). The list **replaces** the one
+   before; at most `known_max` entries are kept (512 with PSRAM, 64 without; the rest counted as dropped), in RAM only:
+   a restart forgets it. Answer: `{"ok":true,"kept":n,"skipped":n,"dropped":n,"max":n}`; 400 for a body without a
+   `devices` list, 503 without memory. An unpair forgets it.
+3. **`hello`** adds `"known_max": n`.
+4. **`GET /zigmon/v1/known`**: what the gateway heard of the list, from every advertisement the scanner hands its
+   listeners (passive scans, learn scans, the EFR32's): `{"v":1,"count":n,"max":n,"at":<push, Unix s>,"age":s,
+   "seen":[{"mac":"<the entry's 12 hex>","via","ble":"AA:BB:..","rssi","best","match","at","ago","n"}]}` - only entries
+   heard, one record each (the last packet's signal and time, the best signal, the packets counted since the push).
+5. **The web UI** (`GET /api/m/<id>` items and learn results, `GET|POST /api/m/<id>/discover`): a row whose `mac` is in
+   the list carries `"zigmon": {"name","via","model"?,"match","gw"?,"text"}` (`text`: "Already in ZIGMon as Temp-Obyvak
+   (Zigbee)", "Probably in ZIGMon as ...", "Already added on Hall as ...", "This is the gateway Hall"). Find sensors /
+   Find nearby show a chip and that line with what to do ("switch Bluetooth off on the device (Shelly app / device
+   settings) to save its battery"); Add becomes *Add anyway* (it asks first), *Add here too* for a tag on another
+   gateway (a tag followed from room to room is meant to be on several), and is gone for a gateway. The sensors' and
+   tags' cards say "Also in ZIGMon as ...". The CLI's `blesense found` / `blepresence found` add the same words.
+6. **ZIGMon** sends the list after each `hello` and whenever it changes, at most once in 30 s and never unchanged
+   (again after the gateway restarts), the gateways first, then Zigbee, Shelly, BLE devices (one entry per address,
+   never the gateway itself or its own entities). A 404/405 is remembered until the gateway restarts. With each hello
+   (every 5 minutes) it asks `GET /known`; a device a gateway heard shows "also heard over Bluetooth by <gateway>
+   (RSSI, when)" on the Devices tab and in `/api/device` (`ble_heard`), and Settings → Devices → ESP32 gateways lists
+   them under *Heard over Bluetooth*, with the notice "Bluetooth still on on N Zigbee devices" (off by default; at
+   most once a day unless the number changes).
 
 ## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
 

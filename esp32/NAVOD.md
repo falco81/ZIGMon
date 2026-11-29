@@ -551,6 +551,16 @@ Kdo je doma – podle věcí, které vysílají přes BLE. Každý **štítek** 
   hodinky, sluchátka – jsou ztlumená: jako štítek by za 15 minut zmizelo, proto *Add* nejdřív
   varuje; *Hide unnamed and rotating* je skryje. *Add* předvyplní zobrazené jméno. Totéž ukazuje
   i *Find sensors* u senzorů, které čte.
+- **Už v ZIGMonu** (PROTOCOL.md 11.11): ZIGMon gateway řekne, co už má jinou cestou, a *Find sensors* /
+  *Find nearby* (i karty senzorů a štítků) to napíšou: senzor nebo tlačítko Shelly BLU ZB, které ZIGMon
+  má jako **Zigbee** zařízení (jeho Zigbee adresa je Bluetooth MAC s FF:FE uprostřed) – „Already in
+  ZIGMon as Teplota-Obývák (Zigbee) – its Bluetooth is still on“: Bluetooth vypněte v zařízení
+  (aplikace Shelly / nastavení zařízení), ušetří to baterii; **Shelly na Wi-Fi** (Bluetooth má Wi-Fi
+  MAC + 2; + 1 / + 3 je jen „probably“); senzor nebo štítek přidaný na **jiné gateway**; samotná
+  **gateway** ZIGMonu (bez Add). Z *Add* je *Add anyway* a nejdřív se zeptá. V ZIGMonu je v Nastavení →
+  Zařízení → ESP32 gateways → *Heard over Bluetooth* seznam takových zařízení, na záložce Zařízení „also
+  heard over Bluetooth by …“ a volitelné upozornění (výchozí vypnuté) na Zigbee zařízení se zapnutým
+  Bluetooth.
 - **Telefony:** vlastní Bluetooth adresa telefonu je náhodná a mění se každých pár minut, takže se
   telefon sleduje přes **aplikaci iBeacon** v něm (např. „Beacon Simulator“ na Androidu; na iPhonu
   musí většina aplikací běžet v popředí, proto jsou štítky spolehlivější). Poznamenejte si UUID,

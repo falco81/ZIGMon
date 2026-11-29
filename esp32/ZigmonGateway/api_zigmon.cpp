@@ -11,6 +11,7 @@
 #include "core_events.h"
 #include "core_health.h"
 #include "core_json.h"
+#include "core_known.h"
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_net.h"
@@ -102,6 +103,7 @@ static void hello(https::Response& r) {
   if (health::safeMode()) d["safe_mode"] = true;
   d["hostname"] = config::net().hostname;   // (PROTOCOL.md 15) additive: <hostname>.local, to find it again
   if (announce::enabled()) d["announce"] = true;   // (15) it tells ZIGMon when its address changes
+  d["known_max"] = known::capacity();   // (PROTOCOL.md 11.11) POST /known: what ZIGMon already has, at most this many
   if (datafs::mounted()) {          // (1.3.0, PROTOCOL.md 5.2) store-and-forward: events waiting
     d["store_forward"] = true;
     d["stored"] = (uint32_t)datafs::queued();
@@ -218,6 +220,7 @@ static const struct {
     {"/zigmon/v1/backup/info", false},     {"/zigmon/v1/backup/export", true},   {"/zigmon/v1/backup/chunk", true},
     {"/zigmon/v1/backup/preview", true},   {"/zigmon/v1/backup/apply", true},    {"/zigmon/v1/backup/clear", true},
     {"/zigmon/v1/stored", false},
+    {"/zigmon/v1/known", false},           {"/zigmon/v1/known", true},   // PROTOCOL.md 11.11
     // (1.3.0) the second radio's firmware (PROTOCOL.md 14.7)
     {"/zigmon/v1/radio-firmware", false},  {"/zigmon/v1/radio-firmware/begin", true},
     {"/zigmon/v1/radio-firmware/chunk", true}, {"/zigmon/v1/radio-firmware/finish", true},
@@ -258,8 +261,11 @@ esp_err_t zigmon(httpd_req_t* req) {
   // over exactly these bytes); an offer may be 16 KB of JSON. Every other body: 8 KB.
   const bool isBackupChunk = post && strcmp(route, "/zigmon/v1/backup/chunk") == 0;   // (1.3) a backup's bytes
   const bool isRadioChunk = post && strcmp(route, "/zigmon/v1/radio-firmware/chunk") == 0;   // (1.3.0)
-  const bool isChunk = (post && strcmp(route, "/zigmon/v1/firmware/chunk") == 0) || isBackupChunk || isRadioChunk;
-  const size_t cap = isChunk ? GW_OTA_CHUNK
+  const bool isFwChunk = (post && strcmp(route, "/zigmon/v1/firmware/chunk") == 0) || isBackupChunk || isRadioChunk;
+  // (11.11) what ZIGMon already has: up to 64 KB of JSON, read raw (PSRAM) and parsed outside the lock
+  const bool isKnown = post && strcmp(route, "/zigmon/v1/known") == 0;
+  const bool isChunk = isFwChunk || isKnown;
+  const size_t cap = isKnown ? GW_KNOWN_BODY : isFwChunk ? GW_OTA_CHUNK
                      : (post && (strcmp(route, "/zigmon/v1/firmware/offer") == 0 || strcmp(route, "/zigmon/v1/radio-firmware/offer") == 0))
                          ? GW_MAX_BODY_BIG
                          : GW_MAX_BODY;
@@ -289,6 +295,7 @@ esp_err_t zigmon(httpd_req_t* req) {
   bool firmware = false;    // (1.0.3) answered below, outside the lock
   bool backupLater = false;  // (1.3) likewise
   bool radioFw = false;     // (1.3.0) the same for the second radio's firmware
+  bool knownPush = false;   // (11.11) parsed below, outside the lock
   JsonDocument in(jsonAlloc());
   uint32_t after = 0, wait = 0;
   {
@@ -332,6 +339,9 @@ esp_err_t zigmon(httpd_req_t* req) {
       hello(r);
     } else if (strcmp(route, "/zigmon/v1/stored") == 0 && !post) {   // (1.3.0)
       stored(req, r);
+    } else if (strcmp(route, "/zigmon/v1/known") == 0) {            // (11.11)
+      if (post) knownPush = true;
+      else known::seenGet(r);
     } else if (strcmp(route, "/zigmon/v1/describe") == 0 && !post) {
       describe(r);
     } else if (strcmp(route, "/zigmon/v1/state") == 0 && !post) {
@@ -409,9 +419,10 @@ esp_err_t zigmon(httpd_req_t* req) {
 #endif
     }
   }
+  if (knownPush) known::push(raw.p, raw.n, r);
   if (firmware) {
     // Outside the lock: writing and verifying the flash takes a while.
-    if (isChunk) fwChunk(req, ota::By::Zigmon, raw.p, raw.n, r);
+    if (isFwChunk) fwChunk(req, ota::By::Zigmon, raw.p, raw.n, r);
     else if (!fwRoute(route + 19, post, in.as<JsonObjectConst>(), ota::By::Zigmon, "ZIGMon", r)) {
       bool known = false;
       for (const auto& k : kRoutes) known = known || strcmp(route, k.path) == 0;

@@ -8,6 +8,7 @@
 #include "core_config.h"
 #include "core_crypto.h"
 #include "core_json.h"
+#include "core_known.h"
 #include "core_log.h"
 #include "core_sys.h"
 #include "core_util.h"
@@ -36,6 +37,7 @@ uint32_t lockedFor() { return g_gate.lockedFor(monoS()); }
 void unpair(const char* why) {
   if (!config::paired()) return;
   config::clearPairing();
+  known::forget();   // (PROTOCOL.md 11.11) what that ZIGMon had
   LOGW("pair", "ZIGMon forgotten (%s)", why);
 }
 

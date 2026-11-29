@@ -22,6 +22,8 @@
 // ---- Limits (contract section 2) -------------------------------------------------------
 #define GW_MAX_BODY              8192     // bytes, any request body
 #define GW_MAX_BODY_BIG          16384    // (1.0.3) POST /firmware/offer (PROTOCOL.md 10.4.10)
+#define GW_KNOWN_BODY            65536    // POST /zigmon/v1/known: what ZIGMon already has (PROTOCOL.md 11.11)
+#define GW_KNOWN_MAX_NO_PSRAM    64       // ... its entries kept on a board without PSRAM (512 with)
 #define GW_MAX_TS_SKEW_S         120      // signed request clock skew while the clock is set
 #define GW_REPLAY_WINDOW_S       300      // a nonce is remembered this long
 #define GW_REPLAY_RING           64       // contract minimum; see core_proto.h

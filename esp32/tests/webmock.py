@@ -36,7 +36,10 @@ TX_DS, it hears nothing), "lightremote-test-deaf" (it sends but hears nothing, n
 after the baseline - the red banner); (1.3.0) "lightremote-rf002" (an IKK / EYLM SN-RF002 remote followed, receive only: its keys
 named, its presses, the lamps' assumed state; Find hears another one), "lightremote-rf002-learn" (the same, "Name the keys"
 running: a key "pressed" every 2 s); (1.3) "generic-modules" (GPIO, I2C sensors, 1-Wire and local rules on, two fallback
-Wi-Fi networks), "generic-off" (the four off), "safemode" (the safe-mode banner). An upload from the
+Wi-Fi networks), "generic-off" (the four off), "safemode" (the safe-mode banner); (PROTOCOL.md 11.11) "ble-known" (as
+"ble", with the list ZIGMon sent of what it already has: a Shelly BLU ZB sensor and button that are Zigbee devices, a
+Shelly Wi-Fi plug and a Shelly Pro (Wi-Fi + 2, + 3), a sensor and a tag added on another gateway, a ZIGMon gateway,
+among strangers). An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down. (EFR32) "efr32" (an SLZB-06Mg26U
@@ -1606,7 +1609,8 @@ def pend():
 
 
 # (1.1.0) the module switch (PROTOCOL.md 11.1): Yeelock and the LED on, as before
-ENABLED = {'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty') or MAX, 'blepresence': MODE in ('ble', 'ble-empty'),
+ENABLED = {'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty', 'ble-known') or MAX,
+           'blepresence': MODE in ('ble', 'ble-empty', 'ble-known'),
            'button': MAX, 'health': MAX}
 ENABLED_FIELD = {'key': 'enabled', 'label': 'Module on', 'type': 'bool',
                  'help': 'Off: the module does not run, takes no memory or radio time and has no entities.'}
@@ -1637,7 +1641,7 @@ def overview():
 
 
 # ---- (1.1.0) the BLE modules: blesense and blepresence (off unless MODE is "ble"; "ble-empty": on, empty) ----
-BLE_ON = MODE in ('ble', 'ble-empty')
+BLE_ON = MODE in ('ble', 'ble-empty', 'ble-known')
 BLE_LEARN_S = float(os.environ.get('BLE_LEARN_S') or 6)        # the real learn scans 30 s / 20 s
 BS_MOD = {'id': 'blesense', 'name': 'BLE sensors', 'version': '1.0.0', 'icon': 'thermo'}
 BP_MOD = {'id': 'blepresence', 'name': 'BLE presence', 'version': '1.0.0', 'icon': 'presence'}
@@ -1802,6 +1806,73 @@ BP_FOUND = [
 ]
 BP_LEARN = {'start': 0.0}
 
+# (PROTOCOL.md 11.11) "ble-known": what ZIGMon pushed (POST /zigmon/v1/known), and the rows it annotates the way
+# core_known.cpp does (ble_known.h's rules: the same MAC for zigbee/ble; Wi-Fi + 2 for shelly/gateway, + 1 / + 3 likely)
+KNOWN_ON = MODE == 'ble-known'
+KNOWN = [
+    {'mac': 'C02CED2126A8', 'name': 'Temp-Obyvak', 'via': 'zigbee', 'model': 'SBHT-203C', 'match': 'exact'},
+    {'mac': 'C02CED3301B4', 'name': 'Button-Hall', 'via': 'zigbee', 'model': 'SBBT-102C', 'match': 'exact'},
+    {'mac': 'C02CED44197F', 'name': 'Kids-Temp', 'via': 'zigbee', 'model': 'SBHT-203C', 'match': 'exact'},
+    {'mac': '3C6105A1B210', 'name': 'Kitchen plug', 'via': 'shelly', 'model': 'S3PL-00112EU', 'match': 'exact'},
+    {'mac': 'E86BEA304108', 'name': 'Boiler relay', 'via': 'shelly', 'model': 'SPSW-202XE16EU', 'match': 'exact'},
+    {'mac': 'A4C13877104E', 'name': 'Bedroom', 'via': 'ble', 'model': 'LYWSD03MMC', 'match': 'exact', 'gw': 'Attic gateway'},
+    {'mac': 'C8FD194A0B77', 'name': 'Car keys', 'via': 'ble', 'match': 'exact', 'gw': 'Attic gateway'},
+    {'mac': 'F412FA0A1B20', 'name': 'Attic gateway', 'via': 'gateway', 'match': 'exact'},
+] if KNOWN_ON else []
+KNOWN_TEXT_VIA = {'zigbee': 'Zigbee', 'shelly': 'Shelly Wi-Fi', 'ble': 'Bluetooth', 'gateway': 'gateway'}
+
+
+def known_of(mac):
+    """(entry, match) for a BLE address, or (None, None)."""
+    n = int(mac.replace(':', ''), 16)
+    best = (None, None)
+    for k in KNOWN:
+        base = int(k['mac'], 16)
+        if k['via'] in ('zigbee', 'ble'):
+            offs = {0: k['match']}
+        else:
+            offs = {2: k['match'], 1: 'likely', 3: 'likely'}
+        for off, m in offs.items():
+            last = (base & ~0xFF) | ((base + off) & 0xFF)
+            if n in (last, base + off) and (best[0] is None or (best[1] == 'likely' and m == 'exact')):
+                best = (k, m)
+    return best
+
+
+def zk(x):
+    k, m = known_of(x['mac']) if KNOWN and x.get('mac') else (None, None)
+    if not k:
+        return x
+    lk = m == 'likely'
+    if k['via'] == 'gateway':
+        text = ('Probably' if lk else 'This is') + ' the gateway ' + k['name']
+    elif k['via'] == 'ble':
+        text = '%s added on %s as %s' % ('Probably' if lk else 'Already', k['gw'], k['name'])
+    else:
+        text = '%s in ZIGMon as %s (%s)' % ('Probably' if lk else 'Already', k['name'], KNOWN_TEXT_VIA[k['via']])
+    z = {'name': k['name'], 'via': k['via'], 'match': m, 'text': text}
+    z.update({f: k[f] for f in ('model', 'gw') if k.get(f)})
+    return dict(x, zigmon=z)
+
+
+if KNOWN_ON:
+    BS_FOUND += [
+        {'mac': 'C0:2C:ED:21:26:A8', 'rssi': -58, 'format': 'bthome', 'format_label': 'BTHome v2', 'model': 'Shelly BLU H&T', 'readable': True,
+         'detail': '21.9 \u00b0C \u00b7 47 % \u00b7 100 %', 'label': 'Shelly BLU H&T', 'name': 'BLU H&T 26A8', 'ble_name': 'SBHT-203C',
+         'title': 'SBHT-203C', 'what': 'Shelly BLU H&T', 'maker': 'Shelly', 'category': 'sensor', 'addr': 'public', 'rotating': False, 'services': ['BTHome']},
+        {'mac': 'A4:C1:38:77:10:4E', 'rssi': -72, 'format': 'pvvx', 'format_label': 'PVVX firmware', 'model': 'LYWSD03MMC', 'readable': True,
+         'detail': '19.4 \u00b0C \u00b7 51 % \u00b7 64 % \u00b7 2.81 V', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC 104E',
+         'title': 'Thermometer (PVVX)', 'what': 'Thermometer (PVVX)', 'maker': 'Xiaomi', 'category': 'sensor', 'addr': 'public', 'rotating': False}]
+    BP_FOUND += [
+        bp('C0:2C:ED:33:01:B4', -60, 14, 'public', 'SBBT-102C', ble_name='SBBT-102C', what='Shelly BLU Button1', maker='Shelly', ident='sensor',
+           category='input', services=['BTHome']),
+        bp('3C:61:05:A1:B2:12', -63, 58, 'public', 'ShellyPlugSG3-A1B210', ble_name='ShellyPlugSG3-A1B210', maker='Espressif', category='unknown'),
+        bp('E8:6B:EA:30:41:0B', -79, 21, 'public', 'ShellyPro2PM-304108', ble_name='ShellyPro2PM-304108', maker='Espressif', category='unknown'),
+        bp('F4:12:FA:0A:1B:22', -67, 33, 'public', 'zigmon-gw-0a1b20', ble_name='zigmon-gw-0a1b20', maker='Espressif', category='unknown')]
+    SENSORS += [
+        {'id': 'kids_room', 'name': 'Kids room', 'mac': 'C0:2C:ED:44:19:7F', 'format': 'bthome', 'model': 'Shelly BLU H&T', 'age': 9, 'rssi': -70,
+         'packets': 2210, 'v': {'temperature': 22.1, 'humidity': 46, 'battery': 93}}]
+
 
 def learn_state(st, found, total):
     left = max(0.0, st['start'] + BLE_LEARN_S - time.time()) if st['start'] else 0.0
@@ -1887,10 +1958,11 @@ def ble_api(p, body):
             disc = dict(learn_state(learn, found, total), scan=scan)
             if mid == 'blesense':
                 disc['results'] = [bs_known(x) for x in disc['results']]
+            disc['results'] = [zk(x) for x in disc['results']]   # (11.11)
             settings = dict(sets, **({'devices': [{k: s[k] for k in ('name', 'mac', 'format', 'id')} for s in rows]} if mid == 'blesense' else
                                      {'tags': [{k: t.get(k) for k in ('name', 'kind', 'uuid', 'major', 'minor', 'mac', 'threshold', 'away', 'id')}
                                                for t in rows]}))
-            return 200, module_answer({'ok': True, 'module': dict(mod), 'schema': schema, 'settings': settings, 'items': items_fn(),
+            return 200, module_answer({'ok': True, 'module': dict(mod), 'schema': schema, 'settings': settings, 'items': [zk(x) for x in items_fn()],
                                        'entities': ents(), 'states': states(), 'discover': disc})
         if not on and not sub.startswith('/items'):
             return 409, {'ok': False, 'error': 'the module is switched off'}
@@ -1900,6 +1972,7 @@ def ble_api(p, body):
             d = dict(learn_state(learn, found, total), scan=scan)
             if mid == 'blesense':
                 d['results'] = [bs_known(x) for x in d['results']]
+            d['results'] = [zk(x) for x in d['results']]   # (11.11)
             return 200, dict({'ok': True}, **d)
         if sub == '/settings' and body is not None:
             for k in ('scan_window', 'scan_period'):

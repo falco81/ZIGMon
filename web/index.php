@@ -7939,6 +7939,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <div id="esp-host"></div>
       <div id="esp-fw-host"></div>
       <div id="esp-tags-host"></div>
+      <div id="esp-bleknown-host"></div>
     </div>
     <!-- the Samsung TVs: found on the network, paired by Allow on the TV, their apps and favourites -->
     <div class="card full tv-card" data-sec="dev-devices" id="tv-card">
@@ -13304,7 +13305,11 @@ function deviceRow(d) {
         })()
       + (d.alias ? '<br><span class="muted small">topic: ' + esc(d.topic_name) + '</span>' : '')
       + (function () { var sub = [d.description, gatewayFirmware(d)].filter(Boolean).join(' · ');
-                       return sub ? '<br><span class="muted small">' + esc(sub) + '</span>' : ''; })() + '</td>'
+                       return sub ? '<br><span class="muted small">' + esc(sub) + '</span>' : ''; })()
+      // (esp32 PROTOCOL.md 11.11) an ESP32 gateway hears it over Bluetooth: its Bluetooth is still on
+      + ((d.ble_heard || []).length ? '<br><span class="muted small ble-heard" title="'
+        + esc(d.source === 'zigbee' ? 'Its Bluetooth is still on: switch it off on the device (Shelly app / device settings) to save its battery'
+          : 'Its Bluetooth is on') + '">' + esc(bleHeardText(d.ble_heard)) + '</span>' : '') + '</td>'
       + '<td>' + esc([d.vendor, d.model].filter(Boolean).join(' ') || '–') + '</td>'
       + '<td><span class="tag ' + (d.source === 'zigbee' ? 'zb' : 'info') + '">' + esc(d.source) + '</span> <span class="muted small">' + esc(d.kind || '') + '</span></td>'
       + '<td class="mono small">' + esc(d.id) + '</td>'
@@ -13356,7 +13361,8 @@ function renderDevices(st) {
     var sig = JSON.stringify([d.name, d.alias, d.topic_name, d.description, gatewayFirmware(d),
                               d.vendor, d.model, d.source, d.kind, d.id, d.level, d.reasons,
                               d.battery, d.linkquality, d.last_seen, d.first_seen, unlocked, espRowRssi(d, st),
-                              d.source === 'esp' ? (espIndex(st).gwByDev[d.id] || {}).fw_update : 0]);
+                              d.source === 'esp' ? (espIndex(st).gwByDev[d.id] || {}).fw_update : 0,
+                              d.ble_heard ? bleHeardText(d.ble_heard) : '']);
     var had = kept[d.id];
     var row = (had && had.sig === sig) ? had.node : deviceRow(d);
     next[d.id] = {sig: sig, node: row};
@@ -44126,6 +44132,7 @@ function drawEsp() {
   $('esp-add').hidden = !gws.length;
   drawEspFw();                         // (5.59.6) the Firmware section under the gateways
   drawEspTags();                       // (5.62) the BLE tags' rooms
+  drawEspBleKnown();                   // (esp32 PROTOCOL.md 11.11) our devices heard over Bluetooth
   if (gws.some(function (g) { return espLedHeld(g.id); }) && host.children.length) {
     clearTimeout(ESP.ledRedraw);
     ESP.ledRedraw = setTimeout(drawEsp, 700);
@@ -44504,6 +44511,53 @@ function drawEspTags() {
     row.appendChild(sw);
     box.appendChild(row);
   });
+  host.appendChild(box);
+}
+/* ---- (esp32 PROTOCOL.md 11.11) Zigbee and Shelly devices a gateway hears over Bluetooth -------------------
+   ZIGMon tells each gateway what it already has (a Zigbee device whose IEEE address is made from its Bluetooth
+   MAC - a Shelly BLU ZB sensor -, a Shelly Wi-Fi device, BLE devices of the other gateways, the gateways); the
+   gateway's own Find sensors / Find nearby say so, and it reports when it hears one. Listed here, with the
+   (off by default) notice. */
+function bleHeardText(list) {
+  return 'also heard over Bluetooth by ' + (list || []).map(function (x) {
+    return x.gateway + ' (' + fmt(x.rssi, 0) + ' dBm, ' + ago(x.at) + (x.likely ? ', probably' : '') + ')';
+  }).join(', ');
+}
+function drawEspBleKnown() {
+  var host = $('esp-bleknown-host');
+  if (!host || !ESP.d) return;
+  var bk = ESP.d.ble_known || {twins: [], notice: false};
+  var gws = ESP.d.gateways || [];
+  var sig = JSON.stringify([bk, gws.length, Math.floor(Date.now() / 60000)]);
+  if (sig === ESP.bkSig && (host.children.length || !gws.length)) return;
+  ESP.bkSig = sig;
+  host.innerHTML = '';
+  if (!gws.length) return;
+  var box = el('div', 'esp-tags esp-bleknown');
+  box.appendChild(el('h3', 'esp-sub-h', 'Heard over Bluetooth'));
+  box.appendChild(el('p', 'note small', 'Each gateway is told which devices ZIGMon already has - Zigbee devices whose address is made from '
+    + 'their Bluetooth address (a Shelly BLU ZB sensor), Shelly Wi-Fi devices, the other gateways and their BLE devices - so its own '
+    + 'Find sensors and Find nearby say "already in ZIGMon" instead of offering them again. A Zigbee device heard here still has its '
+    + 'Bluetooth on: switching it off on the device (Shelly app / device settings) saves its battery.'));
+  var tw = bk.twins || [];
+  if (!tw.length) box.appendChild(el('p', 'note small dim', 'None of them heard over Bluetooth.'));
+  tw.forEach(function (t) {
+    var row = el('div', 'esp-tag-row esp-bk-row');
+    var nm = el('span', 'esp-tag-name');
+    nm.appendChild(el('b', '', t.name));
+    nm.appendChild(el('span', 'dim small', ' ' + (t.source === 'zigbee' ? 'Zigbee' : 'Shelly') + (t.model ? ' · ' + t.model : '')));
+    row.appendChild(nm);
+    row.appendChild(el('span', 'esp-tag-gws small', bleHeardText(t.heard)));
+    box.appendChild(row);
+  });
+  var nrow = el('div', 'esp-tag-row');
+  nrow.appendChild(el('span', 'esp-tag-name', 'Tell me when Zigbee devices still have Bluetooth on'));
+  nrow.appendChild(el('span', 'esp-tag-gws small dim', 'a low-priority event, at most once a day'));
+  nrow.appendChild(makeSwitch(!!bk.notice, function (on, sw) {
+    espAsk({action: 'ble_notice', on: on}, null).then(function (r) { toast(r.message, true); loadEsp(true); },
+      function (x) { sw.checked = !on; zoops(x); });
+  }, {small: true, title: 'The notice "Bluetooth still on"'}));
+  box.appendChild(nrow);
   host.appendChild(box);
 }
 /* (esp32 PROTOCOL.md 15) its address: how it was last set, a hint while it is unreachable, and Change
