@@ -42,7 +42,26 @@
       "license": "OpenThread BSD-3-Clause; Silicon Labs platform and RAIL: Silicon Labs MSLA"
     }
   ],
-  "variants": [],
+  "variants": [
+    {
+      "mode": "zigbee_router",
+      "variant": "64children",
+      "target": "efr32mg26",
+      "board": "slzb-06mg26u",
+      "product": "EmberZNet router (64children)",
+      "version": "8.0.3.0",
+      "file": "slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl",
+      "url": "https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl",
+      "size": 311692,
+      "sha256": "eac522da9955ee88e4744ec12fa12bc11c1e0bab6bfd407815bde849d096d539",
+      "source": "darkxst/silabs-firmware-builder",
+      "license": "Silicon Labs MSLA (binary redistribution on Silicon Labs devices)",
+      "sdk": "2024.6.3",
+      "manifest": "efr32/manifests/slzb06Mg26_zigbee_router_64children.yaml",
+      "manifest_sha256": "c221ee2aa1cb3551c77c5aa78ff0ab363397ea4b435e2a0e8c83980fce651526",
+      "origin": "built from darkxst/silabs-firmware-builder@49fda29e1bc068b0a153bf5fd5899a58d04c01f8 in ghcr.io/darkxst/silabs-firmware-builder:2b72b259200977ac (run https://github.com/falco81/ZIGMon/actions/runs/46301365168)"
+    }
+  ],
   "builds": {
     "zigbee_ncp": "manifests/smlight/slzb06Mg26_zigbee_ncp.yaml: USART0 TX PA05 RX PA06, 115200 8N1, software flow control (XON/XOFF), EmberZNet 8.0.3",
     "zigbee_router": "manifests/smlight/slzb06Mg26_zigbee_router.yaml: USART0 TX PA05 RX PA06, 115200 8N1, no flow control (a CLI), LED PC0",

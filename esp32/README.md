@@ -2068,3 +2068,54 @@ driver's internal RAM (typically 40-60 KB).
 drops under load, the noise floor values of the ESP32-S3), the BLE coexistence while sniffing, the RAM *Off* frees,
 the air-time estimate against a known busy channel, and the alerts against a test deauthentication from your own
 equipment.
+
+## 19. The Bluetooth remote (module `blehid`, ZIGMon 5.63)
+
+The gateway can be a **Bluetooth LE keyboard and remote**: a TV, a streamer or a computer pairs with it as with any
+Bluetooth keyboard, and from then on ZIGMon - the dashboard, rules, scenes, scripts, the Stream Deck - presses its
+keys: the arrows, OK, Back, Home, Menu, the volume and mute, play / pause, next / previous, the channels, the power
+key (where the host maps it), the digits, and types text into a search field. Off by default (PROTOCOL.md 19).
+
+**Pairing.** Switch the module on (Modules → *Bluetooth remote*), press **Pair a new device** (the gateway is visible
+for 120 s as "ZIGMon Remote" - a setting), and pick it on the host:
+
+- **Samsung** (Tizen): Settings → Connection → External Device Manager → Input Device Manager → Bluetooth Device List;
+- **Android TV / Google TV**: Settings → Remotes & Accessories → Pair accessory;
+- **Fire TV**: Settings → Controllers & Bluetooth Devices → Other Bluetooth Devices;
+- **Apple TV**: Settings → Remotes and Devices → Bluetooth (it is taken as a keyboard: text, the arrows, Menu);
+- **Windows / macOS / Linux**: Bluetooth → Add device.
+
+"Just Works" pairing (the gateway has no screen): nothing to confirm on the gateway. Up to **3 hosts** stay paired;
+**one is connected at a time**. A paired host reconnects by itself when it comes on: the gateway advertises for it
+(connectable, but not visible to anybody new). **Connect** on another host's card switches the link to it (for 30 s
+only that one is let in); **Forget** deletes its bond (remove the gateway from the host's list too); rename a host
+for ZIGMon's pages.
+
+The page shows the link, the advertising, the connection timing asked for and the BLE scan beside it, the hosts, and
+a **pad to try it** (held, the arrows, the volume and the channels repeat) with a text field (typed on a US keyboard
+layout: set the host to English (US) for text).
+
+**In ZIGMon** each host is a device, and a target `remote:<gateway>:<host>` in rules, scenes and scripts (keys, the
+volume, the channel, the power key, text). A **TV** of ZIGMon can be linked to a host (Settings → Devices → TVs →
+*Bluetooth remote*): its keys then go **over the gateway's Bluetooth**, or **over the network with Bluetooth as the
+fallback** (a TV in standby or not reachable over the network still gets its keys), or over the network as before.
+The Stream Deck's TV Key, TV Remote and TV Power work for both - no new plugin needed.
+
+**Sharing the radio.** The HID link is a long-lived connection beside the Yeelock jobs, the BLE sensors' scan and a
+light remote's bursts. While a host is connected the scan listens 30 ms of every 100 beside Wi-Fi (40 before), or 60
+of 100 on Ethernet with the whole radio (100 before); the advertising pauses during each BLE job; a Yeelock command
+works while the link is up. **Link timing** (*Balanced* 30-50 ms by default, *Fast*, *Saver*) is what the gateway
+asks the host for - the host decides.
+
+**Limits.** One link at a time; a host that is switched off cannot be woken over Bluetooth (many TVs do not listen
+in standby); Power / Sleep only where the host maps them; text only as a US keyboard types it; switching the module
+off needs no restart (the services stay registered until one, unreachable). **Memory**: the GATT server and the HID
+services (a few KB of internal RAM), a 3 KB send task, the queues (~2 KB) - only while it is on. **Flash**: NimBLE's
+GATT server and the module add about 140 KB to the image (the generic one 2.84 MB, the SLZB-06Mg26U's 3.03 MB of its
+3 MB app slot - close to full); `GW_WITH_BLEHID 0` in `gw_config.h` (or `-DGW_WITH_BLEHID=0`) leaves it out.
+
+**What needs real hardware**: pairing and reconnecting with each host - **a Samsung TV especially** (which of Back /
+Escape, Home and Menu it takes, whether the power key or Sleep does anything, whether it reconnects after standby),
+an Android TV, a Fire TV, an Apple TV, Windows and macOS; the key timing (the 40 ms press) and typing speed; the
+connection parameters each host grants; the BLE scan and a Yeelock command while a host is connected; a light
+remote's burst while advertising.

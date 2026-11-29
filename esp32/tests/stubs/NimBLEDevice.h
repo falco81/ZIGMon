@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #define BLE_ADDR_PUBLIC 0
+typedef struct { uint8_t type; uint8_t val[6]; } ble_addr_t;   // (BLE HID) NimBLE's C address
 typedef enum { ESP_PWR_LVL_N12 = 0, ESP_PWR_LVL_P3 = 5, ESP_PWR_LVL_P9 = 7 } esp_power_level_t;
 typedef enum { ESP_BLE_PWR_TYPE_DEFAULT = 9 } esp_ble_power_type_t;
 class NimBLEUUID {
@@ -18,6 +19,8 @@ class NimBLEUUID {
 class NimBLEAddress {
  public:
   NimBLEAddress();
+  NimBLEAddress(const uint64_t& address, uint8_t type = BLE_ADDR_PUBLIC);
+  NimBLEAddress(ble_addr_t address);
   NimBLEAddress(const std::string& stringAddress, uint8_t type = BLE_ADDR_PUBLIC);
   std::string toString() const;
   uint8_t getType() const;
@@ -113,6 +116,72 @@ class NimBLEAdvertising {
   bool isAdvertising();
 };
 
+
+// (BLE HID, PROTOCOL.md 19) the peripheral side: a GATT server, NimBLE's HID device, security, bonds
+#define BLE_HS_IO_NO_INPUT_OUTPUT 3
+#define BLE_GAP_CONN_MODE_UND 2
+#define BLE_SM_PAIR_KEY_DIST_ENC 0x01
+#define BLE_SM_PAIR_KEY_DIST_ID 0x02
+#define BLE_HS_CONN_HANDLE_NONE 0xffff
+struct ble_gap_sec_state { unsigned encrypted : 1; unsigned authenticated : 1; unsigned bonded : 1; unsigned key_size : 5; };
+struct ble_gap_conn_desc {
+  struct ble_gap_sec_state sec_state;
+  ble_addr_t our_id_addr, peer_id_addr, our_ota_addr, peer_ota_addr;
+  uint16_t conn_handle, conn_itvl, conn_latency, supervision_timeout;
+  uint8_t role, master_clock_accuracy;
+};
+class NimBLECharacteristic {
+ public:
+  void setValue(const uint8_t* data, size_t size);
+  NimBLEAttValue getValue();
+  void notify(bool is_notification = true);
+};
+class NimBLEConnInfo {
+ public:
+  NimBLEAddress getIdAddress();
+  uint16_t getConnHandle();
+  bool isBonded();
+  bool isEncrypted();
+};
+class NimBLEServer;
+class NimBLEServerCallbacks {
+ public:
+  virtual ~NimBLEServerCallbacks() {}
+  virtual void onConnect(NimBLEServer* pServer);
+  virtual void onConnect(NimBLEServer* pServer, ble_gap_conn_desc* desc);
+  virtual void onDisconnect(NimBLEServer* pServer);
+  virtual void onDisconnect(NimBLEServer* pServer, ble_gap_conn_desc* desc);
+  virtual uint32_t onPassKeyRequest();
+  virtual void onAuthenticationComplete(ble_gap_conn_desc* desc);
+  virtual bool onConfirmPIN(uint32_t pin);
+};
+class NimBLEServer {
+ public:
+  size_t getConnectedCount();
+  void setCallbacks(NimBLEServerCallbacks* pCallbacks, bool deleteCallbacks = true);
+  void start();
+  int disconnect(uint16_t connID, uint8_t reason = 0x13);
+  void updateConnParams(uint16_t conn_handle, uint16_t minInterval, uint16_t maxInterval, uint16_t latency, uint16_t timeout);
+  void advertiseOnDisconnect(bool);
+};
+class NimBLEHIDDevice {
+ public:
+  NimBLEHIDDevice(NimBLEServer*);
+  virtual ~NimBLEHIDDevice();
+  void reportMap(uint8_t* map, uint16_t);
+  void startServices();
+  void manufacturer(std::string name);
+  NimBLECharacteristic* manufacturer();
+  void pnp(uint8_t sig, uint16_t vid, uint16_t pid, uint16_t version);
+  void hidInfo(uint8_t country, uint8_t flags);
+  void setBatteryLevel(uint8_t level);
+  NimBLECharacteristic* inputReport(uint8_t reportID);
+  NimBLECharacteristic* outputReport(uint8_t reportID);
+  NimBLECharacteristic* protocolMode();
+  NimBLECharacteristic* bootInput();
+  NimBLECharacteristic* bootOutput();
+};
+
 class NimBLEDevice {
  public:
   static NimBLEAdvertising* getAdvertising();
@@ -121,4 +190,14 @@ class NimBLEDevice {
   static NimBLEScan* getScan();
   static NimBLEClient* createClient();
   static bool deleteClient(NimBLEClient* pClient);
+  static NimBLEServer* createServer();
+  static void setDeviceName(const std::string& deviceName);
+  static void setSecurityAuth(bool bonding, bool mitm, bool sc);
+  static void setSecurityIOCap(uint8_t iocap);
+  static void setSecurityInitKey(uint8_t init_key);
+  static void setSecurityRespKey(uint8_t init_key);
+  static int startSecurity(uint16_t conn_id);
+  static bool deleteBond(const NimBLEAddress& address);
+  static int getNumBonds();
+  static NimBLEAddress getBondedAddress(int index);
 };

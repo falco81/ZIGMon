@@ -6635,6 +6635,19 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .tv-acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   .tv-acts .btn.cmd{padding:7px 12px;font-size:13px}
   .tv-gap{flex:1 1 auto}
+  .tv-ble{display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:10px;border:1px dashed var(--line);font-size:13px;min-width:0}
+  .tv-ble.on{border-style:solid;border-color:rgba(88,166,255,.45);background:rgba(88,166,255,.06)}
+  .tv-ble .tv-ble-ic{color:var(--info);flex:0 0 auto;line-height:0}
+  .tv-ble .tv-ble-t{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+  .tv-ble .tv-ble-t span{color:var(--tx-dim);font-size:12px;overflow-wrap:anywhere}
+  .tv-ble i.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--tx-mut);margin-right:5px;vertical-align:1px}
+  .tv-ble i.dot.ok{background:var(--ok)}
+  .tv-ble-via{display:flex;flex-direction:column;gap:8px}
+  .tv-ble-opt{display:flex;gap:10px;align-items:flex-start;padding:9px 11px;border:1px solid var(--line);border-radius:10px;cursor:pointer;font-size:13.5px}
+  .tv-ble-opt.on{border-color:rgba(88,166,255,.6);background:rgba(88,166,255,.08)}
+  .tv-ble-opt span{display:flex;flex-direction:column;gap:2px;min-width:0} .tv-ble-opt span i{font-style:normal;color:var(--tx-dim);font-size:12.5px}
+  .tv-ble-dot{width:14px;height:14px;border-radius:50%;border:2px solid var(--tx-mut);flex:0 0 auto;margin-top:2px;box-sizing:border-box}
+  .tv-ble-opt.on .tv-ble-dot{border-color:var(--info);background:radial-gradient(circle,var(--info) 0 3px,transparent 3.5px)}
   .tv-apps{border:1px solid var(--line);border-radius:12px;background:var(--panel2);overflow:hidden}
   .tv-apps-h{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:13px}
   .tv-apps-h b{font-size:13.5px} .tv-apps-h span{color:var(--tx-mut);font-size:12px}
@@ -12572,6 +12585,15 @@ function runsItsOwnSteps(doSel, target) {
 }
 
 function doOptionsFor(st, target, current) {
+  // (5.63) a host of a gateway's Bluetooth remote: the keys a remote has (its power key is a toggle)
+  if (String(target || '').indexOf('remote:') === 0) {
+    var ro = [['power:toggle', '⏻ the power key'], ['volume:up', '🔊 volume up'], ['volume:down', '🔉 volume down'], ['volume:mute', '🔇 mute'],
+      ['channel:up', '⬆️ channel up'], ['channel:down', '⬇️ channel down'], ['key:KEY_HOME', '🏠 Home'], ['key:KEY_RETURN', '↩ Back'],
+      ['key:KEY_MENU', '☰ Menu'], ['key:KEY_ENTER', '⏎ OK'], ['key:KEY_UP', '▲ Up'], ['key:KEY_DOWN', '▼ Down'], ['key:KEY_LEFT', '◀ Left'],
+      ['key:KEY_RIGHT', '▶ Right'], ['key:KEY_PLAYPAUSE', '⏯ Play / Pause'], ['key:KEY_NEXT', '⏭ Next'], ['key:KEY_PREV', '⏮ Previous']];
+    if (current && ro.every(function (o) { return o[0] !== current; })) ro.push([current, current]);
+    return ro;
+  }
   // a TV: its power, the volume, a few keys, and its favourite apps - what its kind has (5.61)
   if (String(target || '').indexOf('tv:') === 0) {
     var tt = (st.switch_targets || []).filter(function (x) { return x.value === target; })[0];
@@ -27643,6 +27665,7 @@ function targetOptions(st, current) {
   (st.switch_targets || []).forEach(function (t) {
     if (t.value.indexOf('heat:') === 0 || t.value.indexOf('script:') === 0) return;
     if (t.kind === 'tv') { out.push([t.value, withIcon('tv', t.name + ' (TV)')]); return; }
+    if (t.kind === 'remote') { out.push([t.value, withIcon('tv', t.name + ' (Bluetooth remote)')]); return; }   // (5.63)
     out.push([t.value, withIcon('zb', t.name + (t.online ? '' : ' (offline)'))]);
   });
   // A script, which until now only an SMS command and a one-tap link could
@@ -43157,7 +43180,8 @@ var TV_SVG = {
   hand: '<path d="M8 11V5.5a1.5 1.5 0 0 1 3 0V11M11 10V4.5a1.5 1.5 0 0 1 3 0V11M14 10.5V6a1.5 1.5 0 0 1 3 0v7.5a6.5 6.5 0 0 1-6.5 6.5H10a5 5 0 0 1-4.3-2.5L3.6 14a1.4 1.4 0 0 1 2.3-1.6L8 14.5"/>',
   message: '<path d="M4.5 5.5h15a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 3.5V17h-1A1.5 1.5 0 0 1 3 15.5V7a1.5 1.5 0 0 1 1.5-1.5z"/>',
   key: '<circle cx="8" cy="14" r="4"/><path d="M11 11.5L19.5 3M16 6.5l2.5 2.5M14 8.5l2 2"/>',
-  chup: '<path d="M7 14l5-5 5 5"/>', chdown: '<path d="M7 10l5 5 5-5"/>'
+  chup: '<path d="M7 14l5-5 5 5"/>', chdown: '<path d="M7 10l5 5 5-5"/>',
+  bt: '<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'
 };
 /* (5.61) the three kinds of TV: what each is called, how it pairs, what it is found by */
 var TV_BRANDS = {
@@ -43179,6 +43203,7 @@ function tvCaps(t) {
 function tvKeyLive(t, key) {
   if (!t.paired || t.cert_bad || !t.enabled) return false;
   if (key === 'KEY_POWER') return true;
+  if (t.ble && t.ble.via !== 'network' && t.ble.connected) return true;   // (5.63) over the gateway's Bluetooth remote
   return tvBrand(t) === 'apple' ? t.power === 'on' || t.power === 'standby' : t.power === 'on';
 }
 function tvSvg(k, size) {
@@ -43569,7 +43594,7 @@ function drawTvs() {
   if (!host || !TV.d) return;
   var tvs = TV.d.tvs || [];
   $('tv-add').hidden = !tvs.length;
-  var sig = JSON.stringify([tvs, Math.floor(Date.now() / 60000), TV.open || {}]);
+  var sig = JSON.stringify([tvs, TV.d.ble_hosts || [], Math.floor(Date.now() / 60000), TV.open || {}]);
   if (sig === TV.sig && host.children.length) return;
   TV.sig = sig;
   host.innerHTML = '';
@@ -43665,6 +43690,8 @@ function tvRowCard(t) {
     fact('In front', t.power === 'on' ? (t.app || '–') : tvPowerWord(t.power, t));
   }
   card.appendChild(facts);
+  var bls = tvBleStrip(t);                         // (5.63) keys over a gateway's Bluetooth remote
+  if (bls) card.appendChild(bls);
   if (lg && t.paired) {
     var tw = el('label', 'tv-toast-opt');
     var tic = el('span', 'tv-toast-ic'); tic.innerHTML = tvSvg('message', 18);
@@ -43758,6 +43785,85 @@ function tvRowCard(t) {
   acts.appendChild(del);
   card.appendChild(acts);
   return card;
+}
+/* (5.63, esp32/PROTOCOL.md 19) a TV's keys over a gateway's Bluetooth remote */
+var TV_BLE_VIAS = [['ble', 'Over the gateway\u2019s Bluetooth remote', 'Keys, volume, channels, the power key and text go over Bluetooth; apps over the network.'],
+  ['fallback', 'Network, Bluetooth as the fallback', 'The network first; what the TV did not take (in standby, not reachable) over Bluetooth.'],
+  ['network', 'Over the network', 'As before: the link is kept, Bluetooth is not used.']];
+function tvBleStrip(t) {
+  var hosts = (TV.d || {}).ble_hosts || [];
+  var b = t.ble;
+  if (!b && !hosts.length) return null;
+  var row = el('div', 'tv-ble' + (b && b.via !== 'network' ? ' on' : ''));
+  var ic = el('span', 'tv-ble-ic'); ic.innerHTML = tvSvg('bt', 18);
+  row.appendChild(ic);
+  var tx = el('div', 'tv-ble-t');
+  if (b) {
+    tx.appendChild(el('b', '', 'Keys ' + b.via_word));
+    var sub = el('span', '');
+    var dot = el('i', 'dot' + (b.connected ? ' ok' : ''));
+    sub.appendChild(dot);
+    sub.appendChild(document.createTextNode(b.present ? (b.name + ' on ' + b.gw_name + ' \u00b7 ' + (b.connected ? 'connected' : 'not connected'))
+      : 'the gateway\u2019s host is gone - pair the TV with it again'));
+    tx.appendChild(sub);
+  } else {
+    tx.appendChild(el('b', '', 'Bluetooth remote'));
+    tx.appendChild(el('span', '', 'Not linked: keys over the network only'));
+  }
+  row.appendChild(tx);
+  var go = tvBtn(b ? 'Change' : 'Link', 'bt', '');
+  go.onclick = function () { tvBleDialog(t); };
+  row.appendChild(go);
+  return row;
+}
+function tvBleDialog(t) {
+  var hosts = (TV.d || {}).ble_hosts || [];
+  var b = t.ble || {};
+  var sel = el('select');
+  if (!hosts.length) sel.appendChild(new Option('No host paired with a gateway\u2019s Bluetooth remote yet', ''));
+  hosts.forEach(function (h) {
+    var o = new Option(h.name + ' \u2014 ' + h.gw_name + (h.connected ? ' (connected)' : '') + (h.tv && h.tv !== t.name ? ' \u00b7 ' + h.tv + '\u2019s' : ''),
+                       h.gw + ':' + h.host);
+    o.disabled = !!(h.tv && h.tv !== t.name);
+    sel.appendChild(o);
+  });
+  if (b.gw) sel.value = b.gw + ':' + b.host;
+  var via = b.via || 'fallback';
+  var box = el('div', 'tv-ble-via');
+  var draw = function () {
+    box.innerHTML = '';
+    TV_BLE_VIAS.forEach(function (v) {
+      var on = v[0] === via;
+      var lab = el('div', 'tv-ble-opt' + (on ? ' on' : ''));
+      lab.tabIndex = 0;
+      lab.setAttribute('role', 'radio');
+      lab.setAttribute('aria-checked', on ? 'true' : 'false');
+      lab.onclick = function () { via = v[0]; draw(); };
+      lab.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); via = v[0]; draw(); } };
+      lab.appendChild(el('i', 'tv-ble-dot'));
+      var sp = el('span', ''); sp.appendChild(el('b', '', v[1])); sp.appendChild(el('i', '', v[2]));
+      lab.appendChild(sp);
+      box.appendChild(lab);
+    });
+  };
+  draw();
+  var buttons = [{words: 'Cancel', close: true}];
+  if (b.gw) buttons.unshift({words: 'Unlink', icon: 'cancel', go: function (bt) {
+    tvAsk({action: 'ble', id: t.id, gw: ''}, bt).then(function (r) { closeZModal(); toast(r.message, true); loadTvs(true); }, function (e) { zmodalSaid(e); });
+  }});
+  buttons.push({words: 'Keep', cls: 'primary', icon: 'check', go: function (bt) {
+    var v = String(sel.value || '').split(':');
+    if (v.length !== 2) { zmodalSaid(new Error('Pair the TV with a gateway\u2019s Bluetooth remote first (the gateway\u2019s page, Bluetooth remote)')); return; }
+    tvAsk({action: 'ble', id: t.id, gw: v[0], host: v[1], via: via}, bt)
+      .then(function (r) { closeZModal(); toast(r.message, true); loadTvs(true); }, function (e) { zmodalSaid(e); });
+  }});
+  zmodal('Bluetooth remote for ' + t.name, function (body) {
+    body.appendChild(el('p', 'esp-lede', 'An ESP32 gateway with its Bluetooth remote on is a Bluetooth keyboard and remote the TV pairs with '
+      + '(on the gateway\u2019s page: Bluetooth remote \u2192 Pair a new device; on the TV: its Bluetooth or input device list). '
+      + 'Link the TV to that host, and choose how its keys go - from the dashboard, rules, scenes, scripts and the Stream Deck.'));
+    body.appendChild(zField('The gateway\u2019s host', sel, 'one host per TV; the gateway holds one Bluetooth link at a time'));
+    body.appendChild(zField('Keys go', box));
+  }, buttons, 'narrow');
 }
 function tvRename(t) {
   var inp = el('input'); inp.value = t.name; inp.maxLength = 40;

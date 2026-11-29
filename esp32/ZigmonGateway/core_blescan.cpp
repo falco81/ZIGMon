@@ -12,6 +12,7 @@
 #include "core_ble.h"
 #include "core_bleduty.h"
 #include "core_eth.h"
+#include "hid_sched.h"
 #include "core_known.h"
 #include "core_net.h"
 #include "core_log.h"
@@ -29,6 +30,7 @@ const size_t DRAIN_MAX = 48;          // per wake-up, so a job never waits long
 // Ethernet with Wi-Fi idle, when allowed (core_bleduty.h)
 bool g_fullAllowed = false;
 bool g_fullLoaded = false;
+volatile bool g_linkUp = false;      // (BLE HID) a host holds a link (core_blescan.h, setLinkUp)
 bleduty::Duty g_duty = {bleduty::INTERVAL_MS, bleduty::COEX_WINDOW_MS, 40, "coexistence"};   // the running scan's
 uint32_t g_dutyCheck = 0;
 
@@ -44,7 +46,8 @@ void loadFull() {
 
 bleduty::Duty wantDuty() {
   loadFull();
-  return bleduty::choose(g_fullAllowed, eth::up(), net::wifiConnected(), net::wifiOff(), net::sniffing());
+  return hidsched::scanDuty(bleduty::choose(g_fullAllowed, eth::up(), net::wifiConnected(), net::wifiOff(), net::sniffing()),
+                            g_linkUp);   // (BLE HID) a host's link up: a smaller window
 }
 
 struct Sub {
@@ -210,6 +213,13 @@ void setFullDuty(bool allowed) {
 bool fullDuty() {
   loadFull();
   return g_fullAllowed;
+}
+
+void setLinkUp(bool up) {
+  if (g_linkUp == up) return;
+  g_linkUp = up;
+  g_dutyCheck = 0;   // the running scan takes the other window at its next tick
+  ble::wake();
 }
 
 DutyNow dutyNow() {

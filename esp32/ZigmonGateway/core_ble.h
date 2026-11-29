@@ -47,5 +47,18 @@ void hold(uint32_t ms, ReleaseFn release);
 void releaseHeld();
 bool holding();
 
+// (BLE HID, PROTOCOL.md 19.4) A peripheral role beside the jobs and the scan - the `blehid` module's advertising
+// and its long-lived HID link. Its calls run on the BLE task: tick() between jobs (also while something is held),
+// beforeJob() before each job (it stops advertising: the job has the radio), afterJob() after it.
+class Peripheral {
+ public:
+  virtual ~Peripheral() {}
+  virtual uint32_t waitMs() = 0;   // the longest the task may wait before the next tick (0xFFFFFFFF: no need)
+  virtual void tick() = 0;
+  virtual void beforeJob() {}
+  virtual void afterJob() {}
+};
+void setPeripheral(Peripheral* p);   // one at most; nullptr removes it. With the gateway lock.
+
 }  // namespace ble
 }  // namespace gw

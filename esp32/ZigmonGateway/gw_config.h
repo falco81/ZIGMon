@@ -110,6 +110,13 @@
 #  define GW_WITH_RF24           1
 #endif
 
+// ---- The Bluetooth remote (PROTOCOL.md 19) ---------------------------------------------------
+// GW_WITH_BLEHID 0 leaves the module out - and NimBLE's GATT server with it (about 140 KB of flash: the
+// SLZB-06Mg26U's image is then back well inside its 3 MB app slot). Off by default when built in.
+#ifndef GW_WITH_BLEHID
+#  define GW_WITH_BLEHID         1
+#endif
+
 // ---- Memory (1.0.2) ---------------------------------------------------------------------
 #define GW_WORKER_STACK          12288    // the network worker (cloud import, network tests): TLS
 #define GW_MEM_WARN_FREE         (40 * 1024)   // boot self-check: internal RAM free below this

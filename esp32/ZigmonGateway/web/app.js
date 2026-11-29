@@ -1919,6 +1919,8 @@
     // (1.3.0) the Wi-Fi sniffer: tabs of live tables patched in place by a timer of its own (wsPage); drawn off too
     // (its Settings tab, the tracked devices), but switched as most modules are: /m/wifisniff/enabled (enabled: true)
     wifisniff: { all: true, enabled: true, page: wsPage, draw: () => {}, refresh: () => {}, poll: 60000 },
+    // (PROTOCOL.md 19) the Bluetooth remote: its state, pairing, the hosts, a pad to try it; the settings form below
+    blehid: { keys: [], page: hidPage, draw: (ctx) => hidDraw(ctx, true), refresh: hidRefresh, poll: 2000 },
   };
   // (1.3.0) A board without a WS2812 (the SLZB-06Mg26U): its own LEDs, by name, at their fixed pins.
   const LINK_HELP = {
@@ -3867,6 +3869,178 @@
     bridge: ['ok', 'Bridged'], router: ['ok', 'Router'],
   };
   const EFR_KIND = { zigmon: 'ZIGMon radio', zigbee: 'Zigbee (EmberZNet)', thread: 'Thread / OpenThread', bluetooth: 'Bluetooth', other: 'an application' };
+  // ---- (PROTOCOL.md 19) the Bluetooth remote: its state, pairing, the hosts, a pad to try it, the radio it shares ----
+  // Built once (hidPage), patched in place by every poll (hidRefresh -> hidDraw): typing in the text field, a
+  // selection, a held pad key go on. The host cards are built again only when the hosts themselves change.
+  const HID_PAD = [['up', 'Up', '\u25b2'], ['left', 'Left', '\u25c0'], ['ok', 'OK', 'OK'], ['right', 'Right', '\u25b6'], ['down', 'Down', '\u25bc']];
+  const HID_KEYS = [['back', 'Back'], ['home', 'Home'], ['menu', 'Menu'], ['volup', 'Vol +'], ['voldown', 'Vol −'], ['mute', 'Mute'],
+    ['prev', 'Prev'], ['playpause', 'Play ‖'], ['next', 'Next'], ['chup', 'CH +'], ['chdown', 'CH −'], ['power', 'Power']];
+  const HID_REPEAT = { up: 1, down: 1, left: 1, right: 1, volup: 1, voldown: 1, chup: 1, chdown: 1 };
+  function hidPage(page, ctx) {
+    ctx.hid = { st: null, ui: null, hostsKey: '' };
+    ctx.hidTop = h('div');
+    ctx.cards = h('div.grid.g3');
+    add(page, [ctx.hidTop, section('Paired hosts', h('span.dim.small', { id: 'hid-count' })), ctx.cards]);
+    hidRefresh(ctx, true);
+  }
+  async function hidRefresh(ctx, force) {
+    const st = await api('/m/blehid/x/status').catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    ctx.hid.st = st;
+    hidDraw(ctx, force);
+  }
+  async function hidPost(ctx, call, body, btn, words) {
+    await withBusy(btn, async () => {
+      const st = await api('/m/blehid/x/' + call, body || {});
+      if (words) toast(words, 'ok');
+      if (st && st.hosts) { ctx.hid.st = st; hidDraw(ctx, true); } else await hidRefresh(ctx, true);
+    });
+  }
+  function hidStatusWords(st) {
+    const host = (st.hosts || []).find((x) => x.connected);
+    if (!st.on) return ['plain', 'Off', 'Switch it on above.'];
+    if (!st.server) return ['info', 'Starting', 'The GATT server starts with the next free moment of the BLE task.'];
+    if (st.pairing_left) return ['info', 'Pairing · ' + st.pairing_left + ' s', 'Visible as “' + st.name + '”: pick it in the TV’s or computer’s Bluetooth settings now.'];
+    if (host) return ['ok', 'Connected', host.name + ' holds the link' + (host.last_key ? ' · last key: ' + host.last_key : '') + '.'];
+    if ((st.hosts || []).length) return ['warn', 'Waiting', 'Advertising for the paired hosts: one reconnects when it is on and in range.'];
+    return ['plain', 'Not paired', 'Pair it with a TV, a streamer or a computer: Pair a new device, then pick “' + st.name + '” on it.'];
+  }
+  function hidStatusCard(ctx, ui) {
+    ui.badge = h('span.badge.plain');
+    ui.note = h('div.efr-note');
+    ui.pairHelp = h('div', { hidden: true });
+    add(ui.pairHelp, banner('info', 'bt', h('b', 'On the TV: '), 'Samsung: Settings → Connection → External Device Manager → Input Device Manager → ',
+      'Bluetooth Device List. Android TV / Google TV: Settings → Remotes & Accessories → Pair. Fire TV: Settings → Controllers & Bluetooth ',
+      'Devices → Other Bluetooth Devices. Apple TV: Settings → Remotes and Devices → Bluetooth (as a keyboard). Windows / macOS: Bluetooth → Add device.'));
+    ui.kv = liveKv([['name', 'Advertised as'], ['adv', 'Advertising'], ['hosts', 'Hosts'], ['link', 'Link timing asked'], ['scan', 'BLE scan beside it']]);
+    ui.pair = h('button.primary', { onclick: (e) => hidPost(ctx, 'pair', {}, e.currentTarget, 'Pairing: pick it on the TV now') }, icon('bt'), 'Pair a new device');
+    ui.stop = h('button', { hidden: true, onclick: (e) => hidPost(ctx, 'pair_stop', {}, e.currentTarget, 'Not pairing') }, icon('x'), 'Stop pairing');
+    ui.disc = h('button', { onclick: (e) => hidPost(ctx, 'disconnect', {}, e.currentTarget, 'Disconnected') }, icon('power'), 'Disconnect');
+    return h('div.card.hid-status', h('h2', icon('remote'), 'Bluetooth remote', h('span.right', ui.badge)), ui.note, ui.pairHelp, ui.kv.el,
+      foot(h('div.left', ui.disc), h('div.row', ui.stop, ui.pair)));
+  }
+  function hidTryCard(ctx, ui) {
+    const send = (key, btn, mode) => api('/m/blehid/x/key', mode ? { key, mode } : { key }).catch((e) => { if (btn) fail(e); });
+    const keyBtn = (k, label, text, cls) => {
+      const b = h('button.hid-k' + (cls ? '.' + cls : ''), { type: 'button', title: label, 'aria-label': label, 'data-k': k }, text);
+      let rep = null;
+      const stopRep = () => { if (rep) { clearInterval(rep); rep = null; } };
+      b.addEventListener('pointerdown', (e) => {
+        if (b.disabled) return;
+        e.preventDefault();
+        send(k, b);
+        stopRep();
+        if (HID_REPEAT[k]) rep = setInterval(() => send(k, null), 180);   // held: again and again, as a remote does
+      });
+      b.addEventListener('pointerup', stopRep);
+      b.addEventListener('pointerleave', stopRep);
+      b.addEventListener('pointercancel', stopRep);
+      ui.keys.push(b);
+      return b;
+    };
+    ui.keys = [];
+    const pad = h('div.hid-pad', HID_PAD.map(([k, label, text]) => keyBtn(k, label, text, 'p-' + k)));
+    const row = h('div.hid-keys', HID_KEYS.map(([k, label]) => keyBtn(k, label, label, k === 'power' ? 'warn' : '')));
+    ui.text = h('input', { type: 'text', maxlength: 200, placeholder: 'Text to type (a search field on the TV)', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Text to type' });
+    ui.type = h('button', { type: 'button' }, icon('keyboard'), 'Type');
+    ui.type.addEventListener('click', () => withBusy(ui.type, async () => {
+      if (!ui.text.value) throw new Error('Type something first');
+      await api('/m/blehid/x/text', { text: ui.text.value });
+      toast('Typing ' + ui.text.value.length + ' characters', 'ok');
+      ui.text.value = '';
+    }));
+    ui.tryNote = h('div.help');
+    return h('div.card.hid-try', h('h2', icon('keyboard'), 'Try it', h('span.right.dim.small', 'on the connected host')), ui.tryNote,
+      h('div.hid-remote', pad, row), h('div.row.hid-text', ui.text, ui.type),
+      h('div.help', 'Held, the arrows, the volume and the channels repeat. Text is typed on a US keyboard layout: ASCII letters, digits and punctuation.'));
+  }
+  function hidHostCard(ctx, x) {
+    const ui = { id: x.id };
+    ui.badge = h('span.badge.plain');
+    ui.kv = liveKv([['addr', 'Address'], ['paired', 'Paired'], ['seen', 'Last connected'], ['key', 'Last key']]);
+    ui.conn = h('button.primary', { onclick: (e) => hidPost(ctx, 'select', { host: x.id }, e.currentTarget, 'Switching to ' + x.name + ': waiting for it') }, icon('link'), 'Connect');
+    const ren = h('button', { title: 'Rename', 'aria-label': 'Rename', onclick: () => hidRename(ctx, x) }, icon('edit'));
+    const del = h('button.danger', { title: 'Forget', 'aria-label': 'Forget', onclick: async (e) => {
+      const b = e.currentTarget;
+      if (!await confirmSheet('Forget ' + x.name + '?', 'The gateway deletes its bond: it cannot connect any more. Remove "' + (ctx.hid.st.name || 'ZIGMon Remote') +
+        '" from its Bluetooth list too, then it can be paired again.', 'Forget', 'danger')) return;
+      hidPost(ctx, 'forget', { host: x.id }, b, x.name + ' forgotten');
+    } }, icon('trash'));
+    ui.name = h('div.ent-name', x.name);
+    ui.icon = h('div.ent-icon', icon(/tv|samsung|lg|bravia|android|fire|shield|apple/i.test(x.name) ? 'tv' : /pc|mac|laptop|book|windows|desktop/i.test(x.name) ? 'laptop' : 'remote'));
+    ui.el = h('div.card.ent.hid-host', h('div.ent-head', ui.icon, h('div', { style: 'min-width:0' }, ui.name, h('div.ent-sub', 'blehid.' + x.id)), h('div.spacer'), ui.badge),
+      ui.kv.el, foot(h('div.left', ren, del), ui.conn));
+    return ui;
+  }
+  function hidRename(ctx, x) {
+    openSheet((p, close) => {
+      const inp = h('input', { value: x.name, maxlength: 31, autocomplete: 'off' });
+      const ok = h('button.primary', { onclick: () => withBusy(ok, async () => {
+        const st = await api('/m/blehid/x/rename', { host: x.id, name: inp.value });
+        close();
+        toast('Renamed', 'ok');
+        ctx.hid.st = st;
+        hidDraw(ctx, true);
+      }) }, 'Rename');
+      add(p, [h('h2', 'Rename ' + x.name), h('p.lead', 'The name ZIGMon and this page show (the host calls the remote by its own name).'),
+        h('div.field', h('span.lbl', 'Name'), inp), h('div.actions', h('button', { onclick: close }, 'Cancel'), ok)]);
+    });
+  }
+  function hidDraw(ctx, force) {
+    const st = ctx.hid.st;
+    if (!st || !ctx.hidTop) return;
+    if (!ctx.hid.ui) {
+      const ui = ctx.hid.ui = { hosts: {} };
+      clear(ctx.hidTop);
+      add(ctx.hidTop, h('div.grid.g2', hidStatusCard(ctx, ui), hidTryCard(ctx, ui)));
+    }
+    const ui = ctx.hid.ui, hosts = st.hosts || [], conn = hosts.find((x) => x.connected);
+    const [kind, word, note] = hidStatusWords(st);
+    ui.badge.className = 'badge ' + kind;
+    setText(ui.badge, word);
+    setText(ui.note, note);
+    showEl(ui.pairHelp, !!st.pairing_left);
+    showEl(ui.stop, !!st.pairing_left);
+    showEl(ui.pair, !st.pairing_left);
+    ui.pair.disabled = !st.server || hosts.length >= (st.most || 3);
+    ui.pair.title = hosts.length >= (st.most || 3) ? (st.most || 3) + ' hosts are paired: forget one first' : '';
+    ui.disc.disabled = !conn;
+    const l = st.link || {}, sc = st.scan || {};
+    ui.kv.set('name', st.name);
+    ui.kv.set('adv', ({ pairing: 'pairing (discoverable)', reconnecting: 'for the paired hosts (not discoverable)', connected: 'no - a host is connected', off: 'no' })[st.advertising] || st.advertising);
+    ui.kv.set('hosts', hosts.length + ' of ' + (st.most || 3) + (st.switching ? ' · switching (' + st.switching + ' s)' : ''));
+    ui.kv.set('link', l.profile ? cap(l.profile) + ': ' + fmtNum(l.min_ms, 1) + '–' + fmtNum(l.max_ms, 1) + ' ms, latency ' + l.latency : '');
+    ui.kv.set('scan', sc.listening ? sc.window_ms + ' of ' + sc.interval_ms + ' ms (' + sc.pct + ' %' + (sc.why === 'hid link' ? ', less while a host is connected' : '') + ')' : 'not scanning');
+    for (const b of ui.keys) b.disabled = !conn;
+    ui.type.disabled = !conn || st.typing;
+    setText(ui.tryNote, conn ? 'Keys go to ' + conn.name + '.' : 'Nothing is connected: the keys wait for a host.');
+    // the hosts: built again when they change, patched otherwise
+    const key = hosts.map((x) => x.id + '\u0000' + x.name).join('\u0001');
+    const cnt = $('#hid-count');
+    if (cnt) patch(cnt, hosts.length + ' of ' + (st.most || 3));
+    if (force || key !== ctx.hid.hostsKey) {
+      ctx.hid.hostsKey = key;
+      ui.hosts = {};
+      clear(ctx.cards);
+      if (!hosts.length) {
+        ctx.cards.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('bt'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No host paired yet'),
+          h('div', 'Up to ' + (st.most || 3) + ' TVs, streamers or computers; one holds the link at a time.')));
+      }
+      for (const x of hosts) { const c = hidHostCard(ctx, x); ui.hosts[x.id] = c; ctx.cards.appendChild(c.el); }
+    }
+    for (const x of hosts) {
+      const c = ui.hosts[x.id];
+      if (!c) continue;
+      c.badge.className = 'badge ' + (x.connected ? 'ok' : conn ? 'plain' : st.advertising === 'reconnecting' ? 'warn' : 'plain');
+      setText(c.badge, x.connected ? 'Connected' : conn ? 'Idle' : st.advertising === 'reconnecting' ? 'Waiting' : 'Idle');
+      c.icon.className = 'ent-icon' + (x.connected ? ' on' : '');
+      c.kv.set('addr', x.address + (x.random ? ' (random)' : ''));
+      c.kv.set('seen', x.connected ? 'now' : x.last_seen ? ago(x.last_seen) : 'not yet');
+      c.kv.set('key', x.last_key || '');
+      c.kv.set('paired', x.paired_at ? fmtDate(x.paired_at) : '');
+      c.conn.hidden = x.connected;
+    }
+  }
   function efrPage(page, ctx) {
     ctx.efr = ctx.efr || {};
     ctx.efrUi = null;

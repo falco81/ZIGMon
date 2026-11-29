@@ -50,6 +50,9 @@ struct DutyNow {
   const char* why;
 };
 DutyNow dutyNow();
+// (BLE HID, PROTOCOL.md 19.4) A BLE HID host holds a link to the gateway: the scan's window shrinks so the link's
+// connection events find the radio free (hid_sched.h: 30 of 100 ms beside Wi-Fi, 60 of 100 with the whole radio).
+void setLinkUp(bool up);
 
 struct Stats {
   bool scanning;          // the radio listens now
