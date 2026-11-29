@@ -29,6 +29,144 @@
     }
     return el;
   }
+  // ---- live refresh that leaves the user alone (1.3.0) --------------------------------------------------
+  // Pages poll the gateway (startPoll) and draw their cards again from the answer. Drawing again must never
+  // take away what the user is doing, so every page and every new card follows these rules:
+  //   * isBusy(el): true while the user is at work in el (default: the page) - focus in a text field, a select
+  //     or a textarea, a pointer held down, a text selection, an open sheet, a key typed in the last 1.5 s.
+  //     startPoll skips a tick then (the next one tries again), and so does interacting(ctx), which the module
+  //     views' own refresh functions ask. A card with a refresh loop of its own asks isBusy(card) first.
+  //   * clear(el): use it instead of el.textContent = '' for anything that is drawn again. It notes what the
+  //     user had there - values typed but not saved (matched by name / data-key / aria-label / placeholder /
+  //     field label, and order), the focused field and its caret, open <details>, scroll positions (a list
+  //     scrolled to its end stays at its end), the window's scroll, a text selection whose text is unchanged -
+  //     and puts it back on the new content once the synchronous draw is done (a microtask).
+  //   * patch(el, text): set a live value only when it changed (a text node that stays keeps a selection).
+  //   * A value saved (its form submitted) is no longer "typed": the gateway's answer is drawn from then on.
+  //     A password field's typing is kept only while it has the focus.
+  //   * A click on a link card that ends a text selection does not follow the link.
+  const UI = { down: null, typed: 0, edited: new WeakSet() };
+  const TEXTY = /^(text|search|number|password|email|url|tel|date|time|datetime-local|month|week)$/;
+  function isEditable(a) {
+    if (!a || a.nodeType !== 1) return false;
+    if (a.isContentEditable || a.tagName === 'SELECT' || a.tagName === 'TEXTAREA') return true;
+    return a.tagName === 'INPUT' && TEXTY.test(a.type || 'text');
+  }
+  function selIn(el) {
+    const s = window.getSelection && window.getSelection();
+    if (!s || s.isCollapsed || !s.rangeCount) return false;
+    try { return s.getRangeAt(0).intersectsNode(el); } catch (e) { return false; }
+  }
+  function isBusy(el) {
+    el = el || $('#view');
+    if (!el) return false;
+    const sh = $('#sheet');
+    if (sh && !sh.hidden && !sh.contains(el)) return true;
+    const a = document.activeElement;
+    if (a && el.contains(a) && isEditable(a)) return true;
+    if (UI.down && UI.down.isConnected && el.contains(UI.down)) return true;
+    if (Date.now() - UI.typed < 1500 && a && el.contains(a)) return true;
+    return selIn(el);
+  }
+  document.addEventListener('pointerdown', (e) => { UI.down = e.target; }, true);
+  for (const t of ['pointerup', 'pointercancel', 'dragend']) document.addEventListener(t, () => { UI.down = null; }, true);
+  window.addEventListener('blur', () => { UI.down = null; });
+  const markEdited = (e) => {
+    const t = e.target;
+    if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && t.type !== 'file' && t.type !== 'range') { UI.edited.add(t); UI.typed = Date.now(); }
+  };
+  document.addEventListener('input', markEdited, true);
+  document.addEventListener('change', markEdited, true);
+  document.addEventListener('submit', (e) => { for (const c of e.target.querySelectorAll('input,textarea,select')) UI.edited.delete(c); }, true);
+  // a drag that selects text inside a link card ends with a click on it: keep the selection, do not navigate
+  document.addEventListener('click', (e) => {
+    const card = e.target && e.target.closest && e.target.closest('.card.link');
+    if (card && !e.target.closest('button,a,input,select,textarea,label') && selIn(card)) { e.stopPropagation(); e.preventDefault(); }
+  }, true);
+
+  function ctlKey(c) {
+    const f = c.closest('.field'), l = f && f.querySelector('span,.lbl');
+    return c.tagName + '|' + (c.type || '') + '|' + (c.name || c.dataset.key || c.getAttribute('aria-label') || c.placeholder || (l ? l.textContent.slice(0, 40) : ''));
+  }
+  const detKey = (d) => { const s = d.querySelector('summary'); return s ? s.textContent.slice(0, 60) : ''; };
+  const scrollKey = (el) => el.tagName + '.' + (typeof el.className === 'string' ? el.className : '');
+  function keyed(root, sel, keyf) {
+    const n = new Map(), out = [];
+    for (const el of root.querySelectorAll(sel)) { const k = keyf(el), i = n.get(k) || 0; n.set(k, i + 1); out.push([k + '#' + i, el]); }
+    return out;
+  }
+  function nodePath(root, node) {
+    const p = [];
+    for (let n = node; n && n !== root; n = n.parentNode) { if (!n.parentNode) return null; p.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n)); }
+    return p;
+  }
+  function atPath(root, p) { let n = root; for (const i of p || []) n = n && n.childNodes[i]; return n || null; }
+  // What the user has in el, to put back on what replaces it (see the rules above).
+  function keep(el) {
+    const st = { el, vals: [], focus: null, open: [], scroll: [], win: window.scrollY, sel: null };
+    const a = document.activeElement;
+    for (const [k, c] of keyed(el, 'input,textarea,select', ctlKey)) {
+      if (UI.edited.has(c) && (c.type !== 'password' || c === a)) st.vals.push([k, c.type === 'checkbox' || c.type === 'radio' ? { checked: c.checked } : { value: c.value }]);
+      if (c === a) {
+        st.focus = { k };
+        try { st.focus.ss = c.selectionStart; st.focus.se = c.selectionEnd; st.focus.sd = c.selectionDirection; } catch (e) { /* no caret */ }
+      }
+    }
+    if (a && !st.focus && a !== el && el.contains(a) && a.tagName === 'BUTTON') st.focus = { k: a.textContent.trim().slice(0, 40), btn: true };
+    for (const [k, d] of keyed(el, 'details', detKey)) if (d.open) st.open.push(k);
+    for (const [k, s] of keyed(el, '*', scrollKey).concat([['root', el]])) {
+      if (s.scrollTop > 0 || s.scrollLeft > 0) st.scroll.push([k, s.scrollTop, s.scrollLeft, s.scrollTop + s.clientHeight >= s.scrollHeight - 4]);
+    }
+    const s = window.getSelection && window.getSelection();
+    if (s && !s.isCollapsed && s.rangeCount && el.contains(s.anchorNode) && el.contains(s.focusNode)) {
+      const ap = nodePath(el, s.anchorNode), fp = nodePath(el, s.focusNode);
+      if (ap && fp) st.sel = { ap, ao: s.anchorOffset, at: s.anchorNode.nodeValue, fp, fo: s.focusOffset, ft: s.focusNode.nodeValue };
+    }
+    return st;
+  }
+  function restore(st) {
+    const el = st.el;
+    if (!el.isConnected) return;
+    const ctl = new Map(keyed(el, 'input,textarea,select', ctlKey));
+    for (const [k, v] of st.vals) {
+      const c = ctl.get(k);
+      if (!c) continue;
+      if ('checked' in v) { if (c.checked !== v.checked) { c.checked = v.checked; UI.edited.add(c); } }
+      else if (c.value !== v.value) { c.value = v.value; UI.edited.add(c); }
+    }
+    for (const [k, d] of keyed(el, 'details', detKey)) if (st.open.includes(k)) d.open = true;
+    if (st.scroll.length) {
+      const sc = new Map(keyed(el, '*', scrollKey).concat([['root', el]]));
+      for (const [k, top, left, end] of st.scroll) {
+        const s = sc.get(k);
+        if (s) { s.scrollTop = end && k !== 'root' ? s.scrollHeight : top; s.scrollLeft = left; }
+      }
+    }
+    const now = document.activeElement;
+    if (st.focus && !(now && now !== el && el.contains(now))) {
+      const c = st.focus.btn ? Array.from(el.querySelectorAll('button')).find((b) => b.textContent.trim().slice(0, 40) === st.focus.k) : ctl.get(st.focus.k);
+      if (c && !c.disabled) {
+        try { c.focus({ preventScroll: true }); } catch (e) { c.focus(); }
+        if (st.focus.ss !== undefined && st.focus.ss !== null) { try { c.setSelectionRange(st.focus.ss, st.focus.se, st.focus.sd); } catch (e) { /* no caret */ } }
+      }
+    }
+    if (st.sel) {
+      const an = atPath(el, st.sel.ap), fn = atPath(el, st.sel.fp);
+      if (an && fn && an.nodeValue === st.sel.at && fn.nodeValue === st.sel.ft) { try { window.getSelection().setBaseAndExtent(an, st.sel.ao, fn, st.sel.fo); } catch (e) { /* gone */ } }
+    }
+    if (Math.abs(window.scrollY - st.win) > 1) window.scrollTo(window.scrollX, st.win);
+  }
+  // el.textContent = '', keeping what the user had there (put back once the caller has drawn it again).
+  function clear(el) {
+    if (!el) return el;
+    const st = el.firstChild ? keep(el) : null;
+    el.textContent = '';
+    if (st) queueMicrotask(() => restore(st));
+    return el;
+  }
+  // A live value: changed only when it differs, so a selection in it (or its node) survives.
+  function patch(el, text) { if (el && el.textContent !== String(text)) el.textContent = String(text); return el; }
+
   // Icons: constant SVG paths (never user data).
   const P = {
     home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
@@ -320,7 +458,8 @@
   function stopPoll() { if (S.poll) { clearInterval(S.poll); S.poll = null; } }
   function startPoll(fn, ms) {
     stopPoll();
-    S.poll = setInterval(() => { if (!document.hidden && $('#sheet').hidden) fn(); }, ms || 2500);
+    // a tick while the user is at work on the page (isBusy) is skipped: the next one tries again
+    S.poll = setInterval(() => { if (!document.hidden && $('#sheet').hidden && !isBusy($('#view'))) fn(); }, ms || 2500);
   }
 
   async function logout() {
@@ -475,6 +614,10 @@
     }
     if (token !== S.pageToken) return;
     if (S.safe && S.safe.safe_mode) page.prepend(safeBanner13(S.safe));   // (1.3)
+    // the same page drawn again (a poll, an action's answer): what the user had stays (clear), no fade-in
+    const again = view.dataset.path === r.path;
+    view.dataset.path = r.path;
+    if (again) { clear(view); view.appendChild(page); return; }
     view.textContent = '';
     view.appendChild(page);
     view.style.animation = 'none';
@@ -586,7 +729,7 @@
       });
     }
     function showNets(list) {
-      nets.textContent = '';
+      clear(nets);
       nets.hidden = false;
       netsHint.hidden = true;
       if (!list.length) nets.appendChild(h('div.item', h('span.dim', 'No networks found')));
@@ -630,7 +773,7 @@
     let busy = false, done = false;
     const draw = (kind, ...kids) => {
       bar.className = 'pending ' + kind;
-      bar.textContent = '';
+      clear(bar);
       add(bar, [icon(kind === 'ok' ? 'check' : kind === 'crit' ? 'alert' : 'clock'), h('div', kids)]);
       bar.hidden = false;
     };
@@ -914,11 +1057,11 @@
   const TEST_NAMES = { dns: 'DNS', tcp: 'TCP', https: 'HTTPS', ntp: 'NTP', ping: 'Ping' };
   // The last test's result: one full-width panel under the tests; its test's card is marked.
   function drawResult(el, r) {
-    el.textContent = '';
+    clear(el);
     for (const k in S.testTiles || {}) {
       const tl = S.testTiles[k];
       tl.card.classList.toggle('ran', k === r.kind);
-      tl.state.textContent = '';
+      clear(tl.state);
       if (k === r.kind) add(tl.state, r.running ? badge('Running', 'info') : badge(r.ok ? 'OK' : 'Failed', r.ok ? 'ok' : 'crit'));
     }
     if (!r.kind) { add(el, [h('h2', icon('gauge'), 'Last result'), h('div.dim', 'Run a test above: its result appears here.')]); return; }
@@ -1055,8 +1198,8 @@
           h('div.row', ident, reboot)),
         h('div.zone', h('div', h('div.t', { style: 'color:#ff8a83' }, 'Factory reset'), h('div.help', 'Erases Wi-Fi, the password, the ZIGMon pairing, every module\'s settings (locks and keys) and the certificate. Cannot be undone.')),
           h('div.row', reset)))]);
-    setTimeout(() => { log.scrollTop = log.scrollHeight; }, 0);
-    const rec = page.querySelector('#recovery13');   // (1.3) the backup, health and recovery
+    setTimeout(() => { if (!log.scrollTop) log.scrollTop = log.scrollHeight; }, 0);   // (a redraw keeps where the user scrolled to: clear)
+    const rec = page.querySelector('#recovery13');   // (1.3) the backup, restarts and recovery
     if (rec) await systemExtras13(rec, s);
   }
   // (Ethernet) The board profile: what it has, its pins (and where they come from), its hardware settings.
@@ -1609,7 +1752,7 @@
         ' - not the .merged, .bootloader or .partitions file. Keep the same partition scheme as the one the gateway was flashed with.'));
     if (busy) { zone.classList.add('off'); inp.disabled = true; }
     const pick = async (file) => {
-      detail.textContent = '';
+      clear(detail);
       if (!file) return;
       const buf = new Uint8Array(await file.arrayBuffer());
       const info = inspectImage(buf, run.chip, run.board);
@@ -1717,7 +1860,7 @@
     const d = ctx.d, ss = d.states, sc = d.schema || {};
     const ent = (id) => d.entities.find((x) => x.id === id) || { id, name: id, actions: [] };
     const set = (eid, action, v) => sendCommand(ctx, ent(eid), action, v);
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
     const cards = [];
     for (const L of sc.board_leds || []) {
       const isLink = L.role === 'link';
@@ -1757,7 +1900,7 @@
     const avail = st.available !== false && a.pin !== -1;
     const idLeft = a.identify || 0;
     const set = (eid, action, v) => sendCommand(ctx, ent(eid), action, v);
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
 
     // -- the RGB LED
     const dot = h('span.led-dot' + (mode !== 'off' ? '.lit' : ''));
@@ -1877,7 +2020,7 @@
   function drawFinder(ctx) {
     const el = ctx.finderEl, f = ctx.find;
     if (!el) return;
-    el.textContent = '';
+    clear(el);
     el.className = '';
     if (f && f.running) {
       el.className = 'finder';
@@ -1907,7 +2050,7 @@
   }
   function drawScanLine(ctx) {
     const sc = (ctx.d.discover || {}).scan || {};
-    ctx.scanEl.textContent = '';
+    clear(ctx.scanEl);
     const cont = sc.window >= sc.period;
     add(ctx.scanEl, [h('span.dot.' + (sc.scanning ? 'ok' : 'plain')), sc.scanning ? 'Listening' : 'Idle',
       ' · ', cont ? 'all the time' : sc.window + ' s every ' + sc.period + ' s',
@@ -1973,7 +2116,7 @@
         last = r;
         const all = (r.results || []).slice().sort((a, b) => (b.rssi || -127) - (a.rssi || -127));
         const res = flt && flt.checked ? all.filter(opts.filter[1]) : all;
-        list.textContent = '';
+        clear(list);
         if (!res.length) list.appendChild(h('div.item', h('span.dim', r.running ? 'Listening...' : all.length ? 'All ' + all.length + ' hidden by the filter.' : emptyText)));
         for (const x of res) list.appendChild(row(x, () => api('/m/' + ctx.id + '/discover').then(draw).catch(() => {})));
         const left = r.left || 0;
@@ -1993,7 +2136,7 @@
         while (r.running && !stopped && !$('#sheet').hidden) {
           await new Promise((res) => setTimeout(res, 1500));
           try { r = await api('/m/' + ctx.id + '/discover'); } catch (e) { break; }
-          if (!stopped) draw(r);
+          if (!stopped && (!r.running || !isBusy(list))) draw(r);   // not while the user reads / selects in the list
         }
       };
       again.addEventListener('click', () => { total = 0; run(); });
@@ -2013,7 +2156,7 @@
   }
   function sensorsDraw(ctx) {
     const d = ctx.d;
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
     if (!d.items.length) {
       ctx.cards.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('thermo'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No sensors yet'),
         h('div', 'Find sensors listens for half a minute and lists what it can read: ' + FORMAT_HINT),
@@ -2118,7 +2261,7 @@
   }
   function presenceDraw(ctx) {
     const d = ctx.d;
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
     if (!d.items.length) {
       ctx.cards.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('presence'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No tags yet'),
         h('div', 'A tag is an iBeacon (a beacon, or a phone running an iBeacon app) or a device with a fixed address: a key finder, a band. Find nearby lists them with their signal.'),
@@ -2297,7 +2440,7 @@
     try {
       while (ctx.token === S.pageToken && ctx.learn && ctx.learn.learning) {
         await new Promise((res) => setTimeout(res, 1000));
-        if (!$('#sheet').hidden) continue;
+        if (!$('#sheet').hidden || isBusy()) continue;
         const r = await api('/m/' + ctx.id + '/x/learn').catch(() => null);
         if (!r || ctx.token !== S.pageToken) continue;
         const was = JSON.stringify((ctx.learn || {}).captures || []);
@@ -2312,7 +2455,7 @@
     const card = h('div.card.learn');
     ctx.drawLearn = () => {
       const l2 = ctx.learn || { learning: false, captures: [] };
-      card.textContent = '';
+      clear(card);
       ctx.learnLeft = h('span.mono', learnTimer(l2));
       const btn = l2.learning ? h('button.danger', { type: 'button' }, icon('x'), 'Stop') : h('button.primary', { type: 'button' }, icon('play'), 'Start learning');
       btn.addEventListener('click', () => withBusy(btn, () => learnToggle(ctx, !l2.learning)));
@@ -2356,7 +2499,7 @@
     const units = (d.items || []).filter((x) => x.kind === 'ac');
     const buttons = (d.items || []).filter((x) => x.kind === 'button');
     ctx.cards.className = 'irrf';
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
     // -- settings
     const en = h('input.toggle', { type: 'checkbox', checked: on, 'aria-label': 'Infrared on or off' });
     const tx = pinIn(st.send_pin), rx = pinIn(st.recv_pin);
@@ -2490,7 +2633,7 @@
       const fill = () => {
         const q = filter.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
         const cur = proto.value || (u ? u.protocol : '');
-        proto.textContent = '';
+        clear(proto);
         const list = all.filter((x) => !q || x.replace(/_/g, '').includes(q));
         for (const x of list) proto.appendChild(h('option', { value: x }, x.replace(/_/g, ' ')));
         if (!list.length) proto.appendChild(h('option', { value: '' }, 'No match'));
@@ -2597,7 +2740,7 @@
     const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
     const items = d.items || [];
     ctx.cards.className = 'irrf';
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
     ctx.rfRadio = ctx.rfRadio || st.radio || 'cc1101';
     const en = h('input.toggle', { type: 'checkbox', checked: on, 'aria-label': '433 MHz on or off' });
     const P = {};
@@ -2760,7 +2903,7 @@
   function lrView(ctx) {
     const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
     ctx.cards.className = 'irrf lr';
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
     const en = h('input.toggle', { type: 'checkbox', checked: on, 'aria-label': 'Light remotes on or off' });
     if (ctx.lrNrf === undefined) ctx.lrNrf = !!st.nrf24;
     if (ctx.lrBle === undefined) ctx.lrBle = !!st.ble;
@@ -2850,7 +2993,7 @@
   }
   async function lrRunTest(ctx, btn, res) {
     await withBusy(btn, async () => {
-      res.textContent = '';
+      clear(res);
       add(res, h('div.help.lr-test-run', 'Testing: SPI, then one packet with a CE pulse, then about a second of listening to the gateway\'s own Wi-Fi...'));
       await api('/m/lightremote/x/radio_test', {});
       let r = null;
@@ -2861,7 +3004,7 @@
       }
       ctx.lrTest = r && !r.running ? r : { ok: false, text: 'No answer from the gateway in time' };
       ctx.dirty = false;
-      res.textContent = '';
+      clear(res);
       add(res, lrTestSteps(ctx.lrTest));
       if (ctx.drawDiag) { ctx.diag = await api('/m/lightremote/x/diag').catch(() => ctx.diag); ctx.drawDiag(); }
     });
@@ -2876,7 +3019,7 @@
       api('/m/lightremote/x/radio_test').then((r) => {
         if (!r || r.running || !r.done || ctx.lrTest) return;
         ctx.lrTest = r;
-        res.textContent = '';
+        clear(res);
         add(res, lrTestSteps(r));
       }).catch(() => null);
     }
@@ -3014,7 +3157,7 @@
         const r = await api('/m/lightremote/x/pair', { entity: l.entity, unpair, next: !!nextVariant });
         state.tries++;
         if (r.variant_label) state.variant = r.variant_label;
-        result.textContent = '';
+        clear(result);
         add(result, [h('div', h('span.blink'), ' Sent' + (state.variant ? ' (' + state.variant + ')' : '') + '. Did the lamp blink or switch?'),
           h('div.actions', { style: 'margin-top:10px' }, h('button.primary', { type: 'button', onclick: () => { close(); toast(unpair ? 'Unpaired' : 'Paired ' + l.name, 'ok'); render(); } }, icon('check'), 'Yes, it answered'))]);
         if (next) next.hidden = false;
@@ -3086,7 +3229,7 @@
     ctx.drawLearn = () => {
       const l = ctx.learn || { mode: 'off', heard: [], sniff: [], captures: [] };
       const st = ctx.d.settings || {};
-      card.textContent = '';
+      clear(card);
       const running = l.mode === 'detect' || l.mode === 'sniff' || l.mode === 'listen';
       ctx.learnLeft = h('span.mono', learnTimer(l));
       const mk = (mode, label, ic, cls) => {
@@ -3205,7 +3348,7 @@
       const running = g.mode === 'activity' || g.mode === 'target';
       const act = g.activity || {}, tg = g.target || {};
       const sweeps = (act.sweeps || [0, 0]);
-      card.textContent = '';
+      clear(card);
       const start = (body, label, ic, cls) => h('button' + (cls || ''), { type: 'button', disabled: !up, onclick: (ev) => withBusy(ev.currentTarget, async () => {
         ctx.diag = await api('/m/lightremote/x/diag', body);
         ctx.drawDiag();
@@ -3338,7 +3481,7 @@
     try {
       while (ctx.token === S.pageToken && ctx.diag && (ctx.diag.mode === 'activity' || ctx.diag.mode === 'target')) {
         await new Promise((res) => setTimeout(res, 1000));
-        if (!$('#sheet').hidden) continue;
+        if (!$('#sheet').hidden || isBusy()) continue;
         const r = await api('/m/lightremote/x/diag').catch(() => null);
         if (!r || ctx.token !== S.pageToken) continue;
         const was = ctx.diag.mode;
@@ -3420,7 +3563,7 @@
     try {
       while (ctx.token === S.pageToken && ctx.learn && LR_DETECTING.includes(ctx.learn.mode)) {
         await new Promise((res) => setTimeout(res, 1000));
-        if (!$('#sheet').hidden) continue;
+        if (!$('#sheet').hidden || isBusy()) continue;
         const r = await api('/m/lightremote/x/detect').catch(() => null);
         if (!r || ctx.token !== S.pageToken) continue;
         const pick = (x) => JSON.stringify([x.heard, x.sniff, x.captures, x.mode, x.counters, x.bursts, x.raw, x.phase, x.base_left_s]);
@@ -3457,7 +3600,7 @@
   function efrDraw(ctx) {
     const st = ctx.efr.st;
     if (!st || !ctx.efrTop) return;
-    ctx.efrTop.textContent = '';
+    clear(ctx.efrTop);
     add(ctx.efrTop, [efrStatusCard(ctx, st), efrFwCard(ctx, st)]);
     efrDrawSpec(ctx);
   }
@@ -3563,7 +3706,7 @@
         if (!f) return;
         const buf = new Uint8Array(await f.arrayBuffer());
         const g = efrGbl(buf);
-        detail.textContent = '';
+        clear(detail);
         if (!g.ok) { add(detail, banner('crit', 'alert', h('b', f.name + ': not installable'), h('div', g.why))); return; }
         const conf = textIn('', { placeholder: st.confirm_word, autocomplete: 'off' });
         const go = h('button.primary', { onclick: async () => {
@@ -3600,7 +3743,7 @@
     const el = ctx.efrSpec;
     if (!el) return;
     const st = ctx.efr.st || {}, on = !!(ctx.d.settings || {}).spectrum, sp = ctx.efr.sp;
-    el.textContent = '';
+    clear(el);
     if (!on || st.state !== 'ready') {
       const sw = h('button.primary', { onclick: (e) => withBusy(e.currentTarget, async () => { await api('/m/efr32radio/settings', { spectrum: true }); ctx.d = await api('/m/efr32radio'); efrRefresh(ctx, true); }) }, icon('wave'), 'Switch the spectrum on');
       add(el, h('div.empty', icon('wave'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, st.state !== 'ready' ? 'Needs ZIGMon radio on the EFR32' : 'The spectrum is off'),
@@ -3776,21 +3919,21 @@
     if (on || own) startPoll(() => { if (token === S.pageToken) ctx.refresh(); }, ctx.view && ctx.view.poll || 2000);
   }
   // A slider being dragged, a field being typed in, a command just sent: no redraw now.
+  // (1.3.0) the whole page counts, not only ctx.cards: the EFR32 card's typed REPLACE lives in ctx.efrTop,
+  // a view's settings form beside its cards (isBusy, at the top of this file)
   function interacting(ctx) {
     if (Date.now() < (ctx.hold || 0) || ctx.dirty) return true;
-    const a = document.activeElement;
-    if (!a || !ctx.cards.contains(a)) return false;
-    return a.tagName === 'SELECT' || a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && a.type !== 'checkbox' && a.type !== 'range');
+    return isBusy($('#view')) || isBusy(ctx.cards);
   }
 
   function drawEntities(ctx) {
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
     if (!ctx.d.entities.length) ctx.cards.appendChild(h('div.empty', icon('box'), 'Nothing here yet.'));
     for (const e of ctx.d.entities) ctx.cards.appendChild(entityCard(ctx, e, null));
   }
   function drawItems(ctx) {
     const { d, col } = ctx;
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
     if (!d.items.length) {
       ctx.cards.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon(d.module.icon), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No ' + (col.item || 'item') + 's yet'),
         h('div', col.import ? 'Add one by hand, pick it from a BLE scan, or import your locks from your Yeelock account.' : 'Add the first one.'),
@@ -3964,7 +4107,7 @@
       const body = h('div');
       const show = (t) => {
         for (const b of tabBar.children) b.classList.toggle('on', b.dataset.t === t);
-        body.textContent = '';
+        clear(body);
         if (t === 'hand') handTab(body, prefill);
         else if (t === 'scan') scanTab(body);
         else importTab(body);
@@ -4019,7 +4162,7 @@
           });
         }
         function draw(res) {
-          list.textContent = '';
+          clear(list);
           list.hidden = false;
           if (!res.length) list.appendChild(h('div.item', h('span.dim', 'Nothing found. Wake the lock (touch it) and scan again.')));
           for (const x of res) {
@@ -4057,7 +4200,7 @@
         });
       }
       function pick(el, res) {
-        el.textContent = '';
+        clear(el);
         if (!res.length) { el.appendChild(banner('warn', 'info', 'The account has no locks.')); return; }
         const list = h('div.list');
         const boxes = [];
@@ -4124,7 +4267,7 @@
       const form = h('form.pair-grid.item13');
       const ins = {};
       const draw = () => {
-        form.textContent = '';
+        clear(form);
         for (const f of fields) {
           if (f.readonly || !whenOk(f, it)) continue;
           const el = ins[f.key] || (ins[f.key] = itemInput(f, it[f.key]));
@@ -4164,11 +4307,13 @@
     try { await saveList(ctx, key, listOf(ctx, key).filter((x) => x.id !== item.id), 'Deleted'); } catch (e) { fail(e); }
   }
   // The module's own card: its switch, its pins (as numbers), the rest of the scalar settings.
-  // (1.3) Live updates of the module pages. A page is drawn once (and again after a save); the poll only
+  // (1.3) Live updates of the module pages (with isBusy / clear, the rules at the top). A page is drawn once
+  // (and again after a save, through clear: what was typed stays); the poll only
   // patches the regions that show live values (liveSlot13): each is drawn again when what it shows changed,
   // and never while the user is in it - focused on a control, selecting its text - or while a command is
   // being answered. The settings cards (modCard13) are never drawn again by a poll: typing survives.
   function userIn13(el) {
+    if (isBusy(el)) return true;   // (the page's rule, app.js top) - and any control of the card focused:
     const a = document.activeElement;
     if (a && a !== document.body && el.contains(a)) return true;
     const sel = window.getSelection ? window.getSelection() : null;
@@ -4241,7 +4386,7 @@
   function gpioView(ctx) {
     const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
     ctx.cards.className = 'irrf';
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
     ctx.live13 = [];
     add(ctx.cards, [on ? null : offBanner('GPIO', null),
       st.problem ? banner('crit', 'alert', st.problem) : null,
@@ -4353,7 +4498,7 @@
   function i2cView(ctx) {
     const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
     ctx.cards.className = 'irrf';
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
     ctx.live13 = [];
     const scan = h('button', { type: 'button', disabled: !on || !st.bus_ok, onclick: () => i2cScan(ctx) }, icon('search'), 'Scan the bus');
     add(ctx.cards, [on ? null : offBanner('I2C sensors', null), on && st.bus_problem ? banner('crit', 'alert', st.bus_problem) : null,
@@ -4400,7 +4545,7 @@
   function owView(ctx) {
     const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
     ctx.cards.className = 'irrf';
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
     ctx.live13 = [];
     const sens = st.sensors || [];
     const fields = objField(ctx, 'sensors').item_fields || [];
@@ -4448,10 +4593,9 @@
   function rulesView(ctx) {
     const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
     ctx.cards.className = 'irrf';
-    ctx.cards.textContent = '';
+    clear(ctx.cards);
     ctx.live13 = [];
     const rules = st.rules || [];
-    const ents = ctx.ents || [];
     add(ctx.cards, [on ? null : offBanner('Local rules', null),
       st.allow_locks ? banner('warn', 'lock', h('b', 'Locks are allowed in local rules. '), 'A rule can lock, unlock or open a Yeelock with nobody asked - check each one.') : null,
       h('div.grid.g2', modCard13(ctx, 'Local rules', 'bolt', ['offline_s', 'allow_locks']),
@@ -4460,9 +4604,10 @@
     add(ctx.cards, section('Rules', h('button.primary', { type: 'button', disabled: !on, onclick: () => ruleSheet(ctx, null) }, icon('plus'), 'Add a rule')));
     const list = h('div.list.rules13');
     if (!rules.length) list.appendChild(h('div.empty', icon('bolt'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No rule yet'), 'For example: when the GPIO button is pressed, toggle the relay - also while ZIGMon is down.'));
-    for (const r of rules) list.appendChild(liveSlot13(ctx, () => ({ key: liveKey13(ctx, 'localrules.' + r.id), el: ruleRow13(ctx, r, ents, on) })));
+    // (the names of the entities arrive once: the rows are drawn again with them, the rest of the page stays)
+    for (const r of rules) list.appendChild(liveSlot13(ctx, () => ({ key: liveKey13(ctx, 'localrules.' + r.id) + '|' + (ctx.ents ? ctx.ents.length : -1), el: ruleRow13(ctx, r, ctx.ents || [], on) })));
     ctx.cards.appendChild(list);
-    if (!ctx.ents) rulesLoad(ctx).then(() => { if (ctx.token === S.pageToken && !ctx.dirty && !userIn13(ctx.cards)) rulesView(ctx); });
+    if (!ctx.ents) rulesLoad(ctx).then(() => { if (ctx.token === S.pageToken) for (const p of ctx.live13 || []) p(); });
   }
   // One rule's row: its switch and how often it fired follow the state of localrules.<id> (attrs count, fired_at).
   function ruleRow13(ctx, r0, ents, on) {
@@ -4496,7 +4641,7 @@
       };
       const st = {};
       const draw = () => {
-        body.textContent = '';
+        clear(body);
         add(body, fld('Name', name));
         const trig = h('select', Object.entries({ press: 'A button is pressed', state: 'A sensor or switch changes', above: 'A value rises above', below: 'A value falls below', time: 'At a time of day', offline: 'ZIGMon is unreachable' }).map(([v, l]) => h('option', { value: v }, l)));
         trig.value = it.trigger;
@@ -4710,7 +4855,7 @@
       const typed = textIn('', { placeholder: 'restore', 'aria-label': 'type restore' });
       const go = h('button.danger', { type: 'button' }, 'Restore and restart');
       const draw = () => {
-        list.textContent = '';
+        clear(list);
         for (const s of pv.sections || []) {
           const d = s.diff || {};
           const cb = boxes[s.id] || (boxes[s.id] = h('input', { type: 'checkbox', checked: s.here !== false && !s.flagged && !s.pairing }));
