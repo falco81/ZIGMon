@@ -17,6 +17,7 @@
 
 #include "ble_adv.h"
 #include "blepresence_logic.h"
+#include "core_board.h"
 #include "core_blescan.h"
 #include "core_events.h"
 #include "core_json.h"
@@ -32,7 +33,7 @@ using namespace blepresence;
 
 const char* const MOD_ID = "blepresence";
 const size_t MAX_TAGS = 16;
-const size_t MAX_LEARN = 32;
+const size_t MAX_LEARN = GW_SMALL_PSRAM ? 24 : 32;   // (Ethernet) 2 MB PSRAM: fewer
 const uint16_t LEARN_S = 20;
 const int DEF_THRESHOLD = -85;
 const uint16_t DEF_AWAY_S = 120;

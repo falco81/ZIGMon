@@ -9,6 +9,8 @@
 #include <WiFi.h>
 
 #include "core_auth.h"
+#include "core_board_hw.h"
+#include "core_eth.h"
 #include "core_cert.h"
 #include "core_config.h"
 #include "core_events.h"
@@ -120,8 +122,9 @@ void addWifi(JsonObject w) {
   NetConfig& n = config::net();
   w["configured"] = n.ssid[0] != 0;
   w["ssid"] = n.ssid;
-  w["connected"] = net::connected();
-  w["ip"] = net::ip();
+  w["connected"] = net::wifiConnected();
+  w["ip"] = net::wifiConnected() ? WiFi.localIP().toString() : String("");
+  w["off"] = net::wifiOff();   // (Ethernet) the radio is off (priority eth_only)
   w["rssi"] = net::rssi();
   w["hostname"] = n.hostname;
   w["dhcp"] = n.dhcp;
@@ -151,7 +154,21 @@ void overview(Ctx& c) {
   g["uptime"] = (uint32_t)(millis() / 1000);
   g["heap"] = (uint32_t)ESP.getFreeHeap();
   g["psram"] = havePsram();
+  g["board"] = board::key();            // (Ethernet)
+  g["board_name"] = board::current().name;
   addWifi(d["wifi"].to<JsonObject>());
+  // (Ethernet) the network as a whole, and Ethernet's own card
+  JsonObject nt = d["net"].to<JsonObject>();
+  nt["connected"] = net::connected();
+  nt["active"] = net::activeName();
+  nt["ip"] = net::ip();
+  nt["priority"] = eth::priorityName(config::net().eth.priority);
+  JsonObject e = d["eth"].to<JsonObject>();
+  e["available"] = eth::available();
+  e["board"] = board::current().ethernet;
+  e["enabled"] = eth::usesEth(config::net().eth.priority);
+  e["dhcp"] = config::net().eth.dhcp;
+  eth::statusJson(e["status"].to<JsonObject>());
   JsonObject t = d["time"].to<JsonObject>();
   t["set"] = clockSet();
   t["now"] = nowUnix();
@@ -320,8 +337,10 @@ void systemGet(Ctx& c) {
   d["log_level"] = log::levelName(log::level());
   d["identify"] = signal::identifyAvailable();
   d["sdk"] = ESP.getSdkVersion();
+  board::infoJson(d["board"].to<JsonObject>());   // (Ethernet) the board profile, its pins and settings
   JsonObject m = d["mem"].to<JsonObject>();
   mem::toJson(m);
+  m["psram_expected"] = board::current().psramBytes;   // what the board has (0: it depends)
   m["worker"] = worker::mode();
   d["local"] = net::formatLocal(nowUnix());
   LogCtx lc{d["log"].to<JsonArray>()};
@@ -396,6 +415,16 @@ void systemIdentify(Ctx& c) {
 void systemReboot(Ctx& c) {
   defer(Deferred::Reboot, 800);
   okEmpty(*c.r);
+}
+
+// (Ethernet) POST /api/system/board {radio, rj45_leds, link_led, eth_*}: the board's hardware.
+void systemBoard(Ctx& c) {
+  String err;
+  int st = board::settingsSet(c.in, "web UI", err);
+  if (st) { https::error(*c.r, st, err.c_str()); return; }
+  JsonDocument d(jsonAlloc());
+  board::infoJson(d["board"].to<JsonObject>());
+  ok(*c.r, d);
 }
 
 void systemFactoryReset(Ctx& c) {
@@ -652,6 +681,7 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/system/log") == 0 && post) systemLog(c);
     else if (strcmp(route, "/system/identify") == 0 && post) systemIdentify(c);
     else if (strcmp(route, "/system/reboot") == 0 && post) systemReboot(c);
+    else if (strcmp(route, "/system/board") == 0 && post) systemBoard(c);
     else if (strcmp(route, "/system/factory-reset") == 0 && post) systemFactoryReset(c);
     else if (strcmp(route, "/modules") == 0 && !post) modulesList(c);
     else if (strncmp(route, "/m/", 3) == 0) moduleRoute(c);

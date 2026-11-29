@@ -801,7 +801,7 @@ Nothing in sections 1-11 changes. Every ZIGMon release carries the compiled firm
 
 | File | |
 |---|---|
-| `firmware.json` | `{"product":"ZIGMon Gateway","name":"ZigmonGateway","version":"x.y.z","proto":1,"builds":[{"chip","file","size","sha256","build","fqbn","board":{...}}],"source":{"file","size","sha256","download_as":"ZigmonGateway.zip"},"built_with":{"core","arduino_cli","libs":{name:version}},"sources_sha256","built_at"}` - one build per chip; a reader ignores what it does not know. |
+| `firmware.json` | `{"product":"ZIGMon Gateway","name":"ZigmonGateway","version":"x.y.z","proto":1,"builds":[{"chip","file","size","sha256","build","fqbn","board":{...}}],"source":{"file","size","sha256","download_as":"ZigmonGateway.zip"},"built_with":{"core","arduino_cli","libs":{name:version}},"sources_sha256","built_at"}` - one build per chip; a reader ignores what it does not know. (5.61: `"board"` became a string and `"board_builds"` was added, section 13.) |
 | `firmware.json.sig` | the Ed25519 signature (64 raw bytes, `openssl pkeyutl -sign -rawin`) of `firmware.json`'s exact bytes by the release key (`deploy/release-keys/`). |
 | each `builds[].file` | the app image (`.bin`) with the `ZGWFW1` marker (10.1) of that version and chip. |
 | `source.file` | the Arduino IDE source package: one folder `ZigmonGateway/` with exactly the sketch's files. |
@@ -838,3 +838,58 @@ SHA-256 `firmware.json` names, and an image must carry the marker of that versio
    - `GET /api/esp`'s `firmware.repo[]` carries `origin` (`"github"` or `"upload"`) and `signed_by`;
      `firmware.github` the last fetch: `{"at","ok","error","version","signed_by","base","core","libs"}`.
    Redirects are followed only to `https://` on the same host or GitHub's own hosts.
+
+## 13. Board profiles and Ethernet (ZIGMon 5.61, additive)
+
+Nothing in sections 1-12 changes; everything here is additive, and a gateway or a manifest that
+says no board is the **generic** board (every gateway and image from before).
+
+1. **The board.** The firmware is built for a board profile (`esp32/ZigmonGateway/core_board.h`):
+   `generic` (any ESP32 / ESP32-S3 / ESP32-C3; the default) or `slzb-06mg26u` (the SMLIGHT
+   SLZB-06Mg26U: W5500 Ethernet, its EFR32 Zigbee radio held in reset). A board id is
+   `[a-z][a-z0-9-]{2,15}`. `hello` carries `"board"` and `"net"` (`"eth"` or `"wifi"`, the network
+   that carries the gateway); `describe` carries `"board"`; `GET /firmware`'s `running` carries
+   `"board"`.
+2. **The marker** (10.1) of a board's own image has a sixth field: `ZGWFW1|<version>|<chip>|<protocol>|<build>|<board>|`,
+   e.g. `ZGWFW1|1.1.0|esp32s3|1|1795908796|slzb-06mg26u|`. The generic image's marker is as before
+   (five fields, a NUL after it in rodata). A reader of five fields still finds both. The gateway
+   reads the sixth field as soon as it has streamed past, and refuses an image for another board
+   (no field = generic): `chunk` or `finish` answers 400 `"the image is for the board X, this
+   gateway is Y"` and the update is abandoned - whether it comes from ZIGMon, the web UI or GitHub.
+3. **The offer** (10.2): an entry may carry `"board"` (missing = generic). ZIGMon offers a gateway only
+   the entries of its chip and board, and names the board only when it is not the generic one. The
+   gateway's web UI offers Install only for its chip and board; an install request for another
+   board's entry answers 404.
+4. **firmware.json** (12): every build names its `"board"` (a string; the Arduino IDE settings,
+   which 1.1.0 wrote as `"board":{...}`, are now `"ide":{...}`; an object in `"board"` reads as
+   generic). **`"builds"`** holds the generic builds, one per chip, exactly as ZIGMon 5.60 and the
+   firmware 1.1.0 read it; **`"board_builds"`** holds the other boards' builds (ignored by them, so an
+   older reader never picks one). A board build may name its first-flash image:
+   `"factory":{"file","size","sha256","offset":0}` (bootloader, partition table, boot_app0 and the
+   app, for esptool). A reader takes the one build of its chip **and** board from both lists; two for
+   one chip and board are refused. `GET /api/fw/github` (12.1) carries `"board"`.
+5. **ZIGMon** (5.61) keeps one built-in entry per chip and board (Get latest from GitHub), refuses an
+   upload only when the same version, chip and board is there, and never sends a firmware of another
+   board: Update, the automatic and bulk updates and an install request pick the gateway's chip and
+   board. `GET /api/esp`: `firmware.repo[]` carries `board` and `board_name`, `firmware.boards` the
+   names, each gateway `board`, `board_name` and `fw.board`; a batch carries `board`.
+6. **Ethernet.** The priority: `wifi` (Wi-Fi only; the generic board's default), `eth_first` (Ethernet;
+   Wi-Fi joins only while Ethernet has had no address for 12 s, and leaves 10 s after it has one
+   again; the SLZB-06Mg26U's default, so its first boot without Wi-Fi is on Ethernet with DHCP),
+   `eth_only` (the Wi-Fi radio off). Remote configuration (10.3) has two more core sections:
+   - **`eth`**: `priority` (select), `mode` (`dhcp`|`static`), `ip`, `mask`, `gw`, `dns_mode`
+     (`auto`|`manual`), `dns1`, `dns2` - validated as `net` is, and applied by the same safe apply
+     (tried, kept once the gateway has an address again on either network, reverted after 60 s);
+     errors map to the same keys.
+   - **`board`**: `radio` (`reset`|`run`: the EFR32 held in reset, the default, or released - never
+     flashed or talked to), `rj45_leds` (bool), `link_led` (GPIO, -1..48), `eth_sck`, `eth_miso`,
+     `eth_mosi`, `eth_cs`, `eth_int`, `eth_rst` (GPIO -1..48; the W5500's, from the next start).
+   The web UI's API: `GET /api/net` carries `"eth":{"available","board","pins_set","settings":{the eth
+   section},"status":{"started","link","connected","ip","mask","gw","dns1","dns2","mac","speed","full_duplex","error"?},"priorities":[...]}`,
+   and `status.active` / `status.wifi_off`; `POST /api/net {"eth":{...}}` (alone) sets the eth
+   section; `GET /api/overview` adds `gateway.board`, `net` and `eth`; `GET /api/system` adds `board`
+   (the profile, its pins and their source, the settings, `restart_needed`) and `mem.psram_expected`;
+   `POST /api/system/board` sets the board section.
+7. **Pins.** The pins a board wires to its own parts are claimed for `board` and `eth` (11.4): a module
+   that asks for one is refused. On a board without a free GPIO header (`gpio_header: false`) `ir` and
+   `rf433` switch on only once one of their pins is set; their `description` says so.

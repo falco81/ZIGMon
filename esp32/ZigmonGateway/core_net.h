@@ -15,10 +15,17 @@ void apply();          // reconnects with config::net() as it is (no safe apply)
 void restartMdns();
 
 bool configured();
+// (Ethernet) on the network: Ethernet or Wi-Fi has an address. ip() is the address of the one that
+// carries the gateway (Ethernet first). rssi() and ssid() are Wi-Fi's.
 bool connected();
+bool wifiConnected();
 String ip();
 int rssi();
 String ssid();
+const char* activeName();       // "eth", "wifi" or ""
+bool wifiOff();                 // the Wi-Fi radio is off (priority eth_only)
+IPAddress gatewayIP();          // of the network that carries the gateway
+IPAddress dnsIP(uint8_t n);
 const char* hostname();
 
 // ---- (1.0.2) safe apply ----------------------------------------------------------------------

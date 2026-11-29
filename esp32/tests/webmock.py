@@ -14,7 +14,10 @@ state), "irrf-learn" (the same, learning, with captures); (1.0.3, the Firmware p
 (ZIGMon sending an update), "fw-pending" (a new firmware on trial), "fw-request" (an install asked
 of ZIGMon), "fw-none" (nothing offered), "fw-nota" (no second app partition); (1.1.0) "fw-github"
 (updates from GitHub on, a newer version seen there; Install downloads it and restarts), "fw-github-error"
-(on, the last check refused for its signature). An upload from the
+(on, the last check refused for its signature); (the board profiles) "slzb" (an SMLIGHT SLZB-06Mg26U on
+Ethernet: DHCP, no Wi-Fi set up, the EFR32 held in reset, 2 MB PSRAM), "slzb-wifi" (the same with the cable
+pulled: Wi-Fi joined as the fallback), "eth-static" (a generic board with a wired W5500, Ethernet first, a
+static address). An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down.
@@ -68,6 +71,55 @@ MEM = {'int_total': 327680, 'int_free': 96256, 'int_largest': 45056, 'int_min': 
        'warning': '', 'worker': 'one task, stack in PSRAM',
        'tasks': [{'name': 'gw_ble', 'free': 3420}, {'name': 'gw_poll', 'free': 3804}, {'name': 'gw_net', 'free': 5120},
                  {'name': 'loopTask', 'free': 4688}, {'name': 'httpd', 'free': 4100}, {'name': 'nimble_host', 'free': 1920}]}
+# (the board profiles) the SLZB-06Mg26U and Ethernet
+SLZB = MODE in ('slzb', 'slzb-wifi')
+ETH_ON = SLZB or MODE == 'eth-static'
+BOARD = ({'id': 'slzb-06mg26u', 'name': 'SMLIGHT SLZB-06Mg26U', 'ethernet': True, 'gpio_header': False,
+          'psram_expected': 2097152, 'psram_mode': 'quad', 'console': 'usb',
+          'source': 'SMLIGHT slzb-esphome hw_defs/06xu/r1_73.yaml; ostaninkf/slzb-06mu-bridge main/board.h (read over JTAG)',
+          'restart_needed': False,
+          'settings': {'radio': 'reset', 'rj45_leds': True, 'link_led': 45, 'eth_sck': 42, 'eth_miso': 41, 'eth_mosi': 39,
+                       'eth_cs': 2, 'eth_int': 38, 'eth_rst': 40},
+          'pins': [['W5500 SCK', 42], ['W5500 MISO', 41], ['W5500 MOSI', 39], ['W5500 CS', 2], ['W5500 INT', 38], ['W5500 RST', 40],
+                   ['status LED', 46, 'active low'], ['link LED', 45, 'active low'], ['RJ45 LEDs', 1, 'enabled low'],
+                   ['radio RESET', 21, 'held in reset'], ['button (BOOT)', 0], ['USB-C CC1 sense', 4],
+                   ['USB-C CC2 sense', 5], ['EFR32 UART RTS', 14], ['EFR32 UART CTS', 15], ['EFR32 BOOT', 16],
+                   ['EFR32 UART (ESP TX)', 17], ['EFR32 UART (ESP RX)', 18], ['I2C SCL', 43], ['I2C SDA', 44],
+                   ['USB host/device select', 47], ['PoE to USB power', 48]]}
+         if SLZB else
+         {'id': 'generic', 'name': 'ESP32 board (generic)', 'ethernet': False, 'gpio_header': True, 'psram_expected': 0,
+          'psram_mode': '', 'console': 'uart', 'source': '', 'restart_needed': False,
+          'settings': {'radio': 'reset', 'rj45_leds': True, 'link_led': -1, 'eth_sck': 12 if ETH_ON else -1, 'eth_miso': 13 if ETH_ON else -1,
+                       'eth_mosi': 11 if ETH_ON else -1, 'eth_cs': 10 if ETH_ON else -1, 'eth_int': 9 if ETH_ON else -1, 'eth_rst': -1},
+          'pins': [['W5500 SCK', 12], ['W5500 MISO', 13], ['W5500 MOSI', 11], ['W5500 CS', 10], ['W5500 INT', 9], ['W5500 RST', -1]] if ETH_ON else []})
+ETH = {'priority': 'eth_first' if ETH_ON else 'wifi', 'mode': 'static' if MODE == 'eth-static' else 'dhcp',
+       'ip': '192.168.1.60' if MODE == 'eth-static' else '', 'mask': '255.255.255.0' if MODE == 'eth-static' else '',
+       'gw': '192.168.1.1' if MODE == 'eth-static' else '', 'dns_mode': 'auto', 'dns1': '', 'dns2': ''}
+ETH_LINK = MODE != 'slzb-wifi'
+WIFI_SET = MODE not in ('slzb',)
+
+
+def eth_status():
+    if ETH['priority'] == 'wifi':
+        return {'started': False, 'link': False, 'connected': False}
+    if not ETH_LINK:
+        return {'started': True, 'link': False, 'connected': False, 'mac': 'A1:B2:C3:D4:E5:F9'}
+    ip = ETH['ip'] if ETH['mode'] == 'static' else '192.168.1.71'
+    return {'started': True, 'link': True, 'connected': True, 'mac': 'A1:B2:C3:D4:E5:F9', 'speed': 100, 'full_duplex': True,
+            'ip': ip, 'mask': '255.255.255.0', 'gw': '192.168.1.1', 'dns1': '192.168.1.1', 'dns2': ''}
+
+
+def eth_json():
+    return {'available': True, 'board': BOARD['ethernet'], 'pins_set': BOARD['settings']['eth_cs'] >= 0,
+            'settings': ETH, 'status': eth_status(), 'priorities': ['wifi', 'eth_first', 'eth_only']}
+
+
+def wifi_up():
+    return WIFI_SET and ETH['priority'] != 'eth_only' and not (ETH_ON and ETH_LINK)
+
+
+if SLZB:
+    MEM.update({'psram_free': 1770000, 'psram_total': 2097152, 'psram_largest': 1736704, 'heap_min': 1650000, 'psram_expected': 2097152})
 if MODE == 'lowmem':
     MEM.update({'int_free': 30720, 'int_largest': 12288, 'int_min': 18432, 'tls_psram': False,
                 'tls_alloc': "internal (this core's mbedTLS has no MBEDTLS_PLATFORM_MEMORY)",
@@ -159,6 +211,7 @@ FW = {'running': {'version': '1.0.3', 'chip': 'esp32s3', 'build': NOW() - 3 * 86
            'notes': 'Network page, memory diagnostics, the second LED.'},
           {'version': '1.0.4', 'chip': 'esp32c3', 'build': NOW() - 86400, 'size': 1190000, 'sha256': '77aa' + '00' * 30, 'notes': ''}],
       'request': None}
+FW['running']['board'] = BOARD['id']   # (the board profiles) GET /fw's running.board
 FWX = {'data': bytearray(), 'want': '', 'until': 0.0, 'reboot_until': 0.0, 'next': None}
 if MODE == 'fw-receiving':
     FW.update({'state': 'receiving', 'update': {'version': '1.0.4', 'size': 1318912, 'received': 606208, 'by': 'zigmon', 'downgrade': False},
@@ -351,6 +404,10 @@ COLOURS = ['off', 'white', 'red', 'green', 'blue', 'yellow', 'cyan', 'magenta', 
 LED2 = {'pin': 2 if MODE == 'led2' else -1, 'low': False, 'mode': 'status' if MODE == 'led2' else 'off'}
 LED = {'mode': 'manual' if MODE == 'led2' else 'off', 'color': 'cyan' if MODE == 'led2' else 'white', 'brightness': 48 if MODE == 'led2' else 32, 'pin': 48}
 FIND = {'start': 0.0, 'stopped': True, 'step': 2.0}   # step: seconds per GPIO (the screenshots shorten it)
+if SLZB:   # (the board profiles) no WS2812; LED1 (GPIO 46, active low) shows the status
+    LED.update(pin=-1)
+    LED2.update(pin=46, low=True, mode='status')
+    LED_MOD['overview'] = {'text': 'Status on GPIO 46 (LED1)', 'level': 'ok'}
 FIND_PINS = [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 47]
 LED_ENTS = [
     {'id': 'led.status', 'module': 'led', 'type': 'switch', 'name': 'Status LED', 'actions': ['on', 'off'],
@@ -1030,8 +1087,14 @@ class H(BaseHTTPRequestHandler):
         if r is not None:
             return self.send(*r)
         if p == '/overview':
-            return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': FW['running']['version'], 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True},
-                                   'wifi': {'configured': True, 'ssid': 'Home Wi-Fi', 'connected': True, 'ip': '192.168.1.50', 'rssi': -58, 'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True},
+            es = eth_status()
+            return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': FW['running']['version'], 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True,
+                                                           'board': BOARD['id'], 'board_name': BOARD['name']},
+                                   'wifi': {'configured': WIFI_SET, 'ssid': 'Home Wi-Fi' if WIFI_SET else '', 'connected': wifi_up(), 'ip': '192.168.1.50' if wifi_up() else '',
+                                            'rssi': -58 if wifi_up() else 0, 'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True, 'off': ETH['priority'] == 'eth_only'},
+                                   'net': {'connected': wifi_up() or es['connected'], 'active': 'eth' if es['connected'] else 'wifi' if wifi_up() else '',
+                                           'ip': es.get('ip') or ('192.168.1.50' if wifi_up() else ''), 'priority': ETH['priority']},
+                                   'eth': {'available': True, 'board': BOARD['ethernet'], 'enabled': ETH['priority'] != 'wifi', 'dhcp': ETH['mode'] == 'dhcp', 'status': es},
                                    'time': {'set': True, 'now': NOW()}, 'zigmon': {'paired': MODE != 'pairing', 'name': 'ZIGMon (home)'},
                                    'modules': all_modules(),
                                    'jobs': JOBS if LOCKS else []})
@@ -1120,11 +1183,32 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': True, 'paired': not active, 'zigmon': 'ZIGMon (home)', 'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp,
                                    'id': 'a1b2c3d4e5f6', 'ip': '192.168.1.50', 'hostname': 'zigmon-gw-d4e5f6',
                                    'pairing': {'active': active, 'code': '482913', 'expires_in': 512, 'locked_for': 0} if active else {'active': False, 'locked_for': 0}})
+        if p == '/system/board' and body is not None:
+            for k, v in body.items():
+                if k in BOARD['settings']:
+                    if k.startswith('eth_') and v not in (-1,) and not (0 <= v <= 48):
+                        return self.send(400, {'ok': False, 'error': '%s: -1 (none) or a GPIO 0-48' % k})
+                    if k.startswith('eth_') and BOARD['settings'][k] != v:
+                        BOARD['restart_needed'] = True
+                    BOARD['settings'][k] = v
+            return self.send(200, {'ok': True, 'board': BOARD})
         if p == '/system':
-            return self.send(200, {'ok': True, 'fw': FW['running']['version'], 'model': 'esp32s3', 'cores': 2, 'revision': 2, 'flash': 16777216, 'psram': 8388608,
+            return self.send(200, {'ok': True, 'fw': FW['running']['version'], 'model': 'esp32s3', 'cores': 2, 'revision': 2 if not SLZB else 0, 'flash': 16777216,
+                                   'psram': MEM['psram_total'], 'board': BOARD,
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
                                    'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM})
+        if p == '/net' and body is not None and 'eth' in body:
+            e = body['eth']
+            if e.get('priority') not in ('wifi', 'eth_first', 'eth_only'):
+                return self.send(400, {'ok': False, 'error': 'priority: wifi, eth_first or eth_only'})
+            if e.get('mode') == 'static' and not re.match(r'^\d+\.\d+\.\d+\.\d+$', e.get('ip') or ''):
+                return self.send(400, {'ok': False, 'error': 'IP address: an IPv4 address such as 192.168.1.50'})
+            changed = any(e.get(k) != ETH.get(k) for k in e)
+            ETH.update(e)
+            if changed:
+                PENDING['until'] = NOW() + 60
+            return self.send(200, {'ok': True, 'pending': pend()})
         if p == '/net':
             if body is not None:
                 changed = any(body.get(k) != NET.get(k) for k in ('mode', 'ip', 'mask', 'gw', 'dns_mode', 'dns1', 'dns2', 'tx_power') if k in body)
@@ -1136,7 +1220,12 @@ class H(BaseHTTPRequestHandler):
                   'mask': '255.255.255.0', 'gw': '192.168.1.1', 'dns1': NET['dns1'] if NET['dns_mode'] == 'manual' else '192.168.1.1',
                   'dns2': NET['dns2'] if NET['dns_mode'] == 'manual' else '', 'rssi': -58, 'channel': 6, 'bssid': '3C:84:6A:12:34:56',
                   'tx_dbm': 19.5, 'sleep': True}
-            return self.send(200, {'ok': True, 'settings': NET, 'status': st, 'pending': pend(), 'test': TEST,
+            if ETH_ON and not wifi_up():
+                st = {'connected': False, 'ssid': 'Home Wi-Fi' if WIFI_SET else '', 'hostname': NET['hostname'], 'mac': 'A1:B2:C3:D4:E5:F6',
+                      'active': 'eth', 'wifi_off': ETH['priority'] == 'eth_only'}
+            else:
+                st['active'] = 'wifi'
+            return self.send(200, {'ok': True, 'settings': NET, 'status': st, 'pending': pend(), 'test': TEST, 'eth': eth_json(),
                                    'tx_steps': ['19.5', '19', '18.5', '17', '15', '13', '11', '8.5', '7', '5', '2'],
                                    'sleep_forced': True, 'redirect_running': NET['http_redirect']})
         if p == '/net/test':

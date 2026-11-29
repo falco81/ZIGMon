@@ -21,6 +21,7 @@
 #include <Preferences.h>
 
 #include "core_ble.h"
+#include "core_board.h"
 #include "core_config.h"
 #include "core_events.h"
 #include "core_jobs.h"
@@ -108,7 +109,13 @@ bool loadSettings2(Settings2& s, int rgbPin) {
   return true;
 }
 
-Settings2 defaults2() { return Settings2{1, -1, 0, (uint8_t)led::M2_OFF}; }
+// (Ethernet) a board's own status LED (the SLZB-06Mg26U's LED1) is the second LED, showing the status
+Settings2 defaults2() {
+  const board::Profile& p = board::current();
+  if (p.statusLed >= 0)
+    return Settings2{1, p.statusLed, (uint8_t)(p.statusLedLow ? 1 : 0), (uint8_t)(p.statusLedMode < led::N_MODES2 ? p.statusLedMode : 0)};
+  return Settings2{1, -1, 0, (uint8_t)led::M2_OFF};
+}
 
 Settings defaults() {
   int pin = led::defaultPin();

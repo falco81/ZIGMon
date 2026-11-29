@@ -87,9 +87,10 @@ static void fmtIp4(const struct sockaddr* sa, char* out, size_t cap) {
 }
 
 static void addDnsServers(Result& r) {
-  String d1 = WiFi.dnsIP(0).toString(), d2 = (uint32_t)WiFi.dnsIP(1) ? WiFi.dnsIP(1).toString() : String("");
+  String d1 = net::dnsIP(0).toString(), d2 = (uint32_t)net::dnsIP(1) ? net::dnsIP(1).toString() : String("");
   r.detail("DNS servers", "%s%s%s%s", d1.c_str(), d2.length() ? ", " : "", d2.c_str(),
-           config::net().dnsManual ? " (manual)" : " (from DHCP / the router)");
+           (strcmp(net::activeName(), "eth") == 0 ? config::net().eth.dnsManual : config::net().dnsManual)
+               ? " (manual)" : " (from DHCP / the router)");
 }
 
 // ---- DNS ------------------------------------------------------------------------------------
@@ -267,7 +268,7 @@ static void runHttps(const Req&, Result& r) {
 static void runNtp(const Req&, Result& r) {
   TimeConfig& t = config::timeCfg();
   r.detail("Servers", "%s%s%s%s%s", t.ntp[0], t.ntp[1][0] ? ", " : "", t.ntp[1], t.ntp[2][0] ? ", " : "", t.ntp[2]);
-  if (!net::connected()) { snprintf(r.summary, sizeof r.summary, "%s", "not connected to Wi-Fi"); return; }
+  if (!net::connected()) { snprintf(r.summary, sizeof r.summary, "%s", "not on the network (no Wi-Fi or Ethernet address)"); return; }
   uint32_t before = net::syncCount();
   uint32_t t0 = millis();
   time_t was = time(nullptr);
@@ -320,9 +321,9 @@ static void pingEnd(esp_ping_handle_t h, void* arg) {
 static void runPing(const Req& q, Result& r) {
   char target[16];
   if (q.host[0]) copyStr(target, sizeof target, q.host);
-  else copyStr(target, sizeof target, WiFi.gatewayIP().toString().c_str());
+  else copyStr(target, sizeof target, net::gatewayIP().toString().c_str());
   copyStr(r.target, sizeof r.target, target);
-  if (!net::connected()) { snprintf(r.summary, sizeof r.summary, "%s", "not connected to Wi-Fi"); return; }
+  if (!net::connected()) { snprintf(r.summary, sizeof r.summary, "%s", "not on the network (no Wi-Fi or Ethernet address)"); return; }
   // Heap, not the stack: if the ping task outlives the wait, it still writes into valid memory.
   PingState* st = (PingState*)calloc(1, sizeof(PingState));
   if (!st) { snprintf(r.summary, sizeof r.summary, "%s", "out of memory"); return; }

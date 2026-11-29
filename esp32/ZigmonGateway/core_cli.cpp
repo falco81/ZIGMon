@@ -5,6 +5,8 @@
 #include <WiFi.h>
 
 #include "core_auth.h"
+#include "core_board_hw.h"
+#include "core_eth.h"
 #include "core_cert.h"
 #include "core_cliline.h"
 #include "core_config.h"
@@ -89,6 +91,11 @@ static const Cmd kCmds[] = {
             "net powersave on|off | net redirect on|off | net test dns <host> | net test tcp <host> <port> | "
             "net test https <url> | net test ntp | net ping [ip]",
      "network and time settings, and network tests (see `net` for the current values)"},
+    {"eth", "eth | eth priority wifi|eth_first|eth_only | eth dhcp | eth static <ip> <mask> <gw> [dns1] [dns2] | "
+            "eth dns auto|<dns1> [dns2] | eth pins <sck> <miso> <mosi> <cs> [int] [rst]",
+     "Ethernet (W5500): its state, the network priority, its address and DNS (tried first, as for Wi-Fi)"},
+    {"board", "board | board radio reset|run | board rj45 on|off | board link <gpio|-1> | board eth <pins...>",
+     "the board profile and its hardware: the radio chip, the RJ45 and link LEDs, the W5500's pins"},
     {"mem", "mem", "internal RAM and PSRAM: free, largest block, lowest since boot; task stacks"},
     {"password", "password", "set the web UI's admin password (asked twice, never echoed)"},
     {"webinit", "webinit", "re-open the first-run password page for 10 minutes"},
@@ -141,15 +148,20 @@ static void cmdHelp(int argc, char** argv) {
 
 static void cmdStatus() {
   NetConfig& n = config::net();
-  Serial.printf("ZIGMon Gateway %s  (%s, id %s, %s)\n", GW_FW_VERSION, chipModel(), gatewayId(),
-                havePsram() ? "PSRAM" : "no PSRAM");
+  Serial.printf("ZIGMon Gateway %s  (%s, board %s, id %s, %s)\n", GW_FW_VERSION, chipModel(), board::key(),
+                gatewayId(), havePsram() ? "PSRAM" : "no PSRAM");
   Serial.print("  uptime    ");
   printUptime(Serial, millis() / 1000);
   mem::Stats ms = mem::stats();
   Serial.printf("   internal RAM %lu KB free (largest %lu KB)%s\n", (unsigned long)(ms.intFree / 1024),
                 (unsigned long)(ms.intLargest / 1024), mem::warning()[0] ? "  [low: see `mem`]" : "");
+  if (eth::started() || eth::usesEth(n.eth.priority))
+    Serial.printf("  ethernet  %s  (priority %s)\n",
+                  eth::up() ? (String("IP ") + eth::ip()).c_str() : eth::linkUp() ? "link up, no address yet" :
+                  eth::started() ? "no link" : "not running (eth)", eth::priorityName(n.eth.priority));
   if (!n.ssid[0]) Serial.println("  wifi      not configured (wifi set <ssid> <password>)");
-  else if (net::connected())
+  else if (net::wifiOff()) Serial.printf("  wifi      \"%s\"  radio off (priority eth_only)\n", n.ssid);
+  else if (net::wifiConnected())
     Serial.printf("  wifi      \"%s\"  IP %s  RSSI %d dBm  %s\n", n.ssid, net::ip().c_str(), net::rssi(),
                   n.dhcp ? "DHCP" : "static");
   else Serial.printf("  wifi      \"%s\"  not connected\n", n.ssid);
@@ -487,6 +499,8 @@ static void run(char* line) {
   else if (strcmp(c, "wifi") == 0) cmdWifi(argc, argv);
   else if (strcmp(c, "hostname") == 0) { Guard g; cmdHostname(argc, argv); }
   else if (strcmp(c, "net") == 0) cmdNet(argc, argv);
+  else if (strcmp(c, "eth") == 0) eth::command(argc, argv);
+  else if (strcmp(c, "board") == 0) board::command(argc, argv);
   else if (strcmp(c, "mem") == 0) cmdMem();
   else if (strcmp(c, "password") == 0) {
     g_mode = Mode::Password1;

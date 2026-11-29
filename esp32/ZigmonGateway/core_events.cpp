@@ -4,6 +4,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "core_board.h"
 #include "core_config.h"
 #include "core_eventring.h"
 #include "core_https.h"
@@ -35,8 +36,8 @@ static void waiterTask(void*);
 #endif
 
 void begin() {
-  // 4x the history with PSRAM (each event is ~470 bytes).
-  size_t cap = havePsram() ? GW_EVENTS_RING * 4 : GW_EVENTS_RING;
+  // 4x the history with PSRAM (each event is ~470 bytes); 2x where it is small (2 MB).
+  size_t cap = havePsram() ? GW_EVENTS_RING * (GW_SMALL_PSRAM ? 2 : 4) : GW_EVENTS_RING;
   if (!g_ring.begin(cap)) LOGE("events", "no memory for the event ring");
 #if GW_HTTPD_ASYNC
   xTaskCreate(waiterTask, "gw_poll", 6144, nullptr, 4, &g_task);

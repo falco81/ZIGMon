@@ -11,6 +11,7 @@
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_memdiag.h"
+#include "core_net.h"
 #include "core_proto.h"
 #include "core_sys.h"
 #include "core_util.h"
@@ -157,7 +158,7 @@ static esp_err_t onRequest(httpd_req_t* req) {
 
 static esp_err_t onRedirect(httpd_req_t* req) {
   // Always to our own address (never to the Host header a client sent).
-  String loc = String("https://") + WiFi.localIP().toString() + "/";
+  String loc = String("https://") + net::ip() + "/";   // (Ethernet) the address that carries the gateway
   httpd_resp_set_status(req, statusLine(301));
   httpd_resp_set_hdr(req, "Location", loc.c_str());
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");

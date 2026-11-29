@@ -1450,7 +1450,7 @@ static void testConfigFields() {
   char why[80];
   size_t n;
   const cfg::Section* secs = cfg::coreSections(&n);
-  CHECK(n == 5);
+  CHECK(n == 7);
   CHECK_STR(secs[0].id, "wifi");
   CHECK_STR(secs[1].id, "net");
   CHECK_STR(secs[2].id, "time");
@@ -1458,6 +1458,18 @@ static void testConfigFields() {
   CHECK_STR(secs[4].id, "updates");   // (1.1.0) updates from GitHub
   CHECK(cfg::findField(secs[4], "github") && cfg::findField(secs[4], "github")->type == cfg::Type::Bool);
   CHECK(cfg::findField(secs[4], "github_url") && cfg::findField(secs[4], "github_url")->maxLen == 160);
+  // (Ethernet) the network priority with Ethernet's own addressing, and the board's hardware
+  CHECK_STR(secs[5].id, "eth");
+  CHECK_STR(secs[6].id, "board");
+  const char* ethKeys[] = {"priority", "mode", "ip", "mask", "gw", "dns_mode", "dns1", "dns2"};
+  CHECK(secs[5].count == sizeof ethKeys / sizeof ethKeys[0]);
+  for (const char* k : ethKeys) CHECK(cfg::findField(secs[5], k) != nullptr);
+  CHECK(cfg::findField(secs[5], "priority")->type == cfg::Type::Select);
+  const char* boardKeys[] = {"radio", "rj45_leds", "link_led", "eth_sck", "eth_miso", "eth_mosi", "eth_cs", "eth_int", "eth_rst"};
+  CHECK(secs[6].count == sizeof boardKeys / sizeof boardKeys[0]);
+  for (const char* k : boardKeys) CHECK(cfg::findField(secs[6], k) != nullptr);
+  CHECK(cfg::findField(secs[6], "eth_cs")->type == cfg::Type::Number && cfg::findField(secs[6], "eth_cs")->min == -1 &&
+        cfg::findField(secs[6], "eth_cs")->max == 48);
   // keys unique per section, every select with options (tx_power's come at run time)
   for (size_t s = 0; s < n; s++)
     for (size_t i = 0; i < secs[s].count; i++) {
@@ -1547,6 +1559,12 @@ static void testConfigFields() {
   CHECK_STR(cfg::errorKey("time", "NTP: the same server twice", none, 0), "ntp");
   CHECK_STR(cfg::errorKey("time", "time zone: empty", none, 0), "tz");
   CHECK_STR(cfg::errorKey("wifi", "a WPA password has at least 8 characters", none, 0), "password");
+  // (Ethernet) Ethernet's errors are netcfg's wording, mapped the same way
+  CHECK_STR(cfg::errorKey("eth", "priority: wifi, eth_first or eth_only", none, 0), "priority");
+  CHECK_STR(cfg::errorKey("eth", "gateway: not in the same subnet as the IP address and mask", none, 0), "gw");
+  CHECK_STR(cfg::errorKey("eth", "DNS 2: an IPv4 address, or empty", none, 0), "dns2");
+  const char* bk[] = {"eth_cs", "eth_int"};
+  CHECK_STR(cfg::errorKey("board", "eth_cs: GPIO 30: GPIO 26-32 belong to the SPI flash and PSRAM", bk, 2), "eth_cs");
   CHECK_STR(cfg::errorKey("system", "hostname: a-z, 0-9 and -, up to 32 characters", none, 0), "hostname");
   const char* ledKeys[] = {"pin", "pin2", "brightness"};
   CHECK_STR(cfg::errorKey("led", "pin2 35: refused (flash/PSRAM)", ledKeys, 3), "pin2");

@@ -10423,7 +10423,38 @@ ESP_FW_CHIPS = ('esp32', 'esp32s3', 'esp32c3')
 # esp_image_header_t.chip_id (bytes 12-13, little-endian) - only to catch a marker that lies
 ESP_FW_CHIP_IDS = {0x0000: 'esp32', 0x0002: 'esp32s2', 0x0005: 'esp32c3', 0x0009: 'esp32s3', 0x000C: 'esp32c2',
                    0x000D: 'esp32c6', 0x0010: 'esp32h2'}
-ESP_FW_MARKER_RE = re.compile(rb'ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|')
+ESP_FW_MARKER_RE = re.compile(rb'ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|'
+                              rb'(?:([a-z][a-z0-9-]{2,15})\|)?')
+# (5.61) The board a firmware is built for (esp32/ZigmonGateway/core_board.h): the marker's sixth field,
+# a build's "board" in firmware.json, "board" in a gateway's hello. Missing means "generic" - every
+# gateway and image from before the board profiles; a gateway never takes another board's image.
+ESP_FW_BOARD = 'generic'
+ESP_FW_BOARD_RE = re.compile(r'^[a-z][a-z0-9-]{2,15}$')
+ESP_FW_BOARD_NAMES = {'generic': 'ESP32 board (generic)', 'slzb-06mg26u': 'SMLIGHT SLZB-06Mg26U'}
+
+
+def esp_board(v):
+    """A board id as ZIGMon takes it: missing or empty -> 'generic'; None when it is not an id."""
+    if v is None or v == '':
+        return ESP_FW_BOARD
+    return v if isinstance(v, str) and ESP_FW_BOARD_RE.match(v) else None
+
+
+def esp_board_name(b):
+    """What the page calls a board: 'SMLIGHT SLZB-06Mg26U', 'ESP32 board (generic)', or its id."""
+    return ESP_FW_BOARD_NAMES.get(b) or esp_words(b, 16) or ESP_FW_BOARD_NAMES[ESP_FW_BOARD]
+
+
+def esp_board_words(b):
+    """A board in a sentence: 'a generic ESP32 board', 'the SMLIGHT SLZB-06Mg26U'."""
+    return 'a generic ESP32 board' if b == ESP_FW_BOARD else 'the %s' % esp_board_name(b)
+
+
+def esp_fw_for(x):
+    """What a firmware is for, in words: 'esp32s3' for the generic board (as always), else
+    'esp32s3 (SMLIGHT SLZB-06Mg26U)'."""
+    b = x.get('board') or ESP_FW_BOARD
+    return x.get('chip') if b == ESP_FW_BOARD else '%s (%s)' % (x.get('chip'), esp_board_name(b))
 ESP_VERSION_RE = re.compile(r'^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$')
 ESP_FW_ID_RE = re.compile(r'^[0-9a-f]{12}$')
 ESP_CFG_TYPES = ('text', 'number', 'bool', 'select', 'ip', 'secret', 'list',
@@ -10479,7 +10510,7 @@ def esp_fw_inspect(data):
         raise ValueError('an ESP32 image, but not a ZIGMon gateway firmware (no ZGWFW1 marker in it)')
     if len(found) > 1:
         raise ValueError('the image carries %d different ZGWFW1 markers - refused' % len(found))
-    version, chip, proto, build = [x.decode('ascii', 'replace') for x in found.pop()]
+    version, chip, proto, build, board = [x.decode('ascii', 'replace') if x is not None else None for x in found.pop()]
     if esp_version_key(version) is None:
         raise ValueError('its marker gives the version %r - a version is like 1.0.3' % esp_words(version, 24))
     if chip not in ESP_FW_CHIPS:
@@ -10490,7 +10521,7 @@ def esp_fw_inspect(data):
     if head_chip is not None and head_chip != chip:
         raise ValueError('its marker says %s, but the image is built for %s - refused' % (chip, head_chip))
     return {'version': version, 'chip': chip, 'protocol': int(proto), 'build': int(build), 'size': len(data),
-            'sha256': hashlib.sha256(bytes(data)).hexdigest()}
+            'sha256': hashlib.sha256(bytes(data)).hexdigest(), 'board': esp_board(board)}
 
 
 # (5.60) The gateway firmware from GitHub: every ZIGMon release carries esp32/dist/ - the compiled
@@ -10576,8 +10607,10 @@ def esp_gh_get(url, limit, into=None):
 
 
 def esp_gh_manifest(data):
-    """firmware.json (already known to be signed) checked: {version, proto, builds: [{chip, file, size,
-    sha256, build}], source: {file, size, sha256} or None} - or ValueError in words."""
+    """firmware.json (already known to be signed) checked: {version, proto, builds: [{chip, board, file, size,
+    sha256, build}], source: {file, size, sha256} or None} - or ValueError in words. (5.61) "builds" holds the
+    generic board's builds, "board_builds" the other boards' (older readers skip it); each names its board
+    ("board" as a string; missing, or the object of Arduino IDE words 1.1.0 wrote, is the generic board)."""
     try:
         m = json.loads(bytes(data).decode('utf-8'))
     except (UnicodeDecodeError, ValueError):
@@ -10589,17 +10622,20 @@ def esp_gh_manifest(data):
     isnum = lambda v, most: isinstance(v, int) and not isinstance(v, bool) and 0 < v <= most
     sha = lambda v: isinstance(v, str) and re.match(r'^[0-9a-fA-F]{64}$', v) is not None
     builds, seen = [], set()
-    for b in m.get('builds') if isinstance(m.get('builds'), list) else []:
+    lists = [b for k in ('builds', 'board_builds') for b in (m.get(k) if isinstance(m.get(k), list) else [])]
+    for b in lists:
         if not isinstance(b, dict) or b.get('chip') not in ESP_FW_CHIPS:
             continue                                     # a chip this ZIGMon does not know: left out
+        board = esp_board(None if isinstance(b.get('board'), dict) else b.get('board'))
         if not (isinstance(b.get('file'), str) and ESP_GH_FILE_RE.match(b['file']) and isnum(b.get('size'), ESP_FW_MOST)
-                and sha(b.get('sha256'))):
+                and sha(b.get('sha256')) and board):
             raise ValueError('firmware.json: the build for %s is not well formed' % b['chip'])
-        if b['chip'] in seen:
-            raise ValueError('firmware.json lists two builds for %s' % b['chip'])
-        seen.add(b['chip'])
-        builds.append({'chip': b['chip'], 'file': b['file'], 'size': b['size'], 'sha256': b['sha256'].lower(),
-                       'build': b.get('build') if isinstance(b.get('build'), int) else None})
+        if (b['chip'], board) in seen:
+            raise ValueError('firmware.json lists two builds for %s%s' % (
+                b['chip'], '' if board == ESP_FW_BOARD else ', board %s' % board))
+        seen.add((b['chip'], board))
+        builds.append({'chip': b['chip'], 'board': board, 'file': b['file'], 'size': b['size'],
+                       'sha256': b['sha256'].lower(), 'build': b.get('build') if isinstance(b.get('build'), int) else None})
     src = m.get('source') if isinstance(m.get('source'), dict) else None
     if src is not None:
         if not (isinstance(src.get('file'), str) and ESP_GH_FILE_RE.match(src['file']) and src['file'].endswith('.zip')
@@ -10923,7 +10959,9 @@ class EspGateways(object):
                         'enabled': r.get('enabled', True) is not False, 'described_at': (r.get('described') or {}).get('at'),
                         'modules': modules, 'entities': len(self.esp_entities(r)), 'used': len(self.esp_used(r)),
                         'hello': {k: hello.get(k) for k in ('fw', 'model', 'mac_tail', 'rssi', 'uptime', 'time_set', 'name',
-                                                             'identify') if k in hello},
+                                                             'identify', 'board', 'net') if k in hello},
+                        # (5.61) the board it is (hello's "board"; none said: generic)
+                        'board': self._esp_board(r), 'board_name': esp_board_name(self._esp_board(r)),
                         'identify': hello.get('identify') is True, 'led': self._esp_led(r, rt),
                         'online': rt.get('online'), 'error': rt.get('error') or '', 'cert_bad': rt.get('kind') == 'cert',
                         'since': rt.get('since') or None, 'last_ok': rt.get('last_ok') or None, 'boot': r.get('boot') or '',
@@ -10962,7 +11000,7 @@ class EspGateways(object):
                         # (firmware 1.0.1) Identify, and the Status LED block when it has the led module
                         'identify': hello.get('identify') is True, 'led': self._esp_led(r, rt),
                         # (5.59.6) a newer firmware for its chip in the repository: the badge
-                        'fw_update': (self._esp_fw_newest(self._esp_chip(r), hello.get('fw')) or {}).get('version')
+                        'fw_update': (self._esp_fw_newest(self._esp_chip(r), hello.get('fw'), self._esp_board(r)) or {}).get('version')
                         if hello.get('fw') and rt.get('fw_api') is not False else None,
                         'module_list': [{'id': m.get('id'), 'name': m.get('name') or m.get('id'), 'version': m.get('version'),
                                          'enabled': m.get('enabled', True) is not False,
@@ -11169,6 +11207,11 @@ class EspGateways(object):
         for k in ('fw', 'model', 'mac_tail', 'name'):
             if h.get(k) is not None:
                 out[k] = esp_words(h.get(k), 40)
+        # (5.61) the board profile ("generic", "slzb-06mg26u") and the network that carries it ("eth", "wifi")
+        if esp_board(h.get('board')) and h.get('board'):
+            out['board'] = h['board']
+        if h.get('net') in ('eth', 'wifi'):
+            out['net'] = h['net']
         for k in ('rssi', 'uptime'):
             v = h.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
@@ -12256,7 +12299,10 @@ class EspGateways(object):
             rows = []
         out = [dict(r) for r in rows if isinstance(r, dict) and ESP_FW_ID_RE.match(str(r.get('id') or ''))
                and esp_version_key(r.get('version')) and r.get('chip') in ESP_FW_CHIPS] if isinstance(rows, list) else []
-        out.sort(key=lambda r: (r['chip'], esp_version_key(r['version'])), reverse=True)
+        for r in out:
+            r['board'] = esp_board(r.get('board')) or ESP_FW_BOARD   # (5.61) an entry from before: generic
+        out.sort(key=lambda r: (r['chip'], r['board'] == ESP_FW_BOARD, r['board'], esp_version_key(r['version'])),
+                 reverse=True)
         return out
 
     def _esp_fw_put(self, rows):
@@ -12309,10 +12355,11 @@ class EspGateways(object):
         self._esp_init()
         with self._esp_lock:
             repo = self.esp_fw_repo()
-            same = next((r for r in repo if r['version'] == info['version'] and r['chip'] == info['chip']), None)
+            same = next((r for r in repo if r['version'] == info['version'] and r['chip'] == info['chip']
+                         and r['board'] == info['board']), None)
             if same is not None:
                 raise EspRefusal('firmware %s for %s is in the repository already (uploaded %s) - delete it first to '
-                                 'replace it' % (info['version'], info['chip'], time.strftime(
+                                 'replace it' % (info['version'], esp_fw_for(info), time.strftime(
                                      '%Y-%m-%d', time.localtime(same.get('uploaded_at') or 0))), 409, duplicate=same['id'])
             if len(repo) >= self.ESP_FW_KEEP:
                 raise ValueError('the repository holds %d firmware files already - delete an old one' % len(repo))
@@ -12329,15 +12376,15 @@ class EspGateways(object):
             repo.append(fw)
             self._esp_fw_put(repo)
         self.store.add_event('device', 'ESP32 gateway firmware %s for %s added to the repository by %s (%d kB, sha256 %s…)'
-                             % (fw['version'], fw['chip'], esp_words(by, 60) or 'somebody', (fw['size'] + 1023) // 1024,
+                             % (fw['version'], esp_fw_for(fw), esp_words(by, 60) or 'somebody', (fw['size'] + 1023) // 1024,
                                 fw['sha256'][:12]), 'info')
-        log('ESP32 gateway firmware %s (%s) added to the repository' % (fw['version'], fw['chip']))
+        log('ESP32 gateway firmware %s (%s) added to the repository' % (fw['version'], esp_fw_for(fw)))
         self._esp_fw_offer_all()
         self.bump()
-        return {'ok': True, 'firmware': fw, 'message': 'firmware %s for %s added' % (fw['version'], fw['chip'])}
+        return {'ok': True, 'firmware': fw, 'message': 'firmware %s for %s added' % (fw['version'], esp_fw_for(fw))}
 
     def _esp_fw_running(self):
-        """{(version, chip): [gateway names]} - what each gateway runs, as it last said."""
+        """{(version, chip, board): [gateway names]} - what each gateway runs, as it last said."""
         out = {}
         for r in self.esp_rows():
             rt = self._esp_rt_of(r['id'])
@@ -12345,7 +12392,7 @@ class EspGateways(object):
             fs = (rt.get('fw_state') or {}).get('running') or {}
             v, chip = fs.get('version') or hello.get('fw'), fs.get('chip') or hello.get('model')
             if v and chip:
-                out.setdefault((v, chip), []).append(r.get('name') or r['id'])
+                out.setdefault((v, chip, self._esp_board(r)), []).append(r.get('name') or r['id'])
         return out
 
     def esp_fw_delete(self, fid, by=''):
@@ -12354,7 +12401,7 @@ class EspGateways(object):
             fw = next((r for r in repo if r['id'] == fid), None)
             if fw is None:
                 raise ValueError('no such firmware in the repository')
-            using = self._esp_fw_running().get((fw['version'], fw['chip'])) or []
+            using = self._esp_fw_running().get((fw['version'], fw['chip'], fw['board'])) or []
             if using:
                 raise EspRefusal('%s run%s firmware %s - it is kept while a gateway runs it' % (
                     ', '.join(using), '' if len(using) > 1 else 's', fw['version']), 409)
@@ -12366,10 +12413,10 @@ class EspGateways(object):
         except (OSError, ValueError):
             pass
         self.store.add_event('device', 'ESP32 gateway firmware %s for %s deleted from the repository by %s'
-                             % (fw['version'], fw['chip'], esp_words(by, 60) or 'somebody'), 'info')
+                             % (fw['version'], esp_fw_for(fw), esp_words(by, 60) or 'somebody'), 'info')
         self._esp_fw_offer_all()
         self.bump()
-        return {'ok': True, 'message': 'firmware %s for %s deleted' % (fw['version'], fw['chip'])}
+        return {'ok': True, 'message': 'firmware %s for %s deleted' % (fw['version'], esp_fw_for(fw))}
 
     def esp_fw_notes(self, fid, notes, by=''):
         with self._esp_lock:
@@ -12493,9 +12540,9 @@ class EspGateways(object):
                 raise ValueError('%s is not the file firmware.json describes (its size or SHA-256 differs) - refused'
                                  % b['file'])
             info = esp_fw_inspect(data)
-            if info['version'] != man['version'] or info['chip'] != b['chip']:
+            if info['version'] != man['version'] or info['chip'] != b['chip'] or info['board'] != b['board']:
                 raise ValueError('%s carries firmware %s for %s, firmware.json says %s for %s - refused'
-                                 % (b['file'], info['version'], info['chip'], man['version'], b['chip']))
+                                 % (b['file'], info['version'], esp_fw_for(info), man['version'], esp_fw_for(b)))
             got.append((info, data))
         added = []
         with self._esp_lock:
@@ -12503,19 +12550,20 @@ class EspGateways(object):
             busy_ids = {bt.get('fw') for bt in self._esp_fwq()['batches'] if not bt['done']}
             drop = []
             for info, data in got:
-                old = [r for r in repo if r.get('origin') == 'github' and r['chip'] == info['chip']]
+                old = [r for r in repo if r.get('origin') == 'github' and r['chip'] == info['chip']
+                       and r['board'] == info['board']]
                 if any(r['sha256'] == info['sha256'] for r in old):
-                    said.append('%s for %s is the built-in one already' % (info['version'], info['chip']))
+                    said.append('%s for %s is the built-in one already' % (info['version'], esp_fw_for(info)))
                     continue
                 hand = next((r for r in repo if r.get('origin') != 'github' and r['chip'] == info['chip']
-                             and r['version'] == info['version']), None)
+                             and r['board'] == info['board'] and r['version'] == info['version']), None)
                 if hand is not None:
                     said.append('%s for %s is in the repository already (uploaded by hand) - kept as it is'
-                                % (info['version'], info['chip']))
+                                % (info['version'], esp_fw_for(info)))
                     continue
                 if any(r['id'] in busy_ids for r in old):
                     raise EspRefusal('an update with the built-in firmware for %s is going on - fetch again once it '
-                                     'is done' % info['chip'], 409)
+                                     'is done' % esp_fw_for(info), 409)
                 if len(repo) - len(old) >= self.ESP_FW_KEEP:
                     raise ValueError('the repository holds %d firmware files already - delete an old one' % len(repo))
                 fid = secrets.token_hex(6)
@@ -12544,15 +12592,15 @@ class EspGateways(object):
                                base=base, core=man['core'], libs=man['libs'],
                                source={'size': man['source']['size']} if man['source'] else None)
         for fw in added:
-            gone = [r['version'] for r in drop if r['chip'] == fw['chip']]
+            gone = [r['version'] for r in drop if r['chip'] == fw['chip'] and r['board'] == fw['board']]
             self.store.add_event('device', 'ESP32 gateway firmware %s for %s fetched from GitHub (signed by %s) by %s%s'
-                                 % (fw['version'], fw['chip'], key, esp_words(by, 60) or 'somebody',
+                                 % (fw['version'], esp_fw_for(fw), key, esp_words(by, 60) or 'somebody',
                                     (' - in place of %s' % ', '.join(gone)) if gone else ''), 'info')
-            log('ESP32 gateway firmware %s (%s) fetched from GitHub' % (fw['version'], fw['chip']))
+            log('ESP32 gateway firmware %s (%s) fetched from GitHub' % (fw['version'], esp_fw_for(fw)))
         if added:
             self._esp_fw_offer_all()
             self.bump()
-        msg = '; '.join(['firmware %s for %s fetched from GitHub' % (f['version'], f['chip']) for f in added] + said)
+        msg = '; '.join(['firmware %s for %s fetched from GitHub' % (f['version'], esp_fw_for(f)) for f in added] + said)
         return {'ok': True, 'message': msg or 'nothing new', 'added': [f['id'] for f in added], 'github': st}
 
     def esp_fw_source(self, by=''):
@@ -12598,13 +12646,21 @@ class EspGateways(object):
         hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
         return ((rt.get('fw_state') or {}).get('running') or {}).get('chip') or hello.get('model')
 
-    def _esp_fw_newest(self, chip, above=None):
-        """The newest repository firmware for chip, newer than above - or None."""
+    def _esp_board(self, row):
+        """(5.61) The board it runs firmware for (its hello, GET /firmware's running) - 'generic' when it
+        says none (every gateway from before the board profiles)."""
+        rt = self._esp_rt_of(row['id'])
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        b = ((rt.get('fw_state') or {}).get('running') or {}).get('board') or hello.get('board')
+        return esp_board(b) or esp_words(b, 16)
+
+    def _esp_fw_newest(self, chip, above=None, board=ESP_FW_BOARD):
+        """The newest repository firmware for chip (and board), newer than above - or None."""
         floor = esp_version_key(above) if above else None
         best = None
         for fw in self.esp_fw_repo():
             k = esp_version_key(fw['version'])
-            if fw['chip'] != chip or (floor is not None and k <= floor):
+            if fw['chip'] != chip or fw['board'] != board or (floor is not None and k <= floor):
                 continue
             if best is None or k > esp_version_key(best['version']):
                 best = fw
@@ -12618,9 +12674,11 @@ class EspGateways(object):
         rt = self._esp_rt_of(row['id'])
         if rt.get('fw_api') is False:
             return False
-        versions = [{'version': fw['version'], 'chip': fw['chip'], 'build': fw.get('build'), 'notes': fw.get('notes') or '',
-                     'size': fw['size'], 'sha256': fw['sha256']}
-                    for fw in self.esp_fw_repo() if fw['chip'] == chip][:20]
+        board = self._esp_board(row)
+        # (5.61) an entry names its board only when it is not the generic one (none said = generic)
+        versions = [dict({'version': fw['version'], 'chip': fw['chip'], 'build': fw.get('build'), 'notes': fw.get('notes') or '',
+                          'size': fw['size'], 'sha256': fw['sha256']}, **({'board': fw['board']} if fw['board'] != ESP_FW_BOARD else {}))
+                    for fw in self.esp_fw_repo() if fw['chip'] == chip and fw['board'] == board][:20]
         try:
             self._esp_call(row, 'POST', '/firmware/offer', {'versions': versions})
         except EspError as e:
@@ -12657,6 +12715,7 @@ class EspGateways(object):
         other = f.get('other') if isinstance(f.get('other'), dict) else None
         prog = f.get('progress')
         st = {'running': {'version': esp_words(run.get('version'), 20), 'chip': esp_words(run.get('chip'), 12),
+                          'board': esp_board(run.get('board')) or esp_words(run.get('board'), 16),   # (5.61)
                           'build': run.get('build') if isinstance(run.get('build'), int) else None,
                           'partition': esp_words(run.get('partition'), 16)},
               'other': {'version': esp_words(other.get('version'), 20),
@@ -12684,8 +12743,9 @@ class EspGateways(object):
         rt['fw_req_seen'] = key
         self._esp_change(row['id'], fw_req_seen=key)
         name = row.get('name') or row['id']
-        chip = self._esp_chip(row)
-        fw = next((f for f in self.esp_fw_repo() if f['version'] == req.get('version') and f['chip'] == chip), None)
+        chip, board = self._esp_chip(row), self._esp_board(row)
+        fw = next((f for f in self.esp_fw_repo() if f['version'] == req.get('version') and f['chip'] == chip
+                   and f['board'] == board), None)
         if not self.esp_fw_settings()['allow_requests']:
             self.store.add_event('device', 'ESP32 gateway %s asked to install firmware %s from its own page - ignored: '
                                  'install requests from gateways are not allowed' % (name, req.get('version')), 'info',
@@ -12750,9 +12810,12 @@ class EspGateways(object):
             hello = dict(r.get('hello') or {}, **(rt.get('hello') or {}))
             cur = ((rt.get('fw_state') or {}).get('running') or {}).get('version') or hello.get('fw')
             if kind == 'update':
-                chip = self._esp_chip(r)
+                chip, board = self._esp_chip(r), self._esp_board(r)
                 if chip and chip != fw['chip']:
                     wrong.append('%s is an %s' % (name, chip))
+                elif board != fw['board']:
+                    # (5.61) never another board's image (the gateway refuses it too)
+                    wrong.append('%s is %s' % (name, esp_board_words(board)))
                 k, ck = esp_version_key(fw['version']), esp_version_key(cur)
                 if ck is not None and k < ck:
                     lower.append('%s (%s)' % (name, cur))
@@ -12765,12 +12828,13 @@ class EspGateways(object):
             items.append({'gw': r['id'], 'name': name, 'state': 'queued', 'progress': 0, 'from': cur or '', 'to': to,
                           'error': '', 'started': None, 'ended': None, 'sent': 0})
         if wrong:
-            raise EspRefusal('firmware %s is for %s: %s' % (fw['version'], fw['chip'], '; '.join(wrong)), 400)
+            raise EspRefusal('firmware %s is for %s: %s' % (fw['version'], esp_fw_for(fw), '; '.join(wrong)), 400)
         if lower and downgrade is not True:
             raise EspRefusal('firmware %s is older than what %s run%s - a downgrade: confirm it to go on' % (
                 fw['version'], ', '.join(lower), 's' if len(lower) == 1 else ''), 409, downgrade=lower)
         batch = {'id': secrets.token_hex(4), 'kind': kind, 'fw': fid if kind == 'update' else None,
                  'version': fw['version'] if fw else '', 'chip': fw['chip'] if fw else '',
+                 'board': fw['board'] if fw else '',
                  'origin': esp_words(origin, 100), 'at': int(time.time()), 'downgrade': bool(lower),
                  'items': items, 'cancel': False, 'done': False}
         q = self._esp_fwq()
@@ -12929,6 +12993,10 @@ class EspGateways(object):
             if hello.get('model') and hello.get('model') != fw['chip']:
                 return self._esp_fw_end(batch, it, 'failed', 'it is an %s - firmware %s is for %s' % (
                     esp_words(hello.get('model'), 12), fw['version'], fw['chip']))
+            hb = esp_board(hello.get('board')) or esp_words(hello.get('board'), 16)
+            if hb != fw['board']:
+                return self._esp_fw_end(batch, it, 'failed', 'it is %s - firmware %s is for %s' % (
+                    esp_board_words(hb), fw['version'], esp_fw_for(fw)))
             if cur == fw['version']:
                 return self._esp_fw_end(batch, it, 'skipped', 'it runs %s already' % cur)
             ck = esp_version_key(cur)
@@ -13072,7 +13140,7 @@ class EspGateways(object):
             if r.get('enabled', True) is False or not rt.get('online') or rt.get('fw_api') is False:
                 continue
             hello = dict(r.get('hello') or {}, **(rt.get('hello') or {}))
-            fw = self._esp_fw_newest(self._esp_chip(r), hello.get('fw'))
+            fw = self._esp_fw_newest(self._esp_chip(r), hello.get('fw'), self._esp_board(r))
             if fw is None or time.time() - tried.get((r['id'], fw['id']), 0) < 86400:
                 continue
             tried[(r['id'], fw['id'])] = time.time()
@@ -13090,16 +13158,17 @@ class EspGateways(object):
                 one['wait_s'] = max(0, int(round(it['until'] - time.time())))
             items.append(one)
         return {'id': b['id'], 'kind': b['kind'], 'fw': b['fw'], 'version': b['version'], 'chip': b['chip'],
-                'origin': b['origin'], 'at': b['at'], 'downgrade': b['downgrade'], 'done': b['done'],
+                'board': b.get('board') or '', 'origin': b['origin'], 'at': b['at'], 'downgrade': b['downgrade'], 'done': b['done'],
                 'ended': b.get('ended'), 'cancel': bool(b['cancel']), 'items': items}
 
     def esp_fw_view(self):
         running = self._esp_fw_running()
         repo = []
         for fw in self.esp_fw_repo():
-            repo.append(dict({k: fw.get(k) for k in ('id', 'version', 'chip', 'build', 'protocol', 'size', 'sha256', 'notes',
-                                                     'uploaded_at', 'uploaded_by')},
-                             running_on=running.get((fw['version'], fw['chip'])) or [],
+            repo.append(dict({k: fw.get(k) for k in ('id', 'version', 'chip', 'board', 'build', 'protocol', 'size', 'sha256',
+                                                     'notes', 'uploaded_at', 'uploaded_by')},
+                             board_name=esp_board_name(fw['board']),   # (5.61)
+                             running_on=running.get((fw['version'], fw['chip'], fw['board'])) or [],
                              # (5.60) the built-in entry: fetched from GitHub, its manifest signed
                              origin='github' if fw.get('origin') == 'github' else 'upload',
                              signed_by=fw.get('signed_by') if fw.get('origin') == 'github' else None))
@@ -13113,14 +13182,14 @@ class EspGateways(object):
                            'version': gh.get('version'), 'signed_by': gh.get('signed_by'), 'base': gh_base,
                            'core': gh.get('core') or '', 'libs': gh.get('libs') or {}},
                 'batches': [self._esp_fw_batch_view(b) for b in self._esp_fwq()['batches']][::-1],
-                'most': ESP_FW_MOST, 'chips': list(ESP_FW_CHIPS)}
+                'most': ESP_FW_MOST, 'chips': list(ESP_FW_CHIPS), 'boards': dict(ESP_FW_BOARD_NAMES)}
 
     def _esp_fw_gw(self, row, rt, hello):
         """The firmware block of one gateway, for Settings."""
         st = rt.get('fw_state') or {}
-        chip = self._esp_chip(row)
+        chip, board = self._esp_chip(row), self._esp_board(row)
         cur = (st.get('running') or {}).get('version') or hello.get('fw')
-        newer = self._esp_fw_newest(chip, cur) if chip else None
+        newer = self._esp_fw_newest(chip, cur, board) if chip else None
         job = None
         for b in self._esp_fwq()['batches'][::-1]:
             it = next((x for x in b['items'] if x['gw'] == row['id']), None)
@@ -13128,7 +13197,8 @@ class EspGateways(object):
                 job = dict(self._esp_fw_batch_view(dict(b, items=[it]))['items'][0], batch=b['id'], kind=b['kind'],
                            done=b['done'], version=b['version'])
                 break
-        return {'version': cur, 'chip': chip, 'api': rt.get('fw_api'), 'state': st.get('state'),
+        return {'version': cur, 'chip': chip, 'board': board, 'board_name': esp_board_name(board),   # (5.61)
+                'api': rt.get('fw_api'), 'state': st.get('state'),
                 'partition': (st.get('running') or {}).get('partition'), 'other': st.get('other'),
                 'request': st.get('request'), 'update': newer['version'] if newer else None,
                 'update_id': newer['id'] if newer else None, 'job': job, 'last': row.get('fw_last'),

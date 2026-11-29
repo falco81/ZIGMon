@@ -151,6 +151,35 @@ static const Field kUpdates[] = {
     TXT("github_url", "GitHub source", 160,
         "The https:// folder that holds firmware.json, ending in /. Empty: the ZIGMon repository's esp32/dist/."),
 };
+// (Ethernet) the network priority and Ethernet's own addressing (core_ethlogic.h, core_eth.h)
+static const Option kPrio[] = {{"wifi", "Wi-Fi only"}, {"eth_first", "Ethernet first, Wi-Fi as the fallback"},
+                               {"eth_only", "Ethernet only (Wi-Fi off)"}, {nullptr, nullptr}};
+static const Field kEth[] = {
+    SEL("priority", "Network priority", kPrio,
+        "Ethernet first: Wi-Fi joins only while Ethernet has no address. Ethernet only switches the Wi-Fi radio off."),
+    SEL("mode", "Ethernet address", kModes, "DHCP, or a static address (then IP, mask and gateway)."),
+    IP("ip", "IP address", "With a static address."),
+    IP("mask", "Subnet mask", "With a static address, e.g. 255.255.255.0."),
+    IP("gw", "Gateway (router)", "With a static address."),
+    SEL("dns_mode", "DNS", kDns, "Automatic (from DHCP, or the router), or the servers below."),
+    IP("dns1", "DNS server", "With manual DNS."),
+    IP("dns2", "Second DNS server", "With manual DNS; empty: none."),
+};
+// (Ethernet) the board's own hardware (core_board_hw.h): the W5500's pins from the next start
+static const Option kRadio[] = {{"reset", "Held in reset (quiet)"}, {"run", "Released (not used)"}, {nullptr, nullptr}};
+#define PIN(k, l, h) {k, l, Type::Number, nullptr, -1, 48, true, 0, 0, nullptr, h}
+static const Field kBoard[] = {
+    SEL("radio", "Radio chip (EFR32)", kRadio, "This firmware never uses it; held in reset it stays quiet and draws least."),
+    BOOL("rj45_leds", "RJ45 LEDs", "The Ethernet jack's link and activity LEDs."),
+    PIN("link_led", "Link LED (GPIO)", "Lit while Ethernet has a link. -1 = none."),
+    PIN("eth_sck", "W5500 SCK (GPIO)", "From the next start. -1 = none."),
+    PIN("eth_miso", "W5500 MISO (GPIO)", "From the next start."),
+    PIN("eth_mosi", "W5500 MOSI (GPIO)", "From the next start."),
+    PIN("eth_cs", "W5500 CS (GPIO)", "From the next start."),
+    PIN("eth_int", "W5500 INT (GPIO)", "From the next start. -1 = polled."),
+    PIN("eth_rst", "W5500 RST (GPIO)", "From the next start. -1 = not wired."),
+};
+#undef PIN
 static const Field kSystem[] = {
     TXT("name", "Name shown in ZIGMon", 40, nullptr),
     TXT("hostname", "Hostname (mDNS)", 32, "a-z, 0-9 and -: <hostname>.local"),
@@ -158,13 +187,15 @@ static const Field kSystem[] = {
 };
 
 const Section* coreSections(size_t* n) {
-  static Section s[5];
+  static Section s[7];
   s[0] = {"wifi", "Wi-Fi", kWifi, sizeof kWifi / sizeof kWifi[0]};
   s[1] = {"net", "Network", kNet, sizeof kNet / sizeof kNet[0]};
   s[2] = {"time", "Time", kTime, sizeof kTime / sizeof kTime[0]};
   s[3] = {"system", "System", kSystem, sizeof kSystem / sizeof kSystem[0]};
   s[4] = {"updates", "Updates", kUpdates, sizeof kUpdates / sizeof kUpdates[0]};
-  *n = 5;
+  s[5] = {"eth", "Ethernet", kEth, sizeof kEth / sizeof kEth[0]};           // (Ethernet)
+  s[6] = {"board", "Board", kBoard, sizeof kBoard / sizeof kBoard[0]};      // (Ethernet)
+  *n = 7;
   return s;
 }
 
@@ -199,6 +230,9 @@ static const Prefix kPrefixes[] = {
     {"time", "date format", "date"},
     {"wifi", "SSID", "ssid"},          {"wifi", "a WPA password", "password"}, {"wifi", "password", "password"},
     {"system", "hostname", "hostname"}, {"system", "name", "name"},   {"system", "level", "log_level"},
+    {"eth", "priority", "priority"},   {"eth", "address:", "mode"},       {"eth", "IP address", "ip"},
+    {"eth", "mask", "mask"},           {"eth", "gateway", "gw"},          {"eth", "DNS 1", "dns1"},
+    {"eth", "DNS 2", "dns2"},          {"eth", "DNS", "dns_mode"},        {"eth", "a field", nullptr},
 };
 
 static bool startsWith(const char* s, const char* p) { return strncmp(s, p, strlen(p)) == 0; }
