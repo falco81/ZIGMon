@@ -23,6 +23,10 @@ void earlyInit();
 void begin();
 // From loop(): the link LED follows the Ethernet link.
 void loop();
+// (1.3.0) The led module's say over the link LED (its "LED2 mode"): -1 = it follows the Ethernet link
+// (the default), 0 dark, 1 lit.
+void setLinkOverride(int8_t lit);
+int8_t linkPin();
 
 Settings& settings();            // as loaded (what runs)
 // (EFR32) The radio's RESET line as the setting says, again: the efr32radio module hands it back here

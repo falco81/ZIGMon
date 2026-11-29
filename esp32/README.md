@@ -824,6 +824,123 @@ repeats) and the learned keys (`objects`: name, remote, zone, what it does, coun
 CLI: `lightremote info|on|off`, `lightremote detect|sniff [stop]`, `lightremote pair <entity> [unpair]`,
 `lightremote do <entity> <action> [attr value]`.
 
+## 8g. Firmware 1.3.0: the board button, health, the data partition, downloads, the core dump, BLE complete
+
+Everything new is **off by default**; nothing changes until it is switched on. ZIGMon 5.62 knows all of it
+(`PROTOCOL.md` 5.2, 10.6 and 11.10); an older ZIGMon shows the new entities as they are.
+
+### The board button (`button`)
+
+The button of the board (GPIO 0: the SLZB-06Mg26U's, the DevKitC's **BOOT** button - keep it released while the
+board powers up, held it starts the ROM's download mode). Switched on (*Board button* page):
+
+- **An entity for ZIGMon**: `button.boot`, a button pressed on the gateway (`"input": true`). Its presses -
+  **press**, **double press**, **triple press**, **long press** (0.8 s) - are events; ZIGMon 5.62 takes each as an
+  action of the button's device: a binding in the Buttons editor ("a double press on the gateway's button switches
+  the hall light"), a rule, the history.
+- **On the gateway itself**, per press kind: *Nothing*, *Identify (blink)* or *Toggle the status LED* (by default a
+  long press identifies).
+- **Held 10 s and let go: restart** (on by default once the module is on). **Held 20 s and let go: factory reset**
+  (off by default: switch *Factory reset on a 20 s hold* on). From 10 s on the LEDs count down (a blink a second),
+  past 20 s they flash fast; the action is taken on release, so holding on to 20 s never restarts first.
+- The presses are also **local events** on the gateway (`core_localevents.h`): code on the gateway (its own rules)
+  can react to them without ZIGMon.
+
+### Gateway health (`health`)
+
+`health.temperature`: the chip's own temperature (ESP32-S3, ESP32-C3; the classic ESP32 has no sensor) as a
+sensor ZIGMon records and graphs - the die's temperature, some 10-20 °C above the air in a closed case; an event
+when it moves 0.5 °C. *Diagnostics* adds `health.diag`: uptime, free internal RAM (and its lowest), free PSRAM,
+the Wi-Fi signal or the Ethernet link speed, every 5 minutes.
+
+### BLE: the whole of BTHome, encrypted sensors, buttons and motion as entities
+
+- **BTHome v2 complete**: every object of the format - temperature, humidity, pressure, illuminance, CO₂, TVOC,
+  PM2.5/PM10, power, energy, voltage, current, distance, rotation, mass, dew point, counts, volume, gas, water,
+  UV index, ... - are attrs of the sensor; its **binary sensors** (motion, window, door, opening, smoke, moisture,
+  occupancy, presence, vibration, tamper, battery low, ...) are entities of their own (`blesense.<id>_motion`);
+  its **buttons and dimmer** (a Shelly BLU Button, a Wall Switch 4 - four buttons -, an RC Button 4) are buttons
+  pressed on the gateway (`blesense.<id>_button`, `_button1`..`_button4`, `_dimmer`): press, double, triple, long,
+  long double, hold, rotate left/right. They appear when the device first sends them. A repeated frame (the same
+  packet id) counts once.
+- **Encrypted BTHome and Xiaomi MiBeacon v4/v5** (newer LYWSD03MMC stock firmware, door sensors, ...): give the
+  sensor its **key** (32 hex digits; BTHome: the Shelly app shows it under the device's security settings;
+  Xiaomi: the *bindkey* from the Mi Home cloud). The key is write-only: shown only as set (••a8), never again, never
+  logged; `-` removes it. A wrong key shows on the sensor's card ("the key does not fit").
+- **Find sensors** listens **actively** for its 30 s: the devices send their names with the scan response, so a
+  Shelly BLU is listed as *Shelly BLU H&T* (`SBHT-003C`), *Door/Window*, *Motion*, *Button1*, *Wall Switch 4*,
+  *RC Button 4*, *TRV* instead of "BTHome v2"; an encrypted one has *Add with key*.
+- **The radio's time**: the ESP32 has one radio for Wi-Fi and BLE, so the scan listens 40 ms of every 100. While
+  **Ethernet** carries the gateway and Wi-Fi is idle (*Ethernet only*, or *Ethernet first* with the cable in), it
+  may listen all the time: switch on *Full radio time on Ethernet* (BLE sensors or BLE presence; shared). The scan
+  line of both pages shows the share now (*radio 100 % (Ethernet)*).
+- **A tag several gateways see** (BLE presence): its entity carries the tag's identity; ZIGMon 5.62 can follow it
+  from room to room (Settings > Devices > ESP32 gateways: give each gateway its room under Rename, then switch the
+  tag on under *BLE tags: which room*): the gateway that hears it best has it, until another is 6 dB stronger.
+  The tag gets a device of its own with `room` (history, rules: `{Jan's phone.room} is Kitchen`).
+
+### The data partition: a log that survives restarts, events kept for ZIGMon, room for codes
+
+The 16 MB flash has a data partition this firmware never used: the 9.9 MB `ffat` of our own builds, SLZB OS's
+3.4 MB `spiffs` on an SLZB-06Mg26U flashed through SMLIGHT's web page. **System > Storage > Data partition >
+Use the data partition**, then type **erase** (CLI: `datafs on erase`): **its current contents are erased**
+(on the SLZB: SLZB OS's settings - SLZB OS starts afresh if you ever go back to it). It is then formatted
+(LittleFS, or FAT for a FAT partition) and holds:
+
+- **the log** of every line with its date, across restarts (two files of 256 KB): *Log* downloads it;
+- **store-and-forward**: when ZIGMon has not asked for 90 s (its server down, the network cut), the gateway keeps
+  every state change, press and received code in order (up to 512 KB). When ZIGMon is back it takes them first and
+  puts them into its history **at the time they happened** - without running a rule, a binding or an alert for
+  them (they are history, not news) -, then reads the state as it is now;
+- **learned IR codes** beyond NVS's 6 KB (up to 64 KB: long raw codes of whole remotes); the codes that fit NVS stay
+  there too.
+
+*Stop using it* unmounts it (the contents stay until it is switched on again, which erases them).
+
+### Downloads: firmware, partitions, the whole flash
+
+- **Firmware page**: *Download* on the Running card (`ZigmonGateway-<ver>-<board>-app0.bin`, exactly the image: its
+  length from its headers, the SHA-256 with it) and on the other slot's (`other-firmware-app1.bin` for another
+  firmware - SLZB OS).
+- **System > Storage**: a download icon per partition, and **Download full flash backup (16 MB)** with or **without
+  NVS** (zeros instead of the settings). The whole flash, NVS and the core dump hold the gateway's secrets (the Wi-Fi
+  password, the ZIGMon key, lock and sensor keys - and perhaps the other firmware's settings): they ask for the admin
+  password again. One download at a time; a minute or two for 16 MB over the network (the web UI waits meanwhile).
+  File name: `<hostname>-flash-<yyyymmdd>[-nonvs].bin`. **Restore** it with esptool over USB-C:
+
+  ```
+  esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 write_flash 0 zigmon-gw-d4e5f6-flash-20261129.bin
+  ```
+
+  (esptool v5: `esptool --chip esp32s3 -p /dev/ttyACM0 -b 921600 write-flash 0 <file>`). A backup without NVS comes
+  back as a gateway with no settings (as after a factory reset), its firmware and data partition as they were.
+- **ZIGMon** (Settings > Devices > ESP32 gateways > Firmware): a download per version of the repository
+  (`ZigmonGateway-<ver>-<chip>[-<board>].bin`), an administrator's.
+
+### The core dump
+
+When the gateway crashed, the ESP-IDF keeps a core dump in the `coredump` partition. The System page then shows
+**Last crash**: the task, the exception and its cause (`LoadProhibited`, ...), the program counter, the backtrace's
+addresses (decode them with the ELF of the same build: `xtensa-esp32s3-elf-addr2line -pfiaC -e ZigmonGateway.ino.elf
+<addresses>`), *Download* (the raw dump, for `esp-coredump info_corefile`) and *Clear*. A dump left by another
+firmware (SLZB OS before ours) says so.
+
+### For code on the gateway (module authors)
+
+- `core_localevents.h`: `localevents::subscribe(fn, ctx)` hears every press of the board button and of BLE buttons,
+  every turn of a BLE dimmer and every change of a BLE binary sensor (`{entity, kind, word, value, at}`), on the
+  publisher's task with the gateway lock held - what local rules build on.
+- `core_datafs.h`: `datafs::mounted()`, the persistent log (`logBytes`, `logRead`), the store-and-forward queue
+  (`queue()` with `lock()`/`unlock()`, `queued()`, `zigmonAway()`) and blobs (`blobPut`, `blobGet`, `blobRemove`) for
+  a module's own files.
+
+### The other slot and SLZB OS
+
+Flashed through SLZB OS's own web page (*Flash the custom firmware*), our image goes into one app slot and **SLZB
+OS stays in the other**. The Firmware page says so - *The other slot holds another firmware (4.2 MB). The next update
+overwrites it.* - with *Download* (keep a copy) and **Boot the other firmware** (the boot partition set to it, a
+restart): the way back to SLZB OS without USB, while it is still there. ZIGMon's first update overwrites it.
+
 ## 9. The serial CLI
 
 115200 baud, one command per line; Backspace works, quotes `"..."` / `'...'` and `\` escapes
@@ -1293,10 +1410,36 @@ without a cable, the way in is the USB-C serial console (`eth`, `wifi set ...`),
   blinking while offline or pairing); LED2 shows the Ethernet link; the RJ45 LEDs are on (System >
   Board switches them off).
 
+### Using the hardware to the full (1.3.0)
+
+Checked on a real SLZB-06Mg26U running 1.2.0 (flashed through SLZB OS's web page, so SMLIGHT's partition table: app0
+and app1 of 6.3 MB, `spiffs` 3.4 MB, `coredump` 64 KB, `nvs` 20 KB): the W5500 on the profile's pins (100 Mbit full
+duplex, DHCP), NTP, mDNS, HTTPS, 2 MB quad PSRAM (1.95 MB free after the start), 154 KB of internal RAM free, the
+EFR32 held in reset on GPIO 21, BLE scanning (BTHome Shelly sensors, AirTags, AirPods identified). 1.3.0 then:
+
+- **The LEDs by name**: the Status LED page shows **LED1 (status)** (GPIO 46, active low: off / on / status /
+  identify; status by default) and **LED2 (link)** (GPIO 45: *link* - lit while the cable has a link -, off, on,
+  status, identify), and none of the WS2812 settings (the board has none).
+- **The button** (GPIO 0) as an input: section 8g.
+- **The data partition**: SLZB OS's `spiffs` (3.4 MB) becomes the log, the events kept for ZIGMon and the codes'
+  room once switched on (section 8g).
+- **The BLE scan gets the radio** on Ethernet (*Full radio time on Ethernet*), and the Network page suggests
+  **Ethernet only** once the cable has held an hour without a drop (a hint, never a change): with it the Wi-Fi radio
+  is off.
+- **The flash header**: the Storage card shows the flash's mode and clock as SMLIGHT's bootloader set them up (its
+  own image header): **DIO 80 MHz** on this board, not what our image was built for.
+- **Light remotes** default to the BLE backend (the nRF24 needs pins the board does not have) and claim no pin.
+- **Backup over the network**: the whole flash as a file (section 8g), when esptool over the USB-C port stalls (the
+  ESP32-S3's USB-Serial/JTAG on some Windows machines, esptool issue 936).
+- **SLZB OS in the other slot**: noted on the Firmware page, downloadable, bootable (section 8g).
+
+The **EFR32MG26** stays in reset here; using it as a second radio is separate work.
+
 ### Memory (2 MB PSRAM)
 
-The build: **about 82 KB of static internal RAM** (of 320 KB), the image ~2.0 MB (of the 3 MB app
-partition). PSRAM holds what is big and rarely touched; on this board it is planned like this
+The build (1.3.0): **about 92 KB of static internal RAM** (94 116 bytes of 320 KB), the image 2.39 MB (of the
+3 MB app partition of our scheme; SMLIGHT's slots are 6.3 MB). Measured on the board with 1.2.0: 154 KB of internal
+RAM and 1.95 MB of PSRAM free after the start. PSRAM holds what is big and rarely touched; on this board it is planned like this
 (the worst case, everything on at once):
 
 | In PSRAM | At most |
@@ -1308,8 +1451,12 @@ partition). PSRAM holds what is big and rarely touched; on this board it is plan
 | the event history (64 events here instead of 128) and the log (256 lines) | ~60 KB |
 | task stacks moved to PSRAM (the network worker) | ~12 KB |
 | the modules' tables when on (BLE sensors and presence: their learn lists are 16 / 24 here instead of 24 / 32; IR buttons; 433 MHz codes) | ~60 KB |
+| (1.3.0) BLE sensors' larger tables (every BTHome quantity: ~400 B a sensor, 20 sensors, 16 learn rows) | ~15 KB |
+| (1.3.0) the data partition when on: the log's buffer (4 KB) and LittleFS's caches (4 files open at most) | ~10 KB |
+| (1.3.0) a download: one 4 KB piece at a time | 4 KB |
 
-That is about **0.5 MB of 2 MB**, so ~1.5 MB stays free. The System page's Memory card shows the
+That is about **0.55 MB of 2 MB**, so ~1.45 MB stays free (the board button, health, the core dump and the
+duty change add nothing worth counting). The System page's Memory card shows the
 real figures, and warns when the build has less PSRAM than the board (a wrong *Tools > PSRAM*).
 
 ### What needs the real board

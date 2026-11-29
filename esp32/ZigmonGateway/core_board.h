@@ -130,6 +130,14 @@ inline const char* key() { return current().key; }
 const char* normKey(const char* key);
 bool sameBoard(const char* a, const char* b);  // normKey(a) == normKey(b), both valid
 
+// (1.3.0) A board without a WS2812 (rgbLed == -1: the SLZB-06Mg26U) has no RGB settings at all.
+inline bool hasRgb(const Profile& p) { return p.rgbLed != -1; }
+inline bool hasRgb() { return hasRgb(current()); }
+// The names the LED page gives the board's own LEDs: "LED1 (status)", "LED2 (link)" on the SLZB;
+// nullptr when the board has none (a generic board: "Second LED").
+const char* statusLedName(const Profile& p);
+const char* linkLedName(const Profile& p);
+
 // The board's own LED pins (status and link): allowed although they are strapping pins.
 bool isBoardLed(const Profile& p, int pin);
 inline bool isBoardLed(int pin) { return isBoardLed(current(), pin); }

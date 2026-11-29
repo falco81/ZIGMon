@@ -55,6 +55,60 @@ bool hasAfter(uint32_t after) {
   return g_ring.hasAfter(after);
 }
 
+static Tap g_tap = nullptr;
+static uint32_t g_pollS = 0, g_pollAfter = 0;
+
+void setTap(Tap t) {
+  Guard g;
+  g_tap = t;
+}
+uint32_t lastPollS() { return g_pollS; }
+void touchPoll() {
+  Guard g;
+  g_pollS = monoS();
+  if (!g_pollS) g_pollS = 1;
+  g_pollAfter = g_ring.seq();
+}
+
+struct ReplayCtx {
+  uint32_t before;
+  Tap fn;
+};
+static void replayOne(const Event& e, void* ctx) {
+  ReplayCtx* c = (ReplayCtx*)ctx;
+  if (e.seq >= c->before) return;
+  c->fn(e.seq, e.at, e.entity, e.what, e.job, e.state, e.extra);
+}
+void replayAfter(uint32_t after, uint32_t before, Tap fn) {
+  if (!fn) return;
+  Guard g;
+  ReplayCtx c{before, fn};
+  bool gap = false;
+  g_ring.collect(after, 1000, replayOne, &c, &gap);
+}
+uint32_t lastPollAfter() { return g_pollAfter; }
+
+static void pushOne(const char* entityId, const char* what, const char* job, const char* state, const char* extra) {
+  const uint32_t at = clockSet() ? nowUnix() : 0;
+  uint32_t s = g_ring.push(entityId, what, job ? job : "", state, at, extra);
+  if (g_tap) g_tap(s, at, entityId, what, job ? job : "", state, extra);
+  LOGD("events", "#%lu %s %s", (unsigned long)s, entityId, what);
+}
+
+void emitEntityWith(const char* entityId, const char* what, const char* extraJson) {
+  {
+    Guard g;
+    String state;
+    if (strcmp(what, "removed") != 0) {
+      JsonDocument doc(jsonAlloc());
+      JsonObject st = doc.to<JsonObject>();
+      if (registry::stateOf(entityId, st)) serializeJson(doc, state);
+    }
+    pushOne(entityId, what, "", state.c_str(), extraJson ? extraJson : "");
+  }
+  if (g_task) xTaskNotifyGive(g_task);
+}
+
 void emitEntity(const char* entityId, const char* what, const char* job) {
   {
     Guard g;
@@ -64,8 +118,7 @@ void emitEntity(const char* entityId, const char* what, const char* job) {
       JsonObject st = doc.to<JsonObject>();
       if (registry::stateOf(entityId, st)) serializeJson(doc, state);
     }
-    uint32_t s = g_ring.push(entityId, what, job ? job : "", state.c_str(), clockSet() ? nowUnix() : 0);
-    LOGD("events", "#%lu %s %s", (unsigned long)s, entityId, what);
+    pushOne(entityId, what, job, state.c_str(), "");
   }
   if (g_task) xTaskNotifyGive(g_task);
 }
@@ -73,8 +126,7 @@ void emitEntity(const char* entityId, const char* what, const char* job) {
 void emitGateway(const char* what, const char* json) {
   {
     Guard g;
-    uint32_t s = g_ring.push("gateway", what, "", json ? json : "", clockSet() ? nowUnix() : 0);
-    LOGD("events", "#%lu gateway %s", (unsigned long)s, what);
+    pushOne("gateway", what, "", json ? json : "", "");
   }
   if (g_task) xTaskNotifyGive(g_task);
 }
@@ -110,10 +162,19 @@ static void addEvent(const Event& e, void* ctx) {
   o["what"] = e.what;
   if (e.job[0]) o["job"] = e.job;
   if (e.at) o["at"] = e.at;
+  if (e.extra[0]) {   // (1.3.0) e.g. "press" of an input button (PROTOCOL.md 11.10)
+    JsonDocument x(jsonAlloc());
+    if (!deserializeJson(x, e.extra))
+      for (JsonPairConst kv : x.as<JsonObjectConst>())
+        if (o[kv.key().c_str()].isNull()) o[kv.key().c_str()] = kv.value();
+  }
 }
 
 void fill(uint32_t after, JsonObject out) {
   Guard g;
+  g_pollS = monoS();       // (1.3.0) ZIGMon is here (the store-and-forward queue watches this)
+  if (!g_pollS) g_pollS = 1;
+  g_pollAfter = after;
   out["v"] = 1;
   out["boot"] = bootId();
   out["seq"] = g_ring.seq();

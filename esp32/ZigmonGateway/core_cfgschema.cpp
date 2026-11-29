@@ -169,7 +169,7 @@ static const Field kEth[] = {
 static const Option kRadio[] = {{"reset", "Held in reset (quiet)"}, {"run", "Released (not used)"}, {nullptr, nullptr}};
 #define PIN(k, l, h) {k, l, Type::Number, nullptr, -1, 48, true, 0, 0, nullptr, h}
 static const Field kBoard[] = {
-    SEL("radio", "Radio chip (EFR32)", kRadio, "This firmware never uses it; held in reset it stays quiet and draws least."),
+    SEL("radio", "Radio chip (EFR32)", kRadio, "Held in reset it stays quiet and draws least; the EFR32 radio module (when on) takes it over."),
     BOOL("rj45_leds", "RJ45 LEDs", "The Ethernet jack's link and activity LEDs."),
     PIN("link_led", "Link LED (GPIO)", "Lit while Ethernet has a link. -1 = none."),
     PIN("eth_sck", "W5500 SCK (GPIO)", "From the next start. -1 = none."),

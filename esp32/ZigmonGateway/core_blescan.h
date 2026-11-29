@@ -39,6 +39,18 @@ void unsubscribe(Listener* l);
 void learn(uint16_t seconds, bool active = false);
 uint32_t learnLeftS();
 
+// (1.3.0) Full radio time while Ethernet carries the gateway and Wi-Fi is idle (core_bleduty.h): off by
+// default; kept in NVS (namespace zgw, "ble_full"). The blesense and blepresence settings both show it.
+void setFullDuty(bool allowed);
+bool fullDuty();
+// The duty in effect now: {interval, window, percent, why}.
+struct DutyNow {
+  uint16_t intervalMs, windowMs;
+  uint8_t pct;
+  const char* why;
+};
+DutyNow dutyNow();
+
 struct Stats {
   bool scanning;          // the radio listens now
   bool active;            // (1.1.1) ... and asks for scan responses (an active learn scan)

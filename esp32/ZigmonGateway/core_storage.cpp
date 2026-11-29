@@ -4,9 +4,11 @@
 #include <Arduino.h>
 
 #include "esp_ota_ops.h"
+#include "esp_flash.h"
 #include "esp_partition.h"
 #include "nvs.h"
 
+#include "core_datafs.h"
 #include "core_ota.h"
 #include "core_partlogic.h"
 #include "core_sys.h"
@@ -42,8 +44,26 @@ void toJson(JsonObject o) {
   Guard gd;
   JsonObject f = o["flash"].to<JsonObject>();
   f["size"] = (uint32_t)ESP.getFlashChipSize();
-  f["mode"] = part::flashModeName((uint8_t)ESP.getFlashChipMode());
-  f["speed"] = (uint32_t)ESP.getFlashChipSpeed();
+  // (1.3.0) the mode and clock the bootloader set up, from its own image header: what runs (a board whose
+  // bootloader is not ours - the SLZB's - may differ from what our image was built for)
+  uint8_t bh[4] = {0};
+#if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2)
+  const uint32_t blAt = 0x1000;
+#else
+  const uint32_t blAt = 0x0;
+#endif
+  part::FlashHeader fh = {false, 0, 0, 0};
+  if (esp_flash_read(nullptr, bh, blAt, sizeof bh) == ESP_OK) fh = part::flashHeader(bh);
+  if (fh.ok) {
+    f["mode"] = part::flashModeName(fh.mode);
+    f["speed"] = fh.speedHz;
+    f["source"] = "bootloader";
+    f["header_size"] = fh.sizeBytes;
+  } else {
+    f["mode"] = part::flashModeName((uint8_t)ESP.getFlashChipMode());
+    f["speed"] = (uint32_t)ESP.getFlashChipSpeed();
+    f["source"] = "register";
+  }
 
   const esp_partition_t* run = esp_ota_get_running_partition();
   const esp_partition_t* boot = esp_ota_get_boot_partition();
@@ -69,10 +89,15 @@ void toJson(JsonObject o) {
     if (k == part::Kind::App) appJson(x, p, run, boot, next);
     if (k == part::Kind::Fs) {
       x["fs"] = part::fsName(sub);
-      x["mounted"] = false;      // nothing in this firmware mounts it (core_storage.h)
+      // (1.3.0) the data partition when it is switched on (core_datafs.h), else nothing mounts it
+      const bool ours = datafs::mounted() && strcmp(datafs::label(), p->label) == 0;
+      x["mounted"] = ours;
+      if (ours) x["used_as"] = datafs::fsName();
     }
   }
   esp_partition_iterator_release(it);   // NULL is fine
+
+  datafs::toJson(o["data"].to<JsonObject>());   // (1.3.0) the data partition: off, or what it holds
 
   nvs_stats_t ns;
   if (nvs_get_stats(nullptr, &ns) == ESP_OK) {
