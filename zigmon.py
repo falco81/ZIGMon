@@ -1720,6 +1720,54 @@ class SmsLoginFailed(RuntimeError):
 # started it when its command has taken its place in the box's queue.
 CMD_ORDER = threading.local()
 
+
+class SceneOrder(object):
+    """(5.62) The commands one scene sends to one box take their tickets at
+    the box in the order the scene lists them.
+
+    Each socket is switched on a thread of its own, and the next was started
+    once the one before had its ticket - or after plug_command_gap (20 ms) at
+    the latest. A thread a little slow to reach the box (the machine busy, a
+    socket's own lock held a moment) was overtaken, and the strip clicked out
+    of order. Now the k-th command waits for the ones before it to take their
+    ticket, or to finish without one (already so, over the broker, held by
+    hand), and for no more than `limit` seconds, so a command stuck before the
+    box never holds its neighbours for long. Other boxes are not touched: each
+    has an order of its own, and they all go at once as before."""
+
+    def __init__(self, limit=2.0):
+        self.cond = threading.Condition()
+        self.passed = set()
+        self.limit = float(limit)
+        self.local = threading.local()
+
+    def join(self, position):
+        """The thread that runs the command at `position` (0, 1, ...)."""
+        self.local.position = position
+
+    def _before_passed(self, position):
+        return all(i in self.passed for i in range(position))
+
+    def wait_turn(self):
+        position = getattr(self.local, 'position', None)
+        if position is None:
+            return
+        deadline = time.monotonic() + self.limit
+        with self.cond:
+            while not self._before_passed(position):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.cond.wait(left)
+
+    def done(self):
+        position = getattr(self.local, 'position', None)
+        if position is None:
+            return
+        with self.cond:
+            self.passed.add(position)
+            self.cond.notify_all()
+
 # (5.62) The way of one action - a press or a rule, to the thing it switches - with a stopwatch: the
 # thread doing it carries .trace, a dict of perf_counter stamps ('heard' when the report came off
 # the broker, 'picked' when the press or rule worker took it, 'gate' when the box let the command
@@ -2145,7 +2193,7 @@ class ShellyRPC(object):
         name, _, port = self.host.partition(':')
         timeout = self.timeout if timeout is None else timeout
         if not self.tls:
-            return http.client.HTTPConnection(self._box_address(name), int(port or 80), timeout=timeout)
+            return ShellyHTTP(self._box_address(name), int(port or 80), timeout=timeout)
         return ShellyHTTPS(self._box_address(name), int(port or 443), timeout, self.host, name, self._tls_conf())
 
     def open_socket(self, timeout=None):
@@ -2176,6 +2224,39 @@ class ShellyRPC(object):
     # Saying it twice is the same as saying it once. Toggle is not here, and
     # neither is anything that counts or reboots.
     REPEATABLE = ('Switch.Set',)
+
+    LADDER_STEPS = (1.5, 1.5, 2.0)   # (5.62) the waits of a command that may be said again (command_ladder)
+
+    @classmethod
+    def command_ladder(cls, timeout):
+        """(5.62) The waits of a command that may be said again, adding up to
+        `timeout` (plug_timeout) and never more than the five seconds the
+        ladder always came to. The first is 1.5 s - time for TCP to send a
+        lost segment again (250-700 ms) before the request is given up on -
+        unless plug_timeout itself is shorter, which then is the one wait.
+        Nothing shorter than a second is made a rung of its own: what is left
+        over goes to the rung before. 5 s (and more): 1.5, 1.5, 2.0; 4 s:
+        1.5, 1.5, 1.0; 3 s: 1.5, 1.5; 2 s: 2.0; 1 s: 1.0.
+        (Before 5.62: 0.5, 1.0, 1.5, 2.0 each cut to plug_timeout - five
+        seconds in all even with plug_timeout at 3.)"""
+        try:
+            left = float(timeout)
+        except (TypeError, ValueError):
+            left = 5.0
+        if left <= 0:
+            left = 5.0
+        left = min(left, sum(cls.LADDER_STEPS))
+        rungs = []
+        for step in cls.LADDER_STEPS:
+            if left <= 0:
+                break
+            wait = min(step, left)
+            if rungs and wait < 1.0:
+                rungs[-1] += wait           # too short to be worth a connection of its own
+            else:
+                rungs.append(wait)
+            left -= wait
+        return [round(w, 3) for w in rungs]
 
     def call(self, method, params=None):
         if not self.host:
@@ -2212,9 +2293,12 @@ class ShellyRPC(object):
             # up on no later than before - but a lost packet costs a second
             # instead of five, and a dark room instead of nothing at all.
             patient = urgent_now and method in self.REPEATABLE and not self.known_down
-            # half a second first: a box on the LAN answers in tens of ms,
-            # and a Set is safe to say twice
-            ladder = [min(self.timeout, w) for w in (0.5, 1.0, 1.5, 2.0)] if patient else \
+            # (5.62) a second and a half first, no longer half a second: a
+            # segment the box lost is sent again by TCP itself after 250-700
+            # ms, and a rung cut at 0.5 s gave up on a request that was about
+            # to arrive - and opened another connection, which is one more
+            # SYN to lose and one more request for the box to count
+            ladder = self.command_ladder(self.timeout) if patient else \
                 [min(self.timeout, 1.0) if (urgent_now and self.known_down) else self.timeout]
             keep_timeout = self.timeout
             try:
@@ -2244,14 +2328,22 @@ class ShellyRPC(object):
                 challenge = headers.get('WWW-Authenticate', '')
                 if not self.password:
                     raise PlugError('%s requires a password; set it in the config' % self.label)
-                self._challenges[self.host] = self._parse_challenge(challenge)
-                status, reply, headers = self._post(
-                    body, self._digest_header(self._challenges[self.host], 'POST', '/rpc'))
+                known = self._take_challenge(challenge)
+                auth = self._digest_header(known, 'POST', '/rpc')
+                status, reply, headers = self._post(body, auth)
                 if status == 401:
-                    self._challenges.pop(self.host, None)
+                    with self._nc_guard:
+                        if self._challenges.get(self.host) is known:
+                            self._challenges.pop(self.host, None)
                     raise PlugError('%s rejected the password' % self.label)
+            if status == 200 and known is not None and auth:
+                known['answered'] = True      # (5.62) this challenge is good: a 429 on it is the box's load
         finally:
             self._leave_device(gate, urgent_now)
+        # (5.62) Did the box know who was asking? A request with no digest -
+        # the first to a box, or one that went before the challenge was known
+        # - or signed with a challenge that has never been answered yet.
+        unsigned = not auth or not (known or {}).get('answered')
         if status in (301, 302, 303, 307, 308):
             # (5.52) a box made with firmware 2.0+ speaks only HTTPS and sends
             # plain HTTP on to it - said in words, never followed by itself
@@ -2260,6 +2352,35 @@ class ShellyRPC(object):
                 self.https_only[self.host] = time.time()
                 raise PlugError(self.redirect_words())
             raise PlugError('%s answered HTTP %s (sent on to %s)' % (self.label, status, where or 'nowhere'))
+        if status == 429 and unsigned and self.password:
+            # (5.62) "Too many requests" to a request that did not carry a
+            # digest the box has taken is not the box overloaded. A Shelly
+            # Power Strip Gen4 (firmware 2.2.0, measured) answers a request
+            # without a valid Authorization 401 and 429 by turns, even ten
+            # seconds apart, and one with the cached digest 200 every time.
+            # Taken as overload it put the box into two minutes of one thing
+            # at a time with waits of up to five seconds, for nothing: the
+            # thing to do is wait a moment and ask for the challenge again.
+            # Never the two minutes; within the command's patience, as below.
+            retry = headers.get('Retry-After')
+            self.retry_after = numeric(retry) or 0
+            attempt = getattr(self, '_retries', 0)
+            urgent = getattr(self, '_priority', False)
+            since = getattr(self, '_429_since', 0) or time.time()
+            self._429_since = since
+            budget = float(numeric(CONFIG.get('plug_command_patience_s')) or 5.0) if urgent else 6.0
+            delay = min(max(self.retry_after or 0, self.UNSIGNED_429_WAITS[min(attempt, 2)]), 2.0)
+            if (time.time() - since) + delay <= budget and not (not urgent and self.commanding(self.host, 3.0)):
+                self._retries = attempt + 1
+                log('%s answered "too many requests" before it knew who was asking; asking for its challenge '
+                    'again in %.1fs' % (self.label, delay), 'debug')
+                time.sleep(delay)
+                try:
+                    return self.call(method, params)
+                finally:
+                    self._retries = attempt
+            raise PlugError('%s answered "too many requests" (HTTP 429) to the request for its challenge - '
+                            '%.1fs of asking' % (self.label, time.time() - since))
         if status == 429:
             retry = headers.get('Retry-After')
             self.retry_after = numeric(retry) or 0
@@ -2453,6 +2574,9 @@ class ShellyRPC(object):
         # says how many; one, for a box that cannot abide company.
         room = self.at_once(self.host) if urgent else 1
         asked = time.time()
+        order = getattr(CMD_ORDER, 'order', None) if urgent else None
+        if order is not None:
+            order.wait_turn()             # (5.62) the sockets of one box in the order the scene says
         with gate['cond']:
             # Commands take a ticket and are served in the order they asked.
             # A lock is not a queue: it hands itself to whichever thread the
@@ -2469,6 +2593,8 @@ class ShellyRPC(object):
                 placed = getattr(CMD_ORDER, 'placed', None)
                 if placed is not None:
                     placed.set()
+                if order is not None:
+                    order.done()          # (5.62) the next socket of the scene may take its ticket
             deadline = time.time() + 20
             while True:
                 # A poll is a read and a command is what somebody is waiting
@@ -2637,7 +2763,7 @@ class ShellyRPC(object):
                 if conn.sock is not None:
                     conn.sock.settimeout(self.timeout)
             if fresh and not self.tls:
-                conn = http.client.HTTPConnection(self._box_address(host), port, timeout=self.timeout)
+                conn = ShellyHTTP(self._box_address(host), port, timeout=self.timeout)
             elif fresh:
                 conn = ShellyHTTPS(self._box_address(host), port, self.timeout, self.host, host, conf)
             started = time.perf_counter()
@@ -2752,6 +2878,26 @@ class ShellyRPC(object):
         fields['nc'] = 0
         return fields
 
+    UNSIGNED_429_WAITS = (1.0, 1.5, 2.0)   # (5.62) before asking a box for its challenge again after a 429
+
+    def _take_challenge(self, header):
+        """(5.62) A 401's challenge made the box's one challenge, shared by
+        every thread and every client asking it. The same nonce as the one
+        held is the one held, its nc counting on: two requests that both went
+        unsigned - a poll and a press, the sockets of a strip - were answered
+        with the same challenge, and the second to read it started the count
+        at one again under the first, which the box takes once. Its request
+        was answered 401, the challenge thrown away and the command failed
+        with "rejected the password". A new nonce replaces the old one."""
+        fresh = self._parse_challenge(header)
+        with self._nc_guard:
+            held = self._challenges.get(self.host)
+            if held is not None and held.get('nonce') == fresh.get('nonce') \
+                    and held.get('realm') == fresh.get('realm'):
+                return held
+            self._challenges[self.host] = fresh
+            return fresh
+
     def _digest_header(self, fields, method, path):
         import hashlib
         algorithm = (fields.get('algorithm') or 'SHA-256').upper()
@@ -2816,7 +2962,38 @@ class ShellyRPC(object):
             return {'reset': accepted}
 
 
-class ShellyHTTPS(http.client.HTTPSConnection):
+class OneSendMixin(object):
+    """(5.62) A request's head and body handed to the socket in one send().
+
+    http.client writes the head and the body of a POST with two send() calls,
+    and so in two TCP segments (about 425 bytes and 67 for a Switch.Set). A
+    Shelly Power Strip Gen4 (firmware 2.2.0, measured) ACKs the first and
+    drops the second; Linux sends it again after some 250 ms, then 670 ms...,
+    so a command took 0.3-1.7 s, and longer with several connections open.
+    Sent as one, the retransmissions went from about fifty to one in the same
+    test, and no command took more than 80 ms. TCP_NODELAY does not help: the
+    two writes are two segments either way.
+
+    Only a body that is bytes already (http.client has encoded a str one by
+    now) is joined, and only when it is not sent chunked; anything else - a
+    file, an iterable - goes as http.client sends it."""
+
+    def _send_output(self, message_body=None, encode_chunked=False):
+        if isinstance(message_body, (bytes, bytearray)) and not encode_chunked \
+                and isinstance(getattr(self, '_buffer', None), list):
+            self._buffer.extend((b'', b''))
+            msg = b'\r\n'.join(self._buffer) + bytes(message_body)
+            del self._buffer[:]
+            self.send(msg)
+            return
+        return super(OneSendMixin, self)._send_output(message_body, encode_chunked=encode_chunked)
+
+
+class ShellyHTTP(OneSendMixin, http.client.HTTPConnection):
+    """(5.62) Plain HTTP to a box: http.client's, with each request in one send()."""
+
+
+class ShellyHTTPS(OneSendMixin, http.client.HTTPSConnection):
     """(5.52) HTTPS to one box: connected to its address, its name (when it
     has one) said as the server name, and its certificate checked the moment
     the handshake is done - before anything is sent on it, the password's
@@ -37491,7 +37668,6 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             ShellyRPC.warm_drop(host)
 
     def _warm_round(self, backoff, hosts, listed):
-        import http.client
         window = float(CONFIG.get('plug_keepalive_s') or 0)
         try:
             per_box = int(float(CONFIG.get('plug_warm_spare', 1) or 0))
@@ -37548,8 +37724,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                 self._warm_tls(host, want, backoff)
                 continue
             name, _, port = host.partition(':')
-            conn = http.client.HTTPConnection(ShellyRPC._box_address(name), int(port or 80),
-                                              timeout=min(1.5, float(CONFIG.get('plug_timeout') or 5.0)))
+            conn = ShellyHTTP(ShellyRPC._box_address(name), int(port or 80),
+                              timeout=min(1.5, float(CONFIG.get('plug_timeout') or 5.0)))
             try:
                 conn.connect()                  # http.client sets TCP_NODELAY itself
             except OSError:
@@ -48693,13 +48869,21 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             # on a command of its own never holds its neighbours back longer.
             patience = 0.0 if over_mqtt else max(0.003, gap)
             placed = None
+            # (5.62) ...and the order is held at the box itself: a socket
+            # whose thread is slow to get there is waited for, not overtaken
+            order = SceneOrder()
+            position = [0]
 
-            def run(target, action, placed):
+            def run(target, action, placed, at):
                 CMD_ORDER.placed = placed
+                CMD_ORDER.order = order
+                order.join(at)
                 try:
                     self._run_binding(target[1], action['do'], 'scene "%s"' % scene['name'], action.get('pulse_ms'))
                 finally:
                     CMD_ORDER.placed = None
+                    CMD_ORDER.order = None
+                    order.done()
                     placed.set()
             for i, (target, action) in enumerate(jobs):
                 if placed is not None and patience:
@@ -48720,7 +48904,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                     if key and self.target_held(key):
                         continue             # taken over by hand, as _fire_target says
                 placed = threading.Event()
-                threading.Thread(target=run, args=(target, action, placed), name='binding', daemon=True).start()
+                threading.Thread(target=run, args=(target, action, placed, position[0]), name='binding',
+                                 daemon=True).start()
+                position[0] += 1
                 if hold_by:
                     threading.Thread(target=self._settle_member, args=(target, action['do'], hold_by),
                                      name='hold', daemon=True).start()

@@ -1,0 +1,82 @@
+# ZIGMon's variant of darkxst/silabs-firmware-builder (branch SiSDK) manifests/smlight/slzb06Mg26_zigbee_router.yaml:
+# only `name`, four SL_ZIGBEE_* c_defines and the SL_ZIGBEE_ADDRESS_TABLE_SIZE slcp_define marked (ZIGMon) differ. .github/workflows/radio-images.yml copies this
+# file into the builder's manifests/smlight/ and builds it as darkxst's CI builds its own. The builder patches c_defines
+# into the project's config headers and aborts if one is not there: these four live in
+# config/sl_zigbee_pro_stack_config.h (component zigbee_pro_stack, which src/zigbee_router uses), with the ranges that
+# header gives: end-device children 0-64 (sl_zigbee_configuration_defaults.h: #error above 64), neighbor table 16 or 26,
+# address table 1-256, broadcast table 15-254, APS unicast queue 1-255.
+name: SLZB-06Mg26 Zigbee Router (64 children)
+device: EFR32MG26B420F3200IM48
+base_project: src/zigbee_router
+filename: "{manifest_name}_{ezsp_version}_{baudrate}"
+sdk: "simplicity_sdk:2024.6.3"
+toolchain: "12.2.1.20221205"
+
+gbl:
+  fw_type: zigbee_router
+  ezsp_version: dynamic
+  baudrate: 115200
+
+json_config:
+  - file: "config/zcl/zcl_config.zap"
+    jq: |
+      ( .endpointTypes[].clusters[].attributes[] | select(.name == "model identifier"))
+      .defaultValue = "SLZB-06Mg26"
+
+  - file: "config/zcl/zcl_config.zap"
+    jq: |
+      ( .endpointTypes[].clusters[].attributes[] | select(.name == "manufacturer name"))
+      .defaultValue = "SMLIGHT"
+
+  - file: "config/zcl/zcl_config.zap"
+    jq: |
+      ( .endpointTypes[].clusters[].attributes[] | select(.name == "date code"))
+      .defaultValue = "20250712"
+
+  - file: "config/zcl/zcl_config.zap"
+    jq: |
+      ( .endpointTypes[].clusters[].attributes[] | select(.name == "sw build id"))
+      .defaultValue = "2024.6.2"
+
+add_components:
+- id: simple_led
+  instance: [led0]
+
+configuration:
+  SL_IOSTREAM_USART_VCOM_BAUDRATE: 115200
+  SL_IOSTREAM_USART_VCOM_FLOW_CONTROL_TYPE: usartHwFlowControlNone
+
+# (ZIGMon) the address table is not in the router's config headers (the builder aborted on it there): it goes
+# to the project's defines, as darkxst's NCP manifests do it
+slcp_defines:
+  SL_ZIGBEE_ADDRESS_TABLE_SIZE: 32
+
+c_defines:
+  SL_CLI_LOCAL_ECHO: 0
+  SL_ZIGBEE_BINDING_TABLE_SIZE: 32
+  # (ZIGMon) the SDK's default is 6 end-device children for a router; 64 is the stack's maximum
+  SL_ZIGBEE_MAX_END_DEVICE_CHILDREN: 64
+  SL_ZIGBEE_NEIGHBOR_TABLE_SIZE: 26
+  SL_ZIGBEE_BROADCAST_TABLE_SIZE: 64
+  SL_ZIGBEE_APS_UNICAST_MESSAGE_COUNT: 32
+  SL_IOSTREAM_USART_VCOM_PERIPHERAL: USART0
+  SL_IOSTREAM_USART_VCOM_PERIPHERAL_NO: 0
+
+  SL_IOSTREAM_USART_VCOM_TX_PORT: gpioPortA
+  SL_IOSTREAM_USART_VCOM_TX_PIN:  5
+
+  SL_IOSTREAM_USART_VCOM_RX_PORT: gpioPortA
+  SL_IOSTREAM_USART_VCOM_RX_PIN:  6
+
+  SL_IOSTREAM_USART_VCOM_CTS_PORT: 0
+  SL_IOSTREAM_USART_VCOM_CTS_PIN:  0
+
+  SL_IOSTREAM_USART_VCOM_RTS_PORT: 0
+  SL_IOSTREAM_USART_VCOM_RTS_PIN:  0
+
+  SL_SIMPLE_LED_LED0_POLARITY: SL_SIMPLE_LED_POLARITY_ACTIVE_HIGH
+  SL_SIMPLE_LED_LED0_PORT:     gpioPortC
+  SL_SIMPLE_LED_LED0_PIN:      0
+
+  SL_CLOCK_MANAGER_HFXO_EN: 1
+  SL_CLOCK_MANAGER_DEFAULT_HF_CLOCK_SOURCE: SL_CLOCK_MANAGER_DEFAULT_HF_CLOCK_SOURCE_HFXO
