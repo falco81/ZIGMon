@@ -1262,7 +1262,7 @@ their own counting seq; a gap is the number lost (a full UART buffer drops whole
 | 0x21 GFSK_RX | dwell_ms u16, n, channels[n ≤ 16] (0-83 = 2400+ch MHz); n = 0 stops | - |
 | 0x22 GFSK_TX | repeats u16, gap_us u16, nch, channels, n, data | - (then EV_TXDONE) |
 | 0x30 ENERGY | on, start, stop, step (channels as above), dwell_us u16 (50-5000), period_ms u16 (0: one sweep) | - |
-| 0x31 SELFTEST | (1.0.1) ch (0-83), rx_ms u16 (10-1500) | rx_status, radio_state, rssi_valid u16, rssi_invalid u16, rssi_min i8, rssi_max i8, rssi_avg i8 (-128: none), tx_status, tx_done (0 none, 1 sent, 2 failed), tx_ms u16, rail_events u32, rx_packets u32, rf_path - it blocks for rx_ms + ~20 ms (the gateway waits 1.6 s, no retry) |
+| 0x31 SELFTEST | (1.0.1) ch (0-83), rx_ms u16 (10-1500) | rx_status, radio_state, rssi_valid u16, rssi_invalid u16, rssi_min i8, rssi_max i8, rssi_avg i8 (-128: none), tx_status, tx_done (0 none, 1 sent, 2 failed), tx_ms u16, rail_events u32, rx_packets u32, rf_path; (1.0.2, additive) rx_step, tx_step (the step that kept RX / TX from starting, 0 none; rx_status / tx_status 0xFF then: no PHY) - it blocks for rx_ms + ~20 ms (the gateway waits 1.6 s, no retry) |
 
 (ZIGMon radio 1.0.1, additive) INFO's answer grows an extension after `flash_kb` (a reader of the base stops there):
 ext (1), rail_init (0: RAIL up, else the step that failed), cal_status, pa_status, power_status, ant_status, rf_path,
@@ -1271,8 +1271,19 @@ boot_basepri, boot_primask, then u32 rx_starts, rx_packets (good CRC), rx_crc, r
 rail_events, filtered, dupes, not_adv, last_error (step << 24 | RAIL status), and i16 tx_ddbm_actual. `tx_ddbm` of the
 base is **0x7FFF until a power was taken** ("not set"; 1.0.0 sent RAIL's minimum 0x8000, which the gateway also
 reads as not set). SET_RADIO's antenna byte is the 2.4 GHz **RF path** (0 or 1, `RAIL_ConfigAntenna`'s default
-path). The steps of last_error: 1 ConfigCal, 2 ConfigEvents, 3 ConfigTxPower, 5 ConfigChannels, 6 SetTxPowerDbm,
-7 ConfigAntenna, 8 StartRx, 9 StartTx.
+path). The steps (rail_init, last_error's, SELFTEST's; `ZR_STEP_*` in efr32/src/zr_proto.h, the gateway names them):
+1 RAIL_ConfigCal, 2 RAIL_ConfigEvents, 3 RAIL_ConfigTxPower, 4 RAIL_BLE_Init, 5 RAIL_ConfigChannels (our channels 0-83
+not all valid after it), 6 RAIL_SetTxPowerDbm, 7 RAIL_ConfigAntenna, 8 RAIL_StartRx, 9 RAIL_StartTx; (1.0.2)
+10 RAIL_BLE_ConfigPhy1MbpsViterbi, 11 RAIL_SetStateTiming, 12 RAIL_BLE_ConfigChannelRadioParams, 13 RAIL_ConfigSyncWords,
+14 RAIL_Init, 15 RAIL_BLE_Deinit. A RAIL status is an **sl_status_t** (not 0-5): 0x00 ok, 0x02 invalid state, 0x05 in
+progress, 0x06 aborted, 0x0E not available (RAIL's "invalid call"), 0x21 invalid parameter (e.g. a channel the loaded
+PHY does not have; ZIGMon radio 1.0.1's "RAIL_StartRx 33"); in a byte (rx_status, tx_status, ...) 0xFE stands for one
+above 0xFD. From 1.0.2 rail_init goes back to 0 once a later PHY switch works (RAIL_Init's and RAIL_ConfigCal's stay).
+The status JSON adds the names: `info.radio.rail_init_step`, `rx_status_name`, `last_error_name`, `self_test.rx_step`,
+`tx_step`, `rx_status_name`, `tx_status_name`.
+
+(1.0.2) An energy sweep runs in parts of ~20 ms with the UART served in between (requests are answered while it runs);
+BLE and GFSK receive wait until it is done, so the radio switches to the scan's PHY and back once a sweep.
 
 | Event | Payload |
 |---|---|
@@ -1449,3 +1460,103 @@ bridge's address with a copy button, the Zigbee2MQTT settings (or the border rou
 - and switches it from the card or from Configure → EFR32 radio (an administrator's, typed REPLACE; the warning when the
 coordinator stops); "Reset radio"; "Allow ZIGMon's host" adds the address ZIGMon reaches the gateway from to the
 allow-list. ZIGMon keeps no third-party binary: the gateway fetches and checks it.
+
+## 15. When the gateway's address changes (ZIGMon 5.62, additive)
+
+ZIGMon pins a gateway by its **identity**: the certificate fingerprint pinned at pairing, the gateway id and the device
+key. An address is never trusted alone. A new address is taken only after ZIGMon has connected there and:
+
+1. the TLS certificate's SHA-256 equals the pinned one, and
+2. a signed `GET /zigmon/v1/hello` comes back signed with the device key (`X-Gw-Sig`) and says the same `id`.
+
+Then the address is kept, the gateway is asked there at once, and ZIGMon logs an event "ESP32 gateway <name>: address
+changed from A to B (checked: same certificate and key)". A refusal changes nothing and says why:
+
+- another certificate there, our key not taken (or not answered under it): "a different device answers there";
+- another certificate there, but a signed hello under it answers with our key and the gateway's id: the gateway made a
+  new certificate - pair it again to trust it (an address change never moves the pin);
+- the pinned certificate, but the answer not signed with the key, ZIGMon's signature refused (401), or another `id`.
+
+There are three ways to a new address; all end in the same check.
+
+### 15.1 By hand
+
+Settings → Devices → ESP32 gateways → a gateway → **Change address…**: an IP or a host name (`*.local` too, where
+ZIGMon's machine resolves mDNS names) and the port. `POST /api/esp` `{"action":"address","id","address","port"?}`,
+an administrator's (the same lock as every `/api/esp` action), at most 6 tries a minute per gateway. This always works:
+it needs nothing of the network beyond ZIGMon → gateway on the gateway's port.
+
+### 15.2 ZIGMon finds it again by itself (on by default per gateway: `{"action":"refind","id","on":bool}`)
+
+When a gateway has been unreachable (a network error, not a certificate) for 2 minutes, at most every 5 minutes ZIGMon
+asks, as a "legacy unicast" mDNS query (from a port of its own, so the answers come straight back) to 224.0.0.251:5353:
+
+1. `A <hostname>.local` - `hello` carries `"hostname"` (additive; ZIGMon keeps it at pairing and after each hello);
+   the candidate is that address at the gateway's present port; then the system's resolver for the same name;
+2. `PTR _zigmon-gw._tcp.local` - the gateway announces `_zigmon-gw._tcp` on its HTTPS port with TXT `id=<gateway
+   id>`, `v`, `fw` (section 8, since 1.0.0): the instance whose `id` is the gateway's, at its SRV target's address
+   and SRV port.
+
+Every candidate goes through the check above; a different device that answers to the gateway's name or id is
+refused and said as a security event. mDNS reaches **one network segment only** (one L2 broadcast domain): across
+VLANs it needs an mDNS reflector (Avahi's `enable-reflector`, a router's "mDNS repeater"), else 15.1 or 15.3.
+
+### 15.3 The gateway tells ZIGMon (opt-in on the gateway, firmware 1.3.0, off by default)
+
+The gateway otherwise **never opens a connection to ZIGMon**: ZIGMon always asks it (HTTPS to the gateway, the long poll
+included), so a gateway in a VLAN of its own needs no rule towards ZIGMon. With **"Tell ZIGMon when my address
+changes"** switched on and **ZIGMon's address** set (the gateway's ZIGMon page, an admin session + CSRF:
+`POST /api/zigmon/announce {"on":bool,"url":"https://..."}`, `POST /api/zigmon/announce/now`; the address suggested is
+where the last correctly signed ZIGMon request came from), the gateway sends a notice on boot and whenever its address
+changes (Wi-Fi or Ethernet, a DHCP renewal with another address). That needs the gateway to reach ZIGMon (HTTPS, 443
+unless ZIGMon's address says otherwise): between VLANs an extra firewall rule. `hello` then carries `"announce": true`.
+
+- **When**: an address that has stayed 5 s and that ZIGMon has not confirmed yet; one try at a time, at most one a
+  minute; after a failure 60, 120, 240, 480, then 600 s; after 8 failures for one address it waits for the next change
+  (or *Send now*).
+- **Where**: `POST <ZIGMon's address>/index.php?api=esp-announce` (an address without a path gets this path; one ending
+  in `index.php` gets `?api=esp-announce`; another path is taken as it is). HTTP/1.0, `Connection: close`. ZIGMon's
+  certificate is not checked (it is often self-signed): the notice carries nothing secret and is signed, ZIGMon's
+  answer is signed back, and ZIGMon checks the gateway before it takes the address.
+- **The notice**: the body (plain ASCII, at most 2 KB)
+  `{"v":1,"id","ip":"a.b.c.d","port":443,"hostname","net":"wifi"|"eth","fw","boot","why":"boot"|"changed"}`; the
+  headers `X-Gw-Id` (12 hex), `X-Gw-Ts` (Unix s; `0` while the gateway's clock is not set), `X-Gw-Nonce` (32 hex) and
+
+  ```
+  X-Gw-Sig = hex(HMAC-SHA256(device key, "zigmon-gw-announce-v1\n" + id + "\n" + ts + "\n" + nonce + "\n" + hex(SHA256(body))))
+  ```
+
+- **ZIGMon** (`/api/esp/announce` behind the relay; no sign-in, no API token: the signature is the authority) answers
+  **404** while no gateway says `"announce": true`; **400** for a malformed notice; **403** for a gateway that is not
+  paired, switched off or does not announce; **401** for a wrong signature (a security event), a time more than 5
+  minutes off (when it is set) or a nonce seen before; **429** `{"retry_in"}` for a second notice of a gateway within
+  30 s or more than 30 notices a minute in all. Otherwise **202** `{"ok":true,"result":"checking","sig"}` - the check
+  of section 15 runs (a refusal is an event; the address stays) - or **200** with `"result":"same"` when the gateway is
+  online at that address already, where
+
+  ```
+  sig = hex(HMAC-SHA256(device key, "zigmon-announce-resp\n" + nonce + "\n" + result))
+  ```
+
+  The gateway counts a notice as delivered only when that signature checks.
+
+If ZIGMon's own address changes, nothing breaks beyond today: ZIGMon asks the gateway as before; set ZIGMon's new
+address on the gateway's ZIGMon page for the notices.
+
+**Vector** (device key `000102…1f`, id `a1b2c3d4e5f6`, ts `1764340000`, nonce `00112233445566778899aabbccddeeff`):
+the body `{"v":1,"id":"a1b2c3d4e5f6","ip":"192.168.1.41","port":443,"hostname":"zigmon-gw-d4e5f6","net":"wifi","fw":"1.3.0","boot":"9f3a01c2","why":"changed"}`
+(SHA-256 `73f493f28221862099d2fbab3f8361c18a6cca177da9b9d80a43ce8d0281f20d`) →
+`X-Gw-Sig = a1b50f7c399962499fcbffcbb2c941f85733c0c79816788dc68be2e5d9b58219`; the answer with result `checking` →
+`sig = 307be0deda1510b4e2711329096c65a66385f8f7281d3169801688052ca7ebf3`.
+
+### 15.4 Every connection, its direction and its port
+
+| From → to | Port | When |
+|---|---|---|
+| ZIGMon → gateway | TCP 443 (HTTPS) | always (required): every request and the long poll |
+| browser → gateway | TCP 443, 80 | the gateway's web UI (80 only redirects; it can be switched off) |
+| gateway → DNS server | UDP/TCP 53 | names (NTP servers, GitHub, ZIGMon's address by name) |
+| gateway → NTP server | UDP 123 | optional: ZIGMon's signed timestamp sets the clock where there is no NTP |
+| gateway → raw.githubusercontent.com | TCP 443 | only with *Updates from GitHub* on |
+| gateway → ZIGMon | TCP 443 (or the port of ZIGMon's address) | only with *Tell ZIGMon when my address changes* on (15.3) |
+| mDNS, both ways | UDP 5353 multicast | the local segment: `<hostname>.local` and `_zigmon-gw._tcp`; ZIGMon's re-finding (15.2) |

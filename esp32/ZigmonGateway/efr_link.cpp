@@ -263,13 +263,45 @@ const char* railStep(uint8_t step) {
     case 1: return "RAIL_ConfigCal";
     case 2: return "RAIL_ConfigEvents";
     case 3: return "RAIL_ConfigTxPower";
+    case 4: return "RAIL_BLE_Init";
     case 5: return "RAIL_ConfigChannels";
     case 6: return "RAIL_SetTxPowerDbm";
     case 7: return "RAIL_ConfigAntenna";
     case 8: return "RAIL_StartRx";
     case 9: return "RAIL_StartTx";
+    case 10: return "RAIL_BLE_ConfigPhy1MbpsViterbi";
+    case 11: return "RAIL_SetStateTiming";
+    case 12: return "RAIL_BLE_ConfigChannelRadioParams";
+    case 13: return "RAIL_ConfigSyncWords";
+    case 14: return "RAIL_Init";
+    case 15: return "RAIL_BLE_Deinit";
     default: return "";
   }
+}
+
+const char* railStatusName(uint32_t st) {
+  switch (st) {   // RAIL_Status_t is an sl_status_t (rail_types.h)
+    case 0x00: return "ok";
+    case 0x01: return "failed";
+    case 0x02: return "invalid state";
+    case 0x05: return "in progress";
+    case 0x06: return "aborted";
+    case 0x0E: return "not available";
+    case 0x21: return "invalid parameter";
+    case 0xFE: return "failed (status above 0xFD)";
+    default: return "unknown status";   // its number is shown beside it
+  }
+}
+
+void railErrorText(uint32_t e, char* out, size_t cap) {
+  if (!cap) return;
+  if (!e) { out[0] = 0; return; }
+  uint8_t step = (uint8_t)(e >> 24);
+  uint32_t st = e & 0xFFFFFF;
+  const char* nm = railStep(step);
+  char sn[24];
+  snprintf(sn, sizeof sn, "step %u", step);
+  snprintf(out, cap, "%s: %s (0x%02lX)", nm[0] ? nm : sn, railStatusName(st), (unsigned long)st);
 }
 
 const char* radioStateName(uint8_t st) {
@@ -304,7 +336,10 @@ bool parseSelfTest(const uint8_t* p, size_t n, SelfTest* o) {
   o->txMs = le16(q); q += 2;
   o->railEvents = le32(q); q += 4;
   o->rxPackets = le32(q); q += 4;
-  o->rfPath = *q;
+  o->rfPath = *q++;
+  o->hasExt = n >= 1 + SELFTEST_LEN + SELFTEST_EXT_LEN;   // (ZIGMon radio 1.0.2)
+  o->rxStep = o->hasExt ? q[0] : 0;
+  o->txStep = o->hasExt ? q[1] : 0;
   return true;
 }
 
@@ -312,20 +347,27 @@ void selfTestVerdict(const SelfTest& t, const Info* i, char* out, size_t cap) {
   if (!cap) return;
   out[0] = 0;
   const char* why = "";
-  char buf[120];
+  char buf[160], err[80];
   if (i && i->hasExt && i->railInit) {
-    snprintf(buf, sizeof buf, "our RAIL set-up stopped at step %u%s%s", i->railInit, i->lastError ? ": " : "",
-             i->lastError ? railStep((uint8_t)(i->lastError >> 24)) : "");
+    railErrorText(i->lastError, err, sizeof err);
+    const char* nm = railStep(i->railInit);
+    snprintf(buf, sizeof buf, "our RAIL set-up stopped at step %u%s%s%s%s%s", i->railInit, nm[0] ? " (" : "", nm, nm[0] ? ")" : "",
+             i->lastError ? " · last error " : "", i->lastError ? err : "");
+    why = buf;
+  } else if (t.rxStatus == 0xFF) {
+    snprintf(buf, sizeof buf, "our scan PHY did not load%s%s: the receiver never ran", t.rxStep ? " at " : "", t.rxStep ? railStep(t.rxStep) : "");
     why = buf;
   } else if (t.rxStatus) {
-    snprintf(buf, sizeof buf, "our RAIL_StartRx was refused (RAIL status %u): the receiver never ran", t.rxStatus);
+    snprintf(buf, sizeof buf, "our RAIL_StartRx was refused (%s, 0x%02X): the receiver never ran", railStatusName(t.rxStatus), t.rxStatus);
     why = buf;
   } else if (!t.valid) {
     why = "the receiver gave no valid RSSI: our radio set-up did not reach RX (state, PHY or RF path)";
   } else if (t.txStatus == 0xFF) {
-    why = "our BLE PHY did not load, so nothing was sent";
+    snprintf(buf, sizeof buf, "our BLE PHY did not load%s%s, so nothing was sent", t.txStep ? " at " : "", t.txStep ? railStep(t.txStep) : "");
+    why = buf;
   } else if (t.txStatus) {
-    snprintf(buf, sizeof buf, "our RAIL_StartTx was refused (RAIL status %u)", t.txStatus);
+    snprintf(buf, sizeof buf, "our %s was refused (%s, 0x%02X)", t.txStep ? railStep(t.txStep) : "RAIL_StartTx", railStatusName(t.txStatus),
+             t.txStatus);
     why = buf;
   } else if (t.txDone != 1) {
     why = t.txDone == 2 ? "the advertisement was aborted (TX error event)" : "no TX done event: the radio's interrupts do not reach our handler";

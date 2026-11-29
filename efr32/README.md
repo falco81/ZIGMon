@@ -33,7 +33,7 @@ PA conversion tables, the built-in BLE PHYs for a 39 MHz crystal) and links the 
 back; `tools/embed.py` turns it into the C header the gateway firmware embeds. The build is
 reproducible (the same bytes from the same sources).
 
-Output: `dist/zigmon-radio-<version>.gbl` (1.0.1: 84 368 bytes; the application 84 268 bytes from
+Output: `dist/zigmon-radio-<version>.gbl` (1.0.2: 85 244 bytes; the application 85 144 bytes from
 0x08006000) and `dist/SHA256SUMS`. `tools/build-firmware.sh` runs `tools/build-efr32.sh --check` first (and the
 build when that differs), embeds the image into the gateway firmware (the fallback that is always at hand),
 copies it into `esp32/dist/` and lists it in `firmware.json` under `radio_builds`; `tools/make-release.sh`
@@ -54,6 +54,23 @@ Keep the version low (a bootloader with rollback protection refuses an applicati
 has run, so a low version never locks out SMLIGHT's own firmware or a downgrade). The ESP32 firmware's version
 (`GW_FW_VERSION`) is bumped separately; a new radio image changes the gateway's sources (`efr32_fw.h`), so both
 images in `esp32/dist/` are rebuilt with it.
+
+### 1.0.2 (fixes from the second run on the board)
+
+- **BLE received nothing, and the spectrum stopped at 2440 MHz**: one cause. 1.0.1 asked for the legacy non-Viterbi BLE
+  PHY (`RAIL_BLE_ConfigPhy1Mbps`), which Series 2 does not have (the xG26's RAIL library has no `RAIL_BLE_Phy1Mbps`;
+  it refuses). By then `RAIL_BLE_Init` had already replaced our PHY with BLE's own (channels 0..39 at 2402 + 2n MHz),
+  but 1.0.1 still took our PHY for loaded: the energy scan ran on BLE's channel configuration - bins 0..39 measured at
+  the wrong frequencies, 40..83 refused by `RAIL_StartRx` with `RAIL_STATUS_INVALID_PARAMETER` (0x21, the "33" shown;
+  a `RAIL_Status_t` is an `sl_status_t`) - and the self-test's 2440 MHz (channel 40) was refused too. Now BLE uses
+  `RAIL_BLE_ConfigPhy1MbpsViterbi` (as the SDK's `rail_util_protocol`) and `RAIL_SetStateTiming` without BLE's RX search
+  timeout; a step that fails de-initialises BLE again and leaves "nothing loaded", so the next user loads its PHY from
+  the start; our PHY counts as loaded only when channels 0 and 83 are both valid. A PHY is loaded at start-up.
+- The radio code is `src/zr_radio.c` (portable over RAIL's API), tested natively against a RAIL stub that records every
+  call and enforces the documented order (`tests/test_radio.c`, `tests/rail_stub.*`, `tests/stub/`).
+- The steps are numbered for all of INFO (`ZR_STEP_*`, PROTOCOL.md 14.3), `rail_init` clears once a later switch works,
+  a status above a byte reads 0xFE (not a wrong small number), SELFTEST adds the step that kept RX / TX from starting.
+- An energy sweep runs in parts of ~20 ms with the UART served in between; the receive schedule waits for its end.
 
 ### 1.0.1 (fixes from the first run on the board)
 
@@ -80,12 +97,13 @@ images in `esp32/dist/` are rebuilt with it.
 | `src/zr_frame.*` | COBS, CRC-16/CCITT-FALSE, the frame decoder (portable C) |
 | `src/zr_app.*` | requests, events, the receive schedule (BLE and GFSK share the radio in slices), the BLE filters and duplicate filter, the advertising slots, the energy sweep (portable C over `zr_hal.h`) |
 | `src/zr_pins.*` | pin discovery: edge counts to UART lines (portable C) |
-| `src/hal_efr32.c` | the chip: clocks (HFXO, CTUNE from the MFG_CTUNE token or 140), pin discovery, USART0 with interrupt rings, RAIL (BLE mode for adverts, our PHYs for GFSK and RSSI), temperature, `main()` |
+| `src/zr_radio.*` | (1.0.2) the radio on RAIL: BLE mode for adverts, our PHYs for GFSK and RSSI, the PHY switches in the documented order, the PA and RF path, the self-test (portable over RAIL's API) |
+| `src/hal_efr32.c` | the chip: clocks (HFXO, CTUNE from the MFG_CTUNE token or 140), pin discovery, USART0 with interrupt rings, the cycle counter, temperature, `main()` |
 | `src/app_props.c` | the Gecko bootloader's application properties (version 0x00010000, type flex, unsigned) |
 | `src/sdk_glue.c` | the two GPIO calls RAIL's PTI code links against, newlib stubs |
 | `radio/zigmon.radioconf` | the GFSK PHYs, as the radio configurator takes them; `rail_config.c/.h` its output (committed) |
 | `efr32mg26_app.ld` | the linker script: flash from 0x08006000 (behind the 24 KB bootloader), RAM from 0x20000004 |
-| `tests/` | `test_zr.c` + `host_hal.c` (the same C files on x86), `test_gbl.py` |
+| `tests/` | `test_zr.c` + `host_hal.c` (the same C files on x86), `test_radio.c` + `rail_stub.*` + `stub/` (zr_radio.c against a RAIL that enforces the documented call order), `test_gbl.py` |
 
 ## The PHYs (radio/zigmon.radioconf)
 
@@ -102,8 +120,9 @@ length 32 (the sync word and the length are set at run time with `RAIL_ConfigSyn
 | 2 | 2 Mbps | 403.9 kHz | 0.40 | 2.5 MHz | nRF24 at 2 Mbps |
 | 3 | 250 kbps | 159.8 kHz | 1.28 | 570 kHz | nRF24 at 250 kbps |
 
-BLE uses the RAIL library's own BLE 1M PHY in BLE mode (channels 37/38/39 = physical 0/12/39, access
-address 0x8E89BED6, CRC init 0x555555, whitening).
+BLE uses the RAIL library's own BLE 1M PHY in BLE mode (`RAIL_BLE_ConfigPhy1MbpsViterbi`, the only 1 Mbps BLE PHY
+of Series 2; channels 37/38/39 = physical 0/12/39, access address 0x8E89BED6, CRC init 0x555555, whitening from the
+logical channel, no RX search timeout).
 
 ## What is not verified (no hardware here)
 

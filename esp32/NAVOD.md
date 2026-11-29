@@ -206,6 +206,44 @@ podepsaným požadavkem, nebo tlačítko *Use this browser's time* na Přehledu.
 Chybný kód se tím spotřebuje; po pěti chybných kódech je párování zablokované 15 minut.
 **Unpair** (nebo `unpair`) klíč ZIGMonu zapomene.
 
+### Když se změní adresa brány (PROTOCOL.md, oddíl 15)
+
+ZIGMon bránu pozná podle certifikátu (připnutého při párování), jejího ID a párovacího klíče – nikdy jen podle adresy.
+Když brána dostane jinou adresu (nový pronájem z DHCP, Ethernet místo Wi-Fi), ZIGMon ji ukáže jako Offline („nothing
+listens…“, „No route to host“) s nápovědou na její kartě. Cesty zpátky jsou tři – bez nového párování:
+
+- **Change address…** na kartě brány v ZIGMonu (Nastavení → Zařízení → ESP32 brány): nová IP nebo jméno
+  (`zigmon-gw-xxxxxx.local`, pokud stroj se ZIGMonem umí mDNS jména) a port. ZIGMon se tam připojí a adresu přijme jen
+  tehdy, když tam odpoví stejný certifikát a podepsaný hello se vrátí podepsaný klíčem a se stejným ID brány; jinak
+  řekne proč („a different device answers there“, nebo „brána si vyrobila nový certifikát – spárujte ji znovu“). Tohle
+  funguje vždycky.
+- **ZIGMon ji najde sám** (výchozí zapnuto, přepínač je ve stejném dialogu): po 2 minutách offline se zeptá na
+  `<hostname>.local` a projde mDNS službu `_zigmon-gw._tcp` s ID brány, nejvýš jednou za 5 minut, a adresu přijme až po
+  stejné kontrole. mDNS dosáhne jen do jednoho segmentu sítě: mezi VLANami potřebuje mDNS reflektor (Avahi
+  `enable-reflector`, „mDNS repeater“ routeru).
+- **„Tell ZIGMon when my address changes“** na stránce ZIGMon brány (výchozí vypnuto): s vyplněnou adresou ZIGMonu
+  (nabídne tu, odkud se ZIGMon naposledy ptal) pošle brána ZIGMonu při startu a při každé změně adresy oznámení
+  podepsané párovacím klíčem; ZIGMon novou adresu stejně ověří, než ji přijme. **Brána se k ZIGMonu musí dostat**
+  (HTTPS, 443, pokud adresa ZIGMonu neříká jinak) – v oddělené VLAN je to pravidlo firewallu navíc. Bez toho brána
+  nikdy sama spojení k ZIGMonu neotvírá.
+
+Když se změní adresa ZIGMonu, pro bránu se nic nemění (ptá se vždy ZIGMon); novou adresu ZIGMonu na stránce ZIGMon
+brány nastavte jen tehdy, když máte oznámení zapnutá.
+
+### Jak spolu mluví: všechna spojení
+
+| Odkud → kam | Port | Kdy |
+|---|---|---|
+| ZIGMon → brána | TCP 443 | vždy (nutné): každý dotaz i long poll; spojení vždy začíná ZIGMon |
+| prohlížeč → brána | TCP 443, 80 | webové rozhraní (80 jen přesměruje na 443; dá se vypnout) |
+| brána → DNS | UDP/TCP 53 | jména |
+| brána → NTP | UDP 123 | volitelné: bez NTP nastaví hodiny podepsaný čas od ZIGMonu |
+| brána → raw.githubusercontent.com | TCP 443 | jen se zapnutými *Updates from GitHub* |
+| brána → ZIGMon | TCP 443 (nebo port z adresy ZIGMonu) | jen se zapnutým *Tell ZIGMon when my address changes* |
+| mDNS | UDP 5353 multicast | místní segment: `<hostname>.local`, `_zigmon-gw._tcp`; ZIGMon bránu hledá |
+
+Brána ve vlastní VLAN tedy potřebuje jediné pravidlo: ZIGMon → brána TCP 443 (a prohlížeč pro webové rozhraní).
+
 ## 8a. Stavová LED a Identifikace
 
 Většina desek ESP32-S3-N16R8 (ESP32-S3-DevKitC-1 a jejich klony) má adresovatelnou RGB LED
@@ -1420,7 +1458,8 @@ aktualizací (vlastní přepínač, ve výchozím stavu vypnuto).
 
 **Diagnostika** (karta *Diagnostics*): *Link test* (50 pingů přes UART a jejich doby odezvy) a *Radio self-test*
 (1 s příjmu na 2440 MHz – platné vzorky RSSI, minimum a maximum – a pak jedno reklamní vysílání a jeho TX done).
-Stavová karta ukazuje nastavení rádia (*RAIL up*, RF cestu, stav, krok, který selhal, a poslední chybu RAIL),
+Stavová karta ukazuje nastavení rádia (*RAIL up*, RF cestu, stav, krok, který selhal, a poslední chybu RAIL – jménem:
+volání RAIL a jeho stav rozepsaný, např. *RAIL_StartRx invalid parameter (0x21)*),
 *Received* (pakety, chyby CRC, odfiltrované, opakování, předané dál, události rádia) a čítače spojení, kde jsou
 dotazy během startu EFR32 počítány zvlášť. Nastavení *RF path* volí druhý 2,4GHz port EFR32.
 

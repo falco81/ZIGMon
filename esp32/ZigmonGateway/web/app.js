@@ -1127,6 +1127,30 @@
         foot(z.paired ? h('div.left', unpairBtn) : null, pairBtn)),
       h('div.card', h('h2', icon('shield'), 'Certificate fingerprint (SHA-256)'), fp,
         h('div.help', { style: 'margin-top:12px' }, 'This gateway made its own certificate. When your browser or ZIGMon asks, compare this fingerprint; the CLI command ', h('code', 'fingerprint'), ' shows it too.'))));
+    if (z.announce) add(page, announceCard(z));
+  }
+
+  // (PROTOCOL.md 15) opt-in: tell ZIGMon when this gateway's address changes. Off by default - the gateway then
+  // never connects to ZIGMon (ZIGMon always asks it); ZIGMon finds it again by itself or is told by hand.
+  function announceCard(z) {
+    const a = z.announce, st = a.state || {};
+    const sw = h('input', { type: 'checkbox', checked: !!a.on, name: 'announce_on', disabled: !z.paired });
+    const url = h('input', { value: a.url || a.suggest || '', name: 'announce_url', maxlength: 120, placeholder: 'https://192.168.1.10', autocapitalize: 'off', spellcheck: 'false' });
+    const save = h('button.primary', { type: 'submit', disabled: !z.paired }, 'Save');
+    const now = h('button', { type: 'button', disabled: !a.on || !z.paired, onclick: () => withBusy(now, async () => { await api('/zigmon/announce/now', {}); toast('Telling ZIGMon in a moment', 'ok'); render(); }) }, icon('refresh'), 'Send now');
+    const live = h('div.announce-state.dim.small');
+    const said = [];
+    if (a.on && st.ip) said.push('This gateway is at ' + st.ip + (st.told === st.ip ? ' - ZIGMon has been told.' : st.sending ? ' - telling ZIGMon…' : st.gave_up ? ' - ZIGMon could not be told (gave up after ' + st.tries + ' tries).' : st.next_in ? ' - next try in ' + st.next_in + ' s.' : '.'));
+    if (st.last_msg) said.push('Last: ' + st.last_msg + (st.last_ago !== undefined ? ' (' + dur(st.last_ago) + ' ago)' : '') + '.');
+    patch(live, said.join(' '));
+    const form = h('form.card.announce', h('h2', icon('globe'), 'Address changes', h('span.right', badge(a.on ? 'On' : 'Off', a.on ? 'ok' : 'plain'))),
+      switchFld(sw, 'Tell ZIGMon when my address changes', 'On boot and whenever its address changes (Wi-Fi, Ethernet, a new DHCP address) this gateway sends ZIGMon a notice signed with the pairing key. ZIGMon takes the new address only after it has checked the certificate and the key there.'),
+      h('label.field', h('span', 'ZIGMon\'s address'), url, h('div.help', a.suggest ? 'ZIGMon last asked from ' + a.suggest.replace('https://', '') + '. ' : '', 'Its dashboard, e.g. https://192.168.1.10 or https://zigmon.lan:8443 - the notice goes to /index.php?api=esp-announce there.')),
+      banner('info', 'alert', h('b', 'It needs this gateway to reach ZIGMon'), ' (HTTPS, 443 unless the address says otherwise): in a separate VLAN that is an extra firewall rule. Without it ZIGMon finds the gateway by itself (its name over mDNS, within one network segment) or is told the new address by hand (Change address… on its card).'),
+      live, foot(now, save));
+    form.addEventListener('submit', (e) => { e.preventDefault(); withBusy(save, async () => { await api('/zigmon/announce', { on: sw.checked, url: url.value.trim() }); toast(sw.checked ? 'ZIGMon is told when the address changes' : 'Off: ZIGMon is not told', 'ok'); render(); }); });
+    if (a.on && (st.sending || st.next_in)) startPoll(() => render(), 4000);
+    return form;
   }
 
   // ---- System ---------------------------------------------------------------------------------------------------
@@ -1413,7 +1437,7 @@
         ['At', c.pc ? h('span.mono', c.pc) : ''], ['Address', c.vaddr ? h('span.mono', c.vaddr) : ''], ['Reason', c.reason || ''], ['Size', bytes(c.size || 0)]]),
       c.backtrace ? [h('div.sub', 'Backtrace'), h('div.mono.cd-bt', c.backtrace),
         h('div.help', 'Decode it with the ELF of the same build: xtensa-esp32s3-elf-addr2line -pfiaC -e ZigmonGateway.ino.elf <addresses>.')] : null,
-      h('div.card-foot', h('div.left', clear), dlButton('Download', { what: 'coredump' }, true)));
+      h('div.card-foot', h('div.left', dlButton('Download', { what: 'coredump' }, true)), clear));
   }
   function factoryReset() {
     openSheet((p, close) => {
@@ -1575,12 +1599,14 @@
     if (f.update && (f.state === 'receiving' || f.state === 'verifying')) page.appendChild(progressCard(f, token));
 
     // ---- the two partitions ----
+    // (1.3.0) one footer for both cards: Download at the left (full size, as the actions to its right)
+    const fwDl = (label) => h('div.left', dlButton('Download', { what: 'image', label }, false, '.fw-dl'));
     const runCard = h('div.card', h('h2', icon('chip'), 'Running', h('span.right', badge(f.state === 'pending_verify' ? 'On trial' : 'Confirmed', f.state === 'pending_verify' ? 'warn' : 'ok'))),
       h('div.fw-ver', run.version), h('div.dim.small', chipName(run.chip) + (run.board && run.board !== 'generic' ? ' · ' + run.board : '') + ' · protocol ' + (run.protocol || 1)),
       h('div.gap'),
       kv([['Built', built(run.build)], ['Partition', h('span.mono', run.partition || '?')],
         ['Rollback', f.rollback === 'bootloader' ? 'by the bootloader' : 'by an NVS flag (fallback)'], ['Largest image', f.max_size ? bytes(f.max_size) : 'no OTA partition']]),
-      run.partition ? foot(dlButton('Download', { what: 'image', label: run.partition }, false, '')) : null);
+      run.partition ? foot(fwDl(run.partition)) : null);
     let othCard;
     if (!oth) {
       othCard = h('div.card', h('h2', icon('box'), 'Other partition'), h('div.empty', icon('alert'), 'This partition scheme has no second app partition, so the gateway cannot update itself. Build with a scheme that has OTA (Tools › Partition Scheme), the same one every time.'));
@@ -1597,7 +1623,7 @@
         h('div.fw-ver', ver), h('div.dim.small', 'not ZIGMon\'s gateway firmware (no ZGWFW1 marker)'),
         banner('warn', 'alert', h('b', 'The other slot holds another firmware' + (mb ? ' (' + mb + ')' : '') + '. '), 'The next update overwrites it. Download it first to keep a copy, or boot it to go back to it without USB while it is still there.'),
         kv([['Partition', h('span.mono', oth.partition || '?')], ['Image', oth.image ? bytes(oth.image) : '']]),
-        foot(h('div.left', dlButton('Download', { what: 'image', label: oth.partition }, false, '')), boot));
+        foot(fwDl(oth.partition), boot));
     } else {
       const valid = oth.valid && oth.version;
       const rb = valid && f.state !== 'pending_verify' ? h('button', { disabled: busy, onclick: async () => {
@@ -1609,7 +1635,7 @@
         h('div.fw-ver' + (valid ? '' : '.dim'), oth.version || '—'), h('div.dim.small', valid ? 'the previous firmware, kept for a rollback' : oth.version ? 'it failed its trial, or does not verify' : 'nothing installed there yet'),
         h('div.gap'),
         kv([['Built', oth.build ? built(oth.build) : ''], ['Partition', h('span.mono', oth.partition || '?')]]),
-        valid || rb ? foot(valid ? h('div.left', dlButton('Download', { what: 'image', label: oth.partition }, false, '')) : null, rb) : null);
+        valid || rb ? foot(valid ? fwDl(oth.partition) : null, rb) : null);
     }
     add(page, h('div.grid.g2', runCard, othCard));
 
@@ -3784,9 +3810,9 @@
     ui.kv.set('up', have && i.uptime !== undefined ? dur(i.uptime) : '');
     ui.kv.set('pins', have && i.pins ? ['RX ' + i.pins.rx, 'TX ' + i.pins.tx, 'RTS ' + i.pins.rts, 'CTS ' + i.pins.cts].join(' · ') : '');
     ui.kv.set('can', caps.length ? caps.join(', ') : '');
-    ui.kv.set('radio', have && r ? (r.rail_init ? 'set-up stopped at step ' + r.rail_init : 'RAIL up') + ' · ' + r.state + ' · RF path ' + r.rf_path +
+    ui.kv.set('radio', have && r ? (r.rail_init ? 'set-up stopped at step ' + r.rail_init + (r.rail_init_step ? ' (' + r.rail_init_step + ')' : '') : 'RAIL up') + ' · ' + r.state + ' · RF path ' + r.rf_path +
       (r.pa_status ? ' · PA not configured (' + r.pa_status + ')' : '') + (r.hfxo_ready ? '' : ' · HFXO not ready') +
-      (r.last_error_step ? ' · last error: ' + r.last_error_step + ' ' + r.last_error : '') : '');
+      (r.last_error_step ? ' · last error: ' + r.last_error_step + ' ' + efrStatus(r.last_error, r.last_error_name) : '') : '');
     ui.kv.set('ble', have ? Number(i.rx_adv || 0).toLocaleString() + ' adverts to the scanner · the ESP32\'s own scan ' + (sc.esp_scan ? 'on' : 'off') : '');
     ui.kv.set('rx', have && rx ? rx.packets + ' packets (' + rx.crc_failed + ' CRC failed, ' + rx.queue_lost + ' lost) · ' + rx.filtered + ' filtered, ' +
       rx.duplicates + ' repeats, ' + rx.not_adverts + ' not adverts · ' + rx.starts + ' RX starts, ' + rx.rail_events + ' radio events' : '');
@@ -3981,6 +4007,11 @@
       showSrc();
     });
   }
+  // a RAIL status as the radio sent it (an sl_status_t): its name and its number in hex ("invalid parameter (0x21)")
+  function efrStatus(n, name) {
+    const hex = '0x' + Number(n || 0).toString(16).toUpperCase().padStart(2, '0');
+    return name ? name + ' (' + hex + ')' : 'status ' + hex;
+  }
   // (1.3.0) the link test and the radio self-test
   function efrDiagCard(ctx, ui) {
     ui.ping = h('button', { onclick: (e) => efrPost(ctx, 'link_test', { n: 50 }, e.currentTarget, '50 pings to the EFR32') }, icon('refresh'), 'Link test');
@@ -4000,9 +4031,9 @@
       (lt.answered ? ' · round trip ' + (lt.min_us / 1000).toFixed(1) + ' / ' + (lt.avg_us / 1000).toFixed(1) + ' / ' + (lt.max_us / 1000).toFixed(1) + ' ms (min / avg / max)' : '') +
       (lt.running ? ' · running…' : lt.at ? ' · ' + ago(lt.at) : '') : (lt.running ? 'running…' : ready ? 'Not run yet.' : 'Needs ZIGMon radio running.'));
     const has = t.rssi_valid !== undefined;
-    ui.selfKv.set('rx', has ? (t.rx_status ? 'refused (RAIL status ' + t.rx_status + ')' : 'started · ' + t.radio_state) : t.running ? 'running…' : '');
+    ui.selfKv.set('rx', has ? (t.rx_status === 255 ? 'the scan PHY did not load' + (t.rx_step ? ' (' + t.rx_step + ')' : '') : t.rx_status ? 'refused: ' + (t.rx_step || 'RAIL_StartRx') + ' ' + efrStatus(t.rx_status, t.rx_status_name) : 'started · ' + t.radio_state) : t.running ? 'running…' : '');
     ui.selfKv.set('rssi', has ? (t.rssi_valid ? t.rssi_valid + ' valid samples · ' + t.rssi_min + ' to ' + t.rssi_max + ' dBm, average ' + t.rssi_avg : 'no valid sample (' + t.rssi_invalid + ' invalid)') : '');
-    ui.selfKv.set('tx', has ? (t.tx_status === 255 ? 'the BLE PHY did not load' : t.tx_status ? 'refused (RAIL status ' + t.tx_status + ')' : t.tx_done === 'sent' ? 'sent, TX done after ' + t.tx_ms + ' ms' : t.tx_done === 'failed' ? 'aborted' : 'no TX done event') : '');
+    ui.selfKv.set('tx', has ? (t.tx_status === 255 ? 'the BLE PHY did not load' + (t.tx_step ? ' (' + t.tx_step + ')' : '') : t.tx_status ? 'refused: ' + (t.tx_step || 'RAIL_StartTx') + ' ' + efrStatus(t.tx_status, t.tx_status_name) : t.tx_done === 'sent' ? 'sent, TX done after ' + t.tx_ms + ' ms' : t.tx_done === 'failed' ? 'aborted' : 'no TX done event') : '');
     ui.selfKv.set('ev', has ? t.rail_events + ' during the test · RF path ' + t.rf_path : '');
     const v = t.at ? (t.verdict ? 'v:' + t.verdict : 'ok') : '';
     if (ui.verdictSig !== v) {

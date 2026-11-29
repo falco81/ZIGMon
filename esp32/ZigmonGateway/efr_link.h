@@ -45,6 +45,9 @@ static const size_t INFO_EXT_LEN = 13 + 4 * 10 + 2;
 static const size_t INFO_LEN = INFO_BASE_LEN + INFO_EXT_LEN;
 static const int16_t TX_UNSET = 0x7FFF;           // tx_ddbm: no power set (or one the radio did not take)
 static const size_t SELFTEST_LEN = 1 + 1 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 2 + 4 + 4 + 1;
+static const size_t SELFTEST_EXT_LEN = 2;          // (ZIGMon radio 1.0.2) u8 rx_step, u8 tx_step
+// the radio set-up's steps (zr_proto.h ZR_STEP_*): INFO's rail_init, last_error's step, SELFTEST's rx/tx step
+static const uint8_t STEP_CONFIG_CHANNELS = 5, STEP_START_RX = 8, STEP_BLE_PHY = 10, STEP_RAIL_INIT = 14, STEP_LAST = 15;
 static const uint8_t PIN_NONE = 0xFF;
 static const uint8_t CH_MAX = 83;          // 2400 + 83 MHz
 static const uint8_t MAX_FILTERS = 8;
@@ -148,6 +151,10 @@ bool parseInfo(const uint8_t* p, size_t n, Info* out);   // p: the answer's payl
 inline bool txKnown(int16_t ddbm) { return ddbm != TX_UNSET && ddbm > -400 && ddbm < 400; }
 // "RAIL_Init", "RAIL_ConfigCal", ... for the step of a last_error (step << 24 | status), "" for none
 const char* railStep(uint8_t step);
+// (1.3.0) a RAIL status (an sl_status_t) in words: "ok", "invalid parameter", ... ; "unknown status" for another
+const char* railStatusName(uint32_t st);
+// "RAIL_StartRx: invalid parameter (0x21)" for a last_error; "" for none
+void railErrorText(uint32_t lastError, char* out, size_t cap);
 const char* radioStateName(uint8_t st);   // RAIL_RadioState_t's bits: "idle", "rx", "tx", "rx (active)", ...
 
 // (1.0.1) the radio self-test (SELFTEST)
@@ -159,6 +166,8 @@ struct SelfTest {
   uint16_t txMs;
   uint32_t railEvents, rxPackets;
   uint8_t rfPath;
+  bool hasExt;                        // (ZIGMon radio 1.0.2) the two below
+  uint8_t rxStep, txStep;             // the step that kept RX / TX from starting (railStep), 0 none
 };
 size_t buildSelfTest(uint8_t ch, uint16_t ms, uint8_t* out, size_t cap);
 bool parseSelfTest(const uint8_t* p, size_t n, SelfTest* out);   // status first

@@ -163,6 +163,41 @@ static void testEndToEnd() {
     bad.lastError = 0x03000001u;
     efr::selfTestVerdict(st, &bad, v, sizeof v);
     CHECK(strstr(v, "step 3") && strstr(v, "RAIL_ConfigTxPower"));
+    // (ZIGMon radio 1.0.2) the steps by name, a RAIL status (an sl_status_t) decoded: what the board showed as
+    // "RAIL_StartRx 33" is RAIL_STATUS_INVALID_PARAMETER (0x21), and the set-up's step 4 RAIL_BLE_Init
+    CHECK(t && t->len == 1 + efr::SELFTEST_LEN + efr::SELFTEST_EXT_LEN && st.hasExt && st.rxStep == 0 && st.txStep == 0);
+    CHECK(std::string(efr::railStep(4)) == "RAIL_BLE_Init" && std::string(efr::railStep(10)) == "RAIL_BLE_ConfigPhy1MbpsViterbi" &&
+          std::string(efr::railStep(12)) == "RAIL_BLE_ConfigChannelRadioParams" && std::string(efr::railStep(14)) == "RAIL_Init" &&
+          std::string(efr::railStep(efr::STEP_LAST + 1)) == "");
+    CHECK(efr::STEP_CONFIG_CHANNELS == ZR_STEP_CONFIG_CHANNELS && efr::STEP_START_RX == ZR_STEP_START_RX && efr::STEP_BLE_PHY == ZR_STEP_BLE_PHY &&
+          efr::STEP_RAIL_INIT == ZR_STEP_RAIL_INIT && efr::STEP_LAST == ZR_STEP_BLE_DEINIT && efr::SELFTEST_EXT_LEN == ZR_SELFTEST_EXT_LEN);
+    CHECK(std::string(efr::railStatusName(33)) == "invalid parameter" && std::string(efr::railStatusName(0x0E)) == "not available" &&
+          std::string(efr::railStatusName(2)) == "invalid state" && std::string(efr::railStatusName(0x77)) == "unknown status");
+    char e[80];
+    efr::railErrorText(0x08000021u, e, sizeof e);
+    CHECK(std::string(e) == "RAIL_StartRx: invalid parameter (0x21)");
+    efr::railErrorText(0x0A00000Eu, e, sizeof e);
+    CHECK(std::string(e) == "RAIL_BLE_ConfigPhy1MbpsViterbi: not available (0x0E)");
+    efr::railErrorText(0, e, sizeof e);
+    CHECK(e[0] == 0);
+    efr::SelfTest refused = st;
+    refused.rxStatus = 0x21;
+    refused.rxStep = efr::STEP_START_RX;
+    efr::selfTestVerdict(refused, &info, v, sizeof v);
+    CHECK(strstr(v, "RAIL_StartRx was refused (invalid parameter, 0x21)"));
+    refused = st;
+    refused.txStatus = 0xFF;
+    refused.txStep = efr::STEP_BLE_PHY;
+    efr::selfTestVerdict(refused, &info, v, sizeof v);
+    CHECK(strstr(v, "BLE PHY did not load at RAIL_BLE_ConfigPhy1MbpsViterbi"));
+    bad.railInit = 4;
+    bad.lastError = 0x0400000Eu;
+    efr::selfTestVerdict(st, &bad, v, sizeof v);
+    CHECK(strstr(v, "step 4 (RAIL_BLE_Init)") && strstr(v, "not available (0x0E)"));
+    // a 1.0.1 radio's answer: no steps
+    std::vector<uint8_t> old(t->payload, t->payload + 1 + efr::SELFTEST_LEN);
+    efr::SelfTest ot;
+    CHECK(efr::parseSelfTest(old.data(), old.size(), &ot) && !ot.hasExt && ot.rxStep == 0 && ot.valid == 4000);
   }
   // (1.0.1) the link's counters: requests while it starts are not losses
   {
@@ -241,6 +276,32 @@ static void testEndToEnd() {
   sp.clear();
   sp.add(e, 100);
   CHECK(sp.zigbee(17) == -60 && sp.zigbee(11) == -95 && sp.bestZigbee() == 15);
+  // (ZIGMon radio 1.0.2) the whole band, as the gateway asks for it (0..83, 1 MHz): every bin of the spectrum and of
+  // each waterfall row filled, every Zigbee channel measured (1.0.1 on the board: nothing from 2440 MHz up)
+  n = efr::buildEnergy(true, 0, efr::CH_MAX, 1, 400, 1000, buf, sizeof buf);
+  a = req(efr::ENERGY, buf, n);
+  CHECK(a && a->payload[0] == efr::ST_OK);
+  sp.clear();
+  for (int sweep = 0; sweep < 3; sweep++) {
+    H.energyCalls = 0;
+    g_in.clear();
+    tickMs(1000);
+    sawE = false;
+    for (const auto& f : g_in)
+      if (f.type == efr::EV_ENERGY && efr::parseEnergy(f.payload, f.len, &e)) { sawE = true; sp.add(e, 200 + sweep); }
+    CHECK(sawE && e.n == efr::Spectrum::BINS && e.start == 0 && e.step == 1 && H.energyCalls == efr::Spectrum::BINS);
+  }
+  int filled = 0, wfFilled = 0;
+  for (uint8_t b = 0; b < efr::Spectrum::BINS; b++) {
+    filled += sp.level(b) > efr::Spectrum::FLOOR && sp.now(b) > efr::Spectrum::FLOOR;
+    for (uint8_t r = 0; r < sp.rows(); r++) wfFilled += sp.cell(r, b) > efr::Spectrum::FLOOR;
+  }
+  CHECK(filled == efr::Spectrum::BINS && sp.rows() == 3 && wfFilled == 3 * efr::Spectrum::BINS);
+  for (uint8_t ch = 11; ch <= 26; ch++) CHECK(sp.zigbee(ch) > efr::Spectrum::FLOOR);
+  CHECK(sp.zigbee(26) == -95 && sp.wifi(13) == -95 && sp.level(83) == -95);
+  n = efr::buildEnergy(false, 0, 0, 1, 400, 0, buf, sizeof buf);
+  a = req(efr::ENERGY, buf, n);
+  CHECK(a && a->payload[0] == efr::ST_OK);
   // radio settings; a bad request answered with its status
   n = efr::buildSetRadio(80, 0, buf, sizeof buf);
   a = req(efr::SET_RADIO, buf, n);
