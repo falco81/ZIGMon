@@ -9,6 +9,8 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 const out = {bad: [], said: [], checked: 0};
 const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); return cond; };
 fs.mkdirSync(cfg.shots, {recursive: true});
+// a page that never settles still reports what it found
+setTimeout(() => { out.bad.push('the page script took over 5 minutes'); console.log(JSON.stringify(out)); process.exit(0); }, 300000).unref();
 (async () => {
   const b = await chromium.launch();
   for (const vw of [[1440, 1400, 'desktop'], [390, 1500, 'phone']]) {
