@@ -111,9 +111,11 @@ const char* radioInstallProblem(const RadioManifest& m, const char* target, cons
 // ---- (radio modes, PROTOCOL.md 14.8) the third-party radio images ----------------------------------------
 // firmware.json's "radio_third_party" (a key of its own: every reader before skips it, and radio_builds keeps one build
 // per target and board, as 1.3.0 requires):
-//   {"mode":"zigbee_ncp","target":"efr32mg26","board":"slzb-06mg26u","product":"EmberZNet NCP","version":"8.0.2.0",
-//    "file":"...gbl","url":"https://...","size":N,"sha256":"<hex>","source":"darkxst/silabs-firmware-builder",
+//   {"mode":"zigbee_ncp","kind":"zigbee_ncp","target":"efr32mg26","board":"slzb-06mg26u","product":"EmberZNet NCP",
+//    "version":"8.0.3.0","file":"...gbl","size":N,"sha256":"<hex>","source":"darkxst/silabs-firmware-builder ...",
 //    "license":"...","third_party":true}
+// The images are shipped beside firmware.json (fetched from the same source); an entry may name its own https "url" instead.
+// "kind" (optional) must be the mode's: zigbee_ncp, zigbee_router, openthread_rcp (thread_rcp).
 // The entries of target and board into out (at most max; one per mode, two for one mode are refused); their count, or -1
 // with why. An entry for another target or board is skipped.
 int parseRadioThirdParty(const char* json, size_t n, const char* target, const char* board, efr::ThirdParty* out, int max,

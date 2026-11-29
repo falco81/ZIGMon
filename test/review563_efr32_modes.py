@@ -15,14 +15,26 @@ test/mockesp_efr32modes.py:
   * what a broken or hostile gateway answers is cleaned (no markup, no unknown mode, numbers in range);
   * the card's script and the switch dialog parse (web/index.php's radio mode block); the page (Playwright, desktop and
     phone): the block with the address and the Zigbee2MQTT settings, the switch dialog asking REPLACE, Configure's block;
-    screenshots into $SHOTS (NO_PAGE=1 leaves the page out).
+    screenshots into $SHOTS (NO_PAGE=1 leaves the page out);
+  * (shipped images) the community builds the release ships in esp32/dist (Zigbee coordinator EmberZNet 8.0.3 NCP,
+    router 8.0.3, OpenThread RCP 2.5.3.0): the dist check (tools/esp32_fw_dist.py) takes them and refuses a changed byte,
+    a wrong size, a wrong kind, a missing licence note, a URL; "Get latest from GitHub" (a fake GitHub serving them,
+    signed by a test key) keeps them in ZIGMon's repository as radio images of the SLZB-06Mg26U only (never offered as a
+    ZIGMon radio update; a changed byte, an image of another kind, a manifest naming the wrong kind refused, nothing
+    kept); the gateway's card offers them; switched "from ZIGMon's repository" they are sent to the gateway (begin with the
+    mode and REPLACE, the chunks, finish), which runs them as test/mockefr32.py's personalities of those images and
+    verifies them: the NCP answers the ASH reset at 115200 with software flow control, the RCP Spinel at 460800, the
+    router is assumed running unless its console answers; a gateway whose firmware does not take them is not offered them.
 
     python3 test/review563_efr32_modes.py < /dev/null
 
-Ports 21550 (the API), 21551 (the gateway with radio modes), 21552 (one without), 21553 (php -S). Every name and address is made up.
+Ports 21550 (the API), 21551 (the gateway with radio modes), 21552 (one without), 21553 (php -S), 21950 (the fake GitHub).
+Every name and address is made up.
 """
+import hashlib
 import json
 import os
+import ssl
 import shutil
 import socket
 import subprocess
@@ -32,12 +44,14 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / 'test'))
+sys.path.insert(0, str(HERE / 'tools'))
 W = Path(tempfile.mkdtemp(prefix='zigmon-efr32modes-'))
-API_PORT, GW_PORT, OLD_PORT, PHP_PORT = 21550, 21551, 21552, 21553
+API_PORT, GW_PORT, OLD_PORT, PHP_PORT, GH_PORT = 21550, 21551, 21552, 21553, 21950
 bad = []
 
 
@@ -74,10 +88,140 @@ def port_free(port):
     return False
 
 
-for p in (API_PORT, GW_PORT, OLD_PORT, PHP_PORT):
+for p in (API_PORT, GW_PORT, OLD_PORT, PHP_PORT, GH_PORT):
     if not port_free(p):
         print('port %d stays busy' % p)
         sys.exit(2)
+
+# ---- (shipped images) the dist check -------------------------------------------------------------------------------
+import esp32_fw_dist as dist                                # noqa: E402
+
+DIST_DIR = HERE / 'esp32' / 'dist'
+print('the dist check: the shipped third-party radio images')
+PINS = dist.third_party_pins()
+check(sorted((e['mode'], e['kind'], e['version']) for e in PINS) == [('thread_rcp', 'openthread_rcp', '2.5.3.0'),
+                                                                      ('zigbee_ncp', 'zigbee_ncp', '8.0.3.0'),
+                                                                      ('zigbee_router', 'zigbee_router', '8.0.3.0')],
+      'the pins: %r' % [(e['mode'], e['version']) for e in PINS])
+check(all(e['board'] == 'slzb-06mg26u' and e['target'] == 'efr32mg26' and 'url' not in e and
+          e['source'] == 'darkxst/silabs-firmware-builder SiSDK, Simplicity SDK 2024.6.3' and e['license'] for e in PINS), 'the pins\' fields')
+check(dist.third_party_dist_problems(DIST_DIR, PINS) == [], 'the shipped images refused: %r' % dist.third_party_dist_problems(DIST_DIR, PINS))
+fw_json = json.loads((DIST_DIR / 'firmware.json').read_text())
+check(fw_json.get('radio_third_party') == dist.third_party_images(), 'firmware.json does not carry the pins')
+tp_bad = [b for b in dist.check() if 'slzb06' in b or 'third' in b or 'radio_third_party' in b or 'radio images' in b]
+check(not tp_bad, 'the dist check complains of them: %r' % tp_bad)
+for e in PINS:                                              # what the gateway checks, independently: the GBL and its type
+    app = dist.gbl_walk((DIST_DIR / e['file']).read_bytes())
+    check(app and app[0] & dist.THIRD_PARTY_MODES[e['mode']] and not app[2], '%s: its application %r' % (e['file'], app))
+T = W / 'dist'
+T.mkdir()
+for e in PINS:
+    shutil.copy(str(DIST_DIR / e['file']), str(T / e['file']))
+shutil.copy(str(DIST_DIR / dist.THIRD_PARTY_NOTICE), str(T / dist.THIRD_PARTY_NOTICE))
+check(dist.third_party_dist_problems(T, PINS) == [], 'the copies refused')
+NCP_PIN = next(e for e in PINS if e['mode'] == 'zigbee_ncp')
+RCP_PIN = next(e for e in PINS if e['mode'] == 'thread_rcp')
+raw_ncp = bytearray((T / NCP_PIN['file']).read_bytes())
+raw_ncp[len(raw_ncp) // 2] ^= 0x01
+(T / NCP_PIN['file']).write_bytes(bytes(raw_ncp))
+got = dist.third_party_dist_problems(T, PINS)
+check(len(got) == 1 and 'SHA-256' in got[0] and NCP_PIN['file'] in got[0], 'a changed byte: %r' % got)
+shutil.copy(str(DIST_DIR / NCP_PIN['file']), str(T / NCP_PIN['file']))
+got = dist.third_party_dist_problems(T, [dict(NCP_PIN, size=NCP_PIN['size'] + 1)] + [e for e in PINS if e is not NCP_PIN])
+check(len(got) == 1 and 'pin says' in got[0], 'a wrong size: %r' % got)
+check('kind' in (dist.third_party_problem(dict(RCP_PIN, kind='zigbee_ncp')) or ''), 'a wrong kind named')
+wrong = dict(RCP_PIN, mode='zigbee_ncp', kind='zigbee_ncp')    # the RCP's file pinned as the coordinator
+check(dist.third_party_problem(wrong) is None, 'the wrong-kind pin is not well formed')
+got = dist.third_party_dist_problems(T, [wrong])
+check(len(got) == 1 and 'application type' in got[0], 'a Thread image taken for the coordinator: %r' % got)
+check('URL' in (dist.third_party_problem(dict(NCP_PIN, url='https://example.invalid/x.gbl')) or ''), 'a pin with a URL taken')
+(T / dist.THIRD_PARTY_NOTICE).unlink()
+check(any('licence note' in b for b in dist.third_party_dist_problems(T, PINS)), 'no licence note, not said')
+(T / (NCP_PIN['file'])).unlink()
+check(any('missing' in b for b in dist.third_party_dist_problems(T, PINS)), 'a missing image, not said')
+import mockefr32                                            # noqa: E402
+for e in PINS:                                              # the mock EFR32's personalities are those of the shipped images
+    try:
+        per = mockefr32.personality_for_image(e)
+        check(per.BAUD == {'zigbee_ncp': 115200, 'zigbee_router': 115200, 'thread_rcp': 460800}[e['mode']]
+              and per.SW_FLOW == (e['mode'] == 'zigbee_ncp'), '%s: the personality %r' % (e['file'], per))
+    except ValueError as x:
+        check(False, str(x))
+
+# ---- (shipped images) the fake GitHub: esp32/dist/ of a release, signed by a test key ------------------------------
+
+
+def sh(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, **kw)
+
+
+KEYS = W / 'release-keys'
+KEYS.mkdir()
+REL = W / 'rel.key'
+sh(['openssl', 'genpkey', '-algorithm', 'ed25519', '-out', str(REL)])
+sh(['openssl', 'pkey', '-in', str(REL), '-pubout', '-out', str(KEYS / 'zigmon-release-test.pub')])
+CA_KEY, CA, SRV_KEY, SRV = W / 'ca.key', W / 'ca.pem', W / 'srv.key', W / 'srv.pem'
+sh(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '2',
+    '-subj', '/CN=fake GitHub test CA', '-addext', 'basicConstraints=critical,CA:TRUE',
+    '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', str(CA_KEY), '-out', str(CA)])
+sh(['openssl', 'req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-subj', '/CN=127.0.0.1',
+    '-keyout', str(SRV_KEY), '-out', str(W / 'srv.csr')])
+(W / 'ext').write_text('subjectAltName=IP:127.0.0.1,DNS:localhost\nbasicConstraints=critical,CA:FALSE\n'
+                       'keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n'
+                       'subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n')
+sh(['openssl', 'x509', '-req', '-in', str(W / 'srv.csr'), '-CA', str(CA), '-CAkey', str(CA_KEY), '-CAcreateserial',
+    '-days', '2', '-extfile', str(W / 'ext'), '-out', str(SRV)])
+os.environ.update(SSL_CERT_FILE=str(CA), ZIGMON_RELEASE_KEYS=str(KEYS))
+FILES = {}
+GH_DIST = '/falco81/ZIGMon/esp32/dist/'
+
+
+class Gh(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        got = FILES.get(self.path.split('?')[0])
+        self.send_response(200 if got is not None else 404)
+        self.send_header('Content-Length', str(len(got if got is not None else b'not found')))
+        self.end_headers()
+        self.wfile.write(got if got is not None else b'not found')
+
+
+GH = ThreadingHTTPServer(('127.0.0.1', GH_PORT), Gh)
+_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+_ctx.load_cert_chain(str(SRV), str(SRV_KEY))
+GH.socket = _ctx.wrap_socket(GH.socket, server_side=True)
+threading.Thread(target=GH.serve_forever, daemon=True).start()
+
+
+def sign(data):
+    (W / 'm').write_bytes(data)
+    r = subprocess.run(['openssl', 'pkeyutl', '-sign', '-inkey', str(REL), '-rawin', '-in', str(W / 'm'), '-out', str(W / 's')],
+                       capture_output=True)
+    assert r.returncode == 0, r.stderr
+    return (W / 's').read_bytes()
+
+
+def release(tp=None, serve=None):
+    """esp32/dist/ of a release: one gateway image and (tp, default the real firmware.json's) radio_third_party, the
+    shipped images served beside it (serve: {file: bytes} in place of the real ones)."""
+    import mockesp
+    for k in [k for k in FILES if k.startswith(GH_DIST)]:
+        del FILES[k]
+    img = mockesp.fw_image('1.3.0', chip='esp32s3', size=40000)
+    m = {'product': 'ZIGMon Gateway', 'name': 'ZigmonGateway', 'version': '1.3.0', 'proto': 1,
+         'builds': [{'file': 'ZigmonGateway-1.3.0-esp32s3.bin', 'size': len(img), 'sha256': hashlib.sha256(img).hexdigest(),
+                     'chip': 'esp32s3', 'board': 'generic', 'build': 1795959098}],
+         'radio_third_party': fw_json['radio_third_party'] if tp is None else tp,
+         'built_with': {'core': 'esp32:esp32@3.3.13', 'arduino_cli': '1.6.0', 'libs': {}}, 'sources_sha256': '0' * 64}
+    FILES[GH_DIST + m['builds'][0]['file']] = img
+    for e in fw_json['radio_third_party']:
+        FILES[GH_DIST + e['file']] = (serve or {}).get(e['file'], (DIST_DIR / e['file']).read_bytes())
+    raw = (json.dumps(m, indent=1) + '\n').encode()
+    FILES[GH_DIST + 'firmware.json'] = raw
+    FILES[GH_DIST + 'firmware.json.sig'] = sign(raw)
+    return m
 
 sys.argv = ['zigmon']
 sys.path.insert(0, str(HERE))
@@ -92,7 +236,8 @@ zigmon.load_config()
 zigmon.CONFIG.update({
     'db_file': str(W / 'z.db'), 'api_port': API_PORT, 'api_host': '127.0.0.1', 'token_file': str(W / 'token'),
     'pin': '', 'sensors': [], 'plugs': [], 'mqtt_host': '', 'log_file': '', 'state_dir': str(W / 'state'),
-    'debug': 0, 'blacklist': 0, 'public_view': False, 'deck_dir': str(W / 'nodeck'), 'heating_enforce': 'never'})
+    'debug': 0, 'blacklist': 0, 'public_view': False, 'deck_dir': str(W / 'nodeck'), 'heating_enforce': 'never',
+    'webproxy': 0, 'upgrade_url': 'https://127.0.0.1:%d/falco81/ZIGMon/release' % GH_PORT})
 
 d = zigmon.Daemon()
 d.notify = lambda *a, **k: None
@@ -166,7 +311,9 @@ try:
     ncp = next((m for m in r.get('modes') or [] if m['id'] == 'zigbee_ncp'), {})
     check(ncp.get('port') == 6638 and ncp.get('bridge') and ncp.get('third_party') and ncp.get('image') == 'pinned' and ncp.get('flow') == 'software',
           'the coordinator mode: %r' % ncp)
-    check(r.get('pins') and r['pins'][0]['source'] == 'darkxst/silabs-firmware-builder', 'the pinned images: %r' % r.get('pins'))
+    check(r.get('pins') and [x['mode'] for x in r['pins']] == ['zigbee_ncp', 'zigbee_router', 'thread_rcp'] and
+          all(x['source'].startswith('darkxst/silabs-firmware-builder') for x in r['pins']), 'the pinned images: %r' % r.get('pins'))
+    check(all(m['image'] == 'pinned' for m in r.get('modes') or [] if m['id'] != 'zigmon'), 'every mode\'s image pinned: %r' % r.get('modes'))
     check(not r.get('bridge_url'), 'a bridge address as ZIGMon radio: %r' % r.get('bridge_url'))
     check((gwv(OLD_ID) or {}).get('radio_mode') is None, 'radio_mode for a gateway without radio modes')
     n_old = len(old.requests)
@@ -242,6 +389,99 @@ try:
           'the junk bridge: %r' % bj)
     check(all(len(m.get('warning') or '') <= 300 for m in r.get('modes') or []), 'a long warning kept')
     gw.rm_junk = False
+
+    # ---- (shipped images) Get latest from GitHub; ZIGMon's repository; sent to the gateway ----------------------------
+    print('Get latest from GitHub: the shipped radio mode images, refusals first')
+    TP = fw_json['radio_third_party']
+    since = len(d.store.events(500)) if hasattr(d.store, 'events') else 0
+    ncp_e = next(e for e in TP if e['mode'] == 'zigbee_ncp')
+    rcp_e = next(e for e in TP if e['mode'] == 'thread_rcp')
+    changed = bytearray((DIST_DIR / ncp_e['file']).read_bytes())
+    changed[1000] ^= 0x08
+    for what, kw, words in (('a changed byte', {'serve': {ncp_e['file']: bytes(changed)}}, 'is not the file firmware.json describes'),
+                            ('a Thread image as the coordinator', {'tp': [dict(rcp_e, mode='zigbee_ncp', kind='zigbee_ncp')]},
+                             'is not a zigbee_ncp image'),
+                            ('the wrong kind named', {'tp': [dict(rcp_e, kind='zigbee_ncp')]}, 'not well formed')):
+        release(**kw)
+        code, out = esp({'action': 'fw_github'})
+        check(code == 400 and words in (out.get('error') or ''), '%s: %s %r' % (what, code, out))
+        check(d.esp_rimg_repo() == [], '%s: something was kept: %r' % (what, d.esp_rimg_repo()))
+    print('Get latest from GitHub: kept as radio images of the SLZB-06Mg26U only')
+    release(tp=TP + [dict(ncp_e, board='generic')])
+    code, out = esp({'action': 'fw_github'})
+    check(code == 200 and 'EmberZNet NCP 8.0.3.0 for EFR32MG26' in (out.get('message') or '') and
+          'OpenThread RCP 2.5.3.0' in out['message'], 'fetched: %s %r' % (code, out))
+    imgs = d.esp_rimg_repo()
+    check(sorted((x['mode'], x['version'], x['board']) for x in imgs) == [('thread_rcp', '2.5.3.0', 'slzb-06mg26u'),
+                                                                         ('zigbee_ncp', '8.0.3.0', 'slzb-06mg26u'),
+                                                                         ('zigbee_router', '8.0.3.0', 'slzb-06mg26u')], 'the repository: %r' % imgs)
+    for x in imgs:
+        f = d._esp_rimg_file(x)
+        e = next(y for y in TP if y['mode'] == x['mode'])
+        check(f.is_file() and f.read_bytes() == (DIST_DIR / e['file']).read_bytes() and x['sha256'] == e['sha256'] and
+              x['signed_by'] == 'zigmon-release-test' and x['name'] == e['file'] and x['image_kind'] == e['kind'],
+              '%s kept as %s: %r' % (e['file'], f.name, x))
+        check(f.name.startswith('zgr-efr32mg26-%s-%s-' % (x['mode'], x['version'])), 'its file name: %s' % f.name)
+    view = d.esp_fw_view()
+    rows = [x for x in view['radio'] if x.get('third_party')]
+    check(len(rows) == 3 and all(x['board'] == 'slzb-06mg26u' and x['kind'] == 'radio' and x['mode_label'] and x['license']
+                                 for x in rows), 'the repository view: %r' % rows)
+    check(not [x for x in d.esp_rfw_repo() if x['version'] in ('8.0.3.0', '2.5.3.0')], 'a mode image among the ZIGMon radio images')
+    check(sorted((x['mode'], x['version']) for x in view['github'].get('radio_images') or []) ==
+          [('thread_rcp', '2.5.3.0'), ('zigbee_ncp', '8.0.3.0'), ('zigbee_router', '8.0.3.0')], 'the github state: %r' % view['github'])
+    d._esp_fw_offer_all()
+    offered = [v.get('version') for o in gw.rfw_offers for v in o]
+    check('8.0.3.0' not in offered and '2.5.3.0' not in offered, 'offered as a ZIGMon radio update: %r' % offered)
+    code, out = esp({'action': 'fw_github'})
+    check(code == 200 and 'in the repository already' in (out.get('message') or '') and len(d.esp_rimg_repo()) == 3,
+          'the same release again: %s %r' % (code, out))
+    path, name = d.esp_fw_download(next(x['id'] for x in imgs if x['mode'] == 'thread_rcp'))
+    check(name == rcp_e['file'] and path.read_bytes() == (DIST_DIR / rcp_e['file']).read_bytes(), 'the download: %s' % name)
+
+    print('the gateway\'s card offers them; sent by ZIGMon, then verified as the gateway verifies a switch')
+    r = rmode()
+    ri = r.get('repo_images') or {}
+    check(sorted(ri) == ['thread_rcp', 'zigbee_ncp', 'zigbee_router'] and ri['zigbee_ncp']['version'] == '8.0.3.0' and
+          ri['thread_rcp']['product'] == 'OpenThread RCP', 'the images offered: %r' % ri)
+    check(d._esp_rimg_for(d.esp_row(OLD_ID), 'zigbee_ncp') is None, 'offered to a gateway without radio modes')
+    n_req = len(gw.requests)
+    code, out = esp({'action': 'radio_mode', 'id': GW_ID, 'mode': 'zigbee_ncp', 'source': 'zigmon', 'confirm': 'no'})
+    check(code == 400 and out.get('confirm_required') and not any('radio-firmware' in p_ for _m, p_ in gw.requests[n_req:]),
+          'sent without REPLACE: %s %r' % (code, out))
+    code, out = esp({'action': 'radio_mode', 'id': GW_ID, 'mode': 'zigbee_ncp', 'source': 'zigmon', 'confirm': 'REPLACE'}, OP)
+    check(code == 403 and not gw.rm_received, 'an operator sent an image: %s %r' % (code, out))
+
+    def switched(mode):
+        rr = rmode()
+        return rr if rr.get('mode') == mode and not rr.get('switch') and (rr.get('push') or {}).get('state') == 'sent' else None
+
+    for mode, sha in (('zigbee_ncp', ncp_e['sha256']), ('thread_rcp', rcp_e['sha256']),
+                      ('zigbee_router', next(e for e in TP if e['mode'] == 'zigbee_router')['sha256'])):
+        code, out = esp({'action': 'radio_mode', 'id': GW_ID, 'mode': mode, 'source': 'zigmon', 'confirm': 'REPLACE'})
+        check(code == 200 and 'ZIGMon sends' in (out.get('message') or ''), '%s: %s %r' % (mode, code, out))
+        rr = until(lambda: switched(mode), 20) or rmode()
+        check(gw.rm_received and gw.rm_received[-1][0] == mode and gw.rm_received[-1][1] == sha, '%s: received %r' % (mode, gw.rm_received[-1:]))
+        if mode == 'zigbee_ncp':
+            check(rr.get('mode_state') == 'running' and rr.get('detail') == 'ASH v2, reset code 0x0B' and
+                  rr.get('bridge_url') == 'tcp://127.0.0.1:6638' and 'adapter: ember' in (rr.get('snippet') or ''),
+                  'the coordinator after the switch: %r' % {k: rr.get(k) for k in ('mode', 'mode_state', 'detail', 'bridge_url', 'push')})
+        elif mode == 'thread_rcp':
+            check(rr.get('mode_state') == 'running' and '2.5.3.0' in (rr.get('detail') or '') and rr.get('bridge_url') == 'tcp://127.0.0.1:6639',
+                  'the RCP after the switch: %r' % {k: rr.get(k) for k in ('mode', 'mode_state', 'detail', 'bridge_url', 'push')})
+        else:
+            check(rr.get('mode_state') == 'assumed' and not rr.get('bridge_url'), 'the router after the switch: %r' % rr.get('mode_state'))
+    check([x[0] for x in gw.rm_received] == ['zigbee_ncp', 'thread_rcp', 'zigbee_router'], 'what the gateway took: %r' % gw.rm_received)
+    check(not any(b'ZIGMon' in (DIST_DIR / e['file']).read_bytes()[:64] for e in TP), 'a header names ZIGMon')
+    gw.rm_router_cli = True                                 # a router whose console answers: running
+    code, out = esp({'action': 'radio_mode', 'id': GW_ID, 'mode': 'zigbee_router', 'source': 'zigmon', 'confirm': 'REPLACE'})
+    until(lambda: len(gw.rm_received) == 4, 10)
+    rr = until(lambda: rmode() if rmode(False).get('mode_state') == 'running' else None, 10) or {}
+    check(rr.get('mode') == 'zigbee_router' and rr.get('mode_state') == 'running', 'a router whose console answers: %r' % rr.get('mode_state'))
+    evs = [json.dumps(e) for e in (d.store.events(500) if hasattr(d.store, 'events') else [])]
+    check(not evs or any('ZIGMon sends EmberZNet NCP 8.0.3.0' in e for e in evs), 'the send is not in the events')
+    code, out = esp({'action': 'radio_mode', 'id': OLD_ID, 'mode': 'zigbee_ncp', 'source': 'zigmon', 'confirm': 'REPLACE'})
+    check(code == 400, 'sent to a gateway without radio modes: %s %r' % (code, out))
+    gw.rm_mode, gw.rm_state, gw.rm_detail, gw.rm_last = 'thread_rcp', 'running', None, None
 
     print('nothing secret logged')
     row = d.esp_row(GW_ID)

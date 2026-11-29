@@ -1,0 +1,29 @@
+Third-party EFR32 radio images in this folder (slzb06Mg26_*.gbl)
+=================================================================
+
+These are not ZIGMon's. They are the community builds for the SMLIGHT SLZB-06Mg26U's EFR32MG26, made with
+darkxst/silabs-firmware-builder (branch SiSDK, Simplicity SDK 2024.6.3, its GitHub Actions) from its
+manifests/smlight/slzb06Mg26_*.yaml, and shipped here unchanged so the gateway and ZIGMon can fetch them
+beside firmware.json (which pins each by size and SHA-256 and is signed with the ZIGMon release key):
+
+  slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl
+      Zigbee coordinator: EmberZNet 8.0.3 NCP (EZSP over ASH), 115200 8N1, software flow control (XON/XOFF)
+  slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl
+      Zigbee router: EmberZNet 8.0.3 standalone router (SoC), 115200 8N1
+  slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl
+      Thread RCP: OpenThread RCP 2.5.3.0 (Spinel over HDLC-lite), 460800 8N1, no flow control
+
+Licences
+--------
+- The EmberZNet stack libraries, the Simplicity SDK platform code and RAIL in all three images are
+  Silicon Labs' and licensed under the Silicon Labs Master Software License Agreement (MSLA), which permits
+  redistributing them in binary form for use on Silicon Labs devices. These images run only on the
+  EFR32MG26 (a Silicon Labs device). https://www.silabs.com/about-us/legal/master-software-license-agreement
+- OpenThread (in the RCP image) is BSD-3-Clause, Copyright (c) The OpenThread Authors.
+  https://github.com/openthread/openthread/blob/main/LICENSE
+- The builder's own scripts and manifests (darkxst/silabs-firmware-builder, a fork of
+  NabuCasa/silabs-firmware-builder) are Apache-2.0. They are not in these files; they only produced them.
+- ZIGMon's own licence (LICENSE.md) does not cover these files.
+
+Not tested on this board by ZIGMon: they are the community's builds. Installing one never writes the EFR32's
+Gecko bootloader, so ZIGMon radio (or SMLIGHT's own firmware) can always be put back.

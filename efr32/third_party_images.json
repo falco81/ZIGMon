@@ -1,46 +1,51 @@
 {
-  "schema": 1,
-  "about": "Third-party EFR32 images for the gateway's radio modes (esp32/PROTOCOL.md 14.8, efr32/README.md 'Radio modes'). Not built here and never committed: each is pinned by its URL, size and SHA-256 and fetched on demand; tools/esp32_fw_dist.py copies 'images' into the signed firmware.json as 'radio_third_party'. Add one with tools/pin-radio-image.py <mode> <url> <file.gbl> on a machine that can download it.",
-  "images": [],
-  "candidates": [
+  "schema": 2,
+  "about": "Third-party EFR32 images for the gateway's radio modes (esp32/PROTOCOL.md 14.8, efr32/README.md 'Radio modes'). Not built here: built by the community builder darkxst/silabs-firmware-builder (branch SiSDK, Simplicity SDK 2024.6.3) and shipped as they are in esp32/dist/ beside the ZIGMon radio image, with their licence note (esp32/dist/efr32-third-party-NOTICE.txt). This file is the one list of them: tools/esp32_fw_dist.py copies 'images' into the signed firmware.json as 'radio_third_party' and its check (tools/build-firmware.sh --check) refuses an image in esp32/dist that is not exactly its pin (size, SHA-256, the gateway's GBL checks, the GBL application type of its kind). Replace one with tools/pin-radio-image.py <mode> <file.gbl> --version <x>.",
+  "images": [
     {
       "mode": "zigbee_ncp",
+      "kind": "zigbee_ncp",
       "target": "efr32mg26",
       "board": "slzb-06mg26u",
       "product": "EmberZNet NCP",
-      "source": "darkxst/silabs-firmware-builder",
-      "builder_manifest": "manifests/smlight/slzb06Mg26_zigbee_ncp.yaml",
-      "builder_commit": "49fda29e1bc068b0a153bf5fd5899a58d04c01f8",
-      "uart": "USART0 TX PA05 RX PA06, 115200 8N1, software flow control (XON/XOFF)",
-      "expected_file": "slzb06Mg26_zigbee_ncp_<ezsp_version>_sw_flow_115200.gbl",
-      "license": "Silicon Labs Master Software License Agreement (EmberZNet stack libraries, binary redistribution on Silicon Labs devices); the builder's own scripts Apache-2.0",
-      "status": "not pinned: the builder's last tagged release (20250627) predates this manifest, and the release assets and darkxst.github.io were not reachable from the machine this was written on. SMLIGHT's own coordinator image for the SLZB-06Mg26 (smlight.tech) is the alternative: upload it by hand."
+      "version": "8.0.3.0",
+      "file": "slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl",
+      "size": 270224,
+      "sha256": "fa2b2d8452239564a8949ad303dd7e8a30cdfa1f15f570b0f668d2b800ccfa6e",
+      "source": "darkxst/silabs-firmware-builder SiSDK, Simplicity SDK 2024.6.3",
+      "license": "Silicon Labs MSLA (binary redistribution on Silicon Labs devices)"
     },
     {
       "mode": "zigbee_router",
+      "kind": "zigbee_router",
       "target": "efr32mg26",
       "board": "slzb-06mg26u",
       "product": "EmberZNet router",
-      "source": "darkxst/silabs-firmware-builder",
-      "builder_manifest": "manifests/smlight/slzb06Mg26_zigbee_router.yaml",
-      "builder_commit": "49fda29e1bc068b0a153bf5fd5899a58d04c01f8",
-      "uart": "USART0 TX PA05 RX PA06, 115200 8N1, no flow control (a CLI without echo); LED on PC0",
-      "expected_file": "slzb06Mg26_zigbee_router_<ezsp_version>_115200.gbl",
-      "license": "Silicon Labs Master Software License Agreement (binary redistribution on Silicon Labs devices); the builder's own scripts Apache-2.0",
-      "status": "not pinned: tagged release 20250627 of the builder lists this manifest; its asset was not reachable from the machine this was written on"
+      "version": "8.0.3.0",
+      "file": "slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl",
+      "size": 311692,
+      "sha256": "323565e21dc962207043832f7a4c72e56dad772aa558b6e4f747c2ca14138cce",
+      "source": "darkxst/silabs-firmware-builder SiSDK, Simplicity SDK 2024.6.3",
+      "license": "Silicon Labs MSLA (binary redistribution on Silicon Labs devices)"
     },
     {
       "mode": "thread_rcp",
+      "kind": "openthread_rcp",
       "target": "efr32mg26",
       "board": "slzb-06mg26u",
       "product": "OpenThread RCP",
-      "source": "darkxst/silabs-firmware-builder",
-      "builder_manifest": "manifests/smlight/slzb06Mg26_openthread_rcp.yaml",
-      "builder_commit": "49fda29e1bc068b0a153bf5fd5899a58d04c01f8",
-      "uart": "USART0 TX PA05 RX PA06, 460800 8N1, no flow control",
-      "expected_file": "slzb06Mg26_openthread_rcp_<ot_rcp_version>_gsdk_<sdk_version>_460800.gbl",
-      "license": "OpenThread BSD-3-Clause; Silicon Labs platform and RAIL under the Silicon Labs Master Software License Agreement (binary redistribution on Silicon Labs devices); the builder's own scripts Apache-2.0",
-      "status": "not pinned: the builder's last tagged release (20250627) predates this manifest, and the release assets were not reachable from the machine this was written on"
+      "version": "2.5.3.0",
+      "file": "slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl",
+      "size": 120692,
+      "sha256": "b97c132f0dd881a69d500ba2b2913ce1d97cb999dbbb66a53ea3c0f735e715f7",
+      "source": "darkxst/silabs-firmware-builder SiSDK, Simplicity SDK 2024.6.3",
+      "license": "OpenThread BSD-3-Clause; Silicon Labs platform and RAIL: Silicon Labs MSLA"
     }
-  ]
+  ],
+  "builds": {
+    "zigbee_ncp": "manifests/smlight/slzb06Mg26_zigbee_ncp.yaml: USART0 TX PA05 RX PA06, 115200 8N1, software flow control (XON/XOFF), EmberZNet 8.0.3",
+    "zigbee_router": "manifests/smlight/slzb06Mg26_zigbee_router.yaml: USART0 TX PA05 RX PA06, 115200 8N1, no flow control (a CLI), LED PC0",
+    "thread_rcp": "manifests/smlight/slzb06Mg26_openthread_rcp.yaml: USART0 TX PA05 RX PA06, 460800 8N1, no flow control, OpenThread RCP 2.5.3.0 (GitHub-1fceb225b)",
+    "checked": "efr32/tools/gbl.py: unsigned GBL 0x03000000; APPLICATION + ERASEPROG + METADATA + END; writes from 0x08006000; no bootloader or Secure Engine tag"
+  }
 }

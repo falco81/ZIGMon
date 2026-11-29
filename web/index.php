@@ -45072,7 +45072,9 @@ function espFwSettingsRow(s) {
 /* (5.62) the radio firmware of the gateways' second radio (the SLZB-06Mg26U's EFR32: ZIGMon radio .gbl images, esp32
    PROTOCOL.md 14.7) - in the same repository, fetched from GitHub with the gateway firmware, uploaded here, sent the
    same way: Update, several gateways, the automatic window (its own switch), install requests, a downgrade confirmed */
-function espRfwData() { return espFwData().radio || []; }
+function espRfwData() { return (espFwData().radio || []).filter(function (f) { return !f.third_party; }); }
+/* (esp32 PROTOCOL.md 14.8) the radio modes' third-party images of the repository (the community builds the release ships) */
+function espRimgData() { return (espFwData().radio || []).filter(function (f) { return f.third_party; }); }
 function espRfwName(t) { return (espFwData().radio_names || {})[t] || t; }
 function espRfwFor(f) { return espRfwName(f.target) + ' · ' + espBoardName(f.board); }
 /* a .gbl read here before it is sent: the GBL tags, the END CRC-32, no bootloader upgrade, ZIGMon radio inside -
@@ -45120,6 +45122,7 @@ function espRfwTable(fw) {
   wrap.appendChild(h);
   if (!repo.length) {
     wrap.appendChild(el('p', 'note', 'None yet. Get latest from GitHub brings the one of the release; a ZIGMon radio .gbl can be dropped above. Only gateways whose board has the radio get it.'));
+    if (espRimgData().length) wrap.appendChild(espRimgTable(espRimgData()));
     return wrap;
   }
   var tbl = el('div', 'espfw-repo espfw-rrepo');
@@ -45175,7 +45178,56 @@ function espRfwTable(fw) {
     tbl.appendChild(tr);
   });
   wrap.appendChild(tbl);
+  if (espRimgData().length) wrap.appendChild(espRimgTable(espRimgData()));
   return wrap;
+}
+/* (esp32 PROTOCOL.md 14.8) the radio modes' images: not ZIGMon's (the community builder's, shipped with the release), for
+   the SLZB-06Mg26U only; installed by switching a gateway's radio mode (its card: Switch mode…, "From ZIGMon's repository") */
+function espRimgTable(imgs) {
+  var box = el('div', 'espfw-rimg');
+  box.appendChild(el('p', 'note', 'Radio mode images · ' + imgs.length + ' · community builds (not tested by ZIGMon on this board) for the EFR32 of an SLZB-06Mg26U, shipped with the release. A gateway gets one when its radio mode is switched on its card; its Gecko bootloader is never written, so ZIGMon radio can always go back.'));
+  var tbl = el('div', 'espfw-repo espfw-rrepo');
+  var head = el('div', 'espfw-tr espfw-th');
+  ['Mode', 'Image · board', 'Size', 'SHA-256', 'Licence', '', ''].forEach(function (x) { head.appendChild(el('span', '', x)); });
+  tbl.appendChild(head);
+  imgs.forEach(function (f) {
+    var tr = el('div', 'espfw-tr');
+    tr.dataset.rimg = f.id;
+    var v = el('span', 'espfw-v');
+    v.appendChild(el('b', '', f.mode_label || f.mode));
+    v.title = 'fetched from GitHub ' + stamp(f.uploaded_at) + (f.uploaded_by ? ' by ' + f.uploaded_by : '') + ' · ' + (f.name || '');
+    tr.appendChild(v);
+    var ch = el('span', 'espfw-chip');
+    ch.appendChild(el('span', 'espfw-chipn', (f.product || '') + ' ' + f.version));
+    var bt = el('span', 'esp-tag info espfw-board', f.board_name || espBoardName(f.board)); bt.title = 'For this board\'s radio only'; ch.appendChild(bt);
+    tr.appendChild(ch);
+    tr.appendChild(el('span', 'espfw-num', sizeText(f.size)));
+    var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; sh.onclick = function () { copyText(f.sha256); }; tr.appendChild(sh);
+    var lic = el('span', 'espfw-notes', f.license || '');
+    var gt = el('span', 'esp-tag info espfw-gh-tag', 'third-party, signed');
+    gt.title = 'Built by ' + (f.built_by || 'the community builder') + '; listed in the release\'s firmware.json, signed by ' + (f.signed_by || 'the release key') + '. The next “Get latest from GitHub” replaces it.';
+    lic.insertBefore(gt, lic.firstChild);
+    tr.appendChild(lic);
+    tr.appendChild(el('span', 'espfw-on'));
+    var acts = el('span', 'espfw-acts');
+    var dl = el('a', 'btn small espfw-dl'); dl.innerHTML = espSvg('download', 13);
+    dl.title = 'Download ' + (f.name || 'the image');
+    dl.href = '?api=esp-fw-file&id=' + encodeURIComponent(f.id) + '&name=' + encodeURIComponent(f.name || (f.mode + '.gbl'));
+    dl.setAttribute('download', '');
+    acts.appendChild(dl);
+    var del = el('button', 'btn small danger'); del.type = 'button'; del.innerHTML = espSvg('trash', 13);
+    del.title = 'Delete it from the repository';
+    del.onclick = function () {
+      zconfirm('Delete ' + (f.product || '') + ' ' + f.version + '?', 'The file goes from the repository; Get latest from GitHub brings it back.', 'Delete', function () {
+        espAsk({action: 'fw_delete', fw: f.id}, del).then(function (r) { toast(r.message, true); }, zoops);
+      });
+    };
+    acts.appendChild(del);
+    tr.appendChild(acts);
+    tbl.appendChild(tr);
+  });
+  box.appendChild(tbl);
+  return box;
 }
 /* the automatic radio updates: their own switch, the same window */
 function espRfwAutoSetting(s) {
@@ -45245,6 +45297,9 @@ function espRmodeBlock(g, inCfg) {
     : (ESP_RMODE_WORDS[r.mode_state] || '') + (r.detail ? ' · ' + r.detail : '') + (r.zigmon_features === false ? ' · its BLE, 2.4 GHz remotes and spectrum are off in this mode' : '');
   t.appendChild(el('span', 'espfw-row-sub', sub.charAt(0).toUpperCase() + sub.slice(1)));
   if (r.last && r.last.msg && !r.switch) t.appendChild(el('span', 'espfw-row-sub', 'Last switch: ' + r.last.msg + (r.last.restored ? ' (ZIGMon radio was put back)' : '') + ' · ' + ago(r.last.at)));
+  if (r.push && (r.push.state === 'sending' || r.push.state === 'finishing' || r.push.state === 'failed'))
+    t.appendChild(el('span', 'espfw-row-sub', r.push.state === 'failed' ? 'ZIGMon could not send ' + r.push.product + ' ' + r.push.version + ': ' + r.push.error
+      : 'ZIGMon sends ' + r.push.product + ' ' + r.push.version + ' · ' + Math.round(100 * (r.push.sent || 0) / Math.max(1, r.push.size || 1)) + ' %'));
   top.appendChild(t);
   box.appendChild(top);
   if (r.bridge_url) {
@@ -45315,20 +45370,23 @@ function espRmodeDialog(g) {
   var warn = el('div');
   var paint = function () {
     var m = modes.filter(function (x) { return x.id === pick.value; })[0] || {};
+    var ri = (r.repo_images || {})[m.id];
     var opts = m.id === 'zigmon' ? [['builtin', 'Built in (ZIGMon radio)']] : m.image === 'pinned' ? [['github', 'Pinned in the signed release (fetched by the gateway)'], ['upload', 'The .gbl uploaded on its page']] : [['upload', 'The .gbl uploaded on its page']];
+    if (ri) opts.unshift(['zigmon', 'From ZIGMon’s repository: ' + ri.product + ' ' + ri.version + ' (sent by ZIGMon)']);
     opts.push(['none', 'Already installed (nothing written)']);
     var was = src.value;
     src.innerHTML = '';
     opts.forEach(function (o) { var e = el('option', '', o[1]); e.value = o[0]; src.appendChild(e); });
     if (opts.some(function (o) { return o[0] === was; })) src.value = was;
-    about.textContent = (m.third_party ? 'A Silicon Labs stack built by others (a community build or SMLIGHT’s), not by ZIGMon: ZIGMon only installs it and bridges its UART. ' : '')
+    about.textContent = (m.third_party ? 'A Silicon Labs stack built by others (a community build or SMLIGHT’s), not by ZIGMon and not tested by ZIGMon on this board: ZIGMon only installs it and bridges its UART. ' : '')
       + (m.bridge ? 'Its UART is bridged to TCP ' + m.port + ' on the gateway' + (m.id === 'zigbee_ncp' ? ' (Zigbee2MQTT: adapter ember).' : '.') : m.id === 'zigbee_router' ? 'It joins a Zigbee network on its own; nothing is bridged.' : 'BLE receive and send, the 2.4 GHz remotes, the spectrum.')
-      + ' Its image: ' + (ESP_RMODE_IMG[m.image] || m.image) + '.';
+      + ' Its image: ' + (ri && src.value === 'zigmon' ? ri.product + ' ' + ri.version + ' from ZIGMon’s repository' + (ri.built_by ? ' (' + ri.built_by + ')' : '') + (ri.license ? ', ' + ri.license : '') : (ESP_RMODE_IMG[m.image] || m.image)) + '.';
     warn.innerHTML = '';
     var w = (modes.filter(function (x) { return x.id === r.mode; })[0] || {}).id !== m.id ? (modes.filter(function (x) { return x.id === m.id; })[0] || {}).warning : '';
     if (w) warn.appendChild(el('p', 'note warn', w));
   };
   pick.onchange = paint;
+  src.onchange = paint;
   zmodal('Radio mode of ' + g.name, function (body) {
     body.classList.add('espfw-dlg');
     body.appendChild(el('p', 'lead', 'Now: ' + r.label + ' (' + ((ESP_RMODE_WORDS[r.mode_state] || '').split(' - ')[0] || r.mode_state) + '). A switch installs the mode’s image over the EFR32’s Gecko bootloader (never written); a coordinator or RCP that does not answer as one afterwards is replaced by ZIGMon radio again.'));
@@ -45352,7 +45410,7 @@ function espRmodeDialog(g) {
 /* (esp32 PROTOCOL.md 14.8) end of the radio mode */
 /* ---- Update...: a version, the gateways, a downgrade confirmed, then the progress ---- */
 function espFwUpdateDialog(pre) {
-  var fw = espFwData(), repo = (pre.radio ? fw.radio || [] : fw.repo || []).slice(), gws = (ESP.d.gateways || []).slice();
+  var fw = espFwData(), repo = (pre.radio ? espRfwData() : fw.repo || []).slice(), gws = (ESP.d.gateways || []).slice();
   if (!repo.length) { toast(pre.radio ? 'Get the radio firmware from GitHub, or upload a .gbl, first' : 'Upload a firmware first', false); return; }
   var forOf = pre.radio ? espRfwFor : espFwFor;
   /* (5.62) what one gateway runs and why it may not take f: for its radio, or for itself */

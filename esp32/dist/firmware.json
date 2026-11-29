@@ -66,6 +66,50 @@
    "sources_sha256": "aa23e139f48d76d30d6459308065d54e5840bd76451487fd256b9c42b95d36e0"
   }
  ],
+ "radio_third_party": [
+  {
+   "mode": "zigbee_ncp",
+   "kind": "zigbee_ncp",
+   "target": "efr32mg26",
+   "board": "slzb-06mg26u",
+   "product": "EmberZNet NCP",
+   "version": "8.0.3.0",
+   "file": "slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl",
+   "size": 270224,
+   "sha256": "fa2b2d8452239564a8949ad303dd7e8a30cdfa1f15f570b0f668d2b800ccfa6e",
+   "source": "darkxst/silabs-firmware-builder SiSDK, Simplicity SDK 2024.6.3",
+   "license": "Silicon Labs MSLA (binary redistribution on Silicon Labs devices)",
+   "third_party": true
+  },
+  {
+   "mode": "zigbee_router",
+   "kind": "zigbee_router",
+   "target": "efr32mg26",
+   "board": "slzb-06mg26u",
+   "product": "EmberZNet router",
+   "version": "8.0.3.0",
+   "file": "slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl",
+   "size": 311692,
+   "sha256": "323565e21dc962207043832f7a4c72e56dad772aa558b6e4f747c2ca14138cce",
+   "source": "darkxst/silabs-firmware-builder SiSDK, Simplicity SDK 2024.6.3",
+   "license": "Silicon Labs MSLA (binary redistribution on Silicon Labs devices)",
+   "third_party": true
+  },
+  {
+   "mode": "thread_rcp",
+   "kind": "openthread_rcp",
+   "target": "efr32mg26",
+   "board": "slzb-06mg26u",
+   "product": "OpenThread RCP",
+   "version": "2.5.3.0",
+   "file": "slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl",
+   "size": 120692,
+   "sha256": "b97c132f0dd881a69d500ba2b2913ce1d97cb999dbbb66a53ea3c0f735e715f7",
+   "source": "darkxst/silabs-firmware-builder SiSDK, Simplicity SDK 2024.6.3",
+   "license": "OpenThread BSD-3-Clause; Silicon Labs platform and RAIL: Silicon Labs MSLA",
+   "third_party": true
+  }
+ ],
  "source": {
   "file": "ZigmonGateway-1.3.0.zip",
   "size": 1068060,
