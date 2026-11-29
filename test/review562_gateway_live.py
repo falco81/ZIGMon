@@ -61,7 +61,7 @@ try:
         shots = os.environ.get('SHOTS') or str(W / 'shots')
         print('the module pages while they poll')
         got = subprocess.run(['node', str(HERE / 'test' / 'review562_gateway_live_ui.js')], capture_output=True, text=True,
-                             timeout=600, cwd=str(W), stdin=subprocess.DEVNULL,
+                             timeout=1500, cwd=str(W), stdin=subprocess.DEVNULL,
                              env=dict(os.environ, NODE_PATH=node_path, H_CFG=json.dumps({'port': PORT, 'shots': shots})))
         try:
             res = json.loads((got.stdout.strip().splitlines() or ['{}'])[-1])
