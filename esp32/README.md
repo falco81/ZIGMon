@@ -1255,7 +1255,7 @@ Everything here takes its tables from PSRAM when switched on (bigAlloc) and noth
 I2C ~3 KB, 1-Wire ~1.5 KB (internal), local rules ~8 KB, the multi-Wi-Fi state ~0.5 KB, a backup being
 uploaded up to 96 KB (64 KB on the SLZB-06Mg26U) only while a restore runs, its JSON twice that while it is
 read. The SLZB-06Mg26U's tables are scaled down (`board::scaled`). These modules and features add about 220 KB
-to the image (1.3.0 with all of it: 2.66 MB of the 3 MB app slot; the SLZB-06Mg26U 2.82 MB with the EFR32's firmware) and ~1 KB of internal RAM (the local rules'
+to the image (1.3.0 with all of it: 2.70 MB of the 3 MB app slot; the SLZB-06Mg26U 2.86 MB with the EFR32's firmware) and ~1 KB of internal RAM (the local rules'
 inbox of local events).
 
 ## 9. The serial CLI
