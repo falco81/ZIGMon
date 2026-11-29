@@ -438,19 +438,27 @@
                     <Border x:Name="TypeCard" Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Style="{StaticResource CardTitle}" Text="TYPE ON TV" />
+                            <!-- (1.4.4) the text gets the card's whole width and room for a few lines; its buttons go below it -->
                             <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="TypeBox" Style="{StaticResource Field}" Tag="A search, a sign-in…" MaxLength="1000"
+                                <TextBox x:Name="TypeBox" Grid.ColumnSpan="4" Style="{StaticResource Field}" Tag="A search, a sign-in…" MaxLength="1000"
+                                         MinHeight="76" FontSize="16" Padding="12,10" TextWrapping="Wrap" AcceptsReturn="False"
+                                         VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxHeight="150"
                                          TextChanged="OnTypeChanged" PreviewKeyDown="OnTypeKey" AutomationProperties.Name="Text to type on the TV" />
-                                <PasswordBox x:Name="SecretBox" Style="{StaticResource SecretField}" Visibility="Collapsed" MaxLength="200"
+                                <PasswordBox x:Name="SecretBox" Grid.ColumnSpan="4" Style="{StaticResource SecretField}" Visibility="Collapsed" MaxLength="200"
+                                             MinHeight="48" FontSize="16" Padding="12,10"
                                              PasswordChanged="OnSecretChanged" PreviewKeyDown="OnTypeKey"
                                              AutomationProperties.Name="Text to type on the TV, hidden" />
-                                <ToggleButton x:Name="HideToggle" Grid.Column="1" Width="34" Height="34" Margin="6,0,0,0" Cursor="Hand" Click="OnHide"
+                                <ToggleButton x:Name="HideToggle" Grid.Row="1" Grid.Column="1" Width="34" Height="34" Margin="6,8,0,0" Cursor="Hand" Click="OnHide"
                                               ToolTip="Hide what is typed (a password)" AutomationProperties.Name="Hide what is typed" FocusVisualStyle="{x:Null}">
                                     <ToggleButton.Template>
                                         <ControlTemplate TargetType="ToggleButton">
@@ -473,11 +481,11 @@
                                         </ControlTemplate>
                                     </ToggleButton.Template>
                                 </ToggleButton>
-                                <Button x:Name="PasteButton" Grid.Column="2" Style="{StaticResource IconButton}" Width="34" Height="34" FontSize="13"
+                                <Button x:Name="PasteButton" Grid.Row="1" Grid.Column="2" Style="{StaticResource IconButton}" Width="34" Height="34" FontSize="13" Margin="0,8,0,0"
                                         Click="OnPaste" ToolTip="Paste from the clipboard" AutomationProperties.Name="Paste">
                                     <TextBlock Text="&#xE77F;" />
                                 </Button>
-                                <Button x:Name="SendButton" Grid.Column="3" Style="{StaticResource PrimaryButton}" Padding="12,7" Margin="6,0,0,0"
+                                <Button x:Name="SendButton" Grid.Row="1" Grid.Column="3" Style="{StaticResource PrimaryButton}" Padding="16,8" Margin="6,8,0,0"
                                         Click="OnSendText" ToolTip="Type it on the TV (Enter)" AutomationProperties.Name="Send to TV">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE724;" />

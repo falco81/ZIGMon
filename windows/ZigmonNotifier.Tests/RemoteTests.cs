@@ -750,6 +750,26 @@ public class RemoteWindowTests
     }
 
     [Fact]
+    public void TheTextToTypeHasRoom()
+    {
+        // (1.4.4) the user: "the Type on TV field a bit bigger" - the whole card's width, a few lines, a larger font
+        var doc = System.Xml.Linq.XDocument.Load(App("Views/RemoteWindow.xaml"));
+        var box = doc.Descendants(P + "TextBox").Single(e => (string?)e.Attribute(X + "Name") == "TypeBox");
+        Assert.Equal("4", (string?)box.Attribute("Grid.ColumnSpan"));
+        Assert.True(double.Parse((string?)box.Attribute("MinHeight") ?? "0", System.Globalization.CultureInfo.InvariantCulture) >= 64, "TypeBox is low");
+        Assert.True(double.Parse((string?)box.Attribute("FontSize") ?? "0", System.Globalization.CultureInfo.InvariantCulture) >= 16, "TypeBox's font is small");
+        Assert.Equal("Wrap", (string?)box.Attribute("TextWrapping"));
+        Assert.Equal("False", (string?)box.Attribute("AcceptsReturn"));   // Enter still sends
+        var secret = doc.Descendants(P + "PasswordBox").Single(e => (string?)e.Attribute(X + "Name") == "SecretBox");
+        Assert.Equal("4", (string?)secret.Attribute("Grid.ColumnSpan"));
+        foreach (var n in new[] { "HideToggle", "PasteButton", "SendButton" })
+        {
+            var e = doc.Descendants().Single(x => (string?)x.Attribute(X + "Name") == n);
+            Assert.Equal("1", (string?)e.Attribute("Grid.Row"));   // below the text, not beside it
+        }
+    }
+
+    [Fact]
     public void ButtonsTheTvHasNotAreDimmed()
     {
         var samsung = All with { Keys = new[] { "KEY_UP", "KEY_PLAY", "KEY_FF", "KEY_REWIND" }, PlayPause = false, Mute = false, Channels = false };
