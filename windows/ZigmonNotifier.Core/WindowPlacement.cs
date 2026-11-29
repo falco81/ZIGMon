@@ -60,8 +60,9 @@ public static class WindowPlacement
     public const double MostlyVisible = 0.5;
     /// <summary>How much of the title bar must be on a screen to be caught with the mouse.</summary>
     public const int GripPixels = 40;
-    /// <summary>The names the windows are kept under.</summary>
-    public const string Messages = "messages", Contacts = "contacts", AlertSettings = "alertSettings",
+    /// <summary>The names the windows are kept under. (1.4.4: the Alert settings window, "alertSettings", is part of
+    /// Settings now; a place an older version kept under that name is left as it is and goes with Reset.)</summary>
+    public const string Messages = "messages", Contacts = "contacts",
         Sensors = "sensors", Connection = "connection", Settings = "settings";
     public const int MaxWindows = 24;
 

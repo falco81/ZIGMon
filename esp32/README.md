@@ -46,7 +46,8 @@ Contents: [1 Hardware](#1-hardware) · [2 Arduino IDE](#2-arduino-ide-board-and-
 [10 Factory reset](#10-factory-reset) · [11 Troubleshooting](#11-troubleshooting) ·
 [12 Security](#12-security-notes) · [13 New modules](#13-writing-a-new-module) ·
 [14 Developing](#14-developing-and-tests) · [14a The released build](#14a-the-released-build-esp32dist) ·
-[15 Credits](#15-credits) · [16 SLZB-06Mg26U](#16-the-smlight-slzb-06mg26u-ethernet-poe)
+[15 Credits](#15-credits) · [16 SLZB-06Mg26U](#16-the-smlight-slzb-06mg26u-ethernet-poe) ·
+[17 The EFR32 as a second radio](#17-the-efr32-as-a-second-radio-slzb-06mg26u-module-efr32radio)
 
 ## 1. Hardware
 
@@ -1465,7 +1466,8 @@ The firmware is an independent C++ implementation; see [`NOTICE`](NOTICE).
 The SLZB-06Mg26U is a Zigbee coordinator: an **ESP32-S3R2** (2 MB quad PSRAM, 16 MB flash), a
 **WIZnet W5500** Ethernet chip (powered by **PoE 802.3af** or **USB-C**) and an **EFR32MG26**
 Zigbee radio. With this firmware it is a ZIGMon gateway **on Ethernet**: no Zigbee (your Zigbee
-runs elsewhere); the EFR32 is held in reset and never flashed or talked to.
+runs elsewhere); the EFR32 is held in reset - or, with the module EFR32 radio, put to work as a second
+radio (section 17).
 
 **What works:** Ethernet (DHCP or static, DNS, Ethernet first with Wi-Fi as the fallback, or
 Ethernet only with the Wi-Fi radio off), Wi-Fi, the web UI, ZIGMon's pairing and signed API, the
@@ -1648,3 +1650,64 @@ W5500 starting on these pins, the link LED and LED1's polarity, the EFR32 stayin
 PoE vs. USB-C power with GPIO 47/48 left alone, the USB-C console (USB CDC On Boot), and the 2 MB QSPI
 PSRAM need a check on the device. `board` and `mem` in the serial monitor, and the System page,
 show what the firmware found.
+
+## 17. The EFR32 as a second radio (SLZB-06Mg26U, module `efr32radio`)
+
+The SLZB-06Mg26U's **EFR32MG26** is a fine 2.4 GHz radio (+20 dBm, a more sensitive receiver than the
+ESP32's). If you do not use the stick for Zigbee, the module **EFR32 radio** puts it to work with our own
+firmware for it, **ZIGMon radio** (`efr32/`, built from Silicon Labs' Simplicity SDK; no Zigbee, no BLE
+stack, just the radio):
+
+- **A second BLE receiver.** Every BLE advertisement it hears goes to the same place as the ESP32's own:
+  BLE sensors, BLE presence, Find nearby, the Light remotes' BLE. With *Keep the ESP32's own BLE scan*
+  off (the default) the ESP32's radio is left to Wi-Fi and the Yeelock locks. Filters (weakest RSSI,
+  address prefixes, repeats) run on the EFR32.
+- **A BLE transmitter.** The Light remotes' BLE lamp commands go out on it; a beacon (iBeacon, or BTHome
+  with the EFR32's temperature) if you want one.
+- **Mi-Light and XN297-style remotes without an nRF24L01+.** Its raw GFSK radio (250 kbps / 1 / 2 Mbps)
+  is the Light remotes module's 2.4 GHz radio (*2.4 GHz radio: EFR32*, the default on this board): clone,
+  pair, the sniffer, learned keys - as with an nRF24.
+- **A 2.4 GHz spectrum page.** It sweeps 2400-2483 MHz in 1 or 2 MHz steps: a live bar chart with the
+  peak held, Wi-Fi channels 1/6/11 and the Zigbee channels marked, a waterfall, the quietest Zigbee
+  channel and the quietest of Wi-Fi 1/6/11 - to choose your Wi-Fi's and your Zigbee network's channels.
+  ZIGMon gets each Zigbee channel's noise as a sensor (`efr32radio.noise_11` .. `noise_26`) and the
+  EFR32's state and temperature.
+
+Off (the default), the EFR32 stays **held in reset** as before.
+
+**Install ZIGMon radio** (once): System is fine, the gateway runs; *EFR32 radio* page → switch it on.
+It finds SMLIGHT's Zigbee firmware ("Another firmware") and holds the chip in reset again. In *Firmware*
+type **REPLACE** and press **Install ZIGMon radio** (the image, ~80 KB, is built into the gateway's
+firmware). It goes over the EFR32's own Gecko bootloader (XMODEM, ~10 s), the EFR32 restarts, and the
+page shows *ZIGMon radio* with the version, the temperature and the UART pins it found. CLI:
+`efr32radio on`, `efr32radio install zigmon REPLACE`, `efr32radio` (the state).
+
+**Back to Zigbee:** download SMLIGHT's Zigbee coordinator firmware for the SLZB-06Mg26 (a `.gbl`,
+EFR32MG26) from SMLIGHT (smlight.tech: the web flasher's / the firmware list) and on the *EFR32 radio*
+page press **Restore Zigbee firmware**, choose the file, type REPLACE. Then switch the module off (the
+chip is held in reset; set System → Board → radio *run*, or flash SMLIGHT's ESP32 firmware back, to use
+Zigbee again). ZIGMon cannot fetch that file for you: no stable public download address was found
+that this firmware could check.
+
+**Risks: low.** Only the application area of the EFR32's flash is written, **never its bootloader**
+(a `.gbl` carrying a bootloader or Secure Engine upgrade, or writing below 0x08006000, is refused). The
+bootloader starts whenever the gateway holds BOOT low at reset, whatever the application is, so a `.gbl`
+can always be put back - also with SMLIGHT's own tools. The ESP32's side never drives a line the EFR32
+might drive (pin discovery drives the EFR32's TX and RTS lines only when they float).
+
+**What is not verified on a real board** (the code is tested natively and against simulators,
+efr32/README.md has the details): the EFR32's UART pins (found at run time, PROTOCOL.md 14.2), whether
+SMLIGHT's bootloader takes an unsigned `.gbl` (community builds are unsigned and do install on SMLIGHT
+sticks; a bootloader that demands signatures refuses it and nothing is written), the 39 MHz crystal, the
+GFSK PHYs against real Mi-Light/XN297 remotes, the RSSI calibration of the spectrum.
+
+**Step by step on the real board, safest first:**
+1. Back up the ESP32 (section 16, step 1). Switch the module on: the page should say *Another firmware:
+   Zigbee NCP (EmberZNet, EZSP/ASH)* - only reads, nothing written.
+2. *Bootloader version*: it should show `Gecko bootloader 2.x`. If not, stop here and report the log.
+3. Install ZIGMon radio. *ZIGMon radio* and the UART pins should appear within ~15 s. If the bootloader
+   refuses it, it reports an error and the Zigbee firmware stays.
+4. BLE sensors / presence on: their adverts now arrive (*BLE: N adverts to the scanner*).
+5. *Spectrum* on: Wi-Fi channels should stand out where your access points are.
+6. Light remotes, *2.4 GHz radio: EFR32*: Detect with your Mi-Light remote.
+7. Restore Zigbee (above) to check the way back works.

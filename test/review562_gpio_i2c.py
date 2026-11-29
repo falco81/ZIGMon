@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""5.62: ZIGMon's side of esp32/PROTOCOL.md section 14 - firmware 1.3's GPIO, I2C sensors, 1-Wire and local
+"""5.62: ZIGMon's side of esp32/PROTOCOL.md section 15 - firmware 1.3's GPIO, I2C sensors, 1-Wire and local
 rules - against test/mockesp_generic.py.
 
   * the entities: a relay (switch), a door contact and a button (binary_sensor), a dimmer (light), a meter (sensor

@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - several Wi-Fi networks (firmware 1.3, PROTOCOL.md 14.6).
+// ZIGMon ESP32 Gateway - several Wi-Fi networks (firmware 1.3, PROTOCOL.md 15.6).
 //
 // The network of the Wi-Fi page (`wifi set`) is network 1, with its address settings (DHCP or static, DNS).
 // Up to four more are fallbacks (always DHCP), each with a priority. wifimulti_logic.h decides which to

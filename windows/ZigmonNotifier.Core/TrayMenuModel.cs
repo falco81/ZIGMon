@@ -1,0 +1,108 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace ZigmonNotifier.Core;
+
+/// <summary>(1.4.4) The rows the tray menu can show. Quick actions and status only: every setting is in Settings.</summary>
+public enum TrayMenuRow
+{
+    /// <summary>"Update to 1.4.5 ready - Install", only while an update waits or is being installed.</summary>
+    Update,
+    Sensors,
+    /// <summary>Only while the app is not set up or not connected: the first-run path.</summary>
+    Connection,
+    Compose,
+    Messages,
+    Contacts,
+    /// <summary>Pause alerts (15 min, 1 h, until resumed) and Resume: a quick action, not a setting.</summary>
+    Pause,
+    TestAlert,
+    OpenZigmon,
+    Settings,
+    Exit,
+}
+
+/// <summary>The update row's words: what it says, and the action word at its right end (empty when there is nothing to click).</summary>
+public sealed record TrayUpdateRow(string Text, string Action, bool Clickable);
+
+/// <summary>
+/// (1.4.4) What the tray menu shows. Before, it repeated Settings' switches (Sound, Bring to front,
+/// Start with Windows, Update automatically), "Check for updates now", Alert settings… and Connection…;
+/// now it is the quick actions and the app's status, and Settings… is the way to every setting.
+/// </summary>
+public static class TrayMenuModel
+{
+    /// <summary>Connection… is in the menu while the app is not set up, or not connected to ZIGMon just now.</summary>
+    public static bool ShowsConnection(bool hasConnection, bool connected) => !hasConnection || !connected;
+
+    /// <summary>The highlighted update row, or null when there is no update to install (the rest is in Settings).</summary>
+    public static TrayUpdateRow? UpdateRow(UpdateStatus u)
+    {
+        string v = string.IsNullOrEmpty(u.Version) ? "" : " " + u.Version;
+        return u.State switch
+        {
+            UpdateState.Available => new TrayUpdateRow("Update to" + (v.Length > 0 ? v : " a new version") + " ready", "Install", true),
+            UpdateState.Updating => new TrayUpdateRow("Installing" + v + "…", "", false),
+            UpdateState.Restarting => new TrayUpdateRow("Restarting into" + (v.Length > 0 ? v : " the new version") + "…", "", false),
+            _ => null,
+        };
+    }
+
+    /// <summary>The rows shown now, top to bottom (the SMS rows once set up: dimmed with the reason when ZIGMon does not allow them).</summary>
+    public static IReadOnlyList<TrayMenuRow> Rows(bool hasConnection, bool connected, UpdateStatus update)
+    {
+        var rows = new List<TrayMenuRow>();
+        if (UpdateRow(update) is not null) rows.Add(TrayMenuRow.Update);
+        rows.Add(TrayMenuRow.Sensors);
+        if (ShowsConnection(hasConnection, connected)) rows.Add(TrayMenuRow.Connection);
+        if (hasConnection) rows.AddRange(new[] { TrayMenuRow.Compose, TrayMenuRow.Messages, TrayMenuRow.Contacts });
+        rows.AddRange(new[] { TrayMenuRow.Pause, TrayMenuRow.TestAlert, TrayMenuRow.OpenZigmon, TrayMenuRow.Settings, TrayMenuRow.Exit });
+        return rows;
+    }
+}
+
+/// <summary>One entry of the Settings window's section list: its id, its words, and whether it is a part of Alerts.</summary>
+public sealed record SettingsSection(string Id, string Label, bool Sub);
+
+/// <summary>(1.4.4) The Settings window's sections, in order: the list on its left and where "alert settings" lands.</summary>
+public static class SettingsSections
+{
+    public const string Tray = "tray", Alerts = "alerts", Sound = "sound", Popups = "popups", Sms = "sms",
+        Start = "start", Connection = "connection", Windows = "windows";
+
+    public static readonly IReadOnlyList<SettingsSection> All = new SettingsSection[]
+    {
+        new(Tray, "Tray icon", false),
+        new(Alerts, "Alerts", false),
+        new(Sound, "Sound", true),
+        new(Popups, "Pop-up window", true),
+        new(Sms, "SMS pop-ups", true),
+        new(Start, "Start and updates", false),
+        new(Connection, "Connection", false),
+        new(Windows, "Windows", false),
+    };
+
+    public static bool IsKnown(string? id) => All.Any(s => s.Id == id);
+
+    /// <summary>
+    /// Where a tray action opens Settings, or null when it does not. The Alert settings window went into
+    /// Settings in 1.4.4: a click set to "alertSettings" (kept in settings.json) lands on Settings → Alerts.
+    /// </summary>
+    public static string? For(TrayAction a) => a == TrayAction.AlertSettings ? Alerts : null;
+
+    /// <summary>
+    /// Which section the list marks while the page scrolls: the last one whose top has reached the top of
+    /// the view (within <paramref name="slack"/>); the last one once the page is scrolled to its end.
+    /// <paramref name="tops"/> are the sections' tops in the page, in order.
+    /// </summary>
+    public static int Current(IReadOnlyList<double> tops, double offset, double viewport, double extent, double slack = 40)
+    {
+        if (tops.Count == 0) return -1;
+        if (offset > 0 && offset + viewport >= extent - 1) return tops.Count - 1;
+        int at = 0;
+        for (int i = 0; i < tops.Count; i++)
+            if (tops[i] <= offset + slack) at = i;
+        return at;
+    }
+}

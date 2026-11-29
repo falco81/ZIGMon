@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - local rules (firmware 1.3, PROTOCOL.md 14).
+// ZIGMon ESP32 Gateway - local rules (firmware 1.3, PROTOCOL.md 15).
 //
 // "When -> then" rules that run on the gateway itself (localrules_logic.h has the engine): a GPIO or BLE
 // button's press, a binary sensor's change, a sensor's value past a threshold (with hysteresis), a time

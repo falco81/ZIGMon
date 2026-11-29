@@ -10166,7 +10166,7 @@ ESP_TYPES = ('lock', 'switch', 'sensor', 'binary_sensor', 'button', 'cover', 'nu
              # saturation and colour (#rrggbb), night/white - as its features say; its state may be assumed
              'light')
 ESP_ID_RE = re.compile(r'^[0-9a-f]{12}$')
-# (5.62) A gateway that took over another's place ("Replace gateway", esp32/PROTOCOL.md 15.4): its
+# (5.62) A gateway that took over another's place ("Replace gateway", esp32/PROTOCOL.md 16.4): its
 # devices keep the ids of the one it replaced (esp:<old>:<entity>), so their history, rules, scenes
 # and deck keys go on. new gateway id -> the id its devices are known by; refreshed from the rows.
 ESP_DEV_ALIAS = {}
@@ -10427,7 +10427,7 @@ def esp_clean_entity(module, raw):
     unit = esp_words(raw.get('unit') or '', 8)
     if unit:
         out['unit'] = unit
-    # (5.62, PROTOCOL.md 14.4) the attr the value is (a meter's total, an I2C sensor's main quantity)
+    # (5.62, PROTOCOL.md 15.4) the attr the value is (a meter's total, an I2C sensor's main quantity)
     va = str(raw.get('value_attr') or '')
     if ESP_ATTR_RE.match(va) and any(a['key'] == va for a in attrs):
         out['value_attr'] = va
@@ -10438,6 +10438,9 @@ def esp_clean_entity(module, raw):
         v = raw.get(lim)
         if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
             out[lim] = v
+    # (esp32 PROTOCOL.md 14) a diagnostic entity (the EFR32's state, temperature, channel noise): shown with the gateway
+    if raw.get('category') == 'diagnostic':
+        out['category'] = 'diagnostic'
     # (5.62, PROTOCOL.md 11.10) a button pressed on the gateway (its board button, a BLE button) has no actions:
     # its presses are events; a binary sensor's class (motion, window, smoke...); a BLE tag's identity, the same on
     # every gateway that sees it
@@ -10797,7 +10800,7 @@ def esp_clean_item_fields(raw):
             one['options'] = _esp_cfg_options(f)
         if 'default' in f:
             one['default'] = _esp_cfg_scalar(kind, f.get('default'))
-        # (5.62, PROTOCOL.md 14.2) the item kinds a field applies to: the editor shows it only for those
+        # (5.62, PROTOCOL.md 15.2) the item kinds a field applies to: the editor shows it only for those
         w = f.get('when') if isinstance(f.get('when'), dict) else {}
         for wk, wv in list(w.items())[:2]:
             if ESP_CFG_KEY_RE.match(str(wk)) and isinstance(wv, list):
@@ -11096,6 +11099,8 @@ class EspGateways(object):
                         'room': r.get('room') or '',                 # (5.62) where it is, for the BLE tags' rooms
                         'stored': hello.get('stored') if hello.get('store_forward') else None,
                         'identify': hello.get('identify') is True, 'led': self._esp_led(r, rt),
+                        # (esp32 PROTOCOL.md 14) the board's EFR32 as a second radio: its state and the Zigbee channels' noise
+                        'radio2': self._esp_radio2(r, rt),
                         'online': rt.get('online'), 'error': rt.get('error') or '', 'cert_bad': rt.get('kind') == 'cert',
                         'since': rt.get('since') or None, 'last_ok': rt.get('last_ok') or None, 'boot': r.get('boot') or '',
                         # (5.59.6) its firmware: what it runs, what the repository has newer, an update going on
@@ -11167,8 +11172,34 @@ class EspGateways(object):
                              'asked': {a: p['at'] for a, p in ((rt.get('pending') or {}).get(e['id']) or {}).items()},
                              # (5.61) a light's features and remote family (PROTOCOL.md 11.9)
                              **({'features': e.get('features') or [], 'assumed': e.get('assumed') is True,
-                                 'protocol': e.get('protocol')} if e['type'] == 'light' else {})})
+                                 'protocol': e.get('protocol')} if e['type'] == 'light' else {}),
+                             # (esp32 PROTOCOL.md 14) a diagnostic entity (the EFR32's noise, state, temperature)
+                             **({'category': 'diagnostic'} if e.get('category') == 'diagnostic' else {})})
         return {'gateways': gws, 'entities': ents}
+
+    def _esp_radio2(self, row, rt):
+        """(esp32 PROTOCOL.md 14) the efr32radio module of an SLZB-06Mg26U gateway, for its card in Settings: the EFR32's
+        state, firmware and temperature, the noise of each Zigbee channel 11-26 (when its spectrum runs) and the
+        quietest Zigbee and Wi-Fi channels - drawn from its entities' states. None without the module, or while it is off."""
+        m = next((x for x in (row.get('described') or {}).get('modules') or [] if x.get('id') == 'efr32radio'), None)
+        if not m or m.get('enabled') is False:
+            return None
+        states = rt.get('states') or {}
+        st = states.get('efr32radio.status') or {}
+        a = st.get('attrs') or {}
+        noise = []
+        for ch in range(11, 27):
+            v = (states.get('efr32radio.noise_%d' % ch) or {}).get('value')
+            noise.append(v if isinstance(v, (int, float)) and not isinstance(v, bool) and -130 <= v <= 30 else None)
+        num = lambda v, lo, hi: v if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi else None
+        out = {'state': st.get('value') if isinstance(st.get('value'), str) else None,
+               'firmware': a.get('firmware') if isinstance(a.get('firmware'), str) else None,
+               'version': a.get('version') if isinstance(a.get('version'), str) else None,
+               'temperature': num(a.get('temperature'), -60, 150), 'tx_power': num(a.get('tx_power'), -40, 30),
+               'best_zigbee': num(a.get('best_zigbee'), 11, 26), 'best_wifi': num(a.get('best_wifi'), 1, 14),
+               'noise': noise if any(v is not None for v in noise) else [],
+               'online': bool(rt.get('online'))}
+        return out
 
     @staticmethod
     def _esp_led_parts(row):
@@ -11365,7 +11396,7 @@ class EspGateways(object):
             out['time_set'] = h.get('time_set') is True
         # (firmware 1.0.1, PROTOCOL.md 9.1) it can blink its LED: POST /identify
         out['identify'] = h.get('identify') is True
-        # (5.62, firmware 1.3, PROTOCOL.md 15) its configuration backup (format 1), its fallback Wi-Fi networks
+        # (5.62, firmware 1.3, PROTOCOL.md 16) its configuration backup (format 1), its fallback Wi-Fi networks
         # and recovery (restarts, safe mode) sections, and safe mode
         if isinstance(h.get('backup'), int) and not isinstance(h.get('backup'), bool) and 1 <= h['backup'] <= 9:
             out['backup'] = h['backup']
@@ -12130,7 +12161,7 @@ class EspGateways(object):
             if not isinstance(payload.get('heard'), (int, float)):
                 payload.pop('heard', None)
         elif ent['type'] == 'sensor' and ent.get('value_attr') and ent['value_attr'] in st['attrs']:
-            # (5.62, PROTOCOL.md 14.4) the value is one of its attrs: recorded once, as that attr
+            # (5.62, PROTOCOL.md 15.4) the value is one of its attrs: recorded once, as that attr
             payload.pop('state', None)
         elif ent['type'] == 'sensor' and ent.get('attrs') and isinstance(st['value'], (int, float)) \
                 and st['value'] == st['attrs'].get('temperature') and 'temperature' in st['attrs']:
@@ -12480,7 +12511,7 @@ class EspGateways(object):
                         # (5.59.6) Install pressed on its own page
                         self._esp_fw_request_event(row, one)
                     elif isinstance(one, dict) and one.get('what') == 'localrule_fired':
-                        # (5.62, PROTOCOL.md 14.5) a rule that ran on the gateway itself: said in the events
+                        # (5.62, PROTOCOL.md 15.5) a rule that ran on the gateway itself: said in the events
                         self._esp_localrule_event(row, one)
                     elif isinstance(one, dict) and str(one.get('what') or '').endswith('_received'):
                         # (5.60, PROTOCOL.md 11.5) a code its IR or 433 MHz receiver heard: a press of
@@ -73211,7 +73242,7 @@ def sbk_post(d, b, by):
 
 
 # ---- (5.62) the ESP32 gateways' configuration, backed up beside the Shelly boxes' ---------------
-# A gateway of firmware 1.3 hands over its whole configuration (esp32/PROTOCOL.md 15): every setting
+# A gateway of firmware 1.3 hands over its whole configuration (esp32/PROTOCOL.md 16): every setting
 # in its NVS, section by section, as JSON. Its secrets (Wi-Fi passwords, the admin password's hash,
 # the ZIGMon pairing, the Yeelock sign keys) come sealed in the same file with AES-256-GCM under a key
 # from PBKDF2-HMAC-SHA256 (100 000 rounds) of the gateway's backup key - derived here from this

@@ -1704,6 +1704,8 @@
     i2c: { all: true, draw: (ctx) => i2cView(ctx), poll: 5000 },
     onewire: { all: true, draw: (ctx) => owView(ctx), poll: 5000 },
     localrules: { all: true, draw: (ctx) => rulesView(ctx), poll: 5000 },
+    // (EFR32) its state, the firmware (install, restore Zigbee), the spectrum; the settings form below
+    efr32radio: { keys: [], page: efrPage, draw: efrDraw, refresh: efrRefresh, poll: 1500 },
   };
   // (1.3.0) A board without a WS2812 (the SLZB-06Mg26U): its own LEDs, by name, at their fixed pins.
   const LINK_HELP = {
@@ -2761,6 +2763,11 @@
     const en = h('input.toggle', { type: 'checkbox', checked: on, 'aria-label': 'Light remotes on or off' });
     if (ctx.lrNrf === undefined) ctx.lrNrf = !!st.nrf24;
     if (ctx.lrBle === undefined) ctx.lrBle = !!st.ble;
+    // (EFR32) the 2.4 GHz radio: the board's EFR32 or an nRF24L01+
+    const efrOk = !!st.efr32_available;
+    if (ctx.lrR24 === undefined) ctx.lrR24 = st.radio24 || 'nrf24';
+    const viaEfr = efrOk && ctx.lrR24 === 'efr32';
+    const r24 = efrOk ? segmented([['efr32', 'EFR32 (ZIGMon radio)'], ['nrf24', 'nRF24L01+']], ctx.lrR24, (v) => { ctx.lrR24 = v; ctx.dirty = true; lrView(ctx); }) : null;
     const nrf = h('input', { type: 'checkbox', checked: ctx.lrNrf }), ble = h('input', { type: 'checkbox', checked: ctx.lrBle });
     nrf.addEventListener('change', () => { ctx.lrNrf = nrf.checked; ctx.dirty = true; lrView(ctx); });
     ble.addEventListener('change', () => { ctx.lrBle = ble.checked; ctx.dirty = true; });
@@ -2772,22 +2779,26 @@
     const rep = h('input', { type: 'checkbox', checked: st.report !== false });
     const values = () => {
       const v = { enabled: en.checked, nrf24: ctx.lrNrf, ble: ctx.lrBle, pa: Number(ctx.lrPa), repeats: Number(reps.value) || 20, report: rep.checked };
-      if (ctx.lrNrf) for (const k of Object.keys(P)) v[k] = readPin(P[k], k.toUpperCase());
+      if (efrOk) v.radio24 = ctx.lrR24;
+      if (ctx.lrNrf && !viaEfr) for (const k of Object.keys(P)) v[k] = readPin(P[k], k.toUpperCase());
       return v;
     };
     const save = h('button.primary', { type: 'button' }, 'Save');
     save.addEventListener('click', () => saveModule(ctx, values(), save, 'Light remotes: saved'));
     en.addEventListener('change', () => saveModule(ctx, values(), null, en.checked ? 'Light remotes are on' : 'Light remotes are off'));
     const status = [];
-    if (on && st.nrf24) status.push(st.radio_ok ? (st.chip || 'nRF24L01+') + ' up' : st.radio_problem || 'Starting the nRF24...');
-    if (on && st.ble) status.push(st.ble_ok ? 'BLE ready' : 'BLE starting...');
+    if (on && st.nrf24) status.push(st.radio_ok ? (st.chip || 'nRF24L01+') + ' up' : st.radio_problem || (viaEfr ? 'Waiting for the EFR32...' : 'Starting the nRF24...'));
+    if (on && st.ble) status.push(st.ble_ok ? (st.ble_via_efr32 ? 'BLE ready (sent by the EFR32)' : 'BLE ready') : 'BLE starting...');
     const setCard = dirtyOn(ctx, h('div.card',
       h('h2', icon('bulb'), 'Light remotes', h('span.right', en)),
       st.library === false ? banner('info', 'info', 'Built without RF24 (GW_WITH_RF24 0): BLE lamps only.') : null,
       h('div.form-grid',
         switchFld(ble, 'BLE: the ESP32\'s own radio', 'BLE lamps paired and driven directly. No extra hardware.'),
-        st.library === false ? null : switchFld(nrf, 'nRF24L01+ on SPI', 'Mi-Light and other proprietary 2.4 GHz remotes. Optional.')),
-      ctx.lrNrf && st.library !== false ? [
+        st.library === false && !efrOk ? null : switchFld(nrf, efrOk ? '2.4 GHz remotes' : 'nRF24L01+ on SPI', 'Mi-Light and other proprietary 2.4 GHz remotes. Optional.')),
+      ctx.lrNrf && efrOk ? h('div.field', h('span.lbl', '2.4 GHz radio'), r24.el, h('div.help', viaEfr
+        ? 'The board\'s EFR32 running ZIGMon radio (the EFR32 radio module, its "2.4 GHz remotes" on). Nothing to wire.'
+        : 'An nRF24L01+ on pads you soldered wires to.')) : null,
+      ctx.lrNrf && !viaEfr && st.library !== false ? [
         h('div.pin-grid', fld('SCK', P.sck), fld('MISO', P.miso), fld('MOSI', P.mosi), fld('CSN', P.csn), fld('CE', P.ce), fld('IRQ', P.irq)),
         h('div.help', { style: 'margin:-4px 0 12px' }, 'SCK, MISO and MOSI may be the CC1101\'s (433 MHz) too; CSN and CE are its own. IRQ -1 = not connected.'),
         on && st.nrf24 ? lrTestRow(ctx) : null,
@@ -2799,13 +2810,13 @@
     const needs = h('div.card.lr-needs',
       h('h2', icon('info'), 'Which lamps need what'),
       h('div.lr-need', h('b', icon('bulb'), 'The ESP32 alone (BLE)'), h('div.help', 'Lamps of the LampSmart Pro, FanLamp Pro and ZhiJia apps and their remotes (BLE advertisements): pair the gateway directly, or clone the lamp\'s BLE remote. Nothing to wire.')),
-      h('div.lr-need', h('b', icon('radio'), 'Needs an nRF24L01+'), h('div.help', 'Mi-Light / MiBoxer remotes (FUT0xx; RGB+CCT, CCT, RGBW, 8-zone), and other proprietary 2.4 GHz remotes (PL1167 / XN297 style chips): clone them by protocol, or sniff and learn their keys raw.')),
+      h('div.lr-need', h('b', icon('radio'), efrOk ? 'Needs the EFR32 (or an nRF24L01+)' : 'Needs an nRF24L01+'), h('div.help', 'Mi-Light / MiBoxer remotes (FUT0xx; RGB+CCT, CCT, RGBW, 8-zone), and other proprietary 2.4 GHz remotes (PL1167 / XN297 style chips): clone them by protocol, or sniff and learn their keys raw.')),
       h('div.help', 'Not sure? Switch BLE on, press Detect and press your remote\'s keys: what it hears tells.'));
     add(ctx.cards, [on ? null : offBanner('Light remotes', null),
       on && st.nrf24 && st.radio_problem ? banner('crit', 'alert', st.radio_problem) : null,
-      h('div.grid.g2', setCard, ctx.lrNrf && st.library !== false ? wiringCard('Wiring the nRF24L01+', LR_WIRING,
+      h('div.grid.g2', setCard, ctx.lrNrf && !viaEfr && st.library !== false ? wiringCard('Wiring the nRF24L01+', LR_WIRING,
         'Only 3.3 V: the module is not 5 V tolerant. Solder a 10 µF (or more) capacitor across VCC and GND right at the module: clones need it even more, and a PA+LNA module wants its own 3.3 V regulator. A PCB-antenna module reaches a room or two; the PA+LNA one much further.', ctx.pins, 'lightremote') : needs)]);
-    if (ctx.lrNrf && st.library !== false) ctx.cards.appendChild(needs);
+    if (ctx.lrNrf && !viaEfr && st.library !== false) ctx.cards.appendChild(needs);
     if (!on) return;
     const items = (d.items || []).filter((x) => x.kind === 'remote');
     const addBtn = h('button.primary', { type: 'button', onclick: () => lrAddSheet(ctx) }, icon('plus'), 'Add a light');
@@ -3369,6 +3380,274 @@
         else if (ctx.learnLeft) ctx.learnLeft.textContent = learnTimer(r);
       }
     } finally { ctx.learnPolling = false; }
+  }
+  // ---- (EFR32) the EFR32 radio page (PROTOCOL.md 14): its state, the firmware, the 2.4 GHz spectrum -------------
+  const EFR_STATE = {
+    off: ['plain', 'Off'], starting: ['info', 'Starting'], ready: ['ok', 'ZIGMon radio'], foreign: ['warn', 'Another firmware'],
+    bootloader: ['warn', 'Bootloader only'], flashing: ['info', 'Installing'], no_answer: ['crit', 'No answer'],
+  };
+  const EFR_KIND = { zigmon: 'ZIGMon radio', zigbee: 'Zigbee (EmberZNet)', thread: 'Thread / OpenThread', bluetooth: 'Bluetooth', other: 'an application' };
+  function efrPage(page, ctx) {
+    ctx.efr = ctx.efr || {};
+    ctx.efrTop = h('div.grid.g2.efr-top');
+    ctx.efrSpec = h('div.card.efr-spec');
+    add(page, [ctx.efrTop, section('2.4 GHz spectrum', h('span.dim.small.hide-phone', '2400 - 2483 MHz')), ctx.efrSpec]);
+    efrRefresh(ctx, true);
+  }
+  async function efrRefresh(ctx, force) {
+    const st = await api('/m/efr32radio/x/status').catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    ctx.efr.st = st;
+    const on = !!(ctx.d.settings || {}).spectrum;
+    if (on && st.state === 'ready') ctx.efr.sp = await api('/m/efr32radio/x/spectrum').catch(() => ctx.efr.sp);
+    if (ctx.token !== S.pageToken) return;
+    if (force || (!interacting(ctx) && $('#sheet').hidden && !ctx.efr.busy)) efrDraw(ctx);
+    else efrDrawSpec(ctx);
+  }
+  function efrDraw(ctx) {
+    const st = ctx.efr.st;
+    if (!st || !ctx.efrTop) return;
+    ctx.efrTop.textContent = '';
+    add(ctx.efrTop, [efrStatusCard(ctx, st), efrFwCard(ctx, st)]);
+    efrDrawSpec(ctx);
+  }
+  function efrStatusCard(ctx, st) {
+    const [kind, word] = EFR_STATE[st.state] || ['plain', st.state];
+    const i = st.info || {};
+    const pins = i.pins ? ['RX ' + i.pins.rx, 'TX ' + i.pins.tx, 'RTS ' + i.pins.rts, 'CTS ' + i.pins.cts].join(' · ') : '';
+    const sc = st.scanner || {}, c = st.counters || {};
+    const caps = (i.caps || []).map((x) => ({ ble_rx: 'BLE receive', ble_tx: 'BLE send', gfsk: 'GFSK', energy: 'energy scan', '250k': '250 kbps', '2m': '2 Mbps', flow: 'RTS/CTS', temp: 'temperature' })[x] || x);
+    const check = h('button', { onclick: (e) => efrPost(ctx, 'check', {}, e.currentTarget, 'Checking the EFR32 again') }, icon('refresh'), 'Check again');
+    const blb = h('button.hide-phone', { onclick: (e) => efrPost(ctx, 'bootloader', {}, e.currentTarget, 'Reading the bootloader') }, icon('chip'), 'Bootloader version');
+    if (st.state === 'flashing') check.disabled = blb.disabled = true;
+    return h('div.card.efr-status',
+      h('h2', icon('radio'), 'EFR32MG26', h('span.right', badge(word, kind))),
+      h('div.efr-note', st.note || ''),
+      kv([['Runs', st.firmware_label + (i.version ? ' ' + i.version : '')],
+        ['Bootloader', st.bootloader ? 'Gecko bootloader ' + st.bootloader : ''],
+        ['Temperature', i.temperature !== undefined ? fmtNum(i.temperature, 1) + ' °C' : ''],
+        ['TX power', i.tx_power !== undefined ? fmtNum(i.tx_power, 1) + ' dBm' : ''],
+        ['Up', i.uptime !== undefined ? dur(i.uptime) : ''],
+        ['UART pins', pins ? h('span.mono', pins) : ''],
+        ['Can', caps.length ? caps.join(', ') : ''],
+        ['BLE', st.state === 'ready' ? Number(c.adverts || 0).toLocaleString() + ' adverts to the scanner · the ESP32\'s own scan ' + (sc.esp_scan ? 'on' : 'off') : ''],
+        ['Link', st.state === 'ready' ? (c.requests || 0) + ' requests, ' + (c.timeouts || 0) + ' unanswered, ' + (c.lost || 0) + ' events lost' + (i.bad_frames ? ', ' + i.bad_frames + ' bad frames' : '') : '']]),
+      foot(h('div.help', 'While this module is off, the EFR32 is held in reset, quiet.'), h('div.row', blb, check)));
+  }
+  function efrFwCard(ctx, st) {
+    const b = st.builtin || {}, ins = st.install || {};
+    const card = h('div.card.efr-fw', h('h2', icon('upload'), 'Firmware'));
+    if (ins.running) {
+      const pct = ins.total ? Math.min(100, Math.round(ins.sent * 100 / ins.total)) : 0;
+      add(card, [h('div.mem-row', h('span', 'Installing ' + (EFR_KIND[ins.kind] || 'a .gbl') + ' over XMODEM'), h('b', bytes(ins.sent) + ' of ' + bytes(ins.total) + ' · ' + pct + '%')),
+        h('div.fw-bar', h('i', { style: 'width:' + Math.max(2, pct) + '%' })),
+        h('div.help', 'Through the Gecko bootloader, which itself is never written. Then the EFR32 restarts and is checked.')]);
+      return card;
+    }
+    if (ins.at) add(card, banner(ins.ok ? 'ok' : 'crit', ins.ok ? 'check' : 'alert', h('b', ins.ok ? 'Installed' : 'Not installed'), h('div', ins.result)));
+    const ours = st.firmware === 'zigmon';
+    const zig = st.firmware === 'ezsp';
+    if (!ours) add(card, h('div.efr-warn', icon('alert'), h('div',
+      h('b', zig ? 'It runs SMLIGHT\'s Zigbee firmware' : 'It does not run ZIGMon radio'),
+      h('div', 'Installing ZIGMon radio replaces it: Zigbee on this stick stops. The bootloader stays, so it can be put back any time (below).'))));
+    const conf = textIn('', { placeholder: st.confirm_word, autocomplete: 'off', 'aria-label': 'Type ' + st.confirm_word });
+    const inst = h('button.primary', { onclick: async (e) => {
+      if (!ours && conf.value.trim() !== st.confirm_word) { toast('Type ' + st.confirm_word + ' to confirm', 'warn'); conf.focus(); return; }
+      efrPost(ctx, 'install', { source: 'builtin', confirm: conf.value.trim() }, e.currentTarget, 'Installing ZIGMon radio');
+    } }, icon('upload'), ours ? 'Install again' : 'Install ZIGMon radio');
+    add(card, [h('div.efr-fw-row', h('div', h('b', 'ZIGMon radio ' + (b.version || '')), h('div.help', bytes(b.size || 0) + ' .gbl, built in · BLE receive and send, raw GFSK, energy scan')),
+      ours ? badge('installed', 'ok') : null),
+      ours ? null : fld('Type ' + st.confirm_word + ' to replace the firmware', conf),
+      h('div.row.efr-actions', inst, h('button', { onclick: () => efrGblSheet(ctx, st) }, icon('upload'), zig ? 'Install a .gbl' : 'Restore Zigbee firmware'))]);
+    return card;
+  }
+  async function efrPost(ctx, call, body, btn, what) {
+    ctx.efr.busy = true;
+    try {
+      await withBusy(btn, async () => { await api('/m/efr32radio/x/' + call, body); toast(what, 'ok'); });
+    } catch (e) { /* withBusy showed it */ }
+    ctx.efr.busy = false;
+    setTimeout(() => efrRefresh(ctx, true), 400);
+  }
+  // a .gbl from disk: checked here (the tags, the CRC), uploaded in pieces, then installed after a typed confirmation
+  function efrGbl(buf) {
+    const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const r = { ok: false, kind: 'other', product: '', version: 0, why: '' };
+    let o = 0, first = true;
+    const crcT = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; crcT[n] = c >>> 0; }
+    const crc32 = (a, n) => { let c = 0xFFFFFFFF; for (let i = 0; i < n; i++) c = crcT[(c ^ a[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+    for (;;) {
+      if (o + 8 > buf.length) { r.why = 'not a .gbl (no END tag)'; return r; }
+      const id = v.getUint32(o, true), len = v.getUint32(o + 4, true);
+      if (o + 8 + len > buf.length) { r.why = 'not a .gbl (a tag runs past the end)'; return r; }
+      if (first && id !== 0x03A617EB) { r.why = 'not a .gbl (no GBL header)'; return r; }
+      first = false;
+      if (id === 0xF40A0AF4 && len >= 28) {
+        const t = v.getUint32(o + 8, true);
+        r.version = v.getUint32(o + 12, true);
+        r.product = String.fromCharCode(...buf.slice(o + 20, o + 36)).replace(/\0.*$/, '');
+        r.kind = r.product.startsWith('ZIGMon radio') ? 'zigmon' : t & 1 ? 'zigbee' : t & 2 ? 'thread' : t & 0x28 ? 'bluetooth' : 'other';
+      }
+      if (id === 0xF50909F5) { r.why = 'it carries a bootloader upgrade: refused (the bootloader is never written)'; return r; }
+      if (id === 0xFC0404FC) {
+        if (crc32(buf, o + 8) !== v.getUint32(o + 8, true)) { r.why = 'damaged: its CRC does not match'; return r; }
+        r.ok = true;
+        return r;
+      }
+      o += 8 + len;
+    }
+  }
+  function efrGblSheet(ctx, st) {
+    openSheet((p, close) => {
+      const inp = h('input', { type: 'file', accept: '.gbl', hidden: true });
+      const detail = h('div.fw-detail');
+      const zone = h('label.fw-drop', icon('upload'), h('div.t', 'Choose a .gbl file'), h('div.s', 'SMLIGHT\'s Zigbee firmware for the SLZB-06Mg26 (EFR32MG26), or another EFR32MG26 image'), inp);
+      add(p, [h('h2', 'Install a .gbl on the EFR32'),
+        h('p.lead', 'To go back to Zigbee: download SMLIGHT\'s Zigbee coordinator firmware for the SLZB-06Mg26 (a .gbl) from SMLIGHT\'s ' +
+          'firmware list (smlight.tech, Flasher / firmware) and install it here. Your Zigbee network itself lives in your Zigbee software; ' +
+          'the stick only needs pairing to it again if it was reset.'),
+        zone, detail]);
+      inp.addEventListener('change', async () => {
+        const f = inp.files[0];
+        if (!f) return;
+        const buf = new Uint8Array(await f.arrayBuffer());
+        const g = efrGbl(buf);
+        detail.textContent = '';
+        if (!g.ok) { add(detail, banner('crit', 'alert', h('b', f.name + ': not installable'), h('div', g.why))); return; }
+        const conf = textIn('', { placeholder: st.confirm_word, autocomplete: 'off' });
+        const go = h('button.primary', { onclick: async () => {
+          if (g.kind !== 'zigmon' && conf.value.trim() !== st.confirm_word) { toast('Type ' + st.confirm_word + ' to confirm', 'warn'); return; }
+          await withBusy(go, async () => {
+            try {
+            const b = await api('/m/efr32radio/x/upload_begin', { size: buf.length });
+            const chunk = b.chunk || 4096;
+            for (let o = 0; o < buf.length; o += chunk) {
+              const part = buf.subarray(o, Math.min(buf.length, o + chunk));
+              let s = '';
+              for (let i = 0; i < part.length; i++) s += String.fromCharCode(part[i]);
+              await api('/m/efr32radio/x/upload_chunk', { offset: o, data: btoa(s) });
+              go.lastChild.textContent = 'Uploading ' + Math.round((o + part.length) * 100 / buf.length) + '%';
+            }
+            await api('/m/efr32radio/x/install', { source: 'upload', confirm: conf.value.trim() });
+            } catch (e) { api('/m/efr32radio/x/upload_cancel', {}).catch(() => {}); throw e; }
+            toast('Installing ' + f.name, 'ok');
+            close();
+          });
+          efrRefresh(ctx, true);
+        } }, icon('upload'), 'Install');
+        add(detail, [kv([['File', f.name], ['Size', bytes(buf.length)], ['Kind', EFR_KIND[g.kind] || g.kind], ['Product', g.product || '-'],
+          ['Version', '0x' + g.version.toString(16).padStart(8, '0')]]),
+          g.kind === 'zigmon' ? null : banner('warn', 'alert', h('b', 'This replaces the EFR32\'s firmware'),
+            h('div', g.kind === 'zigbee' ? 'Zigbee comes back; the efr32radio features stop until ZIGMon radio is installed again.' : 'Make sure it is meant for the EFR32MG26 of this board.')),
+          g.kind === 'zigmon' ? null : fld('Type ' + st.confirm_word + ' to confirm', conf),
+          h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
+      });
+    });
+  }
+  // the spectrum: bars of the smoothed level, the peak held, Wi-Fi 1/6/11 and the Zigbee channels marked; a waterfall
+  function efrDrawSpec(ctx) {
+    const el = ctx.efrSpec;
+    if (!el) return;
+    const st = ctx.efr.st || {}, on = !!(ctx.d.settings || {}).spectrum, sp = ctx.efr.sp;
+    el.textContent = '';
+    if (!on || st.state !== 'ready') {
+      const sw = h('button.primary', { onclick: (e) => withBusy(e.currentTarget, async () => { await api('/m/efr32radio/settings', { spectrum: true }); ctx.d = await api('/m/efr32radio'); efrRefresh(ctx, true); }) }, icon('wave'), 'Switch the spectrum on');
+      add(el, h('div.empty', icon('wave'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, st.state !== 'ready' ? 'Needs ZIGMon radio on the EFR32' : 'The spectrum is off'),
+        h('div', st.state !== 'ready' ? 'Install it above; then the EFR32 sweeps 2400-2483 MHz here.' : 'The EFR32 sweeps 2400-2483 MHz: Wi-Fi, Zigbee, Bluetooth and interference (an oven, a camera) show up. It shares the radio with the BLE receiver.'),
+        on || st.state !== 'ready' ? null : h('div', { style: 'margin-top:14px' }, sw)));
+      return;
+    }
+    if (!sp || !sp.level) { add(el, h('div.empty', h('span.spin'), 'The first sweep...')); return; }
+    const chart = h('canvas.efr-chart', { 'aria-label': 'The 2.4 GHz spectrum' });
+    const fall = h('canvas.efr-fall', { 'aria-label': 'Waterfall: the last sweeps, the newest on top' });
+    const z = sp.zigbee || [], best = sp.best_zigbee, bw = sp.best_wifi;
+    const zrow = h('div.efr-zig');
+    z.forEach((v, k) => {
+      const ch = 11 + k, q = Math.max(0, Math.min(1, (v + 100) / 45));
+      zrow.appendChild(h('div.efr-z' + (ch === best ? '.best' : ''), { title: 'Zigbee ' + ch + ' (' + (2405 + 5 * k) + ' MHz): ' + v + ' dBm' },
+        h('i', { style: 'height:' + Math.round(6 + q * 34) + 'px;background:' + efrColor(v) }), h('b', String(ch)), h('span', String(v))));
+    });
+    add(el, [h('div.efr-head',
+      h('div', h('span.dim', 'Quietest Zigbee channel '), h('b.efr-big', best ? String(best) : '-'), best ? h('span.dim', ' · ' + (2405 + 5 * (best - 11)) + ' MHz') : null),
+      h('div', h('span.dim', 'Quietest Wi-Fi of 1 / 6 / 11 '), h('b.efr-big', bw ? String(bw) : '-')),
+      h('div.dim.small', sp.sweeps + ' sweeps' + (sp.at ? ' · ' + fmtTime(sp.at, true) : ''))),
+    chart, h('div.efr-legend.small.dim', h('span.k.lv', 'level'), h('span.k.pk', 'peak held'), h('span.k.wf', 'Wi-Fi 1 / 6 / 11'), h('span.k.zg', 'Zigbee 11 - 26')),
+    h('div.sub-h', 'Zigbee channels, noise'), zrow,
+    h('div.sub-h', 'Waterfall'), fall]);
+    requestAnimationFrame(() => { efrChart(chart, sp); efrFall(fall, sp); });
+  }
+  function efrColor(v) {
+    // -100 dBm: quiet (blue) ... -40 dBm: loud (red)
+    const q = Math.max(0, Math.min(1, (v + 100) / 60));
+    const hue = 220 - q * 220;
+    return 'hsl(' + hue + ',85%,' + (40 + q * 15) + '%)';
+  }
+  function efrCanvas(c, hgt) {
+    const r = window.devicePixelRatio || 1, w = c.clientWidth || 600;
+    c.width = Math.round(w * r);
+    c.height = Math.round(hgt * r);
+    c.style.height = hgt + 'px';
+    const g = c.getContext('2d');
+    g.setTransform(r, 0, 0, r, 0, 0);
+    return [g, w, hgt];
+  }
+  function efrChart(c, sp) {
+    const narrow = (c.clientWidth || 600) < 520;
+    const [g, w, H] = efrCanvas(c, narrow ? 190 : 240);
+    const css = getComputedStyle(document.documentElement);
+    const dim = css.getPropertyValue('--dim').trim() || '#8B94A3', line = css.getPropertyValue('--line').trim() || '#262C37';
+    const L = narrow ? 30 : 40, R = 8, T = 18, B = 22, pw = w - L - R, ph = H - T - B;
+    const lo = -105, hi = -35, x = (mhz) => L + (mhz - 2400 + 0.5) / 84 * pw, y = (v) => T + (1 - (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo)) * ph;
+    g.font = '11px system-ui, sans-serif';
+    g.fillStyle = dim;
+    g.strokeStyle = line;
+    g.lineWidth = 1;
+    for (let v = -100; v <= -40; v += 20) {
+      g.beginPath(); g.moveTo(L, y(v) + 0.5); g.lineTo(w - R, y(v) + 0.5); g.stroke();
+      g.fillText(String(v), 2, y(v) + 4);
+    }
+    // Wi-Fi 1/6/11: 22 MHz wide
+    for (const [ch, lab] of [[1, 'Wi-Fi 1'], [6, 'Wi-Fi 6'], [11, 'Wi-Fi 11']]) {
+      const c0 = 2412 + 5 * (ch - 1);
+      g.fillStyle = 'rgba(88,166,255,.08)';
+      g.fillRect(x(c0 - 11), T, x(c0 + 11) - x(c0 - 11), ph);
+      g.strokeStyle = 'rgba(88,166,255,.45)';
+      g.beginPath(); g.moveTo(x(c0 - 11), T); g.lineTo(x(c0 - 11), T + ph); g.moveTo(x(c0 + 11), T); g.lineTo(x(c0 + 11), T + ph); g.stroke();
+      g.fillStyle = '#58A6FF';
+      g.fillText(lab, x(c0) - g.measureText(lab).width / 2, 12);
+    }
+    // the bars
+    const bwid = Math.max(1, pw / 84 - (narrow ? 0.5 : 1));
+    sp.level.forEach((v, i) => {
+      if (v <= sp.floor) return;
+      g.fillStyle = efrColor(v);
+      g.fillRect(x(2400 + i) - bwid / 2, y(v), bwid, T + ph - y(v));
+    });
+    g.fillStyle = 'rgba(230,233,239,.85)';
+    sp.peak.forEach((v, i) => { if (v > sp.floor) g.fillRect(x(2400 + i) - bwid / 2, y(v) - 1, bwid, 2); });
+    // Zigbee channel ticks
+    g.fillStyle = dim;
+    for (let k = 0; k < 16; k++) {
+      const m = 2405 + 5 * k;
+      const best = 11 + k === sp.best_zigbee;
+      g.fillStyle = best ? '#3FB950' : dim;
+      g.fillRect(x(m) - 1, T + ph + 2, 2, 5);
+      if (!narrow || k % 3 === 0 || best) { const t = String(11 + k); g.fillText(t, x(m) - g.measureText(t).width / 2, H - 2); }
+    }
+  }
+  function efrFall(c, sp) {
+    const rows = sp.waterfall || [];
+    const [g, w, H] = efrCanvas(c, Math.max(48, Math.min(144, rows.length * 3)));
+    const rh = H / Math.max(1, Math.min(rows.length, 48)), cw = w / 84;
+    rows.forEach((r, k) => {
+      for (let b = 0; b < 84; b++) {
+        const v = parseInt(r.substr(2 * b, 2), 16) - 128;
+        if (v <= sp.floor) continue;
+        g.fillStyle = efrColor(v);
+        g.fillRect(b * cw, k * rh, Math.ceil(cw), Math.ceil(rh));
+      }
+    });
   }
   async function lrRefresh(ctx, force) {
     const d = await api('/m/lightremote').catch(() => null);

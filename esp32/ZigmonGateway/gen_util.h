@@ -39,7 +39,7 @@ inline bool jsonFloat(JsonVariantConst v, float* out) {
 }
 
 // One item field of an "objects" field (PROTOCOL.md 11.5.3). `when`: the kinds it applies to
-// ("output,pwm"), additive (PROTOCOL.md 14.2): a reader that does not know it shows the field always.
+// ("output,pwm"), additive (PROTOCOL.md 15.2): a reader that does not know it shows the field always.
 inline JsonObject itemField(JsonArray a, const char* key, const char* label, const char* type, const char* help = nullptr,
                             const char* when = nullptr) {
   JsonObject x = a.add<JsonObject>();

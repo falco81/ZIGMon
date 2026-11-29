@@ -1183,12 +1183,125 @@ says no board is the **generic** board (every gateway and image from before).
    that asks for one is refused. On a board without a free GPIO header (`gpio_header: false`) `ir` and
    `rf433` switch on only once one of their pins is set; their `description` says so.
 
-## 14. GPIO, I2C sensors, 1-Wire, local rules; Wi-Fi networks, recovery (firmware 1.3.0, ZIGMon 5.62, additive)
+## 14. The EFR32 as a second radio (efr32radio, ZIGMon radio 1.0.0, additive)
+
+Only on a board with an EFR32 wired to the ESP32 (the SLZB-06Mg26U profile; `GW_WITH_EFR32`, which
+the generic profile builds out). Nothing in sections 1-13 changes. The EFR32 runs our own firmware,
+**ZIGMon radio** (`efr32/`, RAIL only: no Zigbee, no BLE stack), instead of SMLIGHT's Zigbee NCP.
+
+### 14.1 The wiring and the lines
+
+ESP32 GPIO 17 → EFR32 RX, GPIO 18 ← EFR32 TX, GPIO 14 (ESP RTS) → EFR32 CTS, GPIO 15 (ESP CTS) ← EFR32
+RTS, GPIO 16 → EFR32 BOOT (low at reset: the Gecko bootloader), GPIO 21 → EFR32 RESET (active low).
+UART 460800 8N1 for ZIGMon radio, 115200 for the bootloader and SMLIGHT's firmware. Hardware flow
+control is off by default (`UART {flow:1}` switches it on at both ends when both lines were found).
+
+### 14.2 Pin discovery
+
+The EFR32's own UART pins on this board are not published. ZIGMon radio does not guess: at boot all its
+free pins (ports A-D, SWD left alone) are inputs, and it counts edges in 40 ms windows. The ESP32, right
+after it releases RESET (BOOT high), drives square waves for 600 ms: **1 kHz** on its TX (→ EFR32 RX),
+**2 kHz** on its RX line, **4 kHz** on its RTS, **8 kHz** on its CTS line. It drives a line the EFR32
+might drive (its RX and CTS lines) only when that line **floats** (follows the ESP32's own pull-down and
+pull-up), so two outputs never fight. A pin whose count is within 30 % of a role's (2 edges per period)
+gets that role; one role matched twice is left unknown. RX and TX found: the EFR32 waits for 5 ms of a
+quiet RX line, starts its UART and sends `EV_BOOT`. Until then it keeps listening.
+
+### 14.3 Frames
+
+`COBS(type seq payload crc16) 0x00` on the wire; CRC-16/CCITT-FALSE (0x1021, init 0xFFFF) over type, seq
+and payload, little-endian; payload at most 250 bytes; integers little-endian; MAC addresses in their
+printed order. A **request** (0x01-0x7F, the ESP32's seq) is answered by `type|0x80` with the same seq,
+its first byte a status: 0 ok, 1 bad length, 2 bad argument, 3 not supported, 4 busy, 5 radio error,
+6 unknown request. No answer in 120 ms: the same frame again, 3 times; the EFR32 answers a repeated
+`(type, seq)` within 1 s from its kept answer without running it again. **Events** (0xC0-0xFF) carry
+their own counting seq; a gap is the number lost (a full UART buffer drops whole events).
+
+| Request | Payload | Answer after the status |
+|---|---|---|
+| 0x01 PING | any ≤ 64 bytes | the same bytes |
+| 0x02 INFO | - | proto, ver[3], caps u16, uptime u32, temp_c10 i16 (0x7FFF none), tx_ddbm i16, antenna, active, rx_adv, rx_gfsk, tx, dropped, bad_frames (u32 each), radio_err, pins[4] (rx tx rts cts, `port<<4\|pin`, 0xFF none), flow, reset_cause, part u32, flash_kb u16 |
+| 0x03 SET_RADIO | tx_ddbm i16, antenna u8 (0 only: one antenna) | the power set (i16) |
+| 0x04 STOP | - | - |
+| 0x05 UART | flow u8 | (switches after the answer) |
+| 0x10 BLE_SCAN | on, chmask (bit 0-2: 37-39), dwell_ms u16, rssi_min i8, dedup_ms u16, nf, nf × (len 1-6, prefix) | - |
+| 0x11 BLE_ADV | slot (0-1), chmask, interval_ms u16, count u16 (0: until stopped), addr_type, mac[6], pdu (2 NONCONN, 6 SCAN_IND, 0 ADV_IND), n, data[n ≤ 31] | - |
+| 0x12 BLE_ADV_STOP | slot (0xFF all) | - |
+| 0x20 GFSK_CFG | rate (0 250k, 1 1M, 2 2M), deviation u32, sync_bits (8-32), sync u32 (first bit on air = bit sync_bits-1), len (1-64), flags (1: LSB first), preamble_bits u16 | phy u8, deviation used u32 |
+| 0x21 GFSK_RX | dwell_ms u16, n, channels[n ≤ 16] (0-83 = 2400+ch MHz); n = 0 stops | - |
+| 0x22 GFSK_TX | repeats u16, gap_us u16, nch, channels, n, data | - (then EV_TXDONE) |
+| 0x30 ENERGY | on, start, stop, step (channels as above), dwell_us u16 (50-5000), period_ms u16 (0: one sweep) | - |
+
+| Event | Payload |
+|---|---|
+| 0xC0 BOOT | proto, ver[3], reset_cause, pins[4] |
+| 0xC1 ADV | ch (37-39), rssi i8, pdu (type \| TxAdd<<6), mac[6], n, AdvData[n] (ADV_IND, ADV_NONCONN_IND, SCAN_RSP, ADV_SCAN_IND; CRC good) |
+| 0xC2 TXDONE | kind (1 BLE slot 0, 2 slot 1, 3 GFSK), sent u16, status |
+| 0xC3 GFSK | ch, rssi i8, n, data[n] |
+| 0xC4 ENERGY | start, step, n, n × (average i8, peak i8) dBm |
+| 0xC5 LOG | text |
+
+BLE receive and GFSK receive share the radio in slices (each at least 30 ms); a send or a sweep
+interrupts them and they go on after. The filters (RSSI, address prefixes, duplicates by address+data)
+run on the EFR32.
+
+### 14.4 The PHYs
+
+BLE: the RAIL library's own BLE 1M PHY in BLE mode (access address 0x8E89BED6, CRC init 0x555555,
+whitening on). GFSK: four PHYs made by the Simplicity SDK's radio configurator from
+`efr32/radio/zigmon.radioconf` (2400 MHz + n × 1 MHz, n 0-83, MSB first, no CRC, no whitening, a 32-bit
+sync word and a fixed length that `GFSK_CFG` sets at run time): 1 Mbps ±250 kHz, 1 Mbps ±200 kHz,
+2 Mbps ±400 kHz, 250 kbps ±160 kHz. The EFR32's 2FSK demodulator takes a modulation index of at least
+0.4, so the nRF24's ±160 kHz at 1 Mbps (h 0.32) becomes ±200 kHz; `GFSK_CFG` picks the PHY of the rate
+nearest in deviation and answers what it used. The energy scan measures RSSI on the 1 Mbps PHY
+(about 1.4 MHz wide).
+
+### 14.5 The ESP32's side
+
+- **The shared BLE scanner** (`core_blescan`): `inject(advert)` from the EFR32 task; the listeners
+  (blesense, blepresence, Find nearby, lightremote) get those adverts as their own.
+  `setEspScan(false)` leaves the ESP32's radio to Wi-Fi and the locks (an active learn scan still uses
+  it, for the names). `stats()` adds `external` and `espScan`.
+- **Module `efr32radio`** (off by default; off = the EFR32 held in reset): settings `ble_rx`,
+  `esp_scan`, `rssi_min` (-110..-20), `dedup_ms` (0-5000), `filters` (MAC prefixes, comma-separated),
+  `ble_tx`, `gfsk`, `spectrum`, `sweep_ms` (250-10000), `sweep_step` ("1"|"2"), `tx_power` (-30..20 dBm),
+  `beacon` (off|ibeacon|bthome), `beacon_ms`, `ibeacon_uuid`, `ibeacon_major`, `ibeacon_minor` - in the
+  web UI, the CLI `efr32radio set <key> <value>` and ZIGMon's Configure (remote configuration, 10.3).
+- **Entities** (while on): `efr32radio.status` (sensor: `off|starting|ready|foreign|bootloader|flashing|
+  no_answer`; attrs `firmware`, `version`, `temperature`, `tx_power`, `adverts`, `best_zigbee`,
+  `best_wifi`), `efr32radio.temperature` (°C) and, while the spectrum runs, `efr32radio.noise_11` ..
+  `noise_26` (dBm). Additive: these ENTITYs carry `"category": "diagnostic"`.
+- **Web calls** `/api/m/efr32radio/x/`: `status` (GET: state, firmware, note, bootloader version, info,
+  counters, install progress, the built-in image, the scanner), `spectrum` (GET: `level`, `peak`, `now`
+  per 1 MHz bin, `zigbee[16]`, `wifi[13]`, `best_zigbee`, `best_wifi`, `waterfall`: rows of 84 hex bytes of
+  dBm+128, the newest first), `check`, `bootloader`, `install {source: "builtin"|"upload", confirm}`,
+  `upload_begin {size ≤ 1 MB}`, `upload_chunk {offset, data: base64 of ≤ 4096 bytes}`, `upload_cancel`.
+  Replacing a firmware that is not ZIGMon radio (or installing an upload that is not) needs
+  `confirm: "REPLACE"`.
+- **Light remotes** (11.9): setting `radio24` (`efr32`|`nrf24`; `efr32` the default on this board): the
+  module's 2.4 GHz radio behind one interface (`lr_radio.h`); the EFR32 backend maps the nRF24 terms
+  (address in register order, fixed payload, no CRC) to `GFSK_CFG` (the address, on-air order, as the
+  sync word; a 5th address byte at the head of the payload). With `ble_tx`, a one-advertisement BLE lamp
+  command goes out on the EFR32 (slot 0).
+
+### 14.6 Detection and installing
+
+After a reset into the application: a PING at 460800 for 1.5 s (ZIGMon radio). Else at 115200 the ASH
+reset (`1A C0 38 BC 7E`): an RSTACK/ERROR frame with a good CRC = an EmberZNet NCP (Zigbee); an HDLC-lite
+frame with a good FCS = an RCP (Spinel); a newline: the bootloader's menu = no application. A firmware
+that is not ours is held in reset again. **Installing** (`.gbl`): BOOT low and a RESET pulse, a newline,
+the menu (`Gecko Bootloader vX.Y.Z`, `1. upload gbl`), `1`, XMODEM-CRC (128-byte blocks, `C` to start,
+ACK/NAK, 10 retries, 2 s per answer, padding 0xFF, EOT), then `Serial upload complete` or `... aborted`
+with an error, then BOOT high, a reset and the detection again. A `.gbl` is checked first: the GBL v3
+tags, the END CRC-32; one with a BOOTLOADER or SE upgrade tag, or writing below 0x08006000, is refused -
+**the bootloader is never written**.
+
+## 15. GPIO, I2C sensors, 1-Wire, local rules; Wi-Fi networks, recovery (firmware 1.3.0, ZIGMon 5.62, additive)
 
 Nothing in 1-13 changes. A ZIGMon before 5.62 shows the new modules' entities by their types (switch,
 binary_sensor, light, number, sensor) and skips the new event kinds.
 
-### 14.1 The modules
+### 15.1 The modules
 
 Four modules, each **off by default** and switched at once (no `reboot`), `enabled` first in its section;
 each keeps its switch in its settings as `ir` does (11.6.1), and describes itself with a `description`.
@@ -1222,14 +1335,14 @@ Every item has a read-only `id` (a new item has none: it is made from the name).
   `offline`), `cooldown_s` (0-65535), and read-only `count`, `fired_at`. A lock action does nothing while
   `allow_locks` is false.
 
-### 14.2 `when`: an item field for some kinds only (additive to 11.5.3)
+### 15.2 `when`: an item field for some kinds only (additive to 11.5.3)
 
 An item field may carry `"when": {"kind": ["output", "pwm"]}`: it applies to an item whose `kind` (the item
 field of that key) is one of those; an editor shows it only then. A reader that does not know `when` shows the
 field always - the gateway ignores what does not apply. An objects field may have up to 32 item fields
 (ZIGMon 5.62 keeps 32; 5.61 kept 16).
 
-### 14.3 Entities and events
+### 15.3 Entities and events
 
 | Entity | Type | Actions | STATE |
 |---|---|---|---|
@@ -1257,13 +1370,13 @@ Events (beside the entities' own `state`):
 (`esp:<gw>:gpio.received`, named "<gateway> GPIO buttons"), the word `code.name`. ZIGMon 5.62 writes
 `localrule_fired` into its events.
 
-### 14.4 `value_attr` (additive)
+### 15.4 `value_attr` (additive)
 
 A `sensor` ENTITY may carry `"value_attr": "<attr>"`: its STATE `value` is that attr's. ZIGMon records it once,
 as that attr (its history: `total`, `co2`, `temperature`), not a second time as a nameless "state". ZIGMon 5.62
 also calls a sensor's plain value "Value". (Before, only a value equal to `temperature` was recognised.)
 
-### 14.5 Local events (the firmware's, `core_localevents.h`)
+### 15.5 Local events (the firmware's, `core_localevents.h`)
 
 The GPIO module publishes into the firmware's local events (1.3.0, `localevents::publish`) like the board button
 and the BLE buttons do: a button's press as `K_PRESS` with the words `press`, `double_press`, `long_press`, an
@@ -1272,7 +1385,7 @@ their subscriber only copies each event into a ring of their own (16) and acts o
 inside another module's publish. In the rules a press is `single` (`press`), `double`, `triple`, `long`
 (`long_press`, `hold_press`). Nothing of it is on the wire.
 
-### 14.6 The fallback Wi-Fi networks: section `wifinets`
+### 15.6 The fallback Wi-Fi networks: section `wifinets`
 
 `main_priority` (1-5), `net2_ssid` … `net5_ssid` (text, 32), `net2_password` … `net5_password` (secret, 8-63; write
 only: GET says `secret_set` and the last two characters), `net2_priority` … `net5_priority` (1-5), `switch_back`
@@ -1280,7 +1393,7 @@ only: GET says `secret_set` and the last two characters), `net2_priority` … `n
 `GET/POST /api/wifi/nets` (the same keys under `settings`, and `networks`: `[{n, ssid, priority, password (masked),
 main, current, joining, fails, retry_in}]`). hello: `"wifinets": true`.
 
-### 14.7 Restarts and recovery: section `recovery`, safe mode
+### 15.7 Restarts and recovery: section `recovery`, safe mode
 
 (Not the module `health` of 11.10, the chip's temperature: the section has its own id.)
 
@@ -1293,9 +1406,9 @@ hello carries `"safe_mode": true` then; the web UI: `GET/POST /api/recovery` (`{
 last_reset, early_crashes, watchdog_streak, watchdog_missing_s, watchdog_wait_s}`), `POST /api/recovery/leave-safe`
 (the count cleared, a restart). hello: `"recovery": true`.
 
-## 15. The configuration backup (firmware 1.3, ZIGMon 5.62, additive)
+## 16. The configuration backup (firmware 1.3, ZIGMon 5.62, additive)
 
-### 15.1 The file
+### 16.1 The file
 
 ```json
 {"zgw_backup":1,
@@ -1324,7 +1437,7 @@ last_reset, early_crashes, watchdog_streak, watchdog_missing_s, watchdog_wait_s}
 - `config_hash`: SHA-256 over every entry but the run-time state (a meter's total, a switch's assumed state, a
   rule's count, a lock's last state and address), secrets included - the change detection; it never shows a value.
 
-### 15.2 The API (signed, as 5; the web UI's under `/api/backup/...` with session and CSRF)
+### 16.2 The API (signed, as 5; the web UI's under `/api/backup/...` with session and CSRF)
 
 | Method, path | Body / answer |
 |---|---|
@@ -1340,7 +1453,7 @@ removed (its secrets only when the backup's are open); `zgw` is only written to.
 does not have is flagged; applied all the same, its module refuses those pins when it starts and stays off with
 the reason, so nothing is driven. The export and the KDF run outside the gateway lock (seconds).
 
-### 15.3 ZIGMon (5.62)
+### 16.3 ZIGMon (5.62)
 
 - **Device backups** lists each paired gateway of firmware 1.3 beside the Shelly boxes (`kind` "esp32", the device
   key `esp:<gateway id>`), backed up with `secrets: true` and the gateway's **backup key**:

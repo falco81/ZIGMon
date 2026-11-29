@@ -204,7 +204,7 @@ bool moduleField(JsonObjectConst fs, cfg::Field* f, Opts* opts) {
 }
 
 // (1.3) Sections of the core described like a module's (a schema and values): the fallback Wi-Fi
-// networks and restarts and recovery (PROTOCOL.md 14.6, 14.7; not the module `health`).
+// networks and restarts and recovery (PROTOCOL.md 15.6, 15.7; not the module `health`).
 struct XSection {
   const char* id;
   const char* title;

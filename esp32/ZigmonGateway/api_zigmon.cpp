@@ -86,7 +86,7 @@ static void hello(https::Response& r) {
   d["nettest"] = true;              // (1.0.3) 10.4.17: POST/GET /nettest
   d["board"] = board::key();        // (Ethernet) additive: "generic" | "slzb-06mg26u"
   d["net"] = net::activeName();     // (Ethernet) additive: "eth" | "wifi"
-  d["backup"] = 1;                  // (1.3) PROTOCOL.md 15: /backup/*, format 1
+  d["backup"] = 1;                  // (1.3) PROTOCOL.md 16: /backup/*, format 1
   d["wifinets"] = true;             // (1.3) the config section "wifinets"
   d["recovery"] = true;             // (1.3) the config section "recovery"
   if (health::safeMode()) d["safe_mode"] = true;
@@ -202,7 +202,7 @@ static const struct {
     {"/zigmon/v1/firmware/rollback", true}, {"/zigmon/v1/firmware/offer", true}, {"/zigmon/v1/config", false},
     {"/zigmon/v1/config", true},           {"/zigmon/v1/system", true},          {"/zigmon/v1/password", true},
     {"/zigmon/v1/log", false},             {"/zigmon/v1/nettest", false},        {"/zigmon/v1/nettest", true},
-    // (1.3) PROTOCOL.md 15
+    // (1.3) PROTOCOL.md 16
     {"/zigmon/v1/backup/info", false},     {"/zigmon/v1/backup/export", true},   {"/zigmon/v1/backup/chunk", true},
     {"/zigmon/v1/backup/preview", true},   {"/zigmon/v1/backup/apply", true},    {"/zigmon/v1/backup/clear", true},
     {"/zigmon/v1/stored", false},

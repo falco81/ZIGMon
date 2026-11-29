@@ -316,7 +316,7 @@ public class AutoCloseTests
     public void TheSmsSectionSaysWhatThePopUpsFollow()
     {
         string t = AutoCloseClock.SmsFollowsText(30, false);
-        Assert.Contains("Alert window settings", t);
+        Assert.Contains("Pop-up window settings", t);
         Assert.Contains("after 30 s", t);
         Assert.Contains("never while you write or send a reply", t);
         Assert.Contains("same monitor", t);
@@ -341,7 +341,9 @@ public class MenuXamlTests
 
     [Theory]
     [InlineData("Views/ConfirmWindow.xaml")]
-    [InlineData("Views/AlertSettingsWindow.xaml")]
+    [InlineData("Views/ConnectionWindow.xaml")]
+    [InlineData("Views/SensorsWindow.xaml")]
+    [InlineData("Views/NoticeWindow.xaml")]
     [InlineData("Views/AlertWindow.xaml")]
     [InlineData("Views/SmsWindow.xaml")]
     [InlineData("Views/MessagesWindow.xaml")]

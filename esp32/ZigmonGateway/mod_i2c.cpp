@@ -1,4 +1,4 @@
-// ZIGMon ESP32 Gateway - the I2C sensors module (firmware 1.3, PROTOCOL.md 14).
+// ZIGMon ESP32 Gateway - the I2C sensors module (firmware 1.3, PROTOCOL.md 15).
 //
 // One I2C bus (Wire) on two GPIOs (the DevKitC's suggestion: SDA 8, SCL 9; set by hand on a board
 // without a free header). Several devices on it, each a `sensor` entity i2c.<id>: its value is the
@@ -175,7 +175,7 @@ class I2c : public Module {
       o["actions"].to<JsonArray>();
       const drv::QInfo& pq = drv::qinfo(k.primary);
       if (*pq.unit) o["unit"] = pq.unit;
-      o["value_attr"] = pq.key;   // (1.3, PROTOCOL.md 14.4) the value is that attr
+      o["value_attr"] = pq.key;   // (1.3, PROTOCOL.md 15.4) the value is that attr
       o["kind"] = k.key;
       o["chip"] = k.name;
       char a[8];
