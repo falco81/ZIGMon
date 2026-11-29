@@ -99,7 +99,11 @@ struct ThirdParty {
   char sha256[65];
   char source[80];      // who built it ("darkxst/silabs-firmware-builder")
   char license[80];     // "Silicon Labs MSLA (binary redistribution)"
+  char variant[24];     // (variants) "" the standard build of the mode, else ZIGMon's variant of it ("64children")
+  char label[32];       // the variant in words ("64 children"; "" for the standard build)
 };
+// (variants) at most this many pins per target and board are kept (one per mode and variant)
+static const int MAX_THIRD_PARTY = 8;
 // The kind a third-party mode's image is ("zigbee_ncp", "zigbee_router", "openthread_rcp"; "" for zigmon or unknown).
 const char* thirdPartyKind(int mode);
 // The checks of a fetched (or uploaded) image against its pin: exactly the size, the SHA-256 (sha: computed as it came),

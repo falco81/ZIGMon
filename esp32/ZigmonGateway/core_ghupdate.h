@@ -47,8 +47,10 @@ void radioStatus(JsonObject o);   // {"enabled","url","state","target","board","
 // pinned URL when it has one; redirects followed), checks the size and
 // the SHA-256 as it streams, the GBL and the kind, then switches the radio to it (core_efr32's switchMode). Under the same
 // switch "Updates from GitHub". 0, or 409/400 with err.
-int startRadioMode(int mode, const char* who, String& err);
-void radioModeStatus(JsonObject o);   // {"enabled","state","mode"?,"progress"?,"known","checked_at","images":[...],"error"?}
+// (variants) variant: the pin of that mode and variant ("" or nullptr: the standard build); never another variant's.
+int startRadioMode(int mode, const char* variant, const char* who, String& err);
+// {"enabled","state","mode"?,"variant"?,"progress"?,"known","checked_at","images":[{...,"variant","variant_label"?}],"error"?}
+void radioModeStatus(JsonObject o);
 
 // GET /api/fw/github.
 void status(JsonObject o);

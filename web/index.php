@@ -45436,7 +45436,8 @@ function espRimgTable(imgs) {
     v.title = 'fetched from GitHub ' + stamp(f.uploaded_at) + (f.uploaded_by ? ' by ' + f.uploaded_by : '') + ' · ' + (f.name || '');
     tr.appendChild(v);
     var ch = el('span', 'espfw-chip');
-    ch.appendChild(el('span', 'espfw-chipn', (f.product || '') + ' ' + f.version));
+    ch.appendChild(el('span', 'espfw-chipn', (f.product || '') + ' ' + f.version + (f.variant ? ' (' + (f.variant_label || f.variant) + ')' : '')));
+    if (f.variant) { var vt = el('span', 'esp-tag ok espfw-variant', 'ZIGMon build'); vt.title = 'ZIGMon\'s own build of this mode (' + f.variant + '), beside the standard one'; ch.appendChild(vt); }
     var bt = el('span', 'esp-tag info espfw-board', f.board_name || espBoardName(f.board)); bt.title = 'For this board\'s radio only'; ch.appendChild(bt);
     tr.appendChild(ch);
     tr.appendChild(el('span', 'espfw-num', sizeText(f.size)));
@@ -45598,8 +45599,25 @@ function espRmodeBlock(g, inCfg) {
   box.appendChild(acts);
   return box;
 }
+/* (variants) the builds of a mode an image source gives: [variant, words] ("" the standard build first), the installed one marked */
+function espRmodeBuilds(r, mode, src) {
+  var out = [];
+  var cur = r.mode === mode && r.image ? r.image.variant || '' : null;
+  var words = function (v, label) {
+    return (v ? (label || v) + ' (ZIGMon build)' : mode === 'zigbee_router' ? 'Standard (6 end-device children)' : 'Standard') + (cur === v ? ' · installed' : '');
+  };
+  if (src === 'zigmon') {
+    if ((r.repo_images || {})[mode]) out.push(['', words('', '')]);
+    ((r.repo_variants || {})[mode] || []).forEach(function (x) { out.push([x.variant, words(x.variant, x.variant_label)]); });
+  } else if (src === 'github' && r.variants_ok !== false) {
+    (r.pins || []).filter(function (x) { return x.mode === mode; }).forEach(function (x) { out.push([x.variant || '', words(x.variant || '', x.variant_label)]); });
+    out.sort(function (a, b) { return (a[0] ? 1 : 0) - (b[0] ? 1 : 0); });
+  }
+  return out;
+}
 function espRmodeDialog(g) {
   var r = g.radio_mode || {}, gen;
+  var build = zSelect([['', 'Standard']], ''), buildF = zField('Build', build);
   var modes = r.modes || [];
   var pick = zSelect(modes.map(function (m) { return [m.id, m.label + (m.id === r.mode ? ' (now)' : '')]; }), modes.some(function (m) { return m.id !== r.mode; }) ? (modes.filter(function (m) { return m.id !== r.mode; })[0] || {}).id : r.mode);
   var src = zSelect([['builtin', 'Built in (ZIGMon radio)']], 'builtin');
@@ -45616,6 +45634,15 @@ function espRmodeDialog(g) {
     src.innerHTML = '';
     opts.forEach(function (o) { var e = el('option', '', o[1]); e.value = o[0]; src.appendChild(e); });
     if (opts.some(function (o) { return o[0] === was; })) src.value = was;
+    var bs = espRmodeBuilds(r, m.id, src.value), bwas = build.value;
+    build.innerHTML = '';
+    bs.forEach(function (o) { var e = el('option', '', o[1]); e.value = o[0]; build.appendChild(e); });
+    var bcur = r.mode === m.id && r.image ? r.image.variant || '' : '';
+    build.value = bs.some(function (o) { return o[0] === bwas; }) && build.dataset.mode === m.id ? bwas : bs.some(function (o) { return o[0] === bcur; }) ? bcur : '';
+    build.dataset.mode = m.id;
+    buildF.style.display = bs.length > 1 ? '' : 'none';
+    var rv = src.value === 'zigmon' && build.value ? ((r.repo_variants || {})[m.id] || []).filter(function (x) { return x.variant === build.value; })[0] : null;
+    if (rv) ri = {id: rv.id, product: rv.product, version: rv.version + ' (' + (rv.variant_label || rv.variant) + ')', built_by: rv.built_by, license: rv.license};
     about.textContent = (m.third_party ? 'A Silicon Labs stack built by others (a community build or SMLIGHT’s), not by ZIGMon and not tested by ZIGMon on this board: ZIGMon only installs it and bridges its UART. ' : '')
       + (m.bridge ? 'Its UART is bridged to TCP ' + m.port + ' on the gateway' + (m.id === 'zigbee_ncp' ? ' (Zigbee2MQTT: adapter ember).' : '.') : m.id === 'zigbee_router' ? 'It joins a Zigbee network on its own; nothing is bridged.' : 'BLE receive and send, the 2.4 GHz remotes, the spectrum.')
       + ' Its image: ' + (ri && src.value === 'zigmon' ? ri.product + ' ' + ri.version + ' from ZIGMon’s repository' + (ri.built_by ? ' (' + ri.built_by + ')' : '') + (ri.license ? ', ' + ri.license : '') : (ESP_RMODE_IMG[m.image] || m.image)) + '.';
@@ -45625,11 +45652,13 @@ function espRmodeDialog(g) {
   };
   pick.onchange = paint;
   src.onchange = paint;
+  build.onchange = paint;
   zmodal('Radio mode of ' + g.name, function (body) {
     body.classList.add('espfw-dlg');
     body.appendChild(el('p', 'lead', 'Now: ' + r.label + ' (' + ((ESP_RMODE_WORDS[r.mode_state] || '').split(' - ')[0] || r.mode_state) + '). A switch installs the mode’s image over the EFR32’s Gecko bootloader (never written); a coordinator or RCP that does not answer as one afterwards is replaced by ZIGMon radio again.'));
     body.appendChild(zField('Switch to', pick));
     body.appendChild(zField('Its image', src));
+    body.appendChild(buildF);
     body.appendChild(about);
     body.appendChild(warn);
     body.appendChild(zField('Type REPLACE to confirm', conf));
@@ -45637,7 +45666,9 @@ function espRmodeDialog(g) {
     if (conf.value.trim() !== 'REPLACE') { zmodalSaid(new Error('type REPLACE to confirm'), gen); return; }
     espGo('Switch the radio of ' + g.name, '', function () {
       zbusy(b, true);
-      return post('esp-admin', {action: 'radio_mode', id: g.id, mode: pick.value, source: src.value, confirm: 'REPLACE'}).then(function (x) {
+      var q = {action: 'radio_mode', id: g.id, mode: pick.value, source: src.value, confirm: 'REPLACE'};
+      if (buildF.style.display !== 'none' && build.value && (src.value === 'zigmon' || src.value === 'github')) q.variant = build.value;
+      return post('esp-admin', q).then(function (x) {
         zbusy(b, false); closeZModal(); loadEsp(true); return x.message;
       }, function (e) { zbusy(b, false); zmodalSaid(e, gen); throw {stopped: true}; });
     });

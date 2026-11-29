@@ -45,7 +45,8 @@ fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /t
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down. (EFR32) "efr32" (an SLZB-06Mg26U
 with the efr32radio module on: ZIGMon radio on its EFR32, the spectrum on), "efr32-zigbee" (on, SMLIGHT's Zigbee firmware
 found), "efr32-flashing" (installing ZIGMon radio): esp32/tests/webmock_efr32.py; (radio modes) "efr32-ncp", "efr32-ncp-nobody",
-"efr32-rcp", "efr32-router" (its console answering), "efr32-router-assumed" (its console silent), "efr32-switching":
+"efr32-rcp", "efr32-router" (its console answering), "efr32-router-assumed" (its console silent), "efr32-switching",
+"efr32-router-64" (the router's 64-children variant installed from its pin):
 esp32/tests/webmock_efr32modes.py. (PROTOCOL.md 15) "announce" (the
 ZIGMon page's "Tell ZIGMon when my address changes" on, ZIGMon told; off in every other state). (1.3.0, PROTOCOL.md 18,
 the Wi-Fi mode and the Wi-Fi sniffer, an SLZB-06Mg26U on Ethernet) "wifi-off" (the Wi-Fi mode Off: priority eth_only),

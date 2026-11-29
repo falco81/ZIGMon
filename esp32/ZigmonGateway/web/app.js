@@ -4181,16 +4181,32 @@
   function efrImageLabel(md) {
     const cur = ((md && md.modes) || []).find((m) => m.id === md.mode) || {};
     const im = (md && md.image) || {};
-    let product = im.product || cur.product || cur.label || '', version = im.version || '', variant = '';
+    // (variants) the gateway records the variant of a pinned (or ZIGMon-sent) image: "EmberZNet router 8.0.3.0 (64 children)"
+    let product = im.product || cur.product || cur.label || '', version = im.version || '', variant = im.variant ? im.variant_label || im.variant : '';
     const f = im.file || '';
     const m = f.match(/_(\d+\.\d+\.\d+(?:\.\d+)?)((?:_[A-Za-z0-9-]+)*?)_(\d{5,7})\.gbl$/);
     if (m) {
       if (!version) version = m[1];
-      variant = m[2].split('_').filter((x) => x && !/^(sw|flow|hw|GitHub-[0-9a-f]+|gsdk|\d{4}\.\d+\.\d+)$/i.test(x)).join(' ');
+      if (!im.variant) variant = m[2].split('_').filter((x) => x && !/^(sw|flow|hw|GitHub-[0-9a-f]+|gsdk|\d{4}\.\d+\.\d+)$/i.test(x)).join(' ');
+    }
+    if (!im.variant) {   // a file named as the builder names a variant: "..._zigbee_router_64children_8.0.3.0_115200.gbl"
+      const fv = f.match(/_zigbee_(?:router|ncp)_([a-z0-9]*[a-z][a-z0-9]*)_\d+\.\d+\.\d+/);
+      if (fv && !variant) variant = fv[1];
     }
     if (!version && md && md.mode === 'zigbee_router' && md.detail && /EmberZNet ([\d.]+)/.test(md.detail)) version = RegExp.$1;
     return product + (version ? ' ' + version : '') + (variant ? ' (' + variant + ')' : '');
   }
+  // (variants) the pins of a mode in the signed release, one per variant ("" the standard build first), and their words
+  function efrPins(md, id) {
+    const g = (md && md.github) || {};
+    return (g.images || []).filter((x) => x.mode === id).sort((a, b) => (a.variant ? 1 : 0) - (b.variant ? 1 : 0));
+  }
+  function efrVariantWords(id, pin) {
+    if (!pin.variant) return id === 'zigbee_router' ? 'Standard (6 end-device children)' : 'Standard';
+    return (pin.variant_label || pin.variant) + ' (ZIGMon build)';
+  }
+  // the variant installed for this mode ("" the standard build, or not known)
+  function efrCurVariant(md, id) { return md && md.mode === id && md.image ? md.image.variant || '' : ''; }
   // what the mode's state means, in words
   function efrModeWords(md) {
     const ms = md.mode_state, mode = md.mode;
@@ -4553,6 +4569,15 @@
       const srcs = id === 'zigmon' ? [['builtin', 'Built in']] : m.image === 'pinned' ? [['github', 'From GitHub (pinned)'], ['upload', 'Upload a .gbl']] : [['upload', 'Upload a .gbl']];
       srcs.push(['none', 'Already installed']);
       let src = srcs[0][0], buf = null, fname = '';
+      // (variants) which build of the mode GitHub's pins give: the standard one, or ZIGMon's variant (the installed one marked)
+      const pins = efrPins(md, id), curV = efrCurVariant(md, id);
+      let variant = pins.some((x) => (x.variant || '') === curV) ? curV : '';
+      const varBox = h('div.efr-variants', { hidden: true });
+      if (pins.length > 1) {
+        const vseg = segmented(pins.map((x) => [x.variant || '', efrVariantWords(id, x) + (md.mode === id && (x.variant || '') === curV ? ' · installed' : '')]),
+          variant, (v) => { variant = v; showSrc(); });
+        add(varBox, [h('div.sub-h', 'Build'), vseg.el]);
+      }
       const conf = textIn('', { autocomplete: 'off', placeholder: md.confirm_word || 'REPLACE', 'aria-label': 'Type REPLACE' });
       const inp = h('input', { type: 'file', accept: '.gbl', hidden: true });
       const fileInfo = h('div.fw-detail');
@@ -4561,7 +4586,10 @@
       const help = h('div.help');
       const showSrc = () => {
         showEl(upBox, src === 'upload');
-        setText(help, src === 'github' ? 'The gateway fetches the image pinned in the signed release (Updates from GitHub must be on), checks its size and SHA-256, then installs it.'
+        showEl(varBox, src === 'github' && pins.length > 1);
+        const vp = pins.find((x) => (x.variant || '') === variant);
+        setText(help, src === 'github' ? 'The gateway fetches the image pinned in the signed release (Updates from GitHub must be on), checks its size and SHA-256, then installs it' +
+            (vp && pins.length > 1 ? ': ' + vp.product + ' ' + vp.version + (vp.variant ? ' (' + (vp.variant_label || vp.variant) + ')' : '') + ', ' + vp.file + '.' : '.')
           : src === 'none' ? 'Nothing is written: the gateway only looks for ' + m.product + ' (for an image installed with other tools).'
           : src === 'builtin' ? 'ZIGMon radio, built into this gateway firmware.' : 'Its kind is checked (a Zigbee image for the Zigbee modes, a Thread image for the RCP).');
       };
@@ -4594,7 +4622,8 @@
               }
             } catch (e) { api('/m/efr32radio/x/upload_cancel', {}).catch(() => {}); throw e; }
           }
-          ctx.efr.md = await api('/m/efr32radio/x/mode_set', Object.assign({ mode: id, source: src, confirm: conf.value.trim() }, src === 'upload' && fname ? { name: fname } : {}));
+          ctx.efr.md = await api('/m/efr32radio/x/mode_set', Object.assign({ mode: id, source: src, confirm: conf.value.trim() }, src === 'upload' && fname ? { name: fname } : {},
+            src === 'github' && variant ? { variant } : {}));
           toast('Switching to ' + m.label, 'ok');
           close();
         });
@@ -4605,7 +4634,7 @@
         : id === 'zigbee_router' ? 'The EFR32 becomes a Zigbee router that joins your network on its own: it extends the mesh; nothing is bridged.'
         : 'ZIGMon\'s own radio firmware: BLE receive and send, the 2.4 GHz remotes, the spectrum.'),
         m.third_party ? h('div.help', 'A Silicon Labs stack (EmberZNet / OpenThread), built by others (a community build or SMLIGHT\'s) - not by ZIGMon. ZIGMon only installs it and bridges its UART.') : null,
-        h('div.sub-h', 'The image'), seg.el, help, upBox, warn, fld('Type ' + (md.confirm_word || 'REPLACE') + ' to confirm', conf),
+        h('div.sub-h', 'The image'), seg.el, varBox, help, upBox, warn, fld('Type ' + (md.confirm_word || 'REPLACE') + ' to confirm', conf),
         h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
       showSrc();
     });
@@ -4817,16 +4846,25 @@
         h('i', 'Switch to ZIGMon radio…'), ' below brings them back - this mode\'s image is replaced, the Gecko bootloader stays.'));
     }
     // the pinned image of this mode in the signed release
-    const g = md.github || {}, pin = (g.images || []).find((x) => x.mode === md.mode);
-    const psig = JSON.stringify([pin, g.enabled, g.known, g.error, g.state, g.checked_at, busy]);
+    // (variants) the pin of the installed variant: compared with what runs only within it (never a 64-children build
+    // offered the standard one as its update); the mode's other builds listed apart
+    const g = md.github || {}, curV = efrCurVariant(md, md.mode), pins = efrPins(md, md.mode);
+    const pin = pins.find((x) => (x.variant || '') === curV), others = pins.filter((x) => x !== pin);
+    const runV = (md.image && md.image.version) || '';
+    const psig = JSON.stringify([pins, curV, runV, g.enabled, g.known, g.error, g.state, g.checked_at, busy]);
     if (ui.fwPinSig !== psig && !isBusy(ui.fwPin)) {
       ui.fwPinSig = psig;
       clear(ui.fwPin);
       if (!g.enabled) add(ui.fwPin, h('div.help', 'Updates from GitHub are off (', h('a', { href: '#/firmware' }, 'Firmware › Updates from GitHub'), '): upload the image with Install again….'));
-      else if (pin) add(ui.fwPin, h('div.list.fw-offer', h('div.item.fw-item', h('div.fw-item-main',
-        h('div.row', h('span.t', pin.product + ' ' + pin.version), badge('Pinned', 'ok'), h('span.s', bytes(pin.size || 0))),
-        h('div.s', pin.file), h('div.s', 'built by ' + (pin.source || 'others') + (g.checked_at ? ' · checked ' + ago(g.checked_at) : '')),
-        h('div.s.mono', 'SHA-256 ' + String(pin.sha256 || '').slice(0, 16) + '…')))));
+      else if (pin || others.length) {
+        const item = (x, mine) => h('div.item.fw-item', { 'data-variant': x.variant || '' }, h('div.fw-item-main',
+          h('div.row', h('span.t', x.product + ' ' + x.version + (x.variant ? ' (' + (x.variant_label || x.variant) + ')' : '')),
+            mine && runV && runV !== x.version ? badge('Update', 'info') : badge(mine ? 'Pinned' : 'Other build', mine ? 'ok' : 'plain'), h('span.s', bytes(x.size || 0))),
+          h('div.s', x.file), h('div.s', 'built by ' + (x.source || 'others') + (g.checked_at ? ' · checked ' + ago(g.checked_at) : '')),
+          h('div.s.mono', 'SHA-256 ' + String(x.sha256 || '').slice(0, 16) + '…')));
+        add(ui.fwPin, h('div.list.fw-offer', pin ? item(pin, true) : null, others.map((x) => item(x, false))));
+        if (!pin) add(ui.fwPin, h('div.help', 'The signed release pins no image of the installed build: Install again… picks one of these.'));
+      }
       else if (g.known) add(ui.fwPin, h('div.help', 'The signed release pins no image for this mode on this board: upload its .gbl with Install again….'));
       else add(ui.fwPin, h('div.help', 'Not checked yet: Check pinned images reads the signed release.'));
       if (g.error && g.state === 'idle') add(ui.fwPin, banner('crit', 'alert', h('b', 'Pinned image: '), g.error, g.error_at ? h('span.dim', ' · ' + ago(g.error_at)) : null));

@@ -116,10 +116,16 @@ const char* radioInstallProblem(const RadioManifest& m, const char* target, cons
 //    "license":"...","third_party":true}
 // The images are shipped beside firmware.json (fetched from the same source); an entry may name its own https "url" instead.
 // "kind" (optional) must be the mode's: zigbee_ncp, zigbee_router, openthread_rcp (thread_rcp).
-// The entries of target and board into out (at most max; one per mode, two for one mode are refused); their count, or -1
-// with why. An entry for another target or board is skipped.
+// (variants) an entry may name "variant" (ZIGMon's own build of the mode, "64children": 1-23 of a-z 0-9 _ -, starting with
+// a letter or digit; "" or none: the standard build) and "variant_label" (its name in words, "64 children"). Several
+// entries per mode, at most one per mode and variant (two for the same pair are refused).
+// The entries of target and board into out (at most max, the rest left out); their count, or -1 with why. An entry for
+// another target or board is skipped; more than 32 entries in all are refused.
 int parseRadioThirdParty(const char* json, size_t n, const char* target, const char* board, efr::ThirdParty* out, int max,
                          char* why, size_t cap);
+// (variants) whether v names a variant as firmware.json may: "" (the standard build) or 1-23 of a-z 0-9 _ -, the first
+// a letter or digit.
+bool variantOk(const char* v);
 
 
 // ---- (1.3.0) why an HTTPS GET failed, and whether to try once more -------------------------------------

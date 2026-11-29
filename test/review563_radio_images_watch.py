@@ -12,7 +12,7 @@ efr32/README.md "New radio images"), without the network:
     named by no pin; the same versions again (or another build of them, or an older one): no change at all;
   * our variant (efr32/manifests/slzb06Mg26_zigbee_router_64children.yaml): its defines within the SDK's ranges, the
     builder's router manifest otherwise; built when none is shipped or its manifest or SDK changed, never taken from a
-    release; pinned under 'variants' (never in radio_third_party); a changed manifest of the same version taken;
+    release; pinned under 'variants' (in radio_third_party with their "variant" at the next build-firmware.sh); a changed manifest of the same version taken;
   * the plan: build only what no release makes newer and whose manifest names another SDK than shipped (forced, or
     a builder commit built already); the release lookup (drafts and prereleases skipped, the newest per mode, a wrong
     digest refused);
@@ -365,7 +365,12 @@ check(ve.get('mode') == 'zigbee_router' and ve.get('variant') == '64children' an
       and ve.get('manifest_sha256') == hashlib.sha256(VMAN.read_bytes()).hexdigest()
       and dist.third_party_problem(ve) is None, 'the variant pin: %r' % ve)
 check((rv / 'esp32' / 'dist' / (VAR % '8.0.3.0')).read_bytes() == vimg[VAR % '8.0.3.0'], 'the variant is not in esp32/dist')
-check(dist.third_party_images(rv / 'efr32') == [], 'a variant went into radio_third_party')
+# (variants) a variant goes into firmware.json's radio_third_party too, as a pin of its own (its variant and words; the
+# gateway takes several per mode), at the next tools/build-firmware.sh
+tpv = dist.third_party_images(rv / 'efr32')
+check(len(tpv) == 1 and tpv[0].get('variant') == '64children' and tpv[0].get('variant_label') == '64 children' and
+      tpv[0].get('product') == 'EmberZNet router' and 'url' not in tpv[0] and tpv[0].get('third_party') is True,
+      'the variant as radio_third_party carries it: %r' % tpv)
 check((rv / 'esp32' / 'dist' / 'firmware.json').read_bytes() == fwv, 'firmware.json touched by the variant')
 check(dist.third_party_dist_problems(rv / 'esp32' / 'dist', rv / 'efr32') == [], 'the dist check refuses the variant')
 pl = R.plan(empty, W / 'builder', rv, built_marker=True)

@@ -214,7 +214,15 @@ def gbl_walk(data):
 # are never rebuilt by tools/build-firmware.sh.
 THIRD_PARTY_MODES = {'zigbee_ncp': 1, 'zigbee_router': 1, 'thread_rcp': 2}   # the GBL application type bit each carries
 THIRD_PARTY_KIND = {'zigbee_ncp': 'zigbee_ncp', 'zigbee_router': 'zigbee_router', 'thread_rcp': 'openthread_rcp'}
-THIRD_PARTY_KEYS = ('mode', 'kind', 'target', 'board', 'product', 'version', 'file', 'url', 'size', 'sha256', 'source', 'license')
+THIRD_PARTY_KEYS = ('mode', 'variant', 'variant_label', 'kind', 'target', 'board', 'product', 'version', 'file', 'url', 'size',
+                    'sha256', 'source', 'license')
+# (variants) ZIGMon's own builds of a mode ('variants' of third_party_images.json) go into radio_third_party too, with their
+# "variant" (the gateway's gh::variantOk) and "variant_label" (its words; the gateway's ThirdParty::label holds 31): several
+# pins per mode, one per (mode, variant), at most THIRD_PARTY_MAX for a board (the gateway's efr::MAX_THIRD_PARTY)
+VARIANT_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,22}$')
+VARIANT_LABEL_RE = re.compile(r'^[^"\\<>\x00-\x1f\x7f-\uffff]{1,31}$')
+VARIANT_LABELS = {'64children': '64 children'}
+THIRD_PARTY_MAX = 8
 THIRD_PARTY_NOTICE = 'efr32-third-party-NOTICE.txt'   # the licence note beside them in esp32/dist
 TEXT_RE = re.compile(r'^[^"\\<>\x00-\x1f\x7f-\uffff]{1,79}$')
 
@@ -245,22 +253,53 @@ def third_party_problem(e):
     return None
 
 
+def variant_pin(e):
+    """(variants) a pin of 'variants' as firmware.json carries it: its variant checked, its label (from the pin, or
+    VARIANT_LABELS, or the variant itself), its product without the " (<variant>)" the pin tool adds to it, no URL when it
+    is esp32/dist's own (the gateway then fetches it from its source, beside firmware.json). ValueError."""
+    v = e.get('variant')
+    if not isinstance(v, str) or not VARIANT_RE.match(v):
+        raise ValueError('its variant (1-23 of a-z 0-9 _ -)')
+    label = e.get('variant_label') or VARIANT_LABELS.get(v) or v
+    if not isinstance(label, str) or not VARIANT_LABEL_RE.match(label):
+        raise ValueError('its variant_label (at most 31 plain characters)')
+    product = e['product']
+    if product.endswith(' (%s)' % v):
+        product = product[:-len(' (%s)' % v)]
+    e = dict(e, variant=v, variant_label=label, product=product)
+    if e.get('url') == DIST_URL + str(e.get('file')):   # esp32/dist's own: fetched beside firmware.json, as the standard ones
+        del e['url']
+    return e
+
+
 def third_party_pins(efr=EFR):
-    """The pins of efr32/third_party_images.json's 'images' (one per mode), checked (ValueError for a bad one, or two
-    for one mode), each with its kind."""
+    """The pins of efr32/third_party_images.json: 'images' (one per mode) and (variants) 'variants' (ZIGMon's own builds,
+    one per mode and variant), checked (ValueError for a bad one, two for one mode and variant, or more than THIRD_PARTY_MAX),
+    each with its kind; the standard ones first."""
     try:
         m = json.loads((Path(efr) / 'third_party_images.json').read_text())
     except OSError:
         return []
     out = []
-    for e in m.get('images') or []:
-        why = third_party_problem(e)
-        if why:
-            raise ValueError('efr32/third_party_images.json: %s: %s' % (e.get('file') if isinstance(e, dict) else e, why))
-        if any(x['mode'] == e['mode'] for x in out):
-            raise ValueError('efr32/third_party_images.json pins two images for %s' % e['mode'])
-        e = dict(e, kind=THIRD_PARTY_KIND[e['mode']])
-        out.append({k: e[k] for k in THIRD_PARTY_KEYS if k in e})
+    for key in ('images', 'variants'):
+        for e in m.get(key) or []:
+            why = third_party_problem(e)
+            if not why and key == 'images' and e.get('variant'):
+                why = 'a variant belongs under variants'
+            if not why and key == 'variants':
+                try:
+                    e = variant_pin(e)
+                except ValueError as x:
+                    why = str(x)
+            if why:
+                raise ValueError('efr32/third_party_images.json: %s: %s' % (e.get('file') if isinstance(e, dict) else e, why))
+            if any(x['mode'] == e['mode'] and x.get('variant', '') == e.get('variant', '') for x in out):
+                raise ValueError('efr32/third_party_images.json pins two images for %s%s'
+                                 % (e['mode'], ', variant ' + e['variant'] if e.get('variant') else ''))
+            e = dict(e, kind=THIRD_PARTY_KIND[e['mode']])
+            out.append({k: e[k] for k in THIRD_PARTY_KEYS if k in e})
+    if len(out) > THIRD_PARTY_MAX:
+        raise ValueError('efr32/third_party_images.json pins %d images: the gateway keeps %d' % (len(out), THIRD_PARTY_MAX))
     return out
 
 
@@ -616,7 +655,8 @@ def check(dist=DIST, sketch=SKETCH):
         pins = None
         bad.append(str(x))
     if pins is not None and list(m.get('radio_third_party') or []) != [dict(e, third_party=True) for e in pins]:
-        bad.append('firmware.json\'s radio_third_party is not efr32/third_party_images.json\'s images (run tools/build-firmware.sh)')
+        bad.append('firmware.json\'s radio_third_party is not efr32/third_party_images.json\'s images and variants '
+                   '(run tools/build-firmware.sh)')
     bad += third_party_dist_problems(dist, efr)
     bad += third_party_notice_problems(dist)
     stale = sorted(x.name for x in dist.glob('zigmon-radio-*.gbl') if x.name not in {str(r.get('file')) for r in radios})

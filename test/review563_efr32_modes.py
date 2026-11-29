@@ -99,12 +99,17 @@ import esp32_fw_dist as dist                                # noqa: E402
 DIST_DIR = HERE / 'esp32' / 'dist'
 print('the dist check: the shipped third-party radio images')
 PINS = dist.third_party_pins()
-check(sorted((e['mode'], e['kind'], e['version']) for e in PINS) == [('thread_rcp', 'openthread_rcp', '2.5.3.0'),
-                                                                      ('zigbee_ncp', 'zigbee_ncp', '8.0.3.0'),
-                                                                      ('zigbee_router', 'zigbee_router', '8.0.3.0')],
-      'the pins: %r' % [(e['mode'], e['version']) for e in PINS])
-check(all(e['board'] == 'slzb-06mg26u' and e['target'] == 'efr32mg26' and 'url' not in e and
-          e['source'] == 'darkxst/silabs-firmware-builder SiSDK, Simplicity SDK 2024.6.3' and e['license'] for e in PINS), 'the pins\' fields')
+check(sorted((e['mode'], e.get('variant', ''), e['kind'], e['version']) for e in PINS) == [
+    ('thread_rcp', '', 'openthread_rcp', '2.5.3.0'), ('zigbee_ncp', '', 'zigbee_ncp', '8.0.3.0'),
+    ('zigbee_router', '', 'zigbee_router', '8.0.3.0'), ('zigbee_router', '64children', 'zigbee_router', '8.0.3.0')],
+      'the pins: %r' % [(e['mode'], e.get('variant'), e['version']) for e in PINS])
+check(all(e['board'] == 'slzb-06mg26u' and e['target'] == 'efr32mg26' and 'url' not in e and e['license'] and
+          e['source'] == ('darkxst/silabs-firmware-builder' if e.get('variant') else 'darkxst/silabs-firmware-builder SiSDK, Simplicity SDK 2024.6.3')
+          for e in PINS), 'the pins\' fields')
+# (variants) ZIGMon's 64-children router: a pin of its own in firmware.json, with its words, after the standard ones
+V64 = next(e for e in PINS if e.get('variant') == '64children')
+check(V64['variant_label'] == '64 children' and V64['product'] == 'EmberZNet router' and PINS.index(V64) == 3 and
+      V64['file'] == 'slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl', 'the 64-children pin: %r' % V64)
 check(dist.third_party_dist_problems() == [] and dist.third_party_notice_problems() == [],
       'the shipped images refused: %r' % dist.third_party_dist_problems())
 fw_json = json.loads((DIST_DIR / 'firmware.json').read_text())
@@ -159,6 +164,55 @@ for e in PINS:                                              # the mock EFR32's p
               and per.SW_FLOW == (e['mode'] == 'zigbee_ncp'), '%s: the personality %r' % (e['file'], per))
     except ValueError as x:
         check(False, str(x))
+
+# (variants) the writer: 'variants' of third_party_images.json into radio_third_party, checked
+print('the dist writer: the variants of a mode')
+RAW = json.loads((HERE / 'efr32' / 'third_party_images.json').read_text())
+RAW_V = RAW['variants'][0]
+TV = W / 'efr-v'
+TV.mkdir()
+
+
+def pins_of(images, variants):
+    (TV / 'third_party_images.json').write_text(json.dumps({'images': images, 'variants': variants}))
+    try:
+        return dist.third_party_pins(TV)
+    except ValueError as x:
+        return str(x)
+
+
+got = pins_of(RAW['images'], [RAW_V])
+check(isinstance(got, list) and len(got) == 4 and got[3]['variant'] == '64children' and got[3]['variant_label'] == '64 children' and
+      got[3]['product'] == 'EmberZNet router' and 'url' not in got[3] and 'manifest' not in got[3] and
+      list(got[3])[:3] == ['mode', 'variant', 'variant_label'], 'the 64-children pin as firmware.json carries it: %r' % got)
+got = pins_of(RAW['images'], [dict(RAW_V, url='https://example.org/x.gbl', variant_label='Big')])
+check(isinstance(got, list) and got[3]['url'] == 'https://example.org/x.gbl' and got[3]['variant_label'] == 'Big', 'a URL elsewhere kept, a label: %r' % got)
+got = pins_of(RAW['images'], [dict(RAW_V, variant='other', product='EmberZNet router (other)')])
+check(isinstance(got, list) and got[3]['variant_label'] == 'other' and got[3]['product'] == 'EmberZNet router', 'a variant without a label: %r' % got)
+for what, images, variants, words in (
+        ('the same mode and variant twice', RAW['images'], [RAW_V, dict(RAW_V, sha256='0' * 64)], 'two images for zigbee_router, variant 64children'),
+        ('a variant name with capitals', RAW['images'], [dict(RAW_V, variant='64Children')], 'variant'),
+        ('a variant name with a space', RAW['images'], [dict(RAW_V, variant='64 children')], 'variant'),
+        ('no variant name', RAW['images'], [dict(RAW_V, variant='')], 'variant'),
+        ('a label too long', RAW['images'], [dict(RAW_V, variant_label='x' * 32)], 'variant_label'),
+        ('a variant among the images', RAW['images'] + [RAW_V], [], 'variants'),
+        ('more than the gateway keeps', RAW['images'], [dict(RAW_V, variant='v%d' % i) for i in range(6)], 'the gateway keeps 8')):
+    got = pins_of(images, variants)
+    check(isinstance(got, str) and words in got, '%s: %r' % (what, got))
+# the dist check: the variant's file in esp32/dist exactly as pinned
+v64probs = lambda: [x for x in probs(PINS) if V64['file'] in x]   # (the NCP's copy is gone by now)
+check(v64probs() == [], 'the variant\'s copy refused: %r' % v64probs())
+raw_v = bytearray((T / V64['file']).read_bytes())
+(T / V64['file']).write_bytes(bytes(raw_v[:-1]))
+got = v64probs()
+check(len(got) == 1 and V64['file'] in got[0] and 'pin says' in got[0], 'a cut variant image: %r' % got)
+(T / V64['file']).unlink()
+got = v64probs()
+check(len(got) == 1 and V64['file'] in got[0] and 'missing' in got[0], 'a missing variant image: %r' % got)
+(T / V64['file']).write_bytes(bytes(raw_v))
+# firmware.json of before (no variant in radio_third_party): the check says so
+check(fw_json['radio_third_party'][:3] != dist.third_party_images() and len(dist.third_party_images()) == 4,
+      'firmware.json without the variant taken for the pins')
 
 # ---- (shipped images) the fake GitHub: esp32/dist/ of a release, signed by a test key ------------------------------
 
@@ -323,7 +377,9 @@ try:
     ncp = next((m for m in r.get('modes') or [] if m['id'] == 'zigbee_ncp'), {})
     check(ncp.get('port') == 6638 and ncp.get('bridge') and ncp.get('third_party') and ncp.get('image') == 'pinned' and ncp.get('flow') == 'software',
           'the coordinator mode: %r' % ncp)
-    check(r.get('pins') and [x['mode'] for x in r['pins']] == ['zigbee_ncp', 'zigbee_router', 'thread_rcp'] and
+    check(r.get('pins') and [(x['mode'], x['variant']) for x in r['pins']] == [('zigbee_ncp', ''), ('zigbee_router', ''), ('thread_rcp', ''),
+                                                                               ('zigbee_router', '64children')] and
+          r['pins'][3]['variant_label'] == '64 children' and
           all(x['source'].startswith('darkxst/silabs-firmware-builder') for x in r['pins']), 'the pinned images: %r' % r.get('pins'))
     check(all(m['image'] == 'pinned' for m in r.get('modes') or [] if m['id'] != 'zigmon'), 'every mode\'s image pinned: %r' % r.get('modes'))
     check(not r.get('bridge_url'), 'a bridge address as ZIGMon radio: %r' % r.get('bridge_url'))
@@ -424,28 +480,31 @@ try:
     check(code == 200 and 'EmberZNet NCP 8.0.3.0 for EFR32MG26' in (out.get('message') or '') and
           'OpenThread RCP 2.5.3.0' in out['message'], 'fetched: %s %r' % (code, out))
     imgs = d.esp_rimg_repo()
-    check(sorted((x['mode'], x['version'], x['board']) for x in imgs) == [('thread_rcp', '2.5.3.0', 'slzb-06mg26u'),
-                                                                         ('zigbee_ncp', '8.0.3.0', 'slzb-06mg26u'),
-                                                                         ('zigbee_router', '8.0.3.0', 'slzb-06mg26u')], 'the repository: %r' % imgs)
+    check(sorted((x['mode'], x['variant'], x['version'], x['board']) for x in imgs) == [
+        ('thread_rcp', '', '2.5.3.0', 'slzb-06mg26u'), ('zigbee_ncp', '', '8.0.3.0', 'slzb-06mg26u'),
+        ('zigbee_router', '', '8.0.3.0', 'slzb-06mg26u'), ('zigbee_router', '64children', '8.0.3.0', 'slzb-06mg26u')], 'the repository: %r' % imgs)
     for x in imgs:
         f = d._esp_rimg_file(x)
-        e = next(y for y in TP if y['mode'] == x['mode'])
+        e = next(y for y in TP if y['mode'] == x['mode'] and y.get('variant', '') == x['variant'])
         check(f.is_file() and f.read_bytes() == (DIST_DIR / e['file']).read_bytes() and x['sha256'] == e['sha256'] and
               x['signed_by'] == 'zigmon-release-test' and x['name'] == e['file'] and x['image_kind'] == e['kind'],
               '%s kept as %s: %r' % (e['file'], f.name, x))
         check(f.name.startswith('zgr-efr32mg26-%s-%s-' % (x['mode'], x['version'])), 'its file name: %s' % f.name)
     view = d.esp_fw_view()
     rows = [x for x in view['radio'] if x.get('third_party')]
-    check(len(rows) == 3 and all(x['board'] == 'slzb-06mg26u' and x['kind'] == 'radio' and x['mode_label'] and x['license']
+    check(len(rows) == 4 and all(x['board'] == 'slzb-06mg26u' and x['kind'] == 'radio' and x['mode_label'] and x['license']
                                  for x in rows), 'the repository view: %r' % rows)
+    check(sorted((x['mode'], x['variant'], x['variant_label']) for x in rows if x['mode'] == 'zigbee_router') ==
+          [('zigbee_router', '', ''), ('zigbee_router', '64children', '64 children')], 'the router\'s builds in the view: %r' % rows)
     check(not [x for x in d.esp_rfw_repo() if x['version'] in ('8.0.3.0', '2.5.3.0')], 'a mode image among the ZIGMon radio images')
     check(sorted((x['mode'], x['version']) for x in view['github'].get('radio_images') or []) ==
-          [('thread_rcp', '2.5.3.0'), ('zigbee_ncp', '8.0.3.0'), ('zigbee_router', '8.0.3.0')], 'the github state: %r' % view['github'])
+          [('thread_rcp', '2.5.3.0'), ('zigbee_ncp', '8.0.3.0'), ('zigbee_router', '8.0.3.0'), ('zigbee_router', '8.0.3.0')],
+          'the github state: %r' % view['github'])
     d._esp_fw_offer_all()
     offered = [v.get('version') for o in gw.rfw_offers for v in o]
     check('8.0.3.0' not in offered and '2.5.3.0' not in offered, 'offered as a ZIGMon radio update: %r' % offered)
     code, out = esp({'action': 'fw_github'})
-    check(code == 200 and 'in the repository already' in (out.get('message') or '') and len(d.esp_rimg_repo()) == 3,
+    check(code == 200 and 'in the repository already' in (out.get('message') or '') and len(d.esp_rimg_repo()) == 4,
           'the same release again: %s %r' % (code, out))
     path, name = d.esp_fw_download(next(x['id'] for x in imgs if x['mode'] == 'thread_rcp'))
     check(name == rcp_e['file'] and path.read_bytes() == (DIST_DIR / rcp_e['file']).read_bytes(), 'the download: %s' % name)
@@ -495,6 +554,62 @@ try:
     check(code == 400, 'sent to a gateway without radio modes: %s %r' % (code, out))
     gw.rm_mode, gw.rm_state, gw.rm_detail, gw.rm_last = 'thread_rcp', 'running', None, None
 
+    print('(variants) the 64-children router: offered beside the standard one, sent with its variant, recorded; '
+          'an earlier build is not sent it')
+    repo = d.esp_rimg_repo()
+    id64 = next(x['id'] for x in repo if x['variant'] == '64children')
+    id_std = next(x['id'] for x in repo if x['mode'] == 'zigbee_router' and not x['variant'])
+    check(next(x for x in repo if x['id'] == id64)['file'].startswith('zgr-efr32mg26-zigbee_router-8.0.3.0-') and
+          next(x for x in repo if x['id'] == id64)['file'] != next(x for x in repo if x['id'] == id_std)['file'],
+          'the two builds kept apart: %r' % [x['file'] for x in repo])
+    r = rmode()
+    rv = (r.get('repo_variants') or {}).get('zigbee_router') or []
+    check(r.get('variants_ok') is True and len(rv) == 1 and rv[0]['variant'] == '64children' and rv[0]['variant_label'] == '64 children'
+          and rv[0]['id'] == id64 and not (r.get('repo_variants') or {}).get('zigbee_ncp'), 'the variants offered: %r' % r.get('repo_variants'))
+    check(((r.get('repo_images') or {}).get('zigbee_router') or {}).get('id') == id_std, 'the standard router no longer the one offered: %r' % r.get('repo_images'))
+    nb = len(gw.rm_begins)
+    code, out = esp({'action': 'radio_mode', 'id': GW_ID, 'mode': 'zigbee_router', 'source': 'zigmon', 'confirm': 'REPLACE', 'variant': '64children'})
+    check(code == 200 and 'ZIGMon sends' in (out.get('message') or ''), 'the 64-children router sent: %s %r' % (code, out))
+    until(lambda: len(gw.rm_received) == 5, 10)
+    rr = until(lambda: switched('zigbee_router'), 20) or rmode()
+    bg = gw.rm_begins[nb:]
+    check(len(bg) == 1 and bg[0].get('variant') == '64children' and bg[0].get('variant_label') == '64 children' and bg[0]['sha256'] == V64['sha256'],
+          'its begin: %r' % bg)
+    check(gw.rm_received and gw.rm_received[-1][1] == V64['sha256'], 'the gateway took: %r' % gw.rm_received[-1:])
+    check(((rr.get('image') or {}).get('variant'), (rr.get('image') or {}).get('variant_label')) == ('64children', '64 children'),
+          'the image the gateway recorded: %r' % rr.get('image'))
+    check((rr.get('push') or {}).get('variant') == '64children', 'the send: %r' % rr.get('push'))
+    for bad_v, words in (('Bad Name', 'variant'), ('nosuch', 'no image')):
+        nb = len(gw.rm_begins)
+        code, out = esp({'action': 'radio_mode', 'id': GW_ID, 'mode': 'zigbee_router', 'source': 'zigmon', 'confirm': 'REPLACE', 'variant': bad_v})
+        check(code == 400 and words in (out.get('error') or '') and len(gw.rm_begins) == nb, 'the variant %r: %s %r' % (bad_v, code, out))
+    code, out = esp({'action': 'radio_mode', 'id': GW_ID, 'mode': 'zigbee_router', 'source': 'upload', 'confirm': 'REPLACE', 'variant': '64children'})
+    check(code == 400 and 'variant' in (out.get('error') or ''), 'a variant for an upload: %s %r' % (code, out))
+    np_ = len(gw.rm_posts)
+    code, out = esp({'action': 'radio_mode', 'id': GW_ID, 'mode': 'zigbee_router', 'source': 'github', 'confirm': 'REPLACE', 'variant': '64children'})
+    check(code == 200 and len(gw.rm_posts) == np_ + 1 and gw.rm_posts[-1].get('variant') == '64children' and gw.rm_posts[-1].get('source') == 'github',
+          'the pinned 64-children build asked of the gateway: %s %r %r' % (code, out, gw.rm_posts[np_:]))
+    code, out = esp({'action': 'radio_mode', 'id': GW_ID, 'mode': 'zigbee_router', 'source': 'github', 'confirm': 'REPLACE'})
+    check(code == 200 and 'variant' not in gw.rm_posts[-1], 'the standard build asked with a variant: %r' % gw.rm_posts[-1:])
+    gw.finish_switch()
+    # an earlier 1.3.0 test build (its hello without radio_mode_variants): only the standard builds, nothing asked of it
+    gw.rm_variants = False
+    d._esp_rt_of(GW_ID).setdefault('hello', {}).pop('radio_mode_variants', None)
+    if isinstance(d.esp_row(GW_ID).get('hello'), dict):
+        d._esp_change(GW_ID, hello={k: v for k, v in d.esp_row(GW_ID)['hello'].items() if k != 'radio_mode_variants'})
+    r = rmode()
+    check(not r.get('repo_variants') and r.get('variants_ok') is False and 'zigbee_router' in (r.get('repo_images') or {}),
+          'an earlier build offered the variants: %r' % {k: r.get(k) for k in ('repo_variants', 'variants_ok')})
+    n_req = len(gw.requests)
+    for src in ('zigmon', 'github'):
+        code, out = esp({'action': 'radio_mode', 'id': GW_ID, 'mode': 'zigbee_router', 'source': src, 'confirm': 'REPLACE', 'variant': '64children'})
+        check(code == 400 and 'variant' in (out.get('error') or '') and
+              not any('radio-firmware' in p_ or ('radio-mode' in p_ and m_ == 'POST') for m_, p_ in gw.requests[n_req:]),
+              'a variant asked of an earlier build (%s): %s %r' % (src, code, out))
+    gw.rm_variants = True                                   # its firmware updated: the hello says so again
+    d._esp_rt_of(GW_ID)['hello']['radio_mode_variants'] = True
+    gw.rm_mode, gw.rm_state, gw.rm_detail, gw.rm_last, gw.rm_image, gw.rm_switch = 'thread_rcp', 'running', None, None, None, None
+
     print('nothing secret logged')
     row = d.esp_row(GW_ID)
     secrets = [x for x in (row.get('key'), S, OP, d.token) + tuple(PASSWORDS) if x]
@@ -540,6 +655,7 @@ try:
             for b_ in res.get('bad') or []:
                 check(False, 'page: ' + b_)
             check(res.get('checked', 0) >= 16, 'the page checked too little: %r' % res.get('checked'))
+            print('  %d page checks' % res.get('checked', 0))
         finally:
             php.terminate()
 finally:

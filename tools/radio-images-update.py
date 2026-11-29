@@ -30,8 +30,9 @@ A standard image is taken only when newer; the same version again (another build
 variant (slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl from efr32/manifests/slzb06Mg26_zigbee_router_
 64children.yaml) is also taken when its manifest or SDK changed (its pin records manifest_sha256 and sdk).
 
-Variants are not in firmware.json's radio_third_party (a gateway takes one pin per mode and refuses two): they are
-shipped in esp32/dist/ for the radio page's upload. apply_update() is the one place that knows this layout.
+Variants go into firmware.json's radio_third_party too, at the next tools/build-firmware.sh (tools/esp32_fw_dist.py:
+a pin of their own with "variant" and "variant_label"; the gateway takes one pin per mode and variant), and are
+offered on the EFR32 radio page next to the standard build. apply_update() is the one place that knows this layout.
 """
 import argparse
 import hashlib
@@ -476,9 +477,9 @@ def pr_body(chosen, before, skipped):
     if skipped:
         lines += ['', 'Not taken:'] + ['- %s' % s for s in skipped]
     if any(c['variant'] for c in chosen.values()):
-        lines += ['', 'Variants (ZIGMon\'s own manifests in `efr32/manifests/`) are pinned under `variants`, not in '
-                  'firmware.json\'s `radio_third_party` (a gateway takes one pin per mode): install one with the EFR32 '
-                  'radio page\'s upload.']
+        lines += ['', 'Variants (ZIGMon\'s own manifests in `efr32/manifests/`) are pinned under `variants`; '
+                  '`tools/build-firmware.sh` lists them in firmware.json\'s `radio_third_party` with their `variant` (one '
+                  'pin per mode and variant), offered on the EFR32 radio page next to the standard build.']
     lines += ['', 'Each image was checked as the gateway checks it (`efr32/tools/gbl.py` and `tools/esp32_fw_dist.py`): '
               'the GBL parses and its END CRC is right, it writes from 0x08006000 only, no bootloader or Secure Engine '
               'upgrade, its application type is its mode\'s, its size is sane, and the builder\'s metadata agrees with '

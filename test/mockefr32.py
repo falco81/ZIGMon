@@ -713,7 +713,8 @@ def modes_selftest(binary):
     # (shipped) the personalities are those of the images the release ships (efr32/third_party_images.json)
     import json as _json
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'efr32', 'third_party_images.json')) as fh:
-        pins = _json.load(fh)['images']
+        raw = _json.load(fh)
+    pins = raw['images'] + raw.get('variants', [])   # (variants) ZIGMon's own builds run as their mode's personality too
     for pin in pins:
         try:
             per = personality_for_image(pin)
