@@ -103,7 +103,7 @@ assert set(byb) == {'generic', 'slzb-06mg26u'}, 'build-firmware.sh: one build pe
 g, s = byb['generic'][1], byb['slzb-06mg26u'][1]
 assert 'CDCOnBoot=default' in g and 'CDCOnBoot=cdc' not in g, 'the generic release build must have USB CDC On Boot disabled'
 assert 'PSRAM=opi' in g and 'FlashMode=qio' in g
-assert 'CDCOnBoot=cdc' in s and 'PSRAM=enabled' in s and 'FlashMode=dio' in s and 'PartitionScheme=app3M_fat9M_16MB' in s
+assert 'CDCOnBoot=cdc' in s and 'PSRAM=enabled' in s and 'FlashMode=dio' in s and 'PartitionScheme=custom' in s and 'PartitionScheme=custom' in g
 assert 'FlashSize=16M' in s and byb['slzb-06mg26u'][0] == 'esp32s3'
 if os.path.exists(sys.argv[2]):
     m = json.load(open(sys.argv[2]))

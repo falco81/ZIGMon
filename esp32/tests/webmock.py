@@ -282,6 +282,11 @@ if MODE == 'fw-none':
     FW['offer'] = []
 if MODE == 'fw-nota':
     FW.update({'other': None, 'max_size': 0, 'offer': []})
+# (5.62) "fw-6mb": a gateway on the sketch's own partitions.csv (2 x 6 MB app slots), the layout every gateway is
+# moved to; the default state stays the old "16M Flash (3MB APP/9.9MB FATFS)" one
+SLOT6 = MODE == 'fw-6mb'
+if SLOT6:
+    FW['max_size'] = 0x600000
 
 
 def fw_status():
@@ -310,8 +315,9 @@ def fw_status():
     return dict(FW, ok=True)
 
 
-# (1.1.1) the flash and its partitions (core_storage.cpp): the 16 MB scheme of the released build,
-# "16M Flash (3MB APP/9.9MB FATFS)" (app3M_fat9M_16MB.csv), the app slots following FW.
+# (1.1.1) the flash and its partitions (core_storage.cpp): the old 16 MB scheme,
+# "16M Flash (3MB APP/9.9MB FATFS)" (app3M_fat9M_16MB.csv), the app slots following FW; (5.62) "fw-6mb" the
+# sketch's partitions.csv (2 x 6 MB app slots, a smaller FAT).
 IMAGE_SIZES = {'1.0.2': 1271808, '1.0.3': 1306624, '1.0.4': 1318912, '1.1.0': 1997472, '1.1.1': 2009440, '1.3.0': 2310144,
                'vb01dda1': 4404016}
 # (1.3.0) the data partition (core_datafs.h) and the core dump SLZB OS left
@@ -348,8 +354,9 @@ def storage():
     upd = FW['state'] in ('receiving', 'verifying')
     parts = [{'label': 'nvs', 'type': 'data', 'subtype': 'nvs', 'kind': 'nvs', 'offset': 0x9000, 'size': 0x5000},
              {'label': 'otadata', 'type': 'data', 'subtype': 'ota', 'kind': 'otadata', 'offset': 0xe000, 'size': 0x2000}]
+    slot = 0x600000 if SLOT6 else 0x300000
     for k, label in enumerate(('app0', 'app1')):
-        x = {'label': label, 'type': 'app', 'subtype': 'ota_%d' % k, 'kind': 'app', 'offset': 0x10000 + k * 0x300000, 'size': 0x300000}
+        x = {'label': label, 'type': 'app', 'subtype': 'ota_%d' % k, 'kind': 'app', 'offset': 0x10000 + k * slot, 'size': slot}
         if label == run['partition']:
             x.update(running=True, boot=FW['state'] != 'rebooting', next=False, version=run['version'],
                      image=IMAGE_SIZES.get(run['version'], 1990000), state='pending_verify' if FW['state'] == 'pending_verify' else 'valid')
@@ -364,6 +371,8 @@ def storage():
     if MODE == 'fw-nota':      # one app partition, no OTA: the factory slot
         parts[-1].update(label='factory', subtype='factory', size=0x600000)
         parts += [{'label': 'spiffs', 'type': 'data', 'subtype': 'spiffs', 'kind': 'fs', 'offset': 0x610000, 'size': 0x9E0000, 'fs': 'SPIFFS', 'mounted': False}]
+    elif SLOT6:
+        parts.append({'label': 'ffat', 'type': 'data', 'subtype': 'fat', 'kind': 'fs', 'offset': 0xC10000, 'size': 0x3E0000, 'fs': 'FAT', 'mounted': False})
     else:
         parts.append({'label': 'ffat', 'type': 'data', 'subtype': 'fat', 'kind': 'fs', 'offset': 0x610000, 'size': 0x9E0000, 'fs': 'FAT', 'mounted': False})
     parts.append({'label': 'coredump', 'type': 'data', 'subtype': 'coredump', 'kind': 'coredump', 'offset': 0xFF0000, 'size': 0x10000})
@@ -372,7 +381,8 @@ def storage():
     if MODE == 'lowmem':
         nvs.update(used=571, free=59, available=0, used_pct=91)
     return {'flash': {'size': 16777216, 'mode': 'QIO', 'speed': 80000000, 'source': 'bootloader'}, 'partitions': parts, 'nvs': nvs,
-            'data': {'label': 'spiffs' if MODE == 'fw-nota' else 'ffat', 'fs': 'LittleFS' if MODE == 'fw-nota' else 'FAT', 'size': 0x9E0000,
+            'data': {'label': 'spiffs' if MODE == 'fw-nota' else 'ffat', 'fs': 'LittleFS' if MODE == 'fw-nota' else 'FAT',
+                     'size': 0x3E0000 if SLOT6 else 0x9E0000,
                      'enabled': False, 'state': 'off'}}
 
 

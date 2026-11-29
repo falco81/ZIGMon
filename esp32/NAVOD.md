@@ -69,7 +69,7 @@ logu, JSON); bez PSRAM použije vnitřní RAM.
    `timerBegin`, `timerAlarmWrite`, `timerAttachInterrupt` – jádro 3 změnilo API časovačů).
    **Verze 2.9.0** se přeloží a s ní se sestavuje vydávaný firmware: ve Správci knihoven ji vyberte
    v seznamu verzí (nebo novější). Na verzi nic jiného nezávisí.
-   **Velikost:** IRac přidá všechny protokoly klimatizací (asi 300–400 KB). Na S3 s 3MB oddílem
+   **Velikost:** IRac přidá všechny protokoly klimatizací (asi 300–400 KB). Na S3 s 6MB oddílem
    aplikace je místa dost; na klasickém ESP32 nebo C3 s 1,9MB oddíly se nemusí vejít – nastavte
    `GW_WITH_IR 0` v `gw_config.h` (modul `ir` pak je v seznamu, ale zapnout nejde), nebo omezte
    protokoly knihovny (`_IR_ENABLE_DEFAULT_` v `IRremoteESP8266.h`). Obdobně `GW_WITH_RF433 0`
@@ -84,7 +84,7 @@ logu, JSON); bez PSRAM použije vnitřní RAM.
    | Board | **ESP32S3 Dev Module** |
    | Flash Size | **16MB (128Mb)** |
    | PSRAM | **OPI PSRAM** |
-   | Partition Scheme | nepoužívá se: platí partitions.csv projektu (2 × 6 MB pro aplikaci). Přesto nechte **16M Flash (3MB APP/9.9MB FATFS)**: IDE z menu bere jen limit velikosti (3 MB; výchozí 4MB schéma s 1,2 MB hlásí „Sketch too big“) |
+   | Partition Scheme | **Custom**: použije partitions.csv projektu (2 × 6 MB pro aplikaci); IDE pak povolí libovolnou velikost až do velikosti flash (naše sestavení drží obrazy ≤ 6 MB, velikost oddílu). Výchozí 4MB schéma s 1,2 MB hlásí „Sketch too big“ |
    | USB CDC On Boot | **Enabled** pro konzoli na nativním USB, **Disabled** pro konzoli na UART portu (viz níže) |
    | Upload Speed | **921600** |
    | CPU Frequency | 240 MHz |
@@ -93,8 +93,9 @@ logu, JSON); bez PSRAM použije vnitřní RAM.
    zdrojový balík pro Arduino IDE ho má také). Jádro Arduino 3.x dává `partitions.csv` ze složky
    projektu přednost před menu *Partition Scheme*, takže každé nahrání přes USB zapíše tuto
    tabulku: NVS a otadata tam, kde byly vždy, `app0`/`app1` po 6 MB, oddíl FAT (firmware ho
-   nepoužívá) a coredump. Vydávané obrazy zůstávají pod 3 MB, aby je brány se starým rozložením
-   2 × 3 MB dál braly po síti (kap. 8c).
+   nepoužívá) a coredump. Vydávané obrazy mají nejvýš 6 MB (velikost oddílu); můžou mít přes
+   3 MB, takže bránu se starým rozložením 2 × 3 MB je potřeba jednou přes USB převést na toto
+   (kap. 8c).
 
    Jiné desky: klasické ESP32 = „ESP32 Dev Module“, ESP32-C3 = „ESP32C3 Dev Module“. **Nejdřív
    smažte `partitions.csv` ze složky projektu**: je pro 16MB flash a jádro by ho zapsalo bez
@@ -430,15 +431,17 @@ dřív, než ho nainstalují; firmware pro jiný čip nebo bez značky se odmít
 **Tabulka oddílů zůstává.** Aktualizace mění jen aplikaci, tabulka oddílů zůstává taková, jaká
 byla nahrána přes USB. Musí mít dva aplikační oddíly (OTA). Na ESP32-S3 je má `partitions.csv`
 projektu (`app0`/`app1`, každý 6 MB); brána nahraná dřív, než ho projekt měl, má staré
-**16M Flash (3MB APP/9.9MB FATFS)** (každý 3 MB) a **po síti se na něm dál aktualizuje**: každý
-vydaný obraz má pod 3 MB (`tools/build-firmware.sh` větší odmítne) a brána obraz větší, než je
-její volný oddíl, odmítne dřív, než cokoli zapíše. Pro klasické ESP32 a C3 (bez `partitions.csv`,
+**16M Flash (3MB APP/9.9MB FATFS)** (každý 3 MB). **Obrazy teď můžou mít přes 3 MB**
+(`tools/build-firmware.sh` je drží do 6 MB a nad 3 MB varuje) a taková brána obraz větší, než je
+její volný oddíl, odmítne sama dřív, než cokoli zapíše (*Firmware* řekne, že se obraz do oddílu
+aplikace nevejde): **jednou ji přes USB převeďte na rozložení 2 × 6 MB** (níže), než na ni
+nainstalujete vydání nad 3 MB. Pro klasické ESP32 a C3 (bez `partitions.csv`,
 kap. 2) zvolte **Minimal SPIFFS (1.9MB APP with OTA)**; „Huge APP (3MB No OTA)“ má jen jeden
 oddíl, takže se brána sama aktualizovat nemůže (stránka *Firmware* to řekne) – jednou nahrajte
 kabelem se schématem s OTA a pak už ho neměňte.
 
-**Přechod brány na rozložení 2 × 6 MB** (jednou, přes USB; nepovinné – staré rozložení funguje
-dál). Nahrání z Arduino IDE přes USB zapíše novou tabulku samo (s *Erase All Flash Before Sketch
+**Přechod brány na rozložení 2 × 6 MB** (jednou, přes USB; nutný pro každý obraz nad 3 MB –
+staré rozložení dál běží s tím, co má, ale takové obrazy nevezme). Nahrání z Arduino IDE přes USB zapíše novou tabulku samo (s *Erase All Flash Before Sketch
 Upload* **Disabled**, což je výchozí: nastavení zůstane). Bez IDE, přes esptool (v4.8 nebo
 novější):
 
@@ -1241,7 +1244,7 @@ ZIGMon: sekce `recovery` v *Configure*; hello hlásí `safe_mode`.
 Vše výše si bere tabulky z PSRAM až po zapnutí (bigAlloc) a nic, když je vypnuté: GPIO ~4 KB, I2C ~3 KB, 1-Wire
 ~1,5 KB (vnitřní RAM), místní pravidla ~8 KB, stav víc sítí Wi-Fi ~0,5 KB, nahrávaná záloha až 96 KB (64 KB na
 SLZB-06Mg26U) jen během obnovy a její JSON dvakrát tolik během čtení. Tabulky SLZB-06Mg26U jsou zmenšené
-(`board::scaled`). Tyto moduly a funkce přidávají do obrazu asi 220 KB (1.3.0 se vším: 2,70 MB z 3 MB oddílu aplikace; SLZB-06Mg26U 2,87 MB i s firmwarem EFR32) a ~1 KB
+(`board::scaled`). Tyto moduly a funkce přidávají do obrazu asi 220 KB (1.3.0 se vším: 2,70 MB z 6 MB oddílu aplikace; SLZB-06Mg26U 2,87 MB i s firmwarem EFR32) a ~1 KB
 vnitřní RAM (schránka místních událostí pro místní pravidla).
 
 ## 9. Sériová konzole (CLI)
@@ -1324,7 +1327,7 @@ restartuje se jako nová. V ZIGMonu bránu odeberte a spárujte znovu.
 | Příznak | Příčina / řešení |
 |---|---|
 | Sériový monitor mlčí | Jiný USB port, než odpovídá *USB CDC On Boot* (kap. 2); rychlost 115200. |
-| „Sketch too big“ | *Partition Scheme* **16M Flash (3MB APP/9.9MB FATFS)** (kap. 2): tabulka je stejně partitions.csv projektu, menu určuje limit velikosti. Nad 3 MB je firmware schválně příliš velký: brány se starým rozložením by ho po síti nevzaly. |
+| „Sketch too big“ | *Partition Scheme* **Custom** (kap. 2): použije partitions.csv projektu (2 × 6 MB pro aplikaci) a IDE pak povolí libovolnou velikost. Nad 6 MB se firmware do oddílu aplikace nevejde; obraz nad 3 MB po síti nevezme brána, která má ještě staré rozložení 3 MB – nejdřív ji převeďte (kap. 8c). |
 | Chyby kompilace NimBLE (`getServices`, `getDevice`…) | Starý firmware 1.0.0 s NimBLE-Arduino 2.x – použijte tento firmware, umí 1.4.x i 2.x. |
 | `httpd_req_async_handler_begin` neznámé | Velmi staré jádro: na začátek `gw_config.h` `#define GW_HTTPD_ASYNC 0`. |
 | `esp_crt_bundle.h` chybí | Jádro bez balíku certifikátů: `#define GW_YEELOCK_CLOUD 0` v `yeelock_cloud.h` (ruční cesta zůstane). |
@@ -1416,12 +1419,12 @@ a zapíše `esp32/dist/` (jen poslední sestavení):
 
 Připnuto: **arduino-cli 1.6.0**, **jádro esp32 3.3.13**, NimBLE-Arduino **2.6.0**, ArduinoJson
 **7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**, RF24 **1.4.11**.
-Deska: ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *16M Flash (3MB APP/9.9MB FATFS)*, OPI PSRAM,
+Deska: ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *Custom* (`PartitionScheme=custom`), OPI PSRAM,
 **USB CDC On Boot: Disabled** (po aktualizaci tímto obrazem je konzole na UART portu),
 ostatní výchozí. Tabulka oddílů je `partitions.csv` projektu (2 × 6 MB pro aplikaci; sestavení
-ověří, že ji vzalo); `PartitionScheme=app3M_fat9M_16MB` určuje jen limit velikosti 3 MB a
-`tools/build-firmware.sh` obraz nad 3 MB odmítne i sám (brány se starým rozložením 2 × 3 MB si ho
-při aktualizaci po síti nechávají, takže se do něj každé vydání musí vejít). SLZB-06Mg26U: totéž s *DIO 80MHz*, *QSPI PSRAM*, **USB CDC On Boot: Enabled**
+ověří, že ji vzalo); `PartitionScheme=custom` ji vezme a vlastní limit velikosti nemá (16 MB),
+takže `tools/build-firmware.sh` sám odmítne obraz nad 6 MB, velikost oddílu, a nad 3 MB varuje (bez
+chyby): brány se starým rozložením 2 × 3 MB ho po síti nevezmou a je potřeba je nejdřív převést (kap. 8c). SLZB-06Mg26U: totéž s *DIO 80MHz*, *QSPI PSRAM*, **USB CDC On Boot: Enabled**
 (jediný port je USB-C) a `-DGW_BOARD=GW_BOARD_SLZB06MG26U`. V `firmware.json` má každé sestavení
 `board` (`"generic"` nebo id profilu); `builds` drží obecná sestavení, jedno na čip (jak je čte
 ZIGMon 5.60 a firmware 1.1.0), `board_builds` sestavení ostatních desek (ty starší čtenáři přeskočí).
@@ -1526,8 +1529,7 @@ nikdy nevezme (obě kontrolují značku obrazu, `...|slzb-06mg26u|`).
 
 **Přes Arduino IDE:** v `gw_config.h` odkomentujte `#define GW_BOARD GW_BOARD_SLZB06MG26U`, pak
 *Nástroje*: **ESP32S3 Dev Module**, *Flash Mode* **DIO 80MHz**, *Flash Size* **16MB (128Mb)**,
-*Partition Scheme* **16M Flash (3MB APP/9.9MB FATFS)** (jen limit velikosti: tabulka je
-partitions.csv projektu, 2 × 6 MB pro aplikaci), *PSRAM* **QSPI PSRAM**, *USB Mode*
+*Partition Scheme* **Custom** (použije partitions.csv projektu, 2 × 6 MB pro aplikaci), *PSRAM* **QSPI PSRAM**, *USB Mode*
 **Hardware CDC and JTAG**, *USB CDC On Boot* **Enabled** (jediný sériový port je USB-C), napoprvé
 *Erase All Flash Before Sketch Upload* **Enabled**, ostatní výchozí. Nahrát.
 
@@ -1586,7 +1588,7 @@ držený v resetu na GPIO 21, skenování BLE (rozpoznané BTHome senzory Shelly
 po startu 154 KB volné vnitřní RAM a 1,95 MB volné PSRAM. Nové tabulky 1.3.0 (větší tabulky BLE senzorů ~15 KB, datový
 oddíl ~10 KB, stahování 4 KB) vezmou z PSRAM asi 30 KB; volných zůstává ~1,45 MB.
 
-Sestavení: **asi 82 KB statické vnitřní RAM** (z 320 KB), obraz ~2,0 MB (z 3MB oddílu). Do PSRAM jde,
+Sestavení: **asi 82 KB statické vnitřní RAM** (z 320 KB), obraz ~2,0 MB (z 6MB oddílu). Do PSRAM jde,
 co je velké a málo používané; nejhorší případ (vše zapnuto): mbedTLS (tři relace HTTPS a jedna
 odchozí) ~170 KB, buffery Wi-Fi a lwIP ~100 KB (s „jen Ethernet“ žádné), dokumenty JSON jednoho
 požadavku ~40 KB, tělo požadavku (16KB kus OTA) a 4KB kus stahování z GitHubu ~20 KB, historie
@@ -1906,8 +1908,8 @@ s celým rádiem (předtím 100); vysílání se během každé BLE úlohy přer
 neposlouchá); Power / Sleep jen tam, kde je hostitel zná; text jen tak, jak ho napíše americká klávesnice; vypnutí
 modulu nepotřebuje restart (služby zůstanou zaregistrované, ale nedosažitelné, až do něj). **Paměť**: GATT server a
 služby HID (několik KB interní RAM), úloha pro odesílání 3 KB, fronty (~2 KB) - jen když je zapnutý. **Flash**: GATT
-server NimBLE a modul přidají do obrazu asi 140 KB (obecný 2,84 MB, SLZB-06Mg26U 3,03 MB z 3 MB slotu aplikace - skoro
-plný); `GW_WITH_BLEHID 0` v `gw_config.h` (nebo `-DGW_WITH_BLEHID=0`) ho vynechá.
+server NimBLE a modul přidají do obrazu asi 140 KB (obecný 2,84 MB, SLZB-06Mg26U 3,03 MB, víc než starý 3 MB slot:
+bránu s tím rozložením je potřeba nejdřív převést, kap. 8c); `GW_WITH_BLEHID 0` v `gw_config.h` (nebo `-DGW_WITH_BLEHID=0`) ho vynechá.
 
 **Co je potřeba ověřit na skutečném hardwaru**: párování a znovupřipojení s každým hostitelem - **hlavně se
 Samsungem** (který z Back / Escape, Home a Menu bere, zda tlačítko napájení nebo Sleep něco dělá, zda se po
