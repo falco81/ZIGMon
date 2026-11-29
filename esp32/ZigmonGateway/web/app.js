@@ -2339,7 +2339,7 @@
     if (!on) return;
     const items = (d.items || []).filter((x) => x.kind === 'remote');
     const addBtn = h('button.primary', { type: 'button', onclick: () => lrAddSheet(ctx) }, icon('plus'), 'Add a light');
-    add(ctx.cards, section('Remotes and lights', items.length ? badge(items.length + ' remote' + (items.length === 1 ? '' : 's'), 'plain') : null, addBtn));
+    add(ctx.cards, section('Lights', items.length ? h('span.badge.plain.hide-phone', items.length + ' remote' + (items.length === 1 ? '' : 's')) : null, addBtn));
     const g = h('div.grid.g2');
     if (!items.length) g.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('bulb'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No lamp yet'),
       'Detect below and press your remote\'s keys to clone it, or Add a light to pair the gateway\'s own ID with a lamp.'));
@@ -2393,8 +2393,9 @@
     const mode = a.mode === 'night' && st.value === 'on' ? badge('night', 'info') : a.mode === 'color' && st.value === 'on' ? badge('colour', 'info') : null;
     return h('div.lr-light' + (st.value === 'on' ? '.on' : ''),
       h('div.lr-light-head', h('div.ent-icon.' + (st.value === 'on' ? 'on' : 'none'), icon('bulb')),
-        h('div', { style: 'min-width:0;flex:1' }, h('div.ent-name', l.name), h('div.ent-sub', l.entity + (a.heard ? ' · heard ' + ago(a.heard) : ''))),
-        mode, h('span.badge.plain', { title: 'These lamps do not report: the state is what was sent or heard' }, 'assumed'), off ? badge('Radio down', 'crit') : t),
+        h('div', { style: 'min-width:0;flex:1' }, h('div.ent-name', l.name, mode, h('span.badge.plain.lr-assumed', { title: 'These lamps do not report: the state is what was sent or heard' }, 'assumed')),
+          h('div.ent-sub', a.heard ? 'remote heard ' + ago(a.heard) : a.source === 'sent' ? 'last set from here' : l.entity)),
+        off ? badge('Radio down', 'crit') : t),
       rows, keys.length ? h('div.lr-keys', keys) : null,
       acts.includes('pair') && !it.cloned ? h('div.lr-pair', h('button.small.ghost', { type: 'button', onclick: () => lrPairSheet(ctx, it, l, false) }, icon('link'), 'Pair'),
         h('button.small.ghost', { type: 'button', onclick: () => lrPairSheet(ctx, it, l, true) }, icon('x'), 'Unpair')) : null);
@@ -2412,9 +2413,9 @@
     const keys = it.keys || [];
     return h('div.card.ent.lr-remote',
       h('div.ent-head', h('div.ent-icon.none', icon(it.protocol === 'ble_lamp' ? 'bulb' : it.protocol === 'raw' ? 'remote' : 'radio')),
-        h('div', { style: 'min-width:0' }, h('div.ent-name', it.name), h('div.ent-sub', sub.join(' · '))), h('div.spacer'),
-        it.cloned ? badge('cloned', 'info') : it.protocol === 'raw' ? badge('learned', 'plain') : badge('own ID', 'plain'),
-        h('span.badge.plain', it.backend === 'ble' ? 'BLE' : it.backend === 'nrf24' ? 'nRF24' : it.backend)),
+        h('div.lr-rhead', h('div.ent-name', it.name), h('div.ent-sub', sub.join(' · ')),
+          h('div.lr-badges', it.cloned ? badge('cloned', 'info') : it.protocol === 'raw' ? badge('learned', 'plain') : badge('own ID', 'plain'),
+            h('span.badge.plain', it.backend === 'ble' ? 'BLE' : it.backend === 'nrf24' ? 'nRF24' : it.backend)))),
       it.cloned ? h('div.help', { style: 'margin-top:8px' }, 'The original remote keeps working: what it sends updates the lights here.') : null,
       h('div.lr-lights', (it.lights || []).map((l) => lrLightRow(ctx, it, l))),
       !(it.lights || []).length ? h('div.help', 'No light yet: give the learned keys a function (on, off, brighter...).') : null,

@@ -652,3 +652,11 @@ button.round { border-radius: 50%; width: 46px; min-height: 46px; flex: none; }
 .lr-steps-list { margin: 6px 0 12px 18px; padding: 0; line-height: 1.6; }
 .lr-pair-res { margin: 6px 0 8px; }
 @container (max-width: 520px) { .lr-ctl { grid-template-columns: minmax(0, 1fr); } }
+.lr-rhead { min-width: 0; flex: 1; }
+.lr-badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.lr-light-head .ent-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lr-light-head .ent-name .badge { font-weight: 500; }
+.lr-detect .item.cap { flex-wrap: wrap; }
+@container (max-width: 520px) { .lr-detect .item.cap .cap-acts { width: 100%; justify-content: flex-end; } .lr-assumed { display: none; } }
+.lr-rawkeys .item { flex-wrap: wrap; }
+@container (max-width: 520px) { .lr-rawkeys .item .cap-acts { width: 100%; justify-content: flex-end; } }
