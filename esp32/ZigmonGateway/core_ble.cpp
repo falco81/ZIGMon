@@ -37,6 +37,7 @@ static void bringUp() {
   if (g_up) return;
   LOGI("ble", "starting NimBLE (first BLE job)");
   mem::log("ble", "before NimBLE");
+  uint32_t before = mem::costBefore();   // (1.3.0, RAM) what it takes, for the next start's check
 #if GW_RELEASE_CLASSIC_BT
   // Allowed only while the controller is idle (before init); harmless if already released.
   esp_err_t rel = esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
@@ -49,6 +50,7 @@ static void bringUp() {
   g_up = true;
   LOGI("ble", "NimBLE ready");
   mem::log("ble", "after NimBLE");
+  mem::costAfter(memwatch::C_NIMBLE, before);
   mem::selfCheck("after NimBLE started");
 }
 

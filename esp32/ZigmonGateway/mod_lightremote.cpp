@@ -3908,8 +3908,7 @@ void AdvJob::dropped() {
 }  // namespace
 
 Module* lightremoteModule() {
-  static Lr m;
-  return &m;
+  return bigStatic<Lr>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
 }
 
 }  // namespace gw

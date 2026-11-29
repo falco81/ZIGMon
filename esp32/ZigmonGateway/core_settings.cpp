@@ -6,6 +6,7 @@
 #include "core_https.h"
 #include "core_json.h"
 #include "core_log.h"
+#include "core_memdiag.h"
 #include "core_net.h"
 #include "core_netcfg.h"
 #include "core_sys.h"
@@ -290,6 +291,16 @@ int wifiSet(JsonObjectConst in, const char* source, String& err) {
 // ---- (1.3.0) the Wi-Fi mode ---------------------------------------------------------------------
 
 namespace {
+uint32_t snifferNeed() {
+  return mem::costOf(memwatch::C_SNIFFER) + (net::wifiOff() ? mem::costOf(memwatch::C_WIFI) : 0);
+}
+// RAM_SHORT with the numbers
+String ramWhy() {
+  char b[220];
+  memwatch::shortText(b, sizeof b, memwatch::costName(memwatch::C_SNIFFER), mem::costBefore(), snifferNeed());
+  return String(b);
+}
+
 wifimode::Facts facts() {
   NetConfig& c = config::net();
   wifimode::Facts f;
@@ -298,6 +309,8 @@ wifimode::Facts facts() {
   f.wifiConfigured = c.ssid[0] != 0;
   f.wifiConnected = net::wifiConnected();
   f.priority = c.eth.priority;
+  // (1.3.0, RAM) the sniffer's internal RAM, and the radio's when it is off now (eth_only, parked)
+  f.ramShortBy = c.sniffer ? 0 : memwatch::shortBy(mem::costBefore(), snifferNeed());
   return f;
 }
 }  // namespace
@@ -314,7 +327,8 @@ void wifiModeJson(JsonObject o) {
   o["off_why"] = why ? why : "";
   why = wifimode::plan(wifimode::M_SNIFFER, f, &p, &sn);
   o["sniffer_ok"] = why == nullptr;
-  o["sniffer_why"] = why ? why : "";
+  if (why == wifimode::RAM_SHORT) o["sniffer_why"] = ramWhy();
+  else o["sniffer_why"] = why ? why : "";
   o["sniffer_kind"] = why ? "" : f.ethUp && eth::usesEth(f.priority) ? "hop" : "same";
   o["eth_up"] = f.ethUp;
   o["eth_available"] = f.ethAvailable;
@@ -328,6 +342,7 @@ int wifiModeSet(const char* mode, const char* source, String& err) {
   uint8_t prio;
   bool sniffer;
   const char* why = wifimode::plan(want, facts(), &prio, &sniffer);
+  if (why == wifimode::RAM_SHORT) { err = ramWhy(); LOGW("wifi", "sniffer refused: %s", err.c_str()); return 409; }
   if (why) { err = why; return 409; }
   if (net::pending()) {
     err = String("a network change is being tried: wait ") + net::pendingLeft() + " s";

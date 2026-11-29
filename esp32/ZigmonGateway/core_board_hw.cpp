@@ -1,4 +1,5 @@
 // ZIGMon ESP32 Gateway - the board's own hardware at run time (see core_board_hw.h).
+#include "core_json.h"
 #include "core_board_hw.h"
 
 #include <Preferences.h>
@@ -310,7 +311,7 @@ void command(int argc, char** argv) {
   load();
   const Profile& p = current();
   String err;
-  JsonDocument d;
+  JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
   const char* sub = argc >= 2 ? argv[1] : "";
   if (argc == 1) {
     Serial.printf("board     %s (%s)%s\n", p.name, p.key, p.gpioHeader ? "" : ", no free GPIO header");

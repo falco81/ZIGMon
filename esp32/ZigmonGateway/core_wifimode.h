@@ -32,7 +32,11 @@ struct Facts {
   bool wifiConfigured;   // an SSID is set
   bool wifiConnected;
   uint8_t priority;      // the current network priority
+  // (1.3.0, RAM) internal RAM missing for the sniffer (and the radio, when it is off now): 0 = it fits
+  // (core_memwatch.h). The sniffer is refused with RAM_SHORT otherwise.
+  uint32_t ramShortBy = 0;
 };
+extern const char* const RAM_SHORT;
 // nullptr and the priority / sniffer flag to store, or why the mode is refused now.
 const char* plan(uint8_t want, const Facts& f, uint8_t* priority, bool* sniffer);
 
@@ -43,10 +47,17 @@ enum Radio : uint8_t {
   R_SNIFF_HOP,         // the sniffer has the radio (Ethernet carries the network)
   R_SNIFF_SAME,        // the station is connected; the sniffer listens on its channel
   R_SNIFF_WAIT,        // the sniffer is set, but Wi-Fi is the station now (the fallback, or joining)
+  // (1.3.0, RAM) "eth_first" while Ethernet carries the network and Wi-Fi is not wanted: the radio is off and
+  // de-initialised like R_OFF (its ~35-40 KB of internal RAM free), and back on by itself the moment Wi-Fi is
+  // wanted again (Ethernet without an address for 12 s, the sniffer, a Wi-Fi scan asked: `hold`).
+  R_PARKED,
 };
-const char* radioName(uint8_t r);   // "off", "client", "sniffer", "sniffer_same", "sniffer_wait"
-// ethStarted: the W5500 runs; ethUp: it has an address; chooserWifi: the priority wants the station now.
-uint8_t radio(uint8_t priority, bool sniffer, bool ethStarted, bool ethUp, bool chooserWifi, bool wifiConnected);
+const char* radioName(uint8_t r);   // "off", "client", "sniffer", "sniffer_same", "sniffer_wait", "parked"
+inline bool radioOn(uint8_t r) { return r != R_OFF && r != R_PARKED; }   // the driver is initialised
+// ethStarted: the W5500 runs; ethUp: it has an address; chooserWifi: the priority wants the station now;
+// hold: keep the station up although Ethernet carries the network (a Wi-Fi scan was asked).
+uint8_t radio(uint8_t priority, bool sniffer, bool ethStarted, bool ethUp, bool chooserWifi, bool wifiConnected,
+              bool hold = false);
 // The status chip: "Wi-Fi off (Ethernet only)", "Client", "Sniffer - hopping 1-13", "Sniffer - channel 6",
 // "Sniffer - same channel 6 (Wi-Fi connected)", "Sniffer paused - Wi-Fi is the station". first/last: the
 // hop list's ends (count: its length), fixed: a fixed channel (0 none), now: the current channel.

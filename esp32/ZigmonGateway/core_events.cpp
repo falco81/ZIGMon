@@ -40,7 +40,7 @@ void begin() {
   size_t cap = havePsram() ? GW_EVENTS_RING * (GW_SMALL_PSRAM ? 2 : 4) : GW_EVENTS_RING;
   if (!g_ring.begin(cap)) LOGE("events", "no memory for the event ring");
 #if GW_HTTPD_ASYNC
-  xTaskCreate(waiterTask, "gw_poll", 6144, nullptr, 4, &g_task);
+  xTaskCreate(waiterTask, "gw_poll", GW_POLL_STACK, nullptr, 4, &g_task);
   mem::registerTask("gw_poll", g_task);
 #endif
 }

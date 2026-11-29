@@ -1,4 +1,5 @@
 // ZIGMon ESP32 Gateway - Ethernet over a W5500 (see core_eth.h).
+#include "core_json.h"
 #include "core_eth.h"
 
 #if GW_WITH_ETH
@@ -317,7 +318,7 @@ void command(int argc, char** argv) {
     Serial.printf("active    %s\n", net::activeName());
     return;
   }
-  JsonDocument d;
+  JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
   if (strcmp(sub, "priority") == 0 && argc == 3) d["priority"] = argv[2];
   else if (strcmp(sub, "dhcp") == 0 && argc == 2) d["mode"] = "dhcp";
   else if (strcmp(sub, "static") == 0 && argc >= 5 && argc <= 7) {

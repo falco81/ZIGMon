@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core_mem.h"
+
 namespace gw {
 namespace saf {
 
@@ -13,10 +15,12 @@ namespace {
 // Walks the lines of the backend from `off`: fn(offset of the line, its rid, json, len) until it returns false.
 template <class F>
 void walk(Backend* b, size_t off, F fn) {
-  static char buf[Queue::MAX_LINE + 2];
+  const size_t BUFN = Queue::MAX_LINE + 2;
+  static char* buf = (char*)bigAlloc(BUFN);   // (1.3.0, RAM) one per walk<F>, as the static was; in PSRAM, not in .bss
+  if (!buf) return;
   const size_t total = b->size();
   while (off < total) {
-    size_t n = b->read(off, buf, sizeof buf - 1);
+    size_t n = b->read(off, buf, BUFN - 1);
     if (!n) return;
     buf[n] = 0;
     char* nl = (char*)memchr(buf, '\n', n);
@@ -25,7 +29,7 @@ void walk(Backend* b, size_t off, F fn) {
       size_t k = off + n;
       bool found = false;
       while (k < total && !found) {
-        size_t m = b->read(k, buf, sizeof buf - 1);
+        size_t m = b->read(k, buf, BUFN - 1);
         if (!m) return;
         char* q = (char*)memchr(buf, '\n', m);
         if (q) { k += (size_t)(q - buf) + 1; found = true; }
@@ -146,7 +150,8 @@ size_t Queue::read(uint32_t after, size_t max, Fn fn, void* ctx, bool* more) {
     walk(b_, 0, [&](size_t, uint32_t rid, const char* json, size_t jl) {
       if (rid <= after) return true;
       if (n >= max) { left = true; return false; }
-      static char one[MAX_LINE + 1];
+      char* one = bigScratch<char, MAX_LINE + 1>();   // (1.3.0, RAM) in PSRAM
+      if (!one) return false;
       memcpy(one, json, jl);
       one[jl] = 0;
       fn(rid, one, ctx);

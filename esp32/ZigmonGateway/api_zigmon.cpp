@@ -30,7 +30,10 @@
 namespace gw {
 namespace api {
 
-static proto::ReplayRing g_replay;
+static proto::ReplayRing& replayRing() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
+  static proto::ReplayRing* p = bigNew<proto::ReplayRing>();
+  return *p;
+}
 
 void routeOf(const char* uri, char* buf, size_t cap) {
   size_t n = 0;
@@ -359,7 +362,7 @@ esp_err_t zigmon(httpd_req_t* req) {
     }
     uint32_t reqTs = 0;
     proto::Verdict v = proto::verifyRequest(
-        config::deviceKey(), g_replay, nowUnix(), method, req->uri, hTs ? ts : nullptr,
+        config::deviceKey(), replayRing(), nowUnix(), method, req->uri, hTs ? ts : nullptr,
         hNonce ? nonce : nullptr, hSig ? sig : nullptr, bodyPtr, bodyLen, &reqTs);
     if (v != proto::Verdict::Ok) {
       LOGW("api", "%s %s refused: %s", method, route, proto::verdictText(v));

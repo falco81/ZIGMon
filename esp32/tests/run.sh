@@ -92,7 +92,7 @@ done
 # and is built for the board (-DGW_BOARD), with QSPI PSRAM and DIO flash, listed under board_builds
 # (1.1.1) the flash partitions: names, the app image's size from its headers (also the released one's)
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
-  "$here/test_storage.cpp" "$sketch/core_partlogic.cpp" "$sketch/core_saf.cpp" -o "$out/unit_storage"
+  "$here/test_storage.cpp" "$sketch/core_partlogic.cpp" "$sketch/core_saf.cpp" "$sketch/core_mem.cpp" -o "$out/unit_storage"
 "$out/unit_storage" "$here"/../dist/ZigmonGateway-*-esp32s3.bin
 python3 - "$here/../../tools/build-firmware.sh" "$here/../dist/firmware.json" <<'PY'
 import json, os, re, sys
@@ -226,6 +226,14 @@ echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_blehid.cpp" "$sketch/hid_report.cpp" "$sketch/hid_bonds.cpp" \
   "$sketch/hid_sched.cpp" "$sketch/core_bleduty.cpp" -o "$out/blehid"
 "$out/blehid"
+
+# (1.3.0, RAM) the internal-RAM watch: thresholds, what a start takes and the reserve, the lowest point, hour
+# minima and a slow decline, the banner; core_mem's objects in PSRAM - and the sketch keeps big tables out of .bss
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_memwatch.cpp" "$sketch/core_memwatch.cpp" "$sketch/core_mem.cpp" \
+  -o "$out/memwatch"
+"$out/memwatch"
+python3 "$here/../../test/review562_esp32_ram.py" --source-only
 
 echo
 echo "== syntax check of the whole sketch against tests/stubs"

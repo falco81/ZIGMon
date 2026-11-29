@@ -39,7 +39,10 @@ struct Lock {
   ~Lock() { xSemaphoreGive(g_mx); }
 };
 
-Status g_st;
+Status& efrSt() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
+  static Status* p = bigNew<Status>();
+  return *p;
+}
 Want g_want;
 uint32_t g_wantGen = 0;
 volatile bool g_run = false;
@@ -57,7 +60,10 @@ uint16_t g_pingN = 0;                   // a link test asked
 bool g_selfTestReq = false;
 volatile bool g_booting = false;        // doBoot runs: its timeouts are the start's, not losses
 efr::LinkStats g_lstats;
-efr::Spectrum g_spec;
+efr::Spectrum& efrSpec() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
+  static efr::Spectrum* p = bigNew<efr::Spectrum>();
+  return *p;
+}
 // (radio modes) what the EFR32 runs as; a switch's mode (the install going on); a reset under the bridge asked
 volatile int g_mode = efr::MODE_ZIGMON;
 int g_imgMode = -1;
@@ -69,10 +75,18 @@ uint8_t g_lch = 0;
 bool g_listen = false;
 uint32_t g_listenGen = 0;
 struct Tx { lr::GfskCfg c; uint8_t ch[efr::MAX_GFSK_CH], nch, n; uint8_t d[efr::MAX_GFSK_LEN]; uint16_t repeats; };
-Tx g_txq[TXQ];
+struct efrTxqBox { Tx a[TXQ]; };
+Tx (&efrTxq())[TXQ] {   // (1.3.0, RAM) in PSRAM, made on first use (was a .bss array)
+  static efrTxqBox* p = bigNew<efrTxqBox>();
+  return p->a;
+}
 uint8_t g_txn = 0;
 struct Rx { uint8_t ch, n; int8_t rssi; uint8_t d[efr::MAX_GFSK_LEN]; };
-Rx g_rxq[RXQ];
+struct efrRxqBox { Rx a[RXQ]; };
+Rx (&efrRxq())[RXQ] {   // (1.3.0, RAM) in PSRAM, made on first use (was a .bss array)
+  static efrRxqBox* p = bigNew<efrRxqBox>();
+  return p->a;
+}
 uint8_t g_rxHead = 0, g_rxTail = 0;
 // BLE advertising requests
 struct AdvReq { bool stop; efr::BleAdv a; };
@@ -84,13 +98,13 @@ void note(const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
   Lock l;
-  vsnprintf(g_st.note, sizeof g_st.note, fmt, ap);
+  vsnprintf(efrSt().note, sizeof efrSt().note, fmt, ap);
   va_end(ap);
 }
 
 void setState(State s) {
   Lock l;
-  g_st.state = s;
+  efrSt().state = s;
 }
 
 // ---- pins and the UART (the task only) -------------------------------------------------------------
@@ -152,7 +166,7 @@ void resetInto(bool bootloader) {
   holdReset();
   delay(20);
   if (w.rst >= 0) pinMode((uint8_t)w.rst, INPUT);   // released: its pull-up lets it run
-  g_st.resets++;
+  efrSt().resets++;
 }
 
 // A line the EFR32 may drive (its TX, its RTS): driven by the ESP32 for the discovery only when it
@@ -200,7 +214,7 @@ void discovery() {
   if (w.cts >= 0) pinMode((uint8_t)w.cts, INPUT);
   if (w.rts >= 0) digitalWrite((uint8_t)w.rts, LOW);
   Lock l;
-  for (int i = 0; i < 4; i++) g_st.drovePins[i] = drive[i];
+  for (int i = 0; i < 4; i++) efrSt().drovePins[i] = drive[i];
 }
 
 // ---- frames (the task only) ----------------------------------------------------------------------------
@@ -244,8 +258,8 @@ int call(uint8_t type, const uint8_t* p, size_t n, efr::Frame* ans, uint32_t tim
           {
             Lock l;
             g_lstats.count(booting, true);
-            g_st.requests = g_lstats.requests;
-            g_st.bootRequests = g_lstats.bootRequests;
+            efrSt().requests = g_lstats.requests;
+            efrSt().bootRequests = g_lstats.bootRequests;
           }
           // the rest of what was read: more frames
           for (int j = i + 1; j < k; j++)
@@ -257,17 +271,17 @@ int call(uint8_t type, const uint8_t* p, size_t n, efr::Frame* ans, uint32_t tim
   }
   Lock l;
   g_lstats.count(booting, false);
-  g_st.requests = g_lstats.requests;
-  g_st.timeouts = g_lstats.timeouts;
-  g_st.bootRequests = g_lstats.bootRequests;
-  g_st.bootTimeouts = g_lstats.bootTimeouts;
+  efrSt().requests = g_lstats.requests;
+  efrSt().timeouts = g_lstats.timeouts;
+  efrSt().bootRequests = g_lstats.bootRequests;
+  efrSt().bootTimeouts = g_lstats.bootTimeouts;
   return -1;
 }
 
 void dispatch(const efr::Frame& f) {
   if (g_haveEvSeq && f.type != efr::EV_BOOT) {
     uint8_t lost = efr::lostBetween(g_evSeq, f.seq);
-    if (lost) { Lock l; g_st.lost += lost; }
+    if (lost) { Lock l; efrSt().lost += lost; }
   }
   g_haveEvSeq = true;
   g_evSeq = f.seq;
@@ -283,17 +297,17 @@ void dispatch(const efr::Frame& f) {
       memcpy(b.data, a.data, a.n);
       blescan::inject(b);
       Lock l;
-      g_st.advs++;
+      efrSt().advs++;
       return;
     }
     case efr::EV_GFSK: {
       efr::Gfsk g;
       if (!efr::parseGfsk(f.payload, f.len, &g)) return;
       Lock l;
-      g_st.gfsk++;
+      efrSt().gfsk++;
       uint8_t next = (uint8_t)((g_rxHead + 1) % RXQ);
       if (next == g_rxTail) g_rxTail = (uint8_t)((g_rxTail + 1) % RXQ);   // full: the oldest goes
-      Rx& r = g_rxq[g_rxHead];
+      Rx& r = efrRxq()[g_rxHead];
       r.ch = g.ch;
       r.rssi = g.rssi;
       r.n = g.n;
@@ -306,8 +320,8 @@ void dispatch(const efr::Frame& f) {
       if (!e) return;
       if (efr::parseEnergy(f.payload, f.len, e)) {
         Lock l;
-        g_spec.add(*e, nowUnix());
-        g_st.sweeps++;
+        efrSpec().add(*e, nowUnix());
+        efrSt().sweeps++;
       }
       free(e);
       return;
@@ -316,7 +330,7 @@ void dispatch(const efr::Frame& f) {
       efr::Boot b;
       if (efr::parseBoot(f.payload, f.len, &b)) {
         Lock l;
-        memcpy(g_st.pins, b.pins, 4);
+        memcpy(efrSt().pins, b.pins, 4);
         g_wantGen++;   // it started again: tell it everything again
         g_listenGen++;
       }
@@ -410,8 +424,8 @@ int sendQueued() {
   {
     Lock l;
     if (!g_txn) return 0;
-    t = g_txq[0];
-    memmove(g_txq, g_txq + 1, sizeof(Tx) * (g_txn - 1));
+    t = efrTxq()[0];
+    memmove(efrTxq(), efrTxq() + 1, sizeof(Tx) * (g_txn - 1));
     g_txn--;
   }
   if (!sendCfg(t.c)) return 0;
@@ -452,10 +466,10 @@ bool fetchInfo() {
   efr::Info i;
   if (!efr::parseInfo(a.payload, a.len, &i)) return false;
   Lock l;
-  g_st.info = i;
-  g_st.haveInfo = true;
-  memcpy(g_st.pins, i.pins, 4);
-  g_st.badFrames = g_dec.bad();
+  efrSt().info = i;
+  efrSt().haveInfo = true;
+  memcpy(efrSt().pins, i.pins, 4);
+  efrSt().badFrames = g_dec.bad();
   return true;
 }
 
@@ -486,7 +500,7 @@ struct BootFlag {
   ~BootFlag() { g_booting = false; }
 };
 
-// (radio modes) the probes of a foreign firmware at its own speed; what they read into g_st.detail
+// (radio modes) the probes of a foreign firmware at its own speed; what they read into efrSt().detail
 efr::Firmware probeAsh(uint8_t* rx, size_t cap) {
   if (!uartOpen(BOOT_BAUD)) return efr::FW_NONE;
   size_t n = listen115(efr::ASH_RST, sizeof efr::ASH_RST, rx, cap, 1200);
@@ -495,8 +509,8 @@ efr::Firmware probeAsh(uint8_t* rx, size_t cap) {
     uint8_t av = 0;
     int rc = efr::ashResetCode(rx, n, &av);
     Lock l;
-    if (rc >= 0) snprintf(g_st.detail, sizeof g_st.detail, "ASH v%u, reset code 0x%02X", av, (unsigned)rc);
-    else copyStr(g_st.detail, sizeof g_st.detail, "ASH");
+    if (rc >= 0) snprintf(efrSt().detail, sizeof efrSt().detail, "ASH v%u, reset code 0x%02X", av, (unsigned)rc);
+    else copyStr(efrSt().detail, sizeof efrSt().detail, "ASH");
   }
   return fw;
 }
@@ -506,11 +520,11 @@ efr::Firmware probeSpinel(uint8_t* rx, size_t cap) {
   uint8_t req[16];
   size_t m = efr::spinelVersionRequest(1, req, sizeof req);
   size_t n = listen115(req, m, rx, cap, 600);
-  char ver[sizeof g_st.detail];
+  char ver[sizeof efrSt().detail];
   bool reset = false;
   if (!efr::spinelVersion(rx, n, ver, sizeof ver, &reset) && !efr::looksHdlc(rx, n)) return n ? efr::FW_OTHER : efr::FW_NONE;
   Lock l;
-  copyStr(g_st.detail, sizeof g_st.detail, ver[0] ? ver : "Spinel");
+  copyStr(efrSt().detail, sizeof efrSt().detail, ver[0] ? ver : "Spinel");
   return efr::FW_SPINEL;
 }
 
@@ -525,9 +539,9 @@ void doBootAs(int mode, uint32_t pingMs) {
   g_dec.reset();
   {
     Lock l;
-    g_st.detail[0] = 0;
-    g_st.cli = false;
-    g_st.mode = (uint8_t)mode;
+    efrSt().detail[0] = 0;
+    efrSt().cli = false;
+    efrSt().mode = (uint8_t)mode;
   }
   uint8_t* rx = (uint8_t*)malloc(1024);
   efr::Firmware fw = efr::FW_NONE;
@@ -568,28 +582,28 @@ void doBootAs(int mode, uint32_t pingMs) {
   efr::Decision d = efr::decide(mode, fw, cli);
   {
     Lock l;
-    g_st.firmware = fw;
-    g_st.cli = cli;
-    g_st.modeState = d.state;
-    if (fw != efr::FW_ZIGMON) g_st.haveInfo = false;
+    efrSt().firmware = fw;
+    efrSt().cli = cli;
+    efrSt().modeState = d.state;
+    if (fw != efr::FW_ZIGMON) efrSt().haveInfo = false;
   }
   if (fw == efr::FW_ZIGMON && d.state == efr::MS_RUNNING) {
     fetchInfo();
     g_appliedGen = g_appliedListen = 0xFFFFFFFF;
     setState(S_READY);
-    note("ZIGMon radio %u.%u.%u answers", g_st.info.ver[0], g_st.info.ver[1], g_st.info.ver[2]);
-    LOGI(TAG, "ZIGMon radio %u.%u.%u is up", g_st.info.ver[0], g_st.info.ver[1], g_st.info.ver[2]);
+    note("ZIGMon radio %u.%u.%u answers", efrSt().info.ver[0], efrSt().info.ver[1], efrSt().info.ver[2]);
+    LOGI(TAG, "ZIGMon radio %u.%u.%u is up", efrSt().info.ver[0], efrSt().info.ver[1], efrSt().info.ver[2]);
     return;
   }
   if (fw == efr::FW_ZIGMON) {   // ours, in another mode
     Lock l;
-    g_st.haveInfo = false;
+    efrSt().haveInfo = false;
   }
   if (d.state == efr::MS_RUNNING && d.bridge) {
     char err[96] = {0};
     if (uartOpen(mi.baud) && efr32bridge::open(mode, (int)PORT, err, sizeof err)) {
       setState(S_BRIDGE);
-      note("%s answers%s%s: bridged to TCP", mi.label, g_st.detail[0] ? ", " : "", g_st.detail);
+      note("%s answers%s%s: bridged to TCP", mi.label, efrSt().detail[0] ? ", " : "", efrSt().detail);
     } else {
       setState(S_BRIDGE);
       note("%s answers, but the bridge did not start: %s", mi.label, err[0] ? err : "the UART did not start");
@@ -623,7 +637,7 @@ void doBootAs(int mode, uint32_t pingMs) {
 
 void doBoot(uint32_t pingMs) { doBootAs(g_mode, pingMs); }
 
-// The bootloader's menu; its version into g_st.bootloader. False when it does not answer.
+// The bootloader's menu; its version into efrSt().bootloader. False when it does not answer.
 bool enterBootloader() {
   resetInto(true);
   delay(60);
@@ -642,7 +656,7 @@ bool enterBootloader() {
     if (b.menu || b.gecko) {
       ok = true;
       Lock l;
-      copyStr(g_st.bootloader, sizeof g_st.bootloader, b.version[0] ? b.version : "?");
+      copyStr(efrSt().bootloader, sizeof efrSt().bootloader, b.version[0] ? b.version : "?");
     }
   }
   free(t);
@@ -671,9 +685,9 @@ void loadKept() {
   if (g_kept) bigFree(g_kept);
   g_kept = d;
   g_keptN = size;
-  copyStr(g_st.keptVersion, sizeof g_st.keptVersion, ver);
-  g_st.keptSize = (uint32_t)size;
-  g_st.keptOnData = true;
+  copyStr(efrSt().keptVersion, sizeof efrSt().keptVersion, ver);
+  efrSt().keptSize = (uint32_t)size;
+  efrSt().keptOnData = true;
 }
 
 // After a good install: this image is the one to go back to next time (taken over; the built-in one is never copied).
@@ -691,9 +705,9 @@ void keep(uint8_t* data, size_t n, const char* version) {
   if (g_kept && g_kept != data) bigFree(g_kept);
   g_kept = data;
   g_keptN = data ? n : 0;
-  copyStr(g_st.keptVersion, sizeof g_st.keptVersion, data ? version : "");
-  g_st.keptSize = data ? (uint32_t)n : 0;
-  g_st.keptOnData = onData;
+  copyStr(efrSt().keptVersion, sizeof efrSt().keptVersion, data ? version : "");
+  efrSt().keptSize = data ? (uint32_t)n : 0;
+  efrSt().keptOnData = onData;
 }
 
 // The device's side of efr::installSafe: the Gecko bootloader over XMODEM, and a restart into the application.
@@ -702,16 +716,16 @@ class DevFlasher : public efr::Flasher {
   Tx flash(const uint8_t* img, size_t n, char* msg, size_t cap) override {
     {
       Lock l;
-      g_st.state = S_FLASHING;
-      g_st.flashTotal = (uint32_t)n;
-      g_st.flashSent = 0;
+      efrSt().state = S_FLASHING;
+      efrSt().flashTotal = (uint32_t)n;
+      efrSt().flashSent = 0;
     }
     note("installing: entering the bootloader");
     if (!enterBootloader()) {
       snprintf(msg, cap, "the Gecko bootloader did not answer");
       return TX_NOT_STARTED;
     }
-    note("installing over XMODEM (Gecko bootloader %s)", g_st.bootloader);
+    note("installing over XMODEM (Gecko bootloader %s)", efrSt().bootloader);
     uartWrite((const uint8_t*)"1", 1);
     efr::Xmodem x;
     x.begin(img, n, (uint32_t)millis());
@@ -729,7 +743,7 @@ class DevFlasher : public efr::Flasher {
       size_t o = x.tick((uint32_t)millis(), out);
       if (o) uartWrite(out, o);
       Lock l;
-      g_st.flashSent = (uint32_t)x.sentBytes();
+      efrSt().flashSent = (uint32_t)x.sentBytes();
     }
     if (x.state() != efr::Xmodem::DONE) {
       snprintf(msg, cap, "%s", x.state() == efr::Xmodem::FAILED ? x.error() : "it took longer than 10 minutes");
@@ -758,13 +772,13 @@ class DevFlasher : public efr::Flasher {
   bool bootOurs(uint32_t ms, uint8_t ver[3]) override {
     doBootAs(efr::MODE_ZIGMON, ms);
     Lock l;
-    if (g_st.state != S_READY) return false;
-    memcpy(ver, g_st.info.ver, 3);
+    if (efrSt().state != S_READY) return false;
+    memcpy(ver, efrSt().info.ver, 3);
     return true;
   }
   void phase(const char* what) override {
     Lock l;
-    copyStr(g_st.flashPhase, sizeof g_st.flashPhase, what);
+    copyStr(efrSt().flashPhase, sizeof efrSt().flashPhase, what);
   }
   // (radio modes) the coordinator must answer ASH, the RCP Spinel (doBootAs asks it at its speed first, then everything)
   bool bootForeign(uint8_t expect, uint32_t ms) override {
@@ -774,7 +788,7 @@ class DevFlasher : public efr::Flasher {
     do {
       doBootAs(m, 1500);
       Lock l;
-      if (g_st.firmware == expect) return true;
+      if (efrSt().firmware == expect) return true;
     } while ((uint32_t)millis() - t0 < ms);
     return false;
   }
@@ -793,8 +807,8 @@ void doInstall() {
     toMode = g_imgMode;
     fromMode = g_mode;
     g_imgMode = -1;
-    g_st.switchTo = (int8_t)toMode;
-    g_st.switchFrom = (int8_t)fromMode;
+    efrSt().switchTo = (int8_t)toMode;
+    efrSt().switchFrom = (int8_t)fromMode;
     data = g_img;
     n = g_imgN;
     builtin = g_imgBuiltin;
@@ -802,15 +816,15 @@ void doInstall() {
     g_img = nullptr;
     g_imgPending = false;
     from[0] = 0;
-    if (g_st.firmware == efr::FW_ZIGMON && g_st.haveInfo) efr::versionText3(g_st.info.ver, from, sizeof from);
-    g_st.state = S_FLASHING;
-    g_st.flashTotal = (uint32_t)n;
-    g_st.flashSent = 0;
-    g_st.flashOk = false;
-    g_st.flashRestored = false;
-    g_st.flashResult[0] = 0;
-    copyStr(g_st.flashSource, sizeof g_st.flashSource, source);
-    copyStr(g_st.flashFrom, sizeof g_st.flashFrom, from);
+    if (efrSt().firmware == efr::FW_ZIGMON && efrSt().haveInfo) efr::versionText3(efrSt().info.ver, from, sizeof from);
+    efrSt().state = S_FLASHING;
+    efrSt().flashTotal = (uint32_t)n;
+    efrSt().flashSent = 0;
+    efrSt().flashOk = false;
+    efrSt().flashRestored = false;
+    efrSt().flashResult[0] = 0;
+    copyStr(efrSt().flashSource, sizeof efrSt().flashSource, source);
+    copyStr(efrSt().flashFrom, sizeof efrSt().flashFrom, from);
   }
   loadKept();
   efr::Image next, bi, kept;
@@ -821,8 +835,8 @@ void doInstall() {
   const efr::Image* fallback = efr::pickFallback(from, haveKept ? &kept : nullptr, &bi);
   {
     Lock l;
-    g_st.flashKind = next.kind;
-    copyStr(g_st.flashVersion, sizeof g_st.flashVersion, next.version);
+    efrSt().flashKind = next.kind;
+    copyStr(efrSt().flashVersion, sizeof efrSt().flashVersion, next.version);
   }
   LOGI(TAG, "install: %s %s from %s (running %s; going back to %s %s if it does not answer)",
        next.kind == efr::GBL_ZIGMON ? "ZIGMon radio" : efr::gblKindName(next.kind), next.version, source, from[0] ? from : "another firmware",
@@ -836,7 +850,7 @@ void doInstall() {
     LOGI(TAG, "radio mode: %s (asked: %s)", efr::modeInfo(now).id, efr::modeInfo(toMode).id);
   }
   // a foreign image, or one not ours that broke: what runs now is detected as at every start
-  if (g_st.state == S_FLASHING || (toMode >= 0 && g_st.mode != (uint8_t)g_mode)) doBoot();
+  if (efrSt().state == S_FLASHING || (toMode >= 0 && efrSt().mode != (uint8_t)g_mode)) doBoot();
   if (o.ok && next.kind == efr::GBL_ZIGMON) {
     if (builtin) keep(nullptr, 0, "");                        // the built-in one runs: it is the fallback itself
     else { keep(data, n, next.version); data = nullptr; }    // taken over
@@ -847,14 +861,14 @@ void doInstall() {
   char msg[200];
   snprintf(msg, sizeof msg, "%s", o.msg);
   if (o.ok && next.kind != efr::GBL_ZIGMON)
-    snprintf(msg + strlen(msg), sizeof msg - strlen(msg), "; now: %s", efr::firmwareLabel(g_st.firmware));
+    snprintf(msg + strlen(msg), sizeof msg - strlen(msg), "; now: %s", efr::firmwareLabel(efrSt().firmware));
   Lock l;
-  g_st.switchTo = g_st.switchFrom = -1;
-  g_st.flashOk = o.ok;
-  g_st.flashRestored = o.restored;
-  copyStr(g_st.flashResult, sizeof g_st.flashResult, msg);
-  g_st.flashAt = nowUnix();
-  g_st.flashPhase[0] = 0;
+  efrSt().switchTo = efrSt().switchFrom = -1;
+  efrSt().flashOk = o.ok;
+  efrSt().flashRestored = o.restored;
+  copyStr(efrSt().flashResult, sizeof efrSt().flashResult, msg);
+  efrSt().flashAt = nowUnix();
+  efrSt().flashPhase[0] = 0;
   LOGI(TAG, "install: %s", msg);
 }
 
@@ -871,14 +885,14 @@ void doLinkTest(uint16_t n) {
     ps.add(st == efr::ST_OK && a.len == 1 + sizeof hello, us, retried);
     {
       Lock l;
-      g_st.ping = ps;
+      efrSt().ping = ps;
     }
     readFrames(2);
   }
   Lock l;
-  g_st.ping = ps;
-  g_st.pingRunning = false;
-  g_st.pingAt = nowUnix();
+  efrSt().ping = ps;
+  efrSt().pingRunning = false;
+  efrSt().pingAt = nowUnix();
 }
 
 // (1.3.0) the radio self-test (SELFTEST): RX on 2440 MHz for 1 s, then one advertisement
@@ -892,12 +906,12 @@ void doSelfTest() {
   bool ok = st == efr::ST_OK && efr::parseSelfTest(a.payload, a.len, &t);
   fetchInfo();
   Lock l;
-  g_st.selfTestRunning = false;
-  g_st.haveSelfTest = ok;
-  g_st.selfTest = t;
-  g_st.selfTestAt = nowUnix();
-  if (ok) efr::selfTestVerdict(t, g_st.haveInfo ? &g_st.info : nullptr, g_st.selfTestVerdict, sizeof g_st.selfTestVerdict);
-  else snprintf(g_st.selfTestVerdict, sizeof g_st.selfTestVerdict, "%s", st < 0 ? "no answer to the self-test" : "the self-test was refused (an older ZIGMon radio?)");
+  efrSt().selfTestRunning = false;
+  efrSt().haveSelfTest = ok;
+  efrSt().selfTest = t;
+  efrSt().selfTestAt = nowUnix();
+  if (ok) efr::selfTestVerdict(t, efrSt().haveInfo ? &efrSt().info : nullptr, efrSt().selfTestVerdict, sizeof efrSt().selfTestVerdict);
+  else snprintf(efrSt().selfTestVerdict, sizeof efrSt().selfTestVerdict, "%s", st < 0 ? "no answer to the self-test" : "the self-test was refused (an older ZIGMon radio?)");
   g_appliedGen = g_appliedListen = 0xFFFFFFFF;   // what it does is set again
 }
 
@@ -949,7 +963,7 @@ void taskMain(void*) {
       stt = g_selfTestReq;
       g_redetect = g_readBl = g_selfTestReq = false;
       g_pingN = 0;
-      s = g_st.state;
+      s = efrSt().state;
     }
     if (inst) doInstall();
     else if (pings && s == S_READY) doLinkTest(pings);
@@ -960,12 +974,12 @@ void taskMain(void*) {
       resetInto(false);
       efr32bridge::radioReset();
       Lock l;
-      g_st.radioResets++;
+      efrSt().radioResets++;
       LOGI(TAG, "the radio was reset (RESET pulsed) under the bridge");
     } else if (rst) {
       doBoot();
       Lock l;
-      g_st.radioResets++;
+      efrSt().radioResets++;
     } else if (s == S_READY) serviceReady();
     else if (s == S_BRIDGE) efr32bridge::service(10);
     else vTaskDelay(pdMS_TO_TICKS(100));
@@ -988,15 +1002,15 @@ void ensureMutex() {
 // ---- the link the Light remotes module drives ----------------------------------------------------------------
 class Link : public lr::GfskLink {
  public:
-  bool ready() override { ensureMutex(); Lock l; return g_st.state == S_READY; }
+  bool ready() override { ensureMutex(); Lock l; return efrSt().state == S_READY; }
   const char* problem() override {
     ensureMutex();
     Lock l;
     if (!g_run) return "the EFR32 radio module (efr32radio) is off";
-    if (g_st.state == S_READY) return "";
+    if (efrSt().state == S_READY) return "";
     if (g_mode != efr::MODE_ZIGMON)
       return "the EFR32 runs in another radio mode (Zigbee or Thread): its BLE and 2.4 GHz features are off";
-    if (g_st.state == S_FOREIGN) return "the EFR32 runs another firmware: install ZIGMon radio (EFR32 radio page)";
+    if (efrSt().state == S_FOREIGN) return "the EFR32 runs another firmware: install ZIGMon radio (EFR32 radio page)";
     return "the EFR32 is not ready yet";
   }
   void listen(const lr::GfskCfg& c, uint8_t ch) override {
@@ -1017,8 +1031,8 @@ class Link : public lr::GfskLink {
   bool send(const lr::GfskCfg& c, const uint8_t* chs, uint8_t nch, const uint8_t* d, uint8_t n, uint16_t repeats) override {
     if (!nch || nch > efr::MAX_GFSK_CH || !n || n > efr::MAX_GFSK_LEN) return false;
     Lock l;
-    if (g_txn >= TXQ || g_st.state != S_READY) return false;
-    Tx& t = g_txq[g_txn++];
+    if (g_txn >= TXQ || efrSt().state != S_READY) return false;
+    Tx& t = efrTxq()[g_txn++];
     t.c = c;
     memcpy(t.ch, chs, nch);
     t.nch = nch;
@@ -1030,7 +1044,7 @@ class Link : public lr::GfskLink {
   bool poll(uint8_t* ch, int8_t* rssi, uint8_t* d, uint8_t cap, uint8_t* n) override {
     Lock l;
     if (g_rxTail == g_rxHead) return false;
-    const Rx& r = g_rxq[g_rxTail];
+    const Rx& r = efrRxq()[g_rxTail];
     *ch = r.ch;
     *rssi = r.rssi;
     *n = r.n;
@@ -1085,7 +1099,7 @@ Want defaults() {
 Status status() {
   ensureMutex();
   Lock l;
-  return g_st;
+  return efrSt();
 }
 
 void start(const Want& w) {
@@ -1098,10 +1112,10 @@ void start(const Want& w) {
     Lock l;
     g_want = w;
     g_wantGen++;
-    g_st.state = S_STARTING;
-    g_st.mode = (uint8_t)g_mode;
-    g_st.switchTo = g_st.switchFrom = -1;
-    g_spec.clear();
+    efrSt().state = S_STARTING;
+    efrSt().mode = (uint8_t)g_mode;
+    efrSt().switchTo = efrSt().switchFrom = -1;
+    efrSpec().clear();
   }
   g_run = true;
   if (xTaskCreatePinnedToCore(taskMain, "efr32", 6144, nullptr, 5, &g_task, 1) != pdPASS) {
@@ -1155,7 +1169,7 @@ bool installFrom(uint8_t* data, size_t n, const char* source, String& err) {
   if (why) { err = why; if (data) bigFree(data); return false; }
   Lock l;
   if (!g_run) { err = "switch the EFR32 radio module on first"; if (data) bigFree(data); return false; }
-  if (g_imgPending || g_st.state == S_FLASHING) { err = "an install is already running"; if (data) bigFree(data); return false; }
+  if (g_imgPending || efrSt().state == S_FLASHING) { err = "an install is already running"; if (data) bigFree(data); return false; }
   g_img = data;
   g_imgN = len;
   g_imgBuiltin = data == nullptr;
@@ -1168,9 +1182,9 @@ void setMode(int m) {
   if (m < 0 || m >= efr::MODE_COUNT) return;
   ensureMutex();
   Lock l;
-  if (g_mode == m && g_st.mode == (uint8_t)m) return;
+  if (g_mode == m && efrSt().mode == (uint8_t)m) return;
   g_mode = m;
-  g_st.mode = (uint8_t)m;
+  efrSt().mode = (uint8_t)m;
   if (g_run) g_redetect = true;   // looked at again in this mode (nothing is written)
 }
 
@@ -1199,7 +1213,7 @@ bool resetRadio(String& err) {
   ensureMutex();
   Lock l;
   if (!g_run) { err = "the EFR32 radio module is off"; return false; }
-  if (g_st.state == S_FLASHING || g_imgPending) { err = "an install is running"; return false; }
+  if (efrSt().state == S_FLASHING || g_imgPending) { err = "an install is running"; return false; }
   g_resetReq = true;
   return true;
 }
@@ -1207,35 +1221,35 @@ bool resetRadio(String& err) {
 void runningVersion(char* out, size_t cap) {
   ensureMutex();
   Lock l;
-  if (g_st.firmware == efr::FW_ZIGMON && g_st.haveInfo) efr::versionText3(g_st.info.ver, out, cap);
+  if (efrSt().firmware == efr::FW_ZIGMON && efrSt().haveInfo) efr::versionText3(efrSt().info.ver, out, cap);
   else if (cap) out[0] = 0;
 }
 
 bool linkTest(uint16_t n, String& err) {
   ensureMutex();
   Lock l;
-  if (g_st.state != S_READY) { err = "ZIGMon radio is not running"; return false; }
-  if (g_st.pingRunning || g_st.selfTestRunning) { err = "a test is already running"; return false; }
+  if (efrSt().state != S_READY) { err = "ZIGMon radio is not running"; return false; }
+  if (efrSt().pingRunning || efrSt().selfTestRunning) { err = "a test is already running"; return false; }
   g_pingN = n < 1 ? 1 : n > 500 ? 500 : n;
-  g_st.pingRunning = true;
-  g_st.ping = efr::PingStats();
+  efrSt().pingRunning = true;
+  efrSt().ping = efr::PingStats();
   return true;
 }
 
 bool radioSelfTest(String& err) {
   ensureMutex();
   Lock l;
-  if (g_st.state != S_READY) { err = "ZIGMon radio is not running"; return false; }
-  if (g_st.pingRunning || g_st.selfTestRunning) { err = "a test is already running"; return false; }
+  if (efrSt().state != S_READY) { err = "ZIGMon radio is not running"; return false; }
+  if (efrSt().pingRunning || efrSt().selfTestRunning) { err = "a test is already running"; return false; }
   g_selfTestReq = true;
-  g_st.selfTestRunning = true;
+  efrSt().selfTestRunning = true;
   return true;
 }
 
 void spectrumJson(JsonObject o, bool waterfall) {
   ensureMutex();
   Lock l;
-  const efr::Spectrum& s = g_spec;
+  const efr::Spectrum& s = efrSpec();
   o["start_mhz"] = 2400;
   o["step_mhz"] = 1;
   o["sweeps"] = s.sweeps();
@@ -1267,13 +1281,13 @@ void spectrumJson(JsonObject o, bool waterfall) {
 void zigbeeNoise(int8_t out[16]) {
   ensureMutex();
   Lock l;
-  for (uint8_t ch = 11; ch <= 26; ch++) out[ch - 11] = g_spec.zigbee(ch);
+  for (uint8_t ch = 11; ch <= 26; ch++) out[ch - 11] = efrSpec().zigbee(ch);
 }
 
 bool bleTxReady() {
   ensureMutex();
   Lock l;
-  return g_st.state == S_READY && g_st.haveInfo && (g_st.info.caps & efr::CAP_BLE_TX);
+  return efrSt().state == S_READY && efrSt().haveInfo && (efrSt().info.caps & efr::CAP_BLE_TX);
 }
 
 bool bleAdvertise(uint8_t slot, const uint8_t* adv, uint8_t n, uint16_t intervalMs, uint16_t count, bool randomAddr,
@@ -1281,7 +1295,7 @@ bool bleAdvertise(uint8_t slot, const uint8_t* adv, uint8_t n, uint16_t interval
   if (slot >= efr::ADV_SLOTS || n > efr::MAX_ADV_DATA) return false;
   ensureMutex();
   Lock l;
-  if (g_st.state != S_READY || g_advn >= 4) return false;
+  if (efrSt().state != S_READY || g_advn >= 4) return false;
   AdvReq& r = g_advq[g_advn++];
   memset(&r, 0, sizeof r);
   r.a.slot = slot;
@@ -1299,7 +1313,7 @@ bool bleAdvertise(uint8_t slot, const uint8_t* adv, uint8_t n, uint16_t interval
 bool bleAdvStop(uint8_t slot) {
   ensureMutex();
   Lock l;
-  if (g_st.state != S_READY || g_advn >= 4) return false;
+  if (efrSt().state != S_READY || g_advn >= 4) return false;
   AdvReq& r = g_advq[g_advn++];
   memset(&r, 0, sizeof r);
   r.stop = true;

@@ -926,9 +926,9 @@
 
     // -- status
     const stats = (pairs) => h('div.stats', pairs.filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => h('div.stat', h('span', k), h('b', v))));
-    const now = h('div.card', h('h2', icon(eth ? 'wifi' : 'globe'), eth ? 'Wi-Fi now' : 'Now', h('span.right', st.wifi_off ? badge('Radio off', 'plain') : bars(st.rssi))),
+    const now = h('div.card', h('h2', icon(eth ? 'wifi' : 'globe'), eth ? 'Wi-Fi now' : 'Now', h('span.right', st.wifi_off ? badge(st.wifi_parked ? 'Radio idle' : 'Radio off', 'plain') : bars(st.rssi))),
       stats([['IP address', st.ip && h('span.mono', st.ip)], ['Mask', st.mask && h('span.mono', st.mask)], ['Router', st.gw && h('span.mono', st.gw)],
-        ['DNS', st.dns1 && h('span.mono', st.dns1 + (st.dns2 ? ', ' + st.dns2 : ''))], ['Wi-Fi', st.ssid], ['Signal', st.connected ? st.rssi + ' dBm' : st.wifi_off ? 'radio off (Ethernet only)' : !st.ssid ? 'not set up' : est.connected ? 'standby: Ethernet carries the gateway' : 'not connected'],
+        ['DNS', st.dns1 && h('span.mono', st.dns1 + (st.dns2 ? ', ' + st.dns2 : ''))], ['Wi-Fi', st.ssid], ['Signal', st.connected ? st.rssi + ' dBm' : st.wifi_parked ? 'radio idle: Ethernet carries the gateway' : st.wifi_off ? 'radio off (Ethernet only)' : !st.ssid ? 'not set up' : est.connected ? 'standby: Ethernet carries the gateway' : 'not connected'],
         ['Channel', st.channel], ['Access point', st.bssid && h('span.mono', st.bssid)], ['MAC', st.mac && h('span.mono', st.mac)],
         ['TX power', st.tx_dbm ? st.tx_dbm + ' dBm' : ''], ['Power save', st.connected ? (st.sleep ? 'on' : 'off') : '']]));
 
@@ -1320,7 +1320,12 @@
       m.psram_expected && m.psram_total + 524288 < m.psram_expected ? banner('warn', 'alert', 'The board has ' + Math.round(m.psram_expected / 1048576) + ' MB of PSRAM, but ' + (m.psram_total ? KB(m.psram_total) : 'none') + ' is in use: build with Tools \u203a PSRAM \u203a QSPI PSRAM.') : null,
       h('div', { style: 'height:4px' }),
       kv([['Largest internal block', KB(m.int_largest)], ['Internal, lowest since boot', KB(m.int_min)], ['All heaps, lowest since boot', KB(m.heap_min)],
-        ['TLS (mbedTLS) memory', m.tls_alloc], ['Network worker', m.worker]]),
+        // (1.3.0, RAM) the lowest sample (every 5 s) and when, failed allocations, a slow decline, what malloc() puts in PSRAM
+        m.lowest ? ['Lowest sampled', KB(m.lowest.free) + ' free (' + dur(m.lowest.free_at) + ' after boot), largest block ' + KB(m.lowest.largest)] : null,
+        m.declining ? ['Trend', h('b', 'falling ~' + KB(m.decline_per_hour) + ' an hour for 6 hours')] : null,
+        m.failed && m.failed.count ? ['Failed allocations', m.failed.count + ' (the last: ' + m.failed.size + ' B in ' + m.failed.task + ')'] : null,
+        ['TLS (mbedTLS) memory', m.tls_alloc], m.malloc_psram_above ? ['Other allocations', 'above ' + m.malloc_psram_above + ' B in PSRAM'] : null,
+        ['Network worker', m.worker]].filter(Boolean)),
       (m.tasks || []).length ? h('div.help', { style: 'margin-top:12px' }, 'Stack never used so far: ' + m.tasks.map((t) => t.name + ' ' + KB(t.free)).join(', ')) : null]);
     return c;
   }

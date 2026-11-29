@@ -18,3 +18,4 @@ void vTaskDelete(TaskHandle_t);
 BaseType_t xTaskNotifyGive(TaskHandle_t);
 uint32_t ulTaskNotifyTake(BaseType_t clearOnExit, TickType_t wait);
 void vTaskDelay(TickType_t);
+char* pcTaskGetName(TaskHandle_t task);

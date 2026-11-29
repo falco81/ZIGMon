@@ -20,6 +20,8 @@
 #if __has_include(<NimBLEHIDDevice.h>)
 #  include <NimBLEHIDDevice.h>   // 2.x: not included by NimBLEDevice.h
 #endif
+#include "core_json.h"
+#include "core_mem.h"
 #include "core_nimble.h"
 
 #include <Preferences.h>
@@ -353,6 +355,12 @@ class Hid : public Module, public ble::Peripheral {
     copyStr(g_advName, sizeof g_advName, set_.name);
   }
 
+  // (1.3.0, RAM) its GATT server, and NimBLE when no other BLE module runs
+  bool fitsToStart(char* why, size_t cap) override {
+    if (g_serverUp) return true;
+    if (ble::up()) return mem::fits(memwatch::C_HIDSERVER, 0, why, cap);
+    return mem::fits(memwatch::C_NIMBLE, mem::costOf(memwatch::C_HIDSERVER), why, cap);
+  }
   bool start() override {
     g_self = this;
     if (!g_evq) g_evq = xQueueCreate(8, sizeof(Ev));
@@ -747,7 +755,7 @@ class Hid : public Module, public ble::Peripheral {
     }
     if ((strcmp(sub, "key") == 0 && (argc == 3 || argc == 4)) || (strcmp(sub, "text") == 0 && argc >= 3)) {
       if (connIdx_ < 0) { p.println("no host is connected"); return true; }
-      JsonDocument d;
+      JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
       if (sub[0] == 'k') {
         d["key"] = argv[2];
         if (argc == 4) { d["mode"] = "hold"; d["ms"] = atoi(argv[3]); }
@@ -1174,6 +1182,7 @@ void SetupJob::run() {
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
   NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);   // the host's identity (IRK) too:
   NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);   // it is known again behind an RPA
+  uint32_t memBefore = mem::costBefore();   // (1.3.0, RAM) what the server takes
   g_srv = NimBLEDevice::createServer();
   if (!g_srv) { LOGE(MOD, "no GATT server"); g_setupQueued = false; return; }
   NimBLEDevice::setDeviceName(nm);
@@ -1193,6 +1202,7 @@ void SetupJob::run() {
   hidStart(g_hid, 0);
   g_hid->setBatteryLevel(100);
   g_srv->start();
+  mem::costAfter(memwatch::C_HIDSERVER, memBefore);
   // the hosts against NimBLE's bonds (one forgotten on the host's side alone is still bonded here)
   int nb = NimBLEDevice::getNumBonds();
   uint8_t bonded[hidbond::MAX_HOSTS + 2][6], types[hidbond::MAX_HOSTS + 2];
@@ -1219,8 +1229,7 @@ void SetupJob::run() {
 }  // namespace
 
 Module* blehidModule() {
-  static Hid m;
-  return &m;
+  return bigStatic<Hid>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
 }
 
 }  // namespace gw

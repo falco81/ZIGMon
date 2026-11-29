@@ -823,10 +823,13 @@ class LocalRules : public Module {
   }
 };
 
-LocalRules g_rules;
+LocalRules& rulesMod() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
+  static LocalRules* p = bigNew<LocalRules>();
+  return *p;
+}
 
 }  // namespace
 
-Module* localrulesModule() { return &g_rules; }
+Module* localrulesModule() { return &rulesMod(); }
 
 }  // namespace gw

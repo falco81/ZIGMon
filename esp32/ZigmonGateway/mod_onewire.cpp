@@ -670,10 +670,13 @@ class OneWire : public Module {
   }
 };
 
-OneWire g_ow;
+OneWire& owMod() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
+  static OneWire* p = bigNew<OneWire>();
+  return *p;
+}
 
 }  // namespace
 
-Module* onewireModule() { return &g_ow; }
+Module* onewireModule() { return &owMod(); }
 
 }  // namespace gw

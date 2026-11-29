@@ -169,7 +169,7 @@ int cloudFetch(const char* zone, const char* username, const char* password, Clo
       break;
     }
     {
-      JsonDocument filter;
+      JsonDocument filter(jsonAlloc());   // (1.3.0, RAM) PSRAM
       filter["access_token"] = true;
       filter["error"] = true;
       filter["error_description"] = true;
@@ -209,7 +209,7 @@ int cloudFetch(const char* zone, const char* username, const char* password, Clo
       err = String("the lock list could not be read (HTTP ") + st + ")";
       break;
     }
-    JsonDocument filter;
+    JsonDocument filter(jsonAlloc());   // (1.3.0, RAM) PSRAM
     filter[0]["lock_name"] = true;
     filter[0]["lock_sn"] = true;
     filter[0]["ble_sign_key"] = true;
