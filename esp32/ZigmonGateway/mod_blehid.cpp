@@ -12,6 +12,10 @@
 // NimBLE-Arduino 1.4 and 2.x: the HID device's, the advertising's and the callbacks' calls differ (below).
 #include "mod_blehid.h"
 
+#include "gw_config.h"
+
+#if GW_WITH_BLEHID
+
 #include <NimBLEDevice.h>
 #if __has_include(<NimBLEHIDDevice.h>)
 #  include <NimBLEHIDDevice.h>   // 2.x: not included by NimBLEDevice.h
@@ -1220,3 +1224,5 @@ Module* blehidModule() {
 }
 
 }  // namespace gw
+
+#endif  // GW_WITH_BLEHID

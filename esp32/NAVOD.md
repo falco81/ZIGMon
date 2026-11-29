@@ -1802,7 +1802,9 @@ s celým rádiem (předtím 100); vysílání se během každé BLE úlohy přer
 **Omezení.** Jedno spojení naráz; vypnutého hostitele po Bluetooth neprobudíte (mnoho televizí v pohotovosti
 neposlouchá); Power / Sleep jen tam, kde je hostitel zná; text jen tak, jak ho napíše americká klávesnice; vypnutí
 modulu nepotřebuje restart (služby zůstanou zaregistrované, ale nedosažitelné, až do něj). **Paměť**: GATT server a
-služby HID (několik KB interní RAM), úloha pro odesílání 3 KB, fronty (~2 KB) - jen když je zapnutý.
+služby HID (několik KB interní RAM), úloha pro odesílání 3 KB, fronty (~2 KB) - jen když je zapnutý. **Flash**: GATT
+server NimBLE a modul přidají do obrazu asi 140 KB (obecný 2,84 MB, SLZB-06Mg26U 3,03 MB z 3 MB slotu aplikace - skoro
+plný); `GW_WITH_BLEHID 0` v `gw_config.h` (nebo `-DGW_WITH_BLEHID=0`) ho vynechá.
 
 **Co je potřeba ověřit na skutečném hardwaru**: párování a znovupřipojení s každým hostitelem - **hlavně se
 Samsungem** (který z Back / Escape, Home a Menu bere, zda tlačítko napájení nebo Sleep něco dělá, zda se po

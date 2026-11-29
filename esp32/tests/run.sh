@@ -256,6 +256,8 @@ check "ESP32S3, without IRremoteESP8266 and rc-switch" $base -DCONFIG_IDF_TARGET
 # (1.2.0) without RF24 (the Light remotes module then has its BLE backend only), and without the module
 check "ESP32S3, without RF24" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_WITH_RF24=0
 check "ESP32S3, without the Light remotes module" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_WITH_LIGHTREMOTE=0
+# (PROTOCOL.md 19) without the Bluetooth remote (GW_WITH_BLEHID 0: NimBLE's GATT server left out)
+check "ESP32S3, without the Bluetooth remote" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_WITH_BLEHID=0
 STUBS_FIRST="$here/stubs-nimble2" check "ESP32S3, NimBLE-Arduino 2.x, without RF24" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_WITH_RF24=0
 check "ESP32S3, ESP32 defined" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DESP32=1
 # The status LED on Arduino core 2.x / 3.0 (neopixelWrite), and a board that names its LED.

@@ -2044,7 +2044,9 @@ asks the host for - the host decides.
 **Limits.** One link at a time; a host that is switched off cannot be woken over Bluetooth (many TVs do not listen
 in standby); Power / Sleep only where the host maps them; text only as a US keyboard types it; switching the module
 off needs no restart (the services stay registered until one, unreachable). **Memory**: the GATT server and the HID
-services (a few KB of internal RAM), a 3 KB send task, the queues (~2 KB) - only while it is on.
+services (a few KB of internal RAM), a 3 KB send task, the queues (~2 KB) - only while it is on. **Flash**: NimBLE's
+GATT server and the module add about 140 KB to the image (the generic one 2.84 MB, the SLZB-06Mg26U's 3.03 MB of its
+3 MB app slot - close to full); `GW_WITH_BLEHID 0` in `gw_config.h` (or `-DGW_WITH_BLEHID=0`) leaves it out.
 
 **What needs real hardware**: pairing and reconnecting with each host - **a Samsung TV especially** (which of Back /
 Escape, Home and Menu it takes, whether the power key or Sleep does anything, whether it reconnects after standby),

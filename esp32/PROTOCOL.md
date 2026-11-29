@@ -1941,7 +1941,8 @@ beside the **central** role of the Yeelock jobs, the passive scan (11.3, 11.4), 
 - **Limits, honestly**: one HID link at a time; a host that is off cannot be woken over BLE (whether a TV in standby
   listens for its paired keyboard is the TV's - many do not); `power` acts only where the host maps it; a host sees
   the gateway as a keyboard and may ask for a keyboard layout; text only on a US layout; no microphone, no IR; switching
-  the module off needs no restart, but the GATT services stay registered until one.
+  the module off needs no restart, but the GATT services stay registered until one. Built in by default
+  (`GW_WITH_BLEHID`, `gw_config.h`): about 140 KB of flash.
 
 ### 19.5 ZIGMon (5.63)
 
