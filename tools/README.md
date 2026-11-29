@@ -35,6 +35,17 @@ installed into `~/.cache/zigmon-fw` (`ZIGMON_FW_CACHE`), outside the
 repository. `esp32_fw_dist.py` holds the rules the script, make-release.sh and
 the tests share. See `esp32/README.md` section 14a.
 
+## radio-images-update.py
+
+The weekly look for newer EFR32MG26 radio images of the SLZB-06Mg26 (darkxst/silabs-firmware-builder's NCP, router and
+RCP builds), run by `.github/workflows/radio-images.yml`, which opens a pull request with them; by hand:
+
+    tools/radio-images-update.py fetch-release --out DIR     # the newest release images, downloaded
+    tools/radio-images-update.py update --incoming DIR --dry-run
+
+Nothing is signed: merge the pull request, then make a release to sign `firmware.json`. See `efr32/README.md`
+"New radio images".
+
 ## probe-front.py
 
 Run it against the hostname your one-tap **front** server answers on, **from

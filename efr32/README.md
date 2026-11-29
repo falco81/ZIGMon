@@ -180,3 +180,46 @@ router (EmberZNet SoC) or a Thread RCP (OpenThread, bridged to TCP 6639). Those 
   GBL checks (no bootloader or Secure Engine upgrade, nothing below 0x08006000, the END CRC) and carry its mode's
   application type (Zigbee for the NCP and the router, Thread for the RCP) when it names one. After the install the NCP
   must answer ASH, the RCP Spinel, or ZIGMon radio goes back.
+
+## New radio images
+
+Once a week (Mondays, and by hand: Actions -> "EFR32MG26 radio images" -> Run workflow) the workflow
+`.github/workflows/radio-images.yml` looks for newer community builds of the three third-party images for the
+SLZB-06Mg26 and, when it finds one, opens a pull request that adds it to the radio images ZIGMon ships:
+
+1. **A release first.** The releases of darkxst/silabs-firmware-builder are read (GitHub API); per mode the newest
+   release asset named `slzb06Mg26_zigbee_ncp_<ezsp>_sw_flow_115200.gbl`, `slzb06Mg26_zigbee_router_<ezsp>_115200.gbl`
+   or `slzb06Mg26_openthread_rcp_<ot>_GitHub-<commit>_gsdk_<sdk>_460800.gbl` is downloaded (its size and the
+   release's digest checked).
+2. **Otherwise a build.** A mode no release makes newer is built from the builder's branch `SiSDK` when its manifest
+   (`manifests/smlight/slzb06Mg26_*.yaml`) names another Simplicity SDK than the shipped image was built with (or one
+   not known): in the builder's own published container `ghcr.io/darkxst/silabs-firmware-builder:<tag>`, the tag
+   computed as its CI does (the first 16 characters of `hashFiles('Dockerfile')`), with its `tools/build_project.py`
+   and the same arguments. A builder commit built once is not built again (an Actions cache marker), unless the run
+   is started with "force build".
+3. **Only newer.** The EmberZNet version in the NCP's and the router's file name, the OpenThread version then the SDK
+   in the RCP's, against what `esp32/dist/firmware.json` (`radio_third_party`) and `third_party_images.json` ship.
+   The same version again - another build, another OpenThread commit - is skipped, as is anything older.
+4. **Checked** as the gateway checks it: `tools/gbl.py`'s parse (tags, END CRC), nothing below 0x08006000, no
+   bootloader or Secure Engine upgrade, 16 KB to 1 MB, its application type the mode's, the builder's metadata
+   (fw_type, version, SDK, baud rate) agreeing with the file name; its SHA-256 recorded.
+5. **Written** by `tools/radio-images-update.py` (the workflow runs only it; `update --incoming <dir> --dry-run` runs
+   it by hand): the pin of the mode replaced in `third_party_images.json` (with `sdk` and `origin`) and
+   `firmware.json`'s `radio_third_party` copied from the pins as `tools/esp32_fw_dist.py` does. A release asset is
+   pinned by its download URL; a built image has no public URL, so it goes into `esp32/dist/` and is pinned by its
+   raw GitHub URL there (and so does every image once the shipped ones live in `esp32/dist/`).
+6. **A pull request** "EFR32MG26 radio images: <versions>" on the branch `radio-images/<versions>`, with the versions,
+   sizes, SHA-256, the source (release or build run) and the hardware warning. None is opened when a pull request for
+   that branch exists already, open, merged or closed (a closed one means: not these versions).
+
+**Nothing is signed by the workflow** - the release key never lives on GitHub. After the pull request,
+`firmware.json.sig` no longer matches `firmware.json`, and gateways and ZIGMon refuse the manifest from `main` until it
+is signed again. So: **read the pull request, merge it, then make a release** (`tools/make-release.sh` signs
+`esp32/dist/firmware.json`). These are community builds, not tested on this board by ZIGMon; a coordinator image with a
+new major EmberZNet / EZSP version may need a newer Zigbee2MQTT (its `ember` adapter) before a gateway that runs the
+network is switched to it.
+
+The workflow needs the repository setting **Settings -> Actions -> General -> Workflow permissions -> "Allow GitHub
+Actions to create and approve pull requests"**; it asks only for `contents: write` and `pull-requests: write` (in the
+job that opens the pull request), its actions are pinned by commit SHA, and a pull request opened with the run's own
+token starts no other workflow. Tested by `test/review563_radio_images_watch.py`.
