@@ -137,7 +137,7 @@ done
 "${CC:-gcc}" -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Werror $SAN -c "$here/../../efr32/tests/host_hal.c" -o "$out/efr_host_hal.o"
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DESP_TESTS_DIR="\"$here\"" \
   "$here/test_efr32.cpp" "$sketch/efr_link.cpp" "$sketch/efr_boot.cpp" "$sketch/efr_spectrum.cpp" "$sketch/lr_radio.cpp" \
-  "$sketch/lr_proto.cpp" "$sketch/lr_model.cpp" "$sketch/lr_ble.cpp" "$sketch/core_util.cpp" "$sketch/core_pins.cpp" \
+  "$sketch/lr_proto.cpp" "$sketch/lr_model.cpp" "$sketch/lr_ble.cpp" "$sketch/lr_diag.cpp" "$sketch/core_util.cpp" "$sketch/core_pins.cpp" \
   "$sketch/led_logic.cpp" "$sketch/core_board.cpp" "$out"/efr_*.o -o "$out/efr32"
 "$out/efr32"
 make -s -C "$here/../../efr32" test B="$out/efr32fw" HOSTCC="${CC:-gcc}"
