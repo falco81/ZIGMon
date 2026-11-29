@@ -409,7 +409,7 @@ void toJson(JsonObject o) {
 // ---- the log -------------------------------------------------------------------------------------------
 void logLine(const char* line) {
   if (!g_logBuf || g_st != St::Mounted || g_inLog) return;
-  char stamp[16] = "";
+  char stamp[32] = "";
   time_t now = time(nullptr);
   if (now >= (time_t)GW_CLOCK_VALID_FROM) {   // the date (the line carries the time of day)
     struct tm lt;

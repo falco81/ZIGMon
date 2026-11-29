@@ -839,7 +839,7 @@ int bootOther(const char* who, String& err) {
     err = String("the other firmware does not verify (") + esp_err_to_name(e) + ")";
     return 409;
   }
-  char msg[128];
+  char msg[200];
   snprintf(msg, sizeof msg, "booting the other firmware in %s (%s, %s): ZIGMon's gateway firmware stays in the running slot",
            back->label, g_other.version[0] ? g_other.version : "?", who);
   setLast(true, msg);
