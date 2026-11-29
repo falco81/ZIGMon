@@ -1,8 +1,73 @@
 {
   "schema": 1,
   "about": "Third-party EFR32 images for the gateway's radio modes (esp32/PROTOCOL.md 14.8, efr32/README.md 'Radio modes' and 'New radio images'). Each is pinned by its URL, size and SHA-256; tools/esp32_fw_dist.py copies 'images' (one per mode) into the signed firmware.json as 'radio_third_party'. 'variants' are ZIGMon's own builds from efr32/manifests (not in firmware.json: a gateway takes one pin per mode), shipped for the radio page's upload. A pinned file in esp32/dist must be exactly as pinned. The weekly workflow (.github/workflows/radio-images.yml, tools/radio-images-update.py) adds newer ones by pull request; by hand: tools/pin-radio-image.py <mode> <url> <file.gbl>.",
-  "images": [],
-  "variants": [],
+  "images": [
+    {
+      "mode": "zigbee_ncp",
+      "target": "efr32mg26",
+      "board": "slzb-06mg26u",
+      "product": "EmberZNet NCP",
+      "version": "8.0.3.0",
+      "file": "slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl",
+      "url": "https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl",
+      "size": 270224,
+      "sha256": "fa2b2d8452239564a8949ad303dd7e8a30cdfa1f15f570b0f668d2b800ccfa6e",
+      "source": "darkxst/silabs-firmware-builder",
+      "license": "Silicon Labs MSLA (binary redistribution on Silicon Labs devices)",
+      "sdk": "2024.6.3",
+      "origin": "built from darkxst/silabs-firmware-builder@49fda29e1bc068b0a153bf5fd5899a58d04c01f8 in ghcr.io/darkxst/silabs-firmware-builder:2b72b259200977ac (run https://github.com/falco81/ZIGMon/actions/runs/46301365168)"
+    },
+    {
+      "mode": "zigbee_router",
+      "target": "efr32mg26",
+      "board": "slzb-06mg26u",
+      "product": "EmberZNet router",
+      "version": "8.0.3.0",
+      "file": "slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl",
+      "url": "https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl",
+      "size": 311692,
+      "sha256": "323565e21dc962207043832f7a4c72e56dad772aa558b6e4f747c2ca14138cce",
+      "source": "darkxst/silabs-firmware-builder",
+      "license": "Silicon Labs MSLA (binary redistribution on Silicon Labs devices)",
+      "sdk": "2024.6.3",
+      "origin": "built from darkxst/silabs-firmware-builder@49fda29e1bc068b0a153bf5fd5899a58d04c01f8 in ghcr.io/darkxst/silabs-firmware-builder:2b72b259200977ac (run https://github.com/falco81/ZIGMon/actions/runs/46301365168)"
+    },
+    {
+      "mode": "thread_rcp",
+      "target": "efr32mg26",
+      "board": "slzb-06mg26u",
+      "product": "OpenThread RCP",
+      "version": "2.5.3.0",
+      "file": "slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl",
+      "url": "https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl",
+      "size": 120692,
+      "sha256": "ad310bc1d4f873156d54f5860a501afab9966245303612db4c4be82094eac5e1",
+      "source": "darkxst/silabs-firmware-builder",
+      "license": "Silicon Labs MSLA (binary redistribution on Silicon Labs devices)",
+      "sdk": "2024.6.3",
+      "origin": "built from darkxst/silabs-firmware-builder@49fda29e1bc068b0a153bf5fd5899a58d04c01f8 in ghcr.io/darkxst/silabs-firmware-builder:2b72b259200977ac (run https://github.com/falco81/ZIGMon/actions/runs/46301365168)"
+    }
+  ],
+  "variants": [
+    {
+      "mode": "zigbee_router",
+      "variant": "64children",
+      "target": "efr32mg26",
+      "board": "slzb-06mg26u",
+      "product": "EmberZNet router (64children)",
+      "version": "8.0.3.0",
+      "file": "slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl",
+      "url": "https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl",
+      "size": 311692,
+      "sha256": "eac522da9955ee88e4744ec12fa12bc11c1e0bab6bfd407815bde849d096d539",
+      "source": "darkxst/silabs-firmware-builder",
+      "license": "Silicon Labs MSLA (binary redistribution on Silicon Labs devices)",
+      "sdk": "2024.6.3",
+      "manifest": "efr32/manifests/slzb06Mg26_zigbee_router_64children.yaml",
+      "manifest_sha256": "c221ee2aa1cb3551c77c5aa78ff0ab363397ea4b435e2a0e8c83980fce651526",
+      "origin": "built from darkxst/silabs-firmware-builder@49fda29e1bc068b0a153bf5fd5899a58d04c01f8 in ghcr.io/darkxst/silabs-firmware-builder:2b72b259200977ac (run https://github.com/falco81/ZIGMon/actions/runs/46301365168)"
+    }
+  ],
   "candidates": [
     {
       "mode": "zigbee_ncp",
