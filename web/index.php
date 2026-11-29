@@ -6777,6 +6777,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-radio-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
   .espfw-art.sm{width:32px;height:32px;border-radius:10px;background:var(--ok-bg, rgba(63,185,80,.12));color:var(--ok, #3fb950);border-color:rgba(63,185,80,.35)}
   .espfw-radio .note{margin:0}
+  .espfw-rrepo .espfw-chip{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
+  .espfw-rrepo .espfw-board{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .espfw-art{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--info-bg);color:var(--info);border:1px solid rgba(88,166,255,.35)}
   .espfw-ht{display:flex;flex-direction:column;min-width:0;flex:1 1 220px} .espfw-ht b{font-size:15.5px} .espfw-ht span{font-size:12.5px;color:var(--tx-dim)}
   .espfw-h .btn.cmd{padding:7px 14px;font-size:13px}
@@ -44413,12 +44415,14 @@ function espFwItemRow(it) {
   var bar = el('div', 'espfw-bar');
   var fill = el('span');
   var pct = it.state === 'done' || it.state === 'rebooting' || it.state === 'finishing' ? 100 : it.progress || 0;
+  if (it.state === 'installing') pct = Math.max(50, it.progress || 0);   // (5.62) a radio: sent, now installed on it
   fill.style.width = pct + '%';
   if (it.state === 'rebooting' || it.state === 'finishing') fill.className = 'pulse';
   bar.appendChild(fill);
   if (['queued', 'cancelled', 'skipped'].indexOf(it.state) < 0) row.appendChild(bar);
   var say = it.error || ({sending: sizeText(it.sent || 0) + ' sent, each piece signed', finishing: 'the gateway checks the SHA-256 of the whole image',
     rebooting: 'it restarts into the new firmware; waiting for its signed hello', done: 'running ' + it.to + ' - and it said so, signed',
+    installing: 'the gateway writes it over the radio\'s bootloader and checks that it answers',
     waiting: 'one gateway at a time, with a pause between them', queued: 'waits its turn', starting: 'asking it to begin'}[it.state] || '');
   if (say) row.appendChild(el('div', 'espfw-say', say));
   return row;

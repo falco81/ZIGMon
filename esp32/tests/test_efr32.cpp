@@ -729,6 +729,7 @@ static void testGithubRadio() {
   }
   auto man = slurp(D + "/firmware.json"), sig = slurp(D + "/firmware.json.sig"), img = slurp(D + "/radio.gbl");
   CHECK(man.size() > 100 && sig.size() == 64 && img.size() > 1000);
+  if (man.size() <= 100 || sig.size() != 64 || img.size() <= 1000) return;   // nothing to check against
   gh::RadioManifest m;
   char why[120] = {0};
   const char* bad = efr::checkSignedRadio((const char*)man.data(), man.size(), sig.data(), sig.size(), key, "efr32mg26",

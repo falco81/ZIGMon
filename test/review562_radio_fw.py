@@ -22,9 +22,10 @@ own (tools/make-release.sh signs with the real one).
   * the page's Firmware card script parses.
 
     python3 test/review562_radio_fw.py < /dev/null
-    NO_RELEASE=1 leaves out the make-release check
+    NO_RELEASE=1 / NO_PAGE=1 leave out the make-release check / the page
+    SHOTS=/some/dir keeps the screenshots
 
-Ports 21200 (the fake GitHub), 21201 (the API), 21202-21204 (fake gateways). Every name is made up.
+Ports 21200 (the fake GitHub), 21201 (the API), 21202-21204 (fake gateways), 21205 (php -S). Every name is made up.
 """
 import base64
 import hashlib
@@ -49,7 +50,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / 'test'))
 sys.path.insert(0, str(HERE / 'tools'))
 W = Path(tempfile.mkdtemp(prefix='zigmon-rfw-'))
-GH_PORT, API_PORT, GW1, GW2, GW3 = 21200, 21201, 21202, 21203, 21204
+GH_PORT, API_PORT, GW1, GW2, GW3, PHP_PORT = 21200, 21201, 21202, 21203, 21204, 21205
 bad = []
 
 
@@ -90,7 +91,7 @@ def port_free(port):
     return False
 
 
-for p in (GH_PORT, API_PORT, GW1, GW2, GW3):
+for p in (GH_PORT, API_PORT, GW1, GW2, GW3, PHP_PORT):
     if not port_free(p):
         print('port %d stays busy' % p)
         sys.exit(2)
@@ -521,6 +522,37 @@ const a = src.indexOf("/* (5.62) the radio firmware"), b = src.indexOf("/* (5.62
 if (a < 0 || b < 0) { console.log("no block"); process.exit(1); }
 new Function(src.slice(a, b)); console.log("ok");''', str(HERE / 'web' / 'index.php')])
     check(r.returncode == 0 and 'ok' in r.stdout, 'the radio block does not parse: %s %s' % (r.stdout, r.stderr[-300:]))
+
+    # ---- the page (Playwright, desktop and phone): the Radio firmware table, Update radios…, screenshots ----------------
+    node_path = sh(['npm', 'root', '-g']).stdout.strip()
+    if os.environ.get('NO_PAGE') or not node_path or not (Path(node_path) / 'playwright').exists():
+        print('(the page left out: NO_PAGE or no playwright)')
+    else:
+        print('the page: the Radio firmware table, Update radios…')
+        web = W / 'web'
+        shutil.copytree(str(HERE / 'web'), str(web))
+        tx = (web / 'zigmon-api.php').read_text()
+        tx = tx.replace("const ZIGMON_PORT  = 9849;", "const ZIGMON_PORT  = %d;" % API_PORT)
+        tx = tx.replace("const ZIGMON_TOKEN = '/run/zigmon/api-token';", "const ZIGMON_TOKEN = '%s';" % (W / 'token'))
+        (web / 'zigmon-api.php').write_text(tx)
+        (W / 'token').write_text(d.token)
+        php = subprocess.Popen(['php', '-S', '127.0.0.1:%d' % PHP_PORT, '-t', str(web)], cwd=str(web), stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=dict(os.environ, PHP_CLI_SERVER_WORKERS='6'))
+        try:
+            until(lambda: socket.create_connection(('127.0.0.1', PHP_PORT), 0.2).close() or True, 10)
+            shots = os.environ.get('SHOTS') or str(W / 'shots')
+            got = subprocess.run(['node', str(HERE / 'test' / 'review562_radio_fw_ui.js')], capture_output=True, text=True, timeout=600,
+                                 cwd=str(W), stdin=subprocess.DEVNULL,
+                                 env=dict(os.environ, NODE_PATH=node_path, H_CFG=json.dumps({'base': 'http://127.0.0.1:%d' % PHP_PORT, 'shots': shots})))
+            try:
+                res = json.loads((got.stdout.strip().splitlines() or ['{}'])[-1])
+            except ValueError:
+                res = {'bad': ['the page script: ' + (got.stdout + got.stderr)[-1500:]]}
+            for b_ in res.get('bad') or []:
+                check(False, 'page: ' + b_)
+            check(res.get('checked', 0) >= 10, 'the page checked too little: %r' % res.get('checked'))
+        finally:
+            php.terminate()
 
     # ---- tools/make-release.sh refuses a stale radio build --------------------------------------------------------------
     if os.environ.get('NO_RELEASE'):

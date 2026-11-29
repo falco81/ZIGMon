@@ -3722,6 +3722,7 @@
     ui.fwBadge.className = 'badge ' + bk;
     setText(ui.fwBadge, bw);
     setText(ui.fwRun, ours ? 'ZIGMon radio ' + (rv || '') : st.firmware_label || 'unknown');
+    ui.fwRun.className = ours ? 'fw-ver' : 'fw-ver efr-fw-other';   // another firmware's long name: smaller
     setText(ui.fwRunSub, ours ? 'running on the EFR32 · ' + (fw.target || 'efr32mg26') : st.state === 'off' ? 'the module is off: the EFR32 is held in reset' : 'not ZIGMon\'s radio firmware');
     // an install going on: written, checked, or the one before going back
     const upd = fw.update;

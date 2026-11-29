@@ -865,6 +865,7 @@ button.round { border-radius: 50%; width: 46px; min-height: 46px; flex: none; }
 .efr-fw-run { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
 .efr-fw .fw-sending { margin: 6px 0 12px; }
 .efr-fw .banner, .efr-diag .banner { margin: 8px 0; }
+.efr-fw-run .efr-fw-other { font-size: 19px; line-height: 1.3; }
 .efr-diag-line { font-size: 13.5px; color: var(--dim); overflow-wrap: anywhere; }
 .efr-actions { gap: 10px; flex-wrap: wrap; margin-top: 4px; }
 .efr-spec { padding-bottom: 16px; }

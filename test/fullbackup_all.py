@@ -395,13 +395,13 @@ def page_shows(newest, inspected):
         return
     rows = {x[0]: x for x in r.get('rows') or [] if len(x) == 3}
     check(r.get('title') == 'What the newest backup holds', 'the page does not say what the newest backup holds: %r' % r.get('title'))
-    check(rows.get('ESP32 gateway firmware files', [None, None, None])[1:] == ['ESP32 firmware', '2'],
+    check(rows.get('ESP32 gateway firmware files', [None, None, None])[1:] == ['ESP32 firmware', '3'],
           'the page does not list the firmware files: %r' % rows.get('ESP32 gateway firmware files'))
     check(any(k.startswith('Shelly device backups: 5') for k in rows), 'the page does not list the Shelly device backups')
     check(len(rows) == len(newest.get('holds') or []), 'the page lists %d items, the backup %d' % (
         len(rows), len(newest.get('holds') or [])))
     dt = (r.get('dialog') or {}).get('text') or ''
-    check('ESP32 firmware · 2 file(s)' in dt and 'Root’s own' in dt and (r.get('dialog') or {}).get('holds') == len(rows),
+    check('ESP32 firmware · 3 file(s)' in dt and 'Root’s own' in dt and (r.get('dialog') or {}).get('holds') == len(rows),
           'the dialog that puts a backup back does not show its parts and what it holds')
 
 

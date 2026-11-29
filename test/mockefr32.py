@@ -439,7 +439,7 @@ def selftest(binary=None):
     a = c.call(INFO)
     check(a and a[0] == 0 and len(a) == 1 + 49 + 55 and a[2:5] == bytes(VERSION) and struct.unpack_from('<h', a, 13)[0] == TX_UNSET, 'info: %r' % a)
     a = c.call(SELFTEST, struct.pack('<BH', 40, 1000))
-    check(a and a[0] == 0 and len(a) == 1 + 23 and struct.unpack_from('<H', a, 3)[0] == 4000, 'selftest: %r' % a)
+    check(a and a[0] == 0 and len(a) == 1 + 22 and struct.unpack_from('<H', a, 3)[0] == 4000, 'selftest: %r' % a)
     check(c.call(BLE_SCAN, struct.pack('<BBHbHB', 1, 7, 30, -90, 0, 1) + bytes([2, 0xA4, 0xC1])) == b'\x00', 'ble scan')
     check(d.hear_adv(37, -60, bytes.fromhex('a4c138123456'), bytes.fromhex('020106')), 'advert passed')
     check(not d.hear_adv(37, -60, bytes.fromhex('112233445566'), b'\x02\x01\x06'), 'filtered')
