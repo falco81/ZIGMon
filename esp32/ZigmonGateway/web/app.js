@@ -3703,12 +3703,22 @@
     for (const it of items) g.appendChild(gpioCard(ctx, it, fields, on));
     ctx.cards.appendChild(g);
   }
+  // what the gateway takes for a field left empty, by kind (gpio_logic.cpp defaults())
+  const GPIO_DEF = {
+    output: { pulse_ms: 0 }, input: { debounce_ms: 30 }, button: { debounce_ms: 30, long_ms: 800, double_ms: 350 },
+    pwm: { freq_hz: 1000, min_pct: 0 }, adc: { scale: 1, offset: 0, unit: 'mV', decimals: 0, interval_s: 10 },
+    counter: { debounce_ms: 20, offset: 0, unit: 'kWh', decimals: 3, interval_s: 60, per_unit: 1000, rate_unit: 'W', rate_scale: 1000 },
+  };
   function gpioSheet(ctx, it, fields) {
     itemSheet13(it.id ? 'Edit ' + it.name : 'Add a pin', 'One GPIO: what it is wired to, and how it behaves.', fields, it, async (out) => {
       const list = listOf(ctx, 'items');
       const i = list.findIndex((x) => x.id === it.id);
       if (it.id && i >= 0) list[i] = out; else list.push(out);
       await saveList(ctx, 'items', list, it.id ? 'Saved' : 'Added ' + out.name);
+    }, (form, ins, cur) => {
+      const def = GPIO_DEF[cur.kind] || {};
+      for (const k in def) if (ins[k] && ins[k].tagName === 'INPUT') ins[k].placeholder = String(def[k]);
+      if (ins.gpio) ins.gpio.placeholder = cur.kind === 'adc' ? '1-10' : '15';
     });
   }
   function gpioCard(ctx, it, fields, on) {
@@ -3982,6 +3992,9 @@
         st.cool = h('input', { type: 'number', min: 0, max: 65535, value: it.cooldown_s });
         add(body, [fld('Runs', st.when), fld('Cooldown (s)', st.cool, 'At most once in this time.')]);
         if (['lock', 'unlock', 'open'].includes(it.action)) add(body, h('div.wide', banner('warn', 'lock', 'This rule moves a lock with nobody asked.')));
+        // what was chosen stays when the form is drawn again (another trigger or action)
+        const keep = { source: 'source', match: 'match', target: 'target', arg: 'arg', when: 'when', cool: 'cooldown_s', threshold: 'threshold', hysteresis: 'hysteresis', at: 'at', days: 'days', offline: 'offline_min' };
+        for (const k in keep) if (st[k] && !st[k].onchange) st[k].addEventListener('change', () => { it[keep[k]] = st[k].value; });
       };
       const read = () => {
         const out = Object.assign({}, r || {}, { name: name.value.trim(), trigger: it.trigger, action: it.action, enabled: it.enabled !== false });
@@ -4138,7 +4151,7 @@
             h('div.s', s.pairing ? (pv.secrets === 'open' ? 'Takes over the old gateway\'s pairing (ZIGMon keeps talking to it with the old key; it shows a new certificate)' : 'Sealed: give the passphrase')
               : s.here === false ? 'Its module is not in this firmware' : (s.changes ? s.changes + ' change' + (s.changes === 1 ? '' : 's') : 'the same as now') + ' · ' + s.entries + ' setting' + (s.entries === 1 ? '' : 's') + (s.secrets ? ' + ' + s.secrets + ' secret' + (s.secrets === 1 ? '' : 's') : '')),
             bad.length ? h('div.s', { style: 'color:var(--warn)' }, 'Pins not on this board: ' + bad.map((x) => 'GPIO ' + x.pin + ' (' + x.role + ': ' + x.problem + ')').join('; ') + ' - the module stays off until they are changed') : null),
-          h('div.spacer'), s.changes ? badge(d.changed + ' changed, ' + d.new + ' new' + (d.gone ? ', ' + d.gone + ' removed' : ''), 'info') : badge('same', 'plain')));
+          s.pairing ? null : s.changes ? badge(d.changed + ' changed, ' + d.new + ' new' + (d.gone ? ', ' + d.gone + ' removed' : ''), 'info') : badge('same', 'plain')));
         }
       };
       const open = h('button', { type: 'button' }, icon('key'), 'Open the secrets');

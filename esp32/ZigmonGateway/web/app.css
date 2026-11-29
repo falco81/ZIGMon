@@ -847,5 +847,7 @@ button.round { border-radius: 50%; width: 46px; min-height: 46px; flex: none; }
 @media (max-width: 640px) { .item.rule13 .rule-acts { width: 100%; justify-content: flex-end; } }
 .item13 .field.switch { align-self: end; }
 .preview13 { max-height: 46vh; overflow: auto; margin: 10px 0 14px; }
-.preview13 .item { align-items: flex-start; gap: 12px; }
+.preview13 .item { display: flex; align-items: flex-start; gap: 12px; }
+.preview13 .item > div { flex: 1 1 auto; min-width: 0; }
+.preview13 .item .badge { flex: none; }
 .preview13 .s { overflow-wrap: anywhere; }
