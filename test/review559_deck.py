@@ -1575,7 +1575,7 @@ else:
     t = tree('rel-signed', files=True, sig=(W / 't.sig').read_bytes())
     got = release(t)
     check(got.returncode == 0 and (t / 'streamdeck' / 'dist' / 'plugin.json.sig').read_bytes() == (W / 't.sig').read_bytes()
-          and 'must be committed' not in got.stdout and 'plugin.json.sig' not in got.stdout.splitlines()[-1]
+          and 'plugin.json.sig is new' not in got.stdout and 'plugin.json.sig' not in got.stdout.splitlines()[-1]
           and 'streamdeck/dist/plugin.json signed by zigmon-test-throwaway' in got.stdout,
           'a good signature: %s %s' % (got.stdout[-500:], got.stderr[-300:]))
     t = tree('rel-bad', files=True)

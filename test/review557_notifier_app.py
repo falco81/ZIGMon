@@ -603,7 +603,7 @@ else:
     t = tree('rel-signed', files=True, sig=(W / 't.sig').read_bytes())
     got = release(t)
     check(got.returncode == 0 and (t / 'windows' / 'dist' / 'notifier.json.sig').read_bytes() == (W / 't.sig').read_bytes()
-          and 'must be committed' not in got.stdout and 'notifier.json.sig' not in got.stdout.splitlines()[-1]
+          and 'notifier.json.sig is new' not in got.stdout and 'notifier.json.sig' not in got.stdout.splitlines()[-1]
           and 'notifier.json signed by zigmon-test-throwaway' in got.stdout,
           'a good signature: %s %s' % (got.stdout[-500:], got.stderr[-300:]))
     # an exe that is not the one described: refused
