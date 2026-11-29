@@ -19,6 +19,7 @@ struct Event {
   char what[16];           // "state", "busy", "result", "added", "removed"
   char job[12];            // job id for "result"/"busy", else ""
   char state[GW_EVENT_STATE_MAX];  // STATE JSON, or "" (e.g. "removed")
+  char extra[48];          // (1.3.0) a JSON object whose keys sit beside the event's ("press"), or ""
 };
 
 class EventRing {
@@ -29,7 +30,7 @@ class EventRing {
   // Appends and returns the new seq (1, 2, ...). The state is cut at GW_EVENT_STATE_MAX-1
   // bytes; callers keep STATE small (it is, by design: a few attrs).
   uint32_t push(const char* entity, const char* what, const char* job, const char* stateJson,
-                uint32_t at);
+                uint32_t at, const char* extraJson = "");
   uint32_t seq() const { return seq_; }
   uint32_t oldestSeq() const;    // 0 if empty
 

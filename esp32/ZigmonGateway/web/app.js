@@ -93,6 +93,9 @@
     bulb: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1.1 1.3 1.1 2.2h5c0-.9.5-1.7 1.1-2.2A6 6 0 0 0 12 3z',
     sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
     moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
+    // (1.3.0) downloads, the core dump
+    download: 'M12 4v12M7 11l5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
+    bug: 'M8 8a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0zM8 12H3M21 12h-5M5 6l3 2M19 6l-3 2M5 19l3-2M19 19l-3-2M12 4v16',
   };
   function icon(name) {
     const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -888,7 +891,12 @@
         h('div', h('h2', icon('globe'), 'Network priority'), h('div.field', { style: 'margin-bottom:8px' }, prio.el), prioHelp),
         h('div', h('h2', icon('link'), 'Ethernet address and DNS'), addr)),
       h('div.card-foot.between', h('div.help', 'Tried first: kept only if the gateway has an address again within 60 s.'), save));
-    out.push(nowCard, h('div', { style: 'height:16px' }), form, section('Wi-Fi'));
+    // (1.3.0) a hint only: the cable has held for an hour, so Wi-Fi could be switched off (eth_only)
+    const hint = e.eth_only_hint ? h('div.card.hint-card', h('div.row', { style: 'gap:12px;align-items:flex-start' }, icon('info'),
+      h('div', { style: 'flex:1;min-width:0' }, h('b', 'Ethernet has held for ' + dur(e.up_for || 3600) + ' without a drop.'),
+        h('div.help', 'With Ethernet only, the Wi-Fi radio is off: BLE scanning gets the radio to itself (switch on "Full radio time on Ethernet" in BLE sensors or BLE presence) and the gateway draws less. If the cable is pulled, Wi-Fi does not step in.')),
+      h('button', { type: 'button', onclick: (ev) => { const b = Array.from(prio.el.children).find((x) => x.textContent === 'Ethernet only'); if (b) b.click(); ev.currentTarget.closest('.hint-card').scrollIntoView({ block: 'nearest' }); toast('Ethernet only chosen below: save to try it', 'ok'); } }, 'Choose Ethernet only'))) : null;
+    out.push(nowCard, hint, h('div', { style: 'height:16px' }), form, section('Wi-Fi'));
     return out;
   }
 
@@ -1025,7 +1033,8 @@
       h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)),
         h('div.help', { style: 'margin-top:12px' }, 'SHA-256 of the HTTPS certificate this gateway made for itself. Browsers and ZIGMon show the same when they ask; the CLI command ', h('code', 'fingerprint'), ' too.'),
         h('div.gap'), kv([['Address', h('span.mono', 'https://' + s.hostname + '.local/')]]))),
-      s.storage ? storageCard(s.storage) : null,
+      s.storage ? storageCard(s.storage, s) : null,
+      coredumpCard(s.coredump),
       s.board ? [section('Board'), boardCard(s.board)] : null,
       section('Settings'), h('div.grid.g2', names, pwForm),
       section('Log', lvl), log,
@@ -1095,7 +1104,7 @@
     return c;
   }
   // (1.1.1) The flash and its partitions: a map of the whole chip, the app slots, NVS, the rest.
-  function storageCard(st) {
+  function storageCard(st, sys) {
     const parts = (st.partitions || []).slice().sort((a, b) => a.offset - b.offset);
     const fl = st.flash || {};
     const flash = fl.size || parts.reduce((m, p) => Math.max(m, p.offset + p.size), 0);
@@ -1144,25 +1153,123 @@
         h('div.help', { style: 'margin-top:10px' }, 'An entry is 32 bytes; a long text or blob takes several.')]
         : h('div.help', 'NVS statistics are not available.'));
 
-    const others = parts.filter((p) => p.kind !== 'app' && p.kind !== 'nvs');
+    const others = parts.filter((p) => p.kind !== 'app' && p.kind !== 'nvs' && !(p.kind === 'fs' && st.data && st.data.label === p.label));
     const what = (p) => p.kind === 'fs' ? (p.fs || p.subtype.toUpperCase()) + ' file system' : p.kind === 'otadata' ? 'Which app slot boots'
       : p.kind === 'coredump' ? 'Crash dump' : p.kind === 'phy' ? 'Radio calibration' : p.kind === 'nvs_keys' ? 'NVS encryption keys' : p.type + '/' + p.subtype;
-    const dataBox = h('div.st-box', h('div.sub-h', icon('box'), 'Other partitions'),
+    const otherBox = h('div.st-box', h('div.sub-h', icon('box'), 'Other partitions'),
       others.length ? h('div.st-list', others.map((p) => h('div.st-item', h('i.st-dot.' + kindOf(p)),
         h('div.st-item-m', h('b', p.label), h('div.help', what(p))),
         h('div.st-item-r', h('b', sz(p.size)), p.kind === 'fs' ? (p.mounted && p.used != null
-          ? h('div.help', sz(p.used) + ' used, ' + sz(p.free) + ' free') : h('div.help', 'not used')) : null))))
-        : h('div.help', 'None.'));
+          ? h('div.help', sz(p.used) + ' used, ' + sz(p.free) + ' free') : h('div.help', p.mounted ? 'used' : 'not used')) : null))))
+        : h('div.help', 'None.'), st.data ? dataBox(st.data, flash) : null);
 
     const table = h('details.st-table', h('summary', 'Partition table (' + parts.length + ')'),
       h('div.st-tw', h('table', h('thead', h('tr', h('th', 'Label'), h('th.st-ty', 'Type'), h('th', 'Offset'), h('th.r', 'Size'))),
         h('tbody', parts.map((p) => h('tr', h('td', h('i.st-dot.' + kindOf(p)), p.label, h('div.st-ty2.mono', p.type + '/' + p.subtype)),
           h('td.mono.st-ty', p.type + '/' + p.subtype),
-          h('td.mono', hex(p.offset)), h('td.r', h('span.mono.st-hex', hex(p.size) + ' '), h('span.dim', sz(p.size)))))))));
+          h('td.mono', hex(p.offset)), h('td.r', h('span.mono.st-hex', hex(p.size) + ' '), h('span.dim', sz(p.size)),
+            // (1.3.0) the partition as a file; NVS and the core dump need the password (secrets)
+            h('button.icon.st-dl', { type: 'button', title: 'Download ' + p.label, 'aria-label': 'Download ' + p.label,
+              onclick: (e) => withBusy(e.currentTarget, () => download({ what: 'part', label: p.label }, p.kind === 'nvs' || p.kind === 'nvs_keys' || p.kind === 'coredump',
+                'Download ' + p.label, SECRET_WARN)) }, icon('download')))))))));
+    // (1.3.0) the whole flash, restorable with esptool write-flash 0 <file>
+    const full = h('div.st-backup', h('div', h('b', 'Full flash backup'), h('div.help', 'Every byte of the ' + sz(flash) + ' flash, restorable with esptool write-flash 0 <file>. A minute or two over the network; one download at a time.')),
+      h('div.row', { style: 'gap:6px;flex-wrap:wrap' }, dlButton('Download full flash backup (' + sz(flash) + ')', { what: 'flash', nvs: true }, true, ''),
+        dlButton('Without NVS', { what: 'flash', nvs: false }, true, '')));
 
     const chip = [fl.mode, fl.speed ? Math.round(fl.speed / 1e6) + ' MHz' : ''].filter(Boolean).join(' ');
-    return h('div.card.st-card', h('h2', icon('disk'), 'Storage', h('span.right', badge(sz(flash) + ' flash' + (chip ? ' \u00b7 ' + chip : ''), 'plain'))),
-      map, legend, h('div.grid.g3.st-grid', appsBox, nvsBox, dataBox), table);
+    const head = h('span.right', { title: fl.source === 'bootloader' ? 'As the bootloader set the flash up (its own image header)' : '' }, badge(sz(flash) + ' flash' + (chip ? ' \u00b7 ' + chip : ''), 'plain'));
+    return h('div.card.st-card', h('h2', icon('disk'), 'Storage', head),
+      map, legend, h('div.grid.g3.st-grid', appsBox, nvsBox, otherBox), table, full);
+  }
+  // (1.3.0) A download: POST /api/dl gives a one-time link (60 s, this session); what holds the gateway's
+  // secrets (the whole flash, NVS, the core dump) needs the admin password again.
+  function passwordSheet(title, text) {
+    return new Promise((resolve) => {
+      openSheet((p, close) => {
+        const pw = h('input', { type: 'password', autocomplete: 'current-password' });
+        const go = h('button.primary', { type: 'submit' }, icon('download'), 'Download');
+        const f = h('form', h('label.field', h('span', 'Admin password'), pw),
+          h('div.actions', h('button', { type: 'button', onclick: () => { close(); resolve(null); } }, 'Cancel'), go));
+        f.addEventListener('submit', (e) => { e.preventDefault(); close(); resolve(pw.value); });
+        add(p, [h('h2', title), banner('warn', 'alert', text), f]);
+        setTimeout(() => pw.focus(), 0);
+      });
+    });
+  }
+  async function download(body, secret, title, warn) {
+    if (secret) {
+      const pw = await passwordSheet(title, warn);
+      if (pw === null) return;
+      body = Object.assign({}, body, { password: pw });
+    }
+    const r = await api('/dl', body);
+    const a = h('a', { href: r.url, download: r.name, style: 'display:none' });
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => a.remove(), 2000);
+    toast('Downloading ' + r.name + ' (' + bytes(r.size) + ')', 'ok');
+    return r;
+  }
+  const SECRET_WARN = 'It holds the gateway\'s secrets: the Wi-Fi password, the ZIGMon pairing key, the lock and sensor keys - and maybe the other firmware\'s settings. Keep the file private.';
+  function dlButton(label, body, secret, cls) {
+    const b = h('button' + (cls || '.small'), { type: 'button', title: label }, icon('download'), label);
+    b.addEventListener('click', () => withBusy(b, () => download(body, secret, label, SECRET_WARN)));
+    return b;
+  }
+  // (1.3.0) The data partition: off (and how to switch it on), or what it holds.
+  function dataBox(d, flash) {
+    const sz = (n) => n >= 1048576 ? +(n / 1048576).toFixed(1) + ' MB' : Math.round((n || 0) / 1024) + ' KB';
+    const box = h('div.st-box.st-data', h('div.sub-h', icon('disk'), 'Data partition'));
+    if (!d || !d.label) { add(box, h('div.help', 'This partition table has no data partition.')); return box; }
+    if (d.state === 'formatting') { add(box, [h('div.mem-row', h('span', d.label), h('b', 'formatting\u2026')), h('div.help', 'A few seconds; then the log and the event queue go there.')]); return box; }
+    if (d.state !== 'mounted') {
+      const on = h('button', { type: 'button' }, icon('disk'), 'Use the data partition');
+      on.addEventListener('click', () => openSheet((p, close) => {
+        const typed = h('input', { placeholder: 'erase', autocapitalize: 'off', spellcheck: 'false' });
+        const go = h('button.danger', { disabled: true }, 'Erase and use it');
+        typed.addEventListener('input', () => { go.disabled = typed.value !== 'erase'; });
+        go.addEventListener('click', () => withBusy(go, async () => {
+          await api('/system/datafs', { enabled: true, confirm: typed.value });
+          close();
+          toast('Formatting ' + d.label + '\u2026', 'ok');
+          setTimeout(render, 4000);
+        }));
+        add(p, [h('h2', 'Use the data partition?'),
+          h('p.lead', 'The ' + sz(d.size) + ' partition "' + d.label + '" gets a ' + (d.fs === 'FAT' ? 'FAT' : 'LittleFS') + ' file system for a log that survives restarts, the events ZIGMon missed while it was away, and long learned IR codes.'),
+          banner('warn', 'alert', h('b', 'Its current contents are erased. '), d.label === 'spiffs' ? 'On an SLZB-06Mg26U that is SLZB OS\'s data (its settings): SLZB OS starts afresh if you go back to it.' : 'Nothing of this firmware is in it.'),
+          h('label.field', h('span', 'Type erase'), typed), h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
+      }));
+      add(box, [h('div.mem-row', h('span', d.label + (d.fs ? ' (' + d.fs + ')' : '')), h('b', sz(d.size))),
+        h('div.help', d.state === 'failed' ? (d.error || 'It did not mount.') : 'Not used: nothing touches it until you switch it on.'), h('div.row', { style: 'margin-top:8px' }, on)]);
+      return box;
+    }
+    const pct = d.total ? Math.round(d.used / d.total * 100) : 0;
+    const q = d.queue || {};
+    const off = h('button.small', { type: 'button' }, 'Stop using it');
+    off.addEventListener('click', async () => {
+      if (!await confirmSheet('Stop using the data partition?', 'It is unmounted; its contents stay until it is switched on again (which erases them). The log goes back to RAM only, events are not kept for ZIGMon.', 'Stop', 'danger')) return;
+      withBusy(off, async () => { await api('/system/datafs', { enabled: false }); render(); });
+    });
+    add(box, [h('div.mem-row', h('span', d.label + ' \u00b7 ' + d.fs), h('b', sz(d.used) + ' of ' + sz(d.total) + ' (' + pct + '%)')),
+      h('div.mem-bar.st-bar' + (pct > 90 ? '.low' : ''), h('i', { style: 'width:' + Math.max(2, pct) + '%' })),
+      kv([['Log', sz(d.log_bytes)], ['Events for ZIGMon', (q.count || 0) + (q.count ? ' waiting' : '') + (q.dropped ? ', ' + q.dropped + ' dropped (full)' : '')],
+        ['ZIGMon', q.away ? 'away: events are kept' : 'here']]),
+      h('div.row', { style: 'margin-top:8px;flex-wrap:wrap;gap:6px' }, dlButton('Log', { what: 'log' }, false), off)]);
+    return box;
+  }
+  // (1.3.0) What the last crash left in the coredump partition.
+  function coredumpCard(c) {
+    if (!c || !c.present) return null;
+    const clear = h('button.small', { type: 'button' }, icon('trash'), 'Clear');
+    clear.addEventListener('click', () => withBusy(clear, async () => { await api('/system/coredump/clear', {}); toast('Core dump cleared', 'ok'); render(); }));
+    return h('div.card.cd-card', h('h2', icon('bug'), 'Last crash', h('span.right', badge(c.ours === false ? 'Another firmware' : 'Core dump', c.ours === false ? 'plain' : 'warn'))),
+      c.ours === false ? h('div.help', 'Its app SHA-256 is not this firmware\'s: it was left by the firmware before (SLZB OS, or another build).') : null,
+      kv([['Task', c.task ? h('span.mono', c.task) : ''], ['Exception', c.cause_name ? c.cause_name + ' (' + c.cause + ')' : c.cause !== undefined ? String(c.cause) : ''],
+        ['At', c.pc ? h('span.mono', c.pc) : ''], ['Address', c.vaddr ? h('span.mono', c.vaddr) : ''], ['Reason', c.reason || ''], ['Size', bytes(c.size || 0)]]),
+      c.backtrace ? [h('div.sub', 'Backtrace'), h('div.mono.cd-bt', c.backtrace),
+        h('div.help', 'Decode it with the ELF of the same build: xtensa-esp32s3-elf-addr2line -pfiaC -e ZigmonGateway.ino.elf <addresses>.')] : null,
+      h('div.card-foot', h('div.left', clear), dlButton('Download', { what: 'coredump' }, true)));
   }
   function factoryReset() {
     openSheet((p, close) => {
@@ -1328,10 +1435,25 @@
       h('div.fw-ver', run.version), h('div.dim.small', chipName(run.chip) + (run.board && run.board !== 'generic' ? ' · ' + run.board : '') + ' · protocol ' + (run.protocol || 1)),
       h('div.gap'),
       kv([['Built', built(run.build)], ['Partition', h('span.mono', run.partition || '?')],
-        ['Rollback', f.rollback === 'bootloader' ? 'by the bootloader' : 'by an NVS flag (fallback)'], ['Largest image', f.max_size ? bytes(f.max_size) : 'no OTA partition']]));
+        ['Rollback', f.rollback === 'bootloader' ? 'by the bootloader' : 'by an NVS flag (fallback)'], ['Largest image', f.max_size ? bytes(f.max_size) : 'no OTA partition']]),
+      run.partition ? foot(dlButton('Download', { what: 'image', label: run.partition }, false, '')) : null);
     let othCard;
     if (!oth) {
       othCard = h('div.card', h('h2', icon('box'), 'Other partition'), h('div.empty', icon('alert'), 'This partition scheme has no second app partition, so the gateway cannot update itself. Build with a scheme that has OTA (Tools › Partition Scheme), the same one every time.'));
+    } else if (oth.foreign) {
+      // (1.3.0) another firmware (SLZB OS, left there by its own web flasher): our next update overwrites it
+      const mb = oth.image ? (oth.image / 1048576).toFixed(1) + ' MB' : '';
+      const ver = oth.foreign_version || oth.version || 'another firmware';
+      const boot = h('button', { disabled: busy, onclick: async () => {
+        if (!await confirmSheet('Boot the other firmware?', 'The gateway restarts into ' + ver + ' in ' + oth.partition + '. This firmware stays in ' + (run.partition || 'its slot') +
+          ': to come back, flash it from the other firmware (its web page, "custom firmware") or over USB. ZIGMon loses this gateway until then.', 'Boot it', 'danger')) return;
+        withBusy(boot, async () => { await api('/fw/boot-other', { confirm: true }); awaitReboot('Starting ' + ver + '.'); });
+      } }, icon('power'), 'Boot the other firmware');
+      othCard = h('div.card.fw-foreign', h('h2', icon('box'), 'Other partition', h('span.right', badge('Another firmware', 'warn'))),
+        h('div.fw-ver', ver), h('div.dim.small', 'not ZIGMon\'s gateway firmware (no ZGWFW1 marker)'),
+        banner('warn', 'alert', h('b', 'The other slot holds another firmware' + (mb ? ' (' + mb + ')' : '') + '. '), 'The next update overwrites it. Download it first to keep a copy, or boot it to go back to it without USB while it is still there.'),
+        kv([['Partition', h('span.mono', oth.partition || '?')], ['Image', oth.image ? bytes(oth.image) : '']]),
+        foot(h('div.left', dlButton('Download', { what: 'image', label: oth.partition }, false, '')), boot));
     } else {
       const valid = oth.valid && oth.version;
       const rb = valid && f.state !== 'pending_verify' ? h('button', { disabled: busy, onclick: async () => {
@@ -1343,7 +1465,7 @@
         h('div.fw-ver' + (valid ? '' : '.dim'), oth.version || '—'), h('div.dim.small', valid ? 'the previous firmware, kept for a rollback' : oth.version ? 'it failed its trial, or does not verify' : 'nothing installed there yet'),
         h('div.gap'),
         kv([['Built', oth.build ? built(oth.build) : ''], ['Partition', h('span.mono', oth.partition || '?')]]),
-        rb ? foot(rb) : null);
+        valid || rb ? foot(valid ? h('div.left', dlButton('Download', { what: 'image', label: oth.partition }, false, '')) : null, rb) : null);
     }
     add(page, h('div.grid.g2', runCard, othCard));
 
@@ -1554,7 +1676,7 @@
   };
   const MODULE_VIEWS = {
     // the settings these cards control themselves (a Settings form below would have any others)
-    led: { keys: ['pin', 'mode', 'brightness', 'color', 'test', 'pin2', 'pin2_active_low', 'mode2'], draw: ledView },
+    led: { keys: ['pin', 'mode', 'brightness', 'color', 'test', 'pin2', 'pin2_active_low', 'mode2', 'link_mode'], draw: ledView },
     // (1.1.0) pages of their own: the list, its learn scan, the scanner's state; the settings form below
     blesense: { keys: [], page: sensorsPage, draw: sensorsDraw, refresh: viewRefresh, poll: 3000 },
     blepresence: { keys: [], page: presencePage, draw: presenceDraw, refresh: viewRefresh, poll: 2000 },
@@ -1564,7 +1686,46 @@
     // (1.2.0) the remotes, their lights and keys, Detect / Sniff (lrView)
     lightremote: { all: true, draw: (ctx) => lrView(ctx), refresh: lrRefresh, poll: 2500 },
   };
+  // (1.3.0) A board without a WS2812 (the SLZB-06Mg26U): its own LEDs, by name, at their fixed pins.
+  const LINK_HELP = {
+    link: 'Lit while the Ethernet cable has a link (the default).',
+    off: 'Dark, always.', on: 'Lit.', status: LED2_HELP.status, identify: LED2_HELP.identify,
+  };
+  function ledBoardView(ctx) {
+    const d = ctx.d, ss = d.states, sc = d.schema || {};
+    const ent = (id) => d.entities.find((x) => x.id === id) || { id, name: id, actions: [] };
+    const set = (eid, action, v) => sendCommand(ctx, ent(eid), action, v);
+    ctx.cards.textContent = '';
+    const cards = [];
+    for (const L of sc.board_leds || []) {
+      const isLink = L.role === 'link';
+      const mode = isLink ? ((ss['led.link'] || {}).value || d.settings.link_mode || 'link') : ((ss['led.red_mode'] || {}).value || d.settings.mode2 || 'off');
+      const lit = isLink ? mode !== 'off' : mode !== 'off';
+      const dot = h('span.led-dot' + (lit ? '.lit' : ''), { style: 'width:18px;height:18px' });
+      if (lit) { const c = isLink ? '#30d158' : '#ff3b30'; dot.style.background = c; dot.style.setProperty('--glow', c + 'aa'); }
+      const opts = isLink ? [['link', 'Link'], ['off', 'Off'], ['on', 'On'], ['status', 'Status'], ['identify', 'Identify']]
+        : [['off', 'Off'], ['on', 'On'], ['status', 'Status'], ['identify', 'Identify']];
+      const seg = segmented(opts, mode, (v) => isLink ? set('led.link', 'set', v) : set('led.red_mode', 'set', v));
+      let foot = null;
+      if (!isLink) {
+        const identBtn = h('button', { type: 'button', onclick: () => withBusy(identBtn, async () => { await api('/system/identify', { seconds: 10 }); toast('Blinking for 10 s', 'ok'); ctx.refresh(true); }) }, icon('bolt'), 'Identify');
+        const testBtn = h('button', { type: 'button' }, icon('play'), 'Test (3 s)');
+        testBtn.addEventListener('click', () => withBusy(testBtn, async () => { await api('/m/led/x/test2', {}); toast('Blinking ' + L.name + ' for 3 s', 'ok'); }));
+        foot = h('div.card-foot', h('div.left', identBtn), testBtn);
+      }
+      cards.push(h('div.card.ent.board-led',
+        h('div.ent-head', h('div.ent-icon', dot),
+          h('div', { style: 'min-width:0' }, h('div.ent-name', L.name), h('div.ent-sub', 'GPIO ' + L.pin + (L.active_low ? ' \u00b7 active low' : '') + ' \u00b7 single colour')),
+          h('div.spacer'), badge(cap(mode), mode === 'off' ? 'plain' : 'ok')),
+        h('div.field', { style: 'margin:0' }, h('span.lbl', 'Mode'), seg.el, h('div.help', (isLink ? LINK_HELP : LED2_HELP)[mode] || '')),
+        foot));
+    }
+    if (!cards.length) cards.push(h('div.empty', icon('bolt'), 'This board has no LED of its own.'));
+    add(ctx.cards, cards);
+    add(ctx.cards, h('div.help', { style: 'grid-column:1/-1' }, 'No RGB LED on this board: LED1 shows the status, LED2 the Ethernet link. Holding the board button counts down on both (Board button module).'));
+  }
   function ledView(ctx) {
+    if ((ctx.d.schema || {}).rgb === false) return ledBoardView(ctx);
     const d = ctx.d, ss = d.states;
     const ent = (id) => d.entities.find((x) => x.id === id) || { id, name: id, actions: [] };
     const st = ss['led.status'] || {}, a = st.attrs || {};
@@ -1728,7 +1889,11 @@
     const cont = sc.window >= sc.period;
     add(ctx.scanEl, [h('span.dot.' + (sc.scanning ? 'ok' : 'plain')), sc.scanning ? 'Listening' : 'Idle',
       ' · ', cont ? 'all the time' : sc.window + ' s every ' + sc.period + ' s',
-      sc.packets !== undefined ? ' · ' + Number(sc.packets).toLocaleString() + ' packets' : '']);
+      sc.packets !== undefined ? ' · ' + Number(sc.packets).toLocaleString() + ' packets' : '',
+      // (1.3.0) how much of the radio the scan has: 40 % beside Wi-Fi, 100 % on Ethernet with Wi-Fi idle
+      sc.duty_pct !== undefined ? h('span', { title: sc.duty_why === 'ethernet' ? 'Ethernet carries the gateway and Wi-Fi is idle: the scan has the radio to itself'
+        : sc.duty_why === 'setting off' ? 'On Ethernet the scan could have the whole radio: switch on "Full radio time on Ethernet" in the settings below'
+          : 'Wi-Fi shares the radio: the scan listens 40 ms of every 100' }, ' · radio ' + sc.duty_pct + ' %' + (sc.duty_why === 'ethernet' ? ' (Ethernet)' : '')) : null]);
   }
   function span(s) { return s < 60 ? s + ' s' : s % 60 === 0 && s < 3600 ? s / 60 + ' min' : dur(s); }
   function dbm(v) { return String(v).replace(/^-/, '\u2212') + ' dBm'; }
@@ -1737,7 +1902,7 @@
   const QTY = [
     ['humidity', 'Humidity', '%', 0], ['battery', 'Battery', '%', 0], ['voltage', 'Voltage', 'V', 2], ['moisture', 'Moisture', '%', 0],
     ['conductivity', 'Fertility', 'µS/cm', 0], ['illuminance', 'Light', 'lx', 0]];
-  const FORMAT_HINT = 'LYWSD03MMC with ATC1441 or PVVX firmware, MiJia (MiBeacon, unencrypted), SwitchBot Meter / Plus / Outdoor, Govee H5074 / H5075 / H5101 / H5102 / H5177 / H5179, Mi Flora, BTHome v2.';
+  const FORMAT_HINT = 'LYWSD03MMC with ATC1441 or PVVX firmware, MiJia (MiBeacon, also encrypted with its bindkey), SwitchBot Meter / Plus / Outdoor, Govee H5074 / H5075 / H5101 / H5102 / H5177 / H5179, Mi Flora, BTHome v2 (Shelly BLU: H&T, Door/Window, Motion, Button, Wall Switch; also encrypted with its key).';
 
   const HALF = ['major', 'minor', 'threshold', 'away'];   // side by side in the BLE forms
   // A sheet with a form drawn from FIELDs; onSave(data) saves (throws to keep it open).
@@ -1853,6 +2018,16 @@
       if (k === 'battery' && v !== null) chip.prepend(h('span.batt' + (v < 15 ? '.low' : v < 35 ? '.mid' : ''), h('i', { style: 'width:' + Math.max(2, Math.min(100, v)) * 0.2 + 'px' })));
       chips.appendChild(chip);
     }
+    // (1.3.0) the other numbers a BTHome device sends (pressure, CO2, power, ...), its binary sensors, its last press
+    const known = new Set(QTY.map((q) => q[0]).concat(['temperature', 'rssi']));
+    for (const [k, v] of Object.entries(a)) {
+      if (known.has(k) || v === null || typeof v !== 'number') continue;
+      chips.appendChild(h('div.chip', h('span', cap(k.replace(/_/g, ' '))), h('b', fmtNum(v, Math.abs(v) < 10 ? 2 : 0))));
+    }
+    for (const [k, on] of Object.entries(it.binary || {}))
+      chips.appendChild(h('div.chip' + (on ? '.on' : ''), h('span', cap(k.replace(/_/g, ' '))), h('b', on ? 'on' : 'off')));
+    if (it.last_press && it.last_press.press)
+      chips.appendChild(h('div.chip.on', h('span', it.last_press.button ? 'Button ' + it.last_press.button : 'Button'), h('b', it.last_press.press.replace(/_/g, ' '))));
     const reading = temp !== undefined && temp !== null ? h('div.reading', h('span.num', fmtNum(temp, 1)), h('span.unit', '°C'))
       : a.moisture !== undefined && a.moisture !== null ? h('div.reading', h('span.num', fmtNum(a.moisture, 0)), h('span.unit', '% moisture'))
         : h('div.reading.none', h('span.num', '--'), h('span.unit', heard ? 'no reading yet' : 'waiting for a packet'));
@@ -1863,7 +2038,8 @@
       reading,
       chips.childNodes.length ? chips : null,
       h('div.ent-meta', heard ? h('span', bars(it.rssi), dbm(it.rssi)) : null, h('span', icon('clock'), ageText(it.age)),
-        stale ? h('span', 'no packet for 15 min') : null),
+        stale ? h('span', 'no packet for 15 min') : null, it.key_set ? h('span', { title: 'Its packets are decrypted with the key set' }, icon('key'), 'key ' + (it.key || '')) : null,
+        it.key_failed ? h('span.crit', 'the key does not fit') : null, (it.entities || []).length ? h('span', (it.entities.length) + ' more entit' + (it.entities.length === 1 ? 'y' : 'ies')) : null),
       h('div.ent-foot',
         h('button.small.ghost', { onclick: () => sensorSheet(ctx, it) }, icon('edit'), 'Edit'),
         h('button.small.ghost', { onclick: () => deleteBleItem(ctx, it, 'sensor') }, icon('trash'), 'Delete')));
@@ -1881,7 +2057,9 @@
   function learnSensors(ctx) {
     learnSheet(ctx, 'Find sensors', 'Listening for 30 s. Readable devices appear with their signal and what they report; Add takes one in with the name shown (rename it later).',
       (x, redraw) => {
-        const right = x.known ? badge('added: ' + x.known_as, 'ok') : !x.readable ? badge('encrypted', 'warn')
+        // (1.3.0) an encrypted BTHome / Xiaomi device: added with its key
+        const right = x.known ? badge('added: ' + x.known_as, 'ok') : !x.readable && !x.needs_key ? badge('encrypted', 'warn')
+          : !x.readable ? h('button.small', { type: 'button', onclick: () => sensorSheet(ctx, null, { name: x.name, mac: x.mac, format: x.format }) }, icon('key'), 'Add with key')
           : h('button.small.primary', { type: 'button', onclick: (e) => withBusy(e.currentTarget, async () => {
             await api('/m/' + ctx.id + '/items', { name: x.name, mac: x.mac, format: x.format });
             toast(x.name + ' added', 'ok');
@@ -1891,7 +2069,8 @@
           h('div.bt-main', h('div.t', x.ble_name || x.label, h('span.dim.small', '  ' + (x.ble_name && x.label !== x.ble_name ? x.label + ' · ' : '') + (x.format_label || ''))),
             h('div.s', h('span.mono', x.mac), ' · ', x.rssi + ' dBm'),
             btChips(x, [x.what, x.format_label, x.model, x.label]),
-            h('div.s.vals', x.readable ? x.detail : 'Stock firmware encrypts its packets: flash ATC/PVVX (see the README) or use another sensor.')),
+            h('div.s.vals', x.readable ? x.detail : x.needs_key ? 'Encrypted: add it with its key (BTHome: the Shelly app shows it; Xiaomi: the bindkey).'
+              : 'Stock firmware encrypts its packets: flash ATC/PVVX (see the README) or use another sensor.')),
           h('div.bt-side', bars(x.rssi), right));
       }, 'Nothing readable heard. Sensors send every few seconds to a minute: move closer, or wake a SwitchBot/Govee with its button.');
   }

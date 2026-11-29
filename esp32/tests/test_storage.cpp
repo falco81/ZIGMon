@@ -9,7 +9,10 @@
 #include <string>
 #include <vector>
 
+#include <algorithm>
+
 #include "../ZigmonGateway/core_partlogic.h"
+#include "../ZigmonGateway/core_saf.h"
 
 using namespace gw::part;
 
@@ -202,11 +205,229 @@ static void testPercent() {
   CHECK(percent(0xFFFFFFFFull, 0x1FFFFFFFEull) == 50);   // no overflow
 }
 
+// ---- (1.3.0) the bootloader's flash header, the marker, downloads, the core dump's words, store-and-forward ----
+
+static void testFlashHeader() {
+  printf("the flash as the bootloader set it up\n");
+  const uint8_t qio80[4] = {0xE9, 0x03, 0x00, 0x4F}, dio80[4] = {0xE9, 0x03, 0x02, 0x4F}, dio40_8m[4] = {0xE9, 0x02, 0x02, 0x30};
+  FlashHeader f = flashHeader(qio80);
+  CHECK(f.ok && f.mode == 0 && f.speedHz == 80000000u && f.sizeBytes == 16u * 1024 * 1024);
+  CHECK_STR(flashModeName(f.mode), "QIO");
+  f = flashHeader(dio80);
+  CHECK(f.ok && f.mode == 2 && f.speedHz == 80000000u);
+  CHECK_STR(flashModeName(f.mode), "DIO");
+  f = flashHeader(dio40_8m);
+  CHECK(f.ok && f.speedHz == 40000000u && f.sizeBytes == 8u * 1024 * 1024);
+  const uint8_t bad1[4] = {0xE8, 0x03, 0x02, 0x4F}, bad2[4] = {0xE9, 0x03, 0x07, 0x4F}, bad3[4] = {0xE9, 0x03, 0x02, 0x45};
+  CHECK(!flashHeader(bad1).ok && !flashHeader(bad2).ok && !flashHeader(bad3).ok);
+}
+
+static bool readVec(void* ctx, uint32_t off, void* buf, size_t n) {
+  std::vector<uint8_t>* v = (std::vector<uint8_t>*)ctx;
+  if (off + n > v->size()) return false;
+  memcpy(buf, v->data() + off, n);
+  return true;
+}
+
+static void testMarker() {
+  printf("our firmware or another one in a slot (the ZGWFW1 marker)\n");
+  std::vector<uint8_t> img(5000, 0xAA);
+  CHECK(!hasMarker(readVec, &img, (uint32_t)img.size()));
+  // across the 1 KB reads' boundary, at the very end, at the start
+  for (size_t at : {(size_t)1021, (size_t)1024, (size_t)0, (size_t)4993}) {
+    std::vector<uint8_t> x(img);
+    memcpy(x.data() + at, "ZGWFW1|", 7);
+    CHECK(hasMarker(readVec, &x, (uint32_t)x.size()));
+  }
+  std::vector<uint8_t> y(img);
+  memcpy(y.data() + 3000, "ZGWFW1", 6);   // no '|': not the marker
+  CHECK(!hasMarker(readVec, &y, (uint32_t)y.size()));
+  // a marker past the image's length is not looked at
+  std::vector<uint8_t> z(img);
+  memcpy(z.data() + 4000, "ZGWFW1|", 7);
+  CHECK(!hasMarker(readVec, &z, 3000));
+}
+
+static void testDownloadNames() {
+  printf("download file names, the stream with the NVS zeroed\n");
+  char b[64];
+  imageFileName(true, "1.3.0", "slzb-06mg26u", "app0", b, sizeof b);
+  CHECK_STR(b, "ZigmonGateway-1.3.0-slzb-06mg26u-app0.bin");
+  imageFileName(false, "vb01dda1", "slzb-06mg26u", "app1", b, sizeof b);
+  CHECK_STR(b, "other-firmware-app1.bin");
+  imageFileName(true, "", "", "app0", b, sizeof b);
+  CHECK_STR(b, "ZigmonGateway-unknown-generic-app0.bin");
+  partFileName("zigmon-gw-d4e5f6", "nvs", b, sizeof b);
+  CHECK_STR(b, "zigmon-gw-d4e5f6-nvs.bin");
+  partFileName("a b/c", "x", b, sizeof b);
+  CHECK_STR(b, "a-b-c-x.bin");
+  flashFileName("zigmon-gw-d4e5f6", 1795900000u, false, b, sizeof b);   // 2026-11-28
+  CHECK_STR(b, "zigmon-gw-d4e5f6-flash-20261128.bin");
+  flashFileName("zigmon-gw-d4e5f6", 1795900000u, true, b, sizeof b);
+  CHECK_STR(b, "zigmon-gw-d4e5f6-flash-20261128-nonvs.bin");
+  flashFileName("gw", 0, false, b, sizeof b);
+  CHECK_STR(b, "gw-flash.bin");
+  flashFileName("gw", 951782400u, false, b, sizeof b);   // 2000-02-29
+  CHECK_STR(b, "gw-flash-20000229.bin");
+  // the whole flash in 4 KB pieces, NVS (0x9000, 0x5000) zeros: nothing missed, nothing twice
+  Range nvs[1] = {{0x9000, 0x5000}};
+  Streamer s(0x20000, 4096, nvs, 1);
+  uint32_t off, len, at = 0, zeros = 0;
+  bool z, ok = true;
+  int steps = 0;
+  while (s.next(&off, &len, &z)) {
+    ok = ok && off == at && len > 0 && len <= 4096;
+    bool inNvs = off >= 0x9000 && off < 0xE000;
+    ok = ok && z == inNvs && (!z || off + len <= 0xE000);
+    if (z) zeros += len;
+    at += len;
+    steps++;
+  }
+  CHECK(ok && at == 0x20000 && zeros == 0x5000 && s.sent() == 0x20000);
+  // a zero range that starts inside a piece cuts it there
+  Range odd[1] = {{0x1800, 0x100}};
+  Streamer t(0x3000, 0x2000, odd, 1);
+  CHECK(t.next(&off, &len, &z) && off == 0 && len == 0x1800 && !z);
+  CHECK(t.next(&off, &len, &z) && off == 0x1800 && len == 0x100 && z);
+  CHECK(t.next(&off, &len, &z) && off == 0x1900 && !z);
+  Streamer u(0, 4096, nullptr, 0);
+  CHECK(!u.next(&off, &len, &z));
+}
+
+static void testCoredumpWords() {
+  printf("a core dump's summary in words\n");
+  CHECK_STR(excCauseName(28), "LoadProhibited");
+  CHECK_STR(excCauseName(29), "StoreProhibited");
+  CHECK_STR(excCauseName(0), "IllegalInstruction");
+  CHECK_STR(excCauseName(6), "IntegerDivideByZero");
+  CHECK_STR(excCauseName(99), "");
+  const uint32_t pcs[3] = {0x42001234, 0x4037ABCD, 0x42005678};
+  char b[96];
+  backtraceText(pcs, 3, false, b, sizeof b);
+  CHECK_STR(b, "0x42001234 0x4037abcd 0x42005678");
+  backtraceText(pcs, 2, true, b, sizeof b);
+  CHECK_STR(b, "0x42001234 0x4037abcd |<-CORRUPTED");
+  char tiny[14];
+  backtraceText(pcs, 3, false, tiny, sizeof tiny);
+  CHECK(strlen(tiny) < sizeof tiny);
+  backtraceText(pcs, 0, false, b, sizeof b);
+  CHECK_STR(b, "");
+}
+
+// The queue's file in memory.
+class MemBackend : public gw::saf::Backend {
+ public:
+  std::string d;
+  bool failAppend = false;
+  size_t size() override { return d.size(); }
+  size_t read(size_t off, char* buf, size_t n) override {
+    if (off >= d.size()) return 0;
+    size_t k = std::min(n, d.size() - off);
+    memcpy(buf, d.data() + off, k);
+    return k;
+  }
+  bool append(const char* data, size_t n) override {
+    if (failAppend) return false;
+    d.append(data, n);
+    return true;
+  }
+  bool keepFrom(size_t off) override {
+    d = off >= d.size() ? std::string() : d.substr(off);
+    return true;
+  }
+  void clear() override { d.clear(); }
+};
+
+struct Got {
+  std::vector<uint32_t> rids;
+  std::vector<std::string> json;
+};
+static void gotOne(uint32_t rid, const char* json, void* ctx) {
+  Got* g = (Got*)ctx;
+  g->rids.push_back(rid);
+  g->json.push_back(json);
+}
+
+static void testStoreForward() {
+  printf("store-and-forward: the queue's order, acknowledgement, restart, a full file\n");
+  using gw::saf::Queue;
+  MemBackend m;
+  Queue q;
+  q.open(&m, 4096);
+  CHECK(q.count() == 0 && q.lastRid() == 0);
+  char ev[96];
+  for (int i = 1; i <= 10; i++) {
+    snprintf(ev, sizeof ev, "{\"seq\":%d,\"entity\":\"blesense.hall\",\"what\":\"state\",\"at\":%d}", i, 1795900000 + i);
+    CHECK(q.push(ev) == (uint32_t)i);
+  }
+  CHECK(q.count() == 10 && q.firstRid() == 1 && q.lastRid() == 10);
+  Got g;
+  bool more = false;
+  CHECK(q.read(0, 4, gotOne, &g, &more) == 4 && more);
+  CHECK(g.rids == std::vector<uint32_t>({1, 2, 3, 4}) && g.json[0].find("\"seq\":1,") != std::string::npos);
+  g = Got();
+  CHECK(q.read(4, 100, gotOne, &g, &more) == 6 && !more && g.rids.front() == 5 && g.rids.back() == 10);
+  // in order, oldest first, each once
+  bool inOrder = true;
+  for (size_t i = 1; i < g.rids.size(); i++) inOrder = inOrder && g.rids[i] == g.rids[i - 1] + 1;
+  CHECK(inOrder);
+  q.ack(4);
+  CHECK(q.count() == 6 && q.firstRid() == 5);
+  g = Got();
+  CHECK(q.read(0, 100, gotOne, &g, &more) == 6 && g.rids.front() == 5);
+  // a restart: the rid goes on from the file's last line
+  Queue q2;
+  q2.open(&m, 4096);
+  CHECK(q2.count() == 6 && q2.firstRid() == 5 && q2.lastRid() == 10);
+  CHECK(q2.push("{\"seq\":1,\"what\":\"state\"}") == 11);
+  q2.ack(11);
+  CHECK(q2.count() == 0 && m.d.empty());
+  CHECK(q2.push("{\"seq\":2,\"what\":\"state\"}") == 12);   // never a rid again
+  // not JSON, a newline, too long: refused
+  CHECK(q2.push("not json") == 0 && q2.push("{\"a\":\"b\n\"}") == 0 && q2.push("") == 0);
+  std::string big = "{\"x\":\"" + std::string(Queue::MAX_LINE, 'y') + "\"}";
+  CHECK(q2.push(big.c_str()) == 0);
+  // a torn last line (power lost mid-write) is skipped; what came before stays
+  m.d += "13\t{\"seq\":3,\"wh";
+  Queue q3;
+  q3.open(&m, 4096);
+  CHECK(q3.count() == 1 && q3.lastRid() == 12);
+  // full: the oldest quarter goes, the newest stays
+  MemBackend f;
+  Queue qf;
+  qf.open(&f, 2000);
+  uint32_t last = 0;
+  for (int i = 0; i < 200; i++) {
+    snprintf(ev, sizeof ev, "{\"seq\":%d,\"what\":\"state\",\"entity\":\"x\"}", i);
+    uint32_t r = qf.push(ev);
+    if (r) last = r;
+  }
+  CHECK(last == 200 && qf.lastRid() == 200 && qf.dropped() > 0 && f.d.size() <= 2000);
+  g = Got();
+  qf.read(0, 1000, gotOne, &g, &more);
+  CHECK(!g.rids.empty() && g.rids.back() == 200 && g.rids.size() == qf.count());
+  // what is kept for a replay
+  CHECK(gw::saf::keep("state") && gw::saf::keep("result") && gw::saf::keep("press") && gw::saf::keep("ir_received") &&
+        gw::saf::keep("lr_received") && !gw::saf::keep("busy") && !gw::saf::keep("added") && !gw::saf::keep("removed") &&
+        !gw::saf::keep("fw_request") && !gw::saf::keep(nullptr));
+  uint32_t rid;
+  const char* j;
+  size_t jl;
+  CHECK(gw::saf::parseLine("7\t{}", 4, &rid, &j, &jl) && rid == 7 && jl == 2);
+  CHECK(!gw::saf::parseLine("x\t{}", 4, &rid, &j, &jl) && !gw::saf::parseLine("0\t{}", 4, &rid, &j, &jl) &&
+        !gw::saf::parseLine("7 {}", 4, &rid, &j, &jl) && !gw::saf::parseLine("7\t{", 3, &rid, &j, &jl));
+}
+
 int main(int argc, char** argv) {
   testNames();
   testImageSize();
   testAppState();
   testPercent();
+  testFlashHeader();
+  testMarker();
+  testDownloadNames();
+  testCoredumpWords();
+  testStoreForward();
   for (int k = 1; k < argc; k++) testReleasedImage(argv[k]);
   printf("\nstorage: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;

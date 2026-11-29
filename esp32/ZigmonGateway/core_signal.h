@@ -27,5 +27,17 @@ uint32_t jobFailAgoMs();       // 0xFFFFFFFF if never since boot
 void setHttpsUp(bool up);
 bool httpsUp();
 
+// ---- (1.3.0) the board button (mod_button) and the LED (mod_led) ------------------------------------
+// The button's "toggle the status LED" action: the LED module registers what that means on this board
+// (its status LED's mode off <-> status). False when no LED module runs.
+typedef bool (*ToggleFn)();
+void setLedToggle(ToggleFn fn);
+bool ledToggle();
+// While the button is held long: 0 nothing, 2 the reboot zone, 3 the factory reset zone (button_logic.h
+// Stage), with the seconds left to the next zone; the LED shows it over everything else.
+void setHold(uint8_t stage, uint8_t secondsLeft);
+uint8_t holdStage();
+uint8_t holdLeft();
+
 }  // namespace signal
 }  // namespace gw

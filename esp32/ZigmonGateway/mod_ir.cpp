@@ -23,6 +23,7 @@
 #include <Preferences.h>
 
 #include "core_board.h"
+#include "core_datafs.h"
 #include "core_events.h"
 #include "core_jobs.h"
 #include "core_json.h"
@@ -54,6 +55,9 @@ const char* const MOD = "ir";
 const size_t MAX_UNITS = 6;
 const size_t MAX_BUTTONS = 40;
 const size_t CODE_BUDGET = 6144;        // bytes of learned buttons in NVS (it is ~20 KB in all)
+// (1.3.0) with the data partition on (core_datafs.h): the learned buttons are one file there, up to this much
+// (long raw codes of a whole remote); NVS keeps the copy that fits its 6 KB
+const size_t CODE_BUDGET_DATAFS = 64 * 1024;
 const size_t N_CAPT = 8;                // captures shown while learning
 const size_t QUEUE = 6;                 // frames waiting to be sent
 const uint32_t LEARN_MS = 5UL * 60 * 1000;
@@ -1501,7 +1505,46 @@ class Ir : public Module {
     p.end();
   }
 
+  // (1.3.0) the buttons as one blob on the data partition: [len u16 LE][the encoded button] each
+  static bool loadButtonsDatafs(IrButton* out, size_t* n) {
+    if (!datafs::mounted()) return false;
+    uint8_t* blob = (uint8_t*)bigAlloc(CODE_BUDGET_DATAFS);
+    if (!blob) return false;
+    size_t len = datafs::blobGet("ir", "buttons", blob, CODE_BUDGET_DATAFS);
+    bool ok = len > 0;
+    for (size_t at = 0; ok && at + 2 <= len && *n < MAX_BUTTONS;) {
+      size_t k = (size_t)blob[at] | ((size_t)blob[at + 1] << 8);
+      at += 2;
+      if (!k || at + k > len) break;
+      if (decodeButton(blob + at, k, &out[*n])) (*n)++;
+      at += k;
+    }
+    bigFree(blob);
+    return ok;
+  }
+  static bool saveButtonsDatafs(const IrButton* b, size_t n, size_t* total) {
+    uint8_t* blob = (uint8_t*)bigAlloc(CODE_BUDGET_DATAFS);
+    if (!blob) return false;
+    static uint8_t buf[BUTTON_BYTES_MAX];
+    size_t at = 0;
+    bool ok = true;
+    for (size_t i = 0; i < n && ok; i++) {
+      size_t k = encodeButton(b[i], buf, sizeof buf);
+      if (!k || at + 2 + k > CODE_BUDGET_DATAFS) { ok = false; break; }
+      blob[at] = (uint8_t)k;
+      blob[at + 1] = (uint8_t)(k >> 8);
+      memcpy(blob + at + 2, buf, k);
+      at += 2 + k;
+    }
+    *total = at;
+    ok = ok && datafs::blobPut("ir", "buttons", blob, at);
+    bigFree(blob);
+    return ok;
+  }
+
   static void loadButtons(IrButton* out, size_t* n) {
+    *n = 0;
+    if (loadButtonsDatafs(out, n)) return;   // (1.3.0) the data partition's copy first
     *n = 0;
     Preferences p;
     if (!p.begin("m_ir", true)) return;
@@ -1521,6 +1564,15 @@ class Ir : public Module {
     static uint8_t buf[BUTTON_BYTES_MAX];
     size_t total = 0;
     for (size_t i = 0; i < n; i++) total += encodeButton(b[i], buf, sizeof buf);
+    if (datafs::mounted()) {
+      // (1.3.0) the data partition holds them all; NVS a copy only while they fit its 6 KB
+      size_t used = 0;
+      if (!saveButtonsDatafs(b, n, &used)) {
+        err = String("the learned codes do not fit the 64 KB kept for them on the data partition: delete some first");
+        return false;
+      }
+      if (total > CODE_BUDGET) return true;
+    }
     if (total > CODE_BUDGET) {
       err = String("the learned codes would take ") + (unsigned)total + " bytes, more than the 6 KB kept for them: delete some first";
       return false;

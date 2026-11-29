@@ -22,7 +22,7 @@ bool EventRing::begin(size_t capacity) {
 }
 
 uint32_t EventRing::push(const char* entity, const char* what, const char* job,
-                         const char* stateJson, uint32_t at) {
+                         const char* stateJson, uint32_t at, const char* extraJson) {
   if (!ev_) return seq_;
   uint32_t s = ++seq_;
   if (s == 0) s = seq_ = 1;  // 4 billion events later: wrap without using 0
@@ -33,6 +33,7 @@ uint32_t EventRing::push(const char* entity, const char* what, const char* job,
   copyStr(e.what, sizeof e.what, what);
   copyStr(e.job, sizeof e.job, job);
   if (!copyStr(e.state, sizeof e.state, stateJson)) e.state[0] = 0;  // never half a JSON
+  if (!copyStr(e.extra, sizeof e.extra, extraJson ? extraJson : "")) e.extra[0] = 0;
   return s;
 }
 

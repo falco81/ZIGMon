@@ -19,3 +19,8 @@
 #define CONFIG_ETH_ENABLED 1
 #define CONFIG_ETH_SPI_ETHERNET_W5500 1
 #endif
+// (1.3.0) the core's prebuilt libs keep a core dump in flash (ELF, CRC32)
+#ifndef CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+#define CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH 1
+#define CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF 1
+#endif

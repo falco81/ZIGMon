@@ -13,6 +13,9 @@
 #include "core_eth.h"
 #include "core_cert.h"
 #include "core_config.h"
+#include "core_coredump.h"
+#include "core_datafs.h"
+#include "core_download.h"
 #include "core_events.h"
 #include "core_jobs.h"
 #include "core_json.h"
@@ -344,9 +347,45 @@ void systemGet(Ctx& c) {
   m["psram_expected"] = board::current().psramBytes;   // what the board has (0: it depends)
   m["worker"] = worker::mode();
   storage::toJson(d["storage"].to<JsonObject>());   // (1.1.1) the flash and its partitions
+  coredump::toJson(d["coredump"].to<JsonObject>());   // (1.3.0) the last crash, when the partition holds one
   d["local"] = net::formatLocal(nowUnix());
   LogCtx lc{d["log"].to<JsonArray>()};
   log::tail(addLine, &lc, 80);
+  ok(*c.r, d);
+}
+
+// (1.3.0) POST /api/system/datafs {"enabled":bool,"confirm":"erase"} | {"clear_log":true}: the data partition.
+void systemDatafs(Ctx& c) {
+  String err;
+  if (c.in["clear_log"].is<bool>() && c.in["clear_log"].as<bool>()) {
+    datafs::logClear();
+  } else {
+    JsonVariantConst en = c.in["enabled"];
+    if (!en.is<bool>()) { https::error(*c.r, 400, "enabled: true or false"); return; }
+    int st = datafs::setEnabled(en.as<bool>(), c.in["confirm"] | "", "the web UI", err);
+    if (st) { https::error(*c.r, st, err.c_str()); return; }
+  }
+  JsonDocument d(jsonAlloc());
+  datafs::toJson(d["data"].to<JsonObject>());
+  ok(*c.r, d);
+}
+
+// (1.3.0) POST /api/system/coredump/clear
+void systemCoredumpClear(Ctx& c) {
+  String err;
+  int st = coredump::erase(err);
+  if (st) { https::error(*c.r, st, err.c_str()); return; }
+  JsonDocument d(jsonAlloc());
+  coredump::toJson(d["coredump"].to<JsonObject>());
+  ok(*c.r, d);
+}
+
+// (1.3.0) POST /api/dl: a download's one-time link (core_download.h)
+void dlOffer(Ctx& c) {
+  String err;
+  JsonDocument d(jsonAlloc());
+  int st = download::offer(c.slot, c.in, d.to<JsonObject>(), err);
+  if (st) { https::error(*c.r, st, err.c_str()); return; }
   ok(*c.r, d);
 }
 
@@ -616,6 +655,7 @@ esp_err_t web(httpd_req_t* req) {
   routeOf(req->uri + 4, route, sizeof route);  // strip "/api"
   const bool post = req->method == HTTP_POST;
   if (post && strcmp(route, "/fw/chunk") == 0) return fwChunkWeb(req, r);
+  if (!post && strncmp(route, "/dl/", 4) == 0) return download::serve(req);   // (1.3.0) its own session check
   bool firmware = false;   // (1.0.3) /api/fw*: answered outside the lock
 
   String body;
@@ -685,6 +725,9 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/system/reboot") == 0 && post) systemReboot(c);
     else if (strcmp(route, "/system/board") == 0 && post) systemBoard(c);
     else if (strcmp(route, "/system/factory-reset") == 0 && post) systemFactoryReset(c);
+    else if (strcmp(route, "/system/datafs") == 0 && post) systemDatafs(c);           // (1.3.0)
+    else if (strcmp(route, "/system/coredump/clear") == 0 && post) systemCoredumpClear(c);
+    else if (strcmp(route, "/dl") == 0 && post) dlOffer(c);
     else if (strcmp(route, "/modules") == 0 && !post) modulesList(c);
     else if (strncmp(route, "/m/", 3) == 0) moduleRoute(c);
     else if (strncmp(route, "/fw", 3) == 0 && (route[3] == 0 || route[3] == '/')) firmware = true;

@@ -160,9 +160,15 @@ void begin() {
          (unsigned long)(p.psramBytes / 1024), p.psramOctal ? "OPI PSRAM" : "QSPI PSRAM");
 }
 
+static volatile int8_t g_linkOverride = -1;
+
+void setLinkOverride(int8_t lit) { g_linkOverride = lit; }
+int8_t linkPin() { return g_linkOut; }
+
 void loop() {
   if (g_linkOut < 0) return;
-  writeLink(eth::linkUp());
+  const int8_t o = g_linkOverride;
+  writeLink(o < 0 ? eth::linkUp() : o == 1);
 }
 
 Settings& settings() {

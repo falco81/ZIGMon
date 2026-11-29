@@ -356,6 +356,16 @@ int rawKeyFor(const RawKey* k, size_t n, const char* remote, uint8_t zone, uint8
 // CSN 17, CE 16, IRQ not connected; GPIO 10 stays the CC1101's CSN)
 Settings settingsDefaults() { return Settings{false, true, false, 12, 13, 11, 17, 16, -1, 2, 20, true}; }
 
+Settings settingsDefaults(bool freeGpio) {
+  Settings s = settingsDefaults();
+  if (!freeGpio) {
+    s.nrf = false;
+    s.ble = true;
+    s.sck = s.miso = s.mosi = s.csn = s.ce = s.irq = -1;
+  }
+  return s;
+}
+
 size_t settingsPins(const Settings& s, int8_t p[6], const char* r[6], bool in[6], bool sh[6]) {
   size_t n = 0;
   if (!s.nrf) return 0;

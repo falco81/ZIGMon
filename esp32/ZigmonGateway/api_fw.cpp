@@ -94,6 +94,11 @@ bool fwRoute(const char* sub, bool post, JsonObjectConst in, ota::By by, const c
     d["ok"] = true;
     d["kept"] = kept;
     serializeJson(d, r.body);
+  } else if (strcmp(sub, "/boot-other") == 0 && by == ota::By::Web) {   // (1.3.0) another firmware (SLZB OS)
+    if (!(in["confirm"].is<bool>() && in["confirm"].as<bool>())) { fail(r, 400, String("confirm: true")); return true; }
+    int st = ota::bootOther(who, err);
+    if (st) fail(r, st, err);
+    else okRebooting(r);
   } else if (strcmp(sub, "/mark-valid") == 0 && by == ota::By::Web) {
     int st = ota::markValid(who, err);
     if (st) fail(r, st, err);

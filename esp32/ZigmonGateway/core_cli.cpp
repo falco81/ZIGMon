@@ -106,7 +106,7 @@ static const Cmd kCmds[] = {
     {"modules", "modules", "each module, on or off, its version and its entities (<module> on|off switches one)"},
     {"log", "log [error|warn|info|debug]", "show or set the log level; prints the recent log"},
     {"identify", "identify [s]", "blink the status LED white/cyan for s seconds (1-120, default 10)"},
-    {"fw", "fw | fw rollback | fw mark-valid | fw github [on|off|url <u>|check|install [downgrade]]",
+    {"fw", "fw | fw rollback | fw boot-other | fw mark-valid | fw github [on|off|url <u>|check|install [downgrade]]",
      "firmware: the running and the other partition, an update in progress; boot the other one; "
      "confirm a new firmware on trial (else it goes back after 120 s); updates from GitHub (off by default)"},
     {"reboot", "reboot", "restart the gateway"},
@@ -448,6 +448,9 @@ static void cmdFw(int argc, char** argv) {
   } else if (argc == 2 && strcmp(argv[1], "rollback") == 0) {
     if (ota::rollback("the CLI", err)) Serial.println(err);
     else Serial.println("rebooting into the other partition (it is on trial: confirmed or reverted)");
+  } else if (argc == 2 && strcmp(argv[1], "boot-other") == 0) {   // (1.3.0)
+    if (ota::bootOther("the CLI", err)) Serial.println(err);
+    else Serial.println("restarting into the other firmware");
   } else if (argc == 2 && strcmp(argv[1], "mark-valid") == 0) {
     if (ota::markValid("the CLI", err)) Serial.println(err);
     else Serial.printf("firmware %s confirmed: it stays\n", GW_FW_VERSION);

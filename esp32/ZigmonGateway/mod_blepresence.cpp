@@ -159,6 +159,21 @@ class BlePresence : public Module, public blescan::Listener {
       e["type"] = "binary_sensor";
       e["name"] = t.name;
       e["device_class"] = "presence";   // additive: a hint for the icon
+      // (1.3.0, PROTOCOL.md 11.10) what the tag is, the same on every gateway: ZIGMon follows one tag across
+      // gateways by it (the room it is in). "mac:AA:BB:CC:DD:EE:FF" or "ibeacon:<uuid>:<major>:<minor>" (-1 = any)
+      {
+        char key[72];
+        if (t.tid.kind == K_MAC) {
+          char mac[18];
+          bleadv::macStr(t.tid.mac, mac);
+          snprintf(key, sizeof key, "mac:%s", mac);
+        } else {
+          char u[37];
+          uuidStr(t.tid.uuid, u);
+          snprintf(key, sizeof key, "ibeacon:%s:%ld:%ld", u, (long)t.tid.major, (long)t.tid.minor);
+        }
+        e["tag"] = key;
+      }
       e["actions"].to<JsonArray>();
       JsonArray at = e["attrs"].to<JsonArray>();
       JsonObject r = at.add<JsonObject>();
@@ -208,6 +223,10 @@ class BlePresence : public Module, public blescan::Listener {
     numField(f, "scan_window", "Scan for", "How long each scan listens.", 5, 600, "s");
     numField(f, "scan_period", "Scan every", "How often a scan starts; the same as \"Scan for\" = listen all the time "
              "(the default: arrivals show within seconds). A tag's \"away after\" should be at least twice this.", 5, 3600, "s");
+    JsonObject fd = f.add<JsonObject>();   // (1.3.0) the scanner's, shared with blesense
+    fd["key"] = "full_duty"; fd["label"] = "Full radio time on Ethernet"; fd["type"] = "bool";
+    fd["help"] = "While Ethernet carries the gateway and Wi-Fi is idle, the scanner listens all the time instead of "
+                 "40 ms of every 100. Shared with BLE sensors.";
     JsonObject l = f.add<JsonObject>();   // (PROTOCOL.md 11.5.3) the tags, for ZIGMon's remote configuration
     l["key"] = "tags"; l["label"] = "Tags"; l["type"] = "objects"; l["item_label"] = "tag";
     l["max_items"] = MAX_TAGS; l["can_add"] = true;
@@ -280,6 +299,7 @@ class BlePresence : public Module, public blescan::Listener {
   void settingsGet(JsonObject v) override {
     v["scan_window"] = set_.windowS;
     v["scan_period"] = set_.periodS;
+    v["full_duty"] = blescan::fullDuty();
     JsonArray l = v["tags"].to<JsonArray>();
     for (auto& t : tags_)
       if (t.used) tagObject(t, l.add<JsonObject>());
@@ -303,9 +323,12 @@ class BlePresence : public Module, public blescan::Listener {
   bool settingsSet(JsonObjectConst in, String& err) override {
     Settings s = set_;
     if (!num16(in, "scan_window", 5, 600, &s.windowS, err) || !num16(in, "scan_period", 5, 3600, &s.periodS, err)) return false;
+    JsonVariantConst fd = in["full_duty"];
+    if (!fd.isNull() && !fd.is<bool>()) { err = "full_duty: true or false"; return false; }
     if (!in["tags"].isNull() && !setObjects(in["tags"], err)) return false;
     set_ = s;
     save();
+    if (!fd.isNull()) blescan::setFullDuty(fd.as<bool>());
     if (enabled()) blescan::subscribe(this, set_.windowS, set_.periodS);
     return true;
   }
@@ -417,6 +440,10 @@ class BlePresence : public Module, public blescan::Listener {
     sc["window"] = set_.windowS;
     sc["period"] = set_.periodS;
     sc["packets"] = st.adverts;
+    blescan::DutyNow du = blescan::dutyNow();   // (1.3.0) the radio's share
+    sc["duty_pct"] = du.pct;
+    sc["duty_why"] = du.why;
+    sc["full_duty"] = blescan::fullDuty();
     JsonArray r = out["results"].to<JsonArray>();
     if (!seen_) return;
     // strongest first
