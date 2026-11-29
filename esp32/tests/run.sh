@@ -41,6 +41,12 @@ echo "== unit tests"
   "$here/test_irrf.cpp" "$sketch/irrf_codes.cpp" "$sketch/irrf_logic.cpp" "$sketch/core_pins.cpp" \
   "$sketch/led_logic.cpp" "$sketch/core_util.cpp" -o "$out/unit_irrf"
 "$out/unit_irrf"
+# (1.2.0) the Light remotes module's portable parts: Mi-Light / PL1167 frames, the sniffer, BLE lamps,
+# the assumed light state, the records, the shared SPI pins
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
+  "$here/test_lightremote.cpp" "$sketch/lr_proto.cpp" "$sketch/lr_model.cpp" "$sketch/lr_ble.cpp" \
+  "$sketch/core_pins.cpp" "$sketch/led_logic.cpp" "$sketch/core_util.cpp" -o "$out/unit_lr"
+"$out/unit_lr"
 # (1.1.0) updates from GitHub: Ed25519 against OpenSSL's signatures, firmware.json, the URL, versions
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_ghupdate.cpp" "$sketch/core_ed25519.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" \
@@ -123,6 +129,10 @@ check "ESP32S3, bootloader app rollback" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DC
 # (1.1.0) Without the IR / 433 MHz libraries (GW_WITH_IR / GW_WITH_RF433 0), and with ESP32 defined
 # as the Arduino build defines it (IRrecv's constructor then takes the timer number).
 check "ESP32S3, without IRremoteESP8266 and rc-switch" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_WITH_IR=0 -DGW_WITH_RF433=0
+# (1.2.0) without RF24 (the Light remotes module then has its BLE backend only), and without the module
+check "ESP32S3, without RF24" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_WITH_RF24=0
+check "ESP32S3, without the Light remotes module" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_WITH_LIGHTREMOTE=0
+STUBS_FIRST="$here/stubs-nimble2" check "ESP32S3, NimBLE-Arduino 2.x, without RF24" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_WITH_RF24=0
 check "ESP32S3, ESP32 defined" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DESP32=1
 # The status LED on Arduino core 2.x / 3.0 (neopixelWrite), and a board that names its LED.
 check "ESP32S3, core 2.x (neopixelWrite)" $base -DCONFIG_IDF_TARGET_ESP32S3=1 \

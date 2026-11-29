@@ -31,6 +31,7 @@ LIBS=(
     "IRremoteESP8266@2.9.0"             # 2.9.0: the first release that builds on core 3.x
     "rc-switch@2.6.4"
     "SmartRC-CC1101-Driver-Lib@2.5.7"
+    "RF24@1.4.11"                       # (1.2.0) the Light remotes module's nRF24L01+ (GW_WITH_RF24)
 )
 # chip | FQBN with the board menu (ids from the core's boards.txt) | the same in IDE words
 BUILDS=(

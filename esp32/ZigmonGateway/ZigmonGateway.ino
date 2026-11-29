@@ -1,17 +1,18 @@
-// ZIGMon ESP32 Gateway firmware 1.1.0 (protocol v1): see esp32/README.md and esp32/PROTOCOL.md.
+// ZIGMon ESP32 Gateway firmware 1.2.0 (protocol v1): see esp32/README.md and esp32/PROTOCOL.md.
 //
 // An ESP32 on your Wi-Fi that ZIGMon pairs with, detects and controls. Its features are
 // modules: Yeelock (Xiaomi Yeelock BLE locks, several per gateway) and the Status LED (the
 // board's RGB LED: off by default, a status signal, or set from ZIGMon; Identify blinks it);
 // (1.1.0) BLE sensors (blesense) and BLE presence (blepresence), Infrared (AC units as
 // thermostats, learned remote buttons) and 433 MHz (remote sockets, doorbells, sensors; a CC1101 or
-// a plain OOK pair), all four off until switched on.
+// a plain OOK pair), all four off until switched on; (1.2.0) Light remotes (lamps of 2.4 GHz remotes
+// over an nRF24L01+, BLE lamps over the ESP32's own radio), off until switched on.
 //
 //   Primary target: ESP32-S3-N16R8 (16 MB flash, 8 MB octal PSRAM), board "ESP32S3 Dev Module".
 //   Also: classic ESP32 and ESP32-C3 (anything with BLE).
 //   Arduino core for ESP32 3.x (ESP-IDF 5); libraries: NimBLE-Arduino 1.4.x or 2.x, ArduinoJson 7.x,
-//   (1.1.0) IRremoteESP8266, rc-switch, SmartRC-CC1101-Driver-Lib (README.md section 2; GW_WITH_IR /
-//   GW_WITH_RF433 in gw_config.h build without them).
+//   (1.1.0) IRremoteESP8266, rc-switch, SmartRC-CC1101-Driver-Lib, (1.2.0) RF24 (README.md section 2;
+//   GW_WITH_IR / GW_WITH_RF433 / GW_WITH_RF24 in gw_config.h build without them).
 //
 // First steps (serial monitor at 115200 baud, line ending "Newline" or "Both NL & CR"):
 //   wifi set "My Wi-Fi" mypassword
@@ -44,6 +45,7 @@
 #include "mod_blesense.h"
 #include "mod_ir.h"
 #include "mod_led.h"
+#include "mod_lightremote.h"
 #include "mod_rf433.h"
 #include "mod_yeelock.h"
 
@@ -54,6 +56,9 @@ static void registerModules() {
   gw::registry::add(gw::blepresenceModule());  // (1.1.0) off by default
   gw::registry::add(gw::irModule());      // (1.1.0) off by default
   gw::registry::add(gw::rf433Module());   // (1.1.0) off by default
+#if GW_WITH_LIGHTREMOTE
+  gw::registry::add(gw::lightremoteModule());   // (1.2.0) off by default
+#endif
   // gw::registry::add(gw::relayModule());   // e.g. a future mod_relay.cpp
 }
 

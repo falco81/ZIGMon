@@ -14,7 +14,9 @@ state), "irrf-learn" (the same, learning, with captures); (1.0.3, the Firmware p
 (ZIGMon sending an update), "fw-pending" (a new firmware on trial), "fw-request" (an install asked
 of ZIGMon), "fw-none" (nothing offered), "fw-nota" (no second app partition); (1.1.0) "fw-github"
 (updates from GitHub on, a newer version seen there; Install downloads it and restarts), "fw-github-error"
-(on, the last check refused for its signature). An upload from the
+(on, the last check refused for its signature); (1.2.0) "lightremote" (the Light remotes module on: a cloned
+Mi-Light remote, a BLE lamp paired with an id of our own, a remote of learned keys), "lightremote-detect" (the same,
+detecting: remotes heard, 2.4 GHz sniffed, keys caught), "lightremote-ble" (on, no nRF24L01+: BLE lamps only). An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down.
@@ -511,7 +513,10 @@ def irrf_modules():
     def ov(on, text):
         return {'text': text if on else 'Off', 'level': 'ok' if on else 'info'}
     return [dict(IR_MOD, enabled=IR['enabled'], overview=ov(IR['enabled'], '%d AC units, %d buttons' % (len(IR_UNITS), len(IR_BUTTONS)))),
-            dict(RF_MOD, enabled=RF['enabled'], overview=ov(RF['enabled'], 'CC1101, 433.92 MHz: %d codes' % len(RF_ITEMS)))]
+            dict(RF_MOD, enabled=RF['enabled'], overview=ov(RF['enabled'], 'CC1101, 433.92 MHz: %d codes' % len(RF_ITEMS))),
+            dict(LR_MOD, enabled=LR['enabled'], overview=ov(LR['enabled'], '%s: %d remotes, %d lights%s' % (
+                'nRF24 + BLE' if LR['nrf24'] else 'BLE only', len(LR_REMOTES), sum(len(lr_lights(r)) for r in LR_REMOTES),
+                ', detecting' if LR['detect'] != 'off' else '')))]
 
 
 def ir_entities():
@@ -710,6 +715,259 @@ def rf_command(eid, action):
     rid = eid[6:]
     if action in ('on', 'off'):
         RF_STATE[rid] = action
+
+
+# ---- (1.2.0) Light remotes: off by default; "lightremote" switches it on with a cloned Mi-Light remote, a BLE
+# lamp paired with an id of our own and a remote of learned keys; "lightremote-detect" also detects (with what
+# it heard, sniffed and caught); "lightremote-ble" has no nRF24L01+ (BLE only) ----
+LR_ON = MODE in ('lightremote', 'lightremote-detect', 'lightremote-ble')
+LR_MOD = {'id': 'lightremote', 'name': 'Light remotes', 'version': '1.0.0', 'icon': 'bulb',
+          'description': 'Lamps of 2.4 GHz remotes and BLE lamps: clones the remote or pairs its own ID (nRF24L01+ optional)'}
+LR = {'enabled': LR_ON, 'nrf24': MODE != 'lightremote-ble', 'ble': True, 'sck': 12, 'miso': 13, 'mosi': 11, 'csn': 14, 'ce': 21, 'irq': -1,
+      'pa': '2', 'repeats': 20, 'report': True, 'detect': 'detect' if MODE == 'lightremote-detect' else 'off',
+      'detect_until': time.time() + 170}
+LR_FEAT = {
+    'milight_rgb_cct': ['onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'color', 'saturation', 'night', 'white', 'full', 'half', 'modes', 'pair'],
+    'milight_cct': ['onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'night', 'full', 'half', 'pair'],
+    'ble_lamp': ['onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'night', 'full', 'half', 'pair'],
+    'raw': ['onoff', 'brightness_step', 'night', 'full', 'half']}
+LR_REMOTES = [
+    {'id': 'living', 'name': 'Living room', 'protocol': 'milight_rgb_cct', 'protocol_label': 'Mi-Light RGB+CCT (FUT092/FUT096)',
+     'remote_id': '0x1a2b', 'cloned': True, 'zones': 2, 'all': False, 'backend': 'nrf24', 'zone_names': ['Sofa', 'Dining']},
+    {'id': 'bedroom', 'name': 'Bedroom ceiling', 'protocol': 'ble_lamp', 'protocol_label': 'BLE lamp (LampSmart / FanLamp / ZhiJia style)',
+     'remote_id': '0x5a1d2c3b', 'variant': 'lampsmart_v3', 'variant_label': 'LampSmart Pro v3', 'cloned': False, 'zones': 1, 'all': False,
+     'backend': 'ble', 'zone_names': []},
+    {'id': 'hall', 'name': 'Hall lamp', 'protocol': 'raw', 'protocol_label': 'Learned keys (raw)', 'cloned': False, 'zones': 1, 'all': False,
+     'backend': 'nrf24', 'zone_names': [], 'keys': [
+         {'id': 'hall_on', 'name': 'Hall on', 'zone': 1, 'func': 'on', 'counter': 6, 'backend': 'nrf24', 'code': 'nrf24 ch 18/43/72 1M addr 71c4a2 len 12 +counter'},
+         {'id': 'hall_off', 'name': 'Hall off', 'zone': 1, 'func': 'off', 'counter': 6, 'backend': 'nrf24', 'code': 'nrf24 ch 18/43/72 1M addr 71c4a2 len 12 +counter'},
+         {'id': 'hall_up', 'name': 'Hall brighter', 'zone': 1, 'func': 'bright_up', 'counter': 6, 'backend': 'nrf24', 'code': 'nrf24 ch 18/43/72 1M addr 71c4a2 len 12 +counter'},
+         {'id': 'hall_down', 'name': 'Hall dimmer', 'zone': 1, 'func': 'bright_down', 'counter': 6, 'backend': 'nrf24', 'code': 'nrf24 ch 18/43/72 1M addr 71c4a2 len 12 +counter'},
+         {'id': 'hall_moon', 'name': 'Hall night', 'zone': 1, 'func': 'night', 'counter': 6, 'backend': 'nrf24', 'code': 'nrf24 ch 18/43/72 1M addr 71c4a2 len 12 +counter'}]}]
+if MODE == 'lightremote-ble':
+    LR_REMOTES = [r for r in LR_REMOTES if r['backend'] == 'ble']
+LR_LIGHT = {}
+
+
+def lr_lights(r):
+    zs = range(1, r['zones'] + 1)
+    out = []
+    for z in zs:
+        nm = r['zone_names'][z - 1] if z - 1 < len(r['zone_names']) and r['zone_names'][z - 1] else (r['name'] if r['zones'] == 1 else '%s %d' % (r['name'], z))
+        out.append({'entity': 'lightremote.%s_%d' % (r['id'], z), 'zone': z, 'name': nm})
+    return out
+
+
+def lr_light_state(eid):
+    if eid not in LR_LIGHT:
+        LR_LIGHT[eid] = {'on': eid.endswith('living_1') or eid.endswith('bedroom_1'), 'brightness': 70 if 'living' in eid else 40,
+                         'color_temp': 300, 'hue': 32, 'saturation': 80, 'mode': 'white', 'heard': (int(time.time()) - 95) if 'living' in eid else None,
+                         'source': 'heard' if 'living' in eid else 'sent'}
+    return LR_LIGHT[eid]
+
+
+def lr_items():
+    if not LR['enabled']:
+        return []
+    out = []
+    for r in LR_REMOTES:
+        it = dict(r, kind='remote', lights=lr_lights(r))
+        it['keys'] = [dict(k, entity='lightremote.' + k['id']) for k in r.get('keys', [])]
+        out.append(it)
+    return out
+
+
+def lr_entities():
+    if not LR['enabled']:
+        return []
+    out = []
+    for r in LR_REMOTES:
+        f = LR_FEAT[r['protocol']]
+        for l in lr_lights(r):
+            acts = ['on', 'off', 'toggle', 'set', 'step'] + [a for a in ('night', 'white', 'full', 'half') if a in f] + \
+                (['mode', 'speed_up', 'speed_down'] if 'modes' in f else []) + (['pair', 'unpair'] if 'pair' in f else [])
+            attrs = [{'key': 'brightness', 'label': 'Brightness', 'type': 'number', 'unit': '%', 'min': 0, 'max': 100, 'step': 1}]
+            if 'color_temp' in f:
+                attrs.append({'key': 'color_temp', 'label': 'Colour temperature', 'type': 'number', 'unit': 'mired', 'min': 153, 'max': 370, 'step': 1})
+            if 'color' in f:
+                attrs += [{'key': 'hue', 'label': 'Hue', 'type': 'number', 'unit': '°', 'min': 0, 'max': 359, 'step': 1},
+                          {'key': 'saturation', 'label': 'Saturation', 'type': 'number', 'unit': '%', 'min': 0, 'max': 100, 'step': 1},
+                          {'key': 'color', 'label': 'Colour', 'type': 'color'}]
+            out.append({'id': l['entity'], 'module': 'lightremote', 'type': 'light', 'name': l['name'], 'actions': acts, 'attrs': attrs,
+                        'features': f, 'protocol': r['protocol'], 'remote': r.get('remote_id'), 'zone': l['zone'], 'assumed': True, 'confirm': []})
+        for k in r.get('keys', []):
+            out.append({'id': 'lightremote.' + k['id'], 'module': 'lightremote', 'type': 'button', 'name': k['name'], 'actions': ['press'],
+                        'group': r['id'], 'func': k['func'], 'confirm': []})
+    return out
+
+
+def lr_hex(h, s):
+    import colorsys
+    r, g, b = colorsys.hsv_to_rgb(h / 360.0, s / 100.0, 1)
+    return '#%02x%02x%02x' % (int(r * 255 + .5), int(g * 255 + .5), int(b * 255 + .5))
+
+
+def lr_states():
+    if not LR['enabled']:
+        return {}
+    out = {}
+    for r in LR_REMOTES:
+        f = LR_FEAT[r['protocol']]
+        for l in lr_lights(r):
+            s = lr_light_state(l['entity'])
+            a = {'brightness': s['brightness'], 'assumed': True, 'heard': s['heard'], 'source': s['source'], 'night': s['mode'] == 'night' and s['on']}
+            if 'color_temp' in f:
+                a.update(color_temp=s['color_temp'], kelvin=int(round(1e6 / s['color_temp'])))
+            if 'color' in f:
+                a.update(hue=s['hue'], saturation=s['saturation'], color=lr_hex(s['hue'], s['saturation']))
+            a['mode'] = s['mode']
+            out[l['entity']] = {'available': r['backend'] == 'ble' or LR['nrf24'], 'value': 'on' if s['on'] else 'off', 'busy': False, 'attrs': a, 'last': None}
+        for k in r.get('keys', []):
+            out['lightremote.' + k['id']] = {'available': True, 'value': None, 'busy': False, 'attrs': {'code': k['code'], 'presses': 3}, 'last': None}
+    return out
+
+
+def lr_command(eid, action, args):
+    if eid not in LR_LIGHT and not eid.startswith('lightremote.'):
+        return
+    s = lr_light_state(eid)
+    args = args or {}
+    if action in ('on', 'off'):
+        s['on'] = action == 'on'
+    elif action == 'toggle':
+        s['on'] = not s['on']
+    elif action in ('night', 'white'):
+        s['on'], s['mode'] = True, action
+    elif action in ('full', 'half'):
+        s['on'], s['brightness'], s['mode'] = True, 100 if action == 'full' else 50, 'white'
+    elif action in ('set', 'step'):
+        attr = args.get('attr', 'brightness')
+        v = args.get('delta' if action == 'step' else 'value', args.get('value'))
+        if attr == 'color':
+            import colorsys
+            h = v.lstrip('#')
+            hh, ss, _vv = colorsys.rgb_to_hsv(*[int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)])
+            s.update(hue=int(hh * 360), saturation=int(ss * 100), mode='color', on=True)
+        elif attr in ('brightness', 'color_temp', 'hue', 'saturation'):
+            s[attr] = (s[attr] + int(v)) if action == 'step' else int(v)
+            s['on'] = True
+            if attr in ('hue', 'saturation'):
+                s['mode'] = 'color'
+            elif attr == 'color_temp':
+                s['mode'] = 'white'
+    s['source'] = 'sent'
+
+
+LR_DETECT = {
+    'heard': [
+        {'n': 31, 'at': int(time.time()) - 4, 'backend': 'nrf24', 'protocol': 'milight_cct', 'protocol_label': 'Mi-Light CCT (FUT007/FUT091 v1)',
+         'remote': '0x7c41', 'count': 14, 'rssi': 0, 'zones': [0, 1, 2], 'keys': ['on', 'off', 'bright_up', 'warmer', 'night'], 'last': 'on', 'last_zone': 1,
+         'packet': '5a7c4101081d1d'},
+        {'n': 30, 'at': int(time.time()) - 20, 'backend': 'ble', 'protocol': 'ble_lamp', 'protocol_label': 'FanLamp Pro v2', 'variant': 'fanlamp_v2',
+         'remote': '0x9e01c2d4', 'count': 6, 'rssi': -61, 'zones': [1], 'keys': ['on', 'bright'], 'last': 'bright', 'last_zone': 1},
+        {'n': 29, 'at': int(time.time()) - 60, 'backend': 'nrf24', 'protocol': 'milight_rgb_cct', 'protocol_label': 'Mi-Light RGB+CCT (FUT092/FUT096)',
+         'remote': '0x1a2b', 'count': 9, 'rssi': 0, 'zones': [1, 2], 'keys': ['on', 'bright'], 'last': 'bright', 'last_zone': 2, 'known': 'living'}],
+    'sniff': [
+        {'n': 33, 'at': int(time.time()) - 3, 'ch': 18, 'mhz': 2418, 'rate': '1M', 'kind': 'esb', 'addr': 'a271c4', 'aw': 3, 'len': 8, 'count': 23,
+         'crc_ok': True, 'payloads': ['5501000d42a00e17', '5501000c42a00e16', '5501000b42a00e15'], 'counter': 3},
+        {'n': 32, 'at': int(time.time()) - 9, 'ch': 77, 'mhz': 2477, 'rate': '1M', 'kind': 'xn297', 'addr': '0aa1b2c3d4', 'aw': 5, 'len': 10, 'count': 5,
+         'crc_ok': False, 'payloads': ['c10233f0aa00000000ff']}],
+    'captures': [
+        {'n': 35, 'at': int(time.time()) - 2, 'backend': 'nrf24', 'code': 'nrf24 ch 18/43 1M addr a271c4 len 12 +counter', 'data': '085501000d42a00e17c3c4ff',
+         'len': 12, 'count': 4, 'rssi': 0, 'counter': 6},
+        {'n': 34, 'at': int(time.time()) - 15, 'backend': 'ble', 'code': 'ble 22 bytes', 'data': '0201021303f0081054a90c33a1de7f8812b4c90e2d11',
+         'len': 22, 'count': 11, 'rssi': -58, 'counter': -1, 'family': 'LampSmart Pro style (BLE)'}]}
+
+
+def lr_detect():
+    on = LR['detect'] != 'off' and time.time() < LR['detect_until']
+    if not on:
+        LR['detect'] = 'off'
+    d = {'ok': True, 'mode': LR['detect'], 'left_s': int(LR['detect_until'] - time.time()) if on else 0, 'nrf24': LR['nrf24'], 'ble': True, 'plus': True}
+    if MODE == 'lightremote-detect' or LR.get('found'):
+        heard = [x for x in LR_DETECT['heard'] if LR['nrf24'] or x['backend'] == 'ble']
+        d.update(heard=heard, sniff=LR_DETECT['sniff'] if LR['nrf24'] else [], captures=[c for c in LR_DETECT['captures'] if LR['nrf24'] or c['backend'] == 'ble'])
+    else:
+        d.update(heard=[], sniff=[], captures=[])
+    return d
+
+
+def lr_api(p, body):
+    if p == '/m/lightremote':
+        settings = {k: LR[k] for k in ('enabled', 'nrf24', 'ble', 'sck', 'miso', 'mosi', 'csn', 'ce', 'irq', 'pa', 'repeats', 'report', 'detect')}
+        settings.update({'library': True, 'radio_ok': LR['enabled'] and LR['nrf24'], 'radio_problem': '', 'chip': 'nRF24L01+ (or compatible)' if LR['nrf24'] else '',
+                         'ble_ok': LR['enabled'], 'remotes': [], 'keys': []})
+        return 200, {'ok': True, 'module': dict(LR_MOD, enabled=LR['enabled']),
+                     'schema': {'settings': [{'key': 'enabled', 'label': 'Enabled', 'type': 'bool'},
+                                             {'key': 'remotes', 'label': 'Remotes', 'type': 'objects', 'web': False},
+                                             {'key': 'keys', 'label': 'Learned keys', 'type': 'objects', 'web': False}]},
+                     'settings': settings, 'items': lr_items(), 'entities': lr_entities(), 'states': lr_states(), 'discover': {}}
+    if p == '/m/lightremote/x/pins':
+        out = [{'pin': 12, 'module': 'rf433', 'role': 'SCK'}, {'pin': 13, 'module': 'rf433', 'role': 'MISO'}, {'pin': 11, 'module': 'rf433', 'role': 'MOSI'},
+               {'pin': 10, 'module': 'rf433', 'role': 'CSN'}, {'pin': 48, 'module': 'led', 'role': 'RGB LED'}]
+        return 200, {'ok': True, 'pins': out}
+    if p == '/m/lightremote/x/variants':
+        vs = [('lampsmart_v1', 'LampSmart Pro v1'), ('lampsmart_v3', 'LampSmart Pro v3'), ('fanlamp_v2', 'FanLamp Pro v2'), ('fanlamp_v3', 'FanLamp Pro v3'),
+              ('zhijia_v1', 'ZhiJia v1'), ('zhijia_v2', 'ZhiJia v2')]
+        ps = [('milight_rgb_cct', 'Mi-Light RGB+CCT (FUT092/FUT096)', 'nrf24', 4), ('milight_rgbw', 'Mi-Light RGBW (FUT095 style)', 'nrf24', 4),
+              ('milight_cct', 'Mi-Light CCT (FUT007/FUT091 v1)', 'nrf24', 4), ('milight_fut089', 'Mi-Light 8 zones (FUT089)', 'nrf24', 8),
+              ('milight_fut091', 'Mi-Light CCT v2 (FUT091)', 'nrf24', 4), ('milight_rgb', 'Mi-Light RGB', 'nrf24', 1),
+              ('ble_lamp', 'BLE lamp (LampSmart / FanLamp / ZhiJia style)', 'ble', 4), ('raw', 'Learned keys (raw)', 'any', 8)]
+        return 200, {'ok': True, 'variants': [{'name': a, 'label': b} for a, b in vs],
+                     'protocols': [{'name': a, 'label': b, 'backend': c, 'zones': z} for a, b, c, z in ps]}
+    if p == '/m/lightremote/settings':
+        for k in body:
+            if k in LR:
+                LR[k] = body[k]
+        return 200, {'ok': True}
+    if not LR['enabled']:
+        return 409, {'ok': False, 'error': 'the module is off: switch it on first'}
+    if p == '/m/lightremote/x/detect':
+        if body is not None:
+            LR['detect'] = body.get('mode', 'detect')
+            LR['detect_until'] = time.time() + 180
+            LR['found'] = LR['detect'] != 'off' or LR.get('found')
+        return 200, lr_detect()
+    if p == '/m/lightremote/x/clone':
+        h = next((x for x in LR_DETECT['heard'] if x['n'] == body.get('heard')), None)
+        if h is None:
+            return 404, {'ok': False, 'error': 'no such remote heard'}
+        rid = 'remote_' + h['remote'][2:6]
+        LR_REMOTES.append({'id': rid, 'name': 'Remote ' + h['remote'], 'protocol': h['protocol'], 'protocol_label': h['protocol_label'],
+                           'remote_id': h['remote'], 'cloned': True, 'zones': max(1, max(h['zones'])), 'all': False,
+                           'backend': h['backend'], 'zone_names': [], 'variant': h.get('variant')})
+        h['known'] = rid
+        return 200, {'ok': True, 'id': rid, 'entities': [l['entity'] for l in lr_lights(LR_REMOTES[-1])]}
+    if p == '/m/lightremote/x/remote':
+        if body.get('id'):
+            r = next((x for x in LR_REMOTES if x['id'] == body['id']), None)
+            if r:
+                r.update({k: body[k] for k in ('name', 'zones', 'all', 'variant') if k in body})
+            return 200, {'ok': True, 'id': body['id']}
+        rid = re.sub(r'[^a-z0-9]+', '_', body['name'].lower()).strip('_')[:16] or 'item'
+        r = {'id': rid, 'name': body['name'], 'protocol': body.get('protocol', 'ble_lamp'), 'protocol_label': body.get('protocol', 'ble_lamp'),
+             'remote_id': body.get('remote_id') or '0x3c4d5e6f', 'cloned': False, 'zones': int(body.get('zones') or 1), 'all': bool(body.get('all')),
+             'backend': 'ble' if body.get('protocol') == 'ble_lamp' else 'nrf24', 'zone_names': [], 'variant': body.get('variant', 'lampsmart_v1'),
+             'variant_label': 'LampSmart Pro v1'}
+        LR_REMOTES.append(r)
+        return 200, {'ok': True, 'id': rid, 'remote_id': r['remote_id'], 'entities': [l['entity'] for l in lr_lights(r)]}
+    if p == '/m/lightremote/x/remote_delete':
+        LR_REMOTES[:] = [x for x in LR_REMOTES if x['id'] != body.get('id')]
+        return 200, {'ok': True}
+    if p == '/m/lightremote/x/pair':
+        ent = body.get('entity', '')
+        r = next((x for x in LR_REMOTES if ent.startswith('lightremote.' + x['id'] + '_')), None)
+        if r and body.get('next') and r['protocol'] == 'ble_lamp':
+            names = ['lampsmart_v1', 'lampsmart_v3', 'fanlamp_v2', 'fanlamp_v3', 'zhijia_v1', 'zhijia_v2']
+            labels = ['LampSmart Pro v1', 'LampSmart Pro v3', 'FanLamp Pro v2', 'FanLamp Pro v3', 'ZhiJia v1', 'ZhiJia v2']
+            i = (names.index(r.get('variant') or names[0]) + 1) % 6
+            r['variant'], r['variant_label'] = names[i], labels[i]
+        return 202, {'ok': True, 'job': 'jdeadbeef', 'variant': (r or {}).get('variant'), 'variant_label': (r or {}).get('variant_label'), 'window_s': 3}
+    if p in ('/m/lightremote/x/save_key', '/m/lightremote/x/key', '/m/lightremote/x/key_delete'):
+        return 200, {'ok': True, 'id': 'k', 'entity': 'lightremote.k'}
+    if p == '/m/lightremote/x/test':
+        return 202, {'ok': True, 'job': 'jdeadbeef'}
+    return 404, {'ok': False, 'error': 'not found'}
 
 
 def pend():
@@ -1021,8 +1279,8 @@ class H(BaseHTTPRequestHandler):
         m = re.match(r'^/m/(\w+)/enabled$', p)
         if m and body is not None:
             ENABLED[m.group(1)] = bool(body.get('enabled'))
-            if m.group(1) in ('ir', 'rf433'):           # those two keep their switch with their settings
-                (IR if m.group(1) == 'ir' else RF)['enabled'] = bool(body.get('enabled'))
+            if m.group(1) in ('ir', 'rf433', 'lightremote'):   # those keep their switch with their settings
+                {'ir': IR, 'rf433': RF, 'lightremote': LR}[m.group(1)]['enabled'] = bool(body.get('enabled'))
             return self.send(200, {'ok': True, 'enabled': ENABLED[m.group(1)], 'reboot': m.group(1) == 'yeelock' and not body.get('enabled')})
         if p == '/modules':
             return self.send(200, {'ok': True, 'modules': all_modules()})
@@ -1045,6 +1303,7 @@ class H(BaseHTTPRequestHandler):
                 ents.update(bp_states())
             ents.update(ir_states())
             ents.update(rf_states())
+            ents.update(lr_states())
             return self.send(200, {'ok': True, 'seq': 42, 'entities': ents, 'jobs': JOBS})
         if p == '/command' and body is not None:
             eid = body.get('entity', '')
@@ -1052,6 +1311,8 @@ class H(BaseHTTPRequestHandler):
                 ir_command(eid, body.get('action', ''), body.get('args'))
             elif eid.startswith('rf433.'):
                 rf_command(eid, body.get('action', ''))
+            elif eid.startswith('lightremote.'):
+                lr_command(eid, body.get('action', ''), body.get('args'))
             led_command(eid, body.get('action', ''), body.get('args'))
             return self.send(202, {'ok': True, 'job': 'jdeadbeef'})
         if p == '/system/identify' and body is not None:
@@ -1061,6 +1322,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(*ir_api(p, body))
         if p == '/m/rf433' or p.startswith('/m/rf433/'):
             return self.send(*rf_api(p, body))
+        if p == '/m/lightremote' or p.startswith('/m/lightremote/'):
+            return self.send(*lr_api(p, body))
         if p == '/m/demo':
             return self.send(200, module_answer({'ok': True, 'module': {k: DEMO_MOD[k] for k in ('id', 'name', 'version', 'icon')}, 'schema': {'settings': []},
                                                  'settings': {}, 'items': [], 'entities': DEMO_ENTS, 'states': DEMO_STATES, 'discover': {}}))

@@ -75,6 +75,10 @@
     thermo: 'M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z',
     wave: 'M2 12c2-4 4-4 6 0s4 4 6 0 4-4 6 0M2 18c2-4 4-4 6 0s4 4 6 0 4-4 6 0',
     bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0',
+    // (1.2.0) light remotes
+    bulb: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1.1 1.3 1.1 2.2h5c0-.9.5-1.7 1.1-2.2A6 6 0 0 0 12 3z',
+    sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
+    moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
   };
   function icon(name) {
     const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -1349,6 +1353,8 @@
     // (1.1.0) these draw every setting themselves (the lists are ZIGMon's remote configuration's)
     ir: { all: true, draw: (ctx) => irView(ctx) },
     rf433: { all: true, draw: (ctx) => rfView(ctx) },
+    // (1.2.0) the remotes, their lights and keys, Detect / Sniff (lrView)
+    lightremote: { all: true, draw: (ctx) => lrView(ctx), refresh: lrRefresh, poll: 2500 },
   };
   function ledView(ctx) {
     const d = ctx.d, ss = d.states;
@@ -2257,6 +2263,368 @@
     });
   }
 
+  // ---- (1.2.0) Light remotes ------------------------------------------------------------------------------------
+  // The settings (the backends, the nRF24's pins and its wiring), which lamps need what, the remotes as
+  // cards with a control row per light (on/off, brightness, colour temperature, colour, the remote's
+  // own keys), Pair / Unpair for an id of our own, and the Detect panel: what it heard (Clone), what
+  // the sniffer heard (Listen), and the raw captures (Save as key).
+  const LR_WIRING = [
+    'nRF24L01+ (3.3 V only)   ESP32-S3',
+    '  seen from the top, antenna up:',
+    '  1 GND ──────────────── GND',
+    '  2 VCC ──┬───────────── 3V3',
+    '          └─ 10 µF ─ GND (at the module)',
+    '  3 CE ───────────────── GPIO 21',
+    '  4 CSN ──────────────── GPIO 14',
+    '  5 SCK ──────────────── GPIO 12',
+    '  6 MOSI ─────────────── GPIO 11',
+    '  7 MISO ─────────────── GPIO 13',
+    '  8 IRQ ──────────────── GPIO 47 (optional)',
+    '  pins 1|2 top row, 3|4, 5|6, 7|8 down',
+  ].join('\n');
+  const LR_FUNCS = [['none', 'Nothing (a button)'], ['on', 'On'], ['off', 'Off'], ['toggle', 'On/off (toggle)'], ['bright_up', 'Brighter'],
+    ['bright_down', 'Dimmer'], ['warmer', 'Warmer'], ['cooler', 'Cooler'], ['night', 'Night'], ['white', 'White'], ['full', 'Full'],
+    ['half', 'Half'], ['mode', 'Mode / effect'], ['speed_up', 'Faster'], ['speed_down', 'Slower']];
+  function lrView(ctx) {
+    const d = ctx.d, st = d.settings || {}, on = !!st.enabled;
+    ctx.cards.className = 'irrf lr';
+    ctx.cards.textContent = '';
+    const en = h('input.toggle', { type: 'checkbox', checked: on, 'aria-label': 'Light remotes on or off' });
+    if (ctx.lrNrf === undefined) ctx.lrNrf = !!st.nrf24;
+    if (ctx.lrBle === undefined) ctx.lrBle = !!st.ble;
+    const nrf = h('input', { type: 'checkbox', checked: ctx.lrNrf }), ble = h('input', { type: 'checkbox', checked: ctx.lrBle });
+    nrf.addEventListener('change', () => { ctx.lrNrf = nrf.checked; ctx.dirty = true; lrView(ctx); });
+    ble.addEventListener('change', () => { ctx.lrBle = ble.checked; ctx.dirty = true; });
+    const P = {};
+    for (const k of ['sck', 'miso', 'mosi', 'csn', 'ce', 'irq']) P[k] = pinIn(st[k]);
+    ctx.lrPa = ctx.lrPa || String(st.pa === undefined ? 2 : st.pa);
+    const pa = segmented([['0', 'Min'], ['1', 'Low'], ['2', 'High'], ['3', 'Max']], ctx.lrPa, (v) => { ctx.lrPa = v; ctx.dirty = true; });
+    const reps = numIn(st.repeats || 20, 1, 100);
+    const rep = h('input', { type: 'checkbox', checked: st.report !== false });
+    const values = () => {
+      const v = { enabled: en.checked, nrf24: ctx.lrNrf, ble: ctx.lrBle, pa: Number(ctx.lrPa), repeats: Number(reps.value) || 20, report: rep.checked };
+      if (ctx.lrNrf) for (const k of Object.keys(P)) v[k] = readPin(P[k], k.toUpperCase());
+      return v;
+    };
+    const save = h('button.primary', { type: 'button' }, 'Save');
+    save.addEventListener('click', () => saveModule(ctx, values(), save, 'Light remotes: saved'));
+    en.addEventListener('change', () => saveModule(ctx, values(), null, en.checked ? 'Light remotes are on' : 'Light remotes are off'));
+    const status = [];
+    if (on && st.nrf24) status.push(st.radio_ok ? (st.chip || 'nRF24L01+') + ' up' : st.radio_problem || 'Starting the nRF24...');
+    if (on && st.ble) status.push(st.ble_ok ? 'BLE ready' : 'BLE starting...');
+    const setCard = dirtyOn(ctx, h('div.card',
+      h('h2', icon('bulb'), 'Light remotes', h('span.right', en)),
+      st.library === false ? banner('info', 'info', 'Built without RF24 (GW_WITH_RF24 0): BLE lamps only.') : null,
+      h('div.form-grid',
+        switchFld(ble, 'BLE: the ESP32\'s own radio', 'BLE lamps paired and driven directly. No extra hardware.'),
+        st.library === false ? null : switchFld(nrf, 'nRF24L01+ on SPI', 'Mi-Light and other proprietary 2.4 GHz remotes. Optional.')),
+      ctx.lrNrf && st.library !== false ? [
+        h('div.pin-grid', fld('SCK', P.sck), fld('MISO', P.miso), fld('MOSI', P.mosi), fld('CSN', P.csn), fld('CE', P.ce), fld('IRQ', P.irq)),
+        h('div.help', { style: 'margin:-4px 0 12px' }, 'SCK, MISO and MOSI may be the CC1101\'s (433 MHz) too; CSN and CE are its own. IRQ -1 = none.'),
+        h('div.field', h('span.lbl', 'Transmit power'), pa.el, h('div.help', 'High by default. Max can brown out a plain module on a weak 3.3 V.'))] : null,
+      h('div.form-grid',
+        fld('Repeats per command', reps, 'Packets per command (20 by default).'),
+        switchFld(rep, 'Report heard keys', 'Each key heard: an lr_received event.')),
+      h('div.card-foot', h('div.help', on ? status.join(' · ') || 'Switch a radio on.' : 'Off: no radio, no pins, no entities.'), save)));
+    const needs = h('div.card.lr-needs',
+      h('h2', icon('info'), 'Which lamps need what'),
+      h('div.lr-need', h('b', icon('bulb'), 'The ESP32 alone (BLE)'), h('div.help', 'Lamps of the LampSmart Pro, FanLamp Pro and ZhiJia apps and their remotes (BLE advertisements): pair the gateway directly, or clone the lamp\'s BLE remote. Nothing to wire.')),
+      h('div.lr-need', h('b', icon('radio'), 'Needs an nRF24L01+'), h('div.help', 'Mi-Light / MiBoxer remotes (FUT0xx; RGB+CCT, CCT, RGBW, 8-zone), and other proprietary 2.4 GHz remotes (PL1167 / XN297 style chips): clone them by protocol, or sniff and learn their keys raw.')),
+      h('div.help', 'Not sure? Switch BLE on, press Detect and press your remote\'s keys: what it hears tells.'));
+    add(ctx.cards, [on ? null : offBanner('Light remotes', null),
+      on && st.nrf24 && st.radio_problem ? banner('crit', 'alert', st.radio_problem) : null,
+      h('div.grid.g2', setCard, ctx.lrNrf && st.library !== false ? wiringCard('Wiring the nRF24L01+', LR_WIRING,
+        'Only 3.3 V: the module is not 5 V tolerant. Solder a 10 µF (or more) capacitor across VCC and GND right at the module: clones need it even more, and a PA+LNA module wants its own 3.3 V regulator. A PCB-antenna module reaches a room or two; the PA+LNA one much further.', ctx.pins, 'lightremote') : needs)]);
+    if (ctx.lrNrf && st.library !== false) ctx.cards.appendChild(needs);
+    if (!on) return;
+    const items = (d.items || []).filter((x) => x.kind === 'remote');
+    const addBtn = h('button.primary', { type: 'button', onclick: () => lrAddSheet(ctx) }, icon('plus'), 'Add a light');
+    add(ctx.cards, section('Remotes and lights', items.length ? badge(items.length + ' remote' + (items.length === 1 ? '' : 's'), 'plain') : null, addBtn));
+    const g = h('div.grid.g2');
+    if (!items.length) g.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('bulb'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No lamp yet'),
+      'Detect below and press your remote\'s keys to clone it, or Add a light to pair the gateway\'s own ID with a lamp.'));
+    for (const it of items) g.appendChild(lrRemoteCard(ctx, it));
+    ctx.cards.appendChild(g);
+    add(ctx.cards, section('Detect'));
+    ctx.cards.appendChild(lrDetectCard(ctx));
+  }
+  function lrSt(ctx, eid) { return ctx.d.states[eid] || {}; }
+  function lrEnt(ctx, eid) { return (ctx.d.entities || []).find((x) => x.id === eid) || { id: eid, actions: [], attrs: [], features: [] }; }
+  function lrSet(ctx, eid, attr, value) {
+    api('/command', { entity: eid, action: 'set', args: { attr, value } }).then((r) => { if (r.job) S.jobs[r.job] = { label: attr + ' ' + value }; }).catch(fail);
+    const st = ctx.d.states[eid] = ctx.d.states[eid] || {};
+    st.attrs = Object.assign({}, st.attrs, { [attr]: value });
+    setTimeout(() => ctx.refresh && ctx.refresh(), 900);
+  }
+  function lrDo(ctx, eid, action, btn) {
+    return withBusy(btn, async () => {
+      const r = await api('/command', { entity: eid, action });
+      if (r.job) S.jobs[r.job] = { label: action };
+      setTimeout(() => ctx.refresh && ctx.refresh(), 700);
+    });
+  }
+  function lrMired(k) { return Math.round(1e6 / k); }
+  function lrLightRow(ctx, it, l) {
+    const e = lrEnt(ctx, l.entity), st = lrSt(ctx, l.entity), a = st.attrs || {}, f = e.features || [];
+    const acts = e.actions || [];
+    const off = st.available === false;
+    const t = h('input.toggle', { type: 'checkbox', checked: st.value === 'on', disabled: off, 'aria-label': l.name });
+    t.addEventListener('change', () => sendCommand(ctx, e, t.checked ? 'on' : 'off'));
+    const rows = [];
+    if (f.includes('brightness')) rows.push(h('div.lr-ctl', h('span.lbl', icon('sun'), 'Brightness'), slider(1, 100, 1, a.brightness || 100, (v) => lrSet(ctx, l.entity, 'brightness', v), ctx, off)));
+    else if (f.includes('brightness_step')) rows.push(h('div.lr-ctl', h('span.lbl', icon('sun'), 'Brightness'), h('div.lr-steps', lrStepBtn(ctx, l.entity, 'brightness', -10, '−'), h('b', (a.brightness || 0) + ' %'), lrStepBtn(ctx, l.entity, 'brightness', 10, '+'))));
+    if (f.includes('color_temp')) {
+      const k = a.kelvin || 4000;
+      const r = slider(2700, 6500, 100, Math.round(k / 100) * 100, (v) => lrSet(ctx, l.entity, 'color_temp', lrMired(v)), ctx, off);
+      r.classList.add('lr-ct');
+      r.querySelector('output').textContent = k + ' K';
+      r.querySelector('input').addEventListener('input', (ev) => { r.querySelector('output').textContent = ev.target.value + ' K'; });
+      rows.push(h('div.lr-ctl', h('span.lbl', icon('thermo'), 'Colour temperature'), r));
+    } else if (f.includes('color_temp_step')) {
+      rows.push(h('div.lr-ctl', h('span.lbl', icon('thermo'), 'Colour temperature'), h('div.lr-steps', lrStepBtn(ctx, l.entity, 'color_temp', 22, 'Warmer'), h('b', (a.kelvin || '–') + ' K'), lrStepBtn(ctx, l.entity, 'color_temp', -22, 'Cooler'))));
+    }
+    if (f.includes('color')) {
+      const c = h('input.lr-color', { type: 'color', value: a.color || '#ffffff', disabled: off, 'aria-label': 'Colour' });
+      c.addEventListener('change', () => lrSet(ctx, l.entity, 'color', c.value));
+      rows.push(h('div.lr-ctl', h('span.lbl', icon('drop'), 'Colour'), h('div.lr-colorrow', c, f.includes('saturation') ? slider(0, 100, 1, a.saturation === undefined ? 100 : a.saturation, (v) => lrSet(ctx, l.entity, 'saturation', v), ctx, off) : null)));
+    }
+    const keys = [['night', 'moon', 'Night'], ['white', 'sun', 'White'], ['full', 'sun', 'Full'], ['half', 'sun', 'Half'], ['mode', 'wave', 'Mode']]
+      .filter((x) => acts.includes(x[0])).map((x) => h('button.small', { type: 'button', disabled: off, onclick: (ev) => lrDo(ctx, l.entity, x[0], ev.currentTarget) }, icon(x[1]), x[2]));
+    const mode = a.mode === 'night' && st.value === 'on' ? badge('night', 'info') : a.mode === 'color' && st.value === 'on' ? badge('colour', 'info') : null;
+    return h('div.lr-light' + (st.value === 'on' ? '.on' : ''),
+      h('div.lr-light-head', h('div.ent-icon.' + (st.value === 'on' ? 'on' : 'none'), icon('bulb')),
+        h('div', { style: 'min-width:0;flex:1' }, h('div.ent-name', l.name), h('div.ent-sub', l.entity + (a.heard ? ' · heard ' + ago(a.heard) : ''))),
+        mode, h('span.badge.plain', { title: 'These lamps do not report: the state is what was sent or heard' }, 'assumed'), off ? badge('Radio down', 'crit') : t),
+      rows, keys.length ? h('div.lr-keys', keys) : null,
+      acts.includes('pair') && !it.cloned ? h('div.lr-pair', h('button.small.ghost', { type: 'button', onclick: () => lrPairSheet(ctx, it, l, false) }, icon('link'), 'Pair'),
+        h('button.small.ghost', { type: 'button', onclick: () => lrPairSheet(ctx, it, l, true) }, icon('x'), 'Unpair')) : null);
+  }
+  function lrStepBtn(ctx, eid, attr, delta, label) {
+    return h('button.small', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => {
+      await api('/command', { entity: eid, action: 'step', args: { attr, delta } });
+      setTimeout(() => ctx.refresh && ctx.refresh(), 700);
+    }) }, label);
+  }
+  function lrRemoteCard(ctx, it) {
+    const sub = [it.protocol_label];
+    if (it.remote_id) sub.push('ID ' + it.remote_id);
+    if (it.variant_label) sub.push(it.variant_label);
+    const keys = it.keys || [];
+    return h('div.card.ent.lr-remote',
+      h('div.ent-head', h('div.ent-icon.none', icon(it.protocol === 'ble_lamp' ? 'bulb' : it.protocol === 'raw' ? 'remote' : 'radio')),
+        h('div', { style: 'min-width:0' }, h('div.ent-name', it.name), h('div.ent-sub', sub.join(' · '))), h('div.spacer'),
+        it.cloned ? badge('cloned', 'info') : it.protocol === 'raw' ? badge('learned', 'plain') : badge('own ID', 'plain'),
+        h('span.badge.plain', it.backend === 'ble' ? 'BLE' : it.backend === 'nrf24' ? 'nRF24' : it.backend)),
+      it.cloned ? h('div.help', { style: 'margin-top:8px' }, 'The original remote keeps working: what it sends updates the lights here.') : null,
+      h('div.lr-lights', (it.lights || []).map((l) => lrLightRow(ctx, it, l))),
+      !(it.lights || []).length ? h('div.help', 'No light yet: give the learned keys a function (on, off, brighter...).') : null,
+      keys.length ? h('div.lr-rawkeys', h('div.lbl', 'Learned keys'), h('div.list', keys.map((k) => h('div.item',
+        h('div', { style: 'min-width:0;flex:1' }, h('div.t', k.name), h('div.s.mono', k.code + ' · zone ' + k.zone + ' · ' + k.func)),
+        h('div.cap-acts', h('button.small', { type: 'button', onclick: (ev) => runAction(ctx, lrEnt(ctx, k.entity), 'press', ev.currentTarget) }, icon('play'), 'Press'),
+          h('button.small.ghost', { type: 'button', onclick: () => lrKeySheet(ctx, it, k) }, icon('edit')),
+          h('button.small.ghost', { type: 'button', onclick: () => deleteThing(ctx, 'key_delete', k, 'The learned key is erased.') }, icon('trash'))))))) : null,
+      h('div.ent-foot', h('div.spacer'),
+        h('button.small.ghost', { type: 'button', onclick: () => lrAddSheet(ctx, it) }, icon('edit'), 'Edit'),
+        h('button.small.ghost', { type: 'button', onclick: () => deleteThing(ctx, 'remote_delete', it, 'Its lights go from ZIGMon' + (keys.length ? ', and its learned keys are erased.' : '.') + (it.cloned ? ' The original remote keeps working.' : ' The lamp stays paired with this id until you unpair it.')) }, icon('trash'), 'Delete')));
+  }
+  async function lrAddSheet(ctx, it) {
+    const meta = await api('/m/lightremote/x/variants').catch(() => ({ protocols: [], variants: [] }));
+    const st = ctx.d.settings || {};
+    openSheet((p, close) => {
+      const name = textIn(it ? it.name : '', { maxlength: 32, placeholder: 'Ceiling light' });
+      const protos = (meta.protocols || []).filter((x) => x.name !== 'raw' || it);
+      const proto = h('select', { 'aria-label': 'Protocol', disabled: !!(it && it.cloned) }, protos.map((x) => h('option', { value: x.name, disabled: x.backend === 'nrf24' && !st.nrf24 }, x.label + (x.backend === 'nrf24' && !st.nrf24 ? ' (needs the nRF24L01+)' : ''))));
+      proto.value = it ? it.protocol : st.ble ? 'ble_lamp' : (protos.find((x) => x.backend === 'nrf24') || {}).name || 'ble_lamp';
+      const variant = h('select', { 'aria-label': 'Variant' }, (meta.variants || []).map((v) => h('option', { value: v.name }, v.label)));
+      if (it && it.variant) variant.value = it.variant;
+      const rid = textIn(it ? it.remote_id || '' : '', { maxlength: 10, placeholder: 'empty: a new ID of our own', disabled: !!(it && it.cloned) });
+      const zones = numIn(it ? it.zones : 1, 1, 8);
+      const all = h('input', { type: 'checkbox', checked: !!(it && it.all) });
+      const ok = h('button.primary', { type: 'button' }, it ? 'Save' : 'Add and pair');
+      const varFld = fld('BLE variant', variant, 'Unknown? Leave it: pairing tries the next one when the lamp does not answer.');
+      const showVar = () => { varFld.hidden = proto.value !== 'ble_lamp'; };
+      proto.addEventListener('change', showVar);
+      add(p, [h('h2', it ? 'Edit ' + it.name : 'Add a light'),
+        h('p.lead', it ? (it.cloned ? 'A cloned remote keeps the original\'s ID and protocol.' : 'Its ID is the one the lamp was paired with.') : 'The gateway gets an ID of its own and is paired with the lamp as one more remote. Your remote keeps working.'),
+        h('div.form-grid', h('div.wide', fld('Name', name)), fld('Protocol', proto, 'BLE lamp: the ESP32 alone. Mi-Light: needs the nRF24L01+.'), varFld,
+          fld('Remote ID', rid, 'Hex. Empty: generated.'), fld('Zones', zones, 'The remote\'s groups (A-D, 1-4...).'), switchFld(all, 'An "all zones" light too', 'The remote\'s master on/off.')),
+        h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), ok)]);
+      showVar();
+      ok.addEventListener('click', () => withBusy(ok, async () => {
+        if (!name.value.trim()) { name.classList.add('bad'); name.focus(); throw new Error('Name: required'); }
+        const body = { name: name.value.trim(), protocol: proto.value, zones: Number(zones.value) || 1, all: all.checked };
+        if (it) body.id = it.id;
+        if (proto.value === 'ble_lamp') body.variant = variant.value;
+        if (!(it && it.cloned)) body.remote_id = rid.value.trim();
+        const r = await api('/m/lightremote/x/remote', body);
+        close();
+        toast(it ? 'Saved' : 'Added ' + body.name, 'ok');
+        await render();
+        if (!it && r.entities && r.entities.length) {
+          const fresh = await api('/m/lightremote').catch(() => null);
+          const rem = fresh && (fresh.items || []).find((x) => x.id === r.id);
+          const l = rem && (rem.lights || []).find((x) => x.zone === 1);
+          if (rem && l) lrPairSheet(ctx, rem, l, false);
+        }
+      }));
+    });
+  }
+  function lrPairSheet(ctx, it, l, unpair) {
+    openSheet((p, close) => {
+      const state = { variant: it.variant_label || '', tries: 0 };
+      const result = h('div.lr-pair-res');
+      const go = h('button.primary', { type: 'button' }, icon('link'), unpair ? 'Unpair now' : 'Pair now');
+      const next = it.protocol === 'ble_lamp' ? h('button', { type: 'button', hidden: true }, icon('refresh'), 'Try the next variant') : null;
+      const send = async (btn, nextVariant) => withBusy(btn, async () => {
+        const r = await api('/m/lightremote/x/pair', { entity: l.entity, unpair, next: !!nextVariant });
+        state.tries++;
+        if (r.variant_label) state.variant = r.variant_label;
+        result.textContent = '';
+        add(result, [h('div', h('span.blink'), ' Sent' + (state.variant ? ' (' + state.variant + ')' : '') + '. Did the lamp blink or switch?'),
+          h('div.actions', { style: 'margin-top:10px' }, h('button.primary', { type: 'button', onclick: () => { close(); toast(unpair ? 'Unpaired' : 'Paired ' + l.name, 'ok'); render(); } }, icon('check'), 'Yes, it answered'))]);
+        if (next) next.hidden = false;
+      });
+      go.addEventListener('click', () => send(go, false));
+      if (next) next.addEventListener('click', () => send(next, true));
+      add(p, [h('h2', (unpair ? 'Unpair ' : 'Pair ') + l.name),
+        h('ol.lr-steps-list',
+          h('li', 'Switch the lamp off at the wall switch (or its fuse), wait 5 s, and switch it on again.'),
+          h('li', 'Within 3 seconds press ', h('b', unpair ? 'Unpair now' : 'Pair now'), '. The lamp blinks when it takes the ID.'),
+          it.protocol === 'ble_lamp' ? h('li', 'No blink? Power it off and on again, then ', h('b', 'Try the next variant'), ': the gateway knows ' + 6 + ' BLE encodings.') : h('li', 'No blink? Power it off and on again and press it once more.')),
+        h('p.help', unpair ? 'The lamp forgets this ID; your own remote stays paired.' : 'Your own remote stays paired: both work.'),
+        result,
+        h('div.actions', h('button', { type: 'button', onclick: close }, 'Close'), next, go)]);
+    });
+  }
+  function lrKeySheet(ctx, it, k) {
+    openSheet((p, close) => {
+      const name = textIn(k.name, { maxlength: 32 });
+      const func = h('select', { 'aria-label': 'Does' }, LR_FUNCS.map((x) => h('option', { value: x[0] }, x[1])));
+      func.value = k.func;
+      const zone = numIn(k.zone, 0, 8);
+      const ctr = numIn(k.counter, -1, 31);
+      const ok = h('button.primary', { type: 'button' }, 'Save');
+      add(p, [h('h2', k.name), h('p.lead', h('span.mono', k.code)),
+        h('div.form-grid', fld('Name', name), fld('Does', func, 'What it does to the light: on, off, brighter...'), fld('Zone', zone, '0 = all zones'),
+          fld('Counter byte', ctr, 'A byte that counts up per press (-1 = none); the gateway advances it when it sends.')),
+        h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), ok)]);
+      ok.addEventListener('click', () => withBusy(ok, async () => {
+        await api('/m/lightremote/x/key', { id: k.id, name: name.value.trim(), func: func.value, zone: Number(zone.value), counter: Number(ctr.value) });
+        close();
+        toast('Saved', 'ok');
+        render();
+      }));
+    });
+  }
+  function lrSaveSheet(ctx, c) {
+    const raws = (ctx.d.items || []).filter((x) => x.kind === 'remote' && x.protocol === 'raw');
+    openSheet((p, close) => {
+      const name = textIn('', { maxlength: 32, placeholder: 'Ceiling on' });
+      const rem = h('select', { 'aria-label': 'Remote' }, raws.map((x) => h('option', { value: x.id }, x.name)), h('option', { value: '' }, 'A new remote...'));
+      const rname = textIn('', { maxlength: 32, placeholder: 'My remote' });
+      const func = h('select', { 'aria-label': 'Does' }, LR_FUNCS.map((x) => h('option', { value: x[0] }, x[1])));
+      const zone = numIn(1, 0, 8);
+      const ctr = numIn(c.counter, -1, 31);
+      const rn = fld('New remote\'s name', rname);
+      const showR = () => { rn.hidden = rem.value !== ''; };
+      rem.addEventListener('change', showR);
+      const ok = h('button.primary', { type: 'button' }, 'Save key');
+      add(p, [h('h2', 'Save as a key'), h('p.lead', h('span.mono', c.code)),
+        h('div.form-grid', h('div.wide', fld('Name', name)), fld('Remote', rem), rn, fld('Does', func, 'On, off, brighter...: the key then drives a light; Nothing: a button.'),
+          fld('Zone', zone, '0 = all zones'), fld('Counter byte', ctr, c.counter >= 0 ? 'Found: byte ' + c.counter + ' counts up per press.' : 'Press the same key three times: a counting byte shows.')),
+        h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), ok)]);
+      showR();
+      ok.addEventListener('click', () => withBusy(ok, async () => {
+        if (!name.value.trim()) { name.classList.add('bad'); name.focus(); throw new Error('Name: required'); }
+        const body = { capture: c.n, name: name.value.trim(), func: func.value, zone: Number(zone.value), counter: Number(ctr.value) };
+        if (rem.value) body.remote = rem.value; else body.remote_name = rname.value.trim() || 'My remote';
+        const r = await api('/m/lightremote/x/save_key', body);
+        close();
+        toast('Saved as ' + r.entity, 'ok');
+        render();
+      }));
+    });
+  }
+  function lrDetectCard(ctx) {
+    const card = h('div.card.learn.lr-detect');
+    ctx.drawLearn = () => {
+      const l = ctx.learn || { mode: 'off', heard: [], sniff: [], captures: [] };
+      const st = ctx.d.settings || {};
+      card.textContent = '';
+      const running = l.mode && l.mode !== 'off';
+      ctx.learnLeft = h('span.mono', learnTimer(l));
+      const mk = (mode, label, ic, cls) => {
+        const b = h('button' + (cls || ''), { type: 'button' }, icon(ic), label);
+        b.addEventListener('click', () => withBusy(b, async () => { ctx.learn = await api('/m/lightremote/x/detect', { mode, clear: mode !== 'off' && !running }); ctx.drawLearn(); if (mode !== 'off') lrPoll(ctx); }));
+        return b;
+      };
+      const btns = running ? [mk('off', 'Stop', 'x', '.danger')] : [mk('detect', 'Detect', 'search', '.primary'), st.nrf24 || st.ble ? mk('sniff', 'Sniff unknown', 'wave') : null];
+      add(card, [h('h2', icon('search'), 'Detect', h('span.right', running ? badge(l.mode === 'sniff' ? 'Sniffing' : l.mode === 'listen' ? 'Listening' : 'Detecting', 'info') : null)),
+        h('div.learn-head', h('div', { style: 'min-width:0' }, running
+          ? h('div', h('span.blink'), ' Press the keys of your remote now, a few times each. ', l.mode !== 'listen' ? [h('span.dim', 'Stops in '), ctx.learnLeft] : null)
+          : h('div.dim', 'Detect listens for known remotes on ' + [st.nrf24 ? 'the nRF24L01+ (Mi-Light)' : null, st.ble ? 'BLE (lamp remotes)' : null].filter(Boolean).join(' and ') +
+            '; Sniff also catches unknown 2.4 GHz remotes (channel, rate, address, bytes) to learn their keys raw.')), h('div.cap-acts', btns))]);
+      const heard = l.heard || [];
+      if (heard.length) add(card, [h('div.lbl', { style: 'margin-top:14px' }, 'Remotes heard'), h('div.list', heard.map((x) => h('div.item.cap',
+        h('div', { style: 'min-width:0;flex:1' }, h('div.t', x.protocol_label + ' · ID ' + x.remote),
+          h('div.s', 'keys ' + (x.keys || []).join(', ') + ' · zones ' + (x.zones || []).join(', ') + ' · ×' + x.count + (x.at ? ' · ' + ago(x.at) : '') + ' · ' + x.backend)),
+        x.known ? badge('= ' + x.known, 'info') : h('div.cap-acts', h('button.small.primary', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => {
+          const r = await api('/m/lightremote/x/clone', { heard: x.n });
+          toast('Cloned: ' + (r.entities || []).length + ' light' + ((r.entities || []).length === 1 ? '' : 's'), 'ok');
+          render();
+        }) }, icon('plus'), 'Clone this remote')))))]);
+      const sniff = l.sniff || [];
+      if (sniff.length) add(card, [h('div.lbl', { style: 'margin-top:14px' }, 'Heard on 2.4 GHz'), h('div.list', sniff.map((x) => h('div.item.cap',
+        h('div.cap-n', 'ch ' + x.ch),
+        h('div', { style: 'min-width:0;flex:1' }, h('div.t', (x.protocol ? x.protocol : x.kind.toUpperCase()) + ' · ' + x.mhz + ' MHz · ' + x.rate + ' · addr ' + x.addr + (x.crc_ok ? ' · CRC ok' : '')),
+          h('div.s.mono.lr-pl', (x.payloads || []).map((pl, i) => h('div', lrDiff(pl, (x.payloads || [])[i + 1])))),
+          h('div.s', '×' + x.count + (x.counter !== undefined ? ' · byte ' + x.counter + ' counts up' : '') + (x.at ? ' · ' + ago(x.at) : ''))),
+        st.nrf24 ? h('div.cap-acts', h('button.small', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => { ctx.learn = await api('/m/lightremote/x/detect', { mode: 'listen', sniff: x.n }); ctx.drawLearn(); lrPoll(ctx); }) }, icon('search'), 'Listen here')) : null)))]);
+      const caps = l.captures || [];
+      if (caps.length) add(card, [h('div.lbl', { style: 'margin-top:14px' }, 'Keys caught'), h('div.list.captures', caps.map((c) => h('div.item.cap',
+        h('div.cap-n', '#' + c.n),
+        h('div', { style: 'min-width:0;flex:1' }, h('div.t.mono', c.code), h('div.s.mono', c.data), h('div.s', (c.family ? c.family + ' · ' : '') + '×' + c.count + (c.counter >= 0 ? ' · byte ' + c.counter + ' counts' : '') + (c.at ? ' · ' + ago(c.at) : ''))),
+        c.match ? badge('= ' + c.match, 'info') : null,
+        h('div.cap-acts', h('button.small', { type: 'button', onclick: (ev) => testSend(ctx, { capture: c.n }, ev.currentTarget, '#' + c.n) }, icon('play'), 'Test'),
+          h('button.small.primary', { type: 'button', onclick: () => lrSaveSheet(ctx, c) }, 'Save as key')))))]);
+      if (running && !heard.length && !sniff.length && !caps.length) add(card, h('div.empty', { style: 'margin-top:14px;padding:22px 16px' }, 'Waiting for a remote...'));
+    };
+    ctx.drawLearn();
+    if (ctx.learn && ctx.learn.mode !== 'off') lrPoll(ctx);
+    return card;
+  }
+  // The bytes of a payload, those that changed since the one before it bold.
+  function lrDiff(a, b) {
+    const out = [];
+    for (let i = 0; i < a.length; i += 2) {
+      const byte = a.slice(i, i + 2);
+      out.push(b && b.slice(i, i + 2) !== byte ? h('b.lr-chg', byte) : byte, (i / 2) % 4 === 3 ? ' ' : '');
+    }
+    return out;
+  }
+  async function lrPoll(ctx) {
+    if (ctx.learnPolling) return;
+    ctx.learnPolling = true;
+    try {
+      while (ctx.token === S.pageToken && ctx.learn && ctx.learn.mode !== 'off') {
+        await new Promise((res) => setTimeout(res, 1000));
+        if (!$('#sheet').hidden) continue;
+        const r = await api('/m/lightremote/x/detect').catch(() => null);
+        if (!r || ctx.token !== S.pageToken) continue;
+        const was = JSON.stringify([ctx.learn.heard, ctx.learn.sniff, ctx.learn.captures, ctx.learn.mode]);
+        ctx.learn = r;
+        if (JSON.stringify([r.heard, r.sniff, r.captures, r.mode]) !== was) ctx.drawLearn();
+        else if (ctx.learnLeft) ctx.learnLeft.textContent = learnTimer(r);
+      }
+    } finally { ctx.learnPolling = false; }
+  }
+  async function lrRefresh(ctx, force) {
+    const d = await api('/m/lightremote').catch(() => null);
+    if (!d || ctx.token !== S.pageToken) return;
+    ctx.d = d;
+    if (force || (!interacting(ctx) && $('#sheet').hidden)) ctx.view.draw(ctx);
+  }
+
   async function modulePage(page, id, token) {
     const d = await api('/m/' + encodeURIComponent(id));
     const m = d.module, sc = d.schema || {}, col = sc.collection;
@@ -2291,6 +2659,7 @@
         // (1.1.0) the pins other modules hold, for the wiring card; learning may already run
         ctx.pins = ((await api('/m/' + id + '/x/pins').catch(() => ({}))).pins) || [];
         if (d.settings.learning) ctx.learn = await api('/m/' + id + '/x/learn').catch(() => null);
+        if (id === 'lightremote' && d.settings.detect && d.settings.detect !== 'off') ctx.learn = await api('/m/lightremote/x/detect').catch(() => null);
       }
       ctx.view.draw(ctx);
     } else {

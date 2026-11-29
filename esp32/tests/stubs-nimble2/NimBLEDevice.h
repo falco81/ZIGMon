@@ -102,8 +102,28 @@ class NimBLEScan {
   void setMaxResults(uint8_t maxResults);
   void setScanCallbacks(NimBLEScanCallbacks* pScanCallbacks, bool wantDuplicates = false);
 };
+// (1.2.0) advertising, as NimBLE-Arduino 2.x has it (the Light remotes module's BLE lamps)
+class NimBLEAddress;
+class NimBLEAdvertisementData {
+ public:
+  bool addData(const uint8_t* data, size_t length);
+  bool addData(const std::vector<uint8_t>& data);
+};
+class NimBLEAdvertising {
+ public:
+  bool start(uint32_t duration = 0, const NimBLEAddress* dirAddr = nullptr);
+  bool stop();
+  bool setConnectableMode(uint8_t mode);
+  bool isAdvertising();
+  void enableScanResponse(bool enable);
+  void setMaxInterval(uint16_t maxInterval);
+  void setMinInterval(uint16_t minInterval);
+  bool setAdvertisementData(const NimBLEAdvertisementData& advertisementData);
+};
+
 class NimBLEDevice {
  public:
+  static NimBLEAdvertising* getAdvertising();
   static bool init(const std::string& deviceName);
   static bool setPower(int8_t dbm, NimBLETxPowerType type = NimBLETxPowerType::All);
   static NimBLEScan* getScan();

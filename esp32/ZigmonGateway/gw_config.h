@@ -10,7 +10,7 @@
 #  include "esp_idf_version.h"   // ESP_IDF_VERSION_MAJOR/MINOR
 #endif
 
-#define GW_FW_VERSION        "1.1.0"
+#define GW_FW_VERSION        "1.2.0"
 #define GW_PROTOCOL_VERSION  1
 
 // ---- Limits (contract section 2) -------------------------------------------------------
@@ -89,6 +89,16 @@
 #endif
 #ifndef GW_WITH_RF433
 #  define GW_WITH_RF433          1
+#endif
+
+// ---- Light remotes (1.2.0, PROTOCOL.md 11.8) --------------------------------------------
+// GW_WITH_LIGHTREMOTE 0 leaves the module out; GW_WITH_RF24 0 builds it without the RF24 library
+// (its BLE backend only: BLE lamps paired and driven by the ESP32's own radio). Off by default.
+#ifndef GW_WITH_LIGHTREMOTE
+#  define GW_WITH_LIGHTREMOTE    1
+#endif
+#ifndef GW_WITH_RF24
+#  define GW_WITH_RF24           1
 #endif
 
 // ---- Memory (1.0.2) ---------------------------------------------------------------------

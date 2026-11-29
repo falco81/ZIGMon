@@ -525,6 +525,10 @@ class Rf : public Module {
     o["max"] = 48;
   }
 
+  static bool busLine(const RfSettings& s, const char* role) {
+    return s.radio == R_CC1101 && (!strcmp(role, "SCK") || !strcmp(role, "MISO") || !strcmp(role, "MOSI"));
+  }
+
   bool pinsFree(const RfSettings& s, String& err) {
     int8_t p[8];
     const char* r[8];
@@ -532,7 +536,8 @@ class Rf : public Module {
     size_t n = rfPins(s, p, r, in);
     char buf[80];
     for (size_t i = 0; i < n; i++) {
-      const char* why = pins::problem(p[i], in[i], MOD, buf, sizeof buf);
+      // (1.2.0) the CC1101's SCK/MISO/MOSI may be shared with another SPI radio (lightremote)
+      const char* why = pins::problem(p[i], in[i], MOD, buf, sizeof buf, busLine(s, r[i]) ? r[i] : nullptr);
       if (why) {
         err = String(r[i]) + ": " + why;
         return false;
@@ -547,7 +552,7 @@ class Rf : public Module {
     bool in[8];
     size_t n = rfPins(set_, p, r, in);
     pins::Claim c[8];
-    for (size_t i = 0; i < n; i++) c[i] = pins::Claim{p[i], in[i], r[i]};
+    for (size_t i = 0; i < n; i++) c[i] = pins::Claim{p[i], in[i], r[i], busLine(set_, r[i])};
     pins::set(MOD, c, n);
   }
 

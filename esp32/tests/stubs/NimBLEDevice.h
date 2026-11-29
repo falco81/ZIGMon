@@ -95,8 +95,27 @@ class NimBLEScan {
   void setMaxResults(uint8_t maxResults);
   void setAdvertisedDeviceCallbacks(NimBLEAdvertisedDeviceCallbacks* pAdvertisedDeviceCallbacks, bool wantDuplicates = false);
 };
+// (1.2.0) advertising, as NimBLE-Arduino 1.4 has it (the Light remotes module's BLE lamps)
+class NimBLEAdvertisementData {
+ public:
+  void addData(const std::string& data);
+  void addData(char* data, size_t length);
+};
+class NimBLEAdvertising {
+ public:
+  void setAdvertisementType(uint8_t adv_type);
+  void setAdvertisementData(NimBLEAdvertisementData& advertisementData);
+  void setScanResponse(bool);
+  void setMinInterval(uint16_t mininterval);
+  void setMaxInterval(uint16_t maxinterval);
+  bool start(uint32_t duration = 0, void (*advCompleteCB)(NimBLEAdvertising* pAdv) = nullptr);
+  void stop();
+  bool isAdvertising();
+};
+
 class NimBLEDevice {
  public:
+  static NimBLEAdvertising* getAdvertising();
   static void init(const std::string& deviceName);
   static void setPower(esp_power_level_t powerLevel, esp_ble_power_type_t powerType = ESP_BLE_PWR_TYPE_DEFAULT);
   static NimBLEScan* getScan();

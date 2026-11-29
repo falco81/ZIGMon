@@ -55,7 +55,8 @@ const char* ownerOf(int pin, const char* except, const char** role) {
   return nullptr;
 }
 
-const char* problemFor(int pin, bool input, const char* owner, led::Target t, char* buf, size_t cap) {
+const char* problemFor(int pin, bool input, const char* owner, led::Target t, char* buf, size_t cap,
+                       const char* busRole) {
   if (pin == -1) return nullptr;
   const char* why = nullptr;
   // A receiver may use the classic ESP32's input-only GPIOs (34-39); everything else follows
@@ -66,7 +67,14 @@ const char* problemFor(int pin, bool input, const char* owner, led::Target t, ch
     return buf;
   }
   const char* role = nullptr;
-  const char* other = ownerOf(pin, owner, &role);
+  const char* other = nullptr;
+  for (const auto& s : g_slots) {
+    if (!s.owner || s.c.pin != pin || (owner && strcmp(owner, s.owner) == 0)) continue;
+    if (busRole && s.c.shared && s.c.role && strcmp(s.c.role, busRole) == 0) continue;   // the same bus line
+    other = s.owner;
+    role = s.c.role;
+    break;
+  }
   if (other) {
     snprintf(buf, cap, "GPIO %d is used by %s%s%s%s", pin, other, role ? " (" : "", role ? role : "", role ? ")" : "");
     return buf;
@@ -74,8 +82,8 @@ const char* problemFor(int pin, bool input, const char* owner, led::Target t, ch
   return nullptr;
 }
 
-const char* problem(int pin, bool input, const char* owner, char* buf, size_t cap) {
-  return problemFor(pin, input, owner, led::buildTarget(), buf, cap);
+const char* problem(int pin, bool input, const char* owner, char* buf, size_t cap, const char* busRole) {
+  return problemFor(pin, input, owner, led::buildTarget(), buf, cap, busRole);
 }
 
 size_t count() {

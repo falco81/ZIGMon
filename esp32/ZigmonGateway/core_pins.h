@@ -24,6 +24,9 @@ struct Claim {
   int8_t pin;
   bool input;          // only read (a receiver's data line)
   const char* role;    // "send", "receive", "SCK", ...
+  // (1.2.0) a line of a shared bus (SPI SCK/MISO/MOSI): another module may claim the same pin with
+  // the same role, also shared (a CC1101 and an nRF24L01+ on one SPI bus, each with its own CSN)
+  bool shared = false;
 };
 
 // Replaces `owner`'s claims with these (entries with pin < 0 are skipped). False if the registry
@@ -37,9 +40,12 @@ const char* ownerOf(int pin, const char* except, const char** role = nullptr);
 
 // nullptr when `owner` may use `pin` (as an input-only line when `input`), else why, written into
 // buf ("GPIO 4 is used by led (second LED)"). -1 (none) is always fine. For target t.
-const char* problemFor(int pin, bool input, const char* owner, led::Target t, char* buf, size_t cap);
+// (1.2.0) busRole: the pin is wanted as that line of a shared bus ("SCK"): fine when every other
+// claim of it is that same shared line.
+const char* problemFor(int pin, bool input, const char* owner, led::Target t, char* buf, size_t cap,
+                       const char* busRole = nullptr);
 // The same for the chip this build is for.
-const char* problem(int pin, bool input, const char* owner, char* buf, size_t cap);
+const char* problem(int pin, bool input, const char* owner, char* buf, size_t cap, const char* busRole = nullptr);
 
 // The claims, for the web UI: false past the end.
 bool at(size_t i, int* pin, const char** owner, const char** role);
