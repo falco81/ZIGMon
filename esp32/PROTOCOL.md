@@ -1857,7 +1857,7 @@ EAPOL frame too). Tables in PSRAM, per board: 64 access points and 128 stations 
 8 MB PSRAM, 32 / 48 without PSRAM); the entry heard longest ago makes room.
 
 - **Settings** (web UI, CLI `wifisniff`, Configure): `enabled`, `hop` (`all|list|fixed`), `channels`,
-  `fixed_channel`, `dwell_ms` (100-2000), `region` (`auto|11|13|14`), `data_headers`, `watch_ssids` (up to 4,
+  `fixed_channel`, `dwell_ms` (100-2000), `region` (`auto|11|13|14`), `data_headers`, `watch_ssids` (up to 16 (1.3.0; 4 before),
   comma-separated; empty: the gateway's own SSID), `trusted_bssids` (up to 16; empty: those heard in the first 10
   minutes are learned), `watch_channels`, `deauth_threshold` (frames per 10 s from one transmitter, default 30),
   `beacon_threshold` (new BSSIDs per 10 s, 30), `probe_threshold` (probe requests per 10 s from one address, 60),

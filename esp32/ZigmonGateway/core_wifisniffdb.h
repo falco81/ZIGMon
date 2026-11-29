@@ -26,7 +26,7 @@ namespace wsniff {
 
 static const uint8_t MAX_CH = 14;          // 2.4 GHz channels 1-14 (index 1..14)
 static const size_t PROBES_PER_STA = 4;
-static const size_t MAX_WATCH = 4;         // watched SSIDs
+static const size_t MAX_WATCH = 16;        // watched SSIDs (1.3.0: 16, was 4)
 static const size_t MAX_TRUST = 16;        // trusted BSSIDs (configured + learned)
 static const size_t MAX_TRACK = 8;         // presence by Wi-Fi
 static const size_t MAX_ALERTS = 32;       // kept for the web page

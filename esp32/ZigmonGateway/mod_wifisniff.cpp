@@ -68,8 +68,24 @@ const uint32_t SENSOR_EVENT_S = 60;
 enum HopMode : uint8_t { H_ALL = 0, H_LIST = 1, H_FIXED = 2 };
 const char* hopName(uint8_t h) { return h == H_LIST ? "list" : h == H_FIXED ? "fixed" : "all"; }
 
+// (1.3.0) the record as firmware before 16 watched SSIDs stored it (ver 1, four of them): read once, then written as ver 2
+static const size_t V1_WATCH = 4;
+struct SetV1 {
+  uint8_t ver;
+  uint8_t hop, fixed, region;
+  uint16_t dwellMs;
+  char channels[40];
+  bool dataHeaders, alertsZigmon, eapolAlerts, shareMacs, showProbes, pcap, presence;
+  uint16_t deauthTh, beaconTh, probeTh;
+  uint32_t holdS;
+  char watch[V1_WATCH][33];
+  uint8_t trust[MAX_TRUST][6];
+  uint8_t nTrust;
+  char watchCh[40];
+};
+
 struct Set {
-  uint8_t ver;                 // 1
+  uint8_t ver;                 // 2 (1: SetV1)
   uint8_t hop, fixed, region;  // region: 0 auto (the driver's country), else the highest channel (11, 13, 14)
   uint16_t dwellMs;
   char channels[40];
@@ -82,10 +98,25 @@ struct Set {
   char watchCh[40];
 };
 
+Set defaults();
+Set fromV1(const SetV1& o) {
+  Set s = defaults();
+  s.hop = o.hop; s.fixed = o.fixed; s.region = o.region; s.dwellMs = o.dwellMs;
+  memcpy(s.channels, o.channels, sizeof s.channels);
+  s.dataHeaders = o.dataHeaders; s.alertsZigmon = o.alertsZigmon; s.eapolAlerts = o.eapolAlerts; s.shareMacs = o.shareMacs;
+  s.showProbes = o.showProbes; s.pcap = o.pcap; s.presence = o.presence;
+  s.deauthTh = o.deauthTh; s.beaconTh = o.beaconTh; s.probeTh = o.probeTh; s.holdS = o.holdS;
+  for (size_t i = 0; i < V1_WATCH; i++) memcpy(s.watch[i], o.watch[i], 33);
+  memcpy(s.trust, o.trust, sizeof s.trust);
+  s.nTrust = o.nTrust;
+  memcpy(s.watchCh, o.watchCh, sizeof s.watchCh);
+  return s;
+}
+
 Set defaults() {
   Set s;
   memset(&s, 0, sizeof s);
-  s.ver = 1;
+  s.ver = 2;
   s.hop = H_ALL;
   s.dwellMs = 250;
   copyStr(s.channels, sizeof s.channels, "1,6,11");
@@ -263,7 +294,13 @@ class Sniff : public Module {
     Preferences p;
     if (p.begin(NVS, true)) {
       Set s;
-      if (p.getBytesLength("cfg") == sizeof s && p.getBytes("cfg", &s, sizeof s) == sizeof s && s.ver == 1) set_ = s;
+      size_t have = p.getBytesLength("cfg");
+      if (have == sizeof s && p.getBytes("cfg", &s, sizeof s) == sizeof s && s.ver == 2) {
+        set_ = s;
+      } else if (have == sizeof(SetV1)) {   // (1.3.0) four watched SSIDs before: kept, the rest as it was
+        SetV1 o;
+        if (p.getBytes("cfg", &o, sizeof o) == sizeof o && o.ver == 1) set_ = fromV1(o);
+      }
       size_t n = p.getBytesLength("trk") / sizeof(Track);
       if (n > MAX_TRACK) n = 0;
       if (n) p.getBytes("trk", tracks_, n * sizeof(Track));
@@ -410,7 +447,7 @@ class Sniff : public Module {
     irrf::optionOut(ro, "14", "1-14 (JP)");
     boolF(f, "data_headers", "Data frame headers", "Count data frames (their 802.11 headers only, never a payload): stations, "
           "volume, EAPOL handshakes. Off: management and control frames only.");
-    textF(f, "watch_ssids", "Your networks (SSIDs)", 140, "Comma-separated, up to 4. An access point with one of these names "
+    textF(f, "watch_ssids", "Your networks (SSIDs)", 560, "Comma-separated, up to 16. An access point with one of these names "
           "that is not trusted raises an evil twin alert. Empty: the gateway's own Wi-Fi.");
     textF(f, "trusted_bssids", "Trusted access points", 300, "Comma-separated BSSIDs (MAC addresses) of your own access points. "
           "Empty: those heard in the first 10 minutes are learned.");
@@ -518,7 +555,7 @@ class Sniff : public Module {
     v = in["watch_ssids"];
     if (!v.isNull()) {
       const char* w = v.as<const char*>();
-      if (!w || strlen(w) > 140) { err = "watch_ssids: up to 4 names, comma-separated"; return false; }
+      if (!w || strlen(w) > 560) { err = "watch_ssids: up to 16 names, comma-separated"; return false; }
       memset(s.watch, 0, sizeof s.watch);
       size_t k = 0;
       String cur;
@@ -526,7 +563,7 @@ class Sniff : public Module {
         if (*p == ',' || !*p) {
           cur.trim();
           if (cur.length()) {
-            if (k >= MAX_WATCH || cur.length() > 32) { err = "watch_ssids: up to 4 names of up to 32 bytes"; return false; }
+            if (k >= MAX_WATCH || cur.length() > 32) { err = "watch_ssids: up to 16 names of up to 32 bytes"; return false; }
             copyStr(s.watch[k++], 33, cur.c_str());
           }
           cur = "";

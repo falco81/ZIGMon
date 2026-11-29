@@ -157,7 +157,7 @@ class Sniff:
             f('region', 'Region', 'select', 'Which channels exist.', options=[{'value': 'auto', 'label': 'Automatic'}, {'value': '11', 'label': '1-11 (US, CA)'},
                                                                           {'value': '13', 'label': '1-13 (EU, most)'}, {'value': '14', 'label': '1-14 (JP)'}]),
             f('data_headers', 'Data frame headers', 'bool', 'Count data frames (their 802.11 headers only, never a payload).'),
-            f('watch_ssids', 'Your networks (SSIDs)', 'text', 'Comma-separated, up to 4. Empty: the gateway\'s own Wi-Fi.', max=140),
+            f('watch_ssids', 'Your networks (SSIDs)', 'text', 'Comma-separated, up to 16. Empty: the gateway\'s own Wi-Fi.', max=560),
             f('trusted_bssids', 'Trusted access points', 'text', 'Comma-separated BSSIDs. Empty: those heard in the first 10 minutes are learned.', max=300),
             f('watch_channels', 'Watched channels', 'text', 'A new access point on these channels raises an alert.', max=39),
             f('deauth_threshold', 'Deauthentication flood from', 'number', None, min=5, max=1000, unit='frames/10 s'),
