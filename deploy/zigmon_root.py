@@ -1942,17 +1942,52 @@ def fw_look():
 # certificate back there: putting a unit, nginx's configuration or the
 # broker's files back from an uploaded file would be root for anybody holding
 # the PIN. Root on the command line may put anything back from anywhere.
-PARTS = ('database', 'config', 'web', 'tls', 'broker', 'firewall', 'system', 'zigbee')
-UNTRUSTED_OK = ('database', 'config', 'tls', 'zigbee')
+#
+# (5.62) and the rest of what a house is that lives in files: the ESP32 gateway firmware
+# repository, the few files of zigmon's own folder that are not the database (a certificate
+# request's waiting key, the broker ACL's copies), root's own memory of the certificate from
+# before ACME and of its firewalld rules, the console-at-login switch, and every Zigbee2MQTT
+# backup kept. What a backup holds, item by item (holds_of), is written into MANIFEST.json and
+# shown on the dashboard. README.md, "What a full backup holds", lists what is deliberately left
+# out and why.
+PARTS = ('database', 'config', 'web', 'tls', 'broker', 'firewall', 'system', 'zigbee',
+         'esp_firmware', 'state', 'helper')
+# esp_firmware and state are files of the zigmon account's own folder, put back into it by its
+# descriptor as the account's own: nothing in them makes anybody root. helper is root's own
+# folder: from a backup this machine made, or by root on the command line.
+UNTRUSTED_OK = ('database', 'config', 'tls', 'zigbee', 'esp_firmware', 'state')
 PART_WORDS = {'database': 'the database: history, events, every setting made on the dashboard',
               'config': '/etc/zigmon/config.json - the broker, the PIN, the paths',
               'web': 'the dashboard\'s nginx files and its password file',
               'tls': 'the certificate, its chain and its private key',
               'broker': 'mosquitto: its configuration, passwords and ACL',
               'firewall': 'the firewall\'s saved rules',
-              'system': 'the zigmon unit, its log rotation and its sudo line',
-              'zigbee': 'the newest Zigbee2MQTT coordinator backup'}
+              'system': 'the zigmon unit, its log rotation, its sudo line, the console at login',
+              'zigbee': 'the Zigbee2MQTT coordinator backups',
+              'esp_firmware': 'the ESP32 gateway firmware repository (the .bin files)',
+              'state': 'zigmon\'s own files beside the database: a certificate request\'s waiting key, '
+                       'the copies of the broker\'s ACL from before zigmon changed it',
+              'helper': 'root\'s own: the certificate kept from before ACME, the firewalld rules '
+                        'zigmon put in'}
 MOST_FULL = 4 * 1024 ** 3
+# every Zigbee2MQTT backup kept (backup_keep, 14 by default), not the newest alone: the newest
+# may be the one a failing stick made. At most this many, the newest.
+ZIGBEE_MOST = 60
+ZIGBEE_RE = re.compile(r'^zigbee2mqtt-[0-9-]+\.zip$')
+ESP_FW_SUB = 'esp-firmware'
+ESP_FW_RE = re.compile(r'^zgw-[a-z0-9]+-[0-9.]+-[0-9a-f]{12}\.bin$')
+ESP_FW_MOST = 4 * 1024 * 1024        # the daemon's own ESP_FW_MOST: a gateway firmware is at most that
+ESP_FW_COUNT = 100
+# the files of zigmon's own folder that are neither the database, nor a copy of it, nor work
+# in progress: (folder, name). A new kind of file the daemon keeps there for good goes here.
+STATE_FILES = (('tls', re.compile(r'^([a-z]{1,12}(-[a-z]{1,12})?-)?pending\.key$')),
+               ('acl-backups', re.compile(r'^acl-[0-9]{8}-[0-9]{6}$')))
+STATE_MOST = 1024 * 1024
+STATE_COUNT = 200
+# root's own files worth keeping (OWN_DIR) - never backup.key, the key the backups are sealed
+# with: a backup carrying it would carry the means to seal a forged one
+HELPER_FILES = ('acme-before.json', 'firewalld-rules.json')
+CONSOLE_FLAG = os.environ.get('ZIGMON_CONSOLE_FLAG') or '/etc/zigmon-console-login'
 
 
 def backup_key():
@@ -2069,17 +2104,120 @@ def gather():
         parts['firewall'] += sorted(os.path.join(zones, n) for n in os.listdir(zones)
                                     if n.endswith('.xml'))
     for path in ('/etc/systemd/system/zigmon.service', '/etc/logrotate.d/zigmon',
-                 '/etc/sudoers.d/zigmon'):
-        if os.path.isfile(path):
+                 '/etc/sudoers.d/zigmon', CONSOLE_FLAG):
+        if os.path.isfile(path) and not os.path.islink(path):
             parts['system'].append(path)
     try:
         bfd = sub_fd('backups')
-        zips = sorted(n for n in os.listdir(bfd) if re.match(r'^zigbee2mqtt-[0-9-]+\.zip$', n))
-        if zips:
-            parts['zigbee'].append(os.path.join(STATE_DIR, 'backups', zips[-1]))
+        zips = sorted(n for n in os.listdir(bfd) if ZIGBEE_RE.match(n))
+        # every one kept (5.62), the newest ZIGBEE_MOST
+        parts['zigbee'] += [os.path.join(STATE_DIR, 'backups', n) for n in zips[-ZIGBEE_MOST:]]
     except OSError:
         pass
+    try:
+        efd = esp_fw_fd()
+        if efd is not None:
+            names = sorted(n for n in os.listdir(efd) if ESP_FW_RE.match(n))[:ESP_FW_COUNT]
+            parts['esp_firmware'] += [os.path.join(esp_fw_home(), n) for n in names]
+    except OSError:
+        pass
+    for sub, rx in STATE_FILES:
+        try:
+            names = sorted(n for n in os.listdir(sub_fd(sub)) if rx.match(n))[-STATE_COUNT:]
+        except OSError:
+            continue
+        parts['state'] += [os.path.join(STATE_DIR, sub, n) for n in names]
+    for name in HELPER_FILES:
+        path = os.path.join(OWN_DIR, name)
+        if os.path.isfile(path) and not os.path.islink(path):
+            parts['helper'].append(path)
     return parts
+
+
+def esp_fw_home():
+    """Where the daemon keeps the gateway firmware: esp-firmware beside the database (its
+    esp_fw_dir), by the database's real path."""
+    return os.path.join(os.path.dirname(os.path.realpath(db_file())), ESP_FW_SUB)
+
+
+def walk_fd(path, make_owner=None):
+    """A descriptor for the folder `path`, opened a step at a time from / without following a
+    link at any step: a folder the zigmon account may change on the way (its own, or one
+    db_file names) cannot send root elsewhere. With `make_owner` (uid, gid) the last step is
+    made when missing, 0750 and the account's own. None when it is not there."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    steps = [x for x in os.path.normpath(path).split('/') if x]
+    fd = os.open('/', flags)
+    try:
+        for i, step in enumerate(steps):
+            try:
+                nxt = os.open(step, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if make_owner is None or i != len(steps) - 1:
+                    os.close(fd)
+                    return None
+                os.mkdir(step, 0o750, dir_fd=fd)
+                nxt = os.open(step, flags, dir_fd=fd)
+                os.fchown(nxt, make_owner[0], make_owner[1])
+                os.fchmod(nxt, 0o750)
+            os.close(fd)
+            fd = nxt
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def esp_fw_fd(make_owner=None):
+    """The firmware folder by its descriptor: under the state folder from sub_fd's descriptor,
+    elsewhere (db_file elsewhere) walked from / without following a link."""
+    home = esp_fw_home()
+    if os.path.dirname(home) == os.path.realpath(STATE_DIR):
+        key = ESP_FW_SUB
+        if key not in FD:
+            top = sub_fd_top()
+            try:
+                FD[key] = os.open(key, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
+            except FileNotFoundError:
+                if make_owner is None:
+                    return None
+                os.mkdir(key, 0o750, dir_fd=top)
+                FD[key] = os.open(key, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
+                os.fchown(FD[key], make_owner[0], make_owner[1])
+                os.fchmod(FD[key], 0o750)
+        return FD[key]
+    return walk_fd(home, make_owner)
+
+
+def sub_fd_top():
+    """The state folder itself, by a descriptor kept (not followed if it is a link)."""
+    if '' not in FD:
+        FD[''] = os.open(STATE_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    return FD['']
+
+
+def state_fd(sub, make_owner=None, mode=0o700):
+    """A folder of zigmon's own folder for a file of the state part: sub_fd's, made when missing
+    (0700 and the account's own, as the daemon makes tls/) when `make_owner` is given."""
+    try:
+        return sub_fd(sub)
+    except FileNotFoundError:
+        if make_owner is None:
+            raise
+    top = sub_fd_top()
+    os.mkdir(sub, mode, dir_fd=top)
+    fd = os.open(sub, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
+    os.fchown(fd, make_owner[0], make_owner[1])
+    os.fchmod(fd, mode)
+    FD[sub] = fd
+    return fd
+
+
+def esp_fw_ok(data):
+    """What root checks of a firmware file it puts back - the daemon's own first checks
+    (esp_fw_inspect): the ESP app-image magic, a ZGWFW1 marker, at most 4 MB. The daemon sends
+    one to a gateway only when its SHA-256 is the one its repository row says."""
+    return bool(data) and len(data) <= ESP_FW_MOST and data[0] == 0xE9 and b'ZGWFW1|' in data
 
 
 def hostname():
@@ -2170,15 +2308,33 @@ def full_make(why='by hand', db_name=None, keep=7, suffix=''):
                 if part == 'database':
                     continue
                 for p in parts[part]:
-                    if part == 'zigbee':
-                        with open_plain(sub_fd('backups'), os.path.basename(p)) as src:
-                            data = src.read()
-                        z = os.path.join(work, os.path.basename(p))
+                    if part in ('zigbee', 'esp_firmware', 'state'):
+                        # the zigmon account's folder: read by its descriptor, never by a
+                        # name it could have made a link (5.62: and a file with a second
+                        # name, a hard link to somebody else's, is left out)
+                        try:
+                            dfd = sub_fd('backups') if part == 'zigbee' else esp_fw_fd() \
+                                if part == 'esp_firmware' else sub_fd(os.path.basename(os.path.dirname(p)))
+                            if dfd is None:
+                                continue
+                            most = ESP_FW_MOST if part == 'esp_firmware' else STATE_MOST \
+                                if part == 'state' else None
+                            with open_plain(dfd, os.path.basename(p), most) as src:
+                                st_src = os.fstat(src.fileno())
+                                if part != 'zigbee' and st_src.st_nlink > 1:
+                                    continue
+                                data = src.read()
+                        except (OSError, Refused):
+                            continue
+                        z = os.path.join(work, '%d-%s' % (len(manifest['files']), os.path.basename(p)))
                         with open(z, 'wb') as out:
                             out.write(data)
+                        os.chmod(z, st_src.st_mode & 0o777)
                         put(part, z, p, z)
                         continue
                     put(part, p, p, p)
+            holds = holds_of(db_copy if os.path.exists(db_copy) else None, manifest['files'])
+            manifest['holds'] = holds
             body = json.dumps(manifest, indent=1, sort_keys=True).encode('utf-8')
             add_bytes(tar, '%s/MANIFEST.json' % top, body)
             add_bytes(tar, '%s/MANIFEST.mac' % top,
@@ -2203,8 +2359,214 @@ def full_make(why='by hand', db_name=None, keep=7, suffix=''):
         shutil.rmtree(work, ignore_errors=True)
     if keep:
         full_prune(int(keep), spare=name)
-    return {'file': name, 'bytes': os.path.getsize(path), 'parts': sorted({f['part'] for f in manifest['files']})}
+    holds_keep(name, holds)
+    return {'file': name, 'bytes': os.path.getsize(path), 'parts': sorted({f['part'] for f in manifest['files']}),
+            'holds': holds}
 
+
+# ---- what a backup holds, item by item (5.62) ---------------------------------------
+# Counted when it is made, from the copy of the database that goes into it and from the
+# files: never a value, only how many. Written into MANIFEST.json (an older backup has none)
+# and kept beside the backups in root's own folder, for the dashboard's list.
+HOLDS_FILE = 'full-holds.json'
+
+
+def holds_of(db, files):
+    out = []
+
+    def add(item, part, count, words):
+        out.append({'item': item, 'part': part, 'count': count, 'words': words})
+    by_part = {}
+    for f in files:
+        by_part.setdefault(f['part'], []).append(f)
+    if db:
+        import sqlite3
+        try:
+            con = sqlite3.connect('file:%s?mode=ro' % db, uri=True)
+        except sqlite3.Error:
+            con = None
+        if con is not None:
+            try:
+                def one(sql):
+                    try:
+                        got = con.execute(sql).fetchone()
+                        return got[0] if got else None
+                    except sqlite3.Error:
+                        return None
+
+                def meta(key):
+                    try:
+                        got = con.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
+                    except sqlite3.Error:
+                        return None
+                    if not got or got[0] in (None, ''):
+                        return None
+                    try:
+                        return json.loads(got[0])
+                    except (TypeError, ValueError):
+                        return got[0]
+
+                def n_of(v):
+                    return len(v) if isinstance(v, (list, dict)) else 0
+                tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+                add('history', 'database', (one('SELECT COUNT(*) FROM samples') or 0) +
+                    (one('SELECT COUNT(*) FROM samples_hourly') or 0),
+                    'history: %d samples, %d events' % ((one('SELECT COUNT(*) FROM samples') or 0) +
+                                                        (one('SELECT COUNT(*) FROM samples_hourly') or 0),
+                                                        one('SELECT COUNT(*) FROM events') or 0))
+                add('devices', 'database', one('SELECT COUNT(*) FROM devices') or 0, 'devices known')
+                add('settings', 'database', one('SELECT COUNT(*) FROM meta') or 0,
+                    'settings made on the dashboard (rows of meta: rules, scenes, schedules, rooms...)')
+                add('accounts', 'database', one('SELECT COUNT(*) FROM accounts') or 0, 'accounts of the dashboard')
+                add('passkeys', 'database', one('SELECT COUNT(*) FROM passkeys') or 0, 'passkeys of the accounts')
+                sbk_n = one('SELECT COUNT(*) FROM shelly_backups') or 0
+                sbk_d = one('SELECT COUNT(DISTINCT dev) FROM shelly_backups') or 0
+                add('shelly_backups', 'database', sbk_n,
+                    'Shelly device backups: %d kept version(s) of %d device(s)' % (sbk_n, sbk_d))
+                s = meta('sbk:settings')
+                add('shelly_backup_settings', 'database', 1 if isinstance(s, dict) else 0,
+                    'the Shelly backups\' schedule and how many are kept' +
+                    (' (on at %s, %s kept)' % (s.get('at') or '-', s.get('keep') or '-')
+                     if isinstance(s, dict) and s.get('on') else ' (off)' if isinstance(s, dict) else ' (never set)'))
+                esp_bk = [t for t in tables if re.match(r'^esp\w*backup', t)]
+                n = sum(one('SELECT COUNT(*) FROM "%s"' % t) or 0 for t in esp_bk)
+                add('esp_gateway_backups', 'database', n, 'ESP32 gateway backups%s' % (
+                    '' if esp_bk else ' (none in this version)'))
+                add('esp_gateways', 'database', n_of(meta('esp_gateways')), 'ESP32 gateways and their keys')
+                add('esp_firmware_list', 'database', n_of(meta('esp_firmware')),
+                    'the ESP32 firmware repository\'s list (the files: ESP32 firmware)')
+                tvs = meta('samsung_tvs')
+                tvs = tvs if isinstance(tvs, list) else []
+                kinds = {}
+                for t in tvs:
+                    if isinstance(t, dict):
+                        b = str(t.get('brand') or 'samsung')[:12]
+                        kinds[b] = kinds.get(b, 0) + 1
+                add('tvs', 'database', len(tvs), 'TVs and their pairing secrets%s' % (
+                    ' (%s)' % ', '.join('%d %s' % (v, k) for k, v in sorted(kinds.items())) if kinds else ''))
+                add('contacts', 'database', n_of(meta('contacts')), 'contacts')
+                add('notifier_keys', 'database', n_of(meta('notifier_keys')), 'ZIGMon Notifier keys')
+                add('deck_installs', 'database', n_of(meta('deck_installs')), 'Stream Deck installations and keys')
+                add('tap_keys', 'database', n_of(meta('tap_keys')), 'tap keys')
+                acc = meta('acme_account')
+                add('acme_account', 'database', 1 if isinstance(acc, dict) and acc.get('key') else 0,
+                    'the automatic certificates\' ACME account and its key')
+                add('rbackup_targets', 'database', n_of(meta('rbackup:targets')),
+                    'where the backups go (SMB, SFTP...) with their passwords')
+                add('blocked', 'database', one('SELECT COUNT(*) FROM blocked') or 0,
+                    'addresses kept out (the blocking lists)')
+                add('firewall_rules', 'database', 1 if meta('firewall') else 0,
+                    'the firewall\'s rules as set on the dashboard')
+            finally:
+                con.close()
+    cfg = config_values() if 'config' in by_part else {}
+    add('config', 'config', len(by_part.get('config') or []), 'the configuration (config.json)%s' % (
+        ', with the password of the backups' if str(cfg.get('rbackup_password') or '') else ''))
+    for part, words in (('web', 'nginx files and the password file'), ('tls', 'certificate files'),
+                        ('broker', 'broker files'), ('firewall', 'firewall files'),
+                        ('system', 'system files (units, log rotation, sudo, console at login)')):
+        add(part, part, len(by_part.get(part) or []), words)
+    zips = sorted(os.path.basename(f['path']) for f in by_part.get('zigbee') or [])
+    add('zigbee', 'zigbee', len(zips), 'Zigbee2MQTT coordinator backups%s' % (
+        ' (newest %s)' % zips[-1] if zips else ''))
+    add('esp_firmware', 'esp_firmware', len(by_part.get('esp_firmware') or []), 'ESP32 gateway firmware files')
+    st = [os.path.basename(f['path']) for f in by_part.get('state') or []]
+    add('tls_pending', 'state', sum(1 for n in st if n.endswith('pending.key')),
+        'waiting keys of certificate requests')
+    add('acl_copies', 'state', sum(1 for n in st if n.startswith('acl-')),
+        'copies of the broker\'s ACL from before zigmon changed it')
+    hp = [os.path.basename(f['path']) for f in by_part.get('helper') or []]
+    add('acme_before', 'helper', 1 if 'acme-before.json' in hp else 0, 'the certificate kept from before ACME')
+    add('firewalld_rules', 'helper', 1 if 'firewalld-rules.json' in hp else 0,
+        'root\'s list of the firewalld rules zigmon put in')
+    return out
+
+
+def holds_clean(got):
+    """A list of items from a backup's own MANIFEST.json, as it may be shown: words and numbers."""
+    out = []
+    for x in got if isinstance(got, list) else []:
+        if not isinstance(x, dict):
+            continue
+        try:
+            count = max(0, int(x.get('count') or 0))
+        except (TypeError, ValueError):
+            count = 0
+        out.append({'item': re.sub(r'[^a-z0-9_]', '', str(x.get('item') or ''))[:40],
+                    'part': str(x.get('part') or '') if str(x.get('part') or '') in PARTS else '',
+                    'count': count, 'words': re.sub(r'[\x00-\x1f]', ' ', str(x.get('words') or ''))[:200]})
+        if len(out) >= 80:
+            break
+    return out
+
+
+def holds_keep(name, holds):
+    """What each backup kept here holds, for the list - only those still there."""
+    try:
+        got = own_read(HOLDS_FILE)
+        got = got if isinstance(got, dict) else {}
+        here = {x['file'] for x in full_list(with_holds=False)}
+        got = {k: v for k, v in got.items() if k in here}
+        if name:
+            got[name] = holds_clean(holds)
+        own_write(HOLDS_FILE, got)
+    except OSError:
+        pass
+
+
+# The same words are in zigmon.py (FULL_TABLE, in the RESTORE.txt beside a backup sent to
+# another machine) and, as a table, in README.md: test/fullbackup_all.py keeps them one.
+FULL_TABLE = """What it holds, by part (--parts):
+
+  database      the whole database: history, events, devices, every setting
+                made on the dashboard, the accounts and their passkeys, the
+                Shelly device backups (every version kept) and their schedule,
+                the TVs and their pairing secrets (Samsung, LG, Apple), the
+                contacts, the Notifier and Stream Deck keys, the ESP32
+                gateways, their keys and the firmware repository's list, the
+                ACME account and its key, where the backups go with their
+                passwords, the firewall's rules and the addresses kept out
+  config        /etc/zigmon/config.json (the password of the backups in it)
+  web           nginx's files for the dashboard, tap and ntfy, the password file
+  tls           the certificate, its chain and its private key
+  broker        mosquitto's configuration, passwords and ACL
+  firewall      the firewall's saved rules (iptables files, firewalld zones)
+  system        the zigmon unit, its log rotation, its sudo line, whether the
+                console menu opens at login
+  zigbee        every Zigbee2MQTT coordinator backup kept
+  esp_firmware  the ESP32 gateway firmware files (<data>/esp-firmware/*.bin)
+  state         a certificate request's waiting key, the copies of the
+                broker's ACL from before zigmon changed it
+  helper        root's own: the certificate kept from before ACME, the list
+                of the firewalld rules zigmon put in
+
+Deliberately not in it:
+
+  the key that seals the backups (/var/lib/zigmon-root/backup.key) - the
+      seal says "made by this machine"; a backup carrying its own key would
+      let anybody holding it seal a forged one. A new machine makes its own,
+      so a backup from the old one is put back whole by root on the command
+      line, or its database, configuration, certificate, Zigbee, firmware and
+      state parts from the dashboard.
+  the program and what install.sh writes (/usr/local/lib/zigmon, the root
+      helper's units, PHP's settings, /etc/zigmon-system.json) - put in again
+      by ./install.sh of the same version or newer.
+  the older copies of the database and the daily settings exports
+      (/var/lib/zigmon/backups/zigmon-db-*.sqlite, zigmon-settings-*.json) -
+      the database itself is in it, and each full backup kept is a copy.
+  work in progress and caches: root/ and upgrade/ (requests and answers),
+      rbackup/, ACME's work folders, uploads half sent, the API token and
+      the command line's key in /run/zigmon (made again at every start),
+      first-login.txt (the accounts come back with the database), the logs.
+  what root keeps of SELinux (its local rules, what it put right) - made
+      again from the new machine's own audit log; and the network, the host
+      name, chrony and the system's trusted roots - set from the database
+      again by zigmon on the new machine (the time and the roots), or left as
+      the new machine has them (its network: another machine, another card).
+  other programs' own data: Zigbee2MQTT's data folder (its coordinator
+      backup is in it), mosquitto's retained messages, ntfy's users and its
+      server.yml, Suricata on the proxy.
+"""
 
 RESTORE_TXT = """A backup of a whole zigmon installation.
 
@@ -2214,26 +2576,35 @@ Put it back, as root, on this machine or a freshly installed one
     zigmon --full-restore THIS-FILE.tar.gz            everything in it
     zigmon --full-restore THIS-FILE.tar.gz --parts database,config,tls
 
+    zigmon --full-inspect THIS-FILE.tar.gz            what it holds, item by item
+
 MANIFEST.json says what each file is and where it goes, with its owner, mode
-and SHA-256. The private key of the certificate and every password of the
-house are in here: keep this file as carefully as those.
-"""
+and SHA-256, and "holds" counts what is in it item by item. The private key
+of the certificate and every password of the house are in here: keep this
+file as carefully as those.
+
+""" + FULL_TABLE
 
 
-def full_list():
+def full_list(with_holds=True):
     try:
         names = sorted((n for n in os.listdir(FULL_DIR) if FULL_FILE.match(n)), reverse=True)
     except OSError:
         return []
+    holds = (own_read(HOLDS_FILE) or {}) if with_holds else {}
+    holds = holds if isinstance(holds, dict) else {}
     out = []
     for n in names:
         try:
             st = os.stat(os.path.join(FULL_DIR, n))
         except OSError:
             continue
-        out.append({'file': n, 'bytes': st.st_size, 'ts': int(st.st_mtime),
-                    'why': 'uploaded' if '-uploaded' in n else
-                    'before a restore' if '-before-restore' in n else ''})
+        one = {'file': n, 'bytes': st.st_size, 'ts': int(st.st_mtime),
+               'why': 'uploaded' if '-uploaded' in n else
+               'before a restore' if '-before-restore' in n else ''}
+        if with_holds and isinstance(holds.get(n), list):
+            one['holds'] = holds_clean(holds[n])
+        out.append(one)
     return out
 
 
@@ -3151,6 +3522,8 @@ def full_inspect(path, extract_to=None):
             'why': str(man.get('why') or '')[:80], 'trusted': trusted, 'bytes': size,
             'parts': [by_part[p] for p in PARTS if p in by_part],
             'from_page': [p for p in PARTS if p in by_part and (trusted or p in UNTRUSTED_OK)],
+            # (5.62) item by item, as the backup counted it when it was made (none in an older one)
+            'holds': holds_clean(man.get('holds')),
             'files': listed}
 
 
@@ -3196,7 +3569,7 @@ PLACES = {
     'broker': (r'^/etc/mosquitto/[A-Za-z0-9._/-]+$',),
     'firewall': (r'^/etc/sysconfig/ip6?tables$', r'^/etc/firewalld/zones/[A-Za-z0-9_-]+\.xml$'),
     'system': (r'^/etc/systemd/system/zigmon\.service$', r'^/etc/logrotate\.d/zigmon$',
-               r'^/etc/sudoers\.d/zigmon$'),
+               r'^/etc/sudoers\.d/zigmon$', r'^/etc/zigmon-console-login$'),
     'zigbee': (r'^/var/lib/zigmon/backups/zigbee2mqtt-[0-9-]+\.zip$',),
     'database': (r'^/[A-Za-z0-9._/-]+\.db$',),
 }
@@ -3207,6 +3580,16 @@ def place_ok(part, dest):
         return False
     if part == 'zigbee':
         return bool(re.match(r'^%s/backups/zigbee2mqtt-[0-9-]+\.zip$' % re.escape(STATE_DIR), dest))
+    # (5.62) put back by its name alone, into the folders of today (full_restore): where it
+    # was on the machine that made it only has to look like such a place
+    if part == 'esp_firmware':
+        return bool(re.match(r'^/[A-Za-z0-9._/-]+/esp-firmware/[^/]+$', dest)) and \
+            bool(ESP_FW_RE.match(os.path.basename(dest)))
+    if part == 'state':
+        sub, name = os.path.basename(os.path.dirname(dest)), os.path.basename(dest)
+        return dest.startswith('/') and any(sub == s and rx.match(name) for s, rx in STATE_FILES)
+    if part == 'helper':
+        return os.path.basename(dest) in HELPER_FILES and re.match(r'^/[A-Za-z0-9._/-]+$', dest) is not None
     if FS_ROOT:
         if not dest.startswith(FS_ROOT + '/'):
             return part == 'database' and bool(re.match(PLACES['database'][0], dest))
@@ -3306,6 +3689,111 @@ def accounts_into(db, kept, owner):
             os.close(fd)
 
 
+def folder_put(undo, dfd, name, data, mode, owner):
+    """A file put into a folder of the zigmon account's by the folder's descriptor (5.62), with
+    what was there before written down in `undo` to be put back the same way."""
+    old = None
+    try:
+        with open_plain(dfd, name) as fh:
+            st = os.fstat(fh.fileno())
+            old = (fh.read(), st.st_mode & 0o777, st.st_uid, st.st_gid)
+    except FileNotFoundError:
+        pass
+    except (OSError, Refused):
+        old = False                     # not a plain file: replaced, and left so on an undo
+    undo.append((dfd, name, old))
+    write_here(name, data, dir_fd=dfd, mode=mode, owner=owner)
+
+
+def folder_undo(undo):
+    for dfd, name, old in reversed(undo):
+        try:
+            if old is None:
+                os.unlink(name, dir_fd=dfd)
+            elif old:
+                write_here(name, old[0], dir_fd=dfd, mode=old[1], owner=(old[2], old[3]))
+        except OSError:
+            pass
+
+
+def first_login_name():
+    """Whom the first password in first-login.txt is for, if it is still there."""
+    try:
+        with open_plain(sub_fd_top(), 'first-login.txt', 4096) as fh:
+            m = re.search(r'(?m)^name: (\S+)$', fh.read().decode('utf-8', 'replace'))
+            return m.group(1) if m else ''
+    except (OSError, Refused):
+        return ''
+
+
+def first_login_drop():
+    try:
+        os.unlink('first-login.txt', dir_fd=sub_fd_top())
+    except OSError:
+        pass
+
+
+def accounts_merged(here, theirs):
+    """(5.62) A database from another machine put back: the accounts of this machine, and the
+    backup's that this machine has no account of that name for - with their passkeys. The first
+    administrator a fresh installation made (first-login.txt still there, the password never
+    changed, never signed in) is not one of this machine's: the backup's take its place, and its
+    first password goes. (accounts, the first administrator dropped, the names added)."""
+    if not theirs:
+        return here, '', []
+    first = first_login_name().lower()
+    fresh = {str(a.get('name') or '').lower() for a in here['accounts']
+             if first and str(a.get('name') or '').lower() == first and a.get('must_change')
+             and not a.get('last_in')}
+    mine = [a for a in here['accounts'] if str(a.get('name') or '').lower() not in fresh]
+    names = {str(a.get('name') or '').lower() for a in mine}
+    added = [a for a in theirs.get('accounts') or [] if str(a.get('name') or '').lower() not in names]
+    new = {str(a.get('name') or '').lower() for a in added}
+    return ({'accounts': mine + added,
+             'signins': [s for s in here.get('signins') or [] if str(s.get('name') or '').lower() in names],
+             'passkeys': [p for p in here.get('passkeys') or [] if str(p.get('name') or '').lower() in names] +
+                         [p for p in theirs.get('passkeys') or [] if str(p.get('name') or '').lower() in new]},
+            first if fresh else '', [str(a.get('name')) for a in added])
+
+
+# what a database from another machine says this machine has done, which it has not: the time
+# servers and the time zone written into chrony (the daemon puts them in again when this is
+# gone), and a change of the network half way (another machine's network card)
+FOREIGN_META = ('ntp:applied', 'net:job', 'net:want')
+
+
+def db_foreign_mend(db, owner):
+    import sqlite3
+    try:
+        con = sqlite3.connect(db)
+        try:
+            con.executemany('DELETE FROM meta WHERE key=?', [(k,) for k in FOREIGN_META])
+            con.commit()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        print('zigmon_root.py: what the database put back says of its old machine stays (%s)' % e,
+              file=sys.stderr)
+    db_extras_owner(db, owner)
+
+
+def db_extras_owner(db, owner):
+    # root opened it: anything it left beside the file is the daemon's again, by the open file,
+    # never by its name (5.44.1)
+    for extra in (db, db + '-wal', db + '-shm', db + '-journal'):
+        try:
+            fd = os.open(extra, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os.fchown(fd, owner[0], owner[1])
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+
 def full_restore(path, parts, from_page=True, passphrase='', before=True, say=None):
     """Put the chosen parts of a backup back. The daemon is stopped while its
     database or its configuration are put back, everything is put back as it
@@ -3334,6 +3822,7 @@ def full_restore(path, parts, from_page=True, passphrase='', before=True, say=No
     os.chmod(work, 0o700)
     stopped = False
     snap = {}
+    undo = []
     try:
         full_inspect(path, extract_to=work)
         chosen = [f for f in info['files'] if f['part'] in parts]
@@ -3346,6 +3835,23 @@ def full_restore(path, parts, from_page=True, passphrase='', before=True, say=No
                         json.load(open(os.path.join(work, f['archive'])))
                     except ValueError:
                         raise Refused('the configuration in the backup is not JSON')
+        # (5.62) what the new parts bring is looked at before anything is changed
+        for f in chosen:
+            if f['part'] == 'esp_firmware':
+                with open(os.path.join(work, f['archive']), 'rb') as fh:
+                    if not esp_fw_ok(fh.read(ESP_FW_MOST + 1)):
+                        raise Refused('%s in the backup is not a gateway firmware' % os.path.basename(f['path']))
+            if f['part'] == 'helper':
+                try:
+                    with open(os.path.join(work, f['archive'])) as fh:
+                        got = json.load(fh)
+                except ValueError:
+                    got = None
+                if not isinstance(got, dict if f['path'].endswith('acme-before.json') else list):
+                    raise Refused('%s in the backup does not read' % os.path.basename(f['path']))
+        if 'esp_firmware' in parts and from_page and not db_file_ours(db_file()):
+            raise Refused('the database is not in %s (db_file is %s), so the firmware beside it is put back by '
+                          'root on the command line only' % (STATE_DIR, db_file()))
         if before:
             note('a backup of how it is now: %s' % full_make('before a restore', keep=7,
                                                                suffix='-before-restore')['file'])
@@ -3353,7 +3859,10 @@ def full_restore(path, parts, from_page=True, passphrase='', before=True, say=No
             service('stop', 'zigmon')
             stopped = True
             note('zigmon stopped')
-        dests = [f['path'] for f in chosen if f['part'] != 'database']
+        # the zigmon account's own folders are put back by descriptor and undone the same way
+        # (folder_undo); root's own folder by its path, as /etc is
+        dests = [os.path.join(OWN_DIR, os.path.basename(f['path'])) if f['part'] == 'helper' else f['path']
+                 for f in chosen if f['part'] not in ('database', 'esp_firmware', 'state')]
         live_db = db_file()
         if 'database' in parts and from_page and not db_file_ours(live_db):
             raise Refused('the database is not in %s (db_file is %s), so it is put back by root on '
@@ -3379,13 +3888,47 @@ def full_restore(path, parts, from_page=True, passphrase='', before=True, say=No
                 except KeyError:
                     owner = (0, 0)
                 write_root(live_db, data, 0o640, owner=owner)
+                how = ', the accounts of the dashboard kept as they were' if kept else ''
+                if kept and not info['trusted']:
+                    # (5.62) a backup of another machine - this one new, most likely: its
+                    # accounts come back beside the ones here (those here win on a name), and
+                    # the first administrator of a fresh installation, never signed in with,
+                    # gives way to the house's own
+                    kept, first, added = accounts_merged(kept, accounts_of(live_db))
+                    if first:
+                        first_login_drop()
+                    how = ', the accounts of the dashboard kept as they were%s' % (
+                        ' and %s of the backup\'s added' % ', '.join(added) if added else '')
                 if kept:
                     accounts_into(live_db, kept, owner)
-                note('the database put back (%d MB)%s' % (
-                    len(data) // 1048576, ', the accounts of the dashboard kept as they were' if kept else ''))
+                if not info['trusted']:
+                    db_foreign_mend(live_db, owner)
+                note('the database put back (%d MB)%s' % (len(data) // 1048576, how))
                 continue
             uid, gid = owner_ids(f['owner'], f['group'])
             mode = int(f['mode'], 8) & 0o777
+            if f['part'] in ('esp_firmware', 'state'):
+                # (5.62) the zigmon account's own, as it keeps them: its owner, never more than
+                # its group may read, by the folder's descriptor (folder_put)
+                try:
+                    owner = (service_uid(), service_gid())
+                except KeyError:
+                    owner = (0, 0)
+                name = os.path.basename(f['path'])
+                if f['part'] == 'esp_firmware':
+                    dfd, target = esp_fw_fd(make_owner=owner), os.path.join(esp_fw_home(), name)
+                else:
+                    sub = os.path.basename(os.path.dirname(f['path']))
+                    dfd, target = state_fd(sub, make_owner=owner), os.path.join(STATE_DIR, sub, name)
+                folder_put(undo, dfd, name, data, (mode & 0o640) | 0o600, owner)
+                relabel(target)
+                note('%s put back' % target)
+                continue
+            if f['part'] == 'helper':
+                target = os.path.join(own_fd(), os.path.basename(f['path']))
+                write_root(target, data, 0o600, owner=(0, 0))
+                note('%s put back' % target)
+                continue
             if f['part'] == 'zigbee':
                 uid, gid = owner_ids(SERVICE_USER, SERVICE_USER)
             if from_page and not info['trusted']:
@@ -3403,7 +3946,9 @@ def full_restore(path, parts, from_page=True, passphrase='', before=True, say=No
             if f['part'] == 'zigbee':
                 # (5.44.1) into the state folder by its descriptor: the
                 # zigmon account may put a link in place of backups/
-                write_here(os.path.basename(f['path']), data, dir_fd=sub_fd('backups'),
+                # (5.62) made when missing: a fresh installation has no backups/ until its
+                # first nightly backup, and the Zigbee part did not go back onto a new machine
+                write_here(os.path.basename(f['path']), data, dir_fd=state_fd('backups', make_owner=(uid, gid), mode=0o750),
                            mode=mode, owner=(uid, gid))
                 note('%s put back' % f['path'])
                 continue
@@ -3439,7 +3984,8 @@ def full_restore(path, parts, from_page=True, passphrase='', before=True, say=No
                         note('IPv%d: the saved rules put in' % fam if got.returncode == 0 else
                              'IPv%d: %s' % (fam, fw_said(got.stderr)))
     except BaseException:
-        if snap:
+        if snap or undo:
+            folder_undo(undo)
             put_back(snap)
             note('everything put back as it was')
         raise
@@ -6693,6 +7239,7 @@ def handle(raw):
             os.chmod(target, 0o600)
         info['file'] = os.path.basename(target)
         info.pop('files', None)
+        holds_keep(info['file'], info.get('holds'))
         return {'inspected': info}, ['taken in: %s%s' % (info['file'], '' if info['trusted'] else
                                                           ' (made somewhere else)')]
     if kind == 'full_inspect':
@@ -6704,7 +7251,7 @@ def handle(raw):
         parts = raw.get('parts') or []
         if not isinstance(parts, list):
             raise Refused('the parts are a list')
-        said = full_restore(full_path(raw.get('file')), [str(p) for p in parts][:10], from_page=True)
+        said = full_restore(full_path(raw.get('file')), [str(p) for p in parts][:len(PARTS)], from_page=True)
         return {'restored': os.path.basename(str(raw.get('file'))), 'parts': parts}, said
     if kind == 'full_delete':
         path = full_path(raw.get('file'))
@@ -6906,7 +7453,7 @@ def main(argv):
                     info['top'], info['host'], info['version'] or '?',
                     '' if info['trusted'] else ' (on another machine)'))
                 for p in info['parts']:
-                    print('  %-9s %s %s' % (p['part'], '*' if p['part'] in parts else ' ', p['words']))
+                    print('  %-12s %s %s' % (p['part'], '*' if p['part'] in parts else ' ', p['words']))
                 if '--yes' not in argv:
                     answer = input('Put back the parts marked * ? [y/N] ').strip().lower()
                     if answer not in ('y', 'yes'):

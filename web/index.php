@@ -5344,6 +5344,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .ot .rb-hero-acts{display:flex;gap:8px;flex-wrap:wrap}
   .ot.rb-hero .going{margin-top:14px}
   .ot .full-facts{margin:2px 0 14px}
+  .full-holds{margin-top:14px}
+  .full-holds h3{font-size:14px;margin:0 0 6px}
   .ot .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:0 0 16px}
   .ot .facts .fact{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-width:0}
   .ot .facts .fact .k{display:block;color:var(--tx-mut);font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;line-height:1.35}
@@ -8650,7 +8652,7 @@ sudo ./install.sh --upgrade                # a backup first, and the old one put
     </div>
     <div class="card full ot" data-sec="sys-backup" id="full-card">
       <h2>The whole installation <span class="right" id="full-make-host"><button class="btn cmd primary needs-unlock" id="full-make" type="button">Back up the whole installation now</button></span></h2>
-      <p class="note">Everything this machine needs to be this house again: the database, the configuration, nginx and the certificate with its key, the broker with its users, the firewall, the units, and Zigbee2MQTT&rsquo;s backup. Made by root into <code>/var/backups/zigmon</code>, readable by root only, and sealed so that this machine knows its own. Made every night after the database backup when switched on below, and before every upgrade and every restore. Putting one back keeps a backup of how it was first.</p>
+      <p class="note">Everything this machine needs to be this house again: the database (history, settings, accounts and passkeys, the Shelly device backups, the TVs&rsquo; pairings, contacts, keys, the ACME account, where the backups go), the configuration, nginx and the certificate with its key, the broker with its users, the firewall, the units, every Zigbee2MQTT backup kept, the ESP32 gateway firmware, and the few files of zigmon&rsquo;s and root&rsquo;s own beside them &mdash; what the newest holds is listed item by item under the list. Made by root into <code>/var/backups/zigmon</code>, readable by root only, and sealed so that this machine knows its own. Made every night after the database backup when switched on below, and before every upgrade and every restore. Putting one back keeps a backup of how it was first.</p>
       <div id="full-says"></div>
       <div id="full-list" style="margin-top:12px"></div>
       <div id="full-drop-slot" style="margin-top:12px"></div>
@@ -36765,7 +36767,28 @@ function upgradeWire() {
 /* ==== The whole installation ============================================================ */
 var FULL = {last: null, watching: null};
 var FULL_PARTS = {database: 'The database', config: 'The configuration', web: 'nginx', tls: 'The certificate',
-                  broker: 'The broker', firewall: 'The firewall', system: 'The units', zigbee: 'Zigbee2MQTT'};
+                  broker: 'The broker', firewall: 'The firewall', system: 'The units', zigbee: 'Zigbee2MQTT',
+                  esp_firmware: 'ESP32 firmware', state: 'zigmon\u2019s own files', helper: 'Root\u2019s own'};
+// (5.62) what a backup holds, item by item, as root counted it when it was made: the newest one
+// under the list, and every one in the dialog that puts it back
+function fullHolds(holds, title) {
+  var box = el('div', 'full-holds');
+  box.appendChild(el('h3', '', title));
+  if (!holds || !holds.length) {
+    box.appendChild(el('p', 'note', 'This backup does not say, item by item, what it holds (made by an older zigmon): its parts are listed when it is looked into.'));
+    return box;
+  }
+  box.appendChild(zTable(['What', 'Part', 'How many'], holds, function (h) {
+    var tr = el('tr');
+    tr.appendChild(el('td', '', h.words));
+    tr.appendChild(el('td', 'muted', FULL_PARTS[h.part] || h.part));
+    var n = el('td', 'num', String(h.count));
+    if (!h.count) n.classList.add('muted');
+    tr.appendChild(n);
+    return tr;
+  }, 'plain|Nothing'));
+  return box;
+}
 function loadFull(quiet) {
   var host = $('full-list');
   if (!host) return;
@@ -36840,6 +36863,7 @@ function drawFull(d) {
     tr.appendChild(acts);
     return tr;
   }, 'plain|None yet - make one now, or let the nightly backup make one'));
+  if (newest) host.appendChild(fullHolds(newest.holds, 'What the newest backup holds'));
 }
 function fullDownload(file) {
   var f = {};
@@ -36879,13 +36903,13 @@ function fullRestoreAsk(info) {
     body.appendChild(el('p', 'note', 'Made on ' + (info.host || '?') + ' by zigmon ' + (info.version || '?') + ', '
       + stamp(info.made_at) + (info.why ? ' (' + info.why + ')' : '') + '. A backup of how it is now is made first, so this can be undone.'));
     if (!info.trusted) body.appendChild(el('p', 'note warn', 'This backup was not made by this machine. Its database, configuration, '
-      + 'certificate and Zigbee backup can be put back from here; the rest only by root on the command line: '
-      + 'sudo zigmon --full-restore FILE --parts web,broker,firewall,system - because putting nginx, a unit or the broker back from '
-      + 'an uploaded file would be root for any administrator of the page.'));
+      + 'certificate, Zigbee backups, ESP32 firmware and zigmon\u2019s own files can be put back from here; the rest only by root on the command line: '
+      + 'sudo zigmon --full-restore FILE --parts web,broker,firewall,system,helper - because putting nginx, a unit or the broker back from '
+      + 'an uploaded file would be root for any administrator of the page. Its accounts come back beside the ones here.'));
     var rows = el('div', 'tls-rows');
     (info.parts || []).forEach(function (p) {
       var may = (info.from_page || []).indexOf(p.part) >= 0;
-      var sw = zSwitch(may && p.part !== 'firewall' && p.part !== 'system');
+      var sw = zSwitch(may && p.part !== 'firewall' && p.part !== 'system' && p.part !== 'helper');
       sw._input.disabled = !may;
       chosen[p.part] = sw;
       var row = zRow((FULL_PARTS[p.part] || p.part) + ' · ' + p.files + ' file(s), ' + sizeText(p.bytes),
@@ -36894,6 +36918,7 @@ function fullRestoreAsk(info) {
       rows.appendChild(row);
     });
     body.appendChild(rows);
+    body.appendChild(fullHolds(info.holds, 'What it holds'));
     body.appendChild(el('p', 'note', 'Putting back the database or the configuration stops zigmon for the moment it takes; these pages '
       + 'come back by themselves.'));
   }, [{words: 'Cancel', close: true},
