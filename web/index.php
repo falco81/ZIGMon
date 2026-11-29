@@ -6727,7 +6727,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .tv-pin{display:flex;gap:10px;justify-content:center}
   .tv-pin-d{width:52px;height:62px;border-radius:12px;border:1.5px solid var(--line);background:var(--panel2);color:var(--tx);text-align:center;
     font-size:28px;font-weight:700;font-variant-numeric:tabular-nums;caret-color:#a371f7}
-  .tv-pin-d:focus{outline:none;border-color:#a371f7;box-shadow:0 0 0 3px rgba(163,113,247,.25)}
+  #zmodal .tv-pin input.tv-pin-d{width:56px;min-width:0;flex:0 0 56px;height:64px;padding:0;font-size:30px;font-weight:700;text-align:center}
+  .tv-pin-d:focus,#zmodal .tv-pin input.tv-pin-d:focus{outline:none;border-color:#a371f7;box-shadow:0 0 0 3px rgba(163,113,247,.25)}
   .tv-pin-d:disabled{opacity:.6}
   .tv-pin-screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;
     background:radial-gradient(120% 120% at 50% 0%,#2b2f36,#0a0d12);animation:tv-rise .5s ease-out both}
@@ -42809,7 +42810,7 @@ function tvBtn(label, icon, cls) {
 /* an app's mark: its brand's colour where the app is a well-known one, else one from its name */
 var TV_APP_COLOUR = {netflix: '#e50914', youtube: '#ff0033', 'prime video': '#00a8e1', 'disney+': '#113ccf', spotify: '#1db954',
                      plex: '#e5a00d', internet: '#3d7eff', 'apple tv': '#555', hbo: '#5822b4', max: '#002be7', twitch: '#9146ff',
-                     music: '#fa2d48', tv: '#1c1c1e', photos: '#f5a623', settings: '#8e8e93', 'live tv': '#a50034'};
+                     music: '#fa2d48', tv: '#48484a', photos: '#f5a623', settings: '#8e8e93', 'live tv': '#a50034'};
 function tvAppColour(name) {
   var n = String(name || '').toLowerCase();
   for (var k in TV_APP_COLOUR) if (n.indexOf(k) === 0) return TV_APP_COLOUR[k];
@@ -43506,7 +43507,7 @@ function tvAddDialog(brandPicked) {
       tx.appendChild(el('span', '', info.line));
       tx.appendChild(el('i', '', info.how));
       tile.appendChild(tx);
-      tile.onclick = function () { brand = b; $('zmodal-title').textContent = 'Add ' + (b === 'apple' ? 'an ' : 'a ') + info.word; form($('zmodal-body')); };
+      tile.onclick = function () { brand = b; $('zmodal-title').textContent = 'Add ' + (b === 'samsung' ? 'a ' : 'an ') + info.word; form($('zmodal-body')); };
       g.appendChild(tile);
     });
     body.appendChild(g);
@@ -43517,7 +43518,7 @@ function tvAddDialog(brandPicked) {
     f.appendChild(cancel);
   };
   var m = zmodal('Add a TV', null, []);
-  if (brand) { form(m.body); $('zmodal-title').textContent = 'Add ' + (brand === 'apple' ? 'an ' : 'a ') + TV_BRANDS[brand].word; }
+  if (brand) { form(m.body); $('zmodal-title').textContent = 'Add ' + (brand === 'samsung' ? 'a ' : 'an ') + TV_BRANDS[brand].word; }
   else pick(m.body);
   return chosen;
 }

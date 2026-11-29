@@ -14704,7 +14704,7 @@ class AppleTVs(object):
             got = atv_mdns(1.2, (host, self.ATV_MDNS_PORT))
         except Exception:                                   # noqa: BLE001 - the address alone then
             got = {}
-        hit = next(iter(sorted(got.values(), key=lambda x: (x['host'] != host, x['name']))), None)
+        hit = next((x for x in sorted(got.values(), key=lambda x: x['name']) if x['host'] == host), None)   # its own answer only
         if hit:
             info.update(name=hit['name'], model=hit['model'], model_id=hit['model_id'], mac=hit['mac'])
         if port in (None, ''):
