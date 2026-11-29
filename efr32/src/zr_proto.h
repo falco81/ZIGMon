@@ -123,6 +123,29 @@
  * i8 rssi_min, i8 rssi_max, i8 rssi_avg (dBm; -128 none), u8 tx_status, u8 tx_done (0 no event, 1 sent,
  * 2 failed), u16 tx_ms, u32 rail_events (during the test), u32 rx_packets (during the test), u8 rf_path */
 #define ZR_SELFTEST_LEN (1 + 1 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 2 + 4 + 4 + 1)
+/* (1.0.2) then, additive: u8 rx_step, u8 tx_step - the ZR_STEP_* that kept the receive / the send from starting
+ * (0: none); rx_status is then 0xFF ("no PHY"), as tx_status */
+#define ZR_SELFTEST_EXT_LEN 2
+
+/* ---- the radio set-up's steps (INFO's rail_init, the step of last_error, SELFTEST's rx_step / tx_step) ----
+ * A RAIL status (RAIL_Status_t) is an sl_status_t: 0x0000 ok, 0x0002 invalid state, 0x0005 in progress (RAIL:
+ * suspended), 0x0006 abort (RAIL: scheduler error), 0x000E not available (RAIL: invalid call), 0x0021 invalid
+ * parameter (e.g. a channel the PHY loaded does not have). */
+#define ZR_STEP_CONFIG_CAL 1         /* RAIL_ConfigCal */
+#define ZR_STEP_CONFIG_EVENTS 2      /* RAIL_ConfigEvents */
+#define ZR_STEP_CONFIG_TX_POWER 3    /* RAIL_ConfigTxPower */
+#define ZR_STEP_BLE_INIT 4           /* RAIL_BLE_Init */
+#define ZR_STEP_CONFIG_CHANNELS 5    /* RAIL_ConfigChannels (our GFSK PHY: channels 0..83 not all valid after it) */
+#define ZR_STEP_SET_TX_POWER 6       /* RAIL_SetTxPowerDbm */
+#define ZR_STEP_CONFIG_ANTENNA 7     /* RAIL_ConfigAntenna */
+#define ZR_STEP_START_RX 8           /* RAIL_StartRx */
+#define ZR_STEP_START_TX 9           /* RAIL_StartTx */
+#define ZR_STEP_BLE_PHY 10           /* (1.0.2) RAIL_BLE_ConfigPhy1MbpsViterbi */
+#define ZR_STEP_STATE_TIMING 11      /* (1.0.2) RAIL_SetStateTiming */
+#define ZR_STEP_BLE_PARAMS 12        /* (1.0.2) RAIL_BLE_ConfigChannelRadioParams */
+#define ZR_STEP_SYNC_WORDS 13        /* (1.0.2) RAIL_ConfigSyncWords */
+#define ZR_STEP_RAIL_INIT 14         /* (1.0.2) RAIL_Init (no handle) */
+#define ZR_STEP_BLE_DEINIT 15        /* (1.0.2) RAIL_BLE_Deinit */
 
 /* ---- pin discovery (before the UART starts; esp32/PROTOCOL.md 14.2) ------------------------------
  * The ESP32 drives square waves on the lines it may drive; the EFR32 (all its free pins inputs)
