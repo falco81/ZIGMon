@@ -93,6 +93,7 @@
     bulb: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1.1 1.3 1.1 2.2h5c0-.9.5-1.7 1.1-2.2A6 6 0 0 0 12 3z',
     sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
     moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
+    download: 'M12 4v12M7 11l5 5 5-5M4 20h16',
   };
   function icon(name) {
     const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -2620,6 +2621,10 @@
     ctx.cards.appendChild(g);
     add(ctx.cards, section('Detect'));
     ctx.cards.appendChild(lrDetectCard(ctx));
+    if (st.nrf24 && st.library !== false) {
+      add(ctx.cards, section('Radio diagnostics'));
+      ctx.cards.appendChild(lrDiagCard(ctx));
+    }
   }
   // "Test radio": the gateway starts the nRF24 again and reads its registers back
   function lrTestRow(ctx) {
@@ -2716,7 +2721,7 @@
         h('div.cap-acts', h('button.small', { type: 'button', onclick: (ev) => runAction(ctx, lrEnt(ctx, k.entity), 'press', ev.currentTarget) }, icon('play'), 'Press'),
           h('button.small.ghost', { type: 'button', onclick: () => lrKeySheet(ctx, it, k) }, icon('edit')),
           h('button.small.ghost', { type: 'button', onclick: () => deleteThing(ctx, 'key_delete', k, 'The learned key is erased.') }, icon('trash'))))))) : null,
-      h('div.ent-foot', h('div.spacer'),
+      h('div.ent-foot', it.protocol === 'raw' && keys.length >= 2 ? h('button.small.ghost', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, () => lrLayoutSheet(ctx, it)) }, icon('chip'), 'Layout / new ID') : null, h('div.spacer'),
         h('button.small.ghost', { type: 'button', onclick: () => lrAddSheet(ctx, it) }, icon('edit'), 'Edit'),
         h('button.small.ghost', { type: 'button', onclick: () => deleteThing(ctx, 'remote_delete', it, 'Its lights go from ZIGMon' + (keys.length ? ', and its learned keys are erased.' : '.') + (it.cloned ? ' The original remote keeps working.' : ' The lamp stays paired with this id until you unpair it.')) }, icon('trash'), 'Delete')));
   }
@@ -2838,13 +2843,14 @@
       }));
     });
   }
+  const LR_DETECTING = ['detect', 'sniff', 'listen'];
   function lrDetectCard(ctx) {
     const card = h('div.card.learn.lr-detect');
     ctx.drawLearn = () => {
       const l = ctx.learn || { mode: 'off', heard: [], sniff: [], captures: [] };
       const st = ctx.d.settings || {};
       card.textContent = '';
-      const running = l.mode && l.mode !== 'off';
+      const running = l.mode === 'detect' || l.mode === 'sniff' || l.mode === 'listen';
       ctx.learnLeft = h('span.mono', learnTimer(l));
       const mk = (mode, label, ic, cls) => {
         const b = h('button' + (cls || ''), { type: 'button' }, icon(ic), label);
@@ -2852,11 +2858,15 @@
         return b;
       };
       const btns = running ? [mk('off', 'Stop', 'x', '.danger')] : [mk('detect', 'Detect', 'search', '.primary'), st.nrf24 || st.ble ? mk('sniff', 'Sniff unknown', 'wave') : null];
+      const base = running && l.mode !== 'listen' && l.phase === 'base' && l.base_left_s > 0;
       add(card, [h('h2', icon('search'), 'Detect', h('span.right', running ? badge(l.mode === 'sniff' ? 'Sniffing' : l.mode === 'listen' ? 'Listening' : 'Detecting', 'info') : null)),
         h('div.learn-head', h('div', { style: 'min-width:0' }, running
-          ? h('div', h('span.blink'), ' Press the keys of your remote now, a few times each. ', l.mode !== 'listen' ? [h('span.dim', 'Stops in '), ctx.learnLeft] : null)
-          : h('div.dim', 'Detect listens for known remotes on ' + [st.nrf24 ? 'the nRF24L01+ (Mi-Light)' : null, st.ble ? 'BLE (lamp remotes)' : null].filter(Boolean).join(' and ') +
-            '; Sniff also catches unknown 2.4 GHz remotes (channel, rate, address, bytes) to learn their keys raw.')), h('div.cap-acts', btns))]);
+          ? (base ? h('div', h('span.blink.lr-wait'), ' Do not touch the remote: the baseline (what is on the air anyway) takes ', h('b', l.base_left_s + ' s'), ' more.')
+            : h('div', h('span.blink'), ' Press the keys of your remote now, a few times each. ', l.mode !== 'listen' ? [h('span.dim', 'Stops in '), ctx.learnLeft] : null))
+          : h('div.dim', 'Detect listens for known remotes on ' + [st.nrf24 ? 'the nRF24L01+ (Mi-Light)' : null, st.ble ? 'BLE (lamp remotes, and any device that bursts while you press)' : null].filter(Boolean).join(' and ') +
+            '; Sniff also catches unknown 2.4 GHz remotes (channel, rate, address, bytes) to learn their keys raw. Nothing at all? Radio diagnostics below.')), h('div.cap-acts', btns))]);
+      if (running && (l.listening || []).length) add(card, [h('div.lbl', { style: 'margin-top:12px' }, 'Listening on'), h('ul.lr-listen', (l.listening || []).map((t) => h('li', t)))]);
+      if (running && l.counters) add(card, lrCounters(l));
       const heard = l.heard || [];
       if (heard.length) add(card, [h('div.lbl', { style: 'margin-top:14px' }, 'Remotes heard'), h('div.list', heard.map((x) => h('div.item.cap',
         h('div', { style: 'min-width:0;flex:1' }, h('div.t', x.protocol_label + ' · ID ' + x.remote),
@@ -2873,6 +2883,10 @@
           h('div.s.mono.lr-pl', (x.payloads || []).map((pl, i) => h('div', lrDiff(pl, (x.payloads || [])[i + 1])))),
           h('div.s', '×' + x.count + (x.counter !== undefined ? ' · byte ' + x.counter + ' counts up' : '') + (x.at ? ' · ' + ago(x.at) : ''))),
         st.nrf24 ? h('div.cap-acts', h('button.small', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => { ctx.learn = await api('/m/lightremote/x/detect', { mode: 'listen', sniff: x.n }); ctx.drawLearn(); lrPoll(ctx); }) }, icon('search'), 'Listen here')) : null)))]);
+      const groups = ((l.raw || {}).groups || []).filter((g) => g.real);
+      if (groups.length) add(card, [h('div.lbl', { style: 'margin-top:14px' }, 'Repeated raw packets (not decoded)'), lrGroupList(ctx, groups, (l.raw || {}).changes || [])]);
+      const bursts = l.bursts || [];
+      if (bursts.length) add(card, [h('div.lbl', { style: 'margin-top:14px' }, 'BLE devices that burst while you press'), lrBurstList(ctx, bursts)]);
       const caps = l.captures || [];
       if (caps.length) add(card, [h('div.lbl', { style: 'margin-top:14px' }, 'Keys caught'), h('div.list.captures', caps.map((c) => h('div.item.cap',
         h('div.cap-n', '#' + c.n),
@@ -2880,11 +2894,259 @@
         c.match ? badge('= ' + c.match, 'info') : null,
         h('div.cap-acts', h('button.small', { type: 'button', onclick: (ev) => testSend(ctx, { capture: c.n }, ev.currentTarget, '#' + c.n) }, icon('play'), 'Test'),
           h('button.small.primary', { type: 'button', onclick: () => lrSaveSheet(ctx, c) }, 'Save as key')))))]);
-      if (running && !heard.length && !sniff.length && !caps.length) add(card, h('div.empty', { style: 'margin-top:14px;padding:22px 16px' }, 'Waiting for a remote...'));
+      if (running && !base && !heard.length && !sniff.length && !caps.length && !groups.length && !bursts.length) add(card, h('div.empty.lr-nothing', lrNothing(l)));
     };
     ctx.drawLearn();
-    if (ctx.learn && ctx.learn.mode !== 'off') lrPoll(ctx);
+    if (ctx.learn && LR_DETECTING.includes(ctx.learn.mode)) lrPoll(ctx);
     return card;
+  }
+  // What each radio heard, decoded or not: "nothing on the air" is not "heard it, could not read it"
+  function lrCounters(l) {
+    const c = l.counters || {}, out = [];
+    if (l.nrf24) {
+      if (l.mode === 'sniff') out.push(h('span', h('b', 'nRF24'), ' ' + (c.sniff_rx || 0) + ' captures, ' + (c.sniff_known || 0) + ' recognised'));
+      else out.push(h('span', h('b', 'nRF24'), ' ' + (c.nrf24_rx || 0) + ' packets at the Mi-Light sync words, ' + (c.nrf24_decoded || 0) + ' decoded'));
+    }
+    if (l.ble) out.push(h('span', h('b', 'BLE'), ' ' + (c.ble_adverts || 0) + ' adverts from ' + (c.ble_devices || 0) + ' devices, ' + (c.ble_lamp || 0) + ' of lamp remotes, ' + (c.ble_bursts || 0) + ' bursting'));
+    return h('div.lr-counters', out);
+  }
+  function lrNothing(l) {
+    const c = l.counters || {};
+    const nrfHeard = l.mode === 'sniff' ? c.sniff_rx : c.nrf24_rx;
+    if (l.mode === 'sniff' && nrfHeard) return [h('b', 'The nRF24 hears packets, but none repeats or decodes yet.'), ' Keep pressing; or find the remote\'s channel with Channel activity below and sniff only there.'];
+    if (nrfHeard) return [h('b', 'The nRF24 heard ' + nrfHeard + ' packets at a Mi-Light sync word, none decoded.'), ' Not a Mi-Light remote, or another variant: try Sniff unknown.'];
+    return [h('b', 'Waiting for a remote...'), ' Nothing recognised yet. ' + (l.mode === 'detect' ? 'Detect only knows Mi-Light and the BLE lamp families: for any other remote use Sniff unknown, or Channel activity below.' : 'Channel activity below shows whether the remote transmits at all, and where.')];
+  }
+  // The bytes of a hex string in fours: changed ones (indexes) marked, those past `stable` dimmed
+  function lrHex(hex, changed, stable) {
+    const out = [];
+    for (let i = 0; i < hex.length; i += 2) {
+      const k = i / 2, byte = hex.slice(i, i + 2);
+      out.push((changed || []).includes(k) ? h('b.lr-chg', byte) : stable !== undefined && k >= stable ? h('span.lr-tail', byte) : byte, k % 4 === 3 ? ' ' : '');
+    }
+    return out;
+  }
+  function lrGroupList(ctx, groups, changes) {
+    return h('div.list', groups.map((g) => {
+      const ch = changes.find((c) => c.variant === g.variant && c.rate === g.rate);
+      return h('div.item.cap',
+        h('div.cap-n', '×' + g.count),
+        h('div', { style: 'min-width:0;flex:1' },
+          h('div.t', (LR_VARS[g.variant] || g.variant) + ' · ' + g.rate + ' · ch ' + (g.chs || []).join('/') + (g.kind ? ' · ' + g.kind.toUpperCase() + (g.crc_ok ? ' CRC ok' : '') : '')),
+          h('div.s.mono.lr-pl', lrHex(g.data, g.real && ch ? ch.bytes : [], g.count > 1 ? g.stable : undefined)),
+          g.xn297 ? h('div.s.mono.lr-pl', h('span.dim', 'descrambled '), lrHex(g.xn297, [], g.count > 1 ? g.stable : undefined)) : null,
+          h('div.s', g.press + ' while pressing, ' + g.base + ' in the baseline' + (g.count > 1 ? ' · the same for ' + g.stable + ' bytes' : ''))),
+        h('div.cap-acts', h('button.small.primary', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => {
+          const r = await api('/m/lightremote/x/diag_capture', { group: g.n });
+          lrSaveSheet(ctx, r.capture);
+        }) }, 'Save as key')));
+    }));
+  }
+  function lrBurstList(ctx, bursts) {
+    return h('div.list', bursts.map((b) => h('div.item.cap',
+      h('div', { style: 'min-width:0;flex:1' },
+        h('div.t', h('span.mono', b.mac), b.name ? ' · ' + b.name : '', b.company ? ' · company 0x' + b.company : '', b.uuid ? ' · UUID 0x' + b.uuid : '', ' · ' + b.rssi + ' dBm'),
+        h('div.s.mono.lr-pl', (b.payloads || [b.data]).map((p) => h('div', lrHex(p, b.changes)))),
+        h('div.s', (b.new ? 'appeared while pressing' : (b.base_10s / 10).toFixed(1) + '/s before') + ' · ' + (b.press_10s / 10).toFixed(1) + '/s while pressing' + ((b.changes || []).length ? ' · ' + ((b.changes || []).length === 1 ? 'byte ' + b.changes[0] + ' changes' : 'bytes ' + b.changes.join(', ') + ' change') : ''))),
+      h('div.cap-acts', h('button.small.primary', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => {
+        const r = await api('/m/lightremote/x/diag_capture', { burst: b.n });
+        lrSaveSheet(ctx, r.capture);
+      }) }, 'Save as key (raw BLE)')))));
+  }
+
+  // ---- (diagnostics) what the nRF24 really hears: channel activity (RPD), the targeted sniff, the dump
+  const LR_VARS = { promisc_aa: 'Promiscuous 00 AA', promisc_55: 'Promiscuous 00 55', xn297: 'XN297 preamble', pl_milight_rgb_cct: 'Mi-Light V2 sync',
+    pl_milight_rgbw: 'Mi-Light RGBW sync', pl_milight_cct: 'Mi-Light CCT sync', pl_milight_rgb: 'Mi-Light RGB sync' };
+  function lrVarShort(v) { return { promisc_aa: '00 AA', promisc_55: '00 55', xn297: 'XN297' }[v] || LR_VARS[v] || v; }
+  function lrDiagCard(ctx) {
+    const card = h('div.card.lr-diag');
+    ctx.diagSel = ctx.diagSel || [];
+    ctx.drawDiag = () => {
+      const g = ctx.diag || { mode: 'off' };
+      const st = ctx.d.settings || {};
+      const up = !!(st.radio_ok || g.nrf24);
+      const running = g.mode === 'activity' || g.mode === 'target';
+      const act = g.activity || {}, tg = g.target || {};
+      const sweeps = (act.sweeps || [0, 0]);
+      card.textContent = '';
+      const start = (body, label, ic, cls) => h('button' + (cls || ''), { type: 'button', disabled: !up, onclick: (ev) => withBusy(ev.currentTarget, async () => {
+        ctx.diag = await api('/m/lightremote/x/diag', body);
+        ctx.drawDiag();
+        if (body.mode !== 'off') lrDiagPoll(ctx);
+      }) }, icon(ic), label);
+      const sel = ctx.diagSel;
+      const btns = running ? [start({ mode: 'off' }, 'Stop', 'x', '.danger')]
+        : [start({ mode: 'activity' }, 'Channel activity', 'gauge', '.primary'),
+          start({ mode: 'target', channels: sel }, sel.length ? 'Sniff ch ' + sel.join(', ') : 'Targeted sniff', 'wave'),
+          h('button', { type: 'button', onclick: (ev) => lrDump(ev.currentTarget) }, icon('download'), 'Download diagnostics')];
+      if (!running && !sel.length) btns[1].disabled = true;
+      add(card, [h('h2', icon('gauge'), 'Radio diagnostics', h('span.right', running ? badge(g.mode === 'activity' ? 'Channel activity' : 'Sniffing ch ' + (tg.channels || []).join(', '), 'info') : null)),
+        h('div.learn-head', h('div', { style: 'min-width:0' }, running ? lrPhase(ctx, g)
+          : h('div.dim', up ? 'For a remote nothing recognises. 1. Channel activity: where does it transmit? (the nRF24\'s power detector; nothing needs to decode). 2. Pick its channels and sniff only there, at every rate and address trick: the raw packets. 3. Download diagnostics and send the file.'
+            : 'Needs the nRF24L01+ up: Test radio above.')), h('div.cap-acts', btns))]);
+      if (g.radio && g.radio.read && !g.radio.ok) add(card, banner('crit', 'alert', h('b', 'The nRF24 did not take the sniffer\'s settings: '), g.radio.why + '. ',
+        /SETUP_AW/.test(g.radio.why || '') ? 'This chip (a clone?) does not accept the 2-byte address of the promiscuous trick: the XN297 and Mi-Light variants still work.' : 'Check the wiring (MISO) and the 3.3 V supply.'));
+      if (sweeps[0] + sweeps[1] > 0) add(card, lrActivity(ctx, g));
+      if ((tg.counts || []).length || (tg.groups || []).length) add(card, lrTarget(ctx, g));
+      if (g.radio && g.radio.read && g.radio.ok) add(card, h('div.help.lr-regs', 'Registers read back after the set-up: as written (SETUP_AW ' + g.radio.regs.SETUP_AW + ', EN_AA ' + g.radio.regs.EN_AA + ', CONFIG ' + g.radio.regs.CONFIG + ', RF_SETUP ' + g.radio.regs.RF_SETUP + ').'));
+    };
+    if (!ctx.diagLoaded) {
+      ctx.diagLoaded = true;
+      api('/m/lightremote/x/diag').then((r) => {
+        ctx.diag = r;
+        if (!ctx.diagSel.length) ctx.diagSel = ((r.activity || {}).channels || []).slice(0, 3).map((x) => x.ch);
+        ctx.drawDiag();
+        if (r.mode === 'activity' || r.mode === 'target') lrDiagPoll(ctx);
+      }).catch(() => null);
+    }
+    ctx.drawDiag();
+    return card;
+  }
+  function lrPhase(ctx, g) {
+    const phaseBtn = (phase, label) => h('button.small.ghost', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => { ctx.diag = await api('/m/lightremote/x/diag', { phase }); ctx.drawDiag(); }) }, label);
+    if (g.phase === 'base') return h('div', h('div', h('span.blink.lr-wait'), ' ', h('b', 'Baseline: do not touch the remote'), g.base_left_s ? ' (' + g.base_left_s + ' s)' : '', ' - what is on the air anyway (Wi-Fi, BLE, a microwave).'),
+      h('div.lr-phase-acts', phaseBtn('press', 'I am pressing now')));
+    return h('div', h('div', h('span.blink'), ' ', h('b', g.mode === 'activity' ? 'Now press and HOLD a key' : 'Now press the keys'), ', the remote 10-50 cm from the nRF24\'s antenna; then other keys. ', h('span.dim', 'Stops in '), h('span.mono', learnTimer(g))),
+      h('div.lr-phase-acts', phaseBtn('base', 'Baseline again')));
+  }
+  function lrActivity(ctx, g) {
+    const a = g.activity, sel = ctx.diagSel;
+    const press = a.phase === 'press' && a.sweeps[1] > 0;
+    const vals = press ? a.press : a.base;
+    const cols = [];
+    for (let c = 0; c < 126; c++) {
+      const f = (a.flags || '')[c] || 'q';
+      const col = h('div.lr-col.f-' + f + (sel.includes(c) ? '.sel' : ''), { title: 'ch ' + c + ' · ' + (2400 + c) + ' MHz · ' + (a.base[c] / 10).toFixed(0) + ' % of sweeps before, ' + (a.press[c] / 10).toFixed(0) + ' % while pressing' },
+        h('i.lr-base', { style: 'height:' + (a.base[c] / 10) + '%' }),
+        h('i.lr-val', { style: 'height:' + (vals[c] / 10) + '%' }),
+        h('i.lr-live', { style: 'opacity:' + ((a.level || [])[c] / 255).toFixed(2) }));
+      col.addEventListener('click', () => {
+        const i = sel.indexOf(c);
+        if (i >= 0) sel.splice(i, 1); else if (sel.length < 4) sel.push(c); else { sel.shift(); sel.push(c); }
+        ctx.drawDiag();
+      });
+      cols.push(col);
+    }
+    const bands = (a.wifi || []).map((w) => h('div.lr-band' + (w.own ? '.own' : ''), { style: 'left:' + (w.from / 126 * 100) + '%;width:' + ((w.to - w.from + 1) / 126 * 100) + '%' },
+      h('span', 'Wi-Fi ' + w.wifi)));
+    const ble = (a.ble_adv || []).map((c) => h('div.lr-bleadv', { style: 'left:' + ((c + 0.5) / 126 * 100) + '%' }, h('span', 'BLE')));
+    const found = a.channels || [];
+    const legend = h('div.lr-legend', h('span', h('i.f-p'), 'only while pressing'), h('span', h('i.f-m'), 'more while pressing'), h('span', h('i.f-b'), 'busy either way'),
+      h('span', h('i.lr-lg-base'), 'baseline'), h('span', h('i.lr-lg-live'), 'now'));
+    const out = [h('div.lbl', { style: 'margin-top:14px' }, 'Channel activity'),
+      h('div.help.lr-sub', a.sweeps[0] + ' baseline sweeps, ' + a.sweeps[1] + ' while pressing · the power detector (RPD, above ' + a.threshold_dbm + ' dBm), ' + (a.dwell_us / 1000).toFixed(1) + ' ms per channel · bars: % of sweeps' + (g.wifi_channel ? ' · your Wi-Fi: channel ' + g.wifi_channel : '')),
+      h('div.lr-chart', h('div.lr-bars', cols), bands, ble),
+      h('div.lr-axis', [0, 25, 50, 75, 100, 125].map((c) => h('span', { style: 'left:' + ((c + 0.5) / 126 * 100) + '%' }, String(c)))), legend];
+    if (found.length && g.mode === 'target') {
+      out.push(h('div.help', 'The remote: ' + found.map((x) => 'ch ' + x.ch + ' (' + (x.press / 10).toFixed(0) + ' %)').join(', ') + '.'));
+    } else if (found.length) {
+      out.push(h('div.list.lr-found', found.map((x) => h('div.item.cap.' + (sel.includes(x.ch) ? 'sel' : 'unsel'),
+        h('div.cap-n', 'ch ' + x.ch),
+        h('div', { style: 'min-width:0;flex:1' }, h('div.t', x.mhz + ' MHz · ' + (x.flag === 'press' ? 'only while pressing' : 'more while pressing')),
+          h('div.s', (x.press / 10).toFixed(0) + ' % of sweeps while pressing, ' + (x.base / 10).toFixed(0) + ' % before' + (x.wifi ? ' · inside Wi-Fi channel ' + x.wifi + ': make sure it is not the Wi-Fi' : '') + (x.ble_adv ? ' · BLE advertising channel ' + x.ble_adv : ''))),
+        h('div.cap-acts', h('button.small' + (sel.includes(x.ch) ? '.primary' : ''), { type: 'button', onclick: () => { const i = sel.indexOf(x.ch); if (i >= 0) sel.splice(i, 1); else if (sel.length < 4) sel.push(x.ch); ctx.drawDiag(); } }, sel.includes(x.ch) ? 'Selected' : 'Select'))))));
+      out.push(h('div.help', 'The remote transmits on ' + (found.length === 1 ? 'this channel' : 'these channels') + '. Stop, then sniff them: the bars and the list select (four at most).'));
+    } else if (press && a.sweeps[1] >= 5) {
+      out.push(h('div.help.lr-hint', h('b', 'Nothing lights up only while pressing. '), 'Hold the remote closer (the power detector needs more than -64 dBm: within a metre or two for a weak remote), hold the key longer (some remotes send one short burst per press), check its battery. A remote inside a busy Wi-Fi channel shows as "more while pressing".'));
+    }
+    return out;
+  }
+  function lrTarget(ctx, g) {
+    const t = g.target, act = (g.activity || {}).channels || [];
+    const rows = (t.counts || []).map((c) => h('tr', h('td', lrVarShort(c.variant)), h('td', c.rate), h('td.num', (c.base_10s / 10).toFixed(1)), h('td.num' + (c.press_10s > 2 * c.base_10s + 5 ? '.hot' : ''), (c.press_10s / 10).toFixed(1))));
+    const real = (t.groups || []).filter((x) => x.real);
+    const out = [h('div.lbl', { style: 'margin-top:14px' }, 'Targeted sniff · ch ' + (t.channels || []).join(', ') + ' · ' + t.rx + ' captures, ' + t.known + ' recognised · ' + t.dwell_ms + ' ms per channel, rate and variant')];
+    if (rows.length) out.push(h('div.help.lr-sub', 'Captures per second, before pressing and while pressing: more while pressing is the remote, even when nothing decodes.'), h('div.lr-tablewrap', h('table.lr-counts', h('thead', h('tr', h('th', 'Address'), h('th', 'Rate'), h('th.num', 'Before'), h('th.num', 'Pressing'))), h('tbody', rows))));
+    if (real.length) {
+      out.push(h('div.lbl', { style: 'margin-top:14px' }, 'Packets that repeat while pressing'), lrGroupList(ctx, real, t.changes || []));
+      out.push(h('div.help', 'Highlighted: the bytes that differ between keys. The bytes after "the same for n bytes" are noise. Save a key per button: a remote of learned keys, and its layout makes a new ID.'));
+    } else if (t.rx || act.length) {
+      out.push(h('div.help.lr-hint', h('b', 'The power detector sees the remote, but no packet repeats. '),
+        'Then its chip is probably not nRF24-compatible at these settings: a different modulation or deviation, a longer preamble or sync word (Telink TLSR, Panchip, some LT8910 / BK set-ups), or an address the promiscuous trick does not catch. ' +
+        'Keep pressing for a minute (every rate and variant takes its turn), then Download diagnostics and send the file: it holds the raw captures.'));
+    }
+    const raw = t.raw || [];
+    if (raw.length) {
+      const det = h('details.lr-raw', { open: !!ctx.diagRawOpen }, h('summary', 'The newest ' + raw.length + ' raw captures (noise included)'),
+        h('div.lr-tablewrap', h('table.lr-rawt', h('tbody', raw.map((r) => h('tr' + (r.phase === 'press' ? '.press' : ''), h('td.num', 'ch ' + r.ch), h('td', r.rate), h('td', lrVarShort(r.variant)),
+          h('td', r.rpd ? 'RPD' : ''), h('td.mono', lrHex(r.data))))))));
+      det.addEventListener('toggle', () => { ctx.diagRawOpen = det.open; });
+      out.push(det);
+    }
+    return out;
+  }
+  async function lrDiagPoll(ctx) {
+    if (ctx.diagPolling) return;
+    ctx.diagPolling = true;
+    try {
+      while (ctx.token === S.pageToken && ctx.diag && (ctx.diag.mode === 'activity' || ctx.diag.mode === 'target')) {
+        await new Promise((res) => setTimeout(res, 1000));
+        if (!$('#sheet').hidden) continue;
+        const r = await api('/m/lightremote/x/diag').catch(() => null);
+        if (!r || ctx.token !== S.pageToken) continue;
+        const was = ctx.diag.mode;
+        ctx.diag = r;
+        if (was === 'activity' && r.mode !== 'activity' && !ctx.diagSel.length) ctx.diagSel = ((r.activity || {}).channels || []).slice(0, 3).map((x) => x.ch);
+        ctx.drawDiag();
+      }
+    } finally { ctx.diagPolling = false; }
+  }
+  // Everything the module knows about the radios, as a file to send (no secrets: pins, radio settings, what was heard)
+  async function lrDump(btn) {
+    await withBusy(btn, async () => {
+      const d = await api('/m/lightremote/x/diag_dump');
+      const blob = new Blob([JSON.stringify(d, null, 1)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = h('a', { href: url, download: 'zigmon-lightremote-diag-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.json' });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast('Saved the diagnostics file', 'ok');
+    });
+  }
+  // A remote of learned keys: which bytes are its id, the command, a counter, a checksum; a remote of the same
+  // layout with a new id, to pair as one more remote
+  async function lrLayoutSheet(ctx, it) {
+    const r = await api('/m/lightremote/x/layout', { remote: it.id });
+    const L = r.layout;
+    openSheet((p, close) => {
+      const from = numIn(L.id_from, 0, L.len - 1), len = numIn(L.id_len || 2, 1, 6);
+      const ck = h('select', { 'aria-label': 'Checksum' }, ['none', 'sum8', 'xor8', 'negsum8', 'crc8', 'crc16', 'crc16le'].map((x) => h('option', { value: x }, x)));
+      ck.value = L.check;
+      const ckFrom = numIn(L.check_from || 0, 0, L.len - 1), ckAt = numIn(L.check_at || L.len - 1, 1, L.len - 1);
+      const name = textIn(it.name.slice(0, 28) + ' new', { maxlength: 32 });
+      const view = h('div.lr-layout');
+      const draw = () => {
+        view.textContent = '';
+        const f = Number(from.value), n = Number(len.value), c = ck.value, cf = Number(ckFrom.value), ca = Number(ckAt.value);
+        const cb = c === 'none' ? 0 : c.startsWith('crc16') ? 2 : 1;
+        const role = (k) => k >= f && k < f + n ? 'id' : cb && k >= ca && k < ca + cb ? 'ck' : k === L.counter ? 'ctr' : (L.cmd || []).includes(k) ? 'cmd' : 'same';
+        add(view, (r.keys || []).map((k) => h('div.lr-lrow', h('span.lr-lname', k.name), h('span.mono', Array.from({ length: k.data.length / 2 }, (_, i) => h('span.lr-b.' + role(i), k.data.slice(2 * i, 2 * i + 2)))))));
+        add(view, h('div.lr-legend', h('span', h('i.b-id'), 'id'), h('span', h('i.b-cmd'), 'command'), h('span', h('i.b-ctr'), 'counter'), h('span', h('i.b-ck'), 'checksum'), h('span', h('i.b-same'), 'the same in every key')));
+      };
+      for (const x of [from, len, ck, ckFrom, ckAt]) x.addEventListener('input', draw);
+      ck.addEventListener('change', draw);
+      draw();
+      const sug = 'Suggested from ' + (r.keys || []).length + ' keys: bytes ' + L.id_from + (L.id_len > 1 ? '-' + (L.id_from + L.id_len - 1) : '') + ' the ID (the same in every key)' +
+        ((L.cmd || []).length ? ', ' + ((L.cmd || []).length === 1 ? 'byte ' : 'bytes ') + L.cmd.join(', ') + ' the command' : '') + (L.counter >= 0 ? ', byte ' + L.counter + ' counts up' : '') +
+        (L.check !== 'none' ? ', a ' + L.check + ' over bytes ' + L.check_from + '-' + (L.check_at - 1) + ' at byte ' + L.check_at : ', no checksum of the common kinds fits') + '.';
+      const ok = h('button.primary', { type: 'button' }, 'Make a new remote from this layout');
+      add(p, [h('h2', 'Layout of ' + it.name), h('p.lead', sug), view,
+        h('div.lr-lgrid', fld('ID from byte', from), fld('ID bytes', len), fld('Checksum', ck), fld('Over bytes from', ckFrom), fld('Checksum at byte', ckAt)),
+        h('div.help', { style: 'margin:-4px 0 12px' }, 'The checksum is recomputed in every key, and again whenever the counter moves.'),
+        fld('New remote\'s name', name),
+        h('div.help', 'The new remote gets a random ID in those bytes and a copy of every key. Pair it as one more remote: switch the lamp off and on at the wall, then within 5 s press the new remote\'s On key (or a zone key for that zone). The lamp flashes when it takes the ID. Not verified on a real lamp yet.'),
+        h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), ok)]);
+      ok.addEventListener('click', () => withBusy(ok, async () => {
+        const body = { remote: it.id, name: name.value.trim(), id_from: Number(from.value), id_len: Number(len.value), check: ck.value };
+        if (ck.value !== 'none') { body.check_from = Number(ckFrom.value); body.check_at = Number(ckAt.value); }
+        const res = await api('/m/lightremote/x/layout_clone', body);
+        close();
+        toast('New remote ' + res.id + ' with ID ' + res.remote_id + ': ' + (res.keys || []).length + ' keys. Pair it now.', 'ok');
+        render();
+      }));
+    });
   }
   // The bytes of a payload, those that changed since the one before it bold.
   function lrDiff(a, b) {
@@ -2899,14 +3161,15 @@
     if (ctx.learnPolling) return;
     ctx.learnPolling = true;
     try {
-      while (ctx.token === S.pageToken && ctx.learn && ctx.learn.mode !== 'off') {
+      while (ctx.token === S.pageToken && ctx.learn && LR_DETECTING.includes(ctx.learn.mode)) {
         await new Promise((res) => setTimeout(res, 1000));
         if (!$('#sheet').hidden) continue;
         const r = await api('/m/lightremote/x/detect').catch(() => null);
         if (!r || ctx.token !== S.pageToken) continue;
-        const was = JSON.stringify([ctx.learn.heard, ctx.learn.sniff, ctx.learn.captures, ctx.learn.mode]);
+        const pick = (x) => JSON.stringify([x.heard, x.sniff, x.captures, x.mode, x.counters, x.bursts, x.raw, x.phase, x.base_left_s]);
+        const was = pick(ctx.learn);
         ctx.learn = r;
-        if (JSON.stringify([r.heard, r.sniff, r.captures, r.mode]) !== was) ctx.drawLearn();
+        if (pick(r) !== was) ctx.drawLearn();
         else if (ctx.learnLeft) ctx.learnLeft.textContent = learnTimer(r);
       }
     } finally { ctx.learnPolling = false; }

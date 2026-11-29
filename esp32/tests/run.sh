@@ -50,9 +50,10 @@ echo "== unit tests"
   "$sketch/led_logic.cpp" "$sketch/core_board.cpp" "$sketch/core_util.cpp" -o "$out/unit_irrf"
 "$out/unit_irrf"
 # (1.2.0) the Light remotes module's portable parts: Mi-Light / PL1167 frames, the sniffer, BLE lamps,
-# the assumed light state, the records, the shared SPI pins
+# the assumed light state, the records, the shared SPI pins; the radio diagnostics (the nRF24 set-ups against a
+# register model of RF24 1.4.11, the RPD sweep's timing, channel activity, raw groups, BLE bursts, a remote's layout)
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
-  "$here/test_lightremote.cpp" "$sketch/lr_proto.cpp" "$sketch/lr_model.cpp" "$sketch/lr_ble.cpp" \
+  "$here/test_lightremote.cpp" "$sketch/lr_proto.cpp" "$sketch/lr_model.cpp" "$sketch/lr_ble.cpp" "$sketch/lr_diag.cpp" \
   "$sketch/core_pins.cpp" "$sketch/led_logic.cpp" "$sketch/core_board.cpp" "$sketch/core_util.cpp" -o "$out/unit_lr"
 "$out/unit_lr"
 # (1.1.0) updates from GitHub: Ed25519 against OpenSSL's signatures, firmware.json, the URL, versions
