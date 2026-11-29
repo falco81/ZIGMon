@@ -4376,9 +4376,17 @@
     ui.rLine.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ui.rSend.click(); } });
     ui.rAns = h('pre.efr-snip.efr-rt-ans', { hidden: true });
     ui.rAnsT = h('div.dim.small');
+    // (diagnostics) the raw UART listen: what the EFR32 sends for 5 s (after a RESET: its boot output), hex and text
+    ui.rRawReset = h('input', { type: 'checkbox', checked: true, 'aria-label': 'Reset the EFR32 first' });
+    ui.rListen = h('button', { onclick: (e) => efrRouterPost(ctx, 'router_listen', { reset: ui.rRawReset.checked }, e.currentTarget, 'Listening to the UART for 5 s') }, icon('search'), 'Raw UART listen (5 s)');
+    ui.rRawT = h('div.dim.small');
+    ui.rRaw = h('pre.efr-snip.efr-rt-raw', { hidden: true });
     const cons = h('div.card.efr-rt-console', h('h2', icon('keyboard'), 'Router console'),
-      h('div.help', 'One line to the router image\'s CLI (EmberZNet: info, plugin stack-diagnostics child-table, plugin network-steering status, …). Administrators only; the answer is shown here and never written to the log (it may hold keys).'),
-      h('div.efr-addr-row', ui.rLine, ui.rSend), ui.rAnsT, ui.rAns);
+      h('div.help', 'One line to the router image\'s CLI (EmberZNet: info, plugin stack-diagnostics child-table, plugin network-steering status, …). Administrators only; the answer is shown here and never written to the log (it may hold keys). Works with the console silent too, to see whether it answers at all.'),
+      h('div.efr-addr-row', ui.rLine, ui.rSend), ui.rAnsT, ui.rAns,
+      h('div.sub-h', 'Diagnostics'),
+      h('div.help', 'Everything the EFR32 sends over the UART (115200 8N1) for 5 s, as bytes: after a reset the router image prints its prompt "> ". Nothing heard: the image does not talk on these pins or at this speed.'),
+      h('div.row.efr-actions', h('label.efr-chk', ui.rRawReset, ' Reset the EFR32 first'), ui.rListen), ui.rRawT, ui.rRaw);
     return [h('div.grid.g2.efr-top', net, tables), cons];
   }
   const RT_STATE = { joined: ['ok', 'Joined'], joined_no_parent: ['warn', 'Joined, no parent'], joining: ['info', 'Joining'], no_network: ['warn', 'Not joined'],
@@ -4415,7 +4423,8 @@
     }
     const can = up && cons && !rt.busy && md && md.module_on;
     ui.rJoin.disabled = ui.rIdent.disabled = ui.rLeave.disabled = ui.rRefresh.disabled = !can;
-    ui.rSend.disabled = !can;
+    // the console line and the raw listen also with the console silent: the admin's diagnostics
+    ui.rSend.disabled = ui.rListen.disabled = !(up && !rt.busy && md && md.module_on);
     ui.rRestart.disabled = !md || !md.module_on || !!md.switch;
     ui.rJoin.className = joined ? '' : 'primary';
     showEl(ui.rLeave, !!joined);
@@ -4447,6 +4456,14 @@
       showEl(ui.rAns, !!cl);
       setText(ui.rAns, cl ? cl.answer.replace(/\n?> $/, '') || '(no answer)' : '');
       setText(ui.rAnsT, cl ? '> ' + cl.line + (cl.at ? ' · ' + ago(cl.at) : '') : '');
+    }
+    const rw = rt.raw_last, rsig = rw ? [rw.at, rw.bytes, rw.reset, rw.hex].join('|') : '';
+    if (ui.rRawSig !== rsig) {
+      ui.rRawSig = rsig;
+      showEl(ui.rRaw, !!rw);
+      setText(ui.rRawT, rw ? (rw.bytes ? rw.bytes + ' bytes heard' + (rw.bytes > rw.shown ? ' (the first ' + rw.shown + ' shown)' : '') : 'Nothing heard')
+        + ' in ' + Math.round(rw.ms / 1000) + ' s' + (rw.reset ? ' after a reset' : '') + (rw.at ? ' · ' + ago(rw.at) : '') : '');
+      setText(ui.rRaw, rw ? (rw.bytes ? rw.hex + '\n\n' + rw.text : '(nothing heard in ' + Math.round(rw.ms / 1000) + ' s)') : '');
     }
   }
   async function efrRouterPost(ctx, call, body, btn, what) {

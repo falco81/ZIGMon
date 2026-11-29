@@ -109,6 +109,24 @@ function look() {
           ok(/Runs\s*Zigbee router \(EmberZNet\), assumed/.test(t.mode), W + 'assumed: ' + t.mode.slice(0, 300));
           ok(/Console silent/.test(t.routerT) && /Its console does not answer/.test(t.routerT), W + 'the router card says its console is silent');
           ok(/Router · assumed/.test(t.mode), W + 'the badge');
+          // the console silent: Send and the raw listen still work (the admin's diagnostics); Identify needs the console
+          const dis = await p.evaluate(() => ({
+            send: document.querySelector('.efr-rt-console button:has(+ *), .efr-rt-console .efr-addr-row button').disabled,
+            listen: Array.from(document.querySelectorAll('.efr-rt-console button')).find((x) => /Raw UART listen/.test(x.textContent)).disabled,
+            ident: Array.from(document.querySelectorAll('.efr-router button')).find((x) => /Identify/.test(x.textContent)).disabled }));
+          ok(!dis.send && !dis.listen && dis.ident, W + 'silent: Send and the raw listen enabled, Identify not: ' + JSON.stringify(dis));
+          await p.fill('input[aria-label="Console command"]', 'version');
+          await p.click('.efr-rt-console button:has-text("Send")');
+          await p.waitForFunction(() => /nothing heard in 4 s/.test((document.querySelector('.efr-rt-ans') || {}).textContent || ''), null, {timeout: 8000});
+          ok(true, W + 'silent: the line sent, "nothing heard" shown');
+          await p.click('.efr-rt-console button:has-text("Raw UART listen")');
+          await p.waitForFunction(() => /00 F0 FF 80/.test((document.querySelector('.efr-rt-raw') || {}).textContent || ''), null, {timeout: 8000});
+          ok(/4 bytes heard in 5 s after a reset/.test(await p.evaluate(() => document.querySelector('.efr-rt-console').innerText)), W + 'silent: the raw listen\'s bytes said');
+        }
+        if (name === 'router') {
+          await p.click('.efr-rt-console button:has-text("Raw UART listen")');
+          await p.waitForFunction(() => /3E 20/.test((document.querySelector('.efr-rt-raw') || {}).textContent || ''), null, {timeout: 8000});
+          ok(/> /.test(await p.evaluate(() => document.querySelector('.efr-rt-raw').textContent)), W + 'the raw listen shows the prompt as text');
         }
         if (name.startsWith('ncp')) {
           ok(t.bridge && !t.status && !t.diag && !t.spec && !t.router, W + 'the coordinator: the bridge only');

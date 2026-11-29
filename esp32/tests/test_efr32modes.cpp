@@ -774,6 +774,16 @@ static void testRouterConsole() {
   CHECK(efr::consoleLineProblem("info") == nullptr && efr::consoleLineProblem("") && efr::consoleLineProblem("   "));
   CHECK(efr::consoleLineProblem("info\nnetwork leave") && efr::consoleLineProblem("\x1b[A"));
   CHECK(efr::consoleLineProblem(std::string(121, 'a').c_str()) && !efr::consoleLineProblem(std::string(120, 'a').c_str()));
+  {   // (diagnostics) the raw UART listen: hex and text, bounded
+    char hx[1024], as[300];
+    const uint8_t raw[] = {'>', ' ', '\r', '\n', 0x00, 0xF0, 'A'};
+    CHECK(efr::rawDump(raw, sizeof raw, hx, sizeof hx, as, sizeof as) == 7);
+    CHECK(!strcmp(hx, "3E 20 0D 0A 00 F0 41") && !strcmp(as, "> .\n..A"));
+    CHECK(efr::rawDump(nullptr, 0, hx, sizeof hx, as, sizeof as) == 0 && !hx[0] && !as[0]);
+    std::vector<uint8_t> big(1000, 0x55);
+    CHECK(efr::rawDump(big.data(), big.size(), hx, sizeof hx, as, sizeof as) == efr::RT_RAW_MAX && strlen(hx) == efr::RT_RAW_MAX * 3 - 1);
+    CHECK(efr::rawDump(raw, sizeof raw, hx, 9, as, sizeof as) == 2 && !strcmp(hx, "3E 20") && !strcmp(as, "> "));   // cut to the cap
+  }
   CHECK(efr::sensitiveCommand("keys print") && efr::sensitiveCommand("Security") && !efr::sensitiveCommand("info"));
 }
 

@@ -294,6 +294,27 @@ const char* consoleLineProblem(const char* line) {
   return text ? nullptr : "a command: one line of text";
 }
 
+size_t rawDump(const uint8_t* in, size_t n, char* hex, size_t hcap, char* ascii, size_t acap) {
+  static const char* const D = "0123456789ABCDEF";
+  if (hcap) hex[0] = 0;
+  if (acap) ascii[0] = 0;
+  if (!in) n = 0;
+  if (n > RT_RAW_MAX) n = RT_RAW_MAX;
+  size_t shown = 0, h = 0, a = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (h + 3 + (i ? 1 : 0) >= hcap || a + 2 > acap) break;
+    if (i) hex[h++] = ' ';
+    hex[h++] = D[in[i] >> 4];
+    hex[h++] = D[in[i] & 15];
+    hex[h] = 0;
+    uint8_t b = in[i];
+    ascii[a++] = (b == '\n' || (b >= 32 && b < 127)) ? (char)b : '.';
+    ascii[a] = 0;
+    shown++;
+  }
+  return shown;
+}
+
 bool sensitiveCommand(const char* line) {
   if (!line) return false;
   char t[RT_LINE_MAX + 1];

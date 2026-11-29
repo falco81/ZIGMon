@@ -89,6 +89,12 @@ int parseCounters(const char* t, RtCounter* out, int max);
 const char* netStateName(int s);   // "no_network", "joining", "joined", "joined_no_parent", "leaving", "unknown"
 // nullptr when line may go to the console (1..RT_LINE_MAX printable ASCII characters, not only spaces), else why.
 const char* consoleLineProblem(const char* line);
+// (diagnostics) The raw UART listen: what the EFR32 sent, at most RT_RAW_MAX bytes - as hex ("3E 20 0A", into hex) and as text
+// (printable ASCII as it is, '\n' kept, every other byte '.', into ascii). Both NUL-terminated and cut to their cap; the
+// count of bytes shown.
+static const size_t RT_RAW_MAX = 256;
+static const uint32_t RT_RAW_MS = 5000;   // how long it listens
+size_t rawDump(const uint8_t* in, size_t n, char* hex, size_t hcap, char* ascii, size_t acap);
 // Whether an answer to show may hold key material (a "keys print" / "security" command): the log never gets it.
 bool sensitiveCommand(const char* line);
 

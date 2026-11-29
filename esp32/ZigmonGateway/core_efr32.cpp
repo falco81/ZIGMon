@@ -556,6 +556,11 @@ struct RouterState {
   uint8_t evHead, evCount;
   char evPart[96];
   uint8_t evPartN;
+  // (diagnostics) the last raw listen (RT_LISTEN): the first RT_RAW_MAX bytes heard, hex and text; how many in all
+  bool haveRaw, rawReset;
+  uint32_t rawTotal, rawMs, rawAt;
+  char rawHex[efr::RT_RAW_MAX * 3];
+  char rawText[efr::RT_RAW_MAX + 1];
 };
 RouterState* g_rt = nullptr;
 const uint32_t RT_REFRESH_MIN_MS = 15000;   // a refresh at most this often (the page asks every 45 s while it is open)
@@ -693,6 +698,37 @@ void routerRefresh(char* t, size_t cap) {
   }
 }
 
+// (diagnostics) Everything the EFR32 sends for RT_RAW_MS at 115200, raw - after a RESET when reset (its boot output: the
+// Zigbee router image prints the CLI's prompt "> " at its start). The first RT_RAW_MAX bytes kept (hex and text) for the page.
+void routerListen(bool reset) {
+  if (reset) {
+    resetInto(false);
+    uart_flush_input(PORT);
+  }
+  uint8_t* b = (uint8_t*)bigAlloc(efr::RT_RAW_MAX);
+  uint8_t tmp[64];
+  uint32_t total = 0, t0 = (uint32_t)millis();
+  while ((uint32_t)millis() - t0 < efr::RT_RAW_MS) {
+    int n = uartRead(tmp, sizeof tmp, 20);
+    for (int i = 0; i < n; i++, total++)
+      if (b && total < efr::RT_RAW_MAX) b[total] = tmp[i];
+  }
+  size_t kept = total < efr::RT_RAW_MAX ? total : efr::RT_RAW_MAX;
+  LOGI(TAG, "router: raw listen%s: %u bytes heard in %u s", reset ? " after a reset" : "", (unsigned)total, (unsigned)(efr::RT_RAW_MS / 1000));
+  Lock l;
+  RouterState* r = routerState();
+  if (r) {
+    efr::rawDump(b, b ? kept : 0, r->rawHex, sizeof r->rawHex, r->rawText, sizeof r->rawText);
+    r->haveRaw = true;
+    r->rawReset = reset;
+    r->rawTotal = total;
+    r->rawMs = efr::RT_RAW_MS;
+    r->rawAt = clockSet() ? nowUnix() : 0;
+    r->busy = false;
+  }
+  bigFree(b);
+}
+
 // The S_ROUTER state's work: a job asked by the page, the periodic refresh, else what the image prints of its own.
 void serviceRouter() {
   uint8_t job;
@@ -701,17 +737,31 @@ void serviceRouter() {
   {
     Lock l;
     RouterState* r = routerState();
-    if (!r || !r->cli || !g_uartOpen) { job = efr32::RT_NONE; cli = false; }
+    // with the console silent only the admin's console line and the raw listen are taken (the UART opened for them)
+    bool diag = r && (r->job == efr32::RT_CONSOLE || r->job == efr32::RT_LISTEN);
+    if (!r || ((!r->cli || !g_uartOpen) && !diag)) { job = efr32::RT_NONE; cli = false; }
     else {
       cli = true;
       job = r->job;
       r->job = efr32::RT_NONE;
       if (job != efr32::RT_NONE) r->busy = true;
-      if (job == efr32::RT_CONSOLE) copyStr(line, sizeof line, r->line);
+      if (job == efr32::RT_CONSOLE || job == efr32::RT_LISTEN) copyStr(line, sizeof line, r->line);
     }
   }
   if (!cli) { vTaskDelay(pdMS_TO_TICKS(100)); return; }
   if (job == efr32::RT_NONE) { routerDrain(50); return; }
+  bool silent;
+  {
+    Lock l;
+    silent = !g_rt || !g_rt->cli;
+  }
+  if (!g_uartOpen && !uartOpen(BOOT_BAUD)) {
+    routerAction(job == efr32::RT_LISTEN ? "listen" : "console", false, "the UART did not start");
+    Lock l;
+    if (g_rt) g_rt->busy = false;
+    return;
+  }
+  if (job == efr32::RT_LISTEN) { routerListen(line[0] != 0); return; }
   char* t = (char*)bigAlloc(efr::RT_ANSWER_MAX);
   if (!t) {
     routerAction("refresh", false, "no memory for the answer");
@@ -739,7 +789,9 @@ void serviceRouter() {
       routerAction("identify", t[0] != 0, msg[0] ? msg : "no answer");
       break;
     case efr32::RT_CONSOLE: {
-      routerCmd(line, t, efr::RT_ANSWER_MAX, 4000);
+      size_t k = routerCmd(line, t, efr::RT_ANSWER_MAX, 4000);
+      bool answered = k && efr::routerAnswer((const uint8_t*)t, k, nullptr, 0);
+      if (!k) copyStr(t, efr::RT_ANSWER_MAX, "(nothing heard in 4 s)");
       // never into the log: the answer may hold keys ("keys print"); only that a line was sent
       LOGI(TAG, "router: a console line sent from the web UI (%u characters)", (unsigned)strlen(line));
       Lock l;
@@ -748,6 +800,11 @@ void serviceRouter() {
         copyStr(r->console, sizeof r->console, t);
         copyStr(r->consoleLine, sizeof r->consoleLine, line);
         r->consoleAt = clockSet() ? nowUnix() : 0;
+        if (silent && answered) {   // it does answer after all: the console is read from now on
+          r->cli = true;
+          r->job = efr32::RT_REFRESH;
+          LOGI(TAG, "router: its console answered a line from the web UI");
+        }
       }
       break;
     }
@@ -1494,13 +1551,15 @@ bool routerRequest(int job, const char* line, String& err) {
   if (g_mode != efr::MODE_ZIGBEE_ROUTER || efrSt().state != S_ROUTER) { err = "the EFR32 does not run the Zigbee router"; return false; }
   RouterState* r = routerState();
   if (!r) { err = "no memory"; return false; }
-  if (!r->cli) { err = "the router's console does not answer: Check again (it restarts the radio)"; return false; }
+  if (!r->cli && job != RT_CONSOLE && job != RT_LISTEN) { err = "the router's console does not answer: Check again (it restarts the radio)"; return false; }
   if (job == RT_REFRESH && (r->busy || r->job || (g_rtLastMs && (uint32_t)millis() - g_rtLastMs < RT_REFRESH_MIN_MS))) return true;
   if (r->busy || r->job) { err = "the router is still busy with the last request"; return false; }
   if (job == RT_CONSOLE) {
     const char* why = efr::consoleLineProblem(line);
     if (why) { err = String("line: ") + why; return false; }
     copyStr(r->line, sizeof r->line, line);
+  } else if (job == RT_LISTEN) {
+    copyStr(r->line, sizeof r->line, line && !strcmp(line, "reset") ? "reset" : "");
   } else if (job < RT_REFRESH || job > RT_IDENTIFY) {
     err = "an unknown router request";
     return false;
@@ -1600,6 +1659,16 @@ void routerJson(JsonObject o) {
     c["line"] = r->consoleLine;
     c["answer"] = r->console;
     c["at"] = r->consoleAt;
+  }
+  if (r->haveRaw) {
+    JsonObject w = o["raw_last"].to<JsonObject>();
+    w["bytes"] = r->rawTotal;
+    w["shown"] = r->rawTotal < efr::RT_RAW_MAX ? r->rawTotal : (uint32_t)efr::RT_RAW_MAX;
+    w["reset"] = r->rawReset;
+    w["ms"] = r->rawMs;
+    w["hex"] = r->rawHex;
+    w["text"] = r->rawText;
+    w["at"] = r->rawAt;
   }
   JsonArray ev = o["events"].to<JsonArray>();
   for (int k = 0; k < r->evCount; k++) ev.add(r->events[(r->evHead + 8 - r->evCount + k) % 8]);
