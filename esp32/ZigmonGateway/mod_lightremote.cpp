@@ -37,6 +37,7 @@
 
 #include "core_ble.h"
 #include "core_blescan.h"
+#include "core_board.h"
 #include "core_crypto.h"
 #include "core_events.h"
 #include "core_jobs.h"
@@ -354,7 +355,8 @@ class Lr : public Module, public blescan::Listener {
       char buf[96];
       bool clash = false;
       for (size_t i = 0; i < n; i++) clash = clash || pins::problem(p[i], in[i], MOD, buf, sizeof buf, sh[i] ? r[i] : nullptr) != nullptr;
-      if (clash) set_.sck = set_.miso = set_.mosi = set_.csn = set_.ce = set_.irq = -1;
+      // a board without a free GPIO header (board::gpioProblem): no defaults at all
+      if (clash || board::gpioProblem(false)) set_.sck = set_.miso = set_.mosi = set_.csn = set_.ce = set_.irq = -1;
     }
     loadCfg();
     if (set_.enabled) bringUp(false);
@@ -641,6 +643,12 @@ class Lr : public Module, public blescan::Listener {
     char buf[96];
     const char* why = checkSettings(s, buf, sizeof buf);
     if (why) { err = why; return false; }
+    // (board profiles) the nRF24 needs free GPIOs; on a board without a header, only once its pins are set
+    // (pads a wire was soldered to). BLE lamps need none.
+    if (s.enabled && s.nrf && (!set_.enabled || !set_.nrf) && (why = board::gpioProblem(s.csn >= 0 && s.ce >= 0))) {
+      err = String("nrf24: ") + why + " (BLE lamps need no pins: switch the nRF24 off)";
+      return false;
+    }
     if (s.enabled && s.nrf && !pinsFree(s, err)) return false;
     if (!in["remotes"].isNull() && !remotesFromObjects(in["remotes"].as<JsonArrayConst>(), err)) return false;
     if (!in["keys"].isNull() && !keysFromObjects(in["keys"].as<JsonArrayConst>(), err)) return false;
