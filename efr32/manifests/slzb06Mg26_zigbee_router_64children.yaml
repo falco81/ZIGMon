@@ -1,7 +1,7 @@
 # ZIGMon's variant of darkxst/silabs-firmware-builder (branch SiSDK) manifests/smlight/slzb06Mg26_zigbee_router.yaml:
-# only `name` and the five SL_ZIGBEE_* c_defines marked (ZIGMon) differ. .github/workflows/radio-images.yml copies this
+# only `name`, four SL_ZIGBEE_* c_defines and the SL_ZIGBEE_ADDRESS_TABLE_SIZE slcp_define marked (ZIGMon) differ. .github/workflows/radio-images.yml copies this
 # file into the builder's manifests/smlight/ and builds it as darkxst's CI builds its own. The builder patches c_defines
-# into the project's config headers and aborts if one is not there: these five live in
+# into the project's config headers and aborts if one is not there: these four live in
 # config/sl_zigbee_pro_stack_config.h (component zigbee_pro_stack, which src/zigbee_router uses), with the ranges that
 # header gives: end-device children 0-64 (sl_zigbee_configuration_defaults.h: #error above 64), neighbor table 16 or 26,
 # address table 1-256, broadcast table 15-254, APS unicast queue 1-255.
@@ -46,13 +46,17 @@ configuration:
   SL_IOSTREAM_USART_VCOM_BAUDRATE: 115200
   SL_IOSTREAM_USART_VCOM_FLOW_CONTROL_TYPE: usartHwFlowControlNone
 
+# (ZIGMon) the address table is not in the router's config headers (the builder aborted on it there): it goes
+# to the project's defines, as darkxst's NCP manifests do it
+slcp_defines:
+  SL_ZIGBEE_ADDRESS_TABLE_SIZE: 32
+
 c_defines:
   SL_CLI_LOCAL_ECHO: 0
   SL_ZIGBEE_BINDING_TABLE_SIZE: 32
   # (ZIGMon) the SDK's default is 6 end-device children for a router; 64 is the stack's maximum
   SL_ZIGBEE_MAX_END_DEVICE_CHILDREN: 64
   SL_ZIGBEE_NEIGHBOR_TABLE_SIZE: 26
-  SL_ZIGBEE_ADDRESS_TABLE_SIZE: 32
   SL_ZIGBEE_BROADCAST_TABLE_SIZE: 64
   SL_ZIGBEE_APS_UNICAST_MESSAGE_COUNT: 32
   SL_IOSTREAM_USART_VCOM_PERIPHERAL: USART0

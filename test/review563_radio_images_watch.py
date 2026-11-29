@@ -322,9 +322,14 @@ if check(VMAN.is_file(), 'efr32/manifests/slzb06Mg26_zigbee_router_64children.ya
     import yaml
     vm = yaml.safe_load(VMAN.read_text())
     cd = vm.get('c_defines') or {}
+    sd = vm.get('slcp_defines') or {}
+    # (the first run on GitHub: the builder aborted with "Defines were unused" for the address table as a c_define -
+    # the router's config headers do not have it; it is a project define, as in the builder's NCP manifests)
+    check('SL_ZIGBEE_ADDRESS_TABLE_SIZE' not in cd and 1 <= sd.get('SL_ZIGBEE_ADDRESS_TABLE_SIZE', 0) <= 256,
+          'the address table goes to slcp_defines: %r / %r' % (cd, sd))
     # the ranges of Simplicity SDK's config/sl_zigbee_pro_stack_config.h (component zigbee_pro_stack)
     check(cd.get('SL_ZIGBEE_MAX_END_DEVICE_CHILDREN') == 64 and cd.get('SL_ZIGBEE_NEIGHBOR_TABLE_SIZE') in (16, 26)
-          and 1 <= cd.get('SL_ZIGBEE_ADDRESS_TABLE_SIZE', 0) <= 256 and 15 <= cd.get('SL_ZIGBEE_BROADCAST_TABLE_SIZE', 0) <= 254
+          and 15 <= cd.get('SL_ZIGBEE_BROADCAST_TABLE_SIZE', 0) <= 254
           and 1 <= cd.get('SL_ZIGBEE_APS_UNICAST_MESSAGE_COUNT', 0) <= 255, 'the variant defines: %r' % cd)
     check(vm.get('base_project') == 'src/zigbee_router' and vm.get('gbl', {}).get('fw_type') == 'zigbee_router'
           and vm.get('filename') == '{manifest_name}_{ezsp_version}_{baudrate}' and R.manifest_sdk(VMAN) == '2024.6.3',
@@ -332,7 +337,7 @@ if check(VMAN.is_file(), 'efr32/manifests/slzb06Mg26_zigbee_router_64children.ya
     up = Path('/home/user/darkxst/silabs-firmware-builder/manifests/smlight/slzb06Mg26_zigbee_router.yaml')
     if up.is_file():                                      # the builder's own router manifest, when a clone is here
         um = yaml.safe_load(up.read_text())
-        ours = {k: v for k, v in vm.items() if k not in ('name', 'c_defines')}
+        ours = {k: v for k, v in vm.items() if k not in ('name', 'c_defines', 'slcp_defines')}
         check(ours == {k: v for k, v in um.items() if k not in ('name', 'c_defines')}
               and {k: v for k, v in cd.items() if not k.startswith(('SL_ZIGBEE_MAX_END', 'SL_ZIGBEE_NEIGHBOR', 'SL_ZIGBEE_ADDRESS',
                                                                     'SL_ZIGBEE_BROADCAST', 'SL_ZIGBEE_APS_UNICAST'))}
