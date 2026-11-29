@@ -680,6 +680,15 @@ if (isset($_GET['api'])) {
         zigmon_relay_download('/api/notifier/app', 60, zigmon_download_session(), [], 'ZigmonNotifier.exe');
         exit;
     }
+    if ($what === 'esp-fw-file' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // (5.62) a gateway firmware of the repository as a file - an administrator's, behind the sign-in in
+        // the daemon; the name carries its version, chip and board
+        $id = preg_replace('/[^0-9a-f]/', '', substr((string) ($_GET['id'] ?? ''), 0, 40));
+        $name = preg_replace('/[^A-Za-z0-9._-]/', '', substr((string) ($_GET['name'] ?? ''), 0, 80));
+        zigmon_relay_download('/api/esp/firmware/file?id=' . rawurlencode($id), 60, zigmon_download_session(), [],
+                              $name !== '' ? $name : 'ZigmonGateway.bin');
+        exit;
+    }
     if ($what === 'deck-plugin' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         // (5.59) ZIGMon for Stream Deck itself, for an administrator to take to a computer:
         // the .streamDeckPlugin in this package, behind the sign-in in the daemon
@@ -6845,6 +6854,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;color:#0d1117;background:var(--info);white-space:nowrap}
   .espfw-badge::before{content:'';width:6px;height:6px;border-radius:50%;background:#0d1117;opacity:.55}
   .tag.esp-fw-tag{background:var(--info-bg);color:var(--info);margin-left:6px;vertical-align:1px}
+  .esp-tags{margin-top:18px}.esp-tag-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+  .esp-tag-name{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}.esp-tag-gws{flex:1 1 200px;color:var(--muted)}.esp-tag-room{font-weight:600;min-width:90px}
   #zmodal .body.espfw-dlg{gap:12px}
   #zmodal .espfw-sel{font-size:14px}
   .espfw-pick-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .espfw-pick-tools .btn{padding:4px 10px;font-size:12px;display:inline-flex;gap:5px;align-items:center}
@@ -7854,6 +7865,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <p class="note">An ESP32 on the house’s Wi-Fi that carries <b>modules</b> - the first drives <b>Xiaomi Yeelock</b> locks over Bluetooth, several on one gateway. Paired here by comparing its certificate’s fingerprint and typing the 6-digit code it shows; then everything goes over HTTPS pinned to that certificate, each request and each answer signed with a key only ZIGMon and the gateway hold. <b>Detect</b> asks what its modules expose, and each thing becomes a device of the house: on the dashboard, in the history, in rules, scenes, buttons and on a Stream Deck.</p>
       <div id="esp-host"></div>
       <div id="esp-fw-host"></div>
+      <div id="esp-tags-host"></div>
     </div>
     <!-- the Samsung TVs: found on the network, paired by Allow on the TV, their apps and favourites -->
     <div class="card full tv-card" data-sec="dev-devices" id="tv-card">
@@ -42049,6 +42061,7 @@ function ntfGuessType(rule) {
    ========================================================================== */
 var ESP = {d: null, sig: '', wiz: null};
 var ESP_SVG = {
+  download: '<path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
   chip: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9.5 3.5v3M12 3.5v3M14.5 3.5v3M9.5 17.5v3M12 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 12h3M3.5 14.5h3M17.5 9.5h3M17.5 12h3M17.5 14.5h3"/>',
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/><path d="M12 14.6v2.2"/>',
   unlock: '<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 7.7-1.6"/><path d="M12 14.6v2.2"/>',
@@ -44001,6 +44014,7 @@ function drawEsp() {
   var gws = ESP.d.gateways || [];
   $('esp-add').hidden = !gws.length;
   drawEspFw();                         // (5.59.6) the Firmware section under the gateways
+  drawEspTags();                       // (5.62) the BLE tags' rooms
   if (gws.some(function (g) { return espLedHeld(g.id); }) && host.children.length) {
     clearTimeout(ESP.ledRedraw);
     ESP.ledRedraw = setTimeout(drawEsp, 700);
@@ -44292,14 +44306,58 @@ function espEntRow(g, e, gwOn) {
 function espRename(g) {
   var name = zText(g.name, 'Hall, Garage, Bedroom drawer…');
   name.maxLength = 40;
+  // (5.62) the room it is in: a BLE tag several gateways see is said to be in the room of the strongest
+  var room = zText(g.room || '', 'Kitchen, Living room…');
+  room.maxLength = 40;
+  room.className += ' esp-room-in';
   var gen;
   zmodal('Rename ' + g.name, function (body) {
     body.appendChild(zField('Name', name, 'What the gateway is called here - on the cards, in the events and on the devices it carries.'));
+    body.appendChild(zField('Room', room, 'Where it stands. A BLE tag whose room is followed (below) is in the room of the gateway that hears it best.'));
   }, [{words: 'Cancel', close: true}, {words: 'Save', cls: 'primary', icon: 'save', go: function (b) {
-    espAsk({action: 'rename', id: g.id, name: name.value.trim()}, b).then(function (r) { closeZModal(); toast(r.message, true); },
-      function (e) { zmodalSaid(e, gen); });
+    var r0 = (g.room || '') !== room.value.trim() ? espAsk({action: 'room', id: g.id, room: room.value.trim()}, null) : Promise.resolve(null);
+    r0.then(function () {
+      return name.value.trim() !== g.name ? espAsk({action: 'rename', id: g.id, name: name.value.trim()}, b) : {message: 'saved'};
+    }).then(function (r) { closeZModal(); toast(r.message, true); loadEsp(true); }, function (e) { zmodalSaid(e, gen); });
   }}], 'narrow');
   gen = ZM.gen;
+}
+
+/* ---- (5.62) the BLE tags: their room, followed across the gateways ---------------------------- */
+function drawEspTags() {
+  var host = $('esp-tags-host');
+  if (!host || !ESP.d) return;
+  var tags = ESP.d.tags || [];
+  var sig = JSON.stringify(tags);
+  if (sig === ESP.tagSig && (host.children.length || !tags.length)) return;
+  ESP.tagSig = sig;
+  host.innerHTML = '';
+  if (!tags.length) return;
+  var box = el('div', 'esp-tags');
+  var t = el('h3', 'esp-sub-h', 'BLE tags: which room');
+  box.appendChild(t);
+  box.appendChild(el('p', 'note small', 'A tag (a phone, a key finder) that several gateways see is in the room of the one that hears it best - its signal smoothed, '
+    + 'another gateway must be ' + 6 + ' dB stronger to take it over. Give each gateway its room (Rename). The tag then has a device of its own with '
+    + 'its room and the history of where it was, for rules: {Jan\u2019s phone.room} is Kitchen.'));
+  tags.forEach(function (tg) {
+    var row = el('div', 'esp-tag-row');
+    row.dataset.tag = tg.tag;
+    var nm = el('span', 'esp-tag-name');
+    nm.appendChild(el('b', '', tg.name));
+    nm.appendChild(el('span', 'esp-mono dim small', ' ' + tg.tag));
+    row.appendChild(nm);
+    var gw = el('span', 'esp-tag-gws small');
+    gw.textContent = tg.gateways.map(function (x) { return x.name + (x.room ? ' (' + x.room + ')' : ''); }).join(', ');
+    row.appendChild(gw);
+    row.appendChild(el('span', 'esp-tag-room', tg.on ? (tg.room ? 'in ' + tg.room : 'not heard yet') : ''));
+    var sw = makeSwitch(!!tg.on, function (on, box) {
+      espAsk({action: 'tag_rooms', tag: tg.tag, on: on}, null).then(function (r) { toast(r.message, true); loadEsp(true); },
+        function (x) { box.checked = !on; zoops(x); });
+    }, {small: true, title: 'Follow its room across the gateways'});
+    row.appendChild(sw);
+    box.appendChild(row);
+  });
+  host.appendChild(box);
 }
 function espUnpair(g) {
   zconfirm('Unpair ' + g.name + '?', 'The gateway is told to forget ZIGMon’s key, and ZIGMon forgets the gateway: its '
@@ -44486,6 +44544,13 @@ function drawEspFw() {
       var u = el('button', 'btn small'); u.type = 'button'; u.innerHTML = espSvg('update', 13) + ' Update…';
       u.onclick = function () { espFwUpdateDialog({fw: f.id}); };
       acts.appendChild(u);
+      // (5.62) the file itself, its name carrying its version, chip and board
+      var dl = el('a', 'btn small espfw-dl'); dl.innerHTML = espSvg('download', 13);
+      dl.title = 'Download firmware ' + f.version + ' (' + espFwFor(f) + ')';
+      dl.href = '?api=esp-fw-file&id=' + encodeURIComponent(f.id) + '&name=' + encodeURIComponent('ZigmonGateway-' + f.version + '-' + f.chip
+        + (f.board && f.board !== 'generic' ? '-' + f.board : '') + '.bin');
+      dl.setAttribute('download', '');
+      acts.appendChild(dl);
       var del = el('button', 'btn small danger'); del.type = 'button'; del.innerHTML = espSvg('trash', 13);
       del.title = (f.running_on || []).length ? 'Kept while ' + f.running_on.join(', ') + ' run' + (f.running_on.length === 1 ? 's' : '') + ' it' : 'Delete it from the repository';
       del.disabled = !!(f.running_on || []).length;

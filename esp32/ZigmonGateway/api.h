@@ -39,8 +39,8 @@ void passwordSet(JsonObjectConst in, https::Response& r);
 void logGet(httpd_req_t* req, https::Response& r);
 void nettestRun(bool post, JsonObjectConst in, https::Response& r);   // POST starts, GET reads
 
-// ---- (1.3) api_extra.cpp: the fallback Wi-Fi networks, health, the backup ---------------------------------
-// The web UI's /wifi/nets, /health, /health/leave-safe (with the lock held); true when route is one of
+// ---- (1.3) api_extra.cpp: the fallback Wi-Fi networks, recovery, the backup ---------------------------------
+// The web UI's /wifi/nets, /recovery, /recovery/leave-safe (with the lock held); true when route is one of
 // them. /backup/... sets *backupLater: the caller runs backupRoute() after releasing the lock.
 bool extraWeb(const char* route, bool post, JsonObjectConst in, https::Response& r, bool* backupLater);
 // sub: "/info" (GET), "/export", "/preview", "/apply", "/clear" (POST). WITHOUT the gateway lock.

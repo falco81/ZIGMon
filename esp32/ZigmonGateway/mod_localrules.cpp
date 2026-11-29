@@ -76,6 +76,9 @@ class LocalRules : public Module {
   void begin() override {
     max_ = board::scaled(MAX_RULES, 16);
     loadCfg();
+    // (1.3.0) every local event, copied into the inbox (the loop acts on it); heard while off too, for the
+    // editor's "press the button" (x/events)
+    localevents::subscribe(heard, this);
     if (enabled_) bringUp(false);
     LOGI(MOD, "%s; %u rule(s)%s", enabled_ ? "on" : "off (the default)", (unsigned)n_, allowLocks_ ? ", locks allowed" : "");
   }
@@ -85,8 +88,8 @@ class LocalRules : public Module {
     Guard g;
     if (!enabled_ || !rules_) return;
     // presses: at once
-    localevents::Event e;
-    while (localevents::next(&cursor_, &e)) {
+    rules::Heard e;
+    while (inbox_.next(&cursor_, &e)) {
       for (size_t i = 0; i < n_; i++)
         if (rules::onPress(rules_[i], e.entity, e.kind)) fire(i, now, e.kind);
     }
@@ -369,17 +372,17 @@ class LocalRules : public Module {
     }
     if (!strcmp(nm, "events")) {
       JsonArray a = out["events"].to<JsonArray>();
-      uint32_t c = localevents::last() > localevents::RING ? localevents::last() - localevents::RING : 0;
-      localevents::Event e;
+      uint32_t c = inbox_.last() > rules::Inbox::RING ? inbox_.last() - (uint32_t)rules::Inbox::RING : 0;
+      rules::Heard e;
       uint32_t now = (uint32_t)millis();
-      while (localevents::next(&c, &e)) {
+      while (inbox_.next(&c, &e)) {
         JsonObject o = a.add<JsonObject>();
         o["seq"] = e.seq;
         o["entity"] = e.entity;
         o["kind"] = e.kind;
         o["ago_s"] = (now - e.atMs) / 1000;
       }
-      out["last"] = localevents::last();
+      out["last"] = inbox_.last();
       return 200;
     }
     if (!strcmp(nm, "run")) {
@@ -446,6 +449,14 @@ class LocalRules : public Module {
   irrf::Last* last_ = nullptr;
   size_t n_ = 0;
   uint32_t cursor_ = 0, lastTick_ = 0;
+  rules::Inbox inbox_;   // (1.3.0) what the local events said, for the loop (heard())
+
+  // A subscriber of core_localevents: on the publisher's task with the gateway lock held - only a copy.
+  static void heard(const localevents::Event& e, void* ctx) {
+    char w[rules::HEARD_WORD];
+    if (!ctx || !rules::wordOf(e.kind, e.word, w, sizeof w)) return;
+    ((LocalRules*)ctx)->inbox_.push(e.entity, w, (uint32_t)millis());
+  }
   bool statsDirty_ = false;
   uint32_t statsAt_ = 0;
 
@@ -607,7 +618,7 @@ class LocalRules : public Module {
     n_ = loadRules(rules_);
     for (size_t i = 0; i < n_; i++) rules::resetRun(&run_[i]);
     loadStats();
-    cursor_ = localevents::last();   // only what happens from now on
+    cursor_ = inbox_.last();   // only what happens from now on
     if (announce) emitAll("added");
   }
 

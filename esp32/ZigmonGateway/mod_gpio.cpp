@@ -641,7 +641,7 @@ class Gpio : public Module {
           r.changedAt = nowUnix();
           char eid[32];
           entId(it.id, eid);
-          localevents::publish(eid, r.value ? "on" : "off", now);
+          localevents::publish(localevents::Event{eid, localevents::K_BINARY, r.value ? "on" : "off", 0, nowUnix()});
           emit(i);
         }
         if (it.kind == gpio::K_BUTTON) {
@@ -696,7 +696,10 @@ class Gpio : public Module {
     r.pressAt = nowUnix();
     char eid[32];
     entId(it.id, eid);
-    localevents::publish(eid, gpio::pressName(p), now);   // for the gateway's own rules
+    // for the gateway's own rules, in the words of the board button (core_localevents.h)
+    localevents::publish(localevents::Event{eid, localevents::K_PRESS,
+                                            p == gpio::PR_DOUBLE ? "double_press" : p == gpio::PR_LONG ? "long_press" : "press",
+                                            p == gpio::PR_DOUBLE ? 2 : 1, nowUnix()});
     // for ZIGMon: a press of the module's receiver, the word "<name> <type>" (PROTOCOL.md 11.5.4, 14.3)
     JsonDocument d(jsonAlloc());
     d["module"] = MOD;

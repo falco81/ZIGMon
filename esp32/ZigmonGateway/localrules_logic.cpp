@@ -1,6 +1,8 @@
 // ZIGMon ESP32 Gateway - local rules (see localrules_logic.h). Portable.
 #include "localrules_logic.h"
 
+#include "core_localevents.h"
+
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -205,6 +207,7 @@ bool onPress(const Rule& r, const char* entity, const char* kind) {
   if (r.trigger != T_PRESS || !entity || !kind || strcmp(entity, r.source) != 0) return false;
   switch (r.match) {
     case M_ANY: return strcmp(kind, "single") == 0 || strcmp(kind, "double") == 0 || strcmp(kind, "long") == 0 ||
+                       strcmp(kind, "triple") == 0 ||
                        strcmp(kind, "press") == 0;
     case M_SINGLE: return strcmp(kind, "single") == 0 || strcmp(kind, "press") == 0;
     case M_DOUBLE: return strcmp(kind, "double") == 0;
@@ -267,6 +270,75 @@ void fired(Run& run, uint32_t nowMs, uint32_t unixNow) {
   run.hasFired = true;
   run.count++;
   run.firedAt = unixNow;
+}
+
+// ---- (1.3.0) the inbox ----------------------------------------------------------------------------------------
+
+namespace {
+void putText(char* dst, size_t cap, const char* src) {
+  size_t n = src ? strlen(src) : 0;
+  if (n >= cap) n = cap - 1;
+  if (n) memcpy(dst, src, n);
+  dst[n] = 0;
+}
+}  // namespace
+
+uint32_t Inbox::push(const char* entity, const char* kind, uint32_t nowMs) {
+  Heard& e = ring_[seq_ % RING];
+  seq_++;
+  if (seq_ == 0) seq_ = 1;
+  e.seq = seq_;
+  e.atMs = nowMs;
+  putText(e.entity, sizeof e.entity, entity);
+  putText(e.kind, sizeof e.kind, kind);
+  return seq_;
+}
+
+bool Inbox::next(uint32_t* cursor, Heard* out, bool* lost) const {
+  if (lost) *lost = false;
+  if (!cursor || *cursor >= seq_) return false;
+  uint32_t want = *cursor + 1;
+  uint32_t oldest = seq_ > RING ? seq_ - (uint32_t)RING + 1 : 1;
+  if (want < oldest) {
+    want = oldest;
+    if (lost) *lost = true;
+  }
+  const Heard& e = ring_[(want - 1) % RING];
+  if (e.seq != want) return false;
+  if (out) *out = e;
+  *cursor = want;
+  return true;
+}
+
+void Inbox::reset() {
+  memset(ring_, 0, sizeof ring_);
+  seq_ = 0;
+}
+
+bool wordOf(uint8_t kind, const char* word, char* out, size_t cap) {
+  if (!word || !*word || !out || cap < 2) return false;
+  switch (kind) {
+    case localevents::K_PRESS: {
+      const char* w = word;
+      if (!strcmp(word, "press")) w = "single";
+      else if (!strcmp(word, "long_press") || !strcmp(word, "hold_press")) w = "long";
+      size_t n = strlen(w);
+      const char* suf = "_press";
+      size_t sl = strlen(suf);
+      if (w == word && n > sl && !strcmp(w + n - sl, suf)) n -= sl;   // "double_press" -> "double"
+      if (n >= cap) n = cap - 1;
+      memcpy(out, w, n);
+      out[n] = 0;
+      return true;
+    }
+    case localevents::K_BINARY:
+    case localevents::K_COMMAND:
+    case localevents::K_STATE:
+      putText(out, cap, word);
+      return true;
+    default:
+      return false;
+  }
 }
 
 }  // namespace rules

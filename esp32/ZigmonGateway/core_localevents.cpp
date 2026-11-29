@@ -1,56 +1,61 @@
 // ZIGMon ESP32 Gateway - local events (see core_localevents.h). Portable.
 #include "core_localevents.h"
 
-#include <string.h>
-
 namespace gw {
 namespace localevents {
 
 namespace {
-Event g_ring[RING];
-uint32_t g_seq = 0;
-
-void put(char* dst, size_t cap, const char* src) {
-  size_t n = src ? strlen(src) : 0;
-  if (n >= cap) n = cap - 1;
-  if (n) memcpy(dst, src, n);
-  dst[n] = 0;
-}
+struct Sub {
+  Fn fn;
+  void* ctx;
+};
+Sub g_subs[MAX_SUBSCRIBERS];
+size_t g_n = 0;
+uint32_t g_count = 0;
 }  // namespace
 
-uint32_t publish(const char* entity, const char* kind, uint32_t nowMs) {
-  Event& e = g_ring[g_seq % RING];
-  g_seq++;
-  if (g_seq == 0) g_seq = 1;
-  e.seq = g_seq;
-  e.atMs = nowMs;
-  put(e.entity, sizeof e.entity, entity);
-  put(e.kind, sizeof e.kind, kind);
-  return g_seq;
+const char* kindName(uint8_t k) {
+  switch (k) {
+    case K_PRESS: return "press";
+    case K_BINARY: return "binary";
+    case K_DIMMER: return "dimmer";
+    case K_COMMAND: return "command";
+    case K_STATE: return "state";
+    default: return "";
+  }
 }
 
-bool next(uint32_t* cursor, Event* out, bool* lost) {
-  if (lost) *lost = false;
-  if (!cursor || *cursor >= g_seq) return false;
-  uint32_t want = *cursor + 1;
-  uint32_t oldest = g_seq > RING ? g_seq - RING + 1 : 1;
-  if (want < oldest) {
-    want = oldest;
-    if (lost) *lost = true;
-  }
-  const Event& e = g_ring[(want - 1) % RING];
-  if (e.seq != want) return false;
-  if (out) *out = e;
-  *cursor = want;
+bool subscribe(Fn fn, void* ctx) {
+  if (!fn) return false;
+  for (size_t i = 0; i < g_n; i++)
+    if (g_subs[i].fn == fn && g_subs[i].ctx == ctx) return false;
+  if (g_n >= MAX_SUBSCRIBERS) return false;
+  g_subs[g_n++] = Sub{fn, ctx};
   return true;
 }
 
-uint32_t last() { return g_seq; }
-
-void reset() {
-  memset(g_ring, 0, sizeof g_ring);
-  g_seq = 0;
+void unsubscribe(Fn fn, void* ctx) {
+  for (size_t i = 0; i < g_n; i++) {
+    if (g_subs[i].fn != fn || g_subs[i].ctx != ctx) continue;
+    for (size_t k = i + 1; k < g_n; k++) g_subs[k - 1] = g_subs[k];
+    g_n--;
+    return;
+  }
 }
+
+size_t publish(const Event& e) {
+  g_count++;
+  if (!e.entity || !e.word) return 0;
+  // a copy of the table: a subscriber may unsubscribe itself while it runs
+  Sub now[MAX_SUBSCRIBERS];
+  size_t n = g_n;
+  for (size_t i = 0; i < n; i++) now[i] = g_subs[i];
+  for (size_t i = 0; i < n; i++) now[i].fn(e, now[i].ctx);
+  return n;
+}
+
+size_t subscribers() { return g_n; }
+uint32_t published() { return g_count; }
 
 }  // namespace localevents
 }  // namespace gw

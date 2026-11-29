@@ -68,6 +68,22 @@ struct Slot {
 };
 void slot(const char* label, Slot* out);
 
+// (1.3.0) What the other app slot holds: our firmware (its image carries the ZGWFW1 marker) or another
+// one - SLZB OS stays there when our image is flashed with SLZB OS's own web page, and our first update
+// overwrites it. Checked once, some 20 s after the start (a few MB read), and after each update.
+struct OtherSlot {
+  bool checked;     // the check ran
+  bool image;       // there is an image
+  bool ours;        // ... and it is ours
+  uint32_t imageLen;
+  char label[17];
+  char version[33]; // the IDF's version text of another firmware ("vb01dda1"), ours as recorded
+};
+void otherSlot(OtherSlot* out);
+// Boots the other firmware once it is not ours: the boot partition set to it, a restart (no trial: the
+// other firmware does not confirm itself to us). 0 or the HTTP status.
+int bootOther(const char* who, String& err);
+
 // GET /zigmon/v1/firmware and GET /api/fw (PROTOCOL.md 10.2, 10.4.4).
 void status(JsonObject o);
 void printStatus(Print& p);          // the CLI's `fw`

@@ -217,8 +217,8 @@ try:
     code, out = esp({'action': 'config_set', 'id': HALL_ID, 'section': 'gpio', 'values': {'items': new}})
     check(code == 200 and any(x.get('name') == 'Garage contact' for x in hall.items('gpio'))
           and any(x.get('id') == 'relay' for x in hall.items('gpio')), 'saved, the ids kept: %s %r' % (code, hall.items('gpio')))
-    check(any(s['id'] == 'wifinets' for s in cfg.get('sections') or []) and any(s['id'] == 'health' for s in cfg.get('sections') or []),
-          'the wifinets and health sections')
+    check(any(s['id'] == 'wifinets' for s in cfg.get('sections') or []) and any(s['id'] == 'recovery' for s in cfg.get('sections') or []),
+          'the wifinets and recovery sections')
 
     print('the Stream Deck')
     items = {x['id']: x for x in d._deck_esp_items({})}

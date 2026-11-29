@@ -17,6 +17,7 @@
 #include "core_mem.h"
 #include "core_net.h"
 #include "core_otalogic.h"
+#include "core_partlogic.h"
 #include "core_signal.h"
 #include "core_sys.h"
 #include "core_util.h"
@@ -192,6 +193,38 @@ void setLast(bool ok, const char* msg) {
 
 const esp_partition_t* running() { return esp_ota_get_running_partition(); }
 const esp_partition_t* other() { return esp_ota_get_next_update_partition(nullptr); }
+
+// (1.3.0) the other slot's image: ours or another firmware's (core_ota.h, OtherSlot)
+struct OtherScan {
+  bool checked = false;
+  bool image = false;
+  bool ours = false;
+  uint32_t len = 0;
+  const esp_partition_t* part = nullptr;
+  char version[33] = {0};
+};
+OtherScan g_other;
+bool readSlot(void* ctx, uint32_t off, void* buf, size_t n) {
+  return esp_partition_read((const esp_partition_t*)ctx, off, buf, n) == ESP_OK;
+}
+void scanOther() {
+  OtherScan s;
+  s.checked = true;
+  const esp_partition_t* o = other();
+  if (o && o != esp_ota_get_running_partition()) {
+    s.part = o;
+    s.len = part::imageSize(readSlot, const_cast<esp_partition_t*>(o), o->size);
+    s.image = s.len != 0;
+    if (s.image) s.ours = part::hasMarker(readSlot, const_cast<esp_partition_t*>(o), s.len);
+    esp_app_desc_t d;
+    if (s.image && esp_ota_get_partition_description(o, &d) == ESP_OK) copyStr(s.version, sizeof s.version, d.version);
+  }
+  Guard gd;
+  g_other = s;
+  if (s.image && !s.ours)
+    LOGI("ota", "the other slot (%s) holds another firmware (%s, %lu KB): the next update overwrites it", o->label,
+         s.version[0] ? s.version : "?", (unsigned long)(s.len / 1024));
+}
 const esp_partition_t* byLabel(const char* label) {
   if (!label || !*label) return nullptr;
   return esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, label);
@@ -430,6 +463,13 @@ void loop() {
       copyStr(why, sizeof why, g.revertWhy);
     }
   }
+  // (1.3.0) the other slot, once, 20 s after the start and when no update runs (a few MB read)
+  bool scan = false;
+  {
+    Guard gd;
+    scan = !g_other.checked && g.st == St::Idle && millis() > 20000;
+  }
+  if (scan) scanOther();
   if (a == VerifyTimer::Action::MarkValid) confirmNow(who);
   else if (a == VerifyTimer::Action::Revert) {
     char w[64];
@@ -508,6 +548,7 @@ int beginUpdate(By by, const BeginArgs& a, String& err, bool* downgradeRequired)
   g.lastMono = monoS();
   g.writing = g.abortPending = false;
   g.st = St::Receiving;
+  g_other = OtherScan();   // (1.3.0) the other slot is being overwritten: checked again after
   g.req = false;   // the update asked for (or another one) has started
   LOGI("ota", "update to %s from %s: %lu bytes into %s%s", a.version, byWords(by), (unsigned long)a.size, target->label,
        a.downgrade ? " (a downgrade)" : "");
@@ -766,6 +807,47 @@ void slot(const char* label, Slot* out) {
   out->valid = pi.valid;
 }
 
+void otherSlot(OtherSlot* out) {
+  memset(out, 0, sizeof *out);
+  Guard gd;
+  out->checked = g_other.checked;
+  out->image = g_other.image;
+  out->ours = g_other.ours;
+  out->imageLen = g_other.len;
+  if (g_other.part) copyStr(out->label, sizeof out->label, g_other.part->label);
+  copyStr(out->version, sizeof out->version, g_other.version);
+}
+
+int bootOther(const char* who, String& err) {
+  const esp_partition_t* back;
+  {
+    Guard gd;
+    if (g.st != St::Idle || g.revertQueued) {
+      err = String("an update is in progress (") + stateName() + ")";
+      return 409;
+    }
+    if (!g_other.checked) { err = "the other slot is still being checked: try again in a few seconds"; return 409; }
+    if (!g_other.image || !g_other.part) { err = "the other slot holds no firmware"; return 409; }
+    if (g_other.ours) { err = "the other slot holds this firmware: use Roll back"; return 409; }
+    back = g_other.part;
+    g.st = St::Rebooting;
+  }
+  esp_err_t e = esp_ota_set_boot_partition(back);
+  Guard gd;
+  if (e != ESP_OK) {
+    g.st = St::Idle;
+    err = String("the other firmware does not verify (") + esp_err_to_name(e) + ")";
+    return 409;
+  }
+  char msg[200];
+  snprintf(msg, sizeof msg, "booting the other firmware in %s (%s, %s): ZIGMon's gateway firmware stays in the running slot",
+           back->label, g_other.version[0] ? g_other.version : "?", who);
+  setLast(true, msg);
+  LOGW("ota", "%s", msg);
+  defer(Deferred::Reboot, 1000);
+  return 0;
+}
+
 bool pendingVerify() {
   Guard gd;
   return g.verify.pending();
@@ -897,6 +979,15 @@ void status(JsonObject o) {
     x["build"] = pi.build;
     x["valid"] = pi.valid;
     x["partition"] = oth->label;
+    if (g_other.checked && g_other.part == oth) {   // (1.3.0) ours, or another firmware (SLZB OS)
+      x["checked"] = true;
+      x["image"] = g_other.len;
+      x["zigmon"] = g_other.image && g_other.ours;
+      x["foreign"] = g_other.image && !g_other.ours;
+      if (g_other.image && !g_other.ours) x["foreign_version"] = g_other.version;
+    } else {
+      x["checked"] = false;
+    }
   } else {
     o["other"] = nullptr;
   }

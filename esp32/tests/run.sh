@@ -41,7 +41,7 @@ echo "== unit tests"
   "$sketch/core_eventring.cpp" "$sketch/core_mem.cpp" "$sketch/core_cliline.cpp" \
   "$sketch/core_authlogic.cpp" "$sketch/yeelock_proto.cpp" "$sketch/yeelock_codes.cpp" \
   "$sketch/core_otalogic.cpp" "$sketch/core_cfgschema.cpp" "$sketch/yeelock_fast.cpp" \
-  -o "$out/unit"
+  "$sketch/button_logic.cpp" "$sketch/core_localevents.cpp" -o "$out/unit"
 # (1.1.0) the ir and rf433 modules' portable parts: code storage, climate, the 433 MHz logic, pins
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_irrf.cpp" "$sketch/irrf_codes.cpp" "$sketch/irrf_logic.cpp" "$sketch/core_pins.cpp" \
@@ -83,7 +83,7 @@ done
 # and is built for the board (-DGW_BOARD), with QSPI PSRAM and DIO flash, listed under board_builds
 # (1.1.1) the flash partitions: names, the app image's size from its headers (also the released one's)
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
-  "$here/test_storage.cpp" "$sketch/core_partlogic.cpp" -o "$out/unit_storage"
+  "$here/test_storage.cpp" "$sketch/core_partlogic.cpp" "$sketch/core_saf.cpp" -o "$out/unit_storage"
 "$out/unit_storage" "$here"/../dist/ZigmonGateway-*-esp32s3.bin
 python3 - "$here/../../tools/build-firmware.sh" "$here/../dist/firmware.json" <<'PY'
 import json, os, re, sys
@@ -137,13 +137,13 @@ PY
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_ble.cpp" "$sketch/ble_adv.cpp" "$sketch/blesense_parse.cpp" "$sketch/blepresence_logic.cpp" \
-  -o "$out/ble"
+  "$sketch/core_aesccm.cpp" "$sketch/core_bleduty.cpp" -o "$out/ble"
 "$out/ble"
 # (1.1.1) what a BLE device is: names, makers, iBeacon/Eddystone/Apple/Microsoft/Google/... kinds
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_bleident.cpp" "$sketch/ble_ident.cpp" "$sketch/ble_adv.cpp" "$sketch/blesense_parse.cpp" "$sketch/blepresence_logic.cpp" \
-  -o "$out/bleident"
+  "$sketch/core_aesccm.cpp" -o "$out/bleident"
 "$out/bleident"
 
 echo

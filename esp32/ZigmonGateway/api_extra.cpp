@@ -1,6 +1,6 @@
-// ZIGMon ESP32 Gateway - (1.3) the routes of the fallback Wi-Fi networks, health and safe mode, and the
+// ZIGMon ESP32 Gateway - (1.3) the routes of the fallback Wi-Fi networks, restarts and recovery (safe mode), and the
 // configuration backup, for both APIs (PROTOCOL.md 14.6, 14.7, 15):
-//   web UI (session + CSRF)  GET/POST /api/wifi/nets, GET/POST /api/health, POST /api/health/leave-safe,
+//   web UI (session + CSRF)  GET/POST /api/wifi/nets, GET/POST /api/recovery, POST /api/recovery/leave-safe,
 //                            /api/backup/{info,export,chunk,preview,apply,clear}
 //   ZIGMon (signed)          /zigmon/v1/backup/{info,export,chunk,preview,apply,clear}
 #include "api.h"
@@ -36,7 +36,7 @@ bool extraWeb(const char* route, bool post, JsonObjectConst in, https::Response&
     okDoc(r, d);
     return true;
   }
-  if (!strcmp(route, "/health")) {
+  if (!strcmp(route, "/recovery")) {
     if (post) {
       String err;
       int st = health::set(in, "web UI", err);
@@ -47,7 +47,7 @@ bool extraWeb(const char* route, bool post, JsonObjectConst in, https::Response&
     okDoc(r, d);
     return true;
   }
-  if (!strcmp(route, "/health/leave-safe") && post) {
+  if (!strcmp(route, "/recovery/leave-safe") && post) {
     if (!health::safeMode()) { https::error(r, 409, "not in safe mode"); return true; }
     health::leaveSafeMode("the web UI");
     r.body = "{\"ok\":true,\"rebooting\":true}";

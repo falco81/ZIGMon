@@ -875,26 +875,57 @@ static void testRules() {
   rules::Rule back;
   CHECK(rn && rules::decode(rec, rn, &back) && back.threshold == 21.5f && strcmp(back.target, "gpio.relay") == 0);
 
-  printf("local events: the ring and the cursors\n");
-  localevents::reset();
+  printf("local rules: the inbox of local events, and their words\n");
+  rules::Inbox box;
   uint32_t cur = 0;
-  localevents::Event e;
-  CHECK(!localevents::next(&cur, &e));
-  localevents::publish("gpio.button", "double", 10);
-  localevents::publish("button", "long", 20);
-  CHECK(localevents::next(&cur, &e) && strcmp(e.entity, "gpio.button") == 0 && strcmp(e.kind, "double") == 0);
-  CHECK(localevents::next(&cur, &e) && strcmp(e.entity, "button") == 0 && e.atMs == 20);
-  CHECK(!localevents::next(&cur, &e));
-  uint32_t late = localevents::last();
-  for (int i = 0; i < 40; i++) localevents::publish("gpio.x", "single", (uint32_t)i);
+  rules::Heard e;
+  CHECK(!box.next(&cur, &e));
+  box.push("gpio.button", "double", 10);
+  box.push("button.boot", "long", 20);
+  CHECK(box.next(&cur, &e) && strcmp(e.entity, "gpio.button") == 0 && strcmp(e.kind, "double") == 0);
+  CHECK(box.next(&cur, &e) && strcmp(e.entity, "button.boot") == 0 && e.atMs == 20);
+  CHECK(!box.next(&cur, &e));
+  uint32_t late = box.last();
+  for (int i = 0; i < 40; i++) box.push("gpio.x", "single", (uint32_t)i);
   bool lost = false;
-  CHECK(localevents::next(&late, &e, &lost) && lost && e.seq == localevents::last() - localevents::RING + 1);
+  CHECK(box.next(&late, &e, &lost) && lost && e.seq == box.last() - rules::Inbox::RING + 1);
   char longName[80];
   memset(longName, 'a', sizeof longName - 1);
   longName[79] = 0;
-  localevents::publish(longName, "single");
-  uint32_t c2 = localevents::last() - 1;
-  CHECK(localevents::next(&c2, &e) && strlen(e.entity) == localevents::ENTITY_LEN - 1);
+  box.push(longName, "single", 0);
+  uint32_t c2 = box.last() - 1;
+  CHECK(box.next(&c2, &e) && strlen(e.entity) == rules::HEARD_ENTITY - 1);
+  char w[rules::HEARD_WORD];
+  CHECK(rules::wordOf(localevents::K_PRESS, "press", w, sizeof w) && strcmp(w, "single") == 0);
+  CHECK(rules::wordOf(localevents::K_PRESS, "double_press", w, sizeof w) && strcmp(w, "double") == 0);
+  CHECK(rules::wordOf(localevents::K_PRESS, "triple_press", w, sizeof w) && strcmp(w, "triple") == 0);
+  CHECK(rules::wordOf(localevents::K_PRESS, "long_press", w, sizeof w) && strcmp(w, "long") == 0);
+  CHECK(rules::wordOf(localevents::K_PRESS, "hold_press", w, sizeof w) && strcmp(w, "long") == 0);
+  CHECK(rules::wordOf(localevents::K_BINARY, "on", w, sizeof w) && strcmp(w, "on") == 0);
+  CHECK(!rules::wordOf(localevents::K_DIMMER, "rotate_left", w, sizeof w));
+  CHECK(!rules::wordOf(localevents::K_PRESS, nullptr, w, sizeof w));
+  // the whole way: a subscriber that copies (as mod_localrules does), a BLE button's and a GPIO button's press
+  struct Ctx {
+    rules::Inbox* box;
+    static void fn(const localevents::Event& ev, void* c) {
+      char ww[rules::HEARD_WORD];
+      if (rules::wordOf(ev.kind, ev.word, ww, sizeof ww)) ((Ctx*)c)->box->push(ev.entity, ww, 5);
+    }
+  };
+  rules::Inbox heard;
+  Ctx ctx{&heard};
+  CHECK(localevents::subscribe(Ctx::fn, &ctx));
+  localevents::publish(localevents::Event{"blesense.hall_button", localevents::K_PRESS, "double_press", 2, 0});
+  localevents::publish(localevents::Event{"blesense.hall_dimmer", localevents::K_DIMMER, "rotate_left", 3, 0});
+  localevents::publish(localevents::Event{"gpio.doorbell", localevents::K_PRESS, "long_press", 1, 0});
+  localevents::unsubscribe(Ctx::fn, &ctx);
+  uint32_t hc = 0;
+  rules::Rule pr = mkRule(rules::T_PRESS);
+  snprintf(pr.source, sizeof pr.source, "blesense.hall_button");
+  pr.match = rules::M_DOUBLE;
+  CHECK(heard.next(&hc, &e) && rules::onPress(pr, e.entity, e.kind));
+  CHECK(heard.next(&hc, &e) && strcmp(e.entity, "gpio.doorbell") == 0 && strcmp(e.kind, "long") == 0);
+  CHECK(!heard.next(&hc, &e));   // the dimmer's turn is no rule's
 }
 
 static void testHealth() {

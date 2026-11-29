@@ -54,7 +54,7 @@ bool namespaceIncluded(const char* ns) {
 const char* sectionTitle(const char* ns) {
   if (eq(ns, "zgw")) return "Network, names, time and the admin password";
   if (eq(ns, "zgw_wifi")) return "More Wi-Fi networks";
-  if (eq(ns, "zgw_health")) return "Health and recovery";
+  if (eq(ns, "zgw_health")) return "Restarts and recovery";
   if (eq(ns, "zgw_gh")) return "Updates from GitHub";
   return nullptr;
 }

@@ -7,7 +7,7 @@ faked for ZIGMon's side: a subclass of mockesp.FakeGateway.
     i2c         a BME280 and an SCD41 (sensor, value_attr = the main quantity)
     onewire     a DS18B20 (sensor, value_attr "temperature")
     localrules  a rule (switch); localrule_fired events
-    wifinets, health: core sections of GET/POST /config described like a module's
+    wifinets, recovery: core sections of GET/POST /config described like a module's
     backup      GET /backup/info, POST /backup/export {"secrets","key"}, /backup/chunk?offset, /backup/preview,
                 /backup/apply - the real file format: sections of NVS entries, the secrets sealed with
                 AES-256-GCM under PBKDF2-HMAC-SHA256 of the key (the cryptography package), the config hash
@@ -90,7 +90,7 @@ class GenericGateway(mockesp.FakeGateway):
                        'onewire.boiler': 58.44}
         self.gen_cmds = []
         self.cfg_extra = {'wifinets': {'main_priority': 1, 'net2_ssid': 'Upstairs', 'net2_priority': 2, 'switch_back': True},
-                          'health': {'weekly_reboot': False, 'watchdog': 'off', 'watchdog_min': 30}}
+                          'recovery': {'weekly_reboot': False, 'watchdog': 'off', 'watchdog_min': 30}}
 
     # ---- what the tests turn ----
     def wipe(self):
@@ -315,7 +315,7 @@ class GenericGateway(mockesp.FakeGateway):
     # ---- the routes ----
     def answer(self, h, status, obj, nonce=None, sign=True):
         if isinstance(obj, dict) and 'mac_tail' in obj and 'fw' in obj:      # hello: the 1.3 flags
-            obj = dict(obj, backup=1, wifinets=True, health=True, modules=list(MODS) + ['yeelock', 'led'])
+            obj = dict(obj, backup=1, wifinets=True, recovery=True, modules=list(MODS) + ['yeelock', 'led'])
         return mockesp.FakeGateway.answer(self, h, status, obj, nonce, sign)
 
     def handle(self, h, method):

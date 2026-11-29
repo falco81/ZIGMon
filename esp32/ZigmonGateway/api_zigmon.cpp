@@ -6,6 +6,7 @@
 #include "core_board.h"
 
 #include "core_config.h"
+#include "core_datafs.h"
 #include "core_events.h"
 #include "core_health.h"
 #include "core_json.h"
@@ -87,8 +88,61 @@ static void hello(https::Response& r) {
   d["net"] = net::activeName();     // (Ethernet) additive: "eth" | "wifi"
   d["backup"] = 1;                  // (1.3) PROTOCOL.md 15: /backup/*, format 1
   d["wifinets"] = true;             // (1.3) the config section "wifinets"
-  d["health"] = true;               // (1.3) the config section "health"
+  d["recovery"] = true;             // (1.3) the config section "recovery"
   if (health::safeMode()) d["safe_mode"] = true;
+  if (datafs::mounted()) {          // (1.3.0, PROTOCOL.md 5.2) store-and-forward: events waiting
+    d["store_forward"] = true;
+    d["stored"] = (uint32_t)datafs::queued();
+  }
+  serializeJson(d, r.body);
+}
+
+// (1.3.0, PROTOCOL.md 5.2) GET /zigmon/v1/stored?after=<rid>&max=<1-20>: the events kept while ZIGMon was
+// away, oldest first; everything up to `after` is acknowledged (dropped) first. An answer with
+// "more": false and no events means the queue is empty.
+static bool queryU32(httpd_req_t* req, const char* key, uint32_t* out);
+
+struct StoredCtx {
+  JsonArray arr;
+  uint32_t last;
+};
+static void storedOne(uint32_t rid, const char* json, void* ctx) {
+  StoredCtx* c = (StoredCtx*)ctx;
+  JsonDocument one(jsonAlloc());
+  if (deserializeJson(one, json)) return;
+  one["rid"] = rid;
+  c->arr.add(one.as<JsonObjectConst>());
+  c->last = rid;
+}
+
+static void stored(httpd_req_t* req, https::Response& r) {
+  uint32_t after = 0, max = 20;
+  queryU32(req, "after", &after);
+  queryU32(req, "max", &max);
+  if (max > 20) max = 20;
+  events::touchPoll();              // ZIGMon is back: nothing more goes into the queue
+  JsonDocument d(jsonAlloc());
+  d["v"] = 1;
+  JsonArray arr = d["events"].to<JsonArray>();
+  saf::Queue* q = datafs::queue();
+  if (!q) {
+    d["enabled"] = false;
+    d["more"] = false;
+    d["count"] = 0;
+    serializeJson(d, r.body);
+    return;
+  }
+  datafs::lock();
+  if (after) q->ack(after);
+  StoredCtx c{arr, 0};
+  bool more = false;
+  if (max) q->read(after, max, storedOne, &c, &more);
+  d["enabled"] = true;
+  d["more"] = more;
+  d["count"] = (uint32_t)q->count();
+  d["last"] = q->lastRid();
+  d["dropped"] = q->dropped();
+  datafs::unlock();
   serializeJson(d, r.body);
 }
 
@@ -151,6 +205,7 @@ static const struct {
     // (1.3) PROTOCOL.md 15
     {"/zigmon/v1/backup/info", false},     {"/zigmon/v1/backup/export", true},   {"/zigmon/v1/backup/chunk", true},
     {"/zigmon/v1/backup/preview", true},   {"/zigmon/v1/backup/apply", true},    {"/zigmon/v1/backup/clear", true},
+    {"/zigmon/v1/stored", false},
 };
 
 // Frees the raw body of a firmware chunk on every return path.
@@ -251,6 +306,8 @@ esp_err_t zigmon(httpd_req_t* req) {
       else firmware = true;
     } else if (strcmp(route, "/zigmon/v1/hello") == 0 && !post) {
       hello(r);
+    } else if (strcmp(route, "/zigmon/v1/stored") == 0 && !post) {   // (1.3.0)
+      stored(req, r);
     } else if (strcmp(route, "/zigmon/v1/describe") == 0 && !post) {
       describe(r);
     } else if (strcmp(route, "/zigmon/v1/state") == 0 && !post) {

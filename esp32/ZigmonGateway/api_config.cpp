@@ -204,7 +204,7 @@ bool moduleField(JsonObjectConst fs, cfg::Field* f, Opts* opts) {
 }
 
 // (1.3) Sections of the core described like a module's (a schema and values): the fallback Wi-Fi
-// networks and health (PROTOCOL.md 14.6, 14.7).
+// networks and restarts and recovery (PROTOCOL.md 14.6, 14.7; not the module `health`).
 struct XSection {
   const char* id;
   const char* title;
@@ -214,7 +214,7 @@ struct XSection {
 };
 const XSection kXSections[] = {
     {"wifinets", "More Wi-Fi networks", wifimulti::schema, wifimulti::get, wifimulti::set},
-    {"health", "Health and recovery", health::schema, health::get, health::set},
+    {"recovery", "Restarts and recovery", health::schema, health::get, health::set},
 };
 const XSection* xsection(const char* id) {
   for (const XSection& x : kXSections)

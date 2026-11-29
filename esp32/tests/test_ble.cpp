@@ -16,6 +16,9 @@
 #include "../ZigmonGateway/ble_adv.h"
 #include "../ZigmonGateway/blepresence_logic.h"
 #include "../ZigmonGateway/blesense_parse.h"
+#include "../ZigmonGateway/core_aesccm.h"
+#include "../ZigmonGateway/core_bleduty.h"
+#include "vectors_bthome.h"
 
 using namespace gw;
 
@@ -39,7 +42,7 @@ static bleadv::Advert adv(std::initializer_list<int> bytes, int rssi = -60, cons
 
 using namespace blesense;
 enum { T = 0, H, B, V, M, C, L };
-static bool has(const Reading& r, int q) { return r.have & (1u << q); }
+static bool has(const Reading& r, int q) { return (r.have & qbit(q)) != 0; }
 
 static void testAdv() {
   printf("BLE advertisement structures\n");
@@ -316,6 +319,247 @@ static void testPresence() {
   CHECK(!onPacket(k, 127, thr, away, 1, 0) && !k.have);
 }
 
+// ---- (1.3.0) AES-CCM, BTHome complete and encrypted, MiBeacon encrypted, Shelly names, the scan duty -----
+
+static void hexTo(const char* h, uint8_t* out, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    unsigned v;
+    sscanf(h + 2 * i, "%2x", &v);
+    out[i] = (uint8_t)v;
+  }
+}
+
+static void testAes() {
+  printf("AES-128 (FIPS-197 C.1) and AES-CCM (RFC 3610 packet vector #1)\n");
+  uint8_t key[16], in[16], out[16], want[16];
+  hexTo("000102030405060708090a0b0c0d0e0f", key, 16);
+  hexTo("00112233445566778899aabbccddeeff", in, 16);
+  hexTo("69c4e0d86a7b0430d8cdb78070b4c55a", want, 16);
+  aes::Key128 k;
+  aes::expand(key, &k);
+  aes::encryptBlock(k, in, out);
+  CHECK(memcmp(out, want, 16) == 0);
+  uint8_t ck[16], nonce[13], aad[8], pt[23], ct[23], tag[8], back[23], wct[31];
+  for (int i = 0; i < 16; i++) ck[i] = (uint8_t)(0xC0 + i);
+  hexTo("00000003020100a0a1a2a3a4a5", nonce, 13);
+  for (int i = 0; i < 8; i++) aad[i] = (uint8_t)i;
+  for (int i = 0; i < 23; i++) pt[i] = (uint8_t)(8 + i);
+  hexTo("588c979a61c663d2f066d0c2c0f989806d5f6b61dac38417e8d12cfdf926e0", wct, 31);
+  CHECK(aes::ccmEncrypt(ck, nonce, 13, aad, 8, pt, 23, ct, tag, 8));
+  CHECK(memcmp(ct, wct, 23) == 0 && memcmp(tag, wct + 23, 8) == 0);
+  CHECK(aes::ccmDecrypt(ck, nonce, 13, aad, 8, ct, 23, tag, 8, back) && memcmp(back, pt, 23) == 0);
+  ct[3] ^= 1;   // one bit off: refused, and nothing of it is handed out
+  CHECK(!aes::ccmDecrypt(ck, nonce, 13, aad, 8, ct, 23, tag, 8, back));
+  bool zero = true;
+  for (uint8_t b : back) zero = zero && b == 0;
+  CHECK(zero);
+  CHECK(!aes::ccmDecrypt(ck, nonce, 6, aad, 8, ct, 23, tag, 8, back));   // a nonce of 6: not CCM
+  uint8_t pk[16];
+  CHECK(aes::parseKey("231d39c1d7cc1ab1aee224cd096db932", pk) && pk[0] == 0x23 && pk[15] == 0x32);
+  CHECK(aes::parseKey("23:1d:39:c1:d7:cc:1a:b1:ae:e2:24:cd:09:6d:b9:32", pk));
+  CHECK(!aes::parseKey("231d39c1d7cc1ab1aee224cd096db9", pk) && !aes::parseKey("231d39c1d7cc1ab1aee224cd096db932ff", pk) &&
+        !aes::parseKey("zz1d39c1d7cc1ab1aee224cd096db932", pk) && !aes::parseKey(nullptr, pk));
+}
+
+// The service data 0xFCD2 of a vector, as an advertisement.
+static bleadv::Advert btAdv(const unsigned char* d, unsigned n, const char* mac = "54:48:E6:8F:80:A5", const char* name = nullptr) {
+  bleadv::Advert a;
+  memset(&a, 0, sizeof a);
+  bleadv::parseMac(mac, a.mac);
+  a.rssi = -60;
+  a.data[a.len++] = (uint8_t)(n + 3);
+  a.data[a.len++] = 0x16;
+  a.data[a.len++] = 0xD2;
+  a.data[a.len++] = 0xFC;
+  for (unsigned i = 0; i < n; i++) a.data[a.len++] = d[i];
+  if (name) {
+    size_t l = strlen(name);
+    a.data[a.len++] = (uint8_t)(l + 1);
+    a.data[a.len++] = 0x09;
+    for (size_t i = 0; i < l; i++) a.data[a.len++] = (uint8_t)name[i];
+  }
+  return a;
+}
+
+static int qIndex(const char* key) {
+  for (int i = 0; i < N_QUANTITIES; i++)
+    if (strcmp(quantityKey(i), key) == 0) return i;
+  return -1;
+}
+static int bIndex(const char* key) {
+  if (strcmp(key, "battery") == 0) return B_BATTERY_LOW;
+  if (strcmp(key, "battery_charging") == 0) return B_CHARGING;
+  if (strcmp(key, "moisture") == 0) return B_WET;
+  for (int i = 0; i < N_BINARY; i++)
+    if (strcmp(binaryKey(i), key) == 0) return i;
+  return -1;
+}
+
+static void testBtHomeAll() {
+  printf("BTHome v2: every object of the BTHome project's own parser tests (%u frames)\n",
+         (unsigned)(sizeof kBtVectors / sizeof kBtVectors[0]));
+  int checked = 0;
+  for (const BtVector& v : kBtVectors) {
+    Reading r;
+    bleadv::Advert a = btAdv(v.data, v.len);
+    bool ok = parse(a, &r) && r.format == F_BTHOME && !r.encrypted;
+    if (!ok) { printf("  FAIL %s: not parsed\n", v.name); g_fail++; continue; }
+    for (unsigned k = 0; k < v.nv; k++) {
+      // the same key for two objects in their table: mass in kg and lb, distance in mm and m, volume in L and mL
+      std::string key = v.vals[k].key;
+      const uint8_t id = v.data[1] == 0x00 && v.len > 3 ? v.data[3] : v.data[1];
+      if (key == "mass" && id == 0x07) key = "mass_lb";
+      if (key == "distance" && id == 0x41) key = "distance_m";
+      if (key == "volume" && id == 0x48) key = "volume_ml";
+      if (key == "speed" && id == 0x62) key = "speed";
+      int q = qIndex(key.c_str());
+      bool good = q >= 0 && (r.have & qbit(q)) && fabs((double)r.v[q] - v.vals[k].v) <= fabs(v.vals[k].v) * 1e-5 + 0.0006;
+      if (!good) { printf("  FAIL %s: %s = %g (want %g)\n", v.name, key.c_str(), q >= 0 ? (double)r.v[q] : -1.0, v.vals[k].v); g_fail++; }
+      else { g_pass++; checked++; }
+    }
+    for (unsigned k = 0; k < v.nb; k++) {
+      int b = bIndex(v.bins[k].key);
+      bool good = b >= 0 && (r.binHave & (1u << b)) && (((r.binVal >> b) & 1) != 0) == v.bins[k].on;
+      if (!good) { printf("  FAIL %s: binary %s\n", v.name, v.bins[k].key); g_fail++; }
+      else { g_pass++; checked++; }
+    }
+    unsigned bi = 0;
+    for (unsigned k = 0; k < v.ne; k++) {
+      const BtEv& e = v.evs[k];
+      bool good = false;
+      if (strcmp(e.kind, "dimmer") == 0) good = r.hasDimmer && strcmp(dimmerName(r.dimmer), e.type) == 0 && r.dimmerSteps == e.steps;
+      else if (strcmp(e.kind, "command") == 0) good = r.hasCommand && strcmp(commandName(r.command), e.type) == 0;
+      else {
+        while (bi < r.nButtons && !pressName(r.button[bi])) bi++;   // a 0 holds its button's place
+        good = bi < r.nButtons && strcmp(pressName(r.button[bi]), e.type) == 0;
+        bi++;
+      }
+      if (!good) { printf("  FAIL %s: event %s %s\n", v.name, e.kind, e.type); g_fail++; }
+      else { g_pass++; checked++; }
+    }
+  }
+  CHECK(checked > 70);
+  // the place of each button in a frame of several (the Wall Switch 4: 3A 00, 3A 01, 3A 03 = 2 press, 3 triple)
+  static const unsigned char three[] = {0x40, 0x3a, 0x00, 0x3a, 0x01, 0x3a, 0x03};
+  Reading r;
+  CHECK(parse(btAdv(three, sizeof three), &r) && r.nButtons == 3 && r.button[0] == 0 && r.button[1] == P_PRESS && r.button[2] == P_TRIPLE);
+  // every object id of the format has a size: a frame of each id followed by a battery object reads the battery
+  int known = 0;
+  for (int id = 0; id <= 0xFF; id++) {
+    unsigned char f[16] = {0x40, (unsigned char)id};
+    unsigned n = 2;
+    for (int k = 0; k < 8; k++) f[n++] = 0x01;   // enough bytes for any fixed size, a length byte of 1
+    Reading x;
+    if (!parse(btAdv(f, n), &x)) continue;
+    if (x.have || x.binHave || x.nButtons || x.hasDimmer || x.hasCommand || x.hasPacketId || x.deviceType || x.fwVersion || x.text[0]) known++;
+  }
+  CHECK(known >= 0x68 - 10 + 3 - 2);   // 0x00-0x2F (less the unassigned), 0x3A-0x67, 0xF0-0xF2
+  // packet id, device type, firmware version, text
+  static const unsigned char info[] = {0x40, 0x00, 0x21, 0xF0, 0x08, 0x00, 0xF2, 0x01, 0x02, 0x03, 0x53, 0x03, 'h', 'i', '!'};
+  CHECK(parse(btAdv(info, sizeof info), &r) && r.hasPacketId && r.packetId == 0x21 && r.deviceType == 8 && r.fwVersion == 0x030201 &&
+        strcmp(r.text, "hi!") == 0);
+  // the MAC in the payload (info bit 1), as a device on a random address sends it
+  static const unsigned char withMac[] = {0x42, 0xb2, 0x18, 0x8d, 0x38, 0xc1, 0xa4, 0x04, 0x13, 0x8a, 0x01};
+  CHECK(parse(btAdv(withMac, sizeof withMac), &r) && (r.have & qbit(Q_I_PRESSURE)));
+  NEAR(r.v[Q_I_PRESSURE], 1008.83);
+}
+
+static void testBtHomeEncrypted() {
+  printf("BTHome v2 encrypted (AES-CCM, the BTHome example: key 231d39c1..., counter 0x00112233)\n");
+  uint8_t key[16], wrong[16];
+  aes::parseKey("231d39c1d7cc1ab1aee224cd096db932", key);
+  aes::parseKey("814aac74c4f17b6c1581e1ab87816b99", wrong);
+  static const unsigned char enc[] = {0x41, 0xa4, 0x72, 0x66, 0xc9, 0x5f, 0x73, 0x00, 0x11, 0x22, 0x33, 0x78, 0x23, 0x72, 0x14};
+  Reading r;
+  bleadv::Advert a = btAdv(enc, sizeof enc, "54:48:E6:8F:80:A5", "SBHT-003C");
+  CHECK(parse(a, &r) && r.encrypted && !r.decrypted && r.have == 0 && r.counter == 0x33221100);
+  CHECK(parse(a, &r, false, key) && !r.encrypted && r.decrypted && !r.keyFailed);
+  NEAR(r.v[T], 25.06); NEAR(r.v[H], 50.55);
+  CHECK(strcmp(r.model, "Shelly BLU H&T") == 0);
+  CHECK(parse(a, &r, false, wrong) && r.encrypted && r.keyFailed && r.have == 0);
+  // another address: another nonce, the tag does not fit
+  bleadv::Advert b = btAdv(enc, sizeof enc, "54:48:E6:8F:80:A6");
+  CHECK(parse(b, &r, false, key) && r.keyFailed);
+  char s[96];
+  summary(r, s, sizeof s);
+  CHECK(strstr(s, "key") != nullptr);
+  // the counter: a replayed frame is refused, a restarted device accepted
+  CHECK(newCounter(false, 0, 5) && newCounter(true, 5, 6) && !newCounter(true, 6, 6) && !newCounter(true, 900, 500) &&
+        newCounter(true, 900, 3));
+  // the packet id: the same frame repeated is dropped, a new one taken, after 4 s any
+  CHECK(newPacket(false, 0, 0, 7, 100) && !newPacket(true, 7, 100, 7, 600) && newPacket(true, 7, 100, 8, 600) &&
+        !newPacket(true, 7, 100, 6, 600) && newPacket(true, 7, 100, 7, 4200) && newPacket(true, 250, 100, 3, 600));
+}
+
+static void testMiEncrypted() {
+  printf("Xiaomi MiBeacon v4/v5 encrypted (the xiaomi-ble project's published frames and bindkeys)\n");
+  struct V { const char* hex; const char* key; const char* mac; };
+  static const V vs[] = {
+      {"58585b0550f4830238c1a495ef58763c26000097e2abb5", "e9ea895fac7cca6d30532432a516f3a8", "A4:C1:38:02:83:F4"},
+      {"48590312a41b776e7c96add7000000f2bf545b", "b2cf9a553d53571b5657defd582d676e", "2C:11:65:25:70:04"},
+      {"58588b09a3ae2181ecaae40e2c553c040000d28a500c", "017e52d2684779298709b117c0a75a7b", "E4:AA:EC:81:21:AE"},
+  };
+  Reading r;
+  for (int k = 0; k < 3; k++) {
+    uint8_t sd[40], key[16];
+    size_t n = strlen(vs[k].hex) / 2;
+    hexTo(vs[k].hex, sd, n);
+    aes::parseKey(vs[k].key, key);
+    bleadv::Advert a;
+    memset(&a, 0, sizeof a);
+    bleadv::parseMac(vs[k].mac, a.mac);
+    a.data[a.len++] = (uint8_t)(n + 3);
+    a.data[a.len++] = 0x16;
+    a.data[a.len++] = 0x95;
+    a.data[a.len++] = 0xFE;
+    memcpy(a.data + a.len, sd, n);
+    a.len = (uint8_t)(a.len + n);
+    CHECK(parse(a, &r) && r.format == F_MIBEACON && r.encrypted && r.have == 0);
+    CHECK(parse(a, &r, false, key) && r.decrypted && !r.encrypted);
+    if (k == 0) { CHECK(r.have == Q_HUM && strcmp(r.model, "LYWSD03MMC") == 0); NEAR(r.v[H], 46.7); }   // 0x1006: 0x01D3
+    if (k == 1) { CHECK(r.have == Q_HUM && strcmp(r.model, "XMWSDJ04MMC") == 0); NEAR(r.v[H], 45.0); }  // 0x4C08: a float
+    if (k == 2) CHECK((r.binHave & (1u << B_OPENING)) && (r.binVal & (1u << B_OPENING)) && strcmp(r.model, "MCCGQ02HL") == 0);   // 0x1019: 2 = left open
+    key[0] ^= 1;
+    CHECK(parse(a, &r, false, key) && r.keyFailed && r.have == 0 && !r.binHave);
+  }
+}
+
+static void testShelly() {
+  printf("Shelly BLU names\n");
+  CHECK(strcmp(shellyModel("SBHT-003C", 0), "Shelly BLU H&T") == 0);
+  CHECK(strcmp(shellyModel("SBBT-002C", 0), "Shelly BLU Button1") == 0);
+  CHECK(strcmp(shellyModel("SBDW-002C", 0), "Shelly BLU Door/Window") == 0);
+  CHECK(strcmp(shellyModel("SBMO-003Z", 0), "Shelly BLU Motion") == 0);
+  CHECK(strcmp(shellyModel("SBBT-004CEU", 0), "Shelly BLU Wall Switch 4") == 0);
+  CHECK(strcmp(shellyModel("SBBT-004CUS", 0), "Shelly BLU RC Button 4") == 0);
+  CHECK(strcmp(shellyModel("SBTR-001AEU", 0), "Shelly BLU TRV") == 0);
+  CHECK(strcmp(shellyModel("SBDI-003E", 0), "Shelly BLU Distance") == 0);
+  CHECK(strcmp(shellyModel(nullptr, 8), "Shelly BLU TRV") == 0);
+  CHECK(shellyModel("LYWSD03MMC", 0) == nullptr && shellyModel("", 0) == nullptr);
+  // a BLU Button1's press with its name in the scan response: the model, a button
+  static const unsigned char press[] = {0x40, 0x00, 0x52, 0x01, 0x64, 0x3a, 0x01};
+  Reading r;
+  CHECK(parse(btAdv(press, sizeof press, "3C:2E:F5:11:22:33", "SBBT-002C"), &r) && strcmp(r.model, "Shelly BLU Button1") == 0 &&
+        r.nButtons == 1 && r.button[0] == P_PRESS);
+  char s[96];
+  summary(r, s, sizeof s);
+  CHECK(std::string(s) == "100 % \xC2\xB7 button press");
+}
+
+static void testDuty() {
+  printf("the BLE scan's share of the radio\n");
+  bleduty::Duty d = bleduty::choose(true, false, true, false);    // Wi-Fi carries it
+  CHECK(d.windowMs == 40 && d.intervalMs == 100 && d.pct == 40 && strcmp(d.why, "coexistence") == 0);
+  d = bleduty::choose(true, true, false, true);                   // eth_only: the Wi-Fi radio is off
+  CHECK(d.windowMs == 100 && d.pct == 100 && strcmp(d.why, "ethernet") == 0);
+  d = bleduty::choose(true, true, false, false);                  // eth_first, Ethernet up, Wi-Fi idle
+  CHECK(d.pct == 100);
+  d = bleduty::choose(true, true, true, false);                   // both up (Wi-Fi joined as the fallback)
+  CHECK(d.pct == 40 && strcmp(d.why, "wifi in use") == 0);
+  d = bleduty::choose(false, true, false, true);                  // the setting off (the default)
+  CHECK(d.pct == 40 && strcmp(d.why, "setting off") == 0);
+}
+
 int main() {
   testAdv();
   testAtcPvvx();
@@ -325,6 +569,12 @@ int main() {
   testBtHome();
   testOther();
   testPresence();
+  testAes();
+  testBtHomeAll();
+  testBtHomeEncrypted();
+  testMiEncrypted();
+  testShelly();
+  testDuty();
   printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

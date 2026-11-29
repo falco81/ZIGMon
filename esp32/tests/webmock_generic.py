@@ -323,11 +323,11 @@ def api(p, body, raw=None, query=''):
                 nets.append({'n': i, 'ssid': NETS['net%d_ssid' % i], 'priority': NETS['net%d_priority' % i], 'password': NETS['net%d_password' % i],
                              'main': False, 'current': False, 'joining': False, 'fails': 1 if i == 3 else 0, 'retry_in': 24 if i == 3 else 0})
         return 200, {'ok': True, 'settings': NETS, 'networks': nets, 'active': len(nets) > 1}
-    if p == '/health':
+    if p == '/recovery':
         if body is not None:
             HEALTH.update(body)
         return 200, health()
-    if p == '/health/leave-safe':
+    if p == '/recovery/leave-safe':
         return 200, {'ok': True, 'rebooting': True}
     if p == '/backup/info':
         return 200, {'ok': True, 'config_hash': '9f2c41d07a3be55c18d9a0e4b7c6f2a1d3e5f7a9b1c3d5e7f9a1b3c5d7e9f1a3', 'entries': 142, 'upload_cap': 98304, 'format': 1}

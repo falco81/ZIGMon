@@ -305,8 +305,14 @@ bool sensor(const Advert& a, Ident* id) {
   else snprintf(model, sizeof model, "%.27s", src ? src : r.model);
   const bool plant = (r.have & (blesense::Q_MOIST | blesense::Q_COND)) != 0 || strcmp(r.model, "HHCCJCY01") == 0;
   const char* word = plant ? "Plant sensor" : r.encrypted || !(r.have & blesense::Q_TEMP) ? "Sensor" : "Thermometer";
+  // (1.3.0) what it does, from what it sends: a button, a motion or a door/window sensor
+  if (r.nButtons || r.hasDimmer) word = "Button";
+  else if (r.binHave & (1u << blesense::B_MOTION)) word = "Motion sensor";
+  else if (r.binHave & ((1u << blesense::B_WINDOW) | (1u << blesense::B_DOOR) | (1u << blesense::B_OPENING))) word = "Door/window sensor";
   char w[40];
-  snprintf(w, sizeof w, "%.12s (%.24s)", word, model);
+  // (1.3.0) a Shelly BLU device by its own model name ("Shelly BLU H&T"), not "Thermometer (BTHome)"
+  if (strncmp(r.model, "Shelly ", 7) == 0) snprintf(w, sizeof w, "%.39s", r.model);
+  else snprintf(w, sizeof w, "%.18s (%.18s)", word, model);
   setKind(id, K_SENSOR, CAT_SENSOR, w);
   blesense::summary(r, id->detail, sizeof id->detail);
   return true;

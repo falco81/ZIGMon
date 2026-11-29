@@ -53,6 +53,7 @@ uint32_t analogReadMilliVolts(uint8_t pin);
 bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution);
 bool ledcWrite(uint8_t pin, uint32_t duty);
 bool ledcDetach(uint8_t pin);
+float temperatureRead();
 #define HIGH 0x1
 #define LOW 0x0
 void pinMode(uint8_t pin, uint8_t mode);

@@ -20,7 +20,7 @@ const char* safeReason();
 void leaveSafeMode(const char* by);
 void loop();
 
-// ---- settings: the config section "health", the System page ---------------------------------------------
+// ---- settings: the config section "recovery", the System page ---------------------------------------------
 void schema(JsonObject s);
 void get(JsonObject v);
 int set(JsonObjectConst in, const char* by, String& err);

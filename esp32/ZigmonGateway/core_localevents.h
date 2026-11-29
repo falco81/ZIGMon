@@ -1,20 +1,17 @@
-// ZIGMon ESP32 Gateway - local events: presses and edges a module saw, for the gateway's own rules
-// (mod_localrules.cpp). Portable, unit-tested in esp32/tests/test_generic.cpp.
+// ZIGMon ESP32 Gateway - local events (1.3.0): what happens on the gateway itself, for code on the
+// gateway that wants to react to it without going through ZIGMon (the local rules, a module).
 //
-// Tiny on purpose. A module that sees something happen (a GPIO button pressed twice, a BLE button,
-// the gateway's own button) publishes it; a consumer (the local rules) reads what came since its
-// cursor. Nothing is delivered from inside publish(): no callback runs on the publisher's task.
+// Sources today: the board's button (mod_button: "press", "double_press", "long_press", ...), BLE
+// buttons and dimmers (blesense: a Shelly BLU Button's presses), BLE binary sensors (blesense: motion,
+// window, ... "on"/"off") and the gateway's own state changes later on. Each event names its entity
+// (the ZIGMon entity id, "button.boot", "blesense.hall_button"), a kind and a word.
 //
-//   localevents::publish("gpio.doorbell", "double");
-//   ...
-//   uint32_t cur = 0;   // the consumer's cursor
-//   localevents::Event e;
-//   while (localevents::next(&cur, &e)) { ... e.entity, e.kind ... }
+//   localevents::subscribe(fn, ctx)   at most MAX_SUBSCRIBERS; fn runs on the publisher's task WITH
+//                                     the gateway lock held: keep it short, hand slow work to a job
+//   localevents::publish(e)           from a module, with the gateway lock held
 //
-// kind is a word: a press "single" | "double" | "long" (a button), "press" (a button that tells no
-// type), or an edge "on" | "off". The entity is the entity id the press belongs to ("gpio.doorbell",
-// "blesense.remote"), or a module-level source ("button" for the gateway's own button).
-// Call with the gateway lock held (core_sys.h): the ring is not thread-safe by itself.
+// Nothing is queued or kept: a subscriber that is not there misses it. Portable (no Arduino):
+// unit-tested in esp32/tests/test_main.cpp.
 #pragma once
 
 #include <stddef.h>
@@ -23,24 +20,31 @@
 namespace gw {
 namespace localevents {
 
-static const size_t RING = 16;
-static const size_t ENTITY_LEN = 48;
-static const size_t KIND_LEN = 12;
+enum Kind : uint8_t {
+  K_PRESS = 1,      // a button: word = "press", "double_press", "triple_press", "long_press", "hold_press", ...
+  K_BINARY = 2,     // a binary sensor changed: word = "on" | "off"
+  K_DIMMER = 3,     // a dimmer turned: word = "rotate_left" | "rotate_right", value = steps
+  K_COMMAND = 4,    // a remote's command: word = "on", "off", "toggle", "step_up", "step_down"
+  K_STATE = 5,      // any other entity state change worth a rule: word = the new value as text
+};
+const char* kindName(uint8_t k);   // "press", "binary", "dimmer", "command", "state"
 
 struct Event {
-  uint32_t seq;               // 1, 2, ... (never 0)
-  uint32_t atMs;              // millis() when published
-  char entity[ENTITY_LEN];
-  char kind[KIND_LEN];
+  const char* entity;   // "button.boot", "blesense.hall_button2"
+  uint8_t kind;         // Kind
+  const char* word;     // see Kind
+  int32_t value;        // a count (presses, steps), else 0
+  uint32_t at;          // Unix s (0: the clock is not set)
 };
 
-// Copies the event into the ring (the oldest goes when it is full). Returns its seq.
-uint32_t publish(const char* entity, const char* kind, uint32_t nowMs = 0);
-// The next event after *cursor into out, and moves the cursor; false when none is newer. A
-// consumer that fell more than RING behind skips to the oldest one kept (*lost, if given, says so).
-bool next(uint32_t* cursor, Event* out, bool* lost = nullptr);
-uint32_t last();              // the newest seq (0: none yet)
-void reset();                 // tests
+typedef void (*Fn)(const Event& e, void* ctx);
+static const size_t MAX_SUBSCRIBERS = 6;
+
+bool subscribe(Fn fn, void* ctx);    // false when full (or fn is already there)
+void unsubscribe(Fn fn, void* ctx);
+size_t publish(const Event& e);      // returns how many subscribers got it
+size_t subscribers();
+uint32_t published();                // since boot
 
 }  // namespace localevents
 }  // namespace gw

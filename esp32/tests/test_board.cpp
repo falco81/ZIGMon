@@ -148,6 +148,11 @@ static void testPins() {
   // the board's LEDs are allowed although they are strapping pins; elsewhere they are not
   CHECK(board::isBoardLed(S, 46) && board::isBoardLed(S, 45) && !board::isBoardLed(S, 2) && !board::isBoardLed(S, -1));
   CHECK(!board::isBoardLed(G, 46) && !board::isBoardLed(G, 48));
+  // (1.3.0) the LED page by the board: no RGB on the SLZB, its LEDs by name
+  CHECK(!board::hasRgb(S) && board::hasRgb(G));
+  CHECK(strcmp(board::statusLedName(S), "LED1 (status)") == 0 && strcmp(board::linkLedName(S), "LED2 (link)") == 0);
+  CHECK(board::statusLedName(G) == nullptr && board::linkLedName(G) == nullptr);
+  CHECK(S.button == 0 && G.button == 0);
 #if GW_BOARD == GW_BOARD_SLZB06MG26U
   CHECK(led::pin2Problem(46, led::T_ESP32S3, -1) == nullptr);   // LED1: the status LED
   CHECK(led::pin2Problem(45, led::T_ESP32S3, -1) == nullptr);

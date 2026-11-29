@@ -409,7 +409,8 @@ class Lr : public Module, public blescan::Listener {
 
   void begin() override {
     g_self = this;
-    set_ = settingsDefaults();
+    // (1.3.0) a board without a free GPIO header: BLE on, nRF24 off, no pins (lr::settingsDefaults(false))
+    set_ = settingsDefaults(board::gpioProblem(false) == nullptr);
     // the default pins are the generic S3's: on a board whose profile holds one of them (an SLZB's W5500,
     // its radio), none until set
     {

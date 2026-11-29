@@ -19,7 +19,11 @@ scheme, the app slots following the Firmware state ("fw-pending": the running on
 app partition and a SPIFFS one), NVS nearly full in "lowmem". (The board profiles) "slzb" (an SMLIGHT
 SLZB-06Mg26U on Ethernet: DHCP, no Wi-Fi set up, the EFR32 held in reset, 2 MB PSRAM), "slzb-wifi" (the
 same with the cable pulled: Wi-Fi joined as the fallback), "eth-static" (a generic board with a wired
-W5500, Ethernet first, a static address); (1.2.0) "lightremote" (the Light remotes module on: a cloned
+W5500, Ethernet first, a static address); (1.3.0) "slzb-max" (the SLZB on Ethernet using its hardware: the
+board's own LEDs by name, the board button and gateway health on, the data partition in use with events kept for
+ZIGMon, SLZB OS still in the other slot, a core dump SLZB OS left, Shelly BLU sensors - one encrypted with its key,
+a motion sensor, a Wall Switch 4 - the BLE scan at 100 %% on Ethernet, the "Ethernet only" hint), "slzb-max-off" (the
+same gateway before: the data partition not used, no events kept); (1.2.0) "lightremote" (the Light remotes module on: a cloned
 Mi-Light remote, a BLE lamp paired with an id of our own, a remote of learned keys), "lightremote-detect" (the same,
 detecting: remotes heard, 2.4 GHz sniffed, keys caught, a BLE burst), "lightremote-ble" (on, no nRF24L01+: BLE lamps only);
 "lightremote-sniff" (Sniff unknown running: captures counted, nothing recognised), (diagnostics) "lightremote-activity"
@@ -84,7 +88,8 @@ MEM = {'int_total': 327680, 'int_free': 96256, 'int_largest': 45056, 'int_min': 
        'tasks': [{'name': 'gw_ble', 'free': 3420}, {'name': 'gw_poll', 'free': 3804}, {'name': 'gw_net', 'free': 5120},
                  {'name': 'loopTask', 'free': 4688}, {'name': 'httpd', 'free': 4100}, {'name': 'nimble_host', 'free': 1920}]}
 # (the board profiles) the SLZB-06Mg26U and Ethernet
-SLZB = MODE in ('slzb', 'slzb-wifi')
+MAX = MODE in ('slzb-max', 'slzb-max-off')          # (1.3.0)
+SLZB = MODE in ('slzb', 'slzb-wifi') or MAX
 ETH_ON = SLZB or MODE == 'eth-static'
 BOARD = ({'id': 'slzb-06mg26u', 'name': 'SMLIGHT SLZB-06Mg26U', 'ethernet': True, 'gpio_header': False,
           'psram_expected': 2097152, 'psram_mode': 'quad', 'console': 'usb',
@@ -108,7 +113,7 @@ ETH = {'priority': 'eth_first' if ETH_ON else 'wifi', 'mode': 'static' if MODE =
        'ip': '192.168.1.60' if MODE == 'eth-static' else '', 'mask': '255.255.255.0' if MODE == 'eth-static' else '',
        'gw': '192.168.1.1' if MODE == 'eth-static' else '', 'dns_mode': 'auto', 'dns1': '', 'dns2': ''}
 ETH_LINK = MODE != 'slzb-wifi'
-WIFI_SET = MODE not in ('slzb',)
+WIFI_SET = MODE not in ('slzb', 'slzb-max', 'slzb-max-off')
 
 
 def eth_status():
@@ -122,8 +127,11 @@ def eth_status():
 
 
 def eth_json():
+    up = 5400 if MAX and ETH_LINK else 0
     return {'available': True, 'board': BOARD['ethernet'], 'pins_set': BOARD['settings']['eth_cs'] >= 0,
-            'settings': ETH, 'status': eth_status(), 'priorities': ['wifi', 'eth_first', 'eth_only']}
+            'settings': ETH, 'status': eth_status(), 'priorities': ['wifi', 'eth_first', 'eth_only'],
+            # (1.3.0) the hint: an hour on the cable without a drop, on eth_first
+            'up_for': up, 'drops': 0, 'eth_only_hint': bool(BOARD['ethernet'] and ETH['priority'] == 'eth_first' and up >= 3600)}
 
 
 def wifi_up():
@@ -224,6 +232,11 @@ FW = {'running': {'version': '1.0.3', 'chip': 'esp32s3', 'build': NOW() - 3 * 86
           {'version': '1.0.4', 'chip': 'esp32c3', 'build': NOW() - 86400, 'size': 1190000, 'sha256': '77aa' + '00' * 30, 'notes': ''}],
       'request': None}
 FW['running']['board'] = BOARD['id']   # (the board profiles) GET /fw's running.board
+if MAX:   # (1.3.0) flashed with SLZB OS's own web page: SLZB OS is still in the other slot
+    FW['running'].update(version='1.3.0', build=NOW() - 86400)
+    FW.update(other={'version': 'vb01dda1', 'build': 0, 'valid': True, 'partition': 'app1', 'checked': True, 'image': 4404016,
+                     'zigmon': False, 'foreign': True, 'foreign_version': 'vb01dda1'},
+              max_size=0x650000, last=None, offer=[])
 FWX = {'data': bytearray(), 'want': '', 'until': 0.0, 'reboot_until': 0.0, 'next': None}
 if MODE == 'fw-receiving':
     FW.update({'state': 'receiving', 'update': {'version': '1.0.4', 'size': 1318912, 'received': 606208, 'by': 'zigmon', 'downgrade': False},
@@ -269,10 +282,38 @@ def fw_status():
 
 # (1.1.1) the flash and its partitions (core_storage.cpp): the 16 MB scheme of the released build,
 # "16M Flash (3MB APP/9.9MB FATFS)" (app3M_fat9M_16MB.csv), the app slots following FW.
-IMAGE_SIZES = {'1.0.2': 1271808, '1.0.3': 1306624, '1.0.4': 1318912, '1.1.0': 1997472, '1.1.1': 2009440}
+IMAGE_SIZES = {'1.0.2': 1271808, '1.0.3': 1306624, '1.0.4': 1318912, '1.1.0': 1997472, '1.1.1': 2009440, '1.3.0': 2310144,
+               'vb01dda1': 4404016}
+# (1.3.0) the data partition (core_datafs.h) and the core dump SLZB OS left
+DATAFS = {'on': MODE == 'slzb-max', 'queue': 37, 'log': 183552}
+COREDUMP = {'present': MAX, 'size': 51236}
+
+
+def slzb_storage():
+    """(1.3.0) SMLIGHT's own partition table, as SLZB OS left it (our image flashed into app0)."""
+    run, oth = FW['running'], FW['other']
+    parts = [{'label': 'nvs', 'type': 'data', 'subtype': 'nvs', 'kind': 'nvs', 'offset': 0x9000, 'size': 0x5000},
+             {'label': 'otadata', 'type': 'data', 'subtype': 'ota', 'kind': 'otadata', 'offset': 0xe000, 'size': 0x2000},
+             {'label': 'app0', 'type': 'app', 'subtype': 'ota_0', 'kind': 'app', 'offset': 0x10000, 'size': 0x650000, 'running': True, 'boot': True,
+              'next': False, 'version': run['version'], 'image': IMAGE_SIZES['1.3.0'], 'state': 'valid'},
+             {'label': 'app1', 'type': 'app', 'subtype': 'ota_1', 'kind': 'app', 'offset': 0x660000, 'size': 0x650000, 'running': False, 'boot': False,
+              'next': True, 'version': oth['version'], 'image': oth.get('image') or 0, 'state': 'valid'},
+             {'label': 'spiffs', 'type': 'data', 'subtype': 'spiffs', 'kind': 'fs', 'offset': 0xCB0000, 'size': 0x340000, 'fs': 'SPIFFS',
+              'mounted': DATAFS['on'], **({'used_as': 'LittleFS'} if DATAFS['on'] else {})},
+             {'label': 'coredump', 'type': 'data', 'subtype': 'coredump', 'kind': 'coredump', 'offset': 0xFF0000, 'size': 0x10000}]
+    nvs = {'label': 'nvs', 'used': 391, 'free': 239, 'available': 113, 'total': 630, 'namespaces': 14, 'used_pct': 62}
+    data = {'label': 'spiffs', 'fs': 'LittleFS', 'size': 0x340000, 'enabled': DATAFS['on'], 'state': 'mounted' if DATAFS['on'] else 'off'}
+    if DATAFS['on']:
+        data.update(total=3301376, used=618496, log_bytes=DATAFS['log'],
+                    queue={'count': DATAFS['queue'], 'bytes': DATAFS['queue'] * 412, 'dropped': 0, 'first': 1204, 'last': 1204 + DATAFS['queue'] - 1,
+                           'away': DATAFS['queue'] > 0})
+    return {'flash': {'size': 16777216, 'mode': 'DIO', 'speed': 80000000, 'source': 'bootloader', 'header_size': 16777216},
+            'partitions': parts, 'nvs': nvs, 'data': data}
 
 
 def storage():
+    if SLZB:
+        return slzb_storage()
     run, oth = FW['running'], FW['other']
     upd = FW['state'] in ('receiving', 'verifying')
     parts = [{'label': 'nvs', 'type': 'data', 'subtype': 'nvs', 'kind': 'nvs', 'offset': 0x9000, 'size': 0x5000},
@@ -300,7 +341,9 @@ def storage():
     nvs = {'label': 'nvs', 'used': 214, 'free': 416, 'available': 290, 'total': 630, 'namespaces': 9, 'used_pct': 34}
     if MODE == 'lowmem':
         nvs.update(used=571, free=59, available=0, used_pct=91)
-    return {'flash': {'size': 16777216, 'mode': 'QIO', 'speed': 80000000}, 'partitions': parts, 'nvs': nvs}
+    return {'flash': {'size': 16777216, 'mode': 'QIO', 'speed': 80000000, 'source': 'bootloader'}, 'partitions': parts, 'nvs': nvs,
+            'data': {'label': 'spiffs' if MODE == 'fw-nota' else 'ffat', 'fs': 'LittleFS' if MODE == 'fw-nota' else 'FAT', 'size': 0x9E0000,
+                     'enabled': False, 'state': 'off'}}
 
 
 # (1.1.0) updates from GitHub (core_ghupdate.cpp): off by default; "fw-github" has them on and a newer
@@ -455,7 +498,8 @@ FIND = {'start': 0.0, 'stopped': True, 'step': 2.0}   # step: seconds per GPIO (
 if SLZB:   # (the board profiles) no WS2812; LED1 (GPIO 46, active low) shows the status
     LED.update(pin=-1)
     LED2.update(pin=46, low=True, mode='status')
-    LED_MOD['overview'] = {'text': 'Status on GPIO 46 (LED1)', 'level': 'ok'}
+    LED_MOD['overview'] = {'text': 'LED1 (status): status, LED2: link', 'level': 'ok'}
+LINK = {'mode': 'link'}   # (1.3.0) the board's link LED (the SLZB's LED2)
 FIND_PINS = [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 47]
 LED_ENTS = [
     {'id': 'led.status', 'module': 'led', 'type': 'switch', 'name': 'Status LED', 'actions': ['on', 'off'],
@@ -469,6 +513,11 @@ LED_ENTS = [
      'attrs': [{'key': 'mode', 'label': 'Mode', 'type': 'string'}, {'key': 'pin', 'label': 'GPIO', 'type': 'number'},
                {'key': 'active_low', 'label': 'Active low', 'type': 'bool'}]},
     {'id': 'led.red_mode', 'module': 'led', 'type': 'select', 'name': 'Second LED mode', 'actions': ['set'], 'options': ['off', 'on', 'status', 'identify']}]
+if SLZB:   # (1.3.0) the board's names, its link LED
+    LED_ENTS[4] = dict(LED_ENTS[4], name='LED1 (status)')
+    LED_ENTS[5] = dict(LED_ENTS[5], name='LED1 (status) mode')
+    LED_ENTS.append({'id': 'led.link', 'module': 'led', 'type': 'select', 'name': 'LED2 (link) mode', 'actions': ['set'],
+                     'options': ['link', 'off', 'on', 'status', 'identify']})
 IDENT = {'until': 0}
 
 
@@ -483,7 +532,8 @@ def led_states():
         'led.brightness': {'available': ok, 'value': LED['brightness'], 'busy': False, 'last': None},
         'led.red': {'available': ok2, 'value': 'off' if LED2['mode'] == 'off' else 'on', 'busy': False, 'last': None,
                     'attrs': {'mode': LED2['mode'], 'pin': LED2['pin'], 'active_low': LED2['low']}},
-        'led.red_mode': {'available': ok2, 'value': LED2['mode'], 'busy': False, 'last': None}}
+        'led.red_mode': {'available': ok2, 'value': LED2['mode'], 'busy': False, 'last': None},
+        **({'led.link': {'available': True, 'value': LINK['mode'], 'busy': False, 'last': None}} if SLZB else {})}
 
 
 def led_command(eid, action, args):
@@ -503,6 +553,8 @@ def led_command(eid, action, args):
         LED2['mode'] = 'on' if action == 'on' else 'off'
     elif eid == 'led.red_mode':
         LED2['mode'] = v
+    elif eid == 'led.link':
+        LINK['mode'] = v
     elif eid in DEMO_STATES:
         DEMO_STATES[eid]['value'] = v if v is not None else action
 
@@ -546,6 +598,134 @@ LED_SCHEMA = {'settings': [
     {'key': 'pin2_active_low', 'label': 'Second LED is active low', 'type': 'bool'},
     {'key': 'mode2', 'label': 'Second LED mode', 'type': 'select', 'options': [{'value': 'off', 'label': 'Off'}, {'value': 'on', 'label': 'On'},
                                                                                {'value': 'status', 'label': 'Status'}, {'value': 'identify', 'label': 'Identify'}]}]}
+
+
+if SLZB:   # (1.3.0) no WS2812: the board's own LEDs only (mod_led.cpp boardSchema)
+    LED_SCHEMA = {'rgb': False, 'board_leds': [
+        {'key': 'led1', 'name': 'LED1 (status)', 'pin': 46, 'active_low': True, 'role': 'status', 'setting': 'mode2'},
+        {'key': 'led2', 'name': 'LED2 (link)', 'pin': 45, 'active_low': True, 'role': 'link', 'setting': 'link_mode'}],
+        'settings': [
+        {'key': 'mode2', 'label': 'LED1 (status) mode', 'type': 'select', 'help': 'GPIO 46, active low. Status: slow blink while connecting, a flash for a job, fast blink on an error, steady when all is well.',
+         'options': [{'value': 'off', 'label': 'Off'}, {'value': 'on', 'label': 'On'}, {'value': 'status', 'label': 'Status'}, {'value': 'identify', 'label': 'Identify'}]},
+        {'key': 'link_mode', 'label': 'LED2 (link) mode', 'type': 'select', 'help': 'GPIO 45. Link: lit while the Ethernet cable has a link (the default).',
+         'options': [{'value': v, 'label': l} for v, l in (('link', 'Ethernet link'), ('off', 'Off'), ('on', 'On'), ('status', 'Status'), ('identify', 'Identify'))]}]}
+else:
+    LED_SCHEMA = dict(LED_SCHEMA, rgb=True, board_leds=[])
+
+
+# ---- (1.3.0) the board button and gateway health (generic module pages) ----
+BTN_MOD = {'id': 'button', 'name': 'Board button', 'version': '1.0.0', 'icon': 'switch'}
+HEALTH_MOD = {'id': 'health', 'name': 'Gateway health', 'version': '1.0.0', 'icon': 'thermo'}
+BTN = {'press': 'double_press' if MAX else None, 'presses': 14 if MAX else 0, 'at': NOW() - 340 if MAX else None}
+BTN_SET = {'pin': 0, 'active_low': True, 'on_press': 'none', 'on_double': 'led_toggle', 'on_long': 'identify', 'reboot_hold': True, 'factory_hold': False}
+ACTS = [{'value': 'none', 'label': 'Nothing'}, {'value': 'identify', 'label': 'Identify (blink)'}, {'value': 'led_toggle', 'label': 'Toggle the status LED'}]
+BTN_SCHEMA = {'board_button': True, 'board_pin': 0, 'settings': [
+    {'key': 'pin', 'label': 'GPIO', 'type': 'number', 'min': -1, 'max': 48, 'help': "The SLZB-06Mg26U's button is GPIO 0. -1 = none." if SLZB else
+     'GPIO 0 is the BOOT button of the ESP32-S3-DevKitC (keep it released while the board powers up: held, it starts the download mode). -1 = none.'},
+    {'key': 'active_low', 'label': 'Pressed = LOW', 'type': 'bool', 'help': 'A button to ground with the pull-up (the BOOT button): on.'},
+    {'key': 'on_press', 'label': 'A press', 'type': 'select', 'options': ACTS, 'help': 'What a single press does on the gateway (it is a ZIGMon event either way).'},
+    {'key': 'on_double', 'label': 'A double press', 'type': 'select', 'options': ACTS},
+    {'key': 'on_long', 'label': 'A long press (0.8 s)', 'type': 'select', 'options': ACTS},
+    {'key': 'reboot_hold', 'label': 'Restart on a 10 s hold', 'type': 'bool', 'help': 'Held 10 s (the LED blinks and counts down) and let go: the gateway restarts.'},
+    {'key': 'factory_hold', 'label': 'Factory reset on a 20 s hold', 'type': 'bool',
+     'help': 'Held 20 s (past the countdown, the LED flashes fast) and let go: every setting, the pairing and the password are erased. Off by default.'}]}
+BTN_ENTS = [{'id': 'button.boot', 'module': 'button', 'type': 'button', 'input': True, 'name': 'Gateway button' if SLZB else 'BOOT button', 'actions': [],
+             'presses': ['press', 'double_press', 'triple_press', 'long_press'],
+             'attrs': [{'key': 'press', 'label': 'Last press', 'type': 'string'}, {'key': 'presses', 'label': 'Presses', 'type': 'number'},
+                       {'key': 'at', 'label': 'Pressed at', 'type': 'number', 'unit': 's'}], 'confirm': []}]
+HEALTH_SET = {'diagnostics': MAX}
+HEALTH_ENTS = [{'id': 'health.temperature', 'module': 'health', 'type': 'sensor', 'name': 'Gateway chip temperature', 'unit': '°C', 'device_class': 'temperature',
+                'actions': [], 'attrs': [{'key': 'temperature', 'label': 'Temperature', 'type': 'number', 'unit': '°C'}], 'confirm': []},
+               {'id': 'health.diag', 'module': 'health', 'type': 'sensor', 'name': 'Gateway diagnostics', 'unit': 'KB', 'diagnostic': True, 'actions': [],
+                'attrs': [{'key': k, 'label': l, 'type': 'number', 'unit': u} for k, l, u in (('uptime', 'Uptime', 's'), ('heap_free', 'Free internal RAM', 'B'),
+                          ('heap_min', 'Least free internal RAM', 'B'), ('psram_free', 'Free PSRAM', 'B'), ('rssi', 'Wi-Fi signal', 'dBm'), ('link_mbps', 'Ethernet speed', 'Mbit/s'))],
+                'confirm': []}]
+
+
+def btn_states():
+    return {'button.boot': {'available': True, 'value': BTN['press'], 'busy': False, 'last': None,
+                            'attrs': {'press': BTN['press'], 'presses': BTN['presses'], 'at': BTN['at']}}}
+
+
+def health_states():
+    out = {'health.temperature': {'available': True, 'value': 47.3, 'busy': False, 'last': None, 'attrs': {'temperature': 47.3}}}
+    if HEALTH_SET['diagnostics']:
+        out['health.diag'] = {'available': True, 'value': 151, 'busy': False, 'last': None,
+                              'attrs': {'uptime': 93784, 'heap_free': 154624, 'heap_min': 121344, 'psram_free': 1950000, 'rssi': None,
+                                        'link_mbps': 100 if SLZB else None}}
+    return out
+
+
+def small_module(p, body):
+    """(1.3.0) /m/button and /m/health: generic module pages."""
+    for mid, mod, schema, sets, ents, states in (('button', BTN_MOD, BTN_SCHEMA, BTN_SET, lambda: BTN_ENTS, btn_states),
+                                                 ('health', HEALTH_MOD, {'chip_temp': True, 'settings': [
+                                                     {'key': 'diagnostics', 'label': 'Diagnostics', 'type': 'bool',
+                                                      'help': 'A second sensor for ZIGMon: uptime, free memory, the Wi-Fi signal or the Ethernet speed (every 5 minutes).'}]},
+                                                  HEALTH_SET, lambda: HEALTH_ENTS if HEALTH_SET['diagnostics'] else HEALTH_ENTS[:1], health_states)):
+        if p == '/m/' + mid and body is None:
+            return 200, module_answer({'ok': True, 'module': dict(mod), 'schema': schema, 'settings': dict(sets), 'items': [],
+                                       'entities': ents(), 'states': states(), 'discover': {}})
+        if p == '/m/' + mid + '/settings' and body is not None:
+            for k, v in body.items():
+                if k == 'enabled':
+                    ENABLED[mid] = bool(v)
+                elif k in sets:
+                    sets[k] = v
+            return 200, {'ok': True, 'enabled': ENABLED.get(mid, False), 'reboot': False}
+    return None
+
+
+def btn_overview():
+    return {'text': 'GPIO 0, %d presses, last: %s' % (BTN['presses'], BTN['press']) if BTN['press'] else 'GPIO 0, not pressed yet', 'level': 'ok'}
+
+
+# ---- (1.3.0) downloads (core_download.h): a one-time link, the admin password for what holds secrets ----
+DL = {'tickets': {}, 'log': []}
+ADMIN_PASSWORD = 'gateway pass 1'
+
+
+def dl_name(what, label, nvs):
+    host = NET['hostname']
+    if what == 'image':
+        run = FW['running']
+        if label == run['partition']:
+            return 'ZigmonGateway-%s-%s-%s.bin' % (run['version'], BOARD['id'], label)
+        oth = FW['other'] or {}
+        if oth.get('foreign'):
+            return 'other-firmware-%s.bin' % label
+        return 'ZigmonGateway-%s-%s-%s.bin' % (oth.get('version') or 'unknown', BOARD['id'], label)
+    if what == 'part':
+        return '%s-%s.bin' % (host, label)
+    if what == 'flash':
+        return '%s-flash-%s%s.bin' % (host, time.strftime('%Y%m%d', time.gmtime()), '' if nvs else '-nonvs')
+    if what == 'log':
+        return '%s-log.txt' % host
+    return '%s-coredump.bin' % host
+
+
+def dl_offer(body):
+    what, label = body.get('what'), body.get('label') or ''
+    parts = {p['label']: p for p in storage()['partitions']}
+    secret = what in ('flash', 'coredump') or (what == 'part' and parts.get(label, {}).get('kind') in ('nvs', 'nvs_keys', 'coredump'))
+    if what not in ('image', 'part', 'flash', 'log', 'coredump'):
+        return 400, {'ok': False, 'error': 'what: image, part, flash, log or coredump'}
+    if what in ('image', 'part') and label not in parts:
+        return 400, {'ok': False, 'error': 'label: no such partition'}
+    if what == 'image' and not parts[label].get('image'):
+        return 409, {'ok': False, 'error': 'that partition holds no firmware image'}
+    if what == 'log' and not DATAFS['on']:
+        return 409, {'ok': False, 'error': 'the persistent log needs the data partition (System page)'}
+    if what == 'coredump' and not COREDUMP['present']:
+        return 409, {'ok': False, 'error': 'there is no core dump'}
+    if secret and body.get('password') != ADMIN_PASSWORD:
+        return 403, {'ok': False, 'error': 'the admin password is needed for this download (it holds the gateway\'s secrets)'}
+    size = {'image': lambda: parts[label]['image'], 'part': lambda: parts[label]['size'], 'flash': lambda: 16777216,
+            'log': lambda: DATAFS['log'], 'coredump': lambda: COREDUMP['size']}[what]()
+    tok = os.urandom(16).hex()
+    name = dl_name(what, label, body.get('nvs', True) is not False)
+    DL['tickets'][tok] = {'name': name, 'size': size, 'what': what, 'until': time.time() + 60}
+    return 200, {'ok': True, 'url': '/api/dl/' + tok, 'name': name, 'size': size, 'zero_nvs': what == 'flash' and body.get('nvs') is False}
 
 
 # ---- (1.1.0) the ir and rf433 modules: off by default; "irrf" switches both on with made-up units,
@@ -1236,7 +1416,8 @@ def pend():
 
 
 # (1.1.0) the module switch (PROTOCOL.md 11.1): Yeelock and the LED on, as before
-ENABLED = {'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty'), 'blepresence': MODE in ('ble', 'ble-empty')}
+ENABLED = {'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty') or MAX, 'blepresence': MODE in ('ble', 'ble-empty'),
+           'button': MAX, 'health': MAX}
 ENABLED_FIELD = {'key': 'enabled', 'label': 'Module on', 'type': 'bool',
                  'help': 'Off: the module does not run, takes no memory or radio time and has no entities.'}
 
@@ -1278,6 +1459,8 @@ SCAN_FIELDS = lambda what: [
     {'key': 'scan_period', 'label': 'Scan every', 'type': 'number', 'min': 5, 'max': 3600, 'unit': 's',
      'help': 'How often a scan starts. The same as "Scan for" (or less) = listen all the time. It pauses while a lock job runs.'}]
 BS_SCHEMA = {'settings': SCAN_FIELDS('s') + [
+    {'key': 'full_duty', 'label': 'Full radio time on Ethernet', 'type': 'bool',
+     'help': 'While Ethernet carries the gateway and Wi-Fi is idle, the scanner listens all the time instead of 40 ms of every 100. Shared with BLE presence.'},
     {'key': 'devices', 'label': 'Sensors', 'type': 'objects', 'item_label': 'sensor', 'max_items': 20, 'can_add': True, 'web': False}],
     'collection': {'key': 'devices', 'title': 'Sensors', 'item': 'sensor', 'max': 20, 'entity_prefix': 'blesense.',
                    'fields': [{'key': 'name', 'label': 'Name', 'type': 'text', 'required': True, 'max': 32, 'placeholder': 'Living room'},
@@ -1285,10 +1468,13 @@ BS_SCHEMA = {'settings': SCAN_FIELDS('s') + [
                                'pattern': '^([0-9A-Fa-f]{2}[:-]?){5}[0-9A-Fa-f]{2}$', 'placeholder': 'A4:C1:38:12:34:56'},
                               {'key': 'format', 'label': 'Format', 'type': 'select', 'options': [{'value': v, 'label': l} for v, l in FORMATS],
                                'help': 'Any: whichever it sends. Pick one for a Govee H5101/H5102/H5177 without its name in the packets.'},
+                              {'key': 'key', 'label': 'Encryption key', 'type': 'secret', 'max': 40,
+                               'placeholder': '32 hex digits (encrypted BTHome / Xiaomi)',
+                               'help': 'Only for a device that encrypts: the BTHome key (Shelly app: the device\'s encryption key) or the Xiaomi bindkey. Never shown again; - removes it.'},
                               {'key': 'id', 'label': 'ID', 'type': 'slug', 'max': 20, 'create_only': True,
                                'help': 'Part of the entity id blesense.<id>. Leave empty to derive it from the name.'}],
                    'discover': {'label': 'Find sensors', 'hint': 'Listens for 30 s and lists the devices around whose packets it can read.'}}}
-BS_SET = {'scan_window': 30, 'scan_period': 60}
+BS_SET = {'scan_window': 60 if MAX else 30, 'scan_period': 60, 'full_duty': MAX}
 QKEYS = ['temperature', 'humidity', 'battery', 'voltage', 'moisture', 'conductivity', 'illuminance']
 QUNITS = ['°C', '%', '%', 'V', '%', 'µS/cm', 'lx']
 SENSORS = [] if MODE == 'ble-empty' else [
@@ -1303,6 +1489,20 @@ SENSORS = [] if MODE == 'ble-empty' else [
     {'id': 'freezer', 'name': 'Freezer', 'mac': 'E3:60:59:23:12:A0', 'format': 'govee', 'model': 'H5179', 'age': 1300, 'rssi': -91, 'packets': 88,
      'v': {'temperature': -18.62, 'humidity': 61.5, 'battery': 54}, 'stale': True},
 ]
+if MAX:   # (1.3.0) Shelly BLU devices (BTHome v2): one encrypted with its key, a motion sensor, a Wall Switch 4
+    SENSORS = [
+        {'id': 'hall_ht', 'name': 'Hall H&T', 'mac': '7C:C6:B6:61:2A:51', 'format': 'bthome', 'model': 'Shelly BLU H&T', 'age': 12, 'rssi': -61,
+         'packets': 3120, 'key_set': True, 'key': '\u2022\u2022a8', 'v': {'temperature': 22.8, 'humidity': 44, 'battery': 100}},
+        {'id': 'hall_motion', 'name': 'Hall motion', 'mac': '7C:C6:B6:61:2B:0E', 'format': 'bthome', 'model': 'Shelly BLU Motion', 'age': 4, 'rssi': -66,
+         'packets': 911, 'binary': {'motion': True}, 'entities': ['blesense.hall_motion_motion'], 'v': {'battery': 97, 'illuminance': 214}},
+        {'id': 'front_door', 'name': 'Front door', 'mac': '7C:C6:B6:61:2C:93', 'format': 'bthome', 'model': 'Shelly BLU Door/Window', 'age': 31, 'rssi': -74,
+         'packets': 402, 'binary': {'window': False}, 'entities': ['blesense.front_door_window'], 'v': {'battery': 88, 'illuminance': 35, 'rotation': 0.0}},
+        {'id': 'wall_switch', 'name': 'Wall switch', 'mac': '7C:C6:B6:61:2D:47', 'format': 'bthome', 'model': 'Shelly BLU Wall Switch 4', 'age': 340, 'rssi': -69,
+         'packets': 57, 'last_press': {'button': 3, 'press': 'double_press', 'age': 340},
+         'entities': ['blesense.wall_switch_button1', 'blesense.wall_switch_button2', 'blesense.wall_switch_button3', 'blesense.wall_switch_button4'],
+         'v': {'battery': 100}},
+        {'id': 'living_room', 'name': 'Living room', 'mac': 'A4:C1:38:5A:21:0F', 'format': 'pvvx', 'model': 'LYWSD03MMC', 'age': 7, 'rssi': -64, 'packets': 9210,
+         'v': {'temperature': 22.46, 'humidity': 41.8, 'battery': 87, 'voltage': 2.94}}]
 BS_FOUND = [
     {'mac': 'A4:C1:38:5A:21:0F', 'rssi': -63, 'format': 'pvvx', 'format_label': 'PVVX firmware', 'model': 'LYWSD03MMC', 'readable': True,
      'detail': '22.5 °C · 42 % · 87 % · 2.94 V', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC 210F',
@@ -1324,6 +1524,24 @@ BS_FOUND = [
      'title': 'Sensor (Xiaomi LYWSD03MMC)', 'what': 'Sensor (Xiaomi LYWSD03MMC)', 'maker': 'Xiaomi', 'category': 'sensor', 'addr': 'public',
      'rotating': False, 'services': ['MiBeacon']},
 ]
+if MAX:
+    BS_FOUND = [
+        {'mac': '7C:C6:B6:61:2A:51', 'rssi': -60, 'format': 'bthome', 'format_label': 'BTHome v2', 'model': 'Shelly BLU H&T', 'readable': True,
+         'detail': '22.8 \u00b0C \u00b7 44 % \u00b7 100 %', 'label': 'Shelly BLU H&T', 'name': 'BLU H&T 2A51', 'ble_name': 'SBHT-003C',
+         'title': 'SBHT-003C', 'what': 'Shelly BLU H&T', 'maker': 'Shelly', 'category': 'sensor', 'addr': 'public', 'rotating': False, 'services': ['BTHome']},
+        {'mac': '7C:C6:B6:61:2B:0E', 'rssi': -65, 'format': 'bthome', 'format_label': 'BTHome v2', 'model': 'Shelly BLU Motion', 'readable': True,
+         'detail': '97 % \u00b7 214 lx \u00b7 Motion on', 'label': 'Shelly BLU Motion', 'name': 'BLU Motion 2B0E', 'ble_name': 'SBMO-003Z',
+         'title': 'SBMO-003Z', 'what': 'Shelly BLU Motion', 'maker': 'Shelly', 'category': 'sensor', 'addr': 'public', 'rotating': False,
+         'values': {'battery': 97, 'illuminance': 214, 'motion': True}},
+        {'mac': '7C:C6:B6:61:2E:F4', 'rssi': -71, 'format': 'bthome', 'format_label': 'BTHome v2', 'model': 'Shelly BLU Button1', 'readable': True,
+         'detail': '100 % \u00b7 button press', 'label': 'Shelly BLU Button1', 'name': 'BLU Button1 2EF4', 'ble_name': 'SBBT-002C', 'buttons': 1,
+         'title': 'SBBT-002C', 'what': 'Shelly BLU Button1', 'maker': 'Shelly', 'category': 'sensor', 'addr': 'public', 'rotating': False},
+        {'mac': '7C:C6:B6:61:30:1D', 'rssi': -79, 'format': 'bthome', 'format_label': 'BTHome v2', 'model': 'Shelly BLU Door/Window', 'readable': False,
+         'needs_key': True, 'detail': 'encrypted: set its key to read it', 'label': 'Shelly BLU Door/Window', 'name': 'BLU Door/Window 301D',
+         'ble_name': 'SBDW-002C', 'title': 'SBDW-002C', 'what': 'Shelly BLU Door/Window', 'maker': 'Shelly', 'category': 'sensor', 'addr': 'public', 'rotating': False},
+        {'mac': 'A4:C1:38:5A:21:0F', 'rssi': -63, 'format': 'pvvx', 'format_label': 'PVVX firmware', 'model': 'LYWSD03MMC', 'readable': True,
+         'detail': '22.5 \u00b0C \u00b7 42 % \u00b7 87 % \u00b7 2.94 V', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC 210F',
+         'title': 'Thermometer (PVVX)', 'what': 'Thermometer (PVVX)', 'maker': 'Xiaomi', 'category': 'sensor', 'addr': 'public', 'rotating': False}]
 BS_LEARN = {'start': 0.0}
 
 BP_SCHEMA = {'settings': SCAN_FIELDS('p') + [
@@ -1423,7 +1641,9 @@ def bs_entities():
 
 
 def bs_items():
-    return [dict({k: s[k] for k in ('id', 'name', 'mac', 'format', 'model', 'age', 'rssi', 'packets')}, entity='blesense.' + s['id']) for s in SENSORS]
+    return [dict({k: s[k] for k in ('id', 'name', 'mac', 'format', 'model', 'age', 'rssi', 'packets')}, entity='blesense.' + s['id'],
+                 key=s.get('key', ''), key_set=bool(s.get('key_set')), entities=s.get('entities', []),
+                 **{k: s[k] for k in ('binary', 'last_press') if k in s}) for s in SENSORS]
 
 
 def bs_overview():
@@ -1470,7 +1690,9 @@ def ble_api(p, body):
             continue
         sub = p[len('/m/' + mid):]
         on = ENABLED.get(mid)
-        scan = {'scanning': on, 'window': sets['scan_window'], 'period': sets['scan_period'], 'packets': 18342, 'dropped': 0}
+        scan = {'scanning': on, 'window': sets['scan_window'], 'period': sets['scan_period'], 'packets': 18342, 'dropped': 0,
+                # (1.3.0) the radio's share: all of it on Ethernet with Wi-Fi idle, when allowed
+                'duty_pct': 100 if MAX else 40, 'duty_why': 'ethernet' if MAX else 'coexistence', 'full_duty': MAX}
         if sub == '' and body is None:
             disc = dict(learn_state(learn, found, total), scan=scan)
             if mid == 'blesense':
@@ -1526,6 +1748,7 @@ def all_modules():
     mods = [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
     mods += [DEMO_MOD] if MODE == 'generic' else []
     mods += [dict(BS_MOD, overview=bs_overview()), dict(BP_MOD, overview=bp_overview())]
+    mods += [dict(BTN_MOD, overview=btn_overview()), dict(HEALTH_MOD, overview={'text': 'Chip 47.3 \u00b0C' + (', diagnostics on' if HEALTH_SET['diagnostics'] else ''), 'level': 'ok'})]
     return [with_switch(m) for m in mods] + irrf_modules() + gen.modules()
 
 
@@ -1553,6 +1776,20 @@ class H(BaseHTTPRequestHandler):
                 t = {'.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml'}[f.suffix]
                 return self.send(200, f.read_bytes(), t)
             return self.send(404, b'nope', 'text/plain')
+        if p.startswith('/api/dl/'):   # (1.3.0) a download's bytes, once
+            t = DL['tickets'].pop(p[8:], None)
+            if t is None or t['until'] < time.time():
+                return self.send(404, {'ok': False, 'error': 'no such download (it is used once, within 60 s)'})
+            DL['log'].append(t)
+            body = (b'\xe9' + bytes(t['size'] - 1)) if t['what'] == 'image' else bytes(t['size'])
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain' if t['what'] == 'log' else 'application/octet-stream')
+            self.send_header('Content-Disposition', 'attachment; filename="%s"' % t['name'])
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('X-Gw-Size', str(t['size']))
+            self.end_headers()
+            self.wfile.write(body)
+            return None
         return self.api(p[4:], None)
 
     def do_POST(self):
@@ -1568,6 +1805,15 @@ class H(BaseHTTPRequestHandler):
     def api(self, p, body):
         if p == '/session' and FW['state'] == 'rebooting' and FWX['reboot_until'] - 4 < time.time() < FWX['reboot_until']:
             return self.send(503, {'ok': False, 'error': 'restarting'})       # "away" while it restarts
+        if p == '/fw/boot-other' and body is not None:   # (1.3.0)
+            oth = FW['other'] or {}
+            if not oth.get('foreign'):
+                return self.send(409, {'ok': False, 'error': 'the other slot holds this firmware: use Roll back'})
+            if body.get('confirm') is not True:
+                return self.send(400, {'ok': False, 'error': 'confirm: true'})
+            FW['state'] = 'rebooting'
+            FWX['reboot_until'] = time.time() + 3600
+            return self.send(200, {'ok': True, 'rebooting': True})
         if p == '/fw' or p.startswith('/fw/'):
             return self.send(*fw_api(p, body or {}))
         if p == '/session':
@@ -1591,6 +1837,24 @@ class H(BaseHTTPRequestHandler):
         r = gen.api(p, body)
         if r is not None:
             return self.send(*r)
+        r = small_module(p, body)
+        if r is not None:
+            return self.send(*r)
+        if p == '/dl' and body is not None:
+            return self.send(*dl_offer(body))
+        if p == '/system/datafs' and body is not None:
+            if body.get('clear_log'):
+                DATAFS['log'] = 0
+            elif body.get('enabled') is True:
+                if body.get('confirm') != 'erase':
+                    return self.send(400, {'ok': False, 'error': 'type erase to confirm: the partition\'s contents are erased'})
+                DATAFS.update(on=True, queue=0, log=2048)
+            elif body.get('enabled') is False:
+                DATAFS['on'] = False
+            return self.send(200, {'ok': True, 'data': storage()['data']})
+        if p == '/system/coredump/clear' and body is not None:
+            COREDUMP['present'] = False
+            return self.send(200, {'ok': True, 'coredump': {'present': False, 'supported': True}})
         if p == '/overview':
             es = eth_status()
             return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': FW['running']['version'], 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True,
@@ -1671,7 +1935,8 @@ class H(BaseHTTPRequestHandler):
         if p == '/m/led':
             return self.send(200, module_answer({'ok': True, 'module': {k: LED_MOD[k] for k in ('id', 'name', 'version', 'icon')},
                                                  'schema': LED_SCHEMA, 'settings': {'pin': LED['pin'], 'mode': LED['mode'], 'brightness': LED['brightness'], 'color': LED['color'],
-                                                                                    'test': '', 'pin2': LED2['pin'], 'pin2_active_low': LED2['low'], 'mode2': LED2['mode']},
+                                                                                    'test': '', 'pin2': LED2['pin'], 'pin2_active_low': LED2['low'], 'mode2': LED2['mode'],
+                                                                                    **({'link_mode': LINK['mode']} if SLZB else {})},
                                                  'items': [], 'entities': LED_ENTS, 'states': led_states(), 'discover': {}}))
         if p == '/m/yeelock/discover':
             return self.send(200, {'ok': True, 'running': False, 'at': NOW(), 'results': FOUND})
@@ -1708,7 +1973,13 @@ class H(BaseHTTPRequestHandler):
                                    'psram': MEM['psram_total'], 'board': BOARD,
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
-                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM, 'storage': storage()})
+                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM, 'storage': storage(),
+                                   'coredump': ({'present': True, 'supported': True, 'size': COREDUMP['size'], 'task': 'loopTask', 'pc': '0x42019a7c',
+                                                 'cause': 28, 'cause_name': 'LoadProhibited', 'vaddr': '0x00000014',
+                                                 'backtrace': '0x42019a79 0x4201a3c2 0x42008d51 0x4037c1e9', 'bt_corrupted': False,
+                                                 'reason': 'Guru Meditation Error: Core 1 panic\'ed (LoadProhibited). Exception was unhandled.',
+                                                 'app_sha': '5e1f0c2a9b7d4e38', 'ours': False}
+                                                if COREDUMP['present'] else {'present': False, 'supported': True})})
         if p == '/net' and body is not None and 'eth' in body:
             e = body['eth']
             if e.get('priority') not in ('wifi', 'eth_first', 'eth_only'):

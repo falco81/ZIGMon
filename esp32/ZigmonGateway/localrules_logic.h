@@ -101,5 +101,37 @@ bool onOffline(const Rule& r, Run& run, uint32_t offlineS);
 // Records a firing.
 void fired(Run& run, uint32_t nowMs, uint32_t unixNow);
 
+// ---- (1.3.0) what the rules heard of the local events (core_localevents.h) ----------------------------------
+// A subscriber runs on the publisher's task with the gateway lock held, so the module only copies each event
+// here (Inbox::push) and its loop reads them with a cursor (Inbox::next): an action - an IR code, a lamp, a
+// GPIO output that publishes an edge of its own - never runs inside another module's publish.
+static const size_t HEARD_ENTITY = 48;
+static const size_t HEARD_WORD = 12;
+struct Heard {
+  uint32_t seq;               // 1, 2, ... (never 0)
+  uint32_t atMs;              // millis() when heard
+  char entity[HEARD_ENTITY];  // "gpio.doorbell", "button.boot", "blesense.hall_button"
+  char kind[HEARD_WORD];      // the rules' word (wordOf): "single", "double", "long", "triple", "on", "off", ...
+};
+class Inbox {
+ public:
+  static const size_t RING = 16;
+  uint32_t push(const char* entity, const char* kind, uint32_t nowMs);   // the oldest goes when full; its seq
+  // The next one after *cursor into out, the cursor moved; false when none is newer. A cursor more than RING
+  // behind skips to the oldest kept (*lost says so).
+  bool next(uint32_t* cursor, Heard* out, bool* lost = nullptr) const;
+  uint32_t last() const { return seq_; }
+  void reset();
+
+ private:
+  Heard ring_[RING] = {};
+  uint32_t seq_ = 0;
+};
+
+// A local event's kind and word as the rules say it: a press "press" -> "single", "double_press" -> "double",
+// "triple_press" -> "triple", "long_press" / "hold_press" -> "long" (another "*_press" loses its suffix); a
+// binary change, a remote's command and a state its word. false for what no rule takes (a dimmer's turn).
+bool wordOf(uint8_t kind, const char* word, char* out, size_t cap);
+
 }  // namespace rules
 }  // namespace gw

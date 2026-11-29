@@ -7,7 +7,12 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
+#include <Preferences.h>
+
 #include "core_ble.h"
+#include "core_bleduty.h"
+#include "core_eth.h"
+#include "core_net.h"
 #include "core_log.h"
 #include "core_sys.h"
 
@@ -19,8 +24,27 @@ namespace {
 const size_t QUEUE_LEN = 24;          // advertisements between two drains (every 50 ms at most)
 const uint32_t WAIT_MS = 50;          // the BLE task's wake-up while the scan is wanted
 const size_t DRAIN_MAX = 48;          // per wake-up, so a job never waits long
-const uint16_t SCAN_INTERVAL_MS = 100;  // the radio listens 40 ms of every 100 while scanning
-const uint16_t SCAN_WINDOW_MS = 40;     // (Wi-Fi shares the radio)
+// the radio listens 40 ms of every 100 while scanning (Wi-Fi shares the radio); (1.3.0) all of it on
+// Ethernet with Wi-Fi idle, when allowed (core_bleduty.h)
+bool g_fullAllowed = false;
+bool g_fullLoaded = false;
+bleduty::Duty g_duty = {bleduty::INTERVAL_MS, bleduty::COEX_WINDOW_MS, 40, "coexistence"};   // the running scan's
+uint32_t g_dutyCheck = 0;
+
+void loadFull() {
+  if (g_fullLoaded) return;
+  g_fullLoaded = true;
+  Preferences p;
+  if (p.begin("zgw", true)) {
+    g_fullAllowed = p.getBool("ble_full", false);
+    p.end();
+  }
+}
+
+bleduty::Duty wantDuty() {
+  loadFull();
+  return bleduty::choose(g_fullAllowed, eth::up(), net::wifiConnected(), net::wifiOff());
+}
 
 struct Sub {
   Listener* l;
@@ -81,8 +105,9 @@ void startScan(uint32_t ms, bool active) {
   // that wants the names (NimBLE then hands the advertisement and its scan response as one)
   s->setActiveScan(active);
   g_activeNow = active;
-  s->setInterval(SCAN_INTERVAL_MS);
-  s->setWindow(SCAN_WINDOW_MS);
+  g_duty = wantDuty();
+  s->setInterval(g_duty.intervalMs);
+  s->setWindow(g_duty.windowMs);
   s->setDuplicateFilter(false);      // every packet: the sensors repeat the same address
   nb::maxResults(s, 0);              // keep nothing: the callback has it
   g_accept = true;
@@ -147,6 +172,29 @@ uint32_t learnLeftS() {
   return learning(now) ? (g_learnUntil - now + 999) / 1000 : 0;
 }
 
+void setFullDuty(bool allowed) {
+  loadFull();
+  if (allowed == g_fullAllowed) return;
+  g_fullAllowed = allowed;
+  Preferences p;
+  if (p.begin("zgw", false)) {
+    p.putBool("ble_full", allowed);
+    p.end();
+  }
+  LOGI("blescan", "full radio time on Ethernet: %s", allowed ? "allowed" : "off");
+  ble::wake();
+}
+
+bool fullDuty() {
+  loadFull();
+  return g_fullAllowed;
+}
+
+DutyNow dutyNow() {
+  bleduty::Duty d = g_scanning ? g_duty : wantDuty();
+  return DutyNow{d.intervalMs, d.windowMs, d.pct, d.why};
+}
+
 Stats stats() {
   Stats s;
   s.scanning = g_scanning;
@@ -209,6 +257,15 @@ void tick() {
     if (n) LOGI("blescan", "passive scan: %s", continuous ? "all the time" : "duty-cycled");
   }
   if (g_scanning && !NimBLEDevice::getScan()->isScanning()) g_scanning = false;   // a timed scan ended
+  if (g_scanning && now - g_dutyCheck >= 2000) {  // (1.3.0) the network changed: the other duty
+    g_dutyCheck = now;
+    bleduty::Duty w = wantDuty();
+    if (w.windowMs != g_duty.windowMs) {
+      stopScan();
+      g_haveCycle = false;
+      LOGI("blescan", "scan duty %u%% (%s)", w.pct, w.why);
+    }
+  }
   if (g_scanning && g_activeNow != active) {     // a learn scan began or ended: the other kind of scan
     stopScan();
     g_haveCycle = false;                         // start the next one now
