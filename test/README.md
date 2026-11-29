@@ -389,6 +389,28 @@ answer of the box (5.61.0: the last of them 490-570 ms after the press), the
 slowest actions of the hour with their stages, the slower settings named.
 `ZIGMON_SRC=` runs it against another `zigmon.py`.
 
+## review562_shelly_oneseg.py
+
+`python3 test/review562_shelly_oneseg.py < /dev/null` - what a Shelly Power
+Strip Gen4 (firmware 2.2.0, digest on, every answer `Connection: close`)
+showed when measured by itself, against boxes started in the same process
+(HTTP/1.0, SHA-256 digest that takes each nc once, HTTPS with a certificate
+made by `openssl` where there is one). A request goes to the socket in one
+`send()`, head and body together, over HTTP and HTTPS, and the connection
+for the websocket, the backups and the warm spares is that kind too (5.61:
+two sends, two TCP segments, and the strip dropped the second); a 429 to a
+request that carried no digest the box has taken asks for the challenge
+again a second later and does not put the box into two minutes of one thing
+at a time, a command and a reading alike, while a 429 to a signed request
+still does; a `Switch.Set`'s ladder starts at 1.5 s and stays within
+`plug_timeout` (5 s and 3 s; 5.61: 0.5, 1, 1.5, 2 whatever the setting) and a
+Toggle is asked once; a poll whose 401 comes back after three presses were
+signed with the same nonce counts nc on (5.61 started again at 1, was refused
+and said "rejected the password"); a scene's four sockets on one box reach
+it in the order written when the first is slow to get there (5.61: 1, 2, 3,
+0), with another box in the same scene not held up. Fails on 5.61.0 in 14
+places. `ZIGMON_SRC=` runs it against another `zigmon.py`.
+
 ## review563_radio_images_watch.py
 
 `python3 test/review563_radio_images_watch.py` - the weekly check for newer
