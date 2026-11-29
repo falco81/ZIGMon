@@ -27,6 +27,7 @@
 #define GW_MAX_TS_SKEW_S         120      // signed request clock skew while the clock is set
 #define GW_REPLAY_WINDOW_S       300      // a nonce is remembered this long
 #define GW_REPLAY_RING           64       // contract minimum; see core_proto.h
+#define GW_LOCK_STUCK_MS         120000   // (1.3.0) the gateway lock not free this long: noted, restart
 #define GW_CLOCK_VALID_FROM      1700000000UL  // time() below this = "clock not set"
 
 #define GW_PAIR_CODE_TTL_S       600      // 10 minutes

@@ -232,6 +232,15 @@ def phase_fill():
     gbl = sorted((HERE / 'efr32' / 'dist').glob('zigmon-radio-*.gbl'))[-1].read_bytes()
     got = d.esp_fw_upload(1, 1, base64.b64encode(gbl).decode(), 'upradio', 'the radio', 'jana')
     FW[got['firmware']['file']] = gbl
+    # (esp32 PROTOCOL.md 14.8) and a radio mode's third-party image (the shipped Zigbee coordinator), kept the way
+    # "Get latest from GitHub" keeps it (zgr-<target>-<mode>-<ver>-<sha>.gbl)
+    man = json.loads((HERE / 'esp32' / 'dist' / 'firmware.json').read_text())
+    ncp = next(e for e in zigmon.esp_gh_rimages(man) if e['mode'] == 'zigbee_ncp')
+    ncp_data = (HERE / 'esp32' / 'dist' / ncp['name']).read_bytes()
+    with d._esp_lock:
+        img = d.esp_rimg_add(ncp_data, ncp, 'jana', signed_by='test', source='https://example.invalid/dist/')
+    check(img and img['file'].startswith('zgr-efr32mg26-zigbee_ncp-'), 'the radio mode image was not kept: %r' % img)
+    FW[img['file']] = ncp_data
     check(sorted(p.name for p in fw_dir.iterdir()) == sorted(FW) and any(n.endswith('.gbl') for n in FW),
           'the test house has not the firmware files it should')
     FACTS.write_text(json.dumps({'admin_pw': ADMIN_PW, 'sbk': SBK,
@@ -275,10 +284,10 @@ def phase_check(what, how):
     check((zigmon._acme_meta(d, 'acme_account') or {}).get('kid') == 'https://ca/acct/1', '%s: the ACME account is not back' % what)
     check([t.get('password') for t in zigmon.rb_targets(d)] == ['smb-secret-pw'],
           '%s: where the backups go is not back with its password' % what)
-    repo = d.esp_fw_repo() + d.esp_rfw_repo()        # (5.62) the radio images too
+    repo = d.esp_fw_repo() + d.esp_rfw_repo() + d.esp_rimg_repo()   # (5.62) the radio images too, (14.8) the modes' images
     check(sorted(r['file'] for r in repo) == sorted(FW), '%s: the firmware repository\'s list is not back' % what)
     for r in repo:
-        f = d._esp_rfw_file(r) if r.get('kind') == 'radio' else d._esp_fw_file(r)
+        f = d._esp_rimg_file(r) if r.get('mode') else d._esp_rfw_file(r) if r.get('kind') == 'radio' else d._esp_fw_file(r)
         data = f.read_bytes() if f.exists() else b''
         # what zigmon itself checks before it sends one to a gateway
         check(data == FW.get(r['file']) and sha(data) == r['sha256'], '%s: %s is not back byte for byte' % (what, r['file']))
@@ -401,13 +410,13 @@ def page_shows(newest, inspected):
         return
     rows = {x[0]: x for x in r.get('rows') or [] if len(x) == 3}
     check(r.get('title') == 'What the newest backup holds', 'the page does not say what the newest backup holds: %r' % r.get('title'))
-    check(rows.get('ESP32 gateway firmware files', [None, None, None])[1:] == ['ESP32 firmware', '3'],
+    check(rows.get('ESP32 gateway firmware files', [None, None, None])[1:] == ['ESP32 firmware', '4'],
           'the page does not list the firmware files: %r' % rows.get('ESP32 gateway firmware files'))
     check(any(k.startswith('Shelly device backups: 5') for k in rows), 'the page does not list the Shelly device backups')
     check(len(rows) == len(newest.get('holds') or []), 'the page lists %d items, the backup %d' % (
         len(rows), len(newest.get('holds') or [])))
     dt = (r.get('dialog') or {}).get('text') or ''
-    check('ESP32 firmware · 3 file(s)' in dt and 'Root’s own' in dt and (r.get('dialog') or {}).get('holds') == len(rows),
+    check('ESP32 firmware · 4 file(s)' in dt and 'Root’s own' in dt and (r.get('dialog') or {}).get('holds') == len(rows),
           'the dialog that puts a backup back does not show its parts and what it holds')
 
 
@@ -459,7 +468,7 @@ def main():
           'something derived or half done went into the backup: %r' % sorted(paths))
     holds = {h['item']: h for h in man.get('holds') or []}
     for item, n in (('accounts', 3), ('passkeys', 1), ('shelly_backups', 5), ('tvs', 3), ('contacts', 2),
-                    ('notifier_keys', 1), ('deck_installs', 1), ('esp_firmware', 3), ('esp_firmware_list', 2),
+                    ('notifier_keys', 1), ('deck_installs', 1), ('esp_firmware', 4), ('esp_firmware_list', 2),
                     ('esp_gateways', 1), ('esp_gateway_backups', 1), ('acme_account', 1), ('rbackup_targets', 1),
                     ('blocked', 1), ('zigbee', 3), ('tls_pending', 1), ('acl_copies', 1), ('acme_before', 1),
                     ('firewalld_rules', 1), ('shelly_backup_settings', 1)):
@@ -480,7 +489,7 @@ def main():
         ins = {}
         print(got.stdout, got.stderr)
     ip = {p['part']: p for p in ins.get('parts') or []}
-    check(ip.get('esp_firmware', {}).get('files') == 3 and all(str(fw_dir / n) in ip['esp_firmware']['paths'] for n in FW),
+    check(ip.get('esp_firmware', {}).get('files') == len(FW) == 4 and all(str(fw_dir / n) in ip['esp_firmware']['paths'] for n in FW),
           '--full-inspect does not list the firmware files: %r' % ip.get('esp_firmware'))
     check({h['item'] for h in ins.get('holds') or []} >= {'shelly_backups', 'esp_firmware', 'tvs', 'accounts'},
           '--full-inspect does not say what it holds item by item')

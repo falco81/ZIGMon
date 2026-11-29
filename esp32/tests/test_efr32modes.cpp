@@ -305,15 +305,29 @@ static std::string manifest(const std::string& tp) {
                      "\"file\":\"zigmon-radio-1.0.1.gbl\",\"version\":\"1.0.1\",\"size\":84368,\"sha256\":\"") +
          std::string(64, 'a') + "\"}],\"radio_third_party\":" + tp + "}";
 }
-static std::string entry(const char* mode, const char* board, const std::string& sha, uint32_t size, const char* url = nullptr) {
-  char b[900];
+// url "": none (the shipped images: fetched beside firmware.json); kind nullptr: none named
+static std::string entry(const char* mode, const char* board, const std::string& sha, uint32_t size, const char* url = nullptr,
+                         const char* kind = nullptr) {
+  char b[900], u[260] = {0}, k[40] = {0};
+  if (!url) url = "https://github.com/darkxst/silabs-firmware-builder/releases/download/x/a.gbl";
+  if (*url) snprintf(u, sizeof u, "\"url\":\"%s\",", url);
+  if (kind) snprintf(k, sizeof k, "\"kind\":\"%s\",", kind);
   snprintf(b, sizeof b,
-           "{\"mode\":\"%s\",\"target\":\"efr32mg26\",\"board\":\"%s\",\"product\":\"EmberZNet NCP\",\"version\":\"8.0.2.0\","
-           "\"file\":\"slzb06Mg26_zigbee_ncp_8.0.2.0_sw_flow_115200.gbl\",\"url\":\"%s\",\"size\":%u,\"sha256\":\"%s\","
+           "{\"mode\":\"%s\",%s\"target\":\"efr32mg26\",\"board\":\"%s\",\"product\":\"EmberZNet NCP\",\"version\":\"8.0.2.0\","
+           "\"file\":\"slzb06Mg26_zigbee_ncp_8.0.2.0_sw_flow_115200.gbl\",%s\"size\":%u,\"sha256\":\"%s\","
            "\"source\":\"darkxst/silabs-firmware-builder\",\"license\":\"Silicon Labs MSLA\",\"third_party\":true,\"notes\":\"x\"}",
-           mode, board, url ? url : "https://github.com/darkxst/silabs-firmware-builder/releases/download/x/a.gbl", (unsigned)size,
-           sha.c_str());
+           mode, k, board, u, (unsigned)size, sha.c_str());
   return b;
+}
+static std::vector<uint8_t> readFile(const std::string& path) {
+  std::vector<uint8_t> d;
+  FILE* f = fopen(path.c_str(), "rb");
+  if (!f) return d;
+  uint8_t b[65536];
+  size_t k;
+  while ((k = fread(b, 1, sizeof b, f)) > 0) d.insert(d.end(), b, b + k);
+  fclose(f);
+  return d;
 }
 
 static void testThirdParty() {
@@ -364,6 +378,22 @@ static void testThirdParty() {
   CHECK(gh::parseRadioThirdParty(http.c_str(), http.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why) == -1);
   std::string shortsha = manifest("[" + entry("zigbee_ncp", "slzb-06mg26u", "abc", 9000) + "]");
   CHECK(gh::parseRadioThirdParty(shortsha.c_str(), shortsha.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why) == -1);
+  // (shipped) no url: fetched beside firmware.json; a named kind must be the mode's
+  std::string shipped = manifest("[" + entry("zigbee_ncp", "slzb-06mg26u", h, 9000, "", "zigbee_ncp") + "," +
+                                 entry("thread_rcp", "slzb-06mg26u", h, 9000, "", "openthread_rcp") + "]");
+  CHECK(gh::parseRadioThirdParty(shipped.c_str(), shipped.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why) == 2 &&
+        !t[0].url[0] && std::string(t[0].kind) == "zigbee_ncp" && std::string(t[1].kind) == "openthread_rcp");
+  std::string wk = manifest("[" + entry("zigbee_ncp", "slzb-06mg26u", h, 9000, "", "openthread_rcp") + "]");
+  CHECK(gh::parseRadioThirdParty(wk.c_str(), wk.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why) == -1 && strstr(why, "kind"));
+  efr::ThirdParty kk = t[0];
+  snprintf(kk.mode, sizeof kk.mode, "zigbee_ncp");
+  snprintf(kk.kind, sizeof kk.kind, "zigbee_router");
+  kk.size = (uint32_t)ncp.size();
+  snprintf(kk.sha256, sizeof kk.sha256, "%s", h.c_str());
+  CHECK(efr::checkThirdParty(kk, "efr32mg26", "slzb-06mg26u", ncp.data(), ncp.size(), dig) != nullptr);
+  snprintf(kk.kind, sizeof kk.kind, "zigbee_ncp");
+  CHECK(efr::checkThirdParty(kk, "efr32mg26", "slzb-06mg26u", ncp.data(), ncp.size(), dig) == nullptr);
+  CHECK(std::string(efr::thirdPartyKind(efr::MODE_THREAD_RCP)) == "openthread_rcp" && !*efr::thirdPartyKind(efr::MODE_ZIGMON));
   std::string none = manifest("[]");
   CHECK(gh::parseRadioThirdParty(none.c_str(), none.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why) == 0);
   // the repository's own pins (efr32/third_party_images.json, merged into firmware.json): what parses, parses
@@ -386,8 +416,28 @@ static void testThirdParty() {
       }
       std::string wrapped = "{\"product\":\"ZIGMon Gateway\",\"radio_third_party\":" + s.substr(lb, e - lb + 1) + "}";
       int k = gh::parseRadioThirdParty(wrapped.c_str(), wrapped.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why);
-      CHECK(k >= 0);
+      CHECK(k == 3);
       printf("  efr32/third_party_images.json: %d pinned image(s) for the SLZB-06Mg26U%s%s\n", k, k < 0 ? ": " : "", k < 0 ? why : "");
+      // (shipped) each one in esp32/dist is exactly its pin and passes the gateway's own checks for its mode
+      for (int i = 0; i < k; i++) {
+        auto img = readFile(std::string(ESP_TESTS_DIR "/../dist/") + t[i].file);
+        uint8_t dg[32];
+        sha(img, dg);
+        const char* bad = img.empty() ? "missing" : efr::checkThirdParty(t[i], "efr32mg26", "slzb-06mg26u", img.data(), img.size(), dg);
+        CHECK(bad == nullptr && !t[i].url[0]);
+        efr::GblInfo gi;
+        CHECK(!img.empty() && efr::gblCheck(img.data(), img.size(), &gi) == nullptr &&
+              efr::imageForMode(efr::modeFromId(t[i].mode), gi.kind, false) == nullptr);
+        printf("  esp32/dist/%s: %s %s, %s%s\n", t[i].file, t[i].product, t[i].version, bad ? "REFUSED: " : "taken for ", bad ? bad : t[i].mode);
+        if (!img.empty()) {   // a changed byte, a cut file: refused
+          img[img.size() / 2] ^= 0x40;
+          sha(img, dg);
+          CHECK(efr::checkThirdParty(t[i], "efr32mg26", "slzb-06mg26u", img.data(), img.size(), dg) != nullptr);
+          img.pop_back();
+          sha(img, dg);
+          CHECK(efr::checkThirdParty(t[i], "efr32mg26", "slzb-06mg26u", img.data(), img.size(), dg) != nullptr);
+        }
+      }
     }
   }
 }

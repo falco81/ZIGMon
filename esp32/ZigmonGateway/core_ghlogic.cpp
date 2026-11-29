@@ -498,6 +498,7 @@ bool readThirdParty(Reader& r, efr::ThirdParty* t, char* why, size_t cap) {
           {"mode", t->mode, sizeof t->mode},          {"target", t->target, sizeof t->target},
           {"board", t->board, sizeof t->board},       {"product", t->product, sizeof t->product},
           {"version", t->version, sizeof t->version}, {"file", t->file, sizeof t->file},
+          {"kind", t->kind, sizeof t->kind},
           {"url", t->url, sizeof t->url},             {"sha256", t->sha256, sizeof t->sha256},
           {"source", t->source, sizeof t->source},    {"license", t->license, sizeof t->license}};
       bool done = false;
@@ -528,8 +529,16 @@ bool readThirdParty(Reader& r, efr::ThirdParty* t, char* why, size_t cap) {
   if (!chipOk(t->target)) { say(why, cap, "firmware.json: a third-party radio image's target is not valid"); return false; }
   if (!t->board[0]) snprintf(t->board, sizeof t->board, "%s", board::GENERIC);
   if (!board::normKey(t->board)) { say(why, cap, "firmware.json: a third-party radio image's board is not valid"); return false; }
-  if (!fileOk(t->file) || !httpsOk(t->url) || !hex64(t->sha256) || !hasSize || t->size < 64 || t->size > RADIO_MAX) {
-    say(why, cap, "firmware.json: a third-party radio image lacks a valid file, https URL, size or sha256");
+  // no url: the image is shipped beside firmware.json (fetched from the same source)
+  if (!fileOk(t->file) || (t->url[0] && !httpsOk(t->url)) || !hex64(t->sha256) || !hasSize || t->size < 64 ||
+      t->size > RADIO_MAX) {
+    say(why, cap, "firmware.json: a third-party radio image lacks a valid file, size or sha256 (or its URL is not https)");
+    return false;
+  }
+  // the kind as tools/esp32_fw_dist.py names it (efr::thirdPartyKind; not linked here: the host tests build this alone)
+  const char* wantKind = !strcmp(t->mode, "thread_rcp") ? "openthread_rcp" : t->mode;
+  if (t->kind[0] && strcmp(t->kind, wantKind) != 0) {
+    say(why, cap, "firmware.json: a third-party radio image is of another kind than its mode %s", t->mode);
     return false;
   }
   if (!textOk(t->product) || !textOk(t->version) || !textOk(t->source) || !textOk(t->license)) {

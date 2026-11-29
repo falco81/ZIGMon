@@ -7,6 +7,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "esp_timer.h"
+#include "esp_system.h"
+#include <Preferences.h>
+#include <stdio.h>
 #if __has_include("esp_mac.h")
 #  include "esp_mac.h"      // IDF 5 (core 3.x)
 #else
@@ -29,7 +32,19 @@ void lockInit() {
   if (!g_lock) g_lock = xSemaphoreCreateRecursiveMutex();
 }
 
-Guard::Guard() { xSemaphoreTakeRecursive(g_lock, portMAX_DELAY); }
+// (1.3.0) The one lock is held for moments. Held two minutes means it will never come back (a task that ended
+// holding it froze an SLZB-06Mg26U: no web, no network, no watchdog): the gateway notes it and restarts itself,
+// and System shows "Last reset: the gateway froze ..." after the start (health::begin reads the note).
+Guard::Guard() {
+  if (xSemaphoreTakeRecursive(g_lock, pdMS_TO_TICKS(GW_LOCK_STUCK_MS)) == pdTRUE) return;
+  printf("\n[gw] the gateway lock was not free for %u s: restarting\n", (unsigned)(GW_LOCK_STUCK_MS / 1000));
+  Preferences p;
+  if (p.begin("zgw_health", false)) {
+    p.putUChar("stuck", 1);
+    p.end();
+  }
+  esp_restart();
+}
 Guard::~Guard() { xSemaphoreGiveRecursive(g_lock); }
 
 uint32_t monoS() { return (uint32_t)(esp_timer_get_time() / 1000000LL) + 1; }

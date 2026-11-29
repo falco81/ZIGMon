@@ -20,7 +20,10 @@
 #                                               ZigmonGateway/ with exactly the sketch's files)
 #   esp32/dist/zigmon-radio-<rver>.gbl          (1.3.0) the EFR32's ZIGMon radio (tools/build-efr32.sh, efr32/dist):
 #                                               radio_builds of firmware.json, also embedded into the SLZB image
-#   esp32/dist/firmware.json                    versions, sizes, SHA-256s, what it was built with
+#   esp32/dist/firmware.json                    versions, sizes, SHA-256s, what it was built with; (radio modes) the
+#                                               third-party images of efr32/third_party_images.json as radio_third_party
+# It never touches the third-party EFR32 images shipped in esp32/dist/ (slzb06Mg26_*.gbl and their licence note: not
+# built here, see tools/pin-radio-image.py); --check refuses them unless each is exactly its pin.
 # tools/make-release.sh signs firmware.json into firmware.json.sig with the release key and
 # refuses a build that is older than the sources (tools/esp32_fw_dist.py check).
 set -euo pipefail
@@ -46,9 +49,14 @@ LIBS=(
 #   slzb-06mg26u  the SMLIGHT SLZB-06Mg26U: an ESP32-S3R2, 2 MB QSPI PSRAM (PSRAM=enabled), DIO flash (as
 #                 its stock bootloader), USB CDC On Boot ENABLED: its only port is the USB-C on the native
 #                 USB (its GPIO 43/44, UART0, are wired to the board's I2C)
+# The partition table of both is the sketch's own esp32/ZigmonGateway/partitions.csv (2 x 6 MB app slots,
+# FAT, coredump; NVS and otadata where they always were): core 3.x copies {build.source.path}/partitions.csv
+# over the one of the PartitionScheme menu (platform.txt, recipe.hooks.prebuild.3). PartitionScheme stays
+# app3M_fat9M_16MB for its upload.maximum_size, 3 MB: an image may not be bigger, as a gateway still on the
+# old layout (2 x 3 MB) keeps that table when it updates over the air (esp32_fw_dist.py OTA_MAX).
 BUILDS=(
-    'esp32s3|generic|esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default|{"board":"ESP32S3 Dev Module","flash_mode":"QIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"16M Flash (3MB APP/9.9MB FATFS)","psram":"OPI PSRAM","usb_cdc_on_boot":"Disabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None"}'
-    'esp32s3|slzb-06mg26u|esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc|{"board":"ESP32S3 Dev Module","flash_mode":"DIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"16M Flash (3MB APP/9.9MB FATFS)","psram":"QSPI PSRAM","usb_cdc_on_boot":"Enabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"}'
+    'esp32s3|generic|esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default|{"board":"ESP32S3 Dev Module","flash_mode":"QIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"not used: the partitions.csv of the sketch (2 x 6 MB app slots); 16M Flash (3MB APP/9.9MB FATFS) keeps the 3 MB size limit","psram":"OPI PSRAM","usb_cdc_on_boot":"Disabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None"}'
+    'esp32s3|slzb-06mg26u|esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc|{"board":"ESP32S3 Dev Module","flash_mode":"DIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"not used: the partitions.csv of the sketch (2 x 6 MB app slots); 16M Flash (3MB APP/9.9MB FATFS) keeps the 3 MB size limit","psram":"QSPI PSRAM","usb_cdc_on_boot":"Enabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"}'
 )
 # the -D of a board profile
 board_define() { case "$1" in generic) echo "" ;; slzb-06mg26u) echo "-DGW_BOARD=GW_BOARD_SLZB06MG26U" ;; *) return 1 ;; esac; }
@@ -152,6 +160,10 @@ for b in "${BUILDS[@]}"; do
     if grep -qE "src/ZigmonGateway/[^:]*:[0-9]+:[0-9]+: warning" "$WORK/compile-$tag.log"; then
         echo "the sketch has warnings (above): fix them"; exit 1
     fi
+    # the sketch's partitions.csv is what the build took, and the app still fits the old 3 MB slots
+    cmp -s "$SKETCH/partitions.csv" "$WORK/build-$tag/partitions.csv" \
+        || { echo "the build did not take esp32/ZigmonGateway/partitions.csv"; exit 1; }
+    python3 -I "$HERE/tools/esp32_fw_dist.py" app-size "$WORK/out-$tag/ZigmonGateway.ino.bin" || exit 1
     cp "$WORK/out-$tag/ZigmonGateway.ino.bin" "$NEW/ZigmonGateway-$V-$tag.bin"
     factory=""
     if [[ "$prof" != generic ]]; then

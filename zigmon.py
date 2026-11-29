@@ -11328,7 +11328,8 @@ def esp_gh_manifest(data):
         src = {'file': src['file'], 'size': src['size'], 'sha256': src['sha256'].lower()}
     bw = m.get('built_with') if isinstance(m.get('built_with'), dict) else {}
     return {'version': m['version'], 'proto': m.get('proto') if isinstance(m.get('proto'), int) else None,
-            'builds': builds, 'source': src, 'radios': esp_gh_radios(m), 'core': esp_words(bw.get('core'), 40),
+            'builds': builds, 'source': src, 'radios': esp_gh_radios(m), 'rimages': esp_gh_rimages(m),
+            'core': esp_words(bw.get('core'), 40),
             'libs': {esp_words(k, 40): esp_words(v, 20) for k, v in list((bw.get('libs') or {}).items())[:16]}
             if isinstance(bw.get('libs'), dict) else {}}
 
@@ -11350,6 +11351,18 @@ def esp_gbl_inspect(data):
     """What a .gbl says it is: {version, product, size, sha256} of a ZIGMon radio image - or ValueError in words. The
     gateway's own checks (esp32/ZigmonGateway/efr_boot.cpp gblCheck): the GBL v3 tags, the END CRC-32, no bootloader or
     Secure Engine upgrade, nothing below the application area (0x08006000); then the application named ZIGMon radio."""
+    app = _esp_gbl_walk(data)
+    if not app or not app[1].startswith(ESP_RADIO_PRODUCT):
+        raise ValueError('a .gbl, but not ZIGMon radio (its application is %s) - another firmware (Zigbee) is put back on '
+                         'the gateway\'s own EFR32 radio page' % (esp_words(app[1], 16) or 'not named' if app else 'not named'))
+    v = app[0]
+    return {'version': '%d.%d.%d' % ((v >> 16) & 0xFFFF, (v >> 8) & 0xFF, v & 0xFF), 'product': ESP_RADIO_PRODUCT,
+            'size': len(data), 'sha256': hashlib.sha256(bytes(data)).hexdigest()}
+
+
+def _esp_gbl_walk(data):
+    """The gateway's checks of any .gbl (efr_boot.cpp gblCheck): its application tag (version, product, type) or None;
+    ValueError in words when the gateway would refuse it."""
     import zlib
     if not isinstance(data, (bytes, bytearray)) or not data:
         raise ValueError('the file is empty')
@@ -11373,7 +11386,8 @@ def esp_gbl_inspect(data):
                 raise ValueError('the .gbl is damaged: its CRC does not match')
             break
         if tid == 0xF40A0AF4 and ln >= 28:
-            app = (struct.unpack_from('<I', body, 4)[0], body[12:28].split(b'\x00')[0].decode('ascii', 'replace'))
+            app = (struct.unpack_from('<I', body, 4)[0], body[12:28].split(b'\x00')[0].decode('ascii', 'replace'),
+                   struct.unpack_from('<I', body, 0)[0])
         elif tid in (0xFE0101FE, 0xFD0303FD, 0xFD0505FD, 0xFD0707FD):
             if ln < 4:
                 raise ValueError('not a .gbl: a bad PROG tag')
@@ -11389,12 +11403,61 @@ def esp_gbl_inspect(data):
         raise ValueError('it writes below the application area (into the bootloader) - refused')
     if not prog:
         raise ValueError('it holds no application')
-    if not app or not app[1].startswith(ESP_RADIO_PRODUCT):
-        raise ValueError('a .gbl, but not ZIGMon radio (its application is %s) - another firmware (Zigbee) is put back on '
-                         'the gateway\'s own EFR32 radio page' % (esp_words(app[1], 16) or 'not named' if app else 'not named'))
-    v = app[0]
-    return {'version': '%d.%d.%d' % ((v >> 16) & 0xFFFF, (v >> 8) & 0xFF, v & 0xFF), 'product': ESP_RADIO_PRODUCT,
-            'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+    return app
+
+
+# (esp32 PROTOCOL.md 14.8) The third-party images of the EFR32's radio modes: the community builds the release ships in
+# esp32/dist beside the ZIGMon radio image (efr32/third_party_images.json), listed in the signed firmware.json as
+# "radio_third_party". "Get latest from GitHub" fetches them into the repository (kept apart from the ZIGMon radio images:
+# never offered as a radio update), and ZIGMon sends one to an SLZB gateway when its radio mode is switched from here.
+ESP_RIMG_KINDS = {'zigbee_ncp': 'zigbee_ncp', 'zigbee_router': 'zigbee_router', 'thread_rcp': 'openthread_rcp'}
+ESP_RIMG_APPTYPE = {'zigbee_ncp': 1, 'zigbee_router': 1, 'thread_rcp': 2}   # the GBL application type bit of each
+ESP_RIMG_VERSION_RE = re.compile(r'^[0-9]{1,4}(?:\.[0-9]{1,4}){1,3}$')
+ESP_RIMG_FILE_RE = re.compile(r'^zgr-[a-z0-9]+-(?:zigbee_ncp|zigbee_router|thread_rcp)-[0-9.]+-[0-9a-f]{12}\.gbl$')
+
+
+def esp_rimg_check(data, img):
+    """A third-party radio mode image against its (signed) entry: exactly its size and SHA-256, a .gbl the gateway takes,
+    its application of the mode's kind (Zigbee for the coordinator and the router, Thread for the RCP), not ZIGMon radio.
+    ValueError in words."""
+    data = bytes(data or b'')
+    if len(data) != img['size'] or hashlib.sha256(data).hexdigest() != img['sha256']:
+        raise ValueError('%s is not the file firmware.json describes (its size or SHA-256 differs) - refused' % img['name'])
+    app = _esp_gbl_walk(data)
+    if app and app[1].startswith(ESP_RADIO_PRODUCT):
+        raise ValueError('%s is ZIGMon radio, not a %s image - refused' % (img['name'], img['kind']))
+    if not app or not app[2] & ESP_RIMG_APPTYPE[img['mode']]:
+        raise ValueError('%s is not a %s image (its application type is %s) - refused'
+                         % (img['name'], img['kind'], '0x%x' % app[2] if app else 'not named'))
+
+
+def esp_gh_rimages(m):
+    """radio_third_party of a (signed) firmware.json: [{mode, kind, target, board, product, version, name, size, sha256,
+    source, license}] for the boards with a radio ZIGMon knows (the SLZB-06Mg26U) - ValueError when one is malformed or a
+    mode is listed twice for a board. An image is fetched from the folder of firmware.json (its file)."""
+    out, seen = [], set()
+    rows = m.get('radio_third_party') if isinstance(m.get('radio_third_party'), list) else []
+    for e in rows:
+        if not isinstance(e, dict) or e.get('target') not in ESP_RADIO_NAMES or e.get('mode') not in ESP_RIMG_KINDS:
+            continue
+        board = esp_board(e.get('board'))
+        if ESP_RADIO_TARGETS.get(board) != e['target']:
+            continue                                     # a board ZIGMon does not know the radio of: left out
+        size = e.get('size')
+        if not (isinstance(e.get('file'), str) and ESP_GH_FILE_RE.match(e['file']) and e['file'].endswith('.gbl')
+                and isinstance(size, int) and not isinstance(size, bool) and 64 <= size <= ESP_RADIO_MOST
+                and isinstance(e.get('sha256'), str) and re.match(r'^[0-9a-fA-F]{64}$', e['sha256'])
+                and isinstance(e.get('version'), str) and ESP_RIMG_VERSION_RE.match(e['version'])
+                and e.get('kind', ESP_RIMG_KINDS[e['mode']]) == ESP_RIMG_KINDS[e['mode']]):
+            raise ValueError('firmware.json: the third-party radio image for %s is not well formed' % e['mode'])
+        if (e['mode'], board) in seen:
+            raise ValueError('firmware.json lists two third-party radio images for %s, board %s' % (e['mode'], board))
+        seen.add((e['mode'], board))
+        out.append({'mode': e['mode'], 'kind': ESP_RIMG_KINDS[e['mode']], 'target': e['target'], 'board': board,
+                    'product': esp_words(e.get('product'), 40) or ESP_RMODE_LABELS[e['mode']], 'version': e['version'],
+                    'name': e['file'], 'size': size, 'sha256': e['sha256'].lower(), 'source': esp_words(e.get('source'), 80),
+                    'license': esp_words(e.get('license'), 80)})
+    return out
 
 
 def esp_gh_radios(m):
@@ -12104,6 +12167,8 @@ class EspGateways(object):
         # (esp32 PROTOCOL.md 14.8) the EFR32's radio modes and their TCP bridge: /radio-mode
         if h.get('radio_modes') is True:
             out['radio_modes'] = True
+            if h.get('radio_mode_images') is True:       # a mode's image sent by ZIGMon (/radio-firmware/begin {mode})
+                out['radio_mode_images'] = True
         for k in ('rssi', 'uptime'):
             v = h.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
@@ -13066,6 +13131,12 @@ class EspGateways(object):
 
     # -- (5.62) a firmware file of the repository, for an administrator to download --
     def esp_fw_download(self, fid):
+        img = next((r for r in self.esp_rimg_repo() if r['id'] == fid), None)
+        if img is not None:                                    # (14.8) a radio mode's image: under its own name
+            path = self._esp_rimg_file(img)
+            if not path.is_file():
+                raise ValueError('the file of %s %s is missing' % (img['product'], img['version']))
+            return path, img['name']
         rfw = next((r for r in self.esp_rfw_repo() if r['id'] == fid), None)
         if rfw is not None:                                    # (5.62) a radio image: zigmon-radio-<ver>-<target>.gbl
             path = self._esp_rfw_file(rfw)
@@ -14168,6 +14239,8 @@ class EspGateways(object):
         return out
 
     def esp_fw_delete(self, fid, by=''):
+        if any(r['id'] == fid for r in self.esp_rimg_repo()):
+            return self.esp_rimg_delete(fid, by)               # (14.8) a radio mode's image
         if any(r['id'] == fid for r in self.esp_rfw_repo()):
             return self.esp_rfw_delete(fid, by)                # (5.62) a radio image
         with self._esp_lock:
@@ -14330,6 +14403,9 @@ class EspGateways(object):
         # (5.62) the radio images of radio_builds: checked and kept the same way
         radio_added, radio_said = self._esp_rfw_github(base, man, key, by, directory)
         said += radio_said
+        # (esp32 PROTOCOL.md 14.8) the radio modes' third-party images the release ships beside them
+        img_added, img_said = self._esp_rimg_github(base, man, key, by, directory)
+        said += img_said
         added = []
         with self._esp_lock:
             repo = self.esp_fw_repo()
@@ -14376,6 +14452,7 @@ class EspGateways(object):
                 pass
         st = self._esp_gh_said(at=int(time.time()), ok=True, error='', version=man['version'], signed_by=key,
                                radio=[{'target': r['target'], 'board': r['board'], 'version': r['version']} for r in man.get('radios') or []],
+                               radio_images=[{k: r[k] for k in ('mode', 'board', 'product', 'version')} for r in man.get('rimages') or []],
                                base=base, core=man['core'], libs=man['libs'],
                                source={'size': man['source']['size']} if man['source'] else None)
         for fw in added:
@@ -14386,10 +14463,12 @@ class EspGateways(object):
             log('ESP32 gateway firmware %s (%s) fetched from GitHub' % (fw['version'], esp_fw_for(fw)))
         if added or radio_added:
             self._esp_fw_offer_all()
+        if added or radio_added or img_added:
             self.bump()
         msg = '; '.join(['firmware %s for %s fetched from GitHub' % (f['version'], esp_fw_for(f)) for f in added] +
-                        ['radio firmware %s for %s fetched from GitHub' % (f['version'], esp_rfw_for(f)) for f in radio_added] + said)
-        return {'ok': True, 'message': msg or 'nothing new', 'added': [f['id'] for f in added + radio_added], 'github': st}
+                        ['radio firmware %s for %s fetched from GitHub' % (f['version'], esp_rfw_for(f)) for f in radio_added] +
+                        ['%s %s for %s fetched from GitHub' % (f['product'], f['version'], esp_rfw_for(f)) for f in img_added] + said)
+        return {'ok': True, 'message': msg or 'nothing new', 'added': [f['id'] for f in added + radio_added + img_added], 'github': st}
 
     def esp_fw_source(self, by=''):
         """Download source for Arduino IDE: the zip firmware.json describes, fetched and checked
@@ -15027,11 +15106,18 @@ class EspGateways(object):
                       running_on=rrun.get((fw['version'], fw['target'], fw['board'])) or [],
                       origin='github' if fw.get('origin') == 'github' else 'upload',
                       signed_by=fw.get('signed_by') if fw.get('origin') == 'github' else None) for fw in self.esp_rfw_repo()]
+        # (esp32 PROTOCOL.md 14.8) the radio modes' third-party images: radio images too, for the SLZB board only
+        radio += [dict({k: fw.get(k) for k in ('id', 'kind', 'version', 'target', 'board', 'product', 'size', 'sha256', 'notes',
+                                               'uploaded_at', 'uploaded_by', 'mode', 'image_kind', 'name', 'license')},
+                       target_name=ESP_RADIO_NAMES.get(fw['target'], fw['target']), board_name=esp_board_name(fw['board']),
+                       mode_label=ESP_RMODE_LABELS[fw['mode']], third_party=True, built_by=fw.get('built_by') or '',
+                       running_on=[], origin='github', signed_by=fw.get('signed_by')) for fw in self.esp_rimg_repo()]
         return {'repo': repo, 'radio': radio, 'radio_targets': dict(ESP_RADIO_TARGETS), 'radio_names': dict(ESP_RADIO_NAMES),
                 'radio_most': ESP_RADIO_MOST, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(),
                 'github': {'at': gh.get('at'), 'ok': gh.get('ok'), 'error': gh.get('error') or '',
                            'version': gh.get('version'), 'signed_by': gh.get('signed_by'), 'base': gh_base,
                            'radio': gh.get('radio') if isinstance(gh.get('radio'), list) else [],
+                           'radio_images': gh.get('radio_images') if isinstance(gh.get('radio_images'), list) else [],
                            'core': gh.get('core') or '', 'libs': gh.get('libs') or {}},
                 'batches': [self._esp_fw_batch_view(b) for b in self._esp_fwq()['batches']][::-1],
                 'most': ESP_FW_MOST, 'chips': list(ESP_FW_CHIPS), 'boards': dict(ESP_FW_BOARD_NAMES)}
@@ -15192,6 +15278,183 @@ class EspGateways(object):
                                     (' - in place of %s' % ', '.join(gone)) if gone else ''), 'info')
             log('ESP32 gateway radio firmware %s (%s) fetched from GitHub' % (fw['version'], esp_rfw_for(fw)))
         return [fw for fw, _g in added], said
+
+    # -- (esp32 PROTOCOL.md 14.8) the radio modes' third-party images (radio_third_party): kept apart from ZIGMon radio --
+    def esp_rimg_repo(self):
+        try:
+            rows = json.loads(self.store.get_meta('esp_radio_images') or '[]')
+        except ValueError:
+            rows = []
+        out = [dict(r, kind='radio') for r in rows if isinstance(r, dict) and ESP_FW_ID_RE.match(str(r.get('id') or ''))
+               and r.get('mode') in ESP_RIMG_KINDS and r.get('target') in ESP_RADIO_NAMES
+               and ESP_RADIO_TARGETS.get(esp_board(r.get('board'))) == r.get('target')
+               and ESP_RIMG_VERSION_RE.match(str(r.get('version') or ''))] if isinstance(rows, list) else []
+        out.sort(key=lambda r: (r['board'], ESP_RMODE_IDS.index(r['mode'])))
+        return out
+
+    def _esp_rimg_put(self, rows):
+        self.store.set_meta('esp_radio_images', json.dumps([{k: v for k, v in r.items() if k != 'kind'} for r in rows]))
+
+    def _esp_rimg_file(self, img):
+        name = str(img.get('file') or '')
+        if not ESP_RIMG_FILE_RE.match(name):
+            raise ValueError('the repository entry has no file')
+        return self.esp_fw_dir() / name
+
+    def esp_rimg_add(self, data, e, by='', signed_by=None, source=None):
+        """A checked third-party image (e: its entry of radio_third_party) into the repository, in place of the one before
+        for its mode and board (under _esp_lock). The entry, or None when it is there already."""
+        esp_rimg_check(data, e)
+        repo = self.esp_rimg_repo()
+        old = [r for r in repo if r['mode'] == e['mode'] and r['board'] == e['board']]
+        if any(r['sha256'] == e['sha256'] for r in old):
+            return None
+        fid = secrets.token_hex(6)
+        img = {'id': fid, 'kind': 'radio', 'mode': e['mode'], 'image_kind': e['kind'], 'target': e['target'], 'board': e['board'],
+               'product': e['product'], 'version': e['version'], 'name': e['name'], 'size': e['size'], 'sha256': e['sha256'],
+               'built_by': e.get('source') or '', 'license': e.get('license') or '', 'notes': '', 'uploaded_at': int(time.time()),
+               'uploaded_by': esp_words(by, 60), 'origin': 'github', 'signed_by': esp_words(signed_by, 60),
+               'source': esp_words(source, 200),
+               'file': 'zgr-%s-%s-%s-%s.gbl' % (e['target'], e['mode'], e['version'], e['sha256'][:12])}
+        directory = self.esp_fw_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        part_file = directory / ('.%s.new' % fid)
+        with open(part_file, 'wb') as fh:
+            fh.write(bytes(data))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(str(part_file), str(self._esp_rimg_file(img)))
+        self._esp_rimg_put([r for r in repo if r not in old] + [img])
+        keep = {r['file'] for r in self.esp_rimg_repo()}
+        for r in old:
+            try:
+                if r.get('file') not in keep:
+                    self._esp_rimg_file(r).unlink()
+            except (OSError, ValueError):
+                pass
+        return img
+
+    def _esp_rimg_github(self, base, man, key, by, directory):
+        """radio_third_party of the signed firmware.json: each image fetched from beside it, checked and kept."""
+        got, said, added = [], [], []
+        have = {(r['mode'], r['board']): r['sha256'] for r in self.esp_rimg_repo()}
+        for e in man.get('rimages') or []:
+            if have.get((e['mode'], e['board'])) == e['sha256']:
+                said.append('%s %s for %s is in the repository already' % (e['product'], e['version'], esp_rfw_for(e)))
+                continue
+            tmp = directory / ('.github-%s.part' % secrets.token_hex(4))
+            try:
+                try:
+                    esp_gh_get(base + e['name'], ESP_RADIO_MOST, into=tmp)
+                except Exception as x:                   # noqa: BLE001
+                    code = getattr(x, 'code', None)
+                    raise ValueError('%s: %s' % (e['name'], ('HTTP %d' % code) if isinstance(code, int)
+                                                 else _webproxy_error(getattr(x, 'reason', None) or x)))
+                data = tmp.read_bytes()
+            finally:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            esp_rimg_check(data, e)
+            got.append((e, data))
+        with self._esp_lock:
+            for e, data in got:
+                img = self.esp_rimg_add(data, e, by, signed_by=key, source=base)
+                if img is not None:
+                    added.append(img)
+        for img in added:
+            self.store.add_event('device', 'ESP32 gateway radio mode image %s %s (%s, %s) for %s fetched from GitHub (signed by %s) '
+                                 'by %s' % (img['product'], img['version'], ESP_RMODE_LABELS[img['mode']], img['built_by'] or 'third-party',
+                                            esp_rfw_for(img), key, esp_words(by, 60) or 'somebody'), 'info')
+            log('ESP32 gateway radio mode image %s %s (%s) fetched from GitHub' % (img['product'], img['version'], esp_rfw_for(img)))
+        return added, said
+
+    def esp_rimg_delete(self, fid, by=''):
+        with self._esp_lock:
+            repo = self.esp_rimg_repo()
+            img = next((r for r in repo if r['id'] == fid), None)
+            if img is None:
+                raise ValueError('no such firmware in the repository')
+            if any((self._esp_rt_of(r['id']).get('rmode_push') or {}).get('id') == fid and
+                   (self._esp_rt_of(r['id']).get('rmode_push') or {}).get('state') in ('sending', 'finishing') for r in self.esp_rows()):
+                raise EspRefusal('%s %s is being sent to a gateway' % (img['product'], img['version']), 409)
+            self._esp_rimg_put([r for r in repo if r['id'] != fid])
+        try:
+            self._esp_rimg_file(img).unlink()
+        except (OSError, ValueError):
+            pass
+        self.store.add_event('device', 'ESP32 gateway radio mode image %s %s for %s deleted from the repository by %s'
+                             % (img['product'], img['version'], esp_rfw_for(img), esp_words(by, 60) or 'somebody'), 'info')
+        self.bump()
+        return {'ok': True, 'message': '%s %s deleted' % (img['product'], img['version'])}
+
+    def _esp_rimg_for(self, row, mode):
+        """The repository's image of mode for this gateway: only an SLZB gateway (a board with an EFR32 ZIGMon knows) whose
+        firmware takes a mode's image from ZIGMon (its hello says radio_mode_images)."""
+        rt = self._esp_rt_of(row['id'])
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        board = self._esp_board(row)
+        if hello.get('radio_mode_images') is not True or not ESP_RADIO_TARGETS.get(board):
+            return None
+        return next((r for r in self.esp_rimg_repo() if r['mode'] == mode and r['board'] == board
+                     and r['target'] == ESP_RADIO_TARGETS[board]), None)
+
+    def _esp_rimg_send(self, row, img, by):
+        """ZIGMon's image of a radio mode to the gateway (begin with the mode and REPLACE, the chunks, finish); the gateway
+        then switches as for every switch: written over the bootloader, the coordinator's ASH or the RCP's Spinel checked
+        afterwards, ZIGMon radio put back when it does not answer. Its own thread; rt['rmode_push'] says how it goes."""
+        rt = self._esp_rt_of(row['id'])
+        push = rt['rmode_push']
+        name = row.get('name') or row['id']
+        try:
+            data = self._esp_rimg_file(img).read_bytes()
+            if len(data) != img['size'] or hashlib.sha256(data).hexdigest() != img['sha256']:
+                raise ValueError('its file in the repository is not the one fetched (size or SHA-256) - fetch it again')
+            try:
+                _s, b = self._esp_call(row, 'POST', '/radio-firmware/begin', {
+                    'mode': img['mode'], 'confirm': 'REPLACE', 'size': img['size'], 'sha256': img['sha256'],
+                    'version': img['version'], 'target': img['target'], 'board': img['board']}, timeout=30.0)
+            except EspError as e:
+                raise ValueError('it refused to begin: %s' % e.words)
+            chunk = b.get('chunk')
+            chunk = max(512, min(16384, int(chunk))) if isinstance(chunk, int) and not isinstance(chunk, bool) else 16384
+            off, again = 0, 0
+            while off < len(data):
+                if self._stop.is_set():
+                    self._esp_call_quiet(row, '/radio-firmware/abort')
+                    raise ValueError('ZIGMon stopping')
+                piece = data[off:off + chunk]
+                try:
+                    self._esp_call(row, 'POST', '/radio-firmware/chunk?offset=%d' % off, raw=piece, timeout=30.0)
+                except EspError as e:
+                    want = e.data.get('expect')
+                    if e.status == 409 and isinstance(want, int) and not isinstance(want, bool) and 0 <= want <= len(data) and again < 3:
+                        again, off = again + 1, want
+                        continue
+                    self._esp_call_quiet(row, '/radio-firmware/abort')
+                    raise ValueError('a chunk at %d was refused: %s' % (off, e.words))
+                off += len(piece)
+                push['sent'] = off
+            push['state'] = 'finishing'
+            try:
+                self._esp_call(row, 'POST', '/radio-firmware/finish', {}, timeout=30.0)
+            except EspError as e:
+                self._esp_call_quiet(row, '/radio-firmware/abort')
+                raise ValueError('it did not take the image: %s' % e.words)
+            push.update(state='sent', at=int(time.time()))
+            self.store.add_event('device', 'ESP32 gateway %s: %s %s sent by ZIGMon - it switches its radio to %s (by %s)'
+                                 % (name, img['product'], img['version'], ESP_RMODE_LABELS[img['mode']], by or 'the dashboard'),
+                                 'warn', self.esp_device_id(row['id']))
+        except (ValueError, OSError) as e:
+            push.update(state='failed', error=esp_words(str(e), 200), at=int(time.time()))
+            self.store.add_event('device', 'ESP32 gateway %s: %s %s not sent: %s' % (name, img['product'], img['version'], esp_words(str(e), 160)),
+                                 'warn', self.esp_device_id(row['id']))
+        try:
+            self._esp_rmode_read(row)
+        except Exception:                                # noqa: BLE001 - read again by the page
+            pass
+        self.bump()
 
     # -- the gateways that take it --
     def _esp_rfw_target(self, row):
@@ -15473,6 +15736,16 @@ class EspGateways(object):
                                   % (host, port, cur.get('baud') or 460800))
         # the address ZIGMon's host reaches the gateway from (no packet sent: the route asked), for "Allow ZIGMon's host"
         out['zigmon_ip'] = esp_local_ip_towards(host)
+        # (14.8) the images ZIGMon's repository has for its modes (an SLZB gateway whose firmware takes them), and a send
+        imgs = {}
+        for m in ESP_RMODE_IDS[1:]:
+            img = self._esp_rimg_for(row, m)
+            if img:
+                imgs[m] = {'id': img['id'], 'product': img['product'], 'version': img['version'], 'size': img['size'],
+                           'built_by': img.get('built_by') or '', 'license': img.get('license') or ''}
+        out['repo_images'] = imgs
+        push = rt.get('rmode_push')
+        out['push'] = {k: push.get(k) for k in ('mode', 'product', 'version', 'state', 'sent', 'size', 'error', 'at')} if push else None
         return out
 
     def esp_radio_mode(self, gwid, mode, source, confirm, by=''):
@@ -15482,8 +15755,15 @@ class EspGateways(object):
             raise ValueError('%s has no radio modes (an SLZB-06Mg26U with gateway firmware 1.3.0 or newer has)' % name)
         if mode not in ESP_RMODE_IDS:
             raise ValueError('mode is one of ' + ', '.join(ESP_RMODE_IDS))
-        if source not in ('builtin', 'github', 'upload', 'none'):
-            raise ValueError('source is builtin (ZIGMon radio), github (a pinned image), upload (one uploaded on its page) or none')
+        if source not in ('builtin', 'github', 'upload', 'none', 'zigmon'):
+            raise ValueError('source is builtin (ZIGMon radio), github (a pinned image), zigmon (the image in ZIGMon\'s repository), '
+                             'upload (one uploaded on its page) or none')
+        img = None
+        if source == 'zigmon':
+            img = self._esp_rimg_for(row, mode) if mode != 'zigmon' else None
+            if img is None:
+                raise ValueError('ZIGMon\'s repository has no image of %s for %s (Get latest from GitHub fetches them; only an '
+                                 'SLZB-06Mg26U with firmware 1.3.0 or newer takes them)' % (ESP_RMODE_LABELS[mode], name))
         st = self._esp_rmode_read(row) or {}
         cur = st.get('mode')
         leaving = cur in ESP_RMODE_LEAVE and cur != mode
@@ -15491,6 +15771,19 @@ class EspGateways(object):
             raise EspRefusal('type REPLACE to switch %s to %s%s' % (name, ESP_RMODE_LABELS[mode],
                              ' - ' + ESP_RMODE_LEAVE[cur] if leaving else ''), 400,
                              confirm_required=True, warning=ESP_RMODE_LEAVE.get(cur, '') if leaving else '')
+        if img is not None:                              # (14.8) sent by ZIGMon: the switch is the gateway's once it has it
+            rt = self._esp_rt_of(gwid)
+            if (rt.get('rmode_push') or {}).get('state') in ('sending', 'finishing') or st.get('switch'):
+                raise EspRefusal('%s is switching its radio already' % name, 409)
+            rt['rmode_push'] = {'id': img['id'], 'mode': mode, 'product': img['product'], 'version': img['version'], 'state': 'sending',
+                                'sent': 0, 'size': img['size'], 'error': '', 'at': int(time.time())}
+            threading.Thread(target=self._esp_rimg_send, args=(row, img, by), daemon=True, name='esp-rimg').start()
+            self.store.add_event('device', 'ESP32 gateway %s: ZIGMon sends %s %s to switch its radio from %s to %s (by %s)' % (
+                name, img['product'], img['version'], ESP_RMODE_LABELS.get(cur, cur or '?'), ESP_RMODE_LABELS[mode], by or 'the dashboard'),
+                'warn' if leaving else 'info', self.esp_device_id(gwid))
+            self.bump()
+            return {'ok': True, 'message': 'ZIGMon sends %s %s to %s: it switches its radio to %s once it has it'
+                    % (img['product'], img['version'], name, ESP_RMODE_LABELS[mode]), 'radio_mode': self._esp_rmode_gw(row, rt, read=None)}
         try:
             _s, r = self._esp_call(row, 'POST', '/radio-mode', {'mode': mode, 'source': source, 'confirm': 'REPLACE' if confirm == 'REPLACE' else ''})
         except EspError as e:

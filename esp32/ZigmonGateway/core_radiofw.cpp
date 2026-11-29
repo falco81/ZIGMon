@@ -18,6 +18,7 @@
 #include "core_sys.h"
 #include "core_util.h"
 #include "efr32_fw.h"
+#include "efr_modes.h"
 #include "efr_update.h"
 
 namespace gw {
@@ -58,6 +59,7 @@ uint8_t* g_buf = nullptr;
 uint32_t g_size = 0, g_got = 0, g_lastMono = 0;
 char g_sha[65] = {0}, g_version[12] = {0};
 bool g_downgrade = false;
+int g_upMode = -1;   // (radio modes) the third-party mode the image ZIGMon sends switches to; -1: ZIGMon radio
 crypto::Sha256* g_hash = nullptr;
 // the last outcome ZIGMon may ask about (also an upload refused before the EFR32 saw it)
 bool g_lastOk = false;
@@ -68,6 +70,7 @@ void dropUpload() {
   if (g_buf) bigFree(g_buf);
   g_buf = nullptr;
   g_size = g_got = 0;
+  g_upMode = -1;
   if (g_hash) {
     delete g_hash;
     g_hash = nullptr;
@@ -94,10 +97,27 @@ int begin(JsonObjectConst in, String& err, bool* needDown) {
   const char* ver = in["version"] | (const char*)nullptr;
   const char* tgt = in["target"] | TARGET;
   const char* brd = in["board"] | GW_BOARD_KEY;
+  // (radio modes, PROTOCOL.md 14.8) with "mode": a third-party mode's image from ZIGMon's repository (the shipped
+  // community build), installed as a switch to that mode (core_efr32's switchMode: the same checks and refusals as an
+  // upload on the page, the kind of the image the mode's); it wants the typed confirm as every switch does
+  const char* modeId = in["mode"] | (const char*)nullptr;
+  int upMode = -1;
   if (!efr32::available()) { err = "this board has no EFR32"; return 400; }
+  if (modeId) {
+    upMode = efr::modeFromId(modeId);
+    if (upMode <= efr::MODE_ZIGMON) { err = "mode: zigbee_ncp, zigbee_router or thread_rcp (ZIGMon radio is sent without one)"; return 400; }
+    if (strcmp(in["confirm"] | "", efr::CONFIRM_SWITCH) != 0) {
+      err = String("confirm: type ") + efr::CONFIRM_SWITCH + " (this replaces the EFR32's firmware)";
+      return 400;
+    }
+  }
   if (!sz.is<uint32_t>() || sz.as<uint32_t>() < 64 || sz.as<uint32_t>() > MAX_SIZE) { err = "size: a radio image of at most 1 MB"; return 400; }
   if (!hex64(sha)) { err = "sha256: 64 hex digits"; return 400; }
-  if (!ota::parseVersion(ver, nullptr) || strlen(ver) >= sizeof g_version) { err = "version: x.y.z"; return 400; }
+  if (upMode < 0 && (!ota::parseVersion(ver, nullptr) || strlen(ver) >= sizeof g_version)) { err = "version: x.y.z"; return 400; }
+  if (upMode >= 0 && (!ver || !*ver || strlen(ver) >= sizeof g_version || strspn(ver, "0123456789.") != strlen(ver))) {
+    err = "version: the stack's version (8.0.3.0)";
+    return 400;
+  }
   if (!dg.isNull() && !dg.is<bool>()) { err = "downgrade: true or false"; return 400; }
   if (strcmp(tgt, TARGET) != 0) { err = String("the image is for the radio ") + tgt + ", this board's is " + TARGET; return 400; }
   if (!board::sameBoard(brd, GW_BOARD_KEY)) { err = String("the image is for the board ") + brd + ", this gateway is " + GW_BOARD_KEY; return 400; }
@@ -106,7 +126,7 @@ int begin(JsonObjectConst in, String& err, bool* needDown) {
   if (s.state == efr32::S_FLASHING || s.state == efr32::S_STARTING) { err = String("the EFR32 is busy (") + efr32::stateName(s.state) + ")"; return 409; }
   char run[12];
   efr32::runningVersion(run, sizeof run);
-  if (run[0] && efr::versionCmp(ver, run) < 0 && !(dg | false)) {
+  if (upMode < 0 && run[0] && efr::versionCmp(ver, run) < 0 && !(dg | false)) {
     *needDown = true;
     err = String("ZIGMon radio ") + ver + " is older than the running " + run + ": a downgrade must be confirmed";
     return 400;
@@ -124,6 +144,12 @@ int begin(JsonObjectConst in, String& err, bool* needDown) {
   g_sha[64] = 0;
   copyStr(g_version, sizeof g_version, ver);
   g_downgrade = dg | false;
+  g_upMode = upMode;
+  if (upMode >= 0) {
+    LOGI(TAG, "ZIGMon sends %s %s (%lu bytes): a switch to %s", efr::modeInfo(upMode).product, g_version, (unsigned long)g_size,
+         efr::modeInfo(upMode).id);
+    return 0;
+  }
   g_req = false;   // begin clears the request
   LOGI(TAG, "ZIGMon sends ZIGMon radio %s (%lu bytes)%s", g_version, (unsigned long)g_size, g_downgrade ? ", a downgrade" : "");
   return 0;
@@ -132,6 +158,7 @@ int begin(JsonObjectConst in, String& err, bool* needDown) {
 int finish(String& err) {
   uint8_t* d;
   uint32_t n;
+  int mode;
   {
     Lock l;
     if (!g_buf) { err = "no update is in progress"; return 409; }
@@ -153,8 +180,12 @@ int finish(String& err) {
     }
     efr::Image im;
     const char* why = efr::describe(g_buf, g_size, "zigmon", &im);
-    if (!why && im.kind != efr::GBL_ZIGMON) why = "it is not a ZIGMon radio image (ZIGMon sends only those)";
-    if (!why && strcmp(im.version, g_version) != 0) why = "the image carries another version than announced";
+    if (g_upMode >= 0) {   // (radio modes) a third-party mode's image: of the mode's kind (named, never "unknown")
+      if (!why) why = efr::imageForMode(g_upMode, im.kind, false);
+    } else {
+      if (!why && im.kind != efr::GBL_ZIGMON) why = "it is not a ZIGMon radio image (ZIGMon sends only those)";
+      if (!why && strcmp(im.version, g_version) != 0) why = "the image carries another version than announced";
+    }
     if (why) {
       err = why;
       dropUpload();
@@ -163,9 +194,19 @@ int finish(String& err) {
     }
     d = g_buf;
     n = g_size;
+    mode = g_upMode;
     g_buf = nullptr;   // efr32 takes it over
     dropUpload();
     g_lastMsg[0] = 0;   // what the EFR32 says next is the outcome
+  }
+  if (mode >= 0) {   // (radio modes) the switch: written, then checked as every switch (the NCP's ASH, the RCP's Spinel)
+    if (!efr32::switchMode(mode, d, n, "zigmon", err)) {   // frees d when refused
+      Lock l;
+      said(false, err.c_str());
+      return 409;
+    }
+    LOGW(TAG, "switching the radio to %s: the image ZIGMon sent", efr::modeInfo(mode).id);
+    return 0;
   }
   if (!efr32::installFrom(d, n, "zigmon", err)) {   // frees d when refused
     Lock l;

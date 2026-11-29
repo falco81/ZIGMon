@@ -50,6 +50,18 @@ fs.mkdirSync(cfg.shots, {recursive: true});
       const mt = await p.evaluate(() => document.querySelector('#zmodal').innerText);
       ok(mt.includes('stops the Zigbee network') || mt.includes('This stops'), W + 'the warning in the dialog');
       ok(/type replace to confirm/i.test(mt), W + 'REPLACE asked for');
+      // (shipped images) the Thread RCP: its image from ZIGMon's repository offered first, said what it is
+      const src = await p.evaluate(() => {
+        const s = document.querySelectorAll('#zmodal select');
+        s[0].value = 'thread_rcp';
+        s[0].dispatchEvent(new Event('change'));
+        return {opts: Array.from(s[1].options).map((o) => o.value + '|' + o.textContent), value: s[1].value,
+                text: document.querySelector('#zmodal').innerText};
+      });
+      ok(src.value === 'zigmon' && src.opts.some((o) => o.startsWith('zigmon|') && o.includes('OpenThread RCP 2.5.3.0')),
+         W + 'the repository\'s image not offered: ' + JSON.stringify(src.opts));
+      ok(src.text.includes('not tested by ZIGMon') && src.text.includes('from ZIGMon’s repository'), W + 'the image not said in the dialog');
+      await m.screenshot({path: cfg.shots + '/zigmon-radio-mode-switch-rcp-' + vw[2] + '.png'});
       await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal-foot .btn')).find((x) => x.textContent.includes('Switch')).click());
       await p.waitForTimeout(400);
       ok(await p.evaluate(() => !document.querySelector('#zmodal').hidden), W + 'the dialog closed without REPLACE');

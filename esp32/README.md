@@ -101,13 +101,22 @@ is a BLE device and NimBLE is a BLE-only stack. The firmware uses the PSRAM for 
    | Board | **ESP32S3 Dev Module** |
    | Flash Size | **16MB (128Mb)** |
    | PSRAM | **OPI PSRAM** |
-   | Partition Scheme | **16M Flash (3MB APP/9.9MB FATFS)** (or another 16 MB scheme with an app partition of 3 MB or more) |
+   | Partition Scheme | not used: the sketch's partitions.csv (2 × 6 MB app slots). Leave it at **16M Flash (3MB APP/9.9MB FATFS)** all the same: the IDE takes only its size limit from the menu (3 MB; the 4 MB default's 1.2 MB says "Sketch too big") |
    | USB CDC On Boot | **Enabled** if you use the native USB port for the CLI, **Disabled** if you use the UART port (see below). The released build (section 14a) is **Disabled**: after an update from GitHub or ZIGMon's built-in firmware the CLI is on the UART port |
    | Upload Speed | **921600** |
    | CPU Frequency | 240 MHz |
    | Core Debug Level | None |
 
-   Other boards: classic ESP32 = "ESP32 Dev Module", ESP32-C3 = "ESP32C3 Dev Module", with
+   **The partition table is the sketch's own `partitions.csv`** (in `esp32/ZigmonGateway/`, next to
+   the `.ino`; the source package for Arduino IDE has it too). Arduino core 3.x takes a
+   `partitions.csv` in the sketch folder over the *Partition Scheme* menu, so every upload over USB
+   writes this table: NVS and otadata where they always were, `app0`/`app1` 6 MB each, a FAT
+   partition (not used by the firmware) and the coredump. The release images stay under 3 MB so
+   that gateways still on the old 2 × 3 MB layout take them over the air (section 8c).
+
+   Other boards: classic ESP32 = "ESP32 Dev Module", ESP32-C3 = "ESP32C3 Dev Module". **Delete
+   `partitions.csv` from the sketch folder first**: it is for a 16 MB flash, and the core would
+   write it over whatever the menu says. Then choose
    Partition Scheme **"Minimal SPIFFS (1.9MB APP with OTA)"** (two app slots: updates over the
    network work, section 8c); the firmware is about 1.6-1.9 MB, more than the default 1.2 MB app
    slot. "Huge APP (3MB No OTA/1MB SPIFFS)" fits too, but then the gateway cannot update itself.
@@ -446,12 +455,39 @@ a cable flash, and the gateway refuses them. Every image carries a marker
 (`ZGWFW1|<version>|<chip>|<protocol>|<build time>|`), so the gateway and ZIGMon see its version
 and chip before installing it; an image for another chip, or without the marker, is refused.
 
-**Keep the same partition scheme.** An update only replaces the app; the partition table stays
-as it was flashed. The scheme must have two app slots (OTA): on the ESP32-S3-N16R8 the
-recommended **16M Flash (3MB APP/9.9MB FATFS)** has (`app0`/`app1`, 3 MB each). On the classic
-ESP32 and the C3 choose **Minimal SPIFFS (1.9MB APP with OTA)**; "Huge APP (3MB No OTA)" has a
-single slot, so the gateway cannot update itself (*Firmware* says so) - flash once by cable with
-an OTA scheme to change that, then keep it.
+**The partition table stays.** An update only replaces the app; the partition table stays as it
+was flashed over USB. It must have two app slots (OTA). On the ESP32-S3 the sketch's
+`partitions.csv` has them (`app0`/`app1`, 6 MB each); a gateway flashed before it came with the
+sketch has the old **16M Flash (3MB APP/9.9MB FATFS)** (3 MB each) and **keeps updating over the
+air** on it: every released image is under 3 MB (`tools/build-firmware.sh` refuses a bigger one),
+and the gateway refuses an image bigger than its free slot before writing anything. On the classic
+ESP32 and the C3 (without `partitions.csv`, section 2) choose **Minimal SPIFFS (1.9MB APP with
+OTA)**; "Huge APP (3MB No OTA)" has a single slot, so the gateway cannot update itself
+(*Firmware* says so) - flash once by cable with an OTA scheme to change that, then keep it.
+
+**Moving a gateway to the 2 × 6 MB layout** (once, over USB; optional - the old layout keeps
+working). An upload from Arduino IDE over USB writes the new table by itself (with *Erase All
+Flash Before Sketch Upload* **Disabled**, the default: the settings stay). Without the IDE, with
+esptool (v4.8 or newer):
+
+1. Wait until the running firmware is confirmed (*Firmware* shows no update on trial).
+2. Back up the whole flash first:
+   `esptool.py --chip esp32s3 --port /dev/ttyUSB0 read_flash 0 0x1000000 gateway-backup.bin`
+   (to undo everything: `write_flash 0 gateway-backup.bin`).
+3. *Sketch > Export Compiled Binary* with the board settings of section 2; the folder
+   `build/esp32.esp32.esp32s3/` then has `ZigmonGateway.ino.partitions.bin`, `boot_app0.bin` and
+   `ZigmonGateway.ino.bin`.
+4. Write the table, boot_app0 (it points the boot at `app0`) and the app - nothing else:
+
+```
+esptool.py --chip esp32s3 --port /dev/ttyUSB0 --baud 921600 write_flash 0x8000 ZigmonGateway.ino.partitions.bin 0xe000 boot_app0.bin 0x10000 ZigmonGateway.ino.bin
+```
+
+NVS (0x9000: Wi-Fi, the password, the pairing, the modules' settings) is not touched, so the
+gateway comes back as it was. **Never `erase_flash` for this**: it takes the settings and the
+pairing with it. Afterwards the *Storage* card on the *System* page shows `app0`/`app1` with 6 MB each; the other slot
+is empty until the next update (so there is nothing to roll back to until then). On the
+SLZB-06Mg26U the port is `/dev/ttyACM0` and the files are those of its build (section 16).
 
 **Install it:**
 - **From ZIGMon:** add the `.bin` to ZIGMon's firmware repository and install it on one gateway
@@ -1349,7 +1385,7 @@ and the certificate, then reboots as new. In ZIGMon, remove the gateway and pair
 | Symptom | Cause / fix |
 |---|---|
 | Serial monitor silent | Wrong USB port for the *USB CDC On Boot* setting (section 2); baud 115200. |
-| "Sketch too big" | Partition scheme with a 3 MB app slot (section 2). |
+| "Sketch too big" | *Partition Scheme* **16M Flash (3MB APP/9.9MB FATFS)** (section 2): the table is the sketch's partitions.csv anyway, the menu sets the size limit. Over 3 MB the firmware is too big on purpose: gateways on the old layout could not take it over the air. |
 | NimBLE compile errors (`getServices`, `getDevice`...) | An old firmware (1.0.0) with NimBLE-Arduino 2.x: use this firmware, which takes 1.4.x and 2.x. |
 | `httpd_req_async_handler_begin` not declared | Very old core (ESP-IDF < 5.1): add `#define GW_HTTPD_ASYNC 0` at the top of `gw_config.h`; ZIGMon then polls instead of long polling. |
 | `esp_crt_bundle.h` not found / `esp_crt_bundle_attach` undefined | The core lacks the certificate bundle: `#define GW_YEELOCK_CLOUD 0` in `yeelock_cloud.h` (the manual and yeehack ways remain). |
@@ -1512,6 +1548,7 @@ python3 test/review5601_esp32_blenames.py  # (1.1.1) Find nearby / Find sensors:
 python3 esp32/tests/webmock.py 8099 ble-known   # (11.11) the BLE lists with what ZIGMon already has
 python3 test/review563_ble_known_ui.py     # (11.11) "Already in ZIGMon as ..." on the gateway's page (Playwright, webmock)
 python3 test/review563_ble_known.py        # (11.11) ZIGMon's side: the list it sends, what a gateway heard of it
+python3 test/review562_partitions.py   # the sketch's partitions.csv, the source package, the 3 MB image limit
 ```
 
 (1.1.0) `tests/test_ble.cpp` checks the BLE sensor formats against advertisement byte vectors
@@ -1595,7 +1632,10 @@ Pinned: **arduino-cli 1.6.0**, **esp32 core 3.3.13**, NimBLE-Arduino **2.6.0**, 
 **7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**, RF24 **1.4.11**.
 Board: `esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default`
 (ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *16M Flash (3MB APP/9.9MB FATFS)*, OPI PSRAM, USB CDC On
-Boot disabled, the rest default). The SLZB-06Mg26U's: the same with *DIO 80MHz*, *QSPI PSRAM*
+Boot disabled, the rest default). The partition table is the sketch's `partitions.csv` (2 × 6 MB app
+slots; the build checks it took it); `PartitionScheme=app3M_fat9M_16MB` only sets the size limit,
+3 MB, and `tools/build-firmware.sh` refuses an image over 3 MB on its own as well (gateways still on
+the old 2 × 3 MB layout keep it over the air, so every release must fit it). The SLZB-06Mg26U's: the same with *DIO 80MHz*, *QSPI PSRAM*
 (`PSRAM=enabled`), *USB CDC On Boot* enabled (`CDCOnBoot=cdc`, its only port is the USB-C) and
 `-DGW_BOARD=GW_BOARD_SLZB06MG26U`. In `firmware.json` every build names its `board` (`"generic"`, or
 the profile's id; the Arduino IDE settings are in `ide`); `builds` holds the generic builds, one
@@ -1712,7 +1752,8 @@ generic gateway never takes this one (both check the image's marker, `...|slzb-0
 
 **With the Arduino IDE:** in `gw_config.h` uncomment `#define GW_BOARD GW_BOARD_SLZB06MG26U`, then
 *Tools*: **ESP32S3 Dev Module**, *Flash Mode* **DIO 80MHz**, *Flash Size* **16MB (128Mb)**,
-*Partition Scheme* **16M Flash (3MB APP/9.9MB FATFS)**, *PSRAM* **QSPI PSRAM**, *USB Mode*
+*Partition Scheme* **16M Flash (3MB APP/9.9MB FATFS)** (only the size limit: the table is the
+sketch's partitions.csv, 2 × 6 MB app slots), *PSRAM* **QSPI PSRAM**, *USB Mode*
 **Hardware CDC and JTAG**, *USB CDC On Boot* **Enabled** (its only serial port is the USB-C), *Erase
 All Flash Before Sketch Upload* **Enabled** the first time, the rest default. Upload.
 
@@ -1926,14 +1967,39 @@ from the coordinator **stops your Zigbee network** (its keys are in the NCP's fl
 first, and use the same image family when going back). The images:
 
 - **ZIGMon radio**: built in.
-- **EmberZNet NCP / router, OpenThread RCP**: Silicon Labs stacks, **not built by ZIGMon** and never stored in this
-  repository. A release may pin one per mode in the signed `firmware.json` (URL, size, SHA-256; efr32/README.md, "Radio
-  modes"); with *Updates from GitHub* on, the gateway fetches it and installs it only if it is exactly that file. Without
-  a pin (as now: none could be pinned yet, see efr32/README.md), **upload the .gbl yourself**: SMLIGHT's coordinator
-  firmware for the SLZB-06Mg26 (smlight.tech, its firmware list) or a community build of darkxst/silabs-firmware-builder
-  for `slzb06Mg26` (Zigbee NCP: 115200 with software flow control; router: 115200; OpenThread RCP: 460800). Its kind is
-  checked (a Zigbee application for the Zigbee modes, a Thread one for the RCP).
+- **EmberZNet NCP / router, OpenThread RCP**: Silicon Labs stacks, **not built by ZIGMon**. The release ships the
+  community builds of darkxst/silabs-firmware-builder (branch SiSDK, Simplicity SDK 2024.6.3) for the SLZB-06Mg26 in
+  `esp32/dist/`, unchanged, listed with size and SHA-256 in the signed `firmware.json` (efr32/README.md, "Radio modes";
+  licences in `esp32/dist/efr32-third-party-NOTICE.txt`):
+
+  | Mode | Image | UART |
+  |---|---|---|
+  | Zigbee coordinator | `slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl` (EmberZNet 8.0.3 NCP) | 115200, XON/XOFF |
+  | Zigbee router | `slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl` (EmberZNet 8.0.3) | 115200 |
+  | Thread RCP | `slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl` (OpenThread 2.5.3.0) | 460800, no flow control |
+
+  Where the switch takes it from: **Pinned in the signed release** - with *Updates from GitHub* on, the gateway fetches it
+  from its GitHub source (beside `firmware.json`) and installs it only if it is exactly that file and of the mode's kind;
+  or, from ZIGMon, **From ZIGMon's repository** - *Get latest from GitHub* in ZIGMon's Firmware card fetches them too
+  (radio images of the SLZB-06Mg26U only) and ZIGMon sends the one of the mode to the gateway (it needs no internet then).
+  Any other `.gbl` (SMLIGHT's coordinator firmware for the SLZB-06Mg26 from smlight.tech, another build) is **uploaded**
+  on the page; its kind is checked too (a Zigbee application for the Zigbee modes, a Thread one for the RCP).
 - *Already installed* only tells the gateway the mode (nothing written), e.g. after flashing with SMLIGHT's tools.
+
+**Step by step: the SLZB as Zigbee2MQTT's coordinator.** (1) Back up Zigbee2MQTT if it has a network on another
+adapter; (2) on the gateway's card in ZIGMon (or the EFR32 radio page) *Switch mode…* → *Zigbee coordinator*, image *From
+ZIGMon's repository* (or *Pinned in the signed release*), type REPLACE; (3) wait for *runs* - the NCP answered ASH at
+115200 with software flow control; if it does not answer within 6 s ZIGMon radio is put back and *Last switch* says so;
+(4) put Zigbee2MQTT's host into *Bridge: allowed clients* (or *Allow ZIGMon's host* when it runs beside ZIGMon); (5) in
+Zigbee2MQTT's `configuration.yaml`: `serial: {port: tcp://<gateway>:6638, adapter: ember}` (the card has the lines with
+the right address and a copy button). **The Thread RCP** the same way (*Thread RCP*, then the border router's two lines
+the card shows; the RCP must answer Spinel at 460800). **The router**: *Zigbee router*, then permit joining in your Zigbee
+network; the card says *assumed running* (a router says nothing over the UART) unless its console answers.
+
+**Notes.** These community builds are **not tested by ZIGMon on this board** (the board-specific settings come from the
+builder's SLZB-06Mg26 manifests: USART0 on PA05/PA06, the 39 MHz crystal). A switch never writes the EFR32's **Gecko
+bootloader**, so you can always go back: *Switch mode…* → *ZIGMon radio* (built in), or SMLIGHT's own firmware (uploaded,
+or SMLIGHT's flasher).
 
 CLI: `efr32radio mode`, `efr32radio mode zigmon REPLACE`, `efr32radio mode zigbee_ncp REPLACE` (the pinned image),
 `efr32radio reset`. PROTOCOL.md 14.8 has the details and ZIGMon's API.

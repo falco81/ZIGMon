@@ -620,6 +620,9 @@ try:
 
         print('a scene of eight: four sockets of one strip that takes 30 ms to answer, four lamps')
         DELAY[STRIPPORT] = 0.03
+        # (5.62) four at once is an opt-in again (plug_commands_at_once, default 1: real boxes switched in a random order
+        # when asked four at once); with it set, the four must still start together
+        zigmon.CONFIG['plug_commands_at_once'] = 4
         time.sleep(0.5)
         was = CONNS[STRIPPORT]
         spread, last, order = [], [], []
@@ -637,6 +640,7 @@ try:
             last.append({'l': row['last']})
         opened = CONNS[STRIPPORT] - was
         DELAY[STRIPPORT] = 0.0
+        zigmon.CONFIG['plug_commands_at_once'] = 1
         got = stats(spread, 's')
         print('  the four sockets from first to last: %s' % got)
         print('  report -> the last of eight told: %s' % stats(last, 'l'))

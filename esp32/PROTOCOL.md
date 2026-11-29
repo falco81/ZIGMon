@@ -1479,14 +1479,23 @@ own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready)
    (nothing written: the mode set, the chip looked at again). Every source that writes, and leaving `zigbee_ncp`,
    `zigbee_router` or `thread_rcp` in any case, needs `confirm: "REPLACE"`; the refusal carries the `warning` (leaving the
    coordinator stops its Zigbee network: its keys live in the NCP's flash).
-4. **Third-party images.** The EmberZNet and OpenThread images are not ours and are never stored in this repository or
-   built into the gateway firmware. `efr32/third_party_images.json` pins each by URL, size, SHA-256, version, source and
-   licence; `firmware.json` (signed) carries them as **`radio_third_party`**:
-   `[{"mode","target","board","product","version","file","url","size","sha256","source","license","third_party":true}]`
-   - a key of its own, so `radio_builds` keeps one build per target and board (firmware 1.3.0 refuses two) and every older
-   reader skips it. The gateway (under the switch "Updates from GitHub") checks the signature, takes the pin of its target,
-   board and mode, fetches the URL (redirects followed, every certificate checked), streams it into PSRAM with its SHA-256,
-   and installs it only when the size, the SHA-256, the GBL checks of 14.6 and the kind all match.
+4. **Third-party images.** The EmberZNet and OpenThread images are not ours and never built into the gateway firmware:
+   the community builds of darkxst/silabs-firmware-builder (branch SiSDK, Simplicity SDK 2024.6.3) for the SLZB-06Mg26
+   are **shipped with the release** in `esp32/dist/` beside the ZIGMon radio image, unchanged, with their licence note
+   (`efr32-third-party-NOTICE.txt`): `slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl` (EmberZNet 8.0.3 NCP, 115200,
+   XON/XOFF), `slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl` (EmberZNet 8.0.3 router),
+   `slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl` (OpenThread RCP 2.5.3.0, 460800, no flow
+   control). `efr32/third_party_images.json` lists them (the one list: mode, kind, version, size, SHA-256, source,
+   licence); `firmware.json` (signed) carries them as **`radio_third_party`**:
+   `[{"mode","kind","target","board","product","version","file","size","sha256","source","license","third_party":true}]`
+   (`kind`: `zigbee_ncp`, `zigbee_router`, `openthread_rcp` - the mode's) - a key of its own, so `radio_builds` keeps one
+   build per target and board (firmware 1.3.0 refuses two) and every older reader skips it. An entry without `url` is
+   fetched from the folder of `firmware.json` (the same source, `<url>/<file>`); one may name its own https `url`
+   instead. The gateway (under the switch "Updates from GitHub") checks the signature, takes the entry of its target,
+   board and mode, fetches it (redirects followed, every certificate checked), streams it into PSRAM with its SHA-256, and
+   installs it only when the size, the SHA-256, the GBL checks of 14.6 and the kind (the GBL application type: Zigbee for
+   the NCP and the router, Thread for the RCP) all match. `tools/build-firmware.sh --check` refuses a release whose
+   shipped image is not exactly its entry (size, SHA-256, the GBL checks, the kind) or lacks its licence note.
 5. **Module `efr32radio`**: NVS `mode`; settings `bridge_allow`, `bridge_eth_only`, `bridge_port` (1024-65535, 6638),
    `thread_port` (6639) - in the web UI, the CLI and ZIGMon's Configure. Web calls (`/api/m/efr32radio/x/`): `mode` (GET,
    below), `mode_set {mode, source, confirm}`, `mode_check` (the pinned images looked at), `bridge_reset` (the RESET line
@@ -1500,12 +1509,17 @@ own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready)
 | `POST /zigmon/v1/radio-mode` | `{"mode","source","confirm"}` → 202 and the object above; 400 (an unknown mode or source, no REPLACE: `{"error","warning"}`), 409 (the module off, an install running) |
 | `POST /zigmon/v1/radio-mode/reset` | `{}` → 202 |
 | `POST /zigmon/v1/radio-mode/check` | `{}` → 202 (the pinned images looked at; follow `GET`) |
+| `POST /zigmon/v1/radio-firmware/begin` with `"mode"` | (`hello` says `"radio_mode_images": true`) `{"mode":"zigbee_ncp"\|"zigbee_router"\|"thread_rcp","confirm":"REPLACE","size","sha256","version":"8.0.3.0","target"?,"board"?}` - a mode's image sent by ZIGMon (its repository's copy of a shipped image); the chunks, `abort` as in 14.7; `finish` checks the SHA-256, the GBL and the mode's kind (an image naming no application type is refused here) and switches as `mode_set` does (the same install, the same check afterwards). 400 without REPLACE, for `zigmon` or another version text. |
 
 ZIGMon (Settings → Devices → ESP32 gateways) shows the mode on the gateway's card - for the coordinator and the RCP the
 bridge's address with a copy button, the Zigbee2MQTT settings (or the border router's lines), the client and the counters
 - and switches it from the card or from Configure → EFR32 radio (an administrator's, typed REPLACE; the warning when the
 coordinator stops); "Reset radio"; "Allow ZIGMon's host" adds the address ZIGMon reaches the gateway from to the
-allow-list. ZIGMon keeps no third-party binary: the gateway fetches and checks it.
+allow-list. "Get latest from GitHub" (ZIGMon) also fetches the release's `radio_third_party` images (checked as above) into
+its firmware repository - radio images of the SLZB-06Mg26U only, never offered as a ZIGMon radio update, kept as
+`zgr-<target>-<mode>-<version>-<sha>.gbl` (and in the full backup's `esp_firmware`); the switch dialog then offers
+"From ZIGMon's repository" (source `zigmon`), and ZIGMon sends the image to a gateway whose hello says
+`radio_mode_images` (the begin above).
 
 ## 15. When the gateway's address changes (ZIGMon 5.62, additive)
 

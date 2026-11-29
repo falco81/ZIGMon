@@ -11,12 +11,32 @@ as the gateway firmware does (mod_efr32radio.cpp modeJson / modeSet). The efr32r
 configuration carries the bridge's settings (bridge_allow, bridge_eth_only, bridge_port, thread_port), checked as the
 firmware checks them. What the tests turn: rm_mode, rm_state ('running', 'needs_image', ...), rm_client (an IPv4 or
 None), rm_junk (answers with hostile values), rm_allow. What they read: rm_posts (the POST bodies), rm_resets.
+
+(shipped images) Its GitHub pins are the images the release ships (efr32/third_party_images.json, no URL: fetched beside
+firmware.json). Its hello says "radio_mode_images": true (rm_images): POST /radio-firmware/begin with "mode" (and
+confirm REPLACE) takes a mode's image from ZIGMon, as core_radiofw.cpp does - refused unless REPLACE, a third-party mode,
+the stack's version; finish checks the SHA-256, the GBL (tools/esp32_fw_dist.py's walk: the gateway's rules) and that its
+application type is the mode's, then switches: the image "runs" as test/mockefr32.py's personality of that shipped image
+(personality_for_image: its UART speed and flow control) and is verified as the gateway verifies it - the NCP must answer
+the ASH reset at 115200 (RSTACK), the RCP the Spinel version request at 460800; a router is "assumed" running unless its
+console answers (rm_router_cli). What the tests read: rm_received (mode, sha256, size) of each image taken.
 Documentation addresses only (192.0.2.x, 198.51.100.x)."""
+import hashlib
 import ipaddress
 import json
+import sys
+import threading
 import time
+from pathlib import Path
 
 import mockesp_efr32
+import mockefr32
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'tools'))
+import esp32_fw_dist as _dist                                # noqa: E402  the gateway's GBL rules, written independently of ZIGMon
+
+PINS = json.loads((ROOT / 'efr32' / 'third_party_images.json').read_text())['images']
 
 LABELS = {'zigmon': 'ZIGMon radio', 'zigbee_ncp': 'Zigbee coordinator (EmberZNet NCP)', 'zigbee_router': 'Zigbee router (EmberZNet)',
           'thread_rcp': 'Thread RCP (OpenThread)'}
@@ -29,19 +49,101 @@ class Efr32ModesGateway(mockesp_efr32.Efr32Gateway):
         self.rm_mode, self.rm_state, self.rm_client, self.rm_junk = 'zigmon', 'running', None, False
         self.rm_allow, self.rm_eth_only, self.rm_port, self.rm_tport = '', False, 6638, 6639
         self.rm_posts, self.rm_resets, self.rm_checks, self.rm_switch = [], 0, 0, None
+        self.rm_images, self.rm_received, self.rm_router_cli, self.rm_detail, self.rm_last = True, [], False, None, None
+        self.rm_install_s = 0.3
         mockesp_efr32.Efr32Gateway.__init__(self, port, **kw)
 
     def answer(self, h, status, obj, nonce=None, sign=True):
         if isinstance(obj, dict) and 'mac_tail' in obj and 'fw' in obj and 'model' in obj:
-            obj = dict(obj, radio_modes=True)
+            obj = dict(obj, radio_modes=True, **({'radio_mode_images': True} if self.rm_images else {}))
         return mockesp_efr32.Efr32Gateway.answer(self, h, status, obj, nonce, sign)
+
+    # -- (shipped images) a mode's image sent by ZIGMon --
+    def rfw_handle(self, h, method, what, url, raw, body, nonce):
+        import re
+        if what == 'radio-firmware/begin' and method == 'POST' and 'mode' in body and self.rm_images:
+            m = body.get('mode')
+            if not self.efr_on:
+                return self.answer(h, 409, {'ok': False, 'error': 'the EFR32 radio module is off: switch it on first'}, nonce)
+            if m not in WARN:
+                return self.answer(h, 400, {'ok': False, 'error': 'mode: zigbee_ncp, zigbee_router or thread_rcp'}, nonce)
+            if body.get('confirm') != 'REPLACE':
+                return self.answer(h, 400, {'ok': False, 'error': 'confirm: type REPLACE (this replaces the EFR32\'s firmware)'}, nonce)
+            size, digest, version = body.get('size'), str(body.get('sha256') or ''), str(body.get('version') or '')
+            if not isinstance(size, int) or not 64 <= size <= 1048576 or len(digest) != 64 or not re.match(r'^[0-9.]{1,11}$', version) \
+                    or body.get('target', 'efr32mg26') != 'efr32mg26':
+                return self.answer(h, 400, {'ok': False, 'error': 'the size, SHA-256, version or target is wrong'}, nonce)
+            with self.lock:
+                if self.rfw_job is not None or self.rm_switch:
+                    return self.answer(h, 409, {'ok': False, 'error': 'an upload is already in progress'}, nonce)
+                self.rfw_job = {'size': size, 'sha256': digest, 'version': version, 'buf': bytearray(), 'mode': m}
+                self.rfw_state = 'receiving'
+            return self.answer(h, 200, {'ok': True, 'chunk': 16384}, nonce)
+        if what == 'radio-firmware/finish' and method == 'POST' and (self.rfw_job or {}).get('mode'):
+            with self.lock:
+                job, self.rfw_job, self.rfw_state = self.rfw_job, None, 'idle'
+            data, m = bytes(job['buf']), job['mode']
+            why = None
+            if len(data) != job['size']:
+                why = 'the image is short'
+            elif hashlib.sha256(data).hexdigest() != job['sha256']:
+                why = 'the SHA-256 does not match'
+            else:
+                try:
+                    app = _dist.gbl_walk(data)
+                    if not app or not app[0] & _dist.THIRD_PARTY_MODES[m]:
+                        why = 'this is no image of %s' % m
+                except ValueError as e:
+                    why = str(e)
+            if why:
+                self.rm_last = {'ok': False, 'msg': why, 'at': int(time.time()), 'restored': False}
+                return self.answer(h, 400, {'ok': False, 'error': why}, nonce)
+            self.rm_received.append((m, job['sha256'], len(data)))
+            self.rm_switch = {'to': m, 'from': self.rm_mode, 'phase': 'writing', 'progress': 5}
+            threading.Thread(target=self._rm_install, args=(m, data), daemon=True).start()
+            return self.answer(h, 200, {'ok': True, 'installing': True}, nonce)
+        return mockesp_efr32.Efr32Gateway.rfw_handle(self, h, method, what, url, raw, body, nonce)
+
+    def _rm_install(self, m, data):
+        """Written; then the EFR32 runs it - verified as the gateway verifies a switch (core_efr32 doBoot / efr::decide)."""
+        time.sleep(self.rm_install_s)
+        sha = hashlib.sha256(data).hexdigest()
+        pin = next((x for x in PINS if x['sha256'] == sha), None)
+        state, detail, ok, msg = 'no_answer', '', False, ''
+        try:
+            per = mockefr32.personality_for_image(pin) if pin else None
+        except ValueError:
+            per = None
+        if per is not None and per.name != m:
+            per = None
+        if m == 'zigbee_ncp' and per is not None and per.BAUD == 115200 and per.SW_FLOW:
+            back = per.feed(bytes.fromhex('1ac038bc7e'))           # the ASH reset, at 115200
+            code = mockefr32.ash_frame([0xC1, 0x02, 0x0B])
+            if back == code:
+                state, detail, ok = 'running', 'ASH v2, reset code 0x0B', True
+        elif m == 'thread_rcp' and per is not None and per.BAUD == 460800 and not per.SW_FLOW:
+            for f in mockefr32.hdlc_frames(per.feed(mockefr32.hdlc_frame([0x81, 0x02, 0x02]))):   # Spinel GET(NCP_VERSION)
+                if f[1:3] == bytes([0x06, 0x02]):
+                    state, detail, ok = 'running', f[3:].split(b'\0')[0].decode()[:63], True
+        elif m == 'zigbee_router' and per is not None:
+            cli = self.rm_router_cli and bool(per.feed(b'\r\n'))
+            state, ok = ('running' if cli else 'assumed'), True
+        label = LABELS[m]
+        if ok:
+            msg = '%d KB written; %s %s' % ((len(data) + 1023) // 1024, label, 'answers' if state == 'running' else 'assumed running')
+            self.rm_mode, self.rm_state, self.rm_detail = m, state, detail
+        else:
+            msg = '%d KB written; %s did not answer: ZIGMon radio put back' % ((len(data) + 1023) // 1024, label)
+            self.rm_mode, self.rm_state, self.rm_detail = 'zigmon', 'running', ''
+        self.rm_last = {'ok': ok, 'msg': msg, 'at': int(time.time()), 'restored': not ok}
+        self.rm_switch = None
 
     def rm_view(self):
         bridged = self.rm_mode in ('zigbee_ncp', 'thread_rcp') and self.rm_state == 'running'
         modes = []
         for mid, label in LABELS.items():
             e = {'id': mid, 'label': label, 'product': label, 'third_party': mid != 'zigmon', 'bridge': mid in ('zigbee_ncp', 'thread_rcp'),
-                 'image': 'builtin' if mid == 'zigmon' else 'pinned' if mid == 'zigbee_ncp' else 'upload',
+                 'image': 'builtin' if mid == 'zigmon' else 'pinned',
                  'warning': WARN.get(self.rm_mode, '') if mid != self.rm_mode else ''}
             if e['bridge']:
                 e['port'] = self.rm_tport if mid == 'thread_rcp' else self.rm_port
@@ -51,14 +153,18 @@ class Efr32ModesGateway(mockesp_efr32.Efr32Gateway):
             modes.append(e)
         n = len([x for x in self.rm_allow.replace(',', ' ').split() if x])
         v = {'available': True, 'module_on': self.efr_on, 'mode': self.rm_mode, 'label': LABELS[self.rm_mode], 'state': 'bridge' if bridged else 'ready',
-             'mode_state': self.rm_state, 'firmware': 'ezsp' if self.rm_mode == 'zigbee_ncp' else 'zigmon',
-             'firmware_label': 'Zigbee NCP (EmberZNet, EZSP/ASH)' if self.rm_mode == 'zigbee_ncp' else 'ZIGMon radio',
-             'detail': 'ASH v2, reset code 0x0B' if self.rm_mode == 'zigbee_ncp' else '', 'note': '', 'radio_resets': self.rm_resets,
+             'mode_state': self.rm_state, 'firmware': {'zigbee_ncp': 'ezsp', 'thread_rcp': 'spinel', 'zigbee_router': 'unknown'}.get(self.rm_mode, 'zigmon'),
+             'firmware_label': {'zigbee_ncp': 'Zigbee NCP (EmberZNet, EZSP/ASH)', 'thread_rcp': 'OpenThread RCP (Spinel)',
+                                'zigbee_router': 'unknown'}.get(self.rm_mode, 'ZIGMon radio'),
+             'detail': self.rm_detail if self.rm_detail is not None else 'ASH v2, reset code 0x0B' if self.rm_mode == 'zigbee_ncp' else '',
+             'note': '', 'radio_resets': self.rm_resets,
              'zigmon_features': self.rm_mode == 'zigmon', 'switch': self.rm_switch,
-             'last': {'ok': True, 'msg': '384 KB written; Zigbee NCP (EmberZNet, EZSP/ASH) answers', 'at': int(time.time()) - 60, 'restored': False},
-             'github': {'enabled': True, 'state': 'idle', 'known': True, 'images': [
-                 {'mode': 'zigbee_ncp', 'product': 'EmberZNet NCP', 'version': '8.0.2.0', 'file': 'ncp.gbl', 'url': 'https://example.invalid/ncp.gbl',
-                  'size': 393216, 'sha256': 'cd' * 32, 'source': 'darkxst/silabs-firmware-builder', 'license': 'Silicon Labs MSLA'}]},
+             'last': self.rm_last or {'ok': True, 'msg': '264 KB written; Zigbee NCP (EmberZNet, EZSP/ASH) answers', 'at': int(time.time()) - 60,
+                                      'restored': False},
+             # the shipped images, as the signed firmware.json pins them (no url: beside firmware.json, from its source)
+             'github': {'enabled': True, 'state': 'idle', 'known': True, 'url': 'https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/',
+                        'images': [{k: x[k] for k in ('mode', 'kind', 'product', 'version', 'file', 'size', 'sha256', 'source', 'license')}
+                                   for x in PINS]},
              'modes': modes,
              'bridge': {'listening': bridged, 'running': bridged, 'mode': self.rm_mode if bridged else None,
                         'port': (self.rm_tport if self.rm_mode == 'thread_rcp' else self.rm_port) if bridged else 0,
