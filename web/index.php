@@ -680,6 +680,15 @@ if (isset($_GET['api'])) {
         zigmon_relay_download('/api/notifier/app', 60, zigmon_download_session(), [], 'ZigmonNotifier.exe');
         exit;
     }
+    if ($what === 'esp-fw-file' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // (5.62) a gateway firmware of the repository as a file - an administrator's, behind the sign-in in
+        // the daemon; the name carries its version, chip and board
+        $id = preg_replace('/[^0-9a-f]/', '', substr((string) ($_GET['id'] ?? ''), 0, 40));
+        $name = preg_replace('/[^A-Za-z0-9._-]/', '', substr((string) ($_GET['name'] ?? ''), 0, 80));
+        zigmon_relay_download('/api/esp/firmware/file?id=' . rawurlencode($id), 60, zigmon_download_session(), [],
+                              $name !== '' ? $name : 'ZigmonGateway.bin');
+        exit;
+    }
     if ($what === 'deck-plugin' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         // (5.59) ZIGMon for Stream Deck itself, for an administrator to take to a computer:
         // the .streamDeckPlugin in this package, behind the sign-in in the daemon
@@ -5335,6 +5344,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .ot .rb-hero-acts{display:flex;gap:8px;flex-wrap:wrap}
   .ot.rb-hero .going{margin-top:14px}
   .ot .full-facts{margin:2px 0 14px}
+  .full-holds{margin-top:14px}
+  .full-holds h3{font-size:14px;margin:0 0 6px}
   .ot .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:0 0 16px}
   .ot .facts .fact{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-width:0}
   .ot .facts .fact .k{display:block;color:var(--tx-mut);font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;line-height:1.35}
@@ -6838,6 +6849,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;color:#0d1117;background:var(--info);white-space:nowrap}
   .espfw-badge::before{content:'';width:6px;height:6px;border-radius:50%;background:#0d1117;opacity:.55}
   .tag.esp-fw-tag{background:var(--info-bg);color:var(--info);margin-left:6px;vertical-align:1px}
+  .esp-tags{margin-top:18px}.esp-tag-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+  .esp-tag-name{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}.esp-tag-gws{flex:1 1 200px;color:var(--muted)}.esp-tag-room{font-weight:600;min-width:90px}
   #zmodal .body.espfw-dlg{gap:12px}
   #zmodal .espfw-sel{font-size:14px}
   .espfw-pick-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .espfw-pick-tools .btn{padding:4px 10px;font-size:12px;display:inline-flex;gap:5px;align-items:center}
@@ -7847,6 +7860,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <p class="note">An ESP32 on the house’s Wi-Fi that carries <b>modules</b> - the first drives <b>Xiaomi Yeelock</b> locks over Bluetooth, several on one gateway. Paired here by comparing its certificate’s fingerprint and typing the 6-digit code it shows; then everything goes over HTTPS pinned to that certificate, each request and each answer signed with a key only ZIGMon and the gateway hold. <b>Detect</b> asks what its modules expose, and each thing becomes a device of the house: on the dashboard, in the history, in rules, scenes, buttons and on a Stream Deck.</p>
       <div id="esp-host"></div>
       <div id="esp-fw-host"></div>
+      <div id="esp-tags-host"></div>
     </div>
     <!-- the Samsung TVs: found on the network, paired by Allow on the TV, their apps and favourites -->
     <div class="card full tv-card" data-sec="dev-devices" id="tv-card">
@@ -8638,7 +8652,7 @@ sudo ./install.sh --upgrade                # a backup first, and the old one put
     </div>
     <div class="card full ot" data-sec="sys-backup" id="full-card">
       <h2>The whole installation <span class="right" id="full-make-host"><button class="btn cmd primary needs-unlock" id="full-make" type="button">Back up the whole installation now</button></span></h2>
-      <p class="note">Everything this machine needs to be this house again: the database, the configuration, nginx and the certificate with its key, the broker with its users, the firewall, the units, and Zigbee2MQTT&rsquo;s backup. Made by root into <code>/var/backups/zigmon</code>, readable by root only, and sealed so that this machine knows its own. Made every night after the database backup when switched on below, and before every upgrade and every restore. Putting one back keeps a backup of how it was first.</p>
+      <p class="note">Everything this machine needs to be this house again: the database (history, settings, accounts and passkeys, the Shelly device backups, the TVs&rsquo; pairings, contacts, keys, the ACME account, where the backups go), the configuration, nginx and the certificate with its key, the broker with its users, the firewall, the units, every Zigbee2MQTT backup kept, the ESP32 gateway firmware, and the few files of zigmon&rsquo;s and root&rsquo;s own beside them &mdash; what the newest holds is listed item by item under the list. Made by root into <code>/var/backups/zigmon</code>, readable by root only, and sealed so that this machine knows its own. Made every night after the database backup when switched on below, and before every upgrade and every restore. Putting one back keeps a backup of how it was first.</p>
       <div id="full-says"></div>
       <div id="full-list" style="margin-top:12px"></div>
       <div id="full-drop-slot" style="margin-top:12px"></div>
@@ -36753,7 +36767,28 @@ function upgradeWire() {
 /* ==== The whole installation ============================================================ */
 var FULL = {last: null, watching: null};
 var FULL_PARTS = {database: 'The database', config: 'The configuration', web: 'nginx', tls: 'The certificate',
-                  broker: 'The broker', firewall: 'The firewall', system: 'The units', zigbee: 'Zigbee2MQTT'};
+                  broker: 'The broker', firewall: 'The firewall', system: 'The units', zigbee: 'Zigbee2MQTT',
+                  esp_firmware: 'ESP32 firmware', state: 'zigmon\u2019s own files', helper: 'Root\u2019s own'};
+// (5.62) what a backup holds, item by item, as root counted it when it was made: the newest one
+// under the list, and every one in the dialog that puts it back
+function fullHolds(holds, title) {
+  var box = el('div', 'full-holds');
+  box.appendChild(el('h3', '', title));
+  if (!holds || !holds.length) {
+    box.appendChild(el('p', 'note', 'This backup does not say, item by item, what it holds (made by an older zigmon): its parts are listed when it is looked into.'));
+    return box;
+  }
+  box.appendChild(zTable(['What', 'Part', 'How many'], holds, function (h) {
+    var tr = el('tr');
+    tr.appendChild(el('td', '', h.words));
+    tr.appendChild(el('td', 'muted', FULL_PARTS[h.part] || h.part));
+    var n = el('td', 'num', String(h.count));
+    if (!h.count) n.classList.add('muted');
+    tr.appendChild(n);
+    return tr;
+  }, 'plain|Nothing'));
+  return box;
+}
 function loadFull(quiet) {
   var host = $('full-list');
   if (!host) return;
@@ -36828,6 +36863,7 @@ function drawFull(d) {
     tr.appendChild(acts);
     return tr;
   }, 'plain|None yet - make one now, or let the nightly backup make one'));
+  if (newest) host.appendChild(fullHolds(newest.holds, 'What the newest backup holds'));
 }
 function fullDownload(file) {
   var f = {};
@@ -36867,13 +36903,13 @@ function fullRestoreAsk(info) {
     body.appendChild(el('p', 'note', 'Made on ' + (info.host || '?') + ' by zigmon ' + (info.version || '?') + ', '
       + stamp(info.made_at) + (info.why ? ' (' + info.why + ')' : '') + '. A backup of how it is now is made first, so this can be undone.'));
     if (!info.trusted) body.appendChild(el('p', 'note warn', 'This backup was not made by this machine. Its database, configuration, '
-      + 'certificate and Zigbee backup can be put back from here; the rest only by root on the command line: '
-      + 'sudo zigmon --full-restore FILE --parts web,broker,firewall,system - because putting nginx, a unit or the broker back from '
-      + 'an uploaded file would be root for any administrator of the page.'));
+      + 'certificate, Zigbee backups, ESP32 firmware and zigmon\u2019s own files can be put back from here; the rest only by root on the command line: '
+      + 'sudo zigmon --full-restore FILE --parts web,broker,firewall,system,helper - because putting nginx, a unit or the broker back from '
+      + 'an uploaded file would be root for any administrator of the page. Its accounts come back beside the ones here.'));
     var rows = el('div', 'tls-rows');
     (info.parts || []).forEach(function (p) {
       var may = (info.from_page || []).indexOf(p.part) >= 0;
-      var sw = zSwitch(may && p.part !== 'firewall' && p.part !== 'system');
+      var sw = zSwitch(may && p.part !== 'firewall' && p.part !== 'system' && p.part !== 'helper');
       sw._input.disabled = !may;
       chosen[p.part] = sw;
       var row = zRow((FULL_PARTS[p.part] || p.part) + ' · ' + p.files + ' file(s), ' + sizeText(p.bytes),
@@ -36882,6 +36918,7 @@ function fullRestoreAsk(info) {
       rows.appendChild(row);
     });
     body.appendChild(rows);
+    body.appendChild(fullHolds(info.holds, 'What it holds'));
     body.appendChild(el('p', 'note', 'Putting back the database or the configuration stops zigmon for the moment it takes; these pages '
       + 'come back by themselves.'));
   }, [{words: 'Cancel', close: true},
@@ -41947,6 +41984,7 @@ function ntfGuessType(rule) {
    ========================================================================== */
 var ESP = {d: null, sig: '', wiz: null};
 var ESP_SVG = {
+  download: '<path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
   chip: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9.5 3.5v3M12 3.5v3M14.5 3.5v3M9.5 17.5v3M12 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 12h3M3.5 14.5h3M17.5 9.5h3M17.5 12h3M17.5 14.5h3"/>',
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/><path d="M12 14.6v2.2"/>',
   unlock: '<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 7.7-1.6"/><path d="M12 14.6v2.2"/>',
@@ -43899,6 +43937,7 @@ function drawEsp() {
   var gws = ESP.d.gateways || [];
   $('esp-add').hidden = !gws.length;
   drawEspFw();                         // (5.59.6) the Firmware section under the gateways
+  drawEspTags();                       // (5.62) the BLE tags' rooms
   if (gws.some(function (g) { return espLedHeld(g.id); }) && host.children.length) {
     clearTimeout(ESP.ledRedraw);
     ESP.ledRedraw = setTimeout(drawEsp, 700);
@@ -43987,6 +44026,32 @@ function espGwCard(g) {
   fact('In use', g.used + ' of ' + g.entities);
   fact('Paired', g.paired_at ? stamp(g.paired_at) + (g.paired_by ? ' by ' + g.paired_by : '') : '–');
   fact('Key', g.key_set ? 'set ••' + g.key_hint : 'none', g.key_set ? 'ok' : 'warn');
+  // (esp32 PROTOCOL.md 14) the board's EFR32 as a second radio: its state, and the Zigbee channels' noise
+  if (g.radio2) {
+    var r2 = g.radio2;
+    var r2w = {ready: 'ZIGMon radio', foreign: 'another firmware (install ZIGMon radio)', bootloader: 'bootloader only',
+      flashing: 'installing', starting: 'starting', no_answer: 'no answer', off: 'off'}[r2.state] || (r2.state || '–');
+    fact('Second radio', 'EFR32: ' + r2w + (r2.version ? ' ' + r2.version : '') + (r2.temperature !== null && r2.temperature !== undefined ? ' · ' + r2.temperature + ' °C' : ''),
+      r2.state === 'ready' ? 'ok' : r2.state === 'foreign' || r2.state === 'no_answer' ? 'warn' : '');
+    if (r2.noise && r2.noise.length === 16) {
+      var nz = el('div', 'esp-r2-noise');
+      nz.setAttribute('style', 'display:flex;gap:3px;align-items:flex-end;height:46px;margin-top:4px');
+      nz.title = 'The noise of Zigbee channels 11-26, measured by the EFR32' + (r2.best_zigbee ? '; the quietest: ' + r2.best_zigbee : '');
+      r2.noise.forEach(function (v, k) {
+        var col = el('div', '');
+        col.setAttribute('style', 'flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:0');
+        var q = v === null ? 0 : Math.max(0, Math.min(1, (v + 100) / 45));
+        var bar = el('i', '');
+        bar.setAttribute('style', 'display:block;width:70%;border-radius:2px;height:' + Math.round(4 + q * 26) + 'px;background:' +
+          (11 + k === r2.best_zigbee ? '#3FB950' : v === null ? '#33405a' : 'hsl(' + Math.round(200 - q * 200) + ',75%,50%)'));
+        bar.title = 'Zigbee ' + (11 + k) + ': ' + (v === null ? '–' : v + ' dBm');
+        col.appendChild(bar);
+        col.appendChild(el('span', '', String(11 + k))).setAttribute('style', 'font-size:10px;opacity:.7');
+        nz.appendChild(col);
+      });
+      fact('Zigbee noise' + (r2.best_zigbee ? ' (quietest ' + r2.best_zigbee + (r2.best_wifi ? ', Wi-Fi ' + r2.best_wifi : '') + ')' : ''), nz);
+    }
+  }
   // (5.59.4) the gateway is the parent: its facts, then each module folded under it, and each
   // module's things under the module - the way a plug's channels sit under the plug
   var fold = el('button', 'esp-gw-fold');
@@ -44190,14 +44255,58 @@ function espEntRow(g, e, gwOn) {
 function espRename(g) {
   var name = zText(g.name, 'Hall, Garage, Bedroom drawer…');
   name.maxLength = 40;
+  // (5.62) the room it is in: a BLE tag several gateways see is said to be in the room of the strongest
+  var room = zText(g.room || '', 'Kitchen, Living room…');
+  room.maxLength = 40;
+  room.className += ' esp-room-in';
   var gen;
   zmodal('Rename ' + g.name, function (body) {
     body.appendChild(zField('Name', name, 'What the gateway is called here - on the cards, in the events and on the devices it carries.'));
+    body.appendChild(zField('Room', room, 'Where it stands. A BLE tag whose room is followed (below) is in the room of the gateway that hears it best.'));
   }, [{words: 'Cancel', close: true}, {words: 'Save', cls: 'primary', icon: 'save', go: function (b) {
-    espAsk({action: 'rename', id: g.id, name: name.value.trim()}, b).then(function (r) { closeZModal(); toast(r.message, true); },
-      function (e) { zmodalSaid(e, gen); });
+    var r0 = (g.room || '') !== room.value.trim() ? espAsk({action: 'room', id: g.id, room: room.value.trim()}, null) : Promise.resolve(null);
+    r0.then(function () {
+      return name.value.trim() !== g.name ? espAsk({action: 'rename', id: g.id, name: name.value.trim()}, b) : {message: 'saved'};
+    }).then(function (r) { closeZModal(); toast(r.message, true); loadEsp(true); }, function (e) { zmodalSaid(e, gen); });
   }}], 'narrow');
   gen = ZM.gen;
+}
+
+/* ---- (5.62) the BLE tags: their room, followed across the gateways ---------------------------- */
+function drawEspTags() {
+  var host = $('esp-tags-host');
+  if (!host || !ESP.d) return;
+  var tags = ESP.d.tags || [];
+  var sig = JSON.stringify(tags);
+  if (sig === ESP.tagSig && (host.children.length || !tags.length)) return;
+  ESP.tagSig = sig;
+  host.innerHTML = '';
+  if (!tags.length) return;
+  var box = el('div', 'esp-tags');
+  var t = el('h3', 'esp-sub-h', 'BLE tags: which room');
+  box.appendChild(t);
+  box.appendChild(el('p', 'note small', 'A tag (a phone, a key finder) that several gateways see is in the room of the one that hears it best - its signal smoothed, '
+    + 'another gateway must be ' + 6 + ' dB stronger to take it over. Give each gateway its room (Rename). The tag then has a device of its own with '
+    + 'its room and the history of where it was, for rules: {Jan\u2019s phone.room} is Kitchen.'));
+  tags.forEach(function (tg) {
+    var row = el('div', 'esp-tag-row');
+    row.dataset.tag = tg.tag;
+    var nm = el('span', 'esp-tag-name');
+    nm.appendChild(el('b', '', tg.name));
+    nm.appendChild(el('span', 'esp-mono dim small', ' ' + tg.tag));
+    row.appendChild(nm);
+    var gw = el('span', 'esp-tag-gws small');
+    gw.textContent = tg.gateways.map(function (x) { return x.name + (x.room ? ' (' + x.room + ')' : ''); }).join(', ');
+    row.appendChild(gw);
+    row.appendChild(el('span', 'esp-tag-room', tg.on ? (tg.room ? 'in ' + tg.room : 'not heard yet') : ''));
+    var sw = makeSwitch(!!tg.on, function (on, box) {
+      espAsk({action: 'tag_rooms', tag: tg.tag, on: on}, null).then(function (r) { toast(r.message, true); loadEsp(true); },
+        function (x) { box.checked = !on; zoops(x); });
+    }, {small: true, title: 'Follow its room across the gateways'});
+    row.appendChild(sw);
+    box.appendChild(row);
+  });
+  host.appendChild(box);
 }
 function espUnpair(g) {
   zconfirm('Unpair ' + g.name + '?', 'The gateway is told to forget ZIGMon’s key, and ZIGMon forgets the gateway: its '
@@ -44384,6 +44493,13 @@ function drawEspFw() {
       var u = el('button', 'btn small'); u.type = 'button'; u.innerHTML = espSvg('update', 13) + ' Update…';
       u.onclick = function () { espFwUpdateDialog({fw: f.id}); };
       acts.appendChild(u);
+      // (5.62) the file itself, its name carrying its version, chip and board
+      var dl = el('a', 'btn small espfw-dl'); dl.innerHTML = espSvg('download', 13);
+      dl.title = 'Download firmware ' + f.version + ' (' + espFwFor(f) + ')';
+      dl.href = '?api=esp-fw-file&id=' + encodeURIComponent(f.id) + '&name=' + encodeURIComponent('ZigmonGateway-' + f.version + '-' + f.chip
+        + (f.board && f.board !== 'generic' ? '-' + f.board : '') + '.bin');
+      dl.setAttribute('download', '');
+      acts.appendChild(dl);
       var del = el('button', 'btn small danger'); del.type = 'button'; del.innerHTML = espSvg('trash', 13);
       del.title = (f.running_on || []).length ? 'Kept while ' + f.running_on.join(', ') + ' run' + (f.running_on.length === 1 ? 's' : '') + ' it' : 'Delete it from the repository';
       del.disabled = !!(f.running_on || []).length;

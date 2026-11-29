@@ -1,0 +1,121 @@
+// ZIGMon ESP32 Gateway - the EFR32 radio chip next to the ESP32 (the SMLIGHT SLZB-06Mg26U's
+// EFR32MG26) as a second radio: its reset and boot lines, its UART, what firmware it runs, installing
+// a .gbl over its Gecko bootloader, and - when it runs the ZIGMon radio firmware (efr32/) - the BLE
+// receiver and transmitter, the raw GFSK radio and the 2.4 GHz energy scan (PROTOCOL.md section 14).
+//
+// Built only where the board has an EFR32 (GW_WITH_EFR32: the SLZB-06Mg26U profile). The efr32radio
+// module (mod_efr32radio.cpp) starts and stops it; while it is stopped the chip is left as the board
+// setting says (core_board_hw.h: held in reset by default) and nothing here touches its pins.
+//
+// Threading: one task ("efr32") owns the pins and the UART. Everything else hands it work through
+// the calls below (they lock a mutex of this file's own, never block for the UART, and may be called
+// with or without the gateway lock). Advertisements go to the shared BLE scanner (blescan::inject),
+// GFSK packets to the Light remotes module (gfskLink()), sweeps into the spectrum.
+#pragma once
+
+#include "core_board.h"
+
+#if GW_WITH_EFR32
+
+#include <Arduino.h>
+#include <ArduinoJson.h>
+
+#include "efr_boot.h"
+#include "efr_link.h"
+#include "efr_spectrum.h"
+#include "lr_radio.h"
+
+namespace gw {
+namespace efr32 {
+
+// The wiring of this board's EFR32 (from the profile: core_board.cpp, README section 16)
+struct Wiring {
+  int8_t tx, rx, rts, cts;   // the ESP32's side: TX goes to the EFR32's RX
+  int8_t boot, rst;          // BOOT low at reset = the Gecko bootloader; RESET active low
+};
+const Wiring& wiring();
+
+enum State : uint8_t {
+  S_OFF = 0,        // not started (the module is off)
+  S_STARTING,       // reset, pin discovery, looking for our firmware
+  S_READY,          // ZIGMon radio answers
+  S_FOREIGN,        // another firmware (held in reset again; install ours to use the radio)
+  S_BOOTLOADER,     // only the bootloader answers (no application)
+  S_FLASHING,       // installing a .gbl
+  S_NO_ANSWER,      // nothing answers at all
+};
+const char* stateName(int s);   // "off", "starting", "ready", "foreign", "bootloader", "flashing", "no_answer"
+
+// What the efr32radio module wants the chip to do (applied by the task whenever it changes).
+struct Want {
+  bool bleRx;               // receive BLE advertisements into the shared scanner
+  uint8_t bleMask;          // 37/38/39
+  uint16_t bleDwellMs;
+  int8_t rssiMin;
+  uint16_t dedupMs;
+  uint8_t nf;
+  uint8_t flen[efr::MAX_FILTERS];
+  uint8_t fpre[efr::MAX_FILTERS][6];
+  bool spectrum;            // sweep the band
+  uint8_t sweepStep;        // 1 or 2 MHz (2400..2483); every 4th sweep also the 16 Zigbee centres
+  uint16_t sweepDwellUs;
+  uint16_t sweepPeriodMs;
+  int16_t txDdbm;           // TX power, deci-dBm
+  uint8_t antenna;          // 0 (the board has one)
+};
+Want defaults();
+
+struct Status {
+  State state;
+  efr::Firmware firmware;   // what was found
+  bool haveInfo;
+  efr::Info info;           // the last INFO answer (state READY)
+  char bootloader[16];      // the Gecko bootloader's version, when read
+  char note[96];            // the last problem, or what is going on
+  uint32_t advs, gfsk, sweeps, lost, badFrames, requests, timeouts, resets;
+  uint8_t pins[4];          // the EFR32's UART pins it reported (rx, tx, rts, cts)
+  bool drovePins[4];        // which lines the ESP32 drove for pin discovery (tx->rx, rx<-tx, rts, cts)
+  // installing
+  uint32_t flashTotal, flashSent;
+  uint8_t flashKind;        // efr::GblKind
+  bool flashOk;
+  char flashResult[80];
+  uint32_t flashAt;         // unix time of the last install's end (0: none)
+};
+Status status();
+
+bool available();           // built in and the board has the pins
+void start(const Want& w);  // the module on: the task starts, the chip boots, our firmware looked for
+void stop();                // the module off: the task ends, the chip as the board setting says
+bool running();
+void setWant(const Want& w);
+void redetect();            // reset the chip and look again (the web UI's "Check again")
+void readBootloader();      // enter the bootloader, read its banner, boot the application again
+
+// Installing a .gbl: the built-in ZIGMon radio (data = nullptr) or one uploaded (data allocated with
+// bigAlloc; taken over and freed here). Checked first (efr::gblCheck): false with err when it is
+// refused or the chip is busy. Runs in the task: status().state is S_FLASHING until it ends.
+bool install(uint8_t* data, size_t n, String& err);
+const uint8_t* builtinImage(size_t* n, const char** version);
+
+// The spectrum (a copy, under the mutex)
+void spectrumJson(JsonObject out, bool waterfall);
+void zigbeeNoise(int8_t out[16]);   // channels 11..26, Spectrum::FLOOR where not measured
+
+// BLE advertising from the EFR32: slot 0 for the Light remotes module, 1 for beacons. False when the
+// EFR32 cannot do it now (not READY).
+bool bleAdvertise(uint8_t slot, const uint8_t* adv, uint8_t n, uint16_t intervalMs, uint16_t count, bool randomAddr,
+                  const uint8_t mac[6]);
+bool bleAdvStop(uint8_t slot);
+bool bleTxReady();
+
+// The Light remotes module's link (lr_radio.h)
+lr::GfskLink* gfskLink();
+
+// CLI: `efr32` and its subcommands (the efr32radio module forwards them)
+void cliRun(Print& out, int argc, char** argv);
+
+}  // namespace efr32
+}  // namespace gw
+
+#endif  // GW_WITH_EFR32

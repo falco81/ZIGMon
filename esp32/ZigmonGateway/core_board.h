@@ -47,6 +47,15 @@
 // history are smaller (esp32/README.md section 16, the memory plan).
 #define GW_SMALL_PSRAM (GW_BOARD == GW_BOARD_SLZB06MG26U)
 
+// (EFR32) The EFR32 as a second radio (core_efr32.h, the efr32radio module): only on a board that has
+// one wired to the ESP32. -DGW_WITH_EFR32=0 builds it out there too.
+#ifndef GW_WITH_EFR32
+#  define GW_WITH_EFR32 (GW_BOARD == GW_BOARD_SLZB06MG26U)
+#endif
+#if GW_WITH_EFR32 && GW_BOARD != GW_BOARD_SLZB06MG26U
+#  error "GW_WITH_EFR32: only the SLZB-06Mg26U profile has an EFR32"
+#endif
+
 // The runtime id this build reports (hello, describe, the marker). Lower case, [a-z0-9-], 3-16.
 #if GW_BOARD == GW_BOARD_SLZB06MG26U
 #  define GW_BOARD_KEY "slzb-06mg26u"
@@ -120,6 +129,14 @@ inline const char* key() { return current().key; }
 // nullptr when it is not a valid id ([a-z][a-z0-9-]{2,15}).
 const char* normKey(const char* key);
 bool sameBoard(const char* a, const char* b);  // normKey(a) == normKey(b), both valid
+
+// (1.3.0) A board without a WS2812 (rgbLed == -1: the SLZB-06Mg26U) has no RGB settings at all.
+inline bool hasRgb(const Profile& p) { return p.rgbLed != -1; }
+inline bool hasRgb() { return hasRgb(current()); }
+// The names the LED page gives the board's own LEDs: "LED1 (status)", "LED2 (link)" on the SLZB;
+// nullptr when the board has none (a generic board: "Second LED").
+const char* statusLedName(const Profile& p);
+const char* linkLedName(const Profile& p);
 
 // The board's own LED pins (status and link): allowed although they are strapping pins.
 bool isBoardLed(const Profile& p, int pin);

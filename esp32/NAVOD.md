@@ -725,6 +725,42 @@ Na stránce modulu:
    polovina...). Tlačítka zapnout/vypnout vytvoří světlo, ostatní jsou tlačítka. Bajt, který se
    s každým stiskem zvyšuje, se najde sám (stiskněte totéž tlačítko třikrát) a při přehrání se posune.
 
+### Diagnostika rádia: když není nic slyšet
+
+Pro ovladač, ze kterého Detect ani Sniff nic neukážou (například **IKK SN-RF002 „2.4G Smart Light
+Remote“**, bílý oválný ovladač stropních světel CCT se zónami A-D - jeho protokol je proprietární a
+s tímto modulem **zatím neověřený**), má stránka modulu kartu **Radio diagnostics** (jen s nRF24).
+Rozliší „nic nevysílá“ od „vysílá, ale nedá se dekódovat“:
+
+1. **Channel activity** opakovaně projíždí kanály 0-125 detektorem výkonu nRF24 (RPD: víc než
+   -64 dBm na kanálu; 1 ms na kanál). Prvních 6 s je **základ** - na ovladač nesahejte -, pak
+   **stiskněte a držte tlačítko**, ovladač 10-50 cm od antény modulu. Kanály, které se rozsvítí jen
+   při stisku (oranžově), jsou ovladače; Wi-Fi 1/6/11 (kanály nRF24 12/37/62 ±11, vaše Wi-Fi
+   označená) a reklamní kanály BLE (2, 26, 80) jsou zakreslené, aby se s ním nepletly. Nic se při tom
+   nemusí dekódovat: ukáže kanály jakéhokoli ovladače 2,4 GHz.
+2. Vyberte až čtyři takové kanály a **Sniff**: každá rychlost (1M, 2M, 250k) a každý způsob
+   poslechu má 150 ms - promiskuitní 00 AA / 00 55, preambule XN297 71 0F 55 jako adresa (data jsou
+   pak ukázaná i descramblovaná) a synchronizační slova Mi-Light. Tabulka ukazuje, kolik zachycení
+   za sekundu bylo před stiskem a při něm (víc při stisku = ovladač, i když se nic nedekóduje);
+   pakety, které se při stisku **opakují**, jsou v seznamu se zvýrazněnými bajty, jimiž se tlačítka
+   liší. **Save as key** je naučí.
+3. **Download diagnostics** uloží soubor JSON se vším (registry nRF24 přečtené zpět, aktivita
+   kanálů, surová zachycení, počítadla, zařízení BLE) - bez hesel, klíčů a jmen Wi-Fi. Ten pošlete.
+
+Když RPD ukazuje aktivitu, ale **žádný paket se neopakuje**, čip ovladače nejspíš není s nRF24
+kompatibilní (jiná modulace, delší preambule či synchronizační slovo - Telink, Panchip, některé
+LT8910 / BK). Pošlete diagnostický soubor.
+
+Detect teď píše, na čem a s jakým nastavením poslouchá, a počítá, co které rádio slyšelo (i
+nerozpoznané); vypíše i **každé zařízení BLE, které při stisku vysílá častěji** (nebo se objeví),
+s **Save as key (raw BLE)**.
+
+**Nové ID z naučeného ovladače** (ovladač naučených tlačítek → *Layout / new ID*): ze dvou a více
+tlačítek modul najde bajty stejné ve všech (navržené **ID**), bajty **příkazu**, **čítač** a
+**kontrolní součet**, pokud sedí některý běžný. *Make a new remote from this layout* zkopíruje
+tlačítka s náhodným ID a přepočteným součtem. Spárujte ho jako další ovladač: lampu vypněte a zapněte
+vypínačem a do 5 s stiskněte na novém ovladači On (nebo tlačítko zóny). Na skutečné lampě zatím neověřeno.
+
 ### Co čekat
 
 - **Stav je předpokládaný.** Tyto lampy nehlásí, co dělají: stav je to, co brána poslala, a co
@@ -743,6 +779,111 @@ opakování, hlášení tlačítek, ovladače (`objects`: jméno, protokol, ID o
 jen pro čtení -, varianta BLE, zóny a jejich jména, světlo „všechny zóny“, opakování) a naučená
 tlačítka (`objects`: jméno, ovladač, zóna, co dělá, bajt čítače). CLI: `lightremote info|on|off`,
 `lightremote detect|sniff [stop]`, `lightremote pair <entita> [unpair]`, `lightremote do <entita> <akce> [atribut hodnota]`.
+
+## 8g. Firmware 1.3.0: tlačítko desky, stav brány, datový oddíl, stahování, výpis pádu, BLE celé
+
+Všechno nové je **ve výchozím stavu vypnuté**; dokud to nezapnete, nic se nemění. ZIGMon 5.62 zná všechno
+(`PROTOCOL.md` 5.2, 10.6 a 11.10); starší ZIGMon ukáže nové entity tak, jak jsou.
+
+### Tlačítko desky (`button`)
+
+Tlačítko na desce (GPIO 0: na SLZB-06Mg26U jeho tlačítko, na DevKitC tlačítko **BOOT** - při zapínání desky ho
+nedržte, jinak se spustí režim stahování ROM). Po zapnutí (stránka *Board button*):
+
+- **Entita pro ZIGMon**: `button.boot`, tlačítko mačkané na bráně (`"input": true`). Jeho stisky - **stisk**,
+  **dvojitý**, **trojitý**, **dlouhý** (0,8 s) - jsou události; ZIGMon 5.62 bere každý jako akci zařízení
+  tlačítka: vazba v editoru Tlačítek („dvojitý stisk tlačítka brány rozsvítí chodbu“), pravidlo, historie.
+- **Na samotné bráně** pro každý druh stisku: *Nic*, *Identifikace (bliknutí)* nebo *Přepnout stavovou LED*
+  (výchozí: dlouhý stisk identifikuje).
+- **Držet 10 s a pustit: restart** (zapnuto, jakmile je modul zapnutý). **Držet 20 s a pustit: tovární
+  nastavení** (vypnuto: zapněte *Factory reset on a 20 s hold*). Od 10 s LED odpočítávají (bliknutí za sekundu),
+  po 20 s rychle blikají; akce proběhne až po puštění, takže při držení do 20 s se brána nejdřív nerestartuje.
+- Stisky jsou i **místní události** brány (`core_localevents.h`): kód na bráně (její vlastní pravidla) na ně může
+  reagovat bez ZIGMonu.
+
+### Stav brány (`health`)
+
+`health.temperature`: vlastní teplota čipu (ESP32-S3, ESP32-C3; klasické ESP32 čidlo nemá) jako senzor, který
+ZIGMon zaznamenává a kreslí do grafu - teplota křemíku, v zavřené krabičce o 10-20 °C nad vzduchem; událost při
+změně o 0,5 °C. *Diagnostics* přidá `health.diag`: dobu běhu, volnou vnitřní RAM (i její minimum), volnou PSRAM,
+signál Wi-Fi nebo rychlost linky Ethernetu, každých 5 minut.
+
+### BLE: celý BTHome, šifrované senzory, tlačítka a pohyb jako entity
+
+- **BTHome v2 celý**: každý objekt formátu - teplota, vlhkost, tlak, osvětlení, CO₂, TVOC, PM2.5/PM10, výkon,
+  energie, napětí, proud, vzdálenost, otočení, hmotnost, rosný bod, počty, objem, plyn, voda, UV index, ... - jsou
+  atributy senzoru; jeho **binární senzory** (pohyb, okno, dveře, otevření, kouř, vlhko, obsazenost, přítomnost,
+  vibrace, sabotáž, slabá baterie, ...) jsou samostatné entity (`blesense.<id>_motion`); jeho **tlačítka a
+  stmívač** (Shelly BLU Button, Wall Switch 4 - čtyři tlačítka -, RC Button 4) jsou tlačítka mačkaná na bráně
+  (`blesense.<id>_button`, `_button1`..`_button4`, `_dimmer`): stisk, dvojitý, trojitý, dlouhý, dlouhý dvojitý,
+  držení, otočení vlevo/vpravo. Objeví se, jakmile je zařízení poprvé pošle. Opakovaný rámec (stejné packet id) se
+  počítá jednou.
+- **Šifrovaný BTHome a Xiaomi MiBeacon v4/v5** (novější originální firmware LYWSD03MMC, dveřní čidla, ...):
+  zadejte senzoru jeho **klíč** (32 hex číslic; BTHome: aplikace Shelly ho ukazuje v nastavení zabezpečení
+  zařízení; Xiaomi: *bindkey* z cloudu Mi Home). Klíč jde jen zapsat: ukáže se jen jako nastavený (••a8), už nikdy
+  celý, nikdy v logu; `-` ho smaže. Špatný klíč se ukáže na kartě senzoru („the key does not fit“).
+- **Find sensors** poslouchá svých 30 s **aktivně**: zařízení posílají jméno ve scan response, takže Shelly BLU je
+  v seznamu jako *Shelly BLU H&T* (`SBHT-003C`), *Door/Window*, *Motion*, *Button1*, *Wall Switch 4*,
+  *RC Button 4*, *TRV* místo „BTHome v2“; šifrované má tlačítko *Add with key*.
+- **Čas rádia**: ESP32 má jedno rádio pro Wi-Fi i BLE, proto skenování poslouchá 40 ms ze 100. Když bránu nese
+  **Ethernet** a Wi-Fi nic nedělá (*Ethernet only*, nebo *Ethernet first* se zapojeným kabelem), smí poslouchat
+  pořád: zapněte *Full radio time on Ethernet* (BLE senzory nebo BLE přítomnost; sdílené). Řádek skenování na obou
+  stránkách ukazuje aktuální podíl (*radio 100 % (Ethernet)*).
+- **Štítek, který vidí víc bran** (BLE přítomnost): jeho entita nese identitu štítku; ZIGMon 5.62 ho umí sledovat
+  z místnosti do místnosti (Nastavení > Zařízení > ESP32 brány: každé bráně dejte místnost v Přejmenovat, pak
+  štítek zapněte v *BLE tags: which room*): má ho brána, která ho slyší nejlépe, dokud jiná není o 6 dB silnější.
+  Štítek dostane vlastní zařízení s `room` (historie, pravidla: `{Janův telefon.room} is Kuchyň`).
+
+### Datový oddíl: log, který přežije restart, události schované pro ZIGMon, místo pro kódy
+
+16MB flash má datový oddíl, který tento firmware nepoužíval: 9,9 MB `ffat` u našich sestavení, 3,4 MB `spiffs`
+SLZB OS u SLZB-06Mg26U nahraného přes webovou stránku SMLIGHT. **System > Storage > Data partition > Use the
+data partition**, pak napište **erase** (CLI: `datafs on erase`): **jeho dosavadní obsah se smaže** (na SLZB:
+nastavení SLZB OS - kdybyste se k SLZB OS někdy vrátili, začne nanovo). Oddíl se naformátuje (LittleFS, u oddílu
+FAT systém FAT) a drží:
+
+- **log** - každý řádek s datem, i přes restarty (dva soubory po 256 KB): *Log* ho stáhne;
+- **store-and-forward**: když se ZIGMon 90 s neozve (jeho server neběží, síť je přerušená), brána si v pořadí
+  schovává každou změnu stavu, stisk a přijatý kód (až 512 KB). Jakmile je ZIGMon zpět, vezme si je nejdřív a vloží
+  je do historie **v čase, kdy se staly** - bez spuštění pravidel, vazeb nebo upozornění (je to historie, ne
+  novinka) -, a teprve pak přečte aktuální stav;
+- **naučené IR kódy** nad 6 KB, které má NVS (až 64 KB: dlouhé raw kódy celých ovladačů); kódy, které se vejdou do
+  NVS, zůstávají i tam.
+
+*Stop using it* oddíl odpojí (obsah zůstane, dokud se znovu nezapne - to ho smaže).
+
+### Stahování: firmware, oddíly, celá flash
+
+- **Stránka Firmware**: *Download* na kartě Running (`ZigmonGateway-<ver>-<deska>-app0.bin`, přesně obraz: jeho
+  délka z hlaviček, včetně SHA-256) a na kartě druhého slotu (`other-firmware-app1.bin` u cizího firmwaru - SLZB OS).
+- **System > Storage**: ikona stažení u každého oddílu a **Download full flash backup (16 MB)**, s NVS nebo **bez
+  NVS** (místo nastavení nuly). Celá flash, NVS a výpis pádu obsahují tajemství brány (heslo Wi-Fi, klíč ZIGMonu,
+  klíče zámků a senzorů - a možná nastavení cizího firmwaru): chtějí znovu heslo správce. Stahuje se jedno po druhém;
+  16 MB po síti trvá minutu či dvě (webové rozhraní mezitím čeká). Jméno souboru:
+  `<hostname>-flash-<rrrrmmdd>[-nonvs].bin`. **Obnova** přes USB-C pomocí esptool:
+
+  ```
+  esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 write_flash 0 zigmon-gw-d4e5f6-flash-20261129.bin
+  ```
+
+  (esptool v5: `esptool --chip esp32s3 -p /dev/ttyACM0 -b 921600 write-flash 0 <soubor>`). Záloha bez NVS se vrátí
+  jako brána bez nastavení (jako po továrním nastavení), firmware a datový oddíl jako byly.
+- **ZIGMon** (Nastavení > Zařízení > ESP32 brány > Firmware): stažení každé verze z repozitáře
+  (`ZigmonGateway-<ver>-<čip>[-<deska>].bin`), jen pro správce.
+
+### Výpis pádu (core dump)
+
+Když brána spadla, ESP-IDF uloží výpis do oddílu `coredump`. Stránka System pak ukáže **Last crash**: úlohu,
+výjimku a její příčinu (`LoadProhibited`, ...), čítač instrukcí, adresy backtrace (dekódujte je ELF souborem
+stejného sestavení: `xtensa-esp32s3-elf-addr2line -pfiaC -e ZigmonGateway.ino.elf <adresy>`), *Download* (surový
+výpis pro `esp-coredump info_corefile`) a *Clear*. Výpis po cizím firmwaru (SLZB OS před naším) to řekne.
+
+### Druhý slot a SLZB OS
+
+Při nahrání přes webovou stránku SLZB OS (*Flash the custom firmware*) jde náš obraz do jednoho slotu aplikace a
+**SLZB OS zůstane ve druhém**. Stránka Firmware to řekne - *The other slot holds another firmware (4.2 MB). The next
+update overwrites it.* - a nabídne *Download* (uschovat kopii) a **Boot the other firmware** (spouštěcí oddíl se
+přepne na něj, restart): cesta zpět k SLZB OS bez USB, dokud tam ještě je. První aktualizace ze ZIGMonu ho přepíše.
 
 ## 9. Sériová konzole (CLI)
 
@@ -935,7 +1076,7 @@ implementace v C++; viz [`NOTICE`](NOTICE).
 SLZB-06Mg26U je koordinátor Zigbee: **ESP32-S3R2** (2 MB PSRAM quad, 16 MB flash), ethernetový čip
 **WIZnet W5500** (napájení **PoE 802.3af** nebo **USB-C**) a rádio Zigbee **EFR32MG26**. S tímto
 firmwarem je z něj brána ZIGMonu **na Ethernetu**: bez Zigbee (vaše Zigbee běží jinde); EFR32 je
-držen v resetu a firmware ho nikdy neflashuje ani s ním nekomunikuje.
+držen v resetu – nebo ho modul EFR32 rádio zapojí jako druhé rádio (oddíl 17).
 
 **Co funguje:** Ethernet (DHCP nebo pevná adresa, DNS, „nejdřív Ethernet“ s Wi-Fi jako zálohou,
 nebo „jen Ethernet“ s vypnutým rádiem Wi-Fi), Wi-Fi, webové rozhraní, párování a podepsané API
@@ -1050,7 +1191,35 @@ portal) tento firmware nemá: bez kabelu vede cesta přes sériovou konzoli na U
   bez sítě nebo při párování); LED2 ukazuje linku Ethernetu; LED konektoru RJ45 svítí (Systém > Deska
   je vypne).
 
+### Plné využití hardwaru (1.3.0)
+
+Ověřeno na skutečné SLZB-06Mg26U s 1.2.0 (nahráno přes webovou stránku SLZB OS, tedy s tabulkou oddílů SMLIGHT:
+app0 a app1 po 6,3 MB, `spiffs` 3,4 MB, `coredump` 64 KB, `nvs` 20 KB): W5500 na pinech profilu (100 Mbit plný
+duplex, DHCP), NTP, mDNS, HTTPS, 2 MB quad PSRAM (1,95 MB volných po startu), 154 KB volné vnitřní RAM, EFR32
+držený v resetu na GPIO 21, skenování BLE (rozpoznané BTHome senzory Shelly, AirTagy, AirPods). 1.3.0 pak:
+
+- **LED podle jmen**: stránka Status LED ukazuje **LED1 (status)** (GPIO 46, aktivní v nule: off / on / status /
+  identify; výchozí status) a **LED2 (link)** (GPIO 45: *link* - svítí při linkce kabelu -, off, on, status,
+  identify), a žádné nastavení WS2812 (deska ho nemá).
+- **Tlačítko** (GPIO 0) jako vstup: oddíl 8g.
+- **Datový oddíl**: `spiffs` SLZB OS (3,4 MB) se po zapnutí stane logem, schránkou událostí pro ZIGMon a místem
+  pro kódy (oddíl 8g).
+- **Skenování BLE dostane rádio** na Ethernetu (*Full radio time on Ethernet*) a stránka Síť navrhne **Ethernet
+  only**, jakmile kabel hodinu vydrží bez výpadku (jen tip, nic se nemění samo): Wi-Fi je pak vypnuté.
+- **Hlavička flash**: karta Storage ukazuje režim a takt flash tak, jak je nastavil zavaděč SMLIGHT (jeho vlastní
+  hlavička obrazu): na této desce **DIO 80 MHz**, ne to, pro co je sestaven náš obraz.
+- **Light remotes** mají ve výchozím stavu zapnutý BLE (nRF24 potřebuje piny, které deska nemá) a nezaberou žádný pin.
+- **Záloha po síti**: celá flash jako soubor (oddíl 8g), když esptool přes USB-C vázne (USB-Serial/JTAG ESP32-S3 na
+  některých počítačích s Windows, esptool issue 936).
+- **SLZB OS ve druhém slotu**: stránka Firmware ho ukáže, dá stáhnout i spustit (oddíl 8g).
+
+**EFR32MG26** zde zůstává v resetu; jeho použití jako druhého rádia je samostatná práce.
+
 ### Paměť (2 MB PSRAM)
+
+(1.3.0) Sestavení: **asi 92 KB statické vnitřní RAM** (94 116 bajtů z 320 KB), obraz 2,39 MB. Naměřeno na desce s 1.2.0:
+po startu 154 KB volné vnitřní RAM a 1,95 MB volné PSRAM. Nové tabulky 1.3.0 (větší tabulky BLE senzorů ~15 KB, datový
+oddíl ~10 KB, stahování 4 KB) vezmou z PSRAM asi 30 KB; volných zůstává ~1,45 MB.
 
 Sestavení: **asi 82 KB statické vnitřní RAM** (z 320 KB), obraz ~2,0 MB (z 3MB oddílu). Do PSRAM jde,
 co je velké a málo používané; nejhorší případ (vše zapnuto): mbedTLS (tři relace HTTPS a jedna
@@ -1067,3 +1236,61 @@ Mapa pinů je z uvedených zdrojů; logika je otestovaná nativně a proti simul
 přeložené. Na zařízení je třeba ověřit: start W5500 na těchto pinech, polaritu LED1 a LED linky,
 klidný EFR32 v resetu, napájení PoE/USB-C s GPIO 47/48 ponechanými být, konzoli na USB-C a 2 MB PSRAM
 QSPI. Příkazy `board` a `mem` v konzoli a stránka Systém ukážou, co firmware našel.
+
+## 17. EFR32 jako druhé rádio (SLZB-06Mg26U, modul `efr32radio`)
+
+**EFR32MG26** v SLZB-06Mg26U je výborné rádio 2,4 GHz (+20 dBm, citlivější přijímač než rádio ESP32).
+Pokud stick nepoužíváte pro Zigbee, modul **EFR32 rádio** ho zapojí do práce s naším vlastním
+firmwarem **ZIGMon radio** (`efr32/`, sestavený ze Simplicity SDK od Silicon Labs; žádné Zigbee, žádný
+BLE stack, jen rádio):
+
+- **Druhý přijímač BLE.** Každé reklamní vysílání BLE, které zachytí, jde tam, kam i to z ESP32: BLE
+  senzory, BLE přítomnost, Najít v okolí, BLE u dálkových ovladačů světel. S vypnutou volbou *Ponechat
+  vlastní BLE skenování ESP32* (výchozí) zůstane rádio ESP32 pro Wi-Fi a zámky Yeelock. Filtry (nejslabší
+  RSSI, začátky adres, opakování) běží přímo na EFR32.
+- **Vysílač BLE.** Příkazy pro BLE lampy jdou ven přes EFR32; volitelně maják (iBeacon, nebo BTHome
+  s teplotou EFR32).
+- **Ovladače Mi-Light a XN297 bez nRF24L01+.** Jeho surové rádio GFSK (250 kb/s, 1 a 2 Mb/s) je
+  2,4GHz rádiem modulu dálkových ovladačů světel (*2,4GHz rádio: EFR32*, na této desce výchozí):
+  klonování, párování, sniffer, naučené klávesy – stejně jako s nRF24.
+- **Stránka spektra 2,4 GHz.** Prochází 2400–2483 MHz po 1 nebo 2 MHz: živý sloupcový graf s drženou
+  špičkou, vyznačené kanály Wi-Fi 1/6/11 a kanály Zigbee, vodopád, nejtišší kanál Zigbee a nejtišší
+  z Wi-Fi 1/6/11 – pro volbu kanálu vaší Wi-Fi a sítě Zigbee. ZIGMon dostane šum každého kanálu
+  Zigbee jako senzor (`efr32radio.noise_11` .. `noise_26`), stav a teplotu EFR32.
+
+Vypnutý modul (výchozí) nechává EFR32 **držený v resetu** jako dosud.
+
+**Instalace ZIGMon radio** (jednou): stránka *EFR32 rádio* → zapnout. Najde firmware Zigbee od SMLIGHT
+(„Jiný firmware“) a čip opět drží v resetu. V kartě *Firmware* napište **REPLACE** a stiskněte
+**Install ZIGMon radio** (obraz ~80 KB je součástí firmwaru brány). Jde přes vlastní Gecko bootloader
+EFR32 (XMODEM, ~10 s), EFR32 se restartuje a stránka ukáže *ZIGMon radio* s verzí, teplotou a nalezenými
+piny UART. Konzole: `efr32radio on`, `efr32radio install zigmon REPLACE`, `efr32radio` (stav).
+
+**Zpět na Zigbee:** stáhněte od SMLIGHT firmware koordinátoru Zigbee pro SLZB-06Mg26 (soubor `.gbl`,
+EFR32MG26; smlight.tech – webový flasher / seznam firmwarů) a na stránce *EFR32 rádio* stiskněte
+**Restore Zigbee firmware**, vyberte soubor a napište REPLACE. Pak modul vypněte (čip je v resetu; pro
+Zigbee nastavte Systém → Deska → rádio *run*, nebo nahrajte zpět firmware ESP32 od SMLIGHT). ZIGMon ten
+soubor stáhnout neumí: nenašli jsme stálou veřejnou adresu, kterou by firmware mohl ověřit.
+
+**Rizika: nízká.** Zapisuje se jen oblast aplikace ve flash EFR32, **nikdy jeho bootloader** (`.gbl`
+s aktualizací bootloaderu či Secure Engine, nebo zapisující pod 0x08006000, se odmítne). Bootloader
+nastartuje vždy, když brána drží při resetu BOOT v nule, ať je aplikace jakákoli – `.gbl` jde tedy vždy
+nahrát znovu, i nástroji SMLIGHT. ESP32 nikdy nebudí linku, kterou může budit EFR32 (hledání pinů budí
+linky TX a RTS EFR32 jen tehdy, když jsou volné).
+
+**Co není ověřeno na skutečné desce** (kód je testován nativně a proti simulátorům, podrobnosti
+v `efr32/README.md`): piny UART na straně EFR32 (hledají se za běhu, PROTOCOL.md 14.2), zda bootloader
+SMLIGHT přijme nepodepsaný `.gbl` (komunitní buildy jsou nepodepsané a na sticky SMLIGHT se instalují;
+bootloader vyžadující podpis ho odmítne a nic se nezapíše), krystal 39 MHz, PHY GFSK se skutečnými
+ovladači Mi-Light/XN297, kalibrace RSSI spektra.
+
+**Postup na skutečné desce, od nejbezpečnějšího:**
+1. Zálohujte ESP32 (oddíl 16, krok 1). Zapněte modul: stránka má ukázat *Jiný firmware: Zigbee NCP
+   (EmberZNet, EZSP/ASH)* – jen čtení, nic se nezapisuje.
+2. *Bootloader version*: má ukázat `Gecko bootloader 2.x`. Pokud ne, skončete a pošlete log.
+3. Nainstalujte ZIGMon radio. Do ~15 s se má objevit *ZIGMon radio* a piny UART. Když ho bootloader
+   odmítne, ohlásí chybu a firmware Zigbee zůstane.
+4. Zapněte BLE senzory / přítomnost: jejich vysílání teď chodí (*BLE: N adverts to the scanner*).
+5. Zapněte *Spectrum*: kanály Wi-Fi vašich přístupových bodů mají vystoupit.
+6. Dálkové ovladače světel, *2,4GHz rádio: EFR32*: Detect s vaším ovladačem Mi-Light.
+7. Obnovte Zigbee (výše) a ověřte, že cesta zpět funguje.

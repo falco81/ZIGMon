@@ -74,18 +74,20 @@ struct RawKey {
   uint8_t zone;          // 0 = all, 1-8
   uint8_t func;          // Op: what it does to the light (OP_NONE: a plain button)
   uint8_t repeats;       // 0 = the module's
+  uint8_t ck;            // a checksum recomputed after the counter moves (lr_diag.h Check), 0 = none
+  uint8_t ckFrom, ckAt;  // ... over data[ckFrom..ckAt), at ckAt
 };
 // Funcs a raw key may be given.
 bool funcOk(int op);
 // "nrf24 ch 9/40/71 1M aw 4 addr 8b257a14 len 13" / "ble 26 bytes"; out at least 64
 void keyCode(const RawKey& k, char* out, size_t cap);
-// The data to send: the counting byte advanced by `presses` steps.
+// The data to send: the counting byte advanced by `presses` steps (its checksum recomputed).
 void keyData(const RawKey& k, uint32_t presses, uint8_t out[32]);
-// The NVS record: [ver 1][...]; false for a bad record.
+// The NVS record: [ver 1][...] (+ [C5 ck from at] when it has a checksum); false for a bad record.
 size_t encodeKey(const RawKey& k, uint8_t* out, size_t cap);
 bool decodeKey(const uint8_t* in, size_t n, RawKey* k);
-static const size_t KEY_BYTES_MAX = 1 + 3 * (ID_LEN + 1) + NAME_LEN + 16 + 32 + 8;
-// Two captures that are the same key (the counting byte aside).
+static const size_t KEY_BYTES_MAX = 1 + 3 * (ID_LEN + 1) + NAME_LEN + 16 + 32 + 8 + 4;
+// Two captures that are the same key (the counting byte and its checksum aside).
 bool sameKey(const RawKey& a, const RawKey& b);
 
 // ---- remotes ------------------------------------------------------------------------------------------------
@@ -138,6 +140,9 @@ struct Settings {
   bool report;           // lr_received events
 };
 Settings settingsDefaults();
+// (1.3.0) The defaults on a board: one without a free GPIO header (board::gpioProblem, the SLZB-06Mg26U)
+// gets the BLE backend on, the nRF24 off and no pins at all - nothing is claimed until the user sets them.
+Settings settingsDefaults(bool freeGpio);
 const char* checkSettings(const Settings& s, char* buf, size_t cap);
 // The pins s uses with their roles; shared[i]: a bus line another SPI module may share.
 size_t settingsPins(const Settings& s, int8_t pins[6], const char* roles[6], bool inputs[6], bool shared[6]);

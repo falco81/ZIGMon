@@ -211,6 +211,7 @@ DeserializationError deserializeJson(JsonDocument& doc, char* input, size_t len,
 
 size_t serializeJson(JsonVariantConst source, String& out);
 size_t serializeJson(JsonVariantConst source, char* out, size_t size);
+template <class P> size_t serializeJsonPretty(JsonVariantConst source, P& out);
 size_t measureJson(JsonVariantConst source);
 
 }  // namespace ArduinoJson

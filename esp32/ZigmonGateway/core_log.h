@@ -27,6 +27,11 @@ void tail(LineFn fn, void* ctx, size_t maxLines);
 typedef void (*PrintedHook)();
 void setPrintedHook(PrintedHook h);
 
+// (1.3.0) Every line also to a sink (the persistent log on the data partition, core_datafs.h): called
+// after the line was kept, from the writer's task, outside the log's own mutex. nullptr = none.
+typedef void (*LineSink)(const char* line);
+void setLineSink(LineSink s);
+
 // (1.0.2) Lines start with the local time (TZ) once the clock is set, else the uptime in s.
 void setClockFormat(bool useClock, bool h12);
 

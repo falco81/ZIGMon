@@ -38,4 +38,10 @@ class RF24 {
   void disableDynamicPayloads(void);
   void setRetries(uint8_t delay, uint8_t count);
   bool testRPD(void);
+  uint8_t getChannel(void);
+
+ protected:
+  // (the diagnostics read the registers back through a subclass, lr_diagjson.h)
+  void read_register(uint8_t reg, uint8_t* buf, uint8_t len);
+  uint8_t read_register(uint8_t reg);
 };

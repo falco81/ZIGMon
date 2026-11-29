@@ -39,6 +39,18 @@ void unsubscribe(Listener* l);
 void learn(uint16_t seconds, bool active = false);
 uint32_t learnLeftS();
 
+// (1.3.0) Full radio time while Ethernet carries the gateway and Wi-Fi is idle (core_bleduty.h): off by
+// default; kept in NVS (namespace zgw, "ble_full"). The blesense and blepresence settings both show it.
+void setFullDuty(bool allowed);
+bool fullDuty();
+// The duty in effect now: {interval, window, percent, why}.
+struct DutyNow {
+  uint16_t intervalMs, windowMs;
+  uint8_t pct;
+  const char* why;
+};
+DutyNow dutyNow();
+
 struct Stats {
   bool scanning;          // the radio listens now
   bool active;            // (1.1.1) ... and asks for scan responses (an active learn scan)
@@ -47,8 +59,18 @@ struct Stats {
   uint8_t listeners;
   uint32_t adverts;       // handed to the listeners since boot
   uint32_t dropped;       // lost because the queue was full
+  uint32_t external;      // (EFR32) of the adverts, those a second receiver handed in (inject)
+  bool espScan;           // (EFR32) the ESP32's own radio scans (else only during an active learn scan)
 };
 Stats stats();
+
+// (EFR32) A second receiver (the EFR32, core_efr32.h) hands its advertisements in, from any task:
+// they reach the listeners as the ESP32's own do. False when no listener wants them now.
+bool inject(const bleadv::Advert& a);
+// (EFR32) false: the ESP32's own radio does not scan for the listeners (the second receiver does),
+// which leaves it to Wi-Fi and the Yeelock connections; an active learn scan (Find nearby) still uses
+// it, for the names. true (the default): as before.
+void setEspScan(bool on);
 
 // ---- for core_ble.cpp (the BLE task) ------------------------------------------------------------
 uint32_t idleWaitMs();    // how long the task may wait for a job: 0xFFFFFFFF = until one comes

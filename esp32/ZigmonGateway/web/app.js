@@ -93,6 +93,9 @@
     bulb: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1.1 1.3 1.1 2.2h5c0-.9.5-1.7 1.1-2.2A6 6 0 0 0 12 3z',
     sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
     moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
+    // (1.3.0) downloads, the core dump
+    download: 'M12 4v12M7 11l5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
+    bug: 'M8 8a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0zM8 12H3M21 12h-5M5 6l3 2M19 6l-3 2M5 19l3-2M19 19l-3-2M12 4v16',
   };
   function icon(name) {
     const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -888,7 +891,12 @@
         h('div', h('h2', icon('globe'), 'Network priority'), h('div.field', { style: 'margin-bottom:8px' }, prio.el), prioHelp),
         h('div', h('h2', icon('link'), 'Ethernet address and DNS'), addr)),
       h('div.card-foot.between', h('div.help', 'Tried first: kept only if the gateway has an address again within 60 s.'), save));
-    out.push(nowCard, h('div', { style: 'height:16px' }), form, section('Wi-Fi'));
+    // (1.3.0) a hint only: the cable has held for an hour, so Wi-Fi could be switched off (eth_only)
+    const hint = e.eth_only_hint ? h('div.card.hint-card', h('div.row', { style: 'gap:12px;align-items:flex-start' }, icon('info'),
+      h('div', { style: 'flex:1;min-width:0' }, h('b', 'Ethernet has held for ' + dur(e.up_for || 3600) + ' without a drop.'),
+        h('div.help', 'With Ethernet only, the Wi-Fi radio is off: BLE scanning gets the radio to itself (switch on "Full radio time on Ethernet" in BLE sensors or BLE presence) and the gateway draws less. If the cable is pulled, Wi-Fi does not step in.')),
+      h('button', { type: 'button', onclick: (ev) => { const b = Array.from(prio.el.children).find((x) => x.textContent === 'Ethernet only'); if (b) b.click(); ev.currentTarget.closest('.hint-card').scrollIntoView({ block: 'nearest' }); toast('Ethernet only chosen below: save to try it', 'ok'); } }, 'Choose Ethernet only'))) : null;
+    out.push(nowCard, hint, h('div', { style: 'height:16px' }), form, section('Wi-Fi'));
     return out;
   }
 
@@ -1025,7 +1033,8 @@
       h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)),
         h('div.help', { style: 'margin-top:12px' }, 'SHA-256 of the HTTPS certificate this gateway made for itself. Browsers and ZIGMon show the same when they ask; the CLI command ', h('code', 'fingerprint'), ' too.'),
         h('div.gap'), kv([['Address', h('span.mono', 'https://' + s.hostname + '.local/')]]))),
-      s.storage ? storageCard(s.storage) : null,
+      s.storage ? storageCard(s.storage, s) : null,
+      coredumpCard(s.coredump),
       s.board ? [section('Board'), boardCard(s.board)] : null,
       section('Settings'), h('div.grid.g2', names, pwForm),
       section('Log', lvl), log,
@@ -1095,7 +1104,7 @@
     return c;
   }
   // (1.1.1) The flash and its partitions: a map of the whole chip, the app slots, NVS, the rest.
-  function storageCard(st) {
+  function storageCard(st, sys) {
     const parts = (st.partitions || []).slice().sort((a, b) => a.offset - b.offset);
     const fl = st.flash || {};
     const flash = fl.size || parts.reduce((m, p) => Math.max(m, p.offset + p.size), 0);
@@ -1126,7 +1135,7 @@
         h('div.st-app-h', h('b', p.label), h('span.dim.mono', p.subtype),
           h('span.st-tags', p.running ? badge('Running', 'info') : null, p.boot && !p.running ? badge('Boots next', 'warn') : null,
             p.next ? badge('Next update', 'plain') : null, badge(stt[0], stt[1]))),
-        h('div.mem-row', h('span', p.image ? (p.version ? 'v' + p.version : 'Unknown version') : 'No firmware'),
+        h('div.mem-row', h('span', p.image ? (p.version ? (/^v/.test(p.version) ? '' : 'v') + p.version : 'Unknown version') : 'No firmware'),
           h('b', p.image ? sz(p.image) + ' of ' + sz(p.size) + ' (' + pct + '%)' : sz(p.size))),
         h('div.mem-bar.st-bar' + (pct > 90 ? '.low' : ''), h('i', { style: 'width:' + (p.image ? Math.max(2, pct) : 0) + '%' })));
     };
@@ -1147,22 +1156,120 @@
     const others = parts.filter((p) => p.kind !== 'app' && p.kind !== 'nvs');
     const what = (p) => p.kind === 'fs' ? (p.fs || p.subtype.toUpperCase()) + ' file system' : p.kind === 'otadata' ? 'Which app slot boots'
       : p.kind === 'coredump' ? 'Crash dump' : p.kind === 'phy' ? 'Radio calibration' : p.kind === 'nvs_keys' ? 'NVS encryption keys' : p.type + '/' + p.subtype;
-    const dataBox = h('div.st-box', h('div.sub-h', icon('box'), 'Other partitions'),
+    const otherBox = h('div.st-box', h('div.sub-h', icon('box'), 'Other partitions'),
       others.length ? h('div.st-list', others.map((p) => h('div.st-item', h('i.st-dot.' + kindOf(p)),
         h('div.st-item-m', h('b', p.label), h('div.help', what(p))),
         h('div.st-item-r', h('b', sz(p.size)), p.kind === 'fs' ? (p.mounted && p.used != null
-          ? h('div.help', sz(p.used) + ' used, ' + sz(p.free) + ' free') : h('div.help', 'not used')) : null))))
-        : h('div.help', 'None.'));
+          ? h('div.help', sz(p.used) + ' used, ' + sz(p.free) + ' free') : h('div.help', p.mounted ? 'used' : 'not used')) : null))))
+        : h('div.help', 'None.'), st.data ? dataBox(st.data, flash) : null);
 
     const table = h('details.st-table', h('summary', 'Partition table (' + parts.length + ')'),
       h('div.st-tw', h('table', h('thead', h('tr', h('th', 'Label'), h('th.st-ty', 'Type'), h('th', 'Offset'), h('th.r', 'Size'))),
         h('tbody', parts.map((p) => h('tr', h('td', h('i.st-dot.' + kindOf(p)), p.label, h('div.st-ty2.mono', p.type + '/' + p.subtype)),
           h('td.mono.st-ty', p.type + '/' + p.subtype),
-          h('td.mono', hex(p.offset)), h('td.r', h('span.mono.st-hex', hex(p.size) + ' '), h('span.dim', sz(p.size)))))))));
+          h('td.mono', hex(p.offset)), h('td.r', h('span.mono.st-hex', hex(p.size) + ' '), h('span.dim', sz(p.size)),
+            // (1.3.0) the partition as a file; NVS and the core dump need the password (secrets)
+            h('button.icon.st-dl', { type: 'button', title: 'Download ' + p.label, 'aria-label': 'Download ' + p.label,
+              onclick: (e) => withBusy(e.currentTarget, () => download({ what: 'part', label: p.label }, p.kind === 'nvs' || p.kind === 'nvs_keys' || p.kind === 'coredump',
+                'Download ' + p.label, SECRET_WARN)) }, icon('download')))))))));
+    // (1.3.0) the whole flash, restorable with esptool write-flash 0 <file>
+    const full = h('div.st-backup', h('div', h('b', 'Full flash backup'), h('div.help', 'Every byte of the ' + sz(flash) + ' flash, restorable with esptool write-flash 0 <file>. A minute or two over the network; one download at a time.')),
+      h('div.row', { style: 'gap:6px;flex-wrap:wrap' }, dlButton('Download full flash backup (' + sz(flash) + ')', { what: 'flash', nvs: true }, true, ''),
+        dlButton('Without NVS', { what: 'flash', nvs: false }, true, '')));
 
     const chip = [fl.mode, fl.speed ? Math.round(fl.speed / 1e6) + ' MHz' : ''].filter(Boolean).join(' ');
-    return h('div.card.st-card', h('h2', icon('disk'), 'Storage', h('span.right', badge(sz(flash) + ' flash' + (chip ? ' \u00b7 ' + chip : ''), 'plain'))),
-      map, legend, h('div.grid.g3.st-grid', appsBox, nvsBox, dataBox), table);
+    const head = h('span.right', { title: fl.source === 'bootloader' ? 'As the bootloader set the flash up (its own image header)' : '' }, badge(sz(flash) + ' flash' + (chip ? ' \u00b7 ' + chip : ''), 'plain'));
+    return h('div.card.st-card', h('h2', icon('disk'), 'Storage', head),
+      map, legend, h('div.grid.g3.st-grid', appsBox, nvsBox, otherBox), table, full);
+  }
+  // (1.3.0) A download: POST /api/dl gives a one-time link (60 s, this session); what holds the gateway's
+  // secrets (the whole flash, NVS, the core dump) needs the admin password again.
+  function passwordSheet(title, text) {
+    return new Promise((resolve) => {
+      openSheet((p, close) => {
+        const pw = h('input', { type: 'password', autocomplete: 'current-password' });
+        const go = h('button.primary', { type: 'submit' }, icon('download'), 'Download');
+        const f = h('form', h('label.field', h('span', 'Admin password'), pw),
+          h('div.actions', h('button', { type: 'button', onclick: () => { close(); resolve(null); } }, 'Cancel'), go));
+        f.addEventListener('submit', (e) => { e.preventDefault(); close(); resolve(pw.value); });
+        add(p, [h('h2', title), banner('warn', 'alert', text), f]);
+        setTimeout(() => pw.focus(), 0);
+      });
+    });
+  }
+  async function download(body, secret, title, warn) {
+    if (secret) {
+      const pw = await passwordSheet(title, warn);
+      if (pw === null) return;
+      body = Object.assign({}, body, { password: pw });
+    }
+    const r = await api('/dl', body);
+    const a = h('a', { href: r.url, download: r.name, style: 'display:none' });
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => a.remove(), 2000);
+    toast('Downloading ' + r.name + ' (' + bytes(r.size) + ')', 'ok');
+    return r;
+  }
+  const SECRET_WARN = 'It holds the gateway\'s secrets: the Wi-Fi password, the ZIGMon pairing key, the lock and sensor keys - and maybe the other firmware\'s settings. Keep the file private.';
+  function dlButton(label, body, secret, cls) {
+    const b = h('button' + (cls || '.small'), { type: 'button', title: label }, icon('download'), label);
+    b.addEventListener('click', () => withBusy(b, () => download(body, secret, label, SECRET_WARN)));
+    return b;
+  }
+  // (1.3.0) The data partition: off (and how to switch it on), or what it holds.
+  function dataBox(d, flash) {
+    const sz = (n) => n >= 1048576 ? +(n / 1048576).toFixed(1) + ' MB' : Math.round((n || 0) / 1024) + ' KB';
+    const box = h('div.st-box.st-data', h('div.sub-h', icon('disk'), 'Data partition'));
+    if (!d || !d.label) { add(box, h('div.help', 'This partition table has no data partition.')); return box; }
+    if (d.state === 'formatting') { add(box, [h('div.mem-row', h('span', d.label), h('b', 'formatting\u2026')), h('div.help', 'A few seconds; then the log and the event queue go there.')]); return box; }
+    if (d.state !== 'mounted') {
+      const on = h('button', { type: 'button' }, icon('disk'), 'Use the data partition');
+      on.addEventListener('click', () => openSheet((p, close) => {
+        const typed = h('input', { placeholder: 'erase', autocapitalize: 'off', spellcheck: 'false' });
+        const go = h('button.danger', { disabled: true }, 'Erase and use it');
+        typed.addEventListener('input', () => { go.disabled = typed.value !== 'erase'; });
+        go.addEventListener('click', () => withBusy(go, async () => {
+          await api('/system/datafs', { enabled: true, confirm: typed.value });
+          close();
+          toast('Formatting ' + d.label + '\u2026', 'ok');
+          setTimeout(render, 4000);
+        }));
+        add(p, [h('h2', 'Use the data partition?'),
+          h('p.lead', 'The ' + sz(d.size) + ' partition "' + d.label + '" gets a ' + (d.fs === 'FAT' ? 'FAT' : 'LittleFS') + ' file system for a log that survives restarts, the events ZIGMon missed while it was away, and long learned IR codes.'),
+          banner('warn', 'alert', h('b', 'Its current contents are erased. '), d.label === 'spiffs' ? 'On an SLZB-06Mg26U that is SLZB OS\'s data (its settings): SLZB OS starts afresh if you go back to it.' : 'Nothing of this firmware is in it.'),
+          h('label.field', h('span', 'Type erase'), typed), h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
+      }));
+      add(box, [h('div.mem-row', h('span', d.label + (d.fs ? ' (' + d.fs + ')' : '')), h('b', sz(d.size))),
+        h('div.help', d.state === 'failed' ? (d.error || 'It did not mount.') : 'Not used: nothing touches it until you switch it on.'), h('div.row', { style: 'margin-top:8px' }, on)]);
+      return box;
+    }
+    const pct = d.total ? Math.round(d.used / d.total * 100) : 0;
+    const q = d.queue || {};
+    const off = h('button.small', { type: 'button' }, 'Stop using it');
+    off.addEventListener('click', async () => {
+      if (!await confirmSheet('Stop using the data partition?', 'It is unmounted; its contents stay until it is switched on again (which erases them). The log goes back to RAM only, events are not kept for ZIGMon.', 'Stop', 'danger')) return;
+      withBusy(off, async () => { await api('/system/datafs', { enabled: false }); render(); });
+    });
+    add(box, [h('div.mem-row', h('span', d.label + ' \u00b7 ' + d.fs), h('b', sz(d.used) + ' of ' + sz(d.total) + ' (' + pct + '%)')),
+      h('div.mem-bar.st-bar' + (pct > 90 ? '.low' : ''), h('i', { style: 'width:' + Math.max(2, pct) + '%' })),
+      kv([['Log', sz(d.log_bytes)], ['Events for ZIGMon', (q.count || 0) + (q.count ? ' waiting' : '') + (q.dropped ? ', ' + q.dropped + ' dropped (full)' : '')],
+        ['ZIGMon', q.away ? 'away: events are kept' : 'here']]),
+      h('div.row', { style: 'margin-top:8px;flex-wrap:wrap;gap:6px' }, dlButton('Log', { what: 'log' }, false), off)]);
+    return box;
+  }
+  // (1.3.0) What the last crash left in the coredump partition.
+  function coredumpCard(c) {
+    if (!c || !c.present) return null;
+    const clear = h('button.small', { type: 'button' }, icon('trash'), 'Clear');
+    clear.addEventListener('click', () => withBusy(clear, async () => { await api('/system/coredump/clear', {}); toast('Core dump cleared', 'ok'); render(); }));
+    return h('div.card.cd-card', h('h2', icon('bug'), 'Last crash', h('span.right', badge(c.ours === false ? 'Another firmware' : 'Core dump', c.ours === false ? 'plain' : 'warn'))),
+      c.ours === false ? h('div.help', 'Its app SHA-256 is not this firmware\'s: it was left by the firmware before (SLZB OS, or another build).') : null,
+      kv([['Task', c.task ? h('span.mono', c.task) : ''], ['Exception', c.cause_name ? c.cause_name + ' (' + c.cause + ')' : c.cause !== undefined ? String(c.cause) : ''],
+        ['At', c.pc ? h('span.mono', c.pc) : ''], ['Address', c.vaddr ? h('span.mono', c.vaddr) : ''], ['Reason', c.reason || ''], ['Size', bytes(c.size || 0)]]),
+      c.backtrace ? [h('div.sub', 'Backtrace'), h('div.mono.cd-bt', c.backtrace),
+        h('div.help', 'Decode it with the ELF of the same build: xtensa-esp32s3-elf-addr2line -pfiaC -e ZigmonGateway.ino.elf <addresses>.')] : null,
+      h('div.card-foot', h('div.left', clear), dlButton('Download', { what: 'coredump' }, true)));
   }
   function factoryReset() {
     openSheet((p, close) => {
@@ -1328,10 +1435,25 @@
       h('div.fw-ver', run.version), h('div.dim.small', chipName(run.chip) + (run.board && run.board !== 'generic' ? ' · ' + run.board : '') + ' · protocol ' + (run.protocol || 1)),
       h('div.gap'),
       kv([['Built', built(run.build)], ['Partition', h('span.mono', run.partition || '?')],
-        ['Rollback', f.rollback === 'bootloader' ? 'by the bootloader' : 'by an NVS flag (fallback)'], ['Largest image', f.max_size ? bytes(f.max_size) : 'no OTA partition']]));
+        ['Rollback', f.rollback === 'bootloader' ? 'by the bootloader' : 'by an NVS flag (fallback)'], ['Largest image', f.max_size ? bytes(f.max_size) : 'no OTA partition']]),
+      run.partition ? foot(dlButton('Download', { what: 'image', label: run.partition }, false, '')) : null);
     let othCard;
     if (!oth) {
       othCard = h('div.card', h('h2', icon('box'), 'Other partition'), h('div.empty', icon('alert'), 'This partition scheme has no second app partition, so the gateway cannot update itself. Build with a scheme that has OTA (Tools › Partition Scheme), the same one every time.'));
+    } else if (oth.foreign) {
+      // (1.3.0) another firmware (SLZB OS, left there by its own web flasher): our next update overwrites it
+      const mb = oth.image ? (oth.image / 1048576).toFixed(1) + ' MB' : '';
+      const ver = oth.foreign_version || oth.version || 'another firmware';
+      const boot = h('button', { disabled: busy, onclick: async () => {
+        if (!await confirmSheet('Boot the other firmware?', 'The gateway restarts into ' + ver + ' in ' + oth.partition + '. This firmware stays in ' + (run.partition || 'its slot') +
+          ': to come back, flash it from the other firmware (its web page, "custom firmware") or over USB. ZIGMon loses this gateway until then.', 'Boot it', 'danger')) return;
+        withBusy(boot, async () => { await api('/fw/boot-other', { confirm: true }); awaitReboot('Starting ' + ver + '.'); });
+      } }, icon('power'), 'Boot the other firmware');
+      othCard = h('div.card.fw-foreign', h('h2', icon('box'), 'Other partition', h('span.right', badge('Another firmware', 'warn'))),
+        h('div.fw-ver', ver), h('div.dim.small', 'not ZIGMon\'s gateway firmware (no ZGWFW1 marker)'),
+        banner('warn', 'alert', h('b', 'The other slot holds another firmware' + (mb ? ' (' + mb + ')' : '') + '. '), 'The next update overwrites it. Download it first to keep a copy, or boot it to go back to it without USB while it is still there.'),
+        kv([['Partition', h('span.mono', oth.partition || '?')], ['Image', oth.image ? bytes(oth.image) : '']]),
+        foot(h('div.left', dlButton('Download', { what: 'image', label: oth.partition }, false, '')), boot));
     } else {
       const valid = oth.valid && oth.version;
       const rb = valid && f.state !== 'pending_verify' ? h('button', { disabled: busy, onclick: async () => {
@@ -1343,7 +1465,7 @@
         h('div.fw-ver' + (valid ? '' : '.dim'), oth.version || '—'), h('div.dim.small', valid ? 'the previous firmware, kept for a rollback' : oth.version ? 'it failed its trial, or does not verify' : 'nothing installed there yet'),
         h('div.gap'),
         kv([['Built', oth.build ? built(oth.build) : ''], ['Partition', h('span.mono', oth.partition || '?')]]),
-        rb ? foot(rb) : null);
+        valid || rb ? foot(valid ? h('div.left', dlButton('Download', { what: 'image', label: oth.partition }, false, '')) : null, rb) : null);
     }
     add(page, h('div.grid.g2', runCard, othCard));
 
@@ -1554,7 +1676,7 @@
   };
   const MODULE_VIEWS = {
     // the settings these cards control themselves (a Settings form below would have any others)
-    led: { keys: ['pin', 'mode', 'brightness', 'color', 'test', 'pin2', 'pin2_active_low', 'mode2'], draw: ledView },
+    led: { keys: ['pin', 'mode', 'brightness', 'color', 'test', 'pin2', 'pin2_active_low', 'mode2', 'link_mode'], draw: ledView },
     // (1.1.0) pages of their own: the list, its learn scan, the scanner's state; the settings form below
     blesense: { keys: [], page: sensorsPage, draw: sensorsDraw, refresh: viewRefresh, poll: 3000 },
     blepresence: { keys: [], page: presencePage, draw: presenceDraw, refresh: viewRefresh, poll: 2000 },
@@ -1563,8 +1685,49 @@
     rf433: { all: true, draw: (ctx) => rfView(ctx) },
     // (1.2.0) the remotes, their lights and keys, Detect / Sniff (lrView)
     lightremote: { all: true, draw: (ctx) => lrView(ctx), refresh: lrRefresh, poll: 2500 },
+    // (EFR32) its state, the firmware (install, restore Zigbee), the spectrum; the settings form below
+    efr32radio: { keys: [], page: efrPage, draw: efrDraw, refresh: efrRefresh, poll: 1500 },
   };
+  // (1.3.0) A board without a WS2812 (the SLZB-06Mg26U): its own LEDs, by name, at their fixed pins.
+  const LINK_HELP = {
+    link: 'Lit while the Ethernet cable has a link (the default).',
+    off: 'Dark, always.', on: 'Lit.', status: LED2_HELP.status, identify: LED2_HELP.identify,
+  };
+  function ledBoardView(ctx) {
+    const d = ctx.d, ss = d.states, sc = d.schema || {};
+    const ent = (id) => d.entities.find((x) => x.id === id) || { id, name: id, actions: [] };
+    const set = (eid, action, v) => sendCommand(ctx, ent(eid), action, v);
+    ctx.cards.textContent = '';
+    const cards = [];
+    for (const L of sc.board_leds || []) {
+      const isLink = L.role === 'link';
+      const mode = isLink ? ((ss['led.link'] || {}).value || d.settings.link_mode || 'link') : ((ss['led.red_mode'] || {}).value || d.settings.mode2 || 'off');
+      const lit = isLink ? mode !== 'off' : mode !== 'off';
+      const dot = h('span.led-dot' + (lit ? '.lit' : ''), { style: 'width:18px;height:18px' });
+      if (lit) { const c = isLink ? '#30d158' : '#ff3b30'; dot.style.background = c; dot.style.setProperty('--glow', c + 'aa'); }
+      const opts = isLink ? [['link', 'Link'], ['off', 'Off'], ['on', 'On'], ['status', 'Status'], ['identify', 'Identify']]
+        : [['off', 'Off'], ['on', 'On'], ['status', 'Status'], ['identify', 'Identify']];
+      const seg = segmented(opts, mode, (v) => isLink ? set('led.link', 'set', v) : set('led.red_mode', 'set', v));
+      let foot = null;
+      if (!isLink) {
+        const identBtn = h('button', { type: 'button', onclick: () => withBusy(identBtn, async () => { await api('/system/identify', { seconds: 10 }); toast('Blinking for 10 s', 'ok'); ctx.refresh(true); }) }, icon('bolt'), 'Identify');
+        const testBtn = h('button', { type: 'button' }, icon('play'), 'Test (3 s)');
+        testBtn.addEventListener('click', () => withBusy(testBtn, async () => { await api('/m/led/x/test2', {}); toast('Blinking ' + L.name + ' for 3 s', 'ok'); }));
+        foot = h('div.card-foot', h('div.left', identBtn), testBtn);
+      }
+      cards.push(h('div.card.ent.board-led',
+        h('div.ent-head', h('div.ent-icon', dot),
+          h('div', { style: 'min-width:0' }, h('div.ent-name', L.name), h('div.ent-sub', 'GPIO ' + L.pin + (L.active_low ? ' \u00b7 active low' : '') + ' \u00b7 single colour')),
+          h('div.spacer'), badge(cap(mode), mode === 'off' ? 'plain' : 'ok')),
+        h('div.field', { style: 'margin:0' }, h('span.lbl', 'Mode'), seg.el, h('div.help', (isLink ? LINK_HELP : LED2_HELP)[mode] || '')),
+        foot));
+    }
+    if (!cards.length) cards.push(h('div.empty', icon('bolt'), 'This board has no LED of its own.'));
+    add(ctx.cards, cards);
+    add(ctx.cards, h('div.help', { style: 'grid-column:1/-1' }, 'No RGB LED on this board: LED1 shows the status, LED2 the Ethernet link. Holding the board button counts down on both (Board button module).'));
+  }
   function ledView(ctx) {
+    if ((ctx.d.schema || {}).rgb === false) return ledBoardView(ctx);
     const d = ctx.d, ss = d.states;
     const ent = (id) => d.entities.find((x) => x.id === id) || { id, name: id, actions: [] };
     const st = ss['led.status'] || {}, a = st.attrs || {};
@@ -1728,7 +1891,11 @@
     const cont = sc.window >= sc.period;
     add(ctx.scanEl, [h('span.dot.' + (sc.scanning ? 'ok' : 'plain')), sc.scanning ? 'Listening' : 'Idle',
       ' · ', cont ? 'all the time' : sc.window + ' s every ' + sc.period + ' s',
-      sc.packets !== undefined ? ' · ' + Number(sc.packets).toLocaleString() + ' packets' : '']);
+      sc.packets !== undefined ? ' · ' + Number(sc.packets).toLocaleString() + ' packets' : '',
+      // (1.3.0) how much of the radio the scan has: 40 % beside Wi-Fi, 100 % on Ethernet with Wi-Fi idle
+      sc.duty_pct !== undefined ? h('span', { title: sc.duty_why === 'ethernet' ? 'Ethernet carries the gateway and Wi-Fi is idle: the scan has the radio to itself'
+        : sc.duty_why === 'setting off' ? 'On Ethernet the scan could have the whole radio: switch on "Full radio time on Ethernet" in the settings below'
+          : 'Wi-Fi shares the radio: the scan listens 40 ms of every 100' }, ' · radio ' + sc.duty_pct + ' %' + (sc.duty_why === 'ethernet' ? ' (Ethernet)' : '')) : null]);
   }
   function span(s) { return s < 60 ? s + ' s' : s % 60 === 0 && s < 3600 ? s / 60 + ' min' : dur(s); }
   function dbm(v) { return String(v).replace(/^-/, '\u2212') + ' dBm'; }
@@ -1737,7 +1904,7 @@
   const QTY = [
     ['humidity', 'Humidity', '%', 0], ['battery', 'Battery', '%', 0], ['voltage', 'Voltage', 'V', 2], ['moisture', 'Moisture', '%', 0],
     ['conductivity', 'Fertility', 'µS/cm', 0], ['illuminance', 'Light', 'lx', 0]];
-  const FORMAT_HINT = 'LYWSD03MMC with ATC1441 or PVVX firmware, MiJia (MiBeacon, unencrypted), SwitchBot Meter / Plus / Outdoor, Govee H5074 / H5075 / H5101 / H5102 / H5177 / H5179, Mi Flora, BTHome v2.';
+  const FORMAT_HINT = 'LYWSD03MMC with ATC1441 or PVVX firmware, MiJia (MiBeacon, also encrypted with its bindkey), SwitchBot Meter / Plus / Outdoor, Govee H5074 / H5075 / H5101 / H5102 / H5177 / H5179, Mi Flora, BTHome v2 (Shelly BLU: H&T, Door/Window, Motion, Button, Wall Switch; also encrypted with its key).';
 
   const HALF = ['major', 'minor', 'threshold', 'away'];   // side by side in the BLE forms
   // A sheet with a form drawn from FIELDs; onSave(data) saves (throws to keep it open).
@@ -1853,17 +2020,38 @@
       if (k === 'battery' && v !== null) chip.prepend(h('span.batt' + (v < 15 ? '.low' : v < 35 ? '.mid' : ''), h('i', { style: 'width:' + Math.max(2, Math.min(100, v)) * 0.2 + 'px' })));
       chips.appendChild(chip);
     }
+    // (1.3.0) the other numbers a BTHome device sends (pressure, CO2, power, ...), its binary sensors, its last press
+    const known = new Set(QTY.map((q) => q[0]).concat(['temperature', 'rssi']));
+    for (const [k, v] of Object.entries(a)) {
+      if (known.has(k) || v === null || typeof v !== 'number') continue;
+      chips.appendChild(h('div.chip', h('span', cap(k.replace(/_/g, ' '))), h('b', fmtNum(v, Math.abs(v) < 10 ? 2 : 0))));
+    }
+    for (const [k, on] of Object.entries(it.binary || {}))
+      chips.appendChild(h('div.chip' + (on ? '.on' : ''), h('span', cap(k.replace(/_/g, ' '))), h('b', on ? 'on' : 'off')));
+    if (it.last_press && it.last_press.press)
+      chips.appendChild(h('div.chip.on', h('span', it.last_press.button ? 'Button ' + it.last_press.button : 'Button'), h('b', it.last_press.press.replace(/_/g, ' '))));
+    // (1.3.0) without a temperature: what the device is for - its motion or window, its last press, its light
+    const bin = it.binary || {}, bk = Object.keys(bin)[0];
+    const BIN_WORDS = { motion: ['Motion', 'Clear'], occupancy: ['Occupied', 'Clear'], window: ['Open', 'Closed'], door: ['Open', 'Closed'],
+      opening: ['Open', 'Closed'], garage_door: ['Open', 'Closed'], smoke: ['Smoke!', 'No smoke'], wet: ['Wet!', 'Dry'], presence: ['Present', 'Away'] };
+    const lp = it.last_press;
     const reading = temp !== undefined && temp !== null ? h('div.reading', h('span.num', fmtNum(temp, 1)), h('span.unit', '°C'))
       : a.moisture !== undefined && a.moisture !== null ? h('div.reading', h('span.num', fmtNum(a.moisture, 0)), h('span.unit', '% moisture'))
-        : h('div.reading.none', h('span.num', '--'), h('span.unit', heard ? 'no reading yet' : 'waiting for a packet'));
+        : bk ? h('div.reading', h('span.num.word', (BIN_WORDS[bk] || [cap(bk) + ' on', cap(bk) + ' off'])[bin[bk] ? 0 : 1]),
+          h('span.unit', bk.replace(/_/g, ' ')))
+          : lp && lp.press ? h('div.reading', h('span.num.word', lp.press.replace(/_/g, ' ')), h('span.unit', (lp.button ? 'button ' + lp.button + ' · ' : '') + ageText(lp.age)))
+            : a.illuminance !== undefined && a.illuminance !== null ? h('div.reading', h('span.num', fmtNum(a.illuminance, 0)), h('span.unit', 'lx'))
+              : h('div.reading.none', h('span.num', '--'), h('span.unit', heard ? 'no reading yet' : 'waiting for a packet'));
+    const kindIcon = bk === 'motion' || bk === 'occupancy' || bk === 'presence' ? 'presence' : bk ? 'open' : lp || (it.entities || []).some((e) => /_button\d?$|_dimmer$/.test(e)) ? 'switch' : 'thermo';
     return h('div.card.ent.sensor-card' + (stale ? '.stale' : ''),
-      h('div.ent-head', h('div.ent-icon.' + (avail ? 'on' : stale ? 'off' : 'none'), icon('thermo')),
+      h('div.ent-head', h('div.ent-icon.' + (avail ? 'on' : stale ? 'off' : 'none'), icon(kindIcon)),
         h('div', { style: 'min-width:0' }, h('div.ent-name', it.name), h('div.ent-sub', it.model || FORMAT_NAMES[it.format] || 'BLE sensor'), h('div.ent-sub.mono', it.mac)),
         h('div.spacer'), avail ? badge('Live', 'ok') : stale ? badge('Unavailable', 'crit') : badge('Waiting', 'plain')),
       reading,
       chips.childNodes.length ? chips : null,
       h('div.ent-meta', heard ? h('span', bars(it.rssi), dbm(it.rssi)) : null, h('span', icon('clock'), ageText(it.age)),
-        stale ? h('span', 'no packet for 15 min') : null),
+        stale ? h('span', 'no packet for 15 min') : null, it.key_set ? h('span', { title: 'Its packets are decrypted with the key set' }, icon('key'), 'key ' + (it.key || '')) : null,
+        it.key_failed ? h('span.crit', 'the key does not fit') : null, (it.entities || []).length ? h('span', (it.entities.length) + ' more entit' + (it.entities.length === 1 ? 'y' : 'ies')) : null),
       h('div.ent-foot',
         h('button.small.ghost', { onclick: () => sensorSheet(ctx, it) }, icon('edit'), 'Edit'),
         h('button.small.ghost', { onclick: () => deleteBleItem(ctx, it, 'sensor') }, icon('trash'), 'Delete')));
@@ -1881,7 +2069,9 @@
   function learnSensors(ctx) {
     learnSheet(ctx, 'Find sensors', 'Listening for 30 s. Readable devices appear with their signal and what they report; Add takes one in with the name shown (rename it later).',
       (x, redraw) => {
-        const right = x.known ? badge('added: ' + x.known_as, 'ok') : !x.readable ? badge('encrypted', 'warn')
+        // (1.3.0) an encrypted BTHome / Xiaomi device: added with its key
+        const right = x.known ? badge('added: ' + x.known_as, 'ok') : !x.readable && !x.needs_key ? badge('encrypted', 'warn')
+          : !x.readable ? h('button.small', { type: 'button', onclick: () => sensorSheet(ctx, null, { name: x.name, mac: x.mac, format: x.format }) }, icon('key'), 'Add with key')
           : h('button.small.primary', { type: 'button', onclick: (e) => withBusy(e.currentTarget, async () => {
             await api('/m/' + ctx.id + '/items', { name: x.name, mac: x.mac, format: x.format });
             toast(x.name + ' added', 'ok');
@@ -1891,7 +2081,8 @@
           h('div.bt-main', h('div.t', x.ble_name || x.label, h('span.dim.small', '  ' + (x.ble_name && x.label !== x.ble_name ? x.label + ' · ' : '') + (x.format_label || ''))),
             h('div.s', h('span.mono', x.mac), ' · ', x.rssi + ' dBm'),
             btChips(x, [x.what, x.format_label, x.model, x.label]),
-            h('div.s.vals', x.readable ? x.detail : 'Stock firmware encrypts its packets: flash ATC/PVVX (see the README) or use another sensor.')),
+            h('div.s.vals', x.readable ? x.detail : x.needs_key ? 'Encrypted: add it with its key (BTHome: the Shelly app shows it; Xiaomi: the bindkey).'
+              : 'Stock firmware encrypts its packets: flash ATC/PVVX (see the README) or use another sensor.')),
           h('div.bt-side', bars(x.rssi), right));
       }, 'Nothing readable heard. Sensors send every few seconds to a minute: move closer, or wake a SwitchBot/Govee with its button.');
   }
@@ -2553,6 +2744,11 @@
     const en = h('input.toggle', { type: 'checkbox', checked: on, 'aria-label': 'Light remotes on or off' });
     if (ctx.lrNrf === undefined) ctx.lrNrf = !!st.nrf24;
     if (ctx.lrBle === undefined) ctx.lrBle = !!st.ble;
+    // (EFR32) the 2.4 GHz radio: the board's EFR32 or an nRF24L01+
+    const efrOk = !!st.efr32_available;
+    if (ctx.lrR24 === undefined) ctx.lrR24 = st.radio24 || 'nrf24';
+    const viaEfr = efrOk && ctx.lrR24 === 'efr32';
+    const r24 = efrOk ? segmented([['efr32', 'EFR32 (ZIGMon radio)'], ['nrf24', 'nRF24L01+']], ctx.lrR24, (v) => { ctx.lrR24 = v; ctx.dirty = true; lrView(ctx); }) : null;
     const nrf = h('input', { type: 'checkbox', checked: ctx.lrNrf }), ble = h('input', { type: 'checkbox', checked: ctx.lrBle });
     nrf.addEventListener('change', () => { ctx.lrNrf = nrf.checked; ctx.dirty = true; lrView(ctx); });
     ble.addEventListener('change', () => { ctx.lrBle = ble.checked; ctx.dirty = true; });
@@ -2564,22 +2760,26 @@
     const rep = h('input', { type: 'checkbox', checked: st.report !== false });
     const values = () => {
       const v = { enabled: en.checked, nrf24: ctx.lrNrf, ble: ctx.lrBle, pa: Number(ctx.lrPa), repeats: Number(reps.value) || 20, report: rep.checked };
-      if (ctx.lrNrf) for (const k of Object.keys(P)) v[k] = readPin(P[k], k.toUpperCase());
+      if (efrOk) v.radio24 = ctx.lrR24;
+      if (ctx.lrNrf && !viaEfr) for (const k of Object.keys(P)) v[k] = readPin(P[k], k.toUpperCase());
       return v;
     };
     const save = h('button.primary', { type: 'button' }, 'Save');
     save.addEventListener('click', () => saveModule(ctx, values(), save, 'Light remotes: saved'));
     en.addEventListener('change', () => saveModule(ctx, values(), null, en.checked ? 'Light remotes are on' : 'Light remotes are off'));
     const status = [];
-    if (on && st.nrf24) status.push(st.radio_ok ? (st.chip || 'nRF24L01+') + ' up' : st.radio_problem || 'Starting the nRF24...');
-    if (on && st.ble) status.push(st.ble_ok ? 'BLE ready' : 'BLE starting...');
+    if (on && st.nrf24) status.push(st.radio_ok ? (st.chip || 'nRF24L01+') + ' up' : st.radio_problem || (viaEfr ? 'Waiting for the EFR32...' : 'Starting the nRF24...'));
+    if (on && st.ble) status.push(st.ble_ok ? (st.ble_via_efr32 ? 'BLE ready (sent by the EFR32)' : 'BLE ready') : 'BLE starting...');
     const setCard = dirtyOn(ctx, h('div.card',
       h('h2', icon('bulb'), 'Light remotes', h('span.right', en)),
       st.library === false ? banner('info', 'info', 'Built without RF24 (GW_WITH_RF24 0): BLE lamps only.') : null,
       h('div.form-grid',
         switchFld(ble, 'BLE: the ESP32\'s own radio', 'BLE lamps paired and driven directly. No extra hardware.'),
-        st.library === false ? null : switchFld(nrf, 'nRF24L01+ on SPI', 'Mi-Light and other proprietary 2.4 GHz remotes. Optional.')),
-      ctx.lrNrf && st.library !== false ? [
+        st.library === false && !efrOk ? null : switchFld(nrf, efrOk ? '2.4 GHz remotes' : 'nRF24L01+ on SPI', 'Mi-Light and other proprietary 2.4 GHz remotes. Optional.')),
+      ctx.lrNrf && efrOk ? h('div.field', h('span.lbl', '2.4 GHz radio'), r24.el, h('div.help', viaEfr
+        ? 'The board\'s EFR32 running ZIGMon radio (the EFR32 radio module, its "2.4 GHz remotes" on). Nothing to wire.'
+        : 'An nRF24L01+ on pads you soldered wires to.')) : null,
+      ctx.lrNrf && !viaEfr && st.library !== false ? [
         h('div.pin-grid', fld('SCK', P.sck), fld('MISO', P.miso), fld('MOSI', P.mosi), fld('CSN', P.csn), fld('CE', P.ce), fld('IRQ', P.irq)),
         h('div.help', { style: 'margin:-4px 0 12px' }, 'SCK, MISO and MOSI may be the CC1101\'s (433 MHz) too; CSN and CE are its own. IRQ -1 = not connected.'),
         on && st.nrf24 ? lrTestRow(ctx) : null,
@@ -2591,13 +2791,13 @@
     const needs = h('div.card.lr-needs',
       h('h2', icon('info'), 'Which lamps need what'),
       h('div.lr-need', h('b', icon('bulb'), 'The ESP32 alone (BLE)'), h('div.help', 'Lamps of the LampSmart Pro, FanLamp Pro and ZhiJia apps and their remotes (BLE advertisements): pair the gateway directly, or clone the lamp\'s BLE remote. Nothing to wire.')),
-      h('div.lr-need', h('b', icon('radio'), 'Needs an nRF24L01+'), h('div.help', 'Mi-Light / MiBoxer remotes (FUT0xx; RGB+CCT, CCT, RGBW, 8-zone), and other proprietary 2.4 GHz remotes (PL1167 / XN297 style chips): clone them by protocol, or sniff and learn their keys raw.')),
+      h('div.lr-need', h('b', icon('radio'), efrOk ? 'Needs the EFR32 (or an nRF24L01+)' : 'Needs an nRF24L01+'), h('div.help', 'Mi-Light / MiBoxer remotes (FUT0xx; RGB+CCT, CCT, RGBW, 8-zone), and other proprietary 2.4 GHz remotes (PL1167 / XN297 style chips): clone them by protocol, or sniff and learn their keys raw.')),
       h('div.help', 'Not sure? Switch BLE on, press Detect and press your remote\'s keys: what it hears tells.'));
     add(ctx.cards, [on ? null : offBanner('Light remotes', null),
       on && st.nrf24 && st.radio_problem ? banner('crit', 'alert', st.radio_problem) : null,
-      h('div.grid.g2', setCard, ctx.lrNrf && st.library !== false ? wiringCard('Wiring the nRF24L01+', LR_WIRING,
+      h('div.grid.g2', setCard, ctx.lrNrf && !viaEfr && st.library !== false ? wiringCard('Wiring the nRF24L01+', LR_WIRING,
         'Only 3.3 V: the module is not 5 V tolerant. Solder a 10 µF (or more) capacitor across VCC and GND right at the module: clones need it even more, and a PA+LNA module wants its own 3.3 V regulator. A PCB-antenna module reaches a room or two; the PA+LNA one much further.', ctx.pins, 'lightremote') : needs)]);
-    if (ctx.lrNrf && st.library !== false) ctx.cards.appendChild(needs);
+    if (ctx.lrNrf && !viaEfr && st.library !== false) ctx.cards.appendChild(needs);
     if (!on) return;
     const items = (d.items || []).filter((x) => x.kind === 'remote');
     const addBtn = h('button.primary', { type: 'button', onclick: () => lrAddSheet(ctx) }, icon('plus'), 'Add a light');
@@ -2609,6 +2809,10 @@
     ctx.cards.appendChild(g);
     add(ctx.cards, section('Detect'));
     ctx.cards.appendChild(lrDetectCard(ctx));
+    if (st.nrf24 && st.library !== false) {
+      add(ctx.cards, section('Radio diagnostics'));
+      ctx.cards.appendChild(lrDiagCard(ctx));
+    }
   }
   // "Test radio": the gateway starts the nRF24 again and reads its registers back
   function lrTestRow(ctx) {
@@ -2705,7 +2909,7 @@
         h('div.cap-acts', h('button.small', { type: 'button', onclick: (ev) => runAction(ctx, lrEnt(ctx, k.entity), 'press', ev.currentTarget) }, icon('play'), 'Press'),
           h('button.small.ghost', { type: 'button', onclick: () => lrKeySheet(ctx, it, k) }, icon('edit')),
           h('button.small.ghost', { type: 'button', onclick: () => deleteThing(ctx, 'key_delete', k, 'The learned key is erased.') }, icon('trash'))))))) : null,
-      h('div.ent-foot', h('div.spacer'),
+      h('div.ent-foot', it.protocol === 'raw' && keys.length >= 2 ? h('button.small.ghost', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, () => lrLayoutSheet(ctx, it)) }, icon('chip'), 'Layout / new ID') : null, h('div.spacer'),
         h('button.small.ghost', { type: 'button', onclick: () => lrAddSheet(ctx, it) }, icon('edit'), 'Edit'),
         h('button.small.ghost', { type: 'button', onclick: () => deleteThing(ctx, 'remote_delete', it, 'Its lights go from ZIGMon' + (keys.length ? ', and its learned keys are erased.' : '.') + (it.cloned ? ' The original remote keeps working.' : ' The lamp stays paired with this id until you unpair it.')) }, icon('trash'), 'Delete')));
   }
@@ -2827,13 +3031,14 @@
       }));
     });
   }
+  const LR_DETECTING = ['detect', 'sniff', 'listen'];
   function lrDetectCard(ctx) {
     const card = h('div.card.learn.lr-detect');
     ctx.drawLearn = () => {
       const l = ctx.learn || { mode: 'off', heard: [], sniff: [], captures: [] };
       const st = ctx.d.settings || {};
       card.textContent = '';
-      const running = l.mode && l.mode !== 'off';
+      const running = l.mode === 'detect' || l.mode === 'sniff' || l.mode === 'listen';
       ctx.learnLeft = h('span.mono', learnTimer(l));
       const mk = (mode, label, ic, cls) => {
         const b = h('button' + (cls || ''), { type: 'button' }, icon(ic), label);
@@ -2841,11 +3046,15 @@
         return b;
       };
       const btns = running ? [mk('off', 'Stop', 'x', '.danger')] : [mk('detect', 'Detect', 'search', '.primary'), st.nrf24 || st.ble ? mk('sniff', 'Sniff unknown', 'wave') : null];
+      const base = running && l.mode !== 'listen' && l.phase === 'base' && l.base_left_s > 0;
       add(card, [h('h2', icon('search'), 'Detect', h('span.right', running ? badge(l.mode === 'sniff' ? 'Sniffing' : l.mode === 'listen' ? 'Listening' : 'Detecting', 'info') : null)),
         h('div.learn-head', h('div', { style: 'min-width:0' }, running
-          ? h('div', h('span.blink'), ' Press the keys of your remote now, a few times each. ', l.mode !== 'listen' ? [h('span.dim', 'Stops in '), ctx.learnLeft] : null)
-          : h('div.dim', 'Detect listens for known remotes on ' + [st.nrf24 ? 'the nRF24L01+ (Mi-Light)' : null, st.ble ? 'BLE (lamp remotes)' : null].filter(Boolean).join(' and ') +
-            '; Sniff also catches unknown 2.4 GHz remotes (channel, rate, address, bytes) to learn their keys raw.')), h('div.cap-acts', btns))]);
+          ? (base ? h('div', h('span.blink.lr-wait'), ' Do not touch the remote: the baseline (what is on the air anyway) takes ', h('b', l.base_left_s + ' s'), ' more.')
+            : h('div', h('span.blink'), ' Press the keys of your remote now, a few times each. ', l.mode !== 'listen' ? [h('span.dim', 'Stops in '), ctx.learnLeft] : null))
+          : h('div.dim', 'Detect listens for known remotes on ' + [st.nrf24 ? 'the nRF24L01+ (Mi-Light)' : null, st.ble ? 'BLE (lamp remotes, and any device that bursts while you press)' : null].filter(Boolean).join(' and ') +
+            '; Sniff also catches unknown 2.4 GHz remotes (channel, rate, address, bytes) to learn their keys raw. Nothing at all? Radio diagnostics below.')), h('div.cap-acts', btns))]);
+      if (running && (l.listening || []).length) add(card, [h('div.lbl', { style: 'margin-top:12px' }, 'Listening on'), h('ul.lr-listen', (l.listening || []).map((t) => h('li', t)))]);
+      if (running && l.counters) add(card, lrCounters(l));
       const heard = l.heard || [];
       if (heard.length) add(card, [h('div.lbl', { style: 'margin-top:14px' }, 'Remotes heard'), h('div.list', heard.map((x) => h('div.item.cap',
         h('div', { style: 'min-width:0;flex:1' }, h('div.t', x.protocol_label + ' · ID ' + x.remote),
@@ -2862,6 +3071,10 @@
           h('div.s.mono.lr-pl', (x.payloads || []).map((pl, i) => h('div', lrDiff(pl, (x.payloads || [])[i + 1])))),
           h('div.s', '×' + x.count + (x.counter !== undefined ? ' · byte ' + x.counter + ' counts up' : '') + (x.at ? ' · ' + ago(x.at) : ''))),
         st.nrf24 ? h('div.cap-acts', h('button.small', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => { ctx.learn = await api('/m/lightremote/x/detect', { mode: 'listen', sniff: x.n }); ctx.drawLearn(); lrPoll(ctx); }) }, icon('search'), 'Listen here')) : null)))]);
+      const groups = ((l.raw || {}).groups || []).filter((g) => g.real);
+      if (groups.length) add(card, [h('div.lbl', { style: 'margin-top:14px' }, 'Repeated raw packets (not decoded)'), lrGroupList(ctx, groups, (l.raw || {}).changes || [])]);
+      const bursts = l.bursts || [];
+      if (bursts.length) add(card, [h('div.lbl', { style: 'margin-top:14px' }, 'BLE devices that burst while you press'), lrBurstList(ctx, bursts)]);
       const caps = l.captures || [];
       if (caps.length) add(card, [h('div.lbl', { style: 'margin-top:14px' }, 'Keys caught'), h('div.list.captures', caps.map((c) => h('div.item.cap',
         h('div.cap-n', '#' + c.n),
@@ -2869,11 +3082,259 @@
         c.match ? badge('= ' + c.match, 'info') : null,
         h('div.cap-acts', h('button.small', { type: 'button', onclick: (ev) => testSend(ctx, { capture: c.n }, ev.currentTarget, '#' + c.n) }, icon('play'), 'Test'),
           h('button.small.primary', { type: 'button', onclick: () => lrSaveSheet(ctx, c) }, 'Save as key')))))]);
-      if (running && !heard.length && !sniff.length && !caps.length) add(card, h('div.empty', { style: 'margin-top:14px;padding:22px 16px' }, 'Waiting for a remote...'));
+      if (running && !base && !heard.length && !sniff.length && !caps.length && !groups.length && !bursts.length) add(card, h('div.empty.lr-nothing', lrNothing(l)));
     };
     ctx.drawLearn();
-    if (ctx.learn && ctx.learn.mode !== 'off') lrPoll(ctx);
+    if (ctx.learn && LR_DETECTING.includes(ctx.learn.mode)) lrPoll(ctx);
     return card;
+  }
+  // What each radio heard, decoded or not: "nothing on the air" is not "heard it, could not read it"
+  function lrCounters(l) {
+    const c = l.counters || {}, out = [];
+    if (l.nrf24) {
+      if (l.mode === 'sniff') out.push(h('span', h('b', 'nRF24'), ' ' + (c.sniff_rx || 0) + ' captures, ' + (c.sniff_known || 0) + ' recognised'));
+      else out.push(h('span', h('b', 'nRF24'), ' ' + (c.nrf24_rx || 0) + ' packets at the Mi-Light sync words, ' + (c.nrf24_decoded || 0) + ' decoded'));
+    }
+    if (l.ble) out.push(h('span', h('b', 'BLE'), ' ' + (c.ble_adverts || 0) + ' adverts from ' + (c.ble_devices || 0) + ' devices, ' + (c.ble_lamp || 0) + ' of lamp remotes, ' + (c.ble_bursts || 0) + ' bursting'));
+    return h('div.lr-counters', out);
+  }
+  function lrNothing(l) {
+    const c = l.counters || {};
+    const nrfHeard = l.mode === 'sniff' ? c.sniff_rx : c.nrf24_rx;
+    if (l.mode === 'sniff' && nrfHeard) return [h('b', 'The nRF24 hears packets, but none repeats or decodes yet.'), ' Keep pressing; or find the remote\'s channel with Channel activity below and sniff only there.'];
+    if (nrfHeard) return [h('b', 'The nRF24 heard ' + nrfHeard + ' packets at a Mi-Light sync word, none decoded.'), ' Not a Mi-Light remote, or another variant: try Sniff unknown.'];
+    return [h('b', 'Waiting for a remote...'), ' Nothing recognised yet. ' + (l.mode === 'detect' ? 'Detect only knows Mi-Light and the BLE lamp families: for any other remote use Sniff unknown, or Channel activity below.' : 'Channel activity below shows whether the remote transmits at all, and where.')];
+  }
+  // The bytes of a hex string in fours: changed ones (indexes) marked, those past `stable` dimmed
+  function lrHex(hex, changed, stable) {
+    const out = [];
+    for (let i = 0; i < hex.length; i += 2) {
+      const k = i / 2, byte = hex.slice(i, i + 2);
+      out.push((changed || []).includes(k) ? h('b.lr-chg', byte) : stable !== undefined && k >= stable ? h('span.lr-tail', byte) : byte, k % 4 === 3 ? ' ' : '');
+    }
+    return out;
+  }
+  function lrGroupList(ctx, groups, changes) {
+    return h('div.list', groups.map((g) => {
+      const ch = changes.find((c) => c.variant === g.variant && c.rate === g.rate);
+      return h('div.item.cap',
+        h('div.cap-n', '×' + g.count),
+        h('div', { style: 'min-width:0;flex:1' },
+          h('div.t', (LR_VARS[g.variant] || g.variant) + ' · ' + g.rate + ' · ch ' + (g.chs || []).join('/') + (g.kind ? ' · ' + g.kind.toUpperCase() + (g.crc_ok ? ' CRC ok' : '') : '')),
+          h('div.s.mono.lr-pl', lrHex(g.data, g.real && ch ? ch.bytes : [], g.count > 1 ? g.stable : undefined)),
+          g.xn297 ? h('div.s.mono.lr-pl', h('span.dim', 'descrambled '), lrHex(g.xn297, [], g.count > 1 ? g.stable : undefined)) : null,
+          h('div.s', g.press + ' while pressing, ' + g.base + ' in the baseline' + (g.count > 1 ? ' · the same for ' + g.stable + ' bytes' : ''))),
+        h('div.cap-acts', h('button.small.primary', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => {
+          const r = await api('/m/lightremote/x/diag_capture', { group: g.n });
+          lrSaveSheet(ctx, r.capture);
+        }) }, 'Save as key')));
+    }));
+  }
+  function lrBurstList(ctx, bursts) {
+    return h('div.list', bursts.map((b) => h('div.item.cap',
+      h('div', { style: 'min-width:0;flex:1' },
+        h('div.t', h('span.mono', b.mac), b.name ? ' · ' + b.name : '', b.company ? ' · company 0x' + b.company : '', b.uuid ? ' · UUID 0x' + b.uuid : '', ' · ' + b.rssi + ' dBm'),
+        h('div.s.mono.lr-pl', (b.payloads || [b.data]).map((p) => h('div', lrHex(p, b.changes)))),
+        h('div.s', (b.new ? 'appeared while pressing' : (b.base_10s / 10).toFixed(1) + '/s before') + ' · ' + (b.press_10s / 10).toFixed(1) + '/s while pressing' + ((b.changes || []).length ? ' · ' + ((b.changes || []).length === 1 ? 'byte ' + b.changes[0] + ' changes' : 'bytes ' + b.changes.join(', ') + ' change') : ''))),
+      h('div.cap-acts', h('button.small.primary', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => {
+        const r = await api('/m/lightremote/x/diag_capture', { burst: b.n });
+        lrSaveSheet(ctx, r.capture);
+      }) }, 'Save as key (raw BLE)')))));
+  }
+
+  // ---- (diagnostics) what the nRF24 really hears: channel activity (RPD), the targeted sniff, the dump
+  const LR_VARS = { promisc_aa: 'Promiscuous 00 AA', promisc_55: 'Promiscuous 00 55', xn297: 'XN297 preamble', pl_milight_rgb_cct: 'Mi-Light V2 sync',
+    pl_milight_rgbw: 'Mi-Light RGBW sync', pl_milight_cct: 'Mi-Light CCT sync', pl_milight_rgb: 'Mi-Light RGB sync' };
+  function lrVarShort(v) { return { promisc_aa: '00 AA', promisc_55: '00 55', xn297: 'XN297' }[v] || LR_VARS[v] || v; }
+  function lrDiagCard(ctx) {
+    const card = h('div.card.lr-diag');
+    ctx.diagSel = ctx.diagSel || [];
+    ctx.drawDiag = () => {
+      const g = ctx.diag || { mode: 'off' };
+      const st = ctx.d.settings || {};
+      const up = !!(st.radio_ok || g.nrf24);
+      const running = g.mode === 'activity' || g.mode === 'target';
+      const act = g.activity || {}, tg = g.target || {};
+      const sweeps = (act.sweeps || [0, 0]);
+      card.textContent = '';
+      const start = (body, label, ic, cls) => h('button' + (cls || ''), { type: 'button', disabled: !up, onclick: (ev) => withBusy(ev.currentTarget, async () => {
+        ctx.diag = await api('/m/lightremote/x/diag', body);
+        ctx.drawDiag();
+        if (body.mode !== 'off') lrDiagPoll(ctx);
+      }) }, icon(ic), label);
+      const sel = ctx.diagSel;
+      const btns = running ? [start({ mode: 'off' }, 'Stop', 'x', '.danger')]
+        : [start({ mode: 'activity' }, 'Channel activity', 'gauge', '.primary'),
+          start({ mode: 'target', channels: sel }, sel.length ? 'Sniff ch ' + sel.join(', ') : 'Targeted sniff', 'wave'),
+          h('button', { type: 'button', onclick: (ev) => lrDump(ev.currentTarget) }, icon('download'), 'Download diagnostics')];
+      if (!running && !sel.length) btns[1].disabled = true;
+      add(card, [h('h2', icon('gauge'), 'Radio diagnostics', h('span.right', running ? badge(g.mode === 'activity' ? 'Channel activity' : 'Sniffing ch ' + (tg.channels || []).join(', '), 'info') : null)),
+        h('div.learn-head', h('div', { style: 'min-width:0' }, running ? lrPhase(ctx, g)
+          : h('div.dim', up ? 'For a remote nothing recognises. 1. Channel activity: where does it transmit? (the nRF24\'s power detector; nothing needs to decode). 2. Pick its channels and sniff only there, at every rate and address trick: the raw packets. 3. Download diagnostics and send the file.'
+            : 'Needs the nRF24L01+ up: Test radio above.')), h('div.cap-acts', btns))]);
+      if (g.radio && g.radio.read && !g.radio.ok) add(card, banner('crit', 'alert', h('b', 'The nRF24 did not take the sniffer\'s settings: '), g.radio.why + '. ',
+        /SETUP_AW/.test(g.radio.why || '') ? 'This chip (a clone?) does not accept the 2-byte address of the promiscuous trick: the XN297 and Mi-Light variants still work.' : 'Check the wiring (MISO) and the 3.3 V supply.'));
+      if (sweeps[0] + sweeps[1] > 0) add(card, lrActivity(ctx, g));
+      if ((tg.counts || []).length || (tg.groups || []).length) add(card, lrTarget(ctx, g));
+      if (g.radio && g.radio.read && g.radio.ok) add(card, h('div.help.lr-regs', 'Registers read back after the set-up: as written (SETUP_AW ' + g.radio.regs.SETUP_AW + ', EN_AA ' + g.radio.regs.EN_AA + ', CONFIG ' + g.radio.regs.CONFIG + ', RF_SETUP ' + g.radio.regs.RF_SETUP + ').'));
+    };
+    if (!ctx.diagLoaded) {
+      ctx.diagLoaded = true;
+      api('/m/lightremote/x/diag').then((r) => {
+        ctx.diag = r;
+        if (!ctx.diagSel.length) ctx.diagSel = ((r.activity || {}).channels || []).slice(0, 3).map((x) => x.ch);
+        ctx.drawDiag();
+        if (r.mode === 'activity' || r.mode === 'target') lrDiagPoll(ctx);
+      }).catch(() => null);
+    }
+    ctx.drawDiag();
+    return card;
+  }
+  function lrPhase(ctx, g) {
+    const phaseBtn = (phase, label) => h('button.small.ghost', { type: 'button', onclick: (ev) => withBusy(ev.currentTarget, async () => { ctx.diag = await api('/m/lightremote/x/diag', { phase }); ctx.drawDiag(); }) }, label);
+    if (g.phase === 'base') return h('div', h('div', h('span.blink.lr-wait'), ' ', h('b', 'Baseline: do not touch the remote'), g.base_left_s ? ' (' + g.base_left_s + ' s)' : '', ' - what is on the air anyway (Wi-Fi, BLE, a microwave).'),
+      h('div.lr-phase-acts', phaseBtn('press', 'I am pressing now')));
+    return h('div', h('div', h('span.blink'), ' ', h('b', g.mode === 'activity' ? 'Now press and HOLD a key' : 'Now press the keys'), ', the remote 10-50 cm from the nRF24\'s antenna; then other keys. ', h('span.dim', 'Stops in '), h('span.mono', learnTimer(g))),
+      h('div.lr-phase-acts', phaseBtn('base', 'Baseline again')));
+  }
+  function lrActivity(ctx, g) {
+    const a = g.activity, sel = ctx.diagSel;
+    const press = a.phase === 'press' && a.sweeps[1] > 0;
+    const vals = press ? a.press : a.base;
+    const cols = [];
+    for (let c = 0; c < 126; c++) {
+      const f = (a.flags || '')[c] || 'q';
+      const col = h('div.lr-col.f-' + f + (sel.includes(c) ? '.sel' : ''), { title: 'ch ' + c + ' · ' + (2400 + c) + ' MHz · ' + (a.base[c] / 10).toFixed(0) + ' % of sweeps before, ' + (a.press[c] / 10).toFixed(0) + ' % while pressing' },
+        h('i.lr-base', { style: 'height:' + (a.base[c] / 10) + '%' }),
+        h('i.lr-val', { style: 'height:' + (vals[c] / 10) + '%' }),
+        h('i.lr-live', { style: 'opacity:' + ((a.level || [])[c] / 255).toFixed(2) }));
+      col.addEventListener('click', () => {
+        const i = sel.indexOf(c);
+        if (i >= 0) sel.splice(i, 1); else if (sel.length < 4) sel.push(c); else { sel.shift(); sel.push(c); }
+        ctx.drawDiag();
+      });
+      cols.push(col);
+    }
+    const bands = (a.wifi || []).map((w) => h('div.lr-band' + (w.own ? '.own' : ''), { style: 'left:' + (w.from / 126 * 100) + '%;width:' + ((w.to - w.from + 1) / 126 * 100) + '%' },
+      h('span', 'Wi-Fi ' + w.wifi)));
+    const ble = (a.ble_adv || []).map((c) => h('div.lr-bleadv', { style: 'left:' + ((c + 0.5) / 126 * 100) + '%' }, h('span', 'BLE')));
+    const found = a.channels || [];
+    const legend = h('div.lr-legend', h('span', h('i.f-p'), 'only while pressing'), h('span', h('i.f-m'), 'more while pressing'), h('span', h('i.f-b'), 'busy either way'),
+      h('span', h('i.lr-lg-base'), 'baseline'), h('span', h('i.lr-lg-live'), 'now'));
+    const out = [h('div.lbl', { style: 'margin-top:14px' }, 'Channel activity'),
+      h('div.help.lr-sub', a.sweeps[0] + ' baseline sweeps, ' + a.sweeps[1] + ' while pressing · the power detector (RPD, above ' + a.threshold_dbm + ' dBm), ' + (a.dwell_us / 1000).toFixed(1) + ' ms per channel · bars: % of sweeps' + (g.wifi_channel ? ' · your Wi-Fi: channel ' + g.wifi_channel : '')),
+      h('div.lr-chart', h('div.lr-bars', cols), bands, ble),
+      h('div.lr-axis', [0, 25, 50, 75, 100, 125].map((c) => h('span', { style: 'left:' + ((c + 0.5) / 126 * 100) + '%' }, String(c)))), legend];
+    if (found.length && g.mode === 'target') {
+      out.push(h('div.help', 'The remote: ' + found.map((x) => 'ch ' + x.ch + ' (' + (x.press / 10).toFixed(0) + ' %)').join(', ') + '.'));
+    } else if (found.length) {
+      out.push(h('div.list.lr-found', found.map((x) => h('div.item.cap.' + (sel.includes(x.ch) ? 'sel' : 'unsel'),
+        h('div.cap-n', 'ch ' + x.ch),
+        h('div', { style: 'min-width:0;flex:1' }, h('div.t', x.mhz + ' MHz · ' + (x.flag === 'press' ? 'only while pressing' : 'more while pressing')),
+          h('div.s', (x.press / 10).toFixed(0) + ' % of sweeps while pressing, ' + (x.base / 10).toFixed(0) + ' % before' + (x.wifi ? ' · inside Wi-Fi channel ' + x.wifi + ': make sure it is not the Wi-Fi' : '') + (x.ble_adv ? ' · BLE advertising channel ' + x.ble_adv : ''))),
+        h('div.cap-acts', h('button.small' + (sel.includes(x.ch) ? '.primary' : ''), { type: 'button', onclick: () => { const i = sel.indexOf(x.ch); if (i >= 0) sel.splice(i, 1); else if (sel.length < 4) sel.push(x.ch); ctx.drawDiag(); } }, sel.includes(x.ch) ? 'Selected' : 'Select'))))));
+      out.push(h('div.help', 'The remote transmits on ' + (found.length === 1 ? 'this channel' : 'these channels') + '. Stop, then sniff them: the bars and the list select (four at most).'));
+    } else if (press && a.sweeps[1] >= 5) {
+      out.push(h('div.help.lr-hint', h('b', 'Nothing lights up only while pressing. '), 'Hold the remote closer (the power detector needs more than -64 dBm: within a metre or two for a weak remote), hold the key longer (some remotes send one short burst per press), check its battery. A remote inside a busy Wi-Fi channel shows as "more while pressing".'));
+    }
+    return out;
+  }
+  function lrTarget(ctx, g) {
+    const t = g.target, act = (g.activity || {}).channels || [];
+    const rows = (t.counts || []).map((c) => h('tr', h('td', lrVarShort(c.variant)), h('td', c.rate), h('td.num', (c.base_10s / 10).toFixed(1)), h('td.num' + (c.press_10s > 2 * c.base_10s + 5 ? '.hot' : ''), (c.press_10s / 10).toFixed(1))));
+    const real = (t.groups || []).filter((x) => x.real);
+    const out = [h('div.lbl', { style: 'margin-top:14px' }, 'Targeted sniff · ch ' + (t.channels || []).join(', ') + ' · ' + t.rx + ' captures, ' + t.known + ' recognised · ' + t.dwell_ms + ' ms per channel, rate and variant')];
+    if (rows.length) out.push(h('div.help.lr-sub', 'Captures per second, before pressing and while pressing: more while pressing is the remote, even when nothing decodes.'), h('div.lr-tablewrap', h('table.lr-counts', h('thead', h('tr', h('th', 'Address'), h('th', 'Rate'), h('th.num', 'Before'), h('th.num', 'Pressing'))), h('tbody', rows))));
+    if (real.length) {
+      out.push(h('div.lbl', { style: 'margin-top:14px' }, 'Packets that repeat while pressing'), lrGroupList(ctx, real, t.changes || []));
+      out.push(h('div.help', 'Highlighted: the bytes that differ between keys. The bytes after "the same for n bytes" are noise. Save a key per button: a remote of learned keys, and its layout makes a new ID.'));
+    } else if (t.rx || act.length) {
+      out.push(h('div.help.lr-hint', h('b', 'The power detector sees the remote, but no packet repeats. '),
+        'Then its chip is probably not nRF24-compatible at these settings: a different modulation or deviation, a longer preamble or sync word (Telink TLSR, Panchip, some LT8910 / BK set-ups), or an address the promiscuous trick does not catch. ' +
+        'Keep pressing for a minute (every rate and variant takes its turn), then Download diagnostics and send the file: it holds the raw captures.'));
+    }
+    const raw = t.raw || [];
+    if (raw.length) {
+      const det = h('details.lr-raw', { open: !!ctx.diagRawOpen }, h('summary', 'The newest ' + raw.length + ' raw captures (noise included)'),
+        h('div.lr-tablewrap', h('table.lr-rawt', h('tbody', raw.map((r) => h('tr' + (r.phase === 'press' ? '.press' : ''), h('td.num', 'ch ' + r.ch), h('td', r.rate), h('td', lrVarShort(r.variant)),
+          h('td', r.rpd ? 'RPD' : ''), h('td.mono', lrHex(r.data))))))));
+      det.addEventListener('toggle', () => { ctx.diagRawOpen = det.open; });
+      out.push(det);
+    }
+    return out;
+  }
+  async function lrDiagPoll(ctx) {
+    if (ctx.diagPolling) return;
+    ctx.diagPolling = true;
+    try {
+      while (ctx.token === S.pageToken && ctx.diag && (ctx.diag.mode === 'activity' || ctx.diag.mode === 'target')) {
+        await new Promise((res) => setTimeout(res, 1000));
+        if (!$('#sheet').hidden) continue;
+        const r = await api('/m/lightremote/x/diag').catch(() => null);
+        if (!r || ctx.token !== S.pageToken) continue;
+        const was = ctx.diag.mode;
+        ctx.diag = r;
+        if (was === 'activity' && r.mode !== 'activity' && !ctx.diagSel.length) ctx.diagSel = ((r.activity || {}).channels || []).slice(0, 3).map((x) => x.ch);
+        ctx.drawDiag();
+      }
+    } finally { ctx.diagPolling = false; }
+  }
+  // Everything the module knows about the radios, as a file to send (no secrets: pins, radio settings, what was heard)
+  async function lrDump(btn) {
+    await withBusy(btn, async () => {
+      const d = await api('/m/lightremote/x/diag_dump');
+      const blob = new Blob([JSON.stringify(d, null, 1)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = h('a', { href: url, download: 'zigmon-lightremote-diag-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.json' });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast('Saved the diagnostics file', 'ok');
+    });
+  }
+  // A remote of learned keys: which bytes are its id, the command, a counter, a checksum; a remote of the same
+  // layout with a new id, to pair as one more remote
+  async function lrLayoutSheet(ctx, it) {
+    const r = await api('/m/lightremote/x/layout', { remote: it.id });
+    const L = r.layout;
+    openSheet((p, close) => {
+      const from = numIn(L.id_from, 0, L.len - 1), len = numIn(L.id_len || 2, 1, 6);
+      const ck = h('select', { 'aria-label': 'Checksum' }, ['none', 'sum8', 'xor8', 'negsum8', 'crc8', 'crc16', 'crc16le'].map((x) => h('option', { value: x }, x)));
+      ck.value = L.check;
+      const ckFrom = numIn(L.check_from || 0, 0, L.len - 1), ckAt = numIn(L.check_at || L.len - 1, 1, L.len - 1);
+      const name = textIn(it.name.slice(0, 28) + ' new', { maxlength: 32 });
+      const view = h('div.lr-layout');
+      const draw = () => {
+        view.textContent = '';
+        const f = Number(from.value), n = Number(len.value), c = ck.value, cf = Number(ckFrom.value), ca = Number(ckAt.value);
+        const cb = c === 'none' ? 0 : c.startsWith('crc16') ? 2 : 1;
+        const role = (k) => k >= f && k < f + n ? 'id' : cb && k >= ca && k < ca + cb ? 'ck' : k === L.counter ? 'ctr' : (L.cmd || []).includes(k) ? 'cmd' : 'same';
+        add(view, (r.keys || []).map((k) => h('div.lr-lrow', h('span.lr-lname', k.name), h('span.mono', Array.from({ length: k.data.length / 2 }, (_, i) => h('span.lr-b.' + role(i), k.data.slice(2 * i, 2 * i + 2)))))));
+        add(view, h('div.lr-legend', h('span', h('i.b-id'), 'id'), h('span', h('i.b-cmd'), 'command'), h('span', h('i.b-ctr'), 'counter'), h('span', h('i.b-ck'), 'checksum'), h('span', h('i.b-same'), 'the same in every key')));
+      };
+      for (const x of [from, len, ck, ckFrom, ckAt]) x.addEventListener('input', draw);
+      ck.addEventListener('change', draw);
+      draw();
+      const sug = 'Suggested from ' + (r.keys || []).length + ' keys: bytes ' + L.id_from + (L.id_len > 1 ? '-' + (L.id_from + L.id_len - 1) : '') + ' the ID (the same in every key)' +
+        ((L.cmd || []).length ? ', ' + ((L.cmd || []).length === 1 ? 'byte ' : 'bytes ') + L.cmd.join(', ') + ' the command' : '') + (L.counter >= 0 ? ', byte ' + L.counter + ' counts up' : '') +
+        (L.check !== 'none' ? ', a ' + L.check + ' over bytes ' + L.check_from + '-' + (L.check_at - 1) + ' at byte ' + L.check_at : ', no checksum of the common kinds fits') + '.';
+      const ok = h('button.primary', { type: 'button' }, 'Make a new remote from this layout');
+      add(p, [h('h2', 'Layout of ' + it.name), h('p.lead', sug), view,
+        h('div.lr-lgrid', fld('ID from byte', from), fld('ID bytes', len), fld('Checksum', ck), fld('Over bytes from', ckFrom), fld('Checksum at byte', ckAt)),
+        h('div.help', { style: 'margin:-4px 0 12px' }, 'The checksum is recomputed in every key, and again whenever the counter moves.'),
+        fld('New remote\'s name', name),
+        h('div.help', 'The new remote gets a random ID in those bytes and a copy of every key. Pair it as one more remote: switch the lamp off and on at the wall, then within 5 s press the new remote\'s On key (or a zone key for that zone). The lamp flashes when it takes the ID. Not verified on a real lamp yet.'),
+        h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), ok)]);
+      ok.addEventListener('click', () => withBusy(ok, async () => {
+        const body = { remote: it.id, name: name.value.trim(), id_from: Number(from.value), id_len: Number(len.value), check: ck.value };
+        if (ck.value !== 'none') { body.check_from = Number(ckFrom.value); body.check_at = Number(ckAt.value); }
+        const res = await api('/m/lightremote/x/layout_clone', body);
+        close();
+        toast('New remote ' + res.id + ' with ID ' + res.remote_id + ': ' + (res.keys || []).length + ' keys. Pair it now.', 'ok');
+        render();
+      }));
+    });
   }
   // The bytes of a payload, those that changed since the one before it bold.
   function lrDiff(a, b) {
@@ -2888,17 +3349,286 @@
     if (ctx.learnPolling) return;
     ctx.learnPolling = true;
     try {
-      while (ctx.token === S.pageToken && ctx.learn && ctx.learn.mode !== 'off') {
+      while (ctx.token === S.pageToken && ctx.learn && LR_DETECTING.includes(ctx.learn.mode)) {
         await new Promise((res) => setTimeout(res, 1000));
         if (!$('#sheet').hidden) continue;
         const r = await api('/m/lightremote/x/detect').catch(() => null);
         if (!r || ctx.token !== S.pageToken) continue;
-        const was = JSON.stringify([ctx.learn.heard, ctx.learn.sniff, ctx.learn.captures, ctx.learn.mode]);
+        const pick = (x) => JSON.stringify([x.heard, x.sniff, x.captures, x.mode, x.counters, x.bursts, x.raw, x.phase, x.base_left_s]);
+        const was = pick(ctx.learn);
         ctx.learn = r;
-        if (JSON.stringify([r.heard, r.sniff, r.captures, r.mode]) !== was) ctx.drawLearn();
+        if (pick(r) !== was) ctx.drawLearn();
         else if (ctx.learnLeft) ctx.learnLeft.textContent = learnTimer(r);
       }
     } finally { ctx.learnPolling = false; }
+  }
+  // ---- (EFR32) the EFR32 radio page (PROTOCOL.md 14): its state, the firmware, the 2.4 GHz spectrum -------------
+  const EFR_STATE = {
+    off: ['plain', 'Off'], starting: ['info', 'Starting'], ready: ['ok', 'ZIGMon radio'], foreign: ['warn', 'Another firmware'],
+    bootloader: ['warn', 'Bootloader only'], flashing: ['info', 'Installing'], no_answer: ['crit', 'No answer'],
+  };
+  const EFR_KIND = { zigmon: 'ZIGMon radio', zigbee: 'Zigbee (EmberZNet)', thread: 'Thread / OpenThread', bluetooth: 'Bluetooth', other: 'an application' };
+  function efrPage(page, ctx) {
+    ctx.efr = ctx.efr || {};
+    ctx.efrTop = h('div.grid.g2.efr-top');
+    ctx.efrSpec = h('div.card.efr-spec');
+    add(page, [ctx.efrTop, section('2.4 GHz spectrum', h('span.dim.small.hide-phone', '2400 - 2483 MHz')), ctx.efrSpec]);
+    efrRefresh(ctx, true);
+  }
+  async function efrRefresh(ctx, force) {
+    const st = await api('/m/efr32radio/x/status').catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    ctx.efr.st = st;
+    const on = !!(ctx.d.settings || {}).spectrum;
+    if (on && st.state === 'ready') ctx.efr.sp = await api('/m/efr32radio/x/spectrum').catch(() => ctx.efr.sp);
+    if (ctx.token !== S.pageToken) return;
+    if (force || (!interacting(ctx) && $('#sheet').hidden && !ctx.efr.busy)) efrDraw(ctx);
+    else efrDrawSpec(ctx);
+  }
+  function efrDraw(ctx) {
+    const st = ctx.efr.st;
+    if (!st || !ctx.efrTop) return;
+    ctx.efrTop.textContent = '';
+    add(ctx.efrTop, [efrStatusCard(ctx, st), efrFwCard(ctx, st)]);
+    efrDrawSpec(ctx);
+  }
+  function efrStatusCard(ctx, st) {
+    const [kind, word] = EFR_STATE[st.state] || ['plain', st.state];
+    const i = st.info || {};
+    const pins = i.pins ? ['RX ' + i.pins.rx, 'TX ' + i.pins.tx, 'RTS ' + i.pins.rts, 'CTS ' + i.pins.cts].join(' · ') : '';
+    const sc = st.scanner || {}, c = st.counters || {};
+    const caps = (i.caps || []).map((x) => ({ ble_rx: 'BLE receive', ble_tx: 'BLE send', gfsk: 'GFSK', energy: 'energy scan', '250k': '250 kbps', '2m': '2 Mbps', flow: 'RTS/CTS', temp: 'temperature' })[x] || x);
+    const check = h('button', { onclick: (e) => efrPost(ctx, 'check', {}, e.currentTarget, 'Checking the EFR32 again') }, icon('refresh'), 'Check again');
+    const blb = h('button.hide-phone', { onclick: (e) => efrPost(ctx, 'bootloader', {}, e.currentTarget, 'Reading the bootloader') }, icon('chip'), 'Bootloader version');
+    if (st.state === 'flashing') check.disabled = blb.disabled = true;
+    return h('div.card.efr-status',
+      h('h2', icon('radio'), 'EFR32MG26', h('span.right', badge(word, kind))),
+      h('div.efr-note', st.note || ''),
+      kv([['Runs', st.firmware_label + (i.version ? ' ' + i.version : '')],
+        ['Bootloader', st.bootloader ? 'Gecko bootloader ' + st.bootloader : ''],
+        ['Temperature', i.temperature !== undefined ? fmtNum(i.temperature, 1) + ' °C' : ''],
+        ['TX power', i.tx_power !== undefined ? fmtNum(i.tx_power, 1) + ' dBm' : ''],
+        ['Up', i.uptime !== undefined ? dur(i.uptime) : ''],
+        ['UART pins', pins ? h('span.mono', pins) : ''],
+        ['Can', caps.length ? caps.join(', ') : ''],
+        ['BLE', st.state === 'ready' ? Number(c.adverts || 0).toLocaleString() + ' adverts to the scanner · the ESP32\'s own scan ' + (sc.esp_scan ? 'on' : 'off') : ''],
+        ['Link', st.state === 'ready' ? (c.requests || 0) + ' requests, ' + (c.timeouts || 0) + ' unanswered, ' + (c.lost || 0) + ' events lost' + (i.bad_frames ? ', ' + i.bad_frames + ' bad frames' : '') : '']]),
+      foot(h('div.help', 'While this module is off, the EFR32 is held in reset, quiet.'), h('div.row', blb, check)));
+  }
+  function efrFwCard(ctx, st) {
+    const b = st.builtin || {}, ins = st.install || {};
+    const card = h('div.card.efr-fw', h('h2', icon('upload'), 'Firmware'));
+    if (ins.running) {
+      const pct = ins.total ? Math.min(100, Math.round(ins.sent * 100 / ins.total)) : 0;
+      add(card, [h('div.mem-row', h('span', 'Installing ' + (EFR_KIND[ins.kind] || 'a .gbl') + ' over XMODEM'), h('b', bytes(ins.sent) + ' of ' + bytes(ins.total) + ' · ' + pct + '%')),
+        h('div.fw-bar', h('i', { style: 'width:' + Math.max(2, pct) + '%' })),
+        h('div.help', 'Through the Gecko bootloader, which itself is never written. Then the EFR32 restarts and is checked.')]);
+      return card;
+    }
+    if (ins.at) add(card, banner(ins.ok ? 'ok' : 'crit', ins.ok ? 'check' : 'alert', h('b', ins.ok ? 'Installed' : 'Not installed'), h('div', ins.result)));
+    const ours = st.firmware === 'zigmon';
+    const zig = st.firmware === 'ezsp';
+    if (!ours) add(card, h('div.efr-warn', icon('alert'), h('div',
+      h('b', zig ? 'It runs SMLIGHT\'s Zigbee firmware' : 'It does not run ZIGMon radio'),
+      h('div', 'Installing ZIGMon radio replaces it: Zigbee on this stick stops. The bootloader stays, so it can be put back any time (below).'))));
+    const conf = textIn('', { placeholder: st.confirm_word, autocomplete: 'off', 'aria-label': 'Type ' + st.confirm_word });
+    const inst = h('button.primary', { onclick: async (e) => {
+      if (!ours && conf.value.trim() !== st.confirm_word) { toast('Type ' + st.confirm_word + ' to confirm', 'warn'); conf.focus(); return; }
+      efrPost(ctx, 'install', { source: 'builtin', confirm: conf.value.trim() }, e.currentTarget, 'Installing ZIGMon radio');
+    } }, icon('upload'), ours ? 'Install again' : 'Install ZIGMon radio');
+    add(card, [h('div.efr-fw-row', h('div', h('b', 'ZIGMon radio ' + (b.version || '')), h('div.help', bytes(b.size || 0) + ' .gbl, built in · BLE receive and send, raw GFSK, energy scan')),
+      ours ? badge('installed', 'ok') : null),
+      ours ? null : fld('Type ' + st.confirm_word + ' to replace the firmware', conf),
+      h('div.row.efr-actions', inst, h('button', { onclick: () => efrGblSheet(ctx, st) }, icon('upload'), zig ? 'Install a .gbl' : 'Restore Zigbee firmware'))]);
+    return card;
+  }
+  async function efrPost(ctx, call, body, btn, what) {
+    ctx.efr.busy = true;
+    try {
+      await withBusy(btn, async () => { await api('/m/efr32radio/x/' + call, body); toast(what, 'ok'); });
+    } catch (e) { /* withBusy showed it */ }
+    ctx.efr.busy = false;
+    setTimeout(() => efrRefresh(ctx, true), 400);
+  }
+  // a .gbl from disk: checked here (the tags, the CRC), uploaded in pieces, then installed after a typed confirmation
+  function efrGbl(buf) {
+    const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const r = { ok: false, kind: 'other', product: '', version: 0, why: '' };
+    let o = 0, first = true;
+    const crcT = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; crcT[n] = c >>> 0; }
+    const crc32 = (a, n) => { let c = 0xFFFFFFFF; for (let i = 0; i < n; i++) c = crcT[(c ^ a[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+    for (;;) {
+      if (o + 8 > buf.length) { r.why = 'not a .gbl (no END tag)'; return r; }
+      const id = v.getUint32(o, true), len = v.getUint32(o + 4, true);
+      if (o + 8 + len > buf.length) { r.why = 'not a .gbl (a tag runs past the end)'; return r; }
+      if (first && id !== 0x03A617EB) { r.why = 'not a .gbl (no GBL header)'; return r; }
+      first = false;
+      if (id === 0xF40A0AF4 && len >= 28) {
+        const t = v.getUint32(o + 8, true);
+        r.version = v.getUint32(o + 12, true);
+        r.product = String.fromCharCode(...buf.slice(o + 20, o + 36)).replace(/\0.*$/, '');
+        r.kind = r.product.startsWith('ZIGMon radio') ? 'zigmon' : t & 1 ? 'zigbee' : t & 2 ? 'thread' : t & 0x28 ? 'bluetooth' : 'other';
+      }
+      if (id === 0xF50909F5) { r.why = 'it carries a bootloader upgrade: refused (the bootloader is never written)'; return r; }
+      if (id === 0xFC0404FC) {
+        if (crc32(buf, o + 8) !== v.getUint32(o + 8, true)) { r.why = 'damaged: its CRC does not match'; return r; }
+        r.ok = true;
+        return r;
+      }
+      o += 8 + len;
+    }
+  }
+  function efrGblSheet(ctx, st) {
+    openSheet((p, close) => {
+      const inp = h('input', { type: 'file', accept: '.gbl', hidden: true });
+      const detail = h('div.fw-detail');
+      const zone = h('label.fw-drop', icon('upload'), h('div.t', 'Choose a .gbl file'), h('div.s', 'SMLIGHT\'s Zigbee firmware for the SLZB-06Mg26 (EFR32MG26), or another EFR32MG26 image'), inp);
+      add(p, [h('h2', 'Install a .gbl on the EFR32'),
+        h('p.lead', 'To go back to Zigbee: download SMLIGHT\'s Zigbee coordinator firmware for the SLZB-06Mg26 (a .gbl) from SMLIGHT\'s ' +
+          'firmware list (smlight.tech, Flasher / firmware) and install it here. Your Zigbee network itself lives in your Zigbee software; ' +
+          'the stick only needs pairing to it again if it was reset.'),
+        zone, detail]);
+      inp.addEventListener('change', async () => {
+        const f = inp.files[0];
+        if (!f) return;
+        const buf = new Uint8Array(await f.arrayBuffer());
+        const g = efrGbl(buf);
+        detail.textContent = '';
+        if (!g.ok) { add(detail, banner('crit', 'alert', h('b', f.name + ': not installable'), h('div', g.why))); return; }
+        const conf = textIn('', { placeholder: st.confirm_word, autocomplete: 'off' });
+        const go = h('button.primary', { onclick: async () => {
+          if (g.kind !== 'zigmon' && conf.value.trim() !== st.confirm_word) { toast('Type ' + st.confirm_word + ' to confirm', 'warn'); return; }
+          await withBusy(go, async () => {
+            try {
+            const b = await api('/m/efr32radio/x/upload_begin', { size: buf.length });
+            const chunk = b.chunk || 4096;
+            for (let o = 0; o < buf.length; o += chunk) {
+              const part = buf.subarray(o, Math.min(buf.length, o + chunk));
+              let s = '';
+              for (let i = 0; i < part.length; i++) s += String.fromCharCode(part[i]);
+              await api('/m/efr32radio/x/upload_chunk', { offset: o, data: btoa(s) });
+              go.lastChild.textContent = 'Uploading ' + Math.round((o + part.length) * 100 / buf.length) + '%';
+            }
+            await api('/m/efr32radio/x/install', { source: 'upload', confirm: conf.value.trim() });
+            } catch (e) { api('/m/efr32radio/x/upload_cancel', {}).catch(() => {}); throw e; }
+            toast('Installing ' + f.name, 'ok');
+            close();
+          });
+          efrRefresh(ctx, true);
+        } }, icon('upload'), 'Install');
+        add(detail, [kv([['File', f.name], ['Size', bytes(buf.length)], ['Kind', EFR_KIND[g.kind] || g.kind], ['Product', g.product || '-'],
+          ['Version', '0x' + g.version.toString(16).padStart(8, '0')]]),
+          g.kind === 'zigmon' ? null : banner('warn', 'alert', h('b', 'This replaces the EFR32\'s firmware'),
+            h('div', g.kind === 'zigbee' ? 'Zigbee comes back; the efr32radio features stop until ZIGMon radio is installed again.' : 'Make sure it is meant for the EFR32MG26 of this board.')),
+          g.kind === 'zigmon' ? null : fld('Type ' + st.confirm_word + ' to confirm', conf),
+          h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
+      });
+    });
+  }
+  // the spectrum: bars of the smoothed level, the peak held, Wi-Fi 1/6/11 and the Zigbee channels marked; a waterfall
+  function efrDrawSpec(ctx) {
+    const el = ctx.efrSpec;
+    if (!el) return;
+    const st = ctx.efr.st || {}, on = !!(ctx.d.settings || {}).spectrum, sp = ctx.efr.sp;
+    el.textContent = '';
+    if (!on || st.state !== 'ready') {
+      const sw = h('button.primary', { onclick: (e) => withBusy(e.currentTarget, async () => { await api('/m/efr32radio/settings', { spectrum: true }); ctx.d = await api('/m/efr32radio'); efrRefresh(ctx, true); }) }, icon('wave'), 'Switch the spectrum on');
+      add(el, h('div.empty', icon('wave'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, st.state !== 'ready' ? 'Needs ZIGMon radio on the EFR32' : 'The spectrum is off'),
+        h('div', st.state !== 'ready' ? 'Install it above; then the EFR32 sweeps 2400-2483 MHz here.' : 'The EFR32 sweeps 2400-2483 MHz: Wi-Fi, Zigbee, Bluetooth and interference (an oven, a camera) show up. It shares the radio with the BLE receiver.'),
+        on || st.state !== 'ready' ? null : h('div', { style: 'margin-top:14px' }, sw)));
+      return;
+    }
+    if (!sp || !sp.level) { add(el, h('div.empty', h('span.spin'), 'The first sweep...')); return; }
+    const chart = h('canvas.efr-chart', { 'aria-label': 'The 2.4 GHz spectrum' });
+    const fall = h('canvas.efr-fall', { 'aria-label': 'Waterfall: the last sweeps, the newest on top' });
+    const z = sp.zigbee || [], best = sp.best_zigbee, bw = sp.best_wifi;
+    const zrow = h('div.efr-zig');
+    z.forEach((v, k) => {
+      const ch = 11 + k, q = Math.max(0, Math.min(1, (v + 100) / 45));
+      zrow.appendChild(h('div.efr-z' + (ch === best ? '.best' : ''), { title: 'Zigbee ' + ch + ' (' + (2405 + 5 * k) + ' MHz): ' + v + ' dBm' },
+        h('i', { style: 'height:' + Math.round(6 + q * 34) + 'px;background:' + efrColor(v) }), h('b', String(ch)), h('span', String(v))));
+    });
+    add(el, [h('div.efr-head',
+      h('div', h('span.dim', 'Quietest Zigbee channel '), h('b.efr-big', best ? String(best) : '-'), best ? h('span.dim', ' · ' + (2405 + 5 * (best - 11)) + ' MHz') : null),
+      h('div', h('span.dim', 'Quietest Wi-Fi of 1 / 6 / 11 '), h('b.efr-big', bw ? String(bw) : '-')),
+      h('div.dim.small', sp.sweeps + ' sweeps' + (sp.at ? ' · ' + fmtTime(sp.at, true) : ''))),
+    chart, h('div.efr-legend.small.dim', h('span.k.lv', 'level'), h('span.k.pk', 'peak held'), h('span.k.wf', 'Wi-Fi 1 / 6 / 11'), h('span.k.zg', 'Zigbee 11 - 26')),
+    h('div.sub-h', 'Zigbee channels, noise'), zrow,
+    h('div.sub-h', 'Waterfall'), fall]);
+    requestAnimationFrame(() => { efrChart(chart, sp); efrFall(fall, sp); });
+  }
+  function efrColor(v) {
+    // -100 dBm: quiet (blue) ... -40 dBm: loud (red)
+    const q = Math.max(0, Math.min(1, (v + 100) / 60));
+    const hue = 220 - q * 220;
+    return 'hsl(' + hue + ',85%,' + (40 + q * 15) + '%)';
+  }
+  function efrCanvas(c, hgt) {
+    const r = window.devicePixelRatio || 1, w = c.clientWidth || 600;
+    c.width = Math.round(w * r);
+    c.height = Math.round(hgt * r);
+    c.style.height = hgt + 'px';
+    const g = c.getContext('2d');
+    g.setTransform(r, 0, 0, r, 0, 0);
+    return [g, w, hgt];
+  }
+  function efrChart(c, sp) {
+    const narrow = (c.clientWidth || 600) < 520;
+    const [g, w, H] = efrCanvas(c, narrow ? 190 : 240);
+    const css = getComputedStyle(document.documentElement);
+    const dim = css.getPropertyValue('--dim').trim() || '#8B94A3', line = css.getPropertyValue('--line').trim() || '#262C37';
+    const L = narrow ? 30 : 40, R = 8, T = 18, B = 22, pw = w - L - R, ph = H - T - B;
+    const lo = -105, hi = -35, x = (mhz) => L + (mhz - 2400 + 0.5) / 84 * pw, y = (v) => T + (1 - (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo)) * ph;
+    g.font = '11px system-ui, sans-serif';
+    g.fillStyle = dim;
+    g.strokeStyle = line;
+    g.lineWidth = 1;
+    for (let v = -100; v <= -40; v += 20) {
+      g.beginPath(); g.moveTo(L, y(v) + 0.5); g.lineTo(w - R, y(v) + 0.5); g.stroke();
+      g.fillText(String(v), 2, y(v) + 4);
+    }
+    // Wi-Fi 1/6/11: 22 MHz wide
+    for (const [ch, lab] of [[1, 'Wi-Fi 1'], [6, 'Wi-Fi 6'], [11, 'Wi-Fi 11']]) {
+      const c0 = 2412 + 5 * (ch - 1);
+      g.fillStyle = 'rgba(88,166,255,.08)';
+      g.fillRect(x(c0 - 11), T, x(c0 + 11) - x(c0 - 11), ph);
+      g.strokeStyle = 'rgba(88,166,255,.45)';
+      g.beginPath(); g.moveTo(x(c0 - 11), T); g.lineTo(x(c0 - 11), T + ph); g.moveTo(x(c0 + 11), T); g.lineTo(x(c0 + 11), T + ph); g.stroke();
+      g.fillStyle = '#58A6FF';
+      g.fillText(lab, x(c0) - g.measureText(lab).width / 2, 12);
+    }
+    // the bars
+    const bwid = Math.max(1, pw / 84 - (narrow ? 0.5 : 1));
+    sp.level.forEach((v, i) => {
+      if (v <= sp.floor) return;
+      g.fillStyle = efrColor(v);
+      g.fillRect(x(2400 + i) - bwid / 2, y(v), bwid, T + ph - y(v));
+    });
+    g.fillStyle = 'rgba(230,233,239,.85)';
+    sp.peak.forEach((v, i) => { if (v > sp.floor) g.fillRect(x(2400 + i) - bwid / 2, y(v) - 1, bwid, 2); });
+    // Zigbee channel ticks
+    g.fillStyle = dim;
+    for (let k = 0; k < 16; k++) {
+      const m = 2405 + 5 * k;
+      const best = 11 + k === sp.best_zigbee;
+      g.fillStyle = best ? '#3FB950' : dim;
+      g.fillRect(x(m) - 1, T + ph + 2, 2, 5);
+      if (!narrow || k % 3 === 0 || best) { const t = String(11 + k); g.fillText(t, x(m) - g.measureText(t).width / 2, H - 2); }
+    }
+  }
+  function efrFall(c, sp) {
+    const rows = sp.waterfall || [];
+    const [g, w, H] = efrCanvas(c, Math.max(48, Math.min(144, rows.length * 3)));
+    const rh = H / Math.max(1, Math.min(rows.length, 48)), cw = w / 84;
+    rows.forEach((r, k) => {
+      for (let b = 0; b < 84; b++) {
+        const v = parseInt(r.substr(2 * b, 2), 16) - 128;
+        if (v <= sp.floor) continue;
+        g.fillStyle = efrColor(v);
+        g.fillRect(b * cw, k * rh, Math.ceil(cw), Math.ceil(rh));
+      }
+    });
   }
   async function lrRefresh(ctx, force) {
     const d = await api('/m/lightremote').catch(() => null);

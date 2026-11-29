@@ -1,0 +1,92 @@
+# ZIGMon radio - firmware for the EFR32MG26 of the SMLIGHT SLZB-06Mg26U
+
+A small RAIL application (no Zigbee, no BLE stack) that makes the stick's EFR32MG26 a second radio
+for the ZIGMon gateway firmware on its ESP32: a BLE advertising receiver and transmitter, a raw GFSK
+radio (Mi-Light / PL1167, XN297-style, nRF24-style remotes), and a 2.4 GHz energy scan. The serial
+protocol to the ESP32 is `esp32/PROTOCOL.md` section 14; the gateway side is the `efr32radio` module
+(`esp32/README.md` section 17). It is installed over the chip's own Gecko bootloader; the bootloader
+is never written.
+
+## Build
+
+```
+tools/build-efr32.sh               # fetch, test, build, write efr32/dist/ and esp32/ZigmonGateway/efr32_fw.h
+tools/build-efr32.sh --regen-phy   # also run the radio configurator on radio/zigmon.radioconf
+tools/build-efr32.sh --check       # efr32/dist and efr32_fw.h match a fresh build?
+make -C efr32 test                 # the native tests only (host gcc)
+```
+
+Pinned, cached outside the repository (`~/.cache/zigmon-efr32`):
+
+| What | Version | Checked by |
+|---|---|---|
+| Simplicity SDK | v2025.6.2, `simplicity-sdk.zip` from the GitHub release | SHA-256 `463021f42ab1b4eeb1ca69660d3e8fccda4db76bd95b9cccec2c2bcba87550de` |
+| Arm GNU toolchain | Ubuntu 24.04 `gcc-arm-none-eabi` 15:13.2.rel1-2 (GCC 13.2.1), binutils 2.42, newlib 4.4.0 | apt (signed index), SHA-256s in the script |
+| Radio configurator (only `--regen-phy`) | the SDK's `platform/radio/efr32_multiphy_configurator` (2502.6.4) on Python 3.11 with numpy 2.4.6, scipy 1.17.1, lxml 6.2.0, jinja2 3.1.6, pyyaml 6.0.4 | pinned in the script |
+
+silabs.com is not needed: no SLC, no Simplicity Studio, no Simplicity Commander. The Makefile
+compiles the SDK sources this firmware needs (the EFR32MG26 device files and startup, emlib, the
+PA conversion tables, the built-in BLE PHYs for a 39 MHz crystal) and links the prebuilt
+`librail_efr32xg26_gcc_release.a`. Our own sources build with `-Wall -Wextra -Wpedantic -Wshadow
+-Wstrict-prototypes -Wmissing-prototypes -Werror`; the SDK's quietly. `tools/gbl.py` writes the
+`.gbl` (GBL v3: HEADER, APPLICATION, PROG, END with its CRC-32; unsigned, unencrypted) and reads one
+back; `tools/embed.py` turns it into the C header the gateway firmware embeds. The build is
+reproducible (the same bytes from the same sources).
+
+Output: `dist/zigmon-radio-1.0.0.gbl` (81 924 bytes; the application 81 824 bytes from 0x08006000)
+and `dist/SHA256SUMS`.
+
+## Layout
+
+| File | |
+|---|---|
+| `src/zr_proto.h` | the protocol's numbers (the gateway's `efr_link.h` mirrors them; a test checks) |
+| `src/zr_frame.*` | COBS, CRC-16/CCITT-FALSE, the frame decoder (portable C) |
+| `src/zr_app.*` | requests, events, the receive schedule (BLE and GFSK share the radio in slices), the BLE filters and duplicate filter, the advertising slots, the energy sweep (portable C over `zr_hal.h`) |
+| `src/zr_pins.*` | pin discovery: edge counts to UART lines (portable C) |
+| `src/hal_efr32.c` | the chip: clocks (HFXO, CTUNE from the MFG_CTUNE token or 140), pin discovery, USART0 with interrupt rings, RAIL (BLE mode for adverts, our PHYs for GFSK and RSSI), temperature, `main()` |
+| `src/app_props.c` | the Gecko bootloader's application properties (version 0x00010000, type flex, unsigned) |
+| `src/sdk_glue.c` | the two GPIO calls RAIL's PTI code links against, newlib stubs |
+| `radio/zigmon.radioconf` | the GFSK PHYs, as the radio configurator takes them; `rail_config.c/.h` its output (committed) |
+| `efr32mg26_app.ld` | the linker script: flash from 0x08006000 (behind the 24 KB bootloader), RAM from 0x20000004 |
+| `tests/` | `test_zr.c` + `host_hal.c` (the same C files on x86), `test_gbl.py` |
+
+## The PHYs (radio/zigmon.radioconf)
+
+Made by the SDK's own radio configurator (the Python one Simplicity Studio runs) for the xG26
+("caracal"), from its *Base* profile's 2.4 GHz 2GFSK PHYs with these overrides: base 2400 MHz, 1 MHz
+spacing, channels 0-83, an 8-bit preamble, a 32-bit sync word, MSB first, no CRC, no whitening, fixed
+length 32 (the sync word and the length are set at run time with `RAIL_ConfigSyncWords` and
+`RAIL_SetFixedLength`):
+
+| PHY | Rate | Deviation (actual) | h | Bandwidth | For |
+|---|---|---|---|---|---|
+| 0 | 1 Mbps | 253.6 kHz | 0.51 | 1.5 MHz | PL1167 / Mi-Light, BLE-like; the energy scan |
+| 1 | 1 Mbps | 201.4 kHz | 0.40 | 1.4 MHz | nRF24 / XN297 at 1 Mbps (their 160 kHz is below the demodulator's h 0.4) |
+| 2 | 2 Mbps | 403.9 kHz | 0.40 | 2.5 MHz | nRF24 at 2 Mbps |
+| 3 | 250 kbps | 159.8 kHz | 1.28 | 570 kHz | nRF24 at 250 kbps |
+
+BLE uses the RAIL library's own BLE 1M PHY in BLE mode (channels 37/38/39 = physical 0/12/39, access
+address 0x8E89BED6, CRC init 0x555555, whitening).
+
+## What is not verified (no hardware here)
+
+- **The part**: built for `EFR32MG26B420F3200IM48` (+20 dBm PA, 3200 KB flash, 512 KB RAM), as the SLZB-06Mg26
+  is generally described; the B410/B5xx variants share the die. Its `INFO` answer carries `DEVINFO->PART`.
+- **The UART pins** of the EFR32 on this board are not published: they are found at run time (PROTOCOL.md 14.2).
+  If the ESP32 cannot drive the discovery patterns (a line it must not drive is driven), ZIGMon radio does not start its UART.
+- **Unsigned images**: the SDK's default bootloader configuration takes unsigned GBLs and boots unsigned applications
+  (`BOOTLOADER_ENFORCE_SIGNED_UPGRADE 0`, `BOOTLOADER_ENFORCE_SECURE_BOOT 0` for Series 2); community builds (darkxst,
+  NabuCasa) are unsigned and install on SMLIGHT sticks. If SMLIGHT's bootloader enforces signatures, the upload is
+  aborted with an error and nothing is written. If it has rollback protection, our low version (1.0.0) is refused
+  rather than ever blocking a later Zigbee image.
+- **The crystal**: 39 MHz assumed (the xG26 reference design; the PHYs and the built-in BLE PHYs are for it). CTUNE:
+  the user data page's MFG_CTUNE token when SMLIGHT wrote one, else 140.
+- **The GFSK PHYs** against real remotes: the PL1167's and XN297's exact deviations, a 1-byte preamble's acquisition
+  (the configurator warned of nothing, but short preambles cost sensitivity), the sync word's bit order (RAIL documents
+  `syncWord1` as sent least significant bit first; ours is reversed for it).
+- **The energy scan**: RSSI as RAIL reports it on the 1 Mbps PHY (about 1.4 MHz wide), not calibrated; the Zigbee
+  channels' noise takes the loudest of the three 1 MHz bins around each centre.
+- **The PA**: the 2.4 GHz HP PA at 3.3 V (`RAIL_TX_POWER_MODE_2P4GIG_HP`); the board's RF path, unknown.
+- Everything above runs only in simulation: the protocol logic natively (`tests/test_zr.c`), against the gateway's
+  code (`esp32/tests/test_efr32.cpp`) and the Python simulator (`test/mockefr32.py`).

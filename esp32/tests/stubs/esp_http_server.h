@@ -63,3 +63,5 @@ esp_err_t httpd_resp_set_hdr(httpd_req_t* r, const char* field, const char* valu
 esp_err_t httpd_resp_send(httpd_req_t* r, const char* buf, ssize_t buf_len);
 esp_err_t httpd_req_async_handler_begin(httpd_req_t* r, httpd_req_t** out);
 esp_err_t httpd_req_async_handler_complete(httpd_req_t* r);
+
+esp_err_t httpd_resp_send_chunk(httpd_req_t* r, const char* buf, ssize_t buf_len);

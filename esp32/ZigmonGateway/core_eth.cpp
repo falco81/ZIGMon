@@ -19,6 +19,10 @@
 namespace gw {
 namespace eth {
 
+static uint32_t g_upSince = 0;   // (1.3.0) monoS() Ethernet got its address
+static uint32_t g_drops = 0;
+
+
 namespace {
 
 bool g_started = false;
@@ -120,6 +124,7 @@ const char* lastError() { return g_err; }
 
 #if GW_WITH_ETH
 bool linkUp() { return g_started && ETH.connected(); }
+uint16_t linkMbps() { return linkUp() ? (uint16_t)ETH.linkSpeed() : 0; }
 bool up() { return g_started && ETH.connected() && ETH.hasIP() && (uint32_t)ETH.localIP() != 0; }
 IPAddress localIP() { return up() ? ETH.localIP() : IPAddress((uint32_t)0); }
 IPAddress gatewayIP() { return up() ? ETH.gatewayIP() : IPAddress((uint32_t)0); }
@@ -151,9 +156,11 @@ void loop() {
   if (link != g_wasLink) {
     if (link) LOGI("eth", "link up, %u Mbit/s %s duplex", (unsigned)ETH.linkSpeed(), ETH.fullDuplex() ? "full" : "half");
     else LOGW("eth", "link down (cable?)");
+    if (!link) g_drops++;
     g_wasLink = link;
   }
   bool now = up();
+  if (now && !g_wasUp) g_upSince = monoS();
   if (now && !g_wasUp) {
     LOGI("eth", "IP %s, router %s (%s)", ETH.localIP().toString().c_str(), ETH.gatewayIP().toString().c_str(),
          config::net().eth.dhcp ? "DHCP" : "static");
@@ -169,6 +176,7 @@ void loop() {
 }
 #else
 bool linkUp() { return false; }
+uint16_t linkMbps() { return 0; }
 bool up() { return false; }
 IPAddress localIP() { return IPAddress((uint32_t)0); }
 IPAddress gatewayIP() { return IPAddress((uint32_t)0); }
@@ -185,6 +193,9 @@ void loop() {}
 #endif
 
 String ip() { return up() ? localIP().toString() : String(""); }
+
+uint32_t upForS() { return up() && g_upSince ? monoS() - g_upSince : 0; }
+uint32_t dropsSinceBoot() { return g_drops; }
 
 void statusJson(JsonObject o) {
   o["started"] = g_started;
@@ -228,6 +239,11 @@ void netJson(JsonObject o) {
   statusJson(o["status"].to<JsonObject>());
   JsonArray pr = o["priorities"].to<JsonArray>();
   for (uint8_t i = 0; i < N_PRIORITIES; i++) pr.add(priorityName(i));
+  // (1.3.0) a hint, never a change: a board made for Ethernet (the SLZB) on eth_first whose cable has held for an
+  // hour without a drop may as well switch Wi-Fi off (eth_only: the BLE scan gets the radio to itself)
+  o["up_for"] = upForS();
+  o["drops"] = dropsSinceBoot();
+  o["eth_only_hint"] = board::current().ethernet && config::net().eth.priority == P_ETH_FIRST && upForS() >= 3600 && !dropsSinceBoot();
 }
 
 int settingsSet(JsonObjectConst in, const char* source, String& err) {

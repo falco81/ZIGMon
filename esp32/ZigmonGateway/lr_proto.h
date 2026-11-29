@@ -22,7 +22,7 @@
 // 2. Unknown 2.4 GHz remotes (the sniffer): an nRF24 with a 2-byte address that matches the
 //    preamble hears everything on a channel ("promiscuous" mode); classify() looks in such a
 //    capture for a PL1167 frame of a known family, an XN297 frame (its preamble 71 0F 55; the
-//    bytes after it descrambled with the XN297's published table) or a Nordic Enhanced
+//    bytes after it descrambled with the XN297's published table, the payload's bit-reversed) or a Nordic Enhanced
 //    ShockBurst frame (3-5 byte address, 9-bit control field, CRC-16/CCITT over the bits).
 // 3. BLE-advertisement lamp remotes: bleFamily() recognises the common header bytes; such a
 //    remote is learned and replayed raw (lr_model.h), its counter advanced when one is found.
@@ -52,7 +52,7 @@ bool isMilight(int p);
 
 struct Radio {
   uint16_t sync0, sync3;   // the PL1167 sync word (registers 36 and 39)
-  uint8_t ch[3];           // the channels the remote sends on (2402 + n MHz)
+  uint8_t ch[3];           // the PL1167 channels the remote sends on (2402 + n MHz: the nRF24's n + 2, dg::plToNrf)
   uint8_t len;             // packet bytes (without the length byte and the CRC)
 };
 // The radio of a Mi-Light family (rgb_cct, fut089 and fut091 share one); nullptr for others.
