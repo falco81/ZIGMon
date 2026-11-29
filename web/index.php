@@ -33888,7 +33888,7 @@ function fwFam(f) {
 }
 function fwWhat(r) {
   var proto = r.proto === 'any' ? 'everything' : (r.proto === 'icmp' && Number(r.family) === 6 ? 'ICMPv6' : r.proto.toUpperCase());
-  return proto + (r.port ? ' ' + r.port : '');
+  return proto + (r.port ? ' ' + r.port : '') + (r.sport ? ' from port ' + r.sport : '');
 }
 function fwAction(a) { return el('span', 'fwact fwact-' + a, {accept: 'ACCEPT', drop: 'DROP', reject: 'REJECT'}[a] || a); }
 function fwRuleLine(r) {
@@ -34041,7 +34041,7 @@ function drawFwBody(d) {
   h2.appendChild(el('span', 'tag dim', n.name || ''));
   body.appendChild(h2);
   body.appendChild(el('p', 'note', 'Worked out from what is set up, and changed with it: the page lists above, the broker, '
-    + 'pushes from battery sensors switched on.'));
+    + 'pushes from battery sensors switched on, the TVs’ answers to a search, the ESP32 gateways that tell ZIGMon their address.'));
   var grid = el('div', 'fw-auto');
   (n.auto || []).forEach(function (item) {
     var card = el('div', 'fw-auto-card' + (item.on ? '' : ' off'));
@@ -43673,7 +43673,7 @@ function tvAddDialog(brandPicked) {
     post('tv-admin', {action: 'discover', brand: brand, seconds: 3}).then(function (r) {
       found.innerHTML = '';
       var list = r.found || [];
-      if (!list.length) { found.appendChild(el('div', 'muted small', 'None answered the search (a TV that is off, or on another network, does not). Type its address below.')); return; }
+      if (!list.length) { found.appendChild(el('div', 'muted small', 'None answered the search (a TV that is off, or on another network, does not). Type its address below.' + (r.firewall ? ' ' + r.firewall : ''))); return; }
       list.forEach(function (f) {
         var row = el('div', 'tv-found-row');
         row.appendChild(tvScreen({power: f.power, app: '', brand: brand}));
