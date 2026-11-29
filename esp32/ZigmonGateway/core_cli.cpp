@@ -24,6 +24,7 @@
 #include "core_pairing.h"
 #include "core_registry.h"
 #include "core_settings.h"
+#include "core_wifimode.h"
 #include "core_signal.h"
 #include "core_sys.h"
 #include "core_util.h"
@@ -85,7 +86,7 @@ struct Cmd {
 static const Cmd kCmds[] = {
     {"help", "help [cmd]", "every command, one line each"},
     {"status", "status", "firmware, uptime, Wi-Fi, time, pairing, modules"},
-    {"wifi", "wifi scan | set <ssid> [password] | forget | static <ip> <mask> <gw> [dns] | dhcp",
+    {"wifi", "wifi scan | set <ssid> [password] | forget | static <ip> <mask> <gw> [dns] | dhcp | mode [off|client|sniffer]",
      "Wi-Fi: quote an SSID with spaces, e.g. wifi set \"My Home\" secret"},
     {"hostname", "hostname <name>", "mDNS name (<name>.local); default zigmon-gw-xxxxxx"},
     {"net", "net | net dns auto|<dns1> [dns2] | net ntp <s1> [s2] [s3] | net ntp interval <min> | net ntp sync | "
@@ -165,7 +166,8 @@ static void cmdStatus() {
                   eth::up() ? (String("IP ") + eth::ip()).c_str() : eth::linkUp() ? "link up, no address yet" :
                   eth::started() ? "no link" : "not running (eth)", eth::priorityName(n.eth.priority));
   if (!n.ssid[0]) Serial.println("  wifi      not configured (wifi set <ssid> <password>)");
-  else if (net::wifiOff()) Serial.printf("  wifi      \"%s\"  radio off (priority eth_only)\n", n.ssid);
+  else if (net::wifiOff()) Serial.printf("  wifi      \"%s\"  radio off (Wi-Fi mode off; back: wifi mode client)\n", n.ssid);
+  else if (net::radioState() == wifimode::R_SNIFF_HOP) Serial.printf("  wifi      \"%s\"  the sniffer has the radio (wifi mode client: back)\n", n.ssid);
   else if (net::wifiConnected())
     Serial.printf("  wifi      \"%s\"  IP %s  RSSI %d dBm  %s\n", n.ssid, net::ip().c_str(), net::rssi(),
                   n.dhcp ? "DHCP" : "static");
@@ -210,6 +212,23 @@ static void cmdWifi(int argc, char** argv) {
     for (JsonObject o : arr)
       Serial.printf("  %4d dBm  ch %2d  %s  %s\n", (int)(o["rssi"] | 0), (int)(o["ch"] | 0),
                     (o["secure"] | false) ? "WPA " : "open", (const char*)(o["ssid"] | ""));
+    return;
+  }
+  if (strcmp(sub, "mode") == 0) {
+    // (1.3.0) the Wi-Fi mode (core_wifimode.h). `wifi mode client` is always the way back from Off.
+    Guard g;
+    if (argc == 2) {
+      JsonDocument d(jsonAlloc());
+      settings::wifiModeJson(d.to<JsonObject>());
+      Serial.printf("  mode %s, radio %s\n", (const char*)(d["mode"] | ""), (const char*)(d["radio"] | ""));
+      if (!(d["off_ok"] | false)) Serial.printf("  off: %s\n", (const char*)(d["off_why"] | ""));
+      if (!(d["sniffer_ok"] | false)) Serial.printf("  sniffer: %s\n", (const char*)(d["sniffer_why"] | ""));
+      return;
+    }
+    String err;
+    int st = settings::wifiModeSet(argv[2], "CLI", err);
+    if (st) Serial.printf("refused: %s\n", err.c_str());
+    else Serial.printf("Wi-Fi mode %s%s\n", argv[2], net::pending() ? " (tried: kept once the gateway has an address)" : "");
     return;
   }
   Guard g;

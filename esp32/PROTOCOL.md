@@ -1780,3 +1780,69 @@ the reason, so nothing is driven. The export and the KDF run outside the gateway
 - Download: without a passphrase the file without `sealed`; with one, the secrets opened with the gateway's key and
   sealed again with the passphrase (the gateway's own page restores it). Every action is an administrator's
   (`/api/shellybackup`, as the Shelly backups); a secret is never in the log, an event or an answer.
+
+## 18. The Wi-Fi mode and the Wi-Fi sniffer (firmware 1.3.0, ZIGMon 5.62, additive)
+
+Nothing in sections 1-17 changes; everything here is additive.
+
+### 18.1 The Wi-Fi mode
+
+`off` | `client` | `sniffer` (`core_wifimode.h`). One setting with the network priority (13), not a second one:
+**off** is the priority `eth_only` (the radio stopped and its driver de-initialised); **client** is the station
+(`wifi` / `eth_first`; choosing it from `off` sets `eth_first`); **sniffer** is a flag stored beside the priority.
+
+- **Safety rules.** `off` is refused (409, with why) unless Ethernet has an address now; like every priority change
+  it goes through the safe apply (10.4: back after 60 s unless the gateway has an address). `sniffer` needs Ethernet
+  carrying the network (the radio then hops the channels) or the station connected (it then listens on the
+  station's channel only, "same channel"); with `eth_first` and the cable pulled, Wi-Fi joins as the fallback and
+  the sniffer pauses. The serial CLI's `wifi mode client` always switches Wi-Fi back on.
+- **Where.** Remote configuration (10.3): section `wifi` gains `mode` (select `client|off|sniffer`); a refused mode
+  answers 400 with `errors.mode`. The web UI: `GET /api/wifi` adds `mode` and `wifi_mode` {`mode`, `radio`
+  (`off|client|sniffer|sniffer_same|sniffer_wait`), `off_ok`, `off_why`, `sniffer_ok`, `sniffer_why`,
+  `sniffer_kind` (`hop|same`), `eth_up`, `eth_available`}; `POST /api/wifi {"mode": ...}` alone changes it.
+  `GET /api/net`'s `status` adds `wifi_mode` and `radio`. CLI: `wifi mode [off|client|sniffer]`.
+- **BLE.** With Wi-Fi off the BLE scanner may use the whole radio ("Full radio time on Ethernet", 11.10); while the
+  sniffer listens it keeps the coexistence share (40 %).
+
+### 18.2 The module `wifisniff`
+
+Its switch is the Wi-Fi mode `sniffer` (switching the module on is `wifi mode sniffer`, by the rules above). The
+radio in promiscuous mode with management, control and data frames; channel hopping (all channels of the region -
+1-11, 1-13 or 1-14 from the driver's country, or set - a list, or one fixed channel; 250 ms each by default).
+**Never kept:** a payload. The callback copies a management frame up to 512 bytes, a control frame, and of a data
+frame its 802.11 header plus the 8-byte LLC/SNAP (to recognise EAPOL); the pcap keeps data frames' headers only (an
+EAPOL frame too). Tables in PSRAM, per board: 64 access points and 128 stations on the SLZB-06Mg26U (192 / 384 with
+8 MB PSRAM, 32 / 48 without PSRAM); the entry heard longest ago makes room.
+
+- **Settings** (web UI, CLI `wifisniff`, Configure): `enabled`, `hop` (`all|list|fixed`), `channels`,
+  `fixed_channel`, `dwell_ms` (100-2000), `region` (`auto|11|13|14`), `data_headers`, `watch_ssids` (up to 4,
+  comma-separated; empty: the gateway's own SSID), `trusted_bssids` (up to 16; empty: those heard in the first 10
+  minutes are learned), `watch_channels`, `deauth_threshold` (frames per 10 s from one transmitter, default 30),
+  `beacon_threshold` (new BSSIDs per 10 s, 30), `probe_threshold` (probe requests per 10 s from one address, 60),
+  `alert_hold` (s, 300), `alerts_zigmon` (default on), `eapol_alerts`, `share_macs` (default **off**),
+  `show_probes`, `pcap`, `presence`, `tracked` (type `objects`: `name`, `mac`, `away` in minutes 1-120, `id`).
+- **Web calls** `/api/m/wifisniff/x/`: `status`, `aps`, `clients`, `channels`, `alerts`, `trust {bssid, trusted}`,
+  `clear`. **The pcap**: `POST /api/dl {"what":"wifipcap","password":...}` (10.6: the admin password again, a
+  one-time link) - libpcap 2.4, link type 127 (radiotap: flags, channel, dBm signal and noise).
+
+### 18.3 Entities
+
+While the sniffer is on (each ENTITY `"category": "diagnostic"`): `wifisniff.aps` (access points heard; attrs
+`hidden`, `open`, `wpa3`), `wifisniff.stations` (stations heard; attr `randomised` - and `macs`, `probes`
+(comma-separated) **only with `share_macs`**), `wifisniff.busiest` and `wifisniff.quietest` (a channel; attr `util`
+%; quietest = the least overlapped load among 1 / 6 / 11 / 13, the channel for a new network),
+`wifisniff.own_util` (%, attr `channel`: the channel of the gateway's own access point), `wifisniff.alerts`
+(warn/crit alerts since boot; attrs `last_kind`, `last_text`, `last_at`). With `presence`: one `binary_sensor` per
+tracked device, `wifisniff.<id>`, `device_class: "presence"`, `tag: "wifi:AA:BB:CC:DD:EE:FF"`, attrs `rssi`,
+`last_seen` - here while heard within its minutes (a fixed device: phones randomise their address).
+
+### 18.4 Security events
+
+A gateway event (10.4.11, 11.5): `{"seq", "what": "wifi_alert", "at", "kind", "level", "channel", "mac"?, "target"?,
+"count", "ssid"?, "text"}`, at most 370 bytes (the text is cut). `kind`: `deauth_flood`, `disassoc_flood` (crit),
+`beacon_flood`, `evil_twin` (one of your SSIDs on a BSSID that is not trusted), `probe_flood` (warn), `weak_twin`
+(your SSID, not trusted, with weaker security or without the PMF your network requires: crit); `new_ap` and `eapol`
+are `info` and stay on the gateway's page. Each kind and address once per `alert_hold`; at most 6 a minute go out
+(the rest waits). **ZIGMon** (5.62) turns a `crit`/`warn` one into a security event of the house, "ESP32 gateway
+<name>, Wi-Fi: <text>", once per kind and address per 5 minutes and at most 30 an hour per gateway; it never asks
+for station lists.

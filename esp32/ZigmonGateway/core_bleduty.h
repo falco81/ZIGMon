@@ -20,11 +20,14 @@ struct Duty {
   uint16_t intervalMs;
   uint16_t windowMs;
   uint8_t pct;          // windowMs * 100 / intervalMs
-  const char* why;      // "coexistence" | "ethernet" (full) | "setting off" | "wifi in use"
+  const char* why;      // "coexistence" | "ethernet" (full) | "setting off" | "wifi in use" | "wifi sniffer"
 };
 
 // allowed: the setting; ethUp: Ethernet has an address; wifiConnected / wifiOff: the station's state.
 Duty choose(bool allowed, bool ethUp, bool wifiConnected, bool wifiOff);
+// (1.3.0) The same while the Wi-Fi sniffer listens (core_wifimode.h): the radio is shared again, so the
+// scanner keeps the coexistence share ("wifi sniffer"). With Wi-Fi off it gets all of it (as above).
+Duty choose(bool allowed, bool ethUp, bool wifiConnected, bool wifiOff, bool sniffing);
 
 }  // namespace bleduty
 }  // namespace gw

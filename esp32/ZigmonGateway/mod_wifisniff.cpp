@@ -1,0 +1,1385 @@
+// ZIGMon ESP32 Gateway - the `wifisniff` module (see mod_wifisniff.h, PROTOCOL.md 18).
+//
+// Threads: the Wi-Fi driver's task calls onPkt() for every frame heard (promiscuous mode): it copies at
+// most captureLen() bytes (a management frame up to 512, a control frame whole, of a data frame its header
+// and the 8-byte LLC/SNAP - never a payload) into the lock-free FrameQueue and returns. The parse task
+// ("gw_wsniff") drains it into the Db (core_wifisniffdb.h) and the pcap ring, accounts the listen time per
+// channel and hops. Both tables live in PSRAM, sized per board (64 access points and 128 stations on the
+// SLZB-06Mg26U). Lock order: the gateway lock, then g_dbMux; the parse task never takes the gateway lock.
+// loop() (the main loop) switches promiscuous mode on and off by the Wi-Fi mode and what the radio does
+// (net::radioState()), and turns the Db's alerts and presence changes into events.
+//
+// Entities (while the sniffer is on): wifisniff.aps (access points heard), wifisniff.stations (stations
+// heard; their MACs and probe SSIDs only with "Send station MACs to ZIGMon"), wifisniff.busiest and
+// wifisniff.quietest (channels), wifisniff.own_util (the own network's channel, %), wifisniff.alerts
+// (security alerts since boot) - all "category":"diagnostic" - and with presence on one binary_sensor
+// per tracked device (wifisniff.<id>, device_class presence). Alerts of level warn/crit go to ZIGMon as
+// gateway events "wifi_alert" (PROTOCOL.md 18.4) when "Security alerts to ZIGMon" is on (default).
+// Web calls (/api/m/wifisniff/x/...): status, aps, clients, channels, alerts, trust, clear. The pcap
+// is a download ("what":"wifipcap", core_download.h: the admin password again, a one-time link).
+#include "mod_wifisniff.h"
+
+#include <Preferences.h>
+#include <WiFi.h>
+#include <ctype.h>
+#include <math.h>
+#include <sys/time.h>
+
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#include "core_board.h"
+#include "core_config.h"
+#include "core_download.h"
+#include "core_events.h"
+#include "core_json.h"
+#include "core_log.h"
+#include "core_mem.h"
+#include "core_net.h"
+#include "core_settings.h"
+#include "core_sys.h"
+#include "core_util.h"
+#include "core_wifimode.h"
+#include "core_wifipcap.h"
+#include "core_wifisniff.h"
+#include "core_wifisniffdb.h"
+#include "irrf_common.h"
+
+namespace gw {
+namespace {
+
+using namespace wsniff;
+using irrf::attrOut;
+using irrf::entityOut;
+
+const char* const MOD = "wifisniff";
+const char* const NVS = "m_wifisniff";
+const char* const E_APS = "wifisniff.aps";
+const char* const E_STAS = "wifisniff.stations";
+const char* const E_BUSY = "wifisniff.busiest";
+const char* const E_QUIET = "wifisniff.quietest";
+const char* const E_OWN = "wifisniff.own_util";
+const char* const E_ALERTS = "wifisniff.alerts";
+const uint32_t SENSOR_EVENT_S = 60;
+
+enum HopMode : uint8_t { H_ALL = 0, H_LIST = 1, H_FIXED = 2 };
+const char* hopName(uint8_t h) { return h == H_LIST ? "list" : h == H_FIXED ? "fixed" : "all"; }
+
+struct Set {
+  uint8_t ver;                 // 1
+  uint8_t hop, fixed, region;  // region: 0 auto (the driver's country), else the highest channel (11, 13, 14)
+  uint16_t dwellMs;
+  char channels[40];
+  bool dataHeaders, alertsZigmon, eapolAlerts, shareMacs, showProbes, pcap, presence;
+  uint16_t deauthTh, beaconTh, probeTh;
+  uint32_t holdS;
+  char watch[MAX_WATCH][33];
+  uint8_t trust[MAX_TRUST][6];
+  uint8_t nTrust;
+  char watchCh[40];
+};
+
+Set defaults() {
+  Set s;
+  memset(&s, 0, sizeof s);
+  s.ver = 1;
+  s.hop = H_ALL;
+  s.dwellMs = 250;
+  copyStr(s.channels, sizeof s.channels, "1,6,11");
+  s.fixed = 6;
+  s.dataHeaders = true;
+  s.alertsZigmon = true;
+  s.eapolAlerts = true;
+  s.showProbes = true;
+  s.pcap = true;
+  s.deauthTh = 30;
+  s.beaconTh = 30;
+  s.probeTh = 60;
+  s.holdS = 300;
+  return s;
+}
+
+// ---- shared with the driver's callback and the parse task ------------------------------------------------
+FrameQueue g_q;
+PcapRing g_ring;
+Db g_db;
+Hopper g_hop;
+SemaphoreHandle_t g_dbMux = nullptr;      // the Db and the hopper
+SemaphoreHandle_t g_ringMux = nullptr;    // the pcap ring
+TaskHandle_t g_task = nullptr;
+volatile bool g_active = false;           // promiscuous mode on, the task works
+volatile bool g_hopAllowed = false;       // the task may change channels (false: the station's channel)
+volatile bool g_wantData = true;
+volatile uint8_t g_curCh = 1;
+volatile uint32_t g_frozenAt = 0;
+uint8_t* g_qbuf = nullptr;
+uint8_t* g_rbuf = nullptr;
+Ap* g_aps = nullptr;
+Station* g_stas = nullptr;
+size_t g_maxAps = 0, g_maxStas = 0, g_qcap = 0, g_rcap = 0;
+volatile uint32_t g_hops = 0;
+
+struct DbLock {
+  DbLock() { xSemaphoreTake(g_dbMux, portMAX_DELAY); }
+  ~DbLock() { xSemaphoreGive(g_dbMux); }
+};
+
+void onPkt(void* buf, wifi_promiscuous_pkt_type_t type) {
+  if (!g_active || type == WIFI_PKT_MISC) return;
+  if (type == WIFI_PKT_DATA && !g_wantData) return;
+  const wifi_promiscuous_pkt_t* p = (const wifi_promiscuous_pkt_t*)buf;
+  uint32_t len = p->rx_ctrl.sig_len;
+  if (len < 14) return;                     // 10-byte ACK/CTS + the FCS
+  len -= 4;                                 // the FCS
+  size_t n = captureLen(p->payload, len);
+  if (!n) return;
+  Meta m;
+  m.ms = (uint32_t)millis();
+  m.rssi = (int8_t)p->rx_ctrl.rssi;
+  m.noise = (int8_t)p->rx_ctrl.noise_floor;
+  m.channel = (uint8_t)p->rx_ctrl.channel;
+  m.sigMode = (uint8_t)p->rx_ctrl.sig_mode;
+  m.rate = (uint8_t)p->rx_ctrl.rate;
+  m.mcs = (uint8_t)p->rx_ctrl.mcs;
+  m.cwb = p->rx_ctrl.cwb != 0;
+  m.sgi = p->rx_ctrl.sgi != 0;
+  m.len = (uint16_t)len;
+  g_q.push(m, p->payload, n);
+}
+
+void parseTask(void*) {
+  static uint8_t f[MGMT_CAP];
+  uint32_t lastAcc = 0, lastTick = 0;
+  for (;;) {
+    if (!g_active) {
+      lastAcc = 0;
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
+    uint32_t now = (uint32_t)millis();
+    uint8_t next = 0;
+    bool move = false;
+    {
+      DbLock l;
+      if (lastAcc) g_db.onListen(g_curCh, (now - lastAcc) * 1000u);
+      lastAcc = now;
+      if (g_hopAllowed) move = g_hop.due(now, &next);
+    }
+    if (move && next && esp_wifi_set_channel(next, WIFI_SECOND_CHAN_NONE) == ESP_OK) {
+      g_curCh = next;
+      g_hops = g_hops + 1;
+    }
+    Meta m;
+    size_t n;
+    int k = 0;
+    while (k < 64 && g_active && (n = g_q.pop(&m, f, sizeof f)) > 0) {
+      k++;
+      struct timeval tv;
+      gettimeofday(&tv, nullptr);
+      uint32_t ago = (uint32_t)millis() - m.ms;
+      int64_t us = (int64_t)tv.tv_sec * 1000000 + tv.tv_usec - (int64_t)ago * 1000;
+      uint32_t unixS = clockSet() ? (uint32_t)(us / 1000000) : 0;
+      {
+        DbLock l;
+        g_db.onFrame(m, f, n, monoS(), unixS);
+      }
+      if (g_rbuf && g_ring.enabled()) {
+        xSemaphoreTake(g_ringMux, portMAX_DELAY);
+        g_ring.append(m, f, n, (uint32_t)(us / 1000000), (uint32_t)(us % 1000000));
+        xSemaphoreGive(g_ringMux);
+      }
+    }
+    if (now - lastTick >= 1000) {
+      lastTick = now;
+      DbLock l;
+      g_db.tick(monoS());
+    }
+    vTaskDelay(pdMS_TO_TICKS(k >= 64 ? 1 : 10));
+  }
+}
+
+// ---- the pcap download (core_download.h) ---------------------------------------------------------------------
+bool pcapOpen(char* name, size_t cap, uint32_t* len, String& err) {
+  if (!g_rbuf || !g_ring.enabled()) { err = "the capture buffer is off (Settings: Keep frames for the pcap download)"; return false; }
+  xSemaphoreTake(g_ringMux, portMAX_DELAY);
+  g_ring.freeze(true);
+  *len = (uint32_t)g_ring.size();
+  size_t recs = g_ring.records();
+  xSemaphoreGive(g_ringMux);
+  g_frozenAt = monoS();
+  if (!recs) { g_ring.freeze(false); err = "nothing captured yet"; return false; }
+  char when[20] = "";
+  if (clockSet()) {
+    time_t t = (time_t)nowUnix();
+    struct tm tmv;
+    gmtime_r(&t, &tmv);
+    strftime(when, sizeof when, "-%Y%m%d-%H%M%S", &tmv);
+  }
+  snprintf(name, cap, "%s-wifi%s.pcap", config::net().hostname, when);
+  return true;
+}
+size_t pcapRead(uint32_t off, uint8_t* buf, size_t n) { return g_ring.read(off, buf, n); }
+void pcapClose() {
+  g_ring.freeze(false);
+  g_frozenAt = 0;
+}
+const download::Source PCAP_SRC = {"wifipcap", true, "application/vnd.tcpdump.pcap", pcapOpen, pcapRead, pcapClose};
+
+// ---- helpers ---------------------------------------------------------------------------------------------------
+void macOut(JsonObject o, const char* k, const uint8_t* m) {
+  char s[18];
+  macStr(m, s);
+  o[k] = s;
+}
+bool isZero(const uint8_t* m) {
+  for (int i = 0; i < 6; i++)
+    if (m[i]) return false;
+  return true;
+}
+float r1(float v) { return roundf(v * 10) / 10; }
+
+class Sniff : public Module {
+ public:
+  const char* id() const override { return MOD; }
+  const char* name() const override { return "Wi-Fi sniffer"; }
+  const char* version() const override { return "1.0.0"; }
+  const char* icon() const override { return "wifi"; }
+  const char* description() const override {
+    return "The Wi-Fi radio as a monitor while Ethernet carries the network: access points, stations, channel load, "
+           "attack alerts (deauth floods, evil twins), a pcap of headers.";
+  }
+  // its switch is the Wi-Fi mode "sniffer" (the Wi-Fi page): stored with the network settings
+  bool enabled() const override { return config::net().sniffer; }
+  bool ownsSwitch() const override { return true; }
+
+  void begin() override {
+    set_ = defaults();
+    Preferences p;
+    if (p.begin(NVS, true)) {
+      Set s;
+      if (p.getBytesLength("cfg") == sizeof s && p.getBytes("cfg", &s, sizeof s) == sizeof s && s.ver == 1) set_ = s;
+      size_t n = p.getBytesLength("trk") / sizeof(Track);
+      if (n > MAX_TRACK) n = 0;
+      if (n) p.getBytes("trk", tracks_, n * sizeof(Track));
+      nTracks_ = n;
+      p.end();
+    }
+    for (size_t i = 0; i < nTracks_; i++) tracks_[i].used = true;
+    if (!g_dbMux) g_dbMux = xSemaphoreCreateMutex();
+    if (!g_ringMux) g_ringMux = xSemaphoreCreateMutex();
+    download::addSource(&PCAP_SRC);
+  }
+
+  // ---- running -------------------------------------------------------------------------------------------------
+  void loop() override {
+    uint32_t now = (uint32_t)millis();
+    if (now - lastLoop_ < 200) return;
+    lastLoop_ = now;
+    bool on, emitAll = false;
+    uint8_t r;
+    {
+      Guard g;
+      on = enabled();
+      r = net::radioState();
+      bool want = on && (r == wifimode::R_SNIFF_HOP || r == wifimode::R_SNIFF_SAME);
+      if (want && !g_active) {
+        activate(r);
+      } else if (!want && g_active) {
+        deactivate();
+      } else if (want && r != radio_) {
+        reconfigure(r);
+      }
+      if (want && r == wifimode::R_SNIFF_SAME) g_curCh = (uint8_t)WiFi.channel();
+      if (!on && allocated_) release();
+      if (on != described_) emitAll = true;
+    }
+    if (emitAll) {
+      Guard g;
+      announce(on);
+    }
+    // a pcap link offered but never fetched
+    if (g_frozenAt && monoS() - g_frozenAt > 600) pcapClose();
+    if (!g_active || now - lastSec_ < 1000) return;
+    lastSec_ = now;
+    publish();
+  }
+
+  // ---- entities ------------------------------------------------------------------------------------------------
+  void describe(JsonArray out) override {
+    if (!enabled()) return;
+    sensor(out, E_APS, "Wi-Fi access points seen", nullptr, [](JsonArray a) {
+      attrOut(a, "hidden", "Hidden networks", "number", nullptr);
+      attrOut(a, "open", "Open networks", "number", nullptr);
+      attrOut(a, "wpa3", "WPA3 networks", "number", nullptr);
+    });
+    sensor(out, E_STAS, "Wi-Fi stations seen", nullptr, [this](JsonArray a) {
+      attrOut(a, "randomised", "Randomised addresses", "number", nullptr);
+      if (set_.shareMacs) {
+        attrOut(a, "macs", "Station addresses", "text", nullptr);
+        attrOut(a, "probes", "Networks searched for", "text", nullptr);
+      }
+    });
+    sensor(out, E_BUSY, "Busiest Wi-Fi channel", nullptr, [](JsonArray a) { attrOut(a, "util", "Utilisation", "number", "%"); });
+    sensor(out, E_QUIET, "Quietest Wi-Fi channel", nullptr, [](JsonArray a) { attrOut(a, "util", "Utilisation", "number", "%"); });
+    sensor(out, E_OWN, "Own Wi-Fi channel utilisation", "%", [](JsonArray a) { attrOut(a, "channel", "Channel", "number", nullptr); });
+    sensor(out, E_ALERTS, "Wi-Fi security alerts", nullptr, [](JsonArray a) {
+      attrOut(a, "last_kind", "Last alert", "text", nullptr);
+      attrOut(a, "last_text", "What happened", "text", nullptr);
+      attrOut(a, "last_at", "When", "number", nullptr);
+    });
+    if (!set_.presence) return;
+    for (size_t i = 0; i < nTracks_; i++) {
+      char eid[40];
+      snprintf(eid, sizeof eid, "%s.%s", MOD, tracks_[i].id);
+      JsonObject e = entityOut(out, eid, MOD, "binary_sensor", tracks_[i].name);
+      e["device_class"] = "presence";
+      char tag[24], m[18];
+      macStr(tracks_[i].mac, m);
+      snprintf(tag, sizeof tag, "wifi:%s", m);
+      e["tag"] = tag;
+      e["actions"].to<JsonArray>();
+      JsonArray at = e["attrs"].to<JsonArray>();
+      attrOut(at, "rssi", "Signal", "number", "dBm");
+      attrOut(at, "last_seen", "Last seen", "number", "s");
+      e["confirm"].to<JsonArray>();
+    }
+  }
+
+  void state(JsonObject out) override {
+    if (!enabled()) return;
+    const char* ids[] = {E_APS, E_STAS, E_BUSY, E_QUIET, E_OWN, E_ALERTS};
+    for (const char* id : ids) fill(id, out[id].to<JsonObject>());
+    if (set_.presence)
+      for (size_t i = 0; i < nTracks_; i++) {
+        char eid[40];
+        snprintf(eid, sizeof eid, "%s.%s", MOD, tracks_[i].id);
+        fill(eid, out[eid].to<JsonObject>());
+      }
+  }
+  bool stateOf(const char* eid, JsonObject out) override {
+    if (!enabled() || !known(eid)) return false;
+    fill(eid, out);
+    return true;
+  }
+  CommandResult command(const char* eid, const char*, JsonObjectConst) override {
+    if (!enabled() || !known(eid)) return CommandResult::fail(404, "unknown entity");
+    return CommandResult::fail(400, "a sensor has no actions");
+  }
+
+  void overview(JsonObject out) override {
+    char chip[80];
+    chipText(chip, sizeof chip);
+    char t[140];
+    if (!g_active) {
+      snprintf(t, sizeof t, "%s", chip);
+      out["level"] = "info";
+    } else {
+      DbLock l;
+      snprintf(t, sizeof t, "%s: %u access points, %u stations", chip, (unsigned)g_db.apCount(), (unsigned)g_db.stationCount());
+      const Alert* a = g_db.alert(0);
+      bool recent = a && monoS() - a->mono < 600 && strcmp(alertLevel(a->kind), "info") != 0;
+      out["level"] = recent ? (strcmp(alertLevel(a->kind), "crit") == 0 ? "crit" : "warn") : "ok";
+    }
+    out["text"] = t;
+  }
+
+  // ---- settings ------------------------------------------------------------------------------------------------
+  void settingsSchema(JsonObject s) override {
+    JsonArray f = s["settings"].to<JsonArray>();
+    boolF(f, "enabled", "Sniffer (Wi-Fi mode)", "On: the Wi-Fi mode is Sniffer (the Wi-Fi page). It needs Ethernet carrying the network "
+          "(then it hops the channels), or Wi-Fi connected (then it listens on that channel only).");
+    JsonObject h = field(f, "hop", "Channels", "select", "All channels of the region, a list, or one fixed channel.");
+    JsonArray ho = h["options"].to<JsonArray>();
+    irrf::optionOut(ho, "all", "All (hop)");
+    irrf::optionOut(ho, "list", "A list (hop)");
+    irrf::optionOut(ho, "fixed", "One fixed channel");
+    textF(f, "channels", "Channel list", 39, "With Channels = a list: e.g. 1,6,11 or 1-13.");
+    numF(f, "fixed_channel", "Fixed channel", 1, 14, nullptr, "With Channels = one fixed channel.");
+    numF(f, "dwell_ms", "Time per channel", 100, 2000, "ms", "How long each channel is listened to while hopping.");
+    JsonObject rg = field(f, "region", "Region", "select", "Which channels exist: from the Wi-Fi driver's country, or set here.");
+    JsonArray ro = rg["options"].to<JsonArray>();
+    irrf::optionOut(ro, "auto", "Automatic");
+    irrf::optionOut(ro, "11", "1-11 (US, CA)");
+    irrf::optionOut(ro, "13", "1-13 (EU, most)");
+    irrf::optionOut(ro, "14", "1-14 (JP)");
+    boolF(f, "data_headers", "Data frame headers", "Count data frames (their 802.11 headers only, never a payload): stations, "
+          "volume, EAPOL handshakes. Off: management and control frames only.");
+    textF(f, "watch_ssids", "Your networks (SSIDs)", 140, "Comma-separated, up to 4. An access point with one of these names "
+          "that is not trusted raises an evil twin alert. Empty: the gateway's own Wi-Fi.");
+    textF(f, "trusted_bssids", "Trusted access points", 300, "Comma-separated BSSIDs (MAC addresses) of your own access points. "
+          "Empty: those heard in the first 10 minutes are learned.");
+    textF(f, "watch_channels", "Watched channels", 39, "A new access point on these channels raises an alert, e.g. 6 or 1,6,11. Empty: none.");
+    numF(f, "deauth_threshold", "Deauthentication flood from", 5, 1000, "frames/10 s", "Deauthentication or disassociation frames "
+         "from one transmitter in 10 s.");
+    numF(f, "beacon_threshold", "Beacon flood from", 5, 1000, "new APs/10 s", "New access points in 10 s.");
+    numF(f, "probe_threshold", "Probe flood from", 10, 2000, "requests/10 s", "Probe requests from one address in 10 s.");
+    numF(f, "alert_hold", "The same alert again after", 30, 86400, "s", "Per kind and address.");
+    boolF(f, "alerts_zigmon", "Security alerts to ZIGMon", "Warnings and critical alerts as ZIGMon security events.");
+    boolF(f, "eapol_alerts", "Note WPA handshakes", "An info line when a WPA handshake (EAPOL) is seen. Counted only: never its key data.");
+    boolF(f, "share_macs", "Send station MACs to ZIGMon", "Off (default): ZIGMon gets counts only, never stations' addresses or the "
+          "networks they search for.");
+    boolF(f, "show_probes", "Show probe requests", "The networks each station searches for, on this page.");
+    boolF(f, "pcap", "Keep frames for the pcap download", "Management and control frames, data frames' headers only, in a ring "
+          "of PSRAM; the oldest go first.");
+    boolF(f, "presence", "Presence by Wi-Fi", "Here / away for the devices below, by their MAC address. Phones and laptops "
+          "randomise their address: this works for fixed devices (a TV, a printer, a console).");
+    JsonObject l = f.add<JsonObject>();
+    l["key"] = "tracked"; l["label"] = "Tracked devices"; l["type"] = "objects"; l["item_label"] = "device";
+    l["max_items"] = MAX_TRACK; l["can_add"] = true; l["web"] = false;
+    l["help"] = "Name, MAC address and away after (minutes, 1-120). The id is the entity's (wifisniff.<id>).";
+    JsonArray it = l["fields"].to<JsonArray>();
+    textF(it, "name", "Name", 32, nullptr);
+    textF(it, "mac", "MAC address", 17, nullptr);
+    numF(it, "away", "Away after", 1, 120, "min", nullptr);
+    JsonObject idf = textF(it, "id", "ID", 20, nullptr);
+    idf["readonly"] = true;
+    s["eth_board"] = board::current().ethernet;
+  }
+
+  void settingsGet(JsonObject v) override {
+    v["enabled"] = enabled();
+    v["hop"] = hopName(set_.hop);
+    v["channels"] = set_.channels;
+    v["fixed_channel"] = set_.fixed;
+    v["dwell_ms"] = set_.dwellMs;
+    char rg[6];
+    snprintf(rg, sizeof rg, "%u", (unsigned)set_.region);
+    v["region"] = set_.region ? rg : "auto";
+    v["data_headers"] = set_.dataHeaders;
+    String w;
+    for (size_t i = 0; i < MAX_WATCH; i++)
+      if (set_.watch[i][0]) { if (w.length()) w += ", "; w += set_.watch[i]; }
+    v["watch_ssids"] = w;
+    String t;
+    for (uint8_t i = 0; i < set_.nTrust; i++) {
+      char m[18];
+      macStr(set_.trust[i], m);
+      if (t.length()) t += ", ";
+      t += m;
+    }
+    v["trusted_bssids"] = t;
+    v["watch_channels"] = set_.watchCh;
+    v["deauth_threshold"] = set_.deauthTh;
+    v["beacon_threshold"] = set_.beaconTh;
+    v["probe_threshold"] = set_.probeTh;
+    v["alert_hold"] = set_.holdS;
+    v["alerts_zigmon"] = set_.alertsZigmon;
+    v["eapol_alerts"] = set_.eapolAlerts;
+    v["share_macs"] = set_.shareMacs;
+    v["show_probes"] = set_.showProbes;
+    v["pcap"] = set_.pcap;
+    v["presence"] = set_.presence;
+    JsonArray tr = v["tracked"].to<JsonArray>();
+    for (size_t i = 0; i < nTracks_; i++) {
+      JsonObject o = tr.add<JsonObject>();
+      o["name"] = tracks_[i].name;
+      macOut(o, "mac", tracks_[i].mac);
+      o["away"] = tracks_[i].awayS / 60;
+      o["id"] = tracks_[i].id;
+    }
+  }
+
+  bool settingsSet(JsonObjectConst in, String& err) override {
+    Set s = set_;
+    JsonVariantConst v;
+    v = in["hop"];
+    if (!v.isNull()) {
+      const char* h = v.as<const char*>();
+      if (!h || (strcmp(h, "all") && strcmp(h, "list") && strcmp(h, "fixed"))) { err = "hop: all, list or fixed"; return false; }
+      s.hop = strcmp(h, "list") == 0 ? H_LIST : strcmp(h, "fixed") == 0 ? H_FIXED : H_ALL;
+    }
+    if (!txt(in, "channels", s.channels, sizeof s.channels, err)) return false;
+    if (s.hop == H_LIST || !in["channels"].isNull()) {
+      uint8_t ch[MAX_CH];
+      if (!parseChannels(s.channels, 14, ch)) { err = "channels: e.g. 1,6,11 or 1-13 (1 to 14)"; return false; }
+    }
+    long n;
+    if (!num(in, "fixed_channel", 1, 14, &n, err)) return false;
+    if (!in["fixed_channel"].isNull()) s.fixed = (uint8_t)n;
+    if (!num(in, "dwell_ms", 100, 2000, &n, err)) return false;
+    if (!in["dwell_ms"].isNull()) s.dwellMs = (uint16_t)n;
+    v = in["region"];
+    if (!v.isNull()) {
+      const char* rg = v.as<const char*>();
+      if (rg && strcmp(rg, "auto") == 0) s.region = 0;
+      else if (rg && (!strcmp(rg, "11") || !strcmp(rg, "13") || !strcmp(rg, "14"))) s.region = (uint8_t)atoi(rg);
+      else { err = "region: auto, 11, 13 or 14"; return false; }
+    }
+    if (!flag(in, "data_headers", &s.dataHeaders, err) || !flag(in, "alerts_zigmon", &s.alertsZigmon, err) ||
+        !flag(in, "eapol_alerts", &s.eapolAlerts, err) || !flag(in, "share_macs", &s.shareMacs, err) ||
+        !flag(in, "show_probes", &s.showProbes, err) || !flag(in, "pcap", &s.pcap, err) || !flag(in, "presence", &s.presence, err))
+      return false;
+    v = in["watch_ssids"];
+    if (!v.isNull()) {
+      const char* w = v.as<const char*>();
+      if (!w || strlen(w) > 140) { err = "watch_ssids: up to 4 names, comma-separated"; return false; }
+      memset(s.watch, 0, sizeof s.watch);
+      size_t k = 0;
+      String cur;
+      for (const char* p = w;; p++) {
+        if (*p == ',' || !*p) {
+          cur.trim();
+          if (cur.length()) {
+            if (k >= MAX_WATCH || cur.length() > 32) { err = "watch_ssids: up to 4 names of up to 32 bytes"; return false; }
+            copyStr(s.watch[k++], 33, cur.c_str());
+          }
+          cur = "";
+          if (!*p) break;
+        } else {
+          cur += *p;
+        }
+      }
+    }
+    v = in["trusted_bssids"];
+    if (!v.isNull()) {
+      const char* w = v.as<const char*>();
+      if (!w || strlen(w) > 300) { err = "trusted_bssids: MAC addresses, comma-separated"; return false; }
+      memset(s.trust, 0, sizeof s.trust);
+      s.nTrust = 0;
+      char tok[24];
+      size_t tl = 0;
+      for (const char* p = w;; p++) {
+        if (*p == ',' || *p == ' ' || !*p) {
+          tok[tl] = 0;
+          if (tl) {
+            if (s.nTrust >= MAX_TRUST || !parseMac(tok, s.trust[s.nTrust])) {
+              err = String("trusted_bssids: not a MAC address (or more than 16): ") + tok;
+              return false;
+            }
+            s.nTrust++;
+          }
+          tl = 0;
+          if (!*p) break;
+        } else if (tl < sizeof tok - 1) {
+          tok[tl++] = *p;
+        }
+      }
+    }
+    if (!txt(in, "watch_channels", s.watchCh, sizeof s.watchCh, err)) return false;
+    if (s.watchCh[0]) {
+      uint8_t ch[MAX_CH];
+      if (!parseChannels(s.watchCh, 14, ch)) { err = "watch_channels: e.g. 6 or 1,6,11"; return false; }
+    }
+    if (!num(in, "deauth_threshold", 5, 1000, &n, err)) return false;
+    if (!in["deauth_threshold"].isNull()) s.deauthTh = (uint16_t)n;
+    if (!num(in, "beacon_threshold", 5, 1000, &n, err)) return false;
+    if (!in["beacon_threshold"].isNull()) s.beaconTh = (uint16_t)n;
+    if (!num(in, "probe_threshold", 10, 2000, &n, err)) return false;
+    if (!in["probe_threshold"].isNull()) s.probeTh = (uint16_t)n;
+    if (!num(in, "alert_hold", 30, 86400, &n, err)) return false;
+    if (!in["alert_hold"].isNull()) s.holdS = (uint32_t)n;
+    Track tr[MAX_TRACK];
+    size_t nt = nTracks_;
+    memcpy(tr, tracks_, sizeof tr);
+    if (!in["tracked"].isNull() && !readTracks(in["tracked"], tr, &nt, err)) return false;
+    // the switch last: the Wi-Fi mode, by its own rules
+    v = in["enabled"];
+    if (!v.isNull() && !v.is<bool>()) { err = "enabled: true or false"; return false; }
+    if (!v.isNull() && v.as<bool>() != enabled()) {
+      int st = settings::wifiModeSet(v.as<bool>() ? "sniffer" : "client", "Wi-Fi sniffer", err);
+      if (st) return false;
+    }
+    bool sharedChanged = s.shareMacs != set_.shareMacs || s.presence != set_.presence || nt != nTracks_ ||
+                         memcmp(tr, tracks_, sizeof(Track) * nt) != 0;
+    set_ = s;
+    memcpy(tracks_, tr, sizeof tracks_);
+    nTracks_ = nt;
+    save();
+    if (g_active) {
+      DbLock l;
+      applyConfig();
+      configureHop(radio_);
+    }
+    if (sharedChanged && described_) announce(true);
+    return true;
+  }
+
+  // ---- web calls -------------------------------------------------------------------------------------------------
+  int webCall(const char* call, bool post, JsonObjectConst in, JsonObject out, String& err) override {
+    if (strcmp(call, "status") == 0) { status(out); return 200; }
+    if (!g_aps) {
+      if (strcmp(call, "aps") == 0 || strcmp(call, "clients") == 0 || strcmp(call, "channels") == 0 || strcmp(call, "alerts") == 0) {
+        out["running"] = false;
+        out["items"].to<JsonArray>();
+        return 200;
+      }
+    }
+    if (strcmp(call, "aps") == 0) { DbLock l; apsOut(out); return 200; }
+    if (strcmp(call, "clients") == 0) { DbLock l; clientsOut(out); return 200; }
+    if (strcmp(call, "channels") == 0) { DbLock l; channelsOut(out); return 200; }
+    if (strcmp(call, "alerts") == 0) { DbLock l; alertsOut(out); return 200; }
+    if (strcmp(call, "clear") == 0 && post) {
+      if (g_aps) {
+        DbLock l;
+        g_db.clear();
+        g_db.started(monoS());
+      }
+      if (g_rbuf) {
+        xSemaphoreTake(g_ringMux, portMAX_DELAY);
+        if (!g_ring.frozen()) g_ring.clear();
+        xSemaphoreGive(g_ringMux);
+      }
+      return 200;
+    }
+    if (strcmp(call, "trust") == 0 && post) {
+      uint8_t b[6];
+      const char* bs = in["bssid"] | "";
+      bool on = in["trusted"] | true;
+      if (!parseMac(bs, b)) { err = "bssid: a MAC address"; return 400; }
+      int at = -1;
+      for (uint8_t i = 0; i < set_.nTrust; i++)
+        if (memcmp(set_.trust[i], b, 6) == 0) at = i;
+      if (on && at < 0) {
+        if (set_.nTrust >= MAX_TRUST) { err = "16 trusted access points at most"; return 409; }
+        memcpy(set_.trust[set_.nTrust++], b, 6);
+      } else if (!on && at >= 0) {
+        memmove(set_.trust[at], set_.trust[at + 1], (size_t)(set_.nTrust - at - 1) * 6);
+        set_.nTrust--;
+      }
+      save();
+      if (g_aps) { DbLock l; applyConfig(); }
+      out["trusted"] = on;
+      return 200;
+    }
+    err = "not found";
+    return 404;
+  }
+
+  // ---- CLI -------------------------------------------------------------------------------------------------------
+  void cliHelp(Print& out) override {
+    out.println("  wifisniff                    the sniffer's state; wifisniff aps | stations | channels | alerts");
+    out.println("  wifisniff on|off             the Wi-Fi mode sniffer / client (= wifi mode ...)");
+  }
+  bool cliCommand(Print& out, int argc, char** argv) override {
+    const char* sub = argc >= 2 ? argv[1] : "";
+    Guard g;
+    if (!*sub) {
+      JsonDocument d(jsonAlloc());
+      status(d.to<JsonObject>());
+      out.printf("  %s\n  frames %lu, dropped %lu, %u access points, %u stations, %lu alerts\n", (const char*)(d["chip"] | ""),
+                 (unsigned long)(d["frames"] | 0), (unsigned long)(d["dropped"] | 0), (unsigned)(d["aps"] | 0),
+                 (unsigned)(d["stations"] | 0), (unsigned long)(d["alerts"] | 0));
+      return true;
+    }
+    if (!strcmp(sub, "on") || !strcmp(sub, "off")) {
+      String err;
+      int st = settings::wifiModeSet(!strcmp(sub, "on") ? "sniffer" : "client", "CLI", err);
+      out.println(st ? ("refused: " + err).c_str() : "ok");
+      return true;
+    }
+    if (!g_aps) { out.println("  the sniffer is not running"); return true; }
+    DbLock l;
+    size_t cap;
+    if (!strcmp(sub, "aps")) {
+      const Ap* a = g_db.aps(&cap);
+      for (size_t i = 0; i < cap; i++) {
+        if (!a[i].used) continue;
+        char m[18];
+        macStr(a[i].bssid, m);
+        out.printf("  %s  ch %2u  %4d dBm  %-9s %s%s\n", m, (unsigned)a[i].info.channel, a[i].rssi16 / 16, secName(a[i].info.sec),
+                   a[i].info.hidden && !a[i].revealed ? "(hidden)" : a[i].info.ssid, a[i].trusted ? "  [trusted]" : "");
+      }
+      return true;
+    }
+    if (!strcmp(sub, "stations")) {
+      const Station* s = g_db.stations(&cap);
+      for (size_t i = 0; i < cap; i++) {
+        if (!s[i].used) continue;
+        char m[18], b[18];
+        macStr(s[i].mac, m);
+        macStr(s[i].bssid, b);
+        out.printf("  %s%s  %4d dBm  %lu frames  %s\n", m, isRandomised(s[i].mac) ? "*" : " ", s[i].rssi16 / 16,
+                   (unsigned long)s[i].frames, isZero(s[i].bssid) ? "not associated" : b);
+      }
+      return true;
+    }
+    if (!strcmp(sub, "channels")) {
+      for (uint8_t c = 1; c <= maxCh(); c++) {
+        const Channel& ch = g_db.channel(c);
+        out.printf("  ch %2u  %5.1f %%  %6.1f frames/s  noise %.0f dBm\n", (unsigned)c, (double)ch.util, (double)ch.fps, (double)g_db.noise(c));
+      }
+      out.printf("  quietest for a new network: %u\n", (unsigned)g_db.recommend(maxCh()));
+      return true;
+    }
+    if (!strcmp(sub, "alerts")) {
+      for (size_t i = 0; i < g_db.alertCount(); i++) {
+        char t[200];
+        alertText(*g_db.alert(i), t, sizeof t);
+        out.printf("  [%s] %s\n", alertLevel(g_db.alert(i)->kind), t);
+      }
+      return true;
+    }
+    return false;
+  }
+
+ private:
+  Set set_;
+  Track tracks_[MAX_TRACK] = {};
+  size_t nTracks_ = 0;
+  bool allocated_ = false, described_ = false;
+  uint8_t radio_ = wifimode::R_CLIENT;
+  uint32_t lastLoop_ = 0, lastSec_ = 0, lastSensors_ = 0;
+  uint32_t alertsSent_ = 0, alertsTotal_ = 0;
+
+  // ---- start and stop ----
+  bool ensureAlloc() {
+    if (allocated_) return true;
+    const board::Profile& p = board::current();
+    if (p.smallPsram) { g_maxAps = 64; g_maxStas = 128; g_qcap = 32 * 1024; g_rcap = 256 * 1024; }
+    else if (havePsram()) { g_maxAps = 192; g_maxStas = 384; g_qcap = 64 * 1024; g_rcap = 1024 * 1024; }
+    else { g_maxAps = 32; g_maxStas = 48; g_qcap = 12 * 1024; g_rcap = 0; }
+    g_aps = (Ap*)bigAlloc(sizeof(Ap) * g_maxAps);
+    g_stas = (Station*)bigAlloc(sizeof(Station) * g_maxStas);
+    g_qbuf = (uint8_t*)bigAlloc(g_qcap);
+    if (set_.pcap && g_rcap) g_rbuf = (uint8_t*)bigAlloc(g_rcap);
+    if (!g_aps || !g_stas || !g_qbuf) {
+      LOGE(MOD, "no memory for the sniffer's tables");
+      release();
+      return false;
+    }
+    g_q.init(g_qbuf, g_qcap);
+    {
+      xSemaphoreTake(g_ringMux, portMAX_DELAY);
+      g_ring.init(g_rbuf, g_rbuf ? g_rcap : 0);
+      xSemaphoreGive(g_ringMux);
+    }
+    {
+      DbLock l;
+      g_db.init(g_aps, g_maxAps, g_stas, g_maxStas, dbConfig());
+      g_db.setTracks(tracks_, nTracks_);
+    }
+    if (!g_task && xTaskCreatePinnedToCore(parseTask, "gw_wsniff", 5120, nullptr, 2, &g_task, 1) != pdPASS) {
+      LOGE(MOD, "the parse task did not start");
+      g_task = nullptr;
+      release();
+      return false;
+    }
+    allocated_ = true;
+    LOGI(MOD, "tables: %u access points, %u stations (%u KB), queue %u KB, pcap %u KB", (unsigned)g_maxAps, (unsigned)g_maxStas,
+         (unsigned)((sizeof(Ap) * g_maxAps + sizeof(Station) * g_maxStas) / 1024), (unsigned)(g_qcap / 1024),
+         (unsigned)(g_rbuf ? g_rcap / 1024 : 0));
+    return true;
+  }
+
+  void release() {
+    if (g_active) {
+      deactivate();
+      vTaskDelay(pdMS_TO_TICKS(50));   // a callback or the parse task still in its last frame
+    }
+    if (g_frozenAt) return;   // a download reads the ring: later
+    {
+      DbLock l;
+      g_db.init(nullptr, 0, nullptr, 0, dbConfig());
+    }
+    xSemaphoreTake(g_ringMux, portMAX_DELAY);
+    g_ring.init(nullptr, 0);
+    xSemaphoreGive(g_ringMux);
+    g_q.init(nullptr, 0);
+    if (g_aps) bigFree(g_aps);
+    if (g_stas) bigFree(g_stas);
+    if (g_qbuf) bigFree(g_qbuf);
+    if (g_rbuf) bigFree(g_rbuf);
+    g_aps = nullptr;
+    g_stas = nullptr;
+    g_qbuf = g_rbuf = nullptr;
+    allocated_ = false;
+  }
+
+  bool activate(uint8_t r) {
+    if (!ensureAlloc()) return false;
+    {
+      DbLock l;
+      g_db.started(monoS());
+      uint8_t own[6];
+      if (net::ownBssid(own)) g_db.trustOwn(own);
+      applyConfig();
+      configureHop(r);
+    }
+    wifi_promiscuous_filter_t flt;
+    flt.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_CTRL | WIFI_PROMIS_FILTER_MASK_DATA;
+    esp_wifi_set_promiscuous_filter(&flt);
+    wifi_promiscuous_filter_t cf;
+    cf.filter_mask = WIFI_PROMIS_CTRL_FILTER_MASK_ALL;
+    esp_wifi_set_promiscuous_ctrl_filter(&cf);
+    esp_wifi_set_promiscuous_rx_cb(onPkt);
+    if (esp_wifi_set_promiscuous(true) != ESP_OK) {
+      LOGE(MOD, "promiscuous mode refused by the Wi-Fi driver");
+      return false;
+    }
+    g_wantData = set_.dataHeaders;
+    g_active = true;
+    radio_ = r;
+    char chip[80];
+    chipText(chip, sizeof chip);
+    LOGI(MOD, "listening: %s", chip);
+    return true;
+  }
+
+  void deactivate() {
+    g_active = false;
+    esp_wifi_set_promiscuous(false);
+    esp_wifi_set_promiscuous_rx_cb(nullptr);
+    radio_ = wifimode::R_CLIENT;
+    LOGI(MOD, "stopped listening");
+  }
+
+  void reconfigure(uint8_t r) {
+    DbLock l;
+    configureHop(r);
+    radio_ = r;
+  }
+
+  uint8_t maxCh() const {
+    if (set_.region) return set_.region;
+    wifi_country_t c;
+    memset(&c, 0, sizeof c);
+    if (esp_wifi_get_country(&c) == ESP_OK && c.nchan) {
+      int last = c.schan + c.nchan - 1;
+      return (uint8_t)(last < 11 ? 11 : last > 14 ? 14 : last);
+    }
+    return 13;
+  }
+
+  // with g_dbMux
+  void configureHop(uint8_t r) {
+    if (r == wifimode::R_SNIFF_SAME) {   // the station's channel only: never moved
+      uint8_t ch = (uint8_t)WiFi.channel();
+      g_hop.configure(&ch, 1, set_.dwellMs, ch);
+      g_hopAllowed = false;
+      g_curCh = ch;
+      return;
+    }
+    uint8_t ch[MAX_CH];
+    size_t n = 0;
+    uint8_t mc = maxCh();
+    if (set_.hop == H_LIST) n = parseChannels(set_.channels, mc, ch);
+    if (set_.hop == H_ALL || !n)
+      for (uint8_t c = 1; c <= mc; c++) ch[n++] = c;
+    g_hop.configure(ch, n, set_.dwellMs, set_.hop == H_FIXED ? (set_.fixed <= mc ? set_.fixed : mc) : 0);
+    g_hopAllowed = true;
+    g_wantData = set_.dataHeaders;
+  }
+
+  Config dbConfig() const {
+    Config c;
+    c.deauthThreshold = set_.deauthTh;
+    c.beaconFlood = set_.beaconTh;
+    c.probeFlood = set_.probeTh;
+    c.holdS = set_.holdS;
+    c.alertEapol = set_.eapolAlerts;
+    size_t k = 0;
+    for (size_t i = 0; i < MAX_WATCH; i++)
+      if (set_.watch[i][0]) copyStr(c.watch[k++], 33, set_.watch[i]);
+    if (!k && config::net().ssid[0]) copyStr(c.watch[0], 33, config::net().ssid);   // default: the gateway's own Wi-Fi
+    memcpy(c.trust, set_.trust, sizeof c.trust);
+    c.nTrust = set_.nTrust;
+    uint8_t ch[MAX_CH];
+    size_t n = set_.watchCh[0] ? parseChannels(set_.watchCh, 14, ch) : 0;
+    for (size_t i = 0; i < n; i++) c.channelMask |= (uint16_t)(1u << ch[i]);
+    return c;
+  }
+  // with g_dbMux
+  void applyConfig() {
+    g_db.setConfig(dbConfig());
+    g_db.setTracks(tracks_, nTracks_);
+  }
+
+  void save() {
+    Preferences p;
+    if (!p.begin(NVS, false)) return;
+    p.putBytes("cfg", &set_, sizeof set_);
+    if (nTracks_) p.putBytes("trk", tracks_, nTracks_ * sizeof(Track));
+    else p.remove("trk");
+    p.end();
+  }
+
+  void chipText(char* out, size_t cap) const {
+    uint8_t r = net::radioState();
+    if (!enabled()) { wifimode::chip(r, 0, 0, 0, 0, 0, out, cap); return; }
+    wifimode::chip(r, g_hop.at(0), g_hop.at(g_hop.count() ? g_hop.count() - 1 : 0), (uint8_t)g_hop.count(),
+                   g_hopAllowed && !g_hop.hopping() ? g_hop.current() : 0, g_curCh, out, cap);
+  }
+
+  // ---- events ----
+  void announce(bool on) {
+    JsonDocument d(jsonAlloc());
+    JsonArray a = d.to<JsonArray>();
+    if (on) {
+      describe(a);
+      described_ = true;
+    } else {
+      // what was described goes: the six sensors and the tracks
+      const char* ids[] = {E_APS, E_STAS, E_BUSY, E_QUIET, E_OWN, E_ALERTS};
+      for (const char* id : ids) events::emitEntity(id, "removed");
+      for (size_t i = 0; i < nTracks_; i++) {
+        char eid[40];
+        snprintf(eid, sizeof eid, "%s.%s", MOD, tracks_[i].id);
+        events::emitEntity(eid, "removed");
+      }
+      described_ = false;
+      return;
+    }
+    for (JsonObject e : a) events::emitEntity(e["id"] | "", "added");
+  }
+
+  void publish() {
+    Alert out[6];
+    size_t no = 0;
+    int changed[MAX_TRACK];
+    size_t nc = 0;
+    bool sensors = false;
+    {
+      Guard g;
+      if (!enabled()) return;
+      DbLock l;
+      while (no < 6 && g_db.takeOutgoing(monoS(), &out[no])) no++;
+      int i;
+      while (nc < MAX_TRACK && (i = g_db.takeChangedTrack()) >= 0) changed[nc++] = i;
+      alertsTotal_ = 0;
+      for (uint8_t k = 0; k < N_ALERT_KINDS; k++)
+        if (strcmp(alertLevel(k), "info") != 0) alertsTotal_ += g_db.alertsOf(k);
+      uint32_t now = monoS();
+      if (!lastSensors_ || now - lastSensors_ >= SENSOR_EVENT_S) {
+        sensors = true;
+        lastSensors_ = now;
+      }
+    }
+    Guard g;
+    for (size_t k = 0; k < no; k++) {
+      char t[200];
+      alertText(out[k], t, sizeof t);
+      LOGW(MOD, "%s", t);
+      alertsSent_++;
+      events::emitEntity(E_ALERTS, "state");
+      if (!set_.alertsZigmon) continue;
+      JsonDocument d(jsonAlloc());
+      d["kind"] = alertName(out[k].kind);
+      d["level"] = alertLevel(out[k].kind);
+      d["channel"] = out[k].channel;
+      if (!isZero(out[k].mac)) macOut(d.as<JsonObject>(), "mac", out[k].mac);
+      if (!isZero(out[k].target)) macOut(d.as<JsonObject>(), "target", out[k].target);
+      d["count"] = out[k].count;
+      if (out[k].ssid[0]) d["ssid"] = out[k].ssid;
+      d["text"] = t;
+      String js;
+      serializeJson(d, js);
+      if (js.length() > 370) {   // the event ring keeps 384 bytes: the text shorter
+        size_t over = js.length() - 370, tl = strlen(t);
+        t[tl > over + 3 ? tl - over - 3 : 0] = 0;
+        d["text"] = t;
+        js = "";
+        serializeJson(d, js);
+      }
+      events::emitGateway("wifi_alert", js.c_str());
+    }
+    if (set_.presence)
+      for (size_t k = 0; k < nc; k++) {
+        char eid[40];
+        snprintf(eid, sizeof eid, "%s.%s", MOD, tracks_[changed[k]].id);
+        events::emitEntity(eid, "state");
+      }
+    if (sensors) {
+      const char* ids[] = {E_APS, E_STAS, E_BUSY, E_QUIET, E_OWN};
+      for (const char* id : ids) events::emitEntity(id, "state");
+    }
+  }
+
+  // ---- entities' state ----
+  bool known(const char* eid) const {
+    const char* ids[] = {E_APS, E_STAS, E_BUSY, E_QUIET, E_OWN, E_ALERTS};
+    for (const char* id : ids)
+      if (strcmp(id, eid) == 0) return true;
+    return set_.presence && trackOf(eid) >= 0;
+  }
+  int trackOf(const char* eid) const {
+    size_t ml = strlen(MOD);
+    if (strncmp(eid, MOD, ml) != 0 || eid[ml] != '.') return -1;
+    for (size_t i = 0; i < nTracks_; i++)
+      if (strcmp(tracks_[i].id, eid + ml + 1) == 0) return (int)i;
+    return -1;
+  }
+
+  template <typename F>
+  void sensor(JsonArray out, const char* id, const char* name, const char* unit, F attrs) {
+    JsonObject e = entityOut(out, id, MOD, "sensor", name);
+    if (unit) e["unit"] = unit;
+    e["category"] = "diagnostic";
+    e["actions"].to<JsonArray>();
+    attrs(e["attrs"].to<JsonArray>());
+    e["confirm"].to<JsonArray>();
+  }
+
+  uint8_t ownChannel() const {   // with g_dbMux
+    uint8_t own[6];
+    if (net::ownBssid(own)) {
+      const Ap* a = g_db.findAp(own);
+      if (a && a->info.channel) return a->info.channel;
+    }
+    size_t cap;
+    const Ap* a = g_db.aps(&cap);
+    const Ap* best = nullptr;
+    for (size_t i = 0; i < cap; i++)
+      if (a[i].used && a[i].trusted && (!best || a[i].rssi16 > best->rssi16)) best = &a[i];
+    if (best) return best->info.channel;
+    return net::wifiConnected() ? (uint8_t)WiFi.channel() : 0;
+  }
+
+  void fill(const char* eid, JsonObject st) {
+    st["busy"] = false;
+    st["last"] = nullptr;
+    JsonObject a = st["attrs"].to<JsonObject>();
+    if (!g_aps) {
+      st["available"] = false;
+      st["value"] = nullptr;
+      return;
+    }
+    st["available"] = g_active;
+    DbLock l;
+    size_t cap;
+    if (!strcmp(eid, E_APS)) {
+      const Ap* ap = g_db.aps(&cap);
+      unsigned n = 0, hid = 0, open = 0, w3 = 0;
+      for (size_t i = 0; i < cap; i++) {
+        if (!ap[i].used) continue;
+        n++;
+        hid += ap[i].info.hidden;
+        open += ap[i].info.sec == SEC_OPEN;
+        w3 += ap[i].info.sec == SEC_WPA3 || ap[i].info.sec == SEC_WPA2_WPA3;
+      }
+      st["value"] = n;
+      a["hidden"] = hid;
+      a["open"] = open;
+      a["wpa3"] = w3;
+    } else if (!strcmp(eid, E_STAS)) {
+      size_t rnd = 0;
+      char macs[240], probes[240];
+      st["value"] = (uint32_t)g_db.stationSummary(set_.shareMacs, &rnd, macs, sizeof macs, probes, sizeof probes);
+      a["randomised"] = (uint32_t)rnd;
+      if (set_.shareMacs) {   // only with the explicit switch (PROTOCOL.md 18.3)
+        a["macs"] = macs;
+        a["probes"] = probes;
+      }
+    } else if (!strcmp(eid, E_BUSY) || !strcmp(eid, E_QUIET)) {
+      uint8_t c = !strcmp(eid, E_BUSY) ? g_db.busiest(maxCh()) : g_db.recommend(maxCh());
+      if (c) st["value"] = c;
+      else st["value"] = nullptr;
+      a["util"] = c ? r1(g_db.channel(c).util) : 0;
+    } else if (!strcmp(eid, E_OWN)) {
+      uint8_t c = ownChannel();
+      if (c && g_db.channel(c).listenAtTick) st["value"] = r1(g_db.channel(c).util);
+      else st["value"] = nullptr;
+      a["channel"] = c;
+    } else if (!strcmp(eid, E_ALERTS)) {
+      st["value"] = alertsTotal_;
+      const Alert* al = nullptr;
+      for (size_t i = 0; i < g_db.alertCount() && !al; i++)
+        if (strcmp(alertLevel(g_db.alert(i)->kind), "info") != 0) al = g_db.alert(i);
+      if (al) {
+        char t[200];
+        alertText(*al, t, sizeof t);
+        a["last_kind"] = alertName(al->kind);
+        a["last_text"] = t;
+        a["last_at"] = al->at;
+      } else {
+        a["last_kind"] = nullptr;
+        a["last_text"] = nullptr;
+        a["last_at"] = nullptr;
+      }
+    } else {
+      int i = trackOf(eid);
+      const Track* t = i >= 0 ? g_db.track((size_t)i) : nullptr;
+      st["value"] = t && t->here;
+      if (t && t->lastS) {
+        a["rssi"] = t->rssi;
+        a["last_seen"] = monoS() - t->lastS;
+      } else {
+        a["rssi"] = nullptr;
+        a["last_seen"] = nullptr;
+      }
+    }
+  }
+
+  // ---- web: the tables ----
+  void status(JsonObject o) {
+    char chip[80];
+    chipText(chip, sizeof chip);
+    o["chip"] = chip;
+    o["enabled"] = enabled();
+    o["active"] = (bool)g_active;
+    o["radio"] = wifimode::radioName(net::radioState());
+    o["channel"] = (uint8_t)g_curCh;
+    o["hopping"] = g_active && g_hopAllowed && g_hop.hopping();
+    o["dwell_ms"] = g_hop.dwellMs();
+    JsonArray ch = o["channels"].to<JsonArray>();
+    for (size_t i = 0; i < g_hop.count(); i++) ch.add(g_hop.at(i));
+    o["max_channel"] = maxCh();
+    o["hops"] = (uint32_t)g_hops;
+    o["queue_kb"] = (uint32_t)(g_qcap / 1024);
+    o["dropped"] = g_q.dropped();
+    o["eth_up"] = strcmp(net::activeName(), "eth") == 0;
+    o["board_eth"] = board::current().ethernet;
+    o["share_macs"] = set_.shareMacs;
+    o["show_probes"] = set_.showProbes;
+    JsonObject m = o["memory"].to<JsonObject>();
+    m["aps_max"] = (uint32_t)g_maxAps;
+    m["stations_max"] = (uint32_t)g_maxStas;
+    m["tables_kb"] = (uint32_t)((sizeof(Ap) * g_maxAps + sizeof(Station) * g_maxStas + 1023) / 1024);
+    JsonObject p = o["pcap"].to<JsonObject>();
+    p["on"] = g_rbuf != nullptr;
+    p["setting"] = set_.pcap;
+    p["capacity"] = (uint32_t)(g_rbuf ? g_rcap : 0);
+    p["bytes"] = (uint32_t)g_ring.size();
+    p["records"] = (uint32_t)g_ring.records();
+    p["psram"] = havePsram();
+    if (!g_aps) return;
+    DbLock l;
+    o["frames"] = g_db.framesSeen();
+    o["aps"] = (uint32_t)g_db.apCount();
+    o["stations"] = (uint32_t)g_db.stationCount();
+    o["eapol"] = g_db.eapolSeen();
+    o["alerts"] = alertsTotal_;
+    o["alert_seq"] = g_db.alertSeq();
+    o["learn_left"] = g_db.learnLeft(monoS());
+  }
+
+  void apsOut(JsonObject o) {
+    size_t cap;
+    const Ap* a = g_db.aps(&cap);
+    uint32_t now = monoS();
+    o["running"] = (bool)g_active;
+    JsonArray it = o["items"].to<JsonArray>();
+    for (size_t i = 0; i < cap; i++) {
+      const Ap& x = a[i];
+      if (!x.used) continue;
+      JsonObject r = it.add<JsonObject>();
+      macOut(r, "bssid", x.bssid);
+      r["ssid"] = x.info.ssid;
+      r["hidden"] = x.info.hidden;
+      r["revealed"] = x.revealed;
+      const char* v = vendorOf(x.bssid);
+      if (v) r["vendor"] = v;
+      r["random"] = isRandomised(x.bssid);
+      r["ch"] = x.info.channel;
+      r["width"] = x.info.width;
+      r["std"] = x.info.he ? "ax" : x.info.vht ? "ac" : x.info.ht ? "n" : "b/g";
+      if (x.info.streams) r["streams"] = x.info.streams;
+      r["rssi"] = x.rssi16 / 16;
+      r["min"] = x.rssiMin;
+      r["max"] = x.rssiMax;
+      r["sec"] = secName(x.info.sec);
+      r["pmf"] = x.info.pmfRequired ? "required" : x.info.pmfCapable ? "capable" : "";
+      r["ent"] = x.info.enterprise;
+      r["wps"] = x.info.wps;
+      r["bi"] = x.info.beaconInt;
+      if (x.info.country[0]) r["cc"] = x.info.country;
+      r["clients"] = x.clients;
+      if (x.info.stations >= 0) r["bss_sta"] = x.info.stations;
+      if (x.info.chanUtil >= 0) r["bss_util"] = x.info.chanUtil;
+      r["bps"] = r1(x.beaconRate);
+      r["seen"] = now - x.firstS;
+      r["ago"] = now - x.lastS;
+      r["trusted"] = x.trusted;
+      r["watched"] = g_db.watched(x.info.ssid);
+    }
+  }
+
+  void clientsOut(JsonObject o) {
+    size_t cap;
+    const Station* s = g_db.stations(&cap);
+    uint32_t now = monoS();
+    o["running"] = (bool)g_active;
+    o["probes_shown"] = set_.showProbes;
+    JsonArray it = o["items"].to<JsonArray>();
+    for (size_t i = 0; i < cap; i++) {
+      const Station& x = s[i];
+      if (!x.used) continue;
+      JsonObject r = it.add<JsonObject>();
+      macOut(r, "mac", x.mac);
+      r["random"] = isRandomised(x.mac);
+      const char* v = vendorOf(x.mac);
+      if (v) r["vendor"] = v;
+      if (!isZero(x.bssid)) {
+        macOut(r, "bssid", x.bssid);
+        const Ap* a = g_db.findAp(x.bssid);
+        if (a && a->info.ssid[0]) r["ssid"] = a->info.ssid;
+      }
+      r["rssi"] = x.frames ? x.rssi16 / 16 : 0;
+      r["fps"] = r1(x.fps);
+      r["frames"] = x.frames;
+      r["bytes"] = x.bytes;
+      if (set_.showProbes) {
+        JsonArray p = r["probes"].to<JsonArray>();
+        for (uint8_t k = 0; k < x.nProbes && k < PROBES_PER_STA; k++) p.add(x.probes[k]);
+      }
+      r["seen"] = now - x.firstS;
+      r["ago"] = now - x.lastS;
+    }
+  }
+
+  void channelsOut(JsonObject o) {
+    uint8_t mc = maxCh();
+    o["running"] = (bool)g_active;
+    o["max"] = mc;
+    o["current"] = (uint8_t)g_curCh;
+    uint16_t onCh[MAX_CH + 1] = {};
+    size_t cap;
+    const Ap* a = g_db.aps(&cap);
+    for (size_t i = 0; i < cap; i++)
+      if (a[i].used && a[i].info.channel <= MAX_CH) onCh[a[i].info.channel]++;
+    JsonArray it = o["items"].to<JsonArray>();
+    bool noisy = false;
+    for (uint8_t c = 1; c <= mc; c++) {
+      const Channel& ch = g_db.channel(c);
+      JsonObject r = it.add<JsonObject>();
+      r["ch"] = c;
+      r["util"] = r1(ch.util);
+      r["fps"] = r1(ch.fps);
+      r["frames"] = ch.frames;
+      r["mgmt"] = ch.mgmt;
+      r["ctrl"] = ch.ctrl;
+      r["data"] = ch.data;
+      r["beacons"] = ch.beacons;
+      r["aps"] = onCh[c];
+      float nz = g_db.noise(c);
+      if (nz) r["noise"] = r1(nz);
+      if (nz > -85) noisy = true;
+      r["listen_s"] = (uint32_t)(ch.listenUs / 1000000);
+      r["load"] = r1(g_db.overlapLoad(c, mc));
+    }
+    o["busiest"] = g_db.busiest(mc);
+    o["recommend"] = g_db.recommend(mc);
+    o["own"] = ownChannel();
+    o["hint"] = noisy ? "A high noise floor on some channels: non-Wi-Fi interference (a microwave oven, a video sender, a "
+                        "baby monitor) is likely there." : "";
+  }
+
+  void alertsOut(JsonObject o) {
+    o["running"] = (bool)g_active;
+    o["seq"] = g_db.alertSeq();
+    uint32_t now = monoS();
+    JsonArray it = o["items"].to<JsonArray>();
+    for (size_t i = 0; i < g_db.alertCount(); i++) {
+      const Alert& a = *g_db.alert(i);
+      JsonObject r = it.add<JsonObject>();
+      r["seq"] = a.seq;
+      r["at"] = a.at;
+      r["ago"] = now - a.mono;
+      r["kind"] = alertName(a.kind);
+      r["level"] = alertLevel(a.kind);
+      r["ch"] = a.channel;
+      if (!isZero(a.mac)) macOut(r, "mac", a.mac);
+      if (!isZero(a.target)) macOut(r, "target", a.target);
+      r["count"] = a.count;
+      if (a.ssid[0]) r["ssid"] = a.ssid;
+      char t[200];
+      alertText(a, t, sizeof t);
+      r["text"] = t;
+    }
+    JsonObject k = o["per_kind"].to<JsonObject>();
+    for (uint8_t i = 0; i < N_ALERT_KINDS; i++) k[alertName(i)] = g_db.alertsOf(i);
+    o["eapol"] = g_db.eapolSeen();
+    o["sent"] = alertsSent_;
+    o["held_back"] = g_db.outDropped();
+  }
+
+  // ---- settings helpers ----
+  static JsonObject field(JsonArray f, const char* k, const char* l, const char* t, const char* h) {
+    JsonObject o = f.add<JsonObject>();
+    o["key"] = k;
+    o["label"] = l;
+    o["type"] = t;
+    if (h) o["help"] = h;
+    return o;
+  }
+  static void boolF(JsonArray f, const char* k, const char* l, const char* h) { field(f, k, l, "bool", h); }
+  static JsonObject textF(JsonArray f, const char* k, const char* l, int max, const char* h) {
+    JsonObject o = field(f, k, l, "text", h);
+    o["max"] = max;
+    o["max_len"] = max;
+    return o;
+  }
+  static void numF(JsonArray f, const char* k, const char* l, long mn, long mx, const char* unit, const char* h) {
+    JsonObject o = field(f, k, l, "number", h);
+    o["min"] = mn;
+    o["max"] = mx;
+    if (unit) o["unit"] = unit;
+  }
+  static bool flag(JsonObjectConst in, const char* k, bool* out, String& err) {
+    JsonVariantConst v = in[k];
+    if (v.isNull()) return true;
+    if (!v.is<bool>()) { err = String(k) + ": true or false"; return false; }
+    *out = v.as<bool>();
+    return true;
+  }
+  static bool num(JsonObjectConst in, const char* k, long mn, long mx, long* out, String& err) {
+    JsonVariantConst v = in[k];
+    if (v.isNull()) return true;
+    if (!irrf::jsonLong(v, out) || *out < mn || *out > mx) { err = String(k) + ": " + mn + " to " + mx; return false; }
+    return true;
+  }
+  static bool txt(JsonObjectConst in, const char* k, char* out, size_t cap, String& err) {
+    JsonVariantConst v = in[k];
+    if (v.isNull()) return true;
+    const char* s = v.as<const char*>();
+    if (!s || strlen(s) >= cap) { err = String(k) + ": text of up to " + (unsigned)(cap - 1) + " characters"; return false; }
+    copyStr(out, cap, s);
+    return true;
+  }
+  bool readTracks(JsonVariantConst v, Track* out, size_t* n, String& err) {
+    if (!v.is<JsonArrayConst>() || v.size() > MAX_TRACK) { err = "tracked: up to 8 devices"; return false; }
+    Track t[MAX_TRACK] = {};
+    size_t k = 0;
+    for (JsonVariantConst e : v.as<JsonArrayConst>()) {
+      Track& x = t[k];
+      const char* nm = e["name"] | "";
+      const char* mc = e["mac"] | "";
+      long away = 10;
+      if (!e["away"].isNull() && (!irrf::jsonLong(e["away"], &away) || away < 1 || away > 120)) {
+        err = String("tracked: item ") + (unsigned)(k + 1) + ": away after 1 to 120 minutes";
+        return false;
+      }
+      if (!*nm || strlen(nm) > 32) { err = String("tracked: item ") + (unsigned)(k + 1) + ": a name of 1-32 bytes"; return false; }
+      if (!parseMac(mc, x.mac) || isMulticast(x.mac)) {
+        err = String("tracked: item ") + (unsigned)(k + 1) + ": a MAC address (a device's own, not a group address)";
+        return false;
+      }
+      copyStr(x.name, sizeof x.name, nm);
+      x.awayS = (uint32_t)away * 60;
+      const char* id = e["id"] | "";
+      if (*id && strlen(id) < sizeof x.id) copyStr(x.id, sizeof x.id, id);
+      else {
+        // from the name: a-z, 0-9, _
+        size_t j = 0;
+        for (const char* p = nm; *p && j < 16; p++) {
+          char c = (char)tolower((unsigned char)*p);
+          if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) x.id[j++] = c;
+          else if (j && x.id[j - 1] != '_') x.id[j++] = '_';
+        }
+        while (j && x.id[j - 1] == '_') j--;
+        if (!j) { memcpy(x.id, "device", 6); j = 6; }
+        x.id[j] = 0;
+      }
+      for (size_t q = 0; q < k; q++)
+        if (strcmp(t[q].id, x.id) == 0) { size_t l = strlen(x.id); if (l < 18) { x.id[l] = '_'; x.id[l + 1] = (char)('0' + k); x.id[l + 2] = 0; } }
+      // the entity id's rules: [a-z0-9_]
+      for (char* p = x.id; *p; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_')) { err = "tracked: id: a-z, 0-9 and _"; return false; }
+      x.used = true;
+      k++;
+    }
+    memcpy(out, t, sizeof t);
+    *n = k;
+    return true;
+  }
+};
+
+}  // namespace
+
+Module* wifisniffModule() {
+  static Sniff m;
+  return &m;
+}
+
+}  // namespace gw

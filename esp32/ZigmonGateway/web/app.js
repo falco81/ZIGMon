@@ -450,7 +450,7 @@
   function shortName(n) { return String(n || '').replace(/ locks$/i, ''); }
   function markNav() {
     const r = route();
-    for (const a of document.querySelectorAll('#nav a')) a.classList.toggle('on', a.dataset.route === r.path);
+    for (const a of document.querySelectorAll('#nav a')) a.classList.toggle('on', a.dataset.route === r.path || (a.dataset.route.startsWith('/m/') && r.path.startsWith(a.dataset.route + '/')));   // (1.3.0) a module page's tab
   }
   function route() {
     const p = (location.hash || '#/').slice(1) || '/';
@@ -650,9 +650,9 @@
         ['Free heap', bytes(g.heap)], ['PSRAM', g.psram ? 'yes' : 'no'], ['ID', h('span.mono', g.id)]]), footLink('System, memory, log')),
       ethCard,
       h('div.card.link', { onclick: () => { location.hash = '#/wifi'; } },
-        h('h2', icon('wifi'), 'Wi-Fi', h('span.right', badge(w.off ? 'Off' : w.connected ? 'Connected' : !w.configured ? 'Not set' : showEth && es.connected ? 'Standby' : 'Connecting',
-          w.connected ? 'ok' : w.off || (showEth && es.connected) ? 'plain' : 'warn'))),
-        w.connected ? h('div.row', h('div.big', w.ssid), h('div.spacer'), bars(w.rssi)) : h('div.dim', w.off ? 'The radio is off: Ethernet only.' : !w.configured ? (showEth ? 'Optional: a fallback when Ethernet has no address.' : 'Use the CLI: wifi set "<ssid>" <password>')
+        h('h2', icon('wifi'), 'Wi-Fi', h('span.right', badge(w.off ? 'Off' : w.mode === 'sniffer' && !w.connected ? 'Sniffer' : w.connected ? 'Connected' : !w.configured ? 'Not set' : showEth && es.connected ? 'Standby' : 'Connecting',
+          w.connected ? 'ok' : w.mode === 'sniffer' ? 'info' : w.off || (showEth && es.connected) ? 'plain' : 'warn'))),
+        w.connected ? h('div.row', h('div.big', w.ssid), h('div.spacer'), bars(w.rssi)) : h('div.dim', w.off ? 'The radio is off: Ethernet only.' : w.mode === 'sniffer' ? 'The radio is the Wi-Fi sniffer\'s: it listens to the channels around.' : !w.configured ? (showEth ? 'Optional: a fallback when Ethernet has no address.' : 'Use the CLI: wifi set "<ssid>" <password>')
           : showEth && es.connected ? 'Joins "' + w.ssid + '" only if Ethernet loses its address.' : 'Joining "' + w.ssid + '"...'),
         h('div', { style: 'height:10px' }),
         kv([['IP', w.ip && h('span.mono', w.ip)], ['Signal', w.connected ? w.rssi + ' dBm' : ''], ['Name', w.hostname + '.local'], ['Address', w.dhcp ? 'DHCP' : 'static']]),
@@ -711,7 +711,8 @@
   // ---- Wi-Fi ------------------------------------------------------------------------------------------------
   async function wifiPage(page) {
     const w = await api('/wifi');
-    setTitle('Wi-Fi', badge(w.connected ? 'Connected' : 'Not connected', w.connected ? 'ok' : 'warn'));
+    const wm = (w.wifi_mode || {}).mode;
+    setTitle('Wi-Fi', wm === 'off' ? badge('Off · Ethernet only', 'plain') : wm === 'sniffer' && !w.connected ? badge('Sniffer', 'info') : badge(w.connected ? 'Connected' : 'Not connected', w.connected ? 'ok' : 'warn'));
     const ssid = h('input', { value: w.ssid || '', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', maxlength: 32 });
     const pass = h('input', { type: 'password', autocomplete: 'new-password', placeholder: w.configured ? 'unchanged (' + w.password + ')' : 'Wi-Fi password', maxlength: 63 });
 
@@ -758,11 +759,49 @@
       });
     });
     if (w.pending && w.pending.active) watchPending(w.pending, null);
+    if (w.wifi_mode) add(page, await wifiModeCard(w));
     add(page, h('div.grid.g2',
-      h('div.card', h('h2', icon('wifi'), 'Now', h('span.right', w.connected ? bars(w.rssi) : null)), kv([['Network', w.ssid || 'not set'], ['Status', w.connected ? 'connected' : 'not connected'], ['IP', w.ip], ['Signal', w.connected ? w.rssi + ' dBm' : ''], ['Name', w.hostname + '.local'], ['Address', w.dhcp ? 'DHCP' : 'static']])),
+      h('div.card', h('h2', icon('wifi'), 'Now', h('span.right', w.connected ? bars(w.rssi) : null)), kv([['Network', w.ssid || 'not set'], ['Status', w.connected ? 'connected' : wm === 'off' ? 'radio off (Ethernet only)' : wm === 'sniffer' ? 'the sniffer has the radio' : 'not connected'], ['IP', w.ip], ['Signal', w.connected ? w.rssi + ' dBm' : ''], ['Name', w.hostname + '.local'], ['Address', w.dhcp ? 'DHCP' : 'static']])),
       form));
     add(page, [section('Networks around', scanBtn), netsHint, nets]);
     await wifiNetsCard(page);   // (1.3) the fallback networks
+  }
+
+  // (1.3.0) The Wi-Fi mode: Off (= the network priority "Ethernet only"), Client, Sniffer. Off and the sniffer's
+  // hopping need Ethernet with an address; the gateway says why a choice is not possible now.
+  const WIFI_MODES = [
+    ['client', 'Client', 'wifi', 'Joins your Wi-Fi network (today\'s behaviour). With Ethernet first, Wi-Fi waits as the fallback.'],
+    ['off', 'Off', 'power', 'The Wi-Fi radio is switched off and its driver unloaded: its memory is free and BLE gets the whole radio. Only while Ethernet carries the network.'],
+    ['sniffer', 'Sniffer', 'search', 'The radio listens to the Wi-Fi around: access points, stations, channel load, attack alerts. Hops the channels while Ethernet carries the network.'],
+  ];
+  async function wifiModeCard(w) {
+    const m = w.wifi_mode, mode = m.mode || 'client';
+    const st = mode === 'sniffer' ? await api('/m/wifisniff/x/status').catch(() => null) : null;
+    const chip = mode === 'off' ? 'Wi-Fi off (Ethernet only)' : mode === 'sniffer' ? (st && st.chip) || 'Sniffer' : w.connected ? 'Client · connected' : 'Client';
+    const why = { off: m.off_ok ? '' : m.off_why, sniffer: m.sniffer_ok ? '' : m.sniffer_why, client: '' };
+    const tiles = h('div.wm-tiles');
+    for (const [v, label, ic, help] of WIFI_MODES) {
+      const on = v === mode, blocked = !on && !!why[v];
+      const extra = v === 'sniffer' && !blocked && !on && m.sniffer_kind === 'same' ? 'No Ethernet carries the network here: the sniffer would listen on the station\'s channel only (no hopping).' : '';
+      const b = h('button.wm-tile' + (on ? '.on' : ''), { type: 'button', disabled: blocked || on, 'aria-pressed': on ? 'true' : 'false' },
+        h('span.wm-ic', icon(ic)), h('span.wm-t', label, on ? badge('now', 'ok') : null), h('span.wm-s', help),
+        blocked ? h('span.wm-why', icon('alert'), why[v]) : extra ? h('span.wm-why.info', icon('info'), extra) : null);
+      b.addEventListener('click', () => withBusy(b, async () => {
+        const text = v === 'off' ? 'The Wi-Fi radio goes off. Ethernet stays the only way to the gateway: if it has no address within 60 seconds, Wi-Fi comes back by itself. On the serial console, `wifi mode client` always switches it on again.'
+          : v === 'sniffer' ? (m.sniffer_kind === 'same' ? 'The station stays connected; the sniffer listens on its channel only.' : 'The radio leaves your Wi-Fi network and listens to all channels. Ethernet carries the gateway; with "Ethernet first", Wi-Fi rejoins as the fallback if the cable is pulled.')
+          : 'The radio joins your Wi-Fi network again (with Ethernet first: as the fallback).';
+        if (!await confirmSheet('Wi-Fi mode: ' + label + '?', text, label)) return;
+        const r = await api('/wifi', { mode: v });
+        if (r.pending && r.pending.active) watchPending(r.pending, null);
+        else { toast('Wi-Fi mode: ' + label, 'ok'); setTimeout(render, 600); }
+      }));
+      tiles.appendChild(b);
+    }
+    const notes = [];
+    if (mode === 'off') notes.push(h('div.help', icon('info'), ' BLE scanning can now use the whole radio: ', w.ble_full ? h('b', '"Full radio time on Ethernet" is on.') : ['switch on ', h('b', '"Full radio time on Ethernet"'), ' in ', h('a', { href: '#/m/blesense' }, 'BLE sensors'), ' or ', h('a', { href: '#/m/blepresence' }, 'BLE presence'), '.']));
+    if (mode === 'sniffer') notes.push(h('div.help', icon('info'), ' What it hears is on the ', h('a', { href: '#/m/wifisniff' }, 'Wi-Fi sniffer'), ' page. BLE shares the radio with it (40 % of the time).'));
+    notes.push(h('div.help.dim', 'One setting with the network priority: Off is "Ethernet only" on the ', h('a', { href: '#/net' }, 'Network'), ' page. Changes are tried first and undone after 60 s unless the gateway has an address.'));
+    return h('div.card.wm-card', h('h2', icon('wifi'), 'Wi-Fi mode', h('span.right', badge(chip, mode === 'off' ? 'plain' : mode === 'sniffer' ? 'info' : w.connected ? 'ok' : 'warn'))), tiles, notes);
   }
 
   // ---- safe apply (1.0.2): a network change is tried and reverted after 60 s unless connected ------------
@@ -1877,6 +1916,8 @@
     localrules: { all: true, draw: (ctx) => rulesView(ctx), refresh: live13Refresh, poll: 5000 },
     // (EFR32) its state, the firmware (install, restore Zigbee), the spectrum; the settings form below
     efr32radio: { keys: [], page: efrPage, draw: efrDraw, refresh: efrRefresh, poll: 1500 },
+    // (1.3.0) the Wi-Fi sniffer: tabs of live tables patched in place by a timer of its own (wsPage)
+    wifisniff: { all: true, page: wsPage, draw: () => {}, refresh: () => {}, poll: 60000 },
   };
   // (1.3.0) A board without a WS2812 (the SLZB-06Mg26U): its own LEDs, by name, at their fixed pins.
   const LINK_HELP = {
@@ -4466,6 +4507,390 @@
         g.fillRect(b * cw, k * rh, Math.ceil(cw), Math.ceil(rh));
       }
     });
+  }
+  // ---- (1.3.0) the Wi-Fi sniffer ------------------------------------------------------------------------------
+  // Tabs: Access points, Clients, Channels, Security, Export, Settings. Its own 2 s timer (not startPoll: a filter
+  // being typed in must not stop the tables) fetches the status and the open tab's list and PATCHES what is drawn:
+  // rows are kept by their address and their cells patched, so sort, filter, scroll, an open row and a selection
+  // stay; a table the user is at work in (isBusy) is left until the next tick. The Settings form is drawn once.
+  const WS_TABS = [['aps', 'Access points'], ['clients', 'Clients'], ['channels', 'Channels'], ['security', 'Security'], ['export', 'Export'], ['settings', 'Settings']];
+  const WS_CALL = { aps: 'aps', clients: 'clients', channels: 'channels', security: 'alerts' };
+  const WS_SEC = { Open: 'crit', WEP: 'crit', WPA: 'warn', WPA2: 'plain', 'WPA2/WPA3': 'ok', WPA3: 'ok', OWE: 'info' };
+  const WS_KIND = { deauth_flood: 'Deauthentication flood', disassoc_flood: 'Disassociation flood', beacon_flood: 'Beacon flood',
+    evil_twin: 'Evil twin', weak_twin: 'Twin with weaker security', new_ap: 'New access point', probe_flood: 'Probe flood', eapol: 'WPA handshake seen' };
+  function wsPage(page, ctx) {
+    const r = route();
+    const t = WS_TABS.find((x) => x[0] === r.parts[2]);
+    ctx.ws = { tab: t ? t[0] : 'aps', st: null, data: {}, sort: {}, filter: {}, open: new Set(), views: {} };
+    ctx.wsTop = h('div.ws-top');
+    ctx.wsTabs = h('div.tabs.ws-tabs', { role: 'tablist' });
+    ctx.wsBody = h('div.ws-body');
+    add(page, [ctx.wsTop, ctx.wsTabs, ctx.wsBody]);
+    for (const [k, label] of WS_TABS) {
+      const b = h('button', { type: 'button', role: 'tab', 'data-tab': k }, label);
+      b.addEventListener('click', () => { ctx.ws.tab = k; history.replaceState(null, '', '#/m/wifisniff/' + k); wsShowTab(ctx); wsTick(ctx); });
+      ctx.wsTabs.appendChild(b);
+    }
+    wsShowTab(ctx);
+    wsTick(ctx);
+    clearInterval(S.wsTimer);
+    S.wsTimer = setInterval(() => {
+      if (ctx.token !== S.pageToken) { clearInterval(S.wsTimer); return; }
+      if (document.hidden || !$('#sheet').hidden) return;
+      wsTick(ctx);
+    }, 2000);
+  }
+  async function wsTick(ctx) {
+    if (ctx.ws.ticking) return;
+    ctx.ws.ticking = true;
+    try {
+      const st = await api('/m/wifisniff/x/status').catch(() => null);
+      if (ctx.token !== S.pageToken) return;
+      if (st) ctx.ws.st = st;
+      const call = WS_CALL[ctx.ws.tab];
+      const tab = ctx.ws.tab;
+      if (call && st && st.enabled) {
+        const d = await api('/m/wifisniff/x/' + call).catch(() => null);
+        if (ctx.token !== S.pageToken) return;
+        if (d) ctx.ws.data[tab] = d;
+      }
+      wsDrawTop(ctx);
+      if (tab === ctx.ws.tab) wsUpdate(ctx);
+    } finally { ctx.ws.ticking = false; }
+  }
+  function wsShowTab(ctx) {
+    for (const b of ctx.wsTabs.children) { const on = b.dataset.tab === ctx.ws.tab; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); }
+    const ws = ctx.ws;
+    if (!ws.views[ws.tab]) ws.views[ws.tab] = ({ aps: wsApsView, clients: wsClientsView, channels: wsChannelsView, security: wsSecurityView, export: wsExportView, settings: wsSettingsView })[ws.tab](ctx);
+    clear(ctx.wsBody);
+    ctx.wsBody.appendChild(ws.views[ws.tab].el);
+    wsUpdate(ctx);
+  }
+  function wsUpdate(ctx) {
+    const v = ctx.ws.views[ctx.ws.tab];
+    if (v && v.update) v.update(ctx.ws.data[ctx.ws.tab] || {}, ctx.ws.st || {});
+  }
+  // the status card: built once, patched
+  function wsDrawTop(ctx) {
+    const st = ctx.ws.st || {}, m = ctx.d.module;
+    let t = ctx.wsTopParts;
+    if (!t) {
+      t = ctx.wsTopParts = { chip: h('span.badge'), sub: h('div.ent-sub'), stats: {}, off: h('div') };
+      const box = h('div.stats.ws-stats');
+      for (const [k, label] of [['frames', 'Frames heard'], ['aps', 'Access points'], ['stations', 'Stations'], ['channel', 'Channel now'],
+        ['dropped', 'Dropped (queue full)'], ['memory', 'Tables'], ['learn', 'Learning trusted APs']]) {
+        const b = h('b');
+        t.stats[k] = { el: h('div.stat', h('span', label), b), b };
+        box.appendChild(t.stats[k].el);
+      }
+      add(ctx.wsTop, h('div.card.ws-head',
+        h('div.row.ws-headrow', h('div.ent-icon.on', icon('wifi')),
+          h('div', { style: 'min-width:0;flex:1' }, h('div.ws-name', h('span.ent-name', 'Wi-Fi sniffer'), t.chip), t.sub),
+          moduleToggle(m)),
+        t.off, box,
+        h('div.help.ws-legal', icon('shield'), ' Monitor only your own home and networks. Nothing of a frame\'s payload is ever read or kept: management and control frames, and of data frames the 802.11 header only. WPA handshakes are counted, never stored.')));
+    }
+    const on = st.enabled, active = st.active;
+    patch(t.chip, st.chip || (on ? 'Sniffer' : 'Off'));
+    t.chip.className = 'badge ' + (active ? 'info' : on ? 'warn' : 'plain');
+    patch(t.sub, !on ? 'Off. Switch it on here or choose "Sniffer" on the Wi-Fi page: the Wi-Fi mode.'
+      : !active ? (st.radio === 'sniffer_wait' ? 'Waiting: Wi-Fi is the station now (Ethernet has no address, or Wi-Fi is joining).' : 'Starting...')
+        : st.hopping ? 'Hopping ' + (st.channels || []).length + ' channels, ' + st.dwell_ms + ' ms each, while Ethernet carries the network.'
+          : st.radio === 'sniffer_same' ? 'Wi-Fi carries the network: listening on the station\'s channel only (no hopping).' : 'Listening on one channel.');
+    const set = (k, v) => patch(t.stats[k].b, v);
+    set('frames', active || st.frames ? String(st.frames || 0) : '-');
+    set('aps', st.aps !== undefined ? String(st.aps) + (st.memory ? ' of ' + st.memory.aps_max : '') : '-');
+    set('stations', st.stations !== undefined ? String(st.stations) + (st.memory ? ' of ' + st.memory.stations_max : '') : '-');
+    set('channel', active ? String(st.channel) : '-');
+    set('dropped', String(st.dropped || 0));
+    set('memory', st.memory && st.memory.tables_kb ? st.memory.tables_kb + ' KB' + (st.pcap && st.pcap.on ? ' + pcap ' + bytes(st.pcap.capacity) : '') : '-');
+    set('learn', st.learn_left ? dur(st.learn_left) + ' left' : 'done');
+    t.stats.learn.el.hidden = !active;
+    if (on !== t.wasOn) {
+      t.wasOn = on;
+      clear(t.off);
+      if (!on) add(t.off, banner('info', 'info', h('b', 'The sniffer is off. '), 'It needs Ethernet carrying the network (then the radio hops the 2.4 GHz channels) or, on a board without Ethernet, Wi-Fi connected (then it listens on that one channel). Its tables cost ', st.memory && st.memory.aps_max ? '' : 'a few', ' KB of PSRAM while on.'));
+    }
+  }
+  // A live table: rows kept by key, cells patched; click a header to sort, the filter above it filters at once.
+  function wsTable(ctx, name, cols, keyOf, detail, empty) {
+    const ws = ctx.ws;
+    const def = cols.find((c) => c.def) || cols[0];
+    const srt = ws.sort[name] || (ws.sort[name] = { k: def.k, dir: def.desc ? -1 : 1 });
+    const filter = h('input.ws-filter', { type: 'search', placeholder: 'Filter', 'aria-label': 'Filter the ' + name, value: ws.filter[name] || '', autocomplete: 'off', spellcheck: 'false' });
+    const count = h('span.dim.small.ws-count');
+    const thead = h('tr'), tbody = h('tbody');
+    const wrap = h('div.ws-tw', h('table.ws-table', h('thead', thead), tbody));
+    const emptyRow = h('tr.ws-empty', h('td', { colspan: cols.length }, empty));
+    const rows = new Map();
+    let last = [];
+    for (const c of cols) {
+      const th = h('th' + (c.r ? '.r' : '') + (c.hp ? '.hide-phone' : ''), { tabindex: '0', title: 'Sort by ' + c.label }, c.label, h('span.ws-ar'));
+      const go = () => { if (srt.k === c.k) srt.dir = -srt.dir; else { srt.k = c.k; srt.dir = c.desc ? -1 : 1; } mark(); draw(last, true); };
+      th.addEventListener('click', go);
+      th.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      c.th = th;
+      thead.appendChild(th);
+    }
+    function mark() { for (const c of cols) { c.th.classList.toggle('sorted', c.k === srt.k); c.th.dataset.dir = c.k === srt.k ? (srt.dir > 0 ? 'asc' : 'desc') : ''; } }
+    mark();
+    filter.addEventListener('input', () => { ws.filter[name] = filter.value; draw(last, true); });
+    function makeRow(k) {
+      const tr = h('tr.ws-row', { tabindex: '0' });
+      const cells = cols.map((c) => {
+        const v = h('span.v'), s = c.sub ? h('span.s') : null;
+        tr.appendChild(h('td' + (c.r ? '.r' : '') + (c.hp ? '.hide-phone' : '') + (c.mono ? '.mo' : ''), v, s));
+        return { v, s };
+      });
+      const e = { tr, cells, dt: null, dc: null };
+      const toggle = () => { if (!detail) return; if (ws.open.has(k)) ws.open.delete(k); else ws.open.add(k); draw(last, true); };
+      tr.addEventListener('click', (ev) => { if (!ev.target.closest('button,a,input') && !(window.getSelection && String(window.getSelection()).length)) toggle(); });
+      tr.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') toggle(); });
+      return e;
+    }
+    function fill(e, r, k) {
+      cols.forEach((c, i) => {
+        const x = e.cells[i];
+        patch(x.v, c.text(r));
+        const cls = 'v' + (c.cls ? ' ' + (c.cls(r) || '') : '');
+        if (x.v.className !== cls) x.v.className = cls;
+        if (x.s) patch(x.s, c.sub(r) || '');
+      });
+      const open = detail && ws.open.has(k);
+      e.tr.classList.toggle('open', !!open);
+      if (open) {
+        if (!e.dt) { e.dc = h('td', { colspan: cols.length }); e.dt = h('tr.ws-detail', e.dc); }
+        const key = JSON.stringify(r);
+        if (e.dk !== key) { e.dk = key; clear(e.dc); add(e.dc, detail(r)); }
+      } else if (e.dt) { e.dt.remove(); e.dt = null; e.dk = null; }
+    }
+    function draw(list, force) {
+      last = list || [];
+      if (!force && isBusy(wrap)) return;           // a pointer, a selection or a button in the table: next tick
+      const q = filter.value.trim().toLowerCase();
+      const c = cols.find((x) => x.k === srt.k) || def;
+      const val = (r) => (c.sort ? c.sort(r) : String(c.text(r)).toLowerCase());
+      const shown = last.filter((r) => !q || cols.some((cc) => String(cc.text(r)).toLowerCase().includes(q) || (cc.sub && String(cc.sub(r) || '').toLowerCase().includes(q))));
+      shown.sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * srt.dir || (keyOf(a) < keyOf(b) ? -1 : 1); });
+      patch(count, q ? shown.length + ' of ' + last.length : String(last.length));
+      const keep = new Set();
+      let at = tbody.firstChild;
+      for (const r of shown) {
+        const k = keyOf(r);
+        keep.add(k);
+        let e = rows.get(k);
+        if (!e) { e = makeRow(k); rows.set(k, e); }
+        fill(e, r, k);
+        if (e.tr !== at) tbody.insertBefore(e.tr, at); else at = at.nextSibling;
+        at = e.tr.nextSibling;
+        if (e.dt) { if (e.dt !== at) tbody.insertBefore(e.dt, at); at = e.dt.nextSibling; }
+      }
+      for (const [k, e] of rows) if (!keep.has(k)) { e.tr.remove(); if (e.dt) e.dt.remove(); rows.delete(k); }
+      if (!shown.length) { if (emptyRow.parentNode !== tbody) tbody.appendChild(emptyRow); patch(emptyRow.firstChild, q && last.length ? 'Nothing matches the filter.' : empty); }
+      else if (emptyRow.parentNode) emptyRow.remove();
+    }
+    const bar = h('div.ws-bar', h('label.ws-search', icon('search'), filter), count);
+    return { bar, wrap, draw, filter };
+  }
+  function wsAgo(s) { return s < 5 ? 'now' : s < 60 ? s + ' s' : s < 3600 ? Math.floor(s / 60) + ' min' : Math.floor(s / 3600) + ' h'; }
+  function wsSsid(a) { return a.hidden ? (a.ssid ? a.ssid + ' (hidden)' : '(hidden network)') : a.ssid; }
+  function wsApsView(ctx) {
+    const t = wsTable(ctx, 'access points', [
+      { k: 'ssid', label: 'Network', text: wsSsid, sub: (a) => [a.vendor || (a.random ? 'randomised address' : ''), a.trusted ? 'trusted' : a.watched ? 'not trusted' : ''].filter(Boolean).join(' · '), cls: (a) => a.watched && !a.trusted ? 'warn-t' : a.hidden ? 'dim' : '' },
+      { k: 'bssid', label: 'BSSID', mono: true, hp: true, text: (a) => a.bssid },
+      { k: 'ch', label: 'Ch', r: true, text: (a) => a.ch || '-', sort: (a) => a.ch },
+      { k: 'rssi', label: 'Signal', r: true, def: true, desc: true, text: (a) => dbm(a.rssi), sort: (a) => a.rssi, sub: (a) => a.min + ' / ' + a.max },
+      { k: 'sec', label: 'Security', text: (a) => a.sec, cls: (a) => 'badge ' + (WS_SEC[a.sec] || 'plain'), sub: (a) => [a.pmf ? 'PMF ' + a.pmf : '', a.ent ? 'Enterprise' : '', a.wps ? 'WPS' : ''].filter(Boolean).join(' · ') },
+      { k: 'std', label: 'Standard', hp: true, text: (a) => '802.11' + a.std, sub: (a) => a.width + ' MHz' + (a.streams ? ' · ' + a.streams + ' stream' + (a.streams > 1 ? 's' : '') : '') },
+      { k: 'clients', label: 'Clients', r: true, desc: true, text: (a) => String(a.clients) + (a.bss_sta !== undefined ? ' (' + a.bss_sta + ')' : ''), sort: (a) => a.clients },
+      { k: 'bps', label: 'Beacons/s', r: true, hp: true, desc: true, text: (a) => fmtNum(a.bps, 1), sort: (a) => a.bps },
+      { k: 'ago', label: 'Last seen', r: true, text: (a) => wsAgo(a.ago), sort: (a) => a.ago },
+    ], (a) => a.bssid, (a) => wsApDetail(ctx, a), 'No access points heard yet.');
+    const el = h('div.card.ws-card', t.bar, t.wrap);
+    return { el, update: (d) => t.draw(d.items || []) };
+  }
+  function wsApDetail(ctx, a) {
+    const trust = a.watched ? h('button.small', { type: 'button', onclick: (e) => withBusy(e.currentTarget, async () => {
+      await api('/m/wifisniff/x/trust', { bssid: a.bssid, trusted: !a.trusted });
+      toast(a.trusted ? 'No longer trusted: ' + a.bssid : 'Trusted: ' + a.bssid, 'ok');
+      wsTick(ctx);
+    }) }, icon(a.trusted ? 'x' : 'shield'), a.trusted ? 'Do not trust' : 'Trust this access point') : null;
+    return h('div.ws-det', kv([['BSSID', h('span.mono', a.bssid)], ['Vendor', a.vendor || (a.random ? 'a locally administered (randomised) address' : 'not in the table')],
+      ['SSID', a.hidden ? (a.ssid ? a.ssid + ' (hidden, named by a probe response)' : 'hidden') : a.ssid], ['Channel', a.ch + ' · ' + a.width + ' MHz'],
+      ['Security', a.sec + (a.ent ? ', Enterprise (802.1X)' : '') + (a.pmf ? ', PMF ' + a.pmf : ', no PMF')], ['Standard', '802.11' + a.std + (a.streams ? ', ' + a.streams + ' spatial stream' + (a.streams > 1 ? 's' : '') : '')],
+      ['Signal', dbm(a.rssi) + ' (min ' + a.min + ', max ' + a.max + ')'], ['Beacon interval', a.bi + ' TU (' + Math.round(a.bi * 1.024) + ' ms), ' + fmtNum(a.bps, 1) + ' heard per second'],
+      ['Country', a.cc], ['Stations', a.clients + ' seen' + (a.bss_sta !== undefined ? ', ' + a.bss_sta + ' by its BSS Load' : '') + (a.bss_util !== undefined ? ', channel ' + a.bss_util + ' % busy by its own count' : '')],
+      ['First seen', wsAgo(a.seen) + ' ago'], ['Watched', a.watched ? (a.trusted ? 'one of your networks, trusted' : 'one of your networks, NOT trusted') : '']]), trust);
+  }
+  function wsClientsView(ctx) {
+    const t = wsTable(ctx, 'clients', [
+      { k: 'mac', label: 'Station', mono: true, text: (c) => c.mac, sub: (c) => c.random ? 'randomised address' : c.vendor || '' },
+      { k: 'net', label: 'Network', text: (c) => c.ssid || (c.bssid ? c.bssid : 'not associated'), cls: (c) => c.bssid ? '' : 'dim' },
+      { k: 'rssi', label: 'Signal', r: true, desc: true, text: (c) => c.rssi ? dbm(c.rssi) : '-', sort: (c) => c.rssi || -200 },
+      { k: 'fps', label: 'Frames/s', r: true, desc: true, def: true, text: (c) => fmtNum(c.fps, 1), sort: (c) => c.fps },
+      { k: 'bytes', label: 'Volume', r: true, hp: true, desc: true, text: (c) => c.bytes < 1024 ? c.bytes + ' B' : bytes(c.bytes), sort: (c) => c.bytes, sub: (c) => c.frames + ' frames' },
+      { k: 'probes', label: 'Searches for', hp: true, text: (c) => (c.probes || []).join(', '), cls: () => 'dim' },
+      { k: 'ago', label: 'Last seen', r: true, text: (c) => wsAgo(c.ago), sort: (c) => c.ago },
+    ], (c) => c.mac, null, 'No stations heard yet.');
+    const note = h('div.help.ws-note', icon('info'), ' Phones and laptops use a randomised address per network (and change it): one device can show up as several. The volume counts the frames\' lengths only; no payload is read.');
+    const el = h('div.card.ws-card', t.bar, t.wrap, note);
+    return { el, update: (d) => t.draw(d.items || []) };
+  }
+  function wsChannelsView(ctx) {
+    const head = h('div.ws-chhead');
+    const chart = h('canvas.ws-chart', { 'aria-label': 'Wi-Fi channels: utilisation and frames' });
+    const hint = h('div');
+    const t = wsTable(ctx, 'channels', [
+      { k: 'ch', label: 'Channel', def: true, text: (c) => String(c.ch), sort: (c) => c.ch },
+      { k: 'util', label: 'Air time', r: true, desc: true, text: (c) => fmtNum(c.util, 1) + ' %', sort: (c) => c.util },
+      { k: 'fps', label: 'Frames/s', r: true, desc: true, text: (c) => fmtNum(c.fps, 1), sort: (c) => c.fps },
+      { k: 'aps', label: 'APs', r: true, desc: true, text: (c) => String(c.aps), sort: (c) => c.aps },
+      { k: 'mix', label: 'Mgmt / ctrl / data', r: true, hp: true, text: (c) => c.mgmt + ' / ' + c.ctrl + ' / ' + c.data, sort: (c) => c.frames },
+      { k: 'noise', label: 'Noise', r: true, hp: true, text: (c) => c.noise !== undefined ? dbm(Math.round(c.noise)) : '-', sort: (c) => c.noise || -200 },
+      { k: 'load', label: 'Overlap load', r: true, hp: true, text: (c) => fmtNum(c.load, 1), sort: (c) => c.load },
+      { k: 'listen', label: 'Listened', r: true, hp: true, text: (c) => dur(c.listen_s || 0), sort: (c) => c.listen_s },
+    ], (c) => String(c.ch), null, 'No channel listened to yet.');
+    const big = {};
+    for (const [k, label] of [['recommend', 'Quietest for a new network'], ['busiest', 'Busiest'], ['own', 'Your network']]) {
+      big[k] = h('b.efr-big');
+      head.appendChild(h('div', h('span.dim', label + ' '), big[k]));
+    }
+    const el = h('div', h('div.card.ws-card', head, chart, h('div.efr-legend.small.dim', h('span.k.lv', 'air time %'), h('span.k.pk', 'frames/s'), h('span.k.wf', 'your channel'), h('span.k.rc', 'recommended')), hint),
+      h('div', { style: 'height:16px' }), h('div.card.ws-card', t.bar, t.wrap));
+    return { el, update: (d) => {
+      patch(big.recommend, d.recommend ? String(d.recommend) : '-');
+      patch(big.busiest, d.busiest ? String(d.busiest) : '-');
+      patch(big.own, d.own ? String(d.own) : '-');
+      const key = d.hint || '';
+      if (hint.dataset.k !== key) { hint.dataset.k = key; clear(hint); if (key) add(hint, banner('warn', 'alert', key)); }
+      t.draw(d.items || []);
+      if (d.items && d.items.length) requestAnimationFrame(() => wsChart(chart, d));
+    } };
+  }
+  function wsChart(c, d) {
+    const narrow = (c.clientWidth || 600) < 520;
+    const [g, w, H] = efrCanvas(c, narrow ? 180 : 220);
+    const css = getComputedStyle(document.documentElement);
+    const dim = css.getPropertyValue('--dim').trim() || '#8B94A3', line = css.getPropertyValue('--line').trim() || '#262C37';
+    const items = d.items || [], n = items.length;
+    const L = narrow ? 30 : 38, R = 8, T = 14, B = 22, pw = w - L - R, ph = H - T - B;
+    const y = (v) => T + (1 - Math.max(0, Math.min(100, v)) / 100) * ph;
+    const maxF = Math.max(10, ...items.map((x) => x.fps || 0));
+    g.font = '11px system-ui, sans-serif';
+    g.strokeStyle = line;
+    g.fillStyle = dim;
+    for (let v = 0; v <= 100; v += 25) { g.beginPath(); g.moveTo(L, y(v) + 0.5); g.lineTo(w - R, y(v) + 0.5); g.stroke(); g.fillText(v + '%', 2, y(v) + 4); }
+    const bw = pw / n;
+    items.forEach((x, i) => {
+      const x0 = L + i * bw + bw * 0.15, ww = bw * 0.7;
+      if (x.ch === d.own) { g.fillStyle = 'rgba(88,166,255,.10)'; g.fillRect(L + i * bw, T, bw, ph); }
+      g.fillStyle = x.ch === d.recommend ? '#3FB950' : efrColor(-100 + Math.min(60, x.util));
+      g.fillRect(x0, y(x.util), ww, T + ph - y(x.util));
+      // frames/s: a tick
+      g.fillStyle = 'rgba(230,233,239,.85)';
+      g.fillRect(x0, T + ph - (x.fps / maxF) * ph - 1, ww, 2);
+      g.fillStyle = x.ch === d.recommend ? '#3FB950' : x.ch === d.own ? '#58A6FF' : dim;
+      const lab = String(x.ch);
+      g.fillText(lab, L + i * bw + bw / 2 - g.measureText(lab).width / 2, H - 6);
+      if (x.aps && !narrow) { g.fillStyle = dim; const a = x.aps + ' AP'; g.fillText(a, L + i * bw + bw / 2 - g.measureText(a).width / 2, Math.max(T + 10, y(x.util) - 4)); }
+    });
+  }
+  function wsSecurityView(ctx) {
+    const sum = h('div.ws-kinds');
+    const list = h('div.list.ws-alerts');
+    const items = new Map();
+    const learn = h('div.help');
+    const el = h('div.ws-stack', h('div.card.ws-card', h('h2', icon('shield'), 'Security monitor'), learn, sum),
+      h('div.card.ws-card', h('h2', icon('alert'), 'Alerts', h('span.right.dim.small', 'newest first')), list));
+    return { el, update: (d, st) => {
+      if (isBusy(el)) return;
+      clear(sum);
+      const pk = d.per_kind || {};
+      for (const k of Object.keys(WS_KIND)) add(sum, h('div.ws-kind' + (pk[k] ? '.hit' : ''), h('b', String(pk[k] || 0)), h('span', WS_KIND[k])));
+      patch(learn, (st.learn_left ? 'Learning your access points for ' + dur(st.learn_left) + ' more: until then, the access points of your networks are trusted as they appear. ' : '') +
+        'Your networks: the SSIDs in Settings (default: the gateway\'s own Wi-Fi). ' + (d.sent !== undefined ? d.sent + ' alerts sent to ZIGMon' + (d.held_back ? ', ' + d.held_back + ' lost to the rate limit' : '') + '. ' : '') +
+        (d.eapol ? d.eapol + ' WPA handshake frames seen (counted only).' : ''));
+      const rows = d.items || [];
+      if (!rows.length && !items.size) { if (!list.firstChild) list.appendChild(h('div.empty', icon('shield'), 'No alerts. Deauthentication floods, evil twins of your networks, beacon and probe floods show up here.')); return; }
+      if (list.firstChild && list.firstChild.classList && list.firstChild.classList.contains('empty')) clear(list);
+      const keep = new Set();
+      let at = list.firstChild;
+      for (const a of rows) {
+        keep.add(a.seq);
+        let e = items.get(a.seq);
+        if (!e) {
+          const when = h('span.dim.small');
+          e = { el: h('div.item.ws-alert.' + a.level, h('span.badge.' + (a.level === 'info' ? 'plain' : a.level), WS_KIND[a.kind] || a.kind),
+            h('div', { style: 'min-width:0;flex:1' }, h('div.t', a.text), h('div.s', [a.mac ? 'From ' + a.mac : '', a.target ? (a.target === 'FF:FF:FF:FF:FF:FF' ? 'to every station' : 'to ' + a.target) : '', 'channel ' + a.ch].filter(Boolean).join(' · '))), when), when };
+          items.set(a.seq, e);
+        }
+        patch(e.when, a.at ? fmtTime(a.at, true) : wsAgo(a.ago) + ' ago');
+        if (e.el !== at) list.insertBefore(e.el, at); else at = at.nextSibling;
+        at = e.el.nextSibling;
+      }
+      for (const [k, e] of items) if (!keep.has(k)) { e.el.remove(); items.delete(k); }
+    } };
+  }
+  function wsExportView(ctx) {
+    const info = h('div.stats');
+    const parts = {};
+    for (const [k, label] of [['records', 'Frames kept'], ['bytes', 'File size'], ['cap', 'Ring buffer']]) { parts[k] = h('b'); info.appendChild(h('div.stat', h('span', label), parts[k])); }
+    const dl = h('button.primary', { type: 'button' }, icon('download'), 'Download pcap');
+    dl.addEventListener('click', () => withBusy(dl, () => download({ what: 'wifipcap' }, true, 'Download the Wi-Fi capture',
+      'It lists the networks and devices around you (addresses, names they search for). No payload and no key material is in it. Keep it private.')));
+    const clr = h('button', { type: 'button', onclick: (e) => withBusy(e.currentTarget, async () => {
+      if (!await confirmSheet('Clear what the sniffer knows?', 'The access points, stations, channel counts, alerts and the captured frames are forgotten; it starts afresh.', 'Clear', 'danger')) return;
+      await api('/m/wifisniff/x/clear', {});
+      toast('Cleared', 'ok');
+      wsTick(ctx);
+    }) }, icon('trash'), 'Clear all');
+    const off = h('div');
+    const el = h('div.card.ws-card', h('h2', icon('download'), 'Capture (pcap)'),
+      h('div.help', 'A pcap file (radiotap, link type 127) for Wireshark: the management and control frames, and of data frames the 802.11 header only - never a payload; a WPA handshake\'s frames are cut to their header too. A ring in PSRAM: the oldest frames go first. The admin password is asked again; the link works once.'),
+      off, info, h('div.card-foot.between', clr, dl));
+    return { el, update: (d, st) => {
+      const p = st.pcap || {};
+      patch(parts.records, String(p.records || 0));
+      patch(parts.bytes, bytes(p.bytes || 0));
+      patch(parts.cap, p.on ? bytes(p.capacity) : 'off');
+      dl.disabled = !p.on || !p.records;
+      const why = !p.psram ? 'This board has no PSRAM: no room for a capture.' : !p.setting ? 'Off in Settings ("Keep frames for the pcap download").' : !st.enabled ? 'The sniffer is off.' : '';
+      if (off.dataset.k !== why) { off.dataset.k = why; clear(off); if (why) add(off, banner('info', 'info', why)); }
+    } };
+  }
+  function wsSettingsView(ctx) {
+    const sc = ctx.d.schema || {}, vals = ctx.d.settings || {};
+    const fields = (sc.settings || []).filter((f) => f.key !== 'enabled' && f.type !== 'objects');
+    const form = h('form');
+    const fg = h('div.form-grid');
+    for (const f of fields) fg.appendChild(fieldEl(f, vals[f.key], 'edit'));
+    // presence by Wi-Fi: the tracked devices
+    const rows = h('div.ws-tracks');
+    const addRow = (t) => {
+      const nm = textIn(t.name, { maxlength: 32, placeholder: 'Living-room TV', 'aria-label': 'Name' });
+      const mc = textIn(t.mac, { maxlength: 17, placeholder: 'AA:BB:CC:DD:EE:FF', 'aria-label': 'MAC address', class: 'mono' });
+      const aw = h('input', { type: 'number', min: 1, max: 120, value: t.away || 10, 'aria-label': 'Away after (minutes)', inputmode: 'numeric' });
+      const row = h('div.ws-track', nm, mc, h('label.ws-away', aw, h('span.dim.small', 'min')), h('button.small.ghost', { type: 'button', title: 'Remove', onclick: () => row.remove() }, icon('trash')));
+      row._get = () => ({ name: nm.value.trim(), mac: mc.value.trim(), away: Number(aw.value) || 10, id: t.id || undefined });
+      rows.appendChild(row);
+    };
+    for (const t of vals.tracked || []) addRow(t);
+    const save = h('button.primary', { type: 'submit' }, 'Save settings');
+    add(form, [fg, h('div.sub-h', { style: 'margin-top:18px' }, icon('presence'), 'Presence by Wi-Fi: tracked devices'),
+      h('div.help', 'Fixed devices only: modern phones and laptops randomise their MAC address, so they cannot be followed this way (and should not be). A device is "here" while heard within its minutes.'),
+      rows, h('button.small', { type: 'button', onclick: () => addRow({}) }, icon('plus'), 'Add a device'),
+      h('div.card-foot', { style: 'padding-top:4px' }, save)]);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      withBusy(save, async () => {
+        const body = readForm(form, fields, 'edit');
+        body.tracked = Array.from(rows.children).map((r) => r._get()).filter((x) => x.name || x.mac);
+        await api('/m/wifisniff/settings', body);
+        ctx.d = await api('/m/wifisniff');
+        toast('Saved', 'ok');
+      });
+    });
+    return { el: h('div.card.ws-card', h('h2', icon('cog'), 'Settings'), form), update: null };
   }
   async function lrRefresh(ctx, force) {
     const d = await api('/m/lightremote').catch(() => null);

@@ -120,10 +120,16 @@ static const Option kDns[] = {{"auto", "Automatic"}, {"manual", "Manual"}, {null
 static const Option kDate[] = {{"dmy", "28.11.2026"}, {"mdy", "11/28/2026"}, {"ymd", "2026-11-28"}, {nullptr, nullptr}};
 static const Option kLevels[] = {{"error", "error"}, {"warn", "warn"}, {"info", "info"}, {"debug", "debug"}, {nullptr, nullptr}};
 
+// (1.3.0) the Wi-Fi mode (core_wifimode.h): off = the network priority eth_only
+static const Option kWifiModes[] = {{"client", "Client (join the network)"}, {"off", "Off (Ethernet only)"},
+                                    {"sniffer", "Sniffer (while Ethernet carries the network)"}, {nullptr, nullptr}};
 static const Field kWifi[] = {
     TXT("ssid", "Network (SSID)", 32, "The Wi-Fi network to join, 1-32 bytes."),
     SEC("password", "Wi-Fi password", 63,
         "8-63 characters. Empty keeps the stored one. Tried first: back to the old network after 60 s unless connected."),
+    SEL("mode", "Wi-Fi mode", kWifiModes,
+        "Off and Sniffer need Ethernet with an address (Off is the network priority Ethernet only). Without Ethernet the "
+        "sniffer listens on the station's channel only."),
 };
 static const Field kNet[] = {
     SEL("mode", "Address", kModes, "DHCP, or a static address (then IP, mask and gateway)."),
@@ -228,6 +234,7 @@ static const Prefix kPrefixes[] = {
     {"time", "NTP interval", "ntp_interval"}, {"time", "ntp_interval", "ntp_interval"},
     {"time", "NTP", "ntp"},            {"time", "ntp", "ntp"},            {"time", "time zone", "tz"},
     {"time", "date format", "date"},
+    {"wifi", "mode", "mode"},          {"wifi", "Wi-Fi off", "mode"},     {"wifi", "the sniffer", "mode"},
     {"wifi", "SSID", "ssid"},          {"wifi", "a WPA password", "password"}, {"wifi", "password", "password"},
     {"system", "hostname", "hostname"}, {"system", "name", "name"},   {"system", "level", "log_level"},
     {"eth", "priority", "priority"},   {"eth", "address:", "mode"},       {"eth", "IP address", "ip"},

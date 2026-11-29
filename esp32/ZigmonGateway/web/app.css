@@ -979,3 +979,79 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
 .efr-tile.on { border-color: var(--info); background: rgba(88, 166, 255, .07); }
 .efr-tile button { flex: none; align-self: flex-start; }
 .efr-mode h2 .badge { white-space: normal; text-align: right; }
+
+
+/* (1.3.0) the Wi-Fi mode (the Wi-Fi page) and the Wi-Fi sniffer's page */
+.wm-card { margin-bottom: var(--gap); }
+.wm-tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-bottom: 12px; }
+.wm-tile { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 6px; text-align: left; height: auto; min-height: 0; padding: 14px 16px; border-radius: 12px; white-space: normal; line-height: 1.4; }
+.wm-tile.on { border-color: rgba(63, 185, 80, .55); background: rgba(63, 185, 80, .07); opacity: 1; }
+.wm-tile:disabled:not(.on) { opacity: .7; cursor: not-allowed; }
+.wm-ic svg { width: 22px; height: 22px; color: var(--info); }
+.wm-t { font-weight: 650; font-size: 15px; display: flex; align-items: center; gap: 8px; color: var(--text); }
+.wm-s { font-size: 13px; color: var(--dim); }
+.wm-why { display: flex; gap: 6px; font-size: 12.5px; color: var(--warn); }
+.wm-why.info { color: var(--info); }
+.wm-why svg, .wm-card .help svg { width: 15px; height: 15px; flex: none; vertical-align: -3px; }
+.ws-head { margin-bottom: var(--gap); }
+.ws-headrow { gap: 14px; align-items: center; margin-bottom: 12px; }
+.ws-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ws-name .ent-name { flex: none; }
+.ws-stats { margin-top: 6px; }
+.ws-legal { margin: 14px 0 0; }
+.ws-legal svg { width: 15px; height: 15px; vertical-align: -3px; color: var(--ok); }
+.ws-tabs { overflow-x: auto; }
+.ws-tabs button { white-space: nowrap; flex: 1 0 auto; }
+.ws-stack { display: grid; gap: var(--gap); }
+.ws-card { min-width: 0; }
+.ws-bar { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
+.ws-search { display: flex; align-items: center; gap: 8px; flex: 1; max-width: 420px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; }
+.ws-search svg { width: 16px; height: 16px; color: var(--dim); flex: none; }
+.ws-search input { border: 0; background: transparent; min-height: 38px; padding: 0; flex: 1; min-width: 0; box-shadow: none; }
+.ws-count { margin-left: auto; }
+.ws-tw { overflow-x: auto; max-height: 70vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; }
+.ws-table { width: 100%; border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.ws-table th { position: sticky; top: 0; z-index: 1; text-align: left; color: var(--dim); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; background: var(--panel2); cursor: pointer; user-select: none; }
+.ws-table :is(th, td) { padding: 8px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: top; }
+.ws-table .r { text-align: right; }
+.ws-table th.sorted { color: var(--text); }
+.ws-table th .ws-ar::after { content: ''; margin-left: 4px; }
+.ws-table th.sorted[data-dir="asc"] .ws-ar::after { content: '\25B2'; font-size: 9px; }
+.ws-table th.sorted[data-dir="desc"] .ws-ar::after { content: '\25BC'; font-size: 9px; }
+.ws-table td .s { display: block; font-size: 11.5px; color: var(--dim); margin-top: 2px; font-family: inherit; }
+.ws-table td.mo .v { font-family: var(--mono); font-size: 12.5px; }
+.ws-table td .v.dim { color: var(--dim); }
+.ws-table td .v.warn-t { color: var(--warn); }
+.ws-table td .v.badge { display: inline-flex; }
+.ws-row { cursor: pointer; }
+.ws-row:hover td { background: rgba(255, 255, 255, .02); }
+.ws-row.open td { background: rgba(88, 166, 255, .06); }
+.ws-row:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+.ws-detail td { background: var(--panel2); white-space: normal; }
+.ws-det { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: flex-start; }
+.ws-det .kv { flex: 1 1 420px; margin: 0; }
+.ws-empty td { text-align: center; color: var(--dim); padding: 26px 12px; white-space: normal; }
+.ws-note { margin: 12px 0 0; }
+.ws-note svg { width: 15px; height: 15px; vertical-align: -3px; }
+.ws-chhead { display: flex; flex-wrap: wrap; gap: 8px 28px; align-items: baseline; margin-bottom: 10px; }
+.ws-chart { width: 100%; display: block; }
+.efr-legend .rc::before { background: #3FB950; }
+.ws-kinds { margin-top: 14px; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.ws-kind { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.ws-kind b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+.ws-kind span { font-size: 12.5px; color: var(--dim); }
+.ws-kind.hit { border-color: rgba(210, 153, 34, .45); background: rgba(210, 153, 34, .06); }
+.ws-alert { align-items: flex-start; gap: 12px; }
+.ws-alert .badge { flex: none; }
+.ws-alert .t { white-space: normal; }
+.ws-tracks { display: grid; gap: 8px; margin: 8px 0 10px; }
+.ws-track { display: grid; grid-template-columns: 1fr 200px 110px auto; gap: 8px; align-items: center; }
+.ws-away { display: flex; align-items: center; gap: 6px; }
+.ws-away input { width: 70px; }
+@media (max-width: 600px) {
+  .ws-track { grid-template-columns: 1fr 1fr; }
+  .ws-table :is(th, td) { padding: 7px 8px; }
+  .ws-tw { max-height: none; }
+  .ws-bar { flex-wrap: wrap; }
+  .ws-search { max-width: none; }
+}

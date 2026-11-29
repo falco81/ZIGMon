@@ -1,0 +1,736 @@
+// ZIGMon ESP32 Gateway - what the Wi-Fi sniffer knows (see core_wifisniffdb.h). Portable.
+#include "core_wifisniffdb.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace gw {
+namespace wsniff {
+
+namespace {
+const uint8_t ZERO[6] = {0, 0, 0, 0, 0, 0};
+const uint8_t BCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+inline bool same(const uint8_t* a, const uint8_t* b) { return memcmp(a, b, 6) == 0; }
+inline bool zero(const uint8_t* a) { return same(a, ZERO); }
+void cpy(char* d, size_t cap, const char* s) {
+  size_t i = 0;
+  for (; s && s[i] && i + 1 < cap; i++) d[i] = s[i];
+  d[i] = 0;
+}
+}  // namespace
+
+const char* alertName(uint8_t k) {
+  static const char* const N[N_ALERT_KINDS] = {"deauth_flood", "disassoc_flood", "beacon_flood", "evil_twin",
+                                               "weak_twin", "new_ap", "probe_flood", "eapol"};
+  return k < N_ALERT_KINDS ? N[k] : "?";
+}
+
+const char* alertLevel(uint8_t k) {
+  switch (k) {
+    case A_DEAUTH: case A_DISASSOC: case A_WEAK_TWIN: return "crit";
+    case A_BEACON_FLOOD: case A_EVIL_TWIN: case A_PROBE_FLOOD: return "warn";
+    default: return "info";
+  }
+}
+
+// ---- Detector ---------------------------------------------------------------------------------------
+
+void Detector::reset() { memset(s_, 0, sizeof s_); }
+
+bool Detector::hit(const uint8_t key[6], uint32_t nowMs, uint16_t threshold, uint32_t holdMs, uint32_t* count) {
+  Slot* s = nullptr;
+  Slot* oldest = nullptr;
+  for (auto& x : s_)
+    if (x.used && same(x.key, key)) { s = &x; break; }
+  if (!s)
+    for (auto& x : s_) {
+      if (!x.used) { oldest = &x; break; }
+      if (!oldest || (int32_t)(x.start - oldest->start) < 0) oldest = &x;
+    }
+  if (!s) {
+    s = oldest;
+    memset(s, 0, sizeof *s);
+    memcpy(s->key, key, 6);
+    s->used = true;
+    s->start = nowMs;
+  }
+  if (nowMs - s->start >= WINDOW_MS) {
+    s->start = nowMs;
+    s->count = 0;
+  }
+  s->count++;
+  if (count) *count = s->count;
+  if (!threshold || s->count < threshold) return false;
+  if (s->fired && nowMs - s->firedAt < holdMs) return false;
+  s->fired = true;
+  s->firedAt = nowMs;
+  return true;
+}
+
+// ---- Hopper -----------------------------------------------------------------------------------------
+
+void Hopper::configure(const uint8_t* channels, size_t n, uint16_t dwellMs, uint8_t fixed) {
+  n_ = 0;
+  for (size_t i = 0; i < n && n_ < MAX_CH; i++)
+    if (channels[i] >= 1 && channels[i] <= MAX_CH) ch_[n_++] = channels[i];
+  dwell_ = dwellMs < 50 ? 50 : dwellMs;
+  fixed_ = fixed <= MAX_CH ? fixed : 0;
+  i_ = 0;
+  started_ = false;
+  cur_ = fixed_ ? fixed_ : n_ ? ch_[0] : 1;
+}
+
+bool Hopper::due(uint32_t nowMs, uint8_t* next) {
+  if (!started_) {   // the first call: go to the first channel now
+    started_ = true;
+    since_ = nowMs;
+    *next = cur_;
+    return true;
+  }
+  if (!hopping() || nowMs - since_ < dwell_) return false;
+  i_ = (i_ + 1) % n_;
+  cur_ = ch_[i_];
+  since_ = nowMs;
+  *next = cur_;
+  return true;
+}
+
+size_t parseChannels(const char* s, uint8_t maxCh, uint8_t out[MAX_CH]) {
+  bool on[MAX_CH + 1] = {};
+  if (!s) return 0;
+  const char* p = s;
+  while (*p) {
+    while (*p == ' ' || *p == ',' || *p == ';') p++;
+    if (!*p) break;
+    char* e;
+    long a = strtol(p, &e, 10);
+    if (e == p) return 0;
+    long b = a;
+    p = e;
+    while (*p == ' ') p++;
+    if (*p == '-') {
+      p++;
+      b = strtol(p, &e, 10);
+      if (e == p) return 0;
+      p = e;
+    }
+    if (a < 1 || b < a || b > maxCh) return 0;
+    for (long c = a; c <= b; c++) on[c] = true;
+    while (*p == ' ') p++;
+    if (*p && *p != ',' && *p != ';') return 0;
+  }
+  size_t n = 0;
+  for (uint8_t c = 1; c <= maxCh && c <= MAX_CH; c++)
+    if (on[c]) out[n++] = c;
+  return n;
+}
+
+uint8_t maxChannelFor(const char* cc) {
+  if (!cc || !cc[0]) return 13;
+  if (cc[0] == 'J' && cc[1] == 'P') return 14;
+  if ((cc[0] == 'U' && cc[1] == 'S') || (cc[0] == 'C' && cc[1] == 'A') || (cc[0] == 'T' && cc[1] == 'W')) return 11;
+  return 13;
+}
+
+// ---- Db: setup -----------------------------------------------------------------------------------------
+
+void Db::init(Ap* aps, size_t maxAps, Station* stas, size_t maxStas, const Config& cfg) {
+  aps_ = aps;
+  maxAps_ = aps ? maxAps : 0;
+  stas_ = stas;
+  maxStas_ = stas ? maxStas : 0;
+  cfg_ = cfg;
+  memset(tr_, 0, sizeof tr_);
+  trChanged_ = 0;
+  clear();
+}
+
+void Db::clear() {
+  if (aps_) memset(aps_, 0, sizeof(Ap) * maxAps_);
+  if (stas_) memset(stas_, 0, sizeof(Station) * maxStas_);
+  memset(ch_, 0, sizeof ch_);
+  memset(learned_, 0, sizeof learned_);
+  nLearned_ = 0;
+  memset(bestRank_, 0, sizeof bestRank_);
+  memset(pmfReq_, 0, sizeof pmfReq_);
+  memset(ring_, 0, sizeof ring_);
+  head_ = nAlerts_ = 0;
+  outSeq_ = seq_;
+  memset(perKind_, 0, sizeof perKind_);
+  deauth_.reset();
+  disassoc_.reset();
+  probe_.reset();
+  memset(held_, 0, sizeof held_);
+  deauthAll_ = disAll_ = newAps_ = 0;
+  eapol_ = frames_ = apEvicted_ = staEvicted_ = 0;
+}
+
+void Db::setConfig(const Config& cfg) {
+  cfg_ = cfg;
+  memset(bestRank_, 0, sizeof bestRank_);
+  memset(pmfReq_, 0, sizeof pmfReq_);
+  for (size_t i = 0; i < maxAps_; i++) {
+    Ap& a = aps_[i];
+    if (!a.used) continue;
+    a.trusted = watched(a.info.ssid) && trusted(a.bssid);
+    int w = watchIndex(a.info.ssid);
+    if (a.trusted && w >= 0) {
+      uint8_t r = (uint8_t)(secRank(a.info.sec) + 1);
+      if (r > bestRank_[w]) bestRank_[w] = r;
+      pmfReq_[w] = pmfReq_[w] || a.info.pmfRequired;
+    }
+  }
+}
+
+void Db::started(uint32_t nowS) { startS_ = nowS; }
+
+void Db::learn(const uint8_t bssid[6]) {
+  if (trusted(bssid)) return;
+  if (nLearned_ < MAX_TRUST) memcpy(learned_[nLearned_++], bssid, 6);
+}
+
+void Db::trustOwn(const uint8_t bssid[6]) {
+  if (bssid && !zero(bssid)) learn(bssid);
+}
+
+bool Db::trusted(const uint8_t bssid[6]) const {
+  for (uint8_t i = 0; i < cfg_.nTrust && i < MAX_TRUST; i++)
+    if (same(cfg_.trust[i], bssid)) return true;
+  for (uint8_t i = 0; i < nLearned_; i++)
+    if (same(learned_[i], bssid)) return true;
+  return false;
+}
+
+int Db::watchIndex(const char* ssid) const {
+  if (!ssid || !ssid[0]) return -1;
+  for (size_t i = 0; i < MAX_WATCH; i++)
+    if (cfg_.watch[i][0] && strcmp(cfg_.watch[i], ssid) == 0) return (int)i;
+  return -1;
+}
+
+bool Db::watched(const char* ssid) const { return watchIndex(ssid) >= 0; }
+
+// ---- Db: tables ------------------------------------------------------------------------------------------
+
+Ap* Db::apFor(const uint8_t bssid[6], uint32_t nowS, bool create, bool* isNew) {
+  *isNew = false;
+  Ap* freeA = nullptr;
+  Ap* oldest = nullptr;
+  for (size_t i = 0; i < maxAps_; i++) {
+    Ap& a = aps_[i];
+    if (a.used && same(a.bssid, bssid)) return &a;
+    if (!a.used) { if (!freeA) freeA = &a; }
+    else if (!oldest || (int32_t)(a.lastS - oldest->lastS) < 0) oldest = &a;
+  }
+  if (!create || !maxAps_) return nullptr;
+  Ap* a = freeA;
+  if (!a) { a = oldest; apEvicted_++; }
+  memset(a, 0, sizeof *a);
+  memcpy(a->bssid, bssid, 6);
+  a->used = true;
+  a->firstS = a->lastS = nowS;
+  *isNew = true;
+  return a;
+}
+
+Station* Db::staFor(const uint8_t mac[6], uint32_t nowS, bool create) {
+  Station* freeS = nullptr;
+  Station* oldest = nullptr;
+  for (size_t i = 0; i < maxStas_; i++) {
+    Station& s = stas_[i];
+    if (s.used && same(s.mac, mac)) return &s;
+    if (!s.used) { if (!freeS) freeS = &s; }
+    else if (!oldest || (int32_t)(s.lastS - oldest->lastS) < 0) oldest = &s;
+  }
+  if (!create || !maxStas_ || isMulticast(mac) || zero(mac)) return nullptr;
+  bool tmp;
+  if (const_cast<Db*>(this)->apFor(mac, nowS, false, &tmp)) return nullptr;   // an access point is not a station
+  Station* s = freeS;
+  if (!s) { s = oldest; staEvicted_++; }
+  memset(s, 0, sizeof *s);
+  memcpy(s->mac, mac, 6);
+  s->used = true;
+  s->firstS = s->lastS = nowS;
+  return s;
+}
+
+const Ap* Db::findAp(const uint8_t bssid[6]) const {
+  for (size_t i = 0; i < maxAps_; i++)
+    if (aps_[i].used && same(aps_[i].bssid, bssid)) return &aps_[i];
+  return nullptr;
+}
+
+const Station* Db::findStation(const uint8_t mac[6]) const {
+  for (size_t i = 0; i < maxStas_; i++)
+    if (stas_[i].used && same(stas_[i].mac, mac)) return &stas_[i];
+  return nullptr;
+}
+
+size_t Db::apCount() const {
+  size_t n = 0;
+  for (size_t i = 0; i < maxAps_; i++) n += aps_[i].used;
+  return n;
+}
+
+size_t Db::stationCount() const {
+  size_t n = 0;
+  for (size_t i = 0; i < maxStas_; i++) n += stas_[i].used;
+  return n;
+}
+
+size_t Db::stationSummary(bool share, size_t* randomised, char* macs, size_t macsCap, char* probes, size_t probesCap) const {
+  size_t n = 0, rnd = 0, ml = 0, pl = 0;
+  if (macsCap) macs[0] = 0;
+  if (probesCap) probes[0] = 0;
+  for (size_t i = 0; i < maxStas_; i++) {
+    const Station& s = stas_[i];
+    if (!s.used) continue;
+    n++;
+    rnd += isRandomised(s.mac);
+    if (!share) continue;
+    char m[18];
+    macStr(s.mac, m);
+    if (ml + 18 + 1 < macsCap) ml += (size_t)snprintf(macs + ml, macsCap - ml, "%s%s", ml ? "," : "", m);
+    for (uint8_t k = 0; k < s.nProbes && k < PROBES_PER_STA; k++) {
+      const char* p = s.probes[k];
+      size_t L = strlen(p);
+      bool have = false;
+      for (const char* q = probes; pl && (q = strstr(q, p)) != nullptr; q++)
+        if ((q == probes || q[-1] == ',') && (q[L] == ',' || q[L] == 0)) { have = true; break; }
+      if (!have && L && pl + L + 2 < probesCap) pl += (size_t)snprintf(probes + pl, probesCap - pl, "%s%s", pl ? "," : "", p);
+    }
+  }
+  if (randomised) *randomised = rnd;
+  return n;
+}
+
+// ---- Db: alerts -------------------------------------------------------------------------------------------
+
+bool Db::held(uint8_t kind, const uint8_t* mac, uint32_t nowMs) {
+  const uint8_t* k = mac ? mac : ZERO;
+  Held* slot = nullptr;
+  Held* oldest = nullptr;
+  for (auto& x : held_)
+    if (x.used && x.kind == kind && same(x.mac, k)) { slot = &x; break; }
+  if (!slot)
+    for (auto& x : held_) {
+      if (!x.used) { oldest = &x; break; }
+      if (!oldest || (int32_t)(x.atMs - oldest->atMs) < 0) oldest = &x;
+    }
+  if (slot && nowMs - slot->atMs < cfg_.holdS * 1000u) return true;
+  if (!slot) slot = oldest;
+  slot->used = true;
+  slot->kind = kind;
+  memcpy(slot->mac, k, 6);
+  slot->atMs = nowMs;
+  return false;
+}
+
+void Db::raise(uint8_t kind, uint8_t ch, const uint8_t* mac, const uint8_t* target, uint32_t count, const char* ssid,
+               uint8_t sec, uint32_t nowS, uint32_t unixS, uint32_t nowMs) {
+  (void)nowMs;
+  Alert& a = ring_[head_];
+  memset(&a, 0, sizeof a);
+  a.seq = ++seq_;
+  a.at = unixS;
+  a.mono = nowS;
+  a.kind = kind;
+  a.channel = ch;
+  if (mac) memcpy(a.mac, mac, 6);
+  if (target) memcpy(a.target, target, 6);
+  a.count = count;
+  cpy(a.ssid, sizeof a.ssid, ssid);
+  a.sec = sec;
+  head_ = (head_ + 1) % MAX_ALERTS;
+  if (nAlerts_ < MAX_ALERTS) nAlerts_++;
+  if (kind < N_ALERT_KINDS) perKind_[kind]++;
+}
+
+const Alert* Db::alert(size_t i) const {
+  if (i >= nAlerts_) return nullptr;
+  return &ring_[(head_ + MAX_ALERTS - 1 - i) % MAX_ALERTS];
+}
+
+bool Db::takeOutgoing(uint32_t nowS, Alert* out) {
+  if (nowS - outWinS_ >= 60) {
+    outWinS_ = nowS;
+    outInWin_ = 0;
+  }
+  // overwritten in the ring before they went out: lost (counted)
+  const Alert* oldest = nAlerts_ ? alert(nAlerts_ - 1) : nullptr;
+  if (oldest && (int32_t)(oldest->seq - outSeq_) > 1) {
+    outDropped_ += oldest->seq - outSeq_ - 1;
+    outSeq_ = oldest->seq - 1;
+  }
+  for (size_t i = nAlerts_; i-- > 0;) {   // the oldest first
+    const Alert* a = alert(i);
+    if ((int32_t)(a->seq - outSeq_) <= 0) continue;
+    if (strcmp(alertLevel(a->kind), "info") == 0) { outSeq_ = a->seq; continue; }
+    if (outInWin_ >= cfg_.maxOutPerMin) return false;   // the rest waits for the next minute
+    outSeq_ = a->seq;
+    outInWin_++;
+    *out = *a;
+    return true;
+  }
+  return false;
+}
+
+// ---- Db: frames -------------------------------------------------------------------------------------------
+
+void Db::seenMac(const uint8_t* mac, int8_t rssi, uint32_t nowS) {
+  if (!mac) return;
+  for (size_t i = 0; i < MAX_TRACK; i++) {
+    Track& t = tr_[i];
+    if (!t.used || !same(t.mac, mac)) continue;
+    t.lastS = nowS ? nowS : 1;
+    t.rssi = rssi;
+    if (!t.here) {
+      t.here = true;
+      trChanged_ |= (uint8_t)(1u << i);
+    }
+  }
+}
+
+void Db::onListen(uint8_t ch, uint32_t us) {
+  if (ch >= 1 && ch <= MAX_CH) ch_[ch].listenUs += us;
+}
+
+void Db::onBeacon(const Meta& m, const Header& h, const uint8_t* f, size_t n, uint32_t nowS, uint32_t unixS) {
+  ApInfo info;
+  if (!parseBeacon(f, n, &info)) return;
+  if (!info.channel) info.channel = m.channel;
+  const bool beacon = h.subtype == ST_BEACON;
+  bool isNew;
+  Ap* a = apFor(h.a3, nowS, true, &isNew);
+  if (!a) return;
+  if (isNew) {
+    a->info = info;
+    a->dwellAtFirstMs = (uint32_t)(ch_[info.channel <= MAX_CH ? info.channel : 0].listenUs / 1000);
+    a->rssiMin = a->rssiMax = m.rssi;
+    if (m.ms - newApsStart_ >= WINDOW_MS) { newApsStart_ = m.ms; newAps_ = 0; }
+    newAps_++;
+    if (cfg_.beaconFlood && newAps_ >= cfg_.beaconFlood && !held(A_BEACON_FLOOD, nullptr, m.ms))
+      raise(A_BEACON_FLOOD, m.channel, nullptr, nullptr, newAps_, nullptr, 0, nowS, unixS, m.ms);
+  } else if (beacon) {
+    char keep[33];
+    memcpy(keep, a->info.ssid, sizeof keep);
+    a->info = info;
+    if (info.hidden && a->revealed) memcpy(a->info.ssid, keep, sizeof keep);
+  } else if (a->info.hidden && !info.hidden) {   // a probe response names a hidden network
+    a->revealed = true;
+    memcpy(a->info.ssid, info.ssid, sizeof info.ssid);
+  } else if (!a->info.hidden) {
+    a->info = info;
+  }
+  a->rssi16 = smoothRssi(a->rssi16, m.rssi, isNew);
+  a->rssiLast = m.rssi;
+  if (m.rssi < a->rssiMin) a->rssiMin = m.rssi;
+  if (m.rssi > a->rssiMax) a->rssiMax = m.rssi;
+  a->lastS = nowS;
+  a->frames++;
+  if (beacon) {
+    a->beacons++;
+    if (m.channel <= MAX_CH) ch_[m.channel].beacons++;
+  }
+  // the security monitor: your SSIDs on other BSSIDs
+  const char* name = a->info.ssid;
+  int w = watchIndex(name);
+  if (w >= 0) {
+    bool tr = trusted(a->bssid);
+    if (!tr && cfg_.nTrust == 0 && nowS - startS_ < cfg_.learnS) {
+      learn(a->bssid);
+      tr = true;
+    }
+    a->trusted = tr;
+    if (tr) {
+      uint8_t r = (uint8_t)(secRank(info.sec) + 1);
+      if (r > bestRank_[w]) bestRank_[w] = r;
+      if (info.pmfRequired) pmfReq_[w] = true;
+    } else {
+      bool weaker = bestRank_[w] && (secRank(info.sec) + 1 < bestRank_[w] || (pmfReq_[w] && !info.pmfRequired));
+      uint8_t kind = weaker ? A_WEAK_TWIN : A_EVIL_TWIN;
+      if (!held(kind, a->bssid, m.ms)) raise(kind, info.channel, a->bssid, nullptr, 1, name, info.sec, nowS, unixS, m.ms);
+    }
+  } else {
+    a->trusted = false;
+  }
+  if (isNew && !a->trusted && cfg_.channelMask && info.channel <= MAX_CH && (cfg_.channelMask & (1u << info.channel)) &&
+      nowS - startS_ >= cfg_.learnS && !held(A_NEW_AP, a->bssid, m.ms))
+    raise(A_NEW_AP, info.channel, a->bssid, nullptr, 1, name, info.sec, nowS, unixS, m.ms);
+}
+
+void Db::onFrame(const Meta& m, const uint8_t* f, size_t n, uint32_t nowS, uint32_t unixS) {
+  frames_++;
+  Header h;
+  if (!parseHeader(f, n, &h)) return;
+  uint8_t chn = m.channel >= 1 && m.channel <= MAX_CH ? m.channel : 0;
+  Channel& c = ch_[chn];
+  c.frames++;
+  c.busyUs += airtimeUs((uint16_t)(m.len + 4), m.sigMode, m.rate, m.mcs, m.cwb, m.sgi);
+  if (m.noise) {
+    c.noiseSum += m.noise;
+    c.noiseN++;
+  }
+  if (h.a2) seenMac(h.a2, m.rssi, nowS);
+  if (h.type == T_CTRL) {
+    c.ctrl++;
+    return;
+  }
+  if (h.type == T_MGMT) {
+    c.mgmt++;
+    uint32_t cnt = 0;
+    switch (h.subtype) {
+      case ST_BEACON:
+      case ST_PROBE_RESP:
+        onBeacon(m, h, f, n, nowS, unixS);
+        return;
+      case ST_PROBE_REQ: {
+        char ssid[33];
+        bool wild;
+        Station* s = staFor(h.a2, nowS, true);
+        if (s && parseProbeReq(f, n, ssid, &wild) && !wild) {
+          bool have = false;
+          for (uint8_t i = 0; i < s->nProbes && i < PROBES_PER_STA; i++)
+            if (strcmp(s->probes[i], ssid) == 0) have = true;
+          if (!have) {
+            memcpy(s->probes[s->nProbes % PROBES_PER_STA], ssid, sizeof ssid);
+            if (s->nProbes < 255) s->nProbes++;
+          }
+        }
+        if (s) {
+          s->frames++;
+          s->bytes += m.len;
+          s->rssi16 = smoothRssi(s->rssi16, m.rssi, s->frames == 1);
+          s->rssiLast = m.rssi;
+          s->lastS = nowS;
+        }
+        if (probe_.hit(h.a2, m.ms, cfg_.probeFlood, cfg_.holdS * 1000u, &cnt))
+          raise(A_PROBE_FLOOD, chn, h.a2, nullptr, cnt, nullptr, 0, nowS, unixS, m.ms);
+        return;
+      }
+      case ST_DEAUTH:
+      case ST_DISASSOC: {
+        const bool de = h.subtype == ST_DEAUTH;
+        Detector& d = de ? deauth_ : disassoc_;
+        const Ap* ap = findAp(h.a3);
+        const char* ssid = ap ? ap->info.ssid : nullptr;
+        uint8_t kind = de ? A_DEAUTH : A_DISASSOC;
+        if (d.hit(h.a2, m.ms, cfg_.deauthThreshold, cfg_.holdS * 1000u, &cnt))
+          raise(kind, chn, h.a2, h.a1, cnt, ssid, 0, nowS, unixS, m.ms);
+        // spoofed from many addresses: all of them together (the frames no single transmitter's flood explains)
+        uint32_t& all = de ? deauthAll_ : disAll_;
+        uint32_t& start = de ? deauthAllStart_ : disAllStart_;
+        if (m.ms - start >= WINDOW_MS) { start = m.ms; all = 0; }
+        if (cnt < cfg_.deauthThreshold) all++;
+        if (cfg_.deauthThreshold && all >= 3u * cfg_.deauthThreshold && !held(kind, nullptr, m.ms))
+          raise(kind, chn, nullptr, BCAST, all, nullptr, 0, nowS, unixS, m.ms);
+        return;
+      }
+      default: {
+        // association, authentication, action frames: a station talking to an AP
+        if (!same(h.a2, h.a3)) {
+          Station* s = staFor(h.a2, nowS, true);
+          if (s) {
+            s->frames++;
+            s->bytes += m.len;
+            s->rssi16 = smoothRssi(s->rssi16, m.rssi, s->frames == 1);
+            s->rssiLast = m.rssi;
+            s->lastS = nowS;
+            if ((h.subtype == ST_ASSOC_REQ || h.subtype == ST_REASSOC_REQ || h.subtype == ST_AUTH) && !isMulticast(h.a3))
+              memcpy(s->bssid, h.a3, 6);
+          }
+        }
+        return;
+      }
+    }
+  }
+  if (h.type != T_DATA) return;
+  c.data++;
+  const uint8_t *sta, *apm;
+  if (stationOf(h, &sta, &apm)) {
+    Station* s = staFor(sta, nowS, true);
+    if (s) {
+      s->frames++;
+      s->bytes += m.len;
+      if (h.toDs) {   // the station sent it: its signal
+        s->rssi16 = smoothRssi(s->rssi16, m.rssi, s->frames == 1);
+        s->rssiLast = m.rssi;
+      }
+      s->lastS = nowS;
+      memcpy(s->bssid, apm, 6);
+    }
+    bool tmp;
+    Ap* ap = apFor(apm, nowS, false, &tmp);
+    if (ap) {
+      ap->frames++;
+      if (h.fromDs) ap->lastS = nowS;
+    }
+  }
+  if (isEapol(f, n)) {
+    eapol_++;
+    const uint8_t* b = bssidOf(h);
+    if (cfg_.alertEapol && b && !held(A_EAPOL, b, m.ms)) {
+      const Ap* ap = findAp(b);
+      raise(A_EAPOL, chn, b, h.toDs ? h.a2 : h.a1, eapol_, ap ? ap->info.ssid : nullptr, 0, nowS, unixS, m.ms);
+    }
+  }
+}
+
+// ---- Db: once a second -------------------------------------------------------------------------------------
+
+void Db::tick(uint32_t nowS) {
+  for (uint8_t i = 1; i <= MAX_CH; i++) {
+    Channel& c = ch_[i];
+    uint64_t dl = c.listenUs - c.listenAtTick;
+    if (dl < 50000) continue;   // not listened to long enough since the last tick
+    uint64_t db = c.busyUs - c.busyAtTick;
+    float u = (float)(db * 100.0 / (double)dl);
+    if (u > 100) u = 100;
+    float fps = (float)((c.frames - c.framesAtTick) * 1e6 / (double)dl);
+    bool first = c.listenAtTick == 0;
+    c.util = first ? u : c.util * 0.7f + u * 0.3f;
+    c.fps = first ? fps : c.fps * 0.7f + fps * 0.3f;
+    c.busyAtTick = c.busyUs;
+    c.listenAtTick = c.listenUs;
+    c.framesAtTick = c.frames;
+  }
+  for (size_t i = 0; i < maxStas_; i++) {
+    Station& s = stas_[i];
+    if (!s.used) continue;
+    float f = (float)(s.frames - s.framesAtTick);
+    s.fps = s.framesAtTick == 0 && s.fps == 0 ? f : s.fps * 0.7f + f * 0.3f;
+    s.framesAtTick = s.frames;
+  }
+  for (size_t i = 0; i < maxAps_; i++) {
+    Ap& a = aps_[i];
+    if (!a.used) continue;
+    uint16_t n = 0;
+    for (size_t k = 0; k < maxStas_; k++)
+      if (stas_[k].used && same(stas_[k].bssid, a.bssid) && nowS - stas_[k].lastS < 600) n++;
+    a.clients = n;
+    uint8_t ch = a.info.channel <= MAX_CH ? a.info.channel : 0;
+    uint32_t heardMs = (uint32_t)(ch_[ch].listenUs / 1000) - a.dwellAtFirstMs;
+    a.beaconRate = heardMs >= 1000 ? (float)a.beacons * 1000.0f / (float)heardMs : 0;
+  }
+  for (size_t i = 0; i < MAX_TRACK; i++) {
+    Track& t = tr_[i];
+    if (t.used && t.here && nowS - t.lastS > t.awayS) {
+      t.here = false;
+      trChanged_ |= (uint8_t)(1u << i);
+    }
+  }
+}
+
+float Db::noise(uint8_t ch) const {
+  if (ch < 1 || ch > MAX_CH || !ch_[ch].noiseN) return 0;
+  return (float)ch_[ch].noiseSum / (float)ch_[ch].noiseN;
+}
+
+uint8_t Db::busiest(uint8_t maxCh) const {
+  uint8_t best = 0;
+  for (uint8_t c = 1; c <= maxCh && c <= MAX_CH; c++)
+    if (ch_[c].listenAtTick && (!best || ch_[c].util > ch_[best].util)) best = c;
+  return best;
+}
+
+float Db::overlapLoad(uint8_t c, uint8_t maxCh) const {
+  // 20 MHz channels 5 apart do not overlap; nearer ones the more the nearer
+  float apsOn[MAX_CH + 1] = {};
+  for (size_t i = 0; i < maxAps_; i++)
+    if (aps_[i].used && aps_[i].info.channel >= 1 && aps_[i].info.channel <= MAX_CH && aps_[i].rssi16 > -85 * 16)
+      apsOn[aps_[i].info.channel] += 1;
+  float s = 0;
+  for (uint8_t k = 1; k <= maxCh && k <= MAX_CH; k++) {
+    int d = abs((int)k - (int)c);
+    if (d >= 5) continue;
+    float w = (5 - d) / 5.0f;
+    s += w * (ch_[k].util + 2.0f * apsOn[k]);
+  }
+  return s;
+}
+
+uint8_t Db::recommend(uint8_t maxCh) const {
+  const uint8_t cand[4] = {1, 6, 11, 13};
+  uint8_t best = 0;
+  float bs = 0;
+  for (uint8_t c : cand) {
+    if (c > maxCh) continue;
+    float s = overlapLoad(c, maxCh);
+    if (!best || s < bs - 0.01f) { best = c; bs = s; }
+  }
+  return best;
+}
+
+// ---- presence by Wi-Fi -------------------------------------------------------------------------------------
+
+bool Db::setTracks(const Track* t, size_t n) {
+  if (n > MAX_TRACK) return false;
+  Track next[MAX_TRACK] = {};
+  for (size_t i = 0; i < n; i++) {
+    next[i] = t[i];
+    next[i].used = true;
+    next[i].here = false;
+    next[i].lastS = 0;
+    next[i].rssi = 0;
+    for (const Track& o : tr_)
+      if (o.used && same(o.mac, t[i].mac)) { next[i].here = o.here; next[i].lastS = o.lastS; next[i].rssi = o.rssi; }
+  }
+  memcpy(tr_, next, sizeof tr_);
+  trChanged_ = 0;
+  return true;
+}
+
+int Db::takeChangedTrack() {
+  for (int i = 0; i < (int)MAX_TRACK; i++)
+    if (trChanged_ & (1u << i)) {
+      trChanged_ &= (uint8_t)~(1u << i);
+      if (tr_[i].used) return i;
+    }
+  return -1;
+}
+
+// ---- the alerts' words -------------------------------------------------------------------------------------
+
+void alertText(const Alert& a, char* out, size_t cap) {
+  char m[18], t[18], ss[48] = "";
+  macStr(a.mac, m);
+  macStr(a.target, t);
+  if (a.ssid[0]) snprintf(ss, sizeof ss, " \"%s\"", a.ssid);
+  const bool anyMac = zero(a.mac);
+  const bool all = isBroadcast(a.target);
+  switch (a.kind) {
+    case A_DEAUTH:
+    case A_DISASSOC:
+      snprintf(out, cap, "%s flood: %lu frames in 10 s %s%s to %s%s (channel %u)",
+               a.kind == A_DEAUTH ? "Deauthentication" : "Disassociation", (unsigned long)a.count,
+               anyMac ? "from many addresses" : "from ", anyMac ? "" : m, all ? "every station" : t, ss, (unsigned)a.channel);
+      break;
+    case A_BEACON_FLOOD:
+      snprintf(out, cap, "Beacon flood: %lu new access points in 10 s (channel %u)", (unsigned long)a.count, (unsigned)a.channel);
+      break;
+    case A_EVIL_TWIN:
+      snprintf(out, cap, "Your network%s on an unknown access point %s (channel %u, %s): an evil twin, or a new access point of yours",
+               ss, m, (unsigned)a.channel, secName(a.sec));
+      break;
+    case A_WEAK_TWIN:
+      snprintf(out, cap, "Your network%s with weaker security (%s) on an unknown access point %s (channel %u)", ss,
+               secName(a.sec), m, (unsigned)a.channel);
+      break;
+    case A_NEW_AP:
+      snprintf(out, cap, "New access point %s%s on watched channel %u (%s)", m, ss, (unsigned)a.channel, secName(a.sec));
+      break;
+    case A_PROBE_FLOOD:
+      snprintf(out, cap, "Probe flood: %lu probe requests in 10 s from %s (channel %u)", (unsigned long)a.count, m,
+               (unsigned)a.channel);
+      break;
+    case A_EAPOL:
+      snprintf(out, cap, "WPA handshake (EAPOL) seen on %s%s, channel %u: counted only, no key data kept", m, ss,
+               (unsigned)a.channel);
+      break;
+    default: snprintf(out, cap, "?"); break;
+  }
+}
+
+}  // namespace wsniff
+}  // namespace gw

@@ -35,6 +35,7 @@ class WiFiClass {
   IPAddress dnsIP(uint8_t dns_no = 0);
   String macAddress();
   String BSSIDstr();
+  uint8_t* BSSID(uint8_t* bssid = nullptr);
   int32_t channel();
   bool setTxPower(wifi_power_t power);
   wifi_power_t getTxPower();

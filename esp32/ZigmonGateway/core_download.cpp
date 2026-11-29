@@ -27,7 +27,7 @@ namespace download {
 
 namespace {
 
-enum What : uint8_t { W_NONE = 0, W_IMAGE, W_PART, W_FLASH, W_LOG, W_COREDUMP };
+enum What : uint8_t { W_NONE = 0, W_IMAGE, W_PART, W_FLASH, W_LOG, W_COREDUMP, W_SOURCE };
 const uint32_t TTL_S = 60;
 const size_t PIECE = 4096;
 
@@ -39,8 +39,17 @@ struct Ticket {
   uint32_t addr, len;       // the flash range (image, part, flash, coredump); len for the log
   bool zeroNvs;
   char name[64];
+  const Source* src;        // (1.3.0) W_SOURCE
 };
 Ticket g_t;
+const Source* g_src[4];
+size_t g_nSrc = 0;
+
+// (1.3.0) a source's ticket that was never fetched: let it go
+void dropTicket() {
+  if (g_t.what == W_SOURCE && g_t.src && g_t.src->close) g_t.src->close();
+  memset(&g_t, 0, sizeof g_t);
+}
 volatile bool g_busy = false;
 
 bool readFlash(void*, uint32_t off, void* buf, size_t n) {
@@ -81,8 +90,15 @@ size_t nvsRanges(part::Range* out, size_t cap) {
 
 }  // namespace
 
+bool addSource(const Source* s) {
+  if (!s || g_nSrc >= sizeof g_src / sizeof g_src[0]) return false;
+  g_src[g_nSrc++] = s;
+  return true;
+}
+
 int offer(int slot, JsonObjectConst in, JsonObject out, String& err) {
   if (g_busy) { err = "a download is running: one at a time"; return 409; }
+  dropTicket();
   const char* w = in["what"] | "";
   const char* label = in["label"] | "";
   const char* pw = in["password"] | "";
@@ -133,8 +149,22 @@ int offer(int slot, JsonObjectConst in, JsonObject out, String& err) {
     t.what = W_COREDUMP;
     snprintf(t.name, sizeof t.name, "%s-coredump.bin", host);
   } else {
-    err = "what: image, part, flash, log or coredump";
-    return 400;
+    const Source* src = nullptr;
+    for (size_t i = 0; i < g_nSrc; i++)
+      if (strcmp(g_src[i]->what, w) == 0) src = g_src[i];
+    if (!src) { err = "what: image, part, flash, log or coredump"; return 400; }
+    needPw = src->password;
+    if (needPw && (auth::lockoutLeft() || !*pw || !auth::checkPassword(pw))) {
+      if (auth::lockoutLeft()) { err = "too many wrong passwords: wait a while"; return 429; }
+      LOGW("download", "%s: wrong password", w);
+      delay(1000);
+      err = "the admin password is needed for this download";
+      return 403;
+    }
+    needPw = false;
+    if (!src->open(t.name, sizeof t.name, &t.len, err)) return 409;
+    t.what = W_SOURCE;
+    t.src = src;
   }
   if (needPw) {
     if (auth::lockoutLeft()) { err = "too many wrong passwords: wait a while"; return 429; }
@@ -179,7 +209,7 @@ esp_err_t serve(httpd_req_t* req) {
     memset(&g_t, 0, sizeof g_t);   // once
     g_busy = true;
   }
-  httpd_resp_set_type(req, t.what == W_LOG ? "text/plain" : "application/octet-stream");
+  httpd_resp_set_type(req, t.what == W_LOG ? "text/plain" : t.what == W_SOURCE && t.src->mime ? t.src->mime : "application/octet-stream");
   char disp[96];
   snprintf(disp, sizeof disp, "attachment; filename=\"%s\"", t.name);
   httpd_resp_set_hdr(req, "Content-Disposition", disp);
@@ -199,12 +229,14 @@ esp_err_t serve(httpd_req_t* req) {
   while (e == ESP_OK && st.next(&off, &n, &z)) {
     if (z) memset(buf, 0, n);
     else if (t.what == W_LOG) n = (uint32_t)datafs::logRead(off, buf, n);
+    else if (t.what == W_SOURCE) n = (uint32_t)t.src->read(off, buf, n);
     else if (!readFlash(nullptr, t.addr + off, buf, n)) e = ESP_FAIL;
     if (e == ESP_OK && n) e = httpd_resp_send_chunk(req, (const char*)buf, (ssize_t)n);
-    if (t.what == W_LOG && !n) break;
+    if ((t.what == W_LOG || t.what == W_SOURCE) && !n) break;
     vTaskDelay(1);   // the idle task (and its watchdog) gets its turn
   }
   if (buf) bigFree(buf);
+  if (t.what == W_SOURCE && t.src->close) t.src->close();
   if (e == ESP_OK) e = httpd_resp_send_chunk(req, nullptr, 0);
   LOGI("download", "%s: %s after %lu s", t.name, e == ESP_OK ? "sent" : "broken off", (unsigned long)((millis() - t0) / 1000));
   g_busy = false;

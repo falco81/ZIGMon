@@ -20,6 +20,10 @@ const PAGES = [
   // networks (#/wifi) and the backup / restarts and recovery cards (#/system)
   ['gen', '#/m/gpio', 2000], ['gen', '#/m/i2c', 5000], ['gen', '#/m/onewire', 5000], ['gen', '#/m/localrules', 5000, 1],
   ['gen', '#/wifi', 0], ['gen', '#/system', 0], ['gen', '#/', 10000, 1],
+  // (1.3.0) the Wi-Fi mode, the Wi-Fi sniffer's tabs (its own 2 s timer patches the tables; the filters keep working)
+  ['wifioff', '#/wifi', 0], ['sniff', '#/wifi', 0], ['sniff', '#/m/wifisniff/aps', 2000, 1], ['sniff', '#/m/wifisniff/clients', 2000, 1],
+  ['sniff', '#/m/wifisniff/channels', 2000, 1], ['sniff', '#/m/wifisniff/security', 2000], ['sniff', '#/m/wifisniff/export', 2000],
+  ['sniff', '#/m/wifisniff/settings', 2000],
 ];
 
 // in the page: the fields a user types into, in document order

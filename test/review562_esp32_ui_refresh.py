@@ -5,8 +5,9 @@ it keeps refreshing and what I type disappears; I can't select and copy text eit
 The pages poll the gateway and draw their cards again. Against esp32/tests/webmock.py with CHURN=1 (the live numbers
 move on every answer, so every poll really draws something new), on every page - Overview, Wi-Fi, Network (Ethernet
 too), ZIGMon, System (storage, board), Firmware, and every module page: Yeelock, Status LED (RGB and the SLZB's own
-LEDs), BLE sensors, BLE presence, Infrared, 433 MHz, Light remotes, Board button, Gateway health, EFR32 radio, and
-(5.62) GPIO, I2C sensors, 1-Wire, local rules, the fallback Wi-Fi networks and the backup / recovery cards:
+LEDs), BLE sensors, BLE presence, Infrared, 433 MHz, Light remotes, Board button, Gateway health, EFR32 radio,
+(5.62) GPIO, I2C sensors, 1-Wire, local rules, the fallback Wi-Fi networks and the backup / recovery cards, and (1.3.0)
+the Wi-Fi mode and every tab of the Wi-Fi sniffer (its tables patched in place while a filter is typed in):
 
   * text typed into every field (and not saved) stays through three refreshes after the focus left it;
   * a focused field keeps its focus, value and caret through three refreshes, and typing goes on;
@@ -20,7 +21,7 @@ LEDs), BLE sensors, BLE presence, Infrared, 433 MHz, Light remotes, Board button
 
     python3 test/review562_esp32_ui_refresh.py < /dev/null
 
-Ports 21260-21265 and 21249 (webmock). The web UI as the firmware serves it (web_assets.h unpacked, with its CSP).
+Ports 21260-21265, 21249 and 21355-21356 (webmock). The web UI as the firmware serves it (web_assets.h unpacked, with its CSP).
 """
 import json
 import os
@@ -40,7 +41,8 @@ W = Path(tempfile.mkdtemp(prefix='zigmon-uirefresh-'))
 STATES = {'app': (21260, 'app'), 'efr': (21261, 'efr32-zigbee'), 'efr2': (21262, 'efr32-zigbee'),
           'slzb': (21263, 'slzb-max'), 'slzboff': (21264, 'slzb-max-off'), 'gen': (21265, 'generic-modules'),
           # (1.3.0) ZIGMon radio running: the Radio firmware card's offers and GitHub, the Diagnostics card
-          'efrok': (21249, 'efr32')}
+          'efrok': (21249, 'efr32'),
+          'sniff': (21355, 'sniffer-alerts'), 'wifioff': (21356, 'wifi-off')}   # (1.3.0) the Wi-Fi mode, the Wi-Fi sniffer
 PASSWORD = 'gateway pass 1'      # webmock's admin password
 bad = []
 
