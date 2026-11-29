@@ -85,7 +85,7 @@ class Efr:
         ready = self.state == 'ready'
         st = {'state': self.state, 'firmware': self.firmware,
               'firmware_label': {'zigmon': 'ZIGMon radio', 'ezsp': 'Zigbee NCP (EmberZNet, EZSP/ASH)'}.get(self.firmware, 'not checked yet'),
-              'note': {'ready': 'ZIGMon radio 1.0.0 answers', 'foreign': 'Zigbee NCP (EmberZNet, EZSP/ASH) runs (held in reset): install ZIGMon radio to use it',
+              'note': {'ready': 'ZIGMon radio 1.0.0 answers', 'foreign': 'Zigbee NCP (EmberZNet, EZSP/ASH) is installed on the EFR32 - kept in reset, as this mode doesn\'t use it. Install ZIGMon radio to use the chip.',
                        'flashing': 'installing over XMODEM (Gecko bootloader 2.04.02)', 'off': 'off'}.get(self.state, ''),
               'bootloader': '2.04.02' if self.state != 'off' else '', 'on': self.on,
               'counters': {'adverts': 48213 if ready else 0, 'gfsk': 0, 'sweeps': self.sweeps if ready else 0, 'lost': 3 if ready else 0,

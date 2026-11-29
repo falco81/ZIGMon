@@ -997,7 +997,7 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
 .ws-head { margin-bottom: var(--gap); }
 .ws-headrow { gap: 14px; align-items: center; margin-bottom: 12px; }
 .ws-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-.ws-name .ent-name { flex: none; }
+.ws-name b { flex: none; }
 .ws-stats { margin-top: 6px; }
 .ws-legal { margin: 14px 0 0; }
 .ws-legal svg { width: 15px; height: 15px; vertical-align: -3px; color: var(--ok); }

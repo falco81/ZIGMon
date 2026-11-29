@@ -76,7 +76,7 @@ struct Status {
   bool haveInfo;
   efr::Info info;           // the last INFO answer (state READY)
   char bootloader[16];      // the Gecko bootloader's version, when read
-  char note[96];            // the last problem, or what is going on
+  char note[176];           // the last problem, or what is going on
   uint32_t advs, gfsk, sweeps, lost, badFrames, requests, timeouts, resets;
   uint32_t bootRequests, bootTimeouts;   // (1.3.0) while it started (resets, pin discovery): not losses
   uint8_t pins[4];          // the EFR32's UART pins it reported (rx, tx, rts, cts)

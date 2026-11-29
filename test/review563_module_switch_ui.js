@@ -11,6 +11,10 @@ const cfg = JSON.parse(process.env.H_CFG);
 const out = {bad: [], said: [], checked: 0};
 const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); return cond; };
 const OWN = ['ir', 'rf433', 'lightremote', 'gpio', 'i2c', 'onewire', 'localrules'];   // ownsSwitch()
+// every module page there is, on both boards (the EFR32 radio on the SLZB only); the Wi-Fi sniffer switches by
+// /m/wifisniff/enabled (its page draws all of its settings, but the switch is the Wi-Fi mode's: not with them)
+const PAGES = ['yeelock', 'led', 'blesense', 'blepresence', 'button', 'health', 'ir', 'rf433', 'lightremote', 'gpio', 'i2c',
+  'onewire', 'localrules', 'wifisniff', 'blehid'];
 
 async function api(port, path, body) {
   const r = await fetch('http://127.0.0.1:' + port + '/api' + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
@@ -28,8 +32,10 @@ function layout() {
   const kids = b ? Array.from(b.children).map((k) => k.className) : [];
   const r = b && b.getBoundingClientRect(), tr = t && t.getBoundingClientRect();
   const masters = Array.from(view.querySelectorAll('input[type=checkbox]')).filter((x) => {
-    const l = (x.getAttribute('aria-label') || '') + ' ' + (x.title || '');
-    return !(b && b.contains(x)) && (/ on or off$/.test(l.trim()) || / on\/off$/.test(l.trim()) || x.closest('h2 .right')) &&
+    // (its aria-label or its title, each on its own: "Wi-Fi sniffer on/off" with the title "Wi-Fi sniffer: off")
+    const ls = [x.getAttribute('aria-label') || '', x.title || ''].map((v) => v.trim());
+    const l = ls.join(' ');
+    return !(b && b.contains(x)) && (ls.some((v) => / on or off$/.test(v) || / on\/off$/.test(v) || /^[^:]+: (on|off)$/.test(v) && !!name.trim() && v.startsWith(name.trim())) || x.closest('h2 .right')) &&
       !/second led|led2|link led/i.test(l) && !x.closest('.ent-card, .item, .lr-key, .grid .card .ent-head');
   }).map((x) => x.getAttribute('aria-label') || x.outerHTML.slice(0, 80));
   const banners = Array.from(view.querySelectorAll('.banner')).map((x) => x.textContent).filter((x) => / is off\./.test(x));
@@ -133,6 +139,7 @@ async function onePage(b, port, state, mod, vw) {
     for (const [state, port] of Object.entries(cfg.ports)) {
       const mods = (await api(port, '/modules')).modules;
       out.said.push(state + ': ' + mods.map((m) => m.id + (m.enabled ? '' : ' (off)')).join(', '));
+      for (const id of PAGES.concat(state === 'slzb' ? ['efr32radio'] : [])) ok(mods.some((m) => m.id === id), state + ': no module page ' + id + ' to check');
       for (const m of mods) {
         for (const vw of ['desktop', 'phone']) {
           await onePage(b, port, state, {id: m.id, name: m.name, on: m.enabled !== false}, vw);

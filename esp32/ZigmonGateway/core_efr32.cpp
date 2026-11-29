@@ -888,12 +888,14 @@ void doBootAs(int mode, uint32_t pingMs) {
   } else if (d.state == efr::MS_NO_ANSWER) {
     holdReset();
     setState(S_NO_ANSWER);
-    note("nothing answers (held in reset)");
+    note("The EFR32 doesn't answer; it is kept in reset.");
   } else {
     holdReset();   // quiet: it is no use to this mode running
     setState(S_FOREIGN);
-    if (mode == efr::MODE_ZIGMON) note("%s runs (held in reset): install ZIGMon radio to use it", efr::firmwareLabel(fw));
-    else note("%s runs (held in reset): switch to %s to install its image", efr::firmwareLabel(fw), mi.label);
+    if (mode == efr::MODE_ZIGMON)
+      note("%s is installed on the EFR32 - kept in reset, as this mode doesn't use it. Install ZIGMon radio to use the chip.",
+           efr::firmwareLabel(fw));
+    else note("%s is installed on the EFR32 - kept in reset; switch to %s to install its image.", efr::firmwareLabel(fw), mi.label);
   }
   LOGI(TAG, "radio mode %s: %s found", mi.id, efr::firmwareLabel(fw));
 }

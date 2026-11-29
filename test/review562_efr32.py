@@ -167,9 +167,12 @@ try:
     check(r2.get('state') == 'ready' and r2.get('firmware') == 'zigmon' and r2.get('version') == '1.0.0'
           and r2.get('temperature') == 31.8 and r2.get('best_zigbee') == 15 and r2.get('best_wifi') == 6, 'radio2: %r' % r2)
     check(r2.get('noise') == gw.efr_noise, 'the noise: %r' % r2.get('noise'))
+    old16 = (r2.get('noise') or [None] * 16)[15]
     gw.efr_noise = [-70] * 15 + ['loud']
     gw.efr_push()
-    r2 = until(lambda: (gwv() or {}).get('radio2') if ((gwv() or {}).get('radio2') or {}).get('noise', [0])[0] == -70 else None, 8) or {}
+    # (one state event per channel: wait for all 16, not the first - the last one is the value that is not a number)
+    r2 = until(lambda: (gwv() or {}).get('radio2') if (((gwv() or {}).get('radio2') or {}).get('noise') or [0])[:15] == [-70] * 15
+               and len(((gwv() or {}).get('radio2') or {}).get('noise') or []) == 16 and ((gwv() or {}).get('radio2') or {})['noise'][15] != old16 else None, 8) or {}
     check(r2.get('noise', [])[:15] == [-70] * 15 and r2.get('noise', [0])[15] is None, 'a value that is not a number: %r' % r2.get('noise'))
     gw.efr_state = 'foreign'
     gw.efr_push()

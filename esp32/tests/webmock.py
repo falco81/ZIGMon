@@ -2153,7 +2153,7 @@ class H(BaseHTTPRequestHandler):
         if p in ('/login', '/setup'):
             return self.send(200, {'ok': True, 'csrf': 'c' * 32})
         m = re.match(r'^/m/(\w+)/enabled$', p)
-        if m and body is not None and not (SLZB and m.group(1) == 'efr32radio') and m.group(1) not in gen.INFO and m.group(1) != 'blehid':   # (EFR32, 1.3 generic, blehid) their own, below
+        if m and body is not None and not (SLZB and m.group(1) == 'efr32radio') and m.group(1) not in gen.INFO and m.group(1) not in ('wifisniff', 'blehid'):   # (EFR32, 1.3 generic, the Wi-Fi sniffer: the Wi-Fi mode, blehid) their own, below
             ENABLED[m.group(1)] = bool(body.get('enabled'))
             if m.group(1) in ('ir', 'rf433', 'lightremote'):   # those keep their switch with their settings
                 {'ir': IR, 'rf433': RF, 'lightremote': LR}[m.group(1)]['enabled'] = bool(body.get('enabled'))

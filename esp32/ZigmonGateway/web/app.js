@@ -1924,8 +1924,9 @@
     localrules: { all: true, draw: (ctx) => rulesView(ctx), refresh: live13Refresh, poll: 5000 },
     // (EFR32) its state, the firmware (install, restore Zigbee), the spectrum; the settings form below
     efr32radio: { keys: [], page: efrPage, draw: efrDraw, refresh: efrRefresh, poll: 1500, settings: (page, ctx, fields) => efrSettings(page, ctx, fields) },
-    // (1.3.0) the Wi-Fi sniffer: tabs of live tables patched in place by a timer of its own (wsPage)
-    wifisniff: { all: true, page: wsPage, draw: () => {}, refresh: () => {}, poll: 60000 },
+    // (1.3.0) the Wi-Fi sniffer: tabs of live tables patched in place by a timer of its own (wsPage); drawn off too
+    // (its Settings tab, the tracked devices), but switched as most modules are: /m/wifisniff/enabled (enabled: true)
+    wifisniff: { all: true, enabled: true, page: wsPage, draw: () => {}, refresh: () => {}, poll: 60000 },
     // (PROTOCOL.md 19) the Bluetooth remote: its state, pairing, the hosts, a pad to try it; the settings form below
     blehid: { keys: [], page: hidPage, draw: (ctx) => hidDraw(ctx, true), refresh: hidRefresh, poll: 2000 },
   };
@@ -5135,12 +5136,12 @@
     const v = ctx.ws.views[ctx.ws.tab];
     if (v && v.update) v.update(ctx.ws.data[ctx.ws.tab] || {}, ctx.ws.st || {});
   }
-  // the status card: built once, patched
+  // the status card: built once, patched (the switch is the module's bar above it, modBar)
   function wsDrawTop(ctx) {
-    const st = ctx.ws.st || {}, m = ctx.d.module;
+    const st = ctx.ws.st || {};
     let t = ctx.wsTopParts;
     if (!t) {
-      t = ctx.wsTopParts = { chip: h('span.badge'), sub: h('div.ent-sub'), stats: {}, off: h('div') };
+      t = ctx.wsTopParts = { chip: h('span.badge'), sub: h('div.ent-sub'), stats: {}, box: null };
       const box = h('div.stats.ws-stats');
       for (const [k, label] of [['frames', 'Frames heard'], ['aps', 'Access points'], ['stations', 'Stations'], ['channel', 'Channel now'],
         ['dropped', 'Dropped (queue full)'], ['memory', 'Tables'], ['learn', 'Learning trusted APs']]) {
@@ -5148,17 +5149,18 @@
         t.stats[k] = { el: h('div.stat', h('span', label), b), b };
         box.appendChild(t.stats[k].el);
       }
+      t.box = box;
       add(ctx.wsTop, h('div.card.ws-head',
-        h('div.row.ws-headrow', h('div.ent-icon.on', icon('wifi')),
-          h('div', { style: 'min-width:0;flex:1' }, h('div.ws-name', h('span.ent-name', 'Wi-Fi sniffer'), t.chip), t.sub),
-          moduleToggle(m)),
-        t.off, box,
+        h('div.row.ws-headrow', h('div', { style: 'min-width:0;flex:1' }, h('div.ws-name', h('b', 'Radio'), t.chip), t.sub)),
+        box,
         h('div.help.ws-legal', icon('shield'), ' Monitor only your own home and networks. Nothing of a frame\'s payload is ever read or kept: management and control frames, and of data frames the 802.11 header only. WPA handshakes are counted, never stored.')));
     }
     const on = st.enabled, active = st.active;
     patch(t.chip, st.chip || (on ? 'Sniffer' : 'Off'));
     t.chip.className = 'badge ' + (active ? 'info' : on ? 'warn' : 'plain');
-    patch(t.sub, !on ? 'Off. Switch it on here or choose "Sniffer" on the Wi-Fi page: the Wi-Fi mode.'
+    patch(t.sub, !on ? 'Off: switch it on above, or choose "Sniffer" on the Wi-Fi page (the Wi-Fi mode). It needs Ethernet carrying the network ' +
+      '(then the radio hops the 2.4 GHz channels) or, on a board without Ethernet, Wi-Fi connected (then it listens on that one channel). ' +
+      'Its tables cost ' + (st.memory && st.memory.tables_kb ? st.memory.tables_kb : 'a few') + ' KB of PSRAM while on.'
       : !active ? (st.radio === 'sniffer_wait' ? 'Waiting: Wi-Fi is the station now (Ethernet has no address, or Wi-Fi is joining).' : 'Starting...')
         : st.hopping ? 'Hopping ' + (st.channels || []).length + ' channels, ' + st.dwell_ms + ' ms each, while Ethernet carries the network.'
           : st.radio === 'sniffer_same' ? 'Wi-Fi carries the network: listening on the station\'s channel only (no hopping).' : 'Listening on one channel.');
@@ -5171,11 +5173,7 @@
     set('memory', st.memory && st.memory.tables_kb ? st.memory.tables_kb + ' KB' + (st.pcap && st.pcap.on ? ' + pcap ' + bytes(st.pcap.capacity) : '') : '-');
     set('learn', st.learn_left ? dur(st.learn_left) + ' left' : 'done');
     t.stats.learn.el.hidden = !active;
-    if (on !== t.wasOn) {
-      t.wasOn = on;
-      clear(t.off);
-      if (!on) add(t.off, banner('info', 'info', h('b', 'The sniffer is off. '), 'It needs Ethernet carrying the network (then the radio hops the 2.4 GHz channels) or, on a board without Ethernet, Wi-Fi connected (then it listens on that one channel). Its tables cost ', st.memory && st.memory.aps_max ? '' : 'a few', ' KB of PSRAM while on.'));
-    }
+    t.box.hidden = !on;
   }
   // A live table: rows kept by key, cells patched; click a header to sort, the filter above it filters at once.
   function wsTable(ctx, name, cols, keyOf, detail, empty) {
@@ -5622,9 +5620,10 @@
   // moduleToggle (/m/<id>/enabled: live, or by a restart). One that keeps its switch with its settings
   // (ownsSwitch: ir, rf433, lightremote) sets ctx.own = { set(on), why() } in its view: set(on) saves its
   // settings with "enabled", as its Save does; why() says what it needs before it can run (its pins), or null.
-  // barSync(ctx) draws that again: the view calls it once drawn, and as its pins are typed.
+  // barSync(ctx) draws that again: the view calls it once drawn, and as its pins are typed. (A view with "all"
+  // and "enabled": it draws every setting but switches by /m/<id>/enabled, as the Wi-Fi sniffer.)
   function modBar(ctx) {
-    const d = ctx.d, m = d.module, col = ctx.col, own = !!(ctx.view && ctx.view.all);
+    const d = ctx.d, m = d.module, col = ctx.col, own = !!(ctx.view && ctx.view.all && !ctx.view.enabled);
     const on = own ? !!(d.settings || {}).enabled : m.enabled !== false;   // (theirs: the "enabled" of their settings)
     const n = d.items && d.items.length;
     const pins = own && ctx.id !== 'localrules';
