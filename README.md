@@ -973,7 +973,13 @@ the *reset view* button to return. The view survives the five-second
 refresh while it is zoomed. Nothing is re-fetched while panning. The tab icon is coloured by
 the overall verdict.
 
-## Samsung TVs
+## TVs: Samsung, Apple TV, LG
+
+*Settings → Devices → TVs → Add TV* asks first which kind: a Samsung, an Apple TV or an LG
+(5.61; the next ZIGMon is 5.61.0). All three share the cards, the remote, `tv:<id>`, the permissions
+and the Stream Deck's TV actions; what each has of its own is below.
+
+### Samsung TVs
 
 ZIGMon controls Samsung Smart TVs from 2016 on (Tizen) over the local network - no cloud, no
 SmartThings, no extra software. Settings → Devices → **TVs**:
@@ -1037,6 +1043,106 @@ channel press writes no event, so a held volume key does not flood them. ZIGMon'
 
 *Tested against a fake TV (`test/mocktv.py`: the same API, TLS, prompt, token and Wake-on-LAN);
 not yet against a real one.*
+
+### Apple TV (5.61)
+
+**Add TV → Apple TV** adds an Apple TV HD or 4K with **tvOS 15 or newer**. ZIGMon talks to it the way
+the Remote in an iPhone's Control Centre does, over Apple's **Companion protocol** on the local
+network (as pyatv's protocol documents describe it; ZIGMon's own implementation, the standard
+library plus the optional `cryptography` package). No Apple ID, no Home app, no cloud.
+
+- **Finding it**: an mDNS browse of `_companion-link._tcp`, `_airplay._tcp` and
+  `_device-info._tcp` lists each Apple TV with its name, its model ("Apple TV 4K (3rd gen)") and
+  the Companion port it announces (49153 mostly). It can be added by its address too; the port is
+  then asked of the Apple TV itself (or typed under *Ports*). HomePods and Macs answer the same
+  browse and are left out.
+- **Pairing with a PIN**: *Pair now* makes the Apple TV show four digits; the dialog says *Enter
+  the PIN shown on the Apple TV* and has four boxes (a pasted PIN fills them). It is HAP's
+  pair-setup: SRP-6a (3072-bit, SHA-512, the PIN the password), then each side's Ed25519
+  long-term key, sealed with ChaCha20-Poly1305. A **wrong PIN** ends that try on the Apple TV -
+  *Show a new PIN* starts another; the PIN is waited for two minutes, then the try is over; a busy
+  Apple TV (pairing elsewhere, too many tries) is said as such. ZIGMon's long-term key and the
+  Apple TV's identifier and public key are kept as secrets - shown only as "set" and the last two
+  characters, never in the log, an event, an answer, an export or a deck. **Re-pair** makes new
+  keys.
+- **Every connection is proven** (pair-verify: X25519, HKDF-SHA512, each side's signature): an
+  Apple TV that cannot show the key it was paired with - another device at its address, or one
+  that was reset - raises a critical security event and gets nothing until it is paired again;
+  one that forgot ZIGMon (*Settings → Remotes and Devices* on the Apple TV) says *pair it again*.
+  After it, every frame is ChaCha20-Poly1305 with its own counter each way.
+- **One connection per Apple TV**, kept open while it is awake or asleep (it is woken over it),
+  opened again with a backoff after a drop.
+
+**What works**: the Siri Remote's buttons - up, down, left, right, Select, Menu (back), Home (TV),
+Home twice (the app switcher), play / pause, the volume up and down (the TV's, where the Apple TV
+controls it over HDMI-CEC), channel up / down, guide, page up / down, screensaver; media commands
+- play, pause, skip back and forward 10 s, previous, next; **wake and sleep**; the **apps** -
+the launchable apps with their names (favourites as for a Samsung), started by bundle id or name;
+the **power**: *on* (awake, screensaver) or *asleep*, from `FetchAttentionState` and the
+`SystemStatus` events (pushed at once; a newer tvOS that no longer answers the question is
+followed by the events alone); *off* when it is not reachable.
+
+**What does not**: **typing text** - tvOS takes text only through the Remote app's keyboard session
+(an archived RTI document), which ZIGMon does not do; **mute** and setting a volume level - the
+Companion protocol has neither; **now playing** - the title and artist go over MRP in the AirPlay
+tunnel, which ZIGMon does not open. The card shows the app ZIGMon started last, not what is
+playing (an app started on the Apple TV itself is not seen). Wake-on-LAN is not used: an Apple TV
+asleep stays on its network and is woken over its connection.
+
+The card adapts: no mute and no number or colour keys; the d-pad's centre is **Select**; Menu,
+Home and the app switcher beside it; **the whole remote** looks like the Siri Remote and has a
+**swipe area** (a swipe is the arrow its way, one per finger-width; a tap is Select).
+
+Apple TV key codes, for rules, scripts and a Stream Deck (Samsung's generic names mapped):
+
+| code | on an Apple TV |
+|---|---|
+| `KEY_UP`, `KEY_DOWN`, `KEY_LEFT`, `KEY_RIGHT`, `KEY_ENTER` | the clickpad; `KEY_ENTER` is Select |
+| `KEY_MENU`, `KEY_RETURN` | Menu (back) |
+| `KEY_HOME`, `KEY_TV` | Home (the TV button) |
+| `KEY_APP_SWITCHER` | Home twice |
+| `KEY_PLAYPAUSE`, `KEY_PLAY`, `KEY_PAUSE` | play / pause (a Samsung takes `KEY_PLAYPAUSE` as `KEY_PLAY`) |
+| `KEY_SKIP_BACK`, `KEY_SKIP_FWD` (`KEY_REWIND`, `KEY_FF`) | 10 s back / on |
+| `KEY_PREV`, `KEY_NEXT` | previous / next |
+| `KEY_VOLUP`, `KEY_VOLDOWN`, `KEY_CHUP`, `KEY_CHDOWN`, `KEY_GUIDE`, `KEY_PAGEUP`, `KEY_PAGEDOWN`, `KEY_SCREENSAVER` | as named |
+| `KEY_POWER` | wake / sleep |
+
+`power:on` wakes it, `power:off` puts it to sleep; `volume:up` / `volume:down` work, `volume:mute`
+is refused (said why); `app:` takes a bundle id (`com.netflix.Netflix`) or a name.
+
+### LG TVs (webOS) (5.61)
+
+**Add TV → LG** adds an LG TV with webOS. ZIGMon talks SSAP to the TV's own websocket - `wss://<tv>:3001`
+on newer webOS (the TV's self-signed certificate), `ws://<tv>:3000` on older ones (tried only when
+3001 does not answer) - as the community's documents (LGWebOSRemote, aiowebostv, lgtv2) describe it.
+
+- **Finding it**: SSDP (`urn:lge-com:service:webos-second-screen:1`) and the TV's UPnP
+  description (its name and model), or its address.
+- **Pairing**: a `register` with the usual manifest; the TV asks on its screen whether to allow
+  "LG Remote App" - *Accept*. The `client-key` it gives is a secret ("set" and its last two); the
+  certificate is pinned exactly as a Samsung's, with the same critical event when it changes.
+  A newer firmware that refuses the signed manifest is asked again with the unsigned one.
+- **Control**: power off (`ssap://system/turnOff`), power on with **Wake-on-LAN** (the MAC is read
+  from the TV once paired; the TV must allow it - *Quick Start+* and *LG Connect Apps* / *Turn on
+  via Wi-Fi*); the volume up, down, a level (`volume:0`…`volume:100`) and mute; the channel; the
+  apps (`listLaunchPoints`, `launch`) and the app in front (`getForegroundAppInfo`, subscribed);
+  the **inputs** (`getExternalInputList`, `switchInput` - `input:HDMI_1`, or by its label); text;
+  the remote's keys - arrows, OK, back, home, menu, numbers, the colour keys, media - over the
+  pointer socket the TV names (only on the TV's own host).
+- **Messages on the TV** (`toast:<text>`, `ssap://system.notifications/createToast`): off until
+  an administrator switches them on for that TV (*Messages on its screen*); then rules, scenes and
+  scripts (`Bedroom LG.toast(The washing is done)`) may show ZIGMon's alerts on it.
+- The power (`getPowerState`: Active, Screen Off - on; Active Standby, Suspend - standby), the
+  volume and the app in front go into its state and history.
+
+The same rules apply to all three: `/api/tv` is an administrator's and always locked, the remote
+an operator's, the Stream Deck's `tv` capability off until granted. `tv_valid_do` takes, besides
+the actions above, `volume:<0-100>`, `input:<id>` and `toast:<message>` (an LG's).
+
+*The Apple TV and the LG are tested against fakes (`test/mockappletv.py`: the Companion server -
+SRP, pair-verify, ChaCha20-Poly1305 frames, OPACK with pointers, mDNS; `test/mocklgtv.py`: SSAP,
+the prompt, the pointer socket, SSDP, Wake-on-LAN) and the crypto against its RFCs' vectors; not yet
+against a real Apple TV or LG.*
 
 ## Rooms and heating
 

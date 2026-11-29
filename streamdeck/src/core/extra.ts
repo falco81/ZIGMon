@@ -6,7 +6,7 @@
  * from palette.ts or the user's own settings.
  */
 import { countdown, minutesWord, spanWord, type ExtraKind } from "./kinds.js";
-import { KEY_COLOUR, PAD_KEY, PAD_RING, powerWord, tvKeyOf, type PadPlace } from "./tv.js";
+import { dialPushKey, KEY_COLOUR, PAD_KEY, PAD_RING, powerWord, tvKeyFor, type PadPlace } from "./tv.js";
 import { P, X, A } from "./palette.js";
 import type { AttrValue, Item, ItemState, SmsBook } from "./protocol.js";
 import type { Quantity } from "./scale.js";
@@ -318,8 +318,9 @@ function tvSummary(c: ExtraCtx, base: Summary): Summary {
   const power = f ? (f === "on" ? "on" : "off") : strOf(a.power) || (st.on === true ? "on" : st.on === false ? "off" : "");
   const on = power === "on";
   const app = f === "on" ? "Netflix" : on ? strOf(a.app) : "";
-  const pw = powerWord(power);
-  const x = { power, app, appId: strOf(a.app_id), canWake: a.can_wake !== false, certBad: a.cert_bad === true, paired: a.paired !== false };
+  const brand = c.it.tv?.brand ?? (strOf(a.brand) || "samsung");
+  const pw = powerWord(power, brand);
+  const x = { power, app, appId: strOf(a.app_id), canWake: a.can_wake !== false, certBad: a.cert_bad === true, paired: a.paired !== false, brand };
   // not usable: not paired, or another certificate - offline, said why
   const online = f ? true : st.online && !x.certBad;
   const acc = c.accent ?? P.purple;
@@ -329,12 +330,12 @@ function tvSummary(c: ExtraCtx, base: Summary): Summary {
       const press = t.press === "on" ? "on" : t.press === "off" ? "off" : "toggle";
       return {
         ...base, online, icon: "power", accent: acc, tone, active: on && online, state: pw, unit: "",
-        detail: on ? app || "on" : power === "standby" ? "in standby" : power === "off" ? (x.canWake ? "press: on" : "cannot wake it") : "",
+        detail: on ? app || "on" : power === "standby" ? (brand === "apple" ? "press: wake" : "in standby") : power === "off" ? (x.canWake ? "press: on" : brand === "apple" ? "not reachable" : "cannot wake it") : "",
         mode: press === "toggle" ? "" : "press: " + press, x: { ...x, press },
       };
     }
     case "tvkey": {
-      const k = tvKeyOf(t.key);
+      const k = tvKeyFor(t.key, c.it.tv);
       const colour = KEY_COLOUR[k.code];
       return {
         ...base, online, icon: k.icon, accent: c.accent ?? colour ?? acc, tone, active: on && online, state: k.short, unit: "",
@@ -351,14 +352,15 @@ function tvSummary(c: ExtraCtx, base: Summary): Summary {
     }
     case "tvremote": {
       if (t.dial) {
-        const push = t.push === "ok" ? "OK" : t.push === "home" ? "Home" : t.push === "play" ? "Play" : "Mute";
+        const pk = dialPushKey(t.push, c.it.tv);
+        const push = pk === "KEY_ENTER" ? (brand === "apple" ? "Select" : "OK") : pk === "KEY_HOME" ? "Home" : pk === "KEY_PLAY" ? "Play" : pk === "KEY_PLAYPAUSE" ? "Play/Pause" : "Mute";
         return {
           ...base, online, icon: "remote", accent: acc, tone, active: on && online, state: on ? app || "On" : pw, unit: "",
           detail: on ? "turn: volume" : "touch: power", mode: "", x: { ...x, push },
         };
       }
       const place = (t.pad ?? "ok") as PadPlace;
-      const k = tvKeyOf(PAD_KEY[place] ?? "KEY_ENTER");
+      const k = tvKeyFor(PAD_KEY[place] ?? "KEY_ENTER", c.it.tv);
       return {
         ...base, online, icon: k.icon, accent: acc, tone, active: on && online, state: k.short, unit: "",
         detail: on ? app || "TV on" : "TV " + pw.toLowerCase(), mode: "", x: { ...x, key: k.code, keyName: k.name, pad: place, ring: PAD_RING.has(place) },

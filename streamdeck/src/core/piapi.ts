@@ -37,7 +37,7 @@ export function catalogMessage(hub: Hub, kind: ActionKind): PiReply {
       // (1.3) a computed value: what over what, for the Computed builder
       ...(i.calc ? { calc: { ...i.calc } } : {}),
       // (1.3.2) a TV: its apps, for the TV App picker
-      ...(i.tv ? { tv: { apps: i.tv.apps.map((a) => ({ ...a })) } } : {}),
+      ...(i.tv ? { tv: { apps: i.tv.apps.map((a) => ({ ...a })), ...(i.tv.brand ? { brand: i.tv.brand } : {}), ...(i.tv.keys ? { keys: [...i.tv.keys] } : {}) } } : {}),
     };
   });
   const msg: PiReply = { t: "catalog", kind, rooms: hub.allRooms().map((r) => r.name), items, phase: hub.currentPhase };
