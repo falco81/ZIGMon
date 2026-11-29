@@ -1289,6 +1289,34 @@ if (isset($_GET['api'])) {
         zigmon_relay($path, 'GET', null, $timeout, $headers);
         exit;
     }
+    // (esp32 PROTOCOL.md 15) an ESP32 gateway says its address changed - only a gateway whose
+    // "Tell ZIGMon when my address changes" is on sends it. Its device key's signature in X-Gw-Sig
+    // is its whole authority (no sign-in, no API token); the daemon checks it, refuses it unless a
+    // gateway has the announcement on, and takes the address only after it has checked the pinned
+    // certificate and a signed hello there. The body goes through byte for byte (it is signed).
+    if ($what === 'esp-announce') {
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            http_response_code(405);
+            echo json_encode(['ok' => false, 'error' => 'a gateway announces by POST']);
+            exit;
+        }
+        $raw = (string) file_get_contents('php://input', false, null, 0, 2049);
+        if (strlen($raw) > 2048 || !preg_match('/^[\x20-\x7e]*$/', $raw)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'not a gateway notice']);
+            exit;
+        }
+        $cut = function (string $name, int $most): string {
+            return substr(preg_replace('/[^0-9a-fA-F]/', '', (string) ($_SERVER[$name] ?? '')), 0, $most);
+        };
+        $headers = ['X-Gw-Id: ' . $cut('HTTP_X_GW_ID', 12), 'X-Gw-Ts: ' . $cut('HTTP_X_GW_TS', 10),
+                    'X-Gw-Nonce: ' . $cut('HTTP_X_GW_NONCE', 32), 'X-Gw-Sig: ' . $cut('HTTP_X_GW_SIG', 64)];
+        zigmon_relay('/api/esp/announce', 'POST', ['raw' => $raw, 'from' => (string) ($_SERVER['REMOTE_ADDR'] ?? '')],
+                     15.0, $headers);
+        exit;
+    }
     if ($what === 'tap-preview') {
         zigmon_relay('/api/tap-preview?target=' . rawurlencode((string) ($_GET['target'] ?? ''))
             . '&do=' . rawurlencode((string) ($_GET['do'] ?? 'toggle')));
@@ -6368,6 +6396,11 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-certbad > div{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto;color:var(--tx)}
   .esp-certbad > div span{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
   .esp-err{font-size:12.5px;color:var(--crit);padding:7px 11px;border-radius:10px;background:var(--crit-bg)}
+  .esp-addr-hint{display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:12.5px;padding:9px 11px;border-radius:10px;border:1px solid var(--line);margin-top:6px}
+  .esp-addr-hint > div{flex:1 1 260px;min-width:0;line-height:1.45}
+  .esp-addr-note.ok{color:var(--ok)}
+  .esp-refind-row{display:flex;gap:10px;align-items:flex-start}
+  .esp-refind-row .swlbl{font-size:12.5px;line-height:1.45}
   .esp-facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
   .esp-fact{display:flex;flex-direction:column;gap:3px;padding:8px 10px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);min-width:0}
   .esp-fact .k{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut)}
@@ -44056,6 +44089,8 @@ function espGwCard(g) {
     card.appendChild(warn);
   } else if (g.enabled && g.online === false && g.error) {
     card.appendChild(el('div', 'esp-err', g.error));
+    // (esp32 PROTOCOL.md 15) unreachable: perhaps its address changed - say where ZIGMon looks, and how to tell it
+    card.appendChild(espAddrHint(g));
   }
   var facts = el('div', 'esp-facts');
   var fact = function (k, v, cls) {
@@ -44072,6 +44107,7 @@ function espGwCard(g) {
   fact('Modules', (g.modules || []).length ? (g.modules || []).map(function (m) { return m.name; }).join(', ') : 'not detected yet');
   fact('In use', g.used + ' of ' + g.entities);
   fact('Paired', g.paired_at ? stamp(g.paired_at) + (g.paired_by ? ' by ' + g.paired_by : '') : '–');
+  fact('Address', espAddrFact(g));
   fact('Key', g.key_set ? 'set ••' + g.key_hint : 'none', g.key_set ? 'ok' : 'warn');
   // (esp32 PROTOCOL.md 14) the board's EFR32 as a second radio: its state, and the Zigbee channels' noise
   if (g.radio2) {
@@ -44185,6 +44221,11 @@ function espGwCard(g) {
   var ren = espBtn('Rename', 'text');
   ren.onclick = function () { espRename(g); };
   acts.appendChild(ren);
+  // (esp32 PROTOCOL.md 15) a new address, checked before it is taken
+  var adr = espBtn('Change address…', 'wifi', 'esp-addr-btn');
+  adr.disabled = !g.enabled;
+  adr.onclick = function () { espAddressDialog(g); };
+  acts.appendChild(adr);
   // (5.59.6) its settings, drawn from what it describes, and its system actions
   var cfg = espBtn('Configure', 'gear', 'esp-cfg-btn');
   cfg.disabled = !g.enabled || g.cert_bad || g.online === false;
@@ -44356,6 +44397,75 @@ function drawEspTags() {
     box.appendChild(row);
   });
   host.appendChild(box);
+}
+/* (esp32 PROTOCOL.md 15) its address: how it was last set, a hint while it is unreachable, and Change
+   address… - ZIGMon connects there and takes it only when the pinned certificate and a signed hello with
+   the gateway's id answer; a different device (another certificate) is refused, so is the gateway with a
+   new certificate (pair it again). */
+var ESP_ADDR_HOW = {pairing: 'set at pairing', manual: 'changed by hand', mdns: 'found via mDNS', hostname: 'found by its name',
+                    announced: 'announced by the gateway'};
+function espAddrFact(g) {
+  var box = el('span', 'esp-addr');
+  box.appendChild(el('span', 'esp-mono', g.address || '–'));
+  var how = ESP_ADDR_HOW[g.address_how] || g.address_how_words || '';
+  if (how) box.appendChild(el('span', 'dim small', ' · ' + how + (g.address_at && g.address_how !== 'pairing' ? ' ' + ago(g.address_at) : '')
+    + (g.address_how === 'manual' && g.address_by ? ' by ' + g.address_by : '')));
+  if (g.address_prev) box.title = 'before: ' + g.address_prev;
+  return box;
+}
+function espAddrHint(g) {
+  var hint = el('div', 'esp-addr-hint');
+  var t = el('div', '');
+  t.appendChild(el('b', '', 'Did its address change?'));
+  var where = g.hostname ? 'by its name ' + g.hostname + '.local and over mDNS' : 'over mDNS';
+  t.appendChild(el('span', '', ' Tell ZIGMon the new one with Change address… - it is taken only when the same certificate and key answer there. '
+    + (g.refind ? 'ZIGMon also looks for it by itself after 2 minutes, ' + where + ' (one network segment, or an mDNS reflector across VLANs)'
+      + (g.announce ? ', and the gateway tells it when its address changes.' : '.') : 'Finding it again by itself is off for this gateway.')));
+  var n = g.refind_note;
+  if (n && n.words) t.appendChild(el('span', 'esp-addr-note ' + (n.ok ? 'ok' : 'dim'), ' ' + n.words + (n.at ? ' (' + ago(n.at) + ')' : '') + '.'));
+  hint.appendChild(t);
+  var b = espBtn('Change address…', 'wifi', 'primary esp-addr-hint-btn');
+  b.onclick = function () { espAddressDialog(g); };
+  hint.appendChild(b);
+  return hint;
+}
+function espAddressDialog(g) {
+  var cur = String(g.address || '');
+  var m = cur.match(/^(.*?)(?::(\d+))?$/);
+  if (/^\[/.test(cur)) m = cur.match(/^(\[[^\]]+\])(?::(\d+))?$/) || [cur, cur, ''];
+  var host = zText(m ? m[1] : cur, '192.168.1.41 or ' + (g.hostname || 'zigmon-gw-a1b2c3') + '.local', 'mono esp-addr-in');
+  host.maxLength = 255;
+  var port = zText(m && m[2] ? m[2] : '443', '443', 'mono esp-port-in');
+  port.inputMode = 'numeric'; port.maxLength = 5;
+  var auto = makeSwitch(g.refind !== false, null, {title: 'Find it again by itself'});
+  auto.className += ' esp-refind-sw';
+  var gen;
+  zmodal('Change the address of ' + g.name, function (body) {
+    var p = el('p', 'note', 'ZIGMon connects to the new address and takes it only if the gateway there shows the certificate paired with '
+      + '(' + String(g.fingerprint || '').slice(0, 12) + '…) and answers a signed hello with its id ' + g.id + '. Anything else is refused and nothing changes.');
+    body.appendChild(p);
+    body.appendChild(zField('IP address or name', host, 'Its address now: on its own page (ZIGMon), its serial console (status), or in your router. A name like '
+      + (g.hostname || 'zigmon-gw-a1b2c3') + '.local works where this machine resolves mDNS names.'));
+    body.appendChild(zField('Port', port, 'HTTPS, 443 unless it was changed.'));
+    var row = el('div', 'set-item esp-refind-row');
+    row.appendChild(auto);
+    row.appendChild(el('span', 'swlbl', 'Find it again by itself when it is unreachable for 2 minutes - by its name ' + (g.hostname ? g.hostname + '.local' : '')
+      + ' and over mDNS (one network segment, or an mDNS reflector across VLANs); only the same certificate and key are accepted.'));
+    body.appendChild(row);
+  }, [{words: 'Cancel', close: true}, {words: 'Check and save', cls: 'primary', icon: 'check', go: function (b) {
+    var want = auto.input.checked;
+    var r0 = want !== (g.refind !== false) ? espAsk({action: 'refind', id: g.id, on: want}, null) : Promise.resolve(null);
+    var a = host.value.trim().replace(/^https:\/\//i, '').replace(/\/.*$/, '');
+    var hp = a.replace(/^\[.*\]/, '');
+    var pv = port.value.trim();
+    var samePlace = (/:\d+$/.test(hp) || !pv || pv === '443' ? a : a + ':' + pv) === cur;
+    r0.then(function () {
+      if (!a) throw new Error('the address is needed');
+      if (samePlace && g.online === true) return {message: g.name + ' stays at ' + cur};
+      return espAsk({action: 'address', id: g.id, address: a, port: /:\d+$/.test(hp) ? '' : port.value.trim()}, b);
+    }).then(function (r) { closeZModal(); toast(r.message, true); loadEsp(true); }, function (e) { zmodalSaid(e, gen); });
+  }}], 'narrow');
+  gen = ZM.gen;
 }
 function espUnpair(g) {
   zconfirm('Unpair ' + g.name + '?', 'The gateway is told to forget ZIGMon’s key, and ZIGMon forgets the gateway: its '
