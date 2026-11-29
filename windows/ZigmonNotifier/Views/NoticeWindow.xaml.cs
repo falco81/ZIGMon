@@ -53,6 +53,13 @@ public partial class NoticeWindow : Window
         w.Appear();
     }
 
+    /// <summary>(1.4.3) What a tray click just did, when nothing else shows it (alerts paused or resumed).</summary>
+    internal static void ShowInfo(string headline, string main, string meta)
+    {
+        var w = new NoticeWindow(headline, main, meta, Icons.Bell);
+        w.Appear();
+    }
+
     private void Appear()
     {
         // measure first, so the card's bottom sits on the work area's bottom

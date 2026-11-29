@@ -91,6 +91,9 @@ public sealed class NotifierSettings
     /// <summary>(1.4.2) How the Contacts window lists them: "cards" or "list".</summary>
     public string ContactsView { get; set; } = "cards";
 
+    /// <summary>(1.4.3) What each mouse action on the tray icon does (Settings → Tray icon). The defaults are 1.4.2's.</summary>
+    public TrayClickSettings TrayClicks { get; set; } = new();
+
     /// <summary>Whether an incoming SMS should pop up now (switched on, and alerts not paused).</summary>
     public bool ShowsSmsPopup(DateTimeOffset now) => SmsPopups && !IsPaused(now);
 
@@ -154,6 +157,7 @@ public sealed class NotifierSettings
         SmsHidden = SmsHiding.Sanitize(SmsHidden);
         Windows = WindowPlacement.Sanitize(Windows);
         ContactsView = ContactsView == "list" ? "list" : "cards";
+        TrayClicks = TrayClickSettings.Sanitize(TrayClicks);
     }
 
     private static WatchedSensor CleanWatched(WatchedSensor w)

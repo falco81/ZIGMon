@@ -1,4 +1,4 @@
-# ZIGMon Notifier 1.4.2 (Windows)
+# ZIGMon Notifier 1.4.3 (Windows)
 
 A small tray app for Windows 10 and 11. It sits next to the clock, watches the
 ZIGMon sensors you choose, and when one of them triggers (motion, a door opened,
@@ -17,6 +17,10 @@ contacts and - where an administrator allows it - adds, changes, deletes,
 imports and exports them, as ZIGMon's own page does. See "Contacts" below.
 And every window remembers its size, its position, whether it was maximised
 and on which monitor (see "Windows remember where they were").
+
+From 1.4.3 a **Settings** window is the one place for the app's settings, and
+says what a click, double-click or middle click on the tray icon does (see
+"Settings" below).
 
 ## Install
 
@@ -79,6 +83,56 @@ it was on, delete the exe and `%APPDATA%\ZIGMon Notifier\`.
    changes, with hysteresis). They appear in Watched sensors with a gauge icon,
    the condition in words and the value now.
 
+## Settings (1.4.3)
+
+Right-click -> **Settings...** (just below Alert settings...) opens the one place
+for the app's settings. Everything is saved at once; the tray menu keeps its own
+switches (Sound, Bring to front, Start with Windows, Update automatically) and
+both always show the same - change one, the other follows.
+
+* **Tray icon** - what each mouse action on the icon does: **Click**,
+  **Double-click**, **Middle click**, **Ctrl + click** and **Shift + click**.
+  Each one can: show the tray menu, open Messages, Write an SMS, Contacts,
+  Watched sensors, Open ZIGMon (in the browser), Alert settings, pause / resume
+  alerts (until resumed; a small card says which), show a Test alert, open
+  Connection - or do nothing. **Right-click always opens the tray menu**, so the
+  menu (and Settings) can never be lost.
+  * The defaults are exactly what 1.4.2 did: a **double-click opens Watched
+    sensors** (Connection while the app is not set up), the other clicks do
+    nothing. **Restore defaults** puts them back.
+  * **Click vs double-click.** When the double-click has an action, a click
+    waits Windows' double-click time (Settings -> Bluetooth & devices -> Mouse;
+    usually 500 ms) before it acts, so a double-click does only the double-click's
+    action, never the click's too. Without a double-click action a click acts at
+    once. Ctrl/Shift + click wait the same way; a middle click never waits.
+  * **Locked actions.** Messages, Write an SMS and Contacts can be chosen even
+    when ZIGMon does not allow them to this computer; the row then says
+    "Locked now", and the click shows the same card as the locked tray rows -
+    what to switch on in ZIGMon (Settings -> Messages -> Desktop app -> this
+    computer's key). Before the app is set up they (and Watched sensors, Open
+    ZIGMon) open Connection instead.
+* **Alerts** - Sound, Bring to front and take focus, **Pause alerts** (15 min /
+  1 hour / until resumed, Resume now), and a link to **Alert settings** for the
+  sound itself, volume, how long cards stay, the monitor and the SMS pop-ups.
+* **Start and updates** - Start with Windows, Update automatically, and **Check
+  now** (or **Install x.y.z** when automatic updates are off and one is waiting)
+  with the update status.
+* **Connection** - the house and how the connection goes, **Connection** (address
+  and key) and **Open ZIGMon**.
+* **Windows** - how many windows remember their place, and **Reset window
+  positions**: every window forgets its size and place and opens centred again
+  the next time it opens (a window open now saves its place again only once it
+  is moved or resized).
+
+The app has no language or time-format setting: it speaks English, and times
+follow Windows' own regional format.
+
+Kept in `settings.json` under `trayClicks` (`click`, `doubleClick`, `middleClick`,
+`ctrlClick`, `shiftClick`, each one of `menu`, `messages`, `compose`, `contacts`,
+`sensors`, `open`, `alertSettings`, `pause`, `test`, `connection`, `nothing`);
+an unknown value is read as that click's default. Settings itself remembers its
+place like the other windows (`windows.settings`).
+
 ## Alert settings
 
 Right-click -> **Alert settings...** (everything is saved at once and remembered):
@@ -113,7 +167,9 @@ every card in the stack is simpler, and is what was asked for.
   red a problem (hover for the reason), amber alerts paused.
 * **Right-click** - status, Watched sensors, Connection, Pause alerts (15 min /
   1 hour / until resumed), Sound, Bring to front and take focus, Alert
-  settings..., Start with Windows, Test alert, Open ZIGMon, Exit.
+  settings..., Settings... (1.4.3), Start with Windows, Test alert, Open ZIGMon, Exit.
+* **Click, double-click, middle click** (1.4.3) - as set in Settings; by
+  default a double-click opens Watched sensors.
 * **Alerts** - up to four stacked cards; a sensor that fires again updates its
   card (x2, x3 ...). Buttons: **Open ZIGMon**, **Mute 1 h** (this sensor only),
   **Dismiss** (or Esc). They show on top without taking your keyboard, and the

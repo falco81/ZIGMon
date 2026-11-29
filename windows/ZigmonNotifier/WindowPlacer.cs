@@ -22,6 +22,8 @@ internal sealed class WindowPlacer
     private readonly DispatcherTimer _later;
     private PixelRect? _normal;
     private bool _placing;
+    /// <summary>(1.4.3) Settings' "Reset window positions" came: nothing is saved until the window is moved or resized.</summary>
+    private bool _forgotten;
 
     private WindowPlacer(Window w, string name, AppController app)
     {
@@ -36,7 +38,16 @@ internal sealed class WindowPlacer
         w.LocationChanged += (_, _) => Changed();
         w.SizeChanged += (_, _) => Changed();
         w.StateChanged += (_, _) => Changed();
-        w.Closing += (_, _) => { _later.Stop(); Save(); };
+        w.Closing += (_, _) => { _later.Stop(); if (!_forgotten) Save(); };
+        app.WindowPlacesReset += OnReset;
+        w.Closed += (_, _) => app.WindowPlacesReset -= OnReset;
+    }
+
+    private void OnReset()
+    {
+        _later.Stop();
+        _forgotten = true;
+        _normal = null;
     }
 
     /// <summary>Call in the window's constructor, before it is shown.</summary>
@@ -70,6 +81,7 @@ internal sealed class WindowPlacer
     private void Changed()
     {
         if (_placing || !_w.IsLoaded) return;
+        _forgotten = false; // moved after the reset: kept again
         if (_w.WindowState == WindowState.Normal && Native.WindowRect(_w) is { } r) _normal = r;
         _later.Stop();
         _later.Start();
