@@ -1,5 +1,5 @@
 """A Shelly Plug M Gen3 lookalike: /rpc with SHA-256 digest auth, a switch, counters."""
-import json, hashlib, secrets, re, sys, time, threading
+import json, hashlib, os, random, secrets, re, socket, sys, time, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PASSWORD = sys.argv[2] if len(sys.argv) > 2 else ''
@@ -21,10 +21,41 @@ def ok_digest(header, method):
     return f.get('response') == h('%s:%s:%s:%s:auth:%s' % (ha1, f.get('nonce'), f.get('nc'), f.get('cnonce'), ha2))
 
 CHANNELS = int(sys.argv[3]) if len(sys.argv) > 3 else 1   # sockets on this box (argv[2] is the password)
+# (5.62) each socket of a box its own relay; channel 0 is STATE itself, as it always was
+CH = {0: STATE}
+for _n in range(1, CHANNELS):
+    CH[_n] = json.loads(json.dumps(STATE))
+# (5.62) optional, from the environment (nothing changes without them):
+#   MOCKPLUG_LATENCY_MS "100-200" - every answer takes that long (a busy ESP32 box over Wi-Fi);
+#                                   requests in flight together overlap, as on a Gen2/Gen3 box
+#   MOCKPLUG_NOTIFY     a UDP port on 127.0.0.1: every Switch.Set/Toggle is told there as it arrives,
+#                       [monotonic time, method, params, this box's port]
+#   MOCKPLUG_KEEPALIVE  "1": HTTP/1.1 keep-alive, as a Shelly answers
+#   MOCKPLUG_CONNECT_MS "30-60": what a new connection costs before its first request is read (the
+#                       handshake over Wi-Fi to a box in power save); a kept one pays nothing
+_LAT = [float(x) for x in (os.environ.get('MOCKPLUG_LATENCY_MS') or '0').split('-')]
+_NOTIFY = int(os.environ.get('MOCKPLUG_NOTIFY') or 0)
+_CONNECT = [float(x) for x in (os.environ.get('MOCKPLUG_CONNECT_MS') or '0').split('-')]
+_NOTIFY_SOCK = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if _NOTIFY else None
+PORT_SELF = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 0
+CALLS_AT = []              # (monotonic, method, params), for GET /calls_at
+
+
+def _told(m, p):
+    CALLS_AT.append((time.monotonic(), m, p))
+    if _NOTIFY_SOCK is not None and m in ('Switch.Set', 'Switch.Toggle'):
+        try:
+            _NOTIFY_SOCK.sendto(json.dumps([time.monotonic(), m, p, PORT_SELF]).encode(), ('127.0.0.1', _NOTIFY))
+        except OSError:
+            pass
 
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def setup(self):
+        BaseHTTPRequestHandler.setup(self)
+        if _CONNECT[0] > 0:
+            time.sleep(random.uniform(_CONNECT[0], _CONNECT[-1]) / 1000.0)
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
         if PASSWORD and not ok_digest(self.headers.get('Authorization', ''), 'POST'):
@@ -33,11 +64,15 @@ class H(BaseHTTPRequestHandler):
             self.end_headers(); return
         m, p = body.get('method'), body.get('params') or {}
         CALLS.append((m, p))
-        if m == 'Switch.GetStatus': r = dict(STATE, id=0)
+        _told(m, p)
+        if _LAT[0] > 0:
+            time.sleep(random.uniform(_LAT[0], _LAT[-1]) / 1000.0)
+        cs = CH.get(int(p.get('id') or 0), STATE)
+        if m == 'Switch.GetStatus': r = dict(cs, id=int(p.get('id') or 0))
         elif m == 'Shelly.GetStatus':
             # a box may carry several sockets; CHANNELS says how many, so a
             # four-socket box can be tested the way a real one behaves
-            r = {'switch:%d' % n: dict(STATE, id=n) for n in range(CHANNELS)}
+            r = {'switch:%d' % n: dict(CH[n], id=n) for n in range(CHANNELS)}
             r.update({'temperature:0': {'id': 0, 'tC': 22.5, 'tF': 72.5}, 'humidity:0': {'id': 0, 'rh': 48.0}, 'devicepower:0': {'id': 0, 'battery': {'V': 2.95, 'percent': 88}, 'external': {'present': False}}, 'wifi': {'rssi': -58, 'sta_ip': '172.16.16.12', 'ssid': 'iot'}, 'sys': {'uptime': 4242, 'ram_free': 100000}, 'cloud': {'connected': False}, 'mqtt': {'connected': True}})
         elif m == 'Shelly.ListMethods': r = {'methods': ['Shelly.GetStatus','Shelly.GetConfig','Shelly.GetDeviceInfo','Shelly.ListMethods','Shelly.Reboot','Switch.GetStatus','Switch.GetConfig','Switch.SetConfig','Switch.Set','Switch.Toggle','Switch.ResetCounters','BLE.GetConfig','BLE.SetConfig','BLE.GetStatus','Matter.GetConfig','Matter.SetConfig','Matter.GetStatus','Sys.GetStatus','Sys.GetConfig','Wifi.GetStatus','Wifi.GetConfig','Cloud.GetStatus','MQTT.GetStatus','Webhook.List']}
         elif m == 'MQTT.SetConfig':
@@ -69,11 +104,11 @@ class H(BaseHTTPRequestHandler):
         elif m == 'Cloud.GetStatus': r = {'connected': False}
         elif m == 'MQTT.GetStatus': r = {'connected': True}
         elif m == 'Switch.Toggle':
-            STATE['output'] = not STATE['output']; STATE['apower'] = 85.2 if STATE['output'] else 0.0; r = {'was_on': not STATE['output']}
+            cs['output'] = not cs['output']; cs['apower'] = 85.2 if cs['output'] else 0.0; r = {'was_on': not cs['output']}
         elif m == 'Shelly.Reboot': r = {}
         elif m == 'Shelly.GetDeviceInfo': r = {'id': 'shellyplugsg3-aabbcc', 'model': 'S3PL-00112EU', 'app': 'PlugSG3', 'ver': '1.7.1', 'gen': 3, 'name': 'Plug-TST'}
         elif m == 'Switch.Set':
-            was = STATE['output']; STATE['output'] = bool(p.get('on')); STATE['apower'] = 85.2 if STATE['output'] else 0.0
+            was = cs['output']; cs['output'] = bool(p.get('on')); cs['apower'] = 85.2 if cs['output'] else 0.0
             r = {'was_on': was}
         elif m == 'Switch.ResetCounters':
             for t in p.get('type') or ['aenergy', 'on_time', 'switch_on', 'on_above_thr']:
@@ -85,6 +120,8 @@ class H(BaseHTTPRequestHandler):
         out = json.dumps({'id': body.get('id'), 'src': 'shellyplugsg3-aabbcc', 'result': r} if r is not None else {'id': 1, 'error': {'code': 404, 'message': 'no such method'}}).encode()
         self.send_response(200); self.send_header('Content-Type', 'application/json'); self.send_header('Content-Length', str(len(out))); self.end_headers(); self.wfile.write(out)
     def do_GET(self):
-        out = json.dumps(CALLS).encode(); self.send_response(200); self.send_header('Content-Length', str(len(out))); self.end_headers(); self.wfile.write(out)
+        out = json.dumps(CALLS_AT if self.path.startswith('/calls_at') else CALLS).encode(); self.send_response(200); self.send_header('Content-Length', str(len(out))); self.end_headers(); self.wfile.write(out)
 
+if os.environ.get('MOCKPLUG_KEEPALIVE') == '1':
+    H.protocol_version = 'HTTP/1.1'
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()

@@ -342,8 +342,9 @@ DEFAULTS = {
     # five. A box that answers "too many requests" is asked one at a time for
     # the next two minutes, by itself. 1 turns the whole thing off.
     'plug_commands_at_once': 4,     # how many switch commands one box may be answering at once; a poll
-                                    # always has the box to itself. Most boxes are happiest with one -
-                                    # raise it only if yours is quicker with company
+                                    # always has the box to itself. (5.62) 1 is taken as the default: it
+                                    # held every box to one at a time - a box that cannot take company is
+                                    # found by itself, or is given "commands_at_once": 1 in its own entry
     'plug_command_overtakes_poll': True,   # a press does not wait out a poll already on the wire: the poll
                                     # is a read and the press is what somebody is standing there waiting
                                     # for. Off for a box that cannot answer two things at once
@@ -1718,6 +1719,98 @@ class SmsLoginFailed(RuntimeError):
 # started it when its command has taken its place in the box's queue.
 CMD_ORDER = threading.local()
 
+# (5.62) The way of one action - a press or a rule, to the thing it switches - with a stopwatch: the
+# thread doing it carries .trace, a dict of perf_counter stamps ('heard' when the report came off
+# the broker, 'picked' when the press or rule worker took it, 'gate' when the box let the command
+# in, 'sent' when it went on the wire, 'answered' when the box said so), and ACTION_TIMES keeps the
+# slowest of the last hour for the Diagnostics page and --diag. A dict and a few stamps per action;
+# nothing at all for a reading that switches nothing.
+ACTION_TRACE = threading.local()
+
+
+class ActionTimes(object):
+    KEEP = 6
+    SPAN_S = 3600.0
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.slowest = []            # [(total ms, record)], the slowest first, none older than SPAN_S
+        self.count = 0
+        self.gc = []                 # [(ms, when, generation)], the slowest collections of the last hour
+
+    @staticmethod
+    def stamp(key, only_first=True):
+        tr = getattr(ACTION_TRACE, 'trace', None)
+        if tr is not None and (not only_first or key not in tr):
+            tr[key] = time.perf_counter()
+        return tr
+
+    def finish(self, tr, target, how=''):
+        """One action finished (or failed): kept when it is among the slowest of the hour."""
+        if not tr:
+            return
+        start = tr.get('heard') or tr.get('picked')
+        end = tr.get('answered') or tr.get('sent')
+        if start is None or end is None:
+            return
+        stages = {}
+        for k in ('picked', 'gate_asked', 'gate', 'sent', 'answered'):
+            if tr.get(k) is not None:
+                stages[k] = round((tr[k] - start) * 1000, 1)
+        total = round((end - start) * 1000, 1)
+        rec = {'at': int(time.time()), 'origin': str(tr.get('origin') or '')[:80], 'target': str(target)[:60],
+               'ms': total, 'stages': stages, 'how': how or tr.get('how') or '',
+               'from_broker': tr.get('heard') is not None}
+        now = time.time()
+        with self.lock:
+            self.count += 1
+            keep = [x for x in self.slowest if now - x[1]['at'] < self.SPAN_S]
+            if len(keep) < self.KEEP or total > keep[-1][0]:
+                keep.append((total, rec))
+                keep.sort(key=lambda x: -x[0])
+                del keep[self.KEEP:]
+            self.slowest = keep
+
+    def gc_pause(self, ms, gen):
+        now = time.time()
+        with self.lock:
+            keep = [x for x in self.gc if now - x[1] < self.SPAN_S]
+            if len(keep) < 3 or ms > keep[-1][0]:
+                keep.append((round(ms, 1), int(now), gen))
+                keep.sort(key=lambda x: -x[0])
+                del keep[3:]
+            self.gc = keep
+
+    def view(self):
+        now = time.time()
+        with self.lock:
+            return {'actions': self.count,
+                    'slowest': [dict(r) for _ms, r in self.slowest if now - r['at'] < self.SPAN_S],
+                    'gc': [{'ms': ms, 'at': at, 'gen': gen} for ms, at, gen in self.gc if now - at < self.SPAN_S]}
+
+
+ACTION_TIMES = ActionTimes()
+
+
+def traced(fn, trace, target_label):
+    """fn to run on a thread of its own as part of the action `trace` (a copy of it: each target its
+    own stopwatch), finished into ACTION_TIMES when fn returns."""
+    if trace is None:
+        return fn
+
+    def run(*a, **k):
+        mine = dict(trace)
+        ACTION_TRACE.trace = mine
+        try:
+            return fn(*a, **k)
+        finally:
+            ACTION_TRACE.trace = None
+            try:
+                ACTION_TIMES.finish(mine, target_label)
+            except Exception:                    # noqa: BLE001 - a stopwatch never stops an action
+                pass
+    return run
+
 
 class ShellyRPC(object):
     """Minimal JSON-RPC client for a Shelly Gen2+ device, standard library only.
@@ -2097,7 +2190,11 @@ class ShellyRPC(object):
         body = json.dumps(payload).encode('utf-8')
         self._wait_turn()                     # pace outside the gate, never holding the box
         urgent_now = bool(self._priority)
+        if urgent_now:
+            ActionTimes.stamp('gate_asked')
         gate = self._enter_device(urgent_now)
+        if urgent_now:
+            ActionTimes.stamp('gate')
         try:
             known = self._challenges.get(self.host)
             auth = self._digest_header(known, 'POST', '/rpc') if known else None
@@ -2130,8 +2227,12 @@ class ShellyRPC(object):
                         auth = self._digest_header(known, 'POST', '/rpc')
                     try:
                         status, reply, headers = self._post(body, auth)
+                        if urgent_now and status == 200:
+                            self._note_crowded_maybe(ok=True)
                         break
                     except PlugError as e:
+                        if urgent_now and not getattr(e, 'final', False):
+                            self._note_crowded_maybe(gate)
                         if attempt + 1 >= len(ladder) or getattr(e, 'final', False):
                             raise
                         log('%s: no answer to %s in %.1fs; asking again' % (self.label, method, wait),
@@ -2261,11 +2362,64 @@ class ShellyRPC(object):
         sockets against 5 s.
 
         A box that answers "too many requests" is taken at its word and asked
-        one thing at a time for two minutes."""
-        want = max(1, int(CONFIG.get('plug_commands_at_once') or 1))
-        if want == 1:
+        one thing at a time for two minutes - and so is (5.62) a box a command
+        failed on while others were in flight to it.
+
+        (5.62) A setting of 1 no longer holds every box in the house to one at
+        a time: a configuration written years ago with 1 in it made the four
+        sockets of a strip switch one after another, 60 ms apart on the
+        house's own diagnostics (38, 103, 163, 227 ms), and a strip answering
+        in 100-200 ms took over half a second for one press. One box that
+        really cannot take company is found by itself (above) or is given
+        "commands_at_once": 1 in its own entry."""
+        hostname = cls.split_scheme(host)[0]
+        own = cls._own_at_once.get(hostname)
+        want = own if own else cls.at_once_setting()
+        if want <= 1:
             return 1
-        return 1 if cls._crowded.get(cls.split_scheme(host)[0], 0) > time.time() else want
+        return 1 if cls._crowded.get(hostname, 0) > time.time() else want
+
+    AT_ONCE_DEFAULT = 4
+    _own_at_once = {}           # (5.62) host -> the box's own limit, from its entry ("commands_at_once")
+
+    @classmethod
+    def at_once_setting(cls):
+        """(5.62) plug_commands_at_once as it is used: 2 to 16 as set, and 1 (or nothing) the default -
+        see at_once."""
+        try:
+            want = int(float(CONFIG.get('plug_commands_at_once') or 0))
+        except (TypeError, ValueError):
+            want = 0
+        return min(16, want) if want >= 2 else cls.AT_ONCE_DEFAULT
+
+    _cmd_ok_at = {}             # (5.62) host -> when a command to it was last answered
+    _cmd_fail_at = {}           # (5.62) host -> when a command failed with others in flight to it
+
+    def _note_crowded_maybe(self, gate=None, ok=False):
+        """(5.62) A command failed while other commands were in flight to the same box, and the box
+        answered another command a moment before or after: it is there, and it cannot take them
+        together. It is asked one thing at a time for two minutes, as after a "too many requests" -
+        this box only, never the house. A box that is simply off the air fails every one of them
+        and answers none, and keeps its commands together (their timeouts overlap)."""
+        now = time.time()
+        with self._gates_guard:
+            if ok:
+                self._cmd_ok_at[self.host] = now
+                failed = now - self._cmd_fail_at.get(self.host, 0) < 3.0
+            else:
+                try:
+                    others = int(gate.get('busy') or 0) - int(gate.get('polls') or 0) - 1
+                except (TypeError, ValueError, AttributeError):
+                    others = 0
+                if others <= 0:
+                    return
+                self._cmd_fail_at[self.host] = now
+                failed = now - self._cmd_ok_at.get(self.host, 0) < 3.0
+            if not failed or self._crowded.get(self.host, 0) > now:
+                return
+            self._crowded[self.host] = now + 120
+        log('%s: a command failed while the box answered another sent with it - asked one thing at a time '
+            'for two minutes' % self.host, 'info')
 
     @classmethod
     def cooling(cls, host, within=4.0):
@@ -2492,9 +2646,15 @@ class ShellyRPC(object):
                                                       debug_cut(body.decode('utf-8', 'replace'))), 'debug')
                 log('http    headers  %s' % header_line(headers), 'debug')
             try:
+                if getattr(self, '_priority', False):
+                    tr = ActionTimes.stamp('sent')
+                    if tr is not None:
+                        tr['how'] = 'a fresh connection' if fresh else 'a kept connection'
                 conn.request('POST', '/rpc', body=body, headers=headers)
                 response = conn.getresponse()
                 data = response.read()
+                if getattr(self, '_priority', False):
+                    ActionTimes.stamp('answered', only_first=False)
                 status, head = response.status, dict(response.getheaders())
                 if CONFIG.get('debug'):
                     log('http <- %s %s in %.1f ms %s' % (self.host, status,
@@ -2507,7 +2667,7 @@ class ShellyRPC(object):
                     with self._conn_guard:
                         pool = self._conns.setdefault(self.host, [])
                         pool.append((conn, time.time()))
-                        extra = pool[:-max(1, int(CONFIG.get('plug_commands_at_once') or 1))]
+                        extra = pool[:-max(1, self.at_once(self.host))]
                         del pool[:len(extra)]
                     for one, _used in extra:
                         try:
@@ -19486,6 +19646,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             log('mqtt -> %s qos%d%s %s' % (topic, qos, ' retain' if retain else '',
                                            debug_cut(body)), 'debug')
         info = self.client.publish(topic, payload, qos=qos, retain=retain)
+        if topic.endswith(('/set', '/rpc')):
+            tr = ActionTimes.stamp('sent')
+            if tr is not None:
+                tr.setdefault('how', 'MQTT')
         if qos and not retain and (topic.endswith('/set') or topic.endswith('/rpc')):
             # (5.44) when a command went out, by its message id: see _drop_late_commands
             sent = self.__dict__.setdefault('_cmd_mids', {})
@@ -31444,6 +31608,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
         the page. Nobody can see a dict that is never mutated in place.
         """
         self.apply_shelly_tls()
+        self._apply_own_at_once()
         with self._plug_lock:
             plugs, sensors = dict(self.plugs), dict(self.sensors)
             wanted = {e['name']: e for e in self.active_entries('plugs')}
@@ -31512,6 +31677,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                 self._plug_thread.start()
         self.warn_about_prefixes()
 
+
+    def _apply_own_at_once(self):
+        """(5.62) A box's own "commands_at_once" (any of its sockets' entries, the smallest wins)."""
+        own = {}
+        for e in self.active_entries('plugs'):
+            v = numeric(e.get('commands_at_once'))
+            if v is None or v < 1:
+                continue
+            host = ShellyRPC.split_scheme(str(e.get('host') or ''))[0]
+            if host:
+                own[host] = min(own.get(host, 16), int(v))
+        ShellyRPC._own_at_once = own
 
     def test_device(self, host, password='', tls=False):
         """One Shelly.GetDeviceInfo, so the dashboard can check an address before saving it."""
@@ -37047,6 +37224,65 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             self._polled_once = True
             self._stop.wait(max(0.5, interval - (time.time() - round_started)))
 
+    @staticmethod
+    def _watch_gc():
+        """(5.62) How long each run of Python's collector stopped the house, the slowest of the last
+        hour kept (ACTION_TIMES): a full collection walks every object there is, on whichever thread
+        happened to allocate, and a snapshot of the latency never catches one."""
+        import gc
+        if getattr(ActionTimes, '_gc_watched', False):
+            return
+        ActionTimes._gc_watched = True
+        began = {}
+
+        def watch(phase, info):
+            if phase == 'start':
+                began['t'] = time.perf_counter()
+            elif 't' in began:
+                ms = (time.perf_counter() - began.pop('t')) * 1000
+                if ms >= 5:
+                    ACTION_TIMES.gc_pause(ms, int(info.get('generation', -1)))
+        gc.callbacks.append(watch)
+
+    # (5.62) Settings that make a press slower than the defaults would: (key, is it so, the words)
+    SLOWER_SETTINGS = (
+        ('plug_commands_at_once', lambda v: numeric(v) is not None and numeric(v) <= 1,
+         'was the house\'s one-at-a-time for every box: the sockets of a strip switched one after another. Since '
+         '5.62 a 1 here is taken as the default (4) - a box that cannot take several commands is found by itself '
+         'and asked one at a time for two minutes, or give that box "commands_at_once": 1 in its own entry. '
+         'Remove it from the configuration, or set 4'),
+        ('plug_keepalive_s', lambda v: numeric(v) is not None and numeric(v) <= 0,
+         'every command opens a new connection to its box (a TCP handshake across the Wi-Fi before the relay '
+         'is asked), and no connection is kept ready for the next press (plug_warm_spare needs it). The default '
+         'is 3'),
+        ('plug_warm_spare', lambda v: numeric(v) is not None and numeric(v) <= 0,
+         'no connection is kept ready to the boxes rules and buttons switch: the first press after a quiet '
+         'spell waits for a handshake. The default is 1'),
+        ('plug_command_overtakes_poll', lambda v: v is False or str(v).lower() in ('0', 'false'),
+         'a press waits for a poll of its box already on the wire, up to plug_timeout. The default is on'),
+        ('gil_switch_ms', lambda v: numeric(v) is not None and numeric(v) > 1,
+         'Python hands over between threads this seldom, so a press waits behind the page\'s status being built. '
+         'The default is 0.1'),
+        ('presence_look_s', lambda v: numeric(v) is not None and numeric(v) > 1,
+         'rules gated on who is home may wait this long for the Wi-Fi controller, and the readings behind them '
+         'with them. The default is 0.4'),
+    )
+
+    def slower_settings(self):
+        """(5.62) The settings in force that make the way from a press to a light slower than the
+        defaults would - most often a configuration written long ago that still holds an old value."""
+        out = []
+        for key, slow, words in self.SLOWER_SETTINGS:
+            if key not in CONFIG:
+                continue
+            v = CONFIG.get(key)
+            try:
+                if v != DEFAULTS.get(key) and slow(v):
+                    out.append({'key': key, 'value': v, 'default': DEFAULTS.get(key), 'words': words})
+            except Exception:                            # noqa: BLE001
+                continue
+        return out
+
     def latency_report(self):
         """The numbers behind "is it slow, and where": the broker's round
         trip, the clock thread's lateness, how long each box takes to
@@ -37076,6 +37312,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                              for host, (when, times) in dict(ShellyRPC._rate_limited).items()
                              if time.time() - when < 3600},
             'threads': threading.active_count(),
+            # (5.62) the slowest actions of the last hour, each with where its time went, the
+            # collector's longest pauses, and the settings that make a press slower than it need be
+            'actions': ACTION_TIMES.view(),
+            'one_at_a_time': sorted(h for h, until in dict(ShellyRPC._crowded).items() if until > time.time()),
+            'slower_settings': self.slower_settings(),
         }
 
     @staticmethod
@@ -48932,8 +49173,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                 log('%s: scenes and sequences stop %d deep - something names itself'
                     % (origin, self.CHAIN_DEEP), 'warn')
                 return
-            threading.Thread(target=self.run_scene,
-                             args=(target[1], origin, hold_by, honour_hold, deep + 1),
+            threading.Thread(target=self._traced_scene(), args=(target[1], origin, hold_by, honour_hold, deep + 1),
                              name='scene', daemon=True).start()
             return
         if target[0] == 'tell':
@@ -49010,12 +49250,30 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             threading.Thread(target=self.esp_command, args=(target[1], target[2], do, origin),
                              name='esp-command', daemon=True).start()
             return
+        trace = getattr(ACTION_TRACE, 'trace', None)
         if target[0] == 'plug':
-            threading.Thread(target=self._run_binding, args=(target[1], do, origin, pulse_ms, stagger),
-                             name='binding', daemon=True).start()
+            threading.Thread(target=traced(self._run_binding, trace, getattr(target[1], 'name', '')),
+                             args=(target[1], do, origin, pulse_ms, stagger), name='binding', daemon=True).start()
         else:
-            threading.Thread(target=self._run_zigbee_switch, args=(target[1], target[2], do, origin, pulse_ms),
-                             name='binding-zb', daemon=True).start()
+            threading.Thread(target=traced(self._run_zigbee_switch, trace, '%s %s' % (
+                (self.store.device(target[1]) or {}).get('name') or target[1], target[2])) if trace else
+                self._run_zigbee_switch, args=(target[1], target[2], do, origin, pulse_ms),
+                name='binding-zb', daemon=True).start()
+
+    def _traced_scene(self):
+        """(5.62) run_scene on its thread with the stopwatch of the action that started it: each
+        socket it switches is timed from the report."""
+        trace = getattr(ACTION_TRACE, 'trace', None)
+        if trace is None:
+            return self.run_scene
+
+        def run(*a):
+            ACTION_TRACE.trace = dict(trace)
+            try:
+                return self.run_scene(*a)
+            finally:
+                ACTION_TRACE.trace = None
+        return run
 
     @property
     def _for_lock(self):
@@ -57184,6 +57442,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
         # reading, so the gated one wrote the warning afresh for every report
         # in the house for as long as it was behind.
         said = self.__dict__.setdefault('_rule_backlog_said', {})
+        heard = self._heard_now()
         for which, queue, kick in (('plain', self._rule_queue, self._rule_kick),
                                    ('gated', self._rule_queue_gated, self._rule_kick_gated)):
             if len(queue) >= self.RULE_BACKLOG:
@@ -57198,7 +57457,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                     self._for_queued = False
             elif len(queue) < self.RULE_BACKLOG // 2:
                 said[which] = False
-            queue.append((device_id, name, values))
+            queue.append((device_id, name, values, heard))
             kick.set()
 
     def rule_worker(self, gated=False):
@@ -57211,7 +57470,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             kick.wait(1.0)
             kick.clear()
             while queue:
-                device_id, name, values = queue.popleft()
+                item = queue.popleft()
+                device_id, name, values = item[0], item[1], item[2]
                 try:
                     if device_id == '__for__':
                         self._for_queued = False
@@ -57226,7 +57486,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                         # The plain worker does it, once, for both.
                         if not gated and not str(device_id).startswith('grp:'):
                             self.refresh_group(device_id, name, values)   # before the rules, so both see the same moment
-                        self.fire_rules(device_id, name, values, gated=gated)
+                        # (5.62) the stopwatch of whatever a rule here switches
+                        ACTION_TRACE.trace = {'heard': item[3] if len(item) > 3 else None,
+                                              'picked': time.perf_counter(), 'origin': 'rule on %s' % name}
+                        try:
+                            self.fire_rules(device_id, name, values, gated=gated)
+                        finally:
+                            ACTION_TRACE.trace = None
                 except Exception as e:
                     log('rules for %s: %s' % (name, e), 'error')
 
@@ -57541,8 +57807,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             self._press_queue = collections.deque()
             self._press_wake = threading.Event()
             threading.Thread(target=self._press_worker, name='presses', daemon=True).start()
-        self._press_queue.append((hits, name, action))
+        self._press_queue.append((hits, name, action, self._heard_now()))
         self._press_wake.set()
+
+    def _heard_now(self):
+        """(5.62) When the message being handled came off the broker (perf_counter), on the broker's
+        own thread; None anywhere else (a poll, the API, a deck)."""
+        if threading.current_thread().name.startswith('paho'):
+            return getattr(self, '_msg_t0', None)
+        return None
 
     def _press_worker(self):
         """The presses, in the order they arrived."""
@@ -57550,7 +57823,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
             self._press_wake.wait(1.0)
             self._press_wake.clear()
             while self._press_queue:
-                hits, name, action = self._press_queue.popleft()
+                item = self._press_queue.popleft()
+                hits, name, action = item[0], item[1], item[2]
+                ACTION_TRACE.trace = {'heard': item[3] if len(item) > 3 else None, 'picked': time.perf_counter(),
+                                      'origin': 'button %s (%s)' % (name, action)}
                 try:
                     self._fire_bindings_now(hits, name, action)
                 except Exception as e:
@@ -57558,6 +57834,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
                     # says so at error level. On a worker it went to the
                     # journal as a bare traceback and nowhere a person looks.
                     log('acting on a press of %s (%s): %s' % (name, action, e), 'error')
+                finally:
+                    ACTION_TRACE.trace = None
 
     def _fire_bindings_now(self, hits, name, action):
         for b in hits:
@@ -59501,6 +59779,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs):
         self.connect()
         server.start()
         self._running = True
+        self._watch_gc()
         # a minute in, once everything the daemon keeps for good is loaded
         t = threading.Timer(60, self.gc_settle)
         t.daemon = True
@@ -67108,6 +67387,18 @@ def cmd_check(args, pal):
     return 1 if problems else 0
 
 
+def action_stages_words(x):
+    """(5.62) One timed action's way as a line: when each stage was reached, in ms from the report."""
+    st = x.get('stages') or {}
+    words = []
+    for key, said in (('picked', 'taken by the worker'), ('gate_asked', 'asked for the box'),
+                      ('gate', 'let in by the box\'s queue'), ('sent', 'sent'), ('answered', 'answered')):
+        if st.get(key) is not None:
+            words.append('%s %.0f' % (said, st[key]))
+    head = 'from the report: ' if x.get('from_broker') else 'from the press: '
+    return head + ', '.join(words) + (' ms' if words else '') + ((' (%s)' % x['how']) if x.get('how') else '')
+
+
 def cmd_diag(args, pal):
     # where the time goes, first: it is what people run this for when it lags
     code, st = api_call('/api/status')
@@ -67135,6 +67426,20 @@ def cmd_diag(args, pal):
         line('zigbee command -> device echo' + (' (%s)' % L['set_rtt_what'] if L.get('set_rtt_what') else ''), L.get('set_rtt_ms'), ' ms', 300, 2000)
         for name, rtt in sorted((L.get('plugs') or {}).items(), key=lambda x: -x[1]):
             line('box %s' % name, rtt, ' ms', 150, 600)
+        # (5.62) what a snapshot misses: the slowest actions of the last hour, where their time went
+        acts = L.get('actions') or {}
+        if acts.get('slowest'):
+            print(pal.bold('The slowest actions of the last hour') + pal.dim('  (%d timed since the start)'
+                                                                           % (acts.get('actions') or 0)))
+            for x in acts['slowest']:
+                line('%s -> %s' % (str(x.get('origin'))[:24], str(x.get('target'))[:14]), x.get('ms'), ' ms', 120, 500)
+                print('    %s' % pal.dim(action_stages_words(x)))
+        for g in acts.get('gc') or []:
+            line('Python collector stopped everything (gen %s)' % g.get('gen'), g.get('ms'), ' ms', 20, 100)
+        for h in L.get('one_at_a_time') or []:
+            print('  ' + pal.warn('%-42s %s' % ('box %s' % h, 'asked one command at a time for now')))
+        for x in L.get('slower_settings') or []:
+            print('  ' + pal.warn('%s = %s in the configuration: %s' % (x['key'], json.dumps(x['value']), x['words'])))
         print()
     print(pal.bold('Configuration in force (%s)' % CONFIG_FILE))
     for key in sorted(CONFIG):

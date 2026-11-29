@@ -15039,6 +15039,37 @@ function renderLatency(st) {
         '', 0, 0, 'The box asked the daemon to slow down. Each time, a command waited for it; '
         + 'the confirming reads after a switch are now one per box, which is usually what fixes this.');
   });
+  // (5.62) what a snapshot misses: the slowest actions of the last hour, with where their time went
+  var acts = L.actions || {};
+  if ((acts.slowest || []).length) {
+    host.appendChild(el('div', 'lat-head', 'The slowest actions of the last hour'));
+    acts.slowest.forEach(function (x) {
+      var st = x.stages || {}, parts = [];
+      [['picked', 'taken by the worker'], ['gate_asked', 'asked for the box'], ['gate', 'let in by the box’s queue'],
+       ['sent', 'sent'], ['answered', 'answered']].forEach(function (k) {
+        if (isNum(st[k[0]])) parts.push(k[1] + ' ' + fmt(st[k[0]], 0));
+      });
+      row(x.origin + ' → ' + x.target, x.ms, ' ms', 120, 500,
+          (x.from_broker ? 'From the report: ' : 'From the press: ') + parts.join(', ') + (parts.length ? ' ms' : '')
+          + (x.how ? ' (' + x.how + ')' : '') + '. ' + new Date((x.at || 0) * 1000).toLocaleTimeString());
+    });
+  }
+  (acts.gc || []).forEach(function (g) {
+    row('Python’s collector stopped everything', g.ms, ' ms', 20, 100,
+        'A full walk of every object the daemon holds, at ' + new Date((g.at || 0) * 1000).toLocaleTimeString()
+        + '. Nothing is handled while it runs.');
+  });
+  (L.one_at_a_time || []).forEach(function (h) {
+    row('Box ' + h, 'one command at a time for now', '', 0, 0,
+        'It refused, or failed, while several commands were in flight to it: asked one at a time for two minutes.');
+  });
+  (L.slower_settings || []).forEach(function (x) {
+    var r = el('div', 'lat-row');
+    r.appendChild(el('span', 'k', x.key + ' = ' + JSON.stringify(x.value) + ' (default ' + JSON.stringify(x.default) + ')'));
+    r.appendChild(el('span', 'v warn', 'slower'));
+    host.appendChild(r);
+    host.appendChild(el('p', 'btnhelp', x.words));
+  });
   var plugs = L.plugs || {};
   Object.keys(plugs).sort(function (a, b) { return plugs[b] - plugs[a]; }).forEach(function (n) {
     var waited = (L.plug_waits || {})[n];
@@ -24417,7 +24448,7 @@ var SETTINGS_LAYOUT = [
     ['plug_warm_spare', 'Connections kept ready',
      'How many connections are kept ready to each box a rule, a binding or a scene switches, or that was switched in the last six hours (0 none). They are opened afresh every couple of seconds, so the first press after a quiet spell goes straight out instead of waiting for a new connection across the Wi-Fi. No request is made on them, a box nobody switches is left alone, and a box never gets more than the sockets of it that are switched. 4 lets a strip switched as one send all four at once'],
     ['plug_commands_at_once', 'Switch commands at once',
-     'How many switch commands one box may answer at once. A four-socket strip is four relays and will answer four requests: sent one at a time the last socket switched a second after the first (measured 1014 ms against 267), and when such a box is off the air the four timeouts add up instead of overlapping. A box that answers “too many requests” is taken at its word and asked one thing at a time for the next two minutes, by itself. 1 turns it off'],
+     'How many switch commands one box may answer at once. A four-socket strip is four relays and will answer four requests: sent one at a time the last socket switched a second after the first (measured 1014 ms against 267), and when such a box is off the air the four timeouts add up instead of overlapping. A box that answers “too many requests”, or fails one command while it answers another sent with it, is asked one thing at a time for the next two minutes, by itself. Since 5.62, 1 here means the default (4) — it held every box in the house to one at a time; for one box that cannot take company, give its entry "commands_at_once": 1'],
     ['plug_command_overtakes_poll', 'A press does not wait for a poll',
      'A poll is a reading and a press is somebody standing there waiting: with this on, a switch command goes out even while a poll of that box is still on the wire. Off, it waits its turn — for a box that cannot answer two things at once'],
     ['plug_command_patience_s', 'Keep asking a busy box for (s)',
