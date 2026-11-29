@@ -76,8 +76,9 @@ struct State {
 #if GW_WITH_EFR32
   // (radio modes, PROTOCOL.md 14.8) the third-party images pinned in the signed firmware.json: a look, or one fetched
   int8_t modeJob = -1;             // -1 none, MODE_COUNT: just look, else the mode whose image is fetched and installed
+  char modeVariant[24] = {0};     // (variants) the variant of the mode's image the job fetches ("": the standard build)
   bool tpKnown = false;
-  efr::ThirdParty tp[4];
+  efr::ThirdParty tp[efr::MAX_THIRD_PARTY];
   uint8_t tpCount = 0;
   uint32_t tpAt = 0;
   char tpError[200] = {0};
@@ -450,32 +451,39 @@ bool fetchThirdParty(const char* base, String& err) {
   size_t manLen = 0, sigLen = 0;
   if (!fetchSigned(base, &man, &manLen, &sig, &sigLen, err)) return false;
   bool good = sigLen == gh::SIG_LEN && ed25519::verify(sig, gh::RELEASE_KEY, man, manLen);
-  efr::ThirdParty tp[4];
+  // (variants) several pins per mode: in PSRAM, not on this task's stack
+  efr::ThirdParty* tp = (efr::ThirdParty*)bigAlloc(sizeof(efr::ThirdParty) * efr::MAX_THIRD_PARTY);
   char why[160] = {0};
-  int n = good ? gh::parseRadioThirdParty((const char*)man, manLen, radiofw::TARGET, GW_BOARD_KEY, tp, 4, why, sizeof why) : -1;
+  int n = good && tp ? gh::parseRadioThirdParty((const char*)man, manLen, radiofw::TARGET, GW_BOARD_KEY, tp, efr::MAX_THIRD_PARTY, why,
+                                                sizeof why)
+                     : -1;
   bigFree(man);
   bigFree(sig);
-  if (!good) { err = "firmware.json is not signed by the ZIGMon release key: refused"; return false; }
-  if (n < 0) { err = why; return false; }
+  if (!good) { bigFree(tp); err = "firmware.json is not signed by the ZIGMon release key: refused"; return false; }
+  if (!tp) { err = "out of memory for the pinned images"; return false; }
+  if (n < 0) { bigFree(tp); err = why; return false; }
   Guard gd;
-  memcpy(ghs().tp, tp, sizeof tp);
+  memcpy(ghs().tp, tp, sizeof(efr::ThirdParty) * n);
+  bigFree(tp);
   ghs().tpCount = (uint8_t)n;
   ghs().tpKnown = true;
   ghs().tpAt = clockSet() ? nowUnix() : 0;
   return true;
 }
 
-// (radio modes) the pinned image of mode: into PSRAM, its SHA-256 as it streams, checked (efr::checkThirdParty), installed
-bool downloadThirdParty(const char* base, int mode, String& err) {
+// (radio modes) the pinned image of mode (and variant: "" the standard build; never another variant's): into PSRAM, its
+// SHA-256 as it streams, checked (efr::checkThirdParty), installed
+bool downloadThirdParty(const char* base, int mode, const char* variant, String& err) {
   efr::ThirdParty t;
   bool have = false;
   {
     Guard gd;
     for (uint8_t i = 0; i < ghs().tpCount; i++)
-      if (efr::modeFromId(ghs().tp[i].mode) == mode) { t = ghs().tp[i]; have = true; }
+      if (efr::modeFromId(ghs().tp[i].mode) == mode && !strcmp(ghs().tp[i].variant, variant)) { t = ghs().tp[i]; have = true; }
   }
   if (!have) {
-    err = String("the signed firmware.json pins no image for ") + efr::modeInfo(mode).label + " on this board: upload its .gbl";
+    err = String("the signed firmware.json pins no image for ") + efr::modeInfo(mode).label + (*variant ? String(" (variant ") + variant + ")" : String("")) +
+          " on this board: upload its .gbl";
     return false;
   }
   // shipped beside firmware.json (no url of its own): from the same source; else from its pinned URL
@@ -520,10 +528,10 @@ bool downloadThirdParty(const char* base, int mode, String& err) {
   return efr32::switchMode(mode, buf, off, "github", err);   // takes buf over
 }
 
-void modeJob(const char* base, int mode) {
+void modeJob(const char* base, int mode, const char* variant) {
   String err;
   bool ok = fetchThirdParty(base, err);
-  if (ok && mode >= 0 && mode < efr::MODE_COUNT) ok = downloadThirdParty(base, mode, err);
+  if (ok && mode >= 0 && mode < efr::MODE_COUNT) ok = downloadThirdParty(base, mode, variant, err);
   Guard gd;
   if (ok) {
     ghs().tpError[0] = 0;
@@ -672,12 +680,14 @@ void task(void*) {
   }
 #if GW_WITH_EFR32
   int8_t mj;
+  char mv[sizeof ghs().modeVariant];
   {
     Guard gd;
     mj = ghs().modeJob;
+    copyStr(mv, sizeof mv, ghs().modeVariant);
   }
   if (mj >= 0) {   // (radio modes)
-    modeJob(base, mj);
+    modeJob(base, mj, mv);
     {
       Guard gd;   // given back before the task ends: a deleted task never gives its lock back (the gateway froze)
       ghs().phase = Phase::Idle;
@@ -744,7 +754,7 @@ void task(void*) {
   vTaskDelete(nullptr);
 }
 
-int start(bool install, bool downgrade, const char* who, String& err, bool radio = false, int mode = -1) {
+int start(bool install, bool downgrade, const char* who, String& err, bool radio = false, int mode = -1, const char* variant = "") {
   Guard gd;
   if (!ghs().on) {
     err = "updates from GitHub are off: switch them on first (Firmware, Updates from GitHub)";
@@ -778,6 +788,7 @@ int start(bool install, bool downgrade, const char* who, String& err, bool radio
     if (mode < efr::MODE_COUNT && efr32::status().state == efr32::S_FLASHING) { err = "the EFR32 is installing already"; return 409; }
   }
   ghs().modeJob = (int8_t)mode;
+  copyStr(ghs().modeVariant, sizeof ghs().modeVariant, variant ? variant : "");
 #endif
   if (install && !radio && !partitionMax()) {
     err = "this partition scheme has no second app (OTA) partition";
@@ -800,7 +811,7 @@ int start(bool install, bool downgrade, const char* who, String& err, bool radio
   return 0;
 }
 #else
-int start(bool, bool, const char*, String& err, bool = false, int = -1) {
+int start(bool, bool, const char*, String& err, bool = false, int = -1, const char* = "") {
   err = "this core has no certificate bundle (esp_crt_bundle.h): updates from GitHub are not built in";
   return 409;
 }
@@ -903,12 +914,14 @@ int startRadio(bool install, bool downgrade, const char* who, String& err) {
 #endif
 }
 
-int startRadioMode(int mode, const char* who, String& err) {
+int startRadioMode(int mode, const char* variant, const char* who, String& err) {
 #if GW_WITH_EFR32
   if (mode > efr::MODE_COUNT || mode == efr::MODE_ZIGMON) { err = "a third-party radio mode, or none to just look"; return 400; }
-  return start(mode < efr::MODE_COUNT, false, who, err, false, mode < 0 ? (int)efr::MODE_COUNT : mode);
+  if (!variant) variant = "";
+  if (!gh::variantOk(variant)) { err = "variant: a pinned variant's name (64children), or none for the standard build"; return 400; }
+  return start(mode < efr::MODE_COUNT, false, who, err, false, mode < 0 ? (int)efr::MODE_COUNT : mode, variant);
 #else
-  (void)mode; (void)who;
+  (void)mode; (void)variant; (void)who;
   err = "this board has no second radio";
   return 409;
 #endif
@@ -921,7 +934,10 @@ void radioModeStatus(JsonObject o) {
   o["available"] = GW_HAVE_GH_UPDATE != 0;
 #if GW_WITH_EFR32
   o["state"] = ghs().modeJob >= 0 ? phaseName(ghs().phase) : "idle";
-  if (ghs().modeJob >= 0 && ghs().modeJob < efr::MODE_COUNT) o["mode"] = efr::modeInfo(ghs().modeJob).id;
+  if (ghs().modeJob >= 0 && ghs().modeJob < efr::MODE_COUNT) {
+    o["mode"] = efr::modeInfo(ghs().modeJob).id;
+    o["variant"] = ghs().modeVariant;   // (variants) "" the standard build
+  }
   if (ghs().modeJob >= 0 && ghs().phase == Phase::Downloading) {
     JsonObject p = o["progress"].to<JsonObject>();
     p["received"] = ghs().received;
@@ -943,6 +959,8 @@ void radioModeStatus(JsonObject o) {
     e["sha256"] = t.sha256;
     e["source"] = t.source;
     e["license"] = t.license;
+    e["variant"] = t.variant;   // (variants) "" the standard build of the mode
+    if (t.variant[0]) e["variant_label"] = t.label;
   }
   if (ghs().tpError[0]) {
     o["error"] = ghs().tpError;

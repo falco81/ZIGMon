@@ -502,7 +502,8 @@ bool readThirdParty(Reader& r, efr::ThirdParty* t, char* why, size_t cap) {
           {"version", t->version, sizeof t->version}, {"file", t->file, sizeof t->file},
           {"kind", t->kind, sizeof t->kind},
           {"url", t->url, sizeof t->url},             {"sha256", t->sha256, sizeof t->sha256},
-          {"source", t->source, sizeof t->source},    {"license", t->license, sizeof t->license}};
+          {"source", t->source, sizeof t->source},    {"license", t->license, sizeof t->license},
+          {"variant", t->variant, sizeof t->variant}, {"variant_label", t->label, sizeof t->label}};
       bool done = false;
       for (auto& f : S) {
         if (strcmp(key, f.k) != 0) continue;
@@ -547,10 +548,25 @@ bool readThirdParty(Reader& r, efr::ThirdParty* t, char* why, size_t cap) {
     say(why, cap, "firmware.json: a third-party radio image lacks its product, version, source or licence");
     return false;
   }
+  // (variants) ZIGMon's own build of the mode: its name checked, its label (else the name); the standard build has none
+  if (!variantOk(t->variant)) { say(why, cap, "firmware.json: a third-party radio image's variant is not valid"); return false; }
+  if (!t->variant[0]) t->label[0] = 0;
+  else if (!t->label[0]) snprintf(t->label, sizeof t->label, "%s", t->variant);
+  else if (!textOk(t->label)) { say(why, cap, "firmware.json: a third-party radio image's variant_label is not valid"); return false; }
   return true;
 }
 
 }  // namespace
+
+bool variantOk(const char* v) {
+  if (!v) return false;
+  size_t n = strlen(v);
+  if (n == 0) return true;
+  if (n > 23 || v[0] == '_' || v[0] == '-') return false;
+  for (const char* p = v; *p; p++)
+    if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-')) return false;
+  return true;
+}
 
 int parseRadioThirdParty(const char* json, size_t n, const char* target, const char* boardId, efr::ThirdParty* out, int max,
                          char* why, size_t cap) {
@@ -581,8 +597,10 @@ int parseRadioThirdParty(const char* json, size_t n, const char* target, const c
             if (++listed > 32) { say(why, cap, "firmware.json lists too many third-party radio images"); return -1; }
             if (!target || strcmp(t.target, target) != 0 || !board::sameBoard(t.board, boardId)) continue;
             for (int i = 0; i < count; i++)
-              if (!strcmp(out[i].mode, t.mode)) {
-                say(why, cap, "firmware.json lists two third-party images for the mode %s", t.mode);
+              if (!strcmp(out[i].mode, t.mode) && !strcmp(out[i].variant, t.variant)) {
+                char what[64];
+                snprintf(what, sizeof what, "%s%s%s", t.mode, t.variant[0] ? ", variant " : "", t.variant);
+                say(why, cap, "firmware.json lists two third-party images for the mode %s", what);
                 return -1;
               }
             if (count < max) out[count++] = t;

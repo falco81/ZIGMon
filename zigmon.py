@@ -10607,7 +10607,15 @@ def esp_rmode_clean(f):
     pins = []
     for im in gh.get('images') or []:
         if isinstance(im, dict) and im.get('mode') in ESP_RMODE_IDS:
-            pins.append({k: esp_words(im.get(k), 120) for k in ('mode', 'product', 'version', 'file', 'source', 'license')})
+            pin = {k: esp_words(im.get(k), 120) for k in ('mode', 'product', 'version', 'file', 'source', 'license')}
+            # (variants) a pin of ZIGMon's own build of the mode ("64children"), "" the standard one
+            v = im.get('variant') if isinstance(im.get('variant'), str) and ESP_RIMG_VARIANT_RE.match(im.get('variant')) else ''
+            pin.update(variant=v, variant_label=esp_words(im.get('variant_label'), 31) or v if v else '')
+            pins.append(pin)
+    im = f.get('image') if isinstance(f.get('image'), dict) else None
+    iv = im.get('variant') if im and isinstance(im.get('variant'), str) and ESP_RIMG_VARIANT_RE.match(im.get('variant')) else ''
+    image = {'product': esp_words(im.get('product'), 40), 'version': esp_words(im.get('version'), 24), 'file': esp_words(im.get('file'), 84),
+             'variant': iv, 'variant_label': (esp_words(im.get('variant_label'), 31) or iv) if iv else ''} if im else None
     return {'mode': mode, 'label': ESP_RMODE_LABELS[mode], 'module_on': f.get('module_on') is True,
             'mode_state': f.get('mode_state') if f.get('mode_state') in ('running', 'assumed', 'needs_image', 'bootloader', 'no_answer',
                                                                           'starting', 'off') else 'off',
@@ -10618,7 +10626,7 @@ def esp_rmode_clean(f):
                        'phase': esp_words(sw.get('phase'), 12), 'progress': num(sw.get('progress'), 100)} if sw else None,
             'last': {'ok': last.get('ok') is True, 'msg': esp_words(last.get('msg'), 200), 'at': num(last.get('at'), 2 ** 40),
                      'restored': last.get('restored') is True} if last and last.get('at') else None,
-            'pins': pins, 'pin_error': esp_words(gh.get('error'), 160) if gh.get('error') else '',
+            'pins': pins, 'pin_error': esp_words(gh.get('error'), 160) if gh.get('error') else '', 'image': image,
             'modes': modes,
             'bridge': {'running': b.get('running') is True, 'listening': b.get('listening') is True, 'port': num(b.get('port'), 65535),
                        'allow': allow, 'allow_count': num(b.get('allow_count'), 8), 'eth_only': b.get('eth_only') is True,
@@ -11420,6 +11428,9 @@ ESP_RIMG_KINDS = {'zigbee_ncp': 'zigbee_ncp', 'zigbee_router': 'zigbee_router', 
 ESP_RIMG_APPTYPE = {'zigbee_ncp': 1, 'zigbee_router': 1, 'thread_rcp': 2}   # the GBL application type bit of each
 ESP_RIMG_VERSION_RE = re.compile(r'^[0-9]{1,4}(?:\.[0-9]{1,4}){1,3}$')
 ESP_RIMG_FILE_RE = re.compile(r'^zgr-[a-z0-9]+-(?:zigbee_ncp|zigbee_router|thread_rcp)-[0-9.]+-[0-9a-f]{12}\.gbl$')
+# (variants) ZIGMon's own build of a mode ("64children": radio_third_party's "variant", the gateway's gh::variantOk); "" the
+# standard one. A variant's image keeps the same stored name (its SHA-256 tells the two apart); its entry says the variant.
+ESP_RIMG_VARIANT_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,22}$')
 
 
 def esp_rimg_check(data, img):
@@ -11438,9 +11449,10 @@ def esp_rimg_check(data, img):
 
 
 def esp_gh_rimages(m):
-    """radio_third_party of a (signed) firmware.json: [{mode, kind, target, board, product, version, name, size, sha256,
-    source, license}] for the boards with a radio ZIGMon knows (the SLZB-06Mg26U) - ValueError when one is malformed or a
-    mode is listed twice for a board. An image is fetched from the folder of firmware.json (its file)."""
+    """radio_third_party of a (signed) firmware.json: [{mode, variant, variant_label, kind, target, board, product, version,
+    name, size, sha256, source, license}] for the boards with a radio ZIGMon knows (the SLZB-06Mg26U) - ValueError when one
+    is malformed or a mode and variant ("" the standard build) is listed twice for a board. An image is fetched from the
+    folder of firmware.json (its file)."""
     out, seen = [], set()
     rows = m.get('radio_third_party') if isinstance(m.get('radio_third_party'), list) else []
     for e in rows:
@@ -11456,10 +11468,16 @@ def esp_gh_rimages(m):
                 and isinstance(e.get('version'), str) and ESP_RIMG_VERSION_RE.match(e['version'])
                 and e.get('kind', ESP_RIMG_KINDS[e['mode']]) == ESP_RIMG_KINDS[e['mode']]):
             raise ValueError('firmware.json: the third-party radio image for %s is not well formed' % e['mode'])
-        if (e['mode'], board) in seen:
-            raise ValueError('firmware.json lists two third-party radio images for %s, board %s' % (e['mode'], board))
-        seen.add((e['mode'], board))
-        out.append({'mode': e['mode'], 'kind': ESP_RIMG_KINDS[e['mode']], 'target': e['target'], 'board': board,
+        variant = e.get('variant') or ''
+        if not isinstance(variant, str) or (variant and not ESP_RIMG_VARIANT_RE.match(variant)):
+            raise ValueError('firmware.json: the third-party radio image for %s names a variant that is not valid' % e['mode'])
+        if (e['mode'], variant, board) in seen:
+            raise ValueError('firmware.json lists two third-party radio images for %s%s, board %s'
+                             % (e['mode'], ' (variant %s)' % variant if variant else '', board))
+        seen.add((e['mode'], variant, board))
+        out.append({'mode': e['mode'], 'variant': variant,
+                    'variant_label': (esp_words(e.get('variant_label'), 31) or variant) if variant else '',
+                    'kind': ESP_RIMG_KINDS[e['mode']], 'target': e['target'], 'board': board,
                     'product': esp_words(e.get('product'), 40) or ESP_RMODE_LABELS[e['mode']], 'version': e['version'],
                     'name': e['file'], 'size': size, 'sha256': e['sha256'].lower(), 'source': esp_words(e.get('source'), 80),
                     'license': esp_words(e.get('license'), 80)})
@@ -12175,6 +12193,8 @@ class EspGateways(object):
             out['radio_modes'] = True
             if h.get('radio_mode_images') is True:       # a mode's image sent by ZIGMon (/radio-firmware/begin {mode})
                 out['radio_mode_images'] = True
+            if h.get('radio_mode_variants') is True:     # (variants) a mode's build named: /radio-mode, /radio-firmware/begin
+                out['radio_mode_variants'] = True
         for k in ('rssi', 'uptime'):
             v = h.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
@@ -14057,7 +14077,7 @@ class EspGateways(object):
             return self.esp_system(gwid, act, by, confirm_name=body.get('confirm_name'))
         # (esp32 PROTOCOL.md 14.8) the EFR32's radio mode: switched (typed confirm), the radio reset, a client allowed
         if act == 'radio_mode':
-            return self.esp_radio_mode(gwid, body.get('mode'), body.get('source'), body.get('confirm'), by)
+            return self.esp_radio_mode(gwid, body.get('mode'), body.get('source'), body.get('confirm'), by, body.get('variant') or '')
         if act == 'radio_mode_read':
             return {'ok': True, 'radio_mode': self._esp_rmode_gw(row, self._esp_rt_of(gwid), read=True)}
         if act == 'radio_reset':
@@ -14458,7 +14478,8 @@ class EspGateways(object):
                 pass
         st = self._esp_gh_said(at=int(time.time()), ok=True, error='', version=man['version'], signed_by=key,
                                radio=[{'target': r['target'], 'board': r['board'], 'version': r['version']} for r in man.get('radios') or []],
-                               radio_images=[{k: r[k] for k in ('mode', 'board', 'product', 'version')} for r in man.get('rimages') or []],
+                               radio_images=[{k: r[k] for k in ('mode', 'variant', 'variant_label', 'board', 'product', 'version')}
+                                             for r in man.get('rimages') or []],
                                base=base, core=man['core'], libs=man['libs'],
                                source={'size': man['source']['size']} if man['source'] else None)
         for fw in added:
@@ -15114,7 +15135,8 @@ class EspGateways(object):
                       signed_by=fw.get('signed_by') if fw.get('origin') == 'github' else None) for fw in self.esp_rfw_repo()]
         # (esp32 PROTOCOL.md 14.8) the radio modes' third-party images: radio images too, for the SLZB board only
         radio += [dict({k: fw.get(k) for k in ('id', 'kind', 'version', 'target', 'board', 'product', 'size', 'sha256', 'notes',
-                                               'uploaded_at', 'uploaded_by', 'mode', 'image_kind', 'name', 'license')},
+                                               'uploaded_at', 'uploaded_by', 'mode', 'image_kind', 'name', 'license', 'variant',
+                                               'variant_label')},
                        target_name=ESP_RADIO_NAMES.get(fw['target'], fw['target']), board_name=esp_board_name(fw['board']),
                        mode_label=ESP_RMODE_LABELS[fw['mode']], third_party=True, built_by=fw.get('built_by') or '',
                        running_on=[], origin='github', signed_by=fw.get('signed_by')) for fw in self.esp_rimg_repo()]
@@ -15294,8 +15316,12 @@ class EspGateways(object):
         out = [dict(r, kind='radio') for r in rows if isinstance(r, dict) and ESP_FW_ID_RE.match(str(r.get('id') or ''))
                and r.get('mode') in ESP_RIMG_KINDS and r.get('target') in ESP_RADIO_NAMES
                and ESP_RADIO_TARGETS.get(esp_board(r.get('board'))) == r.get('target')
-               and ESP_RIMG_VERSION_RE.match(str(r.get('version') or ''))] if isinstance(rows, list) else []
-        out.sort(key=lambda r: (r['board'], ESP_RMODE_IDS.index(r['mode'])))
+               and ESP_RIMG_VERSION_RE.match(str(r.get('version') or ''))
+               and (not r.get('variant') or ESP_RIMG_VARIANT_RE.match(str(r.get('variant'))))] if isinstance(rows, list) else []
+        for r in out:                                    # (variants) an entry from before them: the standard build
+            r['variant'] = r.get('variant') or ''
+            r['variant_label'] = (r.get('variant_label') or r['variant']) if r['variant'] else ''
+        out.sort(key=lambda r: (r['board'], ESP_RMODE_IDS.index(r['mode']), r['variant']))
         return out
 
     def _esp_rimg_put(self, rows):
@@ -15309,14 +15335,17 @@ class EspGateways(object):
 
     def esp_rimg_add(self, data, e, by='', signed_by=None, source=None):
         """A checked third-party image (e: its entry of radio_third_party) into the repository, in place of the one before
-        for its mode and board (under _esp_lock). The entry, or None when it is there already."""
+        for its mode, variant and board (under _esp_lock). The entry, or None when it is there already."""
         esp_rimg_check(data, e)
         repo = self.esp_rimg_repo()
-        old = [r for r in repo if r['mode'] == e['mode'] and r['board'] == e['board']]
+        variant = e.get('variant') or ''
+        old = [r for r in repo if r['mode'] == e['mode'] and r['board'] == e['board'] and r['variant'] == variant]
         if any(r['sha256'] == e['sha256'] for r in old):
             return None
         fid = secrets.token_hex(6)
-        img = {'id': fid, 'kind': 'radio', 'mode': e['mode'], 'image_kind': e['kind'], 'target': e['target'], 'board': e['board'],
+        img = {'id': fid, 'kind': 'radio', 'mode': e['mode'], 'variant': variant,
+               'variant_label': (e.get('variant_label') or variant) if variant else '',
+               'image_kind': e['kind'], 'target': e['target'], 'board': e['board'],
                'product': e['product'], 'version': e['version'], 'name': e['name'], 'size': e['size'], 'sha256': e['sha256'],
                'built_by': e.get('source') or '', 'license': e.get('license') or '', 'notes': '', 'uploaded_at': int(time.time()),
                'uploaded_by': esp_words(by, 60), 'origin': 'github', 'signed_by': esp_words(signed_by, 60),
@@ -15343,9 +15372,9 @@ class EspGateways(object):
     def _esp_rimg_github(self, base, man, key, by, directory):
         """radio_third_party of the signed firmware.json: each image fetched from beside it, checked and kept."""
         got, said, added = [], [], []
-        have = {(r['mode'], r['board']): r['sha256'] for r in self.esp_rimg_repo()}
+        have = {(r['mode'], r['board'], r['variant']): r['sha256'] for r in self.esp_rimg_repo()}
         for e in man.get('rimages') or []:
-            if have.get((e['mode'], e['board'])) == e['sha256']:
+            if have.get((e['mode'], e['board'], e.get('variant') or '')) == e['sha256']:
                 said.append('%s %s for %s is in the repository already' % (e['product'], e['version'], esp_rfw_for(e)))
                 continue
             tmp = directory / ('.github-%s.part' % secrets.token_hex(4))
@@ -15395,15 +15424,25 @@ class EspGateways(object):
         self.bump()
         return {'ok': True, 'message': '%s %s deleted' % (img['product'], img['version'])}
 
-    def _esp_rimg_for(self, row, mode):
-        """The repository's image of mode for this gateway: only an SLZB gateway (a board with an EFR32 ZIGMon knows) whose
-        firmware takes a mode's image from ZIGMon (its hello says radio_mode_images)."""
+    def _esp_rmode_variants_ok(self, row):
+        """(variants) whether its firmware takes a variant of a mode (its hello says radio_mode_variants): an earlier 1.3.0
+        test build is sent only the standard builds."""
+        rt = self._esp_rt_of(row['id'])
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        return hello.get('radio_mode_variants') is True
+
+    def _esp_rimg_for(self, row, mode, variant=''):
+        """The repository's image of mode (and variant: "" the standard build) for this gateway: only an SLZB gateway (a
+        board with an EFR32 ZIGMon knows) whose firmware takes a mode's image from ZIGMon (its hello says
+        radio_mode_images), a variant only one whose firmware takes variants (radio_mode_variants)."""
         rt = self._esp_rt_of(row['id'])
         hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
         board = self._esp_board(row)
         if hello.get('radio_mode_images') is not True or not ESP_RADIO_TARGETS.get(board):
             return None
-        return next((r for r in self.esp_rimg_repo() if r['mode'] == mode and r['board'] == board
+        if variant and not self._esp_rmode_variants_ok(row):
+            return None
+        return next((r for r in self.esp_rimg_repo() if r['mode'] == mode and r['board'] == board and r['variant'] == (variant or '')
                      and r['target'] == ESP_RADIO_TARGETS[board]), None)
 
     def _esp_rimg_send(self, row, img, by):
@@ -15418,9 +15457,11 @@ class EspGateways(object):
             if len(data) != img['size'] or hashlib.sha256(data).hexdigest() != img['sha256']:
                 raise ValueError('its file in the repository is not the one fetched (size or SHA-256) - fetch it again')
             try:
-                _s, b = self._esp_call(row, 'POST', '/radio-firmware/begin', {
-                    'mode': img['mode'], 'confirm': 'REPLACE', 'size': img['size'], 'sha256': img['sha256'],
-                    'version': img['version'], 'target': img['target'], 'board': img['board']}, timeout=30.0)
+                begin = {'mode': img['mode'], 'confirm': 'REPLACE', 'size': img['size'], 'sha256': img['sha256'],
+                         'version': img['version'], 'target': img['target'], 'board': img['board']}
+                if img.get('variant'):                   # (variants) which build of the mode: the gateway records it
+                    begin.update(variant=img['variant'], variant_label=(img.get('variant_label') or img['variant'])[:31])
+                _s, b = self._esp_call(row, 'POST', '/radio-firmware/begin', begin, timeout=30.0)
             except EspError as e:
                 raise ValueError('it refused to begin: %s' % e.words)
             chunk = b.get('chunk')
@@ -15743,33 +15784,55 @@ class EspGateways(object):
         # the address ZIGMon's host reaches the gateway from (no packet sent: the route asked), for "Allow ZIGMon's host"
         out['zigmon_ip'] = esp_local_ip_towards(host)
         # (14.8) the images ZIGMon's repository has for its modes (an SLZB gateway whose firmware takes them), and a send
-        imgs = {}
+        imgs, vimgs = {}, {}
+        vok = self._esp_rmode_variants_ok(row)
         for m in ESP_RMODE_IDS[1:]:
             img = self._esp_rimg_for(row, m)
             if img:
                 imgs[m] = {'id': img['id'], 'product': img['product'], 'version': img['version'], 'size': img['size'],
                            'built_by': img.get('built_by') or '', 'license': img.get('license') or ''}
+            # (variants) the repository's other builds of the mode, for a gateway that takes them
+            for r in self.esp_rimg_repo() if vok else []:
+                if r['mode'] != m or not r['variant']:
+                    continue
+                if (self._esp_rimg_for(row, m, r['variant']) or {}).get('id') == r['id']:   # this gateway's board
+                    vimgs.setdefault(m, []).append({'variant': r['variant'], 'variant_label': r['variant_label'], 'id': r['id'],
+                                                    'product': r['product'], 'version': r['version'], 'size': r['size'],
+                                                    'built_by': r.get('built_by') or '', 'license': r.get('license') or ''})
         out['repo_images'] = imgs
+        out['repo_variants'] = vimgs
+        out['variants_ok'] = vok
         push = rt.get('rmode_push')
-        out['push'] = {k: push.get(k) for k in ('mode', 'product', 'version', 'state', 'sent', 'size', 'error', 'at')} if push else None
+        out['push'] = {k: push.get(k) for k in ('mode', 'product', 'version', 'variant', 'variant_label', 'state', 'sent', 'size', 'error',
+                                                 'at')} if push else None
         return out
 
-    def esp_radio_mode(self, gwid, mode, source, confirm, by=''):
+    def esp_radio_mode(self, gwid, mode, source, confirm, by='', variant=''):
         row = self._esp_row_on(gwid)
         name = row.get('name') or gwid
         if not self._esp_rmode_ok(row):
             raise ValueError('%s has no radio modes (an SLZB-06Mg26U with gateway firmware 1.3.0 or newer has)' % name)
         if mode not in ESP_RMODE_IDS:
             raise ValueError('mode is one of ' + ', '.join(ESP_RMODE_IDS))
+        # (variants) which build of the mode: "" the standard one; a variant only from a pin or ZIGMon's repository, and only
+        # to a gateway whose firmware takes variants
+        variant = variant or ''
+        if not isinstance(variant, str) or (variant and not ESP_RIMG_VARIANT_RE.match(variant)):
+            raise ValueError('variant: a build of the mode (64children), or none for the standard one')
+        if variant and (mode == 'zigmon' or source not in ('github', 'zigmon')):
+            raise ValueError('variant: only with an image from GitHub or from ZIGMon\'s repository')
+        if variant and not self._esp_rmode_variants_ok(row):
+            raise ValueError('%s\'s firmware takes no variant of a radio mode (a newer 1.3.0 does): the standard build only' % name)
         if source not in ('builtin', 'github', 'upload', 'none', 'zigmon'):
             raise ValueError('source is builtin (ZIGMon radio), github (a pinned image), zigmon (the image in ZIGMon\'s repository), '
                              'upload (one uploaded on its page) or none')
         img = None
         if source == 'zigmon':
-            img = self._esp_rimg_for(row, mode) if mode != 'zigmon' else None
+            img = self._esp_rimg_for(row, mode, variant) if mode != 'zigmon' else None
             if img is None:
-                raise ValueError('ZIGMon\'s repository has no image of %s for %s (Get latest from GitHub fetches them; only an '
-                                 'SLZB-06Mg26U with firmware 1.3.0 or newer takes them)' % (ESP_RMODE_LABELS[mode], name))
+                raise ValueError('ZIGMon\'s repository has no image of %s%s for %s (Get latest from GitHub fetches them; only an '
+                                 'SLZB-06Mg26U with firmware 1.3.0 or newer takes them)'
+                                 % (ESP_RMODE_LABELS[mode], ' (%s)' % variant if variant else '', name))
         st = self._esp_rmode_read(row) or {}
         cur = st.get('mode')
         leaving = cur in ESP_RMODE_LEAVE and cur != mode
@@ -15782,6 +15845,7 @@ class EspGateways(object):
             if (rt.get('rmode_push') or {}).get('state') in ('sending', 'finishing') or st.get('switch'):
                 raise EspRefusal('%s is switching its radio already' % name, 409)
             rt['rmode_push'] = {'id': img['id'], 'mode': mode, 'product': img['product'], 'version': img['version'], 'state': 'sending',
+                                'variant': img['variant'], 'variant_label': img['variant_label'],
                                 'sent': 0, 'size': img['size'], 'error': '', 'at': int(time.time())}
             threading.Thread(target=self._esp_rimg_send, args=(row, img, by), daemon=True, name='esp-rimg').start()
             self.store.add_event('device', 'ESP32 gateway %s: ZIGMon sends %s %s to switch its radio from %s to %s (by %s)' % (
@@ -15791,7 +15855,8 @@ class EspGateways(object):
             return {'ok': True, 'message': 'ZIGMon sends %s %s to %s: it switches its radio to %s once it has it'
                     % (img['product'], img['version'], name, ESP_RMODE_LABELS[mode]), 'radio_mode': self._esp_rmode_gw(row, rt, read=None)}
         try:
-            _s, r = self._esp_call(row, 'POST', '/radio-mode', {'mode': mode, 'source': source, 'confirm': 'REPLACE' if confirm == 'REPLACE' else ''})
+            _s, r = self._esp_call(row, 'POST', '/radio-mode', dict({'mode': mode, 'source': source, 'confirm': 'REPLACE' if confirm == 'REPLACE' else ''},
+                                                                   **({'variant': variant} if variant else {})))
         except EspError as e:
             self.store.add_event('device', 'ESP32 gateway %s: switching its radio to %s refused: %s' % (name, ESP_RMODE_LABELS[mode], e.words[:160]),
                                  'warn', self.esp_device_id(gwid))

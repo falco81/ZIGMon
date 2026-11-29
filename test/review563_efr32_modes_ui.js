@@ -62,6 +62,46 @@ fs.mkdirSync(cfg.shots, {recursive: true});
          W + 'the repository\'s image not offered: ' + JSON.stringify(src.opts));
       ok(src.text.includes('not tested by ZIGMon') && src.text.includes('from ZIGMon’s repository'), W + 'the image not said in the dialog');
       await m.screenshot({path: cfg.shots + '/zigmon-radio-mode-switch-rcp-' + vw[2] + '.png'});
+      // (variants) the router: its builds from ZIGMon's repository (the standard one and the 64-children one), the RCP none
+      const bl = await p.evaluate(() => {
+        const s = document.querySelectorAll('#zmodal select');
+        const rcp = {shown: !!s[2] && s[2].offsetParent !== null, n: s[2] ? s[2].options.length : -1};
+        s[0].value = 'zigbee_router';
+        s[0].dispatchEvent(new Event('change'));
+        return {rcp, src: s[1].value, opts: Array.from(s[2].options).map((o) => o.value + '|' + o.textContent), shown: s[2].offsetParent !== null};
+      });
+      ok(!bl.rcp.shown, W + 'a build choice for the RCP: ' + JSON.stringify(bl.rcp));
+      ok(bl.src === 'zigmon' && bl.shown && bl.opts.length === 2 && bl.opts[0] === '|Standard (6 end-device children)' &&
+         bl.opts[1] === '64children|64 children (ZIGMon build)', W + 'the router\'s builds: ' + JSON.stringify(bl));
+      const said = await p.evaluate(() => {
+        const s = document.querySelectorAll('#zmodal select');
+        s[2].value = '64children';
+        s[2].dispatchEvent(new Event('change'));
+        return document.querySelector('#zmodal').innerText;
+      });
+      ok(/EmberZNet router 8\.0\.3\.0 \(64 children\) from ZIGMon’s repository/.test(said), W + 'the chosen build not said: ' + said.slice(0, 600));
+      let asked = null;
+      await p.route('**/*', (rt) => {
+        const q = rt.request();
+        if (q.method() === 'POST' && (q.postData() || '').includes('"radio_mode"')) {
+          asked = JSON.parse(q.postData());
+          return rt.fulfill({status: 400, contentType: 'application/json', body: JSON.stringify({ok: false, error: 'held by the test'})});
+        }
+        return rt.continue();
+      });
+      await p.fill('#zmodal input[placeholder="REPLACE"]', 'REPLACE').catch(() => p.evaluate(() => {
+        const i = Array.from(document.querySelectorAll('#zmodal input')).pop(); i.value = 'REPLACE'; i.dispatchEvent(new Event('input'));
+      }));
+      await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal-foot .btn')).find((x) => x.textContent.includes('Switch')).click());
+      await p.waitForTimeout(800);
+      await p.unroute('**/*');
+      ok(asked && asked.mode === 'zigbee_router' && asked.source === 'zigmon' && asked.variant === '64children', W + 'the switch asked: ' + JSON.stringify(asked));
+      await p.evaluate(() => {
+        const i = Array.from(document.querySelectorAll('#zmodal input')).pop(); if (i) i.value = '';
+        const s = document.querySelectorAll('#zmodal select');
+        s[0].value = 'thread_rcp';
+        s[0].dispatchEvent(new Event('change'));
+      });
       await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal-foot .btn')).find((x) => x.textContent.includes('Switch')).click());
       await p.waitForTimeout(400);
       ok(await p.evaluate(() => !document.querySelector('#zmodal').hidden), W + 'the dialog closed without REPLACE');

@@ -100,6 +100,7 @@ static void hello(https::Response& r) {
     d["radio_target"] = radiofw::TARGET;
     d["radio_modes"] = true;        // (radio modes) PROTOCOL.md 14.8: /zigmon/v1/radio-mode*
     d["radio_mode_images"] = true;  // (radio modes) a mode's image sent by ZIGMon: /radio-firmware/begin {"mode"}
+    d["radio_mode_variants"] = true;  // (variants) several pins per mode: /radio-mode and /radio-firmware/begin {"variant"}
   }
 #endif              // (1.0.3) 10.4.17: POST/GET /nettest
   d["board"] = board::key();        // (Ethernet) additive: "generic" | "slzb-06mg26u"
@@ -252,7 +253,7 @@ void radioMode(const char* sub, bool post, JsonObjectConst in, https::Response& 
     } else if (!strcmp(sub, "/reset") && post) {
       st = efr32radioReset(err);
     } else if (!strcmp(sub, "/check") && post) {
-      st = ghupdate::startRadioMode(-1, "ZIGMon", err);
+      st = ghupdate::startRadioMode(-1, "", "ZIGMon", err);
       if (!st) st = 202;
     } else {
       https::error(r, 404, "not found");

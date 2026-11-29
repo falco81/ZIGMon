@@ -108,6 +108,22 @@
    "source": "darkxst/silabs-firmware-builder SiSDK, Simplicity SDK 2024.6.3",
    "license": "OpenThread BSD-3-Clause; Silicon Labs platform and RAIL: Silicon Labs MSLA",
    "third_party": true
+  },
+  {
+   "mode": "zigbee_router",
+   "variant": "64children",
+   "variant_label": "64 children",
+   "kind": "zigbee_router",
+   "target": "efr32mg26",
+   "board": "slzb-06mg26u",
+   "product": "EmberZNet router",
+   "version": "8.0.3.0",
+   "file": "slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl",
+   "size": 311692,
+   "sha256": "eac522da9955ee88e4744ec12fa12bc11c1e0bab6bfd407815bde849d096d539",
+   "source": "darkxst/silabs-firmware-builder",
+   "license": "Silicon Labs MSLA (binary redistribution on Silicon Labs devices)",
+   "third_party": true
   }
  ],
  "source": {

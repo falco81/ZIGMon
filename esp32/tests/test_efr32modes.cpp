@@ -443,6 +443,97 @@ static void testThirdParty() {
   }
 }
 
+// (variants) an entry of a variant: entry() with "variant" (and "variant_label") put in after its mode
+static std::string variantEntry(const char* mode, const char* variant, const char* label, const std::string& sha, uint32_t size) {
+  std::string e = entry(mode, "slzb-06mg26u", sha, size, "");
+  std::string at = std::string("{\"mode\":\"") + mode + "\",";
+  std::string add = at + "\"variant\":\"" + variant + "\"," + (label ? std::string("\"variant_label\":\"") + label + "\"," : std::string(""));
+  return add + e.substr(at.size());
+}
+
+static void testThirdPartyVariants() {
+  printf("third-party images: several pins per mode, one per variant\n");
+  std::string h(64, 'b');
+  efr::ThirdParty t[efr::MAX_THIRD_PARTY];
+  char why[160] = {0};
+  // the standard router and ZIGMon's 64-children build of it: both kept, each with its variant
+  std::string two = manifest("[" + entry("zigbee_router", "slzb-06mg26u", h, 9000, "") + "," +
+                             variantEntry("zigbee_router", "64children", "64 children", h, 9100) + "]");
+  int n = gh::parseRadioThirdParty(two.c_str(), two.size(), "efr32mg26", "slzb-06mg26u", t, efr::MAX_THIRD_PARTY, why, sizeof why);
+  CHECK(n == 2);
+  if (n == 2) {
+    CHECK(!t[0].variant[0] && !t[0].label[0] && std::string(t[1].variant) == "64children" && std::string(t[1].label) == "64 children");
+    CHECK(t[1].size == 9100 && std::string(t[1].mode) == "zigbee_router");
+  }
+  // a variant without a label: named by itself
+  std::string nolabel = manifest("[" + variantEntry("zigbee_router", "64children", nullptr, h, 9100) + "]");
+  CHECK(gh::parseRadioThirdParty(nolabel.c_str(), nolabel.size(), "efr32mg26", "slzb-06mg26u", t, efr::MAX_THIRD_PARTY, why, sizeof why) == 1 &&
+        std::string(t[0].label) == "64children");
+  // the same mode and variant twice: refused (the standard build twice too)
+  std::string dupv = manifest("[" + variantEntry("zigbee_router", "64children", "64 children", h, 9100) + "," +
+                              variantEntry("zigbee_router", "64children", "64 children", h, 9200) + "]");
+  CHECK(gh::parseRadioThirdParty(dupv.c_str(), dupv.size(), "efr32mg26", "slzb-06mg26u", t, efr::MAX_THIRD_PARTY, why, sizeof why) == -1 &&
+        strstr(why, "two") && strstr(why, "64children"));
+  std::string dups = manifest("[" + variantEntry("zigbee_router", "", nullptr, h, 9100) + "," + entry("zigbee_router", "slzb-06mg26u", h, 9000, "") + "]");
+  CHECK(gh::parseRadioThirdParty(dups.c_str(), dups.size(), "efr32mg26", "slzb-06mg26u", t, efr::MAX_THIRD_PARTY, why, sizeof why) == -1 &&
+        strstr(why, "two"));
+  // a variant of another mode is a pin of its own
+  std::string other = manifest("[" + variantEntry("zigbee_router", "64children", nullptr, h, 9100) + "," +
+                               variantEntry("zigbee_ncp", "64children", nullptr, h, 9100) + "]");
+  CHECK(gh::parseRadioThirdParty(other.c_str(), other.size(), "efr32mg26", "slzb-06mg26u", t, efr::MAX_THIRD_PARTY, why, sizeof why) == 2);
+  // names a variant may not have: refused, the whole list
+  for (const char* bad : {"64Children", "64 children", "-x", "_x", "a/b", "x\\u0041", "abcdefghijklmnopqrstuvwx"}) {
+    std::string m = manifest("[" + entry("zigbee_ncp", "slzb-06mg26u", h, 9000, "") + "," + variantEntry("zigbee_router", bad, nullptr, h, 9100) + "]");
+    CHECK(gh::parseRadioThirdParty(m.c_str(), m.size(), "efr32mg26", "slzb-06mg26u", t, efr::MAX_THIRD_PARTY, why, sizeof why) == -1);
+  }
+  std::string badlabel = manifest("[" + variantEntry("zigbee_router", "64children", "<b>", h, 9100) + "]");
+  CHECK(gh::parseRadioThirdParty(badlabel.c_str(), badlabel.size(), "efr32mg26", "slzb-06mg26u", t, efr::MAX_THIRD_PARTY, why, sizeof why) == -1);
+  std::string longlabel = manifest("[" + variantEntry("zigbee_router", "64children", "a label far longer than thirty-one", h, 9100) + "]");
+  CHECK(gh::parseRadioThirdParty(longlabel.c_str(), longlabel.size(), "efr32mg26", "slzb-06mg26u", t, efr::MAX_THIRD_PARTY, why, sizeof why) == -1);
+  CHECK(gh::variantOk("") && gh::variantOk("64children") && gh::variantOk("a-b_2") && !gh::variantOk(nullptr) && !gh::variantOk("A"));
+  // caps: at most max kept per board (out never overrun), more than 32 entries in all refused
+  std::string many = "[";
+  char v[16];
+  for (int i = 0; i < 12; i++) {
+    snprintf(v, sizeof v, "v%d", i);
+    many += (i ? "," : "") + variantEntry("zigbee_router", v, nullptr, h, 9000);
+  }
+  many += "]";
+  std::string mm = manifest(many);
+  efr::ThirdParty small[3];
+  CHECK(gh::parseRadioThirdParty(mm.c_str(), mm.size(), "efr32mg26", "slzb-06mg26u", small, 3, why, sizeof why) == 3 &&
+        std::string(small[2].variant) == "v2");
+  std::string lots = "[";
+  for (int i = 0; i < 33; i++) {
+    snprintf(v, sizeof v, "v%d", i);
+    lots += (i ? "," : "") + variantEntry("zigbee_router", v, nullptr, h, 9000);
+  }
+  lots += "]";
+  std::string ml = manifest(lots);
+  CHECK(gh::parseRadioThirdParty(ml.c_str(), ml.size(), "efr32mg26", "slzb-06mg26u", t, efr::MAX_THIRD_PARTY, why, sizeof why) == -1 &&
+        strstr(why, "too many"));
+  // the release's own firmware.json (esp32/dist): its pins parse, the 64-children router among them, each one shipped as pinned
+  auto fj = readFile(ESP_TESTS_DIR "/../dist/firmware.json");
+  CHECK(!fj.empty());
+  if (!fj.empty()) {
+    int k = gh::parseRadioThirdParty((const char*)fj.data(), fj.size(), "efr32mg26", "slzb-06mg26u", t, efr::MAX_THIRD_PARTY, why, sizeof why);
+    printf("  esp32/dist/firmware.json: %d pinned image(s) for the SLZB-06Mg26U%s%s\n", k, k < 0 ? ": " : "", k < 0 ? why : "");
+    bool router = false, router64 = false;
+    for (int i = 0; i < k; i++) {
+      if (!strcmp(t[i].mode, "zigbee_router") && !t[i].variant[0]) router = true;
+      if (!strcmp(t[i].mode, "zigbee_router") && !strcmp(t[i].variant, "64children")) {
+        router64 = true;
+        CHECK(std::string(t[i].label) == "64 children" && std::string(t[i].product) == "EmberZNet router");
+      }
+      auto img = readFile(std::string(ESP_TESTS_DIR "/../dist/") + t[i].file);
+      uint8_t dg[32];
+      sha(img, dg);
+      CHECK(!img.empty() && efr::checkThirdParty(t[i], "efr32mg26", "slzb-06mg26u", img.data(), img.size(), dg) == nullptr);
+    }
+    CHECK(k == 4 && router && router64);
+  }
+}
+
 // ---- the bridge ---------------------------------------------------------------------------------------------------------------------------
 static void testRingAllow() {
   printf("the bridge: the ring, the allow-list, who is let in\n");
@@ -828,6 +919,7 @@ int main(int argc, char** argv) {
   testSwitch();
   testVerifiedInstall();
   testThirdParty();
+  testThirdPartyVariants();
   testRingAllow();
   testPump();
   testRouterConsole();

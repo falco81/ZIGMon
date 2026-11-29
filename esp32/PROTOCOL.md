@@ -1503,14 +1503,31 @@ own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready)
    installs it only when the size, the SHA-256, the GBL checks of 14.6 and the kind (the GBL application type: Zigbee for
    the NCP and the router, Thread for the RCP) all match. `tools/build-firmware.sh --check` refuses a release whose
    shipped image is not exactly its entry (size, SHA-256, the GBL checks, the kind) or lacks its licence note.
+   **Variants** (firmware 1.3.0): an entry may carry `"variant"` (ZIGMon's own build of the mode from `efr32/manifests`:
+   1-23 of `a-z 0-9 _ -`, the first a letter or digit; none or `""` is the standard build) and `"variant_label"` (its
+   words, at most 31 characters; the variant itself when none). The release pins
+   `slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl` as `{"mode":"zigbee_router","variant":"64children",
+   "variant_label":"64 children","product":"EmberZNet router",...}` beside the standard router (6 end-device children).
+   Several entries per mode, **at most one per mode and variant** (two for the same pair refuse the whole list, as an
+   invalid variant name does); at most 8 per target and board are kept (`efr::MAX_THIRD_PARTY`; more are left out, more
+   than 32 entries in all refuse the list); the standard entries come first. `tools/esp32_fw_dist.py` writes the
+   `variants` of `efr32/third_party_images.json` into the list (its product without the " (<variant>)" the pin tool adds,
+   no `url` when it is `esp32/dist`'s own) and its check refuses a variant's image that is missing or not as pinned.
+   A switch names the variant (`mode_set` / `POST /radio-mode` `"variant"`); the gateway fetches exactly that pin (never
+   another variant's) and records the variant with the image (NVS `img`: `mode|product|version|file|variant|label`).
 5. **Module `efr32radio`**: NVS `mode`; settings `bridge_allow`, `bridge_eth_only`, `bridge_port` (1024-65535, 6638),
    `thread_port` (6639) - in the web UI, the CLI and ZIGMon's Configure. Web calls (`/api/m/efr32radio/x/`): `mode` (GET,
-   below), `mode_set {mode, source, confirm}`, `mode_check` (the pinned images looked at), `bridge_reset` (the RESET line
+   below), `mode_set {mode, source, confirm, variant?}` (`variant`: which pin of the mode `github` installs, `""` or none
+   the standard build; 400 for an invalid name, 409 when the signed release pins none of that mode and variant),
+   `mode_check` (the pinned images looked at, every variant listed in `github.images`), `bridge_reset` (the RESET line
    pulsed; the bridge and its client stay, the ring dropped). CLI: `efr32radio mode [<mode> REPLACE]`, `efr32radio
    reset`, `efr32 reset`. `status` carries `mode`; core_efr32's states add `bridge` and `router`.
    (Firmware 1.3.0, additive) `mode` also carries `"chip":"EFR32MG26"`, `"bootloader"` (the Gecko bootloader's version, ""
-   when not read) and `"image":{"product","version"?,"file"?}|null` - the image the last switch installed for the current
-   mode (from the pin, or from `"name"`, the uploaded file's name, an optional field of `mode_set` with `"source":"upload"`);
+   when not read) and `"image":{"product","version"?,"file"?,"variant","variant_label"?}|null` - the image the last switch
+   installed for the current mode (from the pin, or from `"name"`, the uploaded file's name, an optional field of `mode_set`
+   with `"source":"upload"`; `variant` `""` for the standard build); each of `github.images` carries `"variant"` (and
+   `"variant_label"` for a variant). The page offers the update of the installed build only (a 64-children router is never
+   offered the standard one as its update), the mode's other builds listed apart;
    `bridge.client` has `"port"`, `bridge.stats` `"to_client_ago_ms"` / `"to_radio_ago_ms"` (how long ago bytes went each way).
    The `efr32radio.status` entity's attributes add `mode`, and for a router whose console answers `zigbee_network` (the
    state below) and `children`.
@@ -1534,10 +1551,10 @@ own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready)
 | Method, path | Body / answer |
 |---|---|
 | `GET /zigmon/v1/radio-mode` | `{"available","module_on","mode","label","state","mode_state":"running"\|"assumed"\|"needs_image"\|"bootloader"\|"no_answer"\|"starting"\|"off","firmware","firmware_label","detail","note","radio_resets","zigmon_features","switch":{"to","from","phase","progress"}\|null,"last":{"ok","msg","at","restored"},"github":{"enabled","state","known","images":[pins],"error"?},"modes":[{"id","label","product","third_party","bridge","port"?,"baud"?,"flow"?,"image":"builtin"\|"pinned"\|"upload","warning"}],"bridge":{"listening","running","mode","port","port_zigbee","port_thread","allow","allow_count","eth_only","client":{"ip","since"}\|null,"stats":{"to_client","to_radio","overflow","no_client","flushed","accepted","handovers","refused","disconnects","xoffs","xoff_timeouts"},"ring":{"used","size","peak"},"last_refused":{"ip","why"}\|null,"error"?},"upload":{...},"confirm_word":"REPLACE"}` |
-| `POST /zigmon/v1/radio-mode` | `{"mode","source","confirm"}` → 202 and the object above; 400 (an unknown mode or source, no REPLACE: `{"error","warning"}`), 409 (the module off, an install running) |
+| `POST /zigmon/v1/radio-mode` | `{"mode","source","confirm","variant"?}` (`hello` says `"radio_mode_variants": true` for `variant`) → 202 and the object above; 400 (an unknown mode or source, no REPLACE: `{"error","warning"}`), 409 (the module off, an install running) |
 | `POST /zigmon/v1/radio-mode/reset` | `{}` → 202 |
 | `POST /zigmon/v1/radio-mode/check` | `{}` → 202 (the pinned images looked at; follow `GET`) |
-| `POST /zigmon/v1/radio-firmware/begin` with `"mode"` | (`hello` says `"radio_mode_images": true`) `{"mode":"zigbee_ncp"\|"zigbee_router"\|"thread_rcp","confirm":"REPLACE","size","sha256","version":"8.0.3.0","target"?,"board"?}` - a mode's image sent by ZIGMon (its repository's copy of a shipped image); the chunks, `abort` as in 14.7; `finish` checks the SHA-256, the GBL and the mode's kind (an image naming no application type is refused here) and switches as `mode_set` does (the same install, the same check afterwards). 400 without REPLACE, for `zigmon` or another version text. |
+| `POST /zigmon/v1/radio-firmware/begin` with `"mode"` | (`hello` says `"radio_mode_images": true`) `{"mode":"zigbee_ncp"\|"zigbee_router"\|"thread_rcp","confirm":"REPLACE","size","sha256","version":"8.0.3.0","target"?,"board"?,"variant"?,"variant_label"?}` (`variant` when `hello` says `"radio_mode_variants": true`: which build it is, recorded as the mode's image) - a mode's image sent by ZIGMon (its repository's copy of a shipped image); the chunks, `abort` as in 14.7; `finish` checks the SHA-256, the GBL and the mode's kind (an image naming no application type is refused here) and switches as `mode_set` does (the same install, the same check afterwards). 400 without REPLACE, for `zigmon` or another version text. |
 
 ZIGMon (Settings → Devices → ESP32 gateways) shows the mode on the gateway's card - for the coordinator and the RCP the
 bridge's address with a copy button, the Zigbee2MQTT settings (or the border router's lines), the client and the counters
@@ -1547,7 +1564,11 @@ allow-list. "Get latest from GitHub" (ZIGMon) also fetches the release's `radio_
 its firmware repository - radio images of the SLZB-06Mg26U only, never offered as a ZIGMon radio update, kept as
 `zgr-<target>-<mode>-<version>-<sha>.gbl` (and in the full backup's `esp_firmware`); the switch dialog then offers
 "From ZIGMon's repository" (source `zigmon`), and ZIGMon sends the image to a gateway whose hello says
-`radio_mode_images` (the begin above).
+`radio_mode_images` (the begin above). (Variants) it keeps one image per mode, variant and board (a variant's stored
+name is the same pattern: its SHA-256 tells the two apart; its entry says the variant), lists the variant beside the
+product, and offers a gateway whose hello says `radio_mode_variants` a "Build" choice (`repo_variants`, and the pins'
+variants for `github`), sending `variant` with the begin or `POST /radio-mode`; an earlier 1.3.0 test build without it
+gets the standard builds only (a variant asked for it is refused before the gateway is asked).
 
 ## 15. When the gateway's address changes (ZIGMon 5.62, additive)
 

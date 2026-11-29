@@ -244,9 +244,12 @@ openthread_rcp>_<variant>.yaml` (the builder names the image after the manifest:
 darkxst's router manifest with `SL_ZIGBEE_MAX_END_DEVICE_CHILDREN` 64 (the SDK's default for a router is 6 end-device
 children; 64 is the stack's limit), the neighbor table 26, the address table 32, the broadcast table 64 and an APS
 unicast queue of 32 - all of them `#define`s of `config/sl_zigbee_pro_stack_config.h` (component `zigbee_pro_stack`),
-which the builder patches and aborts on when a name is not there. Variants are pinned under `variants`, not copied into
-firmware.json's `radio_third_party` (a gateway takes one pin per mode and refuses two): install one with the EFR32
-radio page's upload (`esp32/dist/<file>`).
+which the builder patches and aborts on when a name is not there. Variants are pinned under `variants`, and
+`tools/build-firmware.sh` copies them into firmware.json's `radio_third_party` with `"variant"` and `"variant_label"`
+("64 children"; `tools/esp32_fw_dist.py` `VARIANT_LABELS`) - one pin per mode and variant (esp32/PROTOCOL.md 14.8). The
+EFR32 radio page offers the build next to the standard one (Switch… / Install again…: "Standard (6 end-device
+children)" or "64 children (ZIGMon build)"), signed and SHA-256 checked as every pin; ZIGMon's repository keeps and sends
+it too. An upload of `esp32/dist/<file>` still works.
 
 **Nothing is signed by the workflow** - the release key never lives on GitHub. So: **read the pull request, merge it,
 then make a release**: `tools/build-firmware.sh` copies the pins into firmware.json's `radio_third_party`, and

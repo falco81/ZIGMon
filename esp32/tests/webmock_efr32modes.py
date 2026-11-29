@@ -6,6 +6,7 @@
     efr32-rcp           the Thread RCP (OpenThread) runs, bridged to TCP 6639, no client
     efr32-router        the Zigbee router image, its console answering (test/mockefr32.py's MockRouter): joined, two children
     efr32-router-assumed  the same image, its console silent: assumed running (the SLZB report: "nothing answers")
+    efr32-router-64     (variants) the router as efr32-router, but ZIGMon's "64 children" build of it installed from its pin
     efr32-switching     a switch to the Zigbee coordinator going on (its pinned image fetched, 46 % written)
 
 Made-up values only (documentation addresses: 192.0.2.x)."""
@@ -16,7 +17,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'test'))
 import mockefr32  # noqa: E402  (radio modes) the router's console
 
-STATES = ('efr32-ncp', 'efr32-ncp-nobody', 'efr32-rcp', 'efr32-router', 'efr32-router-assumed', 'efr32-switching')
+STATES = ('efr32-ncp', 'efr32-ncp-nobody', 'efr32-rcp', 'efr32-router', 'efr32-router-assumed', 'efr32-switching', 'efr32-router-64')
 ROUTERS = ('efr32-router', 'efr32-router-assumed')
 MODES = [('zigmon', 'ZIGMon radio', 'ZIGMon radio', False, False, 0, 0, None),
          ('zigbee_ncp', 'Zigbee coordinator (EmberZNet NCP)', 'EmberZNet NCP', True, True, 6638, 115200, 'software'),
@@ -33,6 +34,12 @@ PIN = {'mode': 'zigbee_ncp', 'product': 'EmberZNet NCP', 'version': '8.0.2.0', '
 PIN_ROUTER = {'mode': 'zigbee_router', 'product': 'EmberZNet router', 'version': '8.0.3.0', 'file': 'slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl',
               'size': 311296, 'sha256': 'ef' * 32, 'source': 'darkxst/silabs-firmware-builder',
               'license': 'Silicon Labs MSLA (binary redistribution); builder Apache-2.0'}
+# (variants) ZIGMon's 64-children build of the router: a pin of its own beside the standard one
+PIN_ROUTER64 = {'mode': 'zigbee_router', 'variant': '64children', 'variant_label': '64 children', 'product': 'EmberZNet router',
+                'version': '8.0.3.0', 'file': 'slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl', 'size': 311692,
+                'sha256': 'ea' * 32, 'source': 'darkxst/silabs-firmware-builder',
+                'license': 'Silicon Labs MSLA (binary redistribution on Silicon Labs devices)'}
+PINS = [PIN, PIN_ROUTER, PIN_ROUTER64]
 IMAGES = {'zigbee_ncp': {'product': 'EmberZNet NCP', 'version': '8.0.2.0', 'file': PIN['file']},
           'zigbee_router': {'product': 'EmberZNet router', 'version': '8.0.3.0', 'file': PIN_ROUTER['file']},
           'thread_rcp': {'product': 'OpenThread RCP', 'version': '2.5.3.0',
@@ -41,6 +48,11 @@ IMAGES = {'zigbee_ncp': {'product': 'EmberZNet NCP', 'version': '8.0.2.0', 'file
 
 class RadioMode:
     def __init__(self, state):
+        # (variants) efr32-router-64: the router, its image the 64-children pin
+        self.image = dict(IMAGES['zigbee_router'], file=PIN_ROUTER64['file'], variant='64children', variant_label='64 children') \
+            if state == 'efr32-router-64' else None
+        state = 'efr32-router' if state == 'efr32-router-64' else state
+        self.posts = []                      # what mode_set was asked (the variant among it)
         self.state = state
         self.mode = {'efr32-ncp': 'zigbee_ncp', 'efr32-ncp-nobody': 'zigbee_ncp', 'efr32-rcp': 'thread_rcp',
                      'efr32-router': 'zigbee_router', 'efr32-router-assumed': 'zigbee_router', 'efr32-switching': 'zigmon'}.get(state, 'zigmon')
@@ -128,9 +140,11 @@ class RadioMode:
                 'last': {'ok': True, 'msg': {'zigbee_router': '304 KB written; Zigbee router (EmberZNet) ' + ('answers' if self.router else 'assumed running (its console did not answer)'),
                                              'thread_rcp': '352 KB written; Thread RCP (OpenThread) answers'}.get(cur, '384 KB written; Zigbee coordinator (EmberZNet NCP) answers'),
                          'at': int(self.t0) - 86400, 'restored': False},
-                'chip': 'EFR32MG26', 'bootloader': '2.04.02', 'image': IMAGES.get(cur),
+                'chip': 'EFR32MG26', 'bootloader': '2.04.02',
+                'image': self.image if self.image and self.image['variant'] is not None and cur == 'zigbee_router'
+                else dict(IMAGES[cur], variant='') if cur in IMAGES else None,
                 'github': {'enabled': True, 'available': True, 'state': 'downloading' if self.switch else 'idle', 'known': True,
-                           'checked_at': int(self.t0) - 600, 'images': [PIN, PIN_ROUTER],
+                           'checked_at': int(self.t0) - 600, 'images': [dict(x, variant=x.get('variant', '')) for x in PINS],
                            **({'mode': 'zigbee_ncp', 'progress': {'received': 393216, 'size': 393216}} if self.switch else {})},
                 'modes': modes,
                 'bridge': {'listening': bridged, 'mode': cur if bridged else None, 'port': (self.tport if cur == 'thread_rcp' else self.port) if bridged else 0,
@@ -227,6 +241,15 @@ class RadioMode:
             writes = body.get('source') != 'none'
             if (writes or WARN.get(self.mode)) and body.get('confirm') != 'REPLACE' and m != self.mode:
                 return 400, {'ok': False, 'error': 'confirm: type REPLACE', 'warning': WARN.get(self.mode, '')}
+            # (variants) a pinned image of that mode and variant ("" the standard build), as core_ghupdate takes it
+            v = body.get('variant') or ''
+            self.posts.append(dict(body))
+            if body.get('source') == 'github' and not any(x['mode'] == m and x.get('variant', '') == v for x in PINS):
+                return 409, {'ok': False, 'error': 'the signed firmware.json pins no image for %s%s on this board' % (m, ' (variant %s)' % v if v else '')}
+            if body.get('source') == 'github' and m == 'zigbee_router':
+                pin = next(x for x in PINS if x['mode'] == m and x.get('variant', '') == v)
+                self.image = {'product': pin['product'], 'version': pin['version'], 'file': pin['file'], 'variant': v,
+                              **({'variant_label': pin['variant_label']} if v else {})}
             self.switch = {'to': m, 'from': self.mode, 'phase': 'writing', 'progress': 3} if writes else None
             if not writes:
                 self.mode = m

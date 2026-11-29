@@ -2019,13 +2019,19 @@ first, and use the same image family when going back). The images:
   | Mode | Image | UART |
   |---|---|---|
   | Zigbee coordinator | `slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl` (EmberZNet 8.0.3 NCP) | 115200, XON/XOFF |
-  | Zigbee router | `slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl` (EmberZNet 8.0.3) | 115200 |
+  | Zigbee router | `slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl` (EmberZNet 8.0.3, 6 end-device children) | 115200 |
+  | Zigbee router, 64 children | `slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl` (ZIGMon's build of the same, efr32/manifests) | 115200 |
   | Thread RCP | `slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl` (OpenThread 2.5.3.0) | 460800, no flow control |
 
   Where the switch takes it from: **Pinned in the signed release** - with *Updates from GitHub* on, the gateway fetches it
   from its GitHub source (beside `firmware.json`) and installs it only if it is exactly that file and of the mode's kind;
   or, from ZIGMon, **From ZIGMon's repository** - *Get latest from GitHub* in ZIGMon's Firmware card fetches them too
   (radio images of the SLZB-06Mg26U only) and ZIGMon sends the one of the mode to the gateway (it needs no internet then).
+  **The router's builds**: the release pins both routers (firmware.json `radio_third_party`, the 64-children one with
+  `"variant":"64children"`), so *Switch…* / *Install again…* on the Zigbee router offers **Standard (6 end-device
+  children)** or **64 children (ZIGMon build)** (the installed one marked), from GitHub or from ZIGMon's repository (its
+  *Build* choice); the page names the installed build (*EmberZNet router 8.0.3.0 (64 children)*) and offers an update
+  only within it, never the other build in its place.
   Any other `.gbl` (SMLIGHT's coordinator firmware for the SLZB-06Mg26 from smlight.tech, another build) is **uploaded**
   on the page; its kind is checked too (a Zigbee application for the Zigbee modes, a Thread one for the RCP).
 - *Already installed* only tells the gateway the mode (nothing written), e.g. after flashing with SMLIGHT's tools.

@@ -1732,11 +1732,19 @@ výše; koordinátor / RCP – karta **mostu** (adresa s kopírováním, klient 
 bajty, zahozené, znovupřipojení, odmítnutí, řízení toku, co NCP / RCP odpověděl, řádky pro Zigbee2MQTT a cesta pro ZHA,
 nebo řádky socat / otbr-agent a tip pro doplněk OTBR v HA, **Restart radio**; prázdný seznam povolených klientů je vidět
 červeně). Dokud je k mostu připojen klient, brána s rádiem nemluví. Karta *Radio firmware* ukazuje obraz režimu, jeho
-připíchnutí v podepsaném vydání, *Install again…* a *Check pinned images*; ZIGMon radio je o jedno *Switch…* dál (žádné
+připíchnutí v podepsaném vydání (u routeru i druhé sestavení zvlášť), *Install again…* a *Check pinned images*; ZIGMon radio je o jedno *Switch…* dál (žádné
 varování „není ZIGMon radio“ v režimu, který jste si vybrali). **Nastavení** jsou seskupená a ukazují se jen pro daný
 režim (ZIGMon radio: BLE příjem, vysílání a ovladače, spektrum, rádio, beacon; koordinátor: most s portem 6638; RCP: most
 s portem 6639; router: nic – kanál, síť i výkon si určuje sám); nastavení ostatních režimů zůstávají uložená, schovaná pod
 *Settings of other modes*.
+
+**Dvě sestavení routeru.** Vydání připíchne (podepsaný `firmware.json`, `radio_third_party`) standardní router
+EmberZNet 8.0.3.0 (6 koncových zařízení jako dětí) i ZIGMon sestavení `slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl`
+s **64 dětmi** (`"variant":"64children"`). *Switch…* / *Install again…* u Zigbee routeru pak nabídne **Standard (6
+end-device children)** nebo **64 children (ZIGMon build)** (nainstalované označené); obraz se stáhne z GitHubu, ověří se
+podpis, velikost i SHA-256. Stránka ukáže, které běží (*EmberZNet router 8.0.3.0 (64 children)*), a aktualizaci nabídne
+jen v rámci stejného sestavení – 64 dětí nikdy nevymění za standard. ZIGMon totéž: *Get latest from GitHub* stáhne obě,
+dialog přepnutí má volbu *Build* (bráně, jejíž hello říká `radio_mode_variants`).
 
 **Most je ve výchozím stavu zavřený.** Nikdo se nepřipojí, dokud do nastavení *Bridge: allowed clients* (nastavení modulu
 nebo Konfigurace v ZIGMonu) nezadáte adresu klienta (adresy nebo sítě: `192.168.1.20, 10.0.0.0/24`). *Bridge: only over

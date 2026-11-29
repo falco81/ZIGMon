@@ -20,6 +20,10 @@ application type is the mode's, then switches: the image "runs" as test/mockefr3
 (personality_for_image: its UART speed and flow control) and is verified as the gateway verifies it - the NCP must answer
 the ASH reset at 115200 (RSTACK), the RCP the Spinel version request at 460800; a router is "assumed" running unless its
 console answers (rm_router_cli). What the tests read: rm_received (mode, sha256, size) of each image taken.
+(variants) Its pins are those of firmware.json's radio_third_party (tools/esp32_fw_dist.py: the standard images and
+ZIGMon's variants, the 64-children router), and its hello says "radio_mode_variants": true (rm_variants; False: an earlier
+1.3.0 test build): begin and POST /radio-mode take "variant"; what the tests read: rm_begins (every begin's body), and
+rm_image (the image the last switch installed, with its variant, as GET /radio-mode's "image").
 Documentation addresses only (192.0.2.x, 198.51.100.x)."""
 import hashlib
 import ipaddress
@@ -36,7 +40,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
 import esp32_fw_dist as _dist                                # noqa: E402  the gateway's GBL rules, written independently of ZIGMon
 
-PINS = json.loads((ROOT / 'efr32' / 'third_party_images.json').read_text())['images']
+PINS = _dist.third_party_pins()        # (variants) the standard images and ZIGMon's variants, as firmware.json lists them
+VARIANT_RE = __import__('re').compile(r'^[a-z0-9][a-z0-9_-]{0,22}$')
 
 LABELS = {'zigmon': 'ZIGMon radio', 'zigbee_ncp': 'Zigbee coordinator (EmberZNet NCP)', 'zigbee_router': 'Zigbee router (EmberZNet)',
           'thread_rcp': 'Thread RCP (OpenThread)'}
@@ -51,11 +56,13 @@ class Efr32ModesGateway(mockesp_efr32.Efr32Gateway):
         self.rm_posts, self.rm_resets, self.rm_checks, self.rm_switch = [], 0, 0, None
         self.rm_images, self.rm_received, self.rm_router_cli, self.rm_detail, self.rm_last = True, [], False, None, None
         self.rm_install_s = 0.3
+        self.rm_variants, self.rm_begins, self.rm_image = True, [], None   # (variants)
         mockesp_efr32.Efr32Gateway.__init__(self, port, **kw)
 
     def answer(self, h, status, obj, nonce=None, sign=True):
         if isinstance(obj, dict) and 'mac_tail' in obj and 'fw' in obj and 'model' in obj:
-            obj = dict(obj, radio_modes=True, **({'radio_mode_images': True} if self.rm_images else {}))
+            obj = dict(obj, radio_modes=True, **({'radio_mode_images': True} if self.rm_images else {}),
+                       **({'radio_mode_variants': True} if self.rm_variants else {}))
         return mockesp_efr32.Efr32Gateway.answer(self, h, status, obj, nonce, sign)
 
     # -- (shipped images) a mode's image sent by ZIGMon --
@@ -63,6 +70,12 @@ class Efr32ModesGateway(mockesp_efr32.Efr32Gateway):
         import re
         if what == 'radio-firmware/begin' and method == 'POST' and 'mode' in body and self.rm_images:
             m = body.get('mode')
+            self.rm_begins.append(dict(body))
+            v = body.get('variant') or ''
+            if self.rm_variants and (not isinstance(v, str) or (v and not VARIANT_RE.match(v))):
+                return self.answer(h, 400, {'ok': False, 'error': 'variant: 1-23 of a-z 0-9 _ -'}, nonce)
+            if not self.rm_variants:
+                v = ''                                       # an earlier build: the key not read
             if not self.efr_on:
                 return self.answer(h, 409, {'ok': False, 'error': 'the EFR32 radio module is off: switch it on first'}, nonce)
             if m not in WARN:
@@ -76,7 +89,8 @@ class Efr32ModesGateway(mockesp_efr32.Efr32Gateway):
             with self.lock:
                 if self.rfw_job is not None or self.rm_switch:
                     return self.answer(h, 409, {'ok': False, 'error': 'an upload is already in progress'}, nonce)
-                self.rfw_job = {'size': size, 'sha256': digest, 'version': version, 'buf': bytearray(), 'mode': m}
+                self.rfw_job = {'size': size, 'sha256': digest, 'version': version, 'buf': bytearray(), 'mode': m, 'variant': v,
+                                'variant_label': str(body.get('variant_label') or '')[:31] if v else ''}
                 self.rfw_state = 'receiving'
             return self.answer(h, 200, {'ok': True, 'chunk': 16384}, nonce)
         if what == 'radio-firmware/finish' and method == 'POST' and (self.rfw_job or {}).get('mode'):
@@ -100,6 +114,10 @@ class Efr32ModesGateway(mockesp_efr32.Efr32Gateway):
                 return self.answer(h, 400, {'ok': False, 'error': why}, nonce)
             self.rm_received.append((m, job['sha256'], len(data)))
             self.rm_switch = {'to': m, 'from': self.rm_mode, 'phase': 'writing', 'progress': 5}
+            sent = next((x for x in PINS if x['sha256'] == job['sha256']), None)
+            self.rm_image = {'product': sent['product'] if sent else LABELS[m],
+                             'version': job['version'], 'variant': job['variant'],
+                             **({'variant_label': job['variant_label'] or job['variant']} if job['variant'] else {})}
             threading.Thread(target=self._rm_install, args=(m, data), daemon=True).start()
             return self.answer(h, 200, {'ok': True, 'installing': True}, nonce)
         return mockesp_efr32.Efr32Gateway.rfw_handle(self, h, method, what, url, raw, body, nonce)
@@ -126,7 +144,7 @@ class Efr32ModesGateway(mockesp_efr32.Efr32Gateway):
                 if f[1:3] == bytes([0x06, 0x02]):
                     state, detail, ok = 'running', f[3:].split(b'\0')[0].decode()[:63], True
         elif m == 'zigbee_router' and per is not None:
-            cli = self.rm_router_cli and bool(per.feed(b'\r\n'))
+            cli = self.rm_router_cli and bool(per.feed(b'info\r\n'))   # the console answers a command (an empty line: nothing)
             state, ok = ('running' if cli else 'assumed'), True
         label = LABELS[m]
         if ok:
@@ -163,8 +181,10 @@ class Efr32ModesGateway(mockesp_efr32.Efr32Gateway):
                                       'restored': False},
              # the shipped images, as the signed firmware.json pins them (no url: beside firmware.json, from its source)
              'github': {'enabled': True, 'state': 'idle', 'known': True, 'url': 'https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/',
-                        'images': [{k: x[k] for k in ('mode', 'kind', 'product', 'version', 'file', 'size', 'sha256', 'source', 'license')}
-                                   for x in PINS]},
+                        'images': [dict({k: x[k] for k in ('mode', 'kind', 'product', 'version', 'file', 'size', 'sha256', 'source', 'license')},
+                                        variant=x.get('variant', ''), **({'variant_label': x['variant_label']} if x.get('variant') else {}))
+                                   for x in PINS if self.rm_variants or not x.get('variant')]},
+             'image': self.rm_image,
              'modes': modes,
              'bridge': {'listening': bridged, 'running': bridged, 'mode': self.rm_mode if bridged else None,
                         'port': (self.rm_tport if self.rm_mode == 'thread_rcp' else self.rm_port) if bridged else 0,
@@ -234,6 +254,9 @@ class Efr32ModesGateway(mockesp_efr32.Efr32Gateway):
         if what == 'radio-mode' and method == 'POST':
             self.rm_posts.append(dict(body))
             m, src = body.get('mode'), body.get('source')
+            v = body.get('variant') or ''
+            if self.rm_variants and v and not any(x['mode'] == m and x.get('variant') == v for x in PINS):
+                return self.answer(h, 409, {'ok': False, 'error': 'the signed firmware.json pins no image for %s (variant %s)' % (m, v)}, nonce)
             if not self.efr_on:
                 return self.answer(h, 409, {'ok': False, 'error': 'switch the EFR32 radio module on first'}, nonce)
             if m not in LABELS:
@@ -245,6 +268,11 @@ class Efr32ModesGateway(mockesp_efr32.Efr32Gateway):
                 self.rm_mode, self.rm_state = m, 'running'
             else:
                 self.rm_switch = {'to': m, 'from': self.rm_mode, 'phase': 'writing', 'progress': 5}
+                if src == 'github':
+                    pin = next((x for x in PINS if x['mode'] == m and x.get('variant', '') == (v if self.rm_variants else '')), None)
+                    if pin:
+                        self.rm_image = {'product': pin['product'], 'version': pin['version'], 'file': pin['file'],
+                                         'variant': pin.get('variant', ''), **({'variant_label': pin['variant_label']} if pin.get('variant') else {})}
             return self.answer(h, 202, dict(self.rm_view(), ok=True), nonce)
         if what == 'radio-mode/reset' and method == 'POST':
             self.rm_resets += 1

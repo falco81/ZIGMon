@@ -10,6 +10,7 @@
 #include "core_crypto.h"
 #include "core_efr32.h"
 #include "core_events.h"
+#include "core_ghlogic.h"
 #include "core_ghupdate.h"
 #include "core_json.h"
 #include "core_log.h"
@@ -20,6 +21,7 @@
 #include "efr32_fw.h"
 #include "efr_modes.h"
 #include "efr_update.h"
+#include "mod_efr32radio.h"
 
 namespace gw {
 namespace radiofw {
@@ -60,6 +62,7 @@ uint32_t g_size = 0, g_got = 0, g_lastMono = 0;
 char g_sha[65] = {0}, g_version[12] = {0};
 bool g_downgrade = false;
 int g_upMode = -1;   // (radio modes) the third-party mode the image ZIGMon sends switches to; -1: ZIGMon radio
+char g_variant[24] = {0}, g_vlabel[32] = {0};   // (variants) which build of the mode it is ("": the standard one), in words
 crypto::Sha256* g_hash = nullptr;
 // the last outcome ZIGMon may ask about (also an upload refused before the EFR32 saw it)
 bool g_lastOk = false;
@@ -103,6 +106,12 @@ int begin(JsonObjectConst in, String& err, bool* needDown) {
   const char* modeId = in["mode"] | (const char*)nullptr;
   int upMode = -1;
   if (!efr32::available()) { err = "this board has no EFR32"; return 400; }
+  // (variants) with "variant" ("64children"; "" or none the standard build) and "variant_label": which build of the mode
+  const char* variant = in["variant"] | "";
+  const char* vlabel = in["variant_label"] | "";
+  if (!gh::variantOk(variant)) { err = "variant: 1-23 of a-z 0-9 _ - (64children), or none for the standard build"; return 400; }
+  if (*variant && !modeId) { err = "variant: only with a mode"; return 400; }
+  if (strlen(vlabel) >= sizeof g_vlabel) { err = "variant_label: at most 31 characters"; return 400; }
   if (modeId) {
     upMode = efr::modeFromId(modeId);
     if (upMode <= efr::MODE_ZIGMON) { err = "mode: zigbee_ncp, zigbee_router or thread_rcp (ZIGMon radio is sent without one)"; return 400; }
@@ -145,6 +154,8 @@ int begin(JsonObjectConst in, String& err, bool* needDown) {
   copyStr(g_version, sizeof g_version, ver);
   g_downgrade = dg | false;
   g_upMode = upMode;
+  copyStr(g_variant, sizeof g_variant, variant);
+  copyStr(g_vlabel, sizeof g_vlabel, *variant ? vlabel : "");
   if (upMode >= 0) {
     LOGI(TAG, "ZIGMon sends %s %s (%lu bytes): a switch to %s", efr::modeInfo(upMode).product, g_version, (unsigned long)g_size,
          efr::modeInfo(upMode).id);
@@ -159,6 +170,7 @@ int finish(String& err) {
   uint8_t* d;
   uint32_t n;
   int mode;
+  char version[sizeof g_version], variant[sizeof g_variant], vlabel[sizeof g_vlabel];
   {
     Lock l;
     if (!g_buf) { err = "no update is in progress"; return 409; }
@@ -195,6 +207,9 @@ int finish(String& err) {
     d = g_buf;
     n = g_size;
     mode = g_upMode;
+    copyStr(version, sizeof version, g_version);
+    copyStr(variant, sizeof variant, g_variant);
+    copyStr(vlabel, sizeof vlabel, g_vlabel);
     g_buf = nullptr;   // efr32 takes it over
     dropUpload();
     g_lastMsg[0] = 0;   // what the EFR32 says next is the outcome
@@ -205,7 +220,9 @@ int finish(String& err) {
       said(false, err.c_str());
       return 409;
     }
-    LOGW(TAG, "switching the radio to %s: the image ZIGMon sent", efr::modeInfo(mode).id);
+    // (variants) the page names it as the mode's image: the stack, its version, which build
+    efr32radioRecordSent(mode, efr::modeInfo(mode).product, version, "", variant, vlabel);
+    LOGW(TAG, "switching the radio to %s%s%s: the image ZIGMon sent", efr::modeInfo(mode).id, *variant ? " " : "", variant);
     return 0;
   }
   if (!efr32::installFrom(d, n, "zigmon", err)) {   // frees d when refused
