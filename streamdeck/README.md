@@ -26,7 +26,7 @@ and the administrator grants the functions one by one.
 
 1. In ZIGMon, as the administrator: **Settings → Messages → Stream Deck**.
 2. Switch on **Allow Stream Deck control**.
-3. Click **Download ZIGMon for Stream Deck 1.3.2**. Compare the SHA-256 shown there with the
+3. Click **Download ZIGMon for Stream Deck 1.3.3**. Compare the SHA-256 shown there with the
    file if you like (`Get-FileHash ZIGMon.streamDeckPlugin` in PowerShell).
 4. Double-click the downloaded `.streamDeckPlugin`. Stream Deck asks to install it; say yes.
    A **ZIGMon for Stream Deck** category appears in the actions list.
@@ -218,6 +218,27 @@ A **Control** key on a socket, a light or a relay has a **By hand** switch, as Z
 buttons do. Switched on from this key, the thing is taken over: rules and schedules leave it
 alone. Switched off from it, they take over again. A small figure on the key shows it is taken
 over, whether by this key, another key or a button. An older ZIGMon ignores the switch.
+
+### Lights: white and colour (1.3.3, ZIGMon 5.61)
+
+The **Light** action does more than on/off and brightness, for every light alike - a Zigbee bulb,
+or a lamp of an ESP32 gateway's Light remotes module:
+
+- **A press of the key** (as chosen in its settings): on / off, turn on, turn off, **brighter**,
+  **dimmer**, **full**, **warmer**, **cooler**, **night light**, **white**, or one **brightness**,
+  one **white** (2700-6500 K) or one **colour**. Only what the light has is offered.
+- **On a Stream Deck +**: turning the dial changes the brightness, the **colour temperature** (right
+  is cooler) or the **colour** (its hue), as chosen; a push switches it on or off, goes to the next of
+  brightness → white → colour, gives the night light or full brightness, as chosen; a touch of the
+  strip switches it. The strip shows the value and its scale: a level bar for the brightness, the
+  warm-to-cold whites or the colour wheel for the others, each within the light's own range.
+- A lamp that does not report (a Light remotes lamp: ZIGMon only knows what it sent and what the
+  lamp's own remote was heard to send) shows its level as **~47%**, where the look shows the level.
+  Brighter and dimmer move that assumed value.
+
+A Zigbee bulb's colour needs ZIGMon 5.61 (it offers the hue); an older ZIGMon simply offers none.
+Brightness, white and colour steps are counted as a light's own `set`, under **dim lights and set
+their colour** for a Zigbee bulb's brightness and colour, and under **switch** for the light itself.
 
 ### The ten new actions (1.3, ZIGMon 5.59.4)
 

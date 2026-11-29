@@ -428,6 +428,14 @@ export interface DimmerModel {
   allowed: boolean;
   /** (1.3) Taken over by hand: rules and schedules leave it alone. */
   taken?: boolean;
+  /** (1.3.3) The lamp does not report: what is shown is what was sent or heard. */
+  assumed?: boolean;
+  /** (1.3.3) On a dial turning the colour temperature or the colour instead: its words ("3300 K", "200°"),
+   * where it stands (0..1, warm to cold / round the wheel) and the colour itself. */
+  dialMode?: "ct" | "hue";
+  dialText?: string;
+  dialLevel?: number | null;
+  dialColour?: string;
 }
 
 export function renderDimmer(m: DimmerModel, o: ClassicOpts = {}): string {

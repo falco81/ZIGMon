@@ -23,7 +23,7 @@ a administrátor povoluje funkce jednu po druhé.
 
 1. V ZIGMonu jako administrátor: **Nastavení → Messages → Stream Deck**.
 2. Zapněte **Povolit ovládání ze Stream Decku**.
-3. Klikněte na **Stáhnout ZIGMon for Stream Deck 1.3.2**. Pokud chcete, porovnejte SHA-256
+3. Klikněte na **Stáhnout ZIGMon for Stream Deck 1.3.3**. Pokud chcete, porovnejte SHA-256
    zobrazený tamtéž se souborem (`Get-FileHash ZIGMon.streamDeckPlugin` v PowerShellu).
 4. Stažený `.streamDeckPlugin` otevřete dvojklikem. Stream Deck se zeptá na instalaci,
    potvrďte. V seznamu akcí přibude kategorie **ZIGMon for Stream Deck**.
@@ -226,6 +226,24 @@ tlačítka v ZIGMonu. Když tímto tlačítkem zařízení zapnete, ZIGMon ho p�
 a plány ho nechají být. Když ho jím vypnete, převezmou ho zpátky. Malá postavička na tlačítku
 ukazuje, že je zařízení převzaté, ať už tímto tlačítkem, jiným, nebo tlačítkem v ZIGMonu.
 Starší ZIGMon přepínač ignoruje.
+
+### Světla: bílá a barva (1.3.3, ZIGMon 5.61)
+
+Akce **Světlo** umí víc než zapnout/vypnout a jas, u všech světel stejně - žárovka Zigbee nebo lampa
+modulu Light remotes brány ESP32:
+
+- **Stisk klávesy** (podle nastavení): zapnout/vypnout, zapnout, vypnout, **jasněji**, **tmavěji**,
+  **naplno**, **tepleji**, **chladněji**, **noční světlo**, **bílá**, nebo jeden **jas**, jedna
+  **bílá** (2700-6500 K) či jedna **barva**. Nabízí se jen to, co světlo umí.
+- **Na Stream Deck +**: otáčení mění jas, **teplotu barvy** (doprava chladněji) nebo **barvu**
+  (odstín), podle volby; stisk ji zapne/vypne, přepne na další z jas → bílá → barva, dá noční světlo
+  nebo plný jas, podle volby; dotyk pásku ji zapne/vypne. Pásek ukazuje hodnotu a její stupnici:
+  sloupec pro jas, škálu bílých od teplé po studenou nebo barevné kolo, vždy v rozsahu světla.
+- Lampa, která stav nehlásí (lampa modulu Light remotes: ZIGMon zná jen to, co poslal, a co zaslechl
+  od původního ovladače), ukazuje úroveň jako **~47%**, kde vzhled úroveň ukazuje. Jasněji a tmavěji
+  posouvají tuto předpokládanou hodnotu.
+
+Barva žárovky Zigbee potřebuje ZIGMon 5.61 (nabídne odstín); starší ZIGMon prostě žádnou nenabídne.
 
 ### Deset nových akcí (1.3, ZIGMon 5.59.4)
 

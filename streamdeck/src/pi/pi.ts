@@ -31,6 +31,8 @@ interface PiItem {
   calc?: unknown;
   /** (1.3.2) A TV's apps (shown with textContent only). */
   tv?: { apps: { id: string; name: string; fav: boolean }[] } | null;
+  /** (1.3.3) A lamp whose state is assumed (it does not report). */
+  assumed?: boolean;
 }
 /** (1.3) A switch an Away key may turn off as well. */
 interface PiExtra { id: string; name: string; room: string | null; kind: string; icon: string; cap: string; allowed: boolean; hold: boolean }
@@ -896,7 +898,35 @@ function builderCard(): HTMLElement {
 
 // ------------------------------------------------------------------ per-action options
 
-const NUMERIC = new Set(["span", "step", "decimals", "minutes", "muteMinutes"]);
+const NUMERIC = new Set(["span", "step", "decimals", "minutes", "muteMinutes", "lightBright", "lightKelvin"]);
+
+/** (1.3.3) What a light can do, as the Light key's choices need it: brightness, white, colour, its modes. */
+function lightAttrsPi(it: PiItem | null | undefined) {
+  const at = it?.attrs ?? [];
+  return {
+    bright: at.some((a) => a.type === "number" && /bright|level|dim/i.test(a.key)),
+    ct: at.some((a) => a.type === "number" && /^colou?r_?temp/i.test(a.key)),
+    hue: at.some((a) => a.type === "number" && /^hue$/i.test(a.key)),
+    color: at.some((a) => /^colou?r$/i.test(a.key) && a.type !== "number"),
+    modes: at.find((a) => a.type === "enum" && /^mode$/i.test(a.key))?.values ?? [],
+    assumed: it?.assumed === true,
+  };
+}
+
+/** (1.3.3) A few colours to pick for a Set colour key, each its own chip. */
+function colourChips(current: string): HTMLElement[] {
+  const cs: [string, string][] = [["#FF0000", "Red"], ["#FF8800", "Orange"], ["#FFD000", "Yellow"], ["#00C000", "Green"], ["#00C8FF", "Cyan"],
+    ["#0040FF", "Blue"], ["#A000FF", "Purple"], ["#FF40B0", "Pink"]];
+  const wrap = h("div", "chips");
+  for (const [v, word] of cs) {
+    const c = h("button", "chip" + (current.toUpperCase() === v ? " on" : ""), [h("span", "swatch"), word]);
+    (c.firstChild as HTMLElement).style.cssText = "display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;background:" + v;
+    c.type = "button";
+    c.addEventListener("click", () => saveSettings({ lightColor: v }));
+    wrap.append(c);
+  }
+  return [h("label", "f", ["Colour"]), wrap];
+}
 
 function chips(label: string, options: [string, string, string?][], current: string | undefined, key: string): HTMLElement[] {
   const wrap = h("div", "chips");
@@ -995,9 +1025,33 @@ function optionsCard(): HTMLElement | null {
       card.append(h("div", "note", [ic("info", "sm"), "Touch the strip for boost (when the thermostat has one)."]));
       break;
     }
-    case "dimmer":
+    case "dimmer": {
+      // (1.3.3) what a press does - beyond on/off, a step or one value - and, on a dial, what it turns and its push
+      const la = lightAttrsPi(it);
+      const presses: [string, string, string?][] = [["toggle", "On / off", "switch"], ["on", "Turn on", "power"], ["off", "Turn off", "power"]];
+      if (la.bright) presses.push(["brighter", "Brighter", "sun"], ["dimmer", "Dimmer", "sun"], ["full", "Full", "sun"], ["setbright", "Set brightness", "dial"]);
+      if (la.ct) presses.push(["warmer", "Warmer", "thermo"], ["cooler", "Cooler", "thermo"], ["setct", "Set white", "thermo"]);
+      if (la.hue || la.color) presses.push(["setcolor", "Set colour", "drop"]);
+      if (la.modes.includes("night")) presses.push(["night", "Night light", "moon"]);
+      if (la.modes.includes("white")) presses.push(["white", "White", "bulb"]);
+      const press0 = presses.some((p) => p[0] === press) ? press : "toggle";
+      card.append(...chips("A press of the key", presses, press0, "press"));
+      if (press0 === "setbright") card.append(...chips("Brightness", [["10", "10%"], ["25", "25%"], ["50", "50%"], ["75", "75%"], ["100", "100%"]], String(settings.lightBright ?? 50), "lightBright"));
+      if (press0 === "setct") card.append(...chips("White", [["2700", "2700 K warm"], ["3000", "3000 K"], ["4000", "4000 K"], ["5000", "5000 K"], ["6500", "6500 K cold"]], String(settings.lightKelvin ?? 3000), "lightKelvin"));
+      if (press0 === "setcolor") card.append(...colourChips(String(settings.lightColor ?? "#FF0000")));
+      const dials: [string, string, string?][] = [["brightness", "Brightness", "sun"]];
+      if (la.ct) dials.push(["ct", "Colour temperature", "thermo"]);
+      if (la.hue) dials.push(["hue", "Colour", "drop"]);
+      if (dials.length > 1) card.append(...chips("On a dial: turning changes", dials, String(settings.lightDial ?? "brightness"), "lightDial"));
+      const pushes: [string, string, string?][] = [["toggle", "On / off", "switch"], ["full", "Full", "sun"]];
+      if (dials.length > 1) pushes.push(["cycle", "Brightness → white → colour", "refresh"]);
+      if (la.modes.includes("night")) pushes.push(["night", "Night light", "moon"]);
+      card.append(...chips("On a dial: a push", pushes, String(settings.lightPush ?? "toggle"), "lightPush"));
       card.append(...chips("Brightness per click", [["1", "1%"], ["5", "5%"], ["10", "10%"], ["20", "20%"]], String(settings.step ?? "5"), "step"));
+      if (la.assumed) card.append(h("div", "note", [ic("info", "sm"), "This lamp does not report its state: ZIGMon assumes it from what was sent and what its own remote was heard to send. Its value shows as ~47%; steps move the assumed value."]));
+      card.append(h("div", "note", [ic("dial", "sm"), "On a Stream Deck +: turn for the brightness (or as chosen), push as chosen, touch the strip to switch it on or off."]));
       break;
+    }
     case "blinds":
       card.append(...chips("Push the dial / press the key", [["openclose", "Open / close", "blinds"], ["stop", "Stop", "stop"], ["open", "Open", "blindsUp"], ["close", "Close", "blindsDown"]], press ?? "openclose", "press"));
       card.append(...chips("Position per click", [["5", "5%"], ["10", "10%"], ["20", "20%"], ["25", "25%"]], String(settings.step ?? "10"), "step"));

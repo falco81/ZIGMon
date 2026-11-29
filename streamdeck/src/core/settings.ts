@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { cleanHex } from "./colour.js";
 import { cleanRecipient, NEW_KINDS } from "./kinds.js";
+import { KELVIN_MAX, KELVIN_MIN, LIGHT_DIALS, LIGHT_PRESSES, LIGHT_PUSHES } from "./light.js";
 import { sizesOf } from "./textsizes.js";
 import { normalizePin, type Pins } from "./tls.js";
 import { DIAL_PUSH, isAppId, isKeyCode, PAD_PLACES, TV_KINDS, TV_POWERS } from "./tv.js";
@@ -149,6 +150,14 @@ export interface ActionSettings {
   tvPad?: string;
   /** (1.3.2) TV Remote on a dial: what a push does - mute (the default), OK, Home or Play. */
   tvPush?: string;
+  /** (1.3.3) Light on a dial: what turning it changes - brightness (the default), ct (colour temperature) or hue. */
+  lightDial?: string;
+  /** (1.3.3) Light on a dial: what a push does - toggle (the default), cycle (what the dial turns), night, full. */
+  lightPush?: string;
+  /** (1.3.3) Light, a press that sets one: the brightness (1-100 %), the colour temperature (2000-6500 K), the colour (#RRGGBB). */
+  lightBright?: number;
+  lightKelvin?: number;
+  lightColor?: string;
 }
 
 export { cleanSize, cleanTextSize, ELEM_KEYS, elemScaleOf, SIZE_KEYS, sizesOf, TEXT_KEYS, TEXT_MAX, TEXT_MIN, TEXT_STEP, textScaleOf, textSizesOf } from "./textsizes.js";
@@ -169,7 +178,9 @@ export const ROOM_MODES = ["plan", "comfort", "eco", "night", "max", "off", "man
 const PRESS = ["toggle", "on", "off", "run", "open", "close", "stop", "unlock", "lock", "refresh", "press", "cycle", "mode", "preset", "boost", "openclose", "details",
   ...ROOM_MODES.map((m) => "set:" + m),
   // (1.3) a Control key on a switch: on for `minutes`, a press again cancels it
-  "timer"];
+  "timer",
+  // (1.3.3) a Light key: brighter, dimmer, warmer, cooler, full, night, white, or one brightness / colour temperature / colour
+  ...LIGHT_PRESSES];
 export const THEME_IDS = ["classic", "minimal", "bigvalue", "fill", "neon", "ring", "split", "glass", "label", "dot", "light", "contrast",
   "huge", "pill", "orb", "tile", "gauge", "bars", "wave", "aurora", "outline", "mono",
   "diagonal", "hex", "stripe", "switch", "lcd", "dial", "ticket", "bubble", "frame", "shadow", "line", "tube", "stamp", "pastel", "carbon", "grid", "tab", "rise", "spot", "button",
@@ -265,6 +276,15 @@ export function normalizeAction(raw: unknown): ActionSettings {
   }
   if (typeof o.tvPad === "string" && (PAD_PLACES as readonly string[]).includes(o.tvPad)) s.tvPad = o.tvPad;
   if (typeof o.tvPush === "string" && (DIAL_PUSH as readonly string[]).includes(o.tvPush)) s.tvPush = o.tvPush;
+  // (1.3.3) the Light's dial and its presses that set a value
+  if (typeof o.lightDial === "string" && (LIGHT_DIALS as readonly string[]).includes(o.lightDial)) s.lightDial = o.lightDial;
+  if (typeof o.lightPush === "string" && (LIGHT_PUSHES as readonly string[]).includes(o.lightPush)) s.lightPush = o.lightPush;
+  const lb = finiteOrNull(o.lightBright);
+  if (lb !== null && lb >= 1 && lb <= 100) s.lightBright = Math.round(lb);
+  const lk = finiteOrNull(o.lightKelvin);
+  if (lk !== null && lk >= KELVIN_MIN && lk <= KELVIN_MAX) s.lightKelvin = Math.round(lk);
+  const lc = cleanHex(o.lightColor);
+  if (lc) s.lightColor = lc;
   // (1.3) the sizes of the texts and the elements: 50-200 in steps of 5; 100, the default, is not kept
   Object.assign(s, sizesOf(o));
   return s;

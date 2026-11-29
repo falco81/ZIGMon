@@ -134,9 +134,34 @@ export function thermoFeedback(m: ThermoModel, accent?: string, info?: Info, off
   };
 }
 
+/** (1.3.3) A Light's dial turning its colour temperature (warm to cold) or its colour (round the wheel): the
+ * scale drawn as the colours themselves - an honest scale, its ends the light's own range - and where it stands. */
+export function spectrumArt(w: number, h: number, f: number | null, mode: "ct" | "hue", active: boolean, knob?: string): string {
+  const y = h / 2, t = 8, r = t / 2;
+  const stops = mode === "ct"
+    ? [["0", "#FFA750"], ["0.5", "#FFF1DC"], ["1", "#CFE0FF"]]
+    : [["0", "#FF0000"], ["0.17", "#FFFF00"], ["0.33", "#00FF00"], ["0.5", "#00FFFF"], ["0.67", "#0000FF"], ["0.83", "#FF00FF"], ["1", "#FF0000"]];
+  let s = rect(0, y - r, w, t, r, "url(#spec)", active ? "" : `fill-opacity="0.45"`);
+  if (f !== null) {
+    const x = Math.min(w - 9, Math.max(9, w * f));
+    s += `<circle cx="${n(x)}" cy="${n(y)}" r="9" fill="${knob ?? P.text}" stroke="${P.text}" stroke-width="3"/>`;
+  }
+  const defs = `<linearGradient id="spec" x1="0" y1="0" x2="1" y2="0">${stops.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join("")}</linearGradient>`;
+  return dataUri(svgDoc(w, h, s, defs));
+}
+
 export function dimmerFeedback(m: DimmerModel, accent: string = P.warn, offAccent?: string): Feedback {
   const active = m.on === true && m.online;
   const off = !active && m.online ? offAccent : undefined;
+  if (m.dialMode && m.online && m.allowed) {
+    // (1.3.3) the dial on the colour temperature or the colour: its value and its colour scale
+    return {
+      icon: iconPix(active ? "bulbOn" : "bulb", active ? (m.dialColour ?? accent) : off ?? P.dim, 36, active ? accent : off),
+      name: { value: m.name + (m.dialMode === "ct" ? " \u00b7 white" : " \u00b7 colour") },
+      value: { value: (m.assumed ? "~" : "") + (m.dialText ?? "—"), color: active ? P.text : P.dim },
+      art: spectrumArt(176, 32, m.dialLevel ?? null, m.dialMode, active, m.dialColour),
+    };
+  }
   const big = !m.allowed ? "Not allowed" : !m.online ? "Offline" : m.on === false ? "Off" : m.levelText || (m.on ? "On" : "—");
   return {
     icon: iconPix(active ? "bulbOn" : "bulb", active ? accent : off ?? P.dim, 36, active ? accent : off),

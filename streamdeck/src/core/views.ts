@@ -30,6 +30,7 @@ import { countdown, isExtraKind, itemFor, NEEDS_ZIGMON, needs, needsWords, POWER
 import { DIAL_PUSH_KEY, isTvKind, PAD_KEY, tvKeyOf, type PadPlace, type TvKind } from "./tv.js";
 import type { TvCtx } from "./extra.js";
 import { CALC_NEEDS, calcFacts, calcLook } from "./calc.js";
+import { dialLevel, dialTarget, dialWords, hexOfHue, isAssumed, LIGHT_PRESSES, lightPressCommand, nextDial, type LightDial, type LightPress } from "./light.js";
 
 /** (1.3, ZIGMon 5.59.4) "computed": a value ZIGMon computes over the house, shown as a Reading is (PROTOCOL-CALC.md). */
 export type ActionKind = "control" | "reading" | "thermostat" | "dimmer" | "blinds" | "scene" | "status" | NewKind | "computed" | TvKind;
@@ -205,6 +206,9 @@ export class ActionView implements HubView {
   /** The previews draw the key as another look, or lit / unlit. */
   private themeOverride: string | null = null;
   private forced: "on" | "off" | null = null;
+  /** (1.3.3) A Light's dial: what it turns now (a push set to "cycle" moves it on), and the attribute a turn went to. */
+  private lightDialNow: LightDial | null = null;
+  private dialKey: string | null = null;
   /** A look other than Classic was drawn on this dial's strip: Classic must put its colours back. */
   private styledStrip = false;
   /** (1.3) Text sizes other than 100 % were sent to this dial's strip: going back, the layout's own are sent once. */
@@ -721,15 +725,27 @@ export class ActionView implements HubView {
   dimmerModel(): DimmerModel {
     const it = this.item!, st = this.st ?? it.state;
     const b = this.brightnessAttr();
-    const shown = this.dial.shown;
+    // (1.3.3) on a dial: what it turns now - the brightness, the colour temperature or the colour
+    const t = this.surface.controller === "Encoder" ? dialTarget(it, this.lightDialNow ?? this.settings.lightDial) : null;
+    const other = t && t.dial !== "brightness" ? t : null;
+    const shown = other ? null : this.dial.shown;
     const raw = shown ?? (b ? numOf(st.attrs[b.key]) : null);
     const f = raw === null || !b ? (st.on === true ? 1 : st.on === false ? 0 : null) : fraction(raw, b.min ?? 0, b.max ?? 100);
-    const pct = f === null ? "" : Math.round(f * 100) + "%";
+    // an assumed state (the lamp does not report) says so, quietly: "~47%"
+    const assumed = isAssumed(st);
+    const pct = f === null ? "" : (assumed ? "~" : "") + Math.round(f * 100) + "%";
     const m: DimmerModel = {
       name: this.label(it), room: it.room, showRoom: this.showRoom(), on: shown !== null ? shown > (b?.min ?? 0) : st.on, level: f,
       levelText: st.on === false && shown === null ? "Off" : pct, online: st.online, hold: this.needsHold(it), allowed: it.allowed,
-      taken: st.held === true,
+      taken: st.held === true, assumed,
     };
+    if (other) {
+      const v = this.dial.shown ?? numOf(st.attrs[other.attr.key]);
+      m.dialMode = other.dial === "ct" ? "ct" : "hue";
+      m.dialText = dialWords(other.dial, v, other.attr);
+      m.dialLevel = dialLevel(other.dial, v, other.attr);
+      if (other.dial === "hue" && v !== null) m.dialColour = hexOfHue(v);
+    }
     if (this.forced === "on") Object.assign(m, { on: true, online: true, level: f && f > 0 ? f : 0.8, levelText: Math.round((f && f > 0 ? f : 0.8) * 100) + "%" });
     if (this.forced === "off") Object.assign(m, { on: false, online: true, levelText: "Off" });
     return m;
@@ -1278,8 +1294,13 @@ export class ActionView implements HubView {
         const push = p === "details" ? "Details" : p.startsWith("set:") ? MODE_WORDS[p.slice(4)] ?? "Mode" : p === "boost" ? "Boost" : p === "preset" ? "Next preset" : "Next mode";
         return { push: (this.needsHold(this.item) ? "Hold: " : "") + push, rotate: "Setpoint", touch: "Boost" };
       }
-      case "dimmer":
-        return { push: "On / off", rotate: "Brightness", touch: "On / off" };
+      case "dimmer": {
+        // (1.3.3) the dial turns the brightness, the colour temperature or the colour; a push as chosen
+        const t = dialTarget(this.item, this.lightDialNow ?? this.settings.lightDial);
+        const p = this.settings.lightPush ?? "toggle";
+        return { push: p === "cycle" ? "Brightness / colour" : p === "night" ? "Night light" : p === "full" ? "Full" : "On / off",
+                 rotate: t?.dial === "ct" ? "Colour temperature" : t?.dial === "hue" ? "Colour" : "Brightness", touch: "On / off" };
+      }
       case "blinds":
         return { push: "Stop / open / close", rotate: "Position", touch: "Stop" };
       case "scene":
@@ -1627,6 +1648,12 @@ export class ActionView implements HubView {
         return it.actions.includes("run") ? { id: it.id, action: "run" } : it.actions.includes("on") ? { id: it.id, action: "on" } : null;
       }
       case "dimmer": {
+        // (1.3.3) a Light key may do more than switch it: brighter, warmer, night, one colour...
+        const want = this.surface.controller === "Encoder" ? this.settings.lightPush : this.settings.press;
+        if (want && (LIGHT_PRESSES as readonly string[]).includes(want))
+          return lightPressCommand(it, this.st ?? it.state, want as LightPress, { step: this.surface.controller === "Encoder" ? undefined : this.settings.step,
+            bright: this.settings.lightBright, kelvin: this.settings.lightKelvin, color: this.settings.lightColor });
+        if ((want === "on" || want === "off") && it.actions.includes(want)) return { id: it.id, action: want };
         const a: ItemAction = it.actions.includes("toggle") ? "toggle" : (this.st?.on ? "off" : "on");
         // (1.3) "By hand" on the Light action too: a light that is a switch is taken over as a Control key's
         return this.settings.byHand === true && it.cap === "switch" ? { id: it.id, action: a, by_hand: true } : { id: it.id, action: a };
@@ -1684,6 +1711,15 @@ export class ActionView implements HubView {
   }
 
   dialDown(): void {
+    if (this.kind === "dimmer" && this.item && this.settings.lightPush === "cycle") {
+      // (1.3.3) a push moves what the dial turns on: brightness → colour temperature → colour
+      const now = dialTarget(this.item, this.lightDialNow ?? this.settings.lightDial)?.dial ?? "brightness";
+      this.lightDialNow = nextDial(this.item, now);
+      this.dial.cancel();
+      void this.surface.setTriggerDescription?.(this.triggers());
+      this.draw();
+      return;
+    }
     this.pressStart(() => this.keyCommand());
   }
 
@@ -1723,6 +1759,14 @@ export class ActionView implements HubView {
       if (it.actions.includes("stop")) void this.run({ id: it.id, action: "stop" });
       return;
     }
+    if (this.kind === "dimmer" && it) {
+      // (1.3.3) a touch of a Light's strip: on or off, whatever its push does
+      if (!this.guard()) return;
+      if (this.needsHold(it)) return this.showToast("Hold the dial", "to confirm", "warn");
+      const a: ItemAction = it.actions.includes("toggle") ? "toggle" : (this.st ?? it.state).on ? "off" : "on";
+      void this.run({ id: it.id, action: a });
+      return;
+    }
     // elsewhere a touch is a quick press (a hold needs the dial itself held down)
     if (it && this.needsHold(it) && acts(this.kind)) return this.showToast("Hold the dial", "to confirm", "warn");
     this.pressStart(() => this.keyCommand());
@@ -1740,14 +1784,23 @@ export class ActionView implements HubView {
       return;
     }
     const purpose = this.kind === "control" ? "control" : this.kind;
-    const a = dialAttr(it, purpose);
+    let a = dialAttr(it, purpose);
+    let turns = ticks;
+    if (this.kind === "dimmer") {
+      // (1.3.3) the brightness, the colour temperature (right = cooler: fewer mired) or the colour
+      const t = dialTarget(it, this.lightDialNow ?? this.settings.lightDial);
+      a = t?.attr ?? a;
+      if (t?.dial === "ct") turns = -ticks;
+      if (a && this.dialKey !== a.key) this.dial.cancel();
+      this.dialKey = a?.key ?? null;
+    }
     if (!a || !(it.actions.includes("set") || it.actions.includes("step"))) {
       this.showToast("Cannot adjust", "nothing to turn here", "warn");
       return;
     }
     const st = this.st ?? it.state;
     const current = numOf(st.attrs[a.key]) ?? a.min ?? 0;
-    this.dial.turn(ticks, current, this.stepFor(a), a);
+    this.dial.turn(turns, current, this.stepFor(a), a);
     this.draw();
   }
 
@@ -1808,6 +1861,9 @@ export class ActionView implements HubView {
   }
 
   stepFor(a: Attr): number {
+    // (1.3.3) a Light's colour temperature: a twentieth of its range a click; its colour: 10° a click
+    if (this.kind === "dimmer" && /^colou?r_?temp/i.test(a.key)) return Math.max(a.step ?? 1, Math.round(((a.max ?? 370) - (a.min ?? 153)) / 20));
+    if (this.kind === "dimmer" && /^hue$/i.test(a.key)) return 10;
     if (this.settings.step) return this.settings.step;
     if (this.kind === "thermostat") return a.step ?? 0.5;
     if (this.kind === "dimmer") return Math.max(a.step ?? 1, ((a.max ?? 100) - (a.min ?? 0)) / 20);
@@ -1820,7 +1876,7 @@ export class ActionView implements HubView {
     const it = this.item;
     if (!it) return;
     const purpose = this.kind === "control" ? "control" : this.kind;
-    const a = dialAttr(it, purpose);
+    const a = this.kind === "dimmer" && this.dialKey ? it.attrs.find((x) => x.key === this.dialKey) ?? dialAttr(it, purpose) : dialAttr(it, purpose);
     if (!a) return;
     const action: ItemAction = it.actions.includes("set") ? "set" : "step";
     await this.run({ id: it.id, action, attr: a.key, delta });
