@@ -42422,7 +42422,14 @@ function espSigFor(d, st) {
   // (firmware 1.0.1) the gateway's card is not drawn again while its LED is being set (a slider moved)
   ESP.ledSig = ESP.ledSig || {};
   if (g && !e && espLedHeld(g.id) && ESP.ledSig[g.id]) return ESP.ledSig[g.id];
-  var out = [e || null, g || null];
+  // (5.62) only what the card shows of its gateway: an entity's card its Wi-Fi and whether it is online, the
+  // gateway's own card all but last_ok - the moment of its last answer, new with every long poll and drawn
+  // nowhere, which rebuilt every gateway thing's card on the Overview with every poll (a slider being dragged,
+  // a key being pressed went with it)
+  var gs = null;
+  if (g && e) gs = {online: g.online, rssi: g.rssi};
+  else if (g) { gs = {}; Object.keys(g).forEach(function (k) { if (k !== 'last_ok') gs[k] = g[k]; }); }
+  var out = [e || null, gs];
   if (g && !e) ESP.ledSig[g.id] = out;
   return out;
 }
