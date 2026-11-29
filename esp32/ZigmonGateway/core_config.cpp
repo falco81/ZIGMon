@@ -6,6 +6,7 @@
 
 #include "nvs_flash.h"
 
+#include "core_board.h"
 #include "core_log.h"
 #include "core_netcfg.h"
 #include "core_registry.h"
@@ -42,6 +43,11 @@ static const char* K_NTPMIN = "ntp_min";
 static const char* K_TZ = "tz";
 static const char* K_DATE = "fmt_date";
 static const char* K_H12 = "fmt_12h";
+// Ethernet: the priority, DHCP, the addresses (ip, mask, gw, dns1, dns2: 20 bytes), manual DNS
+static const char* K_EPRIO = "e_prio";
+static const char* K_EDHCP = "e_dhcp";
+static const char* K_EIP = "e_ip";
+static const char* K_EDNSM = "e_dnsm";
 
 static NetConfig g_net;
 static TimeConfig g_time;
@@ -72,6 +78,7 @@ void begin() {
   memset(&g_net, 0, sizeof g_net);
   g_net.dhcp = true;
   g_net.httpRedirect = true;
+  g_net.eth = eth::defaults(board::current().netPriority);
   timeDefaults();
   Preferences p;
   // Read-write so the namespace exists on first boot (a read-only begin() on a missing
@@ -114,6 +121,19 @@ void begin() {
     g_time.dateOrder = p.getUChar(K_DATE, netcfg::DMY);
     if (g_time.dateOrder > netcfg::YMD) g_time.dateOrder = netcfg::DMY;
     g_time.h12 = p.getBool(K_H12, false);
+    uint8_t ep = p.getUChar(K_EPRIO, board::current().netPriority);
+    g_net.eth.priority = ep < eth::N_PRIORITIES ? ep : board::current().netPriority;
+    g_net.eth.dhcp = p.getBool(K_EDHCP, true);
+    g_net.eth.dnsManual = p.getBool(K_EDNSM, false);
+    uint8_t eb[20] = {0};
+    if (p.getBytesLength(K_EIP) == 20 && p.getBytes(K_EIP, eb, 20) == 20) {
+      memcpy(g_net.eth.ip, eb, 4);
+      memcpy(g_net.eth.mask, eb + 4, 4);
+      memcpy(g_net.eth.gw, eb + 8, 4);
+      memcpy(g_net.eth.dns1, eb + 12, 4);
+      memcpy(g_net.eth.dns2, eb + 16, 4);
+    }
+    if (!g_net.eth.dhcp && netcfg::checkStatic(g_net.eth.ip, g_net.eth.mask, g_net.eth.gw)) g_net.eth.dhcp = true;
     p.end();
   }
   if (!isHostLabel(g_net.hostname)) snprintf(g_net.hostname, sizeof g_net.hostname, "zigmon-gw-%s", macTail());
@@ -143,6 +163,16 @@ bool saveNet() {
   p.putChar(K_TXP, g_net.txPower);
   p.putBool(K_PS, g_net.powerSave);
   p.putBool(K_REDIR, g_net.httpRedirect);
+  p.putUChar(K_EPRIO, g_net.eth.priority);
+  p.putBool(K_EDHCP, g_net.eth.dhcp);
+  p.putBool(K_EDNSM, g_net.eth.dnsManual);
+  uint8_t eb[20];
+  memcpy(eb, g_net.eth.ip, 4);
+  memcpy(eb + 4, g_net.eth.mask, 4);
+  memcpy(eb + 8, g_net.eth.gw, 4);
+  memcpy(eb + 12, g_net.eth.dns1, 4);
+  memcpy(eb + 16, g_net.eth.dns2, 4);
+  p.putBytes(K_EIP, eb, 20);
   p.end();
   if (!ok) LOGE("config", "saving the network settings failed");
   return ok;

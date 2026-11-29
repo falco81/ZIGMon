@@ -29,8 +29,10 @@ struct Marker {
   char chip[12];
   uint32_t protocol;
   uint32_t build;
+  char board[17];      // (Ethernet) the sixth field, "" when there is none (= the generic board)
 };
-// A whole marker ("ZGWFW1|1.0.3|esp32s3|1|1764400000|", n bytes, no NUL needed).
+// A whole marker ("ZGWFW1|1.0.3|esp32s3|1|1764400000|", n bytes, no NUL needed); (Ethernet) also
+// with a sixth field, a board id ([a-z][a-z0-9-]{2,15}: "...|1764400000|slzb-06mg26u|").
 bool parseMarker(const char* s, size_t n, Marker* out);
 
 // Finds the first well-formed marker in a stream fed in pieces of any size: a marker split
@@ -41,6 +43,9 @@ class MarkerScanner {
   void reset();
   void feed(const uint8_t* p, size_t n);
   bool found() const { return found_; }
+  // (Ethernet) the board field after the five is read too: complete() once it is known (a board id
+  // up to the next '|', or none: any other byte right after the fifth '|', a NUL in rodata).
+  bool complete() const { return found_ && !tail_; }
   const Marker& marker() const { return m_; }
   uint32_t offset() const { return start_; }   // where the marker starts in the stream
 
@@ -50,6 +55,9 @@ class MarkerScanner {
   size_t len_;
   uint8_t pipes_;
   bool found_;
+  bool tail_;
+  char tb_[17];
+  size_t tl_;
   Marker m_;
   uint32_t pos_, start_;
 };

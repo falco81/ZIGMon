@@ -3,6 +3,8 @@
 
 #include <WiFi.h>
 
+#include "core_board.h"
+
 #include "core_config.h"
 #include "core_events.h"
 #include "core_json.h"
@@ -80,6 +82,8 @@ static void hello(https::Response& r) {
   d["config"] = true;               // (1.0.3) 10.3: /config, /system, /password, /log, /nettest
   d["fw_build"] = ota::buildUnix();
   d["nettest"] = true;              // (1.0.3) 10.4.17: POST/GET /nettest
+  d["board"] = board::key();        // (Ethernet) additive: "generic" | "slzb-06mg26u"
+  d["net"] = net::activeName();     // (Ethernet) additive: "eth" | "wifi"
   serializeJson(d, r.body);
 }
 
@@ -108,6 +112,7 @@ static void identify(JsonObjectConst body, https::Response& r) {
 static void describe(https::Response& r) {
   JsonDocument d(jsonAlloc());
   registry::describe(d.to<JsonObject>());
+  d["board"] = board::key();        // (Ethernet) additive
   serializeJson(d, r.body);
 }
 

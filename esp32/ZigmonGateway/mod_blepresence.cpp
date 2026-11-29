@@ -16,7 +16,10 @@
 #include <Preferences.h>
 
 #include "ble_adv.h"
+#include "ble_ident.h"
+#include "ble_identjson.h"
 #include "blepresence_logic.h"
+#include "core_board.h"
 #include "core_blescan.h"
 #include "core_events.h"
 #include "core_json.h"
@@ -32,7 +35,7 @@ using namespace blepresence;
 
 const char* const MOD_ID = "blepresence";
 const size_t MAX_TAGS = 16;
-const size_t MAX_LEARN = 32;
+const size_t MAX_LEARN = GW_SMALL_PSRAM ? 32 : 48;   // (1.1.1) rotating addresses too; (Ethernet) 2 MB PSRAM: fewer
 const uint16_t LEARN_S = 20;
 const int DEF_THRESHOLD = -85;
 const uint16_t DEF_AWAY_S = 120;
@@ -64,8 +67,8 @@ struct Seen {              // the learn list: an iBeacon (by UUID/major/minor) o
   uint8_t addrType;
   int8_t rssi;
   uint16_t packets;
-  char name[20];
   uint32_t lastMs;
+  bleid::Ident id;         // (1.1.1) what it is: name, maker, kind, ... (ble_ident.h)
 };
 
 struct Settings {
@@ -271,7 +274,7 @@ class BlePresence : public Module, public blescan::Listener {
     i["help"] = "Part of the entity id blepresence.<id>. Leave empty to derive it from the name.";
     JsonObject d = c["discover"].to<JsonObject>();
     d["label"] = "Find nearby";
-    d["hint"] = "Listens for 20 s and lists the beacons and devices with a fixed address, strongest first.";
+    d["hint"] = "Listens for 20 s and lists the beacons and devices around with what they are, strongest first.";
   }
 
   void settingsGet(JsonObject v) override {
@@ -399,7 +402,7 @@ class BlePresence : public Module, public blescan::Listener {
     memset(seen_, 0, sizeof(Seen) * MAX_LEARN);
     learnUntil_ = (uint32_t)millis() + LEARN_S * 1000u;
     if (!learnUntil_) learnUntil_ = 1;
-    blescan::learn(LEARN_S);
+    blescan::learn(LEARN_S, true);   // (1.1.1) active: the scan responses carry most names
     return true;
   }
 
@@ -410,6 +413,7 @@ class BlePresence : public Module, public blescan::Listener {
     blescan::Stats st = blescan::stats();
     JsonObject sc = out["scan"].to<JsonObject>();
     sc["scanning"] = st.scanning;
+    sc["active"] = st.active;
     sc["window"] = set_.windowS;
     sc["period"] = set_.periodS;
     sc["packets"] = st.adverts;
@@ -429,23 +433,26 @@ class BlePresence : public Module, public blescan::Listener {
       o["rssi"] = s.rssi;
       o["packets"] = s.packets;
       o["age"] = (now - s.lastMs) / 1000;
-      if (s.name[0]) o["ble_name"] = s.name;
       char mac[18];
       bleadv::macStr(s.mac, mac);
       o["mac"] = mac;
+      bleid::toJson(o, s.id);    // (1.1.1) title, what, maker, category, addr, rotating, ble_name, ...
       if (s.beacon) {
         char u[37];
         uuidStr(s.ib.uuid, u);
         o["uuid"] = u;
         o["major"] = s.ib.major;
         o["minor"] = s.ib.minor;
-        o["label"] = s.name[0] ? s.name : "iBeacon";
+        o["label"] = s.id.name[0] ? s.id.name : "iBeacon";
         char det[64];
         snprintf(det, sizeof det, "%.8s\xE2\x80\xA6 major %u minor %u", u, s.ib.major, s.ib.minor);
         o["detail"] = det;
       } else {
-        o["label"] = s.name[0] ? s.name : mac;
-        o["detail"] = s.addrType == 0 ? "public address" : "static random address";
+        char t[48];
+        bleid::title(s.id, t, sizeof t);
+        o["label"] = t[0] ? t : mac;
+        o["detail"] = s.id.addr == bleid::ADDR_PUBLIC ? "public address" : s.id.addr == bleid::ADDR_STATIC ? "static random address"
+                    : s.id.addr == bleid::ADDR_RPA ? "rotating private address" : "non-resolvable random address";
       }
       int k = knownSeen(s);
       o["known"] = k >= 0;
@@ -456,7 +463,7 @@ class BlePresence : public Module, public blescan::Listener {
   // ---- CLI -----------------------------------------------------------------------------------
   void cliHelp(Print& p) override {
     p.println("blepresence list                           the tags: here or away, signal, last seen");
-    p.println("blepresence learn                          listen 20 s for beacons and fixed-address devices");
+    p.println("blepresence learn                          listen 20 s (active scan): beacons and devices");
     p.println("blepresence found                          what the last learn scan heard");
     p.println("blepresence add <name> ibeacon <UUID> [major|*] [minor|*]");
     p.println("blepresence add <name> mac <MAC>           add a tag (threshold -85 dBm, away after 120 s)");
@@ -499,9 +506,14 @@ class BlePresence : public Module, public blescan::Listener {
         if (s.beacon) {
           char u[37];
           uuidStr(s.ib.uuid, u);
-          p.printf("  %4d dBm  ibeacon %s %u %u  %s\n", s.rssi, u, s.ib.major, s.ib.minor, s.name);
+          p.printf("  %4d dBm  ibeacon %s %u %u  %s\n", s.rssi, u, s.ib.major, s.ib.minor, s.id.name);
         } else {
-          p.printf("  %4d dBm  mac %s  %s\n", s.rssi, mac, s.name);
+          char t[48];
+          bleid::title(s.id, t, sizeof t);
+          const char* m = bleid::maker(s.id);
+          const bool sayMaker = m && !strstr(t, m);
+          p.printf("  %4d dBm  mac %s %-7s %s%s%s%s\n", s.rssi, mac, bleid::addrKindName(s.id.addr), t[0] ? t : "?",
+                   sayMaker ? " (" : "", sayMaker ? m : "", sayMaker ? ")" : "");
         }
       }
       if (!n) p.println(learning(now) ? "nothing yet; still listening" : "nothing heard (blepresence learn first)");
@@ -545,24 +557,30 @@ class BlePresence : public Module, public blescan::Listener {
   }
 
  private:
+  // (1.1.1) Every device is listed, also one whose address rotates (a phone: it can't be followed as
+  // a tag, the page says so), so the user sees what is around. When the list is full, a rotating
+  // one makes room before a stable one, then the weakest.
+  static bool rotating(const Seen& x) { return !x.beacon && x.id.addr == bleid::ADDR_RPA; }
   void remember(const bleadv::Advert& a, const Ibeacon* ib, uint32_t now) {
-    // only what can be followed: an iBeacon, or a device whose address stays
-    if (!ib && !bleadv::isStable(a.addrType, a.mac)) return;
+    const bool newRotating = !ib && bleid::addrKind(a.addrType, a.mac) == bleid::ADDR_RPA;
     Seen* slot = nullptr;
     Seen* free = nullptr;
-    Seen* weakest = nullptr;
+    Seen* victim = nullptr;   // rotating before stable, then the weakest
     for (size_t i = 0; i < MAX_LEARN && !slot; i++) {
       Seen& s = seen_[i];
       if (!s.used) { if (!free) free = &s; continue; }
       bool same = ib ? (s.beacon && memcmp(s.ib.uuid, ib->uuid, 16) == 0 && s.ib.major == ib->major && s.ib.minor == ib->minor)
                      : (!s.beacon && memcmp(s.mac, a.mac, 6) == 0);
       if (same) slot = &s;
-      else if (!weakest || s.rssi < weakest->rssi) weakest = &s;
+      else if (!victim || (rotating(s) != rotating(*victim) ? rotating(s) : s.rssi < victim->rssi)) victim = &s;
     }
     if (!slot) slot = free;
     if (!slot) {
-      if (!weakest || weakest->rssi >= a.rssi) return;
-      slot = weakest;
+      if (!victim) return;
+      // a stable one pushes out a rotating one; otherwise only a stronger one of the same sort
+      const bool takes = rotating(*victim) != newRotating ? !newRotating : victim->rssi < a.rssi;
+      if (!takes) return;
+      slot = victim;
       slot->used = false;
     }
     if (!slot->used) {
@@ -571,12 +589,13 @@ class BlePresence : public Module, public blescan::Listener {
       slot->beacon = ib != nullptr;
       if (ib) slot->ib = *ib;
       slot->rssi = a.rssi;
+      bleid::reset(&slot->id);
     }
     memcpy(slot->mac, a.mac, 6);
     slot->addrType = a.addrType;
     slot->rssi = (int8_t)((slot->rssi * 3 + a.rssi) / 4);   // a little smoothing for the list too
     if (slot->packets < 0xFFFF) slot->packets++;
-    if (!slot->name[0]) bleadv::name(a, slot->name, sizeof slot->name);
+    bleid::identify(a, &slot->id);
     slot->lastMs = now;
   }
 

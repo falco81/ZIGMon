@@ -7,6 +7,7 @@
 
 #include <Arduino.h>
 
+#include "core_ethlogic.h"
 #include "core_netcfg.h"
 
 namespace gw {
@@ -24,6 +25,9 @@ struct NetConfig {
   int8_t txPower;     // Wi-Fi TX power in quarter dBm (wifi_power_t); 0 = the driver's default
   bool powerSave;     // Wi-Fi modem sleep; forced on once BLE runs (coexistence needs it)
   bool httpRedirect;  // serve http://:80 -> https:// (off: no :80 server at all)
+  // Ethernet: the priority and its own addressing (core_ethlogic.h). The default priority is the
+  // board's (core_board.h): Wi-Fi only, or on the SLZB-06Mg26U Ethernet first.
+  eth::Config eth;
 };
 
 // (1.0.2) Time: NTP, the time zone (POSIX, default Europe/Prague) and how times are shown.

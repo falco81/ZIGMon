@@ -14,7 +14,12 @@ state), "irrf-learn" (the same, learning, with captures); (1.0.3, the Firmware p
 (ZIGMon sending an update), "fw-pending" (a new firmware on trial), "fw-request" (an install asked
 of ZIGMon), "fw-none" (nothing offered), "fw-nota" (no second app partition); (1.1.0) "fw-github"
 (updates from GitHub on, a newer version seen there; Install downloads it and restarts), "fw-github-error"
-(on, the last check refused for its signature). An upload from the
+(on, the last check refused for its signature). (1.1.1) The System page's Storage card: the partitions of the 16 MB
+scheme, the app slots following the Firmware state ("fw-pending": the running one on trial, "fw-nota": one factory
+app partition and a SPIFFS one), NVS nearly full in "lowmem". (The board profiles) "slzb" (an SMLIGHT
+SLZB-06Mg26U on Ethernet: DHCP, no Wi-Fi set up, the EFR32 held in reset, 2 MB PSRAM), "slzb-wifi" (the
+same with the cable pulled: Wi-Fi joined as the fallback), "eth-static" (a generic board with a wired
+W5500, Ethernet first, a static address). An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down.
@@ -68,6 +73,55 @@ MEM = {'int_total': 327680, 'int_free': 96256, 'int_largest': 45056, 'int_min': 
        'warning': '', 'worker': 'one task, stack in PSRAM',
        'tasks': [{'name': 'gw_ble', 'free': 3420}, {'name': 'gw_poll', 'free': 3804}, {'name': 'gw_net', 'free': 5120},
                  {'name': 'loopTask', 'free': 4688}, {'name': 'httpd', 'free': 4100}, {'name': 'nimble_host', 'free': 1920}]}
+# (the board profiles) the SLZB-06Mg26U and Ethernet
+SLZB = MODE in ('slzb', 'slzb-wifi')
+ETH_ON = SLZB or MODE == 'eth-static'
+BOARD = ({'id': 'slzb-06mg26u', 'name': 'SMLIGHT SLZB-06Mg26U', 'ethernet': True, 'gpio_header': False,
+          'psram_expected': 2097152, 'psram_mode': 'quad', 'console': 'usb',
+          'source': 'SMLIGHT slzb-esphome hw_defs/06xu/r1_73.yaml; ostaninkf/slzb-06mu-bridge main/board.h (read over JTAG)',
+          'restart_needed': False,
+          'settings': {'radio': 'reset', 'rj45_leds': True, 'link_led': 45, 'eth_sck': 42, 'eth_miso': 41, 'eth_mosi': 39,
+                       'eth_cs': 2, 'eth_int': 38, 'eth_rst': 40},
+          'pins': [['W5500 SCK', 42], ['W5500 MISO', 41], ['W5500 MOSI', 39], ['W5500 CS', 2], ['W5500 INT', 38], ['W5500 RST', 40],
+                   ['status LED', 46, 'active low'], ['link LED', 45, 'active low'], ['RJ45 LEDs', 1, 'enabled low'],
+                   ['radio RESET', 21, 'held in reset'], ['button (BOOT)', 0], ['USB-C CC1 sense', 4],
+                   ['USB-C CC2 sense', 5], ['EFR32 UART RTS', 14], ['EFR32 UART CTS', 15], ['EFR32 BOOT', 16],
+                   ['EFR32 UART (ESP TX)', 17], ['EFR32 UART (ESP RX)', 18], ['I2C SCL', 43], ['I2C SDA', 44],
+                   ['USB host/device select', 47], ['PoE to USB power', 48]]}
+         if SLZB else
+         {'id': 'generic', 'name': 'ESP32 board (generic)', 'ethernet': False, 'gpio_header': True, 'psram_expected': 0,
+          'psram_mode': '', 'console': 'uart', 'source': '', 'restart_needed': False,
+          'settings': {'radio': 'reset', 'rj45_leds': True, 'link_led': -1, 'eth_sck': 12 if ETH_ON else -1, 'eth_miso': 13 if ETH_ON else -1,
+                       'eth_mosi': 11 if ETH_ON else -1, 'eth_cs': 10 if ETH_ON else -1, 'eth_int': 9 if ETH_ON else -1, 'eth_rst': -1},
+          'pins': [['W5500 SCK', 12], ['W5500 MISO', 13], ['W5500 MOSI', 11], ['W5500 CS', 10], ['W5500 INT', 9], ['W5500 RST', -1]] if ETH_ON else []})
+ETH = {'priority': 'eth_first' if ETH_ON else 'wifi', 'mode': 'static' if MODE == 'eth-static' else 'dhcp',
+       'ip': '192.168.1.60' if MODE == 'eth-static' else '', 'mask': '255.255.255.0' if MODE == 'eth-static' else '',
+       'gw': '192.168.1.1' if MODE == 'eth-static' else '', 'dns_mode': 'auto', 'dns1': '', 'dns2': ''}
+ETH_LINK = MODE != 'slzb-wifi'
+WIFI_SET = MODE not in ('slzb',)
+
+
+def eth_status():
+    if ETH['priority'] == 'wifi':
+        return {'started': False, 'link': False, 'connected': False}
+    if not ETH_LINK:
+        return {'started': True, 'link': False, 'connected': False, 'mac': 'A1:B2:C3:D4:E5:F9'}
+    ip = ETH['ip'] if ETH['mode'] == 'static' else '192.168.1.71'
+    return {'started': True, 'link': True, 'connected': True, 'mac': 'A1:B2:C3:D4:E5:F9', 'speed': 100, 'full_duplex': True,
+            'ip': ip, 'mask': '255.255.255.0', 'gw': '192.168.1.1', 'dns1': '192.168.1.1', 'dns2': ''}
+
+
+def eth_json():
+    return {'available': True, 'board': BOARD['ethernet'], 'pins_set': BOARD['settings']['eth_cs'] >= 0,
+            'settings': ETH, 'status': eth_status(), 'priorities': ['wifi', 'eth_first', 'eth_only']}
+
+
+def wifi_up():
+    return WIFI_SET and ETH['priority'] != 'eth_only' and not (ETH_ON and ETH_LINK)
+
+
+if SLZB:
+    MEM.update({'psram_free': 1770000, 'psram_total': 2097152, 'psram_largest': 1736704, 'heap_min': 1650000, 'psram_expected': 2097152})
 if MODE == 'lowmem':
     MEM.update({'int_free': 30720, 'int_largest': 12288, 'int_min': 18432, 'tls_psram': False,
                 'tls_alloc': "internal (this core's mbedTLS has no MBEDTLS_PLATFORM_MEMORY)",
@@ -159,6 +213,7 @@ FW = {'running': {'version': '1.0.3', 'chip': 'esp32s3', 'build': NOW() - 3 * 86
            'notes': 'Network page, memory diagnostics, the second LED.'},
           {'version': '1.0.4', 'chip': 'esp32c3', 'build': NOW() - 86400, 'size': 1190000, 'sha256': '77aa' + '00' * 30, 'notes': ''}],
       'request': None}
+FW['running']['board'] = BOARD['id']   # (the board profiles) GET /fw's running.board
 FWX = {'data': bytearray(), 'want': '', 'until': 0.0, 'reboot_until': 0.0, 'next': None}
 if MODE == 'fw-receiving':
     FW.update({'state': 'receiving', 'update': {'version': '1.0.4', 'size': 1318912, 'received': 606208, 'by': 'zigmon', 'downgrade': False},
@@ -200,6 +255,42 @@ def fw_status():
     else:
         FW['progress'] = 100 if FW['state'] != 'idle' else 0
     return dict(FW, ok=True)
+
+
+# (1.1.1) the flash and its partitions (core_storage.cpp): the 16 MB scheme of the released build,
+# "16M Flash (3MB APP/9.9MB FATFS)" (app3M_fat9M_16MB.csv), the app slots following FW.
+IMAGE_SIZES = {'1.0.2': 1271808, '1.0.3': 1306624, '1.0.4': 1318912, '1.1.0': 1997472, '1.1.1': 2009440}
+
+
+def storage():
+    run, oth = FW['running'], FW['other']
+    upd = FW['state'] in ('receiving', 'verifying')
+    parts = [{'label': 'nvs', 'type': 'data', 'subtype': 'nvs', 'kind': 'nvs', 'offset': 0x9000, 'size': 0x5000},
+             {'label': 'otadata', 'type': 'data', 'subtype': 'ota', 'kind': 'otadata', 'offset': 0xe000, 'size': 0x2000}]
+    for k, label in enumerate(('app0', 'app1')):
+        x = {'label': label, 'type': 'app', 'subtype': 'ota_%d' % k, 'kind': 'app', 'offset': 0x10000 + k * 0x300000, 'size': 0x300000}
+        if label == run['partition']:
+            x.update(running=True, boot=FW['state'] != 'rebooting', next=False, version=run['version'],
+                     image=IMAGE_SIZES.get(run['version'], 1990000), state='pending_verify' if FW['state'] == 'pending_verify' else 'valid')
+        elif oth is None and MODE == 'fw-nota':
+            continue
+        else:
+            ver = (oth or {}).get('version', '')
+            x.update(running=False, boot=FW['state'] == 'rebooting', next=True, version='' if upd else ver,
+                     image=0 if upd or not ver else IMAGE_SIZES.get(ver, 1300000),
+                     state='empty' if upd or not ver else 'valid' if oth.get('valid') else 'invalid')
+        parts.append(x)
+    if MODE == 'fw-nota':      # one app partition, no OTA: the factory slot
+        parts[-1].update(label='factory', subtype='factory', size=0x600000)
+        parts += [{'label': 'spiffs', 'type': 'data', 'subtype': 'spiffs', 'kind': 'fs', 'offset': 0x610000, 'size': 0x9E0000, 'fs': 'SPIFFS', 'mounted': False}]
+    else:
+        parts.append({'label': 'ffat', 'type': 'data', 'subtype': 'fat', 'kind': 'fs', 'offset': 0x610000, 'size': 0x9E0000, 'fs': 'FAT', 'mounted': False})
+    parts.append({'label': 'coredump', 'type': 'data', 'subtype': 'coredump', 'kind': 'coredump', 'offset': 0xFF0000, 'size': 0x10000})
+    # 5 pages of 126 entries; one page is kept free for garbage collection
+    nvs = {'label': 'nvs', 'used': 214, 'free': 416, 'available': 290, 'total': 630, 'namespaces': 9, 'used_pct': 34}
+    if MODE == 'lowmem':
+        nvs.update(used=571, free=59, available=0, used_pct=91)
+    return {'flash': {'size': 16777216, 'mode': 'QIO', 'speed': 80000000}, 'partitions': parts, 'nvs': nvs}
 
 
 # (1.1.0) updates from GitHub (core_ghupdate.cpp): off by default; "fw-github" has them on and a newer
@@ -351,6 +442,10 @@ COLOURS = ['off', 'white', 'red', 'green', 'blue', 'yellow', 'cyan', 'magenta', 
 LED2 = {'pin': 2 if MODE == 'led2' else -1, 'low': False, 'mode': 'status' if MODE == 'led2' else 'off'}
 LED = {'mode': 'manual' if MODE == 'led2' else 'off', 'color': 'cyan' if MODE == 'led2' else 'white', 'brightness': 48 if MODE == 'led2' else 32, 'pin': 48}
 FIND = {'start': 0.0, 'stopped': True, 'step': 2.0}   # step: seconds per GPIO (the screenshots shorten it)
+if SLZB:   # (the board profiles) no WS2812; LED1 (GPIO 46, active low) shows the status
+    LED.update(pin=-1)
+    LED2.update(pin=46, low=True, mode='status')
+    LED_MOD['overview'] = {'text': 'Status on GPIO 46 (LED1)', 'level': 'ok'}
 FIND_PINS = [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 47]
 LED_ENTS = [
     {'id': 'led.status', 'module': 'led', 'type': 'switch', 'name': 'Status LED', 'actions': ['on', 'off'],
@@ -789,15 +884,24 @@ SENSORS = [] if MODE == 'ble-empty' else [
 ]
 BS_FOUND = [
     {'mac': 'A4:C1:38:5A:21:0F', 'rssi': -63, 'format': 'pvvx', 'format_label': 'PVVX firmware', 'model': 'LYWSD03MMC', 'readable': True,
-     'detail': '22.5 °C · 42 % · 87 % · 2.94 V', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC 210F'},
+     'detail': '22.5 °C · 42 % · 87 % · 2.94 V', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC 210F',
+     'title': 'Thermometer (PVVX)', 'what': 'Thermometer (PVVX)', 'maker': 'Xiaomi', 'category': 'sensor', 'addr': 'public', 'rotating': False,
+     'services': ['Environmental sensing']},
     {'mac': 'A4:C1:38:B7:02:3D', 'rssi': -69, 'format': 'atc1441', 'format_label': 'ATC1441 firmware', 'model': 'LYWSD03MMC', 'readable': True,
-     'detail': '19.8 °C · 52 % · 91 % · 2.97 V', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC 023D'},
+     'detail': '19.8 °C · 52 % · 91 % · 2.97 V', 'label': 'LYWSD03MMC', 'name': 'ATC_B7023D', 'ble_name': 'ATC_B7023D',
+     'title': 'ATC_B7023D', 'what': 'Thermometer (ATC)', 'maker': 'Xiaomi', 'category': 'sensor', 'addr': 'public', 'rotating': False,
+     'services': ['Environmental sensing']},
     {'mac': 'E3:60:59:88:41:07', 'rssi': -74, 'format': 'govee', 'format_label': 'Govee', 'model': 'H5075', 'readable': True, 'ble_name': 'GVH5075_4107',
-     'detail': '21.3 °C · 45 % · 100 %', 'label': 'H5075', 'name': 'H5075 4107'},
+     'detail': '21.3 °C · 45 % · 100 %', 'label': 'H5075', 'name': 'GVH5075_4107',
+     'title': 'GVH5075_4107', 'what': 'Thermometer (Govee H5075)', 'maker': 'Govee', 'category': 'sensor', 'addr': 'public', 'rotating': False},
     {'mac': 'F0:0B:5E:13:99:2C', 'rssi': -77, 'format': 'bthome', 'format_label': 'BTHome v2', 'model': '', 'readable': True,
-     'detail': '24.06 °C · 38 % · 97 %', 'label': 'BTHome v2', 'name': 'BTHome v2 992C'},
+     'detail': '24.06 °C · 38 % · 97 %', 'label': 'BTHome v2', 'name': 'BTHome v2 992C',
+     'title': 'Thermometer (BTHome)', 'what': 'Thermometer (BTHome)', 'maker': 'Shelly', 'category': 'sensor', 'addr': 'public', 'rotating': False,
+     'services': ['BTHome']},
     {'mac': 'A4:C1:38:41:EE:90', 'rssi': -81, 'format': 'mibeacon', 'format_label': 'Xiaomi MiBeacon', 'model': 'LYWSD03MMC', 'readable': False,
-     'detail': 'encrypted: not readable', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC EE90'},
+     'detail': 'encrypted: not readable', 'label': 'LYWSD03MMC', 'name': 'LYWSD03MMC EE90',
+     'title': 'Sensor (Xiaomi LYWSD03MMC)', 'what': 'Sensor (Xiaomi LYWSD03MMC)', 'maker': 'Xiaomi', 'category': 'sensor', 'addr': 'public',
+     'rotating': False, 'services': ['MiBeacon']},
 ]
 BS_LEARN = {'start': 0.0}
 
@@ -815,7 +919,7 @@ BP_SCHEMA = {'settings': SCAN_FIELDS('p') + [
                               {'key': 'away', 'label': 'Away after', 'type': 'number', 'min': 10, 'max': 3600, 'unit': 's',
                                'help': 'Nothing in range this long = away. Tags send every 1-10 s; more makes it steadier.'},
                               {'key': 'id', 'label': 'ID', 'type': 'slug', 'max': 20, 'create_only': True}],
-                   'discover': {'label': 'Find nearby', 'hint': 'Listens for 20 s and lists the beacons and devices with a fixed address, strongest first.'}}}
+                   'discover': {'label': 'Find nearby', 'hint': 'Listens for 20 s and lists the beacons and devices around with what they are, strongest first.'}}}
 BP_SET = {'scan_window': 60, 'scan_period': 60}
 TAGS = [] if MODE == 'ble-empty' else [
     {'id': 'anna_phone', 'name': "Anna's phone", 'kind': 'ibeacon', 'uuid': 'fda50693-a4e2-4fb1-afcf-c6eb07647825', 'major': 10, 'minor': 7,
@@ -825,15 +929,47 @@ TAGS = [] if MODE == 'ble-empty' else [
     {'id': 'tom_band', 'name': "Tom's band", 'kind': 'mac', 'mac': 'E9:12:7B:33:C0:5D', 'threshold': -85, 'away': 300,
      'here': False, 'rssi': -97, 'raw_rssi': -99, 'age': 640},
 ]
+# (1.1.1) what each device is (ble_ident.h): an iPhone and AirPods on rotating addresses, an AirTag, a
+# Windows PC, iBeacons, a Mi thermometer on PVVX, a Tile, a Govee, a band, a keyboard, an unnamed device.
+# Every address, UUID and name here is made up.
+ADDR_TXT = {'public': 'public address', 'static': 'static random address', 'rpa': 'rotating private address',
+            'nrpa': 'non-resolvable random address'}
+
+
+def bp(mac, rssi, packets, addr, title='', **kw):
+    x = {'kind': 'mac', 'mac': mac, 'rssi': rssi, 'packets': packets, 'addr': addr, 'rotating': addr == 'rpa',
+         'title': title, 'label': title or mac, 'detail': ADDR_TXT[addr], 'category': 'unknown', 'known': False}
+    x.update(kw)
+    return x
+
+
 BP_FOUND = [
     {'kind': 'ibeacon', 'uuid': 'fda50693-a4e2-4fb1-afcf-c6eb07647825', 'major': 10, 'minor': 7, 'rssi': -61, 'packets': 188, 'mac': '5D:21:9A:0C:44:31',
-     'label': 'iBeacon', 'detail': 'fda50693… major 10 minor 7', 'known': True, 'known_as': "Anna's phone"},
+     'label': 'iBeacon', 'detail': 'fda50693\u2026 major 10 minor 7', 'known': True, 'known_as': "Anna's phone",
+     'title': 'iBeacon', 'what': 'iBeacon', 'info': 'fda50693\u2026 major 10 minor 7 \u00b7 -59 dBm at 1 m', 'maker': 'Apple', 'ident': 'ibeacon',
+     'category': 'beacon', 'addr': 'rpa', 'rotating': True},
+    bp('4E:8A:13:C2:77:01', -57, 64, 'rpa', 'Apple device (nearby info)', what='Apple device (nearby info)', maker='Apple', ident='apple',
+       category='phone', tx=12),
+    bp('6B:02:9F:11:3C:A4', -64, 39, 'rpa', 'AirPods Pro', what='AirPods Pro', maker='Apple', ident='airpods', category='audio'),
+    bp('A4:C1:38:5A:21:0F', -66, 52, 'public', 'ATC_5A210F', ble_name='ATC_5A210F', what='Thermometer (PVVX)', maker='Xiaomi', ident='sensor',
+       category='sensor', info='22.5 \u00b0C \u00b7 42 % \u00b7 87 % \u00b7 2.94 V', services=['Environmental sensing']),
     {'kind': 'ibeacon', 'uuid': 'e2c56db5-dffb-48d2-b060-d0f5a71096e0', 'major': 1, 'minor': 2, 'rssi': -70, 'packets': 95, 'mac': '6A:10:22:91:4F:03',
-     'label': 'iBeacon', 'detail': 'e2c56db5… major 1 minor 2', 'known': False},
-    {'kind': 'mac', 'mac': 'C8:FD:19:4A:0B:77', 'rssi': -76, 'packets': 41, 'label': 'Tile', 'ble_name': 'Tile', 'detail': 'public address',
-     'known': True, 'known_as': 'Car keys'},
-    {'kind': 'mac', 'mac': 'F4:5E:AB:20:C1:9E', 'rssi': -84, 'packets': 17, 'label': 'Mi Smart Band 6', 'ble_name': 'Mi Smart Band 6',
-     'detail': 'static random address', 'known': False},
+     'label': 'iBeacon', 'detail': 'e2c56db5\u2026 major 1 minor 2', 'known': False,
+     'title': 'iBeacon', 'what': 'iBeacon', 'info': 'e2c56db5\u2026 major 1 minor 2 \u00b7 -59 dBm at 1 m', 'maker': 'Apple', 'ident': 'ibeacon',
+     'category': 'beacon', 'addr': 'rpa', 'rotating': True},
+    bp('D9:4C:77:20:5E:13', -72, 21, 'static', 'AirTag / Find My', what='AirTag / Find My', info='Find My, away from its owner', maker='Apple',
+       ident='findmy', category='tag'),
+    bp('5A:30:C4:88:12:6F', -74, 30, 'rpa', 'Windows PC', what='Windows PC', maker='Microsoft', ident='ms_cdp', category='computer'),
+    bp('C8:FD:19:4A:0B:77', -76, 41, 'static', 'Tile', ble_name='Tile', what='Tile tracker', maker='Tile', ident='tile', category='tag',
+       services=['0xFEED'], known=True, known_as='Car keys'),
+    bp('D1:6E:42:0B:93:C8', -78, 12, 'static', 'Desk Keys', ble_name='Desk Keys', what='Swift Pair accessory', maker='Microsoft',
+       ident='swiftpair', category='keyboard', appearance='Keyboard', services=['HID', 'Battery']),
+    bp('E3:60:59:88:41:07', -80, 18, 'public', 'GVH5075_4107', ble_name='GVH5075_4107', what='Thermometer (Govee H5075)', maker='Govee',
+       ident='sensor', category='sensor', info='21.3 \u00b0C \u00b7 45 % \u00b7 100 %'),
+    bp('F4:5E:AB:20:C1:9E', -84, 17, 'static', 'Mi Smart Band 6', ble_name='Mi Smart Band 6', maker='Huami (Amazfit)', category='watch',
+       services=['0xFEE0']),
+    bp('F2:7D:0A:93:4B:E6', -88, 9, 'static', company_id='0x0F2C'),
+    bp('47:C1:05:6D:E2:9A', -91, 4, 'rpa', 'Samsung device', maker='Samsung', category='unknown'),
 ]
 BP_LEARN = {'start': 0.0}
 
@@ -1030,8 +1166,14 @@ class H(BaseHTTPRequestHandler):
         if r is not None:
             return self.send(*r)
         if p == '/overview':
-            return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': FW['running']['version'], 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True},
-                                   'wifi': {'configured': True, 'ssid': 'Home Wi-Fi', 'connected': True, 'ip': '192.168.1.50', 'rssi': -58, 'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True},
+            es = eth_status()
+            return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': FW['running']['version'], 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True,
+                                                           'board': BOARD['id'], 'board_name': BOARD['name']},
+                                   'wifi': {'configured': WIFI_SET, 'ssid': 'Home Wi-Fi' if WIFI_SET else '', 'connected': wifi_up(), 'ip': '192.168.1.50' if wifi_up() else '',
+                                            'rssi': -58 if wifi_up() else 0, 'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True, 'off': ETH['priority'] == 'eth_only'},
+                                   'net': {'connected': wifi_up() or es['connected'], 'active': 'eth' if es['connected'] else 'wifi' if wifi_up() else '',
+                                           'ip': es.get('ip') or ('192.168.1.50' if wifi_up() else ''), 'priority': ETH['priority']},
+                                   'eth': {'available': True, 'board': BOARD['ethernet'], 'enabled': ETH['priority'] != 'wifi', 'dhcp': ETH['mode'] == 'dhcp', 'status': es},
                                    'time': {'set': True, 'now': NOW()}, 'zigmon': {'paired': MODE != 'pairing', 'name': 'ZIGMon (home)'},
                                    'modules': all_modules(),
                                    'jobs': JOBS if LOCKS else []})
@@ -1120,11 +1262,32 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': True, 'paired': not active, 'zigmon': 'ZIGMon (home)', 'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp,
                                    'id': 'a1b2c3d4e5f6', 'ip': '192.168.1.50', 'hostname': 'zigmon-gw-d4e5f6',
                                    'pairing': {'active': active, 'code': '482913', 'expires_in': 512, 'locked_for': 0} if active else {'active': False, 'locked_for': 0}})
+        if p == '/system/board' and body is not None:
+            for k, v in body.items():
+                if k in BOARD['settings']:
+                    if k.startswith('eth_') and v not in (-1,) and not (0 <= v <= 48):
+                        return self.send(400, {'ok': False, 'error': '%s: -1 (none) or a GPIO 0-48' % k})
+                    if k.startswith('eth_') and BOARD['settings'][k] != v:
+                        BOARD['restart_needed'] = True
+                    BOARD['settings'][k] = v
+            return self.send(200, {'ok': True, 'board': BOARD})
         if p == '/system':
-            return self.send(200, {'ok': True, 'fw': FW['running']['version'], 'model': 'esp32s3', 'cores': 2, 'revision': 2, 'flash': 16777216, 'psram': 8388608,
+            return self.send(200, {'ok': True, 'fw': FW['running']['version'], 'model': 'esp32s3', 'cores': 2, 'revision': 2 if not SLZB else 0, 'flash': 16777216,
+                                   'psram': MEM['psram_total'], 'board': BOARD,
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
-                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM})
+                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM, 'storage': storage()})
+        if p == '/net' and body is not None and 'eth' in body:
+            e = body['eth']
+            if e.get('priority') not in ('wifi', 'eth_first', 'eth_only'):
+                return self.send(400, {'ok': False, 'error': 'priority: wifi, eth_first or eth_only'})
+            if e.get('mode') == 'static' and not re.match(r'^\d+\.\d+\.\d+\.\d+$', e.get('ip') or ''):
+                return self.send(400, {'ok': False, 'error': 'IP address: an IPv4 address such as 192.168.1.50'})
+            changed = any(e.get(k) != ETH.get(k) for k in e)
+            ETH.update(e)
+            if changed:
+                PENDING['until'] = NOW() + 60
+            return self.send(200, {'ok': True, 'pending': pend()})
         if p == '/net':
             if body is not None:
                 changed = any(body.get(k) != NET.get(k) for k in ('mode', 'ip', 'mask', 'gw', 'dns_mode', 'dns1', 'dns2', 'tx_power') if k in body)
@@ -1136,7 +1299,12 @@ class H(BaseHTTPRequestHandler):
                   'mask': '255.255.255.0', 'gw': '192.168.1.1', 'dns1': NET['dns1'] if NET['dns_mode'] == 'manual' else '192.168.1.1',
                   'dns2': NET['dns2'] if NET['dns_mode'] == 'manual' else '', 'rssi': -58, 'channel': 6, 'bssid': '3C:84:6A:12:34:56',
                   'tx_dbm': 19.5, 'sleep': True}
-            return self.send(200, {'ok': True, 'settings': NET, 'status': st, 'pending': pend(), 'test': TEST,
+            if ETH_ON and not wifi_up():
+                st = {'connected': False, 'ssid': 'Home Wi-Fi' if WIFI_SET else '', 'hostname': NET['hostname'], 'mac': 'A1:B2:C3:D4:E5:F6',
+                      'active': 'eth', 'wifi_off': ETH['priority'] == 'eth_only'}
+            else:
+                st['active'] = 'wifi'
+            return self.send(200, {'ok': True, 'settings': NET, 'status': st, 'pending': pend(), 'test': TEST, 'eth': eth_json(),
                                    'tx_steps': ['19.5', '19', '18.5', '17', '15', '13', '11', '8.5', '7', '5', '2'],
                                    'sleep_forced': True, 'redirect_running': NET['http_redirect']})
         if p == '/net/test':

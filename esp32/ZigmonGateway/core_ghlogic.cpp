@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core_board.h"
 #include "core_otalogic.h"
 
 namespace gw {
@@ -213,6 +214,12 @@ bool readBuild(Reader& r, Build* b, char* why, size_t cap) {
           return false;
         }
         hasSha = true;
+      } else if (strcmp(key, "board") == 0 && (r.ws(), r.p < r.end && *r.p == '"')) {
+        // (Ethernet) the board id; an object here is the Arduino IDE words of older manifests
+        if (!r.str(b->board, sizeof b->board, &fits) || !fits || !board::normKey(b->board) || !b->board[0]) {
+          say(why, cap, "firmware.json: a build's board is not valid");
+          return false;
+        }
       } else if (strcmp(key, "size") == 0 || strcmp(key, "build") == 0) {
         uint32_t u = 0;
         bool isU = false;
@@ -237,6 +244,7 @@ bool readBuild(Reader& r, Build* b, char* why, size_t cap) {
     say(why, cap, "firmware.json: a build lacks its chip, file, size or sha256");
     return false;
   }
+  if (!b->board[0]) snprintf(b->board, sizeof b->board, "%s", board::GENERIC);
   return true;
 }
 
@@ -288,6 +296,11 @@ void urlHost(const char* url, char* out, size_t cap) {
 }
 
 bool parseManifest(const char* json, size_t n, const char* chip, Manifest* out, char* why, size_t cap) {
+  return parseManifest(json, n, chip, board::GENERIC, out, why, cap);
+}
+
+bool parseManifest(const char* json, size_t n, const char* chip, const char* boardId, Manifest* out, char* why,
+                   size_t cap) {
   memset(out, 0, sizeof *out);
   if (!json || n == 0 || n > MANIFEST_MAX) {
     say(why, cap, "firmware.json is empty or too big");
@@ -315,16 +328,16 @@ bool parseManifest(const char* json, size_t n, const char* chip, Manifest* out, 
       } else if (strcmp(key, "proto") == 0) {
         bool isU = false;
         if (!r.num(&out->proto, &isU) || !isU) { say(why, cap, "firmware.json: proto is not a number"); return false; }
-      } else if (strcmp(key, "builds") == 0) {
+      } else if (strcmp(key, "builds") == 0 || strcmp(key, "board_builds") == 0) {
         if (!r.eat('[')) { say(why, cap, "firmware.json: builds is not a list"); return false; }
-        builds = true;
+        builds = builds || strcmp(key, "builds") == 0;
         if (!r.eat(']')) {
           do {
             Build b;
             if (!readBuild(r, &b, why, cap)) return false;
             if (out->builds == 32) { say(why, cap, "firmware.json lists too many builds"); return false; }
             out->builds++;
-            if (chip && strcmp(b.chip, chip) == 0) {
+            if (chip && strcmp(b.chip, chip) == 0 && board::sameBoard(b.board, boardId)) {
               if (out->hasBuild) {
                 say(why, cap, "firmware.json lists two builds for %s", chip);
                 return false;
@@ -368,9 +381,15 @@ const char* offerName(Offer o) {
 
 const char* installProblem(const Manifest& m, const char* chip, const char* running, bool downgradeOk,
                            uint32_t maxSize, bool* downgradeRequired) {
+  return installProblem(m, chip, board::GENERIC, running, downgradeOk, maxSize, downgradeRequired);
+}
+
+const char* installProblem(const Manifest& m, const char* chip, const char* boardId, const char* running,
+                           bool downgradeOk, uint32_t maxSize, bool* downgradeRequired) {
   if (downgradeRequired) *downgradeRequired = false;
-  if (!m.hasBuild) return "GitHub has no build of this version for this chip";
+  if (!m.hasBuild) return "GitHub has no build of this version for this chip and board";
   if (!chip || strcmp(m.build.chip, chip) != 0) return "the build is for another chip";
+  if (!board::sameBoard(m.build.board, boardId)) return "the build is for another board";   // (Ethernet)
   if (m.build.size < 64 || (maxSize && m.build.size > maxSize)) return "the image does not fit the app partition";
   switch (offerOf(m.version, running)) {
     case Offer::Newer: return nullptr;

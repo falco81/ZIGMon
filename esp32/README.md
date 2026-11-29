@@ -11,7 +11,8 @@ or off, and four new modules, all off until you switch them on: **BLE sensors** 
 plant sensors read passively) and **BLE presence** (who is home, by tags and iBeacons, section
 8d); **Infrared** (AC units as thermostats, learned remote buttons) and **433 MHz** (remote
 sockets, doorbells, PIR and door sensors; a CC1101 or a plain OOK pair, section 8e). Yeelock
-commands react much sooner (section 11).
+commands react much sooner (section 11). **Board profiles:** the same firmware for the SMLIGHT
+**SLZB-06Mg26U** - on Ethernet (W5500, PoE), its Zigbee radio kept in reset (section 16).
 
 - **Secure:** HTTPS only, with a certificate the ESP makes for itself (ZIGMon pins its
   fingerprint); every ZIGMon request and every answer is signed (HMAC-SHA256, replay-proof);
@@ -37,7 +38,7 @@ Contents: [1 Hardware](#1-hardware) · [2 Arduino IDE](#2-arduino-ide-board-and-
 [10 Factory reset](#10-factory-reset) · [11 Troubleshooting](#11-troubleshooting) ·
 [12 Security](#12-security-notes) · [13 New modules](#13-writing-a-new-module) ·
 [14 Developing](#14-developing-and-tests) · [14a The released build](#14a-the-released-build-esp32dist) ·
-[15 Credits](#15-credits)
+[15 Credits](#15-credits) · [16 SLZB-06Mg26U](#16-the-smlight-slzb-06mg26u-ethernet-poe)
 
 ## 1. Hardware
 
@@ -163,7 +164,12 @@ the CLI command `webinit`). 8-64 characters; it is stored only as PBKDF2-HMAC-SH
 Pages: **Overview** (Wi-Fi, time, ZIGMon, modules, recent activity), **Wi-Fi** (scan,
 choose), **Network** (address, DNS, hostname, radio, time, network tests: section 8b), **ZIGMon**
 (pair, fingerprint, unpair), one page per **module**, and **System** (memory, names, password,
-log, reboot, factory reset). The layout fills a wide screen (up to 1400 px, centred) and becomes a
+log, reboot, factory reset). (1.1.1) System's **Storage** card shows the flash (size, mode, speed),
+a map of its partitions and the partition table (label, type/subtype, offset, size), each app slot
+(running, next update, the version and the image's size against the slot, valid / on trial /
+invalid), NVS entries used of total and the namespaces, and the data partition's size (the FAT
+partition is "not used": the firmware mounts no file system); ZIGMon gets the same in
+`GET /zigmon/v1/firmware` (PROTOCOL.md 10.5). The layout fills a wide screen (up to 1400 px, centred) and becomes a
 single column on a phone. On a module's page each entity has a control of its type: a choice
 for a `select`, a slider for a `number`, a toggle for a `switch`.
 
@@ -517,7 +523,17 @@ Who is home, by things that broadcast over BLE. Each **tag** is an entity `blepr
 
 - **Tags, beacons, bands:** anything with a **fixed** address - a key-finder tag, a fitness band,
   an iBeacon. *Find nearby* lists what is around, strongest first; hold the tag next to the
-  gateway to see which one it is, then *Add*.
+  gateway to see which one it is, then *Add*. (1.1.1) It scans actively for its 20 s (each device
+  is asked for its scan response, where most names are; the presence tracking itself stays
+  passive) and says what each device is: its name, the maker (from the Bluetooth SIG company id or
+  service UUID), what it was recognised as (iBeacon, Eddystone, AirPods / Beats, AirTag / Find My,
+  an Apple device's nearby info or Handoff, a Windows PC or Swift Pair accessory, Google Fast Pair,
+  Samsung SmartTag, Tile, Chipolo, the Exposure Notification of a phone, and every sensor format
+  *Find sensors* reads, with its values), the Appearance and services, the TX power and the
+  address type with an icon per category. A **rotating** (resolvable private) address - phones,
+  watches, earbuds - is listed dimmed: as a tag it would be gone in 15 minutes, so *Add* warns
+  first; *Hide unnamed and rotating* leaves them out. *Add* takes the name shown as the tag's
+  name. *Find sensors* shows the same for the sensors it reads.
 - **Phones:** a phone's own Bluetooth address is random and changes every few minutes, so a phone
   is followed through an **iBeacon app** on it (e.g. "Beacon Simulator" on Android; on iPhones
   the app must stay running in the foreground for most apps, which makes tags the steadier
@@ -692,6 +708,9 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `ir learn [stop]` / `ir send <button>` / `ir ac <unit> on\|off\|resend\|<mode>\|<°C>` | learn codes (printed here), send a button, control an AC unit |
 | `rf433 info` / `rf433 on\|off` / `rf433 learn [stop]` | (1.1.0) the 433 MHz module |
 | `rf433 send <p:bits:value[:µs]>` / `rf433 add <id \| name \| kind \| code...>` | send a code once; add a learned code by hand |
+| `eth` / `eth priority eth_first\|eth_only\|wifi` | Ethernet (W5500): its state; the network priority (section 16) |
+| `eth dhcp` / `eth static <ip> <mask> <gw> [dns1] [dns2]` / `eth dns auto\|<dns1> [dns2]` | Ethernet's address and DNS (tried first, as for Wi-Fi) |
+| `board` / `board radio reset\|run` / `board rj45 on\|off` / `board link <gpio\|-1>` / `board eth <sck> <miso> <mosi> <cs> [int] [rst]` | the board profile, the radio chip, the RJ45 and link LEDs, the W5500's pins (from the next start) |
 | `log [error\|warn\|info\|debug]` | set the level, show recent lines |
 | `fw` | firmware: the running and the other slot (version, build, valid), an update in progress, the trial, the last outcome, what ZIGMon offers |
 | `fw rollback` | boot the firmware in the other slot (on trial, like an update) |
@@ -878,13 +897,19 @@ python3 tools/esp32-embed-web.py   # after editing web/: regenerates web_assets.
 python3 esp32/tests/webmock.py 8099   # the web UI against fake data at http://127.0.0.1:8099/
 python3 esp32/tests/webmock.py 8099 ble   # (1.1.0) BLE sensors and presence on ("ble-empty": on, nothing added)
 python3 test/mockesp.py 20361 --fw110  # (1.1.0) ZIGMon's fake gateway with the module switch and the BLE modules
+python3 test/review5601_esp32_storage.py   # (1.1.1) the System page's Storage card (Playwright, webmock)
+python3 test/review5601_esp32_blenames.py  # (1.1.1) Find nearby / Find sensors: what each device is
 ```
 
 (1.1.0) `tests/test_ble.cpp` checks the BLE sensor formats against advertisement byte vectors
 (ATC1441, PVVX, MiBeacon, Mi Flora, SwitchBot, Govee, BTHome v2, encrypted and truncated frames,
 random bytes) and the presence logic (iBeacon, matching, the smoothed RSSI, threshold, hysteresis,
 the away timer across a millis() wrap); the unit tests also cover the Yeelock job's steps, its
-timing text, the kept address and connection window.
+timing text, the kept address and connection window. (1.1.1) `tests/test_bleident.cpp` checks what a device
+is said to be against vectors built from the public formats (names from the advertisement and the
+scan response, UTF-8 and the 32-byte cap, iBeacon, Eddystone UID/URL/TLM/EID, Apple Continuity,
+Swift Pair and CDP, Fast Pair, SmartTag, Tile, Chipolo, Exposure Notification, the sensor formats,
+Appearance, services, the company table, the address types, malformed and random packets).
 
 `run.sh` builds and runs the unit tests of the portable parts (request signing and
 verification, the pairing proof and gate, PBKDF2, Yeelock packets and notification decoding,
@@ -897,7 +922,9 @@ NTP lists, POSIX time zones and every preset, date/time formats, TX power, TLS e
 the safe-apply timer; (1.0.3) the firmware marker built at compile time and found across chunk
 boundaries, version compare and downgrade detection, the image header check, chunk offsets, the
 1 MB/min rate bucket, the trial timer and the rollback's boot decision, a signed 16 KB binary
-chunk, the remote configuration's field checks and error mapping, the generated password; 1.1.0, in
+chunk, the remote configuration's field checks and error mapping, the generated password; (1.1.1) in
+`test_storage.cpp` the partition names and kinds, the app image's size from its headers (made-up
+images and the released `esp32/dist/` one) and an app slot's state; 1.1.0, in
 `test_irrf.cpp`: raw IR timing packing and its caps, the code text forms and records, the climate
 state machine and its NVS record, the binary_sensor hold, the repeat filter, on/off pair matching,
 the ir/rf433 settings checks, the /config list lines and the pin registry) against a vendored SHA-256/SHA-1, asserting the
@@ -925,12 +952,14 @@ the chip and the install rules. `run.sh` also checks that the release key compil
 
 Source map: `core_*` is the core (config, net, crypto, cert, https, auth, pairing, events, CLI,
 log, jobs, BLE task, registry, signal; 1.0.2: `netcfg` the portable settings checks, `settings`
-the JSON sections, `nettest` the network tests, `worker` the network worker, `memdiag` memory; 1.0.3: `ota` the updates and the rollback, `otalogic` their portable rules,
+the JSON sections, `nettest` the network tests, `worker` the network worker, `memdiag` memory; 1.1.1:
+`storage` the flash and its partitions, `partlogic` their portable rules; 1.0.3: `ota` the updates and the rollback, `otalogic` their portable rules,
 `marker` the firmware marker, `cfgschema` the remote configuration's fields; 1.1.0: `pins` the pin
 registry, `ed25519` signature verification, `ghlogic` and `ghupdate` the updates from GitHub), `api_*` the request handlers
 (1.0.3: `api_fw` the updates, `api_config` the remote configuration), `mod_*` the modules,
 `yeelock_*` the Yeelock protocol, `led_*` the Status LED's logic and its write layer, `irrf_*`
-(1.1.0) the IR and 433 MHz modules' portable logic (code storage, climate, matching, settings), `web/` the
+(1.1.0) the IR and 433 MHz modules' portable logic (code storage, climate, matching, settings), (1.1.1)
+`ble_ident` what a BLE device is (`ble_identjson.h` its JSON), `web/` the
 web UI.
 
 ## 14a. The released build (`esp32/dist/`)
@@ -943,6 +972,8 @@ cache outside the repository (`$XDG_CACHE_HOME/zigmon-fw`, else `~/.cache/zigmon
 | File | What |
 |---|---|
 | `ZigmonGateway-<ver>-esp32s3.bin` | the OTA app image (what *Export Compiled Binary* gives); carries the `ZGWFW1` marker |
+| `ZigmonGateway-<ver>-esp32s3-slzb-06mg26u.bin` | the same for the SLZB-06Mg26U (`-DGW_BOARD=GW_BOARD_SLZB06MG26U`); its marker ends `\|slzb-06mg26u\|` |
+| `ZigmonGateway-<ver>-esp32s3-slzb-06mg26u-factory.bin` | its first flash over USB-C, written at 0x0: bootloader, partition table, boot_app0, the app (section 16) |
 | `ZigmonGateway-<ver>.zip` | the source package for Arduino IDE: one folder `ZigmonGateway/` with exactly the files of `esp32/ZigmonGateway/`, nothing added (ZIGMon hands it to the browser as `ZigmonGateway.zip`) |
 | `firmware.json` | the version, the protocol, each build (chip, file, size, SHA-256, build time, FQBN, board settings), the source package, what it was built with, `sources_sha256` (a hash over the sketch's files) |
 | `firmware.json.sig` | its Ed25519 signature by the release key, made by `tools/make-release.sh` |
@@ -951,8 +982,12 @@ Pinned: **arduino-cli 1.6.0**, **esp32 core 3.3.13**, NimBLE-Arduino **2.6.0**, 
 **7.4.3**, IRremoteESP8266 **2.9.0**, rc-switch **2.6.4**, SmartRC-CC1101-Driver-Lib **2.5.7**.
 Board: `esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=default`
 (ESP32S3 Dev Module, QIO 80 MHz, 16 MB, *16M Flash (3MB APP/9.9MB FATFS)*, OPI PSRAM, USB CDC On
-Boot disabled, the rest default). `firmware.json` lists builds, so more chips can be added to
-`BUILDS` in the script. `tools/build-firmware.sh --check` (and `tools/make-release.sh`, which
+Boot disabled, the rest default). The SLZB-06Mg26U's: the same with *DIO 80MHz*, *QSPI PSRAM*
+(`PSRAM=enabled`), *USB CDC On Boot* enabled (`CDCOnBoot=cdc`, its only port is the USB-C) and
+`-DGW_BOARD=GW_BOARD_SLZB06MG26U`. In `firmware.json` every build names its `board` (`"generic"`, or
+the profile's id; the Arduino IDE settings are in `ide`); `builds` holds the generic builds, one
+per chip, as ZIGMon 5.60 and the 1.1.0 firmware read it, and `board_builds` the other boards' (which
+they skip). A board build also names its `factory` image. More chips or boards: `BUILDS` in the script. `tools/build-firmware.sh --check` (and `tools/make-release.sh`, which
 refuses to release otherwise) checks that `esp32/dist/` is the build of the sources as they are:
 the version is `GW_FW_VERSION`, `sources_sha256` matches, and every file is the one described.
 
@@ -962,3 +997,160 @@ The Yeelock protocol knowledge (packets, notification codes, GATT characteristic
 endpoints) comes from **[aso824/yeehack](https://github.com/aso824/yeehack)** (Apache-2.0)
 and the original reverse engineering in **[cnrd/yeelock](https://github.com/cnrd/yeelock)**.
 The firmware is an independent C++ implementation; see [`NOTICE`](NOTICE).
+
+## 16. The SMLIGHT SLZB-06Mg26U (Ethernet, PoE)
+
+The SLZB-06Mg26U is a Zigbee coordinator: an **ESP32-S3R2** (2 MB quad PSRAM, 16 MB flash), a
+**WIZnet W5500** Ethernet chip (powered by **PoE 802.3af** or **USB-C**) and an **EFR32MG26**
+Zigbee radio. With this firmware it is a ZIGMon gateway **on Ethernet**: no Zigbee (your Zigbee
+runs elsewhere); the EFR32 is held in reset and never flashed or talked to.
+
+**What works:** Ethernet (DHCP or static, DNS, Ethernet first with Wi-Fi as the fallback, or
+Ethernet only with the Wi-Fi radio off), Wi-Fi, the web UI, ZIGMon's pairing and signed API, the
+updates (from ZIGMon, the web UI and GitHub - only this board's image), mDNS, every BLE module
+(Yeelock, BLE sensors, BLE presence), the status LED (LED1) and a link LED (LED2), the serial CLI on
+the USB-C port. **What does not:** Zigbee (the EFR32 is not used); **Infrared and 433 MHz** (and
+the nRF24 of a light-remote module) need GPIOs, and the board has **no free GPIO header** - those
+modules switch on only once their pins are set, to pads you soldered wires to.
+
+### The pin map, and where it comes from
+
+SMLIGHT's own ESPHome board definition of the 06xU family ([smlight-tech/slzb-esphome],
+`hw_defs/06xu/r1_73.yaml`, board revision 1.73) and an independent firmware for the SLZB-06MU
+([ostaninkf/slzb-06mu-bridge], `main/board.h`, read from a running board over JTAG and checked against
+SMLIGHT's file) agree on every pin. The SLZB-06Mg26U is a member of that family (same PCB, another
+EFR32); not checked on this very board here: **every pin below is a setting** (System > Board, the
+CLI `board`, ZIGMon's section `board`), so a wrong one is fixed without a rebuild.
+
+| GPIO | What | Confidence |
+|---|---|---|
+| 42 / 41 / 39 | W5500 SCK / MISO / MOSI (SPI3, 20 MHz) | high: both sources |
+| 2 | W5500 CS | high |
+| 38 | W5500 INT | high |
+| 40 | W5500 RST | high |
+| 46 | LED1, **active low** (status) | high (both say inverted) |
+| 45 | LED2, **active low** (here: lit while Ethernet has a link) | high |
+| 1 | the RJ45 jack's LEDs, enabled **low** | high |
+| 0 | the button = the ESP32-S3's BOOT strap (download mode) | high |
+| 21 | EFR32 RESET, active low (held low = in reset) | high |
+| 16 | EFR32 BOOT (bootloader strap), active low: left an input | high |
+| 17 / 18 | EFR32 UART: ESP TX / ESP RX (115200) | high |
+| 14 / 15 | EFR32 UART RTS / CTS | high |
+| 43 / 44 | I2C SCL / SDA (UART0 is not wired out) | medium: SMLIGHT only |
+| 4 / 5 | USB-C CC1 / CC2 sense (ADC) | medium: SMLIGHT only |
+| 47 | USB host/device select, inverted: left alone | medium: SMLIGHT only |
+| 48 | PoE-to-USB power pass-through: left alone (so no WS2812 on 48 here) | medium: SMLIGHT only |
+
+GPIO 45 and 46 are strapping pins; the board's own LEDs are allowed on them. Every pin the board wires
+to its own parts is claimed for `board` (or `eth`), so no module can take it.
+
+[smlight-tech/slzb-esphome]: https://github.com/smlight-tech/slzb-esphome
+[ostaninkf/slzb-06mu-bridge]: https://github.com/ostaninkf/slzb-06mu-bridge
+
+### 1. Back up the original SMLIGHT firmware first
+
+The whole 16 MB flash, over USB-C, with [esptool](https://docs.espressif.com/projects/esptool/)
+(`pip install esptool`, v4.8 or newer; v5 also takes `read-flash`). The ESP32-S3 has a built-in
+USB-Serial/JTAG: the port is `/dev/ttyACM0` on Linux, `/dev/cu.usbmodem*` on macOS, `COMx` on
+Windows. esptool resets it into download mode by itself; if it does not connect, see step 2.
+
+```
+esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 flash_id
+esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 read_flash 0 0x1000000 slzb-06mg26u-original.bin
+```
+
+`flash_id` must say 16 MB. The file is exactly 16 777 216 bytes; keep it (and a copy). It holds
+SMLIGHT's firmware, its settings and the Zigbee network keys of the EFR32's last use.
+
+**To restore it** (the board as it came):
+
+```
+esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 write_flash 0 slzb-06mg26u-original.bin
+```
+
+Or SMLIGHT's own web flasher (smlight.tech, *Flasher*: it writes their current firmware over USB-C
+in a Chromium browser), then their web UI's updates.
+
+### 2. Download mode
+
+Usually not needed: esptool resets the ESP32-S3 into its ROM bootloader over the USB-C port. If it
+cannot connect (the running firmware does not answer the reset): **unplug** USB-C and the Ethernet
+(PoE) cable, **hold the button** (GPIO 0 = BOOT), plug **USB-C** in, release the button after a
+second. The ROM bootloader is then on the USB port until the next reset. A pin or a paper clip
+reaches the button through the case's hole.
+
+### 3. Flash this firmware
+
+**With esptool** (no Arduino IDE): `esp32/dist/` has the board's first-flash image
+`ZigmonGateway-<ver>-esp32s3-slzb-06mg26u-factory.bin` (the bootloader, the partition table,
+boot_app0 and the app, from 0x0). The flash is erased first: SMLIGHT's partition table and settings
+go (the backup above has them).
+
+```
+esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 erase_flash
+esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 write_flash --flash_mode dio --flash_size 16MB \
+    0x0 ZigmonGateway-1.1.0-esp32s3-slzb-06mg26u-factory.bin
+```
+
+Later updates need no cable: ZIGMon, the web UI's Firmware page or GitHub install
+`ZigmonGateway-<ver>-esp32s3-slzb-06mg26u.bin` (the OTA image) - never the generic one, and a
+generic gateway never takes this one (both check the image's marker, `...|slzb-06mg26u|`).
+
+**With the Arduino IDE:** in `gw_config.h` uncomment `#define GW_BOARD GW_BOARD_SLZB06MG26U`, then
+*Tools*: **ESP32S3 Dev Module**, *Flash Mode* **DIO 80MHz**, *Flash Size* **16MB (128Mb)**,
+*Partition Scheme* **16M Flash (3MB APP/9.9MB FATFS)**, *PSRAM* **QSPI PSRAM**, *USB Mode*
+**Hardware CDC and JTAG**, *USB CDC On Boot* **Enabled** (its only serial port is the USB-C), *Erase
+All Flash Before Sketch Upload* **Enabled** the first time, the rest default. Upload.
+
+### 4. The first boot: Ethernet
+
+Plug the network cable in (a PoE 802.3af switch or injector powers the board; without PoE, USB-C
+does). With no Wi-Fi set up, the board's default priority is **Ethernet first**: it takes an
+address by DHCP and is reachable at once - `https://zigmon-gw-xxxxxx.local/` or the address your
+router shows (the LED2 lights with the link). The first-run password page is open for 10 minutes
+after the boot (or set the password with `password` in the serial monitor at 115200 baud on the
+USB-C port; `webinit` opens the page again). There is no captive access point in this firmware:
+without a cable, the way in is the USB-C serial console (`eth`, `wifi set ...`), as on any board.
+
+- **Network page:** *Network priority*: **Ethernet first** (Wi-Fi joins only while Ethernet has
+  had no address for 12 s, and leaves 10 s after it has one again), **Ethernet only** (the Wi-Fi
+  radio off: BLE gets all the air time), **Wi-Fi only**. Ethernet's own address (DHCP or static)
+  and DNS. A change is tried first and kept only if the gateway has an address again (on either
+  network) within 60 s.
+- **CLI:** `eth` (its state), `eth priority eth_first|eth_only|wifi`, `eth dhcp`,
+  `eth static <ip> <mask> <gw> [dns1] [dns2]`, `eth dns auto|<dns1> [dns2]`; `board` (the profile,
+  the radio, the pins), `board radio reset|run`, `board rj45 on|off`, `board link <gpio|-1>`,
+  `board eth <sck> <miso> <mosi> <cs> [int] [rst]` (from the next start).
+- **PoE:** 802.3af (class 0-3, at most about 13 W; the board takes 1-2 W). USB-C and PoE may both be
+  plugged in: the board picks its power itself (GPIO 48, which this firmware leaves alone). For the
+  first flash, USB-C alone is enough.
+- **The status LED** is LED1 (the led module's second LED, *status* mode: solid when all is well,
+  blinking while offline or pairing); LED2 shows the Ethernet link; the RJ45 LEDs are on (System >
+  Board switches them off).
+
+### Memory (2 MB PSRAM)
+
+The build: **about 82 KB of static internal RAM** (of 320 KB), the image ~2.0 MB (of the 3 MB app
+partition). PSRAM holds what is big and rarely touched; on this board it is planned like this
+(the worst case, everything on at once):
+
+| In PSRAM | At most |
+|---|---|
+| mbedTLS: three HTTPS sessions of the web server + one outgoing (the network worker, GitHub) | ~170 KB |
+| Wi-Fi and lwIP buffers (`SPIRAM_TRY_ALLOCATE_WIFI_LWIP`; none with *Ethernet only*) | ~100 KB |
+| JSON documents of one request (GET /zigmon/v1/config is the largest) | ~40 KB |
+| a request body (a 16 KB OTA chunk) and the GitHub download's 4 KB piece | ~20 KB |
+| the event history (64 events here instead of 128) and the log (256 lines) | ~60 KB |
+| task stacks moved to PSRAM (the network worker) | ~12 KB |
+| the modules' tables when on (BLE sensors and presence: their learn lists are 16 / 24 here instead of 24 / 32; IR buttons; 433 MHz codes) | ~60 KB |
+
+That is about **0.5 MB of 2 MB**, so ~1.5 MB stays free. The System page's Memory card shows the
+real figures, and warns when the build has less PSRAM than the board (a wrong *Tools > PSRAM*).
+
+### What needs the real board
+
+The pin map is from the sources above; the logic is tested natively and with mocks, and both images are compiled. The
+W5500 starting on these pins, the link LED and LED1's polarity, the EFR32 staying quiet in reset,
+PoE vs. USB-C power with GPIO 47/48 left alone, the USB-C console (USB CDC On Boot), and the 2 MB QSPI
+PSRAM need a check on the device. `board` and `mem` in the serial monitor, and the System page,
+show what the firmware found.

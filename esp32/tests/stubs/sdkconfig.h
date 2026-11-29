@@ -14,3 +14,8 @@
 #else
 #define CONFIG_IDF_TARGET "esp32"
 #endif
+// (Ethernet) the core's ESP-IDF has the W5500 driver; -DSTUB_NO_ETH=1 checks a core without it
+#if !defined(STUB_NO_ETH)
+#define CONFIG_ETH_ENABLED 1
+#define CONFIG_ETH_SPI_ETHERNET_W5500 1
+#endif

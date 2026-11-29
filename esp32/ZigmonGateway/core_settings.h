@@ -15,7 +15,8 @@ namespace gw {
 namespace settings {
 
 // "network": mode dhcp|static, ip, mask, gw, dns_mode auto|manual, dns1, dns2, hostname,
-// tx_power ("auto" or dBm), power_save, http_redirect.
+// tx_power ("auto" or dBm), power_save, http_redirect. (Ethernet) GET adds "eth" (core_eth.h,
+// netJson); POST {"eth":{...}} alone sets Ethernet's section instead (eth::settingsSet).
 void netGet(JsonObject o);
 int netSet(JsonObjectConst in, const char* source, String& err);
 

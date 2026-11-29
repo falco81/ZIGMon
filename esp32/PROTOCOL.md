@@ -132,7 +132,8 @@ Pages:
   `select` a segmented choice (or a dropdown for many options), a `number` a slider within its
   `min`/`max`/`step` (sent at most every 300 ms while dragged, and on release), a `switch` an
   on/off toggle. The Status LED page draws one control card per LED instead (section 9.3).
-- **System:** firmware, memory (internal RAM, PSRAM, task stacks; firmware 1.0.2), change
+- **System:** firmware, memory (internal RAM, PSRAM, task stacks; firmware 1.0.2), (firmware
+  1.1.1) storage: the flash and every partition, the app slots, NVS (section 10.5), change
   password, hostname, reboot, factory reset (typed confirmation), and the log tail.
 - **Firmware** (firmware 1.0.3, section 10): the running and the other partition, upload a `.bin`,
   the versions ZIGMon offers (Install asks ZIGMon), roll back, the update's progress.
@@ -554,6 +555,39 @@ this. All of it is additive to 10.1-10.3.
 19. **Firmware 1.0.2 and older have none of section 10**: ZIGMon tells the user to flash 1.0.3 by
     USB once (Arduino IDE, Upload); every later version can come over the network.
 
+### 10.5 The flash and its partitions (firmware 1.1.1, additive)
+
+`GET /zigmon/v1/firmware` (signed, as in 10.2) also carries **`storage`**; the web UI's
+`GET /api/system` carries the same object (the System page's *Storage* card). A firmware before
+1.1.1 has no `storage`. Sizes and offsets are bytes.
+
+```
+"storage": {
+  "flash": {"size": 16777216, "mode": "QIO"|"QOUT"|"DIO"|"DOUT"|"FAST_READ"|"SLOW_READ"|"", "speed": 80000000},
+  "partitions": [            // the partition table, in its order (esp_partition_find)
+    {"label": "nvs", "type": "app"|"data"|"0x40", "subtype": "nvs"|"ota"|"ota_0"|"factory"|"fat"|"0x99"|...,
+     "kind": "app"|"nvs"|"otadata"|"coredump"|"phy"|"nvs_keys"|"fs"|"other", "offset": 36864, "size": 20480,
+     "encrypted": true?,
+     // kind "app" adds:
+     "running": bool, "boot": bool, "next": bool,      // next: where an update would go
+     "version": "1.1.1"|"",  "image": n,               // the image's length from its headers; 0 = none
+     "state": "valid"|"pending_verify"|"invalid"|"new"|"empty",
+     // kind "fs" adds:
+     "fs": "FAT"|"SPIFFS"|"LittleFS", "mounted": false   // (+ "used", "free" if a later firmware mounts it)
+    }, ...],
+  "nvs": {"label": "nvs", "used", "free", "available", "total", "namespaces", "used_pct"} | null   // entries (nvs_get_stats)
+}
+```
+
+- `version` of the running slot is the firmware's own; of another slot what the gateway recorded
+  when it wrote it (10.4), or for an image flashed by USB the ESP-IDF's version text.
+- `state`: `pending_verify` while the running image is on trial (10.2), `invalid` for one that
+  failed or was rolled back, `new` for one written but never booted, `empty` without an image.
+- Firmware 1.1.1 mounts no file system: the data partition (`ffat`, 9.9 MB on the 16 MB scheme
+  "3MB APP/9.9MB FATFS") is reported with `"mounted": false` and never mounted or formatted for this.
+- An NVS entry is 32 bytes; `available` is what can still be written (`free` less the page NVS
+  keeps for its garbage collection).
+
 ## 11. More modules: BLE sensors, BLE presence, IR, 433 MHz (firmware 1.1.0, ZIGMon 5.60, additive)
 
 ### 11.1 Every module can be switched on or off
@@ -794,6 +828,22 @@ What the firmware does where 11.1-11.5 leave room (for `ir` and `rf433` see 11.6
 5. **The passive scan** is stopped the moment a BLE job arrives and resumes when the job queue is
    empty and no connection is kept. `describe` gives a `description` for every module.
 
+### 11.8 What a BLE device is (firmware 1.1.1, the web UI only)
+
+The learn lists of `blepresence` (*Find nearby*) and `blesense` (*Find sensors*) say what each
+device is (`ble_ident.h`). They are the web UI's (`GET /api/m/<id>/discover`); ZIGMon's API carries
+no learn results, so nothing changes for ZIGMon. Each result gains, additively:
+`title` (the name, else what it was recognised as, else "<maker> device", else ""), `what`
+("AirPods Pro", "Thermometer (PVVX)", ...), `info` (its details: values, a URL, ...), `maker`, or
+`company_id` ("0x1234") for a company not in the table, `ident` (`ibeacon`, `eddystone`, `apple`,
+`airpods`, `findmy`, `swiftpair`, `ms_cdp`, `fastpair`, `smarttag`, `tile`, `chipolo`, `exposure`,
+`sensor`), `category` (`phone`, `computer`, `watch`, `audio`, `keyboard`, `mouse`, `input`, `tag`,
+`sensor`, `beacon`, `tv`, `light`, `health`, `appliance`, `unknown`), `addr` (`public`, `static`,
+`rpa`, `nrpa`), `rotating` (bool, `rpa`), `tx` (dBm), `appearance`, `services` (names, or
+"0xFEED"), `ble_name` (at most 32 bytes of UTF-8). `blepresence` now lists devices on rotating
+addresses too (they used to be left out) and its learn scan is active; the scan object says
+`"active": true` while it is.
+
 ## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
 
 Nothing in sections 1-11 changes. Every ZIGMon release carries the compiled firmware in
@@ -801,7 +851,7 @@ Nothing in sections 1-11 changes. Every ZIGMon release carries the compiled firm
 
 | File | |
 |---|---|
-| `firmware.json` | `{"product":"ZIGMon Gateway","name":"ZigmonGateway","version":"x.y.z","proto":1,"builds":[{"chip","file","size","sha256","build","fqbn","board":{...}}],"source":{"file","size","sha256","download_as":"ZigmonGateway.zip"},"built_with":{"core","arduino_cli","libs":{name:version}},"sources_sha256","built_at"}` - one build per chip; a reader ignores what it does not know. |
+| `firmware.json` | `{"product":"ZIGMon Gateway","name":"ZigmonGateway","version":"x.y.z","proto":1,"builds":[{"chip","file","size","sha256","build","fqbn","board":{...}}],"source":{"file","size","sha256","download_as":"ZigmonGateway.zip"},"built_with":{"core","arduino_cli","libs":{name:version}},"sources_sha256","built_at"}` - one build per chip; a reader ignores what it does not know. (5.61: `"board"` became a string and `"board_builds"` was added, section 13.) |
 | `firmware.json.sig` | the Ed25519 signature (64 raw bytes, `openssl pkeyutl -sign -rawin`) of `firmware.json`'s exact bytes by the release key (`deploy/release-keys/`). |
 | each `builds[].file` | the app image (`.bin`) with the `ZGWFW1` marker (10.1) of that version and chip. |
 | `source.file` | the Arduino IDE source package: one folder `ZigmonGateway/` with exactly the sketch's files. |
@@ -838,3 +888,58 @@ SHA-256 `firmware.json` names, and an image must carry the marker of that versio
    - `GET /api/esp`'s `firmware.repo[]` carries `origin` (`"github"` or `"upload"`) and `signed_by`;
      `firmware.github` the last fetch: `{"at","ok","error","version","signed_by","base","core","libs"}`.
    Redirects are followed only to `https://` on the same host or GitHub's own hosts.
+
+## 13. Board profiles and Ethernet (ZIGMon 5.61, additive)
+
+Nothing in sections 1-12 changes; everything here is additive, and a gateway or a manifest that
+says no board is the **generic** board (every gateway and image from before).
+
+1. **The board.** The firmware is built for a board profile (`esp32/ZigmonGateway/core_board.h`):
+   `generic` (any ESP32 / ESP32-S3 / ESP32-C3; the default) or `slzb-06mg26u` (the SMLIGHT
+   SLZB-06Mg26U: W5500 Ethernet, its EFR32 Zigbee radio held in reset). A board id is
+   `[a-z][a-z0-9-]{2,15}`. `hello` carries `"board"` and `"net"` (`"eth"` or `"wifi"`, the network
+   that carries the gateway); `describe` carries `"board"`; `GET /firmware`'s `running` carries
+   `"board"`.
+2. **The marker** (10.1) of a board's own image has a sixth field: `ZGWFW1|<version>|<chip>|<protocol>|<build>|<board>|`,
+   e.g. `ZGWFW1|1.1.0|esp32s3|1|1795908796|slzb-06mg26u|`. The generic image's marker is as before
+   (five fields, a NUL after it in rodata). A reader of five fields still finds both. The gateway
+   reads the sixth field as soon as it has streamed past, and refuses an image for another board
+   (no field = generic): `chunk` or `finish` answers 400 `"the image is for the board X, this
+   gateway is Y"` and the update is abandoned - whether it comes from ZIGMon, the web UI or GitHub.
+3. **The offer** (10.2): an entry may carry `"board"` (missing = generic). ZIGMon offers a gateway only
+   the entries of its chip and board, and names the board only when it is not the generic one. The
+   gateway's web UI offers Install only for its chip and board; an install request for another
+   board's entry answers 404.
+4. **firmware.json** (12): every build names its `"board"` (a string; the Arduino IDE settings,
+   which 1.1.0 wrote as `"board":{...}`, are now `"ide":{...}`; an object in `"board"` reads as
+   generic). **`"builds"`** holds the generic builds, one per chip, exactly as ZIGMon 5.60 and the
+   firmware 1.1.0 read it; **`"board_builds"`** holds the other boards' builds (ignored by them, so an
+   older reader never picks one). A board build may name its first-flash image:
+   `"factory":{"file","size","sha256","offset":0}` (bootloader, partition table, boot_app0 and the
+   app, for esptool). A reader takes the one build of its chip **and** board from both lists; two for
+   one chip and board are refused. `GET /api/fw/github` (12.1) carries `"board"`.
+5. **ZIGMon** (5.61) keeps one built-in entry per chip and board (Get latest from GitHub), refuses an
+   upload only when the same version, chip and board is there, and never sends a firmware of another
+   board: Update, the automatic and bulk updates and an install request pick the gateway's chip and
+   board. `GET /api/esp`: `firmware.repo[]` carries `board` and `board_name`, `firmware.boards` the
+   names, each gateway `board`, `board_name` and `fw.board`; a batch carries `board`.
+6. **Ethernet.** The priority: `wifi` (Wi-Fi only; the generic board's default), `eth_first` (Ethernet;
+   Wi-Fi joins only while Ethernet has had no address for 12 s, and leaves 10 s after it has one
+   again; the SLZB-06Mg26U's default, so its first boot without Wi-Fi is on Ethernet with DHCP),
+   `eth_only` (the Wi-Fi radio off). Remote configuration (10.3) has two more core sections:
+   - **`eth`**: `priority` (select), `mode` (`dhcp`|`static`), `ip`, `mask`, `gw`, `dns_mode`
+     (`auto`|`manual`), `dns1`, `dns2` - validated as `net` is, and applied by the same safe apply
+     (tried, kept once the gateway has an address again on either network, reverted after 60 s);
+     errors map to the same keys.
+   - **`board`**: `radio` (`reset`|`run`: the EFR32 held in reset, the default, or released - never
+     flashed or talked to), `rj45_leds` (bool), `link_led` (GPIO, -1..48), `eth_sck`, `eth_miso`,
+     `eth_mosi`, `eth_cs`, `eth_int`, `eth_rst` (GPIO -1..48; the W5500's, from the next start).
+   The web UI's API: `GET /api/net` carries `"eth":{"available","board","pins_set","settings":{the eth
+   section},"status":{"started","link","connected","ip","mask","gw","dns1","dns2","mac","speed","full_duplex","error"?},"priorities":[...]}`,
+   and `status.active` / `status.wifi_off`; `POST /api/net {"eth":{...}}` (alone) sets the eth
+   section; `GET /api/overview` adds `gateway.board`, `net` and `eth`; `GET /api/system` adds `board`
+   (the profile, its pins and their source, the settings, `restart_needed`) and `mem.psram_expected`;
+   `POST /api/system/board` sets the board section.
+7. **Pins.** The pins a board wires to its own parts are claimed for `board` and `eth` (11.4): a module
+   that asks for one is refused. On a board without a free GPIO header (`gpio_header: false`) `ir` and
+   `rf433` switch on only once one of their pins is set; their `description` says so.

@@ -16,8 +16,11 @@
 #include <math.h>
 
 #include "ble_adv.h"
+#include "ble_ident.h"
+#include "ble_identjson.h"
 #include "blesense_parse.h"
 #include "core_ble.h"
+#include "core_board.h"
 #include "core_blescan.h"
 #include "core_events.h"
 #include "core_json.h"
@@ -34,7 +37,7 @@ using blesense::Reading;
 
 const char* const MOD_ID = "blesense";
 const size_t MAX_DEVICES = 20;
-const size_t MAX_LEARN = 24;
+const size_t MAX_LEARN = GW_SMALL_PSRAM ? 16 : 24;   // (Ethernet) 2 MB PSRAM: fewer
 const uint32_t STALE_MS = 15UL * 60UL * 1000UL;    // PROTOCOL.md 11.3: unavailable after 15 min
 const uint16_t LEARN_S = 30;
 const uint8_t CFG_VER = 1;
@@ -80,8 +83,8 @@ struct Learnt {            // a device the learn scan could read
   uint8_t have;
   float v[N_QUANTITIES];
   char model[20];
-  char name[20];
   uint32_t lastMs;
+  bleid::Ident id;         // (1.1.1) its name, maker, ... (ble_ident.h)
 };
 
 struct Settings {
@@ -450,7 +453,7 @@ class BleSense : public Module, public blescan::Listener {
       o["format"] = blesense::formatName(l.format);
       o["format_label"] = blesense::formatLabel(l.format);
       o["model"] = l.model;
-      if (l.name[0]) o["ble_name"] = l.name;
+      bleid::toJson(o, l.id);    // (1.1.1) title, what, maker, category, addr, ble_name, ...
       o["readable"] = !l.encrypted;
       Reading rd;
       memset(&rd, 0, sizeof rd);
@@ -468,8 +471,10 @@ class BleSense : public Module, public blescan::Listener {
       int known = byMac(l.mac);
       o["known"] = known >= 0;
       if (known >= 0) o["known_as"] = devs_[known].name;
+      // (1.1.1) the suggested name: the device's own name when it has one, else model + the MAC's end
       char sug[33];
-      snprintf(sug, sizeof sug, "%s %02X%02X", l.model[0] ? l.model : blesense::formatLabel(l.format), l.mac[4], l.mac[5]);
+      if (l.id.name[0]) snprintf(sug, sizeof sug, "%s", l.id.name);
+      else snprintf(sug, sizeof sug, "%s %02X%02X", l.model[0] ? l.model : blesense::formatLabel(l.format), l.mac[4], l.mac[5]);
       o["name"] = sug;
     }
   }
@@ -617,6 +622,7 @@ class BleSense : public Module, public blescan::Listener {
       memset(slot, 0, sizeof *slot);
       slot->used = true;
       memcpy(slot->mac, a.mac, 6);
+      bleid::reset(&slot->id);
     }
     slot->addrType = a.addrType;
     slot->rssi = a.rssi;
@@ -626,7 +632,7 @@ class BleSense : public Module, public blescan::Listener {
       if (r.have & (1u << k)) slot->v[k] = r.v[k];
     slot->have |= r.have;
     if (r.model[0]) copyStr(slot->model, sizeof slot->model, r.model);
-    if (!slot->name[0]) bleadv::name(a, slot->name, sizeof slot->name);
+    bleid::identify(a, &slot->id);
     slot->lastMs = now;
   }
 

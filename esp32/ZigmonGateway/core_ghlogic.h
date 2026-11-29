@@ -11,6 +11,10 @@
 //                       compiled in (RELEASE_KEY: deploy/release-keys/zigmon-release-1.pub)
 // Nothing in firmware.json is believed before its signature checks; the image then has to be
 // exactly the size and SHA-256 it names, for this chip, carrying the marker of that version.
+// (Ethernet) Every build names its board ("board":"generic" or "slzb-06mg26u"; missing, or the old
+// object of Arduino IDE words, means generic). "builds" holds one build per chip, the generic one,
+// as every reader has always taken it; the other boards' builds are in "board_builds", which older
+// readers skip. A gateway picks the one build of its chip AND board: never the other board's image.
 #pragma once
 
 #include <stddef.h>
@@ -37,6 +41,7 @@ void urlHost(const char* url, char* out, size_t cap);
 
 struct Build {
   char chip[12];
+  char board[17];       // (Ethernet) "generic" when the manifest names none
   char file[81];
   uint32_t size;
   char sha256[65];      // lower-case hex
@@ -54,6 +59,10 @@ struct Manifest {
 // when it is not a ZIGMon Gateway manifest, a field is missing or malformed, or a build is
 // listed twice for one chip. A manifest without a build for this chip parses (hasBuild false).
 bool parseManifest(const char* json, size_t n, const char* chip, Manifest* out, char* why, size_t cap);
+// (Ethernet) The same for this chip and board (a board id, core_board.h; "" = generic): the builds of
+// "builds" and "board_builds" both count, and two for one chip and board are refused.
+bool parseManifest(const char* json, size_t n, const char* chip, const char* board, Manifest* out, char* why,
+                   size_t cap);
 
 // What the newest version means for the running one.
 enum class Offer : uint8_t { Newer, Same, Older, Invalid };
@@ -64,6 +73,9 @@ const char* offerName(Offer o);   // "newer", "same", "older", "invalid"
 // version was asked for without confirming the downgrade. maxSize: the OTA partition's size.
 const char* installProblem(const Manifest& m, const char* chip, const char* running, bool downgradeOk,
                            uint32_t maxSize, bool* downgradeRequired);
+// (Ethernet) ... and the build must be for this board.
+const char* installProblem(const Manifest& m, const char* chip, const char* board, const char* running,
+                           bool downgradeOk, uint32_t maxSize, bool* downgradeRequired);
 
 }  // namespace gh
 }  // namespace gw

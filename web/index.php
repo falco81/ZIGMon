@@ -6788,7 +6788,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-tr > *{min-width:0}
   .espfw-th{border-top:0;background:rgba(255,255,255,.015);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut);font-weight:700;padding:7px 12px}
   .espfw-v{display:flex;align-items:center;gap:7px} .espfw-v b{font-size:14px}
-  .espfw-chip{color:var(--tx-dim)} .espfw-num{font-variant-numeric:tabular-nums;color:var(--tx-dim)}
+  .espfw-chip{color:var(--tx-dim);display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0} .espfw-board{white-space:nowrap} .espfw-num{font-variant-numeric:tabular-nums;color:var(--tx-dim)}
   .espfw-sha{color:var(--tx-mut);font-size:12px}
   .espfw-notes{color:var(--tx-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .espfw-notes.dim,.espfw-on .dim{color:var(--tx-mut)}
   .espfw-on{display:flex;gap:5px;flex-wrap:wrap}
@@ -43801,7 +43801,8 @@ function espGwCard(g) {
   h.appendChild(art);
   var n = el('div', 'esp-gw-n');
   n.appendChild(el('b', '', g.name));
-  n.appendChild(el('span', 'esp-mono', g.address + (g.hello && g.hello.mac_tail ? ' · …' + g.hello.mac_tail : '')));
+  n.appendChild(el('span', 'esp-mono', g.address + (g.hello && g.hello.mac_tail ? ' · …' + g.hello.mac_tail : '')
+    + (g.board && g.board !== 'generic' ? ' · ' + (g.board_name || g.board) : '') + (g.hello && g.hello.net === 'eth' ? ' · Ethernet' : '')));
   h.appendChild(n);
   var pill = el('span', 'esp-status ' + stt[0]);
   pill.appendChild(el('i'));
@@ -44117,9 +44118,10 @@ function espFwParse(buf) {
   if (!b.length) return {error: 'The file is empty.'};
   if (b.length > (espFwData().most || 4194304)) return {error: 'The file is ' + sizeText(b.length) + ' - a gateway firmware is at most 4 MB.'};
   if (b[0] !== 0xE9 || b.length < 24) return {error: 'Not an ESP32 firmware image: it does not start with the app-image magic 0xE9. Use Sketch → Export Compiled Binary, the ZigmonGateway.ino.bin file.'};
-  var text = '', found = {}, m, re = /ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|/g;
+  // (5.61) a board's own image carries its board as a sixth field; none = the generic board
+  var text = '', found = {}, m, re = /ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|(?:([a-z][a-z0-9-]{2,15})\|)?/g;
   for (var i = 0; i < b.length; i += 65536) text += String.fromCharCode.apply(null, b.subarray(i, Math.min(b.length, i + 65536)));
-  while ((m = re.exec(text))) found[m.slice(1).join('|')] = m.slice(1);
+  while ((m = re.exec(text))) found[m.slice(1).map(function (x) { return x || ''; }).join('|')] = m.slice(1);
   var keys = Object.keys(found);
   if (!keys.length) return {error: 'An ESP32 image, but not a ZIGMon gateway firmware: there is no ZGWFW1 marker in it.'};
   if (keys.length > 1) return {error: 'The image carries ' + keys.length + ' different ZGWFW1 markers.'};
@@ -44127,8 +44129,11 @@ function espFwParse(buf) {
   if (!/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(f[0])) return {error: 'Its marker gives the version “' + f[0] + '” - a version is like 1.0.3.'};
   if ((espFwData().chips || ['esp32', 'esp32s3', 'esp32c3']).indexOf(chip) < 0) return {error: 'Its marker names the chip “' + chip + '” - a gateway is an esp32, esp32s3 or esp32c3.'};
   if (head && head !== chip) return {error: 'Its marker says ' + chip + ', but the image is built for ' + head + '.'};
-  return {version: f[0], chip: chip, protocol: +f[2], build: +f[3], size: b.length};
+  return {version: f[0], chip: chip, protocol: +f[2], build: +f[3], size: b.length, board: f[4] || 'generic'};
 }
+/* (5.61) the board a firmware is for: 'generic' (every image and gateway from before) or a board profile */
+function espBoardName(b) { var n = (espFwData().boards || {})[b || 'generic']; return n || b || 'generic'; }
+function espFwFor(f) { return f.chip + (f.board && f.board !== 'generic' ? ' · ' + espBoardName(f.board) : ''); }
 function espHex(buf) { return Array.prototype.map.call(new Uint8Array(buf), function (x) { return ('0' + x.toString(16)).slice(-2); }).join(''); }
 function espFwStateChip(it) {
   var s = ESP_FW_STATE[it.state] || [it.state, 'dim'];
@@ -44206,19 +44211,22 @@ function drawEspFw() {
   if (repo.length) {
     var tbl = el('div', 'espfw-repo');
     var head = el('div', 'espfw-tr espfw-th');
-    ['Version', 'Chip', 'Size', 'SHA-256', 'Notes', 'Running on', ''].forEach(function (x) { head.appendChild(el('span', '', x)); });
+    ['Version', 'Chip · board', 'Size', 'SHA-256', 'Notes', 'Running on', ''].forEach(function (x) { head.appendChild(el('span', '', x)); });
     tbl.appendChild(head);
     var newest = {};
-    repo.forEach(function (f) { if (!newest[f.chip] || espVerCmp(f.version, newest[f.chip]) > 0) newest[f.chip] = f.version; });
+    // (5.61) the newest per chip AND board
+    repo.forEach(function (f) { var k = espFwFor(f); if (!newest[k] || espVerCmp(f.version, newest[k]) > 0) newest[k] = f.version; });
     repo.forEach(function (f) {
       var tr = el('div', 'espfw-tr');
       tr.dataset.fw = f.id;
       var v = el('span', 'espfw-v');
       v.appendChild(el('b', '', f.version));
-      if (newest[f.chip] === f.version) v.appendChild(el('span', 'esp-tag ok', 'newest'));
+      if (newest[espFwFor(f)] === f.version) v.appendChild(el('span', 'esp-tag ok', 'newest'));
       v.title = 'built ' + (f.build ? stamp(f.build) : '?') + ' · ' + (f.origin === 'github' ? 'fetched from GitHub ' : 'uploaded ') + stamp(f.uploaded_at) + (f.uploaded_by ? ' by ' + f.uploaded_by : '');
       tr.appendChild(v);
-      tr.appendChild(el('span', 'espfw-chip', f.chip));
+      var ch = el('span', 'espfw-chip', f.chip);
+      if (f.board && f.board !== 'generic') { var bt = el('span', 'esp-tag info espfw-board', f.board_name || espBoardName(f.board)); bt.title = 'Built for this board only: ' + f.board; ch.appendChild(bt); }
+      tr.appendChild(ch);
       tr.appendChild(el('span', 'espfw-num', sizeText(f.size)));
       var sh = el('span', 'esp-mono espfw-sha', f.sha256.slice(0, 12) + '…'); sh.title = f.sha256; tr.appendChild(sh);
       var nt = el('span', 'espfw-notes' + (f.notes || f.origin === 'github' ? '' : ' dim'), f.notes || (f.origin === 'github' ? '' : '–'));
@@ -44240,7 +44248,7 @@ function drawEspFw() {
       del.title = (f.running_on || []).length ? 'Kept while ' + f.running_on.join(', ') + ' run' + (f.running_on.length === 1 ? 's' : '') + ' it' : 'Delete it from the repository';
       del.disabled = !!(f.running_on || []).length;
       del.onclick = function () {
-        zconfirm('Delete firmware ' + f.version + ' for ' + f.chip + '?', 'The file goes from the repository, and the gateways stop offering it on their own page. No gateway runs it.', 'Delete', function () {
+        zconfirm('Delete firmware ' + f.version + ' for ' + espFwFor(f) + '?', 'The file goes from the repository, and the gateways stop offering it on their own page. No gateway runs it.', 'Delete', function () {
           espAsk({action: 'fw_delete', fw: f.id}, del).then(function (r) { toast(r.message, true); }, zoops);
         });
       };
@@ -44298,7 +44306,7 @@ function espFwBatchBox(b) {
   var w = el('div', 'espfw-batch' + (b.done ? ' done' : ''));
   w.dataset.batch = b.id;
   var h = el('div', 'espfw-batch-h');
-  h.appendChild(el('b', '', b.kind === 'rollback' ? 'Roll back' : 'Firmware ' + b.version + ' · ' + b.chip));
+  h.appendChild(el('b', '', b.kind === 'rollback' ? 'Roll back' : 'Firmware ' + b.version + ' · ' + espFwFor(b)));
   var n = b.items.filter(function (i) { return ESP_FW_STATE[i.state] && ['done', 'failed', 'rolled_back', 'cancelled', 'skipped'].indexOf(i.state) >= 0; }).length;
   h.appendChild(el('span', 'espfw-ft', (b.done ? 'ended ' + ago(b.ended) : n + ' of ' + b.items.length + ' done') + ' · ' + (b.origin ? (/^the /.test(b.origin) ? 'from ' : 'by ') + b.origin : '')));
   h.appendChild(el('span', 'esp-gap'));
@@ -44357,8 +44365,9 @@ function espFwPreview(p) {
     var big = el('div', 'espfw-prev-big');
     big.appendChild(el('b', '', info.version));
     big.appendChild(el('span', 'esp-tag', info.chip));
+    if (info.board !== 'generic') big.appendChild(el('span', 'esp-tag info', espBoardName(info.board)));
     big.appendChild(el('span', 'esp-tag', 'protocol ' + info.protocol));
-    var same = (espFwData().repo || []).filter(function (f) { return f.version === info.version && f.chip === info.chip; })[0];
+    var same = (espFwData().repo || []).filter(function (f) { return f.version === info.version && f.chip === info.chip && (f.board || 'generic') === info.board; })[0];
     if (same) big.appendChild(el('span', 'esp-tag warn', 'in the repository already'));
     t.appendChild(big);
     t.appendChild(el('span', 'espfw-why', 'built ' + (info.build ? stamp(info.build) : '?') + (p.sha ? ' · SHA-256 ' + p.sha.slice(0, 16) + '…' : '')));
@@ -44460,8 +44469,8 @@ function espFwUpdateDialog(pre) {
   if (!repo.length) { toast('Upload a firmware first', false); return; }
   var pickFw = repo.filter(function (f) { return f.id === pre.fw; })[0];
   if (!pickFw && pre.gw) {
-    var g0 = gws.filter(function (g) { return g.id === pre.gw; })[0], chip0 = g0 && g0.fw && g0.fw.chip;
-    pickFw = repo.filter(function (f) { return f.chip === chip0; }).sort(function (a, b) { return espVerCmp(b.version, a.version); })[0];
+    var g0 = gws.filter(function (g) { return g.id === pre.gw; })[0], chip0 = g0 && g0.fw && g0.fw.chip, board0 = (g0 && g0.fw && g0.fw.board) || 'generic';
+    pickFw = repo.filter(function (f) { return f.chip === chip0 && (f.board || 'generic') === board0; }).sort(function (a, b) { return espVerCmp(b.version, a.version); })[0];
   }
   pickFw = pickFw || repo[0];
   var chosen = {};
@@ -44470,7 +44479,7 @@ function espFwUpdateDialog(pre) {
   var redraw;
   zmodal('Update ESP32 gateways', function (body) {
     body.classList.add('espfw-dlg');
-    var sel = zSelect(repo.map(function (f) { return [f.id, f.version + ' · ' + f.chip + ' · ' + sizeText(f.size) + (f.notes ? ' · ' + f.notes.slice(0, 40) : '')]; }), state.fw);
+    var sel = zSelect(repo.map(function (f) { return [f.id, f.version + ' · ' + espFwFor(f) + ' · ' + sizeText(f.size) + (f.notes ? ' · ' + f.notes.slice(0, 40) : '')]; }), state.fw);
     sel.className = 'espfw-sel';
     body.appendChild(zField('Firmware', sel, 'From the repository. Each gateway gets it in signed pieces and checks the SHA-256 of the whole image before it restarts into it.'));
     var list = el('div', 'espfw-pick');
@@ -44491,8 +44500,9 @@ function espFwUpdateDialog(pre) {
       list.innerHTML = '';
       var downs = [];
       gws.forEach(function (g) {
-        var cur = (g.fw && g.fw.version) || (g.hello && g.hello.fw) || '', chip = g.fw && g.fw.chip;
-        var why = !g.enabled ? 'switched off' : g.online === false ? 'offline' : g.fw && g.fw.api === false ? 'its firmware ' + cur + ' cannot be updated remotely' : chip && chip !== f.chip ? 'an ' + chip : (g.fw && g.fw.job && !g.fw.job.done) ? 'being updated' : '';
+        var cur = (g.fw && g.fw.version) || (g.hello && g.hello.fw) || '', chip = g.fw && g.fw.chip, gb = (g.fw && g.fw.board) || g.board || 'generic';
+        var why = !g.enabled ? 'switched off' : g.online === false ? 'offline' : g.fw && g.fw.api === false ? 'its firmware ' + cur + ' cannot be updated remotely' : chip && chip !== f.chip ? 'an ' + chip
+          : gb !== (f.board || 'generic') ? 'it is ' + (gb === 'generic' ? 'a generic board' : espBoardName(gb)) : (g.fw && g.fw.job && !g.fw.job.done) ? 'being updated' : '';
         var cmp = cur ? espVerCmp(f.version, cur) : 1;
         if (why) delete chosen[g.id];
         var row = el('label', 'espfw-gw' + (why ? ' off' : '') + (chosen[g.id] ? ' on' : ''));
@@ -44512,7 +44522,8 @@ function espFwUpdateDialog(pre) {
         chosen = {};
         gws.forEach(function (g) {
           var cur = (g.fw && g.fw.version) || (g.hello && g.hello.fw) || '';
-          if (g.enabled && g.online !== false && !(g.fw && g.fw.api === false) && (!g.fw || !g.fw.chip || g.fw.chip === f.chip) && espVerCmp(f.version, cur) > 0) chosen[g.id] = true;
+          if (g.enabled && g.online !== false && !(g.fw && g.fw.api === false) && (!g.fw || !g.fw.chip || g.fw.chip === f.chip)
+            && ((g.fw && g.fw.board) || g.board || 'generic') === (f.board || 'generic') && espVerCmp(f.version, cur) > 0) chosen[g.id] = true;
         });
         redraw();
       };
@@ -44587,6 +44598,7 @@ function espFwRow(g) {
   var top = el('div', 'espfw-row-top');
   top.appendChild(el('b', '', 'Firmware ' + (f.version || (g.hello || {}).fw || '?')));
   if (f.chip) top.appendChild(el('span', 'esp-tag', f.chip));
+  if (f.board && f.board !== 'generic') top.appendChild(el('span', 'esp-tag info', f.board_name || espBoardName(f.board)));   // (5.61)
   if (f.partition) top.appendChild(el('span', 'esp-tag', f.partition));
   if (f.update && f.api !== false) { var bd = el('span', 'espfw-badge', 'Update available · ' + f.update); top.appendChild(bd); }
   t.appendChild(top);

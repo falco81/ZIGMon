@@ -1,0 +1,331 @@
+// ZIGMon ESP32 Gateway - the board's own hardware at run time (see core_board_hw.h).
+#include "core_board_hw.h"
+
+#include <Preferences.h>
+
+#include "core_eth.h"
+#include "core_log.h"
+#include "core_memdiag.h"
+#include "core_pins.h"
+#include "core_sys.h"
+#include "core_util.h"
+#include "gw_config.h"
+#include "led_logic.h"
+
+namespace gw {
+namespace board {
+
+namespace {
+
+const char* const K_ETH = "b_eth";      // 6 bytes: sck, miso, mosi, cs, int, rst
+const char* const K_RADIO = "b_radio";
+const char* const K_RJ45 = "b_rj45";
+const char* const K_LINK = "b_link";
+const char* const K_LINKLOW = "b_linklow";
+
+Settings g_run;      // what runs (loaded at boot)
+Settings g_saved;    // what NVS holds (pins: from the next start)
+bool g_loaded = false;
+int8_t g_linkOut = -1;
+int8_t g_linkLit = -1;   // -1 unknown
+
+void load() {
+  if (g_loaded) return;
+  g_loaded = true;
+  const Profile& p = current();
+  Settings s = defaults(p);
+  Preferences pr;
+  if (pr.begin(GW_NVS_NAMESPACE, true)) {
+    uint8_t b[6];
+    if (pr.getBytesLength(K_ETH) == 6 && pr.getBytes(K_ETH, b, 6) == 6) {
+      s.eth = EthPins{(int8_t)b[0], (int8_t)b[1], (int8_t)b[2], (int8_t)b[3], (int8_t)b[4], (int8_t)b[5]};
+    }
+    s.radio = pr.getUChar(K_RADIO, RADIO_RESET);
+    s.rj45Leds = pr.getBool(K_RJ45, true);
+    if (pr.isKey(K_LINK)) s.linkLed = pr.getChar(K_LINK, p.linkLed);
+    if (pr.isKey(K_LINKLOW)) s.linkLedLow = pr.getBool(K_LINKLOW, p.linkLedLow);
+    pr.end();
+  }
+  if (settingsProblem(p, s, (uint8_t)led::buildTarget())) s = defaults(p);   // a broken record: the board's defaults
+  g_run = g_saved = s;
+}
+
+bool save(const Settings& s) {
+  Preferences pr;
+  if (!pr.begin(GW_NVS_NAMESPACE, false)) return false;
+  uint8_t b[6] = {(uint8_t)s.eth.sck, (uint8_t)s.eth.miso, (uint8_t)s.eth.mosi,
+                  (uint8_t)s.eth.cs, (uint8_t)s.eth.irq, (uint8_t)s.eth.rst};
+  bool ok = pr.putBytes(K_ETH, b, 6) == 6;
+  pr.putUChar(K_RADIO, s.radio);
+  pr.putBool(K_RJ45, s.rj45Leds);
+  pr.putChar(K_LINK, s.linkLed);
+  pr.putBool(K_LINKLOW, s.linkLedLow);
+  pr.end();
+  return ok;
+}
+
+// The radio chip: in reset (RESET driven to its active level) or released (an input again: its own
+// pull-up lets it run). Its BOOT line is never driven: an input, so it boots its application.
+void applyRadio(uint8_t radio) {
+  const Profile& p = current();
+  if (p.radioRst < 0) return;
+  if (radio == RADIO_RESET) {
+    digitalWrite((uint8_t)p.radioRst, p.radioRstLow ? LOW : HIGH);
+    pinMode((uint8_t)p.radioRst, OUTPUT);
+    digitalWrite((uint8_t)p.radioRst, p.radioRstLow ? LOW : HIGH);
+  } else {
+    pinMode((uint8_t)p.radioRst, INPUT);
+  }
+  if (p.radioBoot >= 0) pinMode((uint8_t)p.radioBoot, INPUT);
+}
+
+void applyRj45(bool on) {
+  const Profile& p = current();
+  if (p.rj45Led < 0) return;
+  pinMode((uint8_t)p.rj45Led, OUTPUT);
+  digitalWrite((uint8_t)p.rj45Led, on == p.rj45LedLow ? LOW : HIGH);
+}
+
+void writeLink(bool lit) {
+  if (g_linkOut < 0) return;
+  if (g_linkLit == (lit ? 1 : 0)) return;
+  digitalWrite((uint8_t)g_linkOut, lit != g_run.linkLedLow ? HIGH : LOW);
+  g_linkLit = lit ? 1 : 0;
+}
+
+void setLinkPin(int8_t pin, bool low) {
+  if (g_linkOut >= 0 && g_linkOut != pin) {
+    digitalWrite((uint8_t)g_linkOut, g_run.linkLedLow ? HIGH : LOW);
+    pinMode((uint8_t)g_linkOut, INPUT);
+  }
+  g_linkOut = pin;
+  g_run.linkLed = pin;
+  g_run.linkLedLow = low;
+  g_linkLit = -1;
+  if (pin >= 0) {
+    pinMode((uint8_t)pin, OUTPUT);
+    writeLink(false);
+  }
+}
+
+void claim() {
+  const Profile& p = current();
+  pins::Claim c[24];
+  size_t n = 0;
+  for (size_t i = 0; i < p.nReserved && n < 20; i++) c[n++] = pins::Claim{p.reserved[i].pin, false, p.reserved[i].role};
+  if (p.radioRst >= 0) c[n++] = pins::Claim{p.radioRst, false, "radio RESET"};
+  if (p.rj45Led >= 0) c[n++] = pins::Claim{p.rj45Led, false, "RJ45 LEDs"};
+  if (g_run.linkLed >= 0 && n < 24) c[n++] = pins::Claim{g_run.linkLed, false, "link LED"};
+  pins::set("board", c, n);
+}
+
+bool restartDiffers() {
+  return memcmp(&g_run.eth, &g_saved.eth, sizeof g_run.eth) != 0;
+}
+
+void pinsOut(JsonArray a, const char* role, int pin, const char* note = nullptr) {
+  JsonArray r = a.add<JsonArray>();
+  r.add(role);
+  r.add(pin);
+  if (note) r.add(note);
+}
+
+}  // namespace
+
+void earlyInit() {
+  load();
+  applyRadio(g_run.radio);
+  const Profile& p = current();
+  // The board's plain LEDs dark until their owners light them (the status LED: the led module).
+  if (p.statusLed >= 0) {
+    pinMode((uint8_t)p.statusLed, OUTPUT);
+    digitalWrite((uint8_t)p.statusLed, p.statusLedLow ? HIGH : LOW);
+  }
+  setLinkPin(g_run.linkLed, g_run.linkLedLow);
+  applyRj45(g_run.rj45Leds);
+}
+
+void begin() {
+  load();
+  claim();
+  const Profile& p = current();
+  if (p.radioRst >= 0)
+    LOGI("board", "%s: the radio chip is %s (GPIO %d)", p.name, g_run.radio == RADIO_RESET ? "held in reset" : "released",
+         p.radioRst);
+  else
+    LOGI("board", "%s", p.name);
+  uint32_t ps = mem::stats().psramTotal;
+  if (p.psramBytes && ps + 512u * 1024u < p.psramBytes)
+    LOGW("board", "PSRAM: %lu KB found, the board has %lu KB (Tools > PSRAM: %s)", (unsigned long)(ps / 1024),
+         (unsigned long)(p.psramBytes / 1024), p.psramOctal ? "OPI PSRAM" : "QSPI PSRAM");
+}
+
+void loop() {
+  if (g_linkOut < 0) return;
+  writeLink(eth::linkUp());
+}
+
+Settings& settings() {
+  load();
+  return g_run;
+}
+
+bool restartNeeded() { return restartDiffers(); }
+
+void settingsGet(JsonObject o) {
+  load();
+  const Settings& s = g_saved;
+  o["radio"] = radioName(s.radio);
+  o["rj45_leds"] = s.rj45Leds;
+  o["link_led"] = s.linkLed;
+  o["eth_sck"] = s.eth.sck;
+  o["eth_miso"] = s.eth.miso;
+  o["eth_mosi"] = s.eth.mosi;
+  o["eth_cs"] = s.eth.cs;
+  o["eth_int"] = s.eth.irq;
+  o["eth_rst"] = s.eth.rst;
+}
+
+// "-1" or "0".."99" as typed in the CLI.
+static bool pinText(const char* s, long* out) {
+  if (!s) return false;
+  if (strcmp(s, "-1") == 0) { *out = -1; return true; }
+  uint32_t u;
+  if (!parseU32(s, &u) || u > 99) return false;
+  *out = (long)u;
+  return true;
+}
+
+static bool pinArg(JsonObjectConst in, const char* key, int8_t* out, String& err) {
+  JsonVariantConst v = in[key];
+  if (v.isNull()) return true;
+  long x;
+  if (v.is<int>()) x = v.as<int>();
+  else if (v.is<const char*>() && pinText(v.as<const char*>(), &x)) {}
+  else { err = String(key) + ": a GPIO number, or -1"; return false; }
+  if (x < -1 || x > 48) { err = String(key) + ": -1 (none) or a GPIO 0-48"; return false; }
+  *out = (int8_t)x;
+  return true;
+}
+
+int settingsSet(JsonObjectConst in, const char* source, String& err) {
+  load();
+  Settings s = g_saved;
+  const char* r = in["radio"].as<const char*>();
+  if (!in["radio"].isNull() && !parseRadio(r, &s.radio)) { err = "radio: reset or run"; return 400; }
+  if (!in["rj45_leds"].isNull()) {
+    if (!in["rj45_leds"].is<bool>()) { err = "rj45_leds: true or false"; return 400; }
+    s.rj45Leds = in["rj45_leds"].as<bool>();
+  }
+  if (!pinArg(in, "link_led", &s.linkLed, err) || !pinArg(in, "eth_sck", &s.eth.sck, err) ||
+      !pinArg(in, "eth_miso", &s.eth.miso, err) || !pinArg(in, "eth_mosi", &s.eth.mosi, err) ||
+      !pinArg(in, "eth_cs", &s.eth.cs, err) || !pinArg(in, "eth_int", &s.eth.irq, err) ||
+      !pinArg(in, "eth_rst", &s.eth.rst, err))
+    return 400;
+  const char* why = settingsProblem(current(), s, (uint8_t)led::buildTarget());
+  if (why) {
+    // "W5500 CS: ..." -> "eth_cs: ..." (the key first, PROTOCOL.md 10.4.13)
+    static const struct { const char* role; const char* key; } kMap[] = {
+        {"W5500 SCK", "eth_sck"}, {"W5500 MISO", "eth_miso"}, {"W5500 MOSI", "eth_mosi"}, {"W5500 CS", "eth_cs"},
+        {"W5500 INT", "eth_int"}, {"W5500 RST", "eth_rst"},   {"link LED", "link_led"},   {"radio", "radio"}};
+    err = why;
+    for (const auto& m : kMap)
+      if (strncmp(why, m.role, strlen(m.role)) == 0) { err = String(m.key) + (why + strlen(m.role)); break; }
+    return 400;
+  }
+  // The new link LED must be free (another module may hold the pin).
+  if (s.linkLed >= 0 && s.linkLed != g_run.linkLed) {
+    const char* role = nullptr;
+    const char* other = pins::ownerOf(s.linkLed, "board", &role);
+    if (other) {
+      err = String("link_led: GPIO ") + s.linkLed + " is used by " + other + (role ? String(" (") + role + ")" : String(""));
+      return 400;
+    }
+  }
+  if (!save(s)) { err = "could not save"; return 500; }
+  g_saved = s;
+  // At once: the radio, the RJ45 LEDs, the link LED. The W5500's pins: at the next start.
+  if (s.radio != g_run.radio) {
+    g_run.radio = s.radio;
+    applyRadio(s.radio);
+  }
+  if (s.rj45Leds != g_run.rj45Leds) {
+    g_run.rj45Leds = s.rj45Leds;
+    applyRj45(s.rj45Leds);
+  }
+  if (s.linkLed != g_run.linkLed || s.linkLedLow != g_run.linkLedLow) {
+    setLinkPin(s.linkLed, s.linkLedLow);
+    claim();
+  }
+  LOGI("board", "settings changed (%s): radio %s, RJ45 LEDs %s, link LED %d%s", source, radioName(s.radio),
+       s.rj45Leds ? "on" : "off", s.linkLed, restartDiffers() ? "; the W5500's pins at the next start" : "");
+  return 0;
+}
+
+void infoJson(JsonObject o) {
+  load();
+  const Profile& p = current();
+  o["id"] = p.key;
+  o["name"] = p.name;
+  o["ethernet"] = p.ethernet;
+  o["gpio_header"] = p.gpioHeader;
+  o["psram_expected"] = p.psramBytes;
+  o["psram_mode"] = p.psramBytes ? (p.psramOctal ? "octal" : "quad") : "";
+  o["console"] = p.consoleUsb ? "usb" : "uart";
+  o["source"] = p.pinSource;
+  o["restart_needed"] = restartDiffers();
+  settingsGet(o["settings"].to<JsonObject>());
+  JsonArray a = o["pins"].to<JsonArray>();
+  if (g_run.eth.cs >= 0) {
+    pinsOut(a, "W5500 SCK", g_run.eth.sck);
+    pinsOut(a, "W5500 MISO", g_run.eth.miso);
+    pinsOut(a, "W5500 MOSI", g_run.eth.mosi);
+    pinsOut(a, "W5500 CS", g_run.eth.cs);
+    pinsOut(a, "W5500 INT", g_run.eth.irq);
+    pinsOut(a, "W5500 RST", g_run.eth.rst);
+  }
+  if (p.statusLed >= 0) pinsOut(a, "status LED", p.statusLed, p.statusLedLow ? "active low" : "active high");
+  if (g_run.linkLed >= 0) pinsOut(a, "link LED", g_run.linkLed, g_run.linkLedLow ? "active low" : "active high");
+  if (p.rj45Led >= 0) pinsOut(a, "RJ45 LEDs", p.rj45Led, p.rj45LedLow ? "enabled low" : "enabled high");
+  if (p.radioRst >= 0) pinsOut(a, "radio RESET", p.radioRst, g_run.radio == RADIO_RESET ? "held in reset" : "released");
+  for (size_t i = 0; i < p.nReserved; i++) pinsOut(a, p.reserved[i].role, p.reserved[i].pin);
+}
+
+void command(int argc, char** argv) {
+  Guard g;
+  load();
+  const Profile& p = current();
+  String err;
+  JsonDocument d;
+  const char* sub = argc >= 2 ? argv[1] : "";
+  if (argc == 1) {
+    Serial.printf("board     %s (%s)%s\n", p.name, p.key, p.gpioHeader ? "" : ", no free GPIO header");
+    if (p.radioRst >= 0) Serial.printf("radio     %s (GPIO %d)\n", g_run.radio == RADIO_RESET ? "held in reset" : "released", p.radioRst);
+    Serial.printf("W5500     SCK %d MISO %d MOSI %d CS %d INT %d RST %d%s\n", g_saved.eth.sck, g_saved.eth.miso,
+                  g_saved.eth.mosi, g_saved.eth.cs, g_saved.eth.irq, g_saved.eth.rst,
+                  restartDiffers() ? "  (saved; from the next start)" : "");
+    if (p.rj45Led >= 0) Serial.printf("RJ45 LEDs %s\n", g_saved.rj45Leds ? "on" : "off");
+    Serial.printf("link LED  %d\n", g_saved.linkLed);
+    if (p.pinSource[0]) Serial.printf("pins from %s\n", p.pinSource);
+    return;
+  }
+  if (strcmp(sub, "radio") == 0 && argc == 3) d["radio"] = argv[2];
+  else if (strcmp(sub, "rj45") == 0 && argc == 3 && (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0))
+    d["rj45_leds"] = strcmp(argv[2], "on") == 0;
+  else if (strcmp(sub, "link") == 0 && argc == 3) d["link_led"] = argv[2];
+  else if (strcmp(sub, "eth") == 0 && argc >= 6 && argc <= 8) {
+    const char* keys[] = {"eth_sck", "eth_miso", "eth_mosi", "eth_cs", "eth_int", "eth_rst"};
+    for (int i = 2; i < argc; i++) d[keys[i - 2]] = argv[i];
+    for (int i = argc; i < 8; i++) d[keys[i - 2]] = -1;
+  } else {
+    Serial.println("board | board radio reset|run | board rj45 on|off | board link <gpio|-1> |");
+    Serial.println("  board eth <sck> <miso> <mosi> <cs> [int] [rst]   (the W5500's pins: from the next start)");
+    return;
+  }
+  int st = settingsSet(d.as<JsonObjectConst>(), "CLI", err);
+  if (st) Serial.println(err);
+  else Serial.println(restartDiffers() ? "saved: the W5500's pins take effect after `reboot`" : "saved");
+}
+
+}  // namespace board
+}  // namespace gw

@@ -22,6 +22,7 @@
 
 #include <Preferences.h>
 
+#include "core_board.h"
 #include "core_events.h"
 #include "core_jobs.h"
 #include "core_json.h"
@@ -98,7 +99,12 @@ class Ir : public Module {
   const char* icon() const override { return "remote"; }
   bool enabled() const override { return set_.enabled; }
   bool ownsSwitch() const override { return true; }   // its settings carry "enabled" (core_module.h)
-  const char* description() const override { return "Air conditioners and remotes: sends and learns IR codes"; }
+  const char* description() const override {
+    // (Ethernet) a board without a free GPIO header says so (core_board.h)
+    static char d[160];
+    if (!d[0]) snprintf(d, sizeof d, "Air conditioners and remotes: sends and learns IR codes%s", board::gpioNote());
+    return d;
+  }
 
   void begin() override {
     g_self = this;
@@ -383,6 +389,11 @@ class Ir : public Module {
     }
     const char* why = checkIr(s);
     if (why) { err = why; return false; }
+    // (Ethernet) no free GPIO header: only once a pin is set (to a pad a wire was soldered to)
+    if (s.enabled && !set_.enabled && (why = board::gpioProblem(s.txPin >= 0 || s.rxPin >= 0))) {
+      err = String("enabled: ") + why;
+      return false;
+    }
 #if !GW_WITH_IR
     if (s.enabled) { err = "enabled: this firmware was built without IRremoteESP8266 (GW_WITH_IR 0)"; return false; }
 #endif

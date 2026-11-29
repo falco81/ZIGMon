@@ -8,7 +8,8 @@
 // a plain OOK pair), all four off until switched on.
 //
 //   Primary target: ESP32-S3-N16R8 (16 MB flash, 8 MB octal PSRAM), board "ESP32S3 Dev Module".
-//   Also: classic ESP32 and ESP32-C3 (anything with BLE).
+//   Also: classic ESP32 and ESP32-C3 (anything with BLE); the SMLIGHT SLZB-06Mg26U (Ethernet/PoE,
+//   no Zigbee: GW_BOARD in gw_config.h, esp32/README.md section 16).
 //   Arduino core for ESP32 3.x (ESP-IDF 5); libraries: NimBLE-Arduino 1.4.x or 2.x, ArduinoJson 7.x,
 //   (1.1.0) IRremoteESP8266, rc-switch, SmartRC-CC1101-Driver-Lib (README.md section 2; GW_WITH_IR /
 //   GW_WITH_RF433 in gw_config.h build without them).
@@ -22,6 +23,7 @@
 #include <Arduino.h>
 
 #include "core_auth.h"
+#include "core_board_hw.h"
 #include "core_cert.h"
 #include "core_cli.h"
 #include "core_config.h"
@@ -60,6 +62,9 @@ static void registerModules() {
 // ----------------------------------------------------------------------------------------------
 
 void setup() {
+  // (Ethernet) The board's own parts first: a radio chip this firmware does not use held in reset,
+  // its LEDs dark (core_board_hw.h).
+  gw::board::earlyInit();
   // Before anything else: some boards light their RGB LED at power-up; it must not stay lit.
   gw::ledEarlyOff();
   // (1.0.2) Before any TLS: mbedTLS allocates in PSRAM (when the core and the board allow it),
@@ -74,12 +79,16 @@ void setup() {
   gw::lockInit();
   gw::log::begin();
   Serial.println();
-  Serial.printf("ZIGMon Gateway %s on %s (%s)\n", GW_FW_VERSION, gw::chipModel(),
+  Serial.printf("ZIGMon Gateway %s on %s, board %s (%s)\n", GW_FW_VERSION, gw::chipModel(), gw::board::key(),
                 gw::havePsram() ? "PSRAM found" : "no PSRAM");
   LOGI("mem", "mbedTLS allocations: %s", gw::mem::tlsAllocator());
   gw::mem::log("boot", "at start");
 
   gw::config::begin();
+  {
+    gw::Guard g;
+    gw::board::begin();       // (Ethernet) the board's pins claimed, the radio logged
+  }
   // (1.0.3) The boot decision of a firmware update: on trial, or back to the previous image.
   gw::ota::begin();
   gw::ghupdate::begin();      // (1.1.0) updates from GitHub: the setting (off by default)
@@ -92,8 +101,8 @@ void setup() {
   gw::registry::beginAll();   // modules load their NVS settings; the BLE task waits for a job
   gw::mem::log("boot", "after the modules");
 
-  gw::net::begin();           // Wi-Fi up (lwIP is needed by the servers)
-  gw::mem::log("boot", "after Wi-Fi");
+  gw::net::begin();           // Wi-Fi and/or Ethernet up (lwIP is needed by the servers)
+  gw::mem::log("boot", "after the network");
   if (!gw::cert::ensure()) {
     LOGE("boot", "no TLS certificate: the web UI and the ZIGMon API are off");
   } else if (!gw::https::begin()) {
@@ -113,6 +122,7 @@ void setup() {
 void loop() {
   gw::cli::loop();
   gw::net::loop();
+  gw::board::loop();          // (Ethernet) the link LED
   gw::ota::loop();            // (1.0.3) confirm or revert a firmware on trial
   gw::registry::loopAll();
   gw::runDeferred();

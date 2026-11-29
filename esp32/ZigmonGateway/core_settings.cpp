@@ -2,6 +2,7 @@
 #include "core_settings.h"
 
 #include "core_config.h"
+#include "core_eth.h"
 #include "core_https.h"
 #include "core_json.h"
 #include "core_log.h"
@@ -85,9 +86,16 @@ void netGet(JsonObject o) {
   }
   o["sleep_forced"] = net::sleepForced();
   o["redirect_running"] = https::redirectRunning();
+  eth::netJson(o["eth"].to<JsonObject>());   // (Ethernet) additive
 }
 
 int netSet(JsonObjectConst in, const char* source, String& err) {
+  // (Ethernet) {"eth":{priority, mode, ip, ...}}: Ethernet's own section, on its own
+  JsonVariantConst ev = in["eth"];
+  if (!ev.isNull()) {
+    if (!ev.is<JsonObjectConst>() || in.size() != 1) { err = "eth: an object, sent on its own"; return 400; }
+    return eth::settingsSet(ev.as<JsonObjectConst>(), source, err);
+  }
   NetConfig& cur = config::net();
   char ip[16], mask[16], gwS[16], d1[16], d2[16], tx[8];
   ipStr(cur.ip, ip);
