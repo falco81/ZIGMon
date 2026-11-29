@@ -6,10 +6,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
+#include "../ZigmonGateway/core_ghlogic.h"
 #include "../ZigmonGateway/efr_boot.h"
+#include "../ZigmonGateway/efr_update.h"
+#include "../ZigmonGateway/efr32_fw.h"   // EFR32_FW_VERSION: the radio image in efr32/dist
 #include "../ZigmonGateway/efr_link.h"
 #include "../ZigmonGateway/efr_spectrum.h"
 #include "../ZigmonGateway/lr_model.h"
@@ -37,6 +41,8 @@ static void testConstants() {
   printf("efr_link.h and efr32/src/zr_proto.h agree\n");
   CHECK(efr::BAUD == ZR_BAUD && efr::MAX_PAYLOAD == ZR_MAX_PAYLOAD && efr::MAX_WIRE == ZR_MAX_WIRE);
   CHECK(efr::PROTO_VERSION == ZR_PROTO_VERSION && efr::INFO_LEN == ZR_INFO_LEN && efr::TIMEOUT_MS == ZR_TIMEOUT_MS);
+  CHECK(efr::INFO_BASE_LEN == ZR_INFO_BASE_LEN && efr::SELFTEST == ZR_SELFTEST && efr::SELFTEST_LEN == ZR_SELFTEST_LEN &&
+        efr::TX_UNSET == ZR_TX_UNSET);
   CHECK(efr::PING == ZR_PING && efr::INFO == ZR_INFO && efr::SET_RADIO == ZR_SET_RADIO && efr::STOP == ZR_STOP && efr::UART == ZR_UART);
   CHECK(efr::BLE_SCAN == ZR_BLE_SCAN && efr::BLE_ADV == ZR_BLE_ADV && efr::BLE_ADV_STOP == ZR_BLE_ADV_STOP);
   CHECK(efr::GFSK_CFG == ZR_GFSK_CFG && efr::GFSK_RX == ZR_GFSK_RX && efr::GFSK_TX == ZR_GFSK_TX && efr::ENERGY == ZR_ENERGY);
@@ -119,6 +125,57 @@ static void testEndToEnd() {
   efr::Info info;
   CHECK(a && efr::parseInfo(a->payload, a->len, &info));
   CHECK(info.proto == 1 && info.tempC10 == 315 && info.flashKb == 3200 && (info.caps & efr::CAP_BLE_RX) && info.pins[3] == 0x03);
+  // (1.0.1) no power set yet: "not set", never shown as a number; the extension read
+  CHECK(info.txDdbm == efr::TX_UNSET && !efr::txKnown(info.txDdbm));
+  CHECK(info.hasExt && info.cpuMhz == 39 && info.hfxo == 3 && info.bootBasepri == 0x60 && info.rssiValid == 1234 &&
+        info.railEvents == 77 && info.txActual == 100 && info.lastError == 0x05000003u);
+  CHECK(std::string(efr::railStep((uint8_t)(info.lastError >> 24))) == "RAIL_ConfigChannels");
+  // a 1.0.0 radio: the base only, RAIL's minimum (0x8000, "-3276.8 dBm") for its power
+  {
+    std::vector<uint8_t> old(a->payload, a->payload + 1 + efr::INFO_BASE_LEN);
+    old[13] = 0x00; old[14] = 0x80;
+    efr::Info oi;
+    CHECK(efr::parseInfo(old.data(), old.size(), &oi) && !oi.hasExt && oi.txDdbm == efr::TX_UNSET && oi.flashKb == 3200);
+    CHECK(!efr::parseInfo(old.data(), old.size() - 1, &oi));
+  }
+  CHECK(efr::txKnown(100) && efr::txKnown(-300) && !efr::txKnown((int16_t)0x8000));
+  // (1.0.1) the radio self-test, through the EFR32 firmware's logic
+  {
+    uint8_t q[4];
+    size_t qn = efr::buildSelfTest(40, 1000, q, sizeof q);
+    CHECK(qn == 3 && efr::buildSelfTest(84, 1000, q, sizeof q) == 0 && efr::buildSelfTest(40, 2000, q, sizeof q) == 0);
+    const efr::Frame* t = req(efr::SELFTEST, q, qn);
+    efr::SelfTest st;
+    CHECK(t && efr::parseSelfTest(t->payload, t->len, &st) && st.valid == 4000 && st.rssiMax == -41 && st.txDone == 1);
+    char v[160];
+    efr::selfTestVerdict(st, &info, v, sizeof v);
+    CHECK(v[0] == 0);
+    efr::SelfTest deaf = st;
+    deaf.valid = 0;
+    efr::selfTestVerdict(deaf, &info, v, sizeof v);
+    CHECK(strstr(v, "no valid RSSI") && strstr(v, "our radio set-up"));
+    deaf = st;
+    deaf.txDone = 0;
+    efr::selfTestVerdict(deaf, &info, v, sizeof v);
+    CHECK(strstr(v, "no TX done event"));
+    efr::Info bad = info;
+    bad.railInit = 3;
+    bad.lastError = 0x03000001u;
+    efr::selfTestVerdict(st, &bad, v, sizeof v);
+    CHECK(strstr(v, "step 3") && strstr(v, "RAIL_ConfigTxPower"));
+  }
+  // (1.0.1) the link's counters: requests while it starts are not losses
+  {
+    efr::LinkStats ls;
+    for (int i = 0; i < 4; i++) ls.count(true, i == 3);
+    for (int i = 0; i < 20; i++) ls.count(false, i != 7);
+    CHECK(ls.bootRequests == 4 && ls.bootTimeouts == 3 && ls.requests == 20 && ls.timeouts == 1);
+    efr::PingStats ps;
+    ps.add(true, 900, false);
+    ps.add(true, 2100, true);
+    ps.add(false, 0, true);
+    CHECK(ps.sent == 3 && ps.answered == 2 && ps.retried == 2 && ps.minUs == 900 && ps.maxUs == 2100 && ps.avgUs() == 1500);
+  }
   char pn[6];
   efr::pinName(info.pins[1], pn);
   CHECK(std::string(pn) == "PA05");
@@ -265,11 +322,12 @@ struct GeckoSim {
 };
 
 // a GBL like gbl.py writes it (HEADER, APPLICATION, PROG, END)
-static std::vector<uint8_t> makeGbl(size_t imageLen, uint32_t addr, uint32_t appType, const char* product, bool bootloaderTag = false) {
+static std::vector<uint8_t> makeGbl(size_t imageLen, uint32_t addr, uint32_t appType, const char* product, bool bootloaderTag = false,
+                                    uint32_t appVersion = 0x00010000) {
   std::vector<uint8_t> g;
   auto u32 = [&](uint32_t v) { for (int i = 0; i < 4; i++) g.push_back((uint8_t)(v >> (8 * i))); };
   u32(0x03A617EB); u32(8); u32(0x03000000); u32(0);
-  u32(0xF40A0AF4); u32(28); u32(appType); u32(0x00010000); u32(0);
+  u32(0xF40A0AF4); u32(28); u32(appType); u32(appVersion); u32(0);
   char pid[16] = {0};
   strncpy(pid, product, 16);
   g.insert(g.end(), pid, pid + 16);
@@ -304,14 +362,14 @@ static void testGbl() {
   CHECK(efr::gblCheck((const uint8_t*)"hello world, not a gbl", 22, &gi) != nullptr);
   CHECK(efr::crc32((const uint8_t*)"123456789", 9) == 0xCBF43926u);
   // the real one, when built (efr32/dist)
-  FILE* f = fopen(ESP_TESTS_DIR "/../../efr32/dist/zigmon-radio-1.0.0.gbl", "rb");
+  FILE* f = fopen(ESP_TESTS_DIR "/../../efr32/dist/zigmon-radio-" EFR32_FW_VERSION ".gbl", "rb");
   if (f) {
     std::vector<uint8_t> d(200000);
     size_t n = fread(d.data(), 1, d.size(), f);
     fclose(f);
-    CHECK(efr::gblCheck(d.data(), n, &gi) == nullptr && gi.kind == efr::GBL_ZIGMON && gi.appVersion == 0x00010000 &&
+    CHECK(efr::gblCheck(d.data(), n, &gi) == nullptr && gi.kind == efr::GBL_ZIGMON && gi.appVersion == ((uint32_t)ZR_VER_MAJOR << 16 | ZR_VER_MINOR << 8 | ZR_VER_PATCH) &&
           std::string(gi.product) == "ZIGMon radio");
-    printf("  efr32/dist/zigmon-radio-1.0.0.gbl: %zu bytes, OK\n", n);
+    printf("  efr32/dist/zigmon-radio-%s.gbl: %zu bytes, OK\n", EFR32_FW_VERSION, n);
   }
 }
 
@@ -425,6 +483,316 @@ static void testDetect() {
   efr::Banner b;
   efr::parseBanner("garbage\x01\x02Gecko Bootloader 1.12.00 \r\n", &b);
   CHECK(b.gecko && std::string(b.version) == "1.12.00" && !b.menu);
+}
+
+// ---- (1.3.0) updating the radio firmware safely: efr_update against the simulated bootloader and a mock EFR32 ----
+// The mock EFR32: its application area holds what the simulated Gecko bootloader received last; it answers a PING
+// when that is a ZIGMon radio .gbl whose version is not one of the "crashing" ones.
+struct MockEfr : efr::Flasher {
+  std::vector<uint8_t> app;          // the application area (what the bootloader wrote last)
+  bool appBroken = false;            // an upload was cut short: nothing runs
+  bool bootloaderDead = false;       // the bootloader does not answer: nothing written
+  int breakAfter = -1;               // the line dies after this many blocks (once)
+  bool keepOld = false;              // the bootloader says complete but keeps the old image (once)
+  std::vector<std::string> crashing; // versions that do not start
+  std::vector<std::string> phases;
+  int flashes = 0, boots = 0;
+
+  Tx flash(const uint8_t* d, size_t n, char* msg, size_t cap) override {
+    flashes++;
+    if (bootloaderDead) { snprintf(msg, cap, "the Gecko bootloader did not answer"); return TX_NOT_STARTED; }
+    GeckoSim bl;
+    bl.nakBlock = bl.dropAckBlock = bl.garbleBlock = -1;
+    uint32_t now = 0;
+    bl.byte('\r', now);
+    bl.byte('1', now);
+    efr::Xmodem x;
+    x.begin(d, n, now);
+    uint8_t out[efr::Xmodem::PACKET];
+    size_t seen = 0;
+    int cut = breakAfter;
+    breakAfter = -1;
+    for (int step = 0; step < 400000 && x.state() != efr::Xmodem::DONE && x.state() != efr::Xmodem::FAILED; step++) {
+      now += 1;
+      auto deadNow = [&]() { return cut >= 0 && bl.got.size() >= (size_t)cut * 128; };
+      bool dead = deadNow();
+      if (!dead) bl.tick(now);
+      while (!(dead = deadNow()) && seen < bl.out.size()) {
+        size_t k = x.onByte((uint8_t)bl.out[seen++], now, out);
+        for (size_t i = 0; i < k; i++) bl.byte(out[i], now);
+      }
+      size_t k = x.tick(now, out);
+      for (size_t i = 0; i < k && !dead; i++) bl.byte(out[i], now);
+      if (dead) now += 50;   // the line is quiet: the sender's timeouts run
+    }
+    if (x.state() != efr::Xmodem::DONE) {
+      appBroken = true;      // the bootloader had begun to write over the application
+      snprintf(msg, cap, "%s", x.error());
+      return TX_BROKEN;
+    }
+    uint32_t code = 0;
+    if (efr::parseUploadResult(bl.out.c_str(), &code) == efr::UP_ABORTED) {
+      appBroken = true;
+      snprintf(msg, cap, "the bootloader refused the image (error 0x%02X)", (unsigned)code);
+      return TX_BROKEN;
+    }
+    if (keepOld) { keepOld = false; snprintf(msg, cap, "%u KB written", (unsigned)(n / 1024)); return TX_DONE; }
+    app = bl.got;
+    appBroken = false;
+    snprintf(msg, cap, "%u KB written", (unsigned)(n / 1024));
+    return TX_DONE;
+  }
+  bool bootOurs(uint32_t ms, uint8_t ver[3]) override {
+    boots++;
+    if (appBroken || app.empty()) return false;
+    efr::GblInfo gi;
+    if (efr::gblCheck(app.data(), app.size(), &gi) || gi.kind != efr::GBL_ZIGMON) return false;
+    char v[12];
+    efr::versionText(gi.appVersion, v, sizeof v);
+    for (auto& c : crashing)
+      if (c == v) return false;
+    ver[0] = (uint8_t)(gi.appVersion >> 16);
+    ver[1] = (uint8_t)(gi.appVersion >> 8);
+    ver[2] = (uint8_t)gi.appVersion;
+    (void)ms;
+    return true;
+  }
+  void phase(const char* what) override { phases.push_back(what); }
+  std::string running() {
+    uint8_t v[3];
+    if (!bootOurs(0, v)) return "";
+    boots--;
+    char t[12];
+    efr::versionText3(v, t, sizeof t);
+    return t;
+  }
+};
+
+static void testSafeInstall() {
+  printf("radio firmware updates: verified after the install, the one before put back when it does not answer\n");
+  char v[12];
+  efr::versionText(0x00010203, v, sizeof v);
+  CHECK(std::string(v) == "1.2.3");
+  CHECK(efr::versionCmp("1.0.10", "1.0.9") > 0 && efr::versionCmp("1.0.0", "1.0.0") == 0 && efr::versionCmp("0.9.9", "1.0.0") < 0);
+  CHECK(efr::versionCmp("", "1.0.0") < 0 && efr::versionCmp("1.0", "1.0.0") < 0);
+  auto v100 = makeGbl(3000, 0x08006000, 4, "ZIGMon radio", false, 0x00010000);
+  auto v110 = makeGbl(3400, 0x08006000, 4, "ZIGMon radio", false, 0x00010100);
+  auto v120 = makeGbl(3800, 0x08006000, 4, "ZIGMon radio", false, 0x00010200);
+  auto zig = makeGbl(9000, 0x08006000, 1, "");
+  efr::Image b, i110, i120, iz;
+  CHECK(efr::describe(v100.data(), v100.size(), "builtin", &b) == nullptr && b.kind == efr::GBL_ZIGMON && std::string(b.version) == "1.0.0");
+  CHECK(efr::describe(v110.data(), v110.size(), "github", &i110) == nullptr && std::string(i110.version) == "1.1.0");
+  CHECK(efr::describe(v120.data(), v120.size(), "zigmon", &i120) == nullptr && std::string(i120.version) == "1.2.0");
+  CHECK(efr::describe(zig.data(), zig.size(), "upload", &iz) == nullptr && iz.kind == efr::GBL_ZIGBEE && !iz.version[0]);
+  auto blt = makeGbl(100, 0x08006000, 1, "", true);
+  efr::Image ib;
+  CHECK(efr::describe(blt.data(), blt.size(), "upload", &ib) != nullptr);   // refused before anything else
+
+  // which image goes back: the one running before
+  CHECK(efr::pickFallback("1.1.0", &i110, &b) == &i110);       // the kept one runs
+  CHECK(efr::pickFallback("1.0.0", &i110, &b) == &b);          // the built-in one runs
+  CHECK(efr::pickFallback("", &i110, &b) == &i110);            // Zigbee ran: the newest known good one
+  CHECK(efr::pickFallback("1.3.0", nullptr, &b) == &b);        // not kept (a restart, no data partition): the built-in one
+  CHECK(efr::pickFallback("", nullptr, &b) == &b);
+
+  {  // a good update: written, it answers with the version written
+    MockEfr m;
+    m.flash(v100.data(), v100.size(), v, sizeof v);
+    efr::Outcome o = efr::installSafe(m, i110, efr::pickFallback("1.0.0", nullptr, &b));
+    CHECK(o.ok && !o.restored && !o.lost && o.wrote && std::string(o.running) == "1.1.0" && strstr(o.msg, "1.1.0 installed"));
+    CHECK(m.flashes == 2 && m.running() == "1.1.0");
+    CHECK(m.phases.size() == 2 && m.phases[0] == "writing" && m.phases[1] == "checking");
+  }
+  {  // the new one does not start: the one before goes back, and answers
+    MockEfr m;
+    m.flash(v110.data(), v110.size(), v, sizeof v);
+    m.crashing = {"1.2.0"};
+    efr::Outcome o = efr::installSafe(m, i110.version[0] ? i120 : i120, efr::pickFallback("1.1.0", &i110, &b));
+    CHECK(!o.ok && o.restored && !o.lost && std::string(o.running) == "1.1.0");
+    CHECK(strstr(o.msg, "1.2.0 did not answer within 6 s") && strstr(o.msg, "1.1.0 (the one that ran before) installed again"));
+    CHECK(m.running() == "1.1.0" && m.flashes == 3);
+    CHECK(m.phases.back() == "checking" && std::find(m.phases.begin(), m.phases.end(), "restoring") != m.phases.end());
+  }
+  {  // nothing kept (the gateway restarted since): the built-in one goes back
+    MockEfr m;
+    m.flash(v110.data(), v110.size(), v, sizeof v);
+    m.crashing = {"1.2.0"};
+    efr::Outcome o = efr::installSafe(m, i120, efr::pickFallback("1.1.0", nullptr, &b));
+    CHECK(!o.ok && o.restored && std::string(o.running) == "1.0.0" && strstr(o.msg, "built into this gateway firmware"));
+  }
+  {  // the line dies half-way: the application is damaged, the one before goes back
+    MockEfr m;
+    m.flash(v100.data(), v100.size(), v, sizeof v);
+    m.breakAfter = 10;
+    efr::Outcome o = efr::installSafe(m, i110, efr::pickFallback("1.0.0", nullptr, &b));
+    CHECK(!o.ok && o.restored && o.wrote && std::string(o.running) == "1.0.0" && strstr(o.msg, "the transfer of 1.1.0 failed"));
+  }
+  {  // the bootloader does not answer: nothing written, nothing put back, what ran runs on
+    MockEfr m;
+    m.flash(v100.data(), v100.size(), v, sizeof v);
+    m.bootloaderDead = true;
+    efr::Outcome o = efr::installSafe(m, i110, &b);
+    CHECK(!o.ok && !o.restored && !o.wrote && std::string(o.running) == "1.0.0" && strstr(o.msg, "nothing was written"));
+    CHECK(m.flashes == 2);
+  }
+  {  // the bootloader says complete but keeps the old one: not installed, ours still runs - nothing to restore
+    MockEfr m;
+    m.flash(v100.data(), v100.size(), v, sizeof v);
+    m.keepOld = true;
+    efr::Outcome o = efr::installSafe(m, i110, &b);
+    CHECK(!o.ok && !o.restored && !o.lost && std::string(o.running) == "1.0.0" && strstr(o.msg, "did not take 1.1.0"));
+  }
+  {  // a damaged image (the bootloader aborts on its CRC): put back
+    MockEfr m;
+    m.flash(v100.data(), v100.size(), v, sizeof v);
+    auto bad = v110;
+    bad[300] ^= 1;
+    efr::Image ibad = i110;
+    ibad.data = bad.data();
+    efr::Outcome o = efr::installSafe(m, ibad, &b);
+    CHECK(!o.ok && o.restored && strstr(o.msg, "refused the image"));
+  }
+  {  // neither starts: lost, said so (the bootloader still runs: install again)
+    MockEfr m;
+    m.flash(v100.data(), v100.size(), v, sizeof v);
+    m.crashing = {"1.1.0", "1.0.0"};
+    efr::Outcome o = efr::installSafe(m, i110, &b);
+    CHECK(!o.ok && !o.restored && o.lost && strstr(o.msg, "failed too"));
+    efr::Outcome o2 = efr::installSafe(m, i110, nullptr);
+    CHECK(o2.lost && strstr(o2.msg, "nothing to go back to"));
+  }
+  {  // a foreign image (Restore Zigbee): written, not pinged
+    MockEfr m;
+    m.flash(v100.data(), v100.size(), v, sizeof v);
+    efr::Outcome o = efr::installSafe(m, iz, &b);
+    CHECK(o.ok && !o.restored && m.boots == 0 && m.running() == "");
+    CHECK(std::find(m.phases.begin(), m.phases.end(), "checking") == m.phases.end());
+    // ... cut short: ZIGMon radio goes back rather than leave nothing running
+    MockEfr m2;
+    m2.breakAfter = 20;
+    efr::Outcome o2 = efr::installSafe(m2, iz, &b);
+    CHECK(!o2.ok && o2.restored && m2.running() == "1.0.0");
+  }
+  // the real one, when built: what the gateway embeds
+  FILE* f = fopen(ESP_TESTS_DIR "/../../efr32/dist/zigmon-radio-" EFR32_FW_VERSION ".gbl", "rb");
+  if (f) {
+    std::vector<uint8_t> d(200000);
+    size_t n = fread(d.data(), 1, d.size(), f);
+    fclose(f);
+    efr::Image r;
+    CHECK(efr::describe(d.data(), n, "builtin", &r) == nullptr && r.kind == efr::GBL_ZIGMON && std::string(r.version) == EFR32_FW_VERSION);
+    MockEfr m;
+    m.crashing = {EFR32_FW_VERSION};
+    efr::Outcome o = efr::installSafe(m, r, nullptr);
+    CHECK(o.lost && !o.ok);
+    m.crashing.clear();
+    o = efr::installSafe(m, r, nullptr);
+    CHECK(o.ok && std::string(o.running) == EFR32_FW_VERSION);
+  }
+}
+
+// (1.3.0) the radio firmware from GitHub, as the gateway checks it: firmware.json signed by the key (here a throwaway
+// one run.sh made with OpenSSL, as make-release.sh signs with the release key), its radio build for this target and
+// board, the image exactly as it names it. EFR_GH_DIR holds pub.hex, firmware.json, firmware.json.sig (radio_builds for
+// efr32mg26/slzb-06mg26u = efr32/dist's image), other.json(.sig) (signed: a target and a board of no use here) and
+// the image itself.
+static std::vector<uint8_t> slurp(const std::string& p) {
+  std::vector<uint8_t> d;
+  FILE* f = fopen(p.c_str(), "rb");
+  if (!f) return d;
+  uint8_t b[4096];
+  size_t k;
+  while ((k = fread(b, 1, sizeof b, f)) > 0) d.insert(d.end(), b, b + k);
+  fclose(f);
+  return d;
+}
+
+#include "vendor/mini_sha.h"
+static void sha256of(const uint8_t* d, size_t n, uint8_t out[32]) {
+  mini::Sha256 s;
+  s.init();
+  s.update(d, n);
+  s.final(out);
+}
+
+static void testGithubRadio() {
+  const char* dir = getenv("EFR_GH_DIR");
+  printf("radio firmware from GitHub: the signature, radio_builds by target and board, the image's size and SHA-256%s\n",
+         dir ? "" : " (EFR_GH_DIR not set: left out)");
+  if (!dir) return;
+  std::string D = dir;
+  auto hex = slurp(D + "/pub.hex");
+  uint8_t key[32] = {0};
+  for (int i = 0; i < 32 && hex.size() >= 64; i++) {
+    auto nib = [](uint8_t c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+    key[i] = (uint8_t)(nib(hex[2 * i]) << 4 | nib(hex[2 * i + 1]));
+  }
+  auto man = slurp(D + "/firmware.json"), sig = slurp(D + "/firmware.json.sig"), img = slurp(D + "/radio.gbl");
+  CHECK(man.size() > 100 && sig.size() == 64 && img.size() > 1000);
+  if (man.size() <= 100 || sig.size() != 64 || img.size() <= 1000) return;   // nothing to check against
+  gh::RadioManifest m;
+  char why[120] = {0};
+  const char* bad = efr::checkSignedRadio((const char*)man.data(), man.size(), sig.data(), sig.size(), key, "efr32mg26",
+                                          "slzb-06mg26u", &m, why, sizeof why);
+  CHECK(bad == nullptr && m.hasBuild && std::string(m.build.file) == "zigmon-radio-" EFR32_FW_VERSION ".gbl" && m.build.size == img.size());
+  uint8_t sha[32];
+  sha256of(img.data(), img.size(), sha);
+  CHECK(efr::checkRadioImage(m.build, img.data(), img.size(), sha) == nullptr);
+  // the image: one byte changed, one byte short, another file of the right size
+  auto t = img;
+  t[500] ^= 1;
+  uint8_t sha2[32];
+  sha256of(t.data(), t.size(), sha2);
+  CHECK(strstr(efr::checkRadioImage(m.build, t.data(), t.size(), sha2), "SHA-256"));
+  sha256of(img.data(), img.size() - 1, sha2);
+  CHECK(strstr(efr::checkRadioImage(m.build, img.data(), img.size() - 1, sha2), "size"));
+  // the manifest: tampered after signing, another key, no signature
+  auto tm = man;
+  tm[tm.size() / 2] ^= 0x20;
+  CHECK(strstr(efr::checkSignedRadio((const char*)tm.data(), tm.size(), sig.data(), sig.size(), key, "efr32mg26", "slzb-06mg26u",
+                                     &m, why, sizeof why), "not signed"));
+  uint8_t other[32];
+  memcpy(other, key, 32);
+  other[0] ^= 1;
+  CHECK(efr::checkSignedRadio((const char*)man.data(), man.size(), sig.data(), sig.size(), other, "efr32mg26", "slzb-06mg26u", &m,
+                              why, sizeof why) != nullptr);
+  CHECK(strstr(efr::checkSignedRadio((const char*)man.data(), man.size(), sig.data(), 0, key, "efr32mg26", "slzb-06mg26u", &m, why,
+                                     sizeof why), "not a signature"));
+  // another radio chip, another board: no build for it, nothing to install
+  CHECK(strstr(efr::checkSignedRadio((const char*)man.data(), man.size(), sig.data(), sig.size(), key, "efr32mg24", "slzb-06mg26u",
+                                     &m, why, sizeof why), "no radio firmware"));
+  CHECK(strstr(efr::checkSignedRadio((const char*)man.data(), man.size(), sig.data(), sig.size(), key, "efr32mg26", "generic", &m,
+                                     why, sizeof why), "no radio firmware"));
+  // a signed manifest whose only radio build is for another target and board: refused for this one
+  auto om = slurp(D + "/other.json"), os = slurp(D + "/other.json.sig");
+  bad = efr::checkSignedRadio((const char*)om.data(), om.size(), os.data(), os.size(), key, "efr32mg26", "slzb-06mg26u", &m, why, sizeof why);
+  CHECK(bad && strstr(bad, "no radio firmware"));
+  CHECK(gh::parseRadioManifest((const char*)om.data(), om.size(), "efr32mg21", "slzb-07", &m, why, sizeof why) && m.hasBuild);
+  CHECK(strstr(gh::radioInstallProblem(m, "efr32mg26", "slzb-06mg26u", "1.0.0", false, nullptr), "another radio chip"));
+  CHECK(strstr(gh::radioInstallProblem(m, "efr32mg21", "slzb-06mg26u", "1.0.0", false, nullptr), "another board"));
+  // ... and its image, signed as it is, is not the one for this radio: a ZIGMon radio of another version is refused
+  gh::RadioBuild rb = m.build;
+  sha256of(img.data(), img.size(), sha);
+  rb.size = (uint32_t)img.size();
+  static const char* const HX = "0123456789abcdef";
+  for (int i = 0; i < 32; i++) { rb.sha256[2 * i] = HX[sha[i] >> 4]; rb.sha256[2 * i + 1] = HX[sha[i] & 15]; }
+  rb.sha256[64] = 0;
+  snprintf(rb.version, sizeof rb.version, "9.9.9");
+  CHECK(strstr(efr::checkRadioImage(rb, img.data(), img.size(), sha), "another version"));
+  // a Zigbee image, signed and as described, is not taken from GitHub either
+  auto zig = makeGbl(4000, 0x08006000, 1, "");
+  sha256of(zig.data(), zig.size(), sha);
+  rb.size = (uint32_t)zig.size();
+  for (int i = 0; i < 32; i++) { rb.sha256[2 * i] = HX[sha[i] >> 4]; rb.sha256[2 * i + 1] = HX[sha[i] & 15]; }
+  CHECK(strstr(efr::checkRadioImage(rb, zig.data(), zig.size(), sha), "not ZIGMon radio"));
+  // the downgrade rule, as for the gateway's own
+  gh::parseRadioManifest((const char*)man.data(), man.size(), "efr32mg26", "slzb-06mg26u", &m, why, sizeof why);
+  bool need = false;
+  CHECK(gh::radioInstallProblem(m, "efr32mg26", "slzb-06mg26u", "0.9.0", false, &need) == nullptr && !need);
+  CHECK(gh::radioInstallProblem(m, "efr32mg26", "slzb-06mg26u", "", false, &need) == nullptr);   // Zigbee runs: an install
+  CHECK(strstr(gh::radioInstallProblem(m, "efr32mg26", "slzb-06mg26u", EFR32_FW_VERSION, false, &need), "already running"));
+  CHECK(gh::radioInstallProblem(m, "efr32mg26", "slzb-06mg26u", "1.2.0", false, &need) != nullptr && need);
+  CHECK(gh::radioInstallProblem(m, "efr32mg26", "slzb-06mg26u", "1.2.0", true, &need) == nullptr);
 }
 
 static void testSpectrum() {
@@ -645,6 +1013,8 @@ int main(int argc, char** argv) {
   testGbl();
   testXmodem();
   testDetect();
+  testSafeInstall();
+  testGithubRadio();
   testSpectrum();
   testLrBackend();
   printf("\nEFR32: %d passed, %d failed\n", g_pass, g_fail);

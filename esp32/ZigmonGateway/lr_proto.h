@@ -44,7 +44,8 @@ uint16_t crcEsbBits(const uint8_t* p, size_t bits);
 
 // ---- the remote families ----------------------------------------------------------------------
 // (P_BLE: a BLE-advertisement lamp, its encoding variant kept per remote: lr_ble.h)
-enum Proto : uint8_t { P_NONE = 0, P_RGB_CCT, P_RGBW, P_CCT, P_FUT089, P_FUT091, P_RGB, P_BLE, P_RAW, P_COUNT };
+// (1.3.0) P_RF002: the IKK / EYLM SN-RF002 remote - receive only (a rolling code with anti-replay: lr_rf002.h)
+enum Proto : uint8_t { P_NONE = 0, P_RGB_CCT, P_RGBW, P_CCT, P_FUT089, P_FUT091, P_RGB, P_BLE, P_RAW, P_RF002, P_COUNT };
 const char* protoName(int p);    // "milight_rgb_cct", ... "raw"
 const char* protoLabel(int p);   // "Mi-Light RGB+CCT (FUT092/FUT096)"
 int parseProto(const char* s);   // -1 if unknown

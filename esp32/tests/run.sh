@@ -53,7 +53,7 @@ echo "== unit tests"
 # the assumed light state, the records, the shared SPI pins; the radio diagnostics (the nRF24 set-ups against a
 # register model of RF24 1.4.11, the RPD sweep's timing, channel activity, raw groups, BLE bursts, a remote's layout)
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
-  "$here/test_lightremote.cpp" "$sketch/lr_proto.cpp" "$sketch/lr_model.cpp" "$sketch/lr_ble.cpp" "$sketch/lr_diag.cpp" \
+  "$here/test_lightremote.cpp" "$sketch/lr_proto.cpp" "$sketch/lr_model.cpp" "$sketch/lr_ble.cpp" "$sketch/lr_diag.cpp" "$sketch/lr_rf002.cpp" \
   "$sketch/core_pins.cpp" "$sketch/led_logic.cpp" "$sketch/core_board.cpp" "$sketch/core_util.cpp" -o "$out/unit_lr"
 "$out/unit_lr"
 # (1.1.0) updates from GitHub: Ed25519 against OpenSSL's signatures, firmware.json, the URL, versions
@@ -146,8 +146,36 @@ done
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DESP_TESTS_DIR="\"$here\"" \
   "$here/test_efr32.cpp" "$sketch/efr_link.cpp" "$sketch/efr_boot.cpp" "$sketch/efr_spectrum.cpp" "$sketch/lr_radio.cpp" \
   "$sketch/lr_proto.cpp" "$sketch/lr_model.cpp" "$sketch/lr_ble.cpp" "$sketch/lr_diag.cpp" "$sketch/core_util.cpp" "$sketch/core_pins.cpp" \
-  "$sketch/led_logic.cpp" "$sketch/core_board.cpp" "$out"/efr_*.o -o "$out/efr32"
-"$out/efr32"
+  "$sketch/led_logic.cpp" "$sketch/core_board.cpp" "$sketch/efr_update.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" \
+  "$sketch/core_ed25519.cpp" "$out"/efr_*.o -o "$out/efr32"
+# (1.3.0) the radio firmware from GitHub: a firmware.json with radio_builds signed by a throwaway key (OpenSSL, as
+# tools/make-release.sh signs with the release key), for test_efr32's testGithubRadio
+rm -rf "$out/radio_gh"
+mkdir -p "$out/radio_gh"
+python3 - "$out/radio_gh" "$here/../../efr32/dist" <<'PY'
+import glob, hashlib, json, os, subprocess, sys
+out, dist = sys.argv[1], sys.argv[2]
+gbl = sorted(glob.glob(os.path.join(dist, 'zigmon-radio-*.gbl')))[-1]
+img = open(gbl, 'rb').read()
+open(os.path.join(out, 'radio.gbl'), 'wb').write(img)
+ver = os.path.basename(gbl)[len('zigmon-radio-'):-len('.gbl')]
+key = os.path.join(out, 'k.pem')
+subprocess.check_call(['openssl', 'genpkey', '-algorithm', 'ed25519', '-out', key], stdout=subprocess.DEVNULL)
+der = subprocess.check_output(['openssl', 'pkey', '-in', key, '-pubout', '-outform', 'DER'])
+open(os.path.join(out, 'pub.hex'), 'w').write(der[-32:].hex())
+def signed(name, radio):
+    m = {'product': 'ZIGMon Gateway', 'name': 'ZigmonGateway', 'version': '1.3.0', 'proto': 1,
+         'builds': [{'file': 'ZigmonGateway-1.3.0-esp32s3.bin', 'size': 2000000, 'sha256': '0' * 64, 'chip': 'esp32s3',
+                     'board': 'generic', 'build': 1795959098}], 'radio_builds': radio, 'sources_sha256': '1' * 64}
+    p = os.path.join(out, name)
+    open(p, 'w').write(json.dumps(m, indent=1) + '\n')
+    subprocess.check_call(['openssl', 'pkeyutl', '-sign', '-inkey', key, '-rawin', '-in', p, '-out', p + '.sig'])
+one = lambda t, b: {'target': t, 'board': b, 'product': 'ZIGMon radio', 'file': 'zigmon-radio-%s.gbl' % ver, 'version': ver,
+                    'size': len(img), 'sha256': hashlib.sha256(img).hexdigest(), 'sources_sha256': '2' * 64}
+signed('firmware.json', [one('efr32mg26', 'slzb-06mg26u')])
+signed('other.json', [one('efr32mg21', 'slzb-07')])
+PY
+EFR_GH_DIR="$out/radio_gh" "$out/efr32"
 make -s -C "$here/../../efr32" test B="$out/efr32fw" HOSTCC="${CC:-gcc}"
 python3 "$here/../../test/mockefr32.py" --selftest "$out/efr32"
 # (1.1.1) what a BLE device is: names, makers, iBeacon/Eddystone/Apple/Microsoft/Google/... kinds

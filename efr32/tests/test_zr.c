@@ -174,6 +174,15 @@ static void testBootPingInfo(void) {
   CHECK(a->len == 1 + ZR_INFO_LEN);
   CHECK(a->payload[1] == ZR_PROTO_VERSION && zr_le16(a->payload + 5) & ZR_CAP_GFSK);
   CHECK((int16_t)zr_le16(a->payload + 11) == 315);
+  /* (1.0.1) no power set yet: "not set" (0x7FFF), not a number the page shows as -3276.8 dBm */
+  CHECK((int16_t)zr_le16(a->payload + 13) == ZR_TX_UNSET);
+  /* (1.0.1) the extension after the base: where the radio stands and where packets went */
+  {
+    const uint8_t* x = a->payload + 1 + ZR_INFO_BASE_LEN;
+    CHECK(x[0] == 1 && x[6] == 0 && x[8] == 2 && x[9] == 3 && x[10] == 39 && x[11] == 0x60);
+    CHECK(zr_le32(x + 13 + 4 * 4) == 1234 && zr_le32(x + 13 + 4 * 5) == 77 && zr_le32(x + 13 + 4 * 9) == 0x05000003u);
+    CHECK((int16_t)zr_le16(x + 13 + 40) == 100);
+  }
   /* the same seq again (our answer was lost): the kept answer, not a second run */
   g_seq--;
   H.outN = 0;
@@ -187,7 +196,26 @@ static void testBootPingInfo(void) {
   collect();
   CHECK(find(ZR_ANSWER(ZR_INFO)) != NULL);
   CHECK(ask(0x7E, NULL, 0) == ZR_ST_UNKNOWN);
-  CHECK(ask(ZR_SET_RADIO, (const uint8_t[]){0xC8, 0x00, 0x01}, 3) == ZR_ST_UNSUPPORTED);   /* antenna 1 */
+  CHECK(ask(ZR_SET_RADIO, (const uint8_t[]){0xC8, 0x00, 0x02}, 3) == ZR_ST_BAD_ARG);   /* RF path 2: there is none */
+  CHECK(ask(ZR_SET_RADIO, (const uint8_t[]){0x64, 0x00, 0x01}, 3) == ZR_ST_OK && H.rfPath == 1);   /* (1.0.1) path 1 */
+  /* (1.0.1) a radio that takes no power: the answer and INFO say "not set", never RAIL's minimum */
+  H.noPa = true;
+  CHECK(ask(ZR_SET_RADIO, (const uint8_t[]){0x64, 0x00, 0x00}, 3) == ZR_ST_OK);
+  a = find(ZR_ANSWER(ZR_SET_RADIO));
+  CHECK((int16_t)zr_le16(a->payload + 1) == ZR_TX_UNSET);
+  CHECK(ask(ZR_INFO, NULL, 0) == ZR_ST_OK);
+  a = find(ZR_ANSWER(ZR_INFO));
+  CHECK((int16_t)zr_le16(a->payload + 13) == ZR_TX_UNSET && a->payload[1 + ZR_INFO_BASE_LEN + 3] == 2);
+  H.noPa = false;
+  /* (1.0.1) the radio self-test: its answer, the channel and time asked; bad arguments refused */
+  CHECK(ask(ZR_SELFTEST, (const uint8_t[]){40, 0xE8, 0x03}, 3) == ZR_ST_OK && H.selftestCh == 40 && H.selftestMs == 1000);
+  a = find(ZR_ANSWER(ZR_SELFTEST));
+  CHECK(a && a->len == 1 + ZR_SELFTEST_LEN && (int16_t)zr_le16(a->payload + 3) == 4000 && (int8_t)a->payload[8] == -41 &&
+        a->payload[11] == 1);
+  CHECK(H.lastTxN > 8 && (H.lastTx[0] & 0x0F) == 2 && H.lastTx[1] == H.lastTxN - 2);   /* ADV_NONCONN_IND */
+  CHECK(ask(ZR_SELFTEST, (const uint8_t[]){84, 0xE8, 0x03}, 3) == ZR_ST_BAD_ARG);
+  CHECK(ask(ZR_SELFTEST, (const uint8_t[]){40, 0xFF, 0xFF}, 3) == ZR_ST_BAD_ARG);
+  CHECK(ask(ZR_SELFTEST, (const uint8_t[]){40}, 1) == ZR_ST_BAD_LEN);
   CHECK(ask(ZR_SET_RADIO, (const uint8_t[]){0x2C, 0x01, 0x00}, 3) == ZR_ST_OK);          /* 30.0 dBm asked */
   a = find(ZR_ANSWER(ZR_SET_RADIO));
   CHECK((int16_t)zr_le16(a->payload + 1) == 200);
@@ -249,6 +277,7 @@ static void testBleScan(void) {
   zr_on_ble(37, -50, pdu, (uint8_t)n);
   collect();
   CHECK(count(ZR_EV_ADV) == 0);
+  CHECK(zr_stats().notAdv == 2);   /* (1.0.1) counted: where packets go is visible */
   /* no filter, dedup off: everything */
   uint8_t req2[] = {1, 1, 20, 0, (uint8_t)-127, 0, 0, 0};
   CHECK(ask(ZR_BLE_SCAN, req2, sizeof req2) == ZR_ST_OK);

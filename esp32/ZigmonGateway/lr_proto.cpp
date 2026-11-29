@@ -40,11 +40,12 @@ uint16_t crcEsbBits(const uint8_t* p, size_t bits) {
 // ---- families ------------------------------------------------------------------------------------
 namespace {
 const char* const NAMES[P_COUNT] = {"none", "milight_rgb_cct", "milight_rgbw", "milight_cct", "milight_fut089",
-                                    "milight_fut091", "milight_rgb", "ble_lamp", "raw"};
+                                    "milight_fut091", "milight_rgb", "ble_lamp", "raw", "rf002"};
 const char* const LABELS[P_COUNT] = {"None", "Mi-Light RGB+CCT (FUT092/FUT096)", "Mi-Light RGBW (FUT095 style)",
                                      "Mi-Light CCT (FUT007/FUT091 v1)", "Mi-Light 8 zones (FUT089)",
                                      "Mi-Light CCT v2 (FUT091)", "Mi-Light RGB",
-                                     "BLE lamp (LampSmart / FanLamp / ZhiJia style)", "Learned keys (raw)"};
+                                     "BLE lamp (LampSmart / FanLamp / ZhiJia style)", "Learned keys (raw)",
+                                     "IKK / EYLM SN-RF002 (receive only)"};
 const Radio RADIOS[N_RADIOS] = {
     {0x7236, 0x1809, {70, 39, 8}, 9},   // V2: rgb_cct, fut089, fut091
     {0x147A, 0x258B, {9, 40, 71}, 7},   // rgbw
@@ -143,6 +144,7 @@ Caps capsOf(int p) {
     case P_RGB: c.zones = 1; c.color = c.modes = true; break;
     case P_BLE: c.zones = 4; c.brightAbs = c.ct = c.ctAbs = c.night = true; break;
     case P_RAW: c.zones = 8; break;
+    case P_RF002: c.zones = 4; break;   // its keys A-D: four groups
     default: c.zones = 0; break;
   }
   return c;

@@ -23,6 +23,7 @@
 #include "efr_boot.h"
 #include "efr_link.h"
 #include "efr_spectrum.h"
+#include "efr_update.h"
 #include "lr_radio.h"
 
 namespace gw {
@@ -61,7 +62,7 @@ struct Want {
   uint16_t sweepDwellUs;
   uint16_t sweepPeriodMs;
   int16_t txDdbm;           // TX power, deci-dBm
-  uint8_t antenna;          // 0 (the board has one)
+  uint8_t antenna;          // (ZIGMon radio 1.0.1) the 2.4 GHz RF path, 0 or 1 (RAIL_ConfigAntenna)
 };
 Want defaults();
 
@@ -73,14 +74,33 @@ struct Status {
   char bootloader[16];      // the Gecko bootloader's version, when read
   char note[96];            // the last problem, or what is going on
   uint32_t advs, gfsk, sweeps, lost, badFrames, requests, timeouts, resets;
+  uint32_t bootRequests, bootTimeouts;   // (1.3.0) while it started (resets, pin discovery): not losses
   uint8_t pins[4];          // the EFR32's UART pins it reported (rx, tx, rts, cts)
   bool drovePins[4];        // which lines the ESP32 drove for pin discovery (tx->rx, rx<-tx, rts, cts)
   // installing
   uint32_t flashTotal, flashSent;
   uint8_t flashKind;        // efr::GblKind
   bool flashOk;
-  char flashResult[80];
+  char flashResult[200];
   uint32_t flashAt;         // unix time of the last install's end (0: none)
+  // (1.3.0) the radio firmware updates (efr_update.h): where the install is, what it was, what happened
+  char flashPhase[12];      // "writing", "checking", "restoring", "" when none runs
+  char flashSource[12];     // "builtin", "upload", "github", "zigmon"
+  char flashVersion[12];    // the ZIGMon radio version installed ("" for another firmware)
+  char flashFrom[12];       // the ZIGMon radio version that ran before ("" for another firmware)
+  bool flashRestored;       // it did not come up: the one before was put back
+  // the last good image (kept for the next update to go back to)
+  char keptVersion[12];     // "" when none is kept (the built-in one is the fallback then)
+  uint32_t keptSize;
+  bool keptOnData;          // also on the data partition (survives a restart)
+  // (1.3.0) the link test (N pings) and the radio self-test (SELFTEST)
+  bool pingRunning;
+  efr::PingStats ping;
+  uint32_t pingAt;
+  bool selfTestRunning, haveSelfTest;
+  efr::SelfTest selfTest;
+  char selfTestVerdict[160];
+  uint32_t selfTestAt;
 };
 Status status();
 
@@ -96,7 +116,15 @@ void readBootloader();      // enter the bootloader, read its banner, boot the a
 // bigAlloc; taken over and freed here). Checked first (efr::gblCheck): false with err when it is
 // refused or the chip is busy. Runs in the task: status().state is S_FLASHING until it ends.
 bool install(uint8_t* data, size_t n, String& err);
+// (1.3.0) ... saying where it came from ("builtin", "upload", "github", "zigmon"; static strings). The install goes
+// through efr::installSafe: a ZIGMon radio image must answer within efr::VERIFY_MS, else the one before goes back.
+bool installFrom(uint8_t* data, size_t n, const char* source, String& err);
 const uint8_t* builtinImage(size_t* n, const char** version);
+// The ZIGMon radio version answering now ("" when another firmware or nothing runs)
+void runningVersion(char* out, size_t cap);
+// (1.3.0) N pings and their round trips (the link test), and the radio self-test: started here, the result in status()
+bool linkTest(uint16_t n, String& err);
+bool radioSelfTest(String& err);
 
 // The spectrum (a copy, under the mutex)
 void spectrumJson(JsonObject out, bool waterfall);

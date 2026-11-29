@@ -28,6 +28,12 @@
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
+#if GW_WITH_EFR32
+#  include "core_crypto.h"
+#  include "core_efr32.h"
+#  include "core_radiofw.h"
+#  include "efr_update.h"
+#endif
 
 #ifndef GW_GH_STACK
 #  define GW_GH_STACK 12288      // TLS (~12 KB, as the network worker), in internal RAM: it writes the flash
@@ -60,6 +66,13 @@ struct State {
   uint32_t checkedMono = 0;
   char error[160] = {0};
   uint32_t errorAt = 0;
+  // (1.3.0) the radio's job and its last look (the same task, one job at a time)
+  bool radio = false;
+  bool radioKnown = false;
+  gh::RadioManifest radioLatest;
+  uint32_t radioAt = 0, radioMono = 0;
+  char radioError[160] = {0};
+  uint32_t radioErrorAt = 0;
 };
 State g;
 
@@ -203,6 +216,134 @@ bool fetchSmall(const char* url, size_t max, uint8_t** out, size_t* len, String&
   return true;
 }
 
+#if GW_WITH_EFR32
+// (1.3.0) firmware.json and its signature, then the radio build of this board (efr::checkSignedRadio).
+bool fetchRadioManifest(const char* base, gh::RadioManifest* m, String& err) {
+  char u[gh::URL_MAX + 32];
+  uint8_t *man = nullptr, *sig = nullptr;
+  size_t manLen = 0, sigLen = 0;
+  if (!gh::joinUrl(base, "firmware.json", u, sizeof u)) {
+    err = "the source URL is not valid";
+    return false;
+  }
+  if (!fetchSmall(u, gh::MANIFEST_MAX, &man, &manLen, err)) {
+    err = String("firmware.json: ") + err;
+    return false;
+  }
+  gh::joinUrl(base, "firmware.json.sig", u, sizeof u);
+  if (!fetchSmall(u, 256, &sig, &sigLen, err)) {
+    bigFree(man);
+    err = String("firmware.json.sig: ") + err;
+    return false;
+  }
+  char why[120] = {0};
+  const char* bad = efr::checkSignedRadio((const char*)man, manLen, sig, sigLen, gh::RELEASE_KEY, radiofw::TARGET, GW_BOARD_KEY,
+                                          m, why, sizeof why);
+  bigFree(man);
+  bigFree(sig);
+  if (bad) {
+    err = bad;
+    return false;
+  }
+  return true;
+}
+
+// The radio image into PSRAM, its SHA-256 as it streams, checked (efr::checkRadioImage), then installed.
+bool downloadRadio(const char* base, const gh::RadioManifest& m, String& err) {
+  char u[gh::URL_MAX + 96];
+  Get r;
+  uint8_t* buf = nullptr;
+  crypto::Sha256 h;
+  h.begin();
+  uint32_t off = 0;
+  if (!gh::joinUrl(base, m.build.file, u, sizeof u)) {
+    err = "the radio file name in firmware.json is not valid";
+    return false;
+  }
+  if (!openGet(u, r, err)) {
+    err = String(m.build.file) + ": " + err;
+    return false;
+  }
+  if (r.length >= 0 && r.length != (int64_t)m.build.size) {
+    err = String(m.build.file) + " is " + (long)r.length + " bytes, firmware.json says " + (unsigned long)m.build.size;
+    closeGet(r);
+    return false;
+  }
+  buf = (uint8_t*)bigAlloc(m.build.size);
+  if (!buf) {
+    err = "out of memory for the radio image";
+    closeGet(r);
+    return false;
+  }
+  while (off < m.build.size) {
+    int k = esp_http_client_read(r.c, (char*)buf + off, (int)(m.build.size - off));
+    if (k <= 0) break;
+    h.update(buf + off, (size_t)k);
+    off += (uint32_t)k;
+    Guard gd;
+    g.received = off;
+  }
+  char extra;
+  bool longer = off == m.build.size && esp_http_client_read(r.c, &extra, 1) > 0;
+  closeGet(r);
+  uint8_t dig[32];
+  h.finish(dig);
+  const char* bad = longer ? "the radio image is longer than firmware.json says: refused"
+                           : efr::checkRadioImage(m.build, buf, off, dig);
+  if (bad) {
+    err = bad;
+    bigFree(buf);
+    return false;
+  }
+  LOGI("github", "ZIGMon radio %s from GitHub checked (%lu bytes): installing it", m.build.version, (unsigned long)off);
+  return efr32::installFrom(buf, off, "github", err);   // takes buf over (freed when refused)
+}
+
+void radioJob(const char* base, bool install, bool downgrade) {
+  String err;
+  gh::RadioManifest m;
+  bool ok = fetchRadioManifest(base, &m, err);
+  {
+    Guard gd;
+    if (ok || m.version[0]) {
+      g.radioLatest = m;
+      g.radioKnown = true;
+      g.radioAt = clockSet() ? nowUnix() : 0;
+      g.radioMono = monoS();
+    }
+    if (ok) g.radioError[0] = 0;
+  }
+  if (ok && install) {
+    char run[12];
+    efr32::runningVersion(run, sizeof run);
+    bool need = false;
+    const char* why = gh::radioInstallProblem(m, radiofw::TARGET, GW_BOARD_KEY, run, downgrade, &need);
+    if (why) {
+      ok = false;
+      err = why;
+    } else {
+      {
+        Guard gd;
+        g.phase = Phase::Downloading;
+        g.received = 0;
+        g.total = m.build.size;
+      }
+      LOGI("github", "installing ZIGMon radio %s from GitHub (%lu bytes)%s", m.build.version, (unsigned long)m.build.size,
+           downgrade ? ", a downgrade" : "");
+      ok = downloadRadio(base, m, err);
+    }
+  }
+  if (!ok) {
+    char buf[160];
+    snprintf(buf, sizeof buf, "%s%s", install ? "install: " : "", err.c_str());
+    Guard gd;
+    copyStr(g.radioError, sizeof g.radioError, buf);
+    g.radioErrorAt = clockSet() ? nowUnix() : 0;
+    LOGW("github", "radio firmware: %s", buf);
+  }
+}
+#endif
+
 // firmware.json and its signature, verified, parsed for this chip.
 bool fetchManifest(const char* base, gh::Manifest* m, String& err) {
   char u[gh::URL_MAX + 32];
@@ -300,13 +441,27 @@ bool download(const char* base, const gh::Manifest& m, bool downgrade, String& e
 
 void task(void*) {
   char base[gh::URL_MAX + 1];
-  bool install, downgrade;
+  bool install, downgrade, radio;
   {
     Guard gd;
     copyStr(base, sizeof base, g.url);
     install = g.install;
     downgrade = g.downgrade;
+    radio = g.radio;
   }
+#if GW_WITH_EFR32
+  if (radio) {
+    radioJob(base, install, downgrade);
+    Guard gd;
+    g.phase = Phase::Idle;
+    g.install = false;
+    g.radio = false;
+    vTaskDelete(nullptr);
+    return;
+  }
+#else
+  (void)radio;
+#endif
   String err;
   gh::Manifest m;
   bool ok = fetchManifest(base, &m, err);
@@ -351,7 +506,7 @@ void task(void*) {
   vTaskDelete(nullptr);
 }
 
-int start(bool install, bool downgrade, const char* who, String& err) {
+int start(bool install, bool downgrade, const char* who, String& err, bool radio = false) {
   Guard gd;
   if (!g.on) {
     err = "updates from GitHub are off: switch them on first (Firmware, Updates from GitHub)";
@@ -369,17 +524,25 @@ int start(bool install, bool downgrade, const char* who, String& err) {
     err = "the clock is not set yet (NTP): the certificate of GitHub cannot be checked";
     return 409;
   }
-  if (install && ota::busy()) {
+  if (install && !radio && ota::busy()) {
     err = "an update is already in progress";
     return 409;
   }
-  if (install && !partitionMax()) {
+#if GW_WITH_EFR32
+  if (radio) {
+    if (!efr32::available()) { err = "this board has no EFR32"; return 409; }
+    if (install && !efr32::running()) { err = "the EFR32 radio module is off: switch it on first"; return 409; }
+    if (install && efr32::status().state == efr32::S_FLASHING) { err = "the EFR32 is installing already"; return 409; }
+  }
+#endif
+  if (install && !radio && !partitionMax()) {
     err = "this partition scheme has no second app (OTA) partition";
     return 409;
   }
   g.phase = Phase::Checking;
   g.install = install;
   g.downgrade = downgrade;
+  g.radio = radio;
   g.received = g.total = 0;
   g.error[0] = 0;
   copyStr(g.who, sizeof g.who, who ? who : "");
@@ -393,7 +556,7 @@ int start(bool install, bool downgrade, const char* who, String& err) {
   return 0;
 }
 #else
-int start(bool, bool, const char*, String& err) {
+int start(bool, bool, const char*, String& err, bool = false) {
   err = "this core has no certificate bundle (esp_crt_bundle.h): updates from GitHub are not built in";
   return 409;
 }
@@ -474,6 +637,7 @@ int settingsSet(JsonObjectConst vals, const char* who, String& err) {
   if (urlGiven && strcmp(next, g.url) != 0) {
     copyStr(g.url, sizeof g.url, next);
     g.known = false;     // what was seen came from the other source
+    g.radioKnown = false;
   }
   if (!save()) {
     err = "could not save the setting";
@@ -484,6 +648,53 @@ int settingsSet(JsonObjectConst vals, const char* who, String& err) {
 }
 
 int startCheck(const char* who, String& err) { return start(false, false, who, err); }
+
+int startRadio(bool install, bool downgrade, const char* who, String& err) {
+#if GW_WITH_EFR32
+  return start(install, downgrade, who, err, true);
+#else
+  (void)install; (void)downgrade; (void)who;
+  err = "this board has no second radio";
+  return 409;
+#endif
+}
+
+void radioStatus(JsonObject o) {
+  Guard gd;
+  o["enabled"] = g.on;
+  o["url"] = g.url;
+  o["available"] = GW_HAVE_GH_UPDATE != 0;
+  o["state"] = g.radio ? phaseName(g.phase) : "idle";
+  o["busy"] = g.phase != Phase::Idle;   // a job of either kind: one at a time
+#if GW_WITH_EFR32
+  o["target"] = radiofw::TARGET;
+  o["board"] = GW_BOARD_KEY;
+  if (g.radio && g.phase == Phase::Downloading) {
+    JsonObject p = o["progress"].to<JsonObject>();
+    p["received"] = g.received;
+    p["size"] = g.total;
+  }
+  if (g.radioKnown) {
+    JsonObject l = o["latest"].to<JsonObject>();
+    l["release"] = g.radioLatest.version;
+    l["for_this_board"] = g.radioLatest.hasBuild;
+    if (g.radioLatest.hasBuild) {
+      l["version"] = g.radioLatest.build.version;
+      l["size"] = g.radioLatest.build.size;
+      l["sha256"] = g.radioLatest.build.sha256;
+      l["file"] = g.radioLatest.build.file;
+    }
+    l["checked_at"] = g.radioAt;
+    l["checked_ago"] = monoS() - g.radioMono;
+  } else {
+    o["latest"] = nullptr;
+  }
+  if (g.radioError[0]) {
+    o["error"] = g.radioError;
+    o["error_at"] = g.radioErrorAt;
+  }
+#endif
+}
 int startInstall(bool downgrade, const char* who, String& err) { return start(true, downgrade, who, err); }
 
 bool busy() {

@@ -28,6 +28,12 @@ void zh_info(zr_hwinfo_t* o) {
   o->part = 0x1A0004;
   o->flashKb = 3200;
   o->caps = ZR_CAP_BLE_RX | ZR_CAP_BLE_TX | ZR_CAP_GFSK | ZR_CAP_ENERGY | ZR_CAP_2M | ZR_CAP_250K | ZR_CAP_TEMP;
+  o->railInit = 0; o->calStatus = 0; o->paStatus = H.noPa ? 2 : 0; o->powerStatus = 0; o->antStatus = 0;
+  o->rfPath = H.rfPath; o->rxStatus = 0; o->radioState = 2; o->hfxo = 3; o->cpuMhz = 39;
+  o->bootBasepri = 0x60; o->bootPrimask = 0;
+  o->rxStarts = (uint32_t)H.nLog; o->rxPackets = H.rxPackets; o->rxCrc = H.rxCrc; o->rxLost = 0; o->rssiValid = 1234;
+  o->railEvents = 77; o->lastError = 0x05000003u;
+  o->txActual = H.noPa ? (int16_t)ZR_TX_UNSET : 100;
 }
 
 void zh_idle(void) { H.mode = 0; H.idles++; }
@@ -80,8 +86,21 @@ void zh_energy(uint8_t ch, uint16_t us, int8_t* avg, int8_t* peak) {
 }
 
 int zh_power(int16_t ddbm, uint8_t antenna, int16_t* actual) {
-  if (antenna) return ZR_ST_UNSUPPORTED;
-  *actual = ddbm > 200 ? 200 : ddbm;
+  if (antenna > 1) return ZR_ST_BAD_ARG;
+  H.rfPath = antenna;
+  *actual = H.noPa ? (int16_t)ZR_TX_UNSET : ddbm > 200 ? 200 : ddbm;
+  return 0;
+}
+
+int zh_selftest(uint8_t ch, uint16_t ms, const uint8_t* pdu, uint8_t n, zr_selftest_t* o) {
+  H.selftests++;
+  H.selftestCh = ch;
+  H.selftestMs = ms;
+  H.bleTx++;
+  memcpy(H.lastTx, pdu, n);
+  H.lastTxN = n;
+  o->rxStatus = 0; o->radioState = 2; o->valid = 4000; o->invalid = 3; o->rssiMin = -97; o->rssiMax = -41; o->rssiAvg = -88;
+  o->txStatus = 0; o->txDone = 1; o->txMs = 1; o->railEvents = 12; o->rxPackets = 0; o->rfPath = H.rfPath;
   return 0;
 }
 

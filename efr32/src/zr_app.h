@@ -15,7 +15,7 @@ extern "C" {
 
 #define ZR_VER_MAJOR 1
 #define ZR_VER_MINOR 0
-#define ZR_VER_PATCH 0
+#define ZR_VER_PATCH 1
 
 void zr_init(void);           /* after the UART is up: sends ZR_EV_BOOT */
 void zr_uart_byte(uint8_t b); /* each received byte, from the main loop */
@@ -23,7 +23,7 @@ void zr_poll(void);           /* the main loop */
 
 /* for the tests */
 typedef struct {
-  uint32_t rxAdv, rxGfsk, tx, dropped, badFrames, dupes, filtered;
+  uint32_t rxAdv, rxGfsk, tx, dropped, badFrames, dupes, filtered, notAdv;
   uint8_t active;             /* ZR_ACT_* */
   uint8_t cur;                /* 0 idle, 1 BLE, 2 GFSK */
   uint8_t curCh;
