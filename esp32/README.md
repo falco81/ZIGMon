@@ -2048,7 +2048,17 @@ The **Wi-Fi sniffer** page (its own module, switched by that mode) has tabs:
   without PSRAM); the admin password again, a one-time link.
 - **Settings**: channels, thresholds, the switches, and **presence by Wi-Fi**: fixed devices (a TV, a printer, a
   console) by MAC address as ZIGMon presence entities. Modern phones and laptops randomise their address per
-  network, so they cannot be followed this way.
+  network, so they cannot be followed this way. **Add from heard devices** lists the stations the sniffer has heard
+  (address, vendor, the network it is on, the networks it searches for when *Show probe requests* is on, signal,
+  channel, frames, last seen), with a filter and a sort (stable addresses first, last seen, signal). A randomised
+  address (locally administered: the second hex digit 2, 6, A or E) is marked *random - changes, can't be tracked*
+  and is added only after *Add anyway*; a device already in the list is marked (or hidden). Picking one fills a row
+  (the name from its vendor or network, editable; 10 minutes); *Save settings* keeps it. The list is the gateway's
+  own (the admin's web session) - nothing new goes to ZIGMon. It holds the last 128 stations on the SLZB-06Mg26U
+  (384 with more PSRAM, 48 without): none is aged out by time, but when it is full the one heard longest ago makes
+  room, so where many phones pass by a quiet device can drop out - *Refresh* after it has sent something. A device
+  that only sends data frames is heard with *Data frame headers* on. ZIGMon's list of devices it already has
+  (11.11) is matched against Bluetooth addresses only, so the picker does not use it.
 
 ZIGMon gets diagnostic sensors (access points and stations seen, busiest and quietest channel, your channel's
 utilisation, alerts) - **counts only**: station addresses and the networks they search for only with *Send station

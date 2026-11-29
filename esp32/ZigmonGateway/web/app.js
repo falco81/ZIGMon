@@ -369,6 +369,9 @@
     let input;
     if (f.type === 'bool') {
       input = h('input', { type: 'checkbox', id, checked: !!value });
+      // readForm finds a field by its data-key: without it every switch of every form was left out of the save
+      input.dataset.key = f.key;
+      input.dataset.type = f.type;
       return h('label.field.switch', { for: id }, input, h('span', f.label), f.help && h('div.help', f.help));
     }
     if (f.type === 'select') {
@@ -5064,13 +5067,28 @@
       const aw = h('input', { type: 'number', min: 1, max: 120, value: t.away || 10, 'aria-label': 'Away after (minutes)', inputmode: 'numeric' });
       const row = h('div.ws-track', nm, mc, h('label.ws-away', aw, h('span.dim.small', 'min')), h('button.small.ghost', { type: 'button', title: 'Remove', onclick: () => row.remove() }, icon('trash')));
       row._get = () => ({ name: nm.value.trim(), mac: mc.value.trim(), away: Number(aw.value) || 10, id: t.id || undefined });
+      row._set = (n, m) => { nm.value = n; mc.value = m; aw.value = 10; };
+      row._name = nm;
       rows.appendChild(row);
+      return row;
     };
+    // (1.3.0) a heard station picked in the sheet: into an empty row if there is one, else a new row; Save settings stores it
+    const pick = (name, mac) => {
+      const empty = Array.from(rows.children).find((r) => { const g = r._get(); return !g.name && !g.mac; });
+      const row = empty || addRow({});
+      row._set(name, mac);
+      row._name.focus();
+      row._name.select();
+      toast('Added ' + mac + ' \u2014 check the name, then Save settings', 'ok');
+    };
+    const maxTracks = ((sc.settings || []).find((f) => f.key === 'tracked') || {}).max_items || 8;
     for (const t of vals.tracked || []) addRow(t);
     const save = h('button.primary', { type: 'submit' }, 'Save settings');
     add(form, [fg, h('div.sub-h', { style: 'margin-top:18px' }, icon('presence'), 'Presence by Wi-Fi: tracked devices'),
       h('div.help', 'Fixed devices only: modern phones and laptops randomise their MAC address, so they cannot be followed this way (and should not be). A device is "here" while heard within its minutes.'),
-      rows, h('button.small', { type: 'button', onclick: () => addRow({}) }, icon('plus'), 'Add a device'),
+      rows, h('div.row.ws-trackadd', h('button.small', { type: 'button', onclick: () => addRow({}) }, icon('plus'), 'Add a device'),
+        h('button.small', { type: 'button', 'data-ws-pick': '', onclick: () => wsPickSheet(ctx, Array.from(rows.children).map((r) => r._get()), maxTracks, pick) },
+          icon('search'), 'Add from heard devices')),
       h('div.card-foot', { style: 'padding-top:4px' }, save)]);
     form.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -5083,6 +5101,80 @@
       });
     });
     return { el: h('div.card.ws-card', h('h2', icon('cog'), 'Settings'), form), update: null };
+  }
+  // (1.3.0) "Add from heard devices": the stations the sniffer heard (x/clients - on this gateway only, for the admin;
+  // nothing new goes to ZIGMon) to pick a tracked device from. A locally administered address (the second hex digit
+  // 2, 6, A or E) is a phone's or laptop's private, randomised one: it changes, so it is marked, sorted last and only
+  // added after "Add anyway". Rows already in the list (saved or not) are marked and cannot be added twice.
+  const WS_PICK_SORT = [['stable', 'Stable addresses first'], ['ago', 'Last seen'], ['rssi', 'Signal']];
+  function wsRandomMac(c) { return !!c.random || /^.[26AE]/i.test(c.mac || ''); }
+  function wsMacKey(m) { return String(m || '').toUpperCase().replace(/[^0-9A-F]/g, ''); }
+  function wsPickName(c) {
+    const n = c.vendor || c.ssid || (c.probes || [])[0] || '';
+    return n.length > 32 ? n.slice(0, 32).trim() : n;
+  }
+  function wsPickSheet(ctx, tracked, maxTracks, pick) {
+    openSheet((p, close) => {
+      const have = new Map();
+      for (const t of tracked) if (t.mac) have.set(wsMacKey(t.mac), t.name || t.mac);
+      const full = tracked.filter((t) => t.name || t.mac).length >= maxTracks;
+      const q = h('input', { type: 'search', placeholder: 'Filter: address, vendor, network', 'aria-label': 'Filter heard devices', autocomplete: 'off', spellcheck: 'false' });
+      const sort = h('select', { 'aria-label': 'Sort' }, WS_PICK_SORT.map(([k, l]) => h('option', { value: k }, l)));
+      const hide = h('input.toggle', { type: 'checkbox', 'aria-label': 'Hide those already tracked' });
+      const status = h('div.help.ws-pick-st', 'Loading...');
+      const list = h('div.list.learn-list.ws-pick');
+      const refresh = h('button', { type: 'button' }, icon('refresh'), 'Refresh');
+      let items = [], probesShown = false, armed = '';
+      add(p, [h('h2', 'Add from heard devices'),
+        h('p.lead', 'The stations this sniffer has heard. Pick a fixed device (a TV, a printer, a console); it fills a row below, and Save settings keeps it.'),
+        h('div.help.ws-pick-why', icon('info'), ' Addresses whose second hex digit is 2, 6, A or E are locally administered: phones and laptops make up such a private address per network and change it, so they cannot be tracked. Shown on this gateway only - nothing here is sent to ZIGMon.'),
+        full ? banner('warn', 'alert', maxTracks + ' tracked devices at most: remove one first.') : null,
+        h('div.ws-bar.ws-pick-bar', h('label.ws-search', icon('search'), q), sort),
+        h('label.learn-filter', hide, h('span', 'Hide those already tracked')),
+        status, list, h('div.actions', refresh, h('button.primary', { type: 'button', onclick: close }, 'Done'))]);
+      const draw = () => {
+        const words = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const key = sort.value;
+        let shown = items.filter((c) => !(hide.checked && have.has(wsMacKey(c.mac))));
+        if (words.length) shown = shown.filter((c) => { const t = [c.mac, c.vendor, c.ssid, c.bssid].concat(c.probes || []).filter(Boolean).join(' ').toLowerCase(); return words.every((w) => t.includes(w)); });
+        const byAgo = (a, b) => (a.ago || 0) - (b.ago || 0), byRssi = (a, b) => (b.rssi || -200) - (a.rssi || -200);
+        shown.sort(key === 'rssi' ? byRssi : key === 'ago' ? byAgo : (a, b) => (wsRandomMac(a) - wsRandomMac(b)) || byAgo(a, b));
+        clear(list);
+        const nRand = items.filter(wsRandomMac).length;
+        status.textContent = !items.length ? '' : items.length + ' heard (' + (items.length - nRand) + ' with a stable address, ' + nRand + ' randomised)' + (shown.length < items.length ? ', ' + shown.length + ' shown' : '') + '.';
+        if (!shown.length) { list.appendChild(h('div.item', h('span.dim', items.length ? 'Nothing matches.' : ctx.ws.st && ctx.ws.st.enabled === false ? 'The sniffer is off: switch the Wi-Fi mode to Sniffer (Wi-Fi page) and let it listen for a while.' : 'No stations heard yet. A device that only sends data frames is heard with "Data frame headers" on.'))); return; }
+        for (const c of shown) list.appendChild(wsPickRow(c, have.get(wsMacKey(c.mac)), full, probesShown, armed === c.mac, () => { armed = c.mac; draw(); }, () => { close(); pick(wsPickName(c), c.mac); }));
+      };
+      const load = () => withBusy(refresh, async () => {
+        const d = await api('/m/wifisniff/x/clients');
+        items = d.items || [];
+        probesShown = !!d.probes_shown;
+        if (d.running === false && !items.length) status.textContent = 'The sniffer is not running.';
+        draw();
+      });
+      q.addEventListener('input', draw);
+      sort.addEventListener('change', draw);
+      hide.addEventListener('change', draw);
+      refresh.addEventListener('click', load);
+      load();
+    });
+  }
+  function wsPickRow(c, trackedAs, full, probesShown, armed, arm, go) {
+    const rnd = wsRandomMac(c);
+    const net = c.bssid ? 'On ' + (c.ssid ? '"' + c.ssid + '" (' + c.bssid + ')' : c.bssid) : 'Not associated';
+    const seen = [c.rssi ? dbm(c.rssi) : 'signal -', c.ch ? 'ch ' + c.ch : '', (c.frames || 0) + ' frame' + (c.frames === 1 ? '' : 's'), 'seen ' + (c.ago < 5 ? 'now' : wsAgo(c.ago) + ' ago')].filter(Boolean).join(' · ');
+    const probes = probesShown && c.probes && c.probes.length ? h('div.s', 'Searches for: ' + c.probes.join(', ')) : null;
+    let right;
+    if (trackedAs) right = badge('tracked: ' + trackedAs, 'ok');
+    else if (full) right = null;
+    else if (!rnd) right = h('button.small.primary', { type: 'button', onclick: go }, icon('plus'), 'Add');
+    else if (!armed) right = h('button.small', { type: 'button', onclick: arm }, 'Add anyway...');
+    else right = h('button.small.danger', { type: 'button', onclick: go }, icon('plus'), 'Add anyway');
+    return h('div.item.ws-pick-row' + (rnd ? '.rot' : '') + (trackedAs ? '.dimmed' : ''), { 'data-mac': c.mac },
+      h('div.ws-pick-main', h('div.t', h('span.mono', c.mac), ' ', rnd ? h('span.chip.warn', 'random — changes, can\'t be tracked') : c.vendor ? h('span.dim', c.vendor) : null),
+        h('div.s', net), probes, h('div.s', seen),
+        armed && !trackedAs ? h('div.s.warn-t', 'This address is made up by the device and changes (per network, often every day or two): the tracked device would soon be "away" for good.') : null),
+      h('div.ws-pick-side', bars(c.rssi), right));
   }
   async function lrRefresh(ctx, force) {
     const d = await api('/m/lightremote').catch(() => null);

@@ -583,10 +583,14 @@ class Sniff : public Module {
     }
     bool sharedChanged = s.shareMacs != set_.shareMacs || s.presence != set_.presence || nt != nTracks_ ||
                          memcmp(tr, tracks_, sizeof(Track) * nt) != 0;
+    if (!store(s, tr, nt)) {
+      err = "the settings could not be stored (NVS full or out of memory): nothing changed, try again";
+      LOGE(MOD, "settings not stored: NVS refused");
+      return false;
+    }
     set_ = s;
     memcpy(tracks_, tr, sizeof tracks_);
     nTracks_ = nt;
-    save();
     if (g_active) {
       DbLock l;
       applyConfig();
@@ -886,13 +890,17 @@ class Sniff : public Module {
     g_db.setTracks(tracks_, nTracks_);
   }
 
-  void save() {
+  void save() { store(set_, tracks_, nTracks_); }
+  // Writes the settings and the tracked devices: false when NVS refused (full, or no memory to open it) - then
+  // settingsSet() reports it instead of "Saved" and keeps what is stored (a restart would bring that back).
+  static bool store(const Set& s, const Track* tr, size_t nt) {
     Preferences p;
-    if (!p.begin(NVS, false)) return;
-    p.putBytes("cfg", &set_, sizeof set_);
-    if (nTracks_) p.putBytes("trk", tracks_, nTracks_ * sizeof(Track));
-    else p.remove("trk");
+    if (!p.begin(NVS, false)) return false;
+    bool ok = p.putBytes("cfg", &s, sizeof s) == sizeof s;
+    if (ok && nt) ok = p.putBytes("trk", tr, nt * sizeof(Track)) == nt * sizeof(Track);
+    else if (ok && p.isKey("trk")) ok = p.remove("trk");
     p.end();
+    return ok;
   }
 
   void chipText(char* out, size_t cap) const {
@@ -1206,6 +1214,7 @@ class Sniff : public Module {
         if (a && a->info.ssid[0]) r["ssid"] = a->info.ssid;
       }
       r["rssi"] = x.frames ? x.rssi16 / 16 : 0;
+      if (x.ch) r["ch"] = x.ch;   // the channel it was last heard on (the tracked-devices picker shows it)
       r["fps"] = r1(x.fps);
       r["frames"] = x.frames;
       r["bytes"] = x.bytes;

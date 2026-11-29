@@ -1807,7 +1807,17 @@ Stránka **Wi-Fi sniffer** (vlastní modul, zapíná ho tento režim) má zálo�
   heslo správce, odkaz platí jednou.
 - **Nastavení**: kanály, prahy, přepínače a **přítomnost podle Wi-Fi**: pevná zařízení (televize, tiskárna,
   konzole) podle MAC adresy jako entity přítomnosti v ZIGMonu. Moderní telefony a notebooky mění adresu pro každou
-  síť, takže je takto sledovat nejde.
+  síť, takže je takto sledovat nejde. Tlačítko **Add from heard devices** ukáže stanice, které sniffer slyšel
+  (adresa, výrobce, síť, ke které je připojena, hledané sítě při zapnutém *Show probe requests*, signál, kanál,
+  počet rámců, kdy naposledy), s filtrem a řazením (nejdřív stálé adresy, podle posledního slyšení, podle signálu).
+  Náhodná adresa (lokálně spravovaná: druhá hexadecimální číslice je 2, 6, A nebo E) je označena *random - changes,
+  can't be tracked* a přidá se až po *Add anyway*; zařízení, které už v seznamu je, je označené (nebo skryté).
+  Výběr vyplní řádek (jméno podle výrobce nebo sítě, dá se změnit; 10 minut) a uloží ho *Save settings*. Seznam
+  zůstává v bráně (webová relace správce) – do ZIGMonu nejde nic nového. Pojme posledních 128 stanic na
+  SLZB-06Mg26U (384 s větší PSRAM, 48 bez ní): časem se nemažou, ale když je plný, uvolní místo ta slyšená nejdávněji,
+  takže kde chodí hodně telefonů, může tiché zařízení vypadnout – po jeho vysílání stiskněte *Refresh*. Zařízení,
+  které posílá jen datové rámce, je slyšet se zapnutým *Data frame headers*. Seznam zařízení, která ZIGMon už má
+  (11.11), se porovnává jen s adresami Bluetooth, proto ho výběr nepoužívá.
 
 ZIGMon dostane diagnostické senzory (viděné přístupové body a stanice, nejrušnější a nejklidnější kanál, vytížení
 vašeho kanálu, upozornění) – **jen počty**: adresy stanic a hledané sítě jen s přepínačem *Send station MACs to

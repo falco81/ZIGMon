@@ -1049,6 +1049,20 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
 .ws-track { display: grid; grid-template-columns: 1fr 200px 110px auto; gap: 8px; align-items: center; }
 .ws-away { display: flex; align-items: center; gap: 6px; }
 .ws-away input { width: 70px; }
+.ws-trackadd { gap: 8px; flex-wrap: wrap; }
+.ws-pick-bar { flex-wrap: wrap; }
+.ws-pick-bar .ws-search { flex: 1 1 220px; }
+.ws-pick-bar select { width: auto; flex: 0 1 auto; }
+.ws-pick-main .mono { white-space: nowrap; }
+.ws-pick-why { margin: 0 0 12px; }
+.ws-pick-why svg { width: 15px; height: 15px; vertical-align: -3px; }
+.ws-pick-st { margin: 6px 0 10px; }
+.ws-pick { max-height: 52vh; overflow-y: auto; }
+.ws-pick .item.ws-pick-row { align-items: flex-start; }
+.ws-pick-main { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.ws-pick-main .t { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.ws-pick-main .warn-t { color: var(--warn); margin-top: 4px; }
+.ws-pick-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex: none; }
 @media (max-width: 600px) {
   .ws-track { grid-template-columns: 1fr 1fr; }
   .ws-table :is(th, td) { padding: 7px 8px; }
