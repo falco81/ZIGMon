@@ -144,7 +144,12 @@ nebo na úvodní stránce webu, která je otevřená jen **10 minut po startu** 
 Stránky: **Přehled** (Wi-Fi, čas, ZIGMon, moduly, poslední akce), **Wi-Fi** (hledání sítí),
 **Network** (adresa, DNS, hostname, rádio, čas, testy sítě: kap. 8b), **ZIGMon** (párování,
 otisk, zrušení), stránka každého **modulu** a **Systém** (paměť, jména, heslo, log, restart,
-tovární nastavení). Rozložení využije i široký monitor (až 1400 px, na střed) a na telefonu je
+tovární nastavení). (1.1.1) Karta **Storage** na stránce Systém ukáže flash (velikost, režim,
+rychlost), mapu oddílů a tabulku oddílů (název, typ/podtyp, offset, velikost), u každého slotu
+aplikace, který běží a kam půjde další aktualizace, verzi a velikost obrazu proti velikosti slotu
+a stav (platný / na zkoušku / neplatný), obsazené položky NVS z celkového počtu a počet jmenných
+prostorů a velikost datového oddílu (oddíl FAT je „not used“: firmware žádný souborový systém
+nepřipojuje). ZIGMon dostane totéž v `GET /zigmon/v1/firmware` (PROTOCOL.md 10.5). Rozložení využije i široký monitor (až 1400 px, na střed) a na telefonu je
 v jednom sloupci. Na stránce modulu má každá entita ovládání podle svého typu: volbu pro
 `select`, jezdec pro `number`, přepínač pro `switch`.
 

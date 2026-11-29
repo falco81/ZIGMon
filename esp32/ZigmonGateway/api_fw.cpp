@@ -7,6 +7,7 @@
 #include "core_json.h"
 #include "core_log.h"
 #include "core_ota.h"
+#include "core_storage.h"
 #include "core_util.h"
 #include "gw_config.h"
 
@@ -19,9 +20,11 @@ void okRebooting(https::Response& r) { r.body = "{\"ok\":true,\"rebooting\":true
 
 void fail(https::Response& r, int st, const String& err) { https::error(r, st, err.length() ? err.c_str() : "failed"); }
 
-void statusOut(https::Response& r) {
+// (1.1.1) withStorage: GET /zigmon/v1/firmware also carries the partitions (PROTOCOL.md 10.5).
+void statusOut(https::Response& r, bool withStorage = false) {
   JsonDocument d(jsonAlloc());
   ota::status(d.to<JsonObject>());
+  if (withStorage) storage::toJson(d["storage"].to<JsonObject>());
   serializeJson(d, r.body);
 }
 
@@ -66,7 +69,7 @@ bool fwRoute(const char* sub, bool post, JsonObjectConst in, ota::By by, const c
     return ghupdate::webRoute(sub + 7, post, in, r);
   if (!*sub) {
     if (post) return false;
-    statusOut(r);
+    statusOut(r, by == ota::By::Zigmon);
     return true;
   }
   if (!post) return false;

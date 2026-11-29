@@ -163,7 +163,12 @@ the CLI command `webinit`). 8-64 characters; it is stored only as PBKDF2-HMAC-SH
 Pages: **Overview** (Wi-Fi, time, ZIGMon, modules, recent activity), **Wi-Fi** (scan,
 choose), **Network** (address, DNS, hostname, radio, time, network tests: section 8b), **ZIGMon**
 (pair, fingerprint, unpair), one page per **module**, and **System** (memory, names, password,
-log, reboot, factory reset). The layout fills a wide screen (up to 1400 px, centred) and becomes a
+log, reboot, factory reset). (1.1.1) System's **Storage** card shows the flash (size, mode, speed),
+a map of its partitions and the partition table (label, type/subtype, offset, size), each app slot
+(running, next update, the version and the image's size against the slot, valid / on trial /
+invalid), NVS entries used of total and the namespaces, and the data partition's size (the FAT
+partition is "not used": the firmware mounts no file system); ZIGMon gets the same in
+`GET /zigmon/v1/firmware` (PROTOCOL.md 10.5). The layout fills a wide screen (up to 1400 px, centred) and becomes a
 single column on a phone. On a module's page each entity has a control of its type: a choice
 for a `select`, a slider for a `number`, a toggle for a `switch`.
 
@@ -878,6 +883,7 @@ python3 tools/esp32-embed-web.py   # after editing web/: regenerates web_assets.
 python3 esp32/tests/webmock.py 8099   # the web UI against fake data at http://127.0.0.1:8099/
 python3 esp32/tests/webmock.py 8099 ble   # (1.1.0) BLE sensors and presence on ("ble-empty": on, nothing added)
 python3 test/mockesp.py 20361 --fw110  # (1.1.0) ZIGMon's fake gateway with the module switch and the BLE modules
+python3 test/review5601_esp32_storage.py   # (1.1.1) the System page's Storage card (Playwright, webmock)
 ```
 
 (1.1.0) `tests/test_ble.cpp` checks the BLE sensor formats against advertisement byte vectors
@@ -897,7 +903,9 @@ NTP lists, POSIX time zones and every preset, date/time formats, TX power, TLS e
 the safe-apply timer; (1.0.3) the firmware marker built at compile time and found across chunk
 boundaries, version compare and downgrade detection, the image header check, chunk offsets, the
 1 MB/min rate bucket, the trial timer and the rollback's boot decision, a signed 16 KB binary
-chunk, the remote configuration's field checks and error mapping, the generated password; 1.1.0, in
+chunk, the remote configuration's field checks and error mapping, the generated password; (1.1.1) in
+`test_storage.cpp` the partition names and kinds, the app image's size from its headers (made-up
+images and the released `esp32/dist/` one) and an app slot's state; 1.1.0, in
 `test_irrf.cpp`: raw IR timing packing and its caps, the code text forms and records, the climate
 state machine and its NVS record, the binary_sensor hold, the repeat filter, on/off pair matching,
 the ir/rf433 settings checks, the /config list lines and the pin registry) against a vendored SHA-256/SHA-1, asserting the
@@ -925,7 +933,8 @@ the chip and the install rules. `run.sh` also checks that the release key compil
 
 Source map: `core_*` is the core (config, net, crypto, cert, https, auth, pairing, events, CLI,
 log, jobs, BLE task, registry, signal; 1.0.2: `netcfg` the portable settings checks, `settings`
-the JSON sections, `nettest` the network tests, `worker` the network worker, `memdiag` memory; 1.0.3: `ota` the updates and the rollback, `otalogic` their portable rules,
+the JSON sections, `nettest` the network tests, `worker` the network worker, `memdiag` memory; 1.1.1:
+`storage` the flash and its partitions, `partlogic` their portable rules; 1.0.3: `ota` the updates and the rollback, `otalogic` their portable rules,
 `marker` the firmware marker, `cfgschema` the remote configuration's fields; 1.1.0: `pins` the pin
 registry, `ed25519` signature verification, `ghlogic` and `ghupdate` the updates from GitHub), `api_*` the request handlers
 (1.0.3: `api_fw` the updates, `api_config` the remote configuration), `mod_*` the modules,

@@ -74,6 +74,7 @@
     minus: 'M5 12h14',
     thermo: 'M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z',
     wave: 'M2 12c2-4 4-4 6 0s4 4 6 0 4-4 6 0M2 18c2-4 4-4 6 0s4 4 6 0 4-4 6 0',
+    disk: 'M12 8c4.4 0 8-1.3 8-3s-3.6-3-8-3-8 1.3-8 3 3.6 3 8 3zM4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
     bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0',
   };
   function icon(name) {
@@ -926,6 +927,7 @@
       h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)),
         h('div.help', { style: 'margin-top:12px' }, 'SHA-256 of the HTTPS certificate this gateway made for itself. Browsers and ZIGMon show the same when they ask; the CLI command ', h('code', 'fingerprint'), ' too.'),
         h('div.gap'), kv([['Address', h('span.mono', 'https://' + s.hostname + '.local/')]]))),
+      s.storage ? storageCard(s.storage) : null,
       section('Settings'), h('div.grid.g2', names, pwForm),
       section('Log', lvl), log,
       section('Power and reset'), h('div.card.danger-zone',
@@ -954,6 +956,76 @@
         ['TLS (mbedTLS) memory', m.tls_alloc], ['Network worker', m.worker]]),
       (m.tasks || []).length ? h('div.help', { style: 'margin-top:12px' }, 'Stack never used so far: ' + m.tasks.map((t) => t.name + ' ' + KB(t.free)).join(', ')) : null]);
     return c;
+  }
+  // (1.1.1) The flash and its partitions: a map of the whole chip, the app slots, NVS, the rest.
+  function storageCard(st) {
+    const parts = (st.partitions || []).slice().sort((a, b) => a.offset - b.offset);
+    const fl = st.flash || {};
+    const flash = fl.size || parts.reduce((m, p) => Math.max(m, p.offset + p.size), 0);
+    const hex = (n) => '0x' + (n >>> 0).toString(16);
+    const sz = (n) => n >= 1048576 ? +(n / 1048576).toFixed(n % 1048576 ? 1 : 0) + ' MB' : +(n / 1024).toFixed(n % 1024 ? 1 : 0) + ' KB';
+    const kindOf = (p) => 'k-' + (p.kind === 'fs' ? 'fs' + (p.mounted ? '' : '.k-off') : p.kind);
+    // the map: the bootloader and partition table before the first partition, gaps as free
+    const segs = [];
+    let at = 0;
+    for (const p of parts) {
+      if (p.offset > at) segs.push({ label: at === 0 ? 'boot' : 'free', size: p.offset - at, cls: at === 0 ? 'k-boot' : 'k-gap',
+        title: at === 0 ? 'Bootloader and partition table' : 'Not in any partition' });
+      segs.push({ label: p.label, size: p.size, cls: kindOf(p), title: p.label + ' (' + p.type + '/' + p.subtype + ')' });
+      at = Math.max(at, p.offset + p.size);
+    }
+    if (flash > at) segs.push({ label: 'free', size: flash - at, cls: 'k-gap', title: 'Not in any partition' });
+    const map = h('div.st-map', { role: 'img', 'aria-label': 'Flash map' }, segs.map((g) =>
+      h('i.' + g.cls, { style: 'flex-grow:' + g.size, title: g.title + ': ' + sz(g.size) }, g.size / flash > 0.07 ? h('span', g.label) : null)));
+    const legend = h('div.st-legend', segs.filter((g) => g.cls !== 'k-gap' || g.size >= 65536).map((g) =>
+      h('span', h('i.' + g.cls), h('b', g.label), ' ' + sz(g.size))));
+
+    const STATE = { valid: ['Valid', 'ok'], pending_verify: ['On trial', 'warn'], invalid: ['Invalid', 'crit'], new: ['New', 'info'], empty: ['Empty', 'plain'] };
+    const apps = parts.filter((p) => p.kind === 'app');
+    const appRow = (p) => {
+      const stt = STATE[p.state] || [p.state || '?', 'plain'];
+      const pct = p.size ? Math.min(100, Math.round((p.image || 0) / p.size * 100)) : 0;
+      return h('div.st-app' + (p.running ? '.run' : ''),
+        h('div.st-app-h', h('b', p.label), h('span.dim.mono', p.subtype),
+          h('span.st-tags', p.running ? badge('Running', 'info') : null, p.boot && !p.running ? badge('Boots next', 'warn') : null,
+            p.next ? badge('Next update', 'plain') : null, badge(stt[0], stt[1]))),
+        h('div.mem-row', h('span', p.image ? (p.version ? 'v' + p.version : 'Unknown version') : 'No firmware'),
+          h('b', p.image ? sz(p.image) + ' of ' + sz(p.size) + ' (' + pct + '%)' : sz(p.size))),
+        h('div.mem-bar.st-bar' + (pct > 90 ? '.low' : ''), h('i', { style: 'width:' + (p.image ? Math.max(2, pct) : 0) + '%' })));
+    };
+    const appsBox = h('div.st-box', h('div.sub-h', icon('upload'), 'App slots'),
+      apps.length ? apps.map(appRow) : h('div.help', 'No app partition found.'),
+      apps.length === 1 ? h('div.help', 'One app partition: updates over the network need two (ota_0 and ota_1).') : null);
+
+    const n = st.nvs;
+    const np = parts.find((p) => p.kind === 'nvs' && (!n || p.label === n.label));
+    const nvsBox = h('div.st-box', h('div.sub-h', icon('key'), 'NVS (settings)'),
+      n ? [h('div.mem-row', h('span', 'Entries used'), h('b', n.used + ' of ' + n.total + ' (' + (n.used_pct != null ? n.used_pct : Math.round(n.used / n.total * 100)) + '%)')),
+        h('div.mem-bar.st-bar' + (n.available < 32 ? '.low' : ''), h('i', { style: 'width:' + Math.max(2, Math.round(n.used / Math.max(1, n.total) * 100)) + '%' })),
+        kv([['Free entries', n.free + (n.available != null ? ' (' + n.available + ' usable)' : '')], ['Namespaces', String(n.namespaces)],
+          ['Partition', np ? np.label + ', ' + sz(np.size) : n.label]]),
+        h('div.help', { style: 'margin-top:10px' }, 'An entry is 32 bytes; a long text or blob takes several.')]
+        : h('div.help', 'NVS statistics are not available.'));
+
+    const others = parts.filter((p) => p.kind !== 'app' && p.kind !== 'nvs');
+    const what = (p) => p.kind === 'fs' ? (p.fs || p.subtype.toUpperCase()) + ' file system' : p.kind === 'otadata' ? 'Which app slot boots'
+      : p.kind === 'coredump' ? 'Crash dump' : p.kind === 'phy' ? 'Radio calibration' : p.kind === 'nvs_keys' ? 'NVS encryption keys' : p.type + '/' + p.subtype;
+    const dataBox = h('div.st-box', h('div.sub-h', icon('box'), 'Other partitions'),
+      others.length ? h('div.st-list', others.map((p) => h('div.st-item', h('i.st-dot.' + kindOf(p)),
+        h('div.st-item-m', h('b', p.label), h('div.help', what(p))),
+        h('div.st-item-r', h('b', sz(p.size)), p.kind === 'fs' ? (p.mounted && p.used != null
+          ? h('div.help', sz(p.used) + ' used, ' + sz(p.free) + ' free') : h('div.help', 'not used')) : null))))
+        : h('div.help', 'None.'));
+
+    const table = h('details.st-table', h('summary', 'Partition table (' + parts.length + ')'),
+      h('div.st-tw', h('table', h('thead', h('tr', h('th', 'Label'), h('th.st-ty', 'Type'), h('th', 'Offset'), h('th.r', 'Size'))),
+        h('tbody', parts.map((p) => h('tr', h('td', h('i.st-dot.' + kindOf(p)), p.label, h('div.st-ty2.mono', p.type + '/' + p.subtype)),
+          h('td.mono.st-ty', p.type + '/' + p.subtype),
+          h('td.mono', hex(p.offset)), h('td.r', h('span.mono.st-hex', hex(p.size) + ' '), h('span.dim', sz(p.size)))))))));
+
+    const chip = [fl.mode, fl.speed ? Math.round(fl.speed / 1e6) + ' MHz' : ''].filter(Boolean).join(' ');
+    return h('div.card.st-card', h('h2', icon('disk'), 'Storage', h('span.right', badge(sz(flash) + ' flash' + (chip ? ' \u00b7 ' + chip : ''), 'plain'))),
+      map, legend, h('div.grid.g3.st-grid', appsBox, nvsBox, dataBox), table);
   }
   function factoryReset() {
     openSheet((p, close) => {

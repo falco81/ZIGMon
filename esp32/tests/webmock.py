@@ -14,7 +14,9 @@ state), "irrf-learn" (the same, learning, with captures); (1.0.3, the Firmware p
 (ZIGMon sending an update), "fw-pending" (a new firmware on trial), "fw-request" (an install asked
 of ZIGMon), "fw-none" (nothing offered), "fw-nota" (no second app partition); (1.1.0) "fw-github"
 (updates from GitHub on, a newer version seen there; Install downloads it and restarts), "fw-github-error"
-(on, the last check refused for its signature). An upload from the
+(on, the last check refused for its signature). (1.1.1) The System page's Storage card: the partitions of the 16 MB
+scheme, the app slots following the Firmware state ("fw-pending": the running one on trial, "fw-nota": one factory
+app partition and a SPIFFS one), NVS nearly full in "lowmem". An upload from the
 page really goes through begin / chunk / finish here (checked as the gateway checks it, with the
 fake image builder of test/mockesp.py: `python3 test/mockesp.py --image 1.0.4 /tmp/fw.bin`), then
 "restarts" into the new version on trial. FW_CHUNK_DELAY (s) slows each chunk down.
@@ -200,6 +202,42 @@ def fw_status():
     else:
         FW['progress'] = 100 if FW['state'] != 'idle' else 0
     return dict(FW, ok=True)
+
+
+# (1.1.1) the flash and its partitions (core_storage.cpp): the 16 MB scheme of the released build,
+# "16M Flash (3MB APP/9.9MB FATFS)" (app3M_fat9M_16MB.csv), the app slots following FW.
+IMAGE_SIZES = {'1.0.2': 1271808, '1.0.3': 1306624, '1.0.4': 1318912, '1.1.0': 1997472, '1.1.1': 2009440}
+
+
+def storage():
+    run, oth = FW['running'], FW['other']
+    upd = FW['state'] in ('receiving', 'verifying')
+    parts = [{'label': 'nvs', 'type': 'data', 'subtype': 'nvs', 'kind': 'nvs', 'offset': 0x9000, 'size': 0x5000},
+             {'label': 'otadata', 'type': 'data', 'subtype': 'ota', 'kind': 'otadata', 'offset': 0xe000, 'size': 0x2000}]
+    for k, label in enumerate(('app0', 'app1')):
+        x = {'label': label, 'type': 'app', 'subtype': 'ota_%d' % k, 'kind': 'app', 'offset': 0x10000 + k * 0x300000, 'size': 0x300000}
+        if label == run['partition']:
+            x.update(running=True, boot=FW['state'] != 'rebooting', next=False, version=run['version'],
+                     image=IMAGE_SIZES.get(run['version'], 1990000), state='pending_verify' if FW['state'] == 'pending_verify' else 'valid')
+        elif oth is None and MODE == 'fw-nota':
+            continue
+        else:
+            ver = (oth or {}).get('version', '')
+            x.update(running=False, boot=FW['state'] == 'rebooting', next=True, version='' if upd else ver,
+                     image=0 if upd or not ver else IMAGE_SIZES.get(ver, 1300000),
+                     state='empty' if upd or not ver else 'valid' if oth.get('valid') else 'invalid')
+        parts.append(x)
+    if MODE == 'fw-nota':      # one app partition, no OTA: the factory slot
+        parts[-1].update(label='factory', subtype='factory', size=0x600000)
+        parts += [{'label': 'spiffs', 'type': 'data', 'subtype': 'spiffs', 'kind': 'fs', 'offset': 0x610000, 'size': 0x9E0000, 'fs': 'SPIFFS', 'mounted': False}]
+    else:
+        parts.append({'label': 'ffat', 'type': 'data', 'subtype': 'fat', 'kind': 'fs', 'offset': 0x610000, 'size': 0x9E0000, 'fs': 'FAT', 'mounted': False})
+    parts.append({'label': 'coredump', 'type': 'data', 'subtype': 'coredump', 'kind': 'coredump', 'offset': 0xFF0000, 'size': 0x10000})
+    # 5 pages of 126 entries; one page is kept free for garbage collection
+    nvs = {'label': 'nvs', 'used': 214, 'free': 416, 'available': 290, 'total': 630, 'namespaces': 9, 'used_pct': 34}
+    if MODE == 'lowmem':
+        nvs.update(used=571, free=59, available=0, used_pct=91)
+    return {'flash': {'size': 16777216, 'mode': 'QIO', 'speed': 80000000}, 'partitions': parts, 'nvs': nvs}
 
 
 # (1.1.0) updates from GitHub (core_ghupdate.cpp): off by default; "fw-github" has them on and a newer
@@ -1124,7 +1162,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': True, 'fw': FW['running']['version'], 'model': 'esp32s3', 'cores': 2, 'revision': 2, 'flash': 16777216, 'psram': 8388608,
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
-                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM})
+                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM, 'storage': storage()})
         if p == '/net':
             if body is not None:
                 changed = any(body.get(k) != NET.get(k) for k in ('mode', 'ip', 'mask', 'gw', 'dns_mode', 'dns1', 'dns2', 'tx_power') if k in body)
