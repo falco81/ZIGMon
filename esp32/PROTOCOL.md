@@ -912,9 +912,15 @@ Nothing in 11.1-11.8 changes. A ZIGMon before 5.61 shows a `light` read-only (an
    `detect` (GET; POST `{"mode":"detect"|"sniff"|"listen"|"off","sniff"?,"clear"?}` →
    `{"mode","left_s","heard":[...],"sniff":[...],"captures":[...]}`), `clone {"heard"}`, `remote {...}`,
    `remote_delete {"id"}`, `pair {"entity","unpair"?,"next"?}` (`next`: the next BLE variant), `save_key`,
-   `key`, `key_delete`, `test {"capture"|"key"}`, `radio_test` (POST starts the nRF24 again; GET
-   `{"running","ok","text"}`: "nRF24L01+ (or compatible) found on SCK12/MISO13/MOSI11 CE16 CSN17", or what
-   to check). CLI: `lightremote info|on|off`, `lightremote detect|sniff [stop]`,
+   `key`, `key_delete`, `test {"capture"|"key"}`, `radio_test` (POST starts the nRF24 again and tests it end
+   to end, ~2 s on the loop task; GET `{"running","ok","text"}`: "nRF24L01+ (or compatible) found on
+   SCK12/MISO13/MOSI11 CE16 CSN17. CE, transmitter and receiver work.", or the first failing step; once a test
+   ran also `"done":true,"steps":[{"step":"spi"|"ce_tx"|"rx"|"power","label","level":"ok"|"warn"|"fail"|"skip",
+   "text"}],"tx":{"result":"ok"|"no_ce"|"ce_high"|"lost","ch","us","status","fifo_status","ce"},"rx":{"verdict":
+   "ok"|"no_rpd"|"deaf"|"ok_no_wifi"|"deaf_no_wifi","wifi","wifi_channel","from","to","samples","rpd_hits",
+   "noise","listen_ms"},"measure":"rpd"|"noise"`: one packet sent with a CE pulse - TX_DS proves CE, still in
+   the TX FIFO is CE not reaching the chip; RPD hits and promiscuous noise captures on the own Wi-Fi's
+   channels ±10 MHz, all channels on Ethernet). CLI: `lightremote info|on|off`, `lightremote detect|sniff [stop]`,
    `lightremote pair <entity> [unpair]`, `lightremote do <entity> <action> [attr value]`.
 8. **ZIGMon (5.61)** takes the type `light`: a device of kind Light (its history: `brightness`,
    `color_temp`, `kelvin`, `hue`, `power` as yes/no), a card with its switch, brightness, colour temperature
@@ -935,9 +941,11 @@ Nothing in 11.1-11.8 changes. A ZIGMon before 5.61 shows a `light` read-only (an
    `n, mac, random, rssi, rssi_max, base, press, base_10s, press_10s, burst, new, data, company?, mfr?, uuid?,
    svc?, name?, payloads, changes` - byte indexes) and, sniffing, `"raw"` (`groups`, `changes`, `counts` as
    below). Calls: `diag` (GET; POST `{"mode"?:"activity"|"target"|"off","channels"?:[ch,...] (target, 1-4),
-   "phase"?:"base"|"press","dwell_us"?:200-5000}`) → `{"mode","left_s","phase","base_left_s","nrf24","plus",
+   "phase"?:"base"|"press","dwell_us"?:200-5000,"measure"?:"auto"|"rpd"|"noise"}`) → `{"mode","left_s","phase",
+   "base_left_s","nrf24","plus","measure" (the setting),"radio_test" (as `radio_test`'s, `{"done":false}` before one),
    "wifi_channel","radio":{"read","after","ch","rate","ok","wrong"?,"why"?,"regs":{"CONFIG":"0b",...}},
-   "activity":{"phase","sweeps":[base,press],"dwell_us","threshold_dbm":-64,"level":[126],"base":[126],
+   "activity":{"phase","measure":"rpd"|"noise" (noise: promiscuous captures per channel, for an RPD-less clone;
+   auto follows the last test),"silent" (every channel 0 after >= 10 baseline sweeps: a deaf receiver),"sweeps":[base,press],"dwell_us","threshold_dbm":-64,"level":[126],"base":[126],
    "press":[126] (hits per 1000 sweeps),"flags":"qbmp..." (quiet, busy, more / only while pressing),
    "channels":[{"ch","mhz","flag","base","press","wifi"?,"ble_adv"?}],"wifi":[{"wifi","from","to","own"}],
    "ble_adv":[2,26,80]},"target":{"channels","dwell_ms","listen_ms":[base,press],"rx","known",

@@ -3,7 +3,10 @@
 
 #if GW_WITH_LIGHTREMOTE
 
+#include <WiFi.h>
+
 #include "ble_adv.h"
+#include "lwip/sockets.h"
 
 namespace gw {
 namespace lr {
@@ -45,8 +48,10 @@ void regsOut(const RegDump& d, JsonObject o) {
   hexTo(r, "RX_ADDR_P1", d.p1, 5);
 }
 
-void activityOut(const Activity& a, JsonObject o, int ownWifi, uint16_t dwellUs) {
+void activityOut(const Activity& a, JsonObject o, int ownWifi, uint16_t dwellUs, uint8_t measure) {
   o["phase"] = a.phase == PH_PRESS ? "press" : "base";
+  o["measure"] = measureName(measure);   // rpd: the power detector; noise: promiscuous captures (an RPD-less clone)
+  o["silent"] = allSilent(a);            // every channel 0 after the baseline: a deaf receiver
   JsonArray sw = o["sweeps"].to<JsonArray>();
   sw.add(a.sweeps[0]); sw.add(a.sweeps[1]);
   o["dwell_us"] = dwellUs;
@@ -88,6 +93,72 @@ void activityOut(const Activity& a, JsonObject o, int ownWifi, uint16_t dwellUs)
   }
   JsonArray ba = o["ble_adv"].to<JsonArray>();
   ba.add(2); ba.add(26); ba.add(80);
+}
+
+void testOut(const RadioTest& t, JsonObject o) {
+  o["done"] = t.done;
+  if (!t.done) return;
+  char b[320];
+  o["ok"] = testSummary(t, b, sizeof b);
+  o["text"] = b;
+  JsonArray st = o["steps"].to<JsonArray>();
+  for (int s = 0; s < N_STEPS; s++) {
+    JsonObject x = st.add<JsonObject>();
+    uint8_t lv = testStep(t, s, b, sizeof b);
+    x["step"] = stepName(s);
+    x["label"] = stepLabel(s);
+    x["level"] = levelName(lv);
+    x["text"] = b;
+  }
+  if (!t.spi) return;
+  JsonObject tx = o["tx"].to<JsonObject>();
+  tx["result"] = txName(t.tx.res);
+  tx["ch"] = t.txCh;
+  tx["us"] = t.tx.us;
+  char hx[4];
+  snprintf(hx, sizeof hx, "%02x", t.tx.status);
+  tx["status"] = hx;
+  snprintf(hx, sizeof hx, "%02x", t.tx.fifo);
+  tx["fifo_status"] = hx;
+  tx["ce"] = t.ce;
+  JsonObject rx = o["rx"].to<JsonObject>();
+  rx["verdict"] = rxvName(t.rxv);
+  rx["wifi"] = t.wifi;
+  rx["wifi_channel"] = t.wifiCh;
+  rx["from"] = t.rx.from;
+  rx["to"] = t.rx.to;
+  rx["samples"] = t.rx.samples;
+  rx["rpd_hits"] = t.rx.rpdHits;
+  rx["noise"] = t.rx.pkts;
+  rx["listen_ms"] = t.rx.listenUs / 1000;
+  o["measure"] = measureName(measureFor(t.rxv));
+}
+
+int kickOpen() {
+  if (WiFi.status() != WL_CONNECTED) return -1;
+  uint32_t gwIp = (uint32_t)WiFi.gatewayIP();
+  if (!gwIp) return -1;
+  int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd < 0) return -1;
+  struct sockaddr_in to;
+  memset(&to, 0, sizeof to);
+  to.sin_family = AF_INET;
+  to.sin_port = htons(9);   // discard
+  to.sin_addr.s_addr = gwIp;
+  if (connect(fd, (struct sockaddr*)&to, sizeof to) != 0) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+void kickSend(int fd) {
+  static uint8_t junk[400];
+  if (fd >= 0) send(fd, junk, sizeof junk, MSG_DONTWAIT);   // a full queue just drops it
+}
+
+void kickClose(int fd) {
+  if (fd >= 0) close(fd);
 }
 
 void countsOut(const VarCounts& c, JsonArray a, bool plus) {

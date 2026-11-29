@@ -21,6 +21,7 @@ class RF24 {
   bool available(void);
   void read(void* buf, uint8_t len);
   bool write(const void* buf, uint8_t len, const bool multicast);
+  void startFastWrite(const void* buf, uint8_t len, const bool multicast, bool startTx = 1);
   void openWritingPipe(const uint8_t* address);
   void openReadingPipe(uint8_t number, const uint8_t* address);
   void closeReadingPipe(uint8_t pipe);
@@ -44,4 +45,6 @@ class RF24 {
   // (the diagnostics read the registers back through a subclass, lr_diagjson.h)
   void read_register(uint8_t reg, uint8_t* buf, uint8_t len);
   uint8_t read_register(uint8_t reg);
+  void write_register(uint8_t reg, const uint8_t* buf, uint8_t len);
+  void write_register(uint8_t reg, uint8_t value);
 };

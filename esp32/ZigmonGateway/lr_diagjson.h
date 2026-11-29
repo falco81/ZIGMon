@@ -32,6 +32,8 @@ class RF24Diag : public RF24 {
     if (cePin >= 0) digitalWrite((uint8_t)cePin, on ? HIGH : LOW);
   }
   void waitUs(uint32_t us) { delayMicroseconds(us); }
+  void wreg(uint8_t r, uint8_t v) { write_register(r, v); }
+  void breathe() { delay(1); }   // "Test radio" takes ~1.5 s on the loop task: the other tasks run meanwhile
 };
 #endif
 
@@ -46,7 +48,14 @@ struct RegDump {
 };
 void regsOut(const RegDump& d, JsonObject o);
 
-void activityOut(const Activity& a, JsonObject o, int ownWifi, uint16_t dwellUs);
+void activityOut(const Activity& a, JsonObject o, int ownWifi, uint16_t dwellUs, uint8_t measure);
+// "Test radio" (lr_diag.h RadioTest): the steps, what was sent and heard
+void testOut(const RadioTest& t, JsonObject o);
+// The gateway's own Wi-Fi made to send (the receiver test's RPD needs something on the air): a UDP socket
+// to the Wi-Fi gateway's discard port; -1 when the station is not connected.
+int kickOpen();
+void kickSend(int fd);
+void kickClose(int fd);
 void countsOut(const VarCounts& c, JsonArray a, bool plus);
 // The groups (and the bytes that change between the real ones of a variant), and (all) every raw capture.
 void rawOut(const RawRing& r, JsonObject o, uint32_t nowMs, size_t maxRaw);

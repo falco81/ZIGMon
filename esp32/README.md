@@ -722,9 +722,43 @@ the top with the antenna pointing up:
 
 These are the module's defaults. The SPI lines (12/13/11) may be the same wires as a CC1101 of the
 `rf433` module: each radio has its own CSN, and the pin registry accepts the shared lines (and
-refuses a pin taken for anything else). **Test radio** on the settings card reads the chip back:
-"nRF24L01+ (or compatible) found on SCK12/MISO13/MOSI11 CE16 CSN17" - or, when nothing answers,
-what to check: CSN and CE swapped, 3.3 V, the capacitor, MISO/MOSI crossed.
+refuses a pin taken for anything else).
+
+**Test radio** on the settings card checks the module end to end, step by step (about 2 s; also in
+*Download diagnostics* as `radio_test`):
+
+1. **SPI** - a register written and read back, and the chip variant: "nRF24L01+ (or compatible)
+   found on SCK12/MISO13/MOSI11 CE16 CSN17", or what to check when nothing answers. This proves
+   CSN, SCK, MOSI and MISO only - **never CE**.
+2. **CE and transmitter** - one test packet: TX mode (auto-ack off, no retries, ch 100), the payload
+   into the TX FIFO with CE low, then a 15 µs CE pulse and STATUS polled for TX_DS. TX_DS proves CE,
+   the PLL and the transmitter. The packet still in the TX FIFO says **CE (module pin 3) does not
+   reach the chip**; a packet that goes before the pulse says CE is high on its own (pin 3 on 3.3 V).
+3. **Receiver** - about 1 s on the nRF24 channels of the gateway's own Wi-Fi channel (±10 MHz; the
+   gateway sends a few packets to its router meanwhile) counting RPD hits, then about 1 s of the
+   promiscuous trick counting any capture (noise included: a working receiver demodulates noise
+   into "packets" now and then). RPD hits: it hears. No RPD hit but noise captures: a clone without
+   a working power detector - **Channel activity** then counts noise captures per channel instead
+   (*Auto*; *RPD* / *Noise* choose by hand). Neither: the receiver hears nothing, not even the
+   gateway's own Wi-Fi a few cm away. On Ethernet without Wi-Fi the own-Wi-Fi part is skipped (and
+   says so); it then listens on all channels.
+4. **Power supply** - nothing is measured, a hint: it transmits but does not receive usually means a
+   noisy or weak 3.3 V.
+
+Channel activity says the same from the other side: when after the baseline every one of the 126
+channels is 0, the own Wi-Fi's included, it shows a red **"The receiver hears nothing at all - run
+Test radio"** instead of an empty chart.
+
+| Symptom (Test radio / Channel activity) | Cause | Fix |
+|---|---|---|
+| SPI: nothing answers | CSN and CE swapped, MISO/MOSI crossed, no 3.3 V, a loose wire | the wiring table above; 3V3 and GND at the module |
+| SPI found, **CE: the packet stays in the TX FIFO** (no TX_DS); the receiver hears nothing; activity all 0 | CE (module pin 3) does not reach the chip: a loose Dupont wire, the wrong GPIO, pin 3 and 4 confused | the wire from pin 3 to the CE GPIO set (16); measure continuity; set the CE field to where it really goes |
+| CE: sent **before the pulse** | CE wired to 3.3 V or shorted to VCC | CE to its GPIO; the module can not leave RX for standby otherwise |
+| CE works, **the receiver hears nothing** (not even the own Wi-Fi) | a noisy or weak 3.3 V: the PLL / LNA fail while SPI still works | a 10 µF (to 47 µF) capacitor across VCC-GND **right at the module**; short supply wires; another 3V3 pin |
+| The same with a **PA+LNA** module (external antenna) | it draws more than the DevKit's 3.3 V gives | its own 3.3 V regulator (AMS1117-3.3 from 5 V, 10 µF on both sides), *Transmit power* High not Max |
+| No RPD hit, but noise captures | a clone (Si24R1 and others) without a working power detector | nothing to fix: Channel activity counts noise captures (*Auto*) |
+| SETUP_AW reads 01 after the set-up | a clone without the 2-byte address of the promiscuous trick | the XN297 and Mi-Light variants still work |
+| CE broken or deaf after every fix | a dead or fake module | another module (a clone of another maker) |
 
 - **3.3 V only**: its pins are not 5 V tolerant.
 - **The capacitor** matters: the radio draws short peaks the DevKit's 3.3 V regulator does not
@@ -765,7 +799,9 @@ and **not yet verified** with this module), the module's page has a **Radio diag
 
 1. **Channel activity** sweeps channels 0-125 again and again with the nRF24's Received Power
    Detector (RPD: more than -64 dBm on the channel; CE high 1 ms per channel, at least 170 µs after
-   each channel change). The first 6 s are a **baseline** - do not touch the remote - then **press and
+   each channel change) - or, for a clone whose RPD does not work (Test radio says so), with the
+   promiscuous trick's captures per channel (*Channel activity measures*: Auto, RPD, Noise). Every
+   channel 0 after the baseline is a deaf receiver (red banner): run **Test radio**. The first 6 s are a **baseline** - do not touch the remote - then **press and
    hold a key**, the remote 10-50 cm from the module's antenna. Channels that light up only while
    pressing (amber) are the remote's; Wi-Fi 1/6/11 (nRF24 channels 12/37/62 ±11, your own Wi-Fi
    marked) and the BLE advertising channels (2, 26, 80) are drawn so they are not mistaken for it.
