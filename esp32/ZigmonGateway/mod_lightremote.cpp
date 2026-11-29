@@ -53,8 +53,12 @@
 #include "irrf_logic.h"
 #include "led_logic.h"
 #include "lr_ble.h"
+#include "lr_diag.h"
+#include "lr_diagjson.h"
 #include "lr_model.h"
 #include "lr_proto.h"
+
+#include <WiFi.h>
 
 #if GW_WITH_RF24
 #include <RF24.h>
@@ -82,8 +86,15 @@ const uint32_t PAIR_BLE_MS = 3000;       // a BLE lamp's pairing window is a few
 const uint16_t PAIR_REPEATS = 100;       // Mi-Light: the zone's ON, long
 const uint8_t SNIFF_CHANNELS = 126;
 
-enum RMode : uint8_t { RM_IDLE = 0, RM_DETECT, RM_SNIFF, RM_LISTEN };
-const char* rmodeName(int m) { return m == RM_DETECT ? "detect" : m == RM_SNIFF ? "sniff" : m == RM_LISTEN ? "listen" : "off"; }
+// RM_ACTIVITY, RM_TARGET: the radio diagnostics (lr_diag.h): the RPD channel sweep, the sniff of chosen channels
+enum RMode : uint8_t { RM_IDLE = 0, RM_DETECT, RM_SNIFF, RM_LISTEN, RM_ACTIVITY, RM_TARGET };
+const char* rmodeName(int m) {
+  return m == RM_DETECT ? "detect" : m == RM_SNIFF ? "sniff" : m == RM_LISTEN ? "listen" : m == RM_ACTIVITY ? "activity"
+         : m == RM_TARGET ? "target" : "off";
+}
+const uint32_t BASE_MS = 6000;           // the diagnostics' baseline window (nothing pressed) before the pressing one
+const uint16_t TARGET_DWELL_MS = 150;    // the targeted sniff: per channel, rate and variant
+const uint32_t BUSY_US = 4000;           // sniffing: how long one loop() polls the radio at most
 
 struct LastR {
   bool have, ok;
@@ -167,6 +178,11 @@ struct Mem {
   Sniff sniff[N_SNIFF];
   Capt capt[N_CAPT];
   Burst burst[N_BURST];
+  // the radio diagnostics (lr_diag.h)
+  dg::Activity act;
+  dg::RawRing raw;
+  dg::VarCounts vc;
+  dg::BleBursts bb;
 };
 
 // ---- NimBLE advertising, 1.4 and 2.x ------------------------------------------------------------------
@@ -196,7 +212,7 @@ class AdvJob : public ble::Job {
 
 // ---- the nRF24L01+ (loop task only) ------------------------------------------------------------------
 #if GW_WITH_RF24
-RF24 g_rf;
+dg::RF24Diag g_rf;   // RF24 with its registers readable (lr_diagjson.h)
 #endif
 
 class Nrf {
@@ -217,6 +233,7 @@ class Nrf {
       return false;
     }
     plus = g_rf.isPVariant();
+    g_rf.cePin = s.ce;
     if (s.irq >= 0) pinMode((uint8_t)s.irq, INPUT_PULLUP);
     g_rf.setAutoAck(false);       // no auto-ack, no dynamic payloads: what clones do alike
     g_rf.disableDynamicPayloads();
@@ -254,18 +271,65 @@ class Nrf {
 #if GW_WITH_RF24
     if (!up) return;
     bus();
-    g_rf.stopListening();
-    g_rf.setChannel(ch);
-    g_rf.setDataRate(rate == RATE_2M ? RF24_2MBPS : rate == RATE_250K ? RF24_250KBPS : RF24_1MBPS);
-    g_rf.setAddressWidth(aw);
-    g_rf.setPayloadSize(len);
-    g_rf.disableCRC();
-    g_rf.setAutoAck(false);
-    g_rf.openReadingPipe(1, addr);
-    g_rf.flush_rx();
-    g_rf.startListening();
+    dg::Listen l;
+    memset(&l, 0, sizeof l);
+    l.ch = ch; l.rate = rate; l.aw = aw; l.len = len;
+    memcpy(l.addr, addr, 5);
+    listenL(l);
 #else
     (void)ch; (void)rate; (void)aw; (void)addr; (void)len;
+#endif
+  }
+  void listenL(const dg::Listen& l) {
+#if GW_WITH_RF24
+    if (!up) return;
+    bus();
+    dg::applyListen(g_rf, l);   // the register order the tests check (lr_diag.h)
+#else
+    (void)l;
+#endif
+  }
+
+  // (diagnostics) RPD samples of the channels from `from` on, dwellUs each, for up to budgetUs: how many
+  size_t rpd(uint8_t from, uint16_t dwellUs, uint32_t budgetUs, bool* hits, size_t cap) {
+#if GW_WITH_RF24
+    if (!up) return 0;
+    bus();
+    uint32_t t0 = (uint32_t)micros();
+    size_t n = 0;
+    while (n < cap && (n == 0 || (uint32_t)micros() - t0 + dwellUs + 60 < budgetUs)) {
+      hits[n] = dg::rpdSample(g_rf, (uint8_t)((from + n) % dg::NCH), dwellUs);
+      n++;
+    }
+    return n;
+#else
+    (void)from; (void)dwellUs; (void)budgetUs; (void)hits; (void)cap;
+    return 0;
+#endif
+  }
+  // RPD now (after a packet: the power on the channel while it came)
+  bool rpdNow() {
+#if GW_WITH_RF24
+    return up && g_rf.testRPD();
+#else
+    return false;
+#endif
+  }
+  // The registers read back after the set-up l, checked against it
+  void regs(dg::RegDump& d, const dg::Listen& l) {
+    memset(&d, 0, sizeof d);
+#if GW_WITH_RF24
+    if (!up) return;
+    bus();
+    for (uint8_t i = 0; i < 0x1E; i++)
+      if (i != dg::R_RX_ADDR_P0 && i != dg::R_RX_ADDR_P1 && i != dg::R_TX_ADDR) d.v[i] = g_rf.reg(i);
+    g_rf.regs(dg::R_RX_ADDR_P0, d.p0, 5);
+    g_rf.regs(dg::R_RX_ADDR_P1, d.p1, 5);
+    d.bad = dg::verifyListen(g_rf, l, d.why, sizeof d.why);
+    d.have = true;
+    d.var = l.var; d.ch = l.ch; d.rate = l.rate;
+#else
+    (void)l;
 #endif
   }
 
@@ -322,8 +386,9 @@ Nrf g_nrf;
 
 // A slot the receiver cycles through.
 struct Slot {
-  uint8_t kind;          // 0 a Mi-Light radio, 1 a raw key's listening, 2 sniff, 3 listen
+  uint8_t kind;          // 0 a Mi-Light radio, 1 a raw key's listening, 2 sniff (and the targeted sniff), 3 listen
   uint8_t idx;           // the radio / the key
+  uint8_t var;           // kind 2: the variant (lr_diag.h Var)
   uint8_t ch, rate, aw, len;
   uint8_t addr[5];
   uint16_t dwell;        // ms
@@ -372,6 +437,8 @@ class Lr : public Module, public blescan::Listener {
     Guard g;
     if (!set_.enabled || !m_) return;
     if (deb_.due(now)) { saveStates(); deb_.saved(now); }
+    if (mode_ != RM_IDLE && mode_ != RM_LISTEN && diagPhase_ == dg::PH_BASE && !phaseManual_ && now - diagStart_ >= BASE_MS)
+      diagSetPhase(dg::PH_PRESS, now);
     if (mode_ != RM_IDLE && mode_ != RM_LISTEN && (int32_t)(now - modeUntil_) >= 0) setMode(RM_IDLE);
   }
 
@@ -722,6 +789,11 @@ class Lr : public Module, public blescan::Listener {
   //      x/save_key {capture, name, remote?, remote_name?, zone, func, counter?}
   //      x/key {id, name?, zone?, func?, counter?}, x/key_delete {id}
   //      x/test {capture} | {key}               send it once
+  // (diagnostics, PROTOCOL.md 11.9.5)
+  // GET  x/diag, x/diag_dump (everything, for a bug report), x/layout {remote}
+  // POST x/diag {mode?: activity|target|off, channels?: [ch], phase?: base|press, dwell_us?}
+  //      x/diag_capture {group} | {burst}     a raw group / a BLE burst as a capture (then x/save_key)
+  //      x/layout_clone {remote, name?, id?, id_from?, id_len?, check?, check_from?, check_at?}
   int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
     if (strcmp(nm, "pins") == 0) {
       JsonArray a = out["pins"].to<JsonArray>();
@@ -783,7 +855,19 @@ class Lr : public Module, public blescan::Listener {
       detectOut(out);
       return 200;
     }
+    if (strcmp(nm, "diag") == 0) {
+      if (post) {
+        int st = diagCall(in, err);
+        if (st) return st;
+      }
+      diagOut(out, false);
+      return 200;
+    }
+    if (strcmp(nm, "diag_dump") == 0) { diagOut(out, true); return 200; }
+    if (strcmp(nm, "layout") == 0) return layoutCall(in, out, err, false);
     if (!post) { err = "POST"; return 405; }
+    if (strcmp(nm, "diag_capture") == 0) return diagCapture(in, out, err);
+    if (strcmp(nm, "layout_clone") == 0) return layoutCall(in, out, err, true);
     if (strcmp(nm, "clone") == 0) return cloneHeard(in, out, err);
     if (strcmp(nm, "remote") == 0) return remoteSave(in, out, err);
     if (strcmp(nm, "remote_delete") == 0) return remoteDelete(in["id"] | "", err);
@@ -893,8 +977,13 @@ class Lr : public Module, public blescan::Listener {
   // ---- the BLE scanner's listener (BLE task, with the gateway lock) ---------------------------------------------
   void onAdvert(const bleadv::Advert& a, uint32_t now) override {
     if (!set_.enabled || !set_.ble || !m_) return;
+    if (mode_ == RM_DETECT || mode_ == RM_SNIFF) {
+      cnt_.bleAdv++;
+      m_->bb.add(a.mac, a.addrType, a.rssi, a.data, a.len, now);
+    }
     bl::Frame f;
     if (bl::parse(a.data, a.len, &f)) {
+      if (mode_ != RM_IDLE) cnt_.bleLamp++;
       uint32_t key = f.id ^ ((uint32_t)f.seq << 24) ^ f.seed ^ ((uint32_t)f.cmd << 8);
       if (!rep_.fresh(key, now, DEDUP_MS)) return;
       Key ks[2];
@@ -966,6 +1055,22 @@ class Lr : public Module, public blescan::Listener {
   size_t nSlots_ = 0, slotI_ = 0;
   uint32_t slotAt_ = 0, sweep_ = 0;
   uint8_t mode0_ = 0xFF;
+  // the radio diagnostics (under the lock; lr_diag.h): what each radio heard, decoded or not
+  struct Cnt {
+    uint32_t rx[N_RADIOS], ok[N_RADIOS];   // Detect: per Mi-Light radio, packets at its sync word / decoded
+    uint32_t sniffRx, sniffKnown;          // Sniff / targeted: captures / recognised
+    uint32_t bleAdv, bleLamp;              // adverts seen while detecting / of a known lamp family
+  };
+  Cnt cnt_{};
+  uint8_t diagPhase_ = dg::PH_BASE;        // the baseline window (nothing pressed), then the pressing one
+  bool phaseManual_ = false;
+  uint32_t diagStart_ = 0;
+  uint8_t tch_[4] = {0};                   // the targeted sniff's channels
+  uint8_t tn_ = 0;
+  uint16_t dwellUs_ = 1000;                // the RPD sweep's dwell per channel
+  bool rpd_ = false;                       // RPD as the packet being handled came
+  dg::RegDump regs_{};                     // the nRF24's registers, read back after a set-up
+  uint32_t regsAt_ = 0;
 
   // ---- ids ------------------------------------------------------------------------------------------------------
   const char* lightEid(size_t ri, uint8_t z, char out[48]) const {
@@ -1348,11 +1453,38 @@ class Lr : public Module, public blescan::Listener {
 
   // ---- Detect, Sniff, Listen -------------------------------------------------------------------------------------------
   void setMode(uint8_t m) {
+    uint32_t now = (uint32_t)millis();
     mode_ = m;
-    modeUntil_ = (uint32_t)millis() + DETECT_MS;
+    modeUntil_ = now + DETECT_MS;
     slotsDirty_ = true;
     if (m == RM_IDLE) cliDetect_ = false;
+    if (m != RM_IDLE && m != RM_LISTEN && m_) diagBegin(m, now);
     bleWant();
+  }
+  // A new run: its baseline window first; what it collects starts empty (the activity stays for the
+  // targeted sniff, and the other way round)
+  void diagBegin(uint8_t m, uint32_t now) {
+    diagPhase_ = dg::PH_BASE;
+    phaseManual_ = false;
+    diagStart_ = now;
+    sweep_ = 0;
+    if (m == RM_ACTIVITY) m_->act.reset();
+    if (m == RM_SNIFF || m == RM_TARGET) { m_->raw.reset(); m_->vc.reset(); }
+    if (m == RM_DETECT || m == RM_SNIFF) { m_->bb.reset(now); memset(&cnt_, 0, sizeof cnt_); }
+    if (m == RM_TARGET) memset(&cnt_, 0, sizeof cnt_);
+  }
+  void diagSetPhase(uint8_t p, uint32_t now) {
+    diagPhase_ = p;
+    if (p == dg::PH_BASE) diagStart_ = now;
+    if (mode_ == RM_ACTIVITY) m_->act.setPhase(p);
+    if (mode_ == RM_DETECT || mode_ == RM_SNIFF) m_->bb.setPhase(p, now);
+    if (p == dg::PH_BASE && (mode_ == RM_SNIFF || mode_ == RM_TARGET)) m_->vc.reset();
+  }
+  // a capture already in the ring (the same variant, rate and first bytes): a packet that repeats
+  bool rawSeen(const Slot& s, const uint8_t* buf) const {
+    for (const auto& x : m_->raw.r)
+      if (x.n && x.var == s.var && x.rate == s.rate && x.len >= dg::PREFIX && !memcmp(x.d, buf, dg::PREFIX)) return true;
+    return false;
   }
   void setListen(const Sniff& s) {
     memset(&listen_, 0, sizeof listen_);
@@ -1537,10 +1669,14 @@ class Lr : public Module, public blescan::Listener {
       }
     }
     JsonArray ca = out["captures"].to<JsonArray>();
-    char code[80];
-    for (const auto& c : m_->capt) {
-      if (!c.n) continue;
-      JsonObject o = ca.add<JsonObject>();
+    for (const auto& c : m_->capt)
+      if (c.n) captureOut(c, ca.add<JsonObject>());
+    detectMore(out, now);
+  }
+
+  void captureOut(const Capt& c, JsonObject o) {
+    char code[80], hx[80];
+    {
       o["n"] = c.n; o["at"] = c.at; o["backend"] = backendName(c.k.backend);
       keyCode(c.k, code, sizeof code);
       o["code"] = code;
@@ -1553,6 +1689,286 @@ class Lr : public Module, public blescan::Listener {
       }
       if (c.match[0]) o["match"] = c.match;
     }
+  }
+
+  // ---- the radio diagnostics (PROTOCOL.md 11.9.5) -------------------------------------------------------------------------
+  // What Detect / Sniff listen on, with which settings, and what each radio heard (decoded or not):
+  // "nothing happens" and "heard something it could not decode" look different.
+  void detectMore(JsonObject out, uint32_t now) {
+    out["phase"] = diagPhase_ == dg::PH_PRESS ? "press" : "base";
+    out["base_left_s"] = diagPhase_ == dg::PH_BASE && !phaseManual_ && mode_ != RM_IDLE && mode_ != RM_LISTEN && now - diagStart_ < BASE_MS
+                             ? (BASE_MS - (now - diagStart_) + 999) / 1000 : 0;
+    JsonArray ls = out["listening"].to<JsonArray>();
+    char t[200];
+    bool nrf = set_.nrf && nrfUp_;
+    if (nrf && mode_ == RM_SNIFF) {
+      uint8_t rates = nrfPlus_ ? 3 : 2;
+      snprintf(t, sizeof t, "nRF24L01+: every channel 0-125 (2400-2525 MHz) at %s, promiscuous (address 00 AA / 00 55, 2 bytes) and the "
+               "XN297 preamble, CRC off, 32-byte payloads, 8 ms each (a round: %u s)", nrfPlus_ ? "1M, 2M and 250k" : "1M and 2M",
+               (unsigned)(SNIFF_CHANNELS * rates * 3 * 8 / 1000 + 1));
+      ls.add(t);
+    } else if (nrf && mode_ == RM_DETECT) {
+      size_t o = (size_t)snprintf(t, sizeof t, "nRF24L01+: the Mi-Light PL1167 sync words at 1M, 4-byte address, CRC off, on ch");
+      for (int i = 0; i < N_RADIOS && o < sizeof t; i++)
+        o += (size_t)snprintf(t + o, sizeof t - o, " %u/%u/%u", dg::plToNrf(radioAt(i)->ch[0]), dg::plToNrf(radioAt(i)->ch[1]),
+                              dg::plToNrf(radioAt(i)->ch[2]));
+      if (o < sizeof t) snprintf(t + o, sizeof t - o, ", 20 ms each");
+      ls.add(t);
+    } else if (set_.nrf && !nrfUp_) {
+      ls.add("nRF24L01+: not up (Test radio)");
+    }
+    if (set_.ble && (mode_ == RM_DETECT || mode_ == RM_SNIFF))
+      ls.add("BLE: passive scan of every advertiser; the lamp families' headers decoded, any device that bursts while you press listed");
+    JsonObject c = out["counters"].to<JsonObject>();
+    uint32_t rx = 0, ok = 0;
+    for (int i = 0; i < N_RADIOS; i++) { rx += cnt_.rx[i]; ok += cnt_.ok[i]; }
+    c["nrf24_rx"] = rx;
+    c["nrf24_decoded"] = ok;
+    c["sniff_rx"] = cnt_.sniffRx;
+    c["sniff_known"] = cnt_.sniffKnown;
+    c["ble_adverts"] = cnt_.bleAdv;
+    c["ble_lamp"] = cnt_.bleLamp;
+    uint32_t devs = 0, bursts = 0;
+    for (const auto& d : m_->bb.d)
+      if (d.n) { devs++; if (dg::isBurst(m_->bb, d, now)) bursts++; }
+    c["ble_devices"] = devs;
+    c["ble_bursts"] = bursts;
+    dg::burstsOut(m_->bb, out["bursts"].to<JsonArray>(), now, false);
+    if (mode_ == RM_SNIFF || cnt_.sniffRx) {
+      JsonObject r = out["raw"].to<JsonObject>();
+      dg::rawOut(m_->raw, r, now, 0);
+      dg::countsOut(m_->vc, r["counts"].to<JsonArray>(), nrfPlus_);
+    }
+  }
+
+  int diagCall(JsonObjectConst in, String& err) {
+    uint32_t now = (uint32_t)millis();
+    long x;
+    if (!in["dwell_us"].isNull()) {
+      if (!jsonLong(in["dwell_us"], &x) || x < 200 || x > 5000) { err = "dwell_us: 200 to 5000"; return 400; }
+      dwellUs_ = (uint16_t)x;
+    }
+    const char* md = in["mode"] | "";
+    if (*md) {
+      int want = !strcmp(md, "activity") ? RM_ACTIVITY : !strcmp(md, "target") ? RM_TARGET : !strcmp(md, "off") ? RM_IDLE : -1;
+      if (want < 0) { err = "mode: activity, target or off"; return 400; }
+      if (want != RM_IDLE && !(set_.nrf && nrfUp_)) { err = "the nRF24L01+ is not up: Test radio first"; return 409; }
+      if (want == RM_TARGET) {
+        uint8_t ch[4], n = 0;
+        for (JsonVariantConst v : in["channels"].as<JsonArrayConst>()) {
+          if (!jsonLong(v, &x) || x < 0 || x >= dg::NCH) { err = "channels: 0 to 125"; return 400; }
+          if (n >= 4) { err = "channels: at most 4"; return 400; }
+          bool dup = false;
+          for (uint8_t i = 0; i < n; i++) dup = dup || ch[i] == x;
+          if (!dup) ch[n++] = (uint8_t)x;
+        }
+        if (!n) { err = "channels: one to four (the channel activity shows them)"; return 400; }
+        memcpy(tch_, ch, n);
+        tn_ = n;
+      }
+      if (want != RM_IDLE || mode_ == RM_ACTIVITY || mode_ == RM_TARGET) setMode((uint8_t)want);
+    }
+    const char* ph = in["phase"] | "";
+    if (*ph) {
+      if (strcmp(ph, "base") != 0 && strcmp(ph, "press") != 0) { err = "phase: base or press"; return 400; }
+      phaseManual_ = true;
+      diagSetPhase(ph[0] == 'p' ? dg::PH_PRESS : dg::PH_BASE, now);
+    }
+    return 0;
+  }
+
+  void diagOut(JsonObject out, bool dump) {
+    uint32_t now = (uint32_t)millis();
+    out["mode"] = rmodeName(mode_);
+    out["left_s"] = mode_ == RM_IDLE || mode_ == RM_LISTEN ? 0 : (uint32_t)(modeUntil_ - now) / 1000;
+    out["nrf24"] = set_.nrf && nrfUp_;
+    out["plus"] = nrfPlus_;
+    out["ble"] = set_.ble && ble::available();
+    int own = (int)WiFi.channel();
+    if (own < 1 || own > 14) own = 0;
+    out["wifi_channel"] = own;
+    dg::regsOut(regs_, out["radio"].to<JsonObject>());
+    dg::activityOut(m_->act, out["activity"].to<JsonObject>(), own, dwellUs_);
+    JsonObject t = out["target"].to<JsonObject>();
+    JsonArray tc = t["channels"].to<JsonArray>();
+    for (uint8_t i = 0; i < tn_; i++) tc.add(tch_[i]);
+    t["dwell_ms"] = TARGET_DWELL_MS;
+    JsonArray lm = t["listen_ms"].to<JsonArray>();
+    lm.add(m_->vc.ms[0]); lm.add(m_->vc.ms[1]);
+    t["rx"] = cnt_.sniffRx;
+    t["known"] = cnt_.sniffKnown;
+    dg::countsOut(m_->vc, t["counts"].to<JsonArray>(), nrfPlus_);
+    dg::rawOut(m_->raw, t, now, dump ? dg::N_RAW : 24);
+    detectMore(out, now);
+    if (!dump) return;
+    // the bug report: what it runs, its settings (no secrets: pins and radio settings only), every list
+    out["firmware"] = GW_FW_VERSION;
+    out["board"] = board::current().key;
+    out["uptime_s"] = now / 1000;
+    JsonObject st = out["settings"].to<JsonObject>();
+    st["nrf24"] = set_.nrf; st["ble"] = set_.ble;
+    st["sck"] = set_.sck; st["miso"] = set_.miso; st["mosi"] = set_.mosi; st["csn"] = set_.csn; st["ce"] = set_.ce; st["irq"] = set_.irq;
+    st["pa"] = set_.pa; st["repeats"] = set_.repeats;
+    out["nrf24_problem"] = nrfProblem_;
+    out["radio_test"] = nrfTest_;
+    dg::burstsOut(m_->bb, out["ble_all"].to<JsonArray>(), now, true);
+    JsonObject d = out["detect"].to<JsonObject>();
+    detectOut(d);
+    JsonArray ks = out["keys"].to<JsonArray>();
+    char code[80], hx[80];
+    for (size_t ki = 0; ki < nKeys_; ki++) {
+      JsonObject o = ks.add<JsonObject>();
+      keyCode(m_->keys[ki], code, sizeof code);
+      hexOut(m_->keys[ki].data, m_->keys[ki].len, hx);
+      o["remote"] = m_->keys[ki].remote; o["func"] = opName(m_->keys[ki].func); o["code"] = code; o["data"] = hx;
+    }
+  }
+
+  // A raw group of the targeted sniff, or a BLE burst, as a capture (to test it and save it as a key)
+  int diagCapture(JsonObjectConst in, JsonObject out, String& err) {
+    RawKey k;
+    memset(&k, 0, sizeof k);
+    k.ctr = -1;
+    if (!in["group"].isNull()) {
+      uint32_t n = in["group"] | 0u;
+      dg::Group gs[dg::N_GROUP];
+      size_t m = dg::groupRaw(m_->raw, gs, dg::N_GROUP);
+      const dg::Group* g = nullptr;
+      for (size_t i = 0; i < m; i++)
+        if (gs[i].n == n) g = &gs[i];
+      if (!g) { err = "no such group (newer captures took its place)"; return 404; }
+      dg::Listen l;
+      dg::listenFor(g->var, 0, g->rate, &l);
+      k.backend = B_NRF24;
+      k.rate = g->rate;
+      k.aw = l.aw;
+      memcpy(k.addr, l.addr, 5);
+      for (uint8_t c = 0; c < dg::NCH && k.nch < 3; c++)
+        if (g->chMask[c >> 3] & (1u << (c & 7))) k.ch[k.nch++] = c;
+      // its captures agree up to the packet's end: what follows is noise
+      k.len = g->count >= 2 && g->stable >= dg::PREFIX ? g->stable : g->len;
+      memcpy(k.data, g->d, k.len);
+      captAdd(k, 0);
+    } else if (!in["burst"].isNull()) {
+      const dg::BleDev* d = dg::bleDev(m_->bb, in["burst"] | 0u);
+      if (!d || !d->len) { err = "no such BLE device"; return 404; }
+      k.backend = B_BLE;
+      k.len = d->len;
+      memcpy(k.data, d->data, d->len);
+      captAdd(k, d->rssi);
+    } else {
+      err = "group or burst";
+      return 400;
+    }
+    captureOut(m_->capt[0], out["capture"].to<JsonObject>());
+    return 200;
+  }
+
+  // A remote of learned keys: its layout (id, command, counter, checksum); clone: a remote of the same
+  // layout with a new id (its keys copied, the id bytes replaced, the checksum recomputed), to pair as
+  // one more remote.
+  int layoutCall(JsonObjectConst in, JsonObject out, String& err, bool clone) {
+    int ri = remoteIndex(in["remote"] | "");
+    if (ri < 0 || m_->rem[ri].proto != P_RAW) { err = "remote: a remote of learned keys"; return 404; }
+    const Remote& src = m_->rem[ri];
+    // its keys of the most common length and backend
+    uint8_t lens[MAX_KEYS], best = 0;
+    size_t bestN = 0;
+    for (size_t ki = 0; ki < nKeys_; ki++) lens[ki] = strcmp(m_->keys[ki].remote, src.id) ? 0 : m_->keys[ki].len;
+    for (size_t ki = 0; ki < nKeys_; ki++) {
+      size_t c = 0;
+      for (size_t kj = 0; kj < nKeys_; kj++) c += lens[ki] && lens[kj] == lens[ki];
+      if (c > bestN) { bestN = c; best = lens[ki]; }
+    }
+    const uint8_t* ps[MAX_KEYS];
+    int8_t ctr[MAX_KEYS];
+    size_t idx[MAX_KEYS], n = 0;
+    for (size_t ki = 0; ki < nKeys_; ki++)
+      if (best && lens[ki] == best) { idx[n] = ki; ps[n] = m_->keys[ki].data; ctr[n] = m_->keys[ki].ctr; n++; }
+    dg::Layout l;
+    if (n < 2 || !dg::analyseLayout(ps, ctr, n, best, &l)) { err = "learn at least two different keys of this remote first"; return 409; }
+    if (!clone) {
+      dg::layoutOut(l, out["layout"].to<JsonObject>());
+      JsonArray ks = out["keys"].to<JsonArray>();
+      char hx[80];
+      for (size_t i = 0; i < n; i++) {
+        JsonObject o = ks.add<JsonObject>();
+        o["id"] = m_->keys[idx[i]].id; o["name"] = m_->keys[idx[i]].name;
+        hexOut(m_->keys[idx[i]].data, best, hx);
+        o["data"] = hx;
+      }
+      return 200;
+    }
+    // the user's corrections of the suggestion
+    long x;
+    if (!in["id_from"].isNull()) {
+      if (!jsonLong(in["id_from"], &x) || x < 0 || x >= best) { err = "id_from: a byte of the packet"; return 400; }
+      l.idFrom = (uint8_t)x;
+    }
+    if (!in["id_len"].isNull()) {
+      if (!jsonLong(in["id_len"], &x) || x < 1 || x > 6 || l.idFrom + x > best) { err = "id_len: 1 to 6 bytes inside the packet"; return 400; }
+      l.idLen = (uint8_t)x;
+    }
+    if (!l.idLen) { err = "id_len: no id found: say which bytes it is"; return 400; }
+    if (in["check"].is<const char*>()) {
+      int c = dg::parseCheck(in["check"]);
+      if (c < 0) { err = "check: none, sum8, xor8, negsum8, crc8, crc16, crc16le"; return 400; }
+      l.check = (uint8_t)c;
+      if (c) {
+        if (!jsonLong(in["check_from"], &x) || x < 0) { err = "check_from: a byte of the packet"; return 400; }
+        l.checkFrom = (uint8_t)x;
+        if (!jsonLong(in["check_at"], &x) || x <= l.checkFrom || x + dg::checkBytes(c) > best) { err = "check_at: after check_from, inside the packet"; return 400; }
+        l.checkAt = (uint8_t)x;
+      }
+    }
+    uint8_t id[6];
+    if (in["id"].is<const char*>()) {
+      size_t got = 0;
+      if (!hexIn(in["id"], id, sizeof id, &got) || got != l.idLen) { err = "id: as many hex bytes as id_len"; return 400; }
+    } else {
+      crypto::randomBytes(id, sizeof id);
+    }
+    if (nRem_ >= MAX_REMOTES) { err = "at most 8 remotes"; return 409; }
+    if (nKeys_ + n > MAX_KEYS) { err = "at most 40 keys"; return 409; }
+    Remote r = remoteDefaults();
+    r.proto = P_RAW;
+    r.zones = src.zones;
+    r.all = src.all;
+    const char* nm = in["name"] | "";
+    if (*nm) copyStr(r.name, sizeof r.name, nm);
+    else snprintf(r.name, sizeof r.name, "%.27s new", src.name);
+    if (!r.name[0] || !isCleanText(r.name, NAME_LEN - 1)) { err = "name: 1-32 characters"; return 400; }
+    irrf::makeId(r.name, r.id);
+    uniqueId(r.id, -1, -1);
+    JsonDocument tmp(jsonAlloc());
+    int st = addRemote(r, tmp.to<JsonObject>(), err);
+    if (st != 200) return st;
+    size_t nr = nRem_ - 1;
+    size_t k0 = nKeys_;
+    for (size_t i = 0; i < n; i++) {
+      RawKey k = m_->keys[idx[i]];
+      dg::withId(l, m_->keys[idx[i]].data, id, k.data);
+      k.ck = l.check; k.ckFrom = l.checkFrom; k.ckAt = l.checkAt;
+      copyStr(k.remote, sizeof k.remote, m_->rem[nr].id);
+      irrf::makeId(k.name, k.id);
+      uniqueId(k.id, -1, -1);
+      m_->keys[nKeys_] = k;
+      m_->kpress[nKeys_] = 0;
+      memset(&m_->klast[nKeys_], 0, sizeof(LastR));
+      nKeys_++;
+    }
+    if (!saveKeys(err)) { nKeys_ = k0; return 409; }
+    char eid[48], hx[16];
+    JsonArray es = out["keys"].to<JsonArray>();
+    for (size_t ki = k0; ki < nKeys_; ki++) { events::emitEntity(keyEid(ki, eid), "added"); es.add(eid); }
+    emitRemote(nr, "added");
+    out["id"] = m_->rem[nr].id;
+    hexOut(id, l.idLen, hx);
+    out["remote_id"] = hx;
+    dg::layoutOut(l, out["layout"].to<JsonObject>());
+    slotsDirty_ = true;
+    bleWant();
+    return 200;
   }
 
   // ---- web calls: remotes ------------------------------------------------------------------------------------------------
@@ -2127,7 +2543,7 @@ class Lr : public Module, public blescan::Listener {
       nSlots_ = 1;
       return;
     }
-    if (mode_ == RM_SNIFF) return;   // computed as it sweeps
+    if (mode_ == RM_SNIFF || mode_ == RM_TARGET || mode_ == RM_ACTIVITY) return;   // computed as it sweeps
     bool want[N_RADIOS] = {false};
     if (mode_ == RM_DETECT) for (int i = 0; i < N_RADIOS; i++) want[i] = true;
     for (size_t ri = 0; ri < nRem_; ri++)
@@ -2138,7 +2554,7 @@ class Lr : public Module, public blescan::Listener {
       uint8_t a[5];
       plAddress(*radioAt(i), a);
       for (int c = 0; c < 3; c++)
-        add(0, (uint8_t)i, radioAt(i)->ch[c], RATE_1M, PL_AW, a, (uint8_t)plFrameLen(*radioAt(i)), mode_ == RM_DETECT ? 20 : 30);
+        add(0, (uint8_t)i, dg::plToNrf(radioAt(i)->ch[c]), RATE_1M, PL_AW, a, (uint8_t)plFrameLen(*radioAt(i)), mode_ == RM_DETECT ? 20 : 30);
     }
     for (size_t ki = 0; ki < nKeys_; ki++) {
       const RawKey& k = m_->keys[ki];
@@ -2153,36 +2569,80 @@ class Lr : public Module, public blescan::Listener {
 
   void radioTick(uint32_t now) {
     if (!g_nrf.up) return;
-    Slot cur;
     uint8_t mode;
     {
       Guard g;
       if (!set_.enabled || !m_) return;
-      if (slotsDirty_ || mode_ != mode0_) { buildSlots(); slotsDirty_ = false; mode0_ = mode_; g_nrf.cur = -1; slotAt_ = now; }
       mode = mode_;
-      if (mode == RM_SNIFF) {
-        // a sweep over the channels and rates; a channel that heard something is listened to longer
+    }
+    if (mode == RM_ACTIVITY) { activityTick(); return; }
+    // sniffing: poll for a few ms per loop() (the loop task sleeps 5 ms between its rounds, and the RX FIFO
+    // holds only 3 payloads), hopping as the dwell says
+    uint32_t t0 = (uint32_t)micros();
+    bool busy = mode == RM_SNIFF || mode == RM_TARGET;
+    (void)now;
+    do {
+      if (!radioStep((uint32_t)millis())) break;
+    } while (busy && (uint32_t)micros() - t0 < BUSY_US);
+  }
+
+  // The listening of the n-th slot of a sweep: Sniff (every channel, rate and promiscuous / XN297 variant)
+  // or the targeted sniff (the chosen channels, every rate and variant, PL1167 sync words on their own channels).
+  void sweepSlot(uint32_t i, Slot& s) {
+    uint8_t rates = nrfPlus_ ? 3 : 2;
+    memset(&s, 0, sizeof s);
+    s.kind = 2;
+    uint8_t var, ch, rate;
+    if (mode_ == RM_SNIFF) {
+      ch = (uint8_t)(i % SNIFF_CHANNELS);
+      rate = (uint8_t)((i / SNIFF_CHANNELS) % rates);
+      var = (uint8_t)((i / (SNIFF_CHANNELS * rates)) % 3);   // 00 AA, 00 55, XN297
+      s.dwell = 8;
+      for (const auto& x : m_->sniff)
+        if (x.n && x.ch == ch && x.rate == rate && x.kind != K_NOISE && nowUnix() - x.at < 30) s.dwell = 60;
+    } else {
+      // the combinations: per channel, per rate, the variants that apply there
+      uint8_t list[4 * 3 * dg::V_COUNT][3];
+      size_t n = 0;
+      for (uint8_t c = 0; c < tn_; c++)
+        for (uint8_t r = 0; r < rates; r++)
+          for (uint8_t v = 0; v < dg::V_COUNT; v++) {
+            uint8_t chs[3];
+            if (dg::varChannels(v, chs) && (r != RATE_1M || (chs[0] != tch_[c] && chs[1] != tch_[c] && chs[2] != tch_[c]))) continue;
+            list[n][0] = tch_[c]; list[n][1] = r; list[n][2] = v;
+            n++;
+          }
+      if (!n) { list[0][0] = 0; list[0][1] = RATE_1M; list[0][2] = dg::V_AA; n = 1; }
+      ch = list[i % n][0]; rate = list[i % n][1]; var = list[i % n][2];
+      s.dwell = TARGET_DWELL_MS;
+    }
+    dg::Listen l;
+    dg::listenFor(var, ch, rate, &l);
+    s.var = var; s.ch = ch; s.rate = rate; s.aw = l.aw; s.len = l.len;
+    memcpy(s.addr, l.addr, 5);
+  }
+
+  // One step of the receiver; false when there is nothing to do.
+  bool radioStep(uint32_t now) {
+    Slot cur;
+    bool readRegs = false;
+    {
+      Guard g;
+      if (!set_.enabled || !m_) return false;
+      if (slotsDirty_ || mode_ != mode0_) { buildSlots(); slotsDirty_ = false; mode0_ = mode_; g_nrf.cur = -1; slotAt_ = now; }
+      uint8_t mode = mode_;
+      if (mode == RM_ACTIVITY) return false;
+      if (mode == RM_SNIFF || mode == RM_TARGET) {
         if (g_nrf.cur < 0 || now - slotAt_ >= slots_[0].dwell) {
-          uint8_t rates = nrfPlus_ ? 3 : 2;
-          uint32_t i = sweep_++;
-          Slot& s = slots_[0];
-          memset(&s, 0, sizeof s);
-          s.kind = 2;
-          s.ch = (uint8_t)(i % SNIFF_CHANNELS);
-          s.rate = (uint8_t)((i / SNIFF_CHANNELS) % rates);
-          s.aw = 2;
-          s.addr[0] = (i / (SNIFF_CHANNELS * rates)) % 2 ? 0x55 : 0xAA;   // after the preamble: 00 AA / 00 55
-          s.addr[1] = 0x00;
-          s.len = 32;
-          s.dwell = 8;
-          for (const auto& x : m_->sniff)
-            if (x.n && x.ch == s.ch && x.rate == s.rate && x.kind != K_NOISE && nowUnix() - x.at < 30) s.dwell = 60;
+          if (g_nrf.cur >= 0) m_->vc.ms[diagPhase_] += now - slotAt_;
+          sweepSlot(sweep_++, slots_[0]);
           nSlots_ = 1;
           slotI_ = 0;
           g_nrf.cur = -1;
+          readRegs = now - regsAt_ >= 2000 || !regs_.have;
         }
       } else if (!nSlots_) {
-        return;
+        return false;
       } else if (g_nrf.cur >= 0 && nSlots_ > 1 && now - slotAt_ >= slots_[slotI_].dwell) {
         slotI_ = (slotI_ + 1) % nSlots_;
         g_nrf.cur = -1;
@@ -2190,16 +2650,64 @@ class Lr : public Module, public blescan::Listener {
       cur = slots_[slotI_];
     }
     if (g_nrf.cur < 0) {
-      g_nrf.listen(cur.ch, cur.rate, cur.aw, cur.addr, cur.len);
+      dg::Listen l;
+      memset(&l, 0, sizeof l);
+      l.var = cur.var; l.ch = cur.ch; l.rate = cur.rate; l.aw = cur.aw; l.len = cur.len;
+      memcpy(l.addr, cur.addr, 5);
+      g_nrf.listenL(l);
       g_nrf.cur = (int)slotI_;
       slotAt_ = now;
+      if (readRegs) {
+        dg::RegDump rd;
+        g_nrf.regs(rd, l);
+        Guard g;
+        regs_ = rd;
+        regsAt_ = now;
+      }
     }
     uint8_t buf[32];
     for (int n = 0; n < 3 && g_nrf.poll(buf, cur.len); n++) {
+      bool rpd = cur.kind == 2 && g_nrf.rpdNow();
       Guard g;
-      if (!set_.enabled || !m_) return;
+      if (!set_.enabled || !m_) return false;
+      rpd_ = rpd;
       onPacket(cur, buf);
     }
+    return true;
+  }
+
+  // The channel activity sweep: RPD per channel, a few ms per loop()
+  void activityTick() {
+    {
+      Guard g;
+      if (!m_) return;
+      if (slotsDirty_ || mode_ != mode0_) { buildSlots(); slotsDirty_ = false; mode0_ = mode_; g_nrf.cur = -1; }
+    }
+    if (g_nrf.cur < 0) {
+      // listening (promiscuous, 1 Mbps: RPD needs RX mode; its bandwidth follows the data rate)
+      dg::Listen l;
+      dg::listenFor(dg::V_AA, 0, RATE_1M, &l);
+      g_nrf.listenL(l);
+      dg::RegDump rd;
+      g_nrf.regs(rd, l);
+      g_nrf.cur = 0;
+      Guard g;
+      regs_ = rd;
+      regsAt_ = (uint32_t)millis();
+    }
+    uint8_t from;
+    uint16_t dwell;
+    {
+      Guard g;
+      if (!m_) return;
+      from = m_->act.next;
+      dwell = dwellUs_;
+    }
+    bool hits[dg::NCH];
+    size_t n = g_nrf.rpd(from, dwell, 5000, hits, (size_t)(dg::NCH - from));
+    Guard g;
+    if (!m_ || mode_ != RM_ACTIVITY) return;
+    for (size_t i = 0; i < n; i++) m_->act.sample((uint8_t)(from + i), hits[i]);
   }
 
   // Under the lock.
@@ -2208,7 +2716,9 @@ class Lr : public Module, public blescan::Listener {
       const Radio& r = *radioAt(s.idx);
       uint8_t pkt[9];
       Msg m;
+      if (s.idx < N_RADIOS) cnt_.rx[s.idx]++;   // heard, decoded or not (Detect's counters)
       if (plUnwrap(r, buf, s.len, pkt) && decode(pkt, r.len, &m)) {
+        if (s.idx < N_RADIOS) cnt_.ok[s.idx]++;
         uint8_t plain[9];
         memcpy(plain, pkt, r.len);
         if (r.len == 9) v2Decode(plain);
@@ -2229,8 +2739,44 @@ class Lr : public Module, public blescan::Listener {
       return;
     }
     if (s.kind == 2) {
+      // every capture is kept raw (noise too: a real packet shows as the same bytes again and again)
+      uint8_t ph = diagPhase_;
+      cnt_.sniffRx++;
+      if (s.var < dg::V_COUNT && s.rate < 3) m_->vc.n[ph][s.var][s.rate]++;
+      bool again = rawSeen(s, buf);
+      m_->raw.add((uint32_t)millis(), s.ch, s.rate, s.var, ph, rpd_, buf, s.len);
       Guess g;
+      if (s.var >= dg::V_PL0) {
+        // aligned at a Mi-Light sync word: the frame follows directly
+        const Radio& r = *radioAt(s.var - dg::V_PL0);
+        uint8_t pkt[9];
+        Msg m;
+        if (plUnwrap(r, buf, plFrameLen(r), pkt) && decode(pkt, r.len, &m)) {
+          cnt_.sniffKnown++;
+          uint8_t plain[9];
+          memcpy(plain, pkt, r.len);
+          if (r.len == 9) v2Decode(plain);
+          onMilight(m, 0, plain, r.len);
+        }
+        return;
+      }
+      if (s.var == dg::V_XN297) {
+        // aligned after the XN297's preamble: its (scrambled) address and payload; a row once it repeats
+        if (!again) return;
+        memset(&g, 0, sizeof g);
+        g.kind = K_XN297;
+        g.aw = 5;
+        uint8_t d[32];
+        dg::xn297Descramble(buf, 32, 5, d);
+        memcpy(g.addr, d, 5);
+        g.len = 27;
+        memcpy(g.payload, d + 5, 27);
+        cnt_.sniffKnown++;
+        sniffAdd(s.ch, s.rate, g);
+        return;
+      }
       if (!classify(buf, 32, &g)) return;
+      cnt_.sniffKnown++;
       sniffAdd(s.ch, s.rate, g);
       Msg m;
       if (g.kind == K_PL1167 && g.crcOk && decode(g.payload, g.len, &m)) {
@@ -2415,8 +2961,9 @@ class Lr : public Module, public blescan::Listener {
     // Mi-Light over the nRF24
     if (!g_nrf.up) { Guard g; finishWork(w, false, nrfProblem_[0] ? nrfProblem_ : "the nRF24 is not up"); return; }
     const Radio& rad = *radioOf(r.proto);
-    uint8_t addr[5];
+    uint8_t addr[5], chs[3];
     plAddress(rad, addr);
+    for (int c = 0; c < 3; c++) chs[c] = dg::plToNrf(rad.ch[c]);   // PL1167 channel n is 2402 + n MHz
     int sent = 0;
     Light s = l;
     for (uint8_t i = 0; i < w.nops; i++) {
@@ -2434,7 +2981,7 @@ class Lr : public Module, public blescan::Listener {
         uint8_t pkt[9], fr[32];
         size_t pl = encodeLike(ms[k], r.tlen ? r.tmpl : nullptr, r.tlen, pkt, sizeof pkt);
         size_t fl = plWrap(rad, pkt, fr, sizeof fr);
-        if (pl && fl) { g_nrf.send(rad.ch, 3, RATE_1M, PL_AW, addr, fr, (uint8_t)fl, each); sent++; }
+        if (pl && fl) { g_nrf.send(chs, 3, RATE_1M, PL_AW, addr, fr, (uint8_t)fl, each); sent++; }
       }
       {
         Guard g;

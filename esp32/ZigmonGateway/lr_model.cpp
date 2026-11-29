@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "core_pins.h"
+#include "lr_diag.h"
 
 namespace gw {
 namespace lr {
@@ -158,12 +159,14 @@ void keyCode(const RawKey& k, char* out, size_t cap) {
   uint8_t air[5];
   for (uint8_t i = 0; i < k.aw && i < 5; i++) air[i] = k.addr[k.aw - 1 - i];
   hexOut(air, k.aw > 5 ? 5 : k.aw, a);
-  snprintf(out, cap, "nrf24 ch %s %s addr %s len %u%s", chs, rateName(k.rate), a, (unsigned)k.len, k.ctr >= 0 ? " +counter" : "");
+  snprintf(out, cap, "nrf24 ch %s %s addr %s len %u%s%s", chs, rateName(k.rate), a, (unsigned)k.len, k.ctr >= 0 ? " +counter" : "",
+           k.ck ? " +check" : "");
 }
 
 void keyData(const RawKey& k, uint32_t presses, uint8_t out[32]) {
   memcpy(out, k.data, 32);
   if (k.ctr >= 0 && (uint8_t)k.ctr < k.len) out[k.ctr] = (uint8_t)(out[k.ctr] + presses * (k.ctrStep ? k.ctrStep : 1));
+  if (k.ck) dg::putCheck(k.ck, out, k.len, k.ckFrom, k.ckAt);
 }
 
 size_t encodeKey(const RawKey& k, uint8_t* out, size_t cap) {
@@ -177,6 +180,7 @@ size_t encodeKey(const RawKey& k, uint8_t* out, size_t cap) {
   w.b(k.len);
   for (uint8_t i = 0; i < k.len && i < 32; i++) w.b(k.data[i]);
   w.b((uint8_t)k.ctr); w.b(k.ctrStep); w.b(k.zone); w.b(k.func); w.b(k.repeats);
+  if (k.ck) { w.b(0xC5); w.b(k.ck); w.b(k.ckFrom); w.b(k.ckAt); }
   return w.ok ? w.n : 0;
 }
 
@@ -193,6 +197,11 @@ bool decodeKey(const uint8_t* in, size_t n, RawKey* k) {
   if (k->len > 32) return false;
   for (uint8_t i = 0; i < k->len; i++) k->data[i] = r.b();
   k->ctr = (int8_t)r.b(); k->ctrStep = r.b(); k->zone = r.b(); k->func = r.b(); k->repeats = r.b();
+  if (r.ok && r.i + 4 == n && in[r.i] == 0xC5) {
+    r.b();
+    k->ck = r.b(); k->ckFrom = r.b(); k->ckAt = r.b();
+    if (!k->ck || k->ck >= dg::CK_COUNT || k->ckFrom >= k->ckAt || k->ckAt + dg::checkBytes(k->ck) > k->len) return false;
+  }
   if (!r.ok || r.i != n || !idChars(k->id) || !idChars(k->remote) || !k->len) return false;
   if (k->backend > B_BLE || k->zone > MAX_ZONES || !funcOk(k->func)) return false;
   if (k->backend == B_NRF24 && (k->nch < 1 || k->nch > 3 || k->aw < 2 || k->aw > 5 || k->rate > RATE_250K)) return false;
@@ -206,6 +215,7 @@ bool sameKey(const RawKey& a, const RawKey& b) {
   if (a.backend == B_NRF24 && (a.aw != b.aw || memcmp(a.addr, b.addr, 5) != 0 || a.rate != b.rate)) return false;
   for (uint8_t i = 0; i < a.len; i++) {
     if (a.ctr >= 0 && i == (uint8_t)a.ctr) continue;
+    if (a.ck && i >= a.ckAt && i < a.ckAt + dg::checkBytes(a.ck)) continue;
     if (a.data[i] != b.data[i]) return false;
   }
   return true;

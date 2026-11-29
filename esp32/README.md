@@ -756,6 +756,52 @@ On the module's page:
    the others are buttons. A byte that counts up per press is found by itself (press the same key
    three times) and advanced on replay.
 
+### Radio diagnostics: when nothing is heard
+
+For a remote that Detect and Sniff show nothing of (for example the **IKK SN-RF002 "2.4G Smart
+Light Remote"**, a white oval CCT ceiling-light remote with zones A-D - its protocol is proprietary
+and **not yet verified** with this module), the module's page has a **Radio diagnostics** card
+(nRF24 only). It tells "nothing on the air" from "on the air, but not decoded":
+
+1. **Channel activity** sweeps channels 0-125 again and again with the nRF24's Received Power
+   Detector (RPD: more than -64 dBm on the channel; CE high 1 ms per channel, at least 170 µs after
+   each channel change). The first 6 s are a **baseline** - do not touch the remote - then **press and
+   hold a key**, the remote 10-50 cm from the module's antenna. Channels that light up only while
+   pressing (amber) are the remote's; Wi-Fi 1/6/11 (nRF24 channels 12/37/62 ±11, your own Wi-Fi
+   marked) and the BLE advertising channels (2, 26, 80) are drawn so they are not mistaken for it.
+   Nothing has to decode for this: it shows the channels of any 2.4 GHz remote, nRF24-compatible or not.
+2. Pick up to four of those channels and **Sniff** them: every rate (1M, 2M, 250k) and every
+   listening variant takes 150 ms in turn - promiscuous 00 AA / 00 55 (Travis Goodspeed's trick: the
+   2-byte address width, CRC and auto-ack off, 32-byte payloads), the XN297's preamble 71 0F 55 as the
+   address (the payload then is the XN297's scrambled address and data, shown descrambled too) and the
+   Mi-Light PL1167 sync words on their own channels. Every capture is kept raw: a **table** says how
+   many each variant caught per second before and while pressing (more while pressing is the
+   remote, even when nothing decodes), and captures that **repeat** while pressing are listed with the
+   bytes that differ between keys highlighted and where the packet ends (the captures stop agreeing).
+   **Save as key** learns one.
+3. **Download diagnostics** saves a JSON file with everything: the nRF24's registers read back after
+   the set-up (a clone that does not take the 2-byte address shows here), the activity per channel,
+   the raw captures, Detect's counters and the BLE devices - no passwords, keys or Wi-Fi names.
+
+RPD activity on a channel but **no packet that repeats** means the remote's chip is probably not
+nRF24-compatible at these settings: another modulation or deviation, a longer preamble or sync word
+(Telink TLSR, Panchip, some LT8910 / BK set-ups) or an address the promiscuous trick does not catch.
+Send the diagnostics file.
+
+Detect itself now says what it listens on and with which settings, and counts what each radio
+heard, decoded or not (nRF24 packets at the Mi-Light sync words, Sniff's captures, BLE adverts and
+devices); it also lists **any BLE advertiser that bursts** while you press (appears, or advertises 3x
+faster than in its 6 s baseline) with its address, RSSI, manufacturer / service data and the bytes
+that change, with **Save as key (raw BLE)**.
+
+**A new ID from a learned remote** (remote of learned keys → *Layout / new ID*): from two or more
+learned keys the module finds the bytes that are the same in every key (the suggested **ID**), the
+**command** bytes, a **counter** and a **checksum** if one of the common ones fits (sum8, xor8,
+negated sum8, CRC-8, CRC-16 CCITT big- or little-endian). *Make a new remote from this layout* copies
+every key with a random ID in those bytes and the checksum recomputed (also after the counter moves).
+Pair it as one more remote: switch the lamp off and on at the wall, then within 5 s press the new
+remote's On key (or a zone key). Not yet verified on a real lamp.
+
 ### What to expect
 
 - **The state is assumed.** These lamps never say what they do: the state is what the gateway sent
