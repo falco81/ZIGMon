@@ -2361,7 +2361,16 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.62.0**
+Current version: **5.62.1**
+
+5.62.1 — the ESP32 gateways as equal tiles with one large sheet each, radio images switched from ZIGMon, a radio page like the firmware page (gateway firmware 1.3.1), a "working" lock key and protection against double presses on the Stream Deck (1.3.4), and Check for updates back in ZIGMon Notifier's tray menu (1.4.5).
+
+- **ESP32 gateways (Settings → Devices)**: every gateway is one tile of the same height with only what matters - status, address, board, link, firmware and an update, the radio's mode and state, devices in use, its modules as icons, warnings. A bar above them counts and filters (online, offline, needs attention, update available), searches, filters by board and radio, and switches tiles/list (a list by itself above 24 gateways). A click opens the gateway in a sheet of nearly the whole screen (full screen on a phone): Overview, Firmware, Radio, Modules, Address & key, Advanced, every former control in it; modules as equal tiles, one opened for its devices, a switched-off one one line.
+- **Radio mode images from ZIGMon**: the table shows where each image runs (two names and "+N more" with a search from four gateways), and **Switch…** sends an image to the gateways chosen (by board, filter, all), one at a time, each one's result shown, a failure stopping none of the others; admin only, typed REPLACE, the gateway checks the image's SHA-256 as before.
+- **ESP32 gateway firmware 1.3.1**: the EFR32 radio page's firmware part like the Firmware page - Images from ZIGMon, Images from GitHub (every mode and build, each with its own Install… or Switch…, its own source folder, admin only, the release key's signature still required), and a .gbl drop zone; one check per source. The router's Raw UART listen also reads the lines (the EFR32's TX driven or floating, RESET, BOOT) and says what a silent UART means.
+- **ZIGMon for Stream Deck 1.3.4**: a lock key shows "Unlocking…/Locking…" in a third colour (Working colour, settable) the moment its command goes, until the lock reports, ZIGMon refuses or 25 s pass. **Ignore repeated presses**: per key, off by default - a press within the time set (100-10000 ms, 800 by default) after the last one is not sent.
+- **ZIGMon Notifier 1.4.5**: **Check for updates** is back in the tray menu, as before 1.4.4; with automatic updates on, what it finds installs.
+
 
 5.62.0 — Shelly commands that arrive at once and in order, ESP32 gateway firmware 1.3.0 (the SLZB-06Mg26U's EFR32 radio with Zigbee router/coordinator/Thread modes, a Bluetooth TV remote, a Wi-Fi sniffer, much more free memory), ZIGMon radio 1.0.2, a TV remote in ZIGMon Notifier 1.4.4, and full backups that hold everything.
 
