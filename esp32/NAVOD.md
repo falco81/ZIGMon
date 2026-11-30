@@ -1479,6 +1479,16 @@ Deska, příkaz `board`, sekce `board` ve ZIGMonu) – chybný pin opravíte bez
 | 47 | přepínač USB host/zařízení: nechán být | střední: jen SMLIGHT |
 | 48 | průchod napájení PoE do USB: nechán být (proto zde žádná WS2812 na 48) | střední: jen SMLIGHT |
 
+**UART EFR32 na této desce** (firmware 1.3.2): RX ESP32 (GPIO 18) <- **PA06**, TX ESP32 (GPIO 17) -> **PA05**,
+CTS ESP32 (GPIO 15) <- **PB00**, RTS ESP32 (GPIO 14) -> **PB01** – USART0 EFR32 je zde TX PA06, RX PA05, CTS PB01, RTS PB00
+(používají je vlastní obrazy SMLIGHT i Gecko bootloader; ZIGMon rádio je najde samo). Komunitní obrazy režimů rádia
+(koordinátor Zigbee, router – i jeho varianta pro 64 dětí –, Thread RCP) jsou postavené z manifestů pro starší
+**SLZB-06Mg26** s **TX PA05, RX PA06**: pro tuto desku prohozené. Brána pro ně otevře svůj UART obráceně – RX na GPIO 17,
+TX na GPIO 18, RTS/CTS neřízené (router a RCP řízení toku nepoužívají, koordinátor softwarové) – a přepíná to jen
+ve chvíli, kdy je EFR32 držen v resetu; bootloader (každá instalace) a ZIGMon rádio zůstávají na GPIO 17 TX / 18 RX.
+Karta režimu rádia na stránce EFR32 to uvádí (*UART: image TX PA05 -> ESP GPIO 17 (swapped for this board)*),
+GET /radio-mode jako `"uart"`.
+
 ### 1. Nejdřív zálohujte původní firmware SMLIGHT
 
 Celou 16MB flash přes USB-C nástrojem [esptool](https://docs.espressif.com/projects/esptool/)

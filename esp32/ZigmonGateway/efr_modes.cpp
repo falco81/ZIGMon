@@ -253,5 +253,167 @@ const char* checkThirdParty(const ThirdParty& t, const char* target, const char*
   return imageForMode(m, gi.kind, true);
 }
 
+// ---- the image a switch installed -----------------------------------------------------------------------------------------
+namespace {
+void cleanField(const char* in, char* out, size_t cap) {
+  size_t k = 0;
+  for (; in && *in && k + 1 < cap; in++) {
+    char c = *in;
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ' ' ||
+        c == '(' || c == ')')
+      out[k++] = c;
+  }
+  out[k] = 0;
+}
+// as firmware.json may name a variant (gh::variantOk): 1-23 of a-z 0-9 _ -, the first a letter or a digit
+bool variantName(const char* v) {
+  size_t n = v ? strlen(v) : 0;
+  if (!n || n > 23 || v[0] == '_' || v[0] == '-') return false;
+  for (size_t i = 0; i < n; i++)
+    if (!((v[i] >= 'a' && v[i] <= 'z') || (v[i] >= '0' && v[i] <= '9') || v[i] == '_' || v[i] == '-')) return false;
+  return true;
+}
+void cleanSha(const char* in, char* out) {
+  out[0] = 0;
+  if (!in || strlen(in) != 64) return;
+  for (int i = 0; i < 64; i++) {
+    char c = in[i];
+    if (c >= 'A' && c <= 'F') c = (char)(c - 'A' + 'a');
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) { out[0] = 0; return; }
+    out[i] = c;
+  }
+  out[64] = 0;
+}
+template <size_t N>
+void copyField(char (&dst)[N], const char* src) {
+  size_t n = strlen(src);
+  if (n >= N) n = N - 1;
+  memcpy(dst, src, n);
+  dst[n] = 0;
+}
+// whether file names the variant as the builder does: "..._zigbee_router_64children_8.0.3.0_115200.gbl" (a "_" or "-" on
+// both sides of it, or the end of the name before ".gbl")
+bool fileNamesVariant(const char* file, const char* v) {
+  size_t vl = strlen(v);
+  if (!vl) return false;
+  for (const char* p = strstr(file, v); p; p = strstr(p + 1, v)) {
+    bool before = p > file && (p[-1] == '_' || p[-1] == '-');
+    char a = p[vl];
+    bool after = a == '_' || a == '-' || a == '.' || a == 0;
+    if (before && after) return true;
+  }
+  return false;
+}
+// the variant the community builder puts in a name after the stack: "..._zigbee_router_64children_8.0.3.0_115200.gbl" ->
+// "64children" (a token with a letter, followed by the version); "" when there is none
+void builderVariant(const char* file, char* out, size_t cap) {
+  out[0] = 0;
+  static const char* const KEYS[] = {"_zigbee_router_", "_zigbee_ncp_", "_openthread_rcp_"};
+  for (const char* key : KEYS) {
+    const char* p = strstr(file, key);
+    if (!p) continue;
+    p += strlen(key);
+    const char* e = strchr(p, '_');
+    if (!e || !(e[1] >= '0' && e[1] <= '9') || (size_t)(e - p) >= cap) continue;
+    char tok[24];
+    if ((size_t)(e - p) >= sizeof tok) continue;
+    memcpy(tok, p, e - p);
+    tok[e - p] = 0;
+    bool letter = false, digitsDots = true;
+    for (const char* q = tok; *q; q++) {
+      letter = letter || (*q >= 'a' && *q <= 'z');
+      digitsDots = digitsDots && ((*q >= '0' && *q <= '9') || *q == '.');
+    }
+    if (letter && !digitsDots && variantName(tok)) {
+      memcpy(out, tok, strlen(tok) + 1);
+      return;
+    }
+  }
+}
+}  // namespace
+
+void makeImageRecord(ImageRecord* r, int mode, const char* product, const char* version, const char* file, const char* variant,
+                     const char* label, const char* sha256) {
+  memset(r, 0, sizeof *r);
+  copyField(r->mode, modeInfo(mode).id);
+  cleanField(product, r->product, sizeof r->product);
+  cleanField(version, r->version, sizeof r->version);
+  cleanField(file, r->file, sizeof r->file);
+  if (variantName(variant)) copyField(r->variant, variant);
+  if (r->variant[0]) cleanField(label && *label ? label : r->variant, r->label, sizeof r->label);
+  if (r->variant[0] && !r->label[0]) copyField(r->label, r->variant);
+  cleanSha(sha256, r->sha256);
+}
+
+size_t formatImageRecord(const ImageRecord& r, char* out, size_t cap) {
+  if (!out || !cap) return 0;
+  int n = snprintf(out, cap, "%s|%s|%s|%s|%s|%s|%s", r.mode, r.product, r.version, r.file, r.variant, r.label, r.sha256);
+  if (n < 0) { out[0] = 0; return 0; }
+  return (size_t)n < cap ? (size_t)n : cap - 1;
+}
+
+bool parseImageRecord(const char* s, ImageRecord* r) {
+  memset(r, 0, sizeof *r);
+  if (!s || !*s) return false;
+  char t[2 * IMAGE_RECORD_MAX];   // an over-long field is cut, not the fields after it
+  size_t n = strlen(s);
+  if (n >= sizeof t) n = sizeof t - 1;
+  memcpy(t, s, n);
+  t[n] = 0;
+  char* f[7] = {t, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+  for (int k = 1; k < 7 && f[k - 1]; k++) {
+    char* bar = strchr(f[k - 1], '|');
+    if (!bar) break;
+    *bar = 0;
+    f[k] = bar + 1;
+  }
+  if (!f[3] || modeFromId(f[0]) < 0) return false;   // at least "mode|product|version|file"
+  char product[sizeof r->product], version[sizeof r->version], file[sizeof r->file];
+  cleanField(f[1], product, sizeof product);
+  cleanField(f[2], version, sizeof version);
+  cleanField(f[3], file, sizeof file);
+  makeImageRecord(r, modeFromId(f[0]), product, version, file, f[4] ? f[4] : "", f[5] ? f[5] : "", f[6] ? f[6] : "");
+  return true;
+}
+
+bool resolveImageRecord(ImageRecord* r, const ThirdParty* pins, int n, bool* known) {
+  const ThirdParty* hit = nullptr;
+  for (int pass = 0; pass < 3 && !hit; pass++) {
+    // 0: by the SHA-256 (when recorded, only by it); 1: by the file's name; 2: a variant named in the file's name
+    if (pass && r->sha256[0]) break;
+    for (int i = 0; pins && i < n && !hit; i++) {
+      const ThirdParty& p = pins[i];
+      if (strcmp(p.mode, r->mode)) continue;
+      if (pass == 0 && r->sha256[0] && !strcmp(p.sha256, r->sha256)) hit = &p;
+      if (pass == 1 && r->file[0] && !strcmp(p.file, r->file)) hit = &p;
+      if (pass == 2 && r->file[0] && !r->variant[0] && p.variant[0] && fileNamesVariant(r->file, p.variant)) hit = &p;
+    }
+  }
+  bool changed = false;
+  if (hit) {
+    // the pin is the image: its variant (also "" for the standard build) and what the record left empty
+    if (strcmp(r->variant, hit->variant)) { copyField(r->variant, hit->variant); changed = true; }
+    const char* lab = hit->variant[0] ? (hit->label[0] ? hit->label : hit->variant) : "";
+    char cl[sizeof r->label];
+    cleanField(lab, cl, sizeof cl);
+    if (strcmp(r->label, cl)) { copyField(r->label, cl); changed = true; }
+    if (!r->product[0] && hit->product[0]) { cleanField(hit->product, r->product, sizeof r->product); changed = true; }
+    if (!r->version[0] && hit->version[0]) { cleanField(hit->version, r->version, sizeof r->version); changed = true; }
+    if (!r->file[0] && hit->file[0]) { cleanField(hit->file, r->file, sizeof r->file); changed = true; }
+    if (!r->sha256[0]) { cleanSha(hit->sha256, r->sha256); changed = changed || r->sha256[0]; }
+  }
+  if (!hit && !r->variant[0] && r->file[0]) {   // no pin to match: the builder's name of a variant, when the file has one
+    char v[sizeof r->variant];
+    builderVariant(r->file, v, sizeof v);
+    if (v[0]) {
+      copyField(r->variant, v);
+      copyField(r->label, v);
+      changed = true;
+    }
+  }
+  if (known) *known = hit || r->variant[0] || r->version[0] || r->file[0] || r->sha256[0];
+  return changed;
+}
+
 }  // namespace efr
 }  // namespace gw

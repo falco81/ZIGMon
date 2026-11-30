@@ -239,6 +239,14 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 .tabs button.on { background: var(--panel2); color: var(--text); box-shadow: 0 0 0 1px var(--line) inset; }
 .tabs button:disabled { opacity: .45; }
 .tabs.seg { margin-bottom: 0; }
+/* (1.3.2) a sheet's segments never clip their words: they wrap (two lines, or a row of their own on a narrow sheet), a
+   second line in small type ("6 end-device children · installed") */
+.sheet .tabs.seg { flex-wrap: wrap; }
+.sheet .tabs.seg button { flex: 1 1 150px; white-space: normal; overflow-wrap: anywhere; height: auto; min-height: 38px; padding: 6px 10px;
+  line-height: 1.25; flex-direction: column; gap: 1px; text-align: center; }
+.tabs.seg .seg-main { display: block; }
+.tabs.seg .seg-sub { display: block; font-size: 11.5px; font-weight: 500; color: var(--dim); }
+.tabs.seg button.on .seg-sub { color: var(--text); opacity: .75; }
 /* a slider with its value */
 .slider { display: flex; align-items: center; gap: 14px; min-height: var(--tap); }
 .slider input[type=range] { flex: 1; min-height: 0; height: 28px; padding: 0; border: 0; background: transparent; accent-color: var(--info); cursor: pointer; }

@@ -103,6 +103,63 @@ const char* lineLevelName(LineLevel l);   // "driven high", "driven low", "float
 // What the lines say when nothing was heard: the EFR32's TX (our RX) and its RESET (released: high) after the listen.
 // nullptr when bytes were heard (nothing to explain).
 const char* silentLineHint(uint32_t bytes, LineLevel efrTx, int resetLevel);
+// (1.3.2, diagnostics) The ESP32's other lines to the EFR32 - its TX (the EFR32's RX), its RTS and CTS - released to inputs
+// during the raw listen and watched: their levels (as lineLevel), how often they changed (sampled), and the bytes the UART
+// decoded with its RX moved onto a line that changed (after a second reset). An image whose UART is on other EFR32 pins
+// than the board wires to the ESP32's RX (made for another board: TX and RX swapped, or on the flow-control lines) is seen
+// there.
+enum WatchRole : uint8_t { WATCH_ESP_TX = 0, WATCH_ESP_RTS, WATCH_ESP_CTS, WATCH_COUNT };
+struct LineWatch {
+  int8_t gpio;        // the ESP32's GPIO, -1 none
+  uint8_t before;     // LineLevel before the reset, with the line released
+  uint8_t after;      // ... after the listen
+  uint32_t edges;     // level changes seen while sampling it
+  bool tried;         // the UART's RX was moved onto it (it changed)
+  uint32_t bytes;     // what the UART decoded there
+};
+const char* watchRoleKey(int role);    // "esp_tx", "esp_rts", "esp_cts"
+const char* watchRoleName(int role);   // "the ESP's TX line", ...
+// Whether the line changed enough to look for bytes on it.
+bool watchActive(const LineWatch& w);
+static const uint32_t WATCH_DECODE_MS = 1500;   // the second listen, the UART's RX on a line that changed
+// What the watched lines say of the image's UART: "" when nothing points away from the ESP32's RX (rxBytes: heard there).
+// Into out (cut to cap); its length.
+size_t lineWatchHint(const LineWatch* w, int n, uint32_t rxBytes, uint32_t baud, char* out, size_t cap);
+// (1.3.2) the UART pins the third-party images of a board use, as their manifests name them (the community builder's
+// manifests for the SLZB-06Mg26: USART0 TX PA05, RX PA06): false when not known. Pins as efr::pinName takes them (port << 4
+// | pin).
+bool imagePins(int mode, const char* board, uint8_t* efrRx, uint8_t* efrTx);
+// ZIGMon radio's pins (found by discovery: the EFR32's RX is the one the ESP32's TX reaches, its TX the one the ESP32's RX
+// listens on) against the image's: "" when they fit, else what does not fit. Into out; its length.
+size_t pinsHint(uint8_t zigRx, uint8_t zigTx, uint8_t imgRx, uint8_t imgTx, char* out, size_t cap);
+// ---- (1.3.2) the UART layout: which ESP32 GPIO talks to which EFR32 pin, per board and image ------------------------------------
+// The board's wiring: the EFR32 pin each ESP32 UART line reaches (pins as pinName takes them). The SLZB-06Mg26U: the
+// ESP32's RX (GPIO 18) <- PA06, its TX (GPIO 17) -> PA05, its CTS (GPIO 15) <- PB00, its RTS (GPIO 14) -> PB01 - the
+// EFR32's USART0 is TX PA06, RX PA05, CTS PB01, RTS PB00 there (SMLIGHT's own images, and ZIGMon radio's discovery).
+struct BoardUart {
+  uint8_t toEspRx;     // the EFR32 pin wired to the ESP32's RX
+  uint8_t fromEspTx;   // ... to the ESP32's TX
+  uint8_t toEspCts;    // ... to the ESP32's CTS
+  uint8_t fromEspRts;  // ... to the ESP32's RTS
+};
+bool boardUart(const char* board, BoardUart* out);   // false: a board without an EFR32 (or not known)
+// The ESP32's side of the UART for what the EFR32 runs: its GPIOs (-1: not used, left an input - never driven).
+struct UartLayout {
+  int8_t tx, rx, rts, cts;
+  bool swapped;        // the image's TX and RX are the other way round than the board's own UART: ESP RX on its TX GPIO
+};
+// The layout for a mode's image on a board, from the ESP32's own wiring (espTx/espRx/espRts/espCts GPIOs): bootloader (an
+// install) and ZIGMon radio (its pins found by discovery) always the board's own; a third-party image's own pins (imagePins:
+// its manifest) against the board's wiring - its TX on the pin wired to the ESP32's TX and its RX on the one wired to the
+// ESP32's RX: swapped (ESP RX on the TX GPIO, TX on the RX GPIO; no RTS/CTS driven - the router and the RCP use no flow
+// control, the NCP software flow control); else the board's own.
+UartLayout uartLayout(int mode, const char* board, bool bootloader, int8_t espTx, int8_t espRx, int8_t espRts, int8_t espCts);
+// A reset's steps: the ESP32's UART pins change only while RESET is held (never while the image may drive a line).
+enum ResetStep : uint8_t { RS_BOOT_PIN = 1, RS_HOLD, RS_LAYOUT, RS_WAIT, RS_RELEASE };
+// Into out (at most cap); their count. layoutChanges: the UART's pins change with this reset.
+size_t resetSteps(bool layoutChanges, uint8_t* out, size_t cap);
+// The layout in words for the page: "image TX PA05 -> ESP GPIO 17 (swapped for this board)"; "" for the board's own.
+size_t layoutWords(const UartLayout& l, int mode, const char* board, char* out, size_t cap);
 // Whether an answer to show may hold key material (a "keys print" / "security" command): the log never gets it.
 bool sensitiveCommand(const char* line);
 

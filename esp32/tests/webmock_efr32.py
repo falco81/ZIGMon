@@ -132,6 +132,7 @@ class Efr:
                            'sha256': 'ab' * 32}, {'version': '1.0.0', 'target': 'efr32mg26', 'board': 'slzb-06mg26u', 'size': 81924,
                                                   'sha256': '87b505bf5e63f392dd414ffc1447390a45438d3a3eaef62097b7dca9f0998efd'}],
                 'request': getattr(self, 'request', None),
+                'offer_images': self.rm.zig_images(), 'mode_request': self.rm.mode_request,   # (1.3.2)
                 'github': {**webmock_efr32modes.gh_source(), 'available': True,
                            'state': 'idle', 'busy': False, 'target': 'efr32mg26', 'board': 'slzb-06mg26u',
                            'latest': {'release': '1.3.0', 'for_this_board': True, 'version': '1.0.1', 'size': 84368,
@@ -264,6 +265,11 @@ class Efr:
             webmock_efr32modes.CHECKS.append(webmock_efr32modes.gh_source()['url'])
             self.gh_at = time.time()
             return 202, dict(self.fw(), ok=True)
+        if p in ('/m/efr32radio/x/fw_mode_request', '/m/efr32radio/x/fw_mode_request_cancel'):   # (1.3.2)
+            st = self.rm.mode_request_post(body or {}, p.endswith('_cancel'))
+            if st != 200:
+                return st, {'ok': False, 'error': {400: 'confirm: type REPLACE', 404: 'ZIGMon does not offer that radio mode\'s image for this board'}[st]}
+            return 200, dict(self.fw(), ok=True)
         if p in ('/m/efr32radio/x/fw_request', '/m/efr32radio/x/fw_request_cancel'):
             self.request = {'version': body.get('version'), 'at': int(time.time()), 'by': 'web'} if p.endswith('fw_request') else None
             return 200, dict(self.fw(), ok=True)

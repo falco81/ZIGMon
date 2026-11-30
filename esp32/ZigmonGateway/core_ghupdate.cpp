@@ -33,6 +33,7 @@
 #  include "core_efr32.h"
 #  include "core_radiofw.h"
 #  include "efr_update.h"
+#  include "mod_efr32radio.h"
 #endif
 
 #ifndef GW_GH_STACK
@@ -526,7 +527,14 @@ bool downloadThirdParty(const char* base, int mode, const char* variant, String&
                            : efr::checkThirdParty(t, radiofw::TARGET, GW_BOARD_KEY, buf, off, dig);
   if (bad) { err = bad; bigFree(buf); return false; }
   LOGI("github", "%s %s (%s) fetched and checked (%lu bytes): switching the radio", t.product, t.version, t.source, (unsigned long)off);
-  return efr32::switchMode(mode, buf, off, "github", err);   // takes buf over
+  if (!efr32::switchMode(mode, buf, off, "github", err)) return false;   // takes buf over
+  // (1.3.2) the image now written, as it is: its pin (the variant, the file, the SHA-256 checked), kept for the page and
+  // GET /radio-mode - recorded only here, once the switch has begun (never when the download or a check failed)
+  {
+    Guard gd;
+    efr32radioRecordSent(mode, t.product, t.version, t.file, t.variant, t.label, t.sha256);
+  }
+  return true;
 }
 
 void modeJob(const char* base, int mode, const char* variant) {
@@ -1011,6 +1019,15 @@ void radioModeStatus(JsonObject o) {
   }
 #endif
 }
+
+#if GW_WITH_EFR32
+int radioModePins(efr::ThirdParty* out, int max) {
+  Guard gd;
+  int n = 0;
+  for (uint8_t i = 0; i < ghs().tpCount && ghs().tpKnown && n < max; i++) out[n++] = ghs().tp[i];
+  return n;
+}
+#endif
 
 void radioStatus(JsonObject o) {
   Guard gd;

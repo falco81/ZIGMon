@@ -357,5 +357,146 @@ const char* silentLineHint(uint32_t bytes, LineLevel efrTx, int resetLevel) {
   }
 }
 
+const char* watchRoleKey(int role) {
+  switch (role) {
+    case WATCH_ESP_TX: return "esp_tx";
+    case WATCH_ESP_RTS: return "esp_rts";
+    case WATCH_ESP_CTS: return "esp_cts";
+    default: return "";
+  }
+}
+
+const char* watchRoleName(int role) {
+  switch (role) {
+    case WATCH_ESP_TX: return "the ESP's TX line";
+    case WATCH_ESP_RTS: return "the ESP's RTS line";
+    case WATCH_ESP_CTS: return "the ESP's CTS line";
+    default: return "a line";
+  }
+}
+
+bool watchActive(const LineWatch& w) { return w.gpio >= 0 && w.edges >= 4; }
+
+size_t lineWatchHint(const LineWatch* w, int n, uint32_t rxBytes, uint32_t baud, char* out, size_t cap) {
+  if (!out || !cap) return 0;
+  out[0] = 0;
+  size_t k = 0;
+  auto put = [&](const char* fmt, auto... a) {
+    if (k + 1 >= cap) return;
+    int m = snprintf(out + k, cap - k, fmt, a...);
+    if (m > 0) k += (size_t)m < cap - k ? (size_t)m : cap - k - 1;
+  };
+  for (int i = 0; i < n; i++) {
+    const LineWatch& x = w[i];
+    if (x.gpio < 0) continue;
+    const char* sep = k ? " " : "";
+    if (x.bytes) {
+      if (i == WATCH_ESP_TX)
+        put("%sBytes on GPIO %d (%s): the image's TX is on the EFR32 pin wired to the ESP32's TX (PA05 on the SLZB-06Mg26U) - "
+            "a swapped layout: the gateway opens its UART the other way round for such an image (1.3.2).", sep, x.gpio, watchRoleName(i));
+      else
+        put("%sBytes on GPIO %d (%s): the image sends its UART on the EFR32 pin wired to the ESP32's %s, not to its RX. This image "
+            "does not fit this board's wiring.", sep, x.gpio, watchRoleName(i), i == WATCH_ESP_RTS ? "RTS" : "CTS");
+    } else if (watchActive(x) && !rxBytes) {
+      put("%sGPIO %d (%s) changed %lu times but no byte was decoded there at %lu baud: the image is active on that pin.", sep, x.gpio,
+          watchRoleName(i), (unsigned long)x.edges, (unsigned long)baud);
+    } else if (!rxBytes && (i == WATCH_ESP_TX || i == WATCH_ESP_RTS) && (x.after == LINE_HIGH || x.after == LINE_LOW) &&
+               (x.before == x.after || x.before == LINE_FLOAT)) {
+      // the ESP32's outputs released: the EFR32 should not drive them (its RX, its CTS) - it does: an output of the image
+      put("%sGPIO %d (%s) is driven %s by the EFR32 while the ESP32 lets go of it: the image uses that pin as an output (its TX, "
+          "most likely).", sep, x.gpio, watchRoleName(i), x.after == LINE_HIGH ? "high" : "low");
+    }
+  }
+  return k;
+}
+
+bool imagePins(int mode, const char* board, uint8_t* efrRx, uint8_t* efrTx) {
+  // efr32/third_party_images.json "notes": manifests/smlight/slzb06Mg26_*.yaml - USART0 TX PA05 RX PA06 (all three modes)
+  if (!board || strcmp(board, "slzb-06mg26u") || mode <= 0 || mode > 3) return false;
+  if (efrRx) *efrRx = 0x06;   // PA06
+  if (efrTx) *efrTx = 0x05;   // PA05
+  return true;
+}
+
+size_t pinsHint(uint8_t zigRx, uint8_t zigTx, uint8_t imgRx, uint8_t imgTx, char* out, size_t cap) {
+  if (!out || !cap) return 0;
+  out[0] = 0;
+  // as efr::pinName (efr_link): "PA05", "-" for none (0xFF) or a port past D
+  auto pinName = [](uint8_t pin, char o[6]) {
+    if (pin == 0xFF || (pin >> 4) > 3) { o[0] = '-'; o[1] = 0; return; }
+    o[0] = 'P';
+    o[1] = (char)('A' + (pin >> 4));
+    o[2] = (char)('0' + (pin & 15) / 10);
+    o[3] = (char)('0' + (pin & 15) % 10);
+    o[4] = 0;
+  };
+  char zr[6], zt[6], ir[6], it[6];
+  pinName(zigRx, zr);
+  pinName(zigTx, zt);
+  pinName(imgRx, ir);
+  pinName(imgTx, it);
+  if (!strcmp(zt, "-") || !strcmp(it, "-") || (zigTx == imgTx && (zigRx == imgRx || !strcmp(zr, "-")))) return 0;
+  int m;
+  if (zigTx == imgRx && zigRx == imgTx)
+    m = snprintf(out, cap, "The image's UART is TX %s, RX %s, but this board wires the ESP32's RX to the EFR32's %s and its TX to %s "
+                           "(ZIGMon radio found them): TX and RX are swapped - the gateway opens its UART the other way round for this image.",
+                 it, ir, zt, zr);
+  else if (zigTx != imgTx)
+    m = snprintf(out, cap, "The image sends on %s, but this board's ESP32 listens on the EFR32's %s (ZIGMon radio found it there): "
+                           "this image does not fit this board's wiring.", it, zt);
+  else
+    m = snprintf(out, cap, "The image listens on %s, but this board's ESP32 sends to the EFR32's %s (ZIGMon radio found it there): "
+                           "it cannot hear the ESP32.", ir, zr);
+  if (m < 0) { out[0] = 0; return 0; }
+  return (size_t)m < cap ? (size_t)m : cap - 1;
+}
+
+bool boardUart(const char* board, BoardUart* out) {
+  if (!board || strcmp(board, "slzb-06mg26u")) return false;
+  if (out) *out = BoardUart{0x06 /* PA06 */, 0x05 /* PA05 */, 0x10 /* PB00 */, 0x11 /* PB01 */};
+  return true;
+}
+
+UartLayout uartLayout(int mode, const char* board, bool bootloader, int8_t espTx, int8_t espRx, int8_t espRts, int8_t espCts) {
+  UartLayout own = {espTx, espRx, espRts, espCts, false};
+  BoardUart b;
+  uint8_t ir = 0, it = 0;
+  if (bootloader || mode <= 0 || !boardUart(board, &b) || !imagePins(mode, board, &ir, &it)) return own;
+  if (it == b.toEspRx) return own;                       // the image sends where the ESP32 listens
+  if (it == b.fromEspTx && ir == b.toEspRx) return UartLayout{espRx, espTx, -1, -1, true};
+  return own;                                            // another layout: nothing better known
+}
+
+size_t resetSteps(bool layoutChanges, uint8_t* out, size_t cap) {
+  const uint8_t all[] = {RS_BOOT_PIN, RS_HOLD, RS_LAYOUT, RS_WAIT, RS_RELEASE};
+  size_t k = 0;
+  for (uint8_t st : all) {
+    if (st == RS_LAYOUT && !layoutChanges) continue;
+    if (k < cap) out[k] = st;
+    k++;
+  }
+  return k < cap ? k : cap;
+}
+
+size_t layoutWords(const UartLayout& l, int mode, const char* board, char* out, size_t cap) {
+  if (!out || !cap) return 0;
+  out[0] = 0;
+  uint8_t ir = 0, it = 0;
+  if (!l.swapped || !imagePins(mode, board, &ir, &it)) return 0;
+  auto nm = [](uint8_t pin, char o[6]) {
+    o[0] = 'P';
+    o[1] = (char)('A' + ((pin >> 4) & 3));
+    o[2] = (char)('0' + (pin & 15) / 10);
+    o[3] = (char)('0' + (pin & 15) % 10);
+    o[4] = 0;
+  };
+  char t[6], r[6];
+  nm(it, t);
+  nm(ir, r);
+  int m = snprintf(out, cap, "image TX %s -> ESP GPIO %d, image RX %s <- ESP GPIO %d (swapped for this board)", t, l.rx, r, l.tx);
+  if (m < 0) { out[0] = 0; return 0; }
+  return (size_t)m < cap ? (size_t)m : cap - 1;
+}
+
 }  // namespace efr
 }  // namespace gw

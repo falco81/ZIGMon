@@ -8,6 +8,10 @@
     efr32-router-assumed  the same image, its console silent: assumed running (the SLZB report: "nothing answers")
     efr32-router-64     (variants) the router as efr32-router, but ZIGMon's "64 children" build of it installed from its pin
     efr32-switching     a switch to the Zigbee coordinator going on (its pinned image fetched, 46 % written)
+    (1.3.2) the router's 64-children build running, ZIGMon offering its radio modes' images (offer_images):
+    efr32-router-64-file    the record lost the variant (as 1.3.1 kept an upload): only the file's name says 64 children
+    efr32-router-64-sha     the record has no variant and the standard build's file name, but the 64-children pin's SHA-256
+    efr32-router-unrecorded nothing recorded (installed by other means): which build runs is not known
 
 Made-up values only (documentation addresses: 192.0.2.x)."""
 import os
@@ -17,7 +21,9 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'test'))
 import mockefr32  # noqa: E402  (radio modes) the router's console
 
-STATES = ('efr32-ncp', 'efr32-ncp-nobody', 'efr32-rcp', 'efr32-router', 'efr32-router-assumed', 'efr32-switching', 'efr32-router-64')
+STATES = ('efr32-ncp', 'efr32-ncp-nobody', 'efr32-rcp', 'efr32-router', 'efr32-router-assumed', 'efr32-switching', 'efr32-router-64',
+          'efr32-router-64-file', 'efr32-router-64-sha', 'efr32-router-unrecorded')
+ZIG_STATES = ('efr32-router-64-file', 'efr32-router-64-sha', 'efr32-router-unrecorded')
 ROUTERS = ('efr32-router', 'efr32-router-assumed')
 MODES = [('zigmon', 'ZIGMon radio', 'ZIGMon radio', False, False, 0, 0, None),
          ('zigbee_ncp', 'Zigbee coordinator (EmberZNet NCP)', 'EmberZNet NCP', True, True, 6638, 115200, 'software'),
@@ -57,12 +63,27 @@ IMAGES = {'zigbee_ncp': {'product': 'EmberZNet NCP', 'version': '8.0.2.0', 'file
                          'file': 'slzb06Mg26_openthread_rcp_2.5.3.0_GitHub-1fceb225b_gsdk_2024.6.3_460800.gbl'}}
 
 
+# (1.3.2) the radio modes' images in ZIGMon's repository, as its offer's "images" (GET fw "offer_images")
+ZIG_IMAGES = [dict(mode=x['mode'], variant=x.get('variant', ''), **({'variant_label': x['variant_label']} if x.get('variant') else {}),
+                   product=x['product'], version=x['version'], target='efr32mg26', board='slzb-06mg26u', size=x['size'], sha256=x['sha256'])
+              for x in PINS] + [{'mode': 'thread_rcp', 'variant': '', 'product': 'OpenThread RCP', 'version': '2.5.3.0', 'target': 'efr32mg26',
+                                 'board': 'slzb-06mg26u', 'size': 120692, 'sha256': 'b9' * 32}]
+
+
 class RadioMode:
     def __init__(self, state):
         # (variants) efr32-router-64: the router, its image the 64-children pin
         self.image = dict(IMAGES['zigbee_router'], file=PIN_ROUTER64['file'], variant='64children', variant_label='64 children') \
             if state == 'efr32-router-64' else None
-        state = 'efr32-router' if state == 'efr32-router-64' else state
+        # (1.3.2) the user's radio: the 64-children build, its record without the variant
+        if state == 'efr32-router-64-file':
+            self.image = {'product': 'EmberZNet router', 'file': PIN_ROUTER64['file'], 'variant': ''}
+        if state == 'efr32-router-64-sha':
+            self.image = {'product': 'EmberZNet router', 'version': '8.0.3.0', 'file': PIN_ROUTER['file'], 'variant': '', 'sha256': PIN_ROUTER64['sha256']}
+        self.unrecorded = state == 'efr32-router-unrecorded'
+        self.zig = state in ZIG_STATES
+        self.mode_request = None
+        state = 'efr32-router' if state in ('efr32-router-64',) + ZIG_STATES else state
         self.posts = []                      # what mode_set was asked (the variant among it)
         self.state = state
         self.mode = {'efr32-ncp': 'zigbee_ncp', 'efr32-ncp-nobody': 'zigbee_ncp', 'efr32-rcp': 'thread_rcp',
@@ -152,7 +173,8 @@ class RadioMode:
                                              'thread_rcp': '352 KB written; Thread RCP (OpenThread) answers'}.get(cur, '384 KB written; Zigbee coordinator (EmberZNet NCP) answers'),
                          'at': int(self.t0) - 86400, 'restored': False},
                 'chip': 'EFR32MG26', 'bootloader': '2.04.02',
-                'image': self.image if self.image and self.image['variant'] is not None and cur == 'zigbee_router'
+                'image': None if self.unrecorded and cur == 'zigbee_router'
+                else self.image if self.image and self.image['variant'] is not None and cur == 'zigbee_router'
                 else dict(IMAGES[cur], variant='') if cur in IMAGES else None,
                 'github': {**gh_source(), 'available': True, 'state': 'downloading' if self.switch else 'idle', 'known': True,
                            'checked_at': int(self.t0) - 600, 'images': [dict(x, variant=x.get('variant', '')) for x in PINS],
@@ -167,7 +189,17 @@ class RadioMode:
                                      **({'to_client_ago_ms': 400, 'to_radio_ago_ms': 900} if client else {})},
                            'ring': {'used': 0, 'size': 65536, 'peak': 2104 if client else 0},
                            'last_refused': {'ip': '198.51.100.7', 'why': 'refused: not on the allow-list'} if bridged else None},
-                'upload': {'size': 0, 'got': 0}, 'confirm_word': 'REPLACE'}
+                'upload': {'size': 0, 'got': 0}, 'confirm_word': 'REPLACE',
+                # (1.3.2) ZIGMon radio's UART pins as last found, the image's (its manifest), what does not fit: the 26U's wiring
+                # made up as the report's hypothesis has it (TX and RX swapped against the SLZB-06Mg26's manifests)
+                **({'zigmon_pins': {'rx': 'PA05', 'tx': 'PA06', 'rts': 'PC01', 'cts': 'PC02', 'at': int(self.t0) - 7200},
+                    'image_pins': {'rx': 'PA06', 'tx': 'PA05', 'source': 'the image\'s manifest (efr32/third_party_images.json)'},
+                    'pins_hint': 'The image\'s UART is TX PA05, RX PA06, but this board wires the ESP32\'s RX to the EFR32\'s PA06 and its '
+                                 'TX to PA05 (ZIGMon radio found them): TX and RX are swapped - the gateway opens its UART the other way round '
+                                 'for this image.',
+                    'uart': {'tx': 18, 'rx': 17, 'swapped': True, 'image_swapped': True,
+                             'layout': 'image TX PA05 -> ESP GPIO 17, image RX PA06 <- ESP GPIO 18 (swapped for this board)'}}
+                   if self.zig and cur == 'zigbee_router' else {})}
 
     # (radio modes) what core_efr32's routerJson says: read from the mock router's console (test/mockefr32.py) as the gateway reads it
     def router_view(self):
@@ -210,9 +242,21 @@ class RadioMode:
                 heard = (self.router.feed(b'') or b'') + b'\r\n> '
             else:   # the silent one: a little noise, as at a wrong speed
                 heard = b'\x00\xf0\xff\x80' if body.get('reset') else b''
+            if self.zig:   # (1.3.2) the report's radio: nothing on the ESP32's RX, its boot output on the ESP32's TX line
+                heard = b''
             self.rt_raw = {'bytes': len(heard), 'shown': len(heard), 'reset': bool(body.get('reset')), 'ms': 5000,
                            'hex': ' '.join('%02X' % c for c in heard),
                            'text': ''.join(chr(c) if c == 10 or 32 <= c < 127 else '.' for c in heard), 'at': int(time.time())}
+            if self.zig:
+                self.rt_raw.update(
+                    lines={'efr_tx_before': 'floating', 'efr_tx_after': 'floating', 'reset_before': 'high', 'reset_after': 'high', 'boot_after': 'high'},
+                    hint='The EFR32\'s TX floats: nothing drives it - the image does not use this pin for its UART, or the chip does not run',
+                    baud=115200,
+                    watch={'esp_tx': {'gpio': 17, 'name': 'the ESP\'s TX line', 'before': 'floating', 'after': 'driven high', 'edges': 912, 'decoded': True, 'bytes': 37},
+                           'esp_rts': {'gpio': 14, 'name': 'the ESP\'s RTS line', 'before': 'floating', 'after': 'floating', 'edges': 0, 'decoded': False, 'bytes': 0},
+                           'esp_cts': {'gpio': 15, 'name': 'the ESP\'s CTS line', 'before': 'floating', 'after': 'floating', 'edges': 0, 'decoded': False, 'bytes': 0}},
+                    watch_hint='Bytes on GPIO 17 (the ESP\'s TX line): the image\'s TX is on the EFR32 pin wired to the ESP32\'s TX (PA05 on '
+                               'the SLZB-06Mg26U) - a swapped layout: the gateway opens its UART the other way round for such an image (1.3.2).')
             return 202, self.router_view()
         if not self.router:
             if what == 'console':   # with the console silent the line is still sent: nothing heard
@@ -241,6 +285,24 @@ class RadioMode:
             return 404, {'ok': False, 'error': 'not found'}
         self.rt_at = time.time()
         return 202, self.router_view()
+
+    def zig_images(self):
+        return [dict(x) for x in ZIG_IMAGES] if self.zig else []
+
+    # (1.3.2) fw_mode_request: an image ZIGMon offers asked from the page (core_radiofw's requestMode)
+    def mode_request_post(self, body, cancel):
+        if cancel:
+            self.mode_request = None
+            return 200
+        if body.get('confirm') != 'REPLACE':
+            return 400
+        v = body.get('variant') or ''
+        img = next((x for x in self.zig_images() if x['mode'] == body.get('mode') and x['variant'] == v), None)
+        if img is None:
+            return 404
+        self.posts.append(dict(body, call='fw_mode_request'))
+        self.mode_request = {'mode': img['mode'], 'variant': v, 'version': img['version'], 'sha256': img['sha256'], 'at': int(time.time()), 'by': 'web'}
+        return 200
 
     def post(self, call, body, on):
         if call == 'mode_set':

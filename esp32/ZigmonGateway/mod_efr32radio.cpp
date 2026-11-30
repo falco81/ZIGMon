@@ -16,6 +16,7 @@
 
 #include "ble_adv.h"
 #include "core_blescan.h"
+#include "core_crypto.h"
 #include "core_efr32.h"
 #include "core_efr32bridge.h"
 #include "core_ghlogic.h"
@@ -138,6 +139,9 @@ class Efr32Radio : public Module {
       // first four only, read as the standard build)
       String im = p.getString("img", "");
       copyStr(img_, sizeof img_, im.c_str());
+      // (1.3.2) the UART pins ZIGMon radio last reported (rx, tx, rts, cts) and when
+      if (p.getBytesLength("zpins") == sizeof zpins_) p.getBytes("zpins", zpins_, sizeof zpins_);
+      zpinsAt_ = p.getUInt("zpat", 0);
       p.end();
     }
     efr32::setMode(mode_);
@@ -177,6 +181,12 @@ class Efr32Radio : public Module {
       save();
       blescan::setEspScan(cfg_.espScan || !cfg_.bleRx || mode_ != efr::MODE_ZIGMON);
       events::emitEntity("efr32radio.status", "state");
+    }
+    // (1.3.2) ZIGMon radio's UART pins (found by discovery): kept, to compare a mode's image with them while it runs
+    if (s.state == efr32::S_READY && mode_ == efr::MODE_ZIGMON && s.pins[1] != 0xFF && memcmp(s.pins, zpins_, sizeof zpins_)) {
+      memcpy(zpins_, s.pins, sizeof zpins_);
+      zpinsAt_ = clockSet() ? nowUnix() : 0;
+      save();
     }
     if (s.state != lastState_) {
       bool wasReady = lastState_ == efr32::S_READY;
@@ -727,7 +737,9 @@ class Efr32Radio : public Module {
   efr32bridge::Config bridge_ = efr32bridge::defaults();
   uint8_t rfPath_ = 0;      // (1.3.0) the EFR32's 2.4 GHz RF path (RAIL_ConfigAntenna): 0, as an SDK project's default
   uint8_t* up_ = nullptr;
-  char img_[232] = {0};   // (radio modes) recordImage
+  char img_[efr::IMAGE_RECORD_MAX] = {0};   // (radio modes) recordImage
+  uint8_t zpins_[4] = {0xFF, 0xFF, 0xFF, 0xFF};   // (1.3.2) the UART pins ZIGMon radio last reported: rx, tx, rts, cts (0xFF none)
+  uint32_t zpinsAt_ = 0;
   size_t upSize_ = 0, upGot_ = 0;
   uint32_t tickAt_ = 0, beaconAt_ = 0, noiseAt_ = 0;
   uint8_t lastState_ = 0xFF;
@@ -833,50 +845,49 @@ class Efr32Radio : public Module {
     p.putString("ballow", bridge_.allow);
     p.putBool("beth", bridge_.ethOnly);
     p.putString("img", img_);
+    p.putBytes("zpins", zpins_, sizeof zpins_);   // (1.3.2)
+    p.putUInt("zpat", zpinsAt_);
     p.end();
   }
 
   // (radio modes) what a switch installs, kept to name the running image ("EmberZNet router 8.0.3.0 (64 children)"): its mode,
-  // product, version and file name (from the pin, or the uploaded file's name) and (variants) its variant and the variant's
-  // label ("" the standard build). Only file-name characters are kept.
-  void recordImage(int m, const char* product, const char* version, const char* file, const char* variant = "", const char* label = "") {
-    auto clean = [](const char* in, char* out, size_t cap) {
-      size_t k = 0;
-      for (; in && *in && k + 1 < cap; in++) {
-        char c = *in;
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ' ' ||
-            c == '(' || c == ')')
-          out[k++] = c;
-      }
-      out[k] = 0;
-    };
-    char pr[40], ve[24], fi[84], va[24], la[32];
-    clean(product, pr, sizeof pr);
-    clean(version, ve, sizeof ve);
-    clean(file, fi, sizeof fi);
-    clean(gh::variantOk(variant) ? variant : "", va, sizeof va);
-    clean(va[0] ? (label && *label ? label : va) : "", la, sizeof la);
-    snprintf(img_, sizeof img_, "%s|%s|%s|%s|%s|%s", efr::modeInfo(m).id, pr, ve, fi, va, la);
+  // product, version and file name (from the pin, or the uploaded file's name), (variants) its variant and the variant's
+  // label ("" the standard build) and (1.3.2) the SHA-256 of the image written. Recorded only once the switch has begun
+  // (efr::makeImageRecord keeps only file-name characters).
+  void recordImage(int m, const char* product, const char* version, const char* file, const char* variant = "", const char* label = "",
+                   const char* sha256 = "") {
+    efr::ImageRecord r;
+    efr::makeImageRecord(&r, m, product, version, file, variant, label, sha256);
+    efr::formatImageRecord(r, img_, sizeof img_);
   }
-  // the image of the current mode, when the last switch recorded it
+  // the image of the current mode, when the last switch recorded it. (1.3.2) A record without its variant (from before
+  // variants, an upload, a switch that lost it) is matched against the pins by its SHA-256 (else its file's name): the
+  // variant found is kept (saved) so it survives. image.build_known false: which build runs is not known.
   void imageJson(JsonObject o) {
-    char t[sizeof img_];
-    copyStr(t, sizeof t, img_);
-    char* f[6] = {t, nullptr, nullptr, nullptr, nullptr, nullptr};
-    for (int k = 1; k < 6 && f[k - 1]; k++) {
-      char* bar = strchr(f[k - 1], '|');
-      if (!bar) break;
-      *bar = 0;
-      f[k] = bar + 1;
+    efr::ImageRecord r;
+    if (!efr::parseImageRecord(img_, &r) || strcmp(r.mode, efr::modeInfo(mode_).id)) { o["image"] = nullptr; return; }
+    efr::ThirdParty* pins = (efr::ThirdParty*)bigAlloc(sizeof(efr::ThirdParty) * efr::MAX_THIRD_PARTY);
+    int n = pins ? ghupdate::radioModePins(pins, efr::MAX_THIRD_PARTY) : 0;
+    bool known = false;
+    if (efr::resolveImageRecord(&r, pins, n, &known)) {
+      char was[sizeof img_];
+      copyStr(was, sizeof was, img_);
+      efr::formatImageRecord(r, img_, sizeof img_);
+      if (strcmp(was, img_)) {
+        LOGI(MOD, "the running image's record completed: %s%s%s", r.product, r.variant[0] ? " " : "", r.variant);
+        save();
+      }
     }
-    if (!f[3] || strcmp(f[0], efr::modeInfo(mode_).id)) { o["image"] = nullptr; return; }
+    bigFree(pins);
     JsonObject im = o["image"].to<JsonObject>();
-    if (*f[1]) im["product"] = f[1];
-    if (*f[2]) im["version"] = f[2];
-    if (*f[3]) im["file"] = f[3];
+    if (*r.product) im["product"] = r.product;
+    if (*r.version) im["version"] = r.version;
+    if (*r.file) im["file"] = r.file;
     // (variants) "" the standard build (also for a record from before variants)
-    im["variant"] = f[4] ? f[4] : "";
-    if (f[4] && *f[4]) im["variant_label"] = f[5] && *f[5] ? f[5] : f[4];
+    im["variant"] = r.variant;
+    if (*r.variant) im["variant_label"] = *r.label ? r.label : r.variant;
+    if (*r.sha256) im["sha256"] = r.sha256;
+    im["build_known"] = known;
   }
 
   void freeUpload() {
@@ -1012,6 +1023,18 @@ class Efr32Radio : public Module {
     o["chip"] = "EFR32MG26";
     o["bootloader"] = s.bootloader;
     imageJson(o);   // (radio modes) the image the last switch installed for this mode, when known
+    pinsJson(o, true);   // (1.3.2) ZIGMon radio's UART pins, the image's, whether they fit
+    {   // (1.3.2) the UART's layout for what runs: the image's own (swapped on the SLZB-06Mg26U for the community images)
+      const efr32::Wiring& w = efr32::wiring();
+      efr::UartLayout want = efr::uartLayout(mode_, GW_BOARD_KEY, false, w.tx, w.rx, w.rts, w.cts);
+      JsonObject u = o["uart"].to<JsonObject>();
+      u["tx"] = s.uartTx || s.uartRx ? s.uartTx : w.tx;   // the ESP32 GPIOs it uses now
+      u["rx"] = s.uartTx || s.uartRx ? s.uartRx : w.rx;
+      u["swapped"] = s.uartSwapped;
+      u["image_swapped"] = want.swapped;   // what the mode's image wants (in place once it was started)
+      char words[160];
+      if (efr::layoutWords(want, mode_, GW_BOARD_KEY, words, sizeof words)) u["layout"] = words;
+    }
     if (s.state == efr32::S_FLASHING && s.switchTo >= 0) {
       JsonObject sw = o["switch"].to<JsonObject>();
       sw["to"] = efr::modeInfo(s.switchTo).id;
@@ -1059,8 +1082,9 @@ class Efr32Radio : public Module {
   }
 
   // (variants) what ZIGMon's repository sent (core_radiofw), recorded as a switch from here: kept for the page
-  void recordSent(int m, const char* product, const char* version, const char* file, const char* variant, const char* label) {
-    recordImage(m, product && *product ? product : efr::modeInfo(m).product, version, file, variant, label);
+  void recordSent(int m, const char* product, const char* version, const char* file, const char* variant, const char* label,
+                  const char* sha256) {
+    recordImage(m, product && *product ? product : efr::modeInfo(m).product, version, file, variant, label, sha256);
     save();
   }
   // {mode, source: "builtin"|"upload"|"github"|"none", confirm, variant?}. "none": the mode set, nothing written (its image is
@@ -1097,24 +1121,15 @@ class Efr32Radio : public Module {
       if (m == efr::MODE_ZIGMON) { err = "source: ZIGMon radio is built in (builtin), or from GitHub on the Radio firmware card"; return 400; }
       int st = ghupdate::startRadioMode(m, variant, who, err);
       if (st) return st;
-      {
-        JsonDocument gd(jsonAlloc());   // (1.3.0, RAM) PSRAM
-        ghupdate::radioModeStatus(gd.to<JsonObject>());
-        bool known = false;
-        for (JsonObject im : gd["images"].as<JsonArray>())
-          if (!strcmp(im["mode"] | "", efr::modeInfo(m).id) && !strcmp(im["variant"] | "", variant)) {
-            recordImage(m, im["product"] | "", im["version"] | "", im["file"] | "", variant, im["variant_label"] | "");
-            known = true;
-          }
-        if (!known) recordImage(m, efr::modeInfo(m).product, "", "", variant, "");   // not looked at yet: the job finds its pin
-        save();
-      }
+      // (1.3.2) nothing recorded yet: the job records the pin once its image is fetched, checked and its switch has begun
+      // (a record written here named a build that a failed download never installed, and lost the running one's variant)
       LOGW(MOD, "switching the radio to %s%s%s: its pinned image from GitHub (%s)", efr::modeInfo(m).id, *variant ? " " : "", variant, who);
       modeJson(out);
       return 202;
     }
     uint8_t* d = nullptr;
     size_t n = 0;
+    char upSha[65] = {0};
     if (!strcmp(src, "upload")) {
       if (!up_ || upGot_ != upSize_) { err = "no complete upload: upload the mode's .gbl first"; return 409; }
       efr::GblInfo gi;
@@ -1125,21 +1140,57 @@ class Efr32Radio : public Module {
       n = upSize_;
       up_ = nullptr;
       upSize_ = upGot_ = 0;
-      recordImage(m, efr::modeInfo(m).product, "", in["name"] | "", variant, in["variant_label"] | "");   // the file's name says the version
-      save();
+      // (1.3.2) its SHA-256: a pinned build is told by it (efr::resolveImageRecord), whatever the file is called
+      crypto::Sha256 hs;
+      hs.begin();
+      hs.update(d, n);
+      uint8_t dig[32];
+      hs.finish(dig);
+      for (int i = 0; i < 32; i++) snprintf(upSha + 2 * i, 3, "%02x", dig[i]);
     } else if (strcmp(src, "builtin") || m != efr::MODE_ZIGMON) {
       err = "source: builtin (ZIGMon radio), github (a pinned image), upload or none";
       return 400;
     }
-    if (!efr32::switchMode(m, d, n, !strcmp(src, "upload") ? "upload" : "builtin", err)) return 409;   // takes d over
+    bool uploaded = d != nullptr;
+    if (!efr32::switchMode(m, d, n, uploaded ? "upload" : "builtin", err)) return 409;   // takes d over
+    if (uploaded) {   // (1.3.2) an upload: recorded once its switch has begun (the file's name says the version)
+      recordImage(m, efr::modeInfo(m).product, "", in["name"] | "", variant, in["variant_label"] | "", upSha);
+      save();
+    }
     LOGW(MOD, "switching the radio to %s (%s image, %s)", efr::modeInfo(m).id, src, who);
     modeJson(out);
     return 202;
   }
 
  private:
+  // (1.3.2) ZIGMon radio's UART pins as last reported, and - in a third-party mode - the image's pins against them
+  void pinsJson(JsonObject o, bool withImage) {
+    if (zpins_[1] != 0xFF) {
+      JsonObject z = o["zigmon_pins"].to<JsonObject>();
+      const char* keys[4] = {"rx", "tx", "rts", "cts"};
+      for (int k = 0; k < 4; k++) {
+        char pn[6];
+        efr::pinName(zpins_[k], pn);
+        z[keys[k]] = pn;
+      }
+      z["at"] = zpinsAt_;
+    }
+    uint8_t ir, it;
+    if (!withImage || mode_ == efr::MODE_ZIGMON || !efr::imagePins(mode_, GW_BOARD_KEY, &ir, &it)) return;
+    JsonObject ip = o["image_pins"].to<JsonObject>();
+    char pn[6];
+    efr::pinName(ir, pn);
+    ip["rx"] = pn;
+    efr::pinName(it, pn);
+    ip["tx"] = pn;
+    ip["source"] = "the image's manifest (efr32/third_party_images.json)";
+    char hint[300];
+    if (zpins_[1] != 0xFF && efr::pinsHint(zpins_[0], zpins_[1], ir, it, hint, sizeof hint)) o["pins_hint"] = hint;
+  }
+
   void statusJson(JsonObject o) {
     efr32::Status s = efr32::status();
+    pinsJson(o, false);   // (1.3.2)
     o["state"] = efr32::stateName(s.state);
     o["mode"] = efr::modeInfo(mode_).id;   // (radio modes)
     o["firmware"] = efr::firmwareName(s.firmware);
@@ -1322,8 +1373,9 @@ void efr32radioModeJson(JsonObject o) { efrMod().modeJson(o); }
 
 int efr32radioModeSet(JsonObjectConst in, JsonObject out, String& err, const char* who) { return efrMod().modeSet(in, out, err, who); }
 
-void efr32radioRecordSent(int mode, const char* product, const char* version, const char* file, const char* variant, const char* label) {
-  efrMod().recordSent(mode, product, version, file, variant, label);
+void efr32radioRecordSent(int mode, const char* product, const char* version, const char* file, const char* variant, const char* label,
+                          const char* sha256) {
+  efrMod().recordSent(mode, product, version, file, variant, label, sha256 ? sha256 : "");
 }
 
 int efr32radioReset(String& err) {

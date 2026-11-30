@@ -71,6 +71,10 @@ struct Want {
 Want defaults();
 
 struct Status {
+  // (1.3.2) the UART's layout now: the ESP32 GPIOs of its TX / RX (swapped: a third-party image whose TX is on the EFR32 pin
+  // wired to the ESP32's TX - the SLZB-06Mg26U's community images, built for the SLZB-06Mg26)
+  bool uartSwapped;
+  int8_t uartTx, uartRx;
   State state;
   efr::Firmware firmware;   // what was found
   bool haveInfo;
