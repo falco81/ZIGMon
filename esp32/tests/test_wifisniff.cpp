@@ -16,6 +16,7 @@
 #include "../ZigmonGateway/core_bleduty.h"
 #include "../ZigmonGateway/core_ethlogic.h"
 #include "../ZigmonGateway/core_wifimode.h"
+#include "../ZigmonGateway/core_wifiown.h"
 #include "../ZigmonGateway/core_wifipcap.h"
 #include "../ZigmonGateway/core_wifisniff.h"
 #include "../ZigmonGateway/core_wifisniffdb.h"
@@ -854,6 +855,241 @@ static void testPcap() {
   CHECK(channelMhz(1) == 2412 && channelMhz(13) == 2472 && channelMhz(0) == 0);
 }
 
+// (PROTOCOL.md 18.5) Your network from ZIGMon (UniFi): the AP MAC family, the security words, the bounds, what an
+// older or partial payload gives, and the security monitor's verdicts: your access point, an evil twin, a twin with
+// weaker security. Every address is made up (02:00:5E:.. locally administered, documentation-style); every SSID too.
+static void testOwnNet() {
+  printf("your network from ZIGMon (UniFi): the AP MAC family, the bounds, own AP vs evil twin vs weaker security\n");
+  const uint8_t APM[6] = {0x02, 0x00, 0x5E, 0x10, 0x20, 0x30};     // an own access point's MAC
+  // the family: the locally administered variants of the first octet, the last octet's low nibble
+  const uint8_t F1[6] = {0x06, 0x00, 0x5E, 0x10, 0x20, 0x30};
+  const uint8_t F2[6] = {0x0E, 0x00, 0x5E, 0x10, 0x20, 0x31};
+  const uint8_t F3[6] = {0x02, 0x00, 0x5E, 0x10, 0x20, 0x3F};
+  const uint8_t N1[6] = {0x02, 0x00, 0x5E, 0x10, 0x20, 0x40};     // another high nibble at the end
+  const uint8_t N2[6] = {0x02, 0x00, 0x5E, 0x10, 0x21, 0x30};     // another middle
+  const uint8_t N3[6] = {0x12, 0x00, 0x5E, 0x10, 0x20, 0x30};     // another high nibble at the start
+  const uint8_t N4[6] = {0x03, 0x00, 0x5E, 0x10, 0x20, 0x30};     // a group address
+  CHECK(familyMatch(APM, APM) && familyMatch(APM, F1) && familyMatch(APM, F2) && familyMatch(APM, F3));
+  CHECK(!familyMatch(APM, N1) && !familyMatch(APM, N2) && !familyMatch(APM, N3) && !familyMatch(APM, N4));
+  // a globally administered AP MAC (the documentation OUI 00:00:5E): itself and its locally administered variants only
+  const uint8_t G[6] = {0x00, 0x00, 0x5E, 0x00, 0x53, 0x10};
+  const uint8_t GL[6] = {0x02, 0x00, 0x5E, 0x00, 0x53, 0x12};
+  const uint8_t GX[6] = {0x01, 0x00, 0x5E, 0x00, 0x53, 0x10};
+  const uint8_t GY[6] = {0x04, 0x00, 0x5E, 0x00, 0x53, 0x10};     // not locally administered, another first octet
+  CHECK(familyMatch(G, GL) && !familyMatch(G, GX) && !familyMatch(G, GY));
+  // the words the controller uses
+  CHECK(secFromText("WPA2/WPA3") == SEC_WPA2_WPA3 && secFromText("WPA3") == SEC_WPA3 && secFromText("WPA2") == SEC_WPA2);
+  CHECK(secFromText("WPA2 Enterprise") == SEC_WPA2 && secFromText("wpapsk") == SEC_WPA2 && secFromText("Open") == SEC_OPEN);
+  CHECK(secFromText("WPA2_WPA3_PERSONAL") == SEC_WPA2_WPA3 && secFromText("") == OWN_SEC_UNKNOWN && secFromText("ZZZ") == OWN_SEC_UNKNOWN);
+  CHECK(bandsFromText("2.4/5") == (BAND_24 | BAND_5) && bandsFromText("5") == BAND_5 && bandsFromText("2.4,5,6") == 7);
+  CHECK(bandsFromText("both") == (BAND_24 | BAND_5) && bandsFromText("") == 0);
+  CHECK(secFloor(SEC_WPA2_WPA3, true) == secRank(SEC_WPA2) && secFloor(SEC_WPA2_WPA3, false) == secRank(SEC_WPA2_WPA3));
+  CHECK(secFloor(OWN_SEC_UNKNOWN, false) == 0xFF);
+
+  // the bounds: 32 SSIDs, 64 access points, 256 BSSIDs and families together; the rest counted as dropped
+  OwnNet* big = new OwnNet();
+  big->start(1795867385, "unifi");
+  for (int i = 0; i < 40; i++) {
+    char n[32];
+    snprintf(n, sizeof n, "Fake-Net-%d", i);
+    big->addSsid(n, "WPA2", false, "2.4", false);
+  }
+  big->addSsid("Fake-Net-1", "Open", false, "", false);     // the same name again: one entry, the first kept
+  big->addSsid("This SSID is far longer than 32 bytes", "WPA2", false, "", false);
+  CHECK(big->ssidCount() == OWN_MAX_SSIDS && big->ssid(1)->sec == SEC_WPA2);
+  uint8_t apIdx[70];
+  for (int i = 0; i < 70; i++) {
+    uint8_t m[6] = {0x02, 0x00, 0x5E, 0x01, (uint8_t)i, 0x00};
+    apIdx[i] = big->addAp("Fake AP", m);
+  }
+  CHECK(big->apCount() == OWN_MAX_APS && apIdx[63] == 63 && apIdx[64] == OWN_NO_AP && big->dropped() == 8 + 1 + 6);
+  for (int i = 0; i < 70; i++)
+    for (int k = 0; k < 4; k++) {
+      uint8_t b[6] = {0x06, 0x00, 0x5E, 0x01, (uint8_t)i, (uint8_t)(0x80 + k)};
+      big->addBssid(b, apIdx[i]);
+    }
+  big->done();
+  CHECK(big->bssidCount() == OWN_MAX_BSSIDS);
+  CHECK(big->dropped() == 8 + 1 + 6 + (70 * 4 - (OWN_MAX_BSSIDS - OWN_MAX_APS)));
+  const uint8_t lastB[6] = {0x06, 0x00, 0x5E, 0x01, 69, 0x83};      // an AP that did not fit: its BSSID neither
+  CHECK(!big->match(lastB));
+  delete big;
+
+  // an older / partial payload: no security, no bands, no BSSIDs (the family only), no channels - it still works
+  OwnNet* own = new OwnNet();
+  own->start(0, nullptr);
+  CHECK(!own->have() && strcmp(own->source(), "unifi") == 0);
+  own->addSsid("Fake-Home", "", false, nullptr, false);
+  uint8_t a0 = own->addAp("", APM);
+  own->done();
+  CHECK(own->have() && own->ssid(0)->sec == OWN_SEC_UNKNOWN && a0 == 0 && own->match(F1) && !own->match(N1));
+  // the full one: WPA2/WPA3 with PMF optional, an exact BSSID from the controller's vap_table, a second AP
+  own->start(1795867385, "unifi");
+  own->addSsid("Fake-Home", "WPA2/WPA3", false, "2.4/5", false);
+  own->addSsid("Fake-Guest", "Open", false, "2.4", false);
+  own->addSsid("Fake-Strict", "WPA3", true, "2.4/5/6", false);
+  a0 = own->addAp("Hall AP", APM);
+  const uint8_t AP_B[6] = {0x02, 0x00, 0x5E, 0x10, 0x55, 0x60};
+  uint8_t a1 = own->addAp("Attic AP", AP_B);
+  const uint8_t EXACT[6] = {0x42, 0x00, 0x5E, 0x77, 0x88, 0x99};  // derived otherwise: listed exactly
+  CHECK(own->addBssid(EXACT, a1) && own->addBssid(EXACT, a1));     // twice: one entry
+  own->addChannel(6);
+  own->addChannel(11);
+  own->addChannel(36);
+  own->addChannel(36);
+  own->done();
+  CHECK(own->ssidCount() == 3 && own->apCount() == 2 && own->bssidCount() == 3 && own->dropped() == 0);
+  CHECK(own->channels24() == ((1u << 6) | (1u << 11)) && own->channelsOther() == 1);
+  CHECK(strcmp(own->apName(own->match(F2)), "Hall AP") == 0 && strcmp(own->apName(own->match(EXACT)), "Attic AP") == 0);
+  CHECK(own->ssidIndex("Fake-Guest") == 1 && own->ssidIndex("Fake-Other") < 0);
+
+  // the security monitor with it
+  Ap aps[32];
+  Station st[8];
+  Db db;
+  Config c;
+  c.holdS = 60;
+  c.learnS = 100;
+  c.watchOwn = true;                     // no manual watched list
+  strcpy(c.watch[0], "Gateway-Wifi");    // the gateway's own Wi-Fi, as dbConfig() adds it
+  db.init(aps, 32, st, 8, c);
+  db.started(1);
+  // before ZIGMon's description: "Fake-Home" is nobody's - no alert, nothing watched
+  BOpt home;
+  home.ssid = "Fake-Home";
+  home.rsnIe = rsn({2, 8}, 0x0080);      // WPA2/WPA3, PMF capable
+  Bytes hb = beacon(F1, home);
+  db.onFrame(meta(1000, 6, -50, (uint16_t)hb.size()), hb.data(), hb.size(), 300, 0);
+  CHECK(db.alertCount() == 0 && !db.watched("Fake-Home") && !db.findAp(F1)->own);
+  CHECK(db.setOwn(own) == 0);
+  CHECK(db.watched("Fake-Home") && db.watched("Fake-Strict") && db.watched("Gateway-Wifi") && db.own() == own);
+  CHECK(db.findAp(F1)->own && db.findAp(F1)->trusted && db.findAp(F1)->ownAp == a0 && db.ownHeard() == 1);
+  // your access point, another radio of it (the family): yours, no alert
+  Bytes h2 = beacon(F2, home);
+  db.onFrame(meta(2000, 11, -55, (uint16_t)h2.size()), h2.data(), h2.size(), 301, 0);
+  CHECK(db.alertCount() == 0 && db.findAp(F2)->own && db.findAp(F2)->trusted);
+  // the exact BSSID of the second access point: yours
+  Bytes h3 = beacon(EXACT, home);
+  db.onFrame(meta(2100, 1, -70, (uint16_t)h3.size()), h3.data(), h3.size(), 302, 0);
+  CHECK(db.alertCount() == 0 && db.findAp(EXACT)->own && db.findAp(EXACT)->ownAp == a1);
+  // your SSID on an unknown BSSID: still an evil twin (that is the point)
+  const uint8_t EVIL[6] = {0x02, 0x00, 0x5E, 0xEE, 0xEE, 0x01};
+  Bytes eb = beacon(EVIL, home);
+  db.onFrame(meta(3000, 6, -45, (uint16_t)eb.size()), eb.data(), eb.size(), 303, 0);
+  CHECK(db.alertCount() == 1 && db.alert(0)->kind == A_EVIL_TWIN && !db.findAp(EVIL)->own && !db.findAp(EVIL)->trusted);
+  // ... and within the learn period too: ZIGMon said which BSSIDs are yours, nothing of that SSID is learned
+  Ap aps2[8];
+  Db fresh;
+  fresh.init(aps2, 8, st, 8, c);
+  fresh.started(1);
+  fresh.setOwn(own);
+  fresh.onFrame(meta(100, 6, -45, (uint16_t)eb.size()), eb.data(), eb.size(), 5, 0);
+  CHECK(fresh.alertsOf(A_EVIL_TWIN) == 1 && !fresh.trusted(EVIL));
+  // your BSSID but weaker security than the WLAN's: a twin with weaker security (an open one)
+  BOpt openHome;
+  openHome.ssid = "Fake-Home";
+  Bytes ow = beacon(F3, openHome);
+  db.onFrame(meta(4000, 6, -45, (uint16_t)ow.size()), ow.data(), ow.size(), 304, 0);
+  CHECK(db.alert(0)->kind == A_WEAK_TWIN && db.alert(0)->sec == SEC_OPEN && !db.findAp(F3)->own);
+  // your access point falling back to WPA2 on a WPA2/WPA3 network: still yours
+  const uint8_t F4[6] = {0x0A, 0x00, 0x5E, 0x10, 0x20, 0x32};
+  BOpt wpa2;
+  wpa2.ssid = "Fake-Home";
+  wpa2.rsnIe = rsn({2}, 0);
+  Bytes w2 = beacon(F4, wpa2);
+  size_t before = db.alertCount();
+  db.onFrame(meta(4100, 6, -45, (uint16_t)w2.size()), w2.data(), w2.size(), 305, 0);
+  CHECK(db.alertCount() == before && db.findAp(F4)->own);
+  // ... but a WPA2-only twin on an unknown BSSID is weaker than the WLAN's WPA2/WPA3
+  const uint8_t EV2[6] = {0x02, 0x00, 0x5E, 0xEE, 0xEE, 0x02};
+  Bytes w3 = beacon(EV2, wpa2);
+  db.onFrame(meta(4200, 6, -45, (uint16_t)w3.size()), w3.data(), w3.size(), 306, 0);
+  CHECK(db.alert(0)->kind == A_WEAK_TWIN && memcmp(db.alert(0)->mac, EV2, 6) == 0);
+  // the WPA3 network that requires PMF: your access point without PMF required is weaker
+  BOpt strict;
+  strict.ssid = "Fake-Strict";
+  strict.rsnIe = rsn({8}, 0x0080);       // WPA3, PMF capable only
+  const uint8_t F5[6] = {0x06, 0x00, 0x5E, 0x10, 0x20, 0x35};
+  Bytes sb = beacon(F5, strict);
+  db.onFrame(meta(4300, 6, -45, (uint16_t)sb.size()), sb.data(), sb.size(), 307, 0);
+  CHECK(db.alert(0)->kind == A_WEAK_TWIN && !db.findAp(F5)->own);
+  strict.rsnIe = rsn({8}, 0x00C0);
+  const uint8_t F6[6] = {0x06, 0x00, 0x5E, 0x10, 0x20, 0x36};
+  Bytes sb2 = beacon(F6, strict);
+  before = db.alertCount();
+  db.onFrame(meta(4400, 6, -45, (uint16_t)sb2.size()), sb2.data(), sb2.size(), 308, 0);
+  CHECK(db.alertCount() == before && db.findAp(F6)->own);
+  // an SSID that is not yours on your BSSID: not yours, not watched - no alert
+  BOpt other;
+  other.ssid = "Fake-Neighbour";
+  const uint8_t F7[6] = {0x06, 0x00, 0x5E, 0x10, 0x20, 0x37};
+  Bytes nb = beacon(F7, other);
+  db.onFrame(meta(4500, 6, -45, (uint16_t)nb.size()), nb.data(), nb.size(), 309, 0);
+  CHECK(db.alertCount() == before && !db.findAp(F7)->own);
+  // a hidden SSID on your access point: yours
+  BOpt hidden;
+  hidden.ssidLen = 0;
+  hidden.rsnIe = rsn({2, 8}, 0x0080);
+  const uint8_t F8[6] = {0x06, 0x00, 0x5E, 0x10, 0x20, 0x38};
+  Bytes hd = beacon(F8, hidden);
+  db.onFrame(meta(4600, 6, -45, (uint16_t)hd.size()), hd.data(), hd.size(), 310, 0);
+  CHECK(db.findAp(F8)->own && db.alertCount() == before);
+  // a manual watched list wins: the pushed SSIDs are watched then only where they are in it
+  Config cm = c;
+  cm.watchOwn = false;
+  memset(cm.watch, 0, sizeof cm.watch);
+  strcpy(cm.watch[0], "Fake-Guest");
+  db.setConfig(cm);
+  CHECK(!db.watched("Fake-Home") && db.watched("Fake-Guest") && db.findAp(F1)->own && !db.findAp(F1)->trusted);
+  db.setConfig(c);
+  // manual trusted BSSIDs keep working beside it
+  Config ct = c;
+  memcpy(ct.trust[0], EVIL, 6);
+  ct.nTrust = 1;
+  db.setConfig(ct);
+  CHECK(db.findAp(EVIL)->trusted && !db.findAp(EVIL)->own);
+  db.setConfig(c);
+  CHECK(!db.findAp(EVIL)->trusted);
+
+  // alerts raised before the description for access points now known as yours: cleared, never sent to ZIGMon
+  Db early;
+  Config ce = c;
+  ce.learnS = 0;                         // no learn period: every BSSID of a watched SSID alerts
+  strcpy(ce.watch[1], "Fake-Home");
+  early.init(aps2, 8, st, 8, ce);
+  early.started(1);
+  early.onFrame(meta(1000, 6, -50, (uint16_t)hb.size()), hb.data(), hb.size(), 10, 0);   // F1: yours, not known yet
+  early.onFrame(meta(1100, 6, -50, (uint16_t)eb.size()), eb.data(), eb.size(), 11, 0);   // EVIL
+  early.onFrame(meta(1200, 6, -50, (uint16_t)ow.size()), ow.data(), ow.size(), 12, 0);   // F3 open (weaker: not cleared)
+  CHECK(early.alertsOf(A_EVIL_TWIN) == 3);
+  CHECK(early.setOwn(own) == 1);
+  const Alert* cl = nullptr;
+  for (size_t i = 0; i < early.alertCount(); i++)
+    if (memcmp(early.alert(i)->mac, F1, 6) == 0) cl = early.alert(i);
+  CHECK(cl && cl->cleared == 1);
+  for (size_t i = 0; i < early.alertCount(); i++)
+    if (memcmp(early.alert(i)->mac, F1, 6) != 0) CHECK(early.alert(i)->cleared == 0);
+  Alert out;
+  int sent = 0;
+  while (early.takeOutgoing(100, &out)) {
+    sent++;
+    CHECK(memcmp(out.mac, F1, 6) != 0);
+  }
+  CHECK(sent == 2);
+  CHECK(early.setOwn(own) == 0);         // once
+  // ZIGMon switched it off (an empty description): nothing is yours any more, nothing watched by it
+  OwnNet* none = new OwnNet();
+  none->start(0, "unifi");
+  none->done();
+  CHECK(none->have() && none->ssidCount() == 0);
+  db.setOwn(none);
+  CHECK(!db.watched("Fake-Home") && !db.findAp(F1)->own && db.ownHeard() == 0);
+  db.setOwn(nullptr);
+  CHECK(db.own() == nullptr && !db.findAp(F2)->own);
+  delete none;
+  delete own;
+}
+
 int main() {
   testWifiMode();
   testHeaders();
@@ -863,6 +1099,7 @@ int main() {
   testTables();
   testHopper();
   testDetectors();
+  testOwnNet();
   testPresence();
   testQueue();
   testPcap();

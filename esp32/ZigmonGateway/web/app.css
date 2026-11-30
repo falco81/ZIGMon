@@ -1051,6 +1051,16 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
 .ws-alert { align-items: flex-start; gap: 12px; }
 .ws-alert .badge { flex: none; }
 .ws-alert .t { white-space: normal; }
+/* (PROTOCOL.md 18.5) your network from ZIGMon (UniFi): the line, an alert cleared because the AP is yours */
+.ws-own { display: flex; gap: 10px; align-items: flex-start; margin: 4px 0 12px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid rgba(63, 185, 80, .35); background: rgba(63, 185, 80, .06); }
+.ws-own[hidden] { display: none; }
+.ws-own > svg { width: 18px; height: 18px; flex: none; color: var(--ok); margin-top: 2px; }
+.ws-own > div { min-width: 0; overflow-wrap: anywhere; }
+.ws-own b { font-weight: 600; }
+.ws-alert.cleared { opacity: .62; }
+.ws-alert.cleared .t { text-decoration: line-through; text-decoration-color: var(--dim); }
+.ws-cleared { color: var(--ok); }
 .ws-tracks { display: grid; gap: 8px; margin: 8px 0 10px; }
 .ws-track { display: grid; grid-template-columns: 1fr 200px 110px auto; gap: 8px; align-items: center; }
 .ws-away { display: flex; align-items: center; gap: 6px; }

@@ -8,10 +8,17 @@
 // portable: core_wifisniff.h, core_wifisniffdb.h, core_wifipcap.h.
 #pragma once
 
+#include "core_https.h"
 #include "core_module.h"
 
 namespace gw {
 
 Module* wifisniffModule();
+
+// (PROTOCOL.md 18.5) Your network from ZIGMon (UniFi): POST /zigmon/v1/wifi-own's raw body (parsed here, outside the
+// gateway lock; it takes the lock itself to swap), GET /zigmon/v1/wifi-own (with the gateway lock), and an unpair.
+void wifisniffOwnPush(const uint8_t* body, size_t len, https::Response& r);
+void wifisniffOwnGet(https::Response& r);
+void wifisniffOwnForget();
 
 }  // namespace gw

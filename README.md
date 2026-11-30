@@ -1001,6 +1001,23 @@ notice signed with the pairing key on boot and whenever its address changes (`?a
 gateway has it on, rate-limited, checked the same way); it needs the gateway to reach ZIGMon, which a gateway in a VLAN
 of its own otherwise never does - ZIGMon always opens the connection (`esp32/README.md`, "How it talks").
 
+## ESP32 gateways: your UniFi network for the Wi-Fi sniffers
+
+A gateway's Wi-Fi sniffer watches for evil twins of your networks - and on a network with several access points it
+used to call your own ones evil twins, since every radio and SSID has a BSSID of its own. ZIGMon already reads the UniFi
+controller, so an administrator can switch on **"Tell the gateways' Wi-Fi sniffers my UniFi network"** (Settings →
+Devices → ESP32 gateways; off by default). ZIGMon then builds a compact description from the controller's detail it
+reads anyway (no extra sign-in; the same session and lockout rules) - the WLANs that are on (SSID, security, PMF
+required, bands) and every access point (its name, its MAC, the per-radio BSSIDs when the signed-in API or the access
+point's own dump lists them, its channels) - and sends it to each paired gateway whose firmware takes it (1.3.2 and
+newer, with the `wifisniff` module): after hello, when it changes, after a restart and every 10 minutes, at most every
+30 s; the controller's detail is read at least every 10 minutes while it is on. Switched off, each gateway that had it
+is told to forget it. The addresses go to your own paired gateways only and are never logged (counts only). The
+gateway then knows your access points by their BSSIDs (or the addresses UniFi derives them from) AND their security:
+your SSID on any other access point, or with weaker security than configured, still alerts
+(`esp32/PROTOCOL.md` section 18.5). Settings shows the switch and a line: how many SSIDs and access points, when the
+controller was read, how many gateways got it.
+
 ## TVs: Samsung, Apple TV, LG
 
 *Settings → Devices → TVs → Add TV* asks first which kind: a Samsung, an Apple TV or an LG

@@ -1859,6 +1859,21 @@ ZIGMon dostane diagnostické senzory (viděné přístupové body a stanice, nej
 vašeho kanálu, upozornění) – **jen počty**: adresy stanic a hledané sítě jen s přepínačem *Send station MACs to
 ZIGMon* (výchozí vypnuto).
 
+**Vaše síť ze ZIGMonu (UniFi)** (firmware 1.3.2, PROTOCOL.md 18.5). V síti s více přístupovými body má každé
+rádio a každé SSID vlastní BSSID, takže bezpečnostní monitor dřív označoval vaše vlastní přístupové body jako „evil
+twin“. Když ZIGMon čte UniFi controller, zapněte v ZIGMonu **„Tell the gateways’ Wi-Fi sniffers my UniFi network“**
+(Nastavení → Zařízení → ESP32 gateways; jen správce, výchozí vypnuto): ZIGMon pošle bráně vaše WLAN (SSID, zabezpečení,
+PMF, pásma) a vaše přístupové body (jméno, MAC, BSSID jednotlivých rádií, pokud je controller uvádí). Brána je drží jen
+v PSRAM (nejvýš 32 SSID, 64 přístupových bodů, 256 BSSID; restart je zapomene, dokud je ZIGMon nepošle znovu) a
+přístupový bod pak považuje za **váš**, když je jeho BSSID v seznamu nebo v „rodině MAC“ některého vašeho
+přístupového bodu (stejné prostřední čtyři bajty, první bajt s bitem lokální správy, spodní půlbajt posledního bajtu)
+A jeho zabezpečení není slabší než u vaší WLAN. Vaše SSID na jakémkoli jiném BSSID je dál evil twin; vaše SSID se
+slabším zabezpečením, než je nastavené, dál hlásí „twin with weaker security“. Při prázdném *Your networks* se
+sledují SSID ze ZIGMonu spolu s vlastní Wi-Fi brány; seznam zadaný ručně má přednost. Důvěryhodné přístupové body
+fungují dál. Záložka Security a Nastavení ukazují „Your network from ZIGMon (UniFi): N SSIDs, M access points,
+updated …“, seznam přístupových bodů označí vaše „yours · UniFi <jméno AP>“ a dřívější upozornění evil twin na
+některý z nich se s poznámkou zruší (a do ZIGMonu nejde).
+
 **Právo a soukromí.** Sledujte jen svou domácnost a sítě, které sami provozujete. Sniffer nikdy nečte ani neukládá
 obsah rámců: čte hlavičky a management rámce, které každý přístupový bod vysílá všem, WPA handshaky jen počítá a
 neukládá, a vše zapomene při *Vymazat* nebo restartu. Probe requesty prozrazují sítě, které telefon zná: zůstávají na

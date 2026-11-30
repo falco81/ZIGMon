@@ -1571,6 +1571,9 @@ python3 test/review5601_esp32_blenames.py  # (1.1.1) Find nearby / Find sensors:
 python3 esp32/tests/webmock.py 8099 ble-known   # (11.11) the BLE lists with what ZIGMon already has
 python3 test/review563_ble_known_ui.py     # (11.11) "Already in ZIGMon as ..." on the gateway's page (Playwright, webmock)
 python3 test/review563_ble_known.py        # (11.11) ZIGMon's side: the list it sends, what a gateway heard of it
+python3 esp32/tests/webmock.py 8099 sniffer-unifi   # (18.5) the Wi-Fi sniffer with your network from ZIGMon (UniFi)
+python3 test/review5632_wifisniff_unifi_ui.py  # (18.5) "Your network from ZIGMon (UniFi)" on the gateway's page (Playwright, webmock)
+python3 test/review5632_wifisniff_unifi.py     # (18.5) ZIGMon's side: the description, opt-in, the push
 python3 test/review562_partitions.py   # the sketch's partitions.csv, the source package, the 6 MB image limit (a warning over 3 MB)
 ```
 
@@ -2114,6 +2117,21 @@ The **Wi-Fi sniffer** page (its own module, switched by that mode) has tabs:
 ZIGMon gets diagnostic sensors (access points and stations seen, busiest and quietest channel, your channel's
 utilisation, alerts) - **counts only**: station addresses and the networks they search for only with *Send station
 MACs to ZIGMon* (off by default).
+
+**Your network from ZIGMon (UniFi)** (firmware 1.3.2, PROTOCOL.md 18.5). On a network with several access points
+every radio and SSID has its own BSSID, so the security monitor used to call your own access points evil twins. When
+ZIGMon reads a UniFi controller, switch on **"Tell the gateways' Wi-Fi sniffers my UniFi network"** in ZIGMon (Settings
+→ Devices → ESP32 gateways; an administrator's, off by default): ZIGMon sends the gateway your WLANs (SSID, security,
+PMF, bands) and your access points (name, MAC, the per-radio BSSIDs when the controller lists them). The gateway keeps
+it in PSRAM only (32 SSIDs, 64 access points, 256 BSSIDs at most; a restart forgets it until ZIGMon sends it again) and
+then treats an access point as **yours** when its BSSID is listed or in the "AP MAC family" of one of your access
+points (the same middle four octets, the first octet with the locally administered bit, the last octet's low nibble)
+AND its security is not below your WLAN's. Your SSID on any other BSSID is still an evil twin; your SSID with weaker
+security than configured still alerts "twin with weaker security". With *Your networks* empty, the SSIDs from ZIGMon
+are watched together with the gateway's own Wi-Fi; a list typed there wins. Trusted access points keep working. The
+Security tab and Settings say "Your network from ZIGMon (UniFi): N SSIDs, M access points, updated ...", the access
+points list marks yours "yours · UniFi <AP name>", and an evil-twin alert raised earlier for one of them is cleared
+with a note (and never sent to ZIGMon).
 
 **Legal and privacy.** Monitor only your own home and the networks you run. The sniffer never reads or keeps a
 payload: it parses headers and the management frames every access point broadcasts, counts WPA handshakes without

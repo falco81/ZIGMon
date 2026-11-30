@@ -5386,9 +5386,31 @@
   }
   function wsAgo(s) { return s < 5 ? 'now' : s < 60 ? s + ' s' : s < 3600 ? Math.floor(s / 60) + ' min' : Math.floor(s / 3600) + ' h'; }
   function wsSsid(a) { return a.hidden ? (a.ssid ? a.ssid + ' (hidden)' : '(hidden network)') : a.ssid; }
+  // (PROTOCOL.md 18.5) your network as ZIGMon read it from UniFi: an access point of yours, and the line saying what came
+  function wsYours(a) { return 'yours · UniFi' + (a.own_ap ? ' ' + a.own_ap : ''); }
+  function wsOwnText(o) {
+    if (!o || !o.have) return '';
+    const n = (v, one, many) => (v || 0) + ' ' + (v === 1 ? one : many);
+    return 'Your network from ZIGMon (UniFi): ' + n(o.ssids, 'SSID', 'SSIDs') + ', ' + n(o.aps, 'access point', 'access points') +
+      ', updated ' + (o.ago === undefined ? '-' : o.ago < 60 ? 'just now' : wsAgo(o.ago) + ' ago') + '.';
+  }
+  function wsOwnMore(o) {
+    if (!o || !o.have) return '';
+    return [o.heard !== undefined ? o.heard + ' of their access points heard here' : '',
+      o.channels && o.channels.length ? '2.4 GHz channels in use: ' + o.channels.join(', ') : '',
+      o.cleared ? o.cleared + ' earlier alert' + (o.cleared === 1 ? '' : 's') + ' about them cleared' : '',
+      o.watch === 'manual' ? 'your SSIDs in Settings win (only those are watched)' : 'their SSIDs are watched with the gateway\'s own Wi-Fi',
+      o.dropped ? o.dropped + ' left out (over the limits)' : ''].filter(Boolean).join(' · ');
+  }
+  function wsOwnBox() {
+    const t = h('b'), m = h('div.dim.small');
+    const el = h('div.ws-own', icon('shield'), h('div', t, m));
+    el.hidden = true;
+    return { el, update: (o) => { const k = wsOwnText(o); el.hidden = !k; patch(t, k); patch(m, wsOwnMore(o)); } };
+  }
   function wsApsView(ctx) {
     const t = wsTable(ctx, 'access points', [
-      { k: 'ssid', label: 'Network', text: wsSsid, sub: (a) => [a.vendor || (a.random ? 'randomised address' : ''), a.trusted ? 'trusted' : a.watched ? 'not trusted' : ''].filter(Boolean).join(' · '), cls: (a) => a.watched && !a.trusted ? 'warn-t' : a.hidden ? 'dim' : '' },
+      { k: 'ssid', label: 'Network', text: wsSsid, sub: (a) => [a.own ? wsYours(a) : '', a.vendor || (a.random ? 'randomised address' : ''), a.own ? '' : a.trusted ? 'trusted' : a.watched ? 'not trusted' : ''].filter(Boolean).join(' · '), cls: (a) => a.watched && !a.trusted ? 'warn-t' : a.hidden ? 'dim' : '' },
       { k: 'bssid', label: 'BSSID', mono: true, hp: true, text: (a) => a.bssid },
       { k: 'ch', label: 'Ch', r: true, text: (a) => a.ch || '-', sort: (a) => a.ch },
       { k: 'rssi', label: 'Signal', r: true, def: true, desc: true, text: (a) => dbm(a.rssi), sort: (a) => a.rssi, sub: (a) => a.min + ' / ' + a.max },
@@ -5402,7 +5424,7 @@
     return { el, update: (d) => t.draw(d.items || []) };
   }
   function wsApDetail(ctx, a) {
-    const trust = a.watched ? h('button.small', { type: 'button', onclick: (e) => withBusy(e.currentTarget, async () => {
+    const trust = a.watched && !a.own ? h('button.small', { type: 'button', onclick: (e) => withBusy(e.currentTarget, async () => {
       await api('/m/wifisniff/x/trust', { bssid: a.bssid, trusted: !a.trusted });
       toast(a.trusted ? 'No longer trusted: ' + a.bssid : 'Trusted: ' + a.bssid, 'ok');
       wsTick(ctx);
@@ -5412,7 +5434,8 @@
       ['Security', a.sec + (a.ent ? ', Enterprise (802.1X)' : '') + (a.pmf ? ', PMF ' + a.pmf : ', no PMF')], ['Standard', '802.11' + a.std + (a.streams ? ', ' + a.streams + ' spatial stream' + (a.streams > 1 ? 's' : '') : '')],
       ['Signal', dbm(a.rssi) + ' (min ' + a.min + ', max ' + a.max + ')'], ['Beacon interval', a.bi + ' TU (' + Math.round(a.bi * 1.024) + ' ms), ' + fmtNum(a.bps, 1) + ' heard per second'],
       ['Country', a.cc], ['Stations', a.clients + ' seen' + (a.bss_sta !== undefined ? ', ' + a.bss_sta + ' by its BSS Load' : '') + (a.bss_util !== undefined ? ', channel ' + a.bss_util + ' % busy by its own count' : '')],
-      ['First seen', wsAgo(a.seen) + ' ago'], ['Watched', a.watched ? (a.trusted ? 'one of your networks, trusted' : 'one of your networks, NOT trusted') : '']]), trust);
+      ['First seen', wsAgo(a.seen) + ' ago'], ['Yours', a.own ? 'by your network from ZIGMon (UniFi)' + (a.own_ap ? ': access point ' + a.own_ap : '') : ''],
+      ['Watched', a.watched ? (a.own ? 'one of your networks, your access point' : a.trusted ? 'one of your networks, trusted' : 'one of your networks, NOT trusted') : '']]), trust);
   }
   function wsClientsView(ctx) {
     const t = wsTable(ctx, 'clients', [
@@ -5492,15 +5515,18 @@
     const list = h('div.list.ws-alerts');
     const items = new Map();
     const learn = h('div.help');
-    const el = h('div.ws-stack', h('div.card.ws-card', h('h2', icon('shield'), 'Security monitor'), learn, sum),
+    const own = wsOwnBox();
+    const el = h('div.ws-stack', h('div.card.ws-card', h('h2', icon('shield'), 'Security monitor'), own.el, learn, sum),
       h('div.card.ws-card', h('h2', icon('alert'), 'Alerts', h('span.right.dim.small', 'newest first')), list));
     return { el, update: (d, st) => {
       if (isBusy(el)) return;
+      own.update(st.own);
       clear(sum);
       const pk = d.per_kind || {};
       for (const k of Object.keys(WS_KIND)) add(sum, h('div.ws-kind' + (pk[k] ? '.hit' : ''), h('b', String(pk[k] || 0)), h('span', WS_KIND[k])));
       patch(learn, (st.learn_left ? 'Learning your access points for ' + dur(st.learn_left) + ' more: until then, the access points of your networks are trusted as they appear. ' : '') +
-        'Your networks: the SSIDs in Settings (default: the gateway\'s own Wi-Fi). ' + (d.sent !== undefined ? d.sent + ' alerts sent to ZIGMon' + (d.held_back ? ', ' + d.held_back + ' lost to the rate limit' : '') + '. ' : '') +
+        (st.own && st.own.have && st.own.watch !== 'manual' ? 'Your networks: the gateway\'s own Wi-Fi and the SSIDs from ZIGMon (UniFi); an access point of yours is recognised by its BSSID and its security. '
+          : 'Your networks: the SSIDs in Settings (default: the gateway\'s own Wi-Fi). ') + (d.sent !== undefined ? d.sent + ' alerts sent to ZIGMon' + (d.held_back ? ', ' + d.held_back + ' lost to the rate limit' : '') + '. ' : '') +
         (d.eapol ? d.eapol + ' WPA handshake frames seen (counted only).' : ''));
       const rows = d.items || [];
       if (!rows.length && !items.size) { if (!list.firstChild) list.appendChild(h('div.empty', icon('shield'), 'No alerts. Deauthentication floods, evil twins of your networks, beacon and probe floods show up here.')); return; }
@@ -5511,12 +5537,16 @@
         keep.add(a.seq);
         let e = items.get(a.seq);
         if (!e) {
-          const when = h('span.dim.small');
+          const when = h('span.dim.small'), note = h('div.s.ws-cleared');
           e = { el: h('div.item.ws-alert.' + a.level, h('span.badge.' + (a.level === 'info' ? 'plain' : a.level), WS_KIND[a.kind] || a.kind),
-            h('div', { style: 'min-width:0;flex:1' }, h('div.t', a.text), h('div.s', [a.mac ? 'From ' + a.mac : '', a.target ? (a.target === 'FF:FF:FF:FF:FF:FF' ? 'to every station' : 'to ' + a.target) : '', 'channel ' + a.ch].filter(Boolean).join(' · '))), when), when };
+            h('div', { style: 'min-width:0;flex:1' }, h('div.t', a.text), h('div.s', [a.mac ? 'From ' + a.mac : '', a.target ? (a.target === 'FF:FF:FF:FF:FF:FF' ? 'to every station' : 'to ' + a.target) : '', 'channel ' + a.ch].filter(Boolean).join(' · ')), note), when), when, note };
           items.set(a.seq, e);
         }
         patch(e.when, a.at ? fmtTime(a.at, true) : wsAgo(a.ago) + ' ago');
+        // (18.5) an access point that turned out to be yours (ZIGMon's UniFi description): cleared, with the note why
+        e.el.classList.toggle('cleared', !!a.cleared);
+        patch(e.note, a.cleared ? (a.note || 'Your access point (from ZIGMon, UniFi): cleared automatically') : '');
+        e.note.hidden = !a.cleared;
         if (e.el !== at) list.insertBefore(e.el, at); else at = at.nextSibling;
         at = e.el.nextSibling;
       }
@@ -5553,6 +5583,7 @@
   function wsSettingsView(ctx) {
     const sc = ctx.d.schema || {}, vals = ctx.d.settings || {};
     const fields = (sc.settings || []).filter((f) => f.key !== 'enabled' && f.type !== 'objects');
+    const own = wsOwnBox();
     const form = h('form');
     const fg = h('div.form-grid');
     for (const f of fields) fg.appendChild(fieldEl(f, vals[f.key], 'edit'));
@@ -5597,7 +5628,7 @@
         toast('Saved', 'ok');
       });
     });
-    return { el: h('div.card.ws-card', h('h2', icon('cog'), 'Settings'), form), update: null };
+    return { el: h('div.card.ws-card', h('h2', icon('cog'), 'Settings'), own.el, form), update: (d, st) => own.update(st.own) };
   }
   // (1.3.0) "Add from heard devices": the stations the sniffer heard (x/clients - on this gateway only, for the admin;
   // nothing new goes to ZIGMon) to pick a tracked device from. A locally administered address (the second hex digit

@@ -5377,6 +5377,7 @@ def parse_mca_dump(text):
         if vap.get('essid'):
             attempts = numeric(vap.get('tx_total'))
             networks.append({'name': vap['essid'], 'band': band, 'channel': vap.get('channel'),
+                             'bssid': esp_mac_colons(vap.get('bssid')),
                              'width': vap.get('bw'), 'clients': vap.get('num_sta'),
                              'retry_pct': (round(100.0 * (numeric(vap.get('tx_retries')) or 0) / attempts, 1)
                                            if attempts else None),
@@ -5816,7 +5817,14 @@ def _unifi_detail_legacy(cfg, base, opener):
                            'interference': radio.get('cu_self_rx')})
         sysstats = device.get('system-stats') or {}
         uplink = device.get('uplink') or {}
+        # (esp32 PROTOCOL.md 18.5) each radio's and SSID's own BSSID, when the controller lists them
+        bssids = []
+        for vap in device.get('vap_table') or []:
+            if isinstance(vap, dict) and esp_mac12(vap.get('bssid')):
+                bssids.append({'bssid': esp_mac_colons(vap.get('bssid')), 'ssid': str(vap.get('essid') or '')[:32],
+                               'channel': vap.get('channel'), 'radio': vap.get('radio')})
         out['aps'].append({
+            'bssids': bssids,
             'mac': str(device.get('mac') or '').lower(),
             'name': device.get('name') or device.get('model') or 'access point',
             'model': device.get('model') or '', 'ip': device.get('ip') or '',
@@ -5856,6 +5864,7 @@ def _unifi_detail_legacy(cfg, base, opener):
             bands = ['2.4', '5'] if band == 'both' else [band.replace('g', '')]
         out['ssids'].append({'name': wlan.get('name') or '', 'enabled': bool(wlan.get('enabled', True)),
                              'security': security, 'hidden': bool(wlan.get('hide_ssid')),
+                             'pmf': 'required' if str(wlan.get('pmf_mode') or '').lower() == 'required' else '',
                              'guest': bool(wlan.get('is_guest')), 'band': '/'.join(bands),
                              'network': net.get('name') or '', 'vlan': net.get('vlan')})
     st, body = _unifi_signed_get(cfg, '/proxy/network/api/s/%s/stat/health' % site)
@@ -10677,6 +10686,89 @@ def esp_mac_colons(mac):
     return ':'.join(m[i:i + 2] for i in range(0, 12, 2)) if m else ''
 
 
+# (esp32 PROTOCOL.md 18.5) "your network" for the gateways' Wi-Fi sniffers: what the UniFi controller says of the
+# user's own Wi-Fi, compact. The gateway keeps at most this much (core_wifiown.h); more is left out here.
+ESP_WIFI_OWN_MOST = {'ssids': 32, 'aps': 64, 'bssids': 256}
+
+
+def esp_unicast_mac(mac):
+    """'AA:BB:CC:DD:EE:FF' for a unicast, non-zero MAC-48, else ''."""
+    m = esp_mac_colons(mac)
+    return m if m and not int(m[:2], 16) & 1 and m != '00:00:00:00:00:00' else ''
+
+
+def esp_wifi_own_payload(detail, at=None):
+    """The body of POST /zigmon/v1/wifi-own from the controller's detail (Daemon.wifi['detail']): the WLANs that are
+    on (SSID, the configured security, PMF required, bands, hidden) and every access point (its name, its MAC - the
+    gateway matches the BSSIDs derived from it, its "AP MAC family" - the per-radio BSSIDs when the controller lists
+    them (vap_table), the channels its radios use). Bounded as the gateway is: 32 SSIDs, 64 access points, 256
+    BSSIDs and families together (each access point's family first, then exact BSSIDs). None when there is nothing to
+    say. No password, key, address of a client or anything else of the controller's goes into it."""
+    if not isinstance(detail, dict):
+        return None
+    most = ESP_WIFI_OWN_MOST
+    ssids, names = [], set()
+    for w in detail.get('ssids') or []:
+        if not isinstance(w, dict) or w.get('enabled') is False:
+            continue
+        name = w.get('name')
+        if not isinstance(name, str) or not name or len(name.encode('utf-8')) > 32 or name in names:
+            continue
+        names.add(name)
+        e = {'ssid': name}
+        sec = esp_words(w.get('security') or '', 24)
+        if sec:
+            e['sec'] = sec
+        if w.get('pmf') == 'required':
+            e['pmf'] = 'required'
+        bands = esp_words(w.get('band') or '', 16)
+        if bands:
+            e['bands'] = bands
+        if w.get('hidden'):
+            e['hidden'] = True
+        ssids.append(e)
+        if len(ssids) >= most['ssids']:
+            break
+    picked, macs = [], set()
+    for ap in detail.get('aps') or []:
+        mac = esp_unicast_mac(ap.get('mac')) if isinstance(ap, dict) else ''
+        if not mac or mac in macs:
+            continue
+        macs.add(mac)
+        picked.append((mac, ap))
+        if len(picked) >= most['aps']:
+            break
+    budget = most['bssids'] - len(picked)
+    aps, exact = [], set()
+    for mac, ap in picked:
+        e = {'name': esp_words(ap.get('name') or '', 32), 'mac': mac}
+        bss = []
+        for b in ap.get('bssids') or []:
+            b = esp_unicast_mac(b.get('bssid') if isinstance(b, dict) else b)
+            if b and b != mac and b not in exact and budget > 0:
+                exact.add(b)
+                bss.append(b)
+                budget -= 1
+        if bss:
+            e['bssids'] = bss
+        chans = set()
+        for r in ap.get('radios') or []:
+            c = r.get('channel') if isinstance(r, dict) else None
+            if isinstance(c, int) and not isinstance(c, bool) and 1 <= c <= 233:
+                chans.add(c)
+        for b in ap.get('bssids') or []:
+            c = b.get('channel') if isinstance(b, dict) else None
+            if isinstance(c, int) and not isinstance(c, bool) and 1 <= c <= 233:
+                chans.add(c)
+        if chans:
+            e['channels'] = sorted(chans)
+        aps.append(e)
+    if not ssids and not aps:
+        return None
+    when = at if at is not None else detail.get('checked')
+    return {'v': 1, 'source': 'unifi', 'at': int(when or time.time()), 'ssids': ssids, 'aps': aps}
+
+
 def esp_sign(key, method, path, ts, nonce, body):
     """The request signature (PROTOCOL.md section 2) - key is the device key's 32 bytes."""
     msg = '%s\n%s\n%s\n%s\n%s' % (method, path, ts, nonce, esp_hash(body))
@@ -11888,6 +11980,10 @@ class EspGateways(object):
                         # (PROTOCOL.md 11.11) the list of what ZIGMon has: sent, kept, when; false: its firmware has none
                         'known': {'api': rt.get('known_api'), 'sent': rt.get('known_sent'), 'kept': rt.get('known_kept'),
                                   'at': rt.get('known_at')},
+                        # (PROTOCOL.md 18.5) your network for its Wi-Fi sniffer: whether it takes it, when it got it, counts
+                        'wifi_own': {'fits': self._esp_wifiown_fits(r, rt), 'api': rt.get('wifiown_api'),
+                                     'at': rt.get('wifiown_at') if rt.get('wifiown_sig') else None,
+                                     'kept': rt.get('wifiown_kept') if rt.get('wifiown_sig') else None},
                         # (5.62) its second radio's firmware (None without one)
                         'radio_fw': self._esp_rfw_gw(r, rt),
                         # (esp32 PROTOCOL.md 14.8) its radio mode and the TCP bridge (None without them)
@@ -11901,6 +11997,8 @@ class EspGateways(object):
                 'firmware': self.esp_fw_view(), 'tags': self.esp_tag_list(),
                 # (PROTOCOL.md 11.11) devices of ours a gateway hears over Bluetooth, and the notice's switch
                 'ble_known': {'notice': self.esp_ble_notice_on(), 'twins': self.esp_ble_twins()},
+                # (PROTOCOL.md 18.5) your UniFi network for the gateways' Wi-Fi sniffers
+                'wifi_own': self.esp_wifiown_view(),
                 'templates': [{'id': t['id'], 'name': t['name'], 'at': t.get('at'), 'by': t.get('by'), 'from': t.get('from'),
                                'sections': sorted(t.get('sections') or {}), 'titles': t.get('titles') or {}}
                               for t in self.esp_templates()]}
@@ -12219,6 +12317,10 @@ class EspGateways(object):
         km = h.get('known_max')
         if isinstance(km, int) and not isinstance(km, bool) and 0 < km <= 4096:
             out['known_max'] = km
+        # (PROTOCOL.md 18.5) POST /wifi-own: your network for its Wi-Fi sniffer (format 1)
+        wo = h.get('wifi_own')
+        if isinstance(wo, int) and not isinstance(wo, bool) and 1 <= wo <= 9:
+            out['wifi_own'] = wo
         # (5.62, PROTOCOL.md 5.2) store-and-forward: events it kept while ZIGMon was away
         if h.get('store_forward') is True:
             out['store_forward'] = True
@@ -13583,6 +13685,7 @@ class EspGateways(object):
                 # (PROTOCOL.md 11.11) what ZIGMon already has: after hello, and whenever it changes (at most every 30 s)
                 if not rt.get('fw_busy'):
                     self._esp_known_push_safe(row, rt)
+                    self._esp_wifiown_push_safe(row, rt)   # (PROTOCOL.md 18.5) your network, opt-in
                 if not self._esp_current(gwid, gen):
                     return
                 _s, ev = self._esp_call(row, 'GET', '/events?after=%d&wait=%d' % (after, self.ESP_WAIT_S),
@@ -13603,6 +13706,8 @@ class EspGateways(object):
                             rt['fw_api'] = None              # another firmware, perhaps: asked again
                         # (PROTOCOL.md 11.11) its list of ours went with the restart: sent again after hello
                         rt['known_api'], rt['known_try'], rt['known_sig'] = None, 0, None
+                        # (PROTOCOL.md 18.5) and the description of your network (RAM only there)
+                        rt['wifiown_api'], rt['wifiown_try'], rt['wifiown_sig'] = None, 0, None
                         if not (rt.get('fw_busy') or time.time() < (rt.get('quiet_until') or 0)):
                             self.store.add_event('device', 'ESP32 gateway %s restarted - its modules read again'
                                                  % row.get('name'), 'info', self.esp_device_id(gwid))
@@ -13830,6 +13935,107 @@ class EspGateways(object):
     def esp_ble_notice_on(self):
         return self.store.get_meta('esp_ble_notice') == '1'
 
+    # -- (esp32 PROTOCOL.md 18.5) "Tell the gateways' Wi-Fi sniffers my UniFi network" ---------------------------------
+    # Off by default, an administrator's. When on, every paired gateway with the wifisniff module and a firmware that
+    # says so in hello ("wifi_own") gets the description of the user's own Wi-Fi from the UniFi controller - its WLANs
+    # and its access points' BSSIDs - so its security monitor knows the user's access points from an evil twin. Built
+    # from the controller's detail ZIGMon already reads (the same session and its lockout rules: no sign-in of its
+    # own), refreshed at least every 10 minutes while on; sent when it changes, again after the gateway restarts and
+    # every 10 minutes, at most every 30 s. Switched off, the gateways that had it get an empty one (they forget it).
+    # The addresses go to the user's own paired gateways only and are never logged (counts only).
+    ESP_WIFIOWN_EVERY_S = 30
+    ESP_WIFIOWN_REFRESH_S = 600
+
+    def esp_wifiown_on(self):
+        return self.store.get_meta('esp_wifi_own') == '1'
+
+    def esp_wifiown_set(self, on, by):
+        on = on is True
+        self.store.set_meta('esp_wifi_own', '1' if on else '0')
+        for r in self.esp_rows():
+            rt = self._esp_rt_of(r['id'])
+            rt['wifiown_try'] = 0                    # at once, on the next round
+        if on:
+            self._wifi_detail_at = 0                 # the controller's detail read again soon
+        self.store.add_event('device', 'Telling the ESP32 gateways\' Wi-Fi sniffers your UniFi network: %s (%s)'
+                             % ('on' if on else 'off', by or 'the dashboard'), 'info')
+        self.bump()
+        return {'ok': True, 'message': 'Your UniFi network for the Wi-Fi sniffers: %s' % ('on' if on else 'off')}
+
+    def _esp_wifiown_fits(self, row, rt):
+        """A gateway that takes it: its firmware says so in hello and it has the wifisniff module."""
+        hello = rt.get('hello') or {}
+        mods = {m.get('id') for m in (row.get('described') or {}).get('modules') or [] if isinstance(m, dict)}
+        return bool(hello.get('wifi_own')) and 'wifisniff' in mods and row.get('enabled', True) is not False
+
+    def _esp_wifiown_push(self, row, rt, now=None):
+        """POST /wifi-own: the description when it changed, after a restart, or every ESP_WIFIOWN_REFRESH_S; an empty
+        one once to a gateway that had it when the setting went off. At most every ESP_WIFIOWN_EVERY_S. A 404/405 is
+        remembered until the gateway restarts. True when something was sent."""
+        now = time.time() if now is None else now
+        if rt.get('wifiown_api') is False or now - (rt.get('wifiown_try') or 0) < self.ESP_WIFIOWN_EVERY_S:
+            return False
+        if not self.esp_wifiown_on():
+            if not rt.get('wifiown_sig'):
+                return False                     # nothing was sent there: nothing to take back
+            body, sig = {'v': 1, 'source': 'unifi', 'ssids': [], 'aps': []}, None
+        else:
+            if not self._esp_wifiown_fits(row, rt):
+                return False
+            body = esp_wifi_own_payload(self.wifi.get('detail'))
+            if body is None:
+                return False
+            sig = esp_hash(json.dumps({k: v for k, v in body.items() if k != 'at'}, sort_keys=True).encode('utf-8')) \
+                + ':' + str(row.get('boot') or '')
+            if sig == rt.get('wifiown_sig') and now - (rt.get('wifiown_at') or 0) < self.ESP_WIFIOWN_REFRESH_S:
+                return False
+        rt['wifiown_try'] = now
+        try:
+            _s, ans = self._esp_call(row, 'POST', '/wifi-own', body)
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['wifiown_api'] = False        # an older firmware: asked again after its next restart
+                log('ESP32 gateway %s: no Wi-Fi sniffer description (firmware without /wifi-own)' % row.get('name'), 'debug')
+            else:
+                log('ESP32 gateway %s: your network for its Wi-Fi sniffer: %s' % (row.get('name'), e.words), 'debug')
+            return False
+        ans = ans if isinstance(ans, dict) else {}
+        num = lambda k: ans.get(k) if isinstance(ans.get(k), int) and not isinstance(ans.get(k), bool) else None
+        rt.update(wifiown_api=True, wifiown_sig=sig, wifiown_at=int(now), wifiown_kept={
+            'ssids': num('ssids'), 'aps': num('aps'), 'bssids': num('bssids'), 'dropped': num('dropped'), 'cleared': num('cleared')})
+        log('ESP32 gateway %s: your network for its Wi-Fi sniffer: %d SSIDs, %d access points%s'
+            % (row.get('name'), len(body['ssids']), len(body['aps']), '' if sig else ' (forgotten: switched off)'), 'debug')
+        return True
+
+    def _esp_wifiown_push_safe(self, row, rt):
+        try:
+            return self._esp_wifiown_push(row, rt)
+        except Exception as e:                           # noqa: BLE001 - the long poll goes on
+            log('ESP32 gateway %s: your network for its Wi-Fi sniffer: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+            return False
+
+    def esp_wifiown_view(self):
+        """For Settings: the switch, what the controller gave (counts), which gateways take it and which got it."""
+        detail = self.wifi.get('detail') or {}
+        body = esp_wifi_own_payload(detail) if detail else None
+        try:
+            cfg = self.wifi_config()
+        except Exception:                                # noqa: BLE001
+            cfg = {}
+        fits, reached, last = 0, 0, None
+        for r in self.esp_rows():
+            rt = self._esp_rt_of(r['id'])
+            if self._esp_wifiown_fits(r, rt):
+                fits += 1
+                if rt.get('wifiown_api') and rt.get('wifiown_sig') and rt.get('wifiown_at'):
+                    reached += 1
+                    last = max(last or 0, rt['wifiown_at'])
+        return {'on': self.esp_wifiown_on(), 'unifi': bool(cfg.get('enabled') and cfg.get('host')),
+                'read_at': int(detail['checked']) if detail.get('checked') else None,
+                'ssids': len(body['ssids']) if body else 0, 'aps': len(body['aps']) if body else 0,
+                'bssids': sum(1 + len(a.get('bssids') or []) for a in body['aps']) if body else 0,
+                'gateways': fits, 'reached': reached, 'pushed_at': last}
+
     def esp_ble_notice_set(self, on, by):
         self.store.set_meta('esp_ble_notice', '1' if on is True else '0')
         self.__dict__['_esp_notice_last'] = None
@@ -13961,6 +14167,8 @@ class EspGateways(object):
             return self.esp_tag_rooms_set(body.get('tag'), body.get('on'), body.get('name'), by)   # (5.62)
         if act == 'ble_notice':
             return self.esp_ble_notice_set(body.get('on'), by)                                     # (PROTOCOL.md 11.11)
+        if act == 'wifi_own':
+            return self.esp_wifiown_set(body.get('on'), by)                                        # (PROTOCOL.md 18.5)
         if act == 'fw_notes':
             return self.esp_fw_notes(str(body.get('fw') or ''), body.get('notes'), by)
         if act == 'fw_settings':
@@ -59023,6 +59231,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 elif ap.get('name') and ap['name'] not in str(held.get('seen_by') or ''):
                     held['seen_by'] = '%s, %s' % (held.get('seen_by'), ap['name'])
             for net in seen.get('networks') or []:
+                # (esp32 PROTOCOL.md 18.5) the BSSID it broadcasts this network from
+                if net.get('bssid') and not any(b.get('bssid') == net['bssid'] for b in ap.get('bssids') or []):
+                    ap.setdefault('bssids', []).append({'bssid': net['bssid'], 'ssid': str(net.get('name') or '')[:32],
+                                                        'channel': net.get('channel')})
                 if net.get('clients'):
                     per_ssid[net['name']] = per_ssid.get(net['name'], 0) + int(net['clients'])
         for ssid in detail.get('ssids') or []:
@@ -59224,6 +59436,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                     self.wifi_poll_once(cfg)
                     # the detail is for looking at, so it comes round rarely
                     every = int(numeric(cfg.get('detail_s')) or 180)
+                    if self.esp_wifiown_on():            # (esp32 PROTOCOL.md 18.5) the gateways' description fresh
+                        every = min(every, self.ESP_WIFIOWN_REFRESH_S) if every > 0 else self.ESP_WIFIOWN_REFRESH_S
                     if every and time.time() - self._wifi_detail_at >= every:
                         self._wifi_detail_at = time.time()
                         try:
