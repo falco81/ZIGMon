@@ -8668,6 +8668,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <h2>People</h2>
       <p class="note">A person is in when any of their devices is on the network. Give someone a second device — a watch, a laptop — and a sleeping phone stops mattering. <b>Load clients</b> lists what the controller can see right now; pick a device and it is assigned to the person selected next to it. <b>+ by name</b> matches a device by the name the controller shows instead of its address &mdash; use it for a phone with a <em>private / rotating Wi-Fi address</em> (iPhone: Settings &rarr; Wi-Fi &rarr; your network &rarr; Private Wi-Fi Address), which otherwise turns into a new, unknown address and its owner counts as out. An <b>out</b> tag says under it why.</p>
       <p class="note"><b>Gone after</b> is how long this person may be off the network before they count as out — blank follows the shared setting above, and a number here overrides it for someone whose phone drops off more readily. <b>Notify me</b> sends a message when that person arrives or leaves; off, it is still written to Events. Neither has anything to do with alerts from sensors — those are sensor rules with an <i>only when</i>.</p>
+      <p class="note"><b>+ BLE tag / phone</b> adds a key finder, a beacon or a phone that an ESP32 gateway's <i>BLE presence</i> looks for. A phone is added on the gateway once (its page &rarr; BLE presence &rarr; <b>Add a phone</b>: paired once, it is recognised behind its changing Bluetooth address). A tag or phone added on several gateways needs one entry here: the person is in while <em>any</em> gateway sees it, and out once none does for <b>Gone after</b>. With Wi-Fi presence too, the person is in while either says so.</p>
       <div class="btnrow">
         <button class="btn cmd" id="wifi-load">Load clients</button>
         <span class="muted small" id="wifi-clients-note"></span>
@@ -19445,8 +19446,11 @@ function renderPeople(st) {
         var tag = ((STATE.status || {}).esp_tags || []).filter(function (t) { return t.value === m; })[0];
         chip.classList.add('mactag');
         chip.appendChild(el('span', 'macname', tag ? tag.name : 'a tag no gateway has now'));
-        chip.appendChild(el('span', 'macaddr', tag ? 'BLE tag · ' + (tag.here ? 'in range' : 'not in range') : 'BLE tag'));
+        // (phones) a phone known by its identity key; a tag several gateways have counts when any of them sees it
+        var what = tag && tag.phone ? 'Phone (BLE)' : 'BLE tag';
+        chip.appendChild(el('span', 'macaddr', tag ? what + ' · ' + (tag.here ? 'in range' : 'not in range') : 'BLE tag'));
         chip.title = tag ? tag.name + ' on ' + tag.gateway + ' (' + (tag.module || 'tag') + '): ' + (tag.here ? 'in range now' : 'not in range now')
+          + (tag.gateways > 1 ? '\nAdded on ' + tag.gateways + ' gateways: home while any of them sees it' : '')
           : m + ' - its gateway does not describe it now (switched off, or gone)';
       } else if (m.indexOf('name:') === 0) {
         chip.appendChild(el('span', 'macname', m.slice(5)));
@@ -19486,19 +19490,31 @@ function renderPeople(st) {
     };
     macs.appendChild(byName);
     // (5.60, PROTOCOL.md 11.3) a BLE tag a gateway's BLE presence module looks for
-    var tagsFree = ((STATE.status || {}).esp_tags || []).filter(function (t) {
-      return !(PEOPLE.rows || []).some(function (q) { return (q.macs || []).indexOf(t.value) >= 0; });
+    // (phones) one tag added on several gateways is one thing: offered once, and not at all once somebody has it
+    var allTags = (STATE.status || {}).esp_tags || [], takenTag = {}, offered = {};
+    (PEOPLE.rows || []).forEach(function (q) {
+      (q.macs || []).forEach(function (m) { allTags.forEach(function (t) { if (t.value === m && t.tag) takenTag[t.tag] = 1; }); });
+    });
+    var tagsFree = allTags.filter(function (t) {
+      if ((PEOPLE.rows || []).some(function (q) { return (q.macs || []).indexOf(t.value) >= 0; })) return false;
+      if (t.tag && (takenTag[t.tag] || offered[t.tag])) return false;
+      if (t.tag) offered[t.tag] = 1;
+      return true;
     });
     if (((STATE.status || {}).esp_tags || []).length) {
       var byTag = el('button', 'btn cmd small'); byTag.type = 'button';
-      setButtonIcon(byTag, 'add', 'BLE tag');
+      setButtonIcon(byTag, 'add', 'BLE tag / phone');
       byTag.title = tagsFree.length ? 'A Bluetooth tag or beacon they carry, that an ESP32 gateway looks for: home while it is in range'
         : 'Every BLE tag of the gateways is somebody\u2019s already';
       byTag.disabled = !tagsFree.length;
       byTag.onclick = function () {
-        var sel = zSelect(tagsFree.map(function (t) { return [t.value, t.name + ' \u2014 ' + t.gateway + (t.here ? ' (in range now)' : '')]; }), tagsFree[0].value);
-        zmodal('A BLE tag for ' + (person.name || 'them'), function (body) {
-          body.appendChild(zField('Tag', sel, 'They count as home while a gateway sees it, and as out once it has been gone for their grace.'));
+        var sel = zSelect(tagsFree.map(function (t) { return [t.value, t.name + (t.phone ? ' (phone)' : '') + ' \u2014 '
+          + (t.gateways > 1 ? t.gateways + ' gateways' : t.gateway) + (t.here ? ' (in range now)' : '')]; }), tagsFree[0].value);
+        zmodal('A BLE tag or phone for ' + (person.name || 'them'), function (body) {
+          body.appendChild(zField('Tag', sel, 'They count as home while a gateway sees it, and as out once it has been gone for their grace. '
+            + 'Added on several gateways, one of them is enough: any gateway that sees it counts.'));
+          body.appendChild(el('div', 'muted small', 'A phone appears here once it is added on a gateway: its page \u2192 BLE presence \u2192 Add a phone '
+            + '(paired once, it is recognised behind its changing Bluetooth address).'));
         }, [{words: 'Cancel', close: true}, {words: 'Add the tag', cls: 'primary', icon: 'add', close: true, go: function () {
           person.macs = (person.macs || []).filter(function (x) { return x !== sel.value; }).concat([sel.value]);
           markPeople(); renderPeople(); renderWifiClients();

@@ -3,7 +3,15 @@
 // Each tag is a `binary_sensor` "blepresence.<id>" (value true = here) with the attrs `rssi`
 // (smoothed, dBm) and `last_seen` (Unix s). A tag is an iBeacon (UUID, and major/minor or any), or a
 // device by its static MAC address: a key-finder tag, a band, a beacon. A phone's own address is
-// random and changes every few minutes, so a phone is followed by an iBeacon app on it.
+// random and changes every few minutes: (phones) a phone is a tag by its identity key (IRK), which it
+// hands over once when it pairs with the gateway (the Bluetooth remote, mod_blehid.h: "Add a phone")
+// or which is typed in; it is recognised behind every new address (blepresence_logic.h: resolve(),
+// once per address, at most one AES block per phone key). The key is write-only, like a sensor's
+// bindkey: shown as ••xx, never logged, never in describe (its "tag" is a fingerprint).
+//
+// Privacy: only the tags the user added are followed and kept. "Find nearby" lists what is around in
+// memory only, while its dialog is open (forgotten 10 minutes after the scan); nothing of it is
+// logged or sent to ZIGMon.
 //
 // Here: the tag's smoothed RSSI reaches its threshold (default -85 dBm); once here, it stays in
 // range down to 4 dB below it. Away: nothing in range for "away after" (default 120 s). See
@@ -30,6 +38,7 @@
 #include "core_memdiag.h"
 #include "core_sys.h"
 #include "core_util.h"
+#include "mod_blehid.h"
 
 namespace gw {
 namespace {
@@ -40,6 +49,7 @@ const char* const MOD_ID = "blepresence";
 const size_t MAX_TAGS = 16;
 const size_t MAX_LEARN = GW_SMALL_PSRAM ? 32 : 48;   // (1.1.1) rotating addresses too; (Ethernet) 2 MB PSRAM: fewer
 const uint16_t LEARN_S = 20;
+const uint32_t LEARN_KEEP_MS = 10UL * 60UL * 1000UL;   // (privacy) what Find nearby heard is forgotten this long after
 const int DEF_THRESHOLD = -85;
 const uint16_t DEF_AWAY_S = 120;
 const uint8_t CFG_VER = 1;
@@ -71,7 +81,16 @@ struct Seen {              // the learn list: an iBeacon (by UUID/major/minor) o
   int8_t rssi;
   uint16_t packets;
   uint32_t lastMs;
+  int8_t phone;            // (phones) the phone tag its rotating address resolved to, or -1
   bleid::Ident id;         // (1.1.1) what it is: name, maker, kind, ... (ble_ident.h)
+};
+
+struct PhoneKeys {         // (phones) allocated with the trackers: the phone tags' expanded keys, the memo
+  aes::Key128 key[MAX_TAGS];
+  const aes::Key128* ptr[MAX_TAGS];   // nullptr: tag i is no phone
+  RpaMemo memo;
+  uint8_t phones;          // how many phone tags
+  uint32_t aesOps;         // AES blocks computed since start (the cost, for `blepresence list`)
 };
 
 struct Settings {
@@ -87,7 +106,8 @@ class BlePresence : public Module, public blescan::Listener {
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "presence"; }
   const char* description() const override {
-    return "Who is here, by BLE tags and iBeacons (a phone with an iBeacon app): here or away, with the signal.";
+    return "Who is here, by BLE tags, iBeacons and phones (paired once, then known behind their rotating address): "
+           "here or away, with the signal.";
   }
 
   void begin() override {
@@ -101,11 +121,16 @@ class BlePresence : public Module, public blescan::Listener {
   bool start() override {
     tr_ = (Tracker*)bigAlloc(sizeof(Tracker) * MAX_TAGS);
     seen_ = (Seen*)bigAlloc(sizeof(Seen) * MAX_LEARN);
-    if (!tr_ || !seen_) {
+    pk_ = (PhoneKeys*)bigAlloc(sizeof(PhoneKeys));   // (phones) ~3 KB, PSRAM when the board has it
+    if (!tr_ || !seen_ || !pk_) {
       freeTables();
       LOGE(MOD_ID, "no memory for the tag tables");
       return false;
     }
+    memset(tr_, 0, sizeof(Tracker) * MAX_TAGS);
+    memset(seen_, 0, sizeof(Seen) * MAX_LEARN);
+    memset(pk_, 0, sizeof(PhoneKeys));
+    phoneKeys();
     if (!blescan::subscribe(this, set_.windowS, set_.periodS)) {
       freeTables();
       LOGE(MOD_ID, "the BLE scanner has no room for another listener");
@@ -135,7 +160,15 @@ class BlePresence : public Module, public blescan::Listener {
         events::emitEntity(entityId(tags_[i]).c_str(), "state");
       }
     }
-    if (learnUntil_ && (int32_t)(now - learnUntil_) >= 0) learnUntil_ = 0;
+    if (learnUntil_ && (int32_t)(now - learnUntil_) >= 0) {
+      learnUntil_ = 0;
+      forgetAt_ = now + LEARN_KEEP_MS;
+      if (!forgetAt_) forgetAt_ = 1;
+    }
+    if (forgetAt_ && (int32_t)(now - forgetAt_) >= 0) {   // (privacy) what was around is not kept
+      forgetAt_ = 0;
+      memset(seen_, 0, sizeof(Seen) * MAX_LEARN);
+    }
   }
 
   // ---- the scanner ------------------------------------------------------------------------------
@@ -143,15 +176,19 @@ class BlePresence : public Module, public blescan::Listener {
     if (!tr_) return;
     Ibeacon ib;
     bool isBeacon = parseIbeacon(a, &ib);
+    // (phones) a rotating address: the phone it belongs to, from the memo or at most one AES block per phone
+    // key (only when phones are added; a public / static address costs nothing)
+    const int phone = pk_->phones ? resolve(pk_->memo, a.addrType, a.mac, pk_->ptr, MAX_TAGS, &pk_->aesOps) : -1;
     for (size_t i = 0; i < MAX_TAGS; i++) {
       Tag& t = tags_[i];
-      if (!t.used || !matches(t.tid, a, isBeacon ? &ib : nullptr)) continue;
+      if (!t.used) continue;
+      if (t.tid.kind == K_IRK ? phone != (int)i : !matches(t.tid, a, isBeacon ? &ib : nullptr)) continue;
       if (onPacket(tr_[i], a.rssi, t.threshold, t.awayS * 1000u, now, nowUnix())) {
         LOGI(MOD_ID, "%s: here (%d dBm)", t.name, smoothed(tr_[i]));
         events::emitEntity(entityId(t).c_str(), "state");
       }
     }
-    if (learning(now)) remember(a, isBeacon ? &ib : nullptr, now);
+    if (learning(now)) remember(a, isBeacon ? &ib : nullptr, now, phone);
   }
 
   // ---- entities ------------------------------------------------------------------------------
@@ -172,6 +209,8 @@ class BlePresence : public Module, public blescan::Listener {
           char mac[18];
           bleadv::macStr(t.tid.mac, mac);
           snprintf(key, sizeof key, "mac:%s", mac);
+        } else if (t.tid.kind == K_IRK) {
+          irkFingerprint(t.tid.irk, key);   // (phones) "irk:<16 hex>": never the key itself
         } else {
           char u[37];
           uuidStr(t.tid.uuid, u);
@@ -246,6 +285,11 @@ class BlePresence : public Module, public blescan::Listener {
     JsonArray f2o = f2["options"].to<JsonArray>();
     JsonObject k1 = f2o.add<JsonObject>(); k1["value"] = "ibeacon"; k1["label"] = "iBeacon";
     JsonObject k2 = f2o.add<JsonObject>(); k2["value"] = "mac"; k2["label"] = "MAC address";
+    JsonObject k3 = f2o.add<JsonObject>(); k3["value"] = "irk"; k3["label"] = "Phone (identity key)";
+    JsonObject fi = itf.add<JsonObject>();   // (phones, PROTOCOL.md 11.13) write-only, like a sensor's key
+    fi["key"] = "irk"; fi["label"] = "Phone's identity key (IRK)"; fi["type"] = "secret"; fi["max_len"] = 48;
+    fi["help"] = "32 hex digits, or the base64 an iPhone's keychain shows. Left empty: unchanged. "
+                 "Easier: pair the phone with the gateway (its page: BLE presence, Add a phone).";
     JsonObject f3 = itf.add<JsonObject>();
     f3["key"] = "uuid"; f3["label"] = "iBeacon UUID"; f3["type"] = "text"; f3["max_len"] = 36;
     JsonObject f4 = itf.add<JsonObject>();
@@ -277,6 +321,12 @@ class BlePresence : public Module, public blescan::Listener {
     JsonArray ko = k["options"].to<JsonArray>();
     JsonObject o1 = ko.add<JsonObject>(); o1["value"] = "ibeacon"; o1["label"] = "iBeacon";
     JsonObject o2 = ko.add<JsonObject>(); o2["value"] = "mac"; o2["label"] = "MAC address";
+    JsonObject o3 = ko.add<JsonObject>(); o3["value"] = "irk"; o3["label"] = "Phone (identity key)";
+    JsonObject ik = it.add<JsonObject>();
+    ik["key"] = "irk"; ik["label"] = "Identity key (IRK)"; ik["type"] = "secret"; ik["max"] = 48;
+    ik["placeholder"] = "32 hex digits, or base64";
+    ik["help"] = "The phone's Identity Resolving Key: 32 hex digits, or the base64 an iPhone's keychain shows. "
+                 "Never shown again. Easier: Add a phone pairs it once and takes the key itself.";
     JsonObject u = it.add<JsonObject>();
     u["key"] = "uuid"; u["label"] = "iBeacon UUID"; u["type"] = "text"; u["max"] = 36;
     u["pattern"] = "^[0-9A-Fa-f]{8}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{12}$";
@@ -312,14 +362,16 @@ class BlePresence : public Module, public blescan::Listener {
 
   static void tagObject(const Tag& t, JsonObject o) {
     o["name"] = t.name;
-    o["kind"] = t.tid.kind == K_MAC ? "mac" : "ibeacon";
+    o["kind"] = kindName(t.tid.kind);
     char u[37] = "", mac[18] = "";
     if (t.tid.kind == K_IBEACON) uuidStr(t.tid.uuid, u);
-    else bleadv::macStr(t.tid.mac, mac);
+    else if (t.tid.kind == K_MAC) bleadv::macStr(t.tid.mac, mac);
     o["uuid"] = u;
     o["major"] = t.tid.kind == K_IBEACON ? t.tid.major : ANY;
     o["minor"] = t.tid.kind == K_IBEACON ? t.tid.minor : ANY;
     o["mac"] = mac;
+    o["irk_set"] = t.tid.kind == K_IRK;   // (phones) never the key: whether one is set, its last two digits
+    if (t.tid.kind == K_IRK) o["irk_hint"] = irkHint(t);
     o["threshold"] = t.threshold;
     o["away"] = t.awayS;
     o["id"] = t.id;
@@ -348,11 +400,14 @@ class BlePresence : public Module, public blescan::Listener {
       o["id"] = t.id;
       o["name"] = t.name;
       o["entity"] = entityId(t);
-      o["kind"] = t.tid.kind == K_MAC ? "mac" : "ibeacon";
+      o["kind"] = kindName(t.tid.kind);
       if (t.tid.kind == K_MAC) {
         char mac[18];
         bleadv::macStr(t.tid.mac, mac);
         o["mac"] = mac;
+      } else if (t.tid.kind == K_IRK) {
+        o["irk"] = irkMask(t);   // (phones) "••9b": the web UI's "unchanged (…)"
+        o["irk_set"] = true;
       } else {
         char u[37];
         uuidStr(t.tid.uuid, u);
@@ -407,6 +462,8 @@ class BlePresence : public Module, public blescan::Listener {
     copyStr(n.name, sizeof n.name, nm);
     *t = n;
     if (tr_ && idChanged) memset(&tr_[t - tags_], 0, sizeof(Tracker));
+    secureZero(&n, sizeof n);
+    phoneKeys();
     save();
     savedId = t->id;
     LOGI(MOD_ID, "tag %s %s", t->id, itemId ? "updated" : "added");
@@ -418,8 +475,9 @@ class BlePresence : public Module, public blescan::Listener {
     int i = byId(itemId);
     if (i < 0) { err = "no such tag"; return false; }
     String eid = entityId(tags_[i]);
-    memset(&tags_[i], 0, sizeof tags_[i]);
+    secureZero(&tags_[i], sizeof tags_[i]);
     if (tr_) memset(&tr_[i], 0, sizeof(Tracker));
+    phoneKeys();
     save();
     events::emitEntity(eid.c_str(), "removed");
     return true;
@@ -428,6 +486,7 @@ class BlePresence : public Module, public blescan::Listener {
   bool discoverStart(String& err) override {
     if (!seen_) { err = "the module is off"; return false; }
     memset(seen_, 0, sizeof(Seen) * MAX_LEARN);
+    forgetAt_ = 0;
     learnUntil_ = (uint32_t)millis() + LEARN_S * 1000u;
     if (!learnUntil_) learnUntil_ = 1;
     blescan::learn(LEARN_S, true);   // (1.1.1) active: the scan responses carry most names
@@ -489,6 +548,7 @@ class BlePresence : public Module, public blescan::Listener {
       int k = knownSeen(s);
       o["known"] = k >= 0;
       if (k >= 0) o["known_as"] = tags_[k].name;
+      if (k >= 0 && tags_[k].tid.kind == K_IRK) o["phone"] = true;   // (phones) recognised by its key
     }
   }
 
@@ -501,12 +561,62 @@ class BlePresence : public Module, public blescan::Listener {
     p.println("blepresence add <name> mac <MAC>           add a tag (threshold -85 dBm, away after 120 s)");
     p.println("blepresence set <id> <threshold dBm> <away s>");
     p.println("blepresence del <id>                       delete a tag");
+    p.println("blepresence phones                         phones paired with the Bluetooth remote (their keys for presence)");
+    p.println("blepresence phone <host> [name]            add a paired phone as a tag (by its identity key)");
+    p.println("blepresence addphone <name> <IRK>          add a phone by its identity key (32 hex digits or base64)");
+  }
+
+  const cli::SecretRule* cliSecrets(size_t* n) override {
+    static const cli::SecretRule kRules[] = {{"blepresence", "addphone", 3}};   // (phones) the IRK is not echoed
+    *n = 1;
+    return kRules;
   }
 
   bool cliCommand(Print& p, int argc, char** argv) override {
     const char* sub = argv[1];
     uint32_t now = (uint32_t)millis();
+    if (strcmp(sub, "phones") == 0) {
+      blehid::Status rs = blehid::status();
+      blehid::HostInfo hs[4];
+      size_t n = blehid::hosts(hs, 4);
+      if (!rs.compiled) { p.println("this firmware has no Bluetooth remote: addphone <name> <IRK> instead"); return true; }
+      p.printf("Bluetooth remote %s%s\n", rs.enabled ? "on" : "off (switch it on to pair a phone)",
+               rs.pairLeftS ? " - pairing now" : "");
+      if (!n) p.println("no phone paired yet: pair it as \"blehid pair\", then: blepresence phone <host>");
+      for (size_t i = 0; i < n; i++) {
+        int t = tagOfHost(hs[i].id);
+        p.printf("  %-8s %-24s %s%s\n", hs[i].id, hs[i].name, hs[i].hasIrk ? "has its key" : "no key (not a phone?)",
+                 t >= 0 ? (String("  - tag ") + tags_[t].id).c_str() : "");
+      }
+      return true;
+    }
+    if (strcmp(sub, "phone") == 0 && argc >= 3) {
+      JsonDocument d(jsonAlloc());
+      d["kind"] = "irk";
+      d["from_host"] = argv[2];
+      String nm = argc > 3 ? String(argv[3]) : String();
+      for (int i = 4; i < argc; i++) nm += String(" ") + argv[i];
+      if (!nm.length()) nm = hostName(argv[2]);
+      d["name"] = nm;
+      String saved, err;
+      if (itemSave(nullptr, d.as<JsonObjectConst>(), saved, err)) p.printf("added: blepresence.%s\n", saved.c_str());
+      else p.println(err);
+      return true;
+    }
+    if (strcmp(sub, "addphone") == 0 && argc == 4) {
+      JsonDocument d(jsonAlloc());
+      d["kind"] = "irk";
+      d["name"] = argv[2];
+      d["irk"] = argv[3];
+      String saved, err;
+      bool ok = itemSave(nullptr, d.as<JsonObjectConst>(), saved, err);
+      secureZero(argv[3], strlen(argv[3]));
+      if (ok) p.printf("added: blepresence.%s\n", saved.c_str());
+      else p.println(err);
+      return true;
+    }
     if (strcmp(sub, "list") == 0) {
+      if (pk_ && pk_->phones) p.printf("%u phone(s) by their key; %lu AES block(s) since start\n", pk_->phones, (unsigned long)pk_->aesOps);
       if (!count()) p.println("no tags yet: blepresence learn");
       for (size_t i = 0; i < MAX_TAGS; i++) {
         Tag& t = tags_[i];
@@ -590,12 +700,131 @@ class BlePresence : public Module, public blescan::Listener {
     return false;
   }
 
+  // ---- (phones) the web UI's "Add a phone" (PROTOCOL.md 11.13) -------------------------------------------
+  //  GET  x/phones      {remote:{available,on,ready,pairing,name}, phones:[{host,name,has_key,connected,tag,tag_name}]}
+  //  POST x/phone_pair  {seconds?}: the remote's pairing window (the phone pairs from its Bluetooth settings)
+  //  POST x/phone_add   {host, name?, forget?}: a tag by the paired phone's key; forget: the remote forgets the
+  //                     host afterwards (the phone stops connecting as a keyboard; the key stays with the tag)
+  int webCall(const char* name, bool post, JsonObjectConst in, JsonObject out, String& err) override {
+    if (strcmp(name, "phones") == 0) {
+      phonesJson(out);
+      return 200;
+    }
+    if (!post) { err = "POST"; return 405; }
+    if (strcmp(name, "phone_pair") == 0) {
+      if (!blehid::startPairing(in["seconds"] | 0, err)) return 409;
+      phonesJson(out);
+      return 200;
+    }
+    if (strcmp(name, "phone_add") == 0) {
+      const char* host = in["host"] | "";
+      if (!*host) { err = "host: which paired phone"; return 400; }
+      if (tagOfHost(host) >= 0) { err = String("that phone is already the tag ") + tags_[tagOfHost(host)].name; return 409; }
+      JsonDocument d(jsonAlloc());
+      d["kind"] = "irk";
+      d["from_host"] = host;
+      const char* nm = in["name"] | "";
+      d["name"] = *nm ? String(nm) : hostName(host);
+      if (!in["threshold"].isNull()) d["threshold"] = in["threshold"];
+      if (!in["away"].isNull()) d["away"] = in["away"];
+      String saved;
+      if (!itemSave(nullptr, d.as<JsonObjectConst>(), saved, err)) return 400;
+      out["id"] = saved;
+      out["entity"] = String(MOD_ID) + "." + saved;
+      if (in["forget"] | false) {
+        String why;
+        out["forgot"] = blehid::forgetHost(host, why);
+        if (why.length()) out["forget_error"] = why;
+      }
+      phonesJson(out);
+      return 200;
+    }
+    err = "unknown call";
+    return 404;
+  }
+
  private:
+  // the tag made from a paired phone (its key fingerprint is the same), or -1
+  int tagOfHost(const char* host) const {
+    uint8_t k[16];
+    if (!blehid::hostIrk(host, k)) return -1;
+    int found = -1;
+    for (size_t i = 0; i < MAX_TAGS && found < 0; i++)
+      if (tags_[i].used && tags_[i].tid.kind == K_IRK && memcmp(tags_[i].tid.irk, k, 16) == 0) found = (int)i;
+    secureZero(k, sizeof k);
+    return found;
+  }
+  static String hostName(const char* host) {
+    blehid::HostInfo hs[4];
+    size_t n = blehid::hosts(hs, 4);
+    for (size_t i = 0; i < n; i++)
+      if (strcmp(hs[i].id, host) == 0 && hs[i].name[0]) return String(hs[i].name).substring(0, 32);
+    return String("Phone");
+  }
+  void phonesJson(JsonObject out) {
+    blehid::Status rs = blehid::status();
+    JsonObject r = out["remote"].to<JsonObject>();
+    r["available"] = rs.compiled;
+    r["on"] = rs.enabled;
+    r["ready"] = rs.ready;
+    r["pairing"] = rs.pairLeftS;
+    r["name"] = rs.advName;
+    JsonArray a = out["phones"].to<JsonArray>();
+    blehid::HostInfo hs[4];
+    size_t n = blehid::hosts(hs, 4);
+    for (size_t i = 0; i < n; i++) {
+      JsonObject o = a.add<JsonObject>();
+      o["host"] = hs[i].id;
+      o["name"] = hs[i].name;
+      o["has_key"] = hs[i].hasIrk;
+      o["connected"] = hs[i].connected;
+      int t = hs[i].hasIrk ? tagOfHost(hs[i].id) : -1;
+      if (t >= 0) {
+        o["tag"] = tags_[t].id;
+        o["tag_name"] = tags_[t].name;
+      }
+    }
+    out["phone_tags"] = pk_ ? pk_->phones : phoneCount();
+  }
+  size_t phoneCount() const {
+    size_t n = 0;
+    for (auto& t : tags_) n += t.used && t.tid.kind == K_IRK ? 1 : 0;
+    return n;
+  }
+  // The phone tags' expanded keys, after every change of the tags (the memo's answers start afresh).
+  void phoneKeys() {
+    if (!pk_) return;
+    uint8_t n = 0;
+    for (size_t i = 0; i < MAX_TAGS; i++) {
+      if (tags_[i].used && tags_[i].tid.kind == K_IRK) {
+        aes::expand(tags_[i].tid.irk, &pk_->key[i]);
+        pk_->ptr[i] = &pk_->key[i];
+        n++;
+      } else {
+        secureZero(&pk_->key[i], sizeof pk_->key[i]);
+        pk_->ptr[i] = nullptr;
+      }
+    }
+    pk_->phones = n;
+    memoClear(pk_->memo);
+  }
+  static const char* kindName(uint8_t k) { return k == K_MAC ? "mac" : k == K_IRK ? "irk" : "ibeacon"; }
+  static const char* irkHint(const Tag& t) {
+    static char h[3];
+    snprintf(h, sizeof h, "%02x", t.tid.irk[15]);
+    return h;
+  }
+  static const char* irkMask(const Tag& t) {
+    static char m[12];
+    snprintf(m, sizeof m, "\xE2\x80\xA2\xE2\x80\xA2%02x", t.tid.irk[15]);
+    return m;
+  }
+
   // (1.1.1) Every device is listed, also one whose address rotates (a phone: it can't be followed as
   // a tag, the page says so), so the user sees what is around. When the list is full, a rotating
   // one makes room before a stable one, then the weakest.
-  static bool rotating(const Seen& x) { return !x.beacon && x.id.addr == bleid::ADDR_RPA; }
-  void remember(const bleadv::Advert& a, const Ibeacon* ib, uint32_t now) {
+  static bool rotating(const Seen& x) { return !x.beacon && x.id.addr == bleid::ADDR_RPA && x.phone < 0; }   // a known phone stays
+  void remember(const bleadv::Advert& a, const Ibeacon* ib, uint32_t now, int phone) {
     const bool newRotating = !ib && bleid::addrKind(a.addrType, a.mac) == bleid::ADDR_RPA;
     Seen* slot = nullptr;
     Seen* free = nullptr;
@@ -627,6 +856,7 @@ class BlePresence : public Module, public blescan::Listener {
     }
     memcpy(slot->mac, a.mac, 6);
     slot->addrType = a.addrType;
+    slot->phone = (int8_t)(ib ? -1 : phone);
     slot->rssi = (int8_t)((slot->rssi * 3 + a.rssi) / 4);   // a little smoothing for the list too
     if (slot->packets < 0xFFFF) slot->packets++;
     bleid::identify(a, &slot->id);
@@ -634,6 +864,8 @@ class BlePresence : public Module, public blescan::Listener {
   }
 
   int knownSeen(const Seen& s) const {
+    if (!s.beacon && s.phone >= 0 && (size_t)s.phone < MAX_TAGS && tags_[s.phone].used && tags_[s.phone].tid.kind == K_IRK)
+      return s.phone;   // (phones) a rotating address that resolved with a phone's key
     for (size_t i = 0; i < MAX_TAGS; i++) {
       const Tag& t = tags_[i];
       if (!t.used) continue;
@@ -661,6 +893,7 @@ class BlePresence : public Module, public blescan::Listener {
   static bool sameId(const TagId& a, const TagId& b) {
     if (a.kind != b.kind) return false;
     if (a.kind == K_MAC) return memcmp(a.mac, b.mac, 6) == 0;
+    if (a.kind == K_IRK) return memcmp(a.irk, b.irk, 16) == 0;
     return memcmp(a.uuid, b.uuid, 16) == 0 && a.major == b.major && a.minor == b.minor;
   }
 
@@ -688,6 +921,10 @@ class BlePresence : public Module, public blescan::Listener {
       snprintf(out, cap, "mac:%s", mac);
       return;
     }
+    if (t.kind == K_IRK) {   // (phones) never the key
+      snprintf(out, cap, "phone (key \xE2\x80\xA2\xE2\x80\xA2%02x)", t.irk[15]);
+      return;
+    }
     char u[37], ma[8], mi[8];
     uuidStr(t.uuid, u);
     if (t.major == ANY) snprintf(ma, sizeof ma, "*"); else snprintf(ma, sizeof ma, "%ld", (long)t.major);
@@ -700,8 +937,29 @@ class BlePresence : public Module, public blescan::Listener {
   static bool parseTag(JsonObjectConst in, const Tag* base, Tag* out, String& err) {
     Tag n = base ? *base : Tag{};
     if (!base) { n.threshold = DEF_THRESHOLD; n.awayS = DEF_AWAY_S; n.tid.major = n.tid.minor = ANY; }
-    const char* kind = in["kind"] | (base ? (base->tid.kind == K_MAC ? "mac" : "ibeacon") : "ibeacon");
-    if (strcmp(kind, "mac") == 0) {
+    const char* kind = in["kind"] | (base ? kindName(base->tid.kind) : "ibeacon");
+    if (strcmp(kind, "irk") == 0) {
+      // (phones) the key typed (hex or base64), or a paired phone's (from_host); empty on an edit: unchanged
+      uint8_t k[16];
+      const char* ks = in["irk"] | "";
+      const char* host = in["from_host"] | "";
+      bool have = false;
+      if (*host) {
+        if (!blehid::hostIrk(host, k)) { err = "from_host: no paired phone with that id, or its pairing gave no identity key"; return false; }
+        have = true;
+      } else if (*ks && strcmp(ks, "-") != 0) {
+        if (!parseIrk(ks, k)) { err = "irk: 32 hex digits, or the base64 of 16 bytes"; return false; }
+        have = true;
+      } else if (base && base->tid.kind == K_IRK) {
+        memcpy(k, base->tid.irk, 16);
+        have = true;
+      }
+      if (!have) { err = "irk: the phone's identity key (or pair the phone: Add a phone)"; return false; }
+      memset(&n.tid, 0, sizeof n.tid);
+      n.tid.kind = K_IRK;
+      memcpy(n.tid.irk, k, 16);
+      secureZero(k, sizeof k);
+    } else if (strcmp(kind, "mac") == 0) {
       uint8_t mac[6];
       const char* ms = in["mac"] | "";
       if (!*ms && base && base->tid.kind == K_MAC) memcpy(mac, base->tid.mac, 6);
@@ -722,7 +980,7 @@ class BlePresence : public Module, public blescan::Listener {
       n.tid.major = ma;
       n.tid.minor = mi;
     } else {
-      err = "kind: ibeacon or mac";
+      err = "kind: ibeacon, mac or irk";
       return false;
     }
     JsonVariantConst tv = in["threshold"], av = in["away"];
@@ -802,6 +1060,9 @@ class BlePresence : public Module, public blescan::Listener {
       memcpy(tr_, moved, sizeof(Tracker) * MAX_TAGS);
       bigFree(moved);
     }
+    secureZero(old, sizeof old);    // (phones) copies of the keys
+    secureZero(next, sizeof next);
+    phoneKeys();
     return true;
   }
 
@@ -864,8 +1125,13 @@ class BlePresence : public Module, public blescan::Listener {
   void freeTables() {
     if (tr_) bigFree(tr_);
     if (seen_) bigFree(seen_);
+    if (pk_) {
+      secureZero(pk_, sizeof(PhoneKeys));
+      bigFree(pk_);
+    }
     tr_ = nullptr;
     seen_ = nullptr;
+    pk_ = nullptr;
   }
 
   void load() {
@@ -885,7 +1151,7 @@ class BlePresence : public Module, public blescan::Listener {
       Persist r;
       p.getBytes(k, &r, sizeof r);
       r.id[sizeof r.id - 1] = r.name[sizeof r.name - 1] = 0;
-      if (r.ver != 1 || !isSlug(r.id, 20) || (r.tid.kind != K_MAC && r.tid.kind != K_IBEACON)) continue;
+      if (r.ver != 1 || !isSlug(r.id, 20) || (r.tid.kind != K_MAC && r.tid.kind != K_IBEACON && r.tid.kind != K_IRK)) continue;
       Tag& t = tags_[n++];
       t.used = true;
       t.tid = r.tid;
@@ -893,6 +1159,7 @@ class BlePresence : public Module, public blescan::Listener {
       t.awayS = r.awayS < 10 ? DEF_AWAY_S : r.awayS;
       copyStr(t.id, sizeof t.id, r.id);
       copyStr(t.name, sizeof t.name, r.name);
+      secureZero(&r, sizeof r);
     }
     p.end();
   }
@@ -916,6 +1183,7 @@ class BlePresence : public Module, public blescan::Listener {
       char k[5];
       snprintf(k, sizeof k, "t%u", (unsigned)n++);
       p.putBytes(k, &r, sizeof r);
+      secureZero(&r, sizeof r);
     }
     for (size_t i = n; i < MAX_TAGS; i++) {
       char k[5];
@@ -929,7 +1197,9 @@ class BlePresence : public Module, public blescan::Listener {
   Settings set_;
   Tracker* tr_ = nullptr;
   Seen* seen_ = nullptr;
+  PhoneKeys* pk_ = nullptr;   // (phones) with the trackers, while the module is on
   uint32_t learnUntil_ = 0;
+  uint32_t forgetAt_ = 0;     // (privacy) millis() when the Find nearby list is wiped; 0 = nothing to wipe
   uint32_t lastTick_ = 0;
 };
 

@@ -58,6 +58,7 @@ const size_t MAX_DEVICES = 20;
 const size_t MAX_LEARN = GW_SMALL_PSRAM ? 16 : 24;   // (Ethernet) 2 MB PSRAM: fewer
 const uint32_t STALE_MS = 15UL * 60UL * 1000UL;    // PROTOCOL.md 11.3: unavailable after 15 min
 const uint16_t LEARN_S = 30;
+const uint32_t LEARN_KEEP_MS = 10UL * 60UL * 1000UL;   // (privacy) what Find sensors read is forgotten this long after
 const uint8_t CFG_VER = 1;
 const uint8_t DIMMER_BIT = 0x80;   // Dev::buttons: bit 7 = it has a dimmer, bits 0-2 the buttons (0-4)
 
@@ -223,7 +224,13 @@ class BleSense : public Module, public blescan::Listener {
     }
     if (learnUntil_ && (int32_t)(now - learnUntil_) >= 0) {
       learnUntil_ = 0;
+      forgetAt_ = now + LEARN_KEEP_MS;
+      if (!forgetAt_) forgetAt_ = 1;
       LOGI(MOD_ID, "learn scan done: %u readable device(s)", (unsigned)learnCount());
+    }
+    if (forgetAt_ && (int32_t)(now - forgetAt_) >= 0) {   // (privacy) what was around is not kept
+      forgetAt_ = 0;
+      memset(learn_, 0, sizeof(Learnt) * MAX_LEARN);
     }
   }
 
@@ -589,6 +596,7 @@ class BleSense : public Module, public blescan::Listener {
   bool discoverStart(String& err) override {
     if (!learn_) { err = "the module is off"; return false; }
     memset(learn_, 0, sizeof(Learnt) * MAX_LEARN);
+    forgetAt_ = 0;
     learnUntil_ = (uint32_t)millis() + LEARN_S * 1000u;
     if (!learnUntil_) learnUntil_ = 1;
     blescan::learn(LEARN_S, true);   // (1.3.0) active: the names come with the scan responses
@@ -1338,6 +1346,7 @@ class BleSense : public Module, public blescan::Listener {
   Live* live_ = nullptr;
   Learnt* learn_ = nullptr;
   uint32_t learnUntil_ = 0;
+  uint32_t forgetAt_ = 0;     // (privacy) millis() when the learn list is wiped; 0 = nothing to wipe
   uint32_t lastTick_ = 0;
 };
 

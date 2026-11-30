@@ -10525,7 +10525,9 @@ ESP_LIGHT_FEATURES = ('onoff', 'brightness', 'brightness_step', 'color_temp', 'c
                       'night', 'white', 'full', 'half', 'modes', 'pair')
 ESP_ENTITY_RE = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
 # (5.62) a BLE tag as every gateway names it: by its MAC, or its iBeacon UUID, major and minor (-1 or 65535 = any)
-ESP_TAG_RE = re.compile(r'^(mac:([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|ibeacon:[0-9a-fA-F-]{32,36}:-?[0-9]{1,5}:-?[0-9]{1,5})$')
+# (phones) or "irk:<16 hex>": a phone recognised by its identity key - the key's fingerprint, never the key
+ESP_TAG_RE = re.compile(r'^(mac:([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|ibeacon:[0-9a-fA-F-]{32,36}:-?[0-9]{1,5}:-?[0-9]{1,5}'
+                        r'|irk:[0-9a-fA-F]{16})$')
 # (5.62) a BLE sensor's binary sensors as the keys the rest of ZIGMon reads (Zigbee2MQTT's words): motion is
 # occupancy, a window or door is a contact (closed = true, so the value is inverted), smoke, a leak, ...
 ESP_BINARY_KEYS = {'motion': ('occupancy', False), 'occupancy': ('occupancy', False), 'presence': ('presence', False),
@@ -12891,9 +12893,35 @@ class EspGateways(object):
         if info is None:
             return False, ''
         row, ent, st = info
+        if self._esp_says_here(row, st):
+            return True, '%s (%s)' % (self._esp_name_of(row, ent), row.get('name') or row['id'])
+        # (phones) the same tag (phone, key finder, iBeacon) added on several gateways is one thing a person
+        # carries: here while ANY gateway that has it says so - whichever of them was put on the person's list
+        for r, e in self._esp_tag_siblings(ent):
+            if (r['id'], e['id']) == (row['id'], ent['id']):
+                continue
+            if self._esp_says_here(r, (self._esp_rt_of(r['id']).get('states') or {}).get(e['id']) or {}):
+                return True, '%s (%s)' % (self._esp_name_of(r, e), r.get('name') or r['id'])
+        return False, '%s (%s)' % (self._esp_name_of(row, ent), row.get('name') or row['id'])
+
+    def _esp_says_here(self, row, st):
         on = bool(self._esp_rt_of(row['id']).get('online')) and row.get('enabled', True) is not False
-        here = on and st.get('available', True) is not False and st.get('value') in (True, 'on', 'ON', 1, 'home', 'here')
-        return here, '%s (%s)' % (self._esp_name_of(row, ent), row.get('name') or row['id'])
+        return bool(on and st.get('available', True) is not False and st.get('value') in (True, 'on', 'ON', 1, 'home', 'here'))
+
+    def _esp_tag_siblings(self, ent):
+        """(phones) Every (row, entity) of the gateways in use that describe the same BLE tag as ent (its `tag`
+        identity, PROTOCOL.md 11.10: mac:..., ibeacon:..., irk:<fingerprint>); [] for an entity without one."""
+        tag = ent.get('tag') if ent.get('type') == 'binary_sensor' else None
+        if not tag:
+            return []
+        out = []
+        for r in self.esp_rows():
+            if r.get('enabled', True) is False:
+                continue
+            for e in self.esp_used(r):
+                if e['type'] == 'binary_sensor' and e.get('tag') == tag:
+                    out.append((r, e))
+        return out
 
     def esp_presence_tags(self):
         """Every binary sensor of a gateway, as the People editor offers it: BLE presence first."""
@@ -12906,6 +12934,9 @@ class EspGateways(object):
                     continue
                 out.append({'value': self.esp_device_id(r['id'], e['id']), 'name': self._esp_name_of(r, e),
                             'gateway': r.get('name') or r['id'], 'module': e.get('module'),
+                            # (phones) a phone by its identity key; how many gateways have the same tag
+                            'phone': str(e.get('tag') or '').startswith('irk:'), 'tag': e.get('tag') or '',
+                            'gateways': max(1, len(self._esp_tag_siblings(e))),
                             'here': self.esp_tag_here(self.esp_device_id(r['id'], e['id']))[0]})
         out.sort(key=lambda t: (t['module'] != 'blepresence', t['name'].lower()))
         return out
@@ -12913,8 +12944,15 @@ class EspGateways(object):
     def _esp_presence_maybe(self, dev_id, before, now_value):
         if before == now_value:
             return
-        if not any(dev_id in (p.get('macs') or []) for p in self.people()):
+        listed = {m for p in self.people() for m in (p.get('macs') or []) if str(m).startswith('esp:')}
+        if not listed:
             return
+        if dev_id not in listed:
+            # (phones) the same tag on another gateway than the one on a person's list counts as well
+            info = self.esp_entity_of(dev_id)
+            if info is None or not info[1].get('tag') or not any(
+                    self.esp_device_id(r['id'], e['id']) in listed for r, e in self._esp_tag_siblings(info[1])):
+                return
         fn = getattr(self, 'presence_tags_round', None)
         if fn is not None:
             threading.Thread(target=fn, name='presence-tag', daemon=True).start()
@@ -13250,7 +13288,7 @@ class EspGateways(object):
     def esp_tag_rooms_set(self, tag, on, name, by):
         tag = str(tag or '').lower()
         if not ESP_TAG_RE.match(tag):
-            raise ValueError('not a tag (mac:AA:BB:CC:DD:EE:FF or ibeacon:<uuid>:<major>:<minor>)')
+            raise ValueError('not a tag (mac:AA:BB:CC:DD:EE:FF or ibeacon:<uuid>:<major>:<minor> or irk:<fingerprint>)')
         with self._esp_lock:
             conf = self.esp_tag_rooms()
             one = dict(conf.get(tag) or {})

@@ -2395,7 +2395,7 @@
         let r;
         try { r = await api('/m/' + ctx.id + '/discover', {}); } catch (e) { status.textContent = e.message; return; }
         draw(r);
-        while (r.running && !stopped && !$('#sheet').hidden) {
+        while (r.running && !stopped && !$('#sheet').hidden && list.isConnected) {
           await new Promise((res) => setTimeout(res, 1500));
           try { r = await api('/m/' + ctx.id + '/discover'); } catch (e) { break; }
           if (!stopped && (!r.running || !isBusy(list))) draw(r);   // not while the user reads / selects in the list
@@ -2521,6 +2521,7 @@
   function presencePage(page, ctx) {
     ctx.scanEl = h('div.scan-line.dim.small');
     add(page, [section('Tags', h('button', { onclick: () => tagSheet(ctx, null), title: 'Add tag' }, icon('plus'), h('span.hide-phone', 'Add tag')),
+      h('button', { onclick: () => phoneSheet(ctx), title: 'Add a phone' }, icon('phone'), h('span.hide-phone', 'Add a phone')),
       h('button.primary', { onclick: () => learnTags(ctx) }, icon('search'), 'Find nearby')), ctx.scanEl]);
     drawScanLine(ctx);
     page.appendChild(ctx.cards);
@@ -2531,9 +2532,10 @@
     clear(ctx.cards);
     if (!d.items.length) {
       ctx.cards.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('presence'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No tags yet'),
-        h('div', 'A tag is an iBeacon (a beacon, or a phone running an iBeacon app) or a device with a fixed address: a key finder, a band. Find nearby lists them with their signal.'),
+        h('div', 'A tag is a phone (paired once with the gateway), an iBeacon, or a device with a fixed address: a key finder, a band. Find nearby lists them with their signal.'),
         h('div', { style: 'height:16px' }),
-        h('div.row', { style: 'justify-content:center' }, h('button.primary', { onclick: () => learnTags(ctx) }, icon('search'), 'Find nearby'),
+        h('div.row', { style: 'justify-content:center;flex-wrap:wrap' }, h('button.primary', { onclick: () => learnTags(ctx) }, icon('search'), 'Find nearby'),
+          h('button', { onclick: () => phoneSheet(ctx) }, icon('phone'), 'Add a phone'),
           h('button', { onclick: () => tagSheet(ctx, null) }, icon('plus'), 'Add tag'))));
       return;
     }
@@ -2549,10 +2551,13 @@
   function tagCard(ctx, it) {
     const st = ctx.d.states[it.entity] || {}, a = st.attrs || {};
     const here = st.value === true || it.here === true;
-    const who = it.kind === 'mac' ? h('span.mono', it.mac) : h('span', 'iBeacon ', h('span.mono', String(it.uuid || '').slice(0, 8) + '…'),
-      ' · ' + (it.major < 0 ? 'any' : it.major) + ' / ' + (it.minor < 0 ? 'any' : it.minor));
+    const phone = it.kind === 'irk';
+    const who = it.kind === 'mac' ? h('span.mono', it.mac)
+      : phone ? h('span', { title: 'Recognised by its identity key behind every new address. The key is never shown again.' }, 'Phone · key ', h('span.mono', it.irk || '••'))
+        : h('span', 'iBeacon ', h('span.mono', String(it.uuid || '').slice(0, 8) + '…'),
+          ' · ' + (it.major < 0 ? 'any' : it.major) + ' / ' + (it.minor < 0 ? 'any' : it.minor));
     return h('div.card.ent.tag-card' + (here ? '.here' : ''),
-      h('div.ent-head', h('div.ent-icon.' + (here ? 'on' : 'none'), icon('presence')),
+      h('div.ent-head', h('div.ent-icon.' + (here ? 'on' : 'none'), icon(phone ? 'phone' : 'presence')),
         h('div', { style: 'min-width:0' }, h('div.ent-name', it.name), h('div.ent-sub', who)),
         h('div.spacer'), here ? badge('Here', 'ok') : badge('Away', 'plain')),
       signalMeter(it.rssi, it.threshold),
@@ -2566,23 +2571,107 @@
   function tagSheet(ctx, it, pre) {
     const editing = !!it;
     const v = editing ? Object.assign({}, it) : Object.assign({ kind: 'ibeacon', threshold: -85, away: 120, major: -1, minor: -1 }, pre || {});
-    formSheet(editing ? 'Edit ' + it.name : 'Add a tag', editing ? null : 'A phone is followed by an iBeacon app on it (its own address changes every few minutes); a tag or band by its fixed MAC address.',
-      ctx.col.fields, v, editing, async (data) => {
+    formSheet(editing ? 'Edit ' + it.name : v.kind === 'irk' ? 'Add a phone by its key' : 'Add a tag', editing ? null : v.kind === 'irk'
+      ? 'The phone\'s identity key (IRK) recognises it behind every new address. Easier: Add a phone pairs it once and takes the key itself.'
+      : 'A tag or band by its fixed MAC address, a beacon by its iBeacon UUID. For a phone, use Add a phone.',
+    ctx.col.fields, v, editing, async (data) => {
         await api('/m/' + ctx.id + '/items' + (editing ? '/' + encodeURIComponent(it.id) : ''), data);
         toast(editing ? 'Saved' : 'Added', 'ok');
         viewRefresh(ctx, true);
       }, (form) => {
         const kind = form.querySelector('[data-key="kind"]');
         const show = () => {
-          const mac = kind.value === 'mac';
-          for (const k of ['uuid', 'major', 'minor']) { const el = form.querySelector('[data-key="' + k + '"]'); if (el) el.closest('.field').hidden = mac; }
-          const m = form.querySelector('[data-key="mac"]');
-          if (m) m.closest('.field').hidden = !mac;
+          const k = kind.value;   // (phones) "irk": only the key
+          const vis = { uuid: k === 'ibeacon', major: k === 'ibeacon', minor: k === 'ibeacon', mac: k === 'mac', irk: k === 'irk' };
+          for (const f of Object.keys(vis)) { const el = form.querySelector('[data-key="' + f + '"]'); if (el) el.closest('.field').hidden = !vis[f]; }
+          const nm = form.querySelector('[data-key="name"]');
+          if (nm) nm.placeholder = k === 'irk' ? 'Anna\'s phone' : 'Anna\'s keys';
         };
         kind.addEventListener('change', show);
         show();
       });
   }
+  // (phones, PROTOCOL.md 11.13) "Add a phone": a phone's address changes every few minutes; paired once with the
+  // gateway (through the Bluetooth remote module) it hands over its identity key, and BLE presence recognises it
+  // behind every new address. Three steps, each with its state: the remote on, the pairing window, the paired phones.
+  function phoneSheet(ctx) {
+    openSheet((p, close) => {
+      let alive = true, busy = false, r = null;
+      const forget = h('input.toggle', { type: 'checkbox', checked: true, 'aria-label': 'Forget it as a remote afterwards' });
+      const steps = h('ol.ph-steps');
+      const fine = h('label.ph-forget', forget, h('div', h('div', 'Then forget it as a remote'),
+        h('div.help', 'Recommended: the phone then never connects to the gateway as a keyboard. The key stays with the tag.')));
+      const byHand = h('button.ghost', { type: 'button', onclick: () => { stop(); tagSheet(ctx, null, { kind: 'irk' }); } }, icon('key'), 'Enter a key by hand');
+      add(p, [h('h2', 'Add a phone'),
+        h('p.lead', 'Phones change their Bluetooth address every few minutes. Paired once with the gateway, a phone hands over its identity key, '
+          + 'and the gateway recognises it behind every new address. No app needed on the phone.'),
+        steps,
+        h('div.actions.ph-actions', byHand, h('div.grow'), h('button.primary', { type: 'button', onclick: () => stop() }, 'Done'))]);
+      const stop = () => { alive = false; close(); viewRefresh(ctx, true); };
+      const step = (n, state, title, ...body) => h('li.ph-step.' + state,
+        h('span.ph-n', state === 'done' ? icon('check') : String(n)), h('div.ph-body', h('div.ph-t', title), body));
+      const draw = () => {
+        if (!r) return;
+        const rm = r.remote || {}, phones = r.phones || [];
+        const usable = phones.filter((x) => x.has_key && !x.tag);
+        clear(steps);
+        if (!rm.available) {
+          add(steps, step(1, 'warn', 'Not in this firmware',
+            h('div.help', 'This firmware was built without the Bluetooth remote, so a phone cannot pair with the gateway. '
+              + 'Enter the phone\'s identity key by hand instead.')));
+          fine.hidden = true;
+          return;
+        }
+        add(steps, step(1, rm.on ? 'done' : 'now', rm.on ? 'Bluetooth remote is on' : 'Switch on the Bluetooth remote',
+          rm.on ? h('div.help', 'The phone pairs with the gateway through it.')
+            : [h('div.help', 'The phone pairs with the gateway through the Bluetooth remote module. Switch it on, then come back here.'),
+              h('div.ph-do', h('a.btn', { href: '#/m/blehid', onclick: () => { alive = false; close(); } }, icon('remote'), 'Open Bluetooth remote'))]));
+        const pairing = rm.pairing > 0;
+        const paired = phones.some((x) => x.has_key);
+        add(steps, step(2, !rm.on ? 'later' : paired && !pairing ? 'done' : 'now', 'Pair the phone',
+          h('div.help', 'Open pairing, then on the phone: ', h('b', 'Settings → Bluetooth'), ', tap ', h('b', '“' + (rm.name || 'ZIGMon Remote') + '”'),
+            ' and confirm. The phone may call it a keyboard: that is how the gateway pairs.'),
+          rm.on ? h('div.ph-do', pairing
+            ? h('span.ph-live', h('span.dot.ok'), 'Pairing is open · ' + span(rm.pairing) + ' left')
+            : h('button' + (paired ? '' : '.primary'), { type: 'button', disabled: !rm.ready, onclick: (e) => withBusy(e.currentTarget, async () => {
+              r = await api('/m/' + ctx.id + '/x/phone_pair', {});
+              draw();
+            }) }, icon('bt'), rm.ready ? 'Open pairing (2 min)' : 'Starting…')) : null));
+        const list = h('div.list.ph-list');
+        if (!phones.length) list.appendChild(h('div.item.ph-empty', h('span.dim', rm.on ? 'No phone paired yet. It appears here a moment after pairing.' : 'Nothing paired yet.')));
+        for (const x of phones) {
+          const right = x.tag ? badge('added: ' + x.tag_name, 'ok') : !x.has_key ? badge('no key', 'plain')
+            : h('button.small.primary', { type: 'button', onclick: (e) => withBusy(e.currentTarget, async () => {
+              const got = await api('/m/' + ctx.id + '/x/phone_add', { host: x.host, forget: forget.checked });
+              toast('Added: ' + (x.name || 'phone') + (got.forgot ? ' · forgotten as a remote' : ''), 'ok');
+              r = got;
+              draw();
+              viewRefresh(ctx, true);
+            }) }, icon('plus'), 'Use for presence');
+          list.appendChild(h('div.item.ph-row' + (x.has_key ? '' : '.dimmed'), btIcon(x.has_key ? 'phone' : 'unknown'),
+            h('div.bt-main', h('div.t', x.name || 'Unnamed device'),
+              h('div.s', x.tag ? 'Recognised as ' + x.tag_name : x.has_key ? (x.connected ? 'Connected now · ' : '') + 'Its identity key came with the pairing'
+                : 'Paired without an identity key: a TV or a streamer, not a phone')),
+            h('div.bt-side', right)));
+        }
+        add(steps, step(3, !usable.length && phones.some((x) => x.tag) ? 'done' : paired ? 'now' : 'later', 'Use it for presence',
+          h('div.help', 'Each phone becomes a tag: here or away, like any other.'), list, usable.length ? fine : null));
+      };
+      const poll = async () => {
+        while (alive && !$('#sheet').hidden && steps.isConnected) {
+          if (!busy && !isBusy(steps)) {
+            busy = true;
+            try { r = await api('/m/' + ctx.id + '/x/phones'); draw(); } catch (e) { if (!r) { clear(steps); steps.appendChild(h('li.ph-err', e.message)); } }
+            busy = false;
+          }
+          await new Promise((res) => setTimeout(res, 2000));
+        }
+      };
+      steps.appendChild(h('li.ph-err.dim', 'Asking the gateway…'));
+      poll();
+    });
+  }
+
   // (1.1.1) What a BLE device is (ble_ident.h): an icon per category, a chips line, the address explained.
   const BT_ICON = { phone: 'phone', computer: 'laptop', watch: 'watch', audio: 'headphones', keyboard: 'keyboard', mouse: 'mouse',
     input: 'remote', tag: 'tag', sensor: 'thermo', beacon: 'radio', tv: 'tv', light: 'bulb', health: 'heart', appliance: 'box' };
@@ -2590,7 +2679,7 @@
   const ADDR = {
     public: ['public address', 'The maker\'s fixed address: it stays.'],
     static: ['static address', 'A random address that stays (until the device is reset).'],
-    rpa: ['rotating address', 'A private address that changes about every 15 minutes (phones, watches, earbuds): it can\'t be followed as a tag.'],
+    rpa: ['rotating address', 'A private address that changes about every 15 minutes (phones, watches, earbuds). A phone is recognised by its key once paired: Add a phone.'],
     nrpa: ['non-resolvable', 'A throw-away random address: it changes all the time.'],
   };
   // skip: texts already shown in the title or elsewhere in the row
@@ -2655,17 +2744,22 @@
     return t && t !== 'iBeacon' && !/ device$/.test(t) && !/^Apple device/.test(t) ? t : '';
   }
   function learnTags(ctx) {
-    learnSheet(ctx, 'Find nearby', 'Listening for 20 s, strongest first, asking each device for its name. Hold the tag (or the phone with its iBeacon app) next to the gateway to see which one it is.',
+    learnSheet(ctx, 'Find nearby', 'Listening for 20 s, strongest first, asking each device for its name. Hold the tag next to the gateway to see which one it is. A phone is added with Add a phone.',
       (x) => {
         const rot = x.kind !== 'ibeacon' && (x.rotating || x.addr === 'nrpa');
         const pre = x.kind === 'mac' ? { kind: 'mac', mac: x.mac, name: btDefaultName(x) } : { kind: 'ibeacon', uuid: x.uuid, major: x.major, minor: x.minor, name: btDefaultName(x) };
         const zi = x.kind === 'ibeacon' ? null : zkInfo(x.zigmon, 'blepresence');   // (PROTOCOL.md 11.11)
+        // (phones) a phone on a rotating address: recognised once paired (Add a phone), not by this address
+        const phoneRow = rot && x.addr === 'rpa' && (x.category === 'phone' || x.category === 'watch');
         const right = x.known ? badge('added: ' + x.known_as, 'ok') : zi && zi.add === 'none' ? badge('gateway', 'info')
-          : zi ? zkAdd(zi, x.title || x.mac, () => tagSheet(ctx, null, pre)) : h('button.small' + (rot ? '' : '.primary'), { type: 'button', onclick: async () => {
-          if (rot && !await confirmSheet('Its address rotates', 'This device changes its address about every 15 minutes, so as a tag it would soon be "away" for good. '
-            + 'For a phone, run an iBeacon app on it (or use a key-finder tag) and add that instead. Add it anyway?', 'Add anyway')) return;
-          tagSheet(ctx, null, pre);
-        } }, icon('plus'), 'Add');
+          : zi ? zkAdd(zi, x.title || x.mac, () => tagSheet(ctx, null, pre))
+            : phoneRow ? h('button.small', { type: 'button', title: 'Its address changes every few minutes: pair it once and it is recognised behind every new one',
+              onclick: () => phoneSheet(ctx) }, icon('phone'), 'Add a phone')
+              : h('button.small' + (rot ? '' : '.primary'), { type: 'button', onclick: async () => {
+                if (rot && !await confirmSheet('Its address rotates', 'This device changes its address about every 15 minutes, so as a tag it would soon be "away" for good. '
+                  + 'For a phone, use Add a phone (paired once, it is recognised behind every new address). Add it anyway?', 'Add anyway')) return;
+                tagSheet(ctx, null, pre);
+              } }, icon('plus'), 'Add');
         const title = x.kind === 'ibeacon' ? (x.ble_name || 'iBeacon') : (x.title || 'Unknown device');
         const seen = x.rssi + ' dBm · ' + x.packets + ' packet' + (x.packets === 1 ? '' : 's');
         const sub = x.kind === 'ibeacon' ? [h('div.s', h('span.mono', x.uuid)), h('div.s', 'major ' + x.major + ' · minor ' + x.minor + ' · ' + seen)]
@@ -2678,7 +2772,7 @@
             x.info && x.kind !== 'ibeacon' ? h('div.s.vals', x.info) : null,
             zi && !x.known ? zkBlock(x.zigmon, zi) : null),
           h('div.bt-side', bars(x.rssi), right));
-      }, 'Nothing heard. A phone needs an iBeacon app that is advertising; many tags only send while they move.',
+      }, 'Nothing heard. Many tags only send while they move; a phone is added with Add a phone.',
       { filter: ['Hide unnamed and rotating', (x) => x.known || !!x.zigmon || x.kind === 'ibeacon' || (!x.rotating && x.addr !== 'nrpa' && !!(x.ble_name || x.what))] });
   }
 

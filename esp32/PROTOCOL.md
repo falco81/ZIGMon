@@ -1193,6 +1193,48 @@ The serial CLI (section 3) from the web UI, for a gateway with no USB cable near
    the rate limit's two numbers stay. The page sends a request only for Enter, a chip or the first Tab; its history
    (Up/Down) is the browser session's (`sessionStorage`), its scrollback the open page's.
 
+### 11.13 Phones in BLE presence: the identity key (additive; GW_FW_VERSION unchanged)
+
+A phone advertises from a resolvable private address (RPA) that changes about every 15 minutes, so it cannot be a tag
+by its MAC. Its Identity Resolving Key (IRK, 16 bytes), which it hands over when it pairs, recognises it behind every
+new address (Bluetooth Core Vol 3 Part H 2.2.2: the RPA's low 24 bits are `e(IRK, 0…0 ‖ prand)` mod 2^24). Nothing
+before 11.13 changes; a ZIGMon or firmware without it treats a phone tag as any binary sensor.
+
+1. **A tag kind `irk`** (`blepresence`): items, `GET /config` item fields and the web form add `"kind": "irk"` and the
+   item field `{"key":"irk","type":"secret","max_len":48}`. Written as 32 hex digits, most significant byte first (as
+   Home Assistant's Private BLE Device and ESPresense write it; `irk:` and separators allowed) or as the base64 of the 16
+   bytes as an iPhone's keychain shows them (least significant first: reversed). The key is **write-only**: items carry
+   `"irk": "••xx"`, `GET /config` `"irk_set": true, "irk_hint": "xx"` (the last two hex digits) - never the key; it is
+   never logged (`blepresence list` says `phone (key ••xx)`), nor in describe. An item's `irk` absent or `""` keeps it.
+   The NVS record keeps its size (the key shares the iBeacon UUID's 16 bytes): a firmware before 11.13 skips a phone
+   tag it loads.
+2. **ENTITY `"tag"`** (11.10 6.) of a phone: `irk:<16 hex>` - the first 8 bytes of `e(IRK, 0^128)`, the same on every
+   gateway with the same key, from which the key cannot be had back. ZIGMon 5.63+ takes it as a tag identity (rooms,
+   the people below).
+3. **Matching** (`blepresence_logic.h`, unit-tested in `tests/test_ble.cpp` with the spec's ah() vector): only a random
+   address with the top bits `01`, only while phone tags exist; each address is resolved once against the phone keys (at
+   most one AES-128 block per key, at most 16) and the answer kept in a 48-address ring (`RpaMemo`; cleared when the tags
+   change), so a phone's packets cost a lookup. The keys are expanded once (`PhoneKeys`, ~3 KB, PSRAM when the board
+   has it, only while the module is on). Here/away is the tag's (threshold, hysteresis, `away`).
+4. **Getting the key** (`GET|POST /api/m/blepresence/x/<call>`, the web UI's *Add a phone*): the phone pairs once with
+   the gateway through the Bluetooth remote (`blehid`, section 19: "Just Works" bonding distributes the IRK);
+   `GET x/phones` → `{"remote":{"available","on","ready","pairing":<s left>,"name"},"phones":[{"host","name","has_key",
+   "connected","tag"?,"tag_name"?}],"phone_tags":n}` (never a key or an address); `POST x/phone_pair {"seconds"?}` opens
+   the remote's pairing window; `POST x/phone_add {"host","name"?,"forget"?,"threshold"?,"away"?}` makes a phone tag from
+   the bond's IRK (read from NimBLE's bond store, `ble_store_read_peer_sec`) → `{"id","entity","forgot"?}` plus the
+   `x/phones` answer; `"forget": true` then forgets the host as a remote (its bond deleted: the phone no longer connects
+   as a keyboard; the tag keeps its copy of the key). CLI: `blepresence phones`, `blepresence phone <host> [name]`,
+   `blepresence addphone <name> <IRK>` (the key is masked on the console like any secret argument).
+5. **Privacy**: only the tags the user added are followed and kept. *Find nearby* / *Find sensors* hold what they heard
+   in RAM while their scan runs and **forget it 10 minutes after** it ends (and at the next scan); nothing of it is
+   logged or sent to ZIGMon (it is read only by the web UI's learn dialog). A phone already added shows `"known": true,
+   "known_as", "phone": true` in Find nearby; another phone on a rotating address offers *Add a phone*.
+6. **ZIGMon 5.63+ (people)**: a person's device list may name one gateway's entity of a tag (`esp:<gw>:blepresence.<id>`);
+   the same tag (the same `"tag"` identity) added on other gateways counts too - **home while any gateway sees it**; a
+   change on any of them settles the person at once; they are out once none sees it and their grace (*Gone after*) has
+   passed. With the UniFi Wi-Fi presence on, the person is home while the Wi-Fi **or** a tag says so. The People
+   editor's tag list says *(phone)* and how many gateways have it.
+
 ## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
 
 Nothing in sections 1-11 changes. Every ZIGMon release carries the compiled firmware in

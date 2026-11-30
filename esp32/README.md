@@ -650,10 +650,24 @@ Who is home, by things that broadcast over BLE. Each **tag** is an entity `blepr
   ZIGMon, Settings → Devices → ESP32 gateways → *Heard over Bluetooth* lists such devices, the Devices
   tab says "also heard over Bluetooth by ...", and an optional notice (off by default) reports Zigbee
   devices with Bluetooth still on.
-- **Phones:** a phone's own Bluetooth address is random and changes every few minutes, so a phone
-  is followed through an **iBeacon app** on it (e.g. "Beacon Simulator" on Android; on iPhones
-  the app must stay running in the foreground for most apps, which makes tags the steadier
-  choice). Note its UUID, major and minor, or pick it from *Find nearby*.
+- **Phones** (PROTOCOL.md 11.13): a phone's own Bluetooth address is random and changes every few
+  minutes, so it is recognised by its **identity key** (IRK) instead, which it hands over once, when it
+  pairs. *Add a phone* (next to *Find nearby*) walks through it:
+  1. switch on the **Bluetooth remote** module (section 19) - the phone pairs with the gateway through it;
+  2. *Open pairing (2 min)*, then on the phone: **Settings → Bluetooth**, tap **ZIGMon Remote** and
+     confirm (the phone may list it as a keyboard);
+  3. the phone appears in the guide: *Use for presence* makes it a tag (here / away, threshold and *Away
+     after* as any tag). Leave *Then forget it as a remote* on: the gateway forgets the pairing, so the
+     phone never connects as a keyboard; the tag keeps its copy of the key. You may then also *Forget*
+     "ZIGMon Remote" on the phone. Switch the Bluetooth remote off again if you do not use it otherwise.
+  Already have the key (Home Assistant's Private BLE Device, ESPresense, an iPhone keychain export)?
+  *Enter a key by hand*: 32 hex digits, or the base64 the keychain shows. The key is write-only (shown as
+  ••xx, never logged). It stays valid until the phone resets its Bluetooth (factory reset; some Android
+  phones on "Reset network settings"): then pair again. An iBeacon app on the phone still works as before.
+  Cost: each new address is checked once against the phone keys (one AES block per phone), then
+  remembered; the phone's packets afterwards cost a table lookup.
+- **Privacy:** only what you added is followed and kept. What *Find nearby* / *Find sensors* heard is held
+  in memory for the dialog and forgotten 10 minutes after the scan; it is never logged or sent to ZIGMon.
 - **Here from** (default -85 dBm): the smoothed signal a tag must reach to count as here; once
   here it stays so down to 4 dB weaker (no flapping at the edge). -70 dBm is roughly the same
   room, -85 a room or two. **Away after** (default 120 s): nothing in range this long = away;
@@ -662,7 +676,8 @@ Who is home, by things that broadcast over BLE. Each **tag** is an entity `blepr
   as for the sensors.
 
 The CLI: `blesense list|learn|found|add <MAC> <name>|del <id>|scan <window> <period>` and
-`blepresence list|learn|found|add <name> ibeacon <UUID> [major] [minor]|add <name> mac <MAC>|set <id> <thr> <away>|del <id>`.
+`blepresence list|learn|found|add <name> ibeacon <UUID> [major] [minor]|add <name> mac <MAC>|set <id> <thr> <away>|del <id>`;
+phones: `blepresence phones|phone <host> [name]|addphone <name> <IRK>`.
 ZIGMon's *Configure* dialog edits the sensors and tags as lists too (PROTOCOL.md 11.5).
 
 ## 8e. Infrared and 433 MHz (1.1.0)
@@ -1088,6 +1103,10 @@ the Wi-Fi signal or the Ethernet link speed, every 5 minutes.
   from room to room (Settings > Devices > ESP32 gateways: give each gateway its room under Rename, then switch the
   tag on under *BLE tags: which room*): the gateway that hears it best has it, until another is 6 dB stronger.
   The tag gets a device of its own with `room` (history, rules: `{Jan's phone.room} is Kitchen`).
+  (phones) A person in ZIGMon (Settings → People → *BLE tag / phone*) is home while **any** gateway that has the
+  same tag or phone sees it - one entry on their list is enough - and out once none does and their *Gone after* has
+  passed; with UniFi Wi-Fi presence too, home while either says so. A person's presence is a rule condition
+  ("only when Jan is home") and drives the presence triggers (arrives, leaves, first home, last left).
 
 ### The data partition: a log that survives restarts, events kept for ZIGMon, room for codes
 
@@ -1358,6 +1377,7 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `<module> on\|off` (`led enable\|disable`) | switch a module on or off (1.1.0) |
 | `blesense list\|learn\|found` / `blesense add <MAC> <name>` / `blesense del <id>` / `blesense scan <window> <period>` | BLE sensors (section 8d) |
 | `blepresence list\|learn\|found` / `blepresence add <name> ibeacon <UUID> [major] [minor]` / `blepresence add <name> mac <MAC>` / `blepresence set <id> <thr> <away>` / `blepresence del <id>` | BLE presence (section 8d) |
+| `blepresence phones` / `blepresence phone <host> [name]` / `blepresence addphone <name> <IRK>` | Phones in BLE presence: the paired ones, one added by its key (section 8d, PROTOCOL.md 11.13) |
 | `yeelock list` | the locks with battery and last result |
 | `yeelock add <name> <SN> <signkeyhex>` / `yeelock key <id> <hex>` / `yeelock del <id>` | manage locks |
 | `yeelock scan` | nearby `EL_*` locks (results in the log) |
@@ -1446,7 +1466,7 @@ and the certificate, then reboots as new. In ZIGMon, remove the gateway and pair
 | A lock takes a moment to react | See *Why a lock takes a moment* below; *Last command* on the lock's card says where the time went. |
 | A BLE sensor is "Waiting" or "Unavailable" | Not heard (yet, or for 15 min): is it in range (its signal on the card, -90 dBm and weaker misses packets)? A LYWSD03MMC needs ATC/PVVX firmware (section 8d); *Find sensors* says "encrypted" for the stock one. The module must be on. |
 | A tag flaps between here and away | Raise *Away after*, or lower *Here from* by 5 dB; tags that only send while moving need minutes. |
-| A phone is never "here" | Its own address changes: use an iBeacon app on it, advertising (section 8d). |
+| A phone is never "here" | Its own address changes: add it with *Add a phone* (BLE presence, section 8d) - paired once, it is recognised by its key. Paired again after a factory reset of the phone. |
 
 **Why a lock takes a moment.** A command is a BLE connection, a time packet, the command packet
 and the lock's answer: usually 1-2 s, of which connecting is most. Since 1.1.0 the gateway keeps
