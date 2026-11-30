@@ -2361,7 +2361,17 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.62.1**
+Current version: **5.62.2**
+
+5.62.2 — the SLZB-06Mg26U's router, coordinator and Thread modes talk to the gateway at last (gateway firmware 1.3.2: the board's UART is wired the other way round than the images expect), the running radio build named everywhere, ZIGMon's mode images on the gateway's page, a web console on the gateway, Running on for a radio mode in ZIGMon, finished update jobs cleared, and Check for updates in ZIGMon Notifier 1.4.6 that stays open and shows its result.
+
+- **ESP32 gateway firmware 1.3.2**:
+  - **the SLZB-06Mg26U's radio modes**: the community images (EmberZNet router, router with 64 children, coordinator NCP, Thread RCP) are built for the older SLZB-06Mg26 with the EFR32's TX on PA05 and RX on PA06; on the 26U PA06 goes to the ESP32's GPIO 18 and PA05 to GPIO 17. The gateway now opens its UART the other way round for these images on this board (RX GPIO 17, TX GPIO 18; the pins change only while the radio is held in reset), for the router's console, the coordinator's and RCP's TCP bridges, the check after a switch and Check again. The Gecko bootloader (every install) and ZIGMon radio keep the usual pins. The EFR32 page shows the UART layout; Raw UART listen also watches the ESP32's TX, RTS and CTS lines and decodes what they carry; the pins ZIGMon radio found are remembered and compared with the image's;
+  - **the running build**: the image record is written once an install really begins (with its SHA-256), an older record without a build is matched by SHA-256 or file name, and the page marks exactly the running build Installed and names it (for example "EmberZNet router 8.0.3.0 (64 children)"); the install sheet's choices no longer clip;
+  - **Images from ZIGMon** lists ZIGMon's radio mode images too, each with Switch… / Install…: the gateway asks ZIGMon, which sends the image when install requests from gateways are allowed, checked by SHA-256 as before;
+  - **Console** (under System): one line of the gateway's command line at a time, for the admin, with history, Tab completion, quick commands and Copy; typed confirmation for restarts and resets, commands that would show secrets or ask for a password refused, nothing written to the log, and nothing at all running while it is not used.
+- **ESP32 gateways in ZIGMon**: Running on lists a gateway whose radio runs a mode's image even when its router's console is silent (marked "assumed") or the gateway gives no version; a gateway running another radio mode is no longer shown as "nothing answers" with a ZIGMon radio update, nor ticked by "All with an older version" in Update radios; its sheet names the mode and build. A finished firmware or radio job has **Clear** (admin), and stays cleared.
+- **ZIGMon Notifier 1.4.6**: Check for updates keeps the tray menu open, as before 1.4.4 - its glyph turns while ZIGMon is asked, then a coloured dot and the result in words.
 
 5.62.1 — the ESP32 gateways as equal tiles with one large sheet each, radio images switched from ZIGMon, a radio page like the firmware page (gateway firmware 1.3.1), a "working" lock key and protection against double presses on the Stream Deck (1.3.4), and Check for updates back in ZIGMon Notifier's tray menu (1.4.5).
 
