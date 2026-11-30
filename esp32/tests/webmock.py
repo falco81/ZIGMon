@@ -51,7 +51,8 @@ esp32/tests/webmock_efr32modes.py. (PROTOCOL.md 15) "announce" (the
 ZIGMon page's "Tell ZIGMon when my address changes" on, ZIGMon told; off in every other state). (1.3.0, PROTOCOL.md 18,
 the Wi-Fi mode and the Wi-Fi sniffer, an SLZB-06Mg26U on Ethernet) "wifi-off" (the Wi-Fi mode Off: priority eth_only),
 "sniffer" (the Wi-Fi mode Sniffer: access points, stations, channels heard), "sniffer-alerts" (the same under attack: a
-deauthentication flood, an evil twin and an open twin of the home network, a beacon flood): esp32/tests/webmock_wifisniff.py.
+deauthentication flood, an evil twin and an open twin of the home network, a beacon flood), "sniffer-unifi" (the same, and
+the user's own network from ZIGMon/UniFi, PROTOCOL.md 18.5): esp32/tests/webmock_wifisniff.py.
 (PROTOCOL.md 19, the Bluetooth remote) "blehid" (a Samsung TV connected, a PC and a streamer paired), "blehid-pairing" (the
 pairing window open), "blehid-empty" (on, nothing paired): esp32/tests/webmock_blehid.py.
 (PROTOCOL.md 11.12) In every state: the web console (GET/POST /api/console), esp32/tests/webmock_console.py.

@@ -1001,6 +1001,23 @@ notice signed with the pairing key on boot and whenever its address changes (`?a
 gateway has it on, rate-limited, checked the same way); it needs the gateway to reach ZIGMon, which a gateway in a VLAN
 of its own otherwise never does - ZIGMon always opens the connection (`esp32/README.md`, "How it talks").
 
+## ESP32 gateways: your UniFi network for the Wi-Fi sniffers
+
+A gateway's Wi-Fi sniffer watches for evil twins of your networks - and on a network with several access points it
+used to call your own ones evil twins, since every radio and SSID has a BSSID of its own. ZIGMon already reads the UniFi
+controller, so an administrator can switch on **"Tell the gateways' Wi-Fi sniffers my UniFi network"** (Settings →
+Devices → ESP32 gateways; off by default). ZIGMon then builds a compact description from the controller's detail it
+reads anyway (no extra sign-in; the same session and lockout rules) - the WLANs that are on (SSID, security, PMF
+required, bands) and every access point (its name, its MAC, the per-radio BSSIDs when the signed-in API or the access
+point's own dump lists them, its channels) - and sends it to each paired gateway whose firmware takes it (1.3.2 and
+newer, with the `wifisniff` module): after hello, when it changes, after a restart and every 10 minutes, at most every
+30 s; the controller's detail is read at least every 10 minutes while it is on. Switched off, each gateway that had it
+is told to forget it. The addresses go to your own paired gateways only and are never logged (counts only). The
+gateway then knows your access points by their BSSIDs (or the addresses UniFi derives them from) AND their security:
+your SSID on any other access point, or with weaker security than configured, still alerts
+(`esp32/PROTOCOL.md` section 18.5). Settings shows the switch and a line: how many SSIDs and access points, when the
+controller was read, how many gateways got it.
+
 ## TVs: Samsung, Apple TV, LG
 
 *Settings → Devices → TVs → Add TV* asks first which kind: a Samsung, an Apple TV or an LG
@@ -2369,6 +2386,7 @@ Current version: **5.62.2**
   - **the SLZB-06Mg26U's radio modes**: the community images (EmberZNet router, router with 64 children, coordinator NCP, Thread RCP) are built for the older SLZB-06Mg26 with the EFR32's TX on PA05 and RX on PA06; on the 26U PA06 goes to the ESP32's GPIO 18 and PA05 to GPIO 17. The gateway now opens its UART the other way round for these images on this board (RX GPIO 17, TX GPIO 18; the pins change only while the radio is held in reset), for the router's console, the coordinator's and RCP's TCP bridges, the check after a switch and Check again. The Gecko bootloader (every install) and ZIGMon radio keep the usual pins. The EFR32 page shows the UART layout; Raw UART listen also watches the ESP32's TX, RTS and CTS lines and decodes what they carry; the pins ZIGMon radio found are remembered and compared with the image's;
   - **the running build**: the image record is written once an install really begins (with its SHA-256), an older record without a build is matched by SHA-256 or file name, and the page marks exactly the running build Installed and names it (for example "EmberZNet router 8.0.3.0 (64 children)"); the install sheet's choices no longer clip;
   - **Images from ZIGMon** lists ZIGMon's radio mode images too, each with Switch… / Install…: the gateway asks ZIGMon, which sends the image when install requests from gateways are allowed, checked by SHA-256 as before;
+  - **Your UniFi network for the Wi-Fi sniffer** (off by default, admin; Settings → Devices → ESP32 gateways): ZIGMon sends the gateways' sniffers your WLANs (SSID, security, PMF) and your access points (names, BSSIDs, or the AP's MAC whose BSSIDs are matched by rule) from the UniFi controller it already reads - only to your paired gateways, at most every 30 s, at least every 10 minutes. Your own APs are then "yours" instead of evil twins (old such alerts are marked cleared); your SSID on an unknown BSSID is still an evil twin and a weaker-secured one still a twin with weaker security;
   - **Console** (under System): one line of the gateway's command line at a time, for the admin, with history, Tab completion, quick commands and Copy; typed confirmation for restarts and resets, commands that would show secrets or ask for a password refused, nothing written to the log, and nothing at all running while it is not used.
 - **ESP32 gateways in ZIGMon**: Running on lists a gateway whose radio runs a mode's image even when its router's console is silent (marked "assumed") or the gateway gives no version; a gateway running another radio mode is no longer shown as "nothing answers" with a ZIGMon radio update, nor ticked by "All with an older version" in Update radios; its sheet names the mode and build. A finished firmware or radio job has **Clear** (admin), and stays cleared.
 - **ZIGMon for Stream Deck 1.3.5**: **Icon** apart from the style - every key can take any of 70 icons in seven groups (Automatic, the kind's own, by default), searchable, previewed in the key's style; bulbs, lamps, a window and a lock light up with the key. A scene key can show the **total power** of the sockets and switches it switches in the middle instead of its name (off by default; "—" when none reports power).

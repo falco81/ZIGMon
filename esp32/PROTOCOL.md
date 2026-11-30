@@ -1998,6 +1998,68 @@ are `info` and stay on the gateway's page. Each kind and address once per `alert
 <name>, Wi-Fi: <text>", once per kind and address per 5 minutes and at most 30 an hour per gateway; it never asks
 for station lists.
 
+### 18.5 Your network from ZIGMon (UniFi) (firmware 1.3.2, additive; opt-in in ZIGMon)
+
+The security monitor flags the user's own access points as evil twins on a multi-AP network: every radio and every SSID
+has a BSSID of its own (often more than the 16 `trusted_bssids` hold) and the learn period misses an access point that
+was off or out of range. ZIGMon already reads the UniFi controller, so - when an administrator switches on **"Tell the
+gateways' Wi-Fi sniffers my UniFi network"** (off by default; Settings → Devices → ESP32 gateways) - it tells each
+paired gateway with the `wifisniff` module what the user's network is. A ZIGMon that does not send it and a firmware
+that does not know it change nothing.
+
+1. **`hello`** adds `"wifi_own": 1` (the format below). ZIGMon sends only to a gateway that says so AND has the
+   `wifisniff` module (enabled or not); never to another address, never to an unpaired gateway.
+2. **`POST /zigmon/v1/wifi-own`** (signed; the body up to 16 KB, read raw into PSRAM and parsed outside the gateway
+   lock):
+   `{"v":1, "source":"unifi", "at":<Unix s ZIGMon read the controller>,
+     "ssids":[{"ssid", "sec"?, "pmf"?:"required", "bands"?, "hidden"?}],
+     "aps":[{"name", "mac", "bssids"?:["AA:BB:..", ...], "channels"?:[6, 36, ...]}]}`
+   - `ssids`: the WLANs that are on - `sec` as the controller says it (`WPA2/WPA3`, `WPA3`, `WPA2`, `WPA2 Enterprise`,
+     `Open`, ...; also `wpapsk`, `WPA2_WPA3_PERSONAL`), `bands` `2.4/5/6`. Unknown or missing `sec`: no security floor.
+   - `aps`: every own access point: its `name` (≤ 32 bytes), its `mac`, the exact per-radio/per-SSID `bssids` when the
+     controller lists them (the signed-in API's `vap_table`, or the access point's own dump over SSH), the channels its
+     radios use (shown only).
+   - The description **replaces** the one before; bounds 32 SSIDs, 64 access points, 256 BSSIDs and AP families
+     together (each access point is one family entry; exact BSSIDs after); what does not fit is counted (`dropped`).
+     Kept in RAM (PSRAM, ~6 KB) only: a restart or an unpair forgets it - ZIGMon sends it again after hello.
+   - `"ssids":[]` and `"aps":[]` (both empty): forget it (ZIGMon switched the setting off).
+   - Unknown keys are ignored; an entry without `sec`, `bands`, `bssids` or `channels` is taken as far as it goes (an
+     older or partial payload).
+   - Answer: `{"ok":true,"ssids":n,"aps":n,"bssids":n,"dropped":n,"cleared":n,"max_ssids":32,"max_aps":64,
+     "max_bssids":256}` (`cleared`: alerts cleared by it); 400 for a body without `ssids` or `aps` lists, 503 without
+     memory.
+3. **`GET /zigmon/v1/wifi-own`**: `{"v":1,"have":bool,"source","at","ago","ssids","aps","bssids","dropped","heard",
+   "cleared","watch":"zigmon"|"manual","channels":[2.4 GHz channels],"channels_other":n}` - counts only, never the
+   addresses.
+4. **The AP MAC family** (`core_wifiown.h`, unit-tested): UniFi derives an access point's BSSIDs from its MAC. A BSSID
+   `b` is in the family of the access point's MAC `m` when both are unicast, octets 2-5 are equal, octet 1 is equal or
+   has the locally administered bit (0x02) set and the same high nibble, and octet 6 has the same high nibble (the low
+   nibble numbers the radios on some models). Exact BSSIDs need no rule and are tried first.
+5. **What the security monitor decides** (`Db::onBeacon`): an access point beaconing one of your SSIDs is **yours** when
+   its BSSID is in the description (exactly or by family) AND its security is not below the WLAN's configured one (a
+   WPA2/WPA3 WLAN may beacon WPA2 from your own access point - one that falls back; PMF required in the WLAN must be
+   required in the beacon). Then it is trusted and never alerts (no evil twin, no new access point). Your SSID on any
+   other BSSID is still an **evil twin**; your SSID with security weaker than the WLAN's configuration is a **twin
+   with weaker security** whatever its BSSID (for an unknown BSSID the full configured security is the floor: a
+   WPA2-only twin of a WPA2/WPA3 network is weaker). An SSID that is not yours on your access point is not watched.
+   A hidden SSID on your access point is yours. Nothing of a described SSID is learned in the learn period.
+6. **Watched SSIDs**: with `watch_ssids` empty the gateway watches its own Wi-Fi AND the described SSIDs (a union);
+   a list set by hand wins (only those are watched; the description still marks their access points as yours).
+   `trusted_bssids` and the *Trust* action keep working beside it.
+7. **Alerts cleared**: when a description arrives, an `evil_twin` or `new_ap` alert already raised for an access point
+   now known as yours (BSSID and security as above) is marked `cleared` - the `alerts` web call adds `"cleared": true`
+   and `"note": "Your access point <name> (from ZIGMon, UniFi): cleared automatically"`, the page strikes it through,
+   and it never goes to ZIGMon. A `weak_twin` alert is never cleared.
+8. **The web UI**: `status` adds `own` (as in 3.); the Security tab and Settings show "Your network from ZIGMon (UniFi):
+   N SSIDs, M access points, updated ..."; the Access points tab marks yours "yours · UniFi <AP name>" (`aps` rows add
+   `"own": true, "own_ap"`). The CLI's `wifisniff aps` marks them `[yours, UniFi]`.
+9. **ZIGMon** (`esp_wifi_own_payload`, `_esp_wifiown_push`): built from the controller's detail it already reads (the
+   same session and lockout rules: no sign-in of its own), the detail refreshed at least every 10 minutes while on;
+   sent after hello when it changed, after the gateway restarts and every 10 minutes, at most every 30 s; a 404/405 is
+   remembered until the gateway restarts. Switched off, each gateway that had it gets the empty one once. The log
+   holds counts only, never an address or an SSID. Settings shows the switch and a line: counts, when the controller
+   was read, gateways reached of those that take it, when it was last sent.
+
 ## 19. The Bluetooth remote: the gateway as a BLE HID device (module `blehid`, ZIGMon 5.63, additive)
 
 Nothing in sections 1-18 changes; everything here is additive. GW_FW_VERSION is unchanged; the module says `1.0.0`.

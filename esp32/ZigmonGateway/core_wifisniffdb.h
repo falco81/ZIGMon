@@ -14,11 +14,19 @@
 // without the PMF your network requires), a new access point on a watched channel, a probe flood from one
 // address, and an EAPOL handshake seen (counted only; never its key data). Each is rate-limited per kind
 // and address (holdS), and the alerts that go to ZIGMon are limited again overall (Db::takeOutgoing).
+//
+// (PROTOCOL.md 18.5) Your network from ZIGMon (UniFi), core_wifiown.h: with an OwnNet set (setOwn), an access point
+// whose BSSID is in it (exactly or by its AP MAC family) and whose SSID and security match your network's is yours
+// (Ap::own, also trusted); your SSID on any other BSSID is still an evil twin, and your SSID with weaker security
+// than the WLAN's configuration is a twin with weaker security whatever its BSSID. Without a manual watched list
+// (Config::watchOwn) the pushed SSIDs are watched too (with the gateway's own Wi-Fi). Alerts already raised for an
+// access point now known as yours are marked cleared (Alert::cleared) and never go to ZIGMon.
 #pragma once
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core_wifiown.h"
 #include "core_wifisniff.h"
 
 namespace gw {
@@ -56,6 +64,8 @@ struct Ap {
   bool trusted;              // one of the trusted BSSIDs of a watched SSID
   bool revealed;             // a hidden SSID learned from a probe response
   bool used;
+  bool own;                  // (18.5) yours by ZIGMon's description of your network (UniFi)
+  uint8_t ownAp;             // ... the access point (OwnNet::ap), OWN_NO_AP when none
 };
 
 struct Station {
@@ -102,6 +112,7 @@ struct Alert {
   uint32_t count;            // frames in the window (floods), new BSSIDs (beacon flood)
   char ssid[33];
   uint8_t sec;               // the twin's security (evil twin)
+  uint8_t cleared;           // (18.5) 1: the access point turned out to be yours (ZIGMon's UniFi description)
 };
 
 // One line for the web page and ZIGMon's event: what happened, the addresses, the channel.
@@ -119,6 +130,7 @@ struct Config {
   char watch[MAX_WATCH][33] = {};    // your SSIDs
   uint8_t trust[MAX_TRUST][6] = {};  // configured trusted BSSIDs
   uint8_t nTrust = 0;
+  bool watchOwn = false;             // (18.5) no manual watched list: the SSIDs of ZIGMon's description are watched too
 };
 
 // Counts per key in a window, with a hold-off once it fired (the flood detectors).
@@ -180,12 +192,18 @@ class Db {
   void clear();                          // forget what was heard (not the tracked MACs)
   // The sniffer starts (again): the learn period starts now.
   void started(uint32_t nowS);
-  // Seconds left of the learn period (0: over, or BSSIDs are configured).
+  // Seconds left of the learn period (0: over, or BSSIDs are configured). With ZIGMon's description of your network
+  // only SSIDs that are not in it are learned.
   uint32_t learnLeft(uint32_t nowS) const {
     return cfg_.nTrust || nowS - startS_ >= cfg_.learnS ? 0 : cfg_.learnS - (nowS - startS_);
   }
   // A BSSID the gateway's own station is (or was) connected to: trusted for its SSID.
   void trustOwn(const uint8_t bssid[6]);
+  // (18.5) Your network from ZIGMon (nullptr: none). Re-marks the access points heard and clears the alerts of those
+  // now known as yours; returns how many alerts it cleared. The OwnNet must outlive the Db's use (the caller's lock).
+  size_t setOwn(const OwnNet* own);
+  const OwnNet* own() const { return own_; }
+  size_t ownHeard() const;             // access points heard that are yours
 
   // A frame: f (n bytes, without the FCS) as the callback copied it (captureLen), its metadata. nowS: monotonic
   // seconds, unixS: Unix seconds (0 unknown).
@@ -236,6 +254,9 @@ class Db {
 
   bool watched(const char* ssid) const;
   bool trusted(const uint8_t bssid[6]) const;
+  // (18.5) What ZIGMon's description says of an access point: 0 not yours, 1 yours, 2 your BSSID or family but weaker
+  // security than your network's configuration (or an SSID that is not yours on it: 0).
+  uint8_t ownVerdict(const uint8_t bssid[6], const char* ssid, uint8_t sec, bool pmfRequired, uint8_t* ap = nullptr) const;
 
  private:
   Ap* aps_ = nullptr;
@@ -245,8 +266,10 @@ class Db {
   Channel ch_[MAX_CH + 1] = {};
   uint8_t learned_[MAX_TRUST][6] = {};
   uint8_t nLearned_ = 0;
-  uint8_t bestRank_[MAX_WATCH] = {};       // the strongest security seen on a trusted BSSID of watch[i]
-  bool pmfReq_[MAX_WATCH] = {};
+  static const size_t N_RANK = MAX_WATCH + OWN_MAX_SSIDS;   // watch[i], then (18.5) the pushed SSIDs
+  uint8_t bestRank_[N_RANK] = {};          // the strongest security seen on a trusted BSSID of watch[i]
+  bool pmfReq_[N_RANK] = {};
+  const OwnNet* own_ = nullptr;
   uint32_t startS_ = 0;
   Alert ring_[MAX_ALERTS] = {};
   size_t head_ = 0, nAlerts_ = 0;
@@ -266,6 +289,7 @@ class Db {
   Ap* apFor(const uint8_t bssid[6], uint32_t nowS, bool create, bool* isNew);
   Station* staFor(const uint8_t mac[6], uint32_t nowS, bool create);
   int watchIndex(const char* ssid) const;
+  void remark();                           // trusted / own of every access point heard, again (a new config or OwnNet)
   void learn(const uint8_t bssid[6]);
   void raise(uint8_t kind, uint8_t ch, const uint8_t* mac, const uint8_t* target, uint32_t count, const char* ssid,
              uint8_t sec, uint32_t nowS, uint32_t unixS, uint32_t nowMs);

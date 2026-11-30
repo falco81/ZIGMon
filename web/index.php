@@ -7222,7 +7222,10 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-badge::before{content:'';width:6px;height:6px;border-radius:50%;background:#0d1117;opacity:.55}
   .tag.esp-fw-tag{background:var(--info-bg);color:var(--info);margin-left:6px;vertical-align:1px}
   .esp-tags{margin-top:18px}.esp-tag-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--line);flex-wrap:wrap}
-  .esp-tag-name{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}.esp-tag-gws{flex:1 1 200px;color:var(--muted)}.esp-tag-room{font-weight:600;min-width:90px}
+  .esp-tag-name{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+  .esp-wifiown-status{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+  .esp-wifiown-status .chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);background:var(--panel2);white-space:nowrap}
+  .esp-wifiown-status .chip.ok{border-color:rgba(63,185,80,.45);color:var(--ok)} .esp-wifiown-status .chip.warn{border-color:rgba(210,153,34,.45);color:var(--warn)}.esp-tag-gws{flex:1 1 200px;color:var(--muted)}.esp-tag-room{font-weight:600;min-width:90px}
   #zmodal .body.espfw-dlg{gap:12px}
   #zmodal .espfw-sel{font-size:14px}
   .espfw-pick-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .espfw-pick-tools .btn{padding:4px 10px;font-size:12px;display:inline-flex;gap:5px;align-items:center}
@@ -8227,6 +8230,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <div id="esp-fw-host"></div>
       <div id="esp-tags-host"></div>
       <div id="esp-bleknown-host"></div>
+      <div id="esp-wifiown-host"></div>
     </div>
     <!-- the Samsung TVs: found on the network, paired by Allow on the TV, their apps and favourites -->
     <div class="card full tv-card" data-sec="dev-devices" id="tv-card">
@@ -44647,6 +44651,7 @@ function drawEsp() {
   drawEspFw();                         // (5.59.6) the Firmware section under the gateways
   drawEspTags();                       // (5.62) the BLE tags' rooms
   drawEspBleKnown();                   // (esp32 PROTOCOL.md 11.11) our devices heard over Bluetooth
+  drawEspWifiOwn();                    // (esp32 PROTOCOL.md 18.5) your UniFi network for the gateways' Wi-Fi sniffers
   if (gws.some(function (g) { return espLedHeld(g.id); }) && host.children.length) {
     clearTimeout(ESP.ledRedraw);
     ESP.ledRedraw = setTimeout(drawEsp, 700);
@@ -45702,6 +45707,51 @@ function drawEspBleKnown() {
       function (x) { sw.checked = !on; zoops(x); });
   }, {small: true, title: 'The notice "Bluetooth still on"'}));
   box.appendChild(nrow);
+  host.appendChild(box);
+}
+/* ---- (esp32 PROTOCOL.md 18.5) "Tell the gateways' Wi-Fi sniffers my UniFi network" --------------------------------
+   Off by default, an administrator's. ZIGMon sends each paired gateway with the Wi-Fi sniffer the user's WLANs and their
+   access points' BSSIDs from the UniFi controller, so the sniffer's security monitor stops calling the user's own
+   access points evil twins - while an unknown BSSID with the user's SSID, or weaker security, still alerts. */
+function espWifiOwnLine(w) {
+  if (!w || !w.on) return w && !w.unifi ? 'The UniFi controller is not set up (Settings → Wi-Fi presence).' : 'Off: the gateways learn your access points by themselves.';
+  if (!w.unifi) return 'The UniFi controller is not set up (Settings → Wi-Fi presence): nothing to send.';
+  if (!w.ssids && !w.aps) return 'Waiting for the controller’s list of networks and access points.';
+  var n = function (v, one, many) { return (v || 0) + ' ' + (v === 1 ? one : many); };
+  return n(w.ssids, 'SSID', 'SSIDs') + ', ' + n(w.aps, 'access point', 'access points') + ' (' + n(w.bssids, 'BSSID or family', 'BSSIDs and families') + ')'
+    + (w.read_at ? ', read from the controller ' + ago(w.read_at) : '') + ' · '
+    + (w.gateways ? 'reached ' + w.reached + ' of ' + n(w.gateways, 'gateway', 'gateways') + (w.pushed_at ? ', last sent ' + ago(w.pushed_at) : '')
+      : 'no gateway with the Wi-Fi sniffer takes it yet (firmware 1.3.2 or newer)');
+}
+function drawEspWifiOwn() {
+  var host = $('esp-wifiown-host');
+  if (!host || !ESP.d) return;
+  var w = ESP.d.wifi_own || {on: false};
+  var gws = ESP.d.gateways || [];
+  var sig = JSON.stringify([w, gws.length, Math.floor(Date.now() / 60000)]);
+  if (sig === ESP.woSig && (host.children.length || !gws.length)) return;
+  ESP.woSig = sig;
+  host.innerHTML = '';
+  if (!gws.length) return;
+  var box = el('div', 'esp-tags esp-wifiown');
+  box.appendChild(el('h3', 'esp-sub-h', 'Your UniFi network for the Wi-Fi sniffers'));
+  box.appendChild(el('p', 'note small', 'ZIGMon reads your UniFi controller anyway. With this on, each gateway with the Wi-Fi sniffer is told your '
+    + 'networks (SSID, security, bands) and your access points (their BSSIDs, or the addresses UniFi derives them from) - so its '
+    + 'security monitor knows your own access points and stops calling them evil twins. Your SSID on any other access point, or '
+    + 'with weaker security than you configured, still alerts. Sent only to your paired gateways, kept in their memory, never logged.'));
+  var nrow = el('div', 'esp-tag-row');
+  nrow.appendChild(el('span', 'esp-tag-name', 'Tell the gateways’ Wi-Fi sniffers my UniFi network'));
+  nrow.appendChild(el('span', 'esp-tag-gws small dim', 'refreshed every 10 minutes and when it changes'));
+  nrow.appendChild(makeSwitch(!!w.on, function (on, sw) {
+    espAsk({action: 'wifi_own', on: on}, null).then(function (r) { toast(r.message, true); loadEsp(true); },
+      function (x) { sw.checked = !on; zoops(x); });
+  }, {small: true, title: 'Your UniFi network for the gateways\' Wi-Fi sniffers'}));
+  box.appendChild(nrow);
+  var st = el('div', 'esp-wifiown-status small');
+  var cls = !w.on ? '' : w.unifi && (w.ssids || w.aps) && (!w.gateways || w.reached === w.gateways) ? 'ok' : 'warn';
+  st.appendChild(el('span', 'chip' + (cls ? ' ' + cls : ''), w.on ? 'On' : 'Off'));
+  st.appendChild(el('span', 'dim esp-wifiown-line', espWifiOwnLine(w)));
+  box.appendChild(st);
   host.appendChild(box);
 }
 /* (esp32 PROTOCOL.md 15) its address: how it was last set, a hint while it is unreachable, and Change
