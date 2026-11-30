@@ -26,7 +26,7 @@ and the administrator grants the functions one by one.
 
 1. In ZIGMon, as the administrator: **Settings → Messages → Stream Deck**.
 2. Switch on **Allow Stream Deck control**.
-3. Click **Download ZIGMon for Stream Deck 1.3.4**. Compare the SHA-256 shown there with the
+3. Click **Download ZIGMon for Stream Deck 1.3.5**. Compare the SHA-256 shown there with the
    file if you like (`Get-FileHash ZIGMon.streamDeckPlugin` in PowerShell).
 4. Double-click the downloaded `.streamDeckPlugin`. Stream Deck asks to install it; say yes.
    A **ZIGMon for Stream Deck** category appears in the actions list.
@@ -174,6 +174,29 @@ blind's window) and battery - with *Everything* and *Icon only* shortcuts. Every
 them; offline, the lock, the hand and the hold ring stay readable in all of them. On the
 Stream Deck + the look, accent and choices reach the touch strip as far as its layout allows
 (its paper, the ink of its words, the icon's tile; a hidden part is left empty).
+
+### Icon (1.3.5)
+
+The look and the icon are two choices. Under the looks, **Icon** says which glyph the key is
+drawn with: **Automatic** (the default, and what every key set up before 1.3.5 keeps) is the
+kind's own - a scene's clapperboard, a light's bulb, a socket's plug, a lock's padlock - and
+*Change…* opens a grid of all the plugin's icons by group (Lights, Power, Scenes & rooms,
+Security, Climate, Media, Other: bulb, table lamp, ceiling light, LED strip, plug, socket strip,
+scene, home, night, star, lock, door, garage, blinds, alarm, thermostat, fan, TV and more), with
+a search, the one set marked, and the key drawn in its own look, lit and unlit, with the icon you
+point at. The icon chosen is drawn by every look, Classic and the touch strip, for any kind of
+key - a scene "Loznice-TV" may show a TV or a plug. An icon that has a lit form (a bulb glows, a
+lamp shines, a window opens) uses it while the key is lit; any other keeps its shape and only its
+colours tell the state. A scene's tick or cross right after a run stays as it was.
+
+### A scene's total power (1.3.5)
+
+A **Scene** key's settings have **Show in the middle**: *Scene name / state* (the default, as
+before) or *Total power of its devices* - the watts the sockets and lights the scene switches
+draw together, big in the middle as a socket's key shows them ("4.3 W", "1.23 kW"), with the
+scene's name under them and its state in the corner. ZIGMon adds them up (`power_w` in the
+scene's state) over the devices this deck may see; "—" when none of them reports power (or
+ZIGMon is older than this). It follows the scene's state as it comes, with no polling of its own.
 
 ### Sizes (1.3)
 

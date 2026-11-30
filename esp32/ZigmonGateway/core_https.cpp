@@ -38,6 +38,7 @@ const char* statusLine(int code) {
     case 409: return "409 Conflict";
     case 413: return "413 Payload Too Large";
     case 423: return "423 Locked";
+    case 428: return "428 Precondition Required";   // (web console) a typed confirmation first
     case 429: return "429 Too Many Requests";
     case 503: return "503 Service Unavailable";
     default: return "500 Internal Server Error";

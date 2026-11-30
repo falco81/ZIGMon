@@ -89,9 +89,15 @@ public class TrayMenuModelTests
 
         Assert.Equal(new TrayCheckRow("", true), TrayMenuModel.CheckRow(Idle, canCheck: true));
         Assert.False(TrayMenuModel.CheckRow(Idle, canCheck: false).Clickable);
-        Assert.Equal(new TrayCheckRow("checking…", false), TrayMenuModel.CheckRow(new UpdateStatus(UpdateState.Checking, ""), true));
-        Assert.Equal(new TrayCheckRow("up to date", true), TrayMenuModel.CheckRow(new UpdateStatus(UpdateState.UpToDate, ""), true));
-        Assert.Equal(new TrayCheckRow("failed", true), TrayMenuModel.CheckRow(new UpdateStatus(UpdateState.Failed, ""), true));
+        // (1.4.6) as before 1.4.4: turning while checking, then the result's colour and words
+        Assert.Equal(new TrayCheckRow("checking…", false, CheckTone.Info, true, "Checking for updates…"),
+            TrayMenuModel.CheckRow(new UpdateStatus(UpdateState.Checking, "Checking for updates…"), true));
+        Assert.Equal(new TrayCheckRow("up to date", true, CheckTone.Ok, false, "Up to date – 1.4.6"),
+            TrayMenuModel.CheckRow(new UpdateStatus(UpdateState.UpToDate, "Up to date – 1.4.6"), true));
+        Assert.Equal(CheckTone.Ok, TrayMenuModel.CheckRow(new UpdateStatus(UpdateState.NotOffered, "x"), true).Tone);
+        Assert.Equal(new TrayCheckRow("failed", true, CheckTone.Crit, false, "No answer"),
+            TrayMenuModel.CheckRow(new UpdateStatus(UpdateState.Failed, "No answer"), true));
+        Assert.False(TrayMenuModel.CheckRow(Idle, true).Spinning);
 
     }
 
@@ -152,6 +158,24 @@ public class TrayMenuXamlTests
         string src = File.ReadAllText(App("Views/TrayMenu.xaml.cs"));
         Assert.Contains("_app.CheckForUpdatesNow", src);
         Assert.Contains("TrayMenuModel.CheckRow(", src);
+    }
+
+    [Fact]
+    public void CheckForUpdatesKeepsTheMenuOpenAndShowsTheResult()
+    {
+        // (1.4.6) as before 1.4.4: the click does not close the menu; the glyph turns, a coloured dot and the words follow
+        var doc = Xaml("Views/TrayMenu.xaml");
+        Assert.NotNull(Named(doc, "CheckTurn"));
+        Assert.NotNull(Named(doc, "CheckDot"));
+        Assert.NotNull(Named(doc, "CheckDetail"));
+        string src = File.ReadAllText(App("Views/TrayMenu.xaml.cs"));
+        int a = src.IndexOf("private void OnCheckUpdates(", StringComparison.Ordinal);
+        int b = src.IndexOf('}', a);
+        string body = src[a..b];
+        Assert.DoesNotContain("Then(", body);
+        Assert.DoesNotContain("SafeClose", body);
+        Assert.Contains("_app.CheckForUpdatesNow()", body);
+        Assert.Contains("RepeatBehavior.Forever", src);
     }
 
     [Fact]

@@ -17,6 +17,10 @@
 // gateway events "wifi_alert" (PROTOCOL.md 18.4) when "Security alerts to ZIGMon" is on (default).
 // Web calls (/api/m/wifisniff/x/...): status, aps, clients, channels, alerts, trust, clear. The pcap
 // is a download ("what":"wifipcap", core_download.h: the admin password again, a one-time link).
+//
+// (PROTOCOL.md 18.5) Your network from ZIGMon (UniFi): POST /zigmon/v1/wifi-own (api_zigmon.cpp) hands the body to
+// wifisniffOwnPush() - parsed outside the gateway lock, swapped in under g_dbMux. Kept in PSRAM only (an OwnNet, about
+// 6 KB); a restart or an unpair forgets it and ZIGMon sends it again after the next hello. Only counts are logged.
 #include "mod_wifisniff.h"
 
 #include <Preferences.h>
@@ -34,6 +38,7 @@
 #include "core_config.h"
 #include "core_download.h"
 #include "core_events.h"
+#include "core_https.h"
 #include "core_json.h"
 #include "core_log.h"
 #include "core_mem.h"
@@ -160,6 +165,12 @@ struct DbLock {
   DbLock() { xSemaphoreTake(g_dbMux, portMAX_DELAY); }
   ~DbLock() { xSemaphoreGive(g_dbMux); }
 };
+
+// (PROTOCOL.md 18.5) your network from ZIGMon (UniFi), with g_dbMux: made on the first push, kept (PSRAM)
+OwnNet* g_own = nullptr;
+uint32_t g_ownAtMono = 0;      // monoS() when it came
+uint32_t g_ownCleared = 0;     // alerts it cleared since then
+const OwnNet* ownPtr() { return g_own && g_own->have() ? g_own : nullptr; }
 
 void onPkt(void* buf, wifi_promiscuous_pkt_type_t type) {
   if (!g_active || type == WIFI_PKT_MISC) return;
@@ -448,7 +459,8 @@ class Sniff : public Module {
     boolF(f, "data_headers", "Data frame headers", "Count data frames (their 802.11 headers only, never a payload): stations, "
           "volume, EAPOL handshakes. Off: management and control frames only.");
     textF(f, "watch_ssids", "Your networks (SSIDs)", 560, "Comma-separated, up to 16. An access point with one of these names "
-          "that is not trusted raises an evil twin alert. Empty: the gateway's own Wi-Fi.");
+          "that is not trusted raises an evil twin alert. Empty: the gateway's own Wi-Fi, and the SSIDs of your network when ZIGMon "
+          "sends it (UniFi); a list here wins over ZIGMon's.");
     textF(f, "trusted_bssids", "Trusted access points", 300, "Comma-separated BSSIDs (MAC addresses) of your own access points. "
           "Empty: those heard in the first 10 minutes are learned.");
     textF(f, "watch_channels", "Watched channels", 39, "A new access point on these channels raises an alert, e.g. 6 or 1,6,11. Empty: none.");
@@ -724,7 +736,8 @@ class Sniff : public Module {
         char m[18];
         macStr(a[i].bssid, m);
         out.printf("  %s  ch %2u  %4d dBm  %-9s %s%s\n", m, (unsigned)a[i].info.channel, a[i].rssi16 / 16, secName(a[i].info.sec),
-                   a[i].info.hidden && !a[i].revealed ? "(hidden)" : a[i].info.ssid, a[i].trusted ? "  [trusted]" : "");
+                   a[i].info.hidden && !a[i].revealed ? "(hidden)" : a[i].info.ssid,
+                   a[i].own ? "  [yours, UniFi]" : a[i].trusted ? "  [trusted]" : "");
       }
       return true;
     }
@@ -932,6 +945,7 @@ class Sniff : public Module {
     size_t k = 0;
     for (size_t i = 0; i < MAX_WATCH; i++)
       if (set_.watch[i][0]) copyStr(c.watch[k++], 33, set_.watch[i]);
+    c.watchOwn = k == 0;   // (18.5) no list of yours: the SSIDs ZIGMon sent (UniFi) are watched too
     if (!k && config::net().ssid[0]) copyStr(c.watch[0], 33, config::net().ssid);   // default: the gateway's own Wi-Fi
     memcpy(c.trust, set_.trust, sizeof c.trust);
     c.nTrust = set_.nTrust;
@@ -943,8 +957,21 @@ class Sniff : public Module {
   // with g_dbMux
   void applyConfig() {
     sniffDb().setConfig(dbConfig());
+    g_ownCleared += (uint32_t)sniffDb().setOwn(ownPtr());   // (18.5)
     sniffDb().setTracks(tracks_, nTracks_);
   }
+
+ public:
+  // (18.5) with g_dbMux: a new description came (or went) - the Db re-marks what it heard
+  void ownChanged() { g_ownCleared += (uint32_t)sniffDb().setOwn(ownPtr()); }
+  void ownOutPublic(JsonObject w) { w["v"] = 1; ownOut(w); }
+  bool manualWatch() const {
+    for (size_t i = 0; i < MAX_WATCH; i++)
+      if (set_.watch[i][0]) return true;
+    return false;
+  }
+
+ private:
 
   void save() { store(set_, tracks_, nTracks_); }
   // Writes the settings and the tracked devices: false when NVS refused (full, or no memory to open it) - then
@@ -1197,6 +1224,10 @@ class Sniff : public Module {
     p["bytes"] = (uint32_t)g_ring.size();
     p["records"] = (uint32_t)g_ring.records();
     p["psram"] = havePsram();
+    {
+      DbLock l;
+      ownOut(o["own"].to<JsonObject>());
+    }
     if (!g_aps) return;
     DbLock l;
     o["frames"] = sniffDb().framesSeen();
@@ -1206,6 +1237,27 @@ class Sniff : public Module {
     o["alerts"] = alertsTotal_;
     o["alert_seq"] = sniffDb().alertSeq();
     o["learn_left"] = sniffDb().learnLeft(monoS());
+  }
+
+  // (18.5) with g_dbMux: what ZIGMon said of your network (counts, when; never the addresses here)
+  void ownOut(JsonObject w) {
+    const OwnNet* n = ownPtr();
+    w["have"] = n != nullptr;
+    if (!n) return;
+    w["source"] = n->source();
+    w["at"] = n->at();
+    w["ago"] = monoS() - g_ownAtMono;
+    w["ssids"] = (uint32_t)n->ssidCount();
+    w["aps"] = (uint32_t)n->apCount();
+    w["bssids"] = (uint32_t)n->bssidCount();
+    w["dropped"] = (uint32_t)n->dropped();
+    w["heard"] = (uint32_t)(g_aps ? sniffDb().ownHeard() : 0);
+    w["cleared"] = g_ownCleared;
+    w["watch"] = manualWatch() ? "manual" : "zigmon";
+    JsonArray ch = w["channels"].to<JsonArray>();
+    for (uint8_t c = 1; c <= 14; c++)
+      if (n->channels24() & (1u << c)) ch.add(c);
+    w["channels_other"] = (uint32_t)n->channelsOther();
   }
 
   void apsOut(JsonObject o) {
@@ -1246,6 +1298,11 @@ class Sniff : public Module {
       r["ago"] = now - x.lastS;
       r["trusted"] = x.trusted;
       r["watched"] = sniffDb().watched(x.info.ssid);
+      if (x.own) {   // (18.5) yours by ZIGMon's description of your network (UniFi)
+        r["own"] = true;
+        const OwnAp* oa = g_own ? g_own->ap(x.ownAp) : nullptr;
+        if (oa && oa->name[0]) r["own_ap"] = oa->name;
+      }
     }
   }
 
@@ -1341,6 +1398,14 @@ class Sniff : public Module {
       char t[200];
       alertText(a, t, sizeof t);
       r["text"] = t;
+      if (a.cleared) {   // (18.5) the access point turned out to be yours
+        r["cleared"] = true;
+        const OwnNet* n = ownPtr();
+        const char* nm = n ? n->apName(n->match(a.mac)) : "";
+        char note[96];
+        snprintf(note, sizeof note, "Your access point%s%s (from ZIGMon, UniFi): cleared automatically", *nm ? " " : "", nm);
+        r["note"] = note;
+      }
     }
     JsonObject k = o["per_kind"].to<JsonObject>();
     for (uint8_t i = 0; i < N_ALERT_KINDS; i++) k[alertName(i)] = sniffDb().alertsOf(i);
@@ -1444,6 +1509,101 @@ class Sniff : public Module {
 
 Module* wifisniffModule() {
   return bigStatic<Sniff>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
+}
+
+// ---- (PROTOCOL.md 18.5) your network from ZIGMon (UniFi) ---------------------------------------------------------
+namespace {
+const char* jtxt(JsonVariantConst v) { const char* s = v.as<const char*>(); return s ? s : ""; }
+}  // namespace
+
+void wifisniffOwnPush(const uint8_t* body, size_t len, https::Response& r) {
+  if (!body || !len) { https::error(r, 400, "empty body"); return; }
+  if (!g_dbMux) { https::error(r, 503, "the sniffer module is not ready"); return; }
+  JsonDocument doc(jsonAlloc());
+  DeserializationError de = deserializeJson(doc, (const char*)body, len, DeserializationOption::NestingLimit(5));
+  if (de) { https::error(r, 400, (String("bad JSON: ") + de.c_str()).c_str()); return; }
+  JsonArrayConst ss = doc["ssids"].as<JsonArrayConst>();
+  JsonArrayConst aps = doc["aps"].as<JsonArrayConst>();
+  if (!doc.is<JsonObject>() || (ss.isNull() && aps.isNull())) { https::error(r, 400, "ssids, aps: lists are expected"); return; }
+  OwnNet* n = bigNew<OwnNet>();
+  if (!n) { https::error(r, 503, "no memory for the description"); return; }
+  long at = 0;
+  irrf::jsonLong(doc["at"], &at);
+  n->start(at > 0 ? (uint32_t)at : 0, jtxt(doc["source"]));
+  for (JsonVariantConst v : ss) {
+    JsonObjectConst o = v.as<JsonObjectConst>();
+    if (o.isNull()) continue;
+    bool pmf = o["pmf"].is<bool>() ? o["pmf"].as<bool>() : strcmp(jtxt(o["pmf"]), "required") == 0;
+    n->addSsid(jtxt(o["ssid"]), jtxt(o["sec"]), pmf, jtxt(o["bands"]), o["hidden"] | false);
+  }
+  for (JsonVariantConst v : aps) {
+    JsonObjectConst o = v.as<JsonObjectConst>();
+    uint8_t mac[6];
+    if (o.isNull() || !parseMac(jtxt(o["mac"]), mac)) continue;
+    uint8_t ap = n->addAp(jtxt(o["name"]), mac);
+    for (JsonVariantConst b : o["bssids"].as<JsonArrayConst>()) {
+      uint8_t bm[6];
+      if (parseMac(jtxt(b), bm)) n->addBssid(bm, ap);
+    }
+    for (JsonVariantConst c : o["channels"].as<JsonArrayConst>()) {
+      long ch;
+      if (irrf::jsonLong(c, &ch)) n->addChannel((int)ch);
+    }
+  }
+  n->done();
+  const bool forget = !n->ssidCount() && !n->apCount();   // ZIGMon switched it off: nothing of yours any more
+  size_t ns = n->ssidCount(), na = n->apCount(), nb = n->bssidCount(), dropped = n->dropped();
+  uint32_t cleared;
+  {
+    Guard g;   // the gateway lock, then g_dbMux (the order of this file)
+    DbLock l;
+    if (forget) {
+      if (g_own) g_own->clear();
+    } else {
+      if (!g_own) g_own = bigNew<OwnNet>();
+      if (g_own) *g_own = *n;
+    }
+    g_ownAtMono = monoS();
+    uint32_t before = g_ownCleared;
+    static_cast<Sniff*>(wifisniffModule())->ownChanged();
+    cleared = g_ownCleared - before;
+  }
+  n->~OwnNet();
+  bigFree(n);
+  if (!forget && !g_own) { https::error(r, 503, "no memory for the description"); return; }
+  if (forget) LOGI(MOD, "your network from ZIGMon: forgotten (switched off there)");
+  else LOGI(MOD, "your network from ZIGMon: %u SSIDs, %u access points, %u BSSIDs and families (%u left out), %u alerts cleared",
+            (unsigned)ns, (unsigned)na, (unsigned)nb, (unsigned)dropped, (unsigned)cleared);
+  JsonDocument d(jsonAlloc());
+  d["ok"] = true;
+  d["ssids"] = (uint32_t)ns;
+  d["aps"] = (uint32_t)na;
+  d["bssids"] = (uint32_t)nb;
+  d["dropped"] = (uint32_t)dropped;
+  d["cleared"] = cleared;
+  d["max_ssids"] = (uint32_t)OWN_MAX_SSIDS;
+  d["max_aps"] = (uint32_t)OWN_MAX_APS;
+  d["max_bssids"] = (uint32_t)OWN_MAX_BSSIDS;
+  serializeJson(d, r.body);
+}
+
+void wifisniffOwnGet(https::Response& r) {
+  JsonDocument d(jsonAlloc());
+  d["v"] = 1;
+  if (g_dbMux) {
+    DbLock l;
+    static_cast<Sniff*>(wifisniffModule())->ownOutPublic(d.to<JsonObject>());
+  } else {
+    d["have"] = false;
+  }
+  serializeJson(d, r.body);
+}
+
+void wifisniffOwnForget() {
+  if (!g_dbMux) return;
+  DbLock l;
+  if (g_own) g_own->clear();
+  static_cast<Sniff*>(wifisniffModule())->ownChanged();
 }
 
 }  // namespace gw

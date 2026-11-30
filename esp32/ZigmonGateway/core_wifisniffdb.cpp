@@ -168,19 +168,66 @@ void Db::clear() {
 
 void Db::setConfig(const Config& cfg) {
   cfg_ = cfg;
+  remark();
+}
+
+void Db::remark() {
   memset(bestRank_, 0, sizeof bestRank_);
   memset(pmfReq_, 0, sizeof pmfReq_);
   for (size_t i = 0; i < maxAps_; i++) {
     Ap& a = aps_[i];
     if (!a.used) continue;
-    a.trusted = watched(a.info.ssid) && trusted(a.bssid);
+    uint8_t ap = OWN_NO_AP;
+    uint8_t ov = ownVerdict(a.bssid, a.info.ssid, a.info.sec, a.info.pmfRequired, &ap);
+    a.own = ov == 1;
+    a.ownAp = a.own ? ap : OWN_NO_AP;
     int w = watchIndex(a.info.ssid);
-    if (a.trusted && w >= 0) {
+    a.trusted = w >= 0 && (ov == 1 || (ov == 0 && trusted(a.bssid)));
+    if (a.trusted) {
       uint8_t r = (uint8_t)(secRank(a.info.sec) + 1);
       if (r > bestRank_[w]) bestRank_[w] = r;
       pmfReq_[w] = pmfReq_[w] || a.info.pmfRequired;
     }
   }
+}
+
+size_t Db::setOwn(const OwnNet* own) {
+  own_ = own && own->have() ? own : nullptr;
+  remark();
+  if (!own_) return 0;
+  size_t n = 0;
+  for (size_t i = 0; i < nAlerts_; i++) {
+    Alert& a = ring_[(head_ + MAX_ALERTS - 1 - i) % MAX_ALERTS];
+    if (a.cleared || (a.kind != A_EVIL_TWIN && a.kind != A_NEW_AP)) continue;
+    const Ap* ap = findAp(a.mac);
+    bool pmf = ap ? ap->info.pmfRequired : true;
+    if (ownVerdict(a.mac, a.ssid, a.sec, pmf) == 1) {
+      a.cleared = 1;
+      n++;
+    }
+  }
+  return n;
+}
+
+size_t Db::ownHeard() const {
+  size_t n = 0;
+  for (size_t i = 0; i < maxAps_; i++) n += aps_[i].used && aps_[i].own;
+  return n;
+}
+
+uint8_t Db::ownVerdict(const uint8_t bssid[6], const char* ssid, uint8_t sec, bool pmfRequired, uint8_t* ap) const {
+  if (!own_ || !own_->have()) return 0;
+  const OwnBssid* m = own_->match(bssid);
+  if (!m) return 0;
+  if (ap) *ap = m->ap;
+  if (!ssid || !ssid[0]) return 1;           // a hidden SSID on your access point: yours (nothing to compare)
+  int si = own_->ssidIndex(ssid);
+  if (si < 0) return 0;                       // a name that is not one of your networks
+  const OwnSsid* o = own_->ssid((size_t)si);
+  uint8_t fl = secFloor(o->sec, true);
+  if (fl != 0xFF && secRank(sec) < fl) return 2;
+  if (o->pmfRequired && !pmfRequired) return 2;
+  return 1;
 }
 
 void Db::started(uint32_t nowS) { startS_ = nowS; }
@@ -206,6 +253,10 @@ int Db::watchIndex(const char* ssid) const {
   if (!ssid || !ssid[0]) return -1;
   for (size_t i = 0; i < MAX_WATCH; i++)
     if (cfg_.watch[i][0] && strcmp(cfg_.watch[i], ssid) == 0) return (int)i;
+  if (cfg_.watchOwn && own_ && own_->have()) {   // (18.5) the SSIDs of ZIGMon's description
+    int k = own_->ssidIndex(ssid);
+    if (k >= 0) return (int)MAX_WATCH + k;
+  }
   return -1;
 }
 
@@ -366,7 +417,7 @@ bool Db::takeOutgoing(uint32_t nowS, Alert* out) {
   for (size_t i = nAlerts_; i-- > 0;) {   // the oldest first
     const Alert* a = alert(i);
     if ((int32_t)(a->seq - outSeq_) <= 0) continue;
-    if (strcmp(alertLevel(a->kind), "info") == 0) { outSeq_ = a->seq; continue; }
+    if (strcmp(alertLevel(a->kind), "info") == 0 || a->cleared) { outSeq_ = a->seq; continue; }
     if (outInWin_ >= cfg_.maxOutPerMin) return false;   // the rest waits for the next minute
     outSeq_ = a->seq;
     outInWin_++;
@@ -435,10 +486,17 @@ void Db::onBeacon(const Meta& m, const Header& h, const uint8_t* f, size_t n, ui
   }
   // the security monitor: your SSIDs on other BSSIDs
   const char* name = a->info.ssid;
+  uint8_t ownAp = OWN_NO_AP;
+  // (18.5) ZIGMon's description of your network: 1 yours, 2 your BSSID with weaker security than configured
+  const uint8_t ov = ownVerdict(a->bssid, name, a->info.sec, a->info.pmfRequired, &ownAp);
+  a->own = ov == 1;
+  a->ownAp = a->own ? ownAp : OWN_NO_AP;
+  const int ownSsid = own_ ? own_->ssidIndex(name) : -1;
   int w = watchIndex(name);
   if (w >= 0) {
-    bool tr = trusted(a->bssid);
-    if (!tr && cfg_.nTrust == 0 && nowS - startS_ < cfg_.learnS) {
+    bool tr = ov == 1 || (ov == 0 && trusted(a->bssid));
+    // learned only while nothing says otherwise: not your SSIDs ZIGMon described (their BSSIDs are known)
+    if (!tr && ov == 0 && ownSsid < 0 && cfg_.nTrust == 0 && nowS - startS_ < cfg_.learnS) {
       learn(a->bssid);
       tr = true;
     }
@@ -448,14 +506,19 @@ void Db::onBeacon(const Meta& m, const Header& h, const uint8_t* f, size_t n, ui
       if (r > bestRank_[w]) bestRank_[w] = r;
       if (info.pmfRequired) pmfReq_[w] = true;
     } else {
-      bool weaker = bestRank_[w] && (secRank(info.sec) + 1 < bestRank_[w] || (pmfReq_[w] && !info.pmfRequired));
+      bool weaker = ov == 2 || (bestRank_[w] && (secRank(info.sec) + 1 < bestRank_[w] || (pmfReq_[w] && !info.pmfRequired)));
+      if (!weaker && ownSsid >= 0) {   // (18.5) weaker than the WLAN's configuration says it is
+        const OwnSsid* os = own_->ssid((size_t)ownSsid);
+        uint8_t fl = secFloor(os->sec, false);
+        weaker = (fl != 0xFF && secRank(info.sec) < fl) || (os->pmfRequired && !info.pmfRequired);
+      }
       uint8_t kind = weaker ? A_WEAK_TWIN : A_EVIL_TWIN;
       if (!held(kind, a->bssid, m.ms)) raise(kind, info.channel, a->bssid, nullptr, 1, name, info.sec, nowS, unixS, m.ms);
     }
   } else {
     a->trusted = false;
   }
-  if (isNew && !a->trusted && cfg_.channelMask && info.channel <= MAX_CH && (cfg_.channelMask & (1u << info.channel)) &&
+  if (isNew && !a->trusted && !a->own && cfg_.channelMask && info.channel <= MAX_CH && (cfg_.channelMask & (1u << info.channel)) &&
       nowS - startS_ >= cfg_.learnS && !held(A_NEW_AP, a->bssid, m.ms))
     raise(A_NEW_AP, info.channel, a->bssid, nullptr, 1, name, info.sec, nowS, unixS, m.ms);
 }

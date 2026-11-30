@@ -28,8 +28,10 @@ void efr32radioModeJson(JsonObject o);
 // POST /zigmon/v1/radio-mode {mode, source, confirm, variant?}: as the web UI's mode_set. The HTTP status, err.
 int efr32radioModeSet(JsonObjectConst in, JsonObject out, String& err, const char* who);
 // (variants) the image ZIGMon sent for a mode (core_radiofw: /radio-firmware/begin {mode, variant?}), recorded as the mode's
-// image so the page names it ("EmberZNet router 8.0.3.0 (64 children)").
-void efr32radioRecordSent(int mode, const char* product, const char* version, const char* file, const char* variant, const char* label);
+// image so the page names it ("EmberZNet router 8.0.3.0 (64 children)"). (1.3.2) Also a pinned image fetched from GitHub,
+// once its switch has begun; sha256: the image written (64 hex digits, "" not known). With the gateway lock held.
+void efr32radioRecordSent(int mode, const char* product, const char* version, const char* file, const char* variant, const char* label,
+                          const char* sha256 = "");
 // POST /zigmon/v1/radio-mode/reset: the EFR32's RESET pulsed. The HTTP status.
 int efr32radioReset(String& err);
 

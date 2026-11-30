@@ -4,12 +4,16 @@
 #include <ArduinoJson.h>
 #include <WiFi.h>
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 #include "core_auth.h"
 #include "core_board_hw.h"
 #include "core_eth.h"
 #include "core_cert.h"
 #include "core_cliline.h"
 #include "core_config.h"
+#include "core_console.h"
 #include "core_coredump.h"
 #include "core_datafs.h"
 #include "core_ghupdate.h"
@@ -46,6 +50,14 @@ static SecretFn g_secretFn = nullptr;
 static void* g_secretCtx = nullptr;
 static bool g_waitTest = false;      // a `net test` result is to be printed when it is in
 static uint32_t g_testSeq = 0;
+// (web console, PROTOCOL.md 11.12) Where a command's output goes: the serial port, or - while a line from the web
+// console runs (webStep, in this same loop task) - that command's capture.
+static Print* g_out = &Serial;
+static Print& O() { return *g_out; }
+Print& out() { return *g_out; }
+static bool g_web = false;         // run() is running a web console line
+static bool g_webWait = false;     // ... and it started a network test: its answer waits for the result
+static uint32_t g_webSeq = 0;
 
 static void out(const char* s, size_t n, void*) { Serial.write((const uint8_t*)s, n); }
 
@@ -59,7 +71,7 @@ static const char* promptText() {
 }
 
 static void prompt() {
-  Serial.print(promptText());
+  O().print(promptText());
   g_promptShown = true;
 }
 
@@ -126,91 +138,91 @@ static void printUptime(Print& p, uint32_t s) {
 
 // A module's help, and its switch (1.1.0).
 static void moduleHelp(Module* m) {
-  if (m->enabled()) m->cliHelp(Serial);
-  else Serial.printf("%s is switched off\n", m->name());
+  if (m->enabled()) m->cliHelp(O());
+  else O().printf("%s is switched off\n", m->name());
   String sw = String(m->id()) + (m->cliOwnsOnOff() ? " enable|disable" : " on|off");
-  Serial.printf("%-42s switch the module on or off\n", sw.c_str());
+  O().printf("%-42s switch the module on or off\n", sw.c_str());
 }
 
 static void cmdHelp(int argc, char** argv) {
   if (argc >= 2) {
     for (const auto& c : kCmds)
       if (strcmp(c.name, argv[1]) == 0) {
-        Serial.printf("  %s\n      %s\n", c.usage, c.help);
+        O().printf("  %s\n      %s\n", c.usage, c.help);
         return;
       }
     Module* m = registry::find(argv[1]);
     if (m) { moduleHelp(m); return; }
-    Serial.printf("no such command: %s\n", argv[1]);
+    O().printf("no such command: %s\n", argv[1]);
     return;
   }
-  Serial.println("Commands (help <cmd> for details):");
-  for (const auto& c : kCmds) Serial.printf("  %-14s %s\n", c.name, c.help);
+  O().println("Commands (help <cmd> for details):");
+  for (const auto& c : kCmds) O().printf("  %-14s %s\n", c.name, c.help);
   for (size_t i = 0; i < registry::count(); i++) {
     Module* m = registry::at(i);
-    Serial.printf("  %-14s %s module%s (help %s)\n", m->id(), m->name(), m->enabled() ? "" : ", off", m->id());
+    O().printf("  %-14s %s module%s (help %s)\n", m->id(), m->name(), m->enabled() ? "" : ", off", m->id());
   }
 }
 
 static void cmdStatus() {
   NetConfig& n = config::net();
-  Serial.printf("ZIGMon Gateway %s  (%s, board %s, id %s, %s)\n", GW_FW_VERSION, chipModel(), board::key(),
+  O().printf("ZIGMon Gateway %s  (%s, board %s, id %s, %s)\n", GW_FW_VERSION, chipModel(), board::key(),
                 gatewayId(), havePsram() ? "PSRAM" : "no PSRAM");
-  Serial.print("  uptime    ");
-  printUptime(Serial, millis() / 1000);
+  O().print("  uptime    ");
+  printUptime(O(), millis() / 1000);
   mem::Stats ms = mem::stats();
-  Serial.printf("   internal RAM %lu KB free (largest %lu KB)%s\n", (unsigned long)(ms.intFree / 1024),
+  O().printf("   internal RAM %lu KB free (largest %lu KB)%s\n", (unsigned long)(ms.intFree / 1024),
                 (unsigned long)(ms.intLargest / 1024), mem::warning()[0] ? "  [low: see `mem`]" : "");
   if (eth::started() || eth::usesEth(n.eth.priority))
-    Serial.printf("  ethernet  %s  (priority %s)\n",
+    O().printf("  ethernet  %s  (priority %s)\n",
                   eth::up() ? (String("IP ") + eth::ip()).c_str() : eth::linkUp() ? "link up, no address yet" :
                   eth::started() ? "no link" : "not running (eth)", eth::priorityName(n.eth.priority));
-  if (!n.ssid[0]) Serial.println("  wifi      not configured (wifi set <ssid> <password>)");
-  else if (net::wifiOff()) Serial.printf("  wifi      \"%s\"  radio off (Wi-Fi mode off; back: wifi mode client)\n", n.ssid);
-  else if (net::radioState() == wifimode::R_SNIFF_HOP) Serial.printf("  wifi      \"%s\"  the sniffer has the radio (wifi mode client: back)\n", n.ssid);
+  if (!n.ssid[0]) O().println("  wifi      not configured (wifi set <ssid> <password>)");
+  else if (net::wifiOff()) O().printf("  wifi      \"%s\"  radio off (Wi-Fi mode off; back: wifi mode client)\n", n.ssid);
+  else if (net::radioState() == wifimode::R_SNIFF_HOP) O().printf("  wifi      \"%s\"  the sniffer has the radio (wifi mode client: back)\n", n.ssid);
   else if (net::wifiConnected())
-    Serial.printf("  wifi      \"%s\"  IP %s  RSSI %d dBm  %s\n", n.ssid, net::ip().c_str(), net::rssi(),
+    O().printf("  wifi      \"%s\"  IP %s  RSSI %d dBm  %s\n", n.ssid, net::ip().c_str(), net::rssi(),
                   n.dhcp ? "DHCP" : "static");
-  else Serial.printf("  wifi      \"%s\"  not connected\n", n.ssid);
-  Serial.printf("  web UI    https://%s.local/  (password %s)\n", n.hostname,
+  else O().printf("  wifi      \"%s\"  not connected\n", n.ssid);
+  O().printf("  web UI    https://%s.local/  (password %s)\n", n.hostname,
                 auth::passwordSet() ? "set" : "NOT SET: run `password`");
   uint32_t t = nowUnix();
   if (clockSet()) {
     time_t tt = (time_t)t;
     struct tm tm;
     gmtime_r(&tt, &tm);
-    Serial.printf("  time      %s local, %04d-%02d-%02d %02d:%02d:%02d UTC (%lu)\n", net::formatLocal(t).c_str(),
+    O().printf("  time      %s local, %04d-%02d-%02d %02d:%02d:%02d UTC (%lu)\n", net::formatLocal(t).c_str(),
                   tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, (unsigned long)t);
   } else {
-    Serial.println("  time      not set (NTP, ZIGMon or `time <unix>` will set it)");
+    O().println("  time      not set (NTP, ZIGMon or `time <unix>` will set it)");
   }
-  if (config::paired()) Serial.printf("  ZIGMon    paired with \"%s\"\n", config::zigmonName());
-  else Serial.println("  ZIGMon    not paired (pair)");
-  Serial.print("  modules  ");
+  if (config::paired()) O().printf("  ZIGMon    paired with \"%s\"\n", config::zigmonName());
+  else O().println("  ZIGMon    not paired (pair)");
+  O().print("  modules  ");
   for (size_t i = 0; i < registry::count(); i++)
-    Serial.printf(" %s %s%s", registry::at(i)->id(), registry::at(i)->version(), registry::at(i)->enabled() ? "" : " (off)");
-  Serial.println();
+    O().printf(" %s %s%s", registry::at(i)->id(), registry::at(i)->version(), registry::at(i)->enabled() ? "" : " (off)");
+  O().println();
 }
 
 static void safe(const NetConfig& next, const char* what) {
   String err;
-  if (!net::safeApply(next, "CLI", err)) { Serial.println(err); return; }
-  if (net::pending()) Serial.printf("%s; trying it: back to the previous settings in %lu s unless connected\n", what,
+  if (!net::safeApply(next, "CLI", err)) { O().println(err); return; }
+  if (net::pending()) O().printf("%s; trying it: back to the previous settings in %lu s unless connected\n", what,
                                     (unsigned long)netcfg::SafeApply::TIMEOUT_S);
-  else Serial.printf("%s; saved, connecting\n", what);
+  else O().printf("%s; saved, connecting\n", what);
 }
 
 static void cmdWifi(int argc, char** argv) {
   NetConfig& n = config::net();
   const char* sub = argc >= 2 ? argv[1] : "";
   if (strcmp(sub, "scan") == 0) {
-    Serial.println("scanning...");
+    O().println("scanning...");
     JsonDocument d(jsonAlloc());
     JsonArray arr = d.to<JsonArray>();
     net::scanBlocking(arr);
-    if (arr.size() == 0) Serial.println("  no networks found");
+    if (arr.size() == 0) O().println("  no networks found");
     for (JsonObject o : arr)
-      Serial.printf("  %4d dBm  ch %2d  %s  %s\n", (int)(o["rssi"] | 0), (int)(o["ch"] | 0),
+      O().printf("  %4d dBm  ch %2d  %s  %s\n", (int)(o["rssi"] | 0), (int)(o["ch"] | 0),
                     (o["secure"] | false) ? "WPA " : "open", (const char*)(o["ssid"] | ""));
     return;
   }
@@ -220,15 +232,15 @@ static void cmdWifi(int argc, char** argv) {
     if (argc == 2) {
       JsonDocument d(jsonAlloc());
       settings::wifiModeJson(d.to<JsonObject>());
-      Serial.printf("  mode %s, radio %s\n", (const char*)(d["mode"] | ""), (const char*)(d["radio"] | ""));
-      if (!(d["off_ok"] | false)) Serial.printf("  off: %s\n", (const char*)(d["off_why"] | ""));
-      if (!(d["sniffer_ok"] | false)) Serial.printf("  sniffer: %s\n", (const char*)(d["sniffer_why"] | ""));
+      O().printf("  mode %s, radio %s\n", (const char*)(d["mode"] | ""), (const char*)(d["radio"] | ""));
+      if (!(d["off_ok"] | false)) O().printf("  off: %s\n", (const char*)(d["off_why"] | ""));
+      if (!(d["sniffer_ok"] | false)) O().printf("  sniffer: %s\n", (const char*)(d["sniffer_why"] | ""));
       return;
     }
     String err;
     int st = settings::wifiModeSet(argv[2], "CLI", err);
-    if (st) Serial.printf("refused: %s\n", err.c_str());
-    else Serial.printf("Wi-Fi mode %s%s\n", argv[2], net::pending() ? " (tried: kept once the gateway has an address)" : "");
+    if (st) O().printf("refused: %s\n", err.c_str());
+    else O().printf("Wi-Fi mode %s%s\n", argv[2], net::pending() ? " (tried: kept once the gateway has an address)" : "");
     return;
   }
   Guard g;
@@ -236,9 +248,9 @@ static void cmdWifi(int argc, char** argv) {
   if (strcmp(sub, "set") == 0 && (argc == 3 || argc == 4)) {
     const char* ssid = argv[2];
     const char* pass = argc == 4 ? argv[3] : "";
-    if (!*ssid || strlen(ssid) > 32) { Serial.println("SSID: 1 to 32 bytes"); return; }
+    if (!*ssid || strlen(ssid) > 32) { O().println("SSID: 1 to 32 bytes"); return; }
     size_t pl = strlen(pass);
-    if (pl > 63 || (pl && pl < 8)) { Serial.println("a WPA password has 8 to 63 characters"); return; }
+    if (pl > 63 || (pl && pl < 8)) { O().println("a WPA password has 8 to 63 characters"); return; }
     copyStr(next.ssid, sizeof next.ssid, ssid);
     copyStr(next.pass, sizeof next.pass, pass);
     secureZero(argv[argc - 1], strlen(argv[argc - 1]));
@@ -246,12 +258,12 @@ static void cmdWifi(int argc, char** argv) {
     snprintf(what, sizeof what, "Wi-Fi \"%s\" (password %s)", next.ssid, pl ? "set" : "none");
     safe(next, what);
   } else if (strcmp(sub, "forget") == 0) {
-    if (net::pending()) { Serial.println("a network change is being tried: wait"); return; }
+    if (net::pending()) { O().println("a network change is being tried: wait"); return; }
     n.ssid[0] = 0;
     secureZero(n.pass, sizeof n.pass);
     config::saveNet();
     net::apply();
-    Serial.println("Wi-Fi forgotten");
+    O().println("Wi-Fi forgotten");
   } else if (strcmp(sub, "static") == 0 && (argc == 5 || argc == 6)) {
     netcfg::AddrInput ai{"static", argv[2], argv[3], argv[4], argc == 6 ? "manual" : (n.dnsManual ? "manual" : "auto"),
                          argc == 6 ? argv[5] : "", ""};
@@ -264,7 +276,7 @@ static void cmdWifi(int argc, char** argv) {
     }
     netcfg::AddrSettings a;
     const char* e = netcfg::validateAddr(ai, a);
-    if (e) { Serial.println(e); return; }
+    if (e) { O().println(e); return; }
     next.dhcp = false;
     memcpy(next.ip, a.ip, 4);
     memcpy(next.mask, a.mask, 4);
@@ -277,22 +289,22 @@ static void cmdWifi(int argc, char** argv) {
     next.dhcp = true;
     safe(next, "DHCP");
   } else {
-    Serial.println("usage: wifi scan | set <ssid> [password] | forget | static <ip> <mask> <gw> [dns] | dhcp");
+    O().println("usage: wifi scan | set <ssid> [password] | forget | static <ip> <mask> <gw> [dns] | dhcp");
   }
 }
 
 static void cmdHostname(int argc, char** argv) {
   NetConfig& n = config::net();
-  if (argc < 2) { Serial.printf("%s.local\n", n.hostname); return; }
-  if (net::pending()) { Serial.println("a network change is being tried: wait"); return; }
-  if (!isHostLabel(argv[1])) { Serial.println("a-z, 0-9 and -, up to 32 characters"); return; }
+  if (argc < 2) { O().printf("%s.local\n", n.hostname); return; }
+  if (net::pending()) { O().println("a network change is being tried: wait"); return; }
+  if (!isHostLabel(argv[1])) { O().println("a-z, 0-9 and -, up to 32 characters"); return; }
   bool nameWasHost = strcmp(n.name, n.hostname) == 0;
   copyStr(n.hostname, sizeof n.hostname, argv[1]);
   if (nameWasHost) copyStr(n.name, sizeof n.name, argv[1]);
   config::saveNet();
   net::restartMdns();
   WiFi.setHostname(n.hostname);  // DHCP hostname: from the next connection
-  Serial.printf("hostname %s (https://%s.local/)\n", n.hostname, n.hostname);
+  O().printf("hostname %s (https://%s.local/)\n", n.hostname, n.hostname);
 }
 
 // ---- (1.0.2) net, mem ------------------------------------------------------------------------
@@ -303,24 +315,24 @@ static void netShow() {
   settings::timeGet(d["t"].to<JsonObject>());
   JsonObject st = d["n"]["status"], s = d["n"]["settings"], t = d["t"]["settings"], p = d["n"]["pending"];
   if (st["connected"] | false)
-    Serial.printf("  now       IP %s  mask %s  router %s\n            DNS %s %s  RSSI %d dBm  ch %d  BSSID %s\n",
+    O().printf("  now       IP %s  mask %s  router %s\n            DNS %s %s  RSSI %d dBm  ch %d  BSSID %s\n",
                   (const char*)(st["ip"] | ""), (const char*)(st["mask"] | ""), (const char*)(st["gw"] | ""),
                   (const char*)(st["dns1"] | ""), (const char*)(st["dns2"] | ""), (int)(st["rssi"] | 0),
                   (int)(st["channel"] | 0), (const char*)(st["bssid"] | ""));
-  else Serial.println("  now       not connected");
-  if (p["active"] | false) Serial.printf("  PENDING   a change is being tried: reverted in %u s unless connected\n", (unsigned)(p["left"] | 0));
-  Serial.printf("  address   %s", (const char*)(s["mode"] | ""));
+  else O().println("  now       not connected");
+  if (p["active"] | false) O().printf("  PENDING   a change is being tried: reverted in %u s unless connected\n", (unsigned)(p["left"] | 0));
+  O().printf("  address   %s", (const char*)(s["mode"] | ""));
   if (strcmp(s["mode"] | "", "static") == 0)
-    Serial.printf(" %s / %s, router %s", (const char*)(s["ip"] | ""), (const char*)(s["mask"] | ""), (const char*)(s["gw"] | ""));
-  Serial.printf("\n  DNS       %s", (const char*)(s["dns_mode"] | ""));
-  if (strcmp(s["dns_mode"] | "", "manual") == 0) Serial.printf(" %s %s", (const char*)(s["dns1"] | ""), (const char*)(s["dns2"] | ""));
-  Serial.printf("\n  hostname  %s.local   TX power %s   power save %s%s   redirect :80 %s\n", (const char*)(s["hostname"] | ""),
+    O().printf(" %s / %s, router %s", (const char*)(s["ip"] | ""), (const char*)(s["mask"] | ""), (const char*)(s["gw"] | ""));
+  O().printf("\n  DNS       %s", (const char*)(s["dns_mode"] | ""));
+  if (strcmp(s["dns_mode"] | "", "manual") == 0) O().printf(" %s %s", (const char*)(s["dns1"] | ""), (const char*)(s["dns2"] | ""));
+  O().printf("\n  hostname  %s.local   TX power %s   power save %s%s   redirect :80 %s\n", (const char*)(s["hostname"] | ""),
                 (const char*)(s["tx_power"] | ""), (s["power_save"] | true) ? "on" : "off",
                 (d["n"]["sleep_forced"] | false) ? " (on while BLE runs)" : "", (s["http_redirect"] | true) ? "on" : "off");
-  Serial.printf("  NTP       %s %s %s, every %u min; last sync %s\n", (const char*)(t["ntp"][0] | ""),
+  O().printf("  NTP       %s %s %s, every %u min; last sync %s\n", (const char*)(t["ntp"][0] | ""),
                 (const char*)(t["ntp"][1] | ""), (const char*)(t["ntp"][2] | ""), (unsigned)(t["ntp_interval"] | 0),
                 (d["t"]["last_sync"] | 0u) ? net::formatLocal(d["t"]["last_sync"] | 0u).c_str() : "none since boot");
-  Serial.printf("  zone      %s %s%s%s\n  format    %s, %s   now %s\n", (const char*)(t["tz"] | ""),
+  O().printf("  zone      %s %s%s%s\n  format    %s, %s   now %s\n", (const char*)(t["tz"] | ""),
                 *(t["tz_name"] | "") ? "(" : "", (const char*)(t["tz_name"] | ""), *(t["tz_name"] | "") ? ")" : "",
                 (t["h12"] | false) ? "12 h" : "24 h", (const char*)(t["date"] | ""), (const char*)(d["t"]["local"] | ""));
 }
@@ -328,16 +340,21 @@ static void netShow() {
 static void netApply(JsonDocument& in, bool time) {
   String err;
   int st = time ? settings::timeSet(in.as<JsonObjectConst>(), "CLI", err) : settings::netSet(in.as<JsonObjectConst>(), "CLI", err);
-  if (st) { Serial.println(err); return; }
+  if (st) { O().println(err); return; }
   if (!time && net::pending())
-    Serial.printf("trying it: back to the previous settings in %lu s unless connected\n", (unsigned long)net::pendingLeft());
-  else Serial.println("saved");
+    O().printf("trying it: back to the previous settings in %lu s unless connected\n", (unsigned long)net::pendingLeft());
+  else O().println("saved");
 }
 
 static void netTestStart(const char* kind, const char* host, const char* port, const char* url) {
   String err;
-  if (!nettest::start(kind, host, port, url, "CLI", err)) { Serial.println(err); return; }
-  Serial.println("running... (the result follows)");
+  if (!nettest::start(kind, host, port, url, "CLI", err)) { O().println(err); return; }
+  O().println("running... (the result follows)");
+  if (g_web) {   // the web console's answer waits for it (within its time limit)
+    g_webWait = true;
+    g_webSeq = nettest::seq();
+    return;
+  }
   g_testSeq = nettest::seq();
   g_waitTest = true;
 }
@@ -352,8 +369,8 @@ static void cmdNet(int argc, char** argv) {
     else if (strcmp(k, "tcp") == 0 && argc == 5) netTestStart("tcp", argv[3], argv[4], "");
     else if (strcmp(k, "https") == 0) netTestStart("https", "", "", argc >= 4 ? argv[3] : "");
     else if (strcmp(k, "ntp") == 0) netTestStart("ntp", "", "", "");
-    else if (strcmp(k, "last") == 0) nettest::print(Serial);
-    else Serial.println("usage: net test dns <host> | tcp <host> <port> | https <url> | ntp | last");
+    else if (strcmp(k, "last") == 0) nettest::print(O());
+    else O().println("usage: net test dns <host> | tcp <host> <port> | https <url> | ntp | last");
     return;
   }
   if (strcmp(sub, "ping") == 0) { netTestStart("ping", argc >= 3 ? argv[2] : "", "", ""); return; }
@@ -370,19 +387,19 @@ static void cmdNet(int argc, char** argv) {
     if (strcmp(argv[2], "sync") == 0) { netTestStart("ntp", "", "", ""); return; }
     if (strcmp(argv[2], "interval") == 0 && argc == 4) {
       uint32_t m;
-      if (!parseU32(argv[3], &m)) { Serial.println("minutes: 5 to 1440"); return; }
+      if (!parseU32(argv[3], &m)) { O().println("minutes: 5 to 1440"); return; }
       in["ntp_interval"] = m;
     } else {
       JsonArray a = in["ntp"].to<JsonArray>();
       for (int i = 2; i < argc && i < 5; i++) a.add(argv[i]);
-      if (argc > 5) { Serial.println("at most 3 servers"); return; }
+      if (argc > 5) { O().println("at most 3 servers"); return; }
     }
     netApply(in, true);
   } else if (strcmp(sub, "tz") == 0 && argc >= 3) {
     if (strcmp(argv[2], "list") == 0) {
       size_t n = 0;
       const netcfg::TzPreset* z = netcfg::tzPresets(&n);
-      for (size_t i = 0; i < n; i++) Serial.printf("  %-22s %s\n", z[i].name, z[i].tz);
+      for (size_t i = 0; i < n; i++) O().printf("  %-22s %s\n", z[i].name, z[i].tz);
       return;
     }
     in["tz"] = argv[2];
@@ -402,29 +419,29 @@ static void cmdNet(int argc, char** argv) {
     in[sub[0] == 'p' ? "power_save" : "http_redirect"] = strcmp(argv[2], "on") == 0;
     netApply(in, false);
   } else {
-    Serial.println("usage: net | net dns auto|<dns1> [dns2] | net ntp <s1> [s2] [s3] | net ntp interval <min> | net ntp sync");
-    Serial.println("       net tz <POSIX>|<Area/City>|list | net fmt 24h|12h [dmy|mdy|ymd] | net txpower auto|<dBm>");
-    Serial.println("       net powersave on|off | net redirect on|off");
-    Serial.println("       net test dns <host> | net test tcp <host> <port> | net test https <url> | net test ntp | net ping [ip]");
+    O().println("usage: net | net dns auto|<dns1> [dns2] | net ntp <s1> [s2] [s3] | net ntp interval <min> | net ntp sync");
+    O().println("       net tz <POSIX>|<Area/City>|list | net fmt 24h|12h [dmy|mdy|ymd] | net txpower auto|<dBm>");
+    O().println("       net powersave on|off | net redirect on|off");
+    O().println("       net test dns <host> | net test tcp <host> <port> | net test https <url> | net test ntp | net ping [ip]");
   }
 }
 
 static void cmdMem() {
-  Serial.println("Memory:");
-  mem::print(Serial);
+  O().println("Memory:");
+  mem::print(O());
 }
 
 static void cmdTime(int argc, char** argv) {
   if (argc >= 2) {
     uint32_t t;
-    if (!parseU32(argv[1], &t) || t < GW_CLOCK_VALID_FROM) { Serial.println("usage: time <unix seconds, UTC>"); return; }
+    if (!parseU32(argv[1], &t) || t < GW_CLOCK_VALID_FROM) { O().println("usage: time <unix seconds, UTC>"); return; }
     setClock(t, "the CLI");
   }
-  if (!clockSet()) { Serial.println("not set"); return; }
+  if (!clockSet()) { O().println("not set"); return; }
   time_t tt = (time_t)nowUnix();
   struct tm tm;
   gmtime_r(&tt, &tm);
-  Serial.printf("%lu  %04d-%02d-%02d %02d:%02d:%02d UTC  =  %s %s\n", (unsigned long)tt, tm.tm_year + 1900,
+  O().printf("%lu  %04d-%02d-%02d %02d:%02d:%02d UTC  =  %s %s\n", (unsigned long)tt, tm.tm_year + 1900,
                 tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, net::formatLocal((uint32_t)tt).c_str(),
                 config::timeCfg().tz);
 }
@@ -433,34 +450,34 @@ static void cmdModules() {
   JsonDocument d(jsonAlloc());
   registry::describe(d.to<JsonObject>());
   for (JsonObject m : d["modules"].as<JsonArray>()) {
-    Serial.printf("%s %s - %s%s\n", (const char*)(m["id"] | ""), (const char*)(m["version"] | ""),
+    O().printf("%s %s - %s%s\n", (const char*)(m["id"] | ""), (const char*)(m["version"] | ""),
                   (const char*)(m["name"] | ""), (m["enabled"] | true) ? "" : "  [off]");
     JsonArray ents = m["entities"].as<JsonArray>();
-    if (ents.size() == 0) Serial.println((m["enabled"] | true) ? "  (no entities)" : "  (switched off: `<id> on`)");
+    if (ents.size() == 0) O().println((m["enabled"] | true) ? "  (no entities)" : "  (switched off: `<id> on`)");
     for (JsonObject e : ents) {
-      Serial.printf("  %-28s %-8s %s  [", (const char*)(e["id"] | ""), (const char*)(e["type"] | ""),
+      O().printf("  %-28s %-8s %s  [", (const char*)(e["id"] | ""), (const char*)(e["type"] | ""),
                     (const char*)(e["name"] | ""));
       bool first = true;
       JsonArray acts = e["actions"].as<JsonArray>();   // a named array: no temporary to dangle
       for (JsonVariant a : acts) {
-        Serial.printf(first ? "%s" : " %s", a.as<const char*>());
+        O().printf(first ? "%s" : " %s", a.as<const char*>());
         first = false;
       }
-      Serial.println("]");
+      O().println("]");
     }
   }
 }
 
-static void logLine(const char* line, void*) { Serial.println(line); }
+static void logLine(const char* line, void*) { O().println(line); }
 
 static void cmdLog(int argc, char** argv) {
   if (argc >= 2) {
     log::Level l;
-    if (!log::parseLevel(argv[1], &l)) { Serial.println("usage: log [error|warn|info|debug]"); return; }
+    if (!log::parseLevel(argv[1], &l)) { O().println("usage: log [error|warn|info|debug]"); return; }
     log::setLevel(l);
     config::setLogLevel(l);
   }
-  Serial.printf("log level %s; recent lines:\n", log::levelName(log::level()));
+  O().printf("log level %s; recent lines:\n", log::levelName(log::level()));
   log::tail(logLine, nullptr, 30);
 }
 
@@ -468,57 +485,65 @@ static void cmdLog(int argc, char** argv) {
 static void cmdFw(int argc, char** argv) {
   String err;
   if (argc == 1) {
-    ota::printStatus(Serial);
+    ota::printStatus(O());
   } else if (argc == 2 && strcmp(argv[1], "rollback") == 0) {
-    if (ota::rollback("the CLI", err)) Serial.println(err);
-    else Serial.println("rebooting into the other partition (it is on trial: confirmed or reverted)");
+    if (ota::rollback("the CLI", err)) O().println(err);
+    else O().println("rebooting into the other partition (it is on trial: confirmed or reverted)");
   } else if (argc == 2 && strcmp(argv[1], "boot-other") == 0) {   // (1.3.0)
-    if (ota::bootOther("the CLI", err)) Serial.println(err);
-    else Serial.println("restarting into the other firmware");
+    if (ota::bootOther("the CLI", err)) O().println(err);
+    else O().println("restarting into the other firmware");
   } else if (argc == 2 && strcmp(argv[1], "mark-valid") == 0) {
-    if (ota::markValid("the CLI", err)) Serial.println(err);
-    else Serial.printf("firmware %s confirmed: it stays\n", GW_FW_VERSION);
+    if (ota::markValid("the CLI", err)) O().println(err);
+    else O().printf("firmware %s confirmed: it stays\n", GW_FW_VERSION);
   } else if (argc >= 2 && strcmp(argv[1], "github") == 0) {
     ghupdate::cliCommand(argc, argv);   // (1.1.0) updates from GitHub
   } else {
-    Serial.println("usage: fw | fw rollback | fw mark-valid | fw github ...");
+    O().println("usage: fw | fw rollback | fw mark-valid | fw github ...");
   }
 }
 
 static void cmdPair() {
   String err;
-  if (!pairing::start(err)) { Serial.println(err); return; }
-  Serial.println();
-  Serial.printf("  Pairing code:  %s   (valid 10 minutes, single use)\n", pairing::code());
-  Serial.printf("  Fingerprint:   %s\n", cert::fingerprintPretty().c_str());
-  Serial.printf("  Address:       %s  or  %s.local\n", net::ip().c_str(), config::net().hostname);
-  Serial.println("  In ZIGMon: Settings > Devices > ESP32 gateways > Add.");
-  Serial.println();
+  if (!pairing::start(err)) { O().println(err); return; }
+  O().println();
+  O().printf("  Pairing code:  %s   (valid 10 minutes, single use)\n", pairing::code());
+  O().printf("  Fingerprint:   %s\n", cert::fingerprintPretty().c_str());
+  O().printf("  Address:       %s  or  %s.local\n", net::ip().c_str(), config::net().hostname);
+  O().println("  In ZIGMon: Settings > Devices > ESP32 gateways > Add.");
+  O().println();
 }
 
 static void cmdFactoryReset(int argc, char** argv) {
+  if (g_web) {
+    // the web console asked for the typed confirmation and the admin password (api_console.cpp): erased after
+    // the answer has gone out
+    O().println("Erasing everything and rebooting...");
+    LOGW("sys", "factory reset requested from the web console");
+    defer(Deferred::FactoryReset, 1500);
+    return;
+  }
   uint32_t now = monoS();
   if (argc >= 2 && strcmp(argv[1], "YES") == 0) {
     if (g_factoryArmed && now - g_factoryArmed <= GW_FACTORY_CONFIRM_S) {
-      Serial.println("Erasing everything and rebooting...");
-      Serial.flush();
+      O().println("Erasing everything and rebooting...");
+      O().flush();
       config::factoryReset();
       return;
     }
-    Serial.println("type `factory-reset` first, then `factory-reset YES` within 30 s");
+    O().println("type `factory-reset` first, then `factory-reset YES` within 30 s");
     return;
   }
   g_factoryArmed = now;
-  Serial.println("This erases Wi-Fi, the admin password, the ZIGMon pairing, every module's");
-  Serial.println("settings (all locks and keys) and the certificate. To confirm, type within 30 s:");
-  Serial.println("  factory-reset YES");
+  O().println("This erases Wi-Fi, the admin password, the ZIGMon pairing, every module's");
+  O().println("settings (all locks and keys) and the certificate. To confirm, type within 30 s:");
+  O().println("  factory-reset YES");
 }
 
 static void run(char* line) {
   char* argv[GW_CLI_MAX_ARGS];
   int argc = tokenize(line, argv, GW_CLI_MAX_ARGS);
-  if (argc == -1) { Serial.println("unterminated quote"); return; }
-  if (argc == -2) { Serial.println("too many arguments"); return; }
+  if (argc == -1) { O().println("unterminated quote"); return; }
+  if (argc == -2) { O().println("too many arguments"); return; }
   if (argc == 0) return;
   const char* c = argv[0];
   if (strcmp(c, "help") == 0 || strcmp(c, "?") == 0) { Guard g; cmdHelp(argc, argv); }
@@ -529,38 +554,41 @@ static void run(char* line) {
   else if (strcmp(c, "eth") == 0) eth::command(argc, argv);
   else if (strcmp(c, "board") == 0) board::command(argc, argv);
   else if (strcmp(c, "mem") == 0) cmdMem();
-  else if (strcmp(c, "password") == 0) {
+  else if (g_web && (strcmp(c, "password") == 0 || strcmp(c, "webinit") == 0)) {
+    // never over the web (core_console.cpp refuses them before they get here)
+    O().println(console::classify(argc, argv).refuse);
+  } else if (strcmp(c, "password") == 0) {
     g_mode = Mode::Password1;
     g_ed.setPasswordMode(true);
-    Serial.println("Set the web UI's admin password (8-64 characters). Ctrl-C cancels.");
+    O().println("Set the web UI's admin password (8-64 characters). Ctrl-C cancels.");
   } else if (strcmp(c, "webinit") == 0) {
     Guard g;
     if (auth::passwordSet())
-      Serial.println("a password is set; `password` changes it. The first-run page is only for a new gateway.");
+      O().println("a password is set; `password` changes it. The first-run page is only for a new gateway.");
     else {
       auth::openFirstRun();
-      Serial.printf("open https://%s.local/ (or https://%s/) within 10 minutes\n", config::net().hostname,
+      O().printf("open https://%s.local/ (or https://%s/) within 10 minutes\n", config::net().hostname,
                     net::ip().c_str());
     }
   } else if (strcmp(c, "fingerprint") == 0) {
-    Serial.printf("SHA-256 %s\n        %s\n", cert::fingerprint(), cert::fingerprintPretty().c_str());
+    O().printf("SHA-256 %s\n        %s\n", cert::fingerprint(), cert::fingerprintPretty().c_str());
   } else if (strcmp(c, "pair") == 0) { Guard g; cmdPair(); }
   else if (strcmp(c, "unpair") == 0) {
     Guard g;
-    if (!config::paired()) Serial.println("not paired");
-    else { pairing::unpair("CLI"); Serial.println("ZIGMon forgotten"); }
+    if (!config::paired()) O().println("not paired");
+    else { pairing::unpair("CLI"); O().println("ZIGMon forgotten"); }
   } else if (strcmp(c, "time") == 0) { Guard g; cmdTime(argc, argv); }
   else if (strcmp(c, "modules") == 0) { Guard g; cmdModules(); }
   else if (strcmp(c, "log") == 0) cmdLog(argc, argv);
   else if (strcmp(c, "identify") == 0) {
     uint32_t s = 10;
     if (argc > 2 || (argc == 2 && (!parseU32(argv[1], &s) || s < 1 || s > 120))) {
-      Serial.println("usage: identify [seconds 1-120]");
+      O().println("usage: identify [seconds 1-120]");
     } else {
       Guard g;
       String err;
-      if (signal::identify(s, "CLI", err)) Serial.printf("blinking for %lu s\n", (unsigned long)s);
-      else Serial.println(err);
+      if (signal::identify(s, "CLI", err)) O().printf("blinking for %lu s\n", (unsigned long)s);
+      else O().println(err);
     }
   } else if (strcmp(c, "fw") == 0) {
     cmdFw(argc, argv);
@@ -568,31 +596,41 @@ static void run(char* line) {
     Guard g;
     String err;
     if (argc == 3 && strcmp(argv[1], "on") == 0) {
-      if (datafs::setEnabled(true, argv[2], "the CLI", err)) Serial.println(err);
-      else Serial.printf("formatting %s: its contents are erased\n", datafs::label());
+      if (datafs::setEnabled(true, argv[2], "the CLI", err)) O().println(err);
+      else O().printf("formatting %s: its contents are erased\n", datafs::label());
     } else if (argc == 2 && strcmp(argv[1], "off") == 0) {
       datafs::setEnabled(false, nullptr, "the CLI", err);
-      Serial.println("not used any more");
+      O().println("not used any more");
     } else if (argc == 1) {
       JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
       datafs::toJson(d.to<JsonObject>());
-      serializeJsonPretty(d, Serial);
-      Serial.println();
+      serializeJsonPretty(d, O());
+      O().println();
     } else {
-      Serial.println("datafs | datafs on erase | datafs off");
+      O().println("datafs | datafs on erase | datafs off");
     }
   } else if (strcmp(c, "coredump") == 0) {  // (1.3.0)
     String err;
     if (argc == 2 && strcmp(argv[1], "clear") == 0) {
-      if (coredump::erase(err)) Serial.println(err);
-      else Serial.println("cleared");
+      if (coredump::erase(err)) O().println(err);
+      else O().println("cleared");
     } else {
       JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
       coredump::toJson(d.to<JsonObject>());
-      serializeJsonPretty(d, Serial);
-      Serial.println();
+      serializeJsonPretty(d, O());
+      O().println();
     }
-  } else if (strcmp(c, "reboot") == 0) { Serial.println("rebooting"); Serial.flush(); delay(100); ESP.restart(); }
+  } else if (strcmp(c, "reboot") == 0) {
+    if (g_web) {   // the web console's answer goes out first
+      O().println("rebooting: the gateway is back in 10-20 s");
+      defer(Deferred::Reboot, 1500);
+    } else {
+      O().println("rebooting");
+      O().flush();
+      delay(100);
+      ESP.restart();
+    }
+  }
   else if (strcmp(c, "factory-reset") == 0) cmdFactoryReset(argc, argv);
   else {
     Module* m = registry::find(c);
@@ -606,16 +644,16 @@ static void run(char* line) {
         bool on = strcmp(w, "on") == 0 || strcmp(w, "enable") == 0;
         bool reboot = false;
         String err;
-        if (registry::setEnabled(m, on, "CLI", &reboot, err)) Serial.println(err);
-        else if (reboot) Serial.printf("%s switched %s: restarting to apply it\n", m->id(), on ? "on" : "off");
-        else Serial.printf("%s is %s\n", m->id(), on ? "on" : "off");
+        if (registry::setEnabled(m, on, "CLI", &reboot, err)) O().println(err);
+        else if (reboot) O().printf("%s switched %s: restarting to apply it\n", m->id(), on ? "on" : "off");
+        else O().printf("%s is %s\n", m->id(), on ? "on" : "off");
       } else if (!m->enabled() && !m->ownsSwitch() && argc >= 2) {
-        Serial.printf("%s is switched off: `%s %s` switches it on\n", m->id(), m->id(), m->cliOwnsOnOff() ? "enable" : "on");
-      } else if (argc < 2 || !m->cliCommand(Serial, argc, argv)) {
+        O().printf("%s is switched off: `%s %s` switches it on\n", m->id(), m->id(), m->cliOwnsOnOff() ? "enable" : "on");
+      } else if (argc < 2 || !m->cliCommand(O(), argc, argv)) {
         moduleHelp(m);
       }
     } else {
-      Serial.printf("unknown command: %s (help lists them)\n", c);
+      O().printf("unknown command: %s (help lists them)\n", c);
     }
   }
 }
@@ -624,7 +662,7 @@ static void onPasswordLine(const char* pw) {
   if (g_mode == Mode::Password1) {
     String err;
     if (strlen(pw) < GW_PASSWORD_MIN || strlen(pw) > GW_PASSWORD_MAX) {
-      Serial.println("8 to 64 characters, please. Cancelled.");
+      O().println("8 to 64 characters, please. Cancelled.");
       g_mode = Mode::Normal;
       g_ed.setPasswordMode(false);
       return;
@@ -637,15 +675,182 @@ static void onPasswordLine(const char* pw) {
   g_mode = Mode::Normal;
   g_ed.setPasswordMode(false);
   if (!same) {
-    Serial.println("they differ; nothing changed");
+    O().println("they differ; nothing changed");
   } else {
-    Serial.println("deriving the key (PBKDF2, 10000 rounds)...");
+    O().println("deriving the key (PBKDF2, 10000 rounds)...");
     String err;
     Guard g;
-    if (auth::setPassword(g_pw1, err)) Serial.println("admin password set; all web sessions logged out");
-    else Serial.println(err);
+    if (auth::setPassword(g_pw1, err)) O().println("admin password set; all web sessions logged out");
+    else O().println(err);
   }
   secureZero(g_pw1, sizeof g_pw1);
+}
+
+// ---- (web console, PROTOCOL.md 11.12) one line from the web UI, run here in the loop task -------------------------
+// Nothing of it exists while the console is not used: the HTTPS task allocates a job per command (PSRAM), this
+// task runs it like a typed line - so it never runs alongside a serial command - and the job is freed right after.
+namespace {
+
+enum : uint8_t { J_QUEUED, J_RUNNING, J_WAIT_TEST, J_DONE };
+struct Job {
+  char line[GW_CLI_LINE_MAX + 1];
+  console::Capture cap;
+  uint8_t state = J_QUEUED;
+  bool abandoned = false;   // the answer went out at the time limit: this task frees the job when it is done
+  bool asked = false;       // the command wanted a secret typed (interactive): cancelled
+  uint32_t testSeq = 0;
+};
+Job* volatile g_job = nullptr;   // the busy flag: set while a web console command is queued or runs
+portMUX_TYPE g_jobMux = portMUX_INITIALIZER_UNLOCKED;
+// Short: only pointers, flags and the capture's memcpy happen under it (never a call that may block).
+struct Lock {
+  Lock() { portENTER_CRITICAL(&g_jobMux); }
+  ~Lock() { portEXIT_CRITICAL(&g_jobMux); }
+};
+
+void freeJob(Job* j) {
+  if (!j) return;
+  secureZero(j->line, sizeof j->line);
+  j->~Job();
+  bigFree(j);
+}
+
+// The capture's Print: what a web console command prints. Dropped once the answer went out.
+class CapPrint : public Print {
+ public:
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t* b, size_t n) override {
+    Lock l;
+    if (g_job && !g_job->abandoned) g_job->cap.write((const char*)b, n);
+    return n;
+  }
+};
+CapPrint g_capPrint;
+
+void webFinish(Job* j) {
+  bool drop;
+  {
+    Lock l;
+    j->state = J_DONE;
+    drop = j->abandoned;
+    if (drop) g_job = nullptr;
+  }
+  if (drop) freeJob(j);
+}
+
+// Called from loop(): runs a queued web console line, or finishes one that waits for a network test.
+void webStep() {
+  if (!g_job) return;   // the console unused: one pointer read per loop, nothing else
+  Job* j = nullptr;
+  uint8_t st = J_DONE;
+  bool ab = false;
+  {
+    Lock l;
+    j = g_job;
+    if (j) {
+      st = j->state;
+      ab = j->abandoned;
+      // not while the serial console waits for a typed password: the job waits (the web is told "busy")
+      if (st == J_QUEUED && g_mode == Mode::Normal) j->state = J_RUNNING;
+      else if (st == J_QUEUED) st = J_RUNNING;
+    }
+  }
+  if (!j || st == J_RUNNING || st == J_DONE) return;
+  if (st == J_WAIT_TEST) {
+    if (!ab && nettest::seq() == j->testSeq) return;   // the test is still running
+    if (!ab) {
+      g_out = &g_capPrint;
+      nettest::print(O());
+      g_out = &Serial;
+    }
+    webFinish(j);
+    return;
+  }
+  char line[GW_CLI_LINE_MAX + 1];
+  memcpy(line, j->line, sizeof line);
+  secureZero(j->line, sizeof j->line);
+  g_web = true;
+  g_webWait = false;
+  g_out = &g_capPrint;
+  run(line);
+  bool asked = false;
+  if (g_mode != Mode::Normal) {   // a module asked for a secret (cli::askSecret): there is no one to type it
+    g_mode = Mode::Normal;
+    g_ed.setPasswordMode(false);
+    g_secretFn = nullptr;
+    secureZero(g_pw1, sizeof g_pw1);
+    O().println("this command asks for a secret typed on the serial console: it cannot run over the web");
+    asked = true;
+  }
+  g_out = &Serial;
+  g_web = false;
+  secureZero(line, sizeof line);
+  bool wait = g_webWait;
+  g_webWait = false;
+  {
+    Lock l;
+    j->asked = asked;
+    if (wait) {
+      j->testSeq = g_webSeq;
+      j->state = J_WAIT_TEST;
+    }
+  }
+  if (!wait) webFinish(j);
+}
+
+}  // namespace
+
+int webRun(const char* line, uint32_t limitMs, WebOut& o) {
+  o.cap.end();
+  o.timedOut = o.asked = false;
+  Job* j = bigNew<Job>();
+  if (!j) return 503;
+  if (!j->cap.begin(console::OUT_CAP)) {
+    freeJob(j);
+    return 503;
+  }
+  copyStr(j->line, sizeof j->line, line);
+  bool busy;
+  {
+    Lock l;
+    busy = g_job != nullptr;
+    if (!busy) g_job = j;
+  }
+  if (busy) {
+    freeJob(j);
+    return 409;
+  }
+  uint32_t t0 = millis();
+  bool done = false, started = false;
+  for (;;) {
+    {
+      Lock l;
+      done = j->state == J_DONE;
+    }
+    if (done || millis() - t0 >= limitMs) break;
+    vTaskDelay(pdMS_TO_TICKS(20));   // only while a command runs: the console has no task or timer of its own
+  }
+  {
+    Lock l;
+    done = j->state == J_DONE;
+    started = j->state != J_QUEUED;
+    if (done || !started) g_job = nullptr;       // free again (a job never started is taken back)
+    else j->abandoned = true;                    // still running: the loop task frees it when it returns
+    if (started) {
+      o.cap.swap(j->cap);                        // the output so far is the answer's; later output is dropped
+      o.asked = j->asked;
+    }
+  }
+  if (done || !started) freeJob(j);
+  if (!started) return 503;
+  o.timedOut = !done;
+  o.cap.finish();
+  return 200;
+}
+
+void commandsJson(JsonArray a) {
+  for (const auto& c : kCmds) a.add(c.name);
+  for (size_t i = 0; i < registry::count(); i++) a.add(registry::at(i)->id());
 }
 
 void begin() {
@@ -654,12 +859,13 @@ void begin() {
   const SecretRule* r = registry::secretRules(&n);
   g_ed.setRules(r, n);
   log::setPrintedHook(afterLog);
-  Serial.println();
-  Serial.println("ZIGMon Gateway CLI - type `help`.");
+  O().println();
+  O().println("ZIGMon Gateway CLI - type `help`.");
   prompt();
 }
 
 void loop() {
+  webStep();   // (web console) a line from the web UI, between the serial port's lines
   int budget = 128;  // bytes per loop() call, so a paste can't starve the rest
   while (Serial.available() > 0 && budget-- > 0) {
     int ch = Serial.read();
@@ -670,14 +876,14 @@ void loop() {
       g_ed.wipe();
       secureZero(g_pw1, sizeof g_pw1);
       g_secretFn = nullptr;
-      Serial.println("^C cancelled");
+      O().println("^C cancelled");
       prompt();
       continue;
     }
     if (!g_ed.feed((uint8_t)ch)) continue;
     g_promptShown = false;
     if (g_ed.overflowed()) {
-      Serial.printf("line too long (max %d characters)\n", GW_CLI_LINE_MAX);
+      O().printf("line too long (max %d characters)\n", GW_CLI_LINE_MAX);
       g_ed.wipe();
       prompt();
       continue;
@@ -708,8 +914,8 @@ void loop() {
   if (g_factoryArmed && monoS() - g_factoryArmed > GW_FACTORY_CONFIRM_S) g_factoryArmed = 0;
   if (g_waitTest && nettest::seq() != g_testSeq) {
     g_waitTest = false;
-    Serial.print("\r");
-    nettest::print(Serial);
+    O().print("\r");
+    nettest::print(O());
     prompt();
   }
 }

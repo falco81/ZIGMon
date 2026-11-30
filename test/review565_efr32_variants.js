@@ -33,7 +33,7 @@ const sheet = (p) => p.evaluate(() => {
   const s = document.querySelector('#sheet .panel');
   const box = s.querySelector('.efr-variants');
   return {text: s.innerText, shown: !!box && !box.hidden,
-          builds: box ? Array.from(box.querySelectorAll('button')).map((b) => [b.textContent, b.classList.contains('on')]) : []};
+          builds: box ? Array.from(box.querySelectorAll('button')).map((b) => [b.innerText.replace(/\s+/g, ' ').trim(), b.classList.contains('on')]) : []};   // (1.3.2) two lines: the build, its detail
 });
 async function pick(p, re) {
   for (const b of await p.$$('#sheet .efr-variants button')) if (re.test(await b.textContent())) { await b.click(); return true; }
@@ -68,8 +68,8 @@ async function go(p) {
       await openRouter(p);
       let s = await sheet(p);
       ok(s.shown && s.builds.length === 2, W + 'standard: Install again… offers the builds: ' + JSON.stringify(s.builds));
-      ok(s.builds[0] && /^Standard \(6 end-device children\) · installed$/.test(s.builds[0][0]) && s.builds[0][1], W + 'standard: the installed build marked and chosen: ' + JSON.stringify(s.builds));
-      ok(s.builds[1] && /^64 children \(ZIGMon build\)$/.test(s.builds[1][0]) && !s.builds[1][1], W + 'standard: the 64-children build offered: ' + JSON.stringify(s.builds));
+      ok(s.builds[0] && /^Standard 6 end-device children · installed$/.test(s.builds[0][0]) && s.builds[0][1], W + 'standard: the installed build marked and chosen: ' + JSON.stringify(s.builds));
+      ok(s.builds[1] && /^64 children ZIGMon build$/.test(s.builds[1][0]) && !s.builds[1][1], W + 'standard: the 64-children build offered: ' + JSON.stringify(s.builds));
       ok(await pick(p, /64 children/), W + 'the 64-children button');
       s = await sheet(p);
       ok(/slzb06Mg26_zigbee_router_64children_8\.0\.3\.0_115200\.gbl/.test(s.text), W + 'the chosen build\'s file said: ' + s.text.slice(0, 400));
@@ -93,7 +93,7 @@ async function go(p) {
          !/Update/.test(t.items[0][1]), W + '64: its own pin Installed, the standard one another build (no update offer): ' + JSON.stringify(t.items));
       await openRouter(p);
       s = await sheet(p);
-      ok(s.builds.length === 2 && s.builds[1][1] && /64 children \(ZIGMon build\) · installed/.test(s.builds[1][0]) && !s.builds[0][1],
+      ok(s.builds.length === 2 && s.builds[1][1] && /64 children ZIGMon build · installed/.test(s.builds[1][0]) && !s.builds[0][1],
          W + '64: the installed build marked and chosen: ' + JSON.stringify(s.builds));
       ok(await pick(p, /Standard/), W + 'the standard button');
       await go(p);

@@ -296,7 +296,7 @@ function powerKey(s: Summary, o: ClassicOpts): string {
   const lit = s.active && s.online;
   const c = lit ? s.accent : s.offAccent && s.online ? s.offAccent : P.muted;
   const b = badges(s, i);
-  let body = i.icon ? iconEl("bolt", 13, 13, 22, s.online ? (lit ? s.accent : c) : P.crit, 2.1) : "";
+  let body = i.icon ? iconEl(s.icon, 13, 13, 22, s.online ? (lit ? s.accent : c) : P.crit, 2.1) : "";
   const nameW = 116 - (i.icon ? 26 + ig(22) : 0) - b.count * 22;
   if (i.name && s.name) {
     const l = nameLines(s.name, o.fit && o.fit !== "cut" ? "fit" : "cut", sized(T, "name", 13.5, 18), nameW, 600, 1);
@@ -409,7 +409,7 @@ function timerKey(s: Summary, o: ClassicOpts): string {
       return m;
     });
   }
-  if (i.icon) body += iconEl("stopwatch", cx - 9, cy - (i.state ? 33 : 12), 18, run ? c : s.online ? c : P.crit, 2, { ax: cx, ay: cy - (i.state ? 33 : 3) });
+  if (i.icon) body += iconEl(s.icon, cx - 9, cy - (i.state ? 33 : 12), 18, run ? c : s.online ? c : P.crit, 2, { ax: cx, ay: cy - (i.state ? 33 : 3) });
   if (i.state) {
     const words = s.online ? s.state : "Offline";
     const vy = cy + (run ? 9 : 10);
@@ -489,7 +489,7 @@ function composeKey(s: Summary, o: ClassicOpts): string {
   let body = "";
   if (i.icon) {
     const disc = `<circle cx="72" cy="50" r="32" fill="${c}" fill-opacity="${lit ? 0.3 : 0.14}" stroke="${c}" stroke-opacity="${lit ? 0.95 : 0.55}" stroke-width="2"/>`;
-    body += iconEl("send", 52, 30, 40, c, 1.9, { under: disc, box: { x: 39, y: 17, w: 66, h: 66 }, ax: 72, ay: 50 });
+    body += iconEl(s.icon, 52, 30, 40, c, 1.9, { under: disc, box: { x: 39, y: 17, w: 66, h: 66 }, ax: 72, ay: 50 });
     // (the unread count on the ring's corner, as far out as the ring)
     body += cornerBadge(s, 98 + Math.min(ig(66), 30) * 0.4, 26 - Math.min(ig(66), 30) * 0.4, T);
   }
@@ -534,7 +534,7 @@ export function extraFeedback(s: Summary, hint: string, member: { name: string; 
       const g = sparkline(s.series, 0, gy, 200, gh, lit ? s.accent : c, "sp", POWER_SCALE);
       return {
         art: dataUri(svgDoc(200, 100, `<g opacity="0.9">${g.body}</g>`, g.defs)),
-        icon: ic("bolt", 22),
+        icon: ic(s.icon, 22),
         name: { value: s.name },
         span: { value: s.mode, color: lit ? s.accent : P.muted },
         value: stripValue(s),
@@ -550,7 +550,7 @@ export function extraFeedback(s: Summary, hint: string, member: { name: string; 
       const f = run ? s.level ?? 0 : Math.min(1, (Number(s.x.minutes) || 0) / 120);
       if (f > 0.002) art += f >= 0.999 ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${c}" stroke-width="${sw}"/>`
         : `<path d="${arcPath(cx, cy, r, 0, 360 * f)}" fill="none" stroke="${c}" stroke-opacity="${run ? 1 : 0.45}" stroke-width="${sw}" stroke-linecap="round"/>`;
-      art += icon("stopwatch", cx - is / 2, cy - is / 2, is, run ? c : P.muted, 2);
+      art += icon(s.icon, cx - is / 2, cy - is / 2, is, run ? c : P.muted, 2);
       return {
         art: dataUri(svgDoc(200, 100, art)),
         name: { value: s.name },

@@ -1,14 +1,16 @@
 """(1.3.0) The Wi-Fi mode and the Wi-Fi sniffer (module wifisniff) in the web mock (esp32/tests/webmock.py). States:
 "wifi-off" (an SLZB-06Mg26U on Ethernet with the Wi-Fi mode Off: priority eth_only, the radio unloaded), "sniffer" (on
 Ethernet, the Wi-Fi mode Sniffer: hopping 1-13, access points, stations and channels heard), "sniffer-alerts" (the same
-with a deauthentication flood, an evil twin of the home network, an open twin, a beacon flood, a WPA handshake seen).
+with a deauthentication flood, an evil twin of the home network, an open twin, a beacon flood, a WPA handshake seen),
+"sniffer-unifi" (the same alerts, and ZIGMon has told the gateway the user's own network from UniFi - PROTOCOL.md 18.5:
+the home network's access points are "yours", the evil-twin alert of one of them cleared, the real twins still alerting).
 In the other states the sniffer is off. Every name, address and number here is made up (locally administered MACs or
 made-up tails)."""
 import random
 import struct
 import time
 
-MODES = ('wifi-off', 'sniffer', 'sniffer-alerts')
+MODES = ('wifi-off', 'sniffer', 'sniffer-alerts', 'sniffer-unifi')
 MOD = {'id': 'wifisniff', 'name': 'Wi-Fi sniffer', 'version': '1.0.0', 'icon': 'wifi',
        'description': 'The Wi-Fi radio as a monitor while Ethernet carries the network: access points, stations, channel load, '
                       'attack alerts (deauth floods, evil twins), a pcap of headers.'}
@@ -26,7 +28,7 @@ def mac(rnd, oui=None):
 class Sniff:
     def __init__(self, mode):
         self.mode = mode
-        self.on = mode in ('sniffer', 'sniffer-alerts')
+        self.on = mode in ('sniffer', 'sniffer-alerts', 'sniffer-unifi')
         self.off = mode == 'wifi-off'
         self.rnd = random.Random(62)
         self.t0 = time.time()
@@ -59,7 +61,7 @@ class Sniff:
                              'watched': ssid == 'Home Wi-Fi'})
         self.aps[0]['bss_sta'] = 5
         self.aps[0]['bss_util'] = 23
-        if mode == 'sniffer-alerts':
+        if mode in ('sniffer-alerts', 'sniffer-unifi'):
             self.aps.append(dict(self.aps[0], bssid='02:5E:AD:0B:EE:F1', ch=11, rssi=-51, min=-55, max=-48, vendor=None, random=True,
                                  trusted=False, clients=0, seen=95, cc='', sec='WPA2', pmf=''))
             self.aps.append(dict(self.aps[0], bssid='02:5E:AD:0B:EE:F2', ch=1, rssi=-49, min=-52, max=-46, vendor=None, random=True,
@@ -89,7 +91,8 @@ class Sniff:
                 c['vendor'] = vendor
             self.clients.append(c)
         self.alerts = []
-        if mode == 'sniffer-alerts':
+        self.own = None
+        if mode in ('sniffer-alerts', 'sniffer-unifi'):
             now = int(time.time())
             home = self.aps[0]
             self.add_alert('eapol', 6, home['bssid'], self.clients[1]['mac'], 4, 'Home Wi-Fi', now - 2900)
@@ -97,6 +100,24 @@ class Sniff:
             self.add_alert('evil_twin', 11, '02:5E:AD:0B:EE:F1', None, 1, 'Home Wi-Fi', now - 600, 'WPA2')
             self.add_alert('weak_twin', 1, '02:5E:AD:0B:EE:F2', None, 1, 'Home Wi-Fi', now - 420, 'Open')
             self.add_alert('deauth_flood', 6, home['bssid'], 'FF:FF:FF:FF:FF:FF', 212, 'Home Wi-Fi', now - 95)
+        if mode == 'sniffer-unifi':
+            # (PROTOCOL.md 18.5) ZIGMon's description of the user's network: the two Home Wi-Fi radios are "yours", one more
+            # access point of theirs (a second SSID) too; the evil-twin alert raised for a third radio before the
+            # description came is cleared - the real twins (02:5E:AD:..) still alert
+            now = int(time.time())
+            own3 = dict(self.aps[0], bssid='06:00:5E:10:20:32', ch=1, rssi=-71, min=-75, max=-66, vendor=None, random=True, trusted=True,
+                        own=True, own_ap='Attic AP', clients=1, seen=4000, cc='CZ')
+            self.aps.append(own3)
+            self.aps.append(dict(self.aps[0], bssid='06:00:5E:10:20:33', ssid='Home IoT', ch=1, rssi=-72, min=-76, max=-68, vendor=None,
+                                 random=True, trusted=True, own=True, own_ap='Attic AP', sec='WPA2', pmf='capable', clients=3, seen=4000))
+            for a, name in ((self.aps[0], 'Hall AP'), (self.aps[1], 'Hall AP')):
+                a['own'], a['own_ap'] = True, name
+            self.add_alert('evil_twin', 1, own3['bssid'], None, 1, 'Home Wi-Fi', now - 3500, 'WPA2/WPA3')
+            self.alerts[0]['cleared'] = True
+            self.alerts[0]['note'] = 'Your access point Attic AP (from ZIGMon, UniFi): cleared automatically'
+            self.alerts.sort(key=lambda a: -a['at'])
+            self.own = {'have': True, 'source': 'unifi', 'at': now - 240, 'ago': 240, 'ssids': 2, 'aps': 2, 'bssids': 6, 'dropped': 0,
+                        'heard': 4, 'cleared': 1, 'watch': 'zigmon', 'ssid_list': ['Home Wi-Fi', 'Home IoT'], 'channels': [1, 6, 11]}
         self.frames = 184_233
         self.hops = 7310
 
@@ -216,7 +237,8 @@ class Sniff:
         if self.on:
             st.update(frames=self.frames, aps=len(self.aps), stations=len(self.clients), eapol=4 if self.alerts else 0,
                       alerts=sum(1 for a in self.alerts if a['level'] != 'info'), alert_seq=len(self.alerts),
-                      learn_left=0 if self.mode == 'sniffer-alerts' else 212)
+                      learn_left=0 if self.mode in ('sniffer-alerts', 'sniffer-unifi') else 212)
+        st['own'] = self.own or {'have': False}
         return st
 
     def entities(self):

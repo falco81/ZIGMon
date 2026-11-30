@@ -78,7 +78,7 @@ print('the firmware: the radio images\' source')
 gh = (GW / 'core_ghupdate.cpp').read_text()
 logic = (GW / 'core_ghlogic.cpp').read_text()
 schema = (GW / 'core_cfgschema.cpp').read_text()
-check('#define GW_FW_VERSION        "1.3.1"' in (GW / 'gw_config.h').read_text(), 'GW_FW_VERSION is 1.3.1')
+check(re.search(r'#define GW_FW_VERSION        "1\.3\.([1-9]|[1-9][0-9])"', (GW / 'gw_config.h').read_text()) is not None, 'GW_FW_VERSION is 1.3.1 or newer')
 check(re.search(r'vals\["github_radio_url"\]', gh) and 'gh::radioUrlAsked(rurl.as<const char*>()' in gh,
       'settingsSet takes github_radio_url, checked by gh::radioUrlAsked')
 check('github_radio_url' not in schema, 'the radio source is not a ZIGMon config field (the web UI\'s admin only)')

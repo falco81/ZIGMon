@@ -922,6 +922,185 @@ static int classify() {
   return 0;
 }
 
+// (1.3.2) the record of the image a switch installed: its forms, and which build of the mode it is when the variant was not
+// recorded (the page marked the standard router Installed while the 64-children build ran)
+static efr::ThirdParty pinOf(const char* mode, const char* variant, const char* label, const char* file, char shaCh) {
+  efr::ThirdParty t;
+  memset(&t, 0, sizeof t);
+  snprintf(t.mode, sizeof t.mode, "%s", mode);
+  snprintf(t.product, sizeof t.product, "%s", "EmberZNet router");
+  snprintf(t.version, sizeof t.version, "%s", "8.0.3.0");
+  snprintf(t.file, sizeof t.file, "%s", file);
+  memset(t.sha256, shaCh, 64);
+  snprintf(t.variant, sizeof t.variant, "%s", variant);
+  snprintf(t.label, sizeof t.label, "%s", label);
+  return t;
+}
+
+static void testImageRecord() {
+  printf("the recorded image: its forms, its variant by SHA-256 or file name\n");
+  efr::ThirdParty pins[3] = {pinOf("zigbee_router", "", "", "slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl", 'a'),
+                             pinOf("zigbee_router", "64children", "64 children", "slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl", 'b'),
+                             pinOf("zigbee_ncp", "", "", "slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl", 'c')};
+  std::string shaA(64, 'a'), shaB(64, 'b');
+  efr::ImageRecord r;
+  char out[efr::IMAGE_RECORD_MAX];
+  bool known = true;
+  // round trip with the SHA-256 (the longest fields fit)
+  efr::makeImageRecord(&r, efr::MODE_ZIGBEE_ROUTER, "EmberZNet router", "8.0.3.0", "slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl",
+                       "64children", "64 children", shaB.c_str());
+  efr::formatImageRecord(r, out, sizeof out);
+  efr::ImageRecord back;
+  CHECK(efr::parseImageRecord(out, &back) && std::string(back.variant) == "64children" && std::string(back.label) == "64 children" &&
+        std::string(back.sha256) == shaB && std::string(back.version) == "8.0.3.0");
+  std::string big = "zigbee_router|" + std::string(60, 'P') + "|" + std::string(60, '1') + "|" + std::string(120, 'f') + "|abcdefghijklmnopqrstuvw|" +
+                    std::string(40, 'L') + "|" + shaB;
+  CHECK(efr::parseImageRecord(big.c_str(), &back));
+  efr::formatImageRecord(back, out, sizeof out);
+  CHECK(strlen(out) < efr::IMAGE_RECORD_MAX && std::string(out).find(shaB) != std::string::npos);
+  // a bad SHA-256, a bad variant: not kept
+  efr::makeImageRecord(&r, efr::MODE_ZIGBEE_ROUTER, "x", "", "", "64 Children", "", "zz");
+  CHECK(!r.variant[0] && !r.sha256[0] && !r.label[0]);
+  CHECK(!efr::parseImageRecord("", &r) && !efr::parseImageRecord("nomode|a|b|c", &r) && !efr::parseImageRecord("zigbee_router|a", &r));
+
+  // the user's radio: a record without a variant, its file the 64-children pin's -> 64 children (and its SHA-256 filled in)
+  CHECK(efr::parseImageRecord("zigbee_router|EmberZNet router||slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl||", &r));
+  CHECK(efr::resolveImageRecord(&r, pins, 3, &known) && known);
+  CHECK(std::string(r.variant) == "64children" && std::string(r.label) == "64 children" && std::string(r.version) == "8.0.3.0" &&
+        std::string(r.sha256) == shaB);
+  // a record from before variants (four fields), the same file: the same
+  CHECK(efr::parseImageRecord("zigbee_router|EmberZNet router||slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl", &r));
+  CHECK(efr::resolveImageRecord(&r, pins, 3, &known) && known && std::string(r.variant) == "64children");
+  // the file renamed by a browser ("(1)"): the variant named in it still matches the pin's
+  CHECK(efr::parseImageRecord("zigbee_router|EmberZNet router||slzb06Mg26_zigbee_router_64children_8.0.3.0_115200 (1).gbl||", &r));
+  CHECK(efr::resolveImageRecord(&r, pins, 3, &known) && std::string(r.variant) == "64children");
+  // by the SHA-256, preferred over the file's name and over a variant recorded wrongly
+  std::string rec = "zigbee_router|EmberZNet router|8.0.3.0|slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl|||" + shaB;
+  CHECK(efr::parseImageRecord(rec.c_str(), &r) && efr::resolveImageRecord(&r, pins, 3, &known) && std::string(r.variant) == "64children");
+  rec = "zigbee_router|EmberZNet router|8.0.3.0||64children|64 children|" + shaA;
+  CHECK(efr::parseImageRecord(rec.c_str(), &r) && efr::resolveImageRecord(&r, pins, 3, &known) && !r.variant[0] && !r.label[0] && known);
+  // a SHA-256 no pin has: not matched by the file then (an upload of another build), the variant as recorded
+  rec = "zigbee_router|EmberZNet router||slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl|||" + std::string(64, 'e');
+  CHECK(efr::parseImageRecord(rec.c_str(), &r) && !efr::resolveImageRecord(&r, pins, 3, &known) && !r.variant[0] && known);
+  // the standard build's file: standard, known
+  CHECK(efr::parseImageRecord("zigbee_router|EmberZNet router||slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl||", &r));
+  efr::resolveImageRecord(&r, pins, 3, &known);
+  CHECK(!r.variant[0] && known && std::string(r.sha256) == shaA);
+  // a recorded variant stays (no SHA-256 to say otherwise)
+  CHECK(efr::parseImageRecord("zigbee_router|EmberZNet router|||64children|64 children", &r));
+  CHECK(!efr::resolveImageRecord(&r, pins, 3, &known) && known && std::string(r.variant) == "64children");
+  // a record that names nothing (product only, no variant): the build is not known
+  CHECK(efr::parseImageRecord("zigbee_router|EmberZNet router||||", &r));
+  efr::resolveImageRecord(&r, pins, 3, &known);
+  CHECK(!known && !r.variant[0]);
+  // another mode's pin never matches (only the builder's name of a variant in the file)
+  CHECK(efr::parseImageRecord("zigbee_ncp|EmberZNet NCP||slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl||", &r));
+  efr::resolveImageRecord(&r, pins, 3, &known);
+  CHECK(!r.sha256[0]);
+  // no pins known yet (not looked at): the builder's name of a variant in the file
+  CHECK(efr::parseImageRecord("zigbee_router|EmberZNet router||slzb06Mg26_zigbee_router_64children_8.0.3.0_115200.gbl||", &r));
+  CHECK(efr::resolveImageRecord(&r, nullptr, 0, &known) && known && std::string(r.variant) == "64children");
+  CHECK(efr::parseImageRecord("zigbee_router|EmberZNet router||slzb06Mg26_zigbee_router_8.0.3.0_115200.gbl||", &r));
+  CHECK(!efr::resolveImageRecord(&r, nullptr, 0, &known) && !r.variant[0]);
+  CHECK(efr::parseImageRecord("zigbee_ncp|EmberZNet NCP||slzb06Mg26_zigbee_ncp_8.0.3.0_sw_flow_115200.gbl||", &r));
+  CHECK(!efr::resolveImageRecord(&r, nullptr, 0, &known) && !r.variant[0]);
+}
+
+// (1.3.2) the UART layout per board and image: the SLZB-06Mg26U's swapped community images opened RX 17 / TX 18
+static void testUartLayout() {
+  printf("the UART layout per board and image\n");
+  efr::BoardUart b;
+  CHECK(efr::boardUart("slzb-06mg26u", &b) && b.toEspRx == 0x06 && b.fromEspTx == 0x05 && b.toEspCts == 0x10 && b.fromEspRts == 0x11);
+  CHECK(!efr::boardUart("generic", &b) && !efr::boardUart(nullptr, &b));
+  // every third-party mode (and so every build of it: the 64-children router too) on the 26U: swapped, no RTS/CTS driven
+  for (int m : {(int)efr::MODE_ZIGBEE_NCP, (int)efr::MODE_ZIGBEE_ROUTER, (int)efr::MODE_THREAD_RCP}) {
+    efr::UartLayout l = efr::uartLayout(m, "slzb-06mg26u", false, 17, 18, 14, 15);
+    CHECK(l.swapped && l.rx == 17 && l.tx == 18 && l.rts == -1 && l.cts == -1);
+  }
+  // the bootloader (installs) and ZIGMon radio: the board's own, on every board
+  for (const char* bd : {"slzb-06mg26u", "generic", "generic-s3"}) {
+    efr::UartLayout l = efr::uartLayout(efr::MODE_ZIGBEE_ROUTER, bd, true, 17, 18, 14, 15);
+    CHECK(!l.swapped && l.tx == 17 && l.rx == 18 && l.rts == 14 && l.cts == 15);
+    l = efr::uartLayout(efr::MODE_ZIGMON, bd, false, 17, 18, 14, 15);
+    CHECK(!l.swapped && l.tx == 17 && l.rx == 18 && l.rts == 14 && l.cts == 15);
+  }
+  // another board: unchanged for every mode
+  for (int m = 0; m < efr::MODE_COUNT; m++) {
+    efr::UartLayout l = efr::uartLayout(m, "generic", false, 5, 6, 7, 8);
+    CHECK(!l.swapped && l.tx == 5 && l.rx == 6 && l.rts == 7 && l.cts == 8);
+  }
+  // the order of a reset: the pins change only while RESET is held, released last
+  uint8_t st[8];
+  size_t n = efr::resetSteps(true, st, sizeof st);
+  int hold = -1, lay = -1, rel = -1;
+  for (size_t i = 0; i < n; i++) {
+    if (st[i] == efr::RS_HOLD) hold = (int)i;
+    if (st[i] == efr::RS_LAYOUT) lay = (int)i;
+    if (st[i] == efr::RS_RELEASE) rel = (int)i;
+  }
+  CHECK(n == 5 && hold >= 0 && lay > hold && rel > lay && rel == (int)n - 1);
+  n = efr::resetSteps(false, st, sizeof st);
+  CHECK(n == 4 && st[n - 1] == efr::RS_RELEASE);
+  for (size_t i = 0; i < n; i++) CHECK(st[i] != efr::RS_LAYOUT);
+  CHECK(efr::resetSteps(true, st, 2) == 2);
+  // in words for the page
+  char w[160];
+  efr::UartLayout l = efr::uartLayout(efr::MODE_ZIGBEE_ROUTER, "slzb-06mg26u", false, 17, 18, 14, 15);
+  CHECK(efr::layoutWords(l, efr::MODE_ZIGBEE_ROUTER, "slzb-06mg26u", w, sizeof w) > 0 &&
+        !strcmp(w, "image TX PA05 -> ESP GPIO 17, image RX PA06 <- ESP GPIO 18 (swapped for this board)"));
+  l = efr::uartLayout(efr::MODE_ZIGMON, "slzb-06mg26u", false, 17, 18, 14, 15);
+  CHECK(efr::layoutWords(l, efr::MODE_ZIGMON, "slzb-06mg26u", w, sizeof w) == 0 && !w[0]);
+}
+
+// (1.3.2, diagnostics) the ESP32's other lines watched during the raw listen, and the image's pins against ZIGMon radio's
+static void testLineWatch() {
+  printf("the raw listen's other lines, the image's pins\n");
+  char out[600];
+  efr::LineWatch w[efr::WATCH_COUNT] = {{17, efr::LINE_FLOAT, efr::LINE_FLOAT, 0, false, 0},
+                                        {14, efr::LINE_FLOAT, efr::LINE_FLOAT, 0, false, 0},
+                                        {15, efr::LINE_FLOAT, efr::LINE_FLOAT, 0, false, 0}};
+  CHECK(std::string(efr::watchRoleKey(efr::WATCH_ESP_TX)) == "esp_tx" && std::string(efr::watchRoleKey(efr::WATCH_ESP_CTS)) == "esp_cts");
+  // nothing anywhere: no hint of the lines (the RX line's own hint says it)
+  CHECK(efr::lineWatchHint(w, 3, 0, 115200, out, sizeof out) == 0 && !out[0]);
+  // the user's radio: nothing on our RX, bytes on GPIO 17 (the ESP's TX): TX and RX swapped
+  w[0].edges = 900; w[0].tried = true; w[0].bytes = 37; w[0].after = efr::LINE_HIGH;
+  CHECK(efr::watchActive(w[0]) && !efr::watchActive(w[1]));
+  CHECK(efr::lineWatchHint(w, 3, 0, 115200, out, sizeof out) > 0 && strstr(out, "Bytes on GPIO 17 (the ESP's TX line)") &&
+        strstr(out, "PA05") && strstr(out, "swapped layout"));
+  // on the RTS line instead
+  w[0] = {17, efr::LINE_FLOAT, efr::LINE_FLOAT, 0, false, 0};
+  w[1].edges = 400; w[1].tried = true; w[1].bytes = 12;
+  CHECK(efr::lineWatchHint(w, 3, 0, 115200, out, sizeof out) > 0 && strstr(out, "GPIO 14 (the ESP's RTS line)") && strstr(out, "RTS, not to its RX"));
+  // a line that changed but decoded nothing at the baud
+  w[1] = {14, efr::LINE_FLOAT, efr::LINE_FLOAT, 0, false, 0};
+  w[2].edges = 50; w[2].tried = true;
+  CHECK(efr::lineWatchHint(w, 3, 0, 115200, out, sizeof out) > 0 && strstr(out, "GPIO 15") && strstr(out, "changed 50 times") && strstr(out, "115200 baud"));
+  // the ESP's TX driven by the EFR32 while released: an output of the image
+  w[2] = {15, efr::LINE_FLOAT, efr::LINE_FLOAT, 0, false, 0};
+  w[0].after = efr::LINE_HIGH; w[0].before = efr::LINE_HIGH;
+  CHECK(efr::lineWatchHint(w, 3, 0, 115200, out, sizeof out) > 0 && strstr(out, "GPIO 17") && strstr(out, "driven high by the EFR32"));
+  // bytes heard on our RX: a driven line is no news
+  CHECK(efr::lineWatchHint(w, 3, 120, 115200, out, sizeof out) == 0);
+  // no pin: skipped; a small buffer: cut, terminated
+  w[0].gpio = -1;
+  CHECK(efr::lineWatchHint(w, 3, 0, 115200, out, sizeof out) == 0);
+  w[0] = {17, efr::LINE_FLOAT, efr::LINE_HIGH, 900, true, 37};
+  char small[20];
+  CHECK(efr::lineWatchHint(w, 3, 0, 115200, small, sizeof small) == sizeof small - 1 && strlen(small) == sizeof small - 1);
+
+  // the image's pins (the builder's manifests for the SLZB-06Mg26: TX PA05, RX PA06) against ZIGMon radio's
+  uint8_t ir = 0, it = 0;
+  CHECK(efr::imagePins(efr::MODE_ZIGBEE_ROUTER, "slzb-06mg26u", &ir, &it) && ir == 0x06 && it == 0x05);
+  CHECK(!efr::imagePins(efr::MODE_ZIGMON, "slzb-06mg26u", &ir, &it) && !efr::imagePins(efr::MODE_ZIGBEE_NCP, "generic-s3", &ir, &it));
+  CHECK(efr::pinsHint(0x06, 0x05, 0x06, 0x05, out, sizeof out) == 0 && !out[0]);            // they fit
+  CHECK(efr::pinsHint(0x05, 0x06, 0x06, 0x05, out, sizeof out) > 0 && strstr(out, "swapped") && strstr(out, "TX PA05") &&
+        strstr(out, "EFR32's PA06") && strstr(out, "the other way round"));                  // the 26U: swapped, compensated
+  CHECK(efr::pinsHint(0x06, 0x07, 0x06, 0x05, out, sizeof out) > 0 &&
+        strstr(out, "The image sends on PA05, but this board's ESP32 listens on the EFR32's PA07") && strstr(out, "does not fit"));
+  CHECK(efr::pinsHint(0x08, 0x05, 0x06, 0x05, out, sizeof out) > 0 && strstr(out, "listens on PA06") && strstr(out, "PA08"));
+  CHECK(efr::pinsHint(0xFF, 0xFF, 0x06, 0x05, out, sizeof out) == 0);                      // ZIGMon radio's not known
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && !strcmp(argv[1], "--classify")) return classify();
   testModes();
@@ -931,6 +1110,9 @@ int main(int argc, char** argv) {
   testVerifiedInstall();
   testThirdParty();
   testThirdPartyVariants();
+  testImageRecord();
+  testLineWatch();
+  testUartLayout();
   testRingAllow();
   testPump();
   testRouterConsole();

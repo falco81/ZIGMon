@@ -58,7 +58,9 @@ nabídka u ikony ji ukáže jako jeden zvýrazněný řádek nahoře – „Upda
 ready – Install“. Jinak (od 1.4.5, jako před 1.4.4) má nabídka u ikony řádek
 **Check for updates** nad Settings… a vpravo u něj, jak dopadla poslední
 kontrola; se zapnutými automatickými aktualizacemi se nalezená verze rovnou
-nainstaluje.
+nainstaluje. Od 1.4.6 zůstane nabídka po kliknutí otevřená jako před 1.4.4:
+ikona řádku se během dotazu točí, pak ukáže výsledek barevnou tečkou (zelená
+aktuální, červená chyba) a slovy pod řádkem.
 
 ## Nastavení
 

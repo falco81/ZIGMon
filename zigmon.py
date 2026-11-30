@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.62.1'
+__version__ = '5.62.2'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -5377,6 +5377,7 @@ def parse_mca_dump(text):
         if vap.get('essid'):
             attempts = numeric(vap.get('tx_total'))
             networks.append({'name': vap['essid'], 'band': band, 'channel': vap.get('channel'),
+                             'bssid': esp_mac_colons(vap.get('bssid')),
                              'width': vap.get('bw'), 'clients': vap.get('num_sta'),
                              'retry_pct': (round(100.0 * (numeric(vap.get('tx_retries')) or 0) / attempts, 1)
                                            if attempts else None),
@@ -5816,7 +5817,14 @@ def _unifi_detail_legacy(cfg, base, opener):
                            'interference': radio.get('cu_self_rx')})
         sysstats = device.get('system-stats') or {}
         uplink = device.get('uplink') or {}
+        # (esp32 PROTOCOL.md 18.5) each radio's and SSID's own BSSID, when the controller lists them
+        bssids = []
+        for vap in device.get('vap_table') or []:
+            if isinstance(vap, dict) and esp_mac12(vap.get('bssid')):
+                bssids.append({'bssid': esp_mac_colons(vap.get('bssid')), 'ssid': str(vap.get('essid') or '')[:32],
+                               'channel': vap.get('channel'), 'radio': vap.get('radio')})
         out['aps'].append({
+            'bssids': bssids,
             'mac': str(device.get('mac') or '').lower(),
             'name': device.get('name') or device.get('model') or 'access point',
             'model': device.get('model') or '', 'ip': device.get('ip') or '',
@@ -5856,6 +5864,7 @@ def _unifi_detail_legacy(cfg, base, opener):
             bands = ['2.4', '5'] if band == 'both' else [band.replace('g', '')]
         out['ssids'].append({'name': wlan.get('name') or '', 'enabled': bool(wlan.get('enabled', True)),
                              'security': security, 'hidden': bool(wlan.get('hide_ssid')),
+                             'pmf': 'required' if str(wlan.get('pmf_mode') or '').lower() == 'required' else '',
                              'guest': bool(wlan.get('is_guest')), 'band': '/'.join(bands),
                              'network': net.get('name') or '', 'vlan': net.get('vlan')})
     st, body = _unifi_signed_get(cfg, '/proxy/network/api/s/%s/stat/health' % site)
@@ -10615,7 +10624,10 @@ def esp_rmode_clean(f):
     im = f.get('image') if isinstance(f.get('image'), dict) else None
     iv = im.get('variant') if im and isinstance(im.get('variant'), str) and ESP_RIMG_VARIANT_RE.match(im.get('variant')) else ''
     image = {'product': esp_words(im.get('product'), 40), 'version': esp_words(im.get('version'), 24), 'file': esp_words(im.get('file'), 84),
-             'variant': iv, 'variant_label': (esp_words(im.get('variant_label'), 31) or iv) if iv else ''} if im else None
+             'variant': iv, 'variant_label': (esp_words(im.get('variant_label'), 31) or iv) if iv else '',
+             # (5.62.2) its SHA-256 when a gateway gives it: which image of the repository it runs, beyond doubt
+             'sha256': im.get('sha256').lower() if isinstance(im.get('sha256'), str) and re.match(r'^[0-9a-fA-F]{64}$', im.get('sha256')) else ''} \
+        if im else None
     return {'mode': mode, 'label': ESP_RMODE_LABELS[mode], 'module_on': f.get('module_on') is True,
             'mode_state': f.get('mode_state') if f.get('mode_state') in ('running', 'assumed', 'needs_image', 'bootloader', 'no_answer',
                                                                           'starting', 'off') else 'off',
@@ -10675,6 +10687,89 @@ def esp_mac_to_eui(mac):
 def esp_mac_colons(mac):
     m = esp_mac12(mac)
     return ':'.join(m[i:i + 2] for i in range(0, 12, 2)) if m else ''
+
+
+# (esp32 PROTOCOL.md 18.5) "your network" for the gateways' Wi-Fi sniffers: what the UniFi controller says of the
+# user's own Wi-Fi, compact. The gateway keeps at most this much (core_wifiown.h); more is left out here.
+ESP_WIFI_OWN_MOST = {'ssids': 32, 'aps': 64, 'bssids': 256}
+
+
+def esp_unicast_mac(mac):
+    """'AA:BB:CC:DD:EE:FF' for a unicast, non-zero MAC-48, else ''."""
+    m = esp_mac_colons(mac)
+    return m if m and not int(m[:2], 16) & 1 and m != '00:00:00:00:00:00' else ''
+
+
+def esp_wifi_own_payload(detail, at=None):
+    """The body of POST /zigmon/v1/wifi-own from the controller's detail (Daemon.wifi['detail']): the WLANs that are
+    on (SSID, the configured security, PMF required, bands, hidden) and every access point (its name, its MAC - the
+    gateway matches the BSSIDs derived from it, its "AP MAC family" - the per-radio BSSIDs when the controller lists
+    them (vap_table), the channels its radios use). Bounded as the gateway is: 32 SSIDs, 64 access points, 256
+    BSSIDs and families together (each access point's family first, then exact BSSIDs). None when there is nothing to
+    say. No password, key, address of a client or anything else of the controller's goes into it."""
+    if not isinstance(detail, dict):
+        return None
+    most = ESP_WIFI_OWN_MOST
+    ssids, names = [], set()
+    for w in detail.get('ssids') or []:
+        if not isinstance(w, dict) or w.get('enabled') is False:
+            continue
+        name = w.get('name')
+        if not isinstance(name, str) or not name or len(name.encode('utf-8')) > 32 or name in names:
+            continue
+        names.add(name)
+        e = {'ssid': name}
+        sec = esp_words(w.get('security') or '', 24)
+        if sec:
+            e['sec'] = sec
+        if w.get('pmf') == 'required':
+            e['pmf'] = 'required'
+        bands = esp_words(w.get('band') or '', 16)
+        if bands:
+            e['bands'] = bands
+        if w.get('hidden'):
+            e['hidden'] = True
+        ssids.append(e)
+        if len(ssids) >= most['ssids']:
+            break
+    picked, macs = [], set()
+    for ap in detail.get('aps') or []:
+        mac = esp_unicast_mac(ap.get('mac')) if isinstance(ap, dict) else ''
+        if not mac or mac in macs:
+            continue
+        macs.add(mac)
+        picked.append((mac, ap))
+        if len(picked) >= most['aps']:
+            break
+    budget = most['bssids'] - len(picked)
+    aps, exact = [], set()
+    for mac, ap in picked:
+        e = {'name': esp_words(ap.get('name') or '', 32), 'mac': mac}
+        bss = []
+        for b in ap.get('bssids') or []:
+            b = esp_unicast_mac(b.get('bssid') if isinstance(b, dict) else b)
+            if b and b != mac and b not in exact and budget > 0:
+                exact.add(b)
+                bss.append(b)
+                budget -= 1
+        if bss:
+            e['bssids'] = bss
+        chans = set()
+        for r in ap.get('radios') or []:
+            c = r.get('channel') if isinstance(r, dict) else None
+            if isinstance(c, int) and not isinstance(c, bool) and 1 <= c <= 233:
+                chans.add(c)
+        for b in ap.get('bssids') or []:
+            c = b.get('channel') if isinstance(b, dict) else None
+            if isinstance(c, int) and not isinstance(c, bool) and 1 <= c <= 233:
+                chans.add(c)
+        if chans:
+            e['channels'] = sorted(chans)
+        aps.append(e)
+    if not ssids and not aps:
+        return None
+    when = at if at is not None else detail.get('checked')
+    return {'v': 1, 'source': 'unifi', 'at': int(when or time.time()), 'ssids': ssids, 'aps': aps}
 
 
 def esp_sign(key, method, path, ts, nonce, body):
@@ -11182,6 +11277,20 @@ class EspRefusal(ValueError):
     def __init__(self, words, status=400, **extra):
         ValueError.__init__(self, words)
         self.status, self.extra = status, extra
+
+
+def esp_rmode_request_clean(req):
+    """(5.62.2, gateway 1.3.2) A radio mode's image asked on the gateway's page (its event radio_mode_request, or GET
+    /radio-firmware "mode_request"): {mode, variant, sha256, at} or None."""
+    if not isinstance(req, dict) or req.get('mode') not in ESP_RMODE_IDS or req.get('mode') == 'zigmon':
+        return None
+    v = req.get('variant') if isinstance(req.get('variant'), str) else ''
+    if v and not ESP_RIMG_VARIANT_RE.match(v):
+        return None
+    sha = req.get('sha256') if isinstance(req.get('sha256'), str) and re.match(r'^[0-9a-f]{64}$', req.get('sha256')) else ''
+    at = req.get('at')
+    return {'mode': req['mode'], 'variant': v, 'sha256': sha,
+            'at': int(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= at < 2 ** 40 else 0}
 
 
 def esp_version_key(text):
@@ -11888,6 +11997,10 @@ class EspGateways(object):
                         # (PROTOCOL.md 11.11) the list of what ZIGMon has: sent, kept, when; false: its firmware has none
                         'known': {'api': rt.get('known_api'), 'sent': rt.get('known_sent'), 'kept': rt.get('known_kept'),
                                   'at': rt.get('known_at')},
+                        # (PROTOCOL.md 18.5) your network for its Wi-Fi sniffer: whether it takes it, when it got it, counts
+                        'wifi_own': {'fits': self._esp_wifiown_fits(r, rt), 'api': rt.get('wifiown_api'),
+                                     'at': rt.get('wifiown_at') if rt.get('wifiown_sig') else None,
+                                     'kept': rt.get('wifiown_kept') if rt.get('wifiown_sig') else None},
                         # (5.62) its second radio's firmware (None without one)
                         'radio_fw': self._esp_rfw_gw(r, rt),
                         # (esp32 PROTOCOL.md 14.8) its radio mode and the TCP bridge (None without them)
@@ -11901,6 +12014,8 @@ class EspGateways(object):
                 'firmware': self.esp_fw_view(), 'tags': self.esp_tag_list(),
                 # (PROTOCOL.md 11.11) devices of ours a gateway hears over Bluetooth, and the notice's switch
                 'ble_known': {'notice': self.esp_ble_notice_on(), 'twins': self.esp_ble_twins()},
+                # (PROTOCOL.md 18.5) your UniFi network for the gateways' Wi-Fi sniffers
+                'wifi_own': self.esp_wifiown_view(),
                 'templates': [{'id': t['id'], 'name': t['name'], 'at': t.get('at'), 'by': t.get('by'), 'from': t.get('from'),
                                'sections': sorted(t.get('sections') or {}), 'titles': t.get('titles') or {}}
                               for t in self.esp_templates()]}
@@ -12221,6 +12336,10 @@ class EspGateways(object):
         km = h.get('known_max')
         if isinstance(km, int) and not isinstance(km, bool) and 0 < km <= 4096:
             out['known_max'] = km
+        # (PROTOCOL.md 18.5) POST /wifi-own: your network for its Wi-Fi sniffer (format 1)
+        wo = h.get('wifi_own')
+        if isinstance(wo, int) and not isinstance(wo, bool) and 1 <= wo <= 9:
+            out['wifi_own'] = wo
         # (5.62, PROTOCOL.md 5.2) store-and-forward: events it kept while ZIGMon was away
         if h.get('store_forward') is True:
             out['store_forward'] = True
@@ -13585,6 +13704,7 @@ class EspGateways(object):
                 # (PROTOCOL.md 11.11) what ZIGMon already has: after hello, and whenever it changes (at most every 30 s)
                 if not rt.get('fw_busy'):
                     self._esp_known_push_safe(row, rt)
+                    self._esp_wifiown_push_safe(row, rt)   # (PROTOCOL.md 18.5) your network, opt-in
                 if not self._esp_current(gwid, gen):
                     return
                 _s, ev = self._esp_call(row, 'GET', '/events?after=%d&wait=%d' % (after, self.ESP_WAIT_S),
@@ -13605,6 +13725,8 @@ class EspGateways(object):
                             rt['fw_api'] = None              # another firmware, perhaps: asked again
                         # (PROTOCOL.md 11.11) its list of ours went with the restart: sent again after hello
                         rt['known_api'], rt['known_try'], rt['known_sig'] = None, 0, None
+                        # (PROTOCOL.md 18.5) and the description of your network (RAM only there)
+                        rt['wifiown_api'], rt['wifiown_try'], rt['wifiown_sig'] = None, 0, None
                         if not (rt.get('fw_busy') or time.time() < (rt.get('quiet_until') or 0)):
                             self.store.add_event('device', 'ESP32 gateway %s restarted - its modules read again'
                                                  % row.get('name'), 'info', self.esp_device_id(gwid))
@@ -13632,6 +13754,9 @@ class EspGateways(object):
                     elif isinstance(one, dict) and one.get('what') == 'radio_fw_request':
                         # (5.62) ... for its radio's firmware
                         self._esp_rfw_request_event(row, one)
+                    elif isinstance(one, dict) and one.get('what') == 'radio_mode_request':
+                        # (5.62.2, gateway 1.3.2) ... for a radio mode's image of the repository
+                        self._esp_rmode_request_event(row, one)
                     elif isinstance(one, dict) and str(one.get('what') or '').endswith('_received'):
                         # (5.60, PROTOCOL.md 11.5) a code its IR or 433 MHz receiver heard: a press of
                         # the module's receiver, for the Buttons editor (and its state, when it says one)
@@ -13832,6 +13957,107 @@ class EspGateways(object):
     def esp_ble_notice_on(self):
         return self.store.get_meta('esp_ble_notice') == '1'
 
+    # -- (esp32 PROTOCOL.md 18.5) "Tell the gateways' Wi-Fi sniffers my UniFi network" ---------------------------------
+    # Off by default, an administrator's. When on, every paired gateway with the wifisniff module and a firmware that
+    # says so in hello ("wifi_own") gets the description of the user's own Wi-Fi from the UniFi controller - its WLANs
+    # and its access points' BSSIDs - so its security monitor knows the user's access points from an evil twin. Built
+    # from the controller's detail ZIGMon already reads (the same session and its lockout rules: no sign-in of its
+    # own), refreshed at least every 10 minutes while on; sent when it changes, again after the gateway restarts and
+    # every 10 minutes, at most every 30 s. Switched off, the gateways that had it get an empty one (they forget it).
+    # The addresses go to the user's own paired gateways only and are never logged (counts only).
+    ESP_WIFIOWN_EVERY_S = 30
+    ESP_WIFIOWN_REFRESH_S = 600
+
+    def esp_wifiown_on(self):
+        return self.store.get_meta('esp_wifi_own') == '1'
+
+    def esp_wifiown_set(self, on, by):
+        on = on is True
+        self.store.set_meta('esp_wifi_own', '1' if on else '0')
+        for r in self.esp_rows():
+            rt = self._esp_rt_of(r['id'])
+            rt['wifiown_try'] = 0                    # at once, on the next round
+        if on:
+            self._wifi_detail_at = 0                 # the controller's detail read again soon
+        self.store.add_event('device', 'Telling the ESP32 gateways\' Wi-Fi sniffers your UniFi network: %s (%s)'
+                             % ('on' if on else 'off', by or 'the dashboard'), 'info')
+        self.bump()
+        return {'ok': True, 'message': 'Your UniFi network for the Wi-Fi sniffers: %s' % ('on' if on else 'off')}
+
+    def _esp_wifiown_fits(self, row, rt):
+        """A gateway that takes it: its firmware says so in hello and it has the wifisniff module."""
+        hello = rt.get('hello') or {}
+        mods = {m.get('id') for m in (row.get('described') or {}).get('modules') or [] if isinstance(m, dict)}
+        return bool(hello.get('wifi_own')) and 'wifisniff' in mods and row.get('enabled', True) is not False
+
+    def _esp_wifiown_push(self, row, rt, now=None):
+        """POST /wifi-own: the description when it changed, after a restart, or every ESP_WIFIOWN_REFRESH_S; an empty
+        one once to a gateway that had it when the setting went off. At most every ESP_WIFIOWN_EVERY_S. A 404/405 is
+        remembered until the gateway restarts. True when something was sent."""
+        now = time.time() if now is None else now
+        if rt.get('wifiown_api') is False or now - (rt.get('wifiown_try') or 0) < self.ESP_WIFIOWN_EVERY_S:
+            return False
+        if not self.esp_wifiown_on():
+            if not rt.get('wifiown_sig'):
+                return False                     # nothing was sent there: nothing to take back
+            body, sig = {'v': 1, 'source': 'unifi', 'ssids': [], 'aps': []}, None
+        else:
+            if not self._esp_wifiown_fits(row, rt):
+                return False
+            body = esp_wifi_own_payload(self.wifi.get('detail'))
+            if body is None:
+                return False
+            sig = esp_hash(json.dumps({k: v for k, v in body.items() if k != 'at'}, sort_keys=True).encode('utf-8')) \
+                + ':' + str(row.get('boot') or '')
+            if sig == rt.get('wifiown_sig') and now - (rt.get('wifiown_at') or 0) < self.ESP_WIFIOWN_REFRESH_S:
+                return False
+        rt['wifiown_try'] = now
+        try:
+            _s, ans = self._esp_call(row, 'POST', '/wifi-own', body)
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['wifiown_api'] = False        # an older firmware: asked again after its next restart
+                log('ESP32 gateway %s: no Wi-Fi sniffer description (firmware without /wifi-own)' % row.get('name'), 'debug')
+            else:
+                log('ESP32 gateway %s: your network for its Wi-Fi sniffer: %s' % (row.get('name'), e.words), 'debug')
+            return False
+        ans = ans if isinstance(ans, dict) else {}
+        num = lambda k: ans.get(k) if isinstance(ans.get(k), int) and not isinstance(ans.get(k), bool) else None
+        rt.update(wifiown_api=True, wifiown_sig=sig, wifiown_at=int(now), wifiown_kept={
+            'ssids': num('ssids'), 'aps': num('aps'), 'bssids': num('bssids'), 'dropped': num('dropped'), 'cleared': num('cleared')})
+        log('ESP32 gateway %s: your network for its Wi-Fi sniffer: %d SSIDs, %d access points%s'
+            % (row.get('name'), len(body['ssids']), len(body['aps']), '' if sig else ' (forgotten: switched off)'), 'debug')
+        return True
+
+    def _esp_wifiown_push_safe(self, row, rt):
+        try:
+            return self._esp_wifiown_push(row, rt)
+        except Exception as e:                           # noqa: BLE001 - the long poll goes on
+            log('ESP32 gateway %s: your network for its Wi-Fi sniffer: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+            return False
+
+    def esp_wifiown_view(self):
+        """For Settings: the switch, what the controller gave (counts), which gateways take it and which got it."""
+        detail = self.wifi.get('detail') or {}
+        body = esp_wifi_own_payload(detail) if detail else None
+        try:
+            cfg = self.wifi_config()
+        except Exception:                                # noqa: BLE001
+            cfg = {}
+        fits, reached, last = 0, 0, None
+        for r in self.esp_rows():
+            rt = self._esp_rt_of(r['id'])
+            if self._esp_wifiown_fits(r, rt):
+                fits += 1
+                if rt.get('wifiown_api') and rt.get('wifiown_sig') and rt.get('wifiown_at'):
+                    reached += 1
+                    last = max(last or 0, rt['wifiown_at'])
+        return {'on': self.esp_wifiown_on(), 'unifi': bool(cfg.get('enabled') and cfg.get('host')),
+                'read_at': int(detail['checked']) if detail.get('checked') else None,
+                'ssids': len(body['ssids']) if body else 0, 'aps': len(body['aps']) if body else 0,
+                'bssids': sum(1 + len(a.get('bssids') or []) for a in body['aps']) if body else 0,
+                'gateways': fits, 'reached': reached, 'pushed_at': last}
+
     def esp_ble_notice_set(self, on, by):
         self.store.set_meta('esp_ble_notice', '1' if on is True else '0')
         self.__dict__['_esp_notice_last'] = None
@@ -13963,6 +14189,8 @@ class EspGateways(object):
             return self.esp_tag_rooms_set(body.get('tag'), body.get('on'), body.get('name'), by)   # (5.62)
         if act == 'ble_notice':
             return self.esp_ble_notice_set(body.get('on'), by)                                     # (PROTOCOL.md 11.11)
+        if act == 'wifi_own':
+            return self.esp_wifiown_set(body.get('on'), by)                                        # (PROTOCOL.md 18.5)
         if act == 'fw_notes':
             return self.esp_fw_notes(str(body.get('fw') or ''), body.get('notes'), by)
         if act == 'fw_settings':
@@ -13985,6 +14213,9 @@ class EspGateways(object):
                 raise EspRefusal('type REPLACE to switch the gateways\' radios to %s' % self._esp_rmode_words(None, img), 400,
                                  confirm_required=True)
             return self.esp_fw_start(ids() or ([gwid] if gwid else []), fid, by or 'the dashboard', kind='rmode')
+        if act == 'fw_dismiss':
+            # (5.62.2) a finished update or switch cleared from the Firmware section: its record only, nothing else
+            return self.esp_fw_dismiss(str(body.get('batch') or ''), by)
         if act == 'fw_cancel':
             return self.esp_fw_cancel(str(body.get('batch') or '') or None, gwid if ESP_ID_RE.match(gwid) else None, by)
         if act == 'config_bulk':
@@ -14102,7 +14333,7 @@ class EspGateways(object):
         if act == 'log':
             return self.esp_log(gwid, body.get('lines') or 200)
         raise ValueError('action is one of probe, pair, detect, use, forget_entity, room, tag_rooms, rename, enable, disable, unpair, delete, '
-                         'reconnect, address, refind, identify, module, fw_update, fw_cancel, fw_rollback, fw_delete, fw_notes, fw_settings, rmode_switch, '
+                         'reconnect, address, refind, identify, module, fw_update, fw_cancel, fw_dismiss, fw_rollback, fw_delete, fw_notes, fw_settings, rmode_switch, '
                          'config_get, config_set, config_bulk, template_save, template_apply, template_import, '
                          'template_export, template_delete, reboot, ntp_sync, factory_reset, password, log, '
                          'radio_mode, radio_mode_read, radio_reset, radio_allow')
@@ -14501,7 +14732,7 @@ class EspGateways(object):
                                  % (fw['version'], esp_fw_for(fw), key, esp_words(by, 60) or 'somebody',
                                     (' - in place of %s' % ', '.join(gone)) if gone else ''), 'info')
             log('ESP32 gateway firmware %s (%s) fetched from GitHub' % (fw['version'], esp_fw_for(fw)))
-        if added or radio_added:
+        if added or radio_added or img_added:           # (5.62.2) a radio mode's image too: the gateways list it
             self._esp_fw_offer_all()
         if added or radio_added or img_added:
             self.bump()
@@ -14745,6 +14976,9 @@ class EspGateways(object):
             elif kind == 'radio':
                 target = self._esp_rfw_target(r)
                 cur = (((rt.get('rfw_state') or {}).get('running') or {}).get('version')) or ''
+                other = self._esp_rmode_other(r, rt)
+                if other:                                      # (5.62.2) installing ZIGMon radio switches its mode
+                    cur = ''
                 if not target:
                     wrong.append('%s has no second radio whose firmware it takes' % name)
                 elif target != fw['target'] or self._esp_board(r) != fw['board']:
@@ -14768,6 +15002,8 @@ class EspGateways(object):
                 if not other.get('valid') or not other.get('version'):
                     raise EspRefusal('%s holds no earlier firmware to go back to' % name, 409)
                 to = other['version']
+            if kind == 'radio' and other:
+                cur = other['words']
             items.append({'gw': r['id'], 'name': name, 'state': 'queued', 'progress': 0, 'from': cur or '', 'to': to,
                           'error': '', 'started': None, 'ended': None, 'sent': 0})
         if wrong and kind == 'rmode':
@@ -14806,6 +15042,34 @@ class EspGateways(object):
         return {'ok': True, 'batch': self._esp_fw_batch_view(batch),
                 'message': '%s for %s - %s' % (what, ', '.join(i['name'] for i in items),
                                                'one at a time' if len(items) > 1 else 'started')}
+
+    ESP_FW_DISMISSED_MOST = 64
+
+    def _esp_fw_dismissed(self):
+        """(5.62.2) The ids of the finished jobs an administrator cleared (kept in the store, the newest last)."""
+        try:
+            ids = json.loads(self.store.get_meta('esp_fw_dismissed') or '[]')
+        except ValueError:
+            ids = []
+        return [str(x) for x in ids if isinstance(x, str) and re.match(r'^[0-9a-f]{1,32}$', x)] if isinstance(ids, list) else []
+
+    def esp_fw_dismiss(self, bid, by=''):
+        """(5.62.2) Clear a finished firmware update, radio update or radio mode switch from the page: its record is
+        marked dismissed (kept so, in the store, across a reload); its firmware files, the events and the gateways'
+        own last outcome stay. A job still running is refused - cancel it first."""
+        b = next((x for x in self._esp_fwq()['batches'] if x['id'] == bid), None) if bid else None
+        if b is None:
+            raise ValueError('no such update')
+        if not b['done']:
+            raise EspRefusal('it is still running - cancel it first, or let it end', 409)
+        with self._esp_lock:
+            b['dismissed'] = True
+            ids = [x for x in self._esp_fw_dismissed() if x != bid] + [bid]
+            self.store.set_meta('esp_fw_dismissed', json.dumps(ids[-self.ESP_FW_DISMISSED_MOST:]))
+        log('ESP32 gateways: the finished %s cleared by %s' % ({'radio': 'radio update', 'rmode': 'radio mode switch'}.get(
+            b['kind'], 'update'), esp_words(by, 60) or 'somebody'))
+        self.bump()
+        return {'ok': True, 'message': 'Cleared', 'firmware': self.esp_fw_view()}
 
     def esp_fw_cancel(self, bid=None, gwid=None, by=''):
         """Cancel: what is still queued is not done; the one being sent is abandoned (abort) as long
@@ -15130,7 +15394,7 @@ class EspGateways(object):
             # (5.62) its radio's firmware, when that switch is on: the newest for its radio, never a downgrade
             target = self._esp_rfw_target(r) if s['radio_auto'] else None
             rst = rt.get('rfw_state') or {}
-            if target and rst.get('module_on') and (rst.get('running') or {}).get('version'):
+            if target and rst.get('module_on') and (rst.get('running') or {}).get('version') and not self._esp_rmode_other(r, rt):
                 rfw = self._esp_rfw_newest(target, self._esp_board(r), rst['running']['version'])
                 if rfw is not None and time.time() - tried.get((r['id'], rfw['id']), 0) >= 86400:
                     tried[(r['id'], rfw['id'])] = time.time()
@@ -15148,7 +15412,7 @@ class EspGateways(object):
             out.append(self.esp_fw_start(gws, fid, 'the automatic update'))
         return out
 
-    def _esp_fw_batch_view(self, b):
+    def _esp_fw_batch_view(self, b, dismissed=None):
         items = []
         for it in b['items']:
             one = {k: it.get(k) for k in ('gw', 'name', 'state', 'progress', 'from', 'to', 'error', 'started', 'ended', 'sent')}
@@ -15157,7 +15421,9 @@ class EspGateways(object):
             items.append(one)
         out = {'id': b['id'], 'kind': b['kind'], 'fw': b['fw'], 'version': b['version'], 'chip': b['chip'], 'target': b.get('target') or '',
                'board': b.get('board') or '', 'origin': b['origin'], 'at': b['at'], 'downgrade': b['downgrade'], 'done': b['done'],
-               'ended': b.get('ended'), 'cancel': bool(b['cancel']), 'items': items}
+               'ended': b.get('ended'), 'cancel': bool(b['cancel']), 'items': items,
+               # (5.62.2) a finished one an administrator cleared from the page (fw_dismiss)
+               'dismissed': bool(b['done'] and (b.get('dismissed') or (dismissed is not None and b['id'] in dismissed)))}
         if b['kind'] == 'rmode':                               # (14.8) a radio mode's image
             out.update({k: b.get(k) or '' for k in ('mode', 'mode_label', 'variant', 'variant_label', 'product')})
         return out
@@ -15187,13 +15453,14 @@ class EspGateways(object):
                       signed_by=fw.get('signed_by') if fw.get('origin') == 'github' else None) for fw in self.esp_rfw_repo()]
         # (esp32 PROTOCOL.md 14.8) the radio modes' third-party images: radio images too, for the SLZB board only; running
         # on the gateways whose GET /radio-mode says that mode runs that image (its variant and version)
-        rimg_run = self._esp_rimg_running()
+        rimg_run, rimg_assumed = self._esp_rimg_running()
         radio += [dict({k: fw.get(k) for k in ('id', 'kind', 'version', 'target', 'board', 'product', 'size', 'sha256', 'notes',
                                                'uploaded_at', 'uploaded_by', 'mode', 'image_kind', 'name', 'license', 'variant',
                                                'variant_label')},
                        target_name=ESP_RADIO_NAMES.get(fw['target'], fw['target']), board_name=esp_board_name(fw['board']),
                        mode_label=ESP_RMODE_LABELS[fw['mode']], third_party=True, built_by=fw.get('built_by') or '',
-                       running_on=rimg_run.get(fw['id']) or [], origin='github', signed_by=fw.get('signed_by'))
+                       running_on=rimg_run.get(fw['id']) or [], running_assumed=rimg_assumed.get(fw['id']) or [],
+                       origin='github', signed_by=fw.get('signed_by'))
                   for fw in self.esp_rimg_repo()]
         return {'repo': repo, 'radio': radio, 'radio_targets': dict(ESP_RADIO_TARGETS), 'radio_names': dict(ESP_RADIO_NAMES),
                 'radio_most': ESP_RADIO_MOST, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(),
@@ -15202,7 +15469,8 @@ class EspGateways(object):
                            'radio': gh.get('radio') if isinstance(gh.get('radio'), list) else [],
                            'radio_images': gh.get('radio_images') if isinstance(gh.get('radio_images'), list) else [],
                            'core': gh.get('core') or '', 'libs': gh.get('libs') or {}},
-                'batches': [self._esp_fw_batch_view(b) for b in self._esp_fwq()['batches']][::-1],
+                'batches': [self._esp_fw_batch_view(b, dis) for dis in [set(self._esp_fw_dismissed())]
+                            for b in self._esp_fwq()['batches']][::-1],
                 'most': ESP_FW_MOST, 'chips': list(ESP_FW_CHIPS), 'boards': dict(ESP_FW_BOARD_NAMES)}
 
     # -- (5.62, esp32 PROTOCOL.md 14.7) the second radio's firmware: the radio images of the repository --
@@ -15482,23 +15750,77 @@ class EspGateways(object):
         return {'ok': True, 'message': '%s %s deleted' % (img['product'], img['version'])}
 
     def _esp_rimg_running(self):
-        """{image id: [gateway names]} - the repository's radio mode image each gateway runs, as its GET /radio-mode last
-        said (read after every hello): its mode, and the image the last switch installed for it - matched by board, mode,
-        variant ("" the standard build) and version. A gateway that says no image, or none with a version (an upload, a
-        firmware from before radio modes), or whose EFR32 does not run the mode's firmware, is on no row."""
-        out, repo = {}, self.esp_rimg_repo()
+        """{image id: [gateway names]} and {image id: [the names of those only assumed running]} - the repository's radio
+        mode image each gateway runs, as its GET /radio-mode last said (read after every hello): _esp_rimg_match. A gateway
+        whose EFR32 does not run the mode's firmware, or whose reading names no image of the repository, is on no row."""
+        out, assumed, repo = {}, {}, self.esp_rimg_repo()
         for r in self.esp_rows():
             st = self._esp_rt_of(r['id']).get('rmode_state') or {}
-            im = st.get('image') or {}
-            if st.get('mode') not in ESP_RIMG_KINDS or not im.get('version') or \
-                    st.get('mode_state') in ('needs_image', 'bootloader', 'no_answer'):
-                continue
-            board = self._esp_board(r)
-            img = next((x for x in repo if x['mode'] == st['mode'] and x['board'] == board and x['variant'] == (im.get('variant') or '')
-                        and x['version'] == im['version']), None)
+            img = self._esp_rimg_match(r, st, repo)
             if img is not None:
                 out.setdefault(img['id'], []).append(r.get('name') or r['id'])
-        return out
+                if st.get('mode_state') == 'assumed':
+                    assumed.setdefault(img['id'], []).append(r.get('name') or r['id'])
+        return out, assumed
+
+    def _esp_rimg_match(self, row, st, repo=None):
+        """(5.62.2) The repository's image a gateway's radio runs, from its GET /radio-mode (st): its board and mode, then the
+        build - the SHA-256 or the file's name when it gives them, else its variant ("" the standard build; a variant named
+        in the file's name when it says none) - then the version (the image's, else the one its detail or file name
+        carries: a router installed from its own page or from a pin not yet looked at records none). A router whose console
+        is silent is "assumed" running: it counts. Without a version, or without any image record, it is the one image left
+        for that mode and build, or none (never a guess between two). None while the EFR32 does not run the mode's firmware."""
+        st = st or {}
+        mode = st.get('mode')
+        if mode not in ESP_RIMG_KINDS or st.get('mode_state') in ('needs_image', 'bootloader', 'no_answer'):
+            return None
+        board = self._esp_board(row)
+        cands = [x for x in (self.esp_rimg_repo() if repo is None else repo) if x['mode'] == mode and x['board'] == board]
+        if not cands:
+            return None
+        im = st.get('image') or {}
+        sha = str(im.get('sha256') or '').lower()
+        if sha:
+            hit = [x for x in cands if x['sha256'] == sha]
+            return hit[0] if hit else None
+        fname = str(im.get('file') or '')
+        if fname:
+            hit = [x for x in cands if fname in (x.get('name'), x.get('file')) and im.get('version') in (None, '', x['version'])]
+            if hit:
+                return hit[0]
+        if st.get('image'):
+            variant = im.get('variant') or ''
+            if not variant and fname:                      # its file's name says the build: "..._64children_8.0.3.0_..."
+                variant = next((x['variant'] for x in cands if x['variant'] and
+                                re.search(r'(?:^|[_.-])%s(?:[_.-]|$)' % re.escape(x['variant']), fname, re.I)), '')
+            cands = [x for x in cands if x['variant'] == variant]
+        version = im.get('version') or ''
+        if not version:
+            m = re.search(r'(?<![0-9.])([0-9]{1,4}(?:\.[0-9]{1,4}){2,3})(?![0-9.])', '%s %s' % (st.get('detail') or '', fname))
+            version = m.group(1) if m else ''
+        if version:
+            hit = [x for x in cands if x['version'] == version]
+            if not hit and version.count('.') == 2:        # "8.0.3" said by a console, "8.0.3.0" in the repository
+                hit = [x for x in cands if x['version'] == version + '.0']
+            return hit[0] if len(hit) == 1 else None
+        return cands[0] if len(cands) == 1 else None
+
+    def _esp_rmode_other(self, row, rt):
+        """(5.62.2) The radio mode a gateway's EFR32 runs instead of ZIGMon radio, from its GET /radio-mode - None while it
+        runs ZIGMon radio (or says nothing). {mode, label, variant, variant_label, version, mode_state, words}: words as the
+        page says it, "Zigbee router (EmberZNet) · 64 children"; the build and version from the repository's image it
+        runs when the reading itself names none."""
+        st = rt.get('rmode_state') or {}
+        if not self._esp_rmode_ok(row) or st.get('mode') not in ESP_RIMG_KINDS:
+            return None
+        im = st.get('image') or {}
+        img = self._esp_rimg_match(row, st) or {}
+        variant = im.get('variant') or img.get('variant') or ''
+        vlabel = (im.get('variant_label') or img.get('variant_label') or variant) if variant else ''
+        return {'mode': st['mode'], 'label': ESP_RMODE_LABELS[st['mode']], 'variant': variant, 'variant_label': vlabel,
+                'version': im.get('version') or img.get('version') or '', 'image_id': img.get('id'),
+                'mode_state': st.get('mode_state') or '',
+                'words': ESP_RMODE_LABELS[st['mode']] + (' \u00b7 ' + vlabel if vlabel else '')}
 
     @staticmethod
     def _esp_rmode_words(st, img=None):
@@ -15704,13 +16026,22 @@ class EspGateways(object):
         versions = [{'version': fw['version'], 'target': fw['target'], 'board': fw['board'], 'size': fw['size'], 'sha256': fw['sha256'],
                      'notes': fw.get('notes') or ''} for fw in self.esp_rfw_repo() if fw['target'] == target and fw['board'] == board][:20]
         rt = self._esp_rt_of(row['id'])
+        # (5.62.2, gateway 1.3.2) the radio modes' images of the repository this gateway takes from ZIGMon (as _esp_rimg_for
+        # picks them: its hello says radio_mode_images, a variant only with radio_mode_variants): listed on its EFR32 page,
+        # sent when asked there (radio_mode_request). An older gateway ignores the key.
+        images = [{'mode': r['mode'], 'variant': r['variant'], 'variant_label': (r['variant_label'] or r['variant'])[:31] if r['variant'] else '',
+                   'product': r['product'], 'version': r['version'], 'target': r['target'], 'board': r['board'], 'size': r['size'],
+                   'sha256': r['sha256']}
+                  for r in self.esp_rimg_repo() if r['board'] == board and r['target'] == target
+                  and (self._esp_rimg_for(row, r['mode'], r['variant']) or {}).get('id') == r['id']][:8]
         try:
-            self._esp_call(row, 'POST', '/radio-firmware/offer', {'versions': versions})
+            self._esp_call(row, 'POST', '/radio-firmware/offer', {'versions': versions, 'images': images})
         except EspError as e:
             if e.status in (404, 405):
                 rt['rfw_api'] = False
             return False
-        rt['rfw_offered'] = {'at': int(time.time()), 'versions': [v['version'] for v in versions]}
+        rt['rfw_offered'] = {'at': int(time.time()), 'versions': [v['version'] for v in versions],
+                             'images': ['%s%s %s' % (i['mode'], ':' + i['variant'] if i['variant'] else '', i['version']) for i in images]}
         return True
 
     def _esp_rfw_read(self, row):
@@ -15744,6 +16075,9 @@ class EspGateways(object):
         rt['rfw_state'] = st
         if st['request']:
             self._esp_rfw_requested(row, st['request'])
+        mreq = esp_rmode_request_clean(f.get('mode_request'))   # (5.62.2) a radio mode's image asked on its page
+        if mreq:
+            self._esp_rmode_requested(row, mreq)
         return st
 
     def _esp_rfw_requested(self, row, req):
@@ -15775,6 +16109,45 @@ class EspGateways(object):
             self.store.add_event('device', 'ESP32 gateway %s: radio firmware %s failed: %s' % (name, fw['version'], e), 'warn', dev)
             return None
 
+    def _esp_rmode_requested(self, row, req):
+        """(5.62.2, gateway 1.3.2) Install… of a radio mode's image from ZIGMon, pressed on the gateway's EFR32 page (the typed
+        REPLACE given there): ZIGMon sends the repository's image of that mode and variant as a switch from the dashboard
+        does (esp_radio_mode, source zigmon) - only when install requests from gateways are allowed, only the image the
+        gateway was offered (the same SHA-256), once per request."""
+        key = 'rmode:%s:%s:%s@%s' % (req['mode'], req['variant'], req['sha256'][:12], req['at'])
+        rt = self._esp_rt_of(row['id'])
+        if (self.esp_row(row['id']) or {}).get('rmode_req_seen') == key or rt.get('rmode_req_seen') == key:
+            return None
+        rt['rmode_req_seen'] = key
+        self._esp_change(row['id'], rmode_req_seen=key)
+        name = row.get('name') or row['id']
+        dev = self.esp_device_id(row['id'])
+        words = '%s%s' % (ESP_RMODE_LABELS.get(req['mode'], req['mode']), ' (%s)' % req['variant'] if req['variant'] else '')
+        if not self.esp_fw_settings()['allow_requests']:
+            self.store.add_event('device', 'ESP32 gateway %s asked for %s from its own page - ignored: install requests from gateways '
+                                 'are not allowed' % (name, words), 'info', dev)
+            return None
+        img = self._esp_rimg_for(row, req['mode'], req['variant'])
+        if img is None or (req['sha256'] and img['sha256'] != req['sha256']):
+            self.store.add_event('device', 'ESP32 gateway %s asked for %s from its own page - %s' % (
+                name, words, 'not in the repository for its board' if img is None else 'the repository holds another image of it now'), 'warn', dev)
+            return None
+        self.store.add_event('device', 'ESP32 gateway %s asked for %s %s from its own page - sent' % (name, words, img['version']), 'info', dev)
+        try:
+            return self.esp_radio_mode(row['id'], req['mode'], 'zigmon', 'REPLACE', by='the gateway %s itself (asked on its own page)' % name,
+                                       variant=req['variant'])
+        except (ValueError, EspError) as e:
+            self.store.add_event('device', 'ESP32 gateway %s: %s not sent: %s' % (name, words, getattr(e, 'words', None) or e), 'warn', dev)
+            return None
+
+    def _esp_rmode_request_event(self, row, one):
+        try:
+            req = esp_rmode_request_clean(one.get('request'))
+            if req:
+                self._esp_rmode_requested(row, req)
+        except Exception as e:                           # noqa: BLE001
+            log('ESP32 gateway %s: a radio mode request: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'warn')
+
     def _esp_rfw_request_event(self, row, one):
         try:
             req = one.get('request') if isinstance(one.get('request'), dict) else None
@@ -15800,8 +16173,9 @@ class EspGateways(object):
         if st['state'] != 'idle':
             return self._esp_fw_end(batch, it, 'failed', 'its radio is busy (%s) - try again later' % st['state'])
         cur = (st['running'] or {}).get('version') or ''
-        it['from'] = cur or (st['running'] or {}).get('label') or ''
-        if cur == fw['version']:
+        other = self._esp_rmode_other(row, rt)               # (5.62.2) another radio mode runs: what it leaves, in words
+        it['from'] = (other or {}).get('words') or cur or (st['running'] or {}).get('label') or ''
+        if cur == fw['version'] and not other:
             return self._esp_fw_end(batch, it, 'skipped', 'its radio runs %s already' % cur)
         down = bool(cur) and esp_version_key(fw['version']) < esp_version_key(cur)
         if down and not batch['downgrade']:
@@ -15890,7 +16264,10 @@ class EspGateways(object):
         st = rt.get('rfw_state') or {}
         board = self._esp_board(row)
         cur = (st.get('running') or {}).get('version')
-        newer = self._esp_rfw_newest(target, board, cur) if cur else self._esp_rfw_newest(target, board)
+        # (5.62.2) its EFR32 runs another radio mode (a Zigbee router, a coordinator, a Thread RCP): ZIGMon radio does not
+        # run, so nothing of it is older - installing it is a switch of the mode, never offered as an update
+        other = self._esp_rmode_other(row, rt)
+        newer = None if other else self._esp_rfw_newest(target, board, cur) if cur else self._esp_rfw_newest(target, board)
         job = None
         for b in self._esp_fwq()['batches'][::-1]:
             if b.get('kind') != 'radio':
@@ -15905,6 +16282,7 @@ class EspGateways(object):
                 'module_on': st.get('module_on'), 'state': st.get('state'), 'builtin': st.get('builtin'), 'kept': st.get('kept'),
                 'request': st.get('request'), 'last_install': st.get('last'),
                 'update': newer['version'] if newer else None, 'update_id': newer['id'] if newer else None, 'job': job,
+                'other_mode': other,
                 'last': row.get('rfw_last'), 'offered': (rt.get('rfw_offered') or {}).get('versions')}
 
     # -- (esp32 PROTOCOL.md 14.8) the EFR32's radio modes: ZIGMon radio, a Zigbee coordinator / router, a Thread RCP --
@@ -15941,6 +16319,8 @@ class EspGateways(object):
             return None
         host = esp_address(row.get('address') or '')[0]
         out = dict(st)
+        # (5.62.2) the mode it runs in place of ZIGMon radio, its build and version filled in from the repository's image
+        out['running'] = self._esp_rmode_other(row, rt)
         cur = next((m for m in st['modes'] if m['id'] == st['mode']), None)
         b = st.get('bridge') or {}
         if cur and cur.get('bridge'):
@@ -24636,6 +25016,32 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         on = all(known) and (any(flips) if flips else True)
         return on, sum(1 for k in known if k) + sum(1 for f in flips if f), len(known) + len(flips)
 
+    def _deck_scene_power(self, sc):
+        """(for Stream Deck 1.3.5) [item id, watts or None] for every socket and Zigbee switch a scene
+        switches - whatever it does to it. Kept as the state's private _power: each deck is told only
+        the sum of those it may see (deck_state_view), as power_w. A Zigbee device's watts are counted
+        once, under its first switch."""
+        out, seen, devices = [], set(), set()
+        for a in sc.get('actions') or []:
+            if not isinstance(a, dict):
+                continue
+            for t in self._binding_targets(str(a.get('target') or '')):
+                if t[0] == 'plug':
+                    iid = t[1].name
+                    flat = t[1].flat or (self.live.get(t[1].device_id) or {}).get('payload') or {}
+                    w = numeric(flat.get('switch.apower')) if 'switch.apower' in flat else None
+                elif t[0] == 'zb' and self.ZB_STATE_RE.match(t[2]):
+                    iid = 'zb:%s:%s' % (t[1], t[2])
+                    w = None if t[1] in devices else self.latest_value(t[1], 'power')
+                    devices.add(t[1])
+                else:
+                    continue
+                if iid in seen:
+                    continue
+                seen.add(iid)
+                out.append([iid, w])
+        return out[:200]
+
     def _deck_house_items(self, rooms):
         """Everything but the Zigbee targets and the readings: sockets, heating, scenes and the rest."""
         out = []
@@ -24717,10 +25123,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                     on, same, members = self._deck_scene_state(sc)
                 except Exception:                            # noqa: BLE001
                     on, same, members = None, 0, 0
+                try:
+                    power = self._deck_scene_power(sc)       # (for Stream Deck 1.3.5) its devices' watts
+                except Exception:                            # noqa: BLE001
+                    power = []
                 add('scene:%s' % sc['id'], str(sc.get('name') or sc['id']), 'scene', 'scene', 'scenes',
                     ['run', 'toggle', 'on', 'off'], on=on,
                     vtext=None if on is None else ('on' if on else 'off'),
-                    extra={'members': members, 'as_set': same},
+                    extra={'members': members, 'as_set': same, '_power': power},
                     online=sc.get('enabled', True) is not False)
         for sq in self.sequences() or []:
             if sq.get('id'):
@@ -26058,13 +26468,23 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
 
     @classmethod
     def deck_state_view(cls, item_id, state, visible_ids=None):
-        """A state as one deck is shown it: of a room's items only how many it may see."""
+        """A state as one deck is shown it: of a room's items only how many it may see; (for Stream Deck
+        1.3.5) of a scene's devices only the watts of those it may see, summed as power_w (None when
+        none of them says)."""
         out = dict(state)
         attrs = out.get('attrs')
         if isinstance(attrs, dict) and '_members' in attrs:
             attrs = dict(attrs)
             attrs.pop('_members', None)
             attrs['members_n'] = len(cls.deck_members(state, visible_ids) or [])
+            out['attrs'] = attrs
+        if isinstance(attrs, dict) and '_power' in attrs:
+            attrs = dict(attrs)
+            got = attrs.pop('_power', None)
+            watts = [w for m, w in (got if isinstance(got, list) else [])
+                     if (visible_ids is None or m in visible_ids)
+                     and isinstance(w, (int, float)) and not isinstance(w, bool)]
+            attrs['power_w'] = round(sum(watts), 1) if watts else None
             out['attrs'] = attrs
         return out
 
@@ -26496,7 +26916,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             if flips and ((action == 'on' and on is True) or (action == 'off' and on is False)):
                 # (5.59.6) already as asked: running a toggling scene now would undo it
                 now = next((it for it in self.deck_items() if it['id'] == iid), item)
-                return 200, {'ok': True, 'said': '%s is already %s' % (item['name'], action), 'state': dict(now['state'])}
+                seen = {x['id'] for x in self.deck_shown(caps, True)}     # (1.3.5) as every state is shown
+                return 200, {'ok': True, 'said': '%s is already %s' % (item['name'], action),
+                             'state': self.deck_state_view(iid, now['state'], seen)}
             if flips and not any(want for _, want in self._deck_scene_members(sc)):
                 # (5.59.6) a scene that toggles: toggle, on (from off) and off (from on) all run it, as its button does
                 do, words = 'on', 'ran %s' % item['name']
@@ -26546,7 +26968,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             t.daemon = True
             t.start()
         now = next((it for it in self.deck_items() if it['id'] == iid), item)
-        return 200, {'ok': True, 'said': said, 'state': dict(now['state'])}
+        seen = {x['id'] for x in self.deck_shown(caps, True)}     # (for Stream Deck 1.3.5) as every state is shown
+        return 200, {'ok': True, 'said': said, 'state': self.deck_state_view(iid, now['state'], seen)}
 
     # -- (5.59.4) what the summaries do --
     def _deck_timer_cancel(self, target):
@@ -39637,6 +40060,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         device that is happiest with one, which is how a box comes to answer
         429. One read per box per burst is plenty: it carries every socket."""
         host = str((p.cfg or {}).get('host') or p.name)
+        switched_at = float(getattr(p, 'output_at', 0) or 0)
         with self._confirm_guard:
             due = self._confirm_due.get(host, 0.0)
             if time.time() < due:
@@ -39654,8 +40078,40 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             with self._confirm_guard:
                 self._confirm_due[host] = time.time() + 1.5
             self.poll_plug(p, force=True)
+            self._settle_poll(p, host, switched_at)
         except Exception as e:
             log('%s: confirming poll failed: %s' % (p.name, e), 'debug')
+
+    # How long after its relay a socket's meter says the new load (a Shelly measures over about a second).
+    PLUG_SETTLE_S = 2.0
+
+    def _settle_poll(self, p, host, switched_at):
+        """One more read of the box, once its meter has caught up with its relay
+        (after 5.62.1, for Stream Deck 1.3.5).
+
+        The confirming read goes a third of a second after the switch: the relay is
+        right by then, the watts are not - a Shelly's meter measures over about a
+        second, so a lamp just switched on still read 0 W (and one just switched
+        off its old watts). Nothing read it again until the next round of polls,
+        plug_poll_interval (15 s) later, and the dashboard and the Stream Deck key
+        showed a lit lamp at "0 W" all that while. So when what the read says does
+        not fit the relay - on at nothing, or off and still drawing - the box is
+        read once more, PLUG_SETTLE_S after the switch. Never more than that one:
+        no read at all when the watts already fit, or the socket says none, or it
+        was switched again meanwhile (that switch has its own reads)."""
+        w = numeric((p.flat or {}).get('switch.apower'))
+        if w is None or p.output not in (0, 1) or (w >= 0.5) == (p.output == 1):
+            return
+        wait = switched_at + self.PLUG_SETTLE_S - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        waited = 0.0
+        while ShellyRPC.commanding(host, 1.1) and waited < 4.0:
+            time.sleep(0.1)
+            waited += 0.1
+        if float(getattr(p, 'output_at', 0) or 0) != switched_at:
+            return
+        self.poll_plug(p, force=True)
 
     ACL_FILE = '/etc/mosquitto/acl'
 
@@ -59025,6 +59481,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 elif ap.get('name') and ap['name'] not in str(held.get('seen_by') or ''):
                     held['seen_by'] = '%s, %s' % (held.get('seen_by'), ap['name'])
             for net in seen.get('networks') or []:
+                # (esp32 PROTOCOL.md 18.5) the BSSID it broadcasts this network from
+                if net.get('bssid') and not any(b.get('bssid') == net['bssid'] for b in ap.get('bssids') or []):
+                    ap.setdefault('bssids', []).append({'bssid': net['bssid'], 'ssid': str(net.get('name') or '')[:32],
+                                                        'channel': net.get('channel')})
                 if net.get('clients'):
                     per_ssid[net['name']] = per_ssid.get(net['name'], 0) + int(net['clients'])
         for ssid in detail.get('ssids') or []:
@@ -59226,6 +59686,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                     self.wifi_poll_once(cfg)
                     # the detail is for looking at, so it comes round rarely
                     every = int(numeric(cfg.get('detail_s')) or 180)
+                    if self.esp_wifiown_on():            # (esp32 PROTOCOL.md 18.5) the gateways' description fresh
+                        every = min(every, self.ESP_WIFIOWN_REFRESH_S) if every > 0 else self.ESP_WIFIOWN_REFRESH_S
                     if every and time.time() - self._wifi_detail_at >= every:
                         self._wifi_detail_at = time.time()
                         try:

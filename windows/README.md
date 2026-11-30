@@ -67,7 +67,10 @@ failed: <reason>"). While an update waits (automatic updates off) or is being
 installed, the tray menu shows it as one highlighted row at the top - "Update to
 1.x.y ready - Install". Otherwise (1.4.5, as before 1.4.4) the tray menu has
 **Check for updates**, above Settings..., with how the last check went at its
-right end; with automatic updates on, what it finds installs. A ZIGMon from before
+right end; with automatic updates on, what it finds installs. Since 1.4.6 the
+menu stays open after the click, as before 1.4.4: the row's glyph turns while
+ZIGMon is asked, then shows the result with a coloured dot (green up to date,
+red failed) and the result in words under the row. A ZIGMon from before
 updates (no `app` in hello) is asked only from "Check now", and its "not known"
 answers count as "no updates".
 

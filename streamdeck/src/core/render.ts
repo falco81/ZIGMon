@@ -10,6 +10,7 @@ import {
   type NameFit, type TextRole, type TextScale,
 } from "./svg.js";
 import { seriesScale, type Quantity } from "./scale.js";
+import { keyGlyph } from "./glyphs.js";
 import { graph, type Face, type Info } from "./themes.js";
 
 /**
@@ -211,7 +212,8 @@ export function controlBody(m: ControlModel, o: ClassicOpts = {}): { body: strin
   // a lock's "locked" / "unlocked" is already the word: not said twice
   const value = !busy && i.detail && m.on !== null && m.valueText && m.online && m.kind !== "lock" ? m.valueText : "";
   const off = !active && m.online ? o.offAccent : undefined;
-  let body = (i.icon ? tile(look.icon, look.accent, active, 14, 14, 46, off) : "") + badges({ online: m.online, battery: m.battery, hold: m.hold, allowed: m.allowed, taken: m.taken }, i.battery);
+  // (1.3.5) the glyph: the key's own icon when one is chosen (glyphs.ts), else its kind's
+  let body = (i.icon ? tile(keyGlyph(look.icon, active), look.accent, active, 14, 14, 46, off) : "") + badges({ online: m.online, battery: m.battery, hold: m.hold, allowed: m.allowed, taken: m.taken }, i.battery);
   // the state: a pill with a dot, then the value if there is one
   if (i.state || value) {
     const both = !!value && i.state;
@@ -301,7 +303,7 @@ export function renderReading(m: ReadingModel, o: ClassicOpts = {}): string {
   const i = o.info ?? SHOW_ALL;
   const T = o.ts ?? ONE;
   if (!i.detail) m = { ...m, trend: null };
-  let body = i.icon ? iconEl(m.icon, 14, 14, 20, m.accent, 2) : "";
+  let body = i.icon ? iconEl(keyGlyph(m.icon, m.lit === true), 14, 14, 20, m.accent, 2) : "";
   const ls = sized(T, "name", 13.5, 18), ly = 29 + (ls - 13.5) * 0.6;
   // (1.3) a bigger icon moves the name over
   const nx = i.icon ? 40 + ig(20) : 14;
@@ -392,7 +394,7 @@ export function renderThermostat(m: ThermoModel, o: ClassicOpts = {}): string {
     const ang = ((a0 + (a1 - a0) * f(m.current) - 90) * Math.PI) / 180;
     body += `<circle cx="${n(cx + (r - 15) * Math.cos(ang))}" cy="${n(cy + (r - 15) * Math.sin(ang))}" r="2.6" fill="${P.dim}"/>`;
   }
-  if (i.icon) body += m.heating ? iconEl("flame", 62, 26, 20, heat, 2) : cool ? iconEl("snow", 62, 26, 20, P.info, 2) : iconEl("thermo", 62, 26, 20, off ?? P.muted, 2);
+  if (i.icon) body += m.heating ? iconEl(keyGlyph("flame", true), 62, 26, 20, heat, 2) : cool ? iconEl(keyGlyph("snow", true), 62, 26, 20, P.info, 2) : iconEl(keyGlyph("thermo"), 62, 26, 20, off ?? P.muted, 2);
   const big = m.online ? fmtTemp(m.current) : "Offline";
   const bf = fitSized(T, "value", big, [34, 28, 22], 86, 750, roomAbove(80, i.icon ? 48 + ig(20) / 2 : 22));
   if (i.state) body += text(cx, 80, bf.text, { size: bf.size, weight: 750, fill: m.online ? P.text : P.crit, anchor: "middle", spacing: -0.5, role: "value" });
@@ -458,7 +460,7 @@ export function renderDimmer(m: DimmerModel, o: ClassicOpts = {}): string {
     body += `<circle cx="37" cy="37" r="30" fill="url(#halo)" fill-opacity="${n(op * 2.4)}"/>`;
   }
   const off = !active && m.online ? o.offAccent : undefined;
-  if (i.icon) body += tile(active ? "bulbOn" : "bulb", A, active, 14, 14, 46, off);
+  if (i.icon) body += tile(keyGlyph(active ? "bulbOn" : "bulb", active), A, active, 14, 14, 46, off);
   body += badges({ online: m.online, hold: m.hold, allowed: m.allowed, taken: m.taken });
   const big = !m.online ? "Offline" : m.on === false ? "Off" : m.levelText || (m.on ? "On" : "—");
   const bf = fitSized(T, "value", big, [32, 26, 20], 120, 750, roomAbove(88, i.icon ? 62 + ig(46) : 14));
@@ -528,7 +530,7 @@ export function renderBlinds(m: BlindsModel, o: ClassicOpts = {}): string {
   // (1.3) the window is the gauge: its size, from the top right; the words beside it give way
   if (i.graph) body += scaled("meter", blindsArt(84, 18, 44, 64, m.online ? m.position : null, off ?? accent), { x: 81, y: 17, w: 50, h: 65 }, { ax: 131, ay: 17 });
   const gw = i.graph && ek("meter") > 1 ? 50 * (ek("meter") - 1) : 0;
-  if (i.icon) body += iconEl(m.moving === "up" ? "up" : m.moving === "down" ? "down" : "blinds", 14, 16, 24, m.moving ? accent : off ?? P.dim, 2);
+  if (i.icon) body += iconEl(keyGlyph(m.moving === "up" ? "up" : m.moving === "down" ? "down" : "blinds", !!m.moving || (m.position ?? 0) > 0.5), 14, 16, 24, m.moving ? accent : off ?? P.dim, 2);
   const big = !m.online ? "Offline" : m.position === null ? "—" : m.position >= 99.5 ? "Open" : m.position <= 0.5 ? "Closed" : Math.round(m.position) + "%";
   const bf = fitSized(T, "value", big, [30, 24, 18], i.graph ? 70 - gw : 116, 750, roomAbove(76, i.icon ? 42 + ig(24) : 14));
   if (i.state) body += text(14, 76, bf.text, { size: bf.size, weight: 750, fill: m.online ? P.text : P.crit, role: "value" });
@@ -554,6 +556,8 @@ export interface SceneModel {
   allowed: boolean;
   /** (1.3) A scene's state: everything as it leaves it (true), not (false), nothing to tell (null). */
   on?: boolean | null;
+  /** (1.3.5) Shown in the middle instead of the disc: the watts its sockets and lights draw ("—" when none says). */
+  power?: { num: string; unit: string };
 }
 
 export function renderScene(m: SceneModel, o: ClassicOpts = {}): string {
@@ -562,13 +566,17 @@ export function renderScene(m: SceneModel, o: ClassicOpts = {}): string {
   const look = lookFor(m.kind, m.icon);
   const accent = m.flash === "fail" ? P.crit : m.flash === "ok" ? P.ok : o.accent ?? look.accent;
   const lit = !m.flash && m.on === true;
-  let disc = `<circle cx="72" cy="56" r="34" fill="${accent}" fill-opacity="${m.flash ? 0.22 : lit ? 0.32 : 0.13}" stroke="${accent}" stroke-opacity="${lit ? 0.95 : 0.55}" stroke-width="${lit ? 3 : 2}"/>`;
-  if (m.flash === "ok") disc += icon("check", 52, 36, 40, P.ok, 2.4);
-  else if (m.flash === "fail") disc += icon("close", 52, 36, 40, P.crit, 2.4);
-  else if (i.icon) disc += icon(look.icon, 52, 36, 40, accent, 1.9);
-  // (1.3) the disc and its glyph are the icon element
-  let body = scaled("icon", disc, { x: 37, y: 21, w: 70, h: 70 }, { ax: 72, ay: 56 });
-  if (!m.flash && i.state) body += `<circle cx="98" cy="82" r="11" fill="${lit ? accent : P.bg}" stroke="${accent}" stroke-width="1.8"/>` + icon(lit ? "check" : "play", 92.2, 76.2, 11.6, lit ? P.bg : accent, 2);
+  let body: string;
+  if (m.power && !m.flash) body = scenePower(m.power, look.icon, accent, lit, i, T);
+  else {
+    let disc = `<circle cx="72" cy="56" r="34" fill="${accent}" fill-opacity="${m.flash ? 0.22 : lit ? 0.32 : 0.13}" stroke="${accent}" stroke-opacity="${lit ? 0.95 : 0.55}" stroke-width="${lit ? 3 : 2}"/>`;
+    if (m.flash === "ok") disc += icon("check", 52, 36, 40, P.ok, 2.4);
+    else if (m.flash === "fail") disc += icon("close", 52, 36, 40, P.crit, 2.4);
+    else if (i.icon) disc += icon(keyGlyph(look.icon, lit), 52, 36, 40, accent, 1.9);
+    // (1.3) the disc and its glyph are the icon element
+    body = scaled("icon", disc, { x: 37, y: 21, w: 70, h: 70 }, { ax: 72, ay: 56 });
+    if (!m.flash && i.state) body += `<circle cx="98" cy="82" r="11" fill="${lit ? accent : P.bg}" stroke="${accent}" stroke-width="1.8"/>` + icon(lit ? "check" : "play", 92.2, 76.2, 11.6, lit ? P.bg : accent, 2);
+  }
   if (!i.name) {
     const rz = sized(T, "room", 13);
     if (m.room && i.room) body += text(72, 128, fit(m.room, rz, 124, 500), { size: rz, weight: 500, fill: P.dim, anchor: "middle", role: "room" });
@@ -592,6 +600,22 @@ export function renderScene(m: SceneModel, o: ClassicOpts = {}): string {
   return keySvg(body, m.flash || lit ? accent : undefined);
 }
 
+/**
+ * (1.3.5) A Scene key's middle as the watts its devices draw: the number big (its unit beside it),
+ * the icon small at the top left, the scene's state (as set: a tick, else a play) at the top right.
+ */
+function scenePower(p: { num: string; unit: string }, glyph: string, accent: string, lit: boolean, i: Info, T: TextScale): string {
+  let body = i.icon ? iconEl(keyGlyph(glyph, lit), 14, 14, 24, accent, 2) : "";
+  if (i.state) body += `<circle cx="120" cy="26" r="10" fill="${lit ? accent : P.bg}" stroke="${accent}" stroke-width="1.8"/>` + icon(lit ? "check" : "play", 114.6, 20.6, 10.8, lit ? P.bg : accent, 2);
+  const us = sized(T, "unit", 16, 22);
+  const uw = p.unit ? textWidth(p.unit, us, 650) + 4 : 0;
+  const vf = fitSized(T, "value", p.num, [42, 36, 30, 24], 120 - uw, 750, roomAbove(82, i.icon ? 40 + ig(24) : 14));
+  const x0 = 72 - (textWidth(vf.text, vf.size, 750) + uw) / 2;
+  body += text(x0, 82, vf.text, { size: vf.size, weight: 750, fill: p.num === "—" ? P.dim : P.text, role: "value" });
+  if (p.unit) body += text(x0 + textWidth(vf.text, vf.size, 750) + 4, 82, p.unit, { size: us, weight: 650, fill: accent, role: "unit" });
+  return body;
+}
+
 // ------------------------------------------------------------------ ZIGMon status
 
 export interface StatusModel {
@@ -606,7 +630,7 @@ export function renderStatus(m: StatusModel, o: ClassicOpts = {}): string {
   const i = o.info ?? SHOW_ALL;
   const T = o.ts ?? ONE;
   const c = m.level === "ok" ? o.accent ?? P.ok : m.level === "warn" ? P.warn : m.level === "crit" ? P.crit : P.muted;
-  let body = i.icon ? iconEl(m.icon, 14, 14, 26, c, 2) : "";
+  let body = i.icon ? iconEl(keyGlyph(m.icon, m.level === "warn" || m.level === "crit"), 14, 14, 26, c, 2) : "";
   body += `<circle cx="122" cy="24" r="6" fill="${c}"/>`;
   if (m.level === "crit") body += `<circle cx="122" cy="24" r="10.5" fill="none" stroke="${c}" stroke-opacity="0.45" stroke-width="2"/>`;
   const vf = fitSized(T, "value", m.value, [44, 36, 28, 22], 118, 750, roomAbove(90, i.icon ? 44 + ig(26) : 14));

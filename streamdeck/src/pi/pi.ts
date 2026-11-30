@@ -8,7 +8,8 @@ import { ICONS, iconMarkup } from "../core/icons.js";
 import { cleanHex, hexToHsv, hsvToHex, type Hsv } from "../core/colour.js";
 import { ACCENTS, colourOf, P } from "../core/palette.js";
 import { DEBOUNCE_DEFAULT, DEBOUNCE_MAX, DEBOUNCE_MIN } from "../core/hold.js";
-import { BUSY_COLOUR, lookFor } from "../core/render.js";
+import { BUSY_COLOUR, lookFor, readingAccent } from "../core/render.js";
+import { glyphSection, sceneShowSection, type GlyphPickerState } from "./icon-picker.js";
 import { THEMES } from "../core/themes.js";
 import { cleanRecipient, FIXED_ITEM, isExtraKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type ExtraKind, type NewKind } from "../core/kinds.js";
 import { dialPushesFor, isTvKind, KEY_COLOUR, PAD_KEY, padPlacesFor, searchKeys, TV_GROUP_WORDS, TV_TITLES, tvKeyFor, type TvInfo, type TvKey, type TvKind } from "../core/tv.js";
@@ -78,6 +79,8 @@ let book: SmsBook | null = null;
 let smsQuery = "";
 let query = "";
 let pickerOpen = false;
+/** (1.3.5) The Icon section: open or not, what is searched, the icon pointed at and its preview. */
+const glyphState: GlyphPickerState = { open: false, query: "", hover: null, preview: null };
 let connOpen = false;
 let addressDraft: string | null = null;
 let connectError = "";
@@ -180,6 +183,14 @@ function onMessage(ev: MessageEvent): void {
         patchPictures();
         return;
       }
+    } else if (p.t === "glyph") {
+      // (1.3.5) the key drawn with an icon, for the Icon section's preview: only our own pictures, patched in place
+      const pic = (x: unknown) => (typeof x === "string" && x.startsWith("data:image/svg+xml") ? x : "");
+      const g = typeof p.glyph === "string" ? p.glyph : "";
+      if (!g || !pic(p.on) || !pic(p.off)) return;
+      glyphState.preview = { glyph: g, on: pic(p.on), off: pic(p.off) };
+      patchGlyphPreview();
+      return;
     } else if (p.t === "sizeDefaults") {
       // (1.3) this action type's default sizes (the texts' and the elements'), as the plugin keeps them
       const sz = p.sizes && typeof p.sizes === "object" ? (p.sizes as Record<string, unknown>) : {};
@@ -1549,6 +1560,15 @@ function lookCard(): HTMLElement {
     grid.append(b);
   }
   card.append(grid);
+  // (1.3.5) the icon, apart from the look: Automatic (the key's own) or one of ours
+  card.append(h("div", "sep"));
+  card.append(glyphSection({
+    current: typeof settings.glyph === "string" ? settings.glyph : undefined, auto: autoGlyph(it), accent: colourOf(settings.accent) ?? autoColour("on", it),
+    state: glyphState, look: looks, save: (patch) => saveSettings(patch), redraw: () => render(), ask: (g) => toPlugin({ t: "glyph", glyph: g }),
+  }));
+  // (1.3.5) a Scene key: its name and state in the middle, or what its devices draw
+  if (KIND === "scene") card.append(...sceneShowSection(typeof settings.sceneShow === "string" ? settings.sceneShow : undefined, (patch) => saveSettings(patch)));
+  card.append(h("div", "sep"));
   // (1.3) the colours: On and Off, by name or the user's own
   card.append(colourSection(it));
   // the label
@@ -1860,6 +1880,36 @@ function flushColour(): void {
   sendTimer = null;
   lastSend = Date.now();
   sd({ event: "setSettings", context: ctx, payload: settings });
+}
+
+/** (1.3.5) The glyph a key of this action draws by itself - what "Automatic" is - for the Icon section's tile. */
+function autoGlyph(it: PiItem | undefined): string {
+  if (isExtraKind(KIND)) return NEW_TITLES[KIND as NewKind]?.icon ?? TV_TITLES[KIND as TvKind]?.icon ?? "sensor";
+  if (KIND === "dimmer") return "bulb";
+  if (KIND === "thermostat") return "thermostat";
+  if (KIND === "blinds") return "blinds";
+  if (KIND === "status") return "heart";
+  if (KIND === "computed") return "sigma";
+  if (!it) return "sensor";
+  if (KIND === "reading") {
+    const a = it.attrs.find((x) => x.type === "number");
+    return a ? readingAccent(a.key, a.unit || it.valueText).icon : lookFor(it.kind, it.icon).icon;
+  }
+  return lookFor(it.kind, it.icon, it.on).icon;
+}
+
+/** (1.3.5) The Icon section's preview, put into the page as it is (the pointer and the search stay). */
+function patchGlyphPreview(): void {
+  const p = glyphState.preview;
+  const want = glyphState.hover ?? (typeof settings.glyph === "string" ? settings.glyph : "auto");
+  if (!p || p.glyph !== want) return;
+  for (const k of ["on", "off"] as const) {
+    const img = document.querySelector<HTMLImageElement>(`img[data-pic="glyph:${k}"]`);
+    if (img && img.src !== p[k]) img.src = p[k];
+  }
+  const cap = document.querySelector<HTMLElement>(`[data-pic="glyph:name"]`);
+  const name = document.querySelector<HTMLElement>(`.gl[data-glyph="${want}"] span`)?.textContent;
+  if (cap && name) cap.textContent = "Preview: " + name;
 }
 
 /** The pictures the plugin sent, put into the page as it is (no rebuild). */

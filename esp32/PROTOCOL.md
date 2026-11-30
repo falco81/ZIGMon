@@ -112,6 +112,9 @@ contact, an IR blaster, a sensor) needs no change in ZIGMon to be shown and cont
 | `reboot` | |
 | `factory-reset` | see above |
 
+(firmware 1.3.2) The same lines run from the web UI too: its Console page (section 11.12), except `webinit` and
+`password`; restarts and erasures ask for a typed word there.
+
 ## 4. The web UI (HTTPS, a phone-friendly single page served from flash)
 
 It uses a dark theme in ZIGMon's dashboard palette (bg `#0D1117`, panel `#161B22`, line
@@ -1159,6 +1162,37 @@ nothing. Nothing secret goes either way: addresses, names, models.
    them under *Heard over Bluetooth*, with the notice "Bluetooth still on on N Zigbee devices" (off by default; at
    most once a day unless the number changes).
 
+### 11.12 The web console (firmware 1.3.2, the web UI only; additive)
+
+The serial CLI (section 3) from the web UI, for a gateway with no USB cable nearby (an SLZB-06Mg26U on Ethernet):
+**Console** (the menu, under System), one line per request. ZIGMon's signed API has none (`/zigmon/v1/console` answers 403).
+
+1. **`POST /api/console`** `{"line","confirm"?,"password"?}` (session cookie + `X-Gw-Csrf`, as every `/api` POST;
+   the web UI has one account, the admin): the line runs through the serial console's own dispatcher, in the loop task
+   between the serial port's lines (never alongside a serial command; not while the serial console waits for a typed
+   password). Answer `{"ok":true,"out","cut","timed_out","asked","secret_from","restart"?}`: `out` its output (at most
+   32 KB, then cut with a note: `cut`); `timed_out` true when it still ran after 10 s (the output so far; what it prints
+   later is dropped); `asked` when it wanted a secret typed on the serial port (cancelled); `secret_from` the offset of
+   the line's secret argument (`wifi set <ssid> <password>`, `yeelock add|key`, `blesense key`) or -1 - the page masks
+   it and keeps such a line out of its history; `restart`: `"reboot"` / `"factory-reset"`, done 1.5 s after the
+   answer. A network test (`net test ...`, `net ping`, `net ntp sync`) answers with its result (within the 10 s).
+2. **Refused (403, the reason in `error`)**: `webinit` (first run only), `password` (interactive: System > Password),
+   `yeelock fetch` (asks the Yeelock password: the Yeelock page's cloud import), and secret dumps (`cert|tls key|export`,
+   `<x> export|dump`, `<x> key show|export`). No CLI command prints a key in full (they are masked as on the web UI);
+   a PEM private-key block in any output is replaced by `[private key withheld: not shown over the web]`.
+3. **A typed word first (428 `{"confirm":"<word>","password":bool}` until it is sent as `confirm`)**: `reboot`
+   (`reboot`), `factory-reset` (`FACTORY RESET` and the admin `password`, 403 when wrong), `fw rollback`, `fw boot-other`,
+   `fw github install` (`install`), `datafs on` (`erase`), `wifi forget` (`forget`), `unpair` (`unpair`).
+4. **409** another console command is still running (one at a time), **429** too fast (8 in a row, then one per
+   0.5 s), **503** no memory or the loop task did not take it within 10 s, **400** a line over 256 bytes.
+5. **`GET /api/console`**: `{"ok":true,"commands":[names..., module ids...],"limit_s":10,"cap":32768}` for the page's
+   Tab completion (asked once, on the first Tab).
+6. **Nothing logged but** `console: a command ran (by admin)` - never the line or its output (they may hold keys).
+7. **Free while unused**: no task, timer, poll or stream; nothing allocated at boot. Each command allocates its job and
+   its 32 KB capture (PSRAM first) and frees them before the answer is sent; between commands only the busy flag and
+   the rate limit's two numbers stay. The page sends a request only for Enter, a chip or the first Tab; its history
+   (Up/Down) is the browser session's (`sessionStorage`), its scrollback the open page's.
+
 ## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
 
 Nothing in sections 1-11 changes. Every ZIGMon release carries the compiled firmware in
@@ -1433,7 +1467,19 @@ Signed API, ZIGMon's (the same rules as `/firmware`: 16 KB chunks, an offer body
 | `POST /zigmon/v1/radio-firmware/chunk?offset=N` | raw bytes, in order, ≤ 16 KB → `{"ok":true,"received":n}`; 409 `{"expect":n}` for a wrong offset. Kept in PSRAM, its SHA-256 as it comes; 60 s without a chunk abandons it. |
 | `POST /zigmon/v1/radio-firmware/finish` | `{}` → the SHA-256, the GBL checks (14.6), a ZIGMon radio image of the version announced (ZIGMon sends no other) → `{"ok":true,"installing":true}`, the install going on: follow `GET` until `state` is `idle` and `last` is new. 400 with the reason otherwise. |
 | `POST /zigmon/v1/radio-firmware/abort` | `{}` → `{"ok":true}` |
-| `POST /zigmon/v1/radio-firmware/offer` | `{"versions":[{"version","target","board"?,"size","sha256","notes"?}]}` (≤ 20; other targets left out) → `{"ok":true,"kept":n}` |
+| `POST /zigmon/v1/radio-firmware/offer` | `{"versions":[{"version","target","board"?,"size","sha256","notes"?}],"images"?:[...]}` (≤ 20; other targets left out) → `{"ok":true,"kept":n,"kept_images":n}` |
+
+(Firmware 1.3.2, additive) `offer` may carry **`"images"`**: the radio modes' images of ZIGMon's repository this gateway
+takes from it (14.8), `[{"mode":"zigbee_ncp"|"zigbee_router"|"thread_rcp","variant"?,"variant_label"?,"product","version",
+"target","board"?,"size","sha256"}]` (≤ 32 sent, ≤ 8 kept, one per mode and variant; another target or board left out; an
+offer without the key empties the list). `GET` lists them as `"offer_images"` and the EFR32 page shows them under Images
+from ZIGMon, each row as under Images from GitHub (Installed only for exactly the running build, else Install… / Switch…).
+Install… there (the typed REPLACE given on the page; web call `fw_mode_request {"mode","variant"?,"confirm":"REPLACE"}`,
+`fw_mode_request_cancel`) is kept as `"mode_request":{"mode","variant","version","sha256","at","by":"web"}|null` (forgotten
+after 30 min, by `begin` with a mode, or when the offer no longer holds it) and said by the event
+`{"seq","what":"radio_mode_request","request":{...}}`. ZIGMon (5.62.2) then sends that image as a switch from its
+dashboard does (`begin` with the mode and variant, REPLACE; the gateway checks its SHA-256, GBL and kind as always) - only
+when it allows install requests from gateways and only the image of the SHA-256 asked; an older ZIGMon ignores the event.
 
 **Install requests** from the EFR32 radio page: `request` as above and the event
 `{"seq","what":"radio_fw_request","request":{...}}` (as `fw_request`, 10.4.11); ZIGMon honours it when it allows
@@ -1530,12 +1576,38 @@ own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready)
    pulsed; the bridge and its client stay, the ring dropped). CLI: `efr32radio mode [<mode> REPLACE]`, `efr32radio
    reset`, `efr32 reset`. `status` carries `mode`; core_efr32's states add `bridge` and `router`.
    (Firmware 1.3.0, additive) `mode` also carries `"chip":"EFR32MG26"`, `"bootloader"` (the Gecko bootloader's version, ""
-   when not read) and `"image":{"product","version"?,"file"?,"variant","variant_label"?}|null` - the image the last switch
+   when not read) and `"image":{"product","version"?,"file"?,"variant","variant_label"?,"sha256"?,"build_known"}|null` - the image the last switch
    installed for the current mode (from the pin, or from `"name"`, the uploaded file's name, an optional field of `mode_set`
    with `"source":"upload"`; `variant` `""` for the standard build); each of `github.images` carries `"variant"` (and
    `"variant_label"` for a variant). The page offers the update of the installed build only (a 64-children router is never
    offered the standard one as its update), the mode's other builds listed apart;
    `bridge.client` has `"port"`, `bridge.stats` `"to_client_ago_ms"` / `"to_radio_ago_ms"` (how long ago bytes went each way).
+   (Firmware 1.3.2) The record (NVS `img`, `"mode|product|version|file|variant|label|sha256"`; four or six fields from
+   earlier firmware) is written only once a switch has begun: a pinned image by the GitHub job after its download and checks
+   (its pin: version, file, variant, SHA-256), an upload after `switchMode` took it (its file's name and SHA-256), ZIGMon's
+   image in `finish` (its variant and SHA-256) - never when a download or a check failed (1.3.1 wrote it when the switch was
+   asked: a failed download left a record naming a build that never ran, and the running one's variant was lost). A record
+   without its variant is matched against the pins: by its SHA-256 when it has one (only by it), else by its file's name, else
+   by a pin's variant named in the file's name (`..._zigbee_router_64children_8.0.3.0_115200.gbl`), else the builder's name
+   of a variant in it; what is found is saved. `build_known` false: the record names nothing (no variant, version, file or
+   SHA-256) - the page marks no build Installed then and says "build not recorded".
+   (Firmware 1.3.2, diagnostics) `mode` and `status` carry `"zigmon_pins":{"rx","tx","rts","cts","at"}` - the EFR32's UART
+   pins ZIGMon radio last reported (found by discovery; NVS `zpins`/`zpat`), kept while another mode runs; in a third-party
+   mode `mode` adds `"image_pins":{"rx","tx","source"}` (the image's, as its manifest names them: the builder's
+   SLZB-06Mg26 manifests, USART0 TX PA05 RX PA06) and `"pins_hint"` when they do not fit ("the image sends on PA05, but this
+   board's ESP32 listens on the EFR32's PA06 ...", TX and RX swapped said as such).
+   (Firmware 1.3.2) **The UART layout.** On the SLZB-06Mg26U the board wires the ESP32's RX (GPIO 18) <- PA06, TX (GPIO 17)
+   -> PA05, CTS (GPIO 15) <- PB00, RTS (GPIO 14) -> PB01 (the EFR32's USART0: TX PA06, RX PA05, CTS PB01, RTS PB00 - SMLIGHT's
+   images, the Gecko bootloader). The community images (`slzb06Mg26_*`, built from the builder's manifests for the older
+   SLZB-06Mg26: TX PA05, RX PA06, every mode and variant) are swapped for it: the gateway opens its UART the image's way -
+   RX on GPIO 17, TX on GPIO 18, RTS and CTS left inputs (never driven) - for the mode's probes, the router's console and
+   raw listen, the coordinator's and the RCP's bridges and the check after a switch; the bootloader (installs) and ZIGMon
+   radio (and its discovery) keep the board's own. The pins change only while RESET is held (`efr::resetSteps`: BOOT, hold,
+   the layout, wait, release); a probe for ZIGMon radio after a mode's image did not answer first checks that the ESP32's TX
+   line floats (an image of the swapped layout drives it: nothing is driven there then). `mode` (GET /radio-mode) carries
+   `"uart":{"tx","rx","swapped","image_swapped","layout"?}` - the GPIOs in use, whether swapped now, whether the mode's image
+   wants it, in words ("image TX PA05 -> ESP GPIO 17, image RX PA06 <- ESP GPIO 18 (swapped for this board)"). The image's
+   pins come from a table in the firmware (`efr::imagePins`; firmware.json's pins carry none yet).
    The `efr32radio.status` entity's attributes add `mode`, and for a router whose console answers `zigbee_network` (the
    state below) and `children`.
 7. **The Zigbee router's console** (firmware 1.3.0, additive). The router image (darkxst/silabs-firmware-builder
@@ -1553,6 +1625,14 @@ own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready)
      `router_console {"line"}` (1-120 printable ASCII characters; its answer only in `console_last`, never in the log -
      it may hold keys) → 202 and the object above; 400 (no LEAVE, a bad line), 409 (not the router, its console silent, a
      request still running). "Restart router" is `bridge_reset` (the RESET line pulsed; the detection runs again).
+   - `POST router_listen {"reset"?}` (the raw UART listen, 5 s, RESET pulsed first with `reset`) → `router.raw_last`
+     `{"bytes","shown","reset","ms","hex","text","at","lines":{"efr_tx_before","efr_tx_after","reset_before","reset_after",
+     "boot_after"},"hint"?}`. (Firmware 1.3.2, additive) The same listen also lets go of the ESP32's TX (the EFR32's RX),
+     RTS and CTS (inputs, pull-up) and watches them: `"watch":{"esp_tx"|"esp_rts"|"esp_cts":{"gpio","name","before","after",
+     "edges","decoded","bytes"}}` (levels as `lines`; `edges` the level changes sampled; on a line that changed, after a
+     second reset the UART's RX is moved onto it for 1.5 s and `bytes` counts what it decodes at `"baud"`), and `"watch_hint"`
+     ("Bytes on GPIO 17 (the ESP's TX line): the image's TX is swapped with its RX ..."). Afterwards the UART is opened again
+     as before: TX, RX, RTS driven low, CTS an input, no pull left on the watched lines.
 6. **ZIGMon's API** (signed, `hello` says `"radio_modes": true`):
 
 | Method, path | Body / answer |
@@ -1917,6 +1997,68 @@ are `info` and stay on the gateway's page. Each kind and address once per `alert
 (the rest waits). **ZIGMon** (5.62) turns a `crit`/`warn` one into a security event of the house, "ESP32 gateway
 <name>, Wi-Fi: <text>", once per kind and address per 5 minutes and at most 30 an hour per gateway; it never asks
 for station lists.
+
+### 18.5 Your network from ZIGMon (UniFi) (firmware 1.3.2, additive; opt-in in ZIGMon)
+
+The security monitor flags the user's own access points as evil twins on a multi-AP network: every radio and every SSID
+has a BSSID of its own (often more than the 16 `trusted_bssids` hold) and the learn period misses an access point that
+was off or out of range. ZIGMon already reads the UniFi controller, so - when an administrator switches on **"Tell the
+gateways' Wi-Fi sniffers my UniFi network"** (off by default; Settings → Devices → ESP32 gateways) - it tells each
+paired gateway with the `wifisniff` module what the user's network is. A ZIGMon that does not send it and a firmware
+that does not know it change nothing.
+
+1. **`hello`** adds `"wifi_own": 1` (the format below). ZIGMon sends only to a gateway that says so AND has the
+   `wifisniff` module (enabled or not); never to another address, never to an unpaired gateway.
+2. **`POST /zigmon/v1/wifi-own`** (signed; the body up to 16 KB, read raw into PSRAM and parsed outside the gateway
+   lock):
+   `{"v":1, "source":"unifi", "at":<Unix s ZIGMon read the controller>,
+     "ssids":[{"ssid", "sec"?, "pmf"?:"required", "bands"?, "hidden"?}],
+     "aps":[{"name", "mac", "bssids"?:["AA:BB:..", ...], "channels"?:[6, 36, ...]}]}`
+   - `ssids`: the WLANs that are on - `sec` as the controller says it (`WPA2/WPA3`, `WPA3`, `WPA2`, `WPA2 Enterprise`,
+     `Open`, ...; also `wpapsk`, `WPA2_WPA3_PERSONAL`), `bands` `2.4/5/6`. Unknown or missing `sec`: no security floor.
+   - `aps`: every own access point: its `name` (≤ 32 bytes), its `mac`, the exact per-radio/per-SSID `bssids` when the
+     controller lists them (the signed-in API's `vap_table`, or the access point's own dump over SSH), the channels its
+     radios use (shown only).
+   - The description **replaces** the one before; bounds 32 SSIDs, 64 access points, 256 BSSIDs and AP families
+     together (each access point is one family entry; exact BSSIDs after); what does not fit is counted (`dropped`).
+     Kept in RAM (PSRAM, ~6 KB) only: a restart or an unpair forgets it - ZIGMon sends it again after hello.
+   - `"ssids":[]` and `"aps":[]` (both empty): forget it (ZIGMon switched the setting off).
+   - Unknown keys are ignored; an entry without `sec`, `bands`, `bssids` or `channels` is taken as far as it goes (an
+     older or partial payload).
+   - Answer: `{"ok":true,"ssids":n,"aps":n,"bssids":n,"dropped":n,"cleared":n,"max_ssids":32,"max_aps":64,
+     "max_bssids":256}` (`cleared`: alerts cleared by it); 400 for a body without `ssids` or `aps` lists, 503 without
+     memory.
+3. **`GET /zigmon/v1/wifi-own`**: `{"v":1,"have":bool,"source","at","ago","ssids","aps","bssids","dropped","heard",
+   "cleared","watch":"zigmon"|"manual","channels":[2.4 GHz channels],"channels_other":n}` - counts only, never the
+   addresses.
+4. **The AP MAC family** (`core_wifiown.h`, unit-tested): UniFi derives an access point's BSSIDs from its MAC. A BSSID
+   `b` is in the family of the access point's MAC `m` when both are unicast, octets 2-5 are equal, octet 1 is equal or
+   has the locally administered bit (0x02) set and the same high nibble, and octet 6 has the same high nibble (the low
+   nibble numbers the radios on some models). Exact BSSIDs need no rule and are tried first.
+5. **What the security monitor decides** (`Db::onBeacon`): an access point beaconing one of your SSIDs is **yours** when
+   its BSSID is in the description (exactly or by family) AND its security is not below the WLAN's configured one (a
+   WPA2/WPA3 WLAN may beacon WPA2 from your own access point - one that falls back; PMF required in the WLAN must be
+   required in the beacon). Then it is trusted and never alerts (no evil twin, no new access point). Your SSID on any
+   other BSSID is still an **evil twin**; your SSID with security weaker than the WLAN's configuration is a **twin
+   with weaker security** whatever its BSSID (for an unknown BSSID the full configured security is the floor: a
+   WPA2-only twin of a WPA2/WPA3 network is weaker). An SSID that is not yours on your access point is not watched.
+   A hidden SSID on your access point is yours. Nothing of a described SSID is learned in the learn period.
+6. **Watched SSIDs**: with `watch_ssids` empty the gateway watches its own Wi-Fi AND the described SSIDs (a union);
+   a list set by hand wins (only those are watched; the description still marks their access points as yours).
+   `trusted_bssids` and the *Trust* action keep working beside it.
+7. **Alerts cleared**: when a description arrives, an `evil_twin` or `new_ap` alert already raised for an access point
+   now known as yours (BSSID and security as above) is marked `cleared` - the `alerts` web call adds `"cleared": true`
+   and `"note": "Your access point <name> (from ZIGMon, UniFi): cleared automatically"`, the page strikes it through,
+   and it never goes to ZIGMon. A `weak_twin` alert is never cleared.
+8. **The web UI**: `status` adds `own` (as in 3.); the Security tab and Settings show "Your network from ZIGMon (UniFi):
+   N SSIDs, M access points, updated ..."; the Access points tab marks yours "yours · UniFi <AP name>" (`aps` rows add
+   `"own": true, "own_ap"`). The CLI's `wifisniff aps` marks them `[yours, UniFi]`.
+9. **ZIGMon** (`esp_wifi_own_payload`, `_esp_wifiown_push`): built from the controller's detail it already reads (the
+   same session and lockout rules: no sign-in of its own), the detail refreshed at least every 10 minutes while on;
+   sent after hello when it changed, after the gateway restarts and every 10 minutes, at most every 30 s; a 404/405 is
+   remembered until the gateway restarts. Switched off, each gateway that had it gets the empty one once. The log
+   holds counts only, never an address or an SSID. Settings shows the switch and a line: counts, when the controller
+   was read, gateways reached of those that take it, when it was last sent.
 
 ## 19. The Bluetooth remote: the gateway as a BLE HID device (module `blehid`, ZIGMon 5.63, additive)
 

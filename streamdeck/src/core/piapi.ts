@@ -3,6 +3,7 @@
  * sendToPropertyInspector). The inspectors never talk to ZIGMon themselves and never see
  * the key: they ask the plugin, which answers with what may be shown.
  */
+import { cleanGlyph } from "./glyphs.js";
 import type { Hub } from "./hub.js";
 import { fits, type ActionKind } from "./views.js";
 
@@ -18,7 +19,12 @@ export type PiRequest =
   | { t: "retry" }
   | { t: "update" }
   /** (1.3) This action type's default sizes, text and elements ({ textValue: 150, sizeIcon: 120, ... }; {} clears them). */
-  | { t: "sizeDefaults"; sizes: Record<string, number> };
+  | { t: "sizeDefaults"; sizes: Record<string, number> }
+  /** (1.3.5) The key drawn with this icon (null = Automatic), lit and unlit, for the icon picker's preview. */
+  | { t: "glyph"; glyph: string | null };
+
+/** (1.3.5) What draws the key with another icon: lit and unlit, or null (no key, or a notice on it). */
+export type GlyphPreview = (glyph: string | null) => { on: string; off: string } | null;
 
 export type PiReply = Record<string, unknown> & { t: string };
 
@@ -73,7 +79,15 @@ export function previewMessage(preview?: Preview): PiReply[] {
   return [{ t: "preview", image: p.image, ...(p.looks ? { looks: p.looks } : {}), ...(p.facts ? { facts: p.facts } : {}), ...(p.elems ? { elems: p.elems } : {}) }];
 }
 
-export async function handlePi(hub: Hub, kind: ActionKind, raw: unknown, preview?: Preview): Promise<PiReply[]> {
+/** (1.3.5) The icon picker's preview: only one of GLYPHS (else Automatic) is drawn, and only our own pictures go back. */
+export function glyphMessage(raw: unknown, draw?: GlyphPreview): PiReply[] {
+  const g = cleanGlyph(raw) ?? null;
+  const p = draw?.(g);
+  if (!p || !p.on.startsWith("data:image/svg+xml") || !p.off.startsWith("data:image/svg+xml")) return [];
+  return [{ t: "glyph", glyph: g ?? "auto", on: p.on, off: p.off }];
+}
+
+export async function handlePi(hub: Hub, kind: ActionKind, raw: unknown, preview?: Preview, glyph?: GlyphPreview): Promise<PiReply[]> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
   const m = raw as Record<string, unknown>;
   switch (m.t) {
@@ -106,6 +120,8 @@ export async function handlePi(hub: Hub, kind: ActionKind, raw: unknown, preview
     case "update":
       void hub.installUpdate();
       return [statusMessage(hub)];
+    case "glyph":
+      return glyphMessage(m.glyph, glyph);
     case "sizeDefaults": {
       const sizes = m.sizes && typeof m.sizes === "object" && !Array.isArray(m.sizes) ? (m.sizes as Record<string, unknown>) : {};
       await hub.setSizeDefaults(kind, sizes);

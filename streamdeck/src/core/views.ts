@@ -24,7 +24,8 @@ import {
   blindsFeedback, controlFeedback, iconPix, STRIP_ROLES, pillArt, dimmerFeedback, holdArt, noticeFeedback, pairFeedback, readingFeedback, thermoFeedback, type Feedback,
 } from "./strip.js";
 import { dataUri, svgDoc } from "./svg.js";
-import { factsOf, faceOfSummary, recipientWord, summaryOf, type Member, type Summary } from "./extra.js";
+import { factsOf, faceOfSummary, fmtPower, recipientWord, summaryOf, type Member, type Summary } from "./extra.js";
+import { keyGlyph, resolveGlyph, withGlyph } from "./glyphs.js";
 import { extraFeedback, renderExtra } from "./extra-render.js";
 import { countdown, isExtraKind, itemFor, NEEDS_ZIGMON, needs, needsWords, POWER_SPANS, spanWord, stepMinutes, type ExtraKind, type NewKind } from "./kinds.js";
 import { dialPushKey, isTvKind, PAD_KEY, tvKeyFor, type PadPlace, type TvKind } from "./tv.js";
@@ -239,6 +240,8 @@ export class ActionView implements HubView {
   private ticker: ReturnType<typeof setInterval> | null = null;
   /** (1.3) The Room dial's member scrolled to. */
   private memberAt = 0;
+  /** (1.3.5) The inspector's icon picker: the key drawn with another icon (null = Automatic) for its preview. */
+  private glyphOverride: string | null | undefined = undefined;
   /** (1.3.2) A TV key held down, sent again and again; a TV dial's volume steps still to send. */
   private repeatWait: ReturnType<typeof setTimeout> | null = null;
   private repeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -476,7 +479,7 @@ export class ActionView implements HubView {
       if (n && "pair" in n) fb = pairFeedback(layout, n.pair);
       else if (n) fb = noticeFeedback(layout, n.title, n.lines.join(" "), n.tone === "ok" ? "info" : n.tone);
       // (1.3) the strip's pictures at the elements' sizes
-      else fb = withFactors(this.elemScale(), () => this.feedback());
+      else fb = withGlyph(this.glyphChoice(), () => withFactors(this.elemScale(), () => this.feedback()));
       if (!n) fb = this.styleStrip(fb, layout);
       else if (this.styledStrip) fb = this.unstyleStrip(fb, layout);
       if (!n && this.detailsUntil > Date.now() && this.kind === "thermostat") {
@@ -823,12 +826,47 @@ export class ActionView implements HubView {
   }
 
   private sceneFlash(): "ok" | "fail" | null {
+    // (1.3.5) the icon picker's preview of a lit scene is the scene on, not a run's tick (it would hide the icon)
+    if (this.forced === "on" && this.glyphOverride !== undefined) return null;
     return this.forced === "on" ? "ok" : this.forced === "off" ? null : this.flash;
   }
 
   private keyImage(): string {
     // (1.3) the elements at their sizes: placed once the rest of the key is drawn
-    return withElems(this.elemScale(), () => this.drawKey());
+    // (1.3.5) and with the key's icon: every look takes its glyph from the one resolver (glyphs.ts)
+    return withGlyph(this.glyphChoice(), () => withElems(this.elemScale(), () => this.drawKey()));
+  }
+
+  /** (1.3.5) The icon this key is drawn with: its setting (none = Automatic), or the one the inspector previews. */
+  glyphChoice(): string | undefined {
+    return this.glyphOverride === undefined ? this.settings.glyph : this.glyphOverride ?? undefined;
+  }
+
+  /**
+   * (1.3.5) The inspector's icon picker: this key in its look, lit and unlit, drawn with `glyph`
+   * (null = Automatic) - by the same code that draws the key; null while the key shows a notice.
+   */
+  glyphPreview(glyph: string | null): { on: string; off: string } | null {
+    if (this.notice()) return null;
+    const keep = [this.glyphOverride, this.forced] as const;
+    try {
+      this.glyphOverride = glyph;
+      this.forced = "on";
+      const on = dataUri(this.keyImage());
+      this.forced = "off";
+      return { on, off: dataUri(this.keyImage()) };
+    } finally {
+      this.glyphOverride = keep[0];
+      this.forced = keep[1];
+    }
+  }
+
+  /** (1.3.5) A Scene key set to show what its devices draw: the watts (ZIGMon's power_w; "—" when none says), else null. */
+  scenePower(): { num: string; unit: string } | null {
+    if (this.kind !== "scene" || this.settings.sceneShow !== "power") return null;
+    const it = this.item;
+    const w = it ? numOf((this.st ?? it.state).attrs.power_w) : null;
+    return fmtPower(w);
   }
 
   private drawKey(): string {
@@ -850,8 +888,9 @@ export class ActionView implements HubView {
       case "scene": {
         const it = this.item!;
         const on = it.kind !== "scene" ? null : this.forced ? this.forced === "on" : (this.st ?? it.state).on;
+        const power = this.scenePower();
         return renderScene({ name: this.label(it), room: it.room, kind: it.kind, icon: it.icon, flash: this.sceneFlash(), hold: this.needsHold(it), allowed: it.allowed,
-          ...(on === true || on === false ? { on } : {}) }, o);
+          ...(on === true || on === false ? { on } : {}), ...(power ? { power } : {}) }, o);
       }
       case "status":
         return renderStatus(this.statusModel(), o);
@@ -922,6 +961,12 @@ export class ActionView implements HubView {
 
   /** (1.3) What a new action has to say now (extra.ts), for every look, the strip and the inspector. */
   summary(): Summary {
+    const s = this.summaryRaw();
+    // (1.3.5) the key's own icon, if one is chosen: every look, Classic and the strip draw s.icon
+    return { ...s, icon: resolveGlyph(this.glyphChoice(), s.icon, s.active && s.online) };
+  }
+
+  private summaryRaw(): Summary {
     const it = this.item!;
     const st = this.st ?? it.state;
     const cmd = this.keyCommand();
@@ -1073,6 +1118,13 @@ export class ActionView implements HubView {
 
   /** (1.1) What the key has to say, for the looks other than Classic. */
   face(): Face {
+    const f = this.faceRaw();
+    // (1.3.5) the key's own icon, if one is chosen - but a scene's tick or cross after a run stays
+    if (this.kind === "scene" && this.sceneFlash()) return f;
+    return isExtraKind(this.kind) ? f : { ...f, icon: resolveGlyph(this.glyphChoice(), f.icon, f.active && f.online) };
+  }
+
+  private faceRaw(): Face {
     if (isExtraKind(this.kind)) return faceOfSummary(this.summary());
     const it = this.item!;
     const st = this.st ?? it.state;
@@ -1143,6 +1195,14 @@ export class ActionView implements HubView {
         const look = lookFor(it.kind, it.icon);
         const f = this.sceneFlash();
         const sceneOn = it.kind !== "scene" ? null : this.forced ? this.forced === "on" : st.on;  // (1.3) a scene says whether all is as it leaves it
+        const power = f ? null : this.scenePower();
+        // (1.3.5) set to show what its devices draw: the watts are its value, its state the word under them
+        if (power) {
+          return {
+            ...base, name: this.label(it), icon: look.icon, accent: acc ?? look.accent, active: sceneOn === true, online: true,
+            state: power.num, unit: power.unit, detail: sceneOn === true ? "On" : sceneOn === false ? "Off" : "", stateColour: power.num === "—" ? P.dim : null,
+          };
+        }
         return {
           ...base, name: this.label(it), icon: f === "ok" ? "check" : f === "fail" ? "close" : look.icon, accent: f === "fail" ? P.crit : f === "ok" ? P.ok : acc ?? look.accent,
           active: f === "ok" || (!f && sceneOn === true), online: true,
@@ -1298,8 +1358,10 @@ export class ActionView implements HubView {
       case "scene": {
         const it = this.item!;
         const fb = controlFeedback({ ...this.controlModel(), on: null, valueText: this.flash === "ok" ? "Done" : this.flash === "fail" ? "Failed" : "Push to run" }, null, "", "", this.accentOverride());
-        fb.value = { value: this.flash === "ok" ? "Done ✓" : this.flash === "fail" ? "Failed" : this.label(it), color: this.flash === "ok" ? P.ok : this.flash === "fail" ? P.crit : P.text };
-        fb.name = { value: it.room ?? "Scene" };
+        const power = this.flash ? null : this.scenePower();
+        fb.value = { value: this.flash === "ok" ? "Done ✓" : this.flash === "fail" ? "Failed" : power ? (power.num + " " + power.unit).trim() : this.label(it), color: this.flash === "ok" ? P.ok : this.flash === "fail" ? P.crit : P.text };
+        // (1.3.5) the watts as the value: the scene's name where its room was
+        fb.name = { value: power ? this.label(it) : it.room ?? "Scene" };
         return fb;
       }
       case "status": {
@@ -1307,7 +1369,7 @@ export class ActionView implements HubView {
         const c = m.level === "ok" ? P.ok : m.level === "warn" ? P.warn : m.level === "crit" ? P.crit : P.dim;
         const words = { ok: "All good", warn: "Have a look", crit: "Needs attention", unknown: "Not known" };
         return {
-          icon: iconPix(m.icon, c, 40, m.level === "unknown" ? undefined : c),
+          icon: iconPix(keyGlyph(m.icon, m.level === "warn" || m.level === "crit"), c, 40, m.level === "unknown" ? undefined : c),
           name: { value: m.label },
           value: { value: m.value, color: c },
           art: pillArt(176, 30, m.detail ? m.detail.charAt(0).toUpperCase() + m.detail.slice(1) : words[m.level], c, m.level !== "unknown"),

@@ -3,6 +3,7 @@
 
 #include <Preferences.h>
 
+#include "core_cli.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -33,6 +34,7 @@
 #  include "core_efr32.h"
 #  include "core_radiofw.h"
 #  include "efr_update.h"
+#  include "mod_efr32radio.h"
 #endif
 
 #ifndef GW_GH_STACK
@@ -526,7 +528,14 @@ bool downloadThirdParty(const char* base, int mode, const char* variant, String&
                            : efr::checkThirdParty(t, radiofw::TARGET, GW_BOARD_KEY, buf, off, dig);
   if (bad) { err = bad; bigFree(buf); return false; }
   LOGI("github", "%s %s (%s) fetched and checked (%lu bytes): switching the radio", t.product, t.version, t.source, (unsigned long)off);
-  return efr32::switchMode(mode, buf, off, "github", err);   // takes buf over
+  if (!efr32::switchMode(mode, buf, off, "github", err)) return false;   // takes buf over
+  // (1.3.2) the image now written, as it is: its pin (the variant, the file, the SHA-256 checked), kept for the page and
+  // GET /radio-mode - recorded only here, once the switch has begun (never when the download or a check failed)
+  {
+    Guard gd;
+    efr32radioRecordSent(mode, t.product, t.version, t.file, t.variant, t.label, t.sha256);
+  }
+  return true;
 }
 
 void modeJob(const char* base, int mode, const char* variant) {
@@ -1012,6 +1021,15 @@ void radioModeStatus(JsonObject o) {
 #endif
 }
 
+#if GW_WITH_EFR32
+int radioModePins(efr::ThirdParty* out, int max) {
+  Guard gd;
+  int n = 0;
+  for (uint8_t i = 0; i < ghs().tpCount && ghs().tpKnown && n < max; i++) out[n++] = ghs().tp[i];
+  return n;
+}
+#endif
+
 void radioStatus(JsonObject o) {
   Guard gd;
   o["enabled"] = ghs().on;
@@ -1152,26 +1170,26 @@ void cliCommand(int argc, char** argv) {
   if (strcmp(a, "on") == 0 || strcmp(a, "off") == 0) {
     JsonDocument d(jsonAlloc());
     d["github"] = strcmp(a, "on") == 0;
-    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) Serial.println(err);
+    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) cli::out().println(err);
     else printStatus(Serial);
   } else if (strcmp(a, "url") == 0 && argc == 4) {
     JsonDocument d(jsonAlloc());
     d["github_url"] = argv[3];
-    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) Serial.println(err);
+    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) cli::out().println(err);
     else printStatus(Serial);
   } else if (strcmp(a, "radio-url") == 0 && argc == 4) {   // (1.3.1) the radio images' own source
     JsonDocument d(jsonAlloc());
     d["github_radio_url"] = argv[3];
-    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) Serial.println(err);
+    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) cli::out().println(err);
     else printStatus(Serial);
   } else if (strcmp(a, "check") == 0 && argc == 3) {
-    if (startCheck("the CLI", err)) Serial.println(err);
-    else Serial.println("checking GitHub: `fw github` shows the result in a few seconds");
+    if (startCheck("the CLI", err)) cli::out().println(err);
+    else cli::out().println("checking GitHub: `fw github` shows the result in a few seconds");
   } else if (strcmp(a, "install") == 0 && (argc == 3 || (argc == 4 && strcmp(argv[3], "downgrade") == 0))) {
-    if (startInstall(argc == 4, "the CLI", err)) Serial.println(err);
-    else Serial.println("installing from GitHub: `fw` and `fw github` show the progress; it restarts when done");
+    if (startInstall(argc == 4, "the CLI", err)) cli::out().println(err);
+    else cli::out().println("installing from GitHub: `fw` and `fw github` show the progress; it restarts when done");
   } else {
-    Serial.println("usage: fw github | fw github on|off | fw github url <https://.../>|default | fw github radio-url <https://.../>|default | fw github check | "
+    cli::out().println("usage: fw github | fw github on|off | fw github url <https://.../>|default | fw github radio-url <https://.../>|default | fw github check | "
                    "fw github install [downgrade]");
   }
 }

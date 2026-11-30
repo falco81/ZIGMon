@@ -610,6 +610,58 @@ try:
     d._esp_rt_of(GW_ID)['hello']['radio_mode_variants'] = True
     gw.rm_mode, gw.rm_state, gw.rm_detail, gw.rm_last, gw.rm_image, gw.rm_switch = 'thread_rcp', 'running', None, None, None, None
 
+    print('(gateway 1.3.2) the radio modes\' images offered to the gateway\'s page, sent when asked there')
+    n_off = len(getattr(gw, 'rfw_offer_images', []))
+    d._esp_fw_offer_all()
+    until(lambda: len(getattr(gw, 'rfw_offer_images', [])) > n_off, 10)
+    oi = (getattr(gw, 'rfw_offer_images', []) or [None])[-1] or []
+    repo = d.esp_rimg_repo()
+    check(sorted((x['mode'], x['variant']) for x in oi) == sorted((x['mode'], x['variant']) for x in repo) and len(oi) == 4,
+          'the images offered to the gateway: %r' % oi)
+    check(all(x['sha256'] == next(r['sha256'] for r in repo if (r['mode'], r['variant']) == (x['mode'], x['variant'])) and
+              x['target'] == 'efr32mg26' and x['board'] == 'slzb-06mg26u' and x['size'] > 0 for x in oi), 'their SHA-256, target, board: %r' % oi)
+    o64 = next((x for x in oi if x['variant'] == '64children'), {})
+    check(o64.get('variant_label') == '64 children' and o64.get('product') == 'EmberZNet router' and o64.get('version') == '8.0.3.0', 'the 64-children one: %r' % o64)
+    check(d.esp_rimg_repo() and all(set(x) <= {'mode', 'variant', 'variant_label', 'product', 'version', 'target', 'board', 'size', 'sha256'} for x in oi),
+          'nothing else (no file, no path) offered: %r' % oi)
+    # Install… on the gateway's page: its event radio_mode_request; ZIGMon sends that image only if requests are allowed
+    esp({'action': 'fw_settings', 'allow_requests': False})
+    nb = len(gw.rm_begins)
+    gw.push_gateway('radio_mode_request', {'request': {'mode': 'zigbee_router', 'variant': '64children', 'sha256': V64['sha256'],
+                                                      'version': '8.0.3.0', 'at': int(time.time()), 'by': 'web'}})
+    time.sleep(1.5)
+    check(len(gw.rm_begins) == nb, 'sent although install requests from gateways are not allowed: %r' % gw.rm_begins[nb:])
+    esp({'action': 'fw_settings', 'allow_requests': True})
+    # a request for an image the repository no longer holds as offered (another SHA-256): refused, nothing sent
+    gw.push_gateway('radio_mode_request', {'request': {'mode': 'zigbee_router', 'variant': '64children', 'sha256': 'ab' * 32,
+                                                      'version': '8.0.3.0', 'at': int(time.time()) + 1, 'by': 'web'}})
+    time.sleep(1.5)
+    check(len(gw.rm_begins) == nb, 'sent an image of another SHA-256 than asked: %r' % gw.rm_begins[nb:])
+    gw.push_gateway('radio_mode_request', {'request': {'mode': 'zigbee_router', 'variant': '<b>', 'at': int(time.time()) + 2}})
+    gw.push_gateway('radio_mode_request', {'request': {'mode': 'zigmon', 'at': int(time.time()) + 3}})
+    time.sleep(1.2)
+    check(len(gw.rm_begins) == nb, 'sent for a junk request: %r' % gw.rm_begins[nb:])
+    at_ok = int(time.time()) + 4
+    gw.push_gateway('radio_mode_request', {'request': {'mode': 'zigbee_router', 'variant': '64children', 'sha256': V64['sha256'],
+                                                      'version': '8.0.3.0', 'at': at_ok, 'by': 'web'}})
+    until(lambda: len(gw.rm_begins) > nb, 10)
+    bg = gw.rm_begins[nb:]
+    check(len(bg) == 1 and bg[0].get('mode') == 'zigbee_router' and bg[0].get('variant') == '64children' and bg[0].get('confirm') == 'REPLACE'
+          and bg[0]['sha256'] == V64['sha256'], 'the asked image sent (begin with its mode, variant, SHA-256): %r' % bg)
+    until(lambda: len(gw.rm_received) and gw.rm_received[-1][1] == V64['sha256'], 15)
+    rr = until(lambda: switched('zigbee_router'), 20) or rmode()
+    check(((rr.get('image') or {}).get('variant')) == '64children', 'the gateway recorded the build: %r' % rr.get('image'))
+    # the same request again (its event read twice): sent once
+    nb = len(gw.rm_begins)
+    gw.push_gateway('radio_mode_request', {'request': {'mode': 'zigbee_router', 'variant': '64children', 'sha256': V64['sha256'],
+                                                      'version': '8.0.3.0', 'at': at_ok, 'by': 'web'}})
+    time.sleep(1.5)
+    check(len(gw.rm_begins) == nb, 'one request sent twice: %r' % gw.rm_begins[nb:])
+    evs = [json.dumps(e) for e in (d.store.events(500) if hasattr(d.store, 'events') else [])]
+    check(not evs or any('from its own page - sent' in e for e in evs), 'the request is not in the events')
+    esp({'action': 'fw_settings', 'allow_requests': False})
+    gw.rm_mode, gw.rm_state, gw.rm_detail, gw.rm_last, gw.rm_image, gw.rm_switch = 'thread_rcp', 'running', None, None, None, None
+
     print('nothing secret logged')
     row = d.esp_row(GW_ID)
     secrets = [x for x in (row.get('key'), S, OP, d.token) + tuple(PASSWORDS) if x]

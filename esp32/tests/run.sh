@@ -10,6 +10,7 @@
 #     the marker's board field and the board-aware pick from firmware.json - for each board profile.
 #     (1.1.1) tests/test_storage.cpp: the flash partitions (core_partlogic); tests/test_bleident.cpp:
 #     what a BLE device is (ble_ident); tests/test_known.cpp: what ZIGMon already has (ble_known, PROTOCOL.md 11.11).
+#     (1.3.2) tests/test_console.cpp: the web console's rules, its capture and gate (PROTOCOL.md 11.12).
 #     (1.3) tests/test_generic.cpp: the I2C sensor drivers, 1-Wire, GPIO, the Wi-Fi networks, the backup,
 #     local rules and safe mode.
 #     (EFR32) tests/test_efr32.cpp: the EFR32 second radio - the ESP32's protocol code against the EFR32
@@ -155,7 +156,7 @@ echo
 # OUI table, air time, the tables, the hop scheduler, the alert detectors, presence by Wi-Fi, the queue, the pcap writer
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
-  "$here/test_wifisniff.cpp" "$sketch/core_wifisniff.cpp" "$sketch/core_wifisniffdb.cpp" "$sketch/core_wifipcap.cpp" \
+  "$here/test_wifisniff.cpp" "$sketch/core_wifisniff.cpp" "$sketch/core_wifisniffdb.cpp" "$sketch/core_wifiown.cpp" "$sketch/core_wifipcap.cpp" \
   "$sketch/core_wifimode.cpp" "$sketch/core_ethlogic.cpp" "$sketch/core_netcfg.cpp" "$sketch/core_util.cpp" \
   "$sketch/core_bleduty.cpp" -o "$out/wifisniff"
 "$out/wifisniff"
@@ -234,6 +235,48 @@ echo
   -o "$out/memwatch"
 "$out/memwatch"
 python3 "$here/../../test/review562_esp32_ram.py" --source-only
+
+# (PROTOCOL.md 11.12) the web console: its rules (webinit, password and secret dumps refused, a typed word before a
+# restart or an erasure, the factory reset's password), the bounded capture freed after each command, private keys
+# withheld, the gate (session, CSRF, rate) and the log line without content
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_console.cpp" "$sketch/core_console.cpp" "$sketch/core_cliline.cpp" \
+  "$sketch/core_mem.cpp" "$sketch/core_util.cpp" -o "$out/console"
+"$out/console"
+# ... and its wiring: one dispatcher (the serial console's, in the loop task), nothing logged but "a command ran",
+# the capture freed before the answer is sent, nothing allocated or running while the console is not used
+python3 - "$sketch" <<'PY'
+import re, sys
+from pathlib import Path
+sk = Path(sys.argv[1])
+api = (sk / 'api_console.cpp').read_text()
+web = (sk / 'api_web.cpp').read_text()
+cli = (sk / 'core_cli.cpp').read_text()
+zig = (sk / 'api_zigmon.cpp').read_text()
+logs = re.findall(r'\bLOG[EWID]\s*\(([^;]*)\);', api)
+assert logs == ['console::LOG_TAG, console::LOG_FMT, "admin"'], 'api_console.cpp may log only "a command ran": %r' % logs
+web_part = cli[cli.index('// ---- (web console, PROTOCOL.md 11.12) one line'):cli.index('void commandsJson')]
+assert not re.search(r'\bLOG[EWID]\s*\(', web_part), 'the web console\'s job logs something'
+assert 'cli::webRun(run.line' in api and 'run(line);' in web_part, 'the line runs through the serial console\'s dispatcher'
+assert re.search(r'o\.cap\.end\(\);[^\n]*\n(?:.*\n){0,2}\s*serializeJson\(d, r\.body\)', api), 'the capture is freed before the answer goes out'
+assert re.search(r'Guard g;[\s\S]*consoleLater = consolePrepare\([\s\S]*\n  \}\n  if \(consoleLater\) consoleRun\(con, r\);', web), \
+    'consolePrepare with the gateway lock, consoleRun after it is released'
+assert '"/zigmon/v1/console"' in zig and 'https::error(r, 403' in zig[zig.index('"/zigmon/v1/console"'):][:200], 'ZIGMon\'s API: no console'
+for f in ('core_cli.cpp', 'core_eth.cpp', 'core_board_hw.cpp'):
+    t = (sk / f).read_text()
+    assert not re.search(r'Serial\.(print|printf|println)\b', t), f + ': a command prints to Serial, not cli::out()'
+gh = (sk / 'core_ghupdate.cpp').read_text()
+c = gh[gh.index('void cliCommand('):]
+assert not re.search(r'Serial\.(print|printf|println)\b', c), 'fw github prints to Serial'
+assert 'cliCommand(O(), argc, argv)' in cli and 'cliHelp(O())' in cli, 'the modules print to the console\'s output'
+# nothing resident: the job and its buffer are allocated per command; no task, timer or static buffer of its own
+assert 'bigNew<Job>()' in web_part and 'freeJob(j)' in web_part and 'OUT_CAP]' not in cli + api
+assert not re.search(r'xTaskCreate|esp_timer_create|xTimerCreate', web_part + api), 'the web console has a task or a timer'
+# reboot and factory-reset answer first (deferred), webinit / password never run over the web
+assert re.search(r'if \(g_web\) \{[^}]*defer\(Deferred::Reboot', cli) and re.search(r'if \(g_web\) \{[\s\S]{0,300}defer\(Deferred::FactoryReset', cli)
+assert 'g_web && (strcmp(c, "password") == 0 || strcmp(c, "webinit") == 0)' in cli
+print('the web console: one dispatcher, no content logged, the capture freed, nothing resident')
+PY
 
 echo
 echo "== syntax check of the whole sketch against tests/stubs"

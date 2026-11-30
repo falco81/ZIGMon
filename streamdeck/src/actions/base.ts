@@ -123,6 +123,8 @@ export abstract class ZigmonAction extends SingletonAction<JsonObject> {
   }
 
   override onSendToPlugin(ev: SendToPluginEvent<JsonValue, JsonObject>): void {
-    void handlePiMessage(hub(), this.kind, ev.payload, this.preview(ev.action.id));
+    // (1.3.5) and the icon picker's preview: the key drawn with another icon
+    const id = ev.action.id;
+    void handlePiMessage(hub(), this.kind, ev.payload, this.preview(id), (g) => this.views.get(id)?.glyphPreview(g) ?? null);
   }
 }

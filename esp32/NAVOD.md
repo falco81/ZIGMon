@@ -1311,6 +1311,23 @@ vnitřní RAM (schránka místních událostí pro místní pravidla).
 | `reboot` | restart |
 | `factory-reset` | smazat vše (ptá se dvakrát) |
 
+### Konzole ve webovém rozhraní (1.3.2)
+
+Brána bez USB kabelu po ruce (SLZB-06Mg26U na Ethernetu)? **Console** ve webovém rozhraní (v menu pod System) spouští tytéž
+příkazy: napište řádek a stiskněte Enter, nebo klepněte na rychlý příkaz (`help`, `status`, `efr32radio status`,
+`mem`). Šipky nahoru/dolů procházejí historii (drží se po dobu relace prohlížeče), Tab doplní název příkazu, Ctrl+L
+smaže výstup, Copy ho zkopíruje. Jeden řádek po druhém; příkaz odpoví do 10 s (delší ukáže, co zatím vypsal), nejvýš
+32 KB.
+
+- `webinit` a `password` zůstávají na sériové konzoli (heslo se mění v System > Admin password); `yeelock fetch` je
+  import z cloudu na stránce Yeelock. Klíče se ani tady nikdy neukážou celé (stejně jako ve zbytku webového rozhraní).
+- `reboot`, `factory-reset` (i s heslem správce), `fw rollback`, `fw boot-other`, `fw github install`, `datafs on`,
+  `wifi forget` a `unpair` chtějí nejdřív napsat potvrzovací slovo; odpověď přijde dřív, než se brána restartuje.
+- Příkazy ani jejich výstup se nelogují (jen „console: a command ran (by admin)“) a řádek s heslem (`wifi set ...`)
+  se zamaskuje a do historie se neuloží.
+- Když se nepoužívá, nestojí bránu nic: žádné dotazování, žádná úloha na pozadí; paměť příkazu se uvolní hned po
+  odpovědi. API popisuje PROTOCOL.md, oddíl 11.12.
+
 ## 10. Tovární nastavení
 
 ```
@@ -1478,6 +1495,16 @@ Deska, příkaz `board`, sekce `board` ve ZIGMonu) – chybný pin opravíte bez
 | 4 / 5 | snímání CC1 / CC2 konektoru USB-C | střední: jen SMLIGHT |
 | 47 | přepínač USB host/zařízení: nechán být | střední: jen SMLIGHT |
 | 48 | průchod napájení PoE do USB: nechán být (proto zde žádná WS2812 na 48) | střední: jen SMLIGHT |
+
+**UART EFR32 na této desce** (firmware 1.3.2): RX ESP32 (GPIO 18) <- **PA06**, TX ESP32 (GPIO 17) -> **PA05**,
+CTS ESP32 (GPIO 15) <- **PB00**, RTS ESP32 (GPIO 14) -> **PB01** – USART0 EFR32 je zde TX PA06, RX PA05, CTS PB01, RTS PB00
+(používají je vlastní obrazy SMLIGHT i Gecko bootloader; ZIGMon rádio je najde samo). Komunitní obrazy režimů rádia
+(koordinátor Zigbee, router – i jeho varianta pro 64 dětí –, Thread RCP) jsou postavené z manifestů pro starší
+**SLZB-06Mg26** s **TX PA05, RX PA06**: pro tuto desku prohozené. Brána pro ně otevře svůj UART obráceně – RX na GPIO 17,
+TX na GPIO 18, RTS/CTS neřízené (router a RCP řízení toku nepoužívají, koordinátor softwarové) – a přepíná to jen
+ve chvíli, kdy je EFR32 držen v resetu; bootloader (každá instalace) a ZIGMon rádio zůstávají na GPIO 17 TX / 18 RX.
+Karta režimu rádia na stránce EFR32 to uvádí (*UART: image TX PA05 -> ESP GPIO 17 (swapped for this board)*),
+GET /radio-mode jako `"uart"`.
 
 ### 1. Nejdřív zálohujte původní firmware SMLIGHT
 
@@ -1858,6 +1885,21 @@ Stránka **Wi-Fi sniffer** (vlastní modul, zapíná ho tento režim) má zálo�
 ZIGMon dostane diagnostické senzory (viděné přístupové body a stanice, nejrušnější a nejklidnější kanál, vytížení
 vašeho kanálu, upozornění) – **jen počty**: adresy stanic a hledané sítě jen s přepínačem *Send station MACs to
 ZIGMon* (výchozí vypnuto).
+
+**Vaše síť ze ZIGMonu (UniFi)** (firmware 1.3.2, PROTOCOL.md 18.5). V síti s více přístupovými body má každé
+rádio a každé SSID vlastní BSSID, takže bezpečnostní monitor dřív označoval vaše vlastní přístupové body jako „evil
+twin“. Když ZIGMon čte UniFi controller, zapněte v ZIGMonu **„Tell the gateways’ Wi-Fi sniffers my UniFi network“**
+(Nastavení → Zařízení → ESP32 gateways; jen správce, výchozí vypnuto): ZIGMon pošle bráně vaše WLAN (SSID, zabezpečení,
+PMF, pásma) a vaše přístupové body (jméno, MAC, BSSID jednotlivých rádií, pokud je controller uvádí). Brána je drží jen
+v PSRAM (nejvýš 32 SSID, 64 přístupových bodů, 256 BSSID; restart je zapomene, dokud je ZIGMon nepošle znovu) a
+přístupový bod pak považuje za **váš**, když je jeho BSSID v seznamu nebo v „rodině MAC“ některého vašeho
+přístupového bodu (stejné prostřední čtyři bajty, první bajt s bitem lokální správy, spodní půlbajt posledního bajtu)
+A jeho zabezpečení není slabší než u vaší WLAN. Vaše SSID na jakémkoli jiném BSSID je dál evil twin; vaše SSID se
+slabším zabezpečením, než je nastavené, dál hlásí „twin with weaker security“. Při prázdném *Your networks* se
+sledují SSID ze ZIGMonu spolu s vlastní Wi-Fi brány; seznam zadaný ručně má přednost. Důvěryhodné přístupové body
+fungují dál. Záložka Security a Nastavení ukazují „Your network from ZIGMon (UniFi): N SSIDs, M access points,
+updated …“, seznam přístupových bodů označí vaše „yours · UniFi <jméno AP>“ a dřívější upozornění evil twin na
+některý z nich se s poznámkou zruší (a do ZIGMonu nejde).
 
 **Právo a soukromí.** Sledujte jen svou domácnost a sítě, které sami provozujete. Sniffer nikdy nečte ani neukládá
 obsah rámců: čte hlavičky a management rámce, které každý přístupový bod vysílá všem, WPA handshaky jen počítá a

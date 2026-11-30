@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { cleanHex } from "./colour.js";
 import { DEBOUNCE_DEFAULT, DEBOUNCE_MAX, DEBOUNCE_MIN } from "./hold.js";
+import { cleanGlyph } from "./glyphs.js";
 import { cleanRecipient, NEW_KINDS } from "./kinds.js";
 import { KELVIN_MAX, KELVIN_MIN, LIGHT_DIALS, LIGHT_PRESSES, LIGHT_PUSHES } from "./light.js";
 import { sizesOf } from "./textsizes.js";
@@ -164,7 +165,15 @@ export interface ActionSettings {
   lightBright?: number;
   lightKelvin?: number;
   lightColor?: string;
+  /** (1.3.5) The icon (glyphs.ts GLYPHS), apart from the look; none = Automatic, the glyph the kind has always had. */
+  glyph?: string;
+  /** (1.3.5) A Scene key: what its middle shows - none = the scene's own (its icon, its name and state, as before),
+   * "power" = the watts its sockets and lights draw together (ZIGMon's power_w). */
+  sceneShow?: string;
 }
+
+/** (1.3.5) What a Scene key may show in its middle besides its own picture. */
+export const SCENE_SHOWS = ["power"] as const;
 
 export { cleanSize, cleanTextSize, ELEM_KEYS, elemScaleOf, SIZE_KEYS, sizesOf, TEXT_KEYS, TEXT_MAX, TEXT_MIN, TEXT_STEP, textScaleOf, textSizesOf } from "./textsizes.js";
 
@@ -302,6 +311,10 @@ export function normalizeAction(raw: unknown): ActionSettings {
   if (lk !== null && lk >= KELVIN_MIN && lk <= KELVIN_MAX) s.lightKelvin = Math.round(lk);
   const lc = cleanHex(o.lightColor);
   if (lc) s.lightColor = lc;
+  // (1.3.5) the icon, and what a scene shows: only known values; none (an older key) = Automatic, the scene's own
+  const glyph = cleanGlyph(o.glyph);
+  if (glyph) s.glyph = glyph;
+  if (typeof o.sceneShow === "string" && (SCENE_SHOWS as readonly string[]).includes(o.sceneShow)) s.sceneShow = o.sceneShow;
   // (1.3) the sizes of the texts and the elements: 50-200 in steps of 5; 100, the default, is not kept
   Object.assign(s, sizesOf(o));
   return s;

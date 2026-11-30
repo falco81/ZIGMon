@@ -143,7 +143,8 @@ static void addEvent(const Event& e, void* ctx) {
     // (1.0.3) the gateway's own event: no entity, no state (an older ZIGMon skips it), its object
     JsonDocument st(jsonAlloc());
     if (e.state[0] && !deserializeJson(st, e.state)) {
-      if (strcmp(e.what, "fw_request") == 0 || strcmp(e.what, "radio_fw_request") == 0) o["request"] = st.as<JsonObjectConst>();
+      if (strcmp(e.what, "fw_request") == 0 || strcmp(e.what, "radio_fw_request") == 0 || strcmp(e.what, "radio_mode_request") == 0)
+        o["request"] = st.as<JsonObjectConst>();
       else
         // (1.1.0) ir_received / rf_received (PROTOCOL.md 11.5): the object's keys beside seq/what
         for (JsonPairConst kv : st.as<JsonObjectConst>()) o[kv.key().c_str()] = kv.value();

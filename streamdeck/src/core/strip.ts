@@ -8,6 +8,7 @@ import {
   blindsArt, fmtTemp, lookFor, seriesFace, sparkline, type BlindsModel, type ControlModel, type DimmerModel, type ReadingModel, type ThermoModel,
 } from "./render.js";
 import { arcPath, dataUri, ek, icon, n, rect, svgDoc, text, type TextRole } from "./svg.js";
+import { keyGlyph } from "./glyphs.js";
 import { graph, type Info } from "./themes.js";
 
 export type Feedback = Record<string, string | number | { value?: string | number; color?: string; enabled?: boolean; opacity?: number; font?: { size: number; weight: number } }>;
@@ -68,7 +69,7 @@ export function controlFeedback(m: ControlModel, mainFraction: number | null, ma
   const off = !active && m.online ? offAccent : undefined;
   const word = !m.allowed ? "Not allowed" : !m.online ? "Offline" : m.on === true ? "On" : m.on === false ? "Off" : m.valueText || "—";
   return {
-    icon: iconPix(look.icon, active ? look.accent : off ?? P.dim, 40, active ? look.accent : off),
+    icon: iconPix(keyGlyph(look.icon, active), active ? look.accent : off ?? P.dim, 40, active ? look.accent : off),
     name: { value: m.name + (m.room && m.showRoom ? " · " + m.room : "") },
     value: { value: mainText || (m.valueText && m.on !== null && m.online && m.allowed ? word + " \u00b7 " + m.valueText : word), color: !m.online || !m.allowed ? P.crit : active ? P.text : P.dim },
     art: mainFraction !== null ? sliderArt(176, 30, mainFraction, look.accent, active || m.on === null, "", off) : pillArt(176, 30, hint || word, look.accent, active, off),
@@ -86,7 +87,7 @@ export function readingFeedback(m: ReadingModel, info?: Info): Feedback {
   }
   return {
     art: dataUri(svgDoc(200, 100, art, sp.defs)),
-    icon: iconPix(m.icon, m.accent, 22),
+    icon: iconPix(keyGlyph(m.icon, m.lit === true), m.accent, 22),
     name: { value: m.label },
     value: { value: m.online ? (m.value || "—") + (m.unit ? " " + m.unit : "") : "Offline", color: m.online ? m.colour : P.crit },
   };
@@ -122,8 +123,8 @@ export function thermoFeedback(m: ThermoModel, accent?: string, info?: Info, off
   }
   // (1.3) the icon inside the arc at its size, as far as the arc holds it
   const ik = sk("icon", 1.5);
-  if (info?.icon !== false) s += m.heating ? icon("flame", cx - 12 * ik, cy - 13 * ik, 24 * ik, heat, 2)
-    : cool ? icon("snow", cx - 12 * ik, cy - 12 * ik, 24 * ik, P.info, 2) : icon("thermo", cx - 11 * ik, cy - 12 * ik, 22 * ik, off ?? P.muted, 2);
+  if (info?.icon !== false) s += m.heating ? icon(keyGlyph("flame", true), cx - 12 * ik, cy - 13 * ik, 24 * ik, heat, 2)
+    : cool ? icon(keyGlyph("snow", true), cx - 12 * ik, cy - 12 * ik, 24 * ik, P.info, 2) : icon(keyGlyph("thermo"), cx - 11 * ik, cy - 12 * ik, 22 * ik, off ?? P.muted, 2);
   const defs = `<linearGradient id="arc" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="${off ?? P.info}"/><stop offset="1" stop-color="${m.heating ? heat : off ?? P.water}"/></linearGradient>` + gdefs;
   return {
     art: dataUri(svgDoc(200, 100, s, defs)),
@@ -156,7 +157,7 @@ export function dimmerFeedback(m: DimmerModel, accent: string = P.warn, offAccen
   if (m.dialMode && m.online && m.allowed) {
     // (1.3.3) the dial on the colour temperature or the colour: its value and its colour scale
     return {
-      icon: iconPix(active ? "bulbOn" : "bulb", active ? (m.dialColour ?? accent) : off ?? P.dim, 36, active ? accent : off),
+      icon: iconPix(keyGlyph(active ? "bulbOn" : "bulb", active), active ? (m.dialColour ?? accent) : off ?? P.dim, 36, active ? accent : off),
       name: { value: m.name + (m.dialMode === "ct" ? " \u00b7 white" : " \u00b7 colour") },
       value: { value: (m.assumed ? "~" : "") + (m.dialText ?? "—"), color: active ? P.text : P.dim },
       art: spectrumArt(176, 32, m.dialLevel ?? null, m.dialMode, active, m.dialColour),
@@ -164,7 +165,7 @@ export function dimmerFeedback(m: DimmerModel, accent: string = P.warn, offAccen
   }
   const big = !m.allowed ? "Not allowed" : !m.online ? "Offline" : m.on === false ? "Off" : m.levelText || (m.on ? "On" : "—");
   return {
-    icon: iconPix(active ? "bulbOn" : "bulb", active ? accent : off ?? P.dim, 36, active ? accent : off),
+    icon: iconPix(keyGlyph(active ? "bulbOn" : "bulb", active), active ? accent : off ?? P.dim, 36, active ? accent : off),
     name: { value: m.name },
     value: { value: big, color: !m.online || !m.allowed ? P.crit : active ? P.text : P.dim },
     art: sliderArt(176, 32, m.level, accent, active, "", off),
