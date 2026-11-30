@@ -697,6 +697,8 @@ esp_err_t web(httpd_req_t* req) {
   if (!post && strncmp(route, "/dl/", 4) == 0) return download::serve(req);   // (1.3.0) its own session check
   bool firmware = false;   // (1.0.3) /api/fw*: answered outside the lock
   bool backupLater = false;   // (1.3) /api/backup/*: likewise
+  bool consoleLater = false;  // (PROTOCOL.md 11.12) /api/console: the line runs after the lock is released
+  ConsoleRun con;
 
   String body;
   int st = https::readBody(req, body);
@@ -773,9 +775,14 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/modules") == 0 && !post) modulesList(c);
     else if (strncmp(route, "/m/", 3) == 0) moduleRoute(c);
     else if (strncmp(route, "/fw", 3) == 0 && (route[3] == 0 || route[3] == '/')) firmware = true;
+    else if (strcmp(route, "/console") == 0) {   // (PROTOCOL.md 11.12) the web console
+      if (post) consoleLater = consolePrepare(c.in, c.slot >= 0, true, con, r);
+      else consoleGet(r);
+    }
     else if (extraWeb(route, post, c.in, r, &backupLater)) {}   // (1.3) Wi-Fi networks, health, backup
     else https::error(r, 404, "not found");
   }
+  if (consoleLater) consoleRun(con, r);
   if (backupLater) backupRoute(route + 7, post, in.as<JsonObjectConst>(), "the web UI", r);
   if (firmware && !fwRoute(route + 3, post, in.as<JsonObjectConst>(), ota::By::Web, "the web UI", r))
     https::error(r, 404, "not found");

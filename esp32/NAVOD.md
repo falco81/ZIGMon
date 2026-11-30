@@ -1311,6 +1311,23 @@ vnitřní RAM (schránka místních událostí pro místní pravidla).
 | `reboot` | restart |
 | `factory-reset` | smazat vše (ptá se dvakrát) |
 
+### Konzole ve webovém rozhraní (1.3.2)
+
+Brána bez USB kabelu po ruce (SLZB-06Mg26U na Ethernetu)? **Console** ve webovém rozhraní (v menu pod System) spouští tytéž
+příkazy: napište řádek a stiskněte Enter, nebo klepněte na rychlý příkaz (`help`, `status`, `efr32radio status`,
+`mem`). Šipky nahoru/dolů procházejí historii (drží se po dobu relace prohlížeče), Tab doplní název příkazu, Ctrl+L
+smaže výstup, Copy ho zkopíruje. Jeden řádek po druhém; příkaz odpoví do 10 s (delší ukáže, co zatím vypsal), nejvýš
+32 KB.
+
+- `webinit` a `password` zůstávají na sériové konzoli (heslo se mění v System > Admin password); `yeelock fetch` je
+  import z cloudu na stránce Yeelock. Klíče se ani tady nikdy neukážou celé (stejně jako ve zbytku webového rozhraní).
+- `reboot`, `factory-reset` (i s heslem správce), `fw rollback`, `fw boot-other`, `fw github install`, `datafs on`,
+  `wifi forget` a `unpair` chtějí nejdřív napsat potvrzovací slovo; odpověď přijde dřív, než se brána restartuje.
+- Příkazy ani jejich výstup se nelogují (jen „console: a command ran (by admin)“) a řádek s heslem (`wifi set ...`)
+  se zamaskuje a do historie se neuloží.
+- Když se nepoužívá, nestojí bránu nic: žádné dotazování, žádná úloha na pozadí; paměť příkazu se uvolní hned po
+  odpovědi. API popisuje PROTOCOL.md, oddíl 11.12.
+
 ## 10. Tovární nastavení
 
 ```

@@ -443,6 +443,8 @@ esp_err_t zigmon(httpd_req_t* req) {
       logGet(req, r);
     } else if (strcmp(route, "/zigmon/v1/nettest") == 0) {          // (1.0.3) PROTOCOL.md 10.4.17
       nettestRun(post, in.as<JsonObjectConst>(), r);
+    } else if (strcmp(route, "/zigmon/v1/console") == 0) {          // (PROTOCOL.md 11.12) the web UI's admin only
+      https::error(r, 403, "the console is the web UI's (its admin): not over ZIGMon's API");
     } else {
       bool known = false;
       for (const auto& k : kRoutes) known = known || strcmp(route, k.path) == 0;

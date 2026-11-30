@@ -54,6 +54,7 @@ the Wi-Fi mode and the Wi-Fi sniffer, an SLZB-06Mg26U on Ethernet) "wifi-off" (t
 deauthentication flood, an evil twin and an open twin of the home network, a beacon flood): esp32/tests/webmock_wifisniff.py.
 (PROTOCOL.md 19, the Bluetooth remote) "blehid" (a Samsung TV connected, a PC and a streamer paired), "blehid-pairing" (the
 pairing window open), "blehid-empty" (on, nothing paired): esp32/tests/webmock_blehid.py.
+(PROTOCOL.md 11.12) In every state: the web console (GET/POST /api/console), esp32/tests/webmock_console.py.
 Plain HTTP on 127.0.0.1 only; the real gateway serves the same files over HTTPS.
 """
 import json
@@ -73,6 +74,7 @@ import webmock_efr32  # noqa: E402  (EFR32) the efr32radio module
 import webmock_efr32modes  # noqa: E402  (1.3.1) the radio images' source
 import webmock_wifisniff  # noqa: E402  (1.3.0) the Wi-Fi mode and the Wi-Fi sniffer
 import webmock_blehid  # noqa: E402  (PROTOCOL.md 19) the Bluetooth remote
+import webmock_console  # noqa: E402  (PROTOCOL.md 11.12) the web console
 WEB = Path(os.environ.get('WEB_DIR') or Path(__file__).resolve().parent.parent / 'ZigmonGateway' / 'web').resolve()
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 MODE = sys.argv[2] if len(sys.argv) > 2 else 'app'
@@ -2168,6 +2170,9 @@ class H(BaseHTTPRequestHandler):
                                    'name': 'Hall gateway', 'fw': FW['running']['version'], 'fmt': {'date': TIME['date'], 'h12': TIME['h12'], 'tz_off': TZ_OFF}})
         if p in ('/login', '/setup'):
             return self.send(200, {'ok': True, 'csrf': 'c' * 32})
+        r = webmock_console.api(p, body, self.headers, MODE not in ('login', 'setup'))   # (PROTOCOL.md 11.12)
+        if r is not None:
+            return self.send(*r)
         m = re.match(r'^/m/(\w+)/enabled$', p)
         if m and body is not None and not (SLZB and m.group(1) == 'efr32radio') and m.group(1) not in gen.INFO and m.group(1) not in ('wifisniff', 'blehid'):   # (EFR32, 1.3 generic, the Wi-Fi sniffer: the Wi-Fi mode, blehid) their own, below
             ENABLED[m.group(1)] = bool(body.get('enabled'))

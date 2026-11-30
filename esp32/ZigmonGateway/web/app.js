@@ -179,6 +179,7 @@
     refresh: 'M20 11a8 8 0 0 0-14.6-4.5L3 9M3 4v5h5M4 13a8 8 0 0 0 14.6 4.5L21 15M21 20v-5h-5',
     cog: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
     box: 'M21 8 12 3 3 8v8l9 5 9-5zM3 8l9 5 9-5M12 13v8',
+    terminal: 'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM6.5 9l3 3-3 3M12 15h5',   // (PROTOCOL.md 11.12) the console
     bolt: 'M13 2 4 14h7l-1 8 9-12h-7z',
     sensor: 'M12 3v10M8 7a5 5 0 1 0 8 0',
     switch: 'M7 7h10a5 5 0 0 1 0 10H7A5 5 0 0 1 7 7zM7 12h.01',
@@ -443,7 +444,7 @@
     add(nav, [navLink('/', 'home', 'Overview'), navLink('/wifi', 'wifi', 'Wi-Fi'), navLink('/net', 'globe', 'Network'), navLink('/zigmon', 'link', 'ZIGMon'),
       h('div.sep'),
       S.modules.map((m) => { const a = navLink('/m/' + m.id, m.icon || 'box', shortName(m.name), m.enabled === false ? null : (m.overview || {}).level); if (m.enabled === false) a.classList.add('off'); return a; }),
-      h('div.sep'), navLink('/system', 'cog', 'System'), navLink('/firmware', 'upload', 'Firmware', S.fwDot)]);
+      h('div.sep'), navLink('/system', 'cog', 'System'), navLink('/console', 'terminal', 'Console'), navLink('/firmware', 'upload', 'Firmware', S.fwDot)]);
     const foot = $('#sideFoot');
     foot.textContent = '';
     add(foot, [h('div', S.session ? S.session.name : ''), h('div', 'Firmware ' + (S.session ? S.session.fw : '')),
@@ -609,6 +610,7 @@
       else if (r.path === '/net') await networkPage(page, token);
       else if (r.path === '/zigmon') await zigmonPage(page, token);
       else if (r.path === '/system') await systemPage(page, token);
+      else if (r.path === '/console') consolePage(page);   // (PROTOCOL.md 11.12) no request until a command is run
       else if (r.path === '/firmware') await firmwarePage(page, token);
       else if (r.parts[0] === 'm' && r.parts[1]) await modulePage(page, r.parts[1], token);
       else { location.hash = '#/'; return; }
@@ -1204,6 +1206,187 @@
     form.addEventListener('submit', (e) => { e.preventDefault(); withBusy(save, async () => { await api('/zigmon/announce', { on: sw.checked, url: url.value.trim() }); toast(sw.checked ? 'ZIGMon is told when the address changes' : 'Off: ZIGMon is not told', 'ok'); render(); }); });
     if (a.on && (st.sending || st.next_in)) startPoll(() => render(), 4000);
     return form;
+  }
+
+  // ---- (PROTOCOL.md 11.12) Console: the serial CLI over the web, one line per request ----------------------------
+  // Costs the gateway nothing while it is not used: no poll, no stream; a request only on Enter or a chip; the history
+  // and the completion are the page's (the command names fetched once, on the first Tab). The scrollback stays while
+  // the page is open (in memory), the history for the browser session (sessionStorage).
+  const CON = { lines: [], cmds: null, busy: false, ui: null };
+  const CON_HIST = 'gw.console.history', CON_KEEP = 200000;
+  const CON_CHIPS = ['help', 'status', 'efr32radio status', 'mem'];
+  function conHist() {
+    try { const v = JSON.parse(sessionStorage.getItem(CON_HIST) || '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch (e) { return []; }
+  }
+  function conHistSave(list) {
+    try { sessionStorage.setItem(CON_HIST, JSON.stringify(list.slice(-100))); } catch (e) { /* private mode: in memory only */ }
+  }
+  // the line as shown: a secret argument (wifi set ... <password>, yeelock add ... <key>) masked
+  const conMask = (line, from) => (from >= 0 ? line.slice(0, from) + '•'.repeat(Math.min(12, Math.max(4, line.length - from))) : line);
+  function conPrint(kind, text) {
+    CON.lines.push([kind, text]);
+    let size = CON.lines.reduce((n, l) => n + l[1].length, 0);
+    while (size > CON_KEEP && CON.lines.length > 1) size -= CON.lines.shift()[1].length;
+    if (CON.ui && CON.ui.out.isConnected) conDraw(true);
+  }
+  function conLineEl(l) {
+    if (l[0] === 'cmd') return h('div.cl-cmd', h('span.con-ps', 'zgw>'), ' ' + l[1]);
+    return h('div.cl-' + l[0], l[1]);
+  }
+  function conDraw(appendOnly) {
+    const o = CON.ui.out;
+    const atEnd = o.scrollTop + o.clientHeight >= o.scrollHeight - 24;
+    if (appendOnly && o.childElementCount === CON.lines.length - 1) o.appendChild(conLineEl(CON.lines[CON.lines.length - 1]));
+    else { o.textContent = ''; add(o, CON.lines.map(conLineEl)); }
+    CON.ui.empty.hidden = CON.lines.length > 0;
+    if (atEnd || !appendOnly) o.scrollTop = o.scrollHeight;   // auto-scroll, unless the user scrolled up to read
+  }
+  function conCopyText() { return CON.lines.map((l) => (l[0] === 'cmd' ? 'zgw> ' : '') + l[1].replace(/\n$/, '')).join('\n'); }
+
+  // The typed confirmation of a restart or an erasure (the gateway answers 428 until it is given).
+  function conConfirm(line, word, password) {
+    return new Promise((resolve) => {
+      openSheet((p, close) => {
+        const conf = textIn('', { placeholder: word, 'aria-label': 'Type ' + word });
+        const pw = password ? h('input', { type: 'password', autocomplete: 'current-password', 'aria-label': 'Admin password' }) : null;
+        const fresh = /factory/.test(line);
+        const go = h('button.' + (fresh ? 'danger' : 'primary'), { type: 'submit' }, icon(fresh ? 'trash' : 'power'), 'Run it');
+        const form = h('form', h('h2', 'Run “' + line + '”?'),
+          h('p.lead', fresh ? 'This erases everything on the gateway - Wi-Fi, the admin password, the ZIGMon pairing, every module\'s settings and keys - and restarts it.'
+            : /^reboot\b/.test(line) ? 'The gateway answers, then restarts; this page reloads once it is back.' : 'This changes the gateway right away and may restart it or cut the connection.'),
+          fld('Type ' + word + ' to confirm', conf), pw ? fld('Admin password', pw) : null,
+          h('div.actions', h('button', { type: 'button', onclick: () => { close(); resolve(null); } }, 'Cancel'), go));
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          if (conf.value.trim() !== word) { toast('Type ' + word + ' to confirm', 'warn'); conf.focus(); return; }
+          if (pw && !pw.value) { toast('The admin password, please', 'warn'); pw.focus(); return; }
+          const v = { confirm: conf.value.trim(), password: pw ? pw.value : undefined };
+          if (pw) pw.value = '';
+          close();
+          resolve(v);
+        });
+        add(p, form);
+      });
+    });
+  }
+
+  async function conRun(line, extra) {
+    line = String(line || '').trim();
+    const ui = CON.ui;
+    if (!line || CON.busy) return;
+    if (line === 'clear' || line === 'cls') { CON.lines = []; conDraw(); return; }
+    CON.busy = true;
+    if (ui) { ui.run.classList.add('busy'); ui.run.disabled = true; ui.state.hidden = false; }
+    let res = null, err = null;
+    try { res = await api('/console', Object.assign({ line }, extra || {})); } catch (e) { err = e; }
+    CON.busy = false;
+    if (ui) { ui.run.classList.remove('busy'); ui.run.disabled = false; ui.state.hidden = true; }
+    const b = (err ? err.body : res) || {};
+    const from = typeof b.secret_from === 'number' ? b.secret_from : -1;
+    if (!extra) {   // the history: what was typed, never a line with a secret in it
+      const hs = conHist();
+      if (from < 0 && hs[hs.length - 1] !== line) { hs.push(line); conHistSave(hs); }
+      if (ui) ui.hist = null;
+    }
+    if (err && err.status === 428 && b.confirm) {
+      conPrint('cmd', conMask(line, from));
+      conPrint('note', 'needs a confirmation: ' + (b.password ? 'type ' + b.confirm + ' and the admin password' : 'type ' + b.confirm));
+      const v = await conConfirm(conMask(line, from), b.confirm, !!b.password);
+      if (!v) { conPrint('note', 'cancelled'); return; }
+      return conRun(line, v);
+    }
+    if (!extra) conPrint('cmd', conMask(line, from));
+    if (err) { conPrint('err', err.status ? err.message : 'the gateway does not answer: ' + err.message); return; }
+    if (res.out) conPrint('out', res.out);
+    else if (!res.restart) conPrint('note', '(no output)');
+    if (res.timed_out) conPrint('note', 'still running after ' + (CON.limit || 10) + ' s: this is its output so far (the rest is not shown)');
+    if (res.restart) awaitReboot(res.restart === 'factory-reset' ? 'The gateway erases everything and restarts.' : 'The console\'s reboot.', 'Console', '#/console');
+  }
+
+  async function conComplete(input) {
+    if (!CON.cmds) {
+      try { const r = await api('/console'); CON.cmds = r.commands || []; CON.limit = r.limit_s || 10; } catch (e) { fail(e); return; }
+    }
+    const v = input.value, at = input.selectionStart == null ? v.length : input.selectionStart;
+    const head = v.slice(0, at), m = head.match(/^(\s*)(help\s+)?(\S*)$/);
+    if (!m) return;   // completes the command's name (and help's argument)
+    const word = m[3], hits = CON.cmds.filter((c) => c.startsWith(word));
+    if (!hits.length) return;
+    let pre = hits[0];
+    for (const c of hits) while (!c.startsWith(pre)) pre = pre.slice(0, -1);
+    const fill = hits.length === 1 ? hits[0] + ' ' : pre;
+    if (fill.length > word.length) {
+      input.value = m[1] + (m[2] || '') + fill + v.slice(at);
+      const c = (m[1] + (m[2] || '') + fill).length;
+      input.setSelectionRange(c, c);
+    } else if (hits.length > 1) {
+      conPrint('note', hits.join('   '));
+    }
+  }
+
+  function consolePage(page) {
+    setTitle('Console', badge('Admin only', 'plain'));
+    page.classList.add('con-page');
+    const out = h('div.con-out', { role: 'log', 'aria-live': 'polite', 'aria-label': 'Console output', tabindex: '0' });
+    const empty = h('div.con-empty', icon('terminal'), h('div.t', 'The gateway\'s serial console, here'),
+      h('div', 'Type a command below or pick one - ', h('code', 'help'), ' lists them all.'));
+    const input = h('input.con-in', { type: 'text', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false',
+      enterkeyhint: 'send', placeholder: 'help', 'aria-label': 'Command', maxlength: 256 });
+    const run = h('button.primary.con-run', { type: 'submit', title: 'Run (Enter)' }, icon('play'), h('span', 'Run'));
+    const state = h('span.con-state', { hidden: true }, h('span.spin'), 'running…');
+    const ui = { out, empty, input, run, state, hist: null, at: 0, draft: '' };
+    CON.ui = ui;
+    const form = h('form.con-line', h('span.con-ps', 'zgw>'), input, run);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const v = input.value;
+      if (!v.trim() || CON.busy) return;
+      input.value = '';
+      conRun(v).then(() => { if (window.innerWidth > 820 && ui.input.isConnected) ui.input.focus(); });
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        if (!ui.hist) { ui.hist = conHist(); ui.at = ui.hist.length; ui.draft = input.value; }
+        const n = ui.at + (e.key === 'ArrowUp' ? -1 : 1);
+        if (n < 0 || n > ui.hist.length) return;
+        e.preventDefault();
+        ui.at = n;
+        input.value = n === ui.hist.length ? ui.draft : ui.hist[n];
+        const c = input.value.length;
+        requestAnimationFrame(() => input.setSelectionRange(c, c));
+      } else if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey) {
+        e.preventDefault();
+        conComplete(input);
+      } else if ((e.key === 'l' || e.key === 'L') && e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        CON.lines = [];
+        conDraw();
+      } else if (e.key === 'Escape' && input.value) {
+        input.value = '';
+        ui.hist = null;
+      }
+    });
+    input.addEventListener('input', () => { ui.hist = null; });
+    page.addEventListener('keydown', (e) => {
+      if ((e.key === 'l' || e.key === 'L') && e.ctrlKey && !e.altKey && !e.metaKey && e.target !== input) { e.preventDefault(); CON.lines = []; conDraw(); }
+    });
+    const chips = h('div.con-chips', { role: 'group', 'aria-label': 'Quick commands' },
+      CON_CHIPS.filter((c) => !/^efr32radio/.test(c) || S.modules.some((m) => m.id === 'efr32radio')).map((c) =>
+        h('button.con-chip', { type: 'button', onclick: () => conRun(c) }, h('span.con-chip-ps', '›'), c)));
+    const copy = h('button.small.ghost', { type: 'button', title: 'Copy the output', onclick: () => {
+      if (!CON.lines.length) return toast('Nothing to copy yet', 'warn');
+      copyText(conCopyText(), 'The output');
+    } }, icon('copy'), h('span.hide-phone', 'Copy'));
+    const clr = h('button.small.ghost', { type: 'button', title: 'Clear (Ctrl+L)', onclick: () => { CON.lines = []; conDraw(); input.focus(); } }, icon('trash'), h('span.hide-phone', 'Clear'));
+    out.addEventListener('click', () => { if (!selIn(out) && window.innerWidth > 820) input.focus(); });
+    add(page, h('div.card.con',
+      h('div.con-head', h('div.con-dots', h('i'), h('i'), h('i')), h('div.con-title', 'zgw', h('span', ' · serial console')), state, h('div.grow'), copy, clr),
+      h('div.con-screen', out, empty), chips, form,
+      h('div.help.con-help', h('kbd', '↑'), h('kbd', '↓'), ' history · ', h('kbd', 'Tab'), ' completes · ', h('kbd', 'Ctrl'), '+', h('kbd', 'L'), ' clears. ',
+        'One line at a time, as on the serial port; a command answers within 10 s (a longer one: its output so far). ',
+        'Restarts and erasures ask for a typed confirmation; webinit and password stay on the serial console. Commands are not logged.')));
+    conDraw();
+    if (window.innerWidth > 820) setTimeout(() => { if (input.isConnected) input.focus(); }, 60);
   }
 
   // ---- System ---------------------------------------------------------------------------------------------------

@@ -3,6 +3,7 @@
 
 #include <Preferences.h>
 
+#include "core_cli.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -1152,26 +1153,26 @@ void cliCommand(int argc, char** argv) {
   if (strcmp(a, "on") == 0 || strcmp(a, "off") == 0) {
     JsonDocument d(jsonAlloc());
     d["github"] = strcmp(a, "on") == 0;
-    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) Serial.println(err);
+    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) cli::out().println(err);
     else printStatus(Serial);
   } else if (strcmp(a, "url") == 0 && argc == 4) {
     JsonDocument d(jsonAlloc());
     d["github_url"] = argv[3];
-    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) Serial.println(err);
+    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) cli::out().println(err);
     else printStatus(Serial);
   } else if (strcmp(a, "radio-url") == 0 && argc == 4) {   // (1.3.1) the radio images' own source
     JsonDocument d(jsonAlloc());
     d["github_radio_url"] = argv[3];
-    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) Serial.println(err);
+    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) cli::out().println(err);
     else printStatus(Serial);
   } else if (strcmp(a, "check") == 0 && argc == 3) {
-    if (startCheck("the CLI", err)) Serial.println(err);
-    else Serial.println("checking GitHub: `fw github` shows the result in a few seconds");
+    if (startCheck("the CLI", err)) cli::out().println(err);
+    else cli::out().println("checking GitHub: `fw github` shows the result in a few seconds");
   } else if (strcmp(a, "install") == 0 && (argc == 3 || (argc == 4 && strcmp(argv[3], "downgrade") == 0))) {
-    if (startInstall(argc == 4, "the CLI", err)) Serial.println(err);
-    else Serial.println("installing from GitHub: `fw` and `fw github` show the progress; it restarts when done");
+    if (startInstall(argc == 4, "the CLI", err)) cli::out().println(err);
+    else cli::out().println("installing from GitHub: `fw` and `fw github` show the progress; it restarts when done");
   } else {
-    Serial.println("usage: fw github | fw github on|off | fw github url <https://.../>|default | fw github radio-url <https://.../>|default | fw github check | "
+    cli::out().println("usage: fw github | fw github on|off | fw github url <https://.../>|default | fw github radio-url <https://.../>|default | fw github check | "
                    "fw github install [downgrade]");
   }
 }

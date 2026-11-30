@@ -6,6 +6,7 @@
 
 #include <ArduinoJson.h>
 
+#include "core_console.h"
 #include "core_https.h"
 #include "core_ota.h"
 #include "esp_http_server.h"
@@ -47,6 +48,18 @@ bool extraWeb(const char* route, bool post, JsonObjectConst in, https::Response&
 void backupRoute(const char* sub, bool post, JsonObjectConst in, const char* who, https::Response& r);
 // POST .../backup/chunk?offset=N with the raw bytes of the file.
 void backupChunk(httpd_req_t* req, const uint8_t* data, size_t n, https::Response& r);
+
+// ---- (PROTOCOL.md 11.12) api_console.cpp: the web console ------------------------------------------------------
+struct ConsoleRun {
+  const char* line = "";          // in the request's parsed body
+  console::Kind kind = console::Kind::Plain;
+  long secretFrom = -1;           // where the line's secret starts (cli::secretFrom), or -1
+};
+void consoleGet(https::Response& r);   // the command names (Tab completion); with the lock held
+// With the lock held: the gate (session, CSRF, rate), the rules, the typed confirmation; true: run it (after the lock).
+bool consolePrepare(JsonObjectConst in, bool session, bool csrfOk, ConsoleRun& run, https::Response& r);
+// WITHOUT the gateway lock (the loop task runs the line and takes it as the serial console does).
+void consoleRun(ConsoleRun& run, https::Response& r);
 
 }  // namespace api
 }  // namespace gw

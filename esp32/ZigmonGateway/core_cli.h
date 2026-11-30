@@ -2,6 +2,9 @@
 #pragma once
 
 #include <Arduino.h>
+#include <ArduinoJson.h>
+
+#include "core_console.h"
 
 namespace gw {
 namespace cli {
@@ -14,6 +17,23 @@ void loop();       // reads Serial; runs complete lines
 // gateway lock). The buffer is wiped right after fn returns. Ctrl-C cancels (fn not called).
 typedef void (*SecretFn)(const char* secret, void* ctx);
 void askSecret(const char* prompt, SecretFn fn, void* ctx);
+
+// Where a command prints: the serial port, or the capture of the web console's command that runs (module and core
+// commands print to this, never to Serial directly).
+Print& out();
+
+// ---- (web console, PROTOCOL.md 11.12) ---------------------------------------------------------------------------
+struct WebOut {
+  console::Capture cap;   // the output (finished: cut note, private keys withheld); freed with WebOut
+  bool timedOut = false;  // the command still ran at the time limit: its output so far
+  bool asked = false;     // it wanted a secret typed on the serial console: cancelled
+};
+// Runs one line through the serial console's dispatcher, in the loop task (so never alongside a serial command),
+// its output captured (console::OUT_CAP). From the HTTPS task, WITHOUT the gateway lock; waits at most limitMs.
+// 200, or 409 (another web console command runs), 503 (no memory, or the loop task did not take it in time).
+int webRun(const char* line, uint32_t limitMs, WebOut& o);
+// The command names (and the modules' ids) for the console's Tab completion. With the gateway lock held.
+void commandsJson(JsonArray a);
 
 }  // namespace cli
 }  // namespace gw
