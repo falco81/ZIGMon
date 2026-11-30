@@ -2383,6 +2383,19 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .lockpill.unlocked{background:var(--info-bg);color:var(--info);border-color:rgba(88,166,255,.4)}
   .lockpill.unlocked.role-admin{background:var(--warn-bg);color:var(--warn);border-color:rgba(210,153,34,.4)}
   .lockpill.unlocked.role-viewer{background:var(--panel2);color:var(--tx-dim);border-color:var(--line)}
+  /* (5.63) the Rearrange bar: Sort A-Z, Z-A, by type, by room, Undo - one compact group, wrapping on a phone */
+  .arrange-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:0 0 12px;padding:6px 8px;border:1px dashed rgba(88,166,255,.45);
+    border-radius:12px;background:rgba(88,166,255,.06);max-width:100%;box-sizing:border-box}
+  .arrange-bar[hidden]{display:none}
+  .arrange-bar .ab-l{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--info);font-weight:700;margin:0 2px}
+  .arrange-bar .ab-g{display:inline-flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:9px;overflow:hidden;min-width:0}
+  .arrange-bar .ab-b{appearance:none;font:inherit;font-size:12.5px;font-weight:600;color:var(--tx);background:var(--panel2);border:0;
+    padding:6px 11px;min-height:30px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+  .arrange-bar .ab-g .ab-b + .ab-b{border-left:1px solid var(--line)}
+  .arrange-bar .ab-b:hover:not(:disabled),.arrange-bar .ab-b:focus-visible{background:rgba(88,166,255,.14);color:var(--info);outline:none}
+  .arrange-bar .ab-b[hidden]{display:none}
+  .arrange-bar .ab-undo{border:1px solid var(--line);border-radius:9px;margin-left:auto}
+  .arrange-bar .ab-b:disabled{opacity:.45;cursor:default}
   .lockpill.arrange.on{background:rgba(88,166,255,.14);color:var(--info);border-color:rgba(88,166,255,.45)}
   .lockpill.unlocked .lockpill-time{font-family:ui-monospace,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
   /* the user button (5.43.1): the account of whoever is signed in or unlocked */
@@ -6781,6 +6794,26 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dev .reading.esp-last-r .v{font-size:16px;font-weight:650;letter-spacing:0;white-space:nowrap}
   .dev .reading.esp-last-r.ok .v{color:var(--tx)} .dev .reading.esp-last-r.bad .v{color:var(--crit)}
   .dev .reading.esp-text .v{font-size:16px;overflow-wrap:anywhere}
+  /* (5.63) a value that is not a figure: a short word kept to its width, a machine id as a chip, a sentence as
+     wrapped text (three lines at most), a list as a few small items and "+ n more" - all of it on hover */
+  .dev .reading.esp-short{max-width:100%}
+  .dev .reading.esp-short .v{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dev .reading.esp-x{flex:1 1 100%;min-width:0;display:flex;flex-direction:column;gap:3px}
+  .dev .reading.esp-x .l{order:-1}
+  .esp-x-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;min-width:0}
+  .esp-x-t{font-size:13.5px;line-height:1.4;color:var(--tx);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;
+    -webkit-box-orient:vertical;overflow:hidden}
+  .esp-chip{display:inline-flex;align-items:center;font-size:12.5px;font-weight:650;line-height:1.2;padding:3px 9px;border-radius:999px;
+    background:var(--panel2);color:var(--tx);border:1px solid var(--line);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  .esp-chip.warn{background:var(--warn-bg);color:var(--warn);border-color:rgba(210,153,34,.45)}
+  .esp-chip.crit{background:var(--crit-bg);color:var(--crit);border-color:rgba(248,81,73,.4)}
+  .esp-chip.info{background:var(--info-bg);color:var(--info);border-color:rgba(88,166,255,.38)}
+  .esp-x-when{font-size:12.5px;color:var(--tx-dim);white-space:nowrap}
+  .esp-x-n{font-size:13px;font-weight:700;color:var(--tx);margin-right:2px}
+  .esp-item{font-size:11.5px;line-height:1.3;padding:2px 6px;border-radius:6px;background:var(--panel2);color:var(--tx-dim);
+    border:1px solid var(--line);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .esp-item.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:-.2px}
+  .esp-item.more{background:none;border-style:dashed;color:var(--tx-mut)}
   .dev.esp-dev.esp-t-lock .reading.esp-v .v{text-transform:none}
   .esp-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}
   .btn.esp-mini{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:5px 10px;font-size:12.5px;font-weight:600;
@@ -12773,7 +12806,7 @@ function deviceCategory(d) {
 }
 function deviceIcon(d) { return ICON[deviceCategory(d)] || ICON.sensor; }
 // (5.59.4) an ESP32 gateway and its things, by the type each was described with
-ICON.tv = '\ud83d\udcfa'; ICON.lock = '\ud83d\udd12'; ICON.espgw = '\ud83d\udcdf'; ICON.relay = '\ud83c\udf9a\ufe0f'; ICON.cover = '\ud83e\ude9f';
+ICON.wifialert = '\ud83d\udee1\ufe0f'; ICON.tv = '\ud83d\udcfa'; ICON.lock = '\ud83d\udd12'; ICON.espgw = '\ud83d\udcdf'; ICON.relay = '\ud83c\udf9a\ufe0f'; ICON.cover = '\ud83e\ude9f';
 function espCategory(d) {
   var k = String(d.kind || '').toLowerCase();
   if (/^esp:[0-9a-f]{12}$/.test(String(d.id || '')) || k === 'esp32 gateway') return 'espgw';
@@ -12786,6 +12819,9 @@ function espCategory(d) {
   if ('temperature' in (d.values || {})) return 'thermo';
   var unit = (((d.values || {}).state) || {}).unit || '';
   if (k === 'sensor' && /\u00b0|^c$|^f$/i.test(unit)) return 'thermo';
+  // (5.63) the Wi-Fi sniffer's sensors: the globe of Wi-Fi, its alerts the shield
+  if (/:wifisniff\.alerts$/.test(String(d.id || ''))) return 'wifialert';
+  if (/:wifisniff\./.test(String(d.id || ''))) return 'wifi';
   return 'sensor';
 }
 ICON.enabled = '\u2705'; ICON.monitor = '\ud83d\udc41'; ICON.disabled = '\u23f8';
@@ -20339,6 +20375,7 @@ function renderLock() {
   setIf(ap, 'className', 'lockpill arrange' + (REARRANGE ? ' on' : ''));
   setIf($('arrangepill-text'), 'textContent', REARRANGE ? 'Rearranging' : 'Rearrange off');
   document.body.classList.toggle('arranging', REARRANGE && admin);
+  renderArrangeBar();                // (5.63) the sorts, while Rearrange is on
   // "locked": nothing that changes anything may be pressed without signing
   // in first; "not-admin": signed in, and what is an administrator's is not
   document.body.classList.toggle('locked', !unlocked);
@@ -22072,6 +22109,12 @@ function makeReorderable(node, host, kind, key) {
     ORDER.drag = null;
     ORDER.justDropped = Date.now();
     var keys = Array.prototype.map.call(host.children, function (c) { return c.dataset.okey; }).filter(Boolean);
+    saveOrderKind(kind, keys);
+  });
+}
+// The order of one list saved: the page's own copy at once, the daemon's when it answers. A drag ends here,
+// and (5.63) so does a sort of the Rearrange bar - the same road, the same permission.
+function saveOrderKind(kind, keys) {
     if (kind.indexOf('grp:') === 0) {
       ORDER.local.groups = ORDER.local.groups || {};
       ORDER.local.groups[kind.slice(4)] = keys;
@@ -22095,7 +22138,136 @@ function makeReorderable(node, host, kind, key) {
         else delete ORDER.local[kind];
       }
     }, function (e2) { toast('Layout not saved: ' + (e2.message || e2), false); ORDER.local = {}; tick(true); });
-  });
+}
+
+// ---- (5.63) the Rearrange bar: the cards of a page sorted at one press -----------------------------------
+// While Rearrange is on, above the cards of Overview, Sockets, Sensors and Buttons: by name (A-Z, Z-A), by type
+// and then name, by room and then name (when there are rooms), and Undo - the order before, as long as Rearrange
+// stays on. A sort is saved exactly as a card dragged there (saveOrderKind; the Overview's saveOverviewLayout).
+// Names sort the way people read them: Czech letters in their places, "Okno-2" before "Okno-10".
+var ARRANGE_TABS = {sensors: {host: 'sensor-cards', kind: 'sensors'}, buttons: {host: 'button-cards', kind: 'buttons'},
+                    plugs: {host: 'sockets', kind: 'plugs'}, overview: {host: 'overview-custom', kind: 'overview_layout'}};
+var ARRANGE_UNDO = [];
+// a type's words on this bar: the sorted groups follow these words A-Z
+var ARRANGE_KIND_WORDS = {
+  thermo: 'Temperature & humidity', contact: 'Doors & windows', motion: 'Motion & presence', valve: 'Radiator valves',
+  lock: 'Locks', relay: 'Switches', cover: 'Blinds', tv: 'TVs', knob: 'Knobs & dimmers', button: 'Buttons',
+  wifi: 'Wi-Fi sniffer', wifialert: 'Wi-Fi sniffer', ap: 'Access points', modem: 'Modem',
+  router: 'Gateways & routers', coordinator: 'Gateways & routers', gateway: 'Gateways & routers', espgw: 'Gateways & routers',
+  sslproxy: 'Server & proxy', plug: 'Sockets', light: 'Lights', strip: 'Power strips', sgroup: 'Groups', agroup: 'Groups',
+  person: 'People', sensor: 'Other sensors'
+};
+var ARRANGE_COLL = typeof Intl !== 'undefined' && Intl.Collator ? new Intl.Collator('cs', {numeric: true, sensitivity: 'base'}) : null;
+function arrangeCmp(a, b) {
+  a = String(a || ''); b = String(b || '');
+  return ARRANGE_COLL ? ARRANGE_COLL.compare(a, b) : a.localeCompare(b, 'cs', {numeric: true, sensitivity: 'base'});
+}
+/* what one card of a page is, for the sorts: its name, its type's words, its room's name */
+function arrangeInfo(tab, key, st) {
+  var plugs = st.plugs || [], d = null, p = null, name = key, cat = 'sensor';
+  if (tab === 'plugs') {
+    if (key.indexOf('grp:') === 0) {
+      var ps = plugs.filter(function (x) { return (x.host || x.name) === key.slice(4); });
+      name = ps.length ? ps.map(function (x) { return x.name; }).sort(arrangeCmp)[0] : key.slice(4);
+      cat = 'strip';
+    } else {
+      p = plugs.filter(function (x) { return x.name === key; })[0] || null;
+      cat = plugRoleKind(p || key);
+    }
+  } else {
+    if (tab === 'overview') p = plugs.filter(function (x) { return x.id === key; })[0] || null;
+    if (p) { name = p.name; cat = plugRoleKind(p); }
+    else {
+      d = deviceById(key);
+      if (key === PROXY_TILE_ID) { name = proxyTileName(); cat = 'sslproxy'; }
+      else if (d) { name = d.name; cat = deviceCategory(d); }
+    }
+  }
+  var map = st.room_of || {}, rid = map[key] || (d && (map[d.id] || map[d.name])) || (p && (map[p.name] || map[p.id])) || '';
+  var room = rid ? (st.rooms || []).filter(function (r) { return r.id === rid; })[0] : null;
+  return {name: name, type: ARRANGE_KIND_WORDS[cat] || ARRANGE_KIND_WORDS.sensor, room: room ? (room.name || room.id) : ''};
+}
+function arrangeKeys(tab) {
+  var cfg = ARRANGE_TABS[tab], host = cfg && $(cfg.host);
+  if (!host) return [];
+  return Array.prototype.map.call(host.children, function (c) { return c.dataset.okey; }).filter(Boolean);
+}
+function arrangeSave(tab, keys) {
+  var cfg = ARRANGE_TABS[tab], st = STATE.status;
+  if (cfg.kind === 'overview_layout') {
+    saveOverviewLayout(keys);
+    renderOverviewCustom(st);
+  } else {
+    saveOrderKind(cfg.kind, keys);
+    if (tab === 'plugs') renderSockets(st);
+    else if (tab === 'sensors') renderSensorsTab(st);
+    else renderButtonsTab(st);
+  }
+}
+function arrangeSort(tab, how) {
+  var st = STATE.status, before = arrangeKeys(tab);
+  if (!st || !before.length) return;
+  var info = {};
+  before.forEach(function (k) { info[k] = arrangeInfo(tab, k, st); });
+  var byName = function (a, b) { return arrangeCmp(info[a].name, info[b].name) || arrangeCmp(a, b); };
+  var keys = before.slice();
+  if (how === 'za') keys.sort(function (a, b) { return byName(b, a); });
+  else if (how === 'type') keys.sort(function (a, b) { return arrangeCmp(info[a].type, info[b].type) || byName(a, b); });
+  else if (how === 'room') {
+    // the cards in no room after the rooms
+    keys.sort(function (a, b) {
+      var ra = info[a].room, rb = info[b].room;
+      if (!ra !== !rb) return ra ? -1 : 1;
+      return arrangeCmp(ra, rb) || byName(a, b);
+    });
+  } else keys.sort(byName);
+  if (keys.join('\n') === before.join('\n')) { toast('Already in that order', true); return; }
+  ARRANGE_UNDO.push({tab: tab, keys: before});
+  arrangeSave(tab, keys);
+  renderArrangeBar();
+}
+function arrangeUndo() {
+  var last = ARRANGE_UNDO.pop();
+  if (!last) return;
+  arrangeSave(last.tab, last.keys);
+  renderArrangeBar();
+}
+function renderArrangeBar() {
+  var tab = STATE.tab, cfg = ARRANGE_TABS[tab], st = STATE.status || {};
+  var bar = $('arrange-bar');
+  var on = !!cfg && REARRANGE && isAdmin();
+  if (!REARRANGE) ARRANGE_UNDO = [];
+  if (!on) { if (bar) bar.hidden = true; return; }
+  var host = $(cfg.host);
+  if (!host || !host.parentNode) return;
+  if (!bar) {
+    bar = el('div', 'arrange-bar');
+    bar.id = 'arrange-bar';
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', 'Sort the cards');
+    bar.appendChild(el('span', 'ab-l', 'Sort'));
+    var grp = el('div', 'ab-g');
+    [['az', 'A–Z', 'Sort by name, A to Z'], ['za', 'Z–A', 'Sort by name, Z to A'],
+     ['type', 'Type, then name', 'Sort by type (temperature, doors & windows, valves, locks, ...), then by name'],
+     ['room', 'Room, then name', 'Sort by room, then by name; the cards in no room last']].forEach(function (b) {
+      var x = el('button', 'ab-b', b[1]);
+      x.type = 'button'; x.dataset.sort = b[0]; x.title = b[2];
+      x.onclick = function () { arrangeSort(STATE.tab, b[0]); };
+      grp.appendChild(x);
+    });
+    bar.appendChild(grp);
+    var u = el('button', 'ab-b ab-undo');
+    u.type = 'button'; u.dataset.sort = 'undo'; u.title = 'Put back the order before the last sort';
+    u.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7L4.5 11.5 9 16"/><path d="M5 11.5h9.5a5 5 0 0 1 0 10H12"/></svg><span>Undo</span>';
+    u.onclick = arrangeUndo;
+    bar.appendChild(u);
+  }
+  if (bar.nextSibling !== host || bar.parentNode !== host.parentNode) host.parentNode.insertBefore(bar, host);
+  bar.hidden = false;
+  var room = bar.querySelector('[data-sort="room"]');
+  room.hidden = !(st.rooms || []).length;
+  var undo = bar.querySelector('[data-sort="undo"]');
+  undo.disabled = !ARRANGE_UNDO.some(function (x) { return x.tab === tab; });
 }
 
 // Four little bars beside every signal figure; the number stays. LQI is the
@@ -42604,7 +42776,11 @@ var ESP_SVG = {
   wifi: '<path d="M2.5 9a14 14 0 0 1 19 0"/><path d="M5.5 12.5a9.5 9.5 0 0 1 13 0"/><path d="M8.6 16a5 5 0 0 1 6.8 0"/><circle cx="12" cy="19.2" r="1" fill="currentColor"/>',
   shield: '<path d="M12 2.8l7.5 2.8v5.6c0 4.8-3.2 8.1-7.5 9.9-4.3-1.8-7.5-5.1-7.5-9.9V5.6z"/><path d="M8.8 12.2l2.2 2.2 4.4-4.6"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
-  battery: '<rect x="3" y="7.5" width="16" height="9" rx="2"/><path d="M21 10.5v3"/>'
+  battery: '<rect x="3" y="7.5" width="16" height="9" rx="2"/><path d="M21 10.5v3"/>',
+  // (5.63) what a sensor of the Wi-Fi sniffer is: the stations heard, the alerts, a channel's load
+  devices: '<rect x="2.5" y="5" width="13" height="9.5" rx="1.5"/><path d="M1.5 17.5h11"/><rect x="16.5" y="8" width="5.5" height="11" rx="1.3"/><path d="M19 16.6h.5"/>',
+  shieldalert: '<path d="M12 2.8l7.5 2.8v5.6c0 4.8-3.2 8.1-7.5 9.9-4.3-1.8-7.5-5.1-7.5-9.9V5.6z"/><path d="M12 8v5M12 15.8v.4"/>',
+  gauge: '<path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l4-5"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/>'
 };
 var ESP_TYPE = {lock: ['Lock', 'lock'], 'switch': ['Switch', 'switch'], sensor: ['Sensor', 'sensor'],
                 binary_sensor: ['Contact', 'contact'], button: ['Button', 'button'], cover: ['Blind', 'cover'],
@@ -43011,6 +43187,93 @@ function espReading(value, unit, label, cls, small, title) {
   if (title) r.title = title;
   return r;
 }
+/* (5.63) What a sensor of a module is, beyond its type: the art of its card and the word under its big value
+   ("access points", "alerts", "channel") in place of "reading". Its own entity first, then its module, then the
+   device_class it was described with; a name ending in "seen" ("Wi-Fi stations seen") gives its word itself. */
+var ESP_ENTITY_LOOK = {
+  'wifisniff.aps': ['wifi', 'access points'], 'wifisniff.stations': ['devices', 'stations'],
+  'wifisniff.alerts': ['shieldalert', 'alerts'], 'wifisniff.busiest': ['wifi', 'channel'],
+  'wifisniff.quietest': ['wifi', 'channel'], 'wifisniff.own_util': ['gauge', 'utilisation'], 'wifisniff.*': ['wifi', '']
+};
+var ESP_CLASS_LOOK = {temperature: ['sensor', 'temperature'], signal_strength: ['wifi', 'signal'], power: ['gauge', 'power'],
+                      energy: ['gauge', 'energy'], voltage: ['gauge', 'voltage'], current: ['gauge', 'current']};
+function espLook(e) {
+  var t = e.type;
+  if (t !== 'sensor' && t !== 'number' && t !== 'text' && t !== 'unknown') return null;
+  var l = ESP_ENTITY_LOOK[String(e.entity || '')] || ESP_ENTITY_LOOK[(e.module || '') + '.*'] || ESP_CLASS_LOOK[e.device_class || ''];
+  var word = l && l[1] ? l[1] : '';
+  if (!word) {
+    var m = /^(?:wi-?fi\s+)?(.{3,24}?)\s+seen$/i.exec(String(e.name || '').trim());
+    if (m) word = m[1].toLowerCase();
+  }
+  return l || word ? {icon: l ? l[0] : '', word: word} : null;
+}
+function espArtOf(e) {
+  var lk = espLook(e);
+  return lk && lk.icon ? lk.icon : (ESP_TYPE[e.type] || ESP_TYPE.unknown)[1];
+}
+/* (5.63) a value of a thing, by what it is - never a sentence or a list in the big figure's font:
+   'num' a number (the figure, as ever); 'short' a word or two; 'enum' a machine id (evil_twin) said in words, with
+   its weight as a chip; 'long' a sentence (a wrapped line, three at most, all of it on hover); 'list' items joined by
+   commas without spaces (the stations' addresses): the first few small, "+ n more", all of it on hover. */
+var ESP_ENUM_WORDS = {
+  evil_twin: ['Evil twin', 'warn'], weak_twin: ['Weak twin', 'crit'], deauth_flood: ['Deauthentication flood', 'crit'],
+  disassoc_flood: ['Disassociation flood', 'crit'], beacon_flood: ['Beacon flood', 'warn'], probe_flood: ['Probe flood', 'warn'],
+  new_ap: ['New access point', 'info'], eapol: ['Handshake seen', 'info'], handshake: ['Handshake seen', 'info']
+};
+function espValueKind(v) {
+  if (v === null || v === undefined || v === '') return 'none';
+  if (typeof v === 'number' || typeof v === 'boolean') return 'num';
+  if (Array.isArray(v)) return v.length > 1 ? 'list' : 'short';
+  var s = String(v).trim();
+  if (/^-?\d+(\.\d+)?$/.test(s)) return 'num';
+  if (ESP_ENUM_WORDS[s] || /^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(s)) return 'enum';
+  if (s.indexOf(',') > 0 && !/,\s/.test(s) && s.split(',').filter(Boolean).length > 1) return 'list';
+  return s.length > 22 || /\n/.test(s) ? 'long' : 'short';
+}
+function espEnumWords(s) {
+  var w = ESP_ENUM_WORDS[s];
+  if (w) return w;
+  var t = String(s).replace(/_/g, ' ');
+  return [t.charAt(0).toUpperCase() + t.slice(1), ''];
+}
+function espIsMac(s) { return /^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i.test(String(s).trim()); }
+/* the block of one such value: its label, then the value at the size of text (never .v) */
+function espTextValue(v, label, kind, when) {
+  var b = el('div', 'reading esp-x esp-x-' + kind);
+  b.appendChild(el('div', 'l', label));
+  if (kind === 'enum') {
+    var w = espEnumWords(String(v).trim());
+    var line = el('div', 'esp-x-row');
+    var chip = el('span', 'esp-chip' + (w[1] ? ' ' + w[1] : ''), w[0]);
+    chip.title = String(v);
+    line.appendChild(chip);
+    if (when) line.appendChild(el('span', 'esp-x-when', when));
+    b.appendChild(line);
+  } else if (kind === 'list') {
+    var items = Array.isArray(v) ? v.map(String) : String(v).split(',').filter(Boolean);
+    // a list cut short on the way (addresses, and then half of one): the half left out, "more" said
+    var cut = items.length > 2 && espIsMac(items[0]) && !espIsMac(items[items.length - 1]);
+    if (cut) items.pop();
+    var row = el('div', 'esp-x-row esp-x-items');
+    row.appendChild(el('span', 'esp-x-n', items.length + (cut ? '+' : '')));
+    items.slice(0, 3).forEach(function (it) { row.appendChild(el('span', 'esp-item' + (espIsMac(it) ? ' mono' : ''), it)); });
+    if (items.length > 3) row.appendChild(el('span', 'esp-item more', '+' + (items.length - 3) + ' more'));
+    else if (cut) row.appendChild(el('span', 'esp-item more', 'more'));
+    b.title = label + ' (' + items.length + (cut ? ' and more' : '') + '):\n' + items.join('\n') + (cut ? '\n\u2026' : '');
+    b.appendChild(row);
+  } else {
+    b.appendChild(el('div', 'esp-x-t', String(v)));
+    b.title = String(v);
+  }
+  return b;
+}
+/* a time among a thing's attrs (last_at, Unix s): beside the word it belongs to, as an age */
+function espAttrWhen(e) {
+  var vals = e.values || {}, at = null;
+  (e.attrs || []).forEach(function (a) { var x = vals[a.key]; if (at === null && /(^|_)at$/.test(a.key) && isNum(x) && x > 1e9) at = x; });
+  return at === null ? '' : ago(at);
+}
 /* one compact button of a tile: the confirm step and the busy spinner are espDo's */
 function espMiniBtn(e, a, label, icon) {
   var meta = ESP_ACT[a] || [a.charAt(0).toUpperCase() + a.slice(1), 'chip'];
@@ -43278,12 +43541,18 @@ function espMainReading(e) {
     if (isNum(v)) return espReading(fmt(v, 0), '%', 'open', 'esp-v');
     return espReading(v === null || v === undefined || v === '' ? '–' : String(v), '', 'blind', 'esp-v');
   }
+  // (5.63) the word under it from what the thing is ("access points", "channel"), else "reading" as ever;
+  // a sentence, a list or a machine id is said as text, never in the big figure
+  var look = espLook(e), vk = espValueKind(v);
   if (t === 'sensor' || t === 'number') {
+    var word = (look && look.word) || (t === 'number' ? 'value' : 'reading');
+    if (vk === 'long' || vk === 'list' || vk === 'enum') return espTextValue(v, word, vk);
     return espReading(isNum(v) ? fmt(v) : (v === null || v === undefined || v === '' ? '–' : String(v)), e.unit || '',
-                      t === 'number' ? 'value' : 'reading', 'esp-v' + (isNum(v) ? '' : ' dim'));
+                      word, 'esp-v' + (isNum(v) ? '' : ' dim'));
   }
   if (t === 'select') return espReading(v === null || v === undefined || v === '' ? '–' : String(v), '', 'choice', 'esp-v');
   // text, and a type nobody knows yet: read only, the value as it came
+  if (vk === 'long' || vk === 'list' || vk === 'enum') return espTextValue(v, (look && look.word) || (t === 'text' ? 'text' : 'read only'), vk);
   return espReading(v === null || v === undefined || v === '' ? '–' : String(v), e.unit || '',
                     t === 'text' ? 'text' : 'read only', 'esp-v esp-text', true);
 }
@@ -43305,7 +43574,7 @@ function espEntityCard(d, st, e, g) {
     band.right.appendChild(hist);
   }
   var head = el('div', 'head');
-  var icon = e.type === 'lock' ? (e.value === 'unlocked' ? 'unlock' : 'lock') : (ESP_TYPE[e.type] || ESP_TYPE.unknown)[1];
+  var icon = e.type === 'lock' ? (e.value === 'unlocked' ? 'unlock' : 'lock') : espArtOf(e);
   var cmode = e.type === 'climate' ? String((e.values || {}).mode || e.value || 'off') : '';
   var artCls = e.type === 'lock' && !e.gone ? (e.value === 'locked' ? 'ok' : e.value === 'unlocked' ? 'warn' : '')
     : cmode && !e.gone ? (cmode === 'off' ? '' : /heat/.test(cmode) ? 'heat' : 'cool') : '';
@@ -43336,12 +43605,27 @@ function espEntityCard(d, st, e, g) {
   if (e.type === 'climate' && bigKey === 'current' && isNum((e.values || {}).target)) others = [{key: 'target', label: 'target', unit: '\u00b0C'}];
   // (5.61) a lamp: its brightness is the big reading, its colour temperature in K beside it (the controls below have the rest)
   if (e.type === 'light') others = isNum((e.values || {}).kelvin) && (e.values || {}).mode !== 'color' ? [{key: 'kelvin', label: 'colour temp.', unit: 'K'}] : [];
+  // (5.63) a time among them (an alert's last_at) goes beside the word it dates, not as a figure of its own
+  var when = espAttrWhen(e), whenAttr = null;
+  if (when) others = others.filter(function (a) { if (/(^|_)at$/.test(a.key) && !whenAttr) { whenAttr = a; return false; } return true; });
+  var texts = [];
   others.slice(0, e.type === 'lock' ? 1 : 2).forEach(function (a) {
     var av = (e.values || {})[a.key];
     if (av === undefined || av === null) return;
-    readings.appendChild(espReading(isNum(av) ? fmt(av) : typeof av === 'boolean' ? (av ? 'yes' : 'no') : String(av),
-                                    a.unit || '', a.label || a.key, '', true));
+    // (5.63) a sentence, a list, a machine id: under the figures, at the size of text
+    var vk = espValueKind(av);
+    if (vk === 'long' || vk === 'list' || vk === 'enum') {
+      texts.push(espTextValue(av, a.label || a.key, vk, vk === 'enum' ? when : ''));
+      return;
+    }
+    var sv = isNum(av) ? fmt(av) : typeof av === 'boolean' ? (av ? 'yes' : 'no') : String(av);
+    readings.appendChild(espReading(sv, a.unit || '', a.label || a.key, vk === 'short' ? 'esp-short' : '', true,
+                                    vk === 'short' ? sv : ''));
   });
+  if (whenAttr && !texts.some(function (x) { return x.classList.contains('esp-x-enum'); })) {
+    readings.appendChild(espReading(when, '', whenAttr.label || whenAttr.key, 'esp-short', true, stamp((e.values || {})[whenAttr.key])));
+  }
+  texts.forEach(function (x) { readings.appendChild(x); });
   if (e.type !== 'lock' && !e.gone && e.last && e.last.ok === false) readings.appendChild(espLastReading(e));
   card.appendChild(readings);
   // what it can be told: compact, the confirm step and the spinner are the tile's own
@@ -45552,7 +45836,8 @@ function espEntRow(g, e, gwOn) {
   row.dataset.entity = e.id;
   var tp = ESP_TYPE[e.type] || ESP_TYPE.unknown;
   if (e.module === 'blepresence' && e.type === 'binary_sensor') tp = ['BLE tag', 'tag'];     // (5.60)
-  var ic = e.type === 'lock' && e.state && e.state.value === 'unlocked' ? 'unlock' : tp[1];
+  var ic = e.type === 'lock' && e.state && e.state.value === 'unlocked' ? 'unlock'
+    : tp[1] === (ESP_TYPE[e.type] || ESP_TYPE.unknown)[1] ? espArtOf({type: e.type, entity: e.id, module: e.module, name: e.name, device_class: e.device_class}) : tp[1];
   row.appendChild(espIcon(ic, 16));
   var en = el('span', 'esp-ent-n');
   en.appendChild(el('b', '', e.shown || e.name));
