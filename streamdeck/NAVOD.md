@@ -23,7 +23,7 @@ a administrátor povoluje funkce jednu po druhé.
 
 1. V ZIGMonu jako administrátor: **Nastavení → Messages → Stream Deck**.
 2. Zapněte **Povolit ovládání ze Stream Decku**.
-3. Klikněte na **Stáhnout ZIGMon for Stream Deck 1.3.3**. Pokud chcete, porovnejte SHA-256
+3. Klikněte na **Stáhnout ZIGMon for Stream Deck 1.3.4**. Pokud chcete, porovnejte SHA-256
    zobrazený tamtéž se souborem (`Get-FileHash ZIGMon.streamDeckPlugin` v PowerShellu).
 4. Stažený `.streamDeckPlugin` otevřete dvojklikem. Stream Deck se zeptá na instalaci,
    potvrďte. V seznamu akcí přibude kategorie **ZIGMon for Stream Deck**.

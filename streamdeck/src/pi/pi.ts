@@ -7,7 +7,8 @@
 import { ICONS, iconMarkup } from "../core/icons.js";
 import { cleanHex, hexToHsv, hsvToHex, type Hsv } from "../core/colour.js";
 import { ACCENTS, colourOf, P } from "../core/palette.js";
-import { lookFor } from "../core/render.js";
+import { DEBOUNCE_DEFAULT, DEBOUNCE_MAX, DEBOUNCE_MIN } from "../core/hold.js";
+import { BUSY_COLOUR, lookFor } from "../core/render.js";
 import { THEMES } from "../core/themes.js";
 import { cleanRecipient, FIXED_ITEM, isExtraKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type ExtraKind, type NewKind } from "../core/kinds.js";
 import { dialPushesFor, isTvKind, KEY_COLOUR, PAD_KEY, padPlacesFor, searchKeys, TV_GROUP_WORDS, TV_TITLES, tvKeyFor, type TvInfo, type TvKey, type TvKind } from "../core/tv.js";
@@ -1122,6 +1123,8 @@ function optionsCard(): HTMLElement | null {
   }
   if (KIND !== "reading" && KIND !== "computed" && KIND !== "status" && KIND !== "power" && KIND !== "openings" && KIND !== "batteries" && KIND !== "zigbee" && !(KIND === "security" || (KIND === "sms" && settings.smsMode === "status"))) card.append(holdSwitch(it));
   if ((KIND === "control" || KIND === "dimmer" || KIND === "timer") && it && it.cap === "switch") card.append(byHandSwitch());
+  // (1.3.4) every key that sends something on a press: Ignore repeated presses (off unless switched on)
+  if (!(["reading", "computed", "status", "power", "openings", "batteries", "zigbee"] as Kind[]).includes(KIND)) card.append(...debounceSwitch());
   if (card.childElementCount <= 1) return null;
   return card;
 }
@@ -1761,8 +1764,15 @@ function sizesSection(): HTMLElement {
 
 // ------------------------------------------------------------------ (1.3) the colours
 
-type ColourTab = "on" | "off";
-const COLOUR_KEY: Record<ColourTab, "accent" | "accentOff"> = { on: "accent", off: "accentOff" };
+type ColourTab = "on" | "off" | "busy";
+const COLOUR_KEY: Record<ColourTab, "accent" | "accentOff" | "accentBusy"> = { on: "accent", off: "accentOff", busy: "accentBusy" };
+const COLOUR_TAB_WORDS: Record<ColourTab, string> = { on: "On colour", off: "Off colour", busy: "Working colour" };
+/** (1.3.4) What Auto means on each tab, under the chip. */
+const AUTO_WORDS: Record<ColourTab, string> = { on: "the item's own", off: "the look's own", busy: "amber" };
+/** (1.3.4) The tabs this key has: a lock's Control key also the Working colour (drawn while its command is on its way). */
+function colourTabs(it: PiItem | undefined): ColourTab[] {
+  return KIND === "control" && it?.kind === "lock" ? ["on", "off", "busy"] : ["on", "off"];
+}
 /** Which of the two colours is being chosen, and whether the picker of the user's own colour is open. */
 let colourTab: ColourTab = "on";
 let customOpen = false;
@@ -1792,6 +1802,7 @@ function colourSetting(tab: ColourTab): string | undefined {
 /** The colour Auto stands for: the item's own when on, the look's grey when off. */
 function autoColour(tab: ColourTab, it: PiItem | undefined): string {
   if (tab === "off") return P.muted;
+  if (tab === "busy") return BUSY_COLOUR;
   if (KIND === "dimmer") return P.warn;
   if (KIND === "thermostat") return P.orange;
   if (KIND === "blinds") return P.purple;
@@ -1880,7 +1891,7 @@ function paintColour(tab: ColourTab, from?: "sv" | "hue" | "hex"): void {
     chip.classList.toggle("auto", !v);
     const n = chip.querySelector(".cn"), x = chip.querySelector(".cx");
     if (n) n.textContent = word;
-    if (x) x.textContent = v ? hex : tab === "on" ? "the item's own" : "the look's own";
+    if (x) x.textContent = v ? hex : AUTO_WORDS[tab];
   }
   const own = !!v && !!cleanHex(v);
   root.querySelectorAll<HTMLElement>(".sw").forEach((b) => {
@@ -2063,6 +2074,8 @@ function ownPicker(tab: ColourTab): HTMLElement {
 }
 
 function colourSection(it: PiItem | undefined): HTMLElement {
+  const tabs = colourTabs(it);
+  if (!tabs.includes(colourTab)) colourTab = "on";
   const tab = colourTab;
   const v = colourSetting(tab);
   const wrap = h("div", "colours");
@@ -2070,7 +2083,7 @@ function colourSection(it: PiItem | undefined): HTMLElement {
   const seg = h("div", "seg");
   seg.setAttribute("role", "tablist");
   seg.setAttribute("aria-label", "Which colour");
-  for (const [t, word] of [["on", "On colour"], ["off", "Off colour"]] as [ColourTab, string][]) {
+  for (const [t, word] of tabs.map((x) => [x, COLOUR_TAB_WORDS[x]] as [ColourTab, string])) {
     const cv = colourSetting(t);
     const b = h("button", t === tab ? "on" : "", [h("span", "cdot" + (cv ? "" : " auto")), word]);
     b.type = "button";
@@ -2088,7 +2101,7 @@ function colourSection(it: PiItem | undefined): HTMLElement {
     b.addEventListener("keydown", (e) => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       e.preventDefault();
-      colourTab = colourTab === "on" ? "off" : "on";
+      colourTab = tabs[(tabs.indexOf(colourTab) + (e.key === "ArrowLeft" ? tabs.length - 1 : 1)) % tabs.length]!;
       customOpen = false;
       render();
     });
@@ -2097,13 +2110,13 @@ function colourSection(it: PiItem | undefined): HTMLElement {
   wrap.append(h("div", "chead", [h("label", "f", ["Colours"]), seg]));
   // what is set now
   const [word, hex] = colourWords(v);
-  const chip = h("div", "cchip" + (v ? "" : " auto"), [h("span", "sq"), h("span", "cn", [word]), h("span", "cx mono", [v ? hex : tab === "on" ? "the item's own" : "the look's own"])]);
+  const chip = h("div", "cchip" + (v ? "" : " auto"), [h("span", "sq"), h("span", "cn", [word]), h("span", "cx mono", [v ? hex : AUTO_WORDS[tab]])]);
   chip.style.setProperty("--c", hex || autoColour(tab, it));
   chip.setAttribute("aria-live", "polite");
   // Auto, the named colours, the user's own
   const grid = h("div", "sws");
   grid.setAttribute("role", "radiogroup");
-  grid.setAttribute("aria-label", tab === "on" ? "On colour" : "Off colour");
+  grid.setAttribute("aria-label", COLOUR_TAB_WORDS[tab]);
   const own = !!v && !!cleanHex(v);
   const sw = (cls: string, val: string, title: string, colour: string | null, kids: (Node | string)[] = []) => {
     const sel = val === "custom" ? own : (v ?? "") === val;
@@ -2117,7 +2130,7 @@ function colourSection(it: PiItem | undefined): HTMLElement {
     if (colour) b.style.setProperty("--c", colour);
     return b;
   };
-  const auto = sw("auto", "", tab === "on" ? "Auto - the item's own colour" : "Auto - the look's own off style", autoColour(tab, it), [h("span", "", ["Auto"])]);
+  const auto = sw("auto", "", tab === "on" ? "Auto - the item's own colour" : tab === "busy" ? "Auto - amber" : "Auto - the look's own off style", autoColour(tab, it), [h("span", "", ["Auto"])]);
   auto.addEventListener("click", () => {
     customOpen = false;
     chooseColour(tab, undefined);
@@ -2148,7 +2161,9 @@ function colourSection(it: PiItem | undefined): HTMLElement {
     panel.append(ownPicker(tab));
   }
   const noOnOff = KIND === "reading" || KIND === "computed" || KIND === "scene" || KIND === "status";
-  panel.append(h("p", "muted small chint", [tab === "on"
+  panel.append(h("p", "muted small chint", [tab === "busy"
+    ? "Working: from the press until the lock answers (a few seconds), the key in this colour."
+    : tab === "on"
     ? "Lit, on, heating, open: the key in this colour."
     : noOnOff
       ? "This item is not on or off: the On colour is its colour, the Off colour tints what is drawn grey while it is idle."
@@ -2182,6 +2197,31 @@ function byHandSwitch(): HTMLElement {
   ]);
   s.addEventListener("click", () => saveSettings({ byHand: !on || undefined }));
   return s;
+}
+
+/** (1.3.4) Ignore repeated presses: a press within the wait after the last one taken is not sent (a double click no longer switches on and straight off). */
+function debounceSwitch(): HTMLElement[] {
+  const on = settings.debounce === true;
+  const s = h("div", "switch hold debounce" + (on ? " on" : ""), [
+    h("span", "hl", [h("span", "hand", [ic("hourglass")]), h("span", "", [h("b", "", ["Ignore repeated presses"]), h("span", "muted small", [
+      "A press soon after the last one does nothing - an accidental double press is sent once"])])]),
+    h("span", "k"),
+  ]);
+  s.addEventListener("click", () => saveSettings({ debounce: !on || undefined }));
+  if (!on) return [s];
+  const ms = typeof settings.debounceMs === "number" ? settings.debounceMs : DEBOUNCE_DEFAULT;
+  const i = h("input", "in") as HTMLInputElement;
+  i.type = "number";
+  i.min = String(DEBOUNCE_MIN);
+  i.max = String(DEBOUNCE_MAX);
+  i.step = "50";
+  i.dataset.key = "debounceMs";
+  i.value = String(ms);
+  i.addEventListener("change", () => {
+    const v = Math.round(Number(i.value));
+    saveSettings({ debounceMs: Number.isFinite(v) && v >= DEBOUNCE_MIN && v <= DEBOUNCE_MAX && v !== DEBOUNCE_DEFAULT ? v : undefined });
+  });
+  return [s, h("div", "row", [h("span", "muted small", ["Wait before reacting again, ms (" + DEBOUNCE_MIN + "-" + DEBOUNCE_MAX + ")"]), i])];
 }
 
 // ------------------------------------------------------------------ the page

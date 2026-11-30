@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { cleanHex } from "./colour.js";
+import { DEBOUNCE_DEFAULT, DEBOUNCE_MAX, DEBOUNCE_MIN } from "./hold.js";
 import { cleanRecipient, NEW_KINDS } from "./kinds.js";
 import { KELVIN_MAX, KELVIN_MIN, LIGHT_DIALS, LIGHT_PRESSES, LIGHT_PUSHES } from "./light.js";
 import { sizesOf } from "./textsizes.js";
@@ -92,6 +93,11 @@ export interface ActionSettings {
   accent?: string;
   /** (1.3) The Off colour: what an off key is drawn in, the same values as accent; none = the look's own off style. */
   accentOff?: string;
+  /** (1.3.4) The Working colour: a lock's key while its command is on its way, the same values as accent; none = amber. */
+  accentBusy?: string;
+  /** (1.3.4) Ignore repeated presses: a press within `debounceMs` (else DEBOUNCE_DEFAULT) of the last one taken is not sent. Off unless true. */
+  debounce?: boolean;
+  debounceMs?: number;
   /** (1.1) Long names: cut (one line, as 1.0), fit (smaller, then two lines) or wrap (two lines). */
   nameFit?: string;
   /** (1.1) What the key shows - each on unless switched off (room: showRoom above). */
@@ -170,6 +176,11 @@ export const TIMER_MOST = 720;
 /** (1.3) The hush a held SMS status key sets. */
 export const MUTE_MINUTES = [15, 30, 60, 120, 240] as const;
 export const AWAY_MOST = 20;
+export { DEBOUNCE_DEFAULT, DEBOUNCE_MAX, DEBOUNCE_MIN };
+/** (1.3.4) The wait after a press taken during which another is ignored; null when switched off (the default). */
+export function debounceOf(s: ActionSettings): number | null {
+  return s.debounce === true ? s.debounceMs ?? DEBOUNCE_DEFAULT : null;
+}
 export const SMS_TO_MOST = 20;
 
 
@@ -247,6 +258,12 @@ export function normalizeAction(raw: unknown): ActionSettings {
   if (accent) s.accent = accent;
   const accentOff = cleanColourSetting(o.accentOff);
   if (accentOff) s.accentOff = accentOff;
+  const accentBusy = cleanColourSetting(o.accentBusy);
+  if (accentBusy) s.accentBusy = accentBusy;
+  // (1.3.4) Ignore repeated presses: off unless switched on; its wait only as a whole number of ms in range
+  if (o.debounce === true) s.debounce = true;
+  const dms = finiteOrNull(o.debounceMs);
+  if (dms !== null && Number.isInteger(dms) && dms >= DEBOUNCE_MIN && dms <= DEBOUNCE_MAX) s.debounceMs = dms;
   if (typeof o.nameFit === "string" && (NAME_FITS as readonly string[]).includes(o.nameFit)) s.nameFit = o.nameFit;
   for (const k of SHOW) if (typeof o[k] === "boolean") s[k] = o[k] as boolean;
   const span = finiteOrNull(o.span);
