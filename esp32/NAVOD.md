@@ -1325,6 +1325,9 @@ smaže výstup, Copy ho zkopíruje. Jeden řádek po druhém; příkaz odpoví d
   `wifi forget` a `unpair` chtějí nejdřív napsat potvrzovací slovo; odpověď přijde dřív, než se brána restartuje.
 - Příkazy ani jejich výstup se nelogují (jen „console: a command ran (by admin)“) a řádek s heslem (`wifi set ...`)
   se zamaskuje a do historie se neuloží.
+- Když příkaz neproběhne, odpověď řekne proč: nedostatek paměti (kolik bajtů chybělo), nebo že hlavní smyčka brány
+  příkaz do 10 s nepřevzala (a čím byla zaneprázdněná, např. `busy: efr32radio`). Rozepsaný vstup na sériové konzoli
+  (`password`) webový příkaz už nezdrží. Stav konzole a poslední chyba jsou na stránce System (karta Gateway).
 - Když se nepoužívá, nestojí bránu nic: žádné dotazování, žádná úloha na pozadí; paměť příkazu se uvolní hned po
   odpovědi. API popisuje PROTOCOL.md, oddíl 11.12.
 

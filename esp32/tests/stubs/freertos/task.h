@@ -19,3 +19,5 @@ BaseType_t xTaskNotifyGive(TaskHandle_t);
 uint32_t ulTaskNotifyTake(BaseType_t clearOnExit, TickType_t wait);
 void vTaskDelay(TickType_t);
 char* pcTaskGetName(TaskHandle_t task);
+typedef enum { eRunning = 0, eReady, eBlocked, eSuspended, eDeleted, eInvalid } eTaskState;
+eTaskState eTaskGetState(TaskHandle_t task);

@@ -1324,6 +1324,14 @@
     }
   }
 
+  // (PROTOCOL.md 11.12) the web console's state, from GET /api/system (no request of its own): ready, a serial
+  // prompt waiting for typed input, and why the last command did not run
+  function conStatus(c) {
+    if (!c || !c.state) return null;
+    const st = c.state === 'running' ? 'a command runs' : c.state === 'serial_prompt' ? 'ready (the serial console waits for typed input)' : 'ready';
+    return h('span', st, c.last_error ? h('div.dim.small', 'Last failure, ' + dur(c.last_error_ago_s) + ' ago: ' + c.last_error) : null);
+  }
+
   function consolePage(page) {
     setTitle('Console', badge('Admin only', 'plain'));
     page.classList.add('con-page');
@@ -1431,7 +1439,8 @@
     add(page, [h('div.grid.g3',
       h('div.card', h('h2', icon('chip'), 'Gateway', h('span.right', badge('v' + s.fw, 'plain'))), kv([['Model', s.model.toUpperCase() + ' rev ' + s.revision + ', ' + s.cores + ' core' + (s.cores > 1 ? 's' : '')],
         ['Flash', bytes(s.flash)], ['PSRAM', s.psram ? bytes(s.psram) : 'none'], ['Free heap', bytes(s.heap) + ' (min ' + bytes(s.heap_min) + ')'],
-        ['Up', dur(s.uptime)], ['Last reset', s.last_reset || ''], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)]]),
+        ['Up', dur(s.uptime)], ['Last reset', s.last_reset || ''], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)],
+        ['Console', conStatus(s.console)]]),
         h('div.card-foot', h('a', { href: '#/firmware' }, 'Firmware and updates \u203a'))),
       memCard(s.mem || {}),
       h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)),

@@ -1,10 +1,22 @@
 // ZIGMon ESP32 Gateway - the web console's rules (see core_console.h).
 #include "core_console.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "core_mem.h"
 #include "core_util.h"
+#include "gw_config.h"
+
+#if defined(ESP_PLATFORM)
+#  include <Arduino.h>
+#  include "freertos/FreeRTOS.h"
+#  include "freertos/task.h"
+#else
+#  include <chrono>
+#  include <mutex>
+#  include <thread>
+#endif
 
 namespace gw {
 namespace console {
@@ -160,6 +172,193 @@ size_t scrub(char* s, size_t len, size_t cap) {
     s[len] = 0;
   }
   return len;
+}
+
+// ---- the hand-off ------------------------------------------------------------------------------------------------
+
+const char* volatile g_loopStage = nullptr;
+
+enum : uint8_t { J_QUEUED, J_RUNNING, J_WAITING, J_DONE };
+struct Job {
+  char line[GW_CLI_LINE_MAX + 1];
+  Capture cap;
+  uint8_t state = J_QUEUED;
+  bool abandoned = false;   // the answer went out at the time limit: the loop task frees the job when it is done
+  bool asked = false;       // the command wanted a secret typed (interactive): cancelled
+  uint32_t tag = 0;         // what its answer waits for (waitFor)
+};
+
+namespace {
+
+Job* volatile g_job = nullptr;   // the busy flag: set while a line is queued, runs or waits for its result
+
+#if defined(ESP_PLATFORM)
+portMUX_TYPE g_jobMux = portMUX_INITIALIZER_UNLOCKED;
+// Short: only pointers, flags and the capture's memcpy happen under it (never a call that may block or allocate).
+struct Lock {
+  Lock() { portENTER_CRITICAL(&g_jobMux); }
+  ~Lock() { portEXIT_CRITICAL(&g_jobMux); }
+};
+uint32_t nowMs() { return (uint32_t)millis(); }
+void sleepMs(uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }   // the HTTPS task sleeps: the loop task runs meanwhile
+#else
+std::mutex g_jobMx;
+struct Lock {
+  Lock() { g_jobMx.lock(); }
+  ~Lock() { g_jobMx.unlock(); }
+};
+uint32_t nowMs() {
+  return (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+void sleepMs(uint32_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+#endif
+
+void freeJob(Job* j) {
+  if (!j) return;
+  secureZero(j->line, sizeof j->line);
+  j->~Job();
+  bigFree(j);
+}
+
+}  // namespace
+
+int submit(const char* line, uint32_t limitMs, Capture& out, bool* timedOut, bool* asked, Why* why, size_t capBytes) {
+  out.end();
+  *timedOut = *asked = false;
+  *why = Why();
+  Job* j = bigNew<Job>();
+  if (!j) {
+    why->fail = Fail::NoMemory;
+    why->bytes = sizeof(Job);
+    return 503;
+  }
+  if (!j->cap.begin(capBytes)) {
+    freeJob(j);
+    why->fail = Fail::NoMemory;
+    why->bytes = capBytes + 1;
+    return 503;
+  }
+  copyStr(j->line, sizeof j->line, line ? line : "");
+  bool busy;
+  {
+    Lock l;
+    busy = g_job != nullptr;
+    if (!busy) g_job = j;
+  }
+  if (busy) {
+    freeJob(j);
+    return 409;
+  }
+  // The wait, polled every 20 ms (only while a command runs: the console has no task or timer of its own). What the
+  // loop task is in is sampled too, so a line it never took says where it was ("busy: <module>").
+  uint32_t t0 = nowMs(), now = t0, since = t0;
+  const char* stage = g_loopStage;
+  bool done = false, started = false;
+  for (;;) {
+    {
+      Lock l;
+      done = j->state == J_DONE;
+    }
+    now = nowMs();
+    const char* s = g_loopStage;
+    if (s != stage) {
+      stage = s;
+      since = now;
+    }
+    if (done || now - t0 >= limitMs) break;
+    sleepMs(20);
+  }
+  {
+    Lock l;
+    done = j->state == J_DONE;
+    started = j->state != J_QUEUED;
+    if (done || !started) g_job = nullptr;   // free again (a job never started is taken back)
+    else j->abandoned = true;                // still running: the loop task frees it when it is done
+    if (started) {
+      out.swap(j->cap);                      // the output so far is the answer's; later output is dropped
+      *asked = j->asked;
+    }
+  }
+  if (done || !started) freeJob(j);
+  if (!started) {
+    why->fail = Fail::LoopLate;
+    why->stage = stage;
+    why->stageMs = now - since;
+    return 503;
+  }
+  *timedOut = !done;
+  out.finish();
+  return 200;
+}
+
+bool pending() { return g_job != nullptr; }
+
+Job* take(char* line, size_t n) {
+  Job* j = nullptr;
+  {
+    Lock l;
+    if (g_job && g_job->state == J_QUEUED) {
+      j = g_job;
+      j->state = J_RUNNING;
+    }
+  }
+  if (!j) return nullptr;
+  // its line is the loop task's now (the HTTPS task touches only the state, the flags and the capture, under the lock)
+  copyStr(line, n, j->line);
+  secureZero(j->line, sizeof j->line);
+  return j;
+}
+
+Job* waiting(uint32_t* tag, bool* abandoned) {
+  Lock l;
+  Job* j = g_job;
+  if (!j || j->state != J_WAITING) return nullptr;
+  *tag = j->tag;
+  *abandoned = j->abandoned;
+  return j;
+}
+
+void print(const char* s, size_t n) {
+  Lock l;
+  Job* j = g_job;
+  if (j && !j->abandoned && (j->state == J_RUNNING || j->state == J_WAITING)) j->cap.write(s, n);
+}
+
+void waitFor(Job* j, uint32_t tag, bool asked) {
+  Lock l;
+  j->asked = j->asked || asked;
+  j->tag = tag;
+  j->state = J_WAITING;
+}
+
+void finish(Job* j, bool asked) {
+  bool drop;
+  {
+    Lock l;
+    j->asked = j->asked || asked;
+    j->state = J_DONE;
+    drop = j->abandoned;
+    if (drop) g_job = nullptr;
+  }
+  if (drop) freeJob(j);
+}
+
+void failText(const Why& w, uint32_t limitMs, const char* loopState, char* out, size_t n) {
+  if (!out || !n) return;
+  out[0] = 0;
+  if (w.fail == Fail::NoMemory) {
+    snprintf(out, n, "out of memory: the console could not allocate %llu bytes for this command (System > Memory shows "
+             "what is free): try again", (unsigned long long)w.bytes);
+  } else if (w.fail == Fail::LoopLate) {
+    char busy[80];
+    if (!w.stage) snprintf(busy, sizeof busy, "%s", "busy: not known");
+    else if (w.stageMs + 100 >= limitMs) snprintf(busy, sizeof busy, "busy: %s, the whole time", w.stage);
+    else snprintf(busy, sizeof busy, "busy: %s, for the last %u ms", w.stage, (unsigned)w.stageMs);
+    bool st = loopState && *loopState;
+    snprintf(out, n, "the gateway's main loop did not pick the command up within %u s (%s%s%s): try again",
+             (unsigned)((limitMs + 500) / 1000), busy, st ? "; " : "", st ? loopState : "");
+  }
 }
 
 // ---- the rate limit and the gate -------------------------------------------------------------------------------

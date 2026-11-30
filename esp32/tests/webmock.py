@@ -2359,6 +2359,7 @@ class H(BaseHTTPRequestHandler):
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
                                    'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM, 'storage': storage(),
+                                   'console': {'state': 'ready', 'serial_prompt': False},   # (PROTOCOL.md 11.12)
                                    'coredump': ({'present': True, 'supported': True, 'size': COREDUMP['size'], 'task': 'loopTask', 'pc': '0x42019a7c',
                                                  'cause': 28, 'cause_name': 'LoadProhibited', 'vaddr': '0x00000014',
                                                  'backtrace': '0x42019a79 0x4201a3c2 0x42008d51 0x4037c1e9', 'bt_corrupted': False,
