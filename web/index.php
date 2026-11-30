@@ -3639,6 +3639,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   #alertband .texts{flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:2px}
   #alertband .one{font-size:13.5px;font-weight:600;white-space:normal;overflow-wrap:anywhere;line-height:1.35;
     display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+  #alertband.focus{box-shadow:0 0 0 2px var(--crit) inset;transition:box-shadow .3s}
+  #alertband .one.focus{background:var(--crit-bg);border-radius:6px;padding:2px 8px;margin:0 -8px}
   #alertband .one .when{font-weight:400;color:var(--tx-mut);margin-left:8px;font-size:12px}
   #alertband .more{font-size:12px;color:var(--tx-mut)}
   #alertband .acts{flex:0 0 auto;opacity:0;transition:opacity .15s}
@@ -16649,13 +16651,38 @@ $('wifi-refresh').onclick = function () {
 };
 
 // ---- the band of things that have not been seen yet --------------------------------
+/* (5.63) #alerts/<id>: a standing alert asked for by a link (the desktop app's Show, its tray overview) - the
+   band shows it first, marked, and comes into view. alert_link in the daemon makes the links. */
+var ALERT_FOCUS = null;
+function alertFocusFromHash() {
+  var m = String(location.hash || '').match(/^#alerts(?:\/([A-Za-z0-9_-]{1,32}))?$/);
+  if (!m) return false;
+  ALERT_FOCUS = {id: m[1] || '', until: Date.now() + 20000};
+  return true;
+}
+function alertFocusShow() {
+  var band = $('alertband');
+  if (!band || !ALERT_FOCUS) return;
+  renderAlertBand((STATE && STATE.status) || {});
+  band.classList.add('focus');
+  try { band.scrollIntoView({block: 'start', behavior: 'smooth'}); } catch (e) { band.scrollIntoView(); }
+  setTimeout(function () { band.classList.remove('focus'); }, 2600);
+}
+window.addEventListener('hashchange', function () {
+  if (alertFocusFromHash()) { showTab('overview'); alertFocusShow(); }
+});
 function renderAlertBand(st) {
   var band = $('alertband'), rows = (st && st.alerts) || [];
   band.classList.toggle('show', rows.length > 0);
   if (!rows.length) return;
   var texts = $('alertband-texts'); texts.innerHTML = '';
-  rows.slice(-2).reverse().forEach(function (a) {
-    var line = el('div', 'one');
+  var focus = ALERT_FOCUS && ALERT_FOCUS.until > Date.now() ? ALERT_FOCUS.id : '';
+  var shown = rows.slice(-2).reverse();
+  var hit = focus ? rows.filter(function (a) { return a.id === focus; })[0] : null;
+  if (hit) shown = [hit].concat(shown.filter(function (a) { return a !== hit; })).slice(0, 2);
+  shown.forEach(function (a) {
+    var line = el('div', 'one' + (hit && a === hit ? ' focus' : ''));
+    if (a.id) line.dataset.alert = a.id;
     line.appendChild(document.createTextNode(a.text));
     line.appendChild(el('span', 'when', ago(a.ts)));
     line.title = a.text;
@@ -41221,6 +41248,7 @@ function ntfRow(k) {
   r.appendChild(a);
   r.appendChild(ntfSmsRow(k));         /* (5.59.4) what it may do with SMS, and the Stream Decks */
   r.appendChild(ntfTvRow(k));          /* (5.62) the TV remote: control, type text */
+  r.appendChild(ntfOverviewRow(k));    /* (5.63) the overview in the tray, and the alerts as cards */
   r.appendChild(ntfConds(k));          /* (5.58) its conditions on any sensor */
   return r;
 }
@@ -41237,7 +41265,7 @@ function ntfDecksAuto(name) {
     return x.auto && n && String(x.computer || '').trim().toLowerCase() === n;
   }).map(function (x) { return x.id; });
 }
-function ntfSummary(name, mode, nsens, nrules, sms, decks, tv) {
+function ntfSummary(name, mode, nsens, nrules, sms, decks, tv, overview) {
   var who = name || 'This computer';
   var parts = [mode === 'all' ? 'sees every sensor that can trigger' : 'sees ' + nsens + ' sensor' + (nsens === 1 ? '' : 's')];
   if (nrules) parts[0] += ' and ' + nrules + ' condition' + (nrules === 1 ? '' : 's') + ' of its own';
@@ -41251,6 +41279,8 @@ function ntfSummary(name, mode, nsens, nrules, sms, decks, tv) {
     var which = (tv.devices || []).length ? (tv.devices.length + ' TV' + (tv.devices.length === 1 ? '' : 's')) : 'the TVs';
     parts.push(tv.text ? 'controls and types on ' + which : 'controls ' + which);
   }
+  /* (5.63) the house at a glance in its tray menu, and the standing alerts as cards */
+  if (overview) parts.push('shows the house overview and its security alerts');
   var none = !sms.read && !sms.send && !sms.contacts;
   return who + ' ' + parts[0] + (parts.length > 2 ? ', ' : parts.length > 1 ? ' and ' : '')
     + parts.slice(1, -1).join(', ') + (parts.length > 2 ? ' and ' : '') + (parts.length > 1 ? parts[parts.length - 1] : '')
@@ -41274,6 +41304,7 @@ function ntfEdit(k) {
   var tv = Object.assign({control: false, text: false, devices: []}, (k && k.tv) || {});
   tv.devices = (tv.devices || []).slice();
   var tvMode = tv.devices.length ? 'some' : 'all';
+  var overview = !!(k && k.overview);   /* (5.63) the overview in the tray: off until switched on here */
   var rules = (k && k.rules) || [];
   var cards = {};
   var summary = el('div', 'dk-summary');
@@ -41283,6 +41314,7 @@ function ntfEdit(k) {
     sms.send = sms.contacts = pid === 'all';
     if (pid !== 'all') sms.contacts_edit = false;   /* (5.60) never given by a preset, taken by the narrow ones */
     if (pid !== 'all') { tv.control = false; tv.text = false; }   /* (5.62) the TV remote: the same */
+    if (pid !== 'all') overview = false;                           /* (5.63) the overview: the same */
     if (pid === 'all') {
       if (!decks.length) decks = ntfDecksAuto(name.value).length ? ntfDecksAuto(name.value)
         : installs.map(function (x) { return x.id; });
@@ -41296,10 +41328,10 @@ function ntfEdit(k) {
   presets.id = 'ntf-presets';
   var tell = function () {
     summary.textContent = ntfSummary(name.value.trim(), mode, Object.keys(chosen).length, rules.length, sms, decks,
-                                     {control: tv.control, text: tv.text, devices: tvMode === 'some' ? tv.devices : []});
+                                     {control: tv.control, text: tv.text, devices: tvMode === 'some' ? tv.devices : []}, overview);
     capPresetsMark(presets, function (pid) {
-      if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control;
-      if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control;
+      if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control && !overview;
+      if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control && !overview;
       return sms.read && sms.send && sms.contacts && (!installs.length || decks.length > 0);
     });
   };
@@ -41503,6 +41535,23 @@ function ntfEdit(k) {
   };
   cards['tv-text'] = tt;
   if (tvShown) list.appendChild(tt);
+  /* (5.63) the overview in the tray: the power now, the low batteries, what is offline, the standing alerts -
+     and each new standing alert (an evil twin of the Wi-Fi, say) as a card with a Show button */
+  var oc = capCard({cap: 'overview', icon: '📊', title: 'Overview in the tray',
+                    desc: 'The tray menu shows the house at a glance - power now, low batteries, devices offline, '
+                      + 'standing alerts - and each new critical alert (an evil twin of the Wi-Fi) pops up with Show.',
+                    on: overview,
+                    onSwitch: function (on) { overview = on; oc.sync(); tell(); }});
+  oc.sw.input.dataset.overview = '1';
+  oc.more.appendChild(el('p', 'dk-cap-note', 'Off by default. Names only - never an address. It comes with the question '
+    + 'the app asks anyway when its menu opens, so it costs no traffic of its own.'));
+  oc.sync = function () {
+    oc.classList.toggle('on', overview);
+    oc.sw.input.checked = overview;
+    oc.more.hidden = !overview;
+  };
+  cards.overview = oc;
+  list.appendChild(oc);
   /* the Stream Decks that may ask it: the same link as under Settings - Stream Deck, from this end */
   var dc = capCard({cap: 'decks', icon: '🎛️', title: 'Stream Deck pop-ups', on: decks.length > 0,
                     desc: 'Which Stream Decks may ask this app to show the latest SMS or write a new one - their '
@@ -41579,6 +41628,7 @@ function ntfEdit(k) {
           zmodalSaid(new Error('choose at least one TV or remote, or Every TV and remote'), gen); return;
         }
         body.tv = {control: !!tv.control || !!tv.text, text: !!tv.text, devices: tvMode === 'some' ? tv.devices : []};
+        body.overview = !!overview;    /* (5.63) */
         /* the links are sent only when they may have changed: an automatic one stays automatic */
         if (decksTouched || (k && decks.join() !== (k.decks || []).map(function (x) { return x.id; }).join())) body.decks = decks;
         ntfAsk(body, b).then(function (x) {
@@ -41647,6 +41697,25 @@ function ntfTvRow(k) {
   var n = (flags.devices || []).length;
   row.appendChild(el('span', 'ntf-smsdecks' + (flags.control ? '' : ' none'),
     !flags.control ? 'no TV remote' : n ? n + ' TV' + (n === 1 ? '' : 's') + ' or remote' + (n === 1 ? '' : 's') : 'every TV and remote'));
+  return row;
+}
+/* (5.63) A key's row: the overview in the tray (and the standing alerts as cards), one switch saved at once. */
+function ntfOverviewRow(k) {
+  var row = el('div', 'ntf-smsrow ntf-ovrow');
+  row.appendChild(el('span', 'ntf-smsrow-k', '📊 Tray'));
+  var on = !!k.overview;
+  var sw = makeSwitch(on, function (want, box) {
+    box.disabled = true;
+    ntfAsk({action: 'update', id: k.id, overview: want}, null).then(function (x) { if (x.message) toast(x.message, true); },
+      function (e) { box.checked = !want; box.disabled = false; zoops(e); });
+  }, {small: true, title: 'The tray menu shows the power now, the lowest batteries, what is offline and the standing alerts; '
+                          + 'each new critical alert pops up with a Show button (off by default)'});
+  sw.input.dataset.overview = '1';
+  var lab = el('span', 'ntf-smsflag' + (on ? ' on' : ''));
+  lab.appendChild(sw);
+  lab.appendChild(el('span', '', 'overview and alerts'));
+  row.appendChild(lab);
+  row.appendChild(el('span', 'ntf-smsdecks' + (on ? '' : ' none'), on ? 'power, batteries, offline, alerts' : 'no overview'));
   return row;
 }
 /* The key, this once: with the address, each copied by a click, and said plainly that it
@@ -49055,7 +49124,7 @@ var CONTROL_SECTIONS = {
   'msg-sms': ['SMS gateway', 'The modem, the texts it sends, and what a text message may make happen.'],
   'msg-taps': ['One-tap links', 'Links that do one thing when opened, and the second factor they ask for.'],
   'msg-deck': ['Stream Deck', 'ZIGMon for Stream Deck: the house on the keys and dials of an Elgato Stream Deck - the XL, the + and the rest - on Windows. Off until it is switched on here; then each computer is paired by a code and approved, each deck by itself, and what it may do is granted one capability at a time.'],
-  'msg-desktop': ['Desktop app', 'ZIGMon Notifier for Windows: an alert brought to the front of the screen the moment a sensor is triggered - motion, a door opened, a leak, smoke, a button pressed. Each computer signs in with a read-only key of its own, made here and shown once.'],
+  'msg-desktop': ['Desktop app', 'ZIGMon Notifier for Windows: an alert brought to the front of the screen the moment a sensor is triggered - motion, a door opened, a leak, smoke, a button pressed. Each computer signs in with a read-only key of its own, made here and shown once. With Overview in the tray (off by default) its menu also shows the power now, the lowest batteries, the devices offline and the standing alerts, and each new critical alert pops up with a Show button.'],
   'sec-block': ['Blocking', 'Which addresses are kept out, for how long, and which lists are trusted.'],
   'sec-front': ['Front server & router', 'The server in front of the house, and the router that carries the list of addresses kept out.'],
   'sec-access': ['Access', 'The accounts, who is signed in, how signing in behaves, and what the broker must allow.'],
@@ -49691,6 +49760,9 @@ try {
     if (!UPG_API_AT_LOAD && UPG_FIRST.state === 'running') upgradeAway(false);
   }
 } catch (e) { /* the band is a help; it never stops the page */ }
+/* (5.63) #alerts/<id>: the overview, with that standing alert first in the band and marked */
+var alertAsked = alertFocusFromHash();
+if (alertAsked) { try { history.replaceState(null, '', '#overview'); } catch (e) {} setTimeout(alertFocusShow, 300); }
 var wanted = (location.hash || '#overview').substring(1);
 // (5.62.1) #control/dev-devices/gw-<id>[/<section>]: a gateway's sheet, opened once the gateways are here
 (function () {

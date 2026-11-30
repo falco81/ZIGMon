@@ -65,6 +65,13 @@ public partial class TrayMenu : Window
             h = c.DesiredSize.Height;
         }
         var (work, scale) = Native.WorkAreaAt(_cursor);
+        // (1.4.7) the overview gives way on a short screen: it scrolls, the rest of the menu stays whole
+        if (OverviewSection.Visibility == Visibility.Visible && scale > 0)
+        {
+            double room = (work.Bottom - work.Top) / scale - (h - OverviewScroll.ActualHeight) - 8;
+            double most = Math.Max(150, room);
+            if (Math.Abs(OverviewScroll.MaxHeight - most) > 1) OverviewScroll.MaxHeight = most;
+        }
         int wpx = (int)Math.Ceiling(w * scale), hpx = (int)Math.Ceiling(h * scale);
         int m = (int)Math.Round(Root.Margin.Left * scale); // the see-through edge round the card
 
@@ -136,9 +143,42 @@ public partial class TrayMenu : Window
         ResumeRow.Visibility = paused ? Visibility.Visible : Visibility.Collapsed;
 
         OpenRow.IsEnabled = _app.Address is not null;
+        RefreshOverview(s.State == ConnectionState.Connected);
         RefreshUpdate(rows.Contains(TrayMenuRow.Update));
         RefreshCheck(rows.Contains(TrayMenuRow.CheckUpdates));
     }
+
+    // ---- (1.4.7) the overview: the power now, the low batteries, what is offline, the standing alerts ------
+
+    private string _overviewDrawn = "";
+
+    /// <summary>Drawn from the overview the app holds - never waiting for the network; redrawn only when it changed.</summary>
+    private void RefreshOverview(bool connected)
+    {
+        var v = TrayOverviewModel.View(_app.Overview, connected, DateTimeOffset.UtcNow);
+        OverviewSection.Visibility = v.Visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!v.Visible) { OverviewHost.Children.Clear(); _overviewDrawn = ""; return; }
+        OverviewUpdated.Text = v.Updated;
+        string sig = OverviewSignature(v);
+        if (sig == _overviewDrawn) return;
+        _overviewDrawn = sig;
+        OverviewHost.Children.Clear();
+        foreach (var g in v.Groups)
+        {
+            OverviewHost.Children.Add(OverviewViews.Header(g, g.Id == "power" ? v.Spark : null, () => Open(g.Link)));
+            foreach (var line in g.Lines)
+                OverviewHost.Children.Add(OverviewViews.Line(line, () => Open(line.Link)));
+            if (g.More > 0)
+                OverviewHost.Children.Add(OverviewViews.More(g.More, () => Open(g.Link)));
+        }
+    }
+
+    private static string OverviewSignature(OverviewView v) =>
+        string.Join("|", v.Groups.Select(g => g.Id + ":" + g.Figure + ":" + g.Tone + ":" + g.More + ":" + g.Empty + ":"
+            + string.Join(";", g.Lines.Select(l => l.Text + "/" + l.Note + "/" + l.Tone + "/" + l.Link))))
+        + "|" + string.Join(",", v.Spark.Select(x => x.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)));
+
+    private void Open(string link) => Then(() => _app.OpenOnDashboard(link));
 
     /// <summary>(1.4.5) "Check for updates", with how the last check went at its right end; (1.4.6) as before 1.4.4:
     /// a turning glyph while ZIGMon is asked, then a coloured dot and the result in words under the row.</summary>

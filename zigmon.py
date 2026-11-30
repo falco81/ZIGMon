@@ -14160,6 +14160,10 @@ class EspGateways(object):
             name = row.get('name') or row['id']
             self.store.add_event('security', 'ESP32 gateway %s, Wi-Fi: %s' % (name, text), level, self.esp_device_id(row['id']))
             log('ESP32 gateway %s: Wi-Fi alert %s' % (name, kind), 'warn')
+            if level == 'crit' or 'evil_twin' in kind:
+                # (5.63) a critical one - and an evil twin of the home network, whatever level the gateway gave it -
+                # stands on the dashboard until seen, and goes to the desktop apps granted it as a critical card
+                self.raise_alert('Wi-Fi (%s): %s' % (name, text), kind=kind)
         except Exception as e:                           # noqa: BLE001 - the long poll goes on
             log('ESP32 gateway %s: a Wi-Fi alert: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
 
@@ -24370,6 +24374,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices):
                    # (5.59.4) what it may do with SMS (every flag off unless granted), and the
                    # Stream Deck installations that may ask it - by hand, or by the computer's name
                    'sms': self.notifier_sms_flags(r), 'decks': self._ntf_decks_of(r)}
+            if self.notifier_overview_flag(r):
+                # (5.63) the overview in the tray's menu - only when granted, so a key without is as it was
+                row['overview'] = True
             tv = self.notifier_tv_flags(r)
             if tv['control']:
                 # (5.62) the TV remote (keys, typing) - only when granted, so a key without is as it was
@@ -24468,12 +24475,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices):
                 row['sms'] = sms
             if tv is not None and (tv['control'] or tv['text']):
                 row['tv'] = tv
+            if self._ntf_clean_overview(body.get('overview')):                  # (5.63)
+                row['overview'] = True
             rows.append(row)
             self._ntf_put(rows)
             if decks is not None:
                 self._ntf_link_decks(row, decks, by)
             self.store.add_event('control', "%s made the desktop notifier key '%s' (%s)"
-                                 % (by or 'somebody', name, said(devs) + self._ntf_sms_said(row) + self._ntf_tv_said(row)),
+                                 % (by or 'somebody', name, said(devs) + self._ntf_sms_said(row) + self._ntf_tv_said(row)
+                                    + ('; overview in the tray' if row.get('overview') else '')),
                                  'info')
             return {'key': key, 'id': kid, 'message': "the key '%s' is made" % name}
         kid = str(body.get('id') or '')
@@ -24502,6 +24512,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices):
                 mine['sms'] = self._ntf_clean_sms(body.get('sms'))
             if 'tv' in body:                                                 # (5.62)
                 mine['tv'] = self._ntf_clean_tv(body.get('tv'))
+            if 'overview' in body:                                           # (5.63)
+                if self._ntf_clean_overview(body.get('overview')):
+                    mine['overview'] = True
+                else:
+                    mine.pop('overview', None)
             decks = self._ntf_clean_decks(body.get('decks')) if 'decks' in body else None
             self._ntf_put(rows)
             if decks is not None:
@@ -24510,7 +24525,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices):
                 self._ntf_cond.notify_all()
             self.store.add_event('control', "%s changed the desktop notifier key '%s' (%s)"
                                  % (by or 'somebody', mine['name'],
-                                    said(mine['devices']) + self._ntf_sms_said(mine) + self._ntf_tv_said(mine)),
+                                    said(mine['devices']) + self._ntf_sms_said(mine) + self._ntf_tv_said(mine)
+                                    + ('; overview in the tray' if mine.get('overview') else '')),
                                  'info')
             return {'message': "the key '%s' is saved" % mine['name']}
         raise ValueError('what with the key? (create, update, delete, test, rule_add, rule_update, rule_delete; '
@@ -24587,12 +24603,88 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices):
                 # (5.59.4) what this key may do with SMS, and whether the gateway is set up
                 'sms': dict(self.notifier_sms_flags(key), ready=self.sms_ready()),
                 # (5.62) whether it may use the TVs and type on them, and whether there is any to use
-                'tv': self._ntf_tv_hello(key)}
+                'tv': self._ntf_tv_hello(key),
+                # (5.63) the tray's overview - only for a key granted it; absent, the app shows none
+                **({'overview': self.notifier_overview()} if self.notifier_overview_flag(key) else {})}
 
     def _ntf_tv_hello(self, key):
         f = self.notifier_tv_flags(key)
         ready = bool(f['control']) and any(self._ntf_tv_may(key, x['id']) for x in self.notifier_tv_candidates())
         return {'control': f['control'], 'text': f['text'], 'ready': ready}
+
+    # -- (5.63) the overview in the tray: ZIGMon Notifier's menu shows the house at a glance - the
+    # power now (and its last hour), the lowest batteries, what is offline, the standing alerts.
+    # A permission of its own on the key, off unless granted; it rides on hello, which the app
+    # already asks when its menu opens and every two minutes, so it costs no request of its own.
+    # Names only - never an address: each name and each alert's words go through deck_scrub.
+    NOTIFIER_OVERVIEW_MOST = 5
+    NOTIFIER_OVERVIEW_SKIP = ('group', 'sms', 'proxy', 'wifi', 'weather')
+
+    @staticmethod
+    def notifier_overview_flag(key):
+        return (key or {}).get('overview') is True
+
+    def notifier_overview(self):
+        """The whole house, as the tray's overview shows it - whatever sensors the key watches. Built from what
+        ZIGMon holds in memory (no history is read), and kept for a few seconds: every app asks at once."""
+        now = time.time()
+        held = self.__dict__.get('_ntf_overview_held')
+        if held and 0 <= now - held[0] < self.NOTIFIER_OVERVIEW_HOLD_S:
+            return json.loads(held[1])
+        out = self._notifier_overview_build(now)
+        self._ntf_overview_held = (now, json.dumps(out))
+        return out
+
+    NOTIFIER_OVERVIEW_HOLD_S = 5
+
+    def _notifier_overview_build(self, now):
+        most = self.NOTIFIER_OVERVIEW_MOST
+        out = {'at': int(now), 'power': None}
+        try:
+            if self.plugs:
+                p = self.power_now()
+                with self.__dict__.setdefault('_power_minutes_lock', threading.Lock()):
+                    rows = [list(x) for x in (getattr(self, '_power_minutes', None) or [])]
+                cut = now - 3600
+                hist = [[int(m * 60), round(float(w), 1)] for m, w in rows
+                        if m * 60 >= cut and isinstance(w, (int, float)) and math.isfinite(w)]
+                out['power'] = {'w': p['total'], 'on': p['sockets_on'] + p['lights_on'],
+                                'metered': len(self.plugs), 'history': hist[-60:]}
+        except Exception as e:                                   # noqa: BLE001
+            log('the tray overview, power: %s' % e, 'debug')
+        warn = numeric(CONFIG.get('battery_warn'))
+        warn = 30.0 if warn is None else warn
+        low, offline = [], []
+        for dev in self.store.devices():
+            did = str(dev.get('id') or '')
+            if dev.get('source') in self.NOTIFIER_OVERVIEW_SKIP or did.startswith('name:') \
+                    or dev.get('enabled') is False:
+                continue
+            try:
+                seen = self.describe(dev, self.live.get(did))
+            except Exception:                                    # noqa: BLE001
+                continue
+            name = self.deck_scrub(seen.get('name') or dev.get('alias') or dev.get('name') or '', 60)
+            b = seen.get('battery')
+            if isinstance(b, (int, float)) and not isinstance(b, bool) and math.isfinite(b) and b <= warn:
+                low.append({'name': name, 'pct': int(round(max(0.0, min(100.0, b))))})
+            if seen.get('online') is False and not seen.get('unplugged'):
+                at = seen.get('last_seen')
+                offline.append({'name': name, 'at': int(at) if isinstance(at, (int, float)) and at > 0 else None})
+        low.sort(key=lambda x: (x['pct'], x['name'].lower()))
+        # the longest gone first; one never heard from at all before them
+        offline.sort(key=lambda x: (x['at'] or 0, x['name'].lower()))
+        out['batteries'] = {'count': len(low), 'below': int(round(warn)), 'devices': low[:most]}
+        out['offline'] = {'count': len(offline), 'devices': offline[:most]}
+        alerts = [a for a in self.active_alerts() if isinstance(a, dict)]
+        alerts.sort(key=lambda a: -(a.get('ts') if isinstance(a.get('ts'), (int, float)) else 0))
+        # every standing alert is a critical one (raise_alert); the level is said so the app colours it
+        out['alerts'] = {'count': len(alerts),
+                         'items': [{'text': self.deck_scrub(a.get('text'), 120), 'level': 'crit',
+                                    'at': int(a['ts']) if isinstance(a.get('ts'), (int, float)) else None,
+                                    'link': self.alert_link(a)}
+                                   for a in alerts[:most]]}
+        return out
 
     # ---- the app itself (5.57): ZIGMon Notifier shipped with ZIGMon, fetched from here --------
     # install.sh puts the three files of windows/dist into <lib>/notifier/: the exe, its
@@ -24741,6 +24833,12 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices):
         for e in got:
             s, at, dev, kind, k, active, what = e[:7]
             extra = e[7] if len(e) > 7 else None
+            if extra and 'alert' in extra:
+                # (5.63) a standing alert: its words and where it is on the dashboard - no device behind it
+                events.append({'seq': s, 'at': round(at, 3), 'device': dev, 'name': extra.get('label') or 'Alert',
+                               'room': None, 'kind': kind, 'key': k, 'active': active, 'what': what,
+                               'alert': dict(extra['alert'])})
+                continue
             if extra and ('sms' in extra or 'deck' in extra):
                 # (5.59.4) an SMS that came in, or a Stream Deck asking: shaped as PROTOCOL-SMS.md says
                 one = {'seq': s, 'at': round(at, 3), 'device': dev, 'name': extra.get('label') or dev, 'room': None,
@@ -24823,8 +24921,28 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices):
                 return key['id'] in x['kids']
             if x.get('need') == 'sms.read':
                 return self.notifier_sms_flags(key)['read']
+            if x.get('need') == 'overview':                   # (5.63) a standing alert: keys granted the overview
+                return self.notifier_overview_flag(key)
             return False
         return self.notifier_may_see(key, e[2])
+
+    NOTIFIER_ALERT_TITLES = {'evil_twin': 'Evil twin of your Wi-Fi', 'deauth': 'Wi-Fi deauthentication attack',
+                             'deauth_flood': 'Wi-Fi deauthentication attack'}
+
+    def notifier_alert(self, alert):
+        """(5.63) A standing alert to the desktop apps whose key has the overview: a card with a Show button that
+        opens it on the dashboard (alert_link). Every standing alert is a critical one. Never in the way."""
+        try:
+            kind = str(alert.get('kind') or '')
+            kind = kind if re.match(r'^[a-z_]{1,24}$', kind) else 'alert'
+            title = self.NOTIFIER_ALERT_TITLES.get(kind) or 'Security alert'
+            text = self.deck_scrub(alert.get('text'), 160)
+            self._ntf_push('zigmon-alert', 'alert', kind, text[:120],
+                           {'need': 'overview', 'label': title,
+                            'alert': {'id': str(alert.get('id') or '')[:32], 'level': 'crit', 'kind': kind,
+                                      'title': title, 'text': text, 'link': self.alert_link(alert)}})
+        except Exception as e:                                   # noqa: BLE001
+            log('the desktop app, an alert: %s' % e, 'debug')
 
     def _ntf_push(self, dev, kind, k, what, extra):
         self._ntf_setup()
@@ -25071,6 +25189,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices):
                 clean.append(one)
         out['devices'] = clean[:self.NOTIFIER_TV_DEVICES_MOST]
         return out
+
+    @staticmethod
+    def _ntf_clean_overview(v):
+        """(5.63) overview: true or false (absent or null: false)."""
+        if v in (None, ''):
+            return False
+        if not isinstance(v, bool):
+            raise ValueError('overview is true or false')
+        return v
 
     def _ntf_tv_said(self, key):
         """'; TV remote: control, text' for the events - nothing when it may not use the TVs."""
@@ -57105,17 +57232,33 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices):
         rows = self.store.meta_json('active_alerts') or []
         return rows if isinstance(rows, list) else []
 
-    def raise_alert(self, text, message_id=''):
-        alerts = [a for a in self.active_alerts() if a.get('text') != text]
-        alerts.append({'id': secrets.token_hex(4), 'ts': int(time.time()),
-                       'text': text, 'message': message_id})
+    def raise_alert(self, text, message_id='', kind=None):
+        before = self.active_alerts()
+        alerts = [a for a in before if a.get('text') != text]
+        one = {'id': secrets.token_hex(4), 'ts': int(time.time()), 'text': text, 'message': message_id}
+        if kind:
+            one['kind'] = str(kind)[:24]           # (5.63) what raised it: evil_twin, ... (said to the desktop app)
+        alerts.append(one)
         self.store.set_meta('active_alerts', json.dumps(alerts[-30:]), deferred=True)
+        self.__dict__.pop('_ntf_overview_held', None)       # (5.63) the tray's overview says it at once
         self.bump()
+        if len(alerts) == len(before) + 1:
+            # (5.63) a new standing alert - not one standing already said again - to the desktop apps granted it
+            self.notifier_alert(one)
+        return one
+
+    @staticmethod
+    def alert_link(alert):
+        """(5.63) Where a standing alert is shown on the dashboard: #alerts/<id> (the page scrolls to it and
+        marks it). Always a fragment of the dashboard's own address, never a whole address."""
+        aid = str((alert or {}).get('id') or '')
+        return '#alerts/' + aid if re.match(r'^[A-Za-z0-9_-]{1,32}$', aid) else '#alerts'
 
     def clear_alerts(self, alert_id=None):
         before = self.active_alerts()
         kept = [a for a in before if alert_id and a['id'] != alert_id]
         self.store.set_meta('active_alerts', json.dumps(kept))
+        self.__dict__.pop('_ntf_overview_held', None)       # (5.63) the tray's overview says it at once
         gone = len(before) - len(kept)
         if gone:
             self.store.add_event('control', 'cleared %d standing alert(s)' % gone)
