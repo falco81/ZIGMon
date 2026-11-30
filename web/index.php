@@ -6779,6 +6779,26 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dev .reading.esp-last-r .v{font-size:16px;font-weight:650;letter-spacing:0;white-space:nowrap}
   .dev .reading.esp-last-r.ok .v{color:var(--tx)} .dev .reading.esp-last-r.bad .v{color:var(--crit)}
   .dev .reading.esp-text .v{font-size:16px;overflow-wrap:anywhere}
+  /* (5.63) a value that is not a figure: a short word kept to its width, a machine id as a chip, a sentence as
+     wrapped text (three lines at most), a list as a few small items and "+ n more" - all of it on hover */
+  .dev .reading.esp-short{max-width:100%}
+  .dev .reading.esp-short .v{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dev .reading.esp-x{flex:1 1 100%;min-width:0;display:flex;flex-direction:column;gap:3px}
+  .dev .reading.esp-x .l{order:-1}
+  .esp-x-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;min-width:0}
+  .esp-x-t{font-size:13.5px;line-height:1.4;color:var(--tx);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;
+    -webkit-box-orient:vertical;overflow:hidden}
+  .esp-chip{display:inline-flex;align-items:center;font-size:12.5px;font-weight:650;line-height:1.2;padding:3px 9px;border-radius:999px;
+    background:var(--panel2);color:var(--tx);border:1px solid var(--line);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  .esp-chip.warn{background:var(--warn-bg);color:var(--warn);border-color:rgba(210,153,34,.45)}
+  .esp-chip.crit{background:var(--crit-bg);color:var(--crit);border-color:rgba(248,81,73,.4)}
+  .esp-chip.info{background:var(--info-bg);color:var(--info);border-color:rgba(88,166,255,.38)}
+  .esp-x-when{font-size:12.5px;color:var(--tx-dim);white-space:nowrap}
+  .esp-x-n{font-size:13px;font-weight:700;color:var(--tx);margin-right:2px}
+  .esp-item{font-size:11.5px;line-height:1.3;padding:2px 6px;border-radius:6px;background:var(--panel2);color:var(--tx-dim);
+    border:1px solid var(--line);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .esp-item.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:-.2px}
+  .esp-item.more{background:none;border-style:dashed;color:var(--tx-mut)}
   .dev.esp-dev.esp-t-lock .reading.esp-v .v{text-transform:none}
   .esp-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}
   .btn.esp-mini{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:5px 10px;font-size:12.5px;font-weight:600;
@@ -12765,7 +12785,7 @@ function deviceCategory(d) {
 }
 function deviceIcon(d) { return ICON[deviceCategory(d)] || ICON.sensor; }
 // (5.59.4) an ESP32 gateway and its things, by the type each was described with
-ICON.tv = '\ud83d\udcfa'; ICON.lock = '\ud83d\udd12'; ICON.espgw = '\ud83d\udcdf'; ICON.relay = '\ud83c\udf9a\ufe0f'; ICON.cover = '\ud83e\ude9f';
+ICON.wifialert = '\ud83d\udee1\ufe0f'; ICON.tv = '\ud83d\udcfa'; ICON.lock = '\ud83d\udd12'; ICON.espgw = '\ud83d\udcdf'; ICON.relay = '\ud83c\udf9a\ufe0f'; ICON.cover = '\ud83e\ude9f';
 function espCategory(d) {
   var k = String(d.kind || '').toLowerCase();
   if (/^esp:[0-9a-f]{12}$/.test(String(d.id || '')) || k === 'esp32 gateway') return 'espgw';
@@ -12778,6 +12798,9 @@ function espCategory(d) {
   if ('temperature' in (d.values || {})) return 'thermo';
   var unit = (((d.values || {}).state) || {}).unit || '';
   if (k === 'sensor' && /\u00b0|^c$|^f$/i.test(unit)) return 'thermo';
+  // (5.63) the Wi-Fi sniffer's sensors: the globe of Wi-Fi, its alerts the shield
+  if (/:wifisniff\.alerts$/.test(String(d.id || ''))) return 'wifialert';
+  if (/:wifisniff\./.test(String(d.id || ''))) return 'wifi';
   return 'sensor';
 }
 ICON.enabled = '\u2705'; ICON.monitor = '\ud83d\udc41'; ICON.disabled = '\u23f8';
@@ -42596,7 +42619,11 @@ var ESP_SVG = {
   wifi: '<path d="M2.5 9a14 14 0 0 1 19 0"/><path d="M5.5 12.5a9.5 9.5 0 0 1 13 0"/><path d="M8.6 16a5 5 0 0 1 6.8 0"/><circle cx="12" cy="19.2" r="1" fill="currentColor"/>',
   shield: '<path d="M12 2.8l7.5 2.8v5.6c0 4.8-3.2 8.1-7.5 9.9-4.3-1.8-7.5-5.1-7.5-9.9V5.6z"/><path d="M8.8 12.2l2.2 2.2 4.4-4.6"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
-  battery: '<rect x="3" y="7.5" width="16" height="9" rx="2"/><path d="M21 10.5v3"/>'
+  battery: '<rect x="3" y="7.5" width="16" height="9" rx="2"/><path d="M21 10.5v3"/>',
+  // (5.63) what a sensor of the Wi-Fi sniffer is: the stations heard, the alerts, a channel's load
+  devices: '<rect x="2.5" y="5" width="13" height="9.5" rx="1.5"/><path d="M1.5 17.5h11"/><rect x="16.5" y="8" width="5.5" height="11" rx="1.3"/><path d="M19 16.6h.5"/>',
+  shieldalert: '<path d="M12 2.8l7.5 2.8v5.6c0 4.8-3.2 8.1-7.5 9.9-4.3-1.8-7.5-5.1-7.5-9.9V5.6z"/><path d="M12 8v5M12 15.8v.4"/>',
+  gauge: '<path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l4-5"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/>'
 };
 var ESP_TYPE = {lock: ['Lock', 'lock'], 'switch': ['Switch', 'switch'], sensor: ['Sensor', 'sensor'],
                 binary_sensor: ['Contact', 'contact'], button: ['Button', 'button'], cover: ['Blind', 'cover'],
@@ -43003,6 +43030,89 @@ function espReading(value, unit, label, cls, small, title) {
   if (title) r.title = title;
   return r;
 }
+/* (5.63) What a sensor of a module is, beyond its type: the art of its card and the word under its big value
+   ("access points", "alerts", "channel") in place of "reading". Its own entity first, then its module, then the
+   device_class it was described with; a name ending in "seen" ("Wi-Fi stations seen") gives its word itself. */
+var ESP_ENTITY_LOOK = {
+  'wifisniff.aps': ['wifi', 'access points'], 'wifisniff.stations': ['devices', 'stations'],
+  'wifisniff.alerts': ['shieldalert', 'alerts'], 'wifisniff.busiest': ['wifi', 'channel'],
+  'wifisniff.quietest': ['wifi', 'channel'], 'wifisniff.own_util': ['gauge', 'utilisation'], 'wifisniff.*': ['wifi', '']
+};
+var ESP_CLASS_LOOK = {temperature: ['sensor', 'temperature'], signal_strength: ['wifi', 'signal'], power: ['gauge', 'power'],
+                      energy: ['gauge', 'energy'], voltage: ['gauge', 'voltage'], current: ['gauge', 'current']};
+function espLook(e) {
+  var t = e.type;
+  if (t !== 'sensor' && t !== 'number' && t !== 'text' && t !== 'unknown') return null;
+  var l = ESP_ENTITY_LOOK[String(e.entity || '')] || ESP_ENTITY_LOOK[(e.module || '') + '.*'] || ESP_CLASS_LOOK[e.device_class || ''];
+  var word = l && l[1] ? l[1] : '';
+  if (!word) {
+    var m = /^(?:wi-?fi\s+)?(.{3,24}?)\s+seen$/i.exec(String(e.name || '').trim());
+    if (m) word = m[1].toLowerCase();
+  }
+  return l || word ? {icon: l ? l[0] : '', word: word} : null;
+}
+function espArtOf(e) {
+  var lk = espLook(e);
+  return lk && lk.icon ? lk.icon : (ESP_TYPE[e.type] || ESP_TYPE.unknown)[1];
+}
+/* (5.63) a value of a thing, by what it is - never a sentence or a list in the big figure's font:
+   'num' a number (the figure, as ever); 'short' a word or two; 'enum' a machine id (evil_twin) said in words, with
+   its weight as a chip; 'long' a sentence (a wrapped line, three at most, all of it on hover); 'list' items joined by
+   commas without spaces (the stations' addresses): the first few small, "+ n more", all of it on hover. */
+var ESP_ENUM_WORDS = {
+  evil_twin: ['Evil twin', 'warn'], weak_twin: ['Weak twin', 'crit'], deauth_flood: ['Deauthentication flood', 'crit'],
+  disassoc_flood: ['Disassociation flood', 'crit'], beacon_flood: ['Beacon flood', 'warn'], probe_flood: ['Probe flood', 'warn'],
+  new_ap: ['New access point', 'info'], eapol: ['Handshake seen', 'info'], handshake: ['Handshake seen', 'info']
+};
+function espValueKind(v) {
+  if (v === null || v === undefined || v === '') return 'none';
+  if (typeof v === 'number' || typeof v === 'boolean') return 'num';
+  if (Array.isArray(v)) return v.length > 1 ? 'list' : 'short';
+  var s = String(v).trim();
+  if (/^-?\d+(\.\d+)?$/.test(s)) return 'num';
+  if (ESP_ENUM_WORDS[s] || /^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(s)) return 'enum';
+  if (s.indexOf(',') > 0 && !/,\s/.test(s) && s.split(',').filter(Boolean).length > 1) return 'list';
+  return s.length > 22 || /\n/.test(s) ? 'long' : 'short';
+}
+function espEnumWords(s) {
+  var w = ESP_ENUM_WORDS[s];
+  if (w) return w;
+  var t = String(s).replace(/_/g, ' ');
+  return [t.charAt(0).toUpperCase() + t.slice(1), ''];
+}
+function espIsMac(s) { return /^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i.test(String(s).trim()); }
+/* the block of one such value: its label, then the value at the size of text (never .v) */
+function espTextValue(v, label, kind, when) {
+  var b = el('div', 'reading esp-x esp-x-' + kind);
+  b.appendChild(el('div', 'l', label));
+  if (kind === 'enum') {
+    var w = espEnumWords(String(v).trim());
+    var line = el('div', 'esp-x-row');
+    var chip = el('span', 'esp-chip' + (w[1] ? ' ' + w[1] : ''), w[0]);
+    chip.title = String(v);
+    line.appendChild(chip);
+    if (when) line.appendChild(el('span', 'esp-x-when', when));
+    b.appendChild(line);
+  } else if (kind === 'list') {
+    var items = Array.isArray(v) ? v.map(String) : String(v).split(',').filter(Boolean);
+    var row = el('div', 'esp-x-row esp-x-items');
+    row.appendChild(el('span', 'esp-x-n', String(items.length)));
+    items.slice(0, 3).forEach(function (it) { row.appendChild(el('span', 'esp-item' + (espIsMac(it) ? ' mono' : ''), it)); });
+    if (items.length > 3) row.appendChild(el('span', 'esp-item more', '+' + (items.length - 3) + ' more'));
+    b.title = label + ' (' + items.length + '):\n' + items.join('\n');
+    b.appendChild(row);
+  } else {
+    b.appendChild(el('div', 'esp-x-t', String(v)));
+    b.title = String(v);
+  }
+  return b;
+}
+/* a time among a thing's attrs (last_at, Unix s): beside the word it belongs to, as an age */
+function espAttrWhen(e) {
+  var vals = e.values || {}, at = null;
+  (e.attrs || []).forEach(function (a) { var x = vals[a.key]; if (at === null && /(^|_)at$/.test(a.key) && isNum(x) && x > 1e9) at = x; });
+  return at === null ? '' : ago(at);
+}
 /* one compact button of a tile: the confirm step and the busy spinner are espDo's */
 function espMiniBtn(e, a, label, icon) {
   var meta = ESP_ACT[a] || [a.charAt(0).toUpperCase() + a.slice(1), 'chip'];
@@ -43270,12 +43380,18 @@ function espMainReading(e) {
     if (isNum(v)) return espReading(fmt(v, 0), '%', 'open', 'esp-v');
     return espReading(v === null || v === undefined || v === '' ? '–' : String(v), '', 'blind', 'esp-v');
   }
+  // (5.63) the word under it from what the thing is ("access points", "channel"), else "reading" as ever;
+  // a sentence, a list or a machine id is said as text, never in the big figure
+  var look = espLook(e), vk = espValueKind(v);
   if (t === 'sensor' || t === 'number') {
+    var word = (look && look.word) || (t === 'number' ? 'value' : 'reading');
+    if (vk === 'long' || vk === 'list' || vk === 'enum') return espTextValue(v, word, vk);
     return espReading(isNum(v) ? fmt(v) : (v === null || v === undefined || v === '' ? '–' : String(v)), e.unit || '',
-                      t === 'number' ? 'value' : 'reading', 'esp-v' + (isNum(v) ? '' : ' dim'));
+                      word, 'esp-v' + (isNum(v) ? '' : ' dim'));
   }
   if (t === 'select') return espReading(v === null || v === undefined || v === '' ? '–' : String(v), '', 'choice', 'esp-v');
   // text, and a type nobody knows yet: read only, the value as it came
+  if (vk === 'long' || vk === 'list' || vk === 'enum') return espTextValue(v, (look && look.word) || (t === 'text' ? 'text' : 'read only'), vk);
   return espReading(v === null || v === undefined || v === '' ? '–' : String(v), e.unit || '',
                     t === 'text' ? 'text' : 'read only', 'esp-v esp-text', true);
 }
@@ -43297,7 +43413,7 @@ function espEntityCard(d, st, e, g) {
     band.right.appendChild(hist);
   }
   var head = el('div', 'head');
-  var icon = e.type === 'lock' ? (e.value === 'unlocked' ? 'unlock' : 'lock') : (ESP_TYPE[e.type] || ESP_TYPE.unknown)[1];
+  var icon = e.type === 'lock' ? (e.value === 'unlocked' ? 'unlock' : 'lock') : espArtOf(e);
   var cmode = e.type === 'climate' ? String((e.values || {}).mode || e.value || 'off') : '';
   var artCls = e.type === 'lock' && !e.gone ? (e.value === 'locked' ? 'ok' : e.value === 'unlocked' ? 'warn' : '')
     : cmode && !e.gone ? (cmode === 'off' ? '' : /heat/.test(cmode) ? 'heat' : 'cool') : '';
@@ -43328,12 +43444,27 @@ function espEntityCard(d, st, e, g) {
   if (e.type === 'climate' && bigKey === 'current' && isNum((e.values || {}).target)) others = [{key: 'target', label: 'target', unit: '\u00b0C'}];
   // (5.61) a lamp: its brightness is the big reading, its colour temperature in K beside it (the controls below have the rest)
   if (e.type === 'light') others = isNum((e.values || {}).kelvin) && (e.values || {}).mode !== 'color' ? [{key: 'kelvin', label: 'colour temp.', unit: 'K'}] : [];
+  // (5.63) a time among them (an alert's last_at) goes beside the word it dates, not as a figure of its own
+  var when = espAttrWhen(e), whenAttr = null;
+  if (when) others = others.filter(function (a) { if (/(^|_)at$/.test(a.key) && !whenAttr) { whenAttr = a; return false; } return true; });
+  var texts = [];
   others.slice(0, e.type === 'lock' ? 1 : 2).forEach(function (a) {
     var av = (e.values || {})[a.key];
     if (av === undefined || av === null) return;
-    readings.appendChild(espReading(isNum(av) ? fmt(av) : typeof av === 'boolean' ? (av ? 'yes' : 'no') : String(av),
-                                    a.unit || '', a.label || a.key, '', true));
+    // (5.63) a sentence, a list, a machine id: under the figures, at the size of text
+    var vk = espValueKind(av);
+    if (vk === 'long' || vk === 'list' || vk === 'enum') {
+      texts.push(espTextValue(av, a.label || a.key, vk, vk === 'enum' ? when : ''));
+      return;
+    }
+    var sv = isNum(av) ? fmt(av) : typeof av === 'boolean' ? (av ? 'yes' : 'no') : String(av);
+    readings.appendChild(espReading(sv, a.unit || '', a.label || a.key, vk === 'short' ? 'esp-short' : '', true,
+                                    vk === 'short' ? sv : ''));
   });
+  if (whenAttr && !texts.some(function (x) { return x.classList.contains('esp-x-enum'); })) {
+    readings.appendChild(espReading(when, '', whenAttr.label || whenAttr.key, 'esp-short', true, stamp((e.values || {})[whenAttr.key])));
+  }
+  texts.forEach(function (x) { readings.appendChild(x); });
   if (e.type !== 'lock' && !e.gone && e.last && e.last.ok === false) readings.appendChild(espLastReading(e));
   card.appendChild(readings);
   // what it can be told: compact, the confirm step and the spinner are the tile's own
@@ -45540,7 +45671,8 @@ function espEntRow(g, e, gwOn) {
   row.dataset.entity = e.id;
   var tp = ESP_TYPE[e.type] || ESP_TYPE.unknown;
   if (e.module === 'blepresence' && e.type === 'binary_sensor') tp = ['BLE tag', 'tag'];     // (5.60)
-  var ic = e.type === 'lock' && e.state && e.state.value === 'unlocked' ? 'unlock' : tp[1];
+  var ic = e.type === 'lock' && e.state && e.state.value === 'unlocked' ? 'unlock'
+    : tp[1] === (ESP_TYPE[e.type] || ESP_TYPE.unknown)[1] ? espArtOf({type: e.type, entity: e.id, module: e.module, name: e.name, device_class: e.device_class}) : tp[1];
   row.appendChild(espIcon(ic, 16));
   var en = el('span', 'esp-ent-n');
   en.appendChild(el('b', '', e.shown || e.name));

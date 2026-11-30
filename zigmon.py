@@ -11963,7 +11963,9 @@ class EspGateways(object):
                              **({'features': e.get('features') or [], 'assumed': e.get('assumed') is True,
                                  'protocol': e.get('protocol')} if e['type'] == 'light' else {}),
                              # (esp32 PROTOCOL.md 14) a diagnostic entity (the EFR32's noise, state, temperature)
-                             **({'category': 'diagnostic'} if e.get('category') == 'diagnostic' else {})})
+                             **({'category': 'diagnostic'} if e.get('category') == 'diagnostic' else {}),
+                             # (5.63) what it measures, for its card's art and the word under its value
+                             **({'device_class': str(e['device_class'])[:32]} if e.get('device_class') else {})})
         return {'gateways': gws, 'entities': ents}
 
     def _esp_radio2(self, row, rt):
