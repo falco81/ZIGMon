@@ -1,6 +1,11 @@
 /** How long a key or dial must be held when ZIGMon asks for a confirmation (`hold`). */
 export const HOLD_MS = 1500;
 
+/** (1.3.4) Ignore repeated presses: the wait after a press taken, its default and its bounds, in ms. */
+export const DEBOUNCE_DEFAULT = 800;
+export const DEBOUNCE_MIN = 100;
+export const DEBOUNCE_MAX = 10_000;
+
 export interface HoldHandlers {
   /** 0..1 while the ring fills. */
   progress(p: number): void;

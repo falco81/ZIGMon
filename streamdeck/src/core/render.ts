@@ -105,14 +105,14 @@ const BG_DEFS =
 
 /** The frame every key is drawn in: the panel and its fine line; `glow` tints the top with the accent.
  * (1.3) `edge`: the fine line in that colour instead (an off key's Off colour), when there is no glow. */
-export function keySvg(body: string, glow?: string, extraDefs = "", edge?: string): string {
+export function keySvg(body: string, glow?: string, extraDefs = "", edge?: string, dash?: boolean): string {
   const defs = BG_DEFS
     + (glow ? `<linearGradient id="glow" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${glow}" stop-opacity="0.26"/><stop offset="0.6" stop-color="${glow}" stop-opacity="0"/></linearGradient>` : "")
     + extraDefs;
   return svgDoc(KEY, KEY,
     `<rect width="144" height="144" fill="url(#bg)"/>`
     + (glow ? `<rect width="144" height="144" fill="url(#glow)"/>` : "")
-    + `<rect x="3" y="3" width="138" height="138" rx="20" fill="none" stroke="${glow ?? edge ?? P.line}" stroke-opacity="${glow ? 0.55 : edge ? 0.45 : 1}" stroke-width="2"/>`
+    + `<rect x="3" y="3" width="138" height="138" rx="20" fill="none" stroke="${glow ?? edge ?? P.line}" stroke-opacity="${glow ? 0.55 : edge ? 0.45 : 1}" stroke-width="2"${dash ? ' stroke-dasharray="10 7"' : ""}/>`
     + body, defs);
 }
 
@@ -192,17 +192,24 @@ export interface ControlModel {
   allowed: boolean;
   /** (1.2) Taken over by hand. */
   taken?: boolean;
+  /** (1.3.4) A command is on its way (a lock answers in seconds): the key in this colour, saying this word. */
+  busy?: { colour: string; word: string };
 }
 
-export function controlBody(m: ControlModel, o: ClassicOpts = {}): { body: string; glow?: string; edge?: string } {
+/** (1.3.4) The colour a key waiting for its command is drawn in, unless the user chose one: amber. */
+export const BUSY_COLOUR = P.warn;
+
+export function controlBody(m: ControlModel, o: ClassicOpts = {}): { body: string; glow?: string; edge?: string; dash?: boolean } {
   const i = o.info ?? SHOW_ALL;
   const T = o.ts ?? ONE;
   const l0 = lookFor(m.kind, m.icon, m.on);
-  const look = { ...l0, accent: o.accent ?? l0.accent };
-  const active = m.on === true && m.online;
-  const word = !m.online ? "Offline" : m.on === true || m.on === false ? onOffWord(m.kind, m.on) : m.valueText || "—";
+  // (1.3.4) waiting for the command: lit in the Working colour, the word says what is under way
+  const busy = m.busy && m.online ? m.busy : undefined;
+  const look = { ...l0, accent: busy?.colour ?? o.accent ?? l0.accent };
+  const active = (m.on === true && m.online) || !!busy;
+  const word = busy ? busy.word : !m.online ? "Offline" : m.on === true || m.on === false ? onOffWord(m.kind, m.on) : m.valueText || "—";
   // a lock's "locked" / "unlocked" is already the word: not said twice
-  const value = i.detail && m.on !== null && m.valueText && m.online && m.kind !== "lock" ? m.valueText : "";
+  const value = !busy && i.detail && m.on !== null && m.valueText && m.online && m.kind !== "lock" ? m.valueText : "";
   const off = !active && m.online ? o.offAccent : undefined;
   let body = (i.icon ? tile(look.icon, look.accent, active, 14, 14, 46, off) : "") + badges({ online: m.online, battery: m.battery, hold: m.hold, allowed: m.allowed, taken: m.taken }, i.battery);
   // the state: a pill with a dot, then the value if there is one
@@ -227,12 +234,13 @@ export function controlBody(m: ControlModel, o: ClassicOpts = {}): { body: strin
     if (both) body += text(dx, wy, fit(value, ds, T.detail === 1 && shift === 0 ? 60 : Math.max(24, Math.min(60, 140 - dx)), 600), { size: ds, weight: 600, fill: active ? look.accent : off ?? P.muted, role: "detail" });
   }
   body += nameAndRoom(m.name, m.room, m.showRoom && i.room, o.fit, i.name, T);
-  return { body, glow: active ? look.accent : undefined, edge: off };
+  // (1.3.4) waiting: the frame dashed, so the key reads as "on its way", not as a state
+  return { body, glow: active ? look.accent : undefined, edge: off, ...(busy ? { dash: true } : {}) };
 }
 
 export function renderControl(m: ControlModel, o: ClassicOpts = {}): string {
   const b = controlBody(m, o);
-  return keySvg(b.body, b.glow, "", b.edge);
+  return keySvg(b.body, b.glow, "", b.edge, b.dash);
 }
 
 // ------------------------------------------------------------------ Reading

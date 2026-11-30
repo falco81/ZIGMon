@@ -12,12 +12,12 @@ import { LAYOUTS } from "./layouts.js";
 import { colourOf, P, X } from "./palette.js";
 import type { Attr, Item, ItemAction, ItemState } from "./protocol.js";
 import {
-  fmtTemp, lookFor, onOffWord, readingAccent, renderBlinds, renderControl, renderDimmer, renderHold, renderNotice, renderPair, renderReading, renderScene,
+  BUSY_COLOUR, fmtTemp, lookFor, onOffWord, readingAccent, renderBlinds, renderControl, renderDimmer, renderHold, renderNotice, renderPair, renderReading, renderScene,
   renderStatus, renderThermostat, renderToast, type BlindsModel, type ClassicOpts, type ControlModel, type DimmerModel, type NoticeModel, type ReadingModel,
   type StatusModel, type ThermoModel,
 } from "./render.js";
 import { levelIn, quantityOf, readingLevel, seriesScale } from "./scale.js";
-import { elemScaleOf, normalizeAction, ROOM_MODES, textScaleOf, type ActionSettings } from "./settings.js";
+import { debounceOf, elemScaleOf, normalizeAction, ROOM_MODES, textScaleOf, type ActionSettings } from "./settings.js";
 import { ALL_INFO, renderDetails, renderLook, THEMES, type Face, type Info } from "./themes.js";
 import { elemsDrawn, elemsUnscaled, unscaled, withElems, withFactors, type ElemRole, type ElemScale, type NameFit, type TextScale } from "./svg.js";
 import {
@@ -175,6 +175,17 @@ export function formatNumber(v: number, decimals: number): string {
 /** (1.2) How long after the last "Next mode" press the mode it reached is sent. */
 export const CYCLE_SETTLE_MS = 1200;
 
+/** (1.3.4) How long a lock's key waits, drawn as working, for its new state before it shows the last one known again. */
+export const BUSY_TIMEOUT_MS = 25_000;
+
+/** (1.3.4) Where a command leaves a lock: true unlocked, false locked, null not known (toggle of an unknown state, refresh...). */
+export function busyTarget(action: string, from: boolean | null): boolean | null {
+  if (action === "unlock" || action === "open" || action === "on") return true;
+  if (action === "lock" || action === "off" || action === "close") return false;
+  if (action === "toggle" && from !== null) return !from;
+  return null;
+}
+
 /** (1.3) The value after `cur` among `values`, going round only the chosen ones (a comma list) when some
  * of them are the item's; all of them otherwise, as before. */
 export function nextInRing(values: readonly string[], cur: string, only?: string): string {
@@ -233,6 +244,13 @@ export class ActionView implements HubView {
   private repeatTimer: ReturnType<typeof setInterval> | null = null;
   private volSteps = 0;
   private volBusy = false;
+  /** (1.3.4) A lock's command on its way: the state it was in, the one it goes to, whether ZIGMon answered. */
+  private busy: { id: string; from: boolean | null; to: boolean | null; answered: boolean; word: string } | null = null;
+  private busyTimer: ReturnType<typeof setTimeout> | null = null;
+  /** (1.3.4) How long the key waits for the new state (tests shorten it). */
+  busyMs = BUSY_TIMEOUT_MS;
+  /** (1.3.4) When this key's last press was taken (Ignore repeated presses). */
+  private lastPressAt = Number.NEGATIVE_INFINITY;
 
   constructor(
     readonly kind: ActionKind,
@@ -268,6 +286,7 @@ export class ActionView implements HubView {
   setSettings(s: unknown): void {
     const before = this.itemId();
     this.settings = normalizeAction(s);
+    if (this.busy && this.busy.id !== this.itemId()) this.endBusy();
     this.dial.cancel();
     this.spanTurned = null;
     this.minutesTurned = null;
@@ -285,6 +304,9 @@ export class ActionView implements HubView {
     if (this.flashTimer) clearTimeout(this.flashTimer);
     if (this.detailsTimer) clearTimeout(this.detailsTimer);
     if (this.cycleTimer) clearTimeout(this.cycleTimer);
+    if (this.busyTimer) clearTimeout(this.busyTimer);
+    this.busyTimer = null;
+    this.busy = null;
     if (this.ticker) clearInterval(this.ticker);
     this.ticker = null;
     this.cycle = null;
@@ -446,6 +468,7 @@ export class ActionView implements HubView {
   }
 
   draw(force = false): void {
+    this.settleBusy();
     const n = this.notice();
     if (this.surface.controller === "Encoder") {
       const layout = LAYOUT_OF[this.kind];
@@ -577,6 +600,9 @@ export class ActionView implements HubView {
     if (this.forced) {
       m.on = this.forced === "on";
       m.online = true;
+    } else {
+      const b = this.busyLook();
+      if (b) m.busy = b;
     }
     return m;
   }
@@ -1062,12 +1088,15 @@ export class ActionView implements HubView {
         const look = lookFor(it.kind, it.icon, m.on);
         const a = dialAttr(it, "control");
         const raw = this.dial.shown ?? (a ? numOf(st.attrs[a.key]) : null);
-        return {
+        const f: Face = {
           ...base, name: m.name, icon: look.icon, accent: acc ?? look.accent, active: m.on === true && m.online, online: m.online,
           state: m.on === true || m.on === false ? onOffWord(m.kind, m.on) : m.valueText || "—", detail: m.on !== null && m.kind !== "lock" ? m.valueText : "",
           // (1.3) within the attribute's real range (a percentage: 0..100), else no level - 0..100 was assumed
           level: a && raw !== null ? levelIn(raw, a.min, a.max) ?? (a.unit === "%" ? levelIn(raw, 0, 100) : null) : null,
         };
+        // (1.3.4) waiting for the command: every look draws it lit in the Working colour, saying what is under way
+        if (m.busy && m.online) return { ...f, accent: m.busy.colour, active: true, state: m.busy.word, detail: "", offAccent: null };
+        return f;
       }
       case "reading":
       case "computed": {
@@ -1246,6 +1275,12 @@ export class ActionView implements HubView {
         const txt = a && raw !== null ? formatNumber(raw, decimalsOf(a.step ?? 1)) + (a.unit ? " " + a.unit : "") : "";
         const pa = this.pressAction();
         const hint = !m.allowed ? "Not allowed" : !m.online ? "Offline" : pa === "toggle" ? (m.on ? "Push to turn off" : "Push to turn on") : pa ? "Push: " + pressWord(pa).toLowerCase() : "";
+        // (1.3.4) waiting for the command: the Working colour, saying what is under way
+        if (m.busy && m.online) {
+          const fb = controlFeedback({ ...m, on: true }, f, txt, m.busy.word, m.busy.colour, this.offOverride());
+          fb.value = { value: m.busy.word, color: m.busy.colour };
+          return fb;
+        }
         return controlFeedback(m, f, txt, hint, this.accentOverride(), this.offOverride());
       }
       case "reading":
@@ -1352,6 +1387,81 @@ export class ActionView implements HubView {
     }
   }
 
+  // ------------------------------------------------------------------ (1.3.4) repeated presses
+
+  /** Ignore repeated presses (off unless chosen): true for a press within the chosen ms of the last one taken, which is not sent. */
+  private ignored(): boolean {
+    const ms = debounceOf(this.settings);
+    if (ms === null) return false;
+    const t = Date.now();
+    if (t - this.lastPressAt < ms) return true;
+    this.lastPressAt = t;
+    return false;
+  }
+
+  // ------------------------------------------------------------------ (1.3.4) a lock's command on its way
+
+  /** Whether a press of this key waits drawn as working: a Control key on a lock. */
+  private waitsBusy(it: Item): boolean {
+    return this.kind === "control" && it.kind === "lock";
+  }
+
+  /** The command is sent: the key drawn as working until the new state, an error or busyMs. */
+  private startBusy(it: Item, cmd: Omit<Command, "deck">): object | null {
+    if (!this.waitsBusy(it) || this.disposed) return null;
+    const from = (this.st ?? it.state).on;
+    const to = busyTarget(cmd.action, from);
+    const b = { id: it.id, from, to, answered: false, word: to === null ? "Working…" : to ? "Unlocking…" : "Locking…" };
+    this.busy = b;
+    if (this.busyTimer) clearTimeout(this.busyTimer);
+    this.busyTimer = setTimeout(() => {
+      this.busyTimer = null;
+      if (this.busy !== b) return;
+      // no new state in time: the last one known again
+      this.endBusy();
+      this.draw();
+    }, this.busyMs);
+    (this.busyTimer as { unref?: () => void }).unref?.();
+    this.draw();
+    return b;
+  }
+
+  /** ZIGMon answered the command: refused, the wait ends now (the toast says why); taken, it waits for the state. */
+  private answered(b: object | null, r: CommandResult): void {
+    if (!b || this.busy !== b || this.disposed) return;
+    if (!r.ok) this.endBusy();
+    else this.busy.answered = true;
+    this.draw();
+  }
+
+  private endBusy(): void {
+    this.busy = null;
+    if (this.busyTimer) clearTimeout(this.busyTimer);
+    this.busyTimer = null;
+  }
+
+  /** Ends the wait once the state is there: the one it goes to, or (none known, or already there) ZIGMon's answer; offline ends it too. */
+  private settleBusy(): void {
+    const b = this.busy;
+    if (!b) return;
+    const st = this.hub.state(b.id);
+    if (!st || !st.online || b.id !== this.itemId()) return this.endBusy();
+    if (b.to !== null && b.to !== b.from ? st.on === b.to : b.answered) this.endBusy();
+  }
+
+  /** How the key looks while it waits: the Working colour (the user's, else amber) and the word. */
+  private busyLook(): { colour: string; word: string } | undefined {
+    const b = this.busy;
+    if (!b || b.id !== this.itemId()) return undefined;
+    return { colour: colourOf(this.settings.accentBusy) ?? BUSY_COLOUR, word: b.word };
+  }
+
+  /** (1.3.4) Whether the key is drawn as working now. */
+  isBusy(): boolean {
+    this.settleBusy();
+    return this.busy !== null;
+  }
+
   // ------------------------------------------------------------------ feedback after a press
 
   private showToast(title: string, line: string, tone: "warn" | "crit" | "ok", ms = 1800): void {
@@ -1431,11 +1541,16 @@ export class ActionView implements HubView {
       // (1.3) no Stream Deck green tick over the key any more: it covered it and looked out of place
       return;
     }
-    if (isExtraKind(this.kind)) return this.pressNew(what);
+    // (1.3.4) Ignore repeated presses: one too soon after the last one taken does nothing (no alert)
+    if (isExtraKind(this.kind)) {
+      if (!this.ignored()) this.pressNew(what);
+      return;
+    }
     if (this.kind === "thermostat" && this.settings.press === "details" && !this.notice()) {
       this.showDetails();
       return;
     }
+    if (this.ignored()) return;
     const it = this.guard();
     if (!it) return;
     const cmd = what();
@@ -1466,11 +1581,13 @@ export class ActionView implements HubView {
         this.draw();
       },
       fire: (held) => {
+        // (1.3.4) a lock answers in seconds: its key shows at once that the command is on its way
+        const busy = this.startBusy(it, cmd);
         setTimeout(() => {
           this.holdProgress = null;
           this.draw();
         }, held === undefined ? 0 : 350);
-        void this.run(held === undefined ? cmd : { ...cmd, held_ms: Math.round(held) });
+        void this.run(held === undefined ? cmd : { ...cmd, held_ms: Math.round(held) }).then((r) => this.answered(busy, r));
       },
       tooShort: () => {
         this.holdProgress = null;
@@ -1748,7 +1865,7 @@ export class ActionView implements HubView {
       return;
     }
     if (this.kind === "thermostat" && it) {
-      if (!this.guard()) return;
+      if (this.ignored() || !this.guard()) return;
       const cmd = this.thermoPush("boost");
       if (!cmd) return this.showToast("No boost", "this thermostat has none", "warn");
       if (this.needsHold(it)) return this.showToast("Hold the dial", "to confirm", "warn");
@@ -1756,7 +1873,7 @@ export class ActionView implements HubView {
       return;
     }
     if (this.kind === "blinds" && it) {
-      if (!this.guard()) return;
+      if (this.ignored() || !this.guard()) return;
       if (this.needsHold(it)) return this.showToast("Hold the dial", "to confirm", "warn");
       if (it.actions.includes("stop")) void this.run({ id: it.id, action: "stop" });
       return;
