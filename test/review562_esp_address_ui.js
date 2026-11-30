@@ -24,12 +24,15 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     await p.goto(cfg.base + '/');
     await p.waitForFunction(() => window.STATE && STATE.status && (STATE.status.esp || {}).gateways, null, {timeout: 20000});
     await p.evaluate(() => { showTab('control'); showControlSection('dev-devices'); });
-    await p.waitForSelector('#esp-host .esp-gw', {timeout: 20000});
+    // (5.62.1) the gateway is a tile; its address, the hint and the actions are in its sheet
+    await p.waitForSelector('#esp-host .esp-gwt', {timeout: 20000});
+    await p.evaluate(() => espGwOpen(document.querySelector('#esp-host .esp-gwt').dataset.gw));
+    await p.waitForSelector('#esp-sheet:not([hidden]) .esp-sh-box', {timeout: 5000});
     // offline at its old address: the hint and its button
-    const hint = await p.waitForSelector('#esp-host .esp-gw .esp-addr-hint', {timeout: 30000}).catch(() => null);
+    const hint = await p.waitForSelector('#esp-sheet .esp-addr-hint', {timeout: 30000}).catch(() => null);
     ok(!!hint, 'no offline hint on the card');
     const card = await p.evaluate(() => {
-      const c = document.querySelector('#esp-host .esp-gw');
+      const c = document.querySelector('#esp-sheet .esp-sh-box');
       const f = Array.from(c.querySelectorAll('.esp-fact')).filter(x => /Address/.test(x.querySelector('.k').textContent))[0];
       const hh = c.querySelector('.esp-addr-hint');
       return {fact: f ? f.querySelector('.v').textContent : '', hint: hh ? hh.textContent : '',
@@ -41,7 +44,7 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     ok(card.acts.some(t => /Change address/.test(t)), 'no Change address… among the actions: ' + card.acts);
     try { await hint.screenshot({path: cfg.shots + '/offline-hint.png'}); } catch (e) { out.said.push('shot: ' + e); }
     // the dialog: a different device first
-    await p.click('#esp-host .esp-gw .esp-addr-hint-btn');
+    await p.click('#esp-sheet .esp-addr-hint-btn');
     await p.waitForSelector('#zmodal:not([hidden]) .esp-addr-in');
     const dlg = await p.evaluate(() => ({title: document.getElementById('zmodal-title').textContent,
       text: document.getElementById('zmodal-body').textContent, host: document.querySelector('.esp-addr-in').value,
@@ -65,18 +68,18 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     ok(await p.evaluate(() => document.getElementById('zmodal').hidden), 'the dialog stayed open');
     const want = cfg.new_host + ':' + cfg.new_port;
     const after = await p.waitForFunction(w => {
-      const c = document.querySelector('#esp-host .esp-gw');
+      const c = document.querySelector('#esp-sheet .esp-sh-box');
       const f = c && Array.from(c.querySelectorAll('.esp-fact')).filter(x => /Address/.test(x.querySelector('.k').textContent))[0];
       const t = f ? f.querySelector('.v').textContent : '';
       return t.indexOf(w) >= 0 && /changed by hand/.test(t) ? t : false;
     }, want, {timeout: 20000}).then(h => h.jsonValue()).catch(() => '');
     ok(!!after && /by owner/.test(after), 'the card after the change: ' + after);
     const back = await p.waitForFunction(() => {
-      const c = document.querySelector('#esp-host .esp-gw');
+      const c = document.querySelector('#esp-sheet .esp-sh-box');
       return c && !c.querySelector('.esp-addr-hint') && /Online/.test(c.querySelector('.esp-status').textContent);
     }, null, {timeout: 20000}).then(() => true).catch(() => false);
     ok(back, 'not online again on the card');
-    try { await (await p.$('#esp-host .esp-gw .esp-gw-h')).screenshot({path: cfg.shots + '/card-after.png'}); } catch (e) { out.said.push('shot: ' + e); }
+    try { await (await p.$('#esp-sheet .esp-sh-h')).screenshot({path: cfg.shots + '/card-after.png'}); } catch (e) { out.said.push('shot: ' + e); }
     ok(!errors.length, 'page errors: ' + errors.join(' | '));
     await ctx.close();
 

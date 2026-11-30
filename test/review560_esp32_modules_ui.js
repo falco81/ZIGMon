@@ -41,55 +41,60 @@ fs.mkdirSync(cfg.shots, {recursive: true});
 
     // ---- 1. the tree: every module with its switch, its name and what it is for
     await p.evaluate(() => { showTab('control'); showControlSection('dev-devices'); });
-    await p.waitForSelector('#esp-host .esp-gw .esp-mod-sec', {timeout: 20000});
+    // (5.62.1) the gateway is a tile; its modules are tiles in its sheet, one opened at a time
+    await p.waitForSelector('#esp-host .esp-gwt', {timeout: 20000});
     await unstick();
     await wait(500);
-    const tree = await p.evaluate(gw => {
-      const card = Array.from(document.querySelectorAll('#esp-host .esp-gw')).filter(c => c.textContent.indexOf('Hall') >= 0)[0];
-      return Array.from(card.querySelectorAll('.esp-mod-sec')).map(s => ({
-        id: s.dataset.module, off: s.classList.contains('esp-mod-off'),
+    await p.evaluate(() => { const c = Array.from(document.querySelectorAll('#esp-host .esp-gwt')).filter(x => x.textContent.indexOf('Hall') >= 0)[0]; espGwOpen(c.dataset.gw, 'modules'); });
+    await p.waitForSelector('#esp-sheet:not([hidden]) .esp-mtile', {timeout: 5000});
+    const tree = await p.evaluate(() => Array.from(document.querySelectorAll('#esp-sheet .esp-mtile')).map(s => ({
+        id: s.dataset.module, off: s.classList.contains('off'),
         sw: !!s.querySelector('.esp-mod-sw input[type=checkbox]'), on: (s.querySelector('.esp-mod-sw input') || {}).checked,
-        st: (s.querySelector('.esp-mod-st') || {}).textContent, sub: (s.querySelector('.esp-mod-sub') || {}).textContent || '',
-        name: (s.querySelector('.section-name') || {}).textContent}));
-    }, cfg.hall);
+        st: (s.querySelector('.esp-mod-st') || {}).textContent, sub: s.title || s.dataset.said || '',
+        name: (s.querySelector('.esp-mtile-n b') || {}).textContent})));
     const byId = {}; tree.forEach(t => { byId[t.id] = t; });
     ['yeelock', 'led', 'blesense', 'blepresence', 'ir', 'rf433'].forEach(m => ok(byId[m] && byId[m].sw, W + 'no switch for ' + m + ': ' + JSON.stringify(byId[m])));
     ok(byId.blesense && byId.blesense.on === true && byId.blesense.st === 'on' && /Bluetooth/.test(byId.blesense.sub), W + 'blesense in the tree: ' + JSON.stringify(byId.blesense));
     ok(byId.ir && byId.ir.name === 'Infrared' && /infrared|IR/i.test(byId.ir.sub), W + 'ir in the tree: ' + JSON.stringify(byId.ir));
     if (vw[2] === 'desktop') {
-      // switched off from the tree, then on again: its devices kept while it is off
-      await p.click('#esp-host .esp-mod-sec[data-module="rf433"] .esp-mod-sw .sw');
+      // switched off from its tile, then on again: its devices kept while it is off
+      await p.click('#esp-sheet .esp-mtile[data-module="rf433"] .esp-mod-swi');
       let s1 = null;
       for (let i = 0; i < 40 && !(s1 && s1.off); i++) {
         await wait(250);
-        s1 = await p.evaluate(() => { const s = document.querySelector('#esp-host .esp-mod-sec[data-module="rf433"]');
-          return s && {off: s.classList.contains('esp-mod-off'), count: (s.querySelector('.section-count') || {}).textContent,
-                       note: (s.querySelector('.esp-mod-offnote') || {}).textContent || '', kept: s.querySelectorAll('.esp-ent.kept').length}; });
+        s1 = await p.evaluate(() => {
+          const t = document.querySelector('#esp-sheet .esp-mtile[data-module="rf433"]');
+          if (!t || !t.classList.contains('off')) return {off: false};
+          ESP.sheet.mod = 'rf433'; ESP.sheet.kept.rf433 = true; espSheetDraw();
+          const pn = document.querySelector('#esp-sheet .esp-mpanel');
+          return {off: true, count: pn.querySelector('.esp-mpanel-c').textContent, note: (pn.querySelector('.esp-mod-offnote') || {}).textContent || '',
+                  notes: pn.querySelectorAll('.esp-mod-offnote').length, kept: pn.querySelectorAll('.esp-ent.kept').length};
+        });
       }
-      ok(s1 && s1.off && /kept while off/.test(s1.count) && s1.kept >= 2 && /Switched off/.test(s1.note), W + 'rf433 off from the tree: ' + JSON.stringify(s1));
-      await p.evaluate(() => { const s = document.querySelector('#esp-host .esp-mod-sec[data-module="rf433"]'); if (s && !s.classList.contains('open')) s.querySelector('.section-head').click(); });
+      ok(s1 && s1.off && /kept/.test(s1.count) && s1.kept >= 2 && s1.notes === 1 && /Switched off/.test(s1.note), W + 'rf433 off from the tree: ' + JSON.stringify(s1));
       await wait(300);
-      await shot('tree-module-off', '#esp-host .esp-mod-sec[data-module="rf433"]');
-      await p.click('#esp-host .esp-mod-sec[data-module="rf433"] .esp-mod-sw .sw');
+      await shot('tree-module-off', '#esp-sheet .esp-mpanel');
+      await p.evaluate(() => { ESP.sheet.mod = null; ESP.sheet.kept = {}; espSheetDraw(); });
+      await p.click('#esp-sheet .esp-mtile[data-module="rf433"] .esp-mod-swi');
       let s2 = null;
       for (let i = 0; i < 40 && !(s2 && s2.on); i++) {
         await wait(250);
-        s2 = await p.evaluate(() => { const s = document.querySelector('#esp-host .esp-mod-sec[data-module="rf433"]');
-          return s && {on: !s.classList.contains('esp-mod-off'), ents: s.querySelectorAll('.esp-ent:not(.gone)').length}; });
+        s2 = await p.evaluate(() => {
+          const t = document.querySelector('#esp-sheet .esp-mtile[data-module="rf433"]');
+          if (!t || t.classList.contains('off') || t.classList.contains('busy')) return {on: false};
+          ESP.sheet.mod = 'rf433'; espSheetDraw();
+          const r = {on: true, ents: document.querySelectorAll('#esp-sheet .esp-mpanel .esp-ent:not(.gone)').length};
+          ESP.sheet.mod = null; espSheetDraw();
+          return r;
+        });
       }
       ok(s2 && s2.on && s2.ents >= 2, W + 'rf433 on again from the tree: ' + JSON.stringify(s2));
     }
-    const clip = await p.evaluate(() => {
-      const c = Array.from(document.querySelectorAll('#esp-host .esp-gw')).filter(x => x.textContent.indexOf('Hall') >= 0)[0];
-      const m = c.querySelector('.esp-mods'); m.scrollIntoView({block: 'start'}); window.scrollBy(0, -10);
-      const a = m.getBoundingClientRect();
-      return {x: a.left - 6, y: a.top - 6, width: a.width + 12, height: Math.min(a.height + 12, 1350)};
-    });
-    try { await p.screenshot({path: cfg.shots + '/' + vw[2] + '-tree-modules.png', clip: {x: Math.max(0, clip.x), y: Math.max(0, clip.y), width: clip.width, height: clip.height}}); }
+    try { await (await p.$('#esp-sheet .esp-sh-box')).screenshot({path: cfg.shots + '/' + vw[2] + '-tree-modules.png'}); }
     catch (e) { out.said.push('tree-modules: ' + String(e).slice(0, 160)); }
 
     // ---- 2. the Configure dialog: the switch first, the lists
-    await p.evaluate(() => { const c = Array.from(document.querySelectorAll('#esp-host .esp-gw')).filter(x => x.textContent.indexOf('Hall') >= 0)[0]; c.querySelector('.esp-cfg-btn').click(); });
+    await p.evaluate(() => { document.querySelector('#esp-sheet .esp-cfg-btn').click(); espSheetClose(); });
     await p.waitForSelector('#zmodal-body .espcfg-tab[data-tab="blesense"]', {timeout: 20000});
     await p.click('#zmodal-body .espcfg-tab[data-tab="blesense"]');
     await wait(300);

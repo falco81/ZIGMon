@@ -208,17 +208,29 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
     // ---- Settings - Devices: the gateway, its modules, their things
     await p.evaluate(() => { showTab('control'); showControlSection('dev-devices'); });
     await wait(2500);
+    // (5.62.1) the gateway is a tile; its modules and their things are in its sheet, one module opened at a time
     const tree = await p.evaluate(() => {
-      const g = document.querySelector('#esp-card .esp-gw');
-      if (!g) return null;
-      return {mods: Array.from(g.querySelectorAll('.esp-mod-sec')).map(s => [s.querySelector('.section-name').textContent,
-                s.querySelectorAll('.esp-ent').length, s.querySelectorAll('.esp-ent.gone').length]),
-              switches: g.querySelectorAll('.esp-ent .sw').length, tests: Array.from(g.querySelectorAll('.esp-ent-tools .btn')).map(x => x.textContent.trim()),
-              fold: !!g.querySelector('.esp-gw-fold')};
+      const t = document.querySelector('#esp-card .esp-gwt');
+      if (!t) return null;
+      t.click();
+      const box = document.querySelector('#esp-sheet .esp-sh-box');
+      if (!box) return null;
+      const mods = [], tools = [];
+      let sw = 0;
+      Array.from(box.querySelectorAll('.esp-mtile')).map(x => x.dataset.module).forEach(id => {
+        ESP.sheet.mod = id; ESP.sheet.all[id] = true; ESP.sheet.kept[id] = true; espSheetDraw();
+        const pn = box.querySelector('.esp-mpanel');
+        mods.push([pn.querySelector('.esp-mpanel-tl b').textContent, pn.querySelectorAll('.esp-ent').length, pn.querySelectorAll('.esp-ent.gone').length]);
+        sw += pn.querySelectorAll('.esp-ent .sw').length;
+        pn.querySelectorAll('.esp-ent-tools .btn').forEach(x => tools.push(x.textContent.trim()));
+      });
+      ESP.sheet.mod = null; espSheetDraw(); espSheetSec('overview');
+      return {mods, switches: sw, tests: tools, fold: !t.querySelector('.esp-ent, .esp-mod-sec')};
     });
+    const LS = await ledOf('#esp-sheet .esp-sh-box');
     if (process.env.H_SHOT) {            // H_SHOT=<dir>: pictures of the LED block, to look at
       const sh = async (sel, name) => { const e = await p.$(sel); if (e) await e.screenshot({path: process.env.H_SHOT + '/' + vw[2] + '-' + name + '.png'}); };
-      await sh('#esp-card .esp-gw .esp-led', 'settings-led');
+      await sh('#esp-sheet .esp-led', 'settings-led');
       await p.evaluate(() => showTab('overview'));
       await wait(1200);
       await sh('#overview-custom .esp-gwtile', 'overview-gateway');
@@ -227,7 +239,7 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
       await p.evaluate(() => { showTab('control'); showControlSection('dev-devices'); });
       await wait(1500);
     }
-    const LS = await ledOf('#esp-card .esp-gw');
+    await p.evaluate(() => espSheetClose());
     ok(LS && LS.seg.length === 3 && LS.identify && LS.slider, W + 'no Status LED block in Settings: ' + JSON.stringify(LS));
     if (ok(tree, W + 'no gateway in Settings')) {
       const M = {}; tree.mods.forEach(m => { M[m[0]] = m; });

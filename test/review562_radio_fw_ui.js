@@ -34,7 +34,9 @@ fs.mkdirSync(cfg.shots, {recursive: true});
       const card = document.querySelector('#esp-fw-host .espfw');
       return {head: box.querySelector('.espfw-ht').textContent, rows,
               settings: Array.from(card.querySelectorAll('.espfw-set-t b')).map(x => x.textContent),
-              gwRows: Array.from(document.querySelectorAll('.espfw-rrow')).map(r => r.textContent.replace(/\s+/g, ' ').trim()),
+              // (5.62.1) each gateway's radio row is in its sheet's Radio section
+              gwRows: (ESP.d.gateways || []).map(g => { espGwOpen(g.id, 'radio'); const r = document.querySelector('#esp-sheet .espfw-rrow'); espSheetClose(); return r; })
+                .filter(Boolean).map(r => r.textContent.replace(/\s+/g, ' ').trim()),
               overflow: document.documentElement.scrollWidth > window.innerWidth + 1};
     });
     ok(/Radio firmware/.test(t.head), W + 'the radio table\'s head: ' + t.head);

@@ -6394,6 +6394,229 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-empty-t b{font-size:16px}
   .esp-steps{margin:0;padding-left:20px;font-size:13px;color:var(--tx-dim);display:flex;flex-direction:column;gap:4px;line-height:1.5}
   .esp-steps li::marker{color:var(--info);font-weight:700}
+  /* (5.62.1) the gateways: a bar (counts that filter, a search, board, radio, tiles or a list), the grid of equal
+     tiles - only what matters at a glance - and one large sheet per gateway with everything else */
+  .esp-gwbar{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;margin:2px 0 14px;min-width:0}
+  .esp-gwf{display:flex;gap:6px;flex-wrap:wrap;min-width:0}
+  .esp-gwf-b{display:inline-flex;align-items:center;gap:7px;font:inherit;font-size:12.5px;font-weight:600;padding:4px 6px 4px 12px;border-radius:999px;
+    border:1px solid var(--line);background:var(--panel2);color:var(--tx-dim);cursor:pointer;min-height:32px;transition:border-color .15s,color .15s,background .15s}
+  .esp-gwf-b[hidden]{display:none}
+  .esp-gwf-b .n{font-size:11.5px;padding:0 7px;border-radius:999px;background:var(--panel);color:var(--tx);min-width:22px;text-align:center;line-height:20px}
+  .esp-gwf-b:hover{color:var(--tx);border-color:#3a4354}
+  .esp-gwf-b.offline .n{color:var(--crit);background:var(--crit-bg)} .esp-gwf-b.attention .n{color:var(--warn);background:var(--warn-bg)}
+  .esp-gwf-b.update .n{color:var(--info);background:var(--info-bg)} .esp-gwf-b.online .n{color:var(--ok);background:var(--ok-bg)}
+  .esp-gwf-b.on{background:var(--info-bg);border-color:rgba(88,166,255,.55);color:var(--info)}
+  .esp-gwtools{display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap;min-width:0;max-width:100%}
+  .esp-gwq{display:flex;align-items:center;gap:7px;padding:0 11px;height:34px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);
+    color:var(--tx-mut);min-width:0;width:280px;max-width:100%;cursor:text}
+  .esp-gwq[hidden]{display:none}
+  .esp-gwq svg{flex:0 0 auto}
+  .esp-gwq input{flex:1;min-width:0;width:100%;background:transparent;border:0;outline:0;color:var(--tx);font:inherit;font-size:13.5px;padding:0;height:100%;margin:0;box-shadow:none}
+  .esp-gwq:focus-within{border-color:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.18)}
+  .esp-gwsel{height:34px;padding-top:0;padding-bottom:0;font-size:13px;width:auto;max-width:220px}
+  .esp-gwsel[hidden]{display:none}
+  .esp-gwd button{display:inline-flex;align-items:center;justify-content:center;padding:0 10px;min-height:32px}
+  .esp-gwcount{font-size:12px;color:var(--tx-mut);margin:-6px 0 10px}
+  .esp-gwgrid.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));grid-auto-rows:1fr;gap:12px}
+  .esp-gwt{display:flex;flex-direction:column;gap:11px;padding:14px 15px 0;border-radius:14px;border:1px solid var(--line);background:var(--panel);min-width:0;
+    cursor:pointer;outline:0;transition:border-color .15s,transform .15s,box-shadow .15s}
+  .esp-gwt:hover{border-color:#3a4354;box-shadow:0 8px 24px rgba(0,0,0,.3);transform:translateY(-1px)}
+  .esp-gwt:focus-visible{border-color:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.28)}
+  .esp-gwt.on{border-color:rgba(63,185,80,.26);background:linear-gradient(180deg,rgba(63,185,80,.045),transparent 38%),var(--panel)}
+  .esp-gwt.attn{border-color:rgba(210,153,34,.5);background:linear-gradient(180deg,rgba(210,153,34,.06),transparent 38%),var(--panel)}
+  .esp-gwt.off,.esp-gwt.crit{border-color:rgba(248,81,73,.42);background:linear-gradient(180deg,rgba(248,81,73,.06),transparent 38%),var(--panel)}
+  .esp-gwt.dis{opacity:.7}
+  .esp-gwt-h{display:flex;align-items:center;gap:11px;min-width:0}
+  .esp-gwt-art,.esp-sh-h .esp-gw-art{width:40px;height:40px;border-radius:11px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;
+    background:var(--info-bg);color:var(--info);border:1px solid rgba(88,166,255,.3)}
+  .esp-gwt.on .esp-gwt-art,.esp-sh-box.on .esp-gw-art{background:var(--ok-bg);color:var(--ok);border-color:rgba(63,185,80,.35)}
+  .esp-gwt.attn .esp-gwt-art{background:var(--warn-bg);color:var(--warn);border-color:rgba(210,153,34,.45)}
+  .esp-gwt.off .esp-gwt-art,.esp-gwt.crit .esp-gwt-art,.esp-sh-box.off .esp-gw-art,.esp-sh-box.crit .esp-gw-art{background:var(--crit-bg);color:var(--crit);border-color:rgba(248,81,73,.35)}
+  .esp-gwt.dis .esp-gwt-art,.esp-sh-box.dis .esp-gw-art{background:var(--panel2);color:var(--tx-mut);border-color:var(--line)}
+  .esp-gwt-n{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}
+  .esp-gwt-n b{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .esp-gwt-n span{font-size:12px;color:var(--tx-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .esp-gwt .esp-status{font-size:11.5px;padding:3px 9px;gap:6px}
+  .esp-gwt-m{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+  .esp-gwt-c{display:flex;flex-direction:column;gap:3px;padding:7px 9px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);min-width:0}
+  .esp-gwt-c .k{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut);white-space:nowrap}
+  .esp-gwt-c .v{font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:6px;min-height:19px;min-width:0}
+  .esp-gwt-c .v .of{color:var(--tx-mut);font-weight:500}
+  .esp-gwt-c .esp-rssi{font-size:12.5px;gap:6px}
+  .esp-gwt-fw{display:inline-flex;align-items:center;gap:6px;min-width:0}
+  .esp-gwt-up{font-size:10.5px;font-weight:700;color:#0d1117;background:var(--info);padding:0 6px;border-radius:999px;line-height:16px;white-space:nowrap}
+  .esp-eth{display:inline-flex;align-items:center;gap:6px;color:var(--tx)} .esp-eth svg{color:var(--ok);flex:0 0 auto}
+  .esp-gwt-r{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--tx);min-width:0;height:22px}
+  .esp-gwt-r svg{color:var(--info);flex:0 0 auto} .esp-gwt-r .w{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .esp-gwt-r.none{color:var(--tx-mut)} .esp-gwt-r.none svg{color:var(--tx-mut)}
+  .esp-gwb{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:650;padding:1px 8px;border-radius:999px;border:1px solid var(--line);
+    white-space:nowrap;line-height:17px;flex:0 0 auto;color:var(--tx-dim);background:var(--panel2)}
+  .esp-gwb.ok{color:var(--ok);background:var(--ok-bg);border-color:rgba(63,185,80,.35)}
+  .esp-gwb.warn{color:var(--warn);background:var(--warn-bg);border-color:rgba(210,153,34,.45)}
+  .esp-gwb.crit{color:var(--crit);background:var(--crit-bg);border-color:rgba(248,81,73,.4)}
+  .esp-gwb.info{color:var(--info);background:var(--info-bg);border-color:rgba(88,166,255,.4)}
+  .esp-gwb.busy{color:var(--info);background:var(--info-bg);border-color:rgba(88,166,255,.4)}
+  .esp-gwb.busy::before{content:'';width:7px;height:7px;border-radius:50%;border:1.5px solid var(--info);border-top-color:transparent;animation:esp-spin .8s linear infinite}
+  .esp-gwt-mods{display:flex;align-items:center;gap:5px;height:26px;overflow:hidden;min-width:0}
+  .esp-gwt-mod{width:26px;height:26px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;
+    background:var(--info-bg);color:var(--info);border:1px solid rgba(88,166,255,.22)}
+  .esp-gwt-mod.more{width:auto;padding:0 7px;font-size:11px;font-weight:700}
+  .esp-gwt-mod.busy{animation:esp-wave 1.1s infinite}
+  .esp-gwt-off{font-size:11.5px;color:var(--tx-mut);margin-left:auto;white-space:nowrap;padding-left:6px}
+  .esp-gwt-f{display:flex;align-items:center;gap:8px;margin:auto -15px 0;padding:0 15px;border-top:1px solid var(--line);min-width:0;height:38px;
+    background:rgba(0,0,0,.1);border-radius:0 0 13px 13px}
+  .esp-gwt-bs{display:flex;align-items:center;gap:5px;flex:1 1 auto;min-width:0;overflow:hidden}
+  .esp-gwt-fine{font-size:12px;color:var(--ok);white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .esp-gwt-fine.dim{color:var(--tx-mut)}
+  .esp-gwt-go{display:inline-flex;align-items:center;gap:2px;font-size:12px;font-weight:600;color:var(--tx-dim);flex:0 0 auto;transition:color .15s}
+  .esp-gwt:hover .esp-gwt-go,.esp-gwt:focus-visible .esp-gwt-go{color:var(--info)}
+  .esp-gwgrid.list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel)}
+  .esp-gwl,.esp-gwlh{display:grid;grid-template-columns:10px minmax(150px,1.6fr) minmax(90px,.8fr) minmax(70px,.6fr) minmax(90px,.7fr) minmax(110px,1.2fr) 64px minmax(90px,1fr) 16px;
+    align-items:center;gap:12px;padding:8px 14px;border-top:1px solid var(--line);cursor:pointer;min-width:0;font-size:13px;outline:0}
+  .esp-gwl:first-child,.esp-gwlh + .esp-gwl{border-top:0}
+  .esp-gwlh{border-top:0;cursor:default;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut);padding:8px 14px;border-bottom:1px solid var(--line);background:rgba(0,0,0,.12)}
+  .esp-gwlh .c6{text-align:right}
+  .esp-gwl:hover{background:var(--panel2)}
+  .esp-gwl:focus-visible{background:var(--info-bg);box-shadow:inset 3px 0 0 var(--info)}
+  .esp-gwl-dot{width:9px;height:9px;border-radius:50%;background:var(--tx-mut)}
+  .esp-gwl.on .esp-gwl-dot{background:var(--ok);box-shadow:0 0 0 3px rgba(63,185,80,.18)} .esp-gwl.attn .esp-gwl-dot{background:var(--warn);box-shadow:0 0 0 3px rgba(210,153,34,.2)}
+  .esp-gwl.off .esp-gwl-dot,.esp-gwl.crit .esp-gwl-dot{background:var(--crit)} .esp-gwl.wait .esp-gwl-dot{background:var(--warn)} .esp-gwl.dis{opacity:.65}
+  .esp-gwl-n{display:flex;flex-direction:column;min-width:0}
+  .esp-gwl-n b,.esp-gwl-n span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .esp-gwl-n span{font-size:11.5px;color:var(--tx-mut)}
+  .esp-gwl-c{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--tx-dim);display:flex;align-items:center;gap:6px}
+  .esp-gwl-c.use{font-weight:650;color:var(--tx);justify-content:flex-end}
+  .esp-gwl-bs{display:flex;gap:4px;overflow:hidden;min-width:0}
+  .esp-gwl-go{color:var(--tx-mut);display:inline-flex}
+  .esp-gwnone{display:flex;align-items:center;gap:12px;justify-content:center;flex-wrap:wrap;padding:26px;color:var(--tx-dim);border:1px dashed var(--line);border-radius:12px;grid-column:1 / -1}
+  @media (max-width:760px){
+    .esp-gwtools{margin-left:0;width:100%}
+    .esp-gwq{flex:1 1 100%;width:auto}
+    .esp-gwsel{flex:1 1 0;max-width:none;min-width:0}
+    .esp-gwl{grid-template-columns:10px minmax(0,1fr) auto auto 14px;gap:4px 10px;padding:9px 12px}
+    .esp-gwl .esp-gwl-c.board,.esp-gwl .esp-gwl-c.link,.esp-gwl .esp-gwl-c.radio{display:none}
+    .esp-gwlh{display:none}
+    .esp-gwl-bs{grid-column:2 / 5;grid-row:2}
+    .esp-gwl-bs:empty{display:none}
+    .esp-gwl:has(.esp-gwl-bs:not(:empty)) .esp-gwl-n span{display:none}
+  }
+  /* the sheet: a gateway, its sections on the left, each on its own scroll; above the page, under a popup and the PIN */
+  .esp-sheet{position:fixed;inset:0;z-index:93;background:rgba(3,6,11,.74);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;
+    padding:3vh 2.5vw;animation:fade .16s ease}
+  .esp-sheet[hidden]{display:none}
+  html.esp-sheet-open,html.esp-sheet-open body{overflow:hidden}
+  .esp-sh-box{width:min(1800px,95vw);height:94vh;display:flex;flex-direction:column;min-width:0;outline:0;
+    background:linear-gradient(160deg,#1b2230 0%,#141922 60%,#11151d 100%);border:1px solid #2b3444;border-radius:18px;
+    box-shadow:0 30px 80px rgba(0,0,0,.6);overflow:hidden;animation:rise .2s cubic-bezier(.2,.9,.3,1)}
+  .esp-sh-h{display:flex;align-items:center;gap:14px;padding:16px 18px 12px 20px;min-width:0}
+  .esp-sh-h .esp-gw-art{width:46px;height:46px;border-radius:13px}
+  .esp-sh-t{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px}
+  .esp-sh-t h3{margin:0;font-size:20px;font-weight:700;line-height:1.2;overflow-wrap:anywhere}
+  .esp-sh-t span{color:var(--tx-dim)}
+  .esp-sh-x{width:40px;height:40px;border-radius:11px;border:1px solid var(--line);background:var(--panel2);color:var(--tx-dim);display:inline-flex;align-items:center;
+    justify-content:center;cursor:pointer;flex:0 0 auto;transition:color .15s,border-color .15s}
+  .esp-sh-x:hover,.esp-sh-x:focus-visible{color:var(--tx);border-color:#3a4354}
+  .esp-sh-acts{padding:0 20px 14px;border-bottom:1px solid var(--line)}
+  .esp-sh-dz{display:inline-flex;gap:8px;padding-left:12px;border-left:1px solid var(--line)}
+  .esp-sh-main{flex:1 1 auto;min-height:0;display:flex;min-width:0}
+  .esp-sh-nav{flex:0 0 232px;display:flex;flex-direction:column;gap:3px;padding:14px 10px;border-right:1px solid var(--line);overflow:auto;background:rgba(0,0,0,.14)}
+  .esp-sh-nb{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:10px;border:1px solid transparent;background:transparent;color:var(--tx-dim);
+    font:inherit;font-size:14px;font-weight:600;cursor:pointer;text-align:left;transition:background .15s,color .15s}
+  .esp-sh-nb svg{flex:0 0 auto}
+  .esp-sh-nb .w{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .esp-sh-nb .n{font-size:11.5px;color:var(--tx-mut);font-weight:600}
+  .esp-sh-nb .dot{width:8px;height:8px;border-radius:50%;background:var(--info);flex:0 0 auto}
+  .esp-sh-nb .dot.warn{background:var(--warn)} .esp-sh-nb .dot.crit{background:var(--crit)} .esp-sh-nb .dot.busy{animation:esp-wave 1s infinite}
+  .esp-sh-nb:hover{background:var(--panel2);color:var(--tx)}
+  .esp-sh-nb:focus-visible{outline:2px solid var(--info);outline-offset:-2px}
+  .esp-sh-nb.on{background:var(--info-bg);color:var(--info);border-color:rgba(88,166,255,.35)}
+  .esp-sh-body{flex:1 1 auto;min-width:0;overflow:auto;overscroll-behavior:contain;padding:20px 28px 32px}
+  .esp-sh-sec{display:flex;flex-direction:column;gap:12px;max-width:1320px;min-width:0}
+  .esp-sh-sec[hidden]{display:none}
+  .esp-sh-sh{margin-top:12px} .esp-sh-sec > .esp-sh-sh:first-child{margin-top:0}
+  .esp-sh-sh h4{margin:0;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut)}
+  .esp-sh-sh p{margin:5px 0 0;font-size:13px;color:var(--tx-dim);line-height:1.5}
+  .esp-sh-sec .esp-facts{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
+  .esp-sh-sec .esp-led{max-width:760px}
+  .esp-mpanel{max-width:1080px}
+  .esp-sh-sec .esp-fact{padding:10px 12px}
+  .esp-sh-sec .esp-fact .v{font-size:13.5px}
+  .esp-fact.info .v{color:var(--info)}
+  .esp-sh-sec .espfw-row,.esp-sh-sec .esp-rmode,.esp-sh-sec .esp-led{margin-top:0}
+  .esp-sh-alerts{display:flex;flex-direction:column;gap:6px}
+  .esp-sh-alert{display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);color:var(--tx);
+    font:inherit;text-align:left;cursor:pointer;min-width:0}
+  .esp-sh-alert svg{flex:0 0 auto}
+  .esp-sh-alert .t{flex:1 1 auto;display:flex;flex-direction:column;gap:2px;min-width:0} .esp-sh-alert .t b{font-size:13.5px}
+  .esp-sh-alert .t span{font-size:12.5px;color:var(--tx-dim);overflow-wrap:anywhere} .esp-sh-alert .go{font-size:12.5px;color:var(--tx-dim);white-space:nowrap}
+  .esp-sh-alert:hover .go{color:var(--tx)}
+  .esp-sh-alert.warn{border-color:rgba(210,153,34,.45);background:var(--warn-bg)} .esp-sh-alert.warn svg{color:var(--warn)}
+  .esp-sh-alert.crit{border-color:rgba(248,81,73,.45);background:var(--crit-bg)} .esp-sh-alert.crit svg{color:var(--crit)}
+  .esp-sh-alert.info,.esp-sh-alert.busy{border-color:rgba(88,166,255,.4);background:var(--info-bg)} .esp-sh-alert.info svg,.esp-sh-alert.busy svg{color:var(--info)}
+  .esp-sh-modstrip{display:flex;flex-wrap:wrap;gap:6px}
+  .esp-sh-modchip{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;border:1px solid rgba(88,166,255,.3);background:var(--info-bg);
+    color:var(--tx);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer}
+  .esp-sh-modchip svg{color:var(--info);flex:0 0 auto}
+  .esp-sh-modchip.off{background:var(--panel2);border-color:var(--line);color:var(--tx-mut);font-weight:500} .esp-sh-modchip.off svg{color:var(--tx-mut)}
+  .esp-sh-empty{display:flex;align-items:center;gap:14px;padding:22px;border:1px dashed var(--line);border-radius:12px;color:var(--tx-dim);font-size:13.5px}
+  .esp-sh-empty svg{flex:0 0 auto;color:var(--tx-mut)}
+  .esp-sh-btns{display:flex;gap:8px;flex-wrap:wrap}
+  .esp-sh-link{align-self:flex-start}
+  .esp-sh-row{display:flex;align-items:center;gap:16px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);min-width:0}
+  .esp-sh-row .t{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px} .esp-sh-row .t span{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
+  .esp-sh-row > .btn{flex:0 0 auto}
+  .esp-sh-row.danger{border-color:rgba(248,81,73,.35);background:var(--crit-bg)}
+  .esp-r2-noise{display:flex;gap:6px;align-items:flex-end;height:96px;padding:12px 14px 8px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);max-width:760px}
+  .esp-r2-noise .c{flex:1 1 0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;min-width:0;height:100%}
+  .esp-r2-noise i{display:block;width:72%;border-radius:3px}
+  .esp-r2-noise span{font-size:10.5px;color:var(--tx-mut)}
+  .esp-mtiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,215px),1fr));grid-auto-rows:1fr;gap:10px}
+  .esp-mtile{display:flex;flex-direction:column;gap:9px;padding:12px 13px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);cursor:pointer;min-width:0;
+    outline:0;transition:border-color .15s,background .15s}
+  .esp-mtile:hover{border-color:#3a4354;background:#202733}
+  .esp-mtile:focus-visible{border-color:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.25)}
+  .esp-mtile-h{display:flex;align-items:center;gap:8px;min-width:0}
+  .esp-mtile-ic{width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--info-bg);color:var(--info);
+    border:1px solid rgba(88,166,255,.3)}
+  .esp-mtile.off .esp-mtile-ic,.esp-mpanel.off .esp-mtile-ic{background:var(--panel);color:var(--tx-mut);border-color:var(--line)}
+  .esp-mtile .esp-mod-sw,.esp-mtile-h > .esp-mod-st{margin-left:auto}
+  .esp-mtile .esp-mod-sw .esp-mod-st:not(.busy){display:none}
+  .esp-mtile-n{display:flex;align-items:center;gap:7px;min-width:0}
+  .esp-mtile-n b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .esp-mtile-s{font-size:12px;color:var(--tx-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .esp-mtile.off{background:transparent} .esp-mtile.off .esp-mtile-n b{color:var(--tx-dim)} .esp-mtile.off .esp-mtile-s{color:var(--tx-mut)}
+  .esp-mpanel{display:flex;flex-direction:column;gap:12px;min-width:0}
+  .esp-mpanel-back{align-self:flex-start}
+  .esp-mpanel-h{display:flex;align-items:center;gap:13px;padding:13px 15px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);min-width:0}
+  .esp-mpanel-t{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px}
+  .esp-mpanel-tl{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .esp-mpanel-tl b{font-size:16px}
+  .esp-mpanel-c{font-size:12.5px;color:var(--tx-dim)}
+  .esp-mpanel .esp-mod-sub{font-size:12.5px;line-height:1.45}
+  .esp-mpanel .esp-mod-offnote{border:1px solid var(--line);border-radius:12px;background:var(--panel2)}
+  .esp-ents{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel2)}
+  .esp-ents .esp-ent:first-child{border-top:0}
+  .esp-ents-none{padding:12px;color:var(--tx-dim);font-size:13px}
+  .esp-ents-more{align-self:flex-start;font:inherit;font-size:12.5px;font-weight:600;padding:6px 13px;border-radius:999px;border:1px solid var(--line);background:var(--panel2);
+    color:var(--info);cursor:pointer}
+  .esp-ents-more:hover{border-color:rgba(88,166,255,.5)}
+  @media (max-width:760px){
+    .esp-sheet{padding:0}
+    .esp-sh-box{width:100vw;height:100%;border-radius:0;border:0}
+    .esp-sh-h{padding:12px 10px 10px 14px;gap:10px}
+    .esp-sh-h .esp-gw-art{width:38px;height:38px;border-radius:11px}
+    .esp-sh-t h3{font-size:17px}
+    .esp-sh-h .esp-status{font-size:11.5px;padding:3px 9px}
+    .esp-sh-t .esp-mono{font-size:11.5px}
+    .esp-gw-acts.esp-sh-acts{padding:0 12px 10px;gap:6px}
+    .esp-gw-acts.esp-sh-acts .btn.cmd{padding:5px 9px;font-size:12.5px;white-space:nowrap;min-height:32px}
+    .esp-sh-acts .esp-gap{display:none}
+    .esp-sh-dz{padding-left:0;border-left:0;gap:6px}
+    .esp-sh-main{flex-direction:column}
+    .esp-sh-nav{flex:0 0 auto;flex-direction:row;overflow-x:auto;padding:8px 10px;border-right:0;border-bottom:1px solid var(--line);gap:4px;scrollbar-width:none}
+    .esp-sh-nb{flex:0 0 auto;padding:7px 11px;font-size:13px;gap:7px}
+    .esp-sh-body{padding:14px 14px 28px}
+    .esp-sh-row{flex-wrap:wrap}
+    .esp-sh-sec .esp-facts{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}
+    .esp-mtiles{grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr))}
+  }
   .esp-gws{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,440px),1fr));gap:12px;align-items:start}
   .esp-gw{display:flex;flex-direction:column;gap:12px;padding:14px 16px;border-radius:14px;border:1px solid var(--line);background:var(--panel);min-width:0}
   .esp-gw.on{border-color:rgba(63,185,80,.35);background:linear-gradient(180deg,rgba(63,185,80,.05),transparent 40%),var(--panel)}
@@ -44381,13 +44604,32 @@ function espAsk(body, b) {
     return x;
   }, function (e) { zbusy(b, false); throw e; });
 }
-function espGwStatus(g) {
-  if (!g.enabled) return ['dis', 'Switched off'];
-  if (g.cert_bad) return ['crit', 'Certificate changed'];
-  if (g.online === true) return ['on', 'Online'];
-  if (g.online === false) return ['off', 'Offline'];
-  return ['wait', 'Connecting…'];
-}
+/* (5.62.1) The gateways as a grid of equal tiles - only what matters at a glance: the name, the
+   status, its address, board and link, the firmware (an update said), the radio, what is in use,
+   its modules as small icons and what wants attention - found by name, filtered, a list for many.
+   Everything else - firmware, radio, each module and its devices, address and key, the actions -
+   in one large sheet per gateway (espGwOpen), with a section nav on the left. */
+ESP_SVG.bt = '<path d="M7 7.5l10 9-5 4.5V3l5 4.5-10 9"/>';
+ESP_SVG.pins = '<rect x="7" y="4" width="10" height="16" rx="2"/><path d="M3.5 8H7M3.5 12H7M3.5 16H7M17 8h3.5M17 12h3.5M17 16h3.5"/>';
+ESP_SVG.flow = '<rect x="3.5" y="4" width="7" height="5" rx="1.5"/><rect x="13.5" y="15" width="7" height="5" rx="1.5"/><path d="M7 9v3.5a2 2 0 0 0 2 2h4.5"/><path d="M11.5 12.5l2 2-2 2"/>';
+ESP_SVG.eth = '<rect x="4" y="5" width="16" height="12" rx="2"/><path d="M8 17v2.5h8V17"/><path d="M8 9v3M11 9v3M14 9v3M17 9v3" transform="translate(-.5 0)"/>';
+ESP_SVG.search = '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>';
+ESP_SVG.grid = '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>';
+ESP_SVG.list = '<path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="5" cy="6.5" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="5" cy="17.5" r="1"/>';
+ESP_SVG.chev = '<path d="M9.5 6l6 6-6 6"/>';
+ESP_SVG.close = '<path d="M6 6l12 12M18 6L6 18"/>';
+ESP_SVG.info = '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><path d="M12 7.8h.01"/>';
+ESP_SVG.mods = '<rect x="3.5" y="3.5" width="7.5" height="7.5" rx="1.8"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="1.8"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="1.8"/><path d="M16.75 13.5v6.5M13.5 16.75H20"/>';
+Object.assign(ESP_MOD_IC, {gpio: 'pins', i2c: 'sensor', onewire: 'sensor', localrules: 'flow', rules: 'flow', button: 'button',
+  health: 'pulse', wifisniff: 'wifi', blehid: 'bt', efr32radio: 'radio', efr32: 'radio', led: 'bulb', lightremote: 'bulb'});
+var ESP_R2_WORDS = {ready: 'ZIGMon radio', foreign: 'another firmware (install ZIGMon radio)', bootloader: 'bootloader only',
+  flashing: 'installing', starting: 'starting', no_answer: 'no answer', off: 'off'};
+var ESP_RMODE_TAG = {running: 'runs', assumed: 'assumed running', needs_image: 'needs its image', bootloader: 'bootloader only',
+  no_answer: 'not answering', starting: 'starting', off: 'module off'};
+var ESP_GW_SECS = [['overview', 'Overview', 'chip'], ['firmware', 'Firmware', 'layers'], ['radio', 'Radio', 'radio'],
+  ['modules', 'Modules', 'mods'], ['address', 'Address & key', 'key'], ['advanced', 'Advanced', 'gear']];
+ESP.view = {q: '', f: 'all', board: '', radio: '', dense: null};
+try { ESP.view.dense = localStorage.getItem('zigmon.espDense') || null; } catch (e) { /* a private window: tiles or the list by their number */ }
 function drawEsp() {
   var host = $('esp-host');
   if (!host || !ESP.d) return;
@@ -44402,10 +44644,14 @@ function drawEsp() {
     return;
   }
   var sig = JSON.stringify([gws.map(function (g) { return [g, Math.floor(Date.now() / 60000)]; })]);
-  if (sig === ESP.sig && host.children.length) return;
+  if (sig === ESP.sig && host.children.length) {
+    if (ESP.sheetStale) espSheetDraw();
+    return;
+  }
   ESP.sig = sig;
-  host.innerHTML = '';
   if (!gws.length) {
+    espSheetClose();
+    host.innerHTML = '';
     var empty = el('div', 'esp-empty');
     var art = el('div', 'esp-empty-art');
     art.innerHTML = espSvg('chip', 44) + '<span class="esp-waves">' + espSvg('wifi', 26) + '</span>' + espSvg('lock', 34);
@@ -44425,34 +44671,552 @@ function drawEsp() {
     host.appendChild(empty);
     return;
   }
-  var list = el('div', 'esp-gws');
-  gws.forEach(function (g) { list.appendChild(espGwCard(g)); });
-  host.appendChild(list);
-}
-function espGwCard(g) {
-  var stt = espGwStatus(g);
-  var card = el('div', 'esp-gw ' + stt[0]);
-  var h = el('div', 'esp-gw-h');
-  var art = el('span', 'esp-gw-art');
-  art.innerHTML = espSvg('chip', 28);
-  h.appendChild(art);
-  var n = el('div', 'esp-gw-n');
-  n.appendChild(el('b', '', g.name));
-  n.appendChild(el('span', 'esp-mono', g.address + (g.hello && g.hello.mac_tail ? ' · …' + g.hello.mac_tail : '')
-    + (g.board && g.board !== 'generic' ? ' · ' + (g.board_name || g.board) : '') + (g.hello && g.hello.net === 'eth' ? ' · Ethernet' : '')));
-  h.appendChild(n);
-  var pill = el('span', 'esp-status ' + stt[0]);
-  pill.appendChild(el('i'));
-  pill.appendChild(el('span', '', stt[1]));
-  if (g.since) pill.title = 'since ' + stamp(g.since);
-  // (5.59.6) a newer firmware for its chip in the repository
-  if (g.fw && g.fw.update && g.fw.api !== false) {
-    var fb = el('span', 'espfw-badge', 'Update ' + g.fw.update);
-    fb.title = 'Firmware ' + g.fw.update + ' is in the repository; it runs ' + (g.fw.version || '?');
-    h.appendChild(fb);
+  if (!host.querySelector(':scope > .esp-gwbar')) {
+    host.innerHTML = '';
+    host.appendChild(espGwBar());
+    host.appendChild(el('div', 'esp-gwgrid'));
   }
+  espGwList();
+  if (ESP.sheet) {
+    if (gws.some(function (g) { return g.id === ESP.sheet.id; })) espSheetDraw(); else espSheetClose();
+  }
+  // #control/dev-devices/gw-<id>[/<section>]: the sheet a link (or a reload) asked for
+  if (ESP.wantGw) {
+    var w = ESP.wantGw; ESP.wantGw = null;
+    if (gws.some(function (g) { return g.id === w[0]; })) espGwOpen(w[0], w[1]);
+  }
+}
+/* ---- the overview: the bar (counts as filters, a search, board, radio, tiles or list) and the grid */
+function espGwStatus(g) {
+  if (!g.enabled) return ['dis', 'Switched off'];
+  if (g.cert_bad) return ['crit', 'Certificate changed'];
+  if (g.online === true) return ['on', 'Online'];
+  if (g.online === false) return ['off', 'Offline'];
+  return ['wait', 'Connecting…'];
+}
+/* what wants attention, each as [class, words, title, the sheet's section] - crit, warn, info (an update), busy, dim */
+function espGwBadges(g) {
+  var out = [], f = g.fw || {}, rf = g.radio_fw || {}, r2 = g.radio2, rm = g.radio_mode;
+  if (g.cert_bad) out.push(['crit', 'Certificate changed', 'It shows another certificate than the one paired with: nothing is sent to it', 'overview']);
+  else if (g.enabled && g.online === false) out.push(['crit', 'Offline', g.error || 'ZIGMon cannot reach it', 'address']);
+  if (!g.enabled) out.push(['dim', 'Switched off', 'Switched off in ZIGMon: nothing is asked of it', 'advanced']);
+  if (f.job && !f.job.done) out.push(['busy', 'Updating', 'Its firmware is being updated', 'firmware']);
+  else if (f.update && f.api !== false) out.push(['info', 'Update ' + f.update, 'Firmware ' + f.update + ' is in the repository; it runs ' + (f.version || '?'), 'firmware']);
+  if (rm && (rm.switch || (rm.job && !rm.job.done))) out.push(['busy', 'Switching radio', 'Its radio mode is being switched', 'radio']);
+  else if (r2 && (r2.state === 'no_answer' || r2.state === 'foreign' || r2.state === 'bootloader'))
+    out.push(['warn', r2.state === 'no_answer' ? 'Radio not answering' : r2.state === 'foreign' ? 'Radio: other firmware' : 'Radio: bootloader only', 'EFR32: ' + ESP_R2_WORDS[r2.state], 'radio']);
+  else if (rm && (rm.mode_state === 'needs_image' || rm.mode_state === 'bootloader' || rm.mode_state === 'no_answer'))
+    out.push(['warn', 'Radio mode: ' + ESP_RMODE_TAG[rm.mode_state], ESP_RMODE_WORDS[rm.mode_state] || '', 'radio']);
+  if (rf.job && !rf.job.done) out.push(['busy', 'Radio updating', 'Its radio firmware is being updated', 'radio']);
+  else if (rf.update) out.push(['info', 'Radio ' + rf.update, 'Radio firmware ' + rf.update + ' is in the repository', 'radio']);
+  if (g.enabled && !g.key_set) out.push(['warn', 'No key', 'No signing key is set for it', 'address']);
+  if ((g.modules || []).some(function (m) { return m.restarting; })) out.push(['busy', 'Restarting', 'Restarting to switch a module', 'modules']);
+  return out;
+}
+function espGwNeeds(g) { return espGwBadges(g).some(function (b) { return b[0] === 'crit' || b[0] === 'warn'; }); }
+function espGwUpd(g) { return !!(((g.fw || {}).update && (g.fw || {}).api !== false) || (g.radio_fw || {}).update); }
+/* its radio in a line: {words, tag, cls} - the radio mode, else the second radio, else null */
+function espGwRadio(g) {
+  var rm = g.radio_mode, r2 = g.radio2;
+  if (rm) {
+    var ok = rm.mode_state === 'running' || rm.mode_state === 'assumed';
+    return {words: espRmodeNow(rm), tag: rm.switch ? 'switching ' + (rm.switch.progress || 0) + ' %' : ESP_RMODE_TAG[rm.mode_state] || rm.mode_state || '',
+            cls: rm.switch ? 'busy' : ok ? 'ok' : 'warn'};
+  }
+  if (r2) return {words: 'EFR32 · ' + (ESP_R2_WORDS[r2.state] || r2.state || '–').split(' (')[0] + (r2.version ? ' ' + r2.version : ''),
+                  tag: r2.state === 'ready' ? 'ready' : r2.state === 'no_answer' ? 'not answering' : (r2.state || ''),
+                  cls: r2.state === 'ready' ? 'ok' : r2.state === 'foreign' || r2.state === 'no_answer' || r2.state === 'bootloader' ? 'warn' : ''};
+  if (g.radio_fw) return {words: 'Radio ' + (g.radio_fw.version || g.radio_fw.label || ''), tag: '', cls: ''};
+  return null;
+}
+function espGwMods(g) {
+  var mods = (g.modules || []).slice();
+  (g.gone || []).forEach(function (x) {
+    if (!mods.some(function (m) { return m.id === x.module; })) mods.push({id: x.module, name: x.module || 'Gone', version: '', entities: [], enabled: false, gone_only: true});
+  });
+  return mods;
+}
+function espGwLink(g) {
+  var h = g.hello || {};
+  if (h.net === 'eth') { var e = el('span', 'esp-eth'); e.innerHTML = espSvg('eth', 14); e.appendChild(el('span', '', 'Ethernet')); return e; }
+  return espRssi(h.rssi);
+}
+function espGwSub(g) {
+  return [g.address, g.board && g.board !== 'generic' ? g.board_name || espBoardName(g.board) : '', g.room || ''].filter(Boolean).join(' · ');
+}
+function espGwBadge(b) {
+  var s = el('span', 'esp-gwb ' + b[0], b[1]);
+  if (b[2]) s.title = b[2];
+  return s;
+}
+function espGwShown() {
+  var v = ESP.view, t = (v.q || '').trim().toLowerCase();
+  return (ESP.d.gateways || []).filter(function (g) {
+    if (v.f === 'online' && !(g.enabled && g.online === true && !g.cert_bad)) return false;
+    if (v.f === 'offline' && !(g.online === false || !g.enabled || g.cert_bad)) return false;
+    if (v.f === 'attention' && !espGwNeeds(g)) return false;
+    if (v.f === 'update' && !espGwUpd(g)) return false;
+    if (v.board && (g.board || 'generic') !== v.board) return false;
+    if (v.radio && ((g.radio_mode || {}).mode || (g.radio2 ? 'efr32' : 'none')) !== v.radio) return false;
+    if (!t) return true;
+    var hay = [g.name, g.address, g.room, g.id, (g.hello || {}).mac_tail, g.board_name || espBoardName(g.board), (g.hello || {}).fw,
+      espGwRadio(g) ? espGwRadio(g).words : ''].concat((g.modules || []).map(function (m) { return m.name || m.id; })).join(' ').toLowerCase();
+    return hay.indexOf(t) >= 0;
+  });
+}
+function espGwDense() {
+  var v = ESP.view.dense;
+  return v === 'list' || (v !== 'tiles' && (ESP.d.gateways || []).length > 24);
+}
+function espGwBar() {
+  var bar = el('div', 'esp-gwbar');
+  var chips = el('div', 'esp-gwf');
+  chips.setAttribute('role', 'group');
+  chips.setAttribute('aria-label', 'Show gateways');
+  [['all', 'All'], ['online', 'Online'], ['offline', 'Offline'], ['attention', 'Needs attention'], ['update', 'Update available']].forEach(function (x) {
+    var b = el('button', 'esp-gwf-b ' + x[0]);
+    b.type = 'button'; b.dataset.f = x[0];
+    b.appendChild(el('span', '', x[1]));
+    b.appendChild(el('b', 'n', '0'));
+    b.onclick = function () { ESP.view.f = ESP.view.f === x[0] && x[0] !== 'all' ? 'all' : x[0]; espGwList(); };
+    chips.appendChild(b);
+  });
+  bar.appendChild(chips);
+  var tools = el('div', 'esp-gwtools');
+  var sw = el('label', 'esp-gwq');
+  sw.innerHTML = espSvg('search', 15);
+  var q = el('input');
+  q.type = 'search'; q.placeholder = 'Find a gateway, address, module…'; q.value = ESP.view.q || '';
+  q.setAttribute('aria-label', 'Find a gateway');
+  q.oninput = function () { ESP.view.q = q.value; espGwList(); };
+  sw.appendChild(q);
+  tools.appendChild(sw);
+  var pick = function (cls, label, key) {
+    var s = el('select', 'esp-gwsel ' + cls);
+    s.setAttribute('aria-label', label);
+    s.onchange = function () { ESP.view[key] = s.value; espGwList(); };
+    tools.appendChild(s);
+    return s;
+  };
+  pick('board', 'Board', 'board');
+  pick('radio', 'Radio', 'radio');
+  var seg = el('div', 'esp-seg esp-gwd');
+  seg.setAttribute('role', 'group');
+  seg.setAttribute('aria-label', 'Show as');
+  [['tiles', 'grid', 'Tiles'], ['list', 'list', 'List']].forEach(function (x) {
+    var b = el('button', '');
+    b.type = 'button'; b.dataset.v = x[0]; b.title = x[2]; b.setAttribute('aria-label', x[2]);
+    b.innerHTML = espSvg(x[1], 15);
+    b.onclick = function () {
+      ESP.view.dense = x[0];
+      try { localStorage.setItem('zigmon.espDense', x[0]); } catch (e) { /* kept for this page only */ }
+      espGwList();
+    };
+    seg.appendChild(b);
+  });
+  tools.appendChild(seg);
+  bar.appendChild(tools);
+  return bar;
+}
+function espGwBarSync() {
+  var host = $('esp-host'), bar = host && host.querySelector('.esp-gwbar');
+  if (!bar) return;
+  var gws = ESP.d.gateways || [], v = ESP.view;
+  var n = {all: gws.length, online: 0, offline: 0, attention: 0, update: 0};
+  gws.forEach(function (g) {
+    if (g.enabled && g.online === true && !g.cert_bad) n.online++;
+    if (g.online === false || !g.enabled || g.cert_bad) n.offline++;
+    if (espGwNeeds(g)) n.attention++;
+    if (espGwUpd(g)) n.update++;
+  });
+  Array.prototype.forEach.call(bar.querySelectorAll('.esp-gwf-b'), function (b) {
+    var k = b.dataset.f;
+    b.querySelector('.n').textContent = String(n[k]);
+    b.classList.toggle('on', v.f === k);
+    b.setAttribute('aria-pressed', v.f === k ? 'true' : 'false');
+    b.hidden = k !== 'all' && k !== 'online' && !n[k] && v.f !== k;
+  });
+  var fill = function (s, key, opts) {
+    var keep = v[key];
+    s.innerHTML = '';
+    opts.forEach(function (o) { var x = el('option', '', o[1]); x.value = o[0]; s.appendChild(x); });
+    if (keep && !opts.some(function (o) { return o[0] === keep; })) v[key] = keep = '';
+    s.value = keep || '';
+    s.hidden = opts.length <= 2 && !keep;
+  };
+  var boards = {}, radios = {};
+  gws.forEach(function (g) {
+    boards[g.board || 'generic'] = g.board_name || espBoardName(g.board);
+    var rk = (g.radio_mode || {}).mode || (g.radio2 ? 'efr32' : 'none');
+    radios[rk] = g.radio_mode ? g.radio_mode.mode === 'zigmon' ? 'ZIGMon radio' : String(g.radio_mode.label || rk) : g.radio2 ? 'EFR32 radio' : 'No second radio';
+  });
+  var o = function (m, all) { return [['', all]].concat(Object.keys(m).sort().map(function (k) { return [k, m[k]]; })); };
+  fill(bar.querySelector('.esp-gwsel.board'), 'board', o(boards, 'All boards'));
+  fill(bar.querySelector('.esp-gwsel.radio'), 'radio', o(radios, 'Any radio'));
+  var dense = espGwDense();
+  Array.prototype.forEach.call(bar.querySelectorAll('.esp-gwd button'), function (b) {
+    var on = (b.dataset.v === 'list') === dense;
+    b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  bar.querySelector('.esp-gwq').hidden = gws.length < 4 && !v.q;
+}
+function espGwList() {
+  var host = $('esp-host'), grid = host && host.querySelector('.esp-gwgrid');
+  if (!grid || !ESP.d) return;
+  espGwBarSync();
+  var all = ESP.d.gateways || [], shown = espGwShown(), dense = espGwDense();
+  grid.className = 'esp-gwgrid ' + (dense ? 'list' : 'tiles');
+  grid.innerHTML = '';
+  if (dense && shown.length) {
+    var hd = el('div', 'esp-gwlh');
+    ['', 'Gateway', 'Board', 'Firmware', 'Link', 'Radio', 'In use', '', ''].forEach(function (w, i) { hd.appendChild(el('span', 'c' + i, w)); });
+    grid.appendChild(hd);
+  }
+  shown.forEach(function (g) { grid.appendChild(dense ? espGwRow(g) : espGwTile(g)); });
+  if (!shown.length) {
+    var none = el('div', 'esp-gwnone');
+    none.appendChild(el('span', '', 'No gateway matches.'));
+    var clr = espBtn('Show all ' + all.length, 'refresh');
+    clr.onclick = function () { ESP.view = {q: '', f: 'all', board: '', radio: '', dense: ESP.view.dense}; var q = host.querySelector('.esp-gwq input'); if (q) q.value = ''; espGwList(); };
+    none.appendChild(clr);
+    grid.appendChild(none);
+  }
+  var cnt = host.querySelector('.esp-gwcount');
+  if (shown.length < all.length) {
+    if (!cnt) { cnt = el('div', 'esp-gwcount'); grid.parentNode.insertBefore(cnt, grid); }
+    cnt.textContent = shown.length + ' of ' + all.length + ' gateways shown';
+  } else if (cnt) cnt.remove();
+}
+function espGwOpenOn(node, g) {
+  node.tabIndex = 0;
+  node.setAttribute('role', 'button');
+  node.setAttribute('aria-label', 'Open ' + g.name + ' - ' + espGwStatus(g)[1]);
+  node.onclick = function () { espGwOpen(g.id); };
+  node.onkeydown = function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); espGwOpen(g.id); } };
+}
+function espGwTile(g) {
+  var stt = espGwStatus(g), badges = espGwBadges(g);
+  var t = el('div', 'esp-gwt ' + stt[0] + (espGwNeeds(g) && stt[0] === 'on' ? ' attn' : ''));
+  t.dataset.gw = g.id;
+  espGwOpenOn(t, g);
+  var h = el('div', 'esp-gwt-h');
+  var art = el('span', 'esp-gwt-art'); art.innerHTML = espSvg('chip', 22); h.appendChild(art);
+  var n = el('div', 'esp-gwt-n');
+  var nb = el('b', '', g.name); nb.title = g.name; n.appendChild(nb);
+  var sub = el('span', 'esp-mono', espGwSub(g)); sub.title = espGwSub(g); n.appendChild(sub);
+  h.appendChild(n);
+  var pill = el('span', 'esp-status ' + stt[0]); pill.appendChild(el('i')); pill.appendChild(el('span', '', stt[1]));
+  if (g.since) pill.title = 'since ' + stamp(g.since);
   h.appendChild(pill);
-  card.appendChild(h);
+  t.appendChild(h);
+  var m = el('div', 'esp-gwt-m');
+  var cell = function (k, v, cls) {
+    var c = el('div', 'esp-gwt-c' + (cls ? ' ' + cls : ''));
+    c.appendChild(el('span', 'k', k));
+    var vv = el('span', 'v');
+    if (v && v.nodeType) vv.appendChild(v); else vv.textContent = v;
+    c.appendChild(vv);
+    m.appendChild(c);
+    return c;
+  };
+  var f = g.fw || {}, hello = g.hello || {};
+  var fv = el('span', 'esp-gwt-fw');
+  fv.appendChild(el('span', '', f.version || hello.fw || '–'));
+  if (f.update && f.api !== false) { var up = el('span', 'esp-gwt-up', '↑'); up.title = 'Update available: ' + f.update; up.setAttribute('aria-label', up.title); fv.appendChild(up); }
+  cell('Firmware', fv, 'fw');
+  cell(hello.net === 'eth' ? 'Link' : 'Wi-Fi', espGwLink(g), 'link');
+  var use = el('span', '');
+  use.appendChild(el('b', '', String(g.used || 0)));
+  use.appendChild(el('span', 'of', ' of ' + (g.entities || 0)));
+  cell('In use', use, 'use');
+  t.appendChild(m);
+  var rad = espGwRadio(g);
+  var r = el('div', 'esp-gwt-r' + (rad ? '' : ' none'));
+  r.innerHTML = espSvg('radio', 15);
+  var rw = el('span', 'w', rad ? rad.words : 'No second radio'); rw.title = rad ? rad.words : ''; r.appendChild(rw);
+  if (rad && rad.tag) r.appendChild(el('span', 'esp-gwb ' + (rad.cls || 'dim'), rad.tag));
+  t.appendChild(r);
+  var mods = espGwMods(g), on = mods.filter(function (x) { return x.enabled !== false; }), off = mods.length - on.length;
+  var mm = el('div', 'esp-gwt-mods');
+  var MAXI = 8;
+  on.slice(0, on.length > MAXI ? MAXI - 1 : MAXI).forEach(function (x) {
+    var c = el('span', 'esp-gwt-mod' + (x.restarting ? ' busy' : ''));
+    c.innerHTML = espSvg(ESP_MOD_IC[x.id] || 'chip', 14);
+    c.title = (x.name || x.id) + (x.restarting ? ' - restarting' : '');
+    mm.appendChild(c);
+  });
+  if (on.length > MAXI) mm.appendChild(el('span', 'esp-gwt-mod more', '+' + (on.length - MAXI + 1)));
+  if (!mods.length) mm.appendChild(el('span', 'esp-gwt-off', 'No module detected yet'));
+  else mm.appendChild(el('span', 'esp-gwt-off', on.length + ' on' + (off ? ' · ' + off + ' off' : '')));
+  t.appendChild(mm);
+  var ft = el('div', 'esp-gwt-f');
+  var bw = el('div', 'esp-gwt-bs');
+  badges.filter(function (b) { return b[1] !== 'Switched off' && b[1] !== 'Offline' && b[1] !== 'Certificate changed'; }).forEach(function (b) { bw.appendChild(espGwBadge(b)); });
+  if (!bw.children.length && stt[0] === 'on') bw.appendChild(el('span', 'esp-gwt-fine', 'All good'));
+  else if (!bw.children.length) bw.appendChild(el('span', 'esp-gwt-fine dim', g.error ? g.error : stt[1]));
+  ft.appendChild(bw);
+  var go = el('span', 'esp-gwt-go');
+  go.appendChild(el('span', '', 'Details'));
+  go.insertAdjacentHTML('beforeend', espSvg('chev', 14));
+  ft.appendChild(go);
+  t.appendChild(ft);
+  return t;
+}
+/* one gateway as a line, for many of them */
+function espGwRow(g) {
+  var stt = espGwStatus(g), f = g.fw || {}, hello = g.hello || {};
+  var r = el('div', 'esp-gwl ' + stt[0] + (espGwNeeds(g) && stt[0] === 'on' ? ' attn' : ''));
+  r.dataset.gw = g.id;
+  espGwOpenOn(r, g);
+  var dot = el('span', 'esp-gwl-dot'); dot.title = stt[1]; r.appendChild(dot);
+  var n = el('div', 'esp-gwl-n');
+  n.appendChild(el('b', '', g.name));
+  n.appendChild(el('span', 'esp-mono', g.address || ''));
+  r.appendChild(n);
+  r.appendChild(el('span', 'esp-gwl-c board', g.board && g.board !== 'generic' ? g.board_name || espBoardName(g.board) : 'ESP32'));
+  var fv = el('span', 'esp-gwl-c fw', f.version || hello.fw || '–');
+  if (f.update && f.api !== false) { var fu = el('span', 'esp-gwt-up', '↑'); fu.title = 'Update available: ' + f.update; fv.appendChild(fu); }
+  r.appendChild(fv);
+  var lk = el('span', 'esp-gwl-c link'); lk.appendChild(espGwLink(g)); r.appendChild(lk);
+  var rad = espGwRadio(g);
+  var rc = el('span', 'esp-gwl-c radio', rad ? rad.words : '–'); if (rad) rc.title = rad.words + (rad.tag ? ' · ' + rad.tag : ''); r.appendChild(rc);
+  r.appendChild(el('span', 'esp-gwl-c use', (g.used || 0) + ' / ' + (g.entities || 0)));
+  var bs = el('span', 'esp-gwl-bs');
+  espGwBadges(g).slice(0, 2).forEach(function (b) { bs.appendChild(espGwBadge(b)); });
+  r.appendChild(bs);
+  var ch = el('span', 'esp-gwl-go'); ch.innerHTML = espSvg('chev', 15); r.appendChild(ch);
+  return r;
+}
+/* ---- the sheet: one gateway, everything about it ------------------------------------------- */
+function espSheetEl() {
+  var s = $('esp-sheet');
+  if (s) return s;
+  s = el('div', 'esp-sheet');
+  s.id = 'esp-sheet';
+  s.hidden = true;
+  var box = el('div', 'esp-sh-box');
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.setAttribute('aria-labelledby', 'esp-sh-title');
+  box.tabIndex = -1;
+  s.appendChild(box);
+  s.addEventListener('mousedown', function (ev) { ESP.sheetDown = ev.target === s; });
+  s.addEventListener('click', function (ev) { if (ev.target === s && ESP.sheetDown) espSheetClose(); });
+  document.body.appendChild(s);
+  // Escape and Tab belong to whatever is on top: a popup or the PIN over the sheet hears them first
+  var over = function () {
+    return !!(($('zmodal') && !$('zmodal').hidden) || Array.prototype.some.call(document.querySelectorAll('.backdrop'), function (b) { return !b.hidden; }));
+  };
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' || e.key === 'Tab') ESP.sheetOver = over(); }, true);
+  document.addEventListener('keydown', function (e) {
+    if (s.hidden || ESP.sheetOver) return;
+    if (e.key === 'Escape') { e.preventDefault(); espSheetClose(); return; }
+    if (e.key !== 'Tab') return;
+    var f = Array.prototype.filter.call(box.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'), function (x) {
+      return !x.disabled && x.offsetParent !== null && x.getAttribute('tabindex') !== '-1';
+    });
+    if (!f.length) return;
+    var a = document.activeElement, i = f.indexOf(a);
+    if (!box.contains(a) || (e.shiftKey && i <= 0) || (!e.shiftKey && i === f.length - 1)) {
+      e.preventDefault();
+      (e.shiftKey ? f[f.length - 1] : f[0]).focus();
+    }
+  });
+  return s;
+}
+function espGwOpen(id, sec) {
+  var s = espSheetEl();
+  var g = ((ESP.d || {}).gateways || []).filter(function (x) { return x.id === id; })[0];
+  if (!g) return;
+  var same = ESP.sheet && ESP.sheet.id === id;
+  if (s.hidden) ESP.sheetFrom = document.activeElement;
+  ESP.sheet = same ? Object.assign(ESP.sheet, {sec: sec || ESP.sheet.sec}) : {id: id, sec: sec || 'overview', mod: null, all: {}, kept: {}};
+  if (!ESP_GW_SECS.some(function (x) { return x[0] === ESP.sheet.sec; })) ESP.sheet.sec = 'overview';
+  ESP.sheetScroll = 0;
+  espSheetDraw(true);
+  s.hidden = false;
+  document.documentElement.classList.add('esp-sheet-open');
+  espSheetHash();
+  setTimeout(function () { var x = s.querySelector('.esp-sh-nav button.on') || s.querySelector('.esp-sh-x'); try { if (x) x.focus(); } catch (e) {} }, 0);
+}
+function espSheetClose() {
+  var s = $('esp-sheet');
+  var was = !!ESP.sheet;
+  ESP.sheet = null;
+  ESP.sheetStale = false;
+  if (!s || s.hidden) return;
+  s.hidden = true;
+  s.firstChild.innerHTML = '';
+  document.documentElement.classList.remove('esp-sheet-open');
+  if (was && STATE.tab === 'control' && /^#control\/dev-devices\/gw-/.test(location.hash || '')) {
+    try { history.replaceState(null, '', '#control/dev-devices'); } catch (e) {}
+  }
+  var back = ESP.sheetFrom; ESP.sheetFrom = null;
+  if (back && back.dataset && back.dataset.gw) back = ($('esp-host') || document).querySelector('[data-gw="' + back.dataset.gw + '"]') || back;
+  if (back && back.focus && document.body.contains(back)) { try { back.focus(); } catch (e) {} }
+}
+function espSheetHash() {
+  if (!ESP.sheet || STATE.tab !== 'control') return;
+  try { history.replaceState(null, '', '#control/dev-devices/gw-' + ESP.sheet.id + (ESP.sheet.sec !== 'overview' ? '/' + ESP.sheet.sec : '')); } catch (e) {}
+}
+function espSheetSec(sec) {
+  if (!ESP.sheet) return;
+  ESP.sheet.sec = sec;
+  var s = $('esp-sheet');
+  Array.prototype.forEach.call(s.querySelectorAll('.esp-sh-nav button'), function (b) {
+    var on = b.dataset.sec === sec;
+    b.classList.toggle('on', on);
+    if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+  });
+  Array.prototype.forEach.call(s.querySelectorAll('.esp-sh-sec'), function (x) { x.hidden = x.dataset.sec !== sec; });
+  var body = s.querySelector('.esp-sh-body');
+  if (body) body.scrollTop = 0;
+  espSheetHash();
+}
+function espSheetDraw(fresh) {
+  var s = $('esp-sheet');
+  if (!s || !ESP.sheet || !ESP.d) return;
+  var g = (ESP.d.gateways || []).filter(function (x) { return x.id === ESP.sheet.id; })[0];
+  if (!g) { espSheetClose(); return; }
+  // somebody typing or sliding in it: drawn again once they are done
+  var a = document.activeElement;
+  if (!fresh && !s.hidden && a && s.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) { ESP.sheetStale = true; return; }
+  ESP.sheetStale = false;
+  var box = s.firstChild;
+  var old = box.querySelector('.esp-sh-body');
+  var keep = !fresh && old ? old.scrollTop : 0;
+  var focusKey = !fresh && a && box.contains(a) ? espSheetFocusKey(a) : '';
+  box.innerHTML = '';
+  var stt = espGwStatus(g);
+  box.className = 'esp-sh-box ' + stt[0];
+  box.dataset.gw = g.id;
+  // the head: who, where, its state - and what can be done with it
+  var h = el('div', 'esp-sh-h');
+  var art = el('span', 'esp-gw-art'); art.innerHTML = espSvg('chip', 26); h.appendChild(art);
+  var tt = el('div', 'esp-sh-t');
+  var ttl = el('h3', '', g.name); ttl.id = 'esp-sh-title'; tt.appendChild(ttl);
+  var hello = g.hello || {};
+  tt.appendChild(el('span', 'esp-mono', [g.address, hello.mac_tail ? '…' + hello.mac_tail : '', g.board && g.board !== 'generic' ? g.board_name || g.board : '',
+    hello.net === 'eth' ? 'Ethernet' : '', g.room || ''].filter(Boolean).join(' · ')));
+  h.appendChild(tt);
+  var pill = el('span', 'esp-status ' + stt[0]); pill.appendChild(el('i')); pill.appendChild(el('span', '', stt[1]));
+  if (g.since) pill.title = 'since ' + stamp(g.since);
+  h.appendChild(pill);
+  var x = el('button', 'esp-sh-x');
+  x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.title = 'Close (Esc)';
+  x.innerHTML = espSvg('close', 20);
+  x.onclick = function () { espSheetClose(); };
+  h.appendChild(x);
+  box.appendChild(h);
+  var acts = el('div', 'esp-gw-acts esp-sh-acts');
+  ['detect', 'rename', 'address', 'configure'].forEach(function (k) { acts.appendChild(espGwAct(g, k)); });
+  if (!g.led && g.identify) acts.appendChild(espIdentifyBtn(g));
+  acts.appendChild(el('span', 'esp-gap'));
+  var dz = el('span', 'esp-sh-dz');
+  dz.appendChild(espGwAct(g, 'power'));
+  dz.appendChild(espGwAct(g, 'unpair'));
+  acts.appendChild(dz);
+  box.appendChild(acts);
+  // the nav and the sections
+  var main = el('div', 'esp-sh-main');
+  var nav = el('nav', 'esp-sh-nav');
+  nav.setAttribute('aria-label', 'Sections of ' + g.name);
+  var badges = espGwBadges(g);
+  var mods = espGwMods(g), onN = mods.filter(function (m) { return m.enabled !== false; }).length;
+  ESP_GW_SECS.forEach(function (sx) {
+    var b = el('button', 'esp-sh-nb');
+    b.type = 'button'; b.dataset.sec = sx[0];
+    b.innerHTML = espSvg(sx[2], 17);
+    b.appendChild(el('span', 'w', sx[1]));
+    var mark = badges.filter(function (y) { return y[3] === sx[0] && y[0] !== 'dim'; })[0];
+    if (sx[0] === 'modules') b.appendChild(el('span', 'n', onN + '/' + mods.length));
+    else if (mark) { var d = el('i', 'dot ' + mark[0]); d.title = mark[1]; b.appendChild(d); }
+    b.onclick = function () { espSheetSec(sx[0]); };
+    nav.appendChild(b);
+  });
+  main.appendChild(nav);
+  var body = el('div', 'esp-sh-body');
+  var add = function (id, build) {
+    var sec = el('section', 'esp-sh-sec');
+    sec.dataset.sec = id;
+    build(sec);
+    body.appendChild(sec);
+  };
+  add('overview', function (sec) { espShOverview(sec, g, badges); });
+  add('firmware', function (sec) { espShFirmware(sec, g); });
+  add('radio', function (sec) { espShRadio(sec, g); });
+  add('modules', function (sec) { espShModules(sec, g); });
+  add('address', function (sec) { espShAddress(sec, g); });
+  add('advanced', function (sec) { espShAdvanced(sec, g); });
+  main.appendChild(body);
+  box.appendChild(main);
+  espSheetSec(ESP.sheet.sec);
+  body.scrollTop = keep;
+  if (focusKey) { var back = box.querySelector(focusKey); if (back) { try { back.focus({preventScroll: true}); } catch (e) {} } }
+}
+/* where focus was before a redraw, as a selector the new sheet has again */
+function espSheetFocusKey(a) {
+  if (a.classList.contains('esp-sh-x')) return '.esp-sh-x';
+  if (a.dataset && a.dataset.sec) return '.esp-sh-nav button[data-sec="' + a.dataset.sec + '"]';
+  var t = a.closest && a.closest('.esp-mtile');
+  if (t) return '.esp-mtile[data-module="' + t.dataset.module + '"]';
+  return '';
+}
+/* the actions, in the head and again (with what each does) in Advanced */
+function espGwAct(g, k) {
+  var b;
+  if (k === 'detect') {
+    b = espBtn('Detect again', 'refresh', 'esp-detect-btn');
+    b.disabled = !g.enabled || g.cert_bad;
+    b.title = 'Ask it again what its modules carry';
+    b.onclick = function () { espDetect(g, false); };
+  } else if (k === 'rename') {
+    b = espBtn('Rename', 'text', 'esp-rename-btn');
+    b.onclick = function () { espRename(g); };
+  } else if (k === 'address') {
+    // (esp32 PROTOCOL.md 15) a new address, checked before it is taken
+    b = espBtn('Change address…', 'wifi', 'esp-addr-btn');
+    b.disabled = !g.enabled;
+    b.onclick = function () { espAddressDialog(g); };
+  } else if (k === 'configure') {
+    // (5.59.6) its settings, drawn from what it describes, and its system actions
+    b = espBtn('Configure', 'gear', 'esp-cfg-btn');
+    b.disabled = !g.enabled || g.cert_bad || g.online === false;
+    b.onclick = function () { espConfigDialog(g); };
+  } else if (k === 'power') {
+    b = espBtn(g.enabled ? 'Switch off' : 'Switch on', 'power', 'esp-power-btn');
+    b.title = g.enabled ? 'ZIGMon stops talking to it; its devices stay' : 'ZIGMon talks to it again';
+    b.onclick = function () {
+      espAsk({action: g.enabled ? 'disable' : 'enable', id: g.id}, b).then(function (r) { toast(r.message, true); }, zoops);
+    };
+  } else if (k === 'unpair') {
+    b = espBtn('Unpair…', 'unlock', 'danger esp-unpair-btn');
+    b.onclick = function () { espUnpair(g); };
+  }
+  return b;
+}
+function espShHead(sec, title, sub) {
+  var h = el('div', 'esp-sh-sh');
+  h.appendChild(el('h4', '', title));
+  if (sub) h.appendChild(el('p', '', sub));
+  sec.appendChild(h);
+  return h;
+}
+function espShFacts(list) {
+  var facts = el('div', 'esp-facts');
+  list.forEach(function (x) {
+    if (!x) return;
+    var f = el('div', 'esp-fact' + (x[2] ? ' ' + x[2] : ''));
+    f.appendChild(el('span', 'k', x[0]));
+    var vv = el('span', 'v');
+    var v = x[1];
+    if (v && v.nodeType) vv.appendChild(v); else vv.textContent = v === undefined || v === null || v === '' ? '–' : String(v);
+    f.appendChild(vv);
+    facts.appendChild(f);
+  });
+  return facts;
+}
+function espShOverview(sec, g, badges) {
   if (g.cert_bad) {
     var warn = el('div', 'esp-certbad');
     warn.innerHTML = espSvg('shield', 26);
@@ -44462,168 +45226,269 @@ function espGwCard(g) {
       + 'If you do not know why, something may be standing between ZIGMon and the gateway.'));
     warn.appendChild(wt);
     var again = espBtn('Pair again', 'chip', 'danger');
-    again.onclick = function () { espWizard({step: 1, address: g.address, again: g.name}); };
+    again.onclick = function () { espSheetClose(); espWizard({step: 1, address: g.address, again: g.name}); };
     warn.appendChild(again);
-    card.appendChild(warn);
+    sec.appendChild(warn);
   } else if (g.enabled && g.online === false && g.error) {
-    card.appendChild(el('div', 'esp-err', g.error));
+    sec.appendChild(el('div', 'esp-err', g.error));
     // (esp32 PROTOCOL.md 15) unreachable: perhaps its address changed - say where ZIGMon looks, and how to tell it
-    card.appendChild(espAddrHint(g));
+    sec.appendChild(espAddrHint(g));
   }
-  var facts = el('div', 'esp-facts');
-  var fact = function (k, v, cls) {
-    var f = el('div', 'esp-fact' + (cls ? ' ' + cls : ''));
-    f.appendChild(el('span', 'k', k));
-    var vv = el('span', 'v');
-    if (v && v.nodeType) vv.appendChild(v); else vv.textContent = v === undefined || v === null || v === '' ? '–' : String(v);
-    f.appendChild(vv);
-    facts.appendChild(f);
-  };
-  var hello = g.hello || {};
-  fact('Firmware', (hello.fw || '–') + (hello.model ? ' · ' + hello.model : ''));
-  fact('Wi-Fi', espRssi(hello.rssi));
-  fact('Modules', (g.modules || []).length ? (g.modules || []).map(function (m) { return m.name; }).join(', ') : 'not detected yet');
-  fact('In use', g.used + ' of ' + g.entities);
-  fact('Paired', g.paired_at ? stamp(g.paired_at) + (g.paired_by ? ' by ' + g.paired_by : '') : '–');
-  fact('Address', espAddrFact(g));
-  fact('Key', g.key_set ? 'set ••' + g.key_hint : 'none', g.key_set ? 'ok' : 'warn');
-  // (esp32 PROTOCOL.md 14) the board's EFR32 as a second radio: its state, and the Zigbee channels' noise
-  if (g.radio2) {
-    var r2 = g.radio2;
-    var r2w = {ready: 'ZIGMon radio', foreign: 'another firmware (install ZIGMon radio)', bootloader: 'bootloader only',
-      flashing: 'installing', starting: 'starting', no_answer: 'no answer', off: 'off'}[r2.state] || (r2.state || '–');
-    fact('Second radio', 'EFR32: ' + r2w + (r2.version ? ' ' + r2.version : '') + (r2.temperature !== null && r2.temperature !== undefined ? ' · ' + r2.temperature + ' °C' : ''),
-      r2.state === 'ready' ? 'ok' : r2.state === 'foreign' || r2.state === 'no_answer' ? 'warn' : '');
-    if (r2.noise && r2.noise.length === 16) {
-      var nz = el('div', 'esp-r2-noise');
-      nz.setAttribute('style', 'display:flex;gap:3px;align-items:flex-end;height:46px;margin-top:4px');
-      nz.title = 'The noise of Zigbee channels 11-26, measured by the EFR32' + (r2.best_zigbee ? '; the quietest: ' + r2.best_zigbee : '');
-      r2.noise.forEach(function (v, k) {
-        var col = el('div', '');
-        col.setAttribute('style', 'flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:0');
-        var q = v === null ? 0 : Math.max(0, Math.min(1, (v + 100) / 45));
-        var bar = el('i', '');
-        bar.setAttribute('style', 'display:block;width:70%;border-radius:2px;height:' + Math.round(4 + q * 26) + 'px;background:' +
-          (11 + k === r2.best_zigbee ? '#3FB950' : v === null ? '#33405a' : 'hsl(' + Math.round(200 - q * 200) + ',75%,50%)'));
-        bar.title = 'Zigbee ' + (11 + k) + ': ' + (v === null ? '–' : v + ' dBm');
-        col.appendChild(bar);
-        col.appendChild(el('span', '', String(11 + k))).setAttribute('style', 'font-size:10px;opacity:.7');
-        nz.appendChild(col);
-      });
-      fact('Zigbee noise' + (r2.best_zigbee ? ' (quietest ' + r2.best_zigbee + (r2.best_wifi ? ', Wi-Fi ' + r2.best_wifi : '') + ')' : ''), nz);
-    }
+  var todo = badges.filter(function (b) { return b[0] !== 'dim' && b[1] !== 'Certificate changed' && b[1] !== 'Offline'; });
+  if (todo.length) {
+    var al = el('div', 'esp-sh-alerts');
+    todo.forEach(function (b) {
+      var row = el('button', 'esp-sh-alert ' + b[0]);
+      row.type = 'button';
+      row.innerHTML = espSvg(b[0] === 'info' ? 'update' : b[0] === 'busy' ? 'refresh' : 'warn', 17);
+      var t = el('span', 't'); t.appendChild(el('b', '', b[1])); if (b[2]) t.appendChild(el('span', '', b[2])); row.appendChild(t);
+      var sx = ESP_GW_SECS.filter(function (y) { return y[0] === b[3]; })[0];
+      row.appendChild(el('span', 'go', sx ? sx[1] + ' ›' : ''));
+      row.onclick = function () { espSheetSec(b[3]); };
+      al.appendChild(row);
+    });
+    sec.appendChild(al);
   }
-  // (5.59.4) the gateway is the parent: its facts, then each module folded under it, and each
-  // module's things under the module - the way a plug's channels sit under the plug
-  var fold = el('button', 'esp-gw-fold');
-  fold.type = 'button';
-  var folded = ESP.folded && ESP.folded[g.id];
-  fold.textContent = folded ? '▸' : '▾';
-  fold.title = folded ? 'Show its modules and devices' : 'Fold it away';
-  fold.setAttribute('aria-expanded', folded ? 'false' : 'true');
-  fold.onclick = function () {
-    ESP.folded = ESP.folded || {};
-    ESP.folded[g.id] = !ESP.folded[g.id];
-    card.classList.toggle('folded', ESP.folded[g.id]);
-    fold.textContent = ESP.folded[g.id] ? '▸' : '▾';
-    fold.setAttribute('aria-expanded', ESP.folded[g.id] ? 'false' : 'true');
-  };
-  h.insertBefore(fold, h.firstChild);
-  if (folded) card.classList.add('folded');
-  var body = el('div', 'esp-gw-body');
-  body.appendChild(facts);
-  var secs = el('div', 'sections esp-mods');
-  var gwOn = g.enabled && g.online !== false && !g.cert_bad;
-  var mods = (g.modules || []).slice();
-  (g.gone || []).forEach(function (x) {
-    if (!mods.some(function (m) { return m.id === x.module; })) mods.push({id: x.module, name: x.module || 'Gone', version: '', entities: []});
-  });
-  mods.forEach(function (m) {
-    var key = g.id + ':' + m.id;
-    ESP.open = ESP.open || {};
-    var open = ESP.open[key] !== false;
-    var box = el('div', 'section esp-mod-sec' + (open ? ' open' : ''));
-    box.dataset.module = m.id;
-    var head = el('div', 'section-head');
-    var mfold = el('span', 'fold', open ? '▾' : '▸');
-    head.appendChild(mfold);
-    var off = m.enabled === false, restarting = !!m.restarting;
-    if (off) box.classList.add('esp-mod-off');
-    var mic = el('span', 'esp-sec-ic'); mic.innerHTML = espSvg(ESP_MOD_IC[m.id] || 'chip', 15); head.appendChild(mic);
-    head.appendChild(el('span', 'section-name', m.name || m.id));
-    if (m.version) head.appendChild(el('span', 'esp-tag', 'v' + m.version));
-    var ents = m.entities || [];
-    var gone = (g.gone || []).filter(function (x) { return x.module === m.id; });
-    var usedN = ents.filter(function (e) { return e.used; }).length;
-    head.appendChild(el('span', 'section-count', off ? (gone.length ? gone.length + ' kept while off' : 'off')
-      : ents.length + (ents.length === 1 ? ' device' : ' devices')
-      + (usedN < ents.length ? ' · ' + usedN + ' used' : '') + (gone.length ? ' · ' + gone.length + ' gone' : '')));
-    var about = m.description || ESP_MOD[m.id];
-    if (about) { var sub = el('span', 'esp-mod-sub', about); sub.title = about; head.appendChild(sub); }
-    // (5.60, PROTOCOL.md 11.1) its switch: on or completely off, from here (a firmware of 1.1.0 or newer)
-    if (espModSwitchable(g)) head.appendChild(espModSwitch(g, m, off, restarting));
-    head.onclick = function () {
-      ESP.open[key] = !box.classList.contains('open');
-      box.classList.toggle('open', ESP.open[key]);
-      mfold.textContent = ESP.open[key] ? '▾' : '▸';
-    };
-    box.appendChild(head);
-    var sb = el('div', 'section-body');
-    if (off || restarting) {
-      var on2 = el('div', 'esp-mod-offnote');
-      on2.innerHTML = espSvg(restarting ? 'refresh' : 'power', 15);
-      on2.appendChild(el('span', '', restarting ? g.name + ' is restarting to switch ' + (m.name || m.id) + (off ? ' on' : ' off')
-        + ' - its devices follow in a moment.'
-        : 'Switched off: it does not run, uses no radio and carries no device.' + (gone.length
-          ? ' Its devices below are kept, with their history, for when it is on again.' : '')));
-      sb.appendChild(on2);
-    }
-    ents.forEach(function (e) { sb.appendChild(espEntRow(g, e, gwOn)); });
-    gone.forEach(function (x) { sb.appendChild(espEntRow(g, {id: x.id, name: x.name, shown: x.name, type: x.type, gone: true, at: x.at, module_off: x.module_off}, gwOn)); });
-    if (!ents.length && !gone.length && !off && !restarting) sb.appendChild(el('div', 'muted small', 'It carries nothing yet.'));
-    box.appendChild(sb);
-    secs.appendChild(box);
-  });
+  espShHead(sec, 'At a glance');
+  var hello = g.hello || {}, f = g.fw || {};
+  var mods = espGwMods(g), on = mods.filter(function (m) { return m.enabled !== false; }).length;
+  var rad = espGwRadio(g);
+  sec.appendChild(espShFacts([
+    ['Firmware', (f.version || hello.fw || '–') + (hello.model ? ' · ' + hello.model : '') + (f.update && f.api !== false ? ' · update ' + f.update : ''), f.update && f.api !== false ? 'info' : ''],
+    [hello.net === 'eth' ? 'Link' : 'Wi-Fi', espGwLink(g)],
+    ['In use', (g.used || 0) + ' of ' + (g.entities || 0)],
+    ['Modules', mods.length ? on + ' on · ' + (mods.length - on) + ' off' : 'not detected yet'],
+    ['Radio', rad ? rad.words + (rad.tag ? ' · ' + rad.tag : '') : 'no second radio', rad && rad.cls === 'warn' ? 'warn' : ''],
+    ['Paired', g.paired_at ? stamp(g.paired_at) + (g.paired_by ? ' by ' + g.paired_by : '') : '–'],
+    ['Address', espAddrFact(g)],
+    ['Key', g.key_set ? 'set ••' + g.key_hint : 'none', g.key_set ? 'ok' : 'warn']
+  ]));
+  if (mods.length) {
+    espShHead(sec, 'Modules');
+    var strip = el('div', 'esp-sh-modstrip');
+    mods.forEach(function (m) {
+      var c = el('button', 'esp-sh-modchip' + (m.enabled === false ? ' off' : ''));
+      c.type = 'button';
+      c.innerHTML = espSvg(ESP_MOD_IC[m.id] || 'chip', 14);
+      c.appendChild(el('span', '', m.name || m.id));
+      c.title = (m.name || m.id) + (m.enabled === false ? ' - off' : '');
+      c.onclick = function () { ESP.sheet.mod = m.id; espSheetDraw(); espSheetSec('modules'); };
+      strip.appendChild(c);
+    });
+    sec.appendChild(strip);
+  }
   var ledb = espLedBlock(g);
-  if (ledb) body.insertBefore(ledb, facts.nextSibling);
-  body.insertBefore(espFwRow(g), facts.nextSibling);      // (5.59.6) its firmware, Update / Roll back
-  var rrow = espRfwRow(g);                                 // (5.62) its second radio's firmware
-  if (rrow) body.insertBefore(rrow, facts.nextSibling.nextSibling);
-  var rmode = espRmodeBlock(g);                            // (esp32 PROTOCOL.md 14.8) its radio mode, the TCP bridge
-  if (rmode) body.insertBefore(rmode, (rrow || facts).nextSibling);
-  if (mods.length) body.appendChild(secs);
-  else body.appendChild(el('div', 'muted small', 'No module detected yet - Detect again asks it.'));
-  var acts = el('div', 'esp-gw-acts');
-  var det = espBtn('Detect again', 'refresh');
-  det.disabled = !g.enabled || g.cert_bad;
-  det.onclick = function () { espDetect(g, false); };
-  acts.appendChild(det);
-  var ren = espBtn('Rename', 'text');
-  ren.onclick = function () { espRename(g); };
-  acts.appendChild(ren);
-  // (esp32 PROTOCOL.md 15) a new address, checked before it is taken
-  var adr = espBtn('Change address…', 'wifi', 'esp-addr-btn');
-  adr.disabled = !g.enabled;
-  adr.onclick = function () { espAddressDialog(g); };
-  acts.appendChild(adr);
-  // (5.59.6) its settings, drawn from what it describes, and its system actions
-  var cfg = espBtn('Configure', 'gear', 'esp-cfg-btn');
-  cfg.disabled = !g.enabled || g.cert_bad || g.online === false;
-  cfg.onclick = function () { espConfigDialog(g); };
-  acts.appendChild(cfg);
-  var dis = espBtn(g.enabled ? 'Switch off' : 'Switch on', 'switch');
-  dis.onclick = function () {
-    espAsk({action: g.enabled ? 'disable' : 'enable', id: g.id}, dis).then(function (r) { toast(r.message, true); }, zoops);
+  if (ledb) { espShHead(sec, 'Status LED'); sec.appendChild(ledb); }
+}
+function espShFirmware(sec, g) {
+  espShHead(sec, 'Gateway firmware', 'Signed updates from the repository (Settings → Devices → ESP32 gateways → Firmware); a firmware that does not start goes back by itself.');
+  sec.appendChild(espFwRow(g));                           // (5.59.6) its firmware, Update / Roll back
+  var f = g.fw || {}, hello = g.hello || {};
+  sec.appendChild(espShFacts([
+    ['Runs', f.version || hello.fw || '–'],
+    ['Chip', f.chip || hello.model || '–'],
+    ['Board', g.board && g.board !== 'generic' ? g.board_name || espBoardName(g.board) : 'generic ESP32'],
+    f.partition ? ['Partition', f.partition] : null,
+    f.other && f.other.version ? ['Other partition', f.other.version + (f.other.valid ? '' : ' (not valid)')] : null,
+    ['In the repository', f.update ? f.update + ' (newer)' : 'nothing newer', f.update ? 'info' : '']
+  ]));
+  var repo = espBtn('Open the firmware repository', 'layers');
+  repo.classList.add('esp-sh-link');
+  repo.onclick = function () {
+    espSheetClose();
+    var fwh = $('esp-fw-host');
+    if (fwh) fwh.scrollIntoView({behavior: 'smooth', block: 'start'});
   };
-  acts.appendChild(dis);
-  if (!g.led && g.identify) acts.appendChild(espIdentifyBtn(g));
-  acts.appendChild(el('span', 'esp-gap'));
-  var un = espBtn('Unpair', 'unlock', 'danger');
-  un.onclick = function () { espUnpair(g); };
-  acts.appendChild(un);
-  card.appendChild(acts);
-  card.appendChild(body);
-  return card;
+  sec.appendChild(repo);
+}
+function espShRadio(sec, g) {
+  var r2 = g.radio2, rrow = espRfwRow(g), rmode = espRmodeBlock(g);
+  if (!r2 && !rrow && !rmode) {
+    espShHead(sec, 'Radio');
+    var none = el('div', 'esp-sh-empty');
+    none.innerHTML = espSvg('radio', 28);
+    none.appendChild(el('span', '', 'This board has no second radio - its Bluetooth and Wi-Fi are the ESP32’s own.'));
+    sec.appendChild(none);
+    return;
+  }
+  espShHead(sec, 'Second radio', 'The board’s EFR32: ZIGMon radio (BLE, the 2.4 GHz remotes, the spectrum) or a radio mode for Zigbee2MQTT / ZHA / Thread.');
+  if (r2) {
+    sec.appendChild(espShFacts([
+      ['Second radio', 'EFR32: ' + (ESP_R2_WORDS[r2.state] || r2.state || '–') + (r2.version ? ' ' + r2.version : ''),
+        r2.state === 'ready' ? 'ok' : r2.state === 'foreign' || r2.state === 'no_answer' ? 'warn' : ''],
+      r2.temperature !== null && r2.temperature !== undefined ? ['Temperature', r2.temperature + ' °C'] : null,
+      r2.best_zigbee ? ['Quietest Zigbee channel', String(r2.best_zigbee) + (r2.best_wifi ? ' · Wi-Fi ' + r2.best_wifi : '')] : null
+    ]));
+  }
+  if (rrow) sec.appendChild(rrow);                         // (5.62) its second radio's firmware
+  if (rmode) sec.appendChild(rmode);                       // (esp32 PROTOCOL.md 14.8) its radio mode, the TCP bridge
+  if (r2 && r2.noise && r2.noise.length === 16) {
+    espShHead(sec, 'Zigbee channels’ noise', 'Measured by the EFR32' + (r2.best_zigbee ? '; the quietest: ' + r2.best_zigbee : '') + '.');
+    var nz = el('div', 'esp-r2-noise');
+    nz.title = 'The noise of Zigbee channels 11-26, measured by the EFR32';
+    r2.noise.forEach(function (v, k) {
+      var col = el('div', 'c');
+      var q = v === null ? 0 : Math.max(0, Math.min(1, (v + 100) / 45));
+      var bar = el('i', '');
+      bar.style.height = Math.round(6 + q * 54) + 'px';
+      bar.style.background = 11 + k === r2.best_zigbee ? '#3FB950' : v === null ? '#33405a' : 'hsl(' + Math.round(200 - q * 200) + ',75%,50%)';
+      bar.title = 'Zigbee ' + (11 + k) + ': ' + (v === null ? '–' : v + ' dBm');
+      col.appendChild(bar);
+      col.appendChild(el('span', '', String(11 + k)));
+      nz.appendChild(col);
+    });
+    sec.appendChild(nz);
+  }
+}
+function espShModules(sec, g) {
+  var mods = espGwMods(g);
+  var cur = ESP.sheet.mod && mods.filter(function (m) { return m.id === ESP.sheet.mod; })[0];
+  if (!mods.length) {
+    espShHead(sec, 'Modules');
+    var none = el('div', 'esp-sh-empty');
+    none.innerHTML = espSvg('mods', 28);
+    none.appendChild(el('span', '', 'No module detected yet - Detect again asks it.'));
+    sec.appendChild(none);
+    return;
+  }
+  var gwOn = g.enabled && g.online !== false && !g.cert_bad;
+  if (cur) { sec.appendChild(espModPanel(g, cur, gwOn)); return; }
+  var on = mods.filter(function (m) { return m.enabled !== false; }).length;
+  espShHead(sec, 'Modules', mods.length + ' modules · ' + on + ' on · ' + (mods.length - on) + ' off. Open one for its devices; its switch turns it on or completely off.');
+  var grid = el('div', 'esp-mtiles');
+  mods.forEach(function (m) { grid.appendChild(espModTile(g, m)); });
+  sec.appendChild(grid);
+}
+function espModCount(g, m) {
+  var ents = m.entities || [], gone = (g.gone || []).filter(function (x) { return x.module === m.id; });
+  var usedN = ents.filter(function (e) { return e.used; }).length;
+  if (m.restarting) return 'restarting';
+  if (m.enabled === false) return gone.length ? 'off · ' + gone.length + ' kept' : 'off';
+  if (!ents.length) return gone.length ? gone.length + ' gone' : 'nothing yet';
+  return ents.length + (ents.length === 1 ? ' device' : ' devices') + (usedN < ents.length ? ' · ' + usedN + ' used' : '') + (gone.length ? ' · ' + gone.length + ' gone' : '');
+}
+function espModTile(g, m) {
+  var off = m.enabled === false, restarting = !!m.restarting;
+  var t = el('div', 'esp-mtile' + (off ? ' off' : '') + (restarting ? ' busy' : ''));
+  t.dataset.module = m.id;
+  t.tabIndex = 0;
+  t.setAttribute('role', 'button');
+  t.setAttribute('aria-label', (m.name || m.id) + ': ' + espModCount(g, m));
+  if (m.description || ESP_MOD[m.id]) t.title = m.description || ESP_MOD[m.id];
+  var open = function () { ESP.sheet.mod = m.id; espSheetDraw(); var b = $('esp-sheet').querySelector('.esp-mpanel-back'); if (b) b.focus(); };
+  t.onclick = open;
+  t.onkeydown = function (ev) { if ((ev.key === 'Enter' || ev.key === ' ') && ev.target === t) { ev.preventDefault(); open(); } };
+  var top = el('div', 'esp-mtile-h');
+  var ic = el('span', 'esp-mtile-ic'); ic.innerHTML = espSvg(ESP_MOD_IC[m.id] || 'chip', 20); top.appendChild(ic);
+  if (espModSwitchable(g) && !m.gone_only) top.appendChild(espModSwitch(g, m, off, restarting));
+  else top.appendChild(el('span', 'esp-mod-st ' + (restarting ? 'busy' : off ? '' : 'on'), restarting ? 'restarting' : off ? 'off' : 'on'));
+  t.appendChild(top);
+  var n = el('div', 'esp-mtile-n');
+  var nb = el('b', '', m.name || m.id); nb.title = m.name || m.id; n.appendChild(nb);
+  if (m.version) n.appendChild(el('span', 'esp-tag', 'v' + m.version));
+  t.appendChild(n);
+  t.appendChild(el('div', 'esp-mtile-s', espModCount(g, m)));
+  return t;
+}
+/* one module opened: its switch, what it is for, and its devices - a switched-off one in one line */
+function espModPanel(g, m, gwOn) {
+  var off = m.enabled === false, restarting = !!m.restarting;
+  var p = el('div', 'esp-mpanel' + (off ? ' off' : ''));
+  p.dataset.module = m.id;
+  var back = espBtn('All modules', 'back', 'esp-mpanel-back');
+  back.onclick = function () { ESP.sheet.mod = null; espSheetDraw(); var t = $('esp-sheet').querySelector('.esp-mtile[data-module="' + m.id + '"]'); if (t) t.focus(); };
+  p.appendChild(back);
+  var h = el('div', 'esp-mpanel-h');
+  var ic = el('span', 'esp-mtile-ic'); ic.innerHTML = espSvg(ESP_MOD_IC[m.id] || 'chip', 24); h.appendChild(ic);
+  var t = el('div', 'esp-mpanel-t');
+  var tl = el('div', 'esp-mpanel-tl');
+  tl.appendChild(el('b', '', m.name || m.id));
+  if (m.version) tl.appendChild(el('span', 'esp-tag', 'v' + m.version));
+  tl.appendChild(el('span', 'esp-mpanel-c', espModCount(g, m)));
+  t.appendChild(tl);
+  var about = m.description || ESP_MOD[m.id];
+  if (about) t.appendChild(el('span', 'esp-mod-sub', about));
+  h.appendChild(t);
+  if (espModSwitchable(g) && !m.gone_only) h.appendChild(espModSwitch(g, m, off, restarting));
+  p.appendChild(h);
+  var ents = (m.entities || []).slice();
+  var gone = (g.gone || []).filter(function (x) { return x.module === m.id; });
+  if (off || restarting) {
+    var on2 = el('div', 'esp-mod-offnote');
+    on2.innerHTML = espSvg(restarting ? 'refresh' : 'power', 15);
+    on2.appendChild(el('span', '', restarting ? g.name + ' is restarting to switch ' + (m.name || m.id) + (off ? ' on' : ' off') + ' - its devices follow in a moment.'
+      : 'Switched off: it does not run, uses no radio and carries no device.'));
+    p.appendChild(on2);
+    if (off && gone.length) {
+      // its devices kept, with their history, for when it is on again: folded, one line until asked
+      var kopen = !!ESP.sheet.kept[m.id];
+      var kb = el('button', 'esp-ents-more', kopen ? 'Hide the ' + gone.length + ' kept devices' : gone.length + (gone.length === 1 ? ' device is' : ' devices are') + ' kept for when it is on again · Show');
+      kb.type = 'button';
+      kb.onclick = function () { ESP.sheet.kept[m.id] = !kopen; espSheetDraw(); };
+      p.appendChild(kb);
+      if (kopen) {
+        var kl = el('div', 'esp-ents');
+        gone.forEach(function (x) { kl.appendChild(espEntRow(g, {id: x.id, name: x.name, shown: x.name, type: x.type, gone: true, at: x.at, module_off: x.module_off}, gwOn)); });
+        p.appendChild(kl);
+      }
+    }
+    return p;
+  }
+  // the used first; a long list (the EFR32's 18 channel sensors) shows its first ones and "Show all"
+  ents.sort(function (a, b) { return (b.used ? 1 : 0) - (a.used ? 1 : 0); });
+  var list = el('div', 'esp-ents');
+  var MAXE = 8, all = !!ESP.sheet.all[m.id];
+  var cut = !all && ents.length > MAXE + 2 ? MAXE : ents.length;
+  ents.slice(0, cut).forEach(function (e) { list.appendChild(espEntRow(g, e, gwOn)); });
+  gone.forEach(function (x) { list.appendChild(espEntRow(g, {id: x.id, name: x.name, shown: x.name, type: x.type, gone: true, at: x.at, module_off: x.module_off}, gwOn)); });
+  if (!ents.length && !gone.length) list.appendChild(el('div', 'esp-ents-none', 'It carries nothing yet.'));
+  p.appendChild(list);
+  if (ents.length > MAXE + 2) {
+    var rest = ents.slice(MAXE), unusedRest = rest.filter(function (e) { return !e.used; }).length;
+    var more = el('button', 'esp-ents-more', all ? 'Show fewer' : 'Show all ' + ents.length + ' (' + rest.length + ' more' + (unusedRest === rest.length ? ', not used' : '') + ')');
+    more.type = 'button';
+    more.onclick = function () { ESP.sheet.all[m.id] = !all; espSheetDraw(); };
+    p.appendChild(more);
+  }
+  return p;
+}
+function espShAddress(sec, g) {
+  espShHead(sec, 'Address', 'Where ZIGMon reaches it, over HTTPS pinned to the certificate it was paired with.');
+  if (g.enabled && g.online === false) sec.appendChild(espAddrHint(g));
+  sec.appendChild(espShFacts([
+    ['Address', espAddrFact(g)],
+    g.address_prev ? ['Before', g.address_prev] : null,
+    g.hostname ? ['Name', g.hostname + '.local'] : null,
+    ['Finds it again by itself', g.refind === false ? 'off' : 'on' + (g.announce ? ' · it tells ZIGMon its address' : '')],
+    (g.hello || {}).mac_tail ? ['MAC', '…' + g.hello.mac_tail] : null,
+    ['Gateway id', g.id]
+  ]));
+  var row = el('div', 'esp-sh-btns');
+  row.appendChild(espGwAct(g, 'address'));
+  sec.appendChild(row);
+  espShHead(sec, 'Pairing and key', 'Each request and each answer is signed with a key only ZIGMon and the gateway hold.');
+  sec.appendChild(espShFacts([
+    ['Key', g.key_set ? 'set ••' + g.key_hint : 'none', g.key_set ? 'ok' : 'warn'],
+    ['Paired', g.paired_at ? stamp(g.paired_at) + (g.paired_by ? ' by ' + g.paired_by : '') : '–'],
+    g.fingerprint ? ['Certificate', String(g.fingerprint).slice(0, 23) + '…'] : null
+  ]));
+}
+function espShAdvanced(sec, g) {
+  espShHead(sec, 'Advanced');
+  var row = function (k, title, words) {
+    var r = el('div', 'esp-sh-row' + (k === 'unpair' ? ' danger' : ''));
+    var t = el('div', 't'); t.appendChild(el('b', '', title)); t.appendChild(el('span', '', words)); r.appendChild(t);
+    var b = k === 'identify' ? espIdentifyBtn(g) : espGwAct(g, k);
+    if (b) r.appendChild(b);
+    sec.appendChild(r);
+  };
+  row('configure', 'Configure', 'Its settings as the gateway describes them - network, time, LED, each module’s - and its system actions.');
+  row('detect', 'Detect again', 'Asks it again what its modules carry; new devices appear, ones it no longer has are kept and marked gone.');
+  row('rename', 'Name and room', 'What it is called here, and the room it stands in.');
+  if (g.identify) row('identify', 'Identify', 'Blinks its LED for 10 s, to find it among other boards.');
+  row('power', g.enabled ? 'Switch off in ZIGMon' : 'Switch on in ZIGMon', g.enabled ? 'ZIGMon stops talking to it; its devices and their history stay.' : 'ZIGMon talks to it again.');
+  espShHead(sec, 'Danger zone');
+  row('unpair', 'Unpair', 'The gateway forgets ZIGMon’s key and ZIGMon forgets the gateway; its ' + (g.used || 0) + ' device(s) leave the dashboard (their history stays).');
 }
 /* (5.60, PROTOCOL.md 11.1) a module on or off, from the tree: its section's "enabled" on the gateway.
    A module that needs a restart for it says so ("reboot": true): shown as restarting until the
@@ -47177,6 +48042,7 @@ function upFoldWords(root) {
 }
 function showControlSection(sec) {
   sec = controlSecOf(sec);
+  if (ESP.sheet && sec !== 'dev-devices') espSheetClose();     // (5.62.1) a gateway's sheet belongs to Devices
   VIEWLOCK.declined = false;          // gone looking elsewhere: the offer stands again
   var was = CONTROL_SEC;
   CONTROL_SEC = sec;
@@ -47212,12 +48078,14 @@ function showControlSection(sec) {
   drawControlHead(sec);
   if (STATE.tab === 'control') {
     try { history.replaceState(null, '', '#control/' + sec); } catch (e) {}
+    if (ESP.sheet) espSheetHash();
     rootPaneShown(sec);
   }
 }
 function showTab(name) {
   document.documentElement.classList.remove('booting');
   VIEWLOCK.declined = false;          // a tab opened by hand may want the PIN again
+  if (ESP.sheet && name !== 'control') espSheetClose();          // (5.62.1)
 
   // All values moved into Control as its last section; the old way in still works
   if (name === 'all') { name = 'control'; CONTROL_SEC = 'sys-values'; }
@@ -47249,6 +48117,7 @@ function showTab(name) {
                                                    : name === 'approvals' ? '/' + apiSubShown()
                                                    : name === 'wifi' ? '/' + wifiSubShown()
                                                    : name === 'sms' ? '/' + SMS_SUB : '')); } catch (e) {}
+  if (name === 'control' && ESP.sheet) espSheetHash();
 }
 Array.prototype.forEach.call(document.querySelectorAll('#control-nav button[data-sec]'), function (b) {
   if (b.dataset.icon) setButtonIcon(b, b.dataset.icon);
@@ -47717,6 +48586,11 @@ try {
   }
 } catch (e) { /* the band is a help; it never stops the page */ }
 var wanted = (location.hash || '#overview').substring(1);
+// (5.62.1) #control/dev-devices/gw-<id>[/<section>]: a gateway's sheet, opened once the gateways are here
+(function () {
+  var m = (location.hash || '').match(/^#control\/dev-devices\/gw-([A-Za-z0-9_-]+)(?:\/([a-z]+))?/);
+  if (m) ESP.wantGw = [m[1], m[2] || ''];
+})();
 var wantedSec = wanted.split('/')[1] || '';
 wanted = wanted.split('/')[0];
 if (wantedSec && (CONTROL_SECTIONS[wantedSec] || CONTROL_ALIAS[wantedSec])) CONTROL_SEC = controlSecOf(wantedSec);

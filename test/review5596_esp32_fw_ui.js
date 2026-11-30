@@ -41,12 +41,17 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     const sec = await p.evaluate(() => {
       const s = document.querySelector('#esp-fw-host .espfw');
       const rows = Array.from(s.querySelectorAll('.espfw-tr:not(.espfw-th)'));
-      const hall = document.querySelector('#esp-host .esp-gw');
-      return {rows: rows.map(r => r.querySelector('.espfw-v b').textContent + ' ' + r.querySelector('.espfw-chip').textContent),
+      // (5.62.1) the gateway's tile says the update; its firmware row and Configure are in its sheet
+      const hall = document.querySelector('#esp-host .esp-gwt');
+      const badge = hall && (hall.querySelector('.esp-gwt-f .esp-gwb.info') || {}).textContent;
+      if (hall) espGwOpen(hall.dataset.gw, 'firmware');
+      const sh = document.querySelector('#esp-sheet .esp-sh-box');
+      const res = {rows: rows.map(r => r.querySelector('.espfw-v b').textContent + ' ' + r.querySelector('.espfw-chip').textContent),
               on: rows.map(r => r.querySelector('.espfw-on').textContent), head: s.querySelector('.espfw-ht span').textContent,
-              badge: hall && (hall.querySelector('.esp-gw-h .espfw-badge') || {}).textContent,
-              fwrow: hall && (hall.querySelector('.espfw-row') || {}).textContent,
-              cfgBtn: !!(hall && hall.querySelector('.esp-cfg-btn'))};
+              badge: badge,
+              fwrow: sh && (sh.querySelector('.espfw-row') || {}).textContent,
+              cfgBtn: !!(sh && sh.querySelector('.esp-cfg-btn'))};
+      return res;
     });
     ok(sec.rows.indexOf('1.0.8 esp32s3') >= 0 && sec.rows.indexOf('1.0.4 esp32c3') >= 0, W + 'the repository rows: ' + sec.rows);
     ok(/install requests ignored/.test(sec.head) && /automatic updates off/.test(sec.head), W + 'the head: ' + sec.head);
@@ -55,14 +60,10 @@ fs.mkdirSync(cfg.shots, {recursive: true});
       ok(/Firmware 1\.0\.7/.test(sec.fwrow || '') && /Update available · 1\.0\.8/.test(sec.fwrow || ''), W + 'the firmware row: ' + sec.fwrow);
     } else ok(!sec.badge && /Firmware 1\.0\.9/.test(sec.fwrow || ''), W + 'after the update: ' + sec.badge + ' ' + sec.fwrow);
     ok(sec.cfgBtn, W + 'no Configure button');
+    // the gateway's sheet on its Firmware section
+    try { await (await p.$('#esp-sheet .esp-sh-box')).screenshot({path: cfg.shots + '/' + vw[2] + '-gateway-card.png'}); } catch (e) { out.said.push('gateway-card: ' + String(e).slice(0, 120)); }
+    await p.evaluate(() => espSheetClose());
     await shot('firmware-section', '#esp-fw-host .espfw');
-    // the gateway's head and its firmware row (the card itself is taller than the window)
-    const clip = await p.evaluate(() => {
-      const c = document.querySelector('#esp-host .esp-gw'); c.scrollIntoView({block: 'start'}); window.scrollBy(0, -10);
-      const a = c.getBoundingClientRect(), r = c.querySelector('.espfw-row').getBoundingClientRect();
-      return {x: a.left - 4, y: a.top - 4, width: a.width + 8, height: r.bottom - a.top + 16};
-    });
-    try { await p.screenshot({path: cfg.shots + '/' + vw[2] + '-gateway-card.png', clip: {x: Math.max(0, clip.x), y: Math.max(0, clip.y), width: clip.width, height: clip.height}}); } catch (e) { out.said.push('gateway-card: ' + String(e).slice(0, 120)); }
     // the overview's gateway card and the devices table carry the badge too
     const badges = await p.evaluate(gw => {
       const st = STATE.status; const g = (st.esp.gateways || []).filter(x => x.id === gw)[0];
@@ -130,7 +131,7 @@ fs.mkdirSync(cfg.shots, {recursive: true});
       await p.click('#zmodal-x');
     }
     // ---- Configuration
-    await p.evaluate(() => { const b = document.querySelector('#esp-host .esp-gw .esp-cfg-btn'); b.scrollIntoView(); b.click(); });
+    await p.evaluate(() => { espGwOpen(document.querySelector('#esp-host .esp-gwt').dataset.gw); document.querySelector('#esp-sheet .esp-cfg-btn').click(); espSheetClose(); });
     await p.waitForSelector('#zmodal .espcfg-tabs', {timeout: 15000});
     await wait(300);
     const tabs = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espcfg-tab')).map(t => t.dataset.tab));
@@ -171,7 +172,7 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     await modalShot('config-bulk');
     await p.click('#zmodal-x');
     // actions, templates
-    await p.evaluate(() => document.querySelector('#esp-host .esp-gw .esp-cfg-btn').click());
+    await p.evaluate(() => { espGwOpen(document.querySelector('#esp-host .esp-gwt').dataset.gw); document.querySelector('#esp-sheet .esp-cfg-btn').click(); espSheetClose(); });
     await p.waitForSelector('#zmodal .espcfg-tabs', {timeout: 15000});
     await p.click('#zmodal .espcfg-tab[data-tab="_actions"]');
     await wait(200);
@@ -188,7 +189,7 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     ok(/https: listening/.test(logl), W + 'the log: ' + logl.slice(0, 80));
     await modalShot('log');
     // the web password, made by the gateway and shown once
-    await p.evaluate(() => document.querySelector('#esp-host .esp-gw .esp-cfg-btn').click());
+    await p.evaluate(() => { espGwOpen(document.querySelector('#esp-host .esp-gwt').dataset.gw); document.querySelector('#esp-sheet .esp-cfg-btn').click(); espSheetClose(); });
     await p.waitForSelector('#zmodal .espcfg-tabs');
     await p.click('#zmodal .espcfg-tab[data-tab="_actions"]');
     await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espcfg-act')).find(x => /Reset web password/.test(x.textContent)).click());
@@ -203,7 +204,7 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     const left = await p.evaluate(pw => document.documentElement.outerHTML.indexOf(pw) >= 0 || JSON.stringify(ESP.d).indexOf(pw) >= 0, pw);
     ok(pw && !left, W + 'the password left in the page after it closed');
     // the factory reset: the name to type (not done)
-    await p.evaluate(() => document.querySelector('#esp-host .esp-gw .esp-cfg-btn').click());
+    await p.evaluate(() => { espGwOpen(document.querySelector('#esp-host .esp-gwt').dataset.gw); document.querySelector('#esp-sheet .esp-cfg-btn').click(); espSheetClose(); });
     await p.waitForSelector('#zmodal .espcfg-tabs');
     await p.click('#zmodal .espcfg-tab[data-tab="_actions"]');
     await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espcfg-act')).find(x => /Factory reset/.test(x.textContent)).click());

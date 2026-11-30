@@ -24,16 +24,19 @@ fs.mkdirSync(cfg.shots, {recursive: true});
       await p.goto(cfg.base + '/');
       await p.waitForFunction(() => window.STATE && STATE.status, null, {timeout: 20000});
       await p.evaluate(() => { showTab('control'); showControlSection('dev-devices'); });
-      await p.waitForSelector('.esp-gw .esp-rmode', {timeout: 20000});
+      // (5.62.1) the gateway is a tile; its radio mode is in its sheet's Radio section
+      await p.waitForFunction(() => document.querySelector('#esp-host .esp-gwt') && ((ESP.d || {}).gateways || []).some((g) => g.radio_mode), null, {timeout: 20000});
+      await p.evaluate(() => espGwOpen(ESP.d.gateways.filter((g) => g.radio_mode)[0].id, 'radio'));
+      await p.waitForSelector('#esp-sheet .esp-rmode', {timeout: 20000});
       await p.evaluate(() => Array.from(document.querySelectorAll('body *')).forEach((x) => {
         const c = getComputedStyle(x).position;
-        if ((c === 'sticky' || c === 'fixed') && !x.closest('#zmodal') && x.id !== 'toast') x.style.position = 'static';
+        if ((c === 'sticky' || c === 'fixed') && !x.closest('#zmodal') && !x.closest('#esp-sheet') && x.id !== 'toast') x.style.position = 'static';
       }));
-      const blk = await p.$('.esp-gw .esp-rmode');
+      const blk = await p.$('#esp-sheet .esp-rmode');
       await blk.scrollIntoViewIfNeeded();
       await blk.screenshot({path: cfg.shots + '/zigmon-radio-mode-' + vw[2] + '.png'});
       const t = await p.evaluate(() => {
-        const e = document.querySelector('.esp-gw .esp-rmode');
+        const e = document.querySelector('#esp-sheet .esp-rmode');
         return {text: e.innerText, wide: e.scrollWidth > e.clientWidth + 1 || document.documentElement.scrollWidth > window.innerWidth + 1,
                 code: (e.querySelector('.esp-rmode-addr code') || {}).textContent, pre: (e.querySelector('pre') || {}).textContent};
       });
@@ -42,7 +45,7 @@ fs.mkdirSync(cfg.shots, {recursive: true});
       ok(t.text.includes('192.0.2.10 since') && t.text.includes('Zigbee coordinator'), W + 'the client and the mode');
       ok(!t.wide, W + 'the block is wider than the page');
       // the switch dialog: its warning, REPLACE asked for (nothing sent without it)
-      await p.evaluate(() => Array.from(document.querySelectorAll('.esp-rmode .btn')).find((x) => x.textContent.includes('Switch mode')).click());
+      await p.evaluate(() => Array.from(document.querySelectorAll('#esp-sheet .esp-rmode .btn')).find((x) => x.textContent.includes('Switch mode')).click());
       await p.waitForSelector('#zmodal:not([hidden]) select', {timeout: 5000});
       await p.waitForTimeout(200);
       const m = await p.$('#zmodal .box');
@@ -107,7 +110,7 @@ fs.mkdirSync(cfg.shots, {recursive: true});
       ok(await p.evaluate(() => !document.querySelector('#zmodal').hidden), W + 'the dialog closed without REPLACE');
       await p.evaluate(() => closeZModal());
       // Configure → EFR32 radio: the radio mode block first
-      await p.evaluate(() => Array.from(document.querySelectorAll('.esp-gw .esp-cfg-btn')).find((x) => !x.disabled).click());
+      await p.evaluate(() => Array.from(document.querySelectorAll('#esp-sheet .esp-cfg-btn')).find((x) => !x.disabled).click());
       await p.waitForSelector('#zmodal .espcfg-tab', {timeout: 15000});
       await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espcfg-tab')).find((x) => x.dataset.tab === 'efr32radio').click());
       await p.waitForSelector('#zmodal .esp-rmode.in-cfg', {timeout: 5000});
