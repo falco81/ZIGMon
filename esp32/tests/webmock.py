@@ -70,6 +70,7 @@ import mockesp  # noqa: E402  the marker and image checks, as ZIGMon's fake gate
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import webmock_generic as gen  # noqa: E402  (1.3) GPIO, I2C, 1-Wire, local rules, Wi-Fi networks, health, backup
 import webmock_efr32  # noqa: E402  (EFR32) the efr32radio module
+import webmock_efr32modes  # noqa: E402  (1.3.1) the radio images' source
 import webmock_wifisniff  # noqa: E402  (1.3.0) the Wi-Fi mode and the Wi-Fi sniffer
 import webmock_blehid  # noqa: E402  (PROTOCOL.md 19) the Bluetooth remote
 WEB = Path(os.environ.get('WEB_DIR') or Path(__file__).resolve().parent.parent / 'ZigmonGateway' / 'web').resolve()
@@ -399,6 +400,12 @@ if MODE == 'fw-github':
     GH['latest'] = dict(GH_NEWER, offer='newer', checked_at=NOW() - 600, checked_ago=600)
 if MODE == 'fw-github-error':
     GH.update(error='firmware.json is not signed by the ZIGMon release key: refused', error_at=NOW() - 40)
+# (1.3.1) the EFR32 states: updates from GitHub on (their radio page lists the signed release's images); the radio images'
+# own source (github_radio_url, "" the gateway's) shared with webmock_efr32 / webmock_efr32modes
+if MODE in webmock_efr32.MODES:
+    GH['enabled'] = True
+GH['radio_url'] = ''
+webmock_efr32modes.GH = GH
 
 
 def gh_status():
@@ -439,6 +446,14 @@ def gh_api(p, body):
             if not re.match(r'^https://[^/@\s]+/\S*/$', u):
                 return 400, {'ok': False, 'error': 'github_url: it must start with https:// and end with /'}
             GH['url'], GH['latest'] = u, None
+        if 'github_radio_url' in body:            # (1.3.1) the radio images' own source: "" / "default" the gateway's
+            u = body['github_radio_url']
+            if not isinstance(u, str):
+                return 400, {'ok': False, 'error': 'github_radio_url: a URL'}
+            u = '' if u in ('', 'default') else u
+            if u and (not re.match(r'^https://[^/@\s?#]+/[^\s?#]*/$', u) or len(u) > 160):
+                return 400, {'ok': False, 'error': 'github_radio_url: it must start with https:// and end with /'}
+            GH['radio_url'] = u
         return 200, dict(gh_status(), ok=True)
     if p in ('/check', '/install'):
         if not GH['enabled']:

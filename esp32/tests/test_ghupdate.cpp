@@ -122,6 +122,23 @@ static void testUrl() {
   CHECK_STR(out, "raw.githubusercontent.com");
   gh::urlHost("https://h.example:8443/x/", out, sizeof out);
   CHECK_STR(out, "h.example");
+  // (1.3.1) the radio images' own source: "" / "default" follows the gateway's, else checked as the gateway's is
+  char r[gh::URL_MAX + 1];
+  CHECK(gh::radioUrlAsked("https://fork.example/zigmon/dist/", r, sizeof r) == nullptr);
+  CHECK_STR(r, "https://fork.example/zigmon/dist/");
+  CHECK_STR(gh::radioSource(gh::DEFAULT_URL, r), "https://fork.example/zigmon/dist/");      // used for the radio's check
+  CHECK(gh::radioUrlAsked("default", r, sizeof r) == nullptr);
+  CHECK_STR(r, "");
+  CHECK(gh::radioUrlAsked("", r, sizeof r) == nullptr);
+  CHECK_STR(r, "");
+  CHECK_STR(gh::radioSource("https://gw.example/dist/", r), "https://gw.example/dist/");    // none: the gateway's source
+  CHECK_STR(gh::radioSource("https://gw.example/dist/", nullptr), "https://gw.example/dist/");
+  CHECK(gh::radioUrlAsked("http://fork.example/dist/", r, sizeof r) != nullptr);             // https only
+  CHECK_STR(r, "");
+  CHECK(gh::radioUrlAsked("https://fork.example/dist", r, sizeof r) != nullptr);             // a folder: ends in /
+  CHECK(gh::radioUrlAsked("https://u:p@fork.example/dist/", r, sizeof r) != nullptr);
+  CHECK(gh::radioUrlAsked(longUrl.c_str(), r, sizeof r) != nullptr);
+  CHECK_STR(gh::radioSource("https://gw.example/dist/", "http://bad.example/"), "https://gw.example/dist/");  // never a bad one
 }
 
 static const char* M_OK =

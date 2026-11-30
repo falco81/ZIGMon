@@ -132,11 +132,13 @@ class Efr:
                            'sha256': 'ab' * 32}, {'version': '1.0.0', 'target': 'efr32mg26', 'board': 'slzb-06mg26u', 'size': 81924,
                                                   'sha256': '87b505bf5e63f392dd414ffc1447390a45438d3a3eaef62097b7dca9f0998efd'}],
                 'request': getattr(self, 'request', None),
-                'github': {'enabled': True, 'url': 'https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/', 'available': True,
+                'github': {**webmock_efr32modes.gh_source(), 'available': True,
                            'state': 'idle', 'busy': False, 'target': 'efr32mg26', 'board': 'slzb-06mg26u',
                            'latest': {'release': '1.3.0', 'for_this_board': True, 'version': '1.0.1', 'size': 84368,
                                       'sha256': 'fd0155d212cf539f6661743ec59a2215a2775e7748c1cd598e58d9e4f5e3be27',
-                                      'file': 'zigmon-radio-1.0.1.gbl', 'checked_at': int(time.time()) - 300, 'checked_ago': 300}}}
+                                      'file': 'zigmon-radio-1.0.1.gbl', 'checked_at': int(getattr(self, 'gh_at', time.time() - 300)),
+                                      'checked_ago': int(time.time() - getattr(self, 'gh_at', time.time() - 300))}},
+                'checks': list(webmock_efr32modes.CHECKS)}
 
     def spectrum(self):
         if self.state == 'ready' and self.settings['spectrum']:
@@ -256,6 +258,12 @@ class Efr:
             return self.rm.router_post(p[16:], body)
         if p == '/m/efr32radio/x/fw':            # (1.3.0) the Radio firmware card
             return 200, dict(self.fw(), ok=True)
+        if p == '/m/efr32radio/x/fw_github_check':   # (1.3.1) one check: ZIGMon radio's build and every pinned image, from the radio's source
+            if not webmock_efr32modes.gh_source()['enabled']:
+                return 409, {'ok': False, 'error': 'updates from GitHub are off: switch them on first (Firmware, Updates from GitHub)'}
+            webmock_efr32modes.CHECKS.append(webmock_efr32modes.gh_source()['url'])
+            self.gh_at = time.time()
+            return 202, dict(self.fw(), ok=True)
         if p in ('/m/efr32radio/x/fw_request', '/m/efr32radio/x/fw_request_cancel'):
             self.request = {'version': body.get('version'), 'at': int(time.time()), 'by': 'web'} if p.endswith('fw_request') else None
             return 200, dict(self.fw(), ok=True)

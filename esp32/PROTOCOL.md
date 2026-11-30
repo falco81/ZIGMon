@@ -1186,7 +1186,14 @@ SHA-256 `firmware.json` names, and an image must carry the marker of that versio
    - `POST /api/fw/github/check` `{}`, `POST /api/fw/github/install` `{"downgrade":bool}` → the same
      object; the work goes on in the background (follow it with `GET`). 409 when off, busy, without
      Wi-Fi or with the clock not set.
-   - `POST /api/fw/github/settings` `{"github"?:bool,"github_url"?:"..."}`.
+   - `POST /api/fw/github/settings` `{"github"?:bool,"github_url"?:"...","github_radio_url"?:"..."}`.
+     (Firmware 1.3.1) `github_radio_url`: the radio images' own source (the EFR32 page's Images from GitHub: ZIGMon
+     radio's build and the modes' pinned images, `radio_third_party`), checked as `github_url` (`https://`, ending in
+     `/`); `""` or `"default"` follows `github_url`. The web UI's only (not a field of the `updates` section, so ZIGMon
+     cannot set it); NVS `zgw_gh/rurl`. Its firmware.json must still be signed by the release key and every image match
+     its pin. The EFR32 module's `fw` and `mode` answers say it in `github.url` (the one used), `github.radio_url`,
+     `github.gateway_url`, `github.default_url`; its `fw_github_check` looks at ZIGMon radio's build and every pinned
+     image of the same release in one job. CLI: `fw github radio-url <https://.../>|default`.
    An install writes through the same OTA writer as 10.2: `GET /firmware`'s `update.by` (and
    `last.msg`) say `"github"` for it; the trial and the rollback are the same. Redirects are not
    followed; one TLS connection at a time, verified against the core's certificate bundle.

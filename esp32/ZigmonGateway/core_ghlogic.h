@@ -40,6 +40,12 @@ const char* urlProblem(const char* url);
 bool joinUrl(const char* base, const char* file, char* out, size_t cap);
 // The host of an https:// URL into out ("" when there is none).
 void urlHost(const char* url, char* out, size_t cap);
+// (1.3.1) the radio images' own source (the EFR32 page's "Images from GitHub"): "" follows the gateway's own source
+// (gwUrl), else radioUrl. Whatever it is, firmware.json from it must be signed by the release key, its images exactly as pinned.
+const char* radioSource(const char* gwUrl, const char* radioUrl);
+// (1.3.1) a radio source as asked: "" or "default" -> "" (the gateway's source), else checked as urlProblem: nullptr and
+// the value to keep in out, or why (out "").
+const char* radioUrlAsked(const char* in, char* out, size_t cap);
 
 struct Build {
   char chip[12];
