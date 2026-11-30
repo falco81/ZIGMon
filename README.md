@@ -74,6 +74,15 @@ on a port of its own, exactly as upsmon did.
 is open for joining, and the events it publishes (join, leave, interview,
 rename).
 
+**Spot electricity prices**, optionally (off until an administrator switches
+it on under Control → Automation → Spot prices): the Czech day-ahead market
+prices from OTE (quarter-hours, or hours for the days before October 2025) in
+CZK/kWh at the Czech National Bank's EUR rate, with distribution fees and VAT
+added for display. Plugs such as a water heater or a car charger can run N
+hours a day in the cheapest quarter-hours of a window (22:00–06:00, or the
+whole day), in one block or wherever the cheap ones are, optionally only below
+a price, with a fixed start when the prices do not come.
+
 ## Why it is built this way
 
 **Readings are rows, not columns.** `(device, key, value)` rather than a fixed

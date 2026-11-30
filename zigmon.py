@@ -21117,7 +21117,839 @@ class BleRemotes(object):
         return self._deck_said(inst, mine, item['id'], item, words)
 
 
-class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
+# ============================================================================
+# Spot electricity prices (OTE day-ahead market) and the cheap-hours plugs.
+# Self-contained: the module-level helpers below are pure (parsing, time,
+# planning) and SpotPrices is mixed into the Daemon. Off by default - while it
+# is off nothing here runs and nothing is fetched.
+#
+# Where the prices come from (plain GET, no cookies, nothing of the house sent):
+#   OTE, a.s. - the Czech day-ahead market ("denní trh"), the JSON behind the
+#   chart on the market's results page:
+#     https://www.ote-cr.cz/cs/kratkodobe-trhy/elektrina/denni-trh/@@chart-data?report_date=YYYY-MM-DD
+#   It answers {"axis": {...}, "data": {"dataLine": [{"title": "Množství (MWh)",
+#   "point": [{"x": "1", "y": 1234.5}, ...]}, {"title": "Cena (EUR/MWh)", "point":
+#   [...]}]}, "graph": {...}}: one point per period of the delivery day, x the
+#   period's number from 1. Since 1 Oct 2025 the market trades quarter-hours,
+#   96 periods a day (92 / 100 on the days the clocks change); before that 24
+#   hours (23 / 25). Both are read; a reference hourly line beside the 15-min
+#   one is passed over. Tomorrow's results appear after the auction, about
+#   12:45-13:00 CET; an empty "dataLine" (or no price points) means not yet.
+#   ČNB - the daily exchange rates, a text file:
+#     https://www.cnb.cz/cs/financni-trhy/devizovy-trh/kurzy-devizoveho-trhu/kurzy-devizoveho-trhu/denni_kurz.txt?date=DD.MM.YYYY
+#   "28.11.2025 #230\nzemě|měna|množství|kód|kurz\n...\nEMU|euro|1|EUR|24,195\n...",
+#   the rate of that day or of the last working day before it.
+# ============================================================================
+SPOT_OTE_URL = ('https://www.ote-cr.cz/cs/kratkodobe-trhy/elektrina/denni-trh/@@chart-data'
+                '?report_date=%s')
+SPOT_CNB_URL = ('https://www.cnb.cz/cs/financni-trhy/devizovy-trh/kurzy-devizoveho-trhu/'
+                'kurzy-devizoveho-trhu/denni_kurz.txt?date=%s')
+SPOT_SLOT_S = 900                          # planning is done in quarter-hours, whatever the market's period
+SPOT_PUBLISH_FROM_MIN = 13 * 60            # tomorrow's prices are looked for from 13:00 local time...
+SPOT_GIVE_UP_MIN = 16 * 60                 # ...and not after 16:00 (then again at midnight, as "today")
+SPOT_BACKOFF_S = (300, 600, 1200, 1800)    # between tries: 5, 10, 20, then every 30 minutes
+SPOT_TIMEOUT_S = 15                        # one request; on the fetch thread, never on the beat
+SPOT_ANSWER_MOST = 2 * 1024 * 1024
+SPOT_ENTRIES_MOST = 20
+SPOT_KEEP_DAYS = 3
+
+
+class SpotNotYet(ValueError):
+    """OTE answered, but the day's results are not published yet."""
+
+
+def spot_http_get(url, timeout=SPOT_TIMEOUT_S):
+    """The bytes at an https:// address: a plain GET with an honest User-Agent and no cookies,
+    through Control - Proxy when one is set for the new versions (the same switch as the other
+    fetches zigmon makes for itself). Tests put a fake in its place."""
+    import urllib.request
+    if not str(url).startswith('https://'):
+        raise ValueError('only https:// addresses are asked')
+    req = urllib.request.Request(url, headers={'User-Agent': 'zigmon/%s (+spot prices)' % __version__,
+                                               'Accept': 'application/json, text/plain, */*'})
+    with web_open(req, timeout=timeout, context=ssl.create_default_context(), purpose='updates') as r:
+        if not str(r.geturl()).startswith('https://'):
+            raise ValueError('it was sent on to an address that is not https')
+        data = r.read(SPOT_ANSWER_MOST + 1)
+        if len(data) > SPOT_ANSWER_MOST:
+            raise ValueError('the answer is bigger than %d MB' % (SPOT_ANSWER_MOST >> 20))
+        return data
+
+
+def spot_day_of(ts):
+    return time.strftime('%Y-%m-%d', time.localtime(ts))
+
+
+def spot_day_add(day, n):
+    return (datetime.strptime(day, '%Y-%m-%d') + timedelta(days=n)).strftime('%Y-%m-%d')
+
+
+def spot_at(day, hhmm='00:00'):
+    """The moment of a wall-clock time on a local day (the machine's time zone, Prague's)."""
+    y, m, d = (int(x) for x in day.split('-'))
+    mins = hhmm_minutes(hhmm)
+    return time.mktime((y, m, d, mins // 60, mins % 60, 0, 0, 0, -1))
+
+
+def spot_day_seconds(day):
+    """How long a local day is: 86400, or 82800 / 90000 on the days the clocks change."""
+    return int(round(spot_at(spot_day_add(day, 1)) - spot_at(day)))
+
+
+def _spot_number(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if math.isfinite(v) else None
+    text = str(v or '').strip().replace(' ', '').replace(' ', '').replace(',', '.')
+    try:
+        f = float(text)
+    except ValueError:
+        return None
+    return f if math.isfinite(f) else None
+
+
+def spot_parse_ote(data, day):
+    """OTE's chart data for one delivery day -> {'period': 900|3600, 'eur': [EUR/MWh or None, ...]}.
+
+    Tolerant of what may move: the price line is found by its title (Cena / Price and EUR), the
+    points by "x" (a period number, or anything else in the order given), numbers as numbers or
+    as text with a decimal comma. The count must fit the day (23/24/25 hours or 92/96/100
+    quarters); SpotNotYet when there is nothing yet, ValueError when it does not read."""
+    try:
+        doc = json.loads(data.decode('utf-8-sig') if isinstance(data, (bytes, bytearray)) else data)
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError('the OTE answer is not JSON')
+    lines = None
+    if isinstance(doc, dict):
+        lines = (doc.get('data') or {}).get('dataLine') if isinstance(doc.get('data'), dict) else None
+        if lines is None:
+            lines = doc.get('dataLine')
+    if not isinstance(lines, list):
+        raise ValueError('the OTE answer has no data lines')
+    day_s = spot_day_seconds(day)
+    fits = {day_s // 900: 900, day_s // 3600: 3600}
+    found = []
+    for line in lines:
+        if not isinstance(line, dict):
+            continue
+        title = str(line.get('title') or line.get('tooltip') or '').lower()
+        if not (('cena' in title or 'price' in title) and 'eur' in title):
+            continue
+        points = line.get('point') if isinstance(line.get('point'), list) else []
+        pts = [p for p in points if isinstance(p, dict)]
+        if not pts:
+            continue
+        xs = [_spot_number(p.get('x')) for p in pts]
+        if all(x is not None and x == int(x) and x >= 1 for x in xs):
+            n = int(max(xs))
+            values = [None] * n
+            for x, p in zip(xs, pts):
+                values[int(x) - 1] = _spot_number(p.get('y'))
+        else:
+            values = [_spot_number(p.get('y')) for p in pts]
+        ref = 'ref' in title or '60' in title or 'hod' in title or 'hour' in title
+        found.append((len(values), ref, values))
+    if not found:
+        raise SpotNotYet('OTE has no prices for %s yet' % day)
+    # the quarter-hours first, then the hours; a reference line only when it is all there is
+    found.sort(key=lambda f: (fits.get(f[0]) != 900, fits.get(f[0]) != 3600, f[1]))
+    n, _, values = found[0]
+    if n not in fits:
+        raise ValueError('OTE gave %d prices for %s, which is neither its hours nor its quarter-hours' % (n, day))
+    if all(v is None for v in values):
+        raise SpotNotYet('OTE has no prices for %s yet' % day)
+    return {'period': fits[n], 'eur': values}
+
+
+def spot_parse_cnb(data):
+    """ČNB's daily rates -> CZK for one EUR (the line "EMU|euro|1|EUR|24,195")."""
+    if isinstance(data, (bytes, bytearray)):
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            text = data.decode('cp1250', 'replace')
+    else:
+        text = str(data)
+    for line in text.splitlines():
+        cols = [c.strip() for c in line.split('|')]
+        if len(cols) >= 5 and cols[3].upper() == 'EUR':
+            amount, rate = _spot_number(cols[2]), _spot_number(cols[4])
+            if amount and rate and 5 < rate / amount < 100:
+                return round(rate / amount, 4)
+    raise ValueError('the ČNB rates have no EUR line')
+
+
+def spot_czk_kwh(eur_mwh, rate):
+    return None if eur_mwh is None else eur_mwh * rate / 1000.0
+
+
+def spot_final(spot_czk, fees, vat):
+    """The price as shown: spot + distribution and fees, then VAT."""
+    return None if spot_czk is None else (spot_czk + fees) * (1 + vat / 100.0)
+
+
+def spot_slots(record, day):
+    """A day's record as quarter-hour slots [(start, spot CZK/kWh or None)] - an hourly price
+    stands for its four quarters. Each period counted on from local midnight, so the days the
+    clocks change come out right (02:00-03:00 twice in October, not at all in March)."""
+    if not record:
+        return []
+    start, period, rate = spot_at(day), int(record.get('period') or 900), float(record.get('rate') or 0)
+    out = []
+    for i, eur in enumerate(record.get('eur') or []):
+        for q in range(period // SPOT_SLOT_S):
+            out.append((start + i * period + q * SPOT_SLOT_S, spot_czk_kwh(eur, rate) if rate else None))
+    return out
+
+
+def spot_window(day, frm, to):
+    """(start, end) of a window that opens on `day`: 22:00-06:00 ends the next morning, and the
+    same time twice is the whole day."""
+    ws = spot_at(day, frm)
+    we = spot_at(day if hhmm_minutes(to) > hhmm_minutes(frm) else spot_day_add(day, 1), to)
+    return ws, we
+
+
+def spot_runs(starts):
+    """Quarter-hour starts -> [[start, end], ...] with the neighbours joined."""
+    runs = []
+    for s in sorted(starts):
+        if runs and runs[-1][1] == s:
+            runs[-1][1] = s + SPOT_SLOT_S
+        else:
+            runs.append([s, s + SPOT_SLOT_S])
+    return runs
+
+
+def spot_plan(slots, ws, we, hours, contiguous=False, cap=None, price=lambda p: p):
+    """The cheapest quarter-hours of [ws, we): {'runs', 'avg', 'slots', 'note'}, or None when the
+    prices do not cover the window (the caller falls back to the fixed start).
+
+    slots: [(start, spot)]; price(spot) is the price as shown, which the cap and the average use
+    (fees and VAT are one constant and one factor, so the order is the spot price's own).
+    Scattered: the n cheapest under the cap, fewer when fewer are under it. Contiguous: the
+    cheapest block of n quarter-hours in a row, every one of them under the cap - or none."""
+    inside = sorted((s, p) for s, p in slots if ws <= s and s + SPOT_SLOT_S <= we)
+    if len(inside) < int(round((we - ws) / SPOT_SLOT_S)) or not inside:
+        return None
+    known = [(s, price(p)) for s, p in inside if p is not None]
+    n = max(0, int(math.ceil(float(hours) * 3600 / SPOT_SLOT_S - 1e-9)))
+    if n == 0:
+        return {'runs': [], 'avg': None, 'slots': 0, 'note': 'nothing asked'}
+    ok = lambda v: cap is None or v < cap
+    note = ''
+    if contiguous:
+        best = None
+        for i in range(0, len(known) - n + 1):
+            first, last = known[i][0], known[i + n - 1][0]
+            if last - first != (n - 1) * SPOT_SLOT_S:
+                continue                          # a hole (a price missing) inside the block
+            block = known[i:i + n]
+            if not all(ok(v) for _, v in block):
+                continue
+            total = sum(v for _, v in block)
+            if best is None or total < best[0] - 1e-12:
+                best = (total, block)
+        chosen = best[1] if best else []
+        if not chosen:
+            note = 'no block of %s under the price limit' % spot_human_hours(n * SPOT_SLOT_S) if cap is not None \
+                else 'not enough prices in the window'
+    else:
+        cheap = sorted(known, key=lambda x: (x[1], x[0]))
+        chosen = [x for x in cheap if ok(x[1])][:n]
+        if len(chosen) < n and cap is not None:
+            note = 'only %s under the price limit' % spot_human_hours(len(chosen) * SPOT_SLOT_S)
+    runs = spot_runs([s for s, _ in chosen])
+    avg = round(sum(v for _, v in chosen) / len(chosen), 4) if chosen else None
+    return {'runs': runs, 'avg': avg, 'slots': len(chosen), 'note': note}
+
+
+def spot_fallback(ws, we, hours, at=''):
+    """The fixed start used when there are no prices: the first `at` inside the window (its start
+    when there is none), for the hours asked, never past the window's end."""
+    start = ws
+    if at:
+        try:
+            day = spot_day_of(ws)
+            for d in (day, spot_day_add(day, 1)):
+                t = spot_at(d, at)
+                if ws <= t < we:
+                    start = t
+                    break
+        except (ValueError, TypeError):
+            start = ws
+    end = min(we, start + int(round(float(hours) * 3600 / SPOT_SLOT_S)) * SPOT_SLOT_S)
+    return [[start, end]] if end > start else []
+
+
+def spot_human_hours(seconds):
+    m = int(round(seconds / 60.0))
+    return ('%d h %02d min' % (m // 60, m % 60)) if m % 60 else '%d h' % (m // 60)
+
+
+class SpotPrices(object):
+    """The spot prices and the cheap-hours plugs, mixed into the Daemon.
+
+    Kept in the database's meta (on disk, in every backup): spot_config (the switch, fees, VAT,
+    the entries), spot_prices (EUR/MWh by delivery day, with the rate used), spot_rates (ČNB's
+    rate by day) and spot_plans (the plan of each entry's window, with what has been switched).
+    The beat costs one comparison while nothing is due: the next moment anything can happen
+    (a switch at a run's edge, a fetch, a window opening) is worked out when something changes,
+    and the planning is done only then. The fetches run on a thread of their own."""
+
+    SPOT_FIELDS = ('target', 'hours', 'from', 'to', 'cap', 'contiguous', 'fallback_at', 'enabled')
+
+    # -- the settings ---------------------------------------------------------
+    def spot_config(self):
+        got = getattr(self, '_spot_cfg', None)
+        if got is None:
+            try:
+                got = json.loads(self.store.get_meta('spot_config') or '{}')
+            except ValueError:
+                got = {}
+            if not isinstance(got, dict):
+                got = {}
+            got.setdefault('enabled', False)
+            got.setdefault('fees_kwh', 0.0)
+            got.setdefault('vat_pct', 21.0)
+            got.setdefault('entries', [])
+            self._spot_cfg = got
+        return got
+
+    def spot_enabled(self):
+        return bool(self.spot_config().get('enabled'))
+
+    def _spot_meta(self, key):
+        cache = self.__dict__.setdefault('_spot_cache', {})
+        if key not in cache:
+            try:
+                got = json.loads(self.store.get_meta(key) or '{}')
+            except ValueError:
+                got = {}
+            cache[key] = got if isinstance(got, dict) else {}
+        return cache[key]
+
+    def _spot_put(self, key, value):
+        self.__dict__.setdefault('_spot_cache', {})[key] = value
+        self.store.set_meta(key, json.dumps(value, sort_keys=True))
+
+    def spot_valid_target(self, spec):
+        """A socket, a light or a Zigbee switch - something that is on or off."""
+        spec = str(spec or '').strip()
+        if not spec or spec in ('*', '*lights') or self._valid_target(spec) is None:
+            return None
+        got = self._binding_targets(spec)
+        if len(got) != 1 or got[0][0] not in ('plug', 'zb'):
+            return None
+        if got[0][0] == 'plug':
+            return got[0][1].name
+        return spec
+
+    def spot_save(self, body, by=''):
+        """Settings - Spot prices saved: the switch, fees, VAT and the entries, checked."""
+        cfg = dict(self.spot_config())
+        if 'enabled' in body:
+            cfg['enabled'] = bool(body.get('enabled'))
+        for key, low, high in (('fees_kwh', -10.0, 100.0), ('vat_pct', 0.0, 50.0)):
+            if key in body:
+                v = _spot_number(body.get(key)) if body.get(key) not in (None, '') else 0.0
+                if v is None or not low <= v <= high:
+                    raise ValueError('%s must be a number between %g and %g' % (key, low, high))
+                cfg[key] = v
+        if 'entries' in body:
+            given = body.get('entries')
+            if not isinstance(given, list) or len(given) > SPOT_ENTRIES_MOST:
+                raise ValueError('at most %d cheap-hours entries' % SPOT_ENTRIES_MOST)
+            clean = []
+            for i, e in enumerate(given):
+                if not isinstance(e, dict):
+                    continue
+                n = i + 1
+                target = self.spot_valid_target(e.get('target'))
+                if target is None:
+                    raise ValueError('entry %d: choose a socket, a light or a switch' % n)
+                hours = _spot_number(e.get('hours'))
+                if hours is None or not 0.25 <= hours <= 24 or abs(hours * 4 - round(hours * 4)) > 1e-6:
+                    raise ValueError('entry %d: hours are 0.25 to 24, in quarters of an hour' % n)
+                times = {}
+                for k, default in (('from', '00:00'), ('to', '00:00'), ('fallback_at', '')):
+                    t = str(e.get(k) if e.get(k) is not None else default).strip()
+                    if t == '' and k == 'fallback_at':
+                        times[k] = ''
+                        continue
+                    if not re.match(r'^([01]?\d|2[0-3]):(00|15|30|45)$', t):
+                        raise ValueError('entry %d: %s must be a time on the quarter-hour, like 22:00' % (n, k))
+                    times[k] = '%02d:%02d' % divmod(hhmm_minutes(t), 60)
+                ws, we = spot_window('2026-01-15', times['from'], times['to'])
+                if hours * 3600 > we - ws + 1:
+                    raise ValueError('entry %d: %s does not fit in a window of %s' % (n, spot_human_hours(hours * 3600),
+                                                                                     spot_human_hours(we - ws)))
+                cap = e.get('cap')
+                if cap in (None, ''):
+                    cap = None
+                else:
+                    cap = _spot_number(cap)
+                    if cap is None or not -100 <= cap <= 1000:
+                        raise ValueError('entry %d: the price limit is a number of CZK/kWh' % n)
+                eid = str(e.get('id') or '')
+                if not re.match(r'^[a-f0-9]{8}$', eid) or any(x['id'] == eid for x in clean):
+                    eid = secrets.token_hex(4)
+                clean.append({'id': eid, 'target': target, 'hours': hours, 'from': times['from'], 'to': times['to'],
+                              'cap': cap, 'contiguous': bool(e.get('contiguous')),
+                              'fallback_at': times['fallback_at'], 'enabled': e.get('enabled', True) is not False})
+            cfg['entries'] = clean
+        was_on = self.spot_enabled()
+        self._spot_cfg = cfg
+        self.store.set_meta('spot_config', json.dumps(cfg, sort_keys=True))
+        if was_on != cfg['enabled']:
+            self.store.add_event('audit', 'spot prices switched %s%s' % ('on' if cfg['enabled'] else 'off',
+                                                                         (' by %s' % by) if by else ''), 'info')
+        self.spot_wake()
+        return cfg
+
+    # -- the beat -------------------------------------------------------------
+    def spot_wake(self):
+        """Something changed (prices, settings): look again on the next beat."""
+        self._spot_next = 0.0
+
+    def spot_beat(self):
+        """On the clock's beat: nothing when the feature is off, one comparison while nothing is due."""
+        cfg = getattr(self, '_spot_cfg', None)
+        if cfg is None:
+            cfg = self.spot_config()
+        if not cfg.get('enabled'):
+            return
+        now = time.time()
+        if now < getattr(self, '_spot_next', 0.0):
+            return
+        self.spot_tick(now)
+
+    def spot_tick(self, now=None, fetch_inline=False):
+        """Everything that is due: a fetch started, the plans made, the switches at the edges; then
+        the next moment anything can be due is written down."""
+        now = time.time() if now is None else now
+        if not self.spot_enabled():
+            return
+        due = self.spot_fetch_due(now)
+        if due:
+            if fetch_inline:
+                for day in due:
+                    self.spot_fetch(day, now)
+            elif not getattr(self, '_spot_busy', False):
+                self._spot_busy = True
+                threading.Thread(target=self._spot_fetch_thread, args=(due,), name='spot-prices', daemon=True).start()
+        self.spot_plan_all(now)
+        self.spot_switch(now)
+        self._spot_next = self.spot_next_due(now)
+
+    def _spot_fetch_thread(self, days):
+        try:
+            for day in days:
+                self.spot_fetch(day)
+        except Exception as e:                       # noqa: BLE001
+            log('spot prices: %s' % e, 'warn')
+        finally:
+            self._spot_busy = False
+            self.spot_wake()
+
+    # -- fetching -------------------------------------------------------------
+    def _spot_try(self):
+        return self.__dict__.setdefault('_spot_tries', {})
+
+    def spot_fetch_due(self, now):
+        """The delivery days to ask OTE for now: today when it is missing (at the start, after a
+        restart that found nothing kept), tomorrow from 13:00 until 16:00 - each with its tries
+        spaced out, tomorrow's given up for the day at 16:00."""
+        prices = self._spot_meta('spot_prices')
+        today = spot_day_of(now)
+        tomorrow = spot_day_add(today, 1)
+        minute = (now - spot_at(today)) / 60.0
+        out = []
+        force, self._spot_force = getattr(self, '_spot_force', False), False
+        for day in (today, tomorrow):
+            if day in prices:
+                continue
+            t = self._spot_try().get(day) or {}
+            if day == tomorrow:
+                if minute < SPOT_PUBLISH_FROM_MIN:
+                    continue
+                if minute >= SPOT_GIVE_UP_MIN and not force:
+                    if not t.get('gave_up'):
+                        t['gave_up'] = True
+                        self._spot_try()[day] = t
+                        log('spot prices: no prices for %s by %02d:00 - given up until midnight; the plans for '
+                            'that day use their fixed start' % (day, SPOT_GIVE_UP_MIN // 60), 'warn')
+                        self.store.add_event('schedule', 'spot prices for %s did not come by %02d:00 (%s) - '
+                                             'the fixed start is used' % (day, SPOT_GIVE_UP_MIN // 60,
+                                                                          t.get('error') or 'not published'), 'warn')
+                    continue
+            if now < t.get('next', 0):
+                continue
+            out.append(day)
+        return out
+
+    def spot_rate(self, day, now=None):
+        """CZK for one EUR for the prices of a delivery day: ČNB's rate of that day (of today for
+        tomorrow's prices, as tomorrow's rate is not out yet), asked once a day and kept; the last
+        one kept, up to a week old, when ČNB does not answer."""
+        now = time.time() if now is None else now
+        rate_day = min(day, spot_day_of(now))
+        rates = self._spot_meta('spot_rates')
+        if rates.get(rate_day):
+            return float(rates[rate_day]), rate_day
+        try:
+            y, m, d = rate_day.split('-')
+            rate = spot_parse_cnb(spot_http_get(SPOT_CNB_URL % ('%s.%s.%s' % (d, m, y))))
+        except Exception as e:                       # noqa: BLE001
+            old = sorted((k for k in rates if k <= rate_day and k >= spot_day_add(rate_day, -7)), reverse=True)
+            if old:
+                log('spot prices: ČNB did not answer (%s) - the rate of %s is used' % (str(e)[:120], old[0]), 'info')
+                return float(rates[old[0]]), old[0]
+            raise ValueError('no EUR rate from ČNB: %s' % str(e)[:150])
+        rates = dict((k, v) for k, v in rates.items() if k >= spot_day_add(rate_day, -7))
+        rates[rate_day] = rate
+        self._spot_put('spot_rates', rates)
+        return rate, rate_day
+
+    def spot_fetch(self, day, now=None):
+        """One try at a delivery day's prices; True when they are kept. A failure spaces the next
+        try out (5, 10, 20, then every 30 minutes)."""
+        now = time.time() if now is None else now
+        tries = self._spot_try()
+        t = tries.setdefault(day, {})
+        try:
+            got = spot_parse_ote(spot_http_get(SPOT_OTE_URL % day), day)
+            rate, rate_day = self.spot_rate(day, now)
+        except Exception as e:                       # noqa: BLE001
+            n = int(t.get('n', 0))
+            t.update({'n': n + 1, 'next': now + SPOT_BACKOFF_S[min(n, len(SPOT_BACKOFF_S) - 1)],
+                      'error': str(e)[:200], 'at': now})
+            log('spot prices for %s: %s (next try in %d min)' % (day, str(e)[:160], (t['next'] - now) // 60),
+                'info' if isinstance(e, SpotNotYet) else 'warn')
+            return False
+        prices = dict(self._spot_meta('spot_prices'))
+        keep_from = spot_day_add(spot_day_of(now), -(SPOT_KEEP_DAYS - 1))
+        prices = {k: v for k, v in prices.items() if k >= keep_from}
+        prices[day] = {'period': got['period'], 'eur': got['eur'], 'rate': rate, 'rate_day': rate_day,
+                       'at': int(now)}
+        self._spot_put('spot_prices', prices)
+        tries.pop(day, None)
+        self._spot_slot_cache = None
+        log('spot prices for %s: %d %s, EUR at %.3f CZK' % (day, len(got['eur']),
+                                                           'quarter-hours' if got['period'] == 900 else 'hours', rate))
+        self.spot_wake()
+        return True
+
+    # -- prices ---------------------------------------------------------------
+    def spot_all_slots(self):
+        """Every quarter-hour of the days kept: [(start, spot CZK/kWh)], made once per price update."""
+        prices = self._spot_meta('spot_prices')
+        key = tuple(sorted((k, v.get('at')) for k, v in prices.items()))
+        cached = getattr(self, '_spot_slot_cache', None)
+        if cached and cached[0] == key:
+            return cached[1]
+        out = []
+        for day in sorted(prices):
+            out.extend(spot_slots(prices[day], day))
+        self._spot_slot_cache = (key, out)
+        return out
+
+    def spot_price_fn(self):
+        cfg = self.spot_config()
+        fees, vat = float(cfg.get('fees_kwh') or 0), float(cfg.get('vat_pct') or 0)
+        return lambda p: spot_final(p, fees, vat)
+
+    def spot_price_at(self, ts=None):
+        """{'price' (as shown), 'spot' (CZK/kWh), 'start', 'end'} of the slot holding ts, or None."""
+        ts = time.time() if ts is None else ts
+        prices = self._spot_meta('spot_prices')
+        rec = prices.get(spot_day_of(ts))
+        if not rec:
+            return None
+        day = spot_day_of(ts)
+        start, period = spot_at(day), int(rec.get('period') or 900)
+        i = int((ts - start) // period)
+        eur = rec.get('eur') or []
+        if not 0 <= i < len(eur) or eur[i] is None or not rec.get('rate'):
+            return None
+        spot = spot_czk_kwh(eur[i], float(rec['rate']))
+        return {'price': round(self.spot_price_fn()(spot), 4), 'spot': round(spot, 4), 'eur_mwh': eur[i],
+                'start': start + i * period, 'end': start + (i + 1) * period}
+
+    def spot_state(self, now=None):
+        """For the rest of the house (the Stream Deck, the Notifier, later): the price now, today's
+        and tomorrow's slots and the cheap runs planned. {'enabled': False} while it is off."""
+        now = time.time() if now is None else now
+        if not self.spot_enabled():
+            return {'enabled': False}
+        today = spot_day_of(now)
+        fn = self.spot_price_fn()
+        prices = self._spot_meta('spot_prices')
+
+        def day_slots(day):
+            rec = prices.get(day)
+            if not rec:
+                return None
+            start, period, rate = spot_at(day), int(rec.get('period') or 900), float(rec.get('rate') or 0)
+            out = []
+            for i, eur in enumerate(rec.get('eur') or []):
+                spot = spot_czk_kwh(eur, rate) if rate else None
+                out.append({'start': start + i * period, 'end': start + (i + 1) * period, 'eur_mwh': eur,
+                            'spot': None if spot is None else round(spot, 4),
+                            'price': None if spot is None else round(fn(spot), 4)})
+            return out
+        plans = self._spot_meta('spot_plans')
+        cheap = {}
+        for key, plan in sorted(plans.items(), key=lambda kv: kv[1].get('ws', 0)):
+            if plan.get('we', 0) > now:
+                cheap.setdefault(plan['entry'], []).extend([r[0], r[1]] for r in plan.get('runs') or [])
+        return {'enabled': True, 'now': self.spot_price_at(now), 'today': day_slots(today),
+                'tomorrow': day_slots(spot_day_add(today, 1)), 'cheap': cheap, 'unit': 'CZK/kWh'}
+
+    # -- planning -------------------------------------------------------------
+    def _spot_sig(self, e):
+        cfg = self.spot_config()
+        raw = json.dumps([e.get(k) for k in self.SPOT_FIELDS] + [cfg.get('fees_kwh'), cfg.get('vat_pct')])
+        return hashlib.sha1(raw.encode()).hexdigest()[:12]
+
+    def spot_plan_all(self, now):
+        """The plan of each entry's window, today's and tomorrow's (and yesterday's while it is still
+        open): made from the prices once they cover the window, or with the fixed start once the
+        window has opened without them. A plan is made again only when its entry changed, or when
+        it was a fixed start and the prices came before the window opened."""
+        cfg = self.spot_config()
+        plans = dict(self._spot_meta('spot_plans'))
+        changed = False
+        entries = {e['id']: e for e in cfg.get('entries') or []}
+        slots = None
+        today = spot_day_of(now)
+        live = set()
+        for e in entries.values():
+            if not e.get('enabled', True):
+                continue
+            for day in (spot_day_add(today, -1), today, spot_day_add(today, 1)):
+                ws, we = spot_window(day, e['from'], e['to'])
+                if we <= now:
+                    continue
+                key = '%s@%s' % (e['id'], day)
+                live.add(key)
+                sig = self._spot_sig(e)
+                old = plans.get(key)
+                if old and old.get('sig') == sig and (old.get('basis') == 'prices' or now >= ws):
+                    continue
+                if slots is None:
+                    slots = self.spot_all_slots()
+                got = spot_plan(slots, ws, we, e['hours'], e.get('contiguous'), e.get('cap'), self.spot_price_fn())
+                if got is not None:
+                    new = {'entry': e['id'], 'target': e['target'], 'day': day, 'ws': ws, 'we': we, 'basis': 'prices', 'sig': sig,
+                           'runs': got['runs'], 'avg': got['avg'], 'note': got['note'], 'made': int(now)}
+                elif now >= ws or (old and old.get('sig') != sig and old.get('basis') == 'fallback'):
+                    new = {'entry': e['id'], 'target': e['target'], 'day': day, 'ws': ws, 'we': we, 'basis': 'fallback',
+                           'sig': sig,
+                           'runs': spot_fallback(ws, we, e['hours'], e.get('fallback_at')), 'avg': None,
+                           'note': 'no prices for the window - the fixed start', 'made': int(now)}
+                else:
+                    if old:                                 # changed, and nothing to plan it with yet
+                        self._spot_drop(old, now)
+                        plans.pop(key, None)
+                        changed = True
+                    continue
+                if old:
+                    new['runs'] = self._spot_carry(old, new['runs'], now, e)
+                plans[key] = new
+                changed = True
+        for key in list(plans):
+            p = plans[key]
+            if key in live:
+                continue
+            if p.get('we', 0) > now:                        # its entry gone or switched off
+                self._spot_drop(p, now)
+                del plans[key]
+                changed = True
+            elif p.get('we', 0) < now - 2 * 86400:
+                del plans[key]
+                changed = True
+        if changed:
+            self._spot_put('spot_plans', plans)
+
+    def _spot_carry(self, old, runs, now, e):
+        """A plan made again over one that is already under way: what was switched on and is still
+        to be on stays on without a second command; what was on and is now not to be is switched
+        off at once."""
+        runs = [list(r[:2]) + [False, False] for r in runs]
+        was_on = any(r[0] <= now < r[1] and len(r) > 2 and r[2] and not r[3] for r in old.get('runs') or [])
+        for r in runs:
+            if r[1] <= now:
+                r[2] = r[3] = True                          # already past: nothing to do
+            elif r[0] <= now and was_on:
+                r[2] = True
+        if was_on and not any(r[0] <= now < r[1] for r in runs):
+            self._spot_fire(e, 'off', now, 'its plan changed')
+        return runs
+
+    def _spot_drop(self, plan, now):
+        """A plan going away during one of its runs (its entry changed, switched off or taken away):
+        what it switched on is switched off."""
+        e = {'id': plan.get('entry'), 'target': plan.get('target')} if plan.get('target') else None
+        for r in plan.get('runs') or []:
+            if len(r) > 2 and r[2] and not r[3] and r[0] <= now < r[1] and e:
+                self._spot_fire(e, 'off', now, 'its entry changed')
+
+    # -- switching ------------------------------------------------------------
+    def _spot_fire(self, e, do, now, why):
+        label = self.target_label(e['target'])
+        origin = 'spot prices: %s %s' % (label, why)
+        log('%s -> %s' % (origin, do))
+        self.store.add_event('schedule', '%s -> %s' % (origin, do), 'info')
+        # the same way a schedule switches: a socket taken over by hand is left alone
+        self._fire_target(e['target'], do, origin, honour_hold=True)
+
+    def spot_switch(self, now):
+        """At a run's start, on; at its end, off - once each, written down so a restart neither
+        repeats nor forgets one. Only the edges: a socket switched off by hand during a run stays
+        off until the next run starts. Missed while the daemon was away: a run still under way is
+        switched on, one already over is passed by. An end where the next run of the same entry
+        begins is not switched off, and a socket another entry still holds on is left on."""
+        plans = self._spot_meta('spot_plans')
+        if not plans:
+            return
+        entries = {e['id']: e for e in self.spot_config().get('entries') or []}
+        changed = False
+        ons, offs = [], []
+        for key in sorted(plans, key=lambda k: plans[k].get('ws', 0)):
+            plan = plans[key]
+            e = entries.get(plan.get('entry'))
+            for r in plan.get('runs') or []:
+                while len(r) < 4:
+                    r.append(False)
+                if r[3]:
+                    continue
+                if now < r[0]:
+                    continue
+                if now < r[1]:
+                    if not r[2]:
+                        r[2] = True
+                        changed = True
+                        if e:
+                            ons.append((e, r))
+                    continue
+                if not r[2]:                               # over before it was ever reached
+                    r[2] = r[3] = True
+                    changed = True
+                    continue
+                r[3] = True
+                changed = True
+                if e:
+                    offs.append((e, r))
+        if not changed:
+            return
+        held_on = set()
+        starting = set()
+        for plan in plans.values():
+            e = entries.get(plan.get('entry'))
+            for r in plan.get('runs') or []:
+                if e and r[0] <= now < r[1] and r[2]:
+                    held_on.add(e['target'])
+                if e:
+                    starting.add((e['id'], r[0]))
+        for e, r in offs:
+            if (e['id'], r[1]) in starting or e['target'] in held_on:
+                continue
+            self._spot_fire(e, 'off', now, 'cheap hours over (%s)' % time.strftime('%H:%M', time.localtime(r[1])))
+        for e, r in ons:
+            self._spot_fire(e, 'on', now, 'cheap hours %s-%s' % (time.strftime('%H:%M', time.localtime(r[0])),
+                                                                 time.strftime('%H:%M', time.localtime(r[1]))))
+        self._spot_put('spot_plans', plans)
+
+    def spot_next_due(self, now):
+        """The next moment anything can be due: a run's edge, a window opening (for its fixed start),
+        tomorrow's fetch at 13:00 or a try spaced out, midnight - and once a minute at the latest
+        while a fetch is still wanted, every ten otherwise."""
+        cands = [now + 600]
+        for plan in self._spot_meta('spot_plans').values():
+            for r in plan.get('runs') or []:
+                if len(r) > 3 and r[3]:
+                    continue
+                for t in (r[0], r[1]):
+                    if t > now:
+                        cands.append(t)
+        cfg = self.spot_config()
+        today = spot_day_of(now)
+        for e in cfg.get('entries') or []:
+            for day in (today, spot_day_add(today, 1)):
+                ws, _ = spot_window(day, e['from'], e['to'])
+                if ws > now:
+                    cands.append(ws)
+        cands.append(spot_at(spot_day_add(today, 1)))
+        publish = spot_at(today) + SPOT_PUBLISH_FROM_MIN * 60
+        if publish > now:
+            cands.append(publish)
+        for t in self._spot_try().values():
+            if t.get('next', 0) > now:
+                cands.append(t['next'])
+        return min(cands) + 0.5
+
+    # -- the page -------------------------------------------------------------
+    def spot_view(self, now=None):
+        """Settings - Spot prices: everything the section draws (an administrator's)."""
+        now = time.time() if now is None else now
+        cfg = self.spot_config()
+        state = self.spot_state(now) if cfg.get('enabled') else {}
+        prices = self._spot_meta('spot_prices')
+        today = spot_day_of(now)
+        fn = self.spot_price_fn()
+        days = []
+        for day, label in ((today, 'today'), (spot_day_add(today, 1), 'tomorrow')):
+            rec = prices.get(day)
+            slots = []
+            if rec:
+                start, period, rate = spot_at(day), int(rec.get('period') or 900), float(rec.get('rate') or 0)
+                for i, eur in enumerate(rec.get('eur') or []):
+                    spot = spot_czk_kwh(eur, rate) if rate else None
+                    slots.append({'s': start + i * period, 'e': start + (i + 1) * period,
+                                  'eur': eur, 'price': None if spot is None else round(fn(spot), 4)})
+            t = self._spot_try().get(day) or {}
+            days.append({'day': day, 'label': label, 'period': rec.get('period') if rec else None,
+                         'rate': rec.get('rate') if rec else None, 'rate_day': rec.get('rate_day') if rec else None,
+                         'fetched_at': rec.get('at') if rec else None, 'slots': slots,
+                         'error': t.get('error') or '', 'tries': t.get('n', 0), 'next_try': t.get('next'),
+                         'gave_up': bool(t.get('gave_up'))})
+        plans = []
+        for key, p in sorted(self._spot_meta('spot_plans').items(), key=lambda kv: kv[1].get('ws', 0)):
+            if p.get('we', 0) <= now:
+                continue
+            plans.append({'entry': p['entry'], 'day': p['day'], 'ws': p['ws'], 'we': p['we'], 'basis': p['basis'],
+                          'runs': [[r[0], r[1], bool(len(r) > 2 and r[2]), bool(len(r) > 3 and r[3])]
+                                   for r in p.get('runs') or []],
+                          'avg': p.get('avg'), 'note': p.get('note') or ''})
+        return {'ok': True, 'enabled': bool(cfg.get('enabled')), 'fees_kwh': cfg.get('fees_kwh', 0.0),
+                'vat_pct': cfg.get('vat_pct', 21.0), 'entries': cfg.get('entries') or [], 'now': state.get('now'),
+                'days': days, 'plans': plans, 'busy': bool(getattr(self, '_spot_busy', False)), 'at': now,
+                'unit': 'CZK/kWh', 'entries_most': SPOT_ENTRIES_MOST,
+                'publish_from': '%02d:00' % (SPOT_PUBLISH_FROM_MIN // 60),
+                'give_up_at': '%02d:00' % (SPOT_GIVE_UP_MIN // 60),
+                'sources': {'prices': 'OTE, a.s. (ote-cr.cz), day-ahead market',
+                            'rate': 'Czech National Bank (cnb.cz), daily EUR rate'}}
+
+    def spot_admin_post(self, body, by=''):
+        action = str(body.get('action') or 'save')
+        if action == 'save':
+            self.spot_save(body, by)
+            if self.spot_enabled():
+                self.spot_tick(fetch_inline=False)
+            return self.spot_view()
+        if action == 'fetch':
+            if not self.spot_enabled():
+                raise ValueError('spot prices are switched off - switch them on first')
+            self._spot_try().clear()
+            self._spot_force = True                 # asked by hand: also after 16:00
+            self.spot_tick()
+            return self.spot_view()
+        raise ValueError('action is save or fetch')
+
+
+class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices):
     def __init__(self, storage=None):
         open_log()
         # every line from here on is written by a thread of its own, so that
@@ -39046,6 +39878,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             except Exception as e:
                 self._beat_said('the rules held for a while', e)
             self._beat_step('the schedules', self.check_schedules)
+            # (spot prices) nothing at all while switched off; one comparison while nothing is due
+            self._beat_step('the spot prices', self.spot_beat)
             # the rules whose action was put off for a while
             self._beat_step('the rules waiting', self.check_rule_waiting)
             try:
@@ -63637,7 +64471,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                      # (5.59.4) the contacts: names and numbers of people, an administrator's
                      '/api/contacts', '/api/contacts/export',
                      # (5.62) a gateway firmware of the repository, as a file
-                     '/api/esp/firmware/file')
+                     '/api/esp/firmware/file',
+                     # the spot prices and the cheap-hours plugs: their settings and plans
+                     '/api/spot')
     # /api/perf (5.43) is no longer here (5.43.1): whoever may see the
     # dashboard sees how busy the machine is; its insides are cut out below
 
@@ -65197,6 +66033,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
                     return self._error(403, 'view locked \u2014 this one is for an administrator')
                 return self._send(200, d.deck_admin_view())
+            if path == '/api/spot':
+                # the spot prices and the cheap-hours plugs for Settings: an administrator's
+                # (ALWAYS_LOCKED), asked again here. Reads what is kept - never fetches
+                if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
+                    return self._error(403, 'view locked \u2014 this one is for an administrator')
+                return self._send(200, d.spot_view())
             if path == '/api/esp':
                 # (5.59.4) the ESP32 gateways for Settings: an administrator's (ALWAYS_LOCKED), asked
                 # again here. Never a device key - "set" and its last two characters
@@ -67113,6 +67955,23 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if 'firmware' in out:
                     out = dict(out, repository=d.esp_fw_view())
                 return self._send(200, out)
+            if path == '/api/spot':
+                # the spot prices: switched on and off, fees, VAT, the cheap-hours entries, a fetch
+                # asked for by hand (on a thread of its own) - an administrator's, the sign-in and the
+                # role both asked
+                err = d.check_pin(body.get('pin'), body.get('session'))
+                if err:
+                    return self._error(403, err)
+                if not (REQUEST_CALLER.cli or d.may(body.get('session') or self.headers.get('X-Zigmon-Session') or '',
+                                                    'admin')):
+                    return self._error(403, 'only an administrator changes the spot prices')
+                me = d.session_get(body.get('session')) or {}
+                by = me.get('name') or ('the command line' if getattr(REQUEST_CALLER, 'cli', False)
+                                        else self._caller())
+                try:
+                    return self._send(200, d.spot_admin_post(body, by))
+                except ValueError as e:
+                    return self._error(400, str(e)[:300])
             if path == '/api/tv':
                 # the Samsung TVs: discover, add, pair, apps, favourites, rename, remove - an
                 # administrator's, the sign-in and the role both asked
