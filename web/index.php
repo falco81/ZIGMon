@@ -2383,6 +2383,19 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .lockpill.unlocked{background:var(--info-bg);color:var(--info);border-color:rgba(88,166,255,.4)}
   .lockpill.unlocked.role-admin{background:var(--warn-bg);color:var(--warn);border-color:rgba(210,153,34,.4)}
   .lockpill.unlocked.role-viewer{background:var(--panel2);color:var(--tx-dim);border-color:var(--line)}
+  /* (5.63) the Rearrange bar: Sort A-Z, Z-A, by type, by room, Undo - one compact group, wrapping on a phone */
+  .arrange-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:0 0 12px;padding:6px 8px;border:1px dashed rgba(88,166,255,.45);
+    border-radius:12px;background:rgba(88,166,255,.06);max-width:100%;box-sizing:border-box}
+  .arrange-bar[hidden]{display:none}
+  .arrange-bar .ab-l{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--info);font-weight:700;margin:0 2px}
+  .arrange-bar .ab-g{display:inline-flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:9px;overflow:hidden;min-width:0}
+  .arrange-bar .ab-b{appearance:none;font:inherit;font-size:12.5px;font-weight:600;color:var(--tx);background:var(--panel2);border:0;
+    padding:6px 11px;min-height:30px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+  .arrange-bar .ab-g .ab-b + .ab-b{border-left:1px solid var(--line)}
+  .arrange-bar .ab-b:hover:not(:disabled),.arrange-bar .ab-b:focus-visible{background:rgba(88,166,255,.14);color:var(--info);outline:none}
+  .arrange-bar .ab-b[hidden]{display:none}
+  .arrange-bar .ab-undo{border:1px solid var(--line);border-radius:9px;margin-left:auto}
+  .arrange-bar .ab-b:disabled{opacity:.45;cursor:default}
   .lockpill.arrange.on{background:rgba(88,166,255,.14);color:var(--info);border-color:rgba(88,166,255,.45)}
   .lockpill.unlocked .lockpill-time{font-family:ui-monospace,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
   /* the user button (5.43.1): the account of whoever is signed in or unlocked */
@@ -20362,6 +20375,7 @@ function renderLock() {
   setIf(ap, 'className', 'lockpill arrange' + (REARRANGE ? ' on' : ''));
   setIf($('arrangepill-text'), 'textContent', REARRANGE ? 'Rearranging' : 'Rearrange off');
   document.body.classList.toggle('arranging', REARRANGE && admin);
+  renderArrangeBar();                // (5.63) the sorts, while Rearrange is on
   // "locked": nothing that changes anything may be pressed without signing
   // in first; "not-admin": signed in, and what is an administrator's is not
   document.body.classList.toggle('locked', !unlocked);
@@ -22095,6 +22109,12 @@ function makeReorderable(node, host, kind, key) {
     ORDER.drag = null;
     ORDER.justDropped = Date.now();
     var keys = Array.prototype.map.call(host.children, function (c) { return c.dataset.okey; }).filter(Boolean);
+    saveOrderKind(kind, keys);
+  });
+}
+// The order of one list saved: the page's own copy at once, the daemon's when it answers. A drag ends here,
+// and (5.63) so does a sort of the Rearrange bar - the same road, the same permission.
+function saveOrderKind(kind, keys) {
     if (kind.indexOf('grp:') === 0) {
       ORDER.local.groups = ORDER.local.groups || {};
       ORDER.local.groups[kind.slice(4)] = keys;
@@ -22118,7 +22138,136 @@ function makeReorderable(node, host, kind, key) {
         else delete ORDER.local[kind];
       }
     }, function (e2) { toast('Layout not saved: ' + (e2.message || e2), false); ORDER.local = {}; tick(true); });
-  });
+}
+
+// ---- (5.63) the Rearrange bar: the cards of a page sorted at one press -----------------------------------
+// While Rearrange is on, above the cards of Overview, Sockets, Sensors and Buttons: by name (A-Z, Z-A), by type
+// and then name, by room and then name (when there are rooms), and Undo - the order before, as long as Rearrange
+// stays on. A sort is saved exactly as a card dragged there (saveOrderKind; the Overview's saveOverviewLayout).
+// Names sort the way people read them: Czech letters in their places, "Okno-2" before "Okno-10".
+var ARRANGE_TABS = {sensors: {host: 'sensor-cards', kind: 'sensors'}, buttons: {host: 'button-cards', kind: 'buttons'},
+                    plugs: {host: 'sockets', kind: 'plugs'}, overview: {host: 'overview-custom', kind: 'overview_layout'}};
+var ARRANGE_UNDO = [];
+// a type's words on this bar: the sorted groups follow these words A-Z
+var ARRANGE_KIND_WORDS = {
+  thermo: 'Temperature & humidity', contact: 'Doors & windows', motion: 'Motion & presence', valve: 'Radiator valves',
+  lock: 'Locks', relay: 'Switches', cover: 'Blinds', tv: 'TVs', knob: 'Knobs & dimmers', button: 'Buttons',
+  wifi: 'Wi-Fi sniffer', wifialert: 'Wi-Fi sniffer', ap: 'Access points', modem: 'Modem',
+  router: 'Gateways & routers', coordinator: 'Gateways & routers', gateway: 'Gateways & routers', espgw: 'Gateways & routers',
+  sslproxy: 'Server & proxy', plug: 'Sockets', light: 'Lights', strip: 'Power strips', sgroup: 'Groups', agroup: 'Groups',
+  person: 'People', sensor: 'Other sensors'
+};
+var ARRANGE_COLL = typeof Intl !== 'undefined' && Intl.Collator ? new Intl.Collator('cs', {numeric: true, sensitivity: 'base'}) : null;
+function arrangeCmp(a, b) {
+  a = String(a || ''); b = String(b || '');
+  return ARRANGE_COLL ? ARRANGE_COLL.compare(a, b) : a.localeCompare(b, 'cs', {numeric: true, sensitivity: 'base'});
+}
+/* what one card of a page is, for the sorts: its name, its type's words, its room's name */
+function arrangeInfo(tab, key, st) {
+  var plugs = st.plugs || [], d = null, p = null, name = key, cat = 'sensor';
+  if (tab === 'plugs') {
+    if (key.indexOf('grp:') === 0) {
+      var ps = plugs.filter(function (x) { return (x.host || x.name) === key.slice(4); });
+      name = ps.length ? ps.map(function (x) { return x.name; }).sort(arrangeCmp)[0] : key.slice(4);
+      cat = 'strip';
+    } else {
+      p = plugs.filter(function (x) { return x.name === key; })[0] || null;
+      cat = plugRoleKind(p || key);
+    }
+  } else {
+    if (tab === 'overview') p = plugs.filter(function (x) { return x.id === key; })[0] || null;
+    if (p) { name = p.name; cat = plugRoleKind(p); }
+    else {
+      d = deviceById(key);
+      if (key === PROXY_TILE_ID) { name = proxyTileName(); cat = 'sslproxy'; }
+      else if (d) { name = d.name; cat = deviceCategory(d); }
+    }
+  }
+  var map = st.room_of || {}, rid = map[key] || (d && (map[d.id] || map[d.name])) || (p && (map[p.name] || map[p.id])) || '';
+  var room = rid ? (st.rooms || []).filter(function (r) { return r.id === rid; })[0] : null;
+  return {name: name, type: ARRANGE_KIND_WORDS[cat] || ARRANGE_KIND_WORDS.sensor, room: room ? (room.name || room.id) : ''};
+}
+function arrangeKeys(tab) {
+  var cfg = ARRANGE_TABS[tab], host = cfg && $(cfg.host);
+  if (!host) return [];
+  return Array.prototype.map.call(host.children, function (c) { return c.dataset.okey; }).filter(Boolean);
+}
+function arrangeSave(tab, keys) {
+  var cfg = ARRANGE_TABS[tab], st = STATE.status;
+  if (cfg.kind === 'overview_layout') {
+    saveOverviewLayout(keys);
+    renderOverviewCustom(st);
+  } else {
+    saveOrderKind(cfg.kind, keys);
+    if (tab === 'plugs') renderSockets(st);
+    else if (tab === 'sensors') renderSensorsTab(st);
+    else renderButtonsTab(st);
+  }
+}
+function arrangeSort(tab, how) {
+  var st = STATE.status, before = arrangeKeys(tab);
+  if (!st || !before.length) return;
+  var info = {};
+  before.forEach(function (k) { info[k] = arrangeInfo(tab, k, st); });
+  var byName = function (a, b) { return arrangeCmp(info[a].name, info[b].name) || arrangeCmp(a, b); };
+  var keys = before.slice();
+  if (how === 'za') keys.sort(function (a, b) { return byName(b, a); });
+  else if (how === 'type') keys.sort(function (a, b) { return arrangeCmp(info[a].type, info[b].type) || byName(a, b); });
+  else if (how === 'room') {
+    // the cards in no room after the rooms
+    keys.sort(function (a, b) {
+      var ra = info[a].room, rb = info[b].room;
+      if (!ra !== !rb) return ra ? -1 : 1;
+      return arrangeCmp(ra, rb) || byName(a, b);
+    });
+  } else keys.sort(byName);
+  if (keys.join('\n') === before.join('\n')) { toast('Already in that order', true); return; }
+  ARRANGE_UNDO.push({tab: tab, keys: before});
+  arrangeSave(tab, keys);
+  renderArrangeBar();
+}
+function arrangeUndo() {
+  var last = ARRANGE_UNDO.pop();
+  if (!last) return;
+  arrangeSave(last.tab, last.keys);
+  renderArrangeBar();
+}
+function renderArrangeBar() {
+  var tab = STATE.tab, cfg = ARRANGE_TABS[tab], st = STATE.status || {};
+  var bar = $('arrange-bar');
+  var on = !!cfg && REARRANGE && isAdmin();
+  if (!REARRANGE) ARRANGE_UNDO = [];
+  if (!on) { if (bar) bar.hidden = true; return; }
+  var host = $(cfg.host);
+  if (!host || !host.parentNode) return;
+  if (!bar) {
+    bar = el('div', 'arrange-bar');
+    bar.id = 'arrange-bar';
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', 'Sort the cards');
+    bar.appendChild(el('span', 'ab-l', 'Sort'));
+    var grp = el('div', 'ab-g');
+    [['az', 'A–Z', 'Sort by name, A to Z'], ['za', 'Z–A', 'Sort by name, Z to A'],
+     ['type', 'Type, then name', 'Sort by type (temperature, doors & windows, valves, locks, ...), then by name'],
+     ['room', 'Room, then name', 'Sort by room, then by name; the cards in no room last']].forEach(function (b) {
+      var x = el('button', 'ab-b', b[1]);
+      x.type = 'button'; x.dataset.sort = b[0]; x.title = b[2];
+      x.onclick = function () { arrangeSort(STATE.tab, b[0]); };
+      grp.appendChild(x);
+    });
+    bar.appendChild(grp);
+    var u = el('button', 'ab-b ab-undo');
+    u.type = 'button'; u.dataset.sort = 'undo'; u.title = 'Put back the order before the last sort';
+    u.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7L4.5 11.5 9 16"/><path d="M5 11.5h9.5a5 5 0 0 1 0 10H12"/></svg><span>Undo</span>';
+    u.onclick = arrangeUndo;
+    bar.appendChild(u);
+  }
+  if (bar.nextSibling !== host || bar.parentNode !== host.parentNode) host.parentNode.insertBefore(bar, host);
+  bar.hidden = false;
+  var room = bar.querySelector('[data-sort="room"]');
+  room.hidden = !(st.rooms || []).length;
+  var undo = bar.querySelector('[data-sort="undo"]');
+  undo.disabled = !ARRANGE_UNDO.some(function (x) { return x.tab === tab; });
 }
 
 // Four little bars beside every signal figure; the number stays. LQI is the
@@ -43103,11 +43252,15 @@ function espTextValue(v, label, kind, when) {
     b.appendChild(line);
   } else if (kind === 'list') {
     var items = Array.isArray(v) ? v.map(String) : String(v).split(',').filter(Boolean);
+    // a list cut short on the way (addresses, and then half of one): the half left out, "more" said
+    var cut = items.length > 2 && espIsMac(items[0]) && !espIsMac(items[items.length - 1]);
+    if (cut) items.pop();
     var row = el('div', 'esp-x-row esp-x-items');
-    row.appendChild(el('span', 'esp-x-n', String(items.length)));
+    row.appendChild(el('span', 'esp-x-n', items.length + (cut ? '+' : '')));
     items.slice(0, 3).forEach(function (it) { row.appendChild(el('span', 'esp-item' + (espIsMac(it) ? ' mono' : ''), it)); });
     if (items.length > 3) row.appendChild(el('span', 'esp-item more', '+' + (items.length - 3) + ' more'));
-    b.title = label + ' (' + items.length + '):\n' + items.join('\n');
+    else if (cut) row.appendChild(el('span', 'esp-item more', 'more'));
+    b.title = label + ' (' + items.length + (cut ? ' and more' : '') + '):\n' + items.join('\n') + (cut ? '\n\u2026' : '');
     b.appendChild(row);
   } else {
     b.appendChild(el('div', 'esp-x-t', String(v)));

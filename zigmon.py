@@ -11183,7 +11183,9 @@ def esp_clean_state(raw):
         if not ESP_ATTR_RE.match(str(k)) or k in ESP_RESERVED_KEYS or len(attrs) >= 16:
             continue
         if isinstance(v, str):
-            attrs[k] = esp_words(v, 60)
+            # (5.63) up to 240: the longest a firmware attr is (the sniffer's alert sentence, 200; its station list,
+            # 240 - sent only with "Send station MACs to ZIGMon" on); cut at 60 they ended mid-address
+            attrs[k] = esp_words(v, 240)
         elif isinstance(v, (bool, int)) or (isinstance(v, float) and math.isfinite(v)):
             attrs[k] = v
     last = None
