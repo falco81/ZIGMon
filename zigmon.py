@@ -13972,6 +13972,17 @@ class EspGateways(object):
         if act == 'fw_update':
             return self.esp_fw_start(ids() or [gwid], str(body.get('fw') or ''), by or 'the dashboard',
                                      downgrade=body.get('downgrade') is True)
+        if act == 'rmode_switch':
+            # (esp32 PROTOCOL.md 14.8) gateways switched to a radio mode image of the repository, one at a time; the typed
+            # REPLACE first (it replaces what the EFR32 runs: ZIGMon's radio features stop in another mode)
+            fid = str(body.get('fw') or '')
+            img = next((f for f in self.esp_rimg_repo() if f['id'] == fid), None)
+            if img is None:
+                raise ValueError('no such radio mode image in the repository')
+            if body.get('confirm') != 'REPLACE':
+                raise EspRefusal('type REPLACE to switch the gateways\' radios to %s' % self._esp_rmode_words(None, img), 400,
+                                 confirm_required=True)
+            return self.esp_fw_start(ids() or ([gwid] if gwid else []), fid, by or 'the dashboard', kind='rmode')
         if act == 'fw_cancel':
             return self.esp_fw_cancel(str(body.get('batch') or '') or None, gwid if ESP_ID_RE.match(gwid) else None, by)
         if act == 'config_bulk':
@@ -14089,7 +14100,7 @@ class EspGateways(object):
         if act == 'log':
             return self.esp_log(gwid, body.get('lines') or 200)
         raise ValueError('action is one of probe, pair, detect, use, forget_entity, room, tag_rooms, rename, enable, disable, unpair, delete, '
-                         'reconnect, address, refind, identify, module, fw_update, fw_cancel, fw_rollback, fw_delete, fw_notes, fw_settings, '
+                         'reconnect, address, refind, identify, module, fw_update, fw_cancel, fw_rollback, fw_delete, fw_notes, fw_settings, rmode_switch, '
                          'config_get, config_set, config_bulk, template_save, template_apply, template_import, '
                          'template_export, template_delete, reboot, ntp_sync, factory_reset, password, log, '
                          'radio_mode, radio_mode_read, radio_reset, radio_allow')
@@ -14691,6 +14702,10 @@ class EspGateways(object):
             fw = next((f for f in self.esp_fw_repo() if f['id'] == fid), None)
             if fw is None:
                 raise ValueError('no such firmware in the repository')
+        elif kind == 'rmode':                                  # (14.8) a radio mode's image, the switch the gateway's
+            fw = next((f for f in self.esp_rimg_repo() if f['id'] == fid), None)
+            if fw is None:
+                raise ValueError('no such radio mode image in the repository')
         rows = []
         for g in gwids:
             r = self.esp_row(str(g or '').lower()) if ESP_ID_RE.match(str(g or '').lower()) else None
@@ -14710,7 +14725,22 @@ class EspGateways(object):
             rt = self._esp_rt_of(r['id'])
             hello = dict(r.get('hello') or {}, **(rt.get('hello') or {}))
             cur = ((rt.get('fw_state') or {}).get('running') or {}).get('version') or hello.get('fw')
-            if kind == 'radio':
+            if kind == 'rmode':
+                # only a gateway of the image's board whose firmware takes this image from ZIGMon (the same rules as a
+                # switch on its card: radio_mode_images, radio_mode_variants for a variant); the gateway checks it again
+                cur = self._esp_rmode_words(rt.get('rmode_state')) or ''
+                if self._esp_board(r) != fw['board']:
+                    wrong.append('%s is %s' % (name, esp_board_words(self._esp_board(r))))
+                elif not self._esp_rmode_ok(r):
+                    wrong.append('%s has no radio modes (gateway firmware 1.3.0 or newer has)' % name)
+                elif fw['variant'] and not self._esp_rmode_variants_ok(r):
+                    wrong.append('%s\'s firmware takes no variant of a radio mode (a newer 1.3.0 does)' % name)
+                elif (self._esp_rimg_for(r, fw['mode'], fw['variant']) or {}).get('id') != fw['id']:
+                    wrong.append('%s\'s firmware takes no radio mode image from ZIGMon' % name)
+                elif (rt.get('rmode_push') or {}).get('state') in ('sending', 'finishing'):
+                    raise EspRefusal('%s is switching its radio already' % name, 409)
+                to = self._esp_rmode_words(None, fw)
+            elif kind == 'radio':
                 target = self._esp_rfw_target(r)
                 cur = (((rt.get('rfw_state') or {}).get('running') or {}).get('version')) or ''
                 if not target:
@@ -14738,18 +14768,23 @@ class EspGateways(object):
                 to = other['version']
             items.append({'gw': r['id'], 'name': name, 'state': 'queued', 'progress': 0, 'from': cur or '', 'to': to,
                           'error': '', 'started': None, 'ended': None, 'sent': 0})
+        if wrong and kind == 'rmode':
+            raise EspRefusal('%s is for %s: %s' % (self._esp_rmode_words(None, fw), esp_rfw_for(fw), '; '.join(wrong)), 400)
         if wrong:
             raise EspRefusal('%sfirmware %s is for %s: %s' % ('radio ' if kind == 'radio' else '', fw['version'],
                                                                esp_rfw_for(fw) if kind == 'radio' else esp_fw_for(fw), '; '.join(wrong)), 400)
         if lower and downgrade is not True:
             raise EspRefusal('firmware %s is older than what %s run%s - a downgrade: confirm it to go on' % (
                 fw['version'], ', '.join(lower), 's' if len(lower) == 1 else ''), 409, downgrade=lower)
-        batch = {'id': secrets.token_hex(4), 'kind': kind, 'fw': fid if kind in ('update', 'radio') else None,
+        batch = {'id': secrets.token_hex(4), 'kind': kind, 'fw': fid if kind in ('update', 'radio', 'rmode') else None,
                  'version': fw['version'] if fw else '', 'chip': fw.get('chip', '') if fw else '',
                  'target': fw.get('target', '') if fw else '',
                  'board': fw['board'] if fw else '',
                  'origin': esp_words(origin, 100), 'at': int(time.time()), 'downgrade': bool(lower),
                  'items': items, 'cancel': False, 'done': False}
+        if kind == 'rmode':                                    # (14.8) what the gateways switch to, for the page
+            batch.update(mode=fw['mode'], mode_label=ESP_RMODE_LABELS[fw['mode']], variant=fw['variant'],
+                         variant_label=fw['variant_label'], product=fw['product'])
         q = self._esp_fwq()
         with self._esp_lock:
             q['batches'].append(batch)
@@ -14762,6 +14797,8 @@ class EspGateways(object):
                 q['thread'].start()
         q['wake'].set()
         what = (('radio firmware %s' if kind == 'radio' else 'firmware %s') % fw['version']) if fw else 'a roll back'
+        if kind == 'rmode':
+            what = 'the radio switched to %s' % self._esp_rmode_words(None, fw)
         log('ESP32 gateways: %s for %s %s' % (what, ', '.join(i['name'] for i in items), self._esp_by(origin)))
         self.bump()
         return {'ok': True, 'batch': self._esp_fw_batch_view(batch),
@@ -14850,6 +14887,12 @@ class EspGateways(object):
                      'cancelled': 'radio firmware %s %s - its radio runs %s as before' % (
                          it['to'], it['error'] or 'cancelled', it['from'] or 'what it ran'),
                      'skipped': 'radio firmware %s not sent: %s' % (it['to'], it['error'])}.get(state, state)
+        elif batch['kind'] == 'rmode':
+            words = {'done': 'its radio switched to %s (was %s) %s' % (it['to'], it['from'] or '?', how),
+                     'failed': 'switching its radio to %s failed: %s' % (it['to'], it['error']),
+                     'cancelled': 'switching its radio to %s %s - it runs %s as before' % (
+                         it['to'], it['error'] or 'cancelled', it['from'] or 'what it ran'),
+                     'skipped': 'switching its radio to %s not needed: %s' % (it['to'], it['error'])}.get(state, state)
         elif batch['kind'] == 'rollback':
             words = {'done': 'firmware rolled back to %s (was %s) %s' % (it['to'], it['from'], how),
                      'failed': 'the roll back failed: %s' % it['error'],
@@ -14871,8 +14914,10 @@ class EspGateways(object):
                     'at': it['ended'], 'origin': batch['origin']}
             if batch['kind'] == 'radio':
                 self._esp_change(it['gw'], rfw_last=last)
-            else:
+            elif batch['kind'] != 'rmode':                     # (14.8) a switch: its own last, in memory
                 self._esp_change(it['gw'], fw_last=last)
+            else:
+                rt['rmode_last'] = last
         self.bump()
 
     def _esp_fw_abort(self, row):
@@ -14891,6 +14936,8 @@ class EspGateways(object):
         rt = self._esp_rt_of(row['id'])
         rt['fw_busy'] = {'batch': batch['id'], 'state': 'starting'}
         self.bump()
+        if batch['kind'] == 'rmode':                           # (14.8) a radio mode's image: the gateway switches its radio
+            return self._esp_rmode_one(batch, it, row)
         data, fw = None, None
         if batch['kind'] == 'radio':                           # (5.62) the second radio's firmware: no restart of the gateway
             fw = next((f for f in self.esp_rfw_repo() if f['id'] == batch['fw']), None)
@@ -15106,9 +15153,12 @@ class EspGateways(object):
             if it.get('until'):
                 one['wait_s'] = max(0, int(round(it['until'] - time.time())))
             items.append(one)
-        return {'id': b['id'], 'kind': b['kind'], 'fw': b['fw'], 'version': b['version'], 'chip': b['chip'], 'target': b.get('target') or '',
-                'board': b.get('board') or '', 'origin': b['origin'], 'at': b['at'], 'downgrade': b['downgrade'], 'done': b['done'],
-                'ended': b.get('ended'), 'cancel': bool(b['cancel']), 'items': items}
+        out = {'id': b['id'], 'kind': b['kind'], 'fw': b['fw'], 'version': b['version'], 'chip': b['chip'], 'target': b.get('target') or '',
+               'board': b.get('board') or '', 'origin': b['origin'], 'at': b['at'], 'downgrade': b['downgrade'], 'done': b['done'],
+               'ended': b.get('ended'), 'cancel': bool(b['cancel']), 'items': items}
+        if b['kind'] == 'rmode':                               # (14.8) a radio mode's image
+            out.update({k: b.get(k) or '' for k in ('mode', 'mode_label', 'variant', 'variant_label', 'product')})
+        return out
 
     def esp_fw_view(self):
         running = self._esp_fw_running()
@@ -15133,13 +15183,16 @@ class EspGateways(object):
                       running_on=rrun.get((fw['version'], fw['target'], fw['board'])) or [],
                       origin='github' if fw.get('origin') == 'github' else 'upload',
                       signed_by=fw.get('signed_by') if fw.get('origin') == 'github' else None) for fw in self.esp_rfw_repo()]
-        # (esp32 PROTOCOL.md 14.8) the radio modes' third-party images: radio images too, for the SLZB board only
+        # (esp32 PROTOCOL.md 14.8) the radio modes' third-party images: radio images too, for the SLZB board only; running
+        # on the gateways whose GET /radio-mode says that mode runs that image (its variant and version)
+        rimg_run = self._esp_rimg_running()
         radio += [dict({k: fw.get(k) for k in ('id', 'kind', 'version', 'target', 'board', 'product', 'size', 'sha256', 'notes',
                                                'uploaded_at', 'uploaded_by', 'mode', 'image_kind', 'name', 'license', 'variant',
                                                'variant_label')},
                        target_name=ESP_RADIO_NAMES.get(fw['target'], fw['target']), board_name=esp_board_name(fw['board']),
                        mode_label=ESP_RMODE_LABELS[fw['mode']], third_party=True, built_by=fw.get('built_by') or '',
-                       running_on=[], origin='github', signed_by=fw.get('signed_by')) for fw in self.esp_rimg_repo()]
+                       running_on=rimg_run.get(fw['id']) or [], origin='github', signed_by=fw.get('signed_by'))
+                  for fw in self.esp_rimg_repo()]
         return {'repo': repo, 'radio': radio, 'radio_targets': dict(ESP_RADIO_TARGETS), 'radio_names': dict(ESP_RADIO_NAMES),
                 'radio_most': ESP_RADIO_MOST, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(),
                 'github': {'at': gh.get('at'), 'ok': gh.get('ok'), 'error': gh.get('error') or '',
@@ -15414,6 +15467,8 @@ class EspGateways(object):
             if any((self._esp_rt_of(r['id']).get('rmode_push') or {}).get('id') == fid and
                    (self._esp_rt_of(r['id']).get('rmode_push') or {}).get('state') in ('sending', 'finishing') for r in self.esp_rows()):
                 raise EspRefusal('%s %s is being sent to a gateway' % (img['product'], img['version']), 409)
+            if any(not b['done'] and b.get('fw') == fid for b in self._esp_fwq()['batches']):
+                raise EspRefusal('gateways are being switched to %s %s' % (img['product'], img['version']), 409)
             self._esp_rimg_put([r for r in repo if r['id'] != fid])
         try:
             self._esp_rimg_file(img).unlink()
@@ -15423,6 +15478,39 @@ class EspGateways(object):
                              % (img['product'], img['version'], esp_rfw_for(img), esp_words(by, 60) or 'somebody'), 'info')
         self.bump()
         return {'ok': True, 'message': '%s %s deleted' % (img['product'], img['version'])}
+
+    def _esp_rimg_running(self):
+        """{image id: [gateway names]} - the repository's radio mode image each gateway runs, as its GET /radio-mode last
+        said (read after every hello): its mode, and the image the last switch installed for it - matched by board, mode,
+        variant ("" the standard build) and version. A gateway that says no image, or none with a version (an upload, a
+        firmware from before radio modes), or whose EFR32 does not run the mode's firmware, is on no row."""
+        out, repo = {}, self.esp_rimg_repo()
+        for r in self.esp_rows():
+            st = self._esp_rt_of(r['id']).get('rmode_state') or {}
+            im = st.get('image') or {}
+            if st.get('mode') not in ESP_RIMG_KINDS or not im.get('version') or \
+                    st.get('mode_state') in ('needs_image', 'bootloader', 'no_answer'):
+                continue
+            board = self._esp_board(r)
+            img = next((x for x in repo if x['mode'] == st['mode'] and x['board'] == board and x['variant'] == (im.get('variant') or '')
+                        and x['version'] == im['version']), None)
+            if img is not None:
+                out.setdefault(img['id'], []).append(r.get('name') or r['id'])
+        return out
+
+    @staticmethod
+    def _esp_rmode_words(st, img=None):
+        """A radio mode in words: "Thread RCP (OpenThread) 2.5.3.0", "Zigbee router (EmberZNet) 8.0.3.0 (64 children)".
+        st: a GET /radio-mode as kept, or img: an image of the repository."""
+        if img is not None:
+            return '%s %s%s' % (ESP_RMODE_LABELS[img['mode']], img['version'],
+                                ' (%s)' % (img.get('variant_label') or img['variant']) if img.get('variant') else '')
+        st = st or {}
+        if st.get('mode') not in ESP_RMODE_IDS:
+            return ''
+        im = st.get('image') or {}
+        return ('%s%s%s' % (ESP_RMODE_LABELS[st['mode']], ' ' + im['version'] if im.get('version') else '',
+                            ' (%s)' % (im.get('variant_label') or im['variant']) if im.get('variant') else ''))
 
     def _esp_rmode_variants_ok(self, row):
         """(variants) whether its firmware takes a variant of a mode (its hello says radio_mode_variants): an earlier 1.3.0
@@ -15445,7 +15533,7 @@ class EspGateways(object):
         return next((r for r in self.esp_rimg_repo() if r['mode'] == mode and r['board'] == board and r['variant'] == (variant or '')
                      and r['target'] == ESP_RADIO_TARGETS[board]), None)
 
-    def _esp_rimg_send(self, row, img, by):
+    def _esp_rimg_send(self, row, img, by, it=None):
         """ZIGMon's image of a radio mode to the gateway (begin with the mode and REPLACE, the chunks, finish); the gateway
         then switches as for every switch: written over the bootloader, the coordinator's ASH or the RCP's Spinel checked
         afterwards, ZIGMon radio put back when it does not answer. Its own thread; rt['rmode_push'] says how it goes."""
@@ -15467,10 +15555,12 @@ class EspGateways(object):
             chunk = b.get('chunk')
             chunk = max(512, min(16384, int(chunk))) if isinstance(chunk, int) and not isinstance(chunk, bool) else 16384
             off, again = 0, 0
+            if it is not None:
+                it['state'] = 'sending'
             while off < len(data):
-                if self._stop.is_set():
+                if self._stop.is_set() or (it is not None and it.get('cancel')):
                     self._esp_call_quiet(row, '/radio-firmware/abort')
-                    raise ValueError('ZIGMon stopping')
+                    raise ValueError('ZIGMon stopping' if self._stop.is_set() else 'cancelled by %s' % it['cancel'])
                 piece = data[off:off + chunk]
                 try:
                     self._esp_call(row, 'POST', '/radio-firmware/chunk?offset=%d' % off, raw=piece, timeout=30.0)
@@ -15483,7 +15573,11 @@ class EspGateways(object):
                     raise ValueError('a chunk at %d was refused: %s' % (off, e.words))
                 off += len(piece)
                 push['sent'] = off
+                if it is not None:                       # sent: the first half of its line
+                    it['sent'], it['progress'] = off, off * 50 // max(1, len(data))
             push['state'] = 'finishing'
+            if it is not None:
+                it['state'] = 'finishing'
             try:
                 self._esp_call(row, 'POST', '/radio-firmware/finish', {}, timeout=30.0)
             except EspError as e:
@@ -15502,6 +15596,82 @@ class EspGateways(object):
         except Exception:                                # noqa: BLE001 - read again by the page
             pass
         self.bump()
+
+    ESP_RMODE_SWITCH_S = 420        # (14.8) a switch from the repository: written, checked, perhaps ZIGMon radio put back
+
+    def _esp_rmode_one(self, batch, it, row):
+        """(14.8) One gateway of a switch from the repository's image (the update queue's runner, one gateway at a time):
+        asked as a switch on its card is (begin with the mode and REPLACE, the chunks, finish - the gateway checks the
+        SHA-256, the GBL and the mode's kind, writes it over the bootloader and checks that it answers as the mode), then
+        its GET /radio-mode followed until the switch ended: done when it runs the mode, failed when it says the switch
+        failed (ZIGMon radio put back) or says nothing in time. A failure ends this gateway's line only."""
+        rt = self._esp_rt_of(row['id'])
+        img = next((f for f in self.esp_rimg_repo() if f['id'] == batch['fw']), None)
+        if img is None:
+            return self._esp_fw_end(batch, it, 'failed', 'the radio mode image was deleted from the repository meanwhile')
+        try:
+            self._esp_call(row, 'GET', '/hello')
+        except EspError as e:
+            return self._esp_fw_end(batch, it, 'failed', 'it does not answer (%s)' % e.words)
+        if (self._esp_rimg_for(row, img['mode'], img['variant']) or {}).get('id') != img['id']:
+            return self._esp_fw_end(batch, it, 'failed', 'its firmware no longer takes this image from ZIGMon')
+        st = self._esp_rmode_read(row)
+        if not st:
+            return self._esp_fw_end(batch, it, 'failed', 'it does not say its radio mode')
+        it['from'] = self._esp_rmode_words(st)
+        if not st.get('module_on'):
+            return self._esp_fw_end(batch, it, 'failed', 'its EFR32 radio module is off - switch it on first')
+        if st.get('switch') or (rt.get('rmode_push') or {}).get('state') in ('sending', 'finishing'):
+            return self._esp_fw_end(batch, it, 'failed', 'it is switching its radio already')
+        im = st.get('image') or {}
+        if st['mode'] == img['mode'] and (im.get('variant') or '') == img['variant'] and im.get('version') == img['version'] \
+                and st.get('mode_state') in ('running', 'assumed'):
+            return self._esp_fw_end(batch, it, 'skipped', 'it runs %s already' % it['to'])
+        last0, t0 = st.get('last'), time.time()
+        rt['rmode_push'] = {'id': img['id'], 'mode': img['mode'], 'product': img['product'], 'version': img['version'], 'state': 'sending',
+                            'variant': img['variant'], 'variant_label': img['variant_label'],
+                            'sent': 0, 'size': img['size'], 'error': '', 'at': int(time.time())}
+        rt['fw_busy']['state'] = 'sending'
+        self._esp_rimg_send(row, img, self._esp_by(batch['origin']) or 'the dashboard', it=it)
+        push = rt.get('rmode_push') or {}
+        if push.get('state') != 'sent':
+            if it.get('cancel'):
+                return self._esp_fw_end(batch, it, 'cancelled', 'cancelled by %s' % it['cancel'])
+            return self._esp_fw_end(batch, it, 'failed', push.get('error') or 'it was not sent')
+        it['state'], it['progress'] = 'installing', 50
+        rt['fw_busy']['state'] = 'installing'
+        self.bump()
+        same = lambda a, b: bool(a) and bool(b) and (a.get('ok'), a.get('msg'), a.get('restored')) == (b.get('ok'), b.get('msg'), b.get('restored'))
+        seen, end = False, time.time() + self.ESP_RMODE_SWITCH_S
+        while time.time() < end and not self._stop.is_set():
+            self._stop.wait(self.ESP_FW_POLL_S)
+            try:
+                st = self._esp_rmode_read(row)
+            except Exception:                            # noqa: BLE001 - asked again
+                st = None
+            if not st:
+                continue
+            if st.get('switch'):
+                seen = True
+                it['progress'] = 50 + int((st['switch'].get('progress') or 0)) // 2
+                self.bump()
+                continue
+            last = st.get('last')
+            # a switch that ended: its words changed, or the same words again with a time after this one began
+            ended = bool(last) and (not same(last, last0) or (last.get('at') or 0) >= t0 - 5 and last.get('at') != (last0 or {}).get('at'))
+            if not (seen or ended):
+                continue
+            im = st.get('image') or {}
+            if last and ended and not last.get('ok'):
+                return self._esp_fw_end(batch, it, 'failed', '%s%s' % (last.get('msg') or 'the radio did not come up as %s' % ESP_RMODE_LABELS[img['mode']],
+                                                                       ' (ZIGMon radio was put back)' if last.get('restored') else ''))
+            if st['mode'] == img['mode'] and (im.get('variant') or '') == img['variant']:
+                it['progress'] = 100
+                return self._esp_fw_end(batch, it, 'done')
+            return self._esp_fw_end(batch, it, 'failed', 'it runs %s after the switch%s' % (
+                self._esp_rmode_words(st) or 'another mode', (' (%s)' % last['msg']) if last and last.get('msg') else ''))
+        return self._esp_fw_end(batch, it, 'failed', 'it did not say within %d minutes that its radio switched'
+                                % max(1, self.ESP_RMODE_SWITCH_S // 60))
 
     # -- the gateways that take it --
     def _esp_rfw_target(self, row):
@@ -15805,6 +15975,14 @@ class EspGateways(object):
         push = rt.get('rmode_push')
         out['push'] = {k: push.get(k) for k in ('mode', 'product', 'version', 'variant', 'variant_label', 'state', 'sent', 'size', 'error',
                                                  'at')} if push else None
+        # a switch of several gateways from the repository's image (one at a time): this gateway's line of it
+        out['job'] = None
+        for b in self._esp_fwq()['batches'][::-1]:
+            it = next((x for x in b['items'] if x['gw'] == row['id']), None) if b.get('kind') == 'rmode' else None
+            if it is not None:
+                out['job'] = dict(self._esp_fw_batch_view(dict(b, items=[it]))['items'][0], batch=b['id'], kind='rmode', done=b['done'])
+                break
+        out['job_last'] = rt.get('rmode_last')
         return out
 
     def esp_radio_mode(self, gwid, mode, source, confirm, by='', variant=''):
@@ -15904,6 +16082,8 @@ class EspGateways(object):
         newer = self._esp_fw_newest(chip, cur, board) if chip else None
         job = None
         for b in self._esp_fwq()['batches'][::-1]:
+            if b.get('kind') == 'rmode':                       # (14.8) a radio mode's switch: the radio mode block's
+                continue
             it = next((x for x in b['items'] if x['gw'] == row['id']), None)
             if it is not None:
                 job = dict(self._esp_fw_batch_view(dict(b, items=[it]))['items'][0], batch=b['id'], kind=b['kind'],
