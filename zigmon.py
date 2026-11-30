@@ -10615,7 +10615,10 @@ def esp_rmode_clean(f):
     im = f.get('image') if isinstance(f.get('image'), dict) else None
     iv = im.get('variant') if im and isinstance(im.get('variant'), str) and ESP_RIMG_VARIANT_RE.match(im.get('variant')) else ''
     image = {'product': esp_words(im.get('product'), 40), 'version': esp_words(im.get('version'), 24), 'file': esp_words(im.get('file'), 84),
-             'variant': iv, 'variant_label': (esp_words(im.get('variant_label'), 31) or iv) if iv else ''} if im else None
+             'variant': iv, 'variant_label': (esp_words(im.get('variant_label'), 31) or iv) if iv else '',
+             # (5.62.2) its SHA-256 when a gateway gives it: which image of the repository it runs, beyond doubt
+             'sha256': im.get('sha256').lower() if isinstance(im.get('sha256'), str) and re.match(r'^[0-9a-fA-F]{64}$', im.get('sha256')) else ''} \
+        if im else None
     return {'mode': mode, 'label': ESP_RMODE_LABELS[mode], 'module_on': f.get('module_on') is True,
             'mode_state': f.get('mode_state') if f.get('mode_state') in ('running', 'assumed', 'needs_image', 'bootloader', 'no_answer',
                                                                           'starting', 'off') else 'off',
@@ -13983,6 +13986,9 @@ class EspGateways(object):
                 raise EspRefusal('type REPLACE to switch the gateways\' radios to %s' % self._esp_rmode_words(None, img), 400,
                                  confirm_required=True)
             return self.esp_fw_start(ids() or ([gwid] if gwid else []), fid, by or 'the dashboard', kind='rmode')
+        if act == 'fw_dismiss':
+            # (5.62.2) a finished update or switch cleared from the Firmware section: its record only, nothing else
+            return self.esp_fw_dismiss(str(body.get('batch') or ''), by)
         if act == 'fw_cancel':
             return self.esp_fw_cancel(str(body.get('batch') or '') or None, gwid if ESP_ID_RE.match(gwid) else None, by)
         if act == 'config_bulk':
@@ -14100,7 +14106,7 @@ class EspGateways(object):
         if act == 'log':
             return self.esp_log(gwid, body.get('lines') or 200)
         raise ValueError('action is one of probe, pair, detect, use, forget_entity, room, tag_rooms, rename, enable, disable, unpair, delete, '
-                         'reconnect, address, refind, identify, module, fw_update, fw_cancel, fw_rollback, fw_delete, fw_notes, fw_settings, rmode_switch, '
+                         'reconnect, address, refind, identify, module, fw_update, fw_cancel, fw_dismiss, fw_rollback, fw_delete, fw_notes, fw_settings, rmode_switch, '
                          'config_get, config_set, config_bulk, template_save, template_apply, template_import, '
                          'template_export, template_delete, reboot, ntp_sync, factory_reset, password, log, '
                          'radio_mode, radio_mode_read, radio_reset, radio_allow')
@@ -14743,6 +14749,9 @@ class EspGateways(object):
             elif kind == 'radio':
                 target = self._esp_rfw_target(r)
                 cur = (((rt.get('rfw_state') or {}).get('running') or {}).get('version')) or ''
+                other = self._esp_rmode_other(r, rt)
+                if other:                                      # (5.62.2) installing ZIGMon radio switches its mode
+                    cur = ''
                 if not target:
                     wrong.append('%s has no second radio whose firmware it takes' % name)
                 elif target != fw['target'] or self._esp_board(r) != fw['board']:
@@ -14766,6 +14775,8 @@ class EspGateways(object):
                 if not other.get('valid') or not other.get('version'):
                     raise EspRefusal('%s holds no earlier firmware to go back to' % name, 409)
                 to = other['version']
+            if kind == 'radio' and other:
+                cur = other['words']
             items.append({'gw': r['id'], 'name': name, 'state': 'queued', 'progress': 0, 'from': cur or '', 'to': to,
                           'error': '', 'started': None, 'ended': None, 'sent': 0})
         if wrong and kind == 'rmode':
@@ -14804,6 +14815,34 @@ class EspGateways(object):
         return {'ok': True, 'batch': self._esp_fw_batch_view(batch),
                 'message': '%s for %s - %s' % (what, ', '.join(i['name'] for i in items),
                                                'one at a time' if len(items) > 1 else 'started')}
+
+    ESP_FW_DISMISSED_MOST = 64
+
+    def _esp_fw_dismissed(self):
+        """(5.62.2) The ids of the finished jobs an administrator cleared (kept in the store, the newest last)."""
+        try:
+            ids = json.loads(self.store.get_meta('esp_fw_dismissed') or '[]')
+        except ValueError:
+            ids = []
+        return [str(x) for x in ids if isinstance(x, str) and re.match(r'^[0-9a-f]{1,32}$', x)] if isinstance(ids, list) else []
+
+    def esp_fw_dismiss(self, bid, by=''):
+        """(5.62.2) Clear a finished firmware update, radio update or radio mode switch from the page: its record is
+        marked dismissed (kept so, in the store, across a reload); its firmware files, the events and the gateways'
+        own last outcome stay. A job still running is refused - cancel it first."""
+        b = next((x for x in self._esp_fwq()['batches'] if x['id'] == bid), None) if bid else None
+        if b is None:
+            raise ValueError('no such update')
+        if not b['done']:
+            raise EspRefusal('it is still running - cancel it first, or let it end', 409)
+        with self._esp_lock:
+            b['dismissed'] = True
+            ids = [x for x in self._esp_fw_dismissed() if x != bid] + [bid]
+            self.store.set_meta('esp_fw_dismissed', json.dumps(ids[-self.ESP_FW_DISMISSED_MOST:]))
+        log('ESP32 gateways: the finished %s cleared by %s' % ({'radio': 'radio update', 'rmode': 'radio mode switch'}.get(
+            b['kind'], 'update'), esp_words(by, 60) or 'somebody'))
+        self.bump()
+        return {'ok': True, 'message': 'Cleared', 'firmware': self.esp_fw_view()}
 
     def esp_fw_cancel(self, bid=None, gwid=None, by=''):
         """Cancel: what is still queued is not done; the one being sent is abandoned (abort) as long
@@ -15128,7 +15167,7 @@ class EspGateways(object):
             # (5.62) its radio's firmware, when that switch is on: the newest for its radio, never a downgrade
             target = self._esp_rfw_target(r) if s['radio_auto'] else None
             rst = rt.get('rfw_state') or {}
-            if target and rst.get('module_on') and (rst.get('running') or {}).get('version'):
+            if target and rst.get('module_on') and (rst.get('running') or {}).get('version') and not self._esp_rmode_other(r, rt):
                 rfw = self._esp_rfw_newest(target, self._esp_board(r), rst['running']['version'])
                 if rfw is not None and time.time() - tried.get((r['id'], rfw['id']), 0) >= 86400:
                     tried[(r['id'], rfw['id'])] = time.time()
@@ -15146,7 +15185,7 @@ class EspGateways(object):
             out.append(self.esp_fw_start(gws, fid, 'the automatic update'))
         return out
 
-    def _esp_fw_batch_view(self, b):
+    def _esp_fw_batch_view(self, b, dismissed=None):
         items = []
         for it in b['items']:
             one = {k: it.get(k) for k in ('gw', 'name', 'state', 'progress', 'from', 'to', 'error', 'started', 'ended', 'sent')}
@@ -15155,7 +15194,9 @@ class EspGateways(object):
             items.append(one)
         out = {'id': b['id'], 'kind': b['kind'], 'fw': b['fw'], 'version': b['version'], 'chip': b['chip'], 'target': b.get('target') or '',
                'board': b.get('board') or '', 'origin': b['origin'], 'at': b['at'], 'downgrade': b['downgrade'], 'done': b['done'],
-               'ended': b.get('ended'), 'cancel': bool(b['cancel']), 'items': items}
+               'ended': b.get('ended'), 'cancel': bool(b['cancel']), 'items': items,
+               # (5.62.2) a finished one an administrator cleared from the page (fw_dismiss)
+               'dismissed': bool(b['done'] and (b.get('dismissed') or (dismissed is not None and b['id'] in dismissed)))}
         if b['kind'] == 'rmode':                               # (14.8) a radio mode's image
             out.update({k: b.get(k) or '' for k in ('mode', 'mode_label', 'variant', 'variant_label', 'product')})
         return out
@@ -15185,13 +15226,14 @@ class EspGateways(object):
                       signed_by=fw.get('signed_by') if fw.get('origin') == 'github' else None) for fw in self.esp_rfw_repo()]
         # (esp32 PROTOCOL.md 14.8) the radio modes' third-party images: radio images too, for the SLZB board only; running
         # on the gateways whose GET /radio-mode says that mode runs that image (its variant and version)
-        rimg_run = self._esp_rimg_running()
+        rimg_run, rimg_assumed = self._esp_rimg_running()
         radio += [dict({k: fw.get(k) for k in ('id', 'kind', 'version', 'target', 'board', 'product', 'size', 'sha256', 'notes',
                                                'uploaded_at', 'uploaded_by', 'mode', 'image_kind', 'name', 'license', 'variant',
                                                'variant_label')},
                        target_name=ESP_RADIO_NAMES.get(fw['target'], fw['target']), board_name=esp_board_name(fw['board']),
                        mode_label=ESP_RMODE_LABELS[fw['mode']], third_party=True, built_by=fw.get('built_by') or '',
-                       running_on=rimg_run.get(fw['id']) or [], origin='github', signed_by=fw.get('signed_by'))
+                       running_on=rimg_run.get(fw['id']) or [], running_assumed=rimg_assumed.get(fw['id']) or [],
+                       origin='github', signed_by=fw.get('signed_by'))
                   for fw in self.esp_rimg_repo()]
         return {'repo': repo, 'radio': radio, 'radio_targets': dict(ESP_RADIO_TARGETS), 'radio_names': dict(ESP_RADIO_NAMES),
                 'radio_most': ESP_RADIO_MOST, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(),
@@ -15200,7 +15242,8 @@ class EspGateways(object):
                            'radio': gh.get('radio') if isinstance(gh.get('radio'), list) else [],
                            'radio_images': gh.get('radio_images') if isinstance(gh.get('radio_images'), list) else [],
                            'core': gh.get('core') or '', 'libs': gh.get('libs') or {}},
-                'batches': [self._esp_fw_batch_view(b) for b in self._esp_fwq()['batches']][::-1],
+                'batches': [self._esp_fw_batch_view(b, dis) for dis in [set(self._esp_fw_dismissed())]
+                            for b in self._esp_fwq()['batches']][::-1],
                 'most': ESP_FW_MOST, 'chips': list(ESP_FW_CHIPS), 'boards': dict(ESP_FW_BOARD_NAMES)}
 
     # -- (5.62, esp32 PROTOCOL.md 14.7) the second radio's firmware: the radio images of the repository --
@@ -15480,23 +15523,77 @@ class EspGateways(object):
         return {'ok': True, 'message': '%s %s deleted' % (img['product'], img['version'])}
 
     def _esp_rimg_running(self):
-        """{image id: [gateway names]} - the repository's radio mode image each gateway runs, as its GET /radio-mode last
-        said (read after every hello): its mode, and the image the last switch installed for it - matched by board, mode,
-        variant ("" the standard build) and version. A gateway that says no image, or none with a version (an upload, a
-        firmware from before radio modes), or whose EFR32 does not run the mode's firmware, is on no row."""
-        out, repo = {}, self.esp_rimg_repo()
+        """{image id: [gateway names]} and {image id: [the names of those only assumed running]} - the repository's radio
+        mode image each gateway runs, as its GET /radio-mode last said (read after every hello): _esp_rimg_match. A gateway
+        whose EFR32 does not run the mode's firmware, or whose reading names no image of the repository, is on no row."""
+        out, assumed, repo = {}, {}, self.esp_rimg_repo()
         for r in self.esp_rows():
             st = self._esp_rt_of(r['id']).get('rmode_state') or {}
-            im = st.get('image') or {}
-            if st.get('mode') not in ESP_RIMG_KINDS or not im.get('version') or \
-                    st.get('mode_state') in ('needs_image', 'bootloader', 'no_answer'):
-                continue
-            board = self._esp_board(r)
-            img = next((x for x in repo if x['mode'] == st['mode'] and x['board'] == board and x['variant'] == (im.get('variant') or '')
-                        and x['version'] == im['version']), None)
+            img = self._esp_rimg_match(r, st, repo)
             if img is not None:
                 out.setdefault(img['id'], []).append(r.get('name') or r['id'])
-        return out
+                if st.get('mode_state') == 'assumed':
+                    assumed.setdefault(img['id'], []).append(r.get('name') or r['id'])
+        return out, assumed
+
+    def _esp_rimg_match(self, row, st, repo=None):
+        """(5.62.2) The repository's image a gateway's radio runs, from its GET /radio-mode (st): its board and mode, then the
+        build - the SHA-256 or the file's name when it gives them, else its variant ("" the standard build; a variant named
+        in the file's name when it says none) - then the version (the image's, else the one its detail or file name
+        carries: a router installed from its own page or from a pin not yet looked at records none). A router whose console
+        is silent is "assumed" running: it counts. Without a version, or without any image record, it is the one image left
+        for that mode and build, or none (never a guess between two). None while the EFR32 does not run the mode's firmware."""
+        st = st or {}
+        mode = st.get('mode')
+        if mode not in ESP_RIMG_KINDS or st.get('mode_state') in ('needs_image', 'bootloader', 'no_answer'):
+            return None
+        board = self._esp_board(row)
+        cands = [x for x in (self.esp_rimg_repo() if repo is None else repo) if x['mode'] == mode and x['board'] == board]
+        if not cands:
+            return None
+        im = st.get('image') or {}
+        sha = str(im.get('sha256') or '').lower()
+        if sha:
+            hit = [x for x in cands if x['sha256'] == sha]
+            return hit[0] if hit else None
+        fname = str(im.get('file') or '')
+        if fname:
+            hit = [x for x in cands if fname in (x.get('name'), x.get('file')) and im.get('version') in (None, '', x['version'])]
+            if hit:
+                return hit[0]
+        if st.get('image'):
+            variant = im.get('variant') or ''
+            if not variant and fname:                      # its file's name says the build: "..._64children_8.0.3.0_..."
+                variant = next((x['variant'] for x in cands if x['variant'] and
+                                re.search(r'(?:^|[_.-])%s(?:[_.-]|$)' % re.escape(x['variant']), fname, re.I)), '')
+            cands = [x for x in cands if x['variant'] == variant]
+        version = im.get('version') or ''
+        if not version:
+            m = re.search(r'(?<![0-9.])([0-9]{1,4}(?:\.[0-9]{1,4}){2,3})(?![0-9.])', '%s %s' % (st.get('detail') or '', fname))
+            version = m.group(1) if m else ''
+        if version:
+            hit = [x for x in cands if x['version'] == version]
+            if not hit and version.count('.') == 2:        # "8.0.3" said by a console, "8.0.3.0" in the repository
+                hit = [x for x in cands if x['version'] == version + '.0']
+            return hit[0] if len(hit) == 1 else None
+        return cands[0] if len(cands) == 1 else None
+
+    def _esp_rmode_other(self, row, rt):
+        """(5.62.2) The radio mode a gateway's EFR32 runs instead of ZIGMon radio, from its GET /radio-mode - None while it
+        runs ZIGMon radio (or says nothing). {mode, label, variant, variant_label, version, mode_state, words}: words as the
+        page says it, "Zigbee router (EmberZNet) · 64 children"; the build and version from the repository's image it
+        runs when the reading itself names none."""
+        st = rt.get('rmode_state') or {}
+        if not self._esp_rmode_ok(row) or st.get('mode') not in ESP_RIMG_KINDS:
+            return None
+        im = st.get('image') or {}
+        img = self._esp_rimg_match(row, st) or {}
+        variant = im.get('variant') or img.get('variant') or ''
+        vlabel = (im.get('variant_label') or img.get('variant_label') or variant) if variant else ''
+        return {'mode': st['mode'], 'label': ESP_RMODE_LABELS[st['mode']], 'variant': variant, 'variant_label': vlabel,
+                'version': im.get('version') or img.get('version') or '', 'image_id': img.get('id'),
+                'mode_state': st.get('mode_state') or '',
+                'words': ESP_RMODE_LABELS[st['mode']] + (' \u00b7 ' + vlabel if vlabel else '')}
 
     @staticmethod
     def _esp_rmode_words(st, img=None):
@@ -15798,8 +15895,9 @@ class EspGateways(object):
         if st['state'] != 'idle':
             return self._esp_fw_end(batch, it, 'failed', 'its radio is busy (%s) - try again later' % st['state'])
         cur = (st['running'] or {}).get('version') or ''
-        it['from'] = cur or (st['running'] or {}).get('label') or ''
-        if cur == fw['version']:
+        other = self._esp_rmode_other(row, rt)               # (5.62.2) another radio mode runs: what it leaves, in words
+        it['from'] = (other or {}).get('words') or cur or (st['running'] or {}).get('label') or ''
+        if cur == fw['version'] and not other:
             return self._esp_fw_end(batch, it, 'skipped', 'its radio runs %s already' % cur)
         down = bool(cur) and esp_version_key(fw['version']) < esp_version_key(cur)
         if down and not batch['downgrade']:
@@ -15888,7 +15986,10 @@ class EspGateways(object):
         st = rt.get('rfw_state') or {}
         board = self._esp_board(row)
         cur = (st.get('running') or {}).get('version')
-        newer = self._esp_rfw_newest(target, board, cur) if cur else self._esp_rfw_newest(target, board)
+        # (5.62.2) its EFR32 runs another radio mode (a Zigbee router, a coordinator, a Thread RCP): ZIGMon radio does not
+        # run, so nothing of it is older - installing it is a switch of the mode, never offered as an update
+        other = self._esp_rmode_other(row, rt)
+        newer = None if other else self._esp_rfw_newest(target, board, cur) if cur else self._esp_rfw_newest(target, board)
         job = None
         for b in self._esp_fwq()['batches'][::-1]:
             if b.get('kind') != 'radio':
@@ -15903,6 +16004,7 @@ class EspGateways(object):
                 'module_on': st.get('module_on'), 'state': st.get('state'), 'builtin': st.get('builtin'), 'kept': st.get('kept'),
                 'request': st.get('request'), 'last_install': st.get('last'),
                 'update': newer['version'] if newer else None, 'update_id': newer['id'] if newer else None, 'job': job,
+                'other_mode': other,
                 'last': row.get('rfw_last'), 'offered': (rt.get('rfw_offered') or {}).get('versions')}
 
     # -- (esp32 PROTOCOL.md 14.8) the EFR32's radio modes: ZIGMon radio, a Zigbee coordinator / router, a Thread RCP --
@@ -15939,6 +16041,8 @@ class EspGateways(object):
             return None
         host = esp_address(row.get('address') or '')[0]
         out = dict(st)
+        # (5.62.2) the mode it runs in place of ZIGMon radio, its build and version filled in from the repository's image
+        out['running'] = self._esp_rmode_other(row, rt)
         cur = next((m for m in st['modes'] if m['id'] == st['mode']), None)
         b = st.get('bridge') or {}
         if cur and cur.get('bridge'):

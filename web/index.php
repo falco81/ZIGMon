@@ -6736,6 +6736,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     border:1px solid var(--line);color:var(--tx-dim);background:var(--panel2)}
   .esp-gwpill i{width:7px;height:7px;border-radius:50%;background:var(--tx-mut)}
   .esp-gwpill.on i{background:var(--ok)} .esp-gwpill.off{color:var(--crit);border-color:rgba(248,81,73,.4)} .esp-gwpill.off i{background:var(--crit)}
+  .esp-gwpill.assumed i{background:transparent;border:1.5px dashed var(--ok);box-sizing:border-box}
+  .esp-gwpill.assumed::after{content:attr(data-mark);font-weight:500;color:var(--tx-mut)}
   .esp-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:10px}
   .esp-tile{display:flex;flex-direction:column;gap:10px;padding:13px 14px;border-radius:14px;border:1px solid var(--line);background:var(--panel2);min-width:0;
     transition:border-color .2s,background .2s}
@@ -7179,6 +7181,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-batch-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap} .espfw-batch-h b{font-size:14px}
   .espfw-ft{font-size:12px;color:var(--tx-dim)}
   .espfw-batch-h .btn{padding:4px 10px;font-size:12px;display:inline-flex;align-items:center;gap:5px}
+  .espfw-batch-h .espfw-clear{background:transparent}
+  .espfw-other{font-size:12px;color:var(--tx-dim)} .espfw-gw .esp-tag.mode{border-style:dashed}
   .espfw-item{display:flex;flex-direction:column;gap:6px;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--panel)}
   .espfw-item.ok{border-color:rgba(63,185,80,.4)} .espfw-item.crit{border-color:rgba(248,81,73,.5)} .espfw-item.warn{border-color:rgba(210,153,34,.5)} .espfw-item.busy{border-color:rgba(88,166,255,.5)}
   .espfw-item-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0} .espfw-item-h > .esp-ic{color:var(--info)} .espfw-item-h b{font-size:13.5px}
@@ -44708,7 +44712,7 @@ function espGwBadges(g) {
   if (f.job && !f.job.done) out.push(['busy', 'Updating', 'Its firmware is being updated', 'firmware']);
   else if (f.update && f.api !== false) out.push(['info', 'Update ' + f.update, 'Firmware ' + f.update + ' is in the repository; it runs ' + (f.version || '?'), 'firmware']);
   if (rm && (rm.switch || (rm.job && !rm.job.done))) out.push(['busy', 'Switching radio', 'Its radio mode is being switched', 'radio']);
-  else if (r2 && (r2.state === 'no_answer' || r2.state === 'foreign' || r2.state === 'bootloader'))
+  else if (r2 && !espRadioOther(g) && (r2.state === 'no_answer' || r2.state === 'foreign' || r2.state === 'bootloader'))
     out.push(['warn', r2.state === 'no_answer' ? 'Radio not answering' : r2.state === 'foreign' ? 'Radio: other firmware' : 'Radio: bootloader only', 'EFR32: ' + ESP_R2_WORDS[r2.state], 'radio']);
   else if (rm && (rm.mode_state === 'needs_image' || rm.mode_state === 'bootloader' || rm.mode_state === 'no_answer'))
     out.push(['warn', 'Radio mode: ' + ESP_RMODE_TAG[rm.mode_state], ESP_RMODE_WORDS[rm.mode_state] || '', 'radio']);
@@ -45319,16 +45323,19 @@ function espShRadio(sec, g) {
     return;
   }
   espShHead(sec, 'Second radio', 'The board’s EFR32: ZIGMon radio (BLE, the 2.4 GHz remotes, the spectrum) or a radio mode for Zigbee2MQTT / ZHA / Thread.');
-  if (r2) {
+  var other = espRadioOther(g);                            // (5.62.2) a radio mode runs: that is its state, not "no answer"
+  if (r2 || other) {
     sec.appendChild(espShFacts([
+      other ? ['Second radio', 'EFR32: ' + espRadioOtherWords(other), other.mode_state === 'running' || other.mode_state === 'assumed' ? 'ok' : 'warn'] :
       ['Second radio', 'EFR32: ' + (ESP_R2_WORDS[r2.state] || r2.state || '–') + (r2.version ? ' ' + r2.version : ''),
         r2.state === 'ready' ? 'ok' : r2.state === 'foreign' || r2.state === 'no_answer' ? 'warn' : ''],
-      r2.temperature !== null && r2.temperature !== undefined ? ['Temperature', r2.temperature + ' °C'] : null,
-      r2.best_zigbee ? ['Quietest Zigbee channel', String(r2.best_zigbee) + (r2.best_wifi ? ' · Wi-Fi ' + r2.best_wifi : '')] : null
+      r2 && r2.temperature !== null && r2.temperature !== undefined ? ['Temperature', r2.temperature + ' °C'] : null,
+      r2 && r2.best_zigbee ? ['Quietest Zigbee channel', String(r2.best_zigbee) + (r2.best_wifi ? ' · Wi-Fi ' + r2.best_wifi : '')] : null
     ]));
   }
+  if (other && rmode) sec.appendChild(rmode);              // (5.62.2) the mode it runs first, ZIGMon radio's row after it
   if (rrow) sec.appendChild(rrow);                         // (5.62) its second radio's firmware
-  if (rmode) sec.appendChild(rmode);                       // (esp32 PROTOCOL.md 14.8) its radio mode, the TCP bridge
+  if (rmode && !other) sec.appendChild(rmode);             // (esp32 PROTOCOL.md 14.8) its radio mode, the TCP bridge
   if (r2 && r2.noise && r2.noise.length === 16) {
     espShHead(sec, 'Zigbee channels’ noise', 'Measured by the EFR32' + (r2.best_zigbee ? '; the quietest: ' + r2.best_zigbee : '') + '.');
     var nz = el('div', 'esp-r2-noise');
@@ -45892,11 +45899,19 @@ function espRunOnWords(names) {
   names = names || [];
   return names.length <= ESP_RUNON_SHOW ? names.join(', ') : names.slice(0, ESP_RUNON_SHOW - 1).join(', ') + ' and ' + (names.length - ESP_RUNON_SHOW + 1) + ' more';
 }
-function espRunOn(names, key) {
+function espRunOn(names, key, assumed) {
   names = (names || []).slice();
+  assumed = assumed || [];
   var on = el('span', 'espfw-on');
   if (!names.length) { on.appendChild(el('span', 'dim', 'none')); return on; }
-  var pill = function (n) { var p = el('span', 'esp-gwpill on', n); p.insertBefore(el('i'), p.firstChild); return p; };
+  // (5.62.2) a gateway whose radio is only assumed to run it (a router's console says nothing): marked, said why
+  var pill = function (n) {
+    var a = assumed.indexOf(n) >= 0;
+    var p = el('span', 'esp-gwpill on' + (a ? ' assumed' : ''), n);
+    p.insertBefore(el('i'), p.firstChild);
+    if (a) { p.dataset.mark = 'assumed'; p.title = n + ': assumed running - its radio was switched to it and says nothing over the UART (a router’s console is silent)'; }
+    return p;
+  };
   var few = names.length <= ESP_RUNON_SHOW ? names : names.slice(0, ESP_RUNON_SHOW - 1);
   few.forEach(function (n) { on.appendChild(pill(n)); });
   if (few.length === names.length) return on;
@@ -45963,7 +45978,7 @@ function drawEspFw() {
   h.appendChild(up);
   box.appendChild(h);
   // what is going on now, live
-  var live = (fw.batches || []).filter(function (b) { return !b.done || (b.ended && Date.now() / 1000 - b.ended < 600); });
+  var live = (fw.batches || []).filter(function (b) { return !b.done || (!b.dismissed && b.ended && Date.now() / 1000 - b.ended < 600); });
   // what runs, or else the last one that ended (the rest are in the events)
   var running = live.filter(function (b) { return !b.done; });
   (running.length ? running : live.slice(0, 1)).forEach(function (b) { box.appendChild(espFwBatchBox(b)); });
@@ -46072,7 +46087,7 @@ function espFwGithubRow(g) {
   row.appendChild(acts);
   return row;
 }
-function espFwBatchBox(b) {
+function espFwBatchBox(b, inDlg) {
   var w = el('div', 'espfw-batch' + (b.done ? ' done' : ''));
   w.dataset.batch = b.id;
   var h = el('div', 'espfw-batch-h');
@@ -46086,6 +46101,19 @@ function espFwBatchBox(b) {
     c.title = 'What is still being sent is abandoned, and what waits is not done. A gateway already installing is let finish.';
     c.onclick = function () { espAsk({action: 'fw_cancel', batch: b.id}, c).then(function (r) { toast(r.message, true); espFwBusyPoll(); }, zoops); };
     h.appendChild(c);
+  }
+  if (b.done && !b.dismissed && !inDlg) {
+    // (5.62.2) a finished one cleared from here (an administrator's): its record only - the files and the events stay
+    var x = el('button', 'btn small espfw-clear'); x.type = 'button'; x.innerHTML = iconMarkup('close', 13) + ' Clear';
+    x.title = 'Clear this finished ' + (b.kind === 'rmode' ? 'switch' : 'update') + ' from here - the firmware files and the events stay';
+    x.setAttribute('aria-label', 'Clear the finished ' + (b.kind === 'rmode' ? 'switch' : 'update'));
+    x.onclick = function () {
+      espAsk({action: 'fw_dismiss', batch: b.id}, x).then(function (r) {
+        if (r && r.firmware) ESP.d = Object.assign({}, ESP.d || {}, {firmware: r.firmware});
+        ESP.fwSig = ''; drawEspFw();
+      }, zoops);
+    };
+    h.appendChild(x);
   }
   w.appendChild(h);
   b.items.forEach(function (it) { w.appendChild(espFwItemRow(it)); });
@@ -46380,7 +46408,7 @@ function espRimgTable(imgs) {
     gt.title = 'Built by ' + (f.built_by || 'the community builder') + '; listed in the release\'s firmware.json, signed by ' + (f.signed_by || 'the release key') + '. The next “Get latest from GitHub” replaces it.';
     lic.insertBefore(gt, lic.firstChild);
     tr.appendChild(lic);
-    tr.appendChild(espRunOn(f.running_on, 'rimg:' + f.id));   // the gateways whose radio runs this mode and build
+    tr.appendChild(espRunOn(f.running_on, 'rimg:' + f.id, f.running_assumed));   // the gateways whose radio runs this mode and build
     var acts = el('span', 'espfw-acts');
     var sw = el('button', 'btn small espfw-rimg-sw'); sw.type = 'button'; sw.innerHTML = espSvg('radio', 13) + ' Switch…';
     var fits = (ESP.d.gateways || []).filter(function (g) { return g.radio_mode && (g.board || 'generic') === f.board; });
@@ -46412,9 +46440,18 @@ function espRimgWords(f) { return (f.mode_label || f.mode) + ' ' + f.version + (
 /* what a gateway's radio runs now, in words */
 function espRmodeNow(r) {
   if (!r) return 'radio mode not said';
-  var im = r.image || {};
+  var im = r.image || {}, run = r.running || {};   // (5.62.2) running: its build and version, from the repository's image when it says none
   if (r.switch) return 'switching its radio';
-  return r.label + (r.mode !== 'zigmon' && im.version ? ' ' + im.version : '') + (im.variant ? ' (' + (im.variant_label || im.variant) + ')' : '');
+  var ver = im.version || run.version, vl = im.variant ? im.variant_label || im.variant : run.variant ? run.variant_label || run.variant : '';
+  return r.label + (r.mode !== 'zigmon' && ver ? ' ' + ver : '') + (vl ? ' (' + vl + ')' : '');
+}
+/* (5.62.2) what its EFR32 runs in place of ZIGMon radio - {mode, label, variant_label, version, mode_state, words} - or null */
+function espRadioOther(g) {
+  var o = (g.radio_fw && g.radio_fw.other_mode) || (g.radio_mode && g.radio_mode.running) || null;
+  return o && o.mode && o.mode !== 'zigmon' ? o : null;
+}
+function espRadioOtherWords(o) {
+  return o.label + (o.version ? ' ' + o.version : '') + (o.variant_label ? ' · ' + o.variant_label : '') + (o.mode_state === 'assumed' ? ' · assumed running' : '');
 }
 var ESP_RIMG_DOES = {zigbee_ncp: 'a Zigbee coordinator for Zigbee2MQTT / ZHA, over the gateway\'s TCP bridge',
   zigbee_router: 'a Zigbee router that joins a Zigbee network on its own (nothing bridged)',
@@ -46554,15 +46591,17 @@ function espRfwAutoSetting(s) {
 function espRfwRow(g) {
   var f = g.radio_fw;
   if (!f) return null;
-  var row = el('div', 'espfw-row espfw-rrow' + (f.update ? ' upd' : ''));
+  var other = espRadioOther(g);
+  var row = el('div', 'espfw-row espfw-rrow' + (f.update ? ' upd' : '') + (other ? ' other' : ''));
   var ic = el('span', 'espfw-row-ic'); ic.innerHTML = espSvg('radio', 18); row.appendChild(ic);
   var t = el('div', 'espfw-row-t');
   var top = el('div', 'espfw-row-top');
-  top.appendChild(el('b', '', f.version ? 'Radio firmware ' + f.version : 'Radio: ' + (f.label || 'not ZIGMon radio')));
+  top.appendChild(el('b', '', other ? 'ZIGMon radio: not running' : f.version ? 'Radio firmware ' + f.version : 'Radio: ' + (f.label || 'not ZIGMon radio')));
   top.appendChild(el('span', 'esp-tag', f.target_name || f.target));
-  if (f.update) top.appendChild(el('span', 'espfw-badge', 'Update available · ' + f.update));
+  if (f.update && !other) top.appendChild(el('span', 'espfw-badge', 'Update available · ' + f.update));
   t.appendChild(top);
   var sub = f.module_on === false ? 'Its EFR32 radio module is off - switch it on to update the radio.' :
+    other ? 'Its EFR32 runs ' + espRadioOtherWords(other) + ' in place of ZIGMon radio. Installing ZIGMon radio switches the radio mode back to it; Switch mode… chooses another.' :
     'ZIGMon radio over the EFR32\'s bootloader; one that does not answer afterwards gets the one before back' + (f.kept ? ' (' + f.kept + ' is kept)' : '') + '.';
   if (f.last && f.last.at && (!f.job || f.job.done)) {
     var lw = {done: 'installed', rolled_back: 'did not come up - the one before is back', failed: 'failed', cancelled: 'cancelled', skipped: 'not needed'}[f.last.state] || f.last.state;
@@ -46573,7 +46612,8 @@ function espRfwRow(g) {
   row.appendChild(t);
   var acts = el('div', 'espfw-row-acts');
   var busy = f.job && !f.job.done;
-  var u = espBtn('Update…', 'update', f.update ? 'primary' : '');
+  var u = espBtn(other ? 'Install…' : 'Update…', 'update', f.update && !other ? 'primary' : '');
+  if (other) u.title = 'Install ZIGMon radio - it replaces ' + other.words + ' (the radio mode switches to ZIGMon radio)';
   u.disabled = !g.enabled || g.online === false || busy || !espRfwData().length;
   u.onclick = function () { espFwUpdateDialog({radio: true, gw: g.id}); };
   acts.appendChild(u);
@@ -46597,7 +46637,7 @@ function espRmodeBlock(g, inCfg) {
   var ic = el('span', 'espfw-row-ic'); ic.innerHTML = espSvg('radio', 18); top.appendChild(ic);
   var t = el('div', 'esp-rmode-t');
   var head = el('div', 'espfw-row-top');
-  head.appendChild(el('b', '', 'Radio mode: ' + r.label));
+  head.appendChild(el('b', '', 'Radio mode: ' + (r.running && r.running.words ? r.running.words : r.label)));
   head.appendChild(el('span', 'esp-tag' + (r.mode_state === 'running' || r.mode_state === 'assumed' ? ' ok' : ''), r.switch ? 'switching ' + r.switch.progress + ' %' : (ESP_RMODE_WORDS[r.mode_state] || r.mode_state).split(' - ')[0]));
   t.appendChild(head);
   var sub = r.switch ? 'Switching to ' + ((r.modes || []).filter(function (m) { return m.id === r.switch.to; })[0] || {}).label + ' (' + (r.switch.phase || 'writing') + ').'
@@ -46757,10 +46797,12 @@ function espFwUpdateDialog(pre) {
   /* (5.62) what one gateway runs and why it may not take f: for its radio, or for itself */
   var gwOf = function (g, f) {
     if (pre.radio) {
-      var r = g.radio_fw, rc = (r && r.version) || '';
+      var r = g.radio_fw, other = espRadioOther(g), rc = (!other && r && r.version) || '';
       var rwhy = !g.enabled ? 'switched off' : g.online === false ? 'offline' : !r ? 'no second radio it updates'
         : r.target !== f.target || (g.board || 'generic') !== f.board ? 'its radio is ' + espRfwName(r.target) + ' · ' + espBoardName(g.board)
         : r.module_on === false ? 'its EFR32 radio module is off' : (r.job && !r.job.done) || (g.fw && g.fw.job && !g.fw.job.done) ? 'being updated' : '';
+      // (5.62.2) another radio mode runs: not an older ZIGMon radio - installing it switches the mode, never chosen for you
+      if (other) return {cur: '', why: rwhy, other: other, what: 'runs ' + other.words + ' — installing ZIGMon radio switches the mode'};
       return {cur: rc, why: rwhy, what: (r ? r.target_name || r.target : '') + ' · radio runs ' + (rc || (r && r.label) || '?')};
     }
     var cur = (g.fw && g.fw.version) || (g.hello && g.hello.fw) || '', chip = g.fw && g.fw.chip, gb = (g.fw && g.fw.board) || g.board || 'generic';
@@ -46779,7 +46821,7 @@ function espFwUpdateDialog(pre) {
   }
   pickFw = pickFw || repo[0];
   var chosen = {};
-  if (pre.gw) chosen[pre.gw] = true;
+  if (pre.gw && !(pre.radio && espRadioOther(gws.filter(function (g) { return g.id === pre.gw; })[0] || {}))) chosen[pre.gw] = true;
   var gen, state = {fw: pickFw.id, confirm: false};
   var redraw;
   zmodal(pre.radio ? 'Update the gateways\' radios' : 'Update ESP32 gateways', function (body) {
@@ -46806,12 +46848,13 @@ function espFwUpdateDialog(pre) {
     redraw = function () {
       var f = repo.filter(function (x) { return x.id === state.fw; })[0];
       list.innerHTML = '';
-      var downs = [];
+      var downs = [], modes = [];
       gws.forEach(function (g) {
         var gi = gwOf(g, f), cur = gi.cur, why = gi.why;
         if (pre.radio && !g.radio_fw) return;                // (5.62) a gateway without the radio: not listed
         var cmp = cur ? espVerCmp(f.version, cur) : 1;
         if (why) delete chosen[g.id];
+        if (gi.other && chosen[g.id]) modes.push(g.name + ' (' + gi.other.words + ')');
         var row = el('label', 'espfw-gw' + (why ? ' off' : '') + (chosen[g.id] ? ' on' : ''));
         row.dataset.gw = g.id;
         var box = el('input'); box.type = 'checkbox'; box.checked = !!chosen[g.id]; box.disabled = !!why;
@@ -46821,7 +46864,8 @@ function espFwUpdateDialog(pre) {
         n.appendChild(el('span', '', why || gi.what));
         row.appendChild(n);
         row.appendChild(el('span', 'esp-gap'));
-        if (!why) row.appendChild(el('span', 'esp-tag ' + (cmp > 0 ? 'ok' : cmp < 0 ? 'warn' : ''), cmp > 0 ? cur + ' → ' + f.version : cmp < 0 ? 'downgrade ' + cur + ' → ' + f.version : 'runs it already'));
+        if (!why && gi.other) row.appendChild(el('span', 'esp-tag warn mode', 'switches the mode → ' + f.version));
+        else if (!why) row.appendChild(el('span', 'esp-tag ' + (cmp > 0 ? 'ok' : cmp < 0 ? 'warn' : ''), cmp > 0 ? cur + ' → ' + f.version : cmp < 0 ? 'downgrade ' + cur + ' → ' + f.version : 'runs it already'));
         list.appendChild(row);
         if (chosen[g.id] && cmp < 0) downs.push(g.name + ' (' + cur + ')');
       });
@@ -46829,13 +46873,21 @@ function espFwUpdateDialog(pre) {
         chosen = {};
         gws.forEach(function (g) {
           var gi = gwOf(g, f);
-          if (!gi.why && (!pre.radio || g.radio_fw) && (!gi.cur || espVerCmp(f.version, gi.cur) > 0)) chosen[g.id] = true;
+          if (!gi.why && !gi.other && (!pre.radio || g.radio_fw) && (!gi.cur || espVerCmp(f.version, gi.cur) > 0)) chosen[g.id] = true;
         });
         redraw();
       };
       none.onclick = function () { chosen = {}; redraw(); };
       warn.innerHTML = '';
-      warn.hidden = !downs.length;
+      warn.hidden = !downs.length && !modes.length;
+      if (modes.length && !downs.length) {
+        // (5.62.2) a gateway chosen that runs another radio mode: what installing ZIGMon radio stops, said before it starts
+        warn.innerHTML = espSvg('warn', 22);
+        var mt = el('div', '');
+        mt.appendChild(el('b', '', modes.join(', ') + (modes.length === 1 ? ' runs' : ' run') + ' another radio mode'));
+        mt.appendChild(el('span', '', 'Installing ZIGMon radio replaces it: a Zigbee router leaves its network, a coordinator stops its Zigbee network, a Thread RCP its border router.'));
+        warn.appendChild(mt);
+      }
       if (downs.length) {
         warn.innerHTML = espSvg('warn', 22);
         var wt = el('div', '');
@@ -46874,7 +46926,7 @@ function espFwProgressDialog(bid) {
     body.innerHTML = '';
     body.classList.add('espfw-dlg');
     if (!b) { body.appendChild(el('p', 'note', 'Waiting for the first word…')); return; }
-    body.appendChild(espFwBatchBox(b));
+    body.appendChild(espFwBatchBox(b, true));
     if (b.done) {
       var ok = b.items.filter(function (i) { return i.state === 'done'; }).length;
       body.appendChild(el('p', 'note ' + (ok === b.items.length ? 'good' : 'warn'), ok + ' of ' + b.items.length + (b.kind === 'rmode' ? ' switched' : ' updated') + '. Each outcome is in the events too.'));
