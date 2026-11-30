@@ -52,12 +52,13 @@ async function go(p) {
     try {
       // the standard build installed
       let p = await page(b, cfg.ports[vw[2] + '/router'], vw);
+      // (1.3.1) the router's pins under Images from GitHub, one row each (standard first)
       let t = await p.evaluate(() => ({mode: document.querySelector('.efr-mode').innerText, fw: document.querySelector('.efr-fw').innerText,
-        items: Array.from(document.querySelectorAll('.efr-fw .fw-item')).map((x) => [x.dataset.variant, x.innerText])}));
+        items: Array.from(document.querySelectorAll('.efr-fw-gh .fw-item[data-mode="zigbee_router"]')).map((x) => [x.dataset.variant, x.innerText])}));
       ok(/EmberZNet router 8\.0\.3\.0/.test(t.mode) && !/64 children/.test(t.mode), W + 'standard: the image named: ' + t.mode.slice(0, 300));
-      ok(t.items.length === 2 && t.items[0][0] === '' && /Pinned/.test(t.items[0][1]) && t.items[1][0] === '64children' &&
+      ok(t.items.length === 2 && t.items[0][0] === '' && /Installed/.test(t.items[0][1]) && t.items[1][0] === '64children' &&
          /64 children/.test(t.items[1][1]) && /Other build/.test(t.items[1][1]) && !/Update/.test(t.items[1][1]),
-         W + 'standard: the pins on the firmware card: ' + JSON.stringify(t.items));
+         W + 'standard: the router\'s pins: ' + JSON.stringify(t.items));
       // the coordinator: one pin, no choice
       const tiles = await p.$$('.efr-mode .efr-tile');
       for (const x of tiles) if (/coordinator/.test(await x.innerText())) { await (await x.$('button')).click(); break; }
@@ -86,10 +87,10 @@ async function go(p) {
       // ZIGMon's 64-children build installed
       p = await page(b, cfg.ports[vw[2] + '/router64'], vw);
       t = await p.evaluate(() => ({mode: document.querySelector('.efr-mode').innerText,
-        items: Array.from(document.querySelectorAll('.efr-fw .fw-item')).map((x) => [x.dataset.variant, x.innerText])}));
+        items: Array.from(document.querySelectorAll('.efr-fw-gh .fw-item[data-mode="zigbee_router"]')).map((x) => [x.dataset.variant, x.innerText])}));
       ok(/EmberZNet router 8\.0\.3\.0 \(64 children\)/.test(t.mode), W + '64: the image named with its build: ' + t.mode.slice(0, 300));
-      ok(t.items.length === 2 && t.items[0][0] === '64children' && /Pinned/.test(t.items[0][1]) && t.items[1][0] === '' && /Other build/.test(t.items[1][1]),
-         W + '64: its own pin first, the standard one apart (no update offer): ' + JSON.stringify(t.items));
+      ok(t.items.length === 2 && t.items[1][0] === '64children' && /Installed/.test(t.items[1][1]) && t.items[0][0] === '' && /Other build/.test(t.items[0][1]) &&
+         !/Update/.test(t.items[0][1]), W + '64: its own pin Installed, the standard one another build (no update offer): ' + JSON.stringify(t.items));
       await openRouter(p);
       s = await sheet(p);
       ok(s.builds.length === 2 && s.builds[1][1] && /64 children \(ZIGMon build\) · installed/.test(s.builds[1][0]) && !s.builds[0][1],

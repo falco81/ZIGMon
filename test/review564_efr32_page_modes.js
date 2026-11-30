@@ -22,7 +22,7 @@ function look() {
   return {
     status: vis(q('.efr-status')), diag: vis(q('.efr-diag')), spec: vis(q('.efr-spec')), router: vis(q('.efr-router')),
     tables: vis(q('.efr-rt-tables')), console: vis(q('.efr-rt-console')), bridge: vis(q('.efr-bridge')),
-    mode: txt('.efr-mode'), routerT: txt('.efr-router'), tablesT: txt('.efr-rt-tables'), bridgeT: txt('.efr-bridge'), fw: txt('.efr-fw'),
+    mode: txt('.efr-mode'), routerT: txt('.efr-router'), tablesT: txt('.efr-rt-tables'), bridgeT: txt('.efr-bridge'), fw: txt('.efr-fw'), area: txt('.efr-fw-area'),
     fwVer: txt('.efr-fw .fw-ver'), diagT: txt('.efr-diag'), all: view.innerText, keys, folded, other: vis(q('.efr-set-other')),
     setT: txt('.efr-set'), wide: document.documentElement.scrollWidth > window.innerWidth + 1,
     addr: txt('.efr-bridge .efr-addr'), snip: txt('.efr-bridge .efr-snip'),
@@ -62,9 +62,11 @@ function look() {
           ok(/Image\s*EmberZNet router 8\.0\.3\.0/.test(t.mode), W + 'the header names the image: ' + t.mode.slice(0, 300));
           ok(t.fwVer === 'EmberZNet router 8.0.3.0', W + 'the firmware card names the image: ' + t.fwVer);
           ok(/Installed the Zigbee router: 304 KB written/.test(t.fw), W + 'the install said as the mode\'s: ' + t.fw.slice(0, 300));
-          ok(/ZIGMon radio's features are off in this mode/.test(t.fw) && /Switch to ZIGMon radio/.test(t.fw) && !/Type REPLACE/.test(t.fw),
-             W + 'a neutral note, ZIGMon radio a switch away, no REPLACE field: ' + t.fw.slice(0, 400));
-          ok(/Install again/.test(t.fw) && /Check pinned images/.test(t.fw) && /EmberZNet router 8\.0\.3\.0\s*Pinned/.test(t.fw), W + 'Install again and the pinned image');
+          // (1.3.1) the note on the mode card; the firmware laid out as the Firmware page: ZIGMon radio a Switch… away (Images
+          // from ZIGMon), the installed pin Installed with Install again… (Images from GitHub), one check (no Check pinned images)
+          ok(/ZIGMon radio's features are off in this mode/.test(t.mode) && /ZIGMon radio [\d.]+\s*Built in[\s\S]*Switch…/.test(t.area) && !/Type REPLACE/.test(t.area),
+             W + 'a neutral note, ZIGMon radio a switch away, no REPLACE field: ' + t.area.slice(0, 400));
+          ok(/Install again…/.test(t.area) && !/Check pinned images/.test(t.all) && /EmberZNet router 8\.0\.3\.0\s*Installed\s*Signed/.test(t.area), W + 'Install again and the pinned image');
           ok(!t.keys.includes('ble_rx') && !t.keys.includes('tx_power') && !t.keys.includes('bridge_allow'), W + 'no settings of other modes shown: ' + t.keys);
           ok(/Nothing to set here for the router/.test(t.setT) && t.folded.includes('ble_rx') && t.folded.includes('bridge_allow'), W + 'the others folded away');
         }

@@ -40,6 +40,17 @@ PIN_ROUTER64 = {'mode': 'zigbee_router', 'variant': '64children', 'variant_label
                 'sha256': 'ea' * 32, 'source': 'darkxst/silabs-firmware-builder',
                 'license': 'Silicon Labs MSLA (binary redistribution on Silicon Labs devices)'}
 PINS = [PIN, PIN_ROUTER, PIN_ROUTER64]
+GH = None          # (1.3.1) webmock's updates-from-GitHub state: enabled, url (the gateway's source), radio_url (the radio's own)
+GH_DEFAULT = 'https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/'
+
+
+def gh_source():
+    """(1.3.1) what core_ghupdate's radioModeStatus says of the source: the radio's own, else the gateway's."""
+    g = GH or {}
+    gw = g.get('url') or GH_DEFAULT
+    return {'enabled': g.get('enabled', True), 'url': g.get('radio_url') or gw, 'radio_url': g.get('radio_url') or '',
+            'gateway_url': gw, 'default_url': GH_DEFAULT}
+CHECKS = []        # (1.3.1) the sources a check read firmware.json from (the radio's: its own, else the gateway's)
 IMAGES = {'zigbee_ncp': {'product': 'EmberZNet NCP', 'version': '8.0.2.0', 'file': PIN['file']},
           'zigbee_router': {'product': 'EmberZNet router', 'version': '8.0.3.0', 'file': PIN_ROUTER['file']},
           'thread_rcp': {'product': 'OpenThread RCP', 'version': '2.5.3.0',
@@ -143,7 +154,7 @@ class RadioMode:
                 'chip': 'EFR32MG26', 'bootloader': '2.04.02',
                 'image': self.image if self.image and self.image['variant'] is not None and cur == 'zigbee_router'
                 else dict(IMAGES[cur], variant='') if cur in IMAGES else None,
-                'github': {'enabled': True, 'available': True, 'state': 'downloading' if self.switch else 'idle', 'known': True,
+                'github': {**gh_source(), 'available': True, 'state': 'downloading' if self.switch else 'idle', 'known': True,
                            'checked_at': int(self.t0) - 600, 'images': [dict(x, variant=x.get('variant', '')) for x in PINS],
                            **({'mode': 'zigbee_ncp', 'progress': {'received': 393216, 'size': 393216}} if self.switch else {})},
                 'modes': modes,
@@ -255,6 +266,7 @@ class RadioMode:
                 self.mode = m
             return 202, self.view(on)
         if call == 'mode_check':
+            CHECKS.append(gh_source()['url'])
             return 202, self.view(on)
         if call == 'bridge_reset':
             self.resets += 1

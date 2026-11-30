@@ -333,6 +333,21 @@ const char* urlProblem(const char* url) {
   return nullptr;
 }
 
+const char* radioSource(const char* gwUrl, const char* radioUrl) {
+  return radioUrl && *radioUrl && !urlProblem(radioUrl) ? radioUrl : gwUrl;
+}
+
+const char* radioUrlAsked(const char* in, char* out, size_t cap) {
+  if (!out || !cap) return "no room";
+  out[0] = 0;
+  if (!in || !*in || strcmp(in, "default") == 0) return nullptr;
+  const char* why = urlProblem(in);
+  if (why) return why;
+  if (strlen(in) >= cap) return "at most 160 characters";
+  memcpy(out, in, strlen(in) + 1);
+  return nullptr;
+}
+
 bool joinUrl(const char* base, const char* file, char* out, size_t cap) {
   if (!out || !cap) return false;
   out[0] = 0;

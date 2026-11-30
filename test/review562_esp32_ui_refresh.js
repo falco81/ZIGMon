@@ -27,8 +27,9 @@ const PAGES = [
 ];
 
 // in the page: the fields a user types into, in document order
+// (1.3.1) not one in a closed <details> (Chrome gives it boxes, but it cannot take the focus: the EFR32 page's radio source)
 const FIELDS = () => Array.from(document.querySelectorAll('#view input, #view textarea')).filter((e) =>
-  !e.disabled && !e.readOnly && e.getClientRects().length && (e.tagName === 'TEXTAREA' || /^(text|number|password|search|email|url|tel)$/.test(e.type)));
+  !e.disabled && !e.readOnly && e.getClientRects().length && !e.closest('details:not([open])') && (e.tagName === 'TEXTAREA' || /^(text|number|password|search|email|url|tel)$/.test(e.type)));
 
 async function onePage(b, [state, hash, poll, live]) {
   const W = state + ' ' + hash + ': ';
@@ -53,6 +54,7 @@ async function onePage(b, [state, hash, poll, live]) {
     for (let i = 0; i < Math.min(n, 8); i++) {
       const v = await p.evaluate(([F, i]) => {
         const e = eval(F)()[i];
+        e.dataset.typed = String(i);   // found again by this after the refreshes (a <details> opened adds fields)
         e.focus();
         return e.type === 'number' ? 'n' : 't';
       }, ['(' + FIELDS + ')', i]);
@@ -77,7 +79,7 @@ async function onePage(b, [state, hash, poll, live]) {
     await p.waitForTimeout(Math.max(wait, 1200));
     const after = await p.evaluate((F) => {
       const list = Array.from(document.querySelectorAll('#view *')).find((e) => /(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 30);
-      return {vals: eval(F)().map((e) => e.value), y: window.scrollY, list: list ? list.scrollTop : -1,
+      return {vals: Array.from(document.querySelectorAll('#view [data-typed]')).sort((a, b) => a.dataset.typed - b.dataset.typed).map((e) => e.value), y: window.scrollY, list: list ? list.scrollTop : -1,
         details: document.querySelectorAll('#view details[open]').length, redraws: window.__redraws};
     }, '(' + FIELDS + ')');
     if (live) ok(after.redraws > before.redraws, W + 'the page was not drawn again while idle (the test needs refreshes)');
@@ -175,11 +177,10 @@ async function confirms(b) {
     await p.waitForTimeout(1500);
     const st = await api('efr', '/m/efr32radio/x/status');
     ok(st.install && (st.install.running || st.install.at), 'efr32: Install with REPLACE did not start: ' + JSON.stringify(st.install));
-    // the .gbl sheet (Restore Zigbee firmware): REPLACE typed, the sheet stays while the page polls behind it
+    // the .gbl sheet (1.3.1: a Zigbee .gbl dropped on Upload a .gbl): REPLACE typed, the sheet stays while the page polls behind it
     await p.goto('http://127.0.0.1:' + cfg.ports.efr2 + '/#/m/efr32radio');
-    await p.waitForSelector('button:has-text("Install a .gbl"), button:has-text("Restore Zigbee firmware")', {timeout: 15000});
-    await p.click('button:has-text("Install a .gbl"), button:has-text("Restore Zigbee firmware")');
-    await p.setInputFiles('#sheet input[type=file]', cfg.gbl);
+    await p.waitForSelector('.efr-fw-up label.fw-drop', {timeout: 15000});
+    await p.setInputFiles('.efr-fw-up input[type=file]', cfg.gbl);
     const c2 = await p.waitForSelector('#sheet input[placeholder="REPLACE"]', {timeout: 5000});
     await c2.click();
     await p.keyboard.type('REPLACE');
@@ -188,8 +189,9 @@ async function confirms(b) {
     await p.click('#sheet button.primary:has-text("Install")');
     await p.waitForTimeout(2500);
     ok(await p.$eval('#sheet', (e) => e.hidden), 'efr32 .gbl sheet: Install with REPLACE did not finish');
-    const st2 = await api('efr2', '/m/efr32radio/x/status');
-    ok(st2.install && (st2.install.running || st2.install.at), 'efr32 .gbl: no install: ' + JSON.stringify(st2.install));
+    // (1.3.1) a Zigbee image goes in as a radio mode's (the coordinator here): a switch with the upload
+    const md2 = await api('efr2', '/m/efr32radio/x/mode');
+    ok(md2.switch && md2.switch.to === 'zigbee_ncp', 'efr32 .gbl: no install: ' + JSON.stringify(md2.switch));
 
     // the data partition: "erase" typed in its sheet
     await p.goto('http://127.0.0.1:' + cfg.ports.slzboff + '/#/system');

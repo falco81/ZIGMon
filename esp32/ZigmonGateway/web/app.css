@@ -900,6 +900,12 @@ button.round { border-radius: 50%; width: 46px; min-height: 46px; flex: none; }
 .efr-fw-run .efr-fw-other { font-size: 19px; line-height: 1.3; }
 .efr-diag-line { font-size: 13.5px; color: var(--dim); overflow-wrap: anywhere; }
 .efr-actions { gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+/* (1.3.1) the radio's images, laid out as the Firmware page: Images from ZIGMon, Images from GitHub, Upload a .gbl */
+.efr-fw-zig > :empty, .efr-fw-gh > :empty { display: none; }
+.efr-fw-zig > * + * { margin-top: var(--s4); }
+.efr-fw-zig .fw-req, .efr-fw-gh .fw-sending { margin: 0; }
+.efr-fw-area .fw-item .badge { flex: none; }
+.efr-fw-area .fw-item :is(.t, .s) { overflow-wrap: anywhere; min-width: 0; }
 .efr-spec { padding-bottom: 16px; }
 .efr-head { display: flex; flex-wrap: wrap; gap: 8px 28px; align-items: baseline; margin-bottom: 10px; }
 .efr-head > :last-child { margin-left: auto; }

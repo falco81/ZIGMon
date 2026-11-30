@@ -4234,12 +4234,13 @@
     add(ui.mProg, [h('div.mem-row', ui.mProgT, ui.mProgB), h('div.fw-bar', ui.mProgI)]);
     ui.tiles = h('div.efr-modes');
     ui.tileEls = {};
-    ui.mCheck = h('button', { onclick: (e) => efrModePost(ctx, 'mode_check', {}, e.currentTarget, 'Looking at the signed release') }, icon('refresh'), 'Check pinned images');
-    ui.mAgain = h('button', { onclick: (e) => efrPost(ctx, 'check', {}, e.currentTarget, 'Checking the EFR32 again') }, icon('refresh'), 'Check again');
+    // (1.3.1) asks the EFR32 again what runs (its console, its bridge): nothing is fetched - the images are checked under Images from GitHub
+    ui.mAgain = h('button', { title: 'Restart the radio and ask it again what runs (nothing is downloaded)', onclick: (e) => efrPost(ctx, 'check', {}, e.currentTarget, 'Checking the EFR32 again') }, icon('radio'), 'Check again');
     return h('div.card.efr-mode', h('h2', icon('radio'), 'Radio mode', h('span.right', ui.mBadge)), ui.mTitle, ui.mState, ui.mKv.el, ui.mOff, ui.mProg, ui.mLast,
       h('div.sub-h', 'Switch'), ui.tiles,
-      foot(h('div.help', 'A switch installs the mode\'s image over the Gecko bootloader (never written). A coordinator or RCP that does not answer as one afterwards is replaced by ZIGMon radio again.'),
-        h('div.row', ui.mAgain, ui.mCheck)));
+      foot(h('div.help', 'A switch installs the mode\'s image over the Gecko bootloader (never written). A coordinator or RCP that does not answer as one afterwards is replaced by ZIGMon radio again. ',
+        'Check again asks the radio what runs; the images themselves are below, under Images from GitHub.'),
+        h('div.row', ui.mAgain)));
   }
   function efrPatchMode(ctx, md) {
     const ui = ctx.efrUi;
@@ -4265,7 +4266,6 @@
     showEl(ui.mOff, md.zigmon_features === false);
     showEl(ui.mAgain, third);
     ui.mAgain.disabled = !md.module_on || !!md.switch;
-    showEl(ui.mCheck, third);
     // a switch going on
     const sw = md.switch;
     showEl(ui.mProg, !!sw);
@@ -4279,8 +4279,8 @@
     if (ui.mLastSig !== lastSig) {
       ui.mLastSig = lastSig;
       clear(ui.mLast);
-      if (gh.state && gh.state !== 'idle') add(ui.mLast, banner('info', 'download', h('b', 'GitHub: '), gh.state + (gh.progress ? ' ' + Math.round(gh.progress.received * 100 / (gh.progress.size || 1)) + ' %' : '')));
-      else if (gh.error) add(ui.mLast, banner('crit', 'alert', h('b', 'Pinned image: '), gh.error, gh.error_at ? h('span.dim', ' · ' + ago(gh.error_at)) : null));
+      // (1.3.1) a pinned image's download for a switch; its errors are said once, under Images from GitHub
+      if (sw && gh.state && gh.state !== 'idle') add(ui.mLast, banner('info', 'download', h('b', 'GitHub: '), gh.state + (gh.progress ? ' ' + Math.round(gh.progress.received * 100 / (gh.progress.size || 1)) + ' %' : '')));
     }
     // the tiles: one per mode, the current one marked, its image's source
     for (const m of md.modes || []) {
@@ -4580,15 +4580,16 @@
     setTimeout(() => efrRefresh(ctx, true), 400);
   }
   // the switch: where the image comes from, the warning when a coordinator stops, the typed confirm
-  function efrModeSheet(ctx, id) {
+  // (1.3.1) pre: {src, variant} - a row of Images from GitHub opens it with its own image chosen
+  function efrModeSheet(ctx, id, pre) {
     const md = ctx.efr.md || {}, m = (md.modes || []).find((x) => x.id === id) || {};
     openSheet((p, close) => {
       const srcs = id === 'zigmon' ? [['builtin', 'Built in']] : m.image === 'pinned' ? [['github', 'From GitHub (pinned)'], ['upload', 'Upload a .gbl']] : [['upload', 'Upload a .gbl']];
       srcs.push(['none', 'Already installed']);
-      let src = srcs[0][0], buf = null, fname = '';
+      let src = pre && srcs.some((x) => x[0] === pre.src) ? pre.src : srcs[0][0], buf = null, fname = '';
       // (variants) which build of the mode GitHub's pins give: the standard one, or ZIGMon's variant (the installed one marked)
       const pins = efrPins(md, id), curV = efrCurVariant(md, id);
-      let variant = pins.some((x) => (x.variant || '') === curV) ? curV : '';
+      let variant = pre && pins.some((x) => (x.variant || '') === (pre.variant || '')) ? pre.variant || '' : pins.some((x) => (x.variant || '') === curV) ? curV : '';
       const varBox = h('div.efr-variants', { hidden: true });
       if (pins.length > 1) {
         const vseg = segmented(pins.map((x) => [x.variant || '', efrVariantWords(id, x) + (md.mode === id && (x.variant || '') === curV ? ' · installed' : '')]),
@@ -4645,8 +4646,8 @@
           close();
         });
         efrRefresh(ctx, true);
-      } }, icon('radio'), h('span', 'Switch'));
-      add(p, [h('h2', 'Switch to ' + m.label), h('p.lead', id === 'zigbee_ncp' ? 'The EFR32 becomes a Zigbee coordinator for Zigbee2MQTT or ZHA, reached over the network at TCP ' + m.port + ' (adapter "ember").'
+      } }, icon('radio'), h('span', md.mode === id ? 'Install' : 'Switch'));
+      add(p, [h('h2', md.mode === id ? 'Install ' + m.label : 'Switch to ' + m.label), h('p.lead', id === 'zigbee_ncp' ? 'The EFR32 becomes a Zigbee coordinator for Zigbee2MQTT or ZHA, reached over the network at TCP ' + m.port + ' (adapter "ember").'
         : id === 'thread_rcp' ? 'The EFR32 becomes an OpenThread radio co-processor for a border router on another host, reached at TCP ' + m.port + '.'
         : id === 'zigbee_router' ? 'The EFR32 becomes a Zigbee router that joins your network on its own: it extends the mesh; nothing is bridged.'
         : 'ZIGMon\'s own radio firmware: BLE receive and send, the 2.4 GHz remotes, the spectrum.'),
@@ -4691,8 +4692,13 @@
       if (t.at) add(ui.verdict, t.verdict ? banner('crit', 'alert', h('b', 'Our radio set-up: '), t.verdict) : banner('ok', 'check', h('b', 'The receiver and the transmitter work'), ' · ' + ago(t.at)));
     }
   }
-  // (1.3.0) the radio's firmware, as the gateway's own (Firmware page): what runs, what is built in, what ZIGMon
-  // offers, GitHub, an upload - each install checked afterwards and the one before put back when it does not answer
+  // (1.3.1) the radio's firmware, laid out as the gateway's own Firmware page: what runs (a card), then
+  //   Images from ZIGMon  - ZIGMon radio built into this gateway firmware, and the versions ZIGMon offers;
+  //   Images from GitHub  - the signed release: ZIGMon radio and every mode's pinned image, each build (variant); one check;
+  //                         its own source (a fork's esp32/dist/), the release key's signature still required;
+  //   Upload a .gbl       - a drop zone.
+  // Every image is a row with its own action: Installed (Install again…), Install… (another build of the mode), Switch… (another mode).
+  // Each install is checked afterwards; ZIGMon radio is put back when a mode's image does not answer.
   function efrFwCard(ctx, ui) {
     ui.fwBadge = h('span.badge.plain');
     ui.fwRun = h('div.fw-ver');
@@ -4703,36 +4709,50 @@
     ui.fwProgI = h('i', { style: 'width:2%' });
     add(ui.fwProg, [h('div.mem-row', ui.fwProgT, ui.fwProgB), h('div.fw-bar', ui.fwProgI)]);
     ui.fwLast = h('div');
-    ui.fwMode = h('div', { hidden: true });
-    ui.fwModeNote = h('div');
-    ui.fwPin = h('div');
-    ui.fwAgain = h('button.primary', { onclick: () => efrModeSheet(ctx, efrModeOf(ctx)) }, icon('upload'), h('span', 'Install again…'));
-    ui.fwPinCheck = h('button', { onclick: (e) => efrModePost(ctx, 'mode_check', {}, e.currentTarget, 'Looking at the signed release') }, icon('refresh'), 'Check pinned images');
-    ui.fwZigT = h('b');
-    ui.fwZigBtn = h('button', { onclick: () => efrModeSheet(ctx, 'zigmon') }, icon('radio'), 'Switch to ZIGMon radio…');
-    add(ui.fwMode, [ui.fwModeNote, h('div.sub-h', 'This mode\'s image'), ui.fwPin, h('div.row.efr-actions', ui.fwPinCheck, ui.fwAgain),
-      h('div.sub-h', 'ZIGMon radio'), h('div.efr-fw-row', h('div', ui.fwZigT, h('div.help', 'Built into this gateway firmware: BLE receive and send, the 2.4 GHz remotes, the spectrum. Switching to it replaces this mode\'s image.')), ui.fwZigBtn)]);
     ui.fwWarn = h('div.efr-warn', { hidden: true }, icon('alert'), h('div', h('b', 'It does not run ZIGMon radio'),
       h('div', 'Installing ZIGMon radio replaces it (Zigbee on this stick stops). The bootloader stays, so it can be put back any time (Upload a .gbl).')));
+    ui.keptT = h('div.help');
+    const run = h('div.card.efr-fw', h('h2', icon('chip'), 'Radio firmware', h('span.right', ui.fwBadge)),
+      h('div.efr-fw-run', h('div', ui.fwRun, ui.fwRunSub)), ui.fwProg, ui.fwLast, ui.fwWarn, ui.keptT,
+      foot(h('div.help', 'Every install goes through the Gecko bootloader (never written). A ZIGMon radio that does not answer within a few seconds is replaced by the one that ran before; a mode\'s image that does not answer, by ZIGMon radio.')));
+    // ---- Images from ZIGMon ----
+    ui.zCheck = h('button.small', { onclick: (e) => withBusy(e.currentTarget, async () => {
+      await efrRefresh(ctx, true);
+      const n = ((ctx.efr.fw || {}).offer || []).length;
+      toast(n ? n + ' version' + (n === 1 ? '' : 's') + ' offered by ZIGMon' : 'ZIGMon offers nothing yet', 'ok');
+    }) }, icon('refresh'), 'Check for updates');
+    ui.req = h('div');
+    ui.zList = h('div');
     ui.conf = textIn('', { autocomplete: 'off', placeholder: 'REPLACE', 'aria-label': 'Type REPLACE' });
     ui.confFld = fld('Type REPLACE to replace the firmware', ui.conf);
-    ui.biT = h('b');
-    ui.biS = h('div.help');
-    ui.biBtn = h('button.primary', { onclick: (e) => efrInstallBuiltin(ctx, e.currentTarget) }, icon('upload'), h('span', 'Install'));
-    ui.keptT = h('div.help');
-    ui.offers = h('div');
-    ui.req = h('div');
-    ui.gh = h('div');
-    // a .gbl from disk: ZIGMon radio, or SMLIGHT's Zigbee to go back (the label follows what runs)
-    ui.upBtn = h('button', { onclick: () => efrGblSheet(ctx, ctx.efr.st) }, icon('upload'), h('span', 'Install a .gbl'));
-    const up = ui.upBtn;
-    ui.fwZig = h('div', h('div.sub-h', 'In this gateway firmware'),
-      h('div.efr-fw-row', h('div', ui.biT, ui.biS, ui.keptT), ui.biBtn), ui.confFld,
-      h('div.sub-h', 'Updates from ZIGMon'), ui.req, ui.offers,
-      h('div.sub-h', 'From GitHub'), ui.gh);
-    return h('div.card.efr-fw', h('h2', icon('upload'), 'Radio firmware', h('span.right', ui.fwBadge)),
-      h('div.efr-fw-run', h('div', ui.fwRun, ui.fwRunSub)), ui.fwProg, ui.fwLast, ui.fwWarn, ui.fwMode, ui.fwZig,
-      foot(h('div.help', 'Every install goes through the Gecko bootloader (never written). A ZIGMon radio that does not answer within a few seconds is replaced by the one that ran before.'), up));
+    ui.zHelp = h('div.help');
+    const zig = h('div.card.efr-fw-zig', ui.req, ui.zList, ui.confFld, ui.zHelp);
+    // ---- Images from GitHub: one check (ZIGMon radio's build and every pinned image of the same signed release) ----
+    ui.ghCheck = h('button.small', { onclick: (e) => efrFwPost(ctx, 'fw_github_check', {}, e.currentTarget, 'Checking GitHub') }, icon('refresh'), 'Check GitHub');
+    ui.ghSw = h('input', { type: 'checkbox' });
+    ui.ghSw.addEventListener('change', () => withBusy(null, async () => {
+      const on = ui.ghSw.checked;
+      try { await api('/fw/github/settings', { github: on }); toast('Updates from GitHub ' + (on ? 'on' : 'off'), 'ok'); } catch (e) { ui.ghSw.checked = !on; throw e; }
+      efrRefresh(ctx, true);
+    }));
+    ui.ghState = h('div');
+    ui.ghList = h('div');
+    ui.ghSrc = h('div');
+    const gh = h('div.card.fw-gh.efr-fw-gh', switchFld(ui.ghSw, 'Updates from GitHub',
+      'The same switch as on the Firmware page. The images are listed in the signed firmware.json: the gateway checks the ZIGMon release key\'s signature, then each image\'s size and SHA-256 before it installs it.'),
+    ui.ghState, ui.ghList, ui.ghSrc);
+    // ---- Upload a .gbl ----
+    ui.upInp = h('input', { type: 'file', accept: '.gbl', hidden: true });
+    ui.upZone = h('label.fw-drop', icon('upload'), h('div.t', 'Drop a .gbl here'), h('div.s', 'or click to choose the file'), ui.upInp);
+    const pick = (f) => { if (f) efrUploadSheet(ctx, f); ui.upInp.value = ''; };
+    ui.upInp.addEventListener('change', () => pick(ui.upInp.files[0]));
+    ui.upZone.addEventListener('dragover', (e) => { e.preventDefault(); if (!ui.upInp.disabled) ui.upZone.classList.add('over'); });
+    ui.upZone.addEventListener('dragleave', () => ui.upZone.classList.remove('over'));
+    ui.upZone.addEventListener('drop', (e) => { e.preventDefault(); ui.upZone.classList.remove('over'); if (!ui.upInp.disabled && e.dataTransfer.files[0]) pick(e.dataTransfer.files[0]); });
+    const up = h('div.card.efr-fw-up', h('h2', icon('upload'), 'Install from a file'), ui.upZone,
+      h('div.help', { style: 'margin-top:14px' }, 'ZIGMon radio, a Zigbee image (EmberZNet: installed as the coordinator or the router) or a Thread RCP (OpenThread) for the EFR32MG26 of the SLZB-06Mg26 - ',
+        'SMLIGHT\'s Zigbee firmware too (smlight.tech, Flasher / firmware). Its tags and CRC are checked here, again by the gateway; a bootloader upgrade is refused.'));
+    return h('div.efr-fw-area', run, section('Images from ZIGMon', ui.zCheck), zig, section('Images from GitHub', ui.ghCheck), gh, section('Upload a .gbl'), up);
   }
   function efrInstallBuiltin(ctx, btn) {
     const st = ctx.efr.st || {}, fw = ctx.efr.fw || {}, b = fw.builtin || st.builtin || {}, run = (fw.running || {}).version;
@@ -4743,54 +4763,87 @@
     if (!down) return go();
     confirmSheet('Downgrade to ' + b.version + '?', 'ZIGMon radio ' + b.version + ' is older than the running ' + run + '. It is checked after the install; if it does not answer, ' + run + ' goes back.', 'Downgrade', 'danger').then((ok) => { if (ok) go(); });
   }
+  // a row of an image list, as the Firmware page's: its name, badges, size, lines below, the SHA-256; its action at the right
+  function efrImgRow(attrs, title, badges, size, lines, sha, btn) {
+    return h('div.item.fw-item', attrs, h('div.fw-item-main',
+      h('div.row', h('span.t', title), badges, size ? h('span.s', bytes(size)) : null),
+      lines.filter((x) => x).map((x) => (x.nodeType ? x : h('div.s', x))),
+      sha ? h('div.s.mono', 'SHA-256 ' + String(sha).slice(0, 16) + '…') : null), btn);
+  }
   function efrPatchFw(ctx, st, fw) {
     const ui = ctx.efrUi;
     fw = fw || {};
-    const md = ctx.efr.md || {}, mode = efrModeOf(ctx);
-    showEl(ui.fwMode, mode !== 'zigmon');
-    showEl(ui.fwZig, mode === 'zigmon');
-    if (mode !== 'zigmon') return efrPatchFwMode(ctx, st, fw, md);
-    const run = fw.running || {}, b = fw.builtin || st.builtin || {}, ins = st.install || {};
-    const ours = st.firmware === 'zigmon', rv = run.version || (ours && st.info ? st.info.version : '');
-    const offers = (fw.offer || []).filter((o) => !o.board || o.board === fw.board).sort((x, y) => vcmp(y.version, x.version));
-    const newest = ours ? offers.find((o) => vcmp(o.version, rv) > 0) : offers[0];
-    const busy = fw.state && fw.state !== 'idle';
-    const [bk, bw] = busy ? ['info', 'Updating'] : !st.on ? ['plain', 'Module off'] : !ours ? ['warn', st.firmware === 'unknown' ? 'Unknown' : 'Not ZIGMon radio'] : newest || vcmp(b.version, rv) > 0 ? ['info', 'Update available'] : ['ok', 'Up to date'];
-    ui.fwBadge.className = 'badge ' + bk;
-    setText(ui.fwBadge, bw);
-    setText(ui.fwRun, ours ? 'ZIGMon radio ' + (rv || '') : st.firmware_label || 'unknown');
-    ui.fwRun.className = ours ? 'fw-ver' : 'fw-ver efr-fw-other';   // another firmware's long name: smaller
-    setText(ui.fwRunSub, ours ? 'running on the EFR32 · ' + (fw.target || 'efr32mg26') : st.state === 'off' ? 'the module is off: the EFR32 is held in reset' : 'not ZIGMon\'s radio firmware');
-    // an install going on: written, checked, or the one before going back
-    const upd = fw.update;
-    showEl(ui.fwProg, !!(busy || ins.running));
-    if (busy || ins.running) {
-      const phase = fw.state === 'receiving' ? 'Receiving from ZIGMon' : ins.phase === 'checking' ? 'Checking that it answers' : ins.phase === 'restoring' ? 'It did not answer: putting back the one before' : 'Writing over XMODEM';
-      setText(ui.fwProgT, phase + (upd && upd.version ? ' · ' + upd.version : ''));
-      const pct = fw.progress || 0;
-      setText(ui.fwProgB, fw.state === 'receiving' && upd ? bytes(upd.received || 0) + ' of ' + bytes(upd.size || 0) + ' · ' + pct + '%' : ins.total ? bytes(ins.sent) + ' of ' + bytes(ins.total) + ' · ' + pct + '%' : '');
-      ui.fwProgI.style.width = Math.max(2, pct) + '%';
+    const md = ctx.efr.md || {}, mode = efrModeOf(ctx), third = mode !== 'zigmon';
+    const ins = st.install || {}, sw = md.switch;
+    const fwBusy = !!(fw.state && fw.state !== 'idle');
+    const busy = !!(fwBusy || ins.running || sw || st.state === 'flashing');
+    const ours = st.firmware === 'zigmon', run = fw.running || {}, rv = run.version || (ours && st.info ? st.info.version : '');
+    const b = fw.builtin || st.builtin || {};
+    // ---- what runs ----
+    if (third) {
+      const cur = (md.modes || []).find((m) => m.id === md.mode) || {}, ms = md.mode_state;
+      ui.fwBadge.className = 'badge ' + (busy ? 'info' : !st.on ? 'plain' : ms === 'running' || ms === 'assumed' ? 'ok' : 'warn');
+      setText(ui.fwBadge, busy ? 'Installing' : !st.on ? 'Module off' : ms === 'running' ? 'Running' : ms === 'assumed' ? 'Assumed running' : 'Not running');
+      setText(ui.fwRun, efrImageLabel(md) || cur.label || '');
+      ui.fwRun.className = 'fw-ver efr-fw-other';
+      setText(ui.fwRunSub, !st.on ? 'the module is off: the EFR32 is held in reset' : (md.label || '') + ' · on the EFR32 · a Silicon Labs stack, not built by ZIGMon');
+      showEl(ui.fwWarn, false);
+      setText(ui.keptT, '');
+    } else {
+      const offers0 = (fw.offer || []).filter((o) => !o.board || o.board === fw.board);
+      const newer = ours ? offers0.some((o) => vcmp(o.version, rv) > 0) : offers0.length > 0;
+      const [bk, bw] = busy ? ['info', 'Updating'] : !st.on ? ['plain', 'Module off'] : !ours ? ['warn', st.firmware === 'unknown' ? 'Unknown' : 'Not ZIGMon radio'] : newer || vcmp(b.version, rv) > 0 ? ['info', 'Update available'] : ['ok', 'Up to date'];
+      ui.fwBadge.className = 'badge ' + bk;
+      setText(ui.fwBadge, bw);
+      setText(ui.fwRun, ours ? 'ZIGMon radio ' + (rv || '') : st.firmware_label || 'unknown');
+      ui.fwRun.className = ours ? 'fw-ver' : 'fw-ver efr-fw-other';   // another firmware's long name: smaller
+      setText(ui.fwRunSub, ours ? 'running on the EFR32 · ' + (fw.target || 'efr32mg26') : st.state === 'off' ? 'the module is off: the EFR32 is held in reset' : 'not ZIGMon\'s radio firmware');
+      showEl(ui.fwWarn, !ours && st.on && st.state !== 'starting');
+      const k = fw.kept;
+      setText(ui.keptT, k ? 'Kept to go back to: ZIGMon radio ' + k.version + (k.data_partition ? ' (also on the data partition)' : ' (in memory, until a restart)') : '');
     }
-    const la = fw.last, lsig = la && !busy && !ins.running ? [la.ok, la.restored, la.msg, la.at].join('|') : '';
+    // an install going on: written, checked, or the one before going back
+    showEl(ui.fwProg, busy);
+    if (busy) {
+      const upd = fw.update;
+      if (third || sw) {
+        const pct = sw ? sw.progress : ins.total ? Math.round(100 * ins.sent / ins.total) : 0;
+        setText(ui.fwProgT, 'Installing ' + (MODE_NAME[(sw && sw.to) || md.mode] || 'the image') + ' · ' + ((sw && sw.phase) || ins.phase || 'writing'));
+        setText(ui.fwProgB, pct + '%');
+        ui.fwProgI.style.width = Math.max(2, pct) + '%';
+      } else {
+        const phase = fw.state === 'receiving' ? 'Receiving from ZIGMon' : ins.phase === 'checking' ? 'Checking that it answers' : ins.phase === 'restoring' ? 'It did not answer: putting back the one before' : 'Writing over XMODEM';
+        setText(ui.fwProgT, phase + (upd && upd.version ? ' · ' + upd.version : ''));
+        const pct = fw.progress || 0;
+        setText(ui.fwProgB, fw.state === 'receiving' && upd ? bytes(upd.received || 0) + ' of ' + bytes(upd.size || 0) + ' · ' + pct + '%' : ins.total ? bytes(ins.sent) + ' of ' + bytes(ins.total) + ' · ' + pct + '%' : '');
+        ui.fwProgI.style.width = Math.max(2, pct) + '%';
+      }
+    }
+    // the last install: ZIGMon radio's (fw.last), or the mode's ("Installed the Zigbee router: 304 KB written")
+    const la = third ? md.last : fw.last;
+    const lsig = la && (third ? la.at : true) && !busy ? [third ? 'm' : 'z', la.ok, la.restored, la.msg, la.at, md.mode].join('|') : '';
     if (ui.lastSig !== lsig) {
       ui.lastSig = lsig;
       clear(ui.fwLast);
-      if (lsig) add(ui.fwLast, banner(la.ok ? 'ok' : la.restored ? 'warn' : 'crit', la.ok ? 'check' : 'alert',
-        h('b', la.ok ? 'Installed: ' : la.restored ? 'Not installed, the one before is back: ' : 'Not installed: '), la.msg, la.at ? h('span.dim', ' · ' + ago(la.at)) : null));
+      if (lsig && third) {
+        const what = (la.msg || '').split(';')[0].replace(/^\s+|\s+$/g, '');
+        add(ui.fwLast, banner(la.ok ? 'ok' : la.restored ? 'warn' : 'crit', la.ok ? 'check' : 'alert',
+          h('b', la.ok ? 'Installed ' + (MODE_NAME[md.mode] || md.label) + ': ' : la.restored ? 'Not installed, ZIGMon radio is back: ' : 'Not installed: '), la.ok ? what : la.msg, la.at ? h('span.dim', ' · ' + ago(la.at)) : null));
+      } else if (lsig) {
+        add(ui.fwLast, banner(la.ok ? 'ok' : la.restored ? 'warn' : 'crit', la.ok ? 'check' : 'alert',
+          h('b', la.ok ? 'Installed: ' : la.restored ? 'Not installed, the one before is back: ' : 'Not installed: '), la.msg, la.at ? h('span.dim', ' · ' + ago(la.at)) : null));
+      }
     }
-    showEl(ui.fwWarn, !ours && st.on && st.state !== 'starting');
-    setText(ui.upBtn.lastChild, st.firmware === 'ezsp' || !ours ? 'Install a .gbl' : 'Restore Zigbee firmware');
-    showEl(ui.confFld, !ours);
+    showEl(ui.confFld, !third && !ours);
     if (st.confirm_word && ui.conf.placeholder !== st.confirm_word) ui.conf.placeholder = st.confirm_word;
-    setText(ui.biT, 'ZIGMon radio ' + (b.version || ''));
-    setText(ui.biS, bytes(b.size || 0) + ' .gbl, always at hand · BLE receive and send, raw GFSK, energy scan');
-    const k = fw.kept;
-    setText(ui.keptT, k ? 'Kept to go back to: ZIGMon radio ' + k.version + (k.data_partition ? ' (also on the data partition)' : ' (in memory, until a restart)') : '');
-    const c = ours && rv ? vcmp(b.version, rv) : 1;
-    setText(ui.biBtn.lastChild, !ours ? 'Install ZIGMon radio' : c > 0 ? 'Install ' + b.version : c < 0 ? 'Downgrade to ' + b.version : 'Install again');
-    ui.biBtn.className = c >= 0 || !ours ? 'primary' : '';
-    ui.biBtn.disabled = !st.on || busy || !!ins.running;
-    // the request and the offers: rebuilt only when they change, never while a button there has the focus
+    efrPatchZig(ctx, st, fw, md, { third, ours, rv, b, busy });
+    efrPatchGh(ctx, st, fw, md, { third, ours, rv, busy });
+    ui.upInp.disabled = busy || !st.on;
+    ui.upZone.classList.toggle('off', ui.upInp.disabled);
+  }
+  // Images from ZIGMon: ZIGMon radio built into this gateway firmware, and what ZIGMon offers (installed when asked)
+  function efrPatchZig(ctx, st, fw, md, o) {
+    const ui = ctx.efrUi, { third, ours, rv, b, busy } = o;
     const focusIn = (el) => isBusy(el) || el.contains(document.activeElement);
     const rq = fw.request, rsig = rq ? rq.version + '@' + rq.at : '';
     if (ui.reqSig !== rsig && !focusIn(ui.req)) {
@@ -4802,132 +4855,144 @@
           rq.at ? h('span.dim', ' (asked ' + ago(rq.at) + ')') : null, h('div.help', 'ZIGMon installs it if it allows install requests from gateways.')), cancel));
       }
     }
-    const osig = JSON.stringify([offers.map((o) => [o.version, o.sha256]), rv, ours, rsig, busy, st.on]);
-    if (ui.offSig !== osig && !focusIn(ui.offers)) {
-      ui.offSig = osig;
-      clear(ui.offers);
-      if (!offers.length) add(ui.offers, h('div.help', 'ZIGMon offers no radio firmware yet. It sends the radio images in its firmware repository after it connects.'));
+    const offers = (fw.offer || []).filter((x) => !x.board || x.board === fw.board).sort((x, y) => vcmp(y.version, x.version));
+    const sig = JSON.stringify([offers.map((x) => [x.version, x.sha256]), b.version, b.size, rv, ours, third, rsig, busy, st.on, md.module_on]);
+    if (ui.zSig === sig || focusIn(ui.zList)) return;
+    ui.zSig = sig;
+    clear(ui.zList);
+    const toZig = () => h('button', { disabled: !md.module_on || busy, onclick: () => efrModeSheet(ctx, 'zigmon') }, icon('radio'), 'Switch…');
+    const list = h('div.list.fw-offer');
+    // built in: always at hand
+    if (b.version) {
+      const c = ours && rv ? vcmp(b.version, rv) : 1;
+      const rel = third || !ours ? null : c > 0 ? badge('Newer', 'info') : c < 0 ? badge('Older', 'warn') : badge('Installed', 'ok');
+      let btn;
+      if (third) btn = toZig();
       else {
+        btn = h('button' + (c > 0 || !ours ? '.primary' : ''), { disabled: !st.on || busy, onclick: (e) => efrInstallBuiltin(ctx, e.currentTarget) }, icon(c > 0 || !ours ? 'play' : 'refresh'),
+          h('span', !ours ? 'Install ZIGMon radio' : c > 0 ? 'Install ' + b.version : c < 0 ? 'Downgrade to ' + b.version : 'Install again'));
+      }
+      list.appendChild(efrImgRow({ 'data-src': 'builtin' }, 'ZIGMon radio ' + b.version, [rel, badge('Built in', 'plain')], b.size,
+        ['in this gateway firmware, always at hand · BLE receive and send, raw GFSK, energy scan, the spectrum'], b.sha256, btn));
+    }
+    for (const x of offers) {
+      const c = !third && ours && rv ? vcmp(x.version, rv) : 1;
+      const asked = rq && rq.version === x.version;
+      let btn = null;
+      if (third) btn = toZig();
+      else if (c !== 0) {
+        btn = h('button' + (c > 0 ? '.primary' : ''), { disabled: busy || asked || !st.on, onclick: async (e) => {
+          const b2 = e.currentTarget;
+          if (c < 0 && !await confirmSheet('Downgrade to ' + x.version + '?', x.version + ' is older than the running ' + rv + '. It is checked after the install; if it does not answer, ' + rv + ' goes back.', 'Ask ZIGMon to downgrade', 'danger')) return;
+          efrFwPost(ctx, 'fw_request', { version: x.version }, b2, 'Asked ZIGMon to install ' + x.version);
+        } }, icon(asked ? 'check' : c > 0 ? 'play' : 'refresh'), asked ? 'Asked' : c > 0 ? 'Install' : 'Downgrade');
+      }
+      const rel = third ? null : c > 0 ? badge('Newer', 'info') : c < 0 ? badge('Older', 'warn') : badge('Installed', 'ok');
+      list.appendChild(efrImgRow({ 'data-src': 'zigmon' }, 'ZIGMon radio ' + x.version, [rel, badge('From ZIGMon', 'plain')], x.size,
+        [x.notes ? h('div.fw-notes', x.notes) : null, 'offered by ZIGMon (its firmware repository)'], x.sha256, btn));
+    }
+    add(ui.zList, list);
+    setText(ui.zHelp, third ? 'ZIGMon radio is another mode here: Switch… installs the built-in one (BLE, the 2.4 GHz remotes and the spectrum come back); a newer one is offered here afterwards.'
+      : offers.length ? 'ZIGMon sends the versions in its firmware repository after it connects; Install asks it to send one (if it allows install requests from gateways).'
+      : 'ZIGMon offers no other radio firmware yet: it sends the radio images in its firmware repository after it connects.');
+  }
+  // Images from GitHub: the signed release's ZIGMon radio, every mode's pinned images (each build), their source
+  function efrPatchGh(ctx, st, fw, md, o) {
+    const ui = ctx.efrUi, { third, ours, rv, busy } = o;
+    const g = fw.github || {}, mg = md.github || {}, l = g.latest;
+    const enabled = !!(g.enabled || mg.enabled);
+    const working = (g.state && g.state !== 'idle') || (mg.state && mg.state !== 'idle');
+    if (ui.ghSw.checked !== enabled && !isBusy(ui.ghSw)) ui.ghSw.checked = enabled;
+    ui.ghSw.disabled = !!working;
+    ui.ghCheck.disabled = !enabled || !!working || !!g.busy || busy;
+    // checking, or downloading (ZIGMon radio, or a mode's image)
+    const p = (g.state === 'downloading' ? g.progress : mg.progress) || {};
+    const wsig = working ? [g.state, mg.state, p.received, p.size].join('|') : '';
+    if (ui.ghStSig !== wsig) {
+      ui.ghStSig = wsig;
+      clear(ui.ghState);
+      if (working) {
+        const dl = g.state === 'downloading' || mg.state === 'downloading', pct = p.size ? Math.min(100, Math.round(p.received * 100 / p.size)) : 0;
+        add(ui.ghState, !dl ? h('div.fw-gh-state', h('div.spin'), h('span', 'Checking GitHub…'))
+          : h('div.fw-sending', h('div.mem-row', h('span', 'Downloading from GitHub'), h('b', bytes(p.received || 0) + ' of ' + bytes(p.size || 0) + ' · ' + pct + '%')), h('div.fw-bar', h('i', { style: 'width:' + Math.max(2, pct) + '%' }))));
+      }
+    }
+    const curV = efrCurVariant(md, md.mode), runV = (md.image && md.image.version) || '';
+    const modes = (md.modes || []).filter((m) => m.id !== 'zigmon');
+    // (the age of the look in minutes: not redrawn on every poll for its seconds)
+    const lsig = l ? Object.assign({}, l, { checked_ago: Math.floor((l.checked_ago || 0) / 60) }) : null;
+    const sig = JSON.stringify([enabled, lsig, g.error, mg.error, mg.images, mg.known, mg.checked_at, md.mode, curV, runV, rv, ours, busy, st.on, md.module_on, !!working]);
+    if (ui.ghSig !== sig && !isBusy(ui.ghList) && !ui.ghList.contains(document.activeElement)) {
+      ui.ghSig = sig;
+      clear(ui.ghList);
+      if (!enabled) {
+        add(ui.ghList, h('div.help', 'Updates from GitHub are off (off by default): switched on, the gateway lists the radio images of the signed release here - ZIGMon radio and each mode\'s pinned image.'));
+      } else {
         const list = h('div.list.fw-offer');
-        for (const o of offers) {
-          const cc = ours && rv ? vcmp(o.version, rv) : 1;
-          const asked = rq && rq.version === o.version;
-          const btn = cc === 0 ? null : h('button' + (cc > 0 ? '.primary' : ''), { disabled: busy || asked || !st.on, onclick: async (e) => {
-            const b2 = e.currentTarget;
-            if (cc < 0 && !await confirmSheet('Downgrade to ' + o.version + '?', o.version + ' is older than the running ' + rv + '. It is checked after the install; if it does not answer, ' + rv + ' goes back.', 'Ask ZIGMon to downgrade', 'danger')) return;
-            efrFwPost(ctx, 'fw_request', { version: o.version }, b2, 'Asked ZIGMon to install ' + o.version);
-          } }, icon(asked ? 'check' : cc > 0 ? 'play' : 'refresh'), asked ? 'Asked' : cc > 0 ? 'Install' : 'Downgrade');
-          list.appendChild(h('div.item.fw-item', h('div.fw-item-main',
-            h('div.row', h('span.t', o.version), cc > 0 ? badge('Newer', 'info') : cc < 0 ? badge('Older', 'warn') : badge('Installed', 'ok'), h('span.s', bytes(o.size))),
-            o.notes ? h('div.fw-notes', o.notes) : null, h('div.s.mono', 'SHA-256 ' + o.sha256.slice(0, 16) + '…')), btn));
+        const checked = (at, agoS) => (at ? 'checked ' + ago(at) : agoS !== undefined ? 'checked ' + dur(agoS) + ' ago' : '');
+        // ZIGMon radio in the release
+        if (l && l.for_this_board) {
+          const c = !third && ours && rv ? vcmp(l.version, rv) : 1;
+          let btn = null;
+          if (third) btn = h('button', { disabled: !md.module_on || busy, onclick: () => efrModeSheet(ctx, 'zigmon') }, icon('radio'), 'Switch…');
+          else if (c !== 0) {
+            btn = h('button' + (c > 0 ? '.primary' : ''), { disabled: busy || g.busy || !st.on, onclick: async (e) => {
+              const b2 = e.currentTarget, down = c < 0;
+              if (!await confirmSheet((down ? 'Downgrade to ' : 'Install ') + l.version + ' from GitHub?', (down ? l.version + ' is older than the running ' + rv + '. ' : '') +
+                'The gateway downloads ' + bytes(l.size) + ', checks it against the signed firmware.json, installs it over the bootloader and checks that it answers (else the one before goes back).', down ? 'Downgrade' : 'Install', down ? 'danger' : 'primary')) return;
+              efrFwPost(ctx, 'fw_github_install', { downgrade: down }, b2, 'Downloading ZIGMon radio ' + l.version + ' from GitHub');
+            } }, icon(c > 0 ? 'play' : 'refresh'), c > 0 ? 'Install' : 'Downgrade');
+          }
+          const rel = third ? badge('ZIGMon radio', 'plain') : c > 0 ? badge('Newer', 'info') : c < 0 ? badge('Older', 'warn') : badge('Installed', 'ok');
+          list.appendChild(efrImgRow({ 'data-mode': 'zigmon', 'data-variant': '' }, 'ZIGMon radio ' + l.version, [rel, badge('Signed', 'ok')], l.size,
+            ['in the gateway release ' + l.release + ' on GitHub' + (checked(l.checked_at, l.checked_ago) ? ', ' + checked(l.checked_at, l.checked_ago) : '')], l.sha256, btn));
         }
-        add(ui.offers, list);
+        // every mode's pinned images: the installed one, another build of the mode, another mode
+        for (const m of modes) {
+          for (const x of efrPins(md, m.id)) {
+            const v = x.variant || '', here = md.mode === m.id, mine = here && v === curV;
+            const installed = mine && (!runV || runV === x.version), newer = mine && !installed;
+            const name = x.product + ' ' + x.version + (v ? ' (' + (x.variant_label || v) + ')' : '');
+            const btn = h('button' + (newer ? '.primary' : ''), { disabled: !md.module_on || busy, onclick: () => efrModeSheet(ctx, m.id, { src: 'github', variant: v }) },
+              icon(here ? (installed ? 'refresh' : 'play') : 'radio'), installed ? 'Install again…' : here ? 'Install…' : 'Switch…');
+            const rel = installed ? badge('Installed', 'ok') : newer ? badge('Update', 'info') : here ? badge('Other build', 'plain') : badge(MODE_SHORT[m.id] || m.label, 'plain');
+            list.appendChild(efrImgRow({ 'data-mode': m.id, 'data-variant': v }, name, [rel, badge('Signed', 'ok')], x.size,
+              [m.label + (v ? ' · ' + efrVariantWords(m.id, x) : '') + ' · ' + x.file,
+                'built by ' + (x.source || 'others') + ' · pinned in the signed release' + (mg.checked_at ? ', checked ' + ago(mg.checked_at) : '')], x.sha256, btn));
+          }
+        }
+        if (list.childNodes.length) add(ui.ghList, list);
+        else if (!working && !g.error && !mg.error) {
+          add(ui.ghList, h('div.empty', icon('cloud'), h('div', 'Not checked yet.'),
+            h('div.help', { style: 'margin-top:6px' }, 'Check GitHub lists the radio images of the signed release: ZIGMon radio and each mode\'s pinned image, every build.')));
+        }
+        if (l && !l.for_this_board) add(ui.ghList, banner('warn', 'alert', 'GitHub\'s release ' + l.release + ' has no ZIGMon radio for this board.'));
+        if (third && mg.known && !efrPins(md, md.mode).length) add(ui.ghList, h('div.help', 'The signed release pins no image of ' + (MODE_NAME[md.mode] || md.mode) + ' for this board: upload its .gbl below.'));
+        if (g.error && !working) add(ui.ghList, banner('crit', 'alert', h('b', 'GitHub: '), g.error, g.error_at ? h('span.dim', ' · ' + ago(g.error_at)) : null));
+        if (mg.error && !working) add(ui.ghList, banner('crit', 'alert', h('b', 'Pinned images: '), mg.error, mg.error_at ? h('span.dim', ' · ' + ago(mg.error_at)) : null));
       }
     }
-    efrPatchGh(ctx, st, fw, rv, ours, busy);
-  }
-  // (radio modes) a third-party mode: its image (product, version, variant when known), no alarm - it was chosen
-  function efrPatchFwMode(ctx, st, fw, md) {
-    const ui = ctx.efrUi, cur = (md.modes || []).find((m) => m.id === md.mode) || {}, ins = st.install || {}, sw = md.switch;
-    const busy = !!(sw || ins.running || st.state === 'flashing');
-    const ms = md.mode_state;
-    ui.fwBadge.className = 'badge ' + (busy ? 'info' : !st.on ? 'plain' : ms === 'running' ? 'ok' : ms === 'assumed' ? 'ok' : 'warn');
-    setText(ui.fwBadge, busy ? 'Installing' : !st.on ? 'Module off' : ms === 'running' ? 'Running' : ms === 'assumed' ? 'Assumed running' : 'Not running');
-    setText(ui.fwRun, efrImageLabel(md) || cur.label || '');
-    ui.fwRun.className = 'fw-ver efr-fw-other';
-    setText(ui.fwRunSub, !st.on ? 'the module is off: the EFR32 is held in reset' : (md.label || '') + ' · on the EFR32 · a Silicon Labs stack, not built by ZIGMon');
-    showEl(ui.fwWarn, false);
-    showEl(ui.fwProg, busy);
-    if (busy) {
-      const pct = sw ? sw.progress : ins.total ? Math.round(100 * ins.sent / ins.total) : 0;
-      setText(ui.fwProgT, 'Installing ' + (MODE_NAME[(sw && sw.to) || md.mode] || 'the image').replace(/^the /, 'the ') + ' · ' + ((sw && sw.phase) || ins.phase || 'writing'));
-      setText(ui.fwProgB, pct + '%');
-      ui.fwProgI.style.width = Math.max(2, pct) + '%';
-    }
-    // the last install, said as this mode's: "Installed the Zigbee router: 304 KB written"
-    const la = md.last, lsig = la && la.at && !busy ? ['m', la.ok, la.restored, la.msg, la.at, md.mode].join('|') : '';
-    if (ui.lastSig !== lsig) {
-      ui.lastSig = lsig;
-      clear(ui.fwLast);
-      if (lsig) {
-        const what = (la.msg || '').split(';')[0].replace(/^\s+|\s+$/g, '');
-        add(ui.fwLast, banner(la.ok ? 'ok' : la.restored ? 'warn' : 'crit', la.ok ? 'check' : 'alert',
-          h('b', la.ok ? 'Installed ' + (MODE_NAME[md.mode] || md.label) + ': ' : la.restored ? 'Not installed, ZIGMon radio is back: ' : 'Not installed: '), la.ok ? what : la.msg, la.at ? h('span.dim', ' · ' + ago(la.at)) : null));
+    // the radio images' own source (a fork's esp32/dist/): "" follows the gateway firmware's source
+    const rurl = mg.radio_url || '', gwUrl = mg.gateway_url || g.url || '', dflt = mg.default_url || gwUrl;
+    const ssig = JSON.stringify([enabled, rurl, gwUrl, dflt]);
+    if (ui.ghSrcSig !== ssig && !isBusy(ui.ghSrc) && !ui.ghSrc.contains(document.activeElement)) {
+      ui.ghSrcSig = ssig;
+      clear(ui.ghSrc);
+      if (enabled) {
+        const url = textIn(rurl, { type: 'url', maxlength: 160, placeholder: gwUrl || dflt, 'aria-label': 'Folder with firmware.json' });
+        const save = h('button.small', { onclick: () => withBusy(save, async () => {
+          await api('/fw/github/settings', { github_radio_url: url.value.trim() || 'default' });
+          toast('Source saved', 'ok');
+          ui.ghSrcSig = '';
+          efrRefresh(ctx, true);
+        }) }, 'Save');
+        const back = rurl ? h('button.small', { onclick: () => withBusy(back, async () => { await api('/fw/github/settings', { github_radio_url: 'default' }); ui.ghSrcSig = ''; efrRefresh(ctx, true); }) }, 'Default') : null;
+        add(ui.ghSrc, h('details.fw-gh-src', h('summary', 'Source: ', rurl ? h('span.mono.small', rurl)
+          : gwUrl && gwUrl !== dflt ? ['the gateway firmware\'s (', h('span.mono.small', gwUrl), ')'] : 'the ZIGMon repository (esp32/dist on main)'),
+        fld('Folder with firmware.json', url, 'https://, ending in /. Default: ' + (gwUrl || dflt) + (gwUrl && gwUrl !== dflt ? ' (the gateway firmware\'s source)' : '') +
+          '. Another fork\'s folder works too: its firmware.json must still be signed by the ZIGMon release key.'), foot(back, save)));
       }
     }
-    const nsig = md.mode;
-    if (ui.fwNoteSig !== nsig) {
-      ui.fwNoteSig = nsig;
-      clear(ui.fwModeNote);
-      add(ui.fwModeNote, h('div.help', 'ZIGMon radio\'s features are off in this mode (BLE through the EFR32, the 2.4 GHz remotes, the spectrum); ',
-        h('i', 'Switch to ZIGMon radio…'), ' below brings them back - this mode\'s image is replaced, the Gecko bootloader stays.'));
-    }
-    // the pinned image of this mode in the signed release
-    // (variants) the pin of the installed variant: compared with what runs only within it (never a 64-children build
-    // offered the standard one as its update); the mode's other builds listed apart
-    const g = md.github || {}, curV = efrCurVariant(md, md.mode), pins = efrPins(md, md.mode);
-    const pin = pins.find((x) => (x.variant || '') === curV), others = pins.filter((x) => x !== pin);
-    const runV = (md.image && md.image.version) || '';
-    const psig = JSON.stringify([pins, curV, runV, g.enabled, g.known, g.error, g.state, g.checked_at, busy]);
-    if (ui.fwPinSig !== psig && !isBusy(ui.fwPin)) {
-      ui.fwPinSig = psig;
-      clear(ui.fwPin);
-      if (!g.enabled) add(ui.fwPin, h('div.help', 'Updates from GitHub are off (', h('a', { href: '#/firmware' }, 'Firmware › Updates from GitHub'), '): upload the image with Install again….'));
-      else if (pin || others.length) {
-        const item = (x, mine) => h('div.item.fw-item', { 'data-variant': x.variant || '' }, h('div.fw-item-main',
-          h('div.row', h('span.t', x.product + ' ' + x.version + (x.variant ? ' (' + (x.variant_label || x.variant) + ')' : '')),
-            mine && runV && runV !== x.version ? badge('Update', 'info') : badge(mine ? 'Pinned' : 'Other build', mine ? 'ok' : 'plain'), h('span.s', bytes(x.size || 0))),
-          h('div.s', x.file), h('div.s', 'built by ' + (x.source || 'others') + (g.checked_at ? ' · checked ' + ago(g.checked_at) : '')),
-          h('div.s.mono', 'SHA-256 ' + String(x.sha256 || '').slice(0, 16) + '…')));
-        add(ui.fwPin, h('div.list.fw-offer', pin ? item(pin, true) : null, others.map((x) => item(x, false))));
-        if (!pin) add(ui.fwPin, h('div.help', 'The signed release pins no image of the installed build: Install again… picks one of these.'));
-      }
-      else if (g.known) add(ui.fwPin, h('div.help', 'The signed release pins no image for this mode on this board: upload its .gbl with Install again….'));
-      else add(ui.fwPin, h('div.help', 'Not checked yet: Check pinned images reads the signed release.'));
-      if (g.error && g.state === 'idle') add(ui.fwPin, banner('crit', 'alert', h('b', 'Pinned image: '), g.error, g.error_at ? h('span.dim', ' · ' + ago(g.error_at)) : null));
-    }
-    ui.fwAgain.disabled = !md.module_on || busy;
-    ui.fwPinCheck.disabled = busy || (g.state && g.state !== 'idle');
-    const b = fw.builtin || st.builtin || {};
-    setText(ui.fwZigT, 'ZIGMon radio ' + (b.version || ''));
-    ui.fwZigBtn.disabled = !md.module_on || busy;
-    setText(ui.upBtn.lastChild, 'Install a .gbl');
-  }
-  function efrPatchGh(ctx, st, fw, rv, ours, busy) {
-    const ui = ctx.efrUi, g = fw.github || {}, l = g.latest;
-    const sig = JSON.stringify([g.enabled, g.state, g.busy, l, g.error, g.progress, rv, ours, busy, st.on]);
-    if (ui.ghSig === sig || isBusy(ui.gh) || ui.gh.contains(document.activeElement)) return;
-    ui.ghSig = sig;
-    clear(ui.gh);
-    if (!g.enabled) {
-      add(ui.gh, h('div.help', 'Updates from GitHub are off. The same switch as for the gateway\'s own firmware: ', h('a', { href: '#/firmware' }, 'Firmware › Updates from GitHub'), ' (off by default).'));
-      return;
-    }
-    const working = g.state !== 'idle';
-    const check = h('button.small', { disabled: g.busy || busy, onclick: (e) => efrFwPost(ctx, 'fw_github_check', {}, e.currentTarget, 'Checking GitHub') }, icon('refresh'), 'Check GitHub');
-    if (working) {
-      const p = g.progress || {}, pct = p.size ? Math.min(100, Math.round(p.received * 100 / p.size)) : 0;
-      add(ui.gh, g.state === 'checking' ? h('div.fw-gh-state', h('div.spin'), h('span', 'Checking GitHub…'))
-        : h('div.fw-sending', h('div.mem-row', h('span', 'Downloading from GitHub'), h('b', bytes(p.received || 0) + ' of ' + bytes(p.size || 0) + ' · ' + pct + '%')), h('div.fw-bar', h('i', { style: 'width:' + Math.max(2, pct) + '%' }))));
-    } else if (l && l.for_this_board) {
-      const c = ours && rv ? vcmp(l.version, rv) : 1;
-      const btn = c === 0 ? null : h('button' + (c > 0 ? '.primary' : ''), { disabled: busy || g.busy || !st.on, onclick: async (e) => {
-        const b2 = e.currentTarget, down = c < 0;
-        if (!await confirmSheet((down ? 'Downgrade to ' : 'Install ') + l.version + ' from GitHub?', (down ? l.version + ' is older than the running ' + rv + '. ' : '') +
-          'The gateway downloads ' + bytes(l.size) + ', checks it against the signed firmware.json, installs it over the bootloader and checks that it answers (else the one before goes back).', down ? 'Downgrade' : 'Install', down ? 'danger' : 'primary')) return;
-        efrFwPost(ctx, 'fw_github_install', { downgrade: down }, b2, 'Downloading ZIGMon radio ' + l.version + ' from GitHub');
-      } }, icon(c > 0 ? 'play' : 'refresh'), c > 0 ? 'Install' : 'Downgrade');
-      add(ui.gh, h('div.list.fw-offer', h('div.item.fw-item', h('div.fw-item-main',
-        h('div.row', h('span.t', l.version), c > 0 ? badge('Newer', 'info') : c < 0 ? badge('Older', 'warn') : badge('Installed', 'ok'), badge('Signed', 'ok'), h('span.s', bytes(l.size))),
-        h('div.s', 'in the gateway release ' + l.release + (l.checked_ago !== undefined ? ', checked ' + (l.checked_at ? ago(l.checked_at) : dur(l.checked_ago) + ' ago') : '')),
-        h('div.s.mono', 'SHA-256 ' + String(l.sha256 || '').slice(0, 16) + '…')), btn)));
-    } else if (l) {
-      add(ui.gh, banner('warn', 'alert', 'GitHub\'s release ' + l.release + ' has no radio firmware for this board.'));
-    } else {
-      add(ui.gh, h('div.help', 'Not checked yet. Check GitHub shows the newest ZIGMon radio of the signed release.'));
-    }
-    if (g.error && !working) add(ui.gh, banner('crit', 'alert', h('b', 'GitHub: '), g.error, g.error_at ? h('span.dim', ' · ' + ago(g.error_at)) : null));
-    add(ui.gh, h('div.row.efr-actions', check));
   }
   async function efrFwPost(ctx, call, body, btn, what) {
     ctx.efr.busy = true;
@@ -4974,32 +5039,43 @@
       o += 8 + len;
     }
   }
-  function efrGblSheet(ctx, st) {
+  // (1.3.1) a .gbl dropped on Upload a .gbl: checked here (the tags, the CRC), then installed after a typed confirmation -
+  // ZIGMon radio (or another application) over what runs; a Zigbee image as the coordinator or the router, a Thread image
+  // as the RCP (a switch of the radio mode, as the mode's Switch… with an upload)
+  async function efrUploadSheet(ctx, f) {
+    const st = ctx.efr.st || {}, md = ctx.efr.md || {};
+    const buf = new Uint8Array(await f.arrayBuffer());
+    const g = efrGbl(buf);
+    const word = md.confirm_word || st.confirm_word || 'REPLACE';
     openSheet((p, close) => {
-      const inp = h('input', { type: 'file', accept: '.gbl', hidden: true });
-      const detail = h('div.fw-detail');
-      const zone = h('label.fw-drop', icon('upload'), h('div.t', 'Choose a .gbl file'), h('div.s', 'SMLIGHT\'s Zigbee firmware for the SLZB-06Mg26 (EFR32MG26), or another EFR32MG26 image'), inp);
-      add(p, [h('h2', 'Install a .gbl on the EFR32'),
-        h('p.lead', 'To go back to Zigbee: download SMLIGHT\'s Zigbee coordinator firmware for the SLZB-06Mg26 (a .gbl) from SMLIGHT\'s ' +
-          'firmware list (smlight.tech, Flasher / firmware) and install it here. Your Zigbee network itself lives in your Zigbee software; ' +
-          'the stick only needs pairing to it again if it was reset.'),
-        zone, detail]);
-      inp.addEventListener('change', async () => {
-        const f = inp.files[0];
-        if (!f) return;
-        const buf = new Uint8Array(await f.arrayBuffer());
-        const g = efrGbl(buf);
-        clear(detail);
-        if (!g.ok) { add(detail, banner('crit', 'alert', h('b', f.name + ': not installable'), h('div', g.why))); return; }
-        const conf = textIn('', { placeholder: st.confirm_word, autocomplete: 'off' });
-        const go = h('button.primary', { onclick: async () => {
-          if (g.kind !== 'zigmon' && conf.value.trim() !== st.confirm_word) { toast('Type ' + st.confirm_word + ' to confirm', 'warn'); return; }
-          // (1.3.0) an older ZIGMon radio than the one running: a downgrade, confirmed
-          const gv = ((g.version >>> 16) & 0xFFFF) + '.' + ((g.version >>> 8) & 0xFF) + '.' + (g.version & 0xFF), rv = st.firmware === 'zigmon' && st.info ? st.info.version : '';
-          const down = g.kind === 'zigmon' && rv && vcmp(gv, rv) < 0;
-          if (down && !await confirmSheet('Downgrade to ' + gv + '?', 'ZIGMon radio ' + gv + ' is older than the running ' + rv + '. It is checked after the install; if it does not answer, ' + rv + ' goes back.', 'Downgrade', 'danger')) return;
-          await withBusy(go, async () => {
-            try {
+      add(p, [h('h2', 'Install ' + f.name), h('p.lead', 'On the EFR32MG26 of this SLZB-06Mg26, over the Gecko bootloader (never written).')]);
+      if (!g.ok) { add(p, [banner('crit', 'alert', h('b', f.name + ': not installable'), h('div', g.why)), h('div.actions', h('button', { onclick: close }, 'Close'))]); return; }
+      const ver = ((g.version >>> 16) & 0xFFFF) + '.' + ((g.version >>> 8) & 0xFF) + '.' + (g.version & 0xFF);
+      add(p, kv([['File', f.name], ['Size', bytes(buf.length)], ['Kind', EFR_KIND[g.kind] || g.kind], ['Product', g.product || '-'],
+        ['Version', g.kind === 'zigmon' ? ver : '0x' + g.version.toString(16).padStart(8, '0')]]));
+      // a Zigbee or Thread image: which mode it becomes (the mode's own switch: its bridge or router, checked afterwards)
+      const modes = (md.modes || []).filter((m) => (g.kind === 'zigbee' && /^zigbee_/.test(m.id)) || (g.kind === 'thread' && m.id === 'thread_rcp'));
+      let target = modes.length ? (modes.find((m) => m.id === md.mode) || modes[0]).id : '';
+      const warnBox = h('div');
+      const showWarn = () => {
+        clear(warnBox);
+        const m = modes.find((x) => x.id === target);
+        if (m && m.warning) add(warnBox, banner('warn', 'alert', h('b', 'Before you switch: '), m.warning));
+      };
+      if (modes.length > 1) add(p, [h('div.sub-h', 'Install as'), segmented(modes.map((m) => [m.id, m.label + (m.id === md.mode ? ' · this mode' : '')]), target, (v) => { target = v; showWarn(); }).el]);
+      else if (modes.length) add(p, h('div.help', 'Installed as ' + modes[0].label + '.'));
+      add(p, warnBox);
+      showWarn();
+      const ours = st.firmware === 'zigmon', rv = ours && st.info ? st.info.version : '';
+      const down = g.kind === 'zigmon' && rv && vcmp(ver, rv) < 0;
+      const needConf = !!target || g.kind !== 'zigmon' || !ours;
+      if (g.kind !== 'zigmon' && !target) add(p, banner('warn', 'alert', h('b', 'This replaces the EFR32\'s firmware'), h('div', 'Make sure it is meant for the EFR32MG26 of this board.')));
+      const conf = textIn('', { placeholder: word, autocomplete: 'off', 'aria-label': 'Type REPLACE' });
+      const go = h('button.primary', { onclick: async () => {
+        if (needConf && conf.value.trim() !== word) { toast('Type ' + word + ' to confirm', 'warn'); conf.focus(); return; }
+        if (down && !await confirmSheet('Downgrade to ' + ver + '?', 'ZIGMon radio ' + ver + ' is older than the running ' + rv + '. It is checked after the install; if it does not answer, ' + rv + ' goes back.', 'Downgrade', 'danger')) return;
+        await withBusy(go, async () => {
+          try {
             const b = await api('/m/efr32radio/x/upload_begin', { size: buf.length });
             const chunk = b.chunk || 4096;
             for (let o = 0; o < buf.length; o += chunk) {
@@ -5009,20 +5085,15 @@
               await api('/m/efr32radio/x/upload_chunk', { offset: o, data: btoa(s) });
               go.lastChild.textContent = 'Uploading ' + Math.round((o + part.length) * 100 / buf.length) + '%';
             }
-            await api('/m/efr32radio/x/install', { source: 'upload', confirm: conf.value.trim(), downgrade: !!down });
-            } catch (e) { api('/m/efr32radio/x/upload_cancel', {}).catch(() => {}); throw e; }
-            toast('Installing ' + f.name, 'ok');
-            close();
-          });
-          efrRefresh(ctx, true);
-        } }, icon('upload'), 'Install');
-        add(detail, [kv([['File', f.name], ['Size', bytes(buf.length)], ['Kind', EFR_KIND[g.kind] || g.kind], ['Product', g.product || '-'],
-          ['Version', '0x' + g.version.toString(16).padStart(8, '0')]]),
-          g.kind === 'zigmon' ? null : banner('warn', 'alert', h('b', 'This replaces the EFR32\'s firmware'),
-            h('div', g.kind === 'zigbee' ? 'Zigbee comes back; the efr32radio features stop until ZIGMon radio is installed again.' : 'Make sure it is meant for the EFR32MG26 of this board.')),
-          g.kind === 'zigmon' ? null : fld('Type ' + st.confirm_word + ' to confirm', conf),
-          h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
-      });
+            if (target) ctx.efr.md = await api('/m/efr32radio/x/mode_set', { mode: target, source: 'upload', confirm: conf.value.trim(), name: f.name });
+            else await api('/m/efr32radio/x/install', { source: 'upload', confirm: conf.value.trim(), downgrade: !!down });
+          } catch (e) { api('/m/efr32radio/x/upload_cancel', {}).catch(() => {}); throw e; }
+          toast('Installing ' + f.name, 'ok');
+          close();
+        });
+        efrRefresh(ctx, true);
+      } }, icon('upload'), h('span', 'Install'));
+      add(p, [needConf ? fld('Type ' + word + ' to confirm', conf) : null, h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
     });
   }
   // the spectrum: bars of the smoothed level, the peak held, Wi-Fi 1/6/11 and the Zigbee channels marked; a waterfall

@@ -54,6 +54,7 @@ struct State {
   // the setting
   bool on = false;
   char url[gh::URL_MAX + 1] = {0};
+  char rurl[gh::URL_MAX + 1] = {0};   // (1.3.1) the radio images' own source: "" the gateway's (url)
   // the job
   Phase phase = Phase::Idle;
   bool install = false, downgrade = false;
@@ -673,10 +674,15 @@ void task(void*) {
   bool install, downgrade, radio;
   {
     Guard gd;
-    copyStr(base, sizeof base, ghs().url);
     install = ghs().install;
     downgrade = ghs().downgrade;
     radio = ghs().radio;
+    // (1.3.1) a radio job (ZIGMon radio, a mode's pinned image) from the radio images' source; the gateway's from its own
+    bool radioJob = radio;
+#if GW_WITH_EFR32
+    radioJob = radioJob || ghs().modeJob >= 0;
+#endif
+    copyStr(base, sizeof base, radioJob ? gh::radioSource(ghs().url, ghs().rurl) : ghs().url);
   }
 #if GW_WITH_EFR32
   int8_t mj;
@@ -698,6 +704,8 @@ void task(void*) {
   }
   if (radio) {
     radioJob(base, install, downgrade);
+    // (1.3.1) one check on the radio page: ZIGMon radio's build and every mode's pinned image of the same signed release
+    if (!install) modeJob(base, efr::MODE_COUNT, "");
     {
       Guard gd;   // given back before the task ends (as above)
       ghs().phase = Phase::Idle;
@@ -825,6 +833,9 @@ void load() {
   ghs().on = p.getBool("on", false);
   char u[gh::URL_MAX + 1] = {0};
   if (p.isKey("url") && p.getString("url", u, sizeof u) > 0 && !gh::urlProblem(u)) copyStr(ghs().url, sizeof ghs().url, u);
+  ghs().rurl[0] = 0;
+  char ru[gh::URL_MAX + 1] = {0};
+  if (p.isKey("rurl") && p.getString("rurl", ru, sizeof ru) > 0 && !gh::urlProblem(ru)) copyStr(ghs().rurl, sizeof ghs().rurl, ru);
   p.end();
 }
 
@@ -834,6 +845,8 @@ bool save() {
   p.putBool("on", ghs().on);
   if (strcmp(ghs().url, gh::DEFAULT_URL) == 0) p.remove("url");
   else p.putString("url", ghs().url);
+  if (!ghs().rurl[0]) p.remove("rurl");   // (1.3.1)
+  else p.putString("rurl", ghs().rurl);
   p.end();
   return true;
 }
@@ -865,10 +878,24 @@ void settingsGet(JsonObject o) {
 }
 
 int settingsSet(JsonObjectConst vals, const char* who, String& err) {
-  JsonVariantConst on = vals["github"], url = vals["github_url"];
+  JsonVariantConst on = vals["github"], url = vals["github_url"], rurl = vals["github_radio_url"];
   if (!on.isNull() && !on.is<bool>()) {
     err = "github: true or false";
     return 400;
+  }
+  // (1.3.1) the radio images' own source (the web UI's EFR32 page): "" or "default" follows the gateway's source
+  char rnext[gh::URL_MAX + 1] = {0};
+  bool rurlGiven = !rurl.isNull();
+  if (rurlGiven) {
+    if (!rurl.is<const char*>()) {
+      err = "github_radio_url: a URL";
+      return 400;
+    }
+    const char* why = gh::radioUrlAsked(rurl.as<const char*>(), rnext, sizeof rnext);
+    if (why) {
+      err = String("github_radio_url: ") + why;
+      return 400;
+    }
   }
   char next[gh::URL_MAX + 1];
   bool urlGiven = !url.isNull();
@@ -892,7 +919,20 @@ int settingsSet(JsonObjectConst vals, const char* who, String& err) {
   if (urlGiven && strcmp(next, ghs().url) != 0) {
     copyStr(ghs().url, sizeof ghs().url, next);
     ghs().known = false;     // what was seen came from the other source
-    ghs().radioKnown = false;
+    if (!ghs().rurl[0]) {    // the radio's follows it
+      ghs().radioKnown = false;
+#if GW_WITH_EFR32
+      ghs().tpKnown = false;
+#endif
+    }
+  }
+  if (rurlGiven && strcmp(rnext, ghs().rurl) != 0) {
+    copyStr(ghs().rurl, sizeof ghs().rurl, rnext);
+    ghs().radioKnown = false;   // the radio images seen came from the other source
+#if GW_WITH_EFR32
+    ghs().tpKnown = false;
+#endif
+    LOGI("github", "the radio images' source: %s (%s)", ghs().rurl[0] ? ghs().rurl : "the gateway's", who ? who : "?");
   }
   if (!save()) {
     err = "could not save the setting";
@@ -930,7 +970,10 @@ int startRadioMode(int mode, const char* variant, const char* who, String& err) 
 void radioModeStatus(JsonObject o) {
   Guard gd;
   o["enabled"] = ghs().on;
-  o["url"] = ghs().url;   // the source: the shipped images are fetched from it, beside firmware.json
+  o["url"] = gh::radioSource(ghs().url, ghs().rurl);   // the source: the shipped images are fetched from it, beside firmware.json
+  o["radio_url"] = ghs().rurl;                        // (1.3.1) "" the gateway's source
+  o["gateway_url"] = ghs().url;
+  o["default_url"] = gh::DEFAULT_URL;
   o["available"] = GW_HAVE_GH_UPDATE != 0;
 #if GW_WITH_EFR32
   o["state"] = ghs().modeJob >= 0 ? phaseName(ghs().phase) : "idle";
@@ -972,7 +1015,8 @@ void radioModeStatus(JsonObject o) {
 void radioStatus(JsonObject o) {
   Guard gd;
   o["enabled"] = ghs().on;
-  o["url"] = ghs().url;
+  o["url"] = gh::radioSource(ghs().url, ghs().rurl);   // (1.3.1) the radio images' source
+  o["radio_url"] = ghs().rurl;
   o["available"] = GW_HAVE_GH_UPDATE != 0;
 #if GW_WITH_EFR32
   o["state"] = ghs().radio && ghs().modeJob < 0 ? phaseName(ghs().phase) : "idle";
@@ -1056,6 +1100,7 @@ void status(JsonObject o) {
 void printStatus(Print& p) {
   Guard gd;
   p.printf("github    updates from GitHub %s, from %s\n", ghs().on ? "ON" : "off", ghs().url);
+  if (ghs().rurl[0]) p.printf("          radio images from %s\n", ghs().rurl);   // (1.3.1)
   if (ghs().phase != Phase::Idle)
     p.printf("          %s%s", phaseName(ghs().phase), ghs().phase == Phase::Downloading ? "" : "\n");
   if (ghs().phase == Phase::Downloading)
@@ -1114,6 +1159,11 @@ void cliCommand(int argc, char** argv) {
     d["github_url"] = argv[3];
     if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) Serial.println(err);
     else printStatus(Serial);
+  } else if (strcmp(a, "radio-url") == 0 && argc == 4) {   // (1.3.1) the radio images' own source
+    JsonDocument d(jsonAlloc());
+    d["github_radio_url"] = argv[3];
+    if (settingsSet(d.as<JsonObjectConst>(), "the CLI", err)) Serial.println(err);
+    else printStatus(Serial);
   } else if (strcmp(a, "check") == 0 && argc == 3) {
     if (startCheck("the CLI", err)) Serial.println(err);
     else Serial.println("checking GitHub: `fw github` shows the result in a few seconds");
@@ -1121,7 +1171,7 @@ void cliCommand(int argc, char** argv) {
     if (startInstall(argc == 4, "the CLI", err)) Serial.println(err);
     else Serial.println("installing from GitHub: `fw` and `fw github` show the progress; it restarts when done");
   } else {
-    Serial.println("usage: fw github | fw github on|off | fw github url <https://.../>|default | fw github check | "
+    Serial.println("usage: fw github | fw github on|off | fw github url <https://.../>|default | fw github radio-url <https://.../>|default | fw github check | "
                    "fw github install [downgrade]");
   }
 }
