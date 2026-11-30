@@ -875,6 +875,17 @@ static void testRouterConsole() {
     CHECK(efr::rawDump(big.data(), big.size(), hx, sizeof hx, as, sizeof as) == efr::RT_RAW_MAX && strlen(hx) == efr::RT_RAW_MAX * 3 - 1);
     CHECK(efr::rawDump(raw, sizeof raw, hx, 9, as, sizeof as) == 2 && !strcmp(hx, "3E 20") && !strcmp(as, "> "));   // cut to the cap
   }
+  {   // (1.3.1) the raw listen's line levels: pull-down and pull-up reads, what a silent line means
+    CHECK(efr::lineLevel(true, true) == efr::LINE_HIGH && efr::lineLevel(false, false) == efr::LINE_LOW);
+    CHECK(efr::lineLevel(false, true) == efr::LINE_FLOAT && efr::lineLevel(true, false) == efr::LINE_FLOAT);
+    CHECK(!strcmp(efr::lineLevelName(efr::LINE_HIGH), "driven high") && !strcmp(efr::lineLevelName(efr::LINE_FLOAT), "floating"));
+    CHECK(!strcmp(efr::lineLevelName(efr::LINE_NONE), "no pin"));
+    CHECK(efr::silentLineHint(5, efr::LINE_FLOAT, 1) == nullptr);   // bytes heard: nothing to explain
+    CHECK(strstr(efr::silentLineHint(0, efr::LINE_HIGH, 0), "held in reset"));
+    CHECK(strstr(efr::silentLineHint(0, efr::LINE_HIGH, 1), "idle level"));
+    CHECK(strstr(efr::silentLineHint(0, efr::LINE_FLOAT, 1), "floats"));
+    CHECK(strstr(efr::silentLineHint(0, efr::LINE_LOW, -1), "held low"));
+  }
   CHECK(efr::sensitiveCommand("keys print") && efr::sensitiveCommand("Security") && !efr::sensitiveCommand("info"));
 }
 

@@ -95,6 +95,14 @@ const char* consoleLineProblem(const char* line);
 static const size_t RT_RAW_MAX = 256;
 static const uint32_t RT_RAW_MS = 5000;   // how long it listens
 size_t rawDump(const uint8_t* in, size_t n, char* hex, size_t hcap, char* ascii, size_t acap);
+// (diagnostics, 1.3.1) A line's level as the raw listen measures it: read once with the ESP32's pull-down and once with
+// its pull-up - the same both times: something drives it; else it floats.
+enum LineLevel : uint8_t { LINE_NONE = 0, LINE_HIGH, LINE_LOW, LINE_FLOAT };
+LineLevel lineLevel(bool highWithPullDown, bool highWithPullUp);
+const char* lineLevelName(LineLevel l);   // "driven high", "driven low", "floating", "no pin"
+// What the lines say when nothing was heard: the EFR32's TX (our RX) and its RESET (released: high) after the listen.
+// nullptr when bytes were heard (nothing to explain).
+const char* silentLineHint(uint32_t bytes, LineLevel efrTx, int resetLevel);
 // Whether an answer to show may hold key material (a "keys print" / "security" command): the log never gets it.
 bool sensitiveCommand(const char* line);
 

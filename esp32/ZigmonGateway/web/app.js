@@ -4473,13 +4473,16 @@
       setText(ui.rAns, cl ? cl.answer.replace(/\n?> $/, '') || '(no answer)' : '');
       setText(ui.rAnsT, cl ? '> ' + cl.line + (cl.at ? ' · ' + ago(cl.at) : '') : '');
     }
-    const rw = rt.raw_last, rsig = rw ? [rw.at, rw.bytes, rw.reset, rw.hex].join('|') : '';
+    const rw = rt.raw_last, rsig = rw ? [rw.at, rw.bytes, rw.reset, rw.hex, JSON.stringify(rw.lines || {})].join('|') : '';
     if (ui.rRawSig !== rsig) {
       ui.rRawSig = rsig;
       showEl(ui.rRaw, !!rw);
       setText(ui.rRawT, rw ? (rw.bytes ? rw.bytes + ' bytes heard' + (rw.bytes > rw.shown ? ' (the first ' + rw.shown + ' shown)' : '') : 'Nothing heard')
         + ' in ' + Math.round(rw.ms / 1000) + ' s' + (rw.reset ? ' after a reset' : '') + (rw.at ? ' · ' + ago(rw.at) : '') : '');
-      setText(ui.rRaw, rw ? (rw.bytes ? rw.hex + '\n\n' + rw.text : '(nothing heard in ' + Math.round(rw.ms / 1000) + ' s)') : '');
+      // (1.3.1) the lines' levels, and what a silent UART means
+      const ln = rw && rw.lines, lines = ln ? '\n\nLines: the EFR32\'s TX ' + ln.efr_tx_before + (rw.reset ? ' before the reset, ' + ln.efr_tx_after + ' after' : '')
+        + ' · RESET ' + ln.reset_before + (rw.reset ? ' / ' + ln.reset_after : '') + ' · BOOT ' + ln.boot_after : '';
+      setText(ui.rRaw, rw ? (rw.bytes ? rw.hex + '\n\n' + rw.text : '(nothing heard in ' + Math.round(rw.ms / 1000) + ' s)') + lines + (rw.hint ? '\n\n' + rw.hint : '') : '');
     }
   }
   async function efrRouterPost(ctx, call, body, btn, what) {

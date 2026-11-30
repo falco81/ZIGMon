@@ -324,5 +324,38 @@ bool sensitiveCommand(const char* line) {
   return strstr(t, "key") || strstr(t, "security") || strstr(t, "token") || strstr(t, "cert");
 }
 
+LineLevel lineLevel(bool highWithPullDown, bool highWithPullUp) {
+  if (highWithPullDown && highWithPullUp) return LINE_HIGH;
+  if (!highWithPullDown && !highWithPullUp) return LINE_LOW;
+  if (!highWithPullDown && highWithPullUp) return LINE_FLOAT;
+  return LINE_FLOAT;   // high with the pull-down, low with the pull-up: not a level anyone holds
+}
+
+const char* lineLevelName(LineLevel l) {
+  switch (l) {
+    case LINE_HIGH: return "driven high";
+    case LINE_LOW: return "driven low";
+    case LINE_FLOAT: return "floating";
+    default: return "no pin";
+  }
+}
+
+const char* silentLineHint(uint32_t bytes, LineLevel efrTx, int resetLevel) {
+  if (bytes) return nullptr;
+  if (resetLevel == 0) return "RESET is low: the EFR32 is held in reset, so it cannot send anything";
+  switch (efrTx) {
+    case LINE_HIGH:
+      return "The EFR32 drives its TX at the UART's idle level but sent nothing: its UART is up on this pin and the image "
+             "stays silent (no prompt, no answer)";
+    case LINE_FLOAT:
+      return "The EFR32's TX floats: nothing drives it - the image does not use this pin for its UART, or the chip does not run";
+    case LINE_LOW:
+      return "The EFR32's TX is held low: a UART line idles high - something holds it down (a break, the chip in reset, or "
+             "another output on the line)";
+    default:
+      return "Nothing heard";
+  }
+}
+
 }  // namespace efr
 }  // namespace gw

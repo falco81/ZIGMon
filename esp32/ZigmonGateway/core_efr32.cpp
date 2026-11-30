@@ -3,6 +3,7 @@
 
 #if GW_WITH_EFR32
 
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -561,6 +562,8 @@ struct RouterState {
   uint32_t rawTotal, rawMs, rawAt;
   char rawHex[efr::RT_RAW_MAX * 3];
   char rawText[efr::RT_RAW_MAX + 1];
+  uint8_t rawTxBefore, rawTxAfter;   // (1.3.1) the EFR32's TX (our RX) before and after: efr::LineLevel
+  int8_t rawRstBefore, rawRstAfter, rawBootAfter;   // RESET and BOOT read as inputs: 1 high, 0 low, -1 no pin
 };
 RouterState* g_rt = nullptr;
 const uint32_t RT_REFRESH_MIN_MS = 15000;   // a refresh at most this often (the page asks every 45 s while it is open)
@@ -700,7 +703,30 @@ void routerRefresh(char* t, size_t cap) {
 
 // (diagnostics) Everything the EFR32 sends for RT_RAW_MS at 115200, raw - after a RESET when reset (its boot output: the
 // Zigbee router image prints the CLI's prompt "> " at its start). The first RT_RAW_MAX bytes kept (hex and text) for the page.
+// (1.3.1, diagnostics) The EFR32's TX as our RX pin reads it, once with the ESP32's pull-down and once with its pull-up
+// (a driven line keeps its level, a floating one follows the pull); the pull-up stays (a UART line idles high).
+efr::LineLevel rxLineLevel() {
+  const Wiring& w = wiring();
+  if (w.rx < 0) return efr::LINE_NONE;
+  gpio_num_t p = (gpio_num_t)w.rx;
+  gpio_set_pull_mode(p, GPIO_PULLDOWN_ONLY);
+  delayMicroseconds(300);
+  int lo = 0;
+  for (int i = 0; i < 8; i++) { lo += gpio_get_level(p); delayMicroseconds(20); }
+  gpio_set_pull_mode(p, GPIO_PULLUP_ONLY);
+  delayMicroseconds(300);
+  int hi = 0;
+  for (int i = 0; i < 8; i++) { hi += gpio_get_level(p); delayMicroseconds(20); }
+  return efr::lineLevel(lo >= 6, hi >= 6);
+}
+
+// a line read as it is (no pull touched: RESET must not be pulled down by us): 1 high, 0 low, -1 no pin
+int8_t pinLevel(int8_t pin) { return pin < 0 ? (int8_t)-1 : (int8_t)(gpio_get_level((gpio_num_t)pin) ? 1 : 0); }
+
 void routerListen(bool reset) {
+  const Wiring& wr = wiring();
+  efr::LineLevel txBefore = rxLineLevel();
+  int8_t rstBefore = pinLevel(wr.rst);
   if (reset) {
     resetInto(false);
     uart_flush_input(PORT);
@@ -713,6 +739,8 @@ void routerListen(bool reset) {
     for (int i = 0; i < n; i++, total++)
       if (b && total < efr::RT_RAW_MAX) b[total] = tmp[i];
   }
+  efr::LineLevel txAfter = rxLineLevel();
+  int8_t rstAfter = pinLevel(wr.rst), bootAfter = pinLevel(wr.boot);
   size_t kept = total < efr::RT_RAW_MAX ? total : efr::RT_RAW_MAX;
   LOGI(TAG, "router: raw listen%s: %u bytes heard in %u s", reset ? " after a reset" : "", (unsigned)total, (unsigned)(efr::RT_RAW_MS / 1000));
   Lock l;
@@ -724,6 +752,11 @@ void routerListen(bool reset) {
     r->rawTotal = total;
     r->rawMs = efr::RT_RAW_MS;
     r->rawAt = clockSet() ? nowUnix() : 0;
+    r->rawTxBefore = (uint8_t)txBefore;
+    r->rawTxAfter = (uint8_t)txAfter;
+    r->rawRstBefore = rstBefore;
+    r->rawRstAfter = rstAfter;
+    r->rawBootAfter = bootAfter;
     r->busy = false;
   }
   bigFree(b);
@@ -1669,6 +1702,16 @@ void routerJson(JsonObject o) {
     w["hex"] = r->rawHex;
     w["text"] = r->rawText;
     w["at"] = r->rawAt;
+    // (1.3.1) the lines' levels: what a silent UART means
+    JsonObject ln = w["lines"].to<JsonObject>();
+    ln["efr_tx_before"] = efr::lineLevelName((efr::LineLevel)r->rawTxBefore);
+    ln["efr_tx_after"] = efr::lineLevelName((efr::LineLevel)r->rawTxAfter);
+    auto lv = [](int8_t v) { return v < 0 ? "no pin" : v ? "high" : "low"; };
+    ln["reset_before"] = lv(r->rawRstBefore);
+    ln["reset_after"] = lv(r->rawRstAfter);
+    ln["boot_after"] = lv(r->rawBootAfter);
+    const char* hint = efr::silentLineHint(r->rawTotal, (efr::LineLevel)r->rawTxAfter, r->rawRstAfter);
+    if (hint) w["hint"] = hint;
   }
   JsonArray ev = o["events"].to<JsonArray>();
   for (int k = 0; k < r->evCount; k++) ev.add(r->events[(r->evHead + 8 - r->evCount + k) % 8]);
