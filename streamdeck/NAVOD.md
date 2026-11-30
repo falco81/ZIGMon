@@ -23,7 +23,7 @@ a administrátor povoluje funkce jednu po druhé.
 
 1. V ZIGMonu jako administrátor: **Nastavení → Messages → Stream Deck**.
 2. Zapněte **Povolit ovládání ze Stream Decku**.
-3. Klikněte na **Stáhnout ZIGMon for Stream Deck 1.3.4**. Pokud chcete, porovnejte SHA-256
+3. Klikněte na **Stáhnout ZIGMon for Stream Deck 1.3.5**. Pokud chcete, porovnejte SHA-256
    zobrazený tamtéž se souborem (`Get-FileHash ZIGMon.streamDeckPlugin` v PowerShellu).
 4. Stažený `.streamDeckPlugin` otevřete dvojklikem. Stream Deck se zeptá na instalaci,
    potvrďte. V seznamu akcí přibude kategorie **ZIGMon for Stream Deck**.
@@ -176,6 +176,29 @@ V nastavení každé akce je oddíl **Look**:
 
 Na **Stream Decku +** se vzhled, barva a volby promítnou i do dotykové lišty, kam to rozvržení
 dovolí: podklad lišty, barvy písma, dlaždice ikony, skryté části zůstanou prázdné.
+
+### Ikona (1.3.5)
+
+Vzhled a ikona jsou dvě různé volby. Pod vzhledy je **Icon** - jakou ikonou se tlačítko kreslí:
+**Automatic** (výchozí; zůstává u všech tlačítek nastavených před 1.3.5) je ikona daného druhu -
+u scény klapka, u světla žárovka, u zásuvky zástrčka, u zámku zámek. *Change…* otevře mřížku všech
+ikon pluginu po skupinách (Lights, Power, Scenes & rooms, Security, Climate, Media, Other: žárovka,
+stolní lampa, stropní světlo, LED pásek, zástrčka, prodlužovačka, scéna, dům, noc, hvězda, zámek,
+dveře, garáž, žaluzie, alarm, termostat, ventilátor, televize a další) s hledáním, vyznačenou
+aktuální volbou a náhledem tlačítka v jeho vzhledu (rozsvícené i zhasnuté) s ikonou, na kterou
+ukážete. Zvolenou ikonu kreslí každý vzhled, Classic i dotyková lišta, u jakéhokoli druhu tlačítka -
+scéna „Loznice-TV“ tak může mít televizi nebo zástrčku. Ikona, která má rozsvícenou podobu
+(žárovka svítí, lampa září, okno je otevřené), ji použije, když tlačítko svítí; ostatní zůstanou
+stejné a stav řeknou jen barvou. Fajfka nebo křížek hned po spuštění scény zůstávají.
+
+### Celkový příkon scény (1.3.5)
+
+Tlačítko **Scene** má v nastavení **Show in the middle**: *Scene name / state* (výchozí, jako
+dosud) nebo *Total power of its devices* - kolik wattů dohromady berou zásuvky a světla, které
+scéna spíná, velkým písmem uprostřed jako u tlačítka zásuvky („4.3 W“, „1.23 kW“), pod tím jméno
+scény a v rohu její stav. Sčítá je ZIGMon (`power_w` ve stavu scény) jen přes zařízení, která tento
+Stream Deck smí vidět; „—“, když žádné z nich příkon nehlásí (nebo je ZIGMon starší). Mění se se
+stavem scény, bez vlastního dotazování.
 
 ### Velikosti (1.3)
 

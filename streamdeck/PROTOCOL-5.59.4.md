@@ -475,6 +475,20 @@ changes. Fetch the catalogue again then.
            "online": true, "battery": null, "at": null}}
 ```
 
+### 9a. A scene's power (added after 5.62.1, for the plugin 1.3.5)
+
+A scene item's state (`scene:<id>`, cap `scenes`, in every catalogue, state and wait - extended or
+not) carries one more, additive attribute beside `members` and `as_set`:
+
+| field | type | meaning |
+|---|---|---|
+| `attrs.power_w` | number \| null | the watts the sockets and Zigbee switches the scene switches draw now, summed over those **this deck may see**, rounded to 0.1 W; null when none of them reports power |
+
+A socket counts its `switch.apower`, a Zigbee device its `power` (once, however many of its
+switches the scene names). A device the deck may not see adds nothing, and neither its id nor its
+watts are told. The value changes with the devices' readings, through the usual wait. Read only:
+nothing new acts.
+
 ## 10. Text messages: `status:sms`
 
 This item is present when SMS is set up, or when ZIGMon's SMS log has anything.
