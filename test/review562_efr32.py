@@ -202,9 +202,11 @@ try:
 
     print('the card\'s script')
     page = (HERE / 'web' / 'index.php').read_text()
-    a = page.index('// (esp32 PROTOCOL.md 14) the board\'s EFR32 as a second radio')
-    b = page.index('  // (5.59.4) the gateway is the parent', a)
-    js = 'function t(g, fact, el){\n' + page[a:b] + '\n}'
+    # (5.62.1) the second radio moved from the card into the gateway's sheet: its own section function
+    a = page.index('function espShRadio(sec, g) {')
+    b = page.index('\nfunction espShModules(', a)
+    js = page[a:b]
+    check('r2.noise' in js and 'Second radio' in js, 'the sheet\'s radio section no longer shows radio2 and its noise')
     p = subprocess.run(['node', '--check', '-'], input=js, capture_output=True, text=True)
     check(p.returncode == 0, 'the card\'s block does not parse: ' + p.stderr[-400:])
 finally:
