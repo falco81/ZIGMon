@@ -4,7 +4,7 @@
  * Only plain SVG (rect, circle, path, text, linear gradients) - what Stream Deck's renderer draws.
  * Every piece of text passes through esc(); colours and icons come from our own tables only.
  */
-import { P } from "./palette.js";
+import { FONT, P } from "./palette.js";
 import {
   arcPath, barEl, ek, element, esc, fit, fitSize, fitSizeK, grow, growAll, icon, iconEl, mixLine, n, nameLines, ONE, rect, ringEl, roleAttr, scaled, svgDoc, text, textWidth, wrap2,
   type NameFit, type TextRole, type TextScale,
@@ -195,6 +195,8 @@ export interface ControlModel {
   taken?: boolean;
   /** (1.3.4) A command is on its way (a lock answers in seconds): the key in this colour, saying this word. */
   busy?: { colour: string; word: string };
+  /** (1.3.6) The value's unit drawn smaller and grey ("4.2" then a small "W"): the unit at the end of valueText. */
+  valueUnit?: string;
 }
 
 /** (1.3.4) The colour a key waiting for its command is drawn in, unless the user chose one: amber. */
@@ -233,7 +235,16 @@ export function controlBody(m: ControlModel, o: ClassicOpts = {}): { body: strin
     body += text(32, wy, wordFit.text, { size: wordFit.size, weight: 750, fill: active ? P.text : P.dim, role: wrole });
     const ds = sized(T, "detail", 15, 19);
     const dx = 32 + Math.min(70, wordFit.text.length * wordFit.size * 0.62) + 6;
-    if (both) body += text(dx, wy, fit(value, ds, T.detail === 1 && shift === 0 ? 60 : Math.max(24, Math.min(60, 140 - dx)), 600), { size: ds, weight: 600, fill: active ? look.accent : off ?? P.muted, role: "detail" });
+    const dw = T.detail === 1 && shift === 0 ? 60 : Math.max(24, Math.min(60, 140 - dx));
+    const u = m.valueUnit && value.endsWith(" " + m.valueUnit) ? m.valueUnit : "";
+    if (both && u) {
+      // (1.3.6) the watts' unit smaller and grey, as every key draws it with "W small grey"
+      const us = Math.max(9, ds * 0.74);
+      const uw = textWidth(u, us, 600) + 2;
+      const num = fit(value.slice(0, -u.length - 1), ds, Math.max(16, dw - uw), 600);
+      body += `<text x="${n(dx)}" y="${n(wy)}" font-family="${esc(FONT)}" font-size="${n(ds)}" font-weight="600" fill="${active ? look.accent : off ?? P.muted}"${roleAttr("detail")}>${esc(num)}`
+        + `<tspan dx="2" font-size="${n(us)}" fill="${P.dim}"${roleAttr("unit")}>${esc(u)}</tspan></text>`;
+    } else if (both) body += text(dx, wy, fit(value, ds, dw, 600), { size: ds, weight: 600, fill: active ? look.accent : off ?? P.muted, role: "detail" });
   }
   body += nameAndRoom(m.name, m.room, m.showRoom && i.room, o.fit, i.name, T);
   // (1.3.4) waiting: the frame dashed, so the key reads as "on its way", not as a state
@@ -558,6 +569,9 @@ export interface SceneModel {
   on?: boolean | null;
   /** (1.3.5) Shown in the middle instead of the disc: the watts its sockets and lights draw ("—" when none says). */
   power?: { num: string; unit: string };
+  /** (1.3.6) The state as chosen: none - a run's tick and the scene's on (as before); "control" - lit when on,
+   * no tick; "hidden" - nothing of it. */
+  state?: "control" | "hidden";
 }
 
 export function renderScene(m: SceneModel, o: ClassicOpts = {}): string {
@@ -567,7 +581,7 @@ export function renderScene(m: SceneModel, o: ClassicOpts = {}): string {
   const accent = m.flash === "fail" ? P.crit : m.flash === "ok" ? P.ok : o.accent ?? look.accent;
   const lit = !m.flash && m.on === true;
   let body: string;
-  if (m.power && !m.flash) body = scenePower(m.power, look.icon, accent, lit, i, T);
+  if (m.power && !m.flash) body = scenePower(m.power, look.icon, accent, lit, m.state ? { ...i, state: false } : i, T);
   else {
     let disc = `<circle cx="72" cy="56" r="34" fill="${accent}" fill-opacity="${m.flash ? 0.22 : lit ? 0.32 : 0.13}" stroke="${accent}" stroke-opacity="${lit ? 0.95 : 0.55}" stroke-width="${lit ? 3 : 2}"/>`;
     if (m.flash === "ok") disc += icon("check", 52, 36, 40, P.ok, 2.4);
@@ -612,7 +626,8 @@ function scenePower(p: { num: string; unit: string }, glyph: string, accent: str
   const vf = fitSized(T, "value", p.num, [42, 36, 30, 24], 120 - uw, 750, roomAbove(82, i.icon ? 40 + ig(24) : 14));
   const x0 = 72 - (textWidth(vf.text, vf.size, 750) + uw) / 2;
   body += text(x0, 82, vf.text, { size: vf.size, weight: 750, fill: p.num === "—" ? P.dim : P.text, role: "value" });
-  if (p.unit) body += text(x0 + textWidth(vf.text, vf.size, 750) + 4, 82, p.unit, { size: us, weight: 650, fill: accent, role: "unit" });
+  // (1.3.6) the unit small and grey, as on every key that says watts
+  if (p.unit) body += text(x0 + textWidth(vf.text, vf.size, 750) + 4, 82, p.unit, { size: us, weight: 650, fill: P.dim, role: "unit" });
   return body;
 }
 

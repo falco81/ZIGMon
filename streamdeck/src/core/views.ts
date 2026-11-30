@@ -27,14 +27,19 @@ import { dataUri, svgDoc } from "./svg.js";
 import { factsOf, faceOfSummary, fmtPower, recipientWord, summaryOf, type Member, type Summary } from "./extra.js";
 import { keyGlyph, resolveGlyph, withGlyph } from "./glyphs.js";
 import { extraFeedback, renderExtra } from "./extra-render.js";
-import { countdown, isExtraKind, itemFor, NEEDS_ZIGMON, needs, needsWords, POWER_SPANS, spanWord, stepMinutes, type ExtraKind, type NewKind } from "./kinds.js";
+import { countdown, isExtraKind, itemFor, minutesWord, NEEDS_ZIGMON, needs, needsWords, POWER_SPANS, spanWord, stepMinutes, type ExtraKind, type NewKind } from "./kinds.js";
 import { dialPushKey, isTvKind, PAD_KEY, tvKeyFor, type PadPlace, type TvKind } from "./tv.js";
 import type { TvCtx } from "./extra.js";
 import { CALC_NEEDS, calcFacts, calcLook } from "./calc.js";
 import { dialLevel, dialTarget, dialWords, hexOfHue, isAssumed, LIGHT_PRESSES, lightPressCommand, nextDial, type LightDial, type LightPress } from "./light.js";
+import { countdownOf, withCountdown, type Countdown, type CountdownShow } from "./countdown.js";
+import { powerStyleOf, saysWatts, wattsParts, wattsText, type PowerStyle } from "./power-format.js";
 
 /** (1.3, ZIGMon 5.59.4) "computed": a value ZIGMon computes over the house, shown as a Reading is (PROTOCOL-CALC.md). */
 export type ActionKind = "control" | "reading" | "thermostat" | "dimmer" | "blinds" | "scene" | "status" | NewKind | "computed" | TvKind;
+
+/** (1.3.6) A Control key with "Long press: on for N minutes": held this long, it starts (or calls off) ZIGMon's timer. */
+export const LONG_PRESS_MS = 600;
 
 /** (1.3.2) A TV key held down: sent again after this long, then every TV_REPEAT_MS until it is let go. */
 export const TV_REPEAT_DELAY_MS = 450;
@@ -245,6 +250,9 @@ export class ActionView implements HubView {
   /** (1.3.2) A TV key held down, sent again and again; a TV dial's volume steps still to send. */
   private repeatWait: ReturnType<typeof setTimeout> | null = null;
   private repeatTimer: ReturnType<typeof setInterval> | null = null;
+  /** (1.3.6) A press waiting to see whether it is a long one (Long press: on for N minutes). */
+  private longWait: ReturnType<typeof setTimeout> | null = null;
+  private longShort: (() => void) | null = null;
   private volSteps = 0;
   private volBusy = false;
   /** (1.3.4) A lock's command on its way: the state it was in, the one it goes to, whether ZIGMon answered. */
@@ -312,6 +320,9 @@ export class ActionView implements HubView {
     this.busy = null;
     if (this.ticker) clearInterval(this.ticker);
     this.ticker = null;
+    if (this.longWait) clearTimeout(this.longWait);
+    this.longWait = null;
+    this.longShort = null;
     this.cycle = null;
     this.stopRepeat();
     this.volSteps = 0;
@@ -509,7 +520,7 @@ export class ActionView implements HubView {
     let svg: string;
     if (n && "pair" in n) svg = renderPair(n.pair);
     else if (n) svg = renderNotice(n);
-    else svg = this.keyImage();
+    else svg = this.countdownOver(this.keyImage());
     if (!n && this.detailsUntil > Date.now() && this.kind === "thermostat") svg = renderDetails(this.item?.name ?? "", this.detailRows(), this.accent());
     if (this.holdProgress !== null) svg = renderHold(svg, this.holdProgress, this.accent());
     else if (this.toast && this.toast.until > Date.now()) svg = renderToast(svg, this.toast.title, this.toast.line, this.toast.tone);
@@ -533,12 +544,40 @@ export class ActionView implements HubView {
     }
   }
 
-  /** (1.3) Whether a way back to off is pending on this key's switch (its off_at is still to come). */
+  /** (1.3) Whether a way back to off is pending on this key's switch (its off_at is still to come).
+   * (1.3.6) Or a countdown is drawn on the key (ZIGMon 5.63's off_due): redrawn each second while it runs. */
   counting(): boolean {
+    const cd = this.surface.controller === "Keypad" ? this.countdownNow() : null;
+    if (cd && "due" in cd) {
+      const show = this.countdownShow();
+      if (show.frame || show.text) return true;
+    }
     if (this.kind !== "timer" && this.kind !== "control") return false;
     const st = this.st;
     const t = st && typeof st.attrs.off_at === "number" ? st.attrs.off_at : null;
     return t !== null && t > Date.now() / 1000 && st!.on !== false;
+  }
+
+  /** (1.3.6) The switch's way to off as ZIGMon tells it (countdown.ts) - not on the Timer, which has its own ring,
+   * nor on a preview drawn lit or unlit on purpose. */
+  countdownNow(): Countdown | null {
+    if (this.kind === "timer" || this.forced || !this.item) return null;
+    return countdownOf(this.st ?? this.item.state, Date.now() / 1000);
+  }
+
+  /** (1.3.6) Which of the countdown's parts this key shows: its own choice, else every key's (both on as they come). */
+  countdownShow(): CountdownShow {
+    const d = this.hub.countdownDefaults?.() ?? { frame: true, text: true };
+    return { frame: this.settings.countdownFrame ?? d.frame, text: this.settings.countdownText ?? d.text };
+  }
+
+  /** (1.3.6) The key with its countdown over it, in its own colour and look. */
+  private countdownOver(svg: string): string {
+    const cd = this.countdownNow();
+    if (!cd) return svg;
+    // a Reading of a switch's watts draws in the reading's colour: its frame in the same
+    const accent = readsLike(this.kind) ? this.readingModel().accent : this.accent();
+    return withCountdown(svg, cd, { accent, theme: this.theme, show: this.countdownShow(), now: Date.now() / 1000, scale: this.textScale()?.badge });
   }
 
   /** The key as it looks now, for the property inspector's preview (keys and dials alike). */
@@ -582,6 +621,28 @@ export class ActionView implements HubView {
     return it ? lookFor(it.kind, it.icon).accent : P.info;
   }
 
+  /** (1.3.6) How this key says watts: its own choices, else every key's (the plugin's), else the default. */
+  powerStyle(): PowerStyle {
+    const s = this.settings;
+    const own: Partial<PowerStyle> = {};
+    if (s.powerDecimals) own.decimals = s.powerDecimals as PowerStyle["decimals"];
+    if (s.powerUnit) own.unit = s.powerUnit as PowerStyle["unit"];
+    if (s.powerKw) own.kw = s.powerKw as PowerStyle["kw"];
+    return powerStyleOf(own, this.hub.powerDefaults?.() ?? null);
+  }
+
+  /** (1.3.6) A switch's own watts: its value when ZIGMon says it in watts ("42 W"), else null. */
+  private switchWatts(st: ItemState): number | null {
+    return st.value !== null && Number.isFinite(st.value) && saysWatts(st.valueText) ? st.value : null;
+  }
+
+  /** (1.3.6) A Scene key's state: as chosen, else Run / done - or Hidden for a key whose "Run / done" was switched off. */
+  sceneState(): "run" | "control" | "hidden" {
+    const v = this.settings.sceneState;
+    if (v === "run" || v === "control" || v === "hidden") return v;
+    return this.settings.showState === false ? "hidden" : "run";
+  }
+
   private showRoom(): boolean {
     return this.settings.showRoom !== false;
   }
@@ -597,9 +658,18 @@ export class ActionView implements HubView {
       on: st.on, valueText: st.valueText, online: st.online, battery: st.battery, hold: this.needsHold(it), allowed: it.allowed,
       taken: st.held === true,
     };
+    // (1.3.6) a socket's or light's watts, said as every key says them
+    const w = this.switchWatts(st);
+    if (w !== null) {
+      m.valueText = wattsText(w, this.powerStyle());
+      const p = wattsParts(w, this.powerStyle());
+      if (p.unit) m.valueUnit = p.unit;
+    }
     // (1.3) a timer running on the switch: its countdown by the state
     const offAt = numOf(st.attrs.off_at);
-    if (offAt !== null && st.on === true && offAt > Date.now() / 1000) m.valueText = "⏱ " + countdown(offAt - Date.now() / 1000);
+    // (1.3.6) ...unless the countdown's own time is on the key already
+    const told = this.countdownNow() !== null && this.countdownShow().text;
+    if (offAt !== null && st.on === true && offAt > Date.now() / 1000 && !told) m.valueText = "⏱ " + countdown(offAt - Date.now() / 1000);
     if (this.forced) {
       m.on = this.forced === "on";
       m.online = true;
@@ -626,15 +696,22 @@ export class ActionView implements HubView {
       else if ((s.warnAbove !== undefined && s.warnAbove !== null && v >= s.warnAbove) || (s.warnBelow !== undefined && s.warnBelow !== null && v <= s.warnBelow)) colour = P.warn;
     }
     let value: string;
-    if (v !== null && s.decimals !== undefined && s.decimals >= 0) value = formatNumber(v, s.decimals);
+    // (1.3.6) watts - a power reading, or a socket's own - said as every key says them
+    const watts = v !== null && (s.decimals === undefined || s.decimals < 0) && (unit === "W" || (!attr && saysWatts(st.valueText)));
+    let wattsUnit: string | null = null;
+    if (watts) {
+      const p = wattsParts(v, this.powerStyle());
+      value = p.value;
+      wattsUnit = p.unit;
+    } else if (v !== null && s.decimals !== undefined && s.decimals >= 0) value = formatNumber(v, s.decimals);
     else if (st.valueText) value = unit && st.valueText.endsWith(unit) ? st.valueText.slice(0, -unit.length).trim() : st.valueText;
     else value = v !== null ? formatNumber(v, -1) : st.on === true ? "On" : st.on === false ? "Off" : "";
     // (1.3) a word (a room's mode "max", On, Off) is no number: no unit after it, no history or level under it -
     // a room's series is its temperature, which drew a random-looking graph under its mode
     const numeric = v !== null || /^[-+−]?\d/.test(value);
-    const showUnit = numeric && unit && !value.endsWith(unit) ? unit : "";
+    const showUnit = wattsUnit !== null ? wattsUnit : numeric && unit && !value.endsWith(unit) ? unit : "";
     // (1.3) a thing with no number - a scene, a rule, a group: its state as the value, a word under it
-    if (v === null && !attr && (st.on !== null || it.kind === "scene")) {
+    if (v === null && !attr && !watts && (st.on !== null || it.kind === "scene")) {
       const lk = lookFor(it.kind, it.icon);
       const acc = this.accentOverride() ?? lk.accent;
       const n = numOf(st.attrs.members), k = numOf(st.attrs.as_set);
@@ -866,7 +943,7 @@ export class ActionView implements HubView {
     if (this.kind !== "scene" || this.settings.sceneShow !== "power") return null;
     const it = this.item;
     const w = it ? numOf((this.st ?? it.state).attrs.power_w) : null;
-    return fmtPower(w);
+    return fmtPower(w, this.powerStyle());
   }
 
   private drawKey(): string {
@@ -889,6 +966,18 @@ export class ActionView implements HubView {
         const it = this.item!;
         const on = it.kind !== "scene" ? null : this.forced ? this.forced === "on" : (this.st ?? it.state).on;
         const power = this.scenePower();
+        const mode = this.sceneState();
+        if (mode === "control") {
+          // (1.3.6) on / off as a Control key: lit while on (a run-only scene: while its run is acknowledged)
+          const f = this.sceneFlash();
+          const lit = f === "ok" || (f === null && on === true);
+          if (power) return renderScene({ name: this.label(it), room: it.room, kind: it.kind, icon: it.icon, flash: null, hold: this.needsHold(it), allowed: it.allowed, on: lit, power, state: "control" }, { ...o, accent: o.accent ?? P.ok });
+          return renderControl({ name: this.label(it), room: it.room, showRoom: this.showRoom(), kind: "switch", icon: lookFor(it.kind, it.icon).icon, on: lit, valueText: "", online: true, battery: null, hold: this.needsHold(it), allowed: it.allowed }, o);
+        }
+        if (mode === "hidden") {
+          return renderScene({ name: this.label(it), room: it.room, kind: it.kind, icon: it.icon, flash: null, hold: this.needsHold(it), allowed: it.allowed, ...(power ? { power } : {}), state: "hidden" },
+            { ...o, info: { ...(o.info ?? this.info()), state: false } });
+        }
         return renderScene({ name: this.label(it), room: it.room, kind: it.kind, icon: it.icon, flash: this.sceneFlash(), hold: this.needsHold(it), allowed: it.allowed,
           ...(on === true || on === false ? { on } : {}), ...(power ? { power } : {}) }, o);
       }
@@ -978,6 +1067,7 @@ export class ActionView implements HubView {
       hold: looksOnly(this.kind) ? false : hold, allowed: looksOnly(this.kind) || this.kind === "room" ? true : g.allowed,
       minutes: this.minutes(), total: this.timerTotal(st), cycle: this.cycle && this.cycle.id === it.id ? this.cycle.value : null,
       member: this.kind === "room" ? this.member() : null, to: this.settings.smsTo ?? [], book: this.hub.smsBook?.() ?? null, muteMinutes: this.settings.muteMinutes ?? 60,
+      power: this.powerStyle(),
       ...(isTvKind(this.kind) ? { tv: this.tvCtx() } : {}),
     });
   }
@@ -1195,6 +1285,17 @@ export class ActionView implements HubView {
         const look = lookFor(it.kind, it.icon);
         const f = this.sceneFlash();
         const sceneOn = it.kind !== "scene" ? null : this.forced ? this.forced === "on" : st.on;  // (1.3) a scene says whether all is as it leaves it
+        const mode = this.sceneState();
+        // (1.3.6) on / off as a Control key, or nothing of its state
+        if (mode !== "run") {
+          const lit = mode === "control" && (f === "ok" || (!f && sceneOn === true));
+          const pw = this.scenePower();
+          const sw = lookFor("switch", "");
+          return {
+            ...base, name: this.label(it), icon: look.icon, accent: acc ?? (mode === "control" ? sw.accent : look.accent), active: lit, online: true,
+            state: pw ? pw.num : mode === "control" ? (lit ? "On" : "Off") : "\u2009", unit: pw ? pw.unit : "", detail: "", stateColour: pw && pw.num === "—" ? P.dim : null,
+          };
+        }
         const power = f ? null : this.scenePower();
         // (1.3.5) set to show what its devices draw: the watts are its value, its state the word under them
         if (power) {
@@ -1636,6 +1737,27 @@ export class ActionView implements HubView {
       this.showToast("Nothing to do", "this item has no such action", "warn");
       return;
     }
+    // (1.3.6) Long press: on for N minutes - the press waits to see how long it is (only on such a key)
+    if (this.longPressOn(it)) {
+      this.press?.cancel();
+      if (this.longWait) clearTimeout(this.longWait);
+      this.longShort = () => {
+        const busy = this.startBusy(it, cmd);
+        void this.run(cmd).then((r) => this.answered(busy, r));
+      };
+      this.longWait = setTimeout(() => {
+        this.longWait = null;
+        this.longShort = null;
+        if (this.disposed) return;
+        const lc = this.longCommand(it);
+        void this.run(lc).then((r) => {
+          if (!r.ok) return;
+          if (lc.cancel) this.showToast("Timer off", "stays on", "ok", 1400);
+          else this.showToast("On for " + minutesWord(lc.minutes ?? 0), this.label(it), "ok", 1400);
+        });
+      }, LONG_PRESS_MS);
+      return;
+    }
     this.press?.cancel();
     this.press = new HoldPress(this.needsHold(it), {
       progress: (p) => {
@@ -1749,8 +1871,32 @@ export class ActionView implements HubView {
   }
 
   private pressEnd(): void {
+    // (1.3.6) let go before LONG_PRESS_MS: the key's own press, as it always was
+    if (this.longWait) {
+      clearTimeout(this.longWait);
+      this.longWait = null;
+      const short = this.longShort;
+      this.longShort = null;
+      short?.();
+    }
     this.press?.up();
     this.stopRepeat();
+  }
+
+  /** (1.3.6) Whether a long press of this key starts ZIGMon's timer: chosen, a switch that takes one, no hold to confirm. */
+  longPressOn(it: Item): boolean {
+    return this.kind === "control" && typeof this.settings.longMinutes === "number" && it.cap === "switch"
+      && (it.actions.includes("timer") || it.actions.includes("toggle")) && !this.needsHold(it) && this.surface.controller === "Keypad";
+  }
+
+  /** (1.3.6) A long press: ZIGMon's timer for the key's minutes, or - one running - called off, the switch left on. */
+  longCommand(it: Item): Omit<Command, "deck"> {
+    const st = this.st ?? it.state;
+    const offAt = numOf(st.attrs.off_at);
+    if (offAt !== null && offAt > Date.now() / 1000 && st.on !== false) return { id: it.id, action: "timer", cancel: true };
+    const cmd: Omit<Command, "deck"> = { id: it.id, action: "timer", minutes: Math.max(1, Math.min(720, Math.round(this.settings.longMinutes ?? 30))) };
+    if (cmd.minutes) this.timerStarted = { at: Date.now() / 1000, minutes: cmd.minutes };
+    return this.settings.byHand === true ? { ...cmd, by_hand: true } : cmd;
   }
 
   /** (1.3.2) Whether a press repeats while held: a TV key that does (the volume, the channel, an arrow), on a key, unless switched off. */

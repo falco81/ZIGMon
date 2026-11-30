@@ -198,6 +198,51 @@ scene's name under them and its state in the corner. ZIGMon adds them up (`power
 scene's state) over the devices this deck may see; "—" when none of them reports power (or
 ZIGMon is older than this). It follows the scene's state as it comes, with no polling of its own.
 
+### A scene's state (1.3.6)
+
+Under **The scene's state** a Scene key is drawn one of three ways: *Run / done* (the default, as
+before: a tick after a run, a cross when it failed, a small tick while the scene is on), *On / off,
+like a Control key* (lit with a full frame while the scene is on - one that only runs is lit for a
+moment after each run - and "On" / "Off" big in the middle; with *Total power* the watts stay in
+the middle and the frame tells the state), or *Hidden* (nothing of the state). A key whose
+"Run / done" was switched off under *Shown on the key* before 1.3.6 is *Hidden*.
+
+### Watts (1.3.6)
+
+Every key that says watts - a socket's or light's Control key, a Reading of power, a Computed
+value of power, a Scene key's total power, House power - says them the same way, chosen under
+**Watts**: *Decimals* - Auto (one below 10 W, none from there: 4.2 W, 87 W, 262 W; never "0.0"),
+None (4 W) or One (4.2 W, 87.4 W); *Unit* - W small and grey (the default), W the same size, or
+hidden; *Kilowatts* - from 1000 W (1.23 kW, 12.3 kW; the default) or always W (1234 W). Each
+choice is "As every key" until the key chooses its own; **Use for every key** makes this key's the
+choice of every key. A key whose number would not fit shrinks it, as every value does.
+
+### Switch-off countdown (1.3.6, ZIGMon 5.63)
+
+With **Show switch-off countdowns on keys** switched on in ZIGMon (Settings - Stream Deck; off as
+it comes), a light or socket that will switch itself off tells its keys when: a sensor rule's
+"then wait" running (the light goes off 15 s after the hall is empty), an "on for N minutes"
+timer, the socket's own auto-off. The key's frame then drains as a countdown - the part still to
+go in the key's colour, swept away clockwise from the top centre - and a small tab at the top says
+the time left ("0:12"). A light a rule will switch off once its sensor clears (somebody is still
+there) has the whole frame with a small hourglass on the tab, and the rule's wait beside it. It
+works on every look and on the Control, Reading, Computed, Light and Scene keys (a scene: the
+earliest countdown among what it switched on); the Timer has its own ring. **Switch-off countdown**
+in a key's settings has *Countdown frame* and *Time left*, each on or off for the key, or for every
+key (**Use for every key**); the time's size is *Countdown time* under Sizes. The plugin counts down
+by itself from the time ZIGMon gave - nothing is asked more often - and redraws the key once a
+second only while a countdown runs.
+
+### Long press: on for N minutes (1.3.6, ZIGMon 5.59.4)
+
+A Control key on a socket or light may have **Long press: on for N minutes** (off as it comes;
+5 min to 2 h, or any 1-720): held for ¾ s, it switches the socket on and ZIGMon switches it off
+after the minutes - ZIGMon keeps the timer, so it runs on while this PC sleeps and over a restart
+of ZIGMon. Held again while it runs, the timer stops and the socket stays on. A short press does
+what it always did (an "off" ends the timer too). With the option on, the short press is sent when
+the key is let go rather than when it goes down; a key that must be held to confirm has no long
+press.
+
 ### Sizes (1.3)
 
 The Look section's **Sizes** group sets the size of each kind of text and of each graphic element

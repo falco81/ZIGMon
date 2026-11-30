@@ -442,6 +442,9 @@ DEFAULTS = {
     # (for Stream Deck 1.1) how many computers may be paired with ZIGMon for Stream Deck; '0' = no limit
     # (5.59.3) the same choices as the desktop app's, and the same 20 as it comes
     'deck_installs_most': '20',
+    # (5.63) a Stream Deck key says when its switch goes off by itself (a rule's "then wait", a timer,
+    # the socket's own auto-off) - its frame drains as a countdown; 0 = not sent at all
+    'deck_countdowns': 0,
     # The same list carried to a router, so the packets stop before they
     # arrive. Only the one address list named here is ever touched.
     'mikrotik_host': '',          # the router's address, empty = not in use
@@ -26307,6 +26310,166 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 due = max(due or 0, int(math.ceil(float(b['due']))))
         return due
 
+    # -- (5.63) when a switch will go off by itself: its countdown on a Stream Deck key -------------
+    def deck_countdowns_on(self):
+        """Settings - Stream Deck: "Show switch-off countdowns on keys" (deck_countdowns, off as it comes)."""
+        try:
+            return bool(int(numeric(CONFIG.get('deck_countdowns')) or 0))
+        except (TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def _rule_turns_off(do):
+        low = str(do or '').strip().lower()
+        return low in ('off', 'set:off') or low.startswith('off-for:')
+
+    def _rule_blocked_at(self, r, rt, at):
+        """Whether a rule acting at `at` (epoch s) would be held back: its cooldown, its hourly cap,
+        its clock window then. Asked of what is in memory; nothing is changed."""
+        cooldown = int(r.get('cooldown_s') or 0)
+        if cooldown and at - float(rt.get('fired') or 0) < cooldown:
+            return True
+        limit = int(r.get('max_per_hour') or 0)
+        if limit and len([t for t in rt.get('fire_log') or [] if at - t < 3600]) >= limit:
+            return True
+        return not self.rule_window_active(r, now=at)
+
+    def switch_off_forecast(self, now=None):
+        """(5.63) {switch key (_for_key): forecast} for every socket and Zigbee switch that will go
+        off by itself, from what is already in memory - no timer, thread or poll of its own:
+          {'at': epoch s, 'total': s, 'by': 'rule'|'timer'|'device'} - a countdown: a sensor rule's
+              "then wait" (or its "must hold") running towards "off", ZIGMon's own "on for N" (a
+              scene's, a schedule's, a button's, a rule's, a Stream Deck timer), or the socket's
+              own auto-off as its last status said it (a Shelly's timer_started_at + timer_duration);
+              of several, the earliest;
+          {'held': True, 'wait': s} - no countdown, but a rule that switches it off is armed and its
+              condition is not true yet (somebody is still there): it stays on at least `wait`
+              seconds after the condition comes true (the shortest of such rules' waits).
+        A rule that would be held back when its moment comes (cooldown, max per hour, its clock
+        window, its people, on trial, the switch taken over by hand) gives nothing."""
+        now = time.time() if now is None else now
+        out = {}
+        held_keys = {}
+
+        def put(key, at, total, by):
+            if at <= now:
+                return
+            was = out.get(key)
+            if was is None or at < was['at']:
+                out[key] = {'at': at, 'total': max(1.0, float(total or 0)), 'by': by}
+
+        try:
+            holds = self.manual_holds()
+        except Exception:                                    # noqa: BLE001
+            holds = {}
+
+        def taken(target):
+            k = self.hold_key(target)
+            return bool(k and k in holds)
+
+        with self._for_lock:
+            backs = list(self._for_backs.values())
+        for b in backs:
+            if b.get('back') != 'off' or b.get('target') is None:
+                continue
+            if b.get('honour') and taken(b['target']):
+                continue
+            put(self._for_key(b['target']), float(b['due']), b.get('span') or (float(b['due']) - now), 'timer')
+        for p in list(self.plugs.values()):
+            flat = p.flat or {}
+            start, span = numeric(flat.get('switch.timer_started_at')), numeric(flat.get('switch.timer_duration'))
+            if start and span and flat.get('switch.output'):
+                put('plug:' + str(p.name), float(start) + float(span), span, 'device')
+        for r in self.rules() or []:
+            try:
+                if not isinstance(r, dict) or not r.get('enabled', True) or not self._rule_turns_off(r.get('do')):
+                    continue
+                if not self.rule_window_active(r, now=now) or not self.presence_allows(r, fresh=False):
+                    continue
+                if self.trial_of('rules', r.get('id')):
+                    continue
+                targets = [t for t in self._binding_targets(str(r.get('plug') or '')) if t[0] in ('plug', 'zb')]
+                targets = [t for t in targets if not taken(t)]
+                if not targets:
+                    continue
+                rt = self.rule_runtime.get(r['id']) or {}
+                after_s, for_s = int(r.get('after_s') or 0), int(r.get('for_s') or 0)
+                waiting = self.rule_waiting.get(r['id'])
+                due = total = None
+                if waiting and rt.get('holds') is not False and waiting.get('due') is not None:
+                    due = float(waiting['due'])
+                    total = after_s or (due - float(waiting.get('at') or now))
+                    if self._rule_blocked_at(r, rt, due):
+                        continue
+                elif for_s and rt.get('holds') is True and rt.get('since') is not None \
+                        and rt.get('for_fired') != rt['since']:
+                    acts = float(rt['since']) + for_s
+                    if self._rule_blocked_at(r, rt, acts):
+                        continue
+                    due, total = acts + after_s, for_s + after_s
+                if due is not None:
+                    for t in targets:
+                        put(self._for_key(t), due, total, 'rule')
+                    continue
+                if rt.get('holds') is True or self._rule_holds_now(r):
+                    continue                 # true, and acted on already (or held back): nothing to wait for
+                for t in targets:
+                    k = self._for_key(t)
+                    held_keys[k] = min(held_keys.get(k, after_s + for_s), after_s + for_s)
+            except Exception as e:                           # noqa: BLE001
+                log('the switch-off forecast of rule %s: %s' % (r.get('id') if isinstance(r, dict) else '?', e),
+                    'debug')
+        for k, wait in held_keys.items():
+            if k not in out:
+                out[k] = {'held': True, 'wait': int(wait)}
+        return out
+
+    @staticmethod
+    def _deck_off_attrs(fc):
+        """A forecast as a key's state says it (each only while it applies): off_due (epoch s),
+        off_total (s), off_by ('rule', 'timer', 'device') - or off_held: true with off_held_wait (s)."""
+        if not fc:
+            return {}
+        if 'at' in fc:
+            return {'off_due': int(math.ceil(fc['at'])), 'off_total': int(math.ceil(fc['total'])), 'off_by': fc['by']}
+        return {'off_held': True, 'off_held_wait': int(fc.get('wait') or 0)}
+
+    @staticmethod
+    def _deck_sooner(got, one):
+        """Of two forecasts, the one a key shows: a countdown before "held", the earlier countdown."""
+        if not one:
+            return got
+        if got is None or ('at' in one and ('at' not in got or one['at'] < got['at'])):
+            return one
+        return got
+
+    def _deck_countdowns(self, items):
+        """(5.63) The forecast on the keys, when Settings ask for it: a switch's own, and a scene's -
+        the earliest countdown among what it switches on that is on now (else held, when any of
+        them is held)."""
+        if not self.deck_countdowns_on():
+            return
+        fc = self.switch_off_forecast()
+        if not fc:
+            return
+        scenes = {('scene:%s' % sc.get('id')): sc for sc in self.scenes() or [] if isinstance(sc, dict) and sc.get('id')}
+        for it in items:
+            st = it.get('state') or {}
+            if st.get('on') is not True or not it.get('_target'):
+                continue
+            got = None
+            if it.get('cap') == 'switch' and 'toggle' in (it.get('actions') or ()):
+                for t in self._binding_targets(it['_target']):
+                    if t[0] in ('plug', 'zb', 'esp'):
+                        got = self._deck_sooner(got, fc.get(self._for_key(t)))
+            elif it.get('kind') == 'scene' and it['id'] in scenes:
+                sc = scenes[it['id']]
+                for t in [t for t, want in self._deck_scene_members(sc) if want] + self._deck_scene_flips(sc):
+                    if self._deck_switch_on(t) is True:
+                        got = self._deck_sooner(got, fc.get(self._for_key(t)))
+            if got:
+                st.setdefault('attrs', {}).update(self._deck_off_attrs(got))
+
     def deck_items(self, fresh=False):
         """Every item, unfiltered, with its state - worked out at most twice a second."""
         self._deck_setup()
@@ -26372,6 +26535,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 due = None
             if due is not None:
                 it['state']['attrs']['off_at'] = due
+        # (5.63) when a switch will go off by itself - only with Settings' deck_countdowns on
+        try:
+            self._deck_countdowns(items)
+        except Exception as e:                               # noqa: BLE001
+            log('the Stream Deck countdowns: %s' % e, 'debug')
         # (5.59.4) the summaries, made from what is above; shown to a plugin that asks for them
         try:
             more = self._deck_more_items(items, rooms)
@@ -26889,6 +27057,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 return 409, {'ok': False, 'error': 'Hold the key to confirm', 'hold': True}
         if item.get('_do') == 'heatgroup':
             return self._deck_heatgroup_do(inst, mine, item, action, body, caps)
+        if action == 'timer' and body.get('cancel') is True:
+            # (5.63) a timer called off, the switch left as it is (a Control key's second long press)
+            gone = [one for one in self._binding_targets(item['_target']) if one[0] in ('plug', 'zb')
+                    and self._deck_timer_cancel(one)]
+            if gone:
+                self._deck_timers_write()
+            return self._deck_said(inst, mine, item['id'], item, 'called off the timer of %s' % item['name']
+                                   if gone else 'found no timer running on %s' % item['name'])
         if item.get('_do') == 'sms':
             return self._deck_sms_do(inst, mine, item, body)          # (5.59.4) handed to the desktop app
         if item.get('_do') == 'tv':
@@ -26938,6 +27114,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         for one in fired:
             if cancel and one[0] in ('plug', 'zb'):
                 self._deck_timer_cancel(one)
+            self.manual_command(one, do, origin, was_on if item['kind'] != 'scene' else None)   # (5.63)
             self._fire_target(one, do, origin)
             if by_hand and one[0] in ('plug', 'zb'):
                 threading.Thread(target=self._settle_member, args=(one, do, origin),
@@ -28030,7 +28207,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         'suricata_watch': (0, 1), 'suricata_log': 'str', 'suricata_least': (1, 3),
         'suricata_rules': 'str', 'suricata_tls': (0, 1), 'tls_spread_bar': (2, 500), 'tls_faces_bar': (4, 200),
         'proxy_watch': (0, 1), 'proxy_every': 'str', 'notifier_keys_most': 'str', 'deck_installs_most': 'str',
-        'never_block': 'str', 'debug_secrets': (0, 1),
+        'deck_countdowns': (0, 1), 'never_block': 'str', 'debug_secrets': (0, 1),
         'block_minutes_serious': (0, 525600), 'block_repeat': (0, 1), 'block_ladder': 'str',
         'block_max_minutes': (0, 525600), 'block_over_max': 'str', 'sample_anchor_s': (0, 86400), 'retain_presses_days': (1, 3650),
         # the newer half of the blocking: how long the ladder remembers, what
@@ -38915,19 +39092,25 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 continue
             self._rule_act(r, origin, facts, r['device'])
 
-    def _rule_holds_now(self, r):
+    def _rule_holds_now(self, r, heard=None):
         """Whether a rule's whole condition is true by the last readings kept
-        (5.43.3) - every side of it, as fire_rules would put them together."""
-        first = self.latest_value(r['device'], r['key'])
+        (5.43.3) - every side of it, as fire_rules would put them together.
+        (5.63) heard=(device id, name, values): a report being handled, read
+        before the memory of the house has it."""
+        def latest(dev, key):
+            if heard and dev in (heard[0], heard[1]) and key in (heard[2] or {}):
+                return heard[2][key]
+            return self.latest_value(dev, key)
+        first = latest(r['device'], r['key'])
         if first is not None:
             first = self._effective_reading(r, first)
         holds = first is not None and self._rule_holds(r['op'], first, r['value'])
         if r.get('device2') and r.get('key2'):
-            other = self.latest_value(r['device2'], r['key2'])
+            other = latest(r['device2'], r['key2'])
             second = other is not None and self._rule_holds(r['op2'], other, r['value2'])
             holds = (holds or second) if r.get('combine') == 'or' else (holds and second)
         if r.get('device3') and r.get('key3'):
-            third = self.latest_value(r['device3'], r['key3'])
+            third = latest(r['device3'], r['key3'])
             third_ok = third is not None and self._rule_holds(r['op3'], third, r['value3'])
             holds = (holds or third_ok) if r.get('combine3') == 'or' else (holds and third_ok)
         return bool(holds)
@@ -52412,6 +52595,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 why.append('outside its clock window')
             if holds and r.get('when') and not self.presence_allows(r):
                 why.append('the people it waits for are not as it wants them')
+            if holds and self.rule_paused_by_hand(r['id']):
+                why.append('paused: switched off by hand, it waits for the next trigger')
             source = self.store.device(r['device']) or {}
             out.append({'id': r['id'], 'rule': '%s %s %s %g' % (source.get('name') or r['device'], r['key'], r['op'], r['value']),
                         'target': self.target_label(r['plug']), 'do': r['do'],
@@ -59916,6 +60101,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             if rt is not None:
                 rt['holds'] = None
                 rt.pop('since', None)
+            # (5.63) not watched now - but a pause for a hand's "off" still ends when its condition
+            # goes false, or the next trigger inside its window would be taken for the same one
+            if self._manual_offs and self.rule_paused_by_hand(r['id']) \
+                    and not self._rule_holds_now(r, (device_id, name, values)):
+                self._manual_off_cleared(r['id'])
             return
         reading = values.get(r['key']) if mine else self.latest_value(r['device'], r['key'])
         if reading is not None:
@@ -59933,6 +60123,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 rt['back_done'] = True
                 rt['holds'] = False
                 rt.pop('since', None)
+                self._manual_off_cleared(r['id'])            # (5.63) false: its next trigger is fresh
                 opposite = 'off' if r['do'] == 'on' else 'on'
                 origin = '%s %s %g back past %g' % (name, r['key'], reading, r['back'])
                 for target in self._binding_targets(r['plug']):
@@ -59971,6 +60162,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         if not holds:
             rt.pop('since', None)
             rt['first'], rt['second'] = holds_first, holds_second
+            self._manual_off_cleared(r['id'])                # (5.63) false: its next trigger is fresh
             if r['id'] in self.rule_waiting:
                 # an action put off for later, and the reason for it has
                 # gone: somebody moved again before the light went out
@@ -59990,6 +60182,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         rt['first'], rt['second'] = holds_first, holds_second
         rt['back_done'] = False
         if fresh or 'since' not in rt:
+            if 'since' not in rt and int(r.get('for_s') or 0) and self._rule_turns_off(r.get('do')) \
+                    and self.deck_countdowns_on():
+                rt['since'] = time.time()
+                self.bump()            # (5.63) a "must hold" towards off starts: the keys count it down
             rt.setdefault('since', time.time())
         wait_s = int(r.get('for_s') or 0)
         if wait_s:
@@ -60058,11 +60254,21 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         if not targets and r['plug'] != '*':
             log('rule skipped: %s is disabled or gone' % r['plug'], 'debug')
         plain = str(r['do']).lower() in ('on', 'off')
+        turns_on = self._rule_turns_on(r['do'])
         for target in targets:
             pretty = self.target_label(r['plug'])
             facts = dict(facts, target=pretty)
+            if turns_on and self._manual_off_blocks(r, target):
+                # (5.63) switched off by hand while this rule's reason still held: it waits for a
+                # fresh trigger (its condition false, then true again)
+                self.debug('rule: %s -> %s left off: switched off by hand, it waits for the next trigger'
+                           % (origin, pretty))
+                continue
             if self._trial_act('rules', r, target, r['do'], 'rule: ' + origin, facts, label=pretty):
                 continue
+            if turns_on and self._manual_offs and target[0] in ('plug', 'zb'):
+                with self._manual_off_lock():
+                    self._manual_offs.pop(self._for_key(target), None)     # on again: the pause is over
             # Nothing to send, so nothing said. The switching has always
             # known this (see _plug_already) and returned without sending -
             # but the line and the event were written first, so the log
@@ -60081,6 +60287,125 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                               facts, honour_hold=True)
             log('rule: %s -> %s %s' % (origin, pretty, r['do']))
             self.store.add_event('rule', '%s: %s %s' % (origin, pretty, r['do']), 'info', device_id)
+
+    # -- (5.63) switched off by hand while a rule's "on" still holds ---------------------------------
+    # A light a motion rule keeps on, switched off by hand with somebody still there (a key, the
+    # dashboard): the rule that put it on must not put it straight back on the next time it is
+    # asked - its clock window opening again, its people coming home, it switched off and on -
+    # while the reason it fired is the same one. So the "on" rules whose condition holds at that
+    # moment are paused for that switch until their condition has been false and is true again (a
+    # fresh trigger: the next movement after the sensor clears, the door shut and opened again).
+    # Any other "on" rule's own trigger switches it on as ever, as does a hand; after
+    # MANUAL_OFF_MOST_S it is forgotten whatever happened. Kept in memory only: a restart drops it,
+    # and the rules are primed from the last readings then (prime_rules), so a condition still true
+    # is no fresh edge either - nothing can leave a light deaf to its rules.
+    MANUAL_OFF_MOST_S = 12 * 3600
+
+    @property
+    def _manual_offs(self):
+        return self.__dict__.setdefault('_manual_off_map', {})
+
+    def _manual_off_lock(self):
+        return self.__dict__.setdefault('_manual_off_guard', threading.Lock())
+
+    @staticmethod
+    def _rule_turns_on(do):
+        low = str(do or '').strip().lower()
+        return low in ('on', 'toggle', 'set:on') or low.startswith('for:')
+
+    def manual_switched(self, target, on, by=''):
+        """A socket or Zigbee switch switched by hand (a Stream Deck key, the dashboard): on forgets a
+        pause; off pauses the "on" rules that hold now (see above) and ends its "on for N"."""
+        if not isinstance(target, tuple) or target[0] not in ('plug', 'zb'):
+            return
+        key = self._for_key(target)
+        if on:
+            with self._manual_off_lock():
+                self._manual_offs.pop(key, None)
+            return
+        with self._for_lock:
+            b = self._for_backs.get(key)
+            if b is not None and b.get('back') == 'off':
+                self._for_backs.pop(key, None)
+        paused = set()
+        for r in self.rules() or []:
+            try:
+                if not isinstance(r, dict) or not r.get('enabled', True) or not self._rule_turns_on(r.get('do')):
+                    continue
+                if not any(t[0] in ('plug', 'zb') and self._for_key(t) == key
+                           for t in self._binding_targets(str(r.get('plug') or ''))):
+                    continue
+                rt = self.rule_runtime.get(r['id']) or {}
+                if rt.get('holds') is True or self._rule_holds_now(r):
+                    paused.add(str(r['id']))
+            except Exception as e:                           # noqa: BLE001
+                log('switched off by hand: the rule %s: %s' % (r.get('id') if isinstance(r, dict) else '?', e),
+                    'debug')
+        with self._manual_off_lock():
+            if paused:
+                self._manual_offs[key] = {'at': time.time(), 'rules': paused, 'by': str(by or '')}
+            else:
+                self._manual_offs.pop(key, None)
+        if paused:
+            log('%s switched off by hand (%s): %d rule(s) wait for their next trigger to switch it on'
+                % (self.target_label(self.hold_key(target) or key), by or 'by hand', len(paused)), 'debug')
+
+    def _manual_off_blocks(self, r, target):
+        """Whether this rule's "on" is paused for this switch (switched off by hand since it fired)."""
+        if not self._manual_offs or target[0] not in ('plug', 'zb'):
+            return False
+        key = self._for_key(target)
+        with self._manual_off_lock():
+            entry = self._manual_offs.get(key)
+            if not entry:
+                return False
+            if time.time() - entry['at'] > self.MANUAL_OFF_MOST_S:
+                self._manual_offs.pop(key, None)
+                return False
+            return str(r.get('id')) in entry['rules']
+
+    def _manual_off_cleared(self, rid):
+        """A rule's condition is false: its pause is over - its next trigger is a fresh one."""
+        if not self._manual_offs:
+            return
+        with self._manual_off_lock():
+            for key, entry in list(self._manual_offs.items()):
+                entry['rules'].discard(str(rid))
+                if not entry['rules']:
+                    self._manual_offs.pop(key, None)
+
+    def rule_paused_by_hand(self, rid):
+        """Whether a rule waits for its next trigger anywhere (switched off by hand) - for its status."""
+        if not self._manual_offs:
+            return False
+        now = time.time()
+        with self._manual_off_lock():
+            return any(str(rid) in e['rules'] and now - e['at'] <= self.MANUAL_OFF_MOST_S
+                       for e in self._manual_offs.values())
+
+    def _manual_from_do(self, target, do, was_on):
+        """Where a hand's command leaves a switch: True (on), False (off) or None (it does not say)."""
+        low = str(do or '').strip().lower()
+        if low in ('on', 'set:on') or low.startswith('for:'):
+            return True
+        if low in ('off', 'set:off'):
+            return False
+        if low == 'toggle' and was_on in (True, False):
+            return not was_on
+        return None
+
+    def manual_command(self, target, do, by, was_on=None):
+        """manual_switched for a command a hand gave (on, off, toggle from was_on, on for N)."""
+        try:
+            if not isinstance(target, tuple) or target[0] not in ('plug', 'zb'):
+                return
+            if was_on is None and str(do or '').strip().lower() == 'toggle':
+                was_on = self._deck_switch_on(target)
+            on = self._manual_from_do(target, do, was_on)
+            if on is not None:
+                self.manual_switched(target, on, by)
+        except Exception as e:                               # noqa: BLE001
+            log('switched by hand: %s' % e, 'debug')
 
     def check_rule_waiting(self):
         """The rules whose action was put off for a while: do the ones whose
@@ -60889,7 +61214,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                                  # an action put off for a while: how long it still has
                                  'waiting_s': max(0, int(round((self.rule_waiting.get(r['id']) or {})
                                                                .get('due', 0) - time.time())))
-                                 if r['id'] in self.rule_waiting else None})
+                                 if r['id'] in self.rule_waiting else None,
+                                 # (5.63) its "on" paused: switched off by hand, it waits for the next trigger
+                                 'paused_by_hand': self.rule_paused_by_hand(r['id'])})
                       for r in self.rules()],
             'rule_ops': RULE_OPS,
             # what is on trial, so the editors can mark it: {section: {id: file}}
@@ -65708,8 +66035,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if body.get('pulse'):
                     ok, message = d.pulse_plug(p, body.get('ms'))
                 elif body.get('toggle'):
+                    d.manual_command(('plug', p), 'toggle', 'the dashboard')        # (5.63)
                     ok, message = d.toggle_plug(p)
                 else:
+                    d.manual_command(('plug', p), 'on' if body.get('on') else 'off', 'the dashboard')
                     ok, message = d.set_plug_output(p, bool(body.get('on')))
                 return self._send(200 if ok else 502, {'ok': ok, 'message' if ok else 'error': message,
                                                         'plug': d.plug_snapshot(p)})
@@ -66101,6 +66430,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                     # example of: _valid_target takes it, and this answered
                     # "unknown target" to every one of them
                     act = str(body.get('do') or 'toggle').strip().lower()
+                    if act in ('toggle', 'on', 'off'):
+                        d.manual_command(('plug', plug), act, 'the dashboard')         # (5.63)
                     if act == 'pulse':
                         ok, message = d.pulse_plug(plug, body.get('ms'))
                     elif act == 'toggle':
@@ -66120,6 +66451,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                     d.heat_target(target[5:], do, 'the dashboard', body.get('hold_s'))
                     return self._send(200, {'ok': True, 'message': '%s: %s' % (d.target_label(target), do)})
                 pieces = target.split(':')
+                d.manual_command(('zb', ':'.join(pieces[1:-1]), pieces[-1]), do, 'the dashboard')   # (5.63)
                 ok, message = d.zigbee_switch(':'.join(pieces[1:-1]), pieces[-1], do,
                                               'the dashboard', body.get('ms'))
                 return self._send(200 if ok else 502, {'ok': ok, 'message' if ok else 'error': message})

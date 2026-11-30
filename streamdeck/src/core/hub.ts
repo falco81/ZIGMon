@@ -6,7 +6,8 @@ import { ApiError, CertError, NetError, type CertSeen, type Transport } from "./
 import { IDLE, pairStep, pairView, type PairEvent, type PairState } from "./pairing.js";
 import { cleanText, ProtocolError, type Caps, type Hello, type Item, type ItemState, type Room, type Series, type SmsBook } from "./protocol.js";
 import type { Protector } from "./secrets.js";
-import { ACTION_KINDS, newInstallId, normalizeGlobal, sizesOf, type GlobalSettings, type SizeDefaults } from "./settings.js";
+import { cleanPowerStyle, type PowerStyle } from "./power-format.js";
+import { ACTION_KINDS, cleanCountdownDefaults, newInstallId, normalizeGlobal, sizesOf, type GlobalSettings, type SizeDefaults } from "./settings.js";
 import { pinFor, withPin } from "./tls.js";
 import { checkPackage, embeddedKeys, packageFileName, UpdateError, verifyOffer, type ReleaseKey } from "./update.js";
 import { isNewer, PLUGIN_VERSION } from "./version.js";
@@ -250,6 +251,35 @@ export class Hub {
   sizeDefaults(kind: string): Record<string, number> | null {
     const t = this.g.sizes;
     return t && Object.prototype.hasOwnProperty.call(t, kind) ? { ...t[kind]! } : null;
+  }
+
+  /** (1.3.6) Whether every key shows a switch's countdown frame and time, unless it sets its own (both on unless switched off). */
+  countdownDefaults(): { frame: boolean; text: boolean } {
+    const c = this.g.countdown;
+    return { frame: c?.frame !== false, text: c?.text !== false };
+  }
+
+  /** (1.3.6) How every key says watts unless it sets its own (power-format.ts); {} = the default. */
+  powerDefaults(): Partial<PowerStyle> {
+    return cleanPowerStyle(this.g.power);
+  }
+
+  /** (1.3.6) Keeps how every key says watts and redraws them. */
+  async setPowerDefaults(v: unknown): Promise<void> {
+    const c = cleanPowerStyle(v);
+    if (Object.keys(c).length) this.g.power = c as Record<string, string>;
+    else delete this.g.power;
+    this.redrawAll();
+    if (this.loaded) await this.persist();
+  }
+
+  /** (1.3.6) Keeps the countdown's defaults for every key and redraws them. */
+  async setCountdownDefaults(v: unknown): Promise<void> {
+    const c = cleanCountdownDefaults(v);
+    if (c) this.g.countdown = c;
+    else delete this.g.countdown;
+    this.redrawAll();
+    if (this.loaded) await this.persist();
   }
 
   /** (1.3) Keeps new defaults for an action type (an empty set clears them) and redraws every key. */
