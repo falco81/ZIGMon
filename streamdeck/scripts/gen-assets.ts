@@ -51,6 +51,9 @@ export const ACTIONS: { id: string; icon: string; accent: string; title: string;
   { id: "tvkey", icon: "remote", accent: P.purple, title: "TV Key", line: "a remote key" },
   { id: "tvapp", icon: "apps", accent: P.purple, title: "TV App", line: "start an app" },
   { id: "tvremote", icon: "tv", accent: P.purple, title: "TV Remote", line: "volume · pad" },
+  // (1.4) a light, a room or a scene on a dial; the room page's keys
+  { id: "lightdial", icon: "dial", accent: P.warn, title: "Light Dial", line: "room · scene" },
+  { id: "roompage", icon: "grid", accent: P.info, title: "Room Page", line: "every room" },
 ];
 
 /** A plain stroke icon in a w x h box (action list 20, category 28): light strokes, no fill, as Stream Deck shows them. */

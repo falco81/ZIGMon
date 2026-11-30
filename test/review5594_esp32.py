@@ -341,6 +341,12 @@ try:
     loose = zigmon.Daemon.deck_default_caps()
     loose['locks'] = {'on': True, 'all': True, 'targets': [], 'hold': False}
     code, out = deck(loose, {'id': FRONT, 'action': 'unlock'})
+    # (for Stream Deck 1.4) "locks" alone locks; unlock needs "unlock" too, and two presses
+    check(code == 403 and out.get('cap') == 'unlock', 'unlock without the capability "unlock": %s %r' % (code, out))
+    loose['unlock'] = {'on': True, 'all': True, 'targets': [], 'hold': False}
+    code, out = deck(loose, {'id': FRONT, 'action': 'unlock'})
+    check(code == 409 and out.get('again') is True, 'the first press arms it: %s %r' % (code, out))
+    code, out = deck(loose, {'id': FRONT, 'action': 'unlock'})
     # (5.59.6) the hold switched off is obeyed for a lock's unlock too
     check(code == 200, 'unlock with the hold switched off still asked for it: %s %r' % (code, out))
     time.sleep(0.5)
@@ -348,6 +354,7 @@ try:
     code, out = deck(loose, {'id': FRONT, 'action': 'lock'})
     check(code == 200, 'lock not held, the hold off: %s %r' % (code, out))
     check(until(lambda: "Front drawer: locked by Stream Deck 'DESK'" in events(), 6), 'the deck\'s lock')
+    deck(loose, {'id': FRONT, 'action': 'unlock', 'held_ms': 1600})
     code, out = deck(loose, {'id': FRONT, 'action': 'unlock', 'held_ms': 1600})
     check(code == 200, 'unlock held: %s %r' % (code, out))
     check(until(lambda: "Front drawer: unlocked by Stream Deck 'DESK'" in events(), 6), 'the deck\'s event: %r' % events()[-3:])

@@ -16867,6 +16867,11 @@ class EspGateways(object):
                 if e['type'] == 'lock':
                     cap, icon = 'locks', 'lock'
                     on = None if value not in ('locked', 'unlocked') else value == 'unlocked'
+                    # (for Stream Deck 1.4) the state in one word (a jam where the lock says one) and
+                    # the battery, for the key; an unlock and an open granted by "unlock" too
+                    attrs_v['lock_state'] = self.deck_lock_state(value, attrs_v)
+                    if battery is not None:
+                        attrs_v['battery'] = battery
                 elif e['type'] == 'switch':
                     cap, icon = 'switch', 'switch'
                     acts = [a for a in ('toggle', 'on', 'off') if a in acts] + [a for a in acts if a not in ('toggle', 'on', 'off')]
@@ -16961,7 +16966,9 @@ class EspGateways(object):
                             'state': {'on': on, 'value': value if not isinstance(value, str) else None,
                                       'value_text': vtext, 'attrs': extra, 'online': online, 'battery': battery,
                                       'at': (self.live.get(dev_id) or {}).get('ts')},
-                            '_target': dev_id, '_esp': True, '_confirm': list(e.get('confirm') or [])})
+                            '_target': dev_id, '_esp': True, '_confirm': list(e.get('confirm') or []),
+                            '_act_caps': ({a: 'unlock' for a in acts if a in self.DECK_UNLOCK_ACTIONS}
+                                          if kind == 'lock' else {})})
         return out
 
     def _deck_esp_command(self, item, action, body):
@@ -21117,7 +21124,255 @@ class BleRemotes(object):
         return self._deck_said(inst, mine, item['id'], item, words)
 
 
-class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
+# ---- (for Stream Deck 1.4) a dial over a light, a room or a scene; room pages; a lock's unlock ----
+# Three additions to the deck API (api 1 stays: an older plugin ignores what it does not know):
+#   * a room or a scene with lights takes "dim" ({attr: brightness (%) | color_temp (K), value}) and
+#     "lights" ({value: on | off | toggle}): each light is done by its own capability ("dim" for its
+#     brightness and colour temperature, "switch" for on and off), exactly as a key on that light
+#     would; the room's or scene's state says, of the lights THIS deck may see, how many there are,
+#     how many are on and how bright (dim_n, dim_on, dim_pct, dim_k);
+#   * a room says, in the extended catalogue, its "page": one control per device in it (a light, a
+#     socket, a relay, a lock, the blinds, a thermostat), and for a device that only reports, its
+#     best reading - what the plugin's Room page keys fill their slots with;
+#   * a lock's unlock and open need the capability "unlock" (off until granted, lock by lock or
+#     every lock) on top of "locks", and two presses: the first only arms it (409, "again": true),
+#     the second, within DECK_AGAIN_S (and its hold, where one is asked), unlocks. A lock's state
+#     says lock_state (locked / unlocked / jammed / unknown) and its battery.
+class DeckExtras(object):
+    DECK_UNLOCK_ACTIONS = ('unlock', 'open')
+    DECK_AGAIN_S = 2.5
+    DECK_PAGE_MOST = 64
+    # what a device that only reports is shown by on a room page, best first
+    DECK_PAGE_READINGS = ('temperature', 'humidity', 'contact', 'occupancy', 'presence', 'water_leak', 'smoke',
+                          'gas', 'vibration', 'illuminance_lux', 'illuminance', 'co2', 'pm25', 'voc', 'power',
+                          'pressure', 'battery')
+
+    @staticmethod
+    def deck_lock_state(value, attrs=None):
+        """locked, unlocked, jammed or unknown - as a gateway's lock entity says it."""
+        attrs = attrs if isinstance(attrs, dict) else {}
+        word = str(value or '').strip().lower()
+        if word in ('jammed', 'jam') or str(attrs.get('problem') or '').strip().lower() in ('jammed', 'jam') \
+                or attrs.get('jammed') is True:
+            return 'jammed'
+        return word if word in ('locked', 'unlocked') else 'unknown'
+
+    @staticmethod
+    def _deck_light_level(it):
+        """[brightness %, kelvin, on] of a light item - its brightness as the share of its own range,
+        -1 while not known, None for a light that cannot be dimmed; None for what is not a light."""
+        if it.get('kind') != 'light' or 'toggle' not in (it.get('actions') or ()):
+            return None
+        st = it.get('state') or {}
+        vals = st.get('attrs') or {}
+        pct = kelvin = None
+        for a in it.get('attrs') or []:
+            if a.get('readonly') or a.get('type') != 'number':
+                continue
+            v = vals.get(a.get('key'))
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                v = None
+            if a.get('key') == 'brightness':
+                lo = a.get('min') if isinstance(a.get('min'), (int, float)) else 0
+                hi = a.get('max') if isinstance(a.get('max'), (int, float)) else 254
+                pct = -1 if v is None or hi <= lo else int(round(max(0.0, min(1.0, (v - lo) / float(hi - lo))) * 100))
+            elif a.get('key') == 'color_temp' and v:
+                kelvin = int(round(1e6 / max(1.0, float(v))))
+        return [pct, kelvin, st.get('on')]
+
+    @staticmethod
+    def _deck_device_of(it):
+        iid = str(it.get('id') or '')
+        if iid.startswith('zb:') or iid.startswith('read:'):
+            return 'd:' + iid.split(':', 1)[1].rsplit(':', 1)[0]
+        if it.get('_dev'):
+            return 'd:' + str(it['_dev'])
+        return 'i:' + iid
+
+    def _deck_room_page(self, members, by_id):
+        """The ids a room page shows: one control per device (each switch of a multi-gang relay),
+        the best reading of a device that only reports - in the room's own order."""
+        groups = collections.OrderedDict()
+        for m in members:
+            it = by_id.get(m)
+            if it is None or str(m).startswith('heat:temp:') or str(m).startswith('calc:'):
+                continue
+            groups.setdefault(self._deck_device_of(it), []).append(it)
+        out = []
+        for its in groups.values():
+            ctl = [it for it in its if it.get('kind') in ('light', 'socket', 'switch', 'lock', 'cover')
+                   and it.get('actions') and it.get('cap') != 'view']
+            if not ctl:
+                ctl = [it for it in its if it.get('kind') == 'dimmer' and it.get('cap') == 'dim'
+                       and not str(it['id']).endswith(':color')][:1]
+            if not ctl:
+                heads = [it for it in its if it.get('kind') == 'thermostat']
+                ctl = sorted(heads, key=lambda it: -len(it.get('attrs') or []))[:1]
+            if not ctl:
+                reads = [it for it in its if it.get('kind') in ('reading', 'sensor')]
+
+                def rank(it):
+                    key = str(it['id']).rsplit(':', 1)[-1].lower()
+                    return self.DECK_PAGE_READINGS.index(key) if key in self.DECK_PAGE_READINGS else 99
+                ctl = sorted(reads, key=rank)[:1]
+            out.extend(it['id'] for it in ctl)
+        return out[:self.DECK_PAGE_MOST]
+
+    def _deck_dim_groups(self, items):
+        """Rooms and scenes: the lights they hold (private, as _lights) and, with any, "dim" and
+        "lights"; a room its page (private, as _page). Made of what is already in the catalogue."""
+        by_id = {it['id']: it for it in items}
+        levels = {}
+        for it in items:
+            lv = self._deck_light_level(it)
+            if lv is not None:
+                levels[it['id']] = lv
+        for it in items:
+            attrs = (it.get('state') or {}).get('attrs')
+            if not isinstance(attrs, dict):
+                continue
+            if it.get('kind') == 'room' and str(it['id']).startswith('room:'):
+                members = [m for m in attrs.get('_members') or [] if isinstance(m, str)]
+                attrs['_page'] = self._deck_room_page(members, by_id)
+            elif it.get('kind') == 'scene' and str(it['id']).startswith('scene:'):
+                members = [m[0] for m in attrs.get('_power') or [] if isinstance(m, list) and m]
+            else:
+                continue
+            mine = [[m] + list(levels[m]) for m in members if m in levels]
+            if not mine:
+                continue
+            attrs['_lights'] = mine[:100]
+            # told in the extended catalogue only, after the item's own actions (deck_item_out)
+            it['_group'] = (['dim'] if any(x[1] is not None for x in mine) else []) + ['lights']
+
+    @staticmethod
+    def deck_lights_view(attrs, visible_ids=None):
+        """What one deck is told of a room's or a scene's lights: only those it may see."""
+        got = attrs.pop('_lights', None)
+        mine = [x for x in (got if isinstance(got, list) else [])
+                if isinstance(x, list) and len(x) >= 4 and (visible_ids is None or x[0] in visible_ids)]
+        dim = [x for x in mine if x[1] is not None]
+        lit = [x for x in dim if x[3] is True and isinstance(x[1], int) and x[1] >= 0]
+        ks = [x[2] for x in lit if isinstance(x[2], int)]
+        attrs['dim_n'] = len(mine)
+        attrs['dim_on'] = sum(1 for x in mine if x[3] is True)
+        attrs['dim_pct'] = int(round(sum(x[1] for x in lit) / float(len(lit)))) if lit else (0 if dim else None)
+        attrs['dim_k'] = int(round(sum(ks) / float(len(ks)))) if ks else None
+        return attrs
+
+    @staticmethod
+    def deck_page(state, visible_ids=None):
+        got = ((state or {}).get('attrs') or {}).get('_page')
+        if not isinstance(got, list):
+            return None
+        return [m for m in got if visible_ids is None or m in visible_ids]
+
+    def deck_act_hold(self, caps, item, action):
+        """The hold an action under a capability of its own asks: a lock's unlock that of "locks" or of
+        "unlock"; acknowledge and hush always."""
+        if item.get('kind') == 'lock' and action in self.DECK_UNLOCK_ACTIONS:
+            return bool(((caps or {}).get('locks') or {}).get('hold') or ((caps or {}).get('unlock') or {}).get('hold'))
+        return True
+
+    @staticmethod
+    def _deck_held_ok(body, need_ms):
+        held = (body or {}).get('held_ms')
+        return isinstance(held, (int, float)) and not isinstance(held, bool) and held >= need_ms
+
+    def _deck_unlock_gate(self, inst, mine, item, action, body, caps):
+        """None when this unlock (or open) may go now; else the answer. The first press only arms it."""
+        if not self.deck_allowed(caps, item):
+            return 403, {'ok': False, 'error': 'ZIGMon does not allow this Stream Deck to %s - %s'
+                         % (self.DECK_CAP_WORDS.get('locks'), item['name']), 'allowed': False, 'cap': 'locks'}
+        if not self.deck_act_allowed(caps, item, action):
+            return 403, {'ok': False, 'error': 'ZIGMon does not allow this Stream Deck to unlock %s - an administrator '
+                         'can grant "Unlock locks" in Settings - Stream Deck' % item['name'], 'allowed': False,
+                         'cap': 'unlock', 'unlock_denied': True}
+        if action not in item['actions']:
+            return 400, {'ok': False, 'error': '%s takes %s' % (item['name'], ', '.join(item['actions']))}
+        key = (inst['id'], mine['id'], item['id'])
+        now = time.monotonic()
+        held = body.get('held_ms')
+        held_s = min(10.0, held / 1000.0) if isinstance(held, (int, float)) and not isinstance(held, bool) and held > 0 else 0.0
+        with self._deck_lock:
+            arms = self.__dict__.setdefault('_deck_arms', {})
+            for k in [k for k, t in arms.items() if now - t > 30]:
+                arms.pop(k, None)
+            at = arms.get(key)
+            if at is None or now - at > self.DECK_AGAIN_S + held_s:
+                arms[key] = now
+                return 409, {'ok': False, 'error': 'Press again to unlock', 'again': True,
+                             'window_ms': int(self.DECK_AGAIN_S * 1000)}
+            if self.deck_act_hold(caps, item, action) and not self._deck_held_ok(body, self.DECK_HOLD_MS):
+                return 409, {'ok': False, 'error': 'Hold the key to confirm', 'hold': True}
+            arms.pop(key, None)
+        return None
+
+    def _deck_group_do(self, inst, mine, item, action, body, caps):
+        """A room's or a scene's lights: dimmed, made warmer or cooler, switched - each light by its own
+        capability; those this deck may not do are left alone (none at all: refused)."""
+        lights = [x for x in (item['state'].get('attrs') or {}).get('_lights') or [] if isinstance(x, list) and x]
+        items = {it['id']: it for it in self.deck_items()}
+        seen = [items[x[0]] for x in lights if x[0] in items and self.deck_visible(caps, items[x[0]])]
+        if not seen:
+            return 404, {'ok': False, 'error': '%s has no light this Stream Deck may see' % item['name']}
+        origin = "Stream Deck '%s'" % (inst.get('name') or 'Stream Deck')
+        jobs = []
+        cap = 'switch'
+        if action == 'lights':
+            want = str(body.get('value') or 'toggle').strip().lower()
+            if want not in ('on', 'off', 'toggle'):
+                return 400, {'ok': False, 'error': 'value is on, off or toggle'}
+            if want == 'toggle':
+                want = 'off' if any(it['state'].get('on') is True for it in seen) else 'on'
+            for it in seen:
+                if self.deck_allowed(caps, it) and want in it['actions']:
+                    jobs.append((it['_target'], want))
+            words = 'turned %s the lights of %s' % (want, item['name'])
+        else:
+            cap = 'dim'
+            key = str(body.get('attr') or 'brightness').strip()
+            value = body.get('value')
+            if key not in ('brightness', 'color_temp'):
+                return 400, {'ok': False, 'error': 'attr is brightness or color_temp'}
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                return 400, {'ok': False, 'error': 'value must be a number'}
+            if key == 'brightness' and not 0 <= value <= 100:
+                return 400, {'ok': False, 'error': 'brightness goes from 0 to 100 %'}
+            if key == 'color_temp' and not 1000 <= value <= 10000:
+                return 400, {'ok': False, 'error': 'color_temp goes from 1000 to 10000 K'}
+            for it in seen:
+                a = next((x for x in it['attrs'] if x.get('key') == key and x.get('type') == 'number'
+                          and not x.get('readonly')), None)
+                if a is None:
+                    continue
+                doer = items.get(a['via']) if a.get('via') else it
+                if doer is None or not self.deck_allowed(caps, doer):
+                    continue
+                lo = a.get('min') if isinstance(a.get('min'), (int, float)) else 0
+                hi = a.get('max') if isinstance(a.get('max'), (int, float)) else (254 if key == 'brightness' else 500)
+                raw = lo + (hi - lo) * value / 100.0 if key == 'brightness' else 1e6 / float(value)
+                raw = int(round(max(lo, min(hi, raw))))
+                if doer is it and not it.get('_esp'):
+                    doer = dict(it, attrs=[a])
+                do, _w, target = self._deck_command(doer, 'set', {'attr': key, 'value': raw})
+                if do is not None:
+                    jobs.append((target, do))
+            words = ('set the lights of %s to %d %%' % (item['name'], round(value)) if key == 'brightness'
+                     else 'set the lights of %s to %d K' % (item['name'], round(value)))
+        if not jobs:
+            return 403, {'ok': False, 'error': 'ZIGMon does not allow this Stream Deck to %s - %s'
+                         % (self.DECK_CAP_WORDS.get(cap, cap), item['name']), 'allowed': False, 'cap': cap}
+        if (caps.get(cap) or {}).get('hold') and not self._deck_held_ok(body, self.DECK_HOLD_MS):
+            return 409, {'ok': False, 'error': 'Hold the key to confirm', 'hold': True}
+        for target, do in jobs:
+            for one in self._binding_targets(target):
+                self._fire_target(one, do, origin)
+        n = len(jobs)
+        return self._deck_said(inst, mine, item['id'], item, '%s (%d light%s)' % (words, n, '' if n == 1 else 's'))
+
+
+class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, DeckExtras):
     def __init__(self, storage=None):
         open_log()
         # every line from here on is written by a thread of its own, so that
@@ -24572,7 +24827,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
     DECK_REVOKED_KEPT = 50
     DECK_CAPS = ('view', 'switch', 'dim', 'climate', 'cover', 'scenes', 'automations', 'messages', 'system',
                  'status', 'locks', 'sms',   # (5.59.4) sms: ask the desktop app (PROTOCOL-SMS.md section 3)
-                 'tv')                       # the Samsung TVs: power, keys, apps, volume
+                 'tv',                       # the Samsung TVs: power, keys, apps, volume
+                 'unlock')                   # (for Stream Deck 1.4) a lock's unlock and open: two presses
     DECK_CAP_WORDS = {'view': 'see states and readings', 'switch': 'switch sockets, lights and relays',
                       'dim': 'dim lights and set their colour', 'climate': 'set the heating and thermostats',
                       'cover': 'move the blinds', 'scenes': 'run scenes, sequences and groups',
@@ -24582,7 +24838,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                       # (5.59.4) the locks of the ESP32 gateways: off until granted, held by default
                       'locks': 'open, unlock and lock the locks',
                       'sms': 'ask the desktop app on its computer to show or write a text message',
-                      'tv': 'use the TVs: power, the remote\u2019s keys, apps and the volume'}
+                      'tv': 'use the TVs: power, the remote\u2019s keys, apps and the volume',
+                      # (for Stream Deck 1.4) off until granted, on top of "locks"; a key asks two presses
+                      'unlock': 'unlock and open the locks (with two presses on the key)'}
     DECK_TYPES = {0: ('Stream Deck', 'Stream Deck'), 1: ('Stream Deck Mini', 'Mini'), 2: ('Stream Deck XL', 'XL'),
                   3: ('Stream Deck Mobile', 'Mobile'), 4: ('Corsair G-Keys', 'G-Keys'), 5: ('Stream Deck Pedal', 'Pedal'),
                   6: ('Corsair Voyager', 'Voyager'), 7: ('Stream Deck +', '+'), 8: ('SCUF controller', 'SCUF'),
@@ -25066,6 +25324,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 on=(bool(flat.get('switch.output')) if 'switch.output' in flat else None),
                 value=power, vtext=self._ntf_vtext(power, 'W') if power is not None else None,
                 online=bool(flat) and p.error is None, extra=extra, at=p.generated or None)
+            out[-1]['_dev'] = p.device_id        # (for Stream Deck 1.4) its readings are the same device's
         try:
             heat = self.heating_state() if self.rooms() else {'rooms': []}
         except Exception as e:                               # noqa: BLE001
@@ -26392,6 +26651,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             if it['id'] not in seen:
                 seen.add(it['id'])
                 items.append(it)
+        # (for Stream Deck 1.4) the lights of rooms and scenes, and the rooms' pages
+        try:
+            self._deck_dim_groups(items)
+        except Exception as e:                               # noqa: BLE001
+            log('the Stream Deck catalogue (rooms and scenes): %s' % e, 'warn')
         self._deck_items_kept = (key, items)
         return items
 
@@ -26428,12 +26692,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             # and an action under a capability of its own says which, whether allowed, and the hold
             if self.deck_timer_ok(item):
                 out['actions'].append('timer')
+            # (for Stream Deck 1.4) a room's or a scene's lights: dim and lights
+            out['actions'] += [a for a in item.get('_group') or () if a not in out['actions']]
             if item.get('_act_caps'):
-                out['act'] = {a: {'cap': c, 'allowed': self.deck_act_allowed(caps, item, a), 'hold': True}
+                out['act'] = {a: {'cap': c, 'allowed': self.deck_act_allowed(caps, item, a),
+                                  'hold': self.deck_act_hold(caps, item, a)}
                               for a, c in item['_act_caps'].items()}
             members = self.deck_members(item['state'], visible_ids)
             if members is not None:
                 out['members'] = members
+            page = self.deck_page(item['state'], visible_ids)
+            if page is not None:
+                out['page'] = page                     # (for Stream Deck 1.4) what a room page shows
             if item.get('_calc'):
                 out['calc'] = dict(item['_calc'])      # (5.59.4) a computed value: what it is made of
             if item.get('_tv'):
@@ -26483,6 +26753,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                      if (visible_ids is None or m in visible_ids)
                      and isinstance(w, (int, float)) and not isinstance(w, bool)]
             attrs['power_w'] = round(sum(watts), 1) if watts else None
+            out['attrs'] = attrs
+        if isinstance(attrs, dict) and ('_page' in attrs or '_lights' in attrs):
+            # (for Stream Deck 1.4) a room's page goes out in the catalogue only; its and a scene's lights
+            # as what this deck may see of them
+            attrs = dict(attrs)
+            attrs.pop('_page', None)
+            if '_lights' in attrs:
+                cls.deck_lights_view(attrs, visible_ids)
             out['attrs'] = attrs
         return out
 
@@ -26675,7 +26953,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                            'cols': x.get('cols'), 'rows': x.get('rows')} for x in inst.get('decks') or []],
                 'plugin': None if plugin is None else {'version': plugin['version']},
                 # (5.59.4) what may be asked for beyond api 1: the summaries ("extended") and a timer
-                'features': ['extended', 'timer', 'summaries-5.59.4', 'calc', 'tv']
+                'features': ['extended', 'timer', 'summaries-5.59.4', 'calc', 'tv',
+                             # (for Stream Deck 1.4) rooms' and scenes' lights, room pages, unlock by two presses
+                             'group-dim', 'room-page', 'unlock-twice']
                 # (5.59.4) the SMS keys, where they exist and this installation is granted them
                 + (['sms'] if self._deck_sms_keys_for(inst) else [])}
 
@@ -26858,6 +27138,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         caps = inst.get('caps') or self.deck_default_caps()
         if item is None or not self.deck_visible(caps, item):
             return 404, {'ok': False, 'error': 'there is no such thing to control'}
+        if action in ('dim', 'lights') and item.get('kind') in ('room', 'scene') and action in (item.get('_group') or ()):
+            # (for Stream Deck 1.4) the lights of a room or a scene, each by its own capability
+            return self._deck_group_do(inst, mine, item, action, body, caps)
         attr_key = str(body.get('attr') or '').strip()
         if not attr_key and action in ('set', 'step') and item['attrs'] and item['attrs'][0].get('via'):
             attr_key = item['attrs'][0]['key']        # a light's dial: its brightness
@@ -26868,7 +27151,12 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 item = items[via]
             elif not any(a.get('key') == attr_key for a in item['attrs']):
                 return 400, {'ok': False, 'error': '%s has no %s' % (item['name'], attr_key[:40])}
-        if action in (item.get('_act_caps') or {}):
+        if item.get('_esp') and item.get('kind') == 'lock' and action in self.DECK_UNLOCK_ACTIONS:
+            # (for Stream Deck 1.4) "unlock" granted as well, and a second press within the window
+            refused = self._deck_unlock_gate(inst, mine, item, action, body, caps)
+            if refused is not None:
+                return refused
+        elif action in (item.get('_act_caps') or {}):
             # (5.59.4) acknowledge, hush: a capability of their own, and always the hold
             return self._deck_act_do(inst, mine, item, action, body, caps)
         if item['cap'] in ('view', 'status') or not item['actions']:

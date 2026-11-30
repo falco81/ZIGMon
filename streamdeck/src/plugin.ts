@@ -1,5 +1,5 @@
 /**
- * ZIGMon for Stream Deck - the plugin's entry point. Registers the twenty-two actions, connects to
+ * ZIGMon for Stream Deck - the plugin's entry point. Registers the actions (twenty-four with 1.4's Light dial and Room page), connects to
  * the Stream Deck app, then starts the one shared connection to ZIGMon (core/hub.ts).
  */
 import streamDeck from "@elgato/streamdeck";
@@ -10,6 +10,7 @@ import {
   SceneAction, SecurityAction, SmsAction, StatusAction, ThermostatAction, TimerAction, TvAppAction, TvKeyAction, TvPowerAction, TvRemoteAction, ZigbeeAction,
 } from "./actions/index.js";
 import { useHub } from "./actions/base.js";
+import { LightDialAction, RoomPageAction } from "./actions/extras.js";
 import { sendStatus } from "./actions/pi-bridge.js";
 import type { DeckInfo } from "./core/client.js";
 import { NodeTransport } from "./core/http.js";
@@ -69,6 +70,8 @@ for (const a of [new PowerAction(), new SecurityAction(), new HeatGroupAction(),
   new ZigbeeAction(), new TimerAction(), new RoomAction(), new SmsAction(), new ComputedAction()]) streamDeck.actions.registerAction(a);
 // (1.3.2) the Samsung TVs
 for (const a of [new TvPowerAction(), new TvKeyAction(), new TvAppAction(), new TvRemoteAction()]) streamDeck.actions.registerAction(a);
+// (1.4) the Light dial (a light, a room or a scene on a Stream Deck + dial) and the Room page keys
+for (const a of [new LightDialAction(), new RoomPageAction()]) streamDeck.actions.registerAction(a);
 
 streamDeck.system.onSystemDidWakeUp(() => hub.retryNow());
 streamDeck.devices.onDeviceDidConnect(() => hub.resubscribe());

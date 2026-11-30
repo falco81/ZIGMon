@@ -41374,13 +41374,17 @@ var DK_CAPS = {
   /* (5.59.4) the locks of the ESP32 gateways: off until granted, a long press by default -
      and always for what a lock names as sensitive (open, unlock), whatever is chosen here */
   locks: ['🔐', 'Locks', 'The locks of the ESP32 gateways: open, unlock, lock. Hold to confirm comes on for them; switch it off here if you want a press to act at once.', 'lock'],
+  /* (for Stream Deck 1.4) unlock and open need this too, off until granted: the key is pressed twice */
+  unlock: ['🔓', 'Unlock locks', 'Unlock and open a lock from the deck - on top of Locks, which then only locks. '
+    + 'The key asks for two presses within 1.5 s (the first shows “Press again to unlock”); ZIGMon itself '
+    + 'unlocks only on the second, and writes each unlock into the events.', 'lock'],
   /* (5.59.4) the keys that ask the desktop app on the deck's computer (windows/PROTOCOL-SMS.md, 3) */
   /* the Samsung TVs (Settings - Devices - TVs): off until granted, like every other */
   tv: ['📺', 'TVs', 'The TVs (Samsung, Apple TV, LG): power on and off, the remote’s keys, the volume, starting an app. A TV key held to repeat is the volume or an arrow.', 'TV'],
   sms: ['💬', 'SMS via the desktop app', 'Latest SMS and New SMS keys: ZIGMon Notifier on this computer shows the newest text '
     + 'or opens a new one. ZIGMon sends nothing by itself - the app does, if its own key may.', 'SMS key']
 };
-var DK_ORDER = ['view', 'switch', 'dim', 'climate', 'cover', 'locks', 'tv', 'scenes', 'automations', 'messages', 'sms', 'system',
+var DK_ORDER = ['view', 'switch', 'dim', 'climate', 'cover', 'locks', 'unlock', 'tv', 'scenes', 'automations', 'messages', 'sms', 'system',
                 'status'];
 var DK_KIND_ICON = {socket: ICON.plug, light: ICON.light, 'switch': ICON.zb, dimmer: '🔆', thermostat: ICON.valve,
                     cover: '🪟', scene: ICON.scene, sequence: ICON.seq, group: ICON.agroup, rule: '⚡', schedule: '⏰',
@@ -41399,7 +41403,7 @@ var DK_PRESETS = [
   ['lights', 'Lights & sockets', ['view', 'status', 'switch', 'dim']],
   ['everyday', 'Everyday', ['view', 'status', 'switch', 'dim', 'climate', 'cover', 'scenes', 'messages'],
    'no system, no automations'],
-  ['all', 'Everything', DK_ORDER]
+  ['all', 'Everything', DK_ORDER.filter(function (c) { return c !== 'unlock'; }), 'unlocking is granted on its own']
 ];
 /* the keys of each kind of deck, as the SDK numbers them: columns, rows, dials, strip */
 var DK_SHAPES = {0: [5, 3], 1: [3, 2], 2: [8, 4], 3: [5, 3], 5: [3, 1, 0, 0, 'pedal'], 7: [4, 2, 4, 1], 9: [4, 2, 0, 1],
@@ -41587,6 +41591,10 @@ function drawDeck() {
   host.appendChild(is);
   host.appendChild(el('p', 'note small dk-foot', 'Every command a deck sends is written into the events with its name, '
     + 'and goes through the same doors as a one-tap link. Revoked, a computer is refused at once; its decks show “revoked”.'));
+  /* (for Stream Deck 1.4) what the new keys need, in one place */
+  host.appendChild(el('p', 'note small dk-foot', 'A Light dial on a room or a scene dims each light by that light’s own '
+    + 'permission (Dim for brightness and colour temperature, Switch for on and off). Room page keys show only what '
+    + 'See the house allows. Unlocking needs Unlock locks as well as Locks, and two presses on the key.'));
 }
 function dkGet(p) {
   var box = el('div', 'ntf-get dk-get' + (p ? '' : ' none'));

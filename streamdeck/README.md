@@ -405,6 +405,57 @@ an older one makes the key say **Needs ZIGMon 5.59.4 or newer**. The administrat
 *Computed*). A granted value is always computed over all its members, even those this deck may not
 see one by one.
 
+### Light Dial (1.4)
+
+A Stream Deck + dial over **one light, a room's lights or a scene's lights**:
+
+- **turn** - the brightness (the step per click is 1, 2, 5, 10 or 20 %);
+- **push and turn** - the colour temperature (warm to cold). Set the dial to *Colour temperature*
+  and it is the other way round: a plain turn changes the colour temperature, push + turn the brightness;
+- **push** or **touch** - on / off (a push that also turned something does not switch).
+
+The strip moves at every click at once; ZIGMon is sent the value you stop at - after a short pause,
+during a long turn at most about three times a second, one command at a time - never every click.
+It shows the name, the brightness, and for a scene the power its sockets and lights draw together,
+for a room how many of its lights are on. A light that cannot be dimmed says *Not dimmable*; a push
+still switches it. A room's or a scene's lights are each done by **their own permission** in ZIGMon:
+*Dim* for brightness and colour temperature, *Switch* for on and off; the lights this deck may not
+touch are left alone. Rooms and scenes need an up-to-date ZIGMon (its hello says `group-dim`).
+
+### Room pages (1.4)
+
+The Stream Deck SDK does not let a plugin make pages or move keys; the only page it may switch to is a
+profile bundled with it, drawn beforehand in the Stream Deck app for one model of deck. So a room page
+is a page of **Room Page** keys that you lay out once, and the plugin fills them:
+
+1. Make a new page (or profile) for the deck in Stream Deck.
+2. Fill it with **Room Page** keys - drag one, then copy it and paste it onto the others.
+3. In the key settings give a few of them a role: **Room title** (the room's name, temperature and
+   lights on; a press goes to the next page), **Previous room**, **Next room**, **Previous page**,
+   **Next page**. Leave the rest as **Slot**.
+4. Optionally pick the room the page starts on (else the first one).
+
+The slots are filled row by row, left to right, with the room's devices - one key per light, socket,
+relay, lock, blind or thermostat, and for a device that only reports, its best reading (temperature
+before humidity before the rest). A slot is that device's own key: a press switches it, a socket says
+its watts, the glyph follows its kind, a lock asks for two presses to unlock. More devices than slots:
+the title shows page dots, and a press on it (or *Next page*) shows the next ones. It works on any
+deck - an XL's 32 keys, a Stream Deck's 15, a Mini's 6, a +'s 8. Rooms and what is in them are
+ZIGMon's **Rooms & heating**; a deck sees only what *See the house* allows. Going room to room asks
+ZIGMon nothing new: everything is in the catalogue already, and the new keys' states come down the
+one long poll every key shares.
+
+### Locks: state, battery and two presses to unlock (1.4)
+
+A Control key on a gateway's lock (a Yeelock) says **Locked**, **Unlocked**, **Jammed** (in red,
+when the lock says so) or **Unknown**, and its battery at the top right (red at 20 % or less).
+**Unlock** and **Open** take **two presses within 1.5 s**: the first shows *Press again to unlock*
+for the window, the second unlocks. ZIGMon checks it too - it unlocks only on the second press of
+the same deck within 2.5 s - and an older ZIGMon is sent nothing until the second press. **Lock**
+is one press. Unlocking needs the permission **Unlock locks** in ZIGMon (Settings → Messages →
+Stream Deck), on top of *Locks*, which then only locks; it is off until an administrator grants it,
+lock by lock or every lock. Every unlock is written into the events with the deck's name.
+
 ### What the keys tell you
 
 | Key says | Meaning |
