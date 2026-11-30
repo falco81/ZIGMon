@@ -1392,6 +1392,22 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `reboot` | restart |
 | `factory-reset` | erase everything (asked twice) |
 
+### The console in the web UI (1.3.2)
+
+No USB cable near the gateway (an SLZB-06Mg26U on Ethernet)? **Console** in the web UI (the menu, under System) runs the same
+commands: type a line and press Enter, or tap a quick command (`help`, `status`, `efr32radio status`, `mem`). Up/Down
+walk the history (kept for the browser session), Tab completes a command's name, Ctrl+L clears, Copy copies the
+output. One line at a time; a command answers within 10 s (a longer one shows its output so far), at most 32 KB.
+
+- `webinit` and `password` stay on the serial port (the password is changed on System > Password); `yeelock fetch`
+  is the Yeelock page's cloud import. Keys are never shown in full here either (as on the rest of the web UI).
+- `reboot`, `factory-reset` (and the admin password), `fw rollback`, `fw boot-other`, `fw github install`, `datafs on`,
+  `wifi forget` and `unpair` ask you to type a word first; the answer comes back before the gateway restarts.
+- The commands and their output are not logged (only "console: a command ran (by admin)"), and a line with a
+  password (`wifi set ...`) is masked and kept out of the history.
+- It costs the gateway nothing while it is not used: no polling, no background task; each command's buffer is
+  freed as soon as it has answered. PROTOCOL.md section 11.12 has the API.
+
 ## 10. Factory reset
 
 ```
@@ -1572,7 +1588,13 @@ python3 esp32/tests/webmock.py 8099 ble-known   # (11.11) the BLE lists with wha
 python3 test/review563_ble_known_ui.py     # (11.11) "Already in ZIGMon as ..." on the gateway's page (Playwright, webmock)
 python3 test/review563_ble_known.py        # (11.11) ZIGMon's side: the list it sends, what a gateway heard of it
 python3 test/review562_partitions.py   # the sketch's partitions.csv, the source package, the 6 MB image limit (a warning over 3 MB)
+python3 test/esp32_web_console.py      # (1.3.2, 11.12) the Console page: chips, history, Tab, no request while idle (Playwright, webmock)
 ```
+
+(1.3.2) `tests/test_console.cpp` checks the web console's rules (PROTOCOL.md 11.12: webinit, password and secret
+dumps refused, the typed confirmations, the factory reset's password), its bounded capture (cut at 32 KB, private
+keys withheld, no buffer left allocated after a command), the rate limit and the gate; `run.sh` also checks its
+wiring (one dispatcher, nothing logged but "a command ran", nothing resident).
 
 (1.1.0) `tests/test_ble.cpp` checks the BLE sensor formats against advertisement byte vectors
 (ATC1441, PVVX, MiBeacon, Mi Flora, SwitchBot, Govee, BTHome v2, encrypted and truncated frames,

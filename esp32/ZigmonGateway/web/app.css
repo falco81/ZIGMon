@@ -639,6 +639,9 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 /* ---- desktop: the sidebar's line runs the full height ----------------------------------------------- */
 @media (min-width: 821px) {
   .app { background: linear-gradient(to right, var(--panel) var(--side), var(--line) var(--side), var(--line) calc(var(--side) + 1px), transparent calc(var(--side) + 1px)); }
+  /* (PROTOCOL.md 11.12) many modules + Console: the nav scrolls inside the sidebar instead of running off its foot */
+  .nav { min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
+  .nav a { flex: none; }
 }
 @media (min-width: 1700px) { :root { --gap: 20px; --pad: 22px; } }
 
@@ -1114,3 +1117,56 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
 .efr-settings { display: flex; flex-direction: column; }
 .efr-fw-row { flex-wrap: wrap; }
 .efr-fw-row > div { flex: 1 1 220px; min-width: 0; }
+
+/* ---- (PROTOCOL.md 11.12) Console: the serial CLI over the web ------------------------------------------------------ */
+.con { padding: 0; overflow: hidden; }
+.con-head { display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel2); }
+.con-dots { display: flex; gap: 6px; }
+.con-dots i { width: 11px; height: 11px; border-radius: 50%; background: var(--line2); }
+.con-dots i:first-child { background: rgba(248, 81, 73, .55); }
+.con-dots i:nth-child(2) { background: rgba(210, 153, 34, .55); }
+.con-dots i:last-child { background: rgba(63, 185, 80, .55); }
+.con-title { font: 600 13px/1 var(--mono); color: var(--text); white-space: nowrap; }
+.con-title span { color: var(--dim); font-weight: 500; }
+.con-state { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--info); }
+.con-state .spin { width: 13px; height: 13px; border-width: 2px; }
+.con-head .grow { flex: 1; }
+.con-head button.small { min-height: 34px; padding: 0 10px; }
+.con-screen { position: relative; background: #0A0D12; }
+.con-out { height: clamp(260px, calc(100vh - 380px), 760px); overflow: auto; padding: 14px 16px; font: 13px/1.5 var(--mono);
+  white-space: pre-wrap; overflow-wrap: anywhere; color: #D7DEE8; scrollbar-color: var(--line2) transparent; outline: none; }
+.con-out:focus-visible { box-shadow: 0 0 0 2px rgba(88, 166, 255, .35) inset; }
+.con-out > div { margin: 0; }
+.con-out > .cl-cmd { color: var(--text); font-weight: 600; margin-top: 10px; }
+.con-out > .cl-cmd:first-child { margin-top: 0; }
+.con-ps { color: var(--ok); font: 600 13px/1 var(--mono); user-select: none; }
+.con-out .con-ps { font: inherit; }
+.cl-note { color: var(--dim); font-style: italic; }
+.cl-err { color: #ff8a83; }
+.cl-err::before { content: "! "; font-weight: 700; }
+.con-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  color: var(--dim); text-align: center; padding: 20px; pointer-events: none; font-size: 14px; }
+.con-empty svg { width: 34px; height: 34px; opacity: .7; margin-bottom: 4px; }
+.con-empty .t { color: var(--text); font-weight: 600; }
+.con-chips { display: flex; gap: 8px; padding: 12px 16px 0; overflow-x: auto; scrollbar-width: none; border-top: 1px solid var(--line); }
+.con-chips::-webkit-scrollbar { display: none; }
+button.con-chip { flex: none; min-height: 34px; padding: 0 12px; border-radius: 999px; font: 500 13px/1 var(--mono); background: var(--bg); gap: 6px; }
+button.con-chip:hover { border-color: var(--info); color: #fff; }
+.con-chip-ps { color: var(--ok); font-weight: 700; }
+.con-line { display: flex; align-items: center; gap: 10px; margin: 12px 16px 0; padding: 0 6px 0 14px; border: 1px solid var(--line); border-radius: 12px;
+  background: #0A0D12; transition: border-color .15s, box-shadow .15s; }
+.con-line:focus-within { border-color: var(--info); box-shadow: 0 0 0 3px rgba(88, 166, 255, .18); }
+input.con-in { flex: 1; min-width: 0; border: 0; background: transparent; box-shadow: none; padding: 0; min-height: 50px; font: 15px/1.2 var(--mono); color: var(--text); }
+input.con-in:focus { box-shadow: none; border: 0; }
+.con-line button.con-run { min-height: 38px; padding: 0 14px; border-radius: 9px; }
+.con-help { padding: 10px 16px 16px; margin: 0; }
+.con-help kbd { display: inline-block; min-width: 20px; padding: 1px 5px; border: 1px solid var(--line2); border-bottom-width: 2px; border-radius: 5px;
+  font: 600 11px/1.4 var(--mono); color: var(--text); text-align: center; background: var(--panel2); margin: 0 1px; }
+@media (max-width: 820px) {
+  .con-out { height: clamp(240px, calc(100vh - 430px), 600px); padding: 12px; font-size: 12.5px; }
+  .con-chips { padding: 10px 12px 0; }
+  .con-line { margin: 10px 12px 0; }
+  input.con-in { font-size: 16px; }   /* no zoom on focus (iOS) */
+  .con-line button.con-run span { display: none; }
+  .con-help { padding: 10px 12px 14px; }
+}

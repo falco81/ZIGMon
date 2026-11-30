@@ -4,6 +4,7 @@
 
 #include <Preferences.h>
 
+#include "core_cli.h"
 #include "core_efr32.h"
 #include "core_eth.h"
 #include "core_log.h"
@@ -314,14 +315,14 @@ void command(int argc, char** argv) {
   JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
   const char* sub = argc >= 2 ? argv[1] : "";
   if (argc == 1) {
-    Serial.printf("board     %s (%s)%s\n", p.name, p.key, p.gpioHeader ? "" : ", no free GPIO header");
-    if (p.radioRst >= 0) Serial.printf("radio     %s (GPIO %d)\n", g_run.radio == RADIO_RESET ? "held in reset" : "released", p.radioRst);
-    Serial.printf("W5500     SCK %d MISO %d MOSI %d CS %d INT %d RST %d%s\n", g_saved.eth.sck, g_saved.eth.miso,
+    cli::out().printf("board     %s (%s)%s\n", p.name, p.key, p.gpioHeader ? "" : ", no free GPIO header");
+    if (p.radioRst >= 0) cli::out().printf("radio     %s (GPIO %d)\n", g_run.radio == RADIO_RESET ? "held in reset" : "released", p.radioRst);
+    cli::out().printf("W5500     SCK %d MISO %d MOSI %d CS %d INT %d RST %d%s\n", g_saved.eth.sck, g_saved.eth.miso,
                   g_saved.eth.mosi, g_saved.eth.cs, g_saved.eth.irq, g_saved.eth.rst,
                   restartDiffers() ? "  (saved; from the next start)" : "");
-    if (p.rj45Led >= 0) Serial.printf("RJ45 LEDs %s\n", g_saved.rj45Leds ? "on" : "off");
-    Serial.printf("link LED  %d\n", g_saved.linkLed);
-    if (p.pinSource[0]) Serial.printf("pins from %s\n", p.pinSource);
+    if (p.rj45Led >= 0) cli::out().printf("RJ45 LEDs %s\n", g_saved.rj45Leds ? "on" : "off");
+    cli::out().printf("link LED  %d\n", g_saved.linkLed);
+    if (p.pinSource[0]) cli::out().printf("pins from %s\n", p.pinSource);
     return;
   }
   if (strcmp(sub, "radio") == 0 && argc == 3) d["radio"] = argv[2];
@@ -333,13 +334,13 @@ void command(int argc, char** argv) {
     for (int i = 2; i < argc; i++) d[keys[i - 2]] = argv[i];
     for (int i = argc; i < 8; i++) d[keys[i - 2]] = -1;
   } else {
-    Serial.println("board | board radio reset|run | board rj45 on|off | board link <gpio|-1> |");
-    Serial.println("  board eth <sck> <miso> <mosi> <cs> [int] [rst]   (the W5500's pins: from the next start)");
+    cli::out().println("board | board radio reset|run | board rj45 on|off | board link <gpio|-1> |");
+    cli::out().println("  board eth <sck> <miso> <mosi> <cs> [int] [rst]   (the W5500's pins: from the next start)");
     return;
   }
   int st = settingsSet(d.as<JsonObjectConst>(), "CLI", err);
-  if (st) Serial.println(err);
-  else Serial.println(restartDiffers() ? "saved: the W5500's pins take effect after `reboot`" : "saved");
+  if (st) cli::out().println(err);
+  else cli::out().println(restartDiffers() ? "saved: the W5500's pins take effect after `reboot`" : "saved");
 }
 
 }  // namespace board

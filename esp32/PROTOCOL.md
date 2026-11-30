@@ -112,6 +112,9 @@ contact, an IR blaster, a sensor) needs no change in ZIGMon to be shown and cont
 | `reboot` | |
 | `factory-reset` | see above |
 
+(firmware 1.3.2) The same lines run from the web UI too: its Console page (section 11.12), except `webinit` and
+`password`; restarts and erasures ask for a typed word there.
+
 ## 4. The web UI (HTTPS, a phone-friendly single page served from flash)
 
 It uses a dark theme in ZIGMon's dashboard palette (bg `#0D1117`, panel `#161B22`, line
@@ -1158,6 +1161,37 @@ nothing. Nothing secret goes either way: addresses, names, models.
    (RSSI, when)" on the Devices tab and in `/api/device` (`ble_heard`), and Settings → Devices → ESP32 gateways lists
    them under *Heard over Bluetooth*, with the notice "Bluetooth still on on N Zigbee devices" (off by default; at
    most once a day unless the number changes).
+
+### 11.12 The web console (firmware 1.3.2, the web UI only; additive)
+
+The serial CLI (section 3) from the web UI, for a gateway with no USB cable nearby (an SLZB-06Mg26U on Ethernet):
+**Console** (the menu, under System), one line per request. ZIGMon's signed API has none (`/zigmon/v1/console` answers 403).
+
+1. **`POST /api/console`** `{"line","confirm"?,"password"?}` (session cookie + `X-Gw-Csrf`, as every `/api` POST;
+   the web UI has one account, the admin): the line runs through the serial console's own dispatcher, in the loop task
+   between the serial port's lines (never alongside a serial command; not while the serial console waits for a typed
+   password). Answer `{"ok":true,"out","cut","timed_out","asked","secret_from","restart"?}`: `out` its output (at most
+   32 KB, then cut with a note: `cut`); `timed_out` true when it still ran after 10 s (the output so far; what it prints
+   later is dropped); `asked` when it wanted a secret typed on the serial port (cancelled); `secret_from` the offset of
+   the line's secret argument (`wifi set <ssid> <password>`, `yeelock add|key`, `blesense key`) or -1 - the page masks
+   it and keeps such a line out of its history; `restart`: `"reboot"` / `"factory-reset"`, done 1.5 s after the
+   answer. A network test (`net test ...`, `net ping`, `net ntp sync`) answers with its result (within the 10 s).
+2. **Refused (403, the reason in `error`)**: `webinit` (first run only), `password` (interactive: System > Password),
+   `yeelock fetch` (asks the Yeelock password: the Yeelock page's cloud import), and secret dumps (`cert|tls key|export`,
+   `<x> export|dump`, `<x> key show|export`). No CLI command prints a key in full (they are masked as on the web UI);
+   a PEM private-key block in any output is replaced by `[private key withheld: not shown over the web]`.
+3. **A typed word first (428 `{"confirm":"<word>","password":bool}` until it is sent as `confirm`)**: `reboot`
+   (`reboot`), `factory-reset` (`FACTORY RESET` and the admin `password`, 403 when wrong), `fw rollback`, `fw boot-other`,
+   `fw github install` (`install`), `datafs on` (`erase`), `wifi forget` (`forget`), `unpair` (`unpair`).
+4. **409** another console command is still running (one at a time), **429** too fast (8 in a row, then one per
+   0.5 s), **503** no memory or the loop task did not take it within 10 s, **400** a line over 256 bytes.
+5. **`GET /api/console`**: `{"ok":true,"commands":[names..., module ids...],"limit_s":10,"cap":32768}` for the page's
+   Tab completion (asked once, on the first Tab).
+6. **Nothing logged but** `console: a command ran (by admin)` - never the line or its output (they may hold keys).
+7. **Free while unused**: no task, timer, poll or stream; nothing allocated at boot. Each command allocates its job and
+   its 32 KB capture (PSRAM first) and frees them before the answer is sent; between commands only the busy flag and
+   the rate limit's two numbers stay. The page sends a request only for Enter, a chip or the first Tab; its history
+   (Up/Down) is the browser session's (`sessionStorage`), its scrollback the open page's.
 
 ## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
 

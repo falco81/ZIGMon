@@ -6,6 +6,7 @@
 #  include <ETH.h>
 #endif
 
+#include "core_cli.h"
 #include "core_board_hw.h"
 #include "core_config.h"
 #include "core_ethlogic.h"
@@ -301,11 +302,11 @@ void command(int argc, char** argv) {
   Guard g;
   if (argc == 1) {
     const Config& c = config::net().eth;
-    Serial.printf("priority  %s%s\n", priorityName(c.priority), available() ? "" : "  (this build has no Ethernet)");
+    cli::out().printf("priority  %s%s\n", priorityName(c.priority), available() ? "" : "  (this build has no Ethernet)");
     if (!g_started) {
-      Serial.printf("ethernet  not running%s%s\n", g_err[0] ? ": " : "", g_err);
+      cli::out().printf("ethernet  not running%s%s\n", g_err[0] ? ": " : "", g_err);
     } else if (up()) {
-      Serial.printf("ethernet  IP %s  mask %s  router %s  DNS %s  (%s)\n", localIP().toString().c_str(),
+      cli::out().printf("ethernet  IP %s  mask %s  router %s  DNS %s  (%s)\n", localIP().toString().c_str(),
 #if GW_WITH_ETH
                     ETH.subnetMask().toString().c_str(),
 #else
@@ -313,9 +314,9 @@ void command(int argc, char** argv) {
 #endif
                     gatewayIP().toString().c_str(), dnsIP(0).toString().c_str(), c.dhcp ? "DHCP" : "static");
     } else {
-      Serial.printf("ethernet  %s\n", linkUp() ? "link up, waiting for an address" : "no link (cable?)");
+      cli::out().printf("ethernet  %s\n", linkUp() ? "link up, waiting for an address" : "no link (cable?)");
     }
-    Serial.printf("active    %s\n", net::activeName());
+    cli::out().printf("active    %s\n", net::activeName());
     return;
   }
   JsonDocument d(jsonAlloc());   // (1.3.0, RAM) PSRAM
@@ -339,17 +340,17 @@ void command(int argc, char** argv) {
       d["dns2"] = argc == 4 ? argv[3] : "";
     }
   } else {
-    Serial.println("eth | eth priority wifi|eth_first|eth_only | eth dhcp | eth static <ip> <mask> <gw> [dns1] [dns2] |");
-    Serial.println("  eth dns auto|<dns1> [dns2] | eth pins <sck> <miso> <mosi> <cs> [int] [rst]");
+    cli::out().println("eth | eth priority wifi|eth_first|eth_only | eth dhcp | eth static <ip> <mask> <gw> [dns1] [dns2] |");
+    cli::out().println("  eth dns auto|<dns1> [dns2] | eth pins <sck> <miso> <mosi> <cs> [int] [rst]");
     return;
   }
   String err;
   int st = settingsSet(d.as<JsonObjectConst>(), "CLI", err);
-  if (st) Serial.println(err);
+  if (st) cli::out().println(err);
   else if (net::pending())
-    Serial.printf("trying it: back to the previous settings in %lu s unless the gateway has an address\n",
+    cli::out().printf("trying it: back to the previous settings in %lu s unless the gateway has an address\n",
                   (unsigned long)netcfg::SafeApply::TIMEOUT_S);
-  else Serial.println("saved");
+  else cli::out().println("saved");
 }
 
 }  // namespace eth
