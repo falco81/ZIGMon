@@ -21,6 +21,8 @@ public enum TrayMenuRow
     Pause,
     TestAlert,
     OpenZigmon,
+    /// <summary>(1.4.5) "Check for updates", back in the menu as before 1.4.4 (with automatic updates on, a found update installs).</summary>
+    CheckUpdates,
     Settings,
     Exit,
 }
@@ -28,10 +30,14 @@ public enum TrayMenuRow
 /// <summary>The update row's words: what it says, and the action word at its right end (empty when there is nothing to click).</summary>
 public sealed record TrayUpdateRow(string Text, string Action, bool Clickable);
 
+/// <summary>(1.4.5) The "Check for updates" row: the note at its right end (how the last check went) and whether it can be clicked.</summary>
+public sealed record TrayCheckRow(string Note, bool Clickable);
+
 /// <summary>
 /// (1.4.4) What the tray menu shows. Before, it repeated Settings' switches (Sound, Bring to front,
 /// Start with Windows, Update automatically), "Check for updates now", Alert settings… and Connection…;
 /// now it is the quick actions and the app's status, and Settings… is the way to every setting.
+/// (1.4.5) Check for updates is an action, not a setting: it is back in the menu.
 /// </summary>
 public static class TrayMenuModel
 {
@@ -51,6 +57,19 @@ public static class TrayMenuModel
         };
     }
 
+    /// <summary>
+    /// (1.4.5) "Check for updates": a click asks ZIGMon now, and with automatic updates on installs what it finds
+    /// (an update found with them off becomes the highlighted Install row). It needs the connection's client.
+    /// </summary>
+    public static TrayCheckRow CheckRow(UpdateStatus u, bool canCheck) => u.State switch
+    {
+        UpdateState.Checking => new TrayCheckRow("checking…", false),
+        UpdateState.UpToDate => new TrayCheckRow("up to date", canCheck),
+        UpdateState.NotOffered => new TrayCheckRow("not offered", canCheck),
+        UpdateState.Failed => new TrayCheckRow("failed", canCheck),
+        _ => new TrayCheckRow("", canCheck && !u.IsBusy),
+    };
+
     /// <summary>The rows shown now, top to bottom (the SMS rows once set up: dimmed with the reason when ZIGMon does not allow them).</summary>
     public static IReadOnlyList<TrayMenuRow> Rows(bool hasConnection, bool connected, UpdateStatus update, bool remoteOffered = false)
     {
@@ -60,7 +79,10 @@ public static class TrayMenuModel
         if (ShowsConnection(hasConnection, connected)) rows.Add(TrayMenuRow.Connection);
         if (hasConnection) rows.AddRange(new[] { TrayMenuRow.Compose, TrayMenuRow.Messages, TrayMenuRow.Contacts });
         if (hasConnection && remoteOffered) rows.Add(TrayMenuRow.Remote);
-        rows.AddRange(new[] { TrayMenuRow.Pause, TrayMenuRow.TestAlert, TrayMenuRow.OpenZigmon, TrayMenuRow.Settings, TrayMenuRow.Exit });
+        rows.AddRange(new[] { TrayMenuRow.Pause, TrayMenuRow.TestAlert, TrayMenuRow.OpenZigmon });
+        // (1.4.5) back as before 1.4.4; not while the Install row (or an install) is at the top
+        if (hasConnection && UpdateRow(update) is null) rows.Add(TrayMenuRow.CheckUpdates);
+        rows.AddRange(new[] { TrayMenuRow.Settings, TrayMenuRow.Exit });
         return rows;
     }
 }

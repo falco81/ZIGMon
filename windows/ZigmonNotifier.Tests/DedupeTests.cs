@@ -24,7 +24,7 @@ public class TrayMenuModelTests
         Assert.Equal(new[]
         {
             TrayMenuRow.Sensors, TrayMenuRow.Compose, TrayMenuRow.Messages, TrayMenuRow.Contacts,
-            TrayMenuRow.Pause, TrayMenuRow.TestAlert, TrayMenuRow.OpenZigmon, TrayMenuRow.Settings, TrayMenuRow.Exit,
+            TrayMenuRow.Pause, TrayMenuRow.TestAlert, TrayMenuRow.OpenZigmon, TrayMenuRow.CheckUpdates, TrayMenuRow.Settings, TrayMenuRow.Exit,
         }, rows);
         Assert.DoesNotContain(TrayMenuRow.Connection, rows); // connected: Settings → Connection
         Assert.DoesNotContain(TrayMenuRow.Update, rows);
@@ -71,12 +71,37 @@ public class TrayMenuModelTests
         }
     }
 
+    /// <summary>(1.4.5) "Check for updates" is back in the tray menu, as before 1.4.4 (an action, not a setting).</summary>
+    [Fact]
+    public void CheckForUpdatesIsBackInTheMenu()
+    {
+        var rows = TrayMenuModel.Rows(true, true, Idle);
+        Assert.Contains(TrayMenuRow.CheckUpdates, rows);
+        Assert.True(rows.ToList().IndexOf(TrayMenuRow.CheckUpdates) < rows.ToList().IndexOf(TrayMenuRow.Settings));
+        Assert.Contains(TrayMenuRow.CheckUpdates, TrayMenuModel.Rows(true, false, Idle)); // dimmed until connected
+        Assert.DoesNotContain(TrayMenuRow.CheckUpdates, TrayMenuModel.Rows(false, false, Idle)); // not set up: nothing to ask
+        // an update waiting or installing: the highlighted row at the top instead
+        var ready = new UpdateStatus(UpdateState.Available, "", "1.4.6");
+        Assert.DoesNotContain(TrayMenuRow.CheckUpdates, TrayMenuModel.Rows(true, true, ready));
+        Assert.DoesNotContain(TrayMenuRow.CheckUpdates, TrayMenuModel.Rows(true, true, new UpdateStatus(UpdateState.Updating, "", "1.4.6")));
+        foreach (var s in new[] { UpdateState.UpToDate, UpdateState.NotOffered, UpdateState.Failed })
+            Assert.Contains(TrayMenuRow.CheckUpdates, TrayMenuModel.Rows(true, true, new UpdateStatus(s, "")));
+
+        Assert.Equal(new TrayCheckRow("", true), TrayMenuModel.CheckRow(Idle, canCheck: true));
+        Assert.False(TrayMenuModel.CheckRow(Idle, canCheck: false).Clickable);
+        Assert.Equal(new TrayCheckRow("checking…", false), TrayMenuModel.CheckRow(new UpdateStatus(UpdateState.Checking, ""), true));
+        Assert.Equal(new TrayCheckRow("up to date", true), TrayMenuModel.CheckRow(new UpdateStatus(UpdateState.UpToDate, ""), true));
+        Assert.Equal(new TrayCheckRow("failed", true), TrayMenuModel.CheckRow(new UpdateStatus(UpdateState.Failed, ""), true));
+
+    }
+
     [Fact]
     public void TheModelHasNoSettingRows()
     {
         var names = Enum.GetNames<TrayMenuRow>();
-        foreach (var setting in new[] { "Sound", "Front", "Focus", "Start", "AutoUpdate", "Check", "AlertSettings", "Version" })
+        foreach (var setting in new[] { "Sound", "Front", "Focus", "Start", "AutoUpdate", "AlertSettings", "Version" })
             Assert.DoesNotContain(names, n => n.Contains(setting, StringComparison.OrdinalIgnoreCase));
+        // (1.4.5) Check for updates is an action, back as before 1.4.4; the automatic-updates switch stays in Settings
         Assert.Contains(nameof(TrayMenuRow.Settings), names);
         Assert.Contains(nameof(TrayMenuRow.Pause), names); // a quick action
     }
@@ -101,11 +126,11 @@ public class TrayMenuXamlTests
         var clicks = doc.Descendants().Select(e => (string?)e.Attribute("Click")).Where(c => c is not null).ToList();
         foreach (var gone in new[] { "OnSound", "OnFront", "OnStart", "OnAutoUpdate", "OnAlertSettings" })
             Assert.DoesNotContain(gone, clicks);
-        foreach (var text in new[] { "Sound", "Bring to front and take focus", "Start with Windows", "Update automatically", "Check for updates now", "Alert settings…" })
+        foreach (var text in new[] { "Sound", "Bring to front and take focus", "Start with Windows", "Update automatically", "Alert settings…" })
             Assert.DoesNotContain(doc.Descendants(P + "TextBlock"), t => (string?)t.Attribute("Text") == text);
 
         string src = File.ReadAllText(App("Views/TrayMenu.xaml.cs"));
-        foreach (var call in new[] { "SetSoundOn(", "SetBringToFront(", "SetAutostart(", "SetAutoUpdate(", "CheckForUpdatesNow(", "ShowAlertSettings", "Autostart.IsEnabled" })
+        foreach (var call in new[] { "SetSoundOn(", "SetBringToFront(", "SetAutostart(", "SetAutoUpdate(", "ShowAlertSettings", "Autostart.IsEnabled" })
             Assert.DoesNotContain(call, src);
         // which rows show is the model's
         Assert.Contains("TrayMenuModel.Rows(", src);
@@ -115,6 +140,18 @@ public class TrayMenuXamlTests
         Assert.Equal("{StaticResource InfoSoftBrush}", (string?)Named(doc, "UpdateRow").Attribute("Background"));
         // the version stays, subtly, on Exit
         Assert.Contains("VersionNote.Text = \"v\" + AppInfo.Version;", src);
+    }
+
+    /// <summary>(1.4.5) The "Check for updates" row is in the menu again, and asks ZIGMon when clicked.</summary>
+    [Fact]
+    public void TheCheckForUpdatesRowIsThere()
+    {
+        var doc = Xaml("Views/TrayMenu.xaml");
+        Assert.Equal("OnCheckUpdates", (string?)Named(doc, "CheckRow").Attribute("Click"));
+        Assert.Contains(doc.Descendants(P + "TextBlock"), t => (string?)t.Attribute("Text") == "Check for updates");
+        string src = File.ReadAllText(App("Views/TrayMenu.xaml.cs"));
+        Assert.Contains("_app.CheckForUpdatesNow", src);
+        Assert.Contains("TrayMenuModel.CheckRow(", src);
     }
 
     [Fact]
@@ -127,6 +164,7 @@ public class TrayMenuXamlTests
             [TrayMenuRow.Compose] = "OnCompose", [TrayMenuRow.Messages] = "OnMessages", [TrayMenuRow.Contacts] = "OnContacts",
             [TrayMenuRow.Remote] = "OnRemote", // (1.4.4)
             [TrayMenuRow.Pause] = "OnPauseRow", [TrayMenuRow.TestAlert] = "OnTest", [TrayMenuRow.OpenZigmon] = "OnOpen",
+            [TrayMenuRow.CheckUpdates] = "OnCheckUpdates", // (1.4.5)
             [TrayMenuRow.Settings] = "OnSettings", [TrayMenuRow.Exit] = "OnExit",
         };
         var inXaml = doc.Descendants(P + "Button").Select(b => (string?)b.Attribute("Click"))

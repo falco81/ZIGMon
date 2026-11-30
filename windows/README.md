@@ -65,7 +65,9 @@ off: a new version is shown and installed when you click it), **Check now**,
 the version and a status line ("Up to date", "Updating to 1.3.0…", "Update
 failed: <reason>"). While an update waits (automatic updates off) or is being
 installed, the tray menu shows it as one highlighted row at the top - "Update to
-1.x.y ready - Install" - and nothing else about updates. A ZIGMon from before
+1.x.y ready - Install". Otherwise (1.4.5, as before 1.4.4) the tray menu has
+**Check for updates**, above Settings..., with how the last check went at its
+right end; with automatic updates on, what it finds installs. A ZIGMon from before
 updates (no `app` in hello) is asked only from "Check now", and its "not known"
 answers count as "no updates".
 
@@ -112,7 +114,7 @@ remembers its size and place like the other windows.
 | SMS pop-ups, SMS sound, Stream Deck keys | Alert settings | Settings -> Alerts -> SMS pop-ups |
 | Pause alerts (15 min, 1 h, until resumed) / Resume | tray menu, Settings | tray menu (a quick action); Settings shows "Alerts paused until 14:30 - Resume" only while paused |
 | Start with Windows | tray menu, Settings | Settings -> Start and updates |
-| Update automatically, Check now, the version | tray menu, Settings | Settings -> Start and updates (the tray menu shows only an update ready to install) |
+| Update automatically, Check now, the version | tray menu, Settings | Settings -> Start and updates (the switch); Check for updates is also in the tray menu (1.4.5, an action), with an update ready to install as one highlighted row |
 | Address and key | Connection window (tray menu, Settings) | Connection window, from Settings -> Connection; the tray menu has Connection... only until the app is set up and connected |
 | Reset window positions | Settings | Settings -> Windows |
 | Each sensor: watched, its sound, also when it clears | Watched sensors | Watched sensors (per sensor, not a global setting) |
@@ -126,7 +128,7 @@ before set-up or while not connected), Write an SMS..., Messages... and
 Contacts... (dimmed with the reason when ZIGMon does not allow them), **TV
 remote...** (1.4.4; once ZIGMon knows it, dimmed the same way), **Pause
 alerts** (15 min / 1 hour / until resumed, Resume), Test alert, Open ZIGMon,
-**Settings...**, and Exit with the version. `settings.json` did not change: a
+**Check for updates** (1.4.5), **Settings...**, and Exit with the version. `settings.json` did not change: a
 1.4.3 file loads as it was, and a click set to `alertSettings` opens Settings
 at Alerts.
 

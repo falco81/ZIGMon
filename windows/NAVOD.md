@@ -55,7 +55,10 @@ vypnuté = nová verze se jen ukáže a nainstaluje se kliknutím), **Check now*
 verze a řádek se stavem („Up to date“, „Updating to 1.3.0…“, „Update failed: …“).
 Když nová verze čeká (automatické aktualizace vypnuté) nebo se právě instaluje,
 nabídka u ikony ji ukáže jako jeden zvýrazněný řádek nahoře – „Update to 1.x.y
-ready – Install“ – a nic dalšího o aktualizacích.
+ready – Install“. Jinak (od 1.4.5, jako před 1.4.4) má nabídka u ikony řádek
+**Check for updates** nad Settings… a vpravo u něj, jak dopadla poslední
+kontrola; se zapnutými automatickými aktualizacemi se nalezená verze rovnou
+nainstaluje.
 
 ## Nastavení
 

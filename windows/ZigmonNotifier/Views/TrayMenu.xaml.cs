@@ -137,6 +137,17 @@ public partial class TrayMenu : Window
 
         OpenRow.IsEnabled = _app.Address is not null;
         RefreshUpdate(rows.Contains(TrayMenuRow.Update));
+        RefreshCheck(rows.Contains(TrayMenuRow.CheckUpdates));
+    }
+
+    /// <summary>(1.4.5) "Check for updates", with how the last check went at its right end.</summary>
+    private void RefreshCheck(bool shown)
+    {
+        CheckRow.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+        if (!shown) return;
+        var row = TrayMenuModel.CheckRow(_app.Update, _app.CanCheckForUpdates);
+        CheckNote.Text = row.Note;
+        CheckRow.IsEnabled = row.Clickable;
     }
 
     /// <summary>(1.4.4) An update waiting ("Update to 1.4.5 ready - Install") or being installed; the switch and the check are in Settings.</summary>
@@ -205,6 +216,12 @@ public partial class TrayMenu : Window
     private void OnResume(object sender, RoutedEventArgs e) => Then(_app.Resume);
 
     private void OnSettings(object sender, RoutedEventArgs e) => Then(() => _app.ShowSettings());
+
+    /// <summary>(1.4.5) Ask ZIGMon now; with automatic updates on what it finds installs, else it becomes the Install row.</summary>
+    private void OnCheckUpdates(object sender, RoutedEventArgs e)
+    {
+        if (_app.CanCheckForUpdates) Then(_app.CheckForUpdatesNow);
+    }
 
     /// <summary>(1.4.4) Only shown with an update waiting: install it (signed by ZIGMon, checked first).</summary>
     private void OnUpdateRow(object sender, RoutedEventArgs e)

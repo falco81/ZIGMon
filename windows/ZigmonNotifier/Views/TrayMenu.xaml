@@ -221,6 +221,20 @@
                         <TextBlock Text="Open ZIGMon" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
+                <!-- (1.4.5) back as before 1.4.4: ask ZIGMon for a newer app now (installed when automatic updates are on) -->
+                <Button x:Name="CheckRow" Style="{StaticResource MenuRow}" Click="OnCheckUpdates" Visibility="Collapsed"
+                        ToolTip="Ask ZIGMon for a newer version now. Every update is checked against ZIGMon's release key first.">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE895;" />
+                        <TextBlock Grid.Column="1" Text="Check for updates" VerticalAlignment="Center" />
+                        <TextBlock x:Name="CheckNote" Grid.Column="2" Style="{StaticResource RowNote}" />
+                    </Grid>
+                </Button>
                 <!-- (1.4.3; 1.4.4: the only way to a setting) the one place for every setting -->
                 <Button x:Name="SettingsRow" Style="{StaticResource MenuRow}" Click="OnSettings"
                         ToolTip="Tray icon, alerts and sounds, start with Windows, updates, connection, windows">
