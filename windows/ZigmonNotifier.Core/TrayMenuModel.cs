@@ -31,7 +31,12 @@ public enum TrayMenuRow
 public sealed record TrayUpdateRow(string Text, string Action, bool Clickable);
 
 /// <summary>(1.4.5) The "Check for updates" row: the note at its right end (how the last check went) and whether it can be clicked.</summary>
-public sealed record TrayCheckRow(string Note, bool Clickable);
+/// <summary>(1.4.6) How the last check went, coloured as before 1.4.4: green up to date, blue checking or found, red failed.</summary>
+public enum CheckTone { None, Ok, Info, Crit }
+
+/// <summary>(1.4.5) The Check for updates row: its note, whether it can be clicked; (1.4.6) its colour, whether its
+/// glyph turns (a check running) and the line under it that says how the check went (the menu stays open).</summary>
+public sealed record TrayCheckRow(string Note, bool Clickable, CheckTone Tone = CheckTone.None, bool Spinning = false, string Detail = "");
 
 /// <summary>
 /// (1.4.4) What the tray menu shows. Before, it repeated Settings' switches (Sound, Bring to front,
@@ -63,10 +68,10 @@ public static class TrayMenuModel
     /// </summary>
     public static TrayCheckRow CheckRow(UpdateStatus u, bool canCheck) => u.State switch
     {
-        UpdateState.Checking => new TrayCheckRow("checking…", false),
-        UpdateState.UpToDate => new TrayCheckRow("up to date", canCheck),
-        UpdateState.NotOffered => new TrayCheckRow("not offered", canCheck),
-        UpdateState.Failed => new TrayCheckRow("failed", canCheck),
+        UpdateState.Checking => new TrayCheckRow("checking…", false, CheckTone.Info, true, u.Text),
+        UpdateState.UpToDate => new TrayCheckRow("up to date", canCheck, CheckTone.Ok, false, u.Text),
+        UpdateState.NotOffered => new TrayCheckRow("not offered", canCheck, CheckTone.Ok, false, u.Text),
+        UpdateState.Failed => new TrayCheckRow("failed", canCheck, CheckTone.Crit, false, u.Text),
         _ => new TrayCheckRow("", canCheck && !u.IsBusy),
     };
 

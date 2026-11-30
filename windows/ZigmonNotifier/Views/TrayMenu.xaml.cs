@@ -140,14 +140,40 @@ public partial class TrayMenu : Window
         RefreshCheck(rows.Contains(TrayMenuRow.CheckUpdates));
     }
 
-    /// <summary>(1.4.5) "Check for updates", with how the last check went at its right end.</summary>
+    /// <summary>(1.4.5) "Check for updates", with how the last check went at its right end; (1.4.6) as before 1.4.4:
+    /// a turning glyph while ZIGMon is asked, then a coloured dot and the result in words under the row.</summary>
     private void RefreshCheck(bool shown)
     {
         CheckRow.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
-        if (!shown) return;
+        if (!shown) { Spin(false); return; }
         var row = TrayMenuModel.CheckRow(_app.Update, _app.CanCheckForUpdates);
         CheckNote.Text = row.Note;
-        CheckRow.IsEnabled = row.Clickable;
+        CheckRow.IsEnabled = row.Clickable || row.Spinning;
+        CheckRow.IsHitTestVisible = row.Clickable;
+        string? tone = row.Tone switch
+        {
+            CheckTone.Ok => Palette.Ok,
+            CheckTone.Info => Palette.Info,
+            CheckTone.Crit => Palette.Crit,
+            _ => null,
+        };
+        CheckDot.Visibility = tone is null ? Visibility.Collapsed : Visibility.Visible;
+        if (tone is not null) CheckDot.Fill = Ui.Brush(tone);
+        CheckGlyph.Foreground = tone is null ? Ui.Brush(Palette.TextDim) : Ui.Brush(tone);
+        CheckDetail.Text = row.Detail;
+        CheckDetail.Visibility = row.Detail.Length > 0 && _checkedHere ? Visibility.Visible : Visibility.Collapsed;
+        Spin(row.Spinning);
+    }
+
+    private bool _spinning, _checkedHere;
+
+    private void Spin(bool on)
+    {
+        if (on == _spinning) return;
+        _spinning = on;
+        CheckTurn.BeginAnimation(System.Windows.Media.RotateTransform.AngleProperty, on
+            ? new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(900)) { RepeatBehavior = RepeatBehavior.Forever }
+            : null);
     }
 
     /// <summary>(1.4.4) An update waiting ("Update to 1.4.5 ready - Install") or being installed; the switch and the check are in Settings.</summary>
@@ -217,10 +243,15 @@ public partial class TrayMenu : Window
 
     private void OnSettings(object sender, RoutedEventArgs e) => Then(() => _app.ShowSettings());
 
-    /// <summary>(1.4.5) Ask ZIGMon now; with automatic updates on what it finds installs, else it becomes the Install row.</summary>
+    /// <summary>(1.4.5) Ask ZIGMon now; with automatic updates on what it finds installs, else it becomes the Install row.
+    /// (1.4.6) Stays open: the row shows the check turning, then how it went.</summary>
     private void OnCheckUpdates(object sender, RoutedEventArgs e)
     {
-        if (_app.CanCheckForUpdates) Then(_app.CheckForUpdatesNow);
+        // (1.4.6) the menu stays open, as before 1.4.4: the glyph turns, then the result shows on the row
+        if (!_app.CanCheckForUpdates) return;
+        _checkedHere = true;
+        _app.CheckForUpdatesNow();
+        Refresh();
     }
 
     /// <summary>(1.4.4) Only shown with an update waiting: install it (signed by ZIGMon, checked first).</summary>

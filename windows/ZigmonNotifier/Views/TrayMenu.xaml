@@ -230,9 +230,24 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE895;" />
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <!-- (1.4.6) as before 1.4.4: the glyph turns while ZIGMon is asked, then takes the result's colour -->
+                        <TextBlock x:Name="CheckGlyph" Style="{StaticResource RowGlyph}" Text="&#xE895;" RenderTransformOrigin="0.5,0.5">
+                            <TextBlock.RenderTransform>
+                                <RotateTransform x:Name="CheckTurn" Angle="0" />
+                            </TextBlock.RenderTransform>
+                        </TextBlock>
                         <TextBlock Grid.Column="1" Text="Check for updates" VerticalAlignment="Center" />
-                        <TextBlock x:Name="CheckNote" Grid.Column="2" Style="{StaticResource RowNote}" />
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="CheckDot" Width="6" Height="6" Margin="10,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" />
+                            <TextBlock x:Name="CheckNote" Style="{StaticResource RowNote}" Margin="6,0,0,0" />
+                        </StackPanel>
+                        <!-- (1.4.6) how the check went, in words (the menu stays open to show it) -->
+                        <TextBlock x:Name="CheckDetail" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" FontSize="11.5" Margin="0,3,0,0"
+                                   Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
                     </Grid>
                 </Button>
                 <!-- (1.4.3; 1.4.4: the only way to a setting) the one place for every setting -->
