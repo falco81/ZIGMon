@@ -560,6 +560,100 @@ static void testDuty() {
   CHECK(d.pct == 40 && strcmp(d.why, "setting off") == 0);
 }
 
+// (phones) A phone behind its rotating address: the IRK (Bluetooth Core Vol 3 Part H, Appendix D.7's
+// ah() vector: k = ec0234a3 57c8ad05 341010a6 0a397d9b, prand 708194 -> hash 0dfbaa), the IRK as typed
+// (hex, "irk:", base64 reversed), NimBLE's byte order, the fingerprint, the per-address memo.
+static void testPhones() {
+  using namespace blepresence;
+  printf("BLE presence: phones by their IRK (resolvable private addresses)\n");
+  const char* kHex = "ec0234a357c8ad05341010a60a397d9b";
+  uint8_t irk[16], tmp[16];
+  CHECK(parseIrk(kHex, irk) && irk[0] == 0xec && irk[15] == 0x9b);
+  CHECK(parseIrk("irk:EC:02:34:A3:57:C8:AD:05:34:10:10:A6:0A:39:7D:9B", tmp) && memcmp(tmp, irk, 16) == 0);
+  CHECK(parseIrk("  IRK:ec0234a3-57c8ad05-341010a6-0a397d9b", tmp) && memcmp(tmp, irk, 16) == 0);
+  // base64, least significant byte first (an iPhone keychain's "Remote IRK"): the same key reversed
+  memset(tmp, 0, sizeof tmp);
+  CHECK(parseIrk("m305CqYQEDQFrchXozQC7A==", tmp) && memcmp(tmp, irk, 16) == 0);
+  CHECK(parseIrk("m305CqYQEDQFrchXozQC7A", tmp) && memcmp(tmp, irk, 16) == 0);
+  CHECK(!parseIrk("m305CqYQEDQFrchXozQC7B==", tmp));          // stray bits in the last character
+  CHECK(!parseIrk("m305CqYQEDQFrchXozQC==", tmp) && !parseIrk("m305Cq!QEDQFrchXozQC7A==", tmp));
+  CHECK(!parseIrk("00000000000000000000000000000000", tmp));  // all zero: no key
+  CHECK(!parseIrk("ec0234a357c8ad05341010a60a397d9", tmp) && !parseIrk("", tmp) && !parseIrk(nullptr, tmp));
+  uint8_t stored[16];
+  for (int i = 0; i < 16; i++) stored[i] = irk[15 - i];       // as NimBLE's bond store holds it
+  irkFromStore(stored, tmp);
+  CHECK(memcmp(tmp, irk, 16) == 0);
+
+  aes::Key128 k;
+  aes::expand(irk, &k);
+  const uint8_t rpa[6] = {0x70, 0x81, 0x94, 0x0D, 0xFB, 0xAA};
+  CHECK(isRpa(1, rpa) && !isRpa(0, rpa));
+  const uint8_t stat[6] = {0xC3, 0x11, 0x22, 0x33, 0x44, 0x55}, nrpa[6] = {0x30, 0x11, 0x22, 0x33, 0x44, 0x55};
+  CHECK(!isRpa(1, stat) && !isRpa(1, nrpa));
+  CHECK(rpaMatches(k, rpa));
+  uint8_t other[6];
+  memcpy(other, rpa, 6);
+  other[5] ^= 1;
+  CHECK(!rpaMatches(k, other));
+  memcpy(other, rpa, 6);
+  other[2] ^= 1;
+  CHECK(!rpaMatches(k, other));
+
+  // the fingerprint: the same for the same key, another for another; never the key's digits
+  char fp[21], fp2[21];
+  irkFingerprint(irk, fp);
+  CHECK(std::string(fp) == "irk:c90f1d7b0315307e");
+  irkFingerprint(irk, fp2);
+  CHECK(strcmp(fp, fp2) == 0 && strstr(fp, "ec0234") == nullptr);
+  uint8_t irk2[16];
+  CHECK(parseIrk("0f0e0d0c0b0a09080706050403020100", irk2));   // a made-up second phone
+  irkFingerprint(irk2, fp2);
+  CHECK(strcmp(fp, fp2) != 0 && strlen(fp2) == 20);
+
+  // a TagId of a phone keeps the NVS record's size (the key shares the UUID's bytes) and matches nothing by itself
+  TagId t;
+  memset(&t, 0, sizeof t);
+  t.kind = K_IRK;
+  memcpy(t.irk, irk, 16);
+  CHECK(sizeof(TagId) == 36 && (const uint8_t*)&t.major - (const uint8_t*)&t == 20);   // as firmware 1.1.0-1.3.2 wrote it
+  CHECK(memcmp(t.uuid, irk, 16) == 0);
+  CHECK(!matches(t, adv({0x02, 0x01, 0x06}, -60, "70:81:94:0D:FB:AA", 1), nullptr));
+
+  // the memo: tag 0 an iBeacon (no key), tag 1 the phone, tag 2 another phone
+  aes::Key128 k2;
+  aes::expand(irk2, &k2);
+  const aes::Key128* keys[3] = {nullptr, &k, &k2};
+  static RpaMemo m;
+  memoClear(m);
+  uint32_t ops = 0;
+  CHECK(resolve(m, 1, rpa, keys, 3, &ops) == 1 && ops == 1);   // found with the first key tried
+  CHECK(resolve(m, 1, rpa, keys, 3, &ops) == 1 && ops == 1);   // again: from the memo, no AES
+  const uint8_t foreign[6] = {0x5A, 0x11, 0x22, 0x33, 0x44, 0x55};   // somebody else's phone
+  ops = 0;
+  CHECK(resolve(m, 1, foreign, keys, 3, &ops) == -1 && ops == 2);
+  CHECK(resolve(m, 1, foreign, keys, 3, &ops) == -1 && ops == 2);   // remembered as nobody's
+  ops = 0;
+  CHECK(resolve(m, 1, stat, keys, 3, &ops) == -1 && resolve(m, 0, rpa, keys, 3, &ops) == -1 && ops == 0);   // no RPA: nothing
+  const aes::Key128* none[3] = {nullptr, nullptr, nullptr};
+  memoClear(m);
+  CHECK(resolve(m, 1, rpa, none, 3, &ops) == -1 && ops == 0 && m.used == 0);   // no phone added: nothing, nothing kept
+  // the ring: 48 other addresses push the oldest answer out; it is computed again, still right
+  memoClear(m);
+  CHECK(resolve(m, 1, rpa, keys, 3, &ops) == 1);
+  for (int i = 0; i < RpaMemo::N; i++) {
+    uint8_t x[6] = {0x41, 0x00, 0x00, 0x00, (uint8_t)(i >> 8), (uint8_t)i};
+    resolve(m, 1, x, keys, 3, nullptr);
+  }
+  CHECK(m.used == RpaMemo::N);
+  ops = 0;
+  CHECK(resolve(m, 1, rpa, keys, 3, &ops) == 1 && ops == 1);
+  // the phone's tracker is the same as a tag's: here from its first strong packet, away after the timer
+  Tracker tr;
+  memset(&tr, 0, sizeof tr);
+  CHECK(onPacket(tr, -60, -85, 120000, 1000, 0) && tr.here);
+  CHECK(onTick(tr, 120000, 1000 + 120001) && !tr.here);
+}
+
 int main() {
   testAdv();
   testAtcPvvx();
@@ -569,6 +663,7 @@ int main() {
   testBtHome();
   testOther();
   testPresence();
+  testPhones();
   testAes();
   testBtHomeAll();
   testBtHomeEncrypted();

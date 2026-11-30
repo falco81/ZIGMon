@@ -20,6 +20,12 @@
 #if __has_include(<NimBLEHIDDevice.h>)
 #  include <NimBLEHIDDevice.h>   // 2.x: not included by NimBLEDevice.h
 #endif
+#if __has_include("nimble/nimble/host/include/host/ble_store.h")
+#  include "nimble/nimble/host/include/host/ble_store.h"   // (phones) a bonded peer's IRK
+#else
+#  include "host/ble_store.h"
+#endif
+#include "blepresence_logic.h"
 #include "core_json.h"
 #include "core_mem.h"
 #include "core_nimble.h"
@@ -315,6 +321,7 @@ void senderTask(void*) {
 // ---- the module ------------------------------------------------------------------------------------------------
 class Hid;
 Hid* g_self = nullptr;
+Hid* g_inst = nullptr;   // (phones) set by begin(): the hosts are known while the module is off too
 
 class SetupJob : public ble::Job {
  public:
@@ -334,6 +341,7 @@ class Hid : public Module, public ble::Peripheral {
   }
 
   void begin() override {
+    g_inst = this;
     set_ = defaults();
     Preferences p;
     if (p.begin(NVS, true)) {
@@ -773,7 +781,64 @@ class Hid : public Module, public ble::Peripheral {
     return false;
   }
 
+  // ---- (phones) for BLE presence (mod_blehid.h: blehid::), with the gateway lock ----------------------------------
+  blehid::Status phoneStatus() const {
+    blehid::Status s;
+    memset(&s, 0, sizeof s);
+    s.compiled = true;
+    s.enabled = running_ && enabled();
+    s.ready = s.enabled && g_serverUp;
+    s.pairLeftS = s.enabled ? pairLeftS() : 0;
+    copyStr(s.advName, sizeof s.advName, set_.name);
+    return s;
+  }
+  size_t phoneHosts(blehid::HostInfo* out, size_t cap) const {
+    size_t n = 0;
+    for (size_t i = 0; i < store_.count() && n < cap; i++, n++) {
+      const hidbond::Host& h = store_.at(i);
+      copyStr(out[n].id, sizeof out[n].id, h.id);
+      copyStr(out[n].name, sizeof out[n].name, h.name);
+      uint8_t k[16];
+      out[n].hasIrk = bondIrk(h, k);
+      secureZero(k, sizeof k);
+      out[n].connected = connIdx_ == (int)i;
+    }
+    return n;
+  }
+  bool phoneIrk(const char* id, uint8_t irk[16]) const {
+    int i = store_.findId(id ? id : "");
+    return i >= 0 && bondIrk(store_.at((size_t)i), irk);
+  }
+  bool phonePair(int seconds, String& err) { return startPairing(seconds, err); }
+  bool phoneForget(const char* id, String& err) {
+    if (!running_ || !enabled()) { err = "the Bluetooth remote is off"; return false; }
+    int i = store_.findId(id ? id : "");
+    if (i < 0) { err = "no such host"; return false; }
+    return forget(i, err);
+  }
+
  private:
+  // A host's IRK from NimBLE's bond store (kept least significant byte first), most significant first. Read
+  // under NimBLE's own lock (ble_store_read); nothing of the bond is kept or printed.
+  static bool bondIrk(const hidbond::Host& h, uint8_t out[16]) {
+    if (!ble::up()) return false;
+    struct ble_store_key_sec key;
+    memset(&key, 0, sizeof key);
+    key.peer_addr.type = h.addrType;
+    for (int i = 0; i < 6; i++) key.peer_addr.val[i] = h.addr[5 - i];   // NimBLE: least significant byte first
+    struct ble_store_value_sec v;
+    memset(&v, 0, sizeof v);
+    bool ok = ble_store_read_peer_sec(&key, &v) == 0 && v.irk_present;
+    if (ok) {
+      uint8_t any = 0;
+      for (int i = 0; i < 16; i++) any |= v.irk[i];
+      ok = any != 0;
+      if (ok) blepresence::irkFromStore(v.irk, out);
+    }
+    secureZero(&v, sizeof v);
+    return ok;
+  }
+
   Settings set_;
   hidbond::Store store_;
   TaskHandle_t sender_ = nullptr;
@@ -1232,6 +1297,44 @@ Module* blehidModule() {
   return bigStatic<Hid>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
 }
 
+namespace blehid {
+Status status() {
+  if (g_inst) return g_inst->phoneStatus();
+  Status s;
+  memset(&s, 0, sizeof s);
+  s.compiled = true;
+  return s;
+}
+size_t hosts(HostInfo* out, size_t cap) { return g_inst ? g_inst->phoneHosts(out, cap) : 0; }
+bool hostIrk(const char* id, uint8_t irk[16]) { return g_inst && g_inst->phoneIrk(id, irk); }
+bool startPairing(int seconds, String& err) {
+  if (!g_inst) { err = "the Bluetooth remote is off"; return false; }
+  return g_inst->phonePair(seconds, err);
+}
+bool forgetHost(const char* id, String& err) {
+  if (!g_inst) { err = "the Bluetooth remote is off"; return false; }
+  return g_inst->phoneForget(id, err);
+}
+}  // namespace blehid
+
+}  // namespace gw
+
+#else  // GW_WITH_BLEHID: without the remote, no phone pairs with the gateway
+
+#include <string.h>
+
+namespace gw {
+namespace blehid {
+Status status() {
+  Status s;
+  memset(&s, 0, sizeof s);
+  return s;
+}
+size_t hosts(HostInfo*, size_t) { return 0; }
+bool hostIrk(const char*, uint8_t*) { return false; }
+bool startPairing(int, String& err) { err = "this firmware has no Bluetooth remote"; return false; }
+bool forgetHost(const char*, String& err) { err = "this firmware has no Bluetooth remote"; return false; }
+}  // namespace blehid
 }  // namespace gw
 
 #endif  // GW_WITH_BLEHID
