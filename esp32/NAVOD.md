@@ -1180,6 +1180,22 @@ spuštění (`localrule_fired`) zapíše do událostí.
 
 Konzole: `localrules info`, `localrules on|off`, `localrules run <id>`, `localrules enable|disable <id>`.
 
+### Záložní pravidla ze ZIGMonu (PROTOCOL.md, oddíl 20)
+
+Totéž bez nastavování na bráně: v ZIGMonu otevřete bránu (Nastavení → Zařízení → Brány ESP32 → brána → **Fallback**) a
+zapněte **Fallback rules from ZIGMon** (výchozí stav vypnuto). ZIGMon pak vybere ta svá pravidla a vazby tlačítek, která
+brána zvládne sama - *její* tlačítko nebo senzor spíná *její* výstup či lampu, nebo zásuvku Shelly v síti (přes její
+místní HTTP API, Gen1 i Gen2+) - a pošle je podepsané. Po každé změně je pošle znovu. Stránka v ZIGMonu ukazuje, co běží
+na bráně a co přeložit nešlo a proč (zařízení Zigbee, na které dosáhne jen koordinátor ZIGMonu, zásuvka s heslem - heslo
+brána nikdy nedostane -, časové okno, druhá podmínka, scéna...). Nic se neaproximuje: pravidlo si buď ponechá význam
+(zapnout / vypnout / přepnout, „pak počkej“ - zrušené, když důvod pomine -, prodleva), nebo zůstane ZIGMonu.
+
+Běží **jen když je ZIGMon offline** - 60 s od něj nepřišel žádný podepsaný požadavek - a zastaví se v okamžiku, kdy se
+ZIGMon vrátí; ten si pak přečte, co udělala, zapíše to do událostí a znovu načte stav zásuvek, které přepnula. Dokud je
+ZIGMon online, stojí jen kontrolu jednoho čítače dvakrát za sekundu. Nejvýš 32; uložená v NVS (nikdy v záloze),
+zapomenutá při zrušení spárování. Stránka Místní pravidla je ukazuje jen pro čtení pod vašimi vlastními pravidly, na
+která nesahají.
+
 ### Co z toho potřebuje skutečný hardware
 
 Ověřeno nativně (esp32/tests/test_generic.cpp): výpočty ovladačů proti vzorovým příkladům katalogových listů

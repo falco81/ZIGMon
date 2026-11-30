@@ -888,6 +888,39 @@ button.round { border-radius: 50%; width: 46px; min-height: 46px; flex: none; }
 .item.rule13 .rule-acts { gap: 4px; margin-left: auto; }
 @media (max-width: 640px) { .item.rule13 .rule-acts { width: 100%; justify-content: flex-end; } }
 .item13 .field.switch { align-self: end; }
+/* (PROTOCOL.md 20) the fallback rules from ZIGMon, read-only on the Local rules page */
+.fb20 { margin-top: var(--gap); }
+.fb20-card h2 { flex-wrap: wrap; row-gap: 8px; }
+.fb20-h { min-width: 0; }
+.fb20-card h2 .right .badge { white-space: nowrap; }
+.fb20-help { margin: 0 0 var(--s4); }
+.fb20-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--dim); margin-bottom: var(--s3); }
+.fb20-meta b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.fb20-empty { padding: 26px 16px; }
+.fb20-empty-t { font-weight: 600; color: var(--text); margin-bottom: 4px; }
+.fb20-empty > div:last-child { max-width: 560px; margin: 0 auto; line-height: 1.5; }
+.list .item.fb20-item { align-items: flex-start; gap: 12px; flex-wrap: wrap; padding: 12px 14px; min-height: 0; }
+.fb20-ic { flex: 0 0 auto; width: 30px; height: 30px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--panel2); color: var(--info); border: 1px solid var(--line); }
+.fb20-ic svg { width: 16px; height: 16px; }
+.fb20-t { flex: 1 1 240px; min-width: 0; }
+.fb20-t .t { overflow-wrap: anywhere; }
+.fb20-t .s { line-height: 1.5; margin-top: 2px; overflow-wrap: anywhere; color: var(--text); opacity: .85; }
+.fb20-then { color: var(--dim); }
+.fb20-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; align-self: center; }
+.fb20-log { margin-top: var(--s4); display: grid; gap: 7px; }
+.fb20-log-h { font-size: 12px; font-weight: 600; letter-spacing: .8px; text-transform: uppercase; color: var(--dim); }
+.fb20-log-r { display: flex; align-items: baseline; gap: 10px; font-size: 13px; min-width: 0; }
+.fb20-log-r .dotc { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: var(--dim); align-self: center; }
+.fb20-log-r .dotc.ok { background: var(--ok); }
+.fb20-log-r .dotc.crit { background: var(--crit); }
+.fb20-log-w { flex: 0 0 auto; color: var(--dim); font-variant-numeric: tabular-nums; }
+.fb20-log-m { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .fb20-tags { margin-left: 42px; }
+  .fb20-log-r { flex-wrap: wrap; row-gap: 2px; }
+  .fb20-log-m { flex: 1 1 100%; padding-left: 18px; }
+}
 .preview13 { max-height: 46vh; overflow: auto; margin: 10px 0 14px; }
 .preview13 .item { display: flex; align-items: flex-start; gap: 12px; }
 .preview13 .item > div { flex: 1 1 auto; min-width: 0; }

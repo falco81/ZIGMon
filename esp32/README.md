@@ -1255,6 +1255,22 @@ entities (and a button by pressing it). ZIGMon sees each rule as a switch (on = 
 
 CLI: `localrules info`, `localrules on|off`, `localrules run <id>`, `localrules enable|disable <id>`.
 
+### Fallback rules from ZIGMon (PROTOCOL.md section 20)
+
+The same idea without setting anything up here: in ZIGMon, open the gateway (Settings → Devices → ESP32 gateways → the
+gateway → **Fallback**) and switch on **Fallback rules from ZIGMon** (off by default). ZIGMon then picks those of its own
+rules and button bindings that this gateway can run by itself - one of *its* buttons or sensors switching one of *its*
+outputs or lamps, or a Shelly plug on your network (over its local HTTP API, Gen1 and Gen2+) - and sends them, signed. It
+sends them again whenever you change one. ZIGMon's page lists what runs on the gateway and what could not be translated,
+and why (a Zigbee device only ZIGMon's coordinator reaches, a plug with a password - its password is never given to the
+gateway -, a clock window, a second condition, a scene...). Nothing is approximated: a rule either keeps its meaning
+(on / off / toggle, "then wait" - called off if the reason goes away -, the cooldown) or stays with ZIGMon.
+
+They run **only while ZIGMon is offline** - no signed request from it for 60 s - and stop the moment ZIGMon is back;
+ZIGMon then reads what they did, writes it into its events and reads the plugs they switched again. While ZIGMon is
+online they cost nothing but a counter checked twice a second. At most 32; kept in NVS (never in a backup), forgotten on
+unpair. The Local rules page shows them read-only under your own rules, which they never touch.
+
 ### What these need of the hardware
 
 Verified natively (esp32/tests/test_generic.cpp): the drivers' maths against the datasheets' worked examples

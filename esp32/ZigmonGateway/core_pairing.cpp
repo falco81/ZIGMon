@@ -9,6 +9,7 @@
 #include "core_crypto.h"
 #include "core_json.h"
 #include "core_known.h"
+#include "core_fallback.h"
 #include "mod_wifisniff.h"
 #include "core_log.h"
 #include "core_sys.h"
@@ -40,6 +41,7 @@ void unpair(const char* why) {
   config::clearPairing();
   known::forget();   // (PROTOCOL.md 11.11) what that ZIGMon had
   wifisniffOwnForget();   // (PROTOCOL.md 18.5) the network that ZIGMon described
+  fallback::forget();     // (PROTOCOL.md 20) the fallback rules that ZIGMon sent
   LOGW("pair", "ZIGMon forgotten (%s)", why);
 }
 

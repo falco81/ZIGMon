@@ -6568,6 +6568,43 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-sh-row .t{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px} .esp-sh-row .t span{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
   .esp-sh-row > .btn{flex:0 0 auto}
   .esp-sh-row.danger{border-color:rgba(248,81,73,.35);background:var(--crit-bg)}
+  /* (esp32 PROTOCOL.md 20) the gateway's fallback rules from ZIGMon */
+  .esp-fb-switch .t b{font-size:14px}
+  .esp-fb-state{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;
+    white-space:nowrap;border:1px solid var(--line);background:var(--panel);color:var(--tx-mut)}
+  .esp-fb-state::before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.85}
+  .esp-fb-state.ok{color:var(--ok);background:var(--ok-bg);border-color:rgba(63,185,80,.35)}
+  .esp-fb-state.warn{color:var(--warn);background:var(--warn-bg);border-color:rgba(210,153,34,.35)}
+  .esp-fb-state.busy{color:var(--info);background:var(--info-bg);border-color:rgba(88,166,255,.35)}
+  .esp-fb-state.busy::before{animation:esp-wave 1s infinite}
+  .esp-fb-ctl{flex:0 0 auto;display:flex;align-items:center;gap:12px}
+  .esp-fb-sw{flex:0 0 auto}
+  .esp-fb-empty > div{display:flex;flex-direction:column;gap:3px;min-width:0} .esp-fb-empty b{color:var(--tx);font-size:14px}
+  .esp-fb-empty span{line-height:1.5}
+  .esp-fb-note{padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);font-size:13px;color:var(--tx-dim);line-height:1.5}
+  .esp-fb-note.warn{border-color:rgba(210,153,34,.4);background:var(--warn-bg)} .esp-fb-note.warn b{color:var(--warn)}
+  .esp-fb-list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;background:var(--panel2);overflow:hidden;min-width:0}
+  .esp-fb-item{display:flex;align-items:center;gap:12px;padding:11px 14px;min-width:0}
+  .esp-fb-item.skip{align-items:flex-start}
+  .esp-fb-item + .esp-fb-item{border-top:1px solid var(--line)}
+  .esp-fb-ic{flex:0 0 auto;width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center}
+  .esp-fb-item.skip .esp-fb-ic{margin-top:-2px}
+  .esp-fb-ic.ok{background:var(--ok-bg);color:var(--ok)} .esp-fb-ic.skip{background:rgba(139,148,158,.12);color:var(--tx-mut)}
+  .esp-fb-t{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px}
+  .esp-fb-top{display:flex;align-items:baseline;gap:8px;min-width:0}
+  .esp-fb-kind{flex:0 0 auto;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--tx-mut)}
+  .esp-fb-name{font-size:13.5px;font-weight:600;color:var(--tx);min-width:0;overflow-wrap:anywhere}
+  .esp-fb-why{font-size:12.5px;color:var(--tx-dim);line-height:1.45;overflow-wrap:anywhere}
+  .esp-fb-n{flex:0 0 auto;align-self:center;font-size:12px;font-weight:600;color:var(--tx-dim);padding:2px 9px;border-radius:999px;border:1px solid var(--line)}
+  .esp-fb-more{border:1px solid var(--line);border-radius:12px;background:var(--panel2)}
+  .esp-fb-more > summary{cursor:pointer;padding:11px 14px;font-size:13px;font-weight:600;color:var(--tx-dim);list-style-position:inside}
+  .esp-fb-more[open] > summary{border-bottom:1px solid var(--line)}
+  .esp-fb-more .esp-fb-list{border:0;border-radius:0;background:transparent;max-height:420px;overflow-y:auto}
+  @media (max-width:760px){
+    .esp-fb-ctl{flex:1 1 100%;justify-content:space-between}
+    .esp-fb-item{padding:10px 12px;gap:10px}
+    .esp-fb-top{flex-direction:column;gap:1px}
+  }
   .esp-r2-noise{display:flex;gap:6px;align-items:flex-end;height:96px;padding:12px 14px 8px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);max-width:760px}
   .esp-r2-noise .c{flex:1 1 0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;min-width:0;height:100%}
   .esp-r2-noise i{display:block;width:72%;border-radius:3px}
@@ -44640,7 +44677,7 @@ var ESP_R2_WORDS = {ready: 'ZIGMon radio', foreign: 'another firmware (install Z
 var ESP_RMODE_TAG = {running: 'runs', assumed: 'assumed running', needs_image: 'needs its image', bootloader: 'bootloader only',
   no_answer: 'not answering', starting: 'starting', off: 'module off'};
 var ESP_GW_SECS = [['overview', 'Overview', 'chip'], ['firmware', 'Firmware', 'layers'], ['radio', 'Radio', 'radio'],
-  ['modules', 'Modules', 'mods'], ['address', 'Address & key', 'key'], ['advanced', 'Advanced', 'gear']];
+  ['modules', 'Modules', 'mods'], ['fallback', 'Fallback', 'fallback'], ['address', 'Address & key', 'key'], ['advanced', 'Advanced', 'gear']];
 ESP.view = {q: '', f: 'all', board: '', radio: '', dense: null};
 try { ESP.view.dense = localStorage.getItem('zigmon.espDense') || null; } catch (e) { /* a private window: tiles or the list by their number */ }
 function drawEsp() {
@@ -45162,6 +45199,7 @@ function espSheetDraw(fresh) {
   add('firmware', function (sec) { espShFirmware(sec, g); });
   add('radio', function (sec) { espShRadio(sec, g); });
   add('modules', function (sec) { espShModules(sec, g); });
+  add('fallback', function (sec) { espShFallback(sec, g); });   // (esp32 PROTOCOL.md 20)
   add('address', function (sec) { espShAddress(sec, g); });
   add('advanced', function (sec) { espShAdvanced(sec, g); });
   main.appendChild(body);
@@ -45470,6 +45508,124 @@ function espModPanel(g, m, gwOn) {
     p.appendChild(more);
   }
   return p;
+}
+/* (esp32 PROTOCOL.md 20) Fallback rules from ZIGMon: the basics on the gateway itself while ZIGMon is down. Off by
+   default per gateway; on, ZIGMon translates its own rules and buttons that the gateway can run by itself and keeps
+   them in sync. The section says how many are on the gateway, when they were sent, and what could not be translated
+   and why - this gateway's own first, the rest (Zigbee, other gateways) folded away. */
+ESP_SVG.fallback = '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5"/><path d="M6 6l3.5 3.5M18 6l-3.5 3.5M6 18l3.5-3.5M18 18l-3.5-3.5"/>';
+function espFbState(g) {
+  var f = g.fallback || {};
+  if (!f.on) return ['', 'Off'];
+  if (!f.fits) return ['warn', 'Needs newer firmware'];
+  if (f.api === false) return ['warn', 'Not taken by the gateway'];
+  if (f.error) return ['warn', 'Not sent'];
+  if (f.in_sync) return f.n ? ['ok', 'In sync'] : ['ok', 'Nothing to run'];
+  return ['busy', 'Sending…'];
+}
+function espFbList(items, many) {
+  var list = el('div', 'esp-fb-list');
+  items.forEach(function (x) {
+    var r = el('div', 'esp-fb-item' + (x.why ? ' skip' : ''));
+    var ic = el('span', 'esp-fb-ic ' + (x.why ? 'skip' : 'ok'));
+    ic.innerHTML = espSvg(x.why ? 'close' : 'check', 15);
+    r.appendChild(ic);
+    var t = el('div', 'esp-fb-t');
+    var top = el('div', 'esp-fb-top');
+    top.appendChild(el('span', 'esp-fb-kind', x.kind === 'button' ? 'Button' : 'Rule'));
+    top.appendChild(el('b', 'esp-fb-name', x.label));
+    t.appendChild(top);
+    if (x.why) t.appendChild(el('span', 'esp-fb-why', cap1(x.why)));
+    r.appendChild(t);
+    if (!x.why && x.n > 1) r.appendChild(el('span', 'esp-fb-n', x.n + ' rules'));
+    list.appendChild(r);
+  });
+  if (many) list.classList.add('many');
+  return list;
+}
+function cap1(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
+function espShFallback(sec, g) {
+  var f = g.fallback || {on: false};
+  espShHead(sec, 'Fallback rules from ZIGMon', 'While ZIGMon is down, the gateway runs the basics itself: its own buttons and '
+    + 'sensors switching its own outputs and the Shelly plugs on your network. Translated automatically from your rules '
+    + 'and buttons - nothing to set up on the gateway.');
+  var row = el('div', 'esp-sh-row esp-fb-switch');
+  var t = el('div', 't');
+  t.appendChild(el('b', '', 'Fallback rules from ZIGMon'));
+  t.appendChild(el('span', '', 'They start after ' + (f.grace_s || 60) + ' s without ZIGMon and stop the moment it is back. '
+    + 'What they did is reported here when ZIGMon returns.'));
+  row.appendChild(t);
+  var st = espFbState(g);
+  var ctl = el('div', 'esp-fb-ctl');
+  ctl.appendChild(el('span', 'esp-fb-state ' + st[0], st[1]));
+  var sw = makeSwitch(!!f.on, function (on, box) {
+    box.disabled = true;
+    espAsk({action: 'fallback', id: g.id, on: on}, null).then(function (r) { toast(r.message, true); loadEsp(true); },
+      function (x) { box.checked = !on; box.disabled = false; zoops(x); });
+  }, {disabled: !g.enabled || g.cert_bad, title: 'Fallback rules from ZIGMon on ' + g.name});
+  sw.classList.add('esp-fb-sw');
+  ctl.appendChild(sw);
+  row.appendChild(ctl);
+  sec.appendChild(row);
+  if (!f.on) {
+    var off = el('div', 'esp-sh-empty esp-fb-empty');
+    off.innerHTML = espSvg('fallback', 26);
+    var ot = el('div', '');
+    ot.appendChild(el('b', '', 'Off for this gateway'));
+    ot.appendChild(el('span', '', 'Switch it on and ZIGMon picks the rules and buttons this gateway can run on its own, '
+      + 'sends them, and keeps them up to date whenever you change one.'));
+    off.appendChild(ot);
+    sec.appendChild(off);
+    return;
+  }
+  if (!f.fits) {
+    var old = el('div', 'esp-fb-note warn');
+    old.appendChild(el('b', '', 'This gateway’s firmware does not take fallback rules yet.'));
+    old.appendChild(el('span', '', ' Update it (Firmware) - they are sent as soon as it says it can take them.'));
+    sec.appendChild(old);
+  } else if (f.error) {
+    var er = el('div', 'esp-fb-note warn');
+    er.appendChild(el('b', '', 'Not sent: '));
+    er.appendChild(el('span', '', f.error + ' - tried again shortly.'));
+    sec.appendChild(er);
+  } else if (f.stored === false) {
+    var ram = el('div', 'esp-fb-note warn');
+    ram.appendChild(el('b', '', 'Kept in the gateway’s memory only.'));
+    ram.appendChild(el('span', '', ' Its settings storage is full, so they are gone after a restart until ZIGMon sends them again.'));
+    sec.appendChild(ram);
+  }
+  var tr = f.translated || [], sk = f.skipped || [];
+  var mine = sk.filter(function (x) { return x.here; }), rest = sk.filter(function (x) { return !x.here; });
+  sec.appendChild(espShFacts([
+    ['On the gateway', (f.in_sync && isNum(f.synced) ? f.synced : isNum(f.n) ? f.n : 0) + ' of ' + (f.most || 32) + ' rules', f.in_sync ? 'ok' : ''],
+    ['Last sync', f.at ? ago(f.at) : 'not yet', f.at ? '' : 'warn'],
+    ['Translated', tr.length + (tr.length === 1 ? ' rule or button' : ' rules and buttons')],
+    ['Not translated', String(mine.length + rest.length), mine.length ? 'warn' : '']
+  ]));
+  espShHead(sec, 'Runs on the gateway', 'Translated with the same meaning: on, off or toggle, a wait before acting (called off if '
+    + 'the reason goes away), the cooldown.');
+  if (tr.length) sec.appendChild(espFbList(tr));
+  else {
+    var none = el('div', 'esp-sh-empty esp-fb-empty');
+    none.innerHTML = espSvg('fallback', 26);
+    var nt = el('div', '');
+    nt.appendChild(el('b', '', 'Nothing this gateway can run on its own yet'));
+    nt.appendChild(el('span', '', 'Bind one of its buttons to a plug or one of its outputs in Buttons, or write a rule on one of its '
+      + 'sensors - it appears here by itself.'));
+    none.appendChild(nt);
+    sec.appendChild(none);
+  }
+  if (mine.length) {
+    espShHead(sec, 'Not translated', 'These involve this gateway but need ZIGMon - left to it rather than run with a different meaning.');
+    sec.appendChild(espFbList(mine));
+  }
+  if (rest.length) {
+    var d = el('details', 'esp-fb-more');
+    d.appendChild(el('summary', '', rest.length + (rest.length === 1 ? ' other rule needs' : ' other rules and buttons need')
+      + ' ZIGMon (Zigbee devices, other gateways)'));
+    d.appendChild(espFbList(rest, true));
+    sec.appendChild(d);
+  }
 }
 function espShAddress(sec, g) {
   espShHead(sec, 'Address', 'Where ZIGMon reaches it, over HTTPS pinned to the certificate it was paired with.');

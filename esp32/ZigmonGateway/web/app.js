@@ -6809,7 +6809,77 @@
     // (the names of the entities arrive once: the rows are drawn again with them, the rest of the page stays)
     for (const r of rules) list.appendChild(liveSlot13(ctx, () => ({ key: liveKey13(ctx, 'localrules.' + r.id) + '|' + (ctx.ents ? ctx.ents.length : -1), el: ruleRow13(ctx, r, ctx.ents || [], on) })));
     ctx.cards.appendChild(list);
+    // (PROTOCOL.md 20) the fallback rules ZIGMon sent: read-only, apart from the user's own
+    const fb = st.from_zigmon;
+    if (fb) {
+      const box = h('div.fb20');
+      ctx.cards.appendChild(box);
+      const drawFb = () => { clear(box); add(box, fallbackView(fb, ctx.ents || [])); };
+      drawFb();
+      ctx.live13.push(drawFb);
+    }
     if (!ctx.ents) rulesLoad(ctx).then(() => { if (ctx.token === S.pageToken) for (const p of ctx.live13 || []) p(); });
+  }
+  // ---- (PROTOCOL.md 20) Fallback rules from ZIGMon: what ZIGMon translated for this gateway, read-only -----------------
+  const FB_PRESS = { press: 'single press', double_press: 'double press', triple_press: 'triple press', long_press: 'long press', hold_press: 'hold' };
+  const FB_OPS = { '>=': '≥', '<=': '≤', '==': '=', '!=': '≠', '>': '>', '<': '<' };
+  const fbSpan = (s) => (s % 3600 === 0 ? s / 3600 + ' h' : s % 60 === 0 ? s / 60 + ' min' : s + ' s');
+  // [when, then] in words: "Doorbell button: double press", "toggle Shelly plug 192.0.2.31"
+  function fallbackWords(r, ents) {
+    const nm = (id) => { const e = ents.find((x) => x.id === id); return e ? e.name : id || '?'; };
+    const src = ents.find((x) => x.id === r.src) || {};
+    const yesNo = r.on === 'cond' && !r.attr && r.op === '==' && (r.value === 0 || r.value === 1) && ['binary_sensor', 'switch', 'light'].includes(src.type);
+    const BIN = { door: ['opens', 'closes'], window: ['opens', 'closes'], garage_door: ['opens', 'closes'], opening: ['opens', 'closes'],
+      motion: ['sees motion', 'is clear'], occupancy: ['sees somebody', 'is clear'], moisture: ['gets wet', 'is dry'] };
+    const when = r.on === 'press'
+      ? nm(r.src) + ': ' + (r.press ? FB_PRESS[r.press] || r.press.replace(/_/g, ' ') : 'any press')
+      : yesNo ? nm(r.src) + ' ' + (BIN[src.device_class] || ['turns on', 'turns off'])[r.value === 1 ? 0 : 1]
+        : nm(r.src) + (r.attr ? ' ' + r.attr : '') + ' becomes ' + (FB_OPS[r.op] || r.op) + ' ' + r.value;
+    const t = r.target || {};
+    const what = t.shelly ? 'Shelly plug ' + t.shelly + (t.ch ? ' (switch ' + t.ch + ')' : '') : nm(t.entity);
+    return [when, (r.do === 'toggle' ? 'toggle ' : 'switch ' + r.do + ' ') + what];
+  }
+  function fallbackView(fb, ents) {
+    const rules = fb.rules || [];
+    const state = rules.length ? (fb.active ? badge('Running: ZIGMon is offline', 'warn') : badge('Standing by', 'ok')) : badge('None', 'plain');
+    const card = h('div.card.fb20-card', h('h2', icon('cloud'), h('span.fb20-h', 'Fallback rules from ZIGMon'), h('span.right', state)));
+    if (!rules.length) {
+      add(card, h('div.empty.fb20-empty', icon('cloud'), h('div.fb20-empty-t', 'None from ZIGMon'),
+        h('div', fb.paired ? 'Switch on “Fallback rules from ZIGMon” for this gateway in ZIGMon (its Fallback section). ZIGMon then sends the rules and buttons this gateway can run on its own, and keeps them up to date.'
+          : 'Pair this gateway with ZIGMon first: it sends them once “Fallback rules from ZIGMon” is on for it.')));
+      return [card];
+    }
+    add(card, h('div.help.fb20-help', 'Made by ZIGMon from its own rules and buttons - read-only here, change them in ZIGMon. They run only after ZIGMon has been unreachable for '
+      + fbSpan(fb.grace_s || 60) + ' and stop the moment it is back. Your own rules above are not touched.'));
+    if (fb.stored === false) add(card, banner('warn', 'warn', h('b', 'In memory only. '), 'The settings storage is full: after a restart they are gone until ZIGMon sends them again.'));
+    add(card, h('div.fb20-meta',
+      h('span', h('b', rules.length + ' of ' + (fb.max || 32)), ' rules'),
+      h('span', 'received ', h('b', fb.received_at ? fmtWhen13(fb.received_at) : 'since this start')),
+      h('span', 'ZIGMon away ', h('b', (fb.outages || 0) + '×'), ' since this start')));
+    const list = h('div.list.fb20-list');
+    for (const r of rules) {
+      const tags = [];
+      if (r.wait_s) tags.push(badge('waits ' + fbSpan(r.wait_s), 'info'));
+      if (r.cooldown_s) tags.push(badge('cooldown ' + fbSpan(r.cooldown_s), 'plain'));
+      if ((r.target || {}).shelly) tags.push(badge('over the LAN', 'plain'));
+      const w = fallbackWords(r, ents);
+      list.appendChild(h('div.item.fb20-item', h('span.fb20-ic', icon(r.on === 'press' ? 'bolt' : 'gauge')),
+        h('div.fb20-t', h('div.t', w[0]), h('div.s', h('span.fb20-then', '→ '), w[1])),
+        tags.length ? h('div.fb20-tags', tags) : null));
+    }
+    add(card, list);
+    const fired = fb.fired || [];
+    if (fired.length) {
+      add(card, h('div.fb20-log', h('div.fb20-log-h', 'Done while ZIGMon was away'),
+        fired.slice().reverse().map((f) => h('div.fb20-log-r', h('span', { class: 'dotc ' + (f.ok ? 'ok' : 'crit') }),
+          h('span.fb20-log-w', (f.at ? fmtWhen13(f.at) : 'before the clock was set')),
+          h('span.fb20-log-m', (() => {
+            const r = rules.find((x) => x.id === f.rule);
+            const w = r ? fallbackWords(r, ents) : [f.name, f.do + ' ' + f.target];
+            return w[0] + ' → ' + w[1] + (f.ok ? '' : ': ' + (f.msg || 'failed'));
+          })())))));
+    }
+    return [card];
   }
   // One rule's row: its switch and how often it fired follow the state of localrules.<id> (attrs count, fired_at).
   function ruleRow13(ctx, r0, ents, on) {

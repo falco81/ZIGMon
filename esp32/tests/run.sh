@@ -13,6 +13,7 @@
 #     (1.3.2) tests/test_console.cpp: the web console's rules, its capture and gate (PROTOCOL.md 11.12).
 #     (1.3) tests/test_generic.cpp: the I2C sensor drivers, 1-Wire, GPIO, the Wi-Fi networks, the backup,
 #     local rules and safe mode.
+#     tests/test_fallback.cpp: the fallback rules from ZIGMon (PROTOCOL.md 20).
 #     (EFR32) tests/test_efr32.cpp: the EFR32 second radio - the ESP32's protocol code against the EFR32
 #     firmware's own (efr32/src, compiled for x86), XMODEM-CRC against a simulated Gecko bootloader, the
 #     banner, the EZSP/ASH and HDLC detection, .gbl checks, the spectrum, the Light remotes' EFR32 backend;
@@ -76,6 +77,12 @@ done
   "$here/test_announce.cpp" "$here/shim_crypto.cpp" "$sketch/core_announce_logic.cpp" "$sketch/core_proto.cpp" \
   "$sketch/core_util.cpp" "$sketch/core_crypto_portable.cpp" -o "$out/unit_announce"
 "$out/unit_announce"
+# (PROTOCOL.md 20) the fallback rules from ZIGMon: the check, the stored set, offline with the grace, the hand-over,
+# presses, readings, "then wait", the cooldown, the Shelly requests, the log, never in a backup
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -I"$here" \
+  "$here/test_fallback.cpp" "$sketch/fallback_logic.cpp" "$sketch/backup_logic.cpp" "$here/shim_crypto.cpp" \
+  "$sketch/core_crypto_portable.cpp" "$sketch/core_util.cpp" "$sketch/core_board.cpp" "$sketch/led_logic.cpp" -o "$out/unit_fallback"
+"$out/unit_fallback"
 # (1.1.0) updates from GitHub: Ed25519 against OpenSSL's signatures, firmware.json, the URL, versions
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_ghupdate.cpp" "$sketch/core_ed25519.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" \
