@@ -241,6 +241,39 @@ every card in the stack is simpler, and is what was asked for.
   "Test alert" at once, whatever it watches, pauses or mutes (an event of kind
   `test`, device `zigmon-test`, sent to that key only).
 
+## At a glance in the tray, and security alerts
+
+Needs ZIGMon 5.63 or newer and the administrator's permission for this
+computer's key: **Overview in the tray** in Settings → Messages → Desktop app
+(the key's Edit, or the **Tray** switch on its row). It is **off** for every key
+until it is switched on. Without it the menu has no such section at all.
+
+* **The menu shows the house at a glance**, at the top: **Power now** (what the
+  metered sockets and lights draw, how many of them are on, and a small line of
+  the last hour), **Low batteries** (how many are at or below ZIGMon's battery
+  warning line, *Battery warning* in its settings - 30 % as it comes - and the five
+  lowest), **Offline** (how many devices ZIGMon calls offline - reported offline,
+  silent for longer than its *stale* line, or never heard - and five of them,
+  the longest gone first) and **Alerts** (the standing alerts, newest first, with
+  their colour and age). A group with nothing to report says so in green ("All
+  online"). Each row opens its page in ZIGMon: Plugs, Devices, or that
+  alert on the dashboard.
+* **No extra traffic, no waiting.** The overview comes with the `hello` the app
+  already asks when the menu opens and every two minutes - there is no request
+  of its own and no faster poll. The menu opens at once with what the app holds
+  ("Updated 2 min ago") and redraws when the fresh answer comes.
+* **Security alerts as cards** - with the same permission, each new standing
+  alert of ZIGMon's (an **evil twin** of your Wi-Fi seen by an ESP32 gateway's
+  sniffer, a deauthentication attack, any critical alert) pops up as a red card
+  with a **Show** button that opens exactly that alert on the dashboard
+  (`#alerts/<id>`: the page shows it first in the alert band and marks it). An
+  evil twin is always shown as critical. Alerts paused: it waits on the dashboard.
+  The same alert raised again while it stands does not pop up twice.
+* **Names only.** No IP, MAC or Zigbee address is sent (ZIGMon scrubs the alert
+  words too), and the Show link can only open the dashboard address set in
+  Connection: a link from the server is kept only when it is a `#...` or `/...`
+  place on it, never a whole address.
+
 ## TV remote (1.4.4)
 
 Needs ZIGMon 5.62 or newer and the administrator's permission for this
@@ -467,7 +500,9 @@ rows of the tray menu do.
 * Answers are size-limited (2 MB), JSON is validated field by field, and every
   name from the server is cleaned (control and bidi characters removed) and
   shown as plain text only.
-* "Open ZIGMon" opens only the validated dashboard address.
+* "Open ZIGMon" opens only the validated dashboard address; the overview's rows
+  and an alert's **Show** open only places on it (`#...`, `/...`), never an address
+  the server names.
 * SMS (1.4.0): with the administrator's permission the key may also read
   ZIGMon's SMS log, read the contacts and send SMS (ZIGMon's own limits and
   queue apply, and its log names the app). SMS text is cleaned like every
@@ -503,6 +538,14 @@ backspace, back_word, ok_word}, `apps`, `note`) and `POST do=tv-do` with
 `{"id", "action": "key"|"media"|"power"|"volume"|"channel"|"app"|"text", "value", "enter"}`
 (→ `/api/notifier/tv/do`; 403 without the permission, 404 for a TV the key may
 not use, 409 with ZIGMon's words when the TV did not take it, 429 past the limits).
+1.4.7 adds (ZIGMon 5.63, a key granted "Overview in the tray"): `hello.overview`
+{at, power: {w, on, metered, history: [[ts, w], ...]} | null, batteries: {count,
+below, devices: [{name, pct}]}, offline: {count, devices: [{name, at}]}, alerts:
+{count, items: [{text, level, at, link}]}} - at most five devices or alerts each,
+names only; absent without the permission. Events of kind `alert` (device
+`zigmon-alert`, key the alert's kind, e.g. `evil_twin`) carry `alert` {id, level,
+kind, title, text, link}, `link` being `#alerts/<id>` (ZIGMon's `alert_link`).
+An older app ignores both.
 The app long-polls `wait` (the server holds it up to 25 s; the client gives up at
 60 s), continues from each answer's `seq`, re-reads `sensors` on `reset` or a new
 `boot`, backs off 1, 2, 4 ... 60 s on errors, waits at least a minute on 429, and

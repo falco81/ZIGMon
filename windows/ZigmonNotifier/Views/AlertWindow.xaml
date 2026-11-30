@@ -63,6 +63,9 @@
                                    TextTrimming="CharacterEllipsis" />
                         <TextBlock x:Name="Meta" FontSize="12.5" Foreground="{StaticResource TextDimBrush}" Margin="0,2,0,0"
                                    TextTrimming="CharacterEllipsis" />
+                        <!-- (1.4.7) a standing alert's own words, up to three lines -->
+                        <TextBlock x:Name="AlertText" FontSize="12.5" Foreground="{StaticResource TextBrush}" Margin="0,6,0,0"
+                                   TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="52" Visibility="Collapsed" />
                     </StackPanel>
 
                     <Button x:Name="CloseButton" Grid.Row="0" Grid.Column="2" Style="{StaticResource IconButton}"
@@ -73,7 +76,7 @@
                         <Button x:Name="OpenButton" Style="{StaticResource PrimaryButton}" Padding="12,6" Click="OnOpen">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE8A7;" />
-                                <TextBlock Text="Open ZIGMon" Margin="7,0,0,0" />
+                                <TextBlock x:Name="OpenWords" Text="Open ZIGMon" Margin="7,0,0,0" />
                             </StackPanel>
                         </Button>
                         <Button x:Name="MuteButton" Style="{StaticResource GhostButton}" Padding="12,6" Margin="8,0,0,0"

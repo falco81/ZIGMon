@@ -165,7 +165,12 @@ internal static class Browser
     public static bool OpenDashboard(string? serverUrl)
     {
         if (!ServerAddress.TryParse(serverUrl, out var a, out _)) return false;
-        var uri = a.DashboardUri;
+        return Open(a.DashboardUri);
+    }
+
+    /// <summary>(1.4.7) An https address (http only to this computer) in the browser - made by AlertLinks from the dashboard's own.</summary>
+    public static bool Open(Uri uri)
+    {
         if (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && ServerAddress.IsLocalHost(uri.Host))) return false;
         try
         {

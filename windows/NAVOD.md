@@ -219,6 +219,36 @@ nastavení pro všechny karty je jednodušší.
   karty (upozornění, SMS) se tím neřídí – drží se monitoru zvoleného v Settings
   → Alerts – a malé otázky (Delete …?) se otevřou nad oknem, ke kterému patří.
 
+## Přehled v nabídce ikony a bezpečnostní upozornění
+
+Potřebuje ZIGMon 5.63 nebo novější a svolení správce pro klíč tohoto počítače:
+**Overview in the tray** v ZIGMonu Settings → Messages → Desktop app (úprava
+klíče, nebo přepínač **Tray** na jeho řádku). Pro každý klíč je **vypnuté**, dokud
+ho správce nezapne. Bez něj v nabídce žádný takový oddíl není.
+
+* **Nabídka ukáže dům na první pohled**, nahoře: **Power now** (kolik právě berou
+  měřené zásuvky a světla, kolik jich je zapnutých, a malá křivka poslední
+  hodiny), **Low batteries** (kolik baterií je na hranici varování ZIGMonu nebo
+  pod ní – *Battery warning*, výchozí 30 % – a pět nejslabších), **Offline** (kolik
+  zařízení ZIGMon považuje za nedostupná – hlášená offline, mlčící déle než jeho
+  hranice, nebo nikdy neslyšená – a pět z nich, nejdéle pryč první) a **Alerts**
+  (trvající upozornění, nejnovější první, s barvou a stářím). Skupina, kde je vše
+  v pořádku, to řekne zeleně („All online“). Každý řádek otevře svou
+  stránku v ZIGMonu: Plugs, Devices, nebo to upozornění na nástěnce.
+* **Žádný provoz navíc, žádné čekání.** Přehled přichází s dotazem `hello`, který
+  aplikace posílá tak jako tak při otevření nabídky a každé dvě minuty. Nabídka
+  se otevře hned s tím, co aplikace má („Updated 2 min ago“), a překreslí se, až
+  přijde čerstvá odpověď.
+* **Bezpečnostní upozornění jako karty** – se stejným svolením se každé nové
+  trvající upozornění ZIGMonu (**zlé dvojče** vaší Wi-Fi, které zachytí sniffer
+  brány ESP32, deautentizační útok, jakékoli kritické upozornění) ukáže jako
+  červená karta s tlačítkem **Show**, které otevře přesně toto upozornění na
+  nástěnce (`#alerts/<id>`). Zlé dvojče je vždy kritické. Při pozastavených
+  upozorněních počká na nástěnce; totéž upozornění podruhé nevyskočí.
+* **Jen jména.** Žádná IP, MAC ani adresa Zigbee; odkaz Show otevře jen adresu
+  nástěnky nastavenou v Connection – odkaz od serveru se vezme jen jako místo na
+  ní (`#…`, `/…`), nikdy celá adresa.
+
 ## Dálkový ovladač TV (od verze 1.4.4)
 
 Potřebuje ZIGMon 5.62 nebo novější a svolení správce pro klíč tohoto počítače:
