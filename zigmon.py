@@ -24806,6 +24806,32 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         on = all(known) and (any(flips) if flips else True)
         return on, sum(1 for k in known if k) + sum(1 for f in flips if f), len(known) + len(flips)
 
+    def _deck_scene_power(self, sc):
+        """(for Stream Deck 1.3.5) [item id, watts or None] for every socket and Zigbee switch a scene
+        switches - whatever it does to it. Kept as the state's private _power: each deck is told only
+        the sum of those it may see (deck_state_view), as power_w. A Zigbee device's watts are counted
+        once, under its first switch."""
+        out, seen, devices = [], set(), set()
+        for a in sc.get('actions') or []:
+            if not isinstance(a, dict):
+                continue
+            for t in self._binding_targets(str(a.get('target') or '')):
+                if t[0] == 'plug':
+                    iid = t[1].name
+                    flat = t[1].flat or (self.live.get(t[1].device_id) or {}).get('payload') or {}
+                    w = numeric(flat.get('switch.apower')) if 'switch.apower' in flat else None
+                elif t[0] == 'zb' and self.ZB_STATE_RE.match(t[2]):
+                    iid = 'zb:%s:%s' % (t[1], t[2])
+                    w = None if t[1] in devices else self.latest_value(t[1], 'power')
+                    devices.add(t[1])
+                else:
+                    continue
+                if iid in seen:
+                    continue
+                seen.add(iid)
+                out.append([iid, w])
+        return out[:200]
+
     def _deck_house_items(self, rooms):
         """Everything but the Zigbee targets and the readings: sockets, heating, scenes and the rest."""
         out = []
@@ -24887,10 +24913,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                     on, same, members = self._deck_scene_state(sc)
                 except Exception:                            # noqa: BLE001
                     on, same, members = None, 0, 0
+                try:
+                    power = self._deck_scene_power(sc)       # (for Stream Deck 1.3.5) its devices' watts
+                except Exception:                            # noqa: BLE001
+                    power = []
                 add('scene:%s' % sc['id'], str(sc.get('name') or sc['id']), 'scene', 'scene', 'scenes',
                     ['run', 'toggle', 'on', 'off'], on=on,
                     vtext=None if on is None else ('on' if on else 'off'),
-                    extra={'members': members, 'as_set': same},
+                    extra={'members': members, 'as_set': same, '_power': power},
                     online=sc.get('enabled', True) is not False)
         for sq in self.sequences() or []:
             if sq.get('id'):
@@ -26228,13 +26258,23 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
 
     @classmethod
     def deck_state_view(cls, item_id, state, visible_ids=None):
-        """A state as one deck is shown it: of a room's items only how many it may see."""
+        """A state as one deck is shown it: of a room's items only how many it may see; (for Stream Deck
+        1.3.5) of a scene's devices only the watts of those it may see, summed as power_w (None when
+        none of them says)."""
         out = dict(state)
         attrs = out.get('attrs')
         if isinstance(attrs, dict) and '_members' in attrs:
             attrs = dict(attrs)
             attrs.pop('_members', None)
             attrs['members_n'] = len(cls.deck_members(state, visible_ids) or [])
+            out['attrs'] = attrs
+        if isinstance(attrs, dict) and '_power' in attrs:
+            attrs = dict(attrs)
+            got = attrs.pop('_power', None)
+            watts = [w for m, w in (got if isinstance(got, list) else [])
+                     if (visible_ids is None or m in visible_ids)
+                     and isinstance(w, (int, float)) and not isinstance(w, bool)]
+            attrs['power_w'] = round(sum(watts), 1) if watts else None
             out['attrs'] = attrs
         return out
 
@@ -26666,7 +26706,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             if flips and ((action == 'on' and on is True) or (action == 'off' and on is False)):
                 # (5.59.6) already as asked: running a toggling scene now would undo it
                 now = next((it for it in self.deck_items() if it['id'] == iid), item)
-                return 200, {'ok': True, 'said': '%s is already %s' % (item['name'], action), 'state': dict(now['state'])}
+                seen = {x['id'] for x in self.deck_shown(caps, True)}     # (1.3.5) as every state is shown
+                return 200, {'ok': True, 'said': '%s is already %s' % (item['name'], action),
+                             'state': self.deck_state_view(iid, now['state'], seen)}
             if flips and not any(want for _, want in self._deck_scene_members(sc)):
                 # (5.59.6) a scene that toggles: toggle, on (from off) and off (from on) all run it, as its button does
                 do, words = 'on', 'ran %s' % item['name']
@@ -26716,7 +26758,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             t.daemon = True
             t.start()
         now = next((it for it in self.deck_items() if it['id'] == iid), item)
-        return 200, {'ok': True, 'said': said, 'state': dict(now['state'])}
+        seen = {x['id'] for x in self.deck_shown(caps, True)}     # (for Stream Deck 1.3.5) as every state is shown
+        return 200, {'ok': True, 'said': said, 'state': self.deck_state_view(iid, now['state'], seen)}
 
     # -- (5.59.4) what the summaries do --
     def _deck_timer_cancel(self, target):
@@ -39807,6 +39850,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         device that is happiest with one, which is how a box comes to answer
         429. One read per box per burst is plenty: it carries every socket."""
         host = str((p.cfg or {}).get('host') or p.name)
+        switched_at = float(getattr(p, 'output_at', 0) or 0)
         with self._confirm_guard:
             due = self._confirm_due.get(host, 0.0)
             if time.time() < due:
@@ -39824,8 +39868,40 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             with self._confirm_guard:
                 self._confirm_due[host] = time.time() + 1.5
             self.poll_plug(p, force=True)
+            self._settle_poll(p, host, switched_at)
         except Exception as e:
             log('%s: confirming poll failed: %s' % (p.name, e), 'debug')
+
+    # How long after its relay a socket's meter says the new load (a Shelly measures over about a second).
+    PLUG_SETTLE_S = 2.0
+
+    def _settle_poll(self, p, host, switched_at):
+        """One more read of the box, once its meter has caught up with its relay
+        (after 5.62.1, for Stream Deck 1.3.5).
+
+        The confirming read goes a third of a second after the switch: the relay is
+        right by then, the watts are not - a Shelly's meter measures over about a
+        second, so a lamp just switched on still read 0 W (and one just switched
+        off its old watts). Nothing read it again until the next round of polls,
+        plug_poll_interval (15 s) later, and the dashboard and the Stream Deck key
+        showed a lit lamp at "0 W" all that while. So when what the read says does
+        not fit the relay - on at nothing, or off and still drawing - the box is
+        read once more, PLUG_SETTLE_S after the switch. Never more than that one:
+        no read at all when the watts already fit, or the socket says none, or it
+        was switched again meanwhile (that switch has its own reads)."""
+        w = numeric((p.flat or {}).get('switch.apower'))
+        if w is None or p.output not in (0, 1) or (w >= 0.5) == (p.output == 1):
+            return
+        wait = switched_at + self.PLUG_SETTLE_S - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        waited = 0.0
+        while ShellyRPC.commanding(host, 1.1) and waited < 4.0:
+            time.sleep(0.1)
+            waited += 0.1
+        if float(getattr(p, 'output_at', 0) or 0) != switched_at:
+            return
+        self.poll_plug(p, force=True)
 
     ACL_FILE = '/etc/mosquitto/acl'
 

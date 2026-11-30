@@ -119,6 +119,15 @@ export const ICONS: Readonly<Record<string, string>> = {
   forward: '<path d="M12.5 6.5 19 12l-6.5 5.5zM4.5 6.5 11 12l-6.5 5.5z"/>',
   rec: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3"/>',
   dotKey: '<rect x="4" y="8" width="16" height="8" rx="4"/>',
+  // (1.3.5) more icons a key may be given (glyphs.ts): lamps, a socket strip, a garage, an alarm
+  tableLamp: '<path d="M8.5 3h7l3.5 8.5H5z"/><path d="M12 11.5V19"/><path d="M8 21h8"/>',
+  tableLampOn: '<path d="M8.5 3h7l3.5 8.5H5z"/><path d="M12 11.5V19"/><path d="M8 21h8"/><path d="M7.2 14.2 5.6 16M16.8 14.2l1.6 1.8"/>',
+  ceiling: '<path d="M12 2.5v4"/><path d="M4.5 13.5a7.5 7.5 0 0 1 15 0z"/><path d="M10 16a2 2 0 0 0 4 0"/>',
+  ceilingOn: '<path d="M12 2.5v4"/><path d="M4.5 13.5a7.5 7.5 0 0 1 15 0z"/><path d="M10 16a2 2 0 0 0 4 0"/><path d="M12 19.5v2M6.3 17.2l-1.4 1.7M17.7 17.2l1.4 1.7"/>',
+  ledstrip: '<path d="M2.5 9.5c3.2-3 6.3 3 9.5 0s6.3-3 9.5 0v5c-3.2-3-6.3 3-9.5 0s-6.3-3-9.5 0z"/><path d="M6.8 12h.01M12 12h.01M17.2 12h.01"/>',
+  powerstrip: '<rect x="2" y="8.5" width="17" height="7" rx="2.2"/><circle cx="6.2" cy="12" r="1.3"/><circle cx="10.5" cy="12" r="1.3"/><circle cx="14.8" cy="12" r="1.3"/><path d="M19 12h3"/>',
+  garage: '<path d="M3 20.5V9l9-5 9 5v11.5"/><path d="M7 20.5V12h10v8.5"/><path d="M7 15h10M7 17.8h10"/>',
+  alarm: '<path d="M6.5 17.5V13a5.5 5.5 0 0 1 11 0v4.5"/><path d="M4.5 17.5h15v3h-15z"/><path d="M12 2.5v2.2M4.6 5.6l1.5 1.5M19.4 5.6l-1.5 1.5"/>',
 };
 
 /** The dashboard's icon names (and a few others ZIGMon may send) mapped onto ours. */

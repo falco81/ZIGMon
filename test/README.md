@@ -424,3 +424,17 @@ variant (`efr32/manifests/`, its defines and ranges, built and taken when its
 manifest or SDK changed), the build plan, the release lookup, the PR body, and
 the workflow's triggers (weekly, by hand, a push to the working branch),
 permissions and pinned actions.
+
+## deck_scene_power.py
+
+`PYTHONPATH=. python3 test/deck_scene_power.py < /dev/null` - a scene's power for
+the Stream Deck plugin 1.3.5: the watts of every socket and Zigbee switch a
+scene switches kept privately beside its state, and each deck told only
+`power_w`, the sum over what it may see (None when none of them says).
+
+## plug_settle.py
+
+`PYTHONPATH=. python3 test/plug_settle.py < /dev/null` - the watts after a
+switch: one more read of the box two seconds after it when the confirming read
+(a third of a second after) has watts that do not fit the relay - a lamp on at
+0 W - and no read beyond that one.
