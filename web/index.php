@@ -6525,9 +6525,13 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-sh-nb .n{font-size:11.5px;color:var(--tx-mut);font-weight:600}
   .esp-sh-nb .dot{width:8px;height:8px;border-radius:50%;background:var(--info);flex:0 0 auto}
   .esp-sh-nb .dot.warn{background:var(--warn)} .esp-sh-nb .dot.crit{background:var(--crit)} .esp-sh-nb .dot.busy{animation:esp-wave 1s infinite}
-  .esp-sh-nb:hover{background:var(--panel2);color:var(--tx)}
-  .esp-sh-nb:focus-visible{outline:2px solid var(--info);outline-offset:-2px}
-  .esp-sh-nb.on{background:var(--info-bg);color:var(--info);border-color:rgba(88,166,255,.35)}
+  .esp-sh-nb{position:relative}
+  @media (hover:hover){.esp-sh-nb:hover{background:rgba(255,255,255,.035);color:var(--tx)}}
+  .esp-sh-nb:focus{outline:none}
+  .esp-sh-nb:focus-visible{box-shadow:0 0 0 2px rgba(88,166,255,.55) inset}
+  /* the section shown: filled, with an accent bar - unlike a hover or the keyboard's focus */
+  .esp-sh-nb.on{background:var(--info-bg);color:var(--info);border-color:transparent}
+  .esp-sh-nb.on::before{content:'';position:absolute;left:-10px;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:var(--info)}
   .esp-sh-body{flex:1 1 auto;min-width:0;overflow:auto;overscroll-behavior:contain;padding:20px 28px 32px}
   .esp-sh-sec{display:flex;flex-direction:column;gap:12px;max-width:1320px;min-width:0}
   .esp-sh-sec[hidden]{display:none}
@@ -6611,6 +6615,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     .esp-sh-dz{padding-left:0;border-left:0;gap:6px}
     .esp-sh-main{flex-direction:column}
     .esp-sh-nav{flex:0 0 auto;flex-direction:row;overflow-x:auto;padding:8px 10px;border-right:0;border-bottom:1px solid var(--line);gap:4px;scrollbar-width:none}
+    .esp-sh-nb.on::before{left:12px;right:12px;top:auto;bottom:-6px;width:auto;height:3px;border-radius:3px 3px 0 0}
     .esp-sh-nb{flex:0 0 auto;padding:7px 11px;font-size:13px;gap:7px}
     .esp-sh-body{padding:14px 14px 28px}
     .esp-sh-row{flex-wrap:wrap}
@@ -45067,6 +45072,8 @@ function espSheetSec(sec) {
     var on = b.dataset.sec === sec;
     b.classList.toggle('on', on);
     if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+    // (a phone: the nav is one row that scrolls sideways) the section shown is never half off the edge
+    if (on) try { b.scrollIntoView({block: 'nearest', inline: 'nearest'}); } catch (e) {}
   });
   Array.prototype.forEach.call(s.querySelectorAll('.esp-sh-sec'), function (x) { x.hidden = x.dataset.sec !== sec; });
   var body = s.querySelector('.esp-sh-body');
