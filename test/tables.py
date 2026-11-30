@@ -34,6 +34,10 @@ inner |= {'run', 'key', 'note', 'add'}
 # Apple TV Companion link each fill, read and start their own connection, as
 # the storage reads and a condition takes in theirs
 inner |= {'take', '_reader', '_fill', 'start'}
+# (5.62) a scene's order of sends is done in a class of its own, and a
+# gateway backup and a remote restore each run their work in a function of
+# their own, as the thing commands are done in theirs
+inner |= {'done', 'work'}
 dupes = [n for n, c in Counter(names).items() if c > 1 and n not in inner]
 print('%-16s %3d methods%s' % ('classes', len(names), '' if not dupes else '  <-- defined twice: ' + ', '.join(dupes)))
 if bad or dupes:

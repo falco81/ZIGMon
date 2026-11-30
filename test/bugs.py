@@ -1944,7 +1944,10 @@ print('the tools these logs named are known, and the PHP table knows which versi
 import re as _re
 _src = (Path(__file__).resolve().parent.parent / 'zigmon.py').read_text()
 _noted = set(_re.findall(r"note_anomaly\(\s*[^,]+,\s*'([a-z][a-z-]+)'", _src))
-_noted |= set(_re.findall(r"found\.append\(\(\s*'([a-z][a-z-]+)'", _src))
+# held to the families a log line's kind belongs to: (5.62) the gateway's
+# mDNS search keeps a found list of its own ('hostname', 'mdns'), which are
+# ways an address was found, not anything noted against anyone
+_noted |= set(_re.findall(r"found\.append\(\(\s*'((?:proxy|ids|ntfy|tap)-[a-z-]+)'", _src))
 # ...and the ones chosen into a variable first, which is how the path rules
 # are written: kind = 'proxy-secret-hunt'
 # ...and the ones chosen into a variable first, which is how the path rules

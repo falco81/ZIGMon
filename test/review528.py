@@ -250,7 +250,12 @@ try:
 finally:
     _socket.getaddrinfo = real_gai
 src = (HERE / 'zigmon.py').read_text()
-check('(0.5, 1.0, 1.5, 2.0)' in src, 'a lost Switch.Set is asked again after a whole second')
+# (5.62) the first rung is a second and a half, not half a second (TCP sends a
+# lost segment again by itself in 250-700 ms): still asked again well before
+# the old whole-second-and-more of a plain timeout, the five seconds in all kept
+_ladder = zigmon.ShellyRPC.command_ladder(5)
+check(_ladder and _ladder[0] <= 1.5 and len(_ladder) >= 2 and abs(sum(_ladder) - 5.0) < 0.01,
+      'a lost Switch.Set is not asked again soon enough: %r' % (_ladder,))
 check('conn.sock.settimeout(self.timeout)' in src, 'a command on a poll\'s kept connection waits a poll\'s five seconds')
 pp = d.plugs['Light-Test']
 BOX['output'] = False

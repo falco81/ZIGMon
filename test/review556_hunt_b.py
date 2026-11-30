@@ -184,7 +184,9 @@ class Box(BaseHTTPRequestHandler):
                              'algorithm=SHA-256' % (len(seen) + 100))
         else:
             if first:
-                time.sleep(0.9)           # the answer to the first is lost: the client gave up at 0.5 s
+                # the answer to the first is lost: the client gave up at the
+                # ladder's first rung (0.5 s before 5.62, 1.5 s since)
+                time.sleep(ShellyRPC.command_ladder(5)[0] + 0.4)
             body = json.dumps({'id': 1, 'result': {'was_on': False}}).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -209,7 +211,7 @@ try:
     ok = True
 except zigmon.PlugError as e:
     ok = 'failed: %s' % e
-time.sleep(1.0)
+time.sleep(ShellyRPC.command_ladder(5)[0] + 0.5)
 check(ok is True, 'the command asked again did not go through: %s' % ok)
 check(len(seen) == 2 and seen[0] != seen[1], 'the command asked again carried the same nc: %r (a 401 and a '
       'challenge more on the way of the press)' % seen)

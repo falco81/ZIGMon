@@ -856,6 +856,9 @@ for _s in _boxes:
 # the whole quarter-megabyte status and repaints. One press of one button cost
 # six fetches and six repaints; on a phone that is a stutter. The sockets still
 # switch exactly as fast; it is the telling that is gathered up.
+# (5.62) four at once is an opt-in again (plug_commands_at_once, default 1:
+# real boxes switched in a random order); what follows is that opt-in
+zigmon.CONFIG['plug_commands_at_once'] = 4
 BOX['poll_delay'] = 0.0
 BOX['set_delay'] = 0.2
 d.store.set_meta('managed', json.dumps({'plugs': [
@@ -928,6 +931,7 @@ zigmon.ShellyRPC._crowded.clear()
 check(zigmon.ShellyRPC.at_once('127.0.0.1:19871') > 1,
       'a box stays on one at a time for ever once it has refused anything')
 print('a strip of four is switched as four, and a box that refuses is given one at a time')
+zigmon.CONFIG['plug_commands_at_once'] = 1
 
 # -- 5.14: a rule never waits on the network -----------------------------------
 # A rule gated on who is home asked the wi-fi controller afresh, on the rule
