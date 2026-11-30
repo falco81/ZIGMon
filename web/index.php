@@ -707,6 +707,12 @@ if (isset($_GET['api'])) {
         zigmon_relay('/api/esp', 'GET', null, 15.0);
         exit;
     }
+    if ($what === 'spot' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // the spot prices and the cheap-hours plugs: settings, prices, plans - an administrator's,
+        // behind the sign-in in the daemon
+        zigmon_relay('/api/spot', 'GET', null, 15.0);
+        exit;
+    }
     if ($what === 'tv-admin' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         // the Samsung TVs: their addresses, apps and pairing - never a token - an
         // administrator's, behind the sign-in in the daemon
@@ -1367,7 +1373,7 @@ if (isset($_GET['api'])) {
                        'wifi-config', 'wifi-test', 'wifi-clients', 'people', 'presence-triggers', 'messages', 'alerts-clear', 'hold-release',
                        'wifi-detail', 'wifi-order', 'wifi-sshkey', 'target-set', 'person-token', 'object-set', 'object-call',
                        'rooms-save', 'wifi-forget', 'heating-save', 'monthly', 'heat-calibrate', 'groups-save', 'plug-mqtt-setup', 'plug-mqtt-test', 'snapshot-restore', 'snapshot-drop', 'sensor-groups', 'action-groups', 'sms-commands', 'sms-test', 'sms-send', 'sms-poll', 'sms-try', 'sms-forget', 'sms-raw', 'modem-status', 'modem-reset-data', 'sms-ussd', 'acl-mend', 'zigbee-configure', 'zigbee-forget', 'zigbee-reload', 'taps-save', 'taps-address', 'taps-keys', 'taps-duo-test', 'secrets', 'approvals-stop', 'blocked', 'blocked-router', 'blocked-fold', 'trial', 'mikrotik', 'scripts', 'proxy', 'feeds-fetch', 'feeds-accept', 'geo-fetch', 'address-look', 'address-intel', 'zigbee-baseline', 'what-if', 'plug-diagnose', 'outbox-drop', 'outbox-flush', 'firewall-do', 'tls-do', 'upgrade-do', 'notices-do', 'upgrade-upload', 'fullbackup-do', 'fullbackup-upload', 'net-do', 'ntp-do', 'power-do', 'change-do', 'rbackup-do', 'about-do', 'acme-do', 'osup-do', 'webproxy-do', 'acmepush-do', 'osroots-do', 'selinux-do', 'shellybackup-do', 'shelly-tls',
-                       'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'tv-admin', 'tv-command', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
+                       'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'tv-admin', 'tv-command', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts', 'spot-do'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
         /* (5.59.6) a piece of a gateway firmware is the one body here allowed past 6 MB's edge:
            the rest stay as small as they are; nginx's client_max_body_size is 6m */
         if ($what === 'esp-firmware' && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 6291456) {
@@ -1441,6 +1447,7 @@ if (isset($_GET['api'])) {
                   'tv-admin' => '/api/tv',                    /* the Samsung TVs: discover, add, pair, apps, rename, remove */
                   'tv-command' => '/api/tv/command',          /* a TV's remote, from the dashboard */
                   'contacts' => '/api/contacts',              /* (5.59.4) the contacts: save, delete, import */
+                  'spot-do' => '/api/spot',                   /* the spot prices: switch, fees, cheap-hours entries, fetch */
                   /* passkeys (5.43): making one (signed in), the options of a sign-in
                      (nobody signed in yet), renaming and removing one */
                   'passkey-register' => '/api/auth/passkey/register', 'passkey-begin' => '/api/auth/passkey/begin',
@@ -6284,6 +6291,146 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dk-inst-sub{font-size:12.5px;color:var(--tx-dim);overflow-wrap:anywhere}
   .dk-inst-f{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between}
   .dk-inst-acts{display:flex;gap:6px;flex-wrap:wrap}
+  /* ---- Settings - Automation - Spot prices: the switch, the price of every quarter-hour, the
+     plugs that follow it. Drawn as the Stream Deck pane is: a hero, the tiles, sections ---- */
+  .sp-card{padding:18px 20px}
+  .sp-hero{display:flex;gap:20px;align-items:center;padding:18px 20px;margin:0 0 14px;border-radius:16px;border:1px solid var(--line);
+    background:radial-gradient(120% 140% at 0% 0%,rgba(63,185,80,.12),transparent 55%),
+               radial-gradient(120% 140% at 100% 100%,rgba(210,153,34,.10),transparent 55%),var(--panel2)}
+  .sp-hero.on{border-color:rgba(63,185,80,.35)}
+  .sp-hero-art{flex:0 0 auto;width:132px;filter:saturate(.3) brightness(.8);transition:filter .3s}
+  .sp-hero.on .sp-hero-art{filter:none}
+  .sp-hero-art svg{display:block;width:100%;height:auto}
+  .sp-hero-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:10px}
+  .sp-hero-title{font-size:18px;font-weight:700;letter-spacing:.01em}
+  .sp-hero-lede{margin:0;color:var(--tx-dim);font-size:13.5px;line-height:1.55;max-width:820px}
+  .sp-master{display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:12px;border:1px solid var(--line);
+    background:var(--panel);align-self:flex-start;max-width:100%}
+  .sp-hero.on .sp-master{border-color:rgba(63,185,80,.4);background:var(--ok-bg)}
+  .sp-master-t{display:flex;flex-direction:column;min-width:0;cursor:pointer}
+  .sp-master-t b{font-size:14.5px}
+  .sp-state{font-size:12.5px;color:var(--tx-dim);overflow-wrap:anywhere}
+  .sp-hero.on .sp-state{color:var(--ok)}
+  .sp-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:0 0 6px}
+  .sp-fact{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:11px 14px;min-width:0}
+  .sp-fact .k{display:block;color:var(--tx-mut);font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;line-height:1.35}
+  .sp-fact .v{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;font-size:20px;font-weight:720;letter-spacing:-.2px;margin-top:4px;
+    color:var(--tx);font-variant-numeric:tabular-nums;line-height:1.25}
+  .sp-fact .v small{font-size:12px;font-weight:600;color:var(--tx-dim);letter-spacing:0}
+  .sp-fact .s{display:block;font-size:12px;color:var(--tx-dim);margin-top:3px;overflow-wrap:anywhere}
+  .sp-fact.now{border-color:rgba(88,166,255,.4);background:linear-gradient(160deg,var(--info-bg),transparent 70%),var(--panel2)}
+  .sp-fact.now .v{color:var(--info)}
+  .sp-fact.cheap .v{color:var(--ok)} .sp-fact.dear .v{color:var(--load)}
+  .sp-fact.muted .v{color:var(--tx-dim);font-size:15px;font-weight:600}
+  .sp-sec{margin-top:20px}
+  .sp-sec-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px}
+  .sp-sec-h h3{margin:0;font-size:11.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut)}
+  .sp-sec-h .sp-right{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .sp-seg{display:inline-flex;padding:3px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);gap:2px}
+  .sp-seg button{appearance:none;border:0;background:none;color:var(--tx-dim);font:inherit;font-size:12.5px;font-weight:650;
+    padding:5px 12px;border-radius:7px;cursor:pointer;white-space:nowrap}
+  .sp-seg button:hover{color:var(--tx)}
+  .sp-seg button[aria-pressed="true"]{background:var(--panel);color:var(--tx);box-shadow:0 1px 0 rgba(255,255,255,.04) inset,0 0 0 1px var(--line)}
+  .sp-seg button .d{color:var(--tx-mut);font-weight:500;margin-left:5px}
+  .sp-chart{position:relative;border:1px solid var(--line);border-radius:14px;background:var(--panel2);padding:10px 8px 4px;min-height:252px}
+  .sp-chart svg{display:block;width:100%;height:236px;overflow:visible;user-select:none;-webkit-user-select:none;touch-action:pan-y}
+  .sp-chart .sp-ax{fill:var(--tx-mut);font-size:11px;font-variant-numeric:tabular-nums}
+  .sp-chart .sp-gl{stroke:#232a35;stroke-width:1}
+  .sp-chart .sp-zero{stroke:#3a4354;stroke-width:1}
+  .sp-chart .sp-b{fill:#34405a;transition:fill .12s}
+  .sp-chart .sp-b.sp-cheap{fill:var(--ok)}
+  .sp-chart .sp-b.sp-neg{fill:var(--batt)}
+  .sp-chart .sp-b.sp-past{opacity:.45}
+  .sp-chart .sp-b.sp-now{fill:var(--info);opacity:1}
+  .sp-chart .sp-b.sp-hot{filter:brightness(1.35)}
+  .sp-chart .sp-avg{stroke:var(--warn);stroke-width:1;stroke-dasharray:4 4;opacity:.75}
+  .sp-chart .sp-avgt{fill:var(--warn);font-size:10.5px;font-weight:650}
+  .sp-chart .sp-nowl{stroke:var(--info);stroke-width:1.5}
+  .sp-chart .sp-nowt{fill:var(--info);font-size:10.5px;font-weight:700;letter-spacing:.04em}
+  .sp-empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+    padding:20px;text-align:center;color:var(--tx-dim);font-size:13.5px;line-height:1.5}
+  .sp-chart .sp-empty svg{width:30px;height:30px;color:var(--tx-mut);opacity:.8}
+  .sp-empty span{max-width:520px}
+  .sp-empty b{color:var(--tx);font-size:14.5px}
+  .sp-empty.warn b{color:var(--warn)}
+  .sp-tip{position:absolute;top:6px;transform:translateX(-50%);pointer-events:none;z-index:5;width:max-content;max-width:260px;
+    background:linear-gradient(160deg,#1b2230 0%,#141922 100%);border:1px solid #2b3444;border-radius:12px;padding:9px 14px 8px;
+    box-shadow:0 14px 40px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.03) inset;text-align:center;white-space:nowrap}
+  .sp-tip[hidden]{display:none}
+  .sp-tip .t{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut)}
+  .sp-tip .p{font-size:20px;font-weight:760;letter-spacing:-.3px;color:var(--tx);font-variant-numeric:tabular-nums}
+  .sp-tip .p small{font-size:11.5px;font-weight:600;color:var(--tx-dim);margin-left:3px}
+  .sp-tip .x{font-size:11.5px;color:var(--tx-dim)}
+  .sp-tip .c{font-size:11.5px;color:var(--ok);font-weight:650;margin-top:2px;white-space:normal}
+  .sp-legend{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:8px 4px 0;font-size:12px;color:var(--tx-dim)}
+  .sp-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+  .sp-legend .l-p i{background:#34405a} .sp-legend .l-c i{background:var(--ok)} .sp-legend .l-n i{background:var(--info)}
+  .sp-legend .l-a i{height:0;border-top:1px dashed var(--warn);border-radius:0;width:14px;vertical-align:3px}
+  .sp-legend .sp-src{margin-left:auto;color:var(--tx-mut)}
+  .sp-note{margin:10px 2px 0;font-size:12.5px;color:var(--tx-dim);line-height:1.5}
+  .sp-note.warn{color:var(--warn)} .sp-note.bad{color:var(--crit)}
+  .sp-f{display:flex;flex-direction:column;gap:5px;min-width:0}
+  .sp-f > span{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--tx-mut);white-space:nowrap}
+  .sp-in{display:flex;align-items:center;gap:6px;min-width:0}
+  .sp-in em{font-style:normal;font-size:12.5px;color:var(--tx-dim);white-space:nowrap}
+  .sp-card input[type=number],.sp-card input[type=time],.sp-card select{font:inherit;font-size:13.5px;font-weight:500;background-color:var(--panel);
+    color:var(--tx);border:1px solid var(--line);border-radius:9px;padding:7px 10px;height:36px;box-sizing:border-box;min-width:0;width:100%;
+    font-variant-numeric:tabular-nums}
+  .sp-card select{padding-right:30px;font-weight:600}
+  .sp-card input[type=time]{color-scheme:dark;padding:7px 8px}
+  .sp-card input:focus,.sp-card select:focus{outline:none;border-color:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.18)}
+  .sp-card input:disabled,.sp-card select:disabled{opacity:.55}
+  .sp-costs{display:grid;grid-template-columns:repeat(2,minmax(0,200px)) minmax(0,1fr);gap:12px 16px;align-items:end;
+    padding:14px 16px;border-radius:14px;border:1px solid var(--line);background:var(--panel)}
+  .sp-costs .sp-note{margin:0;align-self:center}
+  .sp-ent{display:flex;flex-direction:column;gap:12px;padding:14px 16px;margin-bottom:10px;border-radius:14px;border:1px solid var(--line);
+    background:var(--panel);transition:border-color .15s,opacity .15s}
+  .sp-ent.running{border-color:rgba(63,185,80,.45);background:linear-gradient(90deg,var(--ok-bg),transparent 55%),var(--panel)}
+  .sp-ent.off .sp-ent-g,.sp-ent.off .sp-plan{opacity:.55}
+  .sp-ent-h{display:flex;align-items:center;gap:12px;min-width:0}
+  .sp-ent-h select{flex:1 1 auto;max-width:420px}
+  .sp-ent-h .btn{margin-left:auto;flex:0 0 auto}
+  .sp-ent-g{display:grid;grid-template-columns:minmax(120px,.8fr) minmax(180px,1.1fr) minmax(220px,1.5fr) minmax(150px,1fr) minmax(130px,.9fr);gap:12px 14px}
+  .sp-ent-g .sp-win{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:6px;align-items:center}
+  .sp-ent-g .sp-win em{font-style:normal;color:var(--tx-mut)}
+  .sp-plan{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:10px;background:var(--panel2);border:1px solid var(--line)}
+  .sp-plan-row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;font-size:13px;line-height:1.45;min-width:0}
+  .sp-plan-row .w{flex:0 0 auto;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--tx-mut);min-width:112px}
+  .sp-plan-row .r{display:flex;gap:6px;flex-wrap:wrap;min-width:0}
+  .sp-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:999px;font-size:12.5px;font-weight:650;
+    background:var(--ok-bg);color:var(--ok);border:1px solid rgba(63,185,80,.3);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .sp-chip.past{background:transparent;color:var(--tx-mut);border-color:var(--line)}
+  .sp-chip.live{background:rgba(63,185,80,.22);border-color:var(--ok)}
+  .sp-chip.live::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--ok);animation:pulse 1.4s infinite}
+  .sp-chip.fb{background:var(--warn-bg);color:var(--warn);border-color:rgba(210,153,34,.35)}
+  .sp-plan-row .a{color:var(--tx-dim);font-size:12.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .sp-plan-row .n{color:var(--tx-dim);font-size:12.5px}
+  .sp-plan-row .n.warn{color:var(--warn)}
+  .sp-none{margin:0;padding:18px 16px;border-radius:14px;border:1px dashed var(--line);color:var(--tx-dim);font-size:13.5px;text-align:center}
+  .sp-acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+  .sp-acts .sp-said{font-size:12.5px;color:var(--tx-dim)}
+  .sp-acts .sp-said.dirty{color:var(--warn)}
+  .sp-foot{margin:16px 0 0;font-size:12px;color:var(--tx-mut);line-height:1.55}
+  .ctl-title .sp-head-now{margin-left:12px;font-size:13px;font-weight:650;padding:4px 11px;border-radius:999px;vertical-align:4px;
+    background:var(--info-bg);color:var(--info);border:1px solid rgba(88,166,255,.35);font-variant-numeric:tabular-nums;white-space:nowrap}
+  @media (max-width:1100px){.sp-ent-g{grid-template-columns:repeat(2,minmax(0,1fr))}.sp-ent-g .sp-wide{grid-column:1 / -1}}
+  @media (max-width:700px){
+    .sp-card{padding:14px 12px}
+    .sp-hero{flex-direction:column;align-items:flex-start;padding:16px}
+    .sp-hero-art{width:104px}
+    .sp-costs{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .sp-costs .sp-note{grid-column:1 / -1}
+    .sp-ent-g{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 10px}
+    .sp-ent-h{gap:10px}
+    .sp-ent-h .btn > span{display:none}
+    .sp-ent-h .btn{padding:6px 9px}
+    .sp-legend{gap:6px 14px}
+    .sp-legend .sp-src{margin-left:0;width:100%}
+    .sp-chart svg{height:210px}
+    .sp-chart{min-height:226px}
+    .sp-plan-row .w{min-width:0;width:100%}
+  }
+  @media (max-width:420px){.sp-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.sp-fact .v{font-size:17px}}
   .dk-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
   .dk-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12.5px;font-weight:600;
     background:var(--info-bg);color:var(--tx);border:1px solid rgba(88,166,255,.28)}
@@ -8195,6 +8342,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     <div class="ctl-group">Automation</div>
     <button type="button" data-sec="auto-rules" data-icon="bolt">Rules</button>
     <button type="button" data-sec="auto-scenes" data-icon="layers">Scenes &amp; time</button>
+    <button type="button" data-sec="auto-spot" data-icon="spot" title="Spot electricity prices from OTE, and the plugs - a boiler, a charger - that run in the cheapest hours. Off until it is switched on.">Spot prices</button>
     <button type="button" data-sec="auto-groups" data-icon="grid">Buttons &amp; groups</button>
     <button type="button" data-sec="auto-rooms" data-icon="thermo">Rooms &amp; heating</button>
     <button type="button" data-sec="auto-scripts" data-icon="code">Scripts</button>
@@ -8383,6 +8531,10 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
         <button class="btn cmd primary" id="schedule-save">Save schedules</button>
         <span class="muted small" id="schedule-note" style="align-self:center"></span>
       </div>
+    </div>
+    <!-- Settings - Automation - Spot prices: OTE's day-ahead prices and the cheap-hours plugs (drawn by drawSpot) -->
+    <div class="card full sp-card" data-sec="auto-spot" id="sp-card">
+      <div id="sp-host"></div>
     </div>
     <div class="card full" data-sec="auto-groups" data-old="automation" id="bindings-card" hidden>
       <h2>Button bindings</h2>
@@ -8870,6 +9022,11 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <h2>The console at login</h2>
       <p class="note">When root signs in at the machine&rsquo;s own screen or over SSH, the console opens by itself: <code>zigmon --console</code>, menus for everything the command line does. <b>q</b> leaves it for the shell exactly as it was. A command run over SSH, scp or sftp, and <code>ssh -t host ZIGMON_NO_CONSOLE=1 bash -l</code>, get the plain shell either way. Kept in <code>/etc/zigmon-console-login</code>, which root writes and nobody else; the same switch as <code>sudo zigmon --console-at-login on|off</code>.</p>
       <div id="console-state"></div>
+    </div>
+    <!-- the spot prices, in a few words: what the setting does and what it asks of the internet -->
+    <div class="card full ot" data-sec="sys-about" id="about-spot-card">
+      <h2>Spot prices and the cheap-hours plugs</h2>
+      <p class="note">Off until an administrator switches it on under <a href="#" onclick="goControl('auto-spot'); return false;">Automation &rarr; Spot prices</a>. Then ZIGMon fetches the Czech day-ahead market prices from OTE (<code>ote-cr.cz</code>) &mdash; today&rsquo;s at once, tomorrow&rsquo;s from about 13:00, tried again every few minutes until 16:00 &mdash; and the daily EUR rate from the Czech National Bank (<code>cnb.cz</code>), once a day. Plain requests that carry nothing about the house; the prices are kept in the database, so a restart does not ask again. Each plug in the list (a water heater, a charger) runs its hours in the cheapest quarter-hours of its window, or in one block, optionally only below a price; without prices it starts at its fixed time. Fees and VAT change only what is shown. A plug switched off by hand during its hours stays off until its next hours; one taken over by hand on a button is left alone.</p>
     </div>
     <!-- the performance meter (5.43): switched on and off here, for everybody -->
     <div class="card full set-card" data-sec="sys-about" data-old="system" id="perf-card">
@@ -21656,6 +21813,8 @@ var ICONS = {
   next: '<path d="M9 18l6-6-6-6"/>',
   last: '<path d="M13 18l6-6-6-6"/><path d="M6 18l6-6-6-6"/>',
   chart: '<path d="M4 19h16"/><path d="M5 15l4-5 4 3 6-8"/>',
+  // the spot prices: a coin with a bolt in it
+  spot: '<circle cx="12" cy="12" r="9"/><path d="M13 6.5 9 12.6h3.4l-1 4.9 4-6.1H12z"/>',
   unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   hand: '<path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V11"/><path d="M12 11V4.5a1.5 1.5 0 0 1 3 0V11"/><path d="M15 11V6.5a1.5 1.5 0 0 1 3 0V13c0 4-2.5 7-6 7s-6-2.5-6-6v-3a1.5 1.5 0 0 1 3 0"/>',
@@ -41576,6 +41735,557 @@ var DK_PRESETS = [
 /* the keys of each kind of deck, as the SDK numbers them: columns, rows, dials, strip */
 var DK_SHAPES = {0: [5, 3], 1: [3, 2], 2: [8, 4], 3: [5, 3], 5: [3, 1, 0, 0, 'pedal'], 7: [4, 2, 4, 1], 9: [4, 2, 0, 1],
                  10: [16, 2, 2, 0]};
+/* ---- Settings - Automation - Spot prices ------------------------------------------------------
+   OTE's day-ahead prices of today and tomorrow, and the plugs that run in the cheapest hours. An
+   administrator's; drawn only when the section is opened, asked again every half minute while it
+   is on screen. The chart is an SVG drawn at the width it is given. */
+var SP = {d: null, rows: null, dirty: false, day: 0, said: '', ro: null, hover: -1};
+function spMoney(v, digits) { return isNum(v) ? v.toFixed(digits === undefined ? 2 : digits) : '–'; }
+function spHM(ts) { var d = new Date(ts * 1000); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+function spRange(a, b) { return spHM(a) + '–' + spHM(b); }
+function spDayWord(ts) {
+  var d = new Date(ts * 1000);
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + d.getDate() + '. ' + (d.getMonth() + 1) + '.';
+}
+function loadSpot(quiet) {
+  var host = $('sp-host');
+  if (!host) return;
+  rootTimer('auto-spot', function () { loadSpot(true); }, 30000);
+  if (!isUnlocked()) {
+    rootLocked(host, 'An administrator’s to see and change: the spot prices and the plugs that follow them.', loadSpot);
+    return;
+  }
+  rootUnlockedHost(host);
+  api('spot').then(function (d) {
+    SP.d = d;
+    if (!SP.dirty) SP.rows = JSON.parse(JSON.stringify(d.entries || []));
+    drawSpot();
+  }).catch(function (e) { if (!quiet) zoops(e); });
+}
+function spAsk(body, b) {
+  if (b) zbusy(b, true);
+  return post('spot-do', body).then(function (x) {
+    if (b) zbusy(b, false);
+    SP.d = x;
+    return x;
+  }, function (e) { if (b) zbusy(b, false); throw e; });
+}
+function spTargets() {
+  var st = STATE.status || {};
+  var out = (st.plugs || []).filter(function (p) { return !p.monitor_only; })
+    .map(function (p) { return [p.name, withIcon(plugRoleKind(p), p.name)]; });
+  (st.switch_targets || []).forEach(function (t) {
+    if (String(t.value).indexOf('heat:') === 0) return;
+    out.push([t.value, withIcon('zb', t.name)]);
+  });
+  return out;
+}
+function spNowSlot(slots, now) {
+  for (var i = 0; i < slots.length; i++) if (slots[i].s <= now && now < slots[i].e) return i;
+  return -1;
+}
+function spCheapSet() {
+  // every quarter-hour some entry has planned, with the names of what runs in it
+  var out = [], d = SP.d || {}, names = {};
+  (SP.rows || d.entries || []).forEach(function (e) { names[e.id] = e.target; });
+  (d.plans || []).forEach(function (p) {
+    (p.runs || []).forEach(function (r) { out.push({s: r[0], e: r[1], who: names[p.entry] || '', fb: p.basis !== 'prices'}); });
+  });
+  return out;
+}
+function spHeadNow() {
+  var t = document.querySelector('#ctl-head[data-sec="auto-spot"] .ctl-title');
+  if (!t) return;
+  var pill = t.querySelector('.sp-head-now');
+  var now = SP.d && SP.d.enabled && SP.d.now;
+  if (!now) { if (pill) pill.remove(); return; }
+  if (!pill) { pill = el('span', 'sp-head-now'); t.appendChild(pill); }
+  pill.textContent = 'now ' + spMoney(now.price) + ' CZK/kWh';
+  pill.title = 'The price of ' + spRange(now.start, now.end) + ', with fees and VAT as set below';
+}
+function spHeroArt() {
+  var box = el('div', 'sp-hero-art');
+  var h = [34, 26, 18, 12, 9, 14, 22, 30, 38, 28];
+  var bars = h.map(function (v, i) {
+    var cheap = v <= 14;
+    return '<rect x="' + (8 + i * 12) + '" y="' + (70 - v) + '" width="9" height="' + v + '" rx="2" fill="'
+      + (cheap ? '#3fb950' : '#34405a') + '"/>';
+  }).join('');
+  box.innerHTML = '<svg viewBox="0 0 132 84" aria-hidden="true"><rect x="1" y="1" width="130" height="82" rx="14" fill="#10151c" stroke="#2c3442"/>'
+    + '<path d="M8 70h116" stroke="#3a4354"/>' + bars
+    + '<path d="M54 46h40" stroke="#d29922" stroke-dasharray="3 3"/>'
+    + '<circle cx="108" cy="20" r="9" fill="rgba(88,166,255,.18)" stroke="#58a6ff"/>'
+    + '<path d="M109 14l-3.6 6.4h3.2l-1 5 3.8-6.4h-3.1z" fill="#58a6ff"/></svg>';
+  return box;
+}
+function drawSpot() {
+  var host = $('sp-host');
+  if (!host || !SP.d || host.dataset.locked === '1') return;
+  if (typingIn(host)) { spDrawChart(); spHeadNow(); return; }
+  var d = SP.d;
+  host.innerHTML = '';
+  /* the hero: the switch, how it stands */
+  var hero = el('div', 'sp-hero' + (d.enabled ? ' on' : ''));
+  hero.id = 'sp-hero';
+  hero.appendChild(spHeroArt());
+  var hm = el('div', 'sp-hero-main');
+  hm.appendChild(el('div', 'sp-hero-title', 'Spot electricity prices'));
+  hm.appendChild(el('p', 'sp-hero-lede', 'The price of every quarter-hour on the Czech day-ahead market (OTE), in CZK at the Czech '
+    + 'National Bank’s EUR rate. Tomorrow’s prices are published at about 13:00. A boiler or a charger can then run in '
+    + 'the cheapest hours of the night by itself. Nothing is fetched while this is off.'));
+  var swr = el('div', 'sp-master');
+  var sw = makeSwitch(!!d.enabled, function (on, box) {
+    box.checked = !on;
+    var go = function () {
+      spAsk({action: 'save', enabled: on}, null).then(function () {
+        if (!SP.dirty) SP.rows = JSON.parse(JSON.stringify(SP.d.entries || []));
+        drawSpot();
+        toast(on ? 'Spot prices on — today’s prices are on their way' : 'Spot prices off', true);
+        if (on) setTimeout(function () { loadSpot(true); }, 2500);
+      }, zoops);
+    };
+    if (on) { go(); return; }
+    zconfirm('Switch spot prices off?', 'Nothing is fetched and no plug is switched by the prices any more. A plug that is on '
+      + 'now stays as it is. The entries are kept.', 'Switch it off', go);
+  });
+  sw.id = 'sp-switch';
+  sw.input.id = 'sp-switch-input';
+  swr.appendChild(sw);
+  var swt = el('label', 'sp-master-t');
+  swt.htmlFor = 'sp-switch-input';
+  swt.appendChild(el('b', '', 'Use spot prices'));
+  var running = (d.plans || []).filter(function (p) {
+    return (p.runs || []).some(function (r) { return r[0] <= d.at && d.at < r[1] && r[2]; });
+  }).length;
+  swt.appendChild(el('span', 'sp-state', d.enabled
+    ? 'On · ' + (d.entries || []).length + ' plug' + ((d.entries || []).length === 1 ? '' : 's') + ' following the prices'
+      + (running ? ' · ' + running + ' running now' : '')
+    : 'Off — nothing is fetched, nothing is switched'));
+  swr.appendChild(swt);
+  hm.appendChild(swr);
+  hero.appendChild(hm);
+  host.appendChild(hero);
+  /* the tiles */
+  host.appendChild(spFacts());
+  /* the chart */
+  var cs = el('div', 'sp-sec');
+  cs.id = 'sp-prices';
+  var ch = el('div', 'sp-sec-h');
+  ch.appendChild(el('h3', '', 'Prices'));
+  var right = el('div', 'sp-right');
+  var seg = el('div', 'sp-seg');
+  seg.setAttribute('role', 'group');
+  seg.setAttribute('aria-label', 'Which day');
+  (d.days || []).forEach(function (day, i) {
+    var b = el('button', '', day.label === 'today' ? 'Today' : 'Tomorrow');
+    b.type = 'button';
+    b.appendChild(el('span', 'd', spDayWord(new Date(day.day + 'T12:00:00').getTime() / 1000)));
+    b.setAttribute('aria-pressed', SP.day === i ? 'true' : 'false');
+    b.onclick = function () {
+      SP.day = i; SP.hover = -1;
+      Array.prototype.forEach.call(seg.children, function (x, j) { x.setAttribute('aria-pressed', j === i ? 'true' : 'false'); });
+      spDrawChart();
+    };
+    seg.appendChild(b);
+  });
+  right.appendChild(seg);
+  if (d.enabled) {
+    var fb = cmdButton('Fetch now', 'refresh', 'small');
+    fb.id = 'sp-fetch';
+    fb.title = 'Ask OTE and the Czech National Bank again now, for whatever is missing';
+    fb.onclick = function () {
+      spAsk({action: 'fetch'}, fb).then(function () {
+        toast('Asking OTE — the prices show here in a moment', true);
+        setTimeout(function () { loadSpot(true); }, 2500);
+      }, zoops);
+    };
+    right.appendChild(fb);
+  }
+  ch.appendChild(right);
+  cs.appendChild(ch);
+  var chart = el('div', 'sp-chart');
+  chart.id = 'sp-chart';
+  cs.appendChild(chart);
+  var lg = el('div', 'sp-legend');
+  [['l-p', 'Price'], ['l-c', 'Planned to run'], ['l-n', 'Now'], ['l-a', 'Day average']].forEach(function (x) {
+    var s = el('span', x[0]); s.appendChild(el('i')); s.appendChild(document.createTextNode(x[1])); lg.appendChild(s);
+  });
+  lg.appendChild(el('span', 'sp-src', 'CZK/kWh' + (d.fees_kwh || d.vat_pct ? ' incl. ' + [d.fees_kwh ? 'fees' : '', d.vat_pct ? 'VAT' : '']
+    .filter(Boolean).join(' and ') : ', spot only') + ' · OTE, ČNB'));
+  cs.appendChild(lg);
+  var dn = el('p', 'sp-note');
+  dn.id = 'sp-day-note';
+  cs.appendChild(dn);
+  host.appendChild(cs);
+  /* the price on top of the spot price */
+  var ps = el('div', 'sp-sec');
+  var ph = el('div', 'sp-sec-h');
+  ph.appendChild(el('h3', '', 'On top of the spot price'));
+  ps.appendChild(ph);
+  var costs = el('div', 'sp-costs');
+  var fees = el('input'); fees.type = 'number'; fees.step = '0.01'; fees.min = '-10'; fees.max = '100'; fees.id = 'sp-fees';
+  fees.value = d.fees_kwh || 0;
+  var vat = el('input'); vat.type = 'number'; vat.step = '1'; vat.min = '0'; vat.max = '50'; vat.id = 'sp-vat';
+  vat.value = isNum(d.vat_pct) ? d.vat_pct : 21;
+  [fees, vat].forEach(function (x) { x.oninput = spMark; });
+  costs.appendChild(spField('Distribution & fees', fees, 'CZK/kWh'));
+  costs.appendChild(spField('VAT', vat, '%'));
+  costs.appendChild(el('p', 'sp-note', 'For what is shown only: one fixed amount per kWh and VAT do not change which hours are '
+    + 'cheapest. Set VAT to 0 to see the bare spot price. A day and night tariff (NT/VT) is not taken into account.'));
+  ps.appendChild(costs);
+  host.appendChild(ps);
+  /* the plugs */
+  var es = el('div', 'sp-sec');
+  es.id = 'sp-entries';
+  var eh = el('div', 'sp-sec-h');
+  eh.appendChild(el('h3', '', 'Plugs that run in the cheapest hours'));
+  es.appendChild(eh);
+  var list = el('div', '');
+  list.id = 'sp-list';
+  var rows = SP.rows || [];
+  if (!rows.length) {
+    list.appendChild(el('p', 'sp-none', 'No plug follows the prices yet. Add one — a water heater that needs three hours a night, '
+      + 'or a car charger — and it is switched on in the cheapest quarter-hours of its window.'));
+  }
+  rows.forEach(function (e, i) { list.appendChild(spEntryCard(e, i)); });
+  es.appendChild(list);
+  var acts = el('div', 'sp-acts');
+  var add = cmdButton('Add a plug', 'add', '');
+  add.id = 'sp-add';
+  add.disabled = rows.length >= (d.entries_most || 20);
+  add.onclick = function () {
+    var t = spTargets();
+    SP.rows = SP.rows || [];
+    SP.rows.push({target: (t[0] || [''])[0], hours: 3, from: '22:00', to: '06:00', cap: null, contiguous: false,
+                  fallback_at: '', enabled: true});
+    spMark(); drawSpot();
+  };
+  var save = cmdButton('Save', 'save', 'primary');
+  save.id = 'sp-save';
+  save.onclick = spSave;
+  var said = el('span', 'sp-said' + (SP.dirty ? ' dirty' : ''), SP.dirty ? 'Unsaved changes' : SP.said);
+  said.id = 'sp-said';
+  [add, save, said].forEach(function (x) { acts.appendChild(x); });
+  es.appendChild(acts);
+  host.appendChild(es);
+  host.appendChild(el('p', 'sp-foot', 'Prices: OTE, a.s. (ote-cr.cz), the day-ahead market — quarter-hours since 1 October 2025, '
+    + 'hours before. EUR rate: the Czech National Bank’s daily rate (cnb.cz). Each is asked with a plain request that carries '
+    + 'nothing about this house. Tomorrow is looked for from ' + (d.publish_from || '13:00') + ', again every few minutes while '
+    + 'it is not out, until ' + (d.give_up_at || '16:00') + '; a plan without prices uses its fixed start. A plug switched off by '
+    + 'hand during its hours stays off until its next hours; one taken over by hand on a button is left alone.'));
+  spDrawChart();
+  spHeadNow();
+  if (!SP.ro && window.ResizeObserver) {
+    var last = 0;
+    SP.ro = new ResizeObserver(function () {
+      var c = $('sp-chart'); if (!c) return;
+      if (Math.abs(c.clientWidth - last) < 4) return;
+      last = c.clientWidth; spDrawChart();
+    });
+  }
+  if (SP.ro) { SP.ro.disconnect(); SP.ro.observe(chart); }
+}
+function spField(label, input, unit, cls) {
+  var f = el('label', 'sp-f' + (cls ? ' ' + cls : ''));
+  f.appendChild(el('span', '', label));
+  var w = el('div', 'sp-in');
+  w.appendChild(input);
+  if (unit) w.appendChild(el('em', '', unit));
+  f.appendChild(w);
+  return f;
+}
+function spFacts() {
+  var d = SP.d, box = el('div', 'sp-facts');
+  box.id = 'sp-facts';
+  function tile(k, v, unit, s, cls) {
+    var t = el('div', 'sp-fact' + (cls ? ' ' + cls : ''));
+    t.appendChild(el('span', 'k', k));
+    var vv = el('span', 'v', v);
+    if (unit) vv.appendChild(el('small', '', unit));
+    t.appendChild(vv);
+    if (s) t.appendChild(el('span', 's', s));
+    box.appendChild(t);
+  }
+  var today = (d.days || [])[0] || {}, tomorrow = (d.days || [])[1] || {};
+  function stats(day) {
+    var ps = (day.slots || []).filter(function (x) { return isNum(x.price); });
+    if (!ps.length) return null;
+    var lo = ps[0], hi = ps[0], sum = 0;
+    ps.forEach(function (x) { if (x.price < lo.price) lo = x; if (x.price > hi.price) hi = x; sum += x.price * (x.e - x.s); });
+    var span = ps.reduce(function (a, x) { return a + (x.e - x.s); }, 0);
+    return {lo: lo, hi: hi, avg: sum / span};
+  }
+  if (!d.enabled) {
+    tile('Now', 'Off', '', 'Switch on to see the prices', 'muted');
+  } else if (d.now) {
+    var st = stats(today);
+    var cls = st && d.now.price <= st.lo.price + (st.avg - st.lo.price) * 0.35 ? 'now cheap' : 'now';
+    tile('Now', spMoney(d.now.price), 'CZK/kWh', spRange(d.now.start, d.now.end) + ' · spot ' + spMoney(d.now.eur_mwh, 1) + ' EUR/MWh', cls);
+  } else {
+    tile('Now', 'No price yet', '', today.error ? 'OTE: ' + today.error : 'Fetching today’s prices…', 'muted');
+  }
+  var t = stats(today);
+  if (t) tile('Today', spMoney(t.lo.price) + ' – ' + spMoney(t.hi.price), 'CZK/kWh', 'average ' + spMoney(t.avg)
+    + ' · cheapest ' + spRange(t.lo.s, t.lo.e));
+  else tile('Today', '–', '', d.enabled ? 'Not fetched yet' : 'Nothing fetched while off', 'muted');
+  var m = stats(tomorrow);
+  if (m) tile('Tomorrow', spMoney(m.lo.price) + ' – ' + spMoney(m.hi.price), 'CZK/kWh', 'average ' + spMoney(m.avg)
+    + ' · cheapest ' + spRange(m.lo.s, m.lo.e));
+  else tile('Tomorrow', !d.enabled ? '–' : tomorrow.gave_up ? 'Not published' : 'Not out yet', '', spTomorrowWords(tomorrow), 'muted');
+  var rate = today.rate || tomorrow.rate;
+  if (rate) tile('EUR rate', spMoney(rate, 3), 'CZK', 'ČNB · ' + ((today.rate_day || tomorrow.rate_day || '').split('-').reverse().join('. ')));
+  else tile('EUR rate', '–', '', 'Czech National Bank, asked once a day', 'muted');
+  return box;
+}
+function spTomorrowWords(day) {
+  var d = SP.d || {};
+  if (!d.enabled) return 'Published by OTE at about 13:00';
+  if (day.gave_up) return 'Not out by ' + (d.give_up_at || '16:00') + ' — plans use their fixed start';
+  if (day.next_try) return 'Next look at ' + spHM(day.next_try) + (day.error ? ' · ' + day.error : '');
+  return 'Looked for from ' + (d.publish_from || '13:00');
+}
+function spDrawChart() {
+  var box = $('sp-chart');
+  if (!box || !SP.d) return;
+  var d = SP.d, day = (d.days || [])[SP.day] || {}, slots = (day.slots || []).filter(function (x) { return true; });
+  box.innerHTML = '';
+  var known = slots.filter(function (x) { return isNum(x.price); });
+  function empty(title, words, warn) {
+    var e = el('div', 'sp-empty' + (warn ? ' warn' : ''));
+    var ic = el('div'); ic.innerHTML = iconMarkup('spot', 30); e.appendChild(ic);
+    e.appendChild(el('b', '', title));
+    if (words) e.appendChild(el('span', '', words));
+    box.appendChild(e);
+  }
+  var note = $('sp-day-note');
+  if (note) { note.textContent = ''; note.className = 'sp-note'; }
+  if (!d.enabled) { empty('Spot prices are off', 'Switch them on above: today’s prices are fetched at once, tomorrow’s after 13:00.'); return; }
+  if (!known.length) {
+    if (day.label === 'tomorrow') {
+      if (day.gave_up) empty('Tomorrow’s prices did not come', 'OTE had not published them by ' + (d.give_up_at || '16:00')
+        + '. Tonight’s plans use their fixed start; they are asked again after midnight.', true);
+      else empty('Tomorrow’s prices are not out yet', spTomorrowWords(day) + '.');
+    } else if (day.error) empty('No prices for today', 'OTE did not answer: ' + day.error
+      + (day.next_try ? '. Next try at ' + spHM(day.next_try) + '.' : ''), true);
+    else empty('Fetching today’s prices…', 'From OTE and the Czech National Bank. It takes a few seconds.');
+    return;
+  }
+  var W = Math.max(260, box.clientWidth - 16), H = box.clientWidth < 520 ? 210 : 236;
+  var L = 44, R = 10, T = 18, B = 24, iw = W - L - R, ih = H - T - B;
+  var s0 = slots[0].s, s1 = slots[slots.length - 1].e, span = s1 - s0;
+  var lo = Math.min(0, Math.min.apply(null, known.map(function (x) { return x.price; })));
+  var hi = Math.max.apply(null, known.map(function (x) { return x.price; }));
+  if (hi <= lo) hi = lo + 1;
+  var raw = (hi - lo) / 4, mag = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10)), f = raw / mag;
+  var step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
+  var y0 = Math.floor(lo / step) * step, y1 = Math.ceil(hi / step) * step;
+  if (y1 - hi < step * 0.15) y1 += step;
+  function X(t) { return L + (t - s0) / span * iw; }
+  function Y(v) { return T + (y1 - v) / (y1 - y0) * ih; }
+  var cheap = spCheapSet(), now = d.at || Date.now() / 1000;
+  function cheapAt(x) { return cheap.filter(function (c) { return c.s < x.e && x.s < c.e && !c.fb; }); }
+  var out = [];
+  for (var g = y0; g <= y1 + 1e-9; g += step) {
+    var gy = Y(g).toFixed(1);
+    out.push('<line class="' + (Math.abs(g) < 1e-9 ? 'sp-zero' : 'sp-gl') + '" x1="' + L + '" x2="' + (W - R) + '" y1="' + gy + '" y2="' + gy + '"/>');
+    out.push('<text class="sp-ax" x="' + (L - 8) + '" y="' + (+gy + 3.5) + '" text-anchor="end">' + fmt(+g.toFixed(4), step < 0.1 ? 2 : step < 1 ? 1 : 0) + '</text>');
+  }
+  // the hours along the bottom: every third, as the clock on the wall says them (23 or 25 on the days the clocks change)
+  var every = iw < 420 ? 6 : 3;
+  for (var t = s0; t <= s1; t += 3600) {
+    var h = new Date(t * 1000).getHours();
+    if (h % every && t !== s1) continue;
+    if (t === s1 && h !== 0) continue;
+    var tx = X(t);
+    out.push('<line class="sp-gl" x1="' + tx.toFixed(1) + '" x2="' + tx.toFixed(1) + '" y1="' + (T + ih) + '" y2="' + (T + ih + 4) + '"/>');
+    out.push('<text class="sp-ax" x="' + tx.toFixed(1) + '" y="' + (H - 6) + '" text-anchor="' + (t === s0 ? 'start' : t === s1 ? 'end' : 'middle') + '">'
+      + pad(h) + ':00</text>');
+  }
+  var zero = Y(0), gap = iw / slots.length > 4 ? 1 : 0;
+  slots.forEach(function (x, i) {
+    if (!isNum(x.price)) return;
+    var bx = X(x.s) + gap / 2, bw = Math.max(1, X(x.e) - X(x.s) - gap), by = Math.min(Y(x.price), zero), bh = Math.max(1, Math.abs(Y(x.price) - zero));
+    var cls = 'sp-b' + (x.price < 0 ? ' sp-neg' : '') + (cheapAt(x).length ? ' sp-cheap' : '') + (x.s <= now && now < x.e ? ' sp-now' : (x.e <= now ? ' sp-past' : ''))
+      + (i === SP.hover ? ' sp-hot' : '');
+    out.push('<rect class="' + cls + '" data-i="' + i + '" x="' + bx.toFixed(2) + '" y="' + by.toFixed(2) + '" width="' + bw.toFixed(2) + '" height="'
+      + bh.toFixed(2) + '" rx="' + (bw > 5 ? 1.5 : 0) + '"/>');
+  });
+  var tot = 0, len = 0;
+  known.forEach(function (x) { tot += x.price * (x.e - x.s); len += x.e - x.s; });
+  var avg = tot / len, ay = Y(avg).toFixed(1);
+  out.push('<line class="sp-avg" x1="' + L + '" x2="' + (W - R) + '" y1="' + ay + '" y2="' + ay + '"/>');
+  var nowRight = now >= s0 && now < s1 && X(now) > L + iw / 2;
+  out.push('<text class="sp-avgt" x="' + (nowRight ? L + 4 : W - R - 2) + '" y="' + (+ay - 5) + '" text-anchor="' + (nowRight ? 'start' : 'end')
+    + '">avg ' + spMoney(avg) + '</text>');
+  if (now >= s0 && now < s1) {
+    var nx = X(now).toFixed(1);
+    out.push('<line class="sp-nowl" x1="' + nx + '" x2="' + nx + '" y1="' + (T - 4) + '" y2="' + (T + ih) + '"/>');
+    out.push('<text class="sp-nowt" x="' + nx + '" y="' + (T - 7) + '" text-anchor="' + (X(now) > W - 40 ? 'end' : X(now) < L + 30 ? 'start' : 'middle') + '">NOW</text>');
+  }
+  box.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="height:' + H + 'px" role="img" aria-label="Prices of '
+    + esc(day.label) + ', CZK/kWh, by ' + (day.period === 3600 ? 'hour' : 'quarter-hour') + '">' + out.join('') + '</svg>';
+  var tip = el('div', 'sp-tip'); tip.hidden = true; box.appendChild(tip);
+  var svg = box.querySelector('svg');
+  function at(ev) {
+    var r = svg.getBoundingClientRect(), p = ev.touches ? ev.touches[0] : ev;
+    var x = (p.clientX - r.left) / r.width * W;
+    if (x < L || x > W - R) return -1;
+    var ts = s0 + (x - L) / iw * span;
+    for (var i = 0; i < slots.length; i++) if (slots[i].s <= ts && ts < slots[i].e) return i;
+    return -1;
+  }
+  function show(i) {
+    var prev = svg.querySelector('.sp-b.sp-hot'); if (prev) prev.classList.remove('sp-hot');
+    SP.hover = i;
+    if (i < 0 || !isNum(slots[i].price)) { tip.hidden = true; return; }
+    var x = slots[i], bar = svg.querySelector('.sp-b[data-i="' + i + '"]');
+    if (bar) bar.classList.add('sp-hot');
+    tip.innerHTML = '';
+    tip.appendChild(el('div', 't', spDayWord(x.s) + ' · ' + spRange(x.s, x.e)));
+    var p = el('div', 'p', spMoney(x.price)); p.appendChild(el('small', '', 'CZK/kWh')); tip.appendChild(p);
+    tip.appendChild(el('div', 'x', 'spot ' + spMoney(x.eur, 2) + ' EUR/MWh'));
+    var who = cheapAt(x).map(function (c) { return c.who; }).filter(function (v, j, a) { return v && a.indexOf(v) === j; });
+    if (who.length) tip.appendChild(el('div', 'c', 'Planned: ' + who.join(', ')));
+    tip.hidden = false;
+    var cx = (X(x.s) + X(x.e)) / 2 / W * svg.getBoundingClientRect().width + 8;
+    var half = tip.offsetWidth / 2 + 4, bw = box.clientWidth;
+    tip.style.left = Math.max(half, Math.min(bw - half, cx)) + 'px';
+  }
+  svg.addEventListener('mousemove', function (ev) { var i = at(ev); if (i !== SP.hover) show(i); });
+  svg.addEventListener('mouseleave', function () { show(-1); });
+  svg.addEventListener('touchstart', function (ev) { show(at(ev)); }, {passive: true});
+  svg.addEventListener('touchmove', function (ev) { show(at(ev)); }, {passive: true});
+  if (note) {
+    var bits = [];
+    if (day.period === 3600) bits.push('Hourly prices for this day.');
+    var c = known.filter(function (x) { return cheapAt(x).length; }).length;
+    if (c) bits.push(c + ' ' + (day.period === 3600 ? 'hour' : 'quarter-hour') + (c === 1 ? '' : 's') + ' planned to run.');
+    if (known.length < slots.length) bits.push((slots.length - known.length) + ' without a price.');
+    note.textContent = bits.join(' ');
+  }
+}
+function spMark() {
+  SP.dirty = true;
+  var s = $('sp-said'); if (s) { s.textContent = 'Unsaved changes'; s.classList.add('dirty'); }
+}
+function spEntryCard(e, i) {
+  var d = SP.d || {};
+  var card = el('div', 'sp-ent' + (e.enabled === false ? ' off' : ''));
+  card.dataset.i = i;
+  var plans = (d.plans || []).filter(function (p) { return e.id && p.entry === e.id; });
+  var live = plans.some(function (p) { return (p.runs || []).some(function (r) { return r[0] <= d.at && d.at < r[1] && r[2]; }); });
+  if (live && d.enabled && e.enabled !== false) card.classList.add('running');
+  var head = el('div', 'sp-ent-h');
+  var sw = makeSwitch(e.enabled !== false, function (on) { e.enabled = on; card.classList.toggle('off', !on); spMark(); },
+                      {small: true, title: 'On: it follows the prices. Off: kept, but not switched.'});
+  head.appendChild(sw);
+  var tsel = el('select');
+  tsel.setAttribute('aria-label', 'Which plug');
+  var opts = spTargets();
+  if (e.target && !opts.some(function (o) { return o[0] === e.target; })) opts = opts.concat([[e.target, e.target + ' (gone)']]);
+  if (!opts.length) opts = [['', 'No plug to choose — add one under Devices']];
+  e.target = fillSelect(tsel, opts, e.target);
+  tsel.onchange = function () { e.target = tsel.value; spMark(); };
+  head.appendChild(tsel);
+  var del = cmdButton('Remove', 'cancel', 'small danger');
+  del.title = 'Remove this plug from the list (saved with Save)';
+  del.setAttribute('aria-label', 'Remove');
+  del.onclick = function () { SP.rows.splice(i, 1); spMark(); drawSpot(); };
+  head.appendChild(del);
+  card.appendChild(head);
+  var g = el('div', 'sp-ent-g');
+  var hrs = el('input'); hrs.type = 'number'; hrs.min = '0.25'; hrs.max = '24'; hrs.step = '0.25'; hrs.value = e.hours;
+  hrs.oninput = function () { e.hours = parseFloat(hrs.value); spMark(); };
+  g.appendChild(spField('Run for', hrs, 'h / day'));
+  var win = el('div', 'sp-win');
+  var from = el('input'); from.type = 'time'; from.step = 900; from.value = e.from || '00:00';
+  var to = el('input'); to.type = 'time'; to.step = 900; to.value = e.to || '00:00';
+  from.setAttribute('aria-label', 'From'); to.setAttribute('aria-label', 'To');
+  from.onchange = function () { e.from = from.value; spMark(); };
+  to.onchange = function () { e.to = to.value; spMark(); };
+  win.appendChild(from); win.appendChild(el('em', '', '–')); win.appendChild(to);
+  var wf = el('div', 'sp-f sp-wide');
+  wf.appendChild(el('span', '', e.from === e.to ? 'Window (the whole day)' : 'Window'));
+  wf.appendChild(win);
+  wf.title = 'When it may run. 22:00–06:00 goes over midnight; the same time twice is the whole day. Quarter-hours only.';
+  var how = el('select');
+  fillSelect(how, [['scattered', 'Cheapest slots'], ['block', 'One block']], e.contiguous ? 'block' : 'scattered');
+  how.onchange = function () { e.contiguous = how.value === 'block'; spMark(); };
+  var howf = spField('Pick', how);
+  howf.title = 'Cheapest quarter-hours: wherever they are in the window. One block: the cheapest stretch in one go.';
+  g.appendChild(howf);
+  g.appendChild(wf);
+  var cap = el('input'); cap.type = 'number'; cap.step = '0.1'; cap.placeholder = 'any';
+  cap.value = isNum(e.cap) ? e.cap : '';
+  cap.oninput = function () { e.cap = cap.value === '' ? null : parseFloat(cap.value); spMark(); };
+  var capf = spField('Only below', cap, 'CZK/kWh');
+  capf.title = 'Leave empty for any price. Compared with the price as shown (with the fees and VAT above). Fewer hours run when fewer are cheap enough.';
+  g.appendChild(capf);
+  var fb = el('input'); fb.type = 'time'; fb.step = 900; fb.value = e.fallback_at || '';
+  fb.onchange = function () { e.fallback_at = fb.value; spMark(); };
+  var fbf = spField('No prices: start', fb);
+  fbf.title = 'When the prices are not known in time, it still runs its hours from here (empty: the start of the window), so the water is always hot.';
+  g.appendChild(fbf);
+  card.appendChild(g);
+  card.appendChild(spPlanBox(e, plans));
+  return card;
+}
+function spPlanBox(e, plans) {
+  var d = SP.d || {}, box = el('div', 'sp-plan');
+  var now = d.at || Date.now() / 1000;
+  function row(w, fill) { var r = el('div', 'sp-plan-row'); r.appendChild(el('span', 'w', w)); fill(r); box.appendChild(r); }
+  if (!d.enabled) { row('Plan', function (r) { r.appendChild(el('span', 'n', 'Made once spot prices are switched on.')); }); return box; }
+  if (!e.id || SP.dirty) {
+    row('Plan', function (r) { r.appendChild(el('span', 'n', e.id ? 'Save to plan it again.' : 'Planned once it is saved.')); });
+    if (!e.id) return box;
+  }
+  if (!plans.length) {
+    row('Plan', function (r) {
+      r.appendChild(el('span', 'n', e.enabled === false ? 'Off — not planned.'
+        : 'Planned once the prices of its window are known (tomorrow’s after ' + (d.publish_from || '13:00') + ').'));
+    });
+    return box;
+  }
+  var today = localDay(new Date(now * 1000));
+  plans.forEach(function (p) {
+    var startDay = localDay(new Date(p.ws * 1000)), over = localDay(new Date((p.we - 1) * 1000)) !== startDay;
+    var w = startDay < today ? 'This morning' : startDay === today ? (over ? 'Tonight' : 'Today') : (over ? 'Tomorrow night' : 'Tomorrow');
+    row(w, function (r) {
+      var runs = el('span', 'r');
+      if (!(p.runs || []).length) runs.appendChild(el('span', 'n warn', p.note || 'nothing to run'));
+      (p.runs || []).forEach(function (x) {
+        var chip = el('span', 'sp-chip' + (p.basis !== 'prices' ? ' fb' : '') + (x[1] <= now ? ' past' : (x[0] <= now && x[2] ? ' live' : '')),
+                      spRange(x[0], x[1]));
+        chip.title = x[1] <= now ? 'Done' : (x[0] <= now ? 'Running now' : 'Starts at ' + spHM(x[0]));
+        runs.appendChild(chip);
+      });
+      r.appendChild(runs);
+      if (p.basis !== 'prices') r.appendChild(el('span', 'n warn', 'no prices — the fixed start'));
+      else {
+        var total = (p.runs || []).reduce(function (a, x) { return a + x[1] - x[0]; }, 0);
+        if (isNum(p.avg)) r.appendChild(el('span', 'a', howLong(total) + ' · avg ' + spMoney(p.avg) + ' CZK/kWh'));
+        if (p.note && (p.runs || []).length) r.appendChild(el('span', 'n warn', p.note));
+      }
+    });
+  });
+  return box;
+}
+function spSave() {
+  var fees = $('sp-fees'), vat = $('sp-vat');
+  var body = {action: 'save', fees_kwh: fees ? fees.value : 0, vat_pct: vat ? vat.value : 21,
+              entries: (SP.rows || []).map(function (e) {
+                return {id: e.id, target: e.target, hours: e.hours, from: e.from, to: e.to, cap: e.cap,
+                        contiguous: !!e.contiguous, fallback_at: e.fallback_at || '', enabled: e.enabled !== false};
+              })};
+  withPin('Save spot prices', 'The plugs are planned again at once from the prices known.', function () {
+    return post('spot-do', body).then(function (x) {
+      SP.d = x; SP.dirty = false; SP.rows = JSON.parse(JSON.stringify(x.entries || []));
+      SP.said = 'Saved ' + spHM(Date.now() / 1000);
+      drawSpot();
+      return (x.entries || []).length + ' plug(s) following the prices';
+    });
+  });
+}
 function loadDeck(quiet) {
   var host = $('dk-host');
   if (!host) return;
@@ -48317,6 +49027,7 @@ function rootPaneShown(sec) {
   if (sec === 'dev-backups') loadSbk(); else sbkPoll(false);
   if (sec === 'msg-desktop') loadNtf();
   if (sec === 'msg-deck') loadDeck();
+  if (sec === 'auto-spot') loadSpot();               // the spot prices: drawn only when the section is opened
   if (sec === 'dev-devices') { loadEsp(); loadTvs(); }     // (5.59.4) the ESP32 gateways; the TVs
   if (sec === 'sys-backup') { fullWire(); loadFull(); loadRb(); }
   if (sec === 'sys-network') loadNet();
@@ -48335,6 +49046,7 @@ var CONTROL_SECTIONS = {
   'dev-backups': ['Device backups', 'The whole configuration of each Shelly socket and light - its settings, schedules, webhooks, scripts and Wi-Fi - backed up by the device itself into this dashboard\u2019s database, and put back when it is needed. The firmware makes a backup as it starts, so each backup restarts the device; a restore wipes its files and restarts it. A change since the last backup is noticed without a restart.'],
   'auto-rules': ['Rules', 'What happens when a reading crosses a line — and a way to try it before it does.'],
   'auto-scenes': ['Scenes & time', 'Named bundles of actions, steps in order, and things that happen on the clock.'],
+  'auto-spot': ['Spot prices', 'The electricity price of every quarter-hour from the Czech day-ahead market (OTE), and the plugs - a boiler, a charger - that switch on in the cheapest hours.'],
   'auto-groups': ['Buttons & groups', 'What each button does, and several things switched or read as one.'],
   'auto-rooms': ['Rooms & heating', 'Rooms, what is in them, and how the heating and the forecast behave.'],
   'auto-scripts': ['Scripts', 'Small scripts that commands, links and rules can run.'],

@@ -438,3 +438,18 @@ scene switches kept privately beside its state, and each deck told only
 switch: one more read of the box two seconds after it when the confirming read
 (a third of a second after) has watts that do not fit the relay - a lamp on at
 0 W - and no read beyond that one.
+
+## spot_prices.py, spot_prices_ui.py
+
+`python3 test/spot_prices.py < /dev/null` - the spot prices with no network
+(the fetch is a fake serving synthetic, sample-shaped OTE and ČNB answers):
+OTE's hourly and quarter-hourly data on days of 23, 24 and 25 hours, EUR/MWh to
+CZK/kWh, tomorrow tried from 13:00 every 5, 10, 20, 30 minutes and given up at
+16:00, kept across a restart, the planning (scattered, one block, over
+midnight, a price limit, missing prices to the fixed start), the switching at
+the edges (a socket switched off by hand stays off until the next run, a hold
+is honoured, a restart repeats nothing), nothing at all while off, an
+administrator's only, and what the beat costs.
+`python3 test/spot_prices_ui.py < /dev/null` (Playwright; `H_SHOTS=<dir>` keeps
+the screenshots) - Settings - Automation - Spot prices: off, on, tomorrow not
+out, OTE not answering, at a desktop's width and a phone's.
