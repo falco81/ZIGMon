@@ -111,5 +111,35 @@ const char* thirdPartyKind(int mode);
 const char* checkThirdParty(const ThirdParty& t, const char* target, const char* board, const uint8_t* d, size_t n,
                             const uint8_t sha[32]);
 
+// ---- the image a switch installed (NVS "img" of the efr32radio module) ---------------------------------------------------------
+// "mode|product|version|file|variant|label|sha256": what the last switch wrote, to name the running image ("EmberZNet router
+// 8.0.3.0 (64 children)") and to tell which build of the mode runs. Records from before (1.3.2) have four fields (before
+// variants) or six (no SHA-256); every field may be empty but the mode.
+struct ImageRecord {
+  char mode[16];
+  char product[40];
+  char version[24];
+  char file[84];
+  char variant[24];     // "" the standard build (or, with buildKnown false, not known)
+  char label[32];       // the variant in words
+  char sha256[65];      // lowercase hex of the image written ("" not known)
+};
+static const size_t IMAGE_RECORD_MAX = 300;   // the record's text, its terminator included
+// Fills r (only file-name characters kept in the text fields; a variant only as firmware.json may name one, a SHA-256 only
+// as 64 hex digits). mode: a Mode.
+void makeImageRecord(ImageRecord* r, int mode, const char* product, const char* version, const char* file, const char* variant,
+                     const char* label, const char* sha256);
+// The record as kept ("mode|...|sha256"); its length (cut to cap - 1).
+size_t formatImageRecord(const ImageRecord& r, char* out, size_t cap);
+// A kept record (any of its three forms) into r; false when it names no mode (empty, or not a record).
+bool parseImageRecord(const char* s, ImageRecord* r);
+// (1.3.2) which build of its mode the record is, also when the variant was not recorded (a record from before variants, an
+// uploaded file, a switch that lost it): a pin of the same mode whose SHA-256 is the recorded one (preferred when the record
+// has one), else whose file name is the recorded file's, gives its variant (and fills the version, the file, the SHA-256
+// and the label left empty). A recorded variant stays unless the recorded SHA-256 is another pin's. *known (may be null):
+// whether the build is known - recorded, matched, or a record that names its image (a version, a file or a SHA-256) when no
+// variant pin of the mode matched it; false for a record that names nothing. True when r was changed.
+bool resolveImageRecord(ImageRecord* r, const ThirdParty* pins, int n, bool* known);
+
 }  // namespace efr
 }  // namespace gw

@@ -11187,6 +11187,20 @@ class EspRefusal(ValueError):
         self.status, self.extra = status, extra
 
 
+def esp_rmode_request_clean(req):
+    """(5.62.2, gateway 1.3.2) A radio mode's image asked on the gateway's page (its event radio_mode_request, or GET
+    /radio-firmware "mode_request"): {mode, variant, sha256, at} or None."""
+    if not isinstance(req, dict) or req.get('mode') not in ESP_RMODE_IDS or req.get('mode') == 'zigmon':
+        return None
+    v = req.get('variant') if isinstance(req.get('variant'), str) else ''
+    if v and not ESP_RIMG_VARIANT_RE.match(v):
+        return None
+    sha = req.get('sha256') if isinstance(req.get('sha256'), str) and re.match(r'^[0-9a-f]{64}$', req.get('sha256')) else ''
+    at = req.get('at')
+    return {'mode': req['mode'], 'variant': v, 'sha256': sha,
+            'at': int(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= at < 2 ** 40 else 0}
+
+
 def esp_version_key(text):
     """(1, 0, 3) of "1.0.3" - None for anything else."""
     text = str(text or '').strip()
@@ -13633,6 +13647,9 @@ class EspGateways(object):
                     elif isinstance(one, dict) and one.get('what') == 'radio_fw_request':
                         # (5.62) ... for its radio's firmware
                         self._esp_rfw_request_event(row, one)
+                    elif isinstance(one, dict) and one.get('what') == 'radio_mode_request':
+                        # (5.62.2, gateway 1.3.2) ... for a radio mode's image of the repository
+                        self._esp_rmode_request_event(row, one)
                     elif isinstance(one, dict) and str(one.get('what') or '').endswith('_received'):
                         # (5.60, PROTOCOL.md 11.5) a code its IR or 433 MHz receiver heard: a press of
                         # the module's receiver, for the Buttons editor (and its state, when it says one)
@@ -14505,7 +14522,7 @@ class EspGateways(object):
                                  % (fw['version'], esp_fw_for(fw), key, esp_words(by, 60) or 'somebody',
                                     (' - in place of %s' % ', '.join(gone)) if gone else ''), 'info')
             log('ESP32 gateway firmware %s (%s) fetched from GitHub' % (fw['version'], esp_fw_for(fw)))
-        if added or radio_added:
+        if added or radio_added or img_added:           # (5.62.2) a radio mode's image too: the gateways list it
             self._esp_fw_offer_all()
         if added or radio_added or img_added:
             self.bump()
@@ -15799,13 +15816,22 @@ class EspGateways(object):
         versions = [{'version': fw['version'], 'target': fw['target'], 'board': fw['board'], 'size': fw['size'], 'sha256': fw['sha256'],
                      'notes': fw.get('notes') or ''} for fw in self.esp_rfw_repo() if fw['target'] == target and fw['board'] == board][:20]
         rt = self._esp_rt_of(row['id'])
+        # (5.62.2, gateway 1.3.2) the radio modes' images of the repository this gateway takes from ZIGMon (as _esp_rimg_for
+        # picks them: its hello says radio_mode_images, a variant only with radio_mode_variants): listed on its EFR32 page,
+        # sent when asked there (radio_mode_request). An older gateway ignores the key.
+        images = [{'mode': r['mode'], 'variant': r['variant'], 'variant_label': (r['variant_label'] or r['variant'])[:31] if r['variant'] else '',
+                   'product': r['product'], 'version': r['version'], 'target': r['target'], 'board': r['board'], 'size': r['size'],
+                   'sha256': r['sha256']}
+                  for r in self.esp_rimg_repo() if r['board'] == board and r['target'] == target
+                  and (self._esp_rimg_for(row, r['mode'], r['variant']) or {}).get('id') == r['id']][:8]
         try:
-            self._esp_call(row, 'POST', '/radio-firmware/offer', {'versions': versions})
+            self._esp_call(row, 'POST', '/radio-firmware/offer', {'versions': versions, 'images': images})
         except EspError as e:
             if e.status in (404, 405):
                 rt['rfw_api'] = False
             return False
-        rt['rfw_offered'] = {'at': int(time.time()), 'versions': [v['version'] for v in versions]}
+        rt['rfw_offered'] = {'at': int(time.time()), 'versions': [v['version'] for v in versions],
+                             'images': ['%s%s %s' % (i['mode'], ':' + i['variant'] if i['variant'] else '', i['version']) for i in images]}
         return True
 
     def _esp_rfw_read(self, row):
@@ -15839,6 +15865,9 @@ class EspGateways(object):
         rt['rfw_state'] = st
         if st['request']:
             self._esp_rfw_requested(row, st['request'])
+        mreq = esp_rmode_request_clean(f.get('mode_request'))   # (5.62.2) a radio mode's image asked on its page
+        if mreq:
+            self._esp_rmode_requested(row, mreq)
         return st
 
     def _esp_rfw_requested(self, row, req):
@@ -15869,6 +15898,45 @@ class EspGateways(object):
         except ValueError as e:
             self.store.add_event('device', 'ESP32 gateway %s: radio firmware %s failed: %s' % (name, fw['version'], e), 'warn', dev)
             return None
+
+    def _esp_rmode_requested(self, row, req):
+        """(5.62.2, gateway 1.3.2) Install… of a radio mode's image from ZIGMon, pressed on the gateway's EFR32 page (the typed
+        REPLACE given there): ZIGMon sends the repository's image of that mode and variant as a switch from the dashboard
+        does (esp_radio_mode, source zigmon) - only when install requests from gateways are allowed, only the image the
+        gateway was offered (the same SHA-256), once per request."""
+        key = 'rmode:%s:%s:%s@%s' % (req['mode'], req['variant'], req['sha256'][:12], req['at'])
+        rt = self._esp_rt_of(row['id'])
+        if (self.esp_row(row['id']) or {}).get('rmode_req_seen') == key or rt.get('rmode_req_seen') == key:
+            return None
+        rt['rmode_req_seen'] = key
+        self._esp_change(row['id'], rmode_req_seen=key)
+        name = row.get('name') or row['id']
+        dev = self.esp_device_id(row['id'])
+        words = '%s%s' % (ESP_RMODE_LABELS.get(req['mode'], req['mode']), ' (%s)' % req['variant'] if req['variant'] else '')
+        if not self.esp_fw_settings()['allow_requests']:
+            self.store.add_event('device', 'ESP32 gateway %s asked for %s from its own page - ignored: install requests from gateways '
+                                 'are not allowed' % (name, words), 'info', dev)
+            return None
+        img = self._esp_rimg_for(row, req['mode'], req['variant'])
+        if img is None or (req['sha256'] and img['sha256'] != req['sha256']):
+            self.store.add_event('device', 'ESP32 gateway %s asked for %s from its own page - %s' % (
+                name, words, 'not in the repository for its board' if img is None else 'the repository holds another image of it now'), 'warn', dev)
+            return None
+        self.store.add_event('device', 'ESP32 gateway %s asked for %s %s from its own page - sent' % (name, words, img['version']), 'info', dev)
+        try:
+            return self.esp_radio_mode(row['id'], req['mode'], 'zigmon', 'REPLACE', by='the gateway %s itself (asked on its own page)' % name,
+                                       variant=req['variant'])
+        except (ValueError, EspError) as e:
+            self.store.add_event('device', 'ESP32 gateway %s: %s not sent: %s' % (name, words, getattr(e, 'words', None) or e), 'warn', dev)
+            return None
+
+    def _esp_rmode_request_event(self, row, one):
+        try:
+            req = esp_rmode_request_clean(one.get('request'))
+            if req:
+                self._esp_rmode_requested(row, req)
+        except Exception as e:                           # noqa: BLE001
+            log('ESP32 gateway %s: a radio mode request: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'warn')
 
     def _esp_rfw_request_event(self, row, one):
         try:

@@ -100,6 +100,8 @@ class Efr32Gateway(mockesp_modules.ModuleGateway):
             if not isinstance(vs, list) or len(vs) > 20 or any(v.get('target') != 'efr32mg26' for v in vs if isinstance(v, dict)):
                 return self.answer(h, 400, {'ok': False, 'error': 'versions: at most 20, for efr32mg26'}, nonce)
             self.rfw_offers.append(vs)
+            # (gateway 1.3.2) the radio modes' images of ZIGMon's repository, beside the versions (None: not sent)
+            self.rfw_offer_images = getattr(self, 'rfw_offer_images', []) + [body.get('images')]
             if self.rfw_request and self.rfw_request['version'] not in [v.get('version') for v in vs]:
                 self.rfw_request = None
             return self.answer(h, 200, {'ok': True, 'kept': len(vs)}, nonce)

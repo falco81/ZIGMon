@@ -42,6 +42,19 @@ struct Offer {
   char notes[NOTES_MAX + 1];
 };
 
+// (1.3.2) a radio mode's image in ZIGMon's repository (its offer's "images"): listed on the page, sent when asked
+const size_t MODE_OFFER_MAX = 8;
+struct ModeOffer {
+  char mode[16];
+  char variant[24];
+  char label[32];
+  char product[40];
+  char version[24];
+  char board[17];
+  uint32_t size;
+  char sha[65];
+};
+
 SemaphoreHandle_t g_mx = nullptr;
 struct Lock {
   Lock() {
@@ -53,6 +66,12 @@ struct Lock {
 
 Offer* g_offer = nullptr;
 size_t g_offerN = 0;
+ModeOffer* g_mOffer = nullptr;
+size_t g_mOfferN = 0;
+// (1.3.2) an install of a mode's image from ZIGMon, asked on the page: ZIGMon sends it (begin {mode, variant}) if it allows
+bool g_mreq = false;
+char g_mreqMode[16] = {0}, g_mreqVariant[24] = {0}, g_mreqSha[65] = {0}, g_mreqVersion[24] = {0};
+uint32_t g_mreqAt = 0, g_mreqMono = 0;
 bool g_req = false;
 char g_reqVersion[12] = {0};
 uint32_t g_reqAt = 0, g_reqMono = 0;
@@ -157,6 +176,7 @@ int begin(JsonObjectConst in, String& err, bool* needDown) {
   copyStr(g_variant, sizeof g_variant, variant);
   copyStr(g_vlabel, sizeof g_vlabel, *variant ? vlabel : "");
   if (upMode >= 0) {
+    g_mreq = false;   // (1.3.2) begin clears a mode's request too
     LOGI(TAG, "ZIGMon sends %s %s (%lu bytes): a switch to %s", efr::modeInfo(upMode).product, g_version, (unsigned long)g_size,
          efr::modeInfo(upMode).id);
     return 0;
@@ -170,7 +190,7 @@ int finish(String& err) {
   uint8_t* d;
   uint32_t n;
   int mode;
-  char version[sizeof g_version], variant[sizeof g_variant], vlabel[sizeof g_vlabel];
+  char version[sizeof g_version], variant[sizeof g_variant], vlabel[sizeof g_vlabel], sha[sizeof g_sha];
   {
     Lock l;
     if (!g_buf) { err = "no update is in progress"; return 409; }
@@ -210,6 +230,7 @@ int finish(String& err) {
     copyStr(version, sizeof version, g_version);
     copyStr(variant, sizeof variant, g_variant);
     copyStr(vlabel, sizeof vlabel, g_vlabel);
+    copyStr(sha, sizeof sha, g_sha);
     g_buf = nullptr;   // efr32 takes it over
     dropUpload();
     g_lastMsg[0] = 0;   // what the EFR32 says next is the outcome
@@ -221,7 +242,11 @@ int finish(String& err) {
       return 409;
     }
     // (variants) the page names it as the mode's image: the stack, its version, which build
-    efr32radioRecordSent(mode, efr::modeInfo(mode).product, version, "", variant, vlabel);
+    // (1.3.2) with its SHA-256 (checked above): a build of the mode is told by it, also when no variant was named
+    {
+      Guard gd;
+      efr32radioRecordSent(mode, efr::modeInfo(mode).product, version, "", variant, vlabel, sha);
+    }
     LOGW(TAG, "switching the radio to %s%s%s: the image ZIGMon sent", efr::modeInfo(mode).id, *variant ? " " : "", variant);
     return 0;
   }
@@ -233,11 +258,82 @@ int finish(String& err) {
   return 0;
 }
 
-int setOffer(JsonArrayConst vs, String& err, size_t* kept) {
+// (1.3.2) the offer's "images": the radio modes' images in ZIGMon's repository (none: an older ZIGMon - the list emptied).
+// Only those for this radio and board are kept. 0, or 400 with err (nothing changed).
+int parseModeOffer(JsonArrayConst im, ModeOffer** outList, size_t* outN, String& err) {
+  *outList = nullptr;
+  *outN = 0;
+  if (im.isNull()) return 0;
+  if (im.size() > 4 * MODE_OFFER_MAX) { err = "images: a list of at most 32"; return 400; }
+  ModeOffer* list = im.size() ? (ModeOffer*)bigAlloc(MODE_OFFER_MAX * sizeof(ModeOffer)) : nullptr;
+  if (im.size() && !list) { err = "no memory for the offer"; return 500; }
+  size_t i = 0, at = 0;
+  for (JsonVariantConst v : im) {
+    const char* bad = nullptr;
+    const char* mode = v["mode"] | (const char*)nullptr;
+    const char* var = v["variant"] | "";
+    const char* lab = v["variant_label"] | "";
+    const char* prod = v["product"] | "";
+    const char* ver = v["version"] | (const char*)nullptr;
+    const char* sha = v["sha256"] | (const char*)nullptr;
+    int m = efr::modeFromId(mode ? mode : "");
+    if (!v.is<JsonObjectConst>()) bad = "";
+    else if (m <= efr::MODE_ZIGMON) bad = "mode";
+    else if (!gh::variantOk(var)) bad = "variant";
+    else if (strlen(lab) >= sizeof list[0].label) bad = "variant_label";
+    else if (strlen(prod) >= sizeof list[0].product) bad = "product";
+    else if (!ver || !*ver || strlen(ver) >= sizeof list[0].version || strspn(ver, "0123456789.") != strlen(ver)) bad = "version";
+    else if (!v["target"].is<const char*>() || strlen(v["target"].as<const char*>()) > 16) bad = "target";
+    else if (!v["size"].is<uint32_t>() || v["size"].as<uint32_t>() < 64 || v["size"].as<uint32_t>() > MAX_SIZE) bad = "size";
+    else if (!hex64(sha)) bad = "sha256";
+    else if (!v["board"].isNull() && (!v["board"].is<const char*>() || !board::normKey(v["board"].as<const char*>()))) bad = "board";
+    if (bad) {
+      bigFree(list);
+      err = String("images[") + at + "]" + (*bad ? "." : "") + bad + " is not valid";
+      return 400;
+    }
+    at++;
+    if (strcmp(v["target"].as<const char*>(), TARGET) != 0) continue;   // another radio's
+    if (!v["board"].isNull() && !board::sameBoard(v["board"].as<const char*>(), GW_BOARD_KEY)) continue;   // another board's
+    if (i >= MODE_OFFER_MAX) continue;
+    ModeOffer& o = list[i];
+    memset(&o, 0, sizeof o);
+    copyStr(o.mode, sizeof o.mode, efr::modeInfo(m).id);
+    copyStr(o.variant, sizeof o.variant, var);
+    // the label in words: printable ASCII only
+    size_t k = 0;
+    for (const char* q = *var ? (*lab ? lab : var) : ""; *q && k + 1 < sizeof o.label; q++)
+      if (*q >= 0x20 && *q < 0x7F && *q != '<' && *q != '>') o.label[k++] = *q;
+    o.label[k] = 0;
+    k = 0;
+    for (const char* q = *prod ? prod : efr::modeInfo(m).product; *q && k + 1 < sizeof o.product; q++)
+      if (*q >= 0x20 && *q < 0x7F && *q != '<' && *q != '>') o.product[k++] = *q;
+    o.product[k] = 0;
+    copyStr(o.version, sizeof o.version, ver);
+    copyStr(o.board, sizeof o.board, v["board"] | "");
+    o.size = v["size"].as<uint32_t>();
+    for (int q = 0; q < 64; q++) o.sha[q] = (char)tolower((unsigned char)sha[q]);
+    o.sha[64] = 0;
+    bool dup = false;   // one per mode and variant
+    for (size_t q = 0; q < i; q++) dup = dup || (!strcmp(list[q].mode, o.mode) && !strcmp(list[q].variant, o.variant));
+    if (!dup) i++;
+  }
+  *outList = list;
+  *outN = i;
+  return 0;
+}
+
+int setOffer(JsonArrayConst vs, String& err, size_t* kept, JsonArrayConst images = JsonArrayConst(), size_t* keptImages = nullptr) {
   if (vs.isNull() || vs.size() > OFFER_MAX) { err = "versions: a list of at most 20"; return 400; }
+  ModeOffer* mlist = nullptr;
+  size_t mn = 0;
+  {
+    int st = parseModeOffer(images, &mlist, &mn, err);
+    if (st) return st;
+  }
   size_t n = vs.size();
   Offer* list = n ? (Offer*)bigAlloc(n * sizeof(Offer)) : nullptr;
-  if (n && !list) { err = "no memory for the offer"; return 500; }
+  if (n && !list) { bigFree(mlist); err = "no memory for the offer"; return 500; }
   size_t i = 0;
   for (JsonVariantConst v : vs) {
     Offer& o = list[i];
@@ -254,6 +350,7 @@ int setOffer(JsonArrayConst vs, String& err, size_t* kept) {
     else if (!v["board"].isNull() && (!v["board"].is<const char*>() || !board::normKey(v["board"].as<const char*>()))) bad = "board";
     if (bad) {
       bigFree(list);
+      bigFree(mlist);
       err = String("versions[") + i + "]" + (*bad ? "." : "") + bad + " is not valid";
       return 400;
     }
@@ -282,7 +379,52 @@ int setOffer(JsonArrayConst vs, String& err, size_t* kept) {
     for (size_t k = 0; k < i; k++) still = still || strcmp(list[k].version, g_reqVersion) == 0;
     if (!still) g_req = false;
   }
+  bigFree(g_mOffer);
+  g_mOffer = mlist;
+  g_mOfferN = mn;
+  if (g_mreq) {   // a mode's request for an image ZIGMon no longer offers: forgotten
+    bool still = false;
+    for (size_t k = 0; k < mn; k++) still = still || (!strcmp(mlist[k].mode, g_mreqMode) && !strcmp(mlist[k].variant, g_mreqVariant));
+    if (!still) g_mreq = false;
+  }
   if (kept) *kept = i;
+  if (keptImages) *keptImages = mn;
+  return 0;
+}
+
+// (1.3.2) the page asks ZIGMon for a radio mode's image it offers (typed confirm as every switch): an event ZIGMon reads
+// ("radio_mode_request"); ZIGMon sends it (begin {mode, variant}, its SHA-256 checked here as always) if it allows install
+// requests from gateways
+int requestMode(const char* mode, const char* variant, const char* confirm, String& err) {
+  char js[220];
+  {
+    Lock l;
+    if (!config::paired()) { err = "not paired with ZIGMon"; return 409; }
+    if (g_buf) { err = "not now: ZIGMon is sending an image"; return 409; }
+    if (!variant) variant = "";
+    int m = efr::modeFromId(mode ? mode : "");
+    if (m <= efr::MODE_ZIGMON) { err = "mode: zigbee_ncp, zigbee_router or thread_rcp"; return 400; }
+    if (!gh::variantOk(variant)) { err = "variant: a variant's name (64children), or none for the standard build"; return 400; }
+    if (strcmp(confirm ? confirm : "", efr::CONFIRM_SWITCH) != 0) {
+      err = String("confirm: type ") + efr::CONFIRM_SWITCH + " (this replaces the EFR32's firmware)";
+      return 400;
+    }
+    const ModeOffer* hit = nullptr;
+    for (size_t k = 0; k < g_mOfferN; k++)
+      if (!strcmp(g_mOffer[k].mode, efr::modeInfo(m).id) && !strcmp(g_mOffer[k].variant, variant)) hit = &g_mOffer[k];
+    if (!hit) { err = "ZIGMon does not offer that radio mode's image for this board"; return 404; }
+    g_mreq = true;
+    copyStr(g_mreqMode, sizeof g_mreqMode, hit->mode);
+    copyStr(g_mreqVariant, sizeof g_mreqVariant, hit->variant);
+    copyStr(g_mreqSha, sizeof g_mreqSha, hit->sha);
+    copyStr(g_mreqVersion, sizeof g_mreqVersion, hit->version);
+    g_mreqAt = clockSet() ? nowUnix() : 0;
+    g_mreqMono = monoS();
+    snprintf(js, sizeof js, "{\"mode\":\"%s\",\"variant\":\"%s\",\"version\":\"%s\",\"sha256\":\"%s\",\"at\":%lu,\"by\":\"web\"}",
+             g_mreqMode, g_mreqVariant, g_mreqVersion, g_mreqSha, (unsigned long)g_mreqAt);
+    LOGI(TAG, "%s %s%s%s from ZIGMon requested from the web UI: waiting for ZIGMon", hit->product, hit->version, *variant ? " " : "", variant);
+  }
+  events::emitGateway("radio_mode_request", js);
   return 0;
 }
 
@@ -318,6 +460,7 @@ void loop() {
     LOGW(TAG, "the radio image from ZIGMon stopped coming: abandoned");
   }
   if (g_req && now - g_reqMono > REQUEST_S) g_req = false;
+  if (g_mreq && now - g_mreqMono > REQUEST_S) g_mreq = false;
 }
 
 void status(JsonObject o, bool withGithub) {
@@ -407,6 +550,32 @@ void status(JsonObject o, bool withGithub) {
   } else {
     o["request"] = nullptr;
   }
+  // (1.3.2) the radio modes' images ZIGMon offers, and an install of one asked on the page
+  JsonArray mo = o["offer_images"].to<JsonArray>();
+  for (size_t k = 0; k < g_mOfferN; k++) {
+    const ModeOffer& m = g_mOffer[k];
+    JsonObject e = mo.add<JsonObject>();
+    e["mode"] = m.mode;
+    e["variant"] = m.variant;
+    if (m.variant[0]) e["variant_label"] = m.label;
+    e["product"] = m.product;
+    e["version"] = m.version;
+    e["target"] = TARGET;
+    if (m.board[0]) e["board"] = m.board;
+    e["size"] = m.size;
+    e["sha256"] = m.sha;
+  }
+  if (g_mreq) {
+    JsonObject r = o["mode_request"].to<JsonObject>();
+    r["mode"] = g_mreqMode;
+    r["variant"] = g_mreqVariant;
+    r["version"] = g_mreqVersion;
+    r["sha256"] = g_mreqSha;
+    r["at"] = g_mreqAt;
+    r["by"] = "web";
+  } else {
+    o["mode_request"] = nullptr;
+  }
   if (withGithub) ghupdate::radioStatus(o["github"].to<JsonObject>());
 }
 
@@ -444,12 +613,13 @@ bool zigmonRoute(const char* sub, bool post, JsonObjectConst in, https::Response
     dropUpload();
     r.body = "{\"ok\":true}";
   } else if (!strcmp(sub, "/offer")) {
-    size_t kept = 0;
-    int st = setOffer(in["versions"].as<JsonArrayConst>(), err, &kept);
+    size_t kept = 0, keptImages = 0;
+    int st = setOffer(in["versions"].as<JsonArrayConst>(), err, &kept, in["images"].as<JsonArrayConst>(), &keptImages);
     if (st) { https::error(r, st, err.c_str()); return true; }
     JsonDocument d(jsonAlloc());
     d["ok"] = true;
     d["kept"] = kept;
+    d["kept_images"] = keptImages;   // (1.3.2)
     json(r, d);
   } else {
     return false;
@@ -494,7 +664,10 @@ int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, Strin
   if (!post) { err = "POST"; return 405; }
   int st = 0;
   if (!strcmp(nm, "fw_request")) st = request(in["version"] | "", err);
-  else if (!strcmp(nm, "fw_request_cancel")) { Lock l; g_req = false; }
+  else if (!strcmp(nm, "fw_request_cancel")) { Lock l; g_req = false; g_mreq = false; }
+  // (1.3.2) a radio mode's image from ZIGMon: {mode, variant?, confirm}
+  else if (!strcmp(nm, "fw_mode_request")) st = requestMode(in["mode"] | "", in["variant"] | "", in["confirm"] | "", err);
+  else if (!strcmp(nm, "fw_mode_request_cancel")) { Lock l; g_mreq = false; }
   else if (!strcmp(nm, "fw_github_check")) st = ghupdate::startRadio(false, false, "the web UI", err);
   else if (!strcmp(nm, "fw_github_install")) {
     JsonVariantConst dg = in["downgrade"];

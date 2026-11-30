@@ -1467,7 +1467,19 @@ Signed API, ZIGMon's (the same rules as `/firmware`: 16 KB chunks, an offer body
 | `POST /zigmon/v1/radio-firmware/chunk?offset=N` | raw bytes, in order, ≤ 16 KB → `{"ok":true,"received":n}`; 409 `{"expect":n}` for a wrong offset. Kept in PSRAM, its SHA-256 as it comes; 60 s without a chunk abandons it. |
 | `POST /zigmon/v1/radio-firmware/finish` | `{}` → the SHA-256, the GBL checks (14.6), a ZIGMon radio image of the version announced (ZIGMon sends no other) → `{"ok":true,"installing":true}`, the install going on: follow `GET` until `state` is `idle` and `last` is new. 400 with the reason otherwise. |
 | `POST /zigmon/v1/radio-firmware/abort` | `{}` → `{"ok":true}` |
-| `POST /zigmon/v1/radio-firmware/offer` | `{"versions":[{"version","target","board"?,"size","sha256","notes"?}]}` (≤ 20; other targets left out) → `{"ok":true,"kept":n}` |
+| `POST /zigmon/v1/radio-firmware/offer` | `{"versions":[{"version","target","board"?,"size","sha256","notes"?}],"images"?:[...]}` (≤ 20; other targets left out) → `{"ok":true,"kept":n,"kept_images":n}` |
+
+(Firmware 1.3.2, additive) `offer` may carry **`"images"`**: the radio modes' images of ZIGMon's repository this gateway
+takes from it (14.8), `[{"mode":"zigbee_ncp"|"zigbee_router"|"thread_rcp","variant"?,"variant_label"?,"product","version",
+"target","board"?,"size","sha256"}]` (≤ 32 sent, ≤ 8 kept, one per mode and variant; another target or board left out; an
+offer without the key empties the list). `GET` lists them as `"offer_images"` and the EFR32 page shows them under Images
+from ZIGMon, each row as under Images from GitHub (Installed only for exactly the running build, else Install… / Switch…).
+Install… there (the typed REPLACE given on the page; web call `fw_mode_request {"mode","variant"?,"confirm":"REPLACE"}`,
+`fw_mode_request_cancel`) is kept as `"mode_request":{"mode","variant","version","sha256","at","by":"web"}|null` (forgotten
+after 30 min, by `begin` with a mode, or when the offer no longer holds it) and said by the event
+`{"seq","what":"radio_mode_request","request":{...}}`. ZIGMon (5.62.2) then sends that image as a switch from its
+dashboard does (`begin` with the mode and variant, REPLACE; the gateway checks its SHA-256, GBL and kind as always) - only
+when it allows install requests from gateways and only the image of the SHA-256 asked; an older ZIGMon ignores the event.
 
 **Install requests** from the EFR32 radio page: `request` as above and the event
 `{"seq","what":"radio_fw_request","request":{...}}` (as `fw_request`, 10.4.11); ZIGMon honours it when it allows
@@ -1564,12 +1576,38 @@ own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready)
    pulsed; the bridge and its client stay, the ring dropped). CLI: `efr32radio mode [<mode> REPLACE]`, `efr32radio
    reset`, `efr32 reset`. `status` carries `mode`; core_efr32's states add `bridge` and `router`.
    (Firmware 1.3.0, additive) `mode` also carries `"chip":"EFR32MG26"`, `"bootloader"` (the Gecko bootloader's version, ""
-   when not read) and `"image":{"product","version"?,"file"?,"variant","variant_label"?}|null` - the image the last switch
+   when not read) and `"image":{"product","version"?,"file"?,"variant","variant_label"?,"sha256"?,"build_known"}|null` - the image the last switch
    installed for the current mode (from the pin, or from `"name"`, the uploaded file's name, an optional field of `mode_set`
    with `"source":"upload"`; `variant` `""` for the standard build); each of `github.images` carries `"variant"` (and
    `"variant_label"` for a variant). The page offers the update of the installed build only (a 64-children router is never
    offered the standard one as its update), the mode's other builds listed apart;
    `bridge.client` has `"port"`, `bridge.stats` `"to_client_ago_ms"` / `"to_radio_ago_ms"` (how long ago bytes went each way).
+   (Firmware 1.3.2) The record (NVS `img`, `"mode|product|version|file|variant|label|sha256"`; four or six fields from
+   earlier firmware) is written only once a switch has begun: a pinned image by the GitHub job after its download and checks
+   (its pin: version, file, variant, SHA-256), an upload after `switchMode` took it (its file's name and SHA-256), ZIGMon's
+   image in `finish` (its variant and SHA-256) - never when a download or a check failed (1.3.1 wrote it when the switch was
+   asked: a failed download left a record naming a build that never ran, and the running one's variant was lost). A record
+   without its variant is matched against the pins: by its SHA-256 when it has one (only by it), else by its file's name, else
+   by a pin's variant named in the file's name (`..._zigbee_router_64children_8.0.3.0_115200.gbl`), else the builder's name
+   of a variant in it; what is found is saved. `build_known` false: the record names nothing (no variant, version, file or
+   SHA-256) - the page marks no build Installed then and says "build not recorded".
+   (Firmware 1.3.2, diagnostics) `mode` and `status` carry `"zigmon_pins":{"rx","tx","rts","cts","at"}` - the EFR32's UART
+   pins ZIGMon radio last reported (found by discovery; NVS `zpins`/`zpat`), kept while another mode runs; in a third-party
+   mode `mode` adds `"image_pins":{"rx","tx","source"}` (the image's, as its manifest names them: the builder's
+   SLZB-06Mg26 manifests, USART0 TX PA05 RX PA06) and `"pins_hint"` when they do not fit ("the image sends on PA05, but this
+   board's ESP32 listens on the EFR32's PA06 ...", TX and RX swapped said as such).
+   (Firmware 1.3.2) **The UART layout.** On the SLZB-06Mg26U the board wires the ESP32's RX (GPIO 18) <- PA06, TX (GPIO 17)
+   -> PA05, CTS (GPIO 15) <- PB00, RTS (GPIO 14) -> PB01 (the EFR32's USART0: TX PA06, RX PA05, CTS PB01, RTS PB00 - SMLIGHT's
+   images, the Gecko bootloader). The community images (`slzb06Mg26_*`, built from the builder's manifests for the older
+   SLZB-06Mg26: TX PA05, RX PA06, every mode and variant) are swapped for it: the gateway opens its UART the image's way -
+   RX on GPIO 17, TX on GPIO 18, RTS and CTS left inputs (never driven) - for the mode's probes, the router's console and
+   raw listen, the coordinator's and the RCP's bridges and the check after a switch; the bootloader (installs) and ZIGMon
+   radio (and its discovery) keep the board's own. The pins change only while RESET is held (`efr::resetSteps`: BOOT, hold,
+   the layout, wait, release); a probe for ZIGMon radio after a mode's image did not answer first checks that the ESP32's TX
+   line floats (an image of the swapped layout drives it: nothing is driven there then). `mode` (GET /radio-mode) carries
+   `"uart":{"tx","rx","swapped","image_swapped","layout"?}` - the GPIOs in use, whether swapped now, whether the mode's image
+   wants it, in words ("image TX PA05 -> ESP GPIO 17, image RX PA06 <- ESP GPIO 18 (swapped for this board)"). The image's
+   pins come from a table in the firmware (`efr::imagePins`; firmware.json's pins carry none yet).
    The `efr32radio.status` entity's attributes add `mode`, and for a router whose console answers `zigbee_network` (the
    state below) and `children`.
 7. **The Zigbee router's console** (firmware 1.3.0, additive). The router image (darkxst/silabs-firmware-builder
@@ -1587,6 +1625,14 @@ own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready)
      `router_console {"line"}` (1-120 printable ASCII characters; its answer only in `console_last`, never in the log -
      it may hold keys) → 202 and the object above; 400 (no LEAVE, a bad line), 409 (not the router, its console silent, a
      request still running). "Restart router" is `bridge_reset` (the RESET line pulsed; the detection runs again).
+   - `POST router_listen {"reset"?}` (the raw UART listen, 5 s, RESET pulsed first with `reset`) → `router.raw_last`
+     `{"bytes","shown","reset","ms","hex","text","at","lines":{"efr_tx_before","efr_tx_after","reset_before","reset_after",
+     "boot_after"},"hint"?}`. (Firmware 1.3.2, additive) The same listen also lets go of the ESP32's TX (the EFR32's RX),
+     RTS and CTS (inputs, pull-up) and watches them: `"watch":{"esp_tx"|"esp_rts"|"esp_cts":{"gpio","name","before","after",
+     "edges","decoded","bytes"}}` (levels as `lines`; `edges` the level changes sampled; on a line that changed, after a
+     second reset the UART's RX is moved onto it for 1.5 s and `bytes` counts what it decodes at `"baud"`), and `"watch_hint"`
+     ("Bytes on GPIO 17 (the ESP's TX line): the image's TX is swapped with its RX ..."). Afterwards the UART is opened again
+     as before: TX, RX, RTS driven low, CTS an input, no pull left on the watched lines.
 6. **ZIGMon's API** (signed, `hello` says `"radio_modes": true`):
 
 | Method, path | Body / answer |

@@ -4359,25 +4359,43 @@
     const port = b.port || ((md.modes || []).find((m) => m.id === md.mode) || {}).port || 6638;
     return 'tcp://' + location.hostname + ':' + port;
   }
-  // The running mode's image in words: what the last switch installed (its pin, or the uploaded file's name:
-  // "slzb06Mg26_zigbee_router_8.0.3.0_64children_115200.gbl" -> "EmberZNet router 8.0.3.0 (64children)"), else the mode's product.
+  // (1.3.2) the radio modes' images ZIGMon offers (GET fw "offer_images"), kept from the last read: a build is told by them too
+  let efrZigImgs = [];
+  // (1.3.2) which build of its mode runs: what the last switch recorded (md.image), its variant also when the record lost it -
+  // matched against the known images (GitHub's pins, ZIGMon's) by the SHA-256 when recorded, else by the file's name, else the
+  // builder's name of a variant in the file ("..._zigbee_router_64children_8.0.3.0_115200.gbl"). known false: not recorded
+  // (nothing installed through the gateway, or a record that names nothing) - no build is marked Installed then.
+  function efrRunning(md) {
+    const im = md && md.image;
+    if (!im) return { known: false, variant: '', label: '', version: '', sha: '', product: '' };
+    const all = efrPins(md, md.mode).concat(efrZigImgs.filter((x) => x.mode === md.mode));
+    let variant = im.variant || '', label = im.variant ? im.variant_label || im.variant : '', version = im.version || '';
+    const sha = (im.sha256 || '').toLowerCase(), f = im.file || '';
+    let hit = sha ? all.find((x) => (x.sha256 || '').toLowerCase() === sha) : null;
+    if (!hit && !sha && !variant && f) hit = all.find((x) => x.file && x.file === f) || all.find((x) => x.variant && new RegExp('[_-]' + x.variant + '([_.-]|$)').test(f));
+    if (hit) { variant = hit.variant || ''; label = hit.variant ? hit.variant_label || hit.variant : ''; version = version || hit.version || ''; }
+    if (!hit && !variant && f) {   // no image to match: the builder's name of a variant
+      const fv = f.match(/_(?:zigbee_router|zigbee_ncp|openthread_rcp)_([a-z0-9_-]*[a-z][a-z0-9-]*)_\d/);
+      if (fv && !/^\d+(\.\d+)*$/.test(fv[1])) { variant = label = fv[1]; }
+    }
+    if (!version) {
+      const m = f.match(/_(\d+\.\d+\.\d+(?:\.\d+)?)(?:_[A-Za-z0-9-]+)*?_\d{5,7}\.gbl$/);
+      if (m) version = m[1];
+    }
+    const known = !!(hit || variant || (im.build_known !== undefined ? im.build_known : (im.version || f || sha)));
+    return { known, variant, label, version, sha, product: im.product || '' };
+  }
+  // The running mode's image in words: what the last switch installed (its pin, or the uploaded file's name), its build
+  // ("EmberZNet router 8.0.3.0 (64 children)"), else the mode's product - and "build not recorded" when the mode has several
+  // builds and which one runs is not known.
   function efrImageLabel(md) {
     const cur = ((md && md.modes) || []).find((m) => m.id === md.mode) || {};
-    const im = (md && md.image) || {};
-    // (variants) the gateway records the variant of a pinned (or ZIGMon-sent) image: "EmberZNet router 8.0.3.0 (64 children)"
-    let product = im.product || cur.product || cur.label || '', version = im.version || '', variant = im.variant ? im.variant_label || im.variant : '';
-    const f = im.file || '';
-    const m = f.match(/_(\d+\.\d+\.\d+(?:\.\d+)?)((?:_[A-Za-z0-9-]+)*?)_(\d{5,7})\.gbl$/);
-    if (m) {
-      if (!version) version = m[1];
-      if (!im.variant) variant = m[2].split('_').filter((x) => x && !/^(sw|flow|hw|GitHub-[0-9a-f]+|gsdk|\d{4}\.\d+\.\d+)$/i.test(x)).join(' ');
-    }
-    if (!im.variant) {   // a file named as the builder names a variant: "..._zigbee_router_64children_8.0.3.0_115200.gbl"
-      const fv = f.match(/_zigbee_(?:router|ncp)_([a-z0-9]*[a-z][a-z0-9]*)_\d+\.\d+\.\d+/);
-      if (fv && !variant) variant = fv[1];
-    }
+    const run = efrRunning(md);
+    const product = run.product || cur.product || cur.label || '';
+    let version = run.version;
     if (!version && md && md.mode === 'zigbee_router' && md.detail && /EmberZNet ([\d.]+)/.test(md.detail)) version = RegExp.$1;
-    return product + (version ? ' ' + version : '') + (variant ? ' (' + variant + ')' : '');
+    const builds = efrPins(md, md.mode).length > 1 || efrZigImgs.some((x) => x.mode === md.mode && x.variant);
+    return product + (version ? ' ' + version : '') + (run.label ? ' (' + run.label + ')' : !run.known && builds ? ' (build not recorded)' : '');
   }
   // (variants) the pins of a mode in the signed release, one per variant ("" the standard build first), and their words
   function efrPins(md, id) {
@@ -4388,8 +4406,36 @@
     if (!pin.variant) return id === 'zigbee_router' ? 'Standard (6 end-device children)' : 'Standard';
     return (pin.variant_label || pin.variant) + ' (ZIGMon build)';
   }
-  // the variant installed for this mode ("" the standard build, or not known)
-  function efrCurVariant(md, id) { return md && md.mode === id && md.image ? md.image.variant || '' : ''; }
+  // (1.3.2) the same in two lines for a segment: [the build, its detail]
+  function efrVariantParts(id, pin) {
+    if (!pin.variant) return ['Standard', id === 'zigbee_router' ? '6 end-device children' : ''];
+    return [pin.variant_label || pin.variant, 'ZIGMon build'];
+  }
+  // the variant installed for this mode ("" the standard build), null when its build is not known
+  function efrCurVariant(md, id) {
+    if (!md || md.mode !== id) return null;
+    const run = efrRunning(md);
+    return run.known ? run.variant : null;
+  }
+  // (1.3.2) one image of a mode (a GitHub pin, or ZIGMon's): its row's state against what runs - Installed only for exactly the
+  // running build (the same variant; the same SHA-256 when both are known, else the same version)
+  function efrImgState(md, modeId, x) {
+    const here = md.mode === modeId, run = here ? efrRunning(md) : null, v = x.variant || '';
+    const mine = !!run && run.known && v === run.variant;
+    const installed = mine && (run.sha && x.sha256 ? run.sha === String(x.sha256).toLowerCase() : !run.version || run.version === x.version);
+    return { here, mine, installed, newer: mine && !installed, unknown: here && !!run && !run.known };
+  }
+  // (1.3.2) a mode's image as a row of Images from ZIGMon or Images from GitHub: its name, its badge and its action - the same
+  // for both (src: the sheet's source, "github" or "zigmon")
+  function efrModeImgRow(ctx, md, m, x, src, busy) {
+    const v = x.variant || '', s = efrImgState(md, m.id, x);
+    const name = x.product + ' ' + x.version + (v ? ' (' + (x.variant_label || v) + ')' : '');
+    const btn = h('button' + (s.newer ? '.primary' : ''), { disabled: !md.module_on || busy, onclick: () => efrModeSheet(ctx, m.id, { src, variant: v }) },
+      icon(s.here ? (s.installed ? 'refresh' : 'play') : 'radio'), s.installed ? 'Install again…' : s.here ? 'Install…' : 'Switch…');
+    const rel = s.installed ? badge('Installed', 'ok') : s.newer ? badge('Update', 'info') : s.unknown ? badge('This mode', 'plain')
+      : s.here ? badge('Other build', 'plain') : badge(MODE_SHORT[m.id] || m.label, 'plain');
+    return { name, btn, rel };
+  }
   // what the mode's state means, in words
   function efrModeWords(md) {
     const ms = md.mode_state, mode = md.mode;
@@ -4404,7 +4450,8 @@
     ui.mBadge = h('span.badge.plain');
     ui.mTitle = h('div.efr-mode-name');
     ui.mState = h('div.efr-note');
-    ui.mKv = liveKv([['runs', 'Runs'], ['image', 'Image'], ['chip', 'Chip'], ['bl', 'Bootloader']]);
+    ui.mKv = liveKv([['runs', 'Runs'], ['image', 'Image'], ['chip', 'Chip'], ['bl', 'Bootloader'], ['uart', 'UART'], ['zpins', 'UART (ZIGMon radio)'], ['ipins', 'UART (the image)']]);
+    ui.mPins = h('div', { hidden: true });   // (1.3.2) the image's UART pins do not fit the board's wiring
     ui.mOff = h('div', { hidden: true });
     add(ui.mOff, banner('info', 'info', h('b', 'ZIGMon radio\'s features are off in this mode: '),
       'BLE through the EFR32, the 2.4 GHz remotes and the spectrum. The ESP32\'s own BLE scan takes over for BLE sensors and presence; ',
@@ -4419,7 +4466,7 @@
     ui.tileEls = {};
     // (1.3.1) asks the EFR32 again what runs (its console, its bridge): nothing is fetched - the images are checked under Images from GitHub
     ui.mAgain = h('button', { title: 'Restart the radio and ask it again what runs (nothing is downloaded)', onclick: (e) => efrPost(ctx, 'check', {}, e.currentTarget, 'Checking the EFR32 again') }, icon('radio'), 'Check again');
-    return h('div.card.efr-mode', h('h2', icon('radio'), 'Radio mode', h('span.right', ui.mBadge)), ui.mTitle, ui.mState, ui.mKv.el, ui.mOff, ui.mProg, ui.mLast,
+    return h('div.card.efr-mode', h('h2', icon('radio'), 'Radio mode', h('span.right', ui.mBadge)), ui.mTitle, ui.mState, ui.mKv.el, ui.mPins, ui.mOff, ui.mProg, ui.mLast,
       h('div.sub-h', 'Switch'), ui.tiles,
       foot(h('div.help', 'A switch installs the mode\'s image over the Gecko bootloader (never written). A coordinator or RCP that does not answer as one afterwards is replaced by ZIGMon radio again. ',
         'Check again asks the radio what runs; the images themselves are below, under Images from GitHub.'),
@@ -4446,6 +4493,20 @@
     ui.mKv.set('image', third ? efrImageLabel(md) : '');
     ui.mKv.set('chip', md.chip || 'EFR32MG26');
     ui.mKv.set('bl', md.bootloader || st.bootloader ? 'Gecko bootloader ' + (md.bootloader || st.bootloader) : '');
+    // (1.3.2) the UART pins ZIGMon radio found (kept while another mode runs) and the image's, from its manifest
+    const zp = md.zigmon_pins, ip = md.image_pins, ul = md.uart;
+    // (1.3.2) the layout the gateway opens the UART with for the image: "image TX PA05 -> ESP GPIO 17 (swapped for this board)"
+    ui.mKv.set('uart', third && ul && ul.layout ? ul.layout.replace(/->/g, '→').replace(/<-/g, '←') + (ul.image_swapped && !ul.swapped ? ' · in place once the image is started' : '') : '');
+    ui.mKv.set('zpins', zp ? 'ZIGMon radio found its UART on: RX ' + zp.rx + ' · TX ' + zp.tx + ' · RTS ' + zp.rts + ' · CTS ' + zp.cts + (zp.at ? ' (' + ago(zp.at) + ')' : '') : '');
+    ui.mKv.set('ipins', third && ip ? 'TX ' + ip.tx + ' · RX ' + ip.rx + (ip.source ? ' · ' + ip.source : '') : '');
+    const psig = third ? md.pins_hint || '' : '';
+    if (ui.mPinsSig !== psig) {
+      ui.mPinsSig = psig;
+      clear(ui.mPins);
+      showEl(ui.mPins, !!psig);
+      const fixed = md.uart && md.uart.image_swapped;   // (1.3.2) the gateway opens its UART the image's way
+      if (psig) add(ui.mPins, banner(fixed ? 'info' : 'warn', fixed ? 'info' : 'alert', h('b', fixed ? 'The image\'s UART pins: ' : 'The image does not fit this board\'s wiring: '), psig));
+    }
     showEl(ui.mOff, md.zigmon_features === false);
     showEl(ui.mAgain, third);
     ui.mAgain.disabled = !md.module_on || !!md.switch;
@@ -4475,7 +4536,8 @@
       }
       const here = m.id === md.mode;
       t.el.classList.toggle('on', here);
-      setText(t.s, (here ? 'Chosen · ' : '') + (m.bridge ? 'TCP ' + m.port + ' · ' : '') + (MODE_IMG[m.image] || m.image) + (m.third_party ? ' · not ours' : ''));
+      // (1.3.2) the chosen mode names the image it runs, its build too ("EmberZNet router 8.0.3.0 (64 children)")
+      setText(t.s, (here ? 'Chosen' + (m.id !== 'zigmon' && md.image !== undefined ? ': ' + efrImageLabel(md) : '') + ' · ' : '') + (m.bridge ? 'TCP ' + m.port + ' · ' : '') + (MODE_IMG[m.image] || m.image) + (m.third_party ? ' · not ours' : ''));
       setText(t.btn, here ? 'Install again…' : 'Switch…');
       t.btn.disabled = !md.module_on || !!sw;
     }
@@ -4656,7 +4718,7 @@
       setText(ui.rAns, cl ? cl.answer.replace(/\n?> $/, '') || '(no answer)' : '');
       setText(ui.rAnsT, cl ? '> ' + cl.line + (cl.at ? ' · ' + ago(cl.at) : '') : '');
     }
-    const rw = rt.raw_last, rsig = rw ? [rw.at, rw.bytes, rw.reset, rw.hex, JSON.stringify(rw.lines || {})].join('|') : '';
+    const rw = rt.raw_last, rsig = rw ? [rw.at, rw.bytes, rw.reset, rw.hex, JSON.stringify(rw.lines || {}), JSON.stringify(rw.watch || {}), rw.watch_hint].join('|') : '';
     if (ui.rRawSig !== rsig) {
       ui.rRawSig = rsig;
       showEl(ui.rRaw, !!rw);
@@ -4665,7 +4727,14 @@
       // (1.3.1) the lines' levels, and what a silent UART means
       const ln = rw && rw.lines, lines = ln ? '\n\nLines: the EFR32\'s TX ' + ln.efr_tx_before + (rw.reset ? ' before the reset, ' + ln.efr_tx_after + ' after' : '')
         + ' · RESET ' + ln.reset_before + (rw.reset ? ' / ' + ln.reset_after : '') + ' · BOOT ' + ln.boot_after : '';
-      setText(ui.rRaw, rw ? (rw.bytes ? rw.hex + '\n\n' + rw.text : '(nothing heard in ' + Math.round(rw.ms / 1000) + ' s)') + lines + (rw.hint ? '\n\n' + rw.hint : '') : '');
+      // (1.3.2) the ESP32's other lines, let go of during the same listen: level, changes, bytes decoded there
+      const wa = rw && rw.watch, watch = wa ? Object.keys(wa).map((k) => {
+        const x = wa[k];
+        return '\nGPIO ' + x.gpio + ' (' + x.name + '): ' + x.before + (rw.reset ? ' before, ' + x.after + ' after' : '') + ' · ' + x.edges + ' changes' +
+          (x.decoded ? ' · ' + x.bytes + ' bytes decoded at ' + (rw.baud || 115200) + ' baud' : '');
+      }).join('') : '';
+      setText(ui.rRaw, rw ? (rw.bytes ? rw.hex + '\n\n' + rw.text : '(nothing heard in ' + Math.round(rw.ms / 1000) + ' s)') + lines + watch +
+        (rw.hint ? '\n\n' + rw.hint : '') + (rw.watch_hint ? '\n\n' + rw.watch_hint : '') : '');
     }
   }
   async function efrRouterPost(ctx, call, body, btn, what) {
@@ -4770,18 +4839,32 @@
   function efrModeSheet(ctx, id, pre) {
     const md = ctx.efr.md || {}, m = (md.modes || []).find((x) => x.id === id) || {};
     openSheet((p, close) => {
-      const srcs = id === 'zigmon' ? [['builtin', 'Built in']] : m.image === 'pinned' ? [['github', 'From GitHub (pinned)'], ['upload', 'Upload a .gbl']] : [['upload', 'Upload a .gbl']];
+      // (1.3.2) the mode's images ZIGMon offers: "From ZIGMon" (ZIGMon sends the image, its SHA-256 checked by the gateway)
+      const zimgs = efrZigImgs.filter((x) => x.mode === id).sort((a, b) => (a.variant ? 1 : 0) - (b.variant ? 1 : 0));
+      const srcs = id === 'zigmon' ? [['builtin', 'Built in']] : m.image === 'pinned' ? [['github', 'From GitHub (pinned)']] : [];
+      if (zimgs.length) srcs.push(['zigmon', 'From ZIGMon']);
+      if (id !== 'zigmon') srcs.push(['upload', 'Upload a .gbl']);
       srcs.push(['none', 'Already installed']);
       let src = pre && srcs.some((x) => x[0] === pre.src) ? pre.src : srcs[0][0], buf = null, fname = '';
-      // (variants) which build of the mode GitHub's pins give: the standard one, or ZIGMon's variant (the installed one marked)
+      // (variants) which build of the mode the source gives: the standard one, or ZIGMon's variant (the running one marked -
+      // only when its build is known)
       const pins = efrPins(md, id), curV = efrCurVariant(md, id);
-      let variant = pre && pins.some((x) => (x.variant || '') === (pre.variant || '')) ? pre.variant || '' : pins.some((x) => (x.variant || '') === curV) ? curV : '';
+      const listOf = (s) => (s === 'zigmon' ? zimgs : s === 'github' ? pins : []);
+      const pick = (list, want) => (list.some((x) => (x.variant || '') === want) ? want : list.some((x) => (x.variant || '') === curV) ? curV : (list[0] && list[0].variant) || '');
+      let variant = pick(listOf(src), pre ? pre.variant || '' : curV === null ? '' : curV);
       const varBox = h('div.efr-variants', { hidden: true });
-      if (pins.length > 1) {
-        const vseg = segmented(pins.map((x) => [x.variant || '', efrVariantWords(id, x) + (md.mode === id && (x.variant || '') === curV ? ' · installed' : '')]),
-          variant, (v) => { variant = v; showSrc(); });
+      const showVariants = () => {
+        clear(varBox);
+        const list = listOf(src);
+        if (list.length < 2) return;
+        if (!list.some((x) => (x.variant || '') === variant)) variant = pick(list, variant);
+        const vseg = segmented(list.map((x) => {
+          const [main, sub] = efrVariantParts(id, x), run = md.mode === id && curV !== null && (x.variant || '') === curV;
+          const subs = [sub, run ? 'installed' : ''].filter((y) => y).join(' · ');
+          return [x.variant || '', [h('span.seg-main', main), subs ? h('span.seg-sub', subs) : null]];
+        }), variant, (v) => { variant = v; showSrc(); });
         add(varBox, [h('div.sub-h', 'Build'), vseg.el]);
-      }
+      };
       const conf = textIn('', { autocomplete: 'off', placeholder: md.confirm_word || 'REPLACE', 'aria-label': 'Type REPLACE' });
       const inp = h('input', { type: 'file', accept: '.gbl', hidden: true });
       const fileInfo = h('div.fw-detail');
@@ -4790,14 +4873,18 @@
       const help = h('div.help');
       const showSrc = () => {
         showEl(upBox, src === 'upload');
-        showEl(varBox, src === 'github' && pins.length > 1);
-        const vp = pins.find((x) => (x.variant || '') === variant);
-        setText(help, src === 'github' ? 'The gateway fetches the image pinned in the signed release (Updates from GitHub must be on), checks its size and SHA-256, then installs it' +
-            (vp && pins.length > 1 ? ': ' + vp.product + ' ' + vp.version + (vp.variant ? ' (' + (vp.variant_label || vp.variant) + ')' : '') + ', ' + vp.file + '.' : '.')
+        const list = listOf(src);
+        showEl(varBox, list.length > 1);
+        const vp = list.find((x) => (x.variant || '') === variant);
+        const what = vp ? ': ' + vp.product + ' ' + vp.version + (vp.variant ? ' (' + (vp.variant_label || vp.variant) + ')' : '') + (vp.file ? ', ' + vp.file : '') + '.' : '.';
+        setText(help, src === 'github' ? 'The gateway fetches the image pinned in the signed release (Updates from GitHub must be on), checks its size and SHA-256, then installs it' + (pins.length > 1 ? what : '.')
+          : src === 'zigmon' ? 'ZIGMon sends the image from its repository (fetched from the signed release, checked there); the gateway checks its SHA-256 and kind, then installs it' + what +
+            ' ZIGMon does so if it allows install requests from gateways.'
           : src === 'none' ? 'Nothing is written: the gateway only looks for ' + m.product + ' (for an image installed with other tools).'
           : src === 'builtin' ? 'ZIGMon radio, built into this gateway firmware.' : 'Its kind is checked (a Zigbee image for the Zigbee modes, a Thread image for the RCP).');
       };
-      const seg = segmented(srcs, src, (v) => { src = v; showSrc(); });
+      const seg = segmented(srcs, src, (v) => { src = v; showVariants(); showSrc(); });
+      showVariants();
       inp.addEventListener('change', async () => {
         const f = inp.files[0];
         if (!f) return;
@@ -4825,6 +4912,12 @@
                 go.lastChild.textContent = 'Uploading ' + Math.round((o + part.length) * 100 / buf.length) + '%';
               }
             } catch (e) { api('/m/efr32radio/x/upload_cancel', {}).catch(() => {}); throw e; }
+          }
+          if (src === 'zigmon') {   // (1.3.2) asked of ZIGMon: it sends the image (begin {mode, variant}), the gateway switches then
+            ctx.efr.fw = await api('/m/efr32radio/x/fw_mode_request', Object.assign({ mode: id, confirm: conf.value.trim() }, variant ? { variant } : {}));
+            toast('Asked ZIGMon to send ' + m.label + (variant ? ' (' + variant + ')' : ''), 'ok');
+            close();
+            return;
           }
           ctx.efr.md = await api('/m/efr32radio/x/mode_set', Object.assign({ mode: id, source: src, confirm: conf.value.trim() }, src === 'upload' && fname ? { name: fname } : {},
             src === 'github' && variant ? { variant } : {}));
@@ -4959,6 +5052,7 @@
   function efrPatchFw(ctx, st, fw) {
     const ui = ctx.efrUi;
     fw = fw || {};
+    efrZigImgs = (fw.offer_images || []).filter((x) => !x.board || !fw.board || x.board === fw.board);
     const md = ctx.efr.md || {}, mode = efrModeOf(ctx), third = mode !== 'zigmon';
     const ins = st.install || {}, sw = md.switch;
     const fwBusy = !!(fw.state && fw.state !== 'idle');
@@ -5031,7 +5125,8 @@
   function efrPatchZig(ctx, st, fw, md, o) {
     const ui = ctx.efrUi, { third, ours, rv, b, busy } = o;
     const focusIn = (el) => isBusy(el) || el.contains(document.activeElement);
-    const rq = fw.request, rsig = rq ? rq.version + '@' + rq.at : '';
+    // (1.3.2) a radio mode's image asked of ZIGMon too (fw.mode_request)
+    const rq = fw.request, mrq = fw.mode_request, rsig = (rq ? rq.version + '@' + rq.at : '') + (mrq ? '|' + mrq.mode + ':' + mrq.variant + '@' + mrq.at : '');
     if (ui.reqSig !== rsig && !focusIn(ui.req)) {
       ui.reqSig = rsig;
       clear(ui.req);
@@ -5040,9 +5135,20 @@
         add(ui.req, h('div.banner.info.fw-req', icon('clock'), h('div', h('b', 'Install of ' + rq.version + ' asked'), ' · waiting for ZIGMon to send it',
           rq.at ? h('span.dim', ' (asked ' + ago(rq.at) + ')') : null, h('div.help', 'ZIGMon installs it if it allows install requests from gateways.')), cancel));
       }
+      if (mrq) {
+        const mm = (md.modes || []).find((x) => x.id === mrq.mode) || {};
+        const cancel = h('button.small', { onclick: (e) => efrFwPost(ctx, 'fw_mode_request_cancel', {}, e.currentTarget, 'Request cancelled') }, 'Cancel');
+        add(ui.req, h('div.banner.info.fw-req', icon('clock'), h('div', h('b', (mm.label || mrq.mode) + ' ' + (mrq.version || '') + (mrq.variant ? ' (' + mrq.variant + ')' : '') + ' asked'),
+          ' · waiting for ZIGMon to send it', mrq.at ? h('span.dim', ' (asked ' + ago(mrq.at) + ')') : null,
+          h('div.help', 'ZIGMon sends it if it allows install requests from gateways; the gateway checks its SHA-256 and switches the radio.')), cancel));
+      }
     }
     const offers = (fw.offer || []).filter((x) => !x.board || x.board === fw.board).sort((x, y) => vcmp(y.version, x.version));
-    const sig = JSON.stringify([offers.map((x) => [x.version, x.sha256]), b.version, b.size, rv, ours, third, rsig, busy, st.on, md.module_on]);
+    // (1.3.2) the radio modes' images ZIGMon offers, each a row as under Images from GitHub (Installed only for the running build)
+    const zimgs = efrZigImgs;
+    const run = efrRunning(md);
+    const sig = JSON.stringify([offers.map((x) => [x.version, x.sha256]), b.version, b.size, rv, ours, third, rsig, busy, st.on, md.module_on,
+      zimgs.map((x) => [x.mode, x.variant, x.version, x.sha256]), md.mode, run.known, run.variant, run.version, run.sha]);
     if (ui.zSig === sig || focusIn(ui.zList)) return;
     ui.zSig = sig;
     clear(ui.zList);
@@ -5077,9 +5183,17 @@
       list.appendChild(efrImgRow({ 'data-src': 'zigmon' }, 'ZIGMon radio ' + x.version, [rel, badge('From ZIGMon', 'plain')], x.size,
         [x.notes ? h('div.fw-notes', x.notes) : null, 'offered by ZIGMon (its firmware repository)'], x.sha256, btn));
     }
+    for (const m of (md.modes || []).filter((y) => y.id !== 'zigmon')) {
+      for (const x of zimgs.filter((y) => y.mode === m.id).sort((p, q) => (p.variant ? 1 : 0) - (q.variant ? 1 : 0))) {
+        const v = x.variant || '', { name, btn, rel } = efrModeImgRow(ctx, md, m, x, 'zigmon', busy || !!fw.mode_request);
+        list.appendChild(efrImgRow({ 'data-src': 'zigmon-mode', 'data-mode': m.id, 'data-variant': v }, name, [rel, badge('From ZIGMon', 'plain')], x.size,
+          [m.label + (v ? ' · ' + efrVariantWords(m.id, x) : ''), 'in ZIGMon\'s repository (fetched from the signed release); ZIGMon sends it when asked'], x.sha256, btn));
+      }
+    }
     add(ui.zList, list);
-    setText(ui.zHelp, third ? 'ZIGMon radio is another mode here: Switch… installs the built-in one (BLE, the 2.4 GHz remotes and the spectrum come back); a newer one is offered here afterwards.'
-      : offers.length ? 'ZIGMon sends the versions in its firmware repository after it connects; Install asks it to send one (if it allows install requests from gateways).'
+    setText(ui.zHelp, third ? 'ZIGMon radio is another mode here: Switch… installs the built-in one (BLE, the 2.4 GHz remotes and the spectrum come back); a newer one is offered here afterwards.' +
+        (zimgs.length ? ' The radio modes\' images come from ZIGMon\'s repository: Install… asks ZIGMon to send one (if it allows install requests from gateways).' : '')
+      : offers.length || zimgs.length ? 'ZIGMon sends the versions in its firmware repository after it connects; Install asks it to send one (if it allows install requests from gateways).'
       : 'ZIGMon offers no other radio firmware yet: it sends the radio images in its firmware repository after it connects.');
   }
   // Images from GitHub: the signed release's ZIGMon radio, every mode's pinned images (each build), their source
@@ -5103,11 +5217,11 @@
           : h('div.fw-sending', h('div.mem-row', h('span', 'Downloading from GitHub'), h('b', bytes(p.received || 0) + ' of ' + bytes(p.size || 0) + ' · ' + pct + '%')), h('div.fw-bar', h('i', { style: 'width:' + Math.max(2, pct) + '%' }))));
       }
     }
-    const curV = efrCurVariant(md, md.mode), runV = (md.image && md.image.version) || '';
+    const curV = efrCurVariant(md, md.mode), runV = (md.image && md.image.version) || '', runSha = (md.image && md.image.sha256) || '';
     const modes = (md.modes || []).filter((m) => m.id !== 'zigmon');
     // (the age of the look in minutes: not redrawn on every poll for its seconds)
     const lsig = l ? Object.assign({}, l, { checked_ago: Math.floor((l.checked_ago || 0) / 60) }) : null;
-    const sig = JSON.stringify([enabled, lsig, g.error, mg.error, mg.images, mg.known, mg.checked_at, md.mode, curV, runV, rv, ours, busy, st.on, md.module_on, !!working]);
+    const sig = JSON.stringify([enabled, lsig, g.error, mg.error, mg.images, mg.known, mg.checked_at, md.mode, curV, runV, runSha, efrZigImgs.length, rv, ours, busy, st.on, md.module_on, !!working]);
     if (ui.ghSig !== sig && !isBusy(ui.ghList) && !ui.ghList.contains(document.activeElement)) {
       ui.ghSig = sig;
       clear(ui.ghList);
@@ -5136,12 +5250,7 @@
         // every mode's pinned images: the installed one, another build of the mode, another mode
         for (const m of modes) {
           for (const x of efrPins(md, m.id)) {
-            const v = x.variant || '', here = md.mode === m.id, mine = here && v === curV;
-            const installed = mine && (!runV || runV === x.version), newer = mine && !installed;
-            const name = x.product + ' ' + x.version + (v ? ' (' + (x.variant_label || v) + ')' : '');
-            const btn = h('button' + (newer ? '.primary' : ''), { disabled: !md.module_on || busy, onclick: () => efrModeSheet(ctx, m.id, { src: 'github', variant: v }) },
-              icon(here ? (installed ? 'refresh' : 'play') : 'radio'), installed ? 'Install again…' : here ? 'Install…' : 'Switch…');
-            const rel = installed ? badge('Installed', 'ok') : newer ? badge('Update', 'info') : here ? badge('Other build', 'plain') : badge(MODE_SHORT[m.id] || m.label, 'plain');
+            const v = x.variant || '', { name, btn, rel } = efrModeImgRow(ctx, md, m, x, 'github', busy);
             list.appendChild(efrImgRow({ 'data-mode': m.id, 'data-variant': v }, name, [rel, badge('Signed', 'ok')], x.size,
               [m.label + (v ? ' · ' + efrVariantWords(m.id, x) : '') + ' · ' + x.file,
                 'built by ' + (x.source || 'others') + ' · pinned in the signed release' + (mg.checked_at ? ', checked ' + ago(mg.checked_at) : '')], x.sha256, btn));

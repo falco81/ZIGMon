@@ -111,6 +111,17 @@ void setState(State s) {
 
 // ---- pins and the UART (the task only) -------------------------------------------------------------
 bool g_uartOpen = false;
+uint32_t g_uartBaud = 0;   // (1.3.2) the baud it was opened at
+// (1.3.2) the ESP32's side of the UART for what runs (efr::uartLayout): the board's own, or an image's swapped one. Changed
+// only while RESET is held (resetInto), never while the image may drive a line.
+efr::UartLayout g_layout = {-2, -2, -2, -2, false};   // -2: not set yet (the board's own)
+const efr::UartLayout& layout() {
+  if (g_layout.tx == -2) {
+    const Wiring& w = wiring();
+    g_layout = efr::UartLayout{w.tx, w.rx, w.rts, w.cts, false};
+  }
+  return g_layout;
+}
 
 void uartClose() {
   if (g_uartOpen) uart_driver_delete(PORT);
@@ -118,7 +129,7 @@ void uartClose() {
 }
 
 bool uartOpen(uint32_t baud) {
-  const Wiring& w = wiring();
+  const efr::UartLayout& w = layout();   // (1.3.2) the image's layout when it is swapped
   uartClose();
   uart_config_t c = {};
   c.baud_rate = (int)baud;
@@ -129,13 +140,20 @@ bool uartOpen(uint32_t baud) {
   c.source_clk = UART_SCLK_DEFAULT;
   if (uart_driver_install(PORT, 4096, 2048, 0, nullptr, 0) != ESP_OK) return false;
   g_uartOpen = true;
+  g_uartBaud = baud;
   if (uart_param_config(PORT, &c) != ESP_OK || uart_set_pin(PORT, w.tx, w.rx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK) {
     uartClose();
     return false;
   }
-  // our RTS, driven by hand: low = "send" (SMLIGHT's NCP has flow control; ours ignores it until asked)
+  // our RTS, driven by hand: low = "send" (SMLIGHT's NCP has flow control; ours ignores it until asked). (1.3.2) In a
+  // swapped layout no flow-control line is driven (rts/cts -1): both left inputs
   if (w.rts >= 0) { pinMode((uint8_t)w.rts, OUTPUT); digitalWrite((uint8_t)w.rts, LOW); }
   if (w.cts >= 0) pinMode((uint8_t)w.cts, INPUT);
+  if (w.swapped) {
+    const Wiring& own = wiring();
+    if (own.rts >= 0) pinMode((uint8_t)own.rts, INPUT);
+    if (own.cts >= 0) pinMode((uint8_t)own.cts, INPUT);
+  }
   uart_flush_input(PORT);
   return true;
 }
@@ -158,16 +176,57 @@ void holdReset() {
   digitalWrite((uint8_t)w.rst, LOW);
 }
 
-// BOOT high (the application) or low (the bootloader), then a RESET pulse
-void resetInto(bool bootloader) {
+// (1.3.2) the UART's pins to l: every ESP32 UART GPIO let go of first (an input: the old TX no longer driven), then opened
+// again as it was (its baud) on the new ones. Only while RESET is held.
+void applyLayout(const efr::UartLayout& l) {
   const Wiring& w = wiring();
-  if (w.boot >= 0) {
-    pinMode((uint8_t)w.boot, OUTPUT);
-    digitalWrite((uint8_t)w.boot, bootloader ? LOW : HIGH);
+  bool wasOpen = g_uartOpen;
+  uint32_t baud = g_uartBaud;
+  uartClose();
+  for (int8_t pin : {w.tx, w.rx, w.rts, w.cts})
+    if (pin >= 0) pinMode((uint8_t)pin, INPUT);
+  g_layout = l;
+  {
+    Lock lk;
+    efrSt().uartSwapped = l.swapped;
+    efrSt().uartTx = l.tx;
+    efrSt().uartRx = l.rx;
   }
-  holdReset();
-  delay(20);
-  if (w.rst >= 0) pinMode((uint8_t)w.rst, INPUT);   // released: its pull-up lets it run
+  if (wasOpen) uartOpen(baud);
+  LOGI(TAG, "UART layout: TX GPIO %d, RX GPIO %d%s", l.tx, l.rx, l.swapped ? " (the image's, swapped for this board)" : "");
+}
+
+// The layout what runs after this reset wants: the bootloader's and ZIGMon radio's the board's own, a mode's image its own.
+efr::UartLayout layoutFor(bool bootloader, int asMode) {
+  const Wiring& w = wiring();
+  return efr::uartLayout(asMode, GW_BOARD_KEY, bootloader, w.tx, w.rx, w.rts, w.cts);
+}
+
+// BOOT high (the application) or low (the bootloader), then a RESET pulse. (1.3.2) asMode: what the application is (-1: the
+// mode set) - its UART layout is put in place while RESET is held (efr::resetSteps), the bootloader's always the board's own.
+void resetInto(bool bootloader, int asMode = -1) {
+  const Wiring& w = wiring();
+  efr::UartLayout want = layoutFor(bootloader, asMode < 0 ? (int)g_mode : asMode);
+  const efr::UartLayout& cur = layout();
+  bool change = want.tx != cur.tx || want.rx != cur.rx || want.rts != cur.rts || want.cts != cur.cts || want.swapped != cur.swapped;
+  uint8_t steps[8];
+  size_t n = efr::resetSteps(change, steps, sizeof steps);
+  for (size_t i = 0; i < n; i++) {
+    switch (steps[i]) {
+      case efr::RS_BOOT_PIN:
+        if (w.boot >= 0) {
+          pinMode((uint8_t)w.boot, OUTPUT);
+          digitalWrite((uint8_t)w.boot, bootloader ? LOW : HIGH);
+        }
+        break;
+      case efr::RS_HOLD: holdReset(); break;
+      case efr::RS_LAYOUT: applyLayout(want); break;
+      case efr::RS_WAIT: delay(20); break;
+      case efr::RS_RELEASE:
+        if (w.rst >= 0) pinMode((uint8_t)w.rst, INPUT);   // released: its pull-up lets it run
+        break;
+    }
+  }
   efrSt().resets++;
 }
 
@@ -564,6 +623,10 @@ struct RouterState {
   char rawText[efr::RT_RAW_MAX + 1];
   uint8_t rawTxBefore, rawTxAfter;   // (1.3.1) the EFR32's TX (our RX) before and after: efr::LineLevel
   int8_t rawRstBefore, rawRstAfter, rawBootAfter;   // RESET and BOOT read as inputs: 1 high, 0 low, -1 no pin
+  // (1.3.2) the ESP32's TX, RTS and CTS released and watched during the same listen
+  bool haveWatch;
+  efr::LineWatch rawWatch[efr::WATCH_COUNT];
+  uint32_t rawBaud;
 };
 RouterState* g_rt = nullptr;
 const uint32_t RT_REFRESH_MIN_MS = 15000;   // a refresh at most this often (the page asks every 45 s while it is open)
@@ -705,10 +768,10 @@ void routerRefresh(char* t, size_t cap) {
 // Zigbee router image prints the CLI's prompt "> " at its start). The first RT_RAW_MAX bytes kept (hex and text) for the page.
 // (1.3.1, diagnostics) The EFR32's TX as our RX pin reads it, once with the ESP32's pull-down and once with its pull-up
 // (a driven line keeps its level, a floating one follows the pull); the pull-up stays (a UART line idles high).
-efr::LineLevel rxLineLevel() {
-  const Wiring& w = wiring();
-  if (w.rx < 0) return efr::LINE_NONE;
-  gpio_num_t p = (gpio_num_t)w.rx;
+// (1.3.2) any line released to an input: the same measure
+efr::LineLevel lineLevelOf(int8_t pin) {
+  if (pin < 0) return efr::LINE_NONE;
+  gpio_num_t p = (gpio_num_t)pin;
   gpio_set_pull_mode(p, GPIO_PULLDOWN_ONLY);
   delayMicroseconds(300);
   int lo = 0;
@@ -719,14 +782,42 @@ efr::LineLevel rxLineLevel() {
   for (int i = 0; i < 8; i++) { hi += gpio_get_level(p); delayMicroseconds(20); }
   return efr::lineLevel(lo >= 6, hi >= 6);
 }
+efr::LineLevel rxLineLevel() { return lineLevelOf(layout().rx); }   // (1.3.2) the layout's RX
 
 // a line read as it is (no pull touched: RESET must not be pulled down by us): 1 high, 0 low, -1 no pin
 int8_t pinLevel(int8_t pin) { return pin < 0 ? (int8_t)-1 : (int8_t)(gpio_get_level((gpio_num_t)pin) ? 1 : 0); }
+
+// (1.3.2, diagnostics) The UART's RX moved onto a watched line that changed during the listen: the EFR32 reset again, what
+// the UART decodes there in WATCH_DECODE_MS counted. The UART is opened again as it was afterwards (its pins exactly).
+uint32_t decodeOn(int8_t pin) {
+  if (pin < 0 || !g_uartOpen) return 0;
+  pinMode((uint8_t)pin, INPUT);   // never driven by us while it listens there
+  if (uart_set_pin(PORT, UART_PIN_NO_CHANGE, pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK) return 0;
+  uart_flush_input(PORT);
+  resetInto(false);
+  uint8_t tmp[64];
+  uint32_t got = 0, t0 = (uint32_t)millis();
+  while ((uint32_t)millis() - t0 < efr::WATCH_DECODE_MS) got += (uint32_t)uartRead(tmp, sizeof tmp, 20);
+  return got;
+}
 
 void routerListen(bool reset) {
   const Wiring& wr = wiring();
   efr::LineLevel txBefore = rxLineLevel();
   int8_t rstBefore = pinLevel(wr.rst);
+  // (1.3.2) the ESP32's TX, RTS and CTS let go of (inputs) and watched as well: an image whose UART is elsewhere shows there
+  efr::LineWatch watch[efr::WATCH_COUNT];
+  // (1.3.2) the layout's TX (the ESP32's TX GPIO, or its RX one when swapped) and the flow-control lines
+  const int8_t wpin[efr::WATCH_COUNT] = {layout().tx, wr.rts, wr.cts};
+  const uint32_t baud = g_uartBaud ? g_uartBaud : BOOT_BAUD;
+  int wlast[efr::WATCH_COUNT];
+  for (int k = 0; k < efr::WATCH_COUNT; k++) {
+    watch[k] = efr::LineWatch{wpin[k], (uint8_t)efr::LINE_NONE, (uint8_t)efr::LINE_NONE, 0, false, 0};
+    if (wpin[k] < 0) { wlast[k] = -1; continue; }
+    pinMode((uint8_t)wpin[k], INPUT);
+    watch[k].before = (uint8_t)lineLevelOf(wpin[k]);   // leaves its pull-up: a floating line reads high, no false changes
+    wlast[k] = gpio_get_level((gpio_num_t)wpin[k]);
+  }
   if (reset) {
     resetInto(false);
     uart_flush_input(PORT);
@@ -735,14 +826,39 @@ void routerListen(bool reset) {
   uint8_t tmp[64];
   uint32_t total = 0, t0 = (uint32_t)millis();
   while ((uint32_t)millis() - t0 < efr::RT_RAW_MS) {
-    int n = uartRead(tmp, sizeof tmp, 20);
+    // the watched lines sampled for 2 ms (their changes counted), then what the UART has, then the others' turn (1 tick)
+    int64_t s0 = esp_timer_get_time();
+    while (esp_timer_get_time() - s0 < 2000)
+      for (int k = 0; k < efr::WATCH_COUNT; k++) {
+        if (wlast[k] < 0) continue;
+        int v = gpio_get_level((gpio_num_t)wpin[k]);
+        if (v != wlast[k]) { watch[k].edges++; wlast[k] = v; }
+      }
+    int n = uartRead(tmp, sizeof tmp, 0);
     for (int i = 0; i < n; i++, total++)
       if (b && total < efr::RT_RAW_MAX) b[total] = tmp[i];
+    vTaskDelay(1);
   }
   efr::LineLevel txAfter = rxLineLevel();
   int8_t rstAfter = pinLevel(wr.rst), bootAfter = pinLevel(wr.boot);
+  for (int k = 0; k < efr::WATCH_COUNT; k++)
+    if (wpin[k] >= 0) watch[k].after = (uint8_t)lineLevelOf(wpin[k]);
+  // a line that changed: the UART's RX moved onto it after another reset (only when the listen reset the EFR32 too)
+  if (reset)
+    for (int k = 0; k < efr::WATCH_COUNT; k++)
+      if (efr::watchActive(watch[k])) {
+        watch[k].tried = true;
+        watch[k].bytes = decodeOn(wpin[k]);
+      }
+  // every pin back exactly as the UART had it (TX, RX, our RTS low, CTS an input)
+  uartClose();
+  bool reopened = uartOpen(baud);
+  for (int k = 0; k < efr::WATCH_COUNT; k++)   // no pull left on them (uartOpen's pinMode clears our RTS's and CTS's)
+    if (wpin[k] >= 0) gpio_set_pull_mode((gpio_num_t)wpin[k], GPIO_FLOATING);
   size_t kept = total < efr::RT_RAW_MAX ? total : efr::RT_RAW_MAX;
-  LOGI(TAG, "router: raw listen%s: %u bytes heard in %u s", reset ? " after a reset" : "", (unsigned)total, (unsigned)(efr::RT_RAW_MS / 1000));
+  LOGI(TAG, "router: raw listen%s: %u bytes heard in %u s; other lines: TX %lu, RTS %lu, CTS %lu changes%s", reset ? " after a reset" : "",
+       (unsigned)total, (unsigned)(efr::RT_RAW_MS / 1000), (unsigned long)watch[0].edges, (unsigned long)watch[1].edges,
+       (unsigned long)watch[2].edges, reopened ? "" : " (the UART did not start again)");
   Lock l;
   RouterState* r = routerState();
   if (r) {
@@ -757,6 +873,9 @@ void routerListen(bool reset) {
     r->rawRstBefore = rstBefore;
     r->rawRstAfter = rstAfter;
     r->rawBootAfter = bootAfter;
+    memcpy(r->rawWatch, watch, sizeof watch);
+    r->rawBaud = baud;
+    r->haveWatch = true;
     r->busy = false;
   }
   bigFree(b);
@@ -873,7 +992,7 @@ void doBootAs(int mode, uint32_t pingMs) {
   efr::Firmware fw = efr::FW_NONE;
   bool cli = false, routerCli = false;
   char stack[40] = {0};
-  resetInto(false);
+  resetInto(false, mode);   // (1.3.2) the mode's image's UART layout, set while RESET is held
   // a coordinator or an RCP is asked first, at its own speed (no pin discovery: that is ZIGMon radio's); the router its
   // console: a real command ("version") - an empty line gets no answer from a CLI without echo
   if (rx && mode == efr::MODE_ZIGBEE_NCP) {
@@ -893,12 +1012,21 @@ void doBootAs(int mode, uint32_t pingMs) {
   }
   if (!routerCli && (fw != mi.expect || mi.expect == efr::FW_UNKNOWN)) {
     fw = efr::FW_NONE;
-    if (mode == efr::MODE_ZIGBEE_NCP || mode == efr::MODE_THREAD_RCP) resetInto(false);
+    // (1.3.2) the rest is asked in the board's own layout (ZIGMon radio's discovery); an image of a swapped layout that
+    // runs drives the ESP32's TX line - then nothing is driven there and the mode's layout is put back
+    bool swapMode = layoutFor(false, mode).swapped;
+    if (swapMode) uartClose();   // nothing driven on the ESP32's TX line until it is known to float
+    if (mode == efr::MODE_ZIGBEE_NCP || mode == efr::MODE_THREAD_RCP || swapMode) resetInto(false, efr::MODE_ZIGMON);
     delay(15);
-    discovery();
-    if (!uartOpen(efr::BAUD)) { note("the UART did not start"); setState(S_NO_ANSWER); free(rx); return; }
-    delay(10);
-    if (pingOurs(pingMs)) {
+    bool imageDrives = swapMode && wiring().tx >= 0 && !floating(wiring().tx);
+    if (!imageDrives) discovery();
+    if (imageDrives) {
+      LOGI(TAG, "radio mode %s: its image drives the ESP32's TX line (its TX, the swapped layout): not asked further", mi.id);
+    } else if (!uartOpen(efr::BAUD)) { note("the UART did not start"); setState(S_NO_ANSWER); free(rx); return; }
+    if (!imageDrives) delay(10);
+    if (imageDrives) {
+      // nothing more to ask: what runs is the mode's image (or nothing we know)
+    } else if (pingOurs(pingMs)) {
       fw = efr::FW_ZIGMON;
     } else if (rx) {
       // not ours: what then? SMLIGHT's Zigbee firmware (EZSP over ASH) at 115200; an RCP (HDLC); the bootloader
@@ -915,6 +1043,8 @@ void doBootAs(int mode, uint32_t pingMs) {
     }
   }
   free(rx);
+  // (1.3.2) not ZIGMon radio: the mode's image layout again (set while RESET is held) before anything talks to it
+  if (fw != efr::FW_ZIGMON && layoutFor(false, mode).swapped && !layout().swapped) resetInto(false, mode);
   efr::Decision d = efr::decide(mode, fw, cli);
   {
     Lock l;
@@ -1712,6 +1842,25 @@ void routerJson(JsonObject o) {
     ln["boot_after"] = lv(r->rawBootAfter);
     const char* hint = efr::silentLineHint(r->rawTotal, (efr::LineLevel)r->rawTxAfter, r->rawRstAfter);
     if (hint) w["hint"] = hint;
+    // (1.3.2) the ESP32's other lines, released during the same listen: their levels, changes, bytes decoded there
+    if (r->haveWatch) {
+      JsonObject wa = w["watch"].to<JsonObject>();
+      for (int k = 0; k < efr::WATCH_COUNT; k++) {
+        const efr::LineWatch& x = r->rawWatch[k];
+        if (x.gpio < 0) continue;
+        JsonObject e = wa[efr::watchRoleKey(k)].to<JsonObject>();
+        e["gpio"] = x.gpio;
+        e["name"] = efr::watchRoleName(k);
+        e["before"] = efr::lineLevelName((efr::LineLevel)x.before);
+        e["after"] = efr::lineLevelName((efr::LineLevel)x.after);
+        e["edges"] = x.edges;
+        e["decoded"] = x.tried;
+        e["bytes"] = x.bytes;
+      }
+      w["baud"] = r->rawBaud;
+      char wh[600];
+      if (efr::lineWatchHint(r->rawWatch, efr::WATCH_COUNT, r->rawTotal, r->rawBaud, wh, sizeof wh)) w["watch_hint"] = wh;
+    }
   }
   JsonArray ev = o["events"].to<JsonArray>();
   for (int k = 0; k < r->evCount; k++) ev.add(r->events[(r->evHead + 8 - r->evCount + k) % 8]);

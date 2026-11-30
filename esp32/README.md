@@ -1741,6 +1741,16 @@ CLI `board`, ZIGMon's section `board`), so a wrong one is fixed without a rebuil
 | 47 | USB host/device select, inverted: left alone | medium: SMLIGHT only |
 | 48 | PoE-to-USB power pass-through: left alone (so no WS2812 on 48 here) | medium: SMLIGHT only |
 
+**The EFR32's UART on this board** (firmware 1.3.2): the ESP32's RX (GPIO 18) <- **PA06**, its TX (GPIO 17) -> **PA05**,
+its CTS (GPIO 15) <- **PB00**, its RTS (GPIO 14) -> **PB01** - the EFR32's USART0 is TX PA06, RX PA05, CTS PB01, RTS PB00
+here (SMLIGHT's own images and the Gecko bootloader use these; ZIGMon radio finds them by discovery). The community
+images of the radio modes (Zigbee coordinator, router - also its 64-children build -, Thread RCP) are built from the
+builder's manifests for the older **SLZB-06Mg26**, with **TX PA05, RX PA06**: swapped for this board. The gateway opens its
+UART the image's way for them - RX on GPIO 17, TX on GPIO 18, RTS/CTS not driven (the router and the RCP use no flow
+control, the coordinator software flow control) - switched only while the EFR32 is held in reset; the bootloader (every
+install) and ZIGMon radio keep GPIO 17 TX / 18 RX. The EFR32 page's radio mode card says it (*UART: image TX PA05 ->
+ESP GPIO 17 (swapped for this board)*); GET /radio-mode carries it as `"uart"`.
+
 GPIO 45 and 46 are strapping pins; the board's own LEDs are allowed on them. Every pin the board wires
 to its own parts is claimed for `board` (or `eth`), so no module can take it.
 
