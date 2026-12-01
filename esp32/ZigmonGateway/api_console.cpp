@@ -86,8 +86,9 @@ void consoleRun(ConsoleRun& run, https::Response& r) {
   cli::WebOut o;
   int st = cli::webRun(run.line, console::TIME_LIMIT_MS, o);
   if (st == 409) { fail(r, 409, "another console command is still running: wait for it", run.secretFrom); return; }
-  // 503: out of memory (the size), or the loop task did not take the line in time (what it was busy in)
-  if (st) { fail(r, 503, o.error ? o.error : "the console could not run the command: try again", run.secretFrom); return; }
+  // 503: out of memory (the size), or the loop task did not take the line in time (what it was busy in). (1.3.4) webRun
+  // answers 200 when the line ran: 1.3.3 took any non-zero status for a failure, so every command said it could not run
+  if (st != 200) { fail(r, 503, o.error ? o.error : "the console could not run the command: try again", run.secretFrom); return; }
   LOGI(console::LOG_TAG, console::LOG_FMT, "admin");   // never the line or its output
   JsonDocument d(jsonAlloc());
   d["ok"] = true;

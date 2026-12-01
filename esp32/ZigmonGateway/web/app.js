@@ -5854,11 +5854,21 @@
       o.watch === 'manual' ? 'your SSIDs in Settings win (only those are watched)' : 'their SSIDs are watched with the gateway\'s own Wi-Fi',
       o.dropped ? o.dropped + ' left out (over the limits)' : ''].filter(Boolean).join(' · ');
   }
+  // (1.3.4) nothing from ZIGMon yet: the box says so and where it is switched on (in ZIGMon, not here), so the
+  // UniFi link is found from this page too
+  const WS_OWN_WHERE = 'Switch it on in ZIGMon: Settings → Devices → ESP32 gateways → “Tell the gateways’ Wi-Fi sniffers my UniFi network” ' +
+    '(ZIGMon needs its UniFi controller set up). Until then the gateway learns your access points by itself.';
   function wsOwnBox() {
     const t = h('b'), m = h('div.dim.small');
     const el = h('div.ws-own', icon('shield'), h('div', t, m));
     el.hidden = true;
-    return { el, update: (o) => { const k = wsOwnText(o); el.hidden = !k; patch(t, k); patch(m, wsOwnMore(o)); } };
+    return { el, update: (o) => {
+      const k = wsOwnText(o), none = !k && !!o && o.have === false;
+      el.hidden = !k && !none;
+      el.classList.toggle('none', none);
+      patch(t, k || 'Your network from ZIGMon (UniFi): not received');
+      patch(m, k ? wsOwnMore(o) : WS_OWN_WHERE);
+    } };
   }
   function wsApsView(ctx) {
     const t = wsTable(ctx, 'access points', [

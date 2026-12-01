@@ -273,6 +273,10 @@ assert logs == ['console::LOG_TAG, console::LOG_FMT, "admin"'], 'api_console.cpp
 web_part = cli[cli.index('// ---- (web console, PROTOCOL.md 11.12) one line'):cli.index('void commandsJson')]
 assert not re.search(r'\bLOG[EWID]\s*\(', web_part), 'the web console\'s job logs something'
 assert 'cli::webRun(run.line' in api and 'run(line);' in web_part, 'the line runs through the serial console\'s dispatcher'
+# (1.3.4) webRun answers 200 for a line that ran: only another status is a failure (1.3.3's `if (st)` failed them all)
+runf = api[api.index('void consoleRun('):]
+assert re.search(r'if \(st != 200\) \{ fail\(', runf) and not re.search(r'if \(st\) \{', runf), 'consoleRun takes 200 (a line that ran) for a failure'
+assert re.search(r'return 200;\s*\}\s*\n\s*bool pending\(\)', (sk / 'core_console.cpp').read_text()), 'submit answers 200 for a line that ran'
 assert re.search(r'o\.cap\.end\(\);[^\n]*\n(?:.*\n){0,2}\s*serializeJson\(d, r\.body\)', api), 'the capture is freed before the answer goes out'
 assert re.search(r'Guard g;[\s\S]*consoleLater = consolePrepare\([\s\S]*\n  \}\n  if \(consoleLater\) consoleRun\(con, r\);', web), \
     'consolePrepare with the gateway lock, consoleRun after it is released'

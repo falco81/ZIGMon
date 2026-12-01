@@ -1175,6 +1175,8 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
   border: 1px solid rgba(63, 185, 80, .35); background: rgba(63, 185, 80, .06); }
 .ws-own[hidden] { display: none; }
 .ws-own > svg { width: 18px; height: 18px; flex: none; color: var(--ok); margin-top: 2px; }
+.ws-own.none { background: var(--panel2); border-color: var(--line); }
+.ws-own.none > svg { color: var(--dim); }
 .ws-own > div { min-width: 0; overflow-wrap: anywhere; }
 .ws-own b { font-weight: 600; }
 .ws-alert.cleared { opacity: .62; }

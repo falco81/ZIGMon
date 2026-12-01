@@ -13,7 +13,7 @@ const base = (state) => 'http://127.0.0.1:' + cfg.ports[state];
 
 const ownBox = () => {
   const e = document.querySelector('#view .ws-own');
-  return e ? {shown: !e.hidden && e.offsetParent !== null, text: e.textContent} : null;
+  return e ? {shown: !e.hidden && e.offsetParent !== null, text: e.textContent, none: e.classList.contains('none')} : null;
 };
 const apRows = () => Array.from(document.querySelectorAll('#view tr.ws-row')).map((r) => ({
   text: r.textContent, sub: (r.querySelector('td .s') || {}).textContent || '' }));
@@ -77,14 +77,18 @@ async function run(b, vw) {
     await p.screenshot({path: cfg.shots + '/settings-' + vw[2] + '.png', fullPage: true});
     // without it: no line, nothing marked, nothing cleared
     await tab(p, 'sniffer-alerts', 'security');
+    // (1.3.4) without it: a grey line saying nothing came and where it is switched on (in ZIGMon)
+    const where = /not received.*Settings → Devices → ESP32 gateways → “Tell the gateways’ Wi-Fi sniffers my UniFi network”/;
     const no = await p.evaluate(ownBox);
-    ok(no && !no.shown, W + 'without ZIGMon\'s description: no line');
+    ok(no && no.shown && no.none && where.test(no.text), W + 'without ZIGMon\'s description: the line says where to switch it on: ' + JSON.stringify(no));
+    await p.screenshot({path: cfg.shots + '/none-' + vw[2] + '.png', fullPage: true});
     ok((await p.evaluate(alerts)).every((a) => !a.cleared), W + 'without it: nothing cleared');
     await tab(p, 'sniffer-alerts', 'aps');
     ok((await p.evaluate(apRows)).every((r) => !/yours/.test(r.sub)), W + 'without it: nothing marked as yours');
     await tab(p, 'sniffer-alerts', 'settings');
     const ns = await p.evaluate(ownBox);
-    ok(ns && !ns.shown, W + 'without it: no line in Settings');
+    ok(ns && ns.shown && ns.none && where.test(ns.text), W + 'without it: Settings says where to switch it on: ' + JSON.stringify(ns));
+    ok(!await p.evaluate(wide), W + 'without it: nothing wider than the window');
   } catch (e) {
     ok(false, W + 'threw ' + String(e).slice(0, 300));
   }
