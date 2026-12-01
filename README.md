@@ -2387,7 +2387,16 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.63.0**
+Current version: **5.63.1**
+
+5.63.1 — ZIGMon Notifier 1.4.8 opens everything natively: the tray's Power, Batteries, Offline and Alerts rows open the app's own windows (sockets switched from there, alerts acknowledged and hushed), the deck's TV remote opens in the app; Stream Deck 1.3.7 draws the small grey W on every key, keeps the long press's minutes, and counts down from the motion sensor's own hold time.
+
+- **ZIGMon Notifier 1.4.8**: Power now → **House power** (live chart for the hour or the day, today's kWh and cost, the spot price, every socket and light by draw, and a switch on each socket this computer may switch); Low batteries → **Batteries** (filter, search, forecast); Offline → **Offline devices** (how long gone, last seen, heard through which router or gateway; "Back online" when one returns); Alerts → **Alerts** (standing and security alerts, a timeline, acknowledge, Hush… for 1 h / 4 h / until 07:00). The red alert card's Show opens the Alerts window on that alert. A click on a row opens its window, again closes it; nothing opens the browser. New permissions on the app's key, off by default: **Switch from the app** (all sockets or the ones ticked; a switch goes the deck's way: by hand, timers, holds) and **Hush alerts**. Settings → Windows → **Stream Deck link** says whether the deck can reach the app and what came of its last request.
+- **Stream Deck 1.3.7**:
+  - "W small, grey" is drawn on every key that shows watts, in every look - lights and sockets with the big number too, and watts ZIGMon sends as words; % and °C keys are unchanged;
+  - the long press's minutes picked from the chips keep the switch on (the key always used them; the settings showed it off);
+  - **TV remote in the app** from a key: the plugin starts the app the registry names, with the press as its argument (no browser, no shell); the key says "App not set up", "Not allowed for this TV", "App starting" or "App not answering" when the window does not open;
+  - a countdown **estimated from the motion sensor**: ZIGMon reads the sensor's hold time when it reports one, or learns it from the sensor's own clears, and counts down from the last motion ("≈0:42"); new motion starts it again; while someone keeps moving and the sensor stays quiet, the hourglass, never "0:00". The rule shows "clears after ~58 s, learned".
 
 5.63.0 — a switch-off countdown on the Stream Deck's keys, a light switched off by hand that stays off until the next trigger, Stream Deck 1.3.6 (Security alerts, Power & cost and Gateway health keys, Stream Deck + light dials, room pages, a lock that unlocks with two presses, one watts style everywhere, a plug's long-press timer, keys that open ZIGMon Notifier's windows), ZIGMon Notifier 1.4.7 (the house at a glance in the tray, alert cards with Show, topic windows and a TV remote per TV opened from the deck), spot electricity prices with plugs running in the cheapest hours, a Zigbee channel advisor, and gateway firmware 1.3.3 (attack and jamming alerts, phones in BLE presence, fallback rules from ZIGMon, a working web console, answers to install requests).
 
