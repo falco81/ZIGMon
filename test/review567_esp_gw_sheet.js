@@ -117,7 +117,7 @@ const N = cfg.names, I = cfg.ids;
       else ok(sh.w >= sh.vw - 1 && sh.h >= sh.vh - 1, W + 'the sheet is not the whole phone: ' + Math.round(sh.w) + ' x ' + Math.round(sh.h));
       ok(sh.title === N.esp && sh.role === 'dialog' && sh.modal === 'true' && sh.focusIn, W + 'the sheet\'s head, role, focus: ' + JSON.stringify([sh.title, sh.role, sh.modal, sh.focusIn]));
       ok(sh.hash === '#control/dev-devices/gw-' + I.esp, W + 'the hash: ' + sh.hash);
-      ok(JSON.stringify(sh.nav) === JSON.stringify(['Overview', 'Firmware', 'Radio', 'Modules', 'Address & key', 'Advanced']), W + 'the nav: ' + JSON.stringify(sh.nav));
+      ok(JSON.stringify(sh.nav) === JSON.stringify(['Overview', 'Firmware', 'Radio', 'Modules', 'Fallback', 'Address & key', 'Advanced']), W + 'the nav: ' + JSON.stringify(sh.nav));
       ok(JSON.stringify(sh.shown) === '["overview"]' && sh.body === 'auto', W + 'one section shown, on its own scroll: ' + JSON.stringify([sh.shown, sh.body]));
       for (const a of ['Detect again', 'Rename', 'Change address…', 'Configure', 'Switch off', 'Unpair…']) ok(sh.acts.indexOf(a) >= 0, W + 'no ' + a + ' in the head: ' + JSON.stringify(sh.acts));
       ok(sh.dangerApart, W + 'Unpair… not apart and red');

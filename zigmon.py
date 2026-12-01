@@ -10925,6 +10925,327 @@ def zigbee_channel_advice(noise, aps, current=None, current_from=None):
             'auto_change': False}
 
 
+# -- (esp32 PROTOCOL.md 20) fallback rules: ZIGMon's own rules and buttons, translated for one gateway ---------------
+# Only what the gateway can do by itself with ZIGMon gone: the source is one of ITS entities (a BLE or GPIO button,
+# a BLE or GPIO sensor, the board's button) and every target is one of its entities that switches (a GPIO output, a
+# lamp, a 433 MHz socket) or a Shelly plug on the LAN reached over plain HTTP without a password. What does not keep
+# its meaning there is left out with the reason - never approximated.
+ESP_FALLBACK_MOST = 32             # the gateway holds at most this many (fallback_logic.h MAX_RULES)
+ESP_FALLBACK_GRACE_S = 60          # no signed request for this long: ZIGMon counts as offline there
+ESP_FALLBACK_TARGET_TYPES = ('switch', 'light')
+ESP_FALLBACK_WORD_RE = re.compile(r'^[a-z][a-z0-9_]{0,18}$')
+ESP_FALLBACK_HOST_RE = re.compile(r'^(?=.{1,39}$)[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?$')
+ESP_FALLBACK_GPIO_PRESS = {'single': 'press', 'double': 'double_press', 'long': 'long_press'}
+
+
+def _esp_fb_split(spec):
+    m = re.match(r'^esp:([0-9a-f]{12}):([A-Za-z0-9_.-]{1,64})$', str(spec or ''))
+    return (m.group(1), m.group(2)) if m else None
+
+
+def _esp_fb_cut(text, most):
+    """text in at most `most` UTF-8 bytes, whole characters; one cut ends in an ellipsis."""
+    raw = str(text or '').encode('utf-8')
+    if len(raw) <= most:
+        return raw.decode('utf-8', 'ignore')
+    return raw[:most - 3].decode('utf-8', 'ignore').rstrip() + '…'
+
+
+ESP_FB_PRESS_WORDS = {'press': 'single press', 'single': 'single press', 'double_press': 'double press', 'double': 'double press',
+                      'triple_press': 'triple press', 'long_press': 'long press', 'long': 'long press', 'hold_press': 'hold',
+                      '*': 'any press'}
+ESP_FB_OPS = {'>=': '≥', '<=': '≤', '==': '=', '!=': '≠', '>': '>', '<': '<'}
+
+
+def _esp_fb_do(do, target):
+    """"switch on Porch relay", "toggle Kitchen plug" - what a rule or button does, in words."""
+    do = str(do or '')
+    return ('switch %s %s' % (do, target)) if do in ('on', 'off') else ('%s %s' % (do.split(':')[0] or 'switch', target))
+
+
+def _esp_fb_why_not_here(spec, label):
+    """Why a device or target that is not this gateway's cannot be used there."""
+    spec = str(spec or '')
+    if spec.startswith('esp:tag:'):
+        return '%s is a BLE tag followed across gateways - only ZIGMon knows which room it is in' % label
+    if _esp_fb_split(spec):
+        return '%s is on another ESP32 gateway' % label
+    if spec.startswith('esp:'):
+        return '%s is known to ZIGMon only' % label
+    if spec.startswith('plug:'):
+        return '%s is a reading of a Shelly plug - the gateway does not read plugs' % label
+    if spec.startswith('zb:') or spec.startswith('0x') or re.match(r'^[0-9a-f]{16}$', spec):
+        return '%s is a Zigbee device - only ZIGMon\'s coordinator reaches it' % label
+    return '%s is heard by ZIGMon only' % label
+
+
+def esp_fallback_compile(gwid, entities, rules, bindings, groups=None, plugs=None, label=None, split=None):
+    """The fallback rules for gateway gwid: {'rules': [items of POST /zigmon/v1/fallback-rules], 'translated':
+    [{'kind', 'id', 'label', 'n'}], 'skipped': [{'kind', 'id', 'label', 'why'}]}.
+
+    entities: what the gateway describes and is in use ({'id', 'type', 'actions', 'attrs', 'presses', ...});
+    rules, bindings, groups: ZIGMon's value rules, button bindings and action groups as kept;
+    plugs: {name: {'host', 'switch_id', 'password': bool, 'tls': bool, 'monitor_only': bool, 'gen'}} - no password
+    itself ever comes in here; label(spec) -> words; split(spec) -> (gateway id, entity id) or None."""
+    label = label or (lambda s: str(s))
+    split = split or _esp_fb_split
+    plugs = plugs or {}
+    ents = {e.get('id'): e for e in entities or [] if isinstance(e, dict) and e.get('id')}
+    by_name = {}
+    for e in ents.values():
+        if e.get('module') == 'gpio' and e.get('name'):
+            by_name.setdefault(str(e['name']), e)
+    groups = {str(g.get('id')): g for g in groups or [] if isinstance(g, dict)}
+    out, translated, skipped = [], [], []
+
+    def source(device):
+        """(entity, None) or (None, why)."""
+        sp = split(device)
+        name = label(device)
+        if not sp:
+            return None, _esp_fb_why_not_here(device, name)
+        if sp[0] != gwid:
+            return None, '%s is on another ESP32 gateway' % name
+        ent = ents.get(sp[1])
+        if ent is None and not sp[1].endswith('.received'):
+            return None, '%s is not described by this gateway now (its module switched off?)' % name
+        return ent or {'id': sp[1], 'type': 'receiver', 'module': sp[1][:-len('.received')]}, None
+
+    def target(spec, depth=0):
+        """([target dicts], None) or (None, why)."""
+        spec = str(spec or '')
+        name = label(spec)
+        if spec.startswith('act:') and depth == 0:
+            g = groups.get(spec[4:])
+            if not g or not g.get('enabled', True):
+                return None, 'the group %s is switched off or gone' % name
+            got = []
+            for m in g.get('members') or []:
+                one, why = target(m, 1)
+                if why:
+                    return None, 'the group %s: %s' % (name, why)
+                got.extend(one)
+            return (got, None) if got else (None, 'the group %s is empty' % name)
+        sp = split(spec)
+        if sp:
+            if sp[0] != gwid:
+                return None, '%s is on another ESP32 gateway' % name
+            ent = ents.get(sp[1])
+            if ent is None:
+                return None, '%s is not described by this gateway now' % name
+            if ent.get('type') == 'lock' or ent.get('module') == 'yeelock':
+                return None, '%s is a lock - never opened or locked by a fallback rule' % name
+            acts = set(ent.get('actions') or [])
+            if ent.get('type') not in ESP_FALLBACK_TARGET_TYPES or not {'on', 'off'} <= acts:
+                return None, '%s is not something the gateway switches on and off' % name
+            return [{'entity': sp[1]}], None
+        if spec in plugs:
+            p = plugs[spec] or {}
+            if p.get('monitor_only'):
+                return None, '%s is monitor-only' % name
+            if p.get('password'):
+                return None, '%s has a password - it is not given to the gateway' % name
+            if p.get('tls'):
+                return None, '%s is reached over HTTPS - the gateway switches plugs over plain HTTP only' % name
+            host = str(p.get('host') or '')
+            if not ESP_FALLBACK_HOST_RE.match(host) or '..' in host:
+                return None, '%s has an address the gateway cannot use (%s)' % (name, esp_words(host, 40) or 'none')
+            ch = p.get('switch_id') or 0
+            if not isinstance(ch, int) or isinstance(ch, bool) or not 0 <= ch <= 7:
+                return None, '%s has a switch id the gateway cannot use' % name
+            gen = 1 if p.get('gen') == 1 else 2
+            return [{'shelly': host, 'ch': ch, 'gen': gen}], None
+        if spec.startswith('zb:'):
+            return None, '%s is a Zigbee device - only ZIGMon\'s coordinator reaches it' % name
+        if spec.startswith('scene:') or spec.startswith('seq:'):
+            return None, '%s is a scene - it runs in ZIGMon' % name
+        if spec in ('*', '*lights'):
+            return None, '%s is every plug at once - left to ZIGMon' % name
+        if spec.startswith('act:'):
+            return None, 'a group inside a group - left to ZIGMon'
+        return None, '%s runs in ZIGMon' % name
+
+    def emit(kind, rid, title, base, targets):
+        n = 0
+        for i, t in enumerate(targets):
+            item = dict(base, id=('%s_%s%s' % (kind[0], rid, '' if len(targets) == 1 else '_%d' % i))[:16],
+                        name=_esp_fb_cut(title, 32), target=t)
+            out.append(item)
+            n += 1
+        translated.append({'kind': kind, 'id': rid, 'label': title, 'n': n})
+
+    def skip(kind, rid, title, why, here=True):
+        # here: its source is this gateway's (what the page lists first); else it needs ZIGMon anyway
+        skipped.append({'kind': kind, 'id': rid, 'label': title, 'why': why, 'here': here})
+
+    # ---- the buttons: a press of one of its buttons -> on / off / toggle --------------------------------------------
+    for b in bindings or []:
+        if not isinstance(b, dict):
+            continue
+        dev, act, spec, do = b.get('device'), str(b.get('action') or ''), b.get('plug'), str(b.get('do') or '')
+        rid = hashlib.sha256(json.dumps([dev, act, spec, do], sort_keys=True).encode('utf-8')).hexdigest()[:8]
+        title = '%s %s → %s' % (label(dev), ESP_FB_PRESS_WORDS.get(act, act), _esp_fb_do(do, label(spec)))
+        if not b.get('enabled', True):
+            skip('button', rid, title, 'switched off', here=bool(split(dev) and split(dev)[0] == gwid))
+            continue
+        ent, why = source(dev)
+        if why:
+            skip('button', rid, title, why, here=False)
+            continue
+        word = None
+        if ent.get('type') == 'receiver':
+            if ent.get('module') != 'gpio':
+                why = 'a code heard by its %s receiver - the gateway\'s rules do not match codes' % (ent.get('module') or 'IR / 433 MHz')
+            else:
+                # (PROTOCOL.md 16.3) a GPIO button's press reaches ZIGMon as "<its name> <single|double|long>"
+                nm, _, kind = act.rpartition(' ')
+                g = by_name.get(nm)
+                if not g or kind not in ESP_FALLBACK_GPIO_PRESS:
+                    why = 'the GPIO button "%s" is not described by this gateway now' % (nm or act)
+                else:
+                    ent, word = g, ESP_FALLBACK_GPIO_PRESS[kind]
+        elif ent.get('type') == 'button' and ent.get('input'):
+            presses = [str(x) for x in ent.get('presses') or []]
+            if act == '*':
+                if any(x.startswith('rotate') for x in presses):
+                    why = 'any action of a dimmer - left to ZIGMon'
+                else:
+                    word = ''
+            elif ESP_FALLBACK_WORD_RE.match(act) and (not presses or act in presses):
+                word = act
+            else:
+                why = '"%s" is not a press this button sends' % act
+        else:
+            why = '%s is not a button' % label(dev)
+        if why:
+            skip('button', rid, title, why)
+            continue
+        if do not in ('on', 'off', 'toggle'):
+            skip('button', rid, title, '"%s" is not on, off or toggle - left to ZIGMon' % do.split(':')[0])
+            continue
+        tg, why = target(spec)
+        if why:
+            skip('button', rid, title, why)
+            continue
+        emit('button', rid, title, {'on': 'press', 'src': ent['id'], 'press': word, 'do': do}, tg)
+
+    # ---- the value rules: a reading of one of its entities -> on / off / toggle, now or after its wait ----------
+    for r in rules or []:
+        if not isinstance(r, dict):
+            continue
+        rid = re.sub(r'[^a-z0-9_]', '', str(r.get('id') or '').lower())[:12] or 'x'
+        op, value, key = str(r.get('op') or ''), numeric(r.get('value')), str(r.get('key') or '')
+        wait_w = int(numeric(r.get('after_s')) or 0)
+        title = '%s %s %s %s → %s%s' % (label(r.get('device')), key, ESP_FB_OPS.get(op, op), ('%g' % value) if value is not None else '?',
+                                         _esp_fb_do(r.get('do'), label(r.get('plug'))),
+                                         (' after %s' % human_span(wait_w)) if wait_w else '')
+        here = bool(split(r.get('device')) and split(r.get('device'))[0] == gwid)
+        if not r.get('enabled', True):
+            skip('rule', rid, title, 'switched off', here=here)
+            continue
+        ent, why = source(r.get('device'))
+        if not why and (r.get('device2') or r.get('device3')):
+            why = 'a second condition - only ZIGMon sees both'
+        if not why and (r.get('from') or r.get('to')):
+            why = 'a clock window'
+        if not why and str(r.get('when') or '').strip():
+            why = 'it waits for people (presence)'
+        if not why and r.get('mode', 'abs') != 'abs':
+            why = 'it compares with the day\'s average'
+        if not why and int(numeric(r.get('for_s')) or 0):
+            why = '"must hold for" - left to ZIGMon'
+        if not why and r.get('back') is not None:
+            why = 'a way-back threshold'
+        if not why and int(numeric(r.get('max_per_hour')) or 0):
+            why = 'an hourly limit'
+        if not why and str(r.get('do') or '') not in ('on', 'off', 'toggle'):
+            why = '"%s" is not on, off or toggle - left to ZIGMon' % str(r.get('do') or '').split(':')[0]
+        if not why and (op not in RULE_OPS or value is None):
+            why = 'a comparison the gateway does not know'
+        wait = int(numeric(r.get('after_s')) or 0)
+        cool = int(numeric(r.get('cooldown_s')) or 0)
+        if not why and not (0 <= wait <= 86400 and 0 <= cool <= 86400):
+            why = 'a wait or cooldown over a day'
+        if not why and ent.get('type') in ('receiver', 'button'):
+            why = 'a press - only button bindings are translated'
+        attr = None
+        if not why:
+            t = ent.get('type')
+            num_attrs = {a.get('key') for a in ent.get('attrs') or [] if isinstance(a, dict) and a.get('type') in ('number', 'bool')}
+            bin_key, inv = ESP_BINARY_KEYS.get(ent.get('device_class') or '', (None, False)) \
+                if t == 'binary_sensor' and ent.get('module') == 'blesense' else (None, False)
+            if key == 'state' and t in ('binary_sensor', 'switch', 'sensor', 'number', 'light'):
+                attr = ''
+            elif key == 'power' and t == 'light':
+                attr = ''
+            elif bin_key and key == bin_key:
+                attr = ''
+            elif key in num_attrs and ESP_ATTR_RE.match(key):
+                attr = key
+            else:
+                why = 'the gateway does not read "%s" of %s' % (key, label(r.get('device')))
+            if not why and (t in ('binary_sensor', 'switch', 'light') and attr == ''):
+                # a yes/no: what makes it true, as on (1) or off (0) of what the gateway reads
+                raw = lambda x: (1.0 - x) if inv and bin_key and key == bin_key else x
+                h1, h0 = _esp_fb_holds(op, raw(1.0), value), _esp_fb_holds(op, raw(0.0), value)
+                if h1 == h0:
+                    why = 'it is %s true of a yes/no reading' % ('always' if h1 else 'never')
+                else:
+                    op, value = '==', 1.0 if h1 else 0.0
+        if why:
+            skip('rule', rid, title, why, here=here and ent is not None)
+            continue
+        tg, why = target(r.get('plug'))
+        if why:
+            skip('rule', rid, title, why)
+            continue
+        base = {'on': 'cond', 'src': ent['id'], 'attr': attr, 'op': op, 'value': value, 'do': r['do']}
+        if wait:
+            base['wait_s'] = wait
+        if cool:
+            base['cooldown_s'] = cool
+        emit('rule', rid, title, base, tg)
+
+    # the gateway's bound: the first 32, in this order (buttons first)
+    if len(out) > ESP_FALLBACK_MOST:
+        kept = out[:ESP_FALLBACK_MOST]
+        for item in out[ESP_FALLBACK_MOST:]:
+            skipped.append({'kind': 'button' if item['id'].startswith('b_') else 'rule', 'id': item['id'][2:],
+                            'label': item['name'], 'why': 'over the gateway\'s %d rules' % ESP_FALLBACK_MOST, 'here': True})
+        out = kept
+    for item in out:
+        if item.get('on') == 'press' and not item.get('press'):
+            item['press'] = ''
+        if item.get('cooldown_s') == 0:
+            item.pop('cooldown_s')
+    return {'rules': out, 'translated': translated, 'skipped': skipped}
+
+
+def _esp_fb_holds(op, reading, threshold):
+    """_rule_holds, without the daemon: == and != with 1e-9; an unknown comparison is true of nothing."""
+    if op == '>=':
+        return reading >= threshold
+    if op == '<=':
+        return reading <= threshold
+    if op == '>':
+        return reading > threshold
+    if op == '<':
+        return reading < threshold
+    if op == '==':
+        return abs(reading - threshold) < 1e-9
+    if op == '!=':
+        return abs(reading - threshold) >= 1e-9
+    return False
+
+
+def esp_fallback_payload(compiled, grace_s=ESP_FALLBACK_GRACE_S):
+    """The body of POST /zigmon/v1/fallback-rules, with its hash (the first 16 hex of SHA-256 over the rules and the
+    grace): the gateway keeps it and says it in hello, so the same set is never sent twice."""
+    rules = list((compiled or {}).get('rules') or [])
+    h = esp_hash(json.dumps({'grace_s': grace_s, 'rules': rules}, sort_keys=True, separators=(',', ':')).encode('utf-8'))[:16]
+    return {'v': 1, 'hash': h if rules else '', 'grace_s': grace_s, 'rules': rules}
+
+
 def esp_sign(key, method, path, ts, nonce, body):
     """The request signature (PROTOCOL.md section 2) - key is the device key's 32 bytes."""
     msg = '%s\n%s\n%s\n%s\n%s' % (method, path, ts, nonce, esp_hash(body))
@@ -12153,6 +12474,8 @@ class EspGateways(object):
                         'known': {'api': rt.get('known_api'), 'sent': rt.get('known_sent'), 'kept': rt.get('known_kept'),
                                   'at': rt.get('known_at')},
                         # (PROTOCOL.md 18.5) your network for its Wi-Fi sniffer: whether it takes it, when it got it, counts
+                        # (PROTOCOL.md 20) fallback rules from ZIGMon: the switch, what was sent, what was not and why
+                        'fallback': self.esp_fallback_view(r, rt),
                         'wifi_own': {'fits': self._esp_wifiown_fits(r, rt), 'api': rt.get('wifiown_api'),
                                      'at': rt.get('wifiown_at') if rt.get('wifiown_sig') else None,
                                      'kept': rt.get('wifiown_kept') if rt.get('wifiown_sig') else None},
@@ -12532,6 +12855,14 @@ class EspGateways(object):
         wo = h.get('wifi_own')
         if isinstance(wo, int) and not isinstance(wo, bool) and 1 <= wo <= 9:
             out['wifi_own'] = wo
+        # (PROTOCOL.md 20) POST /fallback-rules (format 1): the set it holds (its hash) and how far its log of them is
+        fb = h.get('fallback')
+        if isinstance(fb, int) and not isinstance(fb, bool) and 1 <= fb <= 9:
+            out['fallback'] = fb
+            fh = str(h.get('fallback_hash') or '').lower()
+            out['fallback_hash'] = fh if re.match(r'^[0-9a-f]{1,16}$', fh) else ''
+            fs = h.get('fallback_seq')
+            out['fallback_seq'] = fs if isinstance(fs, int) and not isinstance(fs, bool) and 0 <= fs < 2 ** 32 else 0
         # (5.62, PROTOCOL.md 5.2) store-and-forward: events it kept while ZIGMon was away
         if h.get('store_forward') is True:
             out['store_forward'] = True
@@ -13912,6 +14243,7 @@ class EspGateways(object):
                     _s, hello = self._esp_call(row, 'GET', '/hello')
                     rt['hello'] = self._esp_hello_clean(hello)
                     hello_at = time.time()
+                    rt.pop('fb_hash', None)          # (PROTOCOL.md 20) what it holds now is what hello says
                     # (PROTOCOL.md 15) its name and whether it announces itself, kept for finding it again
                     keep = {}
                     if rt['hello'].get('hostname') and rt['hello']['hostname'] != row.get('hostname'):
@@ -13936,6 +14268,7 @@ class EspGateways(object):
                 if not rt.get('fw_busy'):
                     self._esp_known_push_safe(row, rt)
                     self._esp_wifiown_push_safe(row, rt)   # (PROTOCOL.md 18.5) your network, opt-in
+                    self._esp_fallback_safe(row, rt)       # (PROTOCOL.md 20) fallback rules, opt-in per gateway
                 if not self._esp_current(gwid, gen):
                     return
                 _s, ev = self._esp_call(row, 'GET', '/events?after=%d&wait=%d' % (after, self.ESP_WAIT_S),
@@ -13958,6 +14291,9 @@ class EspGateways(object):
                         rt['known_api'], rt['known_try'], rt['known_sig'] = None, 0, None
                         # (PROTOCOL.md 18.5) and the description of your network (RAM only there)
                         rt['wifiown_api'], rt['wifiown_try'], rt['wifiown_sig'] = None, 0, None
+                        # (PROTOCOL.md 20) its fallback rules: compared with what it says after hello (kept in its NVS)
+                        rt['fb_api'], rt['fb_try'] = None, 0
+                        rt.pop('fb_hash', None)
                         if not (rt.get('fw_busy') or time.time() < (rt.get('quiet_until') or 0)):
                             self.store.add_event('device', 'ESP32 gateway %s restarted - its modules read again'
                                                  % row.get('name'), 'info', self.esp_device_id(gwid))
@@ -14289,6 +14625,205 @@ class EspGateways(object):
                 'bssids': sum(1 + len(a.get('bssids') or []) for a in body['aps']) if body else 0,
                 'gateways': fits, 'reached': reached, 'pushed_at': last}
 
+    # -- (esp32 PROTOCOL.md 20) "Fallback rules from ZIGMon": the basics on the gateway while ZIGMon is down --------------
+    # Per gateway, off by default. On: those of ZIGMon's rules and button bindings whose source AND targets the gateway
+    # reaches by itself are translated (esp_fallback_compile) and sent signed; the gateway runs them only while no
+    # signed request has come from ZIGMon for ESP_FALLBACK_GRACE_S, and stops them at the first one. The translation is
+    # made again only when what it is made of changed (a signature of the raw settings, looked at no more often than
+    # every ESP_FALLBACK_EVERY_S while on); it is sent when its hash differs from the one the gateway says in hello -
+    # no traffic of its own otherwise. What they did during an outage is read back once ZIGMon is there again, said as
+    # events, and the plugs they switched read again at once. Switched off: an empty set takes them back, once.
+    ESP_FALLBACK_EVERY_S = 30
+
+    def esp_fallback_on(self, row):
+        return (row or {}).get('fallback') is True
+
+    def esp_fallback_set(self, gwid, on, by=''):
+        if not isinstance(on, bool):
+            raise ValueError('on is true or false')
+        row = self._esp_change(gwid, fallback=on)
+        if row is None:
+            raise ValueError('no such gateway')
+        rt = self._esp_rt_of(gwid)
+        rt['fb_try'] = 0                                 # looked at on the next round
+        rt.pop('fb_built', None)
+        self.store.add_event('device', 'ESP32 gateway %s: fallback rules from ZIGMon %s (%s)' % (
+            row.get('name') or gwid, 'on' if on else 'off', by or 'the dashboard'), 'info', self.esp_device_id(gwid))
+        self.bump()
+        return {'ok': True, 'message': 'Fallback rules on %s: %s' % (row.get('name') or gwid, 'on' if on else 'off')}
+
+    @staticmethod
+    def _esp_fallback_fits(rt):
+        """Its firmware takes them (hello "fallback": 1)."""
+        v = (rt.get('hello') or {}).get('fallback')
+        return isinstance(v, int) and not isinstance(v, bool) and v >= 1
+
+    def _esp_fallback_plugs(self):
+        """{name: what a translation needs of each plug} - whether it has a password, never the password."""
+        out = {}
+        for name, p in list((self.__dict__.get('plugs') or {}).items()):
+            cfg = getattr(p, 'cfg', None) or {}
+            info = getattr(p, 'info', None) or {}
+            gen = info.get('gen') if isinstance(info.get('gen'), int) and not isinstance(info.get('gen'), bool) else None
+            try:
+                ch = int(cfg.get('switch_id') or 0)
+            except (TypeError, ValueError):
+                ch = -1
+            out[name] = {'host': str(cfg.get('host') or ''), 'switch_id': ch, 'password': bool(cfg.get('password')),
+                         'tls': bool(cfg.get('tls')), 'monitor_only': bool(cfg.get('monitor_only')), 'gen': gen}
+        return out
+
+    def _esp_fallback_sig(self, row):
+        """What the translation is made of, cheaply: the settings as kept (text), the plugs' addresses and whether
+        each has a password (a hash of it: no password is ever kept in memory here), the gateway's entities."""
+        meta = [self.store.get_meta(k) or '' for k in ('rules', 'bindings', 'action_groups')]
+        plugs = sorted((n, p['host'], p['switch_id'], p['password'], p['tls'], p['monitor_only'], p['gen'])
+                       for n, p in self._esp_fallback_plugs().items())
+        ents = [(e.get('id'), e.get('type'), e.get('name'), tuple(e.get('actions') or [])) for e in self.esp_used(row)]
+        return esp_hash(json.dumps([meta, plugs, ents, row['id']], sort_keys=True, default=str).encode('utf-8'))
+
+    def esp_fallback_build(self, row, rt=None):
+        """The translation for this gateway, made again only when what it is made of changed."""
+        rt = rt if rt is not None else self._esp_rt_of(row['id'])
+        kept = rt.get('fb_built')
+        now = time.time()
+        if kept and 0 <= now - rt.get('fb_sig_at', 0) < 5:
+            return kept[1]                       # the page asks often: what it is made of looked at once in 5 s
+        sig = self._esp_fallback_sig(row)
+        rt['fb_sig_at'] = now
+        if kept and kept[0] == sig:
+            return kept[1]
+
+        plugs = self.__dict__.get('plugs') or {}
+
+        def words(spec):
+            spec = str(spec or '')
+            try:
+                if spec.startswith('esp:') or not (spec in plugs or ':' in spec or spec.startswith('*')):
+                    return str(self.pretty_device(spec) or spec)        # a device: its alias or name
+                return str(self.target_label(spec) or spec)             # a target: a plug, a group, a scene
+            except Exception:                            # noqa: BLE001
+                return spec
+        got = esp_fallback_compile(row['id'], self.esp_used(row), self.rules(), self.bindings(), self.action_groups(),
+                                   self._esp_fallback_plugs(), label=words, split=self.esp_split)
+        rt['fb_built'] = (sig, got)
+        return got
+
+    def _esp_fallback_push(self, row, rt, now=None):
+        """Sends the set when it differs from the gateway's (hello's fallback_hash, or what it answered last); an empty
+        set once to a gateway that has one while the setting is off. True when something was sent."""
+        now = time.time() if now is None else now
+        if not self._esp_fallback_fits(rt) or rt.get('fb_api') is False:
+            return False
+        has = rt.get('fb_hash')
+        if has is None:
+            has = str((rt.get('hello') or {}).get('fallback_hash') or '')
+        on = self.esp_fallback_on(row)
+        if not on and not has:
+            return False                               # nothing there: nothing to take back
+        if now - (rt.get('fb_try') or 0) < self.ESP_FALLBACK_EVERY_S:
+            return False                               # looked at no more often than this (and a failure retried so)
+        rt['fb_try'] = now
+        if not on:
+            body = esp_fallback_payload(None)
+        else:
+            body = esp_fallback_payload(self.esp_fallback_build(row, rt))
+            if body['hash'] == has:
+                return False
+        try:
+            _s, ans = self._esp_call(row, 'POST', '/fallback-rules', body)
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['fb_api'] = False
+            rt['fb_error'] = e.words
+            log('ESP32 gateway %s: its fallback rules: %s' % (row.get('name'), e.words), 'debug')
+            return False
+        ans = ans if isinstance(ans, dict) else {}
+        rt.update(fb_api=True, fb_hash=str(ans.get('hash') or body['hash'] or ''), fb_error='', fb_at=int(now),
+                  fb_n=len(body['rules']), fb_stored=ans.get('stored') is not False)
+        self._esp_change(row['id'], fb_sent={'at': int(now), 'n': len(body['rules']), 'hash': rt['fb_hash']})
+        log('ESP32 gateway %s: %d fallback rule(s) sent%s' % (row.get('name'), len(body['rules']),
+                                                               '' if body['rules'] else ' (taken back)'), 'debug')
+        self.bump()
+        return True
+
+    def _esp_fallback_report(self, row, rt):
+        """What its fallback rules did while ZIGMon was away: read once it is back (hello's fallback_seq moved on),
+        each said as an event; a plug they switched is read again at once, so nothing here goes by an old state."""
+        hello = rt.get('hello') or {}
+        seq = hello.get('fallback_seq')
+        if not self._esp_fallback_fits(rt) or not isinstance(seq, int) or isinstance(seq, bool) or seq <= 0:
+            return 0
+        boot = row.get('boot') or ''
+        seen = row.get('fb_seen') if isinstance(row.get('fb_seen'), dict) else {}
+        after = int(seen.get('seq') or 0) if seen.get('boot') == boot else 0
+        if seq <= after:
+            return 0
+        _s, ans = self._esp_call(row, 'GET', '/fallback-rules?after=%d' % after)
+        fired = [f for f in (ans or {}).get('fired') or [] if isinstance(f, dict)][:32]
+        plugs = self.__dict__.get('plugs') or {}
+        touched = set()
+        for f in fired:
+            name = esp_words(f.get('name') or f.get('rule') or '', 60)
+            tgt = esp_words(f.get('target') or '', 60)
+            if f.get('kind') == 'shelly':
+                p = next((x for x in plugs.values() if str((getattr(x, 'cfg', None) or {}).get('host') or '') == tgt), None)
+                if p is not None:
+                    touched.add(p.name)
+                    tgt = p.name
+            elif f.get('kind') == 'entity':
+                tgt = self.pretty_device(self.esp_device_id(row['id'], tgt)) or tgt
+            when = f.get('at') if isinstance(f.get('at'), int) and not isinstance(f.get('at'), bool) and f.get('at') > 0 else None
+            self.store.add_event('device', 'ESP32 gateway %s stood in for ZIGMon%s: %s - %s %s (%s)' % (
+                row.get('name') or row['id'], (' at ' + time.strftime('%H:%M', time.localtime(when))) if when else '',
+                name, esp_words(f.get('do') or '', 8), tgt, esp_words(f.get('msg') or ('done' if f.get('ok') else 'failed'), 60)),
+                'info' if f.get('ok') is not False else 'warn', self.esp_device_id(row['id']))
+        self._esp_change(row['id'], fb_seen={'boot': boot, 'seq': seq})
+        for n in touched:
+            p = plugs.get(n)
+            if p is not None and hasattr(self, 'poll_plug'):
+                threading.Thread(target=self._esp_fallback_reread, args=(p,), name='fb-reread', daemon=True).start()
+        if fired:
+            self.bump()
+        return len(fired)
+
+    def _esp_fallback_reread(self, p):
+        try:
+            self.poll_plug(p, force=True)
+        except Exception as e:                           # noqa: BLE001
+            log('reading %s again after the gateway\'s fallback rules: %s' % (getattr(p, 'name', '?'), e), 'debug')
+
+    def _esp_fallback_safe(self, row, rt):
+        for fn in (self._esp_fallback_report, self._esp_fallback_push):
+            try:
+                fn(row, rt)
+            except EspError as e:
+                log('ESP32 gateway %s: its fallback rules: %s' % (row.get('name'), e.words), 'debug')
+            except Exception as e:                       # noqa: BLE001 - the long poll goes on
+                log('ESP32 gateway %s: its fallback rules: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+
+    def esp_fallback_view(self, row, rt):
+        """For the gateway's sheet: the switch, whether its firmware takes them, what was sent and when, which rules
+        were translated and which not, and why."""
+        on = self.esp_fallback_on(row)
+        sent = row.get('fb_sent') if isinstance(row.get('fb_sent'), dict) else {}
+        hello = rt.get('hello') or {}
+        out = {'on': on, 'fits': self._esp_fallback_fits(rt), 'api': rt.get('fb_api'), 'error': rt.get('fb_error') or '',
+               'grace_s': ESP_FALLBACK_GRACE_S, 'most': ESP_FALLBACK_MOST,
+               'synced': rt.get('fb_n') if rt.get('fb_at') else sent.get('n'), 'at': rt.get('fb_at') or sent.get('at'),
+               'hash': rt.get('fb_hash') if rt.get('fb_hash') is not None else hello.get('fallback_hash') or '',
+               'stored': rt.get('fb_stored', True)}
+        if on:
+            try:
+                got = self.esp_fallback_build(row, rt)
+            except Exception as e:                       # noqa: BLE001
+                log('ESP32 gateway %s: translating its fallback rules: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'warn')
+                got = {'rules': [], 'translated': [], 'skipped': []}
+            want = esp_fallback_payload(got)
+            out.update(translated=got['translated'][:64], skipped=got['skipped'][:200], n=len(want['rules']),
+                       in_sync=bool(out['fits'] and out['hash'] == want['hash']))
+        return out
+
     def esp_ble_notice_set(self, on, by):
         self.store.set_meta('esp_ble_notice', '1' if on is True else '0')
         self.__dict__['_esp_notice_last'] = None
@@ -14534,6 +15069,8 @@ class EspGateways(object):
             return self.esp_set_address(gwid, body.get('address'), body.get('port'), by=by or 'the dashboard')
         if act == 'refind':
             return self.esp_set_refind(gwid, body.get('on'), by)
+        if act == 'fallback':
+            return self.esp_fallback_set(gwid, body.get('on'), by)                                  # (PROTOCOL.md 20)
         if act == 'reconnect':
             self._esp_rt_of(gwid)['online'] = None
             self.esp_restart(gwid)

@@ -2258,3 +2258,59 @@ beside the **central** role of the Yeelock jobs, the passive scan (11.3, 11.4), 
   `remote:<gw>:<host>`, kind `tv`, brand `remote` (drawn as a Samsung), `keys` the KEY_ codes of the HID key set; a
   linked TV's item adds those keys and is usable while its host is connected. TV Key, TV Remote (keys and dial) and TV
   Power work; held, the volume, the channels and the arrows repeat as for a network TV.
+
+## 20. Fallback rules from ZIGMon (additive; opt-in per gateway in ZIGMon)
+
+When ZIGMon is down, the gateway runs the basics itself - its own buttons and sensors switching its own outputs and the
+Shelly plugs on the LAN - from rules ZIGMon translated and sent. Nothing is set up on the gateway: ZIGMon's per-gateway
+setting **"Fallback rules from ZIGMon"** (off by default; the gateway's sheet → Fallback) does it all. A ZIGMon that does
+not send them and a firmware that does not know them change nothing; the user's own local rules (16) are not touched.
+
+1. **`hello`** adds `"fallback": 1` (the format), `"fallback_hash"` (the hash of the set it holds, `""` = none) and
+   `"fallback_seq"` (how many times they acted since boot). ZIGMon sends only to a gateway that says `fallback`.
+2. **`POST /zigmon/v1/fallback-rules`** (signed; up to 16 KB, read raw into PSRAM, parsed and stored outside the lock):
+   `{"v":1, "hash":"<up to 16 hex>", "grace_s":60, "rules":[...]}` - it **replaces** the set; `"rules":[]` takes it back.
+   At most **32** rules; one bad item refuses the whole body (400, `rules: item N: ...`). A rule:
+   - `id` (lowercase, digits, `_`, ≤ 16), `name` (≤ 32 bytes, shown only);
+   - `on`: `"press"` - `src` (an entity of this gateway) sends the press word `press` (`press`, `double_press`,
+     `long_press`, `hold_press`, ... exactly, 11.10; `""` = any press) - or `"cond"` - a reading of `src` (`attr` a STATE
+     attr, `""` = the value; a bool is 1 / 0, the words on/open/true/occupied/yes = 1, off/close/closed/false/clear/no = 0)
+     **becomes** true by `op` (`>=` `<=` `>` `<` `==` `!=`; `==`/`!=` within 1e-9) against `value`: on the edge; the
+     first reading after the rules start only primes;
+   - `do`: `on` | `off` | `toggle`;
+   - `target`: `{"entity": "<id>"}` (an entity of this gateway with on/off; never a lock) or `{"shelly": "<host[:port]>",
+     "ch": 0-7, "gen": 1|2}` - a Shelly plug on the LAN over plain HTTP: Gen2+ `GET /rpc/Switch.Set?id=<ch>&on=true|false`,
+     `GET /rpc/Switch.Toggle?id=<ch>`; Gen1 `GET /relay/<ch>?turn=on|off|toggle`. No password or HTTPS is ever carried:
+     ZIGMon leaves out a plug that has a password or speaks HTTPS (so no plug secret is ever on the gateway);
+   - `wait_s` (cond only, 0-86400): act this long after the edge, and only if still true then; a fresh edge counts again;
+     the reading turning false calls it off (ZIGMon's "then wait");
+   - `cooldown_s` (0-86400): at most one action in this time (a waiting action is held back when it acts).
+   Answer: `{"ok":true,"rules":n,"hash","stored":bool,"max":32}` - `stored` false: NVS was full, kept in RAM only.
+3. **Stored** in NVS namespace `zgw_fb` (one compact blob, under 9 KB for 32 full rules) - never in a configuration
+   backup (17), forgotten on unpair.
+4. **When they run** (`fallback_logic.h`, unit-tested): only while the gateway is paired and no signed request has come
+   from ZIGMon for `grace_s` (30-600, 60 by default; since boot when none came yet). The **first signed request stops
+   them at once** (the hand-over): every waiting action is dropped, the readings forgotten. While ZIGMon is online the
+   firmware only compares a counter twice a second; with no set it does nothing at all. A press is acted on at once,
+   readings once a second; a Shelly request runs on the network worker (3 s to connect, 3 s for the answer), never in
+   the loop. RAM: the set (≈ 0.3 KB a rule) and its state in PSRAM, only while there is a set.
+5. **`GET /zigmon/v1/fallback-rules?after=<seq>`**: `{"v":1,"hash","rules":n,"grace_s","active","stored","outages","seq",
+   "fired":[{"seq","at","rule","name","do","target","kind":"entity"|"shelly","ok","msg"}]}` - what they did (the last 16
+   since boot). ZIGMon reads it after hello when `fallback_seq` moved on, writes each as an event ("ESP32 gateway X stood
+   in for ZIGMon at 21:04: ... - toggle Kitchen plug (done)"), reads the plugs they switched again at once, and keeps
+   how far it read (`fb_seen`, per boot).
+6. **The web UI** (read-only): the Local rules page shows "Fallback rules from ZIGMon" below the user's own rules - each
+   "When -> then" in the gateway's names, its wait and cooldown, Standing by / Running: ZIGMon is offline, what they did.
+   `GET /api/m/localrules`'s settings add `from_zigmon` (`rules_n`, `max`, `hash`, `active`, `grace_s`, `received_at`,
+   `stored`, `outages`, `paired`, `pending`, `rules`, `fired`).
+7. **ZIGMon** (`esp_fallback_compile`, `_esp_fallback_push`): translates only a rule or button binding whose source AND
+   every target the gateway reaches by itself - a press of its own button (BLE, the board's, a GPIO button heard as
+   `<name> single|double|long`), a reading of its own entity (a BLE binary sensor under the key ZIGMon reads, inverted
+   where ZIGMon inverts it; a sensor's value or attr) -> on / off / toggle of its own switch or lamp, or a plug as above;
+   an action group whose every member it reaches (one rule per member). Left out, each with its reason on the gateway's
+   sheet, never approximated: Zigbee sources and targets (only ZIGMon's coordinator reaches them), another gateway's, a
+   BLE tag across gateways, an IR / 433 MHz code, scenes, every plug at once, locks, a plug with a password, over HTTPS
+   or monitor-only, a pulse or `set:`, a second / third condition, a clock window, presence, the day's average, "must
+   hold for", a way-back threshold, an hourly limit, a switched-off rule. Made again only when its inputs change (looked
+   at no more than every 30 s while on); sent when its hash differs from the gateway's (hello) - no traffic of its own;
+   switched off: the empty set once. ZIGMon's "a person took this light over" hold is not known on the gateway.
