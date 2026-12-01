@@ -165,7 +165,7 @@ internal sealed partial class AppController : IDisposable
             OnHello(hello);
             SetSmsPermissions(hello.Sms, fresh: true);
             SetRemotePermissions(hello.Remote, fresh: true);
-            SetTopicPermissions(hello.Topics);
+            SetTopicPermissions(hello.Topics, hello.Controls);
             RunDeckAskWaiting();
             Overview = hello.Overview;
         }
@@ -205,6 +205,7 @@ internal sealed partial class AppController : IDisposable
                 continue;
             }
             if (e.Kind == SensorKinds.Contact) TopicNudged?.Invoke(TopicNames.Openings); // (1.4.7) an open window asks again
+            if (e.Kind == SensorKinds.Alert) TopicNudged?.Invoke(TopicNames.Alerts);     // a new standing alert: the Alerts window too
             var d = AlertFilter.Decide(Settings, e, now);
             if (d == AlertDecision.Alert) Alerts.Show(e, test: e.Kind == SensorKinds.Test);
         }
@@ -896,7 +897,7 @@ internal sealed partial class AppController : IDisposable
             OnHello(hello);
             SetSmsPermissions(hello.Sms, fresh: false);
             SetRemotePermissions(hello.Remote, fresh: false);
-            SetTopicPermissions(hello.Topics);
+            SetTopicPermissions(hello.Topics, hello.Controls);
             SetOverview(hello.Overview);
         }
         catch (Exception ex)
@@ -941,6 +942,7 @@ internal sealed partial class AppController : IDisposable
         bool changed = p != _remote;
         _remote = p;
         if (!p.Control) Remotes = RemoteList.Empty;
+        if (changed) UpdateDeckLink(); // the TV remote alone needs the Stream Deck link too
         if (changed)
         {
             RemoteChanged?.Invoke();
@@ -1139,7 +1141,7 @@ internal sealed partial class AppController : IDisposable
             if (!ReferenceEquals(client, _client)) return;
             SetSmsPermissions(hello.Sms, fresh: false);
             SetRemotePermissions(hello.Remote, fresh: false);
-            SetTopicPermissions(hello.Topics);
+            SetTopicPermissions(hello.Topics, hello.Controls);
             SetOverview(hello.Overview); // (1.4.7) the menu shows what it held at once and redraws now
         }
         catch (Exception ex)

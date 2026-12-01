@@ -93,6 +93,15 @@ public sealed class OpeningIconConverter : IValueConverter
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
 }
 
+/// <summary>An offline device's kind (zigbee, socket, gateway, bluetooth, tv, network, other) as its stroke icon.</summary>
+public sealed class KindIconConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        Ui.Geometry(NativeViews.KindIcon(value as string ?? ""));
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
+}
+
 internal static class Draw
 {
     public static readonly Typeface Face = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);

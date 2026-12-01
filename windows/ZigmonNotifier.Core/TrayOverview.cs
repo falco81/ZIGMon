@@ -174,11 +174,26 @@ public static class AlertLinks
 public enum OverviewTone { None, Ok, Info, Warn, Crit, Batt }
 
 /// <summary>One clickable line of the tray's overview: its words, a note at its right end, its colour and where it leads.</summary>
-public sealed record OverviewLine(string Text, string Note, OverviewTone Tone, string Link);
+public sealed record OverviewLine(string Text, string Note, OverviewTone Tone, string Link)
+{
+    /// <summary>The window of the app a click opens (never the browser), and what in it to show first (an alert's id).</summary>
+    public string Topic { get; init; } = "";
+    public string? Focus { get; init; }
+}
 
 /// <summary>A group of the overview: its heading, the count or figure on its right, its lines, and what it says when empty.</summary>
 public sealed record OverviewGroup(string Id, string Title, string Figure, OverviewTone Tone, string Link,
-    IReadOnlyList<OverviewLine> Lines, string Empty, int More);
+    IReadOnlyList<OverviewLine> Lines, string Empty, int More)
+{
+    /// <summary>The window of the app the row opens: House power, Batteries, Offline devices, Alerts.</summary>
+    public string Topic => Id switch
+    {
+        "power" => TopicNames.Power,
+        "batteries" => TopicNames.Batteries,
+        "offline" => TopicNames.Offline,
+        _ => TopicNames.Alerts,
+    };
+}
 
 /// <summary>What the tray's overview section shows; <see cref="Visible"/> false: no section at all (no empty box).</summary>
 public sealed record OverviewView(bool Visible, IReadOnlyList<OverviewGroup> Groups, IReadOnlyList<double> Spark, string Updated)
@@ -206,18 +221,18 @@ public static class TrayOverviewModel
                 Array.Empty<OverviewLine>(), p.Metered > 0 ? OnText(p.On, p.Metered) : "", 0));
 
         var bl = o.LowBatteries.Take(Most).Select(d => new OverviewLine(d.Name, (d.Pct ?? 0).ToString(CultureInfo.InvariantCulture) + " %",
-            d.Pct <= 15 ? OverviewTone.Crit : OverviewTone.Warn, DevicesLink)).ToList();
+            d.Pct <= 15 ? OverviewTone.Crit : OverviewTone.Warn, DevicesLink) { Topic = TopicNames.Batteries }).ToList();
         groups.Add(new OverviewGroup("batteries", "Low batteries", o.LowCount.ToString(CultureInfo.InvariantCulture),
             o.LowCount > 0 ? OverviewTone.Warn : OverviewTone.Ok, DevicesLink, bl,
             "All above " + o.BatteryLine.ToString(CultureInfo.InvariantCulture) + " %", Math.Max(0, o.LowCount - bl.Count)));
 
         var ol = o.Offline.Take(Most).Select(d => new OverviewLine(d.Name, d.At is { } at ? "seen " + TimeText.Ago(at, now, CultureInfo.InvariantCulture) : "never heard",
-            OverviewTone.Crit, DevicesLink)).ToList();
+            OverviewTone.Crit, DevicesLink) { Topic = TopicNames.Offline }).ToList();
         groups.Add(new OverviewGroup("offline", "Offline", o.OfflineCount.ToString(CultureInfo.InvariantCulture),
             o.OfflineCount > 0 ? OverviewTone.Crit : OverviewTone.Ok, DevicesLink, ol, "All online", Math.Max(0, o.OfflineCount - ol.Count)));
 
         var al = o.Alerts.Take(Most).Select(a => new OverviewLine(a.Text, a.At is { } at ? TimeText.Ago(at, now, CultureInfo.InvariantCulture) : "",
-            ToneOf(a.Level), a.Link.Length > 0 ? a.Link : AlertsLink)).ToList();
+            ToneOf(a.Level), a.Link.Length > 0 ? a.Link : AlertsLink) { Topic = TopicNames.Alerts, Focus = NativeViews.AlertIdOf(a.Link) }).ToList();
         groups.Add(new OverviewGroup("alerts", "Alerts", o.AlertCount.ToString(CultureInfo.InvariantCulture),
             o.AlertCount > 0 ? Worst(o.Alerts) : OverviewTone.Ok, AlertsLink, al, "None standing", Math.Max(0, o.AlertCount - al.Count)));
 
@@ -281,7 +296,11 @@ public static class TrayOverviewModel
 }
 
 /// <summary>What an alert card shows for a standing alert: its headline, words, colour and the Show button's address.</summary>
-public sealed record AlertCardView(string Headline, string Label, string Text, string Accent, Uri? ShowUri, bool High);
+public sealed record AlertCardView(string Headline, string Label, string Text, string Accent, Uri? ShowUri, bool High)
+{
+    /// <summary>The alert's id: Show opens the app's Alerts window on it (never the browser).</summary>
+    public string? AlertId { get; init; }
+}
 
 public static class AlertCards
 {
@@ -292,6 +311,8 @@ public static class AlertCards
         bool high = a.Level == "crit" || a.Kind.Contains("evil_twin", StringComparison.Ordinal);
         string accent = high ? Palette.Crit : a.Level == "warn" ? Palette.Warn : Palette.Info;
         string label = high ? "Critical" : a.Level == "warn" ? "Warning" : "Notice";
-        return new AlertCardView(a.Title, label, a.Text, accent, AlertLinks.Resolve(server, a.Link.Length > 0 ? a.Link : "#alerts"), high);
+        string? id = a.Id.Length is >= 4 and <= 32 && a.Id.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ? a.Id
+            : NativeViews.AlertIdOf(a.Link);
+        return new AlertCardView(a.Title, label, a.Text, accent, AlertLinks.Resolve(server, a.Link.Length > 0 ? a.Link : "#alerts"), high) { AlertId = id };
     }
 }

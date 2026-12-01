@@ -30,6 +30,9 @@ public sealed record HelloInfo(
     public TopicPermissions Topics { get; init; } = TopicPermissions.None;
     /// <summary>(1.4.7) The house at a glance for the tray menu (hello.overview, ZIGMon 5.63) - null when the key is not granted it.</summary>
     public TrayOverview? Overview { get; init; }
+    /// <summary>What the key may do from the windows - switch sockets, hush the alerts - and whether ZIGMon has the app's own
+    /// windows (offline, alerts) at all (hello.controls); <see cref="ControlPermissions.None"/> from an older ZIGMon.</summary>
+    public ControlPermissions Controls { get; init; } = ControlPermissions.None;
 }
 
 /// <summary>One sensor the key may see.</summary>

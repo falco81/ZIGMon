@@ -233,8 +233,14 @@ ho správce nezapne. Bez něj v nabídce žádný takový oddíl není.
   zařízení ZIGMon považuje za nedostupná – hlášená offline, mlčící déle než jeho
   hranice, nebo nikdy neslyšená – a pět z nich, nejdéle pryč první) a **Alerts**
   (trvající upozornění, nejnovější první, s barvou a stářím). Skupina, kde je vše
-  v pořádku, to řekne zeleně („All online“). Každý řádek otevře svou
-  stránku v ZIGMonu: Plugs, Devices, nebo to upozornění na nástěnce.
+  v pořádku, to řekne zeleně („All online“). **Každý řádek otevře okno přímo
+  v aplikaci – nikdy prohlížeč:** Power now → **House power**, Low batteries →
+  **Batteries**, Offline → **Offline devices**, Alerts → **Alerts** (řádek pod
+  skupinou otevře okno rovnou na té baterii, zařízení nebo upozornění). Druhé
+  kliknutí, když je okno vepředu, ho zavře; je-li za jinými okny nebo
+  minimalizované, přenese ho dopředu – stejně jako klávesa Stream Decku. Okna
+  popisuje oddíl „Okna aplikace“ níže; bez **Topic windows** pro klíč tohoto
+  počítače se otevřou také a řeknou přesně, které oprávnění má správce zapnout.
 * **Žádný provoz navíc, žádné čekání.** Přehled přichází s dotazem `hello`, který
   aplikace posílá tak jako tak při otevření nabídky a každé dvě minuty. Nabídka
   se otevře hned s tím, co aplikace má („Updated 2 min ago“), a překreslí se, až
@@ -242,8 +248,9 @@ ho správce nezapne. Bez něj v nabídce žádný takový oddíl není.
 * **Bezpečnostní upozornění jako karty** – se stejným svolením se každé nové
   trvající upozornění ZIGMonu (**zlé dvojče** vaší Wi-Fi, které zachytí sniffer
   brány ESP32, deautentizační útok, jakékoli kritické upozornění) ukáže jako
-  červená karta s tlačítkem **Show**, které otevře přesně toto upozornění na
-  nástěnce (`#alerts/<id>`). Zlé dvojče je vždy kritické. Při pozastavených
+  červená karta s tlačítkem **Show**, které otevře okno **Alerts** v aplikaci
+  přesně na tomto upozornění (posunuté a zvýrazněné) – ne prohlížeč. Zlé dvojče
+  je vždy kritické. Při pozastavených
   upozorněních počká na nástěnce; totéž upozornění podruhé nevyskočí.
 * **Jen jména.** Žádná IP, MAC ani adresa Zigbee; odkaz Show otevře jen adresu
   nástěnky nastavenou v Connection – odkaz od serveru se vezme jen jako místo na
@@ -321,6 +328,41 @@ sítě, a ZIGMon ho pošle do TV. Psaný text může být heslo: aplikace ho nik
 nezapisuje do logu ani neukládá (pole se po odeslání a při zavření okna vyprázdní)
 a ZIGMon si do logu zapíše jen počet znaků – nikdy text.
 
+## Okna aplikace: House power, Batteries, Offline devices, Alerts
+
+Vše, kam vedou řádky přehledu, je přímo v aplikaci, ve stejném tmavém vzhledu jako Messages, Contacts a ovladač TV:
+záhlaví (téma, shrnutí, **Live**, obnovit a malá ikona, která tutéž stránku otevře v ZIGMonu v prohlížeči – nic
+ji nepotřebuje), čtyři čísla a vlastní pohled tématu. Okno se otevře hned s tím, co ukazovalo naposledy, ptá se
+ZIGMonu na pozadí jen dokud je otevřené, pamatuje si velikost a místo, v úzkém okně skládá sloupce pod sebe a ovládá
+se klávesnicí (Tab mezi ovládacími prvky řádků, šipky v seznamu, Ctrl+F hledání, Esc smaže hledání a pak okno zavře,
+F5 se zeptá znovu).
+
+* **House power** – celkový příkon, poslední hodina nebo den jako graf (najetím myši watty), dnešní kWh a jejich
+  cena podle ceny za kWh v ZIGMonu, **spotová cena teď**, jsou-li spotové ceny zapnuté, a každá měřená zásuvka
+  a světlo seřazené podle odběru: watty, podíl, dnešní kWh, „by hand“, když je ručně převzala ruka od pravidel –
+  a **přepínač** u každé, kterou smí tento počítač spínat (**Switch from the app**). Pravým tlačítkem na řádku
+  „Switch on and keep it on (rules leave it alone)“ a „Switch off and give it back to the rules“. Sepnutí proběhne
+  přesně jako stisk klávesy Stream Decku: pravidla vědí, že sepnula ruka, „off“ zruší časovač, v událostech je
+  jméno této aplikace. Zásuvku, kterou ZIGMon jen měří, nesepne nikdy; u té, která není v seznamu klíče, je zámek
+  (bublina řekne proč).
+* **Batteries** – každé zařízení s baterií, nejslabší první, v barevných pásmech, jak dlouho vydrží (trend
+  ZIGMonu za 30 dní), kdy bylo naposledy slyšet, místnost a model; **All / Low** a hledání (jméno, místnost, model;
+  na diakritice a velikosti písmen nezáleží).
+* **Offline devices** – každé nedostupné nebo zmlklé zařízení (tatáž, která počítá nabídka), nejdéle pryč první:
+  jak dlouho je pryč, kdy bylo naposledy slyšet, místnost, přes který router nebo bránu, model a ikona druhu;
+  filtr podle druhu (Zigbee, Bluetooth, Gateway, Socket …) a hledání. Zařízení, které se během otevřeného okna
+  vrátí, ukáže na minutu a půl zelený řádek **Back online**.
+* **Alerts** – trvající upozornění (dokud je někdo neviděl) a bezpečnostní upozornění za 24 hodin (sniffery Wi-Fi
+  bran: závažnost, brána, SSID a kanál zlého dvojčete – adresa přístupového bodu se nikdy neposílá – a počet
+  z detekce průniků) a časová osa bezpečnostních událostí. **Acknowledge** jednoho trvajícího upozornění (**Topic
+  windows: acknowledge**); **Hush…** ztiší oznámení upozornění na hodinu, čtyři hodiny nebo do 07:00 a **Hear them
+  again** je zase pustí (**Hush alerts**) – pro všechny, jako ztišení ze Stream Decku.
+
+**Oprávnění (v ZIGMonu, pro každý klíč, vše výchozí vypnuto)** – Settings → Messages → Desktop app → klíč:
+**Topic windows** (samotná okna), **Topic windows: acknowledge**, **Switch from the app** (všechny zásuvky a světla,
+nebo jen zaškrtnuté) a **Hush alerts**. Každé z posledních tří otevře i okna. ZIGMon je kontroluje při každém dotazu
+(jinak 403); okno bez oprávnění řekne doslova, o které požádat.
+
 ## Okna ze Stream Decku: přehledy témat a vlastní ovladač televize (od verze 1.4.7)
 
 Potřebuje ZIGMon 5.63 nebo novější a ZIGMon for Stream Deck 1.3.6 na stejném počítači. Tlačítko Stream Decku
@@ -368,16 +410,23 @@ zapnout. Ovladač televize potřebuje **TV remote** jako dosud.
 1. Dokud ZIGMon tomuto klíči povoluje okna témat nebo ovladač TV, aplikace si pro **tohoto uživatele Windows**
    zaregistruje schéma `zigmon-notifier:` (`HKCU\Software\Classes\zigmon-notifier`, příkaz
    `"<exe>" --deck "%1"`); když není povolené ani jedno, registraci zase odstraní.
-2. Plugin Stream Decku spustí `zigmon-notifier://toggle/<téma>` nebo `zigmon-notifier://toggle/tv?id=<id TV>`
-   přes `explorer.exe` (bez prohlížeče, bez bliknutí konzole).
+2. Plugin Stream Decku (1.3.7) si ten příkaz přečte zpět (`reg query`, bez shellu) a spustí přesně ten exe
+   s argumenty `--deck zigmon-notifier://toggle/<téma>` nebo `--deck zigmon-notifier://toggle/tv?id=<id TV>`
+   (1.3.6 předával adresu `explorer.exe`, který vlastní schéma spolehlivě nespouštěl). Není-li nic zaregistrováno,
+   klávesa řekne „App not set up“.
 3. Windows spustí druhý `ZigmonNotifier.exe`. Ten adresu čte přísně - jedno ze šesti jmen témat, nebo `tv` s id
    tvaru `tv:<12 hex>` / `remote:<12 hex>:<1-8 písmen či číslic>`; cokoli jiného (jiné slovo, cesta, dotaz,
    jiné escape než `%3A`, mezery, uvozovky, víc než 120 znaků) ignoruje. Nic z adresy se nikdy nespouští ani
    neotevírá. Běžící kopii dá vědět pojmenovanou událostí této relace Windows (`Local\ZIGMonNotifier.Deck.<téma>.v1`;
    u televize zapíše id napřed do `%LOCALAPPDATA%\ZIGMon Notifier\deck-tv.txt`, které běžící kopie znovu
-   zkontroluje) a skončí.
+   zkontroluje) a skončí – pokud běžící kopie teprve startuje, zkouší to ještě několik sekund. Neběží-li aplikace
+   vůbec, spustí se a udělá to, jakmile je připojená.
 4. Běžící kopie okno otevře nebo zavře. Pro tečku na tlačítku zapisuje otevřená okna do
-   `%LOCALAPPDATA%\ZIGMon Notifier\deck-open.json` (jen jména a id televizí), který plugin sleduje.
+   `%LOCALAPPDATA%\ZIGMon Notifier\deck-open.json` (jen jména a id televizí), který plugin sleduje – a k tomu,
+   jak dopadl poslední stisk (`"said"`: otevřeno, nebo proč ne), takže klávesa napíše „Not allowed for this TV“,
+   a když do 3 s nepřijde odpověď, „App not answering“ – místo aby se nestalo nic.
+5. **Settings → Windows → Stream Deck link** ukáže, zda je odkaz zaregistrovaný (a pro který exe), a poslední
+   požadavek: čas, o co šlo a jak dopadl (nebo proč byl odmítnut).
 
 ## SMS a Stream Deck (od verze 1.4.0)
 

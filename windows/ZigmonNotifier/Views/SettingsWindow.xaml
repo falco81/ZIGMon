@@ -550,6 +550,15 @@
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,0"
                                        Text="Messages, Contacts, Watched sensors and the other windows open where they were, on the same monitor. Reset: each opens centred again, the next time it opens." />
+                            <!-- (1.3.7 of the plugin) the Stream Deck link, as it stands: whether it is registered, for which exe, and the last request -->
+                            <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,12,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="Stream Deck link" FontWeight="SemiBold" FontSize="13" />
+                                    <TextBlock x:Name="DeckLinkText" Style="{StaticResource Hint}" Margin="0,4,0,0" FontSize="12.5"
+                                               Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="DeckLastText" Style="{StaticResource Hint}" Margin="0,3,0,0" FontSize="12.5" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                     </Border>
                 </StackPanel>

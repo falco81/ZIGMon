@@ -31,7 +31,7 @@ import { countdown, isExtraKind, itemFor, minutesWord, NEEDS_ZIGMON, needs, need
 import { dialPushKey, isTvKind, PAD_KEY, tvKeyFor, type PadPlace, type TvKind } from "./tv.js";
 import type { TvCtx } from "./extra.js";
 import { CALC_NEEDS, calcFacts, calcLook } from "./calc.js";
-import { appOpenNow, appPressUri, launchApp, listenOpen, openMark, openWindows, opensApp } from "./deckapp.js";
+import { answerWords, appOpenNow, appPressUri, launchApp, listenOpen, openMark, openWindows, opensApp, type AppAnswer } from "./deckapp.js";
 import { ALERT_MUTE_MINUTES, gatewayShowMs, GW_STEP_MS, houseFacts, houseSummary } from "./house-status.js";
 import { renderHouse } from "./house-render.js";
 import { isHouseKind, type HouseKind } from "./kinds.js";
@@ -315,7 +315,14 @@ export class ActionView implements HubView {
       this.showToast("No TV", "pick the TV first", "warn");
       return true;
     }
-    if (!launchApp(uri)) {
+    // (1.3.7) the app answers in its open file: refused, or nothing within a moment - the key says why
+    const answered = (r: AppAnswer) => {
+      const w = answerWords(r);
+      if (!w || this.disposed) return;
+      void this.surface.showAlert();
+      this.showToast(w[0], w[1], "warn", 3200);
+    };
+    if (!launchApp(uri, answered)) {
       void this.surface.showAlert();
       this.showToast("Not here", "the app opens on Windows", "warn");
     }

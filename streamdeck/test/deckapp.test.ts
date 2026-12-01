@@ -9,7 +9,8 @@ import { afterEach, describe, it } from "node:test";
 import type { Command } from "../src/core/client.js";
 import type { Hub } from "../src/core/hub.js";
 import {
-  APP_TOPICS, appOpenNow, appPressUri, launchApp, listenOpen, openMark, opensApp, parseOpenFile, setLauncher, setOpenWatcher, topicFor, topicUri, tvUri,
+  APP_TOPICS, answerWords, appOpenNow, appPressUri, handlerExe, launchApp, launchPlan, listenOpen, openMark, opensApp, parseOpenFile, setLauncher,
+  setOpenWatcher, topicFor, topicUri, tvUri, uriAsks, type AppAnswer,
 } from "../src/core/deckapp.js";
 import { parseItem, type Item } from "../src/core/protocol.js";
 import { normalizeAction } from "../src/core/settings.js";
@@ -189,5 +190,70 @@ describe("the app's open file and the key's mark", () => {
     assert.equal(stopped, 1, "the last such key gone: the watch stops");
     plain.v.dispose();
     void listenOpen;
+  });
+});
+
+// ------------------------------------------------------------------ (1.3.7) the launch that reaches the app on real Windows
+
+describe("1.3.7: the press reaches the app's own exe, and the key hears back", () => {
+  const REG = "\r\nHKEY_CURRENT_USER\\Software\\Classes\\zigmon-notifier\\shell\\open\\command\r\n"
+    + "    (Default)    REG_SZ    \"C:\\Users\\jana\\AppData\\Local\\Programs\\ZIGMon Notifier\\ZigmonNotifier.exe\" --deck \"%1\"\r\n\r\n";
+  const EXE = "C:\\Users\\jana\\AppData\\Local\\Programs\\ZIGMon Notifier\\ZigmonNotifier.exe";
+  it("reads the exe from the command the app registers - that shape only", () => {
+    assert.equal(handlerExe(REG), EXE);
+    assert.equal(handlerExe(REG.replace("(Default)", "(Výchozí)")), EXE, "a Windows in another language names the default value otherwise");
+    assert.equal(handlerExe(REG.replace("ZigmonNotifier.exe", "ZigmonNotifier (1).exe")), EXE.replace(".exe", " (1).exe"));
+    for (const bad of [null, "", "ERROR: The system was unable to find the specified registry key or value.",
+      REG.replace("--deck \"%1\"", "--deck \"%1\" & calc"), REG.replace("\"C:\\", "\"\\\\server\\"), REG.replace(".exe\"", ".bat\""),
+      REG.replace("--deck", "--evil"), REG.replace("\\ZIGMon Notifier\\", "\\..\\..\\"), "    (Default)    REG_SZ    (value not set)"]) {
+      assert.equal(handlerExe(bad), null, String(bad));
+    }
+  });
+  it("starts the exe with --deck and the URI as an argument list (no shell, no explorer.exe)", () => {
+    const exe = "C:\\Apps\\ZigmonNotifier.exe";
+    assert.deepEqual(launchPlan("zigmon-notifier://toggle/tv?id=tv%3A0a1b2c3d4e5f", exe),
+      { file: exe, args: ["--deck", "zigmon-notifier://toggle/tv?id=tv%3A0a1b2c3d4e5f"] });
+    assert.deepEqual(launchPlan(topicUri("power"), exe), { file: exe, args: ["--deck", "zigmon-notifier://toggle/power"] });
+    assert.equal(launchPlan(topicUri("power"), null), null, "not registered: nothing is started");
+    for (const bad of ["https://x", "zigmon-notifier://toggle/power\" & calc", "zigmon-notifier://toggle/a b", "zigmon-notifier://toggle/" + "x".repeat(200)]) {
+      assert.equal(launchPlan(bad, exe), null, bad);
+    }
+  });
+  it("the TV key's URI is the id ZIGMon's TV list uses (tv:<12 hex>), read back by what the app says", () => {
+    assert.equal(tvUri(TV), "zigmon-notifier://toggle/tv?id=tv%3A0a1b2c3d4e5f");
+    assert.deepEqual(uriAsks(tvUri(TV)!), ["tv", TV]);
+    assert.deepEqual(uriAsks(tvUri("remote:c0ffee654321:c3d901")!), ["tv", "remote:c0ffee654321:c3d901"]);
+    assert.deepEqual(uriAsks(topicUri("power")), ["power", null]);
+  });
+  it("not registered: the key says the app is not set up for it", () => {
+    const got: AppAnswer[] = [];
+    setLauncher((_u, failed) => failed("notregistered"));
+    assert.equal(launchApp(tvUri(TV)!, (r) => got.push(r), 50), true);
+    assert.deepEqual(got, ["notregistered"]);
+    assert.deepEqual(answerWords("notregistered")?.[0], "App not set up");
+  });
+  it("no answer in the open file within the wait: App not answering", async () => {
+    setOpenWatcher(() => () => undefined);
+    const got: AppAnswer[] = [];
+    setLauncher(() => undefined);
+    launchApp(tvUri(TV)!, (r) => got.push(r), 40);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.deepEqual(got, ["noanswer"]);
+    assert.equal(answerWords("noanswer")?.[0], "App not answering");
+  });
+  it("the app refused this TV (its words in the file) or opened it", () => {
+    let push: (t: string | null) => void = () => undefined;
+    setOpenWatcher((changed) => { push = changed; return () => undefined; });
+    const got: AppAnswer[] = [];
+    setLauncher(() => undefined);
+    launchApp(tvUri(TV)!, (r) => got.push(r), 1000);
+    push(JSON.stringify({ v: 1, topics: [], tvs: [], said: { at: Date.now(), view: "tv", id: TV, ok: false, why: "notv" } }));
+    assert.deepEqual(got, ["notv"]);
+    assert.equal(answerWords("notv")?.[0], "Not allowed for this TV");
+    launchApp(tvUri(TV)!, (r) => got.push(r), 1000);
+    push(JSON.stringify({ v: 1, topics: [], tvs: [TV] }));
+    assert.deepEqual(got, ["notv", "ok"]);
+    assert.equal(answerWords("ok"), null);
+    assert.equal(parseOpenFile('{"v":1,"topics":[],"tvs":[],"said":{"at":1,"view":"tv","id":"tv:BAD","ok":false,"why":"<b>"}}').said?.why, null);
   });
 });

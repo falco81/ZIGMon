@@ -111,8 +111,8 @@ internal static class OverviewViews
         Grid.SetColumn(right, 3);
         grid.Children.Add(right);
 
-        string tip = power ? "Power now: " + g.Figure + " - open Plugs in ZIGMon"
-            : g.Title + ": " + (g.Tone == OverviewTone.Ok ? g.Empty : g.Figure) + " - open in ZIGMon";
+        string tip = power ? "Power now: " + g.Figure + " - open House power"
+            : g.Title + ": " + (g.Tone == OverviewTone.Ok ? g.Empty : g.Figure) + " - open " + TopicNames.Title(g.Topic);
         var row = Row(new Thickness(10, 6, 10, 6), new Thickness(0), tip, click);
         row.Content = grid;
         return row;
@@ -153,7 +153,7 @@ internal static class OverviewViews
     public static Button More(int more, Action click)
     {
         string words = "and " + more + " more…";
-        var row = Row(new Thickness(10, 2, 10, 3), new Thickness(29, 0, 0, 0), words + " - open in ZIGMon", click);
+        var row = Row(new Thickness(10, 2, 10, 3), new Thickness(29, 0, 0, 0), words + " - all of them in the window", click);
         row.Content = new TextBlock { Text = words, FontSize = 11.5, Foreground = Ui.Brush(Palette.TextMuted), Margin = new Thickness(16, 0, 0, 0) };
         return row;
     }

@@ -12,15 +12,18 @@ namespace ZigmonNotifier;
 internal sealed record TopicFetch(TopicSnapshot? Snapshot, string? Problem, bool Locked);
 
 // ---- (1.4.7) the Stream Deck's windows: a topic overview, or one TV's remote, opened and closed by a key ----------------
+// ---- and the tray's at-a-glance rows: each opens its window of the app (House power, Batteries, Offline devices, Alerts)
 
 internal sealed partial class AppController
 {
     private readonly DeckBridge _deckBridge;
     private TopicPermissions _topics = TopicPermissions.None;
+    private ControlPermissions _controls = ControlPermissions.None;
     private readonly Dictionary<string, TopicWindow> _topicWindows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, RemoteWindow> _tvWindows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TopicSnapshot> _topicCache = new(StringComparer.Ordinal);
     private (DeckRequest Ask, DateTimeOffset At)? _deckWaiting;
+    private DeckSaid? _deckSaid;
 
     /// <summary>A sensor of a topic changed (heard on the app's own long poll): its open window asks again.</summary>
     public event Action<string>? TopicNudged;
@@ -28,18 +31,56 @@ internal sealed partial class AppController
     /// <summary>What this key may do with the topic windows, as the last hello said.</summary>
     public TopicPermissions Topics => _topics;
 
-    private void SetTopicPermissions(TopicPermissions p)
+    /// <summary>What it may do from them (switch sockets, hush the alerts), and whether ZIGMon has Offline devices and Alerts.</summary>
+    public ControlPermissions Controls => _controls;
+
+    /// <summary>The Stream Deck link as it stands, for Settings: wanted, registered for which exe, the last request.</summary>
+    public DeckLinkState DeckLink { get; private set; } = DeckLinkState.None;
+
+    private void SetTopicPermissions(TopicPermissions p, ControlPermissions c)
     {
+        bool changed = p != _topics || c != _controls;
         _topics = p;
-        // the URI the deck launches exists only while a deck window is allowed at all (default: neither is)
-        DeckBridge.Register(p.View || _remote.Control);
+        _controls = c;
+        UpdateDeckLink();
+        if (changed) TopicPermissionsChanged?.Invoke();
+    }
+
+    /// <summary>The permissions of the windows changed (an open window shows or hides its switches, says what is locked).</summary>
+    public event Action? TopicPermissionsChanged;
+
+    /// <summary>
+    /// The URI the deck launches exists only while a deck window is allowed at all - a topic window OR the TV remote (a key
+    /// with the TV remote alone needs it as well); default: neither is. Registered again on every hello (the exe may have
+    /// moved with an update), written only when it differs.
+    /// </summary>
+    private void UpdateDeckLink()
+    {
+        bool wanted = Core.DeckLink.Wanted(_topics, _remote);
+        string? exe = DeckBridge.Register(wanted);
+        DeckLink = DeckLink with { Wanted = wanted, Exe = exe };
+    }
+
+    private void DeckNoted(DeckRequest ask, bool ok, string result, string? why = null)
+    {
+        string what = ask.IsTv ? "TV remote" + (Remotes.Devices.FirstOrDefault(d => d.Id == ask.TvId) is { } dev ? " (" + dev.Name + ")" : "")
+            : TopicNames.Title(ask.View);
+        DeckLink = DeckLink with { Last = new DeckLinkRequest(DateTimeOffset.UtcNow, what, ok, result) };
+        _deckSaid = new DeckSaid(DateTimeOffset.UtcNow, ask.View, ask.TvId, ok, why);
+        Log("deck " + ask.View + ": " + (ok ? "ok" : "refused " + (why ?? "")));
+        StatusChanged?.Invoke();
     }
 
     /// <summary>Started by a deck key while the app was not running: done once connected (or forgotten after 2 minutes).</summary>
     public void DeckAskOnceConnected(DeckRequest ask)
     {
         if (Status.State == ConnectionState.Connected && _lastHello is not null) OnDeckAsk(ask);
-        else _deckWaiting = (ask, DateTimeOffset.UtcNow);
+        else
+        {
+            _deckWaiting = (ask, DateTimeOffset.UtcNow);
+            DeckNoted(ask, false, "waiting for the connection to ZIGMon", DeckSaid.Starting);
+            TellDeck();
+        }
     }
 
     private void RunDeckAskWaiting()
@@ -53,33 +94,73 @@ internal sealed partial class AppController
     internal void OnDeckAsk(DeckRequest ask)
     {
         if (_disposed) return;
+        if (_lastHello is null && Status.State != ConnectionState.Connected)
+        {
+            // never connected yet (the app just started for this press): done once it is
+            DeckAskOnceConnected(ask);
+            return;
+        }
         if (ask.IsTv)
         {
             if (ask.TvId is { } id) _ = ToggleTvAsync(id);
             return;
         }
-        ToggleTopic(ask.View);
+        var action = ToggleTopic(ask.View, null, Decide(_topicWindows.GetValueOrDefault(ask.View)));
+        DeckNoted(ask, true, action switch { ToggleAction.Close => "closed", ToggleAction.Front => "brought to the front", _ => "opened" });
+        TellDeck();
     }
 
     private static ToggleAction Decide(System.Windows.Window? w) =>
         DeckToggle.Decide(w is not null, w?.IsVisible == true, w?.WindowState == System.Windows.WindowState.Minimized,
             w is not null && Native.IsForeground(w));
 
-    public void ToggleTopic(string topic)
+    /// <summary>
+    /// A row of the tray's overview clicked: its window opens, comes to the front when it is behind, closes when it was in
+    /// front when the menu opened (<see cref="TrayToggle"/>). Never the browser.
+    /// </summary>
+    public void ToggleFromTray(string topic, string? focus, DateTimeOffset menuOpenedAt)
     {
         if (!TopicNames.IsTopic(topic)) return;
         _topicWindows.TryGetValue(topic, out var w);
-        switch (Decide(w))
+        bool front = w is not null && TrayToggle.WasInFront(Native.IsForeground(w), w.DeactivatedAt, menuOpenedAt);
+        var action = TrayToggle.Decide(w is not null, w?.IsVisible == true, w?.WindowState == System.Windows.WindowState.Minimized, front);
+        // a line under a row (one alert, one battery) is shown in its window, never closes it
+        if (action == ToggleAction.Close && focus is not null) action = ToggleAction.Front;
+        ToggleTopic(topic, focus, action);
+    }
+
+    /// <summary>An alert card's Show: the Alerts window, on that alert (opened, or brought to the front - never closed).</summary>
+    public void ShowAlertsWindow(string? alertId)
+    {
+        _topicWindows.TryGetValue(TopicNames.Alerts, out var w);
+        ToggleTopic(TopicNames.Alerts, alertId, w is null || !w.IsVisible ? ToggleAction.Open : ToggleAction.Front);
+    }
+
+    /// <summary>The topic's window: opened (it says itself what is not allowed), brought forward, or closed.</summary>
+    private ToggleAction ToggleTopic(string topic, string? focus, ToggleAction action)
+    {
+        if (!TopicNames.IsTopic(topic)) return action;
+        _topicWindows.TryGetValue(topic, out var w);
+        switch (action)
         {
-            case ToggleAction.Close:
-                w!.Close();
-                return;
-            case ToggleAction.Front:
-                BringForward(w!);
-                return;
+            case ToggleAction.Close when w is not null:
+                w.Close();
+                return action;
+            case ToggleAction.Front when w is not null:
+                BringForward(w);
+                if (focus is not null) w.FocusOn(focus);
+                return action;
+        }
+        if (w is not null)
+        {
+            // hidden but not closed: shown again
+            w.Show();
+            BringForward(w);
+            if (focus is not null) w.FocusOn(focus);
+            return ToggleAction.Front;
         }
         // not allowed, not connected: the window opens all the same and says so (and what to switch on)
-        var win = new TopicWindow(this, topic);
+        var win = new TopicWindow(this, topic, focus);
         win.Closed += (_, _) =>
         {
             if (_topicWindows.TryGetValue(topic, out var x) && ReferenceEquals(x, win)) _topicWindows.Remove(topic);
@@ -89,18 +170,24 @@ internal sealed partial class AppController
         win.Show();
         BringForward(win);
         TellDeck();
+        return ToggleAction.Open;
     }
 
     private async Task ToggleTvAsync(string id)
     {
+        var ask = new DeckRequest(DeckRequest.Tv, id);
         _tvWindows.TryGetValue(id, out var w);
         switch (Decide(w))
         {
             case ToggleAction.Close:
                 w!.Close();
+                DeckNoted(ask, true, "closed");
+                TellDeck();
                 return;
             case ToggleAction.Front:
                 BringForward(w!);
+                DeckNoted(ask, true, "brought to the front");
+                TellDeck();
                 return;
         }
         // the TV must be one ZIGMon shares with this computer now (asked again unless it was listed a moment ago)
@@ -110,7 +197,9 @@ internal sealed partial class AppController
         var (device, why) = DeckTv.Find(_remote, Remotes, id);
         if (device is null)
         {
-            Log("deck tv: refused");
+            string word = !_remote.Offered ? DeckSaid.Old : _remote.LockedReason() is not null ? DeckSaid.NotAllowed : DeckSaid.NoTv;
+            DeckNoted(ask, false, why ?? "this TV cannot be used from here", word);
+            TellDeck();
             NoticeWindow.ShowInfo("TV remote", why ?? "This TV cannot be used from here.", "Stream Deck");
             return;
         }
@@ -123,14 +212,15 @@ internal sealed partial class AppController
         _tvWindows[id] = win;
         win.Show();
         BringForward(win);
+        DeckNoted(ask, true, "opened");
         TellDeck();
     }
 
-    /// <summary>The plugin's "open" marks: which windows are open now.</summary>
+    /// <summary>The plugin's "open" marks: which windows are open now, and what came of the last press.</summary>
     private void TellDeck()
     {
         if (_disposed && _topicWindows.Count == 0 && _tvWindows.Count == 0) return;
-        DeckBridge.WriteOpen(_topicWindows.Keys.ToList(), _tvWindows.Keys.ToList());
+        DeckBridge.WriteOpen(_topicWindows.Where(kv => kv.Value.IsVisible).Select(kv => kv.Key).ToList(), _tvWindows.Keys.ToList(), _deckSaid);
     }
 
     /// <summary>What was read last time for a topic (shown at once when its window opens).</summary>
@@ -141,6 +231,9 @@ internal sealed partial class AppController
     {
         var client = _client;
         if (client is null) return new TopicFetch(null, Settings.HasConnection ? "Not connected to ZIGMon just now." : "The app is not set up yet (Connection).", false);
+        // a window this ZIGMon has not (Offline devices, Alerts from a 5.63): said at once, nothing asked
+        if (TopicNames.IsAppOnly(topic) && _topics.Offered && !_controls.Offered)
+            return new TopicFetch(null, NativeViews.Lock(topic, _topics, _controls)?.Body, true);
         try
         {
             var snap = await Task.Run(() => client.GetTopicAsync(topic, CancellationToken.None));
@@ -183,6 +276,48 @@ internal sealed partial class AppController
         {
             Log("ack: " + ex.GetType().Name);
             return (false, "ZIGMon could not be asked just now.");
+        }
+    }
+
+    /// <summary>A socket switched from House power (controls.switch, checked by ZIGMon - the key's list too).</summary>
+    public async Task<(bool Ok, string Message, bool? On)> SwitchPlugAsync(string id, bool on, bool byHand)
+    {
+        var client = _client;
+        if (client is null) return (false, "Not connected to ZIGMon just now.", null);
+        try
+        {
+            var r = await Task.Run(() => client.SwitchPlugAsync(id, on, byHand, CancellationToken.None));
+            if (r.Ok) LookAtPermissions(TimeSpan.FromMinutes(5));
+            return r;
+        }
+        catch (ZigmonException ex)
+        {
+            return (false, ex.Message, null);
+        }
+        catch (Exception ex)
+        {
+            Log("switch: " + ex.GetType().Name);
+            return (false, "ZIGMon could not be asked just now.", null);
+        }
+    }
+
+    /// <summary>The alert notifications hushed (or heard again) from the Alerts window (controls.hush, checked by ZIGMon).</summary>
+    public async Task<(bool Ok, string Message, DateTimeOffset? Until)> HushAsync(HushChoice choice)
+    {
+        var client = _client;
+        if (client is null) return (false, "Not connected to ZIGMon just now.", null);
+        try
+        {
+            return await Task.Run(() => client.HushAsync(choice, CancellationToken.None));
+        }
+        catch (ZigmonException ex)
+        {
+            return (false, ex.Message, null);
+        }
+        catch (Exception ex)
+        {
+            Log("hush: " + ex.GetType().Name);
+            return (false, "ZIGMon could not be asked just now.", null);
         }
     }
 
