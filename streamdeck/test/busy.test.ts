@@ -52,7 +52,7 @@ function view(kind: ActionKind, hub: Hub, settings: Record<string, unknown>): { 
   return { v, s };
 }
 
-/** (1.4) Unlock is pressed twice: the first press only asks for the second. */
+/** (1.3.6) Unlock is pressed twice: the first press only asks for the second. */
 function first(v: ActionView, s: MockSurface): void {
   v.keyDown();
   v.keyUp();
@@ -187,7 +187,7 @@ describe("(1.3.4) a lock's key while its command is on its way", () => {
     const sent: Sent[] = [];
     const it0 = lockItem(false);
     const { hub } = stubHub([it0], sent);
-    // (1.4) locking: one press each (unlocking asks for two)
+    // (1.3.6) locking: one press each (unlocking asks for two)
     const { v } = view("control", hub, { item: it0.id, press: "lock" });
     v.keyDown(); v.keyUp();
     v.keyDown(); v.keyUp();

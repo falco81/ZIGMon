@@ -1,5 +1,5 @@
 /**
- * (1.4) The property inspectors of the Light dial and the Room page keys (the page's
+ * (1.3.6) The property inspectors of the Light dial and the Room page keys (the page's
  * <body data-action="lightdial|roompage"> says which), in the other inspectors' look (pi.css):
  * the connection, then what is picked and how it behaves. It talks to the Stream Deck app over its
  * WebSocket and to the plugin with sendToPlugin - never to ZIGMon - and shows server text with

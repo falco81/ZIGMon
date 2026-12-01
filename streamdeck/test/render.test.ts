@@ -166,10 +166,10 @@ describe("touch-strip layouts", () => {
   it("the manifest names every layout, icon and inspector that exists", () => {
     const m = JSON.parse(readFileSync(join(sd, "manifest.json"), "utf8"));
     assert.equal(m.UUID, "com.zigmon.streamdeck");
-    assert.equal(m.Version, "1.3.5.0");
+    assert.equal(m.Version, "1.3.6.0");
     assert.equal(m.SDKVersion, 3);
     assert.equal(m.Nodejs.Version, "24");
-    assert.ok(m.Actions.length >= 27, "every action, the house keys, (1.4) the Light dial and the Room page among them");
+    assert.ok(m.Actions.length >= 27, "every action, the house keys, (1.3.6) the Light dial and the Room page among them");
     for (const a of m.Actions) {
       readFileSync(join(sd, a.PropertyInspectorPath));
       readFileSync(join(sd, a.Icon + ".svg"));

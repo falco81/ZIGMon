@@ -111,7 +111,7 @@ for (const a of [new PowerAction(), new SecurityAction(), new HeatGroupAction(),
   new ZigbeeAction(), new TimerAction(), new RoomAction(), new SmsAction(), new ComputedAction()]) streamDeck.actions.registerAction(a);
 // (1.3.2) the Samsung TVs
 for (const a of [new TvPowerAction(), new TvKeyAction(), new TvAppAction(), new TvRemoteAction()]) streamDeck.actions.registerAction(a);
-// (1.4) the Light dial (a light, a room or a scene on a Stream Deck + dial) and the Room page keys
+// (1.3.6) the Light dial (a light, a room or a scene on a Stream Deck + dial) and the Room page keys
 for (const a of [new LightDialAction(), new RoomPageAction()]) streamDeck.actions.registerAction(a);
 
 // the house's own health: Security alerts, Power & cost, Gateway health

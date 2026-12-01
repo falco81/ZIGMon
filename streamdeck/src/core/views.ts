@@ -218,7 +218,7 @@ export class ActionView implements HubView {
   settings: ActionSettings;
   private press: HoldPress | null = null;
   private toast: { title: string; line: string; tone: "warn" | "crit" | "ok"; until: number; icon?: string } | null = null;
-  /** (1.4) A lock's unlock: the two presses it asks for. */
+  /** (1.3.6) A lock's unlock: the two presses it asks for. */
   private unlockGate: DoublePress | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private holdProgress: number | null = null;
@@ -713,7 +713,7 @@ export class ActionView implements HubView {
       on: st.on, valueText: st.valueText, online: st.online, battery: st.battery, hold: this.needsHold(it), allowed: it.allowed,
       taken: st.held === true,
     };
-    // (1.4) a lock: locked, unlocked, jammed or unknown, its battery beside the word
+    // (1.3.6) a lock: locked, unlocked, jammed or unknown, its battery beside the word
     if (it.kind === "lock") {
       const lf = lockFace(st);
       m.word = lf.word;
@@ -1408,7 +1408,7 @@ export class ActionView implements HubView {
           // (1.3) within the attribute's real range (a percentage: 0..100), else no level - 0..100 was assumed
           level: a && raw !== null ? levelIn(raw, a.min, a.max) ?? (a.unit === "%" ? levelIn(raw, 0, 100) : null) : null,
         };
-        // (1.4) a jammed lock: red in every look
+        // (1.3.6) a jammed lock: red in every look
         if (m.alarm && m.online && !m.busy) return { ...f, accent: P.crit, active: true, stateColour: P.crit };
         // (1.3.4) waiting for the command: every look draws it lit in the Working colour, saying what is under way
         if (m.busy && m.online) return { ...f, accent: m.busy.colour, active: true, state: m.busy.word, detail: "", offAccent: null };
@@ -1833,7 +1833,7 @@ export class ActionView implements HubView {
       if (this.kind === "scene") this.flashScene("ok");
       return r;
     }
-    // (1.4) the first press of an unlock: armed in ZIGMon, the key already asks for the second
+    // (1.3.6) the first press of an unlock: armed in ZIGMon, the key already asks for the second
     if (r.why === "again") return r;
     if (this.kind === "scene") this.flashScene("fail");
     void this.surface.showAlert();
@@ -1922,7 +1922,7 @@ export class ActionView implements HubView {
       this.showToast("Nothing to do", "this item has no such action", "warn");
       return;
     }
-    // (1.4) a lock's unlock or open: two presses - the first only asks for the second
+    // (1.3.6) a lock's unlock or open: two presses - the first only asks for the second
     if (this.waitsBusy(it) && isUnlock(cmd.action) && !this.unlockPress(it, cmd)) return;
     // (1.3.6) Long press: on for N minutes - the press waits to see how long it is (only on such a key)
     if (this.longPressOn(it)) {
@@ -1960,7 +1960,7 @@ export class ActionView implements HubView {
         }, held === undefined ? 0 : 350);
         void this.run(held === undefined ? cmd : { ...cmd, held_ms: Math.round(held) }).then((r) => {
           this.answered(busy, r);
-          // (1.4) ZIGMon had not heard the first press (lost, or too late): this one is the first
+          // (1.3.6) ZIGMon had not heard the first press (lost, or too late): this one is the first
           if (!r.ok && r.why === "again" && isUnlock(cmd.action)) this.armUnlock();
         });
       },
@@ -1972,7 +1972,7 @@ export class ActionView implements HubView {
     this.press.down();
   }
 
-  /** (1.4) The first or the second press of an unlock: true when this one unlocks (the second, within the window). */
+  /** (1.3.6) The first or the second press of an unlock: true when this one unlocks (the second, within the window). */
   private unlockPress(it: Item, cmd: Omit<Command, "deck">): boolean {
     if (!unlockGranted(it, cmd.action)) {
       void this.surface.showAlert();
@@ -1990,7 +1990,7 @@ export class ActionView implements HubView {
     return false;
   }
 
-  /** (1.4) The window for the second press opens: the key says so until it closes. */
+  /** (1.3.6) The window for the second press opens: the key says so until it closes. */
   private armUnlock(): void {
     this.unlockGate ??= new DoublePress(() => {
       if (this.toast?.icon === "unlock") this.toast = null;

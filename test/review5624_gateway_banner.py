@@ -5,7 +5,7 @@ for ZIGMon to send it" forever, ZIGMon not allowing install requests from gatewa
 
 Against esp32/tests/webmock.py (the web UI as the firmware serves it: web_assets.h unpacked), on a desktop and a 400 px phone:
   * EFR32 page, the 64-children router asked: waiting (Cancel); not answered after 2 minutes ("ZIGMon has not answered - it
-    may be older than 5.62.4 or offline", Ask again / Cancel); refused because install requests are not allowed ("ZIGMon
+    may be older than 5.63 or offline", Ask again / Cancel); refused because install requests are not allowed ("ZIGMon
     ignores install requests from gateways - allow them in ZIGMon (Settings → Devices → Firmware) or press Send now there",
     Ask again / Dismiss); refused with ZIGMon's reason; sending ("ZIGMon is sending it…", a spinner);
   * the label "(64 children)", never the variant's id "(64children)";

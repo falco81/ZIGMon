@@ -467,7 +467,7 @@ Signed API, at no more than 1 MB/min, and refused while a BLE job runs:
 - ZIGMon, if it allows install requests from gateways, runs the update as if started from
   ZIGMon, and logs that it was asked by the gateway.
 
-**ZIGMon's answer to a request** (firmware 1.3.3, ZIGMon 5.62.4; additive both ways). The hello says
+**ZIGMon's answer to a request** (firmware 1.3.3, ZIGMon 5.63; additive both ways). The hello says
 `"request_answers": true`. ZIGMon answers each request in the offer it pushes anyway: `POST /zigmon/v1/firmware/offer`
 gains `"request_answer"`, `POST /zigmon/v1/radio-firmware/offer` gains `"request_answer"` (the radio firmware's request) and
 `"mode_request_answer"` (a radio mode's image, 14.8):

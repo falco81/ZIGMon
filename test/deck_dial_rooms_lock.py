@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""For ZIGMon for Stream Deck 1.4: the dial over a room's or a scene's lights, the room pages and a
+"""For ZIGMon for Stream Deck 1.3.6: the dial over a room's or a scene's lights, the room pages and a
 lock's unlock by two presses.
 
   * a room or a scene with lights takes "dim" (brightness in %, colour temperature in K) and

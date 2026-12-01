@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.62.3'
+__version__ = '5.63'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -11769,7 +11769,7 @@ def esp_rmode_request_clean(req):
     sha = req.get('sha256') if isinstance(req.get('sha256'), str) and re.match(r'^[0-9a-f]{64}$', req.get('sha256')) else ''
     at = req.get('at')
     ver = req.get('version') if isinstance(req.get('version'), str) and re.match(r'^[0-9][0-9.]{0,22}$', req.get('version')) else ''
-    return {'mode': req['mode'], 'variant': v, 'sha256': sha, 'version': ver,       # (5.62.4) the version, for the words
+    return {'mode': req['mode'], 'variant': v, 'sha256': sha, 'version': ver,       # (5.63) the version, for the words
             'at': int(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= at < 2 ** 40 else 0}
 
 
@@ -12487,7 +12487,7 @@ class EspGateways(object):
                         'radio_fw': self._esp_rfw_gw(r, rt),
                         # (esp32 PROTOCOL.md 14.8) its radio mode and the TCP bridge (None without them)
                         'radio_mode': self._esp_rmode_gw(r, rt),
-                        # (5.62.4) an install request from its page waiting for an administrator (Send now / Ignore)
+                        # (5.63) an install request from its page waiting for an administrator (Send now / Ignore)
                         'req_pending': self.esp_req_view(r),
                         # (5.59.4) what it no longer describes: kept, offline, until removed here
                         'gone': [{'id': eid, 'name': g.get('name') or eid, 'type': g.get('type') or 'unknown',
@@ -12826,7 +12826,7 @@ class EspGateways(object):
             out['radio_fw'] = True
             if isinstance(h.get('radio_target'), str) and ESP_RADIO_TARGET_RE.match(h['radio_target']):
                 out['radio_target'] = h['radio_target']
-        # (5.62.4, esp32 PROTOCOL.md 10.2) it takes ZIGMon's answer to an install request (the offers' request_answer)
+        # (5.63, esp32 PROTOCOL.md 10.2) it takes ZIGMon's answer to an install request (the offers' request_answer)
         if h.get('request_answers') is True:
             out['request_answers'] = True
         # (esp32 PROTOCOL.md 14.8) the EFR32's radio modes and their TCP bridge: /radio-mode
@@ -14977,7 +14977,7 @@ class EspGateways(object):
         if act == 'fw_settings':
             return self.esp_fw_set_settings(body, by)
         if act in ('req_send', 'req_ignore'):
-            # (5.62.4) a request a gateway keeps waiting here (install requests from gateways not allowed): Send now runs
+            # (5.63) a request a gateway keeps waiting here (install requests from gateways not allowed): Send now runs
             # what an allowed request runs, Ignore lets it go - an administrator's (ALWAYS_LOCKED /api/esp, its CSRF)
             return self.esp_req_decide(gwid, act == 'req_send', by)
         if act == 'fw_github':
@@ -15606,7 +15606,7 @@ class EspGateways(object):
                           'size': fw['size'], 'sha256': fw['sha256']}, **({'board': fw['board']} if fw['board'] != ESP_FW_BOARD else {}))
                     for fw in self.esp_fw_repo() if fw['chip'] == chip and fw['board'] == board][:20]
         body = {'versions': versions}
-        ans = self._esp_req_answer_of(row, 'fw')         # (5.62.4) ZIGMon's answer to its install request
+        ans = self._esp_req_answer_of(row, 'fw')         # (5.63) ZIGMon's answer to its install request
         if ans:
             body['request_answer'] = ans
         try:
@@ -15663,12 +15663,12 @@ class EspGateways(object):
         if st['request']:
             self._esp_fw_requested(row, st['request'])
         else:
-            self._esp_req_gone(row, 'fw')                # (5.62.4) cancelled there: no longer waiting here
+            self._esp_req_gone(row, 'fw')                # (5.63) cancelled there: no longer waiting here
         return st
 
     def _esp_fw_requested(self, row, req):
         """(PROTOCOL.md 10.2) Install, pressed on the gateway's own page: honoured only while
-        "Allow install requests from gateways" is on - and said either way: in the events, and (5.62.4) to the gateway
+        "Allow install requests from gateways" is on - and said either way: in the events, and (5.63) to the gateway
         (its offer's request_answer); while not allowed it waits here for an administrator's Send now (_esp_req_ask)."""
         key = '%s@%s' % (req.get('version'), req.get('at'))
         rt = self._esp_rt_of(row['id'])
@@ -15910,7 +15910,7 @@ class EspGateways(object):
     def _esp_fw_end(self, batch, it, state, error=''):
         it['state'], it['error'], it['ended'] = state, esp_words(error, 200), int(time.time())
         if batch.get('req_kind') and state in ('failed', 'cancelled', 'skipped'):
-            try:                                         # (5.62.4) the gateway that asked for it told
+            try:                                         # (5.63) the gateway that asked for it told
                 self._esp_req_failed(it['gw'], batch['req_kind'], '%s: %s' % (state, it['error'] or state))
             except Exception as e:                       # noqa: BLE001
                 log('ESP32 gateway %s: the answer to its request: %s' % (it.get('name'), e), 'debug')
@@ -16237,7 +16237,7 @@ class EspGateways(object):
                        running_on=rimg_run.get(fw['id']) or [], running_assumed=rimg_assumed.get(fw['id']) or [],
                        origin='github', signed_by=fw.get('signed_by'))
                   for fw in self.esp_rimg_repo()]
-        # (5.62.4) the gateways' install requests waiting for an administrator, the newest first
+        # (5.63) the gateways' install requests waiting for an administrator, the newest first
         requests = sorted([dict(v, gw=r['id'], name=r.get('name') or r['id']) for r in self.esp_rows()
                            for v in [self.esp_req_view(r)] if v], key=lambda x: -(x.get('at') or 0))
         return {'repo': repo, 'radio': radio, 'radio_targets': dict(ESP_RADIO_TARGETS), 'radio_names': dict(ESP_RADIO_NAMES),
@@ -16693,7 +16693,7 @@ class EspGateways(object):
             push.update(state='failed', error=esp_words(str(e), 200), at=int(time.time()))
             self.store.add_event('device', 'ESP32 gateway %s: %s %s not sent: %s' % (name, img['product'], img['version'], esp_words(str(e), 160)),
                                  'warn', self.esp_device_id(row['id']))
-            try:                                         # (5.62.4) asked on its page: the gateway told
+            try:                                         # (5.63) asked on its page: the gateway told
                 self._esp_req_failed(row['id'], 'rmode', esp_words(str(e), 150))
             except Exception:                            # noqa: BLE001
                 pass
@@ -16817,7 +16817,7 @@ class EspGateways(object):
                   for r in self.esp_rimg_repo() if r['board'] == board and r['target'] == target
                   and (self._esp_rimg_for(row, r['mode'], r['variant']) or {}).get('id') == r['id']][:8]
         body = {'versions': versions, 'images': images}
-        for kind, key in (('radio', 'request_answer'), ('rmode', 'mode_request_answer')):   # (5.62.4) ZIGMon's answers
+        for kind, key in (('radio', 'request_answer'), ('rmode', 'mode_request_answer')):   # (5.63) ZIGMon's answers
             ans = self._esp_req_answer_of(row, kind)
             if ans:
                 body[key] = ans
@@ -16863,7 +16863,7 @@ class EspGateways(object):
         if st['request']:
             self._esp_rfw_requested(row, st['request'])
         else:
-            self._esp_req_gone(row, 'radio')             # (5.62.4) cancelled there: no longer waiting here
+            self._esp_req_gone(row, 'radio')             # (5.63) cancelled there: no longer waiting here
         mreq = esp_rmode_request_clean(f.get('mode_request'))   # (5.62.2) a radio mode's image asked on its page
         if mreq:
             self._esp_rmode_requested(row, mreq)
@@ -16884,7 +16884,7 @@ class EspGateways(object):
     def _esp_rmode_requested(self, row, req):
         """(5.62.2, gateway 1.3.2) Install… of a radio mode's image from ZIGMon, pressed on the gateway's EFR32 page (the typed
         REPLACE given there): ZIGMon sends the repository's image of that mode and variant as a switch from the dashboard
-        does (esp_radio_mode, source zigmon) - only when install requests from gateways are allowed (else (5.62.4) it waits
+        does (esp_radio_mode, source zigmon) - only when install requests from gateways are allowed (else (5.63) it waits
         for an administrator's Send now), only the image the gateway was offered (the same SHA-256), once per request."""
         key = 'rmode:%s:%s:%s@%s' % (req['mode'], req['variant'], req['sha256'][:12], req['at'])
         rt = self._esp_rt_of(row['id'])
@@ -16894,7 +16894,7 @@ class EspGateways(object):
         self._esp_change(row['id'], rmode_req_seen=key)
         return self._esp_req_ask(row, 'rmode', req)
 
-    # -- (5.62.4, esp32 PROTOCOL.md 10.2 / 14.7 / 14.8) an install request from a gateway's own page, answered --
+    # -- (5.63, esp32 PROTOCOL.md 10.2 / 14.7 / 14.8) an install request from a gateway's own page, answered --
     # Each request is answered to the gateway in the offer ZIGMon pushes anyway (request_answer / mode_request_answer:
     # refused with a reason, queued, sending, failed); its page shows it. While install requests from gateways are not
     # allowed, the gateway's latest request waits here for an administrator (Send now / Ignore on Settings → Devices and
@@ -17065,7 +17065,7 @@ class EspGateways(object):
                 'until': (p.get('at') or 0) + self.ESP_REQ_PENDING_S}
 
     def esp_req_decide(self, gwid, send, by=''):
-        """(5.62.4) An administrator's Send now (send) or Ignore of the request a gateway keeps waiting here. Send now runs
+        """(5.63) An administrator's Send now (send) or Ignore of the request a gateway keeps waiting here. Send now runs
         exactly what an allowed request runs (_esp_req_run); Ignore lets it go. The gateway is told either way."""
         row = self.esp_row(gwid) if ESP_ID_RE.match(str(gwid or '')) else None
         if row is None:
@@ -17828,7 +17828,7 @@ class EspGateways(object):
                 if e['type'] == 'lock':
                     cap, icon = 'locks', 'lock'
                     on = None if value not in ('locked', 'unlocked') else value == 'unlocked'
-                    # (for Stream Deck 1.4) the state in one word (a jam where the lock says one) and
+                    # (for Stream Deck 1.3.6) the state in one word (a jam where the lock says one) and
                     # the battery, for the key; an unlock and an open granted by "unlock" too
                     attrs_v['lock_state'] = self.deck_lock_state(value, attrs_v)
                     if battery is not None:
@@ -22917,7 +22917,7 @@ class SpotPrices(object):
         raise ValueError('action is save or fetch')
 
 
-# ---- (for Stream Deck 1.4) a dial over a light, a room or a scene; room pages; a lock's unlock ----
+# ---- (for Stream Deck 1.3.6) a dial over a light, a room or a scene; room pages; a lock's unlock ----
 # Three additions to the deck API (api 1 stays: an older plugin ignores what it does not know):
 #   * a room or a scene with lights takes "dim" ({attr: brightness (%) | color_temp (K), value}) and
 #     "lights" ({value: on | off | toggle}): each light is done by its own capability ("dim" for its
@@ -27157,7 +27157,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     DECK_CAPS = ('view', 'switch', 'dim', 'climate', 'cover', 'scenes', 'automations', 'messages', 'system',
                  'status', 'locks', 'sms',   # (5.59.4) sms: ask the desktop app (PROTOCOL-SMS.md section 3)
                  'tv',                       # the Samsung TVs: power, keys, apps, volume
-                 'unlock',                   # (for Stream Deck 1.4) a lock's unlock and open: two presses
+                 'unlock',                   # (for Stream Deck 1.3.6) a lock's unlock and open: two presses
                  # a switch each, off until granted: the house's power with today's kWh and cost, the ESP32
                  # gateways' health, hushing the alert notifications from the Security alerts key
                  'energy', 'gateways', 'alerts_mute')
@@ -27173,7 +27173,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                       'locks': 'see and lock the locks (unlocking needs "unlock" too)',
                       'sms': 'ask the desktop app on its computer to show or write a text message',
                       'tv': 'use the TVs: power, the remote\u2019s keys, apps and the volume',
-                      # (for Stream Deck 1.4) off until granted, on top of "locks"; a key asks two presses
+                      # (for Stream Deck 1.3.6) off until granted, on top of "locks"; a key asks two presses
                       'unlock': 'unlock and open the locks (with two presses on the key)',
                       'energy': 'see the house\u2019s power, today\u2019s energy and its cost',
                       'gateways': 'see the health of the ESP32 gateways and their radios',
@@ -27667,7 +27667,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 on=(bool(flat.get('switch.output')) if 'switch.output' in flat else None),
                 value=power, vtext=self._ntf_vtext(power, 'W') if power is not None else None,
                 online=bool(flat) and p.error is None, extra=extra, at=p.generated or None)
-            out[-1]['_dev'] = p.device_id        # (for Stream Deck 1.4) its readings are the same device's
+            out[-1]['_dev'] = p.device_id        # (for Stream Deck 1.3.6) its readings are the same device's
         try:
             heat = self.heating_state() if self.rooms() else {'rooms': []}
         except Exception as e:                               # noqa: BLE001
@@ -29404,7 +29404,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if it['id'] not in seen:
                 seen.add(it['id'])
                 items.append(it)
-        # (for Stream Deck 1.4) the lights of rooms and scenes, and the rooms' pages
+        # (for Stream Deck 1.3.6) the lights of rooms and scenes, and the rooms' pages
         try:
             self._deck_dim_groups(items)
         except Exception as e:                               # noqa: BLE001
@@ -29445,7 +29445,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             # and an action under a capability of its own says which, whether allowed, and the hold
             if self.deck_timer_ok(item):
                 out['actions'].append('timer')
-            # (for Stream Deck 1.4) a room's or a scene's lights: dim and lights
+            # (for Stream Deck 1.3.6) a room's or a scene's lights: dim and lights
             out['actions'] += [a for a in item.get('_group') or () if a not in out['actions']]
             if item.get('_act_caps'):
                 out['act'] = {a: {'cap': c, 'allowed': self.deck_act_allowed(caps, item, a),
@@ -29456,7 +29456,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 out['members'] = members
             page = self.deck_page(item['state'], visible_ids)
             if page is not None:
-                out['page'] = page                     # (for Stream Deck 1.4) what a room page shows
+                out['page'] = page                     # (for Stream Deck 1.3.6) what a room page shows
             if item.get('_calc'):
                 out['calc'] = dict(item['_calc'])      # (5.59.4) a computed value: what it is made of
             if item.get('_tv'):
@@ -29508,7 +29508,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             attrs['power_w'] = round(sum(watts), 1) if watts else None
             out['attrs'] = attrs
         if isinstance(attrs, dict) and ('_page' in attrs or '_lights' in attrs):
-            # (for Stream Deck 1.4) a room's page goes out in the catalogue only; its and a scene's lights
+            # (for Stream Deck 1.3.6) a room's page goes out in the catalogue only; its and a scene's lights
             # as what this deck may see of them
             attrs = dict(attrs)
             attrs.pop('_page', None)
@@ -29707,7 +29707,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 'plugin': None if plugin is None else {'version': plugin['version']},
                 # (5.59.4) what may be asked for beyond api 1: the summaries ("extended") and a timer
                 'features': ['extended', 'timer', 'summaries-5.59.4', 'calc', 'tv', 'house-status',
-                             # (for Stream Deck 1.4) rooms' and scenes' lights, room pages, unlock by two presses
+                             # (for Stream Deck 1.3.6) rooms' and scenes' lights, room pages, unlock by two presses
                              'group-dim', 'room-page', 'unlock-twice']
                 # (5.59.4) the SMS keys, where they exist and this installation is granted them
                 + (['sms'] if self._deck_sms_keys_for(inst) else [])}
@@ -29892,7 +29892,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if item is None or not self.deck_visible(caps, item):
             return 404, {'ok': False, 'error': 'there is no such thing to control'}
         if action in ('dim', 'lights') and item.get('kind') in ('room', 'scene') and action in (item.get('_group') or ()):
-            # (for Stream Deck 1.4) the lights of a room or a scene, each by its own capability
+            # (for Stream Deck 1.3.6) the lights of a room or a scene, each by its own capability
             return self._deck_group_do(inst, mine, item, action, body, caps)
         attr_key = str(body.get('attr') or '').strip()
         if not attr_key and action in ('set', 'step') and item['attrs'] and item['attrs'][0].get('via'):
@@ -29905,7 +29905,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             elif not any(a.get('key') == attr_key for a in item['attrs']):
                 return 400, {'ok': False, 'error': '%s has no %s' % (item['name'], attr_key[:40])}
         if item.get('_esp') and item.get('kind') == 'lock' and action in self.DECK_UNLOCK_ACTIONS:
-            # (for Stream Deck 1.4) "unlock" granted as well, and a second press within the window
+            # (for Stream Deck 1.3.6) "unlock" granted as well, and a second press within the window
             refused = self._deck_unlock_gate(inst, mine, item, action, body, caps)
             if refused is not None:
                 return refused

@@ -135,7 +135,7 @@ export const LAYOUTS: Record<string, Layout> = {
       px("art", [12, 76, 176, 16], 2),
     ],
   },
-  // (1.4) the Light dial: a light, a room's lights or a scene's - the value big, beside it the
+  // (1.3.6) the Light dial: a light, a room's lights or a scene's - the value big, beside it the
   // scene's power, the room's lights on or the colour temperature, the bar under them
   lightdial: {
     $schema: SCHEMA, id: "zigmon-lightdial", controller: "Encoder",

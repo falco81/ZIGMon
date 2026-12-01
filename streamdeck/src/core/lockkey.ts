@@ -1,7 +1,7 @@
 import type { Item, ItemAction, ItemState } from "./protocol.js";
 
 /**
- * (1.4) A lock's key (a Control key on a gateway's lock, e.g. a Yeelock): what it says - locked,
+ * (1.3.6) A lock's key (a Control key on a gateway's lock, e.g. a Yeelock): what it says - locked,
  * unlocked, jammed or unknown, and its battery - and the two presses unlocking asks for.
  *
  * Unlock and open are pressed twice within UNLOCK_WINDOW_MS: the first press shows "Press again to
@@ -17,7 +17,7 @@ export const isUnlock = (a: string): boolean => (UNLOCKS as readonly string[]).i
 
 export type LockState = "locked" | "unlocked" | "jammed" | "unknown";
 
-/** The lock's state in one word: ZIGMon's lock_state (1.4), else its on (on = unlocked). */
+/** The lock's state in one word: ZIGMon's lock_state (1.3.6), else its on (on = unlocked). */
 export function lockState(st: ItemState | undefined): LockState {
   const w = st?.attrs.lock_state;
   if (w === "locked" || w === "unlocked" || w === "jammed" || w === "unknown") return w;

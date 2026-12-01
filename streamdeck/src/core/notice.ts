@@ -2,7 +2,7 @@ import type { Hub } from "./hub.js";
 import type { NoticeModel } from "./render.js";
 
 /**
- * (1.4) What a key or dial of the new actions shows instead of its content while there is nothing
+ * (1.3.6) What a key or dial of the new actions shows instead of its content while there is nothing
  * to show: not connected, pairing, switched off, this deck not approved yet - the same words every
  * other key says (views.ts), in one place for the Light dial and the Room page.
  */

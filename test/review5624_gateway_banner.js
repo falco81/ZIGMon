@@ -11,13 +11,13 @@ fs.mkdirSync(cfg.shots, {recursive: true});
 const TITLE = 'Zigbee router (EmberZNet) 8.0.3.0 (64 children)';
 const WANT = {
   'efr32-req-waiting': {view: 'waiting', kind: 'info', has: [TITLE + ' asked', 'waiting for ZIGMon to send it'], btns: ['Cancel']},
-  'efr32-req-noanswer': {view: 'no_answer', kind: 'warn', has: [TITLE + ' asked', 'ZIGMon has not answered', 'older than 5.62.4 or offline'],
+  'efr32-req-noanswer': {view: 'no_answer', kind: 'warn', has: [TITLE + ' asked', 'ZIGMon has not answered', 'older than 5.63 or offline'],
                          btns: ['Ask again', 'Cancel']},
   'efr32-req-admin': {view: 'awaiting_admin', kind: 'warn', has: ['ZIGMon ignores install requests from gateways', TITLE,
                       'Settings → Devices → Firmware', 'Send now'], btns: ['Ask again', 'Dismiss']},
   'efr32-req-refused': {view: 'refused', kind: 'warn', has: ['ZIGMon did not send ' + TITLE, 'holds another image'], btns: ['Ask again', 'Dismiss']},
   'efr32-req-sending': {view: 'sending', kind: 'info', has: ['ZIGMon is sending it…', TITLE], btns: []},
-  'fw-req-noanswer': {view: 'no_answer', kind: 'warn', has: ['Install of 1.0.4 asked', 'ZIGMon has not answered', 'older than 5.62.4'], btns: ['Ask again', 'Cancel']},
+  'fw-req-noanswer': {view: 'no_answer', kind: 'warn', has: ['Install of 1.0.4 asked', 'ZIGMon has not answered', 'older than 5.63'], btns: ['Ask again', 'Cancel']},
   'fw-req-admin': {view: 'awaiting_admin', kind: 'warn', has: ['ZIGMon ignores install requests from gateways', 'Install of 1.0.4', 'Send now'],
                    btns: ['Ask again', 'Dismiss']},
 };

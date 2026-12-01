@@ -2387,7 +2387,30 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.62.3**
+Current version: **5.63**
+
+5.63 — a switch-off countdown on the Stream Deck's keys, a light switched off by hand that stays off until the next trigger, Stream Deck 1.3.6 (Security alerts, Power & cost and Gateway health keys, Stream Deck + light dials, room pages, a lock that unlocks with two presses, one watts style everywhere, a plug's long-press timer, keys that open ZIGMon Notifier's windows), ZIGMon Notifier 1.4.7 (the house at a glance in the tray, alert cards with Show, topic windows and a TV remote per TV opened from the deck), spot electricity prices with plugs running in the cheapest hours, a Zigbee channel advisor, and gateway firmware 1.3.3 (attack and jamming alerts, phones in BLE presence, fallback rules from ZIGMon, a working web console, answers to install requests).
+
+- **Switch-off countdowns** (Settings → Stream Deck → "Show switch-off countdowns on keys", off by default): ZIGMon works out when a switch goes off - a rule's "then wait", its "must hold", an "on for N" timer, a Shelly's own auto-off - and the key's frame drains towards it, with the time left ("0:12"); a light held on by a still-active sensor shows an hourglass. Frame and time are switched per key or for every key, on every look.
+- **Switched off by hand**: a deck key or dashboard "off" pauses the rules that would switch it straight back on (their window reopening, the rule re-armed) until their sensor has gone quiet and triggers again; another rule's trigger or switching it on by hand ends the pause, 12 h at the latest. Shown on the rule's card and in its Dry run.
+- **Stream Deck 1.3.6**:
+  - new keys **Security alerts** (the open IDS and Wi-Fi sniffer alerts coloured by the worst, an evil twin red at once; press opens it in ZIGMon, hold hushes the notifications for an hour), **Power & cost** (power now with the hour's graph; press: today's kWh and cost) and **Gateway health** (green / orange / red; press names the gateway and why) - each a permission of its own, off until granted;
+  - **Light Dial** for a Stream Deck +: turn for brightness, push and turn for colour temperature, a scene's or room's lights too;
+  - **Room Page** keys: one room at a time, filled from Rooms & heating, with previous / next room and page;
+  - a **lock** key showing locked / unlocked / jammed and the battery; unlocking takes two presses and the new "Unlock locks" permission - installations that could unlock with "Locks" were granted it once;
+  - one **watts** style on every key (decimals Auto / None / One, unit small grey / same size / hidden, kW auto), per key or for all; a scene's state shown as Run / done, On / off like a Control key, or hidden; Sizes lists everything a key draws;
+  - a **long press** that switches a plug on for N minutes (ZIGMon keeps the timer); keys that **open ZIGMon Notifier's windows** (press again to close).
+- **ZIGMon Notifier 1.4.7**: "Overview in the tray" (power, lowest batteries, devices offline, standing alerts; a permission, off by default) and a red alert card with **Show**; **topic windows** (Network security, Windows & doors, Batteries, Zigbee network, House power, Heating) and a **TV remote** window per TV, opened from a deck key over a local `zigmon-notifier:` link (nothing listens on the network; permissions "Topic windows" and "TV remote", off by default).
+- **Spot prices** (Settings → Automation → Spot prices, off by default): OTE day-ahead prices (quarter-hours) in CZK/kWh with the ČNB rate, today's and tomorrow's chart, and plugs - a boiler, a charger - that run N hours in the cheapest slots of a window, with a price cap and a fixed fallback start.
+- **Zigbee channel advisor** (Settings → Devices → Zigbee, off by default): the gateways' EFR32 noise per Zigbee channel against your UniFi access points' 2.4 GHz channels, ranked with reasons; it only advises.
+- **Gateway firmware 1.3.3**:
+  - the Wi-Fi sniffer: deauthentication storms against your own network, spoofed frames claiming to be your access point, and 2.4 GHz jamming (with the EFR32's spectrum where there is one) - each off until switched on;
+  - phones in BLE presence by their identity key (pair once with the gateway), one tag seen by several gateways counted once, "seen nearby" forgotten after 10 minutes;
+  - **fallback rules**: ZIGMon translates the rules and buttons a gateway can carry out by itself and the gateway runs them while ZIGMon is away (per gateway, off by default; plugs with a password are left to ZIGMon);
+  - the **web console** no longer waits on a serial prompt, and every failure says why (System → Console);
+  - an install request from the gateway's page is **answered**: refused with the reason, sending, or waiting for an administrator, who gets **Send now / Ignore** in ZIGMon; no answer in 2 minutes is said too;
+  - the same radio image built in and offered by ZIGMon is one row.
+- **Dashboard**: a click on a card's button (the TV's remote, a lock) no longer makes the page jump; `#alerts/<id>` links open the alert.
 
 5.62.3 — readable gateway module cards on Sensors and an auto-sort bar in Rearranging.
 

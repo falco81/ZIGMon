@@ -23,7 +23,7 @@ a administrátor povoluje funkce jednu po druhé.
 
 1. V ZIGMonu jako administrátor: **Nastavení → Messages → Stream Deck**.
 2. Zapněte **Povolit ovládání ze Stream Decku**.
-3. Klikněte na **Stáhnout ZIGMon for Stream Deck 1.3.5**. Pokud chcete, porovnejte SHA-256
+3. Klikněte na **Stáhnout ZIGMon for Stream Deck 1.3.6**. Pokud chcete, porovnejte SHA-256
    zobrazený tamtéž se souborem (`Get-FileHash ZIGMon.streamDeckPlugin` v PowerShellu).
 4. Stažený `.streamDeckPlugin` otevřete dvojklikem. Stream Deck se zeptá na instalaci,
    potvrďte. V seznamu akcí přibude kategorie **ZIGMon for Stream Deck**.
@@ -568,7 +568,7 @@ pevné jméno a id a nic jiného neotevírá: viz `windows/NAVOD.md`, „Okna ze
 sleduje jeden malý soubor aplikace, `%LOCALAPPDATA%\ZIGMon Notifier\deck-open.json`, a jen dokud je takové
 tlačítko zobrazené. Nic z toho neotevírá nic na síti. Bez aplikace (nebo mimo Windows) tlačítko ukáže výstrahu.
 
-### Light Dial - otočný ovladač světla (1.4)
+### Light Dial - otočný ovladač světla (1.3.6)
 
 Ovladač Stream Decku + nad **jedním světlem, světly místnosti nebo světly scény**:
 
@@ -584,7 +584,7 @@ stmívat nejde, napíše *Not dimmable*; stisk ho dál přepíná. Světla míst
 každé **podle vlastního oprávnění** v ZIGMonu (*Dim* pro jas a teplotu barvy, *Switch* pro zapnutí);
 světla, na která deck nesmí, zůstanou být. Místnosti a scény potřebují aktuální ZIGMon.
 
-### Stránky místností (1.4)
+### Stránky místností (1.3.6)
 
 SDK Stream Decku pluginu nedovolí vytvářet stránky ani přesouvat tlačítka; přepnout umí jen na profil
 přibalený k pluginu, nakreslený předem pro jeden model decku. Stránka místnosti je proto stránka
@@ -605,14 +605,14 @@ Funguje na každém decku - XL (32), Stream Deck (15), Mini (6), + (8). Místnos
 **Místnosti a topení** ZIGMonu; deck vidí jen to, co mu dovoluje *See the house*. Přechod mezi
 místnostmi se ZIGMonu na nic nového neptá.
 
-### Zámky: stav, baterie a dva stisky k odemčení (1.4)
+### Zámky: stav, baterie a dva stisky k odemčení (1.3.6)
 
 Tlačítko Control na zámku brány (Yeelock) ukazuje **Locked**, **Unlocked**, **Jammed** (červeně,
 pokud to zámek hlásí) nebo **Unknown** a vpravo nahoře baterii (červeně při 20 % a méně).
 **Unlock** a **Open** chtějí **dva stisky do 1,5 s**: první ukáže *Press again to unlock*, druhý
 odemkne. Kontroluje to i ZIGMon - odemkne až na druhý stisk téhož decku do 2,5 s - a staršímu ZIGMonu
 se do druhého stisku nepošle nic. **Lock** je jeden stisk. Odemykání potřebuje v ZIGMonu oprávnění
-**Unlock locks** (Nastavení → Zprávy → Stream Deck) navíc k *Locks*, které pak jen zamyká (instalace, která měla *Locks* už před 1.4, ho jednou dostala automaticky, takže jí odemykání funguje dál); je vypnuté,
+**Unlock locks** (Nastavení → Zprávy → Stream Deck) navíc k *Locks*, které pak jen zamyká (instalace, která měla *Locks* už před 1.3.6, ho jednou dostala automaticky, takže jí odemykání funguje dál); je vypnuté,
 dokud ho správce nepovolí, po zámcích nebo pro všechny. Každé odemčení se zapíše do událostí.
 
 ### Co tlačítka říkají

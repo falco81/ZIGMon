@@ -1,5 +1,5 @@
 /**
- * (1.4) The Light dial over a light, a room or a scene (its turns coalesced: the value reached is sent,
+ * (1.3.6) The Light dial over a light, a room or a scene (its turns coalesced: the value reached is sent,
  * a few times a second at most), the Room page keys (the slots filled from a room's page in the order
  * they sit, paged, room to room), and a lock's key (its state and battery; unlock pressed twice within
  * the window). Every check here fails on 1.3.5: none of it was there.
@@ -86,7 +86,7 @@ function dial(hub: Hub, settings: Record<string, unknown>, opts = { settleMs: 30
   return { v, s };
 }
 
-describe("(1.4) the Light dial: turns coalesced", () => {
+describe("(1.3.6) the Light dial: turns coalesced", () => {
   it("a quick spin is one command with the value reached; a long one at most a few a second", async () => {
     const got: number[] = [];
     const c = new Coalescer<number>(async (v) => void got.push(v), 40, 120, 100);
@@ -123,7 +123,7 @@ describe("(1.4) the Light dial: turns coalesced", () => {
   });
 });
 
-describe("(1.4) the Light dial on a light, a room, a scene", () => {
+describe("(1.3.6) the Light dial on a light, a room, a scene", () => {
   it("fits lights, rooms and scenes; keeps its settings clean", () => {
     assert.ok(dialFits(bulb()) && dialFits(room()) && dialFits(scene()) && dialFits(plainLight()));
     assert.deepEqual(normalizeDial({ item: "x", step: 40, dialMode: "hue", label: " Lamp\u0007 " }), { item: "x", label: "Lamp" });
@@ -228,7 +228,7 @@ describe("(1.4) the Light dial on a light, a room, a scene", () => {
   });
 });
 
-describe("(1.4) room pages", () => {
+describe("(1.3.6) room pages", () => {
   const items = (): Item[] => [
     bulb(),
     parseItem({ id: "Fake-socket", name: "Fake socket", room: "Fake lounge", kind: "socket", icon: "plug", cap: "switch", actions: ["toggle", "on", "off"], allowed: true, hold: false, attrs: [], state: { on: true, value: 12, value_text: "12 W", attrs: { power: 12 } } }),
@@ -303,7 +303,7 @@ describe("(1.4) room pages", () => {
   });
 });
 
-describe("(1.4) a lock's key", () => {
+describe("(1.3.6) a lock's key", () => {
   const lock = (st: Record<string, unknown>, act?: Record<string, unknown>): Item => parseItem({
     id: "esp:fa4efa4efa4e:yeelock.fake", name: "Fake drawer", room: null, kind: "lock", icon: "lock", cap: "locks",
     actions: ["open", "unlock", "lock", "refresh"], attrs: [], allowed: true, hold: false, ...(act ? { act } : {}),

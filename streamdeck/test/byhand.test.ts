@@ -220,14 +220,14 @@ describe("(1.3) a lock of an ESP32 gateway", () => {
     assert.ok(open.s.svg.includes("Unlocked"), "Classic unlocked");
     assert.equal(key("control", lockItem("locked"), { theme: "huge" }).v.face().state, "Locked");
     assert.equal(key("control", lockItem("unlocked"), { theme: "huge" }).v.face().state, "Unlocked");
-    // (1.4) beside the word: its battery, no more "unlocked" twice
+    // (1.3.6) beside the word: its battery, no more "unlocked" twice
     assert.equal(key("control", lockItem("unlocked"), { theme: "huge" }).v.face().detail, "87%");
   });
   it("a press sends the chosen action, held as ZIGMon asks", async () => {
     const sent: Sent[] = [];
     const k = key("control", lockItem("locked"), { press: "unlock" }, sent);
     assert.equal(k.v.face().hold, true);
-    // (1.4) unlocking is pressed twice: the first press asks for the second
+    // (1.3.6) unlocking is pressed twice: the first press asks for the second
     k.v.keyDown();
     k.v.keyUp();
     assert.equal(sent.length, 0);

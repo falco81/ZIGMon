@@ -27,7 +27,7 @@ export const CAPS = ["view", "switch", "dim", "climate", "cover", "scenes", "aut
   "tv",
   // Power & cost, Gateway health, and hushing the alerts from the Security alerts key - each off until granted
   "energy", "gateways", "alerts_mute",
-  // (1.4) a lock's unlock and open, on top of "locks": off until granted, two presses on the key
+  // (1.3.6) a lock's unlock and open, on top of "locks": off until granted, two presses on the key
   "unlock"] as const;
 export type Cap = (typeof CAPS)[number];
 
@@ -54,7 +54,7 @@ export const ACTIONS = ["toggle", "on", "off", "run", "set", "open", "close", "s
   "unlock", "lock", "refresh", "press",
   // (1.3.2) a Samsung TV: a key (value: KEY_...), an app (value: its id), power and volume (value: a word), the channel
   "key", "app", "power", "volume", "channel",
-  // (1.4) a room's or a scene's lights: dimmed (brightness % / colour temperature K) and switched together
+  // (1.3.6) a room's or a scene's lights: dimmed (brightness % / colour temperature K) and switched together
   "dim", "lights"] as const;
 export type ItemAction = (typeof ACTIONS)[number];
 
@@ -113,7 +113,7 @@ export interface Item {
   calc?: CalcInfo;
   /** (1.3.2, extended catalogue) A TV: its apps (the favourites first). */
   tv?: TvInfo;
-  /** (1.4, extended catalogue) A room's page: one control per device, what a Room page key's slots show. */
+  /** (1.3.6, extended catalogue) A room's page: one control per device, what a Room page key's slots show. */
   page?: string[];
 }
 
@@ -391,7 +391,7 @@ export function parseItem(v: unknown): Item {
   const attrs = arr(o.attrs, "attrs", 24).map(parseAttr).filter((a): a is Attr => a !== null);
   const act = parseAct(o.act);
   const members = o.members === undefined || o.members === null ? undefined : parseMembers(o.members);
-  // (1.4) a room's page: item ids, as strictly as its members
+  // (1.3.6) a room's page: item ids, as strictly as its members
   const page = kind === "room" && Array.isArray(o.page) ? parseMembers(o.page) : undefined;
   // (1.3) a computed value's block, strictly: it must agree with the id, else the item is not one
   const calc = kind === "calc" ? parseCalc(o.calc, id) : null;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ZIGMon 5.62.4 (gateway 1.3.3): an install request asked on a gateway's own page is answered to the gateway, and one that is
+"""ZIGMon 5.63 (gateway 1.3.3): an install request asked on a gateway's own page is answered to the gateway, and one that is
 not allowed waits for an administrator (esp32/PROTOCOL.md 10.2 / 14.7 / 14.8 "request_answer").
 
 The report: on the EFR32 page of a gateway (firmware 1.3.2, ZIGMon 5.62.2) Switch… on "EmberZNet router 8.0.3.0 (64 children)"

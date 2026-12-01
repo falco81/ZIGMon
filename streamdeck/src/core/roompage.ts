@@ -1,5 +1,5 @@
 /**
- * (1.4) Room pages: a page of keys that shows one room of the house at a time.
+ * (1.3.6) Room pages: a page of keys that shows one room of the house at a time.
  *
  * The Stream Deck SDK lets a plugin neither make pages nor lay keys out on its own; the only page a
  * plugin may switch to is a profile bundled with it, made beforehand in the Stream Deck app for one

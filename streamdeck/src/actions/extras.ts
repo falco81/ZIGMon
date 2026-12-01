@@ -1,5 +1,5 @@
 /**
- * (1.4) The SDK side of the Light dial and the Room page keys: one view per dial or key, every event
+ * (1.3.6) The SDK side of the Light dial and the Room page keys: one view per dial or key, every event
  * handed to it, and their property inspectors' messages (ui/lightdial.html, ui/roompage.html).
  */
 import streamDeck, {

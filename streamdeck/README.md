@@ -26,7 +26,7 @@ and the administrator grants the functions one by one.
 
 1. In ZIGMon, as the administrator: **Settings → Messages → Stream Deck**.
 2. Switch on **Allow Stream Deck control**.
-3. Click **Download ZIGMon for Stream Deck 1.3.5**. Compare the SHA-256 shown there with the
+3. Click **Download ZIGMon for Stream Deck 1.3.6**. Compare the SHA-256 shown there with the
    file if you like (`Get-FileHash ZIGMon.streamDeckPlugin` in PowerShell).
 4. Double-click the downloaded `.streamDeckPlugin`. Stream Deck asks to install it; say yes.
    A **ZIGMon for Stream Deck** category appears in the actions list.
@@ -524,7 +524,7 @@ id, and opens nothing on its own: see `windows/README.md`, "Stream Deck windows"
 one small file of the app, `%LOCALAPPDATA%\ZIGMon Notifier\deck-open.json`, only while such a key is shown.
 Nothing is opened on the network for any of it. Without the app (or not on Windows) the key shows its alert.
 
-### Light Dial (1.4)
+### Light Dial (1.3.6)
 
 A Stream Deck + dial over **one light, a room's lights or a scene's lights**:
 
@@ -541,7 +541,7 @@ still switches it. A room's or a scene's lights are each done by **their own per
 *Dim* for brightness and colour temperature, *Switch* for on and off; the lights this deck may not
 touch are left alone. Rooms and scenes need an up-to-date ZIGMon (its hello says `group-dim`).
 
-### Room pages (1.4)
+### Room pages (1.3.6)
 
 The Stream Deck SDK does not let a plugin make pages or move keys; the only page it may switch to is a
 profile bundled with it, drawn beforehand in the Stream Deck app for one model of deck. So a room page
@@ -564,7 +564,7 @@ ZIGMon's **Rooms & heating**; a deck sees only what *See the house* allows. Goin
 ZIGMon nothing new: everything is in the catalogue already, and the new keys' states come down the
 one long poll every key shares.
 
-### Locks: state, battery and two presses to unlock (1.4)
+### Locks: state, battery and two presses to unlock (1.3.6)
 
 A Control key on a gateway's lock (a Yeelock) says **Locked**, **Unlocked**, **Jammed** (in red,
 when the lock says so) or **Unknown**, and its battery at the top right (red at 20 % or less).
@@ -572,7 +572,7 @@ when the lock says so) or **Unknown**, and its battery at the top right (red at 
 for the window, the second unlocks. ZIGMon checks it too - it unlocks only on the second press of
 the same deck within 2.5 s - and an older ZIGMon is sent nothing until the second press. **Lock**
 is one press. Unlocking needs the permission **Unlock locks** in ZIGMon (Settings → Messages →
-Stream Deck), on top of *Locks*, which then only locks; it is off until an administrator grants it (an installation that had *Locks* before 1.4 was granted it once, automatically, so its keys keep unlocking),
+Stream Deck), on top of *Locks*, which then only locks; it is off until an administrator grants it (an installation that had *Locks* before 1.3.6 was granted it once, automatically, so its keys keep unlocking),
 lock by lock or every lock. Every unlock is written into the events with the deck's name.
 
 ### What the keys tell you

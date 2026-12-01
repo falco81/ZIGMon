@@ -55,7 +55,7 @@ export const ACTIONS: { id: string; icon: string; accent: string; title: string;
   { id: "alerts", icon: "shieldAlert", accent: P.crit, title: "Alerts", line: "security" },
   { id: "energy", icon: "bolt", accent: P.warn, title: "Power", line: "& cost" },
   { id: "gateways", icon: "router", accent: P.ok, title: "Gateways", line: "health" },
-  // (1.4) a light, a room or a scene on a dial; the room page's keys
+  // (1.3.6) a light, a room or a scene on a dial; the room page's keys
   { id: "lightdial", icon: "dial", accent: P.warn, title: "Light Dial", line: "room · scene" },
   { id: "roompage", icon: "grid", accent: P.info, title: "Room Page", line: "every room" },
 ];

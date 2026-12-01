@@ -1,5 +1,5 @@
 /**
- * (1.4) The messages of the Light dial's and the Room page's property inspectors (ui/pi-extras.js):
+ * (1.3.6) The messages of the Light dial's and the Room page's property inspectors (ui/pi-extras.js):
  * the connection as every inspector shows it, and what may be picked - lights, rooms and scenes for a
  * dial, the rooms for a page. Connecting, pairing and the rest are the other inspectors' messages,
  * handled the same way (piapi.ts).

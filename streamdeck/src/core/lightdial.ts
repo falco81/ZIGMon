@@ -1,5 +1,5 @@
 /**
- * (1.4) The Light dial: a Stream Deck + dial over one light, a room's lights or a scene's.
+ * (1.3.6) The Light dial: a Stream Deck + dial over one light, a room's lights or a scene's.
  *
  *   turn          brightness (or the colour temperature, when the key is set so)
  *   push + turn   the other one: colour temperature while brightness is turned, and the other way
@@ -12,7 +12,7 @@
  * What is sent is the final value itself (set, not step), so a lost or slow answer never adds up.
  *
  * A light is set through its own item (set brightness / color_temp in its own units); a room or a
- * scene through ZIGMon 1.4's "dim" (brightness in %, colour temperature in K) and "lights" - each light
+ * scene through ZIGMon 5.63's "dim" (brightness in %, colour temperature in K) and "lights" - each light
  * by its own permission in ZIGMon. The strip says the name, the brightness, and for a scene the power
  * its devices draw (ZIGMon's power_w), for a room how many of its lights are on. A light that cannot be
  * dimmed says so, and its push still switches it.

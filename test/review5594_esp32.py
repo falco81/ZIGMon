@@ -341,7 +341,7 @@ try:
     loose = zigmon.Daemon.deck_default_caps()
     loose['locks'] = {'on': True, 'all': True, 'targets': [], 'hold': False}
     code, out = deck(loose, {'id': FRONT, 'action': 'unlock'})
-    # (for Stream Deck 1.4) "locks" alone locks; unlock needs "unlock" too, and two presses
+    # (for Stream Deck 1.3.6) "locks" alone locks; unlock needs "unlock" too, and two presses
     check(code == 403 and out.get('cap') == 'unlock', 'unlock without the capability "unlock": %s %r' % (code, out))
     loose['unlock'] = {'on': True, 'all': True, 'targets': [], 'hold': False}
     code, out = deck(loose, {'id': FRONT, 'action': 'unlock'})

@@ -195,7 +195,7 @@ export interface ControlModel {
   taken?: boolean;
   /** (1.3.4) A command is on its way (a lock answers in seconds): the key in this colour, saying this word. */
   busy?: { colour: string; word: string };
-  /** (1.4) A lock: its word (Locked, Unlocked, Jammed, Unknown), what goes beside it (the battery), and a jam in red. */
+  /** (1.3.6) A lock: its word (Locked, Unlocked, Jammed, Unknown), what goes beside it (the battery), and a jam in red. */
   word?: string;
   detail?: string;
   alarm?: boolean;
@@ -215,11 +215,11 @@ export function controlBody(m: ControlModel, o: ClassicOpts = {}): { body: strin
   const look = { ...l0, accent: busy?.colour ?? (m.alarm && m.online ? P.crit : undefined) ?? o.accent ?? l0.accent };
   const active = (m.on === true && m.online) || !!busy || (!!m.alarm && m.online);
   const word = busy ? busy.word : !m.online ? "Offline" : m.word ?? (m.on === true || m.on === false ? onOffWord(m.kind, m.on) : m.valueText || "—");
-  // a lock's "locked" / "unlocked" is already the word: not said twice - (1.4) its battery goes there
+  // a lock's "locked" / "unlocked" is already the word: not said twice - (1.3.6) its battery goes there
   const value = busy || !i.detail || !m.online || m.kind === "lock" ? "" : m.on !== null && m.valueText ? m.valueText : "";
   const off = !active && m.online ? o.offAccent : undefined;
   // (1.3.5) the glyph: the key's own icon when one is chosen (glyphs.ts), else its kind's
-  // (1.4) a lock's battery: at the top right, always (its own battery badge only when low)
+  // (1.3.6) a lock's battery: at the top right, always (its own battery badge only when low)
   const lockBat = m.kind === "lock" && !!m.detail && m.online && i.battery;
   let body = (i.icon ? tile(keyGlyph(look.icon, active), look.accent, active, 14, 14, 46, off) : "") + badges({ online: m.online, battery: lockBat ? null : m.battery, hold: m.hold, allowed: m.allowed, taken: m.taken }, i.battery);
   if (lockBat) body += lockBattery(m.detail!, m.hold || !m.allowed);
@@ -258,7 +258,7 @@ export function controlBody(m: ControlModel, o: ClassicOpts = {}): { body: strin
   return { body, glow: active ? look.accent : undefined, edge: off, ...(busy ? { dash: true } : {}) };
 }
 
-/** (1.4) A lock's battery at the top right: its glyph and the share, red when low (20 % or less); left of a hold or lock badge. */
+/** (1.3.6) A lock's battery at the top right: its glyph and the share, red when low (20 % or less); left of a hold or lock badge. */
 function lockBattery(pct: string, badge: boolean): string {
   const low = parseInt(pct, 10) <= 20;
   const c = low ? P.crit : P.dim;

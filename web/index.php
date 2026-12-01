@@ -7428,7 +7428,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-art{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--info-bg);color:var(--info);border:1px solid rgba(88,166,255,.35)}
   .espfw-ht{display:flex;flex-direction:column;min-width:0;flex:1 1 220px} .espfw-ht b{font-size:15.5px} .espfw-ht span{font-size:12.5px;color:var(--tx-dim)}
   .espfw-h .btn.cmd{padding:7px 14px;font-size:13px}
-  /* (5.62.4) an install request from a gateway's own page, waiting for an administrator: Send now / Ignore */
+  /* (5.63) an install request from a gateway's own page, waiting for an administrator: Send now / Ignore */
   .espreq{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:13px 16px;border-radius:12px;border:1px solid rgba(210,153,34,.45);background:linear-gradient(180deg,rgba(210,153,34,.10),transparent 80%),var(--panel2)}
   .espreq-ic{width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--warn-bg);color:var(--warn);border:1px solid rgba(210,153,34,.35)}
   .espreq-t{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 260px}
@@ -16962,7 +16962,7 @@ var ALERT_FOCUS = null;
 function alertFocusFromHash() {
   var m = String(location.hash || '').match(/^#alerts(?:\/([A-Za-z0-9_-]{1,32}))?$/);
   if (!m) return false;
-  // (5.62.4) #alerts/<id> names a standing alert (the desktop app's links) or a security alert (the Stream Deck's
+  // (5.63) #alerts/<id> names a standing alert (the desktop app's links) or a security alert (the Stream Deck's
   // Security alerts key): only a standing alert's id is taken here, the rest go to the security alerts' list
   var standing = ((STATE && STATE.status && STATE.status.alerts) || []).some(function (a) { return a && a.id === m[1]; });
   if (!m[1] || !standing) return false;
@@ -42352,7 +42352,7 @@ var DK_CAPS = {
   /* (5.59.4) the locks of the ESP32 gateways: off until granted, a long press by default -
      and always for what a lock names as sensitive (open, unlock), whatever is chosen here */
   locks: ['🔐', 'Locks', 'The locks of the ESP32 gateways: see them and lock them. Unlocking and opening need Unlock locks as well. Hold to confirm comes on for them; switch it off here if you want a press to act at once.', 'lock'],
-  /* (for Stream Deck 1.4) unlock and open need this too, off until granted: the key is pressed twice */
+  /* (for Stream Deck 1.3.6) unlock and open need this too, off until granted: the key is pressed twice */
   unlock: ['🔓', 'Unlock locks', 'Unlock and open the locks chosen here - needs Locks for them too (Locks alone only locks). '
     + 'The key asks for two presses within 1.5 s (the first shows “Press again to unlock”); ZIGMon itself '
     + 'unlocks only on the second, and writes each unlock into the events. Decks that had Locks before this '
@@ -43131,7 +43131,7 @@ function drawDeck() {
   host.appendChild(is);
   host.appendChild(el('p', 'note small dk-foot', 'Every command a deck sends is written into the events with its name, '
     + 'and goes through the same doors as a one-tap link. Revoked, a computer is refused at once; its decks show “revoked”.'));
-  /* (for Stream Deck 1.4) what the new keys need, in one place */
+  /* (for Stream Deck 1.3.6) what the new keys need, in one place */
   host.appendChild(el('p', 'note small dk-foot', 'A Light dial on a room or a scene dims each light by that light’s own '
     + 'permission (Dim for brightness and colour temperature, Switch for on and off). Room page keys show only what '
     + 'See the house allows. Unlocking needs Unlock locks as well as Locks, and two presses on the key.'));
@@ -46392,7 +46392,7 @@ function espGwBadges(g) {
   if (rf.job && !rf.job.done) out.push(['busy', 'Radio updating', 'Its radio firmware is being updated', 'radio']);
   else if (rf.update) out.push(['info', 'Radio ' + rf.update, 'Radio firmware ' + rf.update + ' is in the repository', 'radio']);
   if (g.enabled && !g.key_set) out.push(['warn', 'No key', 'No signing key is set for it', 'address']);
-  // (5.62.4) it asked for an image on its own page while install requests from gateways are not allowed: Send now / Ignore
+  // (5.63) it asked for an image on its own page while install requests from gateways are not allowed: Send now / Ignore
   if (g.req_pending) out.push(['warn', 'Asks for an image', 'It asks for ' + g.req_pending.words + ' - Send now or Ignore', g.req_pending.kind === 'fw' ? 'firmware' : 'radio']);
   if ((g.modules || []).some(function (m) { return m.restarting; })) out.push(['busy', 'Restarting', 'Restarting to switch a module', 'modules']);
   return out;
@@ -46828,7 +46828,7 @@ function espSheetDraw(fresh) {
     build(sec);
     body.appendChild(sec);
   };
-  // (5.62.4) a request from its own page waiting for an administrator: on top of its overview and of its section
+  // (5.63) a request from its own page waiting for an administrator: on top of its overview and of its section
   var rq = g.req_pending ? function (sec) { sec.appendChild(espReqNotice(Object.assign({gw: g.id, name: g.name}, g.req_pending))); } : function () {};
   add('overview', function (sec) { rq(sec); espShOverview(sec, g, badges); });
   add('firmware', function (sec) { if (g.req_pending && g.req_pending.kind === 'fw') rq(sec); espShFirmware(sec, g); });
@@ -47794,7 +47794,7 @@ function espRunOn(names, key, assumed) {
   show();
   return on;
 }
-/* (5.62.4) an install request a gateway asked on its own page, kept for an administrator because install requests from
+/* (5.63) an install request a gateway asked on its own page, kept for an administrator because install requests from
    gateways are not allowed: "<gateway> asks for <image> - Send now · Ignore". Send now runs what an allowed request runs
    (the same repository image, its SHA-256 checked); nothing is run without it. p: {gw, name, kind, words, at, until} */
 function espReqNotice(p) {
@@ -47849,7 +47849,7 @@ function drawEspFw() {
   up.onclick = function () { espFwUpdateDialog({}); };
   h.appendChild(up);
   box.appendChild(h);
-  // (5.62.4) the gateways' install requests waiting for an administrator, first
+  // (5.63) the gateways' install requests waiting for an administrator, first
   (fw.requests || []).forEach(function (p) { box.appendChild(espReqNotice(p)); });
   // what is going on now, live
   var live = (fw.batches || []).filter(function (b) { return !b.done || (!b.dismissed && b.ended && Date.now() / 1000 - b.ended < 600); });

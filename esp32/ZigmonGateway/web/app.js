@@ -342,7 +342,7 @@
     if (v === 'no_answer') {
       [kind, ic] = ['warn', 'alert'];
       head = [h('b', title + ' asked'), ' · ZIGMon has not answered'];
-      help = 'ZIGMon has not answered \u2014 it may be older than 5.62.4 or offline. Ask again once it is up, or install the image another way.';
+      help = 'ZIGMon has not answered \u2014 it may be older than 5.63 or offline. Ask again once it is up, or install the image another way.';
       btns = acts(again(), stop('Cancel'));
     } else if (v === 'awaiting_admin') {
       [kind, ic] = ['warn', 'lock'];
