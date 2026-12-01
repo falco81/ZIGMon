@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.65.0**
+Current version: **5.65.1**
+
+5.65.1 — the Gateways window opens; ZIGMon Notifier 1.6.1: the Zigbee map keeps what was moved, and moves several devices at once.
+
+- **Fix**: the Gateways window of ZIGMon Notifier said "ZIGMon cannot be reached just now - ZIGMon did not understand": the web front's relay keeps its own list of the windows it passes on, and gateways was not on it. It is now, and a test checks every window ZIGMon serves passes the relay.
+- **ZIGMon Notifier 1.6.1 - the map keeps what was moved** (fix): 1.6.0 let the mouse go before it noted the drop, and letting it go forgot the device held - so nothing moved was ever written, and the map opened laid out afresh. The drop is now settled first (also when the mouse is taken away mid-drag, Alt+Tab), several devices are written at once.
+- **ZIGMon Notifier 1.6.1 - several devices at once**: **Shift+drag** draws a box and picks every device in it (with what was picked before), **Ctrl+click** adds a device or takes it away, **Ctrl+A** picks all, **Esc** (or Let go) lets go. Dragging one of the picked devices moves the whole set; the devices below a moved one that were never put anywhere by hand go along with it, exactly where the map puts them next time - nothing jumps on the drop. The picked ones wear a blue ring; a badge at the top says how many.
 
 5.65.0 — ZIGMon Notifier 1.6.0: the Zigbee network as an interactive map, the gateways' own window, and every window in the tray; Stream Deck 1.3.9 opens them.
 

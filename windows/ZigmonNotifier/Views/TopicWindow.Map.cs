@@ -29,9 +29,14 @@ public partial class TopicWindow
             _mapViewSave.Stop();
             _app.SaveMapView(MapCanvas.Zoom, MapCanvas.CenterX, MapCanvas.CenterY);
         };
-        MapCanvas.NodeMoved += n => _app.SaveMapPlace(n.Id, n.X, n.Y);
+        MapCanvas.NodesMoved += moved => _app.SaveMapPlaces(moved);
         MapCanvas.ViewChanged += (_, _, _) => { _mapViewSave.Stop(); _mapViewSave.Start(); };
         MapCanvas.Picked += ShowPicked;
+        MapCanvas.SelectionChanged += n =>
+        {
+            MapSelText.Text = n == 1 ? "1 device picked" : n + " devices picked";
+            MapSelBadge.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
+        };
         // the last view, or (none yet) the whole network once it is there
         var m = _app.Settings.ZigbeeMap;
         if (m.ViewSet) { MapCanvas.SetView(m.Zoom, m.CenterX, m.CenterY); _mapFitted = true; }
@@ -86,14 +91,18 @@ public partial class TopicWindow
 
     private bool MapKeys(Key k)
     {
+        if (k == Key.A && Keyboard.Modifiers == ModifierKeys.Control) { MapCanvas.SelectAll(); return true; }
         switch (k)
         {
+            case Key.Escape: return MapCanvas.ClearSelection();
             case Key.OemPlus or Key.Add: MapCanvas.ZoomBy(1.3); return true;
             case Key.OemMinus or Key.Subtract: MapCanvas.ZoomBy(1 / 1.3); return true;
             case Key.D0 or Key.NumPad0: MapCanvas.FitAll(); return true;
             default: return false;
         }
     }
+
+    private void OnMapLetGo(object sender, RoutedEventArgs e) => MapCanvas.ClearSelection();
 
     private void OnMapZoomIn(object sender, RoutedEventArgs e) => MapCanvas.ZoomBy(1.3);
     private void OnMapZoomOut(object sender, RoutedEventArgs e) => MapCanvas.ZoomBy(1 / 1.3);

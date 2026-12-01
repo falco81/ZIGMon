@@ -202,4 +202,92 @@ public class MapAndGatewaysTests
         var pop = x.Descendants().Single(e => (string?)e.Attribute(System.Xml.Linq.XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml")) == "WindowsPopup");
         Assert.Equal(("Popup", "Left", "False"), (pop.Name.LocalName, (string?)pop.Attribute("Placement"), (string?)pop.Attribute("StaysOpen")));
     }
+
+    // ---- 1.6.1: a moved device kept for real; several picked and moved together ----
+
+    [Fact]
+    public void A_device_dropped_is_settled_before_the_mouse_is_let_go()
+    {
+        // 1.6.0 let the mouse go first: WPF raises LostMouseCapture at once, which forgot the device held, so a
+        // move was never written - the map opened as it was laid out every time
+        string src = File.ReadAllText(Path.Combine(ReleaseKeyTests.RepoRoot(), "windows", "ZigmonNotifier", "Views", "ZigbeeMapCanvas.cs"));
+        int up = src.IndexOf("protected override void OnMouseLeftButtonUp", StringComparison.Ordinal);
+        Assert.True(up > 0);
+        string body = src[up..src.IndexOf("private void Finish(", up, StringComparison.Ordinal)];
+        int fin = body.IndexOf("Finish(true);", StringComparison.Ordinal), rel = body.IndexOf("ReleaseMouseCapture();", StringComparison.Ordinal);
+        Assert.True(fin > 0 && rel > fin, "the drop is settled before the capture is let go");
+        Assert.Contains("NodesMoved?.Invoke(put)", src);
+        Assert.Contains("_app.SaveMapPlaces(moved)", File.ReadAllText(Path.Combine(ReleaseKeyTests.RepoRoot(), "windows", "ZigmonNotifier", "Views", "TopicWindow.Map.cs")));
+    }
+
+    [Fact]
+    public void Places_kept_are_what_the_map_opens_with()
+    {
+        var m = new ZigbeeMapSettings();
+        Assert.True(m.Keep(R1, 1234.56, -77.04));
+        Assert.True(m.Keep(T1, 5, 6));
+        Assert.False(m.Keep("not an id", 1, 1));
+        Assert.False(m.Keep(T2, double.NaN, 1));
+        Assert.Equal((1234.6, -77.0), (m.Places[R1].X, m.Places[R1].Y));
+        // through settings.json and back
+        var back = ZigbeeMapSettings.Sanitize(JsonSerializer.Deserialize<ZigbeeMapSettings>(JsonSerializer.Serialize(m)));
+        var (nodes, links) = ZigbeeMapModel.Build(Mesh());
+        ZigbeeMapModel.Layout(nodes, links, back.Places);
+        var r1 = nodes.Single(n => n.Id == R1);
+        Assert.Equal((1234.6, -77.0, true), (r1.X, r1.Y, r1.Pinned));
+        Assert.Equal((5.0, 6.0), (nodes.Single(n => n.Id == T1).X, nodes.Single(n => n.Id == T1).Y));
+    }
+
+    [Fact]
+    public void A_box_picks_the_devices_in_it()
+    {
+        var (nodes, links) = ZigbeeMapModel.Build(Mesh());
+        ZigbeeMapModel.Layout(nodes, links, null);
+        var r1 = nodes.Single(n => n.Id == R1);
+        var inBox = ZigbeeMapModel.Inside(nodes, r1.X + 1, r1.Y + 1, r1.X - 1, r1.Y - 1);   // corners either way round
+        Assert.Equal(new[] { R1 }, inBox.Select(n => n.Id));
+        Assert.Equal(nodes.Count, ZigbeeMapModel.Inside(nodes, -1e5, -1e5, 1e5, 1e5).Count);
+    }
+
+    [Fact]
+    public void Devices_below_go_along_and_land_where_the_layout_puts_them()
+    {
+        var (nodes, links) = ZigbeeMapModel.Build(Mesh());
+        ZigbeeMapModel.Layout(nodes, links, null);
+        var r1 = nodes.Single(n => n.Id == R1);
+        // R1 carries T1 and R2, and R2 carries T2
+        var along = ZigbeeMapModel.Followers(new[] { r1 }, nodes, links).Select(n => n.Id).OrderBy(x => x).ToList();
+        Assert.Equal(new[] { R2, T1, T2 }.OrderBy(x => x), along);
+        // a device put by hand stays, and so do the ones below it
+        nodes.Single(n => n.Id == R2).Pinned = true;
+        Assert.Equal(new[] { T1 }, ZigbeeMapModel.Followers(new[] { r1 }, nodes, links).Select(n => n.Id));
+        nodes.Single(n => n.Id == R2).Pinned = false;
+
+        // drag R1 by (+300, -40) with what goes along; keep only R1, as the canvas does; the layout puts the rest
+        // exactly where the drag left them - nothing jumps when it is dropped
+        var before = nodes.ToDictionary(n => n.Id, n => (n.X, n.Y));
+        foreach (var n in ZigbeeMapModel.Followers(new[] { r1 }, nodes, links).Append(r1)) { n.X += 300; n.Y -= 40; }
+        var dragged = nodes.ToDictionary(n => n.Id, n => (n.X, n.Y));
+        var m = new ZigbeeMapSettings();
+        m.Keep(R1, r1.X, r1.Y);
+        var (again, links2) = ZigbeeMapModel.Build(Mesh());
+        ZigbeeMapModel.Layout(again, links2, m.Places);
+        foreach (var n in again)
+        {
+            Assert.Equal(dragged[n.Id].X, n.X, 1);
+            Assert.Equal(dragged[n.Id].Y, n.Y, 1);
+        }
+        Assert.Equal(before[T3], dragged[T3]);   // a device not below it did not move
+    }
+
+    [Fact]
+    public void Several_picked_are_kept_in_one_write()
+    {
+        string ctl = File.ReadAllText(Path.Combine(ReleaseKeyTests.RepoRoot(), "windows", "ZigmonNotifier", "AppController.Deck.cs"));
+        int at = ctl.IndexOf("public void SaveMapPlaces(", StringComparison.Ordinal);
+        Assert.True(at > 0);
+        string body = ctl[at..ctl.IndexOf("public void SaveMapView", at, StringComparison.Ordinal)];
+        Assert.Equal(1, body.Split("Save();").Length - 1);
+        Assert.Contains("ZigbeeMap.Keep(", body);
+    }
 }

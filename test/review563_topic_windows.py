@@ -380,6 +380,14 @@ try:
           and "zigmon_relay('/api/notifier/topic/ack', 'POST'" in php, 'index.php relays do=topic and do=topic-ack')
     check(list(zigmon.Daemon.NOTIFIER_TOPICS) == ['security', 'openings', 'batteries', 'zigbee', 'power', 'heating'],
           'the topics the relay knows')
+    # (5.65.1) the relay's own list of names let "gateways" through to nobody: every topic ZIGMon serves
+    # must pass index.php's do=topic, or the window says "ZIGMon did not understand"
+    import re as _re
+    blk = php[php.index("if ($do === 'topic') {"):]
+    blk = blk[:blk.index('zigmon_relay(')]
+    let = set(_re.findall(r"'([a-z]+)'", blk.split('http_response_code')[0]))
+    want = set(zigmon.Daemon.NOTIFIER_TOPICS) | set(zigmon.Daemon.NOTIFIER_MORE_TOPICS)
+    check(want <= let, 'index.php turns away topics ZIGMon serves: %r' % sorted(want - let))
     check(not any('Traceback' in x for x in LOG), 'a traceback in the log')
 finally:
     try:

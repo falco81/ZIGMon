@@ -363,7 +363,7 @@ try:
 
     print('the relay')
     php = (HERE / 'web' / 'index.php').read_text()
-    check("'topic-switch'" in php and "'topic-hush'" in php and "['offline', 'alerts']" in php
+    check("'topic-switch'" in php and "'topic-hush'" in php and "['offline', 'alerts', 'gateways']" in php
           and "zigmon_relay('/api/notifier/topic/' . $road, 'POST'" in php, 'index.php relays the new roads')
     check('Switch from the app' in php and 'Hush alerts' in php and 'switch_devices' in php, 'the key dialog offers them')
     check(not any('Traceback' in x for x in LOG), 'a traceback in the log: %r' % [x for x in LOG if 'Traceback' in x][:1])

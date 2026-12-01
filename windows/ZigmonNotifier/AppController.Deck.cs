@@ -228,15 +228,13 @@ internal sealed partial class AppController
 
     // ---- (1.6.0) the Zigbee map: where each device was put, and the view -----------------------------------
 
-    /// <summary>A device dropped somewhere on the map: kept by its opaque id.</summary>
-    public void SaveMapPlace(string id, double x, double y)
+    /// <summary>Devices dropped somewhere on the map (one, or a whole set dragged together): kept by their opaque ids,
+    /// written once.</summary>
+    public void SaveMapPlaces(IEnumerable<MapNode> moved)
     {
-        if (!ZigbeeMapModel.IsNodeId(id) || !double.IsFinite(x) || !double.IsFinite(y)) return;
-        var places = Settings.ZigbeeMap.Places;
-        if (!places.ContainsKey(id) && places.Count >= ZigbeeMapSettings.MostPlaces) return;
-        places[id] = new MapPlace { X = Math.Round(Math.Clamp(x, -ZigbeeMapSettings.Far + 1, ZigbeeMapSettings.Far - 1), 1),
-                                    Y = Math.Round(Math.Clamp(y, -ZigbeeMapSettings.Far + 1, ZigbeeMapSettings.Far - 1), 1) };
-        Save();
+        bool any = false;
+        foreach (var n in moved) any |= Settings.ZigbeeMap.Keep(n.Id, n.X, n.Y);
+        if (any) Save();
     }
 
     /// <summary>The map's zoom and centre, kept for the next time it opens.</summary>

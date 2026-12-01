@@ -54,6 +54,16 @@ public sealed class ZigbeeMapSettings
     }
 
     private static bool Ok(double v) => double.IsFinite(v) && Math.Abs(v) < Far;
+
+    /// <summary>(1.6.1) A device put somewhere by hand, kept by its opaque id (clamped to the map, rounded); false when
+    /// the id is not one, the place is not a number, or the map already keeps as many places as it may.</summary>
+    public bool Keep(string id, double x, double y)
+    {
+        if (!ZigbeeMapModel.IsNodeId(id) || !double.IsFinite(x) || !double.IsFinite(y)) return false;
+        if (!Places.ContainsKey(id) && Places.Count >= MostPlaces) return false;
+        Places[id] = new MapPlace { X = Math.Round(Math.Clamp(x, -Far + 1, Far - 1), 1), Y = Math.Round(Math.Clamp(y, -Far + 1, Far - 1), 1) };
+        return true;
+    }
 }
 
 /// <summary>
@@ -201,6 +211,40 @@ public static class ZigbeeMapModel
                 at = up;
             }
         }
+    }
+
+    /// <summary>(1.6.1) The devices that go along when <paramref name="moving"/> are dragged: the ones below them that were
+    /// not put anywhere by hand - the same ones <see cref="Layout"/> moves with their moved parent, so nothing jumps
+    /// when they are dropped. A device put by hand stops the way down (it stays, and so do the ones below it).</summary>
+    public static List<MapNode> Followers(IReadOnlyCollection<MapNode> moving, IReadOnlyList<MapNode> nodes, IReadOnlyList<MapLink> links)
+    {
+        var going = moving.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+        var kids = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var g in links.GroupBy(l => l.From))
+        {
+            var to = g.First().To;
+            (kids.TryGetValue(to, out var l) ? l : kids[to] = new List<string>()).Add(g.Key);
+        }
+        var byId = new Dictionary<string, MapNode>(StringComparer.Ordinal);
+        foreach (var n in nodes) byId.TryAdd(n.Id, n);
+        var found = new List<MapNode>();
+        var seen = new HashSet<string>(going, StringComparer.Ordinal);
+        var todo = new Stack<string>(going);
+        while (todo.Count > 0)
+            foreach (var k in kids.GetValueOrDefault(todo.Pop()) ?? new())
+            {
+                if (!seen.Add(k) || !byId.TryGetValue(k, out var kn) || kn.Pinned) continue;
+                found.Add(kn);
+                todo.Push(k);
+            }
+        return found;
+    }
+
+    /// <summary>(1.6.1) The devices inside a rectangle of the map (corners in any order) - a box drawn with Shift.</summary>
+    public static List<MapNode> Inside(IEnumerable<MapNode> nodes, double x1, double y1, double x2, double y2)
+    {
+        double l = Math.Min(x1, x2), r = Math.Max(x1, x2), t = Math.Min(y1, y2), b = Math.Max(y1, y2);
+        return nodes.Where(n => n.X >= l && n.X <= r && n.Y >= t && n.Y <= b).ToList();
     }
 
     /// <summary>Devices fanned round (cx, cy) from angle <paramref name="from"/> over <paramref name="span"/>, ring after

@@ -1088,7 +1088,17 @@
                         </StackPanel>
                     </Border>
                     <TextBlock HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,16,12" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"
-                               Text="wheel: zoom · drag: move the map · drag a device: put it there (kept) · double-click: everything" IsHitTestVisible="False" />
+                               Text="wheel: zoom · drag: move the map · drag a device: put it there (kept) · Shift+drag: pick several · Ctrl+click: pick one more · double-click: everything" IsHitTestVisible="False" />
+                    <!-- (1.6.1) the devices picked together -->
+                    <Border x:Name="MapSelBadge" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,16,0,0" Padding="14,7,8,7" CornerRadius="16"
+                            BorderThickness="1" Background="#F2162233" BorderBrush="#996CB4FF" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Width="8" Height="8" Fill="#6CB4FF" VerticalAlignment="Center" Margin="0,0,9,0" />
+                            <TextBlock x:Name="MapSelText" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock Text="  ·  drag one to move them all  ·  Esc lets go" FontSize="12" Foreground="{StaticResource TextDimBrush}" VerticalAlignment="Center" />
+                            <Button Margin="10,0,0,0" Padding="9,2" FontSize="12" Content="Let go" Click="OnMapLetGo" Style="{StaticResource GhostButton}" />
+                        </StackPanel>
+                    </Border>
                 </Grid>
             </Border>
 
