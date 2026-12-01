@@ -27031,7 +27031,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                          'offline_at': None if online else self._ntf_int_ts(gone.get(dev['id'])),
                          'parent': self.deck_scrub(via.get('name'), 60) if via.get('name') else None,
                          'battery': int(round(b)) if isinstance(b, (int, float)) and not isinstance(b, bool) else None,
-                         'level': seen.get('level') if seen.get('level') in ('ok', 'warn', 'crit') else 'ok'})
+                         'level': seen.get('level') if seen.get('level') in ('ok', 'warn', 'crit') else 'ok',
+                         # (5.65, the app's network map) opaque ids - never an address - and the link to its parent
+                         'id': self.notifier_dev_id(dev['id']),
+                         'parent_id': self.notifier_dev_id(via['id']) if via.get('id') else None,
+                         'parent_role': {'coordinator': 'coordinator', 'router': 'router'}.get(
+                             str(via.get('type') or '').lower(), 'end') if via.get('id') else None,
+                         'link_lqi': int(via['lqi']) if isinstance(via.get('lqi'), (int, float))
+                                     and not isinstance(via.get('lqi'), bool) else None,
+                         'link': 'neighbour' if via.get('relation') == 'neighbour' else 'parent' if via.get('id') else None})
         rows.sort(key=lambda r: (r['online'], r['role'] != 'coordinator',
                                  r['lqi'] if r['lqi'] is not None else 999, r['name'].lower()))
         bridge = str((self.bridge or {}).get('state') or '')[:20] or None
@@ -27120,7 +27128,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # off on every key until an administrator grants it: switch (a metered socket or light on or off - every one, or
     # only the ones listed by their opaque ids) and hush (the alert notifications for a while, as the Stream Deck's
     # "alerts_mute" does). Granting one of them lets the key open the windows too (as topics.ack does).
-    NOTIFIER_MORE_TOPICS = ('offline', 'alerts')
+    NOTIFIER_MORE_TOPICS = ('offline', 'alerts', 'gateways')   # (5.65) the ESP32 gateways' health
     NOTIFIER_CONTROL_FLAGS = ('switch', 'hush')
     NOTIFIER_CONTROL_PLUGS_MOST = 200
     NOTIFIER_SWITCH_RATE_S, NOTIFIER_SWITCH_RATE_MIN = 4, 60
@@ -27140,6 +27148,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     def notifier_plug_id(name):
         """A socket's id in the app: opaque, from its name in ZIGMon - never an address."""
         return 'p' + hashlib.sha256(('plug:' + str(name or '')).encode('utf-8')).hexdigest()[:12]
+
+    @staticmethod
+    def notifier_dev_id(dev_id):
+        """(5.65) A Zigbee device's id in the app's network map: opaque, from ZIGMon's id - never its address."""
+        return 'z' + hashlib.sha256(('zdev:' + str(dev_id or '')).encode('utf-8')).hexdigest()[:12]
 
     def notifier_switch_candidates(self):
         """Every socket and light a key could be allowed to switch: the metered plugs that are not "measure only"."""
@@ -27351,6 +27364,51 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 if row and row.get('name'):
                     return self.deck_scrub(row['name'], 60) or None
         return None
+
+    def _ntf_topic_gateways(self):
+        """(5.65) The ESP32 gateways' health for the app's Gateways window (the Gateway health key's): each gateway's
+        level and why (esp_health), what carries it, its signal, firmware, uptime, memory, its EFR32 radio and modules.
+        A name and opaque ids only - never an address, a MAC or a host name."""
+        rooms = self._ntf_rooms()
+        now = time.time()
+        order = {'ok': 0, 'warn': 1, 'crit': 2}
+        rows = []
+        for r in self.esp_rows():
+            if r.get('enabled', True) is False:
+                continue
+            rt = self._esp_rt_of(r['id'])
+            try:
+                level, why = self.esp_health(r, rt, now)
+            except Exception:                                # noqa: BLE001
+                level, why = 'warn', 'not known'
+            hello = dict(r.get('hello') or {}, **(rt.get('hello') or {}))
+            states = rt.get('states') or {}
+            diag = (states.get('health.diag') or {}).get('attrs') or {}
+            mods = [m for m in (r.get('described') or {}).get('modules') or [] if isinstance(m, dict)]
+            on_mods = [self.deck_scrub(m.get('name') or m.get('id'), 30) for m in mods if m.get('enabled', True) is not False]
+            radio = (states.get('efr32radio.status') or {}).get('value')
+            heap = diag.get('heap_free')
+            room = r.get('room') or rooms.get(r['id'])
+            num = lambda v: int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+            last_ok = rt.get('last_ok')
+            rows.append({
+                'id': 'g' + hashlib.sha256(('esp:' + str(r['id'])).encode('utf-8')).hexdigest()[:12],
+                'name': self.deck_scrub(r.get('name') or 'Gateway', 60) or 'Gateway',
+                'room': self.deck_scrub(room, 60) if room else None,
+                'level': level if level in order else 'warn', 'why': self.deck_scrub(why, 60) or None,
+                'online': rt.get('online') is True,
+                'fw': self.deck_scrub(hello.get('fw'), 20) or None,
+                'board': self.deck_scrub(hello.get('board') or hello.get('model'), 30) or None,
+                'net': hello.get('net') if hello.get('net') in ('eth', 'wifi') else None,
+                'rssi': num(hello.get('rssi')), 'uptime_s': num(hello.get('uptime')),
+                'last_ok': self._ntf_int_ts(last_ok) if isinstance(last_ok, (int, float)) and last_ok > 0 else None,
+                'heap_kb': int(heap // 1024) if num(heap) is not None else None,
+                'radio': self.deck_scrub(radio, 24) if isinstance(radio, str) and radio else None,
+                'modules': [m for m in on_mods if m][:24],
+                'reconnects_1h': len([x for x in rt.get('drops') or [] if now - x < 3600])})
+        rows.sort(key=lambda g: (-order[g['level']], g['name'].lower()))
+        return {'gateways': rows[:self.NOTIFIER_TOPIC_ROWS], 'ok_n': sum(1 for g in rows if g['level'] == 'ok'),
+                'total': len(rows)}
 
     def _ntf_topic_offline(self):
         """Every device offline or gone quiet - the same as the tray's overview counts them - with how long it has been

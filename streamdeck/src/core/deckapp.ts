@@ -20,12 +20,14 @@
  */
 
 /** The topic windows of the app (windows/ZigmonNotifier.Core/Topics.cs TopicNames). */
-export const APP_TOPICS = ["security", "openings", "batteries", "zigbee", "power", "heating"] as const;
+export const APP_TOPICS = ["security", "openings", "batteries", "zigbee", "power", "heating", "zigbeemap", "gateways"] as const;
 export type AppTopic = (typeof APP_TOPICS)[number];
 
 export const APP_TOPIC_WORDS: Readonly<Record<AppTopic, string>> = {
   security: "Network security", openings: "Windows & doors", batteries: "Batteries", zigbee: "Zigbee network",
   power: "House power", heating: "Heating",
+  // (1.3.9, ZIGMon Notifier 1.6.0) the Zigbee network as a map, and the ESP32 gateways' own window
+  zigbeemap: "Zigbee map", gateways: "Gateways",
 };
 
 /** The informational keys that may open a topic window instead, and the window each opens unless chosen. */
@@ -33,10 +35,18 @@ export const APP_DEFAULT_TOPIC: Readonly<Record<string, AppTopic>> = {
   security: "security", openings: "openings", batteries: "batteries", zigbee: "zigbee", power: "power",
   heatgroup: "heating", away: "heating", status: "security", room: "heating", sms: "security",
   // the house keys: Security alerts, Power & cost, Gateway health
-  alerts: "security", energy: "power", gateways: "zigbee",
+  // (1.3.9) Gateway health opens the gateways' own window (1.3.8 opened the Zigbee network's)
+  alerts: "security", energy: "power", gateways: "gateways",
 };
 /** The keys whose window may be chosen (the others always open their own). */
-export const APP_TOPIC_CHOOSABLE = new Set(["status", "room", "sms"]);
+export const APP_TOPIC_CHOOSABLE = new Set(["status", "room", "sms", "zigbee"]);
+/** (1.3.9) What each choosable key may open: the Zigbee network its list or its map; the rest any of the six overviews. */
+export const APP_TOPIC_CHOICES: Readonly<Record<string, readonly AppTopic[]>> = {
+  zigbee: ["zigbee", "zigbeemap"],
+};
+export function topicChoices(kind: string): readonly AppTopic[] {
+  return APP_TOPIC_CHOICES[kind] ?? ["security", "openings", "batteries", "zigbee", "power", "heating"];
+}
 /** The TV keys that may open the TV's own remote in the app. */
 export const APP_TV_KINDS = new Set(["tvremote", "tvpower"]);
 
@@ -58,7 +68,7 @@ export function opensApp(kind: string): boolean {
 export function topicFor(kind: string, chosen?: unknown): AppTopic | null {
   const own = APP_DEFAULT_TOPIC[kind];
   if (!own) return null;
-  return APP_TOPIC_CHOOSABLE.has(kind) && isAppTopic(chosen) ? chosen : own;
+  return APP_TOPIC_CHOOSABLE.has(kind) && isAppTopic(chosen) && topicChoices(kind).includes(chosen) ? chosen : own;
 }
 
 export function topicUri(topic: AppTopic): string {

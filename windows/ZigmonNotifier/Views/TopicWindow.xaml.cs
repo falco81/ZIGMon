@@ -78,6 +78,20 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
         }
     }
 
+    private double _gatewayWidth = 420;
+
+    /// <summary>(1.6.0) The width of a gateway's card (two or three to a row when there is room, else one).</summary>
+    public double GatewayWidth
+    {
+        get => _gatewayWidth;
+        private set
+        {
+            if (Math.Abs(value - _gatewayWidth) < 0.5) return;
+            _gatewayWidth = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(GatewayWidth)));
+        }
+    }
+
     /// <summary>The width of a room's card (two to a row when there is room, else one).</summary>
     public double RoomWidth
     {
@@ -120,6 +134,9 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
         else if (topic == TopicNames.Power) { Width = 960; Height = 760; }
         else if (topic == TopicNames.Offline) { Width = 880; Height = 680; MinWidth = 520; }
         else if (topic == TopicNames.Alerts) { Width = 1000; Height = 720; }
+        else if (topic == TopicNames.Gateways) { Width = 980; Height = 720; }
+        else if (topic == TopicNames.ZigbeeMap) { Width = 1240; Height = 860; MinWidth = 640; MinHeight = 520; }
+        if (topic == TopicNames.ZigbeeMap) SetUpMap();
 
         _timer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TopicNames.RefreshEvery(topic) };
         _timer.Tick += (_, _) => { if (WindowState != WindowState.Minimized) _ = RefreshAsync(); };
@@ -276,6 +293,21 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
                 if (v.Rows.Count == 0) ShowEmpty(TopicIcons.Battery, "No device reports a battery", "Battery devices show here, the lowest first.");
                 break;
             }
+            case ZigbeeData d when Topic == TopicNames.ZigbeeMap:
+            {
+                var v = TopicViews.Zigbee(d, now);
+                Show(MapView, v.Stats, v.Summary);
+                DrawMap(d);
+                break;
+            }
+            case GatewaysData d:
+            {
+                var v = TopicViews.Gateways(d, now);
+                Show(GatewaysView, v.Stats, v.Summary);
+                GatewayList.ItemsSource = v.Cards;
+                if (v.Cards.Count == 0) ShowEmpty(TopicIcons.Mesh, "No ESP32 gateway in ZIGMon", "The gateways show here once one is added in ZIGMon (Settings → Devices → ESP32 gateways).");
+                break;
+            }
             case ZigbeeData d:
             {
                 var v = TopicViews.Zigbee(d, now);
@@ -343,7 +375,7 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
     }
 
     private IEnumerable<FrameworkElement> Views => new FrameworkElement[]
-        { SecurityView, OpeningsView, BatteriesView, ZigbeeView, PowerView, HeatingView, OfflineView, AlertsView };
+        { SecurityView, OpeningsView, BatteriesView, ZigbeeView, PowerView, HeatingView, OfflineView, AlertsView, GatewaysView, MapView };
 
     private void Show(FrameworkElement view, IReadOnlyList<TopicStat> stats, string summary)
     {
@@ -576,6 +608,9 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
         Grid.SetColumn(TimelineCard, narrow ? 0 : 2);
         Grid.SetRow(TimelineCard, narrow ? 2 : 1);
         TimelineCard.Margin = new Thickness(0, narrow ? 14 : 0, 0, 0);
+        // (1.6.0) the gateways' cards: as many to a row as fit at 380 px or more
+        int perRow = Math.Max(1, (int)((w + 14) / (380 + 14)));
+        GatewayWidth = Math.Floor((w + 14) / perRow - 14);
         // offline: narrow, the kind's chip goes and the times take less room
         WideRows = w >= 680;
         SideWidth = w >= 680 ? 190 : 140;
@@ -641,9 +676,10 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
             _ = RefreshAsync();
             e.Handled = true;
         }
+        else if (Topic == TopicNames.ZigbeeMap && Keyboard.FocusedElement is not TextBox && MapKeys(e.Key)) e.Handled = true;
         else if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
         {
-            var box = Topic == TopicNames.Batteries ? BattSearch : Topic == TopicNames.Offline ? OfflineSearch : null;
+            var box = Topic == TopicNames.Batteries ? BattSearch : Topic == TopicNames.Offline ? OfflineSearch : Topic == TopicNames.ZigbeeMap ? MapFind : null;
             if (box is not null)
             {
                 box.Focus();

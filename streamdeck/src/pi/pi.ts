@@ -12,7 +12,7 @@ import { BUSY_COLOUR, lookFor, readingAccent } from "../core/render.js";
 import { glyphSection, sceneShowSection, type GlyphPickerState } from "./icon-picker.js";
 import { chipValue, longMinutesOf } from "./pi-values.js";
 import { THEMES } from "../core/themes.js";
-import { APP_TOPIC_CHOOSABLE, APP_TOPIC_WORDS, APP_TOPICS, APP_TV_KINDS, opensApp, topicFor } from "../core/deckapp.js";
+import { APP_TOPIC_CHOOSABLE, APP_TOPIC_WORDS, APP_TV_KINDS, opensApp, topicChoices, topicFor } from "../core/deckapp.js";
 import { cleanRecipient, FIXED_ITEM, isExtraKind, isHouseKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type ExtraKind, type NewKind } from "../core/kinds.js";
 import { dialPushesFor, isTvKind, KEY_COLOUR, PAD_KEY, padPlacesFor, searchKeys, TV_GROUP_WORDS, TV_TITLES, tvKeyFor, type TvInfo, type TvKey, type TvKind } from "../core/tv.js";
 import { chosenOf, fold, parseSmsBook, searchBook, SMS_TO_MOST, toggled, typedNumber, type SmsBook } from "../core/smsbook.js";
@@ -1188,7 +1188,8 @@ function appPressChooser(): HTMLElement[] {
   wrap.append(same, open);
   const out: HTMLElement[] = [h("label", "f", ["A press of the key"]), wrap];
   if (app && APP_TOPIC_CHOOSABLE.has(KIND)) {
-    out.push(...chips("The window it opens", APP_TOPICS.map((t) => [t, APP_TOPIC_WORDS[t]] as [string, string]),
+    out.push(...chips(KIND === "zigbee" ? "What it opens" : "The window it opens",
+      topicChoices(KIND).map((t) => [t, KIND === "zigbee" ? (t === "zigbeemap" ? "Network map" : "Device list") : APP_TOPIC_WORDS[t]] as [string, string]),
       String(topicFor(KIND, settings.appTopic)), "appTopic"));
   }
   if (app) {

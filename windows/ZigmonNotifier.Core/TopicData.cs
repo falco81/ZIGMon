@@ -30,7 +30,22 @@ public sealed record BatteryDevice(string Name, string? Room, int Pct, string Ba
 public sealed record BatteriesData(IReadOnlyList<BatteryDevice> Devices, double Warn, double Crit);
 
 public sealed record ZigbeeDevice(string Name, string? Room, bool Online, string Role, int? Lqi, DateTimeOffset? LastSeen,
-    DateTimeOffset? OfflineAt, string? Parent, int? Battery, string Level);
+    DateTimeOffset? OfflineAt, string? Parent, int? Battery, string Level)
+{
+    /// <summary>(1.6.0, ZIGMon 5.65) Its opaque id ("z" and 12 hex) - the map keeps where it was put by it; null from an older ZIGMon.</summary>
+    public string? Id { get; init; }
+    /// <summary>The device it talks through (its parent, or for a router its best neighbour): its id, its role, the link's quality.</summary>
+    public string? ParentId { get; init; }
+    public string? ParentRole { get; init; }
+    public int? LinkLqi { get; init; }
+    /// <summary>"parent" or "neighbour" (two routers).</summary>
+    public string? Link { get; init; }
+}
+
+/// <summary>(1.6.0, ZIGMon 5.65) One ESP32 gateway's health, for the Gateways window. A name and an opaque id - never an address.</summary>
+public sealed record GatewayInfo(string Id, string Name, string? Room, string Level, string? Why, bool Online, string? Fw, string? Board,
+    string? Net, int? Rssi, long? UptimeS, DateTimeOffset? LastOk, int? HeapKb, string? Radio, IReadOnlyList<string> Modules, int Reconnects);
+public sealed record GatewaysData(IReadOnlyList<GatewayInfo> Gateways, int OkN, int Total);
 public sealed record ZigbeeData(IReadOnlyList<ZigbeeDevice> Devices, bool Broker, string? Bridge);
 
 public sealed record PowerPlug(string Name, string? Room, string Kind, double? W, bool On, bool Online, double? TodayKwh)
@@ -126,6 +141,8 @@ public static partial class ProtocolParser
             TopicNames.Openings => OpeningsOf(root),
             TopicNames.Batteries => BatteriesOf(root),
             TopicNames.Zigbee => ZigbeeOf(root),
+            TopicNames.ZigbeeMap => ZigbeeOf(root),     // (1.6.0) the map draws the Zigbee network's answer
+            TopicNames.Gateways => GatewaysOf(root),
             TopicNames.Power => PowerOf(root),
             TopicNames.Offline => OfflineOf(root),
             TopicNames.Alerts => AlertsOf(root),
@@ -221,9 +238,17 @@ public static partial class ProtocolParser
         {
             if (d.ValueKind != JsonValueKind.Object) continue;
             int? lqi = Int(d, "lqi") is { } l ? Math.Clamp(l, 0, 255) : null;
+            string? id = MapId(d, "id", 'z'), pid = MapId(d, "parent_id", 'z');
             list.Add(new ZigbeeDevice(Str(d, "name", NameMax) is { Length: > 0 } n ? n : "Device", Opt(d, "room", RoomMax), Bool(d, "online") == true,
                 OneOf(d, "role", "end", "end", "router", "coordinator"), lqi, Time(d, "last_seen"), Time(d, "offline_at"), Opt(d, "parent", NameMax),
-                BatteryOf(d), OneOf(d, "level", "ok", "ok", "warn", "crit")));
+                BatteryOf(d), OneOf(d, "level", "ok", "ok", "warn", "crit"))
+            {
+                Id = id,
+                ParentId = pid is not null && pid != id ? pid : null,
+                ParentRole = pid is null ? null : OneOf(d, "parent_role", "end", "end", "router", "coordinator"),
+                LinkLqi = pid is not null && Int(d, "link_lqi") is { } ll ? Math.Clamp(ll, 0, 255) : null,
+                Link = pid is null ? null : OneOf(d, "link", "parent", "parent", "neighbour"),
+            });
         }
         bool broker = false;
         string? bridge = null;
@@ -233,6 +258,37 @@ public static partial class ProtocolParser
             bridge = Opt(g, "bridge", 20);
         }
         return new ZigbeeData(list, broker, bridge);
+    }
+
+    /// <summary>(1.6.0) An opaque id: the letter and 12 lowercase hex, else null.</summary>
+    internal static string? MapId(JsonElement d, string name, char letter)
+    {
+        string? s = d.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        return s is { Length: 13 } && s[0] == letter && s[1..].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ? s : null;
+    }
+
+    private static GatewaysData GatewaysOf(JsonElement r)
+    {
+        var list = new List<GatewayInfo>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var g in Rows(r, "gateways"))
+        {
+            if (g.ValueKind != JsonValueKind.Object || MapId(g, "id", 'g') is not { } id || !seen.Add(id)) continue;
+            var mods = new List<string>();
+            if (g.TryGetProperty("modules", out var ms) && ms.ValueKind == JsonValueKind.Array)
+                foreach (var m in ms.EnumerateArray())
+                    if (mods.Count < 24 && m.ValueKind == JsonValueKind.String && SafeText.Clean(m.GetString(), 40) is { Length: > 0 } mm) mods.Add(mm);
+            long? up = g.TryGetProperty("uptime_s", out var u) && u.ValueKind == JsonValueKind.Number && u.TryGetInt64(out long ul) && ul >= 0 && ul < 100L * 365 * 86400 ? ul : null;
+            list.Add(new GatewayInfo(id, Str(g, "name", NameMax) is { Length: > 0 } n ? n : "Gateway", Opt(g, "room", RoomMax),
+                OneOf(g, "level", "warn", "ok", "warn", "crit"), Opt(g, "why", 60), Bool(g, "online") == true, Opt(g, "fw", 20), Opt(g, "board", 30),
+                OneOf(g, "net", "", "", "eth", "wifi") is { Length: > 0 } net ? net : null,
+                Int(g, "rssi") is { } rs && rs is > -127 and < 20 ? rs : null, up, Time(g, "last_ok"),
+                Int(g, "heap_kb") is { } hk && hk is >= 0 and < 1_000_000 ? hk : null, Opt(g, "radio", 24), mods,
+                Int(g, "reconnects_1h") is { } rc ? Math.Clamp(rc, 0, 10_000) : 0));
+            if (list.Count >= 300) break;
+        }
+        int total = Int(r, "total") is { } t && t >= list.Count && t < 10_000 ? t : list.Count;
+        return new GatewaysData(list, Math.Clamp(Int(r, "ok_n") ?? list.Count(x => x.Level == "ok"), 0, total), total);
     }
 
     private static IReadOnlyList<PowerPoint> Points(JsonElement r, string name, int most)
@@ -295,7 +351,7 @@ public sealed partial class ZigmonClient
     public async Task<TopicSnapshot> GetTopicAsync(string topic, CancellationToken cancellationToken)
     {
         if (!TopicNames.IsTopic(topic)) throw new ArgumentOutOfRangeException(nameof(topic));
-        using var doc = await GetAsync(Address.Endpoint("topic", "name=" + topic), RequestTimeout, cancellationToken).ConfigureAwait(false);
+        using var doc = await GetAsync(Address.Endpoint("topic", "name=" + TopicNames.FetchName(topic)), RequestTimeout, cancellationToken).ConfigureAwait(false);
         return ProtocolParser.Topic(topic, doc.RootElement);
     }
 

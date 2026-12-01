@@ -26,6 +26,8 @@ public sealed record ControlPermissions(bool Switch, bool Hush)
 {
     public static readonly ControlPermissions None = new(false, false);
     public bool Offered { get; init; }
+    /// <summary>(1.6.0) The windows of the app's own this ZIGMon has (hello.controls.topics: offline, alerts, gateways ...).</summary>
+    public IReadOnlyList<string> Topics { get; init; } = Array.Empty<string>();
 }
 
 public sealed record OfflineDevice(string Name, string? Room, string Kind, DateTimeOffset? LastSeen, DateTimeOffset? OfflineAt, string? Via,
@@ -43,7 +45,11 @@ public static partial class ProtocolParser
     private static ControlPermissions ControlPerms(JsonElement root)
     {
         if (!root.TryGetProperty("controls", out var o) || o.ValueKind != JsonValueKind.Object) return ControlPermissions.None;
-        return new ControlPermissions(Bool(o, "switch") == true, Bool(o, "hush") == true) { Offered = true };
+        var topics = new List<string>();
+        if (o.TryGetProperty("topics", out var tl) && tl.ValueKind == JsonValueKind.Array)
+            foreach (var x in tl.EnumerateArray())
+                if (x.ValueKind == JsonValueKind.String && x.GetString() is { } s && TopicNames.IsTopic(s) && !topics.Contains(s) && topics.Count < 32) topics.Add(s);
+        return new ControlPermissions(Bool(o, "switch") == true, Bool(o, "hush") == true) { Offered = true, Topics = topics };
     }
 
     /// <summary>hello.controls, read on its own.</summary>
@@ -148,7 +154,7 @@ public static class NativeViews
         if (!topics.Offered)
             return new LockedView("This ZIGMon is too old for the " + title + " window",
                 "The windows of the app need ZIGMon 5.63 or newer - update ZIGMon, and this window fills in by itself.", "", "");
-        if (TopicNames.IsAppOnly(topic) && !controls.Offered)
+        if (TopicNames.IsAppOnly(topic) && (!controls.Offered || TopicNames.NeedsListed(topic) && !controls.Topics.Contains(topic)))
             return new LockedView("This ZIGMon has no " + title + " window yet",
                 "It comes with the ZIGMon this app was shipped with - update ZIGMon, and this window fills in by itself.", "", "");
         if (!topics.View)

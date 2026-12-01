@@ -708,7 +708,7 @@ public class RemoteSettingsTests
         var idle = new UpdateStatus(UpdateState.Idle, "");
         Assert.DoesNotContain(TrayMenuRow.Remote, TrayMenuModel.Rows(true, true, idle));
         var rows = TrayMenuModel.Rows(true, true, idle, remoteOffered: true);
-        Assert.Equal(rows.ToList().IndexOf(TrayMenuRow.Contacts) + 1, rows.ToList().IndexOf(TrayMenuRow.Remote));
+        Assert.Equal(rows.ToList().IndexOf(TrayMenuRow.Contacts) + 2, rows.ToList().IndexOf(TrayMenuRow.Remote)); // (1.6.0) Windows › between them
         Assert.DoesNotContain(TrayMenuRow.Remote, TrayMenuModel.Rows(false, false, idle, remoteOffered: true));
         Assert.True(SettingsSections.IsKnown(SettingsSections.Remote));
     }

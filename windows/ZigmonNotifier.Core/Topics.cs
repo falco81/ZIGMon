@@ -27,12 +27,20 @@ public static class TopicNames
     public const string Security = "security", Openings = "openings", Batteries = "batteries", Zigbee = "zigbee",
         Power = "power", Heating = "heating",
         // the tray's at-a-glance rows open these two as well (ZIGMon's "controls" in hello says it has them)
-        Offline = "offline", Alerts = "alerts";
+        Offline = "offline", Alerts = "alerts",
+        // (1.6.0) the ESP32 gateways' health (the Gateway health key's own window), and the Zigbee network as a map
+        Gateways = "gateways", ZigbeeMap = "zigbeemap";
 
-    public static readonly IReadOnlyList<string> All = new[] { Security, Openings, Batteries, Zigbee, Power, Heating, Offline, Alerts };
+    public static readonly IReadOnlyList<string> All = new[] { Security, Openings, Batteries, Zigbee, ZigbeeMap, Power, Heating, Offline, Alerts, Gateways };
 
     /// <summary>The windows only the app opens (not a 5.63 ZIGMon's): asked only when hello.controls says ZIGMon has them.</summary>
-    public static bool IsAppOnly(string topic) => topic is Offline or Alerts;
+    public static bool IsAppOnly(string topic) => topic is Offline or Alerts or Gateways;
+
+    /// <summary>(1.6.0) Asked of ZIGMon only when hello.controls.topics names it (ZIGMon 5.65): the Gateways window.</summary>
+    public static bool NeedsListed(string topic) => topic is Gateways;
+
+    /// <summary>(1.6.0) The topic ZIGMon is asked for a window: the map draws the Zigbee network's own answer.</summary>
+    public static string FetchName(string topic) => topic == ZigbeeMap ? Zigbee : topic;
 
     public static bool IsTopic(string? s) => s is not null && All.Contains(s, StringComparer.Ordinal);
 
@@ -46,6 +54,8 @@ public static class TopicNames
         Heating => "Heating",
         Offline => "Offline devices",
         Alerts => "Alerts",
+        Gateways => "Gateways",
+        ZigbeeMap => "Zigbee map",
         _ => "ZIGMon",
     };
 
@@ -68,6 +78,7 @@ public static class TopicNames
         Heating => TimeSpan.FromSeconds(15),
         Offline => TimeSpan.FromSeconds(15),
         Alerts => TimeSpan.FromSeconds(10),
+        Gateways => TimeSpan.FromSeconds(10),
         _ => TimeSpan.FromSeconds(30),
     };
 }
@@ -360,6 +371,8 @@ public static class TopicIcons
         TopicNames.Heating => Flame,
         TopicNames.Offline => Unplugged,
         TopicNames.Alerts => Bell,
+        TopicNames.ZigbeeMap => Mesh,
+        TopicNames.Gateways => Gateway,
         _ => Tv,
     };
 
@@ -373,6 +386,8 @@ public static class TopicIcons
         TopicNames.Heating => Palette.Warn,
         TopicNames.Offline => Palette.Crit,
         TopicNames.Alerts => Palette.Crit,
+        TopicNames.ZigbeeMap => Palette.Info,
+        TopicNames.Gateways => Palette.Ok,
         _ => Palette.Info,
     };
 }

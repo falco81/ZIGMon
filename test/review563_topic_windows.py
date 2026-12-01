@@ -107,6 +107,18 @@ report('Okno loznice', {'contact': True, 'battery': 90, 'linkquality': 150})
 report('Zasuvka chodba', {'state': 'ON', 'linkquality': 200})
 d.set_availability(BULB, 'online', 'Zarovka')
 d.set_availability(BULB, 'offline', 'Zarovka')
+# (5.65) the network map: the thermometer talks through the hall socket (a router), the socket through the coordinator
+d.parents = {TEMP: {'parent': ROUTER, 'parent_type': 'Router', 'lqi': 77, 'ts': int(time.time())},
+             ROUTER: {'parent': 'gw:coordinator', 'parent_type': 'Coordinator', 'lqi': 201, 'ts': int(time.time()),
+                      'relation': 'neighbour'}}
+# (5.65) an ESP32 gateway for the Gateways window: online, on Wi-Fi, weak signal (its address and MAC must never show)
+d.store.set_meta('esp_gateways', json.dumps([{'id': 'a1b2c3d4e5f6', 'name': 'Hall gateway', 'host': '192.0.2.44',
+    'hello': {'fw': '1.3.4', 'board': 'slzb-06mg26u', 'net': 'wifi', 'rssi': -84, 'uptime': 7200, 'mac_tail': 'e5:f6',
+              'hostname': 'zgw-hall'}, 'described': {'modules': [{'id': 'efr32radio', 'name': 'EFR32 radio'},
+                                                                 {'id': 'wifisniff', 'name': 'Wi-Fi sniffer', 'enabled': False}]}}]))
+rt = d._esp_rt_of('a1b2c3d4e5f6')
+rt.update({'online': True, 'last_ok': time.time(), 'states': {'health.diag': {'attrs': {'heap_free': 180000}},
+                                                              'efr32radio.status': {'value': 'running'}}})
 d.store.set_meta('rooms', json.dumps([{'id': LIVING, 'name': 'Obývák'}, {'id': BED, 'name': 'Ložnice'}]))
 d.store.set_meta('room_of', json.dumps({BULB: LIVING, DOOR: LIVING, TEMP: BED, WIN: BED, 'Zasuvka': BED}))
 d.store.set_meta('heating', json.dumps({'enabled': True, 'rooms': {
@@ -271,6 +283,30 @@ try:
     onl = [x for x in z['devices'] if x['online']]
     check([x['lqi'] for x in onl] == sorted(x['lqi'] for x in onl), 'then weakest first: %r' % onl)
     check(any(x['role'] == 'router' for x in z['devices']), 'a router: %r' % z['devices'])
+    # (5.65) the map's ids and links: opaque, the thermometer to the socket, the socket to the coordinator
+    byname = {x['name']: x for x in z['devices']}
+    check(all(re.match(r'^z[0-9a-f]{12}$', x.get('id') or '') for x in z['devices'])
+          and len({x['id'] for x in z['devices']}) == len(z['devices']), 'the map ids: %r' % z['devices'])
+    tm, so = byname.get('Teplomer') or {}, byname.get('Zasuvka chodba') or {}
+    check(tm.get('parent_id') == so.get('id') and tm.get('parent_role') == 'router' and tm.get('link_lqi') == 77
+          and tm.get('link') == 'parent', 'the thermometer\'s link: %r' % tm)
+    check(re.match(r'^z[0-9a-f]{12}$', so.get('parent_id') or '') and so.get('parent_role') == 'coordinator'
+          and so.get('link') == 'neighbour' and so.get('link_lqi') == 201, 'the socket\'s link: %r' % so)
+    check((byname.get('Okno loznice') or {}).get('parent_id') is None, 'no scan, no link: %r' % byname.get('Okno loznice'))
+    check(TEMP not in json.dumps(z) and ROUTER not in json.dumps(z), 'an address in the map: %r' % z)
+
+    # (5.65) the Gateways window: a name, its health and the rest - never its address, MAC or host name
+    code, gw = call('/api/notifier/topic/gateways', key=KEY)
+    check(code == 200 and gw.get('ok') is True and gw.get('total') == 1, 'the gateways topic: %s %r' % (code, gw))
+    g = (gw.get('gateways') or [{}])[0]
+    check(g.get('name') == 'Hall gateway' and g.get('level') == 'warn' and g.get('why') == 'weak Wi-Fi' and g.get('online') is True
+          and g.get('fw') == '1.3.4' and g.get('net') == 'wifi' and g.get('rssi') == -84 and g.get('heap_kb') == 175
+          and g.get('radio') == 'running' and g.get('modules') == ['EFR32 radio'] and re.match(r'^g[0-9a-f]{12}$', g.get('id') or ''),
+          'the gateway: %r' % g)
+    raw = json.dumps(gw)
+    check(not any(s in raw for s in ('192.0.2.44', 'e5:f6', 'zgw-hall', 'a1b2c3d4e5f6')), 'the gateway leaks: %s' % raw)
+    code, out = call('/api/notifier/hello', key=KEY)
+    check('gateways' in ((out.get('controls') or {}).get('topics') or []), 'hello names the gateways window: %r' % out.get('controls'))
 
     pw = got['power']
     check(pw['total'] == 1835.5 and pw['plugs'][0]['name'] == 'Zasuvka' and pw['plugs'][0]['w'] == 1835.5,

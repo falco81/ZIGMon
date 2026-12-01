@@ -48,6 +48,14 @@ public sealed record BatteriesView(IReadOnlyList<TopicStat> Stats, IReadOnlyList
 public sealed record ZigbeeRow(string Name, string Sub, string Role, bool Online, int? Lqi, double Fraction, int Bars, string Tone, string State);
 public sealed record ZigbeeView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<ZigbeeRow> Rows, string Summary);
 
+/// <summary>(1.6.0) One gateway's card: its name and the line under it, its state in a word and why, and its facts.</summary>
+public sealed record GatewayCard(string Id, string Name, string Sub, string Tone, string StateWord, string Why, string Link, int Bars,
+    string Uptime, string Seen, string Memory, string Radio, string RadioTone, string Modules, string Reconnects)
+{
+    public bool HasWhy => Why.Length > 0;
+}
+public sealed record GatewaysView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<GatewayCard> Cards, string Summary);
+
 public sealed record PlugRow(string Name, string Room, string Kind, string Watts, double Fraction, string Share, bool On, string Tone)
 {
     /// <summary>Its id for switching (null: ZIGMon gave none), whether this computer may switch it, and why not.</summary>
@@ -256,6 +264,60 @@ public static class TopicViews
         };
         string summary = off > 0 ? TopicFormat.Count(off, "device offline", "devices offline") + " · " + on + " online" : on + " devices, all online";
         return new ZigbeeView(stats, rows, summary);
+    }
+
+    // ---- (1.6.0) the ESP32 gateways ----------------------------------------------------------------------
+
+    /// <summary>Wi-Fi bars (0..4) of a signal in dBm.</summary>
+    public static int RssiBars(int? rssi) => rssi switch { null => 0, >= -55 => 4, >= -67 => 3, >= -75 => 2, >= -85 => 1, _ => 0 };
+
+    public static GatewaysView Gateways(GatewaysData d, DateTimeOffset now)
+    {
+        static int Rank(string level) => level switch { "crit" => 0, "warn" => 1, _ => 2 };
+        var cards = d.Gateways
+            .OrderBy(g => Rank(g.Level)).ThenBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(g =>
+            {
+                string tone = g.Level == "crit" ? Tones.Crit : g.Level == "warn" ? Tones.Warn : Tones.Ok;
+                string word = g.Level == "crit" ? "Needs attention" : g.Level == "warn" ? "Check" : "All fine";
+                var sub = new List<string>();
+                if (g.Room is { } r) sub.Add(r);
+                if (g.Board is { } b) sub.Add(b);
+                if (g.Fw is { } f) sub.Add("firmware " + f);
+                string link = g.Net == "eth" ? "Ethernet" : g.Net == "wifi" ? "Wi-Fi" + (g.Rssi is { } rs ? " " + rs.ToString(Inv) + " dBm" : "") : "—";
+                string radio = g.Radio switch
+                {
+                    null => "—",
+                    "running" => "running",
+                    "no_answer" => "not answering",
+                    "bootloader" => "in its bootloader",
+                    { } x => x.Replace('_', ' '),
+                };
+                string radioTone = g.Radio switch { null => Tones.Muted, "running" => Tones.Ok, "no_answer" or "bootloader" => Tones.Crit, _ => Tones.Warn };
+                return new GatewayCard(g.Id, g.Name, string.Join(" · ", sub), g.Online ? tone : Tones.Crit, g.Online ? word : "Offline",
+                    g.Why ?? "", link, g.Net == "eth" ? 4 : RssiBars(g.Rssi),
+                    g.UptimeS is { } u ? "up " + TopicFormat.Duration(TimeSpan.FromSeconds(u)) : "—",
+                    g.LastOk is { } lo ? TimeText.Ago(lo, now) : "not reached yet",
+                    g.HeapKb is { } hk ? hk.ToString(Inv) + " KB free" : "—", radio, radioTone,
+                    g.Modules.Count > 0 ? string.Join(" · ", g.Modules) : "no modules",
+                    g.Reconnects > 0 ? TopicFormat.Count(g.Reconnects, "reconnect", "reconnects") + " in the last hour" : "");
+            })
+            .ToList();
+        int off = d.Gateways.Count(g => !g.Online), bad = d.Gateways.Count(g => g.Level != "ok");
+        var weakest = d.Gateways.Where(g => g.Online && g.Net == "wifi" && g.Rssi is not null).OrderBy(g => g.Rssi).FirstOrDefault();
+        var stats = new List<TopicStat>
+        {
+            new("All fine", d.OkN.ToString(Inv) + " / " + d.Total.ToString(Inv), d.OkN == d.Total ? Tones.Ok : Tones.Warn, d.Total == 0 ? "no gateway yet" : "gateways"),
+            new("Offline", off.ToString(Inv), off > 0 ? Tones.Crit : Tones.Ok, off > 0 ? d.Gateways.First(g => !g.Online).Name : "every gateway answers"),
+            new("To check", bad.ToString(Inv), bad > 0 ? Tones.Warn : Tones.Ok,
+                bad > 0 && cards.FirstOrDefault(c => c.HasWhy) is { } w ? w.Name + " · " + w.Why : "nothing to look at"),
+            new("Weakest Wi-Fi", weakest?.Rssi is { } wr ? wr.ToString(Inv) + " dBm" : "—",
+                weakest is null ? Tones.Muted : RssiBars(weakest.Rssi) <= 1 ? Tones.Warn : Tones.Ok, weakest?.Name ?? "none on Wi-Fi"),
+        };
+        string summary = d.Total == 0 ? "No ESP32 gateway in ZIGMon"
+            : bad == 0 ? TopicFormat.Count(d.Total, "gateway", "gateways") + ", all fine"
+            : TopicFormat.Count(bad, "gateway to check", "gateways to check") + " of " + d.Total;
+        return new GatewaysView(stats, cards, summary);
     }
 
     // ---- power -----------------------------------------------------------------------------------------
