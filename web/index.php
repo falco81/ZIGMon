@@ -12511,7 +12511,7 @@ function renderTabInner(name, st, cardsSig, minute, unlocked, devCardsSig) {
           // every second AND never reached updateRuleReadings, which is the
           // one place that keeps the countdown, so it was never drawn at all
           c.is_waiting = r.waiting_s !== undefined && r.waiting_s !== null;
-          delete c.reading; delete c.holds; delete c.waiting_s; delete c.paused_by_hand; return c;
+          delete c.reading; delete c.holds; delete c.waiting_s; delete c.paused_by_hand; delete c.sensor_clears; return c;
         });
         if (!RULES.dirty && !editorBusy('rules-list') && sigChanged('rules', [rulesStill, names, targets, unlocked, (st.editor_groups || {}).rules])) renderRules(st);
         else updateRuleReadings(st);
@@ -24865,6 +24865,8 @@ function updateRuleReadings(st) {
     }
     // (5.63) switched off by hand while it held: it switches nothing on until its next trigger
     if (r.paused_by_hand) html += ' <span class="rule-paused">&middot; paused: switched off by hand, waits for the next trigger</span>';
+    // (after 5.63) its motion sensor's own hold time, as the device says it or as it was learned
+    if (r.sensor_clears) html += ' <span class="rule-paused">&middot; ' + esc(r.sensor_clears) + '</span>';
     if (spot.innerHTML !== html) spot.innerHTML = html;
   });
 }

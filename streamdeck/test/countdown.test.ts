@@ -362,3 +362,52 @@ describe("1.3.6 the size rows: what a key really draws", () => {
     assert.deepEqual([...missing], []);
   });
 });
+
+describe("after ZIGMon 5.63: a motion sensor's own hold, as an estimate", () => {
+  const SENSOR = (left: number, total = 60, wait = 0) => ({ off_due: NOW() + left, off_total: total, off_by: "sensor", off_est: true, off_held_wait: wait });
+
+  it("countdownOf / countdownText: an estimate says so (≈), run out it is held; a held light with no wait has no time", () => {
+    const now = 1000;
+    const a = { off_due: 1042, off_total: 60, off_by: "sensor", off_est: true, off_held_wait: 0 };
+    const cd = countdownOf({ on: true, attrs: a }, now)!;
+    assert.deepEqual(cd, { due: 1042, total: 60, by: "sensor", est: true });
+    assert.equal(countdownText(cd, now), "≈0:42");
+    assert.equal(frameFraction(cd, now), 42 / 60);
+    // the sensor late (somebody still there): held, for its rule's own wait
+    assert.deepEqual(countdownOf({ on: true, attrs: a }, 1043), { held: true, wait: 0 });
+    assert.deepEqual(countdownOf({ on: true, attrs: { ...a, off_held_wait: 15 } }, 1043), { held: true, wait: 15 });
+    assert.equal(countdownText({ held: true, wait: 0 }, now), "", "no frozen 0:00");
+    assert.equal(countdownText({ held: true, wait: 15 }, now), "0:15");
+    // what a plugin 1.3.6 reads of it (off_due, off_total alone): a countdown all the same
+    const { off_est: _e, off_held_wait: _w, ...old } = a;
+    assert.deepEqual(countdownOf({ on: true, attrs: old }, now), { due: 1042, total: 60, by: "sensor" });
+    // a total of nothing (any ZIGMon): what is left, so it drains
+    assert.equal(frameFraction(countdownOf({ on: true, attrs: { off_due: 1010, off_total: 0 } }, now)!, now), 1);
+    assert.equal(frameFraction(countdownOf({ on: true, attrs: { off_due: 1010, off_total: 0 } }, now)!, 1005), 0.5);
+  });
+
+  it("on the key: the same draining frame, the time as ≈0:42, at 80 % and 20 %, re-armed full again", () => {
+    for (const t of THEMES) {
+      const th = t.id === "classic" ? {} : { theme: t.id };
+      const d80 = dash(draw("control", items("Lampa", SENSOR(48)), { item: "Lampa", ...th }));
+      const d20 = dash(draw("control", items("Lampa", SENSOR(12)), { item: "Lampa", ...th }));
+      assert.ok(d80 !== null && Math.abs(d80 / FRAME_LENGTH - 0.8) < 0.05, t.id + " 80 %: " + d80);
+      assert.ok(d20 !== null && Math.abs(d20 / FRAME_LENGTH - 0.2) < 0.05, t.id + " 20 %: " + d20);
+      assert.match(tab(draw("control", items("Lampa", SENSOR(42.5)), { item: "Lampa", ...th })) ?? "", /^≈0:4[23]$/, t.id);
+      const rearmed = dash(draw("control", items("Lampa", SENSOR(60)), { item: "Lampa", ...th }));
+      assert.ok(rearmed !== null && rearmed > FRAME_LENGTH * 0.98, t.id + " re-armed: " + rearmed);
+    }
+    // held with no wait of its own (an "occupancy = 0 -> off" rule, hold unknown): hourglass, no "0:00"
+    const held0 = draw("control", items("Lampa", { off_held: true, off_held_wait: 0 }), { item: "Lampa" });
+    assert.equal(dash(held0), FRAME_LENGTH);
+    assert.equal(tab(held0), null, "no time on the tab");
+    assert.ok(held0.includes('d="M7 3h10M7 21h10"'), "the hourglass");
+    // the estimate run out: held, and the ticking stops
+    const late = view("control", items("Lampa", SENSOR(-2)), { item: "Lampa" }).v;
+    assert.equal(late.counting(), false);
+    const cdl = late.countdownNow();
+    assert.ok(cdl !== null && "held" in cdl, "held once run out");
+    const run = view("control", items("Lampa", SENSOR(30)), { item: "Lampa" }).v;
+    assert.equal(run.counting(), true);
+  });
+});
