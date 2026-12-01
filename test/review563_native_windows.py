@@ -191,7 +191,7 @@ try:
     row = next((r for r in d.notifier_keys() if r['id'] == KID), {})
     check('controls' not in row, 'a new key carries a controls block: %r' % row.get('controls'))
     code, out = call('/api/notifier/hello', key=KEY)
-    check(out.get('controls') == {'switch': False, 'hush': False, 'topics': ['offline', 'alerts']},
+    check(out.get('controls') == {'switch': False, 'hush': False, 'topics': ['offline', 'alerts', 'gateways']},
           'hello before: %r' % out.get('controls'))
     check(out.get('topics', {}).get('view') is False, 'the windows before: %r' % out.get('topics'))
     for t in ('offline', 'alerts'):
