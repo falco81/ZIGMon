@@ -2373,7 +2373,9 @@ function countdownSection(): HTMLElement[] {
       btn("Use for every key", "ghost", "layers", () => toPlugin({ t: "lookDefaults", countdown: { frame, text: words } }), "cd-def"),
       same ? null : btn("As every key", "ghost", "refresh", () => saveSettings({ countdownFrame: undefined, countdownText: undefined }), "cd-own"),
     ]),
-    h("p", "muted small", ["Shown when ZIGMon says when the switch goes off by itself - a sensor rule's “then wait”, an “on for N” timer, the socket's own auto-off. Needs ZIGMon 5.63 with Settings → Stream Deck → “Show switch-off countdowns on keys”."]),
+    // (1.3.9) said where it is switched on, plainly: ZIGMon sends no countdown at all until then
+    h("div", "note", [ic("hourglass", "sm"), h("span", "", ["Shown when ZIGMon says when the switch goes off by itself - a sensor rule's “then wait”, an “on for N” timer, the socket's own auto-off. ",
+      h("b", "", ["Switch it on in ZIGMon: Settings → Messages → Stream Deck → “Show switch-off countdowns on keys”"]), " (off as ZIGMon comes; until then no key shows a countdown)."])]),
   ];
 }
 

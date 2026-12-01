@@ -1991,6 +1991,8 @@ export class ActionView implements HubView {
       this.showToast("Unlock not allowed", "grant it in ZIGMon", "crit", 2400, "lock");
       return false;
     }
+    // (1.3.9) one press, where an administrator chose it for this deck in ZIGMon (Unlock locks → One press unlocks)
+    if (it.act?.[cmd.action]?.once === true) return true;
     if (this.unlockGate?.armed) {
       this.unlockGate.press();
       this.toast = null;

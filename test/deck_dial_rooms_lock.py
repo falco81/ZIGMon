@@ -245,6 +245,30 @@ check(code == 200 and fired, 'held: it unlocks (the arm was kept): %s %r' % (cod
 check(d.deck_item_out(hold, lock, True)['act']['unlock']['hold'] is True, 'and says it is held')
 time.sleep(0.05)
 
+print('(5.65) one press unlocks, where an administrator chose it for this deck')
+check(d._deck_clean_caps(both)['unlock']['once'] is False, 'off as it comes: %r' % d._deck_clean_caps(both)['unlock'])
+try:
+    d._deck_clean_caps(dict(both, unlock=dict(both['unlock'], once='yes')))
+    check(False, 'a once that is not true or false is refused')
+except ValueError:
+    pass
+once = dict(both, unlock=dict(d._deck_clean_caps(dict(both, unlock=dict(both['unlock'], once=True)))['unlock']))
+check(once['unlock']['once'] is True, 'kept: %r' % once['unlock'])
+check('one press' in zigmon.Daemon.deck_caps_words(once), 'said in the events: %r' % zigmon.Daemon.deck_caps_words(once))
+fired[:] = []
+d._deck_arms = {}
+code, ans = deck(once, {'id': LID, 'action': 'unlock'})
+check(code == 200 and fired == [(LID, 'unlock', "Stream Deck 'FAKE DESK'")], 'the first press unlocks: %s %r' % (code, ans))
+check(d.deck_item_out(once, lock, True)['act']['unlock'].get('once') is True
+      and d.deck_item_out(once, lock, True)['act']['open'].get('once') is True, 'the deck is told: %r' % d.deck_item_out(once, lock, True)['act'])
+check('once' not in d.deck_item_out(both, lock, True)['act']['unlock'], 'not without it: %r' % d.deck_item_out(both, lock, True)['act'])
+fired[:] = []
+code, ans = deck(dict(once, locks={'on': True, 'all': True, 'targets': [], 'hold': True}), {'id': LID, 'action': 'unlock'})
+check(code == 409 and ans.get('hold') and not fired, 'the hold, when on, is still asked: %s %r' % (code, ans))
+code, ans = deck(dict(once, unlock=dict(once['unlock'], on=False)), {'id': LID, 'action': 'unlock'})
+check(code == 403 and not fired, 'without "unlock" granted: nothing, once or not: %s' % code)
+time.sleep(0.05)
+
 print('an installation granted "locks" before "unlock" existed keeps unlocking')
 old_caps = zigmon.Daemon.deck_default_caps()
 old_caps.pop('unlock')

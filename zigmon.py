@@ -23095,8 +23095,15 @@ class DeckExtras(object):
         held = (body or {}).get('held_ms')
         return isinstance(held, (int, float)) and not isinstance(held, bool) and held >= need_ms
 
+    @staticmethod
+    def deck_unlock_once(caps):
+        """(5.65) This deck unlocks with one press: an administrator switched "One press unlocks" on under Unlock locks."""
+        u = (caps or {}).get('unlock') or {}
+        return bool(u.get('on') and u.get('once') is True)
+
     def _deck_unlock_gate(self, inst, mine, item, action, body, caps):
-        """None when this unlock (or open) may go now; else the answer. The first press only arms it."""
+        """None when this unlock (or open) may go now; else the answer. The first press only arms it - unless an
+        administrator chose one press for this deck (unlock.once)."""
         if not self.deck_allowed(caps, item):
             return 403, {'ok': False, 'error': 'ZIGMon does not allow this Stream Deck to %s - %s'
                          % (self.DECK_CAP_WORDS.get('locks'), item['name']), 'allowed': False, 'cap': 'locks'}
@@ -23106,6 +23113,11 @@ class DeckExtras(object):
                          'cap': 'unlock', 'unlock_denied': True}
         if action not in item['actions']:
             return 400, {'ok': False, 'error': '%s takes %s' % (item['name'], ', '.join(item['actions']))}
+        if self.deck_unlock_once(caps):
+            # (5.65) one press: its hold still asked where one is; nothing armed
+            if self.deck_act_hold(caps, item, action) and not self._deck_held_ok(body, self.DECK_HOLD_MS):
+                return 409, {'ok': False, 'error': 'Hold the key to confirm', 'hold': True}
+            return None
         key = (inst['id'], mine['id'], item['id'])
         now = time.monotonic()
         held = body.get('held_ms')
@@ -27807,6 +27819,12 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             row = {'on': on, 'all': every, 'targets': kept}
             if c != 'view':
                 row['hold'] = hold
+            if c == 'unlock':
+                # (5.65) an administrator's choice for this deck: one press unlocks (off: the first press only arms it)
+                once = one.get('once', (was.get(c) or {}).get('once', False))
+                if not isinstance(once, bool):
+                    raise ValueError('unlock.once is true or false')
+                row['once'] = once
             out[c] = row
         return out
 
@@ -27826,6 +27844,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 bits.append('%d' % len(one.get('targets') or []))
             if one.get('hold'):
                 bits.append('hold')
+            if c == 'unlock' and one.get('once'):
+                bits.append('one press')
             out.append(c + (' (%s)' % ', '.join(bits) if bits else ''))
         return ', '.join(out) or 'nothing'
 
@@ -30111,6 +30131,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 out['act'] = {a: {'cap': c, 'allowed': self.deck_act_allowed(caps, item, a),
                                   'hold': self.deck_act_hold(caps, item, a)}
                               for a, c in item['_act_caps'].items()}
+                # (5.65, for Stream Deck 1.3.9) unlocking with one press, where an administrator chose it for this deck
+                if self.deck_unlock_once(caps):
+                    for a in out['act']:
+                        if a in self.DECK_UNLOCK_ACTIONS:
+                            out['act'][a]['once'] = True
             members = self.deck_members(item['state'], visible_ids)
             if members is not None:
                 out['members'] = members

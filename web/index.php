@@ -6618,6 +6618,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dk-holdo{display:flex;gap:9px;align-items:flex-start;font-size:12.5px;cursor:pointer}
   .dk-holdo input{margin-top:3px!important}
   .dk-holdo > span{display:flex;flex-direction:column} .dk-holdo span span{color:var(--tx-mut);font-size:11.5px}
+  /* (5.65) "One press unlocks": a choice that lowers the guard - its words in amber when ticked */
+  .dk-once:has(input:checked) b{color:var(--warn)}
   /* (5.59.4) shared with the desktop app key's dialog; and the desktop apps under an installation */
   .dk-cap-fixed{font-size:10.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--tx-mut);padding:3px 9px;
     border-radius:999px;border:1px solid var(--line);background:var(--panel);white-space:nowrap;flex:0 0 auto}
@@ -42447,7 +42449,7 @@ var DK_CAPS = {
   locks: ['🔐', 'Locks', 'The locks of the ESP32 gateways: see them and lock them. Unlocking and opening need Unlock locks as well. Hold to confirm comes on for them; switch it off here if you want a press to act at once.', 'lock'],
   /* (for Stream Deck 1.3.6) unlock and open need this too, off until granted: the key is pressed twice */
   unlock: ['🔓', 'Unlock locks', 'Unlock and open the locks chosen here - needs Locks for them too (Locks alone only locks). '
-    + 'The key asks for two presses within 1.5 s (the first shows “Press again to unlock”); ZIGMon itself '
+    + 'The key asks for two presses within 1.5 s (the first shows “Press again to unlock”) unless One press unlocks is ticked below; ZIGMon itself '
     + 'unlocks only on the second, and writes each unlock into the events. Decks that had Locks before this '
     + 'existed were given it once, so their keys kept working.', 'lock'],
   /* (5.59.4) the keys that ask the desktop app on the deck's computer (windows/PROTOCOL-SMS.md, 3) */
@@ -43549,7 +43551,7 @@ function dkSummary(caps) {
       return;
     }
     parts.push(DK_CAPS[c][1].toLowerCase() + ' ' + (one.all ? 'everything' : (one.targets || []).length + ' chosen')
-      + (one.hold ? ' (held)' : ''));
+      + (one.hold ? ' (held)' : '') + (c === 'unlock' && one.once ? ' with one press' : ''));
   });
   if ((caps.status || {}).on) parts.push('ZIGMon’s health');
   if ((caps.energy || {}).on) parts.push('the power and today’s cost');
@@ -43689,6 +43691,21 @@ function dkCapsEdit(opts) {
         more.appendChild(hold);
         card.hold = hb;
       }
+      if (c === 'unlock') {
+        /* (5.65) one press unlocks on this deck: an administrator's choice, off by default */
+        var once = el('label', 'dk-holdo dk-once');
+        var ob = el('input');
+        ob.type = 'checkbox';
+        ob.onchange = function () { caps.unlock.once = ob.checked; tell(); };
+        once.appendChild(ob);
+        var ot = el('span', '');
+        ot.appendChild(el('b', '', 'One press unlocks'));
+        ot.appendChild(el('span', '', 'no “Press again”: the first press unlocks (Hold to confirm, when on, is still asked). '
+          + 'Anyone at this deck can then open the locks with a single touch'));
+        once.appendChild(ot);
+        more.appendChild(once);
+        card.once = ob;
+      }
       card.modes = modes;
       card.pick = pick;
       card.count = count;
@@ -43704,6 +43721,7 @@ function dkCapsEdit(opts) {
       card.pick.hidden = !!caps[c].all;
       card.count.textContent = (caps[c].targets || []).length + ' chosen';
       if (card.hold) card.hold.checked = !!caps[c].hold;
+      if (card.once) card.once.checked = !!caps[c].once;
     };
     cards[c] = card;
     card.sync();
@@ -43759,6 +43777,7 @@ function dkCapsEdit(opts) {
         DK_ORDER.forEach(function (c) {
           out[c] = DK_SIMPLE[c] ? {on: !!caps[c].on} : {on: !!caps[c].on, all: !!caps[c].all, targets: caps[c].targets || []};
           if (!DK_SIMPLE[c] && c !== 'view') out[c].hold = !!caps[c].hold;
+          if (c === 'unlock') out[c].once = !!caps[c].once;   /* (5.65) one press unlocks */
         });
         var bad = DK_ORDER.filter(function (c) { return !DK_SIMPLE[c] && out[c].on && !out[c].all && !out[c].targets.length; });
         if (bad.length) { zmodalSaid(new Error('choose at least one thing under ' + DK_CAPS[bad[0]][1] + ', or Every'), gen); return; }

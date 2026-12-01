@@ -121,6 +121,8 @@ export interface ActGrant {
   cap: Cap;
   allowed: boolean;
   hold: boolean;
+  /** (1.3.9, ZIGMon 5.65) an unlock with one press: an administrator chose it for this deck (else two presses). */
+  once?: boolean;
 }
 
 export interface Room {
@@ -427,7 +429,9 @@ export function parseAct(v: unknown): Partial<Record<ItemAction, ActGrant>> | un
     if (!(ACTIONS as readonly string[]).includes(a) || g === null || typeof g !== "object" || Array.isArray(g)) continue;
     const gg = g as Record<string, unknown>;
     if (!(CAPS as readonly string[]).includes(gg.cap as string)) continue;
-    out[a as ItemAction] = { cap: gg.cap as Cap, allowed: bool(gg.allowed), hold: bool(gg.hold) };
+    out[a as ItemAction] = gg.once === true
+      ? { cap: gg.cap as Cap, allowed: bool(gg.allowed), hold: bool(gg.hold), once: true }
+      : { cap: gg.cap as Cap, allowed: bool(gg.allowed), hold: bool(gg.hold) };
   }
   return Object.keys(out).length ? out : undefined;
 }

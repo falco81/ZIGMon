@@ -366,6 +366,23 @@ describe("(1.3.6) a lock's key", () => {
     assert.ok(v.isBusy() && s.svg.includes("Unlocking…"));
   });
 
+  it("(1.3.9) one press unlocks where ZIGMon says so for this deck (an administrator's choice)", async () => {
+    const sent: Sent[] = [];
+    const grant = { cap: "unlock", allowed: true, hold: false, once: true };
+    const { hub } = stubHub([lock({}, { unlock: grant, open: grant })], sent, { features: ["unlock-twice"] });
+    assert.equal(lock({}, { unlock: grant }).act?.unlock?.once, true, "read from ZIGMon's grant");
+    assert.equal(lock({}, { unlock: { ...grant, once: "yes" } }).act?.unlock?.once, undefined, "only a real true");
+    const s = new MockSurface("Keypad", "D");
+    const v = new ActionView("control", hub, s, { item: "esp:fa4efa4efa4e:yeelock.fake", press: "unlock" });
+    cleanups.push(() => v.dispose());
+    v.draw(true);
+    v.keyDown();
+    v.keyUp();
+    await until(() => sent.length === 1, 1000, "the unlock, at once");
+    assert.ok(!s.svg.includes("Press again"), "no prompt");
+    assert.deepEqual(sent.map((x) => x.action), ["unlock"]);
+  });
+
   it("the window closes: the prompt goes, and the next press asks again", async () => {
     const sent: Sent[] = [];
     const { hub } = stubHub([lock({})], sent);
