@@ -71,6 +71,23 @@
 
                 <Border Style="{StaticResource Rule}" />
 
+                <!-- (1.4.7) the house at a glance (ZIGMon's "Overview in the tray"): drawn at once from what the app
+                     holds, refreshed by the hello the menu asks anyway; not granted, not there at all -->
+                <StackPanel x:Name="OverviewSection" Visibility="Collapsed" AutomationProperties.Name="At a glance">
+                    <Grid Margin="10,3,10,3">
+                        <TextBlock Text="AT A GLANCE" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="OverviewUpdated" FontSize="11" Foreground="{StaticResource TextMutedBrush}"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+                    <!-- never taller than the screen leaves room for: the rest of the menu always fits (Place) -->
+                    <ScrollViewer x:Name="OverviewScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                  Focusable="False" PanningMode="VerticalOnly">
+                        <StackPanel x:Name="OverviewHost" />
+                    </ScrollViewer>
+                    <Border Style="{StaticResource Rule}" />
+                </StackPanel>
+
                 <!-- (1.4.4) an update waiting or being installed: an action, so one highlighted row (the rest: Settings) -->
                 <StackPanel x:Name="UpdateSection" Visibility="Collapsed">
                     <Button x:Name="UpdateRow" Style="{StaticResource MenuRow}" Click="OnUpdateRow" Background="{StaticResource InfoSoftBrush}">

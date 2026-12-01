@@ -21,6 +21,7 @@
 #include "core_board.h"
 #include "core_config.h"
 #include "core_events.h"
+#include "core_fallback.h"
 #include "core_jobs.h"
 #include "core_json.h"
 #include "core_localevents.h"
@@ -308,6 +309,7 @@ class LocalRules : public Module {
     }
     v["zigmon_offline"] = zigmonOffline();
     v["max_items"] = (int)max_;
+    fallback::json(v["from_zigmon"].to<JsonObject>());   // (PROTOCOL.md 20) read-only: the rules ZIGMon sent
   }
 
   bool settingsSet(JsonObjectConst in, String& err) override {

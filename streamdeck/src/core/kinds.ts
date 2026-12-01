@@ -5,7 +5,9 @@
 import { CONTACT_ID_RE, GROUP_MOST, typedNumber } from "./smsbook.js";
 import { isTvKind, TV_NEEDS, type TvKind } from "./tv.js";
 
-export const NEW_KINDS = ["power", "security", "heatgroup", "away", "openings", "batteries", "zigbee", "timer", "room", "sms"] as const;
+export const NEW_KINDS = ["power", "security", "heatgroup", "away", "openings", "batteries", "zigbee", "timer", "room", "sms",
+  // the house's own health: Security alerts, Power & cost, Gateway health (house-status.ts)
+  "alerts", "energy", "gateways"] as const;
 export type NewKind = (typeof NEW_KINDS)[number];
 
 export function isNewKind(k: string): k is NewKind {
@@ -27,7 +29,17 @@ export const FIXED_ITEM: Readonly<Partial<Record<NewKind, string>>> = {
   openings: "house:openings",
   batteries: "house:batteries",
   zigbee: "status:zigbee",
+  alerts: "security:alerts",
+  energy: "house:energy",
+  gateways: "status:gateways",
 };
+
+/** Security alerts, Power & cost and Gateway health: hello says "house-status" on a ZIGMon that has them. */
+export const HOUSE_KINDS = ["alerts", "energy", "gateways"] as const;
+export type HouseKind = (typeof HOUSE_KINDS)[number];
+export function isHouseKind(k: string): k is HouseKind {
+  return (HOUSE_KINDS as readonly string[]).includes(k);
+}
 
 /** The SMS key's three modes and the item each one is (PROTOCOL-5.59.4.md 10, windows/PROTOCOL-SMS.md 3). */
 export const SMS_ITEM: Readonly<Record<string, string>> = { last: "sms:last", compose: "sms:compose", status: "status:sms" };
@@ -43,12 +55,13 @@ export function itemFor(kind: string, settings: { item?: unknown; smsMode?: unkn
 /** What hello's features must say for each: the summaries ask for "extended"; the Timer sends `timer`. */
 export function needs(kind: ExtraKind): string[] {
   if (isTvKind(kind)) return [...TV_NEEDS];
+  if (isHouseKind(kind)) return ["extended", "house-status"];
   return kind === "timer" ? ["extended", "timer"] : ["extended"];
 }
 
 /** (1.3.2) The line under "Needs ZIGMon" on a key whose ZIGMon is too old. */
 export function needsWords(kind: ExtraKind): string {
-  return isTvKind(kind) ? "with TVs" : NEEDS_ZIGMON + " or newer";
+  return isTvKind(kind) ? "with TVs" : isHouseKind(kind) ? "a newer version" : NEEDS_ZIGMON + " or newer";
 }
 
 /** The version that brought them, as the keys and the inspector say it. */
@@ -66,6 +79,9 @@ export const NEW_TITLES: Readonly<Record<NewKind, { name: string; line: string; 
   timer: { name: "Timer", line: "on for…", icon: "stopwatch" },
   room: { name: "Room", line: "at a glance", icon: "sofa" },
   sms: { name: "SMS", line: "messages", icon: "message" },
+  alerts: { name: "Security alerts", line: "open alerts", icon: "shieldAlert" },
+  energy: { name: "Power & cost", line: "now · today", icon: "bolt" },
+  gateways: { name: "Gateway health", line: "ESP32 gateways", icon: "router" },
 };
 
 /** The dial's span steps on House power (seconds), as the graphs elsewhere have them. */

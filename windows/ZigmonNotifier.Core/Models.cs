@@ -28,6 +28,8 @@ public sealed record HelloInfo(
 
     /// <summary>(1.4.7) What the key may do with the topic windows (hello.topics, ZIGMon 5.63); <see cref="TopicPermissions.None"/> from an older ZIGMon.</summary>
     public TopicPermissions Topics { get; init; } = TopicPermissions.None;
+    /// <summary>(1.4.7) The house at a glance for the tray menu (hello.overview, ZIGMon 5.63) - null when the key is not granted it.</summary>
+    public TrayOverview? Overview { get; init; }
 }
 
 /// <summary>One sensor the key may see.</summary>
@@ -56,6 +58,8 @@ public sealed record TriggerEvent(
     public SmsMessage? Sms { get; init; }
     /// <summary>For kind "deck" (key "sms"): what the Stream Deck asks this app to show.</summary>
     public DeckAsk? Deck { get; init; }
+    /// <summary>(1.4.7) For kind "alert": a standing alert of ZIGMon's, with where it is on the dashboard.</summary>
+    public AlertInfo? Alert { get; init; }
 }
 
 public sealed record WaitResult(string Boot, long Seq, bool Reset, IReadOnlyList<TriggerEvent> Events);
@@ -81,6 +85,8 @@ public static class SensorKinds
     public const string Sms = "sms";
     /// <summary>A Stream Deck key asking this app for something (5.59.4): not a sensor either.</summary>
     public const string Deck = "deck";
+    /// <summary>(1.4.7) A standing alert of ZIGMon's (an evil twin of the Wi-Fi, ...): a card with a Show button, not a sensor.</summary>
+    public const string Alert = "alert";
 
     public static readonly IReadOnlyList<string> All =
         new[] { Motion, Contact, Leak, Smoke, Gas, Co, Tamper, Vibration, Button, Rule, Test };

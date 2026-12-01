@@ -890,6 +890,49 @@ static void testSpectrum() {
   CHECK(efr::Spectrum::zigbeeMhz(26) == 2480 && efr::Spectrum::wifiMhz(13) == 2472);
 }
 
+// (PROTOCOL.md 18.6) the band's quiet floor for the Wi-Fi sniffer's jamming detector: Wi-Fi on 1 / 6 / 11 and a
+// microwave oven leave the quiet gaps quiet; only a signal across the whole band raises it
+static void testQuietFloor() {
+  printf("the spectrum's quiet floor: Wi-Fi and a microwave oven leave it, a broadband jammer raises it\n");
+  efr::Spectrum s;
+  s.clear();
+  CHECK(s.quietFloor() == efr::Spectrum::FLOOR);       // nothing measured
+  efr::Energy e = {};
+  e.start = 0; e.step = 1; e.n = 84;
+  auto sweep = [&](int base, int wifi, int ovenLo, int ovenHi, int oven, int times) {
+    for (int i = 0; i < 84; i++) {
+      int mhz = 2400 + i;
+      bool w = (mhz >= 2402 && mhz <= 2422) || (mhz >= 2427 && mhz <= 2447) || (mhz >= 2452 && mhz <= 2472);
+      int v = w ? wifi : base;
+      if (mhz >= ovenLo && mhz <= ovenHi && oven > v) v = oven;
+      e.avg[i] = e.peak[i] = (int8_t)v;
+    }
+    for (int k = 0; k < times; k++) s.add(e, 100 + (uint32_t)k);
+  };
+  // Wi-Fi 1 / 6 / 11 loud, the gaps (Zigbee 15, 20, 25, 26) quiet: the floor is the gaps'
+  sweep(-97, -55, 0, 0, 0, 12);
+  CHECK(s.quietFloor() == -97);
+  CHECK(s.zigbee(11) == -55 && s.zigbee(26) == -97);
+  // a microwave oven at 2440-2475 MHz: louder there, the floor stays (the low gaps are quiet)
+  sweep(-97, -55, 2440, 2475, -60, 12);
+  CHECK(s.quietFloor() <= -95);
+  // a broadband jammer: everything at -70 or louder - the floor rises 25+ dB
+  sweep(-70, -55, 0, 0, 0, 20);
+  CHECK(s.quietFloor() >= -72 && s.quietFloor() <= -70);
+  // fewer than 8 Zigbee channels measured: no floor (a partial sweep must not decide)
+  efr::Spectrum p;
+  p.clear();
+  efr::Energy z = {};
+  z.start = 5; z.step = 5; z.n = 7;
+  for (int i = 0; i < 7; i++) z.avg[i] = z.peak[i] = -90;
+  p.add(z, 1);
+  CHECK(p.quietFloor() == efr::Spectrum::FLOOR);
+  z.n = 8;
+  z.avg[7] = z.peak[7] = -90;
+  p.add(z, 2);
+  CHECK(p.quietFloor() == -90);
+}
+
 // ---- the Light remotes module's EFR32 backend ----------------------------------------------------------------
 struct FakeLink : lr::GfskLink {
   bool up = true;
@@ -1077,6 +1120,7 @@ int main(int argc, char** argv) {
   testSafeInstall();
   testGithubRadio();
   testSpectrum();
+  testQuietFloor();
   testLrBackend();
   printf("\nEFR32: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;

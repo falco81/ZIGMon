@@ -148,6 +148,7 @@ internal sealed partial class AppController : IDisposable
         _sms = SmsPermissions.None;
         _remote = RemotePermissions.None;
         Remotes = RemoteList.Empty;
+        Overview = null;
         var cts = _cts;
         _cts = null;
         _service = null;
@@ -166,6 +167,7 @@ internal sealed partial class AppController : IDisposable
             SetRemotePermissions(hello.Remote, fresh: true);
             SetTopicPermissions(hello.Topics);
             RunDeckAskWaiting();
+            Overview = hello.Overview;
         }
         if (s.Hello is { } h && h.House.Length > 0 && h.House != Settings.House)
         {
@@ -895,6 +897,7 @@ internal sealed partial class AppController : IDisposable
             SetSmsPermissions(hello.Sms, fresh: false);
             SetRemotePermissions(hello.Remote, fresh: false);
             SetTopicPermissions(hello.Topics);
+            SetOverview(hello.Overview);
         }
         catch (Exception ex)
         {
@@ -1137,6 +1140,7 @@ internal sealed partial class AppController : IDisposable
             SetSmsPermissions(hello.Sms, fresh: false);
             SetRemotePermissions(hello.Remote, fresh: false);
             SetTopicPermissions(hello.Topics);
+            SetOverview(hello.Overview); // (1.4.7) the menu shows what it held at once and redraws now
         }
         catch (Exception ex)
         {
@@ -1207,6 +1211,33 @@ internal sealed partial class AppController : IDisposable
 
     /// <summary>(1.4.7) One page of the dashboard (a fragment such as "#alerts/1a2b3c4d"), checked before it is opened.</summary>
     public bool OpenDashboard(string? fragment) => Browser.OpenDashboard(Settings.ServerUrl, fragment);
+    // ---- (1.4.7) the overview in the tray, and a place on the dashboard --------------------------
+
+    /// <summary>The house at a glance as the last hello said it (ZIGMon 5.63, "Overview in the tray"); null: no section.</summary>
+    public TrayOverview? Overview { get; private set; }
+
+    private void SetOverview(TrayOverview? o)
+    {
+        bool changed = o is not null || Overview is not null; // not granted: nothing redraws, as before
+        Overview = o;
+        if (changed) StatusChanged?.Invoke();
+    }
+
+    /// <summary>A place on the configured dashboard (#alerts/ab12, #devices...) - never another address (see <see cref="AlertLinks"/>).</summary>
+    public void OpenOnDashboard(string? link)
+    {
+        if (!ServerAddress.TryParse(Settings.ServerUrl, out var a, out _)) return;
+        if (AlertLinks.Resolve(a, link) is { } uri) Browser.Open(uri);
+    }
+
+    /// <summary>An alert card's Show: the address AlertLinks made from the configured dashboard.</summary>
+    public void OpenShow(AlertCardView card)
+    {
+        if (!ServerAddress.TryParse(Settings.ServerUrl, out var a, out _)) return;
+        // made again from the dashboard this app is set to now, never taken as it is
+        if (card.ShowUri is { } u && AlertLinks.Resolve(a, u.Fragment) is { } uri) Browser.Open(uri);
+        else Browser.OpenDashboard(Settings.ServerUrl);
+    }
 
     public void TestAlert()
     {

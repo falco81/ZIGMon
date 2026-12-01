@@ -707,6 +707,12 @@ if (isset($_GET['api'])) {
         zigmon_relay('/api/esp', 'GET', null, 15.0);
         exit;
     }
+    if ($what === 'spot' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // the spot prices and the cheap-hours plugs: settings, prices, plans - an administrator's,
+        // behind the sign-in in the daemon
+        zigmon_relay('/api/spot', 'GET', null, 15.0);
+        exit;
+    }
     if ($what === 'tv-admin' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         // the Samsung TVs: their addresses, apps and pairing - never a token - an
         // administrator's, behind the sign-in in the daemon
@@ -1373,6 +1379,12 @@ if (isset($_GET['api'])) {
         zigmon_relay('/api/zigbee/bindings');
         exit;
     }
+    if ($what === 'zigbee-channel-advice') {
+        // (5.63) the Zigbee channel advisor - an administrator's, behind the sign-in in the daemon; it only advises
+        $zigmon_cur = (string) ($_GET['current'] ?? '');
+        zigmon_relay('/api/zigbee/channel-advice' . (preg_match('/^(1[1-9]|2[0-6])$/', $zigmon_cur) ? '?current=' . $zigmon_cur : ''));
+        exit;
+    }
     if ($what === 'power-series') {
         zigmon_relay('/api/power-series?range=' . rawurlencode((string) ($_GET['range'] ?? '24h')));
         exit;
@@ -1391,7 +1403,7 @@ if (isset($_GET['api'])) {
                        'wifi-config', 'wifi-test', 'wifi-clients', 'people', 'presence-triggers', 'messages', 'alerts-clear', 'hold-release',
                        'wifi-detail', 'wifi-order', 'wifi-sshkey', 'target-set', 'person-token', 'object-set', 'object-call',
                        'rooms-save', 'wifi-forget', 'heating-save', 'monthly', 'heat-calibrate', 'groups-save', 'plug-mqtt-setup', 'plug-mqtt-test', 'snapshot-restore', 'snapshot-drop', 'sensor-groups', 'action-groups', 'sms-commands', 'sms-test', 'sms-send', 'sms-poll', 'sms-try', 'sms-forget', 'sms-raw', 'modem-status', 'modem-reset-data', 'sms-ussd', 'acl-mend', 'zigbee-configure', 'zigbee-forget', 'zigbee-reload', 'taps-save', 'taps-address', 'taps-keys', 'taps-duo-test', 'secrets', 'approvals-stop', 'blocked', 'blocked-router', 'blocked-fold', 'trial', 'mikrotik', 'scripts', 'proxy', 'feeds-fetch', 'feeds-accept', 'geo-fetch', 'address-look', 'address-intel', 'zigbee-baseline', 'what-if', 'plug-diagnose', 'outbox-drop', 'outbox-flush', 'firewall-do', 'tls-do', 'upgrade-do', 'notices-do', 'upgrade-upload', 'fullbackup-do', 'fullbackup-upload', 'net-do', 'ntp-do', 'power-do', 'change-do', 'rbackup-do', 'about-do', 'acme-do', 'osup-do', 'webproxy-do', 'acmepush-do', 'osroots-do', 'selinux-do', 'shellybackup-do', 'shelly-tls',
-                       'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'tv-admin', 'tv-command', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
+                       'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'tv-admin', 'tv-command', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts', 'spot-do'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
         /* (5.59.6) a piece of a gateway firmware is the one body here allowed past 6 MB's edge:
            the rest stay as small as they are; nginx's client_max_body_size is 6m */
         if ($what === 'esp-firmware' && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 6291456) {
@@ -1465,6 +1477,7 @@ if (isset($_GET['api'])) {
                   'tv-admin' => '/api/tv',                    /* the Samsung TVs: discover, add, pair, apps, rename, remove */
                   'tv-command' => '/api/tv/command',          /* a TV's remote, from the dashboard */
                   'contacts' => '/api/contacts',              /* (5.59.4) the contacts: save, delete, import */
+                  'spot-do' => '/api/spot',                   /* the spot prices: switch, fees, cheap-hours entries, fetch */
                   /* passkeys (5.43): making one (signed in), the options of a sign-in
                      (nobody signed in yet), renaming and removing one */
                   'passkey-register' => '/api/auth/passkey/register', 'passkey-begin' => '/api/auth/passkey/begin',
@@ -2407,6 +2420,19 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .lockpill.unlocked{background:var(--info-bg);color:var(--info);border-color:rgba(88,166,255,.4)}
   .lockpill.unlocked.role-admin{background:var(--warn-bg);color:var(--warn);border-color:rgba(210,153,34,.4)}
   .lockpill.unlocked.role-viewer{background:var(--panel2);color:var(--tx-dim);border-color:var(--line)}
+  /* (5.63) the Rearrange bar: Sort A-Z, Z-A, by type, by room, Undo - one compact group, wrapping on a phone */
+  .arrange-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:0 0 12px;padding:6px 8px;border:1px dashed rgba(88,166,255,.45);
+    border-radius:12px;background:rgba(88,166,255,.06);max-width:100%;box-sizing:border-box}
+  .arrange-bar[hidden]{display:none}
+  .arrange-bar .ab-l{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--info);font-weight:700;margin:0 2px}
+  .arrange-bar .ab-g{display:inline-flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:9px;overflow:hidden;min-width:0}
+  .arrange-bar .ab-b{appearance:none;font:inherit;font-size:12.5px;font-weight:600;color:var(--tx);background:var(--panel2);border:0;
+    padding:6px 11px;min-height:30px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+  .arrange-bar .ab-g .ab-b + .ab-b{border-left:1px solid var(--line)}
+  .arrange-bar .ab-b:hover:not(:disabled),.arrange-bar .ab-b:focus-visible{background:rgba(88,166,255,.14);color:var(--info);outline:none}
+  .arrange-bar .ab-b[hidden]{display:none}
+  .arrange-bar .ab-undo{border:1px solid var(--line);border-radius:9px;margin-left:auto}
+  .arrange-bar .ab-b:disabled{opacity:.45;cursor:default}
   .lockpill.arrange.on{background:rgba(88,166,255,.14);color:var(--info);border-color:rgba(88,166,255,.45)}
   .lockpill.unlocked .lockpill-time{font-family:ui-monospace,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
   /* the user button (5.43.1): the account of whoever is signed in or unlocked */
@@ -3643,6 +3669,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   #alertband .texts{flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:2px}
   #alertband .one{font-size:13.5px;font-weight:600;white-space:normal;overflow-wrap:anywhere;line-height:1.35;
     display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+  #alertband.focus{box-shadow:0 0 0 2px var(--crit) inset;transition:box-shadow .3s}
+  #alertband .one.focus{background:var(--crit-bg);border-radius:6px;padding:2px 8px;margin:0 -8px}
   #alertband .one .when{font-weight:400;color:var(--tx-mut);margin-left:8px;font-size:12px}
   #alertband .more{font-size:12px;color:var(--tx-mut)}
   #alertband .acts{flex:0 0 auto;opacity:0;transition:opacity .15s}
@@ -3966,6 +3994,9 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .attnhead h3{margin:0;font-size:16px}
   .attn-item{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;padding:10px 0;border-bottom:1px solid rgba(38,44,55,.6);align-items:start}
   .attn-item:last-child{border-bottom:none}
+  /* #alerts/<id>: the alert a link names, marked */
+  .attn-item.sec-hl{background:rgba(248,81,73,.08);box-shadow:inset 3px 0 0 var(--crit);border-radius:10px;padding-left:12px;padding-right:12px;animation:sec-hl-in .9s ease-out}
+  @keyframes sec-hl-in{from{background:rgba(248,81,73,.26)}to{background:rgba(248,81,73,.08)}}
   .attn-item .lvl{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;font-weight:700;padding:3px 8px;border-radius:999px;margin-top:2px;white-space:nowrap}
   .attn-item .lvl.crit{background:rgba(248,81,73,.16);color:var(--crit)}
   .attn-item .lvl.warn{background:rgba(210,153,34,.16);color:var(--warn)}
@@ -4190,6 +4221,99 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   @media (hover:none){.bindacts{opacity:1}}
   .bindacts .btn{margin-left:4px}
   .binddetail td{background:var(--panel2);border-top:0}
+  /* (5.63) the Zigbee channel advisor */
+  .zbch-off{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border:1px dashed var(--line);border-radius:12px;
+    color:var(--tx-dim);font-size:13.5px}
+  .zbch-off svg{flex:none;color:var(--tx-mut);margin-top:1px}
+  .zbch-off b{color:var(--tx)}
+  .zbch-verdict{display:flex;gap:18px;align-items:center;padding:14px 16px;border-radius:12px;border:1px solid var(--line);
+    background:var(--panel2);margin-bottom:16px}
+  .zbch-verdict.ok{border-color:rgba(63,185,80,.35);background:var(--ok-bg)}
+  .zbch-verdict.warn{border-color:rgba(210,153,34,.38);background:var(--warn-bg)}
+  .zbch-verdict.info{border-color:rgba(88,166,255,.32);background:var(--info-bg)}
+  .zbch-big{display:flex;flex-direction:column;align-items:center;min-width:92px;flex:none;line-height:1.1}
+  .zbch-big b{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
+  .zbch-verdict.ok .zbch-big b{color:var(--ok)} .zbch-verdict.warn .zbch-big b{color:var(--warn)}
+  .zbch-verdict.info .zbch-big b{color:var(--info)}
+  .zbch-k{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--tx-dim);font-weight:700;margin-bottom:4px;white-space:nowrap}
+  .zbch-mhz{font-size:12px;color:var(--tx-dim);margin-top:3px}
+  .zbch-words{min-width:0;flex:1}
+  .zbch-sum{font-weight:600;font-size:14.5px;overflow-wrap:anywhere}
+  .zbch-cur{margin-top:6px;font-size:13px;color:var(--tx-dim);display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  .zbch-cur b{color:var(--tx)}
+  .zbch-pick{font:inherit;font-size:13px;background:var(--panel);color:var(--tx);border:1px solid var(--line);border-radius:8px;
+    padding:4px 30px 4px 9px;appearance:none;background-image:var(--pickarrow);background-repeat:no-repeat;
+    background-position:right 8px center;background-size:14px}
+  .zbch-pick:focus{outline:none;border-color:var(--info)}
+  .zbch-plot{position:relative;padding:4px 0 26px;margin:0 6px}
+  .zbch-wifi{position:relative;margin-bottom:8px}
+  .zbch-ap{position:absolute;height:26px;border-radius:7px;border:1px solid rgba(88,166,255,.5);
+    background:rgba(88,166,255,var(--busy,.16));color:#cfe3ff;font-size:11.5px;font-weight:600;display:flex;align-items:center;
+    justify-content:center;overflow:hidden;padding:0 6px;box-sizing:border-box}
+  .zbch-ap span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .zbch-noap{font-size:12.5px;color:var(--tx-mut);line-height:28px;text-align:center;border:1px dashed var(--line);border-radius:7px}
+  .zbch-zb{position:relative;height:128px;border-bottom:1px solid var(--line);
+    background:repeating-linear-gradient(to top,transparent 0,transparent 31px,rgba(38,44,55,.55) 31px,rgba(38,44,55,.55) 32px)}
+  .zbch-col{position:absolute;bottom:0;top:6px;width:3.1%;transform:translateX(-50%);display:flex;align-items:flex-end;
+    border-radius:5px 5px 0 0}
+  .zbch-col i{display:block;width:100%;border-radius:5px 5px 0 0;background:var(--tx-mut);min-height:3px;transition:height .3s}
+  .zbch-col.ok i{background:linear-gradient(to top,rgba(63,185,80,.55),var(--ok))}
+  .zbch-col.warn i{background:linear-gradient(to top,rgba(210,153,34,.5),var(--warn))}
+  .zbch-col.crit i{background:linear-gradient(to top,rgba(248,81,73,.45),var(--crit))}
+  .zbch-col.nomeasure i{opacity:.35}
+  .zbch-col.cur{box-shadow:0 0 0 2px var(--tx);border-radius:6px 6px 0 0}
+  .zbch-col.best{background:linear-gradient(to top,rgba(63,185,80,.16),rgba(63,185,80,.03));box-shadow:inset 0 0 0 1px rgba(63,185,80,.35)}
+  .zbch-col.best.cur{box-shadow:0 0 0 2px var(--tx)}
+  .zbch-lab{position:absolute;bottom:-20px;transform:translateX(-50%);font-size:11.5px;color:var(--tx-dim);font-variant-numeric:tabular-nums}
+  .zbch-lab.best{color:var(--ok);font-weight:700} .zbch-lab.cur{color:var(--tx);font-weight:700}
+  .zbch-axis{position:absolute;left:0;right:0;top:-2px;height:0}
+  .zbch-axis span{position:absolute;transform:translateX(-50%);font-size:10.5px;color:var(--tx-mut);top:-14px;white-space:nowrap}
+  .zbch-axis span:first-child{transform:none}
+  .zbch-plot{margin-top:18px}
+  .zbch-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:8px 0 16px}
+  .zbch-legend .k::before{content:'';display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+  .zbch-legend .k.wifi::before{background:rgba(88,166,255,.3);border:1px solid rgba(88,166,255,.6)}
+  .zbch-legend .k.ok::before{background:var(--ok)} .zbch-legend .k.warn::before{background:var(--warn)}
+  .zbch-legend .k.crit::before{background:var(--crit)}
+  .zbch-legend .k.cur::before{background:transparent;box-shadow:inset 0 0 0 2px var(--tx)}
+  .zbch-legend .k.bestk::before{background:rgba(63,185,80,.16);box-shadow:inset 0 0 0 1px rgba(63,185,80,.5)}
+  .zbch-rank{display:flex;flex-direction:column;gap:8px}
+  .zbch-r{display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
+  .zbch-r.first{border-color:rgba(63,185,80,.4);background:color-mix(in srgb,var(--ok) 6%,transparent)}
+  .zbch-n{flex:none;width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    background:var(--panel2);font-weight:700;font-size:12.5px;color:var(--tx-dim)}
+  .zbch-r.first .zbch-n{background:var(--ok-bg);color:var(--ok)}
+  .zbch-rt{min-width:0;flex:1;line-height:1.55}
+  .zbch-rt .tag{margin-left:4px;vertical-align:1px}
+  .zbch-why{font-size:13px;color:var(--tx-dim);overflow-wrap:anywhere}
+  .zbch-all{margin-top:14px}
+  .zbch-all summary{cursor:pointer;color:var(--tx-dim);font-size:13px;font-weight:600}
+  .zbch-all summary:hover{color:var(--tx)}
+  .zbch-tbl{margin-top:8px}
+  .zbch-tbl .r{text-align:right}
+  .zbch-tbl .nw,.zbch-tbl td:first-child{white-space:nowrap}
+  .zbch-hit{display:inline-block;margin:1px 6px 1px 0;padding:0 7px;border-radius:6px;font-size:12px;background:var(--panel2);white-space:nowrap}
+  .zbch-hit.in{background:var(--crit-bg);color:#ffb3ad}
+  .zbch-hit i{font-style:normal;color:var(--tx-dim);margin-left:2px}
+  .zbch-tbl tr.cur td{background:color-mix(in srgb,var(--info) 7%,transparent)}
+  .zbch-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;background:var(--tx-mut)}
+  .zbch-dot.ok{background:var(--ok)} .zbch-dot.warn{background:var(--warn)} .zbch-dot.crit{background:var(--crit)}
+  .zbch-caution{display:flex;gap:10px;align-items:flex-start;margin-top:14px;padding:10px 12px;border-radius:10px;
+    border:1px solid rgba(210,153,34,.3);background:var(--warn-bg);font-size:13px;color:var(--tx-dim)}
+  .zbch-caution svg{flex:none;color:var(--warn);margin-top:2px}
+  .zbch-caution b{color:var(--tx)}
+  .zbch-footrow{margin-top:12px;justify-content:space-between}
+  .zbch-foot{flex:1;min-width:0}
+  @media (max-width:640px){
+    .zbch-verdict{flex-direction:column;align-items:flex-start;gap:8px}
+    .zbch-big{flex-direction:row;align-items:baseline;gap:8px;min-width:0}
+    .zbch-big b{font-size:28px}
+    .zbch-col{width:4.2%}
+    .zbch-lab{font-size:10px}
+    .zbch-ap{font-size:10.5px;padding:0 3px}
+    .zbch-mhzc{display:none}
+    .zbch-axis span{font-size:9.5px}
+  }
   .binddetail-in{display:flex;flex-direction:column;gap:3px;padding:4px 2px 8px 30px;font-size:12.5px}
   .bindline{display:flex;gap:10px;align-items:baseline}
   .bindlabel{min-width:110px;color:var(--tx-mut);font-size:11px;letter-spacing:.05em;text-transform:uppercase}
@@ -6295,6 +6419,146 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dk-inst-sub{font-size:12.5px;color:var(--tx-dim);overflow-wrap:anywhere}
   .dk-inst-f{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between}
   .dk-inst-acts{display:flex;gap:6px;flex-wrap:wrap}
+  /* ---- Settings - Automation - Spot prices: the switch, the price of every quarter-hour, the
+     plugs that follow it. Drawn as the Stream Deck pane is: a hero, the tiles, sections ---- */
+  .sp-card{padding:18px 20px}
+  .sp-hero{display:flex;gap:20px;align-items:center;padding:18px 20px;margin:0 0 14px;border-radius:16px;border:1px solid var(--line);
+    background:radial-gradient(120% 140% at 0% 0%,rgba(63,185,80,.12),transparent 55%),
+               radial-gradient(120% 140% at 100% 100%,rgba(210,153,34,.10),transparent 55%),var(--panel2)}
+  .sp-hero.on{border-color:rgba(63,185,80,.35)}
+  .sp-hero-art{flex:0 0 auto;width:132px;filter:saturate(.3) brightness(.8);transition:filter .3s}
+  .sp-hero.on .sp-hero-art{filter:none}
+  .sp-hero-art svg{display:block;width:100%;height:auto}
+  .sp-hero-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:10px}
+  .sp-hero-title{font-size:18px;font-weight:700;letter-spacing:.01em}
+  .sp-hero-lede{margin:0;color:var(--tx-dim);font-size:13.5px;line-height:1.55;max-width:820px}
+  .sp-master{display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:12px;border:1px solid var(--line);
+    background:var(--panel);align-self:flex-start;max-width:100%}
+  .sp-hero.on .sp-master{border-color:rgba(63,185,80,.4);background:var(--ok-bg)}
+  .sp-master-t{display:flex;flex-direction:column;min-width:0;cursor:pointer}
+  .sp-master-t b{font-size:14.5px}
+  .sp-state{font-size:12.5px;color:var(--tx-dim);overflow-wrap:anywhere}
+  .sp-hero.on .sp-state{color:var(--ok)}
+  .sp-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:0 0 6px}
+  .sp-fact{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:11px 14px;min-width:0}
+  .sp-fact .k{display:block;color:var(--tx-mut);font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;line-height:1.35}
+  .sp-fact .v{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;font-size:20px;font-weight:720;letter-spacing:-.2px;margin-top:4px;
+    color:var(--tx);font-variant-numeric:tabular-nums;line-height:1.25}
+  .sp-fact .v small{font-size:12px;font-weight:600;color:var(--tx-dim);letter-spacing:0}
+  .sp-fact .s{display:block;font-size:12px;color:var(--tx-dim);margin-top:3px;overflow-wrap:anywhere}
+  .sp-fact.now{border-color:rgba(88,166,255,.4);background:linear-gradient(160deg,var(--info-bg),transparent 70%),var(--panel2)}
+  .sp-fact.now .v{color:var(--info)}
+  .sp-fact.cheap .v{color:var(--ok)} .sp-fact.dear .v{color:var(--load)}
+  .sp-fact.muted .v{color:var(--tx-dim);font-size:15px;font-weight:600}
+  .sp-sec{margin-top:20px}
+  .sp-sec-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px}
+  .sp-sec-h h3{margin:0;font-size:11.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut)}
+  .sp-sec-h .sp-right{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .sp-seg{display:inline-flex;padding:3px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);gap:2px}
+  .sp-seg button{appearance:none;border:0;background:none;color:var(--tx-dim);font:inherit;font-size:12.5px;font-weight:650;
+    padding:5px 12px;border-radius:7px;cursor:pointer;white-space:nowrap}
+  .sp-seg button:hover{color:var(--tx)}
+  .sp-seg button[aria-pressed="true"]{background:var(--panel);color:var(--tx);box-shadow:0 1px 0 rgba(255,255,255,.04) inset,0 0 0 1px var(--line)}
+  .sp-seg button .d{color:var(--tx-mut);font-weight:500;margin-left:5px}
+  .sp-chart{position:relative;border:1px solid var(--line);border-radius:14px;background:var(--panel2);padding:10px 8px 4px;min-height:252px}
+  .sp-chart svg{display:block;width:100%;height:236px;overflow:visible;user-select:none;-webkit-user-select:none;touch-action:pan-y}
+  .sp-chart .sp-ax{fill:var(--tx-mut);font-size:11px;font-variant-numeric:tabular-nums}
+  .sp-chart .sp-gl{stroke:#232a35;stroke-width:1}
+  .sp-chart .sp-zero{stroke:#3a4354;stroke-width:1}
+  .sp-chart .sp-b{fill:#34405a;transition:fill .12s}
+  .sp-chart .sp-b.sp-cheap{fill:var(--ok)}
+  .sp-chart .sp-b.sp-neg{fill:var(--batt)}
+  .sp-chart .sp-b.sp-past{opacity:.45}
+  .sp-chart .sp-b.sp-now{fill:var(--info);opacity:1}
+  .sp-chart .sp-b.sp-hot{filter:brightness(1.35)}
+  .sp-chart .sp-avg{stroke:var(--warn);stroke-width:1;stroke-dasharray:4 4;opacity:.75}
+  .sp-chart .sp-avgt{fill:var(--warn);font-size:10.5px;font-weight:650}
+  .sp-chart .sp-nowl{stroke:var(--info);stroke-width:1.5}
+  .sp-chart .sp-nowt{fill:var(--info);font-size:10.5px;font-weight:700;letter-spacing:.04em}
+  .sp-empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+    padding:20px;text-align:center;color:var(--tx-dim);font-size:13.5px;line-height:1.5}
+  .sp-chart .sp-empty svg{width:30px;height:30px;color:var(--tx-mut);opacity:.8}
+  .sp-empty span{max-width:520px}
+  .sp-empty b{color:var(--tx);font-size:14.5px}
+  .sp-empty.warn b{color:var(--warn)}
+  .sp-tip{position:absolute;top:6px;transform:translateX(-50%);pointer-events:none;z-index:5;width:max-content;max-width:260px;
+    background:linear-gradient(160deg,#1b2230 0%,#141922 100%);border:1px solid #2b3444;border-radius:12px;padding:9px 14px 8px;
+    box-shadow:0 14px 40px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.03) inset;text-align:center;white-space:nowrap}
+  .sp-tip[hidden]{display:none}
+  .sp-tip .t{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut)}
+  .sp-tip .p{font-size:20px;font-weight:760;letter-spacing:-.3px;color:var(--tx);font-variant-numeric:tabular-nums}
+  .sp-tip .p small{font-size:11.5px;font-weight:600;color:var(--tx-dim);margin-left:3px}
+  .sp-tip .x{font-size:11.5px;color:var(--tx-dim)}
+  .sp-tip .c{font-size:11.5px;color:var(--ok);font-weight:650;margin-top:2px;white-space:normal}
+  .sp-legend{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:8px 4px 0;font-size:12px;color:var(--tx-dim)}
+  .sp-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+  .sp-legend .l-p i{background:#34405a} .sp-legend .l-c i{background:var(--ok)} .sp-legend .l-n i{background:var(--info)}
+  .sp-legend .l-a i{height:0;border-top:1px dashed var(--warn);border-radius:0;width:14px;vertical-align:3px}
+  .sp-legend .sp-src{margin-left:auto;color:var(--tx-mut)}
+  .sp-note{margin:10px 2px 0;font-size:12.5px;color:var(--tx-dim);line-height:1.5}
+  .sp-note.warn{color:var(--warn)} .sp-note.bad{color:var(--crit)}
+  .sp-f{display:flex;flex-direction:column;gap:5px;min-width:0}
+  .sp-f > span{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--tx-mut);white-space:nowrap}
+  .sp-in{display:flex;align-items:center;gap:6px;min-width:0}
+  .sp-in em{font-style:normal;font-size:12.5px;color:var(--tx-dim);white-space:nowrap}
+  .sp-card input[type=number],.sp-card input[type=time],.sp-card select{font:inherit;font-size:13.5px;font-weight:500;background-color:var(--panel);
+    color:var(--tx);border:1px solid var(--line);border-radius:9px;padding:7px 10px;height:36px;box-sizing:border-box;min-width:0;width:100%;
+    font-variant-numeric:tabular-nums}
+  .sp-card select{padding-right:30px;font-weight:600}
+  .sp-card input[type=time]{color-scheme:dark;padding:7px 8px}
+  .sp-card input:focus,.sp-card select:focus{outline:none;border-color:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.18)}
+  .sp-card input:disabled,.sp-card select:disabled{opacity:.55}
+  .sp-costs{display:grid;grid-template-columns:repeat(2,minmax(0,200px)) minmax(0,1fr);gap:12px 16px;align-items:end;
+    padding:14px 16px;border-radius:14px;border:1px solid var(--line);background:var(--panel)}
+  .sp-costs .sp-note{margin:0;align-self:center}
+  .sp-ent{display:flex;flex-direction:column;gap:12px;padding:14px 16px;margin-bottom:10px;border-radius:14px;border:1px solid var(--line);
+    background:var(--panel);transition:border-color .15s,opacity .15s}
+  .sp-ent.running{border-color:rgba(63,185,80,.45);background:linear-gradient(90deg,var(--ok-bg),transparent 55%),var(--panel)}
+  .sp-ent.off .sp-ent-g,.sp-ent.off .sp-plan{opacity:.55}
+  .sp-ent-h{display:flex;align-items:center;gap:12px;min-width:0}
+  .sp-ent-h select{flex:1 1 auto;max-width:420px}
+  .sp-ent-h .btn{margin-left:auto;flex:0 0 auto}
+  .sp-ent-g{display:grid;grid-template-columns:minmax(120px,.8fr) minmax(180px,1.1fr) minmax(220px,1.5fr) minmax(150px,1fr) minmax(130px,.9fr);gap:12px 14px}
+  .sp-ent-g .sp-win{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:6px;align-items:center}
+  .sp-ent-g .sp-win em{font-style:normal;color:var(--tx-mut)}
+  .sp-plan{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:10px;background:var(--panel2);border:1px solid var(--line)}
+  .sp-plan-row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;font-size:13px;line-height:1.45;min-width:0}
+  .sp-plan-row .w{flex:0 0 auto;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--tx-mut);min-width:112px}
+  .sp-plan-row .r{display:flex;gap:6px;flex-wrap:wrap;min-width:0}
+  .sp-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:999px;font-size:12.5px;font-weight:650;
+    background:var(--ok-bg);color:var(--ok);border:1px solid rgba(63,185,80,.3);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .sp-chip.past{background:transparent;color:var(--tx-mut);border-color:var(--line)}
+  .sp-chip.live{background:rgba(63,185,80,.22);border-color:var(--ok)}
+  .sp-chip.live::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--ok);animation:pulse 1.4s infinite}
+  .sp-chip.fb{background:var(--warn-bg);color:var(--warn);border-color:rgba(210,153,34,.35)}
+  .sp-plan-row .a{color:var(--tx-dim);font-size:12.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .sp-plan-row .n{color:var(--tx-dim);font-size:12.5px}
+  .sp-plan-row .n.warn{color:var(--warn)}
+  .sp-none{margin:0;padding:18px 16px;border-radius:14px;border:1px dashed var(--line);color:var(--tx-dim);font-size:13.5px;text-align:center}
+  .sp-acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+  .sp-acts .sp-said{font-size:12.5px;color:var(--tx-dim)}
+  .sp-acts .sp-said.dirty{color:var(--warn)}
+  .sp-foot{margin:16px 0 0;font-size:12px;color:var(--tx-mut);line-height:1.55}
+  .ctl-title .sp-head-now{margin-left:12px;font-size:13px;font-weight:650;padding:4px 11px;border-radius:999px;vertical-align:4px;
+    background:var(--info-bg);color:var(--info);border:1px solid rgba(88,166,255,.35);font-variant-numeric:tabular-nums;white-space:nowrap}
+  @media (max-width:1100px){.sp-ent-g{grid-template-columns:repeat(2,minmax(0,1fr))}.sp-ent-g .sp-wide{grid-column:1 / -1}}
+  @media (max-width:700px){
+    .sp-card{padding:14px 12px}
+    .sp-hero{flex-direction:column;align-items:flex-start;padding:16px}
+    .sp-hero-art{width:104px}
+    .sp-costs{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .sp-costs .sp-note{grid-column:1 / -1}
+    .sp-ent-g{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 10px}
+    .sp-ent-h{gap:10px}
+    .sp-ent-h .btn > span{display:none}
+    .sp-ent-h .btn{padding:6px 9px}
+    .sp-legend{gap:6px 14px}
+    .sp-legend .sp-src{margin-left:0;width:100%}
+    .sp-chart svg{height:210px}
+    .sp-chart{min-height:226px}
+    .sp-plan-row .w{min-width:0;width:100%}
+  }
+  @media (max-width:420px){.sp-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.sp-fact .v{font-size:17px}}
   .dk-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
   .dk-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12.5px;font-weight:600;
     background:var(--info-bg);color:var(--tx);border:1px solid rgba(88,166,255,.28)}
@@ -6592,6 +6856,43 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-sh-row .t{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px} .esp-sh-row .t span{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
   .esp-sh-row > .btn{flex:0 0 auto}
   .esp-sh-row.danger{border-color:rgba(248,81,73,.35);background:var(--crit-bg)}
+  /* (esp32 PROTOCOL.md 20) the gateway's fallback rules from ZIGMon */
+  .esp-fb-switch .t b{font-size:14px}
+  .esp-fb-state{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;
+    white-space:nowrap;border:1px solid var(--line);background:var(--panel);color:var(--tx-mut)}
+  .esp-fb-state::before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.85}
+  .esp-fb-state.ok{color:var(--ok);background:var(--ok-bg);border-color:rgba(63,185,80,.35)}
+  .esp-fb-state.warn{color:var(--warn);background:var(--warn-bg);border-color:rgba(210,153,34,.35)}
+  .esp-fb-state.busy{color:var(--info);background:var(--info-bg);border-color:rgba(88,166,255,.35)}
+  .esp-fb-state.busy::before{animation:esp-wave 1s infinite}
+  .esp-fb-ctl{flex:0 0 auto;display:flex;align-items:center;gap:12px}
+  .esp-fb-sw{flex:0 0 auto}
+  .esp-fb-empty > div{display:flex;flex-direction:column;gap:3px;min-width:0} .esp-fb-empty b{color:var(--tx);font-size:14px}
+  .esp-fb-empty span{line-height:1.5}
+  .esp-fb-note{padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);font-size:13px;color:var(--tx-dim);line-height:1.5}
+  .esp-fb-note.warn{border-color:rgba(210,153,34,.4);background:var(--warn-bg)} .esp-fb-note.warn b{color:var(--warn)}
+  .esp-fb-list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;background:var(--panel2);overflow:hidden;min-width:0}
+  .esp-fb-item{display:flex;align-items:center;gap:12px;padding:11px 14px;min-width:0}
+  .esp-fb-item.skip{align-items:flex-start}
+  .esp-fb-item + .esp-fb-item{border-top:1px solid var(--line)}
+  .esp-fb-ic{flex:0 0 auto;width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center}
+  .esp-fb-item.skip .esp-fb-ic{margin-top:-2px}
+  .esp-fb-ic.ok{background:var(--ok-bg);color:var(--ok)} .esp-fb-ic.skip{background:rgba(139,148,158,.12);color:var(--tx-mut)}
+  .esp-fb-t{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px}
+  .esp-fb-top{display:flex;align-items:baseline;gap:8px;min-width:0}
+  .esp-fb-kind{flex:0 0 auto;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--tx-mut)}
+  .esp-fb-name{font-size:13.5px;font-weight:600;color:var(--tx);min-width:0;overflow-wrap:anywhere}
+  .esp-fb-why{font-size:12.5px;color:var(--tx-dim);line-height:1.45;overflow-wrap:anywhere}
+  .esp-fb-n{flex:0 0 auto;align-self:center;font-size:12px;font-weight:600;color:var(--tx-dim);padding:2px 9px;border-radius:999px;border:1px solid var(--line)}
+  .esp-fb-more{border:1px solid var(--line);border-radius:12px;background:var(--panel2)}
+  .esp-fb-more > summary{cursor:pointer;padding:11px 14px;font-size:13px;font-weight:600;color:var(--tx-dim);list-style-position:inside}
+  .esp-fb-more[open] > summary{border-bottom:1px solid var(--line)}
+  .esp-fb-more .esp-fb-list{border:0;border-radius:0;background:transparent;max-height:420px;overflow-y:auto}
+  @media (max-width:760px){
+    .esp-fb-ctl{flex:1 1 100%;justify-content:space-between}
+    .esp-fb-item{padding:10px 12px;gap:10px}
+    .esp-fb-top{flex-direction:column;gap:1px}
+  }
   .esp-r2-noise{display:flex;gap:6px;align-items:flex-end;height:96px;padding:12px 14px 8px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);max-width:760px}
   .esp-r2-noise .c{flex:1 1 0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;min-width:0;height:100%}
   .esp-r2-noise i{display:block;width:72%;border-radius:3px}
@@ -6805,6 +7106,26 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dev .reading.esp-last-r .v{font-size:16px;font-weight:650;letter-spacing:0;white-space:nowrap}
   .dev .reading.esp-last-r.ok .v{color:var(--tx)} .dev .reading.esp-last-r.bad .v{color:var(--crit)}
   .dev .reading.esp-text .v{font-size:16px;overflow-wrap:anywhere}
+  /* (5.63) a value that is not a figure: a short word kept to its width, a machine id as a chip, a sentence as
+     wrapped text (three lines at most), a list as a few small items and "+ n more" - all of it on hover */
+  .dev .reading.esp-short{max-width:100%}
+  .dev .reading.esp-short .v{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dev .reading.esp-x{flex:1 1 100%;min-width:0;display:flex;flex-direction:column;gap:3px}
+  .dev .reading.esp-x .l{order:-1}
+  .esp-x-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;min-width:0}
+  .esp-x-t{font-size:13.5px;line-height:1.4;color:var(--tx);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;
+    -webkit-box-orient:vertical;overflow:hidden}
+  .esp-chip{display:inline-flex;align-items:center;font-size:12.5px;font-weight:650;line-height:1.2;padding:3px 9px;border-radius:999px;
+    background:var(--panel2);color:var(--tx);border:1px solid var(--line);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  .esp-chip.warn{background:var(--warn-bg);color:var(--warn);border-color:rgba(210,153,34,.45)}
+  .esp-chip.crit{background:var(--crit-bg);color:var(--crit);border-color:rgba(248,81,73,.4)}
+  .esp-chip.info{background:var(--info-bg);color:var(--info);border-color:rgba(88,166,255,.38)}
+  .esp-x-when{font-size:12.5px;color:var(--tx-dim);white-space:nowrap}
+  .esp-x-n{font-size:13px;font-weight:700;color:var(--tx);margin-right:2px}
+  .esp-item{font-size:11.5px;line-height:1.3;padding:2px 6px;border-radius:6px;background:var(--panel2);color:var(--tx-dim);
+    border:1px solid var(--line);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .esp-item.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:-.2px}
+  .esp-item.more{background:none;border-style:dashed;color:var(--tx-mut)}
   .dev.esp-dev.esp-t-lock .reading.esp-v .v{text-transform:none}
   .esp-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}
   .btn.esp-mini{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:5px 10px;font-size:12.5px;font-weight:600;
@@ -8186,6 +8507,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     <div class="ctl-group">Automation</div>
     <button type="button" data-sec="auto-rules" data-icon="bolt">Rules</button>
     <button type="button" data-sec="auto-scenes" data-icon="layers">Scenes &amp; time</button>
+    <button type="button" data-sec="auto-spot" data-icon="spot" title="Spot electricity prices from OTE, and the plugs - a boiler, a charger - that run in the cheapest hours. Off until it is switched on.">Spot prices</button>
     <button type="button" data-sec="auto-groups" data-icon="grid">Buttons &amp; groups</button>
     <button type="button" data-sec="auto-rooms" data-icon="thermo">Rooms &amp; heating</button>
     <button type="button" data-sec="auto-scripts" data-icon="code">Scripts</button>
@@ -8276,6 +8598,13 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
         <button class="btn cmd primary" id="gateway-save">Save gateways</button>
         <span class="muted small" id="gateway-note" style="align-self:center"></span>
       </div>
+    </div>
+    <div class="card full" data-sec="dev-zigbee" data-old="devices" id="zbch-card">
+      <h2>Zigbee channel advisor</h2>
+      <p class="note">Which Zigbee channel suits this house: the noise each ESP32 gateway&rsquo;s EFR32 measures on the 16 Zigbee
+        channels, against where your UniFi access points put their 2.4 GHz Wi-Fi. Advice only &mdash; the channel is changed in
+        Zigbee2MQTT, by you.</p>
+      <div id="zbch-body"></div>
     </div>
     <div class="card full" data-sec="dev-zigbee" data-old="devices" id="binding-card" hidden>
       <h2>What each Zigbee device was told to report</h2>
@@ -8374,6 +8703,10 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
         <button class="btn cmd primary" id="schedule-save">Save schedules</button>
         <span class="muted small" id="schedule-note" style="align-self:center"></span>
       </div>
+    </div>
+    <!-- Settings - Automation - Spot prices: OTE's day-ahead prices and the cheap-hours plugs (drawn by drawSpot) -->
+    <div class="card full sp-card" data-sec="auto-spot" id="sp-card">
+      <div id="sp-host"></div>
     </div>
     <div class="card full" data-sec="auto-groups" data-old="automation" id="bindings-card" hidden>
       <h2>Button bindings</h2>
@@ -8505,6 +8838,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <h2>People</h2>
       <p class="note">A person is in when any of their devices is on the network. Give someone a second device — a watch, a laptop — and a sleeping phone stops mattering. <b>Load clients</b> lists what the controller can see right now; pick a device and it is assigned to the person selected next to it. <b>+ by name</b> matches a device by the name the controller shows instead of its address &mdash; use it for a phone with a <em>private / rotating Wi-Fi address</em> (iPhone: Settings &rarr; Wi-Fi &rarr; your network &rarr; Private Wi-Fi Address), which otherwise turns into a new, unknown address and its owner counts as out. An <b>out</b> tag says under it why.</p>
       <p class="note"><b>Gone after</b> is how long this person may be off the network before they count as out — blank follows the shared setting above, and a number here overrides it for someone whose phone drops off more readily. <b>Notify me</b> sends a message when that person arrives or leaves; off, it is still written to Events. Neither has anything to do with alerts from sensors — those are sensor rules with an <i>only when</i>.</p>
+      <p class="note"><b>+ BLE tag / phone</b> adds a key finder, a beacon or a phone that an ESP32 gateway's <i>BLE presence</i> looks for. A phone is added on the gateway once (its page &rarr; BLE presence &rarr; <b>Add a phone</b>: paired once, it is recognised behind its changing Bluetooth address). A tag or phone added on several gateways needs one entry here: the person is in while <em>any</em> gateway sees it, and out once none does for <b>Gone after</b>. With Wi-Fi presence too, the person is in while either says so.</p>
       <div class="btnrow">
         <button class="btn cmd" id="wifi-load">Load clients</button>
         <span class="muted small" id="wifi-clients-note"></span>
@@ -8861,6 +9195,11 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <h2>The console at login</h2>
       <p class="note">When root signs in at the machine&rsquo;s own screen or over SSH, the console opens by itself: <code>zigmon --console</code>, menus for everything the command line does. <b>q</b> leaves it for the shell exactly as it was. A command run over SSH, scp or sftp, and <code>ssh -t host ZIGMON_NO_CONSOLE=1 bash -l</code>, get the plain shell either way. Kept in <code>/etc/zigmon-console-login</code>, which root writes and nobody else; the same switch as <code>sudo zigmon --console-at-login on|off</code>.</p>
       <div id="console-state"></div>
+    </div>
+    <!-- the spot prices, in a few words: what the setting does and what it asks of the internet -->
+    <div class="card full ot" data-sec="sys-about" id="about-spot-card">
+      <h2>Spot prices and the cheap-hours plugs</h2>
+      <p class="note">Off until an administrator switches it on under <a href="#" onclick="goControl('auto-spot'); return false;">Automation &rarr; Spot prices</a>. Then ZIGMon fetches the Czech day-ahead market prices from OTE (<code>ote-cr.cz</code>) &mdash; today&rsquo;s at once, tomorrow&rsquo;s from about 13:00, tried again every few minutes until 16:00 &mdash; and the daily EUR rate from the Czech National Bank (<code>cnb.cz</code>), once a day. Plain requests that carry nothing about the house; the prices are kept in the database, so a restart does not ask again. Each plug in the list (a water heater, a charger) runs its hours in the cheapest quarter-hours of its window, or in one block, optionally only below a price; without prices it starts at its fixed time. Fees and VAT change only what is shown. A plug switched off by hand during its hours stays off until its next hours; one taken over by hand on a button is left alone.</p>
     </div>
     <!-- the performance meter (5.43): switched on and off here, for everybody -->
     <div class="card full set-card" data-sec="sys-about" data-old="system" id="perf-card">
@@ -9824,6 +10163,37 @@ function showDetail(title, items, empty, wide) {
   });
   $('attnback').hidden = false;
 }
+// #alerts[/<id>] (alert_link in zigmon.py, the Stream Deck's Security alerts key, the Notifier): the open
+// security alerts - the ESP32 gateways' Wi-Fi sniffers', the last 24 hours - the newest first, the one the
+// link names scrolled to and marked; Events behind it shows every security event.
+var SEC_WANT = '';
+var SEC_SEV = {high: ['crit', 'high'], medium: ['warn', 'medium'], low: ['info', 'low']};
+function showSecAlerts(focus) {
+  var rows = (((STATE.status || {}).sec_alerts) || []).slice().reverse();
+  var items = rows.map(function (a) {
+    var sv = SEC_SEV[a.severity] || SEC_SEV.medium;
+    var kind = String(a.kind || 'alert').replace(/_/g, ' ');
+    return {level: sv[0], tag: sv[1], who: kind.charAt(0).toUpperCase() + kind.slice(1), why: esc(a.text || ''),
+            when: a.ts ? new Date(a.ts * 1000).toLocaleString() + ' \u00b7 ' + ago(a.ts) : ''};
+  });
+  showDetail('Security alerts', items, ['\u2713 No open security alert',
+    'Alerts of the last 24 hours show here. Every security event is in Events, filtered to security.']);
+  var i = rows.map(function (a) { return a.id; }).indexOf(focus);
+  var row = i >= 0 ? $('attnbody').querySelectorAll('.attn-item')[i] : null;
+  if (row) {
+    row.classList.add('sec-hl');
+    setTimeout(function () { row.scrollIntoView({block: 'center', behavior: 'smooth'}); }, 60);
+  } else if (focus && focus !== '*' && rows.length) {
+    toast('That alert is no longer open - the open ones are shown', false);
+  }
+}
+window.addEventListener('hashchange', function () {
+  var m = (location.hash || '').match(/^#alerts(?:\/([0-9a-f]{8}))?$/);
+  if (!m) return;
+  EVENTS.filter.kind = 'security';
+  showTab('events');
+  showSecAlerts(m[1] || '*');
+});
 // What to put in the phone. Asks for the PIN once, since it hands out the
 // token that lets that handset speak for this person.
 function showPhoneSetup(person) {
@@ -12084,6 +12454,8 @@ function renderTabInner(name, st, cardsSig, minute, unlocked, devCardsSig) {
       if (showing('#managed-card')) if (!MANAGED.dirty && !editorBusy('managed-list') && sigChanged('managed', [st.managed, unlocked, (st.editor_groups || {}).managed, HINTS.gen])) renderManaged(st);
       if (showing('#gateways-card')) if (!GATEWAYS.dirty && !editorBusy('gateways-list')
           && sigChanged('gateways', [st.gateways, names, GATEWAYS.dirty, HINTS.gen])) renderGateways(st);
+      // (5.63) the advisor switched on or off in Settings: asked again (never on a poll otherwise)
+      if (showing('#zbch-card')) if (sigChanged('zbch', [((st.runtime_config || {}).zigbee_channel_advisor || {}).value])) loadZbch(true);
       if (showing('#rooms-card')) if (!ROOMS.dirty && sigChanged('rooms', [st.rooms, st.room_of, names, unlocked])) renderRooms(st);
       // ...not TICK.lastMs: that is how long the LAST paint took, so a card
       // that is part of the paint kept changing its own signature and the
@@ -12129,7 +12501,7 @@ function renderTabInner(name, st, cardsSig, minute, unlocked, devCardsSig) {
           // every second AND never reached updateRuleReadings, which is the
           // one place that keeps the countdown, so it was never drawn at all
           c.is_waiting = r.waiting_s !== undefined && r.waiting_s !== null;
-          delete c.reading; delete c.holds; delete c.waiting_s; return c;
+          delete c.reading; delete c.holds; delete c.waiting_s; delete c.paused_by_hand; return c;
         });
         if (!RULES.dirty && !editorBusy('rules-list') && sigChanged('rules', [rulesStill, names, targets, unlocked, (st.editor_groups || {}).rules])) renderRules(st);
         else updateRuleReadings(st);
@@ -12589,6 +12961,84 @@ function buildDeviceCard(d, st) {
   return card;
 }
 
+// (5.62.3) A press on a card leaves the page where it was. A button keeps the
+// focus after a click or a tap, and when the card it is on was built again
+// (every ten seconds for "12 s ago", or at once for a TV's volume, a lock
+// going busy) the focused button went with the old card. Chrome lays the page
+// out the moment the focused element leaves it - in the middle of the swap,
+// with the grid emptied - so the page was as short as the cards above it and
+// the scroll was cut to that: the Sensors page jumped up by a screen or more.
+// holdFocus lets go of the focus while everything is still there and gives
+// it to the same button of the new card after (without scrolling to it).
+// Text being typed into is left alone: a repaint does not come while it is.
+function ctlWord(n) {
+  return (n.getAttribute('aria-label') || n.getAttribute('data-key') || n.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+function holdFocus(host, staying) {
+  var a = document.activeElement;
+  if (!host || !a || a === document.body || a === host || !host.contains(a)) return function () {};
+  var top = a;
+  while (top.parentElement !== host) top = top.parentElement;
+  if (staying && staying.has(top)) return function () {};         // its card is not going anywhere
+  var tag = a.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT' || a.isContentEditable
+      || (tag === 'INPUT' && !/^(checkbox|radio|button|submit|reset)$/.test(a.type || 'text'))) return function () {};
+  var path = [], word = ctlWord(a), cls = String(a.className || ''), txt = a.textContent;
+  for (var n = a; n && n !== host; n = n.parentElement) path.unshift(Array.prototype.indexOf.call(n.parentElement.children, n));
+  try { a.blur(); } catch (e) {}
+  return function () {
+    var cur = document.activeElement;
+    if (cur && cur !== document.body && cur !== a) return;          // something else has taken it meanwhile
+    var m = host;
+    for (var i = 0; m && i < path.length; i++) m = m.children[path[i]];
+    // the same place, the same kind and the same words (an aria-label written later by the
+    // explaining pass is not a different button)
+    if (!m || m.tagName !== tag || (ctlWord(m) !== word && (String(m.className || '') !== cls || m.textContent !== txt))) {
+      // not at the same place: the one control of that name in the same card
+      var card = host.children[path[0]], same = [];
+      if (card) Array.prototype.forEach.call(card.querySelectorAll(tag), function (x) { if (ctlWord(x) === word) same.push(x); });
+      m = same.length === 1 ? same[0] : null;
+    }
+    if (typeof ZM === 'object' && ZM.from === a && m) ZM.from = m;
+    if (!m || m.disabled) return;
+    var give = function () {
+      var now = document.activeElement;
+      if (m.isConnected && (!now || now === document.body)) { try { m.focus({preventScroll: true}); } catch (e) {} }
+      return document.activeElement === m;
+    };
+    // a mark shown only once the card is measured (the footer's) takes it a frame later
+    if (!give()) requestAnimationFrame(function () { requestAnimationFrame(give); });
+  };
+}
+// ...and a card is not built again under a finger or a mouse button that is
+// down on it: the old card stays until the press is over (a held volume key
+// kept repeating for ever once its button was gone, and a click whose press
+// and release fell either side of the swap did nothing), then the grid
+// catches up. Nothing else waits: the other cards are drawn as before.
+var PRESS = {on: null, at: 0, upAt: 0, owed: {}};
+document.addEventListener('pointerdown', function (e) { PRESS.on = e.target; PRESS.at = Date.now(); PRESS.upAt = 0; }, true);
+['pointerup', 'pointercancel'].forEach(function (t) {
+  document.addEventListener(t, function () {
+    if (!PRESS.on) return;
+    var up = PRESS.upAt = Date.now();
+    setTimeout(function () {
+      if (PRESS.upAt !== up) return;                    // pressed again meanwhile
+      PRESS.on = null;
+      var owed = Object.keys(PRESS.owed);
+      if (!owed.length) return;
+      PRESS.owed = {};
+      owed.forEach(forgetSig);
+      if (STATE.status && !interacting()) renderTab(STATE.tab, STATE.status);
+    }, 350);
+  }, true);
+});
+function pressedIn(node, sigKey) {
+  if (!PRESS.on || !node || !node.contains(PRESS.on)) return false;
+  // a press that never came up (the window lost it) does not hold a card for good
+  if (Date.now() - PRESS.at > 20000 || (PRESS.upAt && Date.now() - PRESS.upAt > 350)) return false;
+  PRESS.owed[sigKey] = true;
+  return true;
+}
 function renderDeviceGrid(hostId, emptyId, list, kind, st) {
   var host = $(hostId);
   if (ORDER.drag || Date.now() - ORDER.justDropped < 800) return;   // never redraw under a drag
@@ -12604,14 +13054,20 @@ function renderDeviceGrid(hostId, emptyId, list, kind, st) {
     var sig;
     try { sig = common + JSON.stringify([d, espSigFor(d, st), d.source === 'esp' ? mayOperate() : 0, tvSigFor(d, st)], SIG_QUIET); } catch (e) { sig = String(Math.random()); }
     var had = kept[d.id], card;
-    if (had && had.sig === sig && had.node.parentNode === host) card = had.node;
-    else { card = buildDeviceCard(d, st); makeReorderable(card, host, kind, d.id); }
+    if (had && had.node.parentNode === host && (had.sig === sig || pressedIn(had.node, hostId))) {
+      next[d.id] = had;                                 // pressed: the old one, and its old signature, until let go
+      order.push(had.node);
+      return;
+    }
+    card = buildDeviceCard(d, st); makeReorderable(card, host, kind, d.id);
     next[d.id] = {sig: sig, node: card};
     order.push(card);
   });
   var wanted = new Set(order);
+  var back = holdFocus(host, wanted);
   Array.prototype.slice.call(host.children).forEach(function (c) { if (!wanted.has(c)) host.removeChild(c); });
   order.forEach(function (card, i) { if (host.children[i] !== card) host.insertBefore(card, host.children[i] || null); });
+  back();
   host._cards = next;
   watchDeviceFeet(host);
 }
@@ -12797,7 +13253,7 @@ function deviceCategory(d) {
 }
 function deviceIcon(d) { return ICON[deviceCategory(d)] || ICON.sensor; }
 // (5.59.4) an ESP32 gateway and its things, by the type each was described with
-ICON.tv = '\ud83d\udcfa'; ICON.lock = '\ud83d\udd12'; ICON.espgw = '\ud83d\udcdf'; ICON.relay = '\ud83c\udf9a\ufe0f'; ICON.cover = '\ud83e\ude9f';
+ICON.wifialert = '\ud83d\udee1\ufe0f'; ICON.tv = '\ud83d\udcfa'; ICON.lock = '\ud83d\udd12'; ICON.espgw = '\ud83d\udcdf'; ICON.relay = '\ud83c\udf9a\ufe0f'; ICON.cover = '\ud83e\ude9f';
 function espCategory(d) {
   var k = String(d.kind || '').toLowerCase();
   if (/^esp:[0-9a-f]{12}$/.test(String(d.id || '')) || k === 'esp32 gateway') return 'espgw';
@@ -12810,6 +13266,9 @@ function espCategory(d) {
   if ('temperature' in (d.values || {})) return 'thermo';
   var unit = (((d.values || {}).state) || {}).unit || '';
   if (k === 'sensor' && /\u00b0|^c$|^f$/i.test(unit)) return 'thermo';
+  // (5.63) the Wi-Fi sniffer's sensors: the globe of Wi-Fi, its alerts the shield
+  if (/:wifisniff\.alerts$/.test(String(d.id || ''))) return 'wifialert';
+  if (/:wifisniff\./.test(String(d.id || ''))) return 'wifi';
   return 'sensor';
 }
 ICON.enabled = '\u2705'; ICON.monitor = '\ud83d\udc41'; ICON.disabled = '\u23f8';
@@ -13356,7 +13815,9 @@ function renderOverviewCustom(st) {
       if (!d) return;                  // gone (removed, disabled) - skip quietly
       sig = JSON.stringify([0, d, minute, unlocked, REARRANGE, LINKS, d.via && d.via.name, espSigFor(d, st), d.source === 'esp' ? mayOperate() : 0, tvSigFor(d, st)], function (k, v) { return k === 'age_s' ? undefined : v; });
     }
-    if (keep[id] && keep[id].sig === sig) { fresh[id] = keep[id]; order.push(keep[id].node); return; }
+    if (keep[id] && (keep[id].sig === sig || (keep[id].node.parentNode === host && pressedIn(keep[id].node, 'overview-cards')))) {
+      fresh[id] = keep[id]; order.push(keep[id].node); return;
+    }
     if (isPlug) {
       card = buildPlugCard(plugById[id], false);
       card.style.gridColumn = '1/-1';
@@ -13384,8 +13845,10 @@ function renderOverviewCustom(st) {
   var existing = Array.prototype.slice.call(host.children);
   var changed = existing.length !== order.length || existing.some(function (n, i) { return n !== order[i]; });
   if (changed) {
+    var back = holdFocus(host, new Set(order));        // (5.62.3) the page stays where it was
     existing.forEach(function (n) { if (order.indexOf(n) < 0) host.removeChild(n); });
     order.forEach(function (n, i) { if (host.children[i] !== n) host.insertBefore(n, host.children[i] || null); });
+    back();
   }
   watchDeviceFeet(host);
 }
@@ -15528,7 +15991,9 @@ function renderHeating(st) {
   $('heat-away-to').value = HEAT.away_to || '';
   $('heat-away-from').onchange = function () { HEAT.away_from = $('heat-away-from').value; markHeating(); };
   $('heat-away-to').onchange = function () { HEAT.away_to = $('heat-away-to').value; markHeating(); };
-  var host = $('heating-rooms'); host.innerHTML = '';
+  var host = $('heating-rooms');
+  var back = holdFocus(host);                      // (5.62.3) a switch flipped here leaves the page where it was
+  host.innerHTML = '';
   $('heating-empty').hidden = !!(HEAT.rows || []).length;
   (HEAT.rows || []).forEach(function (room, ri) {
     var live = ((st.heating || {}).rooms || []).filter(function (x) { return x.id === room.id; })[0] || room;
@@ -15822,6 +16287,7 @@ function renderHeating(st) {
     makeRoomCardReorderable(card, host, room.id);
     host.appendChild(card);
   });
+  back();
 }
 // The Heating cards move like the Overview ones, and the new order is the
 // order the rooms are kept in - so the Rooms editor follows it too.
@@ -16480,13 +16946,42 @@ $('wifi-refresh').onclick = function () {
 };
 
 // ---- the band of things that have not been seen yet --------------------------------
+/* (5.63) #alerts/<id>: a standing alert asked for by a link (the desktop app's Show, its tray overview) - the
+   band shows it first, marked, and comes into view. alert_link in the daemon makes the links. */
+var ALERT_FOCUS = null;
+function alertFocusFromHash() {
+  var m = String(location.hash || '').match(/^#alerts(?:\/([A-Za-z0-9_-]{1,32}))?$/);
+  if (!m) return false;
+  // (5.62.4) #alerts/<id> names a standing alert (the desktop app's links) or a security alert (the Stream Deck's
+  // Security alerts key): only a standing alert's id is taken here, the rest go to the security alerts' list
+  var standing = ((STATE && STATE.status && STATE.status.alerts) || []).some(function (a) { return a && a.id === m[1]; });
+  if (!m[1] || !standing) return false;
+  ALERT_FOCUS = {id: m[1] || '', until: Date.now() + 20000};
+  return true;
+}
+function alertFocusShow() {
+  var band = $('alertband');
+  if (!band || !ALERT_FOCUS) return;
+  renderAlertBand((STATE && STATE.status) || {});
+  band.classList.add('focus');
+  try { band.scrollIntoView({block: 'start', behavior: 'smooth'}); } catch (e) { band.scrollIntoView(); }
+  setTimeout(function () { band.classList.remove('focus'); }, 2600);
+}
+window.addEventListener('hashchange', function () {
+  if (alertFocusFromHash()) { showTab('overview'); alertFocusShow(); }
+});
 function renderAlertBand(st) {
   var band = $('alertband'), rows = (st && st.alerts) || [];
   band.classList.toggle('show', rows.length > 0);
   if (!rows.length) return;
   var texts = $('alertband-texts'); texts.innerHTML = '';
-  rows.slice(-2).reverse().forEach(function (a) {
-    var line = el('div', 'one');
+  var focus = ALERT_FOCUS && ALERT_FOCUS.until > Date.now() ? ALERT_FOCUS.id : '';
+  var shown = rows.slice(-2).reverse();
+  var hit = focus ? rows.filter(function (a) { return a.id === focus; })[0] : null;
+  if (hit) shown = [hit].concat(shown.filter(function (a) { return a !== hit; })).slice(0, 2);
+  shown.forEach(function (a) {
+    var line = el('div', 'one' + (hit && a === hit ? ' focus' : ''));
+    if (a.id) line.dataset.alert = a.id;
     line.appendChild(document.createTextNode(a.text));
     line.appendChild(el('span', 'when', ago(a.ts)));
     line.title = a.text;
@@ -19249,8 +19744,11 @@ function renderPeople(st) {
         var tag = ((STATE.status || {}).esp_tags || []).filter(function (t) { return t.value === m; })[0];
         chip.classList.add('mactag');
         chip.appendChild(el('span', 'macname', tag ? tag.name : 'a tag no gateway has now'));
-        chip.appendChild(el('span', 'macaddr', tag ? 'BLE tag · ' + (tag.here ? 'in range' : 'not in range') : 'BLE tag'));
+        // (phones) a phone known by its identity key; a tag several gateways have counts when any of them sees it
+        var what = tag && tag.phone ? 'Phone (BLE)' : 'BLE tag';
+        chip.appendChild(el('span', 'macaddr', tag ? what + ' · ' + (tag.here ? 'in range' : 'not in range') : 'BLE tag'));
         chip.title = tag ? tag.name + ' on ' + tag.gateway + ' (' + (tag.module || 'tag') + '): ' + (tag.here ? 'in range now' : 'not in range now')
+          + (tag.gateways > 1 ? '\nAdded on ' + tag.gateways + ' gateways: home while any of them sees it' : '')
           : m + ' - its gateway does not describe it now (switched off, or gone)';
       } else if (m.indexOf('name:') === 0) {
         chip.appendChild(el('span', 'macname', m.slice(5)));
@@ -19290,19 +19788,31 @@ function renderPeople(st) {
     };
     macs.appendChild(byName);
     // (5.60, PROTOCOL.md 11.3) a BLE tag a gateway's BLE presence module looks for
-    var tagsFree = ((STATE.status || {}).esp_tags || []).filter(function (t) {
-      return !(PEOPLE.rows || []).some(function (q) { return (q.macs || []).indexOf(t.value) >= 0; });
+    // (phones) one tag added on several gateways is one thing: offered once, and not at all once somebody has it
+    var allTags = (STATE.status || {}).esp_tags || [], takenTag = {}, offered = {};
+    (PEOPLE.rows || []).forEach(function (q) {
+      (q.macs || []).forEach(function (m) { allTags.forEach(function (t) { if (t.value === m && t.tag) takenTag[t.tag] = 1; }); });
+    });
+    var tagsFree = allTags.filter(function (t) {
+      if ((PEOPLE.rows || []).some(function (q) { return (q.macs || []).indexOf(t.value) >= 0; })) return false;
+      if (t.tag && (takenTag[t.tag] || offered[t.tag])) return false;
+      if (t.tag) offered[t.tag] = 1;
+      return true;
     });
     if (((STATE.status || {}).esp_tags || []).length) {
       var byTag = el('button', 'btn cmd small'); byTag.type = 'button';
-      setButtonIcon(byTag, 'add', 'BLE tag');
+      setButtonIcon(byTag, 'add', 'BLE tag / phone');
       byTag.title = tagsFree.length ? 'A Bluetooth tag or beacon they carry, that an ESP32 gateway looks for: home while it is in range'
         : 'Every BLE tag of the gateways is somebody\u2019s already';
       byTag.disabled = !tagsFree.length;
       byTag.onclick = function () {
-        var sel = zSelect(tagsFree.map(function (t) { return [t.value, t.name + ' \u2014 ' + t.gateway + (t.here ? ' (in range now)' : '')]; }), tagsFree[0].value);
-        zmodal('A BLE tag for ' + (person.name || 'them'), function (body) {
-          body.appendChild(zField('Tag', sel, 'They count as home while a gateway sees it, and as out once it has been gone for their grace.'));
+        var sel = zSelect(tagsFree.map(function (t) { return [t.value, t.name + (t.phone ? ' (phone)' : '') + ' \u2014 '
+          + (t.gateways > 1 ? t.gateways + ' gateways' : t.gateway) + (t.here ? ' (in range now)' : '')]; }), tagsFree[0].value);
+        zmodal('A BLE tag or phone for ' + (person.name || 'them'), function (body) {
+          body.appendChild(zField('Tag', sel, 'They count as home while a gateway sees it, and as out once it has been gone for their grace. '
+            + 'Added on several gateways, one of them is enough: any gateway that sees it counts.'));
+          body.appendChild(el('div', 'muted small', 'A phone appears here once it is added on a gateway: its page \u2192 BLE presence \u2192 Add a phone '
+            + '(paired once, it is recognised behind its changing Bluetooth address).'));
         }, [{words: 'Cancel', close: true}, {words: 'Add the tag', cls: 'primary', icon: 'add', close: true, go: function () {
           person.macs = (person.macs || []).filter(function (x) { return x !== sel.value; }).concat([sel.value]);
           markPeople(); renderPeople(); renderWifiClients();
@@ -19555,14 +20065,15 @@ function paintEvents() {
     bar = el('div', 'btnrow'); bar.id = 'events-filter'; bar.style.cssText = 'flex-wrap:wrap;margin-bottom:12px;gap:8px';
     var mk = function (id, options, label, icons) {
       var sel = el('select'); sel.id = id; sel.className = 'evf';
-      fillSelect(sel, [['', '\ud83d\udd3d ' + label]].concat(options.map(function (x) { return [x, (icons[x] || '\u2022') + ' ' + x]; })), '');
+      fillSelect(sel, [['', '\ud83d\udd3d ' + label]].concat(options.map(function (x) { return [x, (icons[x] || '\u2022') + ' ' + x]; })),
+                 EVENTS.filter[id.replace('evf-', '')] || '');
       sel.onchange = function () { EVENTS.filter[id.replace('evf-', '')] = sel.value; EVENTS.page = 1; loadEvents(); };
       return sel;
     };
     // (5.43.3) and the messages': every text in or out, every alert, every
     // notification held back is written under one of these three, and none
     // of them could be picked
-    bar.appendChild(mk('evf-kind', ['device', 'plug', 'action', 'rule', 'binding', 'scene', 'sequence', 'schedule', 'switch', 'control', 'audit', 'bridge', 'gateway', 'sms', 'alert', 'notify'], 'every kind', EVENT_KIND_ICON));
+    bar.appendChild(mk('evf-kind', ['device', 'plug', 'action', 'rule', 'binding', 'scene', 'sequence', 'schedule', 'switch', 'control', 'audit', 'bridge', 'gateway', 'sms', 'alert', 'notify', 'security'], 'every kind', EVENT_KIND_ICON));
     bar.appendChild(mk('evf-level', ['info', 'warn', 'crit'], 'every level', EVENT_LEVEL_ICON));
     var tx = el('input'); tx.type = 'search'; tx.placeholder = 'search device or text\u2026'; tx.className = 'evf'; tx.style.minWidth = '220px';
     tx.title = 'Search every event ever recorded, not just the page: case does not matter and several words all have to appear (in any order).';
@@ -20363,6 +20874,7 @@ function renderLock() {
   setIf(ap, 'className', 'lockpill arrange' + (REARRANGE ? ' on' : ''));
   setIf($('arrangepill-text'), 'textContent', REARRANGE ? 'Rearranging' : 'Rearrange off');
   document.body.classList.toggle('arranging', REARRANGE && admin);
+  renderArrangeBar();                // (5.63) the sorts, while Rearrange is on
   // "locked": nothing that changes anything may be pressed without signing
   // in first; "not-admin": signed in, and what is an administrator's is not
   document.body.classList.toggle('locked', !unlocked);
@@ -21643,6 +22155,8 @@ var ICONS = {
   next: '<path d="M9 18l6-6-6-6"/>',
   last: '<path d="M13 18l6-6-6-6"/><path d="M6 18l6-6-6-6"/>',
   chart: '<path d="M4 19h16"/><path d="M5 15l4-5 4 3 6-8"/>',
+  // the spot prices: a coin with a bolt in it
+  spot: '<circle cx="12" cy="12" r="9"/><path d="M13 6.5 9 12.6h3.4l-1 4.9 4-6.1H12z"/>',
   unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   hand: '<path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V11"/><path d="M12 11V4.5a1.5 1.5 0 0 1 3 0V11"/><path d="M15 11V6.5a1.5 1.5 0 0 1 3 0V13c0 4-2.5 7-6 7s-6-2.5-6-6v-3a1.5 1.5 0 0 1 3 0"/>',
@@ -22096,6 +22610,12 @@ function makeReorderable(node, host, kind, key) {
     ORDER.drag = null;
     ORDER.justDropped = Date.now();
     var keys = Array.prototype.map.call(host.children, function (c) { return c.dataset.okey; }).filter(Boolean);
+    saveOrderKind(kind, keys);
+  });
+}
+// The order of one list saved: the page's own copy at once, the daemon's when it answers. A drag ends here,
+// and (5.63) so does a sort of the Rearrange bar - the same road, the same permission.
+function saveOrderKind(kind, keys) {
     if (kind.indexOf('grp:') === 0) {
       ORDER.local.groups = ORDER.local.groups || {};
       ORDER.local.groups[kind.slice(4)] = keys;
@@ -22119,7 +22639,136 @@ function makeReorderable(node, host, kind, key) {
         else delete ORDER.local[kind];
       }
     }, function (e2) { toast('Layout not saved: ' + (e2.message || e2), false); ORDER.local = {}; tick(true); });
-  });
+}
+
+// ---- (5.63) the Rearrange bar: the cards of a page sorted at one press -----------------------------------
+// While Rearrange is on, above the cards of Overview, Sockets, Sensors and Buttons: by name (A-Z, Z-A), by type
+// and then name, by room and then name (when there are rooms), and Undo - the order before, as long as Rearrange
+// stays on. A sort is saved exactly as a card dragged there (saveOrderKind; the Overview's saveOverviewLayout).
+// Names sort the way people read them: Czech letters in their places, "Okno-2" before "Okno-10".
+var ARRANGE_TABS = {sensors: {host: 'sensor-cards', kind: 'sensors'}, buttons: {host: 'button-cards', kind: 'buttons'},
+                    plugs: {host: 'sockets', kind: 'plugs'}, overview: {host: 'overview-custom', kind: 'overview_layout'}};
+var ARRANGE_UNDO = [];
+// a type's words on this bar: the sorted groups follow these words A-Z
+var ARRANGE_KIND_WORDS = {
+  thermo: 'Temperature & humidity', contact: 'Doors & windows', motion: 'Motion & presence', valve: 'Radiator valves',
+  lock: 'Locks', relay: 'Switches', cover: 'Blinds', tv: 'TVs', knob: 'Knobs & dimmers', button: 'Buttons',
+  wifi: 'Wi-Fi sniffer', wifialert: 'Wi-Fi sniffer', ap: 'Access points', modem: 'Modem',
+  router: 'Gateways & routers', coordinator: 'Gateways & routers', gateway: 'Gateways & routers', espgw: 'Gateways & routers',
+  sslproxy: 'Server & proxy', plug: 'Sockets', light: 'Lights', strip: 'Power strips', sgroup: 'Groups', agroup: 'Groups',
+  person: 'People', sensor: 'Other sensors'
+};
+var ARRANGE_COLL = typeof Intl !== 'undefined' && Intl.Collator ? new Intl.Collator('cs', {numeric: true, sensitivity: 'base'}) : null;
+function arrangeCmp(a, b) {
+  a = String(a || ''); b = String(b || '');
+  return ARRANGE_COLL ? ARRANGE_COLL.compare(a, b) : a.localeCompare(b, 'cs', {numeric: true, sensitivity: 'base'});
+}
+/* what one card of a page is, for the sorts: its name, its type's words, its room's name */
+function arrangeInfo(tab, key, st) {
+  var plugs = st.plugs || [], d = null, p = null, name = key, cat = 'sensor';
+  if (tab === 'plugs') {
+    if (key.indexOf('grp:') === 0) {
+      var ps = plugs.filter(function (x) { return (x.host || x.name) === key.slice(4); });
+      name = ps.length ? ps.map(function (x) { return x.name; }).sort(arrangeCmp)[0] : key.slice(4);
+      cat = 'strip';
+    } else {
+      p = plugs.filter(function (x) { return x.name === key; })[0] || null;
+      cat = plugRoleKind(p || key);
+    }
+  } else {
+    if (tab === 'overview') p = plugs.filter(function (x) { return x.id === key; })[0] || null;
+    if (p) { name = p.name; cat = plugRoleKind(p); }
+    else {
+      d = deviceById(key);
+      if (key === PROXY_TILE_ID) { name = proxyTileName(); cat = 'sslproxy'; }
+      else if (d) { name = d.name; cat = deviceCategory(d); }
+    }
+  }
+  var map = st.room_of || {}, rid = map[key] || (d && (map[d.id] || map[d.name])) || (p && (map[p.name] || map[p.id])) || '';
+  var room = rid ? (st.rooms || []).filter(function (r) { return r.id === rid; })[0] : null;
+  return {name: name, type: ARRANGE_KIND_WORDS[cat] || ARRANGE_KIND_WORDS.sensor, room: room ? (room.name || room.id) : ''};
+}
+function arrangeKeys(tab) {
+  var cfg = ARRANGE_TABS[tab], host = cfg && $(cfg.host);
+  if (!host) return [];
+  return Array.prototype.map.call(host.children, function (c) { return c.dataset.okey; }).filter(Boolean);
+}
+function arrangeSave(tab, keys) {
+  var cfg = ARRANGE_TABS[tab], st = STATE.status;
+  if (cfg.kind === 'overview_layout') {
+    saveOverviewLayout(keys);
+    renderOverviewCustom(st);
+  } else {
+    saveOrderKind(cfg.kind, keys);
+    if (tab === 'plugs') renderSockets(st);
+    else if (tab === 'sensors') renderSensorsTab(st);
+    else renderButtonsTab(st);
+  }
+}
+function arrangeSort(tab, how) {
+  var st = STATE.status, before = arrangeKeys(tab);
+  if (!st || !before.length) return;
+  var info = {};
+  before.forEach(function (k) { info[k] = arrangeInfo(tab, k, st); });
+  var byName = function (a, b) { return arrangeCmp(info[a].name, info[b].name) || arrangeCmp(a, b); };
+  var keys = before.slice();
+  if (how === 'za') keys.sort(function (a, b) { return byName(b, a); });
+  else if (how === 'type') keys.sort(function (a, b) { return arrangeCmp(info[a].type, info[b].type) || byName(a, b); });
+  else if (how === 'room') {
+    // the cards in no room after the rooms
+    keys.sort(function (a, b) {
+      var ra = info[a].room, rb = info[b].room;
+      if (!ra !== !rb) return ra ? -1 : 1;
+      return arrangeCmp(ra, rb) || byName(a, b);
+    });
+  } else keys.sort(byName);
+  if (keys.join('\n') === before.join('\n')) { toast('Already in that order', true); return; }
+  ARRANGE_UNDO.push({tab: tab, keys: before});
+  arrangeSave(tab, keys);
+  renderArrangeBar();
+}
+function arrangeUndo() {
+  var last = ARRANGE_UNDO.pop();
+  if (!last) return;
+  arrangeSave(last.tab, last.keys);
+  renderArrangeBar();
+}
+function renderArrangeBar() {
+  var tab = STATE.tab, cfg = ARRANGE_TABS[tab], st = STATE.status || {};
+  var bar = $('arrange-bar');
+  var on = !!cfg && REARRANGE && isAdmin();
+  if (!REARRANGE) ARRANGE_UNDO = [];
+  if (!on) { if (bar) bar.hidden = true; return; }
+  var host = $(cfg.host);
+  if (!host || !host.parentNode) return;
+  if (!bar) {
+    bar = el('div', 'arrange-bar');
+    bar.id = 'arrange-bar';
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', 'Sort the cards');
+    bar.appendChild(el('span', 'ab-l', 'Sort'));
+    var grp = el('div', 'ab-g');
+    [['az', 'A–Z', 'Sort by name, A to Z'], ['za', 'Z–A', 'Sort by name, Z to A'],
+     ['type', 'Type, then name', 'Sort by type (temperature, doors & windows, valves, locks, ...), then by name'],
+     ['room', 'Room, then name', 'Sort by room, then by name; the cards in no room last']].forEach(function (b) {
+      var x = el('button', 'ab-b', b[1]);
+      x.type = 'button'; x.dataset.sort = b[0]; x.title = b[2];
+      x.onclick = function () { arrangeSort(STATE.tab, b[0]); };
+      grp.appendChild(x);
+    });
+    bar.appendChild(grp);
+    var u = el('button', 'ab-b ab-undo');
+    u.type = 'button'; u.dataset.sort = 'undo'; u.title = 'Put back the order before the last sort';
+    u.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7L4.5 11.5 9 16"/><path d="M5 11.5h9.5a5 5 0 0 1 0 10H12"/></svg><span>Undo</span>';
+    u.onclick = arrangeUndo;
+    bar.appendChild(u);
+  }
+  if (bar.nextSibling !== host || bar.parentNode !== host.parentNode) host.parentNode.insertBefore(bar, host);
+  bar.hidden = false;
+  var room = bar.querySelector('[data-sort="room"]');
+  room.hidden = !(st.rooms || []).length;
+  var undo = bar.querySelector('[data-sort="undo"]');
+  undo.disabled = !ARRANGE_UNDO.some(function (x) { return x.tab === tab; });
 }
 
 // Four little bars beside every signal figure; the number stays. LQI is the
@@ -22305,9 +22954,11 @@ function renderSockets(st) {
   var plugs = st.plugs || [];
   var shape = socketShape(st);
   if (shape === SOCKET_SHAPE && plugs.length && host.firstChild && refreshSocketFigures(st)) return;
+  if (pressedIn(host, 'plugs-cards')) return;       // (5.62.3) not under a finger: drawn once it is lifted
   SOCKET_SHAPE = shape;
   $('plugs-empty').hidden = !!plugs.length;
   host.hidden = !plugs.length;
+  var back = holdFocus(host);                       // ...and the page stays where it was
   host.innerHTML = '';
   if (!plugs.length) return;
 
@@ -22362,6 +23013,7 @@ function renderSockets(st) {
     makeReorderable(wrap, host, 'plugs', 'grp:' + group.host);
     host.appendChild(wrap);
   });
+  back();
 }
 // Show the new state the moment it is asked for. A plug on Wi-Fi can take a
 // moment to answer; the card should not sit there looking dead while it does.
@@ -22968,6 +23620,187 @@ function forgetBinding(name) {
 // bindings editor further down, which had the same name: one global held
 // both, so opening the editor turned this table's answer into its own list of
 // rows and the reporting table went blank until the next minute.
+/* (5.63) the Zigbee channel advisor - asked for when the section is opened (and by Refresh), never on a poll */
+var ZBCH = {d: null, at: 0, busy: false, pick: null, err: ''};
+(function () { try { var v = parseInt(localStorage.getItem('zigmon.zbch.pick'), 10); if (v >= 11 && v <= 26) ZBCH.pick = v; } catch (e) {} })();
+function loadZbch(force) {
+  var card = $('zbch-card');
+  if (!card || ZBCH.busy) return;
+  if (!force && ZBCH.d && Date.now() - ZBCH.at < 60000) { paintZbch(); return; }
+  ZBCH.busy = true;
+  api('zigbee-channel-advice' + (ZBCH.pick ? '&current=' + ZBCH.pick : '')).then(function (r) {
+    ZBCH.busy = false; ZBCH.at = Date.now(); ZBCH.d = r || {}; ZBCH.err = '';
+    paintZbch();
+  }, function (e) {
+    ZBCH.busy = false; ZBCH.at = 0;
+    ZBCH.err = (e && e.status === 403) ? 'This one is for an administrator.' : 'Could not work it out: ' + ((e && e.message) || 'no answer') + '.';
+    paintZbch();
+  });
+}
+function zbchTone(r, d) {
+  if (!r || r.score === undefined) return 'dim';
+  var best = (d.channels || []).reduce(function (m, x) { return Math.min(m, x.score); }, 1e9);
+  if (r.rank <= 3 && r.score - best <= 6) return 'ok';
+  if ((r.wifi || []).some(function (h) { return h.overlap >= 1; }) || r.score - best > 14) return 'crit';
+  return 'warn';
+}
+function paintZbch() {
+  var host = $('zbch-body');
+  if (!host) return;
+  var d = ZBCH.d;
+  host.innerHTML = '';
+  if (ZBCH.err) { host.appendChild(el('p', 'note reason', ZBCH.err)); return; }
+  if (!d) { host.appendChild(el('p', 'note', 'Working it out…')); return; }
+  if (!d.enabled) {
+    var off = el('div', 'zbch-off');
+    off.innerHTML = iconMarkup('mesh', 22) + '<div><b>Off.</b> Switch on <i>Advise a Zigbee channel</i> under Settings below. '
+      + 'It reads what is already here: the noise your ESP32 gateways’ EFR32 measures on each Zigbee channel and your UniFi '
+      + 'access points’ Wi-Fi channels. Nothing is sent anywhere and nothing is ever changed.</div>';
+    host.appendChild(off);
+    return;
+  }
+  var by = {};
+  (d.channels || []).forEach(function (r) { by[r.channel] = r; });
+  var best = d.ranked && d.ranked.length ? d.ranked[0] : null;
+  // the verdict
+  var tone = {keep: 'ok', change: 'warn', unknown: 'info', nodata: 'dim'}[d.verdict] || 'dim';
+  var head = el('div', 'zbch-verdict ' + tone);
+  var big = el('div', 'zbch-big');
+  big.innerHTML = '<span class="zbch-k">' + (d.verdict === 'nodata' ? 'No advice yet' : 'Best channel') + '</span>'
+    + (best ? '<b>' + best + '</b><span class="zbch-mhz">' + (2405 + 5 * (best - 11)) + ' MHz</span>' : '<b>—</b>');
+  head.appendChild(big);
+  var words = el('div', 'zbch-words');
+  words.appendChild(el('div', 'zbch-sum', d.summary || ''));
+  var curRow = el('div', 'zbch-cur');
+  if (d.current_from === 'zigbee2mqtt') {
+    curRow.innerHTML = 'Your network uses channel <b>' + d.current + '</b> <span class="muted">(Zigbee2MQTT)</span>';
+  } else {
+    curRow.appendChild(el('span', '', 'Your Zigbee channel '));
+    var sel = el('select', 'zbch-pick');
+    sel.setAttribute('aria-label', 'The Zigbee channel your network uses');
+    var o0 = el('option', '', 'I don’t know'); o0.value = ''; sel.appendChild(o0);
+    for (var c = 11; c <= 26; c++) { var o = el('option', '', String(c)); o.value = String(c); if (c === d.current) o.selected = true; sel.appendChild(o); }
+    sel.addEventListener('change', function () {
+      ZBCH.pick = parseInt(sel.value, 10) || null;
+      try { if (ZBCH.pick) localStorage.setItem('zigmon.zbch.pick', String(ZBCH.pick)); else localStorage.removeItem('zigmon.zbch.pick'); } catch (e) {}
+      loadZbch(true);
+    });
+    curRow.appendChild(sel);
+    curRow.appendChild(el('span', 'muted small', ' Zigbee2MQTT has not said - it is in its Settings › About.'));
+  }
+  if (d.verdict !== 'nodata') words.appendChild(curRow);
+  head.appendChild(words);
+  host.appendChild(head);
+  if (d.verdict === 'nodata') {
+    host.appendChild(el('p', 'note', 'It needs at least one of: an ESP32 gateway with an EFR32 (SLZB-06Mg26U) whose efr32radio module '
+      + 'has its spectrum on, or the UniFi controller (Settings › Presence) so your access points’ Wi-Fi channels are known.'));
+    return;
+  }
+  // the picture: your access points' Wi-Fi above, the 16 Zigbee channels below, on one MHz scale
+  var X = function (mhz) { return ((mhz - 2400) / 85 * 100).toFixed(2) + '%'; };
+  var plot = el('div', 'zbch-plot');
+  plot.setAttribute('role', 'img');
+  plot.setAttribute('aria-label', 'Zigbee channels 11 to 26 against your access points’ Wi-Fi channels');
+  var lanes = [], wifi = el('div', 'zbch-wifi');
+  (d.aps || []).slice().sort(function (a, b) { return a.channel - b.channel; }).forEach(function (a) {
+    var c = a.channel === 14 ? 2484 : 2407 + 5 * a.channel, lo, hi;
+    if (a.width >= 40) { if (a.channel <= 4) { lo = c - 10; hi = c + 30; } else if (a.channel >= 10) { lo = c - 30; hi = c + 10; } else { lo = c - 30; hi = c + 30; } }
+    else { lo = c - 10; hi = c + 10; }
+    var lane = 0;
+    while (lanes[lane] !== undefined && lanes[lane] > lo) lane++;
+    lanes[lane] = hi;
+    var b = el('div', 'zbch-ap');
+    b.style.left = X(Math.max(2400, lo)); b.style.width = ((Math.min(2485, hi) - Math.max(2400, lo)) / 85 * 100).toFixed(2) + '%';
+    b.style.top = (lane * 30) + 'px';
+    b.title = a.name + ': Wi-Fi ' + a.channel + ', ' + a.width + ' MHz' + (a.utilization !== null && a.utilization !== undefined ? ', ' + Math.round(a.utilization) + '% busy' : '');
+    b.innerHTML = '<span>' + esc(a.name) + ' · ' + a.channel + (a.width >= 40 ? ' · 40' : '') + '</span>';
+    if (a.utilization !== null && a.utilization !== undefined) b.style.setProperty('--busy', Math.max(.12, Math.min(.42, a.utilization / 160 + .12)).toFixed(2));
+    wifi.appendChild(b);
+  });
+  wifi.style.height = Math.max(1, lanes.length) * 30 + 'px';
+  if (!(d.aps || []).length) {
+    var none = el('div', 'zbch-noap', d.unifi ? 'No 2.4 GHz radio among your access points' : 'Your access points are not known (no UniFi controller)');
+    wifi.appendChild(none);
+    wifi.style.height = '30px';
+  }
+  plot.appendChild(wifi);
+  var zb = el('div', 'zbch-zb');
+  var lo = -100, hi = -55;
+  (d.channels || []).forEach(function (r) {
+    var col = el('div', 'zbch-col ' + zbchTone(r, d) + (r.channel === d.current ? ' cur' : '') + (r.channel === best ? ' best' : ''));
+    col.style.left = X(r.mhz);
+    var h = r.noise === null || r.noise === undefined ? 0 : Math.max(.06, Math.min(1, (r.noise - lo) / (hi - lo)));
+    var bar = el('i');
+    bar.style.height = d.measured ? (h ? Math.round(h * 100) + '%' : '0') : '100%';
+    if (!d.measured) col.classList.add('nomeasure');
+    col.appendChild(bar);
+    col.title = 'Zigbee ' + r.channel + ' (' + r.mhz + ' MHz)' + (r.noise !== null && r.noise !== undefined ? ': ' + r.noise + ' dBm' : '')
+      + ((r.wifi || []).length ? ' · ' + r.wifi.map(function (h) { return h.how + ' ' + h.name + ' (Wi-Fi ' + h.channel + ')'; }).join(', ') : '');
+    zb.appendChild(col);
+    var lab = el('div', 'zbch-lab' + (r.channel === best ? ' best' : '') + (r.channel === d.current ? ' cur' : ''), String(r.channel));
+    lab.style.left = X(r.mhz);
+    zb.appendChild(lab);
+  });
+  plot.appendChild(zb);
+  var axis = el('div', 'zbch-axis');
+  [2400, 2420, 2440, 2460, 2480].forEach(function (m) { var t = el('span', '', m === 2400 ? '2400 MHz' : String(m)); t.style.left = X(m); axis.appendChild(t); });
+  plot.appendChild(axis);
+  host.appendChild(plot);
+  var legend = el('div', 'zbch-legend small muted');
+  legend.innerHTML = '<span class="k wifi">Your Wi-Fi</span><span class="k ok">Good</span><span class="k warn">Fair</span><span class="k crit">On top of Wi-Fi or loud</span>'
+    + '<span class="k cur">Your channel</span><span class="k bestk">Best</span>' + (d.measured ? '<span>Bar height: noise, −100 to −55 dBm</span>' : '<span>No noise measured: Wi-Fi overlap only</span>');
+  host.appendChild(legend);
+  // the ranking
+  var list = el('div', 'zbch-rank');
+  (d.best || []).forEach(function (b, i) {
+    var r = by[b.channel] || {};
+    var row = el('div', 'zbch-r' + (i === 0 ? ' first' : ''));
+    row.innerHTML = '<span class="zbch-n">' + (i + 1) + '</span><div class="zbch-rt"><b>Channel ' + b.channel + '</b>'
+      + '<span class="muted"> · ' + r.mhz + ' MHz' + (r.noise !== null && r.noise !== undefined ? ' · ' + r.noise + ' dBm' : '') + '</span>'
+      + (b.channel === d.current ? ' <span class="tag info">your channel</span>' : '')
+      + (r.preferred && !(r.wifi || []).some(function (h) { return h.overlap >= 1; }) ? ' <span class="tag dim">between Wi-Fi 1 / 6 / 11</span>' : '')
+      + (r.low_power ? ' <span class="tag warn">lower TX power on some devices</span>' : '')
+      + '<div class="zbch-why">' + esc((b.reasons || []).join(' · ')) + '</div></div>';
+    list.appendChild(row);
+  });
+  host.appendChild(list);
+  // every channel, folded
+  var det = el('details', 'zbch-all');
+  det.appendChild(el('summary', '', 'All 16 channels'));
+  var tw = el('div', 'scroll');
+  var t = el('table', 'zbch-tbl');
+  t.innerHTML = '<thead><tr><th>Ch</th><th class="r zbch-mhzc">MHz</th><th class="r">Noise</th><th>Your Wi-Fi on it</th><th class="r zbch-mhzc">Rank</th></tr></thead>';
+  var tb = el('tbody');
+  (d.channels || []).forEach(function (r) {
+    var tr = el('tr', r.channel === d.current ? 'cur' : '');
+    tr.innerHTML = '<td><span class="zbch-dot ' + zbchTone(r, d) + '"></span>' + r.channel + (r.channel === d.current ? ' <span class="tag info">yours</span>' : '') + '</td>'
+      + '<td class="r zbch-mhzc">' + r.mhz + '</td><td class="r nw">' + (r.noise !== null && r.noise !== undefined ? r.noise + ' dBm' : '—') + '</td>'
+      + '<td>' + ((r.wifi || []).length ? r.wifi.map(function (h) {
+        return '<span class="zbch-hit ' + (h.overlap >= 1 ? 'in' : 'near') + '">' + esc(h.name) + ' \u00b7 ' + h.channel + (h.width >= 40 ? '/40' : '')
+          + ' <i>' + (h.overlap >= 1 ? 'inside' : h.overlap >= 0.4 ? 'edge' : 'skirt') + '</i></span>'; }).join('') : '<span class="muted">clear</span>') + '</td>'
+      + '<td class="r zbch-mhzc">' + r.rank + '</td>';
+    tb.appendChild(tr);
+  });
+  t.appendChild(tb);
+  tw.appendChild(t);
+  det.appendChild(tw);
+  host.appendChild(det);
+  // only advice
+  var cau = el('div', 'zbch-caution');
+  cau.innerHTML = iconMarkup('alert', 16) + '<div><b>Advice only.</b> ' + esc(d.caution || '') + '</div>';
+  host.appendChild(cau);
+  var foot = el('div', 'zbch-foot small muted');
+  foot.textContent = (d.gateways && d.gateways.length ? 'Noise measured by ' + d.gateways.join(', ') + ' (EFR32)' : 'No EFR32 measures the noise: the Wi-Fi overlap alone decides')
+    + ' · ' + ((d.aps || []).length ? (d.aps.length + ' Wi-Fi radio' + (d.aps.length > 1 ? 's' : '') + ' from UniFi') : 'no Wi-Fi radio known')
+    + (d.at ? ' · worked out ' + ago(d.at) : '');
+  var rb = el('button', 'btn small', 'Refresh');
+  rb.type = 'button';
+  rb.addEventListener('click', function () { loadZbch(true); });
+  var fr = el('div', 'btnrow zbch-footrow');
+  fr.appendChild(foot); fr.appendChild(rb);
+  host.appendChild(fr);
+}
+/* (5.63) end of the Zigbee channel advisor */
 var ZBIND = {rows: null, at: 0, busy: false};
 function loadBindings(force) {
   if (ZBIND.busy) return;
@@ -24020,6 +24853,8 @@ function updateRuleReadings(st) {
       html += ' <b class="rule-waiting">&middot; ' + esc(RULE_WAIT[r.id].do) + ' in '
         + howLong(Math.max(0, Math.round((RULE_WAIT[r.id].until - Date.now()) / 1000))) + '</b>';
     }
+    // (5.63) switched off by hand while it held: it switches nothing on until its next trigger
+    if (r.paused_by_hand) html += ' <span class="rule-paused">&middot; paused: switched off by hand, waits for the next trigger</span>';
     if (spot.innerHTML !== html) spot.innerHTML = html;
   });
 }
@@ -24723,7 +25558,7 @@ function energyResetTail(st, host, plugs) {
 // ---- the tunable slice of config.json ----------------------------------------------
 var SETTINGS = { dirty: false };
 var SETTINGS_BOOL = { passkeys: 1, chart_outages: 1, link_plugs: 1, link_sensors: 1, link_buttons: 1, backup_enabled: 1, backup_zigbee: 1, full_backup_nightly: 1, upgrade_check: 1, downgrade_show: 1, rbackup: 1, public_view: 1, silence_alert_buttons: 1,
-                      watchdog: 1, route_watch: 1, mqtt_only: 1, debug: 1, debug_events: 1 };
+                      watchdog: 1, route_watch: 1, mqtt_only: 1, debug: 1, debug_events: 1, deck_countdowns: 1 };
 var SETTINGS_TIME = { backup_time: 1, rbackup_at: 1 };
 var SETTINGS_STEP = { price_per_kwh: '0.01', standing_charge_month: '0.01', heating_enforce_delta: '0.1', latitude: '0.000001', longitude: '0.000001', plug_min_request_gap: '0.05', plug_command_gap: '0.01' };
 var SETTINGS_LAYOUT = [
@@ -24879,12 +25714,21 @@ var SETTINGS_LAYOUT = [
     ['binding_tries', 'Ask this many times',
      'How many times to ask before saying it will not take it (each try is one waking)'],
   ]],
+  ['Zigbee channel advisor', [
+    ['zigbee_channel_advisor', 'Advise a Zigbee channel',
+     'Advise a Zigbee channel from what is already here: the noise the ESP32 gateways\u2019 EFR32 measures on each Zigbee channel and your UniFi access points\u2019 Wi-Fi channels. Advice only: nothing is ever changed'],
+  ]],
   ['Stream Deck', [
     ['deck_installs_most', 'How many computers may be paired',
      'How many installations of ZIGMon for Stream Deck - one per Windows account on a computer - may be '
      + 'paired with this ZIGMon at once. Twenty is what it comes as, the same as the desktop app; a pairing request past the limit is '
      + 'refused until one is revoked. No limit takes away the count, not the checks: every computer is '
      + 'still paired by a code, approved here, and given only what it is granted.'],
+    ['deck_countdowns', 'Show switch-off countdowns on keys',
+     'A light or socket that will switch itself off - a sensor rule\u2019s \u201cthen wait\u201d running, an \u201con for N minutes\u201d '
+     + 'timer, the socket\u2019s own auto-off - tells the keys when: its frame drains as a countdown and, if the key is set to, the time '
+     + 'left is shown. A light a rule will switch off once its sensor clears (somebody is still there) gets a full frame with a small '
+     + 'hourglass. Off: none of this is sent to the plugin at all.'],
   ]],
   ['One-tap links', [
     ['|', 'where the links answer from'],
@@ -25875,7 +26719,7 @@ function splitSettingWords(text) {
 var SETTINGS_WHERE = {
   'When to warn about a device': 'dev-health', 'When a device has gone quiet': 'dev-health',
   'Watching over things': 'dev-health', 'How often the boxes are asked': 'dev-polling',
-  'Talking to the boxes': 'dev-polling', 'Mending bindings': 'dev-zigbee',
+  'Talking to the boxes': 'dev-polling', 'Mending bindings': 'dev-zigbee', 'Zigbee channel advisor': 'dev-zigbee',
   'What gets written down': 'sys-data', 'Money and place': 'sys-energy', 'Charts': 'sys-energy',
   'Heating': 'auto-rooms', 'Weather': 'auto-rooms', 'One-tap links': 'msg-taps', 'Stream Deck': 'msg-deck',
   'The second factor': 'msg-taps', 'Keeping addresses out': 'sec-block',
@@ -33943,7 +34787,7 @@ function closeZModal() {
   var m = $('zmodal');
   if (m) m.hidden = true;
   var back = ZM.from; ZM.from = null;
-  if (back && back.focus && document.body.contains(back)) { try { back.focus(); } catch (e) {} }
+  if (back && back.focus && document.body.contains(back)) { try { back.focus({preventScroll: true}); } catch (e) {} }
 }
 /* (5.44.1) What the daemon or root said against what a popup asked, said in
    the popup itself - which stays open with everything typed in it - rather
@@ -40918,6 +41762,7 @@ function ntfRow(k) {
   r.appendChild(ntfSmsRow(k));         /* (5.59.4) what it may do with SMS, and the Stream Decks */
   r.appendChild(ntfTvRow(k));          /* (5.62) the TV remote: control, type text */
   r.appendChild(ntfTopicsRow(k));      /* (5.63) the topic windows a Stream Deck key opens */
+  r.appendChild(ntfOverviewRow(k));    /* (5.63) the overview in the tray, and the alerts as cards */
   r.appendChild(ntfConds(k));          /* (5.58) its conditions on any sensor */
   return r;
 }
@@ -40934,7 +41779,7 @@ function ntfDecksAuto(name) {
     return x.auto && n && String(x.computer || '').trim().toLowerCase() === n;
   }).map(function (x) { return x.id; });
 }
-function ntfSummary(name, mode, nsens, nrules, sms, decks, tv, topics) {
+function ntfSummary(name, mode, nsens, nrules, sms, decks, tv, topics, overview) {
   var who = name || 'This computer';
   var parts = [mode === 'all' ? 'sees every sensor that can trigger' : 'sees ' + nsens + ' sensor' + (nsens === 1 ? '' : 's')];
   if (nrules) parts[0] += ' and ' + nrules + ' condition' + (nrules === 1 ? '' : 's') + ' of its own';
@@ -40950,6 +41795,8 @@ function ntfSummary(name, mode, nsens, nrules, sms, decks, tv, topics) {
   }
   /* (5.63) the topic windows */
   if (topics && topics.view) parts.push(topics.ack ? 'opens the topic windows and acknowledges alerts' : 'opens the topic windows');
+  /* (5.63) the house at a glance in its tray menu, and the standing alerts as cards */
+  if (overview) parts.push('shows the house overview and its security alerts');
   var none = !sms.read && !sms.send && !sms.contacts;
   return who + ' ' + parts[0] + (parts.length > 2 ? ', ' : parts.length > 1 ? ' and ' : '')
     + parts.slice(1, -1).join(', ') + (parts.length > 2 ? ' and ' : '') + (parts.length > 1 ? parts[parts.length - 1] : '')
@@ -40975,6 +41822,7 @@ function ntfEdit(k) {
   var tvMode = tv.devices.length ? 'some' : 'all';
   /* (5.63) the topic windows (a Stream Deck key opens them in the app): off until switched on here */
   var topics = Object.assign({view: false, ack: false}, (k && k.topics) || {});
+  var overview = !!(k && k.overview);   /* (5.63) the overview in the tray: off until switched on here */
   var rules = (k && k.rules) || [];
   var cards = {};
   var summary = el('div', 'dk-summary');
@@ -40985,6 +41833,7 @@ function ntfEdit(k) {
     if (pid !== 'all') sms.contacts_edit = false;   /* (5.60) never given by a preset, taken by the narrow ones */
     if (pid !== 'all') { tv.control = false; tv.text = false; }   /* (5.62) the TV remote: the same */
     if (pid !== 'all') { topics.view = false; topics.ack = false; }   /* (5.63) the topic windows: the same */
+    if (pid !== 'all') overview = false;                           /* (5.63) the overview: the same */
     if (pid === 'all') {
       if (!decks.length) decks = ntfDecksAuto(name.value).length ? ntfDecksAuto(name.value)
         : installs.map(function (x) { return x.id; });
@@ -40998,10 +41847,10 @@ function ntfEdit(k) {
   presets.id = 'ntf-presets';
   var tell = function () {
     summary.textContent = ntfSummary(name.value.trim(), mode, Object.keys(chosen).length, rules.length, sms, decks,
-                                     {control: tv.control, text: tv.text, devices: tvMode === 'some' ? tv.devices : []}, topics);
+                                     {control: tv.control, text: tv.text, devices: tvMode === 'some' ? tv.devices : []}, topics, overview);
     capPresetsMark(presets, function (pid) {
-      if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control;
-      if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control;
+      if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control && !overview;
+      if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control && !overview;
       return sms.read && sms.send && sms.contacts && (!installs.length || decks.length > 0);
     });
   };
@@ -41227,6 +42076,23 @@ function ntfEdit(k) {
   };
   cards['tv-text'] = tt;
   if (tvShown) list.appendChild(tt);
+  /* (5.63) the overview in the tray: the power now, the low batteries, what is offline, the standing alerts -
+     and each new standing alert (an evil twin of the Wi-Fi, say) as a card with a Show button */
+  var oc = capCard({cap: 'overview', icon: '📊', title: 'Overview in the tray',
+                    desc: 'The tray menu shows the house at a glance - power now, low batteries, devices offline, '
+                      + 'standing alerts - and each new critical alert (an evil twin of the Wi-Fi) pops up with Show.',
+                    on: overview,
+                    onSwitch: function (on) { overview = on; oc.sync(); tell(); }});
+  oc.sw.input.dataset.overview = '1';
+  oc.more.appendChild(el('p', 'dk-cap-note', 'Off by default. Names only - never an address. It comes with the question '
+    + 'the app asks anyway when its menu opens, so it costs no traffic of its own.'));
+  oc.sync = function () {
+    oc.classList.toggle('on', overview);
+    oc.sw.input.checked = overview;
+    oc.more.hidden = !overview;
+  };
+  cards.overview = oc;
+  list.appendChild(oc);
   /* the Stream Decks that may ask it: the same link as under Settings - Stream Deck, from this end */
   var dc = capCard({cap: 'decks', icon: '🎛️', title: 'Stream Deck pop-ups', on: decks.length > 0,
                     desc: 'Which Stream Decks may ask this app to show the latest SMS or write a new one - their '
@@ -41304,6 +42170,7 @@ function ntfEdit(k) {
         }
         body.tv = {control: !!tv.control || !!tv.text, text: !!tv.text, devices: tvMode === 'some' ? tv.devices : []};
         body.topics = {view: !!topics.view || !!topics.ack, ack: !!topics.ack};   /* (5.63) */
+        body.overview = !!overview;    /* (5.63) */
         /* the links are sent only when they may have changed: an automatic one stays automatic */
         if (decksTouched || (k && decks.join() !== (k.decks || []).map(function (x) { return x.id; }).join())) body.decks = decks;
         ntfAsk(body, b).then(function (x) {
@@ -41400,6 +42267,25 @@ function ntfTopicsRow(k) {
   row.appendChild(el('span', 'ntf-smsdecks' + (flags.view ? '' : ' none'), flags.view ? 'opened from a Stream Deck key' : 'no topic windows'));
   return row;
 }
+/* (5.63) A key's row: the overview in the tray (and the standing alerts as cards), one switch saved at once. */
+function ntfOverviewRow(k) {
+  var row = el('div', 'ntf-smsrow ntf-ovrow');
+  row.appendChild(el('span', 'ntf-smsrow-k', '📊 Tray'));
+  var on = !!k.overview;
+  var sw = makeSwitch(on, function (want, box) {
+    box.disabled = true;
+    ntfAsk({action: 'update', id: k.id, overview: want}, null).then(function (x) { if (x.message) toast(x.message, true); },
+      function (e) { box.checked = !want; box.disabled = false; zoops(e); });
+  }, {small: true, title: 'The tray menu shows the power now, the lowest batteries, what is offline and the standing alerts; '
+                          + 'each new critical alert pops up with a Show button (off by default)'});
+  sw.input.dataset.overview = '1';
+  var lab = el('span', 'ntf-smsflag' + (on ? ' on' : ''));
+  lab.appendChild(sw);
+  lab.appendChild(el('span', '', 'overview and alerts'));
+  row.appendChild(lab);
+  row.appendChild(el('span', 'ntf-smsdecks' + (on ? '' : ' none'), on ? 'power, batteries, offline, alerts' : 'no overview'));
+  return row;
+}
 /* The key, this once: with the address, each copied by a click, and said plainly that it
    is never shown again. */
 function ntfShowKey(x, name) {
@@ -41452,40 +42338,606 @@ var DK_CAPS = {
   automations: ['⚡', 'Automations', 'Rules, schedules and groups switched on and off.', 'rule, schedule and group'],
   messages: ['🔔', 'Messages', 'The reports and messages the house sends.', 'report and message'],
   system: ['⚙️', 'System', 'A backup now, hush the alerts, ask everything again… - each held to confirm by default.', 'system action'],
-  status: ['🩺', 'ZIGMon’s health', 'Standing alerts, network security, the Zigbee network, the text gateway, the server in front.', ''],
+  status: ['🩺', 'ZIGMon’s health', 'Standing alerts, network security, the Security alerts count, the Zigbee network, the text gateway, the server in front.', ''],
   /* (5.59.4) the locks of the ESP32 gateways: off until granted, a long press by default -
      and always for what a lock names as sensitive (open, unlock), whatever is chosen here */
-  locks: ['🔐', 'Locks', 'The locks of the ESP32 gateways: open, unlock, lock. Hold to confirm comes on for them; switch it off here if you want a press to act at once.', 'lock'],
+  locks: ['🔐', 'Locks', 'The locks of the ESP32 gateways: see them and lock them. Unlocking and opening need Unlock locks as well. Hold to confirm comes on for them; switch it off here if you want a press to act at once.', 'lock'],
+  /* (for Stream Deck 1.4) unlock and open need this too, off until granted: the key is pressed twice */
+  unlock: ['🔓', 'Unlock locks', 'Unlock and open the locks chosen here - needs Locks for them too (Locks alone only locks). '
+    + 'The key asks for two presses within 1.5 s (the first shows “Press again to unlock”); ZIGMon itself '
+    + 'unlocks only on the second, and writes each unlock into the events. Decks that had Locks before this '
+    + 'existed were given it once, so their keys kept working.', 'lock'],
   /* (5.59.4) the keys that ask the desktop app on the deck's computer (windows/PROTOCOL-SMS.md, 3) */
   /* the Samsung TVs (Settings - Devices - TVs): off until granted, like every other */
   tv: ['📺', 'TVs', 'The TVs (Samsung, Apple TV, LG): power on and off, the remote’s keys, the volume, starting an app. A TV key held to repeat is the volume or an arrow.', 'TV'],
+  /* the Power & cost, Gateway health and Security alerts keys: each off until switched on here */
+  energy: ['⚡', 'Power & cost', 'The Power & cost key: the house’s power now with the last hour’s graph, and today’s kWh with '
+    + 'its cost at the price per kWh set in Settings → Energy & charts.', ''],
+  gateways: ['📶', 'Gateway health', 'The Gateway health key: green, orange or red for the ESP32 gateways and their radios, '
+    + 'and on a press which one and why - by its name, never its address.', ''],
+  alerts_mute: ['🔕', 'Hush the alerts', 'A long press on the Security alerts key hushes the alert notifications (text, push, '
+    + 'Telegram) for an hour, and again lets them be heard. The alerts are still recorded. Its count follows ZIGMon’s health.', ''],
   sms: ['💬', 'SMS via the desktop app', 'Latest SMS and New SMS keys: ZIGMon Notifier on this computer shows the newest text '
     + 'or opens a new one. ZIGMon sends nothing by itself - the app does, if its own key may.', 'SMS key']
 };
-var DK_ORDER = ['view', 'switch', 'dim', 'climate', 'cover', 'locks', 'tv', 'scenes', 'automations', 'messages', 'sms', 'system',
-                'status'];
+var DK_ORDER = ['view', 'switch', 'dim', 'climate', 'cover', 'locks', 'unlock', 'tv', 'scenes', 'automations', 'messages', 'sms', 'system',
+                'status', 'energy', 'gateways', 'alerts_mute'];
+/* a switch alone, nothing to choose under it: ZIGMon's health and the three keys of its own health */
+var DK_SIMPLE = {status: 1, energy: 1, gateways: 1, alerts_mute: 1};
 var DK_KIND_ICON = {socket: ICON.plug, light: ICON.light, 'switch': ICON.zb, dimmer: '🔆', thermostat: ICON.valve,
                     cover: '🪟', scene: ICON.scene, sequence: ICON.seq, group: ICON.agroup, rule: '⚡', schedule: '⏰',
                     message: ICON.bell, system: '⚙️', reading: ICON.thermo, sensor: ICON.sensor, status: '🩺', lock: '🔐',
                     /* (5.59.4) the summaries and the SMS keys */
                     power: '⚡', security: '🛡️', heatgroup: '🔥', away: '🧳', openings: '🚪', batteries: '🔋',
-                    zigbee: '📡', room: '🏠', sms: '💬', tv: '📺',
+                    zigbee: '📡', room: '🏠', sms: '💬', tv: '📺', alerts: '🚨', energy: '⚡', gateways: '📶',
                     /* (5.59.4) the computed values (streamdeck/PROTOCOL-CALC.md) */
                     calc: '🧮'};
 /* (5.59.4) the words under a thing in an "Only these" list: what it is, and what it does there */
 var DK_KIND_WORD = {power: 'house power', security: 'network security', heatgroup: 'every heated room', away: 'away',
                     openings: 'doors and windows open', batteries: 'batteries low', zigbee: 'Zigbee network',
-                    room: 'room summary', sms: 'asks the desktop app', calc: 'computed'};
+                    room: 'room summary', sms: 'asks the desktop app', calc: 'computed', alerts: 'security alerts',
+                    energy: 'power and cost', gateways: 'gateway health'};
 var DK_PRESETS = [
   ['look', 'Look only', ['view', 'status']],
   ['lights', 'Lights & sockets', ['view', 'status', 'switch', 'dim']],
   ['everyday', 'Everyday', ['view', 'status', 'switch', 'dim', 'climate', 'cover', 'scenes', 'messages'],
    'no system, no automations'],
-  ['all', 'Everything', DK_ORDER]
+  ['all', 'Everything', DK_ORDER.filter(function (c) { return c !== 'unlock'; }), 'unlocking is granted on its own']
 ];
 /* the keys of each kind of deck, as the SDK numbers them: columns, rows, dials, strip */
 var DK_SHAPES = {0: [5, 3], 1: [3, 2], 2: [8, 4], 3: [5, 3], 5: [3, 1, 0, 0, 'pedal'], 7: [4, 2, 4, 1], 9: [4, 2, 0, 1],
                  10: [16, 2, 2, 0]};
+/* ---- Settings - Automation - Spot prices ------------------------------------------------------
+   OTE's day-ahead prices of today and tomorrow, and the plugs that run in the cheapest hours. An
+   administrator's; drawn only when the section is opened, asked again every half minute while it
+   is on screen. The chart is an SVG drawn at the width it is given. */
+var SP = {d: null, rows: null, dirty: false, day: 0, said: '', ro: null, hover: -1};
+function spMoney(v, digits) { return isNum(v) ? v.toFixed(digits === undefined ? 2 : digits) : '–'; }
+function spHM(ts) { var d = new Date(ts * 1000); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+function spRange(a, b) { return spHM(a) + '–' + spHM(b); }
+function spDayWord(ts) {
+  var d = new Date(ts * 1000);
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + d.getDate() + '. ' + (d.getMonth() + 1) + '.';
+}
+function loadSpot(quiet) {
+  var host = $('sp-host');
+  if (!host) return;
+  rootTimer('auto-spot', function () { loadSpot(true); }, 30000);
+  if (!isUnlocked()) {
+    rootLocked(host, 'An administrator’s to see and change: the spot prices and the plugs that follow them.', loadSpot);
+    return;
+  }
+  rootUnlockedHost(host);
+  api('spot').then(function (d) {
+    SP.d = d;
+    if (!SP.dirty) SP.rows = JSON.parse(JSON.stringify(d.entries || []));
+    drawSpot();
+  }).catch(function (e) { if (!quiet) zoops(e); });
+}
+function spAsk(body, b) {
+  if (b) zbusy(b, true);
+  return post('spot-do', body).then(function (x) {
+    if (b) zbusy(b, false);
+    SP.d = x;
+    return x;
+  }, function (e) { if (b) zbusy(b, false); throw e; });
+}
+function spTargets() {
+  var st = STATE.status || {};
+  var out = (st.plugs || []).filter(function (p) { return !p.monitor_only; })
+    .map(function (p) { return [p.name, withIcon(plugRoleKind(p), p.name)]; });
+  (st.switch_targets || []).forEach(function (t) {
+    if (String(t.value).indexOf('heat:') === 0) return;
+    out.push([t.value, withIcon('zb', t.name)]);
+  });
+  return out;
+}
+function spNowSlot(slots, now) {
+  for (var i = 0; i < slots.length; i++) if (slots[i].s <= now && now < slots[i].e) return i;
+  return -1;
+}
+function spCheapSet() {
+  // every quarter-hour some entry has planned, with the names of what runs in it
+  var out = [], d = SP.d || {}, names = {};
+  (SP.rows || d.entries || []).forEach(function (e) { names[e.id] = e.target; });
+  (d.plans || []).forEach(function (p) {
+    (p.runs || []).forEach(function (r) { out.push({s: r[0], e: r[1], who: names[p.entry] || '', fb: p.basis !== 'prices'}); });
+  });
+  return out;
+}
+function spHeadNow() {
+  var t = document.querySelector('#ctl-head[data-sec="auto-spot"] .ctl-title');
+  if (!t) return;
+  var pill = t.querySelector('.sp-head-now');
+  var now = SP.d && SP.d.enabled && SP.d.now;
+  if (!now) { if (pill) pill.remove(); return; }
+  if (!pill) { pill = el('span', 'sp-head-now'); t.appendChild(pill); }
+  pill.textContent = 'now ' + spMoney(now.price) + ' CZK/kWh';
+  pill.title = 'The price of ' + spRange(now.start, now.end) + ', with fees and VAT as set below';
+}
+function spHeroArt() {
+  var box = el('div', 'sp-hero-art');
+  var h = [34, 26, 18, 12, 9, 14, 22, 30, 38, 28];
+  var bars = h.map(function (v, i) {
+    var cheap = v <= 14;
+    return '<rect x="' + (8 + i * 12) + '" y="' + (70 - v) + '" width="9" height="' + v + '" rx="2" fill="'
+      + (cheap ? '#3fb950' : '#34405a') + '"/>';
+  }).join('');
+  box.innerHTML = '<svg viewBox="0 0 132 84" aria-hidden="true"><rect x="1" y="1" width="130" height="82" rx="14" fill="#10151c" stroke="#2c3442"/>'
+    + '<path d="M8 70h116" stroke="#3a4354"/>' + bars
+    + '<path d="M54 46h40" stroke="#d29922" stroke-dasharray="3 3"/>'
+    + '<circle cx="108" cy="20" r="9" fill="rgba(88,166,255,.18)" stroke="#58a6ff"/>'
+    + '<path d="M109 14l-3.6 6.4h3.2l-1 5 3.8-6.4h-3.1z" fill="#58a6ff"/></svg>';
+  return box;
+}
+function drawSpot() {
+  var host = $('sp-host');
+  if (!host || !SP.d || host.dataset.locked === '1') return;
+  if (typingIn(host)) { spDrawChart(); spHeadNow(); return; }
+  var d = SP.d;
+  host.innerHTML = '';
+  /* the hero: the switch, how it stands */
+  var hero = el('div', 'sp-hero' + (d.enabled ? ' on' : ''));
+  hero.id = 'sp-hero';
+  hero.appendChild(spHeroArt());
+  var hm = el('div', 'sp-hero-main');
+  hm.appendChild(el('div', 'sp-hero-title', 'Spot electricity prices'));
+  hm.appendChild(el('p', 'sp-hero-lede', 'The price of every quarter-hour on the Czech day-ahead market (OTE), in CZK at the Czech '
+    + 'National Bank’s EUR rate. Tomorrow’s prices are published at about 13:00. A boiler or a charger can then run in '
+    + 'the cheapest hours of the night by itself. Nothing is fetched while this is off.'));
+  var swr = el('div', 'sp-master');
+  var sw = makeSwitch(!!d.enabled, function (on, box) {
+    box.checked = !on;
+    var go = function () {
+      spAsk({action: 'save', enabled: on}, null).then(function () {
+        if (!SP.dirty) SP.rows = JSON.parse(JSON.stringify(SP.d.entries || []));
+        drawSpot();
+        toast(on ? 'Spot prices on — today’s prices are on their way' : 'Spot prices off', true);
+        if (on) setTimeout(function () { loadSpot(true); }, 2500);
+      }, zoops);
+    };
+    if (on) { go(); return; }
+    zconfirm('Switch spot prices off?', 'Nothing is fetched and no plug is switched by the prices any more. A plug that is on '
+      + 'now stays as it is. The entries are kept.', 'Switch it off', go);
+  });
+  sw.id = 'sp-switch';
+  sw.input.id = 'sp-switch-input';
+  swr.appendChild(sw);
+  var swt = el('label', 'sp-master-t');
+  swt.htmlFor = 'sp-switch-input';
+  swt.appendChild(el('b', '', 'Use spot prices'));
+  var running = (d.plans || []).filter(function (p) {
+    return (p.runs || []).some(function (r) { return r[0] <= d.at && d.at < r[1] && r[2]; });
+  }).length;
+  swt.appendChild(el('span', 'sp-state', d.enabled
+    ? 'On · ' + (d.entries || []).length + ' plug' + ((d.entries || []).length === 1 ? '' : 's') + ' following the prices'
+      + (running ? ' · ' + running + ' running now' : '')
+    : 'Off — nothing is fetched, nothing is switched'));
+  swr.appendChild(swt);
+  hm.appendChild(swr);
+  hero.appendChild(hm);
+  host.appendChild(hero);
+  /* the tiles */
+  host.appendChild(spFacts());
+  /* the chart */
+  var cs = el('div', 'sp-sec');
+  cs.id = 'sp-prices';
+  var ch = el('div', 'sp-sec-h');
+  ch.appendChild(el('h3', '', 'Prices'));
+  var right = el('div', 'sp-right');
+  var seg = el('div', 'sp-seg');
+  seg.setAttribute('role', 'group');
+  seg.setAttribute('aria-label', 'Which day');
+  (d.days || []).forEach(function (day, i) {
+    var b = el('button', '', day.label === 'today' ? 'Today' : 'Tomorrow');
+    b.type = 'button';
+    b.appendChild(el('span', 'd', spDayWord(new Date(day.day + 'T12:00:00').getTime() / 1000)));
+    b.setAttribute('aria-pressed', SP.day === i ? 'true' : 'false');
+    b.onclick = function () {
+      SP.day = i; SP.hover = -1;
+      Array.prototype.forEach.call(seg.children, function (x, j) { x.setAttribute('aria-pressed', j === i ? 'true' : 'false'); });
+      spDrawChart();
+    };
+    seg.appendChild(b);
+  });
+  right.appendChild(seg);
+  if (d.enabled) {
+    var fb = cmdButton('Fetch now', 'refresh', 'small');
+    fb.id = 'sp-fetch';
+    fb.title = 'Ask OTE and the Czech National Bank again now, for whatever is missing';
+    fb.onclick = function () {
+      spAsk({action: 'fetch'}, fb).then(function () {
+        toast('Asking OTE — the prices show here in a moment', true);
+        setTimeout(function () { loadSpot(true); }, 2500);
+      }, zoops);
+    };
+    right.appendChild(fb);
+  }
+  ch.appendChild(right);
+  cs.appendChild(ch);
+  var chart = el('div', 'sp-chart');
+  chart.id = 'sp-chart';
+  cs.appendChild(chart);
+  var lg = el('div', 'sp-legend');
+  [['l-p', 'Price'], ['l-c', 'Planned to run'], ['l-n', 'Now'], ['l-a', 'Day average']].forEach(function (x) {
+    var s = el('span', x[0]); s.appendChild(el('i')); s.appendChild(document.createTextNode(x[1])); lg.appendChild(s);
+  });
+  lg.appendChild(el('span', 'sp-src', 'CZK/kWh' + (d.fees_kwh || d.vat_pct ? ' incl. ' + [d.fees_kwh ? 'fees' : '', d.vat_pct ? 'VAT' : '']
+    .filter(Boolean).join(' and ') : ', spot only') + ' · OTE, ČNB'));
+  cs.appendChild(lg);
+  var dn = el('p', 'sp-note');
+  dn.id = 'sp-day-note';
+  cs.appendChild(dn);
+  host.appendChild(cs);
+  /* the price on top of the spot price */
+  var ps = el('div', 'sp-sec');
+  var ph = el('div', 'sp-sec-h');
+  ph.appendChild(el('h3', '', 'On top of the spot price'));
+  ps.appendChild(ph);
+  var costs = el('div', 'sp-costs');
+  var fees = el('input'); fees.type = 'number'; fees.step = '0.01'; fees.min = '-10'; fees.max = '100'; fees.id = 'sp-fees';
+  fees.value = d.fees_kwh || 0;
+  var vat = el('input'); vat.type = 'number'; vat.step = '1'; vat.min = '0'; vat.max = '50'; vat.id = 'sp-vat';
+  vat.value = isNum(d.vat_pct) ? d.vat_pct : 21;
+  [fees, vat].forEach(function (x) { x.oninput = spMark; });
+  costs.appendChild(spField('Distribution & fees', fees, 'CZK/kWh'));
+  costs.appendChild(spField('VAT', vat, '%'));
+  costs.appendChild(el('p', 'sp-note', 'For what is shown only: one fixed amount per kWh and VAT do not change which hours are '
+    + 'cheapest. Set VAT to 0 to see the bare spot price. A day and night tariff (NT/VT) is not taken into account.'));
+  ps.appendChild(costs);
+  host.appendChild(ps);
+  /* the plugs */
+  var es = el('div', 'sp-sec');
+  es.id = 'sp-entries';
+  var eh = el('div', 'sp-sec-h');
+  eh.appendChild(el('h3', '', 'Plugs that run in the cheapest hours'));
+  es.appendChild(eh);
+  var list = el('div', '');
+  list.id = 'sp-list';
+  var rows = SP.rows || [];
+  if (!rows.length) {
+    list.appendChild(el('p', 'sp-none', 'No plug follows the prices yet. Add one — a water heater that needs three hours a night, '
+      + 'or a car charger — and it is switched on in the cheapest quarter-hours of its window.'));
+  }
+  rows.forEach(function (e, i) { list.appendChild(spEntryCard(e, i)); });
+  es.appendChild(list);
+  var acts = el('div', 'sp-acts');
+  var add = cmdButton('Add a plug', 'add', '');
+  add.id = 'sp-add';
+  add.disabled = rows.length >= (d.entries_most || 20);
+  add.onclick = function () {
+    var t = spTargets();
+    SP.rows = SP.rows || [];
+    SP.rows.push({target: (t[0] || [''])[0], hours: 3, from: '22:00', to: '06:00', cap: null, contiguous: false,
+                  fallback_at: '', enabled: true});
+    spMark(); drawSpot();
+  };
+  var save = cmdButton('Save', 'save', 'primary');
+  save.id = 'sp-save';
+  save.onclick = spSave;
+  var said = el('span', 'sp-said' + (SP.dirty ? ' dirty' : ''), SP.dirty ? 'Unsaved changes' : SP.said);
+  said.id = 'sp-said';
+  [add, save, said].forEach(function (x) { acts.appendChild(x); });
+  es.appendChild(acts);
+  host.appendChild(es);
+  host.appendChild(el('p', 'sp-foot', 'Prices: OTE, a.s. (ote-cr.cz), the day-ahead market — quarter-hours since 1 October 2025, '
+    + 'hours before. EUR rate: the Czech National Bank’s daily rate (cnb.cz). Each is asked with a plain request that carries '
+    + 'nothing about this house. Tomorrow is looked for from ' + (d.publish_from || '13:00') + ', again every few minutes while '
+    + 'it is not out, until ' + (d.give_up_at || '16:00') + '; a plan without prices uses its fixed start. A plug switched off by '
+    + 'hand during its hours stays off until its next hours; one taken over by hand on a button is left alone.'));
+  spDrawChart();
+  spHeadNow();
+  if (!SP.ro && window.ResizeObserver) {
+    var last = 0;
+    SP.ro = new ResizeObserver(function () {
+      var c = $('sp-chart'); if (!c) return;
+      if (Math.abs(c.clientWidth - last) < 4) return;
+      last = c.clientWidth; spDrawChart();
+    });
+  }
+  if (SP.ro) { SP.ro.disconnect(); SP.ro.observe(chart); }
+}
+function spField(label, input, unit, cls) {
+  var f = el('label', 'sp-f' + (cls ? ' ' + cls : ''));
+  f.appendChild(el('span', '', label));
+  var w = el('div', 'sp-in');
+  w.appendChild(input);
+  if (unit) w.appendChild(el('em', '', unit));
+  f.appendChild(w);
+  return f;
+}
+function spFacts() {
+  var d = SP.d, box = el('div', 'sp-facts');
+  box.id = 'sp-facts';
+  function tile(k, v, unit, s, cls) {
+    var t = el('div', 'sp-fact' + (cls ? ' ' + cls : ''));
+    t.appendChild(el('span', 'k', k));
+    var vv = el('span', 'v', v);
+    if (unit) vv.appendChild(el('small', '', unit));
+    t.appendChild(vv);
+    if (s) t.appendChild(el('span', 's', s));
+    box.appendChild(t);
+  }
+  var today = (d.days || [])[0] || {}, tomorrow = (d.days || [])[1] || {};
+  function stats(day) {
+    var ps = (day.slots || []).filter(function (x) { return isNum(x.price); });
+    if (!ps.length) return null;
+    var lo = ps[0], hi = ps[0], sum = 0;
+    ps.forEach(function (x) { if (x.price < lo.price) lo = x; if (x.price > hi.price) hi = x; sum += x.price * (x.e - x.s); });
+    var span = ps.reduce(function (a, x) { return a + (x.e - x.s); }, 0);
+    return {lo: lo, hi: hi, avg: sum / span};
+  }
+  if (!d.enabled) {
+    tile('Now', 'Off', '', 'Switch on to see the prices', 'muted');
+  } else if (d.now) {
+    var st = stats(today);
+    var cls = st && d.now.price <= st.lo.price + (st.avg - st.lo.price) * 0.35 ? 'now cheap' : 'now';
+    tile('Now', spMoney(d.now.price), 'CZK/kWh', spRange(d.now.start, d.now.end) + ' · spot ' + spMoney(d.now.eur_mwh, 1) + ' EUR/MWh', cls);
+  } else {
+    tile('Now', 'No price yet', '', today.error ? 'OTE: ' + today.error : 'Fetching today’s prices…', 'muted');
+  }
+  var t = stats(today);
+  if (t) tile('Today', spMoney(t.lo.price) + ' – ' + spMoney(t.hi.price), 'CZK/kWh', 'average ' + spMoney(t.avg)
+    + ' · cheapest ' + spRange(t.lo.s, t.lo.e));
+  else tile('Today', '–', '', d.enabled ? 'Not fetched yet' : 'Nothing fetched while off', 'muted');
+  var m = stats(tomorrow);
+  if (m) tile('Tomorrow', spMoney(m.lo.price) + ' – ' + spMoney(m.hi.price), 'CZK/kWh', 'average ' + spMoney(m.avg)
+    + ' · cheapest ' + spRange(m.lo.s, m.lo.e));
+  else tile('Tomorrow', !d.enabled ? '–' : tomorrow.gave_up ? 'Not published' : 'Not out yet', '', spTomorrowWords(tomorrow), 'muted');
+  var rate = today.rate || tomorrow.rate;
+  if (rate) tile('EUR rate', spMoney(rate, 3), 'CZK', 'ČNB · ' + ((today.rate_day || tomorrow.rate_day || '').split('-').reverse().join('. ')));
+  else tile('EUR rate', '–', '', 'Czech National Bank, asked once a day', 'muted');
+  return box;
+}
+function spTomorrowWords(day) {
+  var d = SP.d || {};
+  if (!d.enabled) return 'Published by OTE at about 13:00';
+  if (day.gave_up) return 'Not out by ' + (d.give_up_at || '16:00') + ' — plans use their fixed start';
+  if (day.next_try) return 'Next look at ' + spHM(day.next_try) + (day.error ? ' · ' + day.error : '');
+  return 'Looked for from ' + (d.publish_from || '13:00');
+}
+function spDrawChart() {
+  var box = $('sp-chart');
+  if (!box || !SP.d) return;
+  var d = SP.d, day = (d.days || [])[SP.day] || {}, slots = (day.slots || []).filter(function (x) { return true; });
+  box.innerHTML = '';
+  var known = slots.filter(function (x) { return isNum(x.price); });
+  function empty(title, words, warn) {
+    var e = el('div', 'sp-empty' + (warn ? ' warn' : ''));
+    var ic = el('div'); ic.innerHTML = iconMarkup('spot', 30); e.appendChild(ic);
+    e.appendChild(el('b', '', title));
+    if (words) e.appendChild(el('span', '', words));
+    box.appendChild(e);
+  }
+  var note = $('sp-day-note');
+  if (note) { note.textContent = ''; note.className = 'sp-note'; }
+  if (!d.enabled) { empty('Spot prices are off', 'Switch them on above: today’s prices are fetched at once, tomorrow’s after 13:00.'); return; }
+  if (!known.length) {
+    if (day.label === 'tomorrow') {
+      if (day.gave_up) empty('Tomorrow’s prices did not come', 'OTE had not published them by ' + (d.give_up_at || '16:00')
+        + '. Tonight’s plans use their fixed start; they are asked again after midnight.', true);
+      else empty('Tomorrow’s prices are not out yet', spTomorrowWords(day) + '.');
+    } else if (day.error) empty('No prices for today', 'OTE did not answer: ' + day.error
+      + (day.next_try ? '. Next try at ' + spHM(day.next_try) + '.' : ''), true);
+    else empty('Fetching today’s prices…', 'From OTE and the Czech National Bank. It takes a few seconds.');
+    return;
+  }
+  var W = Math.max(260, box.clientWidth - 16), H = box.clientWidth < 520 ? 210 : 236;
+  var L = 44, R = 10, T = 18, B = 24, iw = W - L - R, ih = H - T - B;
+  var s0 = slots[0].s, s1 = slots[slots.length - 1].e, span = s1 - s0;
+  var lo = Math.min(0, Math.min.apply(null, known.map(function (x) { return x.price; })));
+  var hi = Math.max.apply(null, known.map(function (x) { return x.price; }));
+  if (hi <= lo) hi = lo + 1;
+  var raw = (hi - lo) / 4, mag = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10)), f = raw / mag;
+  var step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
+  var y0 = Math.floor(lo / step) * step, y1 = Math.ceil(hi / step) * step;
+  if (y1 - hi < step * 0.15) y1 += step;
+  function X(t) { return L + (t - s0) / span * iw; }
+  function Y(v) { return T + (y1 - v) / (y1 - y0) * ih; }
+  var cheap = spCheapSet(), now = d.at || Date.now() / 1000;
+  function cheapAt(x) { return cheap.filter(function (c) { return c.s < x.e && x.s < c.e && !c.fb; }); }
+  var out = [];
+  for (var g = y0; g <= y1 + 1e-9; g += step) {
+    var gy = Y(g).toFixed(1);
+    out.push('<line class="' + (Math.abs(g) < 1e-9 ? 'sp-zero' : 'sp-gl') + '" x1="' + L + '" x2="' + (W - R) + '" y1="' + gy + '" y2="' + gy + '"/>');
+    out.push('<text class="sp-ax" x="' + (L - 8) + '" y="' + (+gy + 3.5) + '" text-anchor="end">' + fmt(+g.toFixed(4), step < 0.1 ? 2 : step < 1 ? 1 : 0) + '</text>');
+  }
+  // the hours along the bottom: every third, as the clock on the wall says them (23 or 25 on the days the clocks change)
+  var every = iw < 420 ? 6 : 3;
+  for (var t = s0; t <= s1; t += 3600) {
+    var h = new Date(t * 1000).getHours();
+    if (h % every && t !== s1) continue;
+    if (t === s1 && h !== 0) continue;
+    var tx = X(t);
+    out.push('<line class="sp-gl" x1="' + tx.toFixed(1) + '" x2="' + tx.toFixed(1) + '" y1="' + (T + ih) + '" y2="' + (T + ih + 4) + '"/>');
+    out.push('<text class="sp-ax" x="' + tx.toFixed(1) + '" y="' + (H - 6) + '" text-anchor="' + (t === s0 ? 'start' : t === s1 ? 'end' : 'middle') + '">'
+      + pad(h) + ':00</text>');
+  }
+  var zero = Y(0), gap = iw / slots.length > 4 ? 1 : 0;
+  slots.forEach(function (x, i) {
+    if (!isNum(x.price)) return;
+    var bx = X(x.s) + gap / 2, bw = Math.max(1, X(x.e) - X(x.s) - gap), by = Math.min(Y(x.price), zero), bh = Math.max(1, Math.abs(Y(x.price) - zero));
+    var cls = 'sp-b' + (x.price < 0 ? ' sp-neg' : '') + (cheapAt(x).length ? ' sp-cheap' : '') + (x.s <= now && now < x.e ? ' sp-now' : (x.e <= now ? ' sp-past' : ''))
+      + (i === SP.hover ? ' sp-hot' : '');
+    out.push('<rect class="' + cls + '" data-i="' + i + '" x="' + bx.toFixed(2) + '" y="' + by.toFixed(2) + '" width="' + bw.toFixed(2) + '" height="'
+      + bh.toFixed(2) + '" rx="' + (bw > 5 ? 1.5 : 0) + '"/>');
+  });
+  var tot = 0, len = 0;
+  known.forEach(function (x) { tot += x.price * (x.e - x.s); len += x.e - x.s; });
+  var avg = tot / len, ay = Y(avg).toFixed(1);
+  out.push('<line class="sp-avg" x1="' + L + '" x2="' + (W - R) + '" y1="' + ay + '" y2="' + ay + '"/>');
+  var nowRight = now >= s0 && now < s1 && X(now) > L + iw / 2;
+  out.push('<text class="sp-avgt" x="' + (nowRight ? L + 4 : W - R - 2) + '" y="' + (+ay - 5) + '" text-anchor="' + (nowRight ? 'start' : 'end')
+    + '">avg ' + spMoney(avg) + '</text>');
+  if (now >= s0 && now < s1) {
+    var nx = X(now).toFixed(1);
+    out.push('<line class="sp-nowl" x1="' + nx + '" x2="' + nx + '" y1="' + (T - 4) + '" y2="' + (T + ih) + '"/>');
+    out.push('<text class="sp-nowt" x="' + nx + '" y="' + (T - 7) + '" text-anchor="' + (X(now) > W - 40 ? 'end' : X(now) < L + 30 ? 'start' : 'middle') + '">NOW</text>');
+  }
+  box.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="height:' + H + 'px" role="img" aria-label="Prices of '
+    + esc(day.label) + ', CZK/kWh, by ' + (day.period === 3600 ? 'hour' : 'quarter-hour') + '">' + out.join('') + '</svg>';
+  var tip = el('div', 'sp-tip'); tip.hidden = true; box.appendChild(tip);
+  var svg = box.querySelector('svg');
+  function at(ev) {
+    var r = svg.getBoundingClientRect(), p = ev.touches ? ev.touches[0] : ev;
+    var x = (p.clientX - r.left) / r.width * W;
+    if (x < L || x > W - R) return -1;
+    var ts = s0 + (x - L) / iw * span;
+    for (var i = 0; i < slots.length; i++) if (slots[i].s <= ts && ts < slots[i].e) return i;
+    return -1;
+  }
+  function show(i) {
+    var prev = svg.querySelector('.sp-b.sp-hot'); if (prev) prev.classList.remove('sp-hot');
+    SP.hover = i;
+    if (i < 0 || !isNum(slots[i].price)) { tip.hidden = true; return; }
+    var x = slots[i], bar = svg.querySelector('.sp-b[data-i="' + i + '"]');
+    if (bar) bar.classList.add('sp-hot');
+    tip.innerHTML = '';
+    tip.appendChild(el('div', 't', spDayWord(x.s) + ' · ' + spRange(x.s, x.e)));
+    var p = el('div', 'p', spMoney(x.price)); p.appendChild(el('small', '', 'CZK/kWh')); tip.appendChild(p);
+    tip.appendChild(el('div', 'x', 'spot ' + spMoney(x.eur, 2) + ' EUR/MWh'));
+    var who = cheapAt(x).map(function (c) { return c.who; }).filter(function (v, j, a) { return v && a.indexOf(v) === j; });
+    if (who.length) tip.appendChild(el('div', 'c', 'Planned: ' + who.join(', ')));
+    tip.hidden = false;
+    var cx = (X(x.s) + X(x.e)) / 2 / W * svg.getBoundingClientRect().width + 8;
+    var half = tip.offsetWidth / 2 + 4, bw = box.clientWidth;
+    tip.style.left = Math.max(half, Math.min(bw - half, cx)) + 'px';
+  }
+  svg.addEventListener('mousemove', function (ev) { var i = at(ev); if (i !== SP.hover) show(i); });
+  svg.addEventListener('mouseleave', function () { show(-1); });
+  svg.addEventListener('touchstart', function (ev) { show(at(ev)); }, {passive: true});
+  svg.addEventListener('touchmove', function (ev) { show(at(ev)); }, {passive: true});
+  if (note) {
+    var bits = [];
+    if (day.period === 3600) bits.push('Hourly prices for this day.');
+    var c = known.filter(function (x) { return cheapAt(x).length; }).length;
+    if (c) bits.push(c + ' ' + (day.period === 3600 ? 'hour' : 'quarter-hour') + (c === 1 ? '' : 's') + ' planned to run.');
+    if (known.length < slots.length) bits.push((slots.length - known.length) + ' without a price.');
+    note.textContent = bits.join(' ');
+  }
+}
+function spMark() {
+  SP.dirty = true;
+  var s = $('sp-said'); if (s) { s.textContent = 'Unsaved changes'; s.classList.add('dirty'); }
+}
+function spEntryCard(e, i) {
+  var d = SP.d || {};
+  var card = el('div', 'sp-ent' + (e.enabled === false ? ' off' : ''));
+  card.dataset.i = i;
+  var plans = (d.plans || []).filter(function (p) { return e.id && p.entry === e.id; });
+  var live = plans.some(function (p) { return (p.runs || []).some(function (r) { return r[0] <= d.at && d.at < r[1] && r[2]; }); });
+  if (live && d.enabled && e.enabled !== false) card.classList.add('running');
+  var head = el('div', 'sp-ent-h');
+  var sw = makeSwitch(e.enabled !== false, function (on) { e.enabled = on; card.classList.toggle('off', !on); spMark(); },
+                      {small: true, title: 'On: it follows the prices. Off: kept, but not switched.'});
+  head.appendChild(sw);
+  var tsel = el('select');
+  tsel.setAttribute('aria-label', 'Which plug');
+  var opts = spTargets();
+  if (e.target && !opts.some(function (o) { return o[0] === e.target; })) opts = opts.concat([[e.target, e.target + ' (gone)']]);
+  if (!opts.length) opts = [['', 'No plug to choose — add one under Devices']];
+  e.target = fillSelect(tsel, opts, e.target);
+  tsel.onchange = function () { e.target = tsel.value; spMark(); };
+  head.appendChild(tsel);
+  var del = cmdButton('Remove', 'cancel', 'small danger');
+  del.title = 'Remove this plug from the list (saved with Save)';
+  del.setAttribute('aria-label', 'Remove');
+  del.onclick = function () { SP.rows.splice(i, 1); spMark(); drawSpot(); };
+  head.appendChild(del);
+  card.appendChild(head);
+  var g = el('div', 'sp-ent-g');
+  var hrs = el('input'); hrs.type = 'number'; hrs.min = '0.25'; hrs.max = '24'; hrs.step = '0.25'; hrs.value = e.hours;
+  hrs.oninput = function () { e.hours = parseFloat(hrs.value); spMark(); };
+  g.appendChild(spField('Run for', hrs, 'h / day'));
+  var win = el('div', 'sp-win');
+  var from = el('input'); from.type = 'time'; from.step = 900; from.value = e.from || '00:00';
+  var to = el('input'); to.type = 'time'; to.step = 900; to.value = e.to || '00:00';
+  from.setAttribute('aria-label', 'From'); to.setAttribute('aria-label', 'To');
+  from.onchange = function () { e.from = from.value; spMark(); };
+  to.onchange = function () { e.to = to.value; spMark(); };
+  win.appendChild(from); win.appendChild(el('em', '', '–')); win.appendChild(to);
+  var wf = el('div', 'sp-f sp-wide');
+  wf.appendChild(el('span', '', e.from === e.to ? 'Window (the whole day)' : 'Window'));
+  wf.appendChild(win);
+  wf.title = 'When it may run. 22:00–06:00 goes over midnight; the same time twice is the whole day. Quarter-hours only.';
+  var how = el('select');
+  fillSelect(how, [['scattered', 'Cheapest slots'], ['block', 'One block']], e.contiguous ? 'block' : 'scattered');
+  how.onchange = function () { e.contiguous = how.value === 'block'; spMark(); };
+  var howf = spField('Pick', how);
+  howf.title = 'Cheapest quarter-hours: wherever they are in the window. One block: the cheapest stretch in one go.';
+  g.appendChild(howf);
+  g.appendChild(wf);
+  var cap = el('input'); cap.type = 'number'; cap.step = '0.1'; cap.placeholder = 'any';
+  cap.value = isNum(e.cap) ? e.cap : '';
+  cap.oninput = function () { e.cap = cap.value === '' ? null : parseFloat(cap.value); spMark(); };
+  var capf = spField('Only below', cap, 'CZK/kWh');
+  capf.title = 'Leave empty for any price. Compared with the price as shown (with the fees and VAT above). Fewer hours run when fewer are cheap enough.';
+  g.appendChild(capf);
+  var fb = el('input'); fb.type = 'time'; fb.step = 900; fb.value = e.fallback_at || '';
+  fb.onchange = function () { e.fallback_at = fb.value; spMark(); };
+  var fbf = spField('No prices: start', fb);
+  fbf.title = 'When the prices are not known in time, it still runs its hours from here (empty: the start of the window), so the water is always hot.';
+  g.appendChild(fbf);
+  card.appendChild(g);
+  card.appendChild(spPlanBox(e, plans));
+  return card;
+}
+function spPlanBox(e, plans) {
+  var d = SP.d || {}, box = el('div', 'sp-plan');
+  var now = d.at || Date.now() / 1000;
+  function row(w, fill) { var r = el('div', 'sp-plan-row'); r.appendChild(el('span', 'w', w)); fill(r); box.appendChild(r); }
+  if (!d.enabled) { row('Plan', function (r) { r.appendChild(el('span', 'n', 'Made once spot prices are switched on.')); }); return box; }
+  if (!e.id || SP.dirty) {
+    row('Plan', function (r) { r.appendChild(el('span', 'n', e.id ? 'Save to plan it again.' : 'Planned once it is saved.')); });
+    if (!e.id) return box;
+  }
+  if (!plans.length) {
+    row('Plan', function (r) {
+      r.appendChild(el('span', 'n', e.enabled === false ? 'Off — not planned.'
+        : 'Planned once the prices of its window are known (tomorrow’s after ' + (d.publish_from || '13:00') + ').'));
+    });
+    return box;
+  }
+  var today = localDay(new Date(now * 1000));
+  plans.forEach(function (p) {
+    var startDay = localDay(new Date(p.ws * 1000)), over = localDay(new Date((p.we - 1) * 1000)) !== startDay;
+    var w = startDay < today ? 'This morning' : startDay === today ? (over ? 'Tonight' : 'Today') : (over ? 'Tomorrow night' : 'Tomorrow');
+    row(w, function (r) {
+      var runs = el('span', 'r');
+      if (!(p.runs || []).length) runs.appendChild(el('span', 'n warn', p.note || 'nothing to run'));
+      (p.runs || []).forEach(function (x) {
+        var chip = el('span', 'sp-chip' + (p.basis !== 'prices' ? ' fb' : '') + (x[1] <= now ? ' past' : (x[0] <= now && x[2] ? ' live' : '')),
+                      spRange(x[0], x[1]));
+        chip.title = x[1] <= now ? 'Done' : (x[0] <= now ? 'Running now' : 'Starts at ' + spHM(x[0]));
+        runs.appendChild(chip);
+      });
+      r.appendChild(runs);
+      if (p.basis !== 'prices') r.appendChild(el('span', 'n warn', 'no prices — the fixed start'));
+      else {
+        var total = (p.runs || []).reduce(function (a, x) { return a + x[1] - x[0]; }, 0);
+        if (isNum(p.avg)) r.appendChild(el('span', 'a', howLong(total) + ' · avg ' + spMoney(p.avg) + ' CZK/kWh'));
+        if (p.note && (p.runs || []).length) r.appendChild(el('span', 'n warn', p.note));
+      }
+    });
+  });
+  return box;
+}
+function spSave() {
+  var fees = $('sp-fees'), vat = $('sp-vat');
+  var body = {action: 'save', fees_kwh: fees ? fees.value : 0, vat_pct: vat ? vat.value : 21,
+              entries: (SP.rows || []).map(function (e) {
+                return {id: e.id, target: e.target, hours: e.hours, from: e.from, to: e.to, cap: e.cap,
+                        contiguous: !!e.contiguous, fallback_at: e.fallback_at || '', enabled: e.enabled !== false};
+              })};
+  withPin('Save spot prices', 'The plugs are planned again at once from the prices known.', function () {
+    return post('spot-do', body).then(function (x) {
+      SP.d = x; SP.dirty = false; SP.rows = JSON.parse(JSON.stringify(x.entries || []));
+      SP.said = 'Saved ' + spHM(Date.now() / 1000);
+      drawSpot();
+      return (x.entries || []).length + ' plug(s) following the prices';
+    });
+  });
+}
 function loadDeck(quiet) {
   var host = $('dk-host');
   if (!host) return;
@@ -41583,10 +43035,10 @@ function dkCapChips(caps) {
     var chip = el('span', 'dk-chip' + (c === 'system' ? ' sys' : ''));
     chip.appendChild(el('span', 'dk-chip-ic', DK_CAPS[c][0]));
     var words = DK_CAPS[c][1];
-    if (c !== 'status' && !one.all) words += ' · ' + (one.targets || []).length;
+    if (!DK_SIMPLE[c] && !one.all) words += ' · ' + (one.targets || []).length;
     chip.appendChild(el('span', '', words));
     if (one.hold) chip.appendChild(el('span', 'dk-hold', 'hold'));
-    chip.title = c === 'status' ? DK_CAPS[c][2] : (one.all ? 'every ' : 'only these: ') + DK_CAPS[c][3]
+    chip.title = DK_SIMPLE[c] ? DK_CAPS[c][2] : (one.all ? 'every ' : 'only these: ') + DK_CAPS[c][3]
       + (one.hold ? ' - a long press confirms' : '');
     box.appendChild(chip);
   });
@@ -41669,6 +43121,10 @@ function drawDeck() {
   host.appendChild(is);
   host.appendChild(el('p', 'note small dk-foot', 'Every command a deck sends is written into the events with its name, '
     + 'and goes through the same doors as a one-tap link. Revoked, a computer is refused at once; its decks show “revoked”.'));
+  /* (for Stream Deck 1.4) what the new keys need, in one place */
+  host.appendChild(el('p', 'note small dk-foot', 'A Light dial on a room or a scene dims each light by that light’s own '
+    + 'permission (Dim for brightness and colour temperature, Switch for on and off). Room page keys show only what '
+    + 'See the house allows. Unlocking needs Unlock locks as well as Locks, and two presses on the key.'));
 }
 function dkGet(p) {
   var box = el('div', 'ntf-get dk-get' + (p ? '' : ' none'));
@@ -41980,7 +43436,7 @@ function dkSummary(caps) {
   parts.push(see.on ? (see.all ? 'sees the whole house' : 'sees ' + (see.targets || []).length + ' thing'
     + ((see.targets || []).length === 1 ? '' : 's')) : 'sees only what it may control');
   DK_ORDER.forEach(function (c) {
-    if (c === 'view' || c === 'status') return;
+    if (c === 'view' || DK_SIMPLE[c]) return;
     var one = caps[c] || {};
     if (!one.on) return;
     if (c === 'sms') {
@@ -41992,7 +43448,10 @@ function dkSummary(caps) {
       + (one.hold ? ' (held)' : ''));
   });
   if ((caps.status || {}).on) parts.push('ZIGMon’s health');
-  var none = DK_ORDER.every(function (c) { return c === 'view' || c === 'status' || !(caps[c] || {}).on; });
+  if ((caps.energy || {}).on) parts.push('the power and today’s cost');
+  if ((caps.gateways || {}).on) parts.push('the gateways’ health');
+  if ((caps.alerts_mute || {}).on) parts.push('may hush the alerts for an hour');
+  var none = DK_ORDER.every(function (c) { return c === 'view' || DK_SIMPLE[c] || !(caps[c] || {}).on; });
   return 'This Stream Deck ' + parts[0] + (parts.length > 1 ? ', ' : '') + parts.slice(1).join(', ')
     + (none ? ' - and controls nothing' : '') + '.';
 }
@@ -42005,8 +43464,8 @@ function dkCapsEdit(opts) {
   var base = (opts.install && opts.install.caps) || d.default_caps || {};
   var caps = JSON.parse(JSON.stringify(base));
   DK_ORDER.forEach(function (c) {
-    caps[c] = Object.assign(c === 'status' ? {on: false} : {on: false, all: false, targets: []}, caps[c] || {});
-    if (c !== 'status' && c !== 'view' && caps[c].hold === undefined) caps[c].hold = c === 'system' || c === 'locks';
+    caps[c] = Object.assign(DK_SIMPLE[c] ? {on: false} : {on: false, all: false, targets: []}, caps[c] || {});
+    if (!DK_SIMPLE[c] && c !== 'view' && caps[c].hold === undefined) caps[c].hold = c === 'system' || c === 'locks';
   });
   var summary = el('div', 'dk-summary');
   summary.id = 'dk-summary';
@@ -42017,7 +43476,7 @@ function dkCapsEdit(opts) {
       var p = DK_PRESETS.filter(function (x) { return x[0] === pid; })[0];
       return DK_ORDER.every(function (c) {
         var want = p[2].indexOf(c) >= 0;
-        return !!caps[c].on === want && (!want || c === 'status' || caps[c].all);
+        return !!caps[c].on === want && (!want || DK_SIMPLE[c] || caps[c].all);
       });
     });
   };
@@ -42025,7 +43484,7 @@ function dkCapsEdit(opts) {
     var p = DK_PRESETS.filter(function (x) { return x[0] === pid; })[0];
     DK_ORDER.forEach(function (c) {
       caps[c].on = p[2].indexOf(c) >= 0;
-      if (caps[c].on && c !== 'status') caps[c].all = true;
+      if (caps[c].on && !DK_SIMPLE[c]) caps[c].all = true;
     });
     DK_ORDER.forEach(function (c) { cards[c].sync(); });
     tell();
@@ -42036,14 +43495,14 @@ function dkCapsEdit(opts) {
     /* (5.59.4) an action under a capability of its own (acknowledge, hush: system) is chosen there
        too; the SMS keys are not among what "See the house" shows */
     var mine = items.filter(function (it) {
-      if (c === 'view') return it.cap !== 'status' && it.cap !== 'sms';
+      if (c === 'view') return !DK_SIMPLE[it.cap] && it.cap !== 'sms';
       return it.cap === c || (it.act_caps || []).indexOf(c) >= 0;
     });
-    if (c !== 'view' && c !== 'status' && c !== 'sms' && !mine.length && !caps[c].on) return;
+    if (c !== 'view' && !DK_SIMPLE[c] && c !== 'sms' && !mine.length && !caps[c].on) return;
     var card = capCard({cap: c, icon: meta[0], title: meta[1], desc: meta[2], on: caps[c].on,
                         onSwitch: function (on) { caps[c].on = on; card.sync(); tell(); }});
     var sw = card.sw, more = card.more;
-    if (c !== 'status') {
+    if (!DK_SIMPLE[c]) {
       var modes = capScope('dk-scope-' + c, [['all', 'Every ' + meta[3] + ' (' + mine.length + ')'], ['some', 'Only these']],
         function (v) { caps[c].all = v === 'all'; card.sync(); tell(); });
       more.appendChild(modes);
@@ -42132,9 +43591,9 @@ function dkCapsEdit(opts) {
     }
     card.sync = function () {
       card.classList.toggle('on', !!caps[c].on);
-      more.hidden = !caps[c].on || c === 'status';
+      more.hidden = !caps[c].on || DK_SIMPLE[c];
       sw.input.checked = !!caps[c].on;
-      if (c === 'status') return;
+      if (DK_SIMPLE[c]) return;
       Array.prototype.forEach.call(card.modes.querySelectorAll('input'), function (rb) {
         rb.checked = (rb.value === 'all') === !!caps[c].all;
       });
@@ -42194,10 +43653,10 @@ function dkCapsEdit(opts) {
       {words: opts.pair ? 'Approve' : 'Save', cls: 'primary', icon: opts.pair ? 'check' : 'save', go: function (b) {
         var out = {};
         DK_ORDER.forEach(function (c) {
-          out[c] = c === 'status' ? {on: !!caps[c].on} : {on: !!caps[c].on, all: !!caps[c].all, targets: caps[c].targets || []};
-          if (c !== 'status' && c !== 'view') out[c].hold = !!caps[c].hold;
+          out[c] = DK_SIMPLE[c] ? {on: !!caps[c].on} : {on: !!caps[c].on, all: !!caps[c].all, targets: caps[c].targets || []};
+          if (!DK_SIMPLE[c] && c !== 'view') out[c].hold = !!caps[c].hold;
         });
-        var bad = DK_ORDER.filter(function (c) { return c !== 'status' && out[c].on && !out[c].all && !out[c].targets.length; });
+        var bad = DK_ORDER.filter(function (c) { return !DK_SIMPLE[c] && out[c].on && !out[c].all && !out[c].targets.length; });
         if (bad.length) { zmodalSaid(new Error('choose at least one thing under ' + DK_CAPS[bad[0]][1] + ', or Every'), gen); return; }
         var body = opts.pair ? {action: 'approve', pair: opts.pair.pair, name: name.value.trim(), decks: Object.keys(ticks), caps: out}
                              : {action: 'caps', install: opts.install.id, caps: out};
@@ -42686,7 +44145,11 @@ var ESP_SVG = {
   wifi: '<path d="M2.5 9a14 14 0 0 1 19 0"/><path d="M5.5 12.5a9.5 9.5 0 0 1 13 0"/><path d="M8.6 16a5 5 0 0 1 6.8 0"/><circle cx="12" cy="19.2" r="1" fill="currentColor"/>',
   shield: '<path d="M12 2.8l7.5 2.8v5.6c0 4.8-3.2 8.1-7.5 9.9-4.3-1.8-7.5-5.1-7.5-9.9V5.6z"/><path d="M8.8 12.2l2.2 2.2 4.4-4.6"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
-  battery: '<rect x="3" y="7.5" width="16" height="9" rx="2"/><path d="M21 10.5v3"/>'
+  battery: '<rect x="3" y="7.5" width="16" height="9" rx="2"/><path d="M21 10.5v3"/>',
+  // (5.63) what a sensor of the Wi-Fi sniffer is: the stations heard, the alerts, a channel's load
+  devices: '<rect x="2.5" y="5" width="13" height="9.5" rx="1.5"/><path d="M1.5 17.5h11"/><rect x="16.5" y="8" width="5.5" height="11" rx="1.3"/><path d="M19 16.6h.5"/>',
+  shieldalert: '<path d="M12 2.8l7.5 2.8v5.6c0 4.8-3.2 8.1-7.5 9.9-4.3-1.8-7.5-5.1-7.5-9.9V5.6z"/><path d="M12 8v5M12 15.8v.4"/>',
+  gauge: '<path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l4-5"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/>'
 };
 var ESP_TYPE = {lock: ['Lock', 'lock'], 'switch': ['Switch', 'switch'], sensor: ['Sensor', 'sensor'],
                 binary_sensor: ['Contact', 'contact'], button: ['Button', 'button'], cover: ['Blind', 'cover'],
@@ -43093,6 +44556,93 @@ function espReading(value, unit, label, cls, small, title) {
   if (title) r.title = title;
   return r;
 }
+/* (5.63) What a sensor of a module is, beyond its type: the art of its card and the word under its big value
+   ("access points", "alerts", "channel") in place of "reading". Its own entity first, then its module, then the
+   device_class it was described with; a name ending in "seen" ("Wi-Fi stations seen") gives its word itself. */
+var ESP_ENTITY_LOOK = {
+  'wifisniff.aps': ['wifi', 'access points'], 'wifisniff.stations': ['devices', 'stations'],
+  'wifisniff.alerts': ['shieldalert', 'alerts'], 'wifisniff.busiest': ['wifi', 'channel'],
+  'wifisniff.quietest': ['wifi', 'channel'], 'wifisniff.own_util': ['gauge', 'utilisation'], 'wifisniff.*': ['wifi', '']
+};
+var ESP_CLASS_LOOK = {temperature: ['sensor', 'temperature'], signal_strength: ['wifi', 'signal'], power: ['gauge', 'power'],
+                      energy: ['gauge', 'energy'], voltage: ['gauge', 'voltage'], current: ['gauge', 'current']};
+function espLook(e) {
+  var t = e.type;
+  if (t !== 'sensor' && t !== 'number' && t !== 'text' && t !== 'unknown') return null;
+  var l = ESP_ENTITY_LOOK[String(e.entity || '')] || ESP_ENTITY_LOOK[(e.module || '') + '.*'] || ESP_CLASS_LOOK[e.device_class || ''];
+  var word = l && l[1] ? l[1] : '';
+  if (!word) {
+    var m = /^(?:wi-?fi\s+)?(.{3,24}?)\s+seen$/i.exec(String(e.name || '').trim());
+    if (m) word = m[1].toLowerCase();
+  }
+  return l || word ? {icon: l ? l[0] : '', word: word} : null;
+}
+function espArtOf(e) {
+  var lk = espLook(e);
+  return lk && lk.icon ? lk.icon : (ESP_TYPE[e.type] || ESP_TYPE.unknown)[1];
+}
+/* (5.63) a value of a thing, by what it is - never a sentence or a list in the big figure's font:
+   'num' a number (the figure, as ever); 'short' a word or two; 'enum' a machine id (evil_twin) said in words, with
+   its weight as a chip; 'long' a sentence (a wrapped line, three at most, all of it on hover); 'list' items joined by
+   commas without spaces (the stations' addresses): the first few small, "+ n more", all of it on hover. */
+var ESP_ENUM_WORDS = {
+  evil_twin: ['Evil twin', 'warn'], weak_twin: ['Weak twin', 'crit'], deauth_flood: ['Deauthentication flood', 'crit'],
+  disassoc_flood: ['Disassociation flood', 'crit'], beacon_flood: ['Beacon flood', 'warn'], probe_flood: ['Probe flood', 'warn'],
+  new_ap: ['New access point', 'info'], eapol: ['Handshake seen', 'info'], handshake: ['Handshake seen', 'info']
+};
+function espValueKind(v) {
+  if (v === null || v === undefined || v === '') return 'none';
+  if (typeof v === 'number' || typeof v === 'boolean') return 'num';
+  if (Array.isArray(v)) return v.length > 1 ? 'list' : 'short';
+  var s = String(v).trim();
+  if (/^-?\d+(\.\d+)?$/.test(s)) return 'num';
+  if (ESP_ENUM_WORDS[s] || /^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(s)) return 'enum';
+  if (s.indexOf(',') > 0 && !/,\s/.test(s) && s.split(',').filter(Boolean).length > 1) return 'list';
+  return s.length > 22 || /\n/.test(s) ? 'long' : 'short';
+}
+function espEnumWords(s) {
+  var w = ESP_ENUM_WORDS[s];
+  if (w) return w;
+  var t = String(s).replace(/_/g, ' ');
+  return [t.charAt(0).toUpperCase() + t.slice(1), ''];
+}
+function espIsMac(s) { return /^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i.test(String(s).trim()); }
+/* the block of one such value: its label, then the value at the size of text (never .v) */
+function espTextValue(v, label, kind, when) {
+  var b = el('div', 'reading esp-x esp-x-' + kind);
+  b.appendChild(el('div', 'l', label));
+  if (kind === 'enum') {
+    var w = espEnumWords(String(v).trim());
+    var line = el('div', 'esp-x-row');
+    var chip = el('span', 'esp-chip' + (w[1] ? ' ' + w[1] : ''), w[0]);
+    chip.title = String(v);
+    line.appendChild(chip);
+    if (when) line.appendChild(el('span', 'esp-x-when', when));
+    b.appendChild(line);
+  } else if (kind === 'list') {
+    var items = Array.isArray(v) ? v.map(String) : String(v).split(',').filter(Boolean);
+    // a list cut short on the way (addresses, and then half of one): the half left out, "more" said
+    var cut = items.length > 2 && espIsMac(items[0]) && !espIsMac(items[items.length - 1]);
+    if (cut) items.pop();
+    var row = el('div', 'esp-x-row esp-x-items');
+    row.appendChild(el('span', 'esp-x-n', items.length + (cut ? '+' : '')));
+    items.slice(0, 3).forEach(function (it) { row.appendChild(el('span', 'esp-item' + (espIsMac(it) ? ' mono' : ''), it)); });
+    if (items.length > 3) row.appendChild(el('span', 'esp-item more', '+' + (items.length - 3) + ' more'));
+    else if (cut) row.appendChild(el('span', 'esp-item more', 'more'));
+    b.title = label + ' (' + items.length + (cut ? ' and more' : '') + '):\n' + items.join('\n') + (cut ? '\n\u2026' : '');
+    b.appendChild(row);
+  } else {
+    b.appendChild(el('div', 'esp-x-t', String(v)));
+    b.title = String(v);
+  }
+  return b;
+}
+/* a time among a thing's attrs (last_at, Unix s): beside the word it belongs to, as an age */
+function espAttrWhen(e) {
+  var vals = e.values || {}, at = null;
+  (e.attrs || []).forEach(function (a) { var x = vals[a.key]; if (at === null && /(^|_)at$/.test(a.key) && isNum(x) && x > 1e9) at = x; });
+  return at === null ? '' : ago(at);
+}
 /* one compact button of a tile: the confirm step and the busy spinner are espDo's */
 function espMiniBtn(e, a, label, icon) {
   var meta = ESP_ACT[a] || [a.charAt(0).toUpperCase() + a.slice(1), 'chip'];
@@ -43360,12 +44910,18 @@ function espMainReading(e) {
     if (isNum(v)) return espReading(fmt(v, 0), '%', 'open', 'esp-v');
     return espReading(v === null || v === undefined || v === '' ? '–' : String(v), '', 'blind', 'esp-v');
   }
+  // (5.63) the word under it from what the thing is ("access points", "channel"), else "reading" as ever;
+  // a sentence, a list or a machine id is said as text, never in the big figure
+  var look = espLook(e), vk = espValueKind(v);
   if (t === 'sensor' || t === 'number') {
+    var word = (look && look.word) || (t === 'number' ? 'value' : 'reading');
+    if (vk === 'long' || vk === 'list' || vk === 'enum') return espTextValue(v, word, vk);
     return espReading(isNum(v) ? fmt(v) : (v === null || v === undefined || v === '' ? '–' : String(v)), e.unit || '',
-                      t === 'number' ? 'value' : 'reading', 'esp-v' + (isNum(v) ? '' : ' dim'));
+                      word, 'esp-v' + (isNum(v) ? '' : ' dim'));
   }
   if (t === 'select') return espReading(v === null || v === undefined || v === '' ? '–' : String(v), '', 'choice', 'esp-v');
   // text, and a type nobody knows yet: read only, the value as it came
+  if (vk === 'long' || vk === 'list' || vk === 'enum') return espTextValue(v, (look && look.word) || (t === 'text' ? 'text' : 'read only'), vk);
   return espReading(v === null || v === undefined || v === '' ? '–' : String(v), e.unit || '',
                     t === 'text' ? 'text' : 'read only', 'esp-v esp-text', true);
 }
@@ -43387,7 +44943,7 @@ function espEntityCard(d, st, e, g) {
     band.right.appendChild(hist);
   }
   var head = el('div', 'head');
-  var icon = e.type === 'lock' ? (e.value === 'unlocked' ? 'unlock' : 'lock') : (ESP_TYPE[e.type] || ESP_TYPE.unknown)[1];
+  var icon = e.type === 'lock' ? (e.value === 'unlocked' ? 'unlock' : 'lock') : espArtOf(e);
   var cmode = e.type === 'climate' ? String((e.values || {}).mode || e.value || 'off') : '';
   var artCls = e.type === 'lock' && !e.gone ? (e.value === 'locked' ? 'ok' : e.value === 'unlocked' ? 'warn' : '')
     : cmode && !e.gone ? (cmode === 'off' ? '' : /heat/.test(cmode) ? 'heat' : 'cool') : '';
@@ -43418,12 +44974,27 @@ function espEntityCard(d, st, e, g) {
   if (e.type === 'climate' && bigKey === 'current' && isNum((e.values || {}).target)) others = [{key: 'target', label: 'target', unit: '\u00b0C'}];
   // (5.61) a lamp: its brightness is the big reading, its colour temperature in K beside it (the controls below have the rest)
   if (e.type === 'light') others = isNum((e.values || {}).kelvin) && (e.values || {}).mode !== 'color' ? [{key: 'kelvin', label: 'colour temp.', unit: 'K'}] : [];
+  // (5.63) a time among them (an alert's last_at) goes beside the word it dates, not as a figure of its own
+  var when = espAttrWhen(e), whenAttr = null;
+  if (when) others = others.filter(function (a) { if (/(^|_)at$/.test(a.key) && !whenAttr) { whenAttr = a; return false; } return true; });
+  var texts = [];
   others.slice(0, e.type === 'lock' ? 1 : 2).forEach(function (a) {
     var av = (e.values || {})[a.key];
     if (av === undefined || av === null) return;
-    readings.appendChild(espReading(isNum(av) ? fmt(av) : typeof av === 'boolean' ? (av ? 'yes' : 'no') : String(av),
-                                    a.unit || '', a.label || a.key, '', true));
+    // (5.63) a sentence, a list, a machine id: under the figures, at the size of text
+    var vk = espValueKind(av);
+    if (vk === 'long' || vk === 'list' || vk === 'enum') {
+      texts.push(espTextValue(av, a.label || a.key, vk, vk === 'enum' ? when : ''));
+      return;
+    }
+    var sv = isNum(av) ? fmt(av) : typeof av === 'boolean' ? (av ? 'yes' : 'no') : String(av);
+    readings.appendChild(espReading(sv, a.unit || '', a.label || a.key, vk === 'short' ? 'esp-short' : '', true,
+                                    vk === 'short' ? sv : ''));
   });
+  if (whenAttr && !texts.some(function (x) { return x.classList.contains('esp-x-enum'); })) {
+    readings.appendChild(espReading(when, '', whenAttr.label || whenAttr.key, 'esp-short', true, stamp((e.values || {})[whenAttr.key])));
+  }
+  texts.forEach(function (x) { readings.appendChild(x); });
   if (e.type !== 'lock' && !e.gone && e.last && e.last.ok === false) readings.appendChild(espLastReading(e));
   card.appendChild(readings);
   // what it can be told: compact, the confirm step and the spinner are the tile's own
@@ -43740,7 +45311,12 @@ function tvKey(t, key, inner, cls, title) {
     if (b.disabled || ev.button > 0) return;
     ev.preventDefault();
     tvSend(t, 'key', key, b);
-    if (TV_REPEATS[key]) wait = setTimeout(function () { rep = setInterval(function () { tvSend(t, 'key', key, b); }, 220); }, 450);
+    if (TV_REPEATS[key]) {
+      wait = setTimeout(function () { rep = setInterval(function () { tvSend(t, 'key', key, b); }, 220); }, 450);
+      // (5.62.3) let go wherever it is let go: a key no longer on the page hears no pointerup of its own
+      document.addEventListener('pointerup', stop, {capture: true, once: true});
+      document.addEventListener('pointercancel', stop, {capture: true, once: true});
+    }
   };
   b.onpointerup = b.onpointerleave = b.onpointercancel = stop;
   b.onkeydown = function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); tvSend(t, 'key', key, b); } };
@@ -44722,7 +46298,7 @@ var ESP_R2_WORDS = {ready: 'ZIGMon radio', foreign: 'another firmware (install Z
 var ESP_RMODE_TAG = {running: 'runs', assumed: 'assumed running', needs_image: 'needs its image', bootloader: 'bootloader only',
   no_answer: 'not answering', starting: 'starting', off: 'module off'};
 var ESP_GW_SECS = [['overview', 'Overview', 'chip'], ['firmware', 'Firmware', 'layers'], ['radio', 'Radio', 'radio'],
-  ['modules', 'Modules', 'mods'], ['address', 'Address & key', 'key'], ['advanced', 'Advanced', 'gear']];
+  ['modules', 'Modules', 'mods'], ['fallback', 'Fallback', 'fallback'], ['address', 'Address & key', 'key'], ['advanced', 'Advanced', 'gear']];
 ESP.view = {q: '', f: 'all', board: '', radio: '', dense: null};
 try { ESP.view.dense = localStorage.getItem('zigmon.espDense') || null; } catch (e) { /* a private window: tiles or the list by their number */ }
 function drawEsp() {
@@ -45244,6 +46820,7 @@ function espSheetDraw(fresh) {
   add('firmware', function (sec) { espShFirmware(sec, g); });
   add('radio', function (sec) { espShRadio(sec, g); });
   add('modules', function (sec) { espShModules(sec, g); });
+  add('fallback', function (sec) { espShFallback(sec, g); });   // (esp32 PROTOCOL.md 20)
   add('address', function (sec) { espShAddress(sec, g); });
   add('advanced', function (sec) { espShAdvanced(sec, g); });
   main.appendChild(body);
@@ -45553,6 +47130,124 @@ function espModPanel(g, m, gwOn) {
   }
   return p;
 }
+/* (esp32 PROTOCOL.md 20) Fallback rules from ZIGMon: the basics on the gateway itself while ZIGMon is down. Off by
+   default per gateway; on, ZIGMon translates its own rules and buttons that the gateway can run by itself and keeps
+   them in sync. The section says how many are on the gateway, when they were sent, and what could not be translated
+   and why - this gateway's own first, the rest (Zigbee, other gateways) folded away. */
+ESP_SVG.fallback = '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5"/><path d="M6 6l3.5 3.5M18 6l-3.5 3.5M6 18l3.5-3.5M18 18l-3.5-3.5"/>';
+function espFbState(g) {
+  var f = g.fallback || {};
+  if (!f.on) return ['', 'Off'];
+  if (!f.fits) return ['warn', 'Needs newer firmware'];
+  if (f.api === false) return ['warn', 'Not taken by the gateway'];
+  if (f.error) return ['warn', 'Not sent'];
+  if (f.in_sync) return f.n ? ['ok', 'In sync'] : ['ok', 'Nothing to run'];
+  return ['busy', 'Sending…'];
+}
+function espFbList(items, many) {
+  var list = el('div', 'esp-fb-list');
+  items.forEach(function (x) {
+    var r = el('div', 'esp-fb-item' + (x.why ? ' skip' : ''));
+    var ic = el('span', 'esp-fb-ic ' + (x.why ? 'skip' : 'ok'));
+    ic.innerHTML = espSvg(x.why ? 'close' : 'check', 15);
+    r.appendChild(ic);
+    var t = el('div', 'esp-fb-t');
+    var top = el('div', 'esp-fb-top');
+    top.appendChild(el('span', 'esp-fb-kind', x.kind === 'button' ? 'Button' : 'Rule'));
+    top.appendChild(el('b', 'esp-fb-name', x.label));
+    t.appendChild(top);
+    if (x.why) t.appendChild(el('span', 'esp-fb-why', cap1(x.why)));
+    r.appendChild(t);
+    if (!x.why && x.n > 1) r.appendChild(el('span', 'esp-fb-n', x.n + ' rules'));
+    list.appendChild(r);
+  });
+  if (many) list.classList.add('many');
+  return list;
+}
+function cap1(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
+function espShFallback(sec, g) {
+  var f = g.fallback || {on: false};
+  espShHead(sec, 'Fallback rules from ZIGMon', 'While ZIGMon is down, the gateway runs the basics itself: its own buttons and '
+    + 'sensors switching its own outputs and the Shelly plugs on your network. Translated automatically from your rules '
+    + 'and buttons - nothing to set up on the gateway.');
+  var row = el('div', 'esp-sh-row esp-fb-switch');
+  var t = el('div', 't');
+  t.appendChild(el('b', '', 'Fallback rules from ZIGMon'));
+  t.appendChild(el('span', '', 'They start after ' + (f.grace_s || 60) + ' s without ZIGMon and stop the moment it is back. '
+    + 'What they did is reported here when ZIGMon returns.'));
+  row.appendChild(t);
+  var st = espFbState(g);
+  var ctl = el('div', 'esp-fb-ctl');
+  ctl.appendChild(el('span', 'esp-fb-state ' + st[0], st[1]));
+  var sw = makeSwitch(!!f.on, function (on, box) {
+    box.disabled = true;
+    espAsk({action: 'fallback', id: g.id, on: on}, null).then(function (r) { toast(r.message, true); loadEsp(true); },
+      function (x) { box.checked = !on; box.disabled = false; zoops(x); });
+  }, {disabled: !g.enabled || g.cert_bad, title: 'Fallback rules from ZIGMon on ' + g.name});
+  sw.classList.add('esp-fb-sw');
+  ctl.appendChild(sw);
+  row.appendChild(ctl);
+  sec.appendChild(row);
+  if (!f.on) {
+    var off = el('div', 'esp-sh-empty esp-fb-empty');
+    off.innerHTML = espSvg('fallback', 26);
+    var ot = el('div', '');
+    ot.appendChild(el('b', '', 'Off for this gateway'));
+    ot.appendChild(el('span', '', 'Switch it on and ZIGMon picks the rules and buttons this gateway can run on its own, '
+      + 'sends them, and keeps them up to date whenever you change one.'));
+    off.appendChild(ot);
+    sec.appendChild(off);
+    return;
+  }
+  if (!f.fits) {
+    var old = el('div', 'esp-fb-note warn');
+    old.appendChild(el('b', '', 'This gateway’s firmware does not take fallback rules yet.'));
+    old.appendChild(el('span', '', ' Update it (Firmware) - they are sent as soon as it says it can take them.'));
+    sec.appendChild(old);
+  } else if (f.error) {
+    var er = el('div', 'esp-fb-note warn');
+    er.appendChild(el('b', '', 'Not sent: '));
+    er.appendChild(el('span', '', f.error + ' - tried again shortly.'));
+    sec.appendChild(er);
+  } else if (f.stored === false) {
+    var ram = el('div', 'esp-fb-note warn');
+    ram.appendChild(el('b', '', 'Kept in the gateway’s memory only.'));
+    ram.appendChild(el('span', '', ' Its settings storage is full, so they are gone after a restart until ZIGMon sends them again.'));
+    sec.appendChild(ram);
+  }
+  var tr = f.translated || [], sk = f.skipped || [];
+  var mine = sk.filter(function (x) { return x.here; }), rest = sk.filter(function (x) { return !x.here; });
+  sec.appendChild(espShFacts([
+    ['On the gateway', (f.in_sync && isNum(f.synced) ? f.synced : isNum(f.n) ? f.n : 0) + ' of ' + (f.most || 32) + ' rules', f.in_sync ? 'ok' : ''],
+    ['Last sync', f.at ? ago(f.at) : 'not yet', f.at ? '' : 'warn'],
+    ['Translated', tr.length + (tr.length === 1 ? ' rule or button' : ' rules and buttons')],
+    ['Not translated', String(mine.length + rest.length), mine.length ? 'warn' : '']
+  ]));
+  espShHead(sec, 'Runs on the gateway', 'Translated with the same meaning: on, off or toggle, a wait before acting (called off if '
+    + 'the reason goes away), the cooldown.');
+  if (tr.length) sec.appendChild(espFbList(tr));
+  else {
+    var none = el('div', 'esp-sh-empty esp-fb-empty');
+    none.innerHTML = espSvg('fallback', 26);
+    var nt = el('div', '');
+    nt.appendChild(el('b', '', 'Nothing this gateway can run on its own yet'));
+    nt.appendChild(el('span', '', 'Bind one of its buttons to a plug or one of its outputs in Buttons, or write a rule on one of its '
+      + 'sensors - it appears here by itself.'));
+    none.appendChild(nt);
+    sec.appendChild(none);
+  }
+  if (mine.length) {
+    espShHead(sec, 'Not translated', 'These involve this gateway but need ZIGMon - left to it rather than run with a different meaning.');
+    sec.appendChild(espFbList(mine));
+  }
+  if (rest.length) {
+    var d = el('details', 'esp-fb-more');
+    d.appendChild(el('summary', '', rest.length + (rest.length === 1 ? ' other rule needs' : ' other rules and buttons need')
+      + ' ZIGMon (Zigbee devices, other gateways)'));
+    d.appendChild(espFbList(rest, true));
+    sec.appendChild(d);
+  }
+}
 function espShAddress(sec, g) {
   espShHead(sec, 'Address', 'Where ZIGMon reaches it, over HTTPS pinned to the certificate it was paired with.');
   if (g.enabled && g.online === false) sec.appendChild(espAddrHint(g));
@@ -45634,7 +47329,8 @@ function espEntRow(g, e, gwOn) {
   row.dataset.entity = e.id;
   var tp = ESP_TYPE[e.type] || ESP_TYPE.unknown;
   if (e.module === 'blepresence' && e.type === 'binary_sensor') tp = ['BLE tag', 'tag'];     // (5.60)
-  var ic = e.type === 'lock' && e.state && e.state.value === 'unlocked' ? 'unlock' : tp[1];
+  var ic = e.type === 'lock' && e.state && e.state.value === 'unlocked' ? 'unlock'
+    : tp[1] === (ESP_TYPE[e.type] || ESP_TYPE.unknown)[1] ? espArtOf({type: e.type, entity: e.id, module: e.module, name: e.name, device_class: e.device_class}) : tp[1];
   row.appendChild(espIcon(ic, 16));
   var en = el('span', 'esp-ent-n');
   en.appendChild(el('b', '', e.shown || e.name));
@@ -48114,6 +49810,7 @@ function rootPaneShown(sec) {
   if (sec === 'dev-backups') loadSbk(); else sbkPoll(false);
   if (sec === 'msg-desktop') loadNtf();
   if (sec === 'msg-deck') loadDeck();
+  if (sec === 'auto-spot') loadSpot();               // the spot prices: drawn only when the section is opened
   if (sec === 'dev-devices') { loadEsp(); loadTvs(); }     // (5.59.4) the ESP32 gateways; the TVs
   if (sec === 'sys-backup') { fullWire(); loadFull(); loadRb(); }
   if (sec === 'sys-network') loadNet();
@@ -48132,6 +49829,7 @@ var CONTROL_SECTIONS = {
   'dev-backups': ['Device backups', 'The whole configuration of each Shelly socket and light - its settings, schedules, webhooks, scripts and Wi-Fi - backed up by the device itself into this dashboard\u2019s database, and put back when it is needed. The firmware makes a backup as it starts, so each backup restarts the device; a restore wipes its files and restarts it. A change since the last backup is noticed without a restart.'],
   'auto-rules': ['Rules', 'What happens when a reading crosses a line — and a way to try it before it does.'],
   'auto-scenes': ['Scenes & time', 'Named bundles of actions, steps in order, and things that happen on the clock.'],
+  'auto-spot': ['Spot prices', 'The electricity price of every quarter-hour from the Czech day-ahead market (OTE), and the plugs - a boiler, a charger - that switch on in the cheapest hours.'],
   'auto-groups': ['Buttons & groups', 'What each button does, and several things switched or read as one.'],
   'auto-rooms': ['Rooms & heating', 'Rooms, what is in them, and how the heating and the forecast behave.'],
   'auto-scripts': ['Scripts', 'Small scripts that commands, links and rules can run.'],
@@ -48139,8 +49837,8 @@ var CONTROL_SECTIONS = {
   'msg-alerts': ['Alerts', 'The messages the house sends, and the channels they go down.'],
   'msg-sms': ['SMS gateway', 'The modem, the texts it sends, and what a text message may make happen.'],
   'msg-taps': ['One-tap links', 'Links that do one thing when opened, and the second factor they ask for.'],
-  'msg-deck': ['Stream Deck', 'ZIGMon for Stream Deck: the house on the keys and dials of an Elgato Stream Deck - the XL, the + and the rest - on Windows. Off until it is switched on here; then each computer is paired by a code and approved, each deck by itself, and what it may do is granted one capability at a time.'],
-  'msg-desktop': ['Desktop app', 'ZIGMon Notifier for Windows: an alert brought to the front of the screen the moment a sensor is triggered - motion, a door opened, a leak, smoke, a button pressed. Each computer signs in with a read-only key of its own, made here and shown once. With Topic windows switched on for a key, a Stream Deck key on that computer opens an overview in the app - network security, windows and doors, batteries, the Zigbee network, the power, the heating - and closes it pressed again; the deck asks the app on the same computer only, never over the network.'],
+  'msg-deck': ['Stream Deck', 'ZIGMon for Stream Deck: the house on the keys and dials of an Elgato Stream Deck - the XL, the + and the rest - on Windows. Off until it is switched on here; then each computer is paired by a code and approved, each deck by itself, and what it may do is granted one capability at a time. Power & cost, Gateway health and hushing the alerts from the Security alerts key are each a permission of their own, off until granted.'],
+  'msg-desktop': ['Desktop app', 'ZIGMon Notifier for Windows: an alert brought to the front of the screen the moment a sensor is triggered - motion, a door opened, a leak, smoke, a button pressed. Each computer signs in with a read-only key of its own, made here and shown once. With Overview in the tray (off by default) its menu also shows the power now, the lowest batteries, the devices offline and the standing alerts, and each new critical alert pops up with a Show button. With Topic windows switched on for a key, a Stream Deck key on that computer opens an overview in the app - network security, windows and doors, batteries, the Zigbee network, the power, the heating - and closes it pressed again; the deck asks the app on the same computer only, never over the network.'],
   'sec-block': ['Blocking', 'Which addresses are kept out, for how long, and which lists are trusted.'],
   'sec-front': ['Front server & router', 'The server in front of the house, and the router that carries the list of addresses kept out.'],
   'sec-access': ['Access', 'The accounts, who is signed in, how signing in behaves, and what the broker must allow.'],
@@ -48245,6 +49943,7 @@ function showControlSection(sec) {
   // the bindings are asked for only when somebody looks at them: it is a
   // question for the bridge, not something to ask every few seconds
   if (document.querySelector('#binding-card[data-sec="' + sec + '"]')) loadBindings(sec !== was);
+  if (document.querySelector('#zbch-card[data-sec="' + sec + '"]')) loadZbch(sec !== was);   // (5.63) asked for here only
   if (DB.backups === null && sec !== was && dbBackupsShown()) loadDbBackups();
   if (sec !== was && (sec === 'sys-data' || sec === 'sys-diag') && STATE.tab === 'control') loadHealth();
   var owed = Object.keys(need).some(function (k) { return CONTROL_STALE[k]; });
@@ -48776,6 +50475,9 @@ try {
     if (!UPG_API_AT_LOAD && UPG_FIRST.state === 'running') upgradeAway(false);
   }
 } catch (e) { /* the band is a help; it never stops the page */ }
+/* (5.63) #alerts/<id>: the overview, with that standing alert first in the band and marked */
+var alertAsked = alertFocusFromHash();
+if (alertAsked) { try { history.replaceState(null, '', '#overview'); } catch (e) {} setTimeout(alertFocusShow, 300); }
 var wanted = (location.hash || '#overview').substring(1);
 // (5.62.1) #control/dev-devices/gw-<id>[/<section>]: a gateway's sheet, opened once the gateways are here
 (function () {
@@ -48789,9 +50491,12 @@ if (wantedSec && (CONTROL_SECTIONS[wantedSec] || CONTROL_ALIAS[wantedSec])) CONT
 if (wanted === 'approvals' && API_SUBS.indexOf(wantedSec) >= 0) API_SUB = wantedSec;
 if (wanted === 'wifi' && WIFI_SUBS.indexOf(wantedSec) >= 0) WIFI_SUB = wantedSec;
 if (wanted === 'sms' && SMS_SUBS.indexOf(wantedSec) >= 0) SMS_SUB = wantedSec;
+// #alerts[/<id>]: the open security alerts, the one named scrolled to and marked (alert_link in zigmon.py)
+if (wanted === 'alerts') { SEC_WANT = wantedSec || '*'; EVENTS.filter.kind = 'security'; wanted = 'events'; }
 showControlSection(CONTROL_SEC);
 // (5.43.3) the SMS tab too: #sms came back as the Overview after a reload
 showTab(['overview', 'plugs', 'sensors', 'buttons', 'heating', 'history', 'devices', 'sms', 'wifi', 'events', 'approvals', 'control', 'all'].indexOf(wanted) >= 0 ? wanted : 'overview');
+if (SEC_WANT) showSecAlerts(SEC_WANT);
 // Asked for once at the start: what it brings - the verbs the script box
 // offers, and the names a command or a link may point at - is wanted by
 // editors drawn before anything else would think to ask.

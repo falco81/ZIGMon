@@ -169,6 +169,12 @@ internal static class Browser
         if (!ServerAddress.TryParse(serverUrl, out var a, out _)) return false;
         var uri = a.DashboardUri;
         if (fragment is { Length: > 1 } f && ProtocolParser.SafeLink(f) == f) uri = new UriBuilder(uri) { Fragment = f[1..] }.Uri;
+        return Open(uri);
+    }
+
+    /// <summary>(1.4.7) An https address (http only to this computer) in the browser - made by AlertLinks from the dashboard's own.</summary>
+    public static bool Open(Uri uri)
+    {
         if (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && ServerAddress.IsLocalHost(uri.Host))) return false;
         try
         {

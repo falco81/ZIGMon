@@ -92,7 +92,7 @@ async function openLearn(p, mod, button) {
       Array.from(row.querySelectorAll('button')).find((b) => /Add/.test(b.textContent)).click(); });
     await wait(400);
     const warnTxt = await p.evaluate(() => document.querySelector('#sheet').textContent);
-    ok(/Its address rotates/.test(warnTxt) && /iBeacon app/.test(warnTxt) && /Add anyway/.test(warnTxt), W + 'the rotating warning: ' + warnTxt.slice(0, 200));
+    ok(/Its address rotates/.test(warnTxt) && /Add a phone/.test(warnTxt) && /Add anyway/.test(warnTxt), W + 'the rotating warning: ' + warnTxt.slice(0, 200));
     await p.screenshot({path: cfg.shots + '/' + vw[2] + '-find-nearby-rotating.png'});
     await p.evaluate(() => Array.from(document.querySelectorAll('#sheet button')).find((b) => b.textContent.trim() === 'Add anyway').click());
     await wait(400);

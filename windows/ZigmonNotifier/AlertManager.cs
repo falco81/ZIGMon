@@ -42,7 +42,8 @@ internal sealed class AlertManager
 
     public void Show(TriggerEvent e, bool test)
     {
-        var existing = test ? null : Live.OfType<AlertWindow>().FirstOrDefault(w => w.Device == e.Device);
+        // (1.4.7) a standing alert of ZIGMon's is a card of its own: they all come from "zigmon-alert"
+        var existing = test || e.Kind == SensorKinds.Alert ? null : Live.OfType<AlertWindow>().FirstOrDefault(w => w.Device == e.Device);
         if (existing is not null)
         {
             existing.Update(e);

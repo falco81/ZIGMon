@@ -562,7 +562,10 @@ const job = %(job)s;
             dl = x.get('dlg') or {}
             # the phone opens it after the desktop narrowed it: typing off, one TV
             on, words = ({'tv-control', 'tv-text'}, 'controls and types on the TVs') if n == 'desktop' else ({'tv-control'}, 'controls 1 TV')
-            check(dl.get('cards', [])[-3:] == ['tv-control', 'tv-text', 'decks'] and on <= set(dl.get('on') or [])
+            # (5.63) the overview's card sits between the TV's and the decks': the TV's two in order, the decks last
+            cards = dl.get('cards', [])
+            check('tv-control' in cards and 'tv-text' in cards and cards.index('tv-text') == cards.index('tv-control') + 1
+                  and cards[-1:] == ['decks'] and on <= set(dl.get('on') or [])
                   and (n == 'desktop' or 'tv-text' not in dl.get('on'))
                   and set(dl.get('tvs') or []) == {DEV, REM_TV, REM_PC} and words in dl.get('summary', ''),
                   '%s: the dialog: %r' % (n, dl))

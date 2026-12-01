@@ -27,15 +27,24 @@ import { dataUri, svgDoc } from "./svg.js";
 import { factsOf, faceOfSummary, fmtPower, recipientWord, summaryOf, type Member, type Summary } from "./extra.js";
 import { keyGlyph, resolveGlyph, withGlyph } from "./glyphs.js";
 import { extraFeedback, renderExtra } from "./extra-render.js";
-import { countdown, isExtraKind, itemFor, NEEDS_ZIGMON, needs, needsWords, POWER_SPANS, spanWord, stepMinutes, type ExtraKind, type NewKind } from "./kinds.js";
+import { countdown, isExtraKind, itemFor, minutesWord, NEEDS_ZIGMON, needs, needsWords, POWER_SPANS, spanWord, stepMinutes, type ExtraKind, type NewKind } from "./kinds.js";
 import { dialPushKey, isTvKind, PAD_KEY, tvKeyFor, type PadPlace, type TvKind } from "./tv.js";
 import type { TvCtx } from "./extra.js";
 import { CALC_NEEDS, calcFacts, calcLook } from "./calc.js";
 import { appOpenNow, appPressUri, launchApp, listenOpen, openMark, openWindows, opensApp } from "./deckapp.js";
+import { ALERT_MUTE_MINUTES, gatewayShowMs, GW_STEP_MS, houseFacts, houseSummary } from "./house-status.js";
+import { renderHouse } from "./house-render.js";
+import { isHouseKind, type HouseKind } from "./kinds.js";
 import { dialLevel, dialTarget, dialWords, hexOfHue, isAssumed, LIGHT_PRESSES, lightPressCommand, nextDial, type LightDial, type LightPress } from "./light.js";
+import { DoublePress, isUnlock, lockFace, unlockGranted } from "./lockkey.js";
+import { countdownOf, withCountdown, type Countdown, type CountdownShow } from "./countdown.js";
+import { powerStyleOf, saysWatts, wattsParts, wattsText, type PowerStyle } from "./power-format.js";
 
 /** (1.3, ZIGMon 5.59.4) "computed": a value ZIGMon computes over the house, shown as a Reading is (PROTOCOL-CALC.md). */
 export type ActionKind = "control" | "reading" | "thermostat" | "dimmer" | "blinds" | "scene" | "status" | NewKind | "computed" | TvKind;
+
+/** (1.3.6) A Control key with "Long press: on for N minutes": held this long, it starts (or calls off) ZIGMon's timer. */
+export const LONG_PRESS_MS = 600;
 
 /** (1.3.2) A TV key held down: sent again after this long, then every TV_REPEAT_MS until it is let go. */
 export const TV_REPEAT_DELAY_MS = 450;
@@ -47,7 +56,7 @@ export function readsLike(kind: ActionKind): boolean {
 }
 
 /** (1.3) The summaries' kinds: they only tell, so a Control key is not offered them. */
-const SUMMARY_KINDS = new Set(["power", "security", "heatgroup", "openings", "batteries", "zigbee", "room", "sms"]);
+const SUMMARY_KINDS = new Set(["power", "security", "heatgroup", "openings", "batteries", "zigbee", "room", "sms", "alerts", "energy", "gateways"]);
 
 export interface Surface {
   readonly controller: "Keypad" | "Encoder";
@@ -88,6 +97,9 @@ export function fits(kind: ActionKind, it: Pick<Item, "kind" | "cap" | "actions"
     case "zigbee":
     case "room":
     case "sms":
+    case "alerts":
+    case "energy":
+    case "gateways":
       return it.kind === kind;
     case "timer":
       return it.cap === "switch" && (it.actions.includes("timer") || it.actions.includes("toggle"));
@@ -111,6 +123,7 @@ const NOT_CHOSEN: Record<ActionKind, string> = {
   scene: "Pick a scene",
   status: "Pick what to watch",
   power: "", security: "", heatgroup: "", away: "", openings: "", batteries: "", zigbee: "", sms: "",
+  alerts: "", energy: "", gateways: "",
   timer: "Pick a switch",
   room: "Pick a room",
   computed: "Pick a value",
@@ -120,7 +133,7 @@ const NOT_CHOSEN: Record<ActionKind, string> = {
 const LAYOUT_OF: Record<ActionKind, keyof typeof LAYOUTS> = {
   control: "control", reading: "reading", thermostat: "thermostat", dimmer: "dimmer", blinds: "blinds", scene: "control", status: "control",
   power: "power", security: "summary", heatgroup: "summary", away: "summary", openings: "summary", batteries: "summary", zigbee: "summary",
-  timer: "timer", room: "room", sms: "summary", computed: "reading",
+  timer: "timer", room: "room", sms: "summary", computed: "reading", alerts: "summary", energy: "summary", gateways: "summary",
   tvpower: "summary", tvkey: "summary", tvapp: "summary", tvremote: "summary",
 };
 
@@ -156,7 +169,7 @@ export const DETAILS_MS = 3000;
 
 /** The actions that do something - the hold switch is theirs; Reading and ZIGMon status only look. */
 export function acts(kind: ActionKind): boolean {
-  return !readsLike(kind) && kind !== "status" && kind !== "power" && kind !== "openings" && kind !== "batteries" && kind !== "zigbee";
+  return !readsLike(kind) && kind !== "status" && kind !== "power" && kind !== "openings" && kind !== "batteries" && kind !== "zigbee" && kind !== "energy" && kind !== "gateways";
 }
 
 /** (1.3) The new actions that only look: a press asks again, as a Reading's does. */
@@ -204,7 +217,9 @@ export function nextInRing(values: readonly string[], cur: string, only?: string
 export class ActionView implements HubView {
   settings: ActionSettings;
   private press: HoldPress | null = null;
-  private toast: { title: string; line: string; tone: "warn" | "crit" | "ok"; until: number } | null = null;
+  private toast: { title: string; line: string; tone: "warn" | "crit" | "ok"; until: number; icon?: string } | null = null;
+  /** (1.4) A lock's unlock: the two presses it asks for. */
+  private unlockGate: DoublePress | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private holdProgress: number | null = null;
   private flash: "ok" | "fail" | null = null;
@@ -246,6 +261,9 @@ export class ActionView implements HubView {
   /** (1.3.2) A TV key held down, sent again and again; a TV dial's volume steps still to send. */
   private repeatWait: ReturnType<typeof setTimeout> | null = null;
   private repeatTimer: ReturnType<typeof setInterval> | null = null;
+  /** (1.3.6) A press waiting to see whether it is a long one (Long press: on for N minutes). */
+  private longWait: ReturnType<typeof setTimeout> | null = null;
+  private longShort: (() => void) | null = null;
   private volSteps = 0;
   private volBusy = false;
   /** (1.3.4) A lock's command on its way: the state it was in, the one it goes to, whether ZIGMon answered. */
@@ -257,6 +275,10 @@ export class ActionView implements HubView {
   private lastPressAt = Number.NEGATIVE_INFINITY;
   /** (1.3.6) A key set to open its window in the desktop app follows the app's "open" file while it is shown. */
   private unlistenOpen: (() => void) | null = null;
+  /** Power & cost: today's kWh and cost shown (a press), else the power now. */
+  private energyToday = false;
+  /** Gateway health: the problem gateways shown one by one since a press, and the timer stepping them. */
+  private gwShow: { at: number; timer: ReturnType<typeof setInterval> } | null = null;
 
   constructor(
     readonly kind: ActionKind,
@@ -343,11 +365,16 @@ export class ActionView implements HubView {
     if (this.flashTimer) clearTimeout(this.flashTimer);
     if (this.detailsTimer) clearTimeout(this.detailsTimer);
     if (this.cycleTimer) clearTimeout(this.cycleTimer);
+    this.unlockGate?.reset();
     if (this.busyTimer) clearTimeout(this.busyTimer);
     this.busyTimer = null;
     this.busy = null;
     if (this.ticker) clearInterval(this.ticker);
     this.ticker = null;
+    this.stopGateways();
+    if (this.longWait) clearTimeout(this.longWait);
+    this.longWait = null;
+    this.longShort = null;
     this.cycle = null;
     this.stopRepeat();
     this.volSteps = 0;
@@ -356,11 +383,12 @@ export class ActionView implements HubView {
   /** (1.1) The series this key draws, for the hub to ask ZIGMon for. */
   series(): { id: string; span: number }[] {
     const id = this.itemId();
-    if (!id || (!readsLike(this.kind) && this.kind !== "thermostat" && this.kind !== "power")) return [];
+    if (!id || (!readsLike(this.kind) && this.kind !== "thermostat" && this.kind !== "power" && this.kind !== "energy")) return [];
     return this.info().graph ? [{ id, span: this.span() }] : [];
   }
 
   span(): number {
+    if (this.kind === "energy") return 3600;       // Power & cost: the last hour, minute by minute
     return this.spanTurned ?? this.settings.span ?? 86400;
   }
 
@@ -545,10 +573,10 @@ export class ActionView implements HubView {
     let svg: string;
     if (n && "pair" in n) svg = renderPair(n.pair);
     else if (n) svg = renderNotice(n);
-    else svg = this.keyImage();
+    else svg = this.countdownOver(this.keyImage());
     if (!n && this.detailsUntil > Date.now() && this.kind === "thermostat") svg = renderDetails(this.item?.name ?? "", this.detailRows(), this.accent());
     if (this.holdProgress !== null) svg = renderHold(svg, this.holdProgress, this.accent());
-    else if (this.toast && this.toast.until > Date.now()) svg = renderToast(svg, this.toast.title, this.toast.line, this.toast.tone);
+    else if (this.toast && this.toast.until > Date.now()) svg = renderToast(svg, this.toast.title, this.toast.line, this.toast.tone, this.toast.icon);
     // (1.3.6) its window open in the desktop app: a small mark in the corner
     if (!n && this.opensAppWindow() && appOpenNow(this.kind, this.settings, this.itemId(), openWindows())) svg = openMark(svg);
     const img = dataUri(svg);
@@ -571,12 +599,40 @@ export class ActionView implements HubView {
     }
   }
 
-  /** (1.3) Whether a way back to off is pending on this key's switch (its off_at is still to come). */
+  /** (1.3) Whether a way back to off is pending on this key's switch (its off_at is still to come).
+   * (1.3.6) Or a countdown is drawn on the key (ZIGMon 5.63's off_due): redrawn each second while it runs. */
   counting(): boolean {
+    const cd = this.surface.controller === "Keypad" ? this.countdownNow() : null;
+    if (cd && "due" in cd) {
+      const show = this.countdownShow();
+      if (show.frame || show.text) return true;
+    }
     if (this.kind !== "timer" && this.kind !== "control") return false;
     const st = this.st;
     const t = st && typeof st.attrs.off_at === "number" ? st.attrs.off_at : null;
     return t !== null && t > Date.now() / 1000 && st!.on !== false;
+  }
+
+  /** (1.3.6) The switch's way to off as ZIGMon tells it (countdown.ts) - not on the Timer, which has its own ring,
+   * nor on a preview drawn lit or unlit on purpose. */
+  countdownNow(): Countdown | null {
+    if (this.kind === "timer" || this.forced || !this.item) return null;
+    return countdownOf(this.st ?? this.item.state, Date.now() / 1000);
+  }
+
+  /** (1.3.6) Which of the countdown's parts this key shows: its own choice, else every key's (both on as they come). */
+  countdownShow(): CountdownShow {
+    const d = this.hub.countdownDefaults?.() ?? { frame: true, text: true };
+    return { frame: this.settings.countdownFrame ?? d.frame, text: this.settings.countdownText ?? d.text };
+  }
+
+  /** (1.3.6) The key with its countdown over it, in its own colour and look. */
+  private countdownOver(svg: string): string {
+    const cd = this.countdownNow();
+    if (!cd) return svg;
+    // a Reading of a switch's watts draws in the reading's colour: its frame in the same
+    const accent = readsLike(this.kind) ? this.readingModel().accent : this.accent();
+    return withCountdown(svg, cd, { accent, theme: this.theme, show: this.countdownShow(), now: Date.now() / 1000, scale: this.textScale()?.badge });
   }
 
   /** The key as it looks now, for the property inspector's preview (keys and dials alike). */
@@ -620,6 +676,28 @@ export class ActionView implements HubView {
     return it ? lookFor(it.kind, it.icon).accent : P.info;
   }
 
+  /** (1.3.6) How this key says watts: its own choices, else every key's (the plugin's), else the default. */
+  powerStyle(): PowerStyle {
+    const s = this.settings;
+    const own: Partial<PowerStyle> = {};
+    if (s.powerDecimals) own.decimals = s.powerDecimals as PowerStyle["decimals"];
+    if (s.powerUnit) own.unit = s.powerUnit as PowerStyle["unit"];
+    if (s.powerKw) own.kw = s.powerKw as PowerStyle["kw"];
+    return powerStyleOf(own, this.hub.powerDefaults?.() ?? null);
+  }
+
+  /** (1.3.6) A switch's own watts: its value when ZIGMon says it in watts ("42 W"), else null. */
+  private switchWatts(st: ItemState): number | null {
+    return st.value !== null && Number.isFinite(st.value) && saysWatts(st.valueText) ? st.value : null;
+  }
+
+  /** (1.3.6) A Scene key's state: as chosen, else Run / done - or Hidden for a key whose "Run / done" was switched off. */
+  sceneState(): "run" | "control" | "hidden" {
+    const v = this.settings.sceneState;
+    if (v === "run" || v === "control" || v === "hidden") return v;
+    return this.settings.showState === false ? "hidden" : "run";
+  }
+
   private showRoom(): boolean {
     return this.settings.showRoom !== false;
   }
@@ -635,9 +713,25 @@ export class ActionView implements HubView {
       on: st.on, valueText: st.valueText, online: st.online, battery: st.battery, hold: this.needsHold(it), allowed: it.allowed,
       taken: st.held === true,
     };
+    // (1.4) a lock: locked, unlocked, jammed or unknown, its battery beside the word
+    if (it.kind === "lock") {
+      const lf = lockFace(st);
+      m.word = lf.word;
+      m.detail = lf.battery;
+      if (lf.state === "jammed") m.alarm = true;
+    }
+    // (1.3.6) a socket's or light's watts, said as every key says them
+    const w = this.switchWatts(st);
+    if (w !== null) {
+      m.valueText = wattsText(w, this.powerStyle());
+      const p = wattsParts(w, this.powerStyle());
+      if (p.unit) m.valueUnit = p.unit;
+    }
     // (1.3) a timer running on the switch: its countdown by the state
     const offAt = numOf(st.attrs.off_at);
-    if (offAt !== null && st.on === true && offAt > Date.now() / 1000) m.valueText = "⏱ " + countdown(offAt - Date.now() / 1000);
+    // (1.3.6) ...unless the countdown's own time is on the key already
+    const told = this.countdownNow() !== null && this.countdownShow().text;
+    if (offAt !== null && st.on === true && offAt > Date.now() / 1000 && !told) m.valueText = "⏱ " + countdown(offAt - Date.now() / 1000);
     if (this.forced) {
       m.on = this.forced === "on";
       m.online = true;
@@ -664,15 +758,22 @@ export class ActionView implements HubView {
       else if ((s.warnAbove !== undefined && s.warnAbove !== null && v >= s.warnAbove) || (s.warnBelow !== undefined && s.warnBelow !== null && v <= s.warnBelow)) colour = P.warn;
     }
     let value: string;
-    if (v !== null && s.decimals !== undefined && s.decimals >= 0) value = formatNumber(v, s.decimals);
+    // (1.3.6) watts - a power reading, or a socket's own - said as every key says them
+    const watts = v !== null && (s.decimals === undefined || s.decimals < 0) && (unit === "W" || (!attr && saysWatts(st.valueText)));
+    let wattsUnit: string | null = null;
+    if (watts) {
+      const p = wattsParts(v, this.powerStyle());
+      value = p.value;
+      wattsUnit = p.unit;
+    } else if (v !== null && s.decimals !== undefined && s.decimals >= 0) value = formatNumber(v, s.decimals);
     else if (st.valueText) value = unit && st.valueText.endsWith(unit) ? st.valueText.slice(0, -unit.length).trim() : st.valueText;
     else value = v !== null ? formatNumber(v, -1) : st.on === true ? "On" : st.on === false ? "Off" : "";
     // (1.3) a word (a room's mode "max", On, Off) is no number: no unit after it, no history or level under it -
     // a room's series is its temperature, which drew a random-looking graph under its mode
     const numeric = v !== null || /^[-+−]?\d/.test(value);
-    const showUnit = numeric && unit && !value.endsWith(unit) ? unit : "";
+    const showUnit = wattsUnit !== null ? wattsUnit : numeric && unit && !value.endsWith(unit) ? unit : "";
     // (1.3) a thing with no number - a scene, a rule, a group: its state as the value, a word under it
-    if (v === null && !attr && (st.on !== null || it.kind === "scene")) {
+    if (v === null && !attr && !watts && (st.on !== null || it.kind === "scene")) {
       const lk = lookFor(it.kind, it.icon);
       const acc = this.accentOverride() ?? lk.accent;
       const n = numOf(st.attrs.members), k = numOf(st.attrs.as_set);
@@ -904,12 +1005,13 @@ export class ActionView implements HubView {
     if (this.kind !== "scene" || this.settings.sceneShow !== "power") return null;
     const it = this.item;
     const w = it ? numOf((this.st ?? it.state).attrs.power_w) : null;
-    return fmtPower(w);
+    return fmtPower(w, this.powerStyle());
   }
 
   private drawKey(): string {
     if (this.theme !== "classic") return renderLook(this.theme, this.face(), { info: this.info(), fit: this.nameFit(), ts: this.textScale() });
     const o = this.classicOpts();
+    if (isHouseKind(this.kind)) return renderHouse(this.summary(), o);
     if (isExtraKind(this.kind)) return renderExtra(this.summary(), o);
     switch (this.kind) {
       case "control":
@@ -927,6 +1029,18 @@ export class ActionView implements HubView {
         const it = this.item!;
         const on = it.kind !== "scene" ? null : this.forced ? this.forced === "on" : (this.st ?? it.state).on;
         const power = this.scenePower();
+        const mode = this.sceneState();
+        if (mode === "control") {
+          // (1.3.6) on / off as a Control key: lit while on (a run-only scene: while its run is acknowledged)
+          const f = this.sceneFlash();
+          const lit = f === "ok" || (f === null && on === true);
+          if (power) return renderScene({ name: this.label(it), room: it.room, kind: it.kind, icon: it.icon, flash: null, hold: this.needsHold(it), allowed: it.allowed, on: lit, power, state: "control" }, { ...o, accent: o.accent ?? P.ok });
+          return renderControl({ name: this.label(it), room: it.room, showRoom: this.showRoom(), kind: "switch", icon: lookFor(it.kind, it.icon).icon, on: lit, valueText: "", online: true, battery: null, hold: this.needsHold(it), allowed: it.allowed }, o);
+        }
+        if (mode === "hidden") {
+          return renderScene({ name: this.label(it), room: it.room, kind: it.kind, icon: it.icon, flash: null, hold: this.needsHold(it), allowed: it.allowed, ...(power ? { power } : {}), state: "hidden" },
+            { ...o, info: { ...(o.info ?? this.info()), state: false } });
+        }
         return renderScene({ name: this.label(it), room: it.room, kind: it.kind, icon: it.icon, flash: this.sceneFlash(), hold: this.needsHold(it), allowed: it.allowed,
           ...(on === true || on === false ? { on } : {}), ...(power ? { power } : {}) }, o);
       }
@@ -1010,14 +1124,117 @@ export class ActionView implements HubView {
     const cmd = this.keyCommand();
     const g = cmd ? this.grantFor(cmd.id, cmd.action) : { allowed: it.allowed, hold: false };
     const hold = cmd ? this.holdFor(cmd) : this.settings.hold === true && acts(this.kind);
-    return summaryOf({
+    const ctx = {
       kind: this.kind as ExtraKind, it, st, label: this.settings.label || it.name, accent: this.accentOverride(), offAccent: this.offOverride(),
-      forced: this.forced, now: Date.now() / 1000, series: this.kind === "power" ? this.historyOf(it.id) : [], span: this.span(),
+      forced: this.forced, now: Date.now() / 1000, series: this.kind === "power" || this.kind === "energy" ? this.historyOf(it.id) : [], span: this.span(),
       hold: looksOnly(this.kind) ? false : hold, allowed: looksOnly(this.kind) || this.kind === "room" ? true : g.allowed,
       minutes: this.minutes(), total: this.timerTotal(st), cycle: this.cycle && this.cycle.id === it.id ? this.cycle.value : null,
       member: this.kind === "room" ? this.member() : null, to: this.settings.smsTo ?? [], book: this.hub.smsBook?.() ?? null, muteMinutes: this.settings.muteMinutes ?? 60,
+      power: this.powerStyle(),
       ...(isTvKind(this.kind) ? { tv: this.tvCtx() } : {}),
+    };
+    // Security alerts, Power & cost, Gateway health: house-status.ts, with what the key itself shows now
+    return isHouseKind(this.kind) ? houseSummary({ ...ctx, flip: this.houseFlip() }) : summaryOf(ctx);
+  }
+
+  /** Power & cost: 1 while today is shown; Gateway health: the problem gateway shown since a press; else null. */
+  private houseFlip(): number | null {
+    if (this.forced) return null;
+    if (this.kind === "energy") return this.energyToday ? 1 : null;
+    if (this.kind === "gateways" && this.gwShow) return Math.floor((Date.now() - this.gwShow.at) / GW_STEP_MS);
+    return null;
+  }
+
+  /** Gateway health pressed: each problem gateway on the key in turn, by name and reason, for about 5 s. */
+  private showGateways(): void {
+    const st = this.st;
+    const problems = st && Array.isArray(st.attrs.problems) ? st.attrs.problems.length : 0;
+    if (!problems) {
+      const total = numOf(st?.attrs.total) ?? 0;
+      this.showToast("All fine", total ? total + (total === 1 ? " gateway OK" : " gateways OK") : "no gateway", "ok");
+      return;
+    }
+    this.stopGateways();
+    const at = Date.now();
+    const timer = setInterval(() => {
+      if (this.disposed || Date.now() - at >= gatewayShowMs(problems)) this.stopGateways();
+      this.draw();
+    }, GW_STEP_MS);
+    (timer as { unref?: () => void }).unref?.();
+    this.gwShow = { at, timer };
+    this.draw();
+  }
+
+  private stopGateways(): void {
+    if (this.gwShow) clearInterval(this.gwShow.timer);
+    this.gwShow = null;
+  }
+
+  /**
+   * Security alerts, Power & cost, Gateway health: a press. Security alerts: let go at once, the alert opens in
+   * ZIGMon (the browser); held 1.5 s - a ring fills once it is clearly held - the alert notifications are hushed
+   * for an hour (again: heard again), only where ZIGMon grants it ("Not allowed" otherwise, for a moment).
+   */
+  private pressHouse(): void {
+    if (this.notice()) {
+      void this.surface.showAlert();
+      return;
+    }
+    if (this.ignored()) return;
+    switch (this.kind as HouseKind) {
+      case "energy":
+        this.energyToday = !this.energyToday;
+        this.draw(true);
+        return;
+      case "gateways":
+        if (this.gwShow) this.stopGateways();
+        else this.showGateways();
+        this.draw(true);
+        return;
+      case "alerts":
+        break;
+    }
+    this.press?.cancel();
+    this.press = new HoldPress(true, {
+      // the ring only once the key is clearly held: a quick press shows nothing but the alert opening
+      progress: (p) => {
+        const shown = p >= 0.2 ? p : null;
+        if (shown === this.holdProgress) return;
+        this.holdProgress = shown;
+        this.draw();
+      },
+      fire: (ms) => {
+        const cmd = this.extraCommand();
+        if (!cmd || !this.grantFor(cmd.id, cmd.action).allowed) {
+          // refused here, at once: no "Confirmed", a short Not allowed
+          this.holdProgress = null;
+          void this.surface.showAlert();
+          if (!cmd) this.showToast("Not here", "ZIGMon cannot hush", "warn");
+          else this.showToast("Not allowed", "grant Hush in ZIGMon", "crit", 1800);
+          return;
+        }
+        setTimeout(() => {
+          this.holdProgress = null;
+          this.draw();
+        }, 350);
+        void this.run(ms === undefined ? cmd : { ...cmd, held_ms: Math.round(ms) }).then((r) => {
+          if (r.ok) this.showToast(cmd.action === "mute" ? "Alerts muted" : "Alerts on", cmd.action === "mute" ? "for 1 hour" : "heard again", "ok", 1600);
+        });
+      },
+      tooShort: () => {
+        this.holdProgress = null;
+        this.openAlert();
+      },
     });
+    this.press.down();
+  }
+
+  /** Security alerts: the newest of the most serious open alerts in ZIGMon (its link), else the list. */
+  private openAlert(): void {
+    const link = this.summary().x.link;
+    const ok = this.hub.openDashboard?.(typeof link === "string" ? link : "#alerts") ?? false;
+    if (!ok) this.showToast("Cannot open", "no ZIGMon address", "warn");
+    else this.draw();
   }
 
   /** (1.3.2) What a TV action's key or dial is set to, for its summary. */
@@ -1036,6 +1253,7 @@ export class ActionView implements HubView {
     if (this.kind === "computed" && !this.notice()) return calcFacts(this.item!, this.st ?? this.item!.state);
     if (!isExtraKind(this.kind) || this.notice()) return null;
     const it = this.item!;
+    if (isHouseKind(this.kind)) return houseFacts(this.kind, it, this.st ?? it.state, this.summary(), Date.now() / 1000);
     const s = this.summary();
     return factsOf({ kind: this.kind, it, st: this.st ?? it.state, label: s.name, forced: null, now: Date.now() / 1000, series: [], span: this.span(),
       hold: s.hold, allowed: s.allowed, minutes: this.minutes(), total: null, cycle: null, member: null, to: this.settings.smsTo ?? [], book: this.hub.smsBook?.() ?? null, muteMinutes: 60,
@@ -1081,6 +1299,12 @@ export class ActionView implements HubView {
       }
       case "security":
         return it.actions.includes("ack") ? { id: it.id, action: "ack" } : null;
+      case "alerts": {
+        // the long press: hush the alert notifications for an hour, or let them be heard again
+        const muted = (numOf(st.attrs.muted_until) ?? 0) > Date.now() / 1000;
+        if (muted) return it.actions.includes("unmute") ? { id: it.id, action: "unmute" } : null;
+        return it.actions.includes("mute") ? { id: it.id, action: "mute", minutes: ALERT_MUTE_MINUTES } : null;
+      }
       case "heatgroup": {
         const want = this.settings.press ?? "mode";
         const e = enumAttr(it, /^mode$/) ?? enumAttr(it, /mode/i);
@@ -1180,10 +1404,12 @@ export class ActionView implements HubView {
         const raw = this.dial.shown ?? (a ? numOf(st.attrs[a.key]) : null);
         const f: Face = {
           ...base, name: m.name, icon: look.icon, accent: acc ?? look.accent, active: m.on === true && m.online, online: m.online,
-          state: m.on === true || m.on === false ? onOffWord(m.kind, m.on) : m.valueText || "—", detail: m.on !== null && m.kind !== "lock" ? m.valueText : "",
+          state: m.word ?? (m.on === true || m.on === false ? onOffWord(m.kind, m.on) : m.valueText || "—"), detail: m.kind === "lock" ? m.detail ?? "" : m.on !== null ? m.valueText : "",
           // (1.3) within the attribute's real range (a percentage: 0..100), else no level - 0..100 was assumed
           level: a && raw !== null ? levelIn(raw, a.min, a.max) ?? (a.unit === "%" ? levelIn(raw, 0, 100) : null) : null,
         };
+        // (1.4) a jammed lock: red in every look
+        if (m.alarm && m.online && !m.busy) return { ...f, accent: P.crit, active: true, stateColour: P.crit };
         // (1.3.4) waiting for the command: every look draws it lit in the Working colour, saying what is under way
         if (m.busy && m.online) return { ...f, accent: m.busy.colour, active: true, state: m.busy.word, detail: "", offAccent: null };
         return f;
@@ -1233,6 +1459,17 @@ export class ActionView implements HubView {
         const look = lookFor(it.kind, it.icon);
         const f = this.sceneFlash();
         const sceneOn = it.kind !== "scene" ? null : this.forced ? this.forced === "on" : st.on;  // (1.3) a scene says whether all is as it leaves it
+        const mode = this.sceneState();
+        // (1.3.6) on / off as a Control key, or nothing of its state
+        if (mode !== "run") {
+          const lit = mode === "control" && (f === "ok" || (!f && sceneOn === true));
+          const pw = this.scenePower();
+          const sw = lookFor("switch", "");
+          return {
+            ...base, name: this.label(it), icon: look.icon, accent: acc ?? (mode === "control" ? sw.accent : look.accent), active: lit, online: true,
+            state: pw ? pw.num : mode === "control" ? (lit ? "On" : "Off") : "\u2009", unit: pw ? pw.unit : "", detail: "", stateColour: pw && pw.num === "—" ? P.dim : null,
+          };
+        }
         const power = f ? null : this.scenePower();
         // (1.3.5) set to show what its devices draw: the watts are its value, its state the word under them
         if (power) {
@@ -1465,6 +1702,12 @@ export class ActionView implements HubView {
         const m = this.smsMode();
         return m === "status" ? { push: "Hold: mute / unmute", touch: "Hold the dial" } : m === "compose" ? { push: "Write", touch: "Write" } : { push: "Show", touch: "Show" };
       }
+      case "alerts":
+        return { push: "Open · hold: mute", touch: "Open in ZIGMon" };
+      case "energy":
+        return { push: "Now / today", touch: "Now / today" };
+      case "gateways":
+        return { push: "Which one", touch: "Which one" };
       // (1.3.2) the TV actions
       case "tvpower": {
         const p = this.settings.tvPower ?? "toggle";
@@ -1564,8 +1807,8 @@ export class ActionView implements HubView {
 
   // ------------------------------------------------------------------ feedback after a press
 
-  private showToast(title: string, line: string, tone: "warn" | "crit" | "ok", ms = 1800): void {
-    this.toast = { title, line, tone, until: Date.now() + ms };
+  private showToast(title: string, line: string, tone: "warn" | "crit" | "ok", ms = 1800, icon?: string): void {
+    this.toast = { title, line, tone, until: Date.now() + ms, ...(icon ? { icon } : {}) };
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => {
       this.toast = null;
@@ -1590,6 +1833,8 @@ export class ActionView implements HubView {
       if (this.kind === "scene") this.flashScene("ok");
       return r;
     }
+    // (1.4) the first press of an unlock: armed in ZIGMon, the key already asks for the second
+    if (r.why === "again") return r;
     if (this.kind === "scene") this.flashScene("fail");
     void this.surface.showAlert();
     const words: Record<string, [string, string, "warn" | "crit"]> = {
@@ -1637,6 +1882,7 @@ export class ActionView implements HubView {
   private pressStart(what: () => Omit<Command, "deck"> | null): void {
     // (1.3.6) set to open the key's window in the desktop app: that, and nothing is sent to ZIGMon
     if (this.appPress()) return;
+    if (isHouseKind(this.kind)) return this.pressHouse();
     if (readsLike(this.kind) || this.kind === "status" || looksOnly(this.kind) || (this.kind === "room" && this.surface.controller === "Keypad")) {
       this.hub.resubscribe();
       if (this.hub.currentPhase !== "online") this.hub.retryNow();
@@ -1676,6 +1922,29 @@ export class ActionView implements HubView {
       this.showToast("Nothing to do", "this item has no such action", "warn");
       return;
     }
+    // (1.4) a lock's unlock or open: two presses - the first only asks for the second
+    if (this.waitsBusy(it) && isUnlock(cmd.action) && !this.unlockPress(it, cmd)) return;
+    // (1.3.6) Long press: on for N minutes - the press waits to see how long it is (only on such a key)
+    if (this.longPressOn(it)) {
+      this.press?.cancel();
+      if (this.longWait) clearTimeout(this.longWait);
+      this.longShort = () => {
+        const busy = this.startBusy(it, cmd);
+        void this.run(cmd).then((r) => this.answered(busy, r));
+      };
+      this.longWait = setTimeout(() => {
+        this.longWait = null;
+        this.longShort = null;
+        if (this.disposed) return;
+        const lc = this.longCommand(it);
+        void this.run(lc).then((r) => {
+          if (!r.ok) return;
+          if (lc.cancel) this.showToast("Timer off", "stays on", "ok", 1400);
+          else this.showToast("On for " + minutesWord(lc.minutes ?? 0), this.label(it), "ok", 1400);
+        });
+      }, LONG_PRESS_MS);
+      return;
+    }
     this.press?.cancel();
     this.press = new HoldPress(this.needsHold(it), {
       progress: (p) => {
@@ -1689,7 +1958,11 @@ export class ActionView implements HubView {
           this.holdProgress = null;
           this.draw();
         }, held === undefined ? 0 : 350);
-        void this.run(held === undefined ? cmd : { ...cmd, held_ms: Math.round(held) }).then((r) => this.answered(busy, r));
+        void this.run(held === undefined ? cmd : { ...cmd, held_ms: Math.round(held) }).then((r) => {
+          this.answered(busy, r);
+          // (1.4) ZIGMon had not heard the first press (lost, or too late): this one is the first
+          if (!r.ok && r.why === "again" && isUnlock(cmd.action)) this.armUnlock();
+        });
       },
       tooShort: () => {
         this.holdProgress = null;
@@ -1697,6 +1970,35 @@ export class ActionView implements HubView {
       },
     });
     this.press.down();
+  }
+
+  /** (1.4) The first or the second press of an unlock: true when this one unlocks (the second, within the window). */
+  private unlockPress(it: Item, cmd: Omit<Command, "deck">): boolean {
+    if (!unlockGranted(it, cmd.action)) {
+      void this.surface.showAlert();
+      this.showToast("Unlock not allowed", "grant it in ZIGMon", "crit", 2400, "lock");
+      return false;
+    }
+    if (this.unlockGate?.armed) {
+      this.unlockGate.press();
+      this.toast = null;
+      return true;
+    }
+    this.armUnlock();
+    // a ZIGMon that arms it hears the first press too, and unlocks only on the second; an older one hears nothing yet
+    if (this.hub.supports?.("unlock-twice") === true) void this.run(cmd);
+    return false;
+  }
+
+  /** (1.4) The window for the second press opens: the key says so until it closes. */
+  private armUnlock(): void {
+    this.unlockGate ??= new DoublePress(() => {
+      if (this.toast?.icon === "unlock") this.toast = null;
+      if (!this.disposed) this.draw();
+    });
+    this.unlockGate.reset();
+    this.unlockGate.press();
+    this.showToast("Press again", "to unlock", "warn", this.unlockGate.windowMs, "unlock");
   }
 
   /** (1.3) A press of a new action: its own grant and hold (an `act` grant for ack / mute / unmute,
@@ -1789,8 +2091,32 @@ export class ActionView implements HubView {
   }
 
   private pressEnd(): void {
+    // (1.3.6) let go before LONG_PRESS_MS: the key's own press, as it always was
+    if (this.longWait) {
+      clearTimeout(this.longWait);
+      this.longWait = null;
+      const short = this.longShort;
+      this.longShort = null;
+      short?.();
+    }
     this.press?.up();
     this.stopRepeat();
+  }
+
+  /** (1.3.6) Whether a long press of this key starts ZIGMon's timer: chosen, a switch that takes one, no hold to confirm. */
+  longPressOn(it: Item): boolean {
+    return this.kind === "control" && typeof this.settings.longMinutes === "number" && it.cap === "switch"
+      && (it.actions.includes("timer") || it.actions.includes("toggle")) && !this.needsHold(it) && this.surface.controller === "Keypad";
+  }
+
+  /** (1.3.6) A long press: ZIGMon's timer for the key's minutes, or - one running - called off, the switch left on. */
+  longCommand(it: Item): Omit<Command, "deck"> {
+    const st = this.st ?? it.state;
+    const offAt = numOf(st.attrs.off_at);
+    if (offAt !== null && offAt > Date.now() / 1000 && st.on !== false) return { id: it.id, action: "timer", cancel: true };
+    const cmd: Omit<Command, "deck"> = { id: it.id, action: "timer", minutes: Math.max(1, Math.min(720, Math.round(this.settings.longMinutes ?? 30))) };
+    if (cmd.minutes) this.timerStarted = { at: Date.now() / 1000, minutes: cmd.minutes };
+    return this.settings.byHand === true ? { ...cmd, by_hand: true } : cmd;
   }
 
   /** (1.3.2) Whether a press repeats while held: a TV key that does (the volume, the channel, an arrow), on a key, unless switched off. */
@@ -1950,6 +2276,12 @@ export class ActionView implements HubView {
 
   touch(_long: boolean): void {
     const it = this.item;
+    if (isHouseKind(this.kind)) {
+      // a touch is a quick press: Security alerts opens its alert (hushing needs the dial held down)
+      this.pressStart(() => null);
+      this.pressEnd();
+      return;
+    }
     if (this.kind === "tvremote" && it) {
       // (1.3.2) a touch of a TV Remote's strip: the TV on or off
       const cmd: Omit<Command, "deck"> = { id: it.id, action: "power", value: "toggle" };
@@ -2110,6 +2442,7 @@ const ON_OFF_WORDS: Record<ActionKind, [string, string]> = {
   scene: ["Done", "Ready"], status: ["Problem", "All good"],
   power: ["Using power", "Nothing on"], security: ["Alerts", "Quiet"], heatgroup: ["Heating", "Idle"], away: ["Away", "Home"], openings: ["Open", "Closed"],
   batteries: ["Low", "All OK"], zigbee: ["Offline", "All online"], timer: ["Running", "Idle"], room: ["Heating / on", "Quiet"], sms: ["Unread", "Read"],
+  alerts: ["Alerts open", "Quiet"], energy: ["Using power", "Nothing on"], gateways: ["Problem", "All fine"],
   computed: ["Alert", "Normal"],
   tvpower: ["On", "Off"], tvkey: ["TV on", "TV off"], tvapp: ["On screen", "Not shown"], tvremote: ["TV on", "TV off"],
 };

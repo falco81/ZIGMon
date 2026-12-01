@@ -14,13 +14,13 @@ let theHub: Hub | null = null;
 export function useHub(h: Hub): void {
   theHub = h;
 }
-function hub(): Hub {
+export function hub(): Hub {
   if (!theHub) throw new Error("the hub is not ready");
   return theHub;
 }
 
 /** A Stream Deck action (a key or a dial) as the SDK-free Surface the views draw on. */
-function surfaceOf(a: Action<JsonObject>): Surface {
+export function surfaceOf(a: Action<JsonObject>): Surface {
   if (a.isDial()) {
     return {
       controller: "Encoder",

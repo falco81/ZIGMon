@@ -4,12 +4,18 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <atomic>
+#include <chrono>
 #include <string>
+#include <thread>
 
 #include "../ZigmonGateway/core_cliline.h"
 #include "../ZigmonGateway/core_console.h"
 
 using namespace gw;
+
+// (AddressSanitizer) the out-of-memory test asks for more than any heap: NULL, as on the gateway, not an abort
+extern "C" const char* __asan_default_options() { return "allocator_may_return_null=1"; }
 
 static int g_fail = 0, g_pass = 0;
 #define CHECK(cond)                                                          \
@@ -159,12 +165,150 @@ static void testLogLine() {
   CHECK(pct == 1 && strstr(f, "%s") && strstr(f, "a command ran (by "));
 }
 
+// ---- the hand-off between the two tasks, simulated by two threads ------------------------------------------------
+// The "loop task" below does what core_cli.cpp's webStep() does (pending, waiting, take, the dispatcher, finish), and
+// names its steps as ZigmonGateway.ino's loop() does; the test's own thread is the HTTPS task (console::submit).
+struct FakeLoop {
+  std::atomic<bool> stop{false}, stuck{false};
+  std::atomic<uint32_t> result{0};   // the "network test"'s result counter (nettest::seq)
+  std::thread t;
+  void start() {
+    t = std::thread([this] {
+      while (!stop) {
+        console::loopStage("cli");
+        step();
+        console::loopStage("efr32radio");   // a module's loop(): stuck = it does not return
+        while (stuck && !stop) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        console::loopStage("idle");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+    });
+  }
+  void end() {
+    stop = true;
+    if (t.joinable()) t.join();
+  }
+  static void say(const char* s) { console::print(s, strlen(s)); }
+  void step() {
+    if (!console::pending()) return;
+    uint32_t tag = 0;
+    bool ab = false;
+    if (console::Job* w = console::waiting(&tag, &ab)) {
+      if (!ab && result == tag) return;   // still running
+      if (!ab) say("test: ok\n");
+      console::finish(w, false);
+      return;
+    }
+    char line[GW_CLI_LINE_MAX + 1];
+    console::Job* j = console::take(line, sizeof line);
+    if (!j) return;
+    if (!strcmp(line, "help")) say("help  every command, one line each\n");
+    else if (!strcmp(line, "slow")) {
+      say("slow: started\n");
+      std::this_thread::sleep_for(std::chrono::milliseconds(400));
+      say("slow: the end\n");
+    } else if (!strcmp(line, "net test")) {
+      say("testing...\n");
+      console::waitFor(j, result, false);
+      std::thread([this] { std::this_thread::sleep_for(std::chrono::milliseconds(60)); result++; }).detach();
+      return;
+    } else if (!strcmp(line, "ask")) {
+      console::finish(j, true);
+      return;
+    } else say("unknown command\n");
+    console::finish(j, false);
+  }
+};
+
+static void testHandoff() {
+  printf("the hand-off: the HTTPS task queues, the loop task runs it\n");
+  FakeLoop lp;
+  lp.start();
+  console::Capture out;
+  bool to = false, asked = false;
+  console::Why why;
+  CHECK(console::submit("help", 2000, out, &to, &asked, &why) == 200);
+  CHECK(strstr(out.text(), "every command") && !to && !asked && why.fail == console::Fail::None);
+  out.end();
+  CHECK(!console::pending() && console::Capture::live() == 0);
+  // a command that waits for a result (a network test): answered with it
+  CHECK(console::submit("net test", 2000, out, &to, &asked, &why) == 200);
+  CHECK(strstr(out.text(), "testing...") && strstr(out.text(), "test: ok") && !to);
+  out.end();
+  CHECK(console::submit("ask", 2000, out, &to, &asked, &why) == 200 && asked);
+  out.end();
+  // still running at the limit: its output so far, the rest dropped; the loop task frees the job when it ends,
+  // and until then another line is 409
+  CHECK(console::submit("slow", 150, out, &to, &asked, &why) == 200);
+  CHECK(to && strstr(out.text(), "slow: started") && !strstr(out.text(), "the end"));
+  out.end();
+  console::Capture o2;
+  CHECK(console::submit("help", 50, o2, &to, &asked, &why) == 409 && !o2.active());
+  for (int i = 0; i < 200 && console::pending(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  CHECK(!console::pending() && console::Capture::live() == 0);
+  lp.end();
+}
+
+// The user's 503: the loop task never took the line. It is told apart from the rest and says where the loop was.
+static void testLoopLate() {
+  printf("the loop task did not take the line: told apart, with what it was busy in\n");
+  FakeLoop lp;
+  lp.stuck = true;
+  lp.start();
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  console::Capture out;
+  bool to = false, asked = false;
+  console::Why why;
+  CHECK(console::submit("help", 300, out, &to, &asked, &why) == 503);
+  CHECK(why.fail == console::Fail::LoopLate && why.stage && !strcmp(why.stage, "efr32radio") && why.stageMs >= 280);
+  CHECK(!out.active() && !console::pending() && console::Capture::live() == 0);   // taken back, freed
+  char t[200];
+  console::failText(why, 10000, nullptr, t, sizeof t);
+  CHECK(strstr(t, "main loop did not pick the command up within 10 s") && strstr(t, "busy: efr32radio"));
+  why.stageMs = 10000;
+  console::failText(why, 10000, "it was blocked (waiting for a lock, a delay or a driver)", t, sizeof t);
+  CHECK(strstr(t, "busy: efr32radio, the whole time; it was blocked"));
+  // once the loop moves on, the next line runs: nothing stale was left behind
+  lp.stuck = false;
+  CHECK(console::submit("help", 2000, out, &to, &asked, &why) == 200 && strstr(out.text(), "every command"));
+  out.end();
+  lp.end();
+  // no loop task at all
+  console::loopStage(nullptr);
+  CHECK(console::submit("help", 60, out, &to, &asked, &why) == 503 && why.fail == console::Fail::LoopLate && !why.stage);
+  console::failText(why, 10000, nullptr, t, sizeof t);
+  CHECK(strstr(t, "busy: not known"));
+  CHECK(console::Capture::live() == 0);
+}
+
+static void testNoMemory() {
+  printf("out of memory: told apart, with the size\n");
+  console::Capture out;
+  bool to = false, asked = false;
+  console::Why why;
+  const size_t huge = (size_t)1 << 46;   // more than any heap: the capture cannot be allocated
+  CHECK(console::submit("help", 100, out, &to, &asked, &why, huge) == 503);
+  CHECK(why.fail == console::Fail::NoMemory && why.bytes == huge + 1 && !console::pending() && console::Capture::live() == 0);
+  char t[200];
+  console::failText(why, 10000, nullptr, t, sizeof t);
+  char want[64];
+  snprintf(want, sizeof want, "could not allocate %zu bytes", huge + 1);
+  CHECK(strstr(t, "out of memory") && strstr(t, want));
+  // the generic "busy (or low on memory)" is gone: every 503 says which
+  console::Why none;
+  console::failText(none, 10000, nullptr, t, sizeof t);
+  CHECK(t[0] == 0);
+}
+
 int main() {
   testRules();
   testCapture();
   testScrub();
   testGate();
   testLogLine();
+  testHandoff();
+  testLoopLate();
+  testNoMemory();
   printf("web console: %d passed, %d FAIL\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

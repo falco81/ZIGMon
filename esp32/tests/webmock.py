@@ -55,6 +55,9 @@ deauthentication flood, an evil twin and an open twin of the home network, a bea
 the user's own network from ZIGMon/UniFi, PROTOCOL.md 18.5): esp32/tests/webmock_wifisniff.py.
 (PROTOCOL.md 19, the Bluetooth remote) "blehid" (a Samsung TV connected, a PC and a streamer paired), "blehid-pairing" (the
 pairing window open), "blehid-empty" (on, nothing paired): esp32/tests/webmock_blehid.py.
+(PROTOCOL.md 11.13, phones in BLE presence) "ble-phones" (the Bluetooth remote on, a phone already a tag by its key,
+a phone to add, a TV without a key), "ble-phones-off" (the remote off, nothing paired), "ble-phones-pairing" (the
+pairing window open; a phone pairs PH_PAIR_S s after the guide first asks).
 (PROTOCOL.md 11.12) In every state: the web console (GET/POST /api/console), esp32/tests/webmock_console.py.
 Plain HTTP on 127.0.0.1 only; the real gateway serves the same files over HTTPS.
 """
@@ -1673,7 +1676,7 @@ def pend():
 
 # (1.1.0) the module switch (PROTOCOL.md 11.1): Yeelock and the LED on, as before
 ENABLED = {'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty', 'ble-known') or MAX,
-           'blepresence': MODE in ('ble', 'ble-empty', 'ble-known'),
+           'blepresence': MODE in ('ble', 'ble-empty', 'ble-known') or MODE.startswith('ble-phones'),
            'button': MAX, 'health': MAX}
 ENABLED_FIELD = {'key': 'enabled', 'label': 'Module on', 'type': 'bool',
                  'help': 'Off: the module does not run, takes no memory or radio time and has no entities.'}
@@ -1704,7 +1707,7 @@ def overview():
 
 
 # ---- (1.1.0) the BLE modules: blesense and blepresence (off unless MODE is "ble"; "ble-empty": on, empty) ----
-BLE_ON = MODE in ('ble', 'ble-empty', 'ble-known')
+BLE_ON = MODE in ('ble', 'ble-empty', 'ble-known') or MODE.startswith('ble-phones')
 BLE_LEARN_S = float(os.environ.get('BLE_LEARN_S') or 6)        # the real learn scans 30 s / 20 s
 BS_MOD = {'id': 'blesense', 'name': 'BLE sensors', 'version': '1.0.0', 'icon': 'thermo'}
 BP_MOD = {'id': 'blepresence', 'name': 'BLE presence', 'version': '1.0.0', 'icon': 'presence'}
@@ -1805,7 +1808,11 @@ BP_SCHEMA = {'settings': SCAN_FIELDS('p') + [
     {'key': 'tags', 'label': 'Tags', 'type': 'objects', 'item_label': 'tag', 'max_items': 16, 'can_add': True, 'web': False}],
     'collection': {'key': 'tags', 'title': 'Tags', 'item': 'tag', 'max': 16, 'entity_prefix': 'blepresence.',
                    'fields': [{'key': 'name', 'label': 'Name', 'type': 'text', 'required': True, 'max': 32, 'placeholder': "Anna's keys"},
-                              {'key': 'kind', 'label': 'Identified by', 'type': 'select', 'options': [{'value': 'ibeacon', 'label': 'iBeacon'}, {'value': 'mac', 'label': 'MAC address'}]},
+                              {'key': 'kind', 'label': 'Identified by', 'type': 'select', 'options': [{'value': 'ibeacon', 'label': 'iBeacon'}, {'value': 'mac', 'label': 'MAC address'},
+                                                                                                    {'value': 'irk', 'label': 'Phone (identity key)'}]},
+                              {'key': 'irk', 'label': 'Identity key (IRK)', 'type': 'secret', 'max': 48, 'placeholder': '32 hex digits, or base64',
+                               'help': 'The phone\'s Identity Resolving Key: 32 hex digits, or the base64 an iPhone\'s keychain shows. Never shown again. '
+                                       'Easier: Add a phone pairs it once and takes the key itself.'},
                               {'key': 'uuid', 'label': 'iBeacon UUID', 'type': 'text', 'max': 36},
                               {'key': 'major', 'label': 'Major', 'type': 'number', 'min': -1, 'max': 65535, 'help': '-1 = any'},
                               {'key': 'minor', 'label': 'Minor', 'type': 'number', 'min': -1, 'max': 65535, 'help': '-1 = any'},
@@ -1825,6 +1832,65 @@ TAGS = [] if MODE == 'ble-empty' else [
     {'id': 'tom_band', 'name': "Tom's band", 'kind': 'mac', 'mac': 'E9:12:7B:33:C0:5D', 'threshold': -85, 'away': 300,
      'here': False, 'rssi': -97, 'raw_rssi': -99, 'age': 640},
 ]
+# (phones, PROTOCOL.md 11.13) "ble-phones": the Bluetooth remote on, an iPhone already a tag by its key, a Pixel paired
+# and not used yet, a TV paired without a key; "ble-phones-off": the remote off, nothing paired; "ble-phones-pairing":
+# on, the pairing window open, nothing paired yet. The keys never leave the mock either: only "••xx".
+PH_MODE = MODE if MODE.startswith('ble-phones') else ''
+if PH_MODE == 'ble-phones':
+    TAGS[0] = {'id': 'anna_phone', 'name': "Anna's phone", 'kind': 'irk', 'irk': '••c4', 'irk_set': True, 'threshold': -85, 'away': 180,
+               'here': True, 'rssi': -62, 'raw_rssi': -60, 'age': 1}
+elif PH_MODE:
+    TAGS[:] = [t for t in TAGS if t['kind'] == 'mac']
+PHONES = {'remote': {'available': True, 'on': PH_MODE in ('ble-phones', 'ble-phones-pairing'), 'ready': PH_MODE in ('ble-phones', 'ble-phones-pairing'),
+                     'pairing': 104 if PH_MODE == 'ble-phones-pairing' else 0, 'name': 'ZIGMon Remote'},
+          'hosts': [{'host': '7a3c11', 'name': "Anna's iPhone", 'has_key': True, 'connected': False, 'tag': 'anna_phone', 'tag_name': "Anna's phone"},
+                    {'host': '2b90e4', 'name': 'Pixel 8', 'has_key': True, 'connected': True},
+                    {'host': '51d0aa', 'name': 'Living room TV', 'has_key': False, 'connected': False}] if PH_MODE == 'ble-phones' else [],
+          'until': -1 if PH_MODE == 'ble-phones-pairing' else 0,   # -1: opened (104 s left) at the first look
+          'pairs_at': 0}
+PH_PAIR_S = float(os.environ.get('PH_PAIR_S') or 6)   # the phone pairs this long after the window is first seen
+
+
+def phones_answer():
+    if PHONES['until'] == -1:
+        PHONES['until'] = time.time() + 104
+        PHONES['pairs_at'] = time.time() + PH_PAIR_S
+    if PHONES['until'] and not PHONES['pairs_at'] and not PHONES['hosts']:
+        PHONES['pairs_at'] = time.time() + PH_PAIR_S
+    if PHONES['until'] and PHONES['pairs_at'] and time.time() >= PHONES['pairs_at']:
+        # the phone pairs a few seconds after the window opens (as a person would); pairing closes with it
+        PHONES['hosts'].append({'host': '9e41f0', 'name': 'Galaxy S24', 'has_key': True, 'connected': True})
+        PHONES['until'] = PHONES['pairs_at'] = 0
+    r = dict(PHONES['remote'], pairing=max(0, int(PHONES['until'] - time.time() + 0.999)) if PHONES['until'] else 0)
+    return {'ok': True, 'remote': r, 'phones': [dict(h) for h in PHONES['hosts']],
+            'phone_tags': sum(1 for t in TAGS if t['kind'] == 'irk')}
+
+
+def phones_call(name, body):
+    if name == 'phones' and body is None:
+        return 200, phones_answer()
+    if body is None:
+        return 405, {'ok': False, 'error': 'POST'}
+    if name == 'phone_pair':
+        if not PHONES['remote']['on']:
+            return 409, {'ok': False, 'error': 'the Bluetooth remote is off'}
+        PHONES['until'] = time.time() + 120
+        return 200, phones_answer()
+    if name == 'phone_add':
+        h = next((x for x in PHONES['hosts'] if x['host'] == body.get('host')), None)
+        if h is None or not h['has_key']:
+            return 400, {'ok': False, 'error': 'from_host: no paired phone with that id, or its pairing gave no identity key'}
+        tid = slug(body.get('name') or h['name'], {t['id'] for t in TAGS})
+        TAGS.append({'id': tid, 'name': (body.get('name') or h['name'])[:32], 'kind': 'irk', 'irk': '••' + h['host'][-2:], 'irk_set': True,
+                     'threshold': -85, 'away': 120, 'here': True, 'rssi': -58, 'raw_rssi': -58, 'age': 1})
+        out = {'id': tid, 'entity': 'blepresence.' + tid}
+        if body.get('forget'):
+            PHONES['hosts'].remove(h)
+            out['forgot'] = True
+        else:
+            h.update(tag=tid, tag_name=TAGS[-1]['name'])
+        return 200, dict(phones_answer(), **out)
+    return 404, {'ok': False, 'error': 'unknown call'}
 # (1.1.1) what each device is (ble_ident.h): an iPhone and AirPods on rotating addresses, an AirTag, a
 # Windows PC, iBeacons, a Mi thermometer on PVVX, a Tile, a Govee, a band, a keyboard, an unnamed device.
 # Every address, UUID and name here is made up.
@@ -1867,6 +1933,9 @@ BP_FOUND = [
     bp('F2:7D:0A:93:4B:E6', -88, 9, 'static', company_id='0x0F2C'),
     bp('47:C1:05:6D:E2:9A', -91, 4, 'rpa', 'Samsung device', maker='Samsung', category='unknown'),
 ]
+if PH_MODE == 'ble-phones':   # (phones) the iPhone resolved with Anna's key; a Samsung phone not added yet
+    BP_FOUND[1].update(known=True, known_as="Anna's phone", phone=True, rotating=False)
+    BP_FOUND[-1].update(title='Samsung phone', what='Samsung phone', category='phone', rssi=-69, packets=31)
 BP_LEARN = {'start': 0.0}
 
 # (PROTOCOL.md 11.11) "ble-known": what ZIGMon pushed (POST /zigmon/v1/known), and the rows it annotates the way
@@ -2029,6 +2098,8 @@ def ble_api(p, body):
                                        'entities': ents(), 'states': states(), 'discover': disc})
         if not on and not sub.startswith('/items'):
             return 409, {'ok': False, 'error': 'the module is switched off'}
+        if mid == 'blepresence' and sub.startswith('/x/'):   # (phones) Add a phone
+            return phones_call(sub[3:], body)
         if sub == '/discover':
             if body is not None:
                 learn['start'] = time.time()
@@ -2359,6 +2430,7 @@ class H(BaseHTTPRequestHandler):
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
                                    'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM, 'storage': storage(),
+                                   'console': {'state': 'ready', 'serial_prompt': False},   # (PROTOCOL.md 11.12)
                                    'coredump': ({'present': True, 'supported': True, 'size': COREDUMP['size'], 'task': 'loopTask', 'pc': '0x42019a7c',
                                                  'cause': 28, 'cause_name': 'LoadProhibited', 'vaddr': '0x00000014',
                                                  'backtrace': '0x42019a79 0x4201a3c2 0x42008d51 0x4037c1e9', 'bt_corrupted': False,

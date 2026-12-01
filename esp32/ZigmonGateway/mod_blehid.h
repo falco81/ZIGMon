@@ -19,4 +19,31 @@ namespace gw {
 
 Module* blehidModule();
 
+// (phones) What BLE presence asks of the remote: a phone paired with the gateway (it pairs as a keyboard) handed
+// its identity key (IRK) over while bonding; presence copies it into a phone tag, and the phone is recognised
+// behind its rotating address from then on. All with the gateway lock held. Without the module compiled in
+// (GW_WITH_BLEHID 0) there are no hosts.
+namespace blehid {
+struct HostInfo {
+  char id[8];
+  char name[32];
+  bool hasIrk;           // its bond carries an IRK (a phone, a computer; a TV often does not)
+  bool connected;
+};
+struct Status {
+  bool compiled;         // the module is in the firmware
+  bool enabled;          // ... switched on
+  bool ready;            // ... and its GATT server is up (pairing can start)
+  uint32_t pairLeftS;    // the pairing window: seconds left, 0 = closed
+  char advName[30];      // what the phone lists while pairing
+};
+Status status();
+size_t hosts(HostInfo* out, size_t cap);
+// The host's IRK, most significant byte first. False when there is no such host or its bond has no IRK.
+bool hostIrk(const char* id, uint8_t irk[16]);
+// Opens the pairing window (seconds 30-300, 0 = the module's setting) / forgets a host (its bond too).
+bool startPairing(int seconds, String& err);
+bool forgetHost(const char* id, String& err);
+}  // namespace blehid
+
 }  // namespace gw

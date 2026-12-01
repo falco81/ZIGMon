@@ -1169,8 +1169,8 @@ The serial CLI (section 3) from the web UI, for a gateway with no USB cable near
 
 1. **`POST /api/console`** `{"line","confirm"?,"password"?}` (session cookie + `X-Gw-Csrf`, as every `/api` POST;
    the web UI has one account, the admin): the line runs through the serial console's own dispatcher, in the loop task
-   between the serial port's lines (never alongside a serial command; not while the serial console waits for a typed
-   password). Answer `{"ok":true,"out","cut","timed_out","asked","secret_from","restart"?}`: `out` its output (at most
+   between the serial port's lines (never alongside a serial command; a serial prompt waiting for typed input - `password`,
+   a module's secret - does not hold it back and is left as it was: in 1.3.2 it did, and every web command answered 503). Answer `{"ok":true,"out","cut","timed_out","asked","secret_from","restart"?}`: `out` its output (at most
    32 KB, then cut with a note: `cut`); `timed_out` true when it still ran after 10 s (the output so far; what it prints
    later is dropped); `asked` when it wanted a secret typed on the serial port (cancelled); `secret_from` the offset of
    the line's secret argument (`wifi set <ssid> <password>`, `yeelock add|key`, `blesense key`) or -1 - the page masks
@@ -1184,14 +1184,61 @@ The serial CLI (section 3) from the web UI, for a gateway with no USB cable near
    (`reboot`), `factory-reset` (`FACTORY RESET` and the admin `password`, 403 when wrong), `fw rollback`, `fw boot-other`,
    `fw github install` (`install`), `datafs on` (`erase`), `wifi forget` (`forget`), `unpair` (`unpair`).
 4. **409** another console command is still running (one at a time), **429** too fast (8 in a row, then one per
-   0.5 s), **503** no memory or the loop task did not take it within 10 s, **400** a line over 256 bytes.
-5. **`GET /api/console`**: `{"ok":true,"commands":[names..., module ids...],"limit_s":10,"cap":32768}` for the page's
-   Tab completion (asked once, on the first Tab).
+   0.5 s), **503** with the reason in `error`: `out of memory: the console could not allocate <n> bytes for this command ...`,
+   or `the gateway's main loop did not pick the command up within 10 s (busy: <step or module id>[, the whole time |,
+   for the last <n> ms]; it was blocked ... | it was ready but got no CPU time ... | it was running)` - the loop's step
+   each `loop()` pass names (one pointer store) and the loop task's scheduler state; **400** a line over 256 bytes.
+5. **`GET /api/console`**: `{"ok":true,"commands":[names..., module ids...],"limit_s":10,"cap":32768,"status":{...}}` for
+   the page's Tab completion (asked once, on the first Tab). `status` (also `console` in `GET /api/system`, shown on the
+   System page's Gateway card): `{"state":"ready"|"running"|"serial_prompt","serial_prompt":bool,"last_error"?,
+   "last_error_ago_s"?}` - the last 503's reason, kept in RAM until the next restart; nothing is polled.
 6. **Nothing logged but** `console: a command ran (by admin)` - never the line or its output (they may hold keys).
 7. **Free while unused**: no task, timer, poll or stream; nothing allocated at boot. Each command allocates its job and
    its 32 KB capture (PSRAM first) and frees them before the answer is sent; between commands only the busy flag and
    the rate limit's two numbers stay. The page sends a request only for Enter, a chip or the first Tab; its history
    (Up/Down) is the browser session's (`sessionStorage`), its scrollback the open page's.
+
+### 11.13 Phones in BLE presence: the identity key (additive; GW_FW_VERSION unchanged)
+
+A phone advertises from a resolvable private address (RPA) that changes about every 15 minutes, so it cannot be a tag
+by its MAC. Its Identity Resolving Key (IRK, 16 bytes), which it hands over when it pairs, recognises it behind every
+new address (Bluetooth Core Vol 3 Part H 2.2.2: the RPA's low 24 bits are `e(IRK, 0…0 ‖ prand)` mod 2^24). Nothing
+before 11.13 changes; a ZIGMon or firmware without it treats a phone tag as any binary sensor.
+
+1. **A tag kind `irk`** (`blepresence`): items, `GET /config` item fields and the web form add `"kind": "irk"` and the
+   item field `{"key":"irk","type":"secret","max_len":48}`. Written as 32 hex digits, most significant byte first (as
+   Home Assistant's Private BLE Device and ESPresense write it; `irk:` and separators allowed) or as the base64 of the 16
+   bytes as an iPhone's keychain shows them (least significant first: reversed). The key is **write-only**: items carry
+   `"irk": "••xx"`, `GET /config` `"irk_set": true, "irk_hint": "xx"` (the last two hex digits) - never the key; it is
+   never logged (`blepresence list` says `phone (key ••xx)`), nor in describe. An item's `irk` absent or `""` keeps it.
+   The NVS record keeps its size (the key shares the iBeacon UUID's 16 bytes): a firmware before 11.13 skips a phone
+   tag it loads.
+2. **ENTITY `"tag"`** (11.10 6.) of a phone: `irk:<16 hex>` - the first 8 bytes of `e(IRK, 0^128)`, the same on every
+   gateway with the same key, from which the key cannot be had back. ZIGMon 5.63+ takes it as a tag identity (rooms,
+   the people below).
+3. **Matching** (`blepresence_logic.h`, unit-tested in `tests/test_ble.cpp` with the spec's ah() vector): only a random
+   address with the top bits `01`, only while phone tags exist; each address is resolved once against the phone keys (at
+   most one AES-128 block per key, at most 16) and the answer kept in a 48-address ring (`RpaMemo`; cleared when the tags
+   change), so a phone's packets cost a lookup. The keys are expanded once (`PhoneKeys`, ~3 KB, PSRAM when the board
+   has it, only while the module is on). Here/away is the tag's (threshold, hysteresis, `away`).
+4. **Getting the key** (`GET|POST /api/m/blepresence/x/<call>`, the web UI's *Add a phone*): the phone pairs once with
+   the gateway through the Bluetooth remote (`blehid`, section 19: "Just Works" bonding distributes the IRK);
+   `GET x/phones` → `{"remote":{"available","on","ready","pairing":<s left>,"name"},"phones":[{"host","name","has_key",
+   "connected","tag"?,"tag_name"?}],"phone_tags":n}` (never a key or an address); `POST x/phone_pair {"seconds"?}` opens
+   the remote's pairing window; `POST x/phone_add {"host","name"?,"forget"?,"threshold"?,"away"?}` makes a phone tag from
+   the bond's IRK (read from NimBLE's bond store, `ble_store_read_peer_sec`) → `{"id","entity","forgot"?}` plus the
+   `x/phones` answer; `"forget": true` then forgets the host as a remote (its bond deleted: the phone no longer connects
+   as a keyboard; the tag keeps its copy of the key). CLI: `blepresence phones`, `blepresence phone <host> [name]`,
+   `blepresence addphone <name> <IRK>` (the key is masked on the console like any secret argument).
+5. **Privacy**: only the tags the user added are followed and kept. *Find nearby* / *Find sensors* hold what they heard
+   in RAM while their scan runs and **forget it 10 minutes after** it ends (and at the next scan); nothing of it is
+   logged or sent to ZIGMon (it is read only by the web UI's learn dialog). A phone already added shows `"known": true,
+   "known_as", "phone": true` in Find nearby; another phone on a rotating address offers *Add a phone*.
+6. **ZIGMon 5.63+ (people)**: a person's device list may name one gateway's entity of a tag (`esp:<gw>:blepresence.<id>`);
+   the same tag (the same `"tag"` identity) added on other gateways counts too - **home while any gateway sees it**; a
+   change on any of them settles the person at once; they are out once none sees it and their grace (*Gone after*) has
+   passed. With the UniFi Wi-Fi presence on, the person is home while the Wi-Fi **or** a tag says so. The People
+   editor's tag list says *(phone)* and how many gateways have it.
 
 ## 12. Updates from GitHub (firmware 1.1.0, ZIGMon 5.60, additive)
 
@@ -2060,6 +2107,43 @@ that does not know it change nothing.
    holds counts only, never an address or an SSID. Settings shows the switch and a line: counts, when the controller
    was read, gateways reached of those that take it, when it was last sent.
 
+### 18.6 Attacks on your network and possible jamming (additive; both off by default)
+
+Two switches of the `wifisniff` module, an administrator's like every setting; with both off nothing of it runs and
+nothing changes. Their own NVS record (`atk`), so the module's settings record keeps its size: an older firmware reads
+its settings as before, this one reads a missing record as "all off".
+
+- **Settings** (additive): `attack_alerts` (bool, off), `own_deauth_threshold` (3-500 frames per 10 s, default 10),
+  `jam_detect` (bool, off), `jam_min_s` (10-600 s, 30), `jam_clear_s` (30-3600 s, 60), `jam_noise_rise` (5-40 dB, 10),
+  `jam_beacon_drop` (50-100 %, 80), `jam_efr_rise` (5-40 dB, 10).
+- **Attacks on your network** (`attack_alerts`; needs ZIGMon's description of your network, 18.5): a deauthentication
+  or disassociation storm against one of YOUR access points (its BSSID or AP MAC family as address 3 or as the
+  transmitter), `own_deauth_threshold` frames in 10 s, raises `own_deauth` (crit) - `target` FF:FF:FF:FF:FF:FF when
+  broadcast to every station, else the one station targeted. Frames claiming to come from your access point that cannot
+  be its own raise `spoofed_deauth` (crit) after 3 of them in 10 s: heard on a channel 4 or more away from the one it
+  beacons on (closer is adjacent-channel reception, not evidence), or a sequence number more than 512 ahead of (or
+  more than 16 behind) the one its last probe response carried within 5 s. The generic `deauth_flood` stays as it was.
+- **Possible jamming on 2.4 GHz** (`jam_detect`, `core_wifijam.h`): per channel, per second of listening gathered
+  across hops, the evidence a promiscuous ESP32 has - beacons per second of listening far below that channel's learned
+  baseline (`jam_beacon_drop`; only where 4+ were expected), your access points' beacons missing (an own access point
+  heard there in the last 30 min, 3+ beacons expected, none), the noise floor of the frames still heard
+  `jam_noise_rise` above its baseline - and, on a gateway with an EFR32 whose spectrum runs (14.5), the band's quiet
+  floor (the 2nd quietest of the 16 Zigbee channels) `jam_efr_rise` above its baseline. A second is suspect when the
+  affected channels are at least 60 % of those judged and span 5+ channels (a fixed channel: its own verdict), or the
+  EFR32 alone says so. Said after `jam_min_s` suspect seconds in a row (gaps up to 2 s forgiven: a microwave oven's
+  bursts, or a few channels only, are not said); over after `jam_clear_s` clean seconds. Baselines are learned from
+  clean slices only (the first minutes after switching on). Raises `jamming` (crit) and, when over, `jamming_over`
+  (warn); both carry `"channels": [...]` (additive) in the `wifi_alert` event and in the `alerts` web call.
+- **`wifi_alert` kinds** (18.4, additive): `own_deauth`, `spoofed_deauth`, `jamming` (crit), `jamming_over` (warn).
+  ZIGMon 5.62+ takes any `[a-z_]` kind with its text, so an older ZIGMon shows them as they are.
+- **Web calls**: `status` adds `"attacks": {"own", "own_ready", "jam", "jamming"?, "since"?, "suspect_s", "min_s",
+  "bad": [channels], "learned", "learned_ch": [channels], "listened", "efr", "why"?: ["beacons"|"own"|"noise"|"efr"],
+  "rise"?}`; the Security tab's card "Attacks and jamming" draws it (the two switches, the detector's state, a strip of
+  the 2.4 GHz channels: affected / normal / learning).
+- **Cost**: nothing in the promiscuous callback (the evidence comes from counters the parse task already keeps, read
+  once a second); about 2.3 KB more in the sniffer's tables (PSRAM where there is one); the EFR32's quiet floor is one
+  number copied under its lock once a second, only with `jam_detect` on.
+
 ## 19. The Bluetooth remote: the gateway as a BLE HID device (module `blehid`, ZIGMon 5.63, additive)
 
 Nothing in sections 1-18 changes; everything here is additive. GW_FW_VERSION is unchanged; the module says `1.0.0`.
@@ -2174,3 +2258,59 @@ beside the **central** role of the Yeelock jobs, the passive scan (11.3, 11.4), 
   `remote:<gw>:<host>`, kind `tv`, brand `remote` (drawn as a Samsung), `keys` the KEY_ codes of the HID key set; a
   linked TV's item adds those keys and is usable while its host is connected. TV Key, TV Remote (keys and dial) and TV
   Power work; held, the volume, the channels and the arrows repeat as for a network TV.
+
+## 20. Fallback rules from ZIGMon (additive; opt-in per gateway in ZIGMon)
+
+When ZIGMon is down, the gateway runs the basics itself - its own buttons and sensors switching its own outputs and the
+Shelly plugs on the LAN - from rules ZIGMon translated and sent. Nothing is set up on the gateway: ZIGMon's per-gateway
+setting **"Fallback rules from ZIGMon"** (off by default; the gateway's sheet → Fallback) does it all. A ZIGMon that does
+not send them and a firmware that does not know them change nothing; the user's own local rules (16) are not touched.
+
+1. **`hello`** adds `"fallback": 1` (the format), `"fallback_hash"` (the hash of the set it holds, `""` = none) and
+   `"fallback_seq"` (how many times they acted since boot). ZIGMon sends only to a gateway that says `fallback`.
+2. **`POST /zigmon/v1/fallback-rules`** (signed; up to 16 KB, read raw into PSRAM, parsed and stored outside the lock):
+   `{"v":1, "hash":"<up to 16 hex>", "grace_s":60, "rules":[...]}` - it **replaces** the set; `"rules":[]` takes it back.
+   At most **32** rules; one bad item refuses the whole body (400, `rules: item N: ...`). A rule:
+   - `id` (lowercase, digits, `_`, ≤ 16), `name` (≤ 32 bytes, shown only);
+   - `on`: `"press"` - `src` (an entity of this gateway) sends the press word `press` (`press`, `double_press`,
+     `long_press`, `hold_press`, ... exactly, 11.10; `""` = any press) - or `"cond"` - a reading of `src` (`attr` a STATE
+     attr, `""` = the value; a bool is 1 / 0, the words on/open/true/occupied/yes = 1, off/close/closed/false/clear/no = 0)
+     **becomes** true by `op` (`>=` `<=` `>` `<` `==` `!=`; `==`/`!=` within 1e-9) against `value`: on the edge; the
+     first reading after the rules start only primes;
+   - `do`: `on` | `off` | `toggle`;
+   - `target`: `{"entity": "<id>"}` (an entity of this gateway with on/off; never a lock) or `{"shelly": "<host[:port]>",
+     "ch": 0-7, "gen": 1|2}` - a Shelly plug on the LAN over plain HTTP: Gen2+ `GET /rpc/Switch.Set?id=<ch>&on=true|false`,
+     `GET /rpc/Switch.Toggle?id=<ch>`; Gen1 `GET /relay/<ch>?turn=on|off|toggle`. No password or HTTPS is ever carried:
+     ZIGMon leaves out a plug that has a password or speaks HTTPS (so no plug secret is ever on the gateway);
+   - `wait_s` (cond only, 0-86400): act this long after the edge, and only if still true then; a fresh edge counts again;
+     the reading turning false calls it off (ZIGMon's "then wait");
+   - `cooldown_s` (0-86400): at most one action in this time (a waiting action is held back when it acts).
+   Answer: `{"ok":true,"rules":n,"hash","stored":bool,"max":32}` - `stored` false: NVS was full, kept in RAM only.
+3. **Stored** in NVS namespace `zgw_fb` (one compact blob, under 9 KB for 32 full rules) - never in a configuration
+   backup (17), forgotten on unpair.
+4. **When they run** (`fallback_logic.h`, unit-tested): only while the gateway is paired and no signed request has come
+   from ZIGMon for `grace_s` (30-600, 60 by default; since boot when none came yet). The **first signed request stops
+   them at once** (the hand-over): every waiting action is dropped, the readings forgotten. While ZIGMon is online the
+   firmware only compares a counter twice a second; with no set it does nothing at all. A press is acted on at once,
+   readings once a second; a Shelly request runs on the network worker (3 s to connect, 3 s for the answer), never in
+   the loop. RAM: the set (≈ 0.3 KB a rule) and its state in PSRAM, only while there is a set.
+5. **`GET /zigmon/v1/fallback-rules?after=<seq>`**: `{"v":1,"hash","rules":n,"grace_s","active","stored","outages","seq",
+   "fired":[{"seq","at","rule","name","do","target","kind":"entity"|"shelly","ok","msg"}]}` - what they did (the last 16
+   since boot). ZIGMon reads it after hello when `fallback_seq` moved on, writes each as an event ("ESP32 gateway X stood
+   in for ZIGMon at 21:04: ... - toggle Kitchen plug (done)"), reads the plugs they switched again at once, and keeps
+   how far it read (`fb_seen`, per boot).
+6. **The web UI** (read-only): the Local rules page shows "Fallback rules from ZIGMon" below the user's own rules - each
+   "When -> then" in the gateway's names, its wait and cooldown, Standing by / Running: ZIGMon is offline, what they did.
+   `GET /api/m/localrules`'s settings add `from_zigmon` (`rules_n`, `max`, `hash`, `active`, `grace_s`, `received_at`,
+   `stored`, `outages`, `paired`, `pending`, `rules`, `fired`).
+7. **ZIGMon** (`esp_fallback_compile`, `_esp_fallback_push`): translates only a rule or button binding whose source AND
+   every target the gateway reaches by itself - a press of its own button (BLE, the board's, a GPIO button heard as
+   `<name> single|double|long`), a reading of its own entity (a BLE binary sensor under the key ZIGMon reads, inverted
+   where ZIGMon inverts it; a sensor's value or attr) -> on / off / toggle of its own switch or lamp, or a plug as above;
+   an action group whose every member it reaches (one rule per member). Left out, each with its reason on the gateway's
+   sheet, never approximated: Zigbee sources and targets (only ZIGMon's coordinator reaches them), another gateway's, a
+   BLE tag across gateways, an IR / 433 MHz code, scenes, every plug at once, locks, a plug with a password, over HTTPS
+   or monitor-only, a pulse or `set:`, a second / third condition, a clock window, presence, the day's average, "must
+   hold for", a way-back threshold, an hourly limit, a switched-off rule. Made again only when its inputs change (looked
+   at no more than every 30 s while on); sent when its hash differs from the gateway's (hello) - no traffic of its own;
+   switched off: the empty set once. ZIGMon's "a person took this light over" hold is not known on the gateway.

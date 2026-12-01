@@ -362,7 +362,7 @@ try:
                                                                                        whole_cat.get('sms_groups')])
     check('602111' not in json.dumps(whole_cat) and '777123' not in json.dumps(whole_cat), 'a number in the catalogue')
     check('sms_contacts' not in d.deck_catalog(inst(), False), 'the contacts to an older plugin')
-    check(d.deck_hello(inst())['features'] == ['extended', 'timer', 'summaries-5.59.4', 'calc', 'tv', 'sms'], 'hello features: %r'
+    check(d.deck_hello(inst())['features'] == ['extended', 'timer', 'summaries-5.59.4', 'calc', 'tv', 'house-status', 'group-dim', 'room-page', 'unlock-twice', 'sms'], 'hello features: %r'
           % d.deck_hello(inst())['features'])
     one = cat['sms:compose']
     st = one['state']
@@ -763,7 +763,7 @@ const job = %(job)s;
             check(rows.get(KID, {}).get('on') == ['read', 'send', 'contacts'] and 'SMS: read' in rows[KID]['sms']
                   and ('asked by 1 Stream Deck (automatic)' if n == 'desktop' else 'asked by 1 Stream Deck') in rows[KID]['sms'], '%s: the row’s switches: %r' % (n, rows.get(KID)))
             dl = x.get('dlg') or {}
-            check(dl.get('cards') == ['sensors', 'rules', 'sms-read', 'sms-send', 'sms-contacts', 'sms-contacts-edit', 'topics-view', 'topics-ack', 'decks']
+            check(dl.get('cards') == ['sensors', 'rules', 'sms-read', 'sms-send', 'sms-contacts', 'sms-contacts-edit', 'topics-view', 'topics-ack', 'overview', 'decks']
                   and len(dl.get('presets') or []) == 3 and dl.get('chosen') == 'all'
                   and set(dl.get('on') or []) >= {'sensors', 'sms-read', 'sms-send', 'sms-contacts', 'decks'}
                   and 'writes and answers SMS' in dl.get('summary', '') and 'What OFFICE-PC may do' in dl.get('title', ''),

@@ -57,7 +57,7 @@ describe("the press option, kept strictly", () => {
     assert.deepEqual(normalizeAction({}), {}, "an existing key: no option, as before");
   });
   it("the informational and TV keys offer it; the others do not", () => {
-    for (const k of ["security", "openings", "batteries", "zigbee", "power", "heatgroup", "away", "status", "room", "sms", "tvremote", "tvpower"])
+    for (const k of ["security", "openings", "batteries", "zigbee", "power", "heatgroup", "away", "status", "room", "sms", "alerts", "energy", "gateways", "tvremote", "tvpower"])
       assert.ok(opensApp(k), k);
     for (const k of ["control", "reading", "thermostat", "dimmer", "blinds", "scene", "timer", "computed", "tvkey", "tvapp"]) assert.ok(!opensApp(k), k);
   });

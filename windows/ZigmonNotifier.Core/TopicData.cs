@@ -68,7 +68,7 @@ public static partial class ProtocolParser
         }
     }
 
-    private static double? Num(JsonElement o, string name)
+    private static double? TopicNum(JsonElement o, string name)
     {
         if (!o.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.Number) return null;
         return v.TryGetDouble(out double d) && double.IsFinite(d) && Math.Abs(d) < 1e9 ? d : null;
@@ -182,7 +182,7 @@ public static partial class ProtocolParser
             list.Add(new BatteryDevice(Str(d, "name", NameMax) is { Length: > 0 } n ? n : "Device", Opt(d, "room", RoomMax), Math.Clamp(pct, 0, 100),
                 OneOf(d, "band", "ok", "ok", "warn", "crit"), Time(d, "last_seen"), Bool(d, "online") != false, fc));
         }
-        return new BatteriesData(list, Math.Clamp(Num(r, "warn") ?? 30, 0, 100), Math.Clamp(Num(r, "crit") ?? 15, 0, 100));
+        return new BatteriesData(list, Math.Clamp(TopicNum(r, "warn") ?? 30, 0, 100), Math.Clamp(TopicNum(r, "crit") ?? 15, 0, 100));
     }
 
     private static ZigbeeData ZigbeeOf(JsonElement r)
@@ -226,9 +226,9 @@ public static partial class ProtocolParser
         foreach (var p in Rows(r, "plugs"))
             if (p.ValueKind == JsonValueKind.Object)
                 plugs.Add(new PowerPlug(Str(p, "name", NameMax) is { Length: > 0 } n ? n : "Socket", Opt(p, "room", RoomMax),
-                    OneOf(p, "kind", "socket", "socket", "light"), Num(p, "w"), Bool(p, "on") == true, Bool(p, "online") != false, Num(p, "today_kwh")));
-        return new PowerData(Num(r, "total"), Num(r, "sockets"), Num(r, "lights"), Math.Max(0, Int(r, "sockets_on") ?? 0),
-            Math.Max(0, Int(r, "lights_on") ?? 0), Num(r, "kwh_today"), plugs, Points(r, "hour", 120), Points(r, "day", 200));
+                    OneOf(p, "kind", "socket", "socket", "light"), TopicNum(p, "w"), Bool(p, "on") == true, Bool(p, "online") != false, TopicNum(p, "today_kwh")));
+        return new PowerData(TopicNum(r, "total"), TopicNum(r, "sockets"), TopicNum(r, "lights"), Math.Max(0, Int(r, "sockets_on") ?? 0),
+            Math.Max(0, Int(r, "lights_on") ?? 0), TopicNum(r, "kwh_today"), plugs, Points(r, "hour", 120), Points(r, "day", 200));
     }
 
     private static HeatingData HeatingOf(JsonElement r)
@@ -236,7 +236,7 @@ public static partial class ProtocolParser
         var rooms = new List<HeatRoom>();
         foreach (var x in Rows(r, "rooms"))
             if (x.ValueKind == JsonValueKind.Object)
-                rooms.Add(new HeatRoom(Str(x, "name", RoomMax) is { Length: > 0 } n ? n : "Room", Num(x, "temperature"), Num(x, "target"),
+                rooms.Add(new HeatRoom(Str(x, "name", RoomMax) is { Length: > 0 } n ? n : "Room", TopicNum(x, "temperature"), TopicNum(x, "target"),
                     SafeText.Identifier(Str(x, "mode", 12), 12) is { Length: > 0 } m ? m : "plan", Bool(x, "calling") == true,
                     Bool(x, "window") == true, Bool(x, "hold") == true, Opt(x, "why", 80)));
         return new HeatingData(Bool(r, "enabled") == true, Bool(r, "away") == true, Bool(r, "away_switch") == true, rooms);

@@ -69,7 +69,8 @@ public static partial class ProtocolParser
             && AppVersions.TryParse(Str(app, "version", 24, clean: false), out var v))
             appVersion = AppVersions.Format(v);
         return new HelloInfo(api, "zigmon", Str(root, "version", 24), Str(root, "house", NameMax), key,
-            Boot(root), Seq(root)) { AdvertisesApp = advertises, AppVersion = appVersion, Sms = SmsPerms(root), Remote = RemotePerms(root), Topics = TopicPerms(root) };
+            Boot(root), Seq(root)) { AdvertisesApp = advertises, AppVersion = appVersion, Sms = SmsPerms(root), Remote = RemotePerms(root),
+              Overview = Overview(root), Topics = TopicPerms(root) };
     }
 
     /// <summary>
@@ -156,6 +157,15 @@ public static partial class ProtocolParser
                 string device = SafeText.Identifier(Str(e, "device", 200, clean: false));
                 if (seq < 0 || device.Length == 0) continue;
                 string rawKind = Str(e, "kind", 20).ToLowerInvariant();
+                if (rawKind == SensorKinds.Alert)
+                {
+                    // (1.4.7) a standing alert: kept only when its payload is whole
+                    var info = Alert(e);
+                    if (info is not null)
+                        list.Add(new TriggerEvent(seq, Time(e, "at") ?? DateTimeOffset.UtcNow, device, info.Title, null,
+                            SensorKinds.Alert, info.Kind, true, info.Text) { Alert = info });
+                    continue;
+                }
                 if (rawKind == SensorKinds.Sms || rawKind == SensorKinds.Deck)
                 {
                     // not a sensor: an SMS, or a Stream Deck's ask - kept only when its payload is whole

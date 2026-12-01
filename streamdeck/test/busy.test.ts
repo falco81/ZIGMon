@@ -52,6 +52,13 @@ function view(kind: ActionKind, hub: Hub, settings: Record<string, unknown>): { 
   return { v, s };
 }
 
+/** (1.4) Unlock is pressed twice: the first press only asks for the second. */
+function first(v: ActionView, s: MockSurface): void {
+  v.keyDown();
+  v.keyUp();
+  assert.ok(s.svg.includes("Press again"), "the first press asks for the second");
+}
+
 const MODEL: ControlModel = { name: "Front drawer", room: null, showRoom: true, kind: "lock", icon: "lock", on: false, valueText: "locked", online: true, battery: null, hold: true, allowed: true };
 
 describe("(1.3.4) a lock's key while its command is on its way", () => {
@@ -89,6 +96,8 @@ describe("(1.3.4) a lock's key while its command is on its way", () => {
     const { hub, states } = stubHub([it0], sent);
     const { v, s } = view("control", hub, { item: it0.id, press: "unlock" });
     assert.ok(s.svg.includes("Locked"));
+    first(v, s);
+    assert.equal(sent.length, 0, "nothing sent to a ZIGMon that does not arm it");
     v.keyDown();
     // before ZIGMon has answered anything
     assert.ok(s.svg.includes("Unlocking…"), "working at once");
@@ -111,6 +120,7 @@ describe("(1.3.4) a lock's key while its command is on its way", () => {
     const it0 = lockItem(false);
     const { hub } = stubHub([it0], []);
     const k = view("control", hub, { item: it0.id, press: "unlock", accentBusy: "#12AB34" });
+    first(k.v, k.s);
     k.v.keyDown();
     k.v.keyUp();
     assert.ok(k.s.svg.includes("#12AB34"));
@@ -127,6 +137,7 @@ describe("(1.3.4) a lock's key while its command is on its way", () => {
     const { hub } = stubHub([it0], []);
     const { v, s } = view("control", hub, { item: it0.id, press: "unlock" });
     v.busyMs = 150;
+    first(v, s);
     v.keyDown();
     v.keyUp();
     assert.ok(s.svg.includes("Unlocking…"));
@@ -139,6 +150,7 @@ describe("(1.3.4) a lock's key while its command is on its way", () => {
     const it0 = lockItem(false);
     const { hub } = stubHub([it0], [], () => ({ ok: false, why: "net", message: "timed out" }));
     const { v, s } = view("control", hub, { item: it0.id, press: "unlock" });
+    first(v, s);
     v.keyDown();
     v.keyUp();
     await until(() => !v.isBusy(), 2000, "the end of the wait");
@@ -161,6 +173,7 @@ describe("(1.3.4) a lock's key while its command is on its way", () => {
     const it0 = lockItem(false, true);
     const { hub } = stubHub([it0], sent);
     const { v, s } = view("control", hub, { item: it0.id, press: "unlock" });
+    first(v, s);
     v.keyDown();
     assert.ok(!v.isBusy(), "not before the hold");
     await sleep(1700);
@@ -174,7 +187,8 @@ describe("(1.3.4) a lock's key while its command is on its way", () => {
     const sent: Sent[] = [];
     const it0 = lockItem(false);
     const { hub } = stubHub([it0], sent);
-    const { v } = view("control", hub, { item: it0.id, press: "unlock" });
+    // (1.4) locking: one press each (unlocking asks for two)
+    const { v } = view("control", hub, { item: it0.id, press: "lock" });
     v.keyDown(); v.keyUp();
     v.keyDown(); v.keyUp();
     await until(() => sent.length === 2, 2000, "both presses");

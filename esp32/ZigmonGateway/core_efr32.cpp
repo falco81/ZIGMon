@@ -1933,6 +1933,15 @@ void zigbeeNoise(int8_t out[16]) {
   for (uint8_t ch = 11; ch <= 26; ch++) out[ch - 11] = efrSpec().zigbee(ch);
 }
 
+bool quietFloor(int8_t* dbm, uint32_t* sweeps) {
+  ensureMutex();
+  Lock l;
+  const efr::Spectrum& s = efrSpec();
+  *sweeps = s.sweeps();
+  *dbm = s.quietFloor();
+  return *sweeps != 0;
+}
+
 bool bleTxReady() {
   ensureMutex();
   Lock l;

@@ -650,10 +650,24 @@ Who is home, by things that broadcast over BLE. Each **tag** is an entity `blepr
   ZIGMon, Settings → Devices → ESP32 gateways → *Heard over Bluetooth* lists such devices, the Devices
   tab says "also heard over Bluetooth by ...", and an optional notice (off by default) reports Zigbee
   devices with Bluetooth still on.
-- **Phones:** a phone's own Bluetooth address is random and changes every few minutes, so a phone
-  is followed through an **iBeacon app** on it (e.g. "Beacon Simulator" on Android; on iPhones
-  the app must stay running in the foreground for most apps, which makes tags the steadier
-  choice). Note its UUID, major and minor, or pick it from *Find nearby*.
+- **Phones** (PROTOCOL.md 11.13): a phone's own Bluetooth address is random and changes every few
+  minutes, so it is recognised by its **identity key** (IRK) instead, which it hands over once, when it
+  pairs. *Add a phone* (next to *Find nearby*) walks through it:
+  1. switch on the **Bluetooth remote** module (section 19) - the phone pairs with the gateway through it;
+  2. *Open pairing (2 min)*, then on the phone: **Settings → Bluetooth**, tap **ZIGMon Remote** and
+     confirm (the phone may list it as a keyboard);
+  3. the phone appears in the guide: *Use for presence* makes it a tag (here / away, threshold and *Away
+     after* as any tag). Leave *Then forget it as a remote* on: the gateway forgets the pairing, so the
+     phone never connects as a keyboard; the tag keeps its copy of the key. You may then also *Forget*
+     "ZIGMon Remote" on the phone. Switch the Bluetooth remote off again if you do not use it otherwise.
+  Already have the key (Home Assistant's Private BLE Device, ESPresense, an iPhone keychain export)?
+  *Enter a key by hand*: 32 hex digits, or the base64 the keychain shows. The key is write-only (shown as
+  ••xx, never logged). It stays valid until the phone resets its Bluetooth (factory reset; some Android
+  phones on "Reset network settings"): then pair again. An iBeacon app on the phone still works as before.
+  Cost: each new address is checked once against the phone keys (one AES block per phone), then
+  remembered; the phone's packets afterwards cost a table lookup.
+- **Privacy:** only what you added is followed and kept. What *Find nearby* / *Find sensors* heard is held
+  in memory for the dialog and forgotten 10 minutes after the scan; it is never logged or sent to ZIGMon.
 - **Here from** (default -85 dBm): the smoothed signal a tag must reach to count as here; once
   here it stays so down to 4 dB weaker (no flapping at the edge). -70 dBm is roughly the same
   room, -85 a room or two. **Away after** (default 120 s): nothing in range this long = away;
@@ -662,7 +676,8 @@ Who is home, by things that broadcast over BLE. Each **tag** is an entity `blepr
   as for the sensors.
 
 The CLI: `blesense list|learn|found|add <MAC> <name>|del <id>|scan <window> <period>` and
-`blepresence list|learn|found|add <name> ibeacon <UUID> [major] [minor]|add <name> mac <MAC>|set <id> <thr> <away>|del <id>`.
+`blepresence list|learn|found|add <name> ibeacon <UUID> [major] [minor]|add <name> mac <MAC>|set <id> <thr> <away>|del <id>`;
+phones: `blepresence phones|phone <host> [name]|addphone <name> <IRK>`.
 ZIGMon's *Configure* dialog edits the sensors and tags as lists too (PROTOCOL.md 11.5).
 
 ## 8e. Infrared and 433 MHz (1.1.0)
@@ -1088,6 +1103,10 @@ the Wi-Fi signal or the Ethernet link speed, every 5 minutes.
   from room to room (Settings > Devices > ESP32 gateways: give each gateway its room under Rename, then switch the
   tag on under *BLE tags: which room*): the gateway that hears it best has it, until another is 6 dB stronger.
   The tag gets a device of its own with `room` (history, rules: `{Jan's phone.room} is Kitchen`).
+  (phones) A person in ZIGMon (Settings → People → *BLE tag / phone*) is home while **any** gateway that has the
+  same tag or phone sees it - one entry on their list is enough - and out once none does and their *Gone after* has
+  passed; with UniFi Wi-Fi presence too, home while either says so. A person's presence is a rule condition
+  ("only when Jan is home") and drives the presence triggers (arrives, leaves, first home, last left).
 
 ### The data partition: a log that survives restarts, events kept for ZIGMon, room for codes
 
@@ -1255,6 +1274,22 @@ entities (and a button by pressing it). ZIGMon sees each rule as a switch (on = 
 
 CLI: `localrules info`, `localrules on|off`, `localrules run <id>`, `localrules enable|disable <id>`.
 
+### Fallback rules from ZIGMon (PROTOCOL.md section 20)
+
+The same idea without setting anything up here: in ZIGMon, open the gateway (Settings → Devices → ESP32 gateways → the
+gateway → **Fallback**) and switch on **Fallback rules from ZIGMon** (off by default). ZIGMon then picks those of its own
+rules and button bindings that this gateway can run by itself - one of *its* buttons or sensors switching one of *its*
+outputs or lamps, or a Shelly plug on your network (over its local HTTP API, Gen1 and Gen2+) - and sends them, signed. It
+sends them again whenever you change one. ZIGMon's page lists what runs on the gateway and what could not be translated,
+and why (a Zigbee device only ZIGMon's coordinator reaches, a plug with a password - its password is never given to the
+gateway -, a clock window, a second condition, a scene...). Nothing is approximated: a rule either keeps its meaning
+(on / off / toggle, "then wait" - called off if the reason goes away -, the cooldown) or stays with ZIGMon.
+
+They run **only while ZIGMon is offline** - no signed request from it for 60 s - and stop the moment ZIGMon is back;
+ZIGMon then reads what they did, writes it into its events and reads the plugs they switched again. While ZIGMon is
+online they cost nothing but a counter checked twice a second. At most 32; kept in NVS (never in a backup), forgotten on
+unpair. The Local rules page shows them read-only under your own rules, which they never touch.
+
 ### What these need of the hardware
 
 Verified natively (esp32/tests/test_generic.cpp): the drivers' maths against the datasheets' worked examples
@@ -1358,6 +1393,7 @@ are understood, arrow keys are ignored, Ctrl-C drops the line. `help` lists ever
 | `<module> on\|off` (`led enable\|disable`) | switch a module on or off (1.1.0) |
 | `blesense list\|learn\|found` / `blesense add <MAC> <name>` / `blesense del <id>` / `blesense scan <window> <period>` | BLE sensors (section 8d) |
 | `blepresence list\|learn\|found` / `blepresence add <name> ibeacon <UUID> [major] [minor]` / `blepresence add <name> mac <MAC>` / `blepresence set <id> <thr> <away>` / `blepresence del <id>` | BLE presence (section 8d) |
+| `blepresence phones` / `blepresence phone <host> [name]` / `blepresence addphone <name> <IRK>` | Phones in BLE presence: the paired ones, one added by its key (section 8d, PROTOCOL.md 11.13) |
 | `yeelock list` | the locks with battery and last result |
 | `yeelock add <name> <SN> <signkeyhex>` / `yeelock key <id> <hex>` / `yeelock del <id>` | manage locks |
 | `yeelock scan` | nearby `EL_*` locks (results in the log) |
@@ -1446,7 +1482,7 @@ and the certificate, then reboots as new. In ZIGMon, remove the gateway and pair
 | A lock takes a moment to react | See *Why a lock takes a moment* below; *Last command* on the lock's card says where the time went. |
 | A BLE sensor is "Waiting" or "Unavailable" | Not heard (yet, or for 15 min): is it in range (its signal on the card, -90 dBm and weaker misses packets)? A LYWSD03MMC needs ATC/PVVX firmware (section 8d); *Find sensors* says "encrypted" for the stock one. The module must be on. |
 | A tag flaps between here and away | Raise *Away after*, or lower *Here from* by 5 dB; tags that only send while moving need minutes. |
-| A phone is never "here" | Its own address changes: use an iBeacon app on it, advertising (section 8d). |
+| A phone is never "here" | Its own address changes: add it with *Add a phone* (BLE presence, section 8d) - paired once, it is recognised by its key. Paired again after a factory reset of the phone. |
 
 **Why a lock takes a moment.** A command is a BLE connection, a time packet, the command packet
 and the lock's answer: usually 1-2 s, of which connecting is most. Since 1.1.0 the gateway keeps
@@ -1590,6 +1626,8 @@ python3 test/review563_ble_known.py        # (11.11) ZIGMon's side: the list it 
 python3 esp32/tests/webmock.py 8099 sniffer-unifi   # (18.5) the Wi-Fi sniffer with your network from ZIGMon (UniFi)
 python3 test/review5632_wifisniff_unifi_ui.py  # (18.5) "Your network from ZIGMon (UniFi)" on the gateway's page (Playwright, webmock)
 python3 test/review5632_wifisniff_unifi.py     # (18.5) ZIGMon's side: the description, opt-in, the push
+python3 esp32/tests/webmock.py 8099 sniffer-jam   # (18.6) attacks on your network and jamming (also sniffer-watch, sniffer-learn)
+python3 test/review5633_wifisniff_attacks_ui.py  # (18.6) the "Attacks and jamming" card (Playwright, webmock)
 python3 test/review562_partitions.py   # the sketch's partitions.csv, the source package, the 6 MB image limit (a warning over 3 MB)
 python3 test/esp32_web_console.py      # (1.3.2, 11.12) the Console page: chips, history, Tab, no request while idle (Playwright, webmock)
 ```
@@ -2165,6 +2203,19 @@ Security tab and Settings say "Your network from ZIGMon (UniFi): N SSIDs, M acce
 points list marks yours "yours · UniFi <AP name>", and an evil-twin alert raised earlier for one of them is cleared
 with a note (and never sent to ZIGMon).
 
+**Attacks on your network and possible jamming** (PROTOCOL.md 18.6; both off by default, in the module's Settings).
+*Attacks on your network* needs your network from ZIGMon (above): a deauthentication or disassociation storm against
+one of **your** access points (10 frames in 10 s by default, lower than the generic flood) is a critical alert saying
+whether it was broadcast to every station or targeted at one; frames that claim to come from your access point but
+cannot be its own - heard 4+ channels away from where it beacons, or with sequence numbers far from its own - are
+"spoofed deauthentication". *Possible jamming on 2.4 GHz* learns, per channel, how many beacons arrive per second of
+listening and the noise floor the radio reports (on a gateway with an EFR32 whose spectrum runs, also the band's
+quiet floor); when beacons vanish or the floor rises across most of the band for 30 s (configurable) it raises a
+critical alert, and a warning when it is over (60 s clean). A microwave oven (a few channels, in bursts) or one access
+point restarting (its own channel) is not the whole band and is not said. The Security tab's **Attacks and jamming**
+card shows both switches, the detector's state (learning, normal, suspicious, jamming) and a strip of the channels.
+The alerts go to ZIGMon like the others. Nothing is added to the promiscuous callback; about 2.3 KB more of tables.
+
 **Legal and privacy.** Monitor only your own home and the networks you run. The sniffer never reads or keeps a
 payload: it parses headers and the management frames every access point broadcasts, counts WPA handshakes without
 storing them, and forgets what it heard on *Clear* or a restart. Probe requests reveal the networks a phone knows:
@@ -2172,7 +2223,7 @@ they stay on the gateway's page unless you switch that on.
 
 **Memory on the SLZB-06Mg26U** (2 MB PSRAM): tables 64 access points × 104 B + 128 stations × 176 B ≈ 29 KB, the
 frame queue 32 KB and the pcap ring 256 KB, all in PSRAM, only while the sniffer is on (freed when it goes off);
-internal RAM: the database's channel and alert state (~6 KB) and a 5 KB parse task. *Off* gives back the Wi-Fi
+internal RAM: the database's channel and alert state (~6 KB; ~9 KB with the attack and jamming detectors' state, PROTOCOL.md 18.6) and a 5 KB parse task. *Off* gives back the Wi-Fi
 driver's internal RAM (typically 40-60 KB).
 
 **What needs the real board**: promiscuous mode and hopping while the W5500 carries the network (the frame rates,

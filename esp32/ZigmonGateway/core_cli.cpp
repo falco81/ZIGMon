@@ -81,7 +81,15 @@ static void afterLog() {
   g_ed.redraw(promptText());
 }
 
+static bool g_webAsked = false;    // ... and it asked for a secret typed (refused: no one types over the web)
+
 void askSecret(const char* p, SecretFn fn, void* ctx) {
+  // (web console) a line from the web never takes the serial prompt over: what the serial console is doing (maybe
+  // typing a password) stays as it was, and the web is told the command is interactive
+  if (g_web) {
+    g_webAsked = true;
+    return;
+  }
   copyStr(g_secretPrompt, sizeof g_secretPrompt, p);
   g_secretFn = fn;
   g_secretCtx = ctx;
@@ -687,165 +695,99 @@ static void onPasswordLine(const char* pw) {
 }
 
 // ---- (web console, PROTOCOL.md 11.12) one line from the web UI, run here in the loop task -------------------------
-// Nothing of it exists while the console is not used: the HTTPS task allocates a job per command (PSRAM), this
-// task runs it like a typed line - so it never runs alongside a serial command - and the job is freed right after.
+// Nothing of it exists while the console is not used: the HTTPS task allocates a job per command (PSRAM, the
+// hand-off in core_console.cpp), this task runs it like a typed line - so it never runs alongside a serial command -
+// and the job is freed right after. A serial prompt that waits for typed input (`password`, a module's askSecret)
+// does not hold a web line back: the line runs between the typed characters and leaves the prompt as it was (1.3.2
+// held it back, so a prompt left open on the serial port made every web command fail after 10 s).
 namespace {
-
-enum : uint8_t { J_QUEUED, J_RUNNING, J_WAIT_TEST, J_DONE };
-struct Job {
-  char line[GW_CLI_LINE_MAX + 1];
-  console::Capture cap;
-  uint8_t state = J_QUEUED;
-  bool abandoned = false;   // the answer went out at the time limit: this task frees the job when it is done
-  bool asked = false;       // the command wanted a secret typed (interactive): cancelled
-  uint32_t testSeq = 0;
-};
-Job* volatile g_job = nullptr;   // the busy flag: set while a web console command is queued or runs
-portMUX_TYPE g_jobMux = portMUX_INITIALIZER_UNLOCKED;
-// Short: only pointers, flags and the capture's memcpy happen under it (never a call that may block).
-struct Lock {
-  Lock() { portENTER_CRITICAL(&g_jobMux); }
-  ~Lock() { portEXIT_CRITICAL(&g_jobMux); }
-};
-
-void freeJob(Job* j) {
-  if (!j) return;
-  secureZero(j->line, sizeof j->line);
-  j->~Job();
-  bigFree(j);
-}
 
 // The capture's Print: what a web console command prints. Dropped once the answer went out.
 class CapPrint : public Print {
  public:
   size_t write(uint8_t c) override { return write(&c, 1); }
   size_t write(const uint8_t* b, size_t n) override {
-    Lock l;
-    if (g_job && !g_job->abandoned) g_job->cap.write((const char*)b, n);
+    console::print((const char*)b, n);
     return n;
   }
 };
 CapPrint g_capPrint;
 
-void webFinish(Job* j) {
-  bool drop;
-  {
-    Lock l;
-    j->state = J_DONE;
-    drop = j->abandoned;
-    if (drop) g_job = nullptr;
-  }
-  if (drop) freeJob(j);
-}
+// Why the last web console command did not run (never the line), for the answer and the System page.
+char g_lastFail[200];
+uint32_t g_lastFailAt = 0;   // monoS(), 0: none since the start
+TaskHandle_t g_loopTask = nullptr;
 
 // Called from loop(): runs a queued web console line, or finishes one that waits for a network test.
 void webStep() {
-  if (!g_job) return;   // the console unused: one pointer read per loop, nothing else
-  Job* j = nullptr;
-  uint8_t st = J_DONE;
+  if (!console::pending()) return;   // the console unused: one pointer read per loop, nothing else
+  uint32_t tag = 0;
   bool ab = false;
-  {
-    Lock l;
-    j = g_job;
-    if (j) {
-      st = j->state;
-      ab = j->abandoned;
-      // not while the serial console waits for a typed password: the job waits (the web is told "busy")
-      if (st == J_QUEUED && g_mode == Mode::Normal) j->state = J_RUNNING;
-      else if (st == J_QUEUED) st = J_RUNNING;
-    }
-  }
-  if (!j || st == J_RUNNING || st == J_DONE) return;
-  if (st == J_WAIT_TEST) {
-    if (!ab && nettest::seq() == j->testSeq) return;   // the test is still running
+  if (console::Job* w = console::waiting(&tag, &ab)) {
+    if (!ab && nettest::seq() == tag) return;   // the test is still running
     if (!ab) {
       g_out = &g_capPrint;
       nettest::print(O());
       g_out = &Serial;
     }
-    webFinish(j);
+    console::finish(w, false);
     return;
   }
   char line[GW_CLI_LINE_MAX + 1];
-  memcpy(line, j->line, sizeof line);
-  secureZero(j->line, sizeof j->line);
+  console::Job* j = console::take(line, sizeof line);
+  if (!j) return;   // running (it is this task's: never here) or done
   g_web = true;
   g_webWait = false;
+  g_webAsked = false;
   g_out = &g_capPrint;
   run(line);
-  bool asked = false;
-  if (g_mode != Mode::Normal) {   // a module asked for a secret (cli::askSecret): there is no one to type it
-    g_mode = Mode::Normal;
-    g_ed.setPasswordMode(false);
-    g_secretFn = nullptr;
-    secureZero(g_pw1, sizeof g_pw1);
-    O().println("this command asks for a secret typed on the serial console: it cannot run over the web");
-    asked = true;
-  }
+  bool asked = g_webAsked;
+  if (asked) O().println("this command asks for a secret typed on the serial console: it cannot run over the web");
   g_out = &Serial;
   g_web = false;
+  g_webAsked = false;
   secureZero(line, sizeof line);
   bool wait = g_webWait;
   g_webWait = false;
-  {
-    Lock l;
-    j->asked = asked;
-    if (wait) {
-      j->testSeq = g_webSeq;
-      j->state = J_WAIT_TEST;
-    }
+  if (wait) console::waitFor(j, g_webSeq, asked);
+  else console::finish(j, asked);
+}
+
+// The loop task's scheduler state, when it did not take a line: blocked (a lock, a delay, a driver), or ready but
+// given no CPU time (a task of higher priority on its core), or running (a long computation).
+const char* loopTaskState() {
+  if (!g_loopTask) return nullptr;
+  switch (eTaskGetState(g_loopTask)) {
+    case eRunning: return "it was running";
+    case eReady: return "it was ready but got no CPU time: a task of higher priority on its core kept it out";
+    case eBlocked: return "it was blocked (waiting for a lock, a delay or a driver)";
+    case eSuspended: return "it was suspended";
+    default: return nullptr;
   }
-  if (!wait) webFinish(j);
 }
 
 }  // namespace
 
 int webRun(const char* line, uint32_t limitMs, WebOut& o) {
-  o.cap.end();
-  o.timedOut = o.asked = false;
-  Job* j = bigNew<Job>();
-  if (!j) return 503;
-  if (!j->cap.begin(console::OUT_CAP)) {
-    freeJob(j);
-    return 503;
+  console::Why why;
+  o.error = nullptr;
+  int st = console::submit(line, limitMs, o.cap, &o.timedOut, &o.asked, &why);
+  if (st != 503) return st;
+  console::failText(why, limitMs, why.fail == console::Fail::LoopLate ? loopTaskState() : nullptr, g_lastFail,
+                    sizeof g_lastFail);
+  g_lastFailAt = monoS();
+  o.error = g_lastFail;
+  return st;
+}
+
+void webStatus(JsonObject o) {
+  bool prompt = g_mode != Mode::Normal;   // a byte read from the HTTPS task: a moment's staleness is harmless
+  o["state"] = console::pending() ? "running" : prompt ? "serial_prompt" : "ready";
+  o["serial_prompt"] = prompt;
+  if (g_lastFailAt) {
+    o["last_error"] = (const char*)g_lastFail;
+    o["last_error_ago_s"] = monoS() - g_lastFailAt;
   }
-  copyStr(j->line, sizeof j->line, line);
-  bool busy;
-  {
-    Lock l;
-    busy = g_job != nullptr;
-    if (!busy) g_job = j;
-  }
-  if (busy) {
-    freeJob(j);
-    return 409;
-  }
-  uint32_t t0 = millis();
-  bool done = false, started = false;
-  for (;;) {
-    {
-      Lock l;
-      done = j->state == J_DONE;
-    }
-    if (done || millis() - t0 >= limitMs) break;
-    vTaskDelay(pdMS_TO_TICKS(20));   // only while a command runs: the console has no task or timer of its own
-  }
-  {
-    Lock l;
-    done = j->state == J_DONE;
-    started = j->state != J_QUEUED;
-    if (done || !started) g_job = nullptr;       // free again (a job never started is taken back)
-    else j->abandoned = true;                    // still running: the loop task frees it when it returns
-    if (started) {
-      o.cap.swap(j->cap);                        // the output so far is the answer's; later output is dropped
-      o.asked = j->asked;
-    }
-  }
-  if (done || !started) freeJob(j);
-  if (!started) return 503;
-  o.timedOut = !done;
-  o.cap.finish();
-  return 200;
 }
 
 void commandsJson(JsonArray a) {
@@ -854,6 +796,7 @@ void commandsJson(JsonArray a) {
 }
 
 void begin() {
+  g_loopTask = xTaskGetCurrentTaskHandle();   // (web console) setup() runs in the loop task
   g_ed.setOutput(out, nullptr);
   size_t n = 0;
   const SecretRule* r = registry::secretRules(&n);

@@ -33,6 +33,7 @@
 #include "core_config.h"
 #include "core_datafs.h"
 #include "core_events.h"
+#include "core_fallback.h"
 #include "core_health.h"
 #include "core_ghupdate.h"
 #include "core_https.h"
@@ -141,6 +142,7 @@ void setup() {
 
   registerModules();
   gw::registry::beginAll();   // modules load their NVS settings; the BLE task waits for a job
+  gw::fallback::begin();      // (PROTOCOL.md 20) the fallback rules from ZIGMon (none until ZIGMon sends them)
   gw::mem::log("boot", "after the modules");
 
   gw::net::begin();           // Wi-Fi and/or Ethernet up (lwIP is needed by the servers)
@@ -162,16 +164,31 @@ void setup() {
   gw::cli::begin();
 }
 
+// (PROTOCOL.md 11.12) Each step names itself (gw::console::loopStage: one pointer store): a web console line the loop
+// did not take in time says what it was busy in. registry::loopAll names each module.
 void loop() {
+  using gw::console::loopStage;
+  loopStage("cli");
   gw::cli::loop();
+  loopStage("network");
   gw::net::loop();
+  loopStage("board");
   gw::board::loop();          // (Ethernet) the link LED
+  loopStage("ota");
   gw::ota::loop();            // (1.0.3) confirm or revert a firmware on trial
   gw::registry::loopAll();
+  loopStage("fallback");
+  gw::fallback::loop();       // (PROTOCOL.md 20) a counter checked while ZIGMon is online; runs them while it is not
+  loopStage("health");
   gw::health::loop();         // (1.3) stable after 60 s, the weekly reboot, the watchdog
+  loopStage("datafs");
   gw::datafs::loop();         // (1.3.0) its format, the persistent log's flush
+  loopStage("announce");
   gw::announce::loop();       // (PROTOCOL.md 15) a notice to ZIGMon when the address changed (opt-in)
+  loopStage("deferred");
   gw::runDeferred();
+  loopStage("mem");
   gw::mem::loop();            // (1.3.0, RAM) samples internal RAM, renews the banner, logs a failed allocation
+  loopStage("idle");
   delay(5);
 }

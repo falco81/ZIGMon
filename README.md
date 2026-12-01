@@ -74,6 +74,15 @@ on a port of its own, exactly as upsmon did.
 is open for joining, and the events it publishes (join, leave, interview,
 rename).
 
+**Spot electricity prices**, optionally (off until an administrator switches
+it on under Control → Automation → Spot prices): the Czech day-ahead market
+prices from OTE (quarter-hours, or hours for the days before October 2025) in
+CZK/kWh at the Czech National Bank's EUR rate, with distribution fees and VAT
+added for display. Plugs such as a water heater or a car charger can run N
+hours a day in the cheapest quarter-hours of a window (22:00–06:00, or the
+whole day), in one block or wherever the cheap ones are, optionally only below
+a price, with a fixed start when the prices do not come.
+
 ## Why it is built this way
 
 **Readings are rows, not columns.** `(device, key, value)` rather than a fixed
@@ -2378,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.62.2**
+Current version: **5.62.3**
+
+5.62.3 — readable gateway module cards on Sensors and an auto-sort bar in Rearranging.
+
+- **Gateway module cards**: the Wi-Fi sniffer's card shows Wi-Fi, device, shield and gauge icons with labels (channel, access points, stations, alerts, utilisation) instead of READING; an alert kind such as `evil_twin` is a badge ("Evil twin") with its age; long texts (an alert's sentence, a lock's last command) wrap in normal type up to 3 lines with the full text on hover; a list of MAC addresses shows the count, the first three and "+N more". Temperatures, heads and power look as before.
+- **Text attributes from a gateway** are kept up to 240 characters (was 60), the most a gateway sends, so an alert's sentence is no longer cut mid-address. Whether MAC addresses are sent at all is still the gateway's MAC sharing setting.
+- **Rearranging**: a bar with A–Z, Z–A, Type then name, Room then name and Undo on Overview, Plugs, Sensors and Buttons, for admins only. The new order is saved like a dragged one.
 
 5.62.2 — the SLZB-06Mg26U's router, coordinator and Thread modes talk to the gateway at last (gateway firmware 1.3.2: the board's UART is wired the other way round than the images expect), the running radio build named everywhere, ZIGMon's mode images on the gateway's page, a web console on the gateway, Running on for a radio mode in ZIGMon, finished update jobs cleared, and Check for updates in ZIGMon Notifier 1.4.6 that stays open and shows its result, icons of your choice and a scene's total power on the Stream Deck (1.3.5), and watts shown within 2 s of a switch.
 

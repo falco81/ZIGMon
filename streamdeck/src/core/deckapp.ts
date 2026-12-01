@@ -27,6 +27,8 @@ export const APP_TOPIC_WORDS: Readonly<Record<AppTopic, string>> = {
 export const APP_DEFAULT_TOPIC: Readonly<Record<string, AppTopic>> = {
   security: "security", openings: "openings", batteries: "batteries", zigbee: "zigbee", power: "power",
   heatgroup: "heating", away: "heating", status: "security", room: "heating", sms: "security",
+  // the house keys: Security alerts, Power & cost, Gateway health
+  alerts: "security", energy: "power", gateways: "zigbee",
 };
 /** The keys whose window may be chosen (the others always open their own). */
 export const APP_TOPIC_CHOOSABLE = new Set(["status", "room", "sms"]);

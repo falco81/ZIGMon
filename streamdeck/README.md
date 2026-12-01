@@ -88,6 +88,9 @@ deck to control are shown with a lock, and a live preview shows the key.
 | **TV Power** *(1.3.2)* | A TV's power - a Samsung's or an LG's (Wake-on-LAN on, the power key off), an Apple TV's (wake / sleep, 1.3.3); On, Standby (an Apple TV: Asleep) or Off and the app in front on the key. Needs a ZIGMon with TVs and the `tv` permission. | Push: power. |
 | **TV Key** *(1.3.2)* | One key of the TV's remote, picked from a searchable list with names and icons - **the keys that TV has** (1.3.3: an Apple TV's Select, Menu, the app switcher, Play / Pause, skip 10 s; an LG's Inputs, Recent); the volume, the channel and the arrows repeat while held. | Push: the key. |
 | **TV App** *(1.3.2)* | Starts one of the TV's apps (its favourites first; an Apple TV's by bundle id); lit while the app is on screen. | Push: start it. |
+| **Security alerts** | The open security alerts (the IDS on the server in front and the ESP32 gateways' Wi-Fi sniffers, last 24 h), coloured by the most serious: green none, blue low, orange medium, red high. Press = open that alert in ZIGMon; hold 1.5 s = mute the alert notifications for 1 h (again = unmute). | Push = the same, touch = open. |
+| **Power & cost** | The house's power now with the last hour's graph; press = today's kWh and its cost, press again = back. | Push / touch = now / today. |
+| **Gateway health** | Green / orange / red over the ESP32 gateways and their radios, **2/3** fine; press = each problem gateway by name and reason for ~5 s. | Push / touch = which one. |
 | **TV Remote** *(1.3.2)* | On keys, a place of a d-pad (five keys in a cross make one; the places the TV has); on a dial the TV's remote. | Turn: volume · push: mute / OK (Select) / Home / Play / Play-Pause (1.3.3; an Apple TV, which has no mute: Play / Pause unless chosen) · touch: power. |
 
 **1.3.3 - Apple TV and LG.** ZIGMon 5.61 adds Apple TVs (tvOS 15+, paired with a PIN) and LG
@@ -197,6 +200,51 @@ draw together, big in the middle as a socket's key shows them ("4.3 W", "1.23 kW
 scene's name under them and its state in the corner. ZIGMon adds them up (`power_w` in the
 scene's state) over the devices this deck may see; "—" when none of them reports power (or
 ZIGMon is older than this). It follows the scene's state as it comes, with no polling of its own.
+
+### A scene's state (1.3.6)
+
+Under **The scene's state** a Scene key is drawn one of three ways: *Run / done* (the default, as
+before: a tick after a run, a cross when it failed, a small tick while the scene is on), *On / off,
+like a Control key* (lit with a full frame while the scene is on - one that only runs is lit for a
+moment after each run - and "On" / "Off" big in the middle; with *Total power* the watts stay in
+the middle and the frame tells the state), or *Hidden* (nothing of the state). A key whose
+"Run / done" was switched off under *Shown on the key* before 1.3.6 is *Hidden*.
+
+### Watts (1.3.6)
+
+Every key that says watts - a socket's or light's Control key, a Reading of power, a Computed
+value of power, a Scene key's total power, House power - says them the same way, chosen under
+**Watts**: *Decimals* - Auto (one below 10 W, none from there: 4.2 W, 87 W, 262 W; never "0.0"),
+None (4 W) or One (4.2 W, 87.4 W); *Unit* - W small and grey (the default), W the same size, or
+hidden; *Kilowatts* - from 1000 W (1.23 kW, 12.3 kW; the default) or always W (1234 W). Each
+choice is "As every key" until the key chooses its own; **Use for every key** makes this key's the
+choice of every key. A key whose number would not fit shrinks it, as every value does.
+
+### Switch-off countdown (1.3.6, ZIGMon 5.63)
+
+With **Show switch-off countdowns on keys** switched on in ZIGMon (Settings - Stream Deck; off as
+it comes), a light or socket that will switch itself off tells its keys when: a sensor rule's
+"then wait" running (the light goes off 15 s after the hall is empty), an "on for N minutes"
+timer, the socket's own auto-off. The key's frame then drains as a countdown - the part still to
+go in the key's colour, swept away clockwise from the top centre - and a small tab at the top says
+the time left ("0:12"). A light a rule will switch off once its sensor clears (somebody is still
+there) has the whole frame with a small hourglass on the tab, and the rule's wait beside it. It
+works on every look and on the Control, Reading, Computed, Light and Scene keys (a scene: the
+earliest countdown among what it switched on); the Timer has its own ring. **Switch-off countdown**
+in a key's settings has *Countdown frame* and *Time left*, each on or off for the key, or for every
+key (**Use for every key**); the time's size is *Countdown time* under Sizes. The plugin counts down
+by itself from the time ZIGMon gave - nothing is asked more often - and redraws the key once a
+second only while a countdown runs.
+
+### Long press: on for N minutes (1.3.6, ZIGMon 5.59.4)
+
+A Control key on a socket or light may have **Long press: on for N minutes** (off as it comes;
+5 min to 2 h, or any 1-720): held for ¾ s, it switches the socket on and ZIGMon switches it off
+after the minutes - ZIGMon keeps the timer, so it runs on while this PC sleeps and over a restart
+of ZIGMon. Held again while it runs, the timer stops and the socket stays on. A short press does
+what it always did (an "off" ends the timer too). With the option on, the short press is sent when
+the key is let go rather than when it goes down; a key that must be held to confirm has no long
+press.
 
 ### Sizes (1.3)
 
@@ -372,6 +420,58 @@ One action, three modes (the chips **Latest**, **Write** and **Status**):
 linked to this Stream Deck installation (ZIGMon → Settings → Messages → Stream Deck). When none is
 running the key says **No desktop app running** - *link one in ZIGMon*.
 
+### The house's own health: Security alerts, Power & cost, Gateway health
+
+Three keys that need a ZIGMon whose hello says `house-status` (an older one: *Needs ZIGMon - a
+newer version*), each under a Stream Deck permission of its own in ZIGMon (Settings → Messages →
+Stream Deck → Permissions), **off until the administrator grants it** - except the alert count,
+which follows *ZIGMon's health* like the other status keys.
+
+#### Security alerts
+
+The **open security alerts**: what the intrusion detection on the server in front (Suricata, with
+the Snort rules) counted in the last 24 hours, and the alerts of the ESP32 gateways' **Wi-Fi
+sniffers** (an evil twin of your network, a weaker twin, a deauthentication flood...). ZIGMon keeps
+no acknowledgement of these, so *open* means *raised in the last 24 hours*. The key is coloured by
+the most serious: **green** none (*Quiet*), **blue** low, **orange** medium, **red** high - an evil
+twin, a weak twin or a deauthentication / disassociation flood is always high, and turns the key red
+the moment the gateway reports it (ZIGMon pushes it to the deck at once). Three bars beside the
+shield show the severity, the line under the count where they came from (*1 Wi-Fi · 2 IDS*).
+
+- **A quick press** opens the newest of the most serious alerts in ZIGMon, in the browser
+  (`#alerts/<id>`: the dashboard opens the list of open alerts, that one scrolled to and marked;
+  Suricata's: *Public API → Blocked addresses*). Only the dashboard's own address with such a
+  link is ever opened.
+- **A long press** (1.5 s; a ring fills once the key is clearly held) **mutes the alert
+  notifications for an hour** - the texts, the push and Telegram messages; every alert is still
+  recorded. A struck bell on the tile and *Muted · 52 min* show it; a long press while muted
+  unmutes. It needs the **Hush the alerts** permission (`alerts_mute`) for this deck; without it
+  the key says **Not allowed** for a moment and sends nothing.
+
+#### Power & cost
+
+The house's power now (the metered sockets and lights ZIGMon adds up) with the **last hour's
+graph**, a point a minute. **A press** shows **today**: the kWh since midnight from the plugs' energy
+counters and **what it cost** at the price per kWh and currency set in ZIGMon (Settings → Energy & charts) -
+*no price set* when there is none. A press again goes back. Needs the **Power & cost** permission
+(`energy`).
+
+#### Gateway health
+
+**Green, orange or red** over the ESP32 gateways and their radios, with how many are fine (**2/3**):
+
+- **red** - a gateway offline, its certificate not the one paired, its EFR32 radio not answering
+  or stuck in its bootloader;
+- **orange** - not reached yet, stale (no answer for 5 minutes), dropped off 3 times in an hour, a
+  firmware or radio update that failed or was rolled back, a radio update going on or waiting, low
+  memory, weak Wi-Fi (below -80 dBm);
+- **green** - none of these. A gateway switched off in ZIGMon is not counted.
+
+**A press** shows each problem gateway on the key in turn - its **name** big, the **reason** under it,
+*1 of 2* - for about 5 seconds, then the count again (a press meanwhile goes back at once); with
+all fine it says *All fine*. Only names, never an address. Needs the **Gateway health**
+permission (`gateways`).
+
 ### Computed (1.3, ZIGMon 5.59.4)
 
 A value **ZIGMon computes over the house**, shown exactly like a Reading: the big value with its
@@ -408,7 +508,8 @@ see one by one.
 ### Open in ZIGMon app (1.3.6, ZIGMon Notifier 1.4.7, ZIGMon 5.63)
 
 Network security, Windows & doors, Batteries, Zigbee network, House power, Heating everywhere, Away / Home,
-ZIGMon status, Room and SMS keys - and TV Remote and TV Power - have **A press of the key**: *As it always did*
+ZIGMon status, Room and SMS keys, the house keys Security alerts, Power & cost and Gateway health (they open Network
+security, House power and Zigbee network) - and TV Remote and TV Power - have **A press of the key**: *As it always did*
 (the default: every key you have keeps doing what it did) or **Open in ZIGMon app**. Then a press opens the
 key's window in ZIGMon Notifier, the desktop app on this computer - an overview of that topic (Away / Home opens
 Heating; ZIGMon status, Room and SMS open the one chosen under "The window it opens"), or for a TV key that TV's
@@ -422,6 +523,57 @@ while ZIGMon allows its key **Topic windows** (or **TV remote**), reads nothing 
 id, and opens nothing on its own: see `windows/README.md`, "Stream Deck windows". For the dot the plugin watches
 one small file of the app, `%LOCALAPPDATA%\ZIGMon Notifier\deck-open.json`, only while such a key is shown.
 Nothing is opened on the network for any of it. Without the app (or not on Windows) the key shows its alert.
+
+### Light Dial (1.4)
+
+A Stream Deck + dial over **one light, a room's lights or a scene's lights**:
+
+- **turn** - the brightness (the step per click is 1, 2, 5, 10 or 20 %);
+- **push and turn** - the colour temperature (warm to cold). Set the dial to *Colour temperature*
+  and it is the other way round: a plain turn changes the colour temperature, push + turn the brightness;
+- **push** or **touch** - on / off (a push that also turned something does not switch).
+
+The strip moves at every click at once; ZIGMon is sent the value you stop at - after a short pause,
+during a long turn at most about three times a second, one command at a time - never every click.
+It shows the name, the brightness, and for a scene the power its sockets and lights draw together,
+for a room how many of its lights are on. A light that cannot be dimmed says *Not dimmable*; a push
+still switches it. A room's or a scene's lights are each done by **their own permission** in ZIGMon:
+*Dim* for brightness and colour temperature, *Switch* for on and off; the lights this deck may not
+touch are left alone. Rooms and scenes need an up-to-date ZIGMon (its hello says `group-dim`).
+
+### Room pages (1.4)
+
+The Stream Deck SDK does not let a plugin make pages or move keys; the only page it may switch to is a
+profile bundled with it, drawn beforehand in the Stream Deck app for one model of deck. So a room page
+is a page of **Room Page** keys that you lay out once, and the plugin fills them:
+
+1. Make a new page (or profile) for the deck in Stream Deck.
+2. Fill it with **Room Page** keys - drag one, then copy it and paste it onto the others.
+3. In the key settings give a few of them a role: **Room title** (the room's name, temperature and
+   lights on; a press goes to the next page), **Previous room**, **Next room**, **Previous page**,
+   **Next page**. Leave the rest as **Slot**.
+4. Optionally pick the room the page starts on (else the first one).
+
+The slots are filled row by row, left to right, with the room's devices - one key per light, socket,
+relay, lock, blind or thermostat, and for a device that only reports, its best reading (temperature
+before humidity before the rest). A slot is that device's own key: a press switches it, a socket says
+its watts, the glyph follows its kind, a lock asks for two presses to unlock. More devices than slots:
+the title shows page dots, and a press on it (or *Next page*) shows the next ones. It works on any
+deck - an XL's 32 keys, a Stream Deck's 15, a Mini's 6, a +'s 8. Rooms and what is in them are
+ZIGMon's **Rooms & heating**; a deck sees only what *See the house* allows. Going room to room asks
+ZIGMon nothing new: everything is in the catalogue already, and the new keys' states come down the
+one long poll every key shares.
+
+### Locks: state, battery and two presses to unlock (1.4)
+
+A Control key on a gateway's lock (a Yeelock) says **Locked**, **Unlocked**, **Jammed** (in red,
+when the lock says so) or **Unknown**, and its battery at the top right (red at 20 % or less).
+**Unlock** and **Open** take **two presses within 1.5 s**: the first shows *Press again to unlock*
+for the window, the second unlocks. ZIGMon checks it too - it unlocks only on the second press of
+the same deck within 2.5 s - and an older ZIGMon is sent nothing until the second press. **Lock**
+is one press. Unlocking needs the permission **Unlock locks** in ZIGMon (Settings → Messages →
+Stream Deck), on top of *Locks*, which then only locks; it is off until an administrator grants it (an installation that had *Locks* before 1.4 was granted it once, automatically, so its keys keep unlocking),
+lock by lock or every lock. Every unlock is written into the events with the deck's name.
 
 ### What the keys tell you
 

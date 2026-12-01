@@ -286,7 +286,9 @@ describe("Computed: drawn as the Reading it is", () => {
   it("the value with its unit, the name, the trend, the thresholds and decimals", () => {
     const t = texts(view("computed", all(), { item: "calc:sum:power:all" }).s.svg).join(" ");
     assert.match(t, /Power ·/, "the name, cut to fit beside the trend as a Reading's");
-    assert.match(t, /412\.5\s*W/);
+    // (1.3.6) watts as every key says them: no decimals from 10 W (power-format.ts); "One" keeps it
+    assert.match(t, /413\s*W/);
+    assert.match(texts(view("computed", all(), { item: "calc:sum:power:all", powerDecimals: "one" }).s.svg).join(" "), /412\.5\s*W/);
     assert.match(texts(view("computed", all(), { item: "calc:sum:power:all", decimals: 0 }).s.svg).join(" "), /413\s*W/);
     // the thresholds, on the average inside (21.3 °C)
     const T = "calc:avg:temperature:inside";
