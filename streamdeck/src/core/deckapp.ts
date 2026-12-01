@@ -6,7 +6,12 @@
  *   * the key launches zigmon-notifier://toggle/<topic> or zigmon-notifier://toggle/tv?id=<tv id>, a URI the app
  *     registers for this Windows user (HKCU\Software\Classes) while ZIGMon allows it; the app takes only these fixed
  *     names and a TV id of a fixed shape from it (windows/README.md, "Stream Deck windows");
- *   * it is launched with explorer.exe, as the update's package is opened: no browser, no console window;
+ *   * (1.3.7) it is handed straight to the app's own exe - the one the app registered under
+ *     HKCU\Software\Classes\zigmon-notifier\shell\open\command (read with `reg query`, no shell) - as
+ *     `"<exe>" --deck <uri>`: an argument list, no shell and no protocol handler in between (explorer.exe with a custom
+ *     scheme proved unreliable); no key registered: the app does not allow it (or is not set up), and the key says so;
+ *   * (1.3.7) the app answers in its open file within a moment - the window opened or closed, or why not ("said"); no
+ *     answer within APP_ANSWER_MS, the key says "App not answering";
  *   * the app writes which of its windows are open into %LOCALAPPDATA%\ZIGMon Notifier\deck-open.json; the plugin
  *     watches that one file (only while a key is set to open a window) and marks those keys - read strictly, at most
  *     4 KB, only the known names and well-formed ids.
@@ -84,9 +89,51 @@ export function appOpenNow(kind: string, settings: { onPress?: unknown; appTopic
 export interface OpenWindows {
   topics: Set<string>;
   tvs: Set<string>;
+  /** (1.3.7) What the app made of the last press: its time (ms), the URI's view and TV id, and why not when refused. */
+  said?: AppSaid | null;
 }
 
-export const NONE_OPEN: OpenWindows = { topics: new Set(), tvs: new Set() };
+export interface AppSaid {
+  at: number;
+  view: string;
+  id: string | null;
+  ok: boolean;
+  why: AppWhy | null;
+}
+
+/** (1.3.7) Why the app did not open a window, in its file: a word, read against this list only. */
+export const APP_WHYS = ["notallowed", "notv", "notconnected", "old", "starting"] as const;
+export type AppWhy = (typeof APP_WHYS)[number];
+
+export const NONE_OPEN: OpenWindows = { topics: new Set(), tvs: new Set(), said: null };
+
+/** (1.3.7) How long a press waits for the app's answer before the key says "App not answering". */
+export const APP_ANSWER_MS = 3000;
+
+/** (1.3.7) Where the app registers its URI, as `reg query` is asked for it (the command's default value). */
+export const HANDLER_KEY = "HKCU\\Software\\Classes\\zigmon-notifier\\shell\\open\\command";
+
+/**
+ * (1.3.7) The app's exe from `reg query <HANDLER_KEY> /ve`: only a command of exactly the shape the app writes -
+ * `"<drive>:\...\<name>.exe" --deck "%1"` (a downloaded copy may be "ZigmonNotifier (1).exe") - anything else is null
+ * (and nothing is started).
+ */
+export function handlerExe(regOutput: string | null | undefined): string | null {
+  if (typeof regOutput !== "string" || regOutput.length > 4096) return null;
+  for (const line of regOutput.split(/\r?\n/)) {
+    const m = /^\s*\(\S[^)]*\)\s+REG_(?:EXPAND_)?SZ\s+(.*?)\s*$/.exec(line);
+    if (!m) continue;
+    const c = /^"([A-Za-z]:\\[^"<>|?*\r\n]+\\[^"<>|?*\\\r\n]+\.exe)" --deck "%1"$/i.exec(m[1]!);
+    return c && !c[1]!.includes("\\..\\") ? c[1]! : null;
+  }
+  return null;
+}
+
+/** (1.3.7) What is started for a press: the app's own exe with `--deck <uri>` (an argument list - no shell), or null. */
+export function launchPlan(uri: string, exe: string | null): { file: string; args: string[] } | null {
+  if (!exe || !uri.startsWith(URI_PREFIX) || uri.length > 120 || !/^[\x21-\x7e]+$/.test(uri) || /["'`\\^&|<>]/.test(uri)) return null;
+  return { file: exe, args: ["--deck", uri] };
+}
 
 /** The app's deck-open.json, strictly: {"v":1,"topics":[...],"tvs":[...]} - anything else reads as nothing open. */
 export function parseOpenFile(text: string | null | undefined): OpenWindows {
@@ -101,17 +148,56 @@ export function parseOpenFile(text: string | null | undefined): OpenWindows {
   if (r.v !== 1) return { topics: new Set(), tvs: new Set() };
   const list = (v: unknown, ok: (s: string) => boolean) =>
     new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && ok(x)).slice(0, 64) : []);
-  return { topics: list(r.topics, isAppTopic), tvs: list(r.tvs, (s) => TV_ID_RE.test(s)) };
+  return { topics: list(r.topics, isAppTopic), tvs: list(r.tvs, (s) => TV_ID_RE.test(s)), said: saidOf(r.said) };
 }
+
+function saidOf(v: unknown): AppSaid | null {
+  const o = v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  if (!o || typeof o.at !== "number" || !Number.isFinite(o.at) || typeof o.ok !== "boolean") return null;
+  const view = typeof o.view === "string" && (isAppTopic(o.view) || o.view === "tv") ? o.view : null;
+  if (!view) return null;
+  const id = typeof o.id === "string" && TV_ID_RE.test(o.id) ? o.id : null;
+  const why = typeof o.why === "string" && (APP_WHYS as readonly string[]).includes(o.why) ? (o.why as AppWhy) : null;
+  return { at: o.at, view, id, ok: o.ok, why };
+}
+
+/** (1.3.7) What a press's URI asks for, as the app's "said" names it: [view, tv id]. */
+export function uriAsks(uri: string): [string, string | null] | null {
+  if (!uri.startsWith(URI_PREFIX)) return null;
+  const rest = uri.slice(URI_PREFIX.length);
+  if (isAppTopic(rest)) return [rest, null];
+  const m = /^tv\?id=(.+)$/.exec(rest);
+  const id = m ? m[1]!.replace(/%3A/gi, ":") : "";
+  return TV_ID_RE.test(id) ? ["tv", id] : null;
+}
+
+/** (1.3.7) The key's toast for what came back (or did not): null when the window opened or closed. */
+export function answerWords(r: AppAnswer): [string, string] | null {
+  switch (r) {
+    case "ok": return null;
+    case "notregistered": return ["App not set up", "allow it in ZIGMon"];
+    case "noanswer": return ["App not answering", "is it running?"];
+    case "notallowed": return ["Not allowed", "in the app's key"];
+    case "notv": return ["Not allowed for this TV", "in the app's key"];
+    case "notconnected": return ["App not connected", "to ZIGMon"];
+    case "old": return ["ZIGMon too old", "for app windows"];
+    case "starting": return ["App starting", "opens once connected"];
+    default: return ["App not answering", ""];
+  }
+}
+
+export type AppAnswer = "ok" | "notregistered" | "noanswer" | AppWhy;
 
 // ------------------------------------------------------------------ the plugin's wiring (set by plugin.ts)
 
-type Launcher = (uri: string) => void;
+/** (1.3.7) Starts the app for a URI; calls `failed("notregistered")` when the app has not registered itself. */
+type Launcher = (uri: string, failed: (why: AppAnswer) => void) => void;
 let launcher: Launcher | null = null;
 let openNow: OpenWindows = NONE_OPEN;
 const listeners = new Set<() => void>();
 let watching: (() => void) | null = null;
 let startWatch: ((changed: (text: string | null) => void) => () => void) | null = null;
+const waitingAnswers = new Set<() => void>();
 
 /** How a URI is launched (plugin.ts: explorer.exe; the tests: a list). */
 export function setLauncher(l: Launcher | null): void {
@@ -120,18 +206,53 @@ export function setLauncher(l: Launcher | null): void {
 
 /** How the app's file is watched (plugin.ts: fs.watch on its folder); started only once a key needs it. */
 export function setOpenWatcher(w: ((changed: (text: string | null) => void) => () => void) | null): void {
+  for (const c of [...waitingAnswers]) c();          // (1.3.7) a press still waiting for its answer is let go
   watching?.();
   watching = null;
   startWatch = w;
 }
 
-/** Launches the URI; false when there is no launcher (not on Windows) or it is not one of ours. */
-export function launchApp(uri: string): boolean {
+/**
+ * Launches the URI; false when there is no launcher (not on Windows) or it is not one of ours. (1.3.7) `answer` hears
+ * once what came of it: "ok" when the app's file says the window opened or closed (or answers this URI), the app's
+ * reason when it refused, "notregistered" when it is not registered, "noanswer" after APP_ANSWER_MS of silence.
+ */
+export function launchApp(uri: string, answer?: (r: AppAnswer) => void, waitMs = APP_ANSWER_MS): boolean {
   if (!launcher || !uri.startsWith(URI_PREFIX) || uri.length > 120) return false;
+  const asks = uriAsks(uri);
+  const before = openNow;
+  const sent = Date.now();
+  let done = false;
+  let unlisten: (() => void) | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const finish = (r: AppAnswer | null) => {
+    if (done) return;
+    done = true;
+    if (timer) clearTimeout(timer);
+    unlisten?.();
+    waitingAnswers.delete(cancel);
+    if (r) answer?.(r);
+  };
+  const cancel = () => finish(null);
+  if (answer) waitingAnswers.add(cancel);
+  if (answer) {
+    unlisten = listenOpen(() => {
+      const now = openNow;
+      const s = now.said;
+      if (s && asks && s.view === asks[0] && (s.id ?? null) === asks[1] && s.at >= sent - 1500) {
+        finish(s.ok ? "ok" : s.why ?? "noanswer");
+        return;
+      }
+      if (asks && (asks[0] === "tv" ? now.tvs.has(asks[1]!) !== before.tvs.has(asks[1]!) : now.topics.has(asks[0]) !== before.topics.has(asks[0]))) finish("ok");
+    });
+    timer = setTimeout(() => finish("noanswer"), waitMs);
+    (timer as { unref?: () => void }).unref?.();
+  }
   try {
-    launcher(uri);
+    launcher(uri, (why) => finish(why));
     return true;
   } catch {
+    cancel();
     return false;
   }
 }

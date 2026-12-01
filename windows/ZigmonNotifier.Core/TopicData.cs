@@ -22,17 +22,44 @@ public sealed record OpeningSensor(string Name, string? Room, bool Open, DateTim
 public sealed record OpeningEvent(DateTimeOffset At, string Name, string? Room, bool Open);
 public sealed record OpeningsData(IReadOnlyList<OpeningSensor> Sensors, IReadOnlyList<OpeningEvent> Recent, bool HeatingLoss);
 
-public sealed record BatteryDevice(string Name, string? Room, int Pct, string Band, DateTimeOffset? LastSeen, bool Online, int? ForecastDays);
+public sealed record BatteryDevice(string Name, string? Room, int Pct, string Band, DateTimeOffset? LastSeen, bool Online, int? ForecastDays)
+{
+    /// <summary>Its maker and model, when ZIGMon knows them (the native windows).</summary>
+    public string? Model { get; init; }
+}
 public sealed record BatteriesData(IReadOnlyList<BatteryDevice> Devices, double Warn, double Crit);
 
 public sealed record ZigbeeDevice(string Name, string? Room, bool Online, string Role, int? Lqi, DateTimeOffset? LastSeen,
     DateTimeOffset? OfflineAt, string? Parent, int? Battery, string Level);
 public sealed record ZigbeeData(IReadOnlyList<ZigbeeDevice> Devices, bool Broker, string? Bridge);
 
-public sealed record PowerPlug(string Name, string? Room, string Kind, double? W, bool On, bool Online, double? TodayKwh);
+public sealed record PowerPlug(string Name, string? Room, string Kind, double? W, bool On, bool Online, double? TodayKwh)
+{
+    /// <summary>Its opaque id ("p" and 12 hex), for switching it; null from a ZIGMon without the native windows.</summary>
+    public string? Id { get; init; }
+    /// <summary>ZIGMon switches it at all (not "measure only").</summary>
+    public bool Switchable { get; init; }
+    /// <summary>This key may switch it (Switch from the app, and it is on the key's list).</summary>
+    public bool CanSwitch { get; init; }
+    /// <summary>Taken over by hand from the rules: by whom (a name) and until when.</summary>
+    public string? HeldBy { get; init; }
+    public DateTimeOffset? HeldUntil { get; init; }
+}
+
+/// <summary>The spot price now (when spot prices are on in ZIGMon): the price, its unit, until when.</summary>
+public sealed record SpotNow(double Price, string Unit, DateTimeOffset? Until);
 public sealed record PowerPoint(DateTimeOffset At, double W);
 public sealed record PowerData(double? Total, double? Sockets, double? Lights, int SocketsOn, int LightsOn, double? KwhToday,
-    IReadOnlyList<PowerPlug> Plugs, IReadOnlyList<PowerPoint> Hour, IReadOnlyList<PowerPoint> Day);
+    IReadOnlyList<PowerPlug> Plugs, IReadOnlyList<PowerPoint> Hour, IReadOnlyList<PowerPoint> Day)
+{
+    /// <summary>Today's cost by ZIGMon's price per kWh, the price and the currency (none while no price is set).</summary>
+    public double? CostToday { get; init; }
+    public double? PricePerKwh { get; init; }
+    public string? Currency { get; init; }
+    public SpotNow? Spot { get; init; }
+    /// <summary>The key may switch sockets at all (Switch from the app).</summary>
+    public bool CanSwitch { get; init; }
+}
 
 public sealed record HeatRoom(string Name, double? Temperature, double? Target, string Mode, bool Calling, bool Window, bool Hold, string? Why);
 public sealed record HeatingData(bool Enabled, bool Away, bool AwaySwitch, IReadOnlyList<HeatRoom> Rooms);
@@ -100,6 +127,8 @@ public static partial class ProtocolParser
             TopicNames.Batteries => BatteriesOf(root),
             TopicNames.Zigbee => ZigbeeOf(root),
             TopicNames.Power => PowerOf(root),
+            TopicNames.Offline => OfflineOf(root),
+            TopicNames.Alerts => AlertsOf(root),
             _ => HeatingOf(root),
         };
         return new TopicSnapshot(topic, at, data);
@@ -180,7 +209,7 @@ public static partial class ProtocolParser
             if (d.ValueKind != JsonValueKind.Object || Int(d, "pct") is not { } pct) continue;
             int? fc = Int(d, "forecast_days") is { } f && f >= 0 && f < 100000 ? f : null;
             list.Add(new BatteryDevice(Str(d, "name", NameMax) is { Length: > 0 } n ? n : "Device", Opt(d, "room", RoomMax), Math.Clamp(pct, 0, 100),
-                OneOf(d, "band", "ok", "ok", "warn", "crit"), Time(d, "last_seen"), Bool(d, "online") != false, fc));
+                OneOf(d, "band", "ok", "ok", "warn", "crit"), Time(d, "last_seen"), Bool(d, "online") != false, fc) { Model = Opt(d, "model", 60) });
         }
         return new BatteriesData(list, Math.Clamp(TopicNum(r, "warn") ?? 30, 0, 100), Math.Clamp(TopicNum(r, "crit") ?? 15, 0, 100));
     }
@@ -225,10 +254,27 @@ public static partial class ProtocolParser
         var plugs = new List<PowerPlug>();
         foreach (var p in Rows(r, "plugs"))
             if (p.ValueKind == JsonValueKind.Object)
+            {
+                string pid = Str(p, "id", 13, clean: false);
+                string? id = PlugIds.IsValid(pid) ? pid : null;
+                bool isHeld = p.TryGetProperty("held", out var held) && held.ValueKind == JsonValueKind.Object;
                 plugs.Add(new PowerPlug(Str(p, "name", NameMax) is { Length: > 0 } n ? n : "Socket", Opt(p, "room", RoomMax),
-                    OneOf(p, "kind", "socket", "socket", "light"), TopicNum(p, "w"), Bool(p, "on") == true, Bool(p, "online") != false, TopicNum(p, "today_kwh")));
+                    OneOf(p, "kind", "socket", "socket", "light"), TopicNum(p, "w"), Bool(p, "on") == true, Bool(p, "online") != false, TopicNum(p, "today_kwh"))
+                {
+                    Id = id, Switchable = id is not null && Bool(p, "switchable") == true, CanSwitch = id is not null && Bool(p, "can_switch") == true,
+                    HeldBy = isHeld ? Opt(held, "by", 60) ?? "a hand" : null, HeldUntil = isHeld ? Time(held, "until") : null,
+                });
+            }
+        SpotNow? spot = null;
+        if (r.TryGetProperty("spot", out var sp) && sp.ValueKind == JsonValueKind.Object && TopicNum(sp, "price") is { } price)
+            spot = new SpotNow(price, Opt(sp, "unit", 12) ?? "", Time(sp, "until"));
         return new PowerData(TopicNum(r, "total"), TopicNum(r, "sockets"), TopicNum(r, "lights"), Math.Max(0, Int(r, "sockets_on") ?? 0),
-            Math.Max(0, Int(r, "lights_on") ?? 0), TopicNum(r, "kwh_today"), plugs, Points(r, "hour", 120), Points(r, "day", 200));
+            Math.Max(0, Int(r, "lights_on") ?? 0), TopicNum(r, "kwh_today"), plugs, Points(r, "hour", 120), Points(r, "day", 200))
+        {
+            CostToday = TopicNum(r, "cost_today") is { } c && c >= 0 ? c : null,
+            PricePerKwh = TopicNum(r, "price_per_kwh") is { } pk && pk > 0 ? pk : null,
+            Currency = Opt(r, "currency", 8), Spot = spot, CanSwitch = Bool(r, "can_switch") == true,
+        };
     }
 
     private static HeatingData HeatingOf(JsonElement r)

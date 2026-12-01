@@ -25616,6 +25616,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if topics['view']:
                 # (5.63) the topic windows - only when granted, the same way
                 row['topics'] = topics
+            controls = self.notifier_control_flags(r)
+            if controls['switch'] or controls['hush']:
+                # (the native windows) switching and hushing from the app - only when granted, the same way
+                row['controls'] = controls
             rules = [x for x in r.get('rules') or [] if isinstance(x, dict) and x.get('id')]
             if rules:
                 # (5.58) its conditions - only when it has some, so a key without is as it was
@@ -25702,6 +25706,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             decks = self._ntf_clean_decks(body.get('decks')) if 'decks' in body else None
             tv = self._ntf_clean_tv(body.get('tv')) if 'tv' in body else None          # (5.62)
             topics = self._ntf_clean_topics(body.get('topics')) if 'topics' in body else None   # (5.63)
+            controls = self._ntf_clean_controls(body.get('controls')) if 'controls' in body else None
             key = 'zmn_' + secrets.token_urlsafe(30)
             kid = secrets.token_hex(6)
             row = {'id': kid, 'name': name, 'devices': devs, 'created': time.time(), 'by': by or '',
@@ -25713,6 +25718,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 row['tv'] = tv
             if topics is not None and topics['view']:
                 row['topics'] = topics
+            if controls is not None and (controls['switch'] or controls['hush']):
+                row['controls'] = controls
             if self._ntf_clean_overview(body.get('overview')):                  # (5.63)
                 row['overview'] = True
             rows.append(row)
@@ -25721,7 +25728,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 self._ntf_link_decks(row, decks, by)
             self.store.add_event('control', "%s made the desktop notifier key '%s' (%s)"
                                  % (by or 'somebody', name, said(devs) + self._ntf_sms_said(row) + self._ntf_tv_said(row)
-                                    + self._ntf_topics_said(row)
+                                    + self._ntf_topics_said(row) + self._ntf_controls_said(row)
                                     + ('; overview in the tray' if row.get('overview') else '')),
                                  'info')
             return {'key': key, 'id': kid, 'message': "the key '%s' is made" % name}
@@ -25753,6 +25760,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 mine['tv'] = self._ntf_clean_tv(body.get('tv'))
             if 'topics' in body:                                             # (5.63)
                 mine['topics'] = self._ntf_clean_topics(body.get('topics'))
+            if 'controls' in body:                                           # (the native windows)
+                mine['controls'] = self._ntf_clean_controls(body.get('controls'))
             if 'overview' in body:                                           # (5.63)
                 if self._ntf_clean_overview(body.get('overview')):
                     mine['overview'] = True
@@ -25767,7 +25776,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             self.store.add_event('control', "%s changed the desktop notifier key '%s' (%s)"
                                  % (by or 'somebody', mine['name'],
                                     said(mine['devices']) + self._ntf_sms_said(mine) + self._ntf_tv_said(mine)
-                                    + self._ntf_topics_said(mine)
+                                    + self._ntf_topics_said(mine) + self._ntf_controls_said(mine)
                                     + ('; overview in the tray' if mine.get('overview') else '')),
                                  'info')
             return {'message': "the key '%s' is saved" % mine['name']}
@@ -25848,6 +25857,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 'tv': self._ntf_tv_hello(key),
                 # (5.63) whether it may open the topic windows (and acknowledge from them), and which there are
                 'topics': self._ntf_topics_hello(key),
+                # (the native windows) what it may do from them - switch sockets, hush the alerts - and the windows
+                # only the app opens (offline, alerts); a ZIGMon without it has neither
+                'controls': self._ntf_controls_hello(key),
                 # (5.63) the tray's overview - only for a key granted it; absent, the app shows none
                 **({'overview': self.notifier_overview()} if self.notifier_overview_flag(key) else {})}
 
@@ -26728,8 +26740,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         got = (key or {}).get('topics')
         got = got if isinstance(got, dict) else {}
         out = {f: got.get(f) is True for f in cls.NOTIFIER_TOPIC_FLAGS}
-        if out['ack']:
-            out['view'] = True
+        ctl = cls.notifier_control_flags(key)
+        if out['ack'] or ctl['switch'] or ctl['hush']:
+            out['view'] = True          # acknowledging, switching or hushing from a window opens the windows too
         return out
 
     def _ntf_clean_topics(self, v):
@@ -26768,8 +26781,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                          'error': 'This desktop app may not open the topic windows - an administrator allows it in ZIGMon '
                                   'under Settings - Messages - Desktop app (Topic windows).'}
         name = str(name or '')
-        if name not in self.NOTIFIER_TOPICS:
-            return 404, {'ok': False, 'error': 'no such topic (%s)' % ', '.join(self.NOTIFIER_TOPICS)}
+        if name not in self.NOTIFIER_TOPICS + self.NOTIFIER_MORE_TOPICS:
+            return 404, {'ok': False, 'error': 'no such topic (%s)' % ', '.join(self.NOTIFIER_TOPICS + self.NOTIFIER_MORE_TOPICS)}
         kept = self.__dict__.setdefault('_ntf_topic_kept', {})
         now = time.time()
         got = kept.get(name)
@@ -26783,7 +26796,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         out = dict(got[1], ok=True, topic=name, at=int(got[0]))
         if name == 'security':
             out['can_ack'] = f['ack']
-        return 200, out
+        return 200, self._ntf_topic_for_key(key, name, out)
 
     def notifier_topic_ack(self, key, body):
         """POST /api/notifier/topic/ack {"id": "<alert id>"}: one standing alert seen - (status, answer).
@@ -26983,7 +26996,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 seen = {}
             room = rooms.get(dev['id']) or rooms.get(dev.get('name'))
             per_day = trend.get(dev['id'])
+            model = ' '.join(str(x) for x in (dev.get('vendor'), dev.get('model')) if x)
             rows.append({'name': self._ntf_dev_name(dev), 'room': self.deck_scrub(room, 60) if room else None, 'pct': pct,
+                         'model': self.deck_scrub(model, 60) or None,       # (the native windows)
                          'band': 'crit' if pct <= crit else 'warn' if pct <= warn else 'ok',
                          'last_seen': self._ntf_int_ts(seen.get('last_seen')), 'online': bool(seen.get('online', True)),
                          'forecast_days': int(pct / per_day) if per_day else None})
@@ -27043,11 +27058,17 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             dev = self.store.device(pl.device_id) or {}
             w = numeric(self.latest_value('plug:' + pl.name, 'switch.apower'))
             room = rooms.get(pl.device_id) or rooms.get(pl.name)
+            held = self.target_held(pl.name)
             plugs.append({'name': self.deck_scrub(dev.get('alias') or pl.name, 60) or 'Socket',
                           'room': self.deck_scrub(room, 60) if room else None,
                           'kind': 'light' if str((pl.cfg or {}).get('role') or 'plug') == 'light' else 'socket',
                           'w': round(w, 1) if w is not None else None, 'on': bool(pl.output),
-                          'online': pl.error is None, 'today_kwh': today.get(pl.name)})
+                          'online': pl.error is None, 'today_kwh': today.get(pl.name),
+                          # (the native windows) its opaque id, whether ZIGMon switches it at all, and whether a hand
+                          # took it over from the rules - by whom (a name) and until when
+                          'id': self.notifier_plug_id(pl.name), 'switchable': not (pl.cfg or {}).get('monitor_only'),
+                          'held': {'by': self.deck_scrub(held.get('by'), 60),
+                                   'until': self._ntf_int_ts(held.get('until'))} if isinstance(held, dict) else None})
         plugs.sort(key=lambda r: (-(r['w'] or 0), r['name'].lower()))
         with self.__dict__.setdefault('_power_minutes_lock', threading.Lock()):
             hour = [[int(m) * 60, round(float(w), 1)] for m, w in list(getattr(self, '_power_minutes', None) or [])]
@@ -27058,9 +27079,21 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             except Exception:                                # noqa: BLE001
                 pts = []
             day = self._ntf_power_day = (time.time(), pts)
+        price = numeric(CONFIG.get('price_per_kwh'))
+        price = price if price is not None and price > 0 else None
+        spot = None
+        try:
+            sp = self.spot_state() if self.spot_enabled() else {'enabled': False}
+            if sp.get('enabled') and isinstance(sp.get('now'), dict) and sp['now'].get('price') is not None:
+                spot = {'price': sp['now']['price'], 'unit': str(sp.get('unit') or '')[:12], 'until': self._ntf_int_ts(sp['now'].get('end'))}
+        except Exception:                                    # noqa: BLE001
+            spot = None
         return {'total': p.get('total'), 'sockets': p.get('sockets'), 'lights': p.get('lights'),
                 'sockets_on': p.get('sockets_on'), 'lights_on': p.get('lights_on'), 'kwh_today': kwh,
-                'plugs': plugs[:self.NOTIFIER_TOPIC_ROWS], 'hour': hour, 'day': day[1]}
+                'plugs': plugs[:self.NOTIFIER_TOPIC_ROWS], 'hour': hour, 'day': day[1],
+                # (the native windows) today's cost by Settings' price, and the spot price now when spot prices are on
+                'cost_today': self.deck_energy_cost(kwh, price), 'price_per_kwh': price,
+                'currency': str(CONFIG.get('currency') or '')[:8] if price else None, 'spot': spot}
 
     def _ntf_topic_heating(self):
         heat = self._ntf_topic_heat()
@@ -27079,6 +27112,347 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         return {'enabled': bool(heat.get('enabled')), 'away': bool(heat.get('away')),
                 'away_switch': bool(heat.get('away_switch')), 'rooms': rooms,
                 'calling': sum(1 for r in rooms if r['calling'])}
+
+    # -- the at-a-glance windows, native in the app: every row of the tray's overview opens a window of the app (never
+    # the browser) - House power, Batteries, and two more topics only the app asks for: offline (every device offline
+    # or gone quiet, as the overview counts them) and alerts (the standing alerts and the security alerts of the IDS
+    # and the gateways' Wi-Fi sniffers). What the app may DO from them is a "controls" block of its own on the key,
+    # off on every key until an administrator grants it: switch (a metered socket or light on or off - every one, or
+    # only the ones listed by their opaque ids) and hush (the alert notifications for a while, as the Stream Deck's
+    # "alerts_mute" does). Granting one of them lets the key open the windows too (as topics.ack does).
+    NOTIFIER_MORE_TOPICS = ('offline', 'alerts')
+    NOTIFIER_CONTROL_FLAGS = ('switch', 'hush')
+    NOTIFIER_CONTROL_PLUGS_MOST = 200
+    NOTIFIER_SWITCH_RATE_S, NOTIFIER_SWITCH_RATE_MIN = 4, 60
+    NOTIFIER_HUSH_MOST_MIN = 24 * 60
+
+    @classmethod
+    def notifier_control_flags(cls, key):
+        """What a key may do from the windows: switch (with plugs - [] every socket and light), hush."""
+        got = (key or {}).get('controls')
+        got = got if isinstance(got, dict) else {}
+        out = {f: got.get(f) is True for f in cls.NOTIFIER_CONTROL_FLAGS}
+        plugs = got.get('plugs') if isinstance(got.get('plugs'), list) else []
+        out['plugs'] = [str(x) for x in plugs if isinstance(x, str)][:cls.NOTIFIER_CONTROL_PLUGS_MOST]
+        return out
+
+    @staticmethod
+    def notifier_plug_id(name):
+        """A socket's id in the app: opaque, from its name in ZIGMon - never an address."""
+        return 'p' + hashlib.sha256(('plug:' + str(name or '')).encode('utf-8')).hexdigest()[:12]
+
+    def notifier_switch_candidates(self):
+        """Every socket and light a key could be allowed to switch: the metered plugs that are not "measure only"."""
+        rooms = self._ntf_rooms()
+        out = []
+        for pl in list(self.plugs.values()):
+            name = getattr(pl, 'name', None)
+            cfg = getattr(pl, 'cfg', None) or {}
+            if not isinstance(name, str) or not isinstance(cfg, dict) or cfg.get('monitor_only'):
+                continue
+            dev = self.store.device(getattr(pl, 'device_id', '') or '') or {}
+            room = rooms.get(getattr(pl, 'device_id', None)) or rooms.get(name)
+            out.append({'id': self.notifier_plug_id(name), 'name': self.deck_scrub(dev.get('alias') or name, 60) or 'Socket',
+                        'room': self.deck_scrub(room, 60) if room else None,
+                        'kind': 'light' if str(cfg.get('role') or 'plug') == 'light' else 'socket'})
+        out.sort(key=lambda r: (r['name'].lower(), r['id']))
+        return out
+
+    def _ntf_clean_controls(self, v):
+        if v in (None, ''):
+            return {'switch': False, 'hush': False, 'plugs': []}
+        if not isinstance(v, dict):
+            raise ValueError('controls is an object: {"switch": true|false, "plugs": [...], "hush": true|false}')
+        unknown = [k for k in v if k not in self.NOTIFIER_CONTROL_FLAGS + ('plugs',)]
+        if unknown:
+            raise ValueError('controls.%s is not a permission (switch, plugs, hush)' % str(unknown[0])[:20])
+        out = {}
+        for f in self.NOTIFIER_CONTROL_FLAGS:
+            one = v.get(f, False)
+            if not isinstance(one, bool):
+                raise ValueError('controls.%s is true or false' % f)
+            out[f] = one
+        plugs = v.get('plugs')
+        if plugs in (None, ''):
+            plugs = []
+        if not isinstance(plugs, list):
+            raise ValueError('controls.plugs is a list of the sockets\' ids')
+        known = {x['id'] for x in self.notifier_switch_candidates()}
+        clean = []
+        for one in plugs[:self.NOTIFIER_CONTROL_PLUGS_MOST * 2]:
+            one = str(one or '').strip()
+            if not re.match(r'^p[0-9a-f]{12}$', one):
+                raise ValueError('%s is not a socket\'s id' % self.deck_scrub(one, 30))
+            if one in known and one not in clean:           # one gone since the dialog opened is left out
+                clean.append(one)
+        out['plugs'] = clean[:self.NOTIFIER_CONTROL_PLUGS_MOST]
+        return out
+
+    def _ntf_controls_said(self, key):
+        """'; switch from the app (2); hush alerts' for the events - nothing when it may do neither."""
+        f = self.notifier_control_flags(key)
+        out = ''
+        if f['switch']:
+            out += '; switch from the app' + (' (%d)' % len(f['plugs']) if f['plugs'] else '')
+        if f['hush']:
+            out += '; hush alerts'
+        return out
+
+    def _ntf_controls_hello(self, key):
+        f = self.notifier_control_flags(key)
+        return {'switch': f['switch'], 'hush': f['hush'], 'topics': list(self.NOTIFIER_MORE_TOPICS)}
+
+    @staticmethod
+    def _ntf_may_switch(flags, pid):
+        return flags['switch'] and (not flags['plugs'] or pid in flags['plugs'])
+
+    def _ntf_muted_until(self):
+        try:
+            until = float(self.store.get_meta('quiet_until') or 0)
+        except (TypeError, ValueError):
+            until = 0
+        return int(until) if until > time.time() else None
+
+    def _ntf_topic_for_key(self, key, name, out):
+        """What of a topic is this key's own: may it switch each socket, hush, acknowledge (the rest is everyone's)."""
+        cf = self.notifier_control_flags(key)
+        if name == 'power':
+            out['can_switch'] = cf['switch']
+            out['plugs'] = [dict(p, can_switch=bool(p.get('switchable')) and self._ntf_may_switch(cf, p.get('id')))
+                            for p in out.get('plugs') or []]
+        elif name == 'alerts':
+            out['can_ack'] = self.notifier_topic_flags(key)['ack']
+            out['can_hush'] = cf['hush']
+            out['muted_until'] = self._ntf_muted_until()
+        return out
+
+    def _ntf_switch_rate_ok(self, kid):
+        now = time.time()
+        self._ntf_setup()
+        rates = self.__dict__.setdefault('_ntf_switch_rates', {})
+        with self._ntf_cond:
+            times = [t for t in rates.get(kid, []) if now - t < 60]
+            if len(times) >= self.NOTIFIER_SWITCH_RATE_MIN or \
+                    len([t for t in times if now - t < 1]) >= self.NOTIFIER_SWITCH_RATE_S:
+                rates[kid] = times
+                return False
+            rates[kid] = times + [now]
+        return True
+
+    def notifier_topic_switch(self, key, body):
+        """POST /api/notifier/topic/switch {"id": "<socket id>", "on": true|false, "by_hand": bool}: one metered socket or
+        light switched from the House power window - (status, answer). Only a key granted controls.switch, and only a
+        socket it lists (none listed: every one). Done the way a Stream Deck's press is: a hand's command (the rules
+        see it was switched by hand), a timer of the socket called off by "off", "by hand" taking it over from the
+        rules (and giving it back when it goes off); written into the events with the app's name."""
+        cf = self.notifier_control_flags(key)
+        if not cf['switch']:
+            return 403, {'ok': False, 'allowed': False,
+                         'error': 'This desktop app may not switch sockets - an administrator allows it in ZIGMon under '
+                                  'Settings - Messages - Desktop app (Switch from the app).'}
+        if not isinstance(body, dict):
+            return 400, {'ok': False, 'error': 'a JSON object: {"id", "on"}'}
+        pid = str(body.get('id') or '')
+        if not re.match(r'^p[0-9a-f]{12}$', pid):
+            return 400, {'ok': False, 'error': 'id is the socket\'s id from the House power window'}
+        on = body.get('on')
+        if not isinstance(on, bool):
+            return 400, {'ok': False, 'error': 'on is true or false'}
+        if 'by_hand' in body and not isinstance(body.get('by_hand'), bool):
+            return 400, {'ok': False, 'error': 'by_hand is true or false'}
+        plug = next((p for p in list(self.plugs.values()) if isinstance(getattr(p, 'name', None), str) and self.notifier_plug_id(p.name) == pid), None)
+        if plug is None:
+            return 404, {'ok': False, 'error': 'there is no such socket any more'}
+        if not self._ntf_may_switch(cf, pid):
+            return 403, {'ok': False, 'allowed': False,
+                         'error': 'This desktop app may not switch this socket - an administrator chooses which under '
+                                  'Settings - Messages - Desktop app (Switch from the app).'}
+        dev = self.store.device(plug.device_id) or {}
+        label = self.deck_scrub(dev.get('alias') or plug.name, 60) or 'the socket'
+        if (plug.cfg or {}).get('monitor_only'):
+            return 409, {'ok': False, 'error': '%s is only measured - ZIGMon does not switch it' % label}
+        if plug.error is not None:
+            return 409, {'ok': False, 'error': '%s does not answer just now' % label}
+        if not self._ntf_switch_rate_ok(key['id']):
+            return 429, {'ok': False, 'error': 'too many switches - at most %d a second and %d a minute'
+                         % (self.NOTIFIER_SWITCH_RATE_S, self.NOTIFIER_SWITCH_RATE_MIN)}
+        target = ('plug', plug)
+        do = 'on' if on else 'off'
+        origin = "desktop app '%s'" % (key.get('name') or 'desktop app')
+        was_on = self._deck_switch_on(target)
+        asked = time.time()
+        # as a Stream Deck's press: "off" calls the socket's timer off, the rules hear a hand switched it,
+        # and "by hand" takes it over from them (or gives it back, switched off)
+        if not on and self._deck_timer_cancel(target):
+            self._deck_timers_write()
+        self.manual_command(target, do, origin, was_on)
+        self._fire_target(target, do, origin)
+        if body.get('by_hand') is True:
+            threading.Thread(target=self._settle_member, args=(target, do, origin), name='hold', daemon=True).start()
+        self.store.add_event('control', "the desktop app '%s' switched %s %s" % (key.get('name') or '', label, do), 'info')
+        deadline = time.time() + 0.35
+        while time.time() < deadline:
+            if float(getattr(plug, 'output_at', 0) or 0) >= asked and not getattr(plug, 'inflight', 0):
+                break
+            time.sleep(0.01)
+        self.__dict__.get('_ntf_topic_kept', {}).pop('power', None)
+        self.__dict__.pop('_ntf_overview_held', None)
+        self._deck_items_kept = None
+        now_on = plug.output if plug.output in (0, 1) else None
+        return 200, {'ok': True, 'id': pid, 'on': bool(now_on) if now_on is not None else on,
+                     'said': '%s switched %s' % (label, do)}
+
+    def notifier_topic_hush(self, key, body):
+        """POST /api/notifier/topic/hush {"minutes": 1..1440} | {"until": <unix time>} | {"off": true}: the alert
+        notifications hushed for a while, or heard again - as the Stream Deck's "alerts_mute" does (quiet_until), for
+        everyone. Only a key granted controls.hush."""
+        if not self.notifier_control_flags(key)['hush']:
+            return 403, {'ok': False, 'allowed': False,
+                         'error': 'This desktop app may not hush the alerts - an administrator allows it in ZIGMon under '
+                                  'Settings - Messages - Desktop app (Hush alerts).'}
+        if not isinstance(body, dict):
+            return 400, {'ok': False, 'error': 'a JSON object: {"minutes"}, {"until"} or {"off": true}'}
+        origin = "desktop app '%s'" % (key.get('name') or 'desktop app')
+        now = time.time()
+        if body.get('off') is True:
+            self.system_action('quiet', 'off', origin)
+            return 200, {'ok': True, 'muted_until': self._ntf_muted_until(), 'said': 'alerts are heard again'}
+        minutes = body.get('minutes')
+        until = body.get('until')
+        if until is not None:
+            if isinstance(until, bool) or not isinstance(until, (int, float)) or not math.isfinite(until) \
+                    or not now + 30 <= until <= now + self.NOTIFIER_HUSH_MOST_MIN * 60 + 60:
+                return 400, {'ok': False, 'error': 'until is a time within the next 24 hours'}
+            minutes = min(self.NOTIFIER_HUSH_MOST_MIN, max(1, int(math.ceil((until - now) / 60.0))))
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= self.NOTIFIER_HUSH_MOST_MIN:
+            return 400, {'ok': False, 'error': 'minutes is a whole number from 1 to %d' % self.NOTIFIER_HUSH_MOST_MIN}
+        self.system_action('quiet:%dm' % minutes, 'on', origin)
+        return 200, {'ok': True, 'muted_until': self._ntf_muted_until(),
+                     'said': 'alerts hushed for %s' % human_span(minutes * 60)}
+
+    NOTIFIER_OFFLINE_KINDS = {'zigbee': 'zigbee', 'plug': 'socket', 'shelly': 'socket', 'tv': 'tv', 'gateway': 'gateway',
+                              'unifi': 'network'}
+
+    def _ntf_offline_kind(self, dev):
+        src = str(dev.get('source') or '')
+        if src == 'esp':
+            return 'bluetooth' if self.esp_split(dev.get('id')) else 'gateway'
+        return self.NOTIFIER_OFFLINE_KINDS.get(src, 'other')
+
+    def _ntf_offline_via(self, dev, seen):
+        """Through what it was heard: its Zigbee parent, or the ESP32 gateway it hangs off - by name only."""
+        via = seen.get('via') or {}
+        if dev.get('source') == 'zigbee' and via.get('name'):
+            return self.deck_scrub(via.get('name'), 60) or None
+        if dev.get('source') == 'esp':
+            got = self.esp_split(dev.get('id'))
+            if got:
+                row = self.esp_row(got[0])
+                if row and row.get('name'):
+                    return self.deck_scrub(row['name'], 60) or None
+        return None
+
+    def _ntf_topic_offline(self):
+        """Every device offline or gone quiet - the same as the tray's overview counts them - with how long it has been
+        gone, when it was last heard, its room and through what it was heard. Names only, never an address."""
+        rooms = self._ntf_rooms()
+        gone = getattr(self, '_deck_offline_at', None) or {}
+        rows, total = [], 0
+        for dev in self.store.devices():
+            did = str(dev.get('id') or '')
+            if dev.get('source') in self.NOTIFIER_OVERVIEW_SKIP or did.startswith('name:') or dev.get('enabled') is False:
+                continue
+            try:
+                seen = self.describe(dev, self.live.get(did))
+            except Exception:                                # noqa: BLE001
+                continue
+            total += 1
+            if seen.get('online') is not False or seen.get('unplugged'):
+                continue
+            room = rooms.get(did) or rooms.get(dev.get('name'))
+            b = seen.get('battery')
+            model = ' '.join(str(x) for x in (dev.get('vendor'), dev.get('model')) if x)
+            rows.append({'name': self.deck_scrub(seen.get('name') or dev.get('alias') or dev.get('name') or '', 60) or 'Device',
+                         'room': self.deck_scrub(room, 60) if room else None, 'kind': self._ntf_offline_kind(dev),
+                         'last_seen': self._ntf_int_ts(seen.get('last_seen')),
+                         'offline_at': self._ntf_int_ts(gone.get(did)),
+                         'via': self._ntf_offline_via(dev, seen), 'model': self.deck_scrub(model, 60) or None,
+                         'battery': int(round(b)) if isinstance(b, (int, float)) and not isinstance(b, bool)
+                         and math.isfinite(b) else None})
+        # the longest gone first; one never heard from at all before them (as the overview)
+        rows.sort(key=lambda r: (r['last_seen'] or 0, r['name'].lower()))
+        return {'devices': rows[:self.NOTIFIER_TOPIC_ROWS], 'count': len(rows), 'total': total}
+
+    def _ntf_sec_parts(self, text):
+        """(gateway, ssid, channel) of a Wi-Fi sniffer's words "ESP32 gateway <name>, Wi-Fi: ... "<ssid>" ... channel N"
+        - names and a number; the access point's address never (deck_scrub)."""
+        t = str(text or '')
+        m = re.match(r'^ESP32 gateway (.{1,60}?), Wi-Fi: (.*)$', t)
+        if not m:
+            m = re.match(r'^Wi-Fi \((.{1,60}?)\): (.*)$', t)         # a standing alert's words (raise_alert)
+        gw = (self.deck_scrub(m.group(1), 60) or None) if m else None
+        rest = m.group(2) if m else t
+        s = re.search(r'"([^"]{1,32})"', rest)
+        ch = re.search(r'\bchannel (\d{1,3})\b', rest)
+        return gw, (self.deck_scrub(s.group(1), 32) or None) if s else None, int(ch.group(1)) if ch else None
+
+    def _ntf_topic_alerts(self):
+        """The standing alerts (until somebody says they saw them) and the security alerts of the last 24 hours (the
+        gateways' Wi-Fi sniffers; the intrusion detection's count), with a timeline of the security events - each
+        through deck_scrub: an access point's address, a host, an IP or a number never reach the app."""
+        now = time.time()
+        standing = []
+        for a in reversed(self.active_alerts()):
+            if not isinstance(a, dict) or not a.get('id'):
+                continue
+            text = self.deck_scrub(a.get('text'), 240)
+            kind = str(a.get('kind') or '')
+            gw, ssid, ch = self._ntf_sec_parts(a.get('text'))
+            standing.append({'id': str(a['id'])[:32], 'at': self._ntf_int_ts(a.get('ts')), 'text': text,
+                             'kind': kind if re.match(r'^[a-z_]{1,24}$', kind) else None,
+                             'source': self._ntf_sec_source(text), 'gateway': gw, 'ssid': ssid, 'channel': ch,
+                             'link': self._ntf_alert_link(a)})
+        security = []
+        for a in reversed(self.sec_alerts(now)):
+            gw, ssid, ch = self._ntf_sec_parts(a.get('text'))
+            kind = str(a.get('kind') or '')
+            words = re.sub(r'^ESP32 gateway .{1,60}?, Wi-Fi: ', '', str(a.get('text') or ''))
+            security.append({'id': str(a['id']), 'at': self._ntf_int_ts(a.get('ts')),
+                             'source': 'sniffer' if a.get('source') == 'wifi' else 'zigmon',
+                             'kind': kind if re.match(r'^[a-z_]{1,24}$', kind) else None,
+                             'severity': a.get('severity') if a.get('severity') in self.SEC_LEVELS[1:] else 'medium',
+                             'text': self.deck_scrub(words, 240), 'gateway': gw, 'ssid': ssid, 'channel': ch,
+                             'link': self.sec_alert_link(a)})
+        ids = {'count': 0, 'severity': None}
+        try:
+            px = proxy_tile_state(self) if proxy_tile_on(self) else {'on': False}
+            if px.get('on'):
+                sur = px.get('suricata') or {}
+                n = sur.get('alerts')
+                if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+                    ids = {'count': n, 'severity': self.sec_ids_severity(sur.get('worst')) or 'low'}
+        except Exception:                                    # noqa: BLE001
+            pass
+        timeline = []
+        try:
+            self.store.flush(2)
+        except Exception:                                    # noqa: BLE001
+            pass
+        try:
+            rows = self.store.events(limit=300, kind='security')
+        except Exception:                                    # noqa: BLE001
+            rows = []
+        for r in rows:
+            ts = self._ntf_int_ts(r.get('ts'))
+            level = r.get('level') if r.get('level') in ('crit', 'warn') else None
+            if ts is None or level is None or now - ts > 86400:
+                continue
+            text = self.deck_scrub(r.get('detail'), 240)
+            timeline.append({'at': ts, 'text': text, 'level': level, 'source': self._ntf_sec_source(text)})
+            if len(timeline) >= self.NOTIFIER_TOPIC_EVENTS:
+                break
+        return {'standing': standing, 'security': security, 'ids': ids, 'timeline': timeline,
+                'count': len(standing) + len(security) + ids['count']}
 
     # -- (5.59.4, section 3) a Stream Deck installation's desktop apps --
     def deck_linked_apps(self, inst, keys=None):
@@ -67461,15 +67835,15 @@ class ApiHandler(BaseHTTPRequestHandler):
         secret is, against the address the request really came from."""
         who = self._caller()
         if which not in ('hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms/send',
-                         'contacts/export', 'tv', 'tv/do', 'topic/ack') \
+                         'contacts/export', 'tv', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush') \
                 and not re.match(r'^topic/[a-z]{1,20}$', which):
             return self._error(400, 'hello, sensors, wait, update, download, sms, contacts, contacts/export, sms/send, '
-                                    'tv, tv/do, topic/<name> or topic/ack')
+                                    'tv, tv/do, topic/<name>, topic/ack, topic/switch or topic/hush')
         # (5.59.4) a message is sent by POST, and only that is - and (5.60) a change to the
         # contacts, by POST to contacts, whose GET is still the read
-        if which in ('sms/send', 'tv/do', 'topic/ack') and method != 'POST':
+        if which in ('sms/send', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush') and method != 'POST':
             return self._error(405, '%s is asked by POST' % which)
-        if which not in ('sms/send', 'contacts', 'tv/do', 'topic/ack') and method != 'GET':
+        if which not in ('sms/send', 'contacts', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush') and method != 'GET':
             return self._error(405, '%s is asked by GET' % which)
         if not d.notifier_enabled():
             # (5.59.1) switched off: every road says so, the app's own update too
@@ -67540,10 +67914,12 @@ class ApiHandler(BaseHTTPRequestHandler):
             return self._send(status, out)
         if which.startswith('topic/'):
             # (5.63) the topic windows: a key granted topics.view (and topics.ack to acknowledge) - each time
-            if which == 'topic/ack':
+            if which in ('topic/ack', 'topic/switch', 'topic/hush'):
                 if int(self.headers.get('Content-Length') or 0) > 4096:
                     return self._error(413, 'an acknowledgement is at most 4 KB')
-                status, out = d.notifier_topic_ack(key, body)
+                # (the native windows) a socket switched, the alerts hushed - each its own permission, checked there
+                status, out = (d.notifier_topic_ack if which == 'topic/ack' else d.notifier_topic_switch
+                               if which == 'topic/switch' else d.notifier_topic_hush)(key, body)
             else:
                 status, out = d.notifier_topic(key, which[len('topic/'):])
             return self._send(status, out)
@@ -68426,6 +68802,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                                         'sms_ready': d.sms_ready(), 'deck_enabled': d.deck_enabled(),
                                         # (5.62) the TVs and remotes a key may be given
                                         'tv_devices': d.notifier_tv_candidates(),
+                                        # (the native windows) the sockets and lights a key may be let switch
+                                        'switch_devices': d.notifier_switch_candidates(),
                                         'deck_installs': [{'id': r['id'], 'name': r.get('name') or '',
                                                            'computer': r.get('computer') or '',
                                                            'sms': bool(((r.get('caps') or {}).get('sms') or {}).get('on')),

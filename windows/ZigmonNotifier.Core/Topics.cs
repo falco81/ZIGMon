@@ -23,9 +23,14 @@ namespace ZigmonNotifier.Core;
 public static class TopicNames
 {
     public const string Security = "security", Openings = "openings", Batteries = "batteries", Zigbee = "zigbee",
-        Power = "power", Heating = "heating";
+        Power = "power", Heating = "heating",
+        // the tray's at-a-glance rows open these two as well (ZIGMon's "controls" in hello says it has them)
+        Offline = "offline", Alerts = "alerts";
 
-    public static readonly IReadOnlyList<string> All = new[] { Security, Openings, Batteries, Zigbee, Power, Heating };
+    public static readonly IReadOnlyList<string> All = new[] { Security, Openings, Batteries, Zigbee, Power, Heating, Offline, Alerts };
+
+    /// <summary>The windows only the app opens (not a 5.63 ZIGMon's): asked only when hello.controls says ZIGMon has them.</summary>
+    public static bool IsAppOnly(string topic) => topic is Offline or Alerts;
 
     public static bool IsTopic(string? s) => s is not null && All.Contains(s, StringComparer.Ordinal);
 
@@ -37,6 +42,8 @@ public static class TopicNames
         Zigbee => "Zigbee network",
         Power => "House power",
         Heating => "Heating",
+        Offline => "Offline devices",
+        Alerts => "Alerts",
         _ => "ZIGMon",
     };
 
@@ -57,6 +64,8 @@ public static class TopicNames
         Openings => TimeSpan.FromSeconds(6),
         Security => TimeSpan.FromSeconds(15),
         Heating => TimeSpan.FromSeconds(15),
+        Offline => TimeSpan.FromSeconds(15),
+        Alerts => TimeSpan.FromSeconds(10),
         _ => TimeSpan.FromSeconds(30),
     };
 }
@@ -158,12 +167,70 @@ public static class DeckOpenFile
 {
     public const string FileName = "deck-open.json";
 
-    public static string Write(IEnumerable<string> topics, IEnumerable<string> tvIds)
+    public static string Write(IEnumerable<string> topics, IEnumerable<string> tvIds, DeckSaid? said = null)
     {
         var t = topics.Where(TopicNames.IsTopic).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList();
         var v = tvIds.Where(RemoteIds.IsValid).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).Take(32).ToList();
-        return JsonSerializer.Serialize(new Dictionary<string, object> { ["v"] = 1, ["topics"] = t, ["tvs"] = v });
+        var o = new Dictionary<string, object> { ["v"] = 1, ["topics"] = t, ["tvs"] = v };
+        // (plugin 1.3.7) what came of the last press - so the key can say "Not allowed for this TV" instead of nothing
+        if (said is { } s && (TopicNames.IsTopic(s.View) || s.View == DeckRequest.Tv))
+        {
+            var d = new Dictionary<string, object?>
+            {
+                ["at"] = s.At.ToUnixTimeMilliseconds(), ["view"] = s.View, ["id"] = RemoteIds.IsValid(s.TvId) ? s.TvId : null, ["ok"] = s.Ok,
+            };
+            if (!s.Ok && s.Why is { } w && DeckSaid.Whys.Contains(w)) d["why"] = w;
+            o["said"] = d;
+        }
+        return JsonSerializer.Serialize(o);
     }
+}
+
+/// <summary>(plugin 1.3.7) What the app made of a deck key's press: opened or closed (ok), or why not - a word of <see cref="Whys"/>.</summary>
+public sealed record DeckSaid(DateTimeOffset At, string View, string? TvId, bool Ok, string? Why = null)
+{
+    public const string NotAllowed = "notallowed", NoTv = "notv", NotConnected = "notconnected", Old = "old", Starting = "starting";
+    public static readonly IReadOnlyList<string> Whys = new[] { NotAllowed, NoTv, NotConnected, Old, Starting };
+}
+
+/// <summary>
+/// (plugin 1.3.7) The Stream Deck link - the URI the app registers for this Windows user - worked out without Windows:
+/// whether it is wanted (a topic window OR the TV remote allowed: a key with the TV remote alone needs it too), the
+/// exact command written (the full path of the single-file exe, quoted, then --deck "%1"), and what Settings says of it.
+/// </summary>
+public static class DeckLink
+{
+    public const string Description = "URL:ZIGMon Notifier";
+
+    public static bool Wanted(TopicPermissions topics, RemotePermissions remote) => topics.View || remote.Control;
+
+    /// <summary>shell\open\command's default value; null for a path that is not a full path to an .exe.</summary>
+    public static string? Command(string? exe) =>
+        exe is { Length: > 7 } p && (char.IsAsciiLetter(p[0]) && p[1] == ':' && p[2] == '\\' || p.StartsWith(@"\\", StringComparison.Ordinal))
+            && p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !p.Contains('"') && !p.Contains('%')
+            ? "\"" + p + "\" --deck \"%1\"" : null;
+}
+
+/// <summary>The link as the app holds it: wanted, the exe registered (null: not registered) and the last request.</summary>
+public sealed record DeckLinkState(bool Wanted, string? Exe, DeckLinkRequest? Last)
+{
+    public static readonly DeckLinkState None = new(false, null, null);
+}
+
+/// <summary>One request of a deck key, as Settings shows it: when, what (a window's title), and how it went.</summary>
+public sealed record DeckLinkRequest(DateTimeOffset At, string What, bool Ok, string Result);
+
+public static class DeckLinkStatus
+{
+    public static string Registration(bool wanted, string? exe) =>
+        exe is not null ? "Registered for " + exe
+        : wanted ? "Not registered - Windows did not let the app save it (see the log)."
+        : "Not registered - ZIGMon allows this computer neither \"Topic windows\" nor \"TV remote\" (Settings → Messages → Desktop app → this computer's key).";
+
+    public static string Last(DeckLinkRequest? r, DateTimeOffset now) =>
+        r is null ? "No Stream Deck key has asked yet."
+        : "Last request: " + r.At.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) + " (" + TimeText.Ago(r.At, now) + ") · "
+          + r.What + " → " + r.Result;
 }
 
 /// <summary>What the key may do with the topic windows (hello.topics, ZIGMon 5.63); <see cref="None"/> from an older ZIGMon.</summary>
@@ -238,6 +305,17 @@ public static class TopicIcons
     public const string Bolt = "M 13 2.5 L 5 13.5 H 11.5 L 10.5 21.5 L 19 10 H 12.5 Z";
     public const string Flame = "M 12 3 C 13 6.5 17 8.5 17 13.5 A 5 5 0 0 1 7 13.5 C 7 11 8.5 9.5 9.5 8.5 C 9.8 10.3 10.7 11.3 12 11.5 C 12 8.5 11 6 12 3 Z";
     public const string Tv = "M 3.5 5.5 H 20.5 V 17 H 3.5 Z M 8.5 20.5 H 15.5 M 12 17 V 20.5";
+    /// <summary>A link broken: offline devices.</summary>
+    public const string Unplugged = "M 9.5 14.5 L 7 17 A 3.2 3.2 0 0 1 2.5 12.5 L 5 10 M 14.5 9.5 L 17 7 A 3.2 3.2 0 0 1 21.5 11.5 L 19 14 M 4 4 L 20 20";
+    /// <summary>A bell: the alerts.</summary>
+    public const string Bell = "M 6 16.5 V 11 A 6 6 0 0 1 18 11 V 16.5 L 19.5 18 H 4.5 Z M 10 20.5 A 2 2 0 0 0 14 20.5";
+    /// <summary>A bell struck through: hushed.</summary>
+    public const string BellOff = "M 6 16.5 V 11 A 6 6 0 0 1 16 6.6 M 18 10.5 V 16.5 L 19.5 18 H 8 M 10 20.5 A 2 2 0 0 0 14 20.5 M 4 4 L 20 20";
+    public const string Search = "M 10.5 4 A 6.5 6.5 0 1 1 10.4 4 Z M 15.3 15.3 L 20 20";
+    public const string Zigbee = Mesh;
+    public const string Gateway = "M 4 13.5 H 20 V 19 H 4 Z M 7.5 16.25 L 7.51 16.25 M 12 13.5 V 9 M 8.5 7 A 5 5 0 0 1 15.5 7 M 6 4.5 A 8.5 8.5 0 0 1 18 4.5";
+    public const string Bluetooth = "M 7 7.5 L 17 16.5 L 12 21 V 3 L 17 7.5 L 7 16.5";
+    public const string Device = "M 6 3.5 H 18 V 20.5 H 6 Z M 10 17.5 H 14";
 
     public static string For(string topic) => topic switch
     {
@@ -247,6 +325,8 @@ public static class TopicIcons
         TopicNames.Zigbee => Mesh,
         TopicNames.Power => Bolt,
         TopicNames.Heating => Flame,
+        TopicNames.Offline => Unplugged,
+        TopicNames.Alerts => Bell,
         _ => Tv,
     };
 
@@ -258,6 +338,8 @@ public static class TopicIcons
         TopicNames.Zigbee => Palette.Info,
         TopicNames.Power => Palette.Load,
         TopicNames.Heating => Palette.Warn,
+        TopicNames.Offline => Palette.Crit,
+        TopicNames.Alerts => Palette.Crit,
         _ => Palette.Info,
     };
 }

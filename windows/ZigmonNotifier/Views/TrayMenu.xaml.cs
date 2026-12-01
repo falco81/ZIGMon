@@ -163,13 +163,16 @@ public partial class TrayMenu : Window
         if (sig == _overviewDrawn) return;
         _overviewDrawn = sig;
         OverviewHost.Children.Clear();
+        // every row opens its window of the app - House power, Batteries, Offline devices, Alerts - never the browser;
+        // clicked again while that window is in front, it closes (as a Stream Deck key does)
         foreach (var g in v.Groups)
         {
-            OverviewHost.Children.Add(OverviewViews.Header(g, g.Id == "power" ? v.Spark : null, () => Open(g.Link)));
+            OverviewHost.Children.Add(OverviewViews.Header(g, g.Id == "power" ? v.Spark : null, () => OpenWindow(g.Topic, null)));
             foreach (var line in g.Lines)
-                OverviewHost.Children.Add(OverviewViews.Line(line, () => Open(line.Link)));
+                OverviewHost.Children.Add(OverviewViews.Line(line, () => OpenWindow(line.Topic.Length > 0 ? line.Topic : g.Topic,
+                    line.Focus ?? (g.Id == "alerts" ? null : line.Text))));
             if (g.More > 0)
-                OverviewHost.Children.Add(OverviewViews.More(g.More, () => Open(g.Link)));
+                OverviewHost.Children.Add(OverviewViews.More(g.More, () => OpenWindow(g.Topic, null)));
         }
     }
 
@@ -178,7 +181,10 @@ public partial class TrayMenu : Window
             + string.Join(";", g.Lines.Select(l => l.Text + "/" + l.Note + "/" + l.Tone + "/" + l.Link))))
         + "|" + string.Join(",", v.Spark.Select(x => x.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)));
 
-    private void Open(string link) => Then(() => _app.OpenOnDashboard(link));
+    /// <summary>When the menu opened: a window in front then (deactivated by the click on the tray icon) closes on its row.</summary>
+    private readonly DateTimeOffset _openedAt = DateTimeOffset.UtcNow;
+
+    private void OpenWindow(string topic, string? focus) => Then(() => _app.ToggleFromTray(topic, focus, _openedAt));
 
     /// <summary>(1.4.5) "Check for updates", with how the last check went at its right end; (1.4.6) as before 1.4.4:
     /// a turning glyph while ZIGMon is asked, then a coloured dot and the result in words under the row.</summary>

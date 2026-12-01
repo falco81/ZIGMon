@@ -3,7 +3,7 @@
  * the Stream Deck app, then starts the one shared connection to ZIGMon (core/hub.ts).
  */
 import streamDeck from "@elgato/streamdeck";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdirSync, watch, type FSWatcher } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import {
   SceneAction, SecurityAction, SmsAction, StatusAction, ThermostatAction, TimerAction, TvAppAction, TvKeyAction, TvPowerAction, TvRemoteAction, ZigbeeAction,
 } from "./actions/index.js";
 import { useHub } from "./actions/base.js";
-import { setLauncher, setOpenWatcher } from "./core/deckapp.js";
+import { handlerExe, HANDLER_KEY, launchPlan, setLauncher, setOpenWatcher } from "./core/deckapp.js";
 import { AlertsAction, EnergyAction, GatewaysAction } from "./actions/house.js";
 import { LightDialAction, RoomPageAction } from "./actions/extras.js";
 import { sendStatus } from "./actions/pi-bridge.js";
@@ -56,13 +56,26 @@ const hub = new Hub({
 });
 useHub(hub);
 
-// (1.3.6) a key that opens a window of ZIGMon Notifier on this computer: the app's own URI, launched by explorer.exe
-// (no browser, no console window), and the app's small "open" file watched only while such a key is shown
+// (1.3.6) a key that opens a window of ZIGMon Notifier on this computer, and the app's small "open" file watched only
+// while such a key is shown. (1.3.7) The URI goes straight to the app's own exe - the one it registered for its URI under
+// HKCU, read with reg.exe (no shell) - as `--deck <uri>`; explorer.exe with a custom scheme proved unreliable.
 if (process.platform === "win32") {
-  setLauncher((uri) => {
-    const child = spawn("explorer.exe", [uri], { detached: true, windowsHide: true, shell: false, stdio: "ignore" });
-    child.on("error", () => log.warn("could not ask the desktop app"));
-    child.unref();
+  const reg = join(process.env.SystemRoot || process.env.windir || "C:\\Windows", "System32", "reg.exe");
+  setLauncher((uri, failed) => {
+    execFile(reg, ["query", HANDLER_KEY, "/ve"], { windowsHide: true, timeout: 4000, maxBuffer: 8192 }, (err, out) => {
+      const plan = launchPlan(uri, err ? null : handlerExe(String(out)));
+      if (!plan) {
+        log.warn("the desktop app has not registered its Stream Deck link (ZIGMon does not allow it, or it is not set up)");
+        failed("notregistered");
+        return;
+      }
+      const child = spawn(plan.file, plan.args, { detached: true, windowsHide: false, shell: false, stdio: "ignore" });
+      child.on("error", () => {
+        log.warn("could not start the desktop app");
+        failed("noanswer");
+      });
+      child.unref();
+    });
   });
   const folder = join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "ZIGMon Notifier");
   setOpenWatcher((changed) => {

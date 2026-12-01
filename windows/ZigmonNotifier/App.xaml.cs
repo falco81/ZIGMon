@@ -45,7 +45,9 @@ public partial class App : Application
         if (!first && fromDeck)
         {
             // the running copy is asked through its named event; an address that is none of the known ones does nothing
-            if (deck is not null) DeckBridge.Forward(deck);
+            // (plugin 1.3.7) the running copy may be starting still (its events not made yet): asked again for a few seconds
+            if (deck is not null)
+                for (int i = 0; i < 20 && !DeckBridge.Forward(deck); i++) Thread.Sleep(250);
             _mutex.Dispose();
             _mutex = null;
             Shutdown(0);

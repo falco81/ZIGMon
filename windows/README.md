@@ -261,8 +261,14 @@ until it is switched on. Without it the menu has no such section at all.
   silent for longer than its *stale* line, or never heard - and five of them,
   the longest gone first) and **Alerts** (the standing alerts, newest first, with
   their colour and age). A group with nothing to report says so in green ("All
-  online"). Each row opens its page in ZIGMon: Plugs, Devices, or that
-  alert on the dashboard.
+  online"). **Each row opens a window of this app - never the browser:** Power
+  now → **House power**, Low batteries → **Batteries**, Offline → **Offline
+  devices**, Alerts → **Alerts** (a line under a row opens its window on that
+  battery, device or alert). Clicked again while that window is in front, it
+  closes; behind other windows or minimised, it comes to the front - as a Stream
+  Deck key does. The windows are described under "The windows of the app" below;
+  without **Topic windows** for this computer's key they still open and say
+  exactly which permission the administrator switches on.
 * **No extra traffic, no waiting.** The overview comes with the `hello` the app
   already asks when the menu opens and every two minutes - there is no request
   of its own and no faster poll. The menu opens at once with what the app holds
@@ -270,8 +276,8 @@ until it is switched on. Without it the menu has no such section at all.
 * **Security alerts as cards** - with the same permission, each new standing
   alert of ZIGMon's (an **evil twin** of your Wi-Fi seen by an ESP32 gateway's
   sniffer, a deauthentication attack, any critical alert) pops up as a red card
-  with a **Show** button that opens exactly that alert on the dashboard
-  (`#alerts/<id>`: the page shows it first in the alert band and marks it). An
+  with a **Show** button that opens the app's **Alerts** window on exactly that
+  alert (scrolled to and marked) - not the browser. An
   evil twin is always shown as critical. Alerts paused: it waits on the dashboard.
   The same alert raised again while it stands does not pop up twice.
 * **Names only.** No IP, MAC or Zigbee address is sent (ZIGMon scrubs the alert
@@ -362,6 +368,41 @@ is emptied once it is sent, and when the window closes), and ZIGMon writes only
 how many characters it had - never the text - into its log; its events name the
 app for power and apps, never for keys or text.
 
+## The windows of the app: House power, Batteries, Offline devices, Alerts
+
+Everything the at-a-glance rows lead to is in the app itself, in the same dark design as Messages, Contacts and the
+TV remote: a header (the topic, a summary, **Live**, refresh, and a small secondary icon that opens the same page
+of ZIGMon in the browser for whoever wants it - nothing needs it), four figures, and the topic's own view. Each
+window opens at once with what it showed last time, asks ZIGMon in the background only while it is open, remembers
+its size and place, stacks its columns when narrow, and is driven by the keyboard (Tab through the rows' controls,
+arrows inside a list, Ctrl+F the search, Esc clears the search and then closes, F5 asks again).
+
+* **House power** - the total now, the last hour or the day as a chart (hover for the watts), today's kWh and its
+  cost by ZIGMon's price per kWh, the **spot price now** when spot prices are on, and every metered socket and
+  light sorted by its draw: watts, share, today's kWh, "by hand" when a hand took it over from the rules - and a
+  **switch** on each one this computer may switch (**Switch from the app**). Right-click a row for "Switch on and
+  keep it on (rules leave it alone)" and "Switch off and give it back to the rules". A switch is done exactly as a
+  Stream Deck key's press: the rules hear a hand switched it, "off" calls its timer off, the events name this app.
+  A socket ZIGMon only measures is never switched; one not on the key's list shows a lock (its tip says why).
+* **Batteries** - every battery device, lowest first, in colour bands, how long it will last (ZIGMon's 30-day
+  trend), when it was last heard, its room and model; **All / Low** and a search (name, room, model; accents and
+  case do not matter).
+* **Offline devices** - every device offline or gone quiet (the same ones the tray counts), the longest gone
+  first: how long it has been gone, when it was last heard, its room, through which router or gateway, its model
+  and a kind icon; filter chips by kind (Zigbee, Bluetooth, Gateway, Socket, ...) and a search. A device that
+  comes back while the window is open shows a green **Back online** row for a minute and a half.
+* **Alerts** - the standing alerts (until someone saw them) and the security alerts of the last 24 hours (the
+  gateways' Wi-Fi sniffers: severity, the gateway, the SSID and channel of an evil twin - the access point's
+  address is never sent - and the intrusion detection's count), and a timeline of the security events.
+  **Acknowledge** one standing alert (**Topic windows: acknowledge**); **Hush…** the alert notifications for an
+  hour, four hours or until 07:00, and **Hear them again** (**Hush alerts**) - for everyone, as the Stream Deck's
+  hush does.
+
+**Permissions (ZIGMon, per key, all off by default)** - Settings → Messages → Desktop app → the key: **Topic
+windows** (the windows themselves), **Topic windows: acknowledge**, **Switch from the app** (every socket and light,
+or only the ones ticked) and **Hush alerts**. Each of the last three opens the windows too. ZIGMon checks them on
+every request (403 otherwise); a window without the permission says which one to ask for, word for word.
+
 ## Stream Deck windows: topic overviews and a TV's own remote (1.4.7)
 
 Needs ZIGMon 5.63 or newer and ZIGMon for Stream Deck 1.3.6 on the same computer. A Stream Deck key set to
@@ -410,17 +451,24 @@ opens and says what to switch on. The TV's remote needs **TV remote**, as before
 1. While ZIGMon allows a topic window or the TV remote for this key, the app registers the URI scheme
    `zigmon-notifier:` for **this Windows user** (`HKCU\Software\Classes\zigmon-notifier`, command
    `"<the exe>" --deck "%1"`); when neither is allowed, it removes it again.
-2. The Stream Deck plugin launches `zigmon-notifier://toggle/<topic>` or `zigmon-notifier://toggle/tv?id=<tv id>`
-   with `explorer.exe` (no browser, no console window flashes).
-3. Windows starts a second `ZigmonNotifier.exe`. It reads the URI strictly - one of the six topic names, or `tv`
+2. The Stream Deck plugin (1.3.7) reads that command back (`reg query`, no shell) and starts exactly that exe with
+   `--deck zigmon-notifier://toggle/<topic>` or `--deck zigmon-notifier://toggle/tv?id=<tv id>` as an argument list
+   (1.3.6 handed the URI to `explorer.exe`, which did not reliably start a custom scheme). Nothing registered: the
+   key says "App not set up". The TV id is ZIGMon's own (`tv:<12 hex>`, `remote:...`), `:` written as `%3A`.
+3. A second `ZigmonNotifier.exe` starts. It reads the URI strictly - one of the topic names, or `tv`
    with an id of the shape `tv:<12 hex>` / `remote:<12 hex>:<1-8 letters or digits>`; anything else (another
    word, a path, a query, `%` escapes other than `%3A`, spaces, quotes, more than 120 characters) is ignored.
    Nothing of the URI is ever run or opened. It signals the running copy through a named event of this Windows
    session (`Local\ZIGMonNotifier.Deck.<topic>.v1`, one per topic; for a TV the id goes first into
-   `%LOCALAPPDATA%\ZIGMon Notifier\deck-tv.txt`, which the running copy checks again) and exits.
+   `%LOCALAPPDATA%\ZIGMon Notifier\deck-tv.txt`, which the running copy checks again) and exits - asking again for
+   a few seconds while the running copy is still starting. Not running at all: it starts and does it once connected.
 4. The running copy toggles the window. For the key's dot it writes the open windows into
    `%LOCALAPPDATA%\ZIGMon Notifier\deck-open.json` (`{"v":1,"topics":[...],"tvs":[...]}` - names and TV ids only),
-   which the plugin watches while such a key is shown.
+   which the plugin watches while such a key is shown - and what came of the last press (`"said"`: opened, or why
+   not: `notallowed`, `notv`, `old`, `starting`), so the key says "Not allowed for this TV" or, with no answer
+   within 3 s, "App not answering" instead of doing nothing.
+5. **Settings → Windows → Stream Deck link** says whether the link is registered (and for which exe) and the last
+   request: its time, what it asked for and how it went (or why it was refused).
 
 Why not a pipe or a local HTTP port: a URI scheme per user plus named events of the session cannot be reached
 from another computer at all, carries only a fixed word, and needs no listener running.
@@ -618,6 +666,14 @@ names only; absent without the permission. Events of kind `alert` (device
 `zigmon-alert`, key the alert's kind, e.g. `evil_twin`) carry `alert` {id, level,
 kind, title, text, link}, `link` being `#alerts/<id>` (ZIGMon's `alert_link`).
 An older app ignores both.
+The native windows add: `hello.controls` {switch, hush, topics: ["offline", "alerts"]} (absent from an older ZIGMon:
+those two windows then say ZIGMon needs updating); `GET do=topic&name=offline|alerts`; House power's plugs carry
+`id` (`p` and 12 hex, opaque), `switchable`, `can_switch`, `held` {by, until}, and the topic `cost_today`,
+`price_per_kwh`, `currency`, `spot` {price, unit, until}, `can_switch`; batteries carry `model`;
+`POST do=topic-switch` with `{"id", "on": true|false, "by_hand": bool}` (→ `/api/notifier/topic/switch`; 403
+without `controls.switch` or for a socket not on the key's list, 404, 409 for one only measured or not answering,
+429 past 4 a second / 60 a minute) and `POST do=topic-hush` with `{"minutes": 1-1440}` | `{"until": <unix>}` |
+`{"off": true}` (→ `/api/notifier/topic/hush`; 403 without `controls.hush`).
 The app long-polls `wait` (the server holds it up to 25 s; the client gives up at
 60 s), continues from each answer's `seq`, re-reads `sensors` on `reset` or a new
 `boot`, backs off 1, 2, 4 ... 60 s on errors, waits at least a minute on 429, and

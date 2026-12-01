@@ -112,8 +112,8 @@ public partial class AlertWindow : Window, IStackCard
         CountBadge.Visibility = Visibility.Collapsed;
         Title = "ZIGMon: " + a.Headline;
         OpenWords.Text = "Show";
-        OpenButton.ToolTip = "Open this alert in ZIGMon";
-        OpenButton.IsEnabled = a.ShowUri is not null;
+        OpenButton.ToolTip = "Show this alert in the Alerts window";
+        OpenButton.IsEnabled = true;
         MuteButton.Visibility = Visibility.Collapsed; // no sensor behind it to mute
         Tick();
     }
@@ -182,7 +182,7 @@ public partial class AlertWindow : Window, IStackCard
     private void OnOpen(object sender, RoutedEventArgs e)
     {
         Sounds.Stop();
-        if (_alert is { } a) _app.OpenShow(a); // (1.4.7) Show: that alert on the dashboard
+        if (_alert is { } a) _app.ShowAlertsWindow(a.AlertId); // Show: that alert in the app's Alerts window, never the browser
         else _app.OpenDashboard();
         Dismiss();
     }

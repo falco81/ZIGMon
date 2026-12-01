@@ -98,14 +98,15 @@ internal sealed class DeckBridge : IDisposable
         }
     }
 
-    /// <summary>Tells the plugin which windows are open now (a small file it watches; a failure costs only the mark).</summary>
-    public static void WriteOpen(IEnumerable<string> topics, IEnumerable<string> tvIds)
+    /// <summary>Tells the plugin which windows are open now - and (plugin 1.3.7) what came of the last press (a small file
+    /// it watches; a failure costs only the mark).</summary>
+    public static void WriteOpen(IEnumerable<string> topics, IEnumerable<string> tvIds, DeckSaid? said = null)
     {
         try
         {
             Directory.CreateDirectory(Folder);
             string path = Path.Combine(Folder, DeckOpenFile.FileName), tmp = path + ".tmp";
-            File.WriteAllText(tmp, DeckOpenFile.Write(topics, tvIds), Encoding.UTF8);
+            File.WriteAllText(tmp, DeckOpenFile.Write(topics, tvIds, said), Encoding.UTF8);
             File.Move(tmp, path, true);
         }
         catch (Exception ex)
@@ -114,32 +115,41 @@ internal sealed class DeckBridge : IDisposable
         }
     }
 
-    /// <summary>The scheme registered (to this exe, for this user) while a deck feature is allowed; removed when none is.</summary>
-    public static void Register(bool wanted)
+    /// <summary>
+    /// The scheme registered (to this exe, for this user) while a deck feature is allowed - a topic window OR the TV remote
+    /// (<see cref="DeckLink.Wanted"/>); removed when neither is. Returns the exe registered now, or null. Written as Windows
+    /// wants a URL protocol: HKCU\Software\Classes\zigmon-notifier = "URL:ZIGMon Notifier" with an empty "URL Protocol"
+    /// string, and shell\open\command = "&lt;full exe path&gt;" --deck "%1" - the path is Environment.ProcessPath, the
+    /// single-file exe itself (never an assembly's location). The plugin (1.3.7) reads that command and starts the exe.
+    /// </summary>
+    public static string? Register(bool wanted)
     {
         try
         {
             string? exe = SelfUpdate.ExePath;
-            if (wanted && exe is not null)
+            string? command = DeckLink.Command(exe);
+            if (wanted && command is not null)
             {
-                string command = "\"" + exe + "\" --deck \"%1\"";
                 using var k = Registry.CurrentUser.CreateSubKey(ClassesKey, true);
-                if (k.GetValue("") as string != "URL:ZIGMon Notifier") k.SetValue("", "URL:ZIGMon Notifier");
-                if (k.GetValue("URL Protocol") is null) k.SetValue("URL Protocol", "");
+                if (k.GetValue("") as string != DeckLink.Description) k.SetValue("", DeckLink.Description, RegistryValueKind.String);
+                if (k.GetValue("URL Protocol") as string != "") k.SetValue("URL Protocol", "", RegistryValueKind.String);
                 using var c = Registry.CurrentUser.CreateSubKey(ClassesKey + @"\shell\open\command", true);
-                if (c.GetValue("") as string != command) c.SetValue("", command);
+                if (c.GetValue("") as string != command) c.SetValue("", command, RegistryValueKind.String);
+                return exe;
             }
-            else if (!wanted)
+            if (!wanted)
             {
                 using var k = Registry.CurrentUser.OpenSubKey(ClassesKey, false);
                 if (k is not null) Registry.CurrentUser.DeleteSubKeyTree(ClassesKey, false);
                 if (File.Exists(Path.Combine(Folder, DeckOpenFile.FileName))) WriteOpen(Array.Empty<string>(), Array.Empty<string>());
             }
+            else AppController.Log("deck scheme: no exe path to register");
         }
         catch (Exception ex)
         {
             AppController.Log("deck scheme: " + ex.GetType().Name);
         }
+        return null;
     }
 
     public void Dispose()

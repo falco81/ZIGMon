@@ -35,15 +35,45 @@ public sealed record RoomGroup(string Room, int Open, IReadOnlyList<OpeningRow> 
 public sealed record ActivityRow(string Name, string Room, bool Open, string When);
 public sealed record OpeningsView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<RoomGroup> Rooms, IReadOnlyList<ActivityRow> Recent, string Summary);
 
-public sealed record BatteryRow(string Name, string Room, int Pct, double Fraction, string Tone, string Forecast, string Seen);
+public sealed record BatteryRow(string Name, string Room, int Pct, double Fraction, string Tone, string Forecast, string Seen)
+{
+    /// <summary>Its maker and model ("" when not known), and the line under its name: room · model.</summary>
+    public string Model { get; init; } = "";
+    public string Sub => string.Join(" · ", new[] { Room, Model }.Where(x => x.Length > 0));
+    /// <summary>The band in a word: Replace now / Low soon / Fine.</summary>
+    public string BandWord => Tone == Tones.Crit ? "Replace now" : Tone == Tones.Warn ? "Low" : "Fine";
+}
 public sealed record BatteriesView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<BatteryRow> Rows, string Summary);
 
 public sealed record ZigbeeRow(string Name, string Sub, string Role, bool Online, int? Lqi, double Fraction, int Bars, string Tone, string State);
 public sealed record ZigbeeView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<ZigbeeRow> Rows, string Summary);
 
-public sealed record PlugRow(string Name, string Room, string Kind, string Watts, double Fraction, string Share, bool On, string Tone);
+public sealed record PlugRow(string Name, string Room, string Kind, string Watts, double Fraction, string Share, bool On, string Tone)
+{
+    /// <summary>Its id for switching (null: ZIGMon gave none), whether this computer may switch it, and why not.</summary>
+    public string? Id { get; init; }
+    public bool CanSwitch { get; init; }
+    public string SwitchTip { get; init; } = "";
+    /// <summary>"taken over by hand · until 18:30" while a hand holds it from the rules; "" otherwise.</summary>
+    public string Held { get; init; } = "";
+    /// <summary>"0.42 kWh today" (or "").</summary>
+    public string Today { get; init; } = "";
+    public bool Online { get; init; } = true;
+    /// <summary>This computer may switch sockets, but not this one (not listed, measured only, not answering): a lock where the
+    /// switch would be (why: <see cref="SwitchTip"/>). Without the permission at all there are no locks - one note says it.</summary>
+    public bool Locked { get; init; }
+    /// <summary>The line under its name: room · today · held.</summary>
+    public string Sub => string.Join(" · ", new[] { Room, Today }.Where(x => x.Length > 0));
+}
 public sealed record PowerView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<PlugRow> Plugs, IReadOnlyList<PowerPoint> Hour,
-    IReadOnlyList<PowerPoint> Day, string Summary);
+    IReadOnlyList<PowerPoint> Day, string Summary)
+{
+    /// <summary>"Spot 3.21 CZK/kWh until 18:15" when spot prices are on, else "6.50 Kč/kWh" when a price is set, else "".</summary>
+    public string PriceLine { get; init; } = "";
+    /// <summary>Whether a switch shows on the rows at all, and the line said when they cannot be switched.</summary>
+    public bool CanSwitch { get; init; }
+    public string SwitchNote { get; init; } = "";
+}
 
 public sealed record HeatRow(string Name, string Temp, string Target, string ModeWord, double Fraction, string Tone, string State, bool Calling, bool Window)
 {
@@ -171,7 +201,7 @@ public static class TopicViews
         var rows = d.Devices
             .OrderBy(x => x.Pct).ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(x => new BatteryRow(x.Name, x.Room ?? "", x.Pct, x.Pct / 100.0, BandTone(x.Pct, d.Warn, d.Crit), ForecastWords(x.ForecastDays),
-                !x.Online ? "offline" : x.LastSeen is { } s ? "seen " + TimeText.Ago(s, now) : ""))
+                !x.Online ? "offline" : x.LastSeen is { } s ? "seen " + TimeText.Ago(s, now) : "") { Model = x.Model ?? "" })
             .ToList();
         int low = rows.Count(r => r.Tone != Tones.Ok);
         var lowest = rows.FirstOrDefault();
@@ -238,17 +268,29 @@ public static class TopicViews
             .OrderByDescending(p => p.W ?? 0).ThenBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(p => new PlugRow(p.Name, p.Room ?? "", p.Kind, p.Online ? TopicFormat.Watts(p.W) : "offline", Math.Clamp((p.W ?? 0) / most, 0, 1),
                 total > 0 && p.W is > 0 ? Math.Round(100 * p.W.Value / total).ToString(Inv) + " %" : "",
-                p.On, !p.Online ? Tones.Muted : p.Kind == "light" ? Tones.Warn : Tones.Accent))
+                p.On, !p.Online ? Tones.Muted : p.Kind == "light" ? Tones.Warn : Tones.Accent)
+            {
+                Id = p.Id, Online = p.Online,
+                CanSwitch = p.CanSwitch && p.Online,
+                Locked = p.Id is not null && d.CanSwitch && !(p.CanSwitch && p.Online),
+                SwitchTip = NativeViews.SwitchTip(p, d.CanSwitch),
+                Held = p.HeldBy is { } by ? "taken over by " + by + (p.HeldUntil is { } u ? " · until " + u.ToLocalTime().ToString("HH:mm", Inv) : "") : "",
+                Today = p.TodayKwh is { } k ? TopicFormat.Kwh(k) + " today" : "",
+            })
             .ToList();
         double? peak = d.Hour.Count > 0 ? d.Hour.Max(p => p.W) : null;
         var stats = new List<TopicStat>
         {
             new("Now", TopicFormat.Watts(d.Total), Tones.Accent, peak is { } pk ? "peak this hour " + TopicFormat.Watts(pk) : "the whole house"),
-            new("Today", TopicFormat.Kwh(d.KwhToday), Tones.Info, "since midnight"),
+            new("Today", TopicFormat.Kwh(d.KwhToday), Tones.Info, NativeViews.CostWords(d) is { Length: > 0 } cost ? cost : "since midnight"),
             new("Sockets", TopicFormat.Watts(d.Sockets), Tones.Accent, TopicFormat.Count(d.SocketsOn, "on", "on")),
             new("Lights", TopicFormat.Watts(d.Lights), Tones.Warn, TopicFormat.Count(d.LightsOn, "on", "on")),
         };
-        return new PowerView(stats, plugs, d.Hour, d.Day, TopicFormat.Watts(d.Total) + " now" + (d.KwhToday is { } k ? " · " + TopicFormat.Kwh(k) + " today" : ""));
+        return new PowerView(stats, plugs, d.Hour, d.Day, TopicFormat.Watts(d.Total) + " now" + (d.KwhToday is { } k ? " · " + TopicFormat.Kwh(k) + " today" : ""))
+        {
+            PriceLine = NativeViews.PriceLine(d, now), CanSwitch = d.CanSwitch && plugs.Any(x => x.CanSwitch),
+            SwitchNote = d.Plugs.Any(x => x.Id is not null) && !d.CanSwitch ? NativeViews.ActionLock(NativeViews.SwitchPermission) : "",
+        };
     }
 
     // ---- heating ---------------------------------------------------------------------------------------

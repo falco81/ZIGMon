@@ -11,12 +11,16 @@
         UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
     <!-- (1.4.7) a topic window, opened from a Stream Deck key (or pressed again to close): the header, four figures, and the
          topic's own overview below. Laid out as windows/... mock (scratchpad app-windows) - the dashboard's dark theme,
-         12 px corners, the stroke icons; every chart is drawn by TopicVisuals.cs. -->
+         12 px corners, the stroke icons; every chart is drawn by TopicVisuals.cs.
+         The at-a-glance rows of the tray open these too - House power (with a switch on each socket), Batteries (All / Low,
+         search), Offline devices and Alerts (acknowledge, hush) - all in the app, nothing in the browser (mock: scratchpad
+         app-native). -->
     <Window.Resources>
         <v:ToneBrushConverter x:Key="Tone" />
         <v:IconGeometryConverter x:Key="Geo" />
         <v:ShownConverter x:Key="Shown" />
         <v:OpeningIconConverter x:Key="OpeningIcon" />
+        <v:KindIconConverter x:Key="KindIcon" />
 
         <Style x:Key="TCard" TargetType="Border">
             <Setter Property="Background" Value="{StaticResource PanelBrush}" />
@@ -124,6 +128,53 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+
+        <!-- a filter chip (All 12 · Zigbee 9 · Gateway 1): a pill, filled when chosen -->
+        <Style x:Key="FilterChip" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Margin" Value="0,0,8,0" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" CornerRadius="15" Height="30" Padding="13,0,13,1" BorderThickness="1"
+                                Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}">
+                            <ContentPresenter VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource InfoSoftBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoEdgeBrush}" />
+                                <Setter Property="Foreground" Value="{StaticResource InfoBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- the search box of a list: the theme's field, smaller, with a magnifier in front -->
+        <Style x:Key="SearchBox" TargetType="TextBox" BasedOn="{StaticResource Field}">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Padding" Value="32,6,10,6" />
+            <Setter Property="Height" Value="32" />
+        </Style>
+        <!-- a pill with a word in a tone: Critical, Back online, By hand -->
+        <Style x:Key="TonePill" TargetType="Border">
+            <Setter Property="CornerRadius" Value="11" />
+            <Setter Property="Padding" Value="8,1,8,2" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
         <!-- ===== the four figures ===== -->
@@ -318,10 +369,11 @@
                         </Viewbox>
                     </Border>
                     <StackPanel Grid.Column="1" Margin="12,0,12,0" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding Name}" Style="{StaticResource RowName}" />
-                        <TextBlock Text="{Binding Room}" Style="{StaticResource RowSub}" />
+                        <TextBlock Text="{Binding Name}" Style="{StaticResource RowName}" ToolTip="{Binding Name}" />
+                        <TextBlock Text="{Binding Sub}" Style="{StaticResource RowSub}" ToolTip="{Binding Sub}" />
                     </StackPanel>
-                    <v:FractionBar Grid.Column="2" Fraction="{Binding Fraction}" Tone="{Binding Tone}" VerticalAlignment="Center" />
+                    <v:FractionBar Grid.Column="2" Fraction="{Binding Fraction}" Tone="{Binding Tone}" VerticalAlignment="Center"
+                                   ToolTip="{Binding BandWord}" />
                     <TextBlock Grid.Column="3" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"
                                Text="{Binding Pct, StringFormat='{}{0} %'}" Foreground="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=value}" />
                     <StackPanel Grid.Column="4" VerticalAlignment="Center" HorizontalAlignment="Right">
@@ -384,14 +436,24 @@
 
         <!-- ===== power ===== -->
         <DataTemplate x:Key="PlugTemplate" DataType="{x:Type c:PlugRow}">
-            <Border Style="{StaticResource Row}" Padding="16,8" MinHeight="46">
+            <Border Style="{StaticResource Row}" Padding="16,8" MinHeight="52">
+                <Border.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem Header="Switch on" Tag="{Binding Id}" Click="OnPlugOn" IsEnabled="{Binding CanSwitch}" />
+                        <MenuItem Header="Switch off" Tag="{Binding Id}" Click="OnPlugOff" IsEnabled="{Binding CanSwitch}" />
+                        <Separator />
+                        <MenuItem Header="Switch on and keep it on (rules leave it alone)" Tag="{Binding Id}" Click="OnPlugHold" IsEnabled="{Binding CanSwitch}" />
+                        <MenuItem Header="Switch off and give it back to the rules" Tag="{Binding Id}" Click="OnPlugGiveBack" IsEnabled="{Binding CanSwitch}" />
+                    </ContextMenu>
+                </Border.ContextMenu>
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="2*" MaxWidth="200" />
+                        <ColumnDefinition Width="2*" MaxWidth="230" />
                         <ColumnDefinition Width="5*" />
                         <ColumnDefinition Width="80" />
                         <ColumnDefinition Width="44" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <Border Width="30" Height="30" CornerRadius="9" BorderThickness="1" VerticalAlignment="Center"
                             Background="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=soft}"
@@ -402,12 +464,30 @@
                         </Viewbox>
                     </Border>
                     <StackPanel Grid.Column="1" Margin="12,0,12,0" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding Name}" Style="{StaticResource RowName}" FontSize="13" />
-                        <TextBlock Text="{Binding Room}" Style="{StaticResource RowSub}" />
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding Name}" Style="{StaticResource RowName}" FontSize="13" ToolTip="{Binding Name}" />
+                            <Border Style="{StaticResource TonePill}" Margin="8,0,0,0" Padding="6,0,6,1" Background="{StaticResource WarnSoftBrush}"
+                                    BorderBrush="{StaticResource WarnEdgeBrush}" Visibility="{Binding Held, Converter={StaticResource Shown}}" ToolTip="{Binding Held}">
+                                <TextBlock Text="by hand" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource WarnBrush}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Text="{Binding Sub}" Style="{StaticResource RowSub}" />
                     </StackPanel>
                     <v:FractionBar Grid.Column="2" Height="10" Fraction="{Binding Fraction}" Tone="{Binding Tone}" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="3" Text="{Binding Watts}" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="4" Text="{Binding Share}" FontSize="12" Foreground="{StaticResource TextDimBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    <!-- on / off from here, where ZIGMon allows it (Switch from the app); why not, on the switch's tip -->
+                    <CheckBox Grid.Column="5" Style="{StaticResource Switch}" Margin="18,0,0,0" VerticalAlignment="Center"
+                              IsChecked="{Binding On, Mode=OneWay}" Tag="{Binding Id}" Click="OnPlugSwitch"
+                              ToolTip="{Binding SwitchTip}" AutomationProperties.Name="{Binding Name}"
+                              Visibility="{Binding CanSwitch, Converter={StaticResource Shown}}" />
+                    <!-- not this computer's to switch: a small lock where the switch would be, the reason on its tip -->
+                    <Border Grid.Column="5" Width="34" Margin="18,0,0,0" Background="Transparent" ToolTip="{Binding SwitchTip}"
+                            Visibility="{Binding Locked, Converter={StaticResource Shown}}">
+                        <Viewbox Width="13" Height="13" HorizontalAlignment="Center">
+                            <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Lock}, Converter={StaticResource Geo}}" Stroke="{StaticResource TextMutedBrush}" />
+                        </Viewbox>
+                    </Border>
                 </Grid>
             </Border>
             <DataTemplate.Triggers>
@@ -417,6 +497,112 @@
                 <DataTrigger Binding="{Binding Kind}" Value="socket">
                     <Setter TargetName="KindIcon" Property="Data" Value="{Binding Source={x:Static c:TopicIconsX.Plug}, Converter={StaticResource Geo}}" />
                 </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- ===== offline devices ===== -->
+        <DataTemplate x:Key="OfflineTemplate" DataType="{x:Type c:OfflineRow}">
+            <Border x:Name="Bd" Style="{StaticResource Row}" Focusable="True" FocusVisualStyle="{x:Null}" MinHeight="58">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="34" Height="34" CornerRadius="10" BorderThickness="1" VerticalAlignment="Center"
+                            Background="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=soft}"
+                            BorderBrush="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=edge}">
+                        <Viewbox Width="17" Height="17">
+                            <Path x:Name="Icon" Style="{StaticResource StrokeIcon}" Data="{Binding Kind, Converter={StaticResource KindIcon}}"
+                                  Stroke="{Binding Tone, Converter={StaticResource Tone}}" />
+                        </Viewbox>
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="12,0,12,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Name}" Style="{StaticResource RowName}" ToolTip="{Binding Name}" />
+                        <TextBlock Text="{Binding Sub}" Style="{StaticResource RowSub}" ToolTip="{Binding Sub}" />
+                    </StackPanel>
+                    <Border x:Name="KindPill" Grid.Column="2" Style="{StaticResource TChip}" MinWidth="78"
+                            Visibility="{Binding DataContext.WideRows, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource Shown}}">
+                        <TextBlock x:Name="KindWord" Text="{Binding KindWord}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextDimBrush}"
+                                   HorizontalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="3" VerticalAlignment="Center" HorizontalAlignment="Right"
+                                Width="{Binding DataContext.SideWidth, RelativeSource={RelativeSource AncestorType=Window}}">
+                        <TextBlock Text="{Binding Gone}" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
+                                   Foreground="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=value}" />
+                        <TextBlock Text="{Binding Seen}" FontSize="12" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Right" Margin="0,2,0,0"
+                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Seen}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding BackOnline}" Value="True">
+                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource OkSoftBrush}" />
+                    <Setter TargetName="Icon" Property="Data" Value="{Binding Source={x:Static c:TopicIconsX.Check}, Converter={StaticResource Geo}}" />
+                    <Setter TargetName="KindPill" Property="Background" Value="{StaticResource OkSoftBrush}" />
+                    <Setter TargetName="KindPill" Property="BorderBrush" Value="{StaticResource OkEdgeBrush}" />
+                    <Setter TargetName="KindWord" Property="Text" Value="Back online" />
+                    <Setter TargetName="KindWord" Property="Foreground" Value="{StaticResource OkBrush}" />
+                </DataTrigger>
+                <Trigger SourceName="Bd" Property="IsKeyboardFocused" Value="True">
+                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                </Trigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- ===== alerts: one alert, its severity in a stripe and a pill, the Wi-Fi details, Acknowledge ===== -->
+        <DataTemplate x:Key="AlertRowTemplate" DataType="{x:Type c:AlertRow}">
+            <StackPanel>
+            <!-- the group's heading over its first row: Standing / Security alerts / Intrusion detection -->
+            <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="16,10,16,6" Background="#06FFFFFF"
+                    Visibility="{Binding Header, Converter={StaticResource Shown}}">
+                <TextBlock Text="{Binding Header}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+            </Border>
+            <Border x:Name="Bd" Style="{StaticResource Row}" Padding="16,13" Focusable="True" FocusVisualStyle="{x:Null}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="3" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border CornerRadius="2" Background="{Binding Tone, Converter={StaticResource Tone}}" />
+                    <StackPanel Grid.Column="1" Margin="13,0,12,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Viewbox Width="15" Height="15" Margin="0,0,7,0" VerticalAlignment="Center" Visibility="{Binding EvilTwin, Converter={StaticResource Shown}}">
+                                <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Wifi}, Converter={StaticResource Geo}}"
+                                      Stroke="{Binding Tone, Converter={StaticResource Tone}}" />
+                            </Viewbox>
+                            <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            <Border Style="{StaticResource TonePill}" Margin="9,0,0,0"
+                                    Background="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=soft}"
+                                    BorderBrush="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=edge}">
+                                <TextBlock Text="{Binding SeverityWord}" FontSize="11" FontWeight="SemiBold" Foreground="{Binding Tone, Converter={StaticResource Tone}}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Text="{Binding Text}" FontSize="12.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" LineHeight="18" Margin="0,5,0,0" />
+                        <Border Style="{StaticResource TChip}" HorizontalAlignment="Left" Margin="0,8,0,0" Visibility="{Binding Details, Converter={StaticResource Shown}}">
+                            <TextBlock Text="{Binding Details}" FontSize="11.5" Foreground="{StaticResource TextBrush}" />
+                        </Border>
+                        <TextBlock Text="{Binding Meta}" Style="{StaticResource RowSub}" Margin="0,8,0,0" />
+                    </StackPanel>
+                    <Button Grid.Column="2" Style="{StaticResource SmallPrimary}" VerticalAlignment="Top" Tag="{Binding Id}" Click="OnAck"
+                            Visibility="{Binding CanAck, Converter={StaticResource Shown}}" ToolTip="Seen: the alert stops standing, for everyone">
+                        <StackPanel Orientation="Horizontal">
+                            <Viewbox Width="12" Height="12" Margin="0,0,6,0"><Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Check}, Converter={StaticResource Geo}}" Stroke="{StaticResource InfoBrush}" /></Viewbox>
+                            <TextBlock Text="Acknowledge" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+            </Border>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Focused}" Value="True">
+                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource InfoSoftBrush}" />
+                </DataTrigger>
+                <Trigger SourceName="Bd" Property="IsKeyboardFocused" Value="True">
+                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                </Trigger>
             </DataTemplate.Triggers>
         </DataTemplate>
 
@@ -522,14 +708,13 @@
                     </Path>
                 </Viewbox>
             </Button>
-            <Button Grid.Column="4" Style="{StaticResource GhostButton}" Margin="8,0,0,0" Click="OnOpenZigmon" ToolTip="This page of ZIGMon, in the browser">
-                <StackPanel Orientation="Horizontal">
-                    <Viewbox Width="14" Height="14" Margin="0,0,8,0">
-                        <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Open}, Converter={StaticResource Geo}}"
-                              Stroke="{StaticResource TextDimBrush}" />
-                    </Viewbox>
-                    <TextBlock Text="Open in ZIGMon" />
-                </StackPanel>
+            <!-- secondary: the same page of ZIGMon in the browser - nothing here needs it -->
+            <Button x:Name="OpenZigmonButton" Grid.Column="4" Style="{StaticResource IconButton}" Width="32" Height="32" Margin="4,0,0,0"
+                    Click="OnOpenZigmon" ToolTip="Open this page in ZIGMon (the browser)" AutomationProperties.Name="Open in ZIGMon">
+                <Viewbox Width="15" Height="15">
+                    <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Open}, Converter={StaticResource Geo}}"
+                          Stroke="{StaticResource TextDimBrush}" />
+                </Viewbox>
             </Button>
         </Grid>
 
@@ -680,8 +865,30 @@
             <!-- ===== batteries ===== -->
             <Border x:Name="BatteriesView" Style="{StaticResource TCard}" Visibility="Collapsed">
                 <DockPanel>
-                    <Grid DockPanel.Dock="Top" Margin="16,13,16,10">
-                        <TextBlock Text="Every battery" Style="{StaticResource CardHead}" />
+                    <!-- the filter and the search stay put above the list (a sticky header) -->
+                    <Grid DockPanel.Dock="Top" Margin="16,12,16,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Border CornerRadius="8" BorderThickness="1" Padding="2" Background="{StaticResource BgBrush}" BorderBrush="{StaticResource LineBrush}"
+                                VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="BattAll" GroupName="batt" IsChecked="True" Content="All" Click="OnBatteryFilter" Style="{StaticResource Segment}" />
+                                <RadioButton x:Name="BattLow" GroupName="batt" Content="Low" Click="OnBatteryFilter" Style="{StaticResource Segment}" />
+                            </StackPanel>
+                        </Border>
+                        <Grid Grid.Column="2" Width="250">
+                            <TextBox x:Name="BattSearch" Style="{StaticResource SearchBox}" Tag="Search  (Ctrl+F)" TextChanged="OnBatterySearch"
+                                     AutomationProperties.Name="Search the batteries" />
+                            <Viewbox Width="14" Height="14" HorizontalAlignment="Left" Margin="11,0,0,0" IsHitTestVisible="False">
+                                <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIcons.Search}, Converter={StaticResource Geo}}" Stroke="{StaticResource TextMutedBrush}" />
+                            </Viewbox>
+                        </Grid>
+                    </Grid>
+                    <Grid DockPanel.Dock="Top" Margin="16,12,16,10">
+                        <TextBlock x:Name="BattHead" Text="Every battery" Style="{StaticResource CardHead}" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                             <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{StaticResource CritBrush}" VerticalAlignment="Center" />
                             <TextBlock x:Name="CritLegend" Style="{StaticResource Meta}" Margin="6,0,12,0" />
@@ -691,7 +898,16 @@
                             <TextBlock Text="fine" Style="{StaticResource Meta}" Margin="6,0,0,0" />
                         </StackPanel>
                     </Grid>
-                    <ItemsControl x:Name="BatteryList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource BatteryTemplate}" />
+                    <Grid>
+                        <ItemsControl x:Name="BatteryList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource BatteryTemplate}"
+                                      KeyboardNavigation.DirectionalNavigation="Contained" />
+                        <StackPanel x:Name="NoBatteryMatch" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20" Visibility="Collapsed">
+                            <Viewbox Width="26" Height="26" HorizontalAlignment="Center">
+                                <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIcons.Search}, Converter={StaticResource Geo}}" Stroke="{StaticResource TextMutedBrush}" />
+                            </Viewbox>
+                            <TextBlock x:Name="NoBatteryMatchText" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,10,0,0" />
+                        </StackPanel>
+                    </Grid>
                 </DockPanel>
             </Border>
 
@@ -715,7 +931,13 @@
                 <Border Style="{StaticResource TCard}">
                     <StackPanel>
                         <Grid Margin="16,11,16,8">
-                            <TextBlock Text="The whole house" Style="{StaticResource CardHead}" />
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="The whole house" Style="{StaticResource CardHead}" />
+                                <Border x:Name="PricePill" Style="{StaticResource TonePill}" Margin="12,0,0,0" Background="{StaticResource InfoSoftBrush}"
+                                        BorderBrush="{StaticResource InfoEdgeBrush}" Visibility="Collapsed">
+                                    <TextBlock x:Name="PriceText" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource InfoBrush}" />
+                                </Border>
+                            </StackPanel>
                             <Border HorizontalAlignment="Right" CornerRadius="8" BorderThickness="1" Padding="2" Background="{StaticResource BgBrush}" BorderBrush="{StaticResource LineBrush}">
                                 <StackPanel Orientation="Horizontal">
                                     <RadioButton x:Name="SpanHour" GroupName="span" IsChecked="True" Content="Last hour" Click="OnSpan" Style="{StaticResource Segment}" />
@@ -730,9 +952,154 @@
                     <DockPanel>
                         <Grid DockPanel.Dock="Top" Margin="16,13,16,10">
                             <TextBlock Text="Where it goes" Style="{StaticResource CardHead}" />
-                            <TextBlock Text="now, by socket" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
+                            <TextBlock x:Name="PlugHint" Text="now, by socket" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
                         </Grid>
-                        <ItemsControl x:Name="PlugList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource PlugTemplate}" />
+                        <Border x:Name="SwitchNote" DockPanel.Dock="Bottom" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="16,9"
+                                Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal">
+                                <Viewbox Width="13" Height="13" VerticalAlignment="Center">
+                                    <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Lock}, Converter={StaticResource Geo}}" Stroke="{StaticResource TextMutedBrush}" />
+                                </Viewbox>
+                                <TextBlock x:Name="SwitchNoteText" Style="{StaticResource Meta}" Margin="8,0,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                        <ItemsControl x:Name="PlugList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource PlugTemplate}"
+                                      KeyboardNavigation.DirectionalNavigation="Contained" />
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <!-- ===== offline devices: the kinds as chips and a search | every device gone, the longest first ===== -->
+            <Grid x:Name="OfflineView" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <WrapPanel x:Name="KindChips" VerticalAlignment="Center" />
+                    <Grid Grid.Column="1" Width="250" VerticalAlignment="Top">
+                        <TextBox x:Name="OfflineSearch" Style="{StaticResource SearchBox}" Tag="Search  (Ctrl+F)" TextChanged="OnOfflineSearch"
+                                 AutomationProperties.Name="Search the devices offline" />
+                        <Viewbox Width="14" Height="14" HorizontalAlignment="Left" Margin="11,0,0,0" IsHitTestVisible="False">
+                            <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIcons.Search}, Converter={StaticResource Geo}}" Stroke="{StaticResource TextMutedBrush}" />
+                        </Viewbox>
+                    </Grid>
+                </Grid>
+                <Border Grid.Row="1" Style="{StaticResource TCard}" Margin="0,12,0,0">
+                    <DockPanel>
+                        <Grid DockPanel.Dock="Top" Margin="16,13,16,10">
+                            <TextBlock x:Name="OfflineHead" Text="Offline now" Style="{StaticResource CardHead}" />
+                            <TextBlock Text="the longest gone first" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <Grid>
+                            <ItemsControl x:Name="OfflineList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource OfflineTemplate}"
+                                          KeyboardNavigation.DirectionalNavigation="Contained" />
+                            <StackPanel x:Name="AllOnline" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20" Visibility="Collapsed">
+                                <Border Width="56" Height="56" CornerRadius="28" Background="{StaticResource OkSoftBrush}" BorderBrush="{StaticResource OkEdgeBrush}" BorderThickness="1">
+                                    <Viewbox Width="24" Height="24">
+                                        <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Check}, Converter={StaticResource Geo}}" Stroke="{StaticResource OkBrush}" />
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="Everything is online" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,12,0,0" />
+                                <TextBlock Text="A device that stops answering shows here, with how long it has been gone." Style="{StaticResource Meta}" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                            </StackPanel>
+                            <StackPanel x:Name="NoOfflineMatch" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20" Visibility="Collapsed">
+                                <Viewbox Width="26" Height="26" HorizontalAlignment="Center">
+                                    <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIcons.Search}, Converter={StaticResource Geo}}" Stroke="{StaticResource TextMutedBrush}" />
+                                </Viewbox>
+                                <TextBlock x:Name="NoOfflineMatchText" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,10,0,0" />
+                            </StackPanel>
+                        </Grid>
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <!-- ===== alerts: hushed? | every alert (Acknowledge) | the last 24 hours ===== -->
+            <Grid x:Name="AlertsView" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="AlLeft" Width="1.6*" />
+                    <ColumnDefinition x:Name="AlGap" Width="14" />
+                    <ColumnDefinition x:Name="AlRight" Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition x:Name="AlSecondRow" Height="0" />
+                </Grid.RowDefinitions>
+                <Border x:Name="HushBanner" Grid.ColumnSpan="3" CornerRadius="12" BorderThickness="1" Padding="14,10" Margin="0,0,0,14"
+                        Background="{StaticResource WarnSoftBrush}" BorderBrush="{StaticResource WarnEdgeBrush}" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Viewbox Width="17" Height="17" VerticalAlignment="Center">
+                            <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIcons.BellOff}, Converter={StaticResource Geo}}" Stroke="{StaticResource WarnBrush}" />
+                        </Viewbox>
+                        <StackPanel Grid.Column="1" Margin="11,0,12,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="HushText" FontWeight="SemiBold" Foreground="{StaticResource WarnBrush}" />
+                            <TextBlock Text="Alerts still stand and show here; their pop-ups and sounds wait until then, for everyone." Style="{StaticResource Meta}" Margin="0,1,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button x:Name="UnhushButton" Grid.Column="2" Style="{StaticResource SmallButton}" Content="Hear them again" Click="OnUnhush" />
+                    </Grid>
+                </Border>
+                <Border x:Name="AlertsCard" Grid.Row="1" Style="{StaticResource TCard}">
+                    <DockPanel>
+                        <Grid DockPanel.Dock="Top" Margin="16,12,12,10">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Alerts" Style="{StaticResource CardHead}" />
+                                <Border x:Name="AlertsPill" Style="{StaticResource TonePill}" Margin="10,0,0,0" Background="{StaticResource CritSoftBrush}" BorderBrush="{StaticResource CritEdgeBrush}">
+                                    <TextBlock x:Name="AlertsCount" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource CritBrush}" />
+                                </Border>
+                            </StackPanel>
+                            <Button x:Name="HushButton" Style="{StaticResource SmallButton}" HorizontalAlignment="Right" Click="OnHushMenu"
+                                    ToolTip="Hush the alert notifications for a while (for everyone)">
+                                <StackPanel Orientation="Horizontal">
+                                    <Viewbox Width="13" Height="13" Margin="0,0,7,0">
+                                        <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIcons.BellOff}, Converter={StaticResource Geo}}" Stroke="{StaticResource TextDimBrush}" />
+                                    </Viewbox>
+                                    <TextBlock Text="Hush…" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                        <Border x:Name="AlertsNote" DockPanel.Dock="Bottom" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="16,9" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal">
+                                <Viewbox Width="13" Height="13" VerticalAlignment="Top" Margin="0,2,0,0">
+                                    <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Lock}, Converter={StaticResource Geo}}" Stroke="{StaticResource TextMutedBrush}" />
+                                </Viewbox>
+                                <TextBlock x:Name="AlertsNoteText" Style="{StaticResource Meta}" Margin="8,0,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                        <Grid>
+                            <ItemsControl x:Name="AlertsList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource AlertRowTemplate}"
+                                          KeyboardNavigation.DirectionalNavigation="Contained" />
+                            <StackPanel x:Name="AllQuiet" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20" Visibility="Collapsed">
+                                <Border Width="56" Height="56" CornerRadius="28" Background="{StaticResource OkSoftBrush}" BorderBrush="{StaticResource OkEdgeBrush}" BorderThickness="1">
+                                    <Viewbox Width="24" Height="24">
+                                        <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIcons.Shield}, Converter={StaticResource Geo}}" Stroke="{StaticResource OkBrush}" />
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="All quiet" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,12,0,0" />
+                                <TextBlock Text="No alert stands, and the Wi-Fi sniffers heard nothing in 24 hours." Style="{StaticResource Meta}" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Grid>
+                    </DockPanel>
+                </Border>
+                <Border x:Name="TimelineCard" Grid.Row="1" Grid.Column="2" Style="{StaticResource TCard}">
+                    <DockPanel>
+                        <Grid DockPanel.Dock="Top" Margin="16,13,16,10">
+                            <TextBlock Text="Timeline" Style="{StaticResource CardHead}" />
+                            <TextBlock Text="security events · 24 h" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <Grid>
+                            <ItemsControl x:Name="TimelineList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource EventTemplate}" />
+                            <TextBlock x:Name="NoTimeline" Text="Nothing in the last 24 hours." Style="{StaticResource Meta}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+                        </Grid>
                     </DockPanel>
                 </Border>
             </Grid>
@@ -755,7 +1122,7 @@
                     <StackPanel x:Name="SkeletonRows" />
                 </Border>
             </Grid>
-            <StackPanel x:Name="StatePanel" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460" Visibility="Collapsed">
+            <StackPanel x:Name="StatePanel" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="540" Visibility="Collapsed">
                 <Border x:Name="StateTile" Width="64" Height="64" CornerRadius="18" BorderThickness="1" HorizontalAlignment="Center">
                     <Viewbox Width="28" Height="28">
                         <Path x:Name="StateIcon" Style="{StaticResource StrokeIcon}" />
@@ -763,8 +1130,18 @@
                 </Border>
                 <TextBlock x:Name="StateTitle" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,16,0,0" TextWrapping="Wrap" />
                 <TextBlock x:Name="StateBody" Style="{StaticResource Lede}" TextAlignment="Center" Margin="0,6,0,0" LineHeight="19" />
+                <!-- not allowed: the exact permission to ask the administrator for, and where it is -->
+                <Border x:Name="PermChip" Style="{StaticResource TonePill}" HorizontalAlignment="Center" Margin="0,16,0,0" Padding="12,5,14,6" CornerRadius="16"
+                        Background="{StaticResource WarnSoftBrush}" BorderBrush="{StaticResource WarnEdgeBrush}" Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal">
+                        <Viewbox Width="14" Height="14" VerticalAlignment="Center">
+                            <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Lock}, Converter={StaticResource Geo}}" Stroke="{StaticResource WarnBrush}" />
+                        </Viewbox>
+                        <TextBlock x:Name="PermName" Margin="8,0,0,0" FontWeight="SemiBold" Foreground="{StaticResource WarnBrush}" />
+                    </StackPanel>
+                </Border>
+                <TextBlock x:Name="PermWhere" Style="{StaticResource Meta}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,18,0,0">
-                    <Button x:Name="StatePrimary" Style="{StaticResource PrimaryButton}" Click="OnStatePrimary" Margin="0,0,8,0" />
                     <Button x:Name="StateAgain" Style="{StaticResource GhostButton}" Content="Ask again" Click="OnRefresh" />
                 </StackPanel>
             </StackPanel>

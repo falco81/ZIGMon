@@ -276,6 +276,11 @@ public partial class SettingsWindow : Window
             PlacesText.Text = kept == 0 ? "No window positions are kept yet."
                 : kept == 1 ? "1 window remembers where it was." : kept + " windows remember where they were.";
             ResetPlacesButton.IsEnabled = kept > 0;
+            // the Stream Deck link: registered (for which exe) or why not, and what the last key press asked
+            var link = _app.DeckLink;
+            DeckLinkText.Text = DeckLinkStatus.Registration(link.Wanted, link.Exe);
+            DeckLastText.Text = DeckLinkStatus.Last(link.Last, DateTimeOffset.UtcNow);
+            DeckLastText.Foreground = Ui.Brush(link.Last is { Ok: false } ? Palette.Warn : Palette.TextMuted);
         }
         finally
         {
