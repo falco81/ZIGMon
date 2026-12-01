@@ -238,6 +238,15 @@ a *Time left*, každé zapnuté či vypnuté pro tlačítko nebo pro všechna (*
 velikost času je *Countdown time* ve Velikostech. Plugin odpočítává sám od času, který dal ZIGMon -
 nic se neptá častěji - a překresluje tlačítko jednou za sekundu, jen dokud odpočet běží.
 
+*(po ZIGMonu 5.63)* Odpočítává i světlo, které pravidlo pohybového čidla vypne, až čidlo samo
+přestane hlásit pohyb („occupancy = 0 -> off“): ZIGMon zná dobu držení čidla - od čidla, pokud ji
+hlásí (`keep_time` apod.), jinak naučenou z toho, jak se chová - a pošle, kdy by mělo čidlo po
+posledním pohybu přestat hlásit, plus vlastní čekání pravidla. Rámeček ubývá stejně a čas říká, že
+jde o odhad: **≈0:42**. Nový pohyb ho znovu naplní. Když se čidlo opozdí (někdo se pořád hýbe),
+tlačítko se vrátí k přesýpacím hodinám. Držené světlo, jehož pravidlo nemá vlastní čekání, má jen
+přesýpací hodiny (žádné „0:00“, které se nehýbe). Řádek pravidla na dashboardu říká, co je známo:
+„clears after 60 s, from the sensor“ nebo „clears after ~58 s, learned“.
+
 ### Dlouhý stisk: zapnout na N minut (1.3.6, ZIGMon 5.59.4)
 
 Tlačítko Control zásuvky nebo světla může mít **Long press: on for N minutes** (výchozí vypnuto;

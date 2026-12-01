@@ -448,6 +448,32 @@ They are computed from what ZIGMon holds in memory when the state is made; a cou
 moving or ending is a change of state like any other (the long poll wakes). `off_at` is untouched
 (section 8): it stays the deck timer's own.
 
+*(after 5.63, additive)* `off_by: "sensor"` is an **estimate**: a rule that switches it off when
+its motion sensors clear by themselves (occupancy 1 now, the rule true at 0; in AND with sides
+already true, or the later of two PIRs). `off_due` = the sensor's last sign of motion + its
+hold time + the rule's "must hold" and "then wait"; `off_total` = hold + those (the frame is full
+at the last motion); new motion moves it on. A sign of motion is occupancy going to 1, or occupancy 1
+said again with nothing else in the sensor's state changed (linkquality and the like aside) - not
+Zigbee2MQTT publishing the whole state again for an illuminance or battery change. While somebody
+keeps moving and the sensor does not say so, the estimate runs out and the key is held (never a
+"0:00") until the sensor clears or says occupancy again. It comes with `off_est: true` and `off_held_wait`
+(s, the rule's own wait): once `off_due` has passed and the switch is still on (the sensor late), a
+plugin that knows `off_est` shows it as held for `off_held_wait`. The hold time is the sensor's own
+when its state reports it (`keep_time`, `pir_time`, `occupancy_timeout`, `fading_time`, ...; "0"
+is unknown), else learned by ZIGMon (the time from the last sign of motion to the occupancy=0
+after it - never shorter than the hold, longer when the sensor renewed it silently - so from the
+low end: the median of the shortest group of at least three that agree among the last twenty,
+under 5 s left out). Not known: `off_held` as before - also for a rule with no wait (`off_held_wait: 0`;
+the plugin then draws the hourglass without a time). Never a countdown with `off_total` < 1 or an
+`off_due` already past. A plugin 1.3.6 reads `off_due`/`off_total` alone: the same countdown,
+without the "≈", and nothing once it has run out. When the sensor has cleared and its rule's
+"then wait" runs (`off_by: "rule"`), `off_total` counts from the sensor's last motion, so the
+frame goes on draining rather than starting full.
+
+```json
+"attrs": {"off_due": 1795875978, "off_total": 75, "off_by": "sensor", "off_est": true, "off_held_wait": 15}
+```
+
 ```json
 "state": {"on": true, "value": 9.0, "value_text": "9 W",
           "attrs": {"power": 9.0, "off_due": 1795875978, "off_total": 15, "off_by": "rule"}, ...}

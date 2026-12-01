@@ -29178,6 +29178,209 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             return True
         return not self.rule_window_active(r, now=at)
 
+    # -- (after 5.63) a motion sensor's own hold: when its occupancy clears by itself --------------
+    # A PIR says occupancy=1 on motion and occupancy=0 by itself a while after the last one (its
+    # "keep time": 30, 60, 120 s...; new motion starts it again). An "occupancy = 0 -> off" rule with
+    # no "then wait" has nothing else deciding when the light goes off, so ZIGMon knows that time:
+    # from the device when it says it, else learned from what it does (the time from its last
+    # occupancy=1 report to the occupancy=0 that follows), always - a few dict operations a report,
+    # written down with the ten-second beat when a new sample came.
+    # read from what the device itself reports (its state), by name - no model is written in here;
+    # "0" or nothing is not known (and the learning goes on)
+    PIR_HOLD_KEYS = ('keep_time', 'pir_time', 'occupancy_timeout', 'fading_time', 'motion_timeout',
+                     'presence_timeout', 'occupancy_time', 'hold_time', 'motion_keep_time')
+    PIR_SAMPLES = 20              # the last twenty samples a sensor
+    PIR_SAMPLE_MIN_S, PIR_SAMPLE_MAX_S = 5.0, 3600.0
+    # what changes in every message or says nothing of the room: not a reason for Zigbee2MQTT to
+    # have published the sensor's state again
+    PIR_NOISE_KEYS = frozenset(('occupancy', 'linkquality', 'last_seen', 'elapsed', 'device', 'update',
+                                'update_available'))
+
+    def _pir_map(self):
+        got = self.__dict__.get('_pir')
+        if got is None:
+            got = self.__dict__.setdefault('_pir', {})
+        return got
+
+    def _pir_heard(self, device_id, clean, before, t):
+        """One report with occupancy in it (live, not the broker's retained copy): a few dict
+        operations. While somebody moves the sensor keeps occupancy 1 and starts its hold again
+        inside itself; it may or may not say so. So `on` is the last EVIDENCE of motion:
+          - occupancy going 0 -> 1, or
+          - occupancy 1 said again with nothing else in the state changed (the sensor sending its
+            occupancy once more - besides linkquality and the like, which change in every message);
+        a message with occupancy 1 in which something else changed (illuminance, battery, voltage...)
+        is Zigbee2MQTT publishing the whole state again for that, and is no motion.
+        occupancy 0 after a 1: a sample of the hold - from the last evidence, so a long stay the
+        sensor did not report makes it longer, never shorter (see pir_estimate)."""
+        v = numeric((clean or {}).get('occupancy'))
+        if v is None:
+            return
+        before = before or {}
+        pirs = self._pir_map()
+        p = pirs.get(device_id)
+        if p is None:
+            p = pirs[device_id] = {'samples': []}
+        was = numeric(before.get('occupancy'))
+        if v >= 0.5:
+            if was != 1.0:
+                p['on'] = t
+            elif not any(before.get(k) != x for k, x in clean.items()
+                         if k not in self.PIR_NOISE_KEYS and not k.startswith('update')):
+                p['on'] = t
+            return
+        on = p.pop('on', None)
+        if on is None or was != 1.0:
+            return
+        p['last_on'], p['cleared'] = on, t
+        s = t - on
+        if self.PIR_SAMPLE_MIN_S <= s <= self.PIR_SAMPLE_MAX_S:
+            p['samples'] = (list(p.get('samples') or []) + [round(s, 1)])[-self.PIR_SAMPLES:]
+            p['hold'], p['sure'] = self.pir_estimate(p['samples'])
+            self._pir_dirty = True
+
+    @staticmethod
+    def pir_estimate(samples):
+        """(seconds, sure) from the samples, from their LOW end: a sample is the hold plus whatever
+        the sensor renewed without saying so (somebody still moving), never less than the hold - so
+        the median of the shortest group of at least three that agree (within a quarter and 3 s of
+        its shortest): long stays are left out, and a lone short one (a lost report) too.
+        No three agree: the plain median, not sure (not used)."""
+        s = sorted(float(x) for x in samples or [] if isinstance(x, (int, float)) and not isinstance(x, bool))
+        if not s:
+            return None, False
+
+        def median(xs):
+            m = len(xs) // 2
+            return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2.0
+        for i, lo in enumerate(s):
+            group = [x for x in s[i:] if x <= lo * 1.25 + 3.0]
+            if len(group) >= 3:
+                return round(median(group), 1), True
+        return round(median(s), 1), False
+
+    @staticmethod
+    def _pir_seconds(v):
+        """A hold as a device says it: 60, "60", "60s", "2min", "1 m" -> seconds, else None."""
+        if isinstance(v, bool):
+            return None
+        if isinstance(v, (int, float)):
+            n = float(v)
+        else:
+            m = re.match(r'^\s*(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?|m|min|mins|minutes?)?\s*$', str(v or ''), re.I)
+            if not m:
+                return None
+            n = float(m.group(1)) * (60 if (m.group(2) or '').lower().startswith('m') else 1)
+        return n if 1 <= n <= 86400 else None
+
+    def pir_hold(self, device_id):
+        """(seconds, 'device'|'learned') a motion sensor's occupancy stays 1 after its last motion -
+        what the device says (keep_time, occupancy_timeout...), else what was learned (sure only);
+        (None, None) when not known."""
+        payload = (self.live.get(device_id) or {}).get('payload') or {}
+        for k in self.PIR_HOLD_KEYS:
+            if k in payload:
+                s = self._pir_seconds(payload.get(k))
+                if s:
+                    return s, 'device'
+        p = self._pir_map().get(device_id) or {}
+        if p.get('sure') and p.get('hold'):
+            return float(p['hold']), 'learned'
+        return None, None
+
+    def pir_hold_words(self, device_id):
+        """"clears after 60 s, from the sensor" / "clears after ~58 s, learned" for the rule's line on
+        the page; '' when nothing is known."""
+        s, how = self.pir_hold(device_id)
+        if s:
+            return 'clears after %s%s, %s' % ('~' if how == 'learned' else '', human_span(int(round(s))),
+                                              'learned' if how == 'learned' else 'from the sensor')
+        n = len((self._pir_map().get(device_id) or {}).get('samples') or [])
+        return 'learning when it clears (%d of 3)' % n if 0 < n < 3 else ''
+
+    def pir_holds_keep(self):
+        """The learned samples, read back once after a start and written down when a new one came."""
+        if not getattr(self, '_pir_read', False):
+            self._pir_read = True
+            try:
+                got = json.loads(self.store.get_meta('pir_holds') or '{}')
+            except (TypeError, ValueError):
+                got = {}
+            pirs = self._pir_map()
+            for did, samples in (got.items() if isinstance(got, dict) else ()):
+                if not isinstance(samples, list):
+                    continue
+                p = pirs.setdefault(str(did), {'samples': []})
+                if not p.get('samples'):
+                    p['samples'] = [float(x) for x in samples if isinstance(x, (int, float))][-self.PIR_SAMPLES:]
+                    p['hold'], p['sure'] = self.pir_estimate(p['samples'])
+        if not getattr(self, '_pir_dirty', False):
+            return
+        self._pir_dirty = False
+        try:
+            self.store.set_meta('pir_holds', json.dumps({k: list(v.get('samples') or [])
+                                                         for k, v in list(self._pir_map().items())
+                                                         if v.get('samples')}), deferred=True)
+        except Exception as e:                               # noqa: BLE001
+            log('the motion sensors\' hold times could not be written down: %s' % e, 'debug')
+
+    @staticmethod
+    def _rule_sides(r):
+        """A rule's condition as [(device, key, op, value, how it joins what came before)]."""
+        out = [(r.get('device'), r.get('key'), r.get('op'), r.get('value'), None)]
+        if r.get('device2') and r.get('key2'):
+            out.append((r['device2'], r['key2'], r.get('op2'), r.get('value2'), r.get('combine') or 'and'))
+        if r.get('device3') and r.get('key3'):
+            out.append((r['device3'], r['key3'], r.get('op3'), r.get('value3'), r.get('combine3') or 'and'))
+        return out
+
+    def _pir_clear_forecast(self, r, now):
+        """When a rule's condition comes true by its motion sensors clearing by themselves:
+        (at, anchor) - `at` the predicted moment, `anchor` the last motion of the sensor that decides
+        it - or None. Each side: true now -> now; occupancy 1 now, true at 0, hold and last motion
+        known -> last motion + hold; else unknown. AND: the latest (unknown -> None), OR: the earliest."""
+        got = None
+        for i, (dev, key, op, value, comb) in enumerate(self._rule_sides(r)):
+            cur = self.latest_value(dev, key)
+            if cur is not None and i == 0:
+                cur = self._effective_reading(r, cur)
+            side = None
+            if cur is not None and self._rule_holds(op, cur, value):
+                side = (now, None)
+            elif key == 'occupancy' and cur is not None and cur >= 0.5 and self._rule_holds(op, 0.0, value):
+                hold, _how = self.pir_hold(dev)
+                anchor = (self._pir_map().get(dev) or {}).get('on')
+                if hold and anchor is not None:
+                    side = (float(anchor) + hold, float(anchor))
+            if i == 0:
+                got = side
+            elif comb == 'or':
+                got = side if got is None else got if side is None else min(got, side, key=lambda x: x[0])
+            else:
+                got = None if got is None or side is None else max(got, side, key=lambda x: x[0])
+        if got is None or got[1] is None:
+            return None
+        return got
+
+    def _pir_wait_anchor(self, r, waiting):
+        """A "then wait" started by a motion sensor clearing by itself (its hold known): that sensor's
+        last motion, so the key's frame goes on draining from there rather than starting full again."""
+        best = None
+        for dev, key, _op, _value, _comb in self._rule_sides(r):
+            if key != 'occupancy':
+                continue
+            p = self._pir_map().get(dev) or {}
+            if p.get('cleared') is None or p.get('last_on') is None or 'on' in p:
+                continue
+            if abs(float(waiting.get('at') or 0) - float(p['cleared'])) > 3:
+                continue
+            if not self.pir_hold(dev)[0]:
+                continue
+            # of two in AND, the one that cleared last started the wait
+            if best is None or float(p['cleared']) >= best[0]:
+                best = (float(p['cleared']), float(p['last_on']))
+        return None if best is None else best[1]
+
     def switch_off_forecast(self, now=None):
         """(5.63) {switch key (_for_key): forecast} for every socket and Zigbee switch that will go
         off by itself, from what is already in memory - no timer, thread or poll of its own:
@@ -29185,7 +29388,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
               "then wait" (or its "must hold") running towards "off", ZIGMon's own "on for N" (a
               scene's, a schedule's, a button's, a rule's, a Stream Deck timer), or the socket's
               own auto-off as its last status said it (a Shelly's timer_started_at + timer_duration);
-              of several, the earliest;
+              (after 5.63) 'sensor': an estimate - a rule whose condition comes true when its motion
+              sensors clear by themselves (last motion + the sensor's hold time, see pir_hold) and
+              its own wait, with 'wait' (s) for once the estimate has run out; of several, the earliest;
           {'held': True, 'wait': s} - no countdown, but a rule that switches it off is armed and its
               condition is not true yet (somebody is still there): it stays on at least `wait`
               seconds after the condition comes true (the shortest of such rules' waits).
@@ -29195,12 +29400,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         out = {}
         held_keys = {}
 
-        def put(key, at, total, by):
-            if at <= now:
+        def put(key, at, total, by, wait=None):
+            # never a countdown already over, nor one of no length: a key would hold "0:00" for good
+            if at <= now + 0.5:
                 return
             was = out.get(key)
             if was is None or at < was['at']:
                 out[key] = {'at': at, 'total': max(1.0, float(total or 0)), 'by': by}
+                if wait is not None:          # 'sensor': an estimate - held for `wait` once it runs out
+                    out[key]['wait'] = int(wait)
 
         try:
             holds = self.manual_holds()
@@ -29245,6 +29453,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                     total = after_s or (due - float(waiting.get('at') or now))
                     if self._rule_blocked_at(r, rt, due):
                         continue
+                    # a wait a motion sensor's own clearing started: the frame counts from its last motion
+                    anchor = self._pir_wait_anchor(r, waiting)
+                    if anchor is not None and 0 < due - anchor <= 2 * (total + 300):
+                        total = max(total, due - anchor)
                 elif for_s and rt.get('holds') is True and rt.get('since') is not None \
                         and rt.get('for_fired') != rt['since']:
                     acts = float(rt['since']) + for_s
@@ -29257,6 +29469,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                     continue
                 if rt.get('holds') is True or self._rule_holds_now(r):
                     continue                 # true, and acted on already (or held back): nothing to wait for
+                # (after 5.63) its motion sensors clear by themselves: when, from their hold time
+                clear = self._pir_clear_forecast(r, now)
+                if clear is not None and clear[0] + for_s + after_s > now + 0.5:
+                    due = clear[0] + for_s + after_s
+                    if self._rule_blocked_at(r, rt, due):
+                        continue
+                    for t in targets:
+                        put(self._for_key(t), due, due - clear[1], 'sensor', wait=after_s + for_s)
+                    continue
                 for t in targets:
                     k = self._for_key(t)
                     held_keys[k] = min(held_keys.get(k, after_s + for_s), after_s + for_s)
@@ -29271,11 +29492,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     @staticmethod
     def _deck_off_attrs(fc):
         """A forecast as a key's state says it (each only while it applies): off_due (epoch s),
-        off_total (s), off_by ('rule', 'timer', 'device') - or off_held: true with off_held_wait (s)."""
+        off_total (s), off_by ('rule', 'timer', 'device', 'sensor' - with off_est: true and
+        off_held_wait) - or off_held: true with off_held_wait (s)."""
         if not fc:
             return {}
         if 'at' in fc:
-            return {'off_due': int(math.ceil(fc['at'])), 'off_total': int(math.ceil(fc['total'])), 'off_by': fc['by']}
+            out = {'off_due': int(math.ceil(fc['at'])), 'off_total': max(1, int(math.ceil(fc['total']))),
+                   'off_by': fc['by']}
+            if fc['by'] == 'sensor':
+                # an estimate (the sensor's hold time): said so, and how long it stays on once the
+                # sensor clears, for when the estimate runs out first (a plugin 1.3.6 reads off_due alone)
+                out.update(off_est=True, off_held_wait=int(fc.get('wait') or 0))
+            return out
         return {'off_held': True, 'off_held_wait': int(fc.get('wait') or 0)}
 
     @staticmethod
@@ -30854,6 +31082,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         before = entry.get('payload') or {}
         entry['payload'] = merged
         entry['ts'] = heard_at or now
+        if 'occupancy' in clean and not getattr(self, '_retained_msg', False):
+            try:
+                self._pir_heard(device_id, clean, before, time.time())
+            except Exception as e:                       # noqa: BLE001
+                log('%s: its occupancy: %s' % (name, e), 'debug')
         # after the report is in the house's memory: the heating reads it there
         self._heat_watch(device_id, payload, before)
         try:
@@ -42071,6 +42304,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if time.time() - last_windows >= 10:
                 last_windows = time.time()
                 self._beat_step('the rule windows', self.check_rule_windows)
+                self._beat_step('the motion sensors\' hold times', self.pir_holds_keep)
                 self._beat_step('the GIL switch', apply_gil_switch)   # a setting saved since
             try:
                 # a gated "for N s" rule may ask the Wi-Fi first; that wait
@@ -64108,7 +64342,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                                                                .get('due', 0) - time.time())))
                                  if r['id'] in self.rule_waiting else None,
                                  # (5.63) its "on" paused: switched off by hand, it waits for the next trigger
-                                 'paused_by_hand': self.rule_paused_by_hand(r['id'])})
+                                 'paused_by_hand': self.rule_paused_by_hand(r['id']),
+                                 # (after 5.63) its motion sensor's hold: "clears after ~1 min (learned)"
+                                 'sensor_clears': self.pir_hold_words(r['device'])
+                                 if r.get('key') == 'occupancy' else ''})
                       for r in self.rules()],
             'rule_ops': RULE_OPS,
             # what is on trial, so the editors can mark it: {section: {id: file}}

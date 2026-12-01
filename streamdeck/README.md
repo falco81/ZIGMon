@@ -237,6 +237,15 @@ key (**Use for every key**); the time's size is *Countdown time* under Sizes. Th
 by itself from the time ZIGMon gave - nothing is asked more often - and redraws the key once a
 second only while a countdown runs.
 
+*(after ZIGMon 5.63)* A light a motion sensor's rule switches off as the sensor clears by itself
+("occupancy = 0 -> off") counts down too: ZIGMon knows the sensor's hold time - from the sensor
+when it reports it (`keep_time` and the like), else learned from what it does - and sends when it
+should clear after the last motion, plus the rule's own wait. The frame drains the same way and
+the time says it is an estimate: **≈0:42**. New motion starts it full again. If the sensor is
+late (somebody still moving), the key goes back to the hourglass. A held light whose rule has no
+wait of its own shows the hourglass alone (no "0:00" that never moves). The dashboard's rule line
+says what is known: "clears after 60 s, from the sensor" or "clears after ~58 s, learned".
+
 ### Long press: on for N minutes (1.3.6, ZIGMon 5.59.4)
 
 A Control key on a socket or light may have **Long press: on for N minutes** (off as it comes;

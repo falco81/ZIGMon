@@ -10,6 +10,12 @@
  *  - the time: "0:12" on that tab (and the hourglass's wait, "0:15", while held).
  * Each of the two may be switched off per key (or for every key); with both off nothing changes.
  * The plugin counts down by itself from off_due - ZIGMon sends nothing more until it changes.
+ *
+ * (after ZIGMon 5.63) off_by "sensor" with off_est: an estimate - a rule that switches it off when
+ * its motion sensor clears by itself, from the sensor's hold time (as it says it, or as ZIGMon
+ * learned it) after its last motion: the same frame, the time as "≈0:42"; once the estimate has run
+ * out (the sensor late, somebody still there) it is "held" with off_held_wait. A held light with no
+ * wait of its own (0) shows the hourglass alone, never a "0:00" that does not move.
  */
 import { colourOf, P, X } from "./palette.js";
 import { countdown } from "./kinds.js";
@@ -17,7 +23,7 @@ import { esc, icon, n, roleAttr } from "./svg.js";
 import type { ItemState } from "./protocol.js";
 
 /** What a key's state says of its way to off; null when nothing (or the switch is not on). */
-export type Countdown = { due: number; total: number; by: string } | { held: true; wait: number };
+export type Countdown = { due: number; total: number; by: string; est?: boolean } | { held: true; wait: number };
 
 /** The two parts the user may switch off: the frame and the time. */
 export interface CountdownShow {
@@ -57,10 +63,14 @@ export function countdownOf(st: Pick<ItemState, "on" | "attrs"> | null | undefin
   if (!st || st.on !== true) return null;
   const a = st.attrs ?? {};
   const due = num(a.off_due);
+  const est = a.off_est === true;
   if (due !== null) {
-    if (due <= now) return null;
-    const total = Math.max(1, num(a.off_total) ?? due - now);
-    return { due, total, by: typeof a.off_by === "string" ? a.off_by : "" };
+    // an estimate run out: still on, so held - for its rule's own wait once the sensor clears
+    if (due <= now) return est ? { held: true, wait: Math.max(0, num(a.off_held_wait) ?? 0) } : null;
+    // (a total of nothing, from any ZIGMon: what is left, so the frame drains rather than stays full)
+    const t = num(a.off_total);
+    const total = Math.max(1, t !== null && t > 0 ? t : due - now);
+    return est ? { due, total, by: typeof a.off_by === "string" ? a.off_by : "", est: true } : { due, total, by: typeof a.off_by === "string" ? a.off_by : "" };
   }
   if (a.off_held === true) return { held: true, wait: Math.max(0, num(a.off_held_wait) ?? 0) };
   return null;
@@ -72,9 +82,11 @@ export function frameFraction(cd: Countdown, now: number): number {
   return Math.max(0, Math.min(1, (cd.due - now) / cd.total));
 }
 
-/** "0:12", "4:05", "1:02:03" - what is left; a held light's own wait the same way. */
+/** "0:12", "4:05", "1:02:03" - what is left ("≈0:42" when it is an estimate); a held light's own
+ * wait the same way - none when it has none (it goes off as the sensor clears: a "0:00" would never move). */
 export function countdownText(cd: Countdown, now: number): string {
-  return countdown("held" in cd ? cd.wait : cd.due - now);
+  if ("held" in cd) return cd.wait > 0 ? countdown(cd.wait) : "";
+  return (cd.est ? "≈" : "") + countdown(cd.due - now);
 }
 
 /** The looks drawn on a light ground or filled with the key's colour: the track and tab in dark ink. */
@@ -156,7 +168,7 @@ function tab(cd: Countdown, o: OverlayOpts, ink: string, light: boolean, filled:
   const size = 11.5 * k;
   const glyph = held ? 11 * k : 0;
   // the words' width in Segoe UI semibold digits (tabular: every digit alike), the colon narrower
-  const tw = [...words].reduce((w, ch) => w + (ch === ":" ? 0.3 : 0.56) * size, 0);
+  const tw = [...words].reduce((w, ch) => w + (ch === ":" ? 0.3 : ch === "≈" ? 0.5 : 0.56) * size, 0);
   const pad = 7, gap = held && words ? 3 : 0;
   const w = Math.max(held && !words ? 22 : 34, pad * 2 + glyph + gap + tw);
   // 14 px at 100 %: inside the 14 px margin every look keeps at its top
