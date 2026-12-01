@@ -1,9 +1,60 @@
 import { iconMarkup } from "./icons.js";
-import { FONT } from "./palette.js";
+import { FONT, P } from "./palette.js";
+
+/**
+ * (1.3.6) A small unit after a number: "4.3" + UNIT_MARK + "W" is drawn as "4.3" and then a smaller, grey
+ * "W" on the same baseline (the watts' "W small, grey"). Every text a key draws goes through text() and
+ * mixLine() here, so a value that carries the mark is drawn so in every look, wherever the look puts it;
+ * textWidth and fit measure it as drawn. Anything that is not SVG takes plainUnit() of it ("4.3 W").
+ */
+export const UNIT_MARK = "\uE0A0";
+/** The unit's size beside a number `size` px big: three quarters in a line of small text (never under 8.5 px, still legible), from there on not under 0.42 (as a reading's unit). */
+export const unitSizeBy = (size: number): number => Math.max(Math.min(size * 0.74, 11), size * 0.42, Math.min(size, 8.5));
+/** The gap before a small unit: a hair, not a space. */
+const unitGap = (size: number): number => Math.max(1, size * 0.07);
+
+/** The text with its small unit said plainly ("4.3 W"), for what is not drawn here. */
+export function plainUnit(t: string): string {
+  return t.includes(UNIT_MARK) ? t.split(UNIT_MARK).join(" ") : t;
+}
+
+/** A text that carries a small unit: what is before it, the unit (to the next space), what follows it ("" mostly); null without. */
+export function splitUnit(t: string): { head: string; unit: string; rest: string } | null {
+  const i = t.indexOf(UNIT_MARK);
+  if (i < 0) return null;
+  const sp = t.indexOf(" ", i);
+  const end = sp < 0 ? t.length : sp;
+  return { head: t.slice(0, i), unit: t.slice(i + 1, end), rest: t.slice(end) };
+}
+
+/** How bright a colour is (0..1); null for one that is not #RRGGBB. */
+function brightness(c: string): number | null {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c);
+  if (!m) return null;
+  return (0.299 * parseInt(m[1]!, 16) + 0.587 * parseInt(m[2]!, 16) + 0.114 * parseInt(m[3]!, 16)) / 255;
+}
+
+/**
+ * The small unit as a tspan after its number, at `size` (the number's): grey beside light words (on the dark
+ * keys), the words' own colour, fainter, beside dark ones (on the paper and lit keys) - muted either way.
+ * It says the role of its words (tests): it is sized with them, by their size row.
+ */
+export function unitTspan(unit: string, size: number, fill: string, role?: TextRole): string {
+  const b = brightness(fill);
+  const paint = b === null || b < 0.3 ? `fill="${fill}" fill-opacity="0.62"` : b < 0.45 ? `fill="${fill}" fill-opacity="0.85"` : `fill="${P.dim}"`;
+  return `<tspan dx="${n(unitGap(size))}" font-size="${n(unitSizeBy(size))}" ${paint}${roleAttr(role)}>${esc(unit)}</tspan>`;
+}
+
+/** Text content, its small unit (if it carries one) a tspan of its own. */
+function content(t: string, size: number, fill: string, role?: TextRole): string {
+  const u = splitUnit(t);
+  return u ? esc(u.head) + (u.unit ? unitTspan(u.unit, size, fill, role) : "") + content(u.rest, size, fill, role) : esc(t);
+}
 
 /** Escapes text for SVG/XML text and attribute values. Everything from the server goes through it. */
 export function esc(v: unknown): string {
   return String(v ?? "")
+    .split(UNIT_MARK).join(" ")
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufffe\uffff]/g, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -25,7 +76,15 @@ const WIDE = new Set([..."mwMW@%"]);
 /** Roughly how wide text is in Segoe UI / Inter, in px. Good enough to keep text inside a key. */
 export function textWidth(text: string, size: number, weight = 600): number {
   let w = 0;
+  // (1.3.6) after a unit mark: the small unit, at its size, after its gap
+  let k = 1;
   for (const ch of text) {
+    if (ch === UNIT_MARK) {
+      k = unitSizeBy(size) / size;
+      w += unitGap(size) / size;
+      continue;
+    }
+    if (ch === " ") k = 1;
     const base = ch.normalize("NFD")[0] ?? ch;
     let c: number;
     if (NARROW.has(base)) c = 0.27;
@@ -35,7 +94,7 @@ export function textWidth(text: string, size: number, weight = 600): number {
     else if (/[0-9]/.test(base)) c = 0.6;
     else if (/[a-z]/.test(base)) c = 0.55;
     else c = 0.62;
-    w += c;
+    w += c * k;
   }
   return w * size * (weight >= 650 ? 1.06 : weight >= 550 ? 1.02 : 1);
 }
@@ -43,6 +102,9 @@ export function textWidth(text: string, size: number, weight = 600): number {
 /** Text cut with an ellipsis to fit maxWidth. */
 export function fit(text: string, size: number, maxWidth: number, weight = 600): string {
   if (textWidth(text, size, weight) <= maxWidth) return text;
+  // (1.3.6) a number and its small unit: the number alone where both do not fit - never a number cut short before its unit
+  const u = splitUnit(text);
+  if (u) return fit(u.head + u.rest, size, maxWidth, weight);
   const chars = [...text];
   while (chars.length > 1 && textWidth(chars.join("") + "…", size, weight) > maxWidth) chars.pop();
   return chars.join("").trimEnd() + "…";
@@ -232,7 +294,7 @@ export function mixLine(x: number, y: number, parts: Part[], cands: number[], ma
   }
   if (words.length === 1) words[0] = fit(words[0]!, z[0]!, maxWidth, weight);
   const head = text(x, y, words[0]!, { ...o, size: z[0]!, role: ps[0]![1] });
-  const tail = words.slice(1).map((w, i) => `<tspan font-size="${n(z[i + 1]!)}"${roleAttr(ps[i + 1]![1])}>${esc(w)}</tspan>`).join("");
+  const tail = words.slice(1).map((w, i) => `<tspan font-size="${n(z[i + 1]!)}"${roleAttr(ps[i + 1]![1])}>${content(w, z[i + 1]!, o.fill, ps[i + 1]![1])}</tspan>`).join("");
   return { svg: tail ? head.slice(0, -7) + tail + "</text>" : head, size: z[0]! };
 }
 
@@ -253,13 +315,13 @@ export interface TextOpts {
   spacing?: number;
 }
 
-export function text(x: number, y: number, content: string, o: TextOpts): string {
+export function text(x: number, y: number, body: string, o: TextOpts): string {
   return `<text x="${n(x)}" y="${n(y)}" font-family="${esc(o.family ?? FONT)}" font-size="${n(o.size)}" font-weight="${o.weight ?? 600}" fill="${o.fill}"`
     + (o.anchor && o.anchor !== "start" ? ` text-anchor="${o.anchor}"` : "")
     + (o.opacity !== undefined ? ` fill-opacity="${n(o.opacity)}"` : "")
     + (o.spacing ? ` letter-spacing="${n(o.spacing)}"` : "")
     + roleAttr(o.role)
-    + `>${esc(content)}</text>`;
+    + `>${content(body, o.size, o.fill, o.role)}</text>`;
 }
 
 /** A 24x24 stroke icon placed at x,y with the given size. */

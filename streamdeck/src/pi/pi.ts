@@ -10,6 +10,7 @@ import { ACCENTS, colourOf, P } from "../core/palette.js";
 import { DEBOUNCE_DEFAULT, DEBOUNCE_MAX, DEBOUNCE_MIN } from "../core/hold.js";
 import { BUSY_COLOUR, lookFor, readingAccent } from "../core/render.js";
 import { glyphSection, sceneShowSection, type GlyphPickerState } from "./icon-picker.js";
+import { chipValue, longMinutesOf } from "./pi-values.js";
 import { THEMES } from "../core/themes.js";
 import { APP_TOPIC_CHOOSABLE, APP_TOPIC_WORDS, APP_TOPICS, APP_TV_KINDS, opensApp, topicFor } from "../core/deckapp.js";
 import { cleanRecipient, FIXED_ITEM, isExtraKind, isHouseKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type ExtraKind, type NewKind } from "../core/kinds.js";
@@ -932,7 +933,6 @@ function builderCard(): HTMLElement {
 
 // ------------------------------------------------------------------ per-action options
 
-const NUMERIC = new Set(["span", "step", "decimals", "minutes", "muteMinutes", "lightBright", "lightKelvin"]);
 
 /** (1.3.3) What a light can do, as the Light key's choices need it: brightness, white, colour, its modes. */
 function lightAttrsPi(it: PiItem | null | undefined) {
@@ -967,7 +967,7 @@ function chips(label: string, options: [string, string, string?][], current: str
   for (const [v, word, iconName] of options) {
     const c = h("button", "chip" + (current === v ? " on" : ""), [iconName ? ic(iconName, "sm") : null, word]);
     c.type = "button";
-    c.addEventListener("click", () => saveSettings({ [key]: NUMERIC.has(key) ? Number(v) : v }));
+    c.addEventListener("click", () => saveSettings({ [key]: chipValue(key, v) }));
     wrap.append(c);
   }
   return [h("label", "f", [label]), wrap];
@@ -2293,8 +2293,10 @@ function byHandSwitch(): HTMLElement {
 
 /** (1.3.6) Long press: on for N minutes - ZIGMon's timer, kept by ZIGMon (it runs on while this PC sleeps). */
 function longPressSwitch(): HTMLElement[] {
-  const on = typeof settings.longMinutes === "number";
-  const m = on ? (settings.longMinutes as number) : 30;
+  // (a chip's minutes are saved as a number now; one saved as a word by 1.3.6 still counts as on)
+  const lm = longMinutesOf(settings);
+  const on = lm !== null;
+  const m = lm ?? 30;
   const s = h("div", "switch hold longpress" + (on ? " on" : ""), [
     h("span", "hl", [h("span", "hand", [ic("stopwatch")]), h("span", "", [h("b", "", ["Long press: on for " + minutesLabel(m)]), h("span", "muted small", [
       "Hold the key ¾ s: on now, and ZIGMon switches it off after the minutes - even while this PC sleeps. Hold again while it runs: the timer stops, the switch stays on. A short press does what it always did"])])]),

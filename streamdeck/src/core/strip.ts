@@ -7,7 +7,7 @@ import { P } from "./palette.js";
 import {
   blindsArt, fmtTemp, lookFor, seriesFace, sparkline, type BlindsModel, type ControlModel, type DimmerModel, type ReadingModel, type ThermoModel,
 } from "./render.js";
-import { arcPath, dataUri, ek, icon, n, rect, svgDoc, text, type TextRole } from "./svg.js";
+import { arcPath, dataUri, ek, icon, n, plainUnit, rect, svgDoc, text, type TextRole } from "./svg.js";
 import { keyGlyph } from "./glyphs.js";
 import { graph, type Info } from "./themes.js";
 
@@ -62,7 +62,9 @@ export function holdArt(w: number, h: number, p: number, colour: string): string
   return dataUri(svgDoc(w, h, s));
 }
 
-export function controlFeedback(m: ControlModel, mainFraction: number | null, mainText: string, hint = "", accent?: string, offAccent?: string): Feedback {
+export function controlFeedback(m0: ControlModel, mainFraction: number | null, mainText: string, hint = "", accent?: string, offAccent?: string): Feedback {
+  // (1.3.6) the strip's words are plain text, drawn by Stream Deck: the watts' small unit said as "4.3 W"
+  const m = { ...m0, valueText: plainUnit(m0.valueText) };
   const l0 = lookFor(m.kind, m.icon, m.on);
   const look = { ...l0, accent: accent ?? l0.accent };
   const active = m.on === true && m.online;

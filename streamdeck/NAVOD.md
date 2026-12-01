@@ -217,7 +217,8 @@ uprostřed watty a stav ukazuje rámeček), nebo *Hidden* (nic o stavu). Tlačí
 Všechna tlačítka, která ukazují watty - Control zásuvky či světla, Reading příkonu, Computed
 příkonu, celkový příkon scény, House power - je říkají stejně, podle volby **Watts**: *Decimals* -
 Auto (jedno desetinné místo pod 10 W, nad tím žádné: 4.2 W, 87 W, 262 W; nikdy „0.0“), None (4 W)
-nebo One (4.2 W, 87.4 W); *Unit* - W menší a šedé (výchozí), W stejně velké, nebo skryté;
+nebo One (4.2 W, 87.4 W); *Unit* - W menší a šedé hned za číslem (výchozí; v každém vzhledu a kdekoli
+tlačítko číslo ukazuje - vedle On / Off i velké při skrytém stavu), W stejně velké, nebo skryté;
 *Kilowatts* - od 1000 W (1.23 kW, 12.3 kW; výchozí) nebo vždy W (1234 W). Každá volba je „As every
 key“, dokud si tlačítko nevybere vlastní; **Use for every key** udělá z volby tohoto tlačítka volbu
 všech. Číslo, které se nevejde, se zmenší jako každá hodnota.

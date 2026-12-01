@@ -159,6 +159,8 @@ describe("looks", () => {
     let compared = 0;
     for (const c of got) {
       // a label was the Reading's alone in 1.0 (its inspector had no such field elsewhere)
+      // (1.3.6 fix: control/Lampa - a socket whose words say "42 W" - draws its watts with the small grey W of
+      // every key since; its twelve hashes were taken anew, nothing else changed)
       if (c.name.endsWith("/2") && !c.name.startsWith("reading/")) continue;
       assert.equal(c.hash, want[c.name], c.name);
       compared++;
@@ -174,11 +176,11 @@ describe("looks", () => {
       const none = key("control", it, { theme: t.id, label: "Distinct label", showName: false }).s.svg;
       assert.ok(!none.includes("Distinct"), t.id + ": the name hidden");
       const iconOnly = key("control", it, { theme: t.id, label: "Distinct label", ...Object.fromEntries(INFO_KEYS.map((k) => [k, k === "showIcon"])) }).s.svg;
-      assert.ok(!/Distinct|Obývák|42 W|>On</.test(iconOnly), t.id + ": icon only: " + iconOnly.slice(0, 200));
+      assert.ok(!/Distinct|Obývák|42( |<tspan[^>]*>)W|>On</.test(iconOnly), t.id + ": icon only: " + iconOnly.slice(0, 200));
       assert.ok(iconOnly.includes("<g transform"), t.id + ": the icon is there");
     }
     const noRoom = key("control", it, { showRoom: false, showDetail: false }).s.svg;
-    assert.ok(!noRoom.includes("Obývák") && !noRoom.includes("42 W"));
+    assert.ok(!noRoom.includes("Obývák") && !/42( |<tspan[^>]*>)W/.test(noRoom));
   });
 
   it("the accent is one of ours, by name", () => {
@@ -280,7 +282,7 @@ describe("the clear looks (1.2)", () => {
       }
       const lamp = key("control", variant("Lampa", "on"), { theme: t }).s.svg;
       assert.ok(texts(lamp).some((x) => x.toLowerCase() === "on") && texts(lamp).includes("Lampa obývák"), t + ": the state and the name");
-      assert.ok(!lamp.includes("42 W") && !lamp.includes("Obývák<"), t + ": no power, no room - only the essentials");
+      assert.ok(!/42( |<tspan[^>]*>)W/.test(lamp) && !lamp.includes("Obývák<"), t + ": no power, no room - only the essentials");
     }
   });
 
@@ -383,7 +385,7 @@ describe("the twenty more looks (1.3)", () => {
       }
       const lamp = key("control", variant("Lampa", "on"), { theme: t }).s.svg;
       assert.ok(texts(lamp).some((x) => x.toLowerCase() === "on") && texts(lamp).includes("Lampa obývák"), t + ": the state and the name");
-      assert.ok(!lamp.includes("42 W") && !lamp.includes("Obývák<"), t + ": no power, no room - only the essentials");
+      assert.ok(!/42( |<tspan[^>]*>)W/.test(lamp) && !lamp.includes("Obývák<"), t + ": no power, no room - only the essentials");
     }
   });
 
@@ -782,7 +784,7 @@ describe("the eighteen name-first looks (1.3)", () => {
 
   it("the name is the big readable text, and the status is there with it", () => {
     const want: [ActionKind, string, RegExp[]][] = [
-      ["control", "Lampa", [/^On$/, /^42 W$/]],
+      ["control", "Lampa", [/^On$/, /^42 ?W$/]],
       ["dimmer", "zb:0xb2:light", [/^On$/, /^70 ?%$/]],
       ["thermostat", "zb:0xc3:trv", [/^20\.4°C$/]],
       ["reading", "read:0xe5:temperature", [/^7\.3°C$/]],
@@ -840,7 +842,7 @@ describe("the eighteen name-first looks (1.3)", () => {
       assert.ok(!key("control", it, { theme: t, showName: false, showRoom: false }).s.svg.includes("Lampa"), t + ": name off");
       assert.ok(texts(key("control", it, { theme: t, showName: false }).s.svg).includes("Obývák"), t + ": the room instead");
       assert.ok(!texts(key("control", it, { theme: t, showState: false, showDetail: false }).s.svg).some((x) => x.toLowerCase() === "on"), t + ": state off");
-      assert.ok(!key("control", it, { theme: t, showDetail: false }).s.svg.includes("42 W"), t + ": detail off");
+      assert.ok(!key("control", it, { theme: t, showDetail: false }).s.svg.replace(/<tspan[^>]*>/g, " ").includes("42 W"), t + ": detail off");
       assert.ok(!key("control", it, { theme: t, showIcon: false }).s.svg.includes("<g transform"), t + ": icon off");
       const th = roomItem({});
       const thermo = key("thermostat", th, { theme: t }).s.svg;

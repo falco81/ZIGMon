@@ -38,7 +38,7 @@ import { isHouseKind, type HouseKind } from "./kinds.js";
 import { dialLevel, dialTarget, dialWords, hexOfHue, isAssumed, LIGHT_PRESSES, lightPressCommand, nextDial, type LightDial, type LightPress } from "./light.js";
 import { DoublePress, isUnlock, lockFace, unlockGranted } from "./lockkey.js";
 import { countdownOf, withCountdown, type Countdown, type CountdownShow } from "./countdown.js";
-import { powerStyleOf, saysWatts, wattsParts, wattsText, type PowerStyle } from "./power-format.js";
+import { powerStyleOf, saysWatts, wattsIn, wattsLabel, wattsParts, type PowerStyle } from "./power-format.js";
 
 /** (1.3, ZIGMon 5.59.4) "computed": a value ZIGMon computes over the house, shown as a Reading is (PROTOCOL-CALC.md). */
 export type ActionKind = "control" | "reading" | "thermostat" | "dimmer" | "blinds" | "scene" | "status" | NewKind | "computed" | TvKind;
@@ -686,9 +686,13 @@ export class ActionView implements HubView {
     return powerStyleOf(own, this.hub.powerDefaults?.() ?? null);
   }
 
-  /** (1.3.6) A switch's own watts: its value when ZIGMon says it in watts ("42 W"), else null. */
+  /**
+   * (1.3.6) A switch's own watts: its value when ZIGMon says it in watts ("42 W"), else what its words say
+   * ("4.3 W" with no number beside them); null for anything that is not watts (a brightness, "on", a temperature).
+   */
   private switchWatts(st: ItemState): number | null {
-    return st.value !== null && Number.isFinite(st.value) && saysWatts(st.valueText) ? st.value : null;
+    if (!saysWatts(st.valueText)) return null;
+    return st.value !== null && Number.isFinite(st.value) ? st.value : wattsIn(st.valueText);
   }
 
   /** (1.3.6) A Scene key's state: as chosen, else Run / done - or Hidden for a key whose "Run / done" was switched off. */
@@ -720,13 +724,10 @@ export class ActionView implements HubView {
       m.detail = lf.battery;
       if (lf.state === "jammed") m.alarm = true;
     }
-    // (1.3.6) a socket's or light's watts, said as every key says them
+    // (1.3.6) a socket's or light's watts, said as every key says them - "W small, grey" carries the unit mark
+    // (svg.ts), so every look draws the W small and grey after the number, wherever it puts the value
     const w = this.switchWatts(st);
-    if (w !== null) {
-      m.valueText = wattsText(w, this.powerStyle());
-      const p = wattsParts(w, this.powerStyle());
-      if (p.unit) m.valueUnit = p.unit;
-    }
+    if (w !== null) m.valueText = wattsLabel(w, this.powerStyle());
     // (1.3) a timer running on the switch: its countdown by the state
     const offAt = numOf(st.attrs.off_at);
     // (1.3.6) ...unless the countdown's own time is on the key already
@@ -759,10 +760,12 @@ export class ActionView implements HubView {
     }
     let value: string;
     // (1.3.6) watts - a power reading, or a socket's own - said as every key says them
-    const watts = v !== null && (s.decimals === undefined || s.decimals < 0) && (unit === "W" || (!attr && saysWatts(st.valueText)));
+    // (a socket's words alone, "4.3 W" with no number beside them, are its watts too)
+    const wv = v ?? (!attr && saysWatts(st.valueText) ? wattsIn(st.valueText) : null);
+    const watts = wv !== null && (s.decimals === undefined || s.decimals < 0) && (unit === "W" || (!attr && saysWatts(st.valueText)));
     let wattsUnit: string | null = null;
     if (watts) {
-      const p = wattsParts(v, this.powerStyle());
+      const p = wattsParts(wv, this.powerStyle());
       value = p.value;
       wattsUnit = p.unit;
     } else if (v !== null && s.decimals !== undefined && s.decimals >= 0) value = formatNumber(v, s.decimals);
@@ -799,6 +802,8 @@ export class ActionView implements HubView {
     const m: ReadingModel = {
       label: s.label || it.name, value, unit: showUnit, colour, accent: look.accent, icon: look.icon, trend, history: h, online: this.forced ? true : st.online,
       scale: q, level: v !== null ? readingLevel(v, q) : null,
+      // (1.3.6) watts with "W small, grey": the looks that draw a unit as big as its value draw this one small
+      ...(wattsUnit ? { unitSmall: true } : {}),
     };
     if (!numeric && st.on !== null) m.lit = this.forced ? this.forced === "on" : st.on === true;
     return m;
@@ -1420,7 +1425,7 @@ export class ActionView implements HubView {
         const t = m.trend === "up" ? "↑ rising" : m.trend === "down" ? "↓ falling" : m.trend === "flat" ? "→ steady" : "";
         return {
           // (1.3) the looks draw a computed value as the reading it is
-          ...base, kind: "reading", name: m.label, icon: m.icon, accent: m.accent, active: m.lit ?? m.colour !== m.accent, online: m.online, state: m.value, unit: m.unit,
+          ...base, kind: "reading", name: m.label, icon: m.icon, accent: m.accent, active: m.lit ?? m.colour !== m.accent, online: m.online, state: m.value, unit: m.unit, unitSmall: m.unitSmall === true,
           stateColour: m.colour, detail: m.note ?? t, series: m.history, scale: m.scale ?? null, level: m.level ?? null,
         };
       }
@@ -1467,7 +1472,7 @@ export class ActionView implements HubView {
           const sw = lookFor("switch", "");
           return {
             ...base, name: this.label(it), icon: look.icon, accent: acc ?? (mode === "control" ? sw.accent : look.accent), active: lit, online: true,
-            state: pw ? pw.num : mode === "control" ? (lit ? "On" : "Off") : "\u2009", unit: pw ? pw.unit : "", detail: "", stateColour: pw && pw.num === "—" ? P.dim : null,
+            state: pw ? pw.num : mode === "control" ? (lit ? "On" : "Off") : "\u2009", unit: pw ? pw.unit : "", unitSmall: !!pw?.unit, detail: "", stateColour: pw && pw.num === "—" ? P.dim : null,
           };
         }
         const power = f ? null : this.scenePower();
@@ -1475,7 +1480,7 @@ export class ActionView implements HubView {
         if (power) {
           return {
             ...base, name: this.label(it), icon: look.icon, accent: acc ?? look.accent, active: sceneOn === true, online: true,
-            state: power.num, unit: power.unit, detail: sceneOn === true ? "On" : sceneOn === false ? "Off" : "", stateColour: power.num === "—" ? P.dim : null,
+            state: power.num, unit: power.unit, unitSmall: !!power.unit, detail: sceneOn === true ? "On" : sceneOn === false ? "Off" : "", stateColour: power.num === "—" ? P.dim : null,
           };
         }
         return {

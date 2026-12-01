@@ -12,7 +12,9 @@
  * Other parts of the plugin call formatWatts / wattsParts / wattsText and nothing else.
  */
 
-export const POWER_DECIMALS = ["auto", "none", "one"] as const;
+import { UNIT_MARK } from "./svg.js";
+
+export const POWER_DECIMALS =["auto", "none", "one"] as const;
 export const POWER_UNITS = ["small", "same", "hidden"] as const;
 export const POWER_KWS = ["auto", "never"] as const;
 export type PowerDecimals = (typeof POWER_DECIMALS)[number];
@@ -85,7 +87,31 @@ export function wattsText(w: number | null | undefined, style: PowerStyle = POWE
   return f.unit && style.unit !== "hidden" ? f.num + " " + f.unit : f.num;
 }
 
+/**
+ * The watts as one value a key draws wherever it puts it: with "W small, grey" the number, the unit mark
+ * and the unit (svg.ts draws the unit smaller and grey, right after the number, in every look); with "W
+ * same size" "4.2 W"; hidden, "4.2".
+ */
+export function wattsLabel(w: number | null | undefined, style: PowerStyle = POWER_STYLE_DEFAULT): string {
+  const f = formatWatts(w, style);
+  if (!f.unit || style.unit === "hidden") return f.num;
+  return f.num + (style.unit === "same" ? " " : UNIT_MARK) + f.unit;
+}
+
+const WATTS_RE = /^([-+]?\d[\d.,]*)\s?(k?)W$/;
+
 /** Whether a value text says watts: "42 W", "1.2 kW" (what ZIGMon writes for a socket's or light's power). */
 export function saysWatts(t: string | null | undefined): boolean {
-  return typeof t === "string" && /^[-+]?\d[\d.,]*\s?k?W$/.test(t.trim());
+  return typeof t === "string" && WATTS_RE.test(t.trim());
+}
+
+/** The watts a value text says ("4.3 W" 4.3, "4,3 W" 4.3, "1.2 kW" 1200); null for anything else (a temperature, "on", "47 %"). */
+export function wattsIn(t: string | null | undefined): number | null {
+  const m = typeof t === "string" ? WATTS_RE.exec(t.trim()) : null;
+  if (!m) return null;
+  let num = m[1]!;
+  // "1,234.5" - thousands; "4,3" - a decimal comma
+  num = num.includes(".") ? num.replace(/,/g, "") : num.replace(",", ".");
+  const v = Number(num);
+  return Number.isFinite(v) ? (m[2] ? v * 1000 : v) : null;
 }

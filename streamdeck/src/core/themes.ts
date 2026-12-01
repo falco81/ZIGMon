@@ -8,7 +8,7 @@
 import { colourOf, P, X } from "./palette.js";
 import { seriesScale, type Quantity } from "./scale.js";
 import {
-  arcPath, barEl, ek, element, elemsOn, fit, fitSize, fitSizeK, grow, growAll, smallerThan, icon, iconEl, mixLine, n, nameLines, ONE, pairParts, rect, ringEl, roleAttr, scaled, svgDoc, text, textWidth, withElems,
+  arcPath, barEl, ek, element, elemsOn, fit, fitSize, fitSizeK, grow, growAll, smallerThan, icon, iconEl, mixLine, n, nameLines, ONE, pairParts, rect, ringEl, roleAttr, scaled, svgDoc, text, textWidth, UNIT_MARK, withElems,
   type Box, type ElemScale, type NameFit, type Part, type TextRole, type TextScale,
 } from "./svg.js";
 
@@ -108,6 +108,8 @@ export interface Face {
   active: boolean;
   state: string;
   unit: string;
+  /** (1.3.6) The unit is the watts' "W small, grey": a look that draws its unit as big as the state draws this one small. */
+  unitSmall?: boolean;
   /** A colour the state must have (a reading past its threshold, a status level). */
   stateColour: string | null;
   detail: string;
@@ -230,6 +232,28 @@ function badges(f: Face, info: Info, ink: Ink, y = 13, backdrop = false): string
   const left = backdrop ? x + 26 - 9 - 12.5 : x + 22 - 18;
   const box: Box = backdrop ? { x: left, y: y - 3.5, w: 131.5 - left, h: 25 } : { x: left, y, w: 128 - left, h: 18 };
   return scaled("badges", out, box, { ax: box.x + box.w, ay: box.y });
+}
+
+/**
+ * (1.3.6) The unit after the state, as the looks that draw it in the state's own line have it: as big as
+ * the state ("21.5 °C"), but the watts' "W small, grey" small and grey after the number (svg.ts UNIT_MARK).
+ */
+function unitPart(f: Face): Part {
+  return [f.unit && f.online ? (f.unitSmall ? UNIT_MARK : " ") + f.unit : "", "unit"];
+}
+
+/**
+ * (1.3.6) The watts' "W small, grey" where a look draws the unit in the very colour of the number (white on a
+ * lit gradient, Mono's and LCD's one colour): that colour, fainter - muted as on every other key.
+ */
+function smallFaint(f: Face, fill: string, unitFill: string): string {
+  return f.unitSmall && f.online && unitFill === fill ? ' fill-opacity="0.7"' : "";
+}
+
+/** (1.3.6) Words in capitals - a small unit after a number keeps its own ("kW", not "KW"). */
+function upperWords(t: string): string {
+  const i = t.indexOf(UNIT_MARK);
+  return i < 0 ? t.toUpperCase() : t.slice(0, i).toUpperCase() + t.slice(i);
 }
 
 function stateText(f: Face): string {
@@ -426,7 +450,7 @@ function minimal(f: Face, o: LookOpts): string {
     bottom -= 10;
   }
   if (i.state || (i.detail && f.detail) || (i.mode && f.mode)) {
-    const w: Part[] = i.state ? [[stateText(f), "value"], [f.unit && f.online ? " " + f.unit : "", "unit"]] : subParts(f, i).length ? subParts(f, i) : [["", "detail"]];
+    const w: Part[] = i.state ? [[stateText(f), "value"], unitPart(f)] : subParts(f, i).length ? subParts(f, i) : [["", "detail"]];
     const big = !i.icon;
     if (!big && i.state && subline(f, i)) {
       // the detail and the mode small under the state, the icon a little smaller for them
@@ -683,7 +707,7 @@ function label(f: Face, o: LookOpts): string {
     + (lv > 0 && f.online ? rect(36, y, Math.max(h, 72 * lv), h, h / 2, c) : ""));
   const sub = subline(f, i);
   if (i.state) {
-    const st: Part[] = [[stateText(f), "value"], [f.unit && f.online ? " " + f.unit : "", "unit"]];
+    const st: Part[] = [[stateText(f), "value"], unitPart(f)];
     const zs = sub ? partsSize(subParts(f, i), 11) : 11;
     const sy = 137 + Math.min(4, dz(zs, 11) * 0.3);
     b += mixLine(72, (sub ? 122 : 127) + (sub ? dz(zs, 11) * 0.6 : 0), st, [13], 124, { weight: 700, fill: !f.online ? P.crit : f.stateColour ?? (lit ? c : offInk(f, P.muted)), anchor: "middle" }, T,
@@ -760,10 +784,10 @@ function contrast(f: Face, o: LookOpts): string {
   if (i.icon) b += IC(f.icon, 16, 16, 34, lit ? X.black : offInk(f, X.white), 2.8);
   const sub = subline(f, i);
   if (i.state) {
-    const t = stateText(f).toUpperCase();
+    const t = upperWords(stateText(f));
     const vy = sub ? 86 : 92;
     const top = i.icon ? 54 + ig(34) : 14;
-    b += mixLine(16, vy, [[t, "value"], [f.unit && f.online ? " " + f.unit : "", "unit"]], [30, 26, 22, 18, 15], 116,
+    b += mixLine(16, vy, [[t, "value"], unitPart(f)], [30, 26, 22, 18, 15], 116,
       { weight: 900, fill: !f.online ? X.hcRed : lit ? X.black : f.stateColour ? X.hcYellow : offInk(f, X.white) }, T, () => room(vy, top)).svg;
   }
   if (sub) b += subText(f, i, 16, 104 + dz(partsSize(subParts(f, i), 13.5), 13.5) * 0.6, 13.5, 114, { weight: 800, fill: lit ? X.black : X.hcYellow });
@@ -876,7 +900,7 @@ function bigWords(f: Face, i: Info, sizes: number[], maxW: number, weight = 800,
     }
     return { words: s, unit: "", size: partsSize(parts, cands[0]!), usize: 0, role, svgParts: parts, cands, maxW };
   }
-  const v = upper ? stateText(f).toUpperCase() : stateText(f);
+  const v = upper ? upperWords(stateText(f)) : stateText(f);
   const unit = f.unit && f.online ? f.unit : "";
   const uk = T.unit === 1 ? 1 : S("unit", 14) / 14;
   // (1.3) room for the unit as at the band's biggest size - with an element grown into the band, as at the biggest size of all,
@@ -906,7 +930,7 @@ function drawBig(b: Big, f: Face, x: number, y: number, fill: string, unitFill: 
     return extra ? t.replace("<text ", "<text " + extra + " ") : t;
   }
   const uk = T.unit === 1 ? 1 : S("unit", 14) / 14;
-  const u = b.unit ? `<tspan dx="3" font-size="${n(b.usize)}" font-weight="650" fill="${unitFill}"${roleAttr("unit")}>${escText(fit(b.unit, 14 * uk, 44 * uk, 650))}</tspan>` : "";
+  const u = b.unit ? `<tspan dx="3" font-size="${n(b.usize)}" font-weight="650" fill="${unitFill}"${smallFaint(f, fill, unitFill)}${roleAttr("unit")}>${escText(fit(b.unit, 14 * uk, 44 * uk, 650))}</tspan>` : "";
   let t = text(x, y, b.words, { size: b.size, weight: 800, fill: f.online ? fill : P.crit, anchor, spacing, role: b.role });
   if (b.multi && roleAttr(b.role)) t = t.replace(roleAttr(b.role), ` data-role="${b.multi}"`);
   return (extra ? t.replace("<text ", "<text " + extra + " ") : t).replace(/<\/text>$/, u + "</text>");
@@ -2092,7 +2116,7 @@ function statOf(f: Face, i: Info, sizes: number[], maxW: number, band = 999, wei
 /** The status's words: the unit a smaller tspan, offline in red. */
 function statSvg(st: St, f: Face, x: number, y: number, fill: string, unitFill: string, anchor: "start" | "middle" | "end", crit: string = P.crit, family?: string, extra = ""): string {
   if (!st.size) return "";
-  const u = st.unit ? `<tspan dx="3" font-size="${n(unitSize(st))}" font-weight="700" fill="${unitFill}"${roleAttr("unit")}>${escText(st.utext ?? fit(st.unit, 14, 44, 650))}</tspan>` : "";
+  const u = st.unit ? `<tspan dx="3" font-size="${n(unitSize(st))}" font-weight="700" fill="${unitFill}"${smallFaint(f, fill, unitFill)}${roleAttr("unit")}>${escText(st.utext ?? fit(st.unit, 14, 44, 650))}</tspan>` : "";
   let t = text(x, y, st.words, { size: st.size, weight: 800, fill: f.online ? fill : crit, anchor, family, spacing: -0.3, role: st.role ?? "value" });
   if (st.multi && roleAttr(st.role)) t = t.replace(roleAttr(st.role), ` data-role="${st.multi}"`);
   return (extra ? t.replace("<text ", "<text " + extra + " ") : t).replace(/<\/text>$/, u + "</text>");

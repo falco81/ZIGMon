@@ -103,7 +103,7 @@ describe("end to end against a fake ZIGMon", () => {
     assert.deepEqual(fake.commands[0], { deck: "XL-1", id: "Lampa", action: "toggle" });
     await until(() => /Off/.test(lamp.s.svg), 2000, "Off drawn");
     fake.setState("Lampa", { on: true, value_text: "61 W" });
-    await until(() => lamp.s.svg.includes("61 W"), 3000, "the live change drawn");
+    await until(() => /61( |<tspan[^>]*>)W/.test(lamp.s.svg), 3000, "the live change drawn");
 
     // ---- hold to confirm: a quick press does nothing, a long one sends held_ms
     const garage = view(hub, "control", { item: "Garage" });

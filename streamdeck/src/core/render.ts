@@ -199,8 +199,6 @@ export interface ControlModel {
   word?: string;
   detail?: string;
   alarm?: boolean;
-  /** (1.3.6) The value's unit drawn smaller and grey ("4.2" then a small "W"): the unit at the end of valueText. */
-  valueUnit?: string;
 }
 
 /** (1.3.4) The colour a key waiting for its command is drawn in, unless the user chose one: amber. */
@@ -243,15 +241,8 @@ export function controlBody(m: ControlModel, o: ClassicOpts = {}): { body: strin
     const ds = sized(T, "detail", 15, 19);
     const dx = 32 + Math.min(70, wordFit.text.length * wordFit.size * 0.62) + 6;
     const dw = T.detail === 1 && shift === 0 ? 60 : Math.max(24, Math.min(60, 140 - dx));
-    const u = m.valueUnit && value.endsWith(" " + m.valueUnit) ? m.valueUnit : "";
-    if (both && u) {
-      // (1.3.6) the watts' unit smaller and grey, as every key draws it with "W small grey"
-      const us = Math.max(9, ds * 0.74);
-      const uw = textWidth(u, us, 600) + 2;
-      const num = fit(value.slice(0, -u.length - 1), ds, Math.max(16, dw - uw), 600);
-      body += `<text x="${n(dx)}" y="${n(wy)}" font-family="${esc(FONT)}" font-size="${n(ds)}" font-weight="600" fill="${active ? look.accent : off ?? P.muted}"${roleAttr("detail")}>${esc(num)}`
-        + `<tspan dx="2" font-size="${n(us)}" fill="${P.dim}"${roleAttr("unit")}>${esc(u)}</tspan></text>`;
-    } else if (both) body += text(dx, wy, fit(value, ds, dw, 600), { size: ds, weight: 600, fill: active ? look.accent : off ?? P.muted, role: "detail" });
+    // (1.3.6) watts with "W small, grey" carry their unit mark: text() draws the unit small and grey (svg.ts)
+    if (both) body += text(dx, wy, fit(value, ds, dw, 600), { size: ds, weight: 600, fill: active ? look.accent : off ?? P.muted, role: "detail" });
   }
   body += nameAndRoom(m.name, m.room, m.showRoom && i.room, o.fit, i.name, T);
   // (1.3.4) waiting: the frame dashed, so the key reads as "on its way", not as a state
@@ -292,6 +283,8 @@ export interface ReadingModel {
   scale?: Quantity;
   /** (1.3) Where the value stands in its true range (an attribute's min / max, a percentage); null without one. */
   level?: number | null;
+  /** (1.3.6) The unit is the watts' "W small, grey": never drawn as big as the value. */
+  unitSmall?: boolean;
 }
 
 /**

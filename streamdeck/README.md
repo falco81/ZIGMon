@@ -215,7 +215,8 @@ the middle and the frame tells the state), or *Hidden* (nothing of the state). A
 Every key that says watts - a socket's or light's Control key, a Reading of power, a Computed
 value of power, a Scene key's total power, House power - says them the same way, chosen under
 **Watts**: *Decimals* - Auto (one below 10 W, none from there: 4.2 W, 87 W, 262 W; never "0.0"),
-None (4 W) or One (4.2 W, 87.4 W); *Unit* - W small and grey (the default), W the same size, or
+None (4 W) or One (4.2 W, 87.4 W); *Unit* - W small and grey right after the number (the default;
+in every look and wherever the key puts the number - beside On / off, or big with the state hidden), W the same size, or
 hidden; *Kilowatts* - from 1000 W (1.23 kW, 12.3 kW; the default) or always W (1234 W). Each
 choice is "As every key" until the key chooses its own; **Use for every key** makes this key's the
 choice of every key. A key whose number would not fit shrinks it, as every value does.
