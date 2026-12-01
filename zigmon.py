@@ -21147,6 +21147,29 @@ class DeckExtras(object):
                           'gas', 'vibration', 'illuminance_lux', 'illuminance', 'co2', 'pm25', 'voc', 'power',
                           'pressure', 'battery')
 
+    def _deck_unlock_migrate(self):
+        """Once, when "unlock" first exists: every installation that was granted "locks" before (which
+        then meant open, unlock and lock) is granted "unlock" for the same locks, so its keys keep
+        unlocking (now with two presses). Kept as done in the meta; Locks granted later start without it."""
+        if str(self.store.get_meta('deck_unlock_migrated') or '') == '1':
+            return
+        rows = self.deck_installs()
+        moved = []
+        for r in rows:
+            caps = r.get('caps')
+            locks = (caps or {}).get('locks') if isinstance(caps, dict) else None
+            if not isinstance(locks, dict) or not locks.get('on') or 'unlock' in caps:
+                continue
+            caps['unlock'] = {'on': True, 'all': bool(locks.get('all')),
+                              'targets': [t for t in locks.get('targets') or [] if isinstance(t, str)], 'hold': False}
+            moved.append(r.get('name') or r['id'])
+        if moved:
+            self._deck_put(rows)
+            self.store.add_event('control', "ZIGMon granted 'Unlock locks' to the Stream Deck installations that could "
+                                 "already unlock with 'Locks' (%s); unlocking now takes two presses"
+                                 % ', '.join("'%s'" % m for m in moved), 'info')
+        self.store.set_meta('deck_unlock_migrated', '1')
+
     @staticmethod
     def deck_lock_state(value, attrs=None):
         """locked, unlocked, jammed or unknown - as a gateway's lock entity says it."""
@@ -24836,7 +24859,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, DeckExtras):
                       'messages': 'send the reports and messages', 'system': 'run the system actions',
                       'status': 'see ZIGMon’s own health',
                       # (5.59.4) the locks of the ESP32 gateways: off until granted, held by default
-                      'locks': 'open, unlock and lock the locks',
+                      'locks': 'see and lock the locks (unlocking needs "unlock" too)',
                       'sms': 'ask the desktop app on its computer to show or write a text message',
                       'tv': 'use the TVs: power, the remote\u2019s keys, apps and the volume',
                       # (for Stream Deck 1.4) off until granted, on top of "locks"; a key asks two presses
@@ -24876,6 +24899,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, DeckExtras):
             self._deck_refreshed = 0.0
             self._deck_cond = threading.Condition(self._deck_lock)
             self._deck_thread = None
+            try:
+                self._deck_unlock_migrate()
+            except Exception as e:                           # noqa: BLE001
+                log('the Stream Deck unlock grant: %s' % e, 'warn')
 
     # -- what is kept --
     def deck_installs_most(self):

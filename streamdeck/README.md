@@ -453,7 +453,7 @@ when the lock says so) or **Unknown**, and its battery at the top right (red at 
 for the window, the second unlocks. ZIGMon checks it too - it unlocks only on the second press of
 the same deck within 2.5 s - and an older ZIGMon is sent nothing until the second press. **Lock**
 is one press. Unlocking needs the permission **Unlock locks** in ZIGMon (Settings → Messages →
-Stream Deck), on top of *Locks*, which then only locks; it is off until an administrator grants it,
+Stream Deck), on top of *Locks*, which then only locks; it is off until an administrator grants it (an installation that had *Locks* before 1.4 was granted it once, automatically, so its keys keep unlocking),
 lock by lock or every lock. Every unlock is written into the events with the deck's name.
 
 ### What the keys tell you

@@ -41373,11 +41373,12 @@ var DK_CAPS = {
   status: ['🩺', 'ZIGMon’s health', 'Standing alerts, network security, the Zigbee network, the text gateway, the server in front.', ''],
   /* (5.59.4) the locks of the ESP32 gateways: off until granted, a long press by default -
      and always for what a lock names as sensitive (open, unlock), whatever is chosen here */
-  locks: ['🔐', 'Locks', 'The locks of the ESP32 gateways: open, unlock, lock. Hold to confirm comes on for them; switch it off here if you want a press to act at once.', 'lock'],
+  locks: ['🔐', 'Locks', 'The locks of the ESP32 gateways: see them and lock them. Unlocking and opening need Unlock locks as well. Hold to confirm comes on for them; switch it off here if you want a press to act at once.', 'lock'],
   /* (for Stream Deck 1.4) unlock and open need this too, off until granted: the key is pressed twice */
-  unlock: ['🔓', 'Unlock locks', 'Unlock and open a lock from the deck - on top of Locks, which then only locks. '
+  unlock: ['🔓', 'Unlock locks', 'Unlock and open the locks chosen here - needs Locks for them too (Locks alone only locks). '
     + 'The key asks for two presses within 1.5 s (the first shows “Press again to unlock”); ZIGMon itself '
-    + 'unlocks only on the second, and writes each unlock into the events.', 'lock'],
+    + 'unlocks only on the second, and writes each unlock into the events. Decks that had Locks before this '
+    + 'existed were given it once, so their keys kept working.', 'lock'],
   /* (5.59.4) the keys that ask the desktop app on the deck's computer (windows/PROTOCOL-SMS.md, 3) */
   /* the Samsung TVs (Settings - Devices - TVs): off until granted, like every other */
   tv: ['📺', 'TVs', 'The TVs (Samsung, Apple TV, LG): power on and off, the remote’s keys, the volume, starting an app. A TV key held to repeat is the volume or an arrow.', 'TV'],

@@ -499,7 +499,7 @@ pokud to zámek hlásí) nebo **Unknown** a vpravo nahoře baterii (červeně p�
 **Unlock** a **Open** chtějí **dva stisky do 1,5 s**: první ukáže *Press again to unlock*, druhý
 odemkne. Kontroluje to i ZIGMon - odemkne až na druhý stisk téhož decku do 2,5 s - a staršímu ZIGMonu
 se do druhého stisku nepošle nic. **Lock** je jeden stisk. Odemykání potřebuje v ZIGMonu oprávnění
-**Unlock locks** (Nastavení → Zprávy → Stream Deck) navíc k *Locks*, které pak jen zamyká; je vypnuté,
+**Unlock locks** (Nastavení → Zprávy → Stream Deck) navíc k *Locks*, které pak jen zamyká (instalace, která měla *Locks* už před 1.4, ho jednou dostala automaticky, takže jí odemykání funguje dál); je vypnuté,
 dokud ho správce nepovolí, po zámcích nebo pro všechny. Každé odemčení se zapíše do událostí.
 
 ### Co tlačítka říkají

@@ -245,6 +245,38 @@ check(code == 200 and fired, 'held: it unlocks (the arm was kept): %s %r' % (cod
 check(d.deck_item_out(hold, lock, True)['act']['unlock']['hold'] is True, 'and says it is held')
 time.sleep(0.05)
 
+print('an installation granted "locks" before "unlock" existed keeps unlocking')
+old_caps = zigmon.Daemon.deck_default_caps()
+old_caps.pop('unlock')
+old_caps['locks'] = {'on': True, 'all': False, 'targets': [LID], 'hold': False}
+new_caps = zigmon.Daemon.deck_default_caps()
+new_caps['locks'] = {'on': True, 'all': True, 'targets': [], 'hold': False}
+d._deck_put([{'id': 'a1' * 16, 'hash': 'x' * 64, 'name': 'FAKE OLD DESK', 'decks': [XL], 'caps': old_caps}])
+d.store.set_meta('deck_unlock_migrated', '')
+events[:] = []
+d.__dict__['_deck_cond'] = None        # a start of ZIGMon after the upgrade: the deck's memory made again
+d._deck_setup()
+old = d.deck_installs()[0]
+check(old['caps'].get('unlock') == {'on': True, 'all': False, 'targets': [LID], 'hold': False},
+      'granted "unlock" for the same locks: %r' % old['caps'].get('unlock'))
+check(any('Unlock locks' in e and 'FAKE OLD DESK' in e for e in events), 'and the events say so: %r' % events)
+check(d.store.get_meta('deck_unlock_migrated') == '1', 'done once, kept')
+fired[:] = []
+d._deck_rates.clear()
+d.deck_do(old, {'id': LID, 'action': 'unlock', 'deck': XL['id']})
+code, ans = d.deck_do(old, {'id': LID, 'action': 'unlock', 'deck': XL['id']})
+check(code == 200 and fired == [(LID, 'unlock', "Stream Deck 'FAKE OLD DESK'")], 'it still unlocks, by two presses: %s %r' % (code, ans))
+# a key made (or granted Locks) after the upgrade starts without unlock, and the migration does not run again
+d._deck_put(d.deck_installs() + [{'id': 'c3' * 16, 'hash': 'y' * 64, 'name': 'FAKE NEW DESK', 'decks': [XL], 'caps': new_caps}])
+d.__dict__['_deck_cond'] = None
+d._deck_setup()
+new = [r for r in d.deck_installs() if r['id'] == 'c3' * 16][0]
+check(not (new['caps'].get('unlock') or {}).get('on'), 'a new key gets no unlock: %r' % new['caps'].get('unlock'))
+fired[:] = []
+d._deck_rates.clear()
+code, ans = d.deck_do(new, {'id': LID, 'action': 'unlock', 'deck': XL['id']})
+check(code == 403 and ans.get('cap') == 'unlock' and not fired, 'its unlock is refused: %s %r' % (code, ans))
+
 print()
 print('%d failed' % len(bad) if bad else 'all passed')
 sys.exit(1 if bad else 0)
