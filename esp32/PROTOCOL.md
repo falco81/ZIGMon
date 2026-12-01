@@ -2060,6 +2060,43 @@ that does not know it change nothing.
    holds counts only, never an address or an SSID. Settings shows the switch and a line: counts, when the controller
    was read, gateways reached of those that take it, when it was last sent.
 
+### 18.6 Attacks on your network and possible jamming (additive; both off by default)
+
+Two switches of the `wifisniff` module, an administrator's like every setting; with both off nothing of it runs and
+nothing changes. Their own NVS record (`atk`), so the module's settings record keeps its size: an older firmware reads
+its settings as before, this one reads a missing record as "all off".
+
+- **Settings** (additive): `attack_alerts` (bool, off), `own_deauth_threshold` (3-500 frames per 10 s, default 10),
+  `jam_detect` (bool, off), `jam_min_s` (10-600 s, 30), `jam_clear_s` (30-3600 s, 60), `jam_noise_rise` (5-40 dB, 10),
+  `jam_beacon_drop` (50-100 %, 80), `jam_efr_rise` (5-40 dB, 10).
+- **Attacks on your network** (`attack_alerts`; needs ZIGMon's description of your network, 18.5): a deauthentication
+  or disassociation storm against one of YOUR access points (its BSSID or AP MAC family as address 3 or as the
+  transmitter), `own_deauth_threshold` frames in 10 s, raises `own_deauth` (crit) - `target` FF:FF:FF:FF:FF:FF when
+  broadcast to every station, else the one station targeted. Frames claiming to come from your access point that cannot
+  be its own raise `spoofed_deauth` (crit) after 3 of them in 10 s: heard on a channel 4 or more away from the one it
+  beacons on (closer is adjacent-channel reception, not evidence), or a sequence number more than 512 ahead of (or
+  more than 16 behind) the one its last probe response carried within 5 s. The generic `deauth_flood` stays as it was.
+- **Possible jamming on 2.4 GHz** (`jam_detect`, `core_wifijam.h`): per channel, per second of listening gathered
+  across hops, the evidence a promiscuous ESP32 has - beacons per second of listening far below that channel's learned
+  baseline (`jam_beacon_drop`; only where 4+ were expected), your access points' beacons missing (an own access point
+  heard there in the last 30 min, 3+ beacons expected, none), the noise floor of the frames still heard
+  `jam_noise_rise` above its baseline - and, on a gateway with an EFR32 whose spectrum runs (14.5), the band's quiet
+  floor (the 2nd quietest of the 16 Zigbee channels) `jam_efr_rise` above its baseline. A second is suspect when the
+  affected channels are at least 60 % of those judged and span 5+ channels (a fixed channel: its own verdict), or the
+  EFR32 alone says so. Said after `jam_min_s` suspect seconds in a row (gaps up to 2 s forgiven: a microwave oven's
+  bursts, or a few channels only, are not said); over after `jam_clear_s` clean seconds. Baselines are learned from
+  clean slices only (the first minutes after switching on). Raises `jamming` (crit) and, when over, `jamming_over`
+  (warn); both carry `"channels": [...]` (additive) in the `wifi_alert` event and in the `alerts` web call.
+- **`wifi_alert` kinds** (18.4, additive): `own_deauth`, `spoofed_deauth`, `jamming` (crit), `jamming_over` (warn).
+  ZIGMon 5.62+ takes any `[a-z_]` kind with its text, so an older ZIGMon shows them as they are.
+- **Web calls**: `status` adds `"attacks": {"own", "own_ready", "jam", "jamming"?, "since"?, "suspect_s", "min_s",
+  "bad": [channels], "learned", "learned_ch": [channels], "listened", "efr", "why"?: ["beacons"|"own"|"noise"|"efr"],
+  "rise"?}`; the Security tab's card "Attacks and jamming" draws it (the two switches, the detector's state, a strip of
+  the 2.4 GHz channels: affected / normal / learning).
+- **Cost**: nothing in the promiscuous callback (the evidence comes from counters the parse task already keeps, read
+  once a second); about 2.3 KB more in the sniffer's tables (PSRAM where there is one); the EFR32's quiet floor is one
+  number copied under its lock once a second, only with `jam_detect` on.
+
 ## 19. The Bluetooth remote: the gateway as a BLE HID device (module `blehid`, ZIGMon 5.63, additive)
 
 Nothing in sections 1-18 changes; everything here is additive. GW_FW_VERSION is unchanged; the module says `1.0.0`.

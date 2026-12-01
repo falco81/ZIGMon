@@ -1901,6 +1901,19 @@ fungují dál. Záložka Security a Nastavení ukazují „Your network from ZIG
 updated …“, seznam přístupových bodů označí vaše „yours · UniFi <jméno AP>“ a dřívější upozornění evil twin na
 některý z nich se s poznámkou zruší (a do ZIGMonu nejde).
 
+**Útoky na vaši síť a možné rušení** (PROTOCOL.md 18.6; obojí výchozí vypnuto, v Nastavení modulu). *Attacks on your
+network* potřebuje vaši síť ze ZIGMonu (výše): bouře deautentizací nebo disasociací proti některému z **vašich**
+přístupových bodů (výchozí 10 rámců za 10 s, méně než u obecného floodu) je kritické upozornění, které říká, zda šla
+všem stanicím (broadcast), nebo cíleně jedné; rámce, které se tváří, že jsou od vašeho přístupového bodu, ale jeho být
+nemohou – slyšené 4 a více kanálů od místa, kde vysílá beacony, nebo s pořadovými čísly daleko od jeho vlastních – jsou
+„spoofed deauthentication“. *Possible jamming on 2.4 GHz* se pro každý kanál naučí, kolik beaconů přijde za sekundu
+poslechu a jaký šum rádio hlásí (na bráně s EFR32 a zapnutým spektrem i tichou hladinu pásma); když beacony zmizí nebo
+šum stoupne na většině pásma po dobu 30 s (nastavitelné), vznikne kritické upozornění a po skončení (60 s klidu)
+varování. Mikrovlnka (pár kanálů, v dávkách) ani restart jednoho přístupového bodu (jeho kanál) není celé pásmo a
+hlášena není. Karta **Attacks and jamming** na záložce Security ukazuje oba přepínače, stav detektoru (učí se,
+normální, podezřelé, rušení) a pás kanálů. Upozornění jdou do ZIGMonu jako ostatní. Do promiskuitního callbacku se nic
+nepřidává; tabulky jsou o asi 2,3 KB větší.
+
 **Právo a soukromí.** Sledujte jen svou domácnost a sítě, které sami provozujete. Sniffer nikdy nečte ani neukládá
 obsah rámců: čte hlavičky a management rámce, které každý přístupový bod vysílá všem, WPA handshaky jen počítá a
 neukládá, a vše zapomene při *Vymazat* nebo restartu. Probe requesty prozrazují sítě, které telefon zná: zůstávají na

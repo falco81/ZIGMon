@@ -1349,6 +1349,12 @@ if (isset($_GET['api'])) {
         zigmon_relay('/api/zigbee/bindings');
         exit;
     }
+    if ($what === 'zigbee-channel-advice') {
+        // (5.63) the Zigbee channel advisor - an administrator's, behind the sign-in in the daemon; it only advises
+        $zigmon_cur = (string) ($_GET['current'] ?? '');
+        zigmon_relay('/api/zigbee/channel-advice' . (preg_match('/^(1[1-9]|2[0-6])$/', $zigmon_cur) ? '?current=' . $zigmon_cur : ''));
+        exit;
+    }
     if ($what === 'power-series') {
         zigmon_relay('/api/power-series?range=' . rawurlencode((string) ($_GET['range'] ?? '24h')));
         exit;
@@ -4166,6 +4172,99 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   @media (hover:none){.bindacts{opacity:1}}
   .bindacts .btn{margin-left:4px}
   .binddetail td{background:var(--panel2);border-top:0}
+  /* (5.63) the Zigbee channel advisor */
+  .zbch-off{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border:1px dashed var(--line);border-radius:12px;
+    color:var(--tx-dim);font-size:13.5px}
+  .zbch-off svg{flex:none;color:var(--tx-mut);margin-top:1px}
+  .zbch-off b{color:var(--tx)}
+  .zbch-verdict{display:flex;gap:18px;align-items:center;padding:14px 16px;border-radius:12px;border:1px solid var(--line);
+    background:var(--panel2);margin-bottom:16px}
+  .zbch-verdict.ok{border-color:rgba(63,185,80,.35);background:var(--ok-bg)}
+  .zbch-verdict.warn{border-color:rgba(210,153,34,.38);background:var(--warn-bg)}
+  .zbch-verdict.info{border-color:rgba(88,166,255,.32);background:var(--info-bg)}
+  .zbch-big{display:flex;flex-direction:column;align-items:center;min-width:92px;flex:none;line-height:1.1}
+  .zbch-big b{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
+  .zbch-verdict.ok .zbch-big b{color:var(--ok)} .zbch-verdict.warn .zbch-big b{color:var(--warn)}
+  .zbch-verdict.info .zbch-big b{color:var(--info)}
+  .zbch-k{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--tx-dim);font-weight:700;margin-bottom:4px;white-space:nowrap}
+  .zbch-mhz{font-size:12px;color:var(--tx-dim);margin-top:3px}
+  .zbch-words{min-width:0;flex:1}
+  .zbch-sum{font-weight:600;font-size:14.5px;overflow-wrap:anywhere}
+  .zbch-cur{margin-top:6px;font-size:13px;color:var(--tx-dim);display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  .zbch-cur b{color:var(--tx)}
+  .zbch-pick{font:inherit;font-size:13px;background:var(--panel);color:var(--tx);border:1px solid var(--line);border-radius:8px;
+    padding:4px 30px 4px 9px;appearance:none;background-image:var(--pickarrow);background-repeat:no-repeat;
+    background-position:right 8px center;background-size:14px}
+  .zbch-pick:focus{outline:none;border-color:var(--info)}
+  .zbch-plot{position:relative;padding:4px 0 26px;margin:0 6px}
+  .zbch-wifi{position:relative;margin-bottom:8px}
+  .zbch-ap{position:absolute;height:26px;border-radius:7px;border:1px solid rgba(88,166,255,.5);
+    background:rgba(88,166,255,var(--busy,.16));color:#cfe3ff;font-size:11.5px;font-weight:600;display:flex;align-items:center;
+    justify-content:center;overflow:hidden;padding:0 6px;box-sizing:border-box}
+  .zbch-ap span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .zbch-noap{font-size:12.5px;color:var(--tx-mut);line-height:28px;text-align:center;border:1px dashed var(--line);border-radius:7px}
+  .zbch-zb{position:relative;height:128px;border-bottom:1px solid var(--line);
+    background:repeating-linear-gradient(to top,transparent 0,transparent 31px,rgba(38,44,55,.55) 31px,rgba(38,44,55,.55) 32px)}
+  .zbch-col{position:absolute;bottom:0;top:6px;width:3.1%;transform:translateX(-50%);display:flex;align-items:flex-end;
+    border-radius:5px 5px 0 0}
+  .zbch-col i{display:block;width:100%;border-radius:5px 5px 0 0;background:var(--tx-mut);min-height:3px;transition:height .3s}
+  .zbch-col.ok i{background:linear-gradient(to top,rgba(63,185,80,.55),var(--ok))}
+  .zbch-col.warn i{background:linear-gradient(to top,rgba(210,153,34,.5),var(--warn))}
+  .zbch-col.crit i{background:linear-gradient(to top,rgba(248,81,73,.45),var(--crit))}
+  .zbch-col.nomeasure i{opacity:.35}
+  .zbch-col.cur{box-shadow:0 0 0 2px var(--tx);border-radius:6px 6px 0 0}
+  .zbch-col.best{background:linear-gradient(to top,rgba(63,185,80,.16),rgba(63,185,80,.03));box-shadow:inset 0 0 0 1px rgba(63,185,80,.35)}
+  .zbch-col.best.cur{box-shadow:0 0 0 2px var(--tx)}
+  .zbch-lab{position:absolute;bottom:-20px;transform:translateX(-50%);font-size:11.5px;color:var(--tx-dim);font-variant-numeric:tabular-nums}
+  .zbch-lab.best{color:var(--ok);font-weight:700} .zbch-lab.cur{color:var(--tx);font-weight:700}
+  .zbch-axis{position:absolute;left:0;right:0;top:-2px;height:0}
+  .zbch-axis span{position:absolute;transform:translateX(-50%);font-size:10.5px;color:var(--tx-mut);top:-14px;white-space:nowrap}
+  .zbch-axis span:first-child{transform:none}
+  .zbch-plot{margin-top:18px}
+  .zbch-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:8px 0 16px}
+  .zbch-legend .k::before{content:'';display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+  .zbch-legend .k.wifi::before{background:rgba(88,166,255,.3);border:1px solid rgba(88,166,255,.6)}
+  .zbch-legend .k.ok::before{background:var(--ok)} .zbch-legend .k.warn::before{background:var(--warn)}
+  .zbch-legend .k.crit::before{background:var(--crit)}
+  .zbch-legend .k.cur::before{background:transparent;box-shadow:inset 0 0 0 2px var(--tx)}
+  .zbch-legend .k.bestk::before{background:rgba(63,185,80,.16);box-shadow:inset 0 0 0 1px rgba(63,185,80,.5)}
+  .zbch-rank{display:flex;flex-direction:column;gap:8px}
+  .zbch-r{display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
+  .zbch-r.first{border-color:rgba(63,185,80,.4);background:color-mix(in srgb,var(--ok) 6%,transparent)}
+  .zbch-n{flex:none;width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    background:var(--panel2);font-weight:700;font-size:12.5px;color:var(--tx-dim)}
+  .zbch-r.first .zbch-n{background:var(--ok-bg);color:var(--ok)}
+  .zbch-rt{min-width:0;flex:1;line-height:1.55}
+  .zbch-rt .tag{margin-left:4px;vertical-align:1px}
+  .zbch-why{font-size:13px;color:var(--tx-dim);overflow-wrap:anywhere}
+  .zbch-all{margin-top:14px}
+  .zbch-all summary{cursor:pointer;color:var(--tx-dim);font-size:13px;font-weight:600}
+  .zbch-all summary:hover{color:var(--tx)}
+  .zbch-tbl{margin-top:8px}
+  .zbch-tbl .r{text-align:right}
+  .zbch-tbl .nw,.zbch-tbl td:first-child{white-space:nowrap}
+  .zbch-hit{display:inline-block;margin:1px 6px 1px 0;padding:0 7px;border-radius:6px;font-size:12px;background:var(--panel2);white-space:nowrap}
+  .zbch-hit.in{background:var(--crit-bg);color:#ffb3ad}
+  .zbch-hit i{font-style:normal;color:var(--tx-dim);margin-left:2px}
+  .zbch-tbl tr.cur td{background:color-mix(in srgb,var(--info) 7%,transparent)}
+  .zbch-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;background:var(--tx-mut)}
+  .zbch-dot.ok{background:var(--ok)} .zbch-dot.warn{background:var(--warn)} .zbch-dot.crit{background:var(--crit)}
+  .zbch-caution{display:flex;gap:10px;align-items:flex-start;margin-top:14px;padding:10px 12px;border-radius:10px;
+    border:1px solid rgba(210,153,34,.3);background:var(--warn-bg);font-size:13px;color:var(--tx-dim)}
+  .zbch-caution svg{flex:none;color:var(--warn);margin-top:2px}
+  .zbch-caution b{color:var(--tx)}
+  .zbch-footrow{margin-top:12px;justify-content:space-between}
+  .zbch-foot{flex:1;min-width:0}
+  @media (max-width:640px){
+    .zbch-verdict{flex-direction:column;align-items:flex-start;gap:8px}
+    .zbch-big{flex-direction:row;align-items:baseline;gap:8px;min-width:0}
+    .zbch-big b{font-size:28px}
+    .zbch-col{width:4.2%}
+    .zbch-lab{font-size:10px}
+    .zbch-ap{font-size:10.5px;padding:0 3px}
+    .zbch-mhzc{display:none}
+    .zbch-axis span{font-size:9.5px}
+  }
   .binddetail-in{display:flex;flex-direction:column;gap:3px;padding:4px 2px 8px 30px;font-size:12.5px}
   .bindline{display:flex;gap:10px;align-items:baseline}
   .bindlabel{min-width:110px;color:var(--tx-mut);font-size:11px;letter-spacing:.05em;text-transform:uppercase}
@@ -8253,6 +8352,13 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
         <span class="muted small" id="gateway-note" style="align-self:center"></span>
       </div>
     </div>
+    <div class="card full" data-sec="dev-zigbee" data-old="devices" id="zbch-card">
+      <h2>Zigbee channel advisor</h2>
+      <p class="note">Which Zigbee channel suits this house: the noise each ESP32 gateway&rsquo;s EFR32 measures on the 16 Zigbee
+        channels, against where your UniFi access points put their 2.4 GHz Wi-Fi. Advice only &mdash; the channel is changed in
+        Zigbee2MQTT, by you.</p>
+      <div id="zbch-body"></div>
+    </div>
     <div class="card full" data-sec="dev-zigbee" data-old="devices" id="binding-card" hidden>
       <h2>What each Zigbee device was told to report</h2>
       <p class="note">A sensor is configured once, when it joins: the <b>bindings</b> say which clusters report to the
@@ -12060,6 +12166,8 @@ function renderTabInner(name, st, cardsSig, minute, unlocked, devCardsSig) {
       if (showing('#managed-card')) if (!MANAGED.dirty && !editorBusy('managed-list') && sigChanged('managed', [st.managed, unlocked, (st.editor_groups || {}).managed, HINTS.gen])) renderManaged(st);
       if (showing('#gateways-card')) if (!GATEWAYS.dirty && !editorBusy('gateways-list')
           && sigChanged('gateways', [st.gateways, names, GATEWAYS.dirty, HINTS.gen])) renderGateways(st);
+      // (5.63) the advisor switched on or off in Settings: asked again (never on a poll otherwise)
+      if (showing('#zbch-card')) if (sigChanged('zbch', [((st.runtime_config || {}).zigbee_channel_advisor || {}).value])) loadZbch(true);
       if (showing('#rooms-card')) if (!ROOMS.dirty && sigChanged('rooms', [st.rooms, st.room_of, names, unlocked])) renderRooms(st);
       // ...not TICK.lastMs: that is how long the LAST paint took, so a card
       // that is part of the paint kept changing its own signature and the
@@ -22944,6 +23052,187 @@ function forgetBinding(name) {
 // bindings editor further down, which had the same name: one global held
 // both, so opening the editor turned this table's answer into its own list of
 // rows and the reporting table went blank until the next minute.
+/* (5.63) the Zigbee channel advisor - asked for when the section is opened (and by Refresh), never on a poll */
+var ZBCH = {d: null, at: 0, busy: false, pick: null, err: ''};
+(function () { try { var v = parseInt(localStorage.getItem('zigmon.zbch.pick'), 10); if (v >= 11 && v <= 26) ZBCH.pick = v; } catch (e) {} })();
+function loadZbch(force) {
+  var card = $('zbch-card');
+  if (!card || ZBCH.busy) return;
+  if (!force && ZBCH.d && Date.now() - ZBCH.at < 60000) { paintZbch(); return; }
+  ZBCH.busy = true;
+  api('zigbee-channel-advice' + (ZBCH.pick ? '&current=' + ZBCH.pick : '')).then(function (r) {
+    ZBCH.busy = false; ZBCH.at = Date.now(); ZBCH.d = r || {}; ZBCH.err = '';
+    paintZbch();
+  }, function (e) {
+    ZBCH.busy = false; ZBCH.at = 0;
+    ZBCH.err = (e && e.status === 403) ? 'This one is for an administrator.' : 'Could not work it out: ' + ((e && e.message) || 'no answer') + '.';
+    paintZbch();
+  });
+}
+function zbchTone(r, d) {
+  if (!r || r.score === undefined) return 'dim';
+  var best = (d.channels || []).reduce(function (m, x) { return Math.min(m, x.score); }, 1e9);
+  if (r.rank <= 3 && r.score - best <= 6) return 'ok';
+  if ((r.wifi || []).some(function (h) { return h.overlap >= 1; }) || r.score - best > 14) return 'crit';
+  return 'warn';
+}
+function paintZbch() {
+  var host = $('zbch-body');
+  if (!host) return;
+  var d = ZBCH.d;
+  host.innerHTML = '';
+  if (ZBCH.err) { host.appendChild(el('p', 'note reason', ZBCH.err)); return; }
+  if (!d) { host.appendChild(el('p', 'note', 'Working it out…')); return; }
+  if (!d.enabled) {
+    var off = el('div', 'zbch-off');
+    off.innerHTML = iconMarkup('mesh', 22) + '<div><b>Off.</b> Switch on <i>Advise a Zigbee channel</i> under Settings below. '
+      + 'It reads what is already here: the noise your ESP32 gateways’ EFR32 measures on each Zigbee channel and your UniFi '
+      + 'access points’ Wi-Fi channels. Nothing is sent anywhere and nothing is ever changed.</div>';
+    host.appendChild(off);
+    return;
+  }
+  var by = {};
+  (d.channels || []).forEach(function (r) { by[r.channel] = r; });
+  var best = d.ranked && d.ranked.length ? d.ranked[0] : null;
+  // the verdict
+  var tone = {keep: 'ok', change: 'warn', unknown: 'info', nodata: 'dim'}[d.verdict] || 'dim';
+  var head = el('div', 'zbch-verdict ' + tone);
+  var big = el('div', 'zbch-big');
+  big.innerHTML = '<span class="zbch-k">' + (d.verdict === 'nodata' ? 'No advice yet' : 'Best channel') + '</span>'
+    + (best ? '<b>' + best + '</b><span class="zbch-mhz">' + (2405 + 5 * (best - 11)) + ' MHz</span>' : '<b>—</b>');
+  head.appendChild(big);
+  var words = el('div', 'zbch-words');
+  words.appendChild(el('div', 'zbch-sum', d.summary || ''));
+  var curRow = el('div', 'zbch-cur');
+  if (d.current_from === 'zigbee2mqtt') {
+    curRow.innerHTML = 'Your network uses channel <b>' + d.current + '</b> <span class="muted">(Zigbee2MQTT)</span>';
+  } else {
+    curRow.appendChild(el('span', '', 'Your Zigbee channel '));
+    var sel = el('select', 'zbch-pick');
+    sel.setAttribute('aria-label', 'The Zigbee channel your network uses');
+    var o0 = el('option', '', 'I don’t know'); o0.value = ''; sel.appendChild(o0);
+    for (var c = 11; c <= 26; c++) { var o = el('option', '', String(c)); o.value = String(c); if (c === d.current) o.selected = true; sel.appendChild(o); }
+    sel.addEventListener('change', function () {
+      ZBCH.pick = parseInt(sel.value, 10) || null;
+      try { if (ZBCH.pick) localStorage.setItem('zigmon.zbch.pick', String(ZBCH.pick)); else localStorage.removeItem('zigmon.zbch.pick'); } catch (e) {}
+      loadZbch(true);
+    });
+    curRow.appendChild(sel);
+    curRow.appendChild(el('span', 'muted small', ' Zigbee2MQTT has not said - it is in its Settings › About.'));
+  }
+  if (d.verdict !== 'nodata') words.appendChild(curRow);
+  head.appendChild(words);
+  host.appendChild(head);
+  if (d.verdict === 'nodata') {
+    host.appendChild(el('p', 'note', 'It needs at least one of: an ESP32 gateway with an EFR32 (SLZB-06Mg26U) whose efr32radio module '
+      + 'has its spectrum on, or the UniFi controller (Settings › Presence) so your access points’ Wi-Fi channels are known.'));
+    return;
+  }
+  // the picture: your access points' Wi-Fi above, the 16 Zigbee channels below, on one MHz scale
+  var X = function (mhz) { return ((mhz - 2400) / 85 * 100).toFixed(2) + '%'; };
+  var plot = el('div', 'zbch-plot');
+  plot.setAttribute('role', 'img');
+  plot.setAttribute('aria-label', 'Zigbee channels 11 to 26 against your access points’ Wi-Fi channels');
+  var lanes = [], wifi = el('div', 'zbch-wifi');
+  (d.aps || []).slice().sort(function (a, b) { return a.channel - b.channel; }).forEach(function (a) {
+    var c = a.channel === 14 ? 2484 : 2407 + 5 * a.channel, lo, hi;
+    if (a.width >= 40) { if (a.channel <= 4) { lo = c - 10; hi = c + 30; } else if (a.channel >= 10) { lo = c - 30; hi = c + 10; } else { lo = c - 30; hi = c + 30; } }
+    else { lo = c - 10; hi = c + 10; }
+    var lane = 0;
+    while (lanes[lane] !== undefined && lanes[lane] > lo) lane++;
+    lanes[lane] = hi;
+    var b = el('div', 'zbch-ap');
+    b.style.left = X(Math.max(2400, lo)); b.style.width = ((Math.min(2485, hi) - Math.max(2400, lo)) / 85 * 100).toFixed(2) + '%';
+    b.style.top = (lane * 30) + 'px';
+    b.title = a.name + ': Wi-Fi ' + a.channel + ', ' + a.width + ' MHz' + (a.utilization !== null && a.utilization !== undefined ? ', ' + Math.round(a.utilization) + '% busy' : '');
+    b.innerHTML = '<span>' + esc(a.name) + ' · ' + a.channel + (a.width >= 40 ? ' · 40' : '') + '</span>';
+    if (a.utilization !== null && a.utilization !== undefined) b.style.setProperty('--busy', Math.max(.12, Math.min(.42, a.utilization / 160 + .12)).toFixed(2));
+    wifi.appendChild(b);
+  });
+  wifi.style.height = Math.max(1, lanes.length) * 30 + 'px';
+  if (!(d.aps || []).length) {
+    var none = el('div', 'zbch-noap', d.unifi ? 'No 2.4 GHz radio among your access points' : 'Your access points are not known (no UniFi controller)');
+    wifi.appendChild(none);
+    wifi.style.height = '30px';
+  }
+  plot.appendChild(wifi);
+  var zb = el('div', 'zbch-zb');
+  var lo = -100, hi = -55;
+  (d.channels || []).forEach(function (r) {
+    var col = el('div', 'zbch-col ' + zbchTone(r, d) + (r.channel === d.current ? ' cur' : '') + (r.channel === best ? ' best' : ''));
+    col.style.left = X(r.mhz);
+    var h = r.noise === null || r.noise === undefined ? 0 : Math.max(.06, Math.min(1, (r.noise - lo) / (hi - lo)));
+    var bar = el('i');
+    bar.style.height = d.measured ? (h ? Math.round(h * 100) + '%' : '0') : '100%';
+    if (!d.measured) col.classList.add('nomeasure');
+    col.appendChild(bar);
+    col.title = 'Zigbee ' + r.channel + ' (' + r.mhz + ' MHz)' + (r.noise !== null && r.noise !== undefined ? ': ' + r.noise + ' dBm' : '')
+      + ((r.wifi || []).length ? ' · ' + r.wifi.map(function (h) { return h.how + ' ' + h.name + ' (Wi-Fi ' + h.channel + ')'; }).join(', ') : '');
+    zb.appendChild(col);
+    var lab = el('div', 'zbch-lab' + (r.channel === best ? ' best' : '') + (r.channel === d.current ? ' cur' : ''), String(r.channel));
+    lab.style.left = X(r.mhz);
+    zb.appendChild(lab);
+  });
+  plot.appendChild(zb);
+  var axis = el('div', 'zbch-axis');
+  [2400, 2420, 2440, 2460, 2480].forEach(function (m) { var t = el('span', '', m === 2400 ? '2400 MHz' : String(m)); t.style.left = X(m); axis.appendChild(t); });
+  plot.appendChild(axis);
+  host.appendChild(plot);
+  var legend = el('div', 'zbch-legend small muted');
+  legend.innerHTML = '<span class="k wifi">Your Wi-Fi</span><span class="k ok">Good</span><span class="k warn">Fair</span><span class="k crit">On top of Wi-Fi or loud</span>'
+    + '<span class="k cur">Your channel</span><span class="k bestk">Best</span>' + (d.measured ? '<span>Bar height: noise, −100 to −55 dBm</span>' : '<span>No noise measured: Wi-Fi overlap only</span>');
+  host.appendChild(legend);
+  // the ranking
+  var list = el('div', 'zbch-rank');
+  (d.best || []).forEach(function (b, i) {
+    var r = by[b.channel] || {};
+    var row = el('div', 'zbch-r' + (i === 0 ? ' first' : ''));
+    row.innerHTML = '<span class="zbch-n">' + (i + 1) + '</span><div class="zbch-rt"><b>Channel ' + b.channel + '</b>'
+      + '<span class="muted"> · ' + r.mhz + ' MHz' + (r.noise !== null && r.noise !== undefined ? ' · ' + r.noise + ' dBm' : '') + '</span>'
+      + (b.channel === d.current ? ' <span class="tag info">your channel</span>' : '')
+      + (r.preferred && !(r.wifi || []).some(function (h) { return h.overlap >= 1; }) ? ' <span class="tag dim">between Wi-Fi 1 / 6 / 11</span>' : '')
+      + (r.low_power ? ' <span class="tag warn">lower TX power on some devices</span>' : '')
+      + '<div class="zbch-why">' + esc((b.reasons || []).join(' · ')) + '</div></div>';
+    list.appendChild(row);
+  });
+  host.appendChild(list);
+  // every channel, folded
+  var det = el('details', 'zbch-all');
+  det.appendChild(el('summary', '', 'All 16 channels'));
+  var tw = el('div', 'scroll');
+  var t = el('table', 'zbch-tbl');
+  t.innerHTML = '<thead><tr><th>Ch</th><th class="r zbch-mhzc">MHz</th><th class="r">Noise</th><th>Your Wi-Fi on it</th><th class="r zbch-mhzc">Rank</th></tr></thead>';
+  var tb = el('tbody');
+  (d.channels || []).forEach(function (r) {
+    var tr = el('tr', r.channel === d.current ? 'cur' : '');
+    tr.innerHTML = '<td><span class="zbch-dot ' + zbchTone(r, d) + '"></span>' + r.channel + (r.channel === d.current ? ' <span class="tag info">yours</span>' : '') + '</td>'
+      + '<td class="r zbch-mhzc">' + r.mhz + '</td><td class="r nw">' + (r.noise !== null && r.noise !== undefined ? r.noise + ' dBm' : '—') + '</td>'
+      + '<td>' + ((r.wifi || []).length ? r.wifi.map(function (h) {
+        return '<span class="zbch-hit ' + (h.overlap >= 1 ? 'in' : 'near') + '">' + esc(h.name) + ' \u00b7 ' + h.channel + (h.width >= 40 ? '/40' : '')
+          + ' <i>' + (h.overlap >= 1 ? 'inside' : h.overlap >= 0.4 ? 'edge' : 'skirt') + '</i></span>'; }).join('') : '<span class="muted">clear</span>') + '</td>'
+      + '<td class="r zbch-mhzc">' + r.rank + '</td>';
+    tb.appendChild(tr);
+  });
+  t.appendChild(tb);
+  tw.appendChild(t);
+  det.appendChild(tw);
+  host.appendChild(det);
+  // only advice
+  var cau = el('div', 'zbch-caution');
+  cau.innerHTML = iconMarkup('alert', 16) + '<div><b>Advice only.</b> ' + esc(d.caution || '') + '</div>';
+  host.appendChild(cau);
+  var foot = el('div', 'zbch-foot small muted');
+  foot.textContent = (d.gateways && d.gateways.length ? 'Noise measured by ' + d.gateways.join(', ') + ' (EFR32)' : 'No EFR32 measures the noise: the Wi-Fi overlap alone decides')
+    + ' · ' + ((d.aps || []).length ? (d.aps.length + ' Wi-Fi radio' + (d.aps.length > 1 ? 's' : '') + ' from UniFi') : 'no Wi-Fi radio known')
+    + (d.at ? ' · worked out ' + ago(d.at) : '');
+  var rb = el('button', 'btn small', 'Refresh');
+  rb.type = 'button';
+  rb.addEventListener('click', function () { loadZbch(true); });
+  var fr = el('div', 'btnrow zbch-footrow');
+  fr.appendChild(foot); fr.appendChild(rb);
+  host.appendChild(fr);
+}
+/* (5.63) end of the Zigbee channel advisor */
 var ZBIND = {rows: null, at: 0, busy: false};
 function loadBindings(force) {
   if (ZBIND.busy) return;
@@ -24855,6 +25144,10 @@ var SETTINGS_LAYOUT = [
     ['binding_tries', 'Ask this many times',
      'How many times to ask before saying it will not take it (each try is one waking)'],
   ]],
+  ['Zigbee channel advisor', [
+    ['zigbee_channel_advisor', 'Advise a Zigbee channel',
+     'Advise a Zigbee channel from what is already here: the noise the ESP32 gateways\u2019 EFR32 measures on each Zigbee channel and your UniFi access points\u2019 Wi-Fi channels. Advice only: nothing is ever changed'],
+  ]],
   ['Stream Deck', [
     ['deck_installs_most', 'How many computers may be paired',
      'How many installations of ZIGMon for Stream Deck - one per Windows account on a computer - may be '
@@ -25851,7 +26144,7 @@ function splitSettingWords(text) {
 var SETTINGS_WHERE = {
   'When to warn about a device': 'dev-health', 'When a device has gone quiet': 'dev-health',
   'Watching over things': 'dev-health', 'How often the boxes are asked': 'dev-polling',
-  'Talking to the boxes': 'dev-polling', 'Mending bindings': 'dev-zigbee',
+  'Talking to the boxes': 'dev-polling', 'Mending bindings': 'dev-zigbee', 'Zigbee channel advisor': 'dev-zigbee',
   'What gets written down': 'sys-data', 'Money and place': 'sys-energy', 'Charts': 'sys-energy',
   'Heating': 'auto-rooms', 'Weather': 'auto-rooms', 'One-tap links': 'msg-taps', 'Stream Deck': 'msg-deck',
   'The second factor': 'msg-taps', 'Keeping addresses out': 'sec-block',
@@ -48163,6 +48456,7 @@ function showControlSection(sec) {
   // the bindings are asked for only when somebody looks at them: it is a
   // question for the bridge, not something to ask every few seconds
   if (document.querySelector('#binding-card[data-sec="' + sec + '"]')) loadBindings(sec !== was);
+  if (document.querySelector('#zbch-card[data-sec="' + sec + '"]')) loadZbch(sec !== was);   // (5.63) asked for here only
   if (DB.backups === null && sec !== was && dbBackupsShown()) loadDbBackups();
   if (sec !== was && (sec === 'sys-data' || sec === 'sys-diag') && STATE.tab === 'control') loadHealth();
   var owed = Object.keys(need).some(function (k) { return CONTROL_STALE[k]; });

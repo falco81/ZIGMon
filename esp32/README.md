@@ -1590,6 +1590,8 @@ python3 test/review563_ble_known.py        # (11.11) ZIGMon's side: the list it 
 python3 esp32/tests/webmock.py 8099 sniffer-unifi   # (18.5) the Wi-Fi sniffer with your network from ZIGMon (UniFi)
 python3 test/review5632_wifisniff_unifi_ui.py  # (18.5) "Your network from ZIGMon (UniFi)" on the gateway's page (Playwright, webmock)
 python3 test/review5632_wifisniff_unifi.py     # (18.5) ZIGMon's side: the description, opt-in, the push
+python3 esp32/tests/webmock.py 8099 sniffer-jam   # (18.6) attacks on your network and jamming (also sniffer-watch, sniffer-learn)
+python3 test/review5633_wifisniff_attacks_ui.py  # (18.6) the "Attacks and jamming" card (Playwright, webmock)
 python3 test/review562_partitions.py   # the sketch's partitions.csv, the source package, the 6 MB image limit (a warning over 3 MB)
 python3 test/esp32_web_console.py      # (1.3.2, 11.12) the Console page: chips, history, Tab, no request while idle (Playwright, webmock)
 ```
@@ -2165,6 +2167,19 @@ Security tab and Settings say "Your network from ZIGMon (UniFi): N SSIDs, M acce
 points list marks yours "yours · UniFi <AP name>", and an evil-twin alert raised earlier for one of them is cleared
 with a note (and never sent to ZIGMon).
 
+**Attacks on your network and possible jamming** (PROTOCOL.md 18.6; both off by default, in the module's Settings).
+*Attacks on your network* needs your network from ZIGMon (above): a deauthentication or disassociation storm against
+one of **your** access points (10 frames in 10 s by default, lower than the generic flood) is a critical alert saying
+whether it was broadcast to every station or targeted at one; frames that claim to come from your access point but
+cannot be its own - heard 4+ channels away from where it beacons, or with sequence numbers far from its own - are
+"spoofed deauthentication". *Possible jamming on 2.4 GHz* learns, per channel, how many beacons arrive per second of
+listening and the noise floor the radio reports (on a gateway with an EFR32 whose spectrum runs, also the band's
+quiet floor); when beacons vanish or the floor rises across most of the band for 30 s (configurable) it raises a
+critical alert, and a warning when it is over (60 s clean). A microwave oven (a few channels, in bursts) or one access
+point restarting (its own channel) is not the whole band and is not said. The Security tab's **Attacks and jamming**
+card shows both switches, the detector's state (learning, normal, suspicious, jamming) and a strip of the channels.
+The alerts go to ZIGMon like the others. Nothing is added to the promiscuous callback; about 2.3 KB more of tables.
+
 **Legal and privacy.** Monitor only your own home and the networks you run. The sniffer never reads or keeps a
 payload: it parses headers and the management frames every access point broadcasts, counts WPA handshakes without
 storing them, and forgets what it heard on *Clear* or a restart. Probe requests reveal the networks a phone knows:
@@ -2172,7 +2187,7 @@ they stay on the gateway's page unless you switch that on.
 
 **Memory on the SLZB-06Mg26U** (2 MB PSRAM): tables 64 access points × 104 B + 128 stations × 176 B ≈ 29 KB, the
 frame queue 32 KB and the pcap ring 256 KB, all in PSRAM, only while the sniffer is on (freed when it goes off);
-internal RAM: the database's channel and alert state (~6 KB) and a 5 KB parse task. *Off* gives back the Wi-Fi
+internal RAM: the database's channel and alert state (~6 KB; ~9 KB with the attack and jamming detectors' state, PROTOCOL.md 18.6) and a 5 KB parse task. *Off* gives back the Wi-Fi
 driver's internal RAM (typically 40-60 KB).
 
 **What needs the real board**: promiscuous mode and hopping while the W5500 carries the network (the frame rates,
