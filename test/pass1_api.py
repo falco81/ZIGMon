@@ -97,7 +97,7 @@ try:
     print('the clock: one step raising does not stop the others')
     ran = []
     f = fake(_stop=Stop(3), _lat={}, ping_broker=lambda: None, clock_watch=lambda: None,
-             check_for_backs=boom, timers_keep=lambda: None,
+             check_for_backs=boom, timers_keep=lambda: None, pir_holds_keep=lambda: None,
              check_rule_windows=lambda: ran.append('windows'),
              _for_queued=True, _rule_queue=[], _rule_kick=threading.Event(),
              check_schedules=lambda: ran.append('schedules'),

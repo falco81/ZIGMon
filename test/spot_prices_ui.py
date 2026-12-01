@@ -179,7 +179,7 @@ try:
     (W / 'token').write_text(d.token)
     php = subprocess.Popen(['php', '-S', '127.0.0.1:%d' % PHP_PORT, '-t', str(web)], cwd=str(web),
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                           env=dict(os.environ, PHP_CLI_SERVER_WORKERS='6'))
+                           env=dict(os.environ, PHP_CLI_SERVER_WORKERS='16'))   # each stage's pages leave a 25 s wait behind
     until(lambda: socket.create_connection(('127.0.0.1', PHP_PORT), 0.2).close() or True, 10)
     if not node_path or not (Path(node_path) / 'playwright').exists():
         check(False, 'no playwright here')
