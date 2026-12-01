@@ -10,6 +10,7 @@ import { ACTION_KINDS, newInstallId, normalizeGlobal, sizesOf, type GlobalSettin
 import { pinFor, withPin } from "./tls.js";
 import { checkPackage, embeddedKeys, packageFileName, UpdateError, verifyOffer, type ReleaseKey } from "./update.js";
 import { isNewer, PLUGIN_VERSION } from "./version.js";
+import { dashboardUrl } from "./house-status.js";
 
 export type Phase =
   | "setup" // no address yet
@@ -50,6 +51,8 @@ export interface HubDeps {
   log?: (msg: string) => void;
   /** Opens a downloaded .streamDeckPlugin (Stream Deck installs it). */
   open?: (path: string) => Promise<void>;
+  /** Opens a page of the ZIGMon dashboard in the browser (Security alerts' press). */
+  openUrl?: (url: string) => void;
   tempDir?: () => string;
   keys?: ReleaseKey[];
   now?: () => number;
@@ -428,6 +431,21 @@ export class Hub {
     if (this.seriesTimer) return;
     this.seriesTimer = setInterval(() => void this.refreshSeries(), 30_000);
     (this.seriesTimer as { unref?: () => void }).unref?.();
+  }
+
+  /**
+   * Opens a page of the dashboard this plugin is paired with - its address and a hash route ZIGMon gave
+   * ("#alerts/5f3a9c01"), nothing else - in the browser; false when there is no address or no browser.
+   */
+  openDashboard(link: string): boolean {
+    const url = this.address && this.d.openUrl ? dashboardUrl(this.address.base, link) : null;
+    if (!url) return false;
+    try {
+      this.d.openUrl!(url);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   item(id: string | undefined): Item | undefined {

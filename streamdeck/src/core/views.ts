@@ -31,6 +31,9 @@ import { countdown, isExtraKind, itemFor, NEEDS_ZIGMON, needs, needsWords, POWER
 import { dialPushKey, isTvKind, PAD_KEY, tvKeyFor, type PadPlace, type TvKind } from "./tv.js";
 import type { TvCtx } from "./extra.js";
 import { CALC_NEEDS, calcFacts, calcLook } from "./calc.js";
+import { ALERT_MUTE_MINUTES, gatewayShowMs, GW_STEP_MS, houseFacts, houseSummary } from "./house-status.js";
+import { renderHouse } from "./house-render.js";
+import { isHouseKind, type HouseKind } from "./kinds.js";
 import { dialLevel, dialTarget, dialWords, hexOfHue, isAssumed, LIGHT_PRESSES, lightPressCommand, nextDial, type LightDial, type LightPress } from "./light.js";
 
 /** (1.3, ZIGMon 5.59.4) "computed": a value ZIGMon computes over the house, shown as a Reading is (PROTOCOL-CALC.md). */
@@ -46,7 +49,7 @@ export function readsLike(kind: ActionKind): boolean {
 }
 
 /** (1.3) The summaries' kinds: they only tell, so a Control key is not offered them. */
-const SUMMARY_KINDS = new Set(["power", "security", "heatgroup", "openings", "batteries", "zigbee", "room", "sms"]);
+const SUMMARY_KINDS = new Set(["power", "security", "heatgroup", "openings", "batteries", "zigbee", "room", "sms", "alerts", "energy", "gateways"]);
 
 export interface Surface {
   readonly controller: "Keypad" | "Encoder";
@@ -87,6 +90,9 @@ export function fits(kind: ActionKind, it: Pick<Item, "kind" | "cap" | "actions"
     case "zigbee":
     case "room":
     case "sms":
+    case "alerts":
+    case "energy":
+    case "gateways":
       return it.kind === kind;
     case "timer":
       return it.cap === "switch" && (it.actions.includes("timer") || it.actions.includes("toggle"));
@@ -110,6 +116,7 @@ const NOT_CHOSEN: Record<ActionKind, string> = {
   scene: "Pick a scene",
   status: "Pick what to watch",
   power: "", security: "", heatgroup: "", away: "", openings: "", batteries: "", zigbee: "", sms: "",
+  alerts: "", energy: "", gateways: "",
   timer: "Pick a switch",
   room: "Pick a room",
   computed: "Pick a value",
@@ -119,7 +126,7 @@ const NOT_CHOSEN: Record<ActionKind, string> = {
 const LAYOUT_OF: Record<ActionKind, keyof typeof LAYOUTS> = {
   control: "control", reading: "reading", thermostat: "thermostat", dimmer: "dimmer", blinds: "blinds", scene: "control", status: "control",
   power: "power", security: "summary", heatgroup: "summary", away: "summary", openings: "summary", batteries: "summary", zigbee: "summary",
-  timer: "timer", room: "room", sms: "summary", computed: "reading",
+  timer: "timer", room: "room", sms: "summary", computed: "reading", alerts: "summary", energy: "summary", gateways: "summary",
   tvpower: "summary", tvkey: "summary", tvapp: "summary", tvremote: "summary",
 };
 
@@ -155,7 +162,7 @@ export const DETAILS_MS = 3000;
 
 /** The actions that do something - the hold switch is theirs; Reading and ZIGMon status only look. */
 export function acts(kind: ActionKind): boolean {
-  return !readsLike(kind) && kind !== "status" && kind !== "power" && kind !== "openings" && kind !== "batteries" && kind !== "zigbee";
+  return !readsLike(kind) && kind !== "status" && kind !== "power" && kind !== "openings" && kind !== "batteries" && kind !== "zigbee" && kind !== "energy" && kind !== "gateways";
 }
 
 /** (1.3) The new actions that only look: a press asks again, as a Reading's does. */
@@ -254,6 +261,10 @@ export class ActionView implements HubView {
   busyMs = BUSY_TIMEOUT_MS;
   /** (1.3.4) When this key's last press was taken (Ignore repeated presses). */
   private lastPressAt = Number.NEGATIVE_INFINITY;
+  /** Power & cost: today's kWh and cost shown (a press), else the power now. */
+  private energyToday = false;
+  /** Gateway health: the problem gateways shown one by one since a press, and the timer stepping them. */
+  private gwShow: { at: number; timer: ReturnType<typeof setInterval> } | null = null;
 
   constructor(
     readonly kind: ActionKind,
@@ -312,6 +323,7 @@ export class ActionView implements HubView {
     this.busy = null;
     if (this.ticker) clearInterval(this.ticker);
     this.ticker = null;
+    this.stopGateways();
     this.cycle = null;
     this.stopRepeat();
     this.volSteps = 0;
@@ -320,11 +332,12 @@ export class ActionView implements HubView {
   /** (1.1) The series this key draws, for the hub to ask ZIGMon for. */
   series(): { id: string; span: number }[] {
     const id = this.itemId();
-    if (!id || (!readsLike(this.kind) && this.kind !== "thermostat" && this.kind !== "power")) return [];
+    if (!id || (!readsLike(this.kind) && this.kind !== "thermostat" && this.kind !== "power" && this.kind !== "energy")) return [];
     return this.info().graph ? [{ id, span: this.span() }] : [];
   }
 
   span(): number {
+    if (this.kind === "energy") return 3600;       // Power & cost: the last hour, minute by minute
     return this.spanTurned ?? this.settings.span ?? 86400;
   }
 
@@ -872,6 +885,7 @@ export class ActionView implements HubView {
   private drawKey(): string {
     if (this.theme !== "classic") return renderLook(this.theme, this.face(), { info: this.info(), fit: this.nameFit(), ts: this.textScale() });
     const o = this.classicOpts();
+    if (isHouseKind(this.kind)) return renderHouse(this.summary(), o);
     if (isExtraKind(this.kind)) return renderExtra(this.summary(), o);
     switch (this.kind) {
       case "control":
@@ -972,14 +986,116 @@ export class ActionView implements HubView {
     const cmd = this.keyCommand();
     const g = cmd ? this.grantFor(cmd.id, cmd.action) : { allowed: it.allowed, hold: false };
     const hold = cmd ? this.holdFor(cmd) : this.settings.hold === true && acts(this.kind);
-    return summaryOf({
+    const ctx = {
       kind: this.kind as ExtraKind, it, st, label: this.settings.label || it.name, accent: this.accentOverride(), offAccent: this.offOverride(),
-      forced: this.forced, now: Date.now() / 1000, series: this.kind === "power" ? this.historyOf(it.id) : [], span: this.span(),
+      forced: this.forced, now: Date.now() / 1000, series: this.kind === "power" || this.kind === "energy" ? this.historyOf(it.id) : [], span: this.span(),
       hold: looksOnly(this.kind) ? false : hold, allowed: looksOnly(this.kind) || this.kind === "room" ? true : g.allowed,
       minutes: this.minutes(), total: this.timerTotal(st), cycle: this.cycle && this.cycle.id === it.id ? this.cycle.value : null,
       member: this.kind === "room" ? this.member() : null, to: this.settings.smsTo ?? [], book: this.hub.smsBook?.() ?? null, muteMinutes: this.settings.muteMinutes ?? 60,
       ...(isTvKind(this.kind) ? { tv: this.tvCtx() } : {}),
+    };
+    // Security alerts, Power & cost, Gateway health: house-status.ts, with what the key itself shows now
+    return isHouseKind(this.kind) ? houseSummary({ ...ctx, flip: this.houseFlip() }) : summaryOf(ctx);
+  }
+
+  /** Power & cost: 1 while today is shown; Gateway health: the problem gateway shown since a press; else null. */
+  private houseFlip(): number | null {
+    if (this.forced) return null;
+    if (this.kind === "energy") return this.energyToday ? 1 : null;
+    if (this.kind === "gateways" && this.gwShow) return Math.floor((Date.now() - this.gwShow.at) / GW_STEP_MS);
+    return null;
+  }
+
+  /** Gateway health pressed: each problem gateway on the key in turn, by name and reason, for about 5 s. */
+  private showGateways(): void {
+    const st = this.st;
+    const problems = st && Array.isArray(st.attrs.problems) ? st.attrs.problems.length : 0;
+    if (!problems) {
+      const total = numOf(st?.attrs.total) ?? 0;
+      this.showToast("All fine", total ? total + (total === 1 ? " gateway OK" : " gateways OK") : "no gateway", "ok");
+      return;
+    }
+    this.stopGateways();
+    const at = Date.now();
+    const timer = setInterval(() => {
+      if (this.disposed || Date.now() - at >= gatewayShowMs(problems)) this.stopGateways();
+      this.draw();
+    }, GW_STEP_MS);
+    (timer as { unref?: () => void }).unref?.();
+    this.gwShow = { at, timer };
+    this.draw();
+  }
+
+  private stopGateways(): void {
+    if (this.gwShow) clearInterval(this.gwShow.timer);
+    this.gwShow = null;
+  }
+
+  /**
+   * Security alerts, Power & cost, Gateway health: a press. Security alerts: let go at once, the alert opens in
+   * ZIGMon (the browser); held 1.5 s - a ring fills once it is clearly held - the alert notifications are hushed
+   * for an hour (again: heard again), only where ZIGMon grants it ("Not allowed" otherwise, for a moment).
+   */
+  private pressHouse(): void {
+    if (this.notice()) {
+      void this.surface.showAlert();
+      return;
+    }
+    if (this.ignored()) return;
+    switch (this.kind as HouseKind) {
+      case "energy":
+        this.energyToday = !this.energyToday;
+        this.draw(true);
+        return;
+      case "gateways":
+        if (this.gwShow) this.stopGateways();
+        else this.showGateways();
+        this.draw(true);
+        return;
+      case "alerts":
+        break;
+    }
+    this.press?.cancel();
+    this.press = new HoldPress(true, {
+      // the ring only once the key is clearly held: a quick press shows nothing but the alert opening
+      progress: (p) => {
+        const shown = p >= 0.2 ? p : null;
+        if (shown === this.holdProgress) return;
+        this.holdProgress = shown;
+        this.draw();
+      },
+      fire: (ms) => {
+        const cmd = this.extraCommand();
+        if (!cmd || !this.grantFor(cmd.id, cmd.action).allowed) {
+          // refused here, at once: no "Confirmed", a short Not allowed
+          this.holdProgress = null;
+          void this.surface.showAlert();
+          if (!cmd) this.showToast("Not here", "ZIGMon cannot hush", "warn");
+          else this.showToast("Not allowed", "grant Hush in ZIGMon", "crit", 1800);
+          return;
+        }
+        setTimeout(() => {
+          this.holdProgress = null;
+          this.draw();
+        }, 350);
+        void this.run(ms === undefined ? cmd : { ...cmd, held_ms: Math.round(ms) }).then((r) => {
+          if (r.ok) this.showToast(cmd.action === "mute" ? "Alerts muted" : "Alerts on", cmd.action === "mute" ? "for 1 hour" : "heard again", "ok", 1600);
+        });
+      },
+      tooShort: () => {
+        this.holdProgress = null;
+        this.openAlert();
+      },
     });
+    this.press.down();
+  }
+
+  /** Security alerts: the newest of the most serious open alerts in ZIGMon (its link), else the list. */
+  private openAlert(): void {
+    const link = this.summary().x.link;
+    const ok = this.hub.openDashboard?.(typeof link === "string" ? link : "#alerts") ?? false;
+    if (!ok) this.showToast("Cannot open", "no ZIGMon address", "warn");
+    else this.draw();
   }
 
   /** (1.3.2) What a TV action's key or dial is set to, for its summary. */
@@ -998,6 +1114,7 @@ export class ActionView implements HubView {
     if (this.kind === "computed" && !this.notice()) return calcFacts(this.item!, this.st ?? this.item!.state);
     if (!isExtraKind(this.kind) || this.notice()) return null;
     const it = this.item!;
+    if (isHouseKind(this.kind)) return houseFacts(this.kind, it, this.st ?? it.state, this.summary(), Date.now() / 1000);
     const s = this.summary();
     return factsOf({ kind: this.kind, it, st: this.st ?? it.state, label: s.name, forced: null, now: Date.now() / 1000, series: [], span: this.span(),
       hold: s.hold, allowed: s.allowed, minutes: this.minutes(), total: null, cycle: null, member: null, to: this.settings.smsTo ?? [], book: this.hub.smsBook?.() ?? null, muteMinutes: 60,
@@ -1043,6 +1160,12 @@ export class ActionView implements HubView {
       }
       case "security":
         return it.actions.includes("ack") ? { id: it.id, action: "ack" } : null;
+      case "alerts": {
+        // the long press: hush the alert notifications for an hour, or let them be heard again
+        const muted = (numOf(st.attrs.muted_until) ?? 0) > Date.now() / 1000;
+        if (muted) return it.actions.includes("unmute") ? { id: it.id, action: "unmute" } : null;
+        return it.actions.includes("mute") ? { id: it.id, action: "mute", minutes: ALERT_MUTE_MINUTES } : null;
+      }
       case "heatgroup": {
         const want = this.settings.press ?? "mode";
         const e = enumAttr(it, /^mode$/) ?? enumAttr(it, /mode/i);
@@ -1427,6 +1550,12 @@ export class ActionView implements HubView {
         const m = this.smsMode();
         return m === "status" ? { push: "Hold: mute / unmute", touch: "Hold the dial" } : m === "compose" ? { push: "Write", touch: "Write" } : { push: "Show", touch: "Show" };
       }
+      case "alerts":
+        return { push: "Open · hold: mute", touch: "Open in ZIGMon" };
+      case "energy":
+        return { push: "Now / today", touch: "Now / today" };
+      case "gateways":
+        return { push: "Which one", touch: "Which one" };
       // (1.3.2) the TV actions
       case "tvpower": {
         const p = this.settings.tvPower ?? "toggle";
@@ -1597,6 +1726,7 @@ export class ActionView implements HubView {
 
   /** A press of the key or the dial: what it does, through the hold ring when ZIGMon asks for it. */
   private pressStart(what: () => Omit<Command, "deck"> | null): void {
+    if (isHouseKind(this.kind)) return this.pressHouse();
     if (readsLike(this.kind) || this.kind === "status" || looksOnly(this.kind) || (this.kind === "room" && this.surface.controller === "Keypad")) {
       this.hub.resubscribe();
       if (this.hub.currentPhase !== "online") this.hub.retryNow();
@@ -1910,6 +2040,12 @@ export class ActionView implements HubView {
 
   touch(_long: boolean): void {
     const it = this.item;
+    if (isHouseKind(this.kind)) {
+      // a touch is a quick press: Security alerts opens its alert (hushing needs the dial held down)
+      this.pressStart(() => null);
+      this.pressEnd();
+      return;
+    }
     if (this.kind === "tvremote" && it) {
       // (1.3.2) a touch of a TV Remote's strip: the TV on or off
       const cmd: Omit<Command, "deck"> = { id: it.id, action: "power", value: "toggle" };
@@ -2070,6 +2206,7 @@ const ON_OFF_WORDS: Record<ActionKind, [string, string]> = {
   scene: ["Done", "Ready"], status: ["Problem", "All good"],
   power: ["Using power", "Nothing on"], security: ["Alerts", "Quiet"], heatgroup: ["Heating", "Idle"], away: ["Away", "Home"], openings: ["Open", "Closed"],
   batteries: ["Low", "All OK"], zigbee: ["Offline", "All online"], timer: ["Running", "Idle"], room: ["Heating / on", "Quiet"], sms: ["Unread", "Read"],
+  alerts: ["Alerts open", "Quiet"], energy: ["Using power", "Nothing on"], gateways: ["Problem", "All fine"],
   computed: ["Alert", "Normal"],
   tvpower: ["On", "Off"], tvkey: ["TV on", "TV off"], tvapp: ["On screen", "Not shown"], tvremote: ["TV on", "TV off"],
 };

@@ -11,7 +11,7 @@ import { DEBOUNCE_DEFAULT, DEBOUNCE_MAX, DEBOUNCE_MIN } from "../core/hold.js";
 import { BUSY_COLOUR, lookFor, readingAccent } from "../core/render.js";
 import { glyphSection, sceneShowSection, type GlyphPickerState } from "./icon-picker.js";
 import { THEMES } from "../core/themes.js";
-import { cleanRecipient, FIXED_ITEM, isExtraKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type ExtraKind, type NewKind } from "../core/kinds.js";
+import { cleanRecipient, FIXED_ITEM, isExtraKind, isHouseKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type ExtraKind, type NewKind } from "../core/kinds.js";
 import { dialPushesFor, isTvKind, KEY_COLOUR, PAD_KEY, padPlacesFor, searchKeys, TV_GROUP_WORDS, TV_TITLES, tvKeyFor, type TvInfo, type TvKey, type TvKind } from "../core/tv.js";
 import { chosenOf, fold, parseSmsBook, searchBook, SMS_TO_MOST, toggled, typedNumber, type SmsBook } from "../core/smsbook.js";
 import { cleanSize, ELEM_KEYS, SIZE_KEYS, TEXT_KEYS, TEXT_MAX, TEXT_MIN, TEXT_STEP } from "../core/textsizes.js";
@@ -313,6 +313,9 @@ const TITLES: Record<Kind, [string, string]> = {
   timer: ["The switch to time", "Press: on for the minutes · again: off · dial: turn for the minutes"],
   room: ["The room", "Temperature, humidity, what is on · dial: its items one by one"],
   sms: ["SMS", "In the desktop app linked to this Stream Deck"],
+  alerts: ["Security alerts", "The open alerts, by the most serious · press: open it · hold: mute 1 h"],
+  energy: ["Power & cost", "Watts now and the last hour · press: today's kWh and cost"],
+  gateways: ["Gateway health", "The ESP32 gateways and their radios · press: which one, and why"],
   computed: ["The value to compute", "What, how and where - ZIGMon adds it up over the house"],
   // (1.3.2) the Samsung TVs
   tvpower: ["The TV", "Press: on or off (Wake-on-LAN turns it on) · its state on the key"],
@@ -611,7 +614,7 @@ function fixedCard(): HTMLElement {
   }
   const old = tooOld();
   if (old) {
-    card.append(h("div", "note warn", [ic("download", "sm"), h("span", "", ["Needs ", h("b", "", ["ZIGMon " + NEEDS_ZIGMON]), " or newer. This one is " + old + ": the key says so until ZIGMon is updated."])]));
+    card.append(h("div", "note warn", [ic("download", "sm"), h("span", "", isHouseKind(KIND) ? ["Needs ", h("b", "", ["a newer ZIGMon"]), " (one with Security alerts, Power & cost and Gateway health). This one is " + old + ": the key says so until ZIGMon is updated."] : ["Needs ", h("b", "", ["ZIGMon " + NEEDS_ZIGMON]), " or newer. This one is " + old + ": the key says so until ZIGMon is updated."])]));
     return card;
   }
   if (!it) {
@@ -634,14 +637,22 @@ function fixedCard(): HTMLElement {
 
 /** (1.3) The grant of what a press does: an `act` grant (System) where the item has one, else the item's own. */
 function pressGrant(it: PiItem): { allowed: boolean; hold: boolean; cap: string } {
-  const a = KIND === "security" ? "ack" : KIND === "sms" && settings.smsMode === "status" ? "mute" : "";
+  const a = KIND === "security" ? "ack" : (KIND === "sms" && settings.smsMode === "status") || KIND === "alerts" ? "mute" : "";
   const g = a ? it.act?.[a] : undefined;
   return g ? { allowed: g.allowed, hold: g.hold, cap: g.cap } : { allowed: it.allowed, hold: it.hold, cap: it.cap };
 }
 
 function grantNotes(card: HTMLElement, it: PiItem): void {
-  if (KIND === "power" || KIND === "openings" || KIND === "batteries" || KIND === "zigbee") return;
+  if (KIND === "power" || KIND === "openings" || KIND === "batteries" || KIND === "zigbee" || KIND === "energy" || KIND === "gateways") return;
   const g = pressGrant(it);
+  if (KIND === "alerts") {
+    // the count is seen; only the long press (hushing) needs a permission of its own
+    card.append(g.allowed
+      ? h("div", "note", [ic("hand", "sm"), "A quick press opens the alert in ZIGMon. Hold 1.5 s to mute the alert notifications for 1 hour (hold again to unmute) - the alerts are still recorded."])
+      : h("div", "note warn", [ic("lock", "sm"), h("span", "", ["A quick press opens the alert in ZIGMon. Muting by a long press needs ", h("b", "", ["Hush the alerts"]),
+        " for this deck in ZIGMon (Settings → Messages → Stream Deck → Permissions)."])]));
+    return;
+  }
   if (!g.allowed) card.append(h("div", "note crit", [ic("lock", "sm"), h("span", "", [g.cap === "system" && it.cap === "status"
     ? "This deck may watch it, but a press needs " : "ZIGMon does not allow this deck to use it. The administrator can grant it in ",
   h("b", "", [g.cap === "system" && it.cap === "status" ? "System" : "Settings → Messages → Stream Deck → Permissions"]),
@@ -1080,6 +1091,12 @@ function optionsCard(): HTMLElement | null {
     case "power":
       card.append(h("div", "note", [ic("info", "sm"), "On a Stream Deck +, turn the dial for 1 h, 6 h, 24 h or 7 days; the key keeps the span chosen under Look."]));
       break;
+    case "energy":
+      card.append(h("div", "note", [ic("info", "sm"), "A press shows today: kWh since midnight from the plugs' meters and its cost at the price per kWh set in ZIGMon (Settings → Energy & charts). A press again goes back to the power now."]));
+      break;
+    case "gateways":
+      card.append(h("div", "note", [ic("info", "sm"), "Red: a gateway offline, another certificate, or its radio down. Orange: not reached yet, stale, reconnecting, an update failed or waiting, low memory, weak Wi-Fi. A press shows each problem gateway by name for about 5 s."]));
+      break;
     case "security":
       card.append(h("div", "note", [ic("hand", "sm"), "A held press (1.5 s) acknowledges the latest alert, as the dashboard's “seen” does; older ones stay. It needs System for this deck in ZIGMon."]));
       break;
@@ -1132,7 +1149,7 @@ function optionsCard(): HTMLElement | null {
       break;
     }
   }
-  if (KIND !== "reading" && KIND !== "computed" && KIND !== "status" && KIND !== "power" && KIND !== "openings" && KIND !== "batteries" && KIND !== "zigbee" && !(KIND === "security" || (KIND === "sms" && settings.smsMode === "status"))) card.append(holdSwitch(it));
+  if (KIND !== "reading" && KIND !== "computed" && KIND !== "status" && KIND !== "power" && KIND !== "openings" && KIND !== "batteries" && KIND !== "zigbee" && KIND !== "alerts" && KIND !== "energy" && KIND !== "gateways" && !(KIND === "security" || (KIND === "sms" && settings.smsMode === "status"))) card.append(holdSwitch(it));
   if ((KIND === "control" || KIND === "dimmer" || KIND === "timer") && it && it.cap === "switch") card.append(byHandSwitch());
   // (1.3.4) every key that sends something on a press: Ignore repeated presses (off unless switched on)
   if (!(["reading", "computed", "status", "power", "openings", "batteries", "zigbee"] as Kind[]).includes(KIND)) card.append(...debounceSwitch());
@@ -1511,6 +1528,9 @@ const INFO: Record<Kind, [string, string, string][]> = {
   openings: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "How many open", "windowOpen"], ["showDetail", "Which", "door"], ["showMode", "Heat escaping", "flame"], ["showGraph", "Sensors bar", "dial"]],
   batteries: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "How many low", "batteryLow"], ["showDetail", "The lowest", "battery"], ["showGraph", "Its level", "dial"]],
   zigbee: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Online / offline", "mesh"], ["showDetail", "Last dropped", "wifiOff"], ["showGraph", "Online bar", "dial"]],
+  alerts: [["showIcon", "Shield", "shield"], ["showName", "Name", "edit"], ["showState", "Open alerts", "bell"], ["showDetail", "Where / muted", "bellOff"], ["showMode", "Severity", "alert"], ["showGraph", "Severity bars", "gauge"]],
+  energy: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Power / kWh", "bolt"], ["showDetail", "Cost today", "calendar"], ["showGraph", "Last hour", "pulse"], ["showMode", "Span / today", "clock"]],
+  gateways: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Fine / all", "router"], ["showDetail", "The problem", "alert"], ["showGraph", "Gateways bar", "dial"]],
   timer: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showRoom", "Room", "door"], ["showState", "Countdown", "stopwatch"], ["showDetail", "Off at", "clock"], ["showGraph", "Ring", "dial"], ["showBattery", "Battery", "battery"]],
   room: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Temperature", "thermo"], ["showDetail", "Humidity & on", "drop"], ["showMode", "Heating", "flame"]],
   sms: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Count / word", "message"], ["showDetail", "From / to", "person"], ["showMode", "Unread", "inbox"]],
@@ -1630,6 +1650,9 @@ const TEXT_ROLES_OF: Record<Kind, [TextRole, string][]> = {
   openings: [["value", "How many open"], ["detail", "Which"], ["mode", "Heat escaping"], ["name", "Name"]],
   batteries: [["value", "How many low"], ["detail", "The lowest"], ["name", "Name"]],
   zigbee: [["value", "Online / offline"], ["detail", "Last dropped"], ["name", "Name"]],
+  alerts: [["value", "Open alerts"], ["unit", "open"], ["detail", "Where / muted"], ["mode", "Severity"], ["name", "Name"]],
+  energy: [["value", "Power / kWh"], ["unit", "Unit"], ["detail", "Cost today"], ["mode", "Span / today"], ["name", "Name"]],
+  gateways: [["value", "Fine / all"], ["detail", "The problem"], ["mode", "1 of 2"], ["name", "Name"]],
   timer: [["value", "Countdown"], ["unit", "min"], ["detail", "Off at"], ["name", "Name"], ["room", "Room"]],
   room: [["value", "Temperature"], ["unit", "°C"], ["detail", "Humidity & on"], ["mode", "Heating"], ["name", "Name"]],
   sms: [["value", "Count / word"], ["detail", "From / to"], ["mode", "Unread"], ["name", "Name"], ["badge", "Unread badge"]],
@@ -1642,7 +1665,7 @@ const TEXT_ROLES_OF: Record<Kind, [TextRole, string][]> = {
 const ACTION_WORDS: Record<Kind, string> = {
   control: "Control", reading: "Reading", thermostat: "Thermostat", dimmer: "Dimmer", blinds: "Blinds", scene: "Scene", status: "ZIGMon status",
   power: "House power", security: "Security", heatgroup: "Heating", away: "Away / Home", openings: "Windows & doors", batteries: "Batteries",
-  zigbee: "Zigbee", timer: "Timer", room: "Room", sms: "SMS", computed: "Computed",
+  zigbee: "Zigbee", timer: "Timer", room: "Room", sms: "SMS", computed: "Computed", alerts: "Security alerts", energy: "Power & cost", gateways: "Gateway health",
   tvpower: "TV Power", tvkey: "TV Key", tvapp: "TV App", tvremote: "TV Remote",
 };
 

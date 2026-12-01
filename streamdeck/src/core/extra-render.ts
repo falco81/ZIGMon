@@ -83,7 +83,7 @@ function escTspan(t: string, k = 1): string {
 }
 
 /** A bar of `n` segments, `lit` of them coloured (rooms heating, windows open). */
-function segments(x: number, y: number, w: number, h: number, total: number, lit: number, colour: string, rest: string = P.line): string {
+export function segments(x: number, y: number, w: number, h: number, total: number, lit: number, colour: string, rest: string = P.line): string {
   // (1.3) the level bar: as thick as its size
   return barEl(x, y, w, h, (y, h) => segmentsAt(x, y, w, h, total, lit, colour, rest));
 }
@@ -118,7 +118,7 @@ interface Mini { x: number; w: number }
  * The family frame most of them share: the tile at the top left with its small picture beside it,
  * the big words, a detail line, and the name at the foot.
  */
-function summaryKey(s: Summary, o: ClassicOpts, mini: (i: Info, c: string, m: Mini) => string, detailFill?: string, detailSvg?: (i: Info, c: string) => string, corner = ""): string {
+export function summaryKey(s: Summary, o: ClassicOpts, mini: (i: Info, c: string, m: Mini) => string, detailFill?: string, detailSvg?: (i: Info, c: string) => string, corner = ""): string {
   const i = o.info ?? SHOW;
   const T = o.ts ?? ONE;
   const c = toneColour(s);
@@ -212,6 +212,11 @@ export function renderExtra(s: Summary, o: ClassicOpts = {}): string {
     }
     case "batteries":
       return summaryKey(s, o, (i, c, m) => (i.graph && s.level !== null ? batteryBar(m.x, 43, m.w, 15, s.level, s.active ? c : s.offAccent ?? P.ok) : ""), s.active ? P.text : undefined);
+    // Security alerts, Power & cost, Gateway health: house-render.ts draws them (views.ts asks it first)
+    case "alerts":
+    case "energy":
+    case "gateways":
+      return summaryKey(s, o, () => "");
     case "zigbee":
       return summaryKey(s, o, (i, c, m) => {
         if (!i.graph) return "";
@@ -290,7 +295,7 @@ function batteryBar(x: number, y: number, w: number, h: number, f: number, colou
 }
 
 /** House power: the figure big, today's kWh under it, the graph over its span at the foot. */
-function powerKey(s: Summary, o: ClassicOpts): string {
+export function powerKey(s: Summary, o: ClassicOpts): string {
   const i = o.info ?? SHOW;
   const T = o.ts ?? ONE;
   const lit = s.active && s.online;
@@ -605,6 +610,8 @@ export function extraFeedback(s: Summary, hint: string, member: { name: string; 
           if (al) for (let j = 0; j < Math.min(14, al); j++) art += `<circle cx="${n(6 + j * 12.5)}" cy="8" r="4" fill="${c}"/>`;
           else art = bar(0, 4, W, 8, 1, P.ok, P.line);
         } else if (s.kind === "away") art = bar(0, 4, W, 8, lit ? 1 : null, c, P.line);
+        else if (s.kind === "gateways" && Number(s.x.total)) art = segments(0, 4, W, 8, Number(s.x.total), Number(s.x.ok) || 0, P.ok, lit ? c : P.line);
+        else if (s.kind === "alerts") art = segments(0, 4, W, 8, 3, ["none", "low", "medium", "high"].indexOf(String(s.x.severity)), c, P.line);
         else if (s.kind === "sms") art = s.badge ? segments(0, 4, W, 8, Math.min(16, Math.max(s.badge, 1)), Math.min(16, s.badge), s.accent) : bar(0, 4, W, 8, s.x.muted ? 1 : null, c, P.line);
       }
       return {
