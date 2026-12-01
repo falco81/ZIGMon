@@ -2387,7 +2387,12 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.63.1**
+Current version: **5.63.2**
+
+5.63.2 — a Stream Deck key that opens a window of the app no longer says "App not answering" when the window opened or closed.
+
+- **ZIGMon Notifier 1.4.9**: the small file that tells the Stream Deck plugin which windows are open, and what came of the last press, is written as plain UTF-8 - 1.4.8 put a byte order mark in front of it, the plugin could not read it, and every key that opens a window said "App not answering" after the press (and never showed its window open). A write refused for a moment (the file read just then, a virus scanner) is tried again.
+- **Stream Deck 1.3.8**: reads that file with or without a byte order mark; waits 8 s for the app's answer, not 3 (the press starts a second copy of the app's exe to hand itself over, and a cold Windows can take longer than 3 s for that); and before saying "App not answering" reads the file once more, in case the folder watch missed the app's write.
 
 5.63.1 — ZIGMon Notifier 1.4.8 opens everything natively: the tray's Power, Batteries, Offline and Alerts rows open the app's own windows (sockets switched from there, alerts acknowledged and hushed), the deck's TV remote opens in the app; Stream Deck 1.3.7 draws the small grey W on every key, keeps the long press's minutes, and counts down from the motion sensor's own hold time.
 

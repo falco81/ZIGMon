@@ -107,8 +107,13 @@ export type AppWhy = (typeof APP_WHYS)[number];
 
 export const NONE_OPEN: OpenWindows = { topics: new Set(), tvs: new Set(), said: null };
 
-/** (1.3.7) How long a press waits for the app's answer before the key says "App not answering". */
-export const APP_ANSWER_MS = 3000;
+/**
+ * (1.3.7) How long a press waits for the app's answer before the key says "App not answering". (1.3.8) 8 s, not 3: the
+ * press starts a second copy of the app's single-file exe only to hand the request over, and on a real Windows (a cold
+ * cache, the virus scanner looking at the exe) that copy alone can take longer than 3 s - the window opened or closed
+ * all the same, and the key said the app was not answering.
+ */
+export const APP_ANSWER_MS = 8000;
 
 /** (1.3.7) Where the app registers its URI, as `reg query` is asked for it (the command's default value). */
 export const HANDLER_KEY = "HKCU\\Software\\Classes\\zigmon-notifier\\shell\\open\\command";
@@ -140,7 +145,9 @@ export function parseOpenFile(text: string | null | undefined): OpenWindows {
   if (typeof text !== "string" || text.length > 4096) return { topics: new Set(), tvs: new Set() };
   let o: unknown;
   try {
-    o = JSON.parse(text);
+    // (1.3.8) the app 1.4.8 wrote the file with a UTF-8 byte order mark, and JSON.parse refused all of it: no key ever
+    // heard back (the press said "App not answering") and none showed its window open
+    o = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch {
     return { topics: new Set(), tvs: new Set() };
   }
@@ -197,11 +204,18 @@ let openNow: OpenWindows = NONE_OPEN;
 const listeners = new Set<() => void>();
 let watching: (() => void) | null = null;
 let startWatch: ((changed: (text: string | null) => void) => () => void) | null = null;
+/** (1.3.8) Reads the app's file once more, as it is now (plugin.ts); a change the watch did not hear is still seen. */
+let readOpen: (() => Promise<string | null>) | null = null;
 const waitingAnswers = new Set<() => void>();
 
 /** How a URI is launched (plugin.ts: explorer.exe; the tests: a list). */
 export function setLauncher(l: Launcher | null): void {
   launcher = l;
+}
+
+/** (1.3.8) How the app's file is read once, on demand (plugin.ts: readFile; the tests: a fake). */
+export function setOpenReader(r: (() => Promise<string | null>) | null): void {
+  readOpen = r;
 }
 
 /** How the app's file is watched (plugin.ts: fs.watch on its folder); started only once a key needs it. */
@@ -236,16 +250,36 @@ export function launchApp(uri: string, answer?: (r: AppAnswer) => void, waitMs =
   const cancel = () => finish(null);
   if (answer) waitingAnswers.add(cancel);
   if (answer) {
-    unlisten = listenOpen(() => {
-      const now = openNow;
+    // the app's answer: what it said of this press, or the window's mark turned over
+    const heard = (now: OpenWindows): AppAnswer | null => {
       const s = now.said;
-      if (s && asks && s.view === asks[0] && (s.id ?? null) === asks[1] && s.at >= sent - 1500) {
-        finish(s.ok ? "ok" : s.why ?? "noanswer");
+      if (s && asks && s.view === asks[0] && (s.id ?? null) === asks[1] && s.at >= sent - 1500) return s.ok ? "ok" : s.why ?? "noanswer";
+      if (asks && (asks[0] === "tv" ? now.tvs.has(asks[1]!) !== before.tvs.has(asks[1]!) : now.topics.has(asks[0]) !== before.topics.has(asks[0]))) return "ok";
+      return null;
+    };
+    unlisten = listenOpen(() => {
+      const r = heard(openNow);
+      if (r) finish(r);
+    });
+    // (1.3.8) the wait run out: the file read once more before the key says the app is not answering - a Windows
+    // directory watch can miss the app's write (a file replaced by a rename), and the window was toggled all the same
+    timer = setTimeout(() => {
+      timer = null;
+      if (done) return;
+      const read = readOpen;
+      if (!read) {
+        finish("noanswer");
         return;
       }
-      if (asks && (asks[0] === "tv" ? now.tvs.has(asks[1]!) !== before.tvs.has(asks[1]!) : now.topics.has(asks[0]) !== before.topics.has(asks[0]))) finish("ok");
-    });
-    timer = setTimeout(() => finish("noanswer"), waitMs);
+      read().then((t) => (t === null ? null : parseOpenFile(t)), () => null).then((now) => {
+        if (done) return;
+        if (now) {
+          openNow = now;
+          for (const l of [...listeners]) l();
+        }
+        finish((now && heard(now)) || "noanswer");
+      });
+    }, waitMs);
     (timer as { unref?: () => void }).unref?.();
   }
   try {

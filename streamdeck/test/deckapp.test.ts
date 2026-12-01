@@ -10,7 +10,7 @@ import type { Command } from "../src/core/client.js";
 import type { Hub } from "../src/core/hub.js";
 import {
   APP_TOPICS, answerWords, appOpenNow, appPressUri, handlerExe, launchApp, launchPlan, listenOpen, openMark, opensApp, parseOpenFile, setLauncher,
-  setOpenWatcher, topicFor, topicUri, tvUri, uriAsks, type AppAnswer,
+  setOpenReader, setOpenWatcher, APP_ANSWER_MS, openWindows, topicFor, topicUri, tvUri, uriAsks, type AppAnswer,
 } from "../src/core/deckapp.js";
 import { parseItem, type Item } from "../src/core/protocol.js";
 import { normalizeAction } from "../src/core/settings.js";
@@ -257,3 +257,48 @@ describe("1.3.7: the press reaches the app's own exe, and the key hears back", (
     assert.equal(parseOpenFile('{"v":1,"topics":[],"tvs":[],"said":{"at":1,"view":"tv","id":"tv:BAD","ok":false,"why":"<b>"}}').said?.why, null);
   });
 });
+
+// ------------------------------------------------------------------ (1.3.8) a second press closed the window, and the key said "App not answering"
+
+describe("1.3.8: the press that closes the window is heard, even when the watch missed the app's write", () => {
+  it("waits long enough for a second copy of the app's exe to start on a real Windows", () => {
+    assert.ok(APP_ANSWER_MS >= 8000, String(APP_ANSWER_MS));
+  });
+  it("the window open, a press, the watch silent: the file read again at the end of the wait says it closed - no alert", async () => {
+    let push: (t: string | null) => void = () => undefined;
+    setOpenWatcher((changed) => { push = changed; return () => undefined; });
+    const un = listenOpen(() => undefined);
+    push(JSON.stringify({ v: 1, topics: ["power"], tvs: [] }));
+    let file = JSON.stringify({ v: 1, topics: ["power"], tvs: [] });
+    setOpenReader(async () => file);
+    const got: AppAnswer[] = [];
+    setLauncher(() => undefined);
+    launchApp(topicUri("power"), (r) => got.push(r), 40);
+    file = JSON.stringify({ v: 1, topics: [], tvs: [], said: { at: Date.now(), view: "power", id: null, ok: true } });   // written; no event
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(got, ["ok"]);
+    assert.equal(openWindows().topics.has("power"), false, "and the key's mark taken off");
+    // nothing changed at all (the file still says what came of an earlier press): App not answering, as before
+    file = JSON.stringify({ v: 1, topics: [], tvs: [], said: { at: Date.now() - 60000, view: "power", id: null, ok: true } });
+    launchApp(topicUri("power"), (r) => got.push(r), 40);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(got, ["ok", "noanswer"]);
+    // the file not there: App not answering
+    setOpenReader(async () => null);
+    launchApp(topicUri("security"), (r) => got.push(r), 40);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(got, ["ok", "noanswer", "noanswer"]);
+    setOpenReader(null);
+    un();
+  });
+});
+
+describe("1.3.8: the app's file with a byte order mark (as the app 1.4.8 wrote it)", () => {
+  it("is read all the same", () => {
+    const t = "\uFEFF" + JSON.stringify({ v: 1, topics: ["power"], tvs: [], said: { at: 5, view: "power", id: null, ok: true } });
+    const r = parseOpenFile(t);
+    assert.equal(r.topics.has("power"), true);
+    assert.equal(r.said?.ok, true);
+  });
+});
+

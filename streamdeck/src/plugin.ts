@@ -13,7 +13,7 @@ import {
   SceneAction, SecurityAction, SmsAction, StatusAction, ThermostatAction, TimerAction, TvAppAction, TvKeyAction, TvPowerAction, TvRemoteAction, ZigbeeAction,
 } from "./actions/index.js";
 import { useHub } from "./actions/base.js";
-import { handlerExe, HANDLER_KEY, launchPlan, setLauncher, setOpenWatcher } from "./core/deckapp.js";
+import { handlerExe, HANDLER_KEY, launchPlan, setLauncher, setOpenReader, setOpenWatcher } from "./core/deckapp.js";
 import { AlertsAction, EnergyAction, GatewaysAction } from "./actions/house.js";
 import { LightDialAction, RoomPageAction } from "./actions/extras.js";
 import { sendStatus } from "./actions/pi-bridge.js";
@@ -78,6 +78,7 @@ if (process.platform === "win32") {
     });
   });
   const folder = join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "ZIGMon Notifier");
+  setOpenReader(() => readFile(join(folder, "deck-open.json"), "utf8").then((t) => (t.length <= 4096 ? t : null), () => null));
   setOpenWatcher((changed) => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const read = () => {

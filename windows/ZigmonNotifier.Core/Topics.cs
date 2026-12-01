@@ -1,3 +1,5 @@
+using System.IO;
+using System.Threading;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -166,6 +168,37 @@ public static class DeckTv
 public static class DeckOpenFile
 {
     public const string FileName = "deck-open.json";
+
+    /// <summary>
+    /// (1.4.9) The file put in place: written beside it, then moved over it. A move refused for a moment (the plugin
+    /// reading it, a virus scanner looking at it - IOException / UnauthorizedAccessException on Windows) is tried again a
+    /// few times, a few milliseconds apart: a lost write left the plugin's key waiting, and it said "App not answering"
+    /// although the window had opened or closed. False when every try failed.
+    /// </summary>
+    public static bool Save(string folder, string text, Action<string, string>? move = null, Action<int>? pause = null, int tries = 4)
+    {
+        move ??= (from, to) => File.Move(from, to, true);
+        pause ??= Thread.Sleep;
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, FileName), tmp = path + ".tmp";
+        File.WriteAllText(tmp, text, new System.Text.UTF8Encoding(false));
+        for (int i = 1; ; i++)
+        {
+            try
+            {
+                move(tmp, path);
+                return true;
+            }
+            catch (Exception e) when ((e is IOException || e is UnauthorizedAccessException) && i < tries)
+            {
+                pause(15 * i);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+    }
 
     public static string Write(IEnumerable<string> topics, IEnumerable<string> tvIds, DeckSaid? said = null)
     {

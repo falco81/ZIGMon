@@ -104,10 +104,7 @@ internal sealed class DeckBridge : IDisposable
     {
         try
         {
-            Directory.CreateDirectory(Folder);
-            string path = Path.Combine(Folder, DeckOpenFile.FileName), tmp = path + ".tmp";
-            File.WriteAllText(tmp, DeckOpenFile.Write(topics, tvIds, said), Encoding.UTF8);
-            File.Move(tmp, path, true);
+            if (!DeckOpenFile.Save(Folder, DeckOpenFile.Write(topics, tvIds, said))) AppController.Log("deck-open: the file stayed in use");
         }
         catch (Exception ex)
         {
