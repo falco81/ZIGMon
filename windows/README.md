@@ -96,6 +96,27 @@ it was on, delete the exe and `%APPDATA%\ZIGMon Notifier\`.
    goes quiet again (door closed, dry, no motion) or a condition is no longer
    met. Each watched sensor can have **its own sound** (the drop-down under it,
    with a play button); "Default sound" uses the one from Settings -> Alerts.
+
+   **(1.5.0) Options** under each watched sensor open everything it can do on its
+   own, each starting at "Default" (= Settings -> Alerts): **Card** (off: no card,
+   the sound alone, once), **Sound** (the default, **No sound**, a built-in one,
+   an own .wav), **It plays** (once ... until dismissed), **Volume** (5-100 %),
+   **The card closes** (after 10 s ... or stays), **Keyboard focus**, **It clears**
+   (nothing / a card and its sound / a card without sound) and **Only on these
+   days and hours** (the days, from - to in this computer's time, over midnight
+   too; outside them nothing at all, or a card without sound). **Try it** shows a
+   test card as the options make it; **Back to the defaults** undoes them; a blue
+   dot on Options marks a sensor set apart. The line under the row says what its
+   alerts do now ("Card · Siren · 30 s · 100 % · Mon-Fri 22:00-06:00 only").
+
+   The **ZIGMon alerts** tab does the same for ZIGMon's standing alerts by kind:
+   Wi-Fi evil twins, Wi-Fi attacks on your network (deauthentication), Wi-Fi
+   jamming, Wi-Fi floods and other, critical messages of your rules, other
+   security alerts. Each kind can be switched off on this computer (no card, no
+   sound - it still stands in the Alerts window) or given its own card, sound,
+   volume and times. The key gets these alerts when an administrator grants it
+   the tray overview in ZIGMon. Pause alerts and the master sound switch
+   (Settings -> Alerts) still win over everything here.
 4. Conditions (ZIGMon 5.58 and later) are made in ZIGMon, per key: Settings ->
    Messages -> Desktop app -> the key -> **Conditions** -> Add condition (any
    device, any attribute, > ≥ < ≤ = ≠, between, outside, contains, is on/off,
@@ -125,7 +146,7 @@ remembers its size and place like the other windows.
 | Update automatically, Check now, the version | tray menu, Settings | Settings -> Start and updates (the switch); Check for updates is also in the tray menu (1.4.5, an action), with an update ready to install as one highlighted row |
 | Address and key | Connection window (tray menu, Settings) | Connection window, from Settings -> Connection; the tray menu has Connection... only until the app is set up and connected |
 | Reset window positions | Settings | Settings -> Windows |
-| Each sensor: watched, its sound, also when it clears | Watched sensors | Watched sensors (per sensor, not a global setting) |
+| Each sensor: watched, its sound, also when it clears | Watched sensors | Watched sensors (per sensor, not a global setting); (1.5.0) also its card, length, volume, closing, focus, times - and the same per kind of ZIGMon's alerts (the ZIGMon alerts tab) |
 | Contacts: cards or list | Contacts | Contacts (a view of that window) |
 | TV remote: the shortcut, the mouse wheel, letters typed | - | Settings -> TV remote (1.4.4) |
 | TV remote: the TV chosen, Enter after, Send as you type, Keep on top | - | the remote itself (1.4.4) |

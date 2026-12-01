@@ -406,7 +406,8 @@ public class MenuXamlTests
             Assert.Contains("AutoCloseClock", src);
             Assert.Contains("CardMotion.SlideIn", src);
             Assert.Contains("CardMotion.SlideOut", src);
-            Assert.Contains("_app.Settings.AutoCloseSeconds", src);
+            // (1.5.0) an alert card closes when its plan says: its source's own time, else Settings' (AlertPlanner)
+            Assert.Contains(f.Contains("Alert") ? "_closeClock.ShouldClose(now, _closeAfter," : "_app.Settings.AutoCloseSeconds", src);
             Assert.DoesNotContain("Math.Max(after, 30)", src);
         }
     }

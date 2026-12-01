@@ -206,8 +206,10 @@ internal sealed partial class AppController : IDisposable
             }
             if (e.Kind == SensorKinds.Contact) TopicNudged?.Invoke(TopicNames.Openings); // (1.4.7) an open window asks again
             if (e.Kind == SensorKinds.Alert) TopicNudged?.Invoke(TopicNames.Alerts);     // a new standing alert: the Alerts window too
-            var d = AlertFilter.Decide(Settings, e, now);
-            if (d == AlertDecision.Alert) Alerts.Show(e, test: e.Kind == SensorKinds.Test);
+            var local = DateTime.Now;   // (1.5.0) a source's times are this computer's local time
+            var d = AlertFilter.Decide(Settings, e, now, local);
+            if (d == AlertDecision.Alert && AlertPlanner.Plan(Settings, e, local) is { } plan)
+                Alerts.Show(e, test: e.Kind == SensorKinds.Test, plan);
         }
     }
 
@@ -1248,7 +1250,57 @@ internal sealed partial class AppController : IDisposable
         string name = s?.Name ?? (first?.Name is { Length: > 0 } fn ? fn : "Hallway motion sensor");
         var e = new TriggerEvent(0, DateTimeOffset.UtcNow, "test-alert", name,
             s?.Room ?? "Test", s?.Kind ?? SensorKinds.Motion, "test", true, "test alert");
-        Alerts.Show(e, test: true);
+        Alerts.Show(e, test: true, AlertPlanner.Plan(Settings, null, null, DateTime.Now) ?? Silent);
+    }
+
+    /// <summary>A plan with nothing but the card (the defaults' plan is null only when nothing would show).</summary>
+    private AlertPlan Silent => new(true, null, null, AlertChoices.Once, Settings.Volume, Settings.AutoCloseSeconds, Settings.BringToFront);
+
+    /// <summary>(1.5.0) "Try it" in Watched sensors: a test card of this sensor, or of this kind of ZIGMon's alerts, as
+    /// its own settings make it now (the times aside: it is tried whatever the time). Nothing, when it is set to nothing.</summary>
+    public bool TryAlert(string? sensorId, string? sourceId)
+    {
+        AlertStyle? st = sensorId is not null ? Settings.FindWatched(sensorId) : sourceId is not null ? Settings.FindSource(sourceId) : null;
+        if (st?.Times is not null)
+        {
+            // tried as it would be inside its times
+            var copy = new WatchedSensor();
+            copy.CopyStyle(st);
+            copy.Times = null;
+            st = copy;
+        }
+        var plan = AlertPlanner.Plan(Settings, st, null, DateTime.Now);
+        if (plan is null) return false;
+        TriggerEvent e;
+        if (sourceId is not null && AlertSources.Find(sourceId) is { } src)
+        {
+            string kind = src.Kinds.Length > 0 ? src.Kinds[0] : "alert";
+            e = new TriggerEvent(0, DateTimeOffset.UtcNow, "zigmon-alert", "ZIGMon", null, SensorKinds.Alert, kind, true, "test alert")
+            {
+                Alert = new AlertInfo("", "crit", kind, src.Name, "A test of how this kind of alert looks and sounds here.", ""),
+            };
+        }
+        else
+        {
+            var s = Sensors.FirstOrDefault(x => x.Id == sensorId);
+            e = new TriggerEvent(0, DateTimeOffset.UtcNow, "test-alert", s?.Name ?? "Sensor", s?.Room ?? "Test",
+                s?.Kind ?? SensorKinds.Motion, "test", true, "test alert");
+        }
+        Alerts.Show(e, test: true, plan);
+        return true;
+    }
+
+    /// <summary>(1.5.0) A sensor's or a kind's style was changed in Watched sensors: kept.</summary>
+    public void SaveAlertStyle() => Save();
+
+    /// <summary>(1.5.0) A kind of ZIGMon's alerts on or off on this computer.</summary>
+    public void SetSourceOn(string id, bool on)
+    {
+        if (AlertSources.Find(id) is null) return;
+        var r = Settings.Source(id);
+        if (r.Enabled == on) return;
+        r.Enabled = on;
+        Save();
     }
 
     public void RequestExit() => ExitRequested?.Invoke();

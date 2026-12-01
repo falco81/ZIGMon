@@ -12,30 +12,48 @@ public enum AlertDecision
     ClearingNotWanted,
     /// <summary>The state is unknown (active null) for a sensor that is not a button.</summary>
     NoState,
+    /// <summary>(1.5.0) A kind of ZIGMon's alerts switched off on this computer.</summary>
+    SourceOff,
+    /// <summary>(1.5.0) Outside the times its source alerts at (and "nothing at all" outside them).</summary>
+    OutsideTimes,
 }
 
 /// <summary>Decides whether an event becomes an alert.</summary>
 public static class AlertFilter
 {
-    public static AlertDecision Decide(NotifierSettings settings, TriggerEvent e, DateTimeOffset now)
+    /// <summary>Whether this event alerts. <paramref name="local"/>: this computer's local time now, for a source's times
+    /// (1.5.0; null: <paramref name="now"/> in the local time zone).</summary>
+    public static AlertDecision Decide(NotifierSettings settings, TriggerEvent e, DateTimeOffset now, DateTime? local = null)
     {
         // a test sent from the dashboard on purpose: always shown, whatever is watched, paused or muted
         if (e.Kind == SensorKinds.Test) return AlertDecision.Alert;
+        DateTime at = local ?? now.ToLocalTime().DateTime;
         // (1.4.7) a standing alert of ZIGMon's: no sensor behind it to watch or mute - paused, it waits on the dashboard
         if (e.Kind == SensorKinds.Alert)
-            return e.Alert is null ? AlertDecision.NotWatched : settings.IsPaused(now) ? AlertDecision.Paused : AlertDecision.Alert;
+        {
+            if (e.Alert is null) return AlertDecision.NotWatched;
+            if (settings.IsPaused(now)) return AlertDecision.Paused;
+            var rule = settings.FindSource(AlertSources.Of(e.Alert.Kind).Id);   // (1.5.0) its kind, as set here
+            if (rule is { Enabled: false }) return AlertDecision.SourceOff;
+            return Outside(rule, at) ? AlertDecision.OutsideTimes : AlertDecision.Alert;
+        }
         var watched = settings.FindWatched(e.Device);
         if (watched is null) return AlertDecision.NotWatched;
         if (settings.IsPaused(now)) return AlertDecision.Paused;
         if (settings.IsMuted(e.Device, now)) return AlertDecision.Muted;
-        if (e.Kind == SensorKinds.Button) return AlertDecision.Alert; // every press is a press
-        return e.Active switch
-        {
-            true => AlertDecision.Alert,
-            false => watched.AlsoWhenClears ? AlertDecision.Alert : AlertDecision.ClearingNotWanted,
-            null => AlertDecision.NoState,
-        };
+        var d = e.Kind == SensorKinds.Button ? AlertDecision.Alert // every press is a press
+            : e.Active switch
+            {
+                true => AlertDecision.Alert,
+                false => watched.AlsoWhenClears ? AlertDecision.Alert : AlertDecision.ClearingNotWanted,
+                null => AlertDecision.NoState,
+            };
+        return d == AlertDecision.Alert && Outside(watched, at) ? AlertDecision.OutsideTimes : d;
     }
+
+    /// <summary>Outside its times, with nothing at all wanted then.</summary>
+    private static bool Outside(AlertStyle? st, DateTime local) =>
+        st?.Times is { } t && t.Outside == AlertTimes.OutsideIgnore && !t.Contains(local);
 
     public static bool ShouldAlert(NotifierSettings settings, TriggerEvent e, DateTimeOffset now) =>
         Decide(settings, e, now) == AlertDecision.Alert;

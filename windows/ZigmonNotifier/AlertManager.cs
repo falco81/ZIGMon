@@ -40,25 +40,29 @@ internal sealed class AlertManager
 
     private IEnumerable<Window> Live => _open.Where(w => !Card(w).IsClosing);
 
-    public void Show(TriggerEvent e, bool test)
+    /// <summary>An alert as its plan says (1.5.0: its source's card, sound, length, volume, closing and focus).</summary>
+    public void Show(TriggerEvent e, bool test, AlertPlan plan)
     {
-        // (1.4.7) a standing alert of ZIGMon's is a card of its own: they all come from "zigmon-alert"
-        var existing = test || e.Kind == SensorKinds.Alert ? null : Live.OfType<AlertWindow>().FirstOrDefault(w => w.Device == e.Device);
-        if (existing is not null)
+        if (plan.Card)
         {
-            existing.Update(e);
-            ToNewest(existing);
-            existing.Attention(_app.Settings.BringToFront);
+            // (1.4.7) a standing alert of ZIGMon's is a card of its own: they all come from "zigmon-alert"
+            var existing = test || e.Kind == SensorKinds.Alert ? null : Live.OfType<AlertWindow>().FirstOrDefault(w => w.Device == e.Device);
+            if (existing is not null)
+            {
+                existing.Update(e, plan.CloseAfter);
+                ToNewest(existing);
+                existing.Attention(plan.TakeFocus);
+            }
+            else
+            {
+                var (work, scale) = MakeRoom();
+                var w = new AlertWindow(_app, e, test, plan.CloseAfter) { TargetScale = scale };
+                Add(w, () => w.HeightSettled += Layout);
+                w.Appear(work.Right - w.Width, work.Bottom - w.ExpectedHeight, plan.TakeFocus);
+                Layout();
+            }
         }
-        else
-        {
-            var (work, scale) = MakeRoom();
-            var w = new AlertWindow(_app, e, test) { TargetScale = scale };
-            Add(w, () => w.HeightSettled += Layout);
-            w.Appear(work.Right - w.Width, work.Bottom - w.ExpectedHeight, _app.Settings.BringToFront);
-            Layout();
-        }
-        if (_app.Settings.Sound) Sounds.Alarm(_app.Settings, test ? null : e.Device);
+        if (plan.Sound) Sounds.Alarm(plan);
     }
 
     /// <summary>
