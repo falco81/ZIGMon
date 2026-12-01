@@ -109,6 +109,12 @@ it was on, delete the exe and `%APPDATA%\ZIGMon Notifier\`.
    dot on Options marks a sensor set apart. The line under the row says what its
    alerts do now ("Card · Siren · 30 s · 100 % · Mon-Fri 22:00-06:00 only").
 
+   **(1.6.0) Windows ›** in the tray menu opens a panel beside the menu with every
+   window of the app; **Zigbee map** draws the network (zoom with the wheel, drag
+   the map, drag a device to put it there - kept for next time; Put back forgets),
+   and **Gateways** shows each ESP32 gateway's health. A Stream Deck key opens
+   them too: Gateway health its window, Zigbee network its list or (chosen) its map.
+
    The **ZIGMon alerts** tab does the same for ZIGMon's standing alerts by kind:
    Wi-Fi evil twins, Wi-Fi attacks on your network (deauthentication), Wi-Fi
    jamming, Wi-Fi floods and other, critical messages of your rules, other

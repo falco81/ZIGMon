@@ -88,6 +88,12 @@ aktuální, červená chyba) a slovy pod řádkem.
    the defaults** vše vrátí; modrá tečka u Options značí čidlo s vlastním
    nastavením. Řádek pod čidlem říká, co jeho upozornění teď udělá.
 
+   **(1.6.0) Windows ›** v nabídce v liště otevře vedle nabídky panel se všemi
+   okny aplikace; **Zigbee map** kreslí síť (kolečkem zoom, tažením posun mapy,
+   tažením zařízení ho přesunete – pamatuje si to i po zavření; Put back vrátí
+   rozložení) a **Gateways** ukáže stav každé ESP32 brány. Otevřou je i klávesy
+   Stream Decku: Gateway health svoje okno, Zigbee network seznam nebo mapu.
+
    Záložka **ZIGMon alerts** totéž pro trvalá upozornění ZIGMonu podle druhu:
    zlé dvojče Wi-Fi, útoky na vaši Wi-Fi (deautentizace), rušení Wi-Fi, záplavy
    a ostatní Wi-Fi, kritické zprávy vašich pravidel, ostatní bezpečnostní

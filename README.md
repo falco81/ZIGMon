@@ -2387,7 +2387,15 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.64.1**
+Current version: **5.65.0**
+
+5.65.0 — ZIGMon Notifier 1.6.0: the Zigbee network as an interactive map, the gateways' own window, and every window in the tray; Stream Deck 1.3.9 opens them.
+
+- **ZIGMon Notifier 1.6.0 - Zigbee map**: the network drawn as a map - the coordinator glowing in the middle, the routers round it, every device beside the one it talks through, each link coloured by its quality (green 150+, amber 80-149, red under 80; a router's best neighbour dashed), the quality written on the link once zoomed in. The wheel zooms where the mouse is, a drag moves the map, a drag of a device puts it there - **kept**, by an opaque id, so the map opens the same next time; a device that comes later goes beside its parent, wherever that one was moved. Hovering or clicking a device lights its way to the coordinator and the devices that talk through it; a card says its room, role, link, parent, battery and when it was last heard. Find a device or a room (Enter: there, picked), zoom buttons, + / - / 0, double-click for everything, and **Put back** forgets what was moved. Live, from ZIGMon's Zigbee answer every 30 s; drawn in one pass, a few hundred devices cost nothing.
+- **ZIGMon Notifier 1.6.0 - Gateways**: the ESP32 gateways' own window - a card each, the ones to look at first: its state and why (offline, weak Wi-Fi, radio down, firmware failed …), Ethernet or Wi-Fi with its signal, when it was last heard, how long it runs, free memory, its EFR32 radio, its modules, reconnects in the last hour. Names only - never an address, a MAC or a host name.
+- **ZIGMon Notifier 1.6.0 - Windows ›** in the tray menu: a panel opens beside the menu with every window of the app (Network security, Alerts, Windows & doors, House power, Heating, Batteries, Offline devices, Zigbee network, Zigbee map, Gateways), each with its icon, a dot when it is open; a click opens it (or closes it when it was in front); one ZIGMon does not allow yet is dimmed with why.
+- **Stream Deck 1.3.9**: **Gateway health** opens the Gateways window (1.3.8 opened the Zigbee network's); **Zigbee network** → A press of the key → Open in ZIGMon app → **What it opens: Device list / Network map**.
+- **ZIGMon**: the desktop app's Zigbee answer carries each device's opaque id, its parent's, the parent's role, the link's quality and kind (from the network map ZIGMon already scans) - never an address; a new topic, **gateways** (hello.controls.topics names it), for keys with Topic windows.
 
 5.64.1 — the dashboard, three fixes.
 
