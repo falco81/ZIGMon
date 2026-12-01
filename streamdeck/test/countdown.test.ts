@@ -85,13 +85,13 @@ function draw(kind: ActionKind, list: Item[], settings: Record<string, unknown>,
 
 /** The countdown's drawn length (the dash), or null when no countdown stroke is drawn. */
 function dash(svg: string): number | null {
-  const m = svg.match(/<g class="countdown">.*?stroke-dasharray="([\d.]+) /);
-  if (m) return Number(m[1]);
-  return /<g class="countdown"><path[^>]*\/><path[^>]*\/><path[^>]*stroke-width="3.5"\/>/.test(svg) ? FRAME_LENGTH : null;
+  // (what is left of the frame, on the key's edge's length: the Outline look drains its own border)
+  const m = svg.match(/<g class="countdown" data-left="([\d.]+)" data-len="([\d.]+)">/);
+  return m ? (Number(m[1]) / Number(m[2])) * FRAME_LENGTH : null;
 }
 
 function tab(svg: string): string | null {
-  const m = svg.match(/<g class="countdown">.*<text[^>]*>([^<]+)<\/text>/);
+  const m = svg.match(/<g class="countdown"[^>]*>.*<text[^>]*>([^<]+)<\/text>/);
   return m ? m[1]! : null;
 }
 
@@ -177,6 +177,28 @@ describe("1.3.6 the countdown on the keys", () => {
     svg = draw("control", list, { item: "Lampa" }, { countdown: { frame: false, text: false } });
     assert.ok(!svg.includes('class="countdown"'));
     assert.deepEqual(normalizeGlobal({ countdown: { frame: false, text: "x" } }).countdown, { frame: false });
+  });
+
+  it("never in the way: one border on Outline, the tab clear of the icon at any size, Ticker's tab off its band", () => {
+    const list = items("Lampa", { off_due: NOW() + 9, off_total: 15 });
+    const own = /<rect x="8" y="8" width="128" height="128" rx="26" fill="none"/;
+    assert.match(draw("control", items("Lampa"), { item: "Lampa", theme: "outline" }), own, "Outline draws its border");
+    const ol = draw("control", list, { item: "Lampa", theme: "outline" });
+    assert.ok(!own.test(ol), "the countdown is its border while it runs");
+    assert.match(ol, /data-len="(4[0-9]{2}\.?\d*)"/, "on the look's own (shorter) border");
+    assert.match(draw("control", list, { item: "Lampa", theme: "outline", countdownFrame: false }), own, "time only: its border stays");
+    const tabBox = (svg: string) => {
+      const m = svg.match(/<g class="countdown"[^>]*>.*?<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"/)!;
+      return { x: Number(m[1]), y: Number(m[2]), w: Number(m[3]), h: Number(m[4]) };
+    };
+    for (const size of [undefined, 70, 130, 150, 200]) {
+      const b = tabBox(draw("control", list, { item: "Lampa", ...(size ? { textBadge: size } : {}) }));
+      // the Classic icon tile: x 14..60, from y 14
+      assert.ok(b.y + b.h <= 14.01 || b.x >= 60.5, size + ": the tab " + JSON.stringify(b) + " touches the icon");
+      assert.ok(b.x + b.w <= 144 - 12, size + ": inside the key");
+    }
+    const tk = tabBox(draw("control", list, { item: "Lampa", theme: "ticker" }));
+    assert.ok(tk.y === 0 && tk.x > 72, "Ticker: the tab top right, not on its band: " + JSON.stringify(tk));
   });
 
   it("redrawn once a second only while a countdown runs", () => {
