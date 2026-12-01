@@ -128,7 +128,8 @@ def api(p, body, headers, logged_in=True):
     if not logged_in:
         return 401, {'ok': False, 'error': 'log in first'}
     if body is None:
-        return 200, {'ok': True, 'commands': COMMANDS + MODULES, 'limit_s': int(LIMIT_S), 'cap': CAP}
+        return 200, {'ok': True, 'commands': COMMANDS + MODULES, 'limit_s': int(LIMIT_S), 'cap': CAP,
+                     'status': {'state': 'running' if STATE['busy'] else 'ready', 'serial_prompt': False}}
     if headers.get('X-Gw-Csrf') != CSRF:
         return 403, {'ok': False, 'error': 'bad CSRF token: reload the page'}
     with _mx:

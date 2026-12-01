@@ -240,7 +240,10 @@ python3 "$here/../../test/review562_esp32_ram.py" --source-only
 # restart or an erasure, the factory reset's password), the bounded capture freed after each command, private keys
 # withheld, the gate (session, CSRF, rate) and the log line without content
 echo
-"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_console.cpp" "$sketch/core_console.cpp" "$sketch/core_cliline.cpp" \
+# (the hand-off between the HTTPS task and the loop task in two threads: a line run, one waiting for a result, one
+# past the time limit, 409, a loop task that never takes it - told apart, with the module it was busy in - and out of
+# memory with the size)
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -pthread "$here/test_console.cpp" "$sketch/core_console.cpp" "$sketch/core_cliline.cpp" \
   "$sketch/core_mem.cpp" "$sketch/core_util.cpp" -o "$out/console"
 "$out/console"
 # ... and its wiring: one dispatcher (the serial console's, in the loop task), nothing logged but "a command ran",
@@ -270,8 +273,23 @@ c = gh[gh.index('void cliCommand('):]
 assert not re.search(r'Serial\.(print|printf|println)\b', c), 'fw github prints to Serial'
 assert 'cliCommand(O(), argc, argv)' in cli and 'cliHelp(O())' in cli, 'the modules print to the console\'s output'
 # nothing resident: the job and its buffer are allocated per command; no task, timer or static buffer of its own
-assert 'bigNew<Job>()' in web_part and 'freeJob(j)' in web_part and 'OUT_CAP]' not in cli + api
-assert not re.search(r'xTaskCreate|esp_timer_create|xTimerCreate', web_part + api), 'the web console has a task or a timer'
+con = (sk / 'core_console.cpp').read_text()
+ho = con[con.index('// ---- the hand-off'):con.index('// ---- the rate limit and the gate')]
+assert 'console::submit(line' in web_part and 'bigNew<Job>()' in ho and 'freeJob(j)' in ho and 'OUT_CAP]' not in cli + api
+assert not re.search(r'xTaskCreate|esp_timer_create|xTimerCreate', web_part + api + ho), 'the web console has a task or a timer'
+assert 'if (!console::pending()) return;' in web_part, 'the loop task: one pointer read while the console is unused'
+# (1.3.2's 503) a serial prompt waiting for typed input must not hold a web line back: webStep takes the line whatever
+# the serial console's mode, and a web line that asks for a secret leaves the serial prompt as it was
+step = web_part[web_part.index('void webStep()'):web_part.index('const char* loopTaskState()')]
+assert 'g_mode' not in step, 'webStep holds a web line back while the serial console waits for typed input'
+ask = cli[cli.index('void askSecret('):]
+ask = ask[:ask.index('\n}')]
+assert re.search(r'if \(g_web\) \{\s*g_webAsked = true;\s*return;', ask), 'a web line takes the serial prompt over'
+# every 503 says why (out of memory with the size, or what the loop task was busy in); the generic text is gone
+assert 'busy (or low on memory)' not in api and 'o.error' in api
+ino = (sk / 'ZigmonGateway.ino').read_text()
+reg = (sk / 'core_registry.cpp').read_text()
+assert 'console::loopStage(g_mods[i]->id())' in reg and ino.count('loopStage("') >= 10, 'loop() names its steps'
 # reboot and factory-reset answer first (deferred), webinit / password never run over the web
 assert re.search(r'if \(g_web\) \{[^}]*defer\(Deferred::Reboot', cli) and re.search(r'if \(g_web\) \{[\s\S]{0,300}defer\(Deferred::FactoryReset', cli)
 assert 'g_web && (strcmp(c, "password") == 0 || strcmp(c, "webinit") == 0)' in cli

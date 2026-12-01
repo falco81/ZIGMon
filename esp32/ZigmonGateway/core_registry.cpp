@@ -3,6 +3,7 @@
 
 #include <Preferences.h>
 
+#include "core_console.h"
 #include "core_events.h"
 #include "core_health.h"
 #include "core_json.h"
@@ -206,7 +207,10 @@ int applySettings(Module* m, JsonObjectConst values, const char* by, bool* reboo
 void loopAll() {
   if (health::safeMode()) return;
   for (size_t i = 0; i < g_n; i++)
-    if (g_mods[i]->started()) g_mods[i]->loop();
+    if (g_mods[i]->started()) {
+      console::loopStage(g_mods[i]->id());   // (web console) what the loop task is in: one pointer store
+      g_mods[i]->loop();
+    }
 }
 
 void factoryResetAll() {

@@ -1169,8 +1169,8 @@ The serial CLI (section 3) from the web UI, for a gateway with no USB cable near
 
 1. **`POST /api/console`** `{"line","confirm"?,"password"?}` (session cookie + `X-Gw-Csrf`, as every `/api` POST;
    the web UI has one account, the admin): the line runs through the serial console's own dispatcher, in the loop task
-   between the serial port's lines (never alongside a serial command; not while the serial console waits for a typed
-   password). Answer `{"ok":true,"out","cut","timed_out","asked","secret_from","restart"?}`: `out` its output (at most
+   between the serial port's lines (never alongside a serial command; a serial prompt waiting for typed input - `password`,
+   a module's secret - does not hold it back and is left as it was: in 1.3.2 it did, and every web command answered 503). Answer `{"ok":true,"out","cut","timed_out","asked","secret_from","restart"?}`: `out` its output (at most
    32 KB, then cut with a note: `cut`); `timed_out` true when it still ran after 10 s (the output so far; what it prints
    later is dropped); `asked` when it wanted a secret typed on the serial port (cancelled); `secret_from` the offset of
    the line's secret argument (`wifi set <ssid> <password>`, `yeelock add|key`, `blesense key`) or -1 - the page masks
@@ -1184,9 +1184,14 @@ The serial CLI (section 3) from the web UI, for a gateway with no USB cable near
    (`reboot`), `factory-reset` (`FACTORY RESET` and the admin `password`, 403 when wrong), `fw rollback`, `fw boot-other`,
    `fw github install` (`install`), `datafs on` (`erase`), `wifi forget` (`forget`), `unpair` (`unpair`).
 4. **409** another console command is still running (one at a time), **429** too fast (8 in a row, then one per
-   0.5 s), **503** no memory or the loop task did not take it within 10 s, **400** a line over 256 bytes.
-5. **`GET /api/console`**: `{"ok":true,"commands":[names..., module ids...],"limit_s":10,"cap":32768}` for the page's
-   Tab completion (asked once, on the first Tab).
+   0.5 s), **503** with the reason in `error`: `out of memory: the console could not allocate <n> bytes for this command ...`,
+   or `the gateway's main loop did not pick the command up within 10 s (busy: <step or module id>[, the whole time |,
+   for the last <n> ms]; it was blocked ... | it was ready but got no CPU time ... | it was running)` - the loop's step
+   each `loop()` pass names (one pointer store) and the loop task's scheduler state; **400** a line over 256 bytes.
+5. **`GET /api/console`**: `{"ok":true,"commands":[names..., module ids...],"limit_s":10,"cap":32768,"status":{...}}` for
+   the page's Tab completion (asked once, on the first Tab). `status` (also `console` in `GET /api/system`, shown on the
+   System page's Gateway card): `{"state":"ready"|"running"|"serial_prompt","serial_prompt":bool,"last_error"?,
+   "last_error_ago_s"?}` - the last 503's reason, kept in RAM until the next restart; nothing is polled.
 6. **Nothing logged but** `console: a command ran (by admin)` - never the line or its output (they may hold keys).
 7. **Free while unused**: no task, timer, poll or stream; nothing allocated at boot. Each command allocates its job and
    its 32 KB capture (PSRAM first) and frees them before the answer is sent; between commands only the busy flag and
