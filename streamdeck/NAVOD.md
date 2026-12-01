@@ -203,6 +203,49 @@ scény a v rohu její stav. Sčítá je ZIGMon (`power_w` ve stavu scény) jen p
 Stream Deck smí vidět; „—“, když žádné z nich příkon nehlásí (nebo je ZIGMon starší). Mění se se
 stavem scény, bez vlastního dotazování.
 
+### Stav scény (1.3.6)
+
+V **The scene's state** se tlačítko Scene kreslí jedním ze tří způsobů: *Run / done* (výchozí, jako
+dosud: fajfka po spuštění, křížek, když se nepovedlo, malá fajfka, když je scéna zapnutá), *On /
+off, like a Control key* (svítí s plným rámečkem, dokud je scéna zapnutá - scéna, která se jen
+spouští, svítí chvíli po každém spuštění - a uprostřed velké „On“ / „Off“; s *Total power* zůstanou
+uprostřed watty a stav ukazuje rámeček), nebo *Hidden* (nic o stavu). Tlačítko, které mělo před
+1.3.6 v *Shown on the key* vypnuté „Run / done“, je *Hidden*.
+
+### Watty (1.3.6)
+
+Všechna tlačítka, která ukazují watty - Control zásuvky či světla, Reading příkonu, Computed
+příkonu, celkový příkon scény, House power - je říkají stejně, podle volby **Watts**: *Decimals* -
+Auto (jedno desetinné místo pod 10 W, nad tím žádné: 4.2 W, 87 W, 262 W; nikdy „0.0“), None (4 W)
+nebo One (4.2 W, 87.4 W); *Unit* - W menší a šedé (výchozí), W stejně velké, nebo skryté;
+*Kilowatts* - od 1000 W (1.23 kW, 12.3 kW; výchozí) nebo vždy W (1234 W). Každá volba je „As every
+key“, dokud si tlačítko nevybere vlastní; **Use for every key** udělá z volby tohoto tlačítka volbu
+všech. Číslo, které se nevejde, se zmenší jako každá hodnota.
+
+### Odpočet do vypnutí (1.3.6, ZIGMon 5.63)
+
+Když je v ZIGMonu zapnuté **Show switch-off countdowns on keys** (Settings - Stream Deck; výchozí
+vypnuto), světlo nebo zásuvka, která se sama vypne, to řekne svým tlačítkům: běžící „then wait“
+pravidla senzoru (světlo zhasne 15 s po tom, co je chodba prázdná), časovač „on for N minutes“,
+vlastní automatické vypnutí zásuvky. Rámeček tlačítka pak ubývá jako odpočet - zbývající část v
+barvě tlačítka, mizí po směru hodin od horního středu - a malý štítek nahoře ukazuje zbývající čas
+(„0:12“). Světlo, které pravidlo vypne, až senzor přestane hlásit pohyb (někdo tam ještě je), má
+celý rámeček s malými přesýpacími hodinami a čekáním pravidla vedle nich. Funguje ve všech vzhledech
+a na tlačítkách Control, Reading, Computed, Light a Scene (scéna: nejbližší odpočet z toho, co
+zapnula); Timer má vlastní kruh. **Switch-off countdown** v nastavení tlačítka má *Countdown frame*
+a *Time left*, každé zapnuté či vypnuté pro tlačítko nebo pro všechna (**Use for every key**);
+velikost času je *Countdown time* ve Velikostech. Plugin odpočítává sám od času, který dal ZIGMon -
+nic se neptá častěji - a překresluje tlačítko jednou za sekundu, jen dokud odpočet běží.
+
+### Dlouhý stisk: zapnout na N minut (1.3.6, ZIGMon 5.59.4)
+
+Tlačítko Control zásuvky nebo světla může mít **Long press: on for N minutes** (výchozí vypnuto;
+5 min až 2 h, nebo libovolně 1-720): podržené ¾ s zásuvku zapne a ZIGMon ji po minutách vypne -
+časovač drží ZIGMon, takže běží i když počítač spí, i přes restart ZIGMonu. Podržené znovu, dokud
+běží, časovač zruší a zásuvka zůstane zapnutá. Krátký stisk dělá, co vždy (vypnutí časovač také
+ukončí). Se zapnutou volbou se krátký stisk pošle při puštění tlačítka, ne při stisku; tlačítko,
+které se musí potvrdit podržením, dlouhý stisk nemá.
+
 ### Velikosti (1.3)
 
 Ve vzhledu je skupina **Sizes**: velikost každého druhu textu a každého grafického prvku zvlášť,

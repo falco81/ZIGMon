@@ -5,6 +5,7 @@
  * so they say the same thing in the same words. Server text is only ever text here; colours come
  * from palette.ts or the user's own settings.
  */
+import { POWER_STYLE_DEFAULT, wattsParts, wattsText, type PowerStyle } from "./power-format.js";
 import { countdown, minutesWord, spanWord, type ExtraKind } from "./kinds.js";
 import { dialPushKey, KEY_COLOUR, PAD_KEY, PAD_RING, powerWord, tvKeyFor, type PadPlace } from "./tv.js";
 import { P, X, A } from "./palette.js";
@@ -69,6 +70,8 @@ export interface ExtraCtx {
   book?: SmsBook | null;
   /** SMS status: the hush a press sets. */
   muteMinutes: number;
+  /** (1.3.6) How the key says watts (power-format.ts); none = the default. */
+  power?: PowerStyle;
   /** (1.3.2) The TV actions: what the key is set to. */
   tv?: TvCtx;
 }
@@ -127,14 +130,11 @@ export function when(unix: number | null, now: number): string {
   return d.getDate() + " " + ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()];
 }
 
-/** The house's watts as the key says them: "45.2" W, "452" W, "1.84" kW, "12.3" kW. */
-export function fmtPower(w: number | null): { num: string; unit: string } {
-  if (w === null) return { num: "—", unit: "" };
-  const a = Math.abs(w);
-  if (a < 10) return { num: (Math.round(w * 10) / 10).toFixed(1), unit: "W" };
-  if (a < 1000) return { num: String(Math.round(w)), unit: "W" };
-  if (a < 10000) return { num: (w / 1000).toFixed(2), unit: "kW" };
-  return { num: (w / 1000).toFixed(1), unit: "kW" };
+/** The watts as a key says them - (1.3.6) by the one formatter every key uses (power-format.ts), in the key's
+ * style: the number and the unit to draw beside it ("" when the unit is in the number, or hidden). */
+export function fmtPower(w: number | null, style: PowerStyle = POWER_STYLE_DEFAULT): { num: string; unit: string } {
+  const p = wattsParts(w, style);
+  return { num: p.value, unit: p.unit };
 }
 
 export function fmtDeg(v: number | null): string {
@@ -180,7 +180,7 @@ function summaryRaw(c: ExtraCtx): Summary {
   switch (c.kind) {
     case "power": {
       const w = f === "off" ? 0 : st.value ?? numOf(a.power);
-      const p = fmtPower(w);
+      const p = fmtPower(w, c.power ?? POWER_STYLE_DEFAULT);
       const kwh = numOf(a.kwh_today);
       const on = f ? f === "on" : (w ?? 0) > 0;
       return {
@@ -440,8 +440,8 @@ export function factsOf(c: ExtraCtx, s: Summary, members: Item[] = []): [string,
     case "power":
       add("Now", s.state + (s.unit ? " " + s.unit : ""));
       add("Today", s.x.kwh !== null ? s.x.kwh + " kWh" : "not counted yet");
-      add("Sockets", s.x.socketsW !== null ? s.x.socketsW + " W" + (s.x.socketsOn !== null ? " · " + s.x.socketsOn + " on" : "") : null);
-      add("Lights", s.x.lightsW !== null ? s.x.lightsW + " W" + (s.x.lightsOn !== null ? " · " + s.x.lightsOn + " on" : "") : null);
+      add("Sockets", s.x.socketsW !== null ? wattsText(s.x.socketsW as number) + (s.x.socketsOn !== null ? " · " + s.x.socketsOn + " on" : "") : null);
+      add("Lights", s.x.lightsW !== null ? wattsText(s.x.lightsW as number) + (s.x.lightsOn !== null ? " · " + s.x.lightsOn + " on" : "") : null);
       break;
     case "security":
       add("Alerts standing", String(s.x.alerts) + (numOf(a.alerts_24h) !== null ? " (" + intOf(a.alerts_24h) + " in 24 h)" : ""));

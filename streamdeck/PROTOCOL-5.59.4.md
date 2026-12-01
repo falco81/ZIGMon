@@ -421,6 +421,38 @@ rounded up). Count down to it.
           "online": true, "battery": null, "at": null, "held": false}
 ```
 
+### 8a. Calling a timer off, the switch left on (5.63, for the plugin 1.3.6)
+
+`{"action": "timer", "cancel": true}` (no `minutes`) calls off a pending way back to off of the
+switch, as `off` does, but switches nothing: the switch stays as it is. Same capability, scope and
+hold as `timer`; the answer says `called off the timer of <name>` (or `found no timer running`).
+An older ZIGMon answers 400 (`minutes` is missing), so nothing happens there.
+
+### 8b. When a switch goes off by itself (5.63, for the plugin 1.3.6)
+
+Only while Settings - Stream Deck - **Show switch-off countdowns on keys** (`deck_countdowns`, off
+as it comes) is on, a socket or Zigbee switch that is on - and a scene, by what it switched on -
+carries, among its state's attrs, either
+
+- `off_due` (epoch s, rounded up), `off_total` (s: the whole countdown, so what is left is
+  `(off_due - now) / off_total`), `off_by` (`rule`: a sensor rule's "then wait" - or "must hold" -
+  running towards off; `timer`: an "on for N" of ZIGMon's, from a scene, a schedule, a button, a
+  rule or a deck; `device`: the socket's own auto-off, as its last status said it); the earliest
+  of several; or
+- `off_held: true` and `off_held_wait` (s): a rule that switches it off is armed but its
+  condition is not true yet (somebody is still there); it stays on at least that long after.
+
+A rule that would be held back when its moment comes (its cooldown, max per hour, clock window,
+people, on trial, the switch taken over by hand) gives nothing. None applies: the keys are absent.
+They are computed from what ZIGMon holds in memory when the state is made; a countdown starting,
+moving or ending is a change of state like any other (the long poll wakes). `off_at` is untouched
+(section 8): it stays the deck timer's own.
+
+```json
+"state": {"on": true, "value": 9.0, "value_text": "9 W",
+          "attrs": {"power": 9.0, "off_due": 1795875978, "off_total": 15, "off_by": "rule"}, ...}
+```
+
 ## 9. A room: `room:<id>`
 
 There is one item per room ZIGMon knows (Settings, Rooms), and the id is ZIGMon's room id.

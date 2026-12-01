@@ -15,7 +15,8 @@ import { cleanRecipient, FIXED_ITEM, isExtraKind, isHouseKind, itemFor, NEEDS_ZI
 import { dialPushesFor, isTvKind, KEY_COLOUR, PAD_KEY, padPlacesFor, searchKeys, TV_GROUP_WORDS, TV_TITLES, tvKeyFor, type TvInfo, type TvKey, type TvKind } from "../core/tv.js";
 import { chosenOf, fold, parseSmsBook, searchBook, SMS_TO_MOST, toggled, typedNumber, type SmsBook } from "../core/smsbook.js";
 import { cleanSize, ELEM_KEYS, SIZE_KEYS, TEXT_KEYS, TEXT_MAX, TEXT_MIN, TEXT_STEP } from "../core/textsizes.js";
-import { ELEM_ROLES, type ElemRole, type TextRole } from "../core/svg.js";
+import { ELEM_ROLES, type ElemRole } from "../core/svg.js";
+import { COUNTDOWN_KINDS, textRolesNow, WATTS_KINDS } from "../core/size-rows.js";
 import {
   builderView, CALC_NEEDS, CALC_PRESETS, calcEntries, calcLook, choiceOf, fnWord, KIND_WORDS, METRIC_WORDS, NO_CHOICE, parseCalcId, pick, PLACE_WORDS,
   presetId, scopeWords, type CalcChoice, type CalcEntry,
@@ -191,6 +192,15 @@ function onMessage(ev: MessageEvent): void {
       glyphState.preview = { glyph: g, on: pic(p.on), off: pic(p.off) };
       patchGlyphPreview();
       return;
+    } else if (p.t === "lookDefaults") {
+      // (1.3.6) every key's countdown and watts, as the plugin keeps them
+      const c = p.countdown && typeof p.countdown === "object" ? (p.countdown as Record<string, unknown>) : {};
+      const w = p.power && typeof p.power === "object" ? (p.power as Record<string, unknown>) : {};
+      lookDefaults = {
+        countdown: { frame: c.frame !== false, text: c.text !== false },
+        power: Object.fromEntries(["decimals", "unit", "kw"].flatMap((k) => (typeof w[k] === "string" ? [[k, w[k] as string]] : []))),
+      };
+      if (picking()) return;
     } else if (p.t === "sizeDefaults") {
       // (1.3) this action type's default sizes (the texts' and the elements'), as the plugin keeps them
       const sz = p.sizes && typeof p.sizes === "object" ? (p.sizes as Record<string, unknown>) : {};
@@ -1151,6 +1161,7 @@ function optionsCard(): HTMLElement | null {
   }
   if (KIND !== "reading" && KIND !== "computed" && KIND !== "status" && KIND !== "power" && KIND !== "openings" && KIND !== "batteries" && KIND !== "zigbee" && KIND !== "alerts" && KIND !== "energy" && KIND !== "gateways" && !(KIND === "security" || (KIND === "sms" && settings.smsMode === "status"))) card.append(holdSwitch(it));
   if ((KIND === "control" || KIND === "dimmer" || KIND === "timer") && it && it.cap === "switch") card.append(byHandSwitch());
+  if (KIND === "control" && it && it.cap === "switch" && (it.actions.includes("timer") || it.actions.includes("toggle"))) card.append(...longPressSwitch());
   // (1.3.4) every key that sends something on a press: Ignore repeated presses (off unless switched on)
   if (!(["reading", "computed", "status", "power", "openings", "batteries", "zigbee"] as Kind[]).includes(KIND)) card.append(...debounceSwitch());
   if (card.childElementCount <= 1) return null;
@@ -1518,7 +1529,7 @@ const INFO: Record<Kind, [string, string, string][]> = {
   thermostat: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Measured", "thermo"], ["showDetail", "Target", "thermostat"], ["showMode", "Mode / preset", "layers"], ["showGraph", "Temperature graph", "pulse"]],
   dimmer: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showRoom", "Room", "door"], ["showState", "On / off", "power"], ["showDetail", "Brightness %", "sun"], ["showGraph", "Level bar", "dial"]],
   blinds: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showRoom", "Room", "door"], ["showState", "Position", "blinds"], ["showDetail", "Moving", "down"], ["showGraph", "Window", "window"]],
-  scene: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showRoom", "Room", "door"], ["showState", "Run / done", "play"]],
+  scene: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showRoom", "Room", "door"]],
   status: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Value", "heart"], ["showDetail", "Detail", "info"]],
   // (1.3, ZIGMon 5.59.4)
   power: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Power now", "bolt"], ["showDetail", "kWh today", "sun"], ["showGraph", "Graph", "pulse"], ["showMode", "Span", "clock"]],
@@ -1588,6 +1599,11 @@ function lookCard(): HTMLElement {
   }));
   // (1.3.5) a Scene key: its name and state in the middle, or what its devices draw
   if (KIND === "scene") card.append(...sceneShowSection(typeof settings.sceneShow === "string" ? settings.sceneShow : undefined, (patch) => saveSettings(patch)));
+  // (1.3.6) a Scene key's state: Run / done (as it was), On / off as a Control key, or hidden
+  if (KIND === "scene") card.append(...sceneStateSection());
+  // (1.3.6) a switch's way to off, and how watts are said
+  if (COUNTDOWN_KINDS.has(KIND)) card.append(h("div", "sep"), ...countdownSection());
+  if (WATTS_KINDS.has(KIND)) card.append(h("div", "sep"), ...wattsSection());
   card.append(h("div", "sep"));
   // (1.3) the colours: On and Off, by name or the user's own
   card.append(colourSection(it));
@@ -1632,35 +1648,6 @@ function lookCard(): HTMLElement {
 
 // ------------------------------------------------------------------ (1.3) the text sizes
 
-/** The roles each action draws, and what it calls them (the order is the rows'). */
-const TEXT_ROLES_OF: Record<Kind, [TextRole, string][]> = {
-  control: [["value", "On / off"], ["detail", "Value (W…)"], ["name", "Name"], ["room", "Room"]],
-  reading: [["value", "Value"], ["unit", "Unit"], ["name", "Name"], ["detail", "Note, min / max"]],
-  // (1.3) drawn exactly as a Reading
-  computed: [["value", "Value"], ["unit", "Unit"], ["name", "Name"], ["detail", "Trend, min / max"]],
-  thermostat: [["value", "Measured"], ["detail", "Target"], ["mode", "Mode / preset"], ["name", "Name"]],
-  dimmer: [["value", "Brightness"], ["name", "Name"], ["room", "Room"]],
-  blinds: [["value", "Position"], ["detail", "Moving"], ["name", "Name"], ["room", "Room"]],
-  scene: [["name", "Name"], ["room", "Room"]],
-  status: [["value", "Value"], ["detail", "Detail"], ["name", "Name"]],
-  power: [["value", "Power now"], ["unit", "Unit"], ["detail", "kWh today"], ["mode", "Span"], ["name", "Name"]],
-  security: [["value", "Alerts"], ["detail", "Blocked"], ["mode", "New today"], ["name", "Name"]],
-  heatgroup: [["value", "Rooms heating"], ["mode", "Mode"], ["detail", "Min – max °C"], ["name", "Name"]],
-  away: [["value", "Away / Home"], ["detail", "Lights & heating"], ["mode", "By the dates"], ["name", "Name"]],
-  openings: [["value", "How many open"], ["detail", "Which"], ["mode", "Heat escaping"], ["name", "Name"]],
-  batteries: [["value", "How many low"], ["detail", "The lowest"], ["name", "Name"]],
-  zigbee: [["value", "Online / offline"], ["detail", "Last dropped"], ["name", "Name"]],
-  alerts: [["value", "Open alerts"], ["unit", "open"], ["detail", "Where / muted"], ["mode", "Severity"], ["name", "Name"]],
-  energy: [["value", "Power / kWh"], ["unit", "Unit"], ["detail", "Cost today"], ["mode", "Span / today"], ["name", "Name"]],
-  gateways: [["value", "Fine / all"], ["detail", "The problem"], ["mode", "1 of 2"], ["name", "Name"]],
-  timer: [["value", "Countdown"], ["unit", "min"], ["detail", "Off at"], ["name", "Name"], ["room", "Room"]],
-  room: [["value", "Temperature"], ["unit", "°C"], ["detail", "Humidity & on"], ["mode", "Heating"], ["name", "Name"]],
-  sms: [["value", "Count / word"], ["detail", "From / to"], ["mode", "Unread"], ["name", "Name"], ["badge", "Unread badge"]],
-  tvpower: [["value", "On / off"], ["detail", "App"], ["mode", "Press"], ["name", "Name"]],
-  tvkey: [["value", "Key"], ["detail", "App / power"], ["mode", "Power word"], ["name", "Name"]],
-  tvapp: [["value", "App"], ["detail", "On screen"], ["mode", "Power word"], ["name", "Name"]],
-  tvremote: [["value", "App / key"], ["detail", "Detail"], ["mode", "Push"], ["name", "Name"]],
-};
 /** What a key of each action type is called, for "every … key". */
 const ACTION_WORDS: Record<Kind, string> = {
   control: "Control", reading: "Reading", thermostat: "Thermostat", dimmer: "Dimmer", blinds: "Blinds", scene: "Scene", status: "ZIGMon status",
@@ -1773,7 +1760,7 @@ function sizeRow(key: string, id: string, word: string, what: string): HTMLEleme
  * beside them, Reset all, and the type's default for both.
  */
 function sizesSection(): HTMLElement {
-  const roles = TEXT_ROLES_OF[KIND];
+  const roles = textRolesNow(KIND, settings);
   const elems = elemRows.map((r) => [r, ELEM_WORDS[r]] as const);
   const wrap = h("div", "tsz");
   const all = h("button", "lnk rsall", ["Reset all"]) as HTMLButtonElement;
@@ -2270,6 +2257,120 @@ function byHandSwitch(): HTMLElement {
   ]);
   s.addEventListener("click", () => saveSettings({ byHand: !on || undefined }));
   return s;
+}
+
+/** (1.3.6) Long press: on for N minutes - ZIGMon's timer, kept by ZIGMon (it runs on while this PC sleeps). */
+function longPressSwitch(): HTMLElement[] {
+  const on = typeof settings.longMinutes === "number";
+  const m = on ? (settings.longMinutes as number) : 30;
+  const s = h("div", "switch hold longpress" + (on ? " on" : ""), [
+    h("span", "hl", [h("span", "hand", [ic("stopwatch")]), h("span", "", [h("b", "", ["Long press: on for " + minutesLabel(m)]), h("span", "muted small", [
+      "Hold the key ¾ s: on now, and ZIGMon switches it off after the minutes - even while this PC sleeps. Hold again while it runs: the timer stops, the switch stays on. A short press does what it always did"])])]),
+    h("span", "k"),
+  ]);
+  s.addEventListener("click", () => saveSettings({ longMinutes: on ? undefined : m }));
+  if (!on) return [s];
+  const ready = ["5", "10", "15", "30", "60", "120"];
+  const out = chips("Long press: on for", ready.map((v) => [v, minutesLabel(Number(v))] as [string, string]), ready.includes(String(m)) ? String(m) : "", "longMinutes");
+  const own = h("input", "in") as HTMLInputElement;
+  own.type = "number";
+  own.min = "1";
+  own.max = "720";
+  own.step = "1";
+  own.placeholder = "minutes";
+  own.dataset.key = "longMinutesOwn";
+  own.value = ready.includes(String(m)) ? "" : String(m);
+  own.addEventListener("change", () => {
+    const v = Math.round(Number(own.value));
+    if (Number.isFinite(v) && v >= 1 && v <= 720) saveSettings({ longMinutes: v });
+  });
+  return [s, ...out, h("div", "row", [h("span", "muted small", ["or minutes of your own (1-720)"]), own])];
+}
+
+function minutesLabel(m: number): string {
+  return m >= 60 && m % 60 === 0 ? m / 60 + " h" : m + " min";
+}
+
+/** (1.3.6) A Scene key's state: one choice, where "Run / done" used to be a switch of "Shown on the key". */
+function sceneStateSection(): HTMLElement[] {
+  const now = String(settings.sceneState ?? (settings.showState === false ? "hidden" : "run"));
+  const opts: [string, string, string][] = [["run", "Run / done", "play"], ["control", "On / off, like a Control key", "power"], ["hidden", "Hidden", "close"]];
+  const wrap = h("div", "chips");
+  for (const [v, word, iconName] of opts) {
+    const c = h("button", "chip" + (now === v ? " on" : ""), [ic(iconName, "sm"), word]);
+    c.type = "button";
+    c.dataset.state = v;
+    c.setAttribute("aria-pressed", now === v ? "true" : "false");
+    // the old switch goes with it: "Run / done" back on is the default again
+    c.addEventListener("click", () => saveSettings({ sceneState: v === "run" ? undefined : v, showState: undefined }));
+    wrap.append(c);
+  }
+  return [h("label", "f", ["The scene's state"]), wrap, h("p", "muted small", [now === "control"
+    ? "Lit with a full frame while the scene is on - a scene that only runs is lit for a moment after each run. With Total power, the watts stay in the middle."
+    : now === "hidden" ? "Nothing of its state: no tick, no frame - just the scene." : "A tick after a run, a cross when it failed; a scene that is on shows a small tick."])];
+}
+
+/** (1.3.6) Every key's defaults of the countdown and the watts, as the plugin keeps them. */
+let lookDefaults: { countdown: { frame: boolean; text: boolean }; power: Record<string, string> } = { countdown: { frame: true, text: true }, power: {} };
+
+/** (1.3.6) A switch's way to off on the key: the frame, the time - each this key's, or every key's. */
+function countdownSection(): HTMLElement[] {
+  const d = lookDefaults.countdown;
+  const frame = settings.countdownFrame === undefined ? d.frame : settings.countdownFrame === true;
+  const words = settings.countdownText === undefined ? d.text : settings.countdownText === true;
+  const sw = (label: string, hint: string, key: "countdownFrame" | "countdownText", on: boolean) => {
+    const own = settings[key] !== undefined;
+    const x = h("div", "switch hold" + (on ? " on" : ""), [
+      h("span", "hl", [h("span", "hand", [ic(key === "countdownFrame" ? "hourglass" : "stopwatch")]), h("span", "", [h("b", "", [label]),
+        h("span", "muted small", [hint + (own ? "" : " · as every key")])])]),
+      h("span", "k"),
+    ]);
+    x.dataset.key = key;
+    x.addEventListener("click", () => saveSettings({ [key]: !on }));
+    return x;
+  };
+  const same = settings.countdownFrame === undefined && settings.countdownText === undefined;
+  return [
+    h("h2", "", [ic("hourglass", "sm"), "Switch-off countdown"]),
+    sw("Countdown frame", "The frame drains as the time runs out; a full frame with an hourglass while a sensor still holds it on", "countdownFrame", frame),
+    sw("Time left", "“0:12” on a small tab at the top of the frame", "countdownText", words),
+    h("div", "btns", [
+      btn("Use for every key", "ghost", "layers", () => toPlugin({ t: "lookDefaults", countdown: { frame, text: words } }), "cd-def"),
+      same ? null : btn("As every key", "ghost", "refresh", () => saveSettings({ countdownFrame: undefined, countdownText: undefined }), "cd-own"),
+    ]),
+    h("p", "muted small", ["Shown when ZIGMon says when the switch goes off by itself - a sensor rule's “then wait”, an “on for N” timer, the socket's own auto-off. Needs ZIGMon 5.63 with Settings → Stream Deck → “Show switch-off countdowns on keys”."]),
+  ];
+}
+
+/** (1.3.6) How the key says watts, with what each choice looks like. */
+function wattsSection(): HTMLElement[] {
+  const g = lookDefaults.power;
+  const row = (label: string, key: "powerDecimals" | "powerUnit" | "powerKw", opts: [string, string][], def: string) => {
+    const now = typeof settings[key] === "string" ? String(settings[key]) : "";
+    const wrap = h("div", "chips");
+    const all: [string, string][] = [["", "As every key (" + (opts.find(([v]) => v === (g[key.replace("power", "").toLowerCase()] ?? def))?.[1] ?? def) + ")"], ...opts];
+    for (const [v, word] of all) {
+      const c = h("button", "chip" + (now === v ? " on" : ""), [word]);
+      c.type = "button";
+      c.dataset.watts = key + ":" + (v || "default");
+      c.addEventListener("click", () => saveSettings({ [key]: v || undefined }));
+      wrap.append(c);
+    }
+    return [h("label", "f", [label]), wrap];
+  };
+  const own = ["powerDecimals", "powerUnit", "powerKw"].some((k) => settings[k] !== undefined);
+  return [
+    h("h2", "", [ic("bolt", "sm"), "Watts"]),
+    ...row("Decimals", "powerDecimals", [["auto", "Auto · 4.2 · 87"], ["none", "None · 4"], ["one", "One · 4.2 · 87.4"]], "auto"),
+    ...row("Unit", "powerUnit", [["small", "W small, grey"], ["same", "W same size"], ["hidden", "Hidden"]], "small"),
+    ...row("Kilowatts", "powerKw", [["auto", "From 1000 W · 1.23 kW"], ["never", "Always W · 1234 W"]], "auto"),
+    h("div", "btns", [
+      own ? btn("Use for every key", "ghost", "layers", () => toPlugin({ t: "lookDefaults", power: {
+        ...(settings.powerDecimals ? { decimals: settings.powerDecimals } : {}), ...(settings.powerUnit ? { unit: settings.powerUnit } : {}), ...(settings.powerKw ? { kw: settings.powerKw } : {}),
+      } }), "w-def") : null,
+      own ? btn("As every key", "ghost", "refresh", () => saveSettings({ powerDecimals: undefined, powerUnit: undefined, powerKw: undefined }), "w-own") : null,
+    ]),
+  ];
 }
 
 /** (1.3.4) Ignore repeated presses: a press within the wait after the last one taken is not sent (a double click no longer switches on and straight off). */

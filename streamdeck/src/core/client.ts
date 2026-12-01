@@ -32,6 +32,8 @@ export interface Command {
   by_hand?: boolean;
   /** (1.3, ZIGMon 5.59.4) `timer`: on now, off after this many minutes (1-720); `mute`: hushed this long (15-240). */
   minutes?: number;
+  /** (1.3.6, ZIGMon 5.63) `timer`: call the running timer off, the switch left as it is (no minutes). */
+  cancel?: boolean;
   /** (1.3) `sms:compose`: whom the desktop app's new message is to - numbers, `group:<name>`, `contact:<id>` (at most 20). */
   to?: string[];
 }

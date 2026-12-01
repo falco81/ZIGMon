@@ -21,7 +21,9 @@ export type PiRequest =
   /** (1.3) This action type's default sizes, text and elements ({ textValue: 150, sizeIcon: 120, ... }; {} clears them). */
   | { t: "sizeDefaults"; sizes: Record<string, number> }
   /** (1.3.5) The key drawn with this icon (null = Automatic), lit and unlit, for the icon picker's preview. */
-  | { t: "glyph"; glyph: string | null };
+  | { t: "glyph"; glyph: string | null }
+  /** (1.3.6) Every key's countdown (frame, time) and watts (decimals, unit, kW); a part left out is kept, {} clears it. */
+  | { t: "lookDefaults"; countdown?: { frame?: boolean; text?: boolean }; power?: Record<string, string> };
 
 /** (1.3.5) What draws the key with another icon: lit and unlit, or null (no key, or a notice on it). */
 export type GlyphPreview = (glyph: string | null) => { on: string; off: string } | null;
@@ -69,6 +71,11 @@ export function sizeDefaultsMessage(hub: Hub, kind: ActionKind): PiReply {
   return { t: "sizeDefaults", kind, sizes: hub.sizeDefaults(kind) ?? {} };
 }
 
+/** (1.3.6) Every key's countdown and watts, as the plugin keeps them. */
+export function lookDefaultsMessage(hub: Hub): PiReply {
+  return { t: "lookDefaults", countdown: hub.countdownDefaults?.() ?? { frame: true, text: true }, power: hub.powerDefaults?.() ?? {} };
+}
+
 /** What a preview function gives: the key as it is, and (1.1) the Look section's pictures. */
 export type Preview = () => string | { image: string; looks?: unknown; facts?: unknown; elems?: unknown } | null;
 
@@ -92,7 +99,7 @@ export async function handlePi(hub: Hub, kind: ActionKind, raw: unknown, preview
   const m = raw as Record<string, unknown>;
   switch (m.t) {
     case "hello":
-      return [statusMessage(hub), catalogMessage(hub, kind), sizeDefaultsMessage(hub, kind), ...previewMessage(preview)];
+      return [statusMessage(hub), catalogMessage(hub, kind), sizeDefaultsMessage(hub, kind), lookDefaultsMessage(hub), ...previewMessage(preview)];
     case "preview":
       return previewMessage(preview);
     case "catalog":
@@ -126,6 +133,11 @@ export async function handlePi(hub: Hub, kind: ActionKind, raw: unknown, preview
       const sizes = m.sizes && typeof m.sizes === "object" && !Array.isArray(m.sizes) ? (m.sizes as Record<string, unknown>) : {};
       await hub.setSizeDefaults(kind, sizes);
       return [sizeDefaultsMessage(hub, kind), ...previewMessage(preview)];
+    }
+    case "lookDefaults": {
+      if (m.countdown !== undefined) await hub.setCountdownDefaults(m.countdown);
+      if (m.power !== undefined) await hub.setPowerDefaults(m.power);
+      return [lookDefaultsMessage(hub), ...previewMessage(preview)];
     }
     default:
       return [];

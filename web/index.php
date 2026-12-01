@@ -12477,7 +12477,7 @@ function renderTabInner(name, st, cardsSig, minute, unlocked, devCardsSig) {
           // every second AND never reached updateRuleReadings, which is the
           // one place that keeps the countdown, so it was never drawn at all
           c.is_waiting = r.waiting_s !== undefined && r.waiting_s !== null;
-          delete c.reading; delete c.holds; delete c.waiting_s; return c;
+          delete c.reading; delete c.holds; delete c.waiting_s; delete c.paused_by_hand; return c;
         });
         if (!RULES.dirty && !editorBusy('rules-list') && sigChanged('rules', [rulesStill, names, targets, unlocked, (st.editor_groups || {}).rules])) renderRules(st);
         else updateRuleReadings(st);
@@ -24829,6 +24829,8 @@ function updateRuleReadings(st) {
       html += ' <b class="rule-waiting">&middot; ' + esc(RULE_WAIT[r.id].do) + ' in '
         + howLong(Math.max(0, Math.round((RULE_WAIT[r.id].until - Date.now()) / 1000))) + '</b>';
     }
+    // (5.63) switched off by hand while it held: it switches nothing on until its next trigger
+    if (r.paused_by_hand) html += ' <span class="rule-paused">&middot; paused: switched off by hand, waits for the next trigger</span>';
     if (spot.innerHTML !== html) spot.innerHTML = html;
   });
 }
@@ -25532,7 +25534,7 @@ function energyResetTail(st, host, plugs) {
 // ---- the tunable slice of config.json ----------------------------------------------
 var SETTINGS = { dirty: false };
 var SETTINGS_BOOL = { passkeys: 1, chart_outages: 1, link_plugs: 1, link_sensors: 1, link_buttons: 1, backup_enabled: 1, backup_zigbee: 1, full_backup_nightly: 1, upgrade_check: 1, downgrade_show: 1, rbackup: 1, public_view: 1, silence_alert_buttons: 1,
-                      watchdog: 1, route_watch: 1, mqtt_only: 1, debug: 1, debug_events: 1 };
+                      watchdog: 1, route_watch: 1, mqtt_only: 1, debug: 1, debug_events: 1, deck_countdowns: 1 };
 var SETTINGS_TIME = { backup_time: 1, rbackup_at: 1 };
 var SETTINGS_STEP = { price_per_kwh: '0.01', standing_charge_month: '0.01', heating_enforce_delta: '0.1', latitude: '0.000001', longitude: '0.000001', plug_min_request_gap: '0.05', plug_command_gap: '0.01' };
 var SETTINGS_LAYOUT = [
@@ -25698,6 +25700,11 @@ var SETTINGS_LAYOUT = [
      + 'paired with this ZIGMon at once. Twenty is what it comes as, the same as the desktop app; a pairing request past the limit is '
      + 'refused until one is revoked. No limit takes away the count, not the checks: every computer is '
      + 'still paired by a code, approved here, and given only what it is granted.'],
+    ['deck_countdowns', 'Show switch-off countdowns on keys',
+     'A light or socket that will switch itself off - a sensor rule\u2019s \u201cthen wait\u201d running, an \u201con for N minutes\u201d '
+     + 'timer, the socket\u2019s own auto-off - tells the keys when: its frame drains as a countdown and, if the key is set to, the time '
+     + 'left is shown. A light a rule will switch off once its sensor clears (somebody is still there) gets a full frame with a small '
+     + 'hourglass. Off: none of this is sent to the plugin at all.'],
   ]],
   ['One-tap links', [
     ['|', 'where the links answer from'],
