@@ -16,6 +16,8 @@ public enum TrayMenuRow
     Messages,
     Contacts,
     /// <summary>(1.4.4) The TV remote: once set up, when ZIGMon knows it (dimmed with the reason while it does not allow it).</summary>
+    /// <summary>(1.6.0) "Windows ›": every overview window of the app, in a panel beside the menu (once set up).</summary>
+    Windows,
     Remote,
     /// <summary>Pause alerts (15 min, 1 h, until resumed) and Resume: a quick action, not a setting.</summary>
     Pause,
@@ -83,6 +85,7 @@ public static class TrayMenuModel
         rows.Add(TrayMenuRow.Sensors);
         if (ShowsConnection(hasConnection, connected)) rows.Add(TrayMenuRow.Connection);
         if (hasConnection) rows.AddRange(new[] { TrayMenuRow.Compose, TrayMenuRow.Messages, TrayMenuRow.Contacts });
+        if (hasConnection) rows.Add(TrayMenuRow.Windows);
         if (hasConnection && remoteOffered) rows.Add(TrayMenuRow.Remote);
         rows.AddRange(new[] { TrayMenuRow.Pause, TrayMenuRow.TestAlert, TrayMenuRow.OpenZigmon });
         // (1.4.5) back as before 1.4.4; not while the Install row (or an install) is at the top
@@ -90,6 +93,32 @@ public static class TrayMenuModel
         rows.AddRange(new[] { TrayMenuRow.Settings, TrayMenuRow.Exit });
         return rows;
     }
+}
+
+/// <summary>(1.6.0) One window in the tray's "Windows ›" panel: its topic, its title, a line under it, and why it cannot open
+/// here yet (null: it can; it opens all the same and says what to switch on).</summary>
+public sealed record TrayWindow(string Topic, string Title, string Hint, string? Locked);
+
+/// <summary>(1.6.0) The tray's "Windows ›" panel: every window of the app, in the order a house is looked at.</summary>
+public static class TrayWindows
+{
+    public static readonly IReadOnlyList<(string Topic, string Hint)> Order = new[]
+    {
+        (TopicNames.Security, "alerts, blocked, evil twins"),
+        (TopicNames.Alerts, "standing and recent"),
+        (TopicNames.Openings, "what is open, by room"),
+        (TopicNames.Power, "now, today, every socket"),
+        (TopicNames.Heating, "every room"),
+        (TopicNames.Batteries, "the lowest first"),
+        (TopicNames.Offline, "what has gone quiet"),
+        (TopicNames.Zigbee, "every device and its signal"),
+        (TopicNames.ZigbeeMap, "who talks through whom"),
+        (TopicNames.Gateways, "the ESP32 gateways' health"),
+    };
+
+    public static IReadOnlyList<TrayWindow> List(TopicPermissions topics, ControlPermissions controls) =>
+        Order.Select(o => new TrayWindow(o.Topic, TopicNames.Title(o.Topic), o.Hint,
+            NativeViews.Lock(o.Topic, topics, controls) is { } l ? l.Title : null)).ToList();
 }
 
 /// <summary>One entry of the Settings window's section list: its id, its words, and whether it is a part of Alerts.</summary>

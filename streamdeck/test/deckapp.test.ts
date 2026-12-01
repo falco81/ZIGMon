@@ -10,7 +10,7 @@ import type { Command } from "../src/core/client.js";
 import type { Hub } from "../src/core/hub.js";
 import {
   APP_TOPICS, answerWords, appOpenNow, appPressUri, handlerExe, launchApp, launchPlan, listenOpen, openMark, opensApp, parseOpenFile, setLauncher,
-  setOpenReader, setOpenWatcher, APP_ANSWER_MS, openWindows, topicFor, topicUri, tvUri, uriAsks, type AppAnswer,
+  setOpenReader, setOpenWatcher, APP_ANSWER_MS, openWindows, topicChoices, topicFor, topicUri, tvUri, uriAsks, type AppAnswer,
 } from "../src/core/deckapp.js";
 import { parseItem, type Item } from "../src/core/protocol.js";
 import { normalizeAction } from "../src/core/settings.js";
@@ -70,6 +70,18 @@ describe("the press option, kept strictly", () => {
     assert.equal(topicFor("status", "zigbee"), "zigbee");
     assert.equal(topicFor("security", "zigbee"), "security", "a key with a window of its own keeps it");
     assert.equal(topicFor("control"), null);
+  });
+  it("(1.3.9) Gateway health opens the gateways' own window; Zigbee network its list or its map", () => {
+    assert.equal(topicFor("gateways"), "gateways", "1.3.8 opened the Zigbee network");
+    assert.equal(appPressUri("gateways", { onPress: "app" }, "status:gateways"), "zigmon-notifier://toggle/gateways");
+    assert.equal(topicFor("zigbee"), "zigbee", "the list, unless the map is chosen");
+    assert.equal(topicFor("zigbee", "zigbeemap"), "zigbeemap");
+    assert.equal(appPressUri("zigbee", { onPress: "app", appTopic: "zigbeemap" }, "status:zigbee"), "zigmon-notifier://toggle/zigbeemap");
+    assert.equal(topicFor("zigbee", "power"), "zigbee", "the Zigbee key opens the Zigbee network only");
+    assert.deepEqual([...topicChoices("zigbee")], ["zigbee", "zigbeemap"]);
+    assert.ok(!topicChoices("status").includes("zigbeemap") && !topicChoices("room").includes("gateways"), "the others: the six overviews, as before");
+    assert.equal(topicFor("status", "zigbeemap"), "security");
+    assert.deepEqual(normalizeAction({ onPress: "app", appTopic: "zigbeemap" }), { onPress: "app", appTopic: "zigbeemap" });
   });
 });
 

@@ -386,6 +386,81 @@
         </DataTemplate>
 
         <!-- ===== zigbee ===== -->
+        <!-- (1.6.0) one ESP32 gateway: its state, why, and its facts -->
+        <DataTemplate x:Key="GatewayTemplate" DataType="{x:Type c:GatewayCard}">
+            <Border Style="{StaticResource TCard}" Width="{Binding DataContext.GatewayWidth, RelativeSource={RelativeSource AncestorType=Window}}"
+                    Margin="0,0,14,14" Padding="18,16,18,14">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Border Width="40" Height="40" CornerRadius="11" BorderThickness="1" VerticalAlignment="Center"
+                                Background="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=soft}"
+                                BorderBrush="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=edge}">
+                            <TextBlock Style="{StaticResource Glyph}" FontSize="18" Text="&#xE968;" Foreground="{Binding Tone, Converter={StaticResource Tone}}" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="13,0,10,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding Sub}" Style="{StaticResource RowSub}" />
+                        </StackPanel>
+                        <Border Grid.Column="2" CornerRadius="11" Padding="10,2,10,3" BorderThickness="1" VerticalAlignment="Center"
+                                Background="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=soft}"
+                                BorderBrush="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=edge}">
+                            <TextBlock Text="{Binding StateWord}" FontSize="12" FontWeight="SemiBold" Foreground="{Binding Tone, Converter={StaticResource Tone}}" />
+                        </Border>
+                    </Grid>
+                    <Border Margin="0,12,0,0" Padding="11,7" CornerRadius="8" BorderThickness="1" Visibility="{Binding HasWhy, Converter={StaticResource Shown}}"
+                            Background="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=soft}"
+                            BorderBrush="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=edge}">
+                        <TextBlock Text="{Binding Why}" FontSize="12.5" FontWeight="SemiBold" Foreground="{Binding Tone, Converter={StaticResource Tone}}" TextWrapping="Wrap" />
+                    </Border>
+                    <Grid Margin="0,14,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,10,10">
+                            <TextBlock Text="CONNECTION" Style="{StaticResource Meta}" FontSize="10.5" FontWeight="SemiBold" />
+                            <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                                <v:SignalBars Bars="{Binding Bars}" Tone="{Binding Tone}" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding Link}" FontSize="13" Margin="8,0,0,0" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="1" Margin="0,0,0,10">
+                            <TextBlock Text="LAST HEARD" Style="{StaticResource Meta}" FontSize="10.5" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding Seen}" FontSize="13" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,10,10">
+                            <TextBlock Text="EFR32 RADIO" Style="{StaticResource Meta}" FontSize="10.5" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding Radio}" FontSize="13" Margin="0,3,0,0" Foreground="{Binding RadioTone, Converter={StaticResource Tone}}" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Margin="0,0,0,10">
+                            <TextBlock Text="RUNNING" Style="{StaticResource Meta}" FontSize="10.5" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding Uptime}" FontSize="13" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Grid.Column="0" Margin="0,0,10,0">
+                            <TextBlock Text="MEMORY" Style="{StaticResource Meta}" FontSize="10.5" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding Memory}" FontSize="13" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Grid.Column="1">
+                            <TextBlock Text="MODULES" Style="{StaticResource Meta}" FontSize="10.5" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding Modules}" FontSize="12.5" Margin="0,3,0,0" TextWrapping="Wrap" Foreground="{StaticResource TextDimBrush}" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Text="{Binding Reconnects}" Style="{StaticResource Meta}" Margin="0,10,0,0" Foreground="{StaticResource WarnBrush}"
+                               Visibility="{Binding Reconnects, Converter={StaticResource Shown}}" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+
         <DataTemplate x:Key="ZigbeeTemplate" DataType="{x:Type c:ZigbeeRow}">
             <Border Style="{StaticResource Row}">
                 <Grid>
@@ -920,6 +995,101 @@
                     </Grid>
                     <ItemsControl x:Name="ZigbeeList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource ZigbeeTemplate}" />
                 </DockPanel>
+            </Border>
+
+            <!-- ===== (1.6.0) the ESP32 gateways: a card each, the ones to look at first ===== -->
+            <ScrollViewer x:Name="GatewaysView" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                          Visibility="Collapsed" Margin="0,0,-14,0">
+                <ItemsControl x:Name="GatewayList" Focusable="False" ItemTemplate="{StaticResource GatewayTemplate}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+            </ScrollViewer>
+
+            <!-- ===== (1.6.0) the Zigbee network as a map: zoom, move, drag a device (kept) ===== -->
+            <Border x:Name="MapView" Style="{StaticResource TCard}" Visibility="Collapsed" ClipToBounds="True" Padding="0">
+                <Grid>
+                    <v:ZigbeeMapCanvas x:Name="MapCanvas" />
+                    <!-- the tools: find, zoom, fit, put back -->
+                    <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14" Padding="6" CornerRadius="12" BorderThickness="1"
+                            Background="#E6161B22" BorderBrush="{StaticResource LineBrush}">
+                        <StackPanel Orientation="Horizontal">
+                            <Grid Width="200">
+                                <TextBox x:Name="MapFind" Style="{StaticResource Field}" Padding="30,6,8,6" MaxLength="40" FontSize="12.5"
+                                         Tag="Find a device or room" TextChanged="OnMapFind" KeyDown="OnMapFindKey" />
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="12" Margin="11,0,0,0" HorizontalAlignment="Left"
+                                           Foreground="{StaticResource TextMutedBrush}" Text="&#xE721;" IsHitTestVisible="False" />
+                            </Grid>
+                            <Border Width="1" Margin="8,4" Background="{StaticResource LineBrush}" />
+                            <Button Style="{StaticResource IconButton}" Width="32" Height="32" Click="OnMapZoomIn" ToolTip="Zoom in (+)">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="13" Text="&#xE710;" />
+                            </Button>
+                            <Button Style="{StaticResource IconButton}" Width="32" Height="32" Click="OnMapZoomOut" ToolTip="Zoom out (−)">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="13" Text="&#xE738;" />
+                            </Button>
+                            <Button Style="{StaticResource IconButton}" Width="32" Height="32" Click="OnMapFit" ToolTip="The whole network (0, or a double-click)">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="13" Text="&#xE9A6;" />
+                            </Button>
+                            <Button Style="{StaticResource IconButton}" Width="32" Height="32" Click="OnMapReset"
+                                    ToolTip="Put every device back where the map lays it out (forgets what you moved)">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="13" Text="&#xE777;" />
+                            </Button>
+                        </StackPanel>
+                    </Border>
+                    <!-- the legend -->
+                    <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="14" Padding="14,10,14,11" CornerRadius="12" BorderThickness="1"
+                            Background="#E6161B22" BorderBrush="{StaticResource LineBrush}">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+                                <Ellipse Width="11" Height="11" Fill="#F2C94C" />
+                                <TextBlock Text="Coordinator" FontSize="12" Margin="8,0,0,0" Foreground="{StaticResource TextDimBrush}" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+                                <Ellipse Width="11" Height="11" Fill="{StaticResource InfoBrush}" />
+                                <TextBlock Text="Router" FontSize="12" Margin="8,0,0,0" Foreground="{StaticResource TextDimBrush}" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+                                <Ellipse Width="9" Height="9" Margin="1,0" Fill="{StaticResource OkBrush}" />
+                                <TextBlock Text="End device" FontSize="12" Margin="8,0,0,0" Foreground="{StaticResource TextDimBrush}" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <Ellipse Width="9" Height="9" Margin="1,0" Stroke="{StaticResource CritBrush}" StrokeThickness="1.5" StrokeDashArray="1.5 1.2" />
+                                <TextBlock Text="Offline" FontSize="12" Margin="8,0,0,0" Foreground="{StaticResource TextDimBrush}" />
+                            </StackPanel>
+                            <TextBlock Text="LINK QUALITY" Style="{StaticResource Meta}" FontSize="10" FontWeight="SemiBold" Margin="0,0,0,4" />
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                <Rectangle Width="16" Height="3" RadiusX="1.5" RadiusY="1.5" Fill="{StaticResource OkBrush}" VerticalAlignment="Center" />
+                                <TextBlock Text="good · 150+" FontSize="11.5" Margin="8,0,0,0" Foreground="{StaticResource TextDimBrush}" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                <Rectangle Width="16" Height="3" RadiusX="1.5" RadiusY="1.5" Fill="{StaticResource WarnBrush}" VerticalAlignment="Center" />
+                                <TextBlock Text="fair · 80–149" FontSize="11.5" Margin="8,0,0,0" Foreground="{StaticResource TextDimBrush}" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                <Rectangle Width="16" Height="3" RadiusX="1.5" RadiusY="1.5" Fill="{StaticResource CritBrush}" VerticalAlignment="Center" />
+                                <TextBlock Text="weak · under 80" FontSize="11.5" Margin="8,0,0,0" Foreground="{StaticResource TextDimBrush}" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Line X1="0" Y1="1.5" X2="16" Y2="1.5" Stroke="{StaticResource TextDimBrush}" StrokeThickness="2" StrokeDashArray="1.5 1" VerticalAlignment="Center" />
+                                <TextBlock Text="router's neighbour" FontSize="11.5" Margin="8,0,0,0" Foreground="{StaticResource TextDimBrush}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <!-- the device picked -->
+                    <Border x:Name="MapInfo" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="14" Padding="16,12,16,13" CornerRadius="12"
+                            BorderThickness="1" Background="#F2161B22" BorderBrush="{StaticResource LineBrush}" MinWidth="240" MaxWidth="340" Visibility="Collapsed">
+                        <StackPanel>
+                            <TextBlock x:Name="MapInfoName" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="MapInfoSub" Style="{StaticResource RowSub}" />
+                            <TextBlock x:Name="MapInfoFacts" FontSize="12.5" Margin="0,9,0,0" LineHeight="20" TextWrapping="Wrap" Foreground="{StaticResource TextDimBrush}" />
+                        </StackPanel>
+                    </Border>
+                    <TextBlock HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,16,12" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"
+                               Text="wheel: zoom · drag: move the map · drag a device: put it there (kept) · double-click: everything" IsHitTestVisible="False" />
+                </Grid>
             </Border>
 
             <!-- ===== power: the chart, then where it goes ===== -->

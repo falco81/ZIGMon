@@ -100,6 +100,9 @@ public sealed class NotifierSettings
     /// <summary>(1.4.4) The TV remote: the device used last, the global shortcut (off), the wheel, typing.</summary>
     public RemoteSettings Remote { get; set; } = new();
 
+    /// <summary>(1.6.0) The Zigbee map: where each device was put by hand, and the last view.</summary>
+    public ZigbeeMapSettings ZigbeeMap { get; set; } = new();
+
     /// <summary>Whether an incoming SMS should pop up now (switched on, and alerts not paused).</summary>
     public bool ShowsSmsPopup(DateTimeOffset now) => SmsPopups && !IsPaused(now);
 
@@ -180,6 +183,7 @@ public sealed class NotifierSettings
         ContactsView = ContactsView == "list" ? "list" : "cards";
         TrayClicks = TrayClickSettings.Sanitize(TrayClicks);
         Remote = RemoteSettings.Sanitize(Remote);
+        ZigbeeMap = ZigbeeMapSettings.Sanitize(ZigbeeMap);
     }
 
     private static WatchedSensor CleanWatched(WatchedSensor w)

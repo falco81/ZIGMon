@@ -175,6 +175,38 @@
                 </StackPanel>
 
                 <!-- (1.4.4) the TV remote: once set up, when ZIGMon knows it; dimmed with the reason when not allowed -->
+                <!-- (1.6.0) every window of the app, in a panel that opens beside the menu -->
+                <Button x:Name="WindowsRow" Style="{StaticResource MenuRow}" Click="OnWindowsRow" Visibility="Collapsed"
+                        AutomationProperties.Name="Windows" ToolTip="Every overview window of the app: security, doors, batteries, Zigbee and its map, power, heating, gateways…">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE737;" />
+                        <TextBlock Grid.Column="1" Text="Windows" VerticalAlignment="Center" />
+                        <TextBlock x:Name="WindowsNote" Grid.Column="2" Style="{StaticResource RowNote}" />
+                        <TextBlock x:Name="WindowsChevron" Grid.Column="3" Style="{StaticResource Glyph}" FontSize="10" Margin="10,0,2,0"
+                                   Foreground="{StaticResource TextDimBrush}" Text="&#xE76C;" />
+                    </Grid>
+                </Button>
+                <Popup x:Name="WindowsPopup" PlacementTarget="{Binding ElementName=WindowsRow}" Placement="Left" HorizontalOffset="-6" VerticalOffset="-58"
+                       AllowsTransparency="True" StaysOpen="False" PopupAnimation="Fade" Closed="OnWindowsClosed">
+                    <Grid Margin="14">
+                        <Border CornerRadius="12" Background="{StaticResource PanelBrush}" Effect="{StaticResource CardShadow}" />
+                        <Border CornerRadius="12" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" Padding="6" Width="268">
+                            <StackPanel>
+                                <TextBlock Text="WINDOWS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" Margin="10,6,10,6" />
+                                <StackPanel x:Name="WindowsList" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                <TextBlock x:Name="WindowsWhy" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="10,6,10,6"
+                                           Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Popup>
+
                 <Button x:Name="RemoteRow" Style="{StaticResource MenuRow}" Click="OnRemote" Visibility="Collapsed"
                         AutomationProperties.Name="TV remote">
                     <Grid>

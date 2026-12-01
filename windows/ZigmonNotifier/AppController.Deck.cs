@@ -34,6 +34,9 @@ internal sealed partial class AppController
     /// <summary>What it may do from them (switch sockets, hush the alerts), and whether ZIGMon has Offline devices and Alerts.</summary>
     public ControlPermissions Controls => _controls;
 
+    /// <summary>(1.6.0) Whether a topic's window is open and shown now (the tray's Windows › panel marks it).</summary>
+    public bool IsTopicOpen(string topic) => _topicWindows.TryGetValue(topic, out var w) && w.IsVisible;
+
     /// <summary>The Stream Deck link as it stands, for Settings: wanted, registered for which exe, the last request.</summary>
     public DeckLinkState DeckLink { get; private set; } = DeckLinkState.None;
 
@@ -223,6 +226,38 @@ internal sealed partial class AppController
         DeckBridge.WriteOpen(_topicWindows.Where(kv => kv.Value.IsVisible).Select(kv => kv.Key).ToList(), _tvWindows.Keys.ToList(), _deckSaid);
     }
 
+    // ---- (1.6.0) the Zigbee map: where each device was put, and the view -----------------------------------
+
+    /// <summary>A device dropped somewhere on the map: kept by its opaque id.</summary>
+    public void SaveMapPlace(string id, double x, double y)
+    {
+        if (!ZigbeeMapModel.IsNodeId(id) || !double.IsFinite(x) || !double.IsFinite(y)) return;
+        var places = Settings.ZigbeeMap.Places;
+        if (!places.ContainsKey(id) && places.Count >= ZigbeeMapSettings.MostPlaces) return;
+        places[id] = new MapPlace { X = Math.Round(Math.Clamp(x, -ZigbeeMapSettings.Far + 1, ZigbeeMapSettings.Far - 1), 1),
+                                    Y = Math.Round(Math.Clamp(y, -ZigbeeMapSettings.Far + 1, ZigbeeMapSettings.Far - 1), 1) };
+        Save();
+    }
+
+    /// <summary>The map's zoom and centre, kept for the next time it opens.</summary>
+    public void SaveMapView(double zoom, double cx, double cy)
+    {
+        var m = Settings.ZigbeeMap;
+        if (!double.IsFinite(zoom) || !double.IsFinite(cx) || !double.IsFinite(cy)) return;
+        m.Zoom = Math.Clamp(zoom, ZigbeeMapModel.MinZoom, ZigbeeMapModel.MaxZoom);
+        m.CenterX = Math.Clamp(cx, -ZigbeeMapSettings.Far + 1, ZigbeeMapSettings.Far - 1);
+        m.CenterY = Math.Clamp(cy, -ZigbeeMapSettings.Far + 1, ZigbeeMapSettings.Far - 1);
+        m.ViewSet = true;
+        Save();
+    }
+
+    /// <summary>Every device back where the map lays it out.</summary>
+    public void ResetMapPlaces()
+    {
+        Settings.ZigbeeMap.Places.Clear();
+        Save();
+    }
+
     /// <summary>What was read last time for a topic (shown at once when its window opens).</summary>
     public TopicSnapshot? CachedTopic(string topic) => _topicCache.TryGetValue(topic, out var s) ? s : null;
 
@@ -232,7 +267,7 @@ internal sealed partial class AppController
         var client = _client;
         if (client is null) return new TopicFetch(null, Settings.HasConnection ? "Not connected to ZIGMon just now." : "The app is not set up yet (Connection).", false);
         // a window this ZIGMon has not (Offline devices, Alerts from a 5.63): said at once, nothing asked
-        if (TopicNames.IsAppOnly(topic) && _topics.Offered && !_controls.Offered)
+        if (TopicNames.IsAppOnly(topic) && _topics.Offered && (!_controls.Offered || TopicNames.NeedsListed(topic) && !_controls.Topics.Contains(topic)))
             return new TopicFetch(null, NativeViews.Lock(topic, _topics, _controls)?.Body, true);
         try
         {

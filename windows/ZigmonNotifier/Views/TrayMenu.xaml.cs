@@ -128,6 +128,11 @@ public partial class TrayMenu : Window
         ContactsRow.ToolTip = seeWhy ?? (sms.ContactsEdit ? "ZIGMon's contacts: find, add, change, import and export"
             : "ZIGMon's contacts, read-only. " + sms.ContactsLockedReason(edit: true));
 
+        // (1.6.0) every window of the app, beside the menu
+        WindowsRow.Visibility = rows.Contains(TrayMenuRow.Windows) ? Visibility.Visible : Visibility.Collapsed;
+        int open = TopicNames.All.Count(_app.IsTopicOpen);
+        WindowsNote.Text = open > 0 ? open + " open" : "";
+
         // (1.4.4) the TV remote: dimmed, saying why, when ZIGMon does not allow it
         RemoteRow.Visibility = rows.Contains(TrayMenuRow.Remote) ? Visibility.Visible : Visibility.Collapsed;
         string? remoteWhy = _app.Remote.LockedReason();
@@ -270,6 +275,67 @@ public partial class TrayMenu : Window
     private void OnMessages(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Messages));
     private void OnContacts(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Contacts));
     private void OnRemote(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Remote));
+
+    // ---- (1.6.0) Windows ›: every window, in a panel beside the menu; a click opens it (or closes it, when it was in front)
+
+    private void OnWindowsRow(object sender, RoutedEventArgs e)
+    {
+        if (WindowsPopup.IsOpen) { WindowsPopup.IsOpen = false; return; }
+        FillWindows();
+        WindowsPopup.IsOpen = true;
+        WindowsRow.Background = (System.Windows.Media.Brush)FindResource("HoverBrush");
+        if (WindowsList.Children.OfType<Button>().FirstOrDefault(b => b.IsEnabled) is { } first) first.Focus();
+    }
+
+    private void OnWindowsClosed(object? sender, EventArgs e) => WindowsRow.ClearValue(BackgroundProperty);
+
+    private void FillWindows()
+    {
+        WindowsList.Children.Clear();
+        string? why = null;
+        foreach (var w in TrayWindows.List(_app.Topics, _app.Controls))
+        {
+            bool open = _app.IsTopicOpen(w.Topic);
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var icon = new System.Windows.Shapes.Path
+            {
+                Style = (Style)FindResource("StrokeIcon"), Data = Ui.Geometry(TopicIcons.For(w.Topic)), Stroke = Ui.Brush(TopicIcons.Accent(w.Topic)),
+            };
+            var tile = new Border
+            {
+                Width = 26, Height = 26, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 11, 0), BorderThickness = new Thickness(1),
+                Background = Ui.Brush(TopicIcons.Accent(w.Topic), 0x1F), BorderBrush = Ui.Brush(TopicIcons.Accent(w.Topic), 0x4D),
+                Child = new Viewbox { Width = 15, Height = 15, Child = icon },
+            };
+            grid.Children.Add(tile);
+            var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            words.Children.Add(new TextBlock { Text = w.Title, FontSize = 13 });
+            if (w.Hint.Length > 0)
+                words.Children.Add(new TextBlock { Text = w.Hint, FontSize = 11, Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush") });
+            Grid.SetColumn(words, 1);
+            grid.Children.Add(words);
+            if (open)
+            {
+                var dot = new System.Windows.Shapes.Ellipse
+                {
+                    Width = 7, Height = 7, Fill = (System.Windows.Media.Brush)FindResource("InfoBrush"), VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(10, 0, 2, 0), ToolTip = "Open now - a click closes it when it is in front",
+                };
+                Grid.SetColumn(dot, 2);
+                grid.Children.Add(dot);
+            }
+            var b = new Button { Style = (Style)FindResource("MenuRow"), Content = grid, Padding = new Thickness(8, 6, 10, 6), Tag = w.Topic };
+            System.Windows.Automation.AutomationProperties.SetName(b, w.Title);
+            if (w.Locked is { } l) { b.Opacity = 0.5; b.ToolTip = l; why ??= l; }
+            b.Click += (_, _) => { WindowsPopup.IsOpen = false; OpenWindow(w.Topic, null); };
+            WindowsList.Children.Add(b);
+        }
+        WindowsWhy.Text = why ?? "";
+        WindowsWhy.Visibility = why is null ? Visibility.Collapsed : Visibility.Visible;
+    }
     private void OnTest(object sender, RoutedEventArgs e) => Then(_app.TestAlert);
     private void OnOpen(object sender, RoutedEventArgs e) => Then(_app.OpenDashboard);
     private void OnExit(object sender, RoutedEventArgs e) => Then(_app.RequestExit);

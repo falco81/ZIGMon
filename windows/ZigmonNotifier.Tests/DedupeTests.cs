@@ -23,7 +23,7 @@ public class TrayMenuModelTests
         var rows = TrayMenuModel.Rows(hasConnection: true, connected: true, Idle);
         Assert.Equal(new[]
         {
-            TrayMenuRow.Sensors, TrayMenuRow.Compose, TrayMenuRow.Messages, TrayMenuRow.Contacts,
+            TrayMenuRow.Sensors, TrayMenuRow.Compose, TrayMenuRow.Messages, TrayMenuRow.Contacts, TrayMenuRow.Windows,
             TrayMenuRow.Pause, TrayMenuRow.TestAlert, TrayMenuRow.OpenZigmon, TrayMenuRow.CheckUpdates, TrayMenuRow.Settings, TrayMenuRow.Exit,
         }, rows);
         Assert.DoesNotContain(TrayMenuRow.Connection, rows); // connected: Settings → Connection
@@ -186,6 +186,7 @@ public class TrayMenuXamlTests
         {
             [TrayMenuRow.Update] = "OnUpdateRow", [TrayMenuRow.Sensors] = "OnSensors", [TrayMenuRow.Connection] = "OnConnection",
             [TrayMenuRow.Compose] = "OnCompose", [TrayMenuRow.Messages] = "OnMessages", [TrayMenuRow.Contacts] = "OnContacts",
+            [TrayMenuRow.Windows] = "OnWindowsRow", // (1.6.0)
             [TrayMenuRow.Remote] = "OnRemote", // (1.4.4)
             [TrayMenuRow.Pause] = "OnPauseRow", [TrayMenuRow.TestAlert] = "OnTest", [TrayMenuRow.OpenZigmon] = "OnOpen",
             [TrayMenuRow.CheckUpdates] = "OnCheckUpdates", // (1.4.5)
@@ -248,6 +249,8 @@ public class OneHomePerSettingTests
         // (1.4.4) the TV remote's shortcut, wheel and typing: Settings. What the Remote window is like (the TV
         // chosen last, "send as you type", Enter, on top) is kept by the window itself, as ContactsView is
         ("Remote", @"\.SetRemoteOption\(", "SettingsWindow"),
+        // (1.6.0) where each device was put on the Zigbee map, and its view: the map itself (a topic window)
+        ("ZigbeeMap", @"\.SaveMapPlace\(|\.SaveMapView\(|\.ResetMapPlaces\(", "TopicWindow"),
     };
 
     /// <summary>Kept by the app itself, not set in a window (or set with another key above).</summary>
