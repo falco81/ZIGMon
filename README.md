@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.64.0**
+Current version: **5.64.1**
+
+5.64.1 — the dashboard, three fixes.
+
+- **The upgrade band**: its progress bar runs the whole width of the band (it stopped at 620 px).
+- **Stream Deck → What it may do → Everything**: switches every card on, **Unlock locks** too (5.63 left unlocking out of it, so "Everything" never lit every card); Unlock locks is still a card of its own to switch off.
+- **Desktop app → each key**: the switches of the SMS, TV, Windows and Tray rows start in one column (each row's label has one width), and the Windows row's icon is one Windows 10 draws (🪟 was an empty box there).
 
 5.64.0 — ZIGMon Notifier 1.5.0: every watched sensor and every kind of ZIGMon's alerts (Wi-Fi evil twins, attacks, jamming, ...) with its own card, sound, length, volume, closing, focus and times; a Stream Deck key that opens a window of the app no longer says "App not answering" when the window opened or closed; the gateway's web console runs its commands again (gateway firmware 1.3.4).
 

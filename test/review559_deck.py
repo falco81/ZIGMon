@@ -1343,6 +1343,15 @@ const job = %(job)s;
       on: Array.from(document.querySelectorAll('#zmodal .dk-cap.on')).map(c => c.dataset.cap),
       summary: document.querySelector('#dk-summary').textContent,
       chosen: (document.querySelector('#zmodal .dk-preset.on') || {}).dataset.p}));
+    // (5.64.1) "Everything" is every card, Unlock locks too (5.63 left unlocking out)
+    await p.click('#zmodal .dk-preset[data-p="all"]');
+    x.dlg.all = await p.evaluate(() => ({
+      caps: Array.from(document.querySelectorAll('#zmodal .dk-cap')).map(c => c.dataset.cap),
+      on: Array.from(document.querySelectorAll('#zmodal .dk-cap.on')).map(c => c.dataset.cap),
+      chosen: (document.querySelector('#zmodal .dk-preset.on') || {}).dataset.p,
+      // a house with locks shows Unlock locks too: the preset takes every capability there is
+      every: DK_ORDER.every(c => DK_PRESETS.filter(q => q[0] === 'all')[0][2].indexOf(c) >= 0) && DK_ORDER.indexOf('unlock') >= 0}));
+    await p.click('#zmodal .dk-preset[data-p="everyday"]');
     await p.click('#zmodal .dk-cap[data-cap="switch"] input[value="some"]');
     await p.fill('#zmodal .dk-cap[data-cap="switch"] .dk-find', 'zarov');
     x.dlg.shown = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .dk-cap[data-cap="switch"] .dk-opt'))
@@ -1418,6 +1427,9 @@ const job = %(job)s;
             check(ev.get('chosen') == 'everyday' and 'system' not in (ev.get('on') or [])
                   and 'automations' not in (ev.get('on') or []) and {'switch', 'dim', 'climate', 'cover', 'scenes'} <= set(ev.get('on') or []),
                   '%s: the preset: %r' % (n, ev))
+            al = dl.get('all') or {}
+            check(al.get('chosen') == 'all' and al.get('every') and sorted(al.get('on') or []) == sorted(al.get('caps') or []),
+                  '%s: Everything did not switch every card on: %r' % (n, al))
             check(dl.get('shown') == ['zb:%s:state' % BULB] and 'Obývák' in (dl.get('groups') or []),
                   '%s: the picker: %r %r' % (n, dl.get('shown'), dl.get('groups')))
             check(x.get('wide', 9999) <= x.get('view', 0) + 1 and dl.get('wide', 9999) <= x.get('view', 0) + 1,

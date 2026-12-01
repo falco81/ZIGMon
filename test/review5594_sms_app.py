@@ -608,7 +608,10 @@ const job = %(job)s;
     console.error('step 3 ' + shot.n);
     x.rows = await p.evaluate(() => Array.from(document.querySelectorAll('#ntf-host .ntf-key')).map(k => ({
       id: k.dataset.id, sms: k.querySelector('.ntf-smsrow').textContent,
-      on: Array.from(k.querySelectorAll('.ntf-smsrow input[data-sms]')).filter(i => i.checked).map(i => i.dataset.sms)})));
+      on: Array.from(k.querySelectorAll('.ntf-smsrow input[data-sms]')).filter(i => i.checked).map(i => i.dataset.sms),
+      // (5.64.1) the first switch of each row (SMS, TV, Windows, Tray) starts at the same place
+      lefts: Array.from(k.querySelectorAll('.ntf-smsrow')).map(r => { const f = r.querySelector('.ntf-smsflag');
+        return f ? Math.round(f.getBoundingClientRect().left) : null; })})));
     const row = '#ntf-host .ntf-key[data-id="' + job.kid3 + '"]';
     console.error('step 4 ' + shot.n);
     await (await p.$('#ntf-list')).screenshot({path: job.dir + '/desktop-keys-' + shot.n + '.png'});
@@ -762,6 +765,9 @@ const job = %(job)s;
             rows = {k['id']: k for k in x.get('rows') or []}
             check(rows.get(KID, {}).get('on') == ['read', 'send', 'contacts'] and 'SMS: read' in rows[KID]['sms']
                   and ('asked by 1 Stream Deck (automatic)' if n == 'desktop' else 'asked by 1 Stream Deck') in rows[KID]['sms'], '%s: the row’s switches: %r' % (n, rows.get(KID)))
+            for kk in x.get('rows') or []:
+                ls = [v for v in kk.get('lefts') or [] if v is not None]
+                check(len(ls) == 4 and max(ls) - min(ls) <= 1, '%s: the switches of the key’s rows do not line up: %r' % (n, kk.get('lefts')))
             dl = x.get('dlg') or {}
             check(dl.get('cards') == ['sensors', 'rules', 'sms-read', 'sms-send', 'sms-contacts', 'sms-contacts-edit', 'topics-view', 'topics-ack', 'controls-switch', 'controls-hush', 'overview', 'decks']
                   and len(dl.get('presets') or []) == 3 and dl.get('chosen') == 'all'

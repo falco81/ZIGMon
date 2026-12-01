@@ -3596,7 +3596,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .upband.good .upband-head{color:var(--ok)}
   .upband .upband-sub{color:var(--tx-dim);font-size:13px;margin-top:2px;overflow-wrap:anywhere}
   .upband .upband-said{color:var(--tx);font-size:13px;margin-top:4px;overflow-wrap:anywhere}
-  .upband .upband-bar{height:7px;border-radius:99px;background:var(--panel2);overflow:hidden;margin-top:8px;max-width:620px}
+  .upband .upband-bar{height:7px;border-radius:99px;background:var(--panel2);overflow:hidden;margin-top:8px}
   .upband .upband-bar span{display:block;height:100%;background:var(--info);border-radius:99px;transition:width .4s ease}
   .upband .upband-step{color:var(--tx-dim);font-size:12.5px;margin-top:4px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
   .upband a{color:var(--info);cursor:pointer}
@@ -6657,7 +6657,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .ntf-deckopts{max-height:200px}
   .ntf-deckopts .warnword{color:var(--warn)}
   .ntf-key .ntf-smsrow{grid-column:1/-1;margin:2px 0 0 50px;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;font-size:12.5px}
-  .ntf-smsrow-k{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut);margin-right:4px}
+  /* (5.64.1) one width for every row's label, so the switches of SMS, TV, Windows and Tray start in one column */
+  .ntf-smsrow-k{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut);flex:0 0 108px;white-space:nowrap;overflow:hidden}
   .ntf-smsflag{display:inline-flex;align-items:center;gap:7px;padding:3px 11px 3px 5px;border-radius:999px;border:1px solid var(--line);
     background:var(--panel2)}
   .ntf-smsflag.on{border-color:rgba(63,185,80,.45);background:var(--ok-bg)}
@@ -42344,7 +42345,7 @@ function ntfTvRow(k) {
 /* (5.63) A key's row: the topic windows - opening them, acknowledging from them - as two switches, saved at once. */
 function ntfTopicsRow(k) {
   var row = el('div', 'ntf-smsrow ntf-topicsrow');
-  row.appendChild(el('span', 'ntf-smsrow-k', '🪟 Windows'));
+  row.appendChild(el('span', 'ntf-smsrow-k', '🗂️ Windows'));   /* 🪟 is missing on Windows 10 */
   var flags = Object.assign({view: false, ack: false}, k.topics || {});
   [['view', 'topic windows'], ['ack', 'acknowledge']].forEach(function (f) {
     var sw = makeSwitch(flags[f[0]], function (on, box) {
@@ -42484,7 +42485,8 @@ var DK_PRESETS = [
   ['lights', 'Lights & sockets', ['view', 'status', 'switch', 'dim']],
   ['everyday', 'Everyday', ['view', 'status', 'switch', 'dim', 'climate', 'cover', 'scenes', 'messages'],
    'no system, no automations'],
-  ['all', 'Everything', DK_ORDER.filter(function (c) { return c !== 'unlock'; }), 'unlocking is granted on its own']
+  // (5.64.1) every capability, unlocking the locks too (5.63 left it out; it is still a card of its own to switch off)
+  ['all', 'Everything', DK_ORDER.slice(), 'unlocking the locks too']
 ];
 /* the keys of each kind of deck, as the SDK numbers them: columns, rows, dials, strip */
 var DK_SHAPES = {0: [5, 3], 1: [3, 2], 2: [8, 4], 3: [5, 3], 5: [3, 1, 0, 0, 'pedal'], 7: [4, 2, 4, 1], 9: [4, 2, 0, 1],
