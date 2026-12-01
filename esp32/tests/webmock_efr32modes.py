@@ -12,6 +12,12 @@
     efr32-router-64-file    the record lost the variant (as 1.3.1 kept an upload): only the file's name says 64 children
     efr32-router-64-sha     the record has no variant and the standard build's file name, but the 64-children pin's SHA-256
     efr32-router-unrecorded nothing recorded (installed by other means): which build runs is not known
+    (1.3.3) the 64-children router asked of ZIGMon on this page (fw_mode_request), and ZIGMon's answer (core_reqanswer):
+    efr32-req-waiting       asked just now, no answer yet
+    efr32-req-noanswer      asked 3 minutes ago, no answer (an older ZIGMon, or offline)
+    efr32-req-admin         refused: ZIGMon does not allow install requests from gateways (kept there for Send now)
+    efr32-req-refused       refused: ZIGMon's repository holds another build of it now
+    efr32-req-sending       accepted: ZIGMon is sending it
 
 Made-up values only (documentation addresses: 192.0.2.x)."""
 import os
@@ -23,7 +29,33 @@ import mockefr32  # noqa: E402  (radio modes) the router's console
 
 STATES = ('efr32-ncp', 'efr32-ncp-nobody', 'efr32-rcp', 'efr32-router', 'efr32-router-assumed', 'efr32-switching', 'efr32-router-64',
           'efr32-router-64-file', 'efr32-router-64-sha', 'efr32-router-unrecorded')
-ZIG_STATES = ('efr32-router-64-file', 'efr32-router-64-sha', 'efr32-router-unrecorded')
+# (1.3.3) a request asked of ZIGMon and its answer
+REQ_STATES = ('efr32-req-waiting', 'efr32-req-noanswer', 'efr32-req-admin', 'efr32-req-refused', 'efr32-req-sending')
+STATES += REQ_STATES
+ZIG_STATES = ('efr32-router-64-file', 'efr32-router-64-sha', 'efr32-router-unrecorded') + REQ_STATES
+NO_ANSWER_S = 120          # core_reqanswer's NO_ANSWER_S
+REQ_ANSWERS = {
+    'efr32-req-admin': {'state': 'refused', 'code': 'not_allowed', 'pending': True,
+                        'reason': 'ZIGMon ignores install requests from gateways - allow them in ZIGMon (Settings > Devices > Firmware) or '
+                                  'press Send now there'},
+    'efr32-req-refused': {'state': 'refused', 'code': 'another_image', 'pending': False,
+                          'reason': 'ZIGMon\'s repository holds another image of Zigbee router (EmberZNet) (64 children) now - ask again '
+                                    'from the list as it is now'},
+    'efr32-req-sending': {'state': 'sending', 'code': '', 'reason': '', 'pending': False}}
+
+
+def req_view(req):
+    """(1.3.3) a request as core_reqanswer's toJson says it: its answer (or none), its view, how long it waited."""
+    if not req:
+        return None
+    out = {k: v for k, v in req.items() if not k.startswith('_')}
+    waited = int(time.time() - req.get('_mono', time.time()))
+    ans = req.get('_answer')
+    out['answer'] = dict(ans) if ans else None
+    out['waited_s'] = waited
+    out['view'] = (('awaiting_admin' if ans.get('pending') else 'refused') if ans['state'] == 'refused' else ans['state']) if ans \
+        else 'no_answer' if waited >= NO_ANSWER_S else 'waiting'
+    return out
 ROUTERS = ('efr32-router', 'efr32-router-assumed')
 MODES = [('zigmon', 'ZIGMon radio', 'ZIGMon radio', False, False, 0, 0, None),
          ('zigbee_ncp', 'Zigbee coordinator (EmberZNet NCP)', 'EmberZNet NCP', True, True, 6638, 115200, 'software'),
@@ -83,6 +115,12 @@ class RadioMode:
         self.unrecorded = state == 'efr32-router-unrecorded'
         self.zig = state in ZIG_STATES
         self.mode_request = None
+        if state in REQ_STATES:   # (1.3.3) the user's report: the 64-children router asked of ZIGMon on this page
+            self.image = {'product': 'EmberZNet router', 'version': '8.0.3.0', 'file': PIN_ROUTER['file'], 'variant': ''}
+            ago = 180 if state == 'efr32-req-noanswer' else 4
+            self.mode_request = {'mode': 'zigbee_router', 'variant': '64children', 'variant_label': '64 children', 'version': '8.0.3.0',
+                                 'sha256': PIN_ROUTER64['sha256'], 'at': int(time.time()) - ago, 'by': 'web', '_mono': time.time() - ago,
+                                 '_answer': REQ_ANSWERS.get(state)}
         state = 'efr32-router' if state in ('efr32-router-64',) + ZIG_STATES else state
         self.posts = []                      # what mode_set was asked (the variant among it)
         self.state = state
@@ -290,9 +328,15 @@ class RadioMode:
         return [dict(x) for x in ZIG_IMAGES] if self.zig else []
 
     # (1.3.2) fw_mode_request: an image ZIGMon offers asked from the page (core_radiofw's requestMode)
-    def mode_request_post(self, body, cancel):
+    def mode_request_post(self, body, cancel, again=False):
         if cancel:
             self.mode_request = None
+            return 200
+        if again:   # (1.3.3) the request standing, asked once more: a later "at", the answer forgotten
+            if not self.mode_request:
+                return 409
+            self.posts.append({'call': 'fw_mode_request_again'})
+            self.mode_request.update(at=max(int(time.time()), self.mode_request['at'] + 1), _mono=time.time(), _answer=None)
             return 200
         if body.get('confirm') != 'REPLACE':
             return 400
@@ -301,7 +345,10 @@ class RadioMode:
         if img is None:
             return 404
         self.posts.append(dict(body, call='fw_mode_request'))
-        self.mode_request = {'mode': img['mode'], 'variant': v, 'version': img['version'], 'sha256': img['sha256'], 'at': int(time.time()), 'by': 'web'}
+        self.mode_request = {'mode': img['mode'], 'variant': v, 'version': img['version'], 'sha256': img['sha256'], 'at': int(time.time()), 'by': 'web',
+                             '_mono': time.time(), '_answer': None}
+        if v:
+            self.mode_request['variant_label'] = img.get('variant_label') or v
         return 200
 
     def post(self, call, body, on):

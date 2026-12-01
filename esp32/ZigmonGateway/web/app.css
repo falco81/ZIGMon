@@ -613,6 +613,15 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 .fw-req { align-items: center; margin-bottom: var(--s3); }
 .fw-req > div { flex: 1; }
 .fw-req .help { margin-top: 2px; }
+/* (1.3.3) ZIGMon's answer to a request: its actions side by side, the spinner while ZIGMon sends it */
+.fw-req > .fw-req-acts { display: flex; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+.banner.fw-req button svg { width: 15px; height: 15px; margin: 0; color: inherit; }
+.fw-req .spin.fw-req-spin { width: 18px; height: 18px; border-width: 2px; margin-top: 1px; }
+@media (max-width: 600px) {
+  .fw-req { flex-wrap: wrap; }
+  .fw-req > div:not(.fw-req-acts) { flex: 1 1 calc(100% - 40px); }
+  .fw-req > .fw-req-acts { flex: 1 1 100%; justify-content: flex-start; padding-left: 32px; }
+}
 .fw-page .help code { overflow-wrap: anywhere; }
 /* (1.1.0) updates from GitHub */
 .fw-gh > * + * { margin-top: var(--s4); }

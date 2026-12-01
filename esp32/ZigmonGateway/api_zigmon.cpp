@@ -94,6 +94,7 @@ static void hello(https::Response& r) {
   d["config"] = true;               // (1.0.3) 10.3: /config, /system, /password, /log, /nettest
   d["fw_build"] = ota::buildUnix();
   d["nettest"] = true;
+  d["request_answers"] = true;      // (1.3.3) PROTOCOL.md 10.2: the offers' "request_answer" (ZIGMon answers a request)
 #if GW_WITH_EFR32
   // (1.3.0) PROTOCOL.md 14.7: the second radio's firmware, /zigmon/v1/radio-firmware*
   if (efr32::available()) {

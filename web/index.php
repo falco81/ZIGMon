@@ -7083,6 +7083,16 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .espfw-art{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--info-bg);color:var(--info);border:1px solid rgba(88,166,255,.35)}
   .espfw-ht{display:flex;flex-direction:column;min-width:0;flex:1 1 220px} .espfw-ht b{font-size:15.5px} .espfw-ht span{font-size:12.5px;color:var(--tx-dim)}
   .espfw-h .btn.cmd{padding:7px 14px;font-size:13px}
+  /* (5.62.4) an install request from a gateway's own page, waiting for an administrator: Send now / Ignore */
+  .espreq{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:13px 16px;border-radius:12px;border:1px solid rgba(210,153,34,.45);background:linear-gradient(180deg,rgba(210,153,34,.10),transparent 80%),var(--panel2)}
+  .espreq-ic{width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--warn-bg);color:var(--warn);border:1px solid rgba(210,153,34,.35)}
+  .espreq-t{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 260px}
+  .espreq-t > span:first-child{font-size:14px;line-height:1.4} .espreq-t b{font-weight:650}
+  .espreq-sub{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
+  .espreq-acts{display:flex;gap:8px;flex:0 0 auto;flex-wrap:wrap}
+  .espreq-acts .btn.cmd{padding:7px 14px;font-size:13px}
+  .esp-sh-sec > .espreq{margin-bottom:14px}
+  @media (max-width:600px){.espreq-acts{flex:1 1 100%;padding-left:52px}}
   .espfw-drop{display:flex;align-items:center;gap:14px;padding:16px 18px;border-radius:12px;border:1.5px dashed var(--line);background:var(--panel2);cursor:pointer;color:var(--tx-dim);transition:border-color .15s,background .15s}
   .espfw-drop:hover,.espfw-drop.over{border-color:var(--info);background:var(--info-bg);color:var(--tx)}
   .espfw-drop-ic{color:var(--info);display:inline-flex;flex:0 0 auto}
@@ -44724,6 +44734,8 @@ function espGwBadges(g) {
   if (rf.job && !rf.job.done) out.push(['busy', 'Radio updating', 'Its radio firmware is being updated', 'radio']);
   else if (rf.update) out.push(['info', 'Radio ' + rf.update, 'Radio firmware ' + rf.update + ' is in the repository', 'radio']);
   if (g.enabled && !g.key_set) out.push(['warn', 'No key', 'No signing key is set for it', 'address']);
+  // (5.62.4) it asked for an image on its own page while install requests from gateways are not allowed: Send now / Ignore
+  if (g.req_pending) out.push(['warn', 'Asks for an image', 'It asks for ' + g.req_pending.words + ' - Send now or Ignore', g.req_pending.kind === 'fw' ? 'firmware' : 'radio']);
   if ((g.modules || []).some(function (m) { return m.restarting; })) out.push(['busy', 'Restarting', 'Restarting to switch a module', 'modules']);
   return out;
 }
@@ -45158,9 +45170,11 @@ function espSheetDraw(fresh) {
     build(sec);
     body.appendChild(sec);
   };
-  add('overview', function (sec) { espShOverview(sec, g, badges); });
-  add('firmware', function (sec) { espShFirmware(sec, g); });
-  add('radio', function (sec) { espShRadio(sec, g); });
+  // (5.62.4) a request from its own page waiting for an administrator: on top of its overview and of its section
+  var rq = g.req_pending ? function (sec) { sec.appendChild(espReqNotice(Object.assign({gw: g.id, name: g.name}, g.req_pending))); } : function () {};
+  add('overview', function (sec) { rq(sec); espShOverview(sec, g, badges); });
+  add('firmware', function (sec) { if (g.req_pending && g.req_pending.kind === 'fw') rq(sec); espShFirmware(sec, g); });
+  add('radio', function (sec) { if (g.req_pending && g.req_pending.kind !== 'fw') rq(sec); espShRadio(sec, g); });
   add('modules', function (sec) { espShModules(sec, g); });
   add('address', function (sec) { espShAddress(sec, g); });
   add('advanced', function (sec) { espShAdvanced(sec, g); });
@@ -46002,6 +46016,36 @@ function espRunOn(names, key, assumed) {
   show();
   return on;
 }
+/* (5.62.4) an install request a gateway asked on its own page, kept for an administrator because install requests from
+   gateways are not allowed: "<gateway> asks for <image> - Send now · Ignore". Send now runs what an allowed request runs
+   (the same repository image, its SHA-256 checked); nothing is run without it. p: {gw, name, kind, words, at, until} */
+function espReqNotice(p) {
+  var box = el('div', 'espreq');
+  box.dataset.gw = p.gw;
+  var ic = el('span', 'espreq-ic'); ic.innerHTML = espSvg(p.kind === 'fw' ? 'layers' : 'radio', 20); box.appendChild(ic);
+  var t = el('div', 'espreq-t');
+  var line = el('span');
+  line.appendChild(el('b', '', p.name));
+  line.appendChild(document.createTextNode(' asks for '));
+  line.appendChild(el('b', '', p.words));
+  t.appendChild(line);
+  t.appendChild(el('span', 'espreq-sub', 'Asked on its own page ' + ago(p.at) + ' · install requests from gateways are ignored, so it waits here for an administrator until '
+    + stamp(p.until) + '.'));
+  box.appendChild(t);
+  var acts = el('div', 'espreq-acts');
+  var send = espBtn('Send now', 'update', 'primary');
+  send.title = 'Send ' + p.words + ' to ' + p.name + ' now, as an allowed request would (the image in the repository, its SHA-256 checked)';
+  send.onclick = function () {
+    espAsk({action: 'req_send', id: p.gw}, send).then(function (r) { toast(r.message || 'Sent', true); if (r.batch) espFwProgressDialog(r.batch.id); }, zoops);
+  };
+  var ign = espBtn('Ignore', 'close');
+  ign.title = 'Let the request go: ' + p.name + ' is told that it was ignored';
+  ign.onclick = function () { espAsk({action: 'req_ignore', id: p.gw}, ign).then(function (r) { toast(r.message || 'Ignored', true); }, zoops); };
+  acts.appendChild(send);
+  acts.appendChild(ign);
+  box.appendChild(acts);
+  return box;
+}
 /* ---- the Firmware section --------------------------------------------------------- */
 function drawEspFw() {
   var host = $('esp-fw-host');
@@ -46027,6 +46071,8 @@ function drawEspFw() {
   up.onclick = function () { espFwUpdateDialog({}); };
   h.appendChild(up);
   box.appendChild(h);
+  // (5.62.4) the gateways' install requests waiting for an administrator, first
+  (fw.requests || []).forEach(function (p) { box.appendChild(espReqNotice(p)); });
   // what is going on now, live
   var live = (fw.batches || []).filter(function (b) { return !b.done || (!b.dismissed && b.ended && Date.now() / 1000 - b.ended < 600); });
   // what runs, or else the last one that ended (the rest are in the events)
@@ -46281,7 +46327,7 @@ function espFwSettingsRow(s) {
   a.appendChild(req);
   var at = el('div', 'espfw-set-t');
   at.appendChild(el('b', '', 'Allow install requests from gateways'));
-  at.appendChild(el('span', '', 'Install, pressed on a gateway’s own page for a version offered from here, runs the update as if started here - and says it was asked by the gateway.'));
+  at.appendChild(el('span', '', 'Install, pressed on a gateway’s own page for a version offered from here, runs the update as if started here - and says it was asked by the gateway. Off: the gateway is told so, and its latest request waits here for 24 hours - Send now runs it, Ignore lets it go.'));
   a.appendChild(at);
   row.appendChild(a);
   var b = el('div', 'espfw-set-i');
