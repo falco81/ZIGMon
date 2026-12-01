@@ -2070,7 +2070,14 @@ A gateway event (10.4.11, 11.5): `{"seq", "what": "wifi_alert", "at", "kind", "l
 are `info` and stay on the gateway's page. Each kind and address once per `alert_hold`; at most 6 a minute go out
 (the rest waits). **ZIGMon** (5.62) turns a `crit`/`warn` one into a security event of the house, "ESP32 gateway
 <name>, Wi-Fi: <text>", once per kind and address per 5 minutes and at most 30 an hour per gateway; it never asks
-for station lists.
+for station lists. **ZIGMon 5.66** matches `mac` and `target` against the house's own Wi-Fi from its UniFi controller
+(the access points by their MAC, exact BSSIDs and AP MAC family as in 18.5; every device on the network by its MAC),
+in ZIGMon only - the gateways are never given the devices' addresses. An attack aimed at one of your devices (the
+`target`) or access points (the address of a deauthentication / disassociation storm, `own_deauth`, `spoofed_deauth`,
+a twin) says whose ("- against your device <name> (<SSID>)"), is high whatever its level and a standing alert (the
+desktop app's "attacks on your devices"); frames sent in the name of your device ("- sent as your device") are said, not
+raised. The WiFi tab's Security part lists the sniffers and their alerts with whose they were, and marks the access
+points and devices hit. Nothing changes on the gateway.
 
 ### 18.5 Your network from ZIGMon (UniFi) (firmware 1.3.2, additive; opt-in in ZIGMon)
 

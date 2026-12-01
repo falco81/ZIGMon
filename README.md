@@ -2387,7 +2387,14 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.65.1**
+Current version: **5.66.0**
+
+5.66.0 — the Wi-Fi sniffers know your devices: an attack on your phone or your access point says so, raises an alert, and the WiFi tab has a Security part; ZIGMon Notifier 1.6.2 has its own kind of alert for it.
+
+- **Whose an attack is**: each Wi-Fi alert of the ESP32 gateways' sniffers (deauthentication and disassociation floods, attacks on your network, spoofed frames, twins, floods) is matched against your UniFi controller - your access points (their MAC, their BSSIDs, the AP MAC family the firmware uses) and **every device on your network** (its MAC and name). One aimed at your device or access point says so - *"deauth flood from … on channel 6 - against your device Jana's phone (HomeNet)"* -, is **high whatever level the gateway gave it**, is a critical event and a **standing alert** (the dashboard's red band, the Security alerts key, the desktop app). Frames sent in your device's name (a flood of probes from "your" phone: spoofed, or the phone misbehaving) are said - *"sent as your device …"* - but not raised. Two of your devices attacked from one access point are two alerts. Strangers' alerts are as they were. Matched in ZIGMon only: the gateways never get your devices' addresses.
+- **WiFi → Security** (new part, there while a gateway has the Wi-Fi sniffer): a verdict at the top (*"3 attacks on your devices in the last 24 hours"* in red, or all quiet in green) with the counts; a card per sniffer - networks and stations heard, alerts since it started, the busiest and the quietest channel, whether it knows your network from UniFi (and where to switch that on); and the alerts of the last 24 hours, newest first, each with its kind, what the gateway said, which sniffer heard it, and chips **"against your device …" / "against your access point …"** (red) or **"sent as your device …"** (amber) - yours marked with a red edge, a switch for *only those on your devices*, a click opens it in Alerts. The tab's count turns red with the attacks on yours.
+- **Access points and devices marked**: an access point tile, and a device's row under *On the network*, wears **"attacked N× today"** (it opens the Security part).
+- **ZIGMon Notifier 1.6.2**: a new kind of alert **"Wi-Fi: attacks on your devices"** (Watched sensors → ZIGMon alerts: its own card, sound, volume, times, on/off), a critical card titled *"Wi-Fi attack on your device / access point"*; the **Network security** window has a red card **"Attacks on your devices"** - each device or access point with its network, the kind of attack, the sniffer and when (names only, never an address).
 
 5.65.1 — the Gateways window opens; ZIGMon Notifier 1.6.1: the Zigbee map keeps what was moved, and moves several devices at once.
 

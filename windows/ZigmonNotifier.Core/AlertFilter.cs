@@ -33,7 +33,7 @@ public static class AlertFilter
         {
             if (e.Alert is null) return AlertDecision.NotWatched;
             if (settings.IsPaused(now)) return AlertDecision.Paused;
-            var rule = settings.FindSource(AlertSources.Of(e.Alert.Kind).Id);   // (1.5.0) its kind, as set here
+            var rule = settings.FindSource(AlertSources.Of(e.Alert.Kind, e.Alert.Mine).Id);   // (1.5.0) its kind, as set here
             if (rule is { Enabled: false }) return AlertDecision.SourceOff;
             return Outside(rule, at) ? AlertDecision.OutsideTimes : AlertDecision.Alert;
         }

@@ -875,7 +875,65 @@
                             <ItemsControl x:Name="SourceList" Focusable="False" ItemTemplate="{StaticResource SourceTemplate}" />
                         </StackPanel>
                     </Border>
-                    <Border x:Name="TwinCard" Grid.Row="1" Style="{StaticResource TCard}" Margin="0,14,0,0" BorderBrush="{StaticResource WarnEdgeBrush}" Visibility="Collapsed">
+                    <StackPanel Grid.Row="1">
+                    <!-- (1.6.2) attacks a Wi-Fi sniffer heard on YOUR devices and access points (ZIGMon 5.66, from UniFi) -->
+                    <Border x:Name="MineCard" Style="{StaticResource TCard}" Margin="0,14,0,0" BorderBrush="{StaticResource CritEdgeBrush}" Visibility="Collapsed">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#1CF85149" Offset="0" />
+                                <GradientStop Color="#FF161B22" Offset="0.75" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                        <StackPanel Margin="16,13,16,10">
+                            <Grid>
+                                <StackPanel Orientation="Horizontal">
+                                    <Viewbox Width="16" Height="16">
+                                        <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Wifi}, Converter={StaticResource Geo}}" Stroke="{StaticResource CritBrush}" />
+                                    </Viewbox>
+                                    <TextBlock Text="Attacks on your devices" Style="{StaticResource CardHead}" Foreground="{StaticResource CritBrush}" Margin="10,0,0,0" />
+                                </StackPanel>
+                                <Border HorizontalAlignment="Right" CornerRadius="9" Padding="8,1,8,2" Background="#33F85149" VerticalAlignment="Center">
+                                    <TextBlock x:Name="MineCount" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource CritBrush}" />
+                                </Border>
+                            </Grid>
+                            <TextBlock Margin="0,6,0,4" Style="{StaticResource Meta}" TextWrapping="Wrap"
+                                       Text="Heard by the gateways' Wi-Fi sniffers in the last 24 hours, aimed at a device or access point of your UniFi network." />
+                            <ItemsControl x:Name="MineList" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,8,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border Width="30" Height="30" CornerRadius="9" Background="#26F85149" VerticalAlignment="Top" Margin="0,1,11,0">
+                                                <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"
+                                                           Foreground="{StaticResource CritBrush}" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Text" Value="&#xE8EA;" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Ap}" Value="True">
+                                                                    <Setter Property="Text" Value="&#xE701;" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Border>
+                                            <StackPanel Grid.Column="1" MinWidth="0">
+                                                <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding Sub}" Style="{StaticResource Meta}" TextWrapping="Wrap" Margin="0,1,0,0" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="2" Text="{Binding When}" Style="{StaticResource Meta}" Margin="10,2,0,0" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="TwinCard" Style="{StaticResource TCard}" Margin="0,14,0,0" BorderBrush="{StaticResource WarnEdgeBrush}" Visibility="Collapsed">
                         <Border.Background>
                             <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                                 <GradientStop Color="#14D29922" Offset="0" />
@@ -896,6 +954,7 @@
                             <TextBlock x:Name="TwinWho" Margin="0,4,0,0" Style="{StaticResource Meta}" TextWrapping="Wrap" />
                         </StackPanel>
                     </Border>
+                    </StackPanel>
                     <Border Grid.Row="2" Style="{StaticResource TCard}" Margin="0,14,0,0">
                         <DockPanel>
                             <Grid DockPanel.Dock="Top" Margin="16,13,16,10">

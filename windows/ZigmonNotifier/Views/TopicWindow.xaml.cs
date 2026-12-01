@@ -262,6 +262,10 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
                 SourceList.ItemsSource = v.Sources;
                 EventList.ItemsSource = v.Events;
                 EventCount.Text = v.Events.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                // (1.6.2) the attacks on your own devices and access points
+                MineList.ItemsSource = v.Mine;
+                MineCount.Text = v.Mine.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                MineCard.Visibility = v.Mine.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
                 var twin = d.EvilTwins.FirstOrDefault();
                 TwinCard.Visibility = twin is null ? Visibility.Collapsed : Visibility.Visible;
                 if (twin is not null)

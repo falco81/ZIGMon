@@ -28,7 +28,14 @@ public sealed record SourceChip(string Word, int Count, string Tone)
 }
 
 public sealed record SecurityView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<SecurityRow> Alerts, IReadOnlyList<ChartBar> Hours,
-    IReadOnlyList<SourceChip> Sources, IReadOnlyList<EventRow> Events, IReadOnlyList<EventRow> EvilTwins, bool CanAck, string Summary);
+    IReadOnlyList<SourceChip> Sources, IReadOnlyList<EventRow> Events, IReadOnlyList<EventRow> EvilTwins, bool CanAck, string Summary)
+{
+    /// <summary>(1.6.2) The attacks on your own devices and access points, a row each.</summary>
+    public IReadOnlyList<WifiHitRow> Mine { get; init; } = Array.Empty<WifiHitRow>();
+}
+
+/// <summary>(1.6.2) "Pixel 8" · "your device on FSIO · Deauthentication flood · heard by SLZB-GW" · "4 min ago".</summary>
+public sealed record WifiHitRow(string Name, string Sub, string When, bool Ap, string Tone);
 
 public sealed record OpeningRow(string Name, string Kind, string StateWord, string Duration, string Tone, string Hint);
 public sealed record RoomGroup(string Room, int Open, IReadOnlyList<OpeningRow> Rows);
@@ -142,8 +149,30 @@ public static class TopicViews
         var twins = d.EvilTwins.Select(t => new EventRow(t.Text, t.Gateway is { } g ? "seen by " + g : "Wi-Fi sniffer", Ago(t.At, now), Tones.Warn)).ToList();
         string summary = d.Alerts.Count > 0 ? TopicFormat.Count(d.Alerts.Count, "standing alert", "standing alerts")
             : crit24 + warn24 > 0 ? "No standing alerts · " + TopicFormat.Count(crit24 + warn24, "event", "events") + " in 24 h" : "All quiet";
-        return new SecurityView(stats, alerts, bars, sources, events, twins, d.CanAck, summary);
+        var mine = d.Mine.Select(m => new WifiHitRow(m.Name,
+            string.Join(" · ", new[] { (m.Ap ? "your access point" : "your device") + (m.Ssid is { } ss ? " on " + ss : ""), WifiKindWord(m.Kind),
+                m.Gateway is { } gw ? "heard by " + gw : "" }.Where(x => x.Length > 0)),
+            Ago(m.At, now), m.Ap, m.Severity == "high" ? Tones.Crit : Tones.Warn)).ToList();
+        if (mine.Count > 0)
+            summary = TopicFormat.Count(mine.Count, "attack on your devices", "attacks on your devices") + " · " + summary;
+        return new SecurityView(stats, alerts, bars, sources, events, twins, d.CanAck, summary) { Mine = mine };
     }
+
+    /// <summary>(1.6.2) A Wi-Fi sniffer's kind of alert in words.</summary>
+    public static string WifiKindWord(string kind) => kind switch
+    {
+        "deauth_flood" => "Deauthentication flood",
+        "disassoc_flood" => "Disassociation flood",
+        "beacon_flood" => "Beacon flood",
+        "evil_twin" => "Evil twin",
+        "weak_twin" => "Twin with weaker security",
+        "probe_flood" => "Probe flood",
+        "own_deauth" => "Attack on your network",
+        "spoofed_deauth" => "Spoofed deauthentication",
+        "jamming" => "Possible jamming",
+        "jamming_over" => "Jamming over",
+        _ => kind.Length == 0 ? "Wi-Fi attack" : char.ToUpperInvariant(kind[0]) + kind[1..].Replace('_', ' '),
+    };
 
     // ---- windows & doors -------------------------------------------------------------------------------
 

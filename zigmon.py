@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.65.1'
+__version__ = '5.66.0'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -10778,6 +10778,107 @@ def esp_wifi_own_payload(detail, at=None):
     return {'v': 1, 'source': 'unifi', 'at': int(when or time.time()), 'ssids': ssids, 'aps': aps}
 
 
+# -- (5.66) whose a sniffer's alert is: the user's own access points and devices, from the UniFi controller -----------
+# A gateway's Wi-Fi sniffer names at most an address and one target (18.4). ZIGMon knows the house's own Wi-Fi from
+# the controller - the access points (their MACs and BSSIDs) and every device on the network (its MAC and name) - so
+# an alert can say "against your phone Pixel" rather than an address. Only here, in ZIGMon: the gateways are never
+# given the devices' addresses (esp_wifi_own_payload sends access points only).
+
+def wifi_family_match(m, b):
+    """The AP MAC family of the firmware's core_wifiown (familyMatch): BSSID b derived by UniFi from access point MAC m
+    - octets 2-5 equal, octet 1 equal or locally administered with the same high nibble, octet 6 with m's high
+    nibble. Both as 12 upper-case hex digits (esp_mac12)."""
+    if not m or not b or len(m) != 12 or len(b) != 12:
+        return False
+    mb, bb = bytes.fromhex(m), bytes.fromhex(b)
+    if mb[0] & 1 or bb[0] & 1 or not any(mb) or mb[1:5] != bb[1:5]:
+        return False
+    first = bb[0] == mb[0] or (bb[0] & 0x02 and (bb[0] & 0xF0) == (mb[0] & 0xF0))
+    return bool(first) and (bb[5] & 0xF0) == (mb[5] & 0xF0)
+
+
+def wifi_own_index(detail, clients, names=None):
+    """What the controller says is the house's: {'aps': [(mac12, name, {bssid12, ...})], 'clients': {mac12: {...}}}.
+    A device's name is the controller's, else the one remembered for it (Settings - Presence), else ''."""
+    aps = []
+    for ap in (detail or {}).get('aps') or []:
+        if not isinstance(ap, dict):
+            continue
+        m = esp_mac12(ap.get('mac'))
+        if not m:
+            continue
+        exact = set()
+        for b in ap.get('bssids') or []:
+            bm = esp_mac12(b.get('bssid') if isinstance(b, dict) else b)
+            if bm:
+                exact.add(bm)
+        aps.append((m, esp_words(ap.get('name') or '', 40) or 'an access point', exact))
+    own = {}
+    for c in clients or []:
+        if not isinstance(c, dict):
+            continue
+        m = esp_mac12(c.get('mac'))
+        if not m or m in own:
+            continue
+        known = (names or {}).get(str(c.get('mac') or '').lower()) if isinstance(names, dict) else None
+        own[m] = {'name': esp_words(c.get('name') or known or '', 40), 'ssid': esp_words(c.get('ssid') or '', 32),
+                  'ap': esp_words(c.get('ap') or '', 40), 'wired': bool(c.get('wired'))}
+    return {'aps': aps, 'clients': own}
+
+
+def wifi_own_whose(index, mac):
+    """{'what': 'ap'|'device', 'name', 'mac', 'ssid'?} for an address of the house's, else None - 'mac' the access
+    point's own (for a BSSID of it) or the device's. An access point first (its exact BSSIDs, then its MAC family), then
+    a device on the network."""
+    m = esp_mac12(mac)
+    if not m or int(m[:2], 16) & 1 or not index:
+        return None
+    for am, name, exact in index.get('aps') or []:
+        if m == am or m in exact:
+            return {'what': 'ap', 'name': name, 'mac': esp_mac_colons(am)}
+    for am, name, _exact in index.get('aps') or []:
+        if wifi_family_match(am, m):
+            return {'what': 'ap', 'name': name, 'mac': esp_mac_colons(am)}
+    c = (index.get('clients') or {}).get(m)
+    if c is not None:
+        one = {'what': 'device', 'name': c['name'] or 'an unnamed device', 'mac': esp_mac_colons(m)}
+        if c.get('ssid'):
+            one['ssid'] = c['ssid']
+        return one
+    return None
+
+
+# the kinds where the address is the access point being attacked (a storm of deauthentications in its name or
+# against it); for the others (a flood of probes or beacons) the address is who sent them
+WIFI_AP_VICTIM_KINDS = frozenset(('deauth_flood', 'disassoc_flood', 'own_deauth', 'spoofed_deauth', 'evil_twin', 'weak_twin'))
+
+
+def wifi_alert_mine(index, kind, mac, target):
+    """Which of the house's own things a sniffer's alert is about: [{'role', 'what', 'name', 'ssid'?}], at most two.
+    role 'target' - the device (or access point) attacked; 'ap' - your access point, attacked or impersonated;
+    'from' - frames sent in the name of your device (spoofed - or the device itself misbehaving)."""
+    out = []
+    t = wifi_own_whose(index, target)
+    if t is not None:
+        out.append(dict(t, role='target'))
+    w = wifi_own_whose(index, mac)
+    if w is not None and (not t or w.get('name') != t.get('name')):
+        role = 'ap' if w['what'] == 'ap' and kind in WIFI_AP_VICTIM_KINDS else 'from'
+        out.append(dict(w, role=role))
+    return out
+
+
+def wifi_mine_words(mine):
+    """The words added to an alert's text: " - against your phone Pixel (FSIO)", ..."""
+    parts = []
+    for x in mine or []:
+        thing = ('your access point %s' if x['what'] == 'ap' else 'your device %s') % x['name']
+        if x.get('ssid'):
+            thing += ' (%s)' % x['ssid']
+        parts.append(('sent as ' if x['role'] == 'from' else 'against ') + thing)
+    return (' - ' + '; '.join(parts)) if parts else ''
+
+
 # -- (5.63) the Zigbee channel advisor --------------------------------------------------------------------------------
 # Which Zigbee channel suits this house: the noise each ESP32 gateway's EFR32 measures on the 16 Zigbee channels (its
 # spectrum, PROTOCOL.md 14.5 - the efr32radio.noise_11..26 sensors it already reports) against where the user's own
@@ -14897,10 +14998,17 @@ class EspGateways(object):
     ESP_WIFI_ALERT_HOLD_S = 300                  # the same kind and address again after this
     ESP_WIFI_ALERTS_PER_HOUR = 30                # per gateway, on top of the gateway's own limit
 
+    def wifi_own_index_now(self):
+        """(5.66) wifi_own_index of what the controller said last (cheap: a few hundred entries at most)."""
+        return wifi_own_index(self.wifi.get('detail'), self.wifi.get('clients_list'), self.wifi.get('names'))
+
     def _esp_wifi_alert(self, row, one):
         """(5.62, esp32/PROTOCOL.md 18.4) A Wi-Fi security alert of the gateway's sniffer (a deauthentication flood,
         an evil twin of the home network, ...): one security event, rate-limited per kind and address. Only what the
-        alert itself names is kept (the access point or transmitter, a single target); never station lists."""
+        alert itself names is kept (the access point or transmitter, a single target); never station lists.
+        (5.66) Matched against the house's own Wi-Fi from the UniFi controller: an attack on one of YOUR devices or
+        access points says whose ("against your device Pixel (FSIO)"), is a high one whatever level the gateway gave
+        it, and stands on the dashboard and goes to the desktop apps as a critical card."""
         try:
             if row.get('enabled', True) is False:
                 return
@@ -14912,33 +15020,47 @@ class EspGateways(object):
                 return                                  # info lines stay on the gateway's own page
             mac = esp_words(one.get('mac') or '', 17).upper()
             mac = mac if re.match(r'^([0-9A-F]{2}:){5}[0-9A-F]{2}$', mac) else ''
+            target = esp_unicast_mac(one.get('target')) if isinstance(one.get('target'), str) else ''
+            try:
+                mine = wifi_alert_mine(self.wifi_own_index_now(), kind, mac, target)
+            except Exception:                           # noqa: BLE001 - the alert goes on without it
+                mine = []
+            hit = any(x['role'] in ('target', 'ap') for x in mine)
             rt = self._esp_rt_of(row['id'])
             seen = rt.setdefault('wifi_alerts', {})
             now = time.time()
             for k in [k for k, t in seen.items() if now - t > self.ESP_WIFI_ALERT_HOLD_S]:
                 seen.pop(k, None)
-            if (kind, mac) in seen:
+            # a storm against two of your devices from one access point is two alerts
+            key = (kind, mac, target if hit else '')
+            if key in seen:
                 return
             hour = [t for t in rt.get('wifi_alert_times') or [] if now - t < 3600]
             if len(hour) >= self.ESP_WIFI_ALERTS_PER_HOUR:
                 rt['wifi_alert_times'] = hour
                 return
-            seen[(kind, mac)] = now
+            seen[key] = now
             rt['wifi_alert_times'] = hour + [now]
             text = esp_words(one.get('text') or '', 240)
             if not text:
                 ch = one.get('channel')
                 text = '%s%s%s' % (kind.replace('_', ' '), ' from ' + mac if mac else '',
                                    ' on channel %d' % ch if isinstance(ch, int) and not isinstance(ch, bool) else '')
+            text = (text + wifi_mine_words(mine))[:300]
             name = row.get('name') or row['id']
-            self.store.add_event('security', 'ESP32 gateway %s, Wi-Fi: %s' % (name, text), level, self.esp_device_id(row['id']))
+            ev_level = 'crit' if hit else level
+            self.store.add_event('security', 'ESP32 gateway %s, Wi-Fi: %s' % (name, text), ev_level, self.esp_device_id(row['id']))
             # an open security alert of the house: the Security alerts key and #alerts/<id> (pushed to the decks at once)
-            self.sec_alert_open('wifi', kind, self.sec_wifi_severity(kind, level), 'ESP32 gateway %s, Wi-Fi: %s' % (name, text))
-            log('ESP32 gateway %s: Wi-Fi alert %s' % (name, kind), 'warn')
-            if level == 'crit' or 'evil_twin' in kind:
+            self.sec_alert_open('wifi', kind, 'high' if hit else self.sec_wifi_severity(kind, level),
+                                'ESP32 gateway %s, Wi-Fi: %s' % (name, text), mine=mine, gateway=name)
+            log('ESP32 gateway %s: Wi-Fi alert %s%s' % (name, kind, ' (one of yours)' if hit else ''), 'warn')
+            if level == 'crit' or 'evil_twin' in kind or hit:
                 # (5.63) a critical one - and an evil twin of the home network, whatever level the gateway gave it -
-                # stands on the dashboard until seen, and goes to the desktop apps granted it as a critical card
-                self.raise_alert('Wi-Fi (%s): %s' % (name, text), kind=kind)
+                # stands on the dashboard until seen, and goes to the desktop apps granted it as a critical card;
+                # (5.66) and any attack on one of your own devices or access points
+                victim = next((x for x in mine if x['role'] in ('target', 'ap')), None)
+                self.raise_alert('Wi-Fi (%s): %s' % (name, text), kind=kind,
+                                 mine=('ap' if victim['what'] == 'ap' else 'device') if victim else None)
         except Exception as e:                           # noqa: BLE001 - the long poll goes on
             log('ESP32 gateway %s: a Wi-Fi alert: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
 
@@ -26204,11 +26326,16 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             kind = str(alert.get('kind') or '')
             kind = kind if re.match(r'^[a-z_]{1,24}$', kind) else 'alert'
             title = self.NOTIFIER_ALERT_TITLES.get(kind) or 'Security alert'
+            mine = alert.get('mine') if alert.get('mine') in ('device', 'ap') else None
+            if mine:
+                # (5.66) aimed at one of the house's own: said so in the title, and its own kind of alert in the app
+                title = 'Wi-Fi attack on your access point' if mine == 'ap' else 'Wi-Fi attack on your device'
             text = self.deck_scrub(alert.get('text'), 160)
-            self._ntf_push('zigmon-alert', 'alert', kind, text[:120],
-                           {'need': 'overview', 'label': title,
-                            'alert': {'id': str(alert.get('id') or '')[:32], 'level': 'crit', 'kind': kind,
-                                      'title': title, 'text': text, 'link': self.alert_link(alert)}})
+            one = {'id': str(alert.get('id') or '')[:32], 'level': 'crit', 'kind': kind,
+                   'title': title, 'text': text, 'link': self.alert_link(alert)}
+            if mine:
+                one['mine'] = True
+            self._ntf_push('zigmon-alert', 'alert', kind, text[:120], {'need': 'overview', 'label': title, 'alert': one})
         except Exception as e:                                   # noqa: BLE001
             log('the desktop app, an alert: %s' % e, 'debug')
 
@@ -26897,8 +27024,23 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                             'alerts': sur.get('alerts') if isinstance(sur.get('alerts'), int) else None}
         except Exception:                                    # noqa: BLE001
             suricata = None
+        # (5.66) the attacks on the house's own devices and access points the sniffers heard (names only)
+        mine = []
+        for a in reversed(self.sec_alerts(now)):
+            if a.get('source') != 'wifi':
+                continue
+            for x in a.get('mine') or []:
+                if isinstance(x, dict) and x.get('role') in ('target', 'ap') and len(mine) < 20:
+                    one = {'at': self._ntf_int_ts(a.get('ts')), 'kind': str(a.get('kind') or '')[:24],
+                           'what': 'ap' if x.get('what') == 'ap' else 'device', 'name': self.deck_scrub(x.get('name'), 40),
+                           'severity': a.get('severity') if a.get('severity') in self.SEC_LEVELS else 'high'}
+                    if x.get('ssid'):
+                        one['ssid'] = self.deck_scrub(x['ssid'], 32)
+                    if a.get('gateway'):
+                        one['gateway'] = self.deck_scrub(a['gateway'], 60)
+                    mine.append(one)
         level = 'crit' if alerts or any(h[0] for h in hours) else 'warn' if any(h[1] for h in hours) else 'ok'
-        return {'level': level, 'alerts': alerts, 'events': events, 'hours': hours, 'hours_end': hour_end,
+        return {'level': level, 'alerts': alerts, 'events': events, 'hours': hours, 'hours_end': hour_end, 'mine': mine,
                 'sources': counts, 'suricata': suricata, 'evil_twin': twins, 'blocked': blocked,
                 'blocked_24h': blocked_day, 'guarding': bool(self.blacklist_on())}
 
@@ -28884,11 +29026,16 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         return [dict(a) for a in rows if isinstance(a, dict) and self.SEC_ALERT_ID.match(str(a.get('id') or ''))
                 and isinstance(a.get('ts'), (int, float)) and now - a['ts'] < self.SEC_ALERTS_KEEP_S]
 
-    def sec_alert_open(self, source, kind, severity, text, ts=None):
-        """A security alert opens: kept, and every Stream Deck that shows the count is told at once."""
+    def sec_alert_open(self, source, kind, severity, text, ts=None, mine=None, gateway=None):
+        """A security alert opens: kept, and every Stream Deck that shows the count is told at once. (5.66) mine: whose
+        of the house's own it is about (wifi_alert_mine - names, no addresses); gateway: the sniffer's name."""
         now = time.time() if ts is None else ts
         one = {'id': secrets.token_hex(4), 'ts': int(now), 'source': str(source)[:12], 'kind': str(kind)[:24],
-               'severity': severity if severity in self.SEC_LEVELS[1:] else 'medium', 'text': str(text or '')[:240]}
+               'severity': severity if severity in self.SEC_LEVELS[1:] else 'medium', 'text': str(text or '')[:300]}
+        if mine:
+            one['mine'] = [{k: str(x[k])[:40] for k in ('role', 'what', 'name', 'ssid', 'mac') if x.get(k)} for x in mine[:2]]
+        if gateway:
+            one['gateway'] = str(gateway)[:60]
         rows = self.sec_alerts(now) + [one]
         self.store.set_meta('sec_alerts', json.dumps(rows[-self.SEC_ALERTS_MOST:]), deferred=True)
         self.bump()
@@ -60036,12 +60183,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         rows = self.store.meta_json('active_alerts') or []
         return rows if isinstance(rows, list) else []
 
-    def raise_alert(self, text, message_id='', kind=None):
+    def raise_alert(self, text, message_id='', kind=None, mine=None):
         before = self.active_alerts()
         alerts = [a for a in before if a.get('text') != text]
         one = {'id': secrets.token_hex(4), 'ts': int(time.time()), 'text': text, 'message': message_id}
         if kind:
             one['kind'] = str(kind)[:24]           # (5.63) what raised it: evil_twin, ... (said to the desktop app)
+        if mine in ('device', 'ap'):
+            one['mine'] = mine                     # (5.66) aimed at one of your own devices / access points
         alerts.append(one)
         self.store.set_meta('active_alerts', json.dumps(alerts[-30:]), deferred=True)
         self.__dict__.pop('_ntf_overview_held', None)       # (5.63) the tray's overview says it at once
@@ -63367,6 +63516,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if band:
                 bands[str(band) + ' GHz'] = bands.get(str(band) + ' GHz', 0) + 1
         detail.setdefault('neighbours', [])
+        try:
+            detail['sniffer'] = self.wifi_sniffer_state()          # (5.66) the gateways' Wi-Fi sniffers
+        except Exception as e:                                       # noqa: BLE001 - the tab goes on without it
+            log('wifi: the sniffers\' part: %s%s' % (type(e).__name__, fault_where(e)), 'debug')
         detail['counts'] = {
             'clients': len(clients),
             'wifi': sum(1 for c in clients if not c.get('wired')),
@@ -63380,6 +63533,50 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             'bands': bands,
         }
         return detail
+
+    def wifi_sniffer_state(self, now=None):
+        """(5.66) The WiFi tab's Security part: what the ESP32 gateways' Wi-Fi sniffers heard - each sniffer (what it
+        hears, whether it knows your network), and their alerts of the last 24 hours, newest first, each with whose of
+        yours it was about. 'hit': per own address (aa:bb:..), how many alerts were against it - the access point
+        tiles and the device list mark them (lower case, as the controller's addresses are)."""
+        now = time.time() if now is None else now
+        alerts, hit = [], {}
+        for a in reversed(self.sec_alerts(now)):
+            if a.get('source') != 'wifi':
+                continue
+            mine = [dict(x) for x in a.get('mine') or [] if isinstance(x, dict)]
+            for x in mine:
+                if x.get('role') in ('target', 'ap') and x.get('mac'):
+                    k = str(x['mac']).lower()
+                    hit[k] = hit.get(k, 0) + 1
+            alerts.append({'id': a['id'], 'ts': a['ts'], 'kind': a.get('kind') or '', 'severity': a.get('severity') or 'medium',
+                           'text': a.get('text') or '', 'gateway': a.get('gateway') or '', 'mine': mine})
+        gws = []
+        for r in self.esp_rows():
+            if r.get('enabled', True) is False:
+                continue
+            mods = {m.get('id') for m in (r.get('described') or {}).get('modules') or [] if isinstance(m, dict)}
+            if 'wifisniff' not in mods:
+                continue
+            rt = self._esp_rt_of(r['id'])
+            states = rt.get('states') or {}
+
+            def val(eid, attr=None):
+                st = states.get(eid) or {}
+                if not st.get('available', True):
+                    return None
+                v = (st.get('attrs') or {}).get(attr) if attr else st.get('state')
+                return v if isinstance(v, (int, float, str)) and not isinstance(v, bool) else None
+            kept = rt.get('wifiown_kept') or {}
+            gws.append({'name': r.get('name') or r['id'], 'online': rt.get('online') is True,
+                        'aps': val('wifisniff.aps'), 'stations': val('wifisniff.stations'),
+                        'busiest': val('wifisniff.busiest'), 'busiest_util': val('wifisniff.busiest', 'util'),
+                        'quietest': val('wifisniff.quietest'), 'own_util': val('wifisniff.own_util'),
+                        'alerts': val('wifisniff.alerts'), 'last_kind': val('wifisniff.alerts', 'last_kind'),
+                        'knows': bool(rt.get('wifiown_at')) and bool(kept.get('aps') or kept.get('ssids')),
+                        'knows_at': rt.get('wifiown_at') or None, 'knows_aps': kept.get('aps'), 'knows_ssids': kept.get('ssids')})
+        return {'alerts': alerts[:50], 'hit': hit, 'gateways': gws, 'own_on': self.esp_wifiown_on(),
+                'mine': sum(1 for a in alerts if any(x.get('role') in ('target', 'ap') for x in a['mine']))}
 
     def presence_ntfy_loop(self):
         """Listen on an ntfy topic for the same reports, so a phone can say

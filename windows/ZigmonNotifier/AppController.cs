@@ -1281,10 +1281,11 @@ internal sealed partial class AppController : IDisposable
         TriggerEvent e;
         if (sourceId is not null && AlertSources.Find(sourceId) is { } src)
         {
-            string kind = src.Kinds.Length > 0 ? src.Kinds[0] : "alert";
+            bool mine = src.Id == AlertSources.WifiMine;
+            string kind = mine ? "deauth_flood" : src.Kinds.Length > 0 ? src.Kinds[0] : "alert";
             e = new TriggerEvent(0, DateTimeOffset.UtcNow, "zigmon-alert", "ZIGMon", null, SensorKinds.Alert, kind, true, "test alert")
             {
-                Alert = new AlertInfo("", "crit", kind, src.Name, "A test of how this kind of alert looks and sounds here.", ""),
+                Alert = new AlertInfo("", "crit", kind, src.Name, "A test of how this kind of alert looks and sounds here.", "") { Mine = mine },
             };
         }
         else

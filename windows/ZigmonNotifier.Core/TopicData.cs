@@ -13,10 +13,17 @@ namespace ZigmonNotifier.Core;
 public sealed record SecurityAlert(string Id, DateTimeOffset? At, string Text, string Source, string Link);
 public sealed record SecurityEvent(DateTimeOffset At, string Text, string Level, string Source);
 public sealed record EvilTwin(DateTimeOffset At, string? Gateway, string Text);
+/// <summary>(1.6.2, ZIGMon 5.66) An attack a Wi-Fi sniffer heard on one of the house's own devices or access points
+/// (ZIGMon matched it against the UniFi controller): names only.</summary>
+public sealed record WifiHit(DateTimeOffset At, string Kind, bool Ap, string Name, string? Ssid, string? Gateway, string Severity);
 public sealed record SecurityData(
     string Level, IReadOnlyList<SecurityAlert> Alerts, IReadOnlyList<SecurityEvent> Events, IReadOnlyList<(int Crit, int Warn)> Hours,
     DateTimeOffset HoursEnd, int Suricata, int Sniffer, int Zigmon, string? SuricataState, IReadOnlyList<EvilTwin> EvilTwins,
-    int Blocked, int? Blocked24h, bool Guarding, bool CanAck);
+    int Blocked, int? Blocked24h, bool Guarding, bool CanAck)
+{
+    /// <summary>(1.6.2) The attacks on your own devices and access points (newest first; empty from an older ZIGMon).</summary>
+    public IReadOnlyList<WifiHit> Mine { get; init; } = Array.Empty<WifiHit>();
+}
 
 public sealed record OpeningSensor(string Name, string? Room, bool Open, DateTimeOffset? Since, string Kind, bool Online, int? Battery, bool HeatingLoss);
 public sealed record OpeningEvent(DateTimeOffset At, string Name, string? Room, bool Open);
@@ -195,9 +202,19 @@ public static partial class ProtocolParser
         foreach (var t in Rows(r, "evil_twin", 10))
             if (t.ValueKind == JsonValueKind.Object && Time(t, "at") is { } tat)
                 twins.Add(new EvilTwin(tat, Opt(t, "gateway", 60), Str(t, "text", TextMax)));
+        var mine = new List<WifiHit>();
+        foreach (var m in Rows(r, "mine", 20))
+        {
+            if (m.ValueKind != JsonValueKind.Object || Time(m, "at") is not { } mat) continue;
+            string name = Str(m, "name", 40);
+            string kind = Str(m, "kind", 24, clean: false);
+            if (name.Length == 0 || !kind.All(c => c is >= 'a' and <= 'z' or '_')) continue;
+            mine.Add(new WifiHit(mat, kind, OneOf(m, "what", "device", "device", "ap") == "ap", name, Opt(m, "ssid", 32), Opt(m, "gateway", 60),
+                OneOf(m, "severity", "high", "low", "medium", "high")));
+        }
         return new SecurityData(OneOf(r, "level", "ok", "ok", "warn", "crit"), alerts, events, hours,
             Time(r, "hours_end") ?? DateTimeOffset.UtcNow, sur, sni, zig, surState, twins, Math.Max(0, Int(r, "blocked") ?? 0),
-            Int(r, "blocked_24h"), Bool(r, "guarding") == true, Bool(r, "can_ack") == true);
+            Int(r, "blocked_24h"), Bool(r, "guarding") == true, Bool(r, "can_ack") == true) { Mine = mine };
     }
 
     private static OpeningsData OpeningsOf(JsonElement r)

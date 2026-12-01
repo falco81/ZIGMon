@@ -28,7 +28,12 @@ public sealed record TrayOverview(
     int AlertCount, IReadOnlyList<OverviewAlert> Alerts);
 
 /// <summary>A standing alert pushed to this app (wait event of kind "alert").</summary>
-public sealed record AlertInfo(string Id, string Level, string Kind, string Title, string Text, string Link);
+public sealed record AlertInfo(string Id, string Level, string Kind, string Title, string Text, string Link)
+{
+    /// <summary>(1.6.2, ZIGMon 5.66) Aimed at one of the house's own devices or access points (a Wi-Fi sniffer's alert
+    /// ZIGMon matched against the UniFi controller): its own kind of alert here, with its own card and sound.</summary>
+    public bool Mine { get; init; }
+}
 
 public static partial class ProtocolParser
 {
@@ -108,7 +113,8 @@ public static partial class ProtocolParser
         string title = Str(a, "title", 60);
         return new AlertInfo(SafeText.Identifier(Str(a, "id", 32, clean: false), 32), Level(Str(a, "level", 8)),
             kind.Length > 0 ? kind : "alert", title.Length > 0 ? title : "Security alert", text,
-            AlertLinks.Clean(Str(a, "link", 200, clean: false)));
+            AlertLinks.Clean(Str(a, "link", 200, clean: false)))
+        { Mine = a.TryGetProperty("mine", out var m) && m.ValueKind == JsonValueKind.True };
     }
 
     private static string Level(string s) => s.ToLowerInvariant() switch { "crit" => "crit", "warn" => "warn", "info" => "info", _ => "crit" };
@@ -308,7 +314,7 @@ public static class AlertCards
     public static AlertCardView? For(TriggerEvent e, ServerAddress? server)
     {
         if (e.Kind != SensorKinds.Alert || e.Alert is not { } a) return null;
-        bool high = a.Level == "crit" || a.Kind.Contains("evil_twin", StringComparison.Ordinal);
+        bool high = a.Level == "crit" || a.Mine || a.Kind.Contains("evil_twin", StringComparison.Ordinal);
         string accent = high ? Palette.Crit : a.Level == "warn" ? Palette.Warn : Palette.Info;
         string label = high ? "Critical" : a.Level == "warn" ? "Warning" : "Notice";
         string? id = a.Id.Length is >= 4 and <= 32 && a.Id.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ? a.Id

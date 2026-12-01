@@ -694,7 +694,11 @@ below, devices: [{name, pct}]}, offline: {count, devices: [{name, at}]}, alerts:
 names only; absent without the permission. Events of kind `alert` (device
 `zigmon-alert`, key the alert's kind, e.g. `evil_twin`) carry `alert` {id, level,
 kind, title, text, link}, `link` being `#alerts/<id>` (ZIGMon's `alert_link`).
-An older app ignores both.
+An older app ignores both. 1.6.2 adds (ZIGMon 5.66): `alert.mine` true when a Wi-Fi sniffer's attack was aimed at
+one of the house's own devices or access points (ZIGMon matched it against the UniFi controller) - its own kind of
+alert here ("Wi-Fi: attacks on your devices", its own card and sound), always high; and the Network security topic's
+`mine` [{at, kind, what: device|ap, name, ssid?, gateway?, severity}] (at most 20, names only), the window's
+"Attacks on your devices" card. An older app ignores both.
 The native windows add: `hello.controls` {switch, hush, topics: ["offline", "alerts"]} (absent from an older ZIGMon:
 those two windows then say ZIGMon needs updating); `GET do=topic&name=offline|alerts`; House power's plugs carry
 `id` (`p` and 12 hex, opaque), `switchable`, `can_switch`, `held` {by, until}, and the topic `cost_today`,

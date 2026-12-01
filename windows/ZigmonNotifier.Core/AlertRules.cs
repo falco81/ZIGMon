@@ -132,6 +132,7 @@ public sealed record AlertSource(string Id, string Name, string About, string[] 
 /// <summary>(1.5.0) The kinds of ZIGMon's standing alerts (hello.overview keys get them; ZIGMon 5.63).</summary>
 public static class AlertSources
 {
+    public const string WifiMine = "wifi_mine";
     public const string WifiTwin = "wifi_twin";
     public const string WifiAttack = "wifi_attack";
     public const string WifiJam = "wifi_jam";
@@ -141,6 +142,9 @@ public static class AlertSources
 
     public static readonly IReadOnlyList<AlertSource> All = new[]
     {
+        // (1.6.2) any Wi-Fi attack ZIGMon found aimed at one of YOUR devices or access points (ZIGMon 5.66, from UniFi)
+        new AlertSource(WifiMine, "Wi-Fi: attacks on your devices", "An attack the gateways' Wi-Fi sniffers heard aimed at one of your own devices or access points (ZIGMon matches them against your UniFi network).",
+            new[] { "mine" }),
         new AlertSource(WifiTwin, "Wi-Fi: evil twins", "Your network's name on an access point that is not yours, or with weaker security.",
             new[] { "evil_twin", "weak_twin" }),
         new AlertSource(WifiAttack, "Wi-Fi: attacks on your network", "Deauthentication and disassociation floods, frames spoofed in your access points' name.",
@@ -151,6 +155,14 @@ public static class AlertSources
         new AlertSource(Rules, "Critical messages of your rules", "A rule's message sent as critical in ZIGMon.", new[] { "alert" }),
         new AlertSource(Other, "Other security alerts", "Anything else ZIGMon raises as a standing alert.", Array.Empty<string>()),
     };
+
+    /// <summary>The source of an alert by its kind (anything unknown is "other"); one aimed at your own devices is
+    /// <see cref="WifiMine"/> whatever its kind.</summary>
+    public static AlertSource Of(string? kind, bool mine)
+    {
+        if (mine) return All[0];
+        return Of(kind);
+    }
 
     /// <summary>The source of an alert by its kind (anything unknown is "other").</summary>
     public static AlertSource Of(string? kind)
@@ -174,7 +186,7 @@ public static class AlertPlanner
     /// <summary>The style behind an event: its watched sensor's, or its kind's for ZIGMon's alerts; null for a test.</summary>
     public static AlertStyle? StyleOf(NotifierSettings s, TriggerEvent e) =>
         e.Kind == SensorKinds.Test ? null
-        : e.Kind == SensorKinds.Alert ? s.FindSource(AlertSources.Of(e.Alert?.Kind).Id)
+        : e.Kind == SensorKinds.Alert ? s.FindSource(AlertSources.Of(e.Alert?.Kind, e.Alert?.Mine == true).Id)
         : s.FindWatched(e.Device);
 
     /// <summary>The plan for an event the filter let through (local: this computer's time now). Null: nothing to do.</summary>

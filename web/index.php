@@ -3734,6 +3734,75 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .wifi-group .grid{grid-auto-rows:1fr}
   .wifi-group .wifi-tile{height:100%}
   .wifi-group{margin-bottom:16px}
+  /* (5.66) the WiFi tab's Security part: the sniffers and their alerts, yours first */
+  #wifi-sec{display:flex;flex-direction:column;gap:16px;padding-bottom:8px}
+  .wsec-hero{display:flex;align-items:center;gap:18px;padding:20px 22px;border-radius:var(--r);border:1px solid var(--line);
+    background:linear-gradient(135deg,rgba(63,185,80,.10),rgba(63,185,80,.02) 60%),var(--panel)}
+  .wsec-hero.crit{border-color:rgba(248,81,73,.45);background:linear-gradient(135deg,rgba(248,81,73,.16),rgba(248,81,73,.03) 60%),var(--panel)}
+  .wsec-hero.warn{border-color:rgba(210,153,34,.4);background:linear-gradient(135deg,rgba(210,153,34,.13),rgba(210,153,34,.02) 60%),var(--panel)}
+  .wsec-hero.none{background:var(--panel)}
+  .wsec-badge{flex:0 0 auto;width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;
+    background:var(--ok-bg);border:1px solid rgba(63,185,80,.35);color:var(--ok)}
+  .wsec-hero.crit .wsec-badge{background:var(--crit-bg);border-color:rgba(248,81,73,.45);color:var(--crit);
+    box-shadow:0 0 0 6px rgba(248,81,73,.06)}
+  .wsec-hero.warn .wsec-badge{background:var(--warn-bg);border-color:rgba(210,153,34,.4);color:var(--warn)}
+  .wsec-hero.none .wsec-badge{background:var(--panel2);border-color:var(--line);color:var(--tx-dim)}
+  .wsec-badge .ic{width:28px;height:28px;display:inline-flex}
+  .wsec-gw .knows .ic{width:15px;height:15px;flex:0 0 auto;display:inline-flex;margin-top:1px}
+  .wsec-hero h3{margin:0;font-size:17px;font-weight:650;letter-spacing:.1px}
+  .wsec-hero .sub{color:var(--tx-dim);font-size:13px;margin-top:3px;line-height:1.45}
+  .wsec-hero .sub b{color:var(--tx);font-weight:600}
+  .wsec-hero > div:nth-child(2){flex:1 1 auto}
+  .wsec-nums{display:flex;gap:10px;margin-left:auto;flex-wrap:nowrap;justify-content:flex-end;flex:0 0 auto}
+  .wsec-num{min-width:92px;padding:8px 12px;border-radius:11px;background:rgba(13,17,23,.55);border:1px solid var(--line);text-align:right}
+  .wsec-num .v{font-size:20px;font-weight:650;line-height:1.15;font-variant-numeric:tabular-nums}
+  .wsec-num .l{font-size:11px;color:var(--tx-mut);text-transform:uppercase;letter-spacing:.5px}
+  .wsec-num.crit .v{color:var(--crit)} .wsec-num.warn .v{color:var(--warn)}
+  .wsec-h{display:flex;align-items:center;gap:10px;margin:2px 2px 0}
+  .wsec-h h4{margin:0;font-size:12px;font-weight:650;color:var(--tx-dim);text-transform:uppercase;letter-spacing:.7px}
+  .wsec-h .spacer{flex:1}
+  .wsec-gws{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+  .wsec-gw{padding:14px 16px;border-radius:var(--r);background:var(--panel);border:1px solid var(--line);min-width:0}
+  .wsec-gw .top{display:flex;align-items:center;gap:8px;min-width:0}
+  .wsec-gw .top b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .wsec-gw .dot{width:8px;height:8px;border-radius:50%;background:var(--sleep);flex:0 0 auto}
+  .wsec-gw .dot.on{background:var(--ok);box-shadow:0 0 0 3px rgba(63,185,80,.15)}
+  .wsec-gw .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 8px;margin-top:12px}
+  .wsec-gw .grid .v{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.2}
+  .wsec-gw .grid .l{font-size:10.5px;color:var(--tx-mut);text-transform:uppercase;letter-spacing:.45px;line-height:1.25}
+  .wsec-gw .knows{margin-top:12px;font-size:12px;padding:6px 9px;border-radius:8px;background:var(--ok-bg);color:var(--ok);
+    display:flex;gap:6px;align-items:flex-start;line-height:1.35}
+  .wsec-gw .knows.no{background:var(--warn-bg);color:var(--warn)}
+  .wsec-list{border-radius:var(--r);background:var(--panel);border:1px solid var(--line);overflow:hidden}
+  .wsec-row{display:grid;grid-template-columns:150px minmax(0,1fr) auto;gap:14px;align-items:start;padding:12px 16px;
+    border-top:1px solid var(--line);cursor:pointer;transition:background .12s}
+  .wsec-row:first-child{border-top:0}
+  .wsec-row:hover{background:rgba(88,166,255,.05)}
+  .wsec-row.mine{background:linear-gradient(90deg,rgba(248,81,73,.09),transparent 55%);box-shadow:inset 3px 0 0 var(--crit)}
+  .wsec-row.mine:hover{background:linear-gradient(90deg,rgba(248,81,73,.14),rgba(88,166,255,.04) 55%)}
+  .wsec-kind{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:600;
+    background:var(--panel2);border:1px solid var(--line);color:var(--tx-dim);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  .wsec-kind.high{background:var(--crit-bg);border-color:rgba(248,81,73,.4);color:var(--crit)}
+  .wsec-kind.medium{background:var(--warn-bg);border-color:rgba(210,153,34,.38);color:var(--warn)}
+  .wsec-text{font-size:13.5px;line-height:1.45;overflow-wrap:anywhere}
+  .wsec-text .gw{color:var(--tx-mut);font-size:12px;margin-top:2px}
+  .wsec-mine{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
+  .wsec-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 8px;border-radius:999px;font-size:12px;font-weight:600;
+    background:var(--crit-bg);border:1px solid rgba(248,81,73,.4);color:#ff8a82}
+  .wsec-chip.from{background:var(--warn-bg);border-color:rgba(210,153,34,.38);color:#e3b341}
+  .wsec-chip .ic{width:14px;height:14px;display:inline-flex}
+  .wsec-when{color:var(--tx-mut);font-size:12px;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+  .wsec-empty{padding:28px 16px;text-align:center;color:var(--tx-dim);font-size:13.5px}
+  .wsec-only{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--tx-dim);cursor:pointer;user-select:none}
+  .wsec-mark{display:inline-flex;align-items:center;gap:5px;margin-top:6px;padding:2px 9px;border-radius:999px;font-size:11.5px;
+    font-weight:600;background:var(--crit-bg);border:1px solid rgba(248,81,73,.4);color:#ff8a82;cursor:pointer}
+  .wsec-mark:hover{border-color:var(--crit)}
+  .wsec-mark .ic{width:13px;height:13px;display:inline-flex}
+  @media (max-width:1100px){ .wsec-hero{flex-wrap:wrap} .wsec-nums{margin-left:74px;flex-wrap:wrap;justify-content:flex-start} }
+  @media (max-width:720px){
+    .wsec-hero{flex-wrap:wrap} .wsec-nums{margin-left:0;justify-content:flex-start}
+    .wsec-row{grid-template-columns:minmax(0,1fr) auto} .wsec-row .wsec-kindcell{grid-column:1 / -1}
+  }
   .wifi-group > h3{margin:2px 0 8px;font-size:11.5px;letter-spacing:.13em;text-transform:uppercase;
     color:var(--tx-dim);font-weight:600}
   .wifi-tile.tile-controller{min-height:170px}
@@ -4174,6 +4243,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .api-subs .n{font-size:12px;font-weight:600;color:var(--tx-mut)}
   .api-subs .n:empty{display:none}
   .api-subs .n.hot{color:#fff;background:var(--warn);border-radius:999px;padding:0 7px;line-height:18px}
+  .api-subs .n.crit{color:#fff;background:var(--crit);border-radius:999px;padding:0 7px;line-height:18px}
   #tab-approvals > .card.sub-off, #tab-wifi > [data-sub].sub-off, #tab-sms > [data-sub].sub-off{display:none}
   #tab-approvals > .card[data-sub], #tab-wifi > [data-sub], #tab-sms > [data-sub]{margin-top:0 !important}
   /* a card that fills its part and scrolls as a whole when it is taller */
@@ -8327,6 +8397,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <button type="button" data-sub="aps"><span class="ic" data-icon="wifi"></span>Access points<span class="n" id="wifi-n-aps"></span></button>
       <button type="button" data-sub="clients"><span class="ic" data-icon="person"></span>On the network<span class="n" id="wifi-n-clients"></span></button>
       <button type="button" data-sub="others" id="wifi-sub-others"><span class="ic" data-icon="globe"></span>Other networks<span class="n" id="wifi-n-others"></span></button>
+      <button type="button" data-sub="security" id="wifi-sub-security"><span class="ic" data-icon="shield"></span>Security<span class="n" id="wifi-n-security"></span></button>
     </nav>
     <span class="spacer"></span>
     <span class="muted small" id="wifi-tab-note"></span>
@@ -8347,6 +8418,10 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     </div>
     <div class="list-scroll"><div id="wifi-client-table"></div></div>
     <div class="pager" id="wifi-client-pager"></div>
+  </div>
+  <!-- (5.66) what the ESP32 gateways' Wi-Fi sniffers heard, matched against your own devices and access points -->
+  <div class="frame-fill frame-scroll" data-sub="security" id="wifi-sec-part">
+    <div id="wifi-sec"></div>
   </div>
   <div class="card full listcard frame-fill" id="wifi-others-card" data-sub="others" hidden>
     <h2>Other networks on the air</h2>
@@ -14268,6 +14343,8 @@ function wifiTiles(st) {
   (wifi.aps || []).forEach(function (ap) {
     tiles.push({id: 'wifi:' + ap.mac, kind: 'tile-ap', title: ap.name, device: 'wifi:' + ap.mac, build: function (card) {
       card.appendChild(el('div', 'model', [ap.model, ap.version ? 'v' + ap.version : '', ap.ip].filter(Boolean).join(' \u00b7 ')));
+      var apHit = wsecHitOf(st, ap.mac);
+      if (apHit) card.appendChild(wsecMark(apHit));
       if (ap.last_trouble || ap.ever_crashed) {
         var warn = el('div', 'muted small');
         warn.textContent = ap.last_trouble ? ('last trouble: ' + ap.last_trouble) : 'it has crashed at some point';
@@ -16445,7 +16522,7 @@ Array.prototype.forEach.call(document.querySelectorAll('#sms-parts button'), fun
   b.onclick = function () { showSmsSub(b.getAttribute('data-sub')); };
 });
 // ---- the parts of WiFi (5.47.3), as Public API's ----------------------------
-var WIFI_SUBS = ['aps', 'clients', 'others'];
+var WIFI_SUBS = ['aps', 'clients', 'others', 'security'];
 var WIFI_SUB = (function () {
   try { var v = localStorage.getItem('zigmon.wifiSub'); if (WIFI_SUBS.indexOf(v) >= 0) return v; } catch (e) {}
   return 'aps';
@@ -16455,6 +16532,7 @@ function wifiSubShown() {
   // ask who is on it) gives way to the access points
   if (WIFI_SUB === 'others' && $('wifi-others-card') && $('wifi-others-card').hidden) return 'aps';
   if (WIFI_SUB === 'clients' && $('wifi-clients-card') && $('wifi-clients-card').hidden) return 'aps';
+  if (WIFI_SUB === 'security' && $('wifi-sub-security') && $('wifi-sub-security').hidden) return 'aps';
   return WIFI_SUB;
 }
 function showWifiSub(name, keepHash) {
@@ -16483,13 +16561,221 @@ function paintWifiSubs(st) {
   var others = (wifi.neighbours || []).filter(function (n) { return !n.ours; }).length;
   put('wifi-n-others', others);
   if ($('wifi-sub-others')) $('wifi-sub-others').hidden = !others;
+  // (5.66) Security: there while a gateway has the Wi-Fi sniffer, or an alert of one is still open; its count is the
+  // attacks on your own devices (else every sniffer alert of the last 24 hours)
+  var sn = wifi.sniffer || {};
+  if ($('wifi-sub-security')) $('wifi-sub-security').hidden = !((sn.gateways || []).length || (sn.alerts || []).length);
+  put('wifi-n-security', sn.mine || (sn.alerts || []).length);
+  var nsec = $('wifi-n-security');
+  if (nsec) nsec.classList.toggle('crit', !!sn.mine);
   showWifiSub(WIFI_SUB, true);
 }
 Array.prototype.forEach.call(document.querySelectorAll('#wifi-subs button'), function (b) {
   b.onclick = function () { showWifiSub(b.getAttribute('data-sub')); };
 });
 function renderWifiTab(st) {
-  try { renderWifiTabParts(st); } finally { paintWifiSubs(st); }
+  try { renderWifiTabParts(st); } finally {
+    try { renderWifiSecurity(st); } catch (e) { if (window.console) console.error(e); }
+    paintWifiSubs(st);
+  }
+}
+// ---- (5.66) the WiFi tab's Security part -------------------------------------------------------------------------
+var WSEC_KINDS = {deauth_flood: 'Deauthentication flood', disassoc_flood: 'Disassociation flood', beacon_flood: 'Beacon flood',
+  evil_twin: 'Evil twin', weak_twin: 'Twin with weaker security', probe_flood: 'Probe flood', own_deauth: 'Attack on your network',
+  spoofed_deauth: 'Spoofed deauthentication', jamming: 'Possible jamming', jamming_over: 'Jamming over', new_ap: 'New access point',
+  eapol: 'WPA handshake seen'};
+var WSEC = {only: (function () { try { return localStorage.getItem('zigmon.wsecOnly') === '1'; } catch (e) { return false; } })(), sig: ''};
+function wsecIcon(name) {
+  var paths = {
+    shield: '<path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6l7-3z"/>',
+    ok: '<path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6l7-3z"/><path d="M8.8 12.2l2.2 2.2 4.4-4.6"/>',
+    hit: '<path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6l7-3z"/><path d="M12 8v4.6"/><path d="M12 16h.01"/>',
+    target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="0.6"/>',
+    ap: '<path d="M5 12.5a10 10 0 0 1 14 0"/><path d="M8 15.5a5.6 5.6 0 0 1 8 0"/><path d="M12 19h.01"/>',
+    mask: '<path d="M4 8c3-2 13-2 16 0 0 5-3 9-8 9s-8-4-8-9z"/><path d="M8.5 11.5h2M13.5 11.5h2"/>'
+  };
+  var span = document.createElement('span');
+  span.className = 'ic';
+  span.innerHTML = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.8" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (paths[name] || paths.shield) + '</svg>';
+  return span;
+}
+function wsecChip(x) {
+  var ap = x.what === 'ap';
+  var chip = el('span', 'wsec-chip' + (x.role === 'from' ? ' from' : ''));
+  chip.appendChild(wsecIcon(x.role === 'from' ? 'mask' : ap ? 'ap' : 'target'));
+  var what = (ap ? 'your access point ' : 'your device ') + (x.name || '');
+  chip.appendChild(document.createTextNode((x.role === 'from' ? 'sent as ' : 'against ') + what + (x.ssid ? ' \u00b7 ' + x.ssid : '')));
+  chip.title = x.role === 'from'
+    ? 'Frames that claim to come from your ' + (ap ? 'access point' : 'device') + ' - spoofed, or the ' + (ap ? 'access point' : 'device') + ' itself misbehaving'
+    : 'The attack was aimed at your ' + (ap ? 'access point' : 'device') + (x.mac ? ' (' + x.mac + ')' : '');
+  return chip;
+}
+/* how many of the last 24 hours' sniffer alerts were aimed at this address of yours (an access point, a device) */
+function wsecHitOf(st, mac) {
+  var hit = ((((st || {}).wifi_detail || {}).sniffer) || {}).hit || {};
+  var k = String(mac || '').toLowerCase().replace(/-/g, ':');
+  return k && hit[k] ? hit[k] : 0;
+}
+function wsecMark(n) {
+  var m = el('span', 'wsec-mark');
+  m.appendChild(wsecIcon('target'));
+  m.appendChild(document.createTextNode(n === 1 ? 'attacked once today' : 'attacked ' + n + '\u00d7 today'));
+  m.title = 'A Wi-Fi sniffer heard an attack aimed at it in the last 24 hours - WiFi \u2192 Security';
+  m.onclick = function (e) { e.stopPropagation(); showWifiSub('security'); };
+  return m;
+}
+function renderWifiSecurity(st) {
+  var host = $('wifi-sec');
+  if (!host) return;
+  var sn = ((st || {}).wifi_detail || {}).sniffer || {};
+  var gws = sn.gateways || [], alerts = sn.alerts || [];
+  var sig = JSON.stringify([sn, WSEC.only, Math.floor(Date.now() / 30000)]);
+  if (sig === WSEC.sig) return;
+  WSEC.sig = sig;
+  host.innerHTML = '';
+  var mineN = sn.mine || 0;
+  var cfg = (st || {}).wifi_config || {};
+
+  // ---- the verdict
+  var level = !gws.length && !alerts.length ? 'none' : mineN ? 'crit' : alerts.some(function (a) { return a.severity === 'high'; }) ? 'warn' : 'ok';
+  var hero = el('div', 'wsec-hero ' + level);
+  var badge = el('div', 'wsec-badge');
+  badge.appendChild(wsecIcon(level === 'crit' || level === 'warn' ? 'hit' : level === 'ok' ? 'ok' : 'shield'));
+  hero.appendChild(badge);
+  var words = el('div');
+  words.style.minWidth = '0';
+  var title = level === 'none' ? 'No Wi-Fi sniffer yet'
+    : mineN ? (mineN === 1 ? 'An attack on one of your devices' : mineN + ' attacks on your devices') + ' in the last 24 hours'
+    : alerts.length ? 'Nothing aimed at your devices in the last 24 hours' : 'All quiet on the air';
+  words.appendChild(el('h3', '', title));
+  var sub = el('div', 'sub');
+  if (level === 'none') {
+    sub.textContent = 'An ESP32 gateway with the Wi-Fi sniffer module listens to the air for attacks; ZIGMon then tells you here which of them hit your own devices and access points.';
+  } else {
+    var bits = [];
+    bits.push(alerts.length ? alerts.length + ' Wi-Fi ' + (alerts.length === 1 ? 'alert' : 'alerts') + ' from the sniffers' : 'no Wi-Fi alert');
+    bits.push(gws.length + ' ' + (gws.length === 1 ? 'sniffer' : 'sniffers') + ' listening');
+    sub.innerHTML = esc(bits.join(' \u00b7 ')) + '. '
+      + (cfg.enabled ? 'Each alert is matched against your UniFi access points and <b>every device on your network</b>.'
+         : 'Set up the UniFi controller (Settings \u2192 Presence) and each alert says which of <b>your</b> devices it was aimed at.');
+  }
+  words.appendChild(sub);
+  hero.appendChild(words);
+  if (level !== 'none') {
+    var nums = el('div', 'wsec-nums');
+    var num = function (v, l, cls) {
+      var b = el('div', 'wsec-num' + (cls ? ' ' + cls : ''));
+      b.appendChild(el('div', 'v', String(v)));
+      b.appendChild(el('div', 'l', l));
+      nums.appendChild(b);
+    };
+    num(mineN, 'on yours', mineN ? 'crit' : '');
+    num(alerts.length, 'alerts, 24 h', alerts.some(function (a) { return a.severity === 'high'; }) && !mineN ? 'warn' : '');
+    var heard = 0;
+    gws.forEach(function (g) { if (isNum(g.aps)) heard = Math.max(heard, g.aps); });
+    num(heard, 'networks heard', '');
+    hero.appendChild(nums);
+  }
+  host.appendChild(hero);
+
+  // ---- the sniffers
+  if (gws.length) {
+    var h = el('div', 'wsec-h');
+    h.appendChild(el('h4', '', 'The sniffers'));
+    host.appendChild(h);
+    var grid = el('div', 'wsec-gws');
+    gws.forEach(function (g) {
+      var card = el('div', 'wsec-gw');
+      var top = el('div', 'top');
+      top.appendChild(el('span', 'dot' + (g.online ? ' on' : '')));
+      top.appendChild(el('b', '', g.name));
+      top.appendChild(el('span', 'muted small', g.online ? 'listening' : 'offline'));
+      card.appendChild(top);
+      var gr = el('div', 'grid');
+      var cell = function (v, l, title) {
+        var c = el('div');
+        c.appendChild(el('div', 'v', v === null || v === undefined || v === '' ? '\u2013' : String(v)));
+        c.appendChild(el('div', 'l', l));
+        if (title) c.title = title;
+        gr.appendChild(c);
+      };
+      cell(g.aps, 'networks heard');
+      cell(g.stations, 'stations heard');
+      cell(g.alerts, 'alerts since start', g.last_kind ? 'the last: ' + (WSEC_KINDS[g.last_kind] || g.last_kind) : '');
+      cell(g.busiest !== null && g.busiest !== undefined ? 'ch ' + g.busiest : null, 'busiest', isNum(g.busiest_util) ? fmt(g.busiest_util, 0) + ' % of the airtime' : '');
+      cell(g.quietest !== null && g.quietest !== undefined ? 'ch ' + g.quietest : null, 'quietest', 'the least overlapped of 1 / 6 / 11 / 13');
+      cell(isNum(g.own_util) ? fmt(g.own_util, 0) + ' %' : null, 'own channel busy');
+      card.appendChild(gr);
+      var kn = el('div', 'knows' + (g.knows ? '' : ' no'));
+      kn.appendChild(wsecIcon(g.knows ? 'ok' : 'shield'));
+      kn.appendChild(el('span', '', g.knows
+        ? 'Knows your network from UniFi' + (isNum(g.knows_ssids) ? ': ' + g.knows_ssids + ' SSIDs, ' + (g.knows_aps || 0) + ' access points' : '')
+          + (g.knows_at ? ', sent ' + ago(g.knows_at) : '')
+        : sn.own_on ? 'Has not had your network from UniFi yet (firmware 1.3.2 or newer takes it)'
+        : 'Does not know your access points from UniFi yet. Switch it on in Settings \u2192 Devices \u2192 ESP32 gateways \u2192 \u201cTell the gateways\u2019 Wi-Fi sniffers my UniFi network\u201d.'));
+      card.appendChild(kn);
+      grid.appendChild(card);
+    });
+    host.appendChild(grid);
+  }
+
+  // ---- the alerts
+  if (gws.length || alerts.length) {
+    var ah = el('div', 'wsec-h');
+    ah.appendChild(el('h4', '', 'Alerts of the last 24 hours'));
+    ah.appendChild(el('span', 'spacer'));
+    var only = el('label', 'wsec-only');
+    var cb = el('input');
+    cb.type = 'checkbox';
+    cb.checked = WSEC.only;
+    cb.onchange = function () {
+      WSEC.only = cb.checked;
+      try { localStorage.setItem('zigmon.wsecOnly', cb.checked ? '1' : '0'); } catch (e) {}
+      renderWifiSecurity(st);
+    };
+    only.appendChild(cb);
+    only.appendChild(document.createTextNode('only those on your devices'));
+    ah.appendChild(only);
+    host.appendChild(ah);
+    var list = el('div', 'wsec-list');
+    var shown = alerts.filter(function (a) {
+      return !WSEC.only || (a.mine || []).some(function (x) { return x.role === 'target' || x.role === 'ap'; });
+    });
+    if (!shown.length) {
+      list.appendChild(el('div', 'wsec-empty', WSEC.only && alerts.length
+        ? 'None of the ' + alerts.length + ' alerts was aimed at your devices or access points.'
+        : 'No Wi-Fi alert in the last 24 hours. Deauthentication floods, evil twins of your networks, spoofed frames and jamming show here.'));
+    }
+    shown.forEach(function (a) {
+      var mine = (a.mine || []).some(function (x) { return x.role === 'target' || x.role === 'ap'; });
+      var row = el('div', 'wsec-row' + (mine ? ' mine' : ''));
+      var kc = el('div', 'wsec-kindcell');
+      var k = el('span', 'wsec-kind ' + (a.severity || 'medium'), WSEC_KINDS[a.kind] || String(a.kind || '').replace(/_/g, ' '));
+      kc.appendChild(k);
+      row.appendChild(kc);
+      var tx = el('div', 'wsec-text');
+      var m = /^ESP32 gateway (.{1,60}?), Wi-Fi: ([\s\S]*)$/.exec(a.text || '');
+      var body = m ? m[2] : (a.text || '');
+      // the words ZIGMon added ("- against your device ...") are the chips under it
+      body = body.replace(/ - (against|sent as) your [\s\S]*$/, '');
+      tx.appendChild(el('div', '', body));
+      tx.appendChild(el('div', 'gw', 'heard by ' + (a.gateway || (m ? m[1] : 'a gateway'))));
+      if ((a.mine || []).length) {
+        var chips = el('div', 'wsec-mine');
+        a.mine.forEach(function (x) { chips.appendChild(wsecChip(x)); });
+        tx.appendChild(chips);
+      }
+      row.appendChild(tx);
+      var when = el('div', 'wsec-when', ago(a.ts));
+      try { when.title = new Date(a.ts * 1000).toLocaleString(); } catch (e) {}
+      row.appendChild(when);
+      row.title = 'Open it in Alerts';
+      row.onclick = function () { location.hash = '#alerts/' + a.id; };
+      list.appendChild(row);
+    });
+    host.appendChild(list);
+  }
 }
 function renderWifiTabParts(st) {
   var wall = $('wifi-tiles'); wall.innerHTML = '';
@@ -16892,6 +17178,8 @@ function renderWifiClients_tab(st) {
     var called = el('div', '', c.name || c.hostname || '(no name)');
     if (c.mac) called.appendChild(objMark('client:' + c.mac, c.name || c.hostname || c.mac));
     name.appendChild(called);
+    var cHit = wsecHitOf(st, c.mac);
+    if (cHit) name.appendChild(wsecMark(cHit));
     name.appendChild(el('div', 'mac', c.mac + (c.vendor ? ' \u00b7 ' + c.vendor : '')));
     if (c.hostname && c.hostname !== c.name) {
       var real = el('div', 'muted small', c.hostname);
