@@ -79,6 +79,9 @@ ovládat nedovolí, mají zámek, a živý náhled ukazuje, jak bude tlačítko 
 | **Timer** *(1.3)* | Vypínač zapnutý na N minut s živým odpočtem; další stisk = vypnout. | Otočení = minuty, stisk = spustit / zrušit. |
 | **Room** *(1.3)* | Teplota, vlhkost, co je zapnuté, topení. | Otočení = položky místnosti, stisk = přepnout vybranou. |
 | **SMS** *(1.3)* | Ukázat poslední / napsat novou v desktopové aplikaci, nebo stav SMS se ztlumením (podržení). | Stisk = totéž. |
+| **Security alerts** | Otevřené bezpečnostní výstrahy (IDS na serveru vpředu a Wi-Fi sniffery bran ESP32, posledních 24 h), barva podle nejzávažnější: zelená žádná, modrá nízká, oranžová střední, červená vysoká. Stisk = otevřít výstrahu v ZIGMonu; podržení 1,5 s = ztlumit upozornění na 1 h (znovu = zrušit). | Stisk = totéž, dotyk = otevřít. |
+| **Power & cost** | Příkon domu teď s grafem poslední hodiny; stisk = dnešní kWh a cena, další stisk = zpět. | Stisk / dotyk = teď / dnes. |
+| **Gateway health** | Zelená / oranžová / červená přes brány ESP32 a jejich rádia, **2/3** v pořádku; stisk = postupně problémové brány jménem a důvodem (~5 s). | Stisk / dotyk = která. |
 | **Computed** *(1.3)* | Hodnota spočítaná ZIGMonem přes dům - celkový příkon, svítící světla, nejchladnější místnost... - ukázaná jako Reading; vybraná skládačkou Co / Jak / Kde nebo jednou z Popular. | Lišta: jako u Reading. |
 
 Otáčení ovladačem posune hodnotu na liště okamžitě; cvaky se sečtou a do ZIGMonu odejdou
@@ -369,6 +372,54 @@ Jedna akce, tři režimy (volby **Latest**, **Write** a **Status**):
 *Show latest* a *Write new* potřebují oprávnění **sms** a ZIGMon je předá desktopové aplikaci
 propojené s touto instalací Stream Decku (ZIGMon → Nastavení → Messages → Stream Deck). Když žádná
 neběží, tlačítko napíše **No desktop app running** - *link one in ZIGMon*.
+
+### Zdraví domu: Security alerts, Power & cost, Gateway health
+
+Tři tlačítka pro ZIGMon, jehož hello uvádí `house-status` (starší: *Needs ZIGMon - a newer
+version*). Každé má vlastní oprávnění Stream Decku v ZIGMonu (Nastavení → Messages → Stream Deck →
+Permissions), **vypnuté, dokud ho správce nepovolí** - jen počet výstrah se řídí oprávněním
+*ZIGMon's health* jako ostatní stavová tlačítka.
+
+#### Security alerts - bezpečnostní výstrahy
+
+**Otevřené bezpečnostní výstrahy**: co za posledních 24 hodin napočítala detekce průniků na
+serveru vpředu (Suricata s pravidly Snortu) a výstrahy **Wi-Fi snifferů** bran ESP32 (zlé dvojče
+vaší sítě, slabší dvojče, záplava deautentizací...). ZIGMon u nich potvrzení nevede, takže
+*otevřená* znamená *vzniklá za posledních 24 hodin*. Barva podle nejzávažnější: **zelená** žádná
+(*Quiet*), **modrá** nízká, **oranžová** střední, **červená** vysoká - zlé či slabší dvojče a
+záplava deautentizací / disasociací jsou vždy vysoké a tlačítko zčervená hned, jak je brána
+nahlásí (ZIGMon to na deck pošle okamžitě). Tři sloupky vedle štítu ukazují závažnost, řádek pod
+počtem odkud (*1 Wi-Fi · 2 IDS*).
+
+- **Krátký stisk** otevře nejnovější z nejzávažnějších výstrah v ZIGMonu v prohlížeči
+  (`#alerts/<id>`: přehled otevřených výstrah s tou jednou nalistovanou a zvýrazněnou; u Suricaty
+  *Public API → Blocked addresses*). Otevírá se jen vlastní adresa dashboardu s takovým odkazem.
+- **Podržení** (1,5 s; kroužek se plní, až je zřejmé, že držíte) **ztlumí upozornění na výstrahy na
+  hodinu** - SMS, push i Telegram; výstrahy se dál zaznamenávají. Ukáže to přeškrtnutý zvonek a
+  *Muted · 52 min*; podržení během ztlumení ho zruší. Potřebuje oprávnění **Hush the alerts**
+  (`alerts_mute`); bez něj tlačítko krátce ukáže **Not allowed** a nic nepošle.
+
+#### Power & cost - příkon a cena
+
+Příkon domu teď (měřené zásuvky a světla, které ZIGMon sčítá) s **grafem poslední hodiny**, bod za
+minutu. **Stisk** ukáže **dnešek**: kWh od půlnoci z čítačů energie zásuvek a **kolik to stálo**
+podle ceny za kWh a měny nastavené v ZIGMonu (Nastavení → Energy & charts) - bez ceny *no price set*. Další
+stisk vrátí příkon. Potřebuje oprávnění **Power & cost** (`energy`).
+
+#### Gateway health - zdraví bran
+
+**Zelená, oranžová nebo červená** přes brány ESP32 a jejich rádia, s počtem v pořádku (**2/3**):
+
+- **červená** - brána offline, jiný certifikát než spárovaný, rádio EFR32 neodpovídá nebo uvízlo v
+  bootloaderu;
+- **oranžová** - ještě nezastižena, zastaralá (5 minut bez odpovědi), za hodinu 3× vypadla,
+  aktualizace firmwaru nebo rádia selhala či se vrátila, aktualizace rádia probíhá nebo čeká, málo
+  paměti, slabá Wi-Fi (pod -80 dBm);
+- **zelená** - nic z toho. Brána vypnutá v ZIGMonu se nepočítá.
+
+**Stisk** ukáže postupně každou problémovou bránu - **jméno** velkým písmem, **důvod** pod ním,
+*1 of 2* - asi na 5 sekund, pak zase počet (stisk mezitím vrátí hned); když je vše v pořádku,
+napíše *All fine*. Jen jména, nikdy adresa. Potřebuje oprávnění **Gateway health** (`gateways`).
 
 ### Computed - spočítané hodnoty (1.3, ZIGMon 5.59.4)
 

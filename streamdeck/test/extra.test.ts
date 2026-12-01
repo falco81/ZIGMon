@@ -11,7 +11,7 @@ import { HOLD_MS } from "../src/core/hold.js";
 import type { Command } from "../src/core/client.js";
 import { Hub as RealHub, type CommandResult, type Hub } from "../src/core/hub.js";
 import { NodeTransport } from "../src/core/http.js";
-import { cleanRecipient, countdown, itemFor, NEW_KINDS, stepMinutes, type NewKind } from "../src/core/kinds.js";
+import { cleanRecipient, countdown, isHouseKind, itemFor, NEW_KINDS, stepMinutes, type NewKind } from "../src/core/kinds.js";
 import { LAYOUTS } from "../src/core/layouts.js";
 import { ACCENTS, ALLOWED_COLOURS, P } from "../src/core/palette.js";
 import { parseCatalog, parseHello, parseItem, parseState, type Item } from "../src/core/protocol.js";
@@ -49,7 +49,8 @@ interface Sent extends Omit<Command, "deck"> { deck?: string }
 
 function stubHub(items: Item[], o: { features?: string[]; sent?: Sent[]; answer?: (c: Sent) => CommandResult; resub?: () => void } = {}): Hub {
   const map = new Map(items.map((i) => [i.id, i]));
-  const features = o.features ?? ["extended", "timer", "summaries-5.59.4"];
+  // (and "house-status": Security alerts, Power & cost, Gateway health)
+  const features = o.features ?? ["extended", "timer", "summaries-5.59.4", "house-status"];
   const power = [400, 900, 1500, 2200, 1800, 1842];
   return {
     currentPhase: "online", pairCode: null, currentMessage: "",
@@ -76,6 +77,7 @@ function view(kind: ActionKind, items: Item[], settings: Record<string, unknown>
 const SETTINGS: Record<NewKind, Record<string, unknown>[]> = {
   power: [{}], security: [{}], heatgroup: [{}], away: [{}], openings: [{}], batteries: [{}], zigbee: [{}],
   timer: [{ item: "Lampa" }], room: [{ item: "room:r2" }], sms: [{ smsMode: "last" }, { smsMode: "compose", smsTo: ["group:Family"] }, { smsMode: "status" }],
+  alerts: [{}], energy: [{}], gateways: [{}],
 };
 const ID_OF = (k: NewKind, s: Record<string, unknown>) => itemFor(k, s)!;
 
@@ -85,11 +87,14 @@ const OFF: Record<string, Record<string, unknown>> = {
   "house:away": {}, "house:openings": { value: 0, attrs: { open: 0, names: [], heating_loss: false } }, "house:batteries": { attrs: { below_20: 0, below_10: 0, lowest_pct: 60, level: "ok" } },
   "status:zigbee": { attrs: { offline_n: 0, level: "ok" } }, Lampa: { on: false }, "room:r2": { on: false, attrs: { calling: false } }, "sms:last": { attrs: { unread: 0 } },
   "sms:compose": {}, "status:sms": {},
+  "security:alerts": { value: 0, attrs: { open: 0, severity: "none", level: "ok", wifi: 0, ids: 0 } }, "house:energy": { value: 0, attrs: { power: 0 } },
+  "status:gateways": { value: 3, attrs: { ok_n: 3, level: "ok", problems: [], problem_levels: [] } },
 };
 const ON: Record<string, Record<string, unknown>> = {
   "house:openings": { attrs: { heating_loss: false } },
   "house:away": { on: true, attrs: { away: true } }, Lampa: { on: true, attrs: { off_at: NOW + 754 } }, "status:sms": { attrs: { muted_until: NOW + 3600 } },
   "sms:compose": { attrs: { unread: 3 } },
+  "security:alerts": { attrs: { muted_until: NOW + 3120 } },
 };
 const variants = (id: string): [string, Item[]][] => [
   ["on", patched(id, ON[id] ?? {})], ["off", patched(id, OFF[id] ?? {})], ["offline", patched(id, { online: false })],
@@ -203,10 +208,11 @@ describe("1.3 fits, settings and the small sums", () => {
     const want: Record<NewKind, string[]> = {
       power: ["house:power"], security: ["status:security"], heatgroup: ["heat:group:all"], away: ["house:away"], openings: ["house:openings"], batteries: ["house:batteries"],
       zigbee: ["status:zigbee"], timer: ["Lampa", "zb:0xa1:state_l1", "Garage"], room: ["room:r2"], sms: ["status:sms", "sms:last", "sms:compose"],
+      alerts: ["security:alerts"], energy: ["house:energy"], gateways: ["status:gateways"],
     };
     for (const k of NEW_KINDS) assert.deepEqual(items.filter((i) => fits(k, i)).map((i) => i.id).sort(), [...want[k]].sort(), k);
     const control = items.filter((i) => fits("control", i)).map((i) => i.id);
-    for (const id of ["status:security", "heat:group:all", "room:r2", "sms:last", "status:sms", "house:power"]) assert.ok(!control.includes(id), id);
+    for (const id of ["status:security", "heat:group:all", "room:r2", "sms:last", "status:sms", "house:power", "security:alerts", "house:energy", "status:gateways"]) assert.ok(!control.includes(id), id);
     assert.ok(control.includes("house:away"), "Away is a switch: Control may toggle it");
   });
 
@@ -397,7 +403,7 @@ describe("1.3 keys: Classic and every look, every state", () => {
 // ------------------------------------------------------------------ the strips
 
 describe("1.3 dials: their own strips", () => {
-  const LAYOUT: Record<NewKind, string> = { power: "power", security: "summary", heatgroup: "summary", away: "summary", openings: "summary", batteries: "summary", zigbee: "summary", timer: "timer", room: "room", sms: "summary" };
+  const LAYOUT: Record<NewKind, string> = { power: "power", security: "summary", heatgroup: "summary", away: "summary", openings: "summary", batteries: "summary", zigbee: "summary", timer: "timer", room: "room", sms: "summary", alerts: "summary", energy: "summary", gateways: "summary" };
   it("only the layout's keys, valid pictures, our colours - in Classic and every look, every state", () => {
     for (const k of NEW_KINDS) {
       const keys = new Set(LAYOUTS[LAYOUT[k]]!.items.map((x) => x.key));
@@ -681,13 +687,15 @@ describe("1.3 with a ZIGMon before 5.59.4", () => {
       const sent: Sent[] = [];
       const s = SETTINGS[k][0]!;
       const { v, s: key } = view(k, all(), s, { features: [], sent });
-      assert.match(texts(key.svg).join(" "), /Needs ZIGMon.*5\.59\.4/, k);
+      // the house's own health came later: "a newer version"
+      const needs = isHouseKind(k) ? /Needs ZIGMon.*a newer version/ : /Needs ZIGMon.*5\.59\.4/;
+      assert.match(texts(key.svg).join(" "), needs, k);
       await press(v);
       v.touch(false);
       v.rotate(1);
       assert.equal(sent.length, 0, k);
       const dial = view(k, all(), s, { features: [] }, "Encoder");
-      assert.match(JSON.stringify(dial.s.feedbacks.at(-1)), /5\.59\.4/, k);
+      assert.match(JSON.stringify(dial.s.feedbacks.at(-1)), isHouseKind(k) ? /a newer version/ : /5\.59\.4/, k);
       assert.equal(v.previewSet(), null);
       assert.equal(v.facts(), null);
     }

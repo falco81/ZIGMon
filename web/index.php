@@ -3942,6 +3942,9 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .attnhead h3{margin:0;font-size:16px}
   .attn-item{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;padding:10px 0;border-bottom:1px solid rgba(38,44,55,.6);align-items:start}
   .attn-item:last-child{border-bottom:none}
+  /* #alerts/<id>: the alert a link names, marked */
+  .attn-item.sec-hl{background:rgba(248,81,73,.08);box-shadow:inset 3px 0 0 var(--crit);border-radius:10px;padding-left:12px;padding-right:12px;animation:sec-hl-in .9s ease-out}
+  @keyframes sec-hl-in{from{background:rgba(248,81,73,.26)}to{background:rgba(248,81,73,.08)}}
   .attn-item .lvl{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;font-weight:700;padding:3px 8px;border-radius:999px;margin-top:2px;white-space:nowrap}
   .attn-item .lvl.crit{background:rgba(248,81,73,.16);color:var(--crit)}
   .attn-item .lvl.warn{background:rgba(210,153,34,.16);color:var(--warn)}
@@ -9800,6 +9803,37 @@ function showDetail(title, items, empty, wide) {
   });
   $('attnback').hidden = false;
 }
+// #alerts[/<id>] (alert_link in zigmon.py, the Stream Deck's Security alerts key, the Notifier): the open
+// security alerts - the ESP32 gateways' Wi-Fi sniffers', the last 24 hours - the newest first, the one the
+// link names scrolled to and marked; Events behind it shows every security event.
+var SEC_WANT = '';
+var SEC_SEV = {high: ['crit', 'high'], medium: ['warn', 'medium'], low: ['info', 'low']};
+function showSecAlerts(focus) {
+  var rows = (((STATE.status || {}).sec_alerts) || []).slice().reverse();
+  var items = rows.map(function (a) {
+    var sv = SEC_SEV[a.severity] || SEC_SEV.medium;
+    var kind = String(a.kind || 'alert').replace(/_/g, ' ');
+    return {level: sv[0], tag: sv[1], who: kind.charAt(0).toUpperCase() + kind.slice(1), why: esc(a.text || ''),
+            when: a.ts ? new Date(a.ts * 1000).toLocaleString() + ' \u00b7 ' + ago(a.ts) : ''};
+  });
+  showDetail('Security alerts', items, ['\u2713 No open security alert',
+    'Alerts of the last 24 hours show here. Every security event is in Events, filtered to security.']);
+  var i = rows.map(function (a) { return a.id; }).indexOf(focus);
+  var row = i >= 0 ? $('attnbody').querySelectorAll('.attn-item')[i] : null;
+  if (row) {
+    row.classList.add('sec-hl');
+    setTimeout(function () { row.scrollIntoView({block: 'center', behavior: 'smooth'}); }, 60);
+  } else if (focus && focus !== '*' && rows.length) {
+    toast('That alert is no longer open - the open ones are shown', false);
+  }
+}
+window.addEventListener('hashchange', function () {
+  var m = (location.hash || '').match(/^#alerts(?:\/([0-9a-f]{8}))?$/);
+  if (!m) return;
+  EVENTS.filter.kind = 'security';
+  showTab('events');
+  showSecAlerts(m[1] || '*');
+});
 // What to put in the phone. Asks for the PIN once, since it hands out the
 // token that lets that handset speak for this person.
 function showPhoneSetup(person) {
@@ -19531,14 +19565,15 @@ function paintEvents() {
     bar = el('div', 'btnrow'); bar.id = 'events-filter'; bar.style.cssText = 'flex-wrap:wrap;margin-bottom:12px;gap:8px';
     var mk = function (id, options, label, icons) {
       var sel = el('select'); sel.id = id; sel.className = 'evf';
-      fillSelect(sel, [['', '\ud83d\udd3d ' + label]].concat(options.map(function (x) { return [x, (icons[x] || '\u2022') + ' ' + x]; })), '');
+      fillSelect(sel, [['', '\ud83d\udd3d ' + label]].concat(options.map(function (x) { return [x, (icons[x] || '\u2022') + ' ' + x]; })),
+                 EVENTS.filter[id.replace('evf-', '')] || '');
       sel.onchange = function () { EVENTS.filter[id.replace('evf-', '')] = sel.value; EVENTS.page = 1; loadEvents(); };
       return sel;
     };
     // (5.43.3) and the messages': every text in or out, every alert, every
     // notification held back is written under one of these three, and none
     // of them could be picked
-    bar.appendChild(mk('evf-kind', ['device', 'plug', 'action', 'rule', 'binding', 'scene', 'sequence', 'schedule', 'switch', 'control', 'audit', 'bridge', 'gateway', 'sms', 'alert', 'notify'], 'every kind', EVENT_KIND_ICON));
+    bar.appendChild(mk('evf-kind', ['device', 'plug', 'action', 'rule', 'binding', 'scene', 'sequence', 'schedule', 'switch', 'control', 'audit', 'bridge', 'gateway', 'sms', 'alert', 'notify', 'security'], 'every kind', EVENT_KIND_ICON));
     bar.appendChild(mk('evf-level', ['info', 'warn', 'crit'], 'every level', EVENT_LEVEL_ICON));
     var tx = el('input'); tx.type = 'search'; tx.placeholder = 'search device or text\u2026'; tx.className = 'evf'; tx.style.minWidth = '220px';
     tx.title = 'Search every event ever recorded, not just the page: case does not matter and several words all have to appear (in any order).';
@@ -41370,30 +41405,40 @@ var DK_CAPS = {
   automations: ['⚡', 'Automations', 'Rules, schedules and groups switched on and off.', 'rule, schedule and group'],
   messages: ['🔔', 'Messages', 'The reports and messages the house sends.', 'report and message'],
   system: ['⚙️', 'System', 'A backup now, hush the alerts, ask everything again… - each held to confirm by default.', 'system action'],
-  status: ['🩺', 'ZIGMon’s health', 'Standing alerts, network security, the Zigbee network, the text gateway, the server in front.', ''],
+  status: ['🩺', 'ZIGMon’s health', 'Standing alerts, network security, the Security alerts count, the Zigbee network, the text gateway, the server in front.', ''],
   /* (5.59.4) the locks of the ESP32 gateways: off until granted, a long press by default -
      and always for what a lock names as sensitive (open, unlock), whatever is chosen here */
   locks: ['🔐', 'Locks', 'The locks of the ESP32 gateways: open, unlock, lock. Hold to confirm comes on for them; switch it off here if you want a press to act at once.', 'lock'],
   /* (5.59.4) the keys that ask the desktop app on the deck's computer (windows/PROTOCOL-SMS.md, 3) */
   /* the Samsung TVs (Settings - Devices - TVs): off until granted, like every other */
   tv: ['📺', 'TVs', 'The TVs (Samsung, Apple TV, LG): power on and off, the remote’s keys, the volume, starting an app. A TV key held to repeat is the volume or an arrow.', 'TV'],
+  /* the Power & cost, Gateway health and Security alerts keys: each off until switched on here */
+  energy: ['⚡', 'Power & cost', 'The Power & cost key: the house’s power now with the last hour’s graph, and today’s kWh with '
+    + 'its cost at the price per kWh set in Settings → Energy & charts.', ''],
+  gateways: ['📶', 'Gateway health', 'The Gateway health key: green, orange or red for the ESP32 gateways and their radios, '
+    + 'and on a press which one and why - by its name, never its address.', ''],
+  alerts_mute: ['🔕', 'Hush the alerts', 'A long press on the Security alerts key hushes the alert notifications (text, push, '
+    + 'Telegram) for an hour, and again lets them be heard. The alerts are still recorded. Its count follows ZIGMon’s health.', ''],
   sms: ['💬', 'SMS via the desktop app', 'Latest SMS and New SMS keys: ZIGMon Notifier on this computer shows the newest text '
     + 'or opens a new one. ZIGMon sends nothing by itself - the app does, if its own key may.', 'SMS key']
 };
 var DK_ORDER = ['view', 'switch', 'dim', 'climate', 'cover', 'locks', 'tv', 'scenes', 'automations', 'messages', 'sms', 'system',
-                'status'];
+                'status', 'energy', 'gateways', 'alerts_mute'];
+/* a switch alone, nothing to choose under it: ZIGMon's health and the three keys of its own health */
+var DK_SIMPLE = {status: 1, energy: 1, gateways: 1, alerts_mute: 1};
 var DK_KIND_ICON = {socket: ICON.plug, light: ICON.light, 'switch': ICON.zb, dimmer: '🔆', thermostat: ICON.valve,
                     cover: '🪟', scene: ICON.scene, sequence: ICON.seq, group: ICON.agroup, rule: '⚡', schedule: '⏰',
                     message: ICON.bell, system: '⚙️', reading: ICON.thermo, sensor: ICON.sensor, status: '🩺', lock: '🔐',
                     /* (5.59.4) the summaries and the SMS keys */
                     power: '⚡', security: '🛡️', heatgroup: '🔥', away: '🧳', openings: '🚪', batteries: '🔋',
-                    zigbee: '📡', room: '🏠', sms: '💬', tv: '📺',
+                    zigbee: '📡', room: '🏠', sms: '💬', tv: '📺', alerts: '🚨', energy: '⚡', gateways: '📶',
                     /* (5.59.4) the computed values (streamdeck/PROTOCOL-CALC.md) */
                     calc: '🧮'};
 /* (5.59.4) the words under a thing in an "Only these" list: what it is, and what it does there */
 var DK_KIND_WORD = {power: 'house power', security: 'network security', heatgroup: 'every heated room', away: 'away',
                     openings: 'doors and windows open', batteries: 'batteries low', zigbee: 'Zigbee network',
-                    room: 'room summary', sms: 'asks the desktop app', calc: 'computed'};
+                    room: 'room summary', sms: 'asks the desktop app', calc: 'computed', alerts: 'security alerts',
+                    energy: 'power and cost', gateways: 'gateway health'};
 var DK_PRESETS = [
   ['look', 'Look only', ['view', 'status']],
   ['lights', 'Lights & sockets', ['view', 'status', 'switch', 'dim']],
@@ -41501,10 +41546,10 @@ function dkCapChips(caps) {
     var chip = el('span', 'dk-chip' + (c === 'system' ? ' sys' : ''));
     chip.appendChild(el('span', 'dk-chip-ic', DK_CAPS[c][0]));
     var words = DK_CAPS[c][1];
-    if (c !== 'status' && !one.all) words += ' · ' + (one.targets || []).length;
+    if (!DK_SIMPLE[c] && !one.all) words += ' · ' + (one.targets || []).length;
     chip.appendChild(el('span', '', words));
     if (one.hold) chip.appendChild(el('span', 'dk-hold', 'hold'));
-    chip.title = c === 'status' ? DK_CAPS[c][2] : (one.all ? 'every ' : 'only these: ') + DK_CAPS[c][3]
+    chip.title = DK_SIMPLE[c] ? DK_CAPS[c][2] : (one.all ? 'every ' : 'only these: ') + DK_CAPS[c][3]
       + (one.hold ? ' - a long press confirms' : '');
     box.appendChild(chip);
   });
@@ -41898,7 +41943,7 @@ function dkSummary(caps) {
   parts.push(see.on ? (see.all ? 'sees the whole house' : 'sees ' + (see.targets || []).length + ' thing'
     + ((see.targets || []).length === 1 ? '' : 's')) : 'sees only what it may control');
   DK_ORDER.forEach(function (c) {
-    if (c === 'view' || c === 'status') return;
+    if (c === 'view' || DK_SIMPLE[c]) return;
     var one = caps[c] || {};
     if (!one.on) return;
     if (c === 'sms') {
@@ -41910,7 +41955,10 @@ function dkSummary(caps) {
       + (one.hold ? ' (held)' : ''));
   });
   if ((caps.status || {}).on) parts.push('ZIGMon’s health');
-  var none = DK_ORDER.every(function (c) { return c === 'view' || c === 'status' || !(caps[c] || {}).on; });
+  if ((caps.energy || {}).on) parts.push('the power and today’s cost');
+  if ((caps.gateways || {}).on) parts.push('the gateways’ health');
+  if ((caps.alerts_mute || {}).on) parts.push('may hush the alerts for an hour');
+  var none = DK_ORDER.every(function (c) { return c === 'view' || DK_SIMPLE[c] || !(caps[c] || {}).on; });
   return 'This Stream Deck ' + parts[0] + (parts.length > 1 ? ', ' : '') + parts.slice(1).join(', ')
     + (none ? ' - and controls nothing' : '') + '.';
 }
@@ -41923,8 +41971,8 @@ function dkCapsEdit(opts) {
   var base = (opts.install && opts.install.caps) || d.default_caps || {};
   var caps = JSON.parse(JSON.stringify(base));
   DK_ORDER.forEach(function (c) {
-    caps[c] = Object.assign(c === 'status' ? {on: false} : {on: false, all: false, targets: []}, caps[c] || {});
-    if (c !== 'status' && c !== 'view' && caps[c].hold === undefined) caps[c].hold = c === 'system' || c === 'locks';
+    caps[c] = Object.assign(DK_SIMPLE[c] ? {on: false} : {on: false, all: false, targets: []}, caps[c] || {});
+    if (!DK_SIMPLE[c] && c !== 'view' && caps[c].hold === undefined) caps[c].hold = c === 'system' || c === 'locks';
   });
   var summary = el('div', 'dk-summary');
   summary.id = 'dk-summary';
@@ -41935,7 +41983,7 @@ function dkCapsEdit(opts) {
       var p = DK_PRESETS.filter(function (x) { return x[0] === pid; })[0];
       return DK_ORDER.every(function (c) {
         var want = p[2].indexOf(c) >= 0;
-        return !!caps[c].on === want && (!want || c === 'status' || caps[c].all);
+        return !!caps[c].on === want && (!want || DK_SIMPLE[c] || caps[c].all);
       });
     });
   };
@@ -41943,7 +41991,7 @@ function dkCapsEdit(opts) {
     var p = DK_PRESETS.filter(function (x) { return x[0] === pid; })[0];
     DK_ORDER.forEach(function (c) {
       caps[c].on = p[2].indexOf(c) >= 0;
-      if (caps[c].on && c !== 'status') caps[c].all = true;
+      if (caps[c].on && !DK_SIMPLE[c]) caps[c].all = true;
     });
     DK_ORDER.forEach(function (c) { cards[c].sync(); });
     tell();
@@ -41954,14 +42002,14 @@ function dkCapsEdit(opts) {
     /* (5.59.4) an action under a capability of its own (acknowledge, hush: system) is chosen there
        too; the SMS keys are not among what "See the house" shows */
     var mine = items.filter(function (it) {
-      if (c === 'view') return it.cap !== 'status' && it.cap !== 'sms';
+      if (c === 'view') return !DK_SIMPLE[it.cap] && it.cap !== 'sms';
       return it.cap === c || (it.act_caps || []).indexOf(c) >= 0;
     });
-    if (c !== 'view' && c !== 'status' && c !== 'sms' && !mine.length && !caps[c].on) return;
+    if (c !== 'view' && !DK_SIMPLE[c] && c !== 'sms' && !mine.length && !caps[c].on) return;
     var card = capCard({cap: c, icon: meta[0], title: meta[1], desc: meta[2], on: caps[c].on,
                         onSwitch: function (on) { caps[c].on = on; card.sync(); tell(); }});
     var sw = card.sw, more = card.more;
-    if (c !== 'status') {
+    if (!DK_SIMPLE[c]) {
       var modes = capScope('dk-scope-' + c, [['all', 'Every ' + meta[3] + ' (' + mine.length + ')'], ['some', 'Only these']],
         function (v) { caps[c].all = v === 'all'; card.sync(); tell(); });
       more.appendChild(modes);
@@ -42050,9 +42098,9 @@ function dkCapsEdit(opts) {
     }
     card.sync = function () {
       card.classList.toggle('on', !!caps[c].on);
-      more.hidden = !caps[c].on || c === 'status';
+      more.hidden = !caps[c].on || DK_SIMPLE[c];
       sw.input.checked = !!caps[c].on;
-      if (c === 'status') return;
+      if (DK_SIMPLE[c]) return;
       Array.prototype.forEach.call(card.modes.querySelectorAll('input'), function (rb) {
         rb.checked = (rb.value === 'all') === !!caps[c].all;
       });
@@ -42112,10 +42160,10 @@ function dkCapsEdit(opts) {
       {words: opts.pair ? 'Approve' : 'Save', cls: 'primary', icon: opts.pair ? 'check' : 'save', go: function (b) {
         var out = {};
         DK_ORDER.forEach(function (c) {
-          out[c] = c === 'status' ? {on: !!caps[c].on} : {on: !!caps[c].on, all: !!caps[c].all, targets: caps[c].targets || []};
-          if (c !== 'status' && c !== 'view') out[c].hold = !!caps[c].hold;
+          out[c] = DK_SIMPLE[c] ? {on: !!caps[c].on} : {on: !!caps[c].on, all: !!caps[c].all, targets: caps[c].targets || []};
+          if (!DK_SIMPLE[c] && c !== 'view') out[c].hold = !!caps[c].hold;
         });
-        var bad = DK_ORDER.filter(function (c) { return c !== 'status' && out[c].on && !out[c].all && !out[c].targets.length; });
+        var bad = DK_ORDER.filter(function (c) { return !DK_SIMPLE[c] && out[c].on && !out[c].all && !out[c].targets.length; });
         if (bad.length) { zmodalSaid(new Error('choose at least one thing under ' + DK_CAPS[bad[0]][1] + ', or Every'), gen); return; }
         var body = opts.pair ? {action: 'approve', pair: opts.pair.pair, name: name.value.trim(), decks: Object.keys(ticks), caps: out}
                              : {action: 'caps', install: opts.install.id, caps: out};
@@ -48057,7 +48105,7 @@ var CONTROL_SECTIONS = {
   'msg-alerts': ['Alerts', 'The messages the house sends, and the channels they go down.'],
   'msg-sms': ['SMS gateway', 'The modem, the texts it sends, and what a text message may make happen.'],
   'msg-taps': ['One-tap links', 'Links that do one thing when opened, and the second factor they ask for.'],
-  'msg-deck': ['Stream Deck', 'ZIGMon for Stream Deck: the house on the keys and dials of an Elgato Stream Deck - the XL, the + and the rest - on Windows. Off until it is switched on here; then each computer is paired by a code and approved, each deck by itself, and what it may do is granted one capability at a time.'],
+  'msg-deck': ['Stream Deck', 'ZIGMon for Stream Deck: the house on the keys and dials of an Elgato Stream Deck - the XL, the + and the rest - on Windows. Off until it is switched on here; then each computer is paired by a code and approved, each deck by itself, and what it may do is granted one capability at a time. Power & cost, Gateway health and hushing the alerts from the Security alerts key are each a permission of their own, off until granted.'],
   'msg-desktop': ['Desktop app', 'ZIGMon Notifier for Windows: an alert brought to the front of the screen the moment a sensor is triggered - motion, a door opened, a leak, smoke, a button pressed. Each computer signs in with a read-only key of its own, made here and shown once.'],
   'sec-block': ['Blocking', 'Which addresses are kept out, for how long, and which lists are trusted.'],
   'sec-front': ['Front server & router', 'The server in front of the house, and the router that carries the list of addresses kept out.'],
@@ -48707,9 +48755,12 @@ if (wantedSec && (CONTROL_SECTIONS[wantedSec] || CONTROL_ALIAS[wantedSec])) CONT
 if (wanted === 'approvals' && API_SUBS.indexOf(wantedSec) >= 0) API_SUB = wantedSec;
 if (wanted === 'wifi' && WIFI_SUBS.indexOf(wantedSec) >= 0) WIFI_SUB = wantedSec;
 if (wanted === 'sms' && SMS_SUBS.indexOf(wantedSec) >= 0) SMS_SUB = wantedSec;
+// #alerts[/<id>]: the open security alerts, the one named scrolled to and marked (alert_link in zigmon.py)
+if (wanted === 'alerts') { SEC_WANT = wantedSec || '*'; EVENTS.filter.kind = 'security'; wanted = 'events'; }
 showControlSection(CONTROL_SEC);
 // (5.43.3) the SMS tab too: #sms came back as the Overview after a reload
 showTab(['overview', 'plugs', 'sensors', 'buttons', 'heating', 'history', 'devices', 'sms', 'wifi', 'events', 'approvals', 'control', 'all'].indexOf(wanted) >= 0 ? wanted : 'overview');
+if (SEC_WANT) showSecAlerts(SEC_WANT);
 // Asked for once at the start: what it brings - the verbs the script box
 // offers, and the names a command or a link may point at - is wanted by
 // editors drawn before anything else would think to ask.

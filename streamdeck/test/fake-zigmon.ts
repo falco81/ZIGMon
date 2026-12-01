@@ -136,6 +136,30 @@ export function extendedItems(now = Math.floor(Date.now() / 1000)): FakeItem[] {
       id: "sms:compose", name: "New SMS", room: null, kind: "sms", icon: "message", cap: "sms", actions: ["run"], attrs: [], allowed: true, hold: false,
       state: st({ value: 3, value_text: "3 today", attrs: { last_from: "…123", last_at: now - 900, unread: 0 } }),
     },
+    ...houseItems(now),
+  ];
+}
+
+/** Security alerts, Power & cost, Gateway health, as a ZIGMon whose hello says "house-status" sends them (test/deck_house_status.py). */
+export function houseItems(now = Math.floor(Date.now() / 1000)): FakeItem[] {
+  const st = (o: Record<string, unknown>) => ({ on: null, value: null, value_text: "", attrs: {}, online: true, battery: null, at: null, ...o });
+  const mute = { mute: { cap: "alerts_mute", allowed: true, hold: true }, unmute: { cap: "alerts_mute", allowed: true, hold: true } };
+  return [
+    {
+      id: "security:alerts", name: "Security alerts", room: null, kind: "alerts", icon: "shield", cap: "status", actions: ["mute", "unmute"], attrs: [], allowed: true, hold: false,
+      act: mute,
+      state: st({ on: false, value: 3, value_text: "3 open", attrs: { level: "crit", severity: "high", open: 3, wifi: 1, ids: 2, latest: "ESP32 gateway Garáž, Wi-Fi: evil twin of Domov on …",
+        latest_at: now - 120, link: "#alerts/5f3a9c01", muted_until: null } }),
+    },
+    {
+      id: "house:energy", name: "Power & cost", room: null, kind: "energy", icon: "bolt", cap: "energy", actions: [],
+      attrs: [{ key: "power", label: "Power", type: "number", unit: "W", min: 0, max: null }], allowed: true, hold: false,
+      state: st({ value: 431.5, value_text: "431.5 W", attrs: { power: 431.5, kwh_today: 4.82, cost_today: 29.88, price_per_kwh: 6.2, currency: "CZK", meters: 7 } }),
+    },
+    {
+      id: "status:gateways", name: "Gateway health", room: null, kind: "gateways", icon: "router", cap: "gateways", actions: [], attrs: [], allowed: true, hold: false,
+      state: st({ on: false, value: 1, value_text: "1/3", attrs: { level: "crit", ok_n: 1, total: 3, problems: ["Pracovna · offline", "Sklep · radio update due"], problem_levels: ["crit", "warn"] } }),
+    },
   ];
 }
 

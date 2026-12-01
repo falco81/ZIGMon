@@ -24,7 +24,9 @@ export const CAPS = ["view", "switch", "dim", "climate", "cover", "scenes", "aut
   // (1.3, ZIGMon 5.59.4) the locks of an ESP32 gateway (esp32/PROTOCOL.md): held to confirm by default
   "locks",
   // (1.3.2) the Samsung TVs: power, the remote's keys, apps, the volume - off until granted
-  "tv"] as const;
+  "tv",
+  // Power & cost, Gateway health, and hushing the alerts from the Security alerts key - each off until granted
+  "energy", "gateways", "alerts_mute"] as const;
 export type Cap = (typeof CAPS)[number];
 
 export const KINDS = [
@@ -32,6 +34,8 @@ export const KINDS = [
   "rule", "schedule", "message", "system", "sensor", "reading", "status",
   // (1.3, ZIGMon 5.59.4) the summaries (PROTOCOL-5.59.4.md sections 1-7, 9 and 10)
   "power", "security", "heatgroup", "away", "openings", "batteries", "zigbee", "room", "sms",
+  // Security alerts, Power & cost, Gateway health (house-status.ts)
+  "alerts", "energy", "gateways",
   // (1.3) an ESP32 gateway's lock
   "lock",
   // (1.3, ZIGMon 5.59.4) a value computed over the house (PROTOCOL-CALC.md)

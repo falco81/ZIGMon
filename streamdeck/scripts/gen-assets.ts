@@ -51,6 +51,10 @@ export const ACTIONS: { id: string; icon: string; accent: string; title: string;
   { id: "tvkey", icon: "remote", accent: P.purple, title: "TV Key", line: "a remote key" },
   { id: "tvapp", icon: "apps", accent: P.purple, title: "TV App", line: "start an app" },
   { id: "tvremote", icon: "tv", accent: P.purple, title: "TV Remote", line: "volume · pad" },
+  // the house's own health
+  { id: "alerts", icon: "shieldAlert", accent: P.crit, title: "Alerts", line: "security" },
+  { id: "energy", icon: "bolt", accent: P.warn, title: "Power", line: "& cost" },
+  { id: "gateways", icon: "router", accent: P.ok, title: "Gateways", line: "health" },
 ];
 
 /** A plain stroke icon in a w x h box (action list 20, category 28): light strokes, no fill, as Stream Deck shows them. */

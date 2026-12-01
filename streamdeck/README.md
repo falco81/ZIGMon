@@ -88,6 +88,9 @@ deck to control are shown with a lock, and a live preview shows the key.
 | **TV Power** *(1.3.2)* | A TV's power - a Samsung's or an LG's (Wake-on-LAN on, the power key off), an Apple TV's (wake / sleep, 1.3.3); On, Standby (an Apple TV: Asleep) or Off and the app in front on the key. Needs a ZIGMon with TVs and the `tv` permission. | Push: power. |
 | **TV Key** *(1.3.2)* | One key of the TV's remote, picked from a searchable list with names and icons - **the keys that TV has** (1.3.3: an Apple TV's Select, Menu, the app switcher, Play / Pause, skip 10 s; an LG's Inputs, Recent); the volume, the channel and the arrows repeat while held. | Push: the key. |
 | **TV App** *(1.3.2)* | Starts one of the TV's apps (its favourites first; an Apple TV's by bundle id); lit while the app is on screen. | Push: start it. |
+| **Security alerts** | The open security alerts (the IDS on the server in front and the ESP32 gateways' Wi-Fi sniffers, last 24 h), coloured by the most serious: green none, blue low, orange medium, red high. Press = open that alert in ZIGMon; hold 1.5 s = mute the alert notifications for 1 h (again = unmute). | Push = the same, touch = open. |
+| **Power & cost** | The house's power now with the last hour's graph; press = today's kWh and its cost, press again = back. | Push / touch = now / today. |
+| **Gateway health** | Green / orange / red over the ESP32 gateways and their radios, **2/3** fine; press = each problem gateway by name and reason for ~5 s. | Push / touch = which one. |
 | **TV Remote** *(1.3.2)* | On keys, a place of a d-pad (five keys in a cross make one; the places the TV has); on a dial the TV's remote. | Turn: volume · push: mute / OK (Select) / Home / Play / Play-Pause (1.3.3; an Apple TV, which has no mute: Play / Pause unless chosen) · touch: power. |
 
 **1.3.3 - Apple TV and LG.** ZIGMon 5.61 adds Apple TVs (tvOS 15+, paired with a PIN) and LG
@@ -371,6 +374,58 @@ One action, three modes (the chips **Latest**, **Write** and **Status**):
 *Show latest* and *Write new* need the **sms** permission, and ZIGMon hands them to a desktop app
 linked to this Stream Deck installation (ZIGMon → Settings → Messages → Stream Deck). When none is
 running the key says **No desktop app running** - *link one in ZIGMon*.
+
+### The house's own health: Security alerts, Power & cost, Gateway health
+
+Three keys that need a ZIGMon whose hello says `house-status` (an older one: *Needs ZIGMon - a
+newer version*), each under a Stream Deck permission of its own in ZIGMon (Settings → Messages →
+Stream Deck → Permissions), **off until the administrator grants it** - except the alert count,
+which follows *ZIGMon's health* like the other status keys.
+
+#### Security alerts
+
+The **open security alerts**: what the intrusion detection on the server in front (Suricata, with
+the Snort rules) counted in the last 24 hours, and the alerts of the ESP32 gateways' **Wi-Fi
+sniffers** (an evil twin of your network, a weaker twin, a deauthentication flood...). ZIGMon keeps
+no acknowledgement of these, so *open* means *raised in the last 24 hours*. The key is coloured by
+the most serious: **green** none (*Quiet*), **blue** low, **orange** medium, **red** high - an evil
+twin, a weak twin or a deauthentication / disassociation flood is always high, and turns the key red
+the moment the gateway reports it (ZIGMon pushes it to the deck at once). Three bars beside the
+shield show the severity, the line under the count where they came from (*1 Wi-Fi · 2 IDS*).
+
+- **A quick press** opens the newest of the most serious alerts in ZIGMon, in the browser
+  (`#alerts/<id>`: the dashboard opens the list of open alerts, that one scrolled to and marked;
+  Suricata's: *Public API → Blocked addresses*). Only the dashboard's own address with such a
+  link is ever opened.
+- **A long press** (1.5 s; a ring fills once the key is clearly held) **mutes the alert
+  notifications for an hour** - the texts, the push and Telegram messages; every alert is still
+  recorded. A struck bell on the tile and *Muted · 52 min* show it; a long press while muted
+  unmutes. It needs the **Hush the alerts** permission (`alerts_mute`) for this deck; without it
+  the key says **Not allowed** for a moment and sends nothing.
+
+#### Power & cost
+
+The house's power now (the metered sockets and lights ZIGMon adds up) with the **last hour's
+graph**, a point a minute. **A press** shows **today**: the kWh since midnight from the plugs' energy
+counters and **what it cost** at the price per kWh and currency set in ZIGMon (Settings → Energy & charts) -
+*no price set* when there is none. A press again goes back. Needs the **Power & cost** permission
+(`energy`).
+
+#### Gateway health
+
+**Green, orange or red** over the ESP32 gateways and their radios, with how many are fine (**2/3**):
+
+- **red** - a gateway offline, its certificate not the one paired, its EFR32 radio not answering
+  or stuck in its bootloader;
+- **orange** - not reached yet, stale (no answer for 5 minutes), dropped off 3 times in an hour, a
+  firmware or radio update that failed or was rolled back, a radio update going on or waiting, low
+  memory, weak Wi-Fi (below -80 dBm);
+- **green** - none of these. A gateway switched off in ZIGMon is not counted.
+
+**A press** shows each problem gateway on the key in turn - its **name** big, the **reason** under it,
+*1 of 2* - for about 5 seconds, then the count again (a press meanwhile goes back at once); with
+all fine it says *All fine*. Only names, never an address. Needs the **Gateway health**
+permission (`gateways`).
 
 ### Computed (1.3, ZIGMon 5.59.4)
 

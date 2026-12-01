@@ -301,6 +301,11 @@ function summaryRaw(c: ExtraCtx): Summary {
     }
     case "sms":
       return smsSummary(c, base);
+    // Security alerts, Power & cost, Gateway health: filled in by house-status.ts
+    case "alerts":
+    case "energy":
+    case "gateways":
+      return base;
     case "tvpower":
     case "tvkey":
     case "tvapp":
@@ -417,7 +422,7 @@ export function faceOfSummary(s: Summary): Face {
   const unit = SHORT_UNIT[s.unit] ?? s.unit;
   return {
     kind: s.kind, name: s.name, room: s.room, icon: s.icon, accent: s.accent, active: s.active, state: s.state, unit,
-    stateColour: s.stateColour, detail: s.detail, mode: s.mode, level: s.level, series: s.series, target: null, online: s.online, scale: s.kind === "power" ? POWER_SCALE : null,
+    stateColour: s.stateColour, detail: s.detail, mode: s.mode, level: s.level, series: s.series, target: null, online: s.online, scale: s.kind === "power" || s.kind === "energy" ? POWER_SCALE : null,
     allowed: s.allowed, hold: s.hold, battery: s.battery, taken: s.taken, offAccent: s.offAccent, badge: s.badge,
   };
 }

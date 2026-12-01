@@ -572,3 +572,28 @@ it lasts, no notification goes out by any road, and the events still record ever
   it is when the device was last heard.
 - **Today's kWh** is null until the Energy summary has been made once after a start; ZIGMon makes
   it at startup.
+
+## Addendum: the house's own health (hello feature `house-status`)
+
+Additive: a plugin that does not know these sees three more items of kinds it does not know (and
+ignores them); nothing that was there changes. Shown in the extended catalogue only.
+
+| Item | Kind | Cap | State `attrs` |
+|---|---|---|---|
+| `security:alerts` | `alerts` | `status` | `level` ok/info/warn/crit, `severity` none/low/medium/high, `open`, `wifi`, `ids`, `latest` (scrubbed), `latest_at`, `link` (`#alerts/<id>` or `#approvals/blocked`), `muted_until` (epoch s or null) |
+| `house:energy` | `energy` | `energy` | `power` W, `kwh_today` (null until counted today), `cost_today` and `currency` (null without a price per kWh), `price_per_kwh`, `meters`; its history as `house:power`'s |
+| `status:gateways` | `gateways` | `gateways` | `level` ok/warn/crit, `ok_n`, `total`, `problems` (at most 6, "Name · reason", the worst first), `problem_levels` |
+
+- **Open security alerts**: the ESP32 Wi-Fi sniffers' alerts ZIGMon keeps (24 h) plus Suricata's 24 h count on the
+  server in front. Severity: evil_twin, weak_twin, deauth_flood, disassoc_flood and any `crit` high, a `warn` medium;
+  Suricata's priority 1/2/3 high/medium/low. A new sniffer alert is pushed to the waiting decks at once.
+- **`mute` / `unmute`** on `security:alerts` (`minutes` 15-240; the key sends 60) are under the capability
+  **`alerts_mute`** (`act`), always held. They set the house's hush (`quiet_until`): notifications are held back,
+  the alerts are still recorded.
+- **`energy`, `gateways`, `alerts_mute`** are capabilities that are a switch alone (`{"on": bool}`, as `status`),
+  off by default and for an installation saved before they existed; without `energy` / `gateways` the item is not in
+  the catalogue, the state or the wait at all.
+- The gateway rules: crit = offline, another certificate, the radio `no_answer`, the radio in its `bootloader` with
+  no install going on; warn = not reached yet, no answer for 300 s, 3 drops in an hour, a firmware or radio update
+  failed or rolled back, a radio update going on or waiting, `health.diag` heap_free below 20000, RSSI below -80 dBm.
+  Gateways switched off are not counted. Worked out at most every 5 s.

@@ -13632,6 +13632,9 @@ class EspGateways(object):
             return
         rt['online'] = online
         rt['since'] = int(time.time())
+        if not online and was:
+            # how often it dropped off lately, for the Gateway health key (the last hour's, at most 20)
+            rt['drops'] = [t for t in rt.get('drops') or [] if rt['since'] - t < 3600][-19:] + [rt['since']]
         gw_dev = self.esp_device_id(row['id'])
         name = row.get('name') or row['id']
         state = 'online' if online else 'offline'
@@ -14155,6 +14158,8 @@ class EspGateways(object):
                                    ' on channel %d' % ch if isinstance(ch, int) and not isinstance(ch, bool) else '')
             name = row.get('name') or row['id']
             self.store.add_event('security', 'ESP32 gateway %s, Wi-Fi: %s' % (name, text), level, self.esp_device_id(row['id']))
+            # an open security alert of the house: the Security alerts key and #alerts/<id> (pushed to the decks at once)
+            self.sec_alert_open('wifi', kind, self.sec_wifi_severity(kind, level), 'ESP32 gateway %s, Wi-Fi: %s' % (name, text))
             log('ESP32 gateway %s: Wi-Fi alert %s' % (name, kind), 'warn')
         except Exception as e:                           # noqa: BLE001 - the long poll goes on
             log('ESP32 gateway %s: a Wi-Fi alert: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
@@ -24572,7 +24577,12 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
     DECK_REVOKED_KEPT = 50
     DECK_CAPS = ('view', 'switch', 'dim', 'climate', 'cover', 'scenes', 'automations', 'messages', 'system',
                  'status', 'locks', 'sms',   # (5.59.4) sms: ask the desktop app (PROTOCOL-SMS.md section 3)
-                 'tv')                       # the Samsung TVs: power, keys, apps, volume
+                 'tv',                       # the Samsung TVs: power, keys, apps, volume
+                 # a switch each, off until granted: the house's power with today's kWh and cost, the ESP32
+                 # gateways' health, hushing the alert notifications from the Security alerts key
+                 'energy', 'gateways', 'alerts_mute')
+    # the capabilities that are a switch alone (no list of things, no hold of their own)
+    DECK_SIMPLE_CAPS = ('status', 'energy', 'gateways', 'alerts_mute')
     DECK_CAP_WORDS = {'view': 'see states and readings', 'switch': 'switch sockets, lights and relays',
                       'dim': 'dim lights and set their colour', 'climate': 'set the heating and thermostats',
                       'cover': 'move the blinds', 'scenes': 'run scenes, sequences and groups',
@@ -24582,7 +24592,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                       # (5.59.4) the locks of the ESP32 gateways: off until granted, held by default
                       'locks': 'open, unlock and lock the locks',
                       'sms': 'ask the desktop app on its computer to show or write a text message',
-                      'tv': 'use the TVs: power, the remote\u2019s keys, apps and the volume'}
+                      'tv': 'use the TVs: power, the remote\u2019s keys, apps and the volume',
+                      'energy': 'see the house\u2019s power, today\u2019s energy and its cost',
+                      'gateways': 'see the health of the ESP32 gateways and their radios',
+                      'alerts_mute': 'hush the alert notifications for an hour'}
     DECK_TYPES = {0: ('Stream Deck', 'Stream Deck'), 1: ('Stream Deck Mini', 'Mini'), 2: ('Stream Deck XL', 'XL'),
                   3: ('Stream Deck Mobile', 'Mobile'), 4: ('Corsair G-Keys', 'G-Keys'), 5: ('Stream Deck Pedal', 'Pedal'),
                   6: ('Corsair Voyager', 'Voyager'), 7: ('Stream Deck +', '+'), 8: ('SCUF controller', 'SCUF'),
@@ -24718,6 +24731,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         for c in cls.DECK_CAPS:
             if c == 'status':
                 out[c] = {'on': True}
+            elif c in cls.DECK_SIMPLE_CAPS:
+                out[c] = {'on': False}
             elif c == 'view':
                 out[c] = {'on': True, 'all': True, 'targets': []}
             else:
@@ -24747,7 +24762,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             on = one.get('on', False)
             if not isinstance(on, bool):
                 raise ValueError('%s.on is true or false' % c)
-            if c == 'status':
+            if c in self.DECK_SIMPLE_CAPS:
                 out[c] = {'on': on}
                 continue
             every = one.get('all', False)
@@ -24785,7 +24800,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             one = (caps or {}).get(c) or {}
             if not one.get('on'):
                 continue
-            if c == 'status':
+            if c in cls.DECK_SIMPLE_CAPS:
                 out.append(c)
                 continue
             bits = []
@@ -25288,7 +25303,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 except Exception as e:                        # noqa: BLE001
                     log('the Stream Deck history of %s: %s' % (item_id, e), 'debug')
                 continue
-            elif item_id == 'house:power':
+            elif item_id in ('house:power', 'house:energy'):
                 # (5.59.4) the house's total: the last hour minute by minute from memory, longer
                 # from the hourly figures the Energy tab draws
                 try:
@@ -25791,13 +25806,258 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             inst.get('name') or '', self.deck_type_name(deck.get('type'), short=True), said), 'info')
         return 200, {'ok': True, 'said': said, 'apps': len(live), 'state': dict(item['state'])}
 
+    # -- (Stream Deck: Security alerts, Power & cost, Gateway health) -------------------------------------------
+    # Three keys of the house's own health, each under a deck permission of its own (off until an administrator
+    # grants it) - only the count of the security alerts follows "status", ZIGMon's health, as the other status
+    # keys do; hushing from it is "alerts_mute". Each is made from what ZIGMon already holds in memory: never a
+    # store scan per pass, nothing at all while Stream Deck is off (deck_items is asked only by the decks).
+    #
+    # The open security alerts: what the intrusion detection on the server in front (Suricata, with the Snort
+    # rules) counted in the last 24 hours - its own 24 h count and worst priority, as its card shows them - and
+    # the alerts of the ESP32 gateways' Wi-Fi sniffers, each kept here (sec_alerts, at most 50, 24 hours) as it
+    # arrives. ZIGMon keeps no acknowledgement of either: "open" is "raised in the last 24 hours".
+    SEC_ALERTS_KEEP_S = 86400
+    SEC_ALERTS_MOST = 50
+    SEC_LEVELS = ('none', 'low', 'medium', 'high')
+    # a sniffer's kinds that are an attack on YOUR network: high whatever level the gateway gave them
+    SEC_WIFI_HIGH = frozenset(('evil_twin', 'weak_twin', 'deauth_flood', 'disassoc_flood'))
+    SEC_ALERT_ID = re.compile(r'^[0-9a-f]{8}$')
+
+    @classmethod
+    def sec_wifi_severity(cls, kind, level):
+        """A Wi-Fi sniffer's alert as a severity: an evil twin, a weaker twin of your SSID, a deauthentication
+        or disassociation flood - high; any other crit high, a warn medium, the rest low."""
+        if kind in cls.SEC_WIFI_HIGH or level == 'crit':
+            return 'high'
+        return 'medium' if level == 'warn' else 'low'
+
+    @staticmethod
+    def sec_ids_severity(priority):
+        """Suricata's priority (1 the most serious) as a severity: 1 high, 2 medium, 3 and below low."""
+        if isinstance(priority, bool) or not isinstance(priority, int) or priority <= 0:
+            return None
+        return 'high' if priority == 1 else 'medium' if priority == 2 else 'low'
+
+    def sec_alerts(self, now=None):
+        """The security alerts kept here and still open (the last 24 hours), oldest first."""
+        now = time.time() if now is None else now
+        rows = self.store.meta_json('sec_alerts') or []
+        return [dict(a) for a in rows if isinstance(a, dict) and self.SEC_ALERT_ID.match(str(a.get('id') or ''))
+                and isinstance(a.get('ts'), (int, float)) and now - a['ts'] < self.SEC_ALERTS_KEEP_S]
+
+    def sec_alert_open(self, source, kind, severity, text, ts=None):
+        """A security alert opens: kept, and every Stream Deck that shows the count is told at once."""
+        now = time.time() if ts is None else ts
+        one = {'id': secrets.token_hex(4), 'ts': int(now), 'source': str(source)[:12], 'kind': str(kind)[:24],
+               'severity': severity if severity in self.SEC_LEVELS[1:] else 'medium', 'text': str(text or '')[:240]}
+        rows = self.sec_alerts(now) + [one]
+        self.store.set_meta('sec_alerts', json.dumps(rows[-self.SEC_ALERTS_MOST:]), deferred=True)
+        self.bump()
+        self.deck_push_now()
+        return one
+
+    @classmethod
+    def alert_link(cls, alert):
+        """Where an alert is read in ZIGMon, relative to the dashboard: '#alerts/<id>' for one kept here (the
+        page opens it, scrolled to and marked), the server in front's intrusion detection for Suricata's."""
+        a = alert if isinstance(alert, dict) else {}
+        if a.get('source') == 'ids':
+            return '#approvals/blocked'
+        aid = str(a.get('id') or '')
+        return '#alerts/%s' % aid if cls.SEC_ALERT_ID.match(aid) else '#alerts'
+
+    def deck_push_now(self):
+        """What changed, pushed to the decks waiting now (their long poll answered), not at the next change of
+        the house; nothing while no deck has asked lately or Stream Deck is off."""
+        if not self.__dict__.get('_deck_cond') or not self.deck_enabled() or time.time() - self._deck_active > 120:
+            return False
+        self._deck_items_kept = None
+        self._deck_refresh_safe()
+        return True
+
+    def sec_alerts_summary(self, now=None):
+        """The open alerts counted and weighed: {open, severity, wifi, ids, latest, latest_at, link}."""
+        now = time.time() if now is None else now
+        order = {s: i for i, s in enumerate(self.SEC_LEVELS)}
+        mine = self.sec_alerts(now)
+        worst, top = 'none', None
+        for a in mine:
+            if order.get(a.get('severity'), 0) >= order[worst]:
+                worst, top = a['severity'], a          # the newest of the most serious
+        ids_n, ids_sev = 0, None
+        try:
+            px = proxy_tile_state(self) if proxy_tile_on(self) else {'on': False}
+        except Exception:                                    # noqa: BLE001
+            px = {'on': False}
+        if px.get('on'):
+            sur = px.get('suricata') or {}
+            n = sur.get('alerts')
+            ids_n = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+            ids_sev = (self.sec_ids_severity(sur.get('worst')) or 'low') if ids_n else None
+            if ids_n and order[ids_sev] > order[worst]:
+                worst, top = ids_sev, {'source': 'ids'}
+        latest = mine[-1] if mine else None
+        return {'open': len(mine) + ids_n, 'severity': worst, 'wifi': len(mine), 'ids': ids_n,
+                'ids_severity': ids_sev, 'latest': self.deck_scrub(latest['text'], 120) if latest else None,
+                'latest_at': latest['ts'] if latest else None, 'link': self.alert_link(top) if top else '#alerts'}
+
+    DECK_SEC_LEVEL = {'none': 'ok', 'low': 'info', 'medium': 'warn', 'high': 'crit'}
+
+    def _deck_alerts_item(self, items, heat):
+        s = self.sec_alerts_summary()
+        try:
+            until = float(self.store.get_meta('quiet_until') or 0)
+        except (TypeError, ValueError):
+            until = 0
+        muted = int(until) if until > time.time() else None
+        n = s['open']
+        return [self._deck_new_item(
+            'security:alerts', 'Security alerts', 'alerts', 'shield', 'status', actions=['mute', 'unmute'],
+            value=n, vtext=('%d open' % n) if n else 'none', on=not n,
+            extra={'level': self.DECK_SEC_LEVEL[s['severity']], 'severity': s['severity'], 'open': n,
+                   'wifi': s['wifi'], 'ids': s['ids'], 'latest': s['latest'], 'latest_at': s['latest_at'],
+                   'link': s['link'], 'muted_until': muted},
+            act_caps={'mute': 'alerts_mute', 'unmute': 'alerts_mute'})]
+
+    # -- the house's power and today's energy: the total of the metered plugs (power_now), the last hour from the
+    # minute ring note_power already keeps (house:power's history), today's kWh from the plugs' energy counters
+    # (the Energy tab's summary, counted again away from here at most once a minute) and its cost by Settings'
+    # price per kWh and currency - no cost while no price is set.
+    def deck_energy_today(self, now=None):
+        """kWh since local midnight from the plugs' counters, or None while not counted yet today."""
+        now = time.time() if now is None else now
+        kept = getattr(self, '_energy_summary', None)
+        lt = time.localtime(now)
+        midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+        if (not kept or now - kept[0] > 60) and self.plugs and not getattr(self, '_energy_busy', False):
+            self._energy_busy = True
+            threading.Thread(target=self._energy_refresh, name='energy-sum', daemon=True).start()
+        if not kept or kept[0] < midnight:
+            return None
+        try:
+            rows = dict(kept[1]).get('plugs') or []
+            return round(sum(float(r.get('today_wh') or 0) for r in rows) / 1000.0, 2)
+        except (TypeError, ValueError, AttributeError):
+            return None
+
+    @staticmethod
+    def deck_energy_cost(kwh, price):
+        price = numeric(price)
+        if kwh is None or price is None or price <= 0:
+            return None
+        return round(kwh * price, 2)
+
+    def _deck_energy_item(self, items, heat):
+        p = self.power_now()
+        kwh = self.deck_energy_today()
+        price = numeric(CONFIG.get('price_per_kwh'))
+        price = price if price is not None and price > 0 else None
+        total = p.get('total')
+        return [self._deck_new_item(
+            'house:energy', 'Power & cost', 'energy', 'bolt', 'energy',
+            attrs=[{'key': 'power', 'label': 'Power', 'type': 'number', 'unit': 'W', 'min': 0, 'max': None}],
+            value=total, vtext=self._ntf_vtext(total, 'W') if total is not None else None,
+            extra={'power': total, 'kwh_today': kwh, 'cost_today': self.deck_energy_cost(kwh, price),
+                   'price_per_kwh': price, 'currency': str(CONFIG.get('currency') or '')[:8] if price else None,
+                   'meters': len(self.plugs)},
+            online=bool(self.plugs))]
+
+    # -- the ESP32 gateways and their radios, one word each:
+    #   crit (red)     offline, another certificate than the one paired, its EFR32 radio not answering, or in its
+    #                  bootloader with no install going on;
+    #   warn (orange)  not reached yet, stale (no answer for ESP_STALE_S while online), dropped off 3 times in the
+    #                  last hour, a firmware or radio update that failed or was rolled back, a radio update going
+    #                  on or waiting in the repository, low memory (health.diag's heap_free), weak Wi-Fi;
+    #   ok (green)     none of these. A gateway switched off in Settings is not counted.
+    # Its name only on the key, never its address. Worked out at most every 5 s.
+    ESP_STALE_S = 300
+    ESP_DROPS_WARN = 3
+    ESP_HEAP_LOW = 20000
+    ESP_RSSI_WEAK = -80
+    ESP_JOB_RUNNING = ('queued', 'waiting', 'sending', 'installing', 'finishing')
+
+    def esp_health(self, row, rt, now=None):
+        """(level, reason) of one gateway: ok/warn/crit and a few words, by the rules above."""
+        now = time.time() if now is None else now
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        states = rt.get('states') or {}
+        if rt.get('kind') == 'cert':
+            return 'crit', 'new certificate'
+        if rt.get('online') is False:
+            return 'crit', 'offline'
+        radio = (states.get('efr32radio.status') or {}).get('value')
+        mods = {m.get('id'): m for m in (row.get('described') or {}).get('modules') or [] if isinstance(m, dict)}
+        radio_on = 'efr32radio' in mods and mods['efr32radio'].get('enabled', True) is not False
+        try:
+            rfw = self._esp_rfw_gw(row, rt)
+        except Exception:                                    # noqa: BLE001
+            rfw = None
+        rjob = ((rfw or {}).get('job') or {}).get('state')
+        if radio_on and radio == 'no_answer':
+            return 'crit', 'radio down'
+        if radio_on and radio == 'bootloader' and rjob not in self.ESP_JOB_RUNNING:
+            return 'crit', 'radio bootloader'
+        if rt.get('online') is None:
+            return 'warn', 'not reached yet'
+        if now - float(rt.get('last_ok') or 0) > self.ESP_STALE_S:
+            return 'warn', 'stale'
+        drops = [t for t in rt.get('drops') or [] if now - t < 3600]
+        if len(drops) >= self.ESP_DROPS_WARN:
+            return 'warn', '%d reconnects' % len(drops)
+        if ((row.get('rfw_last') or {}).get('state')) in ('failed', 'rolled_back'):
+            return 'warn', 'radio fw failed'
+        if ((row.get('fw_last') or {}).get('state')) in ('failed', 'rolled_back'):
+            return 'warn', 'firmware failed'
+        if rjob in self.ESP_JOB_RUNNING:
+            return 'warn', 'radio updating'
+        if rfw and rfw.get('update'):
+            return 'warn', 'radio update due'
+        heap = ((states.get('health.diag') or {}).get('attrs') or {}).get('heap_free')
+        if isinstance(heap, (int, float)) and not isinstance(heap, bool) and heap < self.ESP_HEAP_LOW:
+            return 'warn', 'low memory'
+        rssi = hello.get('rssi')
+        if isinstance(rssi, (int, float)) and not isinstance(rssi, bool) and rssi < self.ESP_RSSI_WEAK:
+            return 'warn', 'weak Wi-Fi'
+        return 'ok', ''
+
+    def _deck_gateways_item(self, items, heat):
+        kept = self.__dict__.get('_deck_gw_kept')
+        now = time.time()
+        if kept is not None and now - kept[0] < 5:
+            return [dict(kept[1], state=dict(kept[1]['state'], attrs=dict(kept[1]['state']['attrs'])))] if kept[1] else []
+        rows = [r for r in self.esp_rows() if r.get('enabled', True) is not False]
+        if not rows:
+            self._deck_gw_kept = (now, None)
+            return []
+        order = {'ok': 0, 'warn': 1, 'crit': 2}
+        worst, good, problems = 'ok', 0, []
+        for r in rows:
+            level, why = self.esp_health(r, self._esp_rt_of(r['id']), now)
+            if level == 'ok':
+                good += 1
+                continue
+            worst = level if order[level] > order[worst] else worst
+            problems.append((order[level], self.deck_scrub(r.get('name') or 'Gateway', 24) or 'Gateway', why))
+        problems.sort(key=lambda x: -x[0])
+        it = self._deck_new_item(
+            'status:gateways', 'Gateway health', 'gateways', 'router', 'gateways',
+            value=good, vtext='%d/%d' % (good, len(rows)), on=not problems,
+            extra={'level': worst, 'ok_n': good, 'total': len(rows),
+                   # at most six, the worst first: "Garage · offline" (a name and a reason, never an address)
+                   'problems': ['%s · %s' % (n, w) for _, n, w in problems[:6]],
+                   'problem_levels': [{2: 'crit', 1: 'warn'}[o] for o, _, _ in problems[:6]]})
+        self._deck_gw_kept = (now, it)
+        return [it]
+
     def _deck_more_items(self, items, rooms):
         """(5.59.4) The summaries, each part on its own: one that fails hides none of the rest."""
         heat = getattr(self, '_deck_heat_now', None) or {'rooms': []}
         out = []
         for part in (self._deck_power_item, self._deck_security_item, self._deck_heatgroup_item,
                      self._deck_away_item, self._deck_batteries_item, self._deck_zigbee_item,
-                     self._deck_sms_item, self._deck_sms_app_items):
+                     self._deck_sms_item, self._deck_sms_app_items,
+                     # the Security alerts, Power & cost and Gateway health keys
+                     self._deck_alerts_item, self._deck_energy_item, self._deck_gateways_item):
             try:
                 out.extend(part(items, heat))
             except Exception as e:                           # noqa: BLE001
@@ -26398,7 +26658,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
     @staticmethod
     def deck_allowed(caps, item):
         one = (caps or {}).get(item['cap']) or {}
-        if item['cap'] == 'status':
+        if item['cap'] in Daemon.DECK_SIMPLE_CAPS:
             return bool(one.get('on'))
         return bool(one.get('on')) and (bool(one.get('all')) or item['id'] in (one.get('targets') or []))
 
@@ -26406,22 +26666,22 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
     def deck_visible(cls, caps, item):
         if cls.deck_allowed(caps, item):
             return True
-        if item['cap'] in ('status', 'sms'):
+        if item['cap'] == 'sms' or item['cap'] in cls.DECK_SIMPLE_CAPS:
             return False            # (5.59.4) the SMS keys only with the sms capability itself
         view = (caps or {}).get('view') or {}
         return bool(view.get('on')) and (bool(view.get('all')) or item['id'] in (view.get('targets') or []))
 
     def deck_item_out(self, caps, item, extended=False, visible_ids=None):
-        allowed = self.deck_allowed(caps, item) and item['cap'] not in ('view', 'status') and bool(item['actions'])
-        if item['cap'] in ('view', 'status'):
+        looks = item['cap'] == 'view' or item['cap'] in self.DECK_SIMPLE_CAPS
+        allowed = self.deck_allowed(caps, item) and not looks and bool(item['actions'])
+        if looks:
             allowed = self.deck_allowed(caps, item)
         out = {'id': item['id'], 'name': item['name'], 'room': item['room'], 'kind': item['kind'],
                'icon': item['icon'], 'cap': item['cap'], 'actions': list(item['actions']),
                'attrs': [dict(a) for a in item['attrs']], 'allowed': allowed,
                # (5.59.6) the capability's hold decides, for a lock too (on by default for locks): the
                # administrator who switches it off is obeyed
-               'hold': bool(((caps or {}).get(item['cap']) or {}).get('hold'))
-               if item['cap'] not in ('view', 'status') else False,
+               'hold': bool(((caps or {}).get(item['cap']) or {}).get('hold')) if not looks else False,
                'state': self.deck_state_view(item['id'], item['state'], visible_ids)}
         if extended:
             # (5.59.4) told only to a plugin that asks for the summaries: a switch takes "timer" too,
@@ -26675,7 +26935,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                            'cols': x.get('cols'), 'rows': x.get('rows')} for x in inst.get('decks') or []],
                 'plugin': None if plugin is None else {'version': plugin['version']},
                 # (5.59.4) what may be asked for beyond api 1: the summaries ("extended") and a timer
-                'features': ['extended', 'timer', 'summaries-5.59.4', 'calc', 'tv']
+                'features': ['extended', 'timer', 'summaries-5.59.4', 'calc', 'tv', 'house-status']
                 # (5.59.4) the SMS keys, where they exist and this installation is granted them
                 + (['sms'] if self._deck_sms_keys_for(inst) else [])}
 
@@ -26871,7 +27131,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         if action in (item.get('_act_caps') or {}):
             # (5.59.4) acknowledge, hush: a capability of their own, and always the hold
             return self._deck_act_do(inst, mine, item, action, body, caps)
-        if item['cap'] in ('view', 'status') or not item['actions']:
+        if item['cap'] == 'view' or item['cap'] in self.DECK_SIMPLE_CAPS or not item['actions']:
             return 403, {'ok': False, 'error': '%s can only be looked at' % item['name'], 'allowed': False}
         if not self.deck_allowed(caps, item):
             return 403, {'ok': False, 'error': 'ZIGMon does not allow this Stream Deck to %s - %s'
@@ -60909,6 +61169,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                                          for x in (m.get('sms_to') or [])])
                          for m in self.alert_messages()],
             'alerts': self.active_alerts(),
+            # the open security alerts (the Wi-Fi sniffers'), for #alerts/<id>
+            'sec_alerts': [dict(a, link=self.alert_link(a)) for a in self.sec_alerts()],
             # what waits to be kept (5.21): a new network, a change of the
             # firewall - the banner on every page counts it down, by the
             # server's clock (server_now), not the browser's

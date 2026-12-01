@@ -10,6 +10,7 @@ import {
   SceneAction, SecurityAction, SmsAction, StatusAction, ThermostatAction, TimerAction, TvAppAction, TvKeyAction, TvPowerAction, TvRemoteAction, ZigbeeAction,
 } from "./actions/index.js";
 import { useHub } from "./actions/base.js";
+import { AlertsAction, EnergyAction, GatewaysAction } from "./actions/house.js";
 import { sendStatus } from "./actions/pi-bridge.js";
 import type { DeckInfo } from "./core/client.js";
 import { NodeTransport } from "./core/http.js";
@@ -45,6 +46,8 @@ const hub = new Hub({
     child.on("error", () => log.warn("could not open the downloaded update"));
     child.unref();
   },
+  // Security alerts: the alert in ZIGMon, in the browser
+  openUrl: (url) => void streamDeck.system.openUrl(url).catch(() => log.warn("could not open the dashboard")),
 });
 useHub(hub);
 
@@ -69,6 +72,9 @@ for (const a of [new PowerAction(), new SecurityAction(), new HeatGroupAction(),
   new ZigbeeAction(), new TimerAction(), new RoomAction(), new SmsAction(), new ComputedAction()]) streamDeck.actions.registerAction(a);
 // (1.3.2) the Samsung TVs
 for (const a of [new TvPowerAction(), new TvKeyAction(), new TvAppAction(), new TvRemoteAction()]) streamDeck.actions.registerAction(a);
+
+// the house's own health: Security alerts, Power & cost, Gateway health
+for (const a of [new AlertsAction(), new EnergyAction(), new GatewaysAction()]) streamDeck.actions.registerAction(a);
 
 streamDeck.system.onSystemDidWakeUp(() => hub.retryNow());
 streamDeck.devices.onDeviceDidConnect(() => hub.resubscribe());
