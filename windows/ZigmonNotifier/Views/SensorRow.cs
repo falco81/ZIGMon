@@ -203,25 +203,25 @@ public sealed class AlertStyleModel : INotifyPropertyChanged
     public Pick SelectedLength
     {
         get => Find(Lengths, St?.SoundSeconds is { } v ? Num(v) : "");
-        set { if (value is null) return; _write().SoundSeconds = Int(value.Key); Saved(); }
+        set { if (value is null || value == SelectedLength) return; _write().SoundSeconds = Int(value.Key); Saved(); }
     }
 
     public Pick SelectedVolume
     {
         get => Find(Volumes, St?.Volume is { } v ? Num(v) : "");
-        set { if (value is null) return; _write().Volume = Int(value.Key); Saved(); }
+        set { if (value is null || value == SelectedVolume) return; _write().Volume = Int(value.Key); Saved(); }
     }
 
     public Pick SelectedClose
     {
         get => Find(Closes, St?.CloseAfter is { } v ? Num(v) : "");
-        set { if (value is null) return; _write().CloseAfter = Int(value.Key); Saved(); }
+        set { if (value is null || value == SelectedClose) return; _write().CloseAfter = Int(value.Key); Saved(); }
     }
 
     public Pick SelectedFocus
     {
         get => Find(Focuses, St?.TakeFocus is { } v ? (v ? "1" : "0") : "");
-        set { if (value is null) return; _write().TakeFocus = value.Key.Length == 0 ? null : value.Key == "1"; Saved(); }
+        set { if (value is null || value == SelectedFocus) return; _write().TakeFocus = value.Key.Length == 0 ? null : value.Key == "1"; Saved(); }
     }
 
     // ---- when it clears (sensors, not buttons) ----
@@ -233,7 +233,7 @@ public sealed class AlertStyleModel : INotifyPropertyChanged
         get => Find(ClearsChoices, Watched is not { AlsoWhenClears: true } w ? "off" : w.ClearsSilent ? "silent" : "sound");
         set
         {
-            if (value is null || _write() is not WatchedSensor w) return;
+            if (value is null || value == SelectedClears || _write() is not WatchedSensor w) return;
             w.AlsoWhenClears = value.Key != "off";
             w.ClearsSilent = value.Key == "silent";
             Saved();
@@ -271,19 +271,19 @@ public sealed class AlertStyleModel : INotifyPropertyChanged
     public Pick SelectedFrom
     {
         get => Find(Clocks, Num(St?.Times?.From ?? 0));
-        set { if (value is null || _write().Times is not { } t || Int(value.Key) is not { } m) return; t.From = m; Saved(); }
+        set { if (value is null || value == SelectedFrom || _write().Times is not { } t || Int(value.Key) is not { } m) return; t.From = m; Saved(); }
     }
 
     public Pick SelectedTo
     {
         get => Find(Clocks, Num(St?.Times?.To ?? 0));
-        set { if (value is null || _write().Times is not { } t || Int(value.Key) is not { } m) return; t.To = m; Saved(); }
+        set { if (value is null || value == SelectedTo || _write().Times is not { } t || Int(value.Key) is not { } m) return; t.To = m; Saved(); }
     }
 
     public Pick SelectedOutside
     {
         get => Find(OutsideChoices, St?.Times?.Outside ?? AlertTimes.OutsideIgnore);
-        set { if (value is null || _write().Times is not { } t) return; t.Outside = value.Key; Saved(); }
+        set { if (value is null || value == SelectedOutside || _write().Times is not { } t) return; t.Outside = value.Key; Saved(); }
     }
 
     /// <summary>"Over midnight: Monday 22:00 into Tuesday 06:00", "the whole day" - so the times read as meant.</summary>
