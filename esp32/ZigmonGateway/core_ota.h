@@ -51,8 +51,10 @@ int markValid(const char* who, String& err);   // the web UI's "Keep this versio
 void zigmonContact();                // a signed ZIGMon request: confirms a pending image
 
 // The versions ZIGMon offers (POST /firmware/offer) and the web UI's install request.
-int setOffer(JsonArrayConst versions, String& err, size_t* kept);
+// (1.3.3) answer: ZIGMon's "request_answer" to the install request (core_reqanswer.h), kept for the request it names.
+int setOffer(JsonArrayConst versions, String& err, size_t* kept, JsonObjectConst answer = JsonObjectConst());
 int requestInstall(const char* version, String& err);
+int requestAgain(String& err);       // (1.3.3) the request standing, asked once more (a later "at")
 void cancelRequest();
 
 bool busy();                         // receiving, verifying or rebooting

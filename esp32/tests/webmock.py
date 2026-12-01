@@ -285,7 +285,13 @@ if MODE == 'fw-pending':
                'last': {'ok': True, 'msg': 'firmware 1.0.4 installed from ZIGMon: restarting into it (on trial for 120 s)', 'at': NOW() - 30}})
     FWX['until'] = time.time() + 87
 if MODE == 'fw-request':
-    FW['request'] = {'version': '1.0.4', 'at': NOW() - 25, 'by': 'web'}
+    FW['request'] = {'version': '1.0.4', 'at': NOW() - 25, 'by': 'web', '_mono': time.time() - 25}
+# (1.3.3) ZIGMon's answer to the install request (core_reqanswer): none for 3 minutes; refused, not allowed (kept for Send now)
+if MODE == 'fw-req-noanswer':
+    FW['request'] = {'version': '1.0.4', 'at': NOW() - 180, 'by': 'web', '_mono': time.time() - 180}
+if MODE == 'fw-req-admin':
+    FW['request'] = {'version': '1.0.4', 'at': NOW() - 6, 'by': 'web', '_mono': time.time() - 6,
+                     '_answer': webmock_efr32modes.REQ_ANSWERS['efr32-req-admin']}
 if MODE == 'fw-none':
     FW['offer'] = []
 if MODE == 'fw-nota':
@@ -320,7 +326,7 @@ def fw_status():
         FW['progress'] = min(99, FW['update']['received'] * 100 // FW['update']['size'])
     else:
         FW['progress'] = 100 if FW['state'] != 'idle' else 0
-    return dict(FW, ok=True)
+    return dict(FW, ok=True, request=webmock_efr32modes.req_view(FW.get('request')))   # (1.3.3) its answer, its view
 
 
 # (1.1.1) the flash and its partitions (core_storage.cpp): the old 16 MB scheme,
@@ -543,7 +549,12 @@ def fw_api(p, body, raw=None, query=''):
     if p == '/fw/request':
         if not any(o['version'] == body.get('version') and o['chip'] == run['chip'] for o in FW['offer']):
             return 404, {'ok': False, 'error': 'ZIGMon does not offer that version for this chip'}
-        FW['request'] = {'version': body['version'], 'at': NOW(), 'by': 'web'}
+        FW['request'] = {'version': body['version'], 'at': NOW(), 'by': 'web', '_mono': time.time()}
+        return 200, fw_status()
+    if p == '/fw/request/again':   # (1.3.3)
+        if not FW.get('request'):
+            return 409, {'ok': False, 'error': 'nothing is asked of ZIGMon now'}
+        FW['request'].update(at=max(NOW(), FW['request']['at'] + 1), _mono=time.time(), _answer=None)
         return 200, fw_status()
     if p == '/fw/request/cancel':
         FW['request'] = None

@@ -467,6 +467,33 @@ Signed API, at no more than 1 MB/min, and refused while a BLE job runs:
 - ZIGMon, if it allows install requests from gateways, runs the update as if started from
   ZIGMon, and logs that it was asked by the gateway.
 
+**ZIGMon's answer to a request** (firmware 1.3.3, ZIGMon 5.62.4; additive both ways). The hello says
+`"request_answers": true`. ZIGMon answers each request in the offer it pushes anyway: `POST /zigmon/v1/firmware/offer`
+gains `"request_answer"`, `POST /zigmon/v1/radio-firmware/offer` gains `"request_answer"` (the radio firmware's request) and
+`"mode_request_answer"` (a radio mode's image, 14.8):
+
+    {"at":1795000000,"version":"1.3.3"   (or "mode":"zigbee_router","variant":"64children"),
+     "state":"refused"|"queued"|"sending"|"failed","code":"not_allowed"|"ignored"|"not_in_repository"|"another_image"|"busy"|"error"|"",
+     "reason":"in words (<= 150)","pending":bool}
+
+- It counts only for the request it names (the same `at` and version, or mode and variant); another is ignored, and so is
+  the key by an older gateway. ZIGMon pushes the offer once when it answers (only to a gateway whose hello says
+  `request_answers`), and every later offer carries the last answer: no new periodic traffic.
+- `refused` + `not_allowed` + `"pending":true`: "Allow install requests from gateways" is off; ZIGMon keeps the gateway's
+  latest request for an administrator (Send now / Ignore on Settings → Devices and the gateway's card) for 24 hours and never
+  runs it without that click. The gateway keeps such a request 24 h (instead of 30 min). Send now answers `sending` (or
+  `queued`), Ignore `refused` + `ignored`.
+- `queued`: behind another update ZIGMon runs (one gateway at a time); `sending`: started - the progress shows as soon as
+  `begin` comes (which clears the request); `failed`: it did not reach the gateway (the reason says why).
+- The gateway's `request` / `mode_request` (GET and the web calls) gains `"answer":{"state","code","reason","pending"}|null`,
+  `"view":"waiting"|"no_answer"|"awaiting_admin"|"refused"|"queued"|"sending"|"failed"` and `"waited_s"`; `no_answer` after
+  120 s without an answer (an older ZIGMon, or one offline): the page says so instead of waiting forever. `mode_request`
+  gains `"variant_label"` ("64 children").
+- Web calls: `POST /api/fw/request/again`, `fw_request_again`, `fw_mode_request_again` (EFR32 page): the standing request
+  asked once more as a new one (a later `at`, the answer forgotten, the event again; its typed confirm was given when it was
+  made). A cancel (`/api/fw/request/cancel`, `fw_request_cancel`, `fw_mode_request_cancel`) emits the event with an empty
+  `request` (`{}`), so ZIGMon reads the state and lets go of a request it keeps (an older ZIGMon just reads it).
+
 **The web UI's own manual upload** (System → Firmware, admin session plus CSRF) streams to the
 same OTA writer, with the same marker, SHA-256 and rollback rules.
 

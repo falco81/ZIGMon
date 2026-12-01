@@ -88,7 +88,7 @@ bool fwRoute(const char* sub, bool post, JsonObjectConst in, ota::By by, const c
     else okRebooting(r);
   } else if (strcmp(sub, "/offer") == 0 && by == ota::By::Zigmon) {
     size_t kept = 0;
-    int st = ota::setOffer(in["versions"].as<JsonArrayConst>(), err, &kept);
+    int st = ota::setOffer(in["versions"].as<JsonArrayConst>(), err, &kept, in["request_answer"].as<JsonObjectConst>());
     if (st) { fail(r, st, err); return true; }
     JsonDocument d(jsonAlloc());
     d["ok"] = true;
@@ -105,6 +105,10 @@ bool fwRoute(const char* sub, bool post, JsonObjectConst in, ota::By by, const c
     else statusOut(r);
   } else if (strcmp(sub, "/request") == 0 && by == ota::By::Web) {
     int st = ota::requestInstall(jstr(in, "version", 17), err);
+    if (st) fail(r, st, err);
+    else statusOut(r);
+  } else if (strcmp(sub, "/request/again") == 0 && by == ota::By::Web) {   // (1.3.3)
+    int st = ota::requestAgain(err);
     if (st) fail(r, st, err);
     else statusOut(r);
   } else if (strcmp(sub, "/request/cancel") == 0 && by == ota::By::Web) {

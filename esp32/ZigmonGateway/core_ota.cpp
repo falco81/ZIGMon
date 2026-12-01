@@ -18,6 +18,7 @@
 #include "core_net.h"
 #include "core_otalogic.h"
 #include "core_partlogic.h"
+#include "core_reqanswer.h"
 #include "core_signal.h"
 #include "core_sys.h"
 #include "core_util.h"
@@ -101,6 +102,7 @@ struct State {
   bool req = false;
   char reqVersion[18] = {0};
   uint32_t reqAt = 0, reqMono = 0;
+  reqans::Answer reqAns;   // (1.3.3) ZIGMon's answer to it (its offer's "request_answer")
 };
 State& otas() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
   static State* p = bigNew<State>();
@@ -454,7 +456,8 @@ void loop() {
       snprintf(w, sizeof w, "no data for %d s", GW_OTA_IDLE_S);
       abortLocked(w);
     }
-    if (otas().req && monoS() - otas().reqMono > GW_OTA_REQUEST_TTL_S) otas().req = false;
+    // (1.3.3) one ZIGMon keeps for an administrator's "Send now" waits up to 24 h (reqans::KEEP_PENDING_S)
+    if (otas().req && monoS() - otas().reqMono > reqans::keepFor(otas().reqAns, GW_OTA_REQUEST_TTL_S)) otas().req = false;
     if (otas().verify.pending()) {
       bool up = net::connected() && signal::httpsUp();
       copyStr(who, sizeof who, otas().confirmBy[0] ? otas().confirmBy : "Wi-Fi and HTTPS are up");
@@ -858,7 +861,7 @@ bool pendingVerify() {
 
 // ---- the offer and the install request ----------------------------------------------------------------
 
-int setOffer(JsonArrayConst vs, String& err, size_t* kept) {
+int setOffer(JsonArrayConst vs, String& err, size_t* kept, JsonObjectConst answer) {
   if (vs.isNull() || vs.size() > GW_OTA_OFFER_MAX) {
     err = String("versions: a list of at most ") + GW_OTA_OFFER_MAX;
     return 400;
@@ -918,6 +921,13 @@ int setOffer(JsonArrayConst vs, String& err, size_t* kept) {
     for (size_t k = 0; k < n; k++) still = still || strcmp(list[k].version, otas().reqVersion) == 0;
     if (!still) otas().req = false;
   }
+  if (otas().req) {   // (1.3.3) ZIGMon's answer to the request, kept only for the one it names
+    char what[48];
+    reqans::whatOf(what, sizeof what, otas().reqVersion);
+    if (reqans::fromJson(&otas().reqAns, answer, otas().reqAt, what))
+      LOGI("ota", "ZIGMon answers the install request of %s: %s%s%s", otas().reqVersion, reqans::stateName(otas().reqAns.state),
+           otas().reqAns.code[0] ? " - " : "", otas().reqAns.code);
+  }
   if (kept) *kept = n;
   LOGD("ota", "ZIGMon offers %u version(s)", (unsigned)n);
   return 0;
@@ -948,6 +958,7 @@ int requestInstall(const char* version, String& err) {
     copyStr(otas().reqVersion, sizeof otas().reqVersion, hit->version);
     otas().reqAt = clockSet() ? nowUnix() : 0;
     otas().reqMono = monoS();
+    otas().reqAns = reqans::Answer();
     snprintf(json, sizeof json, "{\"version\":\"%s\",\"at\":%lu,\"by\":\"web\"}", otas().reqVersion, (unsigned long)otas().reqAt);
     LOGI("ota", "install of %s requested from the web UI: waiting for ZIGMon", otas().reqVersion);
   }
@@ -955,10 +966,44 @@ int requestInstall(const char* version, String& err) {
   return 0;
 }
 
+int requestAgain(String& err) {
+  char json[96];
+  {
+    Guard gd;
+    if (!config::paired()) {
+      err = "not paired with ZIGMon";
+      return 409;
+    }
+    if (!otas().req) {
+      err = "nothing is asked of ZIGMon now";
+      return 409;
+    }
+    if (otas().st != St::Idle || otas().verify.pending()) {
+      err = String("not now: the firmware is ") + stateName();
+      return 409;
+    }
+    uint32_t now = clockSet() ? nowUnix() : 0;
+    otas().reqAt = now > otas().reqAt ? now : otas().reqAt + 1;   // a new request ZIGMon tells from the last
+    otas().reqMono = monoS();
+    otas().reqAns = reqans::Answer();
+    snprintf(json, sizeof json, "{\"version\":\"%s\",\"at\":%lu,\"by\":\"web\"}", otas().reqVersion, (unsigned long)otas().reqAt);
+    LOGI("ota", "install of %s asked of ZIGMon again from the web UI", otas().reqVersion);
+  }
+  events::emitGateway("fw_request", json);
+  return 0;
+}
+
 void cancelRequest() {
-  Guard gd;
-  if (otas().req) LOGI("ota", "install request for %s cancelled", otas().reqVersion);
-  otas().req = false;
+  bool had;
+  {
+    Guard gd;
+    had = otas().req;
+    if (otas().req) LOGI("ota", "install request for %s cancelled", otas().reqVersion);
+    otas().req = false;
+  }
+  // (1.3.3) ZIGMon told by an event without a request: it reads GET /firmware and lets go of one it keeps for an
+  // administrator (an older ZIGMon just reads it)
+  if (had) events::emitGateway("fw_request", "{}");
 }
 
 // ---- status ----------------------------------------------------------------------------------------------
@@ -1038,6 +1083,7 @@ void status(JsonObject o) {
     q["version"] = otas().reqVersion;
     q["at"] = otas().reqAt;
     q["by"] = "web";
+    reqans::toJson(q, otas().reqAns, monoS() - otas().reqMono);   // (1.3.3) ZIGMon's answer, or how long it has not answered
   } else {
     o["request"] = nullptr;
   }

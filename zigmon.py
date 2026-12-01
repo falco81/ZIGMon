@@ -11768,7 +11768,8 @@ def esp_rmode_request_clean(req):
         return None
     sha = req.get('sha256') if isinstance(req.get('sha256'), str) and re.match(r'^[0-9a-f]{64}$', req.get('sha256')) else ''
     at = req.get('at')
-    return {'mode': req['mode'], 'variant': v, 'sha256': sha,
+    ver = req.get('version') if isinstance(req.get('version'), str) and re.match(r'^[0-9][0-9.]{0,22}$', req.get('version')) else ''
+    return {'mode': req['mode'], 'variant': v, 'sha256': sha, 'version': ver,       # (5.62.4) the version, for the words
             'at': int(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= at < 2 ** 40 else 0}
 
 
@@ -12486,6 +12487,8 @@ class EspGateways(object):
                         'radio_fw': self._esp_rfw_gw(r, rt),
                         # (esp32 PROTOCOL.md 14.8) its radio mode and the TCP bridge (None without them)
                         'radio_mode': self._esp_rmode_gw(r, rt),
+                        # (5.62.4) an install request from its page waiting for an administrator (Send now / Ignore)
+                        'req_pending': self.esp_req_view(r),
                         # (5.59.4) what it no longer describes: kept, offline, until removed here
                         'gone': [{'id': eid, 'name': g.get('name') or eid, 'type': g.get('type') or 'unknown',
                                   'module': g.get('module'), 'at': g.get('at'), 'device': self.esp_device_id(r['id'], eid),
@@ -12823,6 +12826,9 @@ class EspGateways(object):
             out['radio_fw'] = True
             if isinstance(h.get('radio_target'), str) and ESP_RADIO_TARGET_RE.match(h['radio_target']):
                 out['radio_target'] = h['radio_target']
+        # (5.62.4, esp32 PROTOCOL.md 10.2) it takes ZIGMon's answer to an install request (the offers' request_answer)
+        if h.get('request_answers') is True:
+            out['request_answers'] = True
         # (esp32 PROTOCOL.md 14.8) the EFR32's radio modes and their TCP bridge: /radio-mode
         if h.get('radio_modes') is True:
             out['radio_modes'] = True
@@ -14970,6 +14976,10 @@ class EspGateways(object):
             return self.esp_fw_notes(str(body.get('fw') or ''), body.get('notes'), by)
         if act == 'fw_settings':
             return self.esp_fw_set_settings(body, by)
+        if act in ('req_send', 'req_ignore'):
+            # (5.62.4) a request a gateway keeps waiting here (install requests from gateways not allowed): Send now runs
+            # what an allowed request runs, Ignore lets it go - an administrator's (ALWAYS_LOCKED /api/esp, its CSRF)
+            return self.esp_req_decide(gwid, act == 'req_send', by)
         if act == 'fw_github':
             return self.esp_fw_github(by)                # (5.60) Get latest from GitHub
         if act == 'fw_source':
@@ -15111,6 +15121,7 @@ class EspGateways(object):
             return self.esp_log(gwid, body.get('lines') or 200)
         raise ValueError('action is one of probe, pair, detect, use, forget_entity, room, tag_rooms, rename, enable, disable, unpair, delete, '
                          'reconnect, address, refind, identify, module, fw_update, fw_cancel, fw_dismiss, fw_rollback, fw_delete, fw_notes, fw_settings, rmode_switch, '
+                         'req_send, req_ignore, '
                          'config_get, config_set, config_bulk, template_save, template_apply, template_import, '
                          'template_export, template_delete, reboot, ntp_sync, factory_reset, password, log, '
                          'radio_mode, radio_mode_read, radio_reset, radio_allow')
@@ -15594,8 +15605,12 @@ class EspGateways(object):
         versions = [dict({'version': fw['version'], 'chip': fw['chip'], 'build': fw.get('build'), 'notes': fw.get('notes') or '',
                           'size': fw['size'], 'sha256': fw['sha256']}, **({'board': fw['board']} if fw['board'] != ESP_FW_BOARD else {}))
                     for fw in self.esp_fw_repo() if fw['chip'] == chip and fw['board'] == board][:20]
+        body = {'versions': versions}
+        ans = self._esp_req_answer_of(row, 'fw')         # (5.62.4) ZIGMon's answer to its install request
+        if ans:
+            body['request_answer'] = ans
         try:
-            self._esp_call(row, 'POST', '/firmware/offer', {'versions': versions})
+            self._esp_call(row, 'POST', '/firmware/offer', body)
         except EspError as e:
             if e.status in (404, 405):
                 rt['fw_api'] = False         # firmware older than 1.0.3: asked again after its next restart
@@ -15647,43 +15662,21 @@ class EspGateways(object):
         rt['fw_state'] = st
         if st['request']:
             self._esp_fw_requested(row, st['request'])
+        else:
+            self._esp_req_gone(row, 'fw')                # (5.62.4) cancelled there: no longer waiting here
         return st
 
     def _esp_fw_requested(self, row, req):
         """(PROTOCOL.md 10.2) Install, pressed on the gateway's own page: honoured only while
-        "Allow install requests from gateways" is on - and said either way."""
+        "Allow install requests from gateways" is on - and said either way: in the events, and (5.62.4) to the gateway
+        (its offer's request_answer); while not allowed it waits here for an administrator's Send now (_esp_req_ask)."""
         key = '%s@%s' % (req.get('version'), req.get('at'))
         rt = self._esp_rt_of(row['id'])
         if (self.esp_row(row['id']) or {}).get('fw_req_seen') == key or rt.get('fw_req_seen') == key:
             return None
         rt['fw_req_seen'] = key
         self._esp_change(row['id'], fw_req_seen=key)
-        name = row.get('name') or row['id']
-        chip, board = self._esp_chip(row), self._esp_board(row)
-        fw = next((f for f in self.esp_fw_repo() if f['version'] == req.get('version') and f['chip'] == chip
-                   and f['board'] == board), None)
-        if not self.esp_fw_settings()['allow_requests']:
-            self.store.add_event('device', 'ESP32 gateway %s asked to install firmware %s from its own page - ignored: '
-                                 'install requests from gateways are not allowed' % (name, req.get('version')), 'info',
-                                 self.esp_device_id(row['id']))
-            log('ESP32 gateway %s asked for firmware %s: ignored (not allowed)' % (name, req.get('version')))
-            return None
-        if fw is None:
-            self.store.add_event('device', 'ESP32 gateway %s asked to install firmware %s from its own page - it is not '
-                                 'in the repository for %s' % (name, req.get('version'), chip or 'its chip'), 'warn',
-                                 self.esp_device_id(row['id']))
-            return None
-        self.store.add_event('device', 'ESP32 gateway %s asked to install firmware %s from its own page - started'
-                             % (name, fw['version']), 'info', self.esp_device_id(row['id']))
-        log('ESP32 gateway %s asked for firmware %s: started' % (name, fw['version']))
-        try:
-            # asked for on the gateway itself, by its administrator: a lower version too
-            return self.esp_fw_start([row['id']], fw['id'], 'the gateway %s itself (asked on its own page)' % name,
-                                     downgrade=True)
-        except ValueError as e:
-            self.store.add_event('device', 'ESP32 gateway %s: firmware %s failed: %s' % (name, fw['version'], e), 'warn',
-                                 self.esp_device_id(row['id']))
-            return None
+        return self._esp_req_ask(row, 'fw', req)
 
     # -- updating (PROTOCOL.md 10.2): one gateway at a time --
     def _esp_fwq(self):
@@ -15916,6 +15909,11 @@ class EspGateways(object):
 
     def _esp_fw_end(self, batch, it, state, error=''):
         it['state'], it['error'], it['ended'] = state, esp_words(error, 200), int(time.time())
+        if batch.get('req_kind') and state in ('failed', 'cancelled', 'skipped'):
+            try:                                         # (5.62.4) the gateway that asked for it told
+                self._esp_req_failed(it['gw'], batch['req_kind'], '%s: %s' % (state, it['error'] or state))
+            except Exception as e:                       # noqa: BLE001
+                log('ESP32 gateway %s: the answer to its request: %s' % (it.get('name'), e), 'debug')
         rt = self._esp_rt_of(it['gw'])
         rt['fw_busy'] = None
         rt['quiet_until'] = time.time() + 60
@@ -16239,8 +16237,11 @@ class EspGateways(object):
                        running_on=rimg_run.get(fw['id']) or [], running_assumed=rimg_assumed.get(fw['id']) or [],
                        origin='github', signed_by=fw.get('signed_by'))
                   for fw in self.esp_rimg_repo()]
+        # (5.62.4) the gateways' install requests waiting for an administrator, the newest first
+        requests = sorted([dict(v, gw=r['id'], name=r.get('name') or r['id']) for r in self.esp_rows()
+                           for v in [self.esp_req_view(r)] if v], key=lambda x: -(x.get('at') or 0))
         return {'repo': repo, 'radio': radio, 'radio_targets': dict(ESP_RADIO_TARGETS), 'radio_names': dict(ESP_RADIO_NAMES),
-                'radio_most': ESP_RADIO_MOST, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(),
+                'radio_most': ESP_RADIO_MOST, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(), 'requests': requests,
                 'github': {'at': gh.get('at'), 'ok': gh.get('ok'), 'error': gh.get('error') or '',
                            'version': gh.get('version'), 'signed_by': gh.get('signed_by'), 'base': gh_base,
                            'radio': gh.get('radio') if isinstance(gh.get('radio'), list) else [],
@@ -16692,6 +16693,10 @@ class EspGateways(object):
             push.update(state='failed', error=esp_words(str(e), 200), at=int(time.time()))
             self.store.add_event('device', 'ESP32 gateway %s: %s %s not sent: %s' % (name, img['product'], img['version'], esp_words(str(e), 160)),
                                  'warn', self.esp_device_id(row['id']))
+            try:                                         # (5.62.4) asked on its page: the gateway told
+                self._esp_req_failed(row['id'], 'rmode', esp_words(str(e), 150))
+            except Exception:                            # noqa: BLE001
+                pass
         try:
             self._esp_rmode_read(row)
         except Exception:                                # noqa: BLE001 - read again by the page
@@ -16811,8 +16816,13 @@ class EspGateways(object):
                    'sha256': r['sha256']}
                   for r in self.esp_rimg_repo() if r['board'] == board and r['target'] == target
                   and (self._esp_rimg_for(row, r['mode'], r['variant']) or {}).get('id') == r['id']][:8]
+        body = {'versions': versions, 'images': images}
+        for kind, key in (('radio', 'request_answer'), ('rmode', 'mode_request_answer')):   # (5.62.4) ZIGMon's answers
+            ans = self._esp_req_answer_of(row, kind)
+            if ans:
+                body[key] = ans
         try:
-            self._esp_call(row, 'POST', '/radio-firmware/offer', {'versions': versions, 'images': images})
+            self._esp_call(row, 'POST', '/radio-firmware/offer', body)
         except EspError as e:
             if e.status in (404, 405):
                 rt['rfw_api'] = False
@@ -16852,9 +16862,13 @@ class EspGateways(object):
         rt['rfw_state'] = st
         if st['request']:
             self._esp_rfw_requested(row, st['request'])
+        else:
+            self._esp_req_gone(row, 'radio')             # (5.62.4) cancelled there: no longer waiting here
         mreq = esp_rmode_request_clean(f.get('mode_request'))   # (5.62.2) a radio mode's image asked on its page
         if mreq:
             self._esp_rmode_requested(row, mreq)
+        else:
+            self._esp_req_gone(row, 'rmode')
         return st
 
     def _esp_rfw_requested(self, row, req):
@@ -16865,57 +16879,225 @@ class EspGateways(object):
             return None
         rt['rfw_req_seen'] = key
         self._esp_change(row['id'], rfw_req_seen=key)
-        name = row.get('name') or row['id']
-        target, board = self._esp_rfw_target(row), self._esp_board(row)
-        fw = next((f for f in self.esp_rfw_repo() if f['version'] == req.get('version') and f['target'] == target
-                   and f['board'] == board), None)
-        dev = self.esp_device_id(row['id'])
-        if not self.esp_fw_settings()['allow_requests']:
-            self.store.add_event('device', 'ESP32 gateway %s asked to install radio firmware %s from its own page - ignored: '
-                                 'install requests from gateways are not allowed' % (name, req.get('version')), 'info', dev)
-            return None
-        if fw is None:
-            self.store.add_event('device', 'ESP32 gateway %s asked to install radio firmware %s from its own page - it is not '
-                                 'in the repository for its radio' % (name, req.get('version')), 'warn', dev)
-            return None
-        self.store.add_event('device', 'ESP32 gateway %s asked to install radio firmware %s from its own page - started'
-                             % (name, fw['version']), 'info', dev)
-        try:
-            return self.esp_fw_start([row['id']], fw['id'], 'the gateway %s itself (asked on its own page)' % name, downgrade=True)
-        except ValueError as e:
-            self.store.add_event('device', 'ESP32 gateway %s: radio firmware %s failed: %s' % (name, fw['version'], e), 'warn', dev)
-            return None
+        return self._esp_req_ask(row, 'radio', req)
 
     def _esp_rmode_requested(self, row, req):
         """(5.62.2, gateway 1.3.2) Install… of a radio mode's image from ZIGMon, pressed on the gateway's EFR32 page (the typed
         REPLACE given there): ZIGMon sends the repository's image of that mode and variant as a switch from the dashboard
-        does (esp_radio_mode, source zigmon) - only when install requests from gateways are allowed, only the image the
-        gateway was offered (the same SHA-256), once per request."""
+        does (esp_radio_mode, source zigmon) - only when install requests from gateways are allowed (else (5.62.4) it waits
+        for an administrator's Send now), only the image the gateway was offered (the same SHA-256), once per request."""
         key = 'rmode:%s:%s:%s@%s' % (req['mode'], req['variant'], req['sha256'][:12], req['at'])
         rt = self._esp_rt_of(row['id'])
         if (self.esp_row(row['id']) or {}).get('rmode_req_seen') == key or rt.get('rmode_req_seen') == key:
             return None
         rt['rmode_req_seen'] = key
         self._esp_change(row['id'], rmode_req_seen=key)
+        return self._esp_req_ask(row, 'rmode', req)
+
+    # -- (5.62.4, esp32 PROTOCOL.md 10.2 / 14.7 / 14.8) an install request from a gateway's own page, answered --
+    # Each request is answered to the gateway in the offer ZIGMon pushes anyway (request_answer / mode_request_answer:
+    # refused with a reason, queued, sending, failed); its page shows it. While install requests from gateways are not
+    # allowed, the gateway's latest request waits here for an administrator (Send now / Ignore on Settings → Devices and
+    # on the gateway's card) for ESP_REQ_PENDING_S, never run without that click.
+    ESP_REQ_PENDING_S = 24 * 3600
+    ESP_REQ_NOT_ALLOWED = ('ZIGMon ignores install requests from gateways - allow them in ZIGMon (Settings \u2192 Devices \u2192 '
+                           'Firmware) or press Send now there')
+
+    def _esp_req_words(self, row, kind, req):
+        """What was asked, in words: "firmware 1.3.2", "ZIGMon radio 1.0.2", "Zigbee router (EmberZNet) 8.0.3.0 (64 children)"."""
+        if kind == 'fw':
+            return 'firmware %s' % req.get('version')
+        if kind == 'radio':
+            return 'radio firmware %s' % req.get('version')
+        img = self._esp_rimg_for(row, req['mode'], req['variant']) or {}
+        label = (img.get('variant_label') or req['variant']) if req['variant'] else ''
+        ver = req.get('version') or img.get('version') or ''
+        return '%s%s%s' % (ESP_RMODE_LABELS.get(req['mode'], req['mode']), ' ' + ver if ver else '', ' (%s)' % label if label else '')
+
+    @staticmethod
+    def _esp_req_answer_body(kind, req, state, code='', reason='', pending=False):
+        """The answer as the gateway reads it (core_reqanswer): the request it names (its "at" and what), the state."""
+        ans = {'at': int(req.get('at') or 0), 'state': state, 'code': code, 'reason': esp_words(reason, 150), 'pending': pending is True}
+        if kind == 'rmode':
+            ans.update(mode=req['mode'], variant=req['variant'])
+        else:
+            ans['version'] = req.get('version')
+        return ans
+
+    def _esp_req_answer(self, row, kind, req, state, code='', reason='', pending=False):
+        """Answer the gateway: kept (the next offers carry it too) and pushed now in its offer - to a gateway whose hello
+        says request_answers only (an older one is left as it was: no traffic for nothing)."""
+        ans = self._esp_req_answer_body(kind, req, state, code, reason, pending)
+        rt = self._esp_rt_of(row['id'])
+        rt['req_answers'] = dict(rt.get('req_answers') or {}, **{kind: ans})
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        if hello.get('request_answers') is True:
+            try:
+                if kind == 'fw':
+                    self._esp_fw_offer(row)
+                else:
+                    self._esp_rfw_offer(row)
+            except Exception as e:                       # noqa: BLE001 - the next offer carries it
+                log('ESP32 gateway %s: the answer to its request: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+        return ans
+
+    def _esp_req_answer_of(self, row, kind):
+        """What an offer carries for this kind: the last answer, else (ZIGMon restarted) the request kept for an administrator."""
+        a = (self._esp_rt_of(row['id']).get('req_answers') or {}).get(kind)
+        if a:
+            return a
+        p = self._esp_req_pending(row)
+        if p and p['kind'] == kind:
+            return self._esp_req_answer_body(kind, p['req'], 'refused', 'not_allowed', self.ESP_REQ_NOT_ALLOWED, True)
+        return None
+
+    def _esp_req_pending(self, row, now=None):
+        """The gateway's latest request kept for an administrator: {kind, req, words, at} - None when none, or 24 hours old."""
+        p = (row or {}).get('req_pending')
+        if not isinstance(p, dict) or p.get('kind') not in ('fw', 'radio', 'rmode') or not isinstance(p.get('req'), dict):
+            return None
+        if (now or time.time()) - (p.get('at') or 0) > self.ESP_REQ_PENDING_S:
+            return None
+        return p
+
+    def _esp_req_gone(self, row, kind):
+        """The gateway no longer asks (cancelled or dismissed on its page, begun, or forgotten there): let go of it here."""
+        p = (self.esp_row(row['id']) or {}).get('req_pending')
+        if isinstance(p, dict) and p.get('kind') == kind:
+            self._esp_change(row['id'], req_pending=None)
+            name = row.get('name') or row['id']
+            self.store.add_event('device', 'ESP32 gateway %s no longer asks for %s (cancelled on its own page)' % (name, p.get('words')),
+                                 'info', self.esp_device_id(row['id']))
+            self.bump()
+
+    def _esp_req_ask(self, row, kind, req):
+        """A new request from the gateway's page: run when allowed, else kept for an administrator - said either way."""
+        name = row.get('name') or row['id']
+        words = self._esp_req_words(row, kind, req)
+        dev = self.esp_device_id(row['id'])
+        what = {'fw': 'install firmware %s' % req.get('version'), 'radio': 'install radio firmware %s' % req.get('version')}.get(kind)
+        if not self.esp_fw_settings()['allow_requests']:
+            # never run without an administrator: kept (the latest per gateway), the gateway told
+            self._esp_change(row['id'], req_pending={'kind': kind, 'req': dict(req), 'words': words, 'at': int(time.time())})
+            self.store.add_event('device', 'ESP32 gateway %s asked %s from its own page - ignored: install requests from gateways are '
+                                 'not allowed; it waits for an administrator for 24 hours (Send now under Settings \u2192 Devices '
+                                 '\u2192 Firmware)' % (name, ('to ' + what) if what else 'for ' + words), 'info', dev)
+            log('ESP32 gateway %s asked for %s: kept for an administrator (install requests from gateways are not allowed)' % (name, words))
+            self._esp_req_answer(row, kind, req, 'refused', 'not_allowed', self.ESP_REQ_NOT_ALLOWED, pending=True)
+            self.bump()
+            return None
+        return self._esp_req_run(row, kind, req, 'the gateway %s itself (asked on its own page)' % name)
+
+    def _esp_req_run(self, row, kind, req, origin):
+        """What an allowed request runs - also an administrator's Send now: the repository's image for its board (for a
+        radio mode's image the same SHA-256 the gateway was offered), started as a dashboard's would be; the gateway told."""
         name = row.get('name') or row['id']
         dev = self.esp_device_id(row['id'])
-        words = '%s%s' % (ESP_RMODE_LABELS.get(req['mode'], req['mode']), ' (%s)' % req['variant'] if req['variant'] else '')
-        if not self.esp_fw_settings()['allow_requests']:
-            self.store.add_event('device', 'ESP32 gateway %s asked for %s from its own page - ignored: install requests from gateways '
-                                 'are not allowed' % (name, words), 'info', dev)
+        words = self._esp_req_words(row, kind, req)
+        what = {'fw': 'install firmware %s' % req.get('version'), 'radio': 'install radio firmware %s' % req.get('version')}.get(kind)
+        said = 'ESP32 gateway %s asked %s from its own page' % (name, ('to ' + what) if what else 'for ' + words)
+        if kind == 'rmode':
+            img = self._esp_rimg_for(row, req['mode'], req['variant'])
+            if img is None or (req['sha256'] and img['sha256'] != req['sha256']):
+                why = 'not in the repository for its board' if img is None else 'the repository holds another image of it now'
+                self.store.add_event('device', '%s - %s' % (said, why), 'warn', dev)
+                self._esp_req_answer(row, kind, req, 'refused', 'not_in_repository' if img is None else 'another_image',
+                                     ('ZIGMon\'s repository has no image of %s for this board' if img is None else
+                                      'ZIGMon\'s repository holds another image of %s now - ask again from the list as it is now') % words)
+                return None
+            self.store.add_event('device', 'ESP32 gateway %s asked for %s from its own page - sent' % (name, words), 'info', dev)
+            try:
+                out = self.esp_radio_mode(row['id'], req['mode'], 'zigmon', 'REPLACE', by=origin, variant=req['variant'])
+            except (ValueError, EspError) as e:
+                why = getattr(e, 'words', None) or str(e)
+                self.store.add_event('device', 'ESP32 gateway %s: %s not sent: %s' % (name, words, why), 'warn', dev)
+                busy = getattr(e, 'status', None) == 409
+                self._esp_req_answer(row, kind, req, 'refused' if busy else 'failed', 'busy' if busy else 'error', why)
+                return None
+            self._esp_req_answer(row, kind, req, 'sending')
+            return out
+        if kind == 'fw':
+            chip, board = self._esp_chip(row), self._esp_board(row)
+            fw = next((f for f in self.esp_fw_repo() if f['version'] == req.get('version') and f['chip'] == chip
+                       and f['board'] == board), None)
+            missing = 'it is not in the repository for %s' % (chip or 'its chip')
+        else:
+            target, board = self._esp_rfw_target(row), self._esp_board(row)
+            fw = next((f for f in self.esp_rfw_repo() if f['version'] == req.get('version') and f['target'] == target
+                       and f['board'] == board), None)
+            missing = 'it is not in the repository for its radio'
+        if fw is None:
+            self.store.add_event('device', '%s - %s' % (said, missing), 'warn', dev)
+            self._esp_req_answer(row, kind, req, 'refused', 'not_in_repository',
+                                 'ZIGMon\'s repository has no %s for this board' % words)
             return None
-        img = self._esp_rimg_for(row, req['mode'], req['variant'])
-        if img is None or (req['sha256'] and img['sha256'] != req['sha256']):
-            self.store.add_event('device', 'ESP32 gateway %s asked for %s from its own page - %s' % (
-                name, words, 'not in the repository for its board' if img is None else 'the repository holds another image of it now'), 'warn', dev)
-            return None
-        self.store.add_event('device', 'ESP32 gateway %s asked for %s %s from its own page - sent' % (name, words, img['version']), 'info', dev)
+        self.store.add_event('device', '%s - started' % said, 'info', dev)
+        log('ESP32 gateway %s asked for %s: started' % (name, words))
+        queued = self.esp_fw_busy()                      # one gateway at a time: after the update going on
         try:
-            return self.esp_radio_mode(row['id'], req['mode'], 'zigmon', 'REPLACE', by='the gateway %s itself (asked on its own page)' % name,
-                                       variant=req['variant'])
-        except (ValueError, EspError) as e:
-            self.store.add_event('device', 'ESP32 gateway %s: %s not sent: %s' % (name, words, getattr(e, 'words', None) or e), 'warn', dev)
+            # asked for on the gateway itself, by its administrator: a lower version too
+            out = self.esp_fw_start([row['id']], fw['id'], origin, downgrade=True)
+        except ValueError as e:
+            self.store.add_event('device', 'ESP32 gateway %s: %s failed: %s' % (name, words, e), 'warn', dev)
+            busy = getattr(e, 'status', None) == 409
+            self._esp_req_answer(row, kind, req, 'refused' if busy else 'failed', 'busy' if busy else 'error', str(e))
             return None
+        b = next((x for x in self._esp_fwq()['batches'] if x['id'] == ((out or {}).get('batch') or {}).get('id')), None)
+        if b is not None:
+            b['req_kind'] = kind                         # a failure before it reaches the gateway: said to it (_esp_fw_end)
+        self._esp_req_answer(row, kind, req, 'queued' if queued else 'sending')
+        return out
+
+    def _esp_req_failed(self, gwid, kind, why):
+        """What ZIGMon accepted did not reach the gateway (its batch failed or was cancelled first): the gateway told."""
+        row = self.esp_row(gwid)
+        a = (self._esp_rt_of(gwid).get('req_answers') or {}).get(kind) if row else None
+        if a and a.get('state') in ('queued', 'sending'):
+            req = {'at': a['at'], 'version': a.get('version'), 'mode': a.get('mode'), 'variant': a.get('variant')}
+            self._esp_req_answer(row, kind, req, 'failed', 'error', why or 'it did not reach the gateway')
+
+    def esp_req_view(self, row):
+        """The request kept for an administrator, for the pages: None, or what, when, until when."""
+        p = self._esp_req_pending(row)
+        if not p:
+            return None
+        return {'kind': p['kind'], 'words': esp_words(p.get('words'), 120), 'at': p.get('at'),
+                'until': (p.get('at') or 0) + self.ESP_REQ_PENDING_S}
+
+    def esp_req_decide(self, gwid, send, by=''):
+        """(5.62.4) An administrator's Send now (send) or Ignore of the request a gateway keeps waiting here. Send now runs
+        exactly what an allowed request runs (_esp_req_run); Ignore lets it go. The gateway is told either way."""
+        row = self.esp_row(gwid) if ESP_ID_RE.match(str(gwid or '')) else None
+        if row is None:
+            raise ValueError('no such gateway')
+        name = row.get('name') or gwid
+        p = self._esp_req_pending(row)
+        if p is None:
+            self._esp_change(gwid, req_pending=None)
+            raise EspRefusal('%s asks for nothing now (cancelled on its page, sent, or older than 24 hours)' % name, 409)
+        self._esp_change(gwid, req_pending=None)
+        kind, req = p['kind'], p['req']
+        if kind == 'rmode':
+            req = esp_rmode_request_clean(req)
+            if req is None:
+                raise ValueError('the request is not valid')
+        dev = self.esp_device_id(gwid)
+        if not send:
+            self.store.add_event('device', 'ESP32 gateway %s: its request for %s ignored by %s' % (name, p.get('words'), by or 'an administrator'),
+                                 'info', dev)
+            self._esp_req_answer(row, kind, req, 'refused', 'ignored', 'An administrator ignored the request in ZIGMon')
+            self.bump()
+            return {'ok': True, 'message': 'the request of %s for %s ignored' % (name, p.get('words'))}
+        self.store.add_event('device', 'ESP32 gateway %s: its request for %s sent by %s (Send now)' % (name, p.get('words'), by or 'an administrator'),
+                             'info', dev)
+        out = self._esp_req_run(row, kind, req, '%s, approving the request of the gateway %s' % (by or 'an administrator', name))
+        ans = (self._esp_rt_of(gwid).get('req_answers') or {}).get(kind) or {}
+        self.bump()
+        if ans.get('state') not in ('queued', 'sending'):
+            raise EspRefusal('%s not sent: %s' % (p.get('words'), ans.get('reason') or 'refused'), 409)
+        res = dict(out) if isinstance(out, dict) else {'ok': True}
+        res.update(ok=True, message='%s %s to %s' % ('ZIGMon sends' if ans['state'] == 'sending' else 'Queued:', p.get('words'), name))
+        return res
 
     def _esp_rmode_request_event(self, row, one):
         try:

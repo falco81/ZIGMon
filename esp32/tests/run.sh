@@ -228,6 +228,11 @@ echo
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_known.cpp" "$sketch/ble_known.cpp" -o "$out/known"
 "$out/known"
+# (1.3.3, PROTOCOL.md 10.2 / 14.7 / 14.8) ZIGMon's answer to an install request asked on the gateway's page: the banner's
+# states (waiting, not answered, refused with its reason, waiting for an administrator, queued, sending, failed)
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_reqanswer.cpp" "$sketch/core_reqanswer.cpp" -o "$out/reqanswer"
+"$out/reqanswer"
 # (PROTOCOL.md 19) the BLE HID remote: the report map (a small descriptor parser), the keys and their usages, the
 # reports, text on a US layout, the hosts (3, forget, the preferred one, NimBLE's bonds), the BLE role scheduling
 echo

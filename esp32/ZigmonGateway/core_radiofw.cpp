@@ -15,6 +15,7 @@
 #include "core_json.h"
 #include "core_log.h"
 #include "core_mem.h"
+#include "core_reqanswer.h"
 #include "core_otalogic.h"
 #include "core_sys.h"
 #include "core_util.h"
@@ -72,9 +73,12 @@ size_t g_mOfferN = 0;
 bool g_mreq = false;
 char g_mreqMode[16] = {0}, g_mreqVariant[24] = {0}, g_mreqSha[65] = {0}, g_mreqVersion[24] = {0};
 uint32_t g_mreqAt = 0, g_mreqMono = 0;
+char g_mreqLabel[32] = {0};   // the variant in words ("64 children"), as the offer said it
 bool g_req = false;
 char g_reqVersion[12] = {0};
 uint32_t g_reqAt = 0, g_reqMono = 0;
+// ZIGMon's answers to them (its offer's "request_answer" / "mode_request_answer", core_reqanswer.h)
+reqans::Answer g_reqAns, g_mreqAns;
 // the image ZIGMon sends
 uint8_t* g_buf = nullptr;
 uint32_t g_size = 0, g_got = 0, g_lastMono = 0;
@@ -418,8 +422,10 @@ int requestMode(const char* mode, const char* variant, const char* confirm, Stri
     copyStr(g_mreqVariant, sizeof g_mreqVariant, hit->variant);
     copyStr(g_mreqSha, sizeof g_mreqSha, hit->sha);
     copyStr(g_mreqVersion, sizeof g_mreqVersion, hit->version);
+    copyStr(g_mreqLabel, sizeof g_mreqLabel, hit->label);
     g_mreqAt = clockSet() ? nowUnix() : 0;
     g_mreqMono = monoS();
+    g_mreqAns = reqans::Answer();
     snprintf(js, sizeof js, "{\"mode\":\"%s\",\"variant\":\"%s\",\"version\":\"%s\",\"sha256\":\"%s\",\"at\":%lu,\"by\":\"web\"}",
              g_mreqMode, g_mreqVariant, g_mreqVersion, g_mreqSha, (unsigned long)g_mreqAt);
     LOGI(TAG, "%s %s%s%s from ZIGMon requested from the web UI: waiting for ZIGMon", hit->product, hit->version, *variant ? " " : "", variant);
@@ -442,11 +448,68 @@ int request(const char* version, String& err) {
     copyStr(g_reqVersion, sizeof g_reqVersion, hit->version);
     g_reqAt = clockSet() ? nowUnix() : 0;
     g_reqMono = monoS();
+    g_reqAns = reqans::Answer();
     snprintf(js, sizeof js, "{\"version\":\"%s\",\"at\":%lu,\"by\":\"web\"}", g_reqVersion, (unsigned long)g_reqAt);
     LOGI(TAG, "install of ZIGMon radio %s requested from the web UI: waiting for ZIGMon", g_reqVersion);
   }
   events::emitGateway("radio_fw_request", js);
   return 0;
+}
+
+// (1.3.3) Ask again: the request standing (its typed confirm given when it was made) asked once more, as a new one ZIGMon
+// tells from the last (a later "at"); ZIGMon's answer to the last one forgotten.
+int askAgain(bool mode, String& err) {
+  char js[220];
+  const char* what = mode ? "radio_mode_request" : "radio_fw_request";
+  {
+    Lock l;
+    if (!config::paired()) { err = "not paired with ZIGMon"; return 409; }
+    if (mode ? !g_mreq : !g_req) { err = "nothing is asked of ZIGMon now"; return 409; }
+    if (g_buf) { err = "not now: ZIGMon is sending an image"; return 409; }
+    uint32_t& at = mode ? g_mreqAt : g_reqAt;
+    uint32_t now = clockSet() ? nowUnix() : 0;
+    at = now > at ? now : at + 1;
+    (mode ? g_mreqMono : g_reqMono) = monoS();
+    (mode ? g_mreqAns : g_reqAns) = reqans::Answer();
+    if (mode)
+      snprintf(js, sizeof js, "{\"mode\":\"%s\",\"variant\":\"%s\",\"version\":\"%s\",\"sha256\":\"%s\",\"at\":%lu,\"by\":\"web\"}",
+               g_mreqMode, g_mreqVariant, g_mreqVersion, g_mreqSha, (unsigned long)at);
+    else
+      snprintf(js, sizeof js, "{\"version\":\"%s\",\"at\":%lu,\"by\":\"web\"}", g_reqVersion, (unsigned long)at);
+    LOGI(TAG, "a request asked of ZIGMon again from the web UI");
+  }
+  events::emitGateway(what, js);
+  return 0;
+}
+
+// (1.3.3) A request cancelled (or dismissed) on the page: ZIGMon is told by an event without a request, so it reads
+// GET /radio-firmware and lets go of one it keeps for an administrator (an older ZIGMon just reads it).
+void cancel(bool alsoVersion) {
+  bool had = false;
+  {
+    Lock l;
+    had = g_mreq || (alsoVersion && g_req);
+    g_mreq = false;
+    if (alsoVersion) g_req = false;
+  }
+  if (had) events::emitGateway("radio_fw_request", "{}");
+}
+
+// (1.3.3) ZIGMon's answers in its offer: kept only for the request each names (core_reqanswer.h). Under the lock.
+void takeAnswers(JsonObjectConst in) {
+  char what[48];
+  if (g_req) {
+    reqans::whatOf(what, sizeof what, g_reqVersion);
+    if (reqans::fromJson(&g_reqAns, in["request_answer"].as<JsonObjectConst>(), g_reqAt, what))
+      LOGI(TAG, "ZIGMon answers the install request of %s: %s%s%s", g_reqVersion, reqans::stateName(g_reqAns.state),
+           g_reqAns.code[0] ? " - " : "", g_reqAns.code);
+  }
+  if (g_mreq) {
+    reqans::whatOf(what, sizeof what, g_mreqMode, g_mreqVariant);
+    if (reqans::fromJson(&g_mreqAns, in["mode_request_answer"].as<JsonObjectConst>(), g_mreqAt, what))
+      LOGI(TAG, "ZIGMon answers the request of %s %s: %s%s%s", g_mreqMode, g_mreqVersion, reqans::stateName(g_mreqAns.state),
+           g_mreqAns.code[0] ? " - " : "", g_mreqAns.code);
+  }
 }
 
 }  // namespace
@@ -459,8 +522,9 @@ void loop() {
     said(false, "the upload from ZIGMon stopped: abandoned");
     LOGW(TAG, "the radio image from ZIGMon stopped coming: abandoned");
   }
-  if (g_req && now - g_reqMono > REQUEST_S) g_req = false;
-  if (g_mreq && now - g_mreqMono > REQUEST_S) g_mreq = false;
+  // (1.3.3) one ZIGMon keeps for an administrator's "Send now" waits up to 24 h (reqans::KEEP_PENDING_S)
+  if (g_req && now - g_reqMono > reqans::keepFor(g_reqAns, REQUEST_S)) g_req = false;
+  if (g_mreq && now - g_mreqMono > reqans::keepFor(g_mreqAns, REQUEST_S)) g_mreq = false;
 }
 
 void status(JsonObject o, bool withGithub) {
@@ -547,6 +611,7 @@ void status(JsonObject o, bool withGithub) {
     r["version"] = g_reqVersion;
     r["at"] = g_reqAt;
     r["by"] = "web";
+    reqans::toJson(r, g_reqAns, monoS() - g_reqMono);   // (1.3.3) ZIGMon's answer, or how long it has not answered
   } else {
     o["request"] = nullptr;
   }
@@ -569,10 +634,12 @@ void status(JsonObject o, bool withGithub) {
     JsonObject r = o["mode_request"].to<JsonObject>();
     r["mode"] = g_mreqMode;
     r["variant"] = g_mreqVariant;
+    if (g_mreqVariant[0]) r["variant_label"] = g_mreqLabel;   // (1.3.3) "64 children", not the id
     r["version"] = g_mreqVersion;
     r["sha256"] = g_mreqSha;
     r["at"] = g_mreqAt;
     r["by"] = "web";
+    reqans::toJson(r, g_mreqAns, monoS() - g_mreqMono);
   } else {
     o["mode_request"] = nullptr;
   }
@@ -616,6 +683,10 @@ bool zigmonRoute(const char* sub, bool post, JsonObjectConst in, https::Response
     size_t kept = 0, keptImages = 0;
     int st = setOffer(in["versions"].as<JsonArrayConst>(), err, &kept, in["images"].as<JsonArrayConst>(), &keptImages);
     if (st) { https::error(r, st, err.c_str()); return true; }
+    {
+      Lock l;
+      takeAnswers(in);   // (1.3.3) ZIGMon's answers to the requests asked on the page
+    }
     JsonDocument d(jsonAlloc());
     d["ok"] = true;
     d["kept"] = kept;
@@ -664,10 +735,12 @@ int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, Strin
   if (!post) { err = "POST"; return 405; }
   int st = 0;
   if (!strcmp(nm, "fw_request")) st = request(in["version"] | "", err);
-  else if (!strcmp(nm, "fw_request_cancel")) { Lock l; g_req = false; g_mreq = false; }
+  else if (!strcmp(nm, "fw_request_cancel")) cancel(true);
+  else if (!strcmp(nm, "fw_request_again")) st = askAgain(false, err);   // (1.3.3)
   // (1.3.2) a radio mode's image from ZIGMon: {mode, variant?, confirm}
   else if (!strcmp(nm, "fw_mode_request")) st = requestMode(in["mode"] | "", in["variant"] | "", in["confirm"] | "", err);
-  else if (!strcmp(nm, "fw_mode_request_cancel")) { Lock l; g_mreq = false; }
+  else if (!strcmp(nm, "fw_mode_request_cancel")) cancel(false);
+  else if (!strcmp(nm, "fw_mode_request_again")) st = askAgain(true, err);   // (1.3.3)
   else if (!strcmp(nm, "fw_github_check")) st = ghupdate::startRadio(false, false, "the web UI", err);
   else if (!strcmp(nm, "fw_github_install")) {
     JsonVariantConst dg = in["downgrade"];

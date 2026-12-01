@@ -327,6 +327,47 @@
   }
   function badge(text, kind) { return h('span.badge.' + (kind || 'plain'), text); }
   function banner(kind, ic, ...kids) { return h('div.banner.' + kind, icon(ic), h('div', kids)); }
+  // (1.3.3) an install asked of ZIGMon on this page, and ZIGMon's answer to it (the request's "view" and "answer",
+  // PROTOCOL.md 10.2): waiting, not answered in 2 minutes (an older ZIGMon, or offline), refused with its reason (waiting
+  // for an administrator there when ZIGMon does not allow install requests from gateways), queued, sending, failed - each
+  // with what can be done here. o: { again(btn), cancel(btn), help } (help: the words while it waits).
+  const REQ_HELP = 'ZIGMon (Settings \u2192 Devices \u2192 Firmware)';
+  function reqBanner(rq, title, o) {
+    const v = rq.view || 'waiting', a = rq.answer || {};
+    const asked = rq.at ? h('span.dim', ' (asked ' + ago(rq.at) + ')') : null;
+    const again = () => h('button.small', { 'data-act': 'again', onclick: (e) => o.again(e.currentTarget) }, icon('refresh'), 'Ask again');
+    const stop = (w) => h('button.small', { 'data-act': 'cancel', onclick: (e) => o.cancel(e.currentTarget) }, w);
+    const acts = (...b) => h('div.fw-req-acts', b);
+    let kind = 'info', ic = 'clock', head, help = null, btns = null;
+    if (v === 'no_answer') {
+      [kind, ic] = ['warn', 'alert'];
+      head = [h('b', title + ' asked'), ' · ZIGMon has not answered'];
+      help = 'ZIGMon has not answered \u2014 it may be older than 5.62.4 or offline. Ask again once it is up, or install the image another way.';
+      btns = acts(again(), stop('Cancel'));
+    } else if (v === 'awaiting_admin') {
+      [kind, ic] = ['warn', 'lock'];
+      head = [h('b', 'ZIGMon ignores install requests from gateways'), ' · ' + title + ' not sent'];
+      help = ['Allow them in ' + REQ_HELP + ' or press ', h('b', 'Send now'), ' there \u2014 ZIGMon keeps this request for an administrator for 24 hours.'];
+      btns = acts(again(), stop('Dismiss'));
+    } else if (v === 'refused' || v === 'failed') {
+      [kind, ic] = [v === 'failed' ? 'crit' : 'warn', v === 'failed' ? 'alert' : 'x'];
+      head = [h('b', (v === 'failed' ? 'ZIGMon could not send ' : 'ZIGMon did not send ') + title)];
+      help = a.reason || (a.code === 'ignored' ? 'An administrator ignored the request in ZIGMon.' : 'ZIGMon gave no reason.');
+      btns = acts(again(), stop('Dismiss'));
+    } else if (v === 'queued') {
+      head = [h('b', title), ' · queued in ZIGMon'];
+      help = 'ZIGMon sends it as soon as the update it is running now is done; the progress shows here.';
+    } else if (v === 'sending') {
+      head = [h('b', 'ZIGMon is sending it\u2026'), ' ' + title];
+      help = 'The progress shows here as soon as the first bytes arrive.';
+    } else {
+      head = [h('b', title + ' asked'), ' · waiting for ZIGMon to send it'];
+      help = o.help;
+      btns = stop('Cancel');
+    }
+    return h('div.banner.fw-req.' + kind, { 'data-view': v }, v === 'sending' ? h('span.spin.fw-req-spin') : icon(ic),
+      h('div', head, asked, help ? h('div.help', help) : null), btns);
+  }
   function section(title, ...right) { return h('div.section', h('h3', title), h('div.grow'), right); }
   // (1.0.2) A card's actions: pinned to its foot, the primary one bottom-right.
   function foot(...kids) { return h('div.card-foot', kids); }
@@ -1896,9 +1937,10 @@
     const check = h('button.small', { onclick: () => withBusy(check, async () => { await render(); toast(mine.length ? mine.length + ' version' + (mine.length === 1 ? '' : 's') + ' offered by ZIGMon' : 'ZIGMon offers nothing yet', 'ok'); }) }, icon('refresh'), 'Check for updates');
     page.appendChild(section('Updates from ZIGMon', check));
     if (f.request) {
-      const cancel = h('button.small', { onclick: () => withBusy(cancel, async () => { await api('/fw/request/cancel', {}); render(); }) }, 'Cancel');
-      page.appendChild(h('div.banner.info.fw-req', icon('clock'), h('div', h('b', 'Install of ' + f.request.version + ' asked'), ' · waiting for ZIGMon to send it',
-        f.request.at ? h('span.dim', ' (asked ' + ago(f.request.at) + ')') : null, h('div.help', 'ZIGMon installs it if it allows install requests from gateways (Settings › Devices › ESP32 gateways); you can follow it here.')), cancel));
+      page.appendChild(reqBanner(f.request, 'Install of ' + f.request.version, {
+        help: 'ZIGMon installs it if it allows install requests from gateways (Settings › Devices › ESP32 gateways); you can follow it here.',
+        again: (b) => withBusy(b, async () => { await api('/fw/request/again', {}); toast('Asked ZIGMon again', 'ok'); render(); }),
+        cancel: (b) => withBusy(b, async () => { await api('/fw/request/cancel', {}); render(); }) }));
     }
     if (!mine.length) {
       page.appendChild(h('div.empty', icon('cloud'), h('div', 'ZIGMon has not offered any version yet.'),
@@ -4982,7 +5024,7 @@
         const what = vp ? ': ' + vp.product + ' ' + vp.version + (vp.variant ? ' (' + (vp.variant_label || vp.variant) + ')' : '') + (vp.file ? ', ' + vp.file : '') + '.' : '.';
         setText(help, src === 'github' ? 'The gateway fetches the image pinned in the signed release (Updates from GitHub must be on), checks its size and SHA-256, then installs it' + (pins.length > 1 ? what : '.')
           : src === 'zigmon' ? 'ZIGMon sends the image from its repository (fetched from the signed release, checked there); the gateway checks its SHA-256 and kind, then installs it' + what +
-            ' ZIGMon does so if it allows install requests from gateways.'
+            ' ZIGMon does so if it allows install requests from gateways; otherwise it says so here, and an administrator can send it from ZIGMon (Send now).'
           : src === 'none' ? 'Nothing is written: the gateway only looks for ' + m.product + ' (for an image installed with other tools).'
           : src === 'builtin' ? 'ZIGMon radio, built into this gateway firmware.' : 'Its kind is checked (a Zigbee image for the Zigbee modes, a Thread image for the RCP).');
       };
@@ -5229,21 +5271,27 @@
     const ui = ctx.efrUi, { third, ours, rv, b, busy } = o;
     const focusIn = (el) => isBusy(el) || el.contains(document.activeElement);
     // (1.3.2) a radio mode's image asked of ZIGMon too (fw.mode_request)
-    const rq = fw.request, mrq = fw.mode_request, rsig = (rq ? rq.version + '@' + rq.at : '') + (mrq ? '|' + mrq.mode + ':' + mrq.variant + '@' + mrq.at : '');
+    // (1.3.3) with ZIGMon's answer to each (its view, state and reason)
+    const rqs = (r) => r ? '@' + r.at + '~' + (r.view || '') + '~' + JSON.stringify(r.answer || null) : '';
+    const rq = fw.request, mrq = fw.mode_request, rsig = (rq ? rq.version + rqs(rq) : '') + (mrq ? '|' + mrq.mode + ':' + mrq.variant + rqs(mrq) : '');
     if (ui.reqSig !== rsig && !focusIn(ui.req)) {
       ui.reqSig = rsig;
       clear(ui.req);
       if (rq) {
-        const cancel = h('button.small', { onclick: (e) => efrFwPost(ctx, 'fw_request_cancel', {}, e.currentTarget, 'Request cancelled') }, 'Cancel');
-        add(ui.req, h('div.banner.info.fw-req', icon('clock'), h('div', h('b', 'Install of ' + rq.version + ' asked'), ' · waiting for ZIGMon to send it',
-          rq.at ? h('span.dim', ' (asked ' + ago(rq.at) + ')') : null, h('div.help', 'ZIGMon installs it if it allows install requests from gateways.')), cancel));
+        add(ui.req, reqBanner(rq, 'Install of ZIGMon radio ' + rq.version, {
+          help: 'ZIGMon installs it if it allows install requests from gateways.',
+          again: (b) => efrFwPost(ctx, 'fw_request_again', {}, b, 'Asked ZIGMon again'),
+          cancel: (b) => efrFwPost(ctx, 'fw_request_cancel', {}, b, 'Request cancelled') }));
       }
       if (mrq) {
         const mm = (md.modes || []).find((x) => x.id === mrq.mode) || {};
-        const cancel = h('button.small', { onclick: (e) => efrFwPost(ctx, 'fw_mode_request_cancel', {}, e.currentTarget, 'Request cancelled') }, 'Cancel');
-        add(ui.req, h('div.banner.info.fw-req', icon('clock'), h('div', h('b', (mm.label || mrq.mode) + ' ' + (mrq.version || '') + (mrq.variant ? ' (' + mrq.variant + ')' : '') + ' asked'),
-          ' · waiting for ZIGMon to send it', mrq.at ? h('span.dim', ' (asked ' + ago(mrq.at) + ')') : null,
-          h('div.help', 'ZIGMon sends it if it allows install requests from gateways; the gateway checks its SHA-256 and switches the radio.')), cancel));
+        // (1.3.3) the build in words ("64 children"), as the offer names it - never its id
+        const im = efrZigImgs.find((x) => x.mode === mrq.mode && (x.variant || '') === (mrq.variant || '')) || {};
+        const vw = mrq.variant ? mrq.variant_label || im.variant_label || mrq.variant : '';
+        add(ui.req, reqBanner(mrq, (mm.label || mrq.mode) + ' ' + (mrq.version || '') + (vw ? ' (' + vw + ')' : ''), {
+          help: 'ZIGMon sends it if it allows install requests from gateways; the gateway checks its SHA-256 and switches the radio.',
+          again: (b) => efrFwPost(ctx, 'fw_mode_request_again', {}, b, 'Asked ZIGMon again'),
+          cancel: (b) => efrFwPost(ctx, 'fw_mode_request_cancel', {}, b, 'Request cancelled') }));
       }
     }
     const offers = (fw.offer || []).filter((x) => !x.board || x.board === fw.board).sort((x, y) => vcmp(y.version, x.version));

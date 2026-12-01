@@ -132,12 +132,12 @@ class Efr:
                 'offer': [{'version': '1.0.2', 'target': 'efr32mg26', 'board': 'slzb-06mg26u', 'size': 84400, 'notes': 'Faster BLE hopping',
                            'sha256': 'ab' * 32}, {'version': '1.0.0', 'target': 'efr32mg26', 'board': 'slzb-06mg26u', 'size': 81924,
                                                   'sha256': '87b505bf5e63f392dd414ffc1447390a45438d3a3eaef62097b7dca9f0998efd'}],
-                'request': getattr(self, 'request', None),
+                'request': webmock_efr32modes.req_view(getattr(self, 'request', None)),
                 **({'offer': [{'version': '1.0.2', 'target': 'efr32mg26', 'board': 'slzb-06mg26u', 'size': 84400, 'notes': 'Faster BLE hopping',
                                'sha256': 'ab' * 32},
                               {'version': '1.0.1', 'target': 'efr32mg26', 'board': 'slzb-06mg26u', 'size': 84368,
                                'sha256': 'FD0155D212CF539F6661743EC59A2215A2775E7748C1CD598E58D9E4F5E3BE27'}]} if self.mode == 'efr32-dupoffer' else {}),
-                'offer_images': self.rm.zig_images(), 'mode_request': self.rm.mode_request,   # (1.3.2)
+                'offer_images': self.rm.zig_images(), 'mode_request': webmock_efr32modes.req_view(self.rm.mode_request),   # (1.3.2)
                 'github': {**webmock_efr32modes.gh_source(), 'available': True,
                            'state': 'idle', 'busy': False, 'target': 'efr32mg26', 'board': 'slzb-06mg26u',
                            'latest': {'release': '1.3.0', 'for_this_board': True, 'version': '1.0.1', 'size': 84368,
@@ -270,13 +270,21 @@ class Efr:
             webmock_efr32modes.CHECKS.append(webmock_efr32modes.gh_source()['url'])
             self.gh_at = time.time()
             return 202, dict(self.fw(), ok=True)
-        if p in ('/m/efr32radio/x/fw_mode_request', '/m/efr32radio/x/fw_mode_request_cancel'):   # (1.3.2)
-            st = self.rm.mode_request_post(body or {}, p.endswith('_cancel'))
+        if p in ('/m/efr32radio/x/fw_mode_request', '/m/efr32radio/x/fw_mode_request_cancel', '/m/efr32radio/x/fw_mode_request_again'):   # (1.3.2)
+            st = self.rm.mode_request_post(body or {}, p.endswith('_cancel'), p.endswith('_again'))
             if st != 200:
-                return st, {'ok': False, 'error': {400: 'confirm: type REPLACE', 404: 'ZIGMon does not offer that radio mode\'s image for this board'}[st]}
+                return st, {'ok': False, 'error': {400: 'confirm: type REPLACE', 404: 'ZIGMon does not offer that radio mode\'s image for this board',
+                                                   409: 'nothing is asked of ZIGMon now'}[st]}
             return 200, dict(self.fw(), ok=True)
         if p in ('/m/efr32radio/x/fw_request', '/m/efr32radio/x/fw_request_cancel'):
-            self.request = {'version': body.get('version'), 'at': int(time.time()), 'by': 'web'} if p.endswith('fw_request') else None
+            self.request = {'version': body.get('version'), 'at': int(time.time()), 'by': 'web', '_mono': time.time()} if p.endswith('fw_request') else None
+            if p.endswith('_cancel'):
+                self.rm.mode_request = None
+            return 200, dict(self.fw(), ok=True)
+        if p == '/m/efr32radio/x/fw_request_again':   # (1.3.3)
+            if not getattr(self, 'request', None):
+                return 409, {'ok': False, 'error': 'nothing is asked of ZIGMon now'}
+            self.request.update(at=max(int(time.time()), self.request['at'] + 1), _mono=time.time(), _answer=None)
             return 200, dict(self.fw(), ok=True)
         if p in ('/m/efr32radio/x/link_test', '/m/efr32radio/x/self_test'):
             self.tested = True
