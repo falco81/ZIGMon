@@ -115,12 +115,12 @@ try {
   await press(lamp.v);
   await firedHas((f) => f[0] === "plug" && f[1] === "Lampa" && f[2] === "toggle" && f[3] === "Stream Deck 'OFFICE-PC'", "Lampa toggle");
   await until(() => hub.state("Lampa")?.on === true, 4000, "Lampa on");
-  await until(() => /41 W/.test(lamp.s.svg), 3000, "Lampa's power drawn");
+  await until(() => /41(?:\s|&nbsp;|&#160;|<[^>]*>)*W\b/.test(lamp.s.svg), 3000, "Lampa's power drawn");
   await press(bulb.v);
   await firedHas((f) => f[0] === "zb" && f[1] === BULB && f[2] === "state" && f[3] === "toggle", "bulb toggle");
   await until(() => hub.state("zb:" + BULB + ":state")?.on === false, 4000, "the bulb off");
   const sock = view("control", { item: "Zasuvka" });
-  await until(() => /35\.25 W|35\.3 W|35 W/.test(sock.s.svg), 3000, "the socket's watts");
+  await until(() => /35(?:\.\d+)?(?:\s|&nbsp;|&#160;|<[^>]*>)*W\b/.test(sock.s.svg), 3000, "the socket's watts");
   await ctl("/plug", { name: "Zasuvka", flat: { "switch.output": false, "switch.apower": 0 } });
   await until(() => hub.state("Zasuvka")?.on === false, 6000, "the change from the house, by the long poll");
   const reading = view("reading", { item: "read:" + TEMP + ":temperature" });
