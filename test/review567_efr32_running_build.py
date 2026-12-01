@@ -74,7 +74,8 @@ ghu = (GW / 'core_ghupdate.cpp').read_text()
 rfw = (GW / 'core_radiofw.cpp').read_text()
 ev = (GW / 'core_events.cpp').read_text()
 modes = (GW / 'efr_modes.cpp').read_text()
-check('#define GW_FW_VERSION        "1.3.2"' in cfgh, 'GW_FW_VERSION is 1.3.2')
+_fw = re.search(r'#define GW_FW_VERSION\s+"(\d+)\.(\d+)\.(\d+)"', cfgh)
+check(_fw is not None and tuple(int(x) for x in _fw.groups()) >= (1, 3, 2), 'GW_FW_VERSION is 1.3.2 or later')
 # the record: written only once the switch has begun, with the SHA-256
 gh_path = mod[mod.index('if (!strcmp(src, "github"))'):mod.index('uint8_t* d = nullptr;', mod.index('if (!strcmp(src, "github"))'))]
 check('recordImage(' not in gh_path, 'mode_set (github) records nothing before the image is fetched and checked')
