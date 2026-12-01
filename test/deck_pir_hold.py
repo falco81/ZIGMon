@@ -347,6 +347,32 @@ try:
           % got.get('hold'))
     check(zigmon.Daemon.pir_estimate([14.0] + [60.0, 60.5, 61.0] + [200.0] * 5) == (60.5, True),
           'a lone short sample does not pull it down')
+
+    print('(5.65) a sensor that stays on silently while somebody moves: no guessed countdown, a fresh frame after')
+    check(d.pir_renews_silently('0xmixed', got['hold']), 'many long stays: it renews silently')
+    check('stays on silently while somebody moves' in d.pir_hold_words('0xmixed'), 'the page says so: %r' % d.pir_hold_words('0xmixed'))
+    check(not d.pir_renews_silently(PIR_H1, 60.0), 'stays as long as its hold: it does not')
+    check(not d.pir_renews_silently('0xnone', 60.0) and not d.pir_renews_silently('0xmixed', None), 'nothing known: no')
+    rules(K_ON, K_OFF, H_ON, H_OFF)
+    learn(PIR_H1, [60.0] * 3 + [200.0, 400.0, 900.0])               # the hall's first sensor: a TS0601
+    check(d.pir_renews_silently(PIR_H1, d.pir_hold(PIR_H1)[0]), 'the hall PIR renews silently: %r' % d._pir_map()[PIR_H1])
+    report('PIR-Chodba-Test-2', {'occupancy': False})
+    report('PIR-Chodba-Test-1', {'occupancy': True})
+    power(HALL, True)
+    d._pir_map().setdefault(PIR_H1, {})['on'] = time.time() - 5
+    a = offs(attrs(HALL))
+    check(a == {'off_held': True, 'off_held_wait': 15}, 'somebody moving under it: held, no countdown guessed: %r' % a)
+    d._pir_map()[PIR_H1]['on'] = time.time() - 300                  # five minutes: a long stay, then it clears
+    report('PIR-Chodba-Test-1', {'occupancy': False})
+    a = offs(attrs(HALL))
+    check(a.get('off_by') == 'rule' and abs(a.get('off_due', 0) - (time.time() + 15)) <= 2 and a.get('off_total') == 15,
+          'after a long stay the 15 s start with a full frame (not from five minutes ago): %r' % a)
+    d._pir_map()[PIR_H1] = {'samples': [60.0] * 3}                   # a sensor that says every motion
+    report('PIR-Chodba-Test-1', {'occupancy': True})
+    d._pir_map()[PIR_H1]['on'] = time.time() - 60
+    report('PIR-Chodba-Test-1', {'occupancy': False})
+    a = offs(attrs(HALL))
+    check(a.get('off_by') == 'rule' and abs(a.get('off_total', 0) - 75) <= 2, 'on time: the frame drains on, as before: %r' % a)
 finally:
     d.store.flush(5)
 

@@ -29691,6 +29691,16 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             p['hold'], p['sure'] = self.pir_estimate(p['samples'])
             self._pir_dirty = True
 
+    def pir_renews_silently(self, device_id, hold):
+        """(5.65) Whether this motion sensor keeps occupancy 1 while somebody moves WITHOUT saying it again (many
+        of its stays are far longer than its hold): its last motion is then not known while it is on, and no
+        countdown is guessed from it. Four samples at least; a quarter of them (and two) long."""
+        s = [x for x in (self._pir_map().get(device_id) or {}).get('samples') or [] if isinstance(x, (int, float))]
+        if len(s) < 4 or not hold:
+            return False
+        long_ = [x for x in s if x > hold * 1.25 + 3.0]
+        return len(long_) >= max(2, len(s) * 0.25)
+
     @staticmethod
     def pir_estimate(samples):
         """(seconds, sure) from the samples, from their LOW end: a sample is the hold plus whatever
@@ -29745,8 +29755,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         the page; '' when nothing is known."""
         s, how = self.pir_hold(device_id)
         if s:
-            return 'clears after %s%s, %s' % ('~' if how == 'learned' else '', human_span(int(round(s))),
-                                              'learned' if how == 'learned' else 'from the sensor')
+            return 'clears after %s%s, %s%s' % ('~' if how == 'learned' else '', human_span(int(round(s))),
+                                                'learned' if how == 'learned' else 'from the sensor',
+                                                # (5.65) the keys then show "held" while it is on, no guessed countdown
+                                                '; stays on silently while somebody moves'
+                                                if self.pir_renews_silently(device_id, s) else '')
         n = len((self._pir_map().get(device_id) or {}).get('samples') or [])
         return 'learning when it clears (%d of 3)' % n if 0 < n < 3 else ''
 
@@ -29802,7 +29815,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             elif key == 'occupancy' and cur is not None and cur >= 0.5 and self._rule_holds(op, 0.0, value):
                 hold, _how = self.pir_hold(dev)
                 anchor = (self._pir_map().get(dev) or {}).get('on')
-                if hold and anchor is not None:
+                # (5.65) a sensor that keeps its occupancy on without a word while somebody moves (a TS0601) gives
+                # no estimate: it would run out with the room still full - "held" until it clears is the truth
+                if hold and anchor is not None and not self.pir_renews_silently(dev, hold):
                     side = (float(anchor) + hold, float(anchor))
             if i == 0:
                 got = side
@@ -29816,7 +29831,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
 
     def _pir_wait_anchor(self, r, waiting):
         """A "then wait" started by a motion sensor clearing by itself (its hold known): that sensor's
-        last motion, so the key's frame goes on draining from there rather than starting full again."""
+        last motion, so the key's frame goes on draining from there rather than starting full again.
+        (5.65) Of two in AND the one that cleared last started the wait, and it decides alone: only when it
+        cleared on time after its last motion - after a long stay it renewed silently, its last motion is long
+        past, and the frame starts full instead."""
         best = None
         for dev, key, _op, _value, _comb in self._rule_sides(r):
             if key != 'occupancy':
@@ -29826,12 +29844,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 continue
             if abs(float(waiting.get('at') or 0) - float(p['cleared'])) > 3:
                 continue
-            if not self.pir_hold(dev)[0]:
-                continue
-            # of two in AND, the one that cleared last started the wait
             if best is None or float(p['cleared']) >= best[0]:
-                best = (float(p['cleared']), float(p['last_on']))
-        return None if best is None else best[1]
+                best = (float(p['cleared']), float(p['last_on']), self.pir_hold(dev)[0])
+        if best is None or not best[2] or best[0] - best[1] > best[2] * 1.25 + 3.0:
+            return None
+        return best[1]
 
     def switch_off_forecast(self, now=None):
         """(5.63) {switch key (_for_key): forecast} for every socket and Zigbee switch that will go
