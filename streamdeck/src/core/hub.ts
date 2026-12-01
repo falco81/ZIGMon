@@ -66,7 +66,9 @@ export type CommandResult =
   | { ok: true; said: string; state: ItemState | null }
   | {
     ok: false;
-    why: "hold" | "deck" | "denied" | "off" | "revoked" | "invalid" | "rate" | "net" | "offline" | "noapp" | "notallowed" | "badto" | "nothing";
+    why: "hold" | "deck" | "denied" | "off" | "revoked" | "invalid" | "rate" | "net" | "offline" | "noapp" | "notallowed" | "badto" | "nothing"
+      // (1.4) a lock's unlock was armed by this press: ZIGMon unlocks on the second one
+      | "again";
     message: string;
     /** (1.3) badto: the entries of `to` that named nothing (as sent back, cleaned). */
     bad?: string[];
@@ -819,6 +821,17 @@ export class Hub {
             this.redrawIds(new Set([cmd.id]));
           }
           return { ok: false, why: "hold", message: "Hold the key to confirm" };
+        }
+        // (1.4) the first of the two presses an unlock asks for: armed, nothing done yet
+        if (e.status === 409 && b.again === true) return { ok: false, why: "again", message: e.message };
+        // (1.4) only unlocking is not granted (the capability "unlock"): the lock itself still is
+        if (e.status === 403 && b.unlock_denied === true) {
+          const g = this.items.get(cmd.id)?.act?.[cmd.action];
+          if (g && g.allowed) {
+            g.allowed = false;
+            this.redrawIds(new Set([cmd.id]));
+          }
+          return { ok: false, why: "denied", message: e.message };
         }
         // (1.3) the SMS keys' and acknowledging's refusals, by their flags
         const rf = refusalOf(e.status, b, e.message);

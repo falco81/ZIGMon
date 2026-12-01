@@ -689,6 +689,51 @@
           "Touch": "Which one"
         }
       }
+    },
+    {
+      "Name": "Light Dial",
+      "UUID": "com.zigmon.streamdeck.lightdial",
+      "Icon": "imgs/actions/lightdial/icon",
+      "Tooltip": "A light, a room's lights or a scene's on a Stream Deck + dial: turn for the brightness, push and turn for the colour temperature, push or touch to switch it. Rooms and scenes need an up-to-date ZIGMon.",
+      "PropertyInspectorPath": "ui/lightdial.html",
+      "Controllers": [
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/lightdial/key",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "Encoder": {
+        "layout": "layouts/lightdial.json",
+        "Icon": "imgs/actions/lightdial/encoder",
+        "TriggerDescription": {
+          "Push": "On / off",
+          "Rotate": "Brightness (push + turn: colour temperature)",
+          "Touch": "On / off"
+        }
+      }
+    },
+    {
+      "Name": "Room Page",
+      "UUID": "com.zigmon.streamdeck.roompage",
+      "Icon": "imgs/actions/roompage/icon",
+      "Tooltip": "Fill a page with these keys and it shows one room at a time: each slot a device of the room, plus a title and keys for the previous and next room or page.",
+      "PropertyInspectorPath": "ui/roompage.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/roompage/key",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false
     }
   ]
 }

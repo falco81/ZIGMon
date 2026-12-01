@@ -35,6 +35,7 @@ import { ALERT_MUTE_MINUTES, gatewayShowMs, GW_STEP_MS, houseFacts, houseSummary
 import { renderHouse } from "./house-render.js";
 import { isHouseKind, type HouseKind } from "./kinds.js";
 import { dialLevel, dialTarget, dialWords, hexOfHue, isAssumed, LIGHT_PRESSES, lightPressCommand, nextDial, type LightDial, type LightPress } from "./light.js";
+import { DoublePress, isUnlock, lockFace, unlockGranted } from "./lockkey.js";
 
 /** (1.3, ZIGMon 5.59.4) "computed": a value ZIGMon computes over the house, shown as a Reading is (PROTOCOL-CALC.md). */
 export type ActionKind = "control" | "reading" | "thermostat" | "dimmer" | "blinds" | "scene" | "status" | NewKind | "computed" | TvKind;
@@ -210,7 +211,9 @@ export function nextInRing(values: readonly string[], cur: string, only?: string
 export class ActionView implements HubView {
   settings: ActionSettings;
   private press: HoldPress | null = null;
-  private toast: { title: string; line: string; tone: "warn" | "crit" | "ok"; until: number } | null = null;
+  private toast: { title: string; line: string; tone: "warn" | "crit" | "ok"; until: number; icon?: string } | null = null;
+  /** (1.4) A lock's unlock: the two presses it asks for. */
+  private unlockGate: DoublePress | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private holdProgress: number | null = null;
   private flash: "ok" | "fail" | null = null;
@@ -318,6 +321,7 @@ export class ActionView implements HubView {
     if (this.flashTimer) clearTimeout(this.flashTimer);
     if (this.detailsTimer) clearTimeout(this.detailsTimer);
     if (this.cycleTimer) clearTimeout(this.cycleTimer);
+    this.unlockGate?.reset();
     if (this.busyTimer) clearTimeout(this.busyTimer);
     this.busyTimer = null;
     this.busy = null;
@@ -525,7 +529,7 @@ export class ActionView implements HubView {
     else svg = this.keyImage();
     if (!n && this.detailsUntil > Date.now() && this.kind === "thermostat") svg = renderDetails(this.item?.name ?? "", this.detailRows(), this.accent());
     if (this.holdProgress !== null) svg = renderHold(svg, this.holdProgress, this.accent());
-    else if (this.toast && this.toast.until > Date.now()) svg = renderToast(svg, this.toast.title, this.toast.line, this.toast.tone);
+    else if (this.toast && this.toast.until > Date.now()) svg = renderToast(svg, this.toast.title, this.toast.line, this.toast.tone, this.toast.icon);
     const img = dataUri(svg);
     if (force || img !== this.lastImage) {
       this.lastImage = img;
@@ -610,6 +614,13 @@ export class ActionView implements HubView {
       on: st.on, valueText: st.valueText, online: st.online, battery: st.battery, hold: this.needsHold(it), allowed: it.allowed,
       taken: st.held === true,
     };
+    // (1.4) a lock: locked, unlocked, jammed or unknown, its battery beside the word
+    if (it.kind === "lock") {
+      const lf = lockFace(st);
+      m.word = lf.word;
+      m.detail = lf.battery;
+      if (lf.state === "jammed") m.alarm = true;
+    }
     // (1.3) a timer running on the switch: its countdown by the state
     const offAt = numOf(st.attrs.off_at);
     if (offAt !== null && st.on === true && offAt > Date.now() / 1000) m.valueText = "⏱ " + countdown(offAt - Date.now() / 1000);
@@ -1265,10 +1276,12 @@ export class ActionView implements HubView {
         const raw = this.dial.shown ?? (a ? numOf(st.attrs[a.key]) : null);
         const f: Face = {
           ...base, name: m.name, icon: look.icon, accent: acc ?? look.accent, active: m.on === true && m.online, online: m.online,
-          state: m.on === true || m.on === false ? onOffWord(m.kind, m.on) : m.valueText || "—", detail: m.on !== null && m.kind !== "lock" ? m.valueText : "",
+          state: m.word ?? (m.on === true || m.on === false ? onOffWord(m.kind, m.on) : m.valueText || "—"), detail: m.kind === "lock" ? m.detail ?? "" : m.on !== null ? m.valueText : "",
           // (1.3) within the attribute's real range (a percentage: 0..100), else no level - 0..100 was assumed
           level: a && raw !== null ? levelIn(raw, a.min, a.max) ?? (a.unit === "%" ? levelIn(raw, 0, 100) : null) : null,
         };
+        // (1.4) a jammed lock: red in every look
+        if (m.alarm && m.online && !m.busy) return { ...f, accent: P.crit, active: true, stateColour: P.crit };
         // (1.3.4) waiting for the command: every look draws it lit in the Working colour, saying what is under way
         if (m.busy && m.online) return { ...f, accent: m.busy.colour, active: true, state: m.busy.word, detail: "", offAccent: null };
         return f;
@@ -1655,8 +1668,8 @@ export class ActionView implements HubView {
 
   // ------------------------------------------------------------------ feedback after a press
 
-  private showToast(title: string, line: string, tone: "warn" | "crit" | "ok", ms = 1800): void {
-    this.toast = { title, line, tone, until: Date.now() + ms };
+  private showToast(title: string, line: string, tone: "warn" | "crit" | "ok", ms = 1800, icon?: string): void {
+    this.toast = { title, line, tone, until: Date.now() + ms, ...(icon ? { icon } : {}) };
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => {
       this.toast = null;
@@ -1681,6 +1694,8 @@ export class ActionView implements HubView {
       if (this.kind === "scene") this.flashScene("ok");
       return r;
     }
+    // (1.4) the first press of an unlock: armed in ZIGMon, the key already asks for the second
+    if (r.why === "again") return r;
     if (this.kind === "scene") this.flashScene("fail");
     void this.surface.showAlert();
     const words: Record<string, [string, string, "warn" | "crit"]> = {
@@ -1766,6 +1781,8 @@ export class ActionView implements HubView {
       this.showToast("Nothing to do", "this item has no such action", "warn");
       return;
     }
+    // (1.4) a lock's unlock or open: two presses - the first only asks for the second
+    if (this.waitsBusy(it) && isUnlock(cmd.action) && !this.unlockPress(it, cmd)) return;
     this.press?.cancel();
     this.press = new HoldPress(this.needsHold(it), {
       progress: (p) => {
@@ -1779,7 +1796,11 @@ export class ActionView implements HubView {
           this.holdProgress = null;
           this.draw();
         }, held === undefined ? 0 : 350);
-        void this.run(held === undefined ? cmd : { ...cmd, held_ms: Math.round(held) }).then((r) => this.answered(busy, r));
+        void this.run(held === undefined ? cmd : { ...cmd, held_ms: Math.round(held) }).then((r) => {
+          this.answered(busy, r);
+          // (1.4) ZIGMon had not heard the first press (lost, or too late): this one is the first
+          if (!r.ok && r.why === "again" && isUnlock(cmd.action)) this.armUnlock();
+        });
       },
       tooShort: () => {
         this.holdProgress = null;
@@ -1787,6 +1808,35 @@ export class ActionView implements HubView {
       },
     });
     this.press.down();
+  }
+
+  /** (1.4) The first or the second press of an unlock: true when this one unlocks (the second, within the window). */
+  private unlockPress(it: Item, cmd: Omit<Command, "deck">): boolean {
+    if (!unlockGranted(it, cmd.action)) {
+      void this.surface.showAlert();
+      this.showToast("Unlock not allowed", "grant it in ZIGMon", "crit", 2400, "lock");
+      return false;
+    }
+    if (this.unlockGate?.armed) {
+      this.unlockGate.press();
+      this.toast = null;
+      return true;
+    }
+    this.armUnlock();
+    // a ZIGMon that arms it hears the first press too, and unlocks only on the second; an older one hears nothing yet
+    if (this.hub.supports?.("unlock-twice") === true) void this.run(cmd);
+    return false;
+  }
+
+  /** (1.4) The window for the second press opens: the key says so until it closes. */
+  private armUnlock(): void {
+    this.unlockGate ??= new DoublePress(() => {
+      if (this.toast?.icon === "unlock") this.toast = null;
+      if (!this.disposed) this.draw();
+    });
+    this.unlockGate.reset();
+    this.unlockGate.press();
+    this.showToast("Press again", "to unlock", "warn", this.unlockGate.windowMs, "unlock");
   }
 
   /** (1.3) A press of a new action: its own grant and hold (an `act` grant for ack / mute / unmute,

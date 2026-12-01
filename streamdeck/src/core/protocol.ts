@@ -26,7 +26,9 @@ export const CAPS = ["view", "switch", "dim", "climate", "cover", "scenes", "aut
   // (1.3.2) the Samsung TVs: power, the remote's keys, apps, the volume - off until granted
   "tv",
   // Power & cost, Gateway health, and hushing the alerts from the Security alerts key - each off until granted
-  "energy", "gateways", "alerts_mute"] as const;
+  "energy", "gateways", "alerts_mute",
+  // (1.4) a lock's unlock and open, on top of "locks": off until granted, two presses on the key
+  "unlock"] as const;
 export type Cap = (typeof CAPS)[number];
 
 export const KINDS = [
@@ -51,7 +53,9 @@ export const ACTIONS = ["toggle", "on", "off", "run", "set", "open", "close", "s
   // (1.3) an ESP32 gateway's lock and button
   "unlock", "lock", "refresh", "press",
   // (1.3.2) a Samsung TV: a key (value: KEY_...), an app (value: its id), power and volume (value: a word), the channel
-  "key", "app", "power", "volume", "channel"] as const;
+  "key", "app", "power", "volume", "channel",
+  // (1.4) a room's or a scene's lights: dimmed (brightness % / colour temperature K) and switched together
+  "dim", "lights"] as const;
 export type ItemAction = (typeof ACTIONS)[number];
 
 export interface CapGrant {
@@ -109,6 +113,8 @@ export interface Item {
   calc?: CalcInfo;
   /** (1.3.2, extended catalogue) A TV: its apps (the favourites first). */
   tv?: TvInfo;
+  /** (1.4, extended catalogue) A room's page: one control per device, what a Room page key's slots show. */
+  page?: string[];
 }
 
 export interface ActGrant {
@@ -385,6 +391,8 @@ export function parseItem(v: unknown): Item {
   const attrs = arr(o.attrs, "attrs", 24).map(parseAttr).filter((a): a is Attr => a !== null);
   const act = parseAct(o.act);
   const members = o.members === undefined || o.members === null ? undefined : parseMembers(o.members);
+  // (1.4) a room's page: item ids, as strictly as its members
+  const page = kind === "room" && Array.isArray(o.page) ? parseMembers(o.page) : undefined;
   // (1.3) a computed value's block, strictly: it must agree with the id, else the item is not one
   const calc = kind === "calc" ? parseCalc(o.calc, id) : null;
   // (1.3.2) a TV's apps, strictly - only on an item that is a TV
@@ -403,6 +411,7 @@ export function parseItem(v: unknown): Item {
     state: parseState(o.state),
     ...(act ? { act } : {}),
     ...(members ? { members } : {}),
+    ...(page ? { page } : {}),
     ...(calc ? { calc } : {}),
     ...(tv ? { tv } : {}),
   };

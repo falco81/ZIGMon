@@ -506,6 +506,53 @@ Psaní textu na Apple TV ZIGMon neumí (tvOS bere text jen z klávesnice aplikac
 toho, co se právě přehrává, Apple TV po tomto protokolu neříká - na tlačítku je aplikace, kterou
 spustil ZIGMon. Starší ZIGMon (bez značky a seznamu kláves) se bere jako Samsung, jako dřív.
 
+### Light Dial - otočný ovladač světla (1.4)
+
+Ovladač Stream Decku + nad **jedním světlem, světly místnosti nebo světly scény**:
+
+- **otočení** - jas (krok na cvaknutí 1, 2, 5, 10 nebo 20 %);
+- **stisk a otočení** - teplota barvy (teplá až studená). Nastavíte-li *Colour temperature*, je to
+  naopak: otočení mění teplotu barvy, stisk s otočením jas;
+- **stisk** nebo **dotek** lišty - zapnout / vypnout (stisk, při kterém se otáčelo, nepřepíná).
+
+Lišta se pohne hned při každém cvaknutí; ZIGMon dostane hodnotu, na které skončíte - po krátké pauze,
+při dlouhém otáčení nejvýš asi třikrát za sekundu a vždy jen jeden příkaz naráz. Ukazuje název, jas,
+u scény příkon jejích zásuvek a světel dohromady, u místnosti kolik jejích světel svítí. Světlo, které
+stmívat nejde, napíše *Not dimmable*; stisk ho dál přepíná. Světla místnosti či scény se ovládají
+každé **podle vlastního oprávnění** v ZIGMonu (*Dim* pro jas a teplotu barvy, *Switch* pro zapnutí);
+světla, na která deck nesmí, zůstanou být. Místnosti a scény potřebují aktuální ZIGMon.
+
+### Stránky místností (1.4)
+
+SDK Stream Decku pluginu nedovolí vytvářet stránky ani přesouvat tlačítka; přepnout umí jen na profil
+přibalený k pluginu, nakreslený předem pro jeden model decku. Stránka místnosti je proto stránka
+tlačítek **Room Page**, která jednou rozmístíte, a plugin je plní:
+
+1. Ve Stream Decku založte novou stránku (nebo profil).
+2. Zaplňte ji tlačítky **Room Page** - jedno přetáhněte, pak ho zkopírujte a vložte na ostatní.
+3. V nastavení dejte několika roli: **Room title** (název místnosti, teplota a rozsvícená světla;
+   stisk = další stránka), **Previous room**, **Next room**, **Previous page**, **Next page**.
+   Ostatní nechte jako **Slot**.
+4. Případně zvolte místnost, kterou stránka začíná (jinak první).
+
+Sloty se plní po řádcích zleva doprava zařízeními místnosti - jedno tlačítko na světlo, zásuvku, relé,
+zámek, žaluzii nebo termostat, u zařízení, které jen měří, jeho nejlepší hodnota. Slot je tlačítko
+toho zařízení: stisk ho přepne, zásuvka ukáže watty, ikona odpovídá druhu, zámek chce k odemčení dva
+stisky. Víc zařízení než slotů: titulek ukáže tečky stránek a jeho stisk (nebo *Next page*) další.
+Funguje na každém decku - XL (32), Stream Deck (15), Mini (6), + (8). Místnosti a jejich zařízení jsou
+**Místnosti a topení** ZIGMonu; deck vidí jen to, co mu dovoluje *See the house*. Přechod mezi
+místnostmi se ZIGMonu na nic nového neptá.
+
+### Zámky: stav, baterie a dva stisky k odemčení (1.4)
+
+Tlačítko Control na zámku brány (Yeelock) ukazuje **Locked**, **Unlocked**, **Jammed** (červeně,
+pokud to zámek hlásí) nebo **Unknown** a vpravo nahoře baterii (červeně při 20 % a méně).
+**Unlock** a **Open** chtějí **dva stisky do 1,5 s**: první ukáže *Press again to unlock*, druhý
+odemkne. Kontroluje to i ZIGMon - odemkne až na druhý stisk téhož decku do 2,5 s - a staršímu ZIGMonu
+se do druhého stisku nepošle nic. **Lock** je jeden stisk. Odemykání potřebuje v ZIGMonu oprávnění
+**Unlock locks** (Nastavení → Zprávy → Stream Deck) navíc k *Locks*, které pak jen zamyká (instalace, která měla *Locks* už před 1.4, ho jednou dostala automaticky, takže jí odemykání funguje dál); je vypnuté,
+dokud ho správce nepovolí, po zámcích nebo pro všechny. Každé odemčení se zapíše do událostí.
+
 ### Co tlačítka říkají
 
 | Tlačítko | Význam |
