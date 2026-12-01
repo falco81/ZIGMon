@@ -231,6 +231,7 @@ DEFAULTS = {
     'binding_mend': True,         # and ask for it back the moment the sensor next speaks; off means it
                                   # only says so and waits to be told by hand
     'binding_tries': 3,           # how many times to ask before saying it will not take it
+    'zigbee_channel_advisor': False,   # (5.63) advise a Zigbee channel from the gateways' EFR32 noise and the UniFi APs
     'quiet_at_once': 3,           # more than this going quiet together is one message, not one each
     'standing_charge_month': 0,   # what the month costs before a single kWh (the meter's own fee)
     'snapshots_keep': 20,         # how many "before this Save" versions to keep
@@ -10774,6 +10775,156 @@ def esp_wifi_own_payload(detail, at=None):
     return {'v': 1, 'source': 'unifi', 'at': int(when or time.time()), 'ssids': ssids, 'aps': aps}
 
 
+# -- (5.63) the Zigbee channel advisor --------------------------------------------------------------------------------
+# Which Zigbee channel suits this house: the noise each ESP32 gateway's EFR32 measures on the 16 Zigbee channels (its
+# spectrum, PROTOCOL.md 14.5 - the efr32radio.noise_11..26 sensors it already reports) against where the user's own
+# UniFi access points put their 2.4 GHz Wi-Fi (channel, width, how busy). It only ADVISES: the channel is changed in
+# Zigbee2MQTT by the user, never from here - a new channel makes every device find the network again, and some
+# (sleepy end devices, some older ones) need to be paired again.
+ZIGBEE_CH_PREFERRED = (15, 20, 25, 11)       # between the usual Wi-Fi channels 1 / 6 / 11 (and 11 below them)
+ZIGBEE_CH_LOW_POWER = (26,)                  # many radios transmit less on 26 (FCC band edge), some not at all
+
+
+def zigbee_mhz(ch):
+    """The centre of Zigbee channel 11..26: 2405 + 5 (k - 11) MHz (2 MHz wide)."""
+    return 2405 + 5 * (int(ch) - 11)
+
+
+def wifi24_mhz(ch):
+    """The centre of 2.4 GHz Wi-Fi channel 1..14: 2407 + 5 n MHz (14: 2484)."""
+    return 2484 if int(ch) == 14 else 2407 + 5 * int(ch)
+
+
+def wifi24_blocks(ch, width):
+    """Where a 2.4 GHz Wi-Fi channel sits: a list of (centre MHz, half width MHz) - one for 20 MHz; for 40 MHz the bonded
+    pair above the primary (channels 1-4), below it (10-13), or either side where both are allowed (5-9: the controller
+    does not say which, so both are taken - the advice errs on the safe side)."""
+    c = wifi24_mhz(ch)
+    w = numeric(width) or 20
+    if w < 40:
+        return [(c, 10)]
+    if ch <= 4:
+        return [(c + 10, 20)]
+    if ch >= 10:
+        return [(c - 10, 20)]
+    return [(c + 10, 20), (c - 10, 20)]
+
+
+def zigbee_overlap(zch, wch, width):
+    """How much Wi-Fi channel wch (width MHz) lies on Zigbee channel zch: 1.0 inside its occupied band, 0.4 on its edge,
+    0.1 in its skirt (the spectral mask: -20 dBr at 11 MHz, -28 dBr at 20 MHz from the centre of a 20 MHz channel), else 0."""
+    f = zigbee_mhz(zch)
+    best = 0.0
+    for centre, half in wifi24_blocks(wch, width):
+        out = abs(f - centre) - (half - 1)       # MHz outside the occupied core
+        v = 1.0 if out <= 0 else 0.4 if out <= 2 else 0.1 if out <= 11 else 0.0
+        best = max(best, v)
+    return best
+
+
+def zigbee_channel_advice(noise, aps, current=None, current_from=None):
+    """The advice, as the page draws it. noise: [{'name', 'noise': 16 values (dBm or None) for channels 11..26}] from the
+    gateways; aps: [{'name', 'channel', 'width', 'utilization'}] - the user's 2.4 GHz access point radios; current: the
+    Zigbee channel in use (None: unknown - the page asks). Pure: nothing is changed anywhere, never ("auto_change" False)."""
+    gws = []
+    for g in noise or []:
+        vals = list((g or {}).get('noise') or [])[:16]
+        vals = [v if isinstance(v, (int, float)) and not isinstance(v, bool) and -130 <= v <= 30 else None for v in vals]
+        vals += [None] * (16 - len(vals))
+        if any(v is not None for v in vals):
+            gws.append({'name': str(g.get('name') or 'gateway')[:48], 'noise': vals})
+    radios = []
+    for a in aps or []:
+        ch = a.get('channel')
+        if not isinstance(ch, int) or isinstance(ch, bool) or not 1 <= ch <= 14:
+            continue
+        w = numeric(a.get('width'))
+        u = numeric(a.get('utilization'))
+        radios.append({'name': str(a.get('name') or 'access point')[:48], 'channel': ch, 'width': int(w) if w and w >= 40 else 20,
+                       'utilization': u if u is not None and 0 <= u <= 100 else None})
+    cur = current if isinstance(current, int) and not isinstance(current, bool) and 11 <= current <= 26 else None
+    rows = []
+    for k in range(11, 27):
+        vals = [g['noise'][k - 11] for g in gws if g['noise'][k - 11] is not None]
+        mean = round(10 * math.log10(sum(10 ** (v / 10.0) for v in vals) / len(vals)), 1) if vals else None
+        hits = []
+        for r in radios:
+            ov = zigbee_overlap(k, r['channel'], r['width'])
+            if ov > 0:
+                hits.append(dict(r, overlap=ov, how='inside' if ov >= 1 else 'on the edge of' if ov >= 0.4 else 'in the skirt of'))
+        wifi = sum(h['overlap'] * (12.0 + (h['utilization'] or 0) / 10.0) for h in hits)
+        rows.append({'channel': k, 'mhz': zigbee_mhz(k), 'noise': mean, 'noise_worst': max(vals) if vals else None,
+                     'wifi': hits, 'wifi_penalty': round(wifi, 1), 'preferred': k in ZIGBEE_CH_PREFERRED,
+                     'low_power': k in ZIGBEE_CH_LOW_POWER})
+    known = [r['noise'] for r in rows if r['noise'] is not None]
+    floor = min(known) if known else None
+    for r in rows:
+        above = (r['noise'] - floor) if r['noise'] is not None and floor is not None else (6.0 if known else 0.0)
+        r['score'] = round(above + r['wifi_penalty'] + (3.0 if r['low_power'] else 0.0) - (0.5 if r['preferred'] else 0.0), 1)
+    have = bool(known) or bool(radios)
+    pref_rank = {k: i for i, k in enumerate(ZIGBEE_CH_PREFERRED)}
+    ranked = sorted(rows, key=lambda r: (r['score'], pref_rank.get(r['channel'], 9), r['channel']))
+    for i, r in enumerate(ranked):
+        r['rank'] = i + 1
+    by = {r['channel']: r for r in rows}
+    ap_chs = sorted({r['channel'] for r in radios})
+    ap_words = ('your access points on Wi-Fi ' + ', '.join(str(c) for c in ap_chs)) if ap_chs else ''
+
+    def reasons(r, versus=None):
+        out = []
+        if r['noise'] is not None:
+            if versus is not None and versus['noise'] is not None and versus['channel'] != r['channel']:
+                d = versus['noise'] - r['noise']
+                if d >= 1:
+                    out.append('%d dB quieter than channel %d' % (round(d), versus['channel']))
+                elif d <= -1:
+                    out.append('%d dB louder than channel %d' % (round(-d), versus['channel']))
+                else:
+                    out.append('as quiet as channel %d' % versus['channel'])
+            else:
+                out.append('noise %s dBm' % ('%g' % r['noise']))
+        full = [h for h in r['wifi'] if h['overlap'] >= 0.4]
+        if full:
+            out.append('overlaps ' + ', '.join('%s on Wi-Fi %d%s' % (h['name'], h['channel'], ' (40 MHz)' if h['width'] >= 40 else '')
+                                               for h in full[:3]) + (' and more' if len(full) > 3 else ''))
+        elif ap_words:
+            out.append('away from ' + ap_words)
+        if r['low_power']:
+            out.append('some devices transmit less (or not at all) on 26')
+        return out
+
+    best = ranked[:3] if have else []
+    top = best[0] if best else None
+    for r in rows:
+        r['reasons'] = reasons(r, by[cur] if cur and cur != r['channel'] else top if top and top is not r else None)
+    if not have:
+        verdict, summary = 'nodata', ('Nothing to go on yet: no gateway with an EFR32 measures the Zigbee channels (its spectrum '
+                                      'on), and no UniFi access point is known.')
+    elif cur is None:
+        verdict, summary = 'unknown', 'Channel %d looks best. Which channel does your Zigbee network use? Pick it to compare.' % top['channel']
+    else:
+        gap = by[cur]['score'] - top['score']
+        if top['channel'] == cur or gap <= 6:
+            verdict = 'keep'
+            summary = ('Channel %d is the best here. Keep it.' % cur if top['channel'] == cur else
+                       'Channel %d is fine: channel %d would be only a little better - not worth moving the network.' % (cur, top['channel']))
+        else:
+            verdict = 'change'
+            hit = [h for h in by[cur]['wifi'] if h['overlap'] >= 0.4]
+            summary = 'Channel %d would be clearly better than %d: %s%s.' % (
+                top['channel'], cur, ', '.join(reasons(top, by[cur])),
+                (' - channel %d overlaps %s on Wi-Fi %d' % (cur, hit[0]['name'], hit[0]['channel'])) if hit else '')
+    return {'channels': rows, 'ranked': [r['channel'] for r in ranked] if have else [],
+            'best': [{'channel': r['channel'], 'score': r['score'], 'reasons': reasons(r, by[cur] if cur and cur != r['channel'] else None)}
+                     for r in best],
+            'current': cur, 'current_from': current_from if cur else None, 'verdict': verdict, 'summary': summary,
+            'gateways': [g['name'] for g in gws], 'aps': radios, 'measured': bool(known),
+            'caution': ('Changing the Zigbee channel is done in Zigbee2MQTT (its configuration, then a restart), never by ZIGMon. '
+                        'Every device has to find the network again; routers do it by themselves, but sleepy end devices and some '
+                        'older ones need to be woken or paired again. Change it only when the gain is clear.'),
+            'auto_change': False}
+
+
 def esp_sign(key, method, path, ts, nonce, body):
     """The request signature (PROTOCOL.md section 2) - key is the device key's 32 bytes."""
     msg = '%s\n%s\n%s\n%s\n%s' % (method, path, ts, nonce, esp_hash(body))
@@ -12109,6 +12260,43 @@ class EspGateways(object):
                'best_zigbee': num(a.get('best_zigbee'), 11, 26), 'best_wifi': num(a.get('best_wifi'), 1, 14),
                'noise': noise if any(v is not None for v in noise) else [],
                'online': bool(rt.get('online'))}
+        return out
+
+    def zigbee_channel_view(self, manual=None):
+        """(5.63) GET /api/zigbee/channel-advice: the Zigbee channel advisor (zigbee_channel_advice) - off until an administrator
+        switches it on (zigbee_channel_advisor). Worked out when the page asks for it, never on a poll, and kept while what
+        it is made of is the same. The channel in use is Zigbee2MQTT's (bridge/info); not known, the page's pick (manual)."""
+        if not CONFIG.get('zigbee_channel_advisor', False):
+            return {'ok': True, 'enabled': False}
+        noise = []
+        for r in self.esp_rows():
+            if r.get('enabled', True) is False:
+                continue
+            rt = self._esp_rt_of(r['id'])
+            r2 = self._esp_radio2(r, rt)
+            if r2 and r2.get('online') and r2.get('noise'):
+                noise.append({'name': r.get('name') or r['id'], 'noise': r2['noise']})
+        detail = (self.wifi or {}).get('detail') or {}
+        aps = []
+        for ap in detail.get('aps') or []:
+            if not isinstance(ap, dict) or str(ap.get('state') or '').lower() == 'offline':
+                continue
+            for rd in ap.get('radios') or []:
+                if isinstance(rd, dict) and str(rd.get('band')) == '2.4':
+                    aps.append({'name': ap.get('name') or 'access point', 'channel': rd.get('channel'), 'width': rd.get('width'),
+                                'utilization': rd.get('utilization')})
+        ch = self.bridge.get('channel')
+        if isinstance(ch, int) and not isinstance(ch, bool) and 11 <= ch <= 26:
+            cur, src = ch, 'zigbee2mqtt'
+        else:
+            cur, src = (manual, 'you') if isinstance(manual, int) and 11 <= manual <= 26 else (None, None)
+        sig = json.dumps([noise, aps, cur, src], sort_keys=True, default=str)
+        kept = getattr(self, '_zb_advice', None)
+        if kept and kept[0] == sig:
+            return kept[1]
+        out = dict(zigbee_channel_advice(noise, aps, cur, src), ok=True, enabled=True, unifi=bool(detail.get('aps')),
+                   at=int(time.time()))
+        self._zb_advice = (sig, out)
         return out
 
     @staticmethod
@@ -29678,7 +29866,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         'silent_after_button': (0, 604800), 'silent_after_router': (0, 604800),
         'silent_after_sensor': (0, 604800),
         'snapshots_keep': (0, 100), 'route_watch': (0, 1), 'binding_watch': (0, 1),
-        'binding_mend': (0, 1), 'binding_tries': (1, 10),
+        'binding_mend': (0, 1), 'binding_tries': (1, 10), 'zigbee_channel_advisor': (0, 1),
         'latitude': (-90, 90, True), 'longitude': (-180, 180, True),
         'backup_enabled': (0, 1), 'backup_keep': (1, 365), 'backup_zigbee': (0, 1),
         'full_backup_nightly': (0, 1), 'full_backup_keep': (1, 60),
@@ -65186,6 +65374,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                      # of the house's own guard, which is nobody's business
                      # but the owner's
                      '/api/approvals', '/api/blocked',
+                     # (5.63) the Zigbee channel advisor: the house's radio plan
+                     '/api/zigbee/channel-advice',
                      # the certificate, the firewall and who may reach the
                      # pages, a new version, the backups of the whole house:
                      # how the house is guarded and how it is put back
@@ -66533,6 +66723,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return self._send(200, dict(out, ok=True))
             if path == '/api/wifi/seen':
                 return self._send(200, {'ok': True, 'networks': d.store.networks_seen()})
+            if path == '/api/zigbee/channel-advice':
+                # (5.63) the Zigbee channel advisor: an administrator's (ALWAYS_LOCKED), asked again here; it only advises
+                if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
+                    return self._error(403, 'view locked \u2014 this one is for an administrator')
+                asked = (parse_qs(urlparse(self.path).query).get('current') or [''])[0]
+                return self._send(200, d.zigbee_channel_view(int(asked) if asked.isdigit() and len(asked) <= 2 else None))
             if path == '/api/zigbee/bindings':
                 known = d.bindings_known()
                 rows = []

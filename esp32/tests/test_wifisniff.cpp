@@ -10,11 +10,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "../ZigmonGateway/core_bleduty.h"
 #include "../ZigmonGateway/core_ethlogic.h"
+#include "../ZigmonGateway/core_wifijam.h"
 #include "../ZigmonGateway/core_wifimode.h"
 #include "../ZigmonGateway/core_wifiown.h"
 #include "../ZigmonGateway/core_wifipcap.h"
@@ -1090,6 +1092,352 @@ static void testOwnNet() {
   delete own;
 }
 
+// ---- (PROTOCOL.md 18.6) attacks on your network, jamming --------------------------------------------------------
+
+// a management frame with its own sequence number
+static Bytes mgmtSeq(uint8_t sub, const uint8_t* a1, const uint8_t* a2, const uint8_t* a3, uint16_t seq) {
+  Bytes b = mgmt(sub, a1, a2, a3);
+  b[22] = (uint8_t)(seq << 4);
+  b[23] = (uint8_t)(seq >> 4);
+  return b;
+}
+static Bytes deauthSeq(uint8_t sub, const uint8_t* to, const uint8_t* from, const uint8_t* bssid, uint16_t seq) {
+  Bytes b = mgmtSeq(sub, to, from, bssid, seq);
+  u16(b, 7);
+  return b;
+}
+
+static void testOwnAttacks() {
+  printf("attacks on your network: deauth against your access points (broadcast / targeted), spoofed from them\n");
+  const uint8_t APM[6] = {0x02, 0x00, 0x5E, 0x10, 0x20, 0x30};     // your access point's MAC (made up)
+  const uint8_t F1[6] = {0x06, 0x00, 0x5E, 0x10, 0x20, 0x30};      // ... its 2.4 GHz BSSID (the family)
+  OwnNet* own = new OwnNet();
+  own->start(1795867385, "unifi");
+  own->addSsid("Fake-Home", "WPA2/WPA3", false, "2.4/5", false);
+  own->addAp("Hall AP", APM);
+  own->addChannel(6);
+  own->done();
+  BOpt home;
+  home.ssid = "Fake-Home";
+  home.rsnIe = rsn({2, 8}, 0x0080);
+  Bytes hb = beacon(F1, home);
+  BOpt resp = home;
+  resp.sub = ST_PROBE_RESP;
+  Bytes pr = beacon(F1, resp);
+  pr[22] = (uint8_t)(100 << 4); pr[23] = (uint8_t)(100 >> 4);     // its probe response: sequence 100
+
+  Ap aps[16];
+  Station st[8];
+  Config c;
+  c.holdS = 60;
+  c.learnS = 0;
+  c.watchOwn = true;
+  c.deauthThreshold = 30;
+  // off (the default): nothing of it, the flood detector as before
+  CHECK(!Config().ownAttacks && Config().ownDeauthThreshold == 10);
+  Db off;
+  off.init(aps, 16, st, 8, c);
+  off.started(1);
+  off.setOwn(own);
+  off.onFrame(meta(1000, 6, -50, (uint16_t)hb.size()), hb.data(), hb.size(), 2, 0);
+  Bytes de = deauth(ST_DEAUTH, BC, F1, F1, 7);
+  for (int i = 0; i < 12; i++) off.onFrame(meta(2000 + i * 10, 6, -50, 26), de.data(), de.size(), 3, 0);
+  CHECK(off.alertCount() == 0 && off.alertsOf(A_OWN_DEAUTH) == 0);
+
+  c.ownAttacks = true;
+  Db db;
+  db.init(aps, 16, st, 8, c);
+  db.started(1);
+  db.setOwn(own);
+  db.onFrame(meta(1000, 6, -50, (uint16_t)hb.size()), hb.data(), hb.size(), 2, 1795867385);
+  CHECK(db.findAp(F1) && db.findAp(F1)->own);
+  // broadcast deauth against your access point: 9 nothing, the 10th "own_deauth" (crit), below the flood threshold
+  for (int i = 0; i < 9; i++) db.onFrame(meta(2000 + i * 10, 6, -50, 26), de.data(), de.size(), 3, 1795867390);
+  CHECK(db.alertCount() == 0);
+  db.onFrame(meta(2100, 6, -50, 26), de.data(), de.size(), 3, 1795867390);
+  CHECK(db.alertCount() == 1 && db.alert(0)->kind == A_OWN_DEAUTH && db.alert(0)->count == 10);
+  CHECK(memcmp(db.alert(0)->mac, F1, 6) == 0 && isBroadcast(db.alert(0)->target) && db.alert(0)->why == 0);
+  CHECK(strcmp(alertName(A_OWN_DEAUTH), "own_deauth") == 0 && strcmp(alertLevel(A_OWN_DEAUTH), "crit") == 0);
+  char t[220];
+  alertText(*db.alert(0), t, sizeof t);
+  CHECK(strstr(t, "Deauthentication attack on your network \"Fake-Home\": 10 frames in 10 s against your access point "
+                  "06:00:5E:10:20:30, broadcast to every station (channel 6)") != nullptr);
+  // spoofing not suspected: the frames came on its channel and no sequence is known from it yet
+  CHECK(db.alertsOf(A_SPOOF_DEAUTH) == 0);
+  // targeted: disassociation of one station, from a station's side too (a1 = your AP, a2 = the station)
+  Db tg;
+  tg.init(aps, 16, st, 8, c);
+  tg.setOwn(own);
+  tg.onFrame(meta(1000, 6, -50, (uint16_t)hb.size()), hb.data(), hb.size(), 2, 0);
+  Bytes di = deauth(ST_DISASSOC, STA1, F1, F1, 8);
+  for (int i = 0; i < 10; i++) tg.onFrame(meta(3000 + i, 6, -50, 26), di.data(), di.size(), 4, 0);
+  CHECK(tg.alertCount() == 1 && tg.alert(0)->kind == A_OWN_DEAUTH && memcmp(tg.alert(0)->target, STA1, 6) == 0 && tg.alert(0)->why == 1);
+  alertText(*tg.alert(0), t, sizeof t);
+  CHECK(strstr(t, "Disassociation attack on your network") && strstr(t, "targeted at station A4:5E:60:01:02:03"));
+  Db fromSta;
+  fromSta.init(aps, 16, st, 8, c);
+  fromSta.setOwn(own);
+  Bytes up = deauth(ST_DEAUTH, F1, STA2, F1, 3);
+  for (int i = 0; i < 10; i++) fromSta.onFrame(meta(3000 + i, 6, -50, 26), up.data(), up.size(), 4, 0);
+  CHECK(fromSta.alertCount() == 1 && memcmp(fromSta.alert(0)->target, STA2, 6) == 0);
+  // somebody else's network: none of it
+  Db other;
+  other.init(aps, 16, st, 8, c);
+  other.setOwn(own);
+  Bytes od = deauth(ST_DEAUTH, BC, AP1, AP1, 7);
+  for (int i = 0; i < 20; i++) other.onFrame(meta(3000 + i, 6, -50, 26), od.data(), od.size(), 4, 0);
+  CHECK(other.alertsOf(A_OWN_DEAUTH) == 0 && other.alertsOf(A_SPOOF_DEAUTH) == 0);
+  // without ZIGMon's description nothing is "yours"
+  Db none;
+  none.init(aps, 16, st, 8, c);
+  for (int i = 0; i < 20; i++) none.onFrame(meta(3000 + i, 6, -50, 26), de.data(), de.size(), 4, 0);
+  CHECK(none.alertsOf(A_OWN_DEAUTH) == 0);
+
+  // spoofed: claiming your access point (it beacons on 6) but heard on channel 1 - 3 of them in 10 s
+  Db sp;
+  sp.init(aps, 16, st, 8, c);
+  sp.setOwn(own);
+  sp.onFrame(meta(1000, 6, -50, (uint16_t)hb.size()), hb.data(), hb.size(), 2, 0);
+  Bytes s1 = deauthSeq(ST_DEAUTH, STA1, F1, F1, 7);
+  sp.onFrame(meta(4000, 1, -40, 26), s1.data(), s1.size(), 5, 0);
+  sp.onFrame(meta(4010, 1, -40, 26), s1.data(), s1.size(), 5, 0);
+  CHECK(sp.alertsOf(A_SPOOF_DEAUTH) == 0);
+  sp.onFrame(meta(4020, 1, -40, 26), s1.data(), s1.size(), 5, 0);
+  CHECK(sp.alertsOf(A_SPOOF_DEAUTH) == 1 && sp.alert(0)->kind == A_SPOOF_DEAUTH && sp.alert(0)->why == 2 && sp.alert(0)->expectCh == 6);
+  alertText(*sp.alert(0), t, sizeof t);
+  CHECK(strstr(t, "Spoofed deauthentication: 3 frames in 10 s claim to come from your access point 06:00:5E:10:20:30 \"Fake-Home\" "
+                  "(heard on channel 1, it beacons on 6)") != nullptr);
+  // 3 or 2 channels away: adjacent-channel reception, not evidence
+  Db near;
+  near.init(aps, 16, st, 8, c);
+  near.setOwn(own);
+  near.onFrame(meta(1000, 6, -50, (uint16_t)hb.size()), hb.data(), hb.size(), 2, 0);
+  for (int i = 0; i < 5; i++) near.onFrame(meta(4000 + i, 3, -60, 26), s1.data(), s1.size(), 5, 0);
+  CHECK(near.alertsOf(A_SPOOF_DEAUTH) == 0);
+  // on its own channel, sequence numbers far from its probe response's: spoofed; close to it (its own): not
+  Db sq;
+  sq.init(aps, 16, st, 8, c);
+  sq.setOwn(own);
+  sq.onFrame(meta(1000, 6, -50, (uint16_t)hb.size()), hb.data(), hb.size(), 2, 0);
+  sq.onFrame(meta(1500, 6, -50, (uint16_t)pr.size()), pr.data(), pr.size(), 2, 0);
+  CHECK(sq.findAp(F1)->seq == 100 && sq.findAp(F1)->seqMs == 1500);
+  for (int i = 0; i < 5; i++) {
+    Bytes ok = deauthSeq(ST_DEAUTH, STA1, F1, F1, (uint16_t)(101 + i));
+    sq.onFrame(meta(1600 + i, 6, -50, 26), ok.data(), ok.size(), 3, 0);
+  }
+  CHECK(sq.alertsOf(A_SPOOF_DEAUTH) == 0);
+  for (int i = 0; i < 3; i++) {
+    Bytes bad = deauthSeq(ST_DEAUTH, STA1, F1, F1, (uint16_t)(2100 + i * 7));
+    sq.onFrame(meta(1700 + i, 6, -50, 26), bad.data(), bad.size(), 3, 0);
+  }
+  CHECK(sq.alertsOf(A_SPOOF_DEAUTH) == 1 && sq.alert(0)->why == 4);
+  alertText(*sq.alert(0), t, sizeof t);
+  CHECK(strstr(t, "(sequence numbers not its own)") != nullptr);
+  // a probe response 5 s old or more says nothing of the counter now
+  Db old;
+  old.init(aps, 16, st, 8, c);
+  old.setOwn(own);
+  old.onFrame(meta(1000, 6, -50, (uint16_t)pr.size()), pr.data(), pr.size(), 2, 0);
+  for (int i = 0; i < 4; i++) {
+    Bytes bad = deauthSeq(ST_DEAUTH, STA1, F1, F1, 2100);
+    old.onFrame(meta(7000 + i, 6, -50, 26), bad.data(), bad.size(), 8, 0);
+  }
+  CHECK(old.alertsOf(A_SPOOF_DEAUTH) == 0);
+  // both go to ZIGMon (crit), held per address like the floods
+  Alert out;
+  CHECK(sp.takeOutgoing(10, &out) && out.kind == A_SPOOF_DEAUTH);
+  for (int i = 0; i < 5; i++) sp.onFrame(meta(5000 + i, 1, -40, 26), s1.data(), s1.size(), 6, 0);
+  CHECK(sp.alertsOf(A_SPOOF_DEAUTH) == 1);
+  delete own;
+}
+
+// one second of a channel for the Jam detector
+static JamSlice slice(uint32_t ms, uint32_t beacons, int noise, uint32_t frames, uint8_t ownAps = 0, uint32_t ownBeacons = 0) {
+  JamSlice s;
+  memset(&s, 0, sizeof s);
+  s.listenMs = ms;
+  s.beacons = beacons;
+  s.noiseSum = noise * (int32_t)frames;
+  s.noiseN = frames;
+  s.ownAps = ownAps;
+  s.ownBeacons = ownBeacons;
+  return s;
+}
+
+static void testJamming() {
+  printf("possible jamming on 2.4 GHz: baselines, broadband vs a microwave oven, bursts, hysteresis, the EFR32, off\n");
+  JamConfig jc;
+  CHECK(!jc.on && jc.minS == 30 && jc.clearS == 60 && jc.noiseRiseDb == 10 && jc.beaconDropPct == 80);
+  jc.on = true;
+  Jam j;
+  j.configure(jc);
+  uint32_t now = 1;
+  // the neighbourhood: 13 channels, beacons on every one (more on 1 / 6 / 11), noise -95
+  auto normal = [&](uint8_t c) { return slice(1000, c == 1 || c == 6 || c == 11 ? 30 : 8, -95, 40); };
+  auto second = [&](std::function<JamSlice(uint8_t)> f) {
+    for (uint8_t c = 1; c <= 13; c++) j.observe(c, f(c), now);
+    uint8_t e = j.step(now);
+    now++;
+    return e;
+  };
+  int starts = 0, overs = 0;
+  for (int i = 0; i < 120; i++) {
+    uint8_t e = second(normal);
+    starts += e == JAM_START;
+  }
+  CHECK(starts == 0 && !j.active() && j.learned(1) && j.beaconBase(6) > 29 && j.beaconBase(6) < 31 && j.noiseBase(3) < -94);
+  // a microwave oven: channels 8-13 loud and their beacons gone, for minutes - not broadband, never said
+  for (int i = 0; i < 300; i++) {
+    uint8_t e = second([&](uint8_t c) { return c >= 8 ? slice(1000, 0, -70, 5) : normal(c); });
+    starts += e == JAM_START;
+  }
+  CHECK(starts == 0 && !j.active() && j.mask() == 0x3F00);
+  // the whole band for 25 s (a burst shorter than minS): forgotten
+  for (int i = 0; i < 25; i++) starts += second([&](uint8_t) { return slice(1000, 0, -70, 5); }) == JAM_START;
+  for (int i = 0; i < 20; i++) starts += second(normal) == JAM_START;
+  CHECK(starts == 0 && !j.active());
+  // ... and for 45 s: said once, at 30 s, the channels and the evidence with it
+  uint32_t began = now;
+  uint32_t saidAt = 0;
+  for (int i = 0; i < 45; i++) {
+    uint8_t e = second([&](uint8_t) { return slice(1000, 0, -70, 5); });
+    if (e == JAM_START) { starts++; saidAt = now - 1; }
+  }
+  CHECK(starts == 1 && j.active() && saidAt == began + 29 && j.since() == began);
+  CHECK(j.incidentMask() == 0x3FFE && (j.why() & J_BEACONS) && (j.why() & J_NOISE) && j.rise() >= 24 && j.rise() <= 26);
+  // the baselines did not learn the jammed air
+  CHECK(j.beaconBase(6) > 29 && j.noiseBase(3) < -94);
+  // a clean second in the middle does not end it; 60 clean seconds do
+  for (int i = 0; i < 59; i++) overs += second(normal) == JAM_OVER;
+  CHECK(overs == 0 && j.active());
+  // (the verdicts count for the window: the last bad ones fade after 10 s, then 60 clean seconds)
+  for (int i = 0; i < 20; i++) overs += second(normal) == JAM_OVER;
+  CHECK(overs == 1 && !j.active() && j.lastedS() >= 43 && j.lastedS() <= 45);
+
+  // your access points' beacons missing on 1 / 6 / 11 and every beacon gone elsewhere: J_OWN too
+  Jam o;
+  o.configure(jc);
+  now = 1;
+  for (int i = 0; i < 60; i++) {
+    for (uint8_t c = 1; c <= 13; c++) o.observe(c, c == 6 ? slice(1000, 30, -95, 40, 1, 10) : normal(c), now);
+    o.step(now++);
+  }
+  bool said = false;
+  for (int i = 0; i < 40; i++) {
+    for (uint8_t c = 1; c <= 13; c++) o.observe(c, slice(1000, 0, 0, 0, c == 6 ? 1 : 0, 0), now);
+    said = said || o.step(now++) == JAM_START;
+  }
+  CHECK(said && (o.why() & J_OWN) && (o.why() & J_BEACONS) && !(o.why() & J_NOISE));
+  // one access point of yours restarting (its channel only): not broadband, never said
+  Jam r;
+  r.configure(jc);
+  now = 1;
+  int rs = 0;
+  for (int i = 0; i < 200; i++) {
+    for (uint8_t c = 1; c <= 13; c++)
+      r.observe(c, c == 6 ? (i < 60 ? slice(1000, 30, -95, 40, 1, 10) : slice(1000, 20, -95, 30, 1, 0)) : normal(c), now);
+    rs += r.step(now++) == JAM_START;
+  }
+  CHECK(rs == 0);
+
+  // the EFR32 alone: its quiet floor 20 dB up for 40 s
+  Jam e;
+  e.configure(jc);
+  now = 1;
+  for (int i = 0; i < 30; i++) { e.observeEfr(-100, now); e.step(now++); }
+  CHECK(e.efrSeen() && !e.active());
+  e.observeEfr(-110, now);                        // "not measured": ignored
+  said = false;
+  for (int i = 0; i < 40; i++) { e.observeEfr(-80, now); said = said || e.step(now++) == JAM_START; }
+  CHECK(said && e.why() == J_EFR && e.rise() == 20 && e.incidentMask() == 0);
+  char t[220];
+  Alert a;
+  memset(&a, 0, sizeof a);
+  a.kind = A_JAMMING; a.count = 30; a.why = J_BEACONS | J_NOISE | J_EFR; a.rise = 22; a.chMask = (1u << 1) | (1u << 6) | (1u << 11);
+  alertText(a, t, sizeof t);
+  CHECK(strcmp(t, "Possible jamming on 2.4 GHz for 30 s: beacons lost, noise floor up, the EFR32 sees the whole band raised (+22 dB) "
+                  "on channels 1, 6, 11") == 0);
+  a.kind = A_JAMMING_OVER; a.count = 95;
+  alertText(a, t, sizeof t);
+  CHECK(strcmp(t, "2.4 GHz jamming over after 95 s (channels 1, 6, 11)") == 0);
+  CHECK(strcmp(alertLevel(A_JAMMING), "crit") == 0 && strcmp(alertLevel(A_JAMMING_OVER), "warn") == 0);
+  CHECK(strcmp(alertName(A_JAMMING), "jamming") == 0 && strcmp(alertName(A_JAMMING_OVER), "jamming_over") == 0);
+
+  // one fixed channel: its own verdict is all there is
+  JamConfig one = jc;
+  one.oneChannel = true;
+  Jam f;
+  f.configure(one);
+  now = 1;
+  for (int i = 0; i < 60; i++) { f.observe(6, slice(1000, 30, -95, 40), now); f.step(now++); }
+  said = false;
+  for (int i = 0; i < 31; i++) { f.observe(6, slice(1000, 0, 0, 0), now); said = said || f.step(now++) == JAM_START; }
+  CHECK(said);
+
+  // off: nothing learned, nothing said
+  Jam z;
+  z.configure(JamConfig());
+  now = 1;
+  int zs = 0;
+  for (int i = 0; i < 100; i++) {
+    for (uint8_t c = 1; c <= 13; c++) z.observe(c, i < 50 ? normal(c) : slice(1000, 0, -60, 2), now);
+    zs += z.step(now++) != JAM_NONE;
+  }
+  CHECK(zs == 0 && !z.learned(1) && !z.active());
+
+  // through the Db: beacons heard frame by frame, the air going quiet on every channel; switched on, nothing before
+  Ap aps[16];
+  Station st[4];
+  Db db;
+  Config c;
+  db.init(aps, 16, st, 4, c);
+  JamConfig dj = jc;
+  dj.minS = 20;
+  db.setJam(dj);
+  Bytes bcn[13];
+  for (int k = 0; k < 13; k++) {
+    uint8_t bs[6] = {0x02, 0x00, 0x5E, 0x00, 0x01, (uint8_t)k};
+    BOpt o2;
+    o2.ssid = "Fake-Neighbour";
+    o2.ch = (uint8_t)(k + 1);
+    bcn[k] = beacon(bs, o2);
+  }
+  uint32_t ms = 0, jammedAt = 0;
+  for (uint32_t sec = 1; sec <= 120; sec++) {
+    for (uint8_t ch = 1; ch <= 13; ch++) {
+      db.onListen(ch, 1000000);
+      if (sec <= 70)
+        for (int k = 0; k < 10; k++, ms += 7)
+          db.onFrame(meta(ms, ch, -60, (uint16_t)bcn[ch - 1].size()), bcn[ch - 1].data(), bcn[ch - 1].size(), sec, 0);
+    }
+    db.tick(sec, 1795867000 + sec);
+    if (!jammedAt && db.alertsOf(A_JAMMING)) jammedAt = sec;
+  }
+  CHECK(db.alertsOf(A_JAMMING) == 1 && jammedAt >= 90 && jammedAt <= 92 && db.jam().active());
+  const Alert* ja = db.alert(0);
+  CHECK(ja->kind == A_JAMMING && ja->chMask == 0x3FFE && (ja->why & J_BEACONS) && ja->at == 1795867000 + jammedAt);
+  alertText(*ja, t, sizeof t);
+  CHECK(strstr(t, "Possible jamming on 2.4 GHz for 20 s: beacons lost on channels 1, 2, 3") == t);
+  CHECK(db.takeOutgoing(200, &a) && a.kind == A_JAMMING);
+  // the same Db with the detector off: not a word (and clear() forgets it)
+  Db quiet;
+  quiet.init(aps, 16, st, 4, c);
+  for (uint32_t sec = 1; sec <= 120; sec++) {
+    for (uint8_t ch = 1; ch <= 13; ch++) {
+      quiet.onListen(ch, 1000000);
+      if (sec <= 70)
+        for (int k = 0; k < 10; k++, ms += 7)
+          quiet.onFrame(meta(ms, ch, -60, (uint16_t)bcn[ch - 1].size()), bcn[ch - 1].data(), bcn[ch - 1].size(), sec, 0);
+    }
+    quiet.tick(sec);
+  }
+  CHECK(quiet.alertCount() == 0 && !quiet.jam().active());
+  db.clear();
+  CHECK(!db.jam().active() && !db.jam().learned(1));
+  printf("  (memory: sizeof Db %u, Ap %u, Alert %u, Jam %u, Channel %u bytes)\n", (unsigned)sizeof(Db), (unsigned)sizeof(Ap),
+         (unsigned)sizeof(Alert), (unsigned)sizeof(Jam), (unsigned)sizeof(Channel));
+}
+
 int main() {
   testWifiMode();
   testHeaders();
@@ -1100,6 +1448,8 @@ int main() {
   testHopper();
   testDetectors();
   testOwnNet();
+  testOwnAttacks();
+  testJamming();
   testPresence();
   testQueue();
   testPcap();

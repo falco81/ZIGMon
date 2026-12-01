@@ -47,6 +47,10 @@
 #include "core_settings.h"
 #include "core_sys.h"
 #include "core_util.h"
+#include "core_wifijam.h"
+#if GW_WITH_EFR32
+#include "core_efr32.h"
+#endif
 #include "core_wifimode.h"
 #include "core_wifipcap.h"
 #include "core_wifisniff.h"
@@ -102,6 +106,32 @@ struct Set {
   uint8_t nTrust;
   char watchCh[40];
 };
+
+// (PROTOCOL.md 18.6) attacks on your network and jamming: their own record ("atk"), so the "cfg" record above keeps its
+// size and version (a firmware before them reads it as it was; one after reads a missing "atk" as all off).
+struct AtkSet {
+  uint8_t ver;                 // 1
+  bool ownAttacks;             // deauth against your access points, spoofed deauth (needs ZIGMon's description)
+  uint16_t ownDeauthTh;        // frames / 10 s against one of your access points
+  bool jam;                    // possible jamming on 2.4 GHz
+  uint8_t jamRise;             // dB the noise floor rises
+  uint8_t jamDrop;             // % the beacons fall
+  uint16_t jamMinS;            // s before it is said
+  uint16_t jamClearS;          // s clean before it is over
+  uint8_t efrRise;             // dB the EFR32's quiet floor rises
+};
+AtkSet atkDefaults() {
+  AtkSet a;
+  memset(&a, 0, sizeof a);
+  a.ver = 1;
+  a.ownDeauthTh = 10;
+  a.jamRise = 10;
+  a.jamDrop = 80;
+  a.jamMinS = 30;
+  a.jamClearS = 60;
+  a.efrRise = 10;
+  return a;
+}
 
 Set defaults();
 Set fromV1(const SetV1& o) {
@@ -240,7 +270,7 @@ void parseTask(void*) {
     if (now - lastTick >= 1000) {
       lastTick = now;
       DbLock l;
-      sniffDb().tick(monoS());
+      sniffDb().tick(monoS(), clockSet() ? nowUnix() : 0);
     }
     vTaskDelay(pdMS_TO_TICKS(k >= 64 ? 1 : 10));
   }
@@ -302,6 +332,7 @@ class Sniff : public Module {
 
   void begin() override {
     set_ = defaults();
+    atk_ = atkDefaults();
     Preferences p;
     if (p.begin(NVS, true)) {
       Set s;
@@ -312,6 +343,8 @@ class Sniff : public Module {
         SetV1 o;
         if (p.getBytes("cfg", &o, sizeof o) == sizeof o && o.ver == 1) set_ = fromV1(o);
       }
+      AtkSet a;
+      if (p.getBytesLength("atk") == sizeof a && p.getBytes("atk", &a, sizeof a) == sizeof a && a.ver == 1) atk_ = a;
       size_t n = p.getBytesLength("trk") / sizeof(Track);
       if (n > MAX_TRACK) n = 0;
       if (n) p.getBytes("trk", tracks_, n * sizeof(Track));
@@ -355,6 +388,7 @@ class Sniff : public Module {
     if (g_frozenAt && monoS() - g_frozenAt > 600) pcapClose();
     if (!g_active || now - lastSec_ < 1000) return;
     lastSec_ = now;
+    feedEfr();
     publish();
   }
 
@@ -469,6 +503,22 @@ class Sniff : public Module {
     numF(f, "beacon_threshold", "Beacon flood from", 5, 1000, "new APs/10 s", "New access points in 10 s.");
     numF(f, "probe_threshold", "Probe flood from", 10, 2000, "requests/10 s", "Probe requests from one address in 10 s.");
     numF(f, "alert_hold", "The same alert again after", 30, 86400, "s", "Per kind and address.");
+    boolF(f, "attack_alerts", "Attacks on your network", "Off by default. Needs your network from ZIGMon (UniFi). A "
+          "deauthentication or disassociation storm against one of your access points (broadcast to every station, or targeted "
+          "at one), and frames that claim to come from your access point but cannot be its own (heard on another channel, or "
+          "with sequence numbers far from its own): critical alerts.");
+    numF(f, "own_deauth_threshold", "Attack on your network from", 3, 500, "frames/10 s", "Deauthentication or disassociation "
+         "frames against one of your access points in 10 s. A station leaving sends one or two.");
+    boolF(f, "jam_detect", "Possible jamming on 2.4 GHz", "Off by default. Beacons lost and the noise floor raised across the "
+          "band (hopping: on most channels; with an EFR32 whose spectrum runs, its sweeps too), for longer than the time below: "
+          "a critical alert, and a warning when it is over. A microwave oven (a few channels) or an access point restarting "
+          "(one channel) is not the whole band. The first minutes after switching on learn what is normal.");
+    numF(f, "jam_min_s", "Jamming said after", 10, 600, "s", "Shorter bursts are ignored.");
+    numF(f, "jam_clear_s", "Jamming over after", 30, 3600, "s", "Clean this long before it is said to be over.");
+    numF(f, "jam_noise_rise", "Noise floor rise", 5, 40, "dB", "Above what each channel normally reads.");
+    numF(f, "jam_beacon_drop", "Beacons lost", 50, 100, "%", "Fewer beacons than each channel normally carries.");
+    numF(f, "jam_efr_rise", "EFR32 band rise", 5, 40, "dB", "The EFR32 spectrum's quietest Zigbee channels above normal "
+         "(gateways with an EFR32, its spectrum on).");
     boolF(f, "alerts_zigmon", "Security alerts to ZIGMon", "Warnings and critical alerts as ZIGMon security events.");
     boolF(f, "eapol_alerts", "Note WPA handshakes", "An info line when a WPA handshake (EAPOL) is seen. Counted only: never its key data.");
     boolF(f, "share_macs", "Send station MACs to ZIGMon", "Off (default): ZIGMon gets counts only, never stations' addresses or the "
@@ -518,6 +568,14 @@ class Sniff : public Module {
     v["beacon_threshold"] = set_.beaconTh;
     v["probe_threshold"] = set_.probeTh;
     v["alert_hold"] = set_.holdS;
+    v["attack_alerts"] = atk_.ownAttacks;
+    v["own_deauth_threshold"] = atk_.ownDeauthTh;
+    v["jam_detect"] = atk_.jam;
+    v["jam_min_s"] = atk_.jamMinS;
+    v["jam_clear_s"] = atk_.jamClearS;
+    v["jam_noise_rise"] = atk_.jamRise;
+    v["jam_beacon_drop"] = atk_.jamDrop;
+    v["jam_efr_rise"] = atk_.efrRise;
     v["alerts_zigmon"] = set_.alertsZigmon;
     v["eapol_alerts"] = set_.eapolAlerts;
     v["share_macs"] = set_.shareMacs;
@@ -623,6 +681,21 @@ class Sniff : public Module {
     if (!in["probe_threshold"].isNull()) s.probeTh = (uint16_t)n;
     if (!num(in, "alert_hold", 30, 86400, &n, err)) return false;
     if (!in["alert_hold"].isNull()) s.holdS = (uint32_t)n;
+    // (18.6)
+    AtkSet a = atk_;
+    if (!flag(in, "attack_alerts", &a.ownAttacks, err) || !flag(in, "jam_detect", &a.jam, err)) return false;
+    if (!num(in, "own_deauth_threshold", 3, 500, &n, err)) return false;
+    if (!in["own_deauth_threshold"].isNull()) a.ownDeauthTh = (uint16_t)n;
+    if (!num(in, "jam_min_s", 10, 600, &n, err)) return false;
+    if (!in["jam_min_s"].isNull()) a.jamMinS = (uint16_t)n;
+    if (!num(in, "jam_clear_s", 30, 3600, &n, err)) return false;
+    if (!in["jam_clear_s"].isNull()) a.jamClearS = (uint16_t)n;
+    if (!num(in, "jam_noise_rise", 5, 40, &n, err)) return false;
+    if (!in["jam_noise_rise"].isNull()) a.jamRise = (uint8_t)n;
+    if (!num(in, "jam_beacon_drop", 50, 100, &n, err)) return false;
+    if (!in["jam_beacon_drop"].isNull()) a.jamDrop = (uint8_t)n;
+    if (!num(in, "jam_efr_rise", 5, 40, &n, err)) return false;
+    if (!in["jam_efr_rise"].isNull()) a.efrRise = (uint8_t)n;
     Track tr[MAX_TRACK];
     size_t nt = nTracks_;
     memcpy(tr, tracks_, sizeof tr);
@@ -636,12 +709,13 @@ class Sniff : public Module {
     }
     bool sharedChanged = s.shareMacs != set_.shareMacs || s.presence != set_.presence || nt != nTracks_ ||
                          memcmp(tr, tracks_, sizeof(Track) * nt) != 0;
-    if (!store(s, tr, nt)) {
+    if (!store(s, tr, nt) || (memcmp(&a, &atk_, sizeof a) != 0 && !storeAtk(a))) {
       err = "the settings could not be stored (NVS full or out of memory): nothing changed, try again";
       LOGE(MOD, "settings not stored: NVS refused");
       return false;
     }
     set_ = s;
+    atk_ = a;
     memcpy(tracks_, tr, sizeof tracks_);
     nTracks_ = nt;
     if (g_active) {
@@ -781,6 +855,8 @@ class Sniff : public Module {
   uint32_t lastLoop_ = 0, lastSec_ = 0, lastSensors_ = 0;
   uint32_t ramRefusedAt_ = 0;   // (1.3.0, RAM) millis(): the sniffer did not fit
   uint32_t alertsSent_ = 0, alertsTotal_ = 0;
+  AtkSet atk_ = atkDefaults();   // (18.6)
+  uint32_t efrSweeps_ = 0;
 
   // ---- start and stop ----
   bool ensureAlloc() {
@@ -933,6 +1009,37 @@ class Sniff : public Module {
     g_hop.configure(ch, n, set_.dwellMs, set_.hop == H_FIXED ? (set_.fixed <= mc ? set_.fixed : mc) : 0);
     g_hopAllowed = true;
     g_wantData = set_.dataHeaders;
+    sniffDb().setJam(jamConfig());           // (18.6) its window follows the hop cycle
+  }
+
+  // (18.6) with g_dbMux: the jamming detector's configuration; its window two hop cycles (5..90 s)
+  JamConfig jamConfig() const {
+    JamConfig j;
+    j.on = atk_.jam;
+    j.noiseRiseDb = atk_.jamRise;
+    j.beaconDropPct = atk_.jamDrop;
+    j.minS = atk_.jamMinS;
+    j.clearS = atk_.jamClearS;
+    j.efrRiseDb = atk_.efrRise;
+    uint32_t cycle = g_hop.hopping() ? (uint32_t)g_hop.count() * g_hop.dwellMs() : 1000;
+    uint32_t w = 2 * cycle / 1000 + 2;
+    j.windowS = (uint16_t)(w < 5 ? 5 : w > 90 ? 90 : w);
+    j.oneChannel = !g_hop.hopping();
+    return j;
+  }
+
+  // (18.6) once a second while it listens: a new EFR32 sweep's quiet floor to the jamming detector (only with it on,
+  // and an EFR32 that runs; a copy of one number under the EFR32's lock - nothing waits on the radio)
+  void feedEfr() {
+#if GW_WITH_EFR32
+    if (!atk_.jam || !efr32::available() || !efr32::running()) return;
+    int8_t f;
+    uint32_t n;
+    if (!efr32::quietFloor(&f, &n) || n == efrSweeps_) return;
+    efrSweeps_ = n;
+    DbLock l;
+    sniffDb().onEfrFloor(f, monoS());
+#endif
   }
 
   Config dbConfig() const {
@@ -942,6 +1049,8 @@ class Sniff : public Module {
     c.probeFlood = set_.probeTh;
     c.holdS = set_.holdS;
     c.alertEapol = set_.eapolAlerts;
+    c.ownAttacks = atk_.ownAttacks;          // (18.6)
+    c.ownDeauthThreshold = atk_.ownDeauthTh;
     size_t k = 0;
     for (size_t i = 0; i < MAX_WATCH; i++)
       if (set_.watch[i][0]) copyStr(c.watch[k++], 33, set_.watch[i]);
@@ -957,6 +1066,7 @@ class Sniff : public Module {
   // with g_dbMux
   void applyConfig() {
     sniffDb().setConfig(dbConfig());
+    sniffDb().setJam(jamConfig());           // (18.6)
     g_ownCleared += (uint32_t)sniffDb().setOwn(ownPtr());   // (18.5)
     sniffDb().setTracks(tracks_, nTracks_);
   }
@@ -974,6 +1084,13 @@ class Sniff : public Module {
  private:
 
   void save() { store(set_, tracks_, nTracks_); }
+  static bool storeAtk(const AtkSet& a) {   // (18.6)
+    Preferences p;
+    if (!p.begin(NVS, false)) return false;
+    bool ok = p.putBytes("atk", &a, sizeof a) == sizeof a;
+    p.end();
+    return ok;
+  }
   // Writes the settings and the tracked devices: false when NVS refused (full, or no memory to open it) - then
   // settingsSet() reports it instead of "Saved" and keeps what is stored (a restart would bring that back).
   static bool store(const Set& s, const Track* tr, size_t nt) {
@@ -1053,6 +1170,11 @@ class Sniff : public Module {
       if (!isZero(out[k].target)) macOut(d.as<JsonObject>(), "target", out[k].target);
       d["count"] = out[k].count;
       if (out[k].ssid[0]) d["ssid"] = out[k].ssid;
+      if (out[k].chMask) {   // (18.6) jamming: the channels affected
+        JsonArray cs = d["channels"].to<JsonArray>();
+        for (uint8_t c = 1; c <= MAX_CH; c++)
+          if (out[k].chMask & (1u << c)) cs.add(c);
+      }
       d["text"] = t;
       String js;
       serializeJson(d, js);
@@ -1227,6 +1349,7 @@ class Sniff : public Module {
     {
       DbLock l;
       ownOut(o["own"].to<JsonObject>());
+      attacksOut(o["attacks"].to<JsonObject>());   // (18.6)
     }
     if (!g_aps) return;
     DbLock l;
@@ -1237,6 +1360,44 @@ class Sniff : public Module {
     o["alerts"] = alertsTotal_;
     o["alert_seq"] = sniffDb().alertSeq();
     o["learn_left"] = sniffDb().learnLeft(monoS());
+  }
+
+  // (18.6) with g_dbMux: what the attack monitor does - its switches and the jamming detector's state
+  void attacksOut(JsonObject a) {
+    a["own"] = atk_.ownAttacks;
+    a["own_ready"] = ownPtr() != nullptr;
+    a["jam"] = atk_.jam;
+    if (!atk_.jam) return;
+    const Jam& j = sniffDb().jam();
+    uint32_t now = monoS();
+    a["jamming"] = j.active();
+    if (j.active()) a["since"] = now - j.since();
+    a["suspect_s"] = j.suspectS();
+    a["min_s"] = atk_.jamMinS;
+    JsonArray bad = a["bad"].to<JsonArray>();
+    uint16_t m = j.active() ? j.incidentMask() : j.mask();
+    for (uint8_t c = 1; c <= MAX_CH; c++)
+      if (m & (1u << c)) bad.add(c);
+    uint8_t learned = 0, listened = 0;
+    JsonArray lc = a["learned_ch"].to<JsonArray>();
+    for (uint8_t c = 1; c <= MAX_CH; c++) {
+      listened += sniffDb().channel(c).listenUs > 0;
+      if (j.learned(c)) {
+        learned++;
+        lc.add(c);
+      }
+    }
+    a["learned"] = learned;
+    a["listened"] = listened;
+    a["efr"] = j.efrSeen();
+    if (j.active()) {
+      JsonArray w = a["why"].to<JsonArray>();
+      if (j.why() & J_BEACONS) w.add("beacons");
+      if (j.why() & J_OWN) w.add("own");
+      if (j.why() & J_NOISE) w.add("noise");
+      if (j.why() & J_EFR) w.add("efr");
+      if (j.rise()) a["rise"] = j.rise();
+    }
   }
 
   // (18.5) with g_dbMux: what ZIGMon said of your network (counts, when; never the addresses here)
@@ -1395,6 +1556,11 @@ class Sniff : public Module {
       if (!isZero(a.target)) macOut(r, "target", a.target);
       r["count"] = a.count;
       if (a.ssid[0]) r["ssid"] = a.ssid;
+      if (a.chMask) {   // (18.6)
+        JsonArray cs = r["channels"].to<JsonArray>();
+        for (uint8_t c = 1; c <= MAX_CH; c++)
+          if (a.chMask & (1u << c)) cs.add(c);
+      }
       char t[200];
       alertText(a, t, sizeof t);
       r["text"] = t;

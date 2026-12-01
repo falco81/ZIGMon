@@ -167,6 +167,9 @@ bool radioSelfTest(String& err);
 // The spectrum (a copy, under the mutex)
 void spectrumJson(JsonObject out, bool waterfall);
 void zigbeeNoise(int8_t out[16]);   // channels 11..26, Spectrum::FLOOR where not measured
+// (PROTOCOL.md 18.6) the band's quiet floor (Spectrum::quietFloor) and how many sweeps made it - for the Wi-Fi
+// sniffer's jamming detector, which takes a value only when the count moved. False: no sweep yet.
+bool quietFloor(int8_t* dbm, uint32_t* sweeps);
 
 // BLE advertising from the EFR32: slot 0 for the Light remotes module, 1 for beacons. False when the
 // EFR32 cannot do it now (not READY).

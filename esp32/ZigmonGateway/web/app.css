@@ -1097,6 +1097,34 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
 .ws-kind b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
 .ws-kind span { font-size: 12.5px; color: var(--dim); }
 .ws-kind.hit { border-color: rgba(210, 153, 34, .45); background: rgba(210, 153, 34, .06); }
+.ws-kind.hit.crit { border-color: rgba(248, 81, 73, .45); background: rgba(248, 81, 73, .06); }
+/* (PROTOCOL.md 18.6) Attacks and jamming: the two switches, the detector's state, the channel strip */
+.ws-atk-tiles { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin-bottom: 14px; }
+.ws-atk-tile { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+.ws-atk-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.ws-atk-h b { font-weight: 600; }
+.ws-atk-h .badge { flex: none; }
+.ws-jam { border: 1px solid var(--line); border-radius: 10px; padding: 14px; background: rgba(255, 255, 255, .015); }
+.ws-jam-head { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 12px; }
+.ws-jam-t { font-weight: 600; font-size: 15.5px; }
+.ws-jam-s { margin-top: 2px; overflow-wrap: anywhere; }
+.ws-jam-meter { height: 6px; border-radius: 3px; background: var(--panel2); overflow: hidden; margin-bottom: 12px; }
+.ws-jam-meter i { display: block; height: 100%; width: 0; background: var(--warn); border-radius: 3px; transition: width .4s var(--ease); }
+.ws-jam-strip { display: grid; grid-template-columns: repeat(var(--n, 13), minmax(0, 1fr)); gap: 5px; }
+@media (max-width: 560px) { .ws-jam-strip { gap: 3px; } .ws-jam-c { height: 30px; font-size: 11px; border-radius: 6px; } }
+.ws-jam-c { display: flex; align-items: center; justify-content: center; height: 34px; border-radius: 7px; border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums; font-size: 12.5px; transition: background .3s, border-color .3s, color .3s; }
+.ws-jam-c b { font-weight: 600; }
+.ws-jam-c.ok { color: var(--ok); border-color: rgba(63, 185, 80, .35); background: rgba(63, 185, 80, .08); }
+.ws-jam-c.bad { color: #fff; border-color: rgba(248, 81, 73, .7); background: rgba(248, 81, 73, .55); }
+.ws-jam-c.learn { color: var(--dim); background: var(--panel2); }
+.ws-jam-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; }
+.ws-jam-legend .k::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.ws-jam-legend .k.bad::before { background: rgba(248, 81, 73, .7); }
+.ws-jam-legend .k.ok::before { background: rgba(63, 185, 80, .5); }
+.ws-jam-legend .k.learn::before { background: var(--panel2); border: 1px solid var(--line2); }
+.ws-card > .banner { margin-bottom: 14px; }
+.ws-card .banner + .ws-jam, .ws-atk-tiles + div > .banner { margin-bottom: 14px; }
 .ws-alert { align-items: flex-start; gap: 12px; }
 .ws-alert .badge { flex: none; }
 .ws-alert .t { white-space: normal; }

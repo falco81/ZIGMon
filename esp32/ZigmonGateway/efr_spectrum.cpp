@@ -106,5 +106,17 @@ uint8_t Spectrum::bestWifi() const {
   return best;
 }
 
+int8_t Spectrum::quietFloor() const {
+  int8_t v[16];
+  uint8_t n = 0;
+  for (uint8_t ch = 11; ch <= 26; ch++) {
+    if (!have_[zigbeeMhz(ch) - 2400]) continue;
+    int8_t x = zigbee(ch), k = (int8_t)n++;
+    while (k > 0 && v[k - 1] > x) { v[k] = v[k - 1]; k--; }   // insertion: 16 at most
+    v[k] = x;
+  }
+  return n >= 8 ? v[1] : FLOOR;
+}
+
 }  // namespace efr
 }  // namespace gw

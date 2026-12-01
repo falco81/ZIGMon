@@ -42,6 +42,10 @@ class Spectrum {
   int8_t wifi(uint8_t ch) const;
   // The quietest of Wi-Fi channels 1, 6 and 11.
   uint8_t bestWifi() const;
+  // (PROTOCOL.md 18.6) The band's quiet floor: the 2nd quietest of the 16 Zigbee channels' noise (FLOOR when fewer
+  // than 8 are measured). Wi-Fi on a few channels or a microwave oven leaves the quiet gaps quiet; only a signal
+  // across the whole band (a jammer) raises it - the Wi-Fi sniffer's jamming detector compares it with its baseline.
+  int8_t quietFloor() const;
 
   static int zigbeeMhz(uint8_t ch) { return 2405 + 5 * (ch - 11); }
   static int wifiMhz(uint8_t ch) { return 2412 + 5 * (ch - 1); }
