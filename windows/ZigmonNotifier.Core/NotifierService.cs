@@ -29,8 +29,12 @@ public sealed record ConnectionStatus(
 /// <summary>
 /// The long-poll loop: hello → sensors → wait, wait, wait... A reset (or a new
 /// boot id) re-reads the sensors and goes on from their seq; failures back off
-/// 1 s, 2 s, 4 s ... 60 s; a 429 waits at least a minute; a wrong key, a
-/// rejected certificate or a redirect stop the loop until the user acts.
+/// 1 s, 2 s, 4 s ... 60 s; a 429 waits at least a minute; a wrong key stops
+/// the loop until the user acts. (1.5.0) A rejected certificate or a redirect
+/// no longer stops it: a VPN or a network that inspects HTTPS shows another
+/// certificate only while it is up, so they are said (Needs attention) and tried
+/// again every minute - the key is never sent, as TLS fails before any request.
+/// <see cref="Nudge"/> (the network changed) tries again at once.
 /// Events are raised on the loop's thread.
 /// </summary>
 public sealed class NotifierService
@@ -65,6 +69,24 @@ public sealed class NotifierService
     }
 
     /// <summary>1, 2, 4, 8, 16, 32, 60, 60 ... seconds for the 1st, 2nd ... failure in a row.</summary>
+    /// <summary>(1.5.0) How often a rejected certificate or a redirect is tried again.</summary>
+    public static readonly TimeSpan AttentionRetry = TimeSpan.FromSeconds(60);
+
+    private readonly object _wakeGate = new();
+    private CancellationTokenSource _wake = new();
+
+    /// <summary>(1.5.0) The network changed (a VPN up or down, another Wi-Fi, back from sleep): the request under way and
+    /// any wait end, and the loop tries again at once. A connection is never kept on a network that went away.</summary>
+    public void Nudge()
+    {
+        CancellationTokenSource old;
+        lock (_wakeGate) { old = _wake; _wake = new CancellationTokenSource(); }
+        try { old.Cancel(); } catch (ObjectDisposedException) { }
+        old.Dispose();
+    }
+
+    private CancellationToken WakeToken() { lock (_wakeGate) return _wake.Token; }
+
     public static TimeSpan Backoff(int failuresInARow)
     {
         if (failuresInARow <= 1) return TimeSpan.FromSeconds(1);
@@ -83,13 +105,16 @@ public sealed class NotifierService
 
         while (true)
         {
+            // (1.5.0) each round can be ended by a nudge (the network changed) as well as by Stop
+            using var round = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, WakeToken());
+            var ct = round.Token;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (hello is null)
                 {
-                    var h = await _api.HelloAsync(cancellationToken).ConfigureAwait(false);
-                    var snap = await _api.SensorsAsync(cancellationToken).ConfigureAwait(false);
+                    var h = await _api.HelloAsync(ct).ConfigureAwait(false);
+                    var snap = await _api.SensorsAsync(ct).ConfigureAwait(false);
                     PublishSensors(snap.Sensors);
                     boot = h.Boot;
                     seq = h.Seq;
@@ -100,7 +125,7 @@ public sealed class NotifierService
                     SetStatus(Connected(h));
                 }
 
-                var w = await _api.WaitAsync(seq, boot, cancellationToken).ConfigureAwait(false);
+                var w = await _api.WaitAsync(seq, boot, ct).ConfigureAwait(false);
                 if (failures > 0 || Status.State != ConnectionState.Connected)
                 {
                     failures = 0;
@@ -110,7 +135,7 @@ public sealed class NotifierService
                 if (w.Reset || w.Boot != boot)
                 {
                     _log("event stream reset; reading the sensors again");
-                    var snap = await _api.SensorsAsync(cancellationToken).ConfigureAwait(false);
+                    var snap = await _api.SensorsAsync(ct).ConfigureAwait(false);
                     PublishSensors(snap.Sensors);
                     boot = snap.Boot;
                     seq = snap.Seq;
@@ -132,25 +157,51 @@ public sealed class NotifierService
                 SetStatus(new ConnectionStatus(ConnectionState.Stopped, "Stopped.", hello));
                 return;
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // (1.5.0) nudged: the network changed - ask again at once, from where the events stood (none is lost)
+                _log("the network changed; connecting again");
+                failures = 0;
+                continue;
+            }
             catch (Exception ex)
             {
                 var z = ex as ZigmonException
                     ?? new ZigmonException(ZigmonErrorKind.Protocol, "Something unexpected went wrong (" + ex.GetType().Name + ").");
-                if (z.Kind is ZigmonErrorKind.Unauthorized or ZigmonErrorKind.Certificate or ZigmonErrorKind.Redirect)
+                if (z.Kind is ZigmonErrorKind.Unauthorized)
                 {
                     _log("stopped: " + z.Kind);
                     SetStatus(new ConnectionStatus(ConnectionState.NeedsAttention, z.Message, hello, null, z.Kind));
                     return;
                 }
-                failures++;
-                TimeSpan wait = Backoff(failures);
-                if (z.Kind == ZigmonErrorKind.RateLimited)
-                    wait = z.RetryAfter is { } ra && ra > MaxBackoff ? ra : MaxBackoff;
-                _log("failed (" + z.Kind + "), trying again in " + (int)wait.TotalSeconds + " s: " + z.Message);
-                SetStatus(new ConnectionStatus(ConnectionState.Retrying, z.Message, hello, wait, z.Kind));
+                TimeSpan wait;
+                if (z.Kind is ZigmonErrorKind.Certificate or ZigmonErrorKind.Redirect)
+                {
+                    // (1.5.0) said, and tried again in a minute (or at once when the network changes): a VPN's or a
+                    // captive portal's certificate goes away with it. Logged once, not every minute.
+                    wait = AttentionRetry;
+                    if (Status.State != ConnectionState.NeedsAttention || Status.Error != z.Kind)
+                        _log("not accepted (" + z.Kind + "), trying again every " + (int)wait.TotalSeconds + " s: " + z.Message);
+                    SetStatus(new ConnectionStatus(ConnectionState.NeedsAttention, z.Message, null, wait, z.Kind));
+                }
+                else
+                {
+                    failures++;
+                    wait = Backoff(failures);
+                    if (z.Kind == ZigmonErrorKind.RateLimited)
+                        wait = z.RetryAfter is { } ra && ra > MaxBackoff ? ra : MaxBackoff;
+                    _log("failed (" + z.Kind + "), trying again in " + (int)wait.TotalSeconds + " s: " + z.Message);
+                    SetStatus(new ConnectionStatus(ConnectionState.Retrying, z.Message, hello, wait, z.Kind));
+                }
                 try
                 {
-                    await _delay(wait, cancellationToken).ConfigureAwait(false);
+                    await _delay(wait, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // (1.5.0) nudged while waiting: try again now
+                    _log("the network changed; connecting again");
+                    failures = 0;
                 }
                 catch (OperationCanceledException)
                 {

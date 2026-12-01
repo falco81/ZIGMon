@@ -550,6 +550,79 @@ public class ServiceTests
         Assert.Single(fake.Requests); // no hammering with a wrong key
     }
 
+    /// <summary>(1.5.0) A VPN's certificate (or a captive portal's redirect) while it is up: said, tried again every minute,
+    /// connected again once it is gone - 1.4.9 stopped for good until the app was restarted.</summary>
+    [Fact]
+    public async Task ARedirectOrCertificateIsTriedAgainNotTheEnd()
+    {
+        var h = new Harness();
+        using var cts = new CancellationTokenSource();
+        var run = h.Service.RunAsync(cts.Token);
+        await Harness.Until(() => h.Service.Status.State == ConnectionState.Connected);
+        var seen = new List<ConnectionStatus>();
+        h.Service.StatusChanged += s => { lock (seen) seen.Add(s); };
+        h.Fake.Scripted.Enqueue((302, "", r => r.Headers.Location = new Uri("https://portal.example/login")));
+        h.Fake.Scripted.Enqueue((302, "", r => r.Headers.Location = new Uri("https://portal.example/login")));
+        // the long poll under way answers first; the next two asks are redirected, then it connects again
+        await Harness.Until(() => h.Delays.Count == 2 && h.Service.Status.State == ConnectionState.Connected);
+        h.Fake.Push("0x00158d0001a2b3c5", "Front door", "contact", true, "opened");
+        await Harness.Until(() => h.Events.Count == 1);
+        Assert.False(run.IsCompleted);
+        lock (seen)
+        {
+            var att = seen.Where(s => s.State == ConnectionState.NeedsAttention).ToList();
+            Assert.NotEmpty(att);
+            Assert.All(att, s => Assert.Equal((ZigmonErrorKind?)ZigmonErrorKind.Redirect, s.Error));
+            Assert.All(att, s => Assert.Equal((TimeSpan?)NotifierService.AttentionRetry, s.RetryIn));
+        }
+        Assert.Equal(new[] { 60, 60 }, h.Delays.Select(d => (int)d.TotalSeconds).ToArray());
+        Assert.Equal(ConnectionState.Connected, h.Service.Status.State);
+        Assert.Single(h.Log, l => l.StartsWith("not accepted", StringComparison.Ordinal)); // said once, not every minute
+        cts.Cancel();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>(1.5.0) The network changed: the long poll under way is dropped and asked again at once, from the same seq.</summary>
+    [Fact]
+    public async Task ANudgeAsksAgainAtOnceFromTheSameSeq()
+    {
+        var h = new Harness();
+        using var cts = new CancellationTokenSource();
+        var run = h.Service.RunAsync(cts.Token);
+        await Harness.Until(() => h.Service.Status.State == ConnectionState.Connected);
+        await Harness.Until(() => h.Fake.Count("wait") >= 1);
+        int waits = h.Fake.Count("wait");
+        int hellos = h.Fake.Count("hello");
+        h.Service.Nudge();
+        await Harness.Until(() => h.Fake.Count("wait") > waits);
+        Assert.Equal(hellos, h.Fake.Count("hello"));
+        Assert.Contains("after=1234&", h.Fake.Requests.Where(r => r.Uri.Query.Contains("do=wait")).Last().Uri.Query);
+        Assert.Empty(h.Delays);
+        Assert.Contains(h.Log, l => l.Contains("the network changed", StringComparison.Ordinal));
+        h.Fake.Push("0x00158d0001a2b3c5", "Front door", "contact", true, "opened");
+        await Harness.Until(() => h.Events.Count == 1);
+        cts.Cancel();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(ConnectionState.Stopped, h.Service.Status.State);
+    }
+
+    /// <summary>(1.5.0) Nudged while waiting out a failure: no minute's wait.</summary>
+    [Fact]
+    public async Task ANudgeEndsTheWait()
+    {
+        var waiting = new TaskCompletionSource();
+        var h = new Harness(async (n, t, ct) => { if (n == 1) { waiting.TrySetResult(); await Task.Delay(Timeout.Infinite, ct); } });
+        h.Fake.Scripted.Enqueue((302, "", r => r.Headers.Location = new Uri("https://portal.example/login")));
+        using var cts = new CancellationTokenSource();
+        var run = h.Service.RunAsync(cts.Token);
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(ConnectionState.NeedsAttention, h.Service.Status.State);
+        h.Service.Nudge();
+        await Harness.Until(() => h.Service.Status.State == ConnectionState.Connected);
+        cts.Cancel();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     [Fact]
     public async Task RevokedKeyDuringWaitStops()
     {

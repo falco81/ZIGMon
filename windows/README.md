@@ -631,7 +631,9 @@ rows of the tray menu do.
   **Trust this certificate** after comparing the fingerprint with the server's
   (`openssl x509 -noout -fingerprint -sha256 -in cert.pem`). From then on that
   host:port accepts *only* that exact certificate - even a different one that
-  Windows would trust. If the certificate changes, the app stops and asks.
+  Windows would trust. If the certificate changes, the app refuses it and says
+  so (1.5.0: and tries again every minute - a VPN's certificate goes away with
+  the VPN; a real change needs Trust this certificate again in Connection).
 * **Redirects are never followed** (the key must not be carried to another
   host); a saved key is only ever sent to the host it was saved for.
 * Answers are size-limited (2 MB), JSON is validated field by field, and every
@@ -698,7 +700,12 @@ without `controls.switch` or for a socket not on the key's list, 404, 409 for on
 The app long-polls `wait` (the server holds it up to 25 s; the client gives up at
 60 s), continues from each answer's `seq`, re-reads `sensors` on `reset` or a new
 `boot`, backs off 1, 2, 4 ... 60 s on errors, waits at least a minute on 429, and
-stops on 401, a rejected certificate or a redirect until you act.
+stops on 401 until you act. (1.5.0) A rejected certificate or a redirect is
+shown in red and tried again every 60 s (the key is never sent: TLS fails, or
+the redirect is not followed, before anything is asked); when Windows reports
+the network changed (a VPN up or down, another Wi-Fi, back from sleep) the
+request under way is dropped and the app connects again 2 s later, from the
+same `seq`.
 
 ## Building
 

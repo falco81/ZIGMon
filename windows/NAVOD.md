@@ -575,6 +575,11 @@ v nabídce.
   localhost. Přesměrování se nesledují.
 * Vlastní (self-signed) certifikát aplikace sama nepřijme: ukáže jeho otisk
   SHA-256 a důvěřovat mu můžete až po porovnání s certifikátem na serveru. Pak
-  platí jen ten jeden certifikát; když se změní, aplikace se zastaví a zeptá se.
+  platí jen ten jeden certifikát; když se změní, aplikace ho odmítne a ukáže to
+  (od 1.5.0 to zkouší znovu každou minutu – certifikát VPN zmizí s VPN; po
+  opravdové změně je třeba v Connection znovu potvrdit Trust this certificate).
+* Od 1.5.0 se aplikace po ztrátě spojení (zapnutá a vypnutá VPN, jiná Wi-Fi,
+  probuzení z uspání) připojí znovu sama: změnu sítě pozná od Windows a spojí se
+  hned, bez ukončování a spouštění.
 * Žádná telemetrie, žádné logy. Aktualizace jen z vašeho ZIGMonu a jen
   podepsané klíčem vydání ZIGMonu.

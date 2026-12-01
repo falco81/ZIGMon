@@ -64,6 +64,13 @@ internal sealed partial class AppController : IDisposable
     public AppController(Dispatcher ui)
     {
         _ui = ui;
+        // (1.5.0) a VPN up or down, another network, back from sleep: the connection is made again at once, not left on
+        // a network that went away (or stopped on the VPN's certificate) - a burst of changes is one try, 2 s after the last
+        _netSettle = new DispatcherTimer(DispatcherPriority.Background, ui) { Interval = TimeSpan.FromSeconds(2) };
+        _netSettle.Tick += (_, _) => { _netSettle.Stop(); _service?.Nudge(); };
+        System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnNetworkChanged;
+        System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailability;
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerMode;
         _store = new SettingsStore(SettingsStore.DefaultPath());
         Settings = _store.Load(DateTimeOffset.UtcNow);
         Alerts = new AlertManager(this);
@@ -1099,7 +1106,7 @@ internal sealed partial class AppController : IDisposable
                 ConnectionState.NeedsAttention => Status.Error switch
                 {
                     ZigmonErrorKind.Unauthorized => "Key not accepted",
-                    ZigmonErrorKind.Certificate => "Certificate not trusted",
+                    ZigmonErrorKind.Certificate => "Certificate not trusted – trying again",
                     _ => "Needs your attention",
                 },
                 _ => "Stopped",
@@ -1305,10 +1312,24 @@ internal sealed partial class AppController : IDisposable
 
     public void RequestExit() => ExitRequested?.Invoke();
 
+    private readonly DispatcherTimer _netSettle;
+
+    private void NetworkChanged() => _ui.BeginInvoke(() => { if (_disposed) return; _netSettle.Stop(); _netSettle.Start(); });
+    private void OnNetworkChanged(object? sender, EventArgs e) => NetworkChanged();
+    private void OnNetworkAvailability(object? sender, System.Net.NetworkInformation.NetworkAvailabilityEventArgs e) => NetworkChanged();
+    private void OnPowerMode(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == Microsoft.Win32.PowerModes.Resume) NetworkChanged();
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
+        System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailability;
+        Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerMode;
+        _netSettle.Stop();
         Stop();
         _tick.Stop();
         _updateTimer.Stop();
