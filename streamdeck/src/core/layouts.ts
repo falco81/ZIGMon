@@ -135,6 +135,19 @@ export const LAYOUTS: Record<string, Layout> = {
       px("art", [12, 76, 176, 16], 2),
     ],
   },
+  // (1.4) the Light dial: a light, a room's lights or a scene's - the value big, beside it the
+  // scene's power, the room's lights on or the colour temperature, the bar under them
+  lightdial: {
+    $schema: SCHEMA, id: "zigmon-lightdial", controller: "Encoder",
+    items: [
+      bg(),
+      px("icon", [12, 12, 36, 36], 2),
+      t("name", [56, 9, 132, 18], 13, 600, P.dim, 2),
+      t("value", [56, 27, 132, 28], 22, 700, P.text, 2),
+      t("sub", [124, 31, 64, 22], 13, 700, P.warn, 3, "right"),
+      px("art", [12, 62, 176, 30], 2),
+    ],
+  },
 };
 
 /** The manifest's Encoder.layout path of each action. */

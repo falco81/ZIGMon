@@ -13,6 +13,7 @@
 #     (1.3.2) tests/test_console.cpp: the web console's rules, its capture and gate (PROTOCOL.md 11.12).
 #     (1.3) tests/test_generic.cpp: the I2C sensor drivers, 1-Wire, GPIO, the Wi-Fi networks, the backup,
 #     local rules and safe mode.
+#     tests/test_fallback.cpp: the fallback rules from ZIGMon (PROTOCOL.md 20).
 #     (EFR32) tests/test_efr32.cpp: the EFR32 second radio - the ESP32's protocol code against the EFR32
 #     firmware's own (efr32/src, compiled for x86), XMODEM-CRC against a simulated Gecko bootloader, the
 #     banner, the EZSP/ASH and HDLC detection, .gbl checks, the spectrum, the Light remotes' EFR32 backend;
@@ -76,6 +77,12 @@ done
   "$here/test_announce.cpp" "$here/shim_crypto.cpp" "$sketch/core_announce_logic.cpp" "$sketch/core_proto.cpp" \
   "$sketch/core_util.cpp" "$sketch/core_crypto_portable.cpp" -o "$out/unit_announce"
 "$out/unit_announce"
+# (PROTOCOL.md 20) the fallback rules from ZIGMon: the check, the stored set, offline with the grace, the hand-over,
+# presses, readings, "then wait", the cooldown, the Shelly requests, the log, never in a backup
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -I"$here" \
+  "$here/test_fallback.cpp" "$sketch/fallback_logic.cpp" "$sketch/backup_logic.cpp" "$here/shim_crypto.cpp" \
+  "$sketch/core_crypto_portable.cpp" "$sketch/core_util.cpp" "$sketch/core_board.cpp" "$sketch/led_logic.cpp" -o "$out/unit_fallback"
+"$out/unit_fallback"
 # (1.1.0) updates from GitHub: Ed25519 against OpenSSL's signatures, firmware.json, the URL, versions
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_ghupdate.cpp" "$sketch/core_ed25519.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" \
@@ -156,7 +163,7 @@ echo
 # OUI table, air time, the tables, the hop scheduler, the alert detectors, presence by Wi-Fi, the queue, the pcap writer
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
-  "$here/test_wifisniff.cpp" "$sketch/core_wifisniff.cpp" "$sketch/core_wifisniffdb.cpp" "$sketch/core_wifiown.cpp" "$sketch/core_wifipcap.cpp" \
+  "$here/test_wifisniff.cpp" "$sketch/core_wifisniff.cpp" "$sketch/core_wifisniffdb.cpp" "$sketch/core_wifijam.cpp" "$sketch/core_wifiown.cpp" "$sketch/core_wifipcap.cpp" \
   "$sketch/core_wifimode.cpp" "$sketch/core_ethlogic.cpp" "$sketch/core_netcfg.cpp" "$sketch/core_util.cpp" \
   "$sketch/core_bleduty.cpp" -o "$out/wifisniff"
 "$out/wifisniff"
@@ -245,7 +252,10 @@ python3 "$here/../../test/review562_esp32_ram.py" --source-only
 # restart or an erasure, the factory reset's password), the bounded capture freed after each command, private keys
 # withheld, the gate (session, CSRF, rate) and the log line without content
 echo
-"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_console.cpp" "$sketch/core_console.cpp" "$sketch/core_cliline.cpp" \
+# (the hand-off between the HTTPS task and the loop task in two threads: a line run, one waiting for a result, one
+# past the time limit, 409, a loop task that never takes it - told apart, with the module it was busy in - and out of
+# memory with the size)
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -pthread "$here/test_console.cpp" "$sketch/core_console.cpp" "$sketch/core_cliline.cpp" \
   "$sketch/core_mem.cpp" "$sketch/core_util.cpp" -o "$out/console"
 "$out/console"
 # ... and its wiring: one dispatcher (the serial console's, in the loop task), nothing logged but "a command ran",
@@ -275,8 +285,23 @@ c = gh[gh.index('void cliCommand('):]
 assert not re.search(r'Serial\.(print|printf|println)\b', c), 'fw github prints to Serial'
 assert 'cliCommand(O(), argc, argv)' in cli and 'cliHelp(O())' in cli, 'the modules print to the console\'s output'
 # nothing resident: the job and its buffer are allocated per command; no task, timer or static buffer of its own
-assert 'bigNew<Job>()' in web_part and 'freeJob(j)' in web_part and 'OUT_CAP]' not in cli + api
-assert not re.search(r'xTaskCreate|esp_timer_create|xTimerCreate', web_part + api), 'the web console has a task or a timer'
+con = (sk / 'core_console.cpp').read_text()
+ho = con[con.index('// ---- the hand-off'):con.index('// ---- the rate limit and the gate')]
+assert 'console::submit(line' in web_part and 'bigNew<Job>()' in ho and 'freeJob(j)' in ho and 'OUT_CAP]' not in cli + api
+assert not re.search(r'xTaskCreate|esp_timer_create|xTimerCreate', web_part + api + ho), 'the web console has a task or a timer'
+assert 'if (!console::pending()) return;' in web_part, 'the loop task: one pointer read while the console is unused'
+# (1.3.2's 503) a serial prompt waiting for typed input must not hold a web line back: webStep takes the line whatever
+# the serial console's mode, and a web line that asks for a secret leaves the serial prompt as it was
+step = web_part[web_part.index('void webStep()'):web_part.index('const char* loopTaskState()')]
+assert 'g_mode' not in step, 'webStep holds a web line back while the serial console waits for typed input'
+ask = cli[cli.index('void askSecret('):]
+ask = ask[:ask.index('\n}')]
+assert re.search(r'if \(g_web\) \{\s*g_webAsked = true;\s*return;', ask), 'a web line takes the serial prompt over'
+# every 503 says why (out of memory with the size, or what the loop task was busy in); the generic text is gone
+assert 'busy (or low on memory)' not in api and 'o.error' in api
+ino = (sk / 'ZigmonGateway.ino').read_text()
+reg = (sk / 'core_registry.cpp').read_text()
+assert 'console::loopStage(g_mods[i]->id())' in reg and ino.count('loopStage("') >= 10, 'loop() names its steps'
 # reboot and factory-reset answer first (deferred), webinit / password never run over the web
 assert re.search(r'if \(g_web\) \{[^}]*defer\(Deferred::Reboot', cli) and re.search(r'if \(g_web\) \{[\s\S]{0,300}defer\(Deferred::FactoryReset', cli)
 assert 'g_web && (strcmp(c, "password") == 0 || strcmp(c, "webinit") == 0)' in cli

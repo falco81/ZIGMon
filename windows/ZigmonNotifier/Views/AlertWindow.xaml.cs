@@ -62,8 +62,13 @@ public partial class AlertWindow : Window, IStackCard
         Fill();
     }
 
+    /// <summary>(1.4.7) A standing alert of ZIGMon's (an evil twin of the Wi-Fi, ...): its card, with Show.</summary>
+    private AlertCardView? _alert;
+
     private void Fill()
     {
+        _alert = AlertCards.For(_event, _app.Address);
+        if (_alert is { } a) { FillAlert(a); return; }
         var style = KindStyle.For(_event.Kind);
         // a sensor going quiet again is good news: green; else the kind's own colour
         bool clearing = _event.Kind != SensorKinds.Button && _event.Active == false;
@@ -89,11 +94,37 @@ public partial class AlertWindow : Window, IStackCard
         Tick();
     }
 
+    private void FillAlert(AlertCardView a)
+    {
+        Stripe.Background = Ui.Brush(a.Accent);
+        Tile.Background = Ui.Brush(a.Accent, 0x1F);
+        Tile.BorderBrush = Ui.Brush(a.Accent, 0x59);
+        Pulse.BorderBrush = Ui.Brush(a.Accent);
+        KindIcon.Stroke = Ui.Brush(a.Accent);
+        KindIcon.Data = Ui.Geometry(Icons.Shield);
+        Headline.Foreground = Ui.Brush(a.Accent);
+        Headline.Text = a.Label;
+        KindLabel.Text = "· Security";
+        SensorName.Text = a.Headline;
+        AlertText.Text = a.Text;
+        AlertText.Visibility = Visibility.Visible;
+        AlertText.ToolTip = a.Text;
+        CountBadge.Visibility = Visibility.Collapsed;
+        Title = "ZIGMon: " + a.Headline;
+        OpenWords.Text = "Show";
+        OpenButton.ToolTip = "Open this alert in ZIGMon";
+        OpenButton.IsEnabled = a.ShowUri is not null;
+        MuteButton.Visibility = Visibility.Collapsed; // no sensor behind it to mute
+        Tick();
+    }
+
     private void Tick()
     {
         var now = DateTimeOffset.UtcNow;
         string when = TimeText.Ago(_event.At, now);
-        if (_test && _event.Kind == SensorKinds.Test)
+        if (_alert is not null)
+            Meta.Text = "ZIGMon · " + when;
+        else if (_test && _event.Kind == SensorKinds.Test)
             Meta.Text = (string.IsNullOrEmpty(_event.What) ? "Sent from ZIGMon" : _event.What) + " · " + when;
         else if (_test) Meta.Text = "This is how alerts will look · " + when;
         else Meta.Text = string.IsNullOrEmpty(_event.Room) ? when : _event.Room + " · " + when;
@@ -151,7 +182,8 @@ public partial class AlertWindow : Window, IStackCard
     private void OnOpen(object sender, RoutedEventArgs e)
     {
         Sounds.Stop();
-        _app.OpenDashboard();
+        if (_alert is { } a) _app.OpenShow(a); // (1.4.7) Show: that alert on the dashboard
+        else _app.OpenDashboard();
         Dismiss();
     }
 }

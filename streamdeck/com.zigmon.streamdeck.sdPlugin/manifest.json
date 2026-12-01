@@ -608,6 +608,132 @@
           "Touch": "Power"
         }
       }
+    },
+    {
+      "Name": "Security alerts",
+      "UUID": "com.zigmon.streamdeck.alerts",
+      "Icon": "imgs/actions/alerts/icon",
+      "Tooltip": "The open security alerts - the intrusion detection and the ESP32 gateways' Wi-Fi sniffers - coloured by the most serious. Press: open it in ZIGMon. Hold: mute the alert notifications for 1 hour.",
+      "PropertyInspectorPath": "ui/alerts.html",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/alerts/key",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "Encoder": {
+        "layout": "layouts/summary.json",
+        "Icon": "imgs/actions/alerts/encoder",
+        "TriggerDescription": {
+          "Push": "Open · hold: mute",
+          "Touch": "Open in ZIGMon"
+        }
+      }
+    },
+    {
+      "Name": "Power & cost",
+      "UUID": "com.zigmon.streamdeck.energy",
+      "Icon": "imgs/actions/energy/icon",
+      "Tooltip": "The house's power now with the last hour's graph. Press: today's kWh since midnight and what it cost; press again to go back.",
+      "PropertyInspectorPath": "ui/energy.html",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/energy/key",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "Encoder": {
+        "layout": "layouts/summary.json",
+        "Icon": "imgs/actions/energy/encoder",
+        "TriggerDescription": {
+          "Push": "Now / today",
+          "Touch": "Now / today"
+        }
+      }
+    },
+    {
+      "Name": "Gateway health",
+      "UUID": "com.zigmon.streamdeck.gateways",
+      "Icon": "imgs/actions/gateways/icon",
+      "Tooltip": "Green, orange or red over the ESP32 gateways and their radios, with how many are fine. Press: which one, and why.",
+      "PropertyInspectorPath": "ui/gateways.html",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/gateways/key",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "Encoder": {
+        "layout": "layouts/summary.json",
+        "Icon": "imgs/actions/gateways/encoder",
+        "TriggerDescription": {
+          "Push": "Which one",
+          "Touch": "Which one"
+        }
+      }
+    },
+    {
+      "Name": "Light Dial",
+      "UUID": "com.zigmon.streamdeck.lightdial",
+      "Icon": "imgs/actions/lightdial/icon",
+      "Tooltip": "A light, a room's lights or a scene's on a Stream Deck + dial: turn for the brightness, push and turn for the colour temperature, push or touch to switch it. Rooms and scenes need an up-to-date ZIGMon.",
+      "PropertyInspectorPath": "ui/lightdial.html",
+      "Controllers": [
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/lightdial/key",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "Encoder": {
+        "layout": "layouts/lightdial.json",
+        "Icon": "imgs/actions/lightdial/encoder",
+        "TriggerDescription": {
+          "Push": "On / off",
+          "Rotate": "Brightness (push + turn: colour temperature)",
+          "Touch": "On / off"
+        }
+      }
+    },
+    {
+      "Name": "Room Page",
+      "UUID": "com.zigmon.streamdeck.roompage",
+      "Icon": "imgs/actions/roompage/icon",
+      "Tooltip": "Fill a page with these keys and it shows one room at a time: each slot a device of the room, plus a title and keys for the previous and next room or page.",
+      "PropertyInspectorPath": "ui/roompage.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/roompage/key",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false
     }
   ]
 }

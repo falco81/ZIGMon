@@ -606,10 +606,24 @@ Kdo je doma – podle věcí, které vysílají přes BLE. Každý **štítek** 
   Zařízení → ESP32 gateways → *Heard over Bluetooth* seznam takových zařízení, na záložce Zařízení „also
   heard over Bluetooth by …“ a volitelné upozornění (výchozí vypnuté) na Zigbee zařízení se zapnutým
   Bluetooth.
-- **Telefony:** vlastní Bluetooth adresa telefonu je náhodná a mění se každých pár minut, takže se
-  telefon sleduje přes **aplikaci iBeacon** v něm (např. „Beacon Simulator“ na Androidu; na iPhonu
-  musí většina aplikací běžet v popředí, proto jsou štítky spolehlivější). Poznamenejte si UUID,
-  major a minor, nebo ho vyberte ve *Find nearby*.
+- **Telefony** (PROTOCOL.md 11.13): vlastní Bluetooth adresa telefonu je náhodná a mění se každých pár
+  minut, proto se telefon pozná podle svého **identifikačního klíče** (IRK), který předá jednou, při
+  spárování. *Add a phone* (vedle *Find nearby*) provede třemi kroky:
+  1. zapněte modul **Bluetooth remote** (kap. 19) – telefon se s bránou páruje přes něj;
+  2. *Open pairing (2 min)*, pak v telefonu **Nastavení → Bluetooth**, klepněte na **ZIGMon Remote** a
+     potvrďte (telefon ho může ukázat jako klávesnici);
+  3. telefon se v průvodci objeví: *Use for presence* z něj udělá štítek (tady / pryč, práh a *Away after*
+     jako u každého štítku). Nechte zapnuté *Then forget it as a remote*: brána párování zapomene, takže se
+     telefon nikdy nepřipojí jako klávesnice; štítek si klíč nechá. V telefonu pak můžete „ZIGMon Remote“
+     také odebrat. Bluetooth remote můžete zase vypnout, pokud ho jinak nepoužíváte.
+  Klíč už máte (Private BLE Device v Home Assistantu, ESPresense, export z klíčenky iPhonu)? *Enter a key
+  by hand*: 32 hex číslic, nebo base64 z klíčenky. Klíč je jen pro zápis (ukáže se ••xx, nikdy se neloguje).
+  Platí, dokud telefon neresetuje Bluetooth (tovární nastavení; některé Androidy při „Obnovit nastavení
+  sítě“) – pak spárujte znovu. Aplikace iBeacon v telefonu funguje dál jako dřív. Cena: každá nová adresa
+  se jednou porovná s klíči telefonů (jeden blok AES na telefon) a výsledek se pamatuje; další pakety
+  telefonu stojí jen vyhledání v tabulce.
+- **Soukromí:** sleduje a ukládá se jen to, co jste přidali. Co *Find nearby* / *Find sensors* zaslechne,
+  drží brána v paměti pro dialog a 10 minut po skenu zapomene; nikdy se neloguje ani neposílá ZIGMonu.
 - **Here from** (výchozí -85 dBm): vyhlazený signál, od kterého štítek platí jako přítomný; pak
   platí až o 4 dB slabší (na hraně neposkakuje). -70 dBm je zhruba stejná místnost, -85 jedna dvě
   místnosti. **Away after** (výchozí 120 s): tak dlouho nic v dosahu = pryč; štítky, které vysílají
@@ -618,7 +632,8 @@ Kdo je doma – podle věcí, které vysílají přes BLE. Každý **štítek** 
   every* jako u senzorů.
 
 Konzole: `blesense list|learn|found|add <MAC> <jméno>|del <id>|scan <okno> <perioda>` a
-`blepresence list|learn|found|add <jméno> ibeacon <UUID> [major] [minor]|add <jméno> mac <MAC>|set <id> <práh> <pryč>|del <id>`.
+`blepresence list|learn|found|add <jméno> ibeacon <UUID> [major] [minor]|add <jméno> mac <MAC>|set <id> <práh> <pryč>|del <id>`;
+telefony: `blepresence phones|phone <host> [jméno]|addphone <jméno> <IRK>`.
 Senzory i štítky upravuje jako seznamy i dialog *Konfigurace* ve ZIGMonu (PROTOCOL.md 11.5).
 
 ## 8e. Infračervené ovládání a 433 MHz (1.1.0)
@@ -1025,6 +1040,10 @@ signál Wi-Fi nebo rychlost linky Ethernetu, každých 5 minut.
   z místnosti do místnosti (Nastavení > Zařízení > ESP32 brány: každé bráně dejte místnost v Přejmenovat, pak
   štítek zapněte v *BLE tags: which room*): má ho brána, která ho slyší nejlépe, dokud jiná není o 6 dB silnější.
   Štítek dostane vlastní zařízení s `room` (historie, pravidla: `{Janův telefon.room} is Kuchyň`).
+  (telefony) Osoba v ZIGMonu (Nastavení → People → *BLE tag / phone*) je doma, dokud štítek nebo telefon vidí
+  **kterákoli** brána, která ho má – na jejím seznamu stačí jedna položka – a pryč, až ho nevidí žádná a uplyne její
+  *Gone after*; s Wi-Fi přítomností z UniFi je doma, když to říká jedno nebo druhé. Přítomnost osoby je podmínka
+  pravidel („jen když je Jan doma“) a spouští presence triggery (přijde, odejde, první doma, poslední odešel).
 
 ### Datový oddíl: log, který přežije restart, události schované pro ZIGMon, místo pro kódy
 
@@ -1180,6 +1199,22 @@ spuštění (`localrule_fired`) zapíše do událostí.
 
 Konzole: `localrules info`, `localrules on|off`, `localrules run <id>`, `localrules enable|disable <id>`.
 
+### Záložní pravidla ze ZIGMonu (PROTOCOL.md, oddíl 20)
+
+Totéž bez nastavování na bráně: v ZIGMonu otevřete bránu (Nastavení → Zařízení → Brány ESP32 → brána → **Fallback**) a
+zapněte **Fallback rules from ZIGMon** (výchozí stav vypnuto). ZIGMon pak vybere ta svá pravidla a vazby tlačítek, která
+brána zvládne sama - *její* tlačítko nebo senzor spíná *její* výstup či lampu, nebo zásuvku Shelly v síti (přes její
+místní HTTP API, Gen1 i Gen2+) - a pošle je podepsané. Po každé změně je pošle znovu. Stránka v ZIGMonu ukazuje, co běží
+na bráně a co přeložit nešlo a proč (zařízení Zigbee, na které dosáhne jen koordinátor ZIGMonu, zásuvka s heslem - heslo
+brána nikdy nedostane -, časové okno, druhá podmínka, scéna...). Nic se neaproximuje: pravidlo si buď ponechá význam
+(zapnout / vypnout / přepnout, „pak počkej“ - zrušené, když důvod pomine -, prodleva), nebo zůstane ZIGMonu.
+
+Běží **jen když je ZIGMon offline** - 60 s od něj nepřišel žádný podepsaný požadavek - a zastaví se v okamžiku, kdy se
+ZIGMon vrátí; ten si pak přečte, co udělala, zapíše to do událostí a znovu načte stav zásuvek, které přepnula. Dokud je
+ZIGMon online, stojí jen kontrolu jednoho čítače dvakrát za sekundu. Nejvýš 32; uložená v NVS (nikdy v záloze),
+zapomenutá při zrušení spárování. Stránka Místní pravidla je ukazuje jen pro čtení pod vašimi vlastními pravidly, na
+která nesahají.
+
 ### Co z toho potřebuje skutečný hardware
 
 Ověřeno nativně (esp32/tests/test_generic.cpp): výpočty ovladačů proti vzorovým příkladům katalogových listů
@@ -1325,6 +1360,9 @@ smaže výstup, Copy ho zkopíruje. Jeden řádek po druhém; příkaz odpoví d
   `wifi forget` a `unpair` chtějí nejdřív napsat potvrzovací slovo; odpověď přijde dřív, než se brána restartuje.
 - Příkazy ani jejich výstup se nelogují (jen „console: a command ran (by admin)“) a řádek s heslem (`wifi set ...`)
   se zamaskuje a do historie se neuloží.
+- Když příkaz neproběhne, odpověď řekne proč: nedostatek paměti (kolik bajtů chybělo), nebo že hlavní smyčka brány
+  příkaz do 10 s nepřevzala (a čím byla zaneprázdněná, např. `busy: efr32radio`). Rozepsaný vstup na sériové konzoli
+  (`password`) webový příkaz už nezdrží. Stav konzole a poslední chyba jsou na stránce System (karta Gateway).
 - Když se nepoužívá, nestojí bránu nic: žádné dotazování, žádná úloha na pozadí; paměť příkazu se uvolní hned po
   odpovědi. API popisuje PROTOCOL.md, oddíl 11.12.
 
@@ -1365,7 +1403,7 @@ restartuje se jako nová. V ZIGMonu bránu odeberte a spárujte znovu.
 | Zámek chvíli trvá, než zareaguje | Viz *Proč zámek chvíli trvá* níže; *Last command* na kartě zámku ukáže, kam čas šel. |
 | BLE senzor je „Waiting“ nebo „Unavailable“ | Zatím (nebo 15 min) neslyšen: je v dosahu (signál na kartě; -90 dBm a slabší ztrácí pakety)? LYWSD03MMC potřebuje firmware ATC/PVVX (kap. 8d); původní ukáže *Find sensors* jako „encrypted“. Modul musí být zapnutý. |
 | Štítek skáče mezi „tady“ a „pryč“ | Zvyšte *Away after* nebo snižte *Here from* o 5 dB; štítky, které vysílají jen v pohybu, potřebují minuty. |
-| Telefon nikdy není „tady“ | Jeho vlastní adresa se mění: použijte v něm aplikaci iBeacon, která vysílá (kap. 8d). |
+| Telefon nikdy není „tady“ | Jeho vlastní adresa se mění: přidejte ho přes *Add a phone* (BLE přítomnost, kap. 8d) – po jednom spárování se pozná podle klíče. Po továrním resetu telefonu spárujte znovu. |
 
 **Proč zámek chvíli trvá.** Příkaz je BLE spojení, paket s časem, paket s příkazem a odpověď
 zámku: obvykle 1–2 s, z toho nejvíc připojení. Od 1.1.0 si brána pamatuje adresu každého zámku
@@ -1900,6 +1938,19 @@ sledují SSID ze ZIGMonu spolu s vlastní Wi-Fi brány; seznam zadaný ručně m
 fungují dál. Záložka Security a Nastavení ukazují „Your network from ZIGMon (UniFi): N SSIDs, M access points,
 updated …“, seznam přístupových bodů označí vaše „yours · UniFi <jméno AP>“ a dřívější upozornění evil twin na
 některý z nich se s poznámkou zruší (a do ZIGMonu nejde).
+
+**Útoky na vaši síť a možné rušení** (PROTOCOL.md 18.6; obojí výchozí vypnuto, v Nastavení modulu). *Attacks on your
+network* potřebuje vaši síť ze ZIGMonu (výše): bouře deautentizací nebo disasociací proti některému z **vašich**
+přístupových bodů (výchozí 10 rámců za 10 s, méně než u obecného floodu) je kritické upozornění, které říká, zda šla
+všem stanicím (broadcast), nebo cíleně jedné; rámce, které se tváří, že jsou od vašeho přístupového bodu, ale jeho být
+nemohou – slyšené 4 a více kanálů od místa, kde vysílá beacony, nebo s pořadovými čísly daleko od jeho vlastních – jsou
+„spoofed deauthentication“. *Possible jamming on 2.4 GHz* se pro každý kanál naučí, kolik beaconů přijde za sekundu
+poslechu a jaký šum rádio hlásí (na bráně s EFR32 a zapnutým spektrem i tichou hladinu pásma); když beacony zmizí nebo
+šum stoupne na většině pásma po dobu 30 s (nastavitelné), vznikne kritické upozornění a po skončení (60 s klidu)
+varování. Mikrovlnka (pár kanálů, v dávkách) ani restart jednoho přístupového bodu (jeho kanál) není celé pásmo a
+hlášena není. Karta **Attacks and jamming** na záložce Security ukazuje oba přepínače, stav detektoru (učí se,
+normální, podezřelé, rušení) a pás kanálů. Upozornění jdou do ZIGMonu jako ostatní. Do promiskuitního callbacku se nic
+nepřidává; tabulky jsou o asi 2,3 KB větší.
 
 **Právo a soukromí.** Sledujte jen svou domácnost a sítě, které sami provozujete. Sniffer nikdy nečte ani neukládá
 obsah rámců: čte hlavičky a management rámce, které každý přístupový bod vysílá všem, WPA handshaky jen počítá a

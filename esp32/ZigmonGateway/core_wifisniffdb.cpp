@@ -22,14 +22,15 @@ void cpy(char* d, size_t cap, const char* s) {
 
 const char* alertName(uint8_t k) {
   static const char* const N[N_ALERT_KINDS] = {"deauth_flood", "disassoc_flood", "beacon_flood", "evil_twin",
-                                               "weak_twin", "new_ap", "probe_flood", "eapol"};
+                                               "weak_twin", "new_ap", "probe_flood", "eapol",
+                                               "own_deauth", "spoofed_deauth", "jamming", "jamming_over"};
   return k < N_ALERT_KINDS ? N[k] : "?";
 }
 
 const char* alertLevel(uint8_t k) {
   switch (k) {
-    case A_DEAUTH: case A_DISASSOC: case A_WEAK_TWIN: return "crit";
-    case A_BEACON_FLOOD: case A_EVIL_TWIN: case A_PROBE_FLOOD: return "warn";
+    case A_DEAUTH: case A_DISASSOC: case A_WEAK_TWIN: case A_OWN_DEAUTH: case A_SPOOF_DEAUTH: case A_JAMMING: return "crit";
+    case A_BEACON_FLOOD: case A_EVIL_TWIN: case A_PROBE_FLOOD: case A_JAMMING_OVER: return "warn";
     default: return "info";
   }
 }
@@ -161,6 +162,10 @@ void Db::clear() {
   deauth_.reset();
   disassoc_.reset();
   probe_.reset();
+  ownDeauth_.reset();
+  spoof_.reset();
+  jam_.reset();
+  jamSynced_ = false;
   memset(held_, 0, sizeof held_);
   deauthAll_ = disAll_ = newAps_ = 0;
   eapol_ = frames_ = apEvicted_ = staEvicted_ = 0;
@@ -398,6 +403,8 @@ void Db::raise(uint8_t kind, uint8_t ch, const uint8_t* mac, const uint8_t* targ
   if (kind < N_ALERT_KINDS) perKind_[kind]++;
 }
 
+Alert* Db::newest() { return &ring_[(head_ + MAX_ALERTS - 1) % MAX_ALERTS]; }
+
 const Alert* Db::alert(size_t i) const {
   if (i >= nAlerts_) return nullptr;
   return &ring_[(head_ + MAX_ALERTS - 1 - i) % MAX_ALERTS];
@@ -491,6 +498,13 @@ void Db::onBeacon(const Meta& m, const Header& h, const uint8_t* f, size_t n, ui
   const uint8_t ov = ownVerdict(a->bssid, name, a->info.sec, a->info.pmfRequired, &ownAp);
   a->own = ov == 1;
   a->ownAp = a->own ? ownAp : OWN_NO_AP;
+  if (a->own) {   // (18.6) for the jamming detector and the spoofed-deauth check
+    if (beacon && m.channel <= MAX_CH) ch_[m.channel].ownBeacons++;
+    if (!beacon) {
+      a->seq = h.seq;
+      a->seqMs = m.ms ? m.ms : 1;
+    }
+  }
   const int ownSsid = own_ ? own_->ssidIndex(name) : -1;
   int w = watchIndex(name);
   if (w >= 0) {
@@ -589,6 +603,7 @@ void Db::onFrame(const Meta& m, const uint8_t* f, size_t n, uint32_t nowS, uint3
         if (cnt < cfg_.deauthThreshold) all++;
         if (cfg_.deauthThreshold && all >= 3u * cfg_.deauthThreshold && !held(kind, nullptr, m.ms))
           raise(kind, chn, nullptr, BCAST, all, nullptr, 0, nowS, unixS, m.ms);
+        if (cfg_.ownAttacks) onOwnDeauth(m, h, chn, nowS, unixS);   // (18.6)
         return;
       }
       default: {
@@ -643,9 +658,97 @@ void Db::onFrame(const Meta& m, const uint8_t* f, size_t n, uint32_t nowS, uint3
   }
 }
 
+// (18.6) a deauthentication / disassociation that concerns one of your access points (ZIGMon's description)
+void Db::onOwnDeauth(const Meta& m, const Header& h, uint8_t chn, uint32_t nowS, uint32_t unixS) {
+  if (!own_ || !own_->have()) return;
+  const uint8_t* bss = own_->match(h.a3) ? h.a3 : own_->match(h.a2) ? h.a2 : nullptr;
+  if (!bss) return;
+  const bool de = h.subtype == ST_DEAUTH;
+  // the station: the side that is not your access point (FF..FF: every station)
+  const uint8_t* sta = same(h.a1, bss) ? h.a2 : h.a1;
+  uint32_t cnt = 0;
+  if (ownDeauth_.hit(bss, m.ms, cfg_.ownDeauthThreshold, cfg_.holdS * 1000u, &cnt)) {
+    const Ap* ap = findAp(bss);
+    raise(A_OWN_DEAUTH, chn, bss, sta, cnt, ap ? ap->info.ssid : nullptr, 0, nowS, unixS, m.ms);
+    newest()->why = de ? 0 : 1;
+  }
+  // claiming to come from your access point (as heard: it beacons) - can it be its own?
+  if (!own_->match(h.a2)) return;
+  bool tmp;
+  const Ap* ap = apFor(h.a2, nowS, false, &tmp);
+  if (!ap || !ap->own) return;
+  uint8_t why = 0;
+  const uint8_t apCh = ap->info.channel <= MAX_CH ? ap->info.channel : 0;
+  if (chn && apCh && abs((int)chn - (int)apCh) >= 4) why |= 2;   // a channel it does not transmit on
+  if (ap->seqMs && m.ms - ap->seqMs < 5000) {
+    uint16_t d = (uint16_t)((h.seq - ap->seq) & 0xFFF);
+    if (d > 512 && d < 4096 - 16) why |= 4;                       // far from its own counter (a little behind: retries)
+  }
+  if (!why) return;
+  if (spoof_.hit(h.a2, m.ms, 3, cfg_.holdS * 1000u, &cnt)) {
+    raise(A_SPOOF_DEAUTH, chn, h.a2, sta, cnt, ap->info.ssid, 0, nowS, unixS, m.ms);
+    newest()->why = why;
+    newest()->expectCh = apCh;
+  }
+}
+
+// (18.6) once a second: what each channel heard since the last tick, to the jamming detector
+void Db::jamTick(uint32_t nowS, uint32_t unixS) {
+  if (!jam_.config().on) {
+    jamSynced_ = false;
+    return;
+  }
+  if (!jamSynced_) {   // just switched on: from now (what was heard before is not a slice)
+    for (uint8_t c = 1; c <= MAX_CH; c++) {
+      Channel& x = ch_[c];
+      x.jamListenUs = x.listenUs;
+      x.jamBeacons = x.beacons;
+      x.jamOwn = x.ownBeacons;
+      x.jamNoiseSum = x.noiseSum;
+      x.jamNoiseN = x.noiseN;
+    }
+    jamSynced_ = true;
+    return;
+  }
+  uint8_t ownOn[MAX_CH + 1] = {};
+  for (size_t i = 0; i < maxAps_; i++) {
+    const Ap& a = aps_[i];
+    if (a.used && a.own && a.info.channel >= 1 && a.info.channel <= MAX_CH && nowS - a.lastS < 1800 && ownOn[a.info.channel] < 255)
+      ownOn[a.info.channel]++;
+  }
+  for (uint8_t c = 1; c <= MAX_CH; c++) {
+    Channel& x = ch_[c];
+    JamSlice s;
+    s.listenMs = (uint32_t)((x.listenUs - x.jamListenUs) / 1000);
+    if (!s.listenMs) continue;
+    s.beacons = x.beacons - x.jamBeacons;
+    s.ownBeacons = x.ownBeacons - x.jamOwn;
+    s.noiseSum = (int32_t)((uint32_t)x.noiseSum - (uint32_t)x.jamNoiseSum);
+    s.noiseN = x.noiseN - x.jamNoiseN;
+    s.ownAps = ownOn[c];
+    x.jamListenUs += (uint64_t)s.listenMs * 1000u;   // the remainder below 1 ms stays for the next one
+    x.jamBeacons = x.beacons;
+    x.jamOwn = x.ownBeacons;
+    x.jamNoiseSum = x.noiseSum;
+    x.jamNoiseN = x.noiseN;
+    jam_.observe(c, s, nowS);
+  }
+  uint8_t ev = jam_.step(nowS);
+  if (ev == JAM_NONE) return;
+  uint8_t first = 0;
+  for (uint8_t c = 1; c <= MAX_CH && !first; c++)
+    if (jam_.incidentMask() & (1u << c)) first = c;
+  if (ev == JAM_START) raise(A_JAMMING, first, nullptr, nullptr, jam_.suspectS(), nullptr, 0, nowS, unixS, 0);
+  else raise(A_JAMMING_OVER, first, nullptr, nullptr, jam_.lastedS(), nullptr, 0, nowS, unixS, 0);
+  Alert* a = newest();
+  a->why = jam_.why();
+  a->rise = jam_.rise();
+  a->chMask = jam_.incidentMask();
+}
+
 // ---- Db: once a second -------------------------------------------------------------------------------------
 
-void Db::tick(uint32_t nowS) {
+void Db::tick(uint32_t nowS, uint32_t unixS) {
   for (uint8_t i = 1; i <= MAX_CH; i++) {
     Channel& c = ch_[i];
     uint64_t dl = c.listenUs - c.listenAtTick;
@@ -686,6 +789,7 @@ void Db::tick(uint32_t nowS) {
       trChanged_ |= (uint8_t)(1u << i);
     }
   }
+  jamTick(nowS, unixS);
 }
 
 float Db::noise(uint8_t ch) const {
@@ -794,6 +898,46 @@ void alertText(const Alert& a, char* out, size_t cap) {
       snprintf(out, cap, "WPA handshake (EAPOL) seen on %s%s, channel %u: counted only, no key data kept", m, ss,
                (unsigned)a.channel);
       break;
+    case A_OWN_DEAUTH: {
+      char to[48];
+      if (all) snprintf(to, sizeof to, "broadcast to every station");
+      else snprintf(to, sizeof to, "targeted at station %s", t);
+      snprintf(out, cap, "%s attack on your network%s: %lu frames in 10 s against your access point %s, %s (channel %u)",
+               a.why & 1 ? "Disassociation" : "Deauthentication", ss, (unsigned long)a.count, m, to, (unsigned)a.channel);
+      break;
+    }
+    case A_SPOOF_DEAUTH: {
+      char why[72] = "";
+      size_t k = 0;
+      if (a.why & 2) k += (size_t)snprintf(why, sizeof why, "heard on channel %u, it beacons on %u", (unsigned)a.channel, (unsigned)a.expectCh);
+      if (a.why & 4 && k < sizeof why) snprintf(why + k, sizeof why - k, "%ssequence numbers not its own", k ? "; " : "");
+      snprintf(out, cap, "Spoofed deauthentication: %lu frames in 10 s claim to come from your access point %s%s (%s)",
+               (unsigned long)a.count, m, ss, why);
+      break;
+    }
+    case A_JAMMING:
+    case A_JAMMING_OVER: {
+      char chs[48] = "";
+      size_t k = 0;
+      for (unsigned c = 1; c <= MAX_CH; c++)
+        if ((a.chMask & (1u << c)) && k + 4 < sizeof chs) k += (size_t)snprintf(chs + k, sizeof chs - k, "%s%u", k ? ", " : "", c);
+      if (a.kind == A_JAMMING_OVER) {
+        snprintf(out, cap, "2.4 GHz jamming over after %lu s%s%s%s", (unsigned long)a.count, chs[0] ? " (channels " : "", chs,
+                 chs[0] ? ")" : "");
+        break;
+      }
+      char ev[100] = "";
+      k = 0;
+      if (a.why & J_BEACONS) k += (size_t)snprintf(ev + k, sizeof ev - k, "beacons lost");
+      if ((a.why & J_OWN) && k < sizeof ev) k += (size_t)snprintf(ev + k, sizeof ev - k, "%syour access points unheard", k ? ", " : "");
+      if ((a.why & J_NOISE) && k < sizeof ev) k += (size_t)snprintf(ev + k, sizeof ev - k, "%snoise floor up", k ? ", " : "");
+      if ((a.why & J_EFR) && k < sizeof ev) k += (size_t)snprintf(ev + k, sizeof ev - k, "%sthe EFR32 sees the whole band raised", k ? ", " : "");
+      char rise[16] = "";
+      if (a.rise) snprintf(rise, sizeof rise, " (+%u dB)", (unsigned)a.rise);
+      snprintf(out, cap, "Possible jamming on 2.4 GHz for %lu s: %s%s%s%s", (unsigned long)a.count, ev[0] ? ev : "the band went quiet",
+               rise, chs[0] ? " on channels " : "", chs);
+      break;
+    }
     default: snprintf(out, cap, "?"); break;
   }
 }

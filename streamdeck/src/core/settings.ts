@@ -5,6 +5,7 @@ import { cleanGlyph } from "./glyphs.js";
 import { cleanRecipient, NEW_KINDS } from "./kinds.js";
 import { KELVIN_MAX, KELVIN_MIN, LIGHT_DIALS, LIGHT_PRESSES, LIGHT_PUSHES } from "./light.js";
 import { sizesOf } from "./textsizes.js";
+import { cleanPowerStyle, POWER_DECIMALS, POWER_KWS, POWER_UNITS } from "./power-format.js";
 import { normalizePin, type Pins } from "./tls.js";
 import { DIAL_PUSH, isAppId, isKeyCode, PAD_PLACES, TV_KINDS, TV_POWERS } from "./tv.js";
 
@@ -13,7 +14,7 @@ import { DIAL_PUSH, isAppId, isKeyCode, PAD_PLACES, TV_KINDS, TV_POWERS } from "
  * stored as a DPAPI blob (`tokenBlob`); everything else here is not secret.
  */
 export interface GlobalSettings {
-  [k: string]: string | number | boolean | Pins | SizeDefaults | null | undefined;
+  [k: string]: string | number | boolean | Pins | SizeDefaults | CountdownDefaults | Record<string, string> | null | undefined;
   /** The dashboard address as the user typed it (normalised). */
   address?: string;
   /** Random 32 hex, made once per installation. */
@@ -28,6 +29,23 @@ export interface GlobalSettings {
    * sizes: read as these, and written back here.)
    */
   sizes?: SizeDefaults;
+  /** (1.3.6) A switch's way to off on every key, unless a key sets its own: the frame, the time (each on unless false). */
+  countdown?: CountdownDefaults;
+  /** (1.3.6) How every key says watts unless a key sets its own (power-format.ts): decimals, unit, kW. */
+  power?: Record<string, string>;
+}
+
+/** (1.3.6) The countdown's two parts, for every key: false switches one off; none = on. */
+export type CountdownDefaults = { [k in "frame" | "text"]?: boolean } & Record<string, boolean>;
+
+/** (1.3.6) Only true / false of the two, anything else dropped; null when nothing is left. */
+export function cleanCountdownDefaults(v: unknown): CountdownDefaults | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const out = {} as CountdownDefaults;
+  if (typeof o.frame === "boolean") out.frame = o.frame;
+  if (typeof o.text === "boolean") out.text = o.text;
+  return Object.keys(out).length ? out : null;
 }
 
 export type SizeDefaults = Record<string, Record<string, number>>;
@@ -61,6 +79,10 @@ export function normalizeGlobal(raw: unknown): GlobalSettings {
     }
   }
   if (Object.keys(t).length) g.sizes = t;
+  const cd = cleanCountdownDefaults(o.countdown);
+  if (cd) g.countdown = cd;
+  const pw = cleanPowerStyle(o.power);
+  if (Object.keys(pw).length) g.power = pw as Record<string, string>;
   return g;
 }
 
@@ -170,7 +192,25 @@ export interface ActionSettings {
   /** (1.3.5) A Scene key: what its middle shows - none = the scene's own (its icon, its name and state, as before),
    * "power" = the watts its sockets and lights draw together (ZIGMon's power_w). */
   sceneShow?: string;
+  /** (1.3.6, ZIGMon 5.63) A switch's way to off on the key: the frame as a countdown, the time left - each on
+   * unless false (none = every key's default); ZIGMon sends it only with "Show switch-off countdowns on keys". */
+  countdownFrame?: boolean;
+  countdownText?: boolean;
+  /** (1.3.6) A Control key on a switch: a long press turns it on for this many minutes (1-720), ZIGMon's timer;
+   * a long press while that runs calls it off. None = a long press is a press, as before. */
+  longMinutes?: number;
+  /** (1.3.6) How this key says watts (power-format.ts); none = every key's choice. */
+  powerDecimals?: string;
+  powerUnit?: string;
+  powerKw?: string;
+  /** (1.3.6) A Scene key's state: "run" - a run's tick or cross, the scene's on as a tick (as before); "control" -
+   * on / off as a Control key draws it; "hidden" - nothing of it. None = "run", or "hidden" for a key whose
+   * "Run / done" was switched off before. */
+  sceneState?: string;
 }
+
+/** (1.3.6) A Scene key's state, as the inspector offers it. */
+export const SCENE_STATES = ["run", "control", "hidden"] as const;
 
 /** (1.3.5) What a Scene key may show in its middle besides its own picture. */
 export const SCENE_SHOWS = ["power"] as const;
@@ -218,7 +258,8 @@ export function cleanColourSetting(v: unknown): string | undefined {
 export const NAME_FITS = ["cut", "fit", "wrap"] as const;
 export const SPANS = [3600, 6 * 3600, 24 * 3600, 7 * 86400] as const;
 export const LABEL_MOST = 40;
-const SHOW = ["showIcon", "showName", "showState", "showDetail", "showMode", "showGraph", "showBattery", "showScale", "showTarget", "hold", "byHand"] as const;
+const SHOW = ["showIcon", "showName", "showState", "showDetail", "showMode", "showGraph", "showBattery", "showScale", "showTarget", "hold", "byHand",
+  "countdownFrame", "countdownText"] as const;
 
 /** (1.3) The values Next mode / Next preset goes round: at most 16 distinct words of the item's own values. */
 export function cleanCycleOnly(v: unknown): string {
@@ -280,6 +321,8 @@ export function normalizeAction(raw: unknown): ActionSettings {
   // (1.3) the new actions' own choices
   const min = finiteOrNull(o.minutes);
   if (min !== null && Number.isInteger(min) && min >= 1 && min <= TIMER_MOST) s.minutes = min;
+  const lm = finiteOrNull(o.longMinutes);
+  if (lm !== null && Number.isInteger(lm) && lm >= 1 && lm <= TIMER_MOST) s.longMinutes = lm;
   if (Array.isArray(o.awayOff)) {
     const ids = [...new Set(o.awayOff.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 160 && !/[\u0000-\u001f\u007f]/.test(x)))];
     if (ids.length) s.awayOff = ids.slice(0, AWAY_MOST);
@@ -315,6 +358,11 @@ export function normalizeAction(raw: unknown): ActionSettings {
   const glyph = cleanGlyph(o.glyph);
   if (glyph) s.glyph = glyph;
   if (typeof o.sceneShow === "string" && (SCENE_SHOWS as readonly string[]).includes(o.sceneShow)) s.sceneShow = o.sceneShow;
+  if (typeof o.sceneState === "string" && (SCENE_STATES as readonly string[]).includes(o.sceneState)) s.sceneState = o.sceneState;
+  // (1.3.6) the watts: only known values; none = every key's choice
+  if ((POWER_DECIMALS as readonly unknown[]).includes(o.powerDecimals)) s.powerDecimals = o.powerDecimals as string;
+  if ((POWER_UNITS as readonly unknown[]).includes(o.powerUnit)) s.powerUnit = o.powerUnit as string;
+  if ((POWER_KWS as readonly unknown[]).includes(o.powerKw)) s.powerKw = o.powerKw as string;
   // (1.3) the sizes of the texts and the elements: 50-200 in steps of 5; 100, the default, is not kept
   Object.assign(s, sizesOf(o));
   return s;

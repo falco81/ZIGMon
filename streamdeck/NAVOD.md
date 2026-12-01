@@ -79,6 +79,9 @@ ovládat nedovolí, mají zámek, a živý náhled ukazuje, jak bude tlačítko 
 | **Timer** *(1.3)* | Vypínač zapnutý na N minut s živým odpočtem; další stisk = vypnout. | Otočení = minuty, stisk = spustit / zrušit. |
 | **Room** *(1.3)* | Teplota, vlhkost, co je zapnuté, topení. | Otočení = položky místnosti, stisk = přepnout vybranou. |
 | **SMS** *(1.3)* | Ukázat poslední / napsat novou v desktopové aplikaci, nebo stav SMS se ztlumením (podržení). | Stisk = totéž. |
+| **Security alerts** | Otevřené bezpečnostní výstrahy (IDS na serveru vpředu a Wi-Fi sniffery bran ESP32, posledních 24 h), barva podle nejzávažnější: zelená žádná, modrá nízká, oranžová střední, červená vysoká. Stisk = otevřít výstrahu v ZIGMonu; podržení 1,5 s = ztlumit upozornění na 1 h (znovu = zrušit). | Stisk = totéž, dotyk = otevřít. |
+| **Power & cost** | Příkon domu teď s grafem poslední hodiny; stisk = dnešní kWh a cena, další stisk = zpět. | Stisk / dotyk = teď / dnes. |
+| **Gateway health** | Zelená / oranžová / červená přes brány ESP32 a jejich rádia, **2/3** v pořádku; stisk = postupně problémové brány jménem a důvodem (~5 s). | Stisk / dotyk = která. |
 | **Computed** *(1.3)* | Hodnota spočítaná ZIGMonem přes dům - celkový příkon, svítící světla, nejchladnější místnost... - ukázaná jako Reading; vybraná skládačkou Co / Jak / Kde nebo jednou z Popular. | Lišta: jako u Reading. |
 
 Otáčení ovladačem posune hodnotu na liště okamžitě; cvaky se sečtou a do ZIGMonu odejdou
@@ -199,6 +202,49 @@ scéna spíná, velkým písmem uprostřed jako u tlačítka zásuvky („4.3 W�
 scény a v rohu její stav. Sčítá je ZIGMon (`power_w` ve stavu scény) jen přes zařízení, která tento
 Stream Deck smí vidět; „—“, když žádné z nich příkon nehlásí (nebo je ZIGMon starší). Mění se se
 stavem scény, bez vlastního dotazování.
+
+### Stav scény (1.3.6)
+
+V **The scene's state** se tlačítko Scene kreslí jedním ze tří způsobů: *Run / done* (výchozí, jako
+dosud: fajfka po spuštění, křížek, když se nepovedlo, malá fajfka, když je scéna zapnutá), *On /
+off, like a Control key* (svítí s plným rámečkem, dokud je scéna zapnutá - scéna, která se jen
+spouští, svítí chvíli po každém spuštění - a uprostřed velké „On“ / „Off“; s *Total power* zůstanou
+uprostřed watty a stav ukazuje rámeček), nebo *Hidden* (nic o stavu). Tlačítko, které mělo před
+1.3.6 v *Shown on the key* vypnuté „Run / done“, je *Hidden*.
+
+### Watty (1.3.6)
+
+Všechna tlačítka, která ukazují watty - Control zásuvky či světla, Reading příkonu, Computed
+příkonu, celkový příkon scény, House power - je říkají stejně, podle volby **Watts**: *Decimals* -
+Auto (jedno desetinné místo pod 10 W, nad tím žádné: 4.2 W, 87 W, 262 W; nikdy „0.0“), None (4 W)
+nebo One (4.2 W, 87.4 W); *Unit* - W menší a šedé (výchozí), W stejně velké, nebo skryté;
+*Kilowatts* - od 1000 W (1.23 kW, 12.3 kW; výchozí) nebo vždy W (1234 W). Každá volba je „As every
+key“, dokud si tlačítko nevybere vlastní; **Use for every key** udělá z volby tohoto tlačítka volbu
+všech. Číslo, které se nevejde, se zmenší jako každá hodnota.
+
+### Odpočet do vypnutí (1.3.6, ZIGMon 5.63)
+
+Když je v ZIGMonu zapnuté **Show switch-off countdowns on keys** (Settings - Stream Deck; výchozí
+vypnuto), světlo nebo zásuvka, která se sama vypne, to řekne svým tlačítkům: běžící „then wait“
+pravidla senzoru (světlo zhasne 15 s po tom, co je chodba prázdná), časovač „on for N minutes“,
+vlastní automatické vypnutí zásuvky. Rámeček tlačítka pak ubývá jako odpočet - zbývající část v
+barvě tlačítka, mizí po směru hodin od horního středu - a malý štítek nahoře ukazuje zbývající čas
+(„0:12“). Světlo, které pravidlo vypne, až senzor přestane hlásit pohyb (někdo tam ještě je), má
+celý rámeček s malými přesýpacími hodinami a čekáním pravidla vedle nich. Funguje ve všech vzhledech
+a na tlačítkách Control, Reading, Computed, Light a Scene (scéna: nejbližší odpočet z toho, co
+zapnula); Timer má vlastní kruh. **Switch-off countdown** v nastavení tlačítka má *Countdown frame*
+a *Time left*, každé zapnuté či vypnuté pro tlačítko nebo pro všechna (**Use for every key**);
+velikost času je *Countdown time* ve Velikostech. Plugin odpočítává sám od času, který dal ZIGMon -
+nic se neptá častěji - a překresluje tlačítko jednou za sekundu, jen dokud odpočet běží.
+
+### Dlouhý stisk: zapnout na N minut (1.3.6, ZIGMon 5.59.4)
+
+Tlačítko Control zásuvky nebo světla může mít **Long press: on for N minutes** (výchozí vypnuto;
+5 min až 2 h, nebo libovolně 1-720): podržené ¾ s zásuvku zapne a ZIGMon ji po minutách vypne -
+časovač drží ZIGMon, takže běží i když počítač spí, i přes restart ZIGMonu. Podržené znovu, dokud
+běží, časovač zruší a zásuvka zůstane zapnutá. Krátký stisk dělá, co vždy (vypnutí časovač také
+ukončí). Se zapnutou volbou se krátký stisk pošle při puštění tlačítka, ne při stisku; tlačítko,
+které se musí potvrdit podržením, dlouhý stisk nemá.
 
 ### Velikosti (1.3)
 
@@ -370,6 +416,54 @@ Jedna akce, tři režimy (volby **Latest**, **Write** a **Status**):
 propojené s touto instalací Stream Decku (ZIGMon → Nastavení → Messages → Stream Deck). Když žádná
 neběží, tlačítko napíše **No desktop app running** - *link one in ZIGMon*.
 
+### Zdraví domu: Security alerts, Power & cost, Gateway health
+
+Tři tlačítka pro ZIGMon, jehož hello uvádí `house-status` (starší: *Needs ZIGMon - a newer
+version*). Každé má vlastní oprávnění Stream Decku v ZIGMonu (Nastavení → Messages → Stream Deck →
+Permissions), **vypnuté, dokud ho správce nepovolí** - jen počet výstrah se řídí oprávněním
+*ZIGMon's health* jako ostatní stavová tlačítka.
+
+#### Security alerts - bezpečnostní výstrahy
+
+**Otevřené bezpečnostní výstrahy**: co za posledních 24 hodin napočítala detekce průniků na
+serveru vpředu (Suricata s pravidly Snortu) a výstrahy **Wi-Fi snifferů** bran ESP32 (zlé dvojče
+vaší sítě, slabší dvojče, záplava deautentizací...). ZIGMon u nich potvrzení nevede, takže
+*otevřená* znamená *vzniklá za posledních 24 hodin*. Barva podle nejzávažnější: **zelená** žádná
+(*Quiet*), **modrá** nízká, **oranžová** střední, **červená** vysoká - zlé či slabší dvojče a
+záplava deautentizací / disasociací jsou vždy vysoké a tlačítko zčervená hned, jak je brána
+nahlásí (ZIGMon to na deck pošle okamžitě). Tři sloupky vedle štítu ukazují závažnost, řádek pod
+počtem odkud (*1 Wi-Fi · 2 IDS*).
+
+- **Krátký stisk** otevře nejnovější z nejzávažnějších výstrah v ZIGMonu v prohlížeči
+  (`#alerts/<id>`: přehled otevřených výstrah s tou jednou nalistovanou a zvýrazněnou; u Suricaty
+  *Public API → Blocked addresses*). Otevírá se jen vlastní adresa dashboardu s takovým odkazem.
+- **Podržení** (1,5 s; kroužek se plní, až je zřejmé, že držíte) **ztlumí upozornění na výstrahy na
+  hodinu** - SMS, push i Telegram; výstrahy se dál zaznamenávají. Ukáže to přeškrtnutý zvonek a
+  *Muted · 52 min*; podržení během ztlumení ho zruší. Potřebuje oprávnění **Hush the alerts**
+  (`alerts_mute`); bez něj tlačítko krátce ukáže **Not allowed** a nic nepošle.
+
+#### Power & cost - příkon a cena
+
+Příkon domu teď (měřené zásuvky a světla, které ZIGMon sčítá) s **grafem poslední hodiny**, bod za
+minutu. **Stisk** ukáže **dnešek**: kWh od půlnoci z čítačů energie zásuvek a **kolik to stálo**
+podle ceny za kWh a měny nastavené v ZIGMonu (Nastavení → Energy & charts) - bez ceny *no price set*. Další
+stisk vrátí příkon. Potřebuje oprávnění **Power & cost** (`energy`).
+
+#### Gateway health - zdraví bran
+
+**Zelená, oranžová nebo červená** přes brány ESP32 a jejich rádia, s počtem v pořádku (**2/3**):
+
+- **červená** - brána offline, jiný certifikát než spárovaný, rádio EFR32 neodpovídá nebo uvízlo v
+  bootloaderu;
+- **oranžová** - ještě nezastižena, zastaralá (5 minut bez odpovědi), za hodinu 3× vypadla,
+  aktualizace firmwaru nebo rádia selhala či se vrátila, aktualizace rádia probíhá nebo čeká, málo
+  paměti, slabá Wi-Fi (pod -80 dBm);
+- **zelená** - nic z toho. Brána vypnutá v ZIGMonu se nepočítá.
+
+**Stisk** ukáže postupně každou problémovou bránu - **jméno** velkým písmem, **důvod** pod ním,
+*1 of 2* - asi na 5 sekund, pak zase počet (stisk mezitím vrátí hned); když je vše v pořádku,
+napíše *All fine*. Jen jména, nikdy adresa. Potřebuje oprávnění **Gateway health** (`gateways`).
+
 ### Computed - spočítané hodnoty (1.3, ZIGMon 5.59.4)
 
 Hodnota, kterou **ZIGMon spočítá přes celý dům**, ukázaná přesně jako Reading: velká hodnota
@@ -454,6 +548,53 @@ a samy se přizpůsobí televizi, kterou vyberete:
 Psaní textu na Apple TV ZIGMon neumí (tvOS bere text jen z klávesnice aplikace Ovladač) a název
 toho, co se právě přehrává, Apple TV po tomto protokolu neříká - na tlačítku je aplikace, kterou
 spustil ZIGMon. Starší ZIGMon (bez značky a seznamu kláves) se bere jako Samsung, jako dřív.
+
+### Light Dial - otočný ovladač světla (1.4)
+
+Ovladač Stream Decku + nad **jedním světlem, světly místnosti nebo světly scény**:
+
+- **otočení** - jas (krok na cvaknutí 1, 2, 5, 10 nebo 20 %);
+- **stisk a otočení** - teplota barvy (teplá až studená). Nastavíte-li *Colour temperature*, je to
+  naopak: otočení mění teplotu barvy, stisk s otočením jas;
+- **stisk** nebo **dotek** lišty - zapnout / vypnout (stisk, při kterém se otáčelo, nepřepíná).
+
+Lišta se pohne hned při každém cvaknutí; ZIGMon dostane hodnotu, na které skončíte - po krátké pauze,
+při dlouhém otáčení nejvýš asi třikrát za sekundu a vždy jen jeden příkaz naráz. Ukazuje název, jas,
+u scény příkon jejích zásuvek a světel dohromady, u místnosti kolik jejích světel svítí. Světlo, které
+stmívat nejde, napíše *Not dimmable*; stisk ho dál přepíná. Světla místnosti či scény se ovládají
+každé **podle vlastního oprávnění** v ZIGMonu (*Dim* pro jas a teplotu barvy, *Switch* pro zapnutí);
+světla, na která deck nesmí, zůstanou být. Místnosti a scény potřebují aktuální ZIGMon.
+
+### Stránky místností (1.4)
+
+SDK Stream Decku pluginu nedovolí vytvářet stránky ani přesouvat tlačítka; přepnout umí jen na profil
+přibalený k pluginu, nakreslený předem pro jeden model decku. Stránka místnosti je proto stránka
+tlačítek **Room Page**, která jednou rozmístíte, a plugin je plní:
+
+1. Ve Stream Decku založte novou stránku (nebo profil).
+2. Zaplňte ji tlačítky **Room Page** - jedno přetáhněte, pak ho zkopírujte a vložte na ostatní.
+3. V nastavení dejte několika roli: **Room title** (název místnosti, teplota a rozsvícená světla;
+   stisk = další stránka), **Previous room**, **Next room**, **Previous page**, **Next page**.
+   Ostatní nechte jako **Slot**.
+4. Případně zvolte místnost, kterou stránka začíná (jinak první).
+
+Sloty se plní po řádcích zleva doprava zařízeními místnosti - jedno tlačítko na světlo, zásuvku, relé,
+zámek, žaluzii nebo termostat, u zařízení, které jen měří, jeho nejlepší hodnota. Slot je tlačítko
+toho zařízení: stisk ho přepne, zásuvka ukáže watty, ikona odpovídá druhu, zámek chce k odemčení dva
+stisky. Víc zařízení než slotů: titulek ukáže tečky stránek a jeho stisk (nebo *Next page*) další.
+Funguje na každém decku - XL (32), Stream Deck (15), Mini (6), + (8). Místnosti a jejich zařízení jsou
+**Místnosti a topení** ZIGMonu; deck vidí jen to, co mu dovoluje *See the house*. Přechod mezi
+místnostmi se ZIGMonu na nic nového neptá.
+
+### Zámky: stav, baterie a dva stisky k odemčení (1.4)
+
+Tlačítko Control na zámku brány (Yeelock) ukazuje **Locked**, **Unlocked**, **Jammed** (červeně,
+pokud to zámek hlásí) nebo **Unknown** a vpravo nahoře baterii (červeně při 20 % a méně).
+**Unlock** a **Open** chtějí **dva stisky do 1,5 s**: první ukáže *Press again to unlock*, druhý
+odemkne. Kontroluje to i ZIGMon - odemkne až na druhý stisk téhož decku do 2,5 s - a staršímu ZIGMonu
+se do druhého stisku nepošle nic. **Lock** je jeden stisk. Odemykání potřebuje v ZIGMonu oprávnění
+**Unlock locks** (Nastavení → Zprávy → Stream Deck) navíc k *Locks*, které pak jen zamyká (instalace, která měla *Locks* už před 1.4, ho jednou dostala automaticky, takže jí odemykání funguje dál); je vypnuté,
+dokud ho správce nepovolí, po zámcích nebo pro všechny. Každé odemčení se zapíše do událostí.
 
 ### Co tlačítka říkají
 

@@ -4,19 +4,25 @@ Ethernet, the Wi-Fi mode Sniffer: hopping 1-13, access points, stations and chan
 with a deauthentication flood, an evil twin of the home network, an open twin, a beacon flood, a WPA handshake seen),
 "sniffer-unifi" (the same alerts, and ZIGMon has told the gateway the user's own network from UniFi - PROTOCOL.md 18.5:
 the home network's access points are "yours", the evil-twin alert of one of them cleared, the real twins still alerting).
+(PROTOCOL.md 18.6) "sniffer-jam": attacks on the user's network and possible jamming (both switched on): a deauthentication
+attack on the home network, spoofed deauthentication in its name, the 2.4 GHz band jammed for minutes; "sniffer-watch":
+both on, the band normal but three channels raised (a microwave oven - not said); "sniffer-learn": both on, the jamming
+detector still learning and no description from ZIGMon yet.
 In the other states the sniffer is off. Every name, address and number here is made up (locally administered MACs or
 made-up tails)."""
 import random
 import struct
 import time
 
-MODES = ('wifi-off', 'sniffer', 'sniffer-alerts', 'sniffer-unifi')
+MODES = ('wifi-off', 'sniffer', 'sniffer-alerts', 'sniffer-unifi', 'sniffer-jam', 'sniffer-watch', 'sniffer-learn')
+ATTACK_MODES = ('sniffer-jam', 'sniffer-watch', 'sniffer-learn')
 MOD = {'id': 'wifisniff', 'name': 'Wi-Fi sniffer', 'version': '1.0.0', 'icon': 'wifi',
        'description': 'The Wi-Fi radio as a monitor while Ethernet carries the network: access points, stations, channel load, '
                       'attack alerts (deauth floods, evil twins), a pcap of headers.'}
 SEC = ['Open', 'WEP', 'WPA', 'WPA2', 'WPA2/WPA3', 'WPA3', 'OWE']
 ALERT_LEVEL = {'deauth_flood': 'crit', 'disassoc_flood': 'crit', 'weak_twin': 'crit', 'beacon_flood': 'warn', 'evil_twin': 'warn',
-               'probe_flood': 'warn', 'new_ap': 'info', 'eapol': 'info'}
+               'probe_flood': 'warn', 'new_ap': 'info', 'eapol': 'info',
+               'own_deauth': 'crit', 'spoofed_deauth': 'crit', 'jamming': 'crit', 'jamming_over': 'warn'}
 KINDS = list(ALERT_LEVEL)
 
 
@@ -28,7 +34,7 @@ def mac(rnd, oui=None):
 class Sniff:
     def __init__(self, mode):
         self.mode = mode
-        self.on = mode in ('sniffer', 'sniffer-alerts', 'sniffer-unifi')
+        self.on = mode in ('sniffer', 'sniffer-alerts', 'sniffer-unifi') + ATTACK_MODES
         self.off = mode == 'wifi-off'
         self.rnd = random.Random(62)
         self.t0 = time.time()
@@ -36,6 +42,8 @@ class Sniff:
                          'watch_ssids': '', 'trusted_bssids': '', 'watch_channels': '', 'deauth_threshold': 30, 'beacon_threshold': 30,
                          'probe_threshold': 60, 'alert_hold': 300, 'alerts_zigmon': True, 'eapol_alerts': True, 'share_macs': False,
                          'show_probes': True, 'pcap': True, 'presence': False,
+                         'attack_alerts': mode in ATTACK_MODES, 'own_deauth_threshold': 10, 'jam_detect': mode in ATTACK_MODES,
+                         'jam_min_s': 30, 'jam_clear_s': 60, 'jam_noise_rise': 10, 'jam_beacon_drop': 80, 'jam_efr_rise': 10,
                          'tracked': [{'name': 'Living-room TV', 'mac': '00:00:5E:00:53:10', 'away': 10, 'id': 'living_room_tv'}]}
         self.nvs_full = False   # (mock only: POST /m/wifisniff/x/mock_nvs_full) the next saves fail as the firmware's does
         r = self.rnd
@@ -61,7 +69,7 @@ class Sniff:
                              'watched': ssid == 'Home Wi-Fi'})
         self.aps[0]['bss_sta'] = 5
         self.aps[0]['bss_util'] = 23
-        if mode in ('sniffer-alerts', 'sniffer-unifi'):
+        if mode in ('sniffer-alerts', 'sniffer-unifi', 'sniffer-jam'):
             self.aps.append(dict(self.aps[0], bssid='02:5E:AD:0B:EE:F1', ch=11, rssi=-51, min=-55, max=-48, vendor=None, random=True,
                                  trusted=False, clients=0, seen=95, cc='', sec='WPA2', pmf=''))
             self.aps.append(dict(self.aps[0], bssid='02:5E:AD:0B:EE:F2', ch=1, rssi=-49, min=-52, max=-46, vendor=None, random=True,
@@ -92,7 +100,7 @@ class Sniff:
             self.clients.append(c)
         self.alerts = []
         self.own = None
-        if mode in ('sniffer-alerts', 'sniffer-unifi'):
+        if mode in ('sniffer-alerts', 'sniffer-unifi', 'sniffer-jam'):
             now = int(time.time())
             home = self.aps[0]
             self.add_alert('eapol', 6, home['bssid'], self.clients[1]['mac'], 4, 'Home Wi-Fi', now - 2900)
@@ -100,7 +108,7 @@ class Sniff:
             self.add_alert('evil_twin', 11, '02:5E:AD:0B:EE:F1', None, 1, 'Home Wi-Fi', now - 600, 'WPA2')
             self.add_alert('weak_twin', 1, '02:5E:AD:0B:EE:F2', None, 1, 'Home Wi-Fi', now - 420, 'Open')
             self.add_alert('deauth_flood', 6, home['bssid'], 'FF:FF:FF:FF:FF:FF', 212, 'Home Wi-Fi', now - 95)
-        if mode == 'sniffer-unifi':
+        if mode in ('sniffer-unifi', 'sniffer-jam'):
             # (PROTOCOL.md 18.5) ZIGMon's description of the user's network: the two Home Wi-Fi radios are "yours", one more
             # access point of theirs (a second SSID) too; the evil-twin alert raised for a third radio before the
             # description came is cleared - the real twins (02:5E:AD:..) still alert
@@ -118,6 +126,13 @@ class Sniff:
             self.alerts.sort(key=lambda a: -a['at'])
             self.own = {'have': True, 'source': 'unifi', 'at': now - 240, 'ago': 240, 'ssids': 2, 'aps': 2, 'bssids': 6, 'dropped': 0,
                         'heard': 4, 'cleared': 1, 'watch': 'zigmon', 'ssid_list': ['Home Wi-Fi', 'Home IoT'], 'channels': [1, 6, 11]}
+        if mode == 'sniffer-jam':
+            now = int(time.time())
+            home = self.aps[0]
+            self.add_alert('own_deauth', 6, home['bssid'], 'FF:FF:FF:FF:FF:FF', 48, 'Home Wi-Fi', now - 260)
+            self.add_alert('spoofed_deauth', 1, home['bssid'], self.clients[0]['mac'], 9, 'Home Wi-Fi', now - 250)
+            self.add_alert('jamming', 1, None, None, 30, None, now - 140)
+            self.alerts[0]['channels'] = list(range(1, 14))
         self.frames = 184_233
         self.hops = 7310
 
@@ -127,7 +142,14 @@ class Sniff:
             'evil_twin': 'Your network "%s" on an unknown access point %s (channel %d, %s): an evil twin, or a new access point of yours' % (ssid, m, ch, sec),
             'weak_twin': 'Your network "%s" with weaker security (%s) on an unknown access point %s (channel %d)' % (ssid, sec, m, ch),
             'beacon_flood': 'Beacon flood: %d new access points in 10 s (channel %d)' % (count, ch),
-            'eapol': 'WPA handshake (EAPOL) seen on %s "%s", channel %d: counted only, no key data kept' % (m, ssid, ch)}
+            'eapol': 'WPA handshake (EAPOL) seen on %s "%s", channel %d: counted only, no key data kept' % (m, ssid, ch),
+            'own_deauth': 'Deauthentication attack on your network "%s": %d frames in 10 s against your access point %s, broadcast to '
+                          'every station (channel %d)' % (ssid, count, m, ch),
+            'spoofed_deauth': 'Spoofed deauthentication: %d frames in 10 s claim to come from your access point %s "%s" (heard on '
+                              'channel %d, it beacons on 6; sequence numbers not its own)' % (count, m, ssid, ch),
+            'jamming': 'Possible jamming on 2.4 GHz for %d s: beacons lost, your access points unheard, noise floor up, the EFR32 sees '
+                       'the whole band raised (+23 dB) on channels 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13' % count,
+            'jamming_over': '2.4 GHz jamming over after %d s (channels 1, 6, 11)' % count}
         a = {'seq': len(self.alerts) + 1, 'at': at, 'ago': int(time.time()) - at, 'kind': kind, 'level': ALERT_LEVEL[kind], 'ch': ch,
              'count': count, 'text': texts[kind]}
         if m:
@@ -185,6 +207,17 @@ class Sniff:
             f('beacon_threshold', 'Beacon flood from', 'number', None, min=5, max=1000, unit='new APs/10 s'),
             f('probe_threshold', 'Probe flood from', 'number', None, min=10, max=2000, unit='requests/10 s'),
             f('alert_hold', 'The same alert again after', 'number', None, min=30, max=86400, unit='s'),
+            f('attack_alerts', 'Attacks on your network', 'bool', 'Off by default. Needs your network from ZIGMon (UniFi). A deauthentication '
+              'or disassociation storm against one of your access points, and frames spoofed in its name: critical alerts.'),
+            f('own_deauth_threshold', 'Attack on your network from', 'number', 'Deauthentication or disassociation frames against one of your '
+              'access points in 10 s. A station leaving sends one or two.', min=3, max=500, unit='frames/10 s'),
+            f('jam_detect', 'Possible jamming on 2.4 GHz', 'bool', 'Off by default. Beacons lost and the noise floor raised across the band, '
+              'for longer than the time below: a critical alert, and a warning when it is over.'),
+            f('jam_min_s', 'Jamming said after', 'number', 'Shorter bursts are ignored.', min=10, max=600, unit='s'),
+            f('jam_clear_s', 'Jamming over after', 'number', 'Clean this long before it is said to be over.', min=30, max=3600, unit='s'),
+            f('jam_noise_rise', 'Noise floor rise', 'number', 'Above what each channel normally reads.', min=5, max=40, unit='dB'),
+            f('jam_beacon_drop', 'Beacons lost', 'number', 'Fewer beacons than each channel normally carries.', min=50, max=100, unit='%'),
+            f('jam_efr_rise', 'EFR32 band rise', 'number', 'The EFR32 spectrum\'s quietest Zigbee channels above normal.', min=5, max=40, unit='dB'),
             f('alerts_zigmon', 'Security alerts to ZIGMon', 'bool', 'Warnings and critical alerts as ZIGMon security events.'),
             f('eapol_alerts', 'Note WPA handshakes', 'bool', 'Counted only: never its key data.'),
             f('share_macs', 'Send station MACs to ZIGMon', 'bool', 'Off (default): counts only.'),
@@ -237,8 +270,20 @@ class Sniff:
         if self.on:
             st.update(frames=self.frames, aps=len(self.aps), stations=len(self.clients), eapol=4 if self.alerts else 0,
                       alerts=sum(1 for a in self.alerts if a['level'] != 'info'), alert_seq=len(self.alerts),
-                      learn_left=0 if self.mode in ('sniffer-alerts', 'sniffer-unifi') else 212)
+                      learn_left=0 if self.mode in ('sniffer-alerts', 'sniffer-unifi') + ATTACK_MODES else 212)
         st['own'] = self.own or {'have': False}
+        if self.on:   # (PROTOCOL.md 18.6) the attack monitor
+            a = {'own': self.settings['attack_alerts'], 'own_ready': self.own is not None, 'jam': self.settings['jam_detect']}
+            if a['jam']:
+                a.update(jamming=False, suspect_s=0, min_s=self.settings['jam_min_s'], bad=[], learned=13, listened=13, efr=True, learned_ch=list(range(1, 14)))
+                if self.mode == 'sniffer-jam':
+                    a.update(jamming=True, since=140 + int(time.time() - self.t0), suspect_s=140, bad=list(range(1, 14)),
+                             why=['beacons', 'own', 'noise', 'efr'], rise=23)
+                elif self.mode == 'sniffer-watch':
+                    a.update(bad=[9, 10, 11], suspect_s=0)
+                elif self.mode == 'sniffer-learn':
+                    a.update(learned=2, listened=13, efr=False, learned_ch=[1, 6])
+            st['attacks'] = a
         return st
 
     def entities(self):

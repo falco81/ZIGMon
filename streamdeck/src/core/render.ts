@@ -4,7 +4,7 @@
  * Only plain SVG (rect, circle, path, text, linear gradients) - what Stream Deck's renderer draws.
  * Every piece of text passes through esc(); colours and icons come from our own tables only.
  */
-import { P } from "./palette.js";
+import { FONT, P } from "./palette.js";
 import {
   arcPath, barEl, ek, element, esc, fit, fitSize, fitSizeK, grow, growAll, icon, iconEl, mixLine, n, nameLines, ONE, rect, ringEl, roleAttr, scaled, svgDoc, text, textWidth, wrap2,
   type NameFit, type TextRole, type TextScale,
@@ -195,6 +195,12 @@ export interface ControlModel {
   taken?: boolean;
   /** (1.3.4) A command is on its way (a lock answers in seconds): the key in this colour, saying this word. */
   busy?: { colour: string; word: string };
+  /** (1.4) A lock: its word (Locked, Unlocked, Jammed, Unknown), what goes beside it (the battery), and a jam in red. */
+  word?: string;
+  detail?: string;
+  alarm?: boolean;
+  /** (1.3.6) The value's unit drawn smaller and grey ("4.2" then a small "W"): the unit at the end of valueText. */
+  valueUnit?: string;
 }
 
 /** (1.3.4) The colour a key waiting for its command is drawn in, unless the user chose one: amber. */
@@ -206,14 +212,17 @@ export function controlBody(m: ControlModel, o: ClassicOpts = {}): { body: strin
   const l0 = lookFor(m.kind, m.icon, m.on);
   // (1.3.4) waiting for the command: lit in the Working colour, the word says what is under way
   const busy = m.busy && m.online ? m.busy : undefined;
-  const look = { ...l0, accent: busy?.colour ?? o.accent ?? l0.accent };
-  const active = (m.on === true && m.online) || !!busy;
-  const word = busy ? busy.word : !m.online ? "Offline" : m.on === true || m.on === false ? onOffWord(m.kind, m.on) : m.valueText || "—";
-  // a lock's "locked" / "unlocked" is already the word: not said twice
-  const value = !busy && i.detail && m.on !== null && m.valueText && m.online && m.kind !== "lock" ? m.valueText : "";
+  const look = { ...l0, accent: busy?.colour ?? (m.alarm && m.online ? P.crit : undefined) ?? o.accent ?? l0.accent };
+  const active = (m.on === true && m.online) || !!busy || (!!m.alarm && m.online);
+  const word = busy ? busy.word : !m.online ? "Offline" : m.word ?? (m.on === true || m.on === false ? onOffWord(m.kind, m.on) : m.valueText || "—");
+  // a lock's "locked" / "unlocked" is already the word: not said twice - (1.4) its battery goes there
+  const value = busy || !i.detail || !m.online || m.kind === "lock" ? "" : m.on !== null && m.valueText ? m.valueText : "";
   const off = !active && m.online ? o.offAccent : undefined;
   // (1.3.5) the glyph: the key's own icon when one is chosen (glyphs.ts), else its kind's
-  let body = (i.icon ? tile(keyGlyph(look.icon, active), look.accent, active, 14, 14, 46, off) : "") + badges({ online: m.online, battery: m.battery, hold: m.hold, allowed: m.allowed, taken: m.taken }, i.battery);
+  // (1.4) a lock's battery: at the top right, always (its own battery badge only when low)
+  const lockBat = m.kind === "lock" && !!m.detail && m.online && i.battery;
+  let body = (i.icon ? tile(keyGlyph(look.icon, active), look.accent, active, 14, 14, 46, off) : "") + badges({ online: m.online, battery: lockBat ? null : m.battery, hold: m.hold, allowed: m.allowed, taken: m.taken }, i.battery);
+  if (lockBat) body += lockBattery(m.detail!, m.hold || !m.allowed);
   // the state: a pill with a dot, then the value if there is one
   if (i.state || value) {
     const both = !!value && i.state;
@@ -233,11 +242,29 @@ export function controlBody(m: ControlModel, o: ClassicOpts = {}): { body: strin
     body += text(32, wy, wordFit.text, { size: wordFit.size, weight: 750, fill: active ? P.text : P.dim, role: wrole });
     const ds = sized(T, "detail", 15, 19);
     const dx = 32 + Math.min(70, wordFit.text.length * wordFit.size * 0.62) + 6;
-    if (both) body += text(dx, wy, fit(value, ds, T.detail === 1 && shift === 0 ? 60 : Math.max(24, Math.min(60, 140 - dx)), 600), { size: ds, weight: 600, fill: active ? look.accent : off ?? P.muted, role: "detail" });
+    const dw = T.detail === 1 && shift === 0 ? 60 : Math.max(24, Math.min(60, 140 - dx));
+    const u = m.valueUnit && value.endsWith(" " + m.valueUnit) ? m.valueUnit : "";
+    if (both && u) {
+      // (1.3.6) the watts' unit smaller and grey, as every key draws it with "W small grey"
+      const us = Math.max(9, ds * 0.74);
+      const uw = textWidth(u, us, 600) + 2;
+      const num = fit(value.slice(0, -u.length - 1), ds, Math.max(16, dw - uw), 600);
+      body += `<text x="${n(dx)}" y="${n(wy)}" font-family="${esc(FONT)}" font-size="${n(ds)}" font-weight="600" fill="${active ? look.accent : off ?? P.muted}"${roleAttr("detail")}>${esc(num)}`
+        + `<tspan dx="2" font-size="${n(us)}" fill="${P.dim}"${roleAttr("unit")}>${esc(u)}</tspan></text>`;
+    } else if (both) body += text(dx, wy, fit(value, ds, dw, 600), { size: ds, weight: 600, fill: active ? look.accent : off ?? P.muted, role: "detail" });
   }
   body += nameAndRoom(m.name, m.room, m.showRoom && i.room, o.fit, i.name, T);
   // (1.3.4) waiting: the frame dashed, so the key reads as "on its way", not as a state
   return { body, glow: active ? look.accent : undefined, edge: off, ...(busy ? { dash: true } : {}) };
+}
+
+/** (1.4) A lock's battery at the top right: its glyph and the share, red when low (20 % or less); left of a hold or lock badge. */
+function lockBattery(pct: string, badge: boolean): string {
+  const low = parseInt(pct, 10) <= 20;
+  const c = low ? P.crit : P.dim;
+  const right = badge ? 106 : 130;
+  const w = textWidth(pct, 14, 700);
+  return text(right, 33, pct, { size: 14, weight: 700, fill: c, anchor: "end" }) + icon(low ? "batteryLow" : "battery", right - w - 20, 20, 18, c, 1.8);
 }
 
 export function renderControl(m: ControlModel, o: ClassicOpts = {}): string {
@@ -558,6 +585,9 @@ export interface SceneModel {
   on?: boolean | null;
   /** (1.3.5) Shown in the middle instead of the disc: the watts its sockets and lights draw ("—" when none says). */
   power?: { num: string; unit: string };
+  /** (1.3.6) The state as chosen: none - a run's tick and the scene's on (as before); "control" - lit when on,
+   * no tick; "hidden" - nothing of it. */
+  state?: "control" | "hidden";
 }
 
 export function renderScene(m: SceneModel, o: ClassicOpts = {}): string {
@@ -567,7 +597,7 @@ export function renderScene(m: SceneModel, o: ClassicOpts = {}): string {
   const accent = m.flash === "fail" ? P.crit : m.flash === "ok" ? P.ok : o.accent ?? look.accent;
   const lit = !m.flash && m.on === true;
   let body: string;
-  if (m.power && !m.flash) body = scenePower(m.power, look.icon, accent, lit, i, T);
+  if (m.power && !m.flash) body = scenePower(m.power, look.icon, accent, lit, m.state ? { ...i, state: false } : i, T);
   else {
     let disc = `<circle cx="72" cy="56" r="34" fill="${accent}" fill-opacity="${m.flash ? 0.22 : lit ? 0.32 : 0.13}" stroke="${accent}" stroke-opacity="${lit ? 0.95 : 0.55}" stroke-width="${lit ? 3 : 2}"/>`;
     if (m.flash === "ok") disc += icon("check", 52, 36, 40, P.ok, 2.4);
@@ -612,7 +642,8 @@ function scenePower(p: { num: string; unit: string }, glyph: string, accent: str
   const vf = fitSized(T, "value", p.num, [42, 36, 30, 24], 120 - uw, 750, roomAbove(82, i.icon ? 40 + ig(24) : 14));
   const x0 = 72 - (textWidth(vf.text, vf.size, 750) + uw) / 2;
   body += text(x0, 82, vf.text, { size: vf.size, weight: 750, fill: p.num === "—" ? P.dim : P.text, role: "value" });
-  if (p.unit) body += text(x0 + textWidth(vf.text, vf.size, 750) + 4, 82, p.unit, { size: us, weight: 650, fill: accent, role: "unit" });
+  // (1.3.6) the unit small and grey, as on every key that says watts
+  if (p.unit) body += text(x0 + textWidth(vf.text, vf.size, 750) + 4, 82, p.unit, { size: us, weight: 650, fill: P.dim, role: "unit" });
   return body;
 }
 
@@ -688,12 +719,12 @@ export function renderHold(base: string, progress: number, accent: string): stri
 }
 
 /** A short word over the key after a refused press ("Hold to confirm", "Not allowed"...). */
-export function renderToast(base: string, title: string, line: string, tone: "warn" | "crit" | "ok"): string {
+export function renderToast(base: string, title: string, line: string, tone: "warn" | "crit" | "ok", iconName?: string): string {
   const c = tone === "warn" ? P.warn : tone === "crit" ? P.crit : P.ok;
   const inner = base.replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, "");
   let o = `<g>${inner}</g><rect width="144" height="144" fill="${P.bg}" fill-opacity="0.95"/>`;
   o += `<rect x="3" y="3" width="138" height="138" rx="20" fill="none" stroke="${c}" stroke-width="2.5"/>`;
-  o += icon(tone === "ok" ? "check" : tone === "warn" ? "hand" : "alert", 56, 22, 32, c, 2.2);
+  o += icon(iconName ?? (tone === "ok" ? "check" : tone === "warn" ? "hand" : "alert"), 56, 22, 32, c, 2.2);
   const lines = wrap2(title, 16, 124, 700);
   lines.forEach((l, i) => (o += text(72, 82 + i * 19, l, { size: 16, weight: 700, fill: P.text, anchor: "middle" })));
   if (line) o += text(72, 82 + lines.length * 19 + 6, fit(line, 12, 128, 500), { size: 12, weight: 500, fill: P.dim, anchor: "middle" });

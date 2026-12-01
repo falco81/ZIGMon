@@ -5,6 +5,9 @@ States (webmock.py's second argument):
   generic-modules   the four modules on, with pins, sensors, thermometers and rules; two fallback networks
   generic-off       the four modules off (their pages' off banners)
   safemode          the gateway started in safe mode (the banner on every page)
+  fallback-rules    as generic-modules, and fallback rules from ZIGMon (PROTOCOL.md 20) standing by
+  fallback-running  the same while ZIGMon is offline: they run, with what they did
+  fallback-none     as generic-modules, paired, no fallback rules from ZIGMon
 """
 import json
 import time
@@ -64,8 +67,8 @@ UPLOAD = {'data': b''}
 def setup(mode):
     global MODE, ON
     MODE = mode
-    ON = mode in ('generic-modules',)
-    if mode != 'generic-modules':
+    ON = mode in ('generic-modules', 'fallback-rules', 'fallback-running', 'fallback-none')
+    if not ON:
         NETS.update(net2_ssid='', net3_ssid='')
 
 
@@ -166,6 +169,8 @@ def entities():
             e['attrs'] = [{'key': 'total', 'label': 'Total', 'type': 'number', 'unit': 'kWh'}, {'key': 'rate', 'label': 'Rate', 'type': 'number', 'unit': 'W'}]
         if it['kind'] == 'adc':
             e['unit'] = 'V'
+        if MODE.startswith('fallback-') and it['kind'] in ('input', 'button'):
+            e['device_class'] = it.get('device_class') or 'button' if it['kind'] == 'button' else it.get('device_class') or ''   # PROTOCOL.md 16.3
         out.append(e)
     for d in I2C_DEVS:
         out.append({'id': 'i2c.' + d['id'], 'module': 'i2c', 'type': 'sensor', 'name': d['name'], 'actions': [], 'confirm': [],
@@ -224,7 +229,38 @@ def settings(mid):
         return {'enabled': ON, 'sda': 8, 'scl': 9, 'khz': '100', 'devices': I2C_DEVS, 'bus_ok': ON, 'bus_problem': '', 'max_items': 12}
     if mid == 'onewire':
         return {'enabled': ON, 'pin': 14, 'interval_s': 30, 'sensors': OW_SENS, 'problem': '', 'max_items': 12}
-    return {'enabled': ON, 'allow_locks': False, 'offline_s': 180, 'rules': RULES, 'zigmon_offline': False, 'max_items': 24}
+    out = {'enabled': ON, 'allow_locks': False, 'offline_s': 180, 'rules': RULES, 'zigmon_offline': MODE == 'fallback-running', 'max_items': 24}
+    if MODE.startswith('fallback-'):
+        out['from_zigmon'] = fallback()
+    return out
+
+
+# (PROTOCOL.md 20) the fallback rules ZIGMon sent, as core_fallback.cpp's json() says them
+FALLBACK = [
+    {'id': 'b_3f2a91c0', 'name': 'Doorbell button single pres…', 'on': 'press', 'src': 'gpio.doorbell', 'press': 'press', 'do': 'toggle',
+     'target': {'entity': 'gpio.relay_1'}},
+    {'id': 'b_77e0d1aa', 'name': 'Doorbell button double pres…', 'on': 'press', 'src': 'gpio.doorbell', 'press': 'double_press', 'do': 'toggle',
+     'target': {'shelly': '192.0.2.31', 'ch': 0, 'gen': 2}},
+    {'id': 'r_5c19e0b2', 'name': 'Front door = 1 → switch on…', 'on': 'cond', 'src': 'gpio.door', 'attr': '', 'op': '==', 'value': 1, 'do': 'on',
+     'target': {'entity': 'lightremote.living_1'}, 'cooldown_s': 60},
+    {'id': 'r_9a0b7f13', 'name': 'Front door = 0 → switch off…', 'on': 'cond', 'src': 'gpio.door', 'attr': '', 'op': '==', 'value': 0, 'do': 'off',
+     'target': {'entity': 'lightremote.living_1'}, 'wait_s': 120},
+    {'id': 'r_c2d4e6f8', 'name': 'Living room temperature ≥ 2…', 'on': 'cond', 'src': 'i2c.living_room', 'attr': 'temperature', 'op': '>=', 'value': 26,
+     'do': 'off', 'target': {'shelly': 'heater-plug.lan', 'ch': 1, 'gen': 1}, 'cooldown_s': 900},
+]
+
+
+def fallback():
+    if MODE == 'fallback-none':
+        return {'rules_n': 0, 'max': 32, 'hash': '', 'active': False, 'grace_s': 60, 'received_at': 0, 'stored': False, 'outages': 0,
+                'paired': True, 'pending': 0, 'rules': [], 'fired': []}
+    run = MODE == 'fallback-running'
+    return {'rules_n': len(FALLBACK), 'max': 32, 'hash': '9f1c2b3a4d5e6f70', 'active': run, 'grace_s': 60, 'received_at': T0 - 3600 * 26,
+            'stored': True, 'outages': 1 if run else 0, 'paired': True, 'pending': 1 if run else 0, 'rules': FALLBACK,
+            'fired': [{'at': T0 - 420, 'rule': FALLBACK[1]['id'], 'name': FALLBACK[1]['name'], 'do': 'toggle', 'target': '192.0.2.31', 'ok': True, 'msg': 'done'},
+                      {'at': T0 - 95, 'rule': FALLBACK[0]['id'], 'name': FALLBACK[0]['name'], 'do': 'toggle', 'target': 'gpio.relay_1', 'ok': True, 'msg': 'toggle gpio.relay_1'},
+                      {'at': T0 - 30, 'rule': FALLBACK[4]['id'], 'name': FALLBACK[4]['name'], 'do': 'off', 'target': 'heater-plug.lan', 'ok': False,
+                       'msg': 'no answer from heater-plug.lan'}] if run else []}
 
 
 def module_answer(mid):

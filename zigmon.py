@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.62.2'
+__version__ = '5.62.3'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -231,6 +231,7 @@ DEFAULTS = {
     'binding_mend': True,         # and ask for it back the moment the sensor next speaks; off means it
                                   # only says so and waits to be told by hand
     'binding_tries': 3,           # how many times to ask before saying it will not take it
+    'zigbee_channel_advisor': False,   # (5.63) advise a Zigbee channel from the gateways' EFR32 noise and the UniFi APs
     'quiet_at_once': 3,           # more than this going quiet together is one message, not one each
     'standing_charge_month': 0,   # what the month costs before a single kWh (the meter's own fee)
     'snapshots_keep': 20,         # how many "before this Save" versions to keep
@@ -442,6 +443,9 @@ DEFAULTS = {
     # (for Stream Deck 1.1) how many computers may be paired with ZIGMon for Stream Deck; '0' = no limit
     # (5.59.3) the same choices as the desktop app's, and the same 20 as it comes
     'deck_installs_most': '20',
+    # (5.63) a Stream Deck key says when its switch goes off by itself (a rule's "then wait", a timer,
+    # the socket's own auto-off) - its frame drains as a countdown; 0 = not sent at all
+    'deck_countdowns': 0,
     # The same list carried to a router, so the packets stop before they
     # arrive. Only the one address list named here is ever touched.
     'mikrotik_host': '',          # the router's address, empty = not in use
@@ -10525,7 +10529,9 @@ ESP_LIGHT_FEATURES = ('onoff', 'brightness', 'brightness_step', 'color_temp', 'c
                       'night', 'white', 'full', 'half', 'modes', 'pair')
 ESP_ENTITY_RE = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
 # (5.62) a BLE tag as every gateway names it: by its MAC, or its iBeacon UUID, major and minor (-1 or 65535 = any)
-ESP_TAG_RE = re.compile(r'^(mac:([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|ibeacon:[0-9a-fA-F-]{32,36}:-?[0-9]{1,5}:-?[0-9]{1,5})$')
+# (phones) or "irk:<16 hex>": a phone recognised by its identity key - the key's fingerprint, never the key
+ESP_TAG_RE = re.compile(r'^(mac:([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|ibeacon:[0-9a-fA-F-]{32,36}:-?[0-9]{1,5}:-?[0-9]{1,5}'
+                        r'|irk:[0-9a-fA-F]{16})$')
 # (5.62) a BLE sensor's binary sensors as the keys the rest of ZIGMon reads (Zigbee2MQTT's words): motion is
 # occupancy, a window or door is a contact (closed = true, so the value is inverted), smoke, a leak, ...
 ESP_BINARY_KEYS = {'motion': ('occupancy', False), 'occupancy': ('occupancy', False), 'presence': ('presence', False),
@@ -10770,6 +10776,477 @@ def esp_wifi_own_payload(detail, at=None):
         return None
     when = at if at is not None else detail.get('checked')
     return {'v': 1, 'source': 'unifi', 'at': int(when or time.time()), 'ssids': ssids, 'aps': aps}
+
+
+# -- (5.63) the Zigbee channel advisor --------------------------------------------------------------------------------
+# Which Zigbee channel suits this house: the noise each ESP32 gateway's EFR32 measures on the 16 Zigbee channels (its
+# spectrum, PROTOCOL.md 14.5 - the efr32radio.noise_11..26 sensors it already reports) against where the user's own
+# UniFi access points put their 2.4 GHz Wi-Fi (channel, width, how busy). It only ADVISES: the channel is changed in
+# Zigbee2MQTT by the user, never from here - a new channel makes every device find the network again, and some
+# (sleepy end devices, some older ones) need to be paired again.
+ZIGBEE_CH_PREFERRED = (15, 20, 25, 11)       # between the usual Wi-Fi channels 1 / 6 / 11 (and 11 below them)
+ZIGBEE_CH_LOW_POWER = (26,)                  # many radios transmit less on 26 (FCC band edge), some not at all
+
+
+def zigbee_mhz(ch):
+    """The centre of Zigbee channel 11..26: 2405 + 5 (k - 11) MHz (2 MHz wide)."""
+    return 2405 + 5 * (int(ch) - 11)
+
+
+def wifi24_mhz(ch):
+    """The centre of 2.4 GHz Wi-Fi channel 1..14: 2407 + 5 n MHz (14: 2484)."""
+    return 2484 if int(ch) == 14 else 2407 + 5 * int(ch)
+
+
+def wifi24_blocks(ch, width):
+    """Where a 2.4 GHz Wi-Fi channel sits: a list of (centre MHz, half width MHz) - one for 20 MHz; for 40 MHz the bonded
+    pair above the primary (channels 1-4), below it (10-13), or either side where both are allowed (5-9: the controller
+    does not say which, so both are taken - the advice errs on the safe side)."""
+    c = wifi24_mhz(ch)
+    w = numeric(width) or 20
+    if w < 40:
+        return [(c, 10)]
+    if ch <= 4:
+        return [(c + 10, 20)]
+    if ch >= 10:
+        return [(c - 10, 20)]
+    return [(c + 10, 20), (c - 10, 20)]
+
+
+def zigbee_overlap(zch, wch, width):
+    """How much Wi-Fi channel wch (width MHz) lies on Zigbee channel zch: 1.0 inside its occupied band, 0.4 on its edge,
+    0.1 in its skirt (the spectral mask: -20 dBr at 11 MHz, -28 dBr at 20 MHz from the centre of a 20 MHz channel), else 0."""
+    f = zigbee_mhz(zch)
+    best = 0.0
+    for centre, half in wifi24_blocks(wch, width):
+        out = abs(f - centre) - (half - 1)       # MHz outside the occupied core
+        v = 1.0 if out <= 0 else 0.4 if out <= 2 else 0.1 if out <= 11 else 0.0
+        best = max(best, v)
+    return best
+
+
+def zigbee_channel_advice(noise, aps, current=None, current_from=None):
+    """The advice, as the page draws it. noise: [{'name', 'noise': 16 values (dBm or None) for channels 11..26}] from the
+    gateways; aps: [{'name', 'channel', 'width', 'utilization'}] - the user's 2.4 GHz access point radios; current: the
+    Zigbee channel in use (None: unknown - the page asks). Pure: nothing is changed anywhere, never ("auto_change" False)."""
+    gws = []
+    for g in noise or []:
+        vals = list((g or {}).get('noise') or [])[:16]
+        vals = [v if isinstance(v, (int, float)) and not isinstance(v, bool) and -130 <= v <= 30 else None for v in vals]
+        vals += [None] * (16 - len(vals))
+        if any(v is not None for v in vals):
+            gws.append({'name': str(g.get('name') or 'gateway')[:48], 'noise': vals})
+    radios = []
+    for a in aps or []:
+        ch = a.get('channel')
+        if not isinstance(ch, int) or isinstance(ch, bool) or not 1 <= ch <= 14:
+            continue
+        w = numeric(a.get('width'))
+        u = numeric(a.get('utilization'))
+        radios.append({'name': str(a.get('name') or 'access point')[:48], 'channel': ch, 'width': int(w) if w and w >= 40 else 20,
+                       'utilization': u if u is not None and 0 <= u <= 100 else None})
+    cur = current if isinstance(current, int) and not isinstance(current, bool) and 11 <= current <= 26 else None
+    rows = []
+    for k in range(11, 27):
+        vals = [g['noise'][k - 11] for g in gws if g['noise'][k - 11] is not None]
+        mean = round(10 * math.log10(sum(10 ** (v / 10.0) for v in vals) / len(vals)), 1) if vals else None
+        hits = []
+        for r in radios:
+            ov = zigbee_overlap(k, r['channel'], r['width'])
+            if ov > 0:
+                hits.append(dict(r, overlap=ov, how='inside' if ov >= 1 else 'on the edge of' if ov >= 0.4 else 'in the skirt of'))
+        wifi = sum(h['overlap'] * (12.0 + (h['utilization'] or 0) / 10.0) for h in hits)
+        rows.append({'channel': k, 'mhz': zigbee_mhz(k), 'noise': mean, 'noise_worst': max(vals) if vals else None,
+                     'wifi': hits, 'wifi_penalty': round(wifi, 1), 'preferred': k in ZIGBEE_CH_PREFERRED,
+                     'low_power': k in ZIGBEE_CH_LOW_POWER})
+    known = [r['noise'] for r in rows if r['noise'] is not None]
+    floor = min(known) if known else None
+    for r in rows:
+        above = (r['noise'] - floor) if r['noise'] is not None and floor is not None else (6.0 if known else 0.0)
+        r['score'] = round(above + r['wifi_penalty'] + (3.0 if r['low_power'] else 0.0) - (0.5 if r['preferred'] else 0.0), 1)
+    have = bool(known) or bool(radios)
+    pref_rank = {k: i for i, k in enumerate(ZIGBEE_CH_PREFERRED)}
+    ranked = sorted(rows, key=lambda r: (r['score'], pref_rank.get(r['channel'], 9), r['channel']))
+    for i, r in enumerate(ranked):
+        r['rank'] = i + 1
+    by = {r['channel']: r for r in rows}
+    ap_chs = sorted({r['channel'] for r in radios})
+    ap_words = ('your access points on Wi-Fi ' + ', '.join(str(c) for c in ap_chs)) if ap_chs else ''
+
+    def reasons(r, versus=None):
+        out = []
+        if r['noise'] is not None:
+            if versus is not None and versus['noise'] is not None and versus['channel'] != r['channel']:
+                d = versus['noise'] - r['noise']
+                if d >= 1:
+                    out.append('%d dB quieter than channel %d' % (round(d), versus['channel']))
+                elif d <= -1:
+                    out.append('%d dB louder than channel %d' % (round(-d), versus['channel']))
+                else:
+                    out.append('as quiet as channel %d' % versus['channel'])
+            else:
+                out.append('noise %s dBm' % ('%g' % r['noise']))
+        full = [h for h in r['wifi'] if h['overlap'] >= 0.4]
+        if full:
+            out.append('overlaps ' + ', '.join('%s on Wi-Fi %d%s' % (h['name'], h['channel'], ' (40 MHz)' if h['width'] >= 40 else '')
+                                               for h in full[:3]) + (' and more' if len(full) > 3 else ''))
+        elif ap_words:
+            out.append('away from ' + ap_words)
+        if r['low_power']:
+            out.append('some devices transmit less (or not at all) on 26')
+        return out
+
+    best = ranked[:3] if have else []
+    top = best[0] if best else None
+    for r in rows:
+        r['reasons'] = reasons(r, by[cur] if cur and cur != r['channel'] else top if top and top is not r else None)
+    if not have:
+        verdict, summary = 'nodata', ('Nothing to go on yet: no gateway with an EFR32 measures the Zigbee channels (its spectrum '
+                                      'on), and no UniFi access point is known.')
+    elif cur is None:
+        verdict, summary = 'unknown', 'Channel %d looks best. Which channel does your Zigbee network use? Pick it to compare.' % top['channel']
+    else:
+        gap = by[cur]['score'] - top['score']
+        if top['channel'] == cur or gap <= 6:
+            verdict = 'keep'
+            summary = ('Channel %d is the best here. Keep it.' % cur if top['channel'] == cur else
+                       'Channel %d is fine: channel %d would be only a little better - not worth moving the network.' % (cur, top['channel']))
+        else:
+            verdict = 'change'
+            hit = [h for h in by[cur]['wifi'] if h['overlap'] >= 0.4]
+            summary = 'Channel %d would be clearly better than %d: %s%s.' % (
+                top['channel'], cur, ', '.join(reasons(top, by[cur])),
+                (' - channel %d overlaps %s on Wi-Fi %d' % (cur, hit[0]['name'], hit[0]['channel'])) if hit else '')
+    return {'channels': rows, 'ranked': [r['channel'] for r in ranked] if have else [],
+            'best': [{'channel': r['channel'], 'score': r['score'], 'reasons': reasons(r, by[cur] if cur and cur != r['channel'] else None)}
+                     for r in best],
+            'current': cur, 'current_from': current_from if cur else None, 'verdict': verdict, 'summary': summary,
+            'gateways': [g['name'] for g in gws], 'aps': radios, 'measured': bool(known),
+            'caution': ('Changing the Zigbee channel is done in Zigbee2MQTT (its configuration, then a restart), never by ZIGMon. '
+                        'Every device has to find the network again; routers do it by themselves, but sleepy end devices and some '
+                        'older ones need to be woken or paired again. Change it only when the gain is clear.'),
+            'auto_change': False}
+
+
+# -- (esp32 PROTOCOL.md 20) fallback rules: ZIGMon's own rules and buttons, translated for one gateway ---------------
+# Only what the gateway can do by itself with ZIGMon gone: the source is one of ITS entities (a BLE or GPIO button,
+# a BLE or GPIO sensor, the board's button) and every target is one of its entities that switches (a GPIO output, a
+# lamp, a 433 MHz socket) or a Shelly plug on the LAN reached over plain HTTP without a password. What does not keep
+# its meaning there is left out with the reason - never approximated.
+ESP_FALLBACK_MOST = 32             # the gateway holds at most this many (fallback_logic.h MAX_RULES)
+ESP_FALLBACK_GRACE_S = 60          # no signed request for this long: ZIGMon counts as offline there
+ESP_FALLBACK_TARGET_TYPES = ('switch', 'light')
+ESP_FALLBACK_WORD_RE = re.compile(r'^[a-z][a-z0-9_]{0,18}$')
+ESP_FALLBACK_HOST_RE = re.compile(r'^(?=.{1,39}$)[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?$')
+ESP_FALLBACK_GPIO_PRESS = {'single': 'press', 'double': 'double_press', 'long': 'long_press'}
+
+
+def _esp_fb_split(spec):
+    m = re.match(r'^esp:([0-9a-f]{12}):([A-Za-z0-9_.-]{1,64})$', str(spec or ''))
+    return (m.group(1), m.group(2)) if m else None
+
+
+def _esp_fb_cut(text, most):
+    """text in at most `most` UTF-8 bytes, whole characters; one cut ends in an ellipsis."""
+    raw = str(text or '').encode('utf-8')
+    if len(raw) <= most:
+        return raw.decode('utf-8', 'ignore')
+    return raw[:most - 3].decode('utf-8', 'ignore').rstrip() + '…'
+
+
+ESP_FB_PRESS_WORDS = {'press': 'single press', 'single': 'single press', 'double_press': 'double press', 'double': 'double press',
+                      'triple_press': 'triple press', 'long_press': 'long press', 'long': 'long press', 'hold_press': 'hold',
+                      '*': 'any press'}
+ESP_FB_OPS = {'>=': '≥', '<=': '≤', '==': '=', '!=': '≠', '>': '>', '<': '<'}
+
+
+def _esp_fb_do(do, target):
+    """"switch on Porch relay", "toggle Kitchen plug" - what a rule or button does, in words."""
+    do = str(do or '')
+    return ('switch %s %s' % (do, target)) if do in ('on', 'off') else ('%s %s' % (do.split(':')[0] or 'switch', target))
+
+
+def _esp_fb_why_not_here(spec, label):
+    """Why a device or target that is not this gateway's cannot be used there."""
+    spec = str(spec or '')
+    if spec.startswith('esp:tag:'):
+        return '%s is a BLE tag followed across gateways - only ZIGMon knows which room it is in' % label
+    if _esp_fb_split(spec):
+        return '%s is on another ESP32 gateway' % label
+    if spec.startswith('esp:'):
+        return '%s is known to ZIGMon only' % label
+    if spec.startswith('plug:'):
+        return '%s is a reading of a Shelly plug - the gateway does not read plugs' % label
+    if spec.startswith('zb:') or spec.startswith('0x') or re.match(r'^[0-9a-f]{16}$', spec):
+        return '%s is a Zigbee device - only ZIGMon\'s coordinator reaches it' % label
+    return '%s is heard by ZIGMon only' % label
+
+
+def esp_fallback_compile(gwid, entities, rules, bindings, groups=None, plugs=None, label=None, split=None):
+    """The fallback rules for gateway gwid: {'rules': [items of POST /zigmon/v1/fallback-rules], 'translated':
+    [{'kind', 'id', 'label', 'n'}], 'skipped': [{'kind', 'id', 'label', 'why'}]}.
+
+    entities: what the gateway describes and is in use ({'id', 'type', 'actions', 'attrs', 'presses', ...});
+    rules, bindings, groups: ZIGMon's value rules, button bindings and action groups as kept;
+    plugs: {name: {'host', 'switch_id', 'password': bool, 'tls': bool, 'monitor_only': bool, 'gen'}} - no password
+    itself ever comes in here; label(spec) -> words; split(spec) -> (gateway id, entity id) or None."""
+    label = label or (lambda s: str(s))
+    split = split or _esp_fb_split
+    plugs = plugs or {}
+    ents = {e.get('id'): e for e in entities or [] if isinstance(e, dict) and e.get('id')}
+    by_name = {}
+    for e in ents.values():
+        if e.get('module') == 'gpio' and e.get('name'):
+            by_name.setdefault(str(e['name']), e)
+    groups = {str(g.get('id')): g for g in groups or [] if isinstance(g, dict)}
+    out, translated, skipped = [], [], []
+
+    def source(device):
+        """(entity, None) or (None, why)."""
+        sp = split(device)
+        name = label(device)
+        if not sp:
+            return None, _esp_fb_why_not_here(device, name)
+        if sp[0] != gwid:
+            return None, '%s is on another ESP32 gateway' % name
+        ent = ents.get(sp[1])
+        if ent is None and not sp[1].endswith('.received'):
+            return None, '%s is not described by this gateway now (its module switched off?)' % name
+        return ent or {'id': sp[1], 'type': 'receiver', 'module': sp[1][:-len('.received')]}, None
+
+    def target(spec, depth=0):
+        """([target dicts], None) or (None, why)."""
+        spec = str(spec or '')
+        name = label(spec)
+        if spec.startswith('act:') and depth == 0:
+            g = groups.get(spec[4:])
+            if not g or not g.get('enabled', True):
+                return None, 'the group %s is switched off or gone' % name
+            got = []
+            for m in g.get('members') or []:
+                one, why = target(m, 1)
+                if why:
+                    return None, 'the group %s: %s' % (name, why)
+                got.extend(one)
+            return (got, None) if got else (None, 'the group %s is empty' % name)
+        sp = split(spec)
+        if sp:
+            if sp[0] != gwid:
+                return None, '%s is on another ESP32 gateway' % name
+            ent = ents.get(sp[1])
+            if ent is None:
+                return None, '%s is not described by this gateway now' % name
+            if ent.get('type') == 'lock' or ent.get('module') == 'yeelock':
+                return None, '%s is a lock - never opened or locked by a fallback rule' % name
+            acts = set(ent.get('actions') or [])
+            if ent.get('type') not in ESP_FALLBACK_TARGET_TYPES or not {'on', 'off'} <= acts:
+                return None, '%s is not something the gateway switches on and off' % name
+            return [{'entity': sp[1]}], None
+        if spec in plugs:
+            p = plugs[spec] or {}
+            if p.get('monitor_only'):
+                return None, '%s is monitor-only' % name
+            if p.get('password'):
+                return None, '%s has a password - it is not given to the gateway' % name
+            if p.get('tls'):
+                return None, '%s is reached over HTTPS - the gateway switches plugs over plain HTTP only' % name
+            host = str(p.get('host') or '')
+            if not ESP_FALLBACK_HOST_RE.match(host) or '..' in host:
+                return None, '%s has an address the gateway cannot use (%s)' % (name, esp_words(host, 40) or 'none')
+            ch = p.get('switch_id') or 0
+            if not isinstance(ch, int) or isinstance(ch, bool) or not 0 <= ch <= 7:
+                return None, '%s has a switch id the gateway cannot use' % name
+            gen = 1 if p.get('gen') == 1 else 2
+            return [{'shelly': host, 'ch': ch, 'gen': gen}], None
+        if spec.startswith('zb:'):
+            return None, '%s is a Zigbee device - only ZIGMon\'s coordinator reaches it' % name
+        if spec.startswith('scene:') or spec.startswith('seq:'):
+            return None, '%s is a scene - it runs in ZIGMon' % name
+        if spec in ('*', '*lights'):
+            return None, '%s is every plug at once - left to ZIGMon' % name
+        if spec.startswith('act:'):
+            return None, 'a group inside a group - left to ZIGMon'
+        return None, '%s runs in ZIGMon' % name
+
+    def emit(kind, rid, title, base, targets):
+        n = 0
+        for i, t in enumerate(targets):
+            item = dict(base, id=('%s_%s%s' % (kind[0], rid, '' if len(targets) == 1 else '_%d' % i))[:16],
+                        name=_esp_fb_cut(title, 32), target=t)
+            out.append(item)
+            n += 1
+        translated.append({'kind': kind, 'id': rid, 'label': title, 'n': n})
+
+    def skip(kind, rid, title, why, here=True):
+        # here: its source is this gateway's (what the page lists first); else it needs ZIGMon anyway
+        skipped.append({'kind': kind, 'id': rid, 'label': title, 'why': why, 'here': here})
+
+    # ---- the buttons: a press of one of its buttons -> on / off / toggle --------------------------------------------
+    for b in bindings or []:
+        if not isinstance(b, dict):
+            continue
+        dev, act, spec, do = b.get('device'), str(b.get('action') or ''), b.get('plug'), str(b.get('do') or '')
+        rid = hashlib.sha256(json.dumps([dev, act, spec, do], sort_keys=True).encode('utf-8')).hexdigest()[:8]
+        title = '%s %s → %s' % (label(dev), ESP_FB_PRESS_WORDS.get(act, act), _esp_fb_do(do, label(spec)))
+        if not b.get('enabled', True):
+            skip('button', rid, title, 'switched off', here=bool(split(dev) and split(dev)[0] == gwid))
+            continue
+        ent, why = source(dev)
+        if why:
+            skip('button', rid, title, why, here=False)
+            continue
+        word = None
+        if ent.get('type') == 'receiver':
+            if ent.get('module') != 'gpio':
+                why = 'a code heard by its %s receiver - the gateway\'s rules do not match codes' % (ent.get('module') or 'IR / 433 MHz')
+            else:
+                # (PROTOCOL.md 16.3) a GPIO button's press reaches ZIGMon as "<its name> <single|double|long>"
+                nm, _, kind = act.rpartition(' ')
+                g = by_name.get(nm)
+                if not g or kind not in ESP_FALLBACK_GPIO_PRESS:
+                    why = 'the GPIO button "%s" is not described by this gateway now' % (nm or act)
+                else:
+                    ent, word = g, ESP_FALLBACK_GPIO_PRESS[kind]
+        elif ent.get('type') == 'button' and ent.get('input'):
+            presses = [str(x) for x in ent.get('presses') or []]
+            if act == '*':
+                if any(x.startswith('rotate') for x in presses):
+                    why = 'any action of a dimmer - left to ZIGMon'
+                else:
+                    word = ''
+            elif ESP_FALLBACK_WORD_RE.match(act) and (not presses or act in presses):
+                word = act
+            else:
+                why = '"%s" is not a press this button sends' % act
+        else:
+            why = '%s is not a button' % label(dev)
+        if why:
+            skip('button', rid, title, why)
+            continue
+        if do not in ('on', 'off', 'toggle'):
+            skip('button', rid, title, '"%s" is not on, off or toggle - left to ZIGMon' % do.split(':')[0])
+            continue
+        tg, why = target(spec)
+        if why:
+            skip('button', rid, title, why)
+            continue
+        emit('button', rid, title, {'on': 'press', 'src': ent['id'], 'press': word, 'do': do}, tg)
+
+    # ---- the value rules: a reading of one of its entities -> on / off / toggle, now or after its wait ----------
+    for r in rules or []:
+        if not isinstance(r, dict):
+            continue
+        rid = re.sub(r'[^a-z0-9_]', '', str(r.get('id') or '').lower())[:12] or 'x'
+        op, value, key = str(r.get('op') or ''), numeric(r.get('value')), str(r.get('key') or '')
+        wait_w = int(numeric(r.get('after_s')) or 0)
+        title = '%s %s %s %s → %s%s' % (label(r.get('device')), key, ESP_FB_OPS.get(op, op), ('%g' % value) if value is not None else '?',
+                                         _esp_fb_do(r.get('do'), label(r.get('plug'))),
+                                         (' after %s' % human_span(wait_w)) if wait_w else '')
+        here = bool(split(r.get('device')) and split(r.get('device'))[0] == gwid)
+        if not r.get('enabled', True):
+            skip('rule', rid, title, 'switched off', here=here)
+            continue
+        ent, why = source(r.get('device'))
+        if not why and (r.get('device2') or r.get('device3')):
+            why = 'a second condition - only ZIGMon sees both'
+        if not why and (r.get('from') or r.get('to')):
+            why = 'a clock window'
+        if not why and str(r.get('when') or '').strip():
+            why = 'it waits for people (presence)'
+        if not why and r.get('mode', 'abs') != 'abs':
+            why = 'it compares with the day\'s average'
+        if not why and int(numeric(r.get('for_s')) or 0):
+            why = '"must hold for" - left to ZIGMon'
+        if not why and r.get('back') is not None:
+            why = 'a way-back threshold'
+        if not why and int(numeric(r.get('max_per_hour')) or 0):
+            why = 'an hourly limit'
+        if not why and str(r.get('do') or '') not in ('on', 'off', 'toggle'):
+            why = '"%s" is not on, off or toggle - left to ZIGMon' % str(r.get('do') or '').split(':')[0]
+        if not why and (op not in RULE_OPS or value is None):
+            why = 'a comparison the gateway does not know'
+        wait = int(numeric(r.get('after_s')) or 0)
+        cool = int(numeric(r.get('cooldown_s')) or 0)
+        if not why and not (0 <= wait <= 86400 and 0 <= cool <= 86400):
+            why = 'a wait or cooldown over a day'
+        if not why and ent.get('type') in ('receiver', 'button'):
+            why = 'a press - only button bindings are translated'
+        attr = None
+        if not why:
+            t = ent.get('type')
+            num_attrs = {a.get('key') for a in ent.get('attrs') or [] if isinstance(a, dict) and a.get('type') in ('number', 'bool')}
+            bin_key, inv = ESP_BINARY_KEYS.get(ent.get('device_class') or '', (None, False)) \
+                if t == 'binary_sensor' and ent.get('module') == 'blesense' else (None, False)
+            if key == 'state' and t in ('binary_sensor', 'switch', 'sensor', 'number', 'light'):
+                attr = ''
+            elif key == 'power' and t == 'light':
+                attr = ''
+            elif bin_key and key == bin_key:
+                attr = ''
+            elif key in num_attrs and ESP_ATTR_RE.match(key):
+                attr = key
+            else:
+                why = 'the gateway does not read "%s" of %s' % (key, label(r.get('device')))
+            if not why and (t in ('binary_sensor', 'switch', 'light') and attr == ''):
+                # a yes/no: what makes it true, as on (1) or off (0) of what the gateway reads
+                raw = lambda x: (1.0 - x) if inv and bin_key and key == bin_key else x
+                h1, h0 = _esp_fb_holds(op, raw(1.0), value), _esp_fb_holds(op, raw(0.0), value)
+                if h1 == h0:
+                    why = 'it is %s true of a yes/no reading' % ('always' if h1 else 'never')
+                else:
+                    op, value = '==', 1.0 if h1 else 0.0
+        if why:
+            skip('rule', rid, title, why, here=here and ent is not None)
+            continue
+        tg, why = target(r.get('plug'))
+        if why:
+            skip('rule', rid, title, why)
+            continue
+        base = {'on': 'cond', 'src': ent['id'], 'attr': attr, 'op': op, 'value': value, 'do': r['do']}
+        if wait:
+            base['wait_s'] = wait
+        if cool:
+            base['cooldown_s'] = cool
+        emit('rule', rid, title, base, tg)
+
+    # the gateway's bound: the first 32, in this order (buttons first)
+    if len(out) > ESP_FALLBACK_MOST:
+        kept = out[:ESP_FALLBACK_MOST]
+        for item in out[ESP_FALLBACK_MOST:]:
+            skipped.append({'kind': 'button' if item['id'].startswith('b_') else 'rule', 'id': item['id'][2:],
+                            'label': item['name'], 'why': 'over the gateway\'s %d rules' % ESP_FALLBACK_MOST, 'here': True})
+        out = kept
+    for item in out:
+        if item.get('on') == 'press' and not item.get('press'):
+            item['press'] = ''
+        if item.get('cooldown_s') == 0:
+            item.pop('cooldown_s')
+    return {'rules': out, 'translated': translated, 'skipped': skipped}
+
+
+def _esp_fb_holds(op, reading, threshold):
+    """_rule_holds, without the daemon: == and != with 1e-9; an unknown comparison is true of nothing."""
+    if op == '>=':
+        return reading >= threshold
+    if op == '<=':
+        return reading <= threshold
+    if op == '>':
+        return reading > threshold
+    if op == '<':
+        return reading < threshold
+    if op == '==':
+        return abs(reading - threshold) < 1e-9
+    if op == '!=':
+        return abs(reading - threshold) >= 1e-9
+    return False
+
+
+def esp_fallback_payload(compiled, grace_s=ESP_FALLBACK_GRACE_S):
+    """The body of POST /zigmon/v1/fallback-rules, with its hash (the first 16 hex of SHA-256 over the rules and the
+    grace): the gateway keeps it and says it in hello, so the same set is never sent twice."""
+    rules = list((compiled or {}).get('rules') or [])
+    h = esp_hash(json.dumps({'grace_s': grace_s, 'rules': rules}, sort_keys=True, separators=(',', ':')).encode('utf-8'))[:16]
+    return {'v': 1, 'hash': h if rules else '', 'grace_s': grace_s, 'rules': rules}
 
 
 def esp_sign(key, method, path, ts, nonce, body):
@@ -11183,7 +11660,9 @@ def esp_clean_state(raw):
         if not ESP_ATTR_RE.match(str(k)) or k in ESP_RESERVED_KEYS or len(attrs) >= 16:
             continue
         if isinstance(v, str):
-            attrs[k] = esp_words(v, 60)
+            # (5.63) up to 240: the longest a firmware attr is (the sniffer's alert sentence, 200; its station list,
+            # 240 - sent only with "Send station MACs to ZIGMon" on); cut at 60 they ended mid-address
+            attrs[k] = esp_words(v, 240)
         elif isinstance(v, (bool, int)) or (isinstance(v, float) and math.isfinite(v)):
             attrs[k] = v
     last = None
@@ -11999,6 +12478,8 @@ class EspGateways(object):
                         'known': {'api': rt.get('known_api'), 'sent': rt.get('known_sent'), 'kept': rt.get('known_kept'),
                                   'at': rt.get('known_at')},
                         # (PROTOCOL.md 18.5) your network for its Wi-Fi sniffer: whether it takes it, when it got it, counts
+                        # (PROTOCOL.md 20) fallback rules from ZIGMon: the switch, what was sent, what was not and why
+                        'fallback': self.esp_fallback_view(r, rt),
                         'wifi_own': {'fits': self._esp_wifiown_fits(r, rt), 'api': rt.get('wifiown_api'),
                                      'at': rt.get('wifiown_at') if rt.get('wifiown_sig') else None,
                                      'kept': rt.get('wifiown_kept') if rt.get('wifiown_sig') else None},
@@ -12081,7 +12562,9 @@ class EspGateways(object):
                              **({'features': e.get('features') or [], 'assumed': e.get('assumed') is True,
                                  'protocol': e.get('protocol')} if e['type'] == 'light' else {}),
                              # (esp32 PROTOCOL.md 14) a diagnostic entity (the EFR32's noise, state, temperature)
-                             **({'category': 'diagnostic'} if e.get('category') == 'diagnostic' else {})})
+                             **({'category': 'diagnostic'} if e.get('category') == 'diagnostic' else {}),
+                             # (5.63) what it measures, for its card's art and the word under its value
+                             **({'device_class': str(e['device_class'])[:32]} if e.get('device_class') else {})})
         return {'gateways': gws, 'entities': ents}
 
     def _esp_radio2(self, row, rt):
@@ -12106,6 +12589,43 @@ class EspGateways(object):
                'best_zigbee': num(a.get('best_zigbee'), 11, 26), 'best_wifi': num(a.get('best_wifi'), 1, 14),
                'noise': noise if any(v is not None for v in noise) else [],
                'online': bool(rt.get('online'))}
+        return out
+
+    def zigbee_channel_view(self, manual=None):
+        """(5.63) GET /api/zigbee/channel-advice: the Zigbee channel advisor (zigbee_channel_advice) - off until an administrator
+        switches it on (zigbee_channel_advisor). Worked out when the page asks for it, never on a poll, and kept while what
+        it is made of is the same. The channel in use is Zigbee2MQTT's (bridge/info); not known, the page's pick (manual)."""
+        if not CONFIG.get('zigbee_channel_advisor', False):
+            return {'ok': True, 'enabled': False}
+        noise = []
+        for r in self.esp_rows():
+            if r.get('enabled', True) is False:
+                continue
+            rt = self._esp_rt_of(r['id'])
+            r2 = self._esp_radio2(r, rt)
+            if r2 and r2.get('online') and r2.get('noise'):
+                noise.append({'name': r.get('name') or r['id'], 'noise': r2['noise']})
+        detail = (self.wifi or {}).get('detail') or {}
+        aps = []
+        for ap in detail.get('aps') or []:
+            if not isinstance(ap, dict) or str(ap.get('state') or '').lower() == 'offline':
+                continue
+            for rd in ap.get('radios') or []:
+                if isinstance(rd, dict) and str(rd.get('band')) == '2.4':
+                    aps.append({'name': ap.get('name') or 'access point', 'channel': rd.get('channel'), 'width': rd.get('width'),
+                                'utilization': rd.get('utilization')})
+        ch = self.bridge.get('channel')
+        if isinstance(ch, int) and not isinstance(ch, bool) and 11 <= ch <= 26:
+            cur, src = ch, 'zigbee2mqtt'
+        else:
+            cur, src = (manual, 'you') if isinstance(manual, int) and 11 <= manual <= 26 else (None, None)
+        sig = json.dumps([noise, aps, cur, src], sort_keys=True, default=str)
+        kept = getattr(self, '_zb_advice', None)
+        if kept and kept[0] == sig:
+            return kept[1]
+        out = dict(zigbee_channel_advice(noise, aps, cur, src), ok=True, enabled=True, unifi=bool(detail.get('aps')),
+                   at=int(time.time()))
+        self._zb_advice = (sig, out)
         return out
 
     @staticmethod
@@ -12344,6 +12864,14 @@ class EspGateways(object):
         wo = h.get('wifi_own')
         if isinstance(wo, int) and not isinstance(wo, bool) and 1 <= wo <= 9:
             out['wifi_own'] = wo
+        # (PROTOCOL.md 20) POST /fallback-rules (format 1): the set it holds (its hash) and how far its log of them is
+        fb = h.get('fallback')
+        if isinstance(fb, int) and not isinstance(fb, bool) and 1 <= fb <= 9:
+            out['fallback'] = fb
+            fh = str(h.get('fallback_hash') or '').lower()
+            out['fallback_hash'] = fh if re.match(r'^[0-9a-f]{1,16}$', fh) else ''
+            fs = h.get('fallback_seq')
+            out['fallback_seq'] = fs if isinstance(fs, int) and not isinstance(fs, bool) and 0 <= fs < 2 ** 32 else 0
         # (5.62, PROTOCOL.md 5.2) store-and-forward: events it kept while ZIGMon was away
         if h.get('store_forward') is True:
             out['store_forward'] = True
@@ -12893,9 +13421,35 @@ class EspGateways(object):
         if info is None:
             return False, ''
         row, ent, st = info
+        if self._esp_says_here(row, st):
+            return True, '%s (%s)' % (self._esp_name_of(row, ent), row.get('name') or row['id'])
+        # (phones) the same tag (phone, key finder, iBeacon) added on several gateways is one thing a person
+        # carries: here while ANY gateway that has it says so - whichever of them was put on the person's list
+        for r, e in self._esp_tag_siblings(ent):
+            if (r['id'], e['id']) == (row['id'], ent['id']):
+                continue
+            if self._esp_says_here(r, (self._esp_rt_of(r['id']).get('states') or {}).get(e['id']) or {}):
+                return True, '%s (%s)' % (self._esp_name_of(r, e), r.get('name') or r['id'])
+        return False, '%s (%s)' % (self._esp_name_of(row, ent), row.get('name') or row['id'])
+
+    def _esp_says_here(self, row, st):
         on = bool(self._esp_rt_of(row['id']).get('online')) and row.get('enabled', True) is not False
-        here = on and st.get('available', True) is not False and st.get('value') in (True, 'on', 'ON', 1, 'home', 'here')
-        return here, '%s (%s)' % (self._esp_name_of(row, ent), row.get('name') or row['id'])
+        return bool(on and st.get('available', True) is not False and st.get('value') in (True, 'on', 'ON', 1, 'home', 'here'))
+
+    def _esp_tag_siblings(self, ent):
+        """(phones) Every (row, entity) of the gateways in use that describe the same BLE tag as ent (its `tag`
+        identity, PROTOCOL.md 11.10: mac:..., ibeacon:..., irk:<fingerprint>); [] for an entity without one."""
+        tag = ent.get('tag') if ent.get('type') == 'binary_sensor' else None
+        if not tag:
+            return []
+        out = []
+        for r in self.esp_rows():
+            if r.get('enabled', True) is False:
+                continue
+            for e in self.esp_used(r):
+                if e['type'] == 'binary_sensor' and e.get('tag') == tag:
+                    out.append((r, e))
+        return out
 
     def esp_presence_tags(self):
         """Every binary sensor of a gateway, as the People editor offers it: BLE presence first."""
@@ -12908,6 +13462,9 @@ class EspGateways(object):
                     continue
                 out.append({'value': self.esp_device_id(r['id'], e['id']), 'name': self._esp_name_of(r, e),
                             'gateway': r.get('name') or r['id'], 'module': e.get('module'),
+                            # (phones) a phone by its identity key; how many gateways have the same tag
+                            'phone': str(e.get('tag') or '').startswith('irk:'), 'tag': e.get('tag') or '',
+                            'gateways': max(1, len(self._esp_tag_siblings(e))),
                             'here': self.esp_tag_here(self.esp_device_id(r['id'], e['id']))[0]})
         out.sort(key=lambda t: (t['module'] != 'blepresence', t['name'].lower()))
         return out
@@ -12915,8 +13472,15 @@ class EspGateways(object):
     def _esp_presence_maybe(self, dev_id, before, now_value):
         if before == now_value:
             return
-        if not any(dev_id in (p.get('macs') or []) for p in self.people()):
+        listed = {m for p in self.people() for m in (p.get('macs') or []) if str(m).startswith('esp:')}
+        if not listed:
             return
+        if dev_id not in listed:
+            # (phones) the same tag on another gateway than the one on a person's list counts as well
+            info = self.esp_entity_of(dev_id)
+            if info is None or not info[1].get('tag') or not any(
+                    self.esp_device_id(r['id'], e['id']) in listed for r, e in self._esp_tag_siblings(info[1])):
+                return
         fn = getattr(self, 'presence_tags_round', None)
         if fn is not None:
             threading.Thread(target=fn, name='presence-tag', daemon=True).start()
@@ -13252,7 +13816,7 @@ class EspGateways(object):
     def esp_tag_rooms_set(self, tag, on, name, by):
         tag = str(tag or '').lower()
         if not ESP_TAG_RE.match(tag):
-            raise ValueError('not a tag (mac:AA:BB:CC:DD:EE:FF or ibeacon:<uuid>:<major>:<minor>)')
+            raise ValueError('not a tag (mac:AA:BB:CC:DD:EE:FF or ibeacon:<uuid>:<major>:<minor> or irk:<fingerprint>)')
         with self._esp_lock:
             conf = self.esp_tag_rooms()
             one = dict(conf.get(tag) or {})
@@ -13638,6 +14202,9 @@ class EspGateways(object):
             return
         rt['online'] = online
         rt['since'] = int(time.time())
+        if not online and was:
+            # how often it dropped off lately, for the Gateway health key (the last hour's, at most 20)
+            rt['drops'] = [t for t in rt.get('drops') or [] if rt['since'] - t < 3600][-19:] + [rt['since']]
         gw_dev = self.esp_device_id(row['id'])
         name = row.get('name') or row['id']
         state = 'online' if online else 'offline'
@@ -13685,6 +14252,7 @@ class EspGateways(object):
                     _s, hello = self._esp_call(row, 'GET', '/hello')
                     rt['hello'] = self._esp_hello_clean(hello)
                     hello_at = time.time()
+                    rt.pop('fb_hash', None)          # (PROTOCOL.md 20) what it holds now is what hello says
                     # (PROTOCOL.md 15) its name and whether it announces itself, kept for finding it again
                     keep = {}
                     if rt['hello'].get('hostname') and rt['hello']['hostname'] != row.get('hostname'):
@@ -13709,6 +14277,7 @@ class EspGateways(object):
                 if not rt.get('fw_busy'):
                     self._esp_known_push_safe(row, rt)
                     self._esp_wifiown_push_safe(row, rt)   # (PROTOCOL.md 18.5) your network, opt-in
+                    self._esp_fallback_safe(row, rt)       # (PROTOCOL.md 20) fallback rules, opt-in per gateway
                 if not self._esp_current(gwid, gen):
                     return
                 _s, ev = self._esp_call(row, 'GET', '/events?after=%d&wait=%d' % (after, self.ESP_WAIT_S),
@@ -13731,6 +14300,9 @@ class EspGateways(object):
                         rt['known_api'], rt['known_try'], rt['known_sig'] = None, 0, None
                         # (PROTOCOL.md 18.5) and the description of your network (RAM only there)
                         rt['wifiown_api'], rt['wifiown_try'], rt['wifiown_sig'] = None, 0, None
+                        # (PROTOCOL.md 20) its fallback rules: compared with what it says after hello (kept in its NVS)
+                        rt['fb_api'], rt['fb_try'] = None, 0
+                        rt.pop('fb_hash', None)
                         if not (rt.get('fw_busy') or time.time() < (rt.get('quiet_until') or 0)):
                             self.store.add_event('device', 'ESP32 gateway %s restarted - its modules read again'
                                                  % row.get('name'), 'info', self.esp_device_id(gwid))
@@ -14062,6 +14634,205 @@ class EspGateways(object):
                 'bssids': sum(1 + len(a.get('bssids') or []) for a in body['aps']) if body else 0,
                 'gateways': fits, 'reached': reached, 'pushed_at': last}
 
+    # -- (esp32 PROTOCOL.md 20) "Fallback rules from ZIGMon": the basics on the gateway while ZIGMon is down --------------
+    # Per gateway, off by default. On: those of ZIGMon's rules and button bindings whose source AND targets the gateway
+    # reaches by itself are translated (esp_fallback_compile) and sent signed; the gateway runs them only while no
+    # signed request has come from ZIGMon for ESP_FALLBACK_GRACE_S, and stops them at the first one. The translation is
+    # made again only when what it is made of changed (a signature of the raw settings, looked at no more often than
+    # every ESP_FALLBACK_EVERY_S while on); it is sent when its hash differs from the one the gateway says in hello -
+    # no traffic of its own otherwise. What they did during an outage is read back once ZIGMon is there again, said as
+    # events, and the plugs they switched read again at once. Switched off: an empty set takes them back, once.
+    ESP_FALLBACK_EVERY_S = 30
+
+    def esp_fallback_on(self, row):
+        return (row or {}).get('fallback') is True
+
+    def esp_fallback_set(self, gwid, on, by=''):
+        if not isinstance(on, bool):
+            raise ValueError('on is true or false')
+        row = self._esp_change(gwid, fallback=on)
+        if row is None:
+            raise ValueError('no such gateway')
+        rt = self._esp_rt_of(gwid)
+        rt['fb_try'] = 0                                 # looked at on the next round
+        rt.pop('fb_built', None)
+        self.store.add_event('device', 'ESP32 gateway %s: fallback rules from ZIGMon %s (%s)' % (
+            row.get('name') or gwid, 'on' if on else 'off', by or 'the dashboard'), 'info', self.esp_device_id(gwid))
+        self.bump()
+        return {'ok': True, 'message': 'Fallback rules on %s: %s' % (row.get('name') or gwid, 'on' if on else 'off')}
+
+    @staticmethod
+    def _esp_fallback_fits(rt):
+        """Its firmware takes them (hello "fallback": 1)."""
+        v = (rt.get('hello') or {}).get('fallback')
+        return isinstance(v, int) and not isinstance(v, bool) and v >= 1
+
+    def _esp_fallback_plugs(self):
+        """{name: what a translation needs of each plug} - whether it has a password, never the password."""
+        out = {}
+        for name, p in list((self.__dict__.get('plugs') or {}).items()):
+            cfg = getattr(p, 'cfg', None) or {}
+            info = getattr(p, 'info', None) or {}
+            gen = info.get('gen') if isinstance(info.get('gen'), int) and not isinstance(info.get('gen'), bool) else None
+            try:
+                ch = int(cfg.get('switch_id') or 0)
+            except (TypeError, ValueError):
+                ch = -1
+            out[name] = {'host': str(cfg.get('host') or ''), 'switch_id': ch, 'password': bool(cfg.get('password')),
+                         'tls': bool(cfg.get('tls')), 'monitor_only': bool(cfg.get('monitor_only')), 'gen': gen}
+        return out
+
+    def _esp_fallback_sig(self, row):
+        """What the translation is made of, cheaply: the settings as kept (text), the plugs' addresses and whether
+        each has a password (a hash of it: no password is ever kept in memory here), the gateway's entities."""
+        meta = [self.store.get_meta(k) or '' for k in ('rules', 'bindings', 'action_groups')]
+        plugs = sorted((n, p['host'], p['switch_id'], p['password'], p['tls'], p['monitor_only'], p['gen'])
+                       for n, p in self._esp_fallback_plugs().items())
+        ents = [(e.get('id'), e.get('type'), e.get('name'), tuple(e.get('actions') or [])) for e in self.esp_used(row)]
+        return esp_hash(json.dumps([meta, plugs, ents, row['id']], sort_keys=True, default=str).encode('utf-8'))
+
+    def esp_fallback_build(self, row, rt=None):
+        """The translation for this gateway, made again only when what it is made of changed."""
+        rt = rt if rt is not None else self._esp_rt_of(row['id'])
+        kept = rt.get('fb_built')
+        now = time.time()
+        if kept and 0 <= now - rt.get('fb_sig_at', 0) < 5:
+            return kept[1]                       # the page asks often: what it is made of looked at once in 5 s
+        sig = self._esp_fallback_sig(row)
+        rt['fb_sig_at'] = now
+        if kept and kept[0] == sig:
+            return kept[1]
+
+        plugs = self.__dict__.get('plugs') or {}
+
+        def words(spec):
+            spec = str(spec or '')
+            try:
+                if spec.startswith('esp:') or not (spec in plugs or ':' in spec or spec.startswith('*')):
+                    return str(self.pretty_device(spec) or spec)        # a device: its alias or name
+                return str(self.target_label(spec) or spec)             # a target: a plug, a group, a scene
+            except Exception:                            # noqa: BLE001
+                return spec
+        got = esp_fallback_compile(row['id'], self.esp_used(row), self.rules(), self.bindings(), self.action_groups(),
+                                   self._esp_fallback_plugs(), label=words, split=self.esp_split)
+        rt['fb_built'] = (sig, got)
+        return got
+
+    def _esp_fallback_push(self, row, rt, now=None):
+        """Sends the set when it differs from the gateway's (hello's fallback_hash, or what it answered last); an empty
+        set once to a gateway that has one while the setting is off. True when something was sent."""
+        now = time.time() if now is None else now
+        if not self._esp_fallback_fits(rt) or rt.get('fb_api') is False:
+            return False
+        has = rt.get('fb_hash')
+        if has is None:
+            has = str((rt.get('hello') or {}).get('fallback_hash') or '')
+        on = self.esp_fallback_on(row)
+        if not on and not has:
+            return False                               # nothing there: nothing to take back
+        if now - (rt.get('fb_try') or 0) < self.ESP_FALLBACK_EVERY_S:
+            return False                               # looked at no more often than this (and a failure retried so)
+        rt['fb_try'] = now
+        if not on:
+            body = esp_fallback_payload(None)
+        else:
+            body = esp_fallback_payload(self.esp_fallback_build(row, rt))
+            if body['hash'] == has:
+                return False
+        try:
+            _s, ans = self._esp_call(row, 'POST', '/fallback-rules', body)
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['fb_api'] = False
+            rt['fb_error'] = e.words
+            log('ESP32 gateway %s: its fallback rules: %s' % (row.get('name'), e.words), 'debug')
+            return False
+        ans = ans if isinstance(ans, dict) else {}
+        rt.update(fb_api=True, fb_hash=str(ans.get('hash') or body['hash'] or ''), fb_error='', fb_at=int(now),
+                  fb_n=len(body['rules']), fb_stored=ans.get('stored') is not False)
+        self._esp_change(row['id'], fb_sent={'at': int(now), 'n': len(body['rules']), 'hash': rt['fb_hash']})
+        log('ESP32 gateway %s: %d fallback rule(s) sent%s' % (row.get('name'), len(body['rules']),
+                                                               '' if body['rules'] else ' (taken back)'), 'debug')
+        self.bump()
+        return True
+
+    def _esp_fallback_report(self, row, rt):
+        """What its fallback rules did while ZIGMon was away: read once it is back (hello's fallback_seq moved on),
+        each said as an event; a plug they switched is read again at once, so nothing here goes by an old state."""
+        hello = rt.get('hello') or {}
+        seq = hello.get('fallback_seq')
+        if not self._esp_fallback_fits(rt) or not isinstance(seq, int) or isinstance(seq, bool) or seq <= 0:
+            return 0
+        boot = row.get('boot') or ''
+        seen = row.get('fb_seen') if isinstance(row.get('fb_seen'), dict) else {}
+        after = int(seen.get('seq') or 0) if seen.get('boot') == boot else 0
+        if seq <= after:
+            return 0
+        _s, ans = self._esp_call(row, 'GET', '/fallback-rules?after=%d' % after)
+        fired = [f for f in (ans or {}).get('fired') or [] if isinstance(f, dict)][:32]
+        plugs = self.__dict__.get('plugs') or {}
+        touched = set()
+        for f in fired:
+            name = esp_words(f.get('name') or f.get('rule') or '', 60)
+            tgt = esp_words(f.get('target') or '', 60)
+            if f.get('kind') == 'shelly':
+                p = next((x for x in plugs.values() if str((getattr(x, 'cfg', None) or {}).get('host') or '') == tgt), None)
+                if p is not None:
+                    touched.add(p.name)
+                    tgt = p.name
+            elif f.get('kind') == 'entity':
+                tgt = self.pretty_device(self.esp_device_id(row['id'], tgt)) or tgt
+            when = f.get('at') if isinstance(f.get('at'), int) and not isinstance(f.get('at'), bool) and f.get('at') > 0 else None
+            self.store.add_event('device', 'ESP32 gateway %s stood in for ZIGMon%s: %s - %s %s (%s)' % (
+                row.get('name') or row['id'], (' at ' + time.strftime('%H:%M', time.localtime(when))) if when else '',
+                name, esp_words(f.get('do') or '', 8), tgt, esp_words(f.get('msg') or ('done' if f.get('ok') else 'failed'), 60)),
+                'info' if f.get('ok') is not False else 'warn', self.esp_device_id(row['id']))
+        self._esp_change(row['id'], fb_seen={'boot': boot, 'seq': seq})
+        for n in touched:
+            p = plugs.get(n)
+            if p is not None and hasattr(self, 'poll_plug'):
+                threading.Thread(target=self._esp_fallback_reread, args=(p,), name='fb-reread', daemon=True).start()
+        if fired:
+            self.bump()
+        return len(fired)
+
+    def _esp_fallback_reread(self, p):
+        try:
+            self.poll_plug(p, force=True)
+        except Exception as e:                           # noqa: BLE001
+            log('reading %s again after the gateway\'s fallback rules: %s' % (getattr(p, 'name', '?'), e), 'debug')
+
+    def _esp_fallback_safe(self, row, rt):
+        for fn in (self._esp_fallback_report, self._esp_fallback_push):
+            try:
+                fn(row, rt)
+            except EspError as e:
+                log('ESP32 gateway %s: its fallback rules: %s' % (row.get('name'), e.words), 'debug')
+            except Exception as e:                       # noqa: BLE001 - the long poll goes on
+                log('ESP32 gateway %s: its fallback rules: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+
+    def esp_fallback_view(self, row, rt):
+        """For the gateway's sheet: the switch, whether its firmware takes them, what was sent and when, which rules
+        were translated and which not, and why."""
+        on = self.esp_fallback_on(row)
+        sent = row.get('fb_sent') if isinstance(row.get('fb_sent'), dict) else {}
+        hello = rt.get('hello') or {}
+        out = {'on': on, 'fits': self._esp_fallback_fits(rt), 'api': rt.get('fb_api'), 'error': rt.get('fb_error') or '',
+               'grace_s': ESP_FALLBACK_GRACE_S, 'most': ESP_FALLBACK_MOST,
+               'synced': rt.get('fb_n') if rt.get('fb_at') else sent.get('n'), 'at': rt.get('fb_at') or sent.get('at'),
+               'hash': rt.get('fb_hash') if rt.get('fb_hash') is not None else hello.get('fallback_hash') or '',
+               'stored': rt.get('fb_stored', True)}
+        if on:
+            try:
+                got = self.esp_fallback_build(row, rt)
+            except Exception as e:                       # noqa: BLE001
+                log('ESP32 gateway %s: translating its fallback rules: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'warn')
+                got = {'rules': [], 'translated': [], 'skipped': []}
+            want = esp_fallback_payload(got)
+            out.update(translated=got['translated'][:64], skipped=got['skipped'][:200], n=len(want['rules']),
+                       in_sync=bool(out['fits'] and out['hash'] == want['hash']))
+        return out
+
     def esp_ble_notice_set(self, on, by):
         self.store.set_meta('esp_ble_notice', '1' if on is True else '0')
         self.__dict__['_esp_notice_last'] = None
@@ -14161,7 +14932,13 @@ class EspGateways(object):
                                    ' on channel %d' % ch if isinstance(ch, int) and not isinstance(ch, bool) else '')
             name = row.get('name') or row['id']
             self.store.add_event('security', 'ESP32 gateway %s, Wi-Fi: %s' % (name, text), level, self.esp_device_id(row['id']))
+            # an open security alert of the house: the Security alerts key and #alerts/<id> (pushed to the decks at once)
+            self.sec_alert_open('wifi', kind, self.sec_wifi_severity(kind, level), 'ESP32 gateway %s, Wi-Fi: %s' % (name, text))
             log('ESP32 gateway %s: Wi-Fi alert %s' % (name, kind), 'warn')
+            if level == 'crit' or 'evil_twin' in kind:
+                # (5.63) a critical one - and an evil twin of the home network, whatever level the gateway gave it -
+                # stands on the dashboard until seen, and goes to the desktop apps granted it as a critical card
+                self.raise_alert('Wi-Fi (%s): %s' % (name, text), kind=kind)
         except Exception as e:                           # noqa: BLE001 - the long poll goes on
             log('ESP32 gateway %s: a Wi-Fi alert: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
 
@@ -14305,6 +15082,8 @@ class EspGateways(object):
             return self.esp_set_address(gwid, body.get('address'), body.get('port'), by=by or 'the dashboard')
         if act == 'refind':
             return self.esp_set_refind(gwid, body.get('on'), by)
+        if act == 'fallback':
+            return self.esp_fallback_set(gwid, body.get('on'), by)                                  # (PROTOCOL.md 20)
         if act == 'reconnect':
             self._esp_rt_of(gwid)['online'] = None
             self.esp_restart(gwid)
@@ -17049,6 +17828,11 @@ class EspGateways(object):
                 if e['type'] == 'lock':
                     cap, icon = 'locks', 'lock'
                     on = None if value not in ('locked', 'unlocked') else value == 'unlocked'
+                    # (for Stream Deck 1.4) the state in one word (a jam where the lock says one) and
+                    # the battery, for the key; an unlock and an open granted by "unlock" too
+                    attrs_v['lock_state'] = self.deck_lock_state(value, attrs_v)
+                    if battery is not None:
+                        attrs_v['battery'] = battery
                 elif e['type'] == 'switch':
                     cap, icon = 'switch', 'switch'
                     acts = [a for a in ('toggle', 'on', 'off') if a in acts] + [a for a in acts if a not in ('toggle', 'on', 'off')]
@@ -17143,7 +17927,9 @@ class EspGateways(object):
                             'state': {'on': on, 'value': value if not isinstance(value, str) else None,
                                       'value_text': vtext, 'attrs': extra, 'online': online, 'battery': battery,
                                       'at': (self.live.get(dev_id) or {}).get('ts')},
-                            '_target': dev_id, '_esp': True, '_confirm': list(e.get('confirm') or [])})
+                            '_target': dev_id, '_esp': True, '_confirm': list(e.get('confirm') or []),
+                            '_act_caps': ({a: 'unlock' for a in acts if a in self.DECK_UNLOCK_ACTIONS}
+                                          if kind == 'lock' else {})})
         return out
 
     def _deck_esp_command(self, item, action, body):
@@ -21299,7 +22085,1110 @@ class BleRemotes(object):
         return self._deck_said(inst, mine, item['id'], item, words)
 
 
-class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
+# ============================================================================
+# Spot electricity prices (OTE day-ahead market) and the cheap-hours plugs.
+# Self-contained: the module-level helpers below are pure (parsing, time,
+# planning) and SpotPrices is mixed into the Daemon. Off by default - while it
+# is off nothing here runs and nothing is fetched.
+#
+# Where the prices come from (plain GET, no cookies, nothing of the house sent):
+#   OTE, a.s. - the Czech day-ahead market ("denní trh"), the JSON behind the
+#   chart on the market's results page:
+#     https://www.ote-cr.cz/cs/kratkodobe-trhy/elektrina/denni-trh/@@chart-data?report_date=YYYY-MM-DD
+#   It answers {"axis": {...}, "data": {"dataLine": [{"title": "Množství (MWh)",
+#   "point": [{"x": "1", "y": 1234.5}, ...]}, {"title": "Cena (EUR/MWh)", "point":
+#   [...]}]}, "graph": {...}}: one point per period of the delivery day, x the
+#   period's number from 1. Since 1 Oct 2025 the market trades quarter-hours,
+#   96 periods a day (92 / 100 on the days the clocks change); before that 24
+#   hours (23 / 25). Both are read; a reference hourly line beside the 15-min
+#   one is passed over. Tomorrow's results appear after the auction, about
+#   12:45-13:00 CET; an empty "dataLine" (or no price points) means not yet.
+#   ČNB - the daily exchange rates, a text file:
+#     https://www.cnb.cz/cs/financni-trhy/devizovy-trh/kurzy-devizoveho-trhu/kurzy-devizoveho-trhu/denni_kurz.txt?date=DD.MM.YYYY
+#   "28.11.2025 #230\nzemě|měna|množství|kód|kurz\n...\nEMU|euro|1|EUR|24,195\n...",
+#   the rate of that day or of the last working day before it.
+# ============================================================================
+SPOT_OTE_URL = ('https://www.ote-cr.cz/cs/kratkodobe-trhy/elektrina/denni-trh/@@chart-data'
+                '?report_date=%s')
+SPOT_CNB_URL = ('https://www.cnb.cz/cs/financni-trhy/devizovy-trh/kurzy-devizoveho-trhu/'
+                'kurzy-devizoveho-trhu/denni_kurz.txt?date=%s')
+SPOT_SLOT_S = 900                          # planning is done in quarter-hours, whatever the market's period
+SPOT_PUBLISH_FROM_MIN = 13 * 60            # tomorrow's prices are looked for from 13:00 local time...
+SPOT_GIVE_UP_MIN = 16 * 60                 # ...and not after 16:00 (then again at midnight, as "today")
+SPOT_BACKOFF_S = (300, 600, 1200, 1800)    # between tries: 5, 10, 20, then every 30 minutes
+SPOT_TIMEOUT_S = 15                        # one request; on the fetch thread, never on the beat
+SPOT_ANSWER_MOST = 2 * 1024 * 1024
+SPOT_ENTRIES_MOST = 20
+SPOT_KEEP_DAYS = 3
+
+
+class SpotNotYet(ValueError):
+    """OTE answered, but the day's results are not published yet."""
+
+
+def spot_http_get(url, timeout=SPOT_TIMEOUT_S):
+    """The bytes at an https:// address: a plain GET with an honest User-Agent and no cookies,
+    through Control - Proxy when one is set for the new versions (the same switch as the other
+    fetches zigmon makes for itself). Tests put a fake in its place."""
+    import urllib.request
+    if not str(url).startswith('https://'):
+        raise ValueError('only https:// addresses are asked')
+    req = urllib.request.Request(url, headers={'User-Agent': 'zigmon/%s (+spot prices)' % __version__,
+                                               'Accept': 'application/json, text/plain, */*'})
+    with web_open(req, timeout=timeout, context=ssl.create_default_context(), purpose='updates') as r:
+        if not str(r.geturl()).startswith('https://'):
+            raise ValueError('it was sent on to an address that is not https')
+        data = r.read(SPOT_ANSWER_MOST + 1)
+        if len(data) > SPOT_ANSWER_MOST:
+            raise ValueError('the answer is bigger than %d MB' % (SPOT_ANSWER_MOST >> 20))
+        return data
+
+
+def spot_day_of(ts):
+    return time.strftime('%Y-%m-%d', time.localtime(ts))
+
+
+def spot_day_add(day, n):
+    return (datetime.strptime(day, '%Y-%m-%d') + timedelta(days=n)).strftime('%Y-%m-%d')
+
+
+def spot_at(day, hhmm='00:00'):
+    """The moment of a wall-clock time on a local day (the machine's time zone, Prague's)."""
+    y, m, d = (int(x) for x in day.split('-'))
+    mins = hhmm_minutes(hhmm)
+    return time.mktime((y, m, d, mins // 60, mins % 60, 0, 0, 0, -1))
+
+
+def spot_day_seconds(day):
+    """How long a local day is: 86400, or 82800 / 90000 on the days the clocks change."""
+    return int(round(spot_at(spot_day_add(day, 1)) - spot_at(day)))
+
+
+def _spot_number(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if math.isfinite(v) else None
+    text = str(v or '').strip().replace(' ', '').replace(' ', '').replace(',', '.')
+    try:
+        f = float(text)
+    except ValueError:
+        return None
+    return f if math.isfinite(f) else None
+
+
+def spot_parse_ote(data, day):
+    """OTE's chart data for one delivery day -> {'period': 900|3600, 'eur': [EUR/MWh or None, ...]}.
+
+    Tolerant of what may move: the price line is found by its title (Cena / Price and EUR), the
+    points by "x" (a period number, or anything else in the order given), numbers as numbers or
+    as text with a decimal comma. The count must fit the day (23/24/25 hours or 92/96/100
+    quarters); SpotNotYet when there is nothing yet, ValueError when it does not read."""
+    try:
+        doc = json.loads(data.decode('utf-8-sig') if isinstance(data, (bytes, bytearray)) else data)
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError('the OTE answer is not JSON')
+    lines = None
+    if isinstance(doc, dict):
+        lines = (doc.get('data') or {}).get('dataLine') if isinstance(doc.get('data'), dict) else None
+        if lines is None:
+            lines = doc.get('dataLine')
+    if not isinstance(lines, list):
+        raise ValueError('the OTE answer has no data lines')
+    day_s = spot_day_seconds(day)
+    fits = {day_s // 900: 900, day_s // 3600: 3600}
+    found = []
+    for line in lines:
+        if not isinstance(line, dict):
+            continue
+        title = str(line.get('title') or line.get('tooltip') or '').lower()
+        if not (('cena' in title or 'price' in title) and 'eur' in title):
+            continue
+        points = line.get('point') if isinstance(line.get('point'), list) else []
+        pts = [p for p in points if isinstance(p, dict)]
+        if not pts:
+            continue
+        xs = [_spot_number(p.get('x')) for p in pts]
+        if all(x is not None and x == int(x) and x >= 1 for x in xs):
+            n = int(max(xs))
+            values = [None] * n
+            for x, p in zip(xs, pts):
+                values[int(x) - 1] = _spot_number(p.get('y'))
+        else:
+            values = [_spot_number(p.get('y')) for p in pts]
+        ref = 'ref' in title or '60' in title or 'hod' in title or 'hour' in title
+        found.append((len(values), ref, values))
+    if not found:
+        raise SpotNotYet('OTE has no prices for %s yet' % day)
+    # the quarter-hours first, then the hours; a reference line only when it is all there is
+    found.sort(key=lambda f: (fits.get(f[0]) != 900, fits.get(f[0]) != 3600, f[1]))
+    n, _, values = found[0]
+    if n not in fits:
+        raise ValueError('OTE gave %d prices for %s, which is neither its hours nor its quarter-hours' % (n, day))
+    if all(v is None for v in values):
+        raise SpotNotYet('OTE has no prices for %s yet' % day)
+    return {'period': fits[n], 'eur': values}
+
+
+def spot_parse_cnb(data):
+    """ČNB's daily rates -> CZK for one EUR (the line "EMU|euro|1|EUR|24,195")."""
+    if isinstance(data, (bytes, bytearray)):
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            text = data.decode('cp1250', 'replace')
+    else:
+        text = str(data)
+    for line in text.splitlines():
+        cols = [c.strip() for c in line.split('|')]
+        if len(cols) >= 5 and cols[3].upper() == 'EUR':
+            amount, rate = _spot_number(cols[2]), _spot_number(cols[4])
+            if amount and rate and 5 < rate / amount < 100:
+                return round(rate / amount, 4)
+    raise ValueError('the ČNB rates have no EUR line')
+
+
+def spot_czk_kwh(eur_mwh, rate):
+    return None if eur_mwh is None else eur_mwh * rate / 1000.0
+
+
+def spot_final(spot_czk, fees, vat):
+    """The price as shown: spot + distribution and fees, then VAT."""
+    return None if spot_czk is None else (spot_czk + fees) * (1 + vat / 100.0)
+
+
+def spot_slots(record, day):
+    """A day's record as quarter-hour slots [(start, spot CZK/kWh or None)] - an hourly price
+    stands for its four quarters. Each period counted on from local midnight, so the days the
+    clocks change come out right (02:00-03:00 twice in October, not at all in March)."""
+    if not record:
+        return []
+    start, period, rate = spot_at(day), int(record.get('period') or 900), float(record.get('rate') or 0)
+    out = []
+    for i, eur in enumerate(record.get('eur') or []):
+        for q in range(period // SPOT_SLOT_S):
+            out.append((start + i * period + q * SPOT_SLOT_S, spot_czk_kwh(eur, rate) if rate else None))
+    return out
+
+
+def spot_window(day, frm, to):
+    """(start, end) of a window that opens on `day`: 22:00-06:00 ends the next morning, and the
+    same time twice is the whole day."""
+    ws = spot_at(day, frm)
+    we = spot_at(day if hhmm_minutes(to) > hhmm_minutes(frm) else spot_day_add(day, 1), to)
+    return ws, we
+
+
+def spot_runs(starts):
+    """Quarter-hour starts -> [[start, end], ...] with the neighbours joined."""
+    runs = []
+    for s in sorted(starts):
+        if runs and runs[-1][1] == s:
+            runs[-1][1] = s + SPOT_SLOT_S
+        else:
+            runs.append([s, s + SPOT_SLOT_S])
+    return runs
+
+
+def spot_plan(slots, ws, we, hours, contiguous=False, cap=None, price=lambda p: p):
+    """The cheapest quarter-hours of [ws, we): {'runs', 'avg', 'slots', 'note'}, or None when the
+    prices do not cover the window (the caller falls back to the fixed start).
+
+    slots: [(start, spot)]; price(spot) is the price as shown, which the cap and the average use
+    (fees and VAT are one constant and one factor, so the order is the spot price's own).
+    Scattered: the n cheapest under the cap, fewer when fewer are under it. Contiguous: the
+    cheapest block of n quarter-hours in a row, every one of them under the cap - or none."""
+    inside = sorted((s, p) for s, p in slots if ws <= s and s + SPOT_SLOT_S <= we)
+    if len(inside) < int(round((we - ws) / SPOT_SLOT_S)) or not inside:
+        return None
+    known = [(s, price(p)) for s, p in inside if p is not None]
+    n = max(0, int(math.ceil(float(hours) * 3600 / SPOT_SLOT_S - 1e-9)))
+    if n == 0:
+        return {'runs': [], 'avg': None, 'slots': 0, 'note': 'nothing asked'}
+    ok = lambda v: cap is None or v < cap
+    note = ''
+    if contiguous:
+        best = None
+        for i in range(0, len(known) - n + 1):
+            first, last = known[i][0], known[i + n - 1][0]
+            if last - first != (n - 1) * SPOT_SLOT_S:
+                continue                          # a hole (a price missing) inside the block
+            block = known[i:i + n]
+            if not all(ok(v) for _, v in block):
+                continue
+            total = sum(v for _, v in block)
+            if best is None or total < best[0] - 1e-12:
+                best = (total, block)
+        chosen = best[1] if best else []
+        if not chosen:
+            note = 'no block of %s under the price limit' % spot_human_hours(n * SPOT_SLOT_S) if cap is not None \
+                else 'not enough prices in the window'
+    else:
+        cheap = sorted(known, key=lambda x: (x[1], x[0]))
+        chosen = [x for x in cheap if ok(x[1])][:n]
+        if len(chosen) < n and cap is not None:
+            note = 'only %s under the price limit' % spot_human_hours(len(chosen) * SPOT_SLOT_S)
+    runs = spot_runs([s for s, _ in chosen])
+    avg = round(sum(v for _, v in chosen) / len(chosen), 4) if chosen else None
+    return {'runs': runs, 'avg': avg, 'slots': len(chosen), 'note': note}
+
+
+def spot_fallback(ws, we, hours, at=''):
+    """The fixed start used when there are no prices: the first `at` inside the window (its start
+    when there is none), for the hours asked, never past the window's end."""
+    start = ws
+    if at:
+        try:
+            day = spot_day_of(ws)
+            for d in (day, spot_day_add(day, 1)):
+                t = spot_at(d, at)
+                if ws <= t < we:
+                    start = t
+                    break
+        except (ValueError, TypeError):
+            start = ws
+    end = min(we, start + int(round(float(hours) * 3600 / SPOT_SLOT_S)) * SPOT_SLOT_S)
+    return [[start, end]] if end > start else []
+
+
+def spot_human_hours(seconds):
+    m = int(round(seconds / 60.0))
+    return ('%d h %02d min' % (m // 60, m % 60)) if m % 60 else '%d h' % (m // 60)
+
+
+class SpotPrices(object):
+    """The spot prices and the cheap-hours plugs, mixed into the Daemon.
+
+    Kept in the database's meta (on disk, in every backup): spot_config (the switch, fees, VAT,
+    the entries), spot_prices (EUR/MWh by delivery day, with the rate used), spot_rates (ČNB's
+    rate by day) and spot_plans (the plan of each entry's window, with what has been switched).
+    The beat costs one comparison while nothing is due: the next moment anything can happen
+    (a switch at a run's edge, a fetch, a window opening) is worked out when something changes,
+    and the planning is done only then. The fetches run on a thread of their own."""
+
+    SPOT_FIELDS = ('target', 'hours', 'from', 'to', 'cap', 'contiguous', 'fallback_at', 'enabled')
+
+    # -- the settings ---------------------------------------------------------
+    def spot_config(self):
+        got = getattr(self, '_spot_cfg', None)
+        if got is None:
+            try:
+                got = json.loads(self.store.get_meta('spot_config') or '{}')
+            except ValueError:
+                got = {}
+            if not isinstance(got, dict):
+                got = {}
+            got.setdefault('enabled', False)
+            got.setdefault('fees_kwh', 0.0)
+            got.setdefault('vat_pct', 21.0)
+            got.setdefault('entries', [])
+            self._spot_cfg = got
+        return got
+
+    def spot_enabled(self):
+        return bool(self.spot_config().get('enabled'))
+
+    def _spot_meta(self, key):
+        cache = self.__dict__.setdefault('_spot_cache', {})
+        if key not in cache:
+            try:
+                got = json.loads(self.store.get_meta(key) or '{}')
+            except ValueError:
+                got = {}
+            cache[key] = got if isinstance(got, dict) else {}
+        return cache[key]
+
+    def _spot_put(self, key, value):
+        self.__dict__.setdefault('_spot_cache', {})[key] = value
+        self.store.set_meta(key, json.dumps(value, sort_keys=True))
+
+    def spot_valid_target(self, spec):
+        """A socket, a light or a Zigbee switch - something that is on or off."""
+        spec = str(spec or '').strip()
+        if not spec or spec in ('*', '*lights') or self._valid_target(spec) is None:
+            return None
+        got = self._binding_targets(spec)
+        if len(got) != 1 or got[0][0] not in ('plug', 'zb'):
+            return None
+        if got[0][0] == 'plug':
+            return got[0][1].name
+        return spec
+
+    def spot_save(self, body, by=''):
+        """Settings - Spot prices saved: the switch, fees, VAT and the entries, checked."""
+        cfg = dict(self.spot_config())
+        if 'enabled' in body:
+            cfg['enabled'] = bool(body.get('enabled'))
+        for key, low, high in (('fees_kwh', -10.0, 100.0), ('vat_pct', 0.0, 50.0)):
+            if key in body:
+                v = _spot_number(body.get(key)) if body.get(key) not in (None, '') else 0.0
+                if v is None or not low <= v <= high:
+                    raise ValueError('%s must be a number between %g and %g' % (key, low, high))
+                cfg[key] = v
+        if 'entries' in body:
+            given = body.get('entries')
+            if not isinstance(given, list) or len(given) > SPOT_ENTRIES_MOST:
+                raise ValueError('at most %d cheap-hours entries' % SPOT_ENTRIES_MOST)
+            clean = []
+            for i, e in enumerate(given):
+                if not isinstance(e, dict):
+                    continue
+                n = i + 1
+                target = self.spot_valid_target(e.get('target'))
+                if target is None:
+                    raise ValueError('entry %d: choose a socket, a light or a switch' % n)
+                hours = _spot_number(e.get('hours'))
+                if hours is None or not 0.25 <= hours <= 24 or abs(hours * 4 - round(hours * 4)) > 1e-6:
+                    raise ValueError('entry %d: hours are 0.25 to 24, in quarters of an hour' % n)
+                times = {}
+                for k, default in (('from', '00:00'), ('to', '00:00'), ('fallback_at', '')):
+                    t = str(e.get(k) if e.get(k) is not None else default).strip()
+                    if t == '' and k == 'fallback_at':
+                        times[k] = ''
+                        continue
+                    if not re.match(r'^([01]?\d|2[0-3]):(00|15|30|45)$', t):
+                        raise ValueError('entry %d: %s must be a time on the quarter-hour, like 22:00' % (n, k))
+                    times[k] = '%02d:%02d' % divmod(hhmm_minutes(t), 60)
+                ws, we = spot_window('2026-01-15', times['from'], times['to'])
+                if hours * 3600 > we - ws + 1:
+                    raise ValueError('entry %d: %s does not fit in a window of %s' % (n, spot_human_hours(hours * 3600),
+                                                                                     spot_human_hours(we - ws)))
+                cap = e.get('cap')
+                if cap in (None, ''):
+                    cap = None
+                else:
+                    cap = _spot_number(cap)
+                    if cap is None or not -100 <= cap <= 1000:
+                        raise ValueError('entry %d: the price limit is a number of CZK/kWh' % n)
+                eid = str(e.get('id') or '')
+                if not re.match(r'^[a-f0-9]{8}$', eid) or any(x['id'] == eid for x in clean):
+                    eid = secrets.token_hex(4)
+                clean.append({'id': eid, 'target': target, 'hours': hours, 'from': times['from'], 'to': times['to'],
+                              'cap': cap, 'contiguous': bool(e.get('contiguous')),
+                              'fallback_at': times['fallback_at'], 'enabled': e.get('enabled', True) is not False})
+            cfg['entries'] = clean
+        was_on = self.spot_enabled()
+        self._spot_cfg = cfg
+        self.store.set_meta('spot_config', json.dumps(cfg, sort_keys=True))
+        if was_on != cfg['enabled']:
+            self.store.add_event('audit', 'spot prices switched %s%s' % ('on' if cfg['enabled'] else 'off',
+                                                                         (' by %s' % by) if by else ''), 'info')
+        self.spot_wake()
+        return cfg
+
+    # -- the beat -------------------------------------------------------------
+    def spot_wake(self):
+        """Something changed (prices, settings): look again on the next beat."""
+        self._spot_next = 0.0
+
+    def spot_beat(self):
+        """On the clock's beat: nothing when the feature is off, one comparison while nothing is due."""
+        cfg = getattr(self, '_spot_cfg', None)
+        if cfg is None:
+            cfg = self.spot_config()
+        if not cfg.get('enabled'):
+            return
+        now = time.time()
+        if now < getattr(self, '_spot_next', 0.0):
+            return
+        self.spot_tick(now)
+
+    def spot_tick(self, now=None, fetch_inline=False):
+        """Everything that is due: a fetch started, the plans made, the switches at the edges; then
+        the next moment anything can be due is written down."""
+        now = time.time() if now is None else now
+        if not self.spot_enabled():
+            return
+        due = self.spot_fetch_due(now)
+        if due:
+            if fetch_inline:
+                for day in due:
+                    self.spot_fetch(day, now)
+            elif not getattr(self, '_spot_busy', False):
+                self._spot_busy = True
+                threading.Thread(target=self._spot_fetch_thread, args=(due,), name='spot-prices', daemon=True).start()
+        self.spot_plan_all(now)
+        self.spot_switch(now)
+        self._spot_next = self.spot_next_due(now)
+
+    def _spot_fetch_thread(self, days):
+        try:
+            for day in days:
+                self.spot_fetch(day)
+        except Exception as e:                       # noqa: BLE001
+            log('spot prices: %s' % e, 'warn')
+        finally:
+            self._spot_busy = False
+            self.spot_wake()
+
+    # -- fetching -------------------------------------------------------------
+    def _spot_try(self):
+        return self.__dict__.setdefault('_spot_tries', {})
+
+    def spot_fetch_due(self, now):
+        """The delivery days to ask OTE for now: today when it is missing (at the start, after a
+        restart that found nothing kept), tomorrow from 13:00 until 16:00 - each with its tries
+        spaced out, tomorrow's given up for the day at 16:00."""
+        prices = self._spot_meta('spot_prices')
+        today = spot_day_of(now)
+        tomorrow = spot_day_add(today, 1)
+        minute = (now - spot_at(today)) / 60.0
+        out = []
+        force, self._spot_force = getattr(self, '_spot_force', False), False
+        for day in (today, tomorrow):
+            if day in prices:
+                continue
+            t = self._spot_try().get(day) or {}
+            if day == tomorrow:
+                if minute < SPOT_PUBLISH_FROM_MIN:
+                    continue
+                if minute >= SPOT_GIVE_UP_MIN and not force:
+                    if not t.get('gave_up'):
+                        t['gave_up'] = True
+                        self._spot_try()[day] = t
+                        log('spot prices: no prices for %s by %02d:00 - given up until midnight; the plans for '
+                            'that day use their fixed start' % (day, SPOT_GIVE_UP_MIN // 60), 'warn')
+                        self.store.add_event('schedule', 'spot prices for %s did not come by %02d:00 (%s) - '
+                                             'the fixed start is used' % (day, SPOT_GIVE_UP_MIN // 60,
+                                                                          t.get('error') or 'not published'), 'warn')
+                    continue
+            if now < t.get('next', 0):
+                continue
+            out.append(day)
+        return out
+
+    def spot_rate(self, day, now=None):
+        """CZK for one EUR for the prices of a delivery day: ČNB's rate of that day (of today for
+        tomorrow's prices, as tomorrow's rate is not out yet), asked once a day and kept; the last
+        one kept, up to a week old, when ČNB does not answer."""
+        now = time.time() if now is None else now
+        rate_day = min(day, spot_day_of(now))
+        rates = self._spot_meta('spot_rates')
+        if rates.get(rate_day):
+            return float(rates[rate_day]), rate_day
+        try:
+            y, m, d = rate_day.split('-')
+            rate = spot_parse_cnb(spot_http_get(SPOT_CNB_URL % ('%s.%s.%s' % (d, m, y))))
+        except Exception as e:                       # noqa: BLE001
+            old = sorted((k for k in rates if k <= rate_day and k >= spot_day_add(rate_day, -7)), reverse=True)
+            if old:
+                log('spot prices: ČNB did not answer (%s) - the rate of %s is used' % (str(e)[:120], old[0]), 'info')
+                return float(rates[old[0]]), old[0]
+            raise ValueError('no EUR rate from ČNB: %s' % str(e)[:150])
+        rates = dict((k, v) for k, v in rates.items() if k >= spot_day_add(rate_day, -7))
+        rates[rate_day] = rate
+        self._spot_put('spot_rates', rates)
+        return rate, rate_day
+
+    def spot_fetch(self, day, now=None):
+        """One try at a delivery day's prices; True when they are kept. A failure spaces the next
+        try out (5, 10, 20, then every 30 minutes)."""
+        now = time.time() if now is None else now
+        tries = self._spot_try()
+        t = tries.setdefault(day, {})
+        try:
+            got = spot_parse_ote(spot_http_get(SPOT_OTE_URL % day), day)
+            rate, rate_day = self.spot_rate(day, now)
+        except Exception as e:                       # noqa: BLE001
+            n = int(t.get('n', 0))
+            t.update({'n': n + 1, 'next': now + SPOT_BACKOFF_S[min(n, len(SPOT_BACKOFF_S) - 1)],
+                      'error': str(e)[:200], 'at': now})
+            log('spot prices for %s: %s (next try in %d min)' % (day, str(e)[:160], (t['next'] - now) // 60),
+                'info' if isinstance(e, SpotNotYet) else 'warn')
+            return False
+        prices = dict(self._spot_meta('spot_prices'))
+        keep_from = spot_day_add(spot_day_of(now), -(SPOT_KEEP_DAYS - 1))
+        prices = {k: v for k, v in prices.items() if k >= keep_from}
+        prices[day] = {'period': got['period'], 'eur': got['eur'], 'rate': rate, 'rate_day': rate_day,
+                       'at': int(now)}
+        self._spot_put('spot_prices', prices)
+        tries.pop(day, None)
+        self._spot_slot_cache = None
+        log('spot prices for %s: %d %s, EUR at %.3f CZK' % (day, len(got['eur']),
+                                                           'quarter-hours' if got['period'] == 900 else 'hours', rate))
+        self.spot_wake()
+        return True
+
+    # -- prices ---------------------------------------------------------------
+    def spot_all_slots(self):
+        """Every quarter-hour of the days kept: [(start, spot CZK/kWh)], made once per price update."""
+        prices = self._spot_meta('spot_prices')
+        key = tuple(sorted((k, v.get('at')) for k, v in prices.items()))
+        cached = getattr(self, '_spot_slot_cache', None)
+        if cached and cached[0] == key:
+            return cached[1]
+        out = []
+        for day in sorted(prices):
+            out.extend(spot_slots(prices[day], day))
+        self._spot_slot_cache = (key, out)
+        return out
+
+    def spot_price_fn(self):
+        cfg = self.spot_config()
+        fees, vat = float(cfg.get('fees_kwh') or 0), float(cfg.get('vat_pct') or 0)
+        return lambda p: spot_final(p, fees, vat)
+
+    def spot_price_at(self, ts=None):
+        """{'price' (as shown), 'spot' (CZK/kWh), 'start', 'end'} of the slot holding ts, or None."""
+        ts = time.time() if ts is None else ts
+        prices = self._spot_meta('spot_prices')
+        rec = prices.get(spot_day_of(ts))
+        if not rec:
+            return None
+        day = spot_day_of(ts)
+        start, period = spot_at(day), int(rec.get('period') or 900)
+        i = int((ts - start) // period)
+        eur = rec.get('eur') or []
+        if not 0 <= i < len(eur) or eur[i] is None or not rec.get('rate'):
+            return None
+        spot = spot_czk_kwh(eur[i], float(rec['rate']))
+        return {'price': round(self.spot_price_fn()(spot), 4), 'spot': round(spot, 4), 'eur_mwh': eur[i],
+                'start': start + i * period, 'end': start + (i + 1) * period}
+
+    def spot_state(self, now=None):
+        """For the rest of the house (the Stream Deck, the Notifier, later): the price now, today's
+        and tomorrow's slots and the cheap runs planned. {'enabled': False} while it is off."""
+        now = time.time() if now is None else now
+        if not self.spot_enabled():
+            return {'enabled': False}
+        today = spot_day_of(now)
+        fn = self.spot_price_fn()
+        prices = self._spot_meta('spot_prices')
+
+        def day_slots(day):
+            rec = prices.get(day)
+            if not rec:
+                return None
+            start, period, rate = spot_at(day), int(rec.get('period') or 900), float(rec.get('rate') or 0)
+            out = []
+            for i, eur in enumerate(rec.get('eur') or []):
+                spot = spot_czk_kwh(eur, rate) if rate else None
+                out.append({'start': start + i * period, 'end': start + (i + 1) * period, 'eur_mwh': eur,
+                            'spot': None if spot is None else round(spot, 4),
+                            'price': None if spot is None else round(fn(spot), 4)})
+            return out
+        plans = self._spot_meta('spot_plans')
+        cheap = {}
+        for key, plan in sorted(plans.items(), key=lambda kv: kv[1].get('ws', 0)):
+            if plan.get('we', 0) > now:
+                cheap.setdefault(plan['entry'], []).extend([r[0], r[1]] for r in plan.get('runs') or [])
+        return {'enabled': True, 'now': self.spot_price_at(now), 'today': day_slots(today),
+                'tomorrow': day_slots(spot_day_add(today, 1)), 'cheap': cheap, 'unit': 'CZK/kWh'}
+
+    # -- planning -------------------------------------------------------------
+    def _spot_sig(self, e):
+        cfg = self.spot_config()
+        raw = json.dumps([e.get(k) for k in self.SPOT_FIELDS] + [cfg.get('fees_kwh'), cfg.get('vat_pct')])
+        return hashlib.sha1(raw.encode()).hexdigest()[:12]
+
+    def spot_plan_all(self, now):
+        """The plan of each entry's window, today's and tomorrow's (and yesterday's while it is still
+        open): made from the prices once they cover the window, or with the fixed start once the
+        window has opened without them. A plan is made again only when its entry changed, or when
+        it was a fixed start and the prices came before the window opened."""
+        cfg = self.spot_config()
+        plans = dict(self._spot_meta('spot_plans'))
+        changed = False
+        entries = {e['id']: e for e in cfg.get('entries') or []}
+        slots = None
+        today = spot_day_of(now)
+        live = set()
+        for e in entries.values():
+            if not e.get('enabled', True):
+                continue
+            for day in (spot_day_add(today, -1), today, spot_day_add(today, 1)):
+                ws, we = spot_window(day, e['from'], e['to'])
+                if we <= now:
+                    continue
+                key = '%s@%s' % (e['id'], day)
+                live.add(key)
+                sig = self._spot_sig(e)
+                old = plans.get(key)
+                if old and old.get('sig') == sig and (old.get('basis') == 'prices' or now >= ws):
+                    continue
+                if slots is None:
+                    slots = self.spot_all_slots()
+                got = spot_plan(slots, ws, we, e['hours'], e.get('contiguous'), e.get('cap'), self.spot_price_fn())
+                if got is not None:
+                    new = {'entry': e['id'], 'target': e['target'], 'day': day, 'ws': ws, 'we': we, 'basis': 'prices', 'sig': sig,
+                           'runs': got['runs'], 'avg': got['avg'], 'note': got['note'], 'made': int(now)}
+                elif now >= ws or (old and old.get('sig') != sig and old.get('basis') == 'fallback'):
+                    new = {'entry': e['id'], 'target': e['target'], 'day': day, 'ws': ws, 'we': we, 'basis': 'fallback',
+                           'sig': sig,
+                           'runs': spot_fallback(ws, we, e['hours'], e.get('fallback_at')), 'avg': None,
+                           'note': 'no prices for the window - the fixed start', 'made': int(now)}
+                else:
+                    if old:                                 # changed, and nothing to plan it with yet
+                        self._spot_drop(old, now)
+                        plans.pop(key, None)
+                        changed = True
+                    continue
+                if old:
+                    new['runs'] = self._spot_carry(old, new['runs'], now, e)
+                plans[key] = new
+                changed = True
+        for key in list(plans):
+            p = plans[key]
+            if key in live:
+                continue
+            if p.get('we', 0) > now:                        # its entry gone or switched off
+                self._spot_drop(p, now)
+                del plans[key]
+                changed = True
+            elif p.get('we', 0) < now - 2 * 86400:
+                del plans[key]
+                changed = True
+        if changed:
+            self._spot_put('spot_plans', plans)
+
+    def _spot_carry(self, old, runs, now, e):
+        """A plan made again over one that is already under way: what was switched on and is still
+        to be on stays on without a second command; what was on and is now not to be is switched
+        off at once."""
+        runs = [list(r[:2]) + [False, False] for r in runs]
+        was_on = any(r[0] <= now < r[1] and len(r) > 2 and r[2] and not r[3] for r in old.get('runs') or [])
+        for r in runs:
+            if r[1] <= now:
+                r[2] = r[3] = True                          # already past: nothing to do
+            elif r[0] <= now and was_on:
+                r[2] = True
+        if was_on and not any(r[0] <= now < r[1] for r in runs):
+            self._spot_fire(e, 'off', now, 'its plan changed')
+        return runs
+
+    def _spot_drop(self, plan, now):
+        """A plan going away during one of its runs (its entry changed, switched off or taken away):
+        what it switched on is switched off."""
+        e = {'id': plan.get('entry'), 'target': plan.get('target')} if plan.get('target') else None
+        for r in plan.get('runs') or []:
+            if len(r) > 2 and r[2] and not r[3] and r[0] <= now < r[1] and e:
+                self._spot_fire(e, 'off', now, 'its entry changed')
+
+    # -- switching ------------------------------------------------------------
+    def _spot_fire(self, e, do, now, why):
+        label = self.target_label(e['target'])
+        origin = 'spot prices: %s %s' % (label, why)
+        log('%s -> %s' % (origin, do))
+        self.store.add_event('schedule', '%s -> %s' % (origin, do), 'info')
+        # the same way a schedule switches: a socket taken over by hand is left alone
+        self._fire_target(e['target'], do, origin, honour_hold=True)
+
+    def spot_switch(self, now):
+        """At a run's start, on; at its end, off - once each, written down so a restart neither
+        repeats nor forgets one. Only the edges: a socket switched off by hand during a run stays
+        off until the next run starts. Missed while the daemon was away: a run still under way is
+        switched on, one already over is passed by. An end where the next run of the same entry
+        begins is not switched off, and a socket another entry still holds on is left on."""
+        plans = self._spot_meta('spot_plans')
+        if not plans:
+            return
+        entries = {e['id']: e for e in self.spot_config().get('entries') or []}
+        changed = False
+        ons, offs = [], []
+        for key in sorted(plans, key=lambda k: plans[k].get('ws', 0)):
+            plan = plans[key]
+            e = entries.get(plan.get('entry'))
+            for r in plan.get('runs') or []:
+                while len(r) < 4:
+                    r.append(False)
+                if r[3]:
+                    continue
+                if now < r[0]:
+                    continue
+                if now < r[1]:
+                    if not r[2]:
+                        r[2] = True
+                        changed = True
+                        if e:
+                            ons.append((e, r))
+                    continue
+                if not r[2]:                               # over before it was ever reached
+                    r[2] = r[3] = True
+                    changed = True
+                    continue
+                r[3] = True
+                changed = True
+                if e:
+                    offs.append((e, r))
+        if not changed:
+            return
+        held_on = set()
+        starting = set()
+        for plan in plans.values():
+            e = entries.get(plan.get('entry'))
+            for r in plan.get('runs') or []:
+                if e and r[0] <= now < r[1] and r[2]:
+                    held_on.add(e['target'])
+                if e:
+                    starting.add((e['id'], r[0]))
+        for e, r in offs:
+            if (e['id'], r[1]) in starting or e['target'] in held_on:
+                continue
+            self._spot_fire(e, 'off', now, 'cheap hours over (%s)' % time.strftime('%H:%M', time.localtime(r[1])))
+        for e, r in ons:
+            self._spot_fire(e, 'on', now, 'cheap hours %s-%s' % (time.strftime('%H:%M', time.localtime(r[0])),
+                                                                 time.strftime('%H:%M', time.localtime(r[1]))))
+        self._spot_put('spot_plans', plans)
+
+    def spot_next_due(self, now):
+        """The next moment anything can be due: a run's edge, a window opening (for its fixed start),
+        tomorrow's fetch at 13:00 or a try spaced out, midnight - and once a minute at the latest
+        while a fetch is still wanted, every ten otherwise."""
+        cands = [now + 600]
+        for plan in self._spot_meta('spot_plans').values():
+            for r in plan.get('runs') or []:
+                if len(r) > 3 and r[3]:
+                    continue
+                for t in (r[0], r[1]):
+                    if t > now:
+                        cands.append(t)
+        cfg = self.spot_config()
+        today = spot_day_of(now)
+        for e in cfg.get('entries') or []:
+            for day in (today, spot_day_add(today, 1)):
+                ws, _ = spot_window(day, e['from'], e['to'])
+                if ws > now:
+                    cands.append(ws)
+        cands.append(spot_at(spot_day_add(today, 1)))
+        publish = spot_at(today) + SPOT_PUBLISH_FROM_MIN * 60
+        if publish > now:
+            cands.append(publish)
+        for t in self._spot_try().values():
+            if t.get('next', 0) > now:
+                cands.append(t['next'])
+        return min(cands) + 0.5
+
+    # -- the page -------------------------------------------------------------
+    def spot_view(self, now=None):
+        """Settings - Spot prices: everything the section draws (an administrator's)."""
+        now = time.time() if now is None else now
+        cfg = self.spot_config()
+        state = self.spot_state(now) if cfg.get('enabled') else {}
+        prices = self._spot_meta('spot_prices')
+        today = spot_day_of(now)
+        fn = self.spot_price_fn()
+        days = []
+        for day, label in ((today, 'today'), (spot_day_add(today, 1), 'tomorrow')):
+            rec = prices.get(day)
+            slots = []
+            if rec:
+                start, period, rate = spot_at(day), int(rec.get('period') or 900), float(rec.get('rate') or 0)
+                for i, eur in enumerate(rec.get('eur') or []):
+                    spot = spot_czk_kwh(eur, rate) if rate else None
+                    slots.append({'s': start + i * period, 'e': start + (i + 1) * period,
+                                  'eur': eur, 'price': None if spot is None else round(fn(spot), 4)})
+            t = self._spot_try().get(day) or {}
+            days.append({'day': day, 'label': label, 'period': rec.get('period') if rec else None,
+                         'rate': rec.get('rate') if rec else None, 'rate_day': rec.get('rate_day') if rec else None,
+                         'fetched_at': rec.get('at') if rec else None, 'slots': slots,
+                         'error': t.get('error') or '', 'tries': t.get('n', 0), 'next_try': t.get('next'),
+                         'gave_up': bool(t.get('gave_up'))})
+        plans = []
+        for key, p in sorted(self._spot_meta('spot_plans').items(), key=lambda kv: kv[1].get('ws', 0)):
+            if p.get('we', 0) <= now:
+                continue
+            plans.append({'entry': p['entry'], 'day': p['day'], 'ws': p['ws'], 'we': p['we'], 'basis': p['basis'],
+                          'runs': [[r[0], r[1], bool(len(r) > 2 and r[2]), bool(len(r) > 3 and r[3])]
+                                   for r in p.get('runs') or []],
+                          'avg': p.get('avg'), 'note': p.get('note') or ''})
+        return {'ok': True, 'enabled': bool(cfg.get('enabled')), 'fees_kwh': cfg.get('fees_kwh', 0.0),
+                'vat_pct': cfg.get('vat_pct', 21.0), 'entries': cfg.get('entries') or [], 'now': state.get('now'),
+                'days': days, 'plans': plans, 'busy': bool(getattr(self, '_spot_busy', False)), 'at': now,
+                'unit': 'CZK/kWh', 'entries_most': SPOT_ENTRIES_MOST,
+                'publish_from': '%02d:00' % (SPOT_PUBLISH_FROM_MIN // 60),
+                'give_up_at': '%02d:00' % (SPOT_GIVE_UP_MIN // 60),
+                'sources': {'prices': 'OTE, a.s. (ote-cr.cz), day-ahead market',
+                            'rate': 'Czech National Bank (cnb.cz), daily EUR rate'}}
+
+    def spot_admin_post(self, body, by=''):
+        action = str(body.get('action') or 'save')
+        if action == 'save':
+            self.spot_save(body, by)
+            if self.spot_enabled():
+                self.spot_tick(fetch_inline=False)
+            return self.spot_view()
+        if action == 'fetch':
+            if not self.spot_enabled():
+                raise ValueError('spot prices are switched off - switch them on first')
+            self._spot_try().clear()
+            self._spot_force = True                 # asked by hand: also after 16:00
+            self.spot_tick()
+            return self.spot_view()
+        raise ValueError('action is save or fetch')
+
+
+# ---- (for Stream Deck 1.4) a dial over a light, a room or a scene; room pages; a lock's unlock ----
+# Three additions to the deck API (api 1 stays: an older plugin ignores what it does not know):
+#   * a room or a scene with lights takes "dim" ({attr: brightness (%) | color_temp (K), value}) and
+#     "lights" ({value: on | off | toggle}): each light is done by its own capability ("dim" for its
+#     brightness and colour temperature, "switch" for on and off), exactly as a key on that light
+#     would; the room's or scene's state says, of the lights THIS deck may see, how many there are,
+#     how many are on and how bright (dim_n, dim_on, dim_pct, dim_k);
+#   * a room says, in the extended catalogue, its "page": one control per device in it (a light, a
+#     socket, a relay, a lock, the blinds, a thermostat), and for a device that only reports, its
+#     best reading - what the plugin's Room page keys fill their slots with;
+#   * a lock's unlock and open need the capability "unlock" (off until granted, lock by lock or
+#     every lock) on top of "locks", and two presses: the first only arms it (409, "again": true),
+#     the second, within DECK_AGAIN_S (and its hold, where one is asked), unlocks. A lock's state
+#     says lock_state (locked / unlocked / jammed / unknown) and its battery.
+class DeckExtras(object):
+    DECK_UNLOCK_ACTIONS = ('unlock', 'open')
+    DECK_AGAIN_S = 2.5
+    DECK_PAGE_MOST = 64
+    # what a device that only reports is shown by on a room page, best first
+    DECK_PAGE_READINGS = ('temperature', 'humidity', 'contact', 'occupancy', 'presence', 'water_leak', 'smoke',
+                          'gas', 'vibration', 'illuminance_lux', 'illuminance', 'co2', 'pm25', 'voc', 'power',
+                          'pressure', 'battery')
+
+    def _deck_unlock_migrate(self):
+        """Once, when "unlock" first exists: every installation that was granted "locks" before (which
+        then meant open, unlock and lock) is granted "unlock" for the same locks, so its keys keep
+        unlocking (now with two presses). Kept as done in the meta; Locks granted later start without it."""
+        if str(self.store.get_meta('deck_unlock_migrated') or '') == '1':
+            return
+        rows = self.deck_installs()
+        moved = []
+        for r in rows:
+            caps = r.get('caps')
+            locks = (caps or {}).get('locks') if isinstance(caps, dict) else None
+            if not isinstance(locks, dict) or not locks.get('on') or 'unlock' in caps:
+                continue
+            caps['unlock'] = {'on': True, 'all': bool(locks.get('all')),
+                              'targets': [t for t in locks.get('targets') or [] if isinstance(t, str)], 'hold': False}
+            moved.append(r.get('name') or r['id'])
+        if moved:
+            self._deck_put(rows)
+            self.store.add_event('control', "ZIGMon granted 'Unlock locks' to the Stream Deck installations that could "
+                                 "already unlock with 'Locks' (%s); unlocking now takes two presses"
+                                 % ', '.join("'%s'" % m for m in moved), 'info')
+        self.store.set_meta('deck_unlock_migrated', '1')
+
+    @staticmethod
+    def deck_lock_state(value, attrs=None):
+        """locked, unlocked, jammed or unknown - as a gateway's lock entity says it."""
+        attrs = attrs if isinstance(attrs, dict) else {}
+        word = str(value or '').strip().lower()
+        if word in ('jammed', 'jam') or str(attrs.get('problem') or '').strip().lower() in ('jammed', 'jam') \
+                or attrs.get('jammed') is True:
+            return 'jammed'
+        return word if word in ('locked', 'unlocked') else 'unknown'
+
+    @staticmethod
+    def _deck_light_level(it):
+        """[brightness %, kelvin, on] of a light item - its brightness as the share of its own range,
+        -1 while not known, None for a light that cannot be dimmed; None for what is not a light."""
+        if it.get('kind') != 'light' or 'toggle' not in (it.get('actions') or ()):
+            return None
+        st = it.get('state') or {}
+        vals = st.get('attrs') or {}
+        pct = kelvin = None
+        for a in it.get('attrs') or []:
+            if a.get('readonly') or a.get('type') != 'number':
+                continue
+            v = vals.get(a.get('key'))
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                v = None
+            if a.get('key') == 'brightness':
+                lo = a.get('min') if isinstance(a.get('min'), (int, float)) else 0
+                hi = a.get('max') if isinstance(a.get('max'), (int, float)) else 254
+                pct = -1 if v is None or hi <= lo else int(round(max(0.0, min(1.0, (v - lo) / float(hi - lo))) * 100))
+            elif a.get('key') == 'color_temp' and v:
+                kelvin = int(round(1e6 / max(1.0, float(v))))
+        return [pct, kelvin, st.get('on')]
+
+    @staticmethod
+    def _deck_device_of(it):
+        iid = str(it.get('id') or '')
+        if iid.startswith('zb:') or iid.startswith('read:'):
+            return 'd:' + iid.split(':', 1)[1].rsplit(':', 1)[0]
+        if it.get('_dev'):
+            return 'd:' + str(it['_dev'])
+        return 'i:' + iid
+
+    def _deck_room_page(self, members, by_id):
+        """The ids a room page shows: one control per device (each switch of a multi-gang relay),
+        the best reading of a device that only reports - in the room's own order."""
+        groups = collections.OrderedDict()
+        for m in members:
+            it = by_id.get(m)
+            if it is None or str(m).startswith('heat:temp:') or str(m).startswith('calc:'):
+                continue
+            groups.setdefault(self._deck_device_of(it), []).append(it)
+        out = []
+        for its in groups.values():
+            ctl = [it for it in its if it.get('kind') in ('light', 'socket', 'switch', 'lock', 'cover')
+                   and it.get('actions') and it.get('cap') != 'view']
+            if not ctl:
+                ctl = [it for it in its if it.get('kind') == 'dimmer' and it.get('cap') == 'dim'
+                       and not str(it['id']).endswith(':color')][:1]
+            if not ctl:
+                heads = [it for it in its if it.get('kind') == 'thermostat']
+                ctl = sorted(heads, key=lambda it: -len(it.get('attrs') or []))[:1]
+            if not ctl:
+                reads = [it for it in its if it.get('kind') in ('reading', 'sensor')]
+
+                def rank(it):
+                    key = str(it['id']).rsplit(':', 1)[-1].lower()
+                    return self.DECK_PAGE_READINGS.index(key) if key in self.DECK_PAGE_READINGS else 99
+                ctl = sorted(reads, key=rank)[:1]
+            out.extend(it['id'] for it in ctl)
+        return out[:self.DECK_PAGE_MOST]
+
+    def _deck_dim_groups(self, items):
+        """Rooms and scenes: the lights they hold (private, as _lights) and, with any, "dim" and
+        "lights"; a room its page (private, as _page). Made of what is already in the catalogue."""
+        by_id = {it['id']: it for it in items}
+        levels = {}
+        for it in items:
+            lv = self._deck_light_level(it)
+            if lv is not None:
+                levels[it['id']] = lv
+        for it in items:
+            attrs = (it.get('state') or {}).get('attrs')
+            if not isinstance(attrs, dict):
+                continue
+            if it.get('kind') == 'room' and str(it['id']).startswith('room:'):
+                members = [m for m in attrs.get('_members') or [] if isinstance(m, str)]
+                attrs['_page'] = self._deck_room_page(members, by_id)
+            elif it.get('kind') == 'scene' and str(it['id']).startswith('scene:'):
+                members = [m[0] for m in attrs.get('_power') or [] if isinstance(m, list) and m]
+            else:
+                continue
+            mine = [[m] + list(levels[m]) for m in members if m in levels]
+            if not mine:
+                continue
+            attrs['_lights'] = mine[:100]
+            # told in the extended catalogue only, after the item's own actions (deck_item_out)
+            it['_group'] = (['dim'] if any(x[1] is not None for x in mine) else []) + ['lights']
+
+    @staticmethod
+    def deck_lights_view(attrs, visible_ids=None):
+        """What one deck is told of a room's or a scene's lights: only those it may see."""
+        got = attrs.pop('_lights', None)
+        mine = [x for x in (got if isinstance(got, list) else [])
+                if isinstance(x, list) and len(x) >= 4 and (visible_ids is None or x[0] in visible_ids)]
+        dim = [x for x in mine if x[1] is not None]
+        lit = [x for x in dim if x[3] is True and isinstance(x[1], int) and x[1] >= 0]
+        ks = [x[2] for x in lit if isinstance(x[2], int)]
+        attrs['dim_n'] = len(mine)
+        attrs['dim_on'] = sum(1 for x in mine if x[3] is True)
+        attrs['dim_pct'] = int(round(sum(x[1] for x in lit) / float(len(lit)))) if lit else (0 if dim else None)
+        attrs['dim_k'] = int(round(sum(ks) / float(len(ks)))) if ks else None
+        return attrs
+
+    @staticmethod
+    def deck_page(state, visible_ids=None):
+        got = ((state or {}).get('attrs') or {}).get('_page')
+        if not isinstance(got, list):
+            return None
+        return [m for m in got if visible_ids is None or m in visible_ids]
+
+    def deck_act_hold(self, caps, item, action):
+        """The hold an action under a capability of its own asks: a lock's unlock that of "locks" or of
+        "unlock"; acknowledge and hush always."""
+        if item.get('kind') == 'lock' and action in self.DECK_UNLOCK_ACTIONS:
+            return bool(((caps or {}).get('locks') or {}).get('hold') or ((caps or {}).get('unlock') or {}).get('hold'))
+        return True
+
+    @staticmethod
+    def _deck_held_ok(body, need_ms):
+        held = (body or {}).get('held_ms')
+        return isinstance(held, (int, float)) and not isinstance(held, bool) and held >= need_ms
+
+    def _deck_unlock_gate(self, inst, mine, item, action, body, caps):
+        """None when this unlock (or open) may go now; else the answer. The first press only arms it."""
+        if not self.deck_allowed(caps, item):
+            return 403, {'ok': False, 'error': 'ZIGMon does not allow this Stream Deck to %s - %s'
+                         % (self.DECK_CAP_WORDS.get('locks'), item['name']), 'allowed': False, 'cap': 'locks'}
+        if not self.deck_act_allowed(caps, item, action):
+            return 403, {'ok': False, 'error': 'ZIGMon does not allow this Stream Deck to unlock %s - an administrator '
+                         'can grant "Unlock locks" in Settings - Stream Deck' % item['name'], 'allowed': False,
+                         'cap': 'unlock', 'unlock_denied': True}
+        if action not in item['actions']:
+            return 400, {'ok': False, 'error': '%s takes %s' % (item['name'], ', '.join(item['actions']))}
+        key = (inst['id'], mine['id'], item['id'])
+        now = time.monotonic()
+        held = body.get('held_ms')
+        held_s = min(10.0, held / 1000.0) if isinstance(held, (int, float)) and not isinstance(held, bool) and held > 0 else 0.0
+        with self._deck_lock:
+            arms = self.__dict__.setdefault('_deck_arms', {})
+            for k in [k for k, t in arms.items() if now - t > 30]:
+                arms.pop(k, None)
+            at = arms.get(key)
+            if at is None or now - at > self.DECK_AGAIN_S + held_s:
+                arms[key] = now
+                return 409, {'ok': False, 'error': 'Press again to unlock', 'again': True,
+                             'window_ms': int(self.DECK_AGAIN_S * 1000)}
+            if self.deck_act_hold(caps, item, action) and not self._deck_held_ok(body, self.DECK_HOLD_MS):
+                return 409, {'ok': False, 'error': 'Hold the key to confirm', 'hold': True}
+            arms.pop(key, None)
+        return None
+
+    def _deck_group_do(self, inst, mine, item, action, body, caps):
+        """A room's or a scene's lights: dimmed, made warmer or cooler, switched - each light by its own
+        capability; those this deck may not do are left alone (none at all: refused)."""
+        lights = [x for x in (item['state'].get('attrs') or {}).get('_lights') or [] if isinstance(x, list) and x]
+        items = {it['id']: it for it in self.deck_items()}
+        seen = [items[x[0]] for x in lights if x[0] in items and self.deck_visible(caps, items[x[0]])]
+        if not seen:
+            return 404, {'ok': False, 'error': '%s has no light this Stream Deck may see' % item['name']}
+        origin = "Stream Deck '%s'" % (inst.get('name') or 'Stream Deck')
+        jobs = []
+        cap = 'switch'
+        if action == 'lights':
+            want = str(body.get('value') or 'toggle').strip().lower()
+            if want not in ('on', 'off', 'toggle'):
+                return 400, {'ok': False, 'error': 'value is on, off or toggle'}
+            if want == 'toggle':
+                want = 'off' if any(it['state'].get('on') is True for it in seen) else 'on'
+            for it in seen:
+                if self.deck_allowed(caps, it) and want in it['actions']:
+                    jobs.append((it['_target'], want))
+            words = 'turned %s the lights of %s' % (want, item['name'])
+        else:
+            cap = 'dim'
+            key = str(body.get('attr') or 'brightness').strip()
+            value = body.get('value')
+            if key not in ('brightness', 'color_temp'):
+                return 400, {'ok': False, 'error': 'attr is brightness or color_temp'}
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                return 400, {'ok': False, 'error': 'value must be a number'}
+            if key == 'brightness' and not 0 <= value <= 100:
+                return 400, {'ok': False, 'error': 'brightness goes from 0 to 100 %'}
+            if key == 'color_temp' and not 1000 <= value <= 10000:
+                return 400, {'ok': False, 'error': 'color_temp goes from 1000 to 10000 K'}
+            for it in seen:
+                a = next((x for x in it['attrs'] if x.get('key') == key and x.get('type') == 'number'
+                          and not x.get('readonly')), None)
+                if a is None:
+                    continue
+                doer = items.get(a['via']) if a.get('via') else it
+                if doer is None or not self.deck_allowed(caps, doer):
+                    continue
+                lo = a.get('min') if isinstance(a.get('min'), (int, float)) else 0
+                hi = a.get('max') if isinstance(a.get('max'), (int, float)) else (254 if key == 'brightness' else 500)
+                raw = lo + (hi - lo) * value / 100.0 if key == 'brightness' else 1e6 / float(value)
+                raw = int(round(max(lo, min(hi, raw))))
+                if doer is it and not it.get('_esp'):
+                    doer = dict(it, attrs=[a])
+                do, _w, target = self._deck_command(doer, 'set', {'attr': key, 'value': raw})
+                if do is not None:
+                    jobs.append((target, do))
+            words = ('set the lights of %s to %d %%' % (item['name'], round(value)) if key == 'brightness'
+                     else 'set the lights of %s to %d K' % (item['name'], round(value)))
+        if not jobs:
+            return 403, {'ok': False, 'error': 'ZIGMon does not allow this Stream Deck to %s - %s'
+                         % (self.DECK_CAP_WORDS.get(cap, cap), item['name']), 'allowed': False, 'cap': cap}
+        if (caps.get(cap) or {}).get('hold') and not self._deck_held_ok(body, self.DECK_HOLD_MS):
+            return 409, {'ok': False, 'error': 'Hold the key to confirm', 'hold': True}
+        for target, do in jobs:
+            for one in self._binding_targets(target):
+                self._fire_target(one, do, origin)
+        n = len(jobs)
+        return self._deck_said(inst, mine, item['id'], item, '%s (%d light%s)' % (words, n, '' if n == 1 else 's'))
+
+
+class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, DeckExtras):
     def __init__(self, storage=None):
         open_log()
         # every line from here on is written by a thread of its own, so that
@@ -23716,6 +25605,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                    # (5.59.4) what it may do with SMS (every flag off unless granted), and the
                    # Stream Deck installations that may ask it - by hand, or by the computer's name
                    'sms': self.notifier_sms_flags(r), 'decks': self._ntf_decks_of(r)}
+            if self.notifier_overview_flag(r):
+                # (5.63) the overview in the tray's menu - only when granted, so a key without is as it was
+                row['overview'] = True
             tv = self.notifier_tv_flags(r)
             if tv['control']:
                 # (5.62) the TV remote (keys, typing) - only when granted, so a key without is as it was
@@ -23814,12 +25706,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 row['sms'] = sms
             if tv is not None and (tv['control'] or tv['text']):
                 row['tv'] = tv
+            if self._ntf_clean_overview(body.get('overview')):                  # (5.63)
+                row['overview'] = True
             rows.append(row)
             self._ntf_put(rows)
             if decks is not None:
                 self._ntf_link_decks(row, decks, by)
             self.store.add_event('control', "%s made the desktop notifier key '%s' (%s)"
-                                 % (by or 'somebody', name, said(devs) + self._ntf_sms_said(row) + self._ntf_tv_said(row)),
+                                 % (by or 'somebody', name, said(devs) + self._ntf_sms_said(row) + self._ntf_tv_said(row)
+                                    + ('; overview in the tray' if row.get('overview') else '')),
                                  'info')
             return {'key': key, 'id': kid, 'message': "the key '%s' is made" % name}
         kid = str(body.get('id') or '')
@@ -23848,6 +25743,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 mine['sms'] = self._ntf_clean_sms(body.get('sms'))
             if 'tv' in body:                                                 # (5.62)
                 mine['tv'] = self._ntf_clean_tv(body.get('tv'))
+            if 'overview' in body:                                           # (5.63)
+                if self._ntf_clean_overview(body.get('overview')):
+                    mine['overview'] = True
+                else:
+                    mine.pop('overview', None)
             decks = self._ntf_clean_decks(body.get('decks')) if 'decks' in body else None
             self._ntf_put(rows)
             if decks is not None:
@@ -23856,7 +25756,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 self._ntf_cond.notify_all()
             self.store.add_event('control', "%s changed the desktop notifier key '%s' (%s)"
                                  % (by or 'somebody', mine['name'],
-                                    said(mine['devices']) + self._ntf_sms_said(mine) + self._ntf_tv_said(mine)),
+                                    said(mine['devices']) + self._ntf_sms_said(mine) + self._ntf_tv_said(mine)
+                                    + ('; overview in the tray' if mine.get('overview') else '')),
                                  'info')
             return {'message': "the key '%s' is saved" % mine['name']}
         raise ValueError('what with the key? (create, update, delete, test, rule_add, rule_update, rule_delete; '
@@ -23933,12 +25834,88 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 # (5.59.4) what this key may do with SMS, and whether the gateway is set up
                 'sms': dict(self.notifier_sms_flags(key), ready=self.sms_ready()),
                 # (5.62) whether it may use the TVs and type on them, and whether there is any to use
-                'tv': self._ntf_tv_hello(key)}
+                'tv': self._ntf_tv_hello(key),
+                # (5.63) the tray's overview - only for a key granted it; absent, the app shows none
+                **({'overview': self.notifier_overview()} if self.notifier_overview_flag(key) else {})}
 
     def _ntf_tv_hello(self, key):
         f = self.notifier_tv_flags(key)
         ready = bool(f['control']) and any(self._ntf_tv_may(key, x['id']) for x in self.notifier_tv_candidates())
         return {'control': f['control'], 'text': f['text'], 'ready': ready}
+
+    # -- (5.63) the overview in the tray: ZIGMon Notifier's menu shows the house at a glance - the
+    # power now (and its last hour), the lowest batteries, what is offline, the standing alerts.
+    # A permission of its own on the key, off unless granted; it rides on hello, which the app
+    # already asks when its menu opens and every two minutes, so it costs no request of its own.
+    # Names only - never an address: each name and each alert's words go through deck_scrub.
+    NOTIFIER_OVERVIEW_MOST = 5
+    NOTIFIER_OVERVIEW_SKIP = ('group', 'sms', 'proxy', 'wifi', 'weather')
+
+    @staticmethod
+    def notifier_overview_flag(key):
+        return (key or {}).get('overview') is True
+
+    def notifier_overview(self):
+        """The whole house, as the tray's overview shows it - whatever sensors the key watches. Built from what
+        ZIGMon holds in memory (no history is read), and kept for a few seconds: every app asks at once."""
+        now = time.time()
+        held = self.__dict__.get('_ntf_overview_held')
+        if held and 0 <= now - held[0] < self.NOTIFIER_OVERVIEW_HOLD_S:
+            return json.loads(held[1])
+        out = self._notifier_overview_build(now)
+        self._ntf_overview_held = (now, json.dumps(out))
+        return out
+
+    NOTIFIER_OVERVIEW_HOLD_S = 5
+
+    def _notifier_overview_build(self, now):
+        most = self.NOTIFIER_OVERVIEW_MOST
+        out = {'at': int(now), 'power': None}
+        try:
+            if self.plugs:
+                p = self.power_now()
+                with self.__dict__.setdefault('_power_minutes_lock', threading.Lock()):
+                    rows = [list(x) for x in (getattr(self, '_power_minutes', None) or [])]
+                cut = now - 3600
+                hist = [[int(m * 60), round(float(w), 1)] for m, w in rows
+                        if m * 60 >= cut and isinstance(w, (int, float)) and math.isfinite(w)]
+                out['power'] = {'w': p['total'], 'on': p['sockets_on'] + p['lights_on'],
+                                'metered': len(self.plugs), 'history': hist[-60:]}
+        except Exception as e:                                   # noqa: BLE001
+            log('the tray overview, power: %s' % e, 'debug')
+        warn = numeric(CONFIG.get('battery_warn'))
+        warn = 30.0 if warn is None else warn
+        low, offline = [], []
+        for dev in self.store.devices():
+            did = str(dev.get('id') or '')
+            if dev.get('source') in self.NOTIFIER_OVERVIEW_SKIP or did.startswith('name:') \
+                    or dev.get('enabled') is False:
+                continue
+            try:
+                seen = self.describe(dev, self.live.get(did))
+            except Exception:                                    # noqa: BLE001
+                continue
+            name = self.deck_scrub(seen.get('name') or dev.get('alias') or dev.get('name') or '', 60)
+            b = seen.get('battery')
+            if isinstance(b, (int, float)) and not isinstance(b, bool) and math.isfinite(b) and b <= warn:
+                low.append({'name': name, 'pct': int(round(max(0.0, min(100.0, b))))})
+            if seen.get('online') is False and not seen.get('unplugged'):
+                at = seen.get('last_seen')
+                offline.append({'name': name, 'at': int(at) if isinstance(at, (int, float)) and at > 0 else None})
+        low.sort(key=lambda x: (x['pct'], x['name'].lower()))
+        # the longest gone first; one never heard from at all before them
+        offline.sort(key=lambda x: (x['at'] or 0, x['name'].lower()))
+        out['batteries'] = {'count': len(low), 'below': int(round(warn)), 'devices': low[:most]}
+        out['offline'] = {'count': len(offline), 'devices': offline[:most]}
+        alerts = [a for a in self.active_alerts() if isinstance(a, dict)]
+        alerts.sort(key=lambda a: -(a.get('ts') if isinstance(a.get('ts'), (int, float)) else 0))
+        # every standing alert is a critical one (raise_alert); the level is said so the app colours it
+        out['alerts'] = {'count': len(alerts),
+                         'items': [{'text': self.deck_scrub(a.get('text'), 120), 'level': 'crit',
+                                    'at': int(a['ts']) if isinstance(a.get('ts'), (int, float)) else None,
+                                    'link': self.alert_link(a)}
+                                   for a in alerts[:most]]}
+        return out
 
     # ---- the app itself (5.57): ZIGMon Notifier shipped with ZIGMon, fetched from here --------
     # install.sh puts the three files of windows/dist into <lib>/notifier/: the exe, its
@@ -24087,6 +26064,12 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         for e in got:
             s, at, dev, kind, k, active, what = e[:7]
             extra = e[7] if len(e) > 7 else None
+            if extra and 'alert' in extra:
+                # (5.63) a standing alert: its words and where it is on the dashboard - no device behind it
+                events.append({'seq': s, 'at': round(at, 3), 'device': dev, 'name': extra.get('label') or 'Alert',
+                               'room': None, 'kind': kind, 'key': k, 'active': active, 'what': what,
+                               'alert': dict(extra['alert'])})
+                continue
             if extra and ('sms' in extra or 'deck' in extra):
                 # (5.59.4) an SMS that came in, or a Stream Deck asking: shaped as PROTOCOL-SMS.md says
                 one = {'seq': s, 'at': round(at, 3), 'device': dev, 'name': extra.get('label') or dev, 'room': None,
@@ -24169,8 +26152,28 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 return key['id'] in x['kids']
             if x.get('need') == 'sms.read':
                 return self.notifier_sms_flags(key)['read']
+            if x.get('need') == 'overview':                   # (5.63) a standing alert: keys granted the overview
+                return self.notifier_overview_flag(key)
             return False
         return self.notifier_may_see(key, e[2])
+
+    NOTIFIER_ALERT_TITLES = {'evil_twin': 'Evil twin of your Wi-Fi', 'deauth': 'Wi-Fi deauthentication attack',
+                             'deauth_flood': 'Wi-Fi deauthentication attack'}
+
+    def notifier_alert(self, alert):
+        """(5.63) A standing alert to the desktop apps whose key has the overview: a card with a Show button that
+        opens it on the dashboard (alert_link). Every standing alert is a critical one. Never in the way."""
+        try:
+            kind = str(alert.get('kind') or '')
+            kind = kind if re.match(r'^[a-z_]{1,24}$', kind) else 'alert'
+            title = self.NOTIFIER_ALERT_TITLES.get(kind) or 'Security alert'
+            text = self.deck_scrub(alert.get('text'), 160)
+            self._ntf_push('zigmon-alert', 'alert', kind, text[:120],
+                           {'need': 'overview', 'label': title,
+                            'alert': {'id': str(alert.get('id') or '')[:32], 'level': 'crit', 'kind': kind,
+                                      'title': title, 'text': text, 'link': self.alert_link(alert)}})
+        except Exception as e:                                   # noqa: BLE001
+            log('the desktop app, an alert: %s' % e, 'debug')
 
     def _ntf_push(self, dev, kind, k, what, extra):
         self._ntf_setup()
@@ -24417,6 +26420,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 clean.append(one)
         out['devices'] = clean[:self.NOTIFIER_TV_DEVICES_MOST]
         return out
+
+    @staticmethod
+    def _ntf_clean_overview(v):
+        """(5.63) overview: true or false (absent or null: false)."""
+        if v in (None, ''):
+            return False
+        if not isinstance(v, bool):
+            raise ValueError('overview is true or false')
+        return v
 
     def _ntf_tv_said(self, key):
         """'; TV remote: control, text' for the events - nothing when it may not use the TVs."""
@@ -24754,7 +26766,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
     DECK_REVOKED_KEPT = 50
     DECK_CAPS = ('view', 'switch', 'dim', 'climate', 'cover', 'scenes', 'automations', 'messages', 'system',
                  'status', 'locks', 'sms',   # (5.59.4) sms: ask the desktop app (PROTOCOL-SMS.md section 3)
-                 'tv')                       # the Samsung TVs: power, keys, apps, volume
+                 'tv',                       # the Samsung TVs: power, keys, apps, volume
+                 'unlock',                   # (for Stream Deck 1.4) a lock's unlock and open: two presses
+                 # a switch each, off until granted: the house's power with today's kWh and cost, the ESP32
+                 # gateways' health, hushing the alert notifications from the Security alerts key
+                 'energy', 'gateways', 'alerts_mute')
+    # the capabilities that are a switch alone (no list of things, no hold of their own)
+    DECK_SIMPLE_CAPS = ('status', 'energy', 'gateways', 'alerts_mute')
     DECK_CAP_WORDS = {'view': 'see states and readings', 'switch': 'switch sockets, lights and relays',
                       'dim': 'dim lights and set their colour', 'climate': 'set the heating and thermostats',
                       'cover': 'move the blinds', 'scenes': 'run scenes, sequences and groups',
@@ -24762,9 +26780,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                       'messages': 'send the reports and messages', 'system': 'run the system actions',
                       'status': 'see ZIGMon’s own health',
                       # (5.59.4) the locks of the ESP32 gateways: off until granted, held by default
-                      'locks': 'open, unlock and lock the locks',
+                      'locks': 'see and lock the locks (unlocking needs "unlock" too)',
                       'sms': 'ask the desktop app on its computer to show or write a text message',
-                      'tv': 'use the TVs: power, the remote\u2019s keys, apps and the volume'}
+                      'tv': 'use the TVs: power, the remote\u2019s keys, apps and the volume',
+                      # (for Stream Deck 1.4) off until granted, on top of "locks"; a key asks two presses
+                      'unlock': 'unlock and open the locks (with two presses on the key)',
+                      'energy': 'see the house\u2019s power, today\u2019s energy and its cost',
+                      'gateways': 'see the health of the ESP32 gateways and their radios',
+                      'alerts_mute': 'hush the alert notifications for an hour'}
     DECK_TYPES = {0: ('Stream Deck', 'Stream Deck'), 1: ('Stream Deck Mini', 'Mini'), 2: ('Stream Deck XL', 'XL'),
                   3: ('Stream Deck Mobile', 'Mobile'), 4: ('Corsair G-Keys', 'G-Keys'), 5: ('Stream Deck Pedal', 'Pedal'),
                   6: ('Corsair Voyager', 'Voyager'), 7: ('Stream Deck +', '+'), 8: ('SCUF controller', 'SCUF'),
@@ -24800,6 +26823,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             self._deck_refreshed = 0.0
             self._deck_cond = threading.Condition(self._deck_lock)
             self._deck_thread = None
+            try:
+                self._deck_unlock_migrate()
+            except Exception as e:                           # noqa: BLE001
+                log('the Stream Deck unlock grant: %s' % e, 'warn')
 
     # -- what is kept --
     def deck_installs_most(self):
@@ -24900,6 +26927,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         for c in cls.DECK_CAPS:
             if c == 'status':
                 out[c] = {'on': True}
+            elif c in cls.DECK_SIMPLE_CAPS:
+                out[c] = {'on': False}
             elif c == 'view':
                 out[c] = {'on': True, 'all': True, 'targets': []}
             else:
@@ -24929,7 +26958,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             on = one.get('on', False)
             if not isinstance(on, bool):
                 raise ValueError('%s.on is true or false' % c)
-            if c == 'status':
+            if c in self.DECK_SIMPLE_CAPS:
                 out[c] = {'on': on}
                 continue
             every = one.get('all', False)
@@ -24967,7 +26996,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             one = (caps or {}).get(c) or {}
             if not one.get('on'):
                 continue
-            if c == 'status':
+            if c in cls.DECK_SIMPLE_CAPS:
                 out.append(c)
                 continue
             bits = []
@@ -25248,6 +27277,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 on=(bool(flat.get('switch.output')) if 'switch.output' in flat else None),
                 value=power, vtext=self._ntf_vtext(power, 'W') if power is not None else None,
                 online=bool(flat) and p.error is None, extra=extra, at=p.generated or None)
+            out[-1]['_dev'] = p.device_id        # (for Stream Deck 1.4) its readings are the same device's
         try:
             heat = self.heating_state() if self.rooms() else {'rooms': []}
         except Exception as e:                               # noqa: BLE001
@@ -25470,7 +27500,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 except Exception as e:                        # noqa: BLE001
                     log('the Stream Deck history of %s: %s' % (item_id, e), 'debug')
                 continue
-            elif item_id == 'house:power':
+            elif item_id in ('house:power', 'house:energy'):
                 # (5.59.4) the house's total: the last hour minute by minute from memory, longer
                 # from the hourly figures the Energy tab draws
                 try:
@@ -25973,13 +28003,258 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             inst.get('name') or '', self.deck_type_name(deck.get('type'), short=True), said), 'info')
         return 200, {'ok': True, 'said': said, 'apps': len(live), 'state': dict(item['state'])}
 
+    # -- (Stream Deck: Security alerts, Power & cost, Gateway health) -------------------------------------------
+    # Three keys of the house's own health, each under a deck permission of its own (off until an administrator
+    # grants it) - only the count of the security alerts follows "status", ZIGMon's health, as the other status
+    # keys do; hushing from it is "alerts_mute". Each is made from what ZIGMon already holds in memory: never a
+    # store scan per pass, nothing at all while Stream Deck is off (deck_items is asked only by the decks).
+    #
+    # The open security alerts: what the intrusion detection on the server in front (Suricata, with the Snort
+    # rules) counted in the last 24 hours - its own 24 h count and worst priority, as its card shows them - and
+    # the alerts of the ESP32 gateways' Wi-Fi sniffers, each kept here (sec_alerts, at most 50, 24 hours) as it
+    # arrives. ZIGMon keeps no acknowledgement of either: "open" is "raised in the last 24 hours".
+    SEC_ALERTS_KEEP_S = 86400
+    SEC_ALERTS_MOST = 50
+    SEC_LEVELS = ('none', 'low', 'medium', 'high')
+    # a sniffer's kinds that are an attack on YOUR network: high whatever level the gateway gave them
+    SEC_WIFI_HIGH = frozenset(('evil_twin', 'weak_twin', 'deauth_flood', 'disassoc_flood'))
+    SEC_ALERT_ID = re.compile(r'^[0-9a-f]{8}$')
+
+    @classmethod
+    def sec_wifi_severity(cls, kind, level):
+        """A Wi-Fi sniffer's alert as a severity: an evil twin, a weaker twin of your SSID, a deauthentication
+        or disassociation flood - high; any other crit high, a warn medium, the rest low."""
+        if kind in cls.SEC_WIFI_HIGH or level == 'crit':
+            return 'high'
+        return 'medium' if level == 'warn' else 'low'
+
+    @staticmethod
+    def sec_ids_severity(priority):
+        """Suricata's priority (1 the most serious) as a severity: 1 high, 2 medium, 3 and below low."""
+        if isinstance(priority, bool) or not isinstance(priority, int) or priority <= 0:
+            return None
+        return 'high' if priority == 1 else 'medium' if priority == 2 else 'low'
+
+    def sec_alerts(self, now=None):
+        """The security alerts kept here and still open (the last 24 hours), oldest first."""
+        now = time.time() if now is None else now
+        rows = self.store.meta_json('sec_alerts') or []
+        return [dict(a) for a in rows if isinstance(a, dict) and self.SEC_ALERT_ID.match(str(a.get('id') or ''))
+                and isinstance(a.get('ts'), (int, float)) and now - a['ts'] < self.SEC_ALERTS_KEEP_S]
+
+    def sec_alert_open(self, source, kind, severity, text, ts=None):
+        """A security alert opens: kept, and every Stream Deck that shows the count is told at once."""
+        now = time.time() if ts is None else ts
+        one = {'id': secrets.token_hex(4), 'ts': int(now), 'source': str(source)[:12], 'kind': str(kind)[:24],
+               'severity': severity if severity in self.SEC_LEVELS[1:] else 'medium', 'text': str(text or '')[:240]}
+        rows = self.sec_alerts(now) + [one]
+        self.store.set_meta('sec_alerts', json.dumps(rows[-self.SEC_ALERTS_MOST:]), deferred=True)
+        self.bump()
+        self.deck_push_now()
+        return one
+
+    @classmethod
+    def sec_alert_link(cls, alert):
+        """Where a security alert is read in ZIGMon, relative to the dashboard: '#alerts/<id>' for one kept here (the
+        page opens it, scrolled to and marked), the server in front's intrusion detection for Suricata's."""
+        a = alert if isinstance(alert, dict) else {}
+        if a.get('source') == 'ids':
+            return '#approvals/blocked'
+        aid = str(a.get('id') or '')
+        return '#alerts/%s' % aid if cls.SEC_ALERT_ID.match(aid) else '#alerts'
+
+    def deck_push_now(self):
+        """What changed, pushed to the decks waiting now (their long poll answered), not at the next change of
+        the house; nothing while no deck has asked lately or Stream Deck is off."""
+        if not self.__dict__.get('_deck_cond') or not self.deck_enabled() or time.time() - self._deck_active > 120:
+            return False
+        self._deck_items_kept = None
+        self._deck_refresh_safe()
+        return True
+
+    def sec_alerts_summary(self, now=None):
+        """The open alerts counted and weighed: {open, severity, wifi, ids, latest, latest_at, link}."""
+        now = time.time() if now is None else now
+        order = {s: i for i, s in enumerate(self.SEC_LEVELS)}
+        mine = self.sec_alerts(now)
+        worst, top = 'none', None
+        for a in mine:
+            if order.get(a.get('severity'), 0) >= order[worst]:
+                worst, top = a['severity'], a          # the newest of the most serious
+        ids_n, ids_sev = 0, None
+        try:
+            px = proxy_tile_state(self) if proxy_tile_on(self) else {'on': False}
+        except Exception:                                    # noqa: BLE001
+            px = {'on': False}
+        if px.get('on'):
+            sur = px.get('suricata') or {}
+            n = sur.get('alerts')
+            ids_n = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+            ids_sev = (self.sec_ids_severity(sur.get('worst')) or 'low') if ids_n else None
+            if ids_n and order[ids_sev] > order[worst]:
+                worst, top = ids_sev, {'source': 'ids'}
+        latest = mine[-1] if mine else None
+        return {'open': len(mine) + ids_n, 'severity': worst, 'wifi': len(mine), 'ids': ids_n,
+                'ids_severity': ids_sev, 'latest': self.deck_scrub(latest['text'], 120) if latest else None,
+                'latest_at': latest['ts'] if latest else None, 'link': self.sec_alert_link(top) if top else '#alerts'}
+
+    DECK_SEC_LEVEL = {'none': 'ok', 'low': 'info', 'medium': 'warn', 'high': 'crit'}
+
+    def _deck_alerts_item(self, items, heat):
+        s = self.sec_alerts_summary()
+        try:
+            until = float(self.store.get_meta('quiet_until') or 0)
+        except (TypeError, ValueError):
+            until = 0
+        muted = int(until) if until > time.time() else None
+        n = s['open']
+        return [self._deck_new_item(
+            'security:alerts', 'Security alerts', 'alerts', 'shield', 'status', actions=['mute', 'unmute'],
+            value=n, vtext=('%d open' % n) if n else 'none', on=not n,
+            extra={'level': self.DECK_SEC_LEVEL[s['severity']], 'severity': s['severity'], 'open': n,
+                   'wifi': s['wifi'], 'ids': s['ids'], 'latest': s['latest'], 'latest_at': s['latest_at'],
+                   'link': s['link'], 'muted_until': muted},
+            act_caps={'mute': 'alerts_mute', 'unmute': 'alerts_mute'})]
+
+    # -- the house's power and today's energy: the total of the metered plugs (power_now), the last hour from the
+    # minute ring note_power already keeps (house:power's history), today's kWh from the plugs' energy counters
+    # (the Energy tab's summary, counted again away from here at most once a minute) and its cost by Settings'
+    # price per kWh and currency - no cost while no price is set.
+    def deck_energy_today(self, now=None):
+        """kWh since local midnight from the plugs' counters, or None while not counted yet today."""
+        now = time.time() if now is None else now
+        kept = getattr(self, '_energy_summary', None)
+        lt = time.localtime(now)
+        midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+        if (not kept or now - kept[0] > 60) and self.plugs and not getattr(self, '_energy_busy', False):
+            self._energy_busy = True
+            threading.Thread(target=self._energy_refresh, name='energy-sum', daemon=True).start()
+        if not kept or kept[0] < midnight:
+            return None
+        try:
+            rows = dict(kept[1]).get('plugs') or []
+            return round(sum(float(r.get('today_wh') or 0) for r in rows) / 1000.0, 2)
+        except (TypeError, ValueError, AttributeError):
+            return None
+
+    @staticmethod
+    def deck_energy_cost(kwh, price):
+        price = numeric(price)
+        if kwh is None or price is None or price <= 0:
+            return None
+        return round(kwh * price, 2)
+
+    def _deck_energy_item(self, items, heat):
+        p = self.power_now()
+        kwh = self.deck_energy_today()
+        price = numeric(CONFIG.get('price_per_kwh'))
+        price = price if price is not None and price > 0 else None
+        total = p.get('total')
+        return [self._deck_new_item(
+            'house:energy', 'Power & cost', 'energy', 'bolt', 'energy',
+            attrs=[{'key': 'power', 'label': 'Power', 'type': 'number', 'unit': 'W', 'min': 0, 'max': None}],
+            value=total, vtext=self._ntf_vtext(total, 'W') if total is not None else None,
+            extra={'power': total, 'kwh_today': kwh, 'cost_today': self.deck_energy_cost(kwh, price),
+                   'price_per_kwh': price, 'currency': str(CONFIG.get('currency') or '')[:8] if price else None,
+                   'meters': len(self.plugs)},
+            online=bool(self.plugs))]
+
+    # -- the ESP32 gateways and their radios, one word each:
+    #   crit (red)     offline, another certificate than the one paired, its EFR32 radio not answering, or in its
+    #                  bootloader with no install going on;
+    #   warn (orange)  not reached yet, stale (no answer for ESP_STALE_S while online), dropped off 3 times in the
+    #                  last hour, a firmware or radio update that failed or was rolled back, a radio update going
+    #                  on or waiting in the repository, low memory (health.diag's heap_free), weak Wi-Fi;
+    #   ok (green)     none of these. A gateway switched off in Settings is not counted.
+    # Its name only on the key, never its address. Worked out at most every 5 s.
+    ESP_STALE_S = 300
+    ESP_DROPS_WARN = 3
+    ESP_HEAP_LOW = 20000
+    ESP_RSSI_WEAK = -80
+    ESP_JOB_RUNNING = ('queued', 'waiting', 'sending', 'installing', 'finishing')
+
+    def esp_health(self, row, rt, now=None):
+        """(level, reason) of one gateway: ok/warn/crit and a few words, by the rules above."""
+        now = time.time() if now is None else now
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        states = rt.get('states') or {}
+        if rt.get('kind') == 'cert':
+            return 'crit', 'new certificate'
+        if rt.get('online') is False:
+            return 'crit', 'offline'
+        radio = (states.get('efr32radio.status') or {}).get('value')
+        mods = {m.get('id'): m for m in (row.get('described') or {}).get('modules') or [] if isinstance(m, dict)}
+        radio_on = 'efr32radio' in mods and mods['efr32radio'].get('enabled', True) is not False
+        try:
+            rfw = self._esp_rfw_gw(row, rt)
+        except Exception:                                    # noqa: BLE001
+            rfw = None
+        rjob = ((rfw or {}).get('job') or {}).get('state')
+        if radio_on and radio == 'no_answer':
+            return 'crit', 'radio down'
+        if radio_on and radio == 'bootloader' and rjob not in self.ESP_JOB_RUNNING:
+            return 'crit', 'radio bootloader'
+        if rt.get('online') is None:
+            return 'warn', 'not reached yet'
+        if now - float(rt.get('last_ok') or 0) > self.ESP_STALE_S:
+            return 'warn', 'stale'
+        drops = [t for t in rt.get('drops') or [] if now - t < 3600]
+        if len(drops) >= self.ESP_DROPS_WARN:
+            return 'warn', '%d reconnects' % len(drops)
+        if ((row.get('rfw_last') or {}).get('state')) in ('failed', 'rolled_back'):
+            return 'warn', 'radio fw failed'
+        if ((row.get('fw_last') or {}).get('state')) in ('failed', 'rolled_back'):
+            return 'warn', 'firmware failed'
+        if rjob in self.ESP_JOB_RUNNING:
+            return 'warn', 'radio updating'
+        if rfw and rfw.get('update'):
+            return 'warn', 'radio update due'
+        heap = ((states.get('health.diag') or {}).get('attrs') or {}).get('heap_free')
+        if isinstance(heap, (int, float)) and not isinstance(heap, bool) and heap < self.ESP_HEAP_LOW:
+            return 'warn', 'low memory'
+        rssi = hello.get('rssi')
+        if isinstance(rssi, (int, float)) and not isinstance(rssi, bool) and rssi < self.ESP_RSSI_WEAK:
+            return 'warn', 'weak Wi-Fi'
+        return 'ok', ''
+
+    def _deck_gateways_item(self, items, heat):
+        kept = self.__dict__.get('_deck_gw_kept')
+        now = time.time()
+        if kept is not None and now - kept[0] < 5:
+            return [dict(kept[1], state=dict(kept[1]['state'], attrs=dict(kept[1]['state']['attrs'])))] if kept[1] else []
+        rows = [r for r in self.esp_rows() if r.get('enabled', True) is not False]
+        if not rows:
+            self._deck_gw_kept = (now, None)
+            return []
+        order = {'ok': 0, 'warn': 1, 'crit': 2}
+        worst, good, problems = 'ok', 0, []
+        for r in rows:
+            level, why = self.esp_health(r, self._esp_rt_of(r['id']), now)
+            if level == 'ok':
+                good += 1
+                continue
+            worst = level if order[level] > order[worst] else worst
+            problems.append((order[level], self.deck_scrub(r.get('name') or 'Gateway', 24) or 'Gateway', why))
+        problems.sort(key=lambda x: -x[0])
+        it = self._deck_new_item(
+            'status:gateways', 'Gateway health', 'gateways', 'router', 'gateways',
+            value=good, vtext='%d/%d' % (good, len(rows)), on=not problems,
+            extra={'level': worst, 'ok_n': good, 'total': len(rows),
+                   # at most six, the worst first: "Garage · offline" (a name and a reason, never an address)
+                   'problems': ['%s · %s' % (n, w) for _, n, w in problems[:6]],
+                   'problem_levels': [{2: 'crit', 1: 'warn'}[o] for o, _, _ in problems[:6]]})
+        self._deck_gw_kept = (now, it)
+        return [it]
+
     def _deck_more_items(self, items, rooms):
         """(5.59.4) The summaries, each part on its own: one that fails hides none of the rest."""
         heat = getattr(self, '_deck_heat_now', None) or {'rooms': []}
         out = []
         for part in (self._deck_power_item, self._deck_security_item, self._deck_heatgroup_item,
                      self._deck_away_item, self._deck_batteries_item, self._deck_zigbee_item,
-                     self._deck_sms_item, self._deck_sms_app_items):
+                     self._deck_sms_item, self._deck_sms_app_items,
+                     # the Security alerts, Power & cost and Gateway health keys
+                     self._deck_alerts_item, self._deck_energy_item, self._deck_gateways_item):
             try:
                 out.extend(part(items, heat))
             except Exception as e:                           # noqa: BLE001
@@ -26489,6 +28764,166 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 due = max(due or 0, int(math.ceil(float(b['due']))))
         return due
 
+    # -- (5.63) when a switch will go off by itself: its countdown on a Stream Deck key -------------
+    def deck_countdowns_on(self):
+        """Settings - Stream Deck: "Show switch-off countdowns on keys" (deck_countdowns, off as it comes)."""
+        try:
+            return bool(int(numeric(CONFIG.get('deck_countdowns')) or 0))
+        except (TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def _rule_turns_off(do):
+        low = str(do or '').strip().lower()
+        return low in ('off', 'set:off') or low.startswith('off-for:')
+
+    def _rule_blocked_at(self, r, rt, at):
+        """Whether a rule acting at `at` (epoch s) would be held back: its cooldown, its hourly cap,
+        its clock window then. Asked of what is in memory; nothing is changed."""
+        cooldown = int(r.get('cooldown_s') or 0)
+        if cooldown and at - float(rt.get('fired') or 0) < cooldown:
+            return True
+        limit = int(r.get('max_per_hour') or 0)
+        if limit and len([t for t in rt.get('fire_log') or [] if at - t < 3600]) >= limit:
+            return True
+        return not self.rule_window_active(r, now=at)
+
+    def switch_off_forecast(self, now=None):
+        """(5.63) {switch key (_for_key): forecast} for every socket and Zigbee switch that will go
+        off by itself, from what is already in memory - no timer, thread or poll of its own:
+          {'at': epoch s, 'total': s, 'by': 'rule'|'timer'|'device'} - a countdown: a sensor rule's
+              "then wait" (or its "must hold") running towards "off", ZIGMon's own "on for N" (a
+              scene's, a schedule's, a button's, a rule's, a Stream Deck timer), or the socket's
+              own auto-off as its last status said it (a Shelly's timer_started_at + timer_duration);
+              of several, the earliest;
+          {'held': True, 'wait': s} - no countdown, but a rule that switches it off is armed and its
+              condition is not true yet (somebody is still there): it stays on at least `wait`
+              seconds after the condition comes true (the shortest of such rules' waits).
+        A rule that would be held back when its moment comes (cooldown, max per hour, its clock
+        window, its people, on trial, the switch taken over by hand) gives nothing."""
+        now = time.time() if now is None else now
+        out = {}
+        held_keys = {}
+
+        def put(key, at, total, by):
+            if at <= now:
+                return
+            was = out.get(key)
+            if was is None or at < was['at']:
+                out[key] = {'at': at, 'total': max(1.0, float(total or 0)), 'by': by}
+
+        try:
+            holds = self.manual_holds()
+        except Exception:                                    # noqa: BLE001
+            holds = {}
+
+        def taken(target):
+            k = self.hold_key(target)
+            return bool(k and k in holds)
+
+        with self._for_lock:
+            backs = list(self._for_backs.values())
+        for b in backs:
+            if b.get('back') != 'off' or b.get('target') is None:
+                continue
+            if b.get('honour') and taken(b['target']):
+                continue
+            put(self._for_key(b['target']), float(b['due']), b.get('span') or (float(b['due']) - now), 'timer')
+        for p in list(self.plugs.values()):
+            flat = p.flat or {}
+            start, span = numeric(flat.get('switch.timer_started_at')), numeric(flat.get('switch.timer_duration'))
+            if start and span and flat.get('switch.output'):
+                put('plug:' + str(p.name), float(start) + float(span), span, 'device')
+        for r in self.rules() or []:
+            try:
+                if not isinstance(r, dict) or not r.get('enabled', True) or not self._rule_turns_off(r.get('do')):
+                    continue
+                if not self.rule_window_active(r, now=now) or not self.presence_allows(r, fresh=False):
+                    continue
+                if self.trial_of('rules', r.get('id')):
+                    continue
+                targets = [t for t in self._binding_targets(str(r.get('plug') or '')) if t[0] in ('plug', 'zb')]
+                targets = [t for t in targets if not taken(t)]
+                if not targets:
+                    continue
+                rt = self.rule_runtime.get(r['id']) or {}
+                after_s, for_s = int(r.get('after_s') or 0), int(r.get('for_s') or 0)
+                waiting = self.rule_waiting.get(r['id'])
+                due = total = None
+                if waiting and rt.get('holds') is not False and waiting.get('due') is not None:
+                    due = float(waiting['due'])
+                    total = after_s or (due - float(waiting.get('at') or now))
+                    if self._rule_blocked_at(r, rt, due):
+                        continue
+                elif for_s and rt.get('holds') is True and rt.get('since') is not None \
+                        and rt.get('for_fired') != rt['since']:
+                    acts = float(rt['since']) + for_s
+                    if self._rule_blocked_at(r, rt, acts):
+                        continue
+                    due, total = acts + after_s, for_s + after_s
+                if due is not None:
+                    for t in targets:
+                        put(self._for_key(t), due, total, 'rule')
+                    continue
+                if rt.get('holds') is True or self._rule_holds_now(r):
+                    continue                 # true, and acted on already (or held back): nothing to wait for
+                for t in targets:
+                    k = self._for_key(t)
+                    held_keys[k] = min(held_keys.get(k, after_s + for_s), after_s + for_s)
+            except Exception as e:                           # noqa: BLE001
+                log('the switch-off forecast of rule %s: %s' % (r.get('id') if isinstance(r, dict) else '?', e),
+                    'debug')
+        for k, wait in held_keys.items():
+            if k not in out:
+                out[k] = {'held': True, 'wait': int(wait)}
+        return out
+
+    @staticmethod
+    def _deck_off_attrs(fc):
+        """A forecast as a key's state says it (each only while it applies): off_due (epoch s),
+        off_total (s), off_by ('rule', 'timer', 'device') - or off_held: true with off_held_wait (s)."""
+        if not fc:
+            return {}
+        if 'at' in fc:
+            return {'off_due': int(math.ceil(fc['at'])), 'off_total': int(math.ceil(fc['total'])), 'off_by': fc['by']}
+        return {'off_held': True, 'off_held_wait': int(fc.get('wait') or 0)}
+
+    @staticmethod
+    def _deck_sooner(got, one):
+        """Of two forecasts, the one a key shows: a countdown before "held", the earlier countdown."""
+        if not one:
+            return got
+        if got is None or ('at' in one and ('at' not in got or one['at'] < got['at'])):
+            return one
+        return got
+
+    def _deck_countdowns(self, items):
+        """(5.63) The forecast on the keys, when Settings ask for it: a switch's own, and a scene's -
+        the earliest countdown among what it switches on that is on now (else held, when any of
+        them is held)."""
+        if not self.deck_countdowns_on():
+            return
+        fc = self.switch_off_forecast()
+        if not fc:
+            return
+        scenes = {('scene:%s' % sc.get('id')): sc for sc in self.scenes() or [] if isinstance(sc, dict) and sc.get('id')}
+        for it in items:
+            st = it.get('state') or {}
+            if st.get('on') is not True or not it.get('_target'):
+                continue
+            got = None
+            if it.get('cap') == 'switch' and 'toggle' in (it.get('actions') or ()):
+                for t in self._binding_targets(it['_target']):
+                    if t[0] in ('plug', 'zb', 'esp'):
+                        got = self._deck_sooner(got, fc.get(self._for_key(t)))
+            elif it.get('kind') == 'scene' and it['id'] in scenes:
+                sc = scenes[it['id']]
+                for t in [t for t, want in self._deck_scene_members(sc) if want] + self._deck_scene_flips(sc):
+                    if self._deck_switch_on(t) is True:
+                        got = self._deck_sooner(got, fc.get(self._for_key(t)))
+            if got:
+                st.setdefault('attrs', {}).update(self._deck_off_attrs(got))
+
     def deck_items(self, fresh=False):
         """Every item, unfiltered, with its state - worked out at most twice a second."""
         self._deck_setup()
@@ -26554,6 +28989,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 due = None
             if due is not None:
                 it['state']['attrs']['off_at'] = due
+        # (5.63) when a switch will go off by itself - only with Settings' deck_countdowns on
+        try:
+            self._deck_countdowns(items)
+        except Exception as e:                               # noqa: BLE001
+            log('the Stream Deck countdowns: %s' % e, 'debug')
         # (5.59.4) the summaries, made from what is above; shown to a plugin that asks for them
         try:
             more = self._deck_more_items(items, rooms)
@@ -26574,13 +29014,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             if it['id'] not in seen:
                 seen.add(it['id'])
                 items.append(it)
+        # (for Stream Deck 1.4) the lights of rooms and scenes, and the rooms' pages
+        try:
+            self._deck_dim_groups(items)
+        except Exception as e:                               # noqa: BLE001
+            log('the Stream Deck catalogue (rooms and scenes): %s' % e, 'warn')
         self._deck_items_kept = (key, items)
         return items
 
     @staticmethod
     def deck_allowed(caps, item):
         one = (caps or {}).get(item['cap']) or {}
-        if item['cap'] == 'status':
+        if item['cap'] in Daemon.DECK_SIMPLE_CAPS:
             return bool(one.get('on'))
         return bool(one.get('on')) and (bool(one.get('all')) or item['id'] in (one.get('targets') or []))
 
@@ -26588,34 +29033,40 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
     def deck_visible(cls, caps, item):
         if cls.deck_allowed(caps, item):
             return True
-        if item['cap'] in ('status', 'sms'):
+        if item['cap'] == 'sms' or item['cap'] in cls.DECK_SIMPLE_CAPS:
             return False            # (5.59.4) the SMS keys only with the sms capability itself
         view = (caps or {}).get('view') or {}
         return bool(view.get('on')) and (bool(view.get('all')) or item['id'] in (view.get('targets') or []))
 
     def deck_item_out(self, caps, item, extended=False, visible_ids=None):
-        allowed = self.deck_allowed(caps, item) and item['cap'] not in ('view', 'status') and bool(item['actions'])
-        if item['cap'] in ('view', 'status'):
+        looks = item['cap'] == 'view' or item['cap'] in self.DECK_SIMPLE_CAPS
+        allowed = self.deck_allowed(caps, item) and not looks and bool(item['actions'])
+        if looks:
             allowed = self.deck_allowed(caps, item)
         out = {'id': item['id'], 'name': item['name'], 'room': item['room'], 'kind': item['kind'],
                'icon': item['icon'], 'cap': item['cap'], 'actions': list(item['actions']),
                'attrs': [dict(a) for a in item['attrs']], 'allowed': allowed,
                # (5.59.6) the capability's hold decides, for a lock too (on by default for locks): the
                # administrator who switches it off is obeyed
-               'hold': bool(((caps or {}).get(item['cap']) or {}).get('hold'))
-               if item['cap'] not in ('view', 'status') else False,
+               'hold': bool(((caps or {}).get(item['cap']) or {}).get('hold')) if not looks else False,
                'state': self.deck_state_view(item['id'], item['state'], visible_ids)}
         if extended:
             # (5.59.4) told only to a plugin that asks for the summaries: a switch takes "timer" too,
             # and an action under a capability of its own says which, whether allowed, and the hold
             if self.deck_timer_ok(item):
                 out['actions'].append('timer')
+            # (for Stream Deck 1.4) a room's or a scene's lights: dim and lights
+            out['actions'] += [a for a in item.get('_group') or () if a not in out['actions']]
             if item.get('_act_caps'):
-                out['act'] = {a: {'cap': c, 'allowed': self.deck_act_allowed(caps, item, a), 'hold': True}
+                out['act'] = {a: {'cap': c, 'allowed': self.deck_act_allowed(caps, item, a),
+                                  'hold': self.deck_act_hold(caps, item, a)}
                               for a, c in item['_act_caps'].items()}
             members = self.deck_members(item['state'], visible_ids)
             if members is not None:
                 out['members'] = members
+            page = self.deck_page(item['state'], visible_ids)
+            if page is not None:
+                out['page'] = page                     # (for Stream Deck 1.4) what a room page shows
             if item.get('_calc'):
                 out['calc'] = dict(item['_calc'])      # (5.59.4) a computed value: what it is made of
             if item.get('_tv'):
@@ -26665,6 +29116,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                      if (visible_ids is None or m in visible_ids)
                      and isinstance(w, (int, float)) and not isinstance(w, bool)]
             attrs['power_w'] = round(sum(watts), 1) if watts else None
+            out['attrs'] = attrs
+        if isinstance(attrs, dict) and ('_page' in attrs or '_lights' in attrs):
+            # (for Stream Deck 1.4) a room's page goes out in the catalogue only; its and a scene's lights
+            # as what this deck may see of them
+            attrs = dict(attrs)
+            attrs.pop('_page', None)
+            if '_lights' in attrs:
+                cls.deck_lights_view(attrs, visible_ids)
             out['attrs'] = attrs
         return out
 
@@ -26857,7 +29316,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                            'cols': x.get('cols'), 'rows': x.get('rows')} for x in inst.get('decks') or []],
                 'plugin': None if plugin is None else {'version': plugin['version']},
                 # (5.59.4) what may be asked for beyond api 1: the summaries ("extended") and a timer
-                'features': ['extended', 'timer', 'summaries-5.59.4', 'calc', 'tv']
+                'features': ['extended', 'timer', 'summaries-5.59.4', 'calc', 'tv', 'house-status',
+                             # (for Stream Deck 1.4) rooms' and scenes' lights, room pages, unlock by two presses
+                             'group-dim', 'room-page', 'unlock-twice']
                 # (5.59.4) the SMS keys, where they exist and this installation is granted them
                 + (['sms'] if self._deck_sms_keys_for(inst) else [])}
 
@@ -27040,6 +29501,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         caps = inst.get('caps') or self.deck_default_caps()
         if item is None or not self.deck_visible(caps, item):
             return 404, {'ok': False, 'error': 'there is no such thing to control'}
+        if action in ('dim', 'lights') and item.get('kind') in ('room', 'scene') and action in (item.get('_group') or ()):
+            # (for Stream Deck 1.4) the lights of a room or a scene, each by its own capability
+            return self._deck_group_do(inst, mine, item, action, body, caps)
         attr_key = str(body.get('attr') or '').strip()
         if not attr_key and action in ('set', 'step') and item['attrs'] and item['attrs'][0].get('via'):
             attr_key = item['attrs'][0]['key']        # a light's dial: its brightness
@@ -27050,10 +29514,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 item = items[via]
             elif not any(a.get('key') == attr_key for a in item['attrs']):
                 return 400, {'ok': False, 'error': '%s has no %s' % (item['name'], attr_key[:40])}
-        if action in (item.get('_act_caps') or {}):
+        if item.get('_esp') and item.get('kind') == 'lock' and action in self.DECK_UNLOCK_ACTIONS:
+            # (for Stream Deck 1.4) "unlock" granted as well, and a second press within the window
+            refused = self._deck_unlock_gate(inst, mine, item, action, body, caps)
+            if refused is not None:
+                return refused
+        elif action in (item.get('_act_caps') or {}):
             # (5.59.4) acknowledge, hush: a capability of their own, and always the hold
             return self._deck_act_do(inst, mine, item, action, body, caps)
-        if item['cap'] in ('view', 'status') or not item['actions']:
+        if item['cap'] == 'view' or item['cap'] in self.DECK_SIMPLE_CAPS or not item['actions']:
             return 403, {'ok': False, 'error': '%s can only be looked at' % item['name'], 'allowed': False}
         if not self.deck_allowed(caps, item):
             return 403, {'ok': False, 'error': 'ZIGMon does not allow this Stream Deck to %s - %s'
@@ -27071,6 +29540,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 return 409, {'ok': False, 'error': 'Hold the key to confirm', 'hold': True}
         if item.get('_do') == 'heatgroup':
             return self._deck_heatgroup_do(inst, mine, item, action, body, caps)
+        if action == 'timer' and body.get('cancel') is True:
+            # (5.63) a timer called off, the switch left as it is (a Control key's second long press)
+            gone = [one for one in self._binding_targets(item['_target']) if one[0] in ('plug', 'zb')
+                    and self._deck_timer_cancel(one)]
+            if gone:
+                self._deck_timers_write()
+            return self._deck_said(inst, mine, item['id'], item, 'called off the timer of %s' % item['name']
+                                   if gone else 'found no timer running on %s' % item['name'])
         if item.get('_do') == 'sms':
             return self._deck_sms_do(inst, mine, item, body)          # (5.59.4) handed to the desktop app
         if item.get('_do') == 'tv':
@@ -27120,6 +29597,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         for one in fired:
             if cancel and one[0] in ('plug', 'zb'):
                 self._deck_timer_cancel(one)
+            self.manual_command(one, do, origin, was_on if item['kind'] != 'scene' else None)   # (5.63)
             self._fire_target(one, do, origin)
             if by_hand and one[0] in ('plug', 'zb'):
                 threading.Thread(target=self._settle_member, args=(one, do, origin),
@@ -28212,7 +30690,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         'suricata_watch': (0, 1), 'suricata_log': 'str', 'suricata_least': (1, 3),
         'suricata_rules': 'str', 'suricata_tls': (0, 1), 'tls_spread_bar': (2, 500), 'tls_faces_bar': (4, 200),
         'proxy_watch': (0, 1), 'proxy_every': 'str', 'notifier_keys_most': 'str', 'deck_installs_most': 'str',
-        'never_block': 'str', 'debug_secrets': (0, 1),
+        'deck_countdowns': (0, 1), 'never_block': 'str', 'debug_secrets': (0, 1),
         'block_minutes_serious': (0, 525600), 'block_repeat': (0, 1), 'block_ladder': 'str',
         'block_max_minutes': (0, 525600), 'block_over_max': 'str', 'sample_anchor_s': (0, 86400), 'retain_presses_days': (1, 3650),
         # the newer half of the blocking: how long the ladder remembers, what
@@ -28284,7 +30762,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         'silent_after_button': (0, 604800), 'silent_after_router': (0, 604800),
         'silent_after_sensor': (0, 604800),
         'snapshots_keep': (0, 100), 'route_watch': (0, 1), 'binding_watch': (0, 1),
-        'binding_mend': (0, 1), 'binding_tries': (1, 10),
+        'binding_mend': (0, 1), 'binding_tries': (1, 10), 'zigbee_channel_advisor': (0, 1),
         'latitude': (-90, 90, True), 'longitude': (-180, 180, True),
         'backup_enabled': (0, 1), 'backup_keep': (1, 365), 'backup_zigbee': (0, 1),
         'full_backup_nightly': (0, 1), 'full_backup_keep': (1, 60),
@@ -39097,19 +41575,25 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 continue
             self._rule_act(r, origin, facts, r['device'])
 
-    def _rule_holds_now(self, r):
+    def _rule_holds_now(self, r, heard=None):
         """Whether a rule's whole condition is true by the last readings kept
-        (5.43.3) - every side of it, as fire_rules would put them together."""
-        first = self.latest_value(r['device'], r['key'])
+        (5.43.3) - every side of it, as fire_rules would put them together.
+        (5.63) heard=(device id, name, values): a report being handled, read
+        before the memory of the house has it."""
+        def latest(dev, key):
+            if heard and dev in (heard[0], heard[1]) and key in (heard[2] or {}):
+                return heard[2][key]
+            return self.latest_value(dev, key)
+        first = latest(r['device'], r['key'])
         if first is not None:
             first = self._effective_reading(r, first)
         holds = first is not None and self._rule_holds(r['op'], first, r['value'])
         if r.get('device2') and r.get('key2'):
-            other = self.latest_value(r['device2'], r['key2'])
+            other = latest(r['device2'], r['key2'])
             second = other is not None and self._rule_holds(r['op2'], other, r['value2'])
             holds = (holds or second) if r.get('combine') == 'or' else (holds and second)
         if r.get('device3') and r.get('key3'):
-            third = self.latest_value(r['device3'], r['key3'])
+            third = latest(r['device3'], r['key3'])
             third_ok = third is not None and self._rule_holds(r['op3'], third, r['value3'])
             holds = (holds or third_ok) if r.get('combine3') == 'or' else (holds and third_ok)
         return bool(holds)
@@ -39228,6 +41712,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             except Exception as e:
                 self._beat_said('the rules held for a while', e)
             self._beat_step('the schedules', self.check_schedules)
+            # (spot prices) nothing at all while switched off; one comparison while nothing is due
+            self._beat_step('the spot prices', self.spot_beat)
             # the rules whose action was put off for a while
             self._beat_step('the rules waiting', self.check_rule_waiting)
             try:
@@ -52594,6 +55080,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 why.append('outside its clock window')
             if holds and r.get('when') and not self.presence_allows(r):
                 why.append('the people it waits for are not as it wants them')
+            if holds and self.rule_paused_by_hand(r['id']):
+                why.append('paused: switched off by hand, it waits for the next trigger')
             source = self.store.device(r['device']) or {}
             out.append({'id': r['id'], 'rule': '%s %s %s %g' % (source.get('name') or r['device'], r['key'], r['op'], r['value']),
                         'target': self.target_label(r['plug']), 'do': r['do'],
@@ -56449,17 +58937,33 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         rows = self.store.meta_json('active_alerts') or []
         return rows if isinstance(rows, list) else []
 
-    def raise_alert(self, text, message_id=''):
-        alerts = [a for a in self.active_alerts() if a.get('text') != text]
-        alerts.append({'id': secrets.token_hex(4), 'ts': int(time.time()),
-                       'text': text, 'message': message_id})
+    def raise_alert(self, text, message_id='', kind=None):
+        before = self.active_alerts()
+        alerts = [a for a in before if a.get('text') != text]
+        one = {'id': secrets.token_hex(4), 'ts': int(time.time()), 'text': text, 'message': message_id}
+        if kind:
+            one['kind'] = str(kind)[:24]           # (5.63) what raised it: evil_twin, ... (said to the desktop app)
+        alerts.append(one)
         self.store.set_meta('active_alerts', json.dumps(alerts[-30:]), deferred=True)
+        self.__dict__.pop('_ntf_overview_held', None)       # (5.63) the tray's overview says it at once
         self.bump()
+        if len(alerts) == len(before) + 1:
+            # (5.63) a new standing alert - not one standing already said again - to the desktop apps granted it
+            self.notifier_alert(one)
+        return one
+
+    @staticmethod
+    def alert_link(alert):
+        """(5.63) Where a standing alert is shown on the dashboard: #alerts/<id> (the page scrolls to it and
+        marks it). Always a fragment of the dashboard's own address, never a whole address."""
+        aid = str((alert or {}).get('id') or '')
+        return '#alerts/' + aid if re.match(r'^[A-Za-z0-9_-]{1,32}$', aid) else '#alerts'
 
     def clear_alerts(self, alert_id=None):
         before = self.active_alerts()
         kept = [a for a in before if alert_id and a['id'] != alert_id]
         self.store.set_meta('active_alerts', json.dumps(kept))
+        self.__dict__.pop('_ntf_overview_held', None)       # (5.63) the tray's overview says it at once
         gone = len(before) - len(kept)
         if gone:
             self.store.add_event('control', 'cleared %d standing alert(s)' % gone)
@@ -60098,6 +62602,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
             if rt is not None:
                 rt['holds'] = None
                 rt.pop('since', None)
+            # (5.63) not watched now - but a pause for a hand's "off" still ends when its condition
+            # goes false, or the next trigger inside its window would be taken for the same one
+            if self._manual_offs and self.rule_paused_by_hand(r['id']) \
+                    and not self._rule_holds_now(r, (device_id, name, values)):
+                self._manual_off_cleared(r['id'])
             return
         reading = values.get(r['key']) if mine else self.latest_value(r['device'], r['key'])
         if reading is not None:
@@ -60115,6 +62624,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                 rt['back_done'] = True
                 rt['holds'] = False
                 rt.pop('since', None)
+                self._manual_off_cleared(r['id'])            # (5.63) false: its next trigger is fresh
                 opposite = 'off' if r['do'] == 'on' else 'on'
                 origin = '%s %s %g back past %g' % (name, r['key'], reading, r['back'])
                 for target in self._binding_targets(r['plug']):
@@ -60153,6 +62663,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         if not holds:
             rt.pop('since', None)
             rt['first'], rt['second'] = holds_first, holds_second
+            self._manual_off_cleared(r['id'])                # (5.63) false: its next trigger is fresh
             if r['id'] in self.rule_waiting:
                 # an action put off for later, and the reason for it has
                 # gone: somebody moved again before the light went out
@@ -60172,6 +62683,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         rt['first'], rt['second'] = holds_first, holds_second
         rt['back_done'] = False
         if fresh or 'since' not in rt:
+            if 'since' not in rt and int(r.get('for_s') or 0) and self._rule_turns_off(r.get('do')) \
+                    and self.deck_countdowns_on():
+                rt['since'] = time.time()
+                self.bump()            # (5.63) a "must hold" towards off starts: the keys count it down
             rt.setdefault('since', time.time())
         wait_s = int(r.get('for_s') or 0)
         if wait_s:
@@ -60240,11 +62755,21 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
         if not targets and r['plug'] != '*':
             log('rule skipped: %s is disabled or gone' % r['plug'], 'debug')
         plain = str(r['do']).lower() in ('on', 'off')
+        turns_on = self._rule_turns_on(r['do'])
         for target in targets:
             pretty = self.target_label(r['plug'])
             facts = dict(facts, target=pretty)
+            if turns_on and self._manual_off_blocks(r, target):
+                # (5.63) switched off by hand while this rule's reason still held: it waits for a
+                # fresh trigger (its condition false, then true again)
+                self.debug('rule: %s -> %s left off: switched off by hand, it waits for the next trigger'
+                           % (origin, pretty))
+                continue
             if self._trial_act('rules', r, target, r['do'], 'rule: ' + origin, facts, label=pretty):
                 continue
+            if turns_on and self._manual_offs and target[0] in ('plug', 'zb'):
+                with self._manual_off_lock():
+                    self._manual_offs.pop(self._for_key(target), None)     # on again: the pause is over
             # Nothing to send, so nothing said. The switching has always
             # known this (see _plug_already) and returned without sending -
             # but the line and the event were written first, so the log
@@ -60263,6 +62788,125 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                               facts, honour_hold=True)
             log('rule: %s -> %s %s' % (origin, pretty, r['do']))
             self.store.add_event('rule', '%s: %s %s' % (origin, pretty, r['do']), 'info', device_id)
+
+    # -- (5.63) switched off by hand while a rule's "on" still holds ---------------------------------
+    # A light a motion rule keeps on, switched off by hand with somebody still there (a key, the
+    # dashboard): the rule that put it on must not put it straight back on the next time it is
+    # asked - its clock window opening again, its people coming home, it switched off and on -
+    # while the reason it fired is the same one. So the "on" rules whose condition holds at that
+    # moment are paused for that switch until their condition has been false and is true again (a
+    # fresh trigger: the next movement after the sensor clears, the door shut and opened again).
+    # Any other "on" rule's own trigger switches it on as ever, as does a hand; after
+    # MANUAL_OFF_MOST_S it is forgotten whatever happened. Kept in memory only: a restart drops it,
+    # and the rules are primed from the last readings then (prime_rules), so a condition still true
+    # is no fresh edge either - nothing can leave a light deaf to its rules.
+    MANUAL_OFF_MOST_S = 12 * 3600
+
+    @property
+    def _manual_offs(self):
+        return self.__dict__.setdefault('_manual_off_map', {})
+
+    def _manual_off_lock(self):
+        return self.__dict__.setdefault('_manual_off_guard', threading.Lock())
+
+    @staticmethod
+    def _rule_turns_on(do):
+        low = str(do or '').strip().lower()
+        return low in ('on', 'toggle', 'set:on') or low.startswith('for:')
+
+    def manual_switched(self, target, on, by=''):
+        """A socket or Zigbee switch switched by hand (a Stream Deck key, the dashboard): on forgets a
+        pause; off pauses the "on" rules that hold now (see above) and ends its "on for N"."""
+        if not isinstance(target, tuple) or target[0] not in ('plug', 'zb'):
+            return
+        key = self._for_key(target)
+        if on:
+            with self._manual_off_lock():
+                self._manual_offs.pop(key, None)
+            return
+        with self._for_lock:
+            b = self._for_backs.get(key)
+            if b is not None and b.get('back') == 'off':
+                self._for_backs.pop(key, None)
+        paused = set()
+        for r in self.rules() or []:
+            try:
+                if not isinstance(r, dict) or not r.get('enabled', True) or not self._rule_turns_on(r.get('do')):
+                    continue
+                if not any(t[0] in ('plug', 'zb') and self._for_key(t) == key
+                           for t in self._binding_targets(str(r.get('plug') or ''))):
+                    continue
+                rt = self.rule_runtime.get(r['id']) or {}
+                if rt.get('holds') is True or self._rule_holds_now(r):
+                    paused.add(str(r['id']))
+            except Exception as e:                           # noqa: BLE001
+                log('switched off by hand: the rule %s: %s' % (r.get('id') if isinstance(r, dict) else '?', e),
+                    'debug')
+        with self._manual_off_lock():
+            if paused:
+                self._manual_offs[key] = {'at': time.time(), 'rules': paused, 'by': str(by or '')}
+            else:
+                self._manual_offs.pop(key, None)
+        if paused:
+            log('%s switched off by hand (%s): %d rule(s) wait for their next trigger to switch it on'
+                % (self.target_label(self.hold_key(target) or key), by or 'by hand', len(paused)), 'debug')
+
+    def _manual_off_blocks(self, r, target):
+        """Whether this rule's "on" is paused for this switch (switched off by hand since it fired)."""
+        if not self._manual_offs or target[0] not in ('plug', 'zb'):
+            return False
+        key = self._for_key(target)
+        with self._manual_off_lock():
+            entry = self._manual_offs.get(key)
+            if not entry:
+                return False
+            if time.time() - entry['at'] > self.MANUAL_OFF_MOST_S:
+                self._manual_offs.pop(key, None)
+                return False
+            return str(r.get('id')) in entry['rules']
+
+    def _manual_off_cleared(self, rid):
+        """A rule's condition is false: its pause is over - its next trigger is a fresh one."""
+        if not self._manual_offs:
+            return
+        with self._manual_off_lock():
+            for key, entry in list(self._manual_offs.items()):
+                entry['rules'].discard(str(rid))
+                if not entry['rules']:
+                    self._manual_offs.pop(key, None)
+
+    def rule_paused_by_hand(self, rid):
+        """Whether a rule waits for its next trigger anywhere (switched off by hand) - for its status."""
+        if not self._manual_offs:
+            return False
+        now = time.time()
+        with self._manual_off_lock():
+            return any(str(rid) in e['rules'] and now - e['at'] <= self.MANUAL_OFF_MOST_S
+                       for e in self._manual_offs.values())
+
+    def _manual_from_do(self, target, do, was_on):
+        """Where a hand's command leaves a switch: True (on), False (off) or None (it does not say)."""
+        low = str(do or '').strip().lower()
+        if low in ('on', 'set:on') or low.startswith('for:'):
+            return True
+        if low in ('off', 'set:off'):
+            return False
+        if low == 'toggle' and was_on in (True, False):
+            return not was_on
+        return None
+
+    def manual_command(self, target, do, by, was_on=None):
+        """manual_switched for a command a hand gave (on, off, toggle from was_on, on for N)."""
+        try:
+            if not isinstance(target, tuple) or target[0] not in ('plug', 'zb'):
+                return
+            if was_on is None and str(do or '').strip().lower() == 'toggle':
+                was_on = self._deck_switch_on(target)
+            on = self._manual_from_do(target, do, was_on)
+            if on is not None:
+                self.manual_switched(target, on, by)
+        except Exception as e:                               # noqa: BLE001
+            log('switched by hand: %s' % e, 'debug')
 
     def check_rule_waiting(self):
         """The rules whose action was put off for a while: do the ones whose
@@ -61071,7 +63715,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                                  # an action put off for a while: how long it still has
                                  'waiting_s': max(0, int(round((self.rule_waiting.get(r['id']) or {})
                                                                .get('due', 0) - time.time())))
-                                 if r['id'] in self.rule_waiting else None})
+                                 if r['id'] in self.rule_waiting else None,
+                                 # (5.63) its "on" paused: switched off by hand, it waits for the next trigger
+                                 'paused_by_hand': self.rule_paused_by_hand(r['id'])})
                       for r in self.rules()],
             'rule_ops': RULE_OPS,
             # what is on trial, so the editors can mark it: {section: {id: file}}
@@ -61091,6 +63737,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes):
                                          for x in (m.get('sms_to') or [])])
                          for m in self.alert_messages()],
             'alerts': self.active_alerts(),
+            # the open security alerts (the Wi-Fi sniffers'), for #alerts/<id>
+            'sec_alerts': [dict(a, link=self.sec_alert_link(a)) for a in self.sec_alerts()],
             # what waits to be kept (5.21): a new network, a change of the
             # firewall - the banner on every page counts it down, by the
             # server's clock (server_now), not the browser's
@@ -63772,6 +66420,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                      # of the house's own guard, which is nobody's business
                      # but the owner's
                      '/api/approvals', '/api/blocked',
+                     # (5.63) the Zigbee channel advisor: the house's radio plan
+                     '/api/zigbee/channel-advice',
                      # the certificate, the firewall and who may reach the
                      # pages, a new version, the backups of the whole house:
                      # how the house is guarded and how it is put back
@@ -63819,7 +66469,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                      # (5.59.4) the contacts: names and numbers of people, an administrator's
                      '/api/contacts', '/api/contacts/export',
                      # (5.62) a gateway firmware of the repository, as a file
-                     '/api/esp/firmware/file')
+                     '/api/esp/firmware/file',
+                     # the spot prices and the cheap-hours plugs: their settings and plans
+                     '/api/spot')
     # /api/perf (5.43) is no longer here (5.43.1): whoever may see the
     # dashboard sees how busy the machine is; its insides are cut out below
 
@@ -65117,6 +67769,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return self._send(200, dict(out, ok=True))
             if path == '/api/wifi/seen':
                 return self._send(200, {'ok': True, 'networks': d.store.networks_seen()})
+            if path == '/api/zigbee/channel-advice':
+                # (5.63) the Zigbee channel advisor: an administrator's (ALWAYS_LOCKED), asked again here; it only advises
+                if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
+                    return self._error(403, 'view locked \u2014 this one is for an administrator')
+                asked = (parse_qs(urlparse(self.path).query).get('current') or [''])[0]
+                return self._send(200, d.zigbee_channel_view(int(asked) if asked.isdigit() and len(asked) <= 2 else None))
             if path == '/api/zigbee/bindings':
                 known = d.bindings_known()
                 rows = []
@@ -65379,6 +68037,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
                     return self._error(403, 'view locked \u2014 this one is for an administrator')
                 return self._send(200, d.deck_admin_view())
+            if path == '/api/spot':
+                # the spot prices and the cheap-hours plugs for Settings: an administrator's
+                # (ALWAYS_LOCKED), asked again here. Reads what is kept - never fetches
+                if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
+                    return self._error(403, 'view locked \u2014 this one is for an administrator')
+                return self._send(200, d.spot_view())
             if path == '/api/esp':
                 # (5.59.4) the ESP32 gateways for Settings: an administrator's (ALWAYS_LOCKED), asked
                 # again here. Never a device key - "set" and its last two characters
@@ -65890,8 +68554,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if body.get('pulse'):
                     ok, message = d.pulse_plug(p, body.get('ms'))
                 elif body.get('toggle'):
+                    d.manual_command(('plug', p), 'toggle', 'the dashboard')        # (5.63)
                     ok, message = d.toggle_plug(p)
                 else:
+                    d.manual_command(('plug', p), 'on' if body.get('on') else 'off', 'the dashboard')
                     ok, message = d.set_plug_output(p, bool(body.get('on')))
                 return self._send(200 if ok else 502, {'ok': ok, 'message' if ok else 'error': message,
                                                         'plug': d.plug_snapshot(p)})
@@ -66283,6 +68949,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                     # example of: _valid_target takes it, and this answered
                     # "unknown target" to every one of them
                     act = str(body.get('do') or 'toggle').strip().lower()
+                    if act in ('toggle', 'on', 'off'):
+                        d.manual_command(('plug', plug), act, 'the dashboard')         # (5.63)
                     if act == 'pulse':
                         ok, message = d.pulse_plug(plug, body.get('ms'))
                     elif act == 'toggle':
@@ -66302,6 +68970,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                     d.heat_target(target[5:], do, 'the dashboard', body.get('hold_s'))
                     return self._send(200, {'ok': True, 'message': '%s: %s' % (d.target_label(target), do)})
                 pieces = target.split(':')
+                d.manual_command(('zb', ':'.join(pieces[1:-1]), pieces[-1]), do, 'the dashboard')   # (5.63)
                 ok, message = d.zigbee_switch(':'.join(pieces[1:-1]), pieces[-1], do,
                                               'the dashboard', body.get('ms'))
                 return self._send(200 if ok else 502, {'ok': ok, 'message' if ok else 'error': message})
@@ -67295,6 +69964,23 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if 'firmware' in out:
                     out = dict(out, repository=d.esp_fw_view())
                 return self._send(200, out)
+            if path == '/api/spot':
+                # the spot prices: switched on and off, fees, VAT, the cheap-hours entries, a fetch
+                # asked for by hand (on a thread of its own) - an administrator's, the sign-in and the
+                # role both asked
+                err = d.check_pin(body.get('pin'), body.get('session'))
+                if err:
+                    return self._error(403, err)
+                if not (REQUEST_CALLER.cli or d.may(body.get('session') or self.headers.get('X-Zigmon-Session') or '',
+                                                    'admin')):
+                    return self._error(403, 'only an administrator changes the spot prices')
+                me = d.session_get(body.get('session')) or {}
+                by = me.get('name') or ('the command line' if getattr(REQUEST_CALLER, 'cli', False)
+                                        else self._caller())
+                try:
+                    return self._send(200, d.spot_admin_post(body, by))
+                except ValueError as e:
+                    return self._error(400, str(e)[:300])
             if path == '/api/tv':
                 # the Samsung TVs: discover, add, pair, apps, favourites, rename, remove - an
                 # administrator's, the sign-in and the role both asked

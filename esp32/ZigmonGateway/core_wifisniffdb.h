@@ -21,11 +21,19 @@
 // than the WLAN's configuration is a twin with weaker security whatever its BSSID. Without a manual watched list
 // (Config::watchOwn) the pushed SSIDs are watched too (with the gateway's own Wi-Fi). Alerts already raised for an
 // access point now known as yours are marked cleared (Alert::cleared) and never go to ZIGMon.
+//
+// (PROTOCOL.md 18.6, off by default) Attacks on your network: with Config::ownAttacks and ZIGMon's description, a
+// deauthentication / disassociation storm against one of YOUR access points (its BSSID or AP MAC family) is said on its
+// own, from a lower threshold (ownDeauthThreshold), as broadcast (every station) or targeted (one station); and frames
+// claiming to come from your access point that cannot be its own (spoofed: heard on a channel 4+ away from the one it
+// beacons on, or a sequence number far off the one its last probe response carried) after 3 of them in 10 s. And
+// (core_wifijam.h, its own switch) possible jamming of the 2.4 GHz band, with its end.
 #pragma once
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core_wifijam.h"
 #include "core_wifiown.h"
 #include "core_wifisniff.h"
 
@@ -66,6 +74,8 @@ struct Ap {
   bool used;
   bool own;                  // (18.5) yours by ZIGMon's description of your network (UniFi)
   uint8_t ownAp;             // ... the access point (OwnNet::ap), OWN_NO_AP when none
+  uint16_t seq;              // (18.6) the sequence number of its last probe response (own access points only)
+  uint32_t seqMs;            // ... when (millis; 0 none)
 };
 
 struct Station {
@@ -85,6 +95,11 @@ struct Station {
 
 struct Channel {
   uint32_t frames, mgmt, ctrl, data, beacons;
+  uint32_t ownBeacons;       // (18.6) of your access points
+  // (18.6) what the jamming detector was last given (the deltas from these)
+  uint64_t jamListenUs;
+  uint32_t jamBeacons, jamOwn, jamNoiseN;
+  int32_t jamNoiseSum;
   uint64_t busyUs;           // the air time of the frames heard
   uint64_t listenUs;         // how long the radio listened here
   int32_t noiseSum;
@@ -96,7 +111,9 @@ struct Channel {
 };
 
 enum AlertKind : uint8_t {
-  A_DEAUTH = 0, A_DISASSOC, A_BEACON_FLOOD, A_EVIL_TWIN, A_WEAK_TWIN, A_NEW_AP, A_PROBE_FLOOD, A_EAPOL, N_ALERT_KINDS
+  A_DEAUTH = 0, A_DISASSOC, A_BEACON_FLOOD, A_EVIL_TWIN, A_WEAK_TWIN, A_NEW_AP, A_PROBE_FLOOD, A_EAPOL,
+  // (18.6) appended: the kinds above keep their numbers
+  A_OWN_DEAUTH, A_SPOOF_DEAUTH, A_JAMMING, A_JAMMING_OVER, N_ALERT_KINDS
 };
 const char* alertName(uint8_t k);     // "deauth_flood", "disassoc_flood", "beacon_flood", "evil_twin", ...
 const char* alertLevel(uint8_t k);    // "crit" | "warn" | "info"
@@ -113,6 +130,12 @@ struct Alert {
   char ssid[33];
   uint8_t sec;               // the twin's security (evil twin)
   uint8_t cleared;           // (18.5) 1: the access point turned out to be yours (ZIGMon's UniFi description)
+  // (18.6) own_deauth: 1 disassociation (else deauthentication); spoofed_deauth: 2 wrong channel, 4 sequence off;
+  // jamming: JamWhy bits
+  uint8_t why;
+  uint8_t rise;              // jamming: the noise / EFR32 rise, dB (0 unknown)
+  uint16_t chMask;           // jamming: bit n = channel n affected
+  uint8_t expectCh;          // spoofed_deauth: the channel your access point beacons on
 };
 
 // One line for the web page and ZIGMon's event: what happened, the addresses, the channel.
@@ -131,6 +154,8 @@ struct Config {
   uint8_t trust[MAX_TRUST][6] = {};  // configured trusted BSSIDs
   uint8_t nTrust = 0;
   bool watchOwn = false;             // (18.5) no manual watched list: the SSIDs of ZIGMon's description are watched too
+  bool ownAttacks = false;           // (18.6) attacks on your network (own_deauth, spoofed_deauth); off by default
+  uint16_t ownDeauthThreshold = 10;  // ... deauth / disassoc frames per 10 s against one of your access points
 };
 
 // Counts per key in a window, with a hold-off once it fired (the flood detectors).
@@ -210,8 +235,13 @@ class Db {
   void onFrame(const Meta& m, const uint8_t* f, size_t n, uint32_t nowS, uint32_t unixS);
   // The radio listened on ch for us.
   void onListen(uint8_t ch, uint32_t us);
-  // Once a second: rates, the smoothed utilisation, presence.
-  void tick(uint32_t nowS);
+  // Once a second: rates, the smoothed utilisation, presence; (18.6) the jamming detector. unixS: for its alert.
+  void tick(uint32_t nowS, uint32_t unixS = 0);
+  // (18.6) the jamming detector: its configuration (JamConfig::on false: off, its state forgotten), the EFR32's
+  // quiet floor from a new sweep (Jam::observeEfr), what it knows.
+  void setJam(const JamConfig& c) { jam_.configure(c); }
+  void onEfrFloor(int8_t floorDbm, uint32_t nowS) { jam_.observeEfr(floorDbm, nowS); }
+  const Jam& jam() const { return jam_; }
 
   // ---- what it knows ----
   size_t apCount() const;
@@ -277,6 +307,8 @@ class Db {
   uint8_t outInWin_ = 0;
   uint32_t perKind_[N_ALERT_KINDS] = {};
   Detector deauth_, disassoc_, probe_;
+  Detector ownDeauth_, spoof_;             // (18.6)
+  Jam jam_;                                // (18.6)
   struct Held { uint8_t kind; uint8_t mac[6]; uint32_t atMs; bool used; };
   static const size_t HELD = 32;
   Held held_[HELD] = {};
@@ -296,6 +328,10 @@ class Db {
   bool held(uint8_t kind, const uint8_t* mac, uint32_t nowMs);
   void onBeacon(const Meta& m, const Header& h, const uint8_t* f, size_t n, uint32_t nowS, uint32_t unixS);
   void seenMac(const uint8_t* mac, int8_t rssi, uint32_t nowS);
+  void onOwnDeauth(const Meta& m, const Header& h, uint8_t chn, uint32_t nowS, uint32_t unixS);   // (18.6)
+  void jamTick(uint32_t nowS, uint32_t unixS);                                                   // (18.6)
+  Alert* newest();                         // the alert raise() just wrote
+  bool jamSynced_ = false;
 };
 
 // Exponential smoothing of an RSSI kept x16 (first sample: as it is).

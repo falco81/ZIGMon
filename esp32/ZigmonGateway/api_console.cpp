@@ -47,6 +47,7 @@ void consoleGet(https::Response& r) {
   cli::commandsJson(d["commands"].to<JsonArray>());
   d["limit_s"] = console::TIME_LIMIT_MS / 1000;
   d["cap"] = (uint32_t)console::OUT_CAP;
+  cli::webStatus(d["status"].to<JsonObject>());   // ready / a serial prompt waits / the last failure
   serializeJson(d, r.body);
 }
 
@@ -85,7 +86,8 @@ void consoleRun(ConsoleRun& run, https::Response& r) {
   cli::WebOut o;
   int st = cli::webRun(run.line, console::TIME_LIMIT_MS, o);
   if (st == 409) { fail(r, 409, "another console command is still running: wait for it", run.secretFrom); return; }
-  if (st) { fail(r, 503, "the gateway is busy (or low on memory): try again", run.secretFrom); return; }
+  // 503: out of memory (the size), or the loop task did not take the line in time (what it was busy in)
+  if (st) { fail(r, 503, o.error ? o.error : "the console could not run the command: try again", run.secretFrom); return; }
   LOGI(console::LOG_TAG, console::LOG_FMT, "admin");   // never the line or its output
   JsonDocument d(jsonAlloc());
   d["ok"] = true;

@@ -1365,6 +1365,14 @@
     }
   }
 
+  // (PROTOCOL.md 11.12) the web console's state, from GET /api/system (no request of its own): ready, a serial
+  // prompt waiting for typed input, and why the last command did not run
+  function conStatus(c) {
+    if (!c || !c.state) return null;
+    const st = c.state === 'running' ? 'a command runs' : c.state === 'serial_prompt' ? 'ready (the serial console waits for typed input)' : 'ready';
+    return h('span', st, c.last_error ? h('div.dim.small', 'Last failure, ' + dur(c.last_error_ago_s) + ' ago: ' + c.last_error) : null);
+  }
+
   function consolePage(page) {
     setTitle('Console', badge('Admin only', 'plain'));
     page.classList.add('con-page');
@@ -1472,7 +1480,8 @@
     add(page, [h('div.grid.g3',
       h('div.card', h('h2', icon('chip'), 'Gateway', h('span.right', badge('v' + s.fw, 'plain'))), kv([['Model', s.model.toUpperCase() + ' rev ' + s.revision + ', ' + s.cores + ' core' + (s.cores > 1 ? 's' : '')],
         ['Flash', bytes(s.flash)], ['PSRAM', s.psram ? bytes(s.psram) : 'none'], ['Free heap', bytes(s.heap) + ' (min ' + bytes(s.heap_min) + ')'],
-        ['Up', dur(s.uptime)], ['Last reset', s.last_reset || ''], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)]]),
+        ['Up', dur(s.uptime)], ['Last reset', s.last_reset || ''], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)],
+        ['Console', conStatus(s.console)]]),
         h('div.card-foot', h('a', { href: '#/firmware' }, 'Firmware and updates \u203a'))),
       memCard(s.mem || {}),
       h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)),
@@ -2437,7 +2446,7 @@
         let r;
         try { r = await api('/m/' + ctx.id + '/discover', {}); } catch (e) { status.textContent = e.message; return; }
         draw(r);
-        while (r.running && !stopped && !$('#sheet').hidden) {
+        while (r.running && !stopped && !$('#sheet').hidden && list.isConnected) {
           await new Promise((res) => setTimeout(res, 1500));
           try { r = await api('/m/' + ctx.id + '/discover'); } catch (e) { break; }
           if (!stopped && (!r.running || !isBusy(list))) draw(r);   // not while the user reads / selects in the list
@@ -2563,6 +2572,7 @@
   function presencePage(page, ctx) {
     ctx.scanEl = h('div.scan-line.dim.small');
     add(page, [section('Tags', h('button', { onclick: () => tagSheet(ctx, null), title: 'Add tag' }, icon('plus'), h('span.hide-phone', 'Add tag')),
+      h('button', { onclick: () => phoneSheet(ctx), title: 'Add a phone' }, icon('phone'), h('span.hide-phone', 'Add a phone')),
       h('button.primary', { onclick: () => learnTags(ctx) }, icon('search'), 'Find nearby')), ctx.scanEl]);
     drawScanLine(ctx);
     page.appendChild(ctx.cards);
@@ -2573,9 +2583,10 @@
     clear(ctx.cards);
     if (!d.items.length) {
       ctx.cards.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon('presence'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No tags yet'),
-        h('div', 'A tag is an iBeacon (a beacon, or a phone running an iBeacon app) or a device with a fixed address: a key finder, a band. Find nearby lists them with their signal.'),
+        h('div', 'A tag is a phone (paired once with the gateway), an iBeacon, or a device with a fixed address: a key finder, a band. Find nearby lists them with their signal.'),
         h('div', { style: 'height:16px' }),
-        h('div.row', { style: 'justify-content:center' }, h('button.primary', { onclick: () => learnTags(ctx) }, icon('search'), 'Find nearby'),
+        h('div.row', { style: 'justify-content:center;flex-wrap:wrap' }, h('button.primary', { onclick: () => learnTags(ctx) }, icon('search'), 'Find nearby'),
+          h('button', { onclick: () => phoneSheet(ctx) }, icon('phone'), 'Add a phone'),
           h('button', { onclick: () => tagSheet(ctx, null) }, icon('plus'), 'Add tag'))));
       return;
     }
@@ -2591,10 +2602,13 @@
   function tagCard(ctx, it) {
     const st = ctx.d.states[it.entity] || {}, a = st.attrs || {};
     const here = st.value === true || it.here === true;
-    const who = it.kind === 'mac' ? h('span.mono', it.mac) : h('span', 'iBeacon ', h('span.mono', String(it.uuid || '').slice(0, 8) + '…'),
-      ' · ' + (it.major < 0 ? 'any' : it.major) + ' / ' + (it.minor < 0 ? 'any' : it.minor));
+    const phone = it.kind === 'irk';
+    const who = it.kind === 'mac' ? h('span.mono', it.mac)
+      : phone ? h('span', { title: 'Recognised by its identity key behind every new address. The key is never shown again.' }, 'Phone · key ', h('span.mono', it.irk || '••'))
+        : h('span', 'iBeacon ', h('span.mono', String(it.uuid || '').slice(0, 8) + '…'),
+          ' · ' + (it.major < 0 ? 'any' : it.major) + ' / ' + (it.minor < 0 ? 'any' : it.minor));
     return h('div.card.ent.tag-card' + (here ? '.here' : ''),
-      h('div.ent-head', h('div.ent-icon.' + (here ? 'on' : 'none'), icon('presence')),
+      h('div.ent-head', h('div.ent-icon.' + (here ? 'on' : 'none'), icon(phone ? 'phone' : 'presence')),
         h('div', { style: 'min-width:0' }, h('div.ent-name', it.name), h('div.ent-sub', who)),
         h('div.spacer'), here ? badge('Here', 'ok') : badge('Away', 'plain')),
       signalMeter(it.rssi, it.threshold),
@@ -2608,23 +2622,107 @@
   function tagSheet(ctx, it, pre) {
     const editing = !!it;
     const v = editing ? Object.assign({}, it) : Object.assign({ kind: 'ibeacon', threshold: -85, away: 120, major: -1, minor: -1 }, pre || {});
-    formSheet(editing ? 'Edit ' + it.name : 'Add a tag', editing ? null : 'A phone is followed by an iBeacon app on it (its own address changes every few minutes); a tag or band by its fixed MAC address.',
-      ctx.col.fields, v, editing, async (data) => {
+    formSheet(editing ? 'Edit ' + it.name : v.kind === 'irk' ? 'Add a phone by its key' : 'Add a tag', editing ? null : v.kind === 'irk'
+      ? 'The phone\'s identity key (IRK) recognises it behind every new address. Easier: Add a phone pairs it once and takes the key itself.'
+      : 'A tag or band by its fixed MAC address, a beacon by its iBeacon UUID. For a phone, use Add a phone.',
+    ctx.col.fields, v, editing, async (data) => {
         await api('/m/' + ctx.id + '/items' + (editing ? '/' + encodeURIComponent(it.id) : ''), data);
         toast(editing ? 'Saved' : 'Added', 'ok');
         viewRefresh(ctx, true);
       }, (form) => {
         const kind = form.querySelector('[data-key="kind"]');
         const show = () => {
-          const mac = kind.value === 'mac';
-          for (const k of ['uuid', 'major', 'minor']) { const el = form.querySelector('[data-key="' + k + '"]'); if (el) el.closest('.field').hidden = mac; }
-          const m = form.querySelector('[data-key="mac"]');
-          if (m) m.closest('.field').hidden = !mac;
+          const k = kind.value;   // (phones) "irk": only the key
+          const vis = { uuid: k === 'ibeacon', major: k === 'ibeacon', minor: k === 'ibeacon', mac: k === 'mac', irk: k === 'irk' };
+          for (const f of Object.keys(vis)) { const el = form.querySelector('[data-key="' + f + '"]'); if (el) el.closest('.field').hidden = !vis[f]; }
+          const nm = form.querySelector('[data-key="name"]');
+          if (nm) nm.placeholder = k === 'irk' ? 'Anna\'s phone' : 'Anna\'s keys';
         };
         kind.addEventListener('change', show);
         show();
       });
   }
+  // (phones, PROTOCOL.md 11.13) "Add a phone": a phone's address changes every few minutes; paired once with the
+  // gateway (through the Bluetooth remote module) it hands over its identity key, and BLE presence recognises it
+  // behind every new address. Three steps, each with its state: the remote on, the pairing window, the paired phones.
+  function phoneSheet(ctx) {
+    openSheet((p, close) => {
+      let alive = true, busy = false, r = null;
+      const forget = h('input.toggle', { type: 'checkbox', checked: true, 'aria-label': 'Forget it as a remote afterwards' });
+      const steps = h('ol.ph-steps');
+      const fine = h('label.ph-forget', forget, h('div', h('div', 'Then forget it as a remote'),
+        h('div.help', 'Recommended: the phone then never connects to the gateway as a keyboard. The key stays with the tag.')));
+      const byHand = h('button.ghost', { type: 'button', onclick: () => { stop(); tagSheet(ctx, null, { kind: 'irk' }); } }, icon('key'), 'Enter a key by hand');
+      add(p, [h('h2', 'Add a phone'),
+        h('p.lead', 'Phones change their Bluetooth address every few minutes. Paired once with the gateway, a phone hands over its identity key, '
+          + 'and the gateway recognises it behind every new address. No app needed on the phone.'),
+        steps,
+        h('div.actions.ph-actions', byHand, h('div.grow'), h('button.primary', { type: 'button', onclick: () => stop() }, 'Done'))]);
+      const stop = () => { alive = false; close(); viewRefresh(ctx, true); };
+      const step = (n, state, title, ...body) => h('li.ph-step.' + state,
+        h('span.ph-n', state === 'done' ? icon('check') : String(n)), h('div.ph-body', h('div.ph-t', title), body));
+      const draw = () => {
+        if (!r) return;
+        const rm = r.remote || {}, phones = r.phones || [];
+        const usable = phones.filter((x) => x.has_key && !x.tag);
+        clear(steps);
+        if (!rm.available) {
+          add(steps, step(1, 'warn', 'Not in this firmware',
+            h('div.help', 'This firmware was built without the Bluetooth remote, so a phone cannot pair with the gateway. '
+              + 'Enter the phone\'s identity key by hand instead.')));
+          fine.hidden = true;
+          return;
+        }
+        add(steps, step(1, rm.on ? 'done' : 'now', rm.on ? 'Bluetooth remote is on' : 'Switch on the Bluetooth remote',
+          rm.on ? h('div.help', 'The phone pairs with the gateway through it.')
+            : [h('div.help', 'The phone pairs with the gateway through the Bluetooth remote module. Switch it on, then come back here.'),
+              h('div.ph-do', h('a.btn', { href: '#/m/blehid', onclick: () => { alive = false; close(); } }, icon('remote'), 'Open Bluetooth remote'))]));
+        const pairing = rm.pairing > 0;
+        const paired = phones.some((x) => x.has_key);
+        add(steps, step(2, !rm.on ? 'later' : paired && !pairing ? 'done' : 'now', 'Pair the phone',
+          h('div.help', 'Open pairing, then on the phone: ', h('b', 'Settings → Bluetooth'), ', tap ', h('b', '“' + (rm.name || 'ZIGMon Remote') + '”'),
+            ' and confirm. The phone may call it a keyboard: that is how the gateway pairs.'),
+          rm.on ? h('div.ph-do', pairing
+            ? h('span.ph-live', h('span.dot.ok'), 'Pairing is open · ' + span(rm.pairing) + ' left')
+            : h('button' + (paired ? '' : '.primary'), { type: 'button', disabled: !rm.ready, onclick: (e) => withBusy(e.currentTarget, async () => {
+              r = await api('/m/' + ctx.id + '/x/phone_pair', {});
+              draw();
+            }) }, icon('bt'), rm.ready ? 'Open pairing (2 min)' : 'Starting…')) : null));
+        const list = h('div.list.ph-list');
+        if (!phones.length) list.appendChild(h('div.item.ph-empty', h('span.dim', rm.on ? 'No phone paired yet. It appears here a moment after pairing.' : 'Nothing paired yet.')));
+        for (const x of phones) {
+          const right = x.tag ? badge('added: ' + x.tag_name, 'ok') : !x.has_key ? badge('no key', 'plain')
+            : h('button.small.primary', { type: 'button', onclick: (e) => withBusy(e.currentTarget, async () => {
+              const got = await api('/m/' + ctx.id + '/x/phone_add', { host: x.host, forget: forget.checked });
+              toast('Added: ' + (x.name || 'phone') + (got.forgot ? ' · forgotten as a remote' : ''), 'ok');
+              r = got;
+              draw();
+              viewRefresh(ctx, true);
+            }) }, icon('plus'), 'Use for presence');
+          list.appendChild(h('div.item.ph-row' + (x.has_key ? '' : '.dimmed'), btIcon(x.has_key ? 'phone' : 'unknown'),
+            h('div.bt-main', h('div.t', x.name || 'Unnamed device'),
+              h('div.s', x.tag ? 'Recognised as ' + x.tag_name : x.has_key ? (x.connected ? 'Connected now · ' : '') + 'Its identity key came with the pairing'
+                : 'Paired without an identity key: a TV or a streamer, not a phone')),
+            h('div.bt-side', right)));
+        }
+        add(steps, step(3, !usable.length && phones.some((x) => x.tag) ? 'done' : paired ? 'now' : 'later', 'Use it for presence',
+          h('div.help', 'Each phone becomes a tag: here or away, like any other.'), list, usable.length ? fine : null));
+      };
+      const poll = async () => {
+        while (alive && !$('#sheet').hidden && steps.isConnected) {
+          if (!busy && !isBusy(steps)) {
+            busy = true;
+            try { r = await api('/m/' + ctx.id + '/x/phones'); draw(); } catch (e) { if (!r) { clear(steps); steps.appendChild(h('li.ph-err', e.message)); } }
+            busy = false;
+          }
+          await new Promise((res) => setTimeout(res, 2000));
+        }
+      };
+      steps.appendChild(h('li.ph-err.dim', 'Asking the gateway…'));
+      poll();
+    });
+  }
+
   // (1.1.1) What a BLE device is (ble_ident.h): an icon per category, a chips line, the address explained.
   const BT_ICON = { phone: 'phone', computer: 'laptop', watch: 'watch', audio: 'headphones', keyboard: 'keyboard', mouse: 'mouse',
     input: 'remote', tag: 'tag', sensor: 'thermo', beacon: 'radio', tv: 'tv', light: 'bulb', health: 'heart', appliance: 'box' };
@@ -2632,7 +2730,7 @@
   const ADDR = {
     public: ['public address', 'The maker\'s fixed address: it stays.'],
     static: ['static address', 'A random address that stays (until the device is reset).'],
-    rpa: ['rotating address', 'A private address that changes about every 15 minutes (phones, watches, earbuds): it can\'t be followed as a tag.'],
+    rpa: ['rotating address', 'A private address that changes about every 15 minutes (phones, watches, earbuds). A phone is recognised by its key once paired: Add a phone.'],
     nrpa: ['non-resolvable', 'A throw-away random address: it changes all the time.'],
   };
   // skip: texts already shown in the title or elsewhere in the row
@@ -2697,17 +2795,22 @@
     return t && t !== 'iBeacon' && !/ device$/.test(t) && !/^Apple device/.test(t) ? t : '';
   }
   function learnTags(ctx) {
-    learnSheet(ctx, 'Find nearby', 'Listening for 20 s, strongest first, asking each device for its name. Hold the tag (or the phone with its iBeacon app) next to the gateway to see which one it is.',
+    learnSheet(ctx, 'Find nearby', 'Listening for 20 s, strongest first, asking each device for its name. Hold the tag next to the gateway to see which one it is. A phone is added with Add a phone.',
       (x) => {
         const rot = x.kind !== 'ibeacon' && (x.rotating || x.addr === 'nrpa');
         const pre = x.kind === 'mac' ? { kind: 'mac', mac: x.mac, name: btDefaultName(x) } : { kind: 'ibeacon', uuid: x.uuid, major: x.major, minor: x.minor, name: btDefaultName(x) };
         const zi = x.kind === 'ibeacon' ? null : zkInfo(x.zigmon, 'blepresence');   // (PROTOCOL.md 11.11)
+        // (phones) a phone on a rotating address: recognised once paired (Add a phone), not by this address
+        const phoneRow = rot && x.addr === 'rpa' && (x.category === 'phone' || x.category === 'watch');
         const right = x.known ? badge('added: ' + x.known_as, 'ok') : zi && zi.add === 'none' ? badge('gateway', 'info')
-          : zi ? zkAdd(zi, x.title || x.mac, () => tagSheet(ctx, null, pre)) : h('button.small' + (rot ? '' : '.primary'), { type: 'button', onclick: async () => {
-          if (rot && !await confirmSheet('Its address rotates', 'This device changes its address about every 15 minutes, so as a tag it would soon be "away" for good. '
-            + 'For a phone, run an iBeacon app on it (or use a key-finder tag) and add that instead. Add it anyway?', 'Add anyway')) return;
-          tagSheet(ctx, null, pre);
-        } }, icon('plus'), 'Add');
+          : zi ? zkAdd(zi, x.title || x.mac, () => tagSheet(ctx, null, pre))
+            : phoneRow ? h('button.small', { type: 'button', title: 'Its address changes every few minutes: pair it once and it is recognised behind every new one',
+              onclick: () => phoneSheet(ctx) }, icon('phone'), 'Add a phone')
+              : h('button.small' + (rot ? '' : '.primary'), { type: 'button', onclick: async () => {
+                if (rot && !await confirmSheet('Its address rotates', 'This device changes its address about every 15 minutes, so as a tag it would soon be "away" for good. '
+                  + 'For a phone, use Add a phone (paired once, it is recognised behind every new address). Add it anyway?', 'Add anyway')) return;
+                tagSheet(ctx, null, pre);
+              } }, icon('plus'), 'Add');
         const title = x.kind === 'ibeacon' ? (x.ble_name || 'iBeacon') : (x.title || 'Unknown device');
         const seen = x.rssi + ' dBm · ' + x.packets + ' packet' + (x.packets === 1 ? '' : 's');
         const sub = x.kind === 'ibeacon' ? [h('div.s', h('span.mono', x.uuid)), h('div.s', 'major ' + x.major + ' · minor ' + x.minor + ' · ' + seen)]
@@ -2720,7 +2823,7 @@
             x.info && x.kind !== 'ibeacon' ? h('div.s.vals', x.info) : null,
             zi && !x.known ? zkBlock(x.zigmon, zi) : null),
           h('div.bt-side', bars(x.rssi), right));
-      }, 'Nothing heard. A phone needs an iBeacon app that is advertising; many tags only send while they move.',
+      }, 'Nothing heard. Many tags only send while they move; a phone is added with Add a phone.',
       { filter: ['Hide unnamed and rotating', (x) => x.known || !!x.zigmon || x.kind === 'ibeacon' || (!x.rotating && x.addr !== 'nrpa' && !!(x.ble_name || x.what))] });
   }
 
@@ -5202,6 +5305,10 @@
     clear(ui.zList);
     const toZig = () => h('button', { disabled: !md.module_on || busy, onclick: () => efrModeSheet(ctx, 'zigmon') }, icon('radio'), 'Switch…');
     const list = h('div.list.fw-offer');
+    // (1.3.2) an offer that IS the built-in image (the same SHA-256, or the same version where one has none): one row with both
+    // sources, the built-in one's action - the local copy, nothing to download
+    const sameAsBuiltin = (x) => !!b.version && (x.sha256 && b.sha256 ? x.sha256.toLowerCase() === b.sha256.toLowerCase() : x.version === b.version);
+    const twin = offers.find(sameAsBuiltin);
     // built in: always at hand
     if (b.version) {
       const c = ours && rv ? vcmp(b.version, rv) : 1;
@@ -5212,10 +5319,12 @@
         btn = h('button' + (c > 0 || !ours ? '.primary' : ''), { disabled: !st.on || busy, onclick: (e) => efrInstallBuiltin(ctx, e.currentTarget) }, icon(c > 0 || !ours ? 'play' : 'refresh'),
           h('span', !ours ? 'Install ZIGMon radio' : c > 0 ? 'Install ' + b.version : c < 0 ? 'Downgrade to ' + b.version : 'Install again'));
       }
-      list.appendChild(efrImgRow({ 'data-src': 'builtin' }, 'ZIGMon radio ' + b.version, [rel, badge('Built in', 'plain')], b.size,
-        ['in this gateway firmware, always at hand · BLE receive and send, raw GFSK, energy scan, the spectrum'], b.sha256, btn));
+      list.appendChild(efrImgRow({ 'data-src': 'builtin' }, 'ZIGMon radio ' + b.version, [rel, badge('Built in', 'plain'), twin ? badge('From ZIGMon', 'plain') : null], b.size,
+        [twin && twin.notes ? h('div.fw-notes', twin.notes) : null,
+          'in this gateway firmware, always at hand · BLE receive and send, raw GFSK, energy scan, the spectrum' + (twin ? ' · ZIGMon offers the same image' : '')], b.sha256, btn));
     }
     for (const x of offers) {
+      if (x === twin || sameAsBuiltin(x)) continue;
       const c = !third && ours && rv ? vcmp(x.version, rv) : 1;
       const asked = rq && rq.version === x.version;
       let btn = null;
@@ -5552,7 +5661,10 @@
   const WS_CALL = { aps: 'aps', clients: 'clients', channels: 'channels', security: 'alerts' };
   const WS_SEC = { Open: 'crit', WEP: 'crit', WPA: 'warn', WPA2: 'plain', 'WPA2/WPA3': 'ok', WPA3: 'ok', OWE: 'info' };
   const WS_KIND = { deauth_flood: 'Deauthentication flood', disassoc_flood: 'Disassociation flood', beacon_flood: 'Beacon flood',
-    evil_twin: 'Evil twin', weak_twin: 'Twin with weaker security', new_ap: 'New access point', probe_flood: 'Probe flood', eapol: 'WPA handshake seen' };
+    evil_twin: 'Evil twin', weak_twin: 'Twin with weaker security', new_ap: 'New access point', probe_flood: 'Probe flood', eapol: 'WPA handshake seen',
+    // (PROTOCOL.md 18.6) shown once their switch is on (or they happened)
+    own_deauth: 'Attack on your network', spoofed_deauth: 'Spoofed deauthentication', jamming: 'Possible jamming', jamming_over: 'Jamming over' };
+  const WS_KIND_OF = { own_deauth: 'own', spoofed_deauth: 'own', jamming: 'jam', jamming_over: 'jam' };
   function wsPage(page, ctx) {
     const r = route();
     const t = WS_TABS.find((x) => x[0] === r.parts[2]);
@@ -5856,14 +5968,19 @@
     const items = new Map();
     const learn = h('div.help');
     const own = wsOwnBox();
-    const el = h('div.ws-stack', h('div.card.ws-card', h('h2', icon('shield'), 'Security monitor'), own.el, learn, sum),
+    const atk = wsAttacksCard(ctx);
+    const el = h('div.ws-stack', h('div.card.ws-card', h('h2', icon('shield'), 'Security monitor'), own.el, learn, sum), atk.el,
       h('div.card.ws-card', h('h2', icon('alert'), 'Alerts', h('span.right.dim.small', 'newest first')), list));
     return { el, update: (d, st) => {
       if (isBusy(el)) return;
       own.update(st.own);
+      atk.update(st);
       clear(sum);
-      const pk = d.per_kind || {};
-      for (const k of Object.keys(WS_KIND)) add(sum, h('div.ws-kind' + (pk[k] ? '.hit' : ''), h('b', String(pk[k] || 0)), h('span', WS_KIND[k])));
+      const pk = d.per_kind || {}, on = st.attacks || {};
+      for (const k of Object.keys(WS_KIND)) {
+        if (WS_KIND_OF[k] && !on[WS_KIND_OF[k]] && !pk[k]) continue;   // (18.6) off and never happened: not shown
+        add(sum, h('div.ws-kind' + (pk[k] ? (WS_KIND_OF[k] && k !== 'jamming_over' ? '.hit.crit' : '.hit') : ''), h('b', String(pk[k] || 0)), h('span', WS_KIND[k])));
+      }
       patch(learn, (st.learn_left ? 'Learning your access points for ' + dur(st.learn_left) + ' more: until then, the access points of your networks are trusted as they appear. ' : '') +
         (st.own && st.own.have && st.own.watch !== 'manual' ? 'Your networks: the gateway\'s own Wi-Fi and the SSIDs from ZIGMon (UniFi); an access point of yours is recognised by its BSSID and its security. '
           : 'Your networks: the SSIDs in Settings (default: the gateway\'s own Wi-Fi). ') + (d.sent !== undefined ? d.sent + ' alerts sent to ZIGMon' + (d.held_back ? ', ' + d.held_back + ' lost to the rate limit' : '') + '. ' : '') +
@@ -5879,7 +5996,7 @@
         if (!e) {
           const when = h('span.dim.small'), note = h('div.s.ws-cleared');
           e = { el: h('div.item.ws-alert.' + a.level, h('span.badge.' + (a.level === 'info' ? 'plain' : a.level), WS_KIND[a.kind] || a.kind),
-            h('div', { style: 'min-width:0;flex:1' }, h('div.t', a.text), h('div.s', [a.mac ? 'From ' + a.mac : '', a.target ? (a.target === 'FF:FF:FF:FF:FF:FF' ? 'to every station' : 'to ' + a.target) : '', 'channel ' + a.ch].filter(Boolean).join(' · ')), note), when), when, note };
+            h('div', { style: 'min-width:0;flex:1' }, h('div.t', a.text), h('div.s', [a.mac ? 'From ' + a.mac : '', a.target ? (a.target === 'FF:FF:FF:FF:FF:FF' ? 'to every station' : 'to ' + a.target) : '', a.channels && a.channels.length ? wsChRange(a.channels) : 'channel ' + a.ch].filter(Boolean).join(' · ')), note), when), when, note };
           items.set(a.seq, e);
         }
         patch(e.when, a.at ? fmtTime(a.at, true) : wsAgo(a.ago) + ' ago');
@@ -5891,6 +6008,85 @@
         at = e.el.nextSibling;
       }
       for (const [k, e] of items) if (!keep.has(k)) { e.el.remove(); items.delete(k); }
+    } };
+  }
+  // (PROTOCOL.md 18.6) Attacks and jamming: the two switches, the jamming detector's state and the 2.4 GHz channels it
+  // judges (bad / normal / still learning) - patched in place every tick
+  // (18.6) "channels 1-13" / "channels 1, 6, 11": a jamming alert's channels, runs folded
+  function wsChRange(cs) {
+    const runs = [];
+    for (const c of cs) { const r = runs[runs.length - 1]; if (r && c === r[1] + 1) r[1] = c; else runs.push([c, c]); }
+    return (cs.length > 1 ? 'channels ' : 'channel ') + runs.map((r) => r[0] === r[1] ? String(r[0]) : r[1] === r[0] + 1 ? r[0] + ', ' + r[1] : r[0] + '\u2013' + r[1]).join(', ');
+  }
+  function wsAttacksCard(ctx) {
+    const headline = h('div.ws-jam-t'), sub = h('div.dim.small.ws-jam-s');
+    const ownChip = h('span.badge'), ownSub = h('div.dim.small');
+    const jamChip = h('span.badge'), jamSub = h('div.dim.small');
+    const strip = h('div.ws-jam-strip', { role: 'img' });
+    const legend = h('div.ws-jam-legend.small.dim', h('span.k.bad', 'Affected'), h('span.k.ok', 'Normal'), h('span.k.learn', 'Learning'));
+    const warn = h('div');
+    const meter = h('div.ws-jam-meter', h('i'));
+    const go = h('button.small', { type: 'button', onclick: () => { history.replaceState(null, '', '#/m/wifisniff/settings'); ctx.ws.tab = 'settings'; wsShowTab(ctx); } }, icon('cog'), 'Open Settings');
+    const empty = h('div.empty', icon('shield'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'Both are off'),
+      h('div', 'Attacks on your network (deauthentication against your access points, spoofed frames) and possible jamming of the 2.4 GHz band. Switch them on in Settings.'),
+      h('div', { style: 'margin-top:14px' }, go));
+    const tiles = h('div.ws-atk-tiles',
+      h('div.ws-atk-tile', h('div.ws-atk-h', h('b', 'Attacks on your network'), ownChip), ownSub),
+      h('div.ws-atk-tile', h('div.ws-atk-h', h('b', 'Jamming detector'), jamChip), jamSub));
+    const body = h('div', tiles, warn, h('div.ws-jam', h('div.ws-jam-head', h('div', { style: 'min-width:0;flex:1' }, headline, sub)), meter, strip, legend));
+    const el = h('div.card.ws-card', h('h2', icon('wave'), 'Attacks and jamming'), empty, body);
+    let cells = [], max = 0;
+    return { el, update: (st) => {
+      const a = st.attacks || {};
+      const anyOn = !!(a.own || a.jam);
+      empty.hidden = anyOn || !st.active;
+      body.hidden = !anyOn;
+      el.hidden = !st.enabled;
+      if (!anyOn) return;
+      patch(ownChip, a.own ? (a.own_ready ? 'Watching' : 'Waiting') : 'Off');
+      ownChip.className = 'badge ' + (a.own ? (a.own_ready ? 'ok' : 'warn') : 'plain');
+      patch(ownSub, !a.own ? 'Off in Settings.' : a.own_ready ? 'Deauthentication against your access points from ' + ((ctx.d.settings || {}).own_deauth_threshold || 10) + ' frames in 10 s, and frames spoofed in their name.'
+        : 'Needs your network from ZIGMon (UniFi): ZIGMon sends it when "Tell the gateways’ Wi-Fi sniffers my UniFi network" is on.');
+      const bad = a.bad || [], jamming = !!a.jamming, learning = a.jam && a.listened && a.learned < Math.min(3, a.listened);
+      patch(jamChip, !a.jam ? 'Off' : jamming ? 'Jamming' : learning ? 'Learning' : bad.length ? 'Suspicious' : 'Normal');
+      jamChip.className = 'badge ' + (!a.jam ? 'plain' : jamming ? 'crit' : learning ? 'info' : bad.length ? 'warn' : 'ok');
+      patch(jamSub, !a.jam ? 'Off in Settings.' : 'Said after ' + (a.min_s || 30) + ' s across the band' + (a.efr ? '; the EFR32 spectrum is used too.' : '.'));
+      el.querySelector('.ws-jam').hidden = !a.jam;
+      if (!a.jam) { clear(warn); return; }
+      const why = { beacons: 'beacons lost', own: 'your access points unheard', noise: 'noise floor up', efr: 'the EFR32 sees the whole band raised' };
+      const ev = (a.why || []).map((w) => why[w] || w).join(', ');
+      const nch = st.max_channel || 13;
+      patch(headline, jamming ? (bad.length ? bad.length + ' of ' + nch + ' channels affected' : 'The whole band raised') : learning ? 'Learning what is normal' : bad.length ? 'Something on ' + bad.length + ' channel' + (bad.length > 1 ? 's' : '') : 'The 2.4 GHz band looks normal');
+      patch(sub, jamming ? 'For ' + dur(a.since || 0) + ' so far' + (ev ? ': ' + ev : '') + (a.rise ? ' (+' + a.rise + ' dB)' : '') + '.'
+        : learning ? 'Each channel needs about 20 s of listening first: ' + a.learned + ' of ' + a.listened + ' channels learned.'
+          : bad.length ? (a.suspect_s ? 'Suspicious for ' + a.suspect_s + ' s of the ' + (a.min_s || 30) + ' s before it is said.' : 'Not across the band: a microwave oven or one access point restarting looks like this.')
+            : 'Beacons and the noise floor as usual on ' + a.learned + ' channel' + (a.learned === 1 ? '' : 's') + '.');
+      const k = jamming ? 'crit' : '';
+      if (warn.dataset.k !== k) {
+        warn.dataset.k = k;
+        clear(warn);
+        if (jamming) add(warn, banner('crit', 'alert', h('b', 'Possible jamming on 2.4 GHz. '), 'Wi-Fi and Zigbee links nearby may drop. A jammer is illegal in most countries: look for a device that appeared recently, or note the time for the police.'));
+      }
+      const pct = jamming ? 100 : Math.min(100, Math.round(100 * (a.suspect_s || 0) / (a.min_s || 30)));
+      meter.hidden = jamming || !a.suspect_s;
+      meter.firstChild.style.width = pct + '%';
+      meter.title = 'Suspicious ' + (a.suspect_s || 0) + ' s of ' + (a.min_s || 30) + ' s';
+      const n = st.max_channel || 13;
+      if (n !== max) {
+        max = n;
+        clear(strip);
+        strip.style.setProperty('--n', String(n));
+        cells = [];
+        for (let c = 1; c <= n; c++) { const e = h('span.ws-jam-c', h('b', String(c))); cells.push(e); strip.appendChild(e); }
+      }
+      const known = new Set(a.learned_ch || []);
+      cells.forEach((e, i) => {
+        const c = i + 1, isBad = bad.indexOf(c) >= 0;
+        const cls = 'ws-jam-c ' + (isBad ? 'bad' : known.has(c) ? 'ok' : 'learn');
+        if (e.className !== cls) e.className = cls;
+        e.title = 'Channel ' + c + ': ' + (isBad ? 'beacons lost or noise raised' : known.has(c) ? 'normal' : 'still learning');
+      });
+      strip.setAttribute('aria-label', bad.length ? 'Channels affected: ' + bad.join(', ') : 'No channel affected');
     } };
   }
   function wsExportView(ctx) {
@@ -6857,7 +7053,77 @@
     // (the names of the entities arrive once: the rows are drawn again with them, the rest of the page stays)
     for (const r of rules) list.appendChild(liveSlot13(ctx, () => ({ key: liveKey13(ctx, 'localrules.' + r.id) + '|' + (ctx.ents ? ctx.ents.length : -1), el: ruleRow13(ctx, r, ctx.ents || [], on) })));
     ctx.cards.appendChild(list);
+    // (PROTOCOL.md 20) the fallback rules ZIGMon sent: read-only, apart from the user's own
+    const fb = st.from_zigmon;
+    if (fb) {
+      const box = h('div.fb20');
+      ctx.cards.appendChild(box);
+      const drawFb = () => { clear(box); add(box, fallbackView(fb, ctx.ents || [])); };
+      drawFb();
+      ctx.live13.push(drawFb);
+    }
     if (!ctx.ents) rulesLoad(ctx).then(() => { if (ctx.token === S.pageToken) for (const p of ctx.live13 || []) p(); });
+  }
+  // ---- (PROTOCOL.md 20) Fallback rules from ZIGMon: what ZIGMon translated for this gateway, read-only -----------------
+  const FB_PRESS = { press: 'single press', double_press: 'double press', triple_press: 'triple press', long_press: 'long press', hold_press: 'hold' };
+  const FB_OPS = { '>=': '≥', '<=': '≤', '==': '=', '!=': '≠', '>': '>', '<': '<' };
+  const fbSpan = (s) => (s % 3600 === 0 ? s / 3600 + ' h' : s % 60 === 0 ? s / 60 + ' min' : s + ' s');
+  // [when, then] in words: "Doorbell button: double press", "toggle Shelly plug 192.0.2.31"
+  function fallbackWords(r, ents) {
+    const nm = (id) => { const e = ents.find((x) => x.id === id); return e ? e.name : id || '?'; };
+    const src = ents.find((x) => x.id === r.src) || {};
+    const yesNo = r.on === 'cond' && !r.attr && r.op === '==' && (r.value === 0 || r.value === 1) && ['binary_sensor', 'switch', 'light'].includes(src.type);
+    const BIN = { door: ['opens', 'closes'], window: ['opens', 'closes'], garage_door: ['opens', 'closes'], opening: ['opens', 'closes'],
+      motion: ['sees motion', 'is clear'], occupancy: ['sees somebody', 'is clear'], moisture: ['gets wet', 'is dry'] };
+    const when = r.on === 'press'
+      ? nm(r.src) + ': ' + (r.press ? FB_PRESS[r.press] || r.press.replace(/_/g, ' ') : 'any press')
+      : yesNo ? nm(r.src) + ' ' + (BIN[src.device_class] || ['turns on', 'turns off'])[r.value === 1 ? 0 : 1]
+        : nm(r.src) + (r.attr ? ' ' + r.attr : '') + ' becomes ' + (FB_OPS[r.op] || r.op) + ' ' + r.value;
+    const t = r.target || {};
+    const what = t.shelly ? 'Shelly plug ' + t.shelly + (t.ch ? ' (switch ' + t.ch + ')' : '') : nm(t.entity);
+    return [when, (r.do === 'toggle' ? 'toggle ' : 'switch ' + r.do + ' ') + what];
+  }
+  function fallbackView(fb, ents) {
+    const rules = fb.rules || [];
+    const state = rules.length ? (fb.active ? badge('Running: ZIGMon is offline', 'warn') : badge('Standing by', 'ok')) : badge('None', 'plain');
+    const card = h('div.card.fb20-card', h('h2', icon('cloud'), h('span.fb20-h', 'Fallback rules from ZIGMon'), h('span.right', state)));
+    if (!rules.length) {
+      add(card, h('div.empty.fb20-empty', icon('cloud'), h('div.fb20-empty-t', 'None from ZIGMon'),
+        h('div', fb.paired ? 'Switch on “Fallback rules from ZIGMon” for this gateway in ZIGMon (its Fallback section). ZIGMon then sends the rules and buttons this gateway can run on its own, and keeps them up to date.'
+          : 'Pair this gateway with ZIGMon first: it sends them once “Fallback rules from ZIGMon” is on for it.')));
+      return [card];
+    }
+    add(card, h('div.help.fb20-help', 'Made by ZIGMon from its own rules and buttons - read-only here, change them in ZIGMon. They run only after ZIGMon has been unreachable for '
+      + fbSpan(fb.grace_s || 60) + ' and stop the moment it is back. Your own rules above are not touched.'));
+    if (fb.stored === false) add(card, banner('warn', 'warn', h('b', 'In memory only. '), 'The settings storage is full: after a restart they are gone until ZIGMon sends them again.'));
+    add(card, h('div.fb20-meta',
+      h('span', h('b', rules.length + ' of ' + (fb.max || 32)), ' rules'),
+      h('span', 'received ', h('b', fb.received_at ? fmtWhen13(fb.received_at) : 'since this start')),
+      h('span', 'ZIGMon away ', h('b', (fb.outages || 0) + '×'), ' since this start')));
+    const list = h('div.list.fb20-list');
+    for (const r of rules) {
+      const tags = [];
+      if (r.wait_s) tags.push(badge('waits ' + fbSpan(r.wait_s), 'info'));
+      if (r.cooldown_s) tags.push(badge('cooldown ' + fbSpan(r.cooldown_s), 'plain'));
+      if ((r.target || {}).shelly) tags.push(badge('over the LAN', 'plain'));
+      const w = fallbackWords(r, ents);
+      list.appendChild(h('div.item.fb20-item', h('span.fb20-ic', icon(r.on === 'press' ? 'bolt' : 'gauge')),
+        h('div.fb20-t', h('div.t', w[0]), h('div.s', h('span.fb20-then', '→ '), w[1])),
+        tags.length ? h('div.fb20-tags', tags) : null));
+    }
+    add(card, list);
+    const fired = fb.fired || [];
+    if (fired.length) {
+      add(card, h('div.fb20-log', h('div.fb20-log-h', 'Done while ZIGMon was away'),
+        fired.slice().reverse().map((f) => h('div.fb20-log-r', h('span', { class: 'dotc ' + (f.ok ? 'ok' : 'crit') }),
+          h('span.fb20-log-w', (f.at ? fmtWhen13(f.at) : 'before the clock was set')),
+          h('span.fb20-log-m', (() => {
+            const r = rules.find((x) => x.id === f.rule);
+            const w = r ? fallbackWords(r, ents) : [f.name, f.do + ' ' + f.target];
+            return w[0] + ' → ' + w[1] + (f.ok ? '' : ': ' + (f.msg || 'failed'));
+          })())))));
+    }
+    return [card];
   }
   // One rule's row: its switch and how often it fired follow the state of localrules.<id> (attrs count, fired_at).
   function ruleRow13(ctx, r0, ents, on) {

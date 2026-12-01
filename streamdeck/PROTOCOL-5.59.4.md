@@ -421,6 +421,38 @@ rounded up). Count down to it.
           "online": true, "battery": null, "at": null, "held": false}
 ```
 
+### 8a. Calling a timer off, the switch left on (5.63, for the plugin 1.3.6)
+
+`{"action": "timer", "cancel": true}` (no `minutes`) calls off a pending way back to off of the
+switch, as `off` does, but switches nothing: the switch stays as it is. Same capability, scope and
+hold as `timer`; the answer says `called off the timer of <name>` (or `found no timer running`).
+An older ZIGMon answers 400 (`minutes` is missing), so nothing happens there.
+
+### 8b. When a switch goes off by itself (5.63, for the plugin 1.3.6)
+
+Only while Settings - Stream Deck - **Show switch-off countdowns on keys** (`deck_countdowns`, off
+as it comes) is on, a socket or Zigbee switch that is on - and a scene, by what it switched on -
+carries, among its state's attrs, either
+
+- `off_due` (epoch s, rounded up), `off_total` (s: the whole countdown, so what is left is
+  `(off_due - now) / off_total`), `off_by` (`rule`: a sensor rule's "then wait" - or "must hold" -
+  running towards off; `timer`: an "on for N" of ZIGMon's, from a scene, a schedule, a button, a
+  rule or a deck; `device`: the socket's own auto-off, as its last status said it); the earliest
+  of several; or
+- `off_held: true` and `off_held_wait` (s): a rule that switches it off is armed but its
+  condition is not true yet (somebody is still there); it stays on at least that long after.
+
+A rule that would be held back when its moment comes (its cooldown, max per hour, clock window,
+people, on trial, the switch taken over by hand) gives nothing. None applies: the keys are absent.
+They are computed from what ZIGMon holds in memory when the state is made; a countdown starting,
+moving or ending is a change of state like any other (the long poll wakes). `off_at` is untouched
+(section 8): it stays the deck timer's own.
+
+```json
+"state": {"on": true, "value": 9.0, "value_text": "9 W",
+          "attrs": {"power": 9.0, "off_due": 1795875978, "off_total": 15, "off_by": "rule"}, ...}
+```
+
 ## 9. A room: `room:<id>`
 
 There is one item per room ZIGMon knows (Settings, Rooms), and the id is ZIGMon's room id.
@@ -572,3 +604,28 @@ it lasts, no notification goes out by any road, and the events still record ever
   it is when the device was last heard.
 - **Today's kWh** is null until the Energy summary has been made once after a start; ZIGMon makes
   it at startup.
+
+## Addendum: the house's own health (hello feature `house-status`)
+
+Additive: a plugin that does not know these sees three more items of kinds it does not know (and
+ignores them); nothing that was there changes. Shown in the extended catalogue only.
+
+| Item | Kind | Cap | State `attrs` |
+|---|---|---|---|
+| `security:alerts` | `alerts` | `status` | `level` ok/info/warn/crit, `severity` none/low/medium/high, `open`, `wifi`, `ids`, `latest` (scrubbed), `latest_at`, `link` (`#alerts/<id>` or `#approvals/blocked`), `muted_until` (epoch s or null) |
+| `house:energy` | `energy` | `energy` | `power` W, `kwh_today` (null until counted today), `cost_today` and `currency` (null without a price per kWh), `price_per_kwh`, `meters`; its history as `house:power`'s |
+| `status:gateways` | `gateways` | `gateways` | `level` ok/warn/crit, `ok_n`, `total`, `problems` (at most 6, "Name · reason", the worst first), `problem_levels` |
+
+- **Open security alerts**: the ESP32 Wi-Fi sniffers' alerts ZIGMon keeps (24 h) plus Suricata's 24 h count on the
+  server in front. Severity: evil_twin, weak_twin, deauth_flood, disassoc_flood and any `crit` high, a `warn` medium;
+  Suricata's priority 1/2/3 high/medium/low. A new sniffer alert is pushed to the waiting decks at once.
+- **`mute` / `unmute`** on `security:alerts` (`minutes` 15-240; the key sends 60) are under the capability
+  **`alerts_mute`** (`act`), always held. They set the house's hush (`quiet_until`): notifications are held back,
+  the alerts are still recorded.
+- **`energy`, `gateways`, `alerts_mute`** are capabilities that are a switch alone (`{"on": bool}`, as `status`),
+  off by default and for an installation saved before they existed; without `energy` / `gateways` the item is not in
+  the catalogue, the state or the wait at all.
+- The gateway rules: crit = offline, another certificate, the radio `no_answer`, the radio in its `bootloader` with
+  no install going on; warn = not reached yet, no answer for 300 s, 3 drops in an hour, a firmware or radio update
+  failed or rolled back, a radio update going on or waiting, `health.diag` heap_free below 20000, RSSI below -80 dBm.
+  Gateways switched off are not counted. Worked out at most every 5 s.

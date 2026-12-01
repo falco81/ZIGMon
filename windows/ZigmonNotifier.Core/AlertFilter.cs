@@ -21,6 +21,9 @@ public static class AlertFilter
     {
         // a test sent from the dashboard on purpose: always shown, whatever is watched, paused or muted
         if (e.Kind == SensorKinds.Test) return AlertDecision.Alert;
+        // (1.4.7) a standing alert of ZIGMon's: no sensor behind it to watch or mute - paused, it waits on the dashboard
+        if (e.Kind == SensorKinds.Alert)
+            return e.Alert is null ? AlertDecision.NotWatched : settings.IsPaused(now) ? AlertDecision.Paused : AlertDecision.Alert;
         var watched = settings.FindWatched(e.Device);
         if (watched is null) return AlertDecision.NotWatched;
         if (settings.IsPaused(now)) return AlertDecision.Paused;

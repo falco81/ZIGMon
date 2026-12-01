@@ -1,6 +1,7 @@
 """(EFR32) The efr32radio module in the web mock (esp32/tests/webmock.py): the SLZB-06Mg26U's EFR32 as a
 second radio. States: "efr32" (on, ZIGMon radio running, the spectrum on), "efr32-zigbee" (on, SMLIGHT's
-Zigbee firmware found: install offered), "efr32-flashing" (installing ZIGMon radio, 43 %); in the other
+Zigbee firmware found: install offered), "efr32-flashing" (installing ZIGMon radio, 43 %), "efr32-dupoffer" (as "efr32",
+and ZIGMon offers the very image built into the firmware - the same SHA-256 - besides a newer one); in the other
 SLZB states the module is off. The spectrum comes from test/mockefr32.py's sweeps. Made-up values only."""
 import os
 import random
@@ -11,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 import mockefr32  # noqa: E402
 import webmock_efr32modes  # noqa: E402  (radio modes) the coordinator, router and RCP states
 
-MODES = ('efr32', 'efr32-zigbee', 'efr32-flashing') + webmock_efr32modes.STATES
+MODES = ('efr32', 'efr32-zigbee', 'efr32-flashing', 'efr32-dupoffer') + webmock_efr32modes.STATES
 MOD = {'id': 'efr32radio', 'name': 'EFR32 radio', 'version': '1.0.0', 'icon': 'radio',
        'description': 'The board\'s EFR32 as a second 2.4 GHz radio (instead of Zigbee): BLE receive and send, Mi-Light/XN297 '
                       'for Light remotes, a spectrum view'}
@@ -23,7 +24,7 @@ class Efr:
         self.mode = mode
         self.on = mode in MODES
         self.rm = webmock_efr32modes.RadioMode(mode)
-        self.state = {'efr32': 'ready', 'efr32-zigbee': 'foreign', 'efr32-flashing': 'flashing'}.get(mode, self.rm.efr_state() or 'off')
+        self.state = {'efr32': 'ready', 'efr32-dupoffer': 'ready', 'efr32-zigbee': 'foreign', 'efr32-flashing': 'flashing'}.get(mode, self.rm.efr_state() or 'off')
         self.firmware = 'zigmon' if self.state == 'ready' else self.rm.firmware() if mode in webmock_efr32modes.STATES else 'ezsp' if self.on else 'unknown'
         if mode == 'efr32-switching':
             self.firmware = 'zigmon'
@@ -132,6 +133,10 @@ class Efr:
                            'sha256': 'ab' * 32}, {'version': '1.0.0', 'target': 'efr32mg26', 'board': 'slzb-06mg26u', 'size': 81924,
                                                   'sha256': '87b505bf5e63f392dd414ffc1447390a45438d3a3eaef62097b7dca9f0998efd'}],
                 'request': webmock_efr32modes.req_view(getattr(self, 'request', None)),
+                **({'offer': [{'version': '1.0.2', 'target': 'efr32mg26', 'board': 'slzb-06mg26u', 'size': 84400, 'notes': 'Faster BLE hopping',
+                               'sha256': 'ab' * 32},
+                              {'version': '1.0.1', 'target': 'efr32mg26', 'board': 'slzb-06mg26u', 'size': 84368,
+                               'sha256': 'FD0155D212CF539F6661743EC59A2215A2775E7748C1CD598E58D9E4F5E3BE27'}]} if self.mode == 'efr32-dupoffer' else {}),
                 'offer_images': self.rm.zig_images(), 'mode_request': webmock_efr32modes.req_view(self.rm.mode_request),   # (1.3.2)
                 'github': {**webmock_efr32modes.gh_source(), 'available': True,
                            'state': 'idle', 'busy': False, 'target': 'efr32mg26', 'board': 'slzb-06mg26u',

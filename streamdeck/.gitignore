@@ -3,3 +3,4 @@ out/
 *.sdPlugin/bin/
 *.sdPlugin/logs/
 *.sdPlugin/ui/pi.js
+*.sdPlugin/ui/pi-extras.js

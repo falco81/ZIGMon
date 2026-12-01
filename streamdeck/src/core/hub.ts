@@ -6,10 +6,12 @@ import { ApiError, CertError, NetError, type CertSeen, type Transport } from "./
 import { IDLE, pairStep, pairView, type PairEvent, type PairState } from "./pairing.js";
 import { cleanText, ProtocolError, type Caps, type Hello, type Item, type ItemState, type Room, type Series, type SmsBook } from "./protocol.js";
 import type { Protector } from "./secrets.js";
-import { ACTION_KINDS, newInstallId, normalizeGlobal, sizesOf, type GlobalSettings, type SizeDefaults } from "./settings.js";
+import { cleanPowerStyle, type PowerStyle } from "./power-format.js";
+import { ACTION_KINDS, cleanCountdownDefaults, newInstallId, normalizeGlobal, sizesOf, type GlobalSettings, type SizeDefaults } from "./settings.js";
 import { pinFor, withPin } from "./tls.js";
 import { checkPackage, embeddedKeys, packageFileName, UpdateError, verifyOffer, type ReleaseKey } from "./update.js";
 import { isNewer, PLUGIN_VERSION } from "./version.js";
+import { dashboardUrl } from "./house-status.js";
 
 export type Phase =
   | "setup" // no address yet
@@ -50,6 +52,8 @@ export interface HubDeps {
   log?: (msg: string) => void;
   /** Opens a downloaded .streamDeckPlugin (Stream Deck installs it). */
   open?: (path: string) => Promise<void>;
+  /** Opens a page of the ZIGMon dashboard in the browser (Security alerts' press). */
+  openUrl?: (url: string) => void;
   tempDir?: () => string;
   keys?: ReleaseKey[];
   now?: () => number;
@@ -63,7 +67,9 @@ export type CommandResult =
   | { ok: true; said: string; state: ItemState | null }
   | {
     ok: false;
-    why: "hold" | "deck" | "denied" | "off" | "revoked" | "invalid" | "rate" | "net" | "offline" | "noapp" | "notallowed" | "badto" | "nothing";
+    why: "hold" | "deck" | "denied" | "off" | "revoked" | "invalid" | "rate" | "net" | "offline" | "noapp" | "notallowed" | "badto" | "nothing"
+      // (1.4) a lock's unlock was armed by this press: ZIGMon unlocks on the second one
+      | "again";
     message: string;
     /** (1.3) badto: the entries of `to` that named nothing (as sent back, cleaned). */
     bad?: string[];
@@ -252,6 +258,35 @@ export class Hub {
     return t && Object.prototype.hasOwnProperty.call(t, kind) ? { ...t[kind]! } : null;
   }
 
+  /** (1.3.6) Whether every key shows a switch's countdown frame and time, unless it sets its own (both on unless switched off). */
+  countdownDefaults(): { frame: boolean; text: boolean } {
+    const c = this.g.countdown;
+    return { frame: c?.frame !== false, text: c?.text !== false };
+  }
+
+  /** (1.3.6) How every key says watts unless it sets its own (power-format.ts); {} = the default. */
+  powerDefaults(): Partial<PowerStyle> {
+    return cleanPowerStyle(this.g.power);
+  }
+
+  /** (1.3.6) Keeps how every key says watts and redraws them. */
+  async setPowerDefaults(v: unknown): Promise<void> {
+    const c = cleanPowerStyle(v);
+    if (Object.keys(c).length) this.g.power = c as Record<string, string>;
+    else delete this.g.power;
+    this.redrawAll();
+    if (this.loaded) await this.persist();
+  }
+
+  /** (1.3.6) Keeps the countdown's defaults for every key and redraws them. */
+  async setCountdownDefaults(v: unknown): Promise<void> {
+    const c = cleanCountdownDefaults(v);
+    if (c) this.g.countdown = c;
+    else delete this.g.countdown;
+    this.redrawAll();
+    if (this.loaded) await this.persist();
+  }
+
   /** (1.3) Keeps new defaults for an action type (an empty set clears them) and redraws every key. */
   async setSizeDefaults(kind: string, sizes: Record<string, unknown>): Promise<void> {
     if (!(ACTION_KINDS as readonly string[]).includes(kind)) return;
@@ -428,6 +463,21 @@ export class Hub {
     if (this.seriesTimer) return;
     this.seriesTimer = setInterval(() => void this.refreshSeries(), 30_000);
     (this.seriesTimer as { unref?: () => void }).unref?.();
+  }
+
+  /**
+   * Opens a page of the dashboard this plugin is paired with - its address and a hash route ZIGMon gave
+   * ("#alerts/5f3a9c01"), nothing else - in the browser; false when there is no address or no browser.
+   */
+  openDashboard(link: string): boolean {
+    const url = this.address && this.d.openUrl ? dashboardUrl(this.address.base, link) : null;
+    if (!url) return false;
+    try {
+      this.d.openUrl!(url);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   item(id: string | undefined): Item | undefined {
@@ -801,6 +851,17 @@ export class Hub {
             this.redrawIds(new Set([cmd.id]));
           }
           return { ok: false, why: "hold", message: "Hold the key to confirm" };
+        }
+        // (1.4) the first of the two presses an unlock asks for: armed, nothing done yet
+        if (e.status === 409 && b.again === true) return { ok: false, why: "again", message: e.message };
+        // (1.4) only unlocking is not granted (the capability "unlock"): the lock itself still is
+        if (e.status === 403 && b.unlock_denied === true) {
+          const g = this.items.get(cmd.id)?.act?.[cmd.action];
+          if (g && g.allowed) {
+            g.allowed = false;
+            this.redrawIds(new Set([cmd.id]));
+          }
+          return { ok: false, why: "denied", message: e.message };
         }
         // (1.3) the SMS keys' and acknowledging's refusals, by their flags
         const rf = refusalOf(e.status, b, e.message);
