@@ -77,13 +77,13 @@ internal static class Sounds
     /// <summary>Why the user's own file could not be played last time (shown in the settings), or "".</summary>
     public static string FileProblem { get; private set; } = "";
 
-    /// <summary>Plays for an alert, as the settings say.</summary>
-    public static void Alarm(NotifierSettings s, string? sensorId, bool force = false)
+    /// <summary>Plays for an alert, as its plan says (1.5.0: its source's sound, length and volume).</summary>
+    public static void Alarm(AlertPlan plan)
     {
-        if (!force && (DateTime.UtcNow - _last).TotalMilliseconds < 1200) return; // several at once: one sound
+        if (plan.SoundId is not { } id) return;
+        if ((DateTime.UtcNow - _last).TotalMilliseconds < 1200) return; // several at once: one sound
         _last = DateTime.UtcNow;
-        var (id, file) = s.SoundFor(sensorId);
-        Play(id, file, s.Volume, s.SoundSeconds);
+        Play(id, plan.SoundFile, plan.Volume, plan.SoundSeconds);
     }
 
     /// <summary>Plays these choices (the settings window's Test).</summary>

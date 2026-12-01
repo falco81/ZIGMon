@@ -18,6 +18,8 @@ public partial class AlertWindow : Window, IStackCard
     private readonly AutoCloseClock _closeClock = new(DateTimeOffset.UtcNow);
     private int _count = 1;
     private bool _shown;
+    /// <summary>(1.5.0) Its source's "closes by itself after" (0 never).</summary>
+    private int _closeAfter;
 
     internal event Action? HeightSettled;
 
@@ -30,12 +32,13 @@ public partial class AlertWindow : Window, IStackCard
     /// <summary>The height to stack by: the real one once laid out.</summary>
     public double ExpectedHeight => ActualHeight > 0 ? ActualHeight : 156;
 
-    internal AlertWindow(AppController app, TriggerEvent e, bool test)
+    internal AlertWindow(AppController app, TriggerEvent e, bool test, int closeAfter)
     {
         InitializeComponent();
         Ui.ApplyIcon(this);
         _app = app;
         _test = test;
+        _closeAfter = closeAfter;
         _event = e;
         Fill();
 
@@ -54,9 +57,10 @@ public partial class AlertWindow : Window, IStackCard
         MouseLeave += (_, _) => _closeClock.Restart(DateTimeOffset.UtcNow);
     }
 
-    internal void Update(TriggerEvent e)
+    internal void Update(TriggerEvent e, int closeAfter)
     {
         _event = e;
+        _closeAfter = closeAfter;
         _count++;
         _closeClock.Restart(DateTimeOffset.UtcNow);
         Fill();
@@ -130,7 +134,8 @@ public partial class AlertWindow : Window, IStackCard
         else Meta.Text = string.IsNullOrEmpty(_event.Room) ? when : _event.Room + " · " + when;
 
         // Settings → Alerts → Pop-up window → "Close by itself after" (the same clock as the SMS cards')
-        if (_closeClock.ShouldClose(now, _app.Settings.AutoCloseSeconds, AutoCloseClock.AlertHold(IsMouseOver))) Dismiss();
+        // (1.5.0) or its sensor's / its kind's own
+        if (_closeClock.ShouldClose(now, _closeAfter, AutoCloseClock.AlertHold(IsMouseOver))) Dismiss();
     }
 
     // ---- showing, moving, leaving --------------------------------------------------------

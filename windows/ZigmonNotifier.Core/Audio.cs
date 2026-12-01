@@ -19,6 +19,8 @@ public static class AlarmSounds
     public const string DefaultId = "chime";
     /// <summary>The id that means "the user's own .wav file".</summary>
     public const string FileId = "file";
+    /// <summary>(1.5.0) A source's "no sound".</summary>
+    public const string NoneId = "none";
 
     public static readonly IReadOnlyList<AlarmSound> All = new[]
     {
@@ -288,6 +290,11 @@ public static class AlertChoices
     };
 
     public static string CloseAfterText(int s) => s == 0 ? "Never" : Seconds(s);
+
+    /// <summary>(1.5.0) A source's own volume: 5..100 in steps of 5.</summary>
+    public static readonly int[] Volumes = Enumerable.Range(1, 20).Select(i => i * 5).ToArray();
+
+    public static int SnapVolume(int v) => Math.Clamp((v + 2) / 5 * 5, 5, 100);
 
     private static string Seconds(int s) => s % 60 == 0 ? s / 60 + " min" : s + " s";
 

@@ -211,7 +211,7 @@
                         </Button>
                     </Grid>
                     <TextBlock Style="{StaticResource Hint}" Margin="2,-4,0,10"
-                               Text="How alerts sound and where they appear. Each sensor can have its own sound in Watched sensors." />
+                               Text="How alerts sound and where they appear: the defaults. Each sensor, and each kind of ZIGMon's alerts, can have its own card, sound, volume and times in Watched sensors → Options." TextWrapping="Wrap" />
 
                     <!-- only while paused: a status, not a second Pause (pausing is the tray menu's quick action) -->
                     <Border x:Name="PausedBar" Margin="0,0,0,12" CornerRadius="10" Padding="12,8" BorderThickness="1"

@@ -17,6 +17,8 @@ public partial class SensorsWindow : Window
     private readonly Dictionary<string, SensorRow> _byId = new(StringComparer.Ordinal);
     private readonly ICollectionView _view;
     private string _filter = "";
+    /// <summary>(1.5.0) The kinds of ZIGMon's alerts, each with its options.</summary>
+    private readonly List<SourceRow> _sources;
 
     internal SensorsWindow(AppController app)
     {
@@ -27,6 +29,8 @@ public partial class SensorsWindow : Window
         _view = CollectionViewSource.GetDefaultView(_rows);
         _view.Filter = o => _filter.Length == 0 || o is SensorRow r && _filter.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(r.Search.Contains);
         List.ItemsSource = _view;
+        _sources = AlertSources.All.Select(s => new SourceRow(app, s)).ToList();
+        SourceList.ItemsSource = _sources;
 
         SourceInitialized += (_, _) => Native.DarkTitleBar(this);
         _app.SensorsChanged += Rebuild;
@@ -88,6 +92,9 @@ public partial class SensorsWindow : Window
 
     private void UpdateTexts()
     {
+        SourcesLede.Text = _app.Overview is null && _app.Settings.HasConnection
+            ? "This key does not get ZIGMon's standing alerts yet: an administrator grants it the tray overview in ZIGMon. What you set here is kept for then."
+            : "How ZIGMon's standing alerts behave on this computer: each kind on or off, with its own card, sound, volume and times.";
         int watched = _app.Settings.Watched.Count;
         int total = _app.Sensors.Count;
         Summary.Text = total > 0
@@ -161,7 +168,30 @@ public partial class SensorsWindow : Window
 
     private void OnPlaySound(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: SensorRow r }) r.PlaySound();
+        if (sender is FrameworkElement { DataContext: AlertStyleModel m }) m.PlaySound();
+    }
+
+    /// <summary>(1.5.0) "Try it": a test card as the options make it.</summary>
+    private void OnTry(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: AlertStyleModel m } b && !m.Try())
+            b.ToolTip = "Set to no card and no sound: nothing to try";
+    }
+
+    private void OnReset(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: AlertStyleModel m }) m.Reset();
+    }
+
+    /// <summary>(1.5.0) Sensors, or the kinds of ZIGMon's alerts.</summary>
+    private void OnTab(object sender, RoutedEventArgs e)
+    {
+        if (SourcesPane is null) return;   // while the window is built
+        bool sources = SourcesTab.IsChecked == true;
+        SensorsPane.Visibility = SearchRow.Visibility = sources ? Visibility.Collapsed : Visibility.Visible;
+        SourcesPane.Visibility = SourcesLede.Visibility = sources ? Visibility.Visible : Visibility.Collapsed;
+        if (sources) foreach (var s in _sources) s.Refresh();
+        UpdateTexts();
     }
 
     private void OnSetUp(object sender, RoutedEventArgs e) => _app.ShowConnection();

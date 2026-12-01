@@ -16,16 +16,16 @@ public interface ISecretProtector
     byte[] Unprotect(byte[] protectedData);
 }
 
-public sealed class WatchedSensor
+/// <summary>A sensor this computer alerts on; (1.5.0) with its own style (<see cref="AlertStyle"/>: card, sound, length,
+/// volume, closing, focus, times) - its SoundId and SoundFile are 1.2.0's, kept where they were in settings.json.</summary>
+public sealed class WatchedSensor : AlertStyle
 {
     public string Id { get; set; } = "";
     /// <summary>The name last seen, so a sensor the key no longer offers can still be named.</summary>
     public string Name { get; set; } = "";
     public bool AlsoWhenClears { get; set; }
-    /// <summary>This sensor's own sound (an <see cref="AlarmSounds"/> id or "file"); null = the default one.</summary>
-    public string? SoundId { get; set; }
-    /// <summary>This sensor's own .wav file, when SoundId is "file".</summary>
-    public string? SoundFile { get; set; }
+    /// <summary>(1.5.0) When it clears: the card without its sound.</summary>
+    public bool ClearsSilent { get; set; }
 }
 
 public sealed class PinSetting
@@ -48,6 +48,9 @@ public sealed class NotifierSettings
     public PinSetting? Pin { get; set; }
     public string? House { get; set; }
     public List<WatchedSensor> Watched { get; set; } = new();
+    /// <summary>(1.5.0) How each kind of ZIGMon's standing alerts behaves here (<see cref="AlertSources"/>); a kind not
+    /// listed alerts as before.</summary>
+    public List<AlertSourceRule> Sources { get; set; } = new();
     /// <summary>sensor id → muted until.</summary>
     public Dictionary<string, DateTimeOffset> Mutes { get; set; } = new(StringComparer.Ordinal);
     public DateTimeOffset? PausedUntil { get; set; }
@@ -117,6 +120,17 @@ public sealed class NotifierSettings
 
     public WatchedSensor? FindWatched(string id) => Watched.FirstOrDefault(w => w.Id == id);
 
+    /// <summary>(1.5.0) A kind of ZIGMon's alerts, as set here; null: as before (on, the defaults).</summary>
+    public AlertSourceRule? FindSource(string id) => Sources.FirstOrDefault(r => r.Id == id);
+
+    /// <summary>(1.5.0) The kind's rule, made when first changed.</summary>
+    public AlertSourceRule Source(string id)
+    {
+        var r = FindSource(id);
+        if (r is null) { r = new AlertSourceRule { Id = id }; Sources.Add(r); }
+        return r;
+    }
+
     public bool IsPaused(DateTimeOffset now) => PausedUntilResumed || PausedUntil is { } u && u > now;
 
     public bool IsMuted(string id, DateTimeOffset now) => Mutes.TryGetValue(id, out var until) && until > now;
@@ -137,6 +151,10 @@ public sealed class NotifierSettings
             .Where(w => w.Id.Length > 0 && seen.Add(w.Id))
             .Take(ProtocolParser.MaxSensors)
             .ToList();
+
+        var kinds = new HashSet<string>(StringComparer.Ordinal);
+        Sources = (Sources ?? new()).Where(r => r is not null && AlertSources.Find(r.Id) is not null && kinds.Add(r.Id))
+            .Select(r => { r.CleanStyle(); return r; }).ToList();
 
         var mutes = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         foreach (var (id, until) in Mutes ?? new())
@@ -166,21 +184,24 @@ public sealed class NotifierSettings
 
     private static WatchedSensor CleanWatched(WatchedSensor w)
     {
-        string? file = CleanSoundFile(w.SoundFile);
-        string? sound = w.SoundId == AlarmSounds.FileId ? (file is null ? null : AlarmSounds.FileId)
-            : AlarmSounds.IsKnown(w.SoundId) ? w.SoundId : null;
-        return new WatchedSensor
+        var c = new WatchedSensor
         {
             Id = SafeText.Identifier(w.Id), Name = SafeText.Clean(w.Name, ProtocolParser.NameMax),
-            AlsoWhenClears = w.AlsoWhenClears, SoundId = sound, SoundFile = sound == AlarmSounds.FileId ? file : null,
+            AlsoWhenClears = w.AlsoWhenClears, ClearsSilent = w.AlsoWhenClears && w.ClearsSilent,
         };
+        c.CopyStyle(w);
+        c.CleanStyle();
+        return c;
     }
 
-    /// <summary>The sound for an alert of this sensor: its own when it has one, else the default (id, file).</summary>
-    public (string Id, string? File) SoundFor(string? sensorId)
+    /// <summary>The sound for an alert of this sensor: its own when it has one, else the default (id, file); (1.5.0)
+    /// its "none" is the default one here (the sound to try out).</summary>
+    public (string Id, string? File) SoundFor(string? sensorId) => SoundOf(sensorId is null ? null : FindWatched(sensorId));
+
+    /// <summary>(1.5.0) The sound of a style (a sensor's or a kind's), "none" and unset alike giving the default.</summary>
+    public (string Id, string? File) SoundOf(AlertStyle? st)
     {
-        var w = sensorId is null ? null : FindWatched(sensorId);
-        if (w?.SoundId is { } own) return (own, own == AlarmSounds.FileId ? w.SoundFile : null);
+        if (st?.SoundId is { } own && own != AlarmSounds.NoneId) return (own, own == AlarmSounds.FileId ? st.SoundFile : null);
         return (SoundId, SoundId == AlarmSounds.FileId ? SoundFile : null);
     }
 

@@ -76,6 +76,26 @@ aktuální, červená chyba) a slovy pod řádkem.
    klidu (dveře zavřeny, sucho, bez pohybu) nebo na to, že podmínka už neplatí.
    Každé sledované čidlo může mít **vlastní zvuk** (rozbalovací seznam pod ním,
    vedle tlačítko pro přehrání); „Default sound“ = zvuk ze Settings → Alerts.
+
+   **(1.5.0) Options** pod každým sledovaným čidlem rozbalí vše, co může mít
+   vlastní; vše začíná na „Default“ (= Settings → Alerts): **Card** (vypnuto:
+   žádné okénko, jen zvuk, jednou), **Sound** (výchozí, **No sound**, vestavěný,
+   vlastní .wav), **It plays** (jednou … do zavření), **Volume** (5–100 %),
+   **The card closes** (po 10 s … nebo zůstane), **Keyboard focus**, **It clears**
+   (nic / okénko se zvukem / okénko bez zvuku) a **Only on these days and hours**
+   (dny, od–do v čase tohoto počítače, i přes půlnoc; mimo ně nic, nebo okénko
+   bez zvuku). **Try it** ukáže zkušební okénko přesně podle nastavení, **Back to
+   the defaults** vše vrátí; modrá tečka u Options značí čidlo s vlastním
+   nastavením. Řádek pod čidlem říká, co jeho upozornění teď udělá.
+
+   Záložka **ZIGMon alerts** totéž pro trvalá upozornění ZIGMonu podle druhu:
+   zlé dvojče Wi-Fi, útoky na vaši Wi-Fi (deautentizace), rušení Wi-Fi, záplavy
+   a ostatní Wi-Fi, kritické zprávy vašich pravidel, ostatní bezpečnostní
+   upozornění. Každý druh lze na tomto počítači vypnout (bez okénka i zvuku –
+   v okně Alerts zůstane) nebo mu dát vlastní okénko, zvuk, hlasitost a časy.
+   Klíč tato upozornění dostává, když mu správce v ZIGMonu povolí přehled
+   v liště. Pozastavení upozornění a hlavní vypínač zvuku (Settings → Alerts)
+   mají vždy přednost.
 4. **Podmínky** (ZIGMon 5.58 a novější) se zakládají v ZIGMonu u klíče:
    Settings → Messages → Desktop app → klíč → **Conditions** → Add condition
    (libovolné zařízení a atribut; > ≥ < ≤ = ≠, mezi, mimo, obsahuje, zapnuto/
@@ -105,7 +125,7 @@ nahoře. Okno si pamatuje velikost a místo jako ostatní okna.
 | Automatické aktualizace, Check now, verze | nabídka, Settings | Settings → Start and updates (nabídka ukáže jen verzi připravenou k instalaci) |
 | Adresa a klíč | okno Connection (z nabídky, ze Settings) | okno Connection ze Settings → Connection; v nabídce je Connection… jen do nastavení a připojení |
 | Reset window positions | Settings | Settings → Windows |
-| U čidla: sledovat, vlastní zvuk, i při uklidnění | Watched sensors | Watched sensors (u jednotlivých čidel, ne celkové nastavení) |
+| U čidla: sledovat, vlastní zvuk, i při uklidnění | Watched sensors | Watched sensors (u jednotlivých čidel, ne celkové nastavení); od 1.5.0 i okénko, délka, hlasitost, zavírání, klávesnice, časy – a totéž pro druhy upozornění ZIGMonu (záložka ZIGMon alerts) |
 | Kontakty jako karty nebo seznam | Contacts | Contacts (zobrazení toho okna) |
 
 **Nabídka u ikony** (pravé tlačítko) má jen rychlé akce a stav: záhlaví (dům,

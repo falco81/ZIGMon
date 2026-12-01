@@ -3,12 +3,215 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:v="clr-namespace:ZigmonNotifier.Views"
         Title="Watched sensors &#x2013; ZIGMon Notifier"
-        Width="620" Height="700" MinWidth="500" MinHeight="420"
+        Width="680" Height="760" MinWidth="540" MinHeight="460"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource BgBrush}"
         FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextBrush}" FontSize="13.5"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
     <Window.Resources>
+        <!-- (1.5.0) a day of the week under "Only on these days and hours": a small chip -->
+        <Style x:Key="DayChip" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Margin" Value="0,0,5,0" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" CornerRadius="13" Width="44" Padding="0,4,0,5" BorderThickness="1"
+                                Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource InfoSoftBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoEdgeBrush}" />
+                                <Setter Property="Foreground" Value="{StaticResource InfoBrush}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- a label on the left of the options panel -->
+        <Style x:Key="OptLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,0,14,0" />
+        </Style>
+        <Style x:Key="OptDrop" TargetType="ComboBox" BasedOn="{StaticResource Drop}">
+            <Setter Property="Width" Value="250" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="MaxDropDownHeight" Value="340" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+        </Style>
+
+        <!-- the one line under a row: Options, and what its alerts do now -->
+        <DataTemplate x:Key="StyleLine" DataType="{x:Type v:AlertStyleModel}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <ToggleButton Grid.Column="0" IsChecked="{Binding IsExpanded, Mode=TwoWay}" Cursor="Hand" FocusVisualStyle="{x:Null}"
+                              ToolTip="Its card, sound, volume and times">
+                    <ToggleButton.Template>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Border x:Name="Bd" CornerRadius="8" Padding="9,4,10,5" BorderThickness="1"
+                                    Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource Glyph}" FontSize="10" Text="{Binding Chevron}" Margin="0,1,7,0"
+                                               Foreground="{StaticResource TextDimBrush}" />
+                                    <TextBlock x:Name="Words" Text="Options" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextDimBrush}" />
+                                    <Ellipse Width="6" Height="6" Margin="7,1,0,0" Fill="{StaticResource InfoBrush}" VerticalAlignment="Center"
+                                             Visibility="{Binding CustomVisibility}" ToolTip="Set apart from the defaults" />
+                                </StackPanel>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                                    <Setter TargetName="Words" Property="Foreground" Value="{StaticResource TextBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource InfoSoftBrush}" />
+                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InfoEdgeBrush}" />
+                                    <Setter TargetName="Words" Property="Foreground" Value="{StaticResource InfoBrush}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </ToggleButton.Template>
+                </ToggleButton>
+                <TextBlock Grid.Column="1" Text="{Binding Summary}" ToolTip="{Binding Summary}" FontSize="12" Margin="10,0,0,0"
+                           Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            </Grid>
+        </DataTemplate>
+
+        <!-- (1.5.0) the options of one source: a sensor or a kind of ZIGMon's alerts -->
+        <DataTemplate x:Key="StylePanel" DataType="{x:Type v:AlertStyleModel}">
+            <Border Visibility="{Binding PanelVisibility}" Margin="0,10,0,2" Padding="16,14,16,12" CornerRadius="10" BorderThickness="1"
+                    Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="128" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Style="{StaticResource OptLabel}" Text="Card" />
+                        <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,10">
+                            <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding CardOn, Mode=TwoWay}" VerticalAlignment="Center"
+                                      ToolTip="Off: no card on screen - the sound alone, once" />
+                            <TextBlock Text="A card on screen for each alert" FontSize="12.5" Margin="10,0,0,0" VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextDimBrush}" />
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="1" Style="{StaticResource OptLabel}" Text="Sound" />
+                        <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,8">
+                            <ComboBox Style="{StaticResource OptDrop}" ItemsSource="{Binding Sounds}" SelectedItem="{Binding SelectedSound, Mode=TwoWay}"
+                                      ToolTip="The sound its alerts make" />
+                            <Button Style="{StaticResource IconButton}" Click="OnPlaySound" ToolTip="Hear it" Margin="6,0,0,0">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE768;" />
+                            </Button>
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="2" Style="{StaticResource OptLabel}" Text="It plays" />
+                        <ComboBox Grid.Row="2" Grid.Column="1" Style="{StaticResource OptDrop}" Margin="0,0,0,8" ItemsSource="{Binding Lengths}"
+                                  SelectedItem="{Binding SelectedLength, Mode=TwoWay}" IsEnabled="{Binding LengthEnabled}" ToolTip="{Binding LengthTip}" />
+
+                        <TextBlock Grid.Row="3" Style="{StaticResource OptLabel}" Text="Volume" />
+                        <ComboBox Grid.Row="3" Grid.Column="1" Style="{StaticResource OptDrop}" Margin="0,0,0,8" ItemsSource="{Binding Volumes}"
+                                  SelectedItem="{Binding SelectedVolume, Mode=TwoWay}" ToolTip="Of the Windows volume" />
+
+                        <TextBlock Grid.Row="4" Style="{StaticResource OptLabel}" Text="The card closes" />
+                        <ComboBox Grid.Row="4" Grid.Column="1" Style="{StaticResource OptDrop}" Margin="0,0,0,8" ItemsSource="{Binding Closes}"
+                                  SelectedItem="{Binding SelectedClose, Mode=TwoWay}" IsEnabled="{Binding CloseEnabled}" />
+
+                        <TextBlock Grid.Row="5" Style="{StaticResource OptLabel}" Text="Keyboard focus" />
+                        <ComboBox Grid.Row="5" Grid.Column="1" Style="{StaticResource OptDrop}" Margin="0,0,0,8" ItemsSource="{Binding Focuses}"
+                                  SelectedItem="{Binding SelectedFocus, Mode=TwoWay}" IsEnabled="{Binding CloseEnabled}"
+                                  ToolTip="Whether its card takes the keyboard from what you are typing in" />
+
+                        <TextBlock Grid.Row="6" Style="{StaticResource OptLabel}" Text="It clears" Visibility="{Binding ClearsVisibility}" />
+                        <ComboBox Grid.Row="6" Grid.Column="1" Style="{StaticResource OptDrop}" Margin="0,0,0,8" ItemsSource="{Binding ClearsChoices}"
+                                  SelectedItem="{Binding SelectedClears, Mode=TwoWay}" Visibility="{Binding ClearsVisibility}"
+                                  ToolTip="When the sensor goes quiet again (a door closed, the motion over)" />
+                    </Grid>
+
+                    <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,4,0,10" />
+
+                    <CheckBox Style="{StaticResource Tick}" IsChecked="{Binding TimesOn, Mode=TwoWay}">
+                        <TextBlock Text="Only on these days and hours (this computer's time)" FontSize="12.5" />
+                    </CheckBox>
+                    <StackPanel Visibility="{Binding TimesVisibility}" Margin="0,10,0,0">
+                        <ItemsControl ItemsSource="{Binding Days}" Focusable="False">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type v:DayPick}">
+                                    <ToggleButton Style="{StaticResource DayChip}" Content="{Binding Name}" IsChecked="{Binding IsOn, Mode=TwoWay}" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <WrapPanel Margin="0,10,0,0">
+                            <TextBlock Style="{StaticResource OptLabel}" Text="From" Margin="0,0,8,0" />
+                            <ComboBox Style="{StaticResource OptDrop}" Width="92" ItemsSource="{Binding Clocks}" SelectedItem="{Binding SelectedFrom, Mode=TwoWay}" />
+                            <TextBlock Style="{StaticResource OptLabel}" Text="to" Margin="10,0,8,0" />
+                            <ComboBox Style="{StaticResource OptDrop}" Width="92" ItemsSource="{Binding Clocks}" SelectedItem="{Binding SelectedTo, Mode=TwoWay}" />
+                        </WrapPanel>
+                        <TextBlock Text="{Binding TimesNote}" FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <TextBlock Style="{StaticResource OptLabel}" Text="Outside them" Margin="0,0,10,0" />
+                            <ComboBox Style="{StaticResource OptDrop}" Width="210" ItemsSource="{Binding OutsideChoices}"
+                                      SelectedItem="{Binding SelectedOutside, Mode=TwoWay}" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <Border Margin="0,12,0,0" Padding="10,7" CornerRadius="8" BorderThickness="1" Visibility="{Binding SoundsOffVisibility}"
+                            Background="{StaticResource WarnSoftBrush}" BorderBrush="{StaticResource WarnEdgeBrush}">
+                        <TextBlock Text="Sounds are switched off in Settings → Alerts: no alert makes one until they are on again." FontSize="12"
+                                   Foreground="{StaticResource WarnBrush}" TextWrapping="Wrap" />
+                    </Border>
+
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <Button Style="{StaticResource GhostButton}" Click="OnTry" ToolTip="A test card, as these options make it (whatever the time)">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xEA8F;" Margin="0,1,8,0" />
+                                <TextBlock Text="Try it" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource GhostButton}" Click="OnReset" Margin="8,0,0,0" Visibility="{Binding CustomVisibility}"
+                                Content="Back to the defaults" ToolTip="Everything as in Settings → Alerts" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+
         <DataTemplate x:Key="RowTemplate" DataType="{x:Type v:SensorRow}">
             <Border Padding="14,11" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Background="Transparent">
                 <Grid>
@@ -19,6 +222,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
@@ -45,18 +249,44 @@
                     <CheckBox Grid.Row="0" Grid.Column="3" Style="{StaticResource Switch}" Margin="16,0,0,0" VerticalAlignment="Center"
                               IsChecked="{Binding IsWatched, Mode=TwoWay}" ToolTip="Alert me when this sensor triggers" />
 
-                    <WrapPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Margin="13,9,0,0" Visibility="{Binding WatchedVisibility}">
-                        <ComboBox Style="{StaticResource Drop}" Width="220" FontSize="12.5" MaxDropDownHeight="360"
-                                  ItemsSource="{Binding SoundOptions}" SelectedItem="{Binding SelectedSound, Mode=TwoWay}"
-                                  ToolTip="The sound this sensor's alerts make" Margin="0,0,6,0" />
-                        <Button Style="{StaticResource IconButton}" Click="OnPlaySound" ToolTip="Play this sound" Margin="0,0,14,0">
-                            <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE768;" />
-                        </Button>
-                        <CheckBox Style="{StaticResource Tick}" VerticalAlignment="Center" Visibility="{Binding ClearsVisibility}"
-                                  IsChecked="{Binding AlsoWhenClears, Mode=TwoWay}">
-                            <TextBlock Text="{Binding ClearsText}" FontSize="12.5" Foreground="{StaticResource TextDimBrush}" />
-                        </CheckBox>
-                    </WrapPanel>
+                    <ContentControl Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Margin="13,9,0,0" Focusable="False"
+                                    Visibility="{Binding WatchedVisibility}" Content="{Binding Style}" ContentTemplate="{StaticResource StyleLine}" />
+                    <ContentControl Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="3" Margin="13,0,0,0" Focusable="False"
+                                    Visibility="{Binding WatchedVisibility}" Content="{Binding Style}" ContentTemplate="{StaticResource StylePanel}" />
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+        <DataTemplate x:Key="SourceTemplate" DataType="{x:Type v:SourceRow}">
+            <Border Padding="14,12" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Background="Transparent">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Border Width="38" Height="38" CornerRadius="11" BorderThickness="1" VerticalAlignment="Center"
+                            Background="{StaticResource CritSoftBrush}" BorderBrush="{StaticResource CritEdgeBrush}">
+                        <TextBlock Style="{StaticResource Glyph}" FontSize="17" Text="&#xEA18;" Foreground="{StaticResource CritBrush}" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="13,0,10,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                   Foreground="{StaticResource TextBrush}" />
+                        <TextBlock Text="{Binding About}" FontSize="12.5" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,1,0,0" />
+                    </StackPanel>
+                    <CheckBox Grid.Column="2" Style="{StaticResource Switch}" Margin="16,0,0,0" VerticalAlignment="Center"
+                              IsChecked="{Binding IsOn, Mode=TwoWay}" ToolTip="Off: no card and no sound here (it still stands in the Alerts window)" />
+                    <ContentControl Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="13,9,0,0" Focusable="False"
+                                    Visibility="{Binding OnVisibility}" Content="{Binding Style}" ContentTemplate="{StaticResource StyleLine}" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="13,8,0,0" FontSize="12" Visibility="{Binding OffVisibility}"
+                               Foreground="{StaticResource TextMutedBrush}" Text="Off on this computer: no card, no sound. It still stands in the Alerts window." />
+                    <ContentControl Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="13,0,0,0" Focusable="False"
+                                    Visibility="{Binding OnVisibility}" Content="{Binding Style}" ContentTemplate="{StaticResource StylePanel}" />
                 </Grid>
             </Border>
         </DataTemplate>
@@ -64,6 +294,7 @@
 
     <Grid Margin="26,22,26,20">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -75,7 +306,13 @@
             <TextBlock x:Name="Summary" Style="{StaticResource Lede}" Margin="0,4,0,0" />
         </StackPanel>
 
-        <Grid Grid.Row="1" Margin="0,16,0,12">
+        <!-- (1.5.0) the sensors, or the kinds of ZIGMon's alerts -->
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,14,0,0">
+            <RadioButton x:Name="SensorsTab" Style="{StaticResource Choice}" GroupName="SensorsTabs" IsChecked="True" Checked="OnTab" Content="Sensors" />
+            <RadioButton x:Name="SourcesTab" Style="{StaticResource Choice}" GroupName="SensorsTabs" Checked="OnTab" Content="ZIGMon alerts" />
+        </StackPanel>
+
+        <Grid Grid.Row="2" x:Name="SearchRow" Margin="0,8,0,12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
@@ -92,8 +329,9 @@
             <Button Grid.Column="2" x:Name="NoneButton" Style="{StaticResource GhostButton}" Margin="8,0,0,0" Click="OnNone"
                     Content="None" ToolTip="Stop watching every sensor shown below" />
         </Grid>
+        <TextBlock Grid.Row="2" x:Name="SourcesLede" Style="{StaticResource Lede}" Margin="0,8,0,12" TextWrapping="Wrap" Visibility="Collapsed" />
 
-        <Border Grid.Row="2" CornerRadius="12" BorderThickness="1" Background="{StaticResource PanelBrush}"
+        <Border Grid.Row="3" x:Name="SensorsPane" CornerRadius="12" BorderThickness="1" Background="{StaticResource PanelBrush}"
                 BorderBrush="{StaticResource LineBrush}" Padding="0,2">
             <Grid>
                 <ListBox x:Name="List" ItemTemplate="{StaticResource RowTemplate}"
@@ -136,7 +374,14 @@
             </Grid>
         </Border>
 
-        <Grid Grid.Row="3" Margin="0,16,0,0">
+        <Border Grid.Row="3" x:Name="SourcesPane" CornerRadius="12" BorderThickness="1" Background="{StaticResource PanelBrush}"
+                BorderBrush="{StaticResource LineBrush}" Padding="0,2" Visibility="Collapsed">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <ItemsControl x:Name="SourceList" ItemTemplate="{StaticResource SourceTemplate}" Focusable="False" />
+            </ScrollViewer>
+        </Border>
+
+        <Grid Grid.Row="4" Margin="0,16,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
