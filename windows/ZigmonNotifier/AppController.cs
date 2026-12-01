@@ -67,7 +67,7 @@ internal sealed partial class AppController : IDisposable
         // (1.5.0) a VPN up or down, another network, back from sleep: the connection is made again at once, not left on
         // a network that went away (or stopped on the VPN's certificate) - a burst of changes is one try, 2 s after the last
         _netSettle = new DispatcherTimer(DispatcherPriority.Background, ui) { Interval = TimeSpan.FromSeconds(2) };
-        _netSettle.Tick += (_, _) => { _netSettle.Stop(); _service?.Nudge(); };
+        _netSettle.Tick += (_, _) => { _netSettle.Stop(); _client?.ResetConnections(); _service?.Nudge(); };
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnNetworkChanged;
         System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailability;
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerMode;

@@ -363,6 +363,56 @@ public class TlsTests
         Assert.Equal(1, server.Served);
     }
 
+    /// <summary>(1.5.0) What Windows raises when the handshake breaks off before any certificate ("the remote party has closed
+    /// the transport stream", an AuthenticationException) is a network error - 1.4.9 said "no usable certificate" and stopped.
+    /// A certificate that was shown and refused stays a certificate error.</summary>
+    [Fact]
+    public void AnAuthenticationFailureWithoutACertificateIsTheNetwork()
+    {
+        using var c = ZigmonClient.Create(ServerAddress.Parse("https://zigmon.example.net"), K.Good, null);
+        var broke = new HttpRequestException("The SSL connection could not be established, see inner exception.",
+            new System.Security.Authentication.AuthenticationException("Authentication failed because the remote party has closed the transport stream."));
+        var e = c.Translate(broke, null, CertificateVerdict.Missing);
+        Assert.Equal(ZigmonErrorKind.Network, e.Kind);
+        Assert.Contains("broke off before the server showed its certificate", e.Message);
+        Assert.Equal(ZigmonErrorKind.Certificate, c.Translate(broke, null, CertificateVerdict.Untrusted).Kind);
+        Assert.Equal(ZigmonErrorKind.Certificate, c.Translate(broke, null, CertificateVerdict.PinMismatch).Kind);
+    }
+
+    /// <summary>(1.5.0) The handshake broken off before any certificate (a VPN took the route): a network error, tried again -
+    /// 1.4.9 called it "no usable certificate" and stopped for good.</summary>
+    [Fact]
+    public async Task AHandshakeBrokenOffIsANetworkErrorNotACertificate()
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        int port = ((IPEndPoint)l.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                using var s = await l.AcceptTcpClientAsync();
+                var buf = new byte[512];
+                try { int got = await s.GetStream().ReadAsync(buf); _ = got; } catch (IOException) { }   // the ClientHello, then gone
+                s.Client.LingerState = new LingerOption(true, 0);
+            }
+        });
+        try
+        {
+            using var c = ZigmonClient.Create(ServerAddress.Parse($"https://127.0.0.1:{port}"), K.Good, null);
+            var e = await Assert.ThrowsAsync<ZigmonException>(() => c.HelloAsync(default));
+            Assert.Equal(ZigmonErrorKind.Network, e.Kind);
+            Assert.DoesNotContain(FakeZigmon.GoodKey[4..], e.Message);
+            c.ResetConnections();   // a fresh pool asks again the same way
+            Assert.Equal(ZigmonErrorKind.Network, (await Assert.ThrowsAsync<ZigmonException>(() => c.HelloAsync(default))).Kind);
+        }
+        finally
+        {
+            l.Stop();
+            await server.WaitAsync(TimeSpan.FromSeconds(10)).ContinueWith(_ => { });
+        }
+    }
+
     [Fact]
     public async Task UnreachableIsANetworkError()
     {

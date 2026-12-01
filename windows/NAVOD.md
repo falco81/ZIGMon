@@ -580,6 +580,7 @@ v nabídce.
   opravdové změně je třeba v Connection znovu potvrdit Trust this certificate).
 * Od 1.5.0 se aplikace po ztrátě spojení (zapnutá a vypnutá VPN, jiná Wi-Fi,
   probuzení z uspání) připojí znovu sama: změnu sítě pozná od Windows a spojí se
-  hned, bez ukončování a spouštění.
+  hned, bez ukončování a spouštění. Platí to i pro VPN, která odvede veškerý
+  provoz do tunelu: nedostupný ZIGMon je obyčejný výpadek sítě a zkouší se znovu.
 * Žádná telemetrie, žádné logy. Aktualizace jen z vašeho ZIGMonu a jen
   podepsané klíčem vydání ZIGMonu.

@@ -37,7 +37,9 @@ public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposa
     /// <summary>The app's exe through the relay (which itself gives up at 30 s).</summary>
     public static readonly TimeSpan DownloadTimeout = TimeSpan.FromSeconds(120);
 
-    private readonly HttpClient _http;
+    private HttpClient _http;
+    /// <summary>(1.5.0) Makes the connection pool again (<see cref="ResetConnections"/>); null for a client given its handler.</summary>
+    private readonly Func<HttpMessageHandler>? _remake;
     private readonly NotifierKey _key;
     private readonly CertificateObserver _observer;
 
@@ -48,24 +50,38 @@ public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposa
     public CertificateVerdict LastCertificateVerdict => _observer.Last.Verdict;
 
     public ZigmonClient(ServerAddress address, NotifierKey key, HttpMessageHandler handler,
-        bool disposeHandler = true, CertificateObserver? observer = null)
+        bool disposeHandler = true, CertificateObserver? observer = null, Func<HttpMessageHandler>? remake = null)
     {
+        _remake = remake;
         Address = address ?? throw new ArgumentNullException(nameof(address));
         _key = key ?? throw new ArgumentNullException(nameof(key));
         _observer = observer ?? new CertificateObserver();
-        _http = new HttpClient(handler, disposeHandler)
-        {
-            // each request gets its own timeout below
-            Timeout = Timeout.InfiniteTimeSpan,
-            MaxResponseContentBufferSize = MaxResponseBytes,
-        };
+        _http = NewHttp(handler, disposeHandler);
+    }
+
+    private static HttpClient NewHttp(HttpMessageHandler handler, bool disposeHandler) => new(handler, disposeHandler)
+    {
+        // each request gets its own timeout below
+        Timeout = Timeout.InfiniteTimeSpan,
+        MaxResponseContentBufferSize = MaxResponseBytes,
+    };
+
+    /// <summary>(1.5.0) The network changed: the connections kept open (and the addresses they were made to) are dropped,
+    /// so the next request looks the server up and connects afresh instead of trying a way that went with the VPN. The
+    /// old pool is closed a minute later, when whatever still used it has finished.</summary>
+    public void ResetConnections()
+    {
+        if (_remake is null) return;
+        var old = Interlocked.Exchange(ref _http, NewHttp(_remake(), true));
+        _ = Task.Delay(TimeSpan.FromMinutes(1)).ContinueWith(_ => old.Dispose(), TaskScheduler.Default);
     }
 
     /// <summary>The real thing: system TLS validation, plus the pin when it belongs to this host.</summary>
     public static ZigmonClient Create(ServerAddress address, NotifierKey key, CertificatePin? pin)
     {
         var observer = new CertificateObserver();
-        return new ZigmonClient(address, key, HttpFactory.CreateHandler(address, pin, observer), true, observer);
+        return new ZigmonClient(address, key, HttpFactory.CreateHandler(address, pin, observer), true, observer,
+            () => HttpFactory.CreateHandler(address, pin, observer));
     }
 
     public async Task<HelloInfo> HelloAsync(CancellationToken cancellationToken)
@@ -218,7 +234,7 @@ public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposa
         HttpResponseMessage response;
         try
         {
-            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+            response = await Volatile.Read(ref _http).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -324,10 +340,21 @@ public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposa
     private ZigmonException Translate(HttpRequestException ex)
     {
         var (details, verdict) = _observer.Last;
+        return Translate(ex, details, verdict);
+    }
+
+    /// <summary>A failed request in words and a kind, by what the certificate check saw (a test calls it directly).</summary>
+    internal ZigmonException Translate(HttpRequestException ex, CertificateDetails? details, CertificateVerdict verdict)
+    {
         bool tls = false;
         for (Exception? e = ex; e is not null; e = e.InnerException)
             if (e is AuthenticationException) tls = true;
 
+        // (1.5.0) no certificate seen at all: the handshake broke off on the way (a VPN took the route, the network went) -
+        // a network failure, tried again as one; 1.4.9 took it for a rejected certificate and stopped for good
+        if (tls && verdict == CertificateVerdict.Missing)
+            return new ZigmonException(ZigmonErrorKind.Network,
+                "The secure connection to " + Address.Host + " broke off before the server showed its certificate (the network changed, or the way to ZIGMon is blocked).");
         if (tls && !CertificatePolicy.IsAccepted(verdict))
         {
             string words = verdict switch
@@ -367,7 +394,7 @@ public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposa
         return ms.ToArray();
     }
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose() => Volatile.Read(ref _http).Dispose();
 
     public override string ToString() => "ZigmonClient(" + Address.Base + ", " + _key + ")";
 }
