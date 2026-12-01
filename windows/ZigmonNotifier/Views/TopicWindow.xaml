@@ -1,0 +1,779 @@
+<Window x:Class="ZigmonNotifier.Views.TopicWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:v="clr-namespace:ZigmonNotifier.Views"
+        xmlns:c="clr-namespace:ZigmonNotifier.Core;assembly=ZigmonNotifier.Core"
+        Title="ZIGMon Notifier"
+        Width="940" Height="700" MinWidth="560" MinHeight="440"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource BgBrush}"
+        FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextBrush}" FontSize="13.5"
+        UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
+    <!-- (1.4.7) a topic window, opened from a Stream Deck key (or pressed again to close): the header, four figures, and the
+         topic's own overview below. Laid out as windows/... mock (scratchpad app-windows) - the dashboard's dark theme,
+         12 px corners, the stroke icons; every chart is drawn by TopicVisuals.cs. -->
+    <Window.Resources>
+        <v:ToneBrushConverter x:Key="Tone" />
+        <v:IconGeometryConverter x:Key="Geo" />
+        <v:ShownConverter x:Key="Shown" />
+        <v:OpeningIconConverter x:Key="OpeningIcon" />
+
+        <Style x:Key="TCard" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource PanelBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="12" />
+        </Style>
+        <Style x:Key="CardHead" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="Meta" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="RowName" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style x:Key="RowSub" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Setter Property="Margin" Value="0,2,0,0" />
+        </Style>
+        <!-- a row of a list: a line above, a light wash under the mouse -->
+        <Style x:Key="Row" TargetType="Border">
+            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="0,1,0,0" />
+            <Setter Property="Padding" Value="16,10" />
+            <Setter Property="MinHeight" Value="52" />
+            <Setter Property="Background" Value="Transparent" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#0AFFFFFF" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="TChip" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource Panel2Brush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="8,1,8,2" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="SmallButton" TargetType="Button" BasedOn="{StaticResource GhostButton}">
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+        <Style x:Key="SmallPrimary" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+        <!-- a list without a list box: no selection, no focus rectangles, the rows as they are drawn -->
+        <Style x:Key="Rows" TargetType="ItemsControl">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="ItemsPanel">
+                <Setter.Value>
+                    <ItemsPanelTemplate>
+                        <VirtualizingStackPanel VirtualizationMode="Recycling" />
+                    </ItemsPanelTemplate>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ItemsControl">
+                        <ScrollViewer CanContentScroll="False" Focusable="False" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                      PanningMode="VerticalOnly">
+                            <ItemsPresenter />
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- one half of a two-way switch (Last hour | Today) -->
+        <Style x:Key="Segment" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" CornerRadius="6" Padding="11,3,11,4" Background="Transparent">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource Panel2Brush}" />
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- ===== the four figures ===== -->
+        <DataTemplate x:Key="StatTemplate" DataType="{x:Type c:TopicStat}">
+            <Border Style="{StaticResource TCard}" Padding="16,13" Margin="6,0">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse Width="7" Height="7" Fill="{Binding Tone, Converter={StaticResource Tone}}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding Label}" Margin="7,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextDimBrush}"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding Value}" Margin="0,4,0,0" FontSize="26" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                               Foreground="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=value}" />
+                    <TextBlock Text="{Binding Hint}" Margin="0,3,0,0" FontSize="12" Foreground="{StaticResource TextMutedBrush}"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Hint}" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+
+        <!-- ===== security ===== -->
+        <DataTemplate x:Key="AlertTemplate" DataType="{x:Type c:SecurityRow}">
+            <Border Style="{StaticResource Row}" Padding="16,12">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="3" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border CornerRadius="2" Background="{Binding Tone, Converter={StaticResource Tone}}" />
+                    <StackPanel Grid.Column="1" Margin="12,0,10,0">
+                        <TextBlock Text="{Binding Text}" FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap" LineHeight="19" />
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                            <Border Style="{StaticResource TChip}">
+                                <TextBlock Text="{Binding SourceWord}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextDimBrush}" />
+                            </Border>
+                            <TextBlock Text="{Binding When}" Style="{StaticResource Meta}" Margin="8,0,0,0" />
+                        </StackPanel>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+                        <Button Style="{StaticResource SmallButton}" Tag="{Binding Link}" Click="OnShowLink" ToolTip="This alert in ZIGMon, in the browser">
+                            <StackPanel Orientation="Horizontal">
+                                <Viewbox Width="12" Height="12" Margin="0,0,6,0"><Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Open}, Converter={StaticResource Geo}}" Stroke="{StaticResource TextDimBrush}" /></Viewbox>
+                                <TextBlock Text="Show" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource SmallPrimary}" Margin="6,0,0,0" Tag="{Binding Id}" Click="OnAck"
+                                Visibility="{Binding CanAck, Converter={StaticResource Shown}}" ToolTip="Seen: the alert stops standing, for everyone">
+                            <StackPanel Orientation="Horizontal">
+                                <Viewbox Width="12" Height="12" Margin="0,0,6,0"><Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Check}, Converter={StaticResource Geo}}" Stroke="{StaticResource InfoBrush}" /></Viewbox>
+                                <TextBlock Text="Acknowledge" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="EventTemplate" DataType="{x:Type c:EventRow}">
+            <Border Style="{StaticResource Row}" Padding="16,9" MinHeight="0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Ellipse Width="8" Height="8" Margin="0,6,0,0" VerticalAlignment="Top" Fill="{Binding Tone, Converter={StaticResource Tone}}" />
+                    <StackPanel Grid.Column="1" Margin="14,0,0,0">
+                        <TextBlock Text="{Binding Text}" FontSize="12.5" TextWrapping="Wrap" LineHeight="17" />
+                        <TextBlock Style="{StaticResource RowSub}">
+                            <Run Text="{Binding SourceWord, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding When, Mode=OneWay}" />
+                        </TextBlock>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="SourceTemplate" DataType="{x:Type c:SourceChip}">
+            <Grid Margin="0,10,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="100" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="32" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Word}" FontSize="12.5" Foreground="{StaticResource TextDimBrush}" VerticalAlignment="Center" />
+                <v:FractionBar Grid.Column="1" Height="6" Tone="{Binding Tone}" Fraction="{Binding Fraction}" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="2" Text="{Binding Count}" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" />
+            </Grid>
+        </DataTemplate>
+
+        <!-- ===== windows & doors ===== -->
+        <DataTemplate x:Key="OpeningTemplate" DataType="{x:Type c:OpeningRow}">
+            <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="14,9">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="30" Height="30" CornerRadius="9" BorderThickness="1" VerticalAlignment="Center"
+                            Background="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=soft}"
+                            BorderBrush="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=edge}">
+                        <Viewbox Width="16" Height="16">
+                            <Path Style="{StaticResource StrokeIcon}" Data="{Binding Kind, Converter={StaticResource OpeningIcon}}"
+                                  Stroke="{Binding Tone, Converter={StaticResource Tone}}" />
+                        </Viewbox>
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Hint}" Style="{StaticResource RowSub}" Foreground="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=sub}" />
+                    </StackPanel>
+                    <Border Grid.Column="2" CornerRadius="11" Padding="9,2,9,3" BorderThickness="1" VerticalAlignment="Center"
+                            Background="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=soft}"
+                            BorderBrush="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=edge}">
+                        <TextBlock Text="{Binding StateWord}" FontSize="12" FontWeight="SemiBold" Foreground="{Binding Tone, Converter={StaticResource Tone}}" />
+                    </Border>
+                </Grid>
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="RoomTemplate" DataType="{x:Type c:RoomGroup}">
+            <Border Style="{StaticResource TCard}" Margin="0,0,14,14" Width="{Binding DataContext.RoomWidth, RelativeSource={RelativeSource AncestorType=Window}}">
+                <StackPanel>
+                    <Grid Margin="14,11,14,9">
+                        <TextBlock Text="{Binding Room}" Style="{StaticResource CardHead}" TextTrimming="CharacterEllipsis" />
+                        <Border HorizontalAlignment="Right" CornerRadius="11" Padding="9,2,9,3" BorderThickness="1"
+                                Background="{StaticResource WarnSoftBrush}" BorderBrush="{StaticResource WarnEdgeBrush}"
+                                Visibility="{Binding Open, Converter={StaticResource Shown}}">
+                            <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource WarnBrush}">
+                                <Run Text="{Binding Open, Mode=OneWay}" /><Run Text=" open" />
+                            </TextBlock>
+                        </Border>
+                        <TextBlock HorizontalAlignment="Right" Text="all shut" Style="{StaticResource Meta}" Foreground="{StaticResource TextMutedBrush}"
+                                   Visibility="{Binding Open, Converter={StaticResource Shown}, ConverterParameter=invert}" />
+                    </Grid>
+                    <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource OpeningTemplate}" Focusable="False" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="ActivityTemplate" DataType="{x:Type c:ActivityRow}">
+            <Grid Margin="0,0,0,13">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="22" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Rectangle Width="2" Fill="{StaticResource LineBrush}" HorizontalAlignment="Left" Margin="7,0,0,-13" />
+                <Ellipse Width="8" Height="8" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="4,5,0,0"
+                         Stroke="{StaticResource PanelBrush}" StrokeThickness="0">
+                    <Ellipse.Style>
+                        <Style TargetType="Ellipse">
+                            <Setter Property="Fill" Value="{StaticResource OkBrush}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Open}" Value="True">
+                                    <Setter Property="Fill" Value="{StaticResource WarnBrush}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Ellipse.Style>
+                </Ellipse>
+                <StackPanel Grid.Column="1">
+                    <TextBlock FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Text" Value="{Binding Name, StringFormat='Closed · {0}'}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Open}" Value="True">
+                                        <Setter Property="Text" Value="{Binding Name, StringFormat='Opened · {0}'}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Style="{StaticResource RowSub}" Margin="0,1,0,0">
+                        <Run Text="{Binding Room, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding When, Mode=OneWay}" />
+                    </TextBlock>
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
+
+        <!-- ===== batteries ===== -->
+        <DataTemplate x:Key="BatteryTemplate" DataType="{x:Type c:BatteryRow}">
+            <Border Style="{StaticResource Row}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="2*" MaxWidth="230" />
+                        <ColumnDefinition Width="3*" />
+                        <ColumnDefinition Width="56" />
+                        <ColumnDefinition Width="170" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="34" Height="34" CornerRadius="10" BorderThickness="1" VerticalAlignment="Center"
+                            Background="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=soft}"
+                            BorderBrush="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=edge}">
+                        <Viewbox Width="18" Height="18">
+                            <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIcons.Battery}, Converter={StaticResource Geo}}"
+                                  Stroke="{Binding Tone, Converter={StaticResource Tone}}" />
+                        </Viewbox>
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="12,0,12,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Name}" Style="{StaticResource RowName}" />
+                        <TextBlock Text="{Binding Room}" Style="{StaticResource RowSub}" />
+                    </StackPanel>
+                    <v:FractionBar Grid.Column="2" Fraction="{Binding Fraction}" Tone="{Binding Tone}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="3" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"
+                               Text="{Binding Pct, StringFormat='{}{0} %'}" Foreground="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=value}" />
+                    <StackPanel Grid.Column="4" VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <TextBlock Text="{Binding Forecast}" FontSize="12.5" HorizontalAlignment="Right"
+                                   Foreground="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=sub}" />
+                        <TextBlock Text="{Binding Seen}" FontSize="12" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Right" Margin="0,2,0,0" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+        <!-- ===== zigbee ===== -->
+        <DataTemplate x:Key="ZigbeeTemplate" DataType="{x:Type c:ZigbeeRow}">
+            <Border Style="{StaticResource Row}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="160" />
+                        <ColumnDefinition Width="150" />
+                    </Grid.ColumnDefinitions>
+                    <Grid Width="15" Height="15" VerticalAlignment="Center">
+                        <Ellipse Fill="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=edge}" Opacity="0.55" />
+                        <Ellipse Width="9" Height="9">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="{StaticResource OkBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Online}" Value="False">
+                                            <Setter Property="Fill" Value="{StaticResource CritBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                    </Grid>
+                    <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Name}" Style="{StaticResource RowName}" />
+                        <TextBlock Text="{Binding Sub}" Style="{StaticResource RowSub}" />
+                    </StackPanel>
+                    <Border Grid.Column="2" Style="{StaticResource TChip}" Width="96">
+                        <TextBlock Text="{Binding Role}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextDimBrush}" HorizontalAlignment="Center" />
+                    </Border>
+                    <Grid Grid.Column="3" Margin="16,0,0,0" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="30" />
+                        </Grid.ColumnDefinitions>
+                        <v:SignalBars Bars="{Binding Bars}" Tone="{Binding Tone}" VerticalAlignment="Center" />
+                        <v:FractionBar Grid.Column="1" Height="5" Margin="10,0,0,0" Fraction="{Binding Fraction}" Tone="{Binding Tone}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Text="{Binding Lqi, TargetNullValue='—'}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                    </Grid>
+                    <TextBlock Grid.Column="4" Text="{Binding State}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" Foreground="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=sub}" />
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+        <!-- ===== power ===== -->
+        <DataTemplate x:Key="PlugTemplate" DataType="{x:Type c:PlugRow}">
+            <Border Style="{StaticResource Row}" Padding="16,8" MinHeight="46">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="2*" MaxWidth="200" />
+                        <ColumnDefinition Width="5*" />
+                        <ColumnDefinition Width="80" />
+                        <ColumnDefinition Width="44" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="30" Height="30" CornerRadius="9" BorderThickness="1" VerticalAlignment="Center"
+                            Background="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=soft}"
+                            BorderBrush="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=edge}">
+                        <Viewbox Width="16" Height="16">
+                            <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Plug}, Converter={StaticResource Geo}}"
+                                  Stroke="{Binding Tone, Converter={StaticResource Tone}}" x:Name="KindIcon" />
+                        </Viewbox>
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="12,0,12,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Name}" Style="{StaticResource RowName}" FontSize="13" />
+                        <TextBlock Text="{Binding Room}" Style="{StaticResource RowSub}" />
+                    </StackPanel>
+                    <v:FractionBar Grid.Column="2" Height="10" Fraction="{Binding Fraction}" Tone="{Binding Tone}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="3" Text="{Binding Watts}" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="4" Text="{Binding Share}" FontSize="12" Foreground="{StaticResource TextDimBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="light">
+                    <Setter TargetName="KindIcon" Property="Data" Value="{Binding Source={x:Static c:TopicIconsX.Bulb}, Converter={StaticResource Geo}}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Kind}" Value="socket">
+                    <Setter TargetName="KindIcon" Property="Data" Value="{Binding Source={x:Static c:TopicIconsX.Plug}, Converter={StaticResource Geo}}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- ===== heating ===== -->
+        <DataTemplate x:Key="HeatTemplate" DataType="{x:Type c:HeatRow}">
+            <Border Style="{StaticResource TCard}" Margin="0,0,14,14" Padding="16,14" ClipToBounds="True">
+                <Grid>
+                    <!-- a warm glow in the corner of a room that calls for heat -->
+                    <Ellipse Width="130" Height="130" Margin="0,-50,-50,0" HorizontalAlignment="Right" VerticalAlignment="Top" Opacity="0.28"
+                             Visibility="{Binding Calling, Converter={StaticResource Shown}}" IsHitTestVisible="False">
+                        <Ellipse.Fill>
+                            <RadialGradientBrush>
+                                <GradientStop Color="#FFF0883E" Offset="0" />
+                                <GradientStop Color="#00F0883E" Offset="1" />
+                            </RadialGradientBrush>
+                        </Ellipse.Fill>
+                    </Ellipse>
+                    <StackPanel>
+                        <Grid>
+                            <TextBlock Text="{Binding Name}" Style="{StaticResource CardHead}" TextTrimming="CharacterEllipsis" Margin="0,0,90,0" />
+                            <Border HorizontalAlignment="Right" Style="{StaticResource TChip}">
+                                <TextBlock Text="{Binding ModeWord}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextDimBrush}" />
+                            </Border>
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                            <TextBlock Text="{Binding Temp}" FontSize="30" FontWeight="SemiBold" VerticalAlignment="Bottom" />
+                            <TextBlock Text="{Binding Target}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextDimBrush}"
+                                       VerticalAlignment="Bottom" Margin="8,0,0,6" />
+                        </StackPanel>
+                        <v:FractionBar Height="6" Margin="0,12,0,0" Warm="True" Fraction="{Binding Fraction}" Tick="{Binding Tick}" Tone="{Binding Tone}" />
+                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                            <Viewbox Width="14" Height="14" Visibility="{Binding Calling, Converter={StaticResource Shown}}">
+                                <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIcons.Flame}, Converter={StaticResource Geo}}"
+                                      Stroke="{Binding Tone, Converter={StaticResource Tone}}" />
+                            </Viewbox>
+                            <Viewbox Width="14" Height="14" Visibility="{Binding Window, Converter={StaticResource Shown}}">
+                                <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIcons.Window}, Converter={StaticResource Geo}}"
+                                      Stroke="{Binding Tone, Converter={StaticResource Tone}}" />
+                            </Viewbox>
+                            <TextBlock Text="{Binding State}" FontSize="12" Margin="6,0,0,0" Foreground="{Binding Tone, Converter={StaticResource Tone}}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+        <Storyboard x:Key="Pulse" RepeatBehavior="Forever" AutoReverse="True">
+            <DoubleAnimation Storyboard.TargetName="LiveHalo" Storyboard.TargetProperty="Opacity" From="0.15" To="0.55" Duration="0:0:1.2" />
+        </Storyboard>
+    </Window.Resources>
+
+    <Grid x:Name="Root" Margin="24,20,24,22" Opacity="0">
+        <Grid.RenderTransform>
+            <TranslateTransform x:Name="Lift" Y="8" />
+        </Grid.RenderTransform>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- ===== the header ===== -->
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border x:Name="TopicTile" Width="44" Height="44" CornerRadius="12" BorderThickness="1">
+                <Viewbox Width="22" Height="22">
+                    <Path x:Name="TopicIcon" Style="{StaticResource StrokeIcon}" />
+                </Viewbox>
+            </Border>
+            <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
+                <TextBlock x:Name="TitleText" Style="{StaticResource Title}" TextTrimming="CharacterEllipsis" />
+                <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                    <TextBlock x:Name="SummaryText" FontSize="13" Foreground="{StaticResource TextDimBrush}" TextTrimming="CharacterEllipsis" />
+                    <Ellipse x:Name="SummaryDot" Width="3" Height="3" Fill="{StaticResource TextMutedBrush}" Margin="8,2,8,0" VerticalAlignment="Center" />
+                    <TextBlock x:Name="UpdatedText" FontSize="13" Foreground="{StaticResource TextDimBrush}" />
+                </StackPanel>
+            </StackPanel>
+            <Border x:Name="LivePill" Grid.Column="2" CornerRadius="13" Height="26" Padding="9,0,11,0" BorderThickness="1" VerticalAlignment="Center"
+                    Background="{StaticResource OkSoftBrush}" BorderBrush="{StaticResource OkEdgeBrush}" ToolTip="Kept up to date while the window is open">
+                <StackPanel Orientation="Horizontal">
+                    <Grid Width="13" Height="13" VerticalAlignment="Center">
+                        <Ellipse x:Name="LiveHalo" Fill="{StaticResource OkBrush}" Opacity="0.3" />
+                        <Ellipse x:Name="LiveDot" Width="7" Height="7" Fill="{StaticResource OkBrush}" />
+                    </Grid>
+                    <TextBlock x:Name="LiveText" Text="Live" Margin="6,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource OkBrush}"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+            </Border>
+            <Button x:Name="RefreshButton" Grid.Column="3" Style="{StaticResource IconButton}" Width="32" Height="32" Margin="10,0,0,0"
+                    Click="OnRefresh" ToolTip="Ask ZIGMon again (F5)" AutomationProperties.Name="Refresh">
+                <Viewbox Width="16" Height="16">
+                    <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Refresh}, Converter={StaticResource Geo}}"
+                          Stroke="{StaticResource TextDimBrush}" RenderTransformOrigin="0.5,0.5">
+                        <Path.RenderTransform>
+                            <RotateTransform x:Name="Spin" Angle="0" />
+                        </Path.RenderTransform>
+                    </Path>
+                </Viewbox>
+            </Button>
+            <Button Grid.Column="4" Style="{StaticResource GhostButton}" Margin="8,0,0,0" Click="OnOpenZigmon" ToolTip="This page of ZIGMon, in the browser">
+                <StackPanel Orientation="Horizontal">
+                    <Viewbox Width="14" Height="14" Margin="0,0,8,0">
+                        <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Open}, Converter={StaticResource Geo}}"
+                              Stroke="{StaticResource TextDimBrush}" />
+                    </Viewbox>
+                    <TextBlock Text="Open in ZIGMon" />
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <!-- ===== the four figures ===== -->
+        <ItemsControl x:Name="Stats" Grid.Row="1" Margin="-6,18,-6,0" Focusable="False" ItemTemplate="{StaticResource StatTemplate}">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <UniformGrid x:Name="StatsGrid" Columns="4" Rows="1" />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+        </ItemsControl>
+
+        <Grid Grid.Row="2" Margin="0,14,0,0">
+            <!-- ===== security: the chart and the alerts | the sources, an evil twin, the events ===== -->
+            <Grid x:Name="SecurityView" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="SecLeft" Width="1.5*" />
+                    <ColumnDefinition x:Name="SecGap" Width="14" />
+                    <ColumnDefinition x:Name="SecRight" Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition x:Name="SecSecondRow" Height="0" />
+                </Grid.RowDefinitions>
+                <Grid x:Name="SecLeftPanel">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" MinHeight="120" />
+                    </Grid.RowDefinitions>
+                    <Border Style="{StaticResource TCard}">
+                        <StackPanel>
+                            <Grid Margin="16,13,16,10">
+                                <TextBlock Text="Last 24 hours" Style="{StaticResource CardHead}" />
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{StaticResource CritBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="Critical" Style="{StaticResource Meta}" Margin="6,0,12,0" />
+                                    <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{StaticResource WarnBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="Warning" Style="{StaticResource Meta}" Margin="6,0,0,0" />
+                                </StackPanel>
+                            </Grid>
+                            <v:HourBarsChart x:Name="HourChart" Height="142" Margin="16,0,16,14" />
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Row="1" Style="{StaticResource TCard}" Margin="0,14,0,0">
+                        <DockPanel>
+                            <Grid DockPanel.Dock="Top" Margin="16,13,16,10">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Standing alerts" Style="{StaticResource CardHead}" />
+                                    <Border x:Name="AlertCountPill" CornerRadius="11" Padding="8,1,8,2" Margin="10,0,0,0" BorderThickness="1"
+                                            Background="{StaticResource CritSoftBrush}" BorderBrush="{StaticResource CritEdgeBrush}">
+                                        <TextBlock x:Name="AlertCount" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource CritBrush}" />
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock Text="newest first" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
+                            </Grid>
+                            <Grid>
+                                <ItemsControl x:Name="AlertList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource AlertTemplate}" />
+                                <StackPanel x:Name="NoAlerts" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20" Visibility="Collapsed">
+                                    <Border Width="44" Height="44" CornerRadius="22" Background="{StaticResource OkSoftBrush}" BorderBrush="{StaticResource OkEdgeBrush}" BorderThickness="1">
+                                        <Viewbox Width="20" Height="20">
+                                            <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Check}, Converter={StaticResource Geo}}" Stroke="{StaticResource OkBrush}" />
+                                        </Viewbox>
+                                    </Border>
+                                    <TextBlock Text="Nothing standing" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,10,0,0" />
+                                    <TextBlock Text="Alerts wait here until someone says they saw them." Style="{StaticResource Meta}" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                </StackPanel>
+                            </Grid>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+                <Grid x:Name="SecRightPanel" Grid.Column="2">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" MinHeight="110" />
+                    </Grid.RowDefinitions>
+                    <Border Style="{StaticResource TCard}">
+                        <StackPanel Margin="16,13,16,14">
+                            <Grid>
+                                <TextBlock Text="Where it came from" Style="{StaticResource CardHead}" />
+                                <TextBlock Text="24 h" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
+                            </Grid>
+                            <ItemsControl x:Name="SourceList" Focusable="False" ItemTemplate="{StaticResource SourceTemplate}" />
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="TwinCard" Grid.Row="1" Style="{StaticResource TCard}" Margin="0,14,0,0" BorderBrush="{StaticResource WarnEdgeBrush}" Visibility="Collapsed">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#14D29922" Offset="0" />
+                                <GradientStop Color="#FF161B22" Offset="0.7" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                        <StackPanel Margin="16,13,16,14">
+                            <Grid>
+                                <StackPanel Orientation="Horizontal">
+                                    <Viewbox Width="16" Height="16">
+                                        <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIconsX.Wifi}, Converter={StaticResource Geo}}" Stroke="{StaticResource WarnBrush}" />
+                                    </Viewbox>
+                                    <TextBlock Text="Evil twin" Style="{StaticResource CardHead}" Foreground="{StaticResource WarnBrush}" Margin="10,0,0,0" />
+                                </StackPanel>
+                                <TextBlock x:Name="TwinWhen" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
+                            </Grid>
+                            <TextBlock x:Name="TwinText" Margin="0,10,0,0" FontSize="13" TextWrapping="Wrap" LineHeight="19" />
+                            <TextBlock x:Name="TwinWho" Margin="0,4,0,0" Style="{StaticResource Meta}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Row="2" Style="{StaticResource TCard}" Margin="0,14,0,0">
+                        <DockPanel>
+                            <Grid DockPanel.Dock="Top" Margin="16,13,16,10">
+                                <TextBlock Text="Recent events" Style="{StaticResource CardHead}" />
+                                <TextBlock x:Name="EventCount" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
+                            </Grid>
+                            <ItemsControl x:Name="EventList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource EventTemplate}" />
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <!-- ===== windows & doors: the rooms | recent activity ===== -->
+            <Grid x:Name="OpeningsView" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="OpLeft" Width="1.75*" />
+                    <ColumnDefinition x:Name="OpRight" Width="*" />
+                </Grid.ColumnDefinitions>
+                <ScrollViewer x:Name="RoomScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Margin="0,0,0,-14">
+                    <ItemsControl x:Name="RoomList" Focusable="False" ItemTemplate="{StaticResource RoomTemplate}" Margin="0,0,0,0">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+                </ScrollViewer>
+                <Border x:Name="ActivityCard" Grid.Column="1" Style="{StaticResource TCard}">
+                    <DockPanel>
+                        <Grid DockPanel.Dock="Top" Margin="16,13,16,10">
+                            <TextBlock Text="Recent activity" Style="{StaticResource CardHead}" />
+                            <TextBlock Text="since ZIGMon started" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <Grid>
+                            <ItemsControl x:Name="ActivityList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource ActivityTemplate}" Margin="16,2,16,0" />
+                            <TextBlock x:Name="NoActivity" Text="Nothing opened or closed yet." Style="{StaticResource Meta}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+                        </Grid>
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <!-- ===== batteries ===== -->
+            <Border x:Name="BatteriesView" Style="{StaticResource TCard}" Visibility="Collapsed">
+                <DockPanel>
+                    <Grid DockPanel.Dock="Top" Margin="16,13,16,10">
+                        <TextBlock Text="Every battery" Style="{StaticResource CardHead}" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{StaticResource CritBrush}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="CritLegend" Style="{StaticResource Meta}" Margin="6,0,12,0" />
+                            <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{StaticResource WarnBrush}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="WarnLegend" Style="{StaticResource Meta}" Margin="6,0,12,0" />
+                            <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{StaticResource OkBrush}" VerticalAlignment="Center" />
+                            <TextBlock Text="fine" Style="{StaticResource Meta}" Margin="6,0,0,0" />
+                        </StackPanel>
+                    </Grid>
+                    <ItemsControl x:Name="BatteryList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource BatteryTemplate}" />
+                </DockPanel>
+            </Border>
+
+            <!-- ===== zigbee ===== -->
+            <Border x:Name="ZigbeeView" Style="{StaticResource TCard}" Visibility="Collapsed">
+                <DockPanel>
+                    <Grid DockPanel.Dock="Top" Margin="16,13,16,10">
+                        <TextBlock Text="Devices" Style="{StaticResource CardHead}" />
+                        <TextBlock Text="offline first, then the weakest" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
+                    </Grid>
+                    <ItemsControl x:Name="ZigbeeList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource ZigbeeTemplate}" />
+                </DockPanel>
+            </Border>
+
+            <!-- ===== power: the chart, then where it goes ===== -->
+            <Grid x:Name="PowerView" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" MinHeight="100" />
+                </Grid.RowDefinitions>
+                <Border Style="{StaticResource TCard}">
+                    <StackPanel>
+                        <Grid Margin="16,11,16,8">
+                            <TextBlock Text="The whole house" Style="{StaticResource CardHead}" />
+                            <Border HorizontalAlignment="Right" CornerRadius="8" BorderThickness="1" Padding="2" Background="{StaticResource BgBrush}" BorderBrush="{StaticResource LineBrush}">
+                                <StackPanel Orientation="Horizontal">
+                                    <RadioButton x:Name="SpanHour" GroupName="span" IsChecked="True" Content="Last hour" Click="OnSpan" Style="{StaticResource Segment}" />
+                                    <RadioButton x:Name="SpanDay" GroupName="span" Content="Today" Click="OnSpan" Style="{StaticResource Segment}" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                        <v:PowerAreaChart x:Name="PowerChart" Height="190" Margin="16,4,16,14" />
+                    </StackPanel>
+                </Border>
+                <Border Grid.Row="1" Style="{StaticResource TCard}" Margin="0,14,0,0">
+                    <DockPanel>
+                        <Grid DockPanel.Dock="Top" Margin="16,13,16,10">
+                            <TextBlock Text="Where it goes" Style="{StaticResource CardHead}" />
+                            <TextBlock Text="now, by socket" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <ItemsControl x:Name="PlugList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource PlugTemplate}" />
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <!-- ===== heating: a card per room ===== -->
+            <ScrollViewer x:Name="HeatingView" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                          Margin="0,0,-14,-14" Visibility="Collapsed">
+                <ItemsControl x:Name="HeatList" Focusable="False" ItemTemplate="{StaticResource HeatTemplate}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid x:Name="HeatGrid" Columns="3" VerticalAlignment="Top" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+            </ScrollViewer>
+
+            <!-- ===== loading, not allowed, cannot be reached, nothing here ===== -->
+            <Grid x:Name="Skeleton" Visibility="Collapsed">
+                <Border Style="{StaticResource TCard}" Padding="16,6">
+                    <StackPanel x:Name="SkeletonRows" />
+                </Border>
+            </Grid>
+            <StackPanel x:Name="StatePanel" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460" Visibility="Collapsed">
+                <Border x:Name="StateTile" Width="64" Height="64" CornerRadius="18" BorderThickness="1" HorizontalAlignment="Center">
+                    <Viewbox Width="28" Height="28">
+                        <Path x:Name="StateIcon" Style="{StaticResource StrokeIcon}" />
+                    </Viewbox>
+                </Border>
+                <TextBlock x:Name="StateTitle" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,16,0,0" TextWrapping="Wrap" />
+                <TextBlock x:Name="StateBody" Style="{StaticResource Lede}" TextAlignment="Center" Margin="0,6,0,0" LineHeight="19" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,18,0,0">
+                    <Button x:Name="StatePrimary" Style="{StaticResource PrimaryButton}" Click="OnStatePrimary" Margin="0,0,8,0" />
+                    <Button x:Name="StateAgain" Style="{StaticResource GhostButton}" Content="Ask again" Click="OnRefresh" />
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+
+        <!-- what an action said (an acknowledgement refused, the browser not opening): fades by itself -->
+        <Border x:Name="Toast" Grid.Row="2" VerticalAlignment="Bottom" HorizontalAlignment="Center" CornerRadius="10" Padding="14,9" Margin="0,0,0,10"
+                Background="#FF222A35" BorderBrush="#FF3A4352" BorderThickness="1" Visibility="Collapsed" Effect="{StaticResource CardShadow}">
+            <TextBlock x:Name="ToastText" FontSize="12.5" TextWrapping="Wrap" MaxWidth="520" />
+        </Border>
+    </Grid>
+</Window>

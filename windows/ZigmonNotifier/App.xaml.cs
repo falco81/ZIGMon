@@ -39,6 +39,18 @@ public partial class App : Application
                 first = true; // the old one went without letting go: ours now all the same
             }
         }
+        // (1.4.7) started by Windows for a Stream Deck key: zigmon-notifier://toggle/... - read strictly, nothing else used
+        bool fromDeck = e.Args.Any(a => string.Equals(a, "--deck", StringComparison.OrdinalIgnoreCase));
+        DeckRequest? deck = fromDeck ? DeckUri.FromArgs(e.Args) : null;
+        if (!first && fromDeck)
+        {
+            // the running copy is asked through its named event; an address that is none of the known ones does nothing
+            if (deck is not null) DeckBridge.Forward(deck);
+            _mutex.Dispose();
+            _mutex = null;
+            Shutdown(0);
+            return;
+        }
         if (!first)
         {
             try
@@ -69,8 +81,10 @@ public partial class App : Application
         _showWait = ThreadPool.RegisterWaitForSingleObject(_showEvent,
             (_, _) => Dispatcher.BeginInvoke(() => _controller?.ShowMain()), null, Timeout.Infinite, false);
 
-        if (!_controller.Settings.HasConnection && !autostart)
+        if (!_controller.Settings.HasConnection && !autostart && !fromDeck)
             _controller.ShowConnection();
+        // (1.4.7) the app was not running: it starts, then does what the key asked once it is connected
+        if (deck is not null) _controller.DeckAskOnceConnected(deck);
 
         CleanUpAfterUpdate(updatedFrom);
     }

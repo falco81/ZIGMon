@@ -31,6 +31,7 @@ import { countdown, isExtraKind, itemFor, NEEDS_ZIGMON, needs, needsWords, POWER
 import { dialPushKey, isTvKind, PAD_KEY, tvKeyFor, type PadPlace, type TvKind } from "./tv.js";
 import type { TvCtx } from "./extra.js";
 import { CALC_NEEDS, calcFacts, calcLook } from "./calc.js";
+import { appOpenNow, appPressUri, launchApp, listenOpen, openMark, openWindows, opensApp } from "./deckapp.js";
 import { dialLevel, dialTarget, dialWords, hexOfHue, isAssumed, LIGHT_PRESSES, lightPressCommand, nextDial, type LightDial, type LightPress } from "./light.js";
 
 /** (1.3, ZIGMon 5.59.4) "computed": a value ZIGMon computes over the house, shown as a Reading is (PROTOCOL-CALC.md). */
@@ -254,6 +255,8 @@ export class ActionView implements HubView {
   busyMs = BUSY_TIMEOUT_MS;
   /** (1.3.4) When this key's last press was taken (Ignore repeated presses). */
   private lastPressAt = Number.NEGATIVE_INFINITY;
+  /** (1.3.6) A key set to open its window in the desktop app follows the app's "open" file while it is shown. */
+  private unlistenOpen: (() => void) | null = null;
 
   constructor(
     readonly kind: ActionKind,
@@ -264,6 +267,37 @@ export class ActionView implements HubView {
     this.settings = normalizeAction(settings);
     this.dial = new DialAccumulator((delta) => this.sendDelta(delta));
     if (surface.controller === "Encoder") void surface.setTriggerDescription?.(this.triggers());
+    this.syncOpenListen();
+  }
+
+  /** (1.3.6) Whether this key opens a window of the desktop app (its own choice; off unless chosen). */
+  opensAppWindow(): boolean {
+    return this.settings.onPress === "app" && opensApp(this.kind);
+  }
+
+  private syncOpenListen(): void {
+    const want = !this.disposed && this.opensAppWindow();
+    if (want && !this.unlistenOpen) this.unlistenOpen = listenOpen(() => { if (!this.disposed) this.draw(); });
+    else if (!want && this.unlistenOpen) {
+      this.unlistenOpen();
+      this.unlistenOpen = null;
+    }
+  }
+
+  /** (1.3.6) A press that opens (or closes) the key's window in the desktop app; false when the key does what it always did. */
+  private appPress(): boolean {
+    if (!this.opensAppWindow()) return false;
+    const uri = appPressUri(this.kind, this.settings, this.itemId());
+    if (!uri) {
+      void this.surface.showAlert();
+      this.showToast("No TV", "pick the TV first", "warn");
+      return true;
+    }
+    if (!launchApp(uri)) {
+      void this.surface.showAlert();
+      this.showToast("Not here", "the app opens on Windows", "warn");
+    }
+    return true;
   }
 
   // ------------------------------------------------------------------ HubView
@@ -289,6 +323,7 @@ export class ActionView implements HubView {
   setSettings(s: unknown): void {
     const before = this.itemId();
     this.settings = normalizeAction(s);
+    this.syncOpenListen();
     if (this.busy && this.busy.id !== this.itemId()) this.endBusy();
     this.dial.cancel();
     this.spanTurned = null;
@@ -301,6 +336,7 @@ export class ActionView implements HubView {
 
   dispose(): void {
     this.disposed = true;
+    this.syncOpenListen();
     this.press?.cancel();
     this.dial.cancel();
     if (this.toastTimer) clearTimeout(this.toastTimer);
@@ -513,6 +549,8 @@ export class ActionView implements HubView {
     if (!n && this.detailsUntil > Date.now() && this.kind === "thermostat") svg = renderDetails(this.item?.name ?? "", this.detailRows(), this.accent());
     if (this.holdProgress !== null) svg = renderHold(svg, this.holdProgress, this.accent());
     else if (this.toast && this.toast.until > Date.now()) svg = renderToast(svg, this.toast.title, this.toast.line, this.toast.tone);
+    // (1.3.6) its window open in the desktop app: a small mark in the corner
+    if (!n && this.opensAppWindow() && appOpenNow(this.kind, this.settings, this.itemId(), openWindows())) svg = openMark(svg);
     const img = dataUri(svg);
     if (force || img !== this.lastImage) {
       this.lastImage = img;
@@ -1597,6 +1635,8 @@ export class ActionView implements HubView {
 
   /** A press of the key or the dial: what it does, through the hold ring when ZIGMon asks for it. */
   private pressStart(what: () => Omit<Command, "deck"> | null): void {
+    // (1.3.6) set to open the key's window in the desktop app: that, and nothing is sent to ZIGMon
+    if (this.appPress()) return;
     if (readsLike(this.kind) || this.kind === "status" || looksOnly(this.kind) || (this.kind === "room" && this.surface.controller === "Keypad")) {
       this.hub.resubscribe();
       if (this.hub.currentPhase !== "online") this.hub.retryNow();

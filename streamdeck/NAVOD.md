@@ -455,6 +455,24 @@ Psaní textu na Apple TV ZIGMon neumí (tvOS bere text jen z klávesnice aplikac
 toho, co se právě přehrává, Apple TV po tomto protokolu neříká - na tlačítku je aplikace, kterou
 spustil ZIGMon. Starší ZIGMon (bez značky a seznamu kláves) se bere jako Samsung, jako dřív.
 
+### Open in ZIGMon app - okno v aplikaci (1.3.6, ZIGMon Notifier 1.4.7, ZIGMon 5.63)
+
+Tlačítka Network security, Windows & doors, Batteries, Zigbee network, House power, Heating everywhere,
+Away / Home, ZIGMon status, Room a SMS - a také TV Remote a TV Power - mají volbu **A press of the key**:
+*As it always did* (výchozí: všechna stávající tlačítka dělají, co dělala) nebo **Open in ZIGMon app**. Pak stisk
+otevře okno tlačítka v ZIGMon Notifier, desktopové aplikaci na tomto počítači - přehled tématu (Away / Home otevře
+topení; ZIGMon status, Room a SMS to, které je vybrané v „The window it opens“), u tlačítka televize vlastní
+ovladač té televize - a stisk znovu, když je okno vpředu, ho zavře. Okno schované za jinými se přenese dopředu;
+zavřené křížkem se otevře znovu. Dokud je otevřené, má tlačítko vpravo nahoře malou modrou tečku. Takový stisk
+nic neposílá do ZIGMonu (žádné podržení ani potvrzení - okno má vlastní tlačítka).
+
+Plugin spustí adresu aplikace `zigmon-notifier://toggle/<téma>` (nebo `.../tv?id=<id televize>`, jen správného
+tvaru) přes `explorer.exe` - bez prohlížeče a bez okna konzole. Aplikace tu adresu registruje jen pro tohoto
+uživatele Windows a jen dokud ZIGMon jejímu klíči povoluje **Topic windows** (nebo **TV remote**), čte z ní jen
+pevné jméno a id a nic jiného neotevírá: viz `windows/NAVOD.md`, „Okna ze Stream Decku“. Kvůli tečce plugin
+sleduje jeden malý soubor aplikace, `%LOCALAPPDATA%\ZIGMon Notifier\deck-open.json`, a jen dokud je takové
+tlačítko zobrazené. Nic z toho neotevírá nic na síti. Bez aplikace (nebo mimo Windows) tlačítko ukáže výstrahu.
+
 ### Co tlačítka říkají
 
 | Tlačítko | Význam |
@@ -471,6 +489,7 @@ spustil ZIGMon. Starší ZIGMon (bez značky a seznamu kláves) se bere jako Sam
 | **Needs ZIGMon 5.59.4 or newer** | Jedna z akcí 1.3 se starším ZIGMonem. |
 | **No desktop app running** | Tlačítko SMS: neběží žádná desktopová aplikace ZIGMon propojená s tímto Stream Deckem. |
 | číslo v oválku | Nepřečtené SMS. |
+| malá modrá tečka vpravo nahoře | (1.3.6) Okno tlačítka je otevřené v ZIGMon Notifier; stisk ho zavře. |
 
 ## Bezpečnost
 

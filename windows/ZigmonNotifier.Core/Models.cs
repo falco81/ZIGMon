@@ -25,6 +25,9 @@ public sealed record HelloInfo(
 
     /// <summary>(1.4.4) What the key may do with the TVs (hello.tv, ZIGMon 5.62); <see cref="RemotePermissions.None"/> from an older ZIGMon.</summary>
     public RemotePermissions Remote { get; init; } = RemotePermissions.None;
+
+    /// <summary>(1.4.7) What the key may do with the topic windows (hello.topics, ZIGMon 5.63); <see cref="TopicPermissions.None"/> from an older ZIGMon.</summary>
+    public TopicPermissions Topics { get; init; } = TopicPermissions.None;
 }
 
 /// <summary>One sensor the key may see.</summary>

@@ -1142,7 +1142,8 @@ if (isset($_GET['api'])) {
         $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
         /* (5.59.4) sms-send - a text message sent from the app - and (5.60) contacts-save - a
            contact saved, removed or a file imported from the app - are the roads asked by POST */
-        $byPost = ($do === 'sms-send' || $do === 'contacts-save' || $do === 'tv-do');   /* (5.62) tv-do: the TV remote */
+        $byPost = ($do === 'sms-send' || $do === 'contacts-save' || $do === 'tv-do'    /* (5.62) tv-do: the TV remote */
+                   || $do === 'topic-ack');                                           /* (5.63) a standing alert seen */
         if ($byPost ? $method !== 'POST' : $method !== 'GET') {
             http_response_code(405);
             echo json_encode(['ok' => false, 'error' => $byPost ? $do . ' is asked by POST'
@@ -1150,10 +1151,10 @@ if (isset($_GET['api'])) {
             exit;
         }
         if (!in_array($do, ['hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms-send',
-                            'contacts-save', 'contacts-export', 'tv', 'tv-do'], true)) {
+                            'contacts-save', 'contacts-export', 'tv', 'tv-do', 'topic', 'topic-ack'], true)) {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'do is hello, sensors, wait, update, download, sms, contacts, '
-                              . 'sms-send, contacts-save, contacts-export, tv or tv-do']);
+                              . 'sms-send, contacts-save, contacts-export, tv, tv-do, topic or topic-ack']);
             exit;
         }
         $key = substr(preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($_SERVER['HTTP_X_ZIGMON_NOTIFIER'] ?? '')), 0, 80);
@@ -1210,6 +1211,29 @@ if (isset($_GET['api'])) {
             }
             /* waking a TV or a key over Bluetooth takes its time: the relay is given it */
             zigmon_relay('/api/notifier/tv/do', 'POST', $in, 45.0, ['X-Zigmon-Notifier: ' . $key]);
+            exit;
+        }
+        if ($do === 'topic-ack') {
+            /* (5.63) a topic window: one standing alert acknowledged (the key's topics.ack, checked there) */
+            $raw = (string) file_get_contents('php://input', false, null, 0, 4097);
+            $in = strlen($raw) > 4096 ? null : ($raw === '' ? [] : json_decode($raw, true));
+            if (!is_array($in)) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'The app sent something ZIGMon cannot read (not a JSON object).']);
+                exit;
+            }
+            zigmon_relay('/api/notifier/topic/ack', 'POST', $in, 15.0, ['X-Zigmon-Notifier: ' . $key]);
+            exit;
+        }
+        if ($do === 'topic') {
+            /* (5.63) a topic window's overview: only the names ZIGMon has, nothing else goes into the address */
+            $name = (string) ($_GET['name'] ?? '');
+            if (!in_array($name, ['security', 'openings', 'batteries', 'zigbee', 'power', 'heating'], true)) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'name is security, openings, batteries, zigbee, power or heating']);
+                exit;
+            }
+            zigmon_relay('/api/notifier/topic/' . $name, 'GET', null, 15.0, ['X-Zigmon-Notifier: ' . $key]);
             exit;
         }
         if ($do === 'contacts-export') {
@@ -40790,7 +40814,10 @@ function drawNtf() {
   host.appendChild(el('p', 'note small ntf-foot', (d.app ? 'Download the app above and start it on the computer - nothing to '
     + 'install, it is one file. Then right-click' : 'In the app: right-click') + ' its icon by the clock → Connection…, the address '
     + 'above and the key, then Test. '
-    + 'The app asks this dashboard over HTTPS as the browser does, and waits there for what happens.'));
+    + 'The app asks this dashboard over HTTPS as the browser does, and waits there for what happens. '
+    + 'Topic windows (each key, off until switched on): a Stream Deck key on that computer set to “Open in ZIGMon app” '
+    + 'opens an overview - network security, windows and doors, batteries, Zigbee, power, heating - and closes it '
+    + 'pressed again; the key reaches the app on that computer only, never over the network.'));
 }
 /* Get the app (5.57): the exe this package carries, its SHA-256 and what it needs - or that
    this package has none. It updates itself from this server later, checking the release
@@ -40890,6 +40917,7 @@ function ntfRow(k) {
   r.appendChild(a);
   r.appendChild(ntfSmsRow(k));         /* (5.59.4) what it may do with SMS, and the Stream Decks */
   r.appendChild(ntfTvRow(k));          /* (5.62) the TV remote: control, type text */
+  r.appendChild(ntfTopicsRow(k));      /* (5.63) the topic windows a Stream Deck key opens */
   r.appendChild(ntfConds(k));          /* (5.58) its conditions on any sensor */
   return r;
 }
@@ -40906,7 +40934,7 @@ function ntfDecksAuto(name) {
     return x.auto && n && String(x.computer || '').trim().toLowerCase() === n;
   }).map(function (x) { return x.id; });
 }
-function ntfSummary(name, mode, nsens, nrules, sms, decks, tv) {
+function ntfSummary(name, mode, nsens, nrules, sms, decks, tv, topics) {
   var who = name || 'This computer';
   var parts = [mode === 'all' ? 'sees every sensor that can trigger' : 'sees ' + nsens + ' sensor' + (nsens === 1 ? '' : 's')];
   if (nrules) parts[0] += ' and ' + nrules + ' condition' + (nrules === 1 ? '' : 's') + ' of its own';
@@ -40920,6 +40948,8 @@ function ntfSummary(name, mode, nsens, nrules, sms, decks, tv) {
     var which = (tv.devices || []).length ? (tv.devices.length + ' TV' + (tv.devices.length === 1 ? '' : 's')) : 'the TVs';
     parts.push(tv.text ? 'controls and types on ' + which : 'controls ' + which);
   }
+  /* (5.63) the topic windows */
+  if (topics && topics.view) parts.push(topics.ack ? 'opens the topic windows and acknowledges alerts' : 'opens the topic windows');
   var none = !sms.read && !sms.send && !sms.contacts;
   return who + ' ' + parts[0] + (parts.length > 2 ? ', ' : parts.length > 1 ? ' and ' : '')
     + parts.slice(1, -1).join(', ') + (parts.length > 2 ? ' and ' : '') + (parts.length > 1 ? parts[parts.length - 1] : '')
@@ -40943,6 +40973,8 @@ function ntfEdit(k) {
   var tv = Object.assign({control: false, text: false, devices: []}, (k && k.tv) || {});
   tv.devices = (tv.devices || []).slice();
   var tvMode = tv.devices.length ? 'some' : 'all';
+  /* (5.63) the topic windows (a Stream Deck key opens them in the app): off until switched on here */
+  var topics = Object.assign({view: false, ack: false}, (k && k.topics) || {});
   var rules = (k && k.rules) || [];
   var cards = {};
   var summary = el('div', 'dk-summary');
@@ -40952,6 +40984,7 @@ function ntfEdit(k) {
     sms.send = sms.contacts = pid === 'all';
     if (pid !== 'all') sms.contacts_edit = false;   /* (5.60) never given by a preset, taken by the narrow ones */
     if (pid !== 'all') { tv.control = false; tv.text = false; }   /* (5.62) the TV remote: the same */
+    if (pid !== 'all') { topics.view = false; topics.ack = false; }   /* (5.63) the topic windows: the same */
     if (pid === 'all') {
       if (!decks.length) decks = ntfDecksAuto(name.value).length ? ntfDecksAuto(name.value)
         : installs.map(function (x) { return x.id; });
@@ -40965,7 +40998,7 @@ function ntfEdit(k) {
   presets.id = 'ntf-presets';
   var tell = function () {
     summary.textContent = ntfSummary(name.value.trim(), mode, Object.keys(chosen).length, rules.length, sms, decks,
-                                     {control: tv.control, text: tv.text, devices: tvMode === 'some' ? tv.devices : []});
+                                     {control: tv.control, text: tv.text, devices: tvMode === 'some' ? tv.devices : []}, topics);
     capPresetsMark(presets, function (pid) {
       if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control;
       if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control;
@@ -41104,6 +41137,28 @@ function ntfEdit(k) {
       cards['sms-' + f[0]] = card;
       list.appendChild(card);
     });
+  /* (5.63) the topic windows: an overview of the network's security, the windows and doors, the batteries, the Zigbee
+     network, the house's power and the heating, opened by a Stream Deck key on that computer - and acknowledging a
+     standing alert from it, a card of its own */
+  var wc = capCard({cap: 'topics-view', icon: '🪟', title: 'Topic windows',
+                    desc: 'A Stream Deck key on this computer opens an overview in the app - network security, windows and '
+                      + 'doors, batteries, the Zigbee network, the house’s power, the heating - names, rooms and states, '
+                      + 'never an address. Asked only while a window is open.',
+                    on: topics.view,
+                    onSwitch: function (on) { topics.view = on; if (!on) topics.ack = false; wc.sync(); wa.sync(); tell(); }});
+  wc.sw.input.dataset.topics = 'view';
+  wc.sync = function () { wc.classList.toggle('on', !!topics.view); wc.sw.input.checked = !!topics.view; wc.more.hidden = true; };
+  cards['topics-view'] = wc;
+  list.appendChild(wc);
+  var wa = capCard({cap: 'topics-ack', icon: '✅', title: 'Topic windows: acknowledge',
+                    desc: 'The Network security window may also acknowledge a standing alert, one at a time - as “seen” '
+                      + 'does here, for everyone. Written into the events with the key’s name.',
+                    on: topics.ack,
+                    onSwitch: function (on) { topics.ack = on; if (on) topics.view = true; wa.sync(); wc.sync(); tell(); }});
+  wa.sw.input.dataset.topics = 'ack';
+  wa.sync = function () { wa.classList.toggle('on', !!topics.ack); wa.sw.input.checked = !!topics.ack; wa.more.hidden = true; };
+  cards['topics-ack'] = wa;
+  list.appendChild(wa);
   /* (5.62) the TV remote: the app's Remote window - and typing on the TV, a card of its own */
   var tc = capCard({cap: 'tv-control', icon: '📺', title: 'TV remote', on: tv.control,
                     desc: 'The app’s Remote window: the TVs’ keys, the volume, the channel, power and apps - and the '
@@ -41248,6 +41303,7 @@ function ntfEdit(k) {
           zmodalSaid(new Error('choose at least one TV or remote, or Every TV and remote'), gen); return;
         }
         body.tv = {control: !!tv.control || !!tv.text, text: !!tv.text, devices: tvMode === 'some' ? tv.devices : []};
+        body.topics = {view: !!topics.view || !!topics.ack, ack: !!topics.ack};   /* (5.63) */
         /* the links are sent only when they may have changed: an automatic one stays automatic */
         if (decksTouched || (k && decks.join() !== (k.decks || []).map(function (x) { return x.id; }).join())) body.decks = decks;
         ntfAsk(body, b).then(function (x) {
@@ -41316,6 +41372,32 @@ function ntfTvRow(k) {
   var n = (flags.devices || []).length;
   row.appendChild(el('span', 'ntf-smsdecks' + (flags.control ? '' : ' none'),
     !flags.control ? 'no TV remote' : n ? n + ' TV' + (n === 1 ? '' : 's') + ' or remote' + (n === 1 ? '' : 's') : 'every TV and remote'));
+  return row;
+}
+/* (5.63) A key's row: the topic windows - opening them, acknowledging from them - as two switches, saved at once. */
+function ntfTopicsRow(k) {
+  var row = el('div', 'ntf-smsrow ntf-topicsrow');
+  row.appendChild(el('span', 'ntf-smsrow-k', '🪟 Windows'));
+  var flags = Object.assign({view: false, ack: false}, k.topics || {});
+  [['view', 'topic windows'], ['ack', 'acknowledge']].forEach(function (f) {
+    var sw = makeSwitch(flags[f[0]], function (on, box) {
+      box.disabled = true;
+      var want = {view: flags.view, ack: flags.ack};
+      want[f[0]] = on;
+      if (f[0] === 'ack' && on) want.view = true;
+      if (f[0] === 'view' && !on) want.ack = false;
+      ntfAsk({action: 'update', id: k.id, topics: want}, null).then(function (x) { if (x.message) toast(x.message, true); },
+        function (e) { box.checked = !on; box.disabled = false; zoops(e); });
+    }, {small: true, title: {view: 'A Stream Deck key on this computer opens an overview in the app (security, windows and doors, '
+                               + 'batteries, Zigbee, power, heating) - off by default',
+                             ack: 'The Network security window may acknowledge a standing alert'}[f[0]]});
+    sw.input.dataset.topics = f[0];
+    var lab = el('span', 'ntf-smsflag' + (flags[f[0]] ? ' on' : ''));
+    lab.appendChild(sw);
+    lab.appendChild(el('span', '', f[1]));
+    row.appendChild(lab);
+  });
+  row.appendChild(el('span', 'ntf-smsdecks' + (flags.view ? '' : ' none'), flags.view ? 'opened from a Stream Deck key' : 'no topic windows'));
   return row;
 }
 /* The key, this once: with the address, each copied by a click, and said plainly that it
@@ -48058,7 +48140,7 @@ var CONTROL_SECTIONS = {
   'msg-sms': ['SMS gateway', 'The modem, the texts it sends, and what a text message may make happen.'],
   'msg-taps': ['One-tap links', 'Links that do one thing when opened, and the second factor they ask for.'],
   'msg-deck': ['Stream Deck', 'ZIGMon for Stream Deck: the house on the keys and dials of an Elgato Stream Deck - the XL, the + and the rest - on Windows. Off until it is switched on here; then each computer is paired by a code and approved, each deck by itself, and what it may do is granted one capability at a time.'],
-  'msg-desktop': ['Desktop app', 'ZIGMon Notifier for Windows: an alert brought to the front of the screen the moment a sensor is triggered - motion, a door opened, a leak, smoke, a button pressed. Each computer signs in with a read-only key of its own, made here and shown once.'],
+  'msg-desktop': ['Desktop app', 'ZIGMon Notifier for Windows: an alert brought to the front of the screen the moment a sensor is triggered - motion, a door opened, a leak, smoke, a button pressed. Each computer signs in with a read-only key of its own, made here and shown once. With Topic windows switched on for a key, a Stream Deck key on that computer opens an overview in the app - network security, windows and doors, batteries, the Zigbee network, the power, the heating - and closes it pressed again; the deck asks the app on the same computer only, never over the network.'],
   'sec-block': ['Blocking', 'Which addresses are kept out, for how long, and which lists are trusted.'],
   'sec-front': ['Front server & router', 'The server in front of the house, and the router that carries the list of addresses kept out.'],
   'sec-access': ['Access', 'The accounts, who is signed in, how signing in behaves, and what the broker must allow.'],

@@ -16,7 +16,7 @@ namespace ZigmonNotifier;
 /// the alerts and the windows. Everything here runs on the UI thread; the
 /// service's events are passed over with the dispatcher.
 /// </summary>
-internal sealed class AppController : IDisposable
+internal sealed partial class AppController : IDisposable
 {
     private readonly Dispatcher _ui;
     private readonly SettingsStore _store;
@@ -87,6 +87,8 @@ internal sealed class AppController : IDisposable
         _updateTimer.Start();
         ApplyHotkey();
         UpdateTray();
+        // (1.4.7) a Stream Deck key on this computer: a named event of this session, nothing on the network
+        _deckBridge = new DeckBridge(r => _ui.BeginInvoke(() => OnDeckAsk(r)));
     }
 
     public static void Log(string line) => Debug.WriteLine("[ZIGMon Notifier] " + line); // never given the key
@@ -162,6 +164,8 @@ internal sealed class AppController : IDisposable
             OnHello(hello);
             SetSmsPermissions(hello.Sms, fresh: true);
             SetRemotePermissions(hello.Remote, fresh: true);
+            SetTopicPermissions(hello.Topics);
+            RunDeckAskWaiting();
         }
         if (s.Hello is { } h && h.House.Length > 0 && h.House != Settings.House)
         {
@@ -198,6 +202,7 @@ internal sealed class AppController : IDisposable
                 if (e.Deck is { } ask) OnDeck(ask);
                 continue;
             }
+            if (e.Kind == SensorKinds.Contact) TopicNudged?.Invoke(TopicNames.Openings); // (1.4.7) an open window asks again
             var d = AlertFilter.Decide(Settings, e, now);
             if (d == AlertDecision.Alert) Alerts.Show(e, test: e.Kind == SensorKinds.Test);
         }
@@ -889,6 +894,7 @@ internal sealed class AppController : IDisposable
             OnHello(hello);
             SetSmsPermissions(hello.Sms, fresh: false);
             SetRemotePermissions(hello.Remote, fresh: false);
+            SetTopicPermissions(hello.Topics);
         }
         catch (Exception ex)
         {
@@ -1130,6 +1136,7 @@ internal sealed class AppController : IDisposable
             if (!ReferenceEquals(client, _client)) return;
             SetSmsPermissions(hello.Sms, fresh: false);
             SetRemotePermissions(hello.Remote, fresh: false);
+            SetTopicPermissions(hello.Topics);
         }
         catch (Exception ex)
         {
@@ -1198,6 +1205,9 @@ internal sealed class AppController : IDisposable
 
     public void OpenDashboard() => Browser.OpenDashboard(Settings.ServerUrl);
 
+    /// <summary>(1.4.7) One page of the dashboard (a fragment such as "#alerts/1a2b3c4d"), checked before it is opened.</summary>
+    public bool OpenDashboard(string? fragment) => Browser.OpenDashboard(Settings.ServerUrl, fragment);
+
     public void TestAlert()
     {
         var first = Settings.Watched.FirstOrDefault();
@@ -1225,6 +1235,7 @@ internal sealed class AppController : IDisposable
         _contactsWindow?.Close();
         _settingsWindow?.Close();
         _remoteWindow?.Close();
+        CloseDeckWindows();
         _hotkey?.Dispose();
         _tray.Dispose();
     }

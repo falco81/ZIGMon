@@ -405,6 +405,24 @@ an older one makes the key say **Needs ZIGMon 5.59.4 or newer**. The administrat
 *Computed*). A granted value is always computed over all its members, even those this deck may not
 see one by one.
 
+### Open in ZIGMon app (1.3.6, ZIGMon Notifier 1.4.7, ZIGMon 5.63)
+
+Network security, Windows & doors, Batteries, Zigbee network, House power, Heating everywhere, Away / Home,
+ZIGMon status, Room and SMS keys - and TV Remote and TV Power - have **A press of the key**: *As it always did*
+(the default: every key you have keeps doing what it did) or **Open in ZIGMon app**. Then a press opens the
+key's window in ZIGMon Notifier, the desktop app on this computer - an overview of that topic (Away / Home opens
+Heating; ZIGMon status, Room and SMS open the one chosen under "The window it opens"), or for a TV key that TV's
+own remote - and pressed again while the window is in front, it closes it. A window behind others comes to the
+front; one closed with its X opens again. While it is open the key has a small blue dot in its top-right corner.
+Nothing is sent to ZIGMon by such a press (no hold, no acknowledgement - the window has its own buttons).
+
+The plugin launches the app's URI `zigmon-notifier://toggle/<topic>` (or `.../tv?id=<tv id>`, only a well-formed
+id) with `explorer.exe` - no browser, no console window. The app registers that URI for this Windows user only
+while ZIGMon allows its key **Topic windows** (or **TV remote**), reads nothing of it but the fixed name and the
+id, and opens nothing on its own: see `windows/README.md`, "Stream Deck windows". For the dot the plugin watches
+one small file of the app, `%LOCALAPPDATA%\ZIGMon Notifier\deck-open.json`, only while such a key is shown.
+Nothing is opened on the network for any of it. Without the app (or not on Windows) the key shows its alert.
+
 ### What the keys tell you
 
 | Key says | Meaning |
@@ -421,6 +439,7 @@ see one by one.
 | **Needs ZIGMon 5.59.4 or newer** | One of the 1.3 actions on an older ZIGMon. |
 | **No desktop app running** | An SMS key: no ZIGMon desktop app linked to this Stream Deck is running. |
 | a number in a pill | Unread SMS. |
+| a small blue dot, top right | (1.3.6) Its window is open in ZIGMon Notifier; a press closes it. |
 
 ## Security
 

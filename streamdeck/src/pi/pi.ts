@@ -11,6 +11,7 @@ import { DEBOUNCE_DEFAULT, DEBOUNCE_MAX, DEBOUNCE_MIN } from "../core/hold.js";
 import { BUSY_COLOUR, lookFor, readingAccent } from "../core/render.js";
 import { glyphSection, sceneShowSection, type GlyphPickerState } from "./icon-picker.js";
 import { THEMES } from "../core/themes.js";
+import { APP_TOPIC_CHOOSABLE, APP_TOPIC_WORDS, APP_TOPICS, APP_TV_KINDS, opensApp, topicFor } from "../core/deckapp.js";
 import { cleanRecipient, FIXED_ITEM, isExtraKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type ExtraKind, type NewKind } from "../core/kinds.js";
 import { dialPushesFor, isTvKind, KEY_COLOUR, PAD_KEY, padPlacesFor, searchKeys, TV_GROUP_WORDS, TV_TITLES, tvKeyFor, type TvInfo, type TvKey, type TvKind } from "../core/tv.js";
 import { chosenOf, fold, parseSmsBook, searchBook, SMS_TO_MOST, toggled, typedNumber, type SmsBook } from "../core/smsbook.js";
@@ -1132,12 +1133,43 @@ function optionsCard(): HTMLElement | null {
       break;
     }
   }
+  // (1.3.6) a press may open the key's window in ZIGMon Notifier on this computer instead (off unless chosen)
+  if (opensApp(KIND)) card.append(...appPressChooser());
   if (KIND !== "reading" && KIND !== "computed" && KIND !== "status" && KIND !== "power" && KIND !== "openings" && KIND !== "batteries" && KIND !== "zigbee" && !(KIND === "security" || (KIND === "sms" && settings.smsMode === "status"))) card.append(holdSwitch(it));
   if ((KIND === "control" || KIND === "dimmer" || KIND === "timer") && it && it.cap === "switch") card.append(byHandSwitch());
   // (1.3.4) every key that sends something on a press: Ignore repeated presses (off unless switched on)
   if (!(["reading", "computed", "status", "power", "openings", "batteries", "zigbee"] as Kind[]).includes(KIND)) card.append(...debounceSwitch());
   if (card.childElementCount <= 1) return null;
   return card;
+}
+
+// ------------------------------------------------------------------ (1.3.6) a press opens the app's window
+
+/** What a press does: as always (the default), or open the key's window in ZIGMon Notifier - pressed again, it closes. */
+function appPressChooser(): HTMLElement[] {
+  const tv = APP_TV_KINDS.has(KIND);
+  const app = settings.onPress === "app";
+  const wrap = h("div", "chips");
+  const same = h("button", "chip" + (app ? "" : " on"), [ic("check", "sm"), tv ? "Send to the TV" : "As it always did"]);
+  const open = h("button", "chip" + (app ? " on" : ""), [ic("deck", "sm"), tv ? "Open its remote in ZIGMon app" : "Open in ZIGMon app"]);
+  (same as HTMLButtonElement).type = (open as HTMLButtonElement).type = "button";
+  same.dataset.key = "onPress-default";
+  open.dataset.key = "onPress-app";
+  same.addEventListener("click", () => saveSettings({ onPress: undefined }));
+  open.addEventListener("click", () => saveSettings({ onPress: "app" }));
+  wrap.append(same, open);
+  const out: HTMLElement[] = [h("label", "f", ["A press of the key"]), wrap];
+  if (app && APP_TOPIC_CHOOSABLE.has(KIND)) {
+    out.push(...chips("The window it opens", APP_TOPICS.map((t) => [t, APP_TOPIC_WORDS[t]] as [string, string]),
+      String(topicFor(KIND, settings.appTopic)), "appTopic"));
+  }
+  if (app) {
+    out.push(h("div", "note", [ic("deck", "sm"), h("span", "", [tv
+      ? "A press opens this TV's own remote in ZIGMon Notifier on this computer; pressed again while it is in front, it closes. The app needs "
+      : "A press opens " + (APP_TOPIC_WORDS[topicFor(KIND, settings.appTopic) ?? "security"]) + " in ZIGMon Notifier on this computer; pressed again while it is in front, it closes. The app needs ",
+    h("b", "", [tv ? "TV remote" : "Topic windows"]), " for its key in ZIGMon (Settings → Messages → Desktop app). Only this computer is asked - nothing goes over the network. A dot in the key's corner says its window is open."])]));
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ (1.3.2) the TV pickers

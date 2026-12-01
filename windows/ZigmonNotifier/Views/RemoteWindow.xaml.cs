@@ -42,12 +42,23 @@ public partial class RemoteWindow : Window
     private bool _wheelBusy;
     private string _appsShown = "";
 
-    internal RemoteWindow(AppController app)
+    /// <summary>(1.4.7) Opened from a Stream Deck key for one TV: that TV only, its own window and place; else null.</summary>
+    public string? PinnedId { get; }
+
+    internal RemoteWindow(AppController app, string? pinnedId = null)
     {
         InitializeComponent();
         Ui.ApplyIcon(this);
         _app = app;
-        WindowPlacer.Attach(this, WindowPlacement.Remote, app);
+        PinnedId = pinnedId is not null && RemoteIds.IsValid(pinnedId) ? pinnedId : null;
+        WindowPlacer.Attach(this, PinnedId is { } pid ? TopicNames.TvPlacementKey(pid) : WindowPlacement.Remote, app);
+        if (PinnedId is not null)
+        {
+            DeviceBox.Visibility = Visibility.Collapsed;
+            PinnedHead.Visibility = Visibility.Visible;
+            PinnedIcon.Data = Ui.Geometry(TopicIcons.Tv);
+            Height = Math.Min(Height, 900);
+        }
         SourceInitialized += (_, _) => Native.DarkTitleBar(this);
         _repeater = new HoldRepeater(Send, new DispatcherRepeatTimer(Dispatcher), () => DateTimeOffset.UtcNow);
 
@@ -132,7 +143,21 @@ public partial class RemoteWindow : Window
         LockedBar.Visibility = why is null ? Visibility.Collapsed : Visibility.Visible;
         if (_app.RemoteProblem is { } p && why is null) ShowProblem(p);
 
-        string? keep = _device?.Id ?? _app.Settings.Remote.LastDevice;
+        string? keep = PinnedId ?? _device?.Id ?? _app.Settings.Remote.LastDevice;
+        if (PinnedId is not null)
+        {
+            // one TV: nothing else is chosen, and a TV ZIGMon stopped sharing leaves the keys dimmed with the reason
+            var mine = list.FirstOrDefault(d => d.Id == PinnedId);
+            if (mine is null && why is null && _app.RemotesReadAt is not null)
+            {
+                LockedText.Text = "ZIGMon no longer shares this TV with this computer.";
+                LockedBar.Visibility = Visibility.Visible;
+            }
+            PinnedName.Text = mine?.Name ?? "TV";
+            Title = (mine?.Name ?? "TV") + " – ZIGMon Notifier";
+            Apply(mine);
+            return;
+        }
         _filling = true;
         try
         {
@@ -150,7 +175,7 @@ public partial class RemoteWindow : Window
 
     private void OnDevice(object sender, SelectionChangedEventArgs e)
     {
-        if (_filling) return;
+        if (_filling || PinnedId is not null) return;
         var d = (DeviceBox.SelectedItem as DeviceRow)?.Device;
         _repeater.Release();
         _ = FlushTyped(final: true);
@@ -205,7 +230,21 @@ public partial class RemoteWindow : Window
         if (!_allApps && list.Count == 0) list = apps.Take(10).ToList();
         foreach (var a in list)
         {
-            var chip = new Button { Style = (Style)FindResource("Chip"), Content = a.Name, ToolTip = "Start " + a.Name + " on the TV" };
+            // (1.4.7) its initial on a tile in a colour of its own, before its name (ZIGMon has no app icons)
+            var face = new StackPanel { Orientation = Orientation.Horizontal };
+            var tile = new Border
+            {
+                Width = 20, Height = 20, CornerRadius = new CornerRadius(6), Margin = new Thickness(-6, 0, 8, 0),
+                Background = Ui.Brush(AppTile.ColourOf(a.Name)),
+                Child = new TextBlock
+                {
+                    Text = AppTile.Initial(a.Name), FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Brushes.White,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+            face.Children.Add(tile);
+            face.Children.Add(new TextBlock { Text = a.Name, VerticalAlignment = VerticalAlignment.Center });
+            var chip = new Button { Style = (Style)FindResource("Chip"), Content = face, ToolTip = "Start " + a.Name + " on the TV" };
             System.Windows.Automation.AutomationProperties.SetName(chip, "Start " + a.Name);
             string id = a.Id;
             chip.Click += (_, _) => _ = Send(RemoteCommand.App(id));

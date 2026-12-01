@@ -162,10 +162,13 @@ internal static class Sounds
 /// <summary>Opens only the dashboard address, checked again right before.</summary>
 internal static class Browser
 {
-    public static bool OpenDashboard(string? serverUrl)
+    /// <summary>The validated dashboard address - and (1.4.7) one of its own pages, a fragment of letters, digits, '/',
+    /// '_' and '-' ("#alerts/1a2b3c4d"); anything else of a fragment is dropped, and nothing but this address is opened.</summary>
+    public static bool OpenDashboard(string? serverUrl, string? fragment = null)
     {
         if (!ServerAddress.TryParse(serverUrl, out var a, out _)) return false;
         var uri = a.DashboardUri;
+        if (fragment is { Length: > 1 } f && ProtocolParser.SafeLink(f) == f) uri = new UriBuilder(uri) { Fragment = f[1..] }.Uri;
         if (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && ServerAddress.IsLocalHost(uri.Host))) return false;
         try
         {

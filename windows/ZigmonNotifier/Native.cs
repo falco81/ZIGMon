@@ -293,6 +293,20 @@ internal static class Native
         }
     }
 
+    /// <summary>(1.4.7) Whether the window is the one in front now (a deck key pressed again closes it only then).</summary>
+    public static bool IsForeground(Window w)
+    {
+        IntPtr h = new WindowInteropHelper(w).Handle;
+        try
+        {
+            return h != IntPtr.Zero && GetForegroundWindow() == h;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     /// <summary>A dark title bar in ZIGMon's colours (Windows 10 20H1+ dark mode; Windows 11 colours and round corners).</summary>
     public static void DarkTitleBar(Window w)
     {

@@ -1,0 +1,193 @@
+/**
+ * 1.3.6: a key that opens its window in ZIGMon Notifier on this computer (a topic overview, or one TV's remote) and
+ * closes it pressed again - the press option kept strictly, the URI built only of the fixed names and a well-formed TV
+ * id, a press that launches it (and sends nothing to ZIGMon), every key as it was unless chosen, the app's "open" file
+ * read strictly, the key's mark, and the file watched only while such a key is shown.
+ */
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import type { Command } from "../src/core/client.js";
+import type { Hub } from "../src/core/hub.js";
+import {
+  APP_TOPICS, appOpenNow, appPressUri, launchApp, listenOpen, openMark, opensApp, parseOpenFile, setLauncher, setOpenWatcher, topicFor, topicUri, tvUri,
+} from "../src/core/deckapp.js";
+import { parseItem, type Item } from "../src/core/protocol.js";
+import { normalizeAction } from "../src/core/settings.js";
+import { ActionView, type ActionKind } from "../src/core/views.js";
+import { extendedItems, MockSurface, sampleItems } from "./fake-zigmon.js";
+
+const NOW = Math.floor(Date.now() / 1000);
+const TV = "tv:0a1b2c3d4e5f";
+
+function hubOf(items: Item[], sent: unknown[]): Hub {
+  const map = new Map(items.map((i) => [i.id, i]));
+  return {
+    currentPhase: "online", pairCode: null, currentMessage: "",
+    item: (id: string) => map.get(id), state: (id: string) => map.get(id)?.state, history: () => [1, 2, 3],
+    series: () => null, supports: () => true, deckIsApproved: () => true, resubscribe: () => sent.push("resubscribe"), retryNow: () => undefined,
+    allItems: () => [...map.values()], allRooms: () => [],
+    command: async (c: Omit<Command, "deck">) => {
+      sent.push(c);
+      return { ok: true, said: "", state: null };
+    },
+  } as unknown as Hub;
+}
+
+const items = (): Item[] => [...sampleItems(), ...extendedItems(NOW)].map((r) => parseItem(r));
+const views: ActionView[] = [];
+function key(kind: ActionKind, settings: Record<string, unknown>, sent: unknown[] = []) {
+  const s = new MockSurface("Keypad", "D");
+  const v = new ActionView(kind, hubOf(items(), sent), s, settings);
+  v.draw(true);
+  views.push(v);
+  return { v, s, sent };
+}
+
+afterEach(() => {
+  for (const v of views.splice(0)) v.dispose();
+  setLauncher(null);
+  setOpenWatcher(null);
+});
+
+describe("the press option, kept strictly", () => {
+  it("only onPress \"app\" and a known topic are kept; nothing else", () => {
+    assert.deepEqual(normalizeAction({ onPress: "app", appTopic: "zigbee" }), { onPress: "app", appTopic: "zigbee" });
+    assert.deepEqual(normalizeAction({ onPress: "APP", appTopic: "../x" }), {});
+    assert.deepEqual(normalizeAction({ onPress: "zigmon-notifier://toggle/power", appTopic: 3 }), {});
+    assert.deepEqual(normalizeAction({}), {}, "an existing key: no option, as before");
+  });
+  it("the informational and TV keys offer it; the others do not", () => {
+    for (const k of ["security", "openings", "batteries", "zigbee", "power", "heatgroup", "away", "status", "room", "sms", "tvremote", "tvpower"])
+      assert.ok(opensApp(k), k);
+    for (const k of ["control", "reading", "thermostat", "dimmer", "blinds", "scene", "timer", "computed", "tvkey", "tvapp"]) assert.ok(!opensApp(k), k);
+  });
+  it("each key's own window; ZIGMon status, Room and SMS may choose another", () => {
+    assert.equal(topicFor("security"), "security");
+    assert.equal(topicFor("heatgroup"), "heating");
+    assert.equal(topicFor("away"), "heating");
+    assert.equal(topicFor("status"), "security");
+    assert.equal(topicFor("status", "zigbee"), "zigbee");
+    assert.equal(topicFor("security", "zigbee"), "security", "a key with a window of its own keeps it");
+    assert.equal(topicFor("control"), null);
+  });
+});
+
+describe("the URI: only fixed names and a well-formed TV id", () => {
+  it("topics", () => {
+    for (const t of APP_TOPICS) assert.equal(topicUri(t), "zigmon-notifier://toggle/" + t);
+    assert.throws(() => topicUri("settings" as never));
+  });
+  it("a TV, its id checked; anything else none", () => {
+    assert.equal(tvUri(TV), "zigmon-notifier://toggle/tv?id=tv%3A0a1b2c3d4e5f");
+    assert.equal(tvUri("remote:c0ffee654321:c3d901"), "zigmon-notifier://toggle/tv?id=remote%3Ac0ffee654321%3Ac3d901");
+    for (const bad of ["tv:0A1B2C3D4E5F", "tv:0a1b", "tv:0a1b2c3d4e5f&x=1", "remote:c0ffee654321:C3", "tv:../../x", "", "calc.exe"])
+      assert.equal(tvUri(bad), null, bad);
+  });
+  it("what a press launches", () => {
+    assert.equal(appPressUri("security", {}, "status:security"), null, "unchosen: nothing");
+    assert.equal(appPressUri("security", { onPress: "app" }, "status:security"), "zigmon-notifier://toggle/security");
+    assert.equal(appPressUri("room", { onPress: "app", appTopic: "openings" }, "room:r1"), "zigmon-notifier://toggle/openings");
+    assert.equal(appPressUri("tvremote", { onPress: "app" }, TV), "zigmon-notifier://toggle/tv?id=tv%3A0a1b2c3d4e5f");
+    assert.equal(appPressUri("tvremote", { onPress: "app" }, "tv:bad"), null);
+    assert.equal(appPressUri("tvremote", { onPress: "app" }, undefined), null);
+  });
+  it("only our own URIs are launched", () => {
+    const got: string[] = [];
+    setLauncher((u) => got.push(u));
+    assert.equal(launchApp("https://example.com"), false);
+    assert.equal(launchApp("zigmon-notifier://toggle/power" + "x".repeat(200)), false);
+    assert.equal(launchApp("zigmon-notifier://toggle/power"), true);
+    assert.deepEqual(got, ["zigmon-notifier://toggle/power"]);
+    setLauncher(null);
+    assert.equal(launchApp("zigmon-notifier://toggle/power"), false, "no launcher (not Windows): no");
+  });
+});
+
+describe("a press", () => {
+  it("set to open the app: the URI, and nothing to ZIGMon - no hold, not even the held acknowledgement", () => {
+    const got: string[] = [];
+    setLauncher((u) => got.push(u));
+    const { v, sent } = key("security", { onPress: "app" });
+    v.keyDown();
+    v.keyUp();
+    v.keyDown();
+    v.keyUp();
+    assert.deepEqual(got, ["zigmon-notifier://toggle/security", "zigmon-notifier://toggle/security"], "each press toggles in the app");
+    assert.deepEqual(sent.filter((x) => typeof x === "object"), []);
+  });
+  it("a Batteries key, as always unless chosen: a press asks ZIGMon again, nothing is launched", () => {
+    const got: string[] = [];
+    setLauncher((u) => got.push(u));
+    const { v, sent } = key("batteries", {});
+    v.keyDown();
+    v.keyUp();
+    assert.deepEqual(got, []);
+    assert.ok(sent.includes("resubscribe"));
+  });
+  it("a heating key, as always unless chosen: its next mode is sent", async () => {
+    setLauncher(() => assert.fail("launched"));
+    const { v, sent } = key("away", {});
+    v.keyDown();
+    v.keyUp();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(sent.some((x) => typeof x === "object" && (x as Command).action === "toggle"), JSON.stringify(sent));
+  });
+  it("a TV Remote key set to open: that TV's remote", () => {
+    const got: string[] = [];
+    setLauncher((u) => got.push(u));
+    const { v, sent } = key("tvremote", { onPress: "app", item: TV });
+    v.keyDown();
+    v.keyUp();
+    assert.deepEqual(got, ["zigmon-notifier://toggle/tv?id=tv%3A0a1b2c3d4e5f"]);
+    assert.deepEqual(sent.filter((x) => typeof x === "object"), []);
+  });
+  it("no launcher (not on Windows): the key says so", () => {
+    const { v, s } = key("power", { onPress: "app" });
+    v.keyDown();
+    v.keyUp();
+    assert.equal(s.alerts, 1);
+  });
+});
+
+describe("the app's open file and the key's mark", () => {
+  it("read strictly", () => {
+    const o = parseOpenFile('{"v":1,"topics":["power","nope",3],"tvs":["tv:0a1b2c3d4e5f","tv:BAD"]}');
+    assert.deepEqual([...o.topics], ["power"]);
+    assert.deepEqual([...o.tvs], [TV]);
+    for (const bad of [null, "", "{", "[]", '{"v":2,"topics":["power"]}', "x".repeat(5000)]) assert.equal(parseOpenFile(bad).topics.size, 0);
+  });
+  it("whether a key's window is open", () => {
+    const o = parseOpenFile('{"v":1,"topics":["heating"],"tvs":["tv:0a1b2c3d4e5f"]}');
+    assert.ok(appOpenNow("away", { onPress: "app" }, "house:away", o));
+    assert.ok(!appOpenNow("away", {}, "house:away", o), "a key not set to open never shows the mark");
+    assert.ok(!appOpenNow("security", { onPress: "app" }, "status:security", o));
+    assert.ok(appOpenNow("tvpower", { onPress: "app" }, TV, o));
+  });
+  it("the mark sits before the end of the picture, and the picture is otherwise the same", () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144"><rect/></svg>';
+    const m = openMark(svg);
+    assert.ok(m.startsWith(svg.slice(0, -6)) && m.endsWith("</svg>") && m.includes('cx="128"'));
+  });
+  it("watched only while a key set to open is shown; its picture changes when its window opens", () => {
+    let started = 0, stopped = 0;
+    let push: (t: string | null) => void = () => undefined;
+    setOpenWatcher((changed) => {
+      started++;
+      push = changed;
+      return () => stopped++;
+    });
+    const plain = key("security", {});
+    assert.equal(started, 0, "an ordinary key watches nothing");
+    const { v, s } = key("security", { onPress: "app" });
+    assert.equal(started, 1);
+    const before = s.images.at(-1);
+    push('{"v":1,"topics":["security"],"tvs":[]}');
+    assert.notEqual(s.images.at(-1), before, "redrawn with the mark");
+    assert.ok(Buffer.from(String(s.images.at(-1)).split(",")[1] ?? "", "base64").toString().includes('cx="128"')
+      || decodeURIComponent(String(s.images.at(-1))).includes('cx="128"'));
+    v.setSettings({});
+    assert.equal(stopped, 1, "the last such key gone: the watch stops");
+    plain.v.dispose();
+    void listenOpen;
+  });
+});

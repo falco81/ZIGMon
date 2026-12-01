@@ -64,7 +64,7 @@ public static class WindowPlacement
     /// Settings now; a place an older version kept under that name is left as it is and goes with Reset.)</summary>
     public const string Messages = "messages", Contacts = "contacts",
         Sensors = "sensors", Connection = "connection", Settings = "settings", Remote = "remote";
-    public const int MaxWindows = 24;
+    public const int MaxWindows = 48; // (1.4.7) the topic windows and a remote per TV each keep their own place
 
     /// <summary>
     /// What to keep of a window now, or <paramref name="previous"/> (unchanged) when it is minimised -

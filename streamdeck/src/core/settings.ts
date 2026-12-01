@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { cleanHex } from "./colour.js";
 import { DEBOUNCE_DEFAULT, DEBOUNCE_MAX, DEBOUNCE_MIN } from "./hold.js";
 import { cleanGlyph } from "./glyphs.js";
+import { isAppTopic } from "./deckapp.js";
 import { cleanRecipient, NEW_KINDS } from "./kinds.js";
 import { KELVIN_MAX, KELVIN_MIN, LIGHT_DIALS, LIGHT_PRESSES, LIGHT_PUSHES } from "./light.js";
 import { sizesOf } from "./textsizes.js";
@@ -170,6 +171,11 @@ export interface ActionSettings {
   /** (1.3.5) A Scene key: what its middle shows - none = the scene's own (its icon, its name and state, as before),
    * "power" = the watts its sockets and lights draw together (ZIGMon's power_w). */
   sceneShow?: string;
+  /** (1.3.6) An informational or TV key: "app" = a press opens its window in ZIGMon Notifier on this computer (pressed
+   * again, it closes); none = what a press always did. */
+  onPress?: string;
+  /** (1.3.6) ZIGMon status, Room, SMS: which topic window a press opens (deckapp.ts APP_TOPICS); none = the key's own. */
+  appTopic?: string;
 }
 
 /** (1.3.5) What a Scene key may show in its middle besides its own picture. */
@@ -315,6 +321,9 @@ export function normalizeAction(raw: unknown): ActionSettings {
   const glyph = cleanGlyph(o.glyph);
   if (glyph) s.glyph = glyph;
   if (typeof o.sceneShow === "string" && (SCENE_SHOWS as readonly string[]).includes(o.sceneShow)) s.sceneShow = o.sceneShow;
+  // (1.3.6) a press opens the key's window in the desktop app: only "app" is kept, only a known topic
+  if (o.onPress === "app") s.onPress = "app";
+  if (isAppTopic(o.appTopic)) s.appTopic = o.appTopic;
   // (1.3) the sizes of the texts and the elements: 50-200 in steps of 5; 100, the default, is not kept
   Object.assign(s, sizesOf(o));
   return s;

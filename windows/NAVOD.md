@@ -291,6 +291,64 @@ sítě, a ZIGMon ho pošle do TV. Psaný text může být heslo: aplikace ho nik
 nezapisuje do logu ani neukládá (pole se po odeslání a při zavření okna vyprázdní)
 a ZIGMon si do logu zapíše jen počet znaků – nikdy text.
 
+## Okna ze Stream Decku: přehledy témat a vlastní ovladač televize (od verze 1.4.7)
+
+Potřebuje ZIGMon 5.63 nebo novější a ZIGMon for Stream Deck 1.3.6 na stejném počítači. Tlačítko Stream Decku
+nastavené na **Open in ZIGMon app** (v nastavení tlačítka „A press of the key“) otevře okno této aplikace;
+stisknuté znovu, když je okno vpředu, ho zavře. Je-li okno otevřené, ale schované za jinými (nebo
+minimalizované), stisk ho přenese dopředu. Okno zavřené vlastním křížkem se dalším stiskem otevře znovu. Dokud je
+okno otevřené, má tlačítko vpravo nahoře malou modrou tečku.
+
+* **Okna témat** - Network security (zabezpečení sítě), Windows & doors (okna a dveře), Batteries (baterie),
+  Zigbee network, House power (příkon domu), Heating (topení). Tlačítka Network security, Windows & doors,
+  Batteries, Zigbee network, House power a Heating everywhere otevírají své vlastní; Away / Home otevře topení;
+  ZIGMon status, Room a SMS to, které je vybrané v jejich nastavení. Každé okno má nahoře čtyři údaje a pod nimi
+  přehled:
+  * **Network security** - trvající upozornění od nejnovějšího, u každého **Show** (to upozornění v ZIGMonu
+    v prohlížeči) a **Acknowledge** (potvrzení, jen je-li povolené, viz níže); posledních 24 hodin po hodinách
+    (kritická nad varováními, najetí myší ukáže počet); odkud události přišly (Suricata, Wi-Fi sniffer brány,
+    ZIGMon); „evil twin“ vaší Wi-Fi, pokud ho sniffer viděl; nedávné události.
+  * **Windows & doors** - všechna okna a dveře po místnostech, otevřená napřed, s tím, jak dlouho jsou otevřená
+    (červeně po 30 minutách, nebo hned, když se v místnosti topí); nedávná otevření a zavření.
+  * **Batteries** - všechna zařízení na baterie od nejslabší, barevně podle hranic varování a kritické úrovně
+    ZIGMonu, kdy se naposledy ozvala a jak dlouho ještě vydrží (kde to hodinová data ZIGMonu ukazují).
+  * **Zigbee network** - napřed zařízení offline, pak nejslabší spojení: kvalita spojení jako čárky a číslo,
+    router nebo koncové zařízení, přes koho komunikuje, kdy se naposledy ozvalo.
+  * **House power** - dům teď, dnešní kWh, zásuvky a světla; poslední hodina (po minutách) nebo den (po hodinách)
+    v grafu s hodnotou pod myší; každá měřená zásuvka jako pruh s podílem.
+  * **Heating** - karta pro každou vytápěnou místnost: teplota, cíl, režim, zda topí, otevřené okno.
+* **Vlastní ovladač televize** - tlačítko TV Remote nebo TV Power nastavené na „Open its remote in ZIGMon app“
+  otevře [dálkový ovladač](#dálkový-ovladač-tv-od-verze-144) jen pro tu televizi: nahoře její jméno místo výběru,
+  vlastní velikost a místo (jedno okno pro každou TV), jinak vše jako ovladač (klávesnice, opakování podržením,
+  čísla, aplikace, vždy navrchu). Televize musí být taková, kterou ZIGMon klíči tohoto počítače sdílí (**TV
+  remote**, případně seznam televizí klíče): aplikace se ZIGMonu napřed zeptá a pro jiné id nic neotevře.
+* **Rychle a bez zátěže.** Zavřené okno nic nestojí. Otevře se s tím, co ukazovalo naposledy, a ZIGMonu se ptá na
+  pozadí (nikdy ve vlákně okna); dokud je otevřené a neminimalizované, ptá se znovu každých 5-30 s (příkon
+  nejčastěji, baterie a Zigbee nejméně) a hned, jakmile vlastní spojení aplikace zaslechne okno nebo dveře. Po
+  zavření se ptát přestane. Každé okno si pamatuje velikost a místo jako ostatní. V úzkém okně se sloupce složí pod
+  sebe. Esc zavírá, F5 se zeptá znovu.
+
+**Oprávnění (v ZIGMonu, pro každý klíč, výchozí vypnuto).** Settings -> Messages -> Desktop app -> klíč ->
+**Topic windows** (přehledy) a zvlášť **Topic windows: acknowledge** (tlačítko Acknowledge v okně Network
+security; zapne i Topic windows). ZIGMon je kontroluje při každém dotazu. Bez nich se okno otevře a řekne, co
+zapnout. Ovladač televize potřebuje **TV remote** jako dosud.
+
+**Jak se tlačítko dostane k aplikaci - jen na tomto počítači.** Neotevírá se žádný port a nic neposlouchá na síti:
+
+1. Dokud ZIGMon tomuto klíči povoluje okna témat nebo ovladač TV, aplikace si pro **tohoto uživatele Windows**
+   zaregistruje schéma `zigmon-notifier:` (`HKCU\Software\Classes\zigmon-notifier`, příkaz
+   `"<exe>" --deck "%1"`); když není povolené ani jedno, registraci zase odstraní.
+2. Plugin Stream Decku spustí `zigmon-notifier://toggle/<téma>` nebo `zigmon-notifier://toggle/tv?id=<id TV>`
+   přes `explorer.exe` (bez prohlížeče, bez bliknutí konzole).
+3. Windows spustí druhý `ZigmonNotifier.exe`. Ten adresu čte přísně - jedno ze šesti jmen témat, nebo `tv` s id
+   tvaru `tv:<12 hex>` / `remote:<12 hex>:<1-8 písmen či číslic>`; cokoli jiného (jiné slovo, cesta, dotaz,
+   jiné escape než `%3A`, mezery, uvozovky, víc než 120 znaků) ignoruje. Nic z adresy se nikdy nespouští ani
+   neotevírá. Běžící kopii dá vědět pojmenovanou událostí této relace Windows (`Local\ZIGMonNotifier.Deck.<téma>.v1`;
+   u televize zapíše id napřed do `%LOCALAPPDATA%\ZIGMon Notifier\deck-tv.txt`, které běžící kopie znovu
+   zkontroluje) a skončí.
+4. Běžící kopie okno otevře nebo zavře. Pro tečku na tlačítku zapisuje otevřená okna do
+   `%LOCALAPPDATA%\ZIGMon Notifier\deck-open.json` (jen jména a id televizí), který plugin sleduje.
+
 ## SMS a Stream Deck (od verze 1.4.0)
 
 Potřebuje ZIGMon 5.59.4 nebo novější a svolení správce pro daný klíč:

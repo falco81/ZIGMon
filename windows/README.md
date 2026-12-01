@@ -29,6 +29,11 @@ the gateways' Bluetooth remotes from this computer - a round pad, the volume,
 the channel, play, numbers, apps, typing on the TV, and the PC's own keyboard
 sent to the TV - where an administrator allows it (see "TV remote" below).
 
+From 1.4.7 (with ZIGMon 5.63 and ZIGMon for Stream Deck 1.3.6) a Stream Deck key on this computer can open a
+**topic window** - network security, windows and doors, batteries, the Zigbee network, the house's power, the
+heating - or **one TV's own remote**, and close it pressed again; only this computer can ask, never the network
+(see "Stream Deck windows" below).
+
 ## Install
 
 1. **Download it from your ZIGMon:** Settings -> Messages -> Desktop app ->
@@ -324,6 +329,69 @@ is emptied once it is sent, and when the window closes), and ZIGMon writes only
 how many characters it had - never the text - into its log; its events name the
 app for power and apps, never for keys or text.
 
+## Stream Deck windows: topic overviews and a TV's own remote (1.4.7)
+
+Needs ZIGMon 5.63 or newer and ZIGMon for Stream Deck 1.3.6 on the same computer. A Stream Deck key set to
+**Open in ZIGMon app** (in the key's settings, "A press of the key") opens a window of this app; pressed again
+while that window is in front, it closes it. Pressed while the window is open but behind other windows (or
+minimised), it brings it to the front. A window closed with its own X opens again with the next press. The key
+shows a small blue dot in its top-right corner while its window is open.
+
+* **Topic windows** - Network security, Windows & doors, Batteries, Zigbee network, House power, Heating (the
+  keys Network security, Windows & doors, Batteries, Zigbee network, House power and Heating everywhere open
+  their own; Away / Home opens Heating; ZIGMon status, Room and SMS open the one chosen in the key's settings).
+  Each has four figures at the top and an overview below:
+  * **Network security** - the standing alerts, newest first, each with **Show** (that alert in ZIGMon, in the
+    browser) and **Acknowledge** (only where allowed, see below); the last 24 hours hour by hour (critical over
+    warnings, hover an hour for its count); where the events came from (Suricata, the gateways' Wi-Fi sniffer,
+    ZIGMon); an evil twin of your Wi-Fi, when a sniffer saw one; the recent events.
+  * **Windows & doors** - every opening by room, open first, with how long it has been open (red after 30 min,
+    or at once when the heating is on in that room); the recent opens and closes.
+  * **Batteries** - every battery device, lowest first, in colour bands (ZIGMon's battery warning and critical
+    levels), when it was last heard, and how long it will last where ZIGMon's hourly figures show a trend.
+  * **Zigbee network** - offline devices first, then the weakest link: the link quality as bars and a number,
+    router or end device, which device it talks through, when it was last heard.
+  * **House power** - the house now, today's kWh, the sockets and the lights; the last hour (minute by minute)
+    or the day (hour by hour) as a chart, hover for the watts; every metered socket as a bar with its share.
+  * **Heating** - a card per heated room: the temperature, the target, the mode, whether it calls for heat, an
+    open window.
+* **A TV's own remote** - a TV Remote or TV Power key set to "Open its remote in ZIGMon app" opens the
+  [TV remote](#tv-remote-144) for that TV only: its name at the top instead of the choice of TVs, its own size and
+  place (one window per TV), everything else as the TV remote has it (keyboard, hold to repeat, numbers, apps,
+  keep on top). The TV must be one ZIGMon shares with this computer's key (**TV remote**, and the key's list of
+  TVs if it has one): the app asks ZIGMon first and opens nothing for another id.
+* **Fast and quiet.** A window costs nothing while it is closed. It opens with what it showed last time and asks
+  ZIGMon in the background (never on the window's own thread); while it is open and not minimised it asks again
+  every 5-30 s (power most often, batteries and Zigbee least), and at once when the app's own connection hears a
+  window or a door. It stops asking when it closes. Each window remembers its size and place like the others
+  (`windows.topicSecurity` ... and `windows.remoteTv<hash>` in `settings.json`). Narrow, the columns stack.
+  Esc closes, F5 asks again.
+
+**Permissions (ZIGMon, per key, off by default).** Settings -> Messages -> Desktop app -> the key ->
+**Topic windows** (the overviews) and, separately, **Topic windows: acknowledge** (the Acknowledge button of the
+Network security window; it implies Topic windows). ZIGMon checks them on every request. Without them a window
+opens and says what to switch on. The TV's remote needs **TV remote**, as before.
+
+**How the key reaches the app - this computer only.** No port is opened and nothing listens on the network:
+
+1. While ZIGMon allows a topic window or the TV remote for this key, the app registers the URI scheme
+   `zigmon-notifier:` for **this Windows user** (`HKCU\Software\Classes\zigmon-notifier`, command
+   `"<the exe>" --deck "%1"`); when neither is allowed, it removes it again.
+2. The Stream Deck plugin launches `zigmon-notifier://toggle/<topic>` or `zigmon-notifier://toggle/tv?id=<tv id>`
+   with `explorer.exe` (no browser, no console window flashes).
+3. Windows starts a second `ZigmonNotifier.exe`. It reads the URI strictly - one of the six topic names, or `tv`
+   with an id of the shape `tv:<12 hex>` / `remote:<12 hex>:<1-8 letters or digits>`; anything else (another
+   word, a path, a query, `%` escapes other than `%3A`, spaces, quotes, more than 120 characters) is ignored.
+   Nothing of the URI is ever run or opened. It signals the running copy through a named event of this Windows
+   session (`Local\ZIGMonNotifier.Deck.<topic>.v1`, one per topic; for a TV the id goes first into
+   `%LOCALAPPDATA%\ZIGMon Notifier\deck-tv.txt`, which the running copy checks again) and exits.
+4. The running copy toggles the window. For the key's dot it writes the open windows into
+   `%LOCALAPPDATA%\ZIGMon Notifier\deck-open.json` (`{"v":1,"topics":[...],"tvs":[...]}` - names and TV ids only),
+   which the plugin watches while such a key is shown.
+
+Why not a pipe or a local HTTP port: a URI scheme per user plus named events of the session cannot be reached
+from another computer at all, carries only a fixed word, and needs no listener running.
+
 ## SMS and the Stream Deck (1.4.0)
 
 Needs ZIGMon 5.59.4 or newer, and the administrator's permission per key:
@@ -503,6 +571,10 @@ backspace, back_word, ok_word}, `apps`, `note`) and `POST do=tv-do` with
 `{"id", "action": "key"|"media"|"power"|"volume"|"channel"|"app"|"text", "value", "enter"}`
 (→ `/api/notifier/tv/do`; 403 without the permission, 404 for a TV the key may
 not use, 409 with ZIGMon's words when the TV did not take it, 429 past the limits).
+1.4.7 adds (ZIGMon 5.63): `hello.topics` {view, ack, list}; `GET do=topic&name=security|openings|batteries|zigbee|power|heating`
+(→ `/api/notifier/topic/<name>`, 403 without `topics.view`) and `POST do=topic-ack` with `{"id": "<alert id>"}`
+(→ `/api/notifier/topic/ack`, 403 without `topics.ack`, 404 for an alert no longer standing). The URI
+`zigmon-notifier://toggle/...` and `deck-open.json` are this computer's only (see "Stream Deck windows").
 The app long-polls `wait` (the server holds it up to 25 s; the client gives up at
 60 s), continues from each answer's `seq`, re-reads `sensors` on `reset` or a new
 `boot`, backs off 1, 2, 4 ... 60 s on errors, waits at least a minute on 429, and

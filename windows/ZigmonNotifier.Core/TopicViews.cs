@@ -1,0 +1,311 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
+namespace ZigmonNotifier.Core;
+
+// ---- (1.4.7) what each topic window shows, worked out without WPF (and tested): rows, figures, tones -----
+// A tone is one of Tones.*; the window turns it into the dashboard's colours.
+
+public static class Tones
+{
+    public const string Ok = "ok", Warn = "warn", Crit = "crit", Info = "info", Muted = "muted", Accent = "accent";
+}
+
+/// <summary>One figure at the top of a window: "2" "Open now", in a tone, with a line under it.</summary>
+public sealed record TopicStat(string Label, string Value, string Tone, string Hint = "");
+
+/// <summary>One bar of a chart: its height (0..1 of the tallest), its tone, and what hovering it says.</summary>
+public sealed record ChartBar(double Crit, double Warn, string Label, string Tip);
+
+public sealed record SecurityRow(string Id, string Text, string SourceWord, string When, string Link, string Tone, bool CanAck);
+public sealed record EventRow(string Text, string SourceWord, string When, string Tone);
+public sealed record SourceChip(string Word, int Count, string Tone)
+{
+    /// <summary>Its share of the three, for its bar.</summary>
+    public double Fraction { get; init; }
+}
+
+public sealed record SecurityView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<SecurityRow> Alerts, IReadOnlyList<ChartBar> Hours,
+    IReadOnlyList<SourceChip> Sources, IReadOnlyList<EventRow> Events, IReadOnlyList<EventRow> EvilTwins, bool CanAck, string Summary);
+
+public sealed record OpeningRow(string Name, string Kind, string StateWord, string Duration, string Tone, string Hint);
+public sealed record RoomGroup(string Room, int Open, IReadOnlyList<OpeningRow> Rows);
+public sealed record ActivityRow(string Name, string Room, bool Open, string When);
+public sealed record OpeningsView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<RoomGroup> Rooms, IReadOnlyList<ActivityRow> Recent, string Summary);
+
+public sealed record BatteryRow(string Name, string Room, int Pct, double Fraction, string Tone, string Forecast, string Seen);
+public sealed record BatteriesView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<BatteryRow> Rows, string Summary);
+
+public sealed record ZigbeeRow(string Name, string Sub, string Role, bool Online, int? Lqi, double Fraction, int Bars, string Tone, string State);
+public sealed record ZigbeeView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<ZigbeeRow> Rows, string Summary);
+
+public sealed record PlugRow(string Name, string Room, string Kind, string Watts, double Fraction, string Share, bool On, string Tone);
+public sealed record PowerView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<PlugRow> Plugs, IReadOnlyList<PowerPoint> Hour,
+    IReadOnlyList<PowerPoint> Day, string Summary);
+
+public sealed record HeatRow(string Name, string Temp, string Target, string ModeWord, double Fraction, string Tone, string State, bool Calling, bool Window)
+{
+    /// <summary>Where the target sits on the same 15-25 °C bar (NaN: none).</summary>
+    public double Tick { get; init; } = double.NaN;
+}
+public sealed record HeatingView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<HeatRow> Rooms, string Summary);
+
+public static class TopicViews
+{
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    private static string Ago(DateTimeOffset? at, DateTimeOffset now) => at is { } a ? TimeText.Ago(a, now) : "";
+
+    public static string SourceWord(string source) => source switch
+    {
+        "suricata" => "Suricata",
+        "sniffer" => "Wi-Fi sniffer",
+        _ => "ZIGMon",
+    };
+
+    // ---- security --------------------------------------------------------------------------------------
+
+    public static SecurityView Security(SecurityData d, DateTimeOffset now)
+    {
+        int crit24 = d.Hours.Sum(h => h.Crit), warn24 = d.Hours.Sum(h => h.Warn);
+        var stats = new List<TopicStat>
+        {
+            new("Standing alerts", d.Alerts.Count.ToString(Inv), d.Alerts.Count > 0 ? Tones.Crit : Tones.Ok,
+                d.Alerts.Count > 0 ? "until acknowledged" : "all quiet"),
+            new("Last 24 hours", (crit24 + warn24).ToString(Inv), crit24 > 0 ? Tones.Crit : warn24 > 0 ? Tones.Warn : Tones.Ok,
+                crit24 + " critical · " + warn24 + " warnings"),
+            new("Kept out", d.Blocked.ToString(Inv), Tones.Info, d.Blocked24h is { } b ? "+" + b + " in 24 h" : "addresses blocked"),
+            new("Guard", d.Guarding ? "On" : "Off", d.Guarding ? Tones.Ok : Tones.Muted, d.SuricataState is { } s ? "Suricata " + s : "blocking bad addresses"),
+        };
+        var alerts = d.Alerts.Select(a => new SecurityRow(a.Id, a.Text, SourceWord(a.Source), Ago(a.At, now), a.Link, Tones.Crit, d.CanAck)).ToList();
+        int most = Math.Max(1, d.Hours.Max(h => h.Crit + h.Warn));
+        var end = d.HoursEnd.ToLocalTime();
+        var bars = new List<ChartBar>();
+        for (int i = 0; i < d.Hours.Count; i++)
+        {
+            var (c, w) = d.Hours[i];
+            var from = end.AddHours(i - d.Hours.Count);
+            string label = i % 6 == 0 || i == d.Hours.Count - 1 ? from.ToString("HH", Inv) : "";
+            string tip = from.ToString("HH:mm", Inv) + "–" + from.AddHours(1).ToString("HH:mm", Inv) + "\n"
+                + (c + w == 0 ? "nothing" : (c > 0 ? c + " critical" : "") + (c > 0 && w > 0 ? ", " : "") + (w > 0 ? w + (w == 1 ? " warning" : " warnings") : ""));
+            bars.Add(new ChartBar((double)c / most, (double)w / most, label, tip));
+        }
+        var sources = new List<SourceChip>
+        {
+            new("Suricata", d.Suricata, d.Suricata > 0 ? Tones.Crit : Tones.Muted),
+            new("Wi-Fi sniffer", d.Sniffer, d.Sniffer > 0 ? Tones.Warn : Tones.Muted),
+            new("ZIGMon", d.Zigmon, d.Zigmon > 0 ? Tones.Info : Tones.Muted),
+        };
+        int allSources = Math.Max(1, d.Suricata + d.Sniffer + d.Zigmon);
+        sources = sources.Select(s => s with { Fraction = (double)s.Count / allSources }).ToList();
+        var events = d.Events.Select(e => new EventRow(e.Text, SourceWord(e.Source), Ago(e.At, now), e.Level == "crit" ? Tones.Crit : Tones.Warn)).ToList();
+        var twins = d.EvilTwins.Select(t => new EventRow(t.Text, t.Gateway is { } g ? "seen by " + g : "Wi-Fi sniffer", Ago(t.At, now), Tones.Warn)).ToList();
+        string summary = d.Alerts.Count > 0 ? TopicFormat.Count(d.Alerts.Count, "standing alert", "standing alerts")
+            : crit24 + warn24 > 0 ? "No standing alerts · " + TopicFormat.Count(crit24 + warn24, "event", "events") + " in 24 h" : "All quiet";
+        return new SecurityView(stats, alerts, bars, sources, events, twins, d.CanAck, summary);
+    }
+
+    // ---- windows & doors -------------------------------------------------------------------------------
+
+    public static readonly TimeSpan LongOpen = TimeSpan.FromMinutes(30);
+
+    public static OpeningRow OpeningRowOf(OpeningSensor s, DateTimeOffset now)
+    {
+        string dur = s.Since is { } since ? TopicFormat.Duration(now - since) : "";
+        string tone = !s.Online ? Tones.Muted
+            : s.Open && (s.HeatingLoss || s.Since is { } t && now - t >= LongOpen) ? Tones.Crit
+            : s.Open ? Tones.Warn : Tones.Ok;
+        string word = !s.Online ? "Offline" : s.Open ? "Open" : "Closed";
+        string hint = s.Open && s.HeatingLoss ? (dur.Length > 0 ? "open " + dur + " · heating on" : "open · heating on")
+            : s.Open ? (dur.Length > 0 ? "open for " + dur : "open")
+            : dur.Length > 0 ? "closed " + dur + " ago" : "closed";
+        return new OpeningRow(s.Name, s.Kind, word, s.Open ? dur : "", tone, hint);
+    }
+
+    public static OpeningsView Openings(OpeningsData d, DateTimeOffset now)
+    {
+        var open = d.Sensors.Where(s => s.Open).ToList();
+        var longest = open.Where(s => s.Since is not null).OrderBy(s => s.Since).FirstOrDefault();
+        var stats = new List<TopicStat>
+        {
+            new("Open now", open.Count.ToString(Inv), open.Count == 0 ? Tones.Ok : d.HeatingLoss ? Tones.Crit : Tones.Warn,
+                open.Count == 0 ? "everything is shut" : string.Join(", ", open.Take(2).Select(s => s.Name)) + (open.Count > 2 ? " …" : "")),
+            new("Sensors", d.Sensors.Count.ToString(Inv), Tones.Info, d.Sensors.Count(s => !s.Online) is var off and > 0 ? off + " offline" : "all reporting"),
+            new("Longest open", longest?.Since is { } ls ? TopicFormat.Duration(now - ls) : "—",
+                longest?.Since is { } l2 && now - l2 >= LongOpen ? Tones.Crit : Tones.Muted, longest?.Name ?? "nothing open"),
+            new("Heating", d.HeatingLoss ? "Losing heat" : "Fine", d.HeatingLoss ? Tones.Crit : Tones.Ok,
+                d.HeatingLoss ? "heat going out a window" : "no heat going out"),
+        };
+        var rooms = d.Sensors
+            .GroupBy(s => s.Room ?? "", StringComparer.Ordinal)
+            .Select(g => new RoomGroup(g.Key.Length > 0 ? g.Key : "Elsewhere", g.Count(s => s.Open),
+                g.OrderBy(s => !s.Open).ThenBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).Select(s => OpeningRowOf(s, now)).ToList()))
+            .OrderByDescending(g => g.Open > 0)
+            .ThenBy(g => g.Room == "Elsewhere")
+            .ThenBy(g => g.Room, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+        var recent = d.Recent.OrderByDescending(e => e.At).Take(30)
+            .Select(e => new ActivityRow(e.Name, e.Room ?? "", e.Open, Ago(e.At, now))).ToList();
+        string summary = open.Count == 0 ? "Everything is shut" : TopicFormat.Count(open.Count, "open", "open") + " of " + d.Sensors.Count;
+        return new OpeningsView(stats, rooms, recent, summary);
+    }
+
+    // ---- batteries -------------------------------------------------------------------------------------
+
+    public static string BandTone(int pct, double warn, double crit) => pct <= crit ? Tones.Crit : pct <= warn ? Tones.Warn : Tones.Ok;
+
+    public static string ForecastWords(int? days) => days switch
+    {
+        null => "",
+        0 => "empty any day now",
+        1 => "about a day left",
+        < 60 => "about " + days.Value.ToString(Inv) + " days left",
+        < 730 => "about " + (days.Value / 30).ToString(Inv) + " months left",
+        _ => "years left",
+    };
+
+    public static BatteriesView Batteries(BatteriesData d, DateTimeOffset now)
+    {
+        var rows = d.Devices
+            .OrderBy(x => x.Pct).ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(x => new BatteryRow(x.Name, x.Room ?? "", x.Pct, x.Pct / 100.0, BandTone(x.Pct, d.Warn, d.Crit), ForecastWords(x.ForecastDays),
+                !x.Online ? "offline" : x.LastSeen is { } s ? "seen " + TimeText.Ago(s, now) : ""))
+            .ToList();
+        int low = rows.Count(r => r.Tone != Tones.Ok);
+        var lowest = rows.FirstOrDefault();
+        var soonest = d.Devices.Where(x => x.ForecastDays is not null).OrderBy(x => x.ForecastDays).FirstOrDefault();
+        var stats = new List<TopicStat>
+        {
+            new("Lowest", lowest is null ? "—" : lowest.Pct + " %", lowest?.Tone ?? Tones.Muted, lowest?.Name ?? "no battery reports"),
+            new("Need a new battery", low.ToString(Inv), low > 0 ? Tones.Warn : Tones.Ok,
+                "at or below " + d.Warn.ToString("0", Inv) + " %"),
+            new("Devices", rows.Count.ToString(Inv), Tones.Info,
+                rows.Count > 0 ? "average " + Math.Round(rows.Average(r => r.Pct)).ToString(Inv) + " %" : ""),
+            new("Next to run out", soonest is null ? "—" : TopicFormat.Duration(TimeSpan.FromDays(soonest.ForecastDays!.Value)),
+                soonest is { ForecastDays: < 14 } ? Tones.Warn : Tones.Muted, soonest?.Name ?? "no trend yet"),
+        };
+        string summary = rows.Count == 0 ? "No device reports a battery" : low == 0 ? "All batteries fine"
+            : TopicFormat.Count(low, "battery wants changing", "batteries want changing");
+        return new BatteriesView(stats, rows, summary);
+    }
+
+    // ---- zigbee ----------------------------------------------------------------------------------------
+
+    /// <summary>Signal bars 1..4 for a link quality 0..255 (none known: 0).</summary>
+    public static int SignalBars(int? lqi) => lqi switch { null => 0, < 40 => 1, < 90 => 2, < 160 => 3, _ => 4 };
+
+    public static string LqiTone(int? lqi) => lqi switch { null => Tones.Muted, < 40 => Tones.Crit, < 90 => Tones.Warn, _ => Tones.Ok };
+
+    public static ZigbeeView Zigbee(ZigbeeData d, DateTimeOffset now)
+    {
+        var rows = d.Devices
+            .OrderBy(x => x.Online).ThenBy(x => x.Role != "coordinator").ThenBy(x => x.Lqi ?? 999)
+            .ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(x =>
+            {
+                string role = x.Role switch { "coordinator" => "Coordinator", "router" => "Router", _ => "End device" };
+                var sub = new List<string>();
+                if (x.Room is { } r) sub.Add(r);
+                if (x.Parent is { } p) sub.Add("via " + p);
+                string state = x.Online ? (x.LastSeen is { } s ? TimeText.Ago(s, now) : "online")
+                    : "offline" + (x.OfflineAt is { } o ? " for " + TopicFormat.Duration(now - o) : x.LastSeen is { } s2 ? " · last " + TimeText.Ago(s2, now) : "");
+                return new ZigbeeRow(x.Name, string.Join(" · ", sub), role, x.Online, x.Lqi, (x.Lqi ?? 0) / 255.0, SignalBars(x.Lqi),
+                    x.Online ? LqiTone(x.Lqi) : Tones.Crit, state);
+            })
+            .ToList();
+        int on = d.Devices.Count(x => x.Online), off = d.Devices.Count - on;
+        var weakest = d.Devices.Where(x => x.Online && x.Lqi is not null).OrderBy(x => x.Lqi).FirstOrDefault();
+        var stats = new List<TopicStat>
+        {
+            new("Online", on.ToString(Inv), Tones.Ok, d.Bridge is { } b ? "Zigbee2MQTT " + b : d.Broker ? "broker connected" : "broker not connected"),
+            new("Offline", off.ToString(Inv), off > 0 ? Tones.Crit : Tones.Ok, off > 0 ? rows.First().Name : "nobody missing"),
+            new("Weakest signal", weakest?.Lqi?.ToString(Inv) ?? "—", LqiTone(weakest?.Lqi), weakest?.Name ?? "no link quality known"),
+            new("Routers", d.Devices.Count(x => x.Role == "router").ToString(Inv), Tones.Info, "carry the mesh"),
+        };
+        string summary = off > 0 ? TopicFormat.Count(off, "device offline", "devices offline") + " · " + on + " online" : on + " devices, all online";
+        return new ZigbeeView(stats, rows, summary);
+    }
+
+    // ---- power -----------------------------------------------------------------------------------------
+
+    public static PowerView Power(PowerData d, DateTimeOffset now)
+    {
+        double most = Math.Max(1, d.Plugs.Max(p => p.W ?? 0));
+        double total = d.Total is > 0 ? d.Total.Value : d.Plugs.Sum(p => Math.Max(0, p.W ?? 0));
+        var plugs = d.Plugs
+            .OrderByDescending(p => p.W ?? 0).ThenBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(p => new PlugRow(p.Name, p.Room ?? "", p.Kind, p.Online ? TopicFormat.Watts(p.W) : "offline", Math.Clamp((p.W ?? 0) / most, 0, 1),
+                total > 0 && p.W is > 0 ? Math.Round(100 * p.W.Value / total).ToString(Inv) + " %" : "",
+                p.On, !p.Online ? Tones.Muted : p.Kind == "light" ? Tones.Warn : Tones.Accent))
+            .ToList();
+        double? peak = d.Hour.Count > 0 ? d.Hour.Max(p => p.W) : null;
+        var stats = new List<TopicStat>
+        {
+            new("Now", TopicFormat.Watts(d.Total), Tones.Accent, peak is { } pk ? "peak this hour " + TopicFormat.Watts(pk) : "the whole house"),
+            new("Today", TopicFormat.Kwh(d.KwhToday), Tones.Info, "since midnight"),
+            new("Sockets", TopicFormat.Watts(d.Sockets), Tones.Accent, TopicFormat.Count(d.SocketsOn, "on", "on")),
+            new("Lights", TopicFormat.Watts(d.Lights), Tones.Warn, TopicFormat.Count(d.LightsOn, "on", "on")),
+        };
+        return new PowerView(stats, plugs, d.Hour, d.Day, TopicFormat.Watts(d.Total) + " now" + (d.KwhToday is { } k ? " · " + TopicFormat.Kwh(k) + " today" : ""));
+    }
+
+    // ---- heating ---------------------------------------------------------------------------------------
+
+    public static readonly IReadOnlyDictionary<string, string> ModeWords = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["plan"] = "Plan", ["comfort"] = "Comfort", ["eco"] = "Eco", ["night"] = "Night", ["max"] = "Max", ["off"] = "Off", ["manual"] = "By hand",
+    };
+
+    public static HeatingView Heating(HeatingData d, DateTimeOffset now)
+    {
+        var rooms = d.Rooms.Select(r =>
+        {
+            string mode = ModeWords.TryGetValue(r.Mode, out var w) ? w : r.Mode;
+            if (r.Hold) mode += " · held";
+            string tone = r.Window ? Tones.Info : r.Calling ? Tones.Warn : r.Mode == "off" ? Tones.Muted : Tones.Ok;
+            string state = r.Window ? "window open - paused" : r.Calling ? "heating" + (r.Target is { } t && r.Temperature is { } c ? " · " + (t - c).ToString("0.0", Inv) + " °C to go" : "")
+                : r.Mode == "off" ? "off" : "at temperature";
+            // the bar: where the room is between 15 °C and 25 °C (the target a tick on it)
+            double frac = r.Temperature is { } tc ? Math.Clamp((tc - 15) / 10, 0, 1) : 0;
+            return new HeatRow(r.Name, TopicFormat.Temp(r.Temperature), r.Target is { } tg ? "→ " + TopicFormat.Temp(tg) : "", mode, frac, tone, state, r.Calling, r.Window)
+            {
+                Tick = r.Target is { } tt ? Math.Clamp((tt - 15) / 10, 0, 1) : double.NaN,
+            };
+        }).ToList();
+        int calling = d.Rooms.Count(r => r.Calling);
+        var coldest = d.Rooms.Where(r => r.Temperature is not null).OrderBy(r => r.Temperature).FirstOrDefault();
+        var stats = new List<TopicStat>
+        {
+            new("Heating", d.Enabled ? "On" : "Off", d.Enabled ? Tones.Ok : Tones.Muted, d.Enabled ? "ZIGMon drives the valves" : "switched off in ZIGMon"),
+            new("Calling for heat", calling + " of " + d.Rooms.Count, calling > 0 ? Tones.Warn : Tones.Ok, calling > 0 ? "rooms below their target" : "every room warm"),
+            new("Away", d.Away ? "Away" : "Home", d.Away ? Tones.Info : Tones.Muted, d.AwaySwitch ? "away switch on" : "the house is lived in"),
+            new("Coldest", coldest is null ? "—" : TopicFormat.Temp(coldest.Temperature), Tones.Info, coldest?.Name ?? ""),
+        };
+        string summary = !d.Enabled ? "Heating is off" : calling > 0 ? TopicFormat.Count(calling, "room heating", "rooms heating") : "Every room at temperature";
+        return new HeatingView(stats, rooms, summary);
+    }
+}
+
+/// <summary>A TV app's chip: its initial on a tile coloured by its name (ZIGMon has no app icons to show).</summary>
+public static class AppTile
+{
+    private static readonly string[] Colours = { Palette.Info, Palette.Ok, Palette.Batt, Palette.Load, Palette.Water, Palette.Rule, Palette.Crit, Palette.Warn };
+
+    public static string Initial(string? name)
+    {
+        var s = (name ?? "").Trim();
+        if (s.Length == 0) return "?";
+        var e = System.Globalization.StringInfo.GetTextElementEnumerator(s);
+        e.MoveNext();
+        return e.GetTextElement().ToUpperInvariant();
+    }
+
+    public static string ColourOf(string? name)
+    {
+        uint h = 2166136261;
+        foreach (char c in name ?? "") h = (h ^ c) * 16777619;
+        return Colours[h % (uint)Colours.Length];
+    }
+}

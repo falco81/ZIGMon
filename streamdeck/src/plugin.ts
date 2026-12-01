@@ -4,12 +4,16 @@
  */
 import streamDeck from "@elgato/streamdeck";
 import { spawn } from "node:child_process";
-import { hostname, tmpdir } from "node:os";
+import { mkdirSync, watch, type FSWatcher } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { homedir, hostname, tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   AwayAction, BatteriesAction, BlindsAction, ComputedAction, ControlAction, DimmerAction, HeatGroupAction, OpeningsAction, PowerAction, ReadingAction, RoomAction,
   SceneAction, SecurityAction, SmsAction, StatusAction, ThermostatAction, TimerAction, TvAppAction, TvKeyAction, TvPowerAction, TvRemoteAction, ZigbeeAction,
 } from "./actions/index.js";
 import { useHub } from "./actions/base.js";
+import { setLauncher, setOpenWatcher } from "./core/deckapp.js";
 import { sendStatus } from "./actions/pi-bridge.js";
 import type { DeckInfo } from "./core/client.js";
 import { NodeTransport } from "./core/http.js";
@@ -47,6 +51,40 @@ const hub = new Hub({
   },
 });
 useHub(hub);
+
+// (1.3.6) a key that opens a window of ZIGMon Notifier on this computer: the app's own URI, launched by explorer.exe
+// (no browser, no console window), and the app's small "open" file watched only while such a key is shown
+if (process.platform === "win32") {
+  setLauncher((uri) => {
+    const child = spawn("explorer.exe", [uri], { detached: true, windowsHide: true, shell: false, stdio: "ignore" });
+    child.on("error", () => log.warn("could not ask the desktop app"));
+    child.unref();
+  });
+  const folder = join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "ZIGMon Notifier");
+  setOpenWatcher((changed) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const read = () => {
+      timer = null;
+      readFile(join(folder, "deck-open.json"), "utf8").then((t) => changed(t.length <= 4096 ? t : null), () => changed(null));
+    };
+    let w: FSWatcher | null = null;
+    try {
+      mkdirSync(folder, { recursive: true });
+      w = watch(folder, { persistent: false }, (_e, name) => {
+        if (name && String(name).toLowerCase() !== "deck-open.json") return;
+        if (!timer) timer = setTimeout(read, 80);
+      });
+      w.on("error", () => undefined);
+    } catch {
+      w = null;
+    }
+    read();
+    return () => {
+      if (timer) clearTimeout(timer);
+      w?.close();
+    };
+  });
+}
 
 let pending: ReturnType<typeof setTimeout> | null = null;
 hub.onStatus(() => {

@@ -763,7 +763,7 @@ const job = %(job)s;
             check(rows.get(KID, {}).get('on') == ['read', 'send', 'contacts'] and 'SMS: read' in rows[KID]['sms']
                   and ('asked by 1 Stream Deck (automatic)' if n == 'desktop' else 'asked by 1 Stream Deck') in rows[KID]['sms'], '%s: the row’s switches: %r' % (n, rows.get(KID)))
             dl = x.get('dlg') or {}
-            check(dl.get('cards') == ['sensors', 'rules', 'sms-read', 'sms-send', 'sms-contacts', 'sms-contacts-edit', 'decks']
+            check(dl.get('cards') == ['sensors', 'rules', 'sms-read', 'sms-send', 'sms-contacts', 'sms-contacts-edit', 'topics-view', 'topics-ack', 'decks']
                   and len(dl.get('presets') or []) == 3 and dl.get('chosen') == 'all'
                   and set(dl.get('on') or []) >= {'sensors', 'sms-read', 'sms-send', 'sms-contacts', 'decks'}
                   and 'writes and answers SMS' in dl.get('summary', '') and 'What OFFICE-PC may do' in dl.get('title', ''),

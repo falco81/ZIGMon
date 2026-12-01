@@ -1,0 +1,281 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace ZigmonNotifier.Core;
+
+// ---- (1.4.7) what GET topic&name=<topic> answers (ZIGMon 5.63: /api/notifier/topic/<name>) ----------------
+// Every field is checked and cleaned; a row that makes no sense is left out; lists are bounded.
+
+public sealed record SecurityAlert(string Id, DateTimeOffset? At, string Text, string Source, string Link);
+public sealed record SecurityEvent(DateTimeOffset At, string Text, string Level, string Source);
+public sealed record EvilTwin(DateTimeOffset At, string? Gateway, string Text);
+public sealed record SecurityData(
+    string Level, IReadOnlyList<SecurityAlert> Alerts, IReadOnlyList<SecurityEvent> Events, IReadOnlyList<(int Crit, int Warn)> Hours,
+    DateTimeOffset HoursEnd, int Suricata, int Sniffer, int Zigmon, string? SuricataState, IReadOnlyList<EvilTwin> EvilTwins,
+    int Blocked, int? Blocked24h, bool Guarding, bool CanAck);
+
+public sealed record OpeningSensor(string Name, string? Room, bool Open, DateTimeOffset? Since, string Kind, bool Online, int? Battery, bool HeatingLoss);
+public sealed record OpeningEvent(DateTimeOffset At, string Name, string? Room, bool Open);
+public sealed record OpeningsData(IReadOnlyList<OpeningSensor> Sensors, IReadOnlyList<OpeningEvent> Recent, bool HeatingLoss);
+
+public sealed record BatteryDevice(string Name, string? Room, int Pct, string Band, DateTimeOffset? LastSeen, bool Online, int? ForecastDays);
+public sealed record BatteriesData(IReadOnlyList<BatteryDevice> Devices, double Warn, double Crit);
+
+public sealed record ZigbeeDevice(string Name, string? Room, bool Online, string Role, int? Lqi, DateTimeOffset? LastSeen,
+    DateTimeOffset? OfflineAt, string? Parent, int? Battery, string Level);
+public sealed record ZigbeeData(IReadOnlyList<ZigbeeDevice> Devices, bool Broker, string? Bridge);
+
+public sealed record PowerPlug(string Name, string? Room, string Kind, double? W, bool On, bool Online, double? TodayKwh);
+public sealed record PowerPoint(DateTimeOffset At, double W);
+public sealed record PowerData(double? Total, double? Sockets, double? Lights, int SocketsOn, int LightsOn, double? KwhToday,
+    IReadOnlyList<PowerPlug> Plugs, IReadOnlyList<PowerPoint> Hour, IReadOnlyList<PowerPoint> Day);
+
+public sealed record HeatRoom(string Name, double? Temperature, double? Target, string Mode, bool Calling, bool Window, bool Hold, string? Why);
+public sealed record HeatingData(bool Enabled, bool Away, bool AwaySwitch, IReadOnlyList<HeatRoom> Rooms);
+
+/// <summary>One answer of any topic: when ZIGMon made it, and the topic's own data (one of the records above).</summary>
+public sealed record TopicSnapshot(string Topic, DateTimeOffset At, object Data);
+
+public static partial class ProtocolParser
+{
+    public const int MaxTopicRows = 300;
+    private const int TextMax = 240;
+
+    private static TopicPermissions TopicPerms(JsonElement root)
+    {
+        if (!root.TryGetProperty("topics", out var o) || o.ValueKind != JsonValueKind.Object) return TopicPermissions.None;
+        bool ack = Bool(o, "ack") == true;
+        return new TopicPermissions(Bool(o, "view") == true || ack, ack) { Offered = true };
+    }
+
+    /// <summary>hello.topics, read on its own (the hello parser keeps to what it always read).</summary>
+    public static TopicPermissions TopicPermissionsOf(JsonElement root) => TopicPerms(root);
+
+    private static IEnumerable<JsonElement> Rows(JsonElement o, string name, int most = MaxTopicRows)
+    {
+        if (!o.TryGetProperty(name, out var a) || a.ValueKind != JsonValueKind.Array) yield break;
+        int n = 0;
+        foreach (var e in a.EnumerateArray())
+        {
+            if (n >= most) yield break;
+            if (e.ValueKind != JsonValueKind.Object && e.ValueKind != JsonValueKind.Array) continue;
+            n++;
+            yield return e;
+        }
+    }
+
+    private static double? Num(JsonElement o, string name)
+    {
+        if (!o.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.Number) return null;
+        return v.TryGetDouble(out double d) && double.IsFinite(d) && Math.Abs(d) < 1e9 ? d : null;
+    }
+
+    private static string? Opt(JsonElement o, string name, int max) => Str(o, name, max) is { Length: > 0 } s ? s : null;
+
+    private static string OneOf(JsonElement o, string name, string fallback, params string[] allowed)
+    {
+        string s = Str(o, name, 20);
+        return allowed.Contains(s, StringComparer.Ordinal) ? s : fallback;
+    }
+
+    /// <summary>A dashboard fragment ("#alerts/1a2b3c4d"): letters, digits, '/', '_', '-' only; else "#alerts".</summary>
+    public static string SafeLink(string? link)
+    {
+        if (link is null || link.Length is < 2 or > 81 || link[0] != '#') return "#alerts";
+        return link[1..].All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '_' or '-') ? link : "#alerts";
+    }
+
+    public static TopicSnapshot Topic(string topic, JsonElement root)
+    {
+        if (!TopicNames.IsTopic(topic)) throw new ArgumentOutOfRangeException(nameof(topic));
+        var at = Time(root, "at") ?? DateTimeOffset.UtcNow;
+        object data = topic switch
+        {
+            TopicNames.Security => SecurityOf(root),
+            TopicNames.Openings => OpeningsOf(root),
+            TopicNames.Batteries => BatteriesOf(root),
+            TopicNames.Zigbee => ZigbeeOf(root),
+            TopicNames.Power => PowerOf(root),
+            _ => HeatingOf(root),
+        };
+        return new TopicSnapshot(topic, at, data);
+    }
+
+    private static SecurityData SecurityOf(JsonElement r)
+    {
+        var alerts = new List<SecurityAlert>();
+        foreach (var a in Rows(r, "alerts", 60))
+        {
+            if (a.ValueKind != JsonValueKind.Object) continue;
+            string id = Str(a, "id", 32, clean: false);
+            if (id.Length is < 4 or > 32 || !id.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')) continue;
+            alerts.Add(new SecurityAlert(id, Time(a, "at"), Str(a, "text", TextMax), OneOf(a, "source", "zigmon", "suricata", "sniffer", "zigmon"),
+                SafeLink(Str(a, "link", 81, clean: false))));
+        }
+        var events = new List<SecurityEvent>();
+        foreach (var e in Rows(r, "events", 100))
+        {
+            if (e.ValueKind != JsonValueKind.Object || Time(e, "at") is not { } at) continue;
+            events.Add(new SecurityEvent(at, Str(e, "text", TextMax), OneOf(e, "level", "warn", "crit", "warn"),
+                OneOf(e, "source", "zigmon", "suricata", "sniffer", "zigmon")));
+        }
+        var hours = new List<(int, int)>();
+        if (r.TryGetProperty("hours", out var hs) && hs.ValueKind == JsonValueKind.Array)
+            foreach (var h in hs.EnumerateArray())
+            {
+                if (hours.Count >= 24) break;
+                int c = 0, w = 0;
+                if (h.ValueKind == JsonValueKind.Array && h.GetArrayLength() == 2)
+                {
+                    c = h[0].ValueKind == JsonValueKind.Number && h[0].TryGetInt32(out int x) ? Math.Clamp(x, 0, 100000) : 0;
+                    w = h[1].ValueKind == JsonValueKind.Number && h[1].TryGetInt32(out int y) ? Math.Clamp(y, 0, 100000) : 0;
+                }
+                hours.Add((c, w));
+            }
+        while (hours.Count < 24) hours.Insert(0, (0, 0));
+        int sur = 0, sni = 0, zig = 0;
+        if (r.TryGetProperty("sources", out var so) && so.ValueKind == JsonValueKind.Object)
+        {
+            sur = Math.Max(0, Int(so, "suricata") ?? 0);
+            sni = Math.Max(0, Int(so, "sniffer") ?? 0);
+            zig = Math.Max(0, Int(so, "zigmon") ?? 0);
+        }
+        string? surState = r.TryGetProperty("suricata", out var su) && su.ValueKind == JsonValueKind.Object ? Opt(su, "state", 20) : null;
+        var twins = new List<EvilTwin>();
+        foreach (var t in Rows(r, "evil_twin", 10))
+            if (t.ValueKind == JsonValueKind.Object && Time(t, "at") is { } tat)
+                twins.Add(new EvilTwin(tat, Opt(t, "gateway", 60), Str(t, "text", TextMax)));
+        return new SecurityData(OneOf(r, "level", "ok", "ok", "warn", "crit"), alerts, events, hours,
+            Time(r, "hours_end") ?? DateTimeOffset.UtcNow, sur, sni, zig, surState, twins, Math.Max(0, Int(r, "blocked") ?? 0),
+            Int(r, "blocked_24h"), Bool(r, "guarding") == true, Bool(r, "can_ack") == true);
+    }
+
+    private static OpeningsData OpeningsOf(JsonElement r)
+    {
+        var list = new List<OpeningSensor>();
+        foreach (var s in Rows(r, "sensors"))
+        {
+            if (s.ValueKind != JsonValueKind.Object || Bool(s, "open") is not { } open) continue;
+            list.Add(new OpeningSensor(Str(s, "name", NameMax) is { Length: > 0 } n ? n : "Sensor", Opt(s, "room", RoomMax), open, Time(s, "since"),
+                OneOf(s, "kind", "contact", "window", "door", "contact"), Bool(s, "online") != false, BatteryOf(s), Bool(s, "heating_loss") == true));
+        }
+        var recent = new List<OpeningEvent>();
+        foreach (var e in Rows(r, "recent", 60))
+            if (e.ValueKind == JsonValueKind.Object && Time(e, "at") is { } at && Bool(e, "open") is { } o)
+                recent.Add(new OpeningEvent(at, Str(e, "name", NameMax), Opt(e, "room", RoomMax), o));
+        return new OpeningsData(list, recent, Bool(r, "heating_loss") == true);
+    }
+
+    private static int? BatteryOf(JsonElement o) => Int(o, "battery") is { } b ? Math.Clamp(b, 0, 100) : null;
+
+    private static BatteriesData BatteriesOf(JsonElement r)
+    {
+        var list = new List<BatteryDevice>();
+        foreach (var d in Rows(r, "devices"))
+        {
+            if (d.ValueKind != JsonValueKind.Object || Int(d, "pct") is not { } pct) continue;
+            int? fc = Int(d, "forecast_days") is { } f && f >= 0 && f < 100000 ? f : null;
+            list.Add(new BatteryDevice(Str(d, "name", NameMax) is { Length: > 0 } n ? n : "Device", Opt(d, "room", RoomMax), Math.Clamp(pct, 0, 100),
+                OneOf(d, "band", "ok", "ok", "warn", "crit"), Time(d, "last_seen"), Bool(d, "online") != false, fc));
+        }
+        return new BatteriesData(list, Math.Clamp(Num(r, "warn") ?? 30, 0, 100), Math.Clamp(Num(r, "crit") ?? 15, 0, 100));
+    }
+
+    private static ZigbeeData ZigbeeOf(JsonElement r)
+    {
+        var list = new List<ZigbeeDevice>();
+        foreach (var d in Rows(r, "devices"))
+        {
+            if (d.ValueKind != JsonValueKind.Object) continue;
+            int? lqi = Int(d, "lqi") is { } l ? Math.Clamp(l, 0, 255) : null;
+            list.Add(new ZigbeeDevice(Str(d, "name", NameMax) is { Length: > 0 } n ? n : "Device", Opt(d, "room", RoomMax), Bool(d, "online") == true,
+                OneOf(d, "role", "end", "end", "router", "coordinator"), lqi, Time(d, "last_seen"), Time(d, "offline_at"), Opt(d, "parent", NameMax),
+                BatteryOf(d), OneOf(d, "level", "ok", "ok", "warn", "crit")));
+        }
+        bool broker = false;
+        string? bridge = null;
+        if (r.TryGetProperty("gateway", out var g) && g.ValueKind == JsonValueKind.Object)
+        {
+            broker = Bool(g, "broker") == true;
+            bridge = Opt(g, "bridge", 20);
+        }
+        return new ZigbeeData(list, broker, bridge);
+    }
+
+    private static IReadOnlyList<PowerPoint> Points(JsonElement r, string name, int most)
+    {
+        var pts = new List<PowerPoint>();
+        foreach (var p in Rows(r, name, most))
+        {
+            if (p.ValueKind != JsonValueKind.Array || p.GetArrayLength() != 2) continue;
+            if (p[0].ValueKind != JsonValueKind.Number || p[1].ValueKind != JsonValueKind.Number) continue;
+            if (!p[0].TryGetDouble(out double t) || !p[1].TryGetDouble(out double w) || !double.IsFinite(w)) continue;
+            if (t < 978307200 || t > 7258118400 || w < -1e7 || w > 1e7) continue;
+            pts.Add(new PowerPoint(DateTimeOffset.FromUnixTimeSeconds((long)t), w));
+        }
+        return pts.OrderBy(p => p.At).ToList();
+    }
+
+    private static PowerData PowerOf(JsonElement r)
+    {
+        var plugs = new List<PowerPlug>();
+        foreach (var p in Rows(r, "plugs"))
+            if (p.ValueKind == JsonValueKind.Object)
+                plugs.Add(new PowerPlug(Str(p, "name", NameMax) is { Length: > 0 } n ? n : "Socket", Opt(p, "room", RoomMax),
+                    OneOf(p, "kind", "socket", "socket", "light"), Num(p, "w"), Bool(p, "on") == true, Bool(p, "online") != false, Num(p, "today_kwh")));
+        return new PowerData(Num(r, "total"), Num(r, "sockets"), Num(r, "lights"), Math.Max(0, Int(r, "sockets_on") ?? 0),
+            Math.Max(0, Int(r, "lights_on") ?? 0), Num(r, "kwh_today"), plugs, Points(r, "hour", 120), Points(r, "day", 200));
+    }
+
+    private static HeatingData HeatingOf(JsonElement r)
+    {
+        var rooms = new List<HeatRoom>();
+        foreach (var x in Rows(r, "rooms"))
+            if (x.ValueKind == JsonValueKind.Object)
+                rooms.Add(new HeatRoom(Str(x, "name", RoomMax) is { Length: > 0 } n ? n : "Room", Num(x, "temperature"), Num(x, "target"),
+                    SafeText.Identifier(Str(x, "mode", 12), 12) is { Length: > 0 } m ? m : "plan", Bool(x, "calling") == true,
+                    Bool(x, "window") == true, Bool(x, "hold") == true, Opt(x, "why", 80)));
+        return new HeatingData(Bool(r, "enabled") == true, Bool(r, "away") == true, Bool(r, "away_switch") == true, rooms);
+    }
+}
+
+public sealed partial class ZigmonClient
+{
+    /// <summary>GET topic&amp;name=… (needs topics.view): one topic window's overview.</summary>
+    public async Task<TopicSnapshot> GetTopicAsync(string topic, CancellationToken cancellationToken)
+    {
+        if (!TopicNames.IsTopic(topic)) throw new ArgumentOutOfRangeException(nameof(topic));
+        using var doc = await GetAsync(Address.Endpoint("topic", "name=" + topic), RequestTimeout, cancellationToken).ConfigureAwait(false);
+        return ProtocolParser.Topic(topic, doc.RootElement);
+    }
+
+    /// <summary>The hello's topic permissions (ZIGMon 5.63), asked on their own.</summary>
+    public async Task<TopicPermissions> TopicPermissionsAsync(CancellationToken cancellationToken)
+    {
+        using var doc = await GetAsync(Address.Endpoint("hello"), RequestTimeout, cancellationToken).ConfigureAwait(false);
+        return ProtocolParser.TopicPermissionsOf(doc.RootElement);
+    }
+
+    /// <summary>POST topic-ack {"id"} (needs topics.ack): one standing alert seen. ZIGMon's refusal comes back in its words.</summary>
+    public async Task<(bool Ok, string Message)> AckAlertAsync(string id, CancellationToken cancellationToken)
+    {
+        if (id is not { Length: >= 4 and <= 32 } || !id.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+            return (false, "That alert cannot be acknowledged.");
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string> { ["id"] = id });
+        byte[] got;
+        try
+        {
+            got = await FetchAsync(Address.Endpoint("topic-ack"), RequestTimeout, "application/json", MaxErrorBytes, cancellationToken,
+                System.Net.Http.HttpMethod.Post, body, refusalIsAnAnswer: true, notFoundIsAnAnswer: true).ConfigureAwait(false);
+        }
+        catch (SmsRefused r)
+        {
+            return (false, r.Words);
+        }
+        return (true, "Acknowledged.");
+    }
+}
