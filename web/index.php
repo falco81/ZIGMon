@@ -12792,6 +12792,84 @@ function buildDeviceCard(d, st) {
   return card;
 }
 
+// (5.62.3) A press on a card leaves the page where it was. A button keeps the
+// focus after a click or a tap, and when the card it is on was built again
+// (every ten seconds for "12 s ago", or at once for a TV's volume, a lock
+// going busy) the focused button went with the old card. Chrome lays the page
+// out the moment the focused element leaves it - in the middle of the swap,
+// with the grid emptied - so the page was as short as the cards above it and
+// the scroll was cut to that: the Sensors page jumped up by a screen or more.
+// holdFocus lets go of the focus while everything is still there and gives
+// it to the same button of the new card after (without scrolling to it).
+// Text being typed into is left alone: a repaint does not come while it is.
+function ctlWord(n) {
+  return (n.getAttribute('aria-label') || n.getAttribute('data-key') || n.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+function holdFocus(host, staying) {
+  var a = document.activeElement;
+  if (!host || !a || a === document.body || a === host || !host.contains(a)) return function () {};
+  var top = a;
+  while (top.parentElement !== host) top = top.parentElement;
+  if (staying && staying.has(top)) return function () {};         // its card is not going anywhere
+  var tag = a.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT' || a.isContentEditable
+      || (tag === 'INPUT' && !/^(checkbox|radio|button|submit|reset)$/.test(a.type || 'text'))) return function () {};
+  var path = [], word = ctlWord(a), cls = String(a.className || ''), txt = a.textContent;
+  for (var n = a; n && n !== host; n = n.parentElement) path.unshift(Array.prototype.indexOf.call(n.parentElement.children, n));
+  try { a.blur(); } catch (e) {}
+  return function () {
+    var cur = document.activeElement;
+    if (cur && cur !== document.body && cur !== a) return;          // something else has taken it meanwhile
+    var m = host;
+    for (var i = 0; m && i < path.length; i++) m = m.children[path[i]];
+    // the same place, the same kind and the same words (an aria-label written later by the
+    // explaining pass is not a different button)
+    if (!m || m.tagName !== tag || (ctlWord(m) !== word && (String(m.className || '') !== cls || m.textContent !== txt))) {
+      // not at the same place: the one control of that name in the same card
+      var card = host.children[path[0]], same = [];
+      if (card) Array.prototype.forEach.call(card.querySelectorAll(tag), function (x) { if (ctlWord(x) === word) same.push(x); });
+      m = same.length === 1 ? same[0] : null;
+    }
+    if (typeof ZM === 'object' && ZM.from === a && m) ZM.from = m;
+    if (!m || m.disabled) return;
+    var give = function () {
+      var now = document.activeElement;
+      if (m.isConnected && (!now || now === document.body)) { try { m.focus({preventScroll: true}); } catch (e) {} }
+      return document.activeElement === m;
+    };
+    // a mark shown only once the card is measured (the footer's) takes it a frame later
+    if (!give()) requestAnimationFrame(function () { requestAnimationFrame(give); });
+  };
+}
+// ...and a card is not built again under a finger or a mouse button that is
+// down on it: the old card stays until the press is over (a held volume key
+// kept repeating for ever once its button was gone, and a click whose press
+// and release fell either side of the swap did nothing), then the grid
+// catches up. Nothing else waits: the other cards are drawn as before.
+var PRESS = {on: null, at: 0, upAt: 0, owed: {}};
+document.addEventListener('pointerdown', function (e) { PRESS.on = e.target; PRESS.at = Date.now(); PRESS.upAt = 0; }, true);
+['pointerup', 'pointercancel'].forEach(function (t) {
+  document.addEventListener(t, function () {
+    if (!PRESS.on) return;
+    var up = PRESS.upAt = Date.now();
+    setTimeout(function () {
+      if (PRESS.upAt !== up) return;                    // pressed again meanwhile
+      PRESS.on = null;
+      var owed = Object.keys(PRESS.owed);
+      if (!owed.length) return;
+      PRESS.owed = {};
+      owed.forEach(forgetSig);
+      if (STATE.status && !interacting()) renderTab(STATE.tab, STATE.status);
+    }, 350);
+  }, true);
+});
+function pressedIn(node, sigKey) {
+  if (!PRESS.on || !node || !node.contains(PRESS.on)) return false;
+  // a press that never came up (the window lost it) does not hold a card for good
+  if (Date.now() - PRESS.at > 20000 || (PRESS.upAt && Date.now() - PRESS.upAt > 350)) return false;
+  PRESS.owed[sigKey] = true;
+  return true;
+}
 function renderDeviceGrid(hostId, emptyId, list, kind, st) {
   var host = $(hostId);
   if (ORDER.drag || Date.now() - ORDER.justDropped < 800) return;   // never redraw under a drag
@@ -12807,14 +12885,20 @@ function renderDeviceGrid(hostId, emptyId, list, kind, st) {
     var sig;
     try { sig = common + JSON.stringify([d, espSigFor(d, st), d.source === 'esp' ? mayOperate() : 0, tvSigFor(d, st)], SIG_QUIET); } catch (e) { sig = String(Math.random()); }
     var had = kept[d.id], card;
-    if (had && had.sig === sig && had.node.parentNode === host) card = had.node;
-    else { card = buildDeviceCard(d, st); makeReorderable(card, host, kind, d.id); }
+    if (had && had.node.parentNode === host && (had.sig === sig || pressedIn(had.node, hostId))) {
+      next[d.id] = had;                                 // pressed: the old one, and its old signature, until let go
+      order.push(had.node);
+      return;
+    }
+    card = buildDeviceCard(d, st); makeReorderable(card, host, kind, d.id);
     next[d.id] = {sig: sig, node: card};
     order.push(card);
   });
   var wanted = new Set(order);
+  var back = holdFocus(host, wanted);
   Array.prototype.slice.call(host.children).forEach(function (c) { if (!wanted.has(c)) host.removeChild(c); });
   order.forEach(function (card, i) { if (host.children[i] !== card) host.insertBefore(card, host.children[i] || null); });
+  back();
   host._cards = next;
   watchDeviceFeet(host);
 }
@@ -13562,7 +13646,9 @@ function renderOverviewCustom(st) {
       if (!d) return;                  // gone (removed, disabled) - skip quietly
       sig = JSON.stringify([0, d, minute, unlocked, REARRANGE, LINKS, d.via && d.via.name, espSigFor(d, st), d.source === 'esp' ? mayOperate() : 0, tvSigFor(d, st)], function (k, v) { return k === 'age_s' ? undefined : v; });
     }
-    if (keep[id] && keep[id].sig === sig) { fresh[id] = keep[id]; order.push(keep[id].node); return; }
+    if (keep[id] && (keep[id].sig === sig || (keep[id].node.parentNode === host && pressedIn(keep[id].node, 'overview-cards')))) {
+      fresh[id] = keep[id]; order.push(keep[id].node); return;
+    }
     if (isPlug) {
       card = buildPlugCard(plugById[id], false);
       card.style.gridColumn = '1/-1';
@@ -13590,8 +13676,10 @@ function renderOverviewCustom(st) {
   var existing = Array.prototype.slice.call(host.children);
   var changed = existing.length !== order.length || existing.some(function (n, i) { return n !== order[i]; });
   if (changed) {
+    var back = holdFocus(host, new Set(order));        // (5.62.3) the page stays where it was
     existing.forEach(function (n) { if (order.indexOf(n) < 0) host.removeChild(n); });
     order.forEach(function (n, i) { if (host.children[i] !== n) host.insertBefore(n, host.children[i] || null); });
+    back();
   }
   watchDeviceFeet(host);
 }
@@ -15734,7 +15822,9 @@ function renderHeating(st) {
   $('heat-away-to').value = HEAT.away_to || '';
   $('heat-away-from').onchange = function () { HEAT.away_from = $('heat-away-from').value; markHeating(); };
   $('heat-away-to').onchange = function () { HEAT.away_to = $('heat-away-to').value; markHeating(); };
-  var host = $('heating-rooms'); host.innerHTML = '';
+  var host = $('heating-rooms');
+  var back = holdFocus(host);                      // (5.62.3) a switch flipped here leaves the page where it was
+  host.innerHTML = '';
   $('heating-empty').hidden = !!(HEAT.rows || []).length;
   (HEAT.rows || []).forEach(function (room, ri) {
     var live = ((st.heating || {}).rooms || []).filter(function (x) { return x.id === room.id; })[0] || room;
@@ -16028,6 +16118,7 @@ function renderHeating(st) {
     makeRoomCardReorderable(card, host, room.id);
     host.appendChild(card);
   });
+  back();
 }
 // The Heating cards move like the Overview ones, and the new order is the
 // order the rooms are kept in - so the Rooms editor follows it too.
@@ -22694,9 +22785,11 @@ function renderSockets(st) {
   var plugs = st.plugs || [];
   var shape = socketShape(st);
   if (shape === SOCKET_SHAPE && plugs.length && host.firstChild && refreshSocketFigures(st)) return;
+  if (pressedIn(host, 'plugs-cards')) return;       // (5.62.3) not under a finger: drawn once it is lifted
   SOCKET_SHAPE = shape;
   $('plugs-empty').hidden = !!plugs.length;
   host.hidden = !plugs.length;
+  var back = holdFocus(host);                       // ...and the page stays where it was
   host.innerHTML = '';
   if (!plugs.length) return;
 
@@ -22751,6 +22844,7 @@ function renderSockets(st) {
     makeReorderable(wrap, host, 'plugs', 'grp:' + group.host);
     host.appendChild(wrap);
   });
+  back();
 }
 // Show the new state the moment it is asked for. A plug on Wi-Fi can take a
 // moment to answer; the card should not sit there looking dead while it does.
@@ -34332,7 +34426,7 @@ function closeZModal() {
   var m = $('zmodal');
   if (m) m.hidden = true;
   var back = ZM.from; ZM.from = null;
-  if (back && back.focus && document.body.contains(back)) { try { back.focus(); } catch (e) {} }
+  if (back && back.focus && document.body.contains(back)) { try { back.focus({preventScroll: true}); } catch (e) {} }
 }
 /* (5.44.1) What the daemon or root said against what a popup asked, said in
    the popup itself - which stays open with everything typed in it - rather
@@ -44798,7 +44892,12 @@ function tvKey(t, key, inner, cls, title) {
     if (b.disabled || ev.button > 0) return;
     ev.preventDefault();
     tvSend(t, 'key', key, b);
-    if (TV_REPEATS[key]) wait = setTimeout(function () { rep = setInterval(function () { tvSend(t, 'key', key, b); }, 220); }, 450);
+    if (TV_REPEATS[key]) {
+      wait = setTimeout(function () { rep = setInterval(function () { tvSend(t, 'key', key, b); }, 220); }, 450);
+      // (5.62.3) let go wherever it is let go: a key no longer on the page hears no pointerup of its own
+      document.addEventListener('pointerup', stop, {capture: true, once: true});
+      document.addEventListener('pointercancel', stop, {capture: true, once: true});
+    }
   };
   b.onpointerup = b.onpointerleave = b.onpointercancel = stop;
   b.onkeydown = function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); tvSend(t, 'key', key, b); } };
