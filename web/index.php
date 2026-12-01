@@ -45316,7 +45316,11 @@ function tvKey(t, key, inner, cls, title) {
   b.disabled = !tvKeyLive(t, key);
   if (!mayOperate()) b.title = (title || key) + ' - sign in as an operator to use it';
   var rep = null, wait = null;
-  var stop = function () { clearTimeout(wait); clearInterval(rep); wait = rep = null; };
+  var stop = function () {
+    clearTimeout(wait); clearInterval(rep); wait = rep = null;
+    document.removeEventListener('pointerup', stop, true);
+    document.removeEventListener('pointercancel', stop, true);
+  };
   b.onpointerdown = function (ev) {
     if (b.disabled || ev.button > 0) return;
     ev.preventDefault();

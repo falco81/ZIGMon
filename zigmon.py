@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.63'
+__version__ = '5.63.0'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -42103,7 +42103,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 self._beat_said('the rules held for a while', e)
             self._beat_step('the schedules', self.check_schedules)
             # (spot prices) nothing at all while switched off; one comparison while nothing is due
-            self._beat_step('the spot prices', self.spot_beat)
+            if hasattr(self, 'spot_beat'):            # a stand-in daemon in the tests may have none
+                self._beat_step('the spot prices', self.spot_beat)
             # the rules whose action was put off for a while
             self._beat_step('the rules waiting', self.check_rule_waiting)
             try:
