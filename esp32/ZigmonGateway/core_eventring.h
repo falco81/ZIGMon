@@ -16,7 +16,9 @@ struct Event {
   uint32_t seq;            // 0 = empty slot
   uint32_t at;             // Unix s (0 if the clock was not set)
   char entity[48];         // "yeelock.front"
-  char what[16];           // "state", "busy", "result", "added", "removed"
+  // (1.3.7) 24: "radio_fw_request" (16) and "radio_mode_request" (18) were cut at 15 characters before - ZIGMon never knew
+  // the radio page's Install... was asked and the page said "ZIGMon has not answered"
+  char what[24];           // "state", "busy", "result", "added", "removed", "radio_mode_request"
   char job[12];            // job id for "result"/"busy", else ""
   char state[GW_EVENT_STATE_MAX];  // STATE JSON, or "" (e.g. "removed")
   char extra[48];          // (1.3.0) a JSON object whose keys sit beside the event's ("press"), or ""

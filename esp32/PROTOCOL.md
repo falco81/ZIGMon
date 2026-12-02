@@ -1559,6 +1559,11 @@ when it allows install requests from gateways and only the image of the SHA-256 
 `{"seq","what":"radio_fw_request","request":{...}}` (as `fw_request`, 10.4.11); ZIGMon honours it when it allows
 install requests from gateways. A downgrade asked for there is confirmed there.
 
+(firmware 1.3.7, ZIGMon 5.68.1) Firmware 1.3.2 - 1.3.6 kept 15 characters of an event's name: these two events reached
+ZIGMon as `"what":"radio_fw_reques"` / `"radio_mode_requ"`, without `"request"` (its keys beside `seq` and `what`, `at` the
+event's). ZIGMon 5.68.1 reads either cut name as "a radio request changed" and reads `GET /radio-firmware` for it (the
+request with its own `at`); firmware 1.3.7 keeps 23 characters, so the names arrive whole.
+
 **From GitHub** (section 12): `firmware.json` gains **`radio_builds`**:
 `[{"target":"efr32mg26","board":"slzb-06mg26u","product":"ZIGMon radio","file":"zigmon-radio-1.0.1.gbl","version":"1.0.1","size","sha256","sources_sha256"}]`
 - ignored by every older reader (ZIGMon 5.60/5.61 take `builds`/`board_builds` only, the firmware 1.1-1.2 skip

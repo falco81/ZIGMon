@@ -9,7 +9,7 @@ import { afterEach, describe, it } from "node:test";
 import type { Command } from "../src/core/client.js";
 import type { Hub } from "../src/core/hub.js";
 import {
-  APP_TOPICS, answerWords, appOpenNow, appPressUri, handlerExe, launchApp, launchPlan, listenOpen, openMark, opensApp, parseOpenFile, setLauncher,
+  APP_TOPICS, APP_TOPIC_WORDS, answerWords, appOpenNow, appPressUri, handlerExe, launchApp, launchPlan, listenOpen, openMark, opensApp, parseOpenFile, setLauncher,
   setOpenReader, setOpenWatcher, APP_ANSWER_MS, openWindows, topicChoices, topicFor, topicUri, tvUri, uriAsks, type AppAnswer,
 } from "../src/core/deckapp.js";
 import { parseItem, type Item } from "../src/core/protocol.js";
@@ -82,6 +82,28 @@ describe("the press option, kept strictly", () => {
     assert.ok(!topicChoices("status").includes("zigbeemap") && !topicChoices("room").includes("gateways"), "the others: the six overviews, as before");
     assert.equal(topicFor("status", "zigbeemap"), "security");
     assert.deepEqual(normalizeAction({ onPress: "app", appTopic: "zigbeemap" }), { onPress: "app", appTopic: "zigbeemap" });
+  });
+});
+
+describe("(1.4.1) Power & cost may open the Energy & prices window", () => {
+  it("power now unless chosen; Energy & prices when chosen; nothing else", () => {
+    assert.equal(topicFor("energy"), "power", "as before: the house's power now");
+    assert.equal(appPressUri("energy", { onPress: "app" }, "status:energy"), "zigmon-notifier://toggle/power");
+    assert.equal(topicFor("energy", "energy"), "energy");
+    assert.equal(appPressUri("energy", { onPress: "app", appTopic: "energy" }, "status:energy"), "zigmon-notifier://toggle/energy");
+    assert.deepEqual([...topicChoices("energy")], ["power", "energy"]);
+    assert.equal(topicFor("energy", "security"), "power", "only its two windows");
+    assert.equal(topicFor("power", "energy"), "power", "House power keeps its own");
+    assert.ok(!topicChoices("status").includes("energy"), "the others: the six overviews, as before");
+    assert.deepEqual(normalizeAction({ onPress: "app", appTopic: "energy" }), { onPress: "app", appTopic: "energy" });
+    assert.equal(APP_TOPIC_WORDS.energy, "Energy & prices");
+  });
+  it("the open mark and the app's answer know the window", () => {
+    const open = parseOpenFile(JSON.stringify({ v: 1, topics: ["energy"], tvs: [], said: { at: 1, view: "energy", ok: true } }));
+    assert.ok(open.topics.has("energy"));
+    assert.equal(open.said?.view, "energy");
+    assert.ok(appOpenNow("energy", { onPress: "app", appTopic: "energy" }, "status:energy", open));
+    assert.ok(!appOpenNow("energy", { onPress: "app" }, "status:energy", open), "the power key's mark is the power window's");
   });
 });
 

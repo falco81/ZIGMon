@@ -20,7 +20,7 @@
  */
 
 /** The topic windows of the app (windows/ZigmonNotifier.Core/Topics.cs TopicNames). */
-export const APP_TOPICS = ["security", "openings", "batteries", "zigbee", "power", "heating", "zigbeemap", "gateways"] as const;
+export const APP_TOPICS = ["security", "openings", "batteries", "zigbee", "power", "heating", "zigbeemap", "gateways", "energy"] as const;
 export type AppTopic = (typeof APP_TOPICS)[number];
 
 export const APP_TOPIC_WORDS: Readonly<Record<AppTopic, string>> = {
@@ -28,6 +28,8 @@ export const APP_TOPIC_WORDS: Readonly<Record<AppTopic, string>> = {
   power: "House power", heating: "Heating",
   // (1.3.9, ZIGMon Notifier 1.6.0) the Zigbee network as a map, and the ESP32 gateways' own window
   zigbeemap: "Zigbee map", gateways: "Gateways",
+  // (1.4.1, ZIGMon Notifier 1.7.0) what the house's energy costs: used, paid, heading, the prices
+  energy: "Energy & prices",
 };
 
 /** The informational keys that may open a topic window instead, and the window each opens unless chosen. */
@@ -39,10 +41,14 @@ export const APP_DEFAULT_TOPIC: Readonly<Record<string, AppTopic>> = {
   alerts: "security", energy: "power", gateways: "gateways",
 };
 /** The keys whose window may be chosen (the others always open their own). */
-export const APP_TOPIC_CHOOSABLE = new Set(["status", "room", "sms", "zigbee"]);
-/** (1.3.9) What each choosable key may open: the Zigbee network its list or its map; the rest any of the six overviews. */
+export const APP_TOPIC_CHOOSABLE = new Set(["status", "room", "sms", "zigbee", "energy"]);
+/**
+ * (1.3.9) What each choosable key may open: the Zigbee network its list or its map; (1.4.1) Power & cost the house's
+ * power now (as before) or the Energy & prices window; the rest any of the six overviews.
+ */
 export const APP_TOPIC_CHOICES: Readonly<Record<string, readonly AppTopic[]>> = {
   zigbee: ["zigbee", "zigbeemap"],
+  energy: ["power", "energy"],
 };
 export function topicChoices(kind: string): readonly AppTopic[] {
   return APP_TOPIC_CHOICES[kind] ?? ["security", "openings", "batteries", "zigbee", "power", "heating"];

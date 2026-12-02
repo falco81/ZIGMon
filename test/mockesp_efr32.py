@@ -55,11 +55,16 @@ class Efr32Gateway(mockesp_modules.ModuleGateway):
             obj = dict(obj, radio_fw=True, radio_target='efr32mg26')     # hello: a second radio it updates
         return mockesp_modules.ModuleGateway.answer(self, h, status, obj, nonce, sign)
 
-    def rfw_request_install(self, version):
+    def rfw_request_install(self, version, cut=False):
+        """Install... on the radio page. cut: the event as gateway firmware 1.3.2 - 1.3.6 really emitted it - its name cut
+        at 15 characters, so not "request" but the request's keys beside seq and what, its "at" the event's."""
         with self.cond:
             self.rfw_request = {'version': version, 'at': int(time.time()), 'by': 'web'}
             self.seq += 1
-            self.events.append({'seq': self.seq, 'what': 'radio_fw_request', 'request': dict(self.rfw_request), 'at': int(time.time())})
+            if cut:
+                self.events.append(dict(self.rfw_request, seq=self.seq, what='radio_fw_request'[:15], at=int(time.time()) + 1))
+            else:
+                self.events.append({'seq': self.seq, 'what': 'radio_fw_request', 'request': dict(self.rfw_request), 'at': int(time.time())})
             self.cond.notify_all()
 
     def rfw_status(self):

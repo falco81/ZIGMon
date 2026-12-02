@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.68.0**
+Current version: **5.68.1**
+
+5.68.1 — a gateway's radio install request reaches ZIGMon again; the Power & cost key on a Stream Deck may open the desktop app's Energy & prices window. ESP32 gateway firmware 1.3.7, ZIGMon for Stream Deck 1.4.1.
+
+- **Fixed: Install… / Switch… under *Images from ZIGMon* on a gateway's EFR32 radio page was never heard by ZIGMon** (gateway firmware 1.3.2 - 1.3.6): the gateway kept only 15 characters of an event's name, so "radio_mode_request" and "radio_fw_request" arrived cut and ZIGMon passed them by - the page said "ZIGMon has not answered", no *Send now* appeared under Settings → Devices → Firmware, and only the next hello (up to 5 minutes later) caught the request. ZIGMon 5.68.1 reads the cut names as what they were and asks the gateway for its request at once, so it works with the firmware already on the gateways; firmware 1.3.7 sends the names whole.
+
+- **ZIGMon for Stream Deck 1.4.1**: Power & cost, set to *Open in ZIGMon app*, now asks *What it opens* - *Power now* (the House power window, as before and still the default) or *Energy & prices* (ZIGMon Notifier 1.7.0's window: used and paid today, this month and this year, where the month is heading, the sockets that used the most, the spot price's cheapest hours). Pressed again while in front, it closes; the key's dot says it is open. The app needs its key's *Energy & prices* in ZIGMon (Settings → Messages → Desktop app), as the window itself does.
 
 5.68.0 — a device's details and its name from the desktop app, a right-click menu in every window of it; the gateway's router map names ZIGMon's devices, and the Zigbee coordinator's and the Thread RCP's bridge shows what goes over it. ZIGMon Notifier 1.8.0, ESP32 gateway firmware 1.3.6.
 

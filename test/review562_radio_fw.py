@@ -428,6 +428,19 @@ try:
     check(b and [i['state'] for i in b['items']] == ['done', 'done'] and stick.rfw_version == stick2.rfw_version == '1.0.3',
           'the batch: %r' % b)
 
+    print('(5.68.1) an install request as gateway firmware 1.3.6 says it: its event\'s name cut at 15 characters')
+    n_ev = len(events())
+    d.ESP_HELLO_S = 600                                      # as in a house: not read again in time by the next hello (300 s)
+    time.sleep(2.5)                                          # (a hello asked at 2 s now done)
+    stick.rfw_request_install('1.0.2', cut=True)
+    check(until(lambda: any('asked to install radio firmware 1.0.2 from its own page - ignored' in e for e in events()[n_ev:]), 10),
+          'the cut request was not heard: %r' % events()[-3:])
+    pend = (d.esp_row(ID1) or {}).get('req_pending') or {}
+    check(pend.get('kind') == 'radio' and (pend.get('req') or {}).get('at') == stick.rfw_request['at'],
+          'not kept for an administrator with the gateway\'s own request: %r' % pend)
+    d.ESP_HELLO_S = 2
+    time.sleep(1.1)
+
     print('an install request from the gateway\'s page')
     stick.rfw_request_install('1.0.2')
     check(until(lambda: any('asked to install radio firmware 1.0.2 from its own page - ignored' in e for e in events()), 10),

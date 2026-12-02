@@ -417,11 +417,13 @@ static void testReplayRing() {
 struct Collected {
   std::vector<uint32_t> seqs;
   std::vector<std::string> states;
+  std::vector<std::string> whats;
 };
 static void collectFn(const Event& e, void* ctx) {
   Collected* c = (Collected*)ctx;
   c->seqs.push_back(e.seq);
   c->states.push_back(e.state);
+  c->whats.push_back(e.what);
 }
 
 static void testEventRing() {
@@ -444,6 +446,20 @@ static void testEventRing() {
   CHECK_STR(c.states[1], "{\"v\":2}");
   c = Collected();
   CHECK(r.collect(1, 50, collectFn, &c, &gap) == 1 && c.seqs[0] == 2);
+  {
+    // (1.3.7) every event name the gateway emits is kept whole: the radio page's requests were cut to "radio_mode_requ"
+    EventRing w;
+    CHECK(w.begin(4));
+    const char* names[] = {"radio_mode_request", "radio_fw_request", "wifi_own_wanted", "localrule_fired", "gpio_received"};
+    for (const char* n : names) {
+      w.push("gateway", n, "", "{}", 0);
+      Collected one;
+      bool g2 = false;
+      w.collect(w.seq() - 1, 1, collectFn, &one, &g2);
+      CHECK(one.whats.size() == 1);
+      if (one.whats.size() == 1) CHECK_STR(one.whats[0].c_str(), n);
+    }
+  }
   // Overflow: capacity 4, push 3 more (seq 3..5): seq 1 is gone.
   r.push("x", "state", "", "{}", 0);
   r.push("x", "state", "", "{}", 0);

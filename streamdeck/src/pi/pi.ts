@@ -12,7 +12,7 @@ import { BUSY_COLOUR, lookFor, readingAccent } from "../core/render.js";
 import { glyphSection, sceneShowSection, type GlyphPickerState } from "./icon-picker.js";
 import { chipValue, longMinutesOf } from "./pi-values.js";
 import { THEMES } from "../core/themes.js";
-import { APP_TOPIC_CHOOSABLE, APP_TOPIC_WORDS, APP_TV_KINDS, opensApp, topicChoices, topicFor } from "../core/deckapp.js";
+import { APP_TOPIC_CHOOSABLE, APP_TOPIC_WORDS, APP_TV_KINDS, opensApp, topicChoices, topicFor, type AppTopic } from "../core/deckapp.js";
 import { cleanRecipient, FIXED_ITEM, isExtraKind, isHouseKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type ExtraKind, type NewKind } from "../core/kinds.js";
 import { dialPushesFor, isTvKind, KEY_COLOUR, PAD_KEY, padPlacesFor, searchKeys, TV_GROUP_WORDS, TV_TITLES, tvKeyFor, type TvInfo, type TvKey, type TvKind } from "../core/tv.js";
 import { chosenOf, fold, parseSmsBook, searchBook, SMS_TO_MOST, toggled, typedNumber, type SmsBook } from "../core/smsbook.js";
@@ -1188,9 +1188,11 @@ function appPressChooser(): HTMLElement[] {
   wrap.append(same, open);
   const out: HTMLElement[] = [h("label", "f", ["A press of the key"]), wrap];
   if (app && APP_TOPIC_CHOOSABLE.has(KIND)) {
-    out.push(...chips(KIND === "zigbee" ? "What it opens" : "The window it opens",
-      topicChoices(KIND).map((t) => [t, KIND === "zigbee" ? (t === "zigbeemap" ? "Network map" : "Device list") : APP_TOPIC_WORDS[t]] as [string, string]),
+    out.push(...chips(KIND === "zigbee" || KIND === "energy" ? "What it opens" : "The window it opens",
+      topicChoices(KIND).map((t) => [t, appTopicChoiceWord(KIND, t)] as [string, string]),
       String(topicFor(KIND, settings.appTopic)), "appTopic"));
+    if (KIND === "energy" && topicFor(KIND, settings.appTopic) === "energy")
+      out.push(h("div", "note", [ic("bolt", "sm"), "Energy & prices: today, this month and this year in kWh and money, where the month is heading, the sockets that used the most and the spot price's cheapest hours. It needs ZIGMon Notifier 1.7.0 or newer and its key's Energy & prices in ZIGMon (Settings → Messages → Desktop app)."]));
   }
   if (app) {
     out.push(h("div", "note", [ic("deck", "sm"), h("span", "", [tv
@@ -1199,6 +1201,13 @@ function appPressChooser(): HTMLElement[] {
     h("b", "", [tv ? "TV remote" : "Topic windows"]), " for its key in ZIGMon (Settings → Messages → Desktop app). Only this computer is asked - nothing goes over the network. A dot in the key's corner says its window is open."])]));
   }
   return out;
+}
+
+/** The words of a choosable key's window chips. */
+function appTopicChoiceWord(kind: string, t: AppTopic): string {
+  if (kind === "zigbee") return t === "zigbeemap" ? "Network map" : "Device list";
+  if (kind === "energy") return t === "energy" ? "Energy & prices" : "Power now";
+  return APP_TOPIC_WORDS[t];
 }
 
 // ------------------------------------------------------------------ (1.3.2) the TV pickers

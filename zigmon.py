@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.68.0'
+__version__ = '5.68.1'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -11977,6 +11977,12 @@ class EspRefusal(ValueError):
         self.status, self.extra = status, extra
 
 
+# (5.68.1) The radio page's requests as gateway firmware 1.3.2 - 1.3.6 emits them: its events keep 15 characters of the name
+# (firmware 1.3.7 keeps 23), so ZIGMon never heard "radio_fw_request" (16) and "radio_mode_request" (18) - the page said
+# "ZIGMon has not answered" and nothing waited for an administrator. Read as what they were.
+ESP_CUT_REQUEST_EVENTS = ('radio_fw_reques', 'radio_mode_requ')
+
+
 def esp_rmode_request_clean(req):
     """(5.62.2, gateway 1.3.2) A radio mode's image asked on the gateway's page (its event radio_mode_request, or GET
     /radio-firmware "mode_request"): {mode, variant, sha256, at} or None."""
@@ -14573,6 +14579,11 @@ class EspGateways(object):
                     elif isinstance(one, dict) and one.get('what') == 'radio_mode_request':
                         # (5.62.2, gateway 1.3.2) ... for a radio mode's image of the repository
                         self._esp_rmode_request_event(row, one)
+                    elif isinstance(one, dict) and one.get('what') in ESP_CUT_REQUEST_EVENTS:
+                        # (5.68.1) the same two as gateway firmware 1.3.2 - 1.3.6 really says them: its event's name cut at
+                        # 15 characters ("radio_mode_requ"), the request's keys beside it and its time the event's - the
+                        # request read from the gateway itself (GET /radio-firmware: the request with its own "at")
+                        self._esp_cut_request_event(row, one)
                     elif isinstance(one, dict) and one.get('what') == 'wifi_own_wanted':
                         # (5.67, gateway 1.3.5) "Ask ZIGMon now" on its sniffer's Settings: UniFi read and sent again
                         self.esp_wifiown_wanted(row)
@@ -17490,6 +17501,12 @@ class EspGateways(object):
                 self._esp_rmode_requested(row, req)
         except Exception as e:                           # noqa: BLE001
             log('ESP32 gateway %s: a radio mode request: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'warn')
+
+    def _esp_cut_request_event(self, row, one):
+        try:
+            self._esp_rfw_read(row)
+        except Exception as e:                           # noqa: BLE001
+            log('ESP32 gateway %s: a radio install request: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'warn')
 
     def _esp_rfw_request_event(self, row, one):
         try:
