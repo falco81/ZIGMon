@@ -32,6 +32,7 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
     private bool _busy;
     private DateTimeOffset? _readAt;
     private PowerView? _power;
+    private EnergyView? _energy;      // (1.8.0)
     private double _roomWidth = 260;
     private TopicSnapshot? _shown;
     private string? _focus;
@@ -135,6 +136,7 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
         else if (topic == TopicNames.Offline) { Width = 880; Height = 680; MinWidth = 520; }
         else if (topic == TopicNames.Alerts) { Width = 1000; Height = 720; }
         else if (topic == TopicNames.Gateways) { Width = 980; Height = 720; }
+        else if (topic == TopicNames.Energy) { Width = 1180; Height = 880; MinWidth = 760; }
         else if (topic == TopicNames.ZigbeeMap) { Width = 1240; Height = 860; MinWidth = 640; MinHeight = 520; }
         if (topic == TopicNames.ZigbeeMap) SetUpMap();
 
@@ -304,6 +306,38 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
                 DrawMap(d);
                 break;
             }
+            case EnergyData d:
+            {
+                var v = EnergyViews.Build(d, now);
+                _energy = v;
+                Show(EnergyView, v.Stats, v.Summary);
+                EnergyTiles.ItemsSource = v.Tiles;
+                FillEnergyDays();
+                EnergyDaysAvg.Text = v.DaysAverage;
+                EnergyDaysSeg.Visibility = v.HasCost ? Visibility.Visible : Visibility.Collapsed;
+                EnergyHeadingList.ItemsSource = v.Heading;
+                EnergyHeadingNote.Text = v.HeadingNote;
+                EnergyDeviceList.ItemsSource = v.Devices;
+                EnergyDevicesMore.Text = v.DevicesMore;
+                EnergyDevicesMore.Visibility = v.DevicesMore.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                EnergySpotChart.Spot = d.Spot;
+                EnergySpotChart.Visibility = v.HasSpot ? Visibility.Visible : Visibility.Collapsed;
+                EnergySpotNowPill.Visibility = v.HasSpot && v.SpotNow.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                EnergySpotNow.Text = "now " + v.SpotNow;
+                EnergySpotRange.Text = v.HasSpot ? v.SpotRange : "your price";
+                EnergyCheapHead.Visibility = v.Cheapest.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                EnergyCheapList.ItemsSource = v.Cheapest;
+                EnergyPriceNote.Text = v.PriceNote;
+                EnergyMonthsChart.Bars = v.Months;
+                EnergyMonthsChart.Unit = v.HasCost ? d.Currency ?? "" : "kWh";
+                EnergyMonthsHead.Text = v.HasCost ? "Twelve months, in money" : "Twelve months";
+                EnergyMonthsAvg.Text = v.MonthsAverage;
+                EnergyTypicalChart.Bars = v.Typical;
+                EnergyTypicalPeak.Text = v.TypicalPeak.Length > 0 ? "the last seven days, hour by hour · " + v.TypicalPeak : "the last seven days, hour by hour";
+                if (d.Devices.Count == 0)
+                    ShowEmpty(TopicIcons.Coin, "No metered socket or light yet", "Energy and its cost show here once ZIGMon reads a socket's or a light's meter.");
+                break;
+            }
             case GatewaysData d:
             {
                 var v = TopicViews.Gateways(d, now);
@@ -379,7 +413,7 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
     }
 
     private IEnumerable<FrameworkElement> Views => new FrameworkElement[]
-        { SecurityView, OpeningsView, BatteriesView, ZigbeeView, PowerView, HeatingView, OfflineView, AlertsView, GatewaysView, MapView };
+        { SecurityView, OpeningsView, BatteriesView, ZigbeeView, PowerView, HeatingView, OfflineView, AlertsView, GatewaysView, MapView, EnergyView };
 
     private void Show(FrameworkElement view, IReadOnlyList<TopicStat> stats, string summary)
     {
@@ -745,6 +779,17 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
         Say("Acknowledged - the alert no longer stands.");
         await RefreshAsync();
     }
+
+    /// <summary>(1.8.0) The thirty days in money or in kilowatt-hours.</summary>
+    private void FillEnergyDays()
+    {
+        if (_energy is not { } v) return;
+        bool cost = v.HasCost && EnergyDaysCost.IsChecked == true;
+        EnergyDaysChart.Bars = cost ? v.DaysCost : v.DaysKwh;
+        EnergyDaysChart.Unit = cost ? "" : "kWh";
+    }
+
+    private void OnEnergyDays(object sender, RoutedEventArgs e) => FillEnergyDays();
 
     private void OnSpan(object sender, RoutedEventArgs e)
     {

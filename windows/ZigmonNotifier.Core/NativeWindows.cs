@@ -223,6 +223,7 @@ public static class NativeViews
     {
         "zigbee" => TopicIcons.Zigbee,
         "socket" => TopicIconsX.Plug,
+        "light" => TopicIconsX.Bulb,      // (1.8.0) the Energy window's lights
         "gateway" => TopicIcons.Gateway,
         "bluetooth" => TopicIcons.Bluetooth,
         "tv" => TopicIcons.Tv,
