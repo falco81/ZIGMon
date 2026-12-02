@@ -9003,6 +9003,9 @@ class Storage(object):
     # flush() (a backup, a VACUUM, a restore) has the batch written at once.
     WRITER_GATHER_S = 1.0
     WRITER_BATCH = 400
+    # ...and holds the lock for at most this long at a time: a busy moment is several short transactions, the
+    # readers (the status, the rules, a press) getting in between them - never one long wait behind the writer
+    WRITER_HOLD_S = 0.004
 
     def _writer_take(self):
         """The next batch off the queue: up to WRITER_BATCH writes, the superseded ones marked (None)."""
@@ -9027,55 +9030,63 @@ class Storage(object):
         return batch
 
     def _writer_run(self, batch):
-        """One batch in one transaction (a savepoint each). Every write is counted done only once the batch has
-        been committed, so flush() never returns before it has landed."""
-        done = 0
+        """One batch in transactions of at most WRITER_HOLD_S under the lock (a savepoint each write), the lock let
+        go between them. Every write is counted done only once its transaction is committed, so flush() never
+        returns before it has landed."""
+        items = [x for x in batch if x is not None]
+        skipped = len(batch) - len(items)
+        i = 0
         try:
-            with self.lock:
-                tx = False
-                if not self.db.in_transaction:
-                    try:
-                        self.db.execute('BEGIN')
-                        tx = True
-                    except Exception:                 # noqa: BLE001 - each write then lands on its own
-                        tx = False
+            while i < len(items):
+                start = i
                 failed = []
-                for item in batch:
-                    if item is None:
-                        continue
-                    fn, args = item
-                    try:
-                        if tx:
-                            self.db.execute('SAVEPOINT zw')
-                        fn(*args)
-                        if tx:
-                            self.db.execute('RELEASE zw')
-                    except Exception as e:            # noqa: BLE001
-                        if tx:
-                            try:
-                                self.db.execute('ROLLBACK TO zw')
+                with self.lock:
+                    tx = False
+                    if not self.db.in_transaction:
+                        try:
+                            self.db.execute('BEGIN')
+                            tx = True
+                        except Exception:             # noqa: BLE001 - each write then lands on its own
+                            tx = False
+                    t0 = time.monotonic()
+                    while i < len(items) and (i == start or time.monotonic() - t0 < self.WRITER_HOLD_S):
+                        fn, args = items[i]
+                        i += 1
+                        try:
+                            if tx:
+                                self.db.execute('SAVEPOINT zw')
+                            fn(*args)
+                            if tx:
                                 self.db.execute('RELEASE zw')
+                        except Exception as e:        # noqa: BLE001
+                            if tx:
+                                try:
+                                    self.db.execute('ROLLBACK TO zw')
+                                    self.db.execute('RELEASE zw')
+                                except Exception:     # noqa: BLE001
+                                    pass
+                            failed.append(e)
+                    if tx:
+                        try:
+                            self.db.execute('COMMIT')
+                        except Exception as e:        # noqa: BLE001 - this transaction did not land
+                            try:
+                                self.db.execute('ROLLBACK')
                             except Exception:         # noqa: BLE001
                                 pass
-                        failed.append(e)
-                if tx:
-                    try:
-                        self.db.execute('COMMIT')
-                    except Exception as e:            # noqa: BLE001 - the whole batch did not land
-                        try:
-                            self.db.execute('ROLLBACK')
-                        except Exception:             # noqa: BLE001
-                            pass
-                        failed = [e] * sum(1 for x in batch if x is not None)
-            for e in failed:
-                self._writer_failed(e)
-            if not failed and self.write_trouble and any(x is not None for x in batch):
-                self._writer_recovered()
+                            failed = [e] * (i - start)
+                for e in failed:
+                    self._writer_failed(e)
+                if not failed and self.write_trouble:
+                    self._writer_recovered()
+                for _ in range(i - start):
+                    self._writer_done()
+                if i < len(items):
+                    time.sleep(0)                     # the readers waiting on the lock go first
         finally:
-            for _ in batch:
+            for _ in range(skipped + (len(items) - i)):
                 self._writer_done()
-                done += 1
-        return done
+        return len(batch)
 
     def _writer_loop(self):
         background_thread()                 # (5.44.1) the rules never wait on a write

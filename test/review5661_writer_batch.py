@@ -137,6 +137,33 @@ try:
     with st.lock:
         check(st.db.execute("SELECT count(*) FROM samples WHERE device='0xbbbb'").fetchone()[0] == 1, 'and it landed')
 
+    print('a reader never waits long behind the writer, even in a burst')
+    import threading
+    waits, stop = [], threading.Event()
+
+    def reader():
+        while not stop.is_set():
+            a = time.monotonic()
+            with st.lock:
+                st.db.execute('SELECT 1').fetchone()
+            waits.append(time.monotonic() - a)
+            time.sleep(0.001)
+    th = threading.Thread(target=reader, daemon=True)
+    th.start()
+    t1 = int(time.time()) - 50000
+    for i in range(4000):
+        st.store_sample('0x%04x' % (i % 80), t1 + i, {'power': i % 300, 'voltage': 230 + i % 3})
+        st.store_snapshot('0x%04x' % (i % 80), t1 + i, {'power': i % 300})
+    st.flush(60)
+    stop.set()
+    th.join(5)
+    waits.sort()
+    worst = waits[-1] if waits else 9
+    p99 = waits[int(len(waits) * 0.99)] if waits else 9
+    print('      %d reads during 8000 writes: 99 %% within %.1f ms, the worst %.1f ms' % (len(waits), p99 * 1000, worst * 1000))
+    check(st.WRITER_HOLD_S <= 0.01, 'the writer holds the lock a few ms at a time: %r' % st.WRITER_HOLD_S)
+    check(p99 < 0.03, 'a reader waits little behind the writer: 99 %% within %.1f ms' % (p99 * 1000))
+
     print('a transaction already open: the writes land on their own')
     with st.lock:
         st.db.execute('BEGIN')
