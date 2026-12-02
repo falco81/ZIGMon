@@ -94,8 +94,55 @@ struct BridgeStats {
   uint8_t lastRefused;              // Admit
 };
 
+// (1.3.6) What went over the wire, read as it passes and never changed: frames between 0x7E flags (ASH for the
+// Zigbee coordinator, Spinel/HDLC for the Thread RCP), byte stuffing (0x7D) undone; for ASH each frame by its control
+// byte - DATA, ACK, NAK, RST, RSTACK, ERROR - so a page can say how the coordinator and its host get on.
+struct FrameTally {
+  uint32_t frames, data, ack, nak, rst, rstack, error, other, cancelled;
+};
+class FrameScan {
+ public:
+  void begin(bool ash) { ash_ = ash; t_ = FrameTally(); len_ = 0; esc_ = false; first_ = 0; }
+  void feed(const uint8_t* p, size_t n);
+  const FrameTally& tally() const { return t_; }
+
+ private:
+  void end();
+  FrameTally t_ = {};
+  bool ash_ = true, esc_ = false;
+  size_t len_ = 0;
+  uint8_t first_ = 0;
+};
+
+// (1.3.6) What happened at the bridge, the newest last: a client in, taken over, gone (with what it moved), refused,
+// the radio reset under it, an XOFF that never ended, bytes dropped. Kept LOG_N; the clock is the caller's (Unix s).
+enum BridgeEventKind : uint8_t { EV_CONNECT = 1, EV_HANDOVER, EV_LEAVE, EV_REFUSED, EV_RESET, EV_XOFF_TIMEOUT, EV_OVERFLOW };
+struct BridgeEvent {
+  uint32_t atS;
+  uint8_t kind;
+  uint32_t ip;
+  uint32_t a, b;          // EV_LEAVE: bytes to the client, to the radio in its session; EV_REFUSED: a = Admit
+};
+const char* bridgeEventName(uint8_t kind);
+// (1.3.6) bytes each way per minute, the last HIST_MIN minutes
+struct BridgeMinute {
+  uint32_t toClient, toRadio;
+};
+
 class Bridge {
  public:
+  static const size_t LOG_N = 32;
+  static const size_t HIST_MIN = 60;
+  // (1.3.6) the caller's clock (Unix s) for the log and the minutes; set before attach/step
+  void now(uint32_t s) { nowS_ = s; }
+  size_t logCount() const { return logN_; }
+  // i = 0 the oldest kept
+  const BridgeEvent& logAt(size_t i) const { return log_[(logHead_ + LOG_N - logN_ + i) % LOG_N]; }
+  // the minute m back from the current one (0: this minute) - zero for a minute nothing went or not yet reached
+  BridgeMinute minuteAgo(size_t m) const;
+  const FrameTally& framesFromRadio() const { return fromRadio_.tally(); }
+  const FrameTally& framesToRadio() const { return toRadio_.tally(); }
+
   static const uint32_t XOFF_MAX_MS = 1000;
   static const size_t CHUNK = 512;
 
@@ -105,7 +152,8 @@ class Bridge {
   void attach(uint32_t ip, uint32_t nowS, bool handover, uint16_t port = 0);
   void detach();                                  // the client is gone (or closed by us)
   void refused(uint32_t ip, Admit why);
-  void flush() { st_.flushed += (uint32_t)ring_.size(); ring_.clear(); xoff_ = false; }   // the radio was reset under it
+  // the radio was reset under it (said in the log)
+  void flush() { st_.flushed += (uint32_t)ring_.size(); ring_.clear(); xoff_ = false; note(EV_RESET, st_.clientIp); }
   bool connected() const { return haveClient_; }
   // One pass both ways. False when the client went away (it is detached then).
   bool step(BridgeIo& io, uint32_t nowMs);
@@ -118,6 +166,16 @@ class Bridge {
 
  private:
   void scanFlow(const uint8_t* p, size_t n, uint32_t nowMs);
+  void note(uint8_t kind, uint32_t ip, uint32_t a = 0, uint32_t b = 0);
+  void count(uint32_t toClient, uint32_t toRadio);
+  BridgeEvent log_[LOG_N] = {};
+  size_t logN_ = 0, logHead_ = 0;
+  BridgeMinute hist_[HIST_MIN] = {};
+  uint32_t histMin_ = 0;
+  uint32_t nowS_ = 0;
+  uint32_t sessClient_ = 0, sessRadio_ = 0;
+  bool overflowSaid_ = false;
+  FrameScan fromRadio_, toRadio_;
   ByteRing ring_;
   BridgeStats st_ = {};
   bool swFlow_ = false, xoff_ = false, haveClient_ = false;

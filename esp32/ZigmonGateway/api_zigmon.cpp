@@ -13,6 +13,7 @@
 #include "core_health.h"
 #include "core_json.h"
 #include "core_known.h"
+#include "core_zbnames.h"
 #include "mod_wifisniff.h"
 #include "core_log.h"
 #include "core_mem.h"
@@ -116,6 +117,7 @@ static void hello(https::Response& r) {
   if (announce::enabled()) d["announce"] = true;   // (15) it tells ZIGMon when its address changes
   d["known_max"] = known::capacity();   // (PROTOCOL.md 11.11) POST /known: what ZIGMon already has, at most this many
   d["wifi_own"] = 1;                    // (PROTOCOL.md 18.5) POST /wifi-own: your network from ZIGMon (UniFi), format 1
+  d["zigbee_names"] = 1;                // (PROTOCOL.md 21, 1.3.5) POST /zigbee-names: the house's Zigbee devices by IEEE
   fallback::hello(d.as<JsonObject>());  // (PROTOCOL.md 20) POST /fallback-rules: format 1, the set's hash, what they did
   if (datafs::mounted()) {          // (1.3.0, PROTOCOL.md 5.2) store-and-forward: events waiting
     d["store_forward"] = true;
@@ -235,6 +237,7 @@ static const struct {
     {"/zigmon/v1/stored", false},
     {"/zigmon/v1/known", false},           {"/zigmon/v1/known", true},   // PROTOCOL.md 11.11
     {"/zigmon/v1/wifi-own", false},        {"/zigmon/v1/wifi-own", true},   // PROTOCOL.md 18.5
+    {"/zigmon/v1/zigbee-names", true},     // PROTOCOL.md 21
     {"/zigmon/v1/fallback-rules", false},  {"/zigmon/v1/fallback-rules", true},   // PROTOCOL.md 20
     // (1.3.0) the second radio's firmware (PROTOCOL.md 14.7)
     {"/zigmon/v1/radio-firmware", false},  {"/zigmon/v1/radio-firmware/begin", true},
@@ -330,10 +333,12 @@ esp_err_t zigmon(httpd_req_t* req) {
   const bool isKnown = post && strcmp(route, "/zigmon/v1/known") == 0;
   // (18.5) your network from ZIGMon: up to 16 KB of JSON, read raw (PSRAM) and parsed outside the lock
   const bool isWifiOwn = post && strcmp(route, "/zigmon/v1/wifi-own") == 0;
+  // (21) the house's Zigbee names: up to GW_KNOWN_BODY of JSON, read raw (PSRAM) and parsed outside the lock
+  const bool isZbNames = post && strcmp(route, "/zigmon/v1/zigbee-names") == 0;
   // (20) the fallback rules from ZIGMon: up to 16 KB of JSON, read raw (PSRAM), parsed and stored outside the lock
   const bool isFallback = post && strcmp(route, "/zigmon/v1/fallback-rules") == 0;
-  const bool isChunk = isFwChunk || isKnown || isWifiOwn || isFallback;
-  const size_t cap = isKnown ? GW_KNOWN_BODY : isFwChunk ? GW_OTA_CHUNK
+  const bool isChunk = isFwChunk || isKnown || isWifiOwn || isFallback || isZbNames;
+  const size_t cap = (isKnown || isZbNames) ? GW_KNOWN_BODY : isFwChunk ? GW_OTA_CHUNK
                      : (isWifiOwn || isFallback || (post && (strcmp(route, "/zigmon/v1/firmware/offer") == 0 || strcmp(route, "/zigmon/v1/radio-firmware/offer") == 0)))
                          ? GW_MAX_BODY_BIG
                          : GW_MAX_BODY;
@@ -365,6 +370,7 @@ esp_err_t zigmon(httpd_req_t* req) {
   bool radioFw = false;     // (1.3.0) the same for the second radio's firmware
   bool knownPush = false;   // (11.11) parsed below, outside the lock
   bool ownPush = false;     // (18.5) likewise
+  bool zbPush = false;      // (21) likewise
   bool fbPush = false;      // (20) likewise
   JsonDocument in(jsonAlloc());
   uint32_t after = 0, wait = 0;
@@ -418,6 +424,8 @@ esp_err_t zigmon(httpd_req_t* req) {
     } else if (strcmp(route, "/zigmon/v1/wifi-own") == 0) {         // (18.5)
       if (post) ownPush = true;
       else wifisniffOwnGet(r);
+    } else if (strcmp(route, "/zigmon/v1/zigbee-names") == 0 && post) {   // (21)
+      zbPush = true;
     } else if (strcmp(route, "/zigmon/v1/fallback-rules") == 0) {   // (20)
       if (post) {
         fbPush = true;
@@ -507,6 +515,7 @@ esp_err_t zigmon(httpd_req_t* req) {
   }
   if (knownPush) known::push(raw.p, raw.n, r);
   if (ownPush) wifisniffOwnPush(raw.p, raw.n, r);
+  if (zbPush) zbnames::push(raw.p, raw.n, r);
   if (fbPush) fallback::push(raw.p, raw.n, r);
   if (firmware) {
     // Outside the lock: writing and verifying the flash takes a while.

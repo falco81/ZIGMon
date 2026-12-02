@@ -13080,6 +13080,9 @@ class EspGateways(object):
         if isinstance(km, int) and not isinstance(km, bool) and 0 < km <= 4096:
             out['known_max'] = km
         # (PROTOCOL.md 18.5) POST /wifi-own: your network for its Wi-Fi sniffer (format 1)
+        zn = h.get('zigbee_names')                       # (PROTOCOL.md 21) POST /zigbee-names, format 1
+        if isinstance(zn, int) and not isinstance(zn, bool) and 0 < zn < 100:
+            out['zigbee_names'] = zn
         wo = h.get('wifi_own')
         if isinstance(wo, int) and not isinstance(wo, bool) and 1 <= wo <= 9:
             out['wifi_own'] = wo
@@ -14512,6 +14515,7 @@ class EspGateways(object):
                 if not rt.get('fw_busy'):
                     self._esp_known_push_safe(row, rt)
                     self._esp_wifiown_push_safe(row, rt)   # (PROTOCOL.md 18.5) your network, opt-in
+                    self._esp_zbnames_push_safe(row, rt)   # (PROTOCOL.md 21) the Zigbee names, for its router's map
                     self._esp_fallback_safe(row, rt)       # (PROTOCOL.md 20) fallback rules, opt-in per gateway
                 if not self._esp_current(gwid, gen):
                     return
@@ -14805,6 +14809,60 @@ class EspGateways(object):
                              % ('on' if on else 'off', by or 'the dashboard'), 'info')
         self.bump()
         return {'ok': True, 'message': 'Your UniFi network for the Wi-Fi sniffers: %s' % ('on' if on else 'off')}
+
+    # -- (5.67, esp32 PROTOCOL.md 21) the house's Zigbee devices by name, for a gateway whose radio routes Zigbee: its page
+    # and its map name the children and neighbours its router lists by EUI64. Names only (the alias or Zigbee2MQTT's
+    # friendly name), to the user's own paired gateways whose firmware says zigbee_names in hello and that have an EFR32;
+    # sent when the list changes, after the gateway restarts and every hour, at most every 30 s. Never logged.
+    ESP_ZBNAMES_EVERY_S = 30
+    ESP_ZBNAMES_REFRESH_S = 3600
+    ESP_ZBNAMES_MOST = 256
+
+    def esp_zbnames_payload(self):
+        """[{ieee, name, type}] of every Zigbee device ZIGMon knows, by name (at most ESP_ZBNAMES_MOST)."""
+        out = []
+        for dev in self.store.devices():
+            did = str(dev.get('id') or '')
+            if dev.get('source') != 'zigbee' or not re.match(r'^0x[0-9a-fA-F]{16}$', did):
+                continue
+            name = esp_words(dev.get('alias') or dev.get('name') or '', 39)
+            if not name:
+                continue
+            kind = str(dev.get('kind') or '')
+            out.append({'ieee': did.lower(), 'name': name,
+                        'type': 'router' if kind == 'Router' else 'coordinator' if kind == 'Coordinator' else 'end'})
+        out.sort(key=lambda x: (x['name'].lower(), x['ieee']))
+        return out[:self.ESP_ZBNAMES_MOST]
+
+    def _esp_zbnames_push(self, row, rt, now=None):
+        now = time.time() if now is None else now
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        if rt.get('zbnames_api') is False or not hello.get('zigbee_names') or not hello.get('radio_modes'):
+            return False
+        if now - (rt.get('zbnames_try') or 0) < self.ESP_ZBNAMES_EVERY_S:
+            return False
+        devs = self.esp_zbnames_payload()
+        sig = esp_hash(json.dumps(devs, sort_keys=True).encode('utf-8')) + ':' + str(row.get('boot') or '')
+        if sig == rt.get('zbnames_sig') and now - (rt.get('zbnames_at') or 0) < self.ESP_ZBNAMES_REFRESH_S:
+            return False
+        rt['zbnames_try'] = now
+        try:
+            _s, ans = self._esp_call(row, 'POST', '/zigbee-names', {'v': 1, 'devices': devs})
+        except EspError as e:
+            if e.status in (404, 405):
+                rt['zbnames_api'] = False
+            log('ESP32 gateway %s: the Zigbee names: %s' % (row.get('name'), e.words), 'debug')
+            return False
+        rt.update(zbnames_sig=sig, zbnames_at=int(now))
+        log('ESP32 gateway %s: the Zigbee names: %d sent' % (row.get('name'), len(devs)), 'debug')
+        return True
+
+    def _esp_zbnames_push_safe(self, row, rt):
+        try:
+            return self._esp_zbnames_push(row, rt)
+        except Exception as e:                           # noqa: BLE001 - the long poll goes on
+            log('ESP32 gateway %s: the Zigbee names: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+            return False
 
     ESP_WIFIOWN_ASKED_S = 20        # (5.67) a gateway's "Ask ZIGMon now" taken at most this often
 

@@ -4433,7 +4433,7 @@
       clear(ctx.efrTop);
       ui.pZig = h('div.grid.g2.efr-top', efrStatusCard(ctx, ui), efrDiagCard(ctx, ui));
       ui.pRouter = h('div.efr-panel', { hidden: true }, efrRouterCards(ctx, ui));
-      ui.pBridge = h('div.efr-panel', { hidden: true }, efrBridgeCard(ctx, ui));
+      ui.pBridge = h('div.efr-panel', { hidden: true }, efrBridgeCard(ctx, ui), efrBridgeLookCard(ui));
       add(ctx.efrTop, [efrModeCard(ctx, ui), ui.pZig, ui.pRouter, ui.pBridge, efrFwCard(ctx, ui)]);
     }
     const ui = ctx.efrUi;
@@ -4709,7 +4709,7 @@
     } }, icon('power'), 'Restart radio');
     return h('div.card.efr-bridge', h('h2', icon('link'), ui.bTitle, h('span.right', ui.bBadge)),
       h('div.efr-addr-row', ui.bAddr, ui.bCopy), ui.bNobody, ui.bKv.el, ui.bSnipT, h('div.efr-snip-row', ui.bSnip, ui.bSnipCopy), ui.bHint,
-      foot(h('div.help', 'The gateway never talks to the radio while a client is connected: it only passes the bytes (there is no console in this mode). Its address and the allowed clients are in the settings below.'),
+      foot(h('div.help', 'No console in this mode: the radio belongs to the bridge\'s client (Zigbee2MQTT, ZHA, otbr-agent), and a second talker would break its session. The gateway only passes the bytes and counts what goes by (below); the radio\'s own log is in its client. Its address and the allowed clients are in the settings below.'),
         h('div.row', ui.bReset)));
   }
   function efrPatchBridge(ctx, md) {
@@ -4747,6 +4747,118 @@
       setText(ui.bHint, 'Home Assistant ZHA: Add integration › Zigbee Home Automation › Enter manually, radio type EZSP, serial path ' + url.replace('tcp://', 'socket://') + ' (115200 baud, software flow control).');
     }
     ui.bReset.disabled = !md.module_on || !!md.switch;
+    efrPatchBridgeLook(ui, b, rcp);
+  }
+  // ---- (1.3.6) what went over the bridge: bytes per minute for the last hour, the frames each way, its log ----
+  function efrBridgeLookCard(ui) {
+    ui.lkSum = h('span.dim');
+    ui.lkChart = h('div.efr-traffic');
+    ui.lkLegend = h('div.efr-traffic-legend');
+    ui.lkFrames = h('div.efr-frames');
+    ui.lkHealth = h('div');
+    ui.lkLog = h('div.efr-blog');
+    ui.lkLogT = h('div.sub-h');
+    ui.lkPeak = h('span.efr-traffic-peak');
+    ui.lkTicks = h('div.efr-traffic-ticks', h('span', '60 min'), h('span', '30 min'), h('span', 'now'));
+    return h('div.card.efr-bridge.efr-look', h('h2', icon('wave'), 'What went over the bridge'), h('div.efr-look-sum', ui.lkSum, ui.lkPeak),
+      ui.lkChart, ui.lkTicks, ui.lkLegend, h('div.sub-h', 'Frames'), ui.lkHealth, ui.lkFrames, ui.lkLogT, ui.lkLog, ui.lkMapHint = h('div.help.efr-look-hint'));
+  }
+  function efrBytesSmall(n) { return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
+  function efrTrafficChart(toClient, toRadio) {
+    const W = 760, H = 184, L = 6, R = 6, mid = 92, room = 80, n = toClient.length || 60;
+    const peak = Math.max(1, ...toClient, ...toRadio);
+    const svg = efrSvg('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'efr-traffic-svg', role: 'img', 'aria-label': 'Bytes over the bridge per minute, the last hour', preserveAspectRatio: 'none' });
+    // a quiet grid: the busiest minute and half of it, each way
+    for (const f of [1, 0.5]) for (const sgn of [-1, 1]) {
+      svg.appendChild(efrSvg('line', { x1: L, x2: W - R, y1: (mid + sgn * f * room).toFixed(1), y2: (mid + sgn * f * room).toFixed(1), class: 'grid' }));
+    }
+    svg.appendChild(efrSvg('line', { x1: L, x2: W - R, y1: mid, y2: mid, class: 'axis' }));
+    const slot = (W - L - R) / n, bw = Math.max(2, slot - 3);
+    const hgt = (v) => v ? Math.max(2, Math.sqrt(v / peak) * room) : 0;    // square root: a quiet minute still shows
+    for (let i = 0; i < n; i++) {
+      const a = toClient[i] || 0, b = toRadio[i] || 0, x = L + i * slot + (slot - bw) / 2, ago = n - 1 - i;
+      const g = efrSvg('g', { class: 'min' });
+      g.appendChild(efrSvg('title', {}, [(ago ? ago + ' min ago' : 'this minute') + '\nto the client ' + efrBytesSmall(a) + ' · to the radio ' + efrBytesSmall(b)]));
+      g.appendChild(efrSvg('rect', { x: x.toFixed(1), y: 0, width: bw.toFixed(1), height: H, class: 'hit' }));
+      if (a) g.appendChild(efrSvg('rect', { x: x.toFixed(1), y: (mid - 1 - hgt(a)).toFixed(1), width: bw.toFixed(1), height: hgt(a).toFixed(1), rx: 1.5, class: 'up' }));
+      if (b) g.appendChild(efrSvg('rect', { x: x.toFixed(1), y: (mid + 1).toFixed(1), width: bw.toFixed(1), height: hgt(b).toFixed(1), rx: 1.5, class: 'down' }));
+      svg.appendChild(g);
+    }
+    return svg;
+  }
+  const EFR_EV = {
+    connect: ['ok', (e) => (e.ip || 'A client') + ' connected'],
+    handover: ['info', (e) => (e.ip || 'A client') + ' took over (the client before was closed)'],
+    leave: ['plain', (e) => (e.ip || 'The client') + ' left · ' + efrBytesSmall(e.to_client || 0) + ' to it, ' + efrBytesSmall(e.to_radio || 0) + ' to the radio'],
+    refused: ['warn', (e) => (e.ip || 'Someone') + ' refused: ' + String(e.why || '').replace(/^refused: /, '')],
+    reset: ['info', () => 'The radio restarted (what waited for the client was dropped)'],
+    xoff_timeout: ['warn', () => 'The NCP\'s XOFF did not end within a second: sending went on'],
+    overflow: ['crit', (e) => 'The client did not read in time' + (e.bytes ? ': ' + efrBytesSmall(e.bytes) + ' dropped' : ': bytes dropped')],
+  };
+  function efrPatchBridgeLook(ui, b, rcp) {
+    const pm = b.per_min || {}, fr = b.frames || {}, log = b.log || [];
+    const sig = JSON.stringify([pm, fr, log, rcp, Math.floor((b.now || 0) / 30)]);
+    if (ui.lkSig === sig) return;
+    ui.lkSig = sig;
+    const tc = pm.to_client || [], tr = pm.to_radio || [];
+    const sc = tc.reduce((x, y) => x + y, 0), sr = tr.reduce((x, y) => x + y, 0);
+    setText(ui.lkSum, b.per_min ? 'The last hour: ' + efrBytesSmall(sc) + ' to the client, ' + efrBytesSmall(sr) + ' to the radio' : '');
+    const peak = Math.max(0, ...tc, ...tr);
+    setText(ui.lkPeak, peak ? 'busiest minute ' + efrBytesSmall(peak) : '');
+    showEl(ui.lkTicks, !!b.per_min);
+    clear(ui.lkChart);
+    clear(ui.lkLegend);
+    if (!b.per_min) {
+      add(ui.lkChart, h('div.help', 'This firmware does not count the bridge\'s traffic yet (1.3.6 does).'));
+    } else {
+      ui.lkChart.appendChild(efrTrafficChart(tc, tr));
+      if (!(sc + sr)) add(ui.lkChart, h('div.efr-traffic-empty', h('span', icon('wave'), b.client ? 'Connected, but quiet so far' : 'Quiet: nothing went over the bridge in the last hour')));
+      add(ui.lkLegend, [h('span', h('i.up'), 'from the radio to the client'), h('span', h('i.down'), 'from the client to the radio'),
+        sc + sr ? h('span.dim', 'per minute, bars on a square-root scale') : null]);
+    }
+    // the frames: for the coordinator (ASH) by kind, so the link's health reads at a glance; for the RCP (Spinel/HDLC) the count
+    clear(ui.lkFrames);
+    clear(ui.lkHealth);
+    const fromR = fr.from_radio || {}, toR = fr.to_radio || {}, ash = fr.kind === 'ash';
+    const tile = (label, v, tone, sub) => h('div.efr-ftile' + (tone ? '.' + tone : ''), h('div.v', String(v || 0)), h('div.l', label), sub ? h('div.s', sub) : null);
+    if (!b.frames) {
+      add(ui.lkFrames, h('div.help', 'Not counted by this firmware.'));
+    } else if (ash) {
+      const naks = (fromR.nak || 0) + (toR.nak || 0), errs = (fromR.error || 0) + (toR.error || 0);
+      const data = (fromR.data || 0) + (toR.data || 0), rst = (toR.rst || 0), cancelled = (fromR.cancelled || 0) + (toR.cancelled || 0);
+      const share = data ? (100 * naks / data) : 0;
+      add(ui.lkHealth, errs ? banner('warn', 'alert', h('b', 'The NCP reported ' + errs + ' ASH error' + (errs === 1 ? '' : 's') + '. '), 'It resets the link after one; its client (Zigbee2MQTT, ZHA) starts again by itself. Many in a row point to the UART: the baud rate or the cable.')
+        : share > 2 ? banner('warn', 'alert', h('b', share.toFixed(1) + ' % of the data frames were refused (NAK). '), 'Some loss on the UART: frames are sent again, but a busy network feels slower.')
+        : data ? banner('ok', 'check', h('b', 'The link is clean. '), naks ? naks + ' NAK in ' + data + ' data frames.' : 'No NAK or error in ' + data + ' data frames.') : null);
+      add(ui.lkFrames, [
+        tile('Data from the radio', fromR.data, '', (fromR.frames || 0) + ' frames in all'),
+        tile('Data to the radio', toR.data, '', (toR.frames || 0) + ' frames in all'),
+        tile('ACK', (fromR.ack || 0) + (toR.ack || 0), '', (fromR.ack || 0) + ' from · ' + (toR.ack || 0) + ' to'),
+        tile('NAK', naks, naks ? 'warn' : '', (fromR.nak || 0) + ' from · ' + (toR.nak || 0) + ' to'),
+        tile('Resets', rst, rst > 3 ? 'warn' : '', 'RST ' + rst + ' · RSTACK ' + (fromR.rstack || 0)),
+        tile('Errors', errs, errs ? 'crit' : '', cancelled ? cancelled + (cancelled === 1 ? ' frame' : ' frames') + ' cancelled' : 'none cancelled'),
+      ]);
+    } else {
+      add(ui.lkFrames, [
+        tile('Frames from the radio', fromR.frames, '', 'Spinel over HDLC'),
+        tile('Frames to the radio', toR.frames, '', 'from otbr-agent'),
+        tile('Cancelled', (fromR.cancelled || 0) + (toR.cancelled || 0), (fromR.cancelled || 0) + (toR.cancelled || 0) ? 'warn' : '', 'cut off mid-frame'),
+      ]);
+    }
+    setText(ui.lkMapHint, rcp ? 'The Thread network itself (its routers, children, the border router) is shown by the border router: otbr-agent\'s web page or Home Assistant\'s Thread integration.'
+      : 'The network\'s map is drawn by the client, which talks to the coordinator: Zigbee2MQTT\'s Network map, ZHA\'s Visualization, or ZIGMon\'s Zigbee map. The gateway only sees the bytes go by.');
+    // the log, the newest first
+    setText(ui.lkLogT, 'Log' + (log.length ? ' · the last ' + log.length : ''));
+    clear(ui.lkLog);
+    if (!b.log) add(ui.lkLog, h('div.help', 'Not kept by this firmware.'));
+    else if (!log.length) add(ui.lkLog, h('div.help', 'Nothing happened at the bridge since the radio mode started.'));
+    const now = b.now || 0;
+    for (const e of log.slice().reverse()) {
+      const [tone, text] = EFR_EV[e.what] || ['plain', () => e.what];
+      const age = now && e.at <= now ? now - e.at : null;
+      const when = e.at > 1600000000 ? fmtTime(e.at, true) : age !== null ? (age < 5 ? 'now' : dur(age) + ' ago') : '';
+      add(ui.lkLog, h('div.efr-blog-r.' + tone, h('i.dotc'), h('span.t', text(e)), h('span.w', when, age !== null && e.at > 1600000000 ? h('span.dim', ' · ' + (age < 5 ? 'now' : dur(age) + ' ago')) : null)));
+    }
   }
   // ---- (radio modes) the Zigbee router: its network, children and neighbours read from its console; Join / Leave / Identify ----
   function efrRouterCards(ctx, ui) {
@@ -4795,7 +4907,84 @@
       h('div.sub-h', 'Diagnostics'),
       h('div.help', 'Everything the EFR32 sends over the UART (115200 8N1) for 5 s, as bytes: after a reset the router image prints its prompt "> ". Nothing heard: the image does not talk on these pins or at this speed.'),
       h('div.row.efr-actions', h('label.efr-chk', ui.rRawReset, ' Reset the EFR32 first'), ui.rListen), ui.rRawT, ui.rRaw);
-    return [h('div.grid.g2.efr-top', net, tables), cons];
+    // (1.3.5) the network around it, drawn: its parent above, its neighbours on the inner ring (the link coloured by LQI),
+    // its children on the outer ring; named when ZIGMon sent the house's Zigbee names (PROTOCOL.md 21)
+    ui.rMap = h('div.efr-map');
+    ui.rMapT = h('span.right.dim.small');
+    const mapCard = h('div.card.efr-mapcard', h('h2', icon('globe'), 'Around it', ui.rMapT), ui.rMap,
+      h('div.efr-map-legend', h('span', h('i.lg.ok'), 'good link (LQI 150+)'), h('span', h('i.lg.warn'), 'fair (80-149)'),
+        h('span', h('i.lg.crit'), 'weak (under 80)'), h('span', h('i.lg.child'), 'a child (end device)')));
+    return [h('div.grid.g2.efr-top', net, tables), mapCard, cons];
+  }
+  // (1.3.5) the map of what is around the router: SVG, drawn from its tables (no address but the IEEE ones it lists)
+  function efrSvg(tag, attrs, kids) {
+    const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const k in attrs || {}) e.setAttribute(k, attrs[k]);
+    for (const c of kids || []) if (c) e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+    return e;
+  }
+  function efrLqiTone(q) { return q >= 150 ? 'ok' : q >= 80 ? 'warn' : 'crit'; }
+  function efrShortName(x) {
+    const n = x.name || x.node_id || '?';
+    return n.length > 18 ? n.slice(0, 17) + '\u2026' : n;
+  }
+  function efrRouterMap(n, c, nb, joined) {
+    const W = 760, H = 460, cx = W / 2, cy = H / 2 + 26;
+    const svg = efrSvg('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'efr-map-svg', role: 'img', 'aria-label': 'The router and what is around it' });
+    const links = efrSvg('g', { class: 'links' }), nodes = efrSvg('g', { class: 'nodes' });
+    svg.appendChild(links);
+    svg.appendChild(nodes);
+    const node = (x, y, r, cls, label, sub, tip) => {
+      const g = efrSvg('g', { class: 'node ' + cls, transform: 'translate(' + x.toFixed(1) + ',' + y.toFixed(1) + ')' });
+      g.appendChild(efrSvg('title', {}, [tip]));
+      g.appendChild(efrSvg('circle', { r: r + 5, class: 'halo' }));
+      g.appendChild(efrSvg('circle', { r: r }));
+      const below = y >= cy - 4;
+      g.appendChild(efrSvg('text', { y: below ? r + 15 : -r - 9, 'text-anchor': 'middle', class: 'lbl' }, [label]));
+      if (sub) g.appendChild(efrSvg('text', { y: below ? r + 28 : -r - 22, 'text-anchor': 'middle', class: 'sub' }, [sub]));
+      nodes.appendChild(g);
+    };
+    const link = (x1, y1, x2, y2, cls, w) => links.appendChild(efrSvg('line', { x1: x1.toFixed(1), y1: y1.toFixed(1), x2: x2.toFixed(1), y2: y2.toFixed(1), class: cls, 'stroke-width': w || 2 }));
+    // the parent: the coordinator (0x0000) or a router, above - its line in the tone of its LQI when it is a neighbour too
+    const all = ((nb && nb.list) || []).slice(0, 26);
+    const par = joined && n && n.parent_id ? all.find((x) => x.node_id === n.parent_id) : null;
+    if (joined && n && n.parent_id) {
+      const px = cx, py = 50, coord = n.parent_id === '0x0000';
+      link(cx, cy, px, py, 'parent' + (par ? ' nb ' + efrLqiTone(par.lqi || 0) : ''), 3);
+      node(px, py, 16, coord ? 'coord' : 'router', coord ? 'Coordinator' : (par && par.name) || 'Parent ' + n.parent_id,
+        'RSSI ' + n.parent_rssi + ' dBm' + (par ? ' · LQI ' + par.lqi : ''),
+        (coord ? 'The coordinator' : 'Its parent ' + n.parent_id) + ' - RSSI ' + n.parent_rssi + ' dBm' + (par ? ', LQI ' + par.lqi : ''));
+    }
+    // the neighbours (routers it hears) on the inner ring, the children on the outer one - all round it but the top,
+    // where its parent is
+    const ns = all.filter((x) => x !== par);
+    const R1 = 128, R2 = 176;
+    // (one alone sits aslant below, its line clear of the router's own label)
+    const around = (i, k, off) => -Math.PI / 2 + 0.55 + (2 * Math.PI - 1.1) * (k === 1 ? (off ? 0.62 : 0.38) : (i + (off || 0)) / Math.max(1, k - (off ? 0 : 1)));
+    ns.forEach((x, i) => {
+      const ang = around(i, ns.length);
+      const x2 = cx + R1 * 1.35 * Math.cos(ang), y2 = cy + R1 * Math.sin(ang) * 0.9;
+      const tone = efrLqiTone(x.lqi || 0);
+      link(cx, cy, x2, y2, 'nb ' + tone, 1 + Math.min(3, (x.lqi || 0) / 80));
+      node(x2, y2, 10, 'router ' + tone, efrShortName(x), 'LQI ' + x.lqi, (x.name ? x.name + ' · ' : '') + x.node_id + ' · ' + x.eui64 + ' · LQI ' + x.lqi
+        + (x.in_cost !== undefined ? ' · cost in ' + x.in_cost + ' / out ' + x.out_cost : '') + (x.age !== undefined ? ' · age ' + x.age : ''));
+    });
+    // the children (end devices whose parent it is) on the outer ring, dashed
+    const cs = ((c && c.list) || []).slice(0, 64);
+    cs.forEach((x, i) => {
+      const ang = around(i, cs.length, 0.5);
+      const x2 = cx + R2 * Math.cos(ang) * 1.75, y2 = cy + R2 * Math.sin(ang) * 0.92;
+      link(cx, cy, x2, y2, 'child', 1.4);
+      node(x2, y2, 7, 'child' + (x.type === 'Sleepy' ? ' sleepy' : ''), cs.length > 14 ? '' : efrShortName(x), '',
+        (x.name ? x.name + ' · ' : '') + x.node_id + ' · ' + x.eui64 + ' · ' + (x.type === 'Sleepy' ? 'sleepy end device' : 'end device'));
+    });
+    node(cx, cy, 22, 'me' + (joined ? '' : ' alone'), 'This router', n && n.node_id ? n.node_id : joined ? '' : 'not joined',
+      'This gateway\'s EFR32 as a Zigbee router' + (n && n.eui64 ? ' · ' + n.eui64 : ''));
+    if (!joined) svg.appendChild(efrSvg('text', { x: cx, y: cy - 52, 'text-anchor': 'middle', class: 'empty' },
+      ['In no network yet - Join a network, then permit joining in Zigbee2MQTT / ZHA']));
+    else if (!ns.length && !cs.length) svg.appendChild(efrSvg('text', { x: cx, y: cy + 74, 'text-anchor': 'middle', class: 'empty' },
+      ['No neighbours or children heard yet - it fills in as the network talks through it']));
+    return svg;
   }
   const RT_STATE = { joined: ['ok', 'Joined'], joined_no_parent: ['warn', 'Joined, no parent'], joining: ['info', 'Joining'], no_network: ['warn', 'Not joined'],
     leaving: ['info', 'Leaving'], unknown: ['plain', 'Unknown'] };
@@ -4836,6 +5025,16 @@
     ui.rRestart.disabled = !md || !md.module_on || !!md.switch;
     ui.rJoin.className = joined ? '' : 'primary';
     showEl(ui.rLeave, !!joined);
+    // (1.3.5) the map: drawn again when what it shows changed
+    const msig = JSON.stringify([joined, n && n.parent_id, n && n.parent_rssi, n && n.node_id, c, nb]);
+    if (ui.rMapSig !== msig) {
+      ui.rMapSig = msig;
+      clear(ui.rMap);
+      ui.rMap.appendChild(efrRouterMap(n, c, nb, joined));
+      const named = [...((c && c.list) || []), ...((nb && nb.list) || [])].filter((x) => x.name).length;
+      const all = ((c && c.list) || []).length + ((nb && nb.list) || []).length;
+      setText(ui.rMapT, all ? named + ' of ' + all + ' named by ZIGMon' : '');
+    }
     // the tables: rebuilt when they change
     const tsig = JSON.stringify([c, nb, rt.counters, rt.events]);
     if (ui.rTabSig !== tsig) {

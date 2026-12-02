@@ -14,6 +14,7 @@
 #include "core_board_hw.h"
 #include "core_datafs.h"
 #include "core_efr32bridge.h"
+#include "core_zbnames.h"
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_sys.h"
@@ -1780,6 +1781,8 @@ void routerJson(JsonObject o) {
       snprintf(h, sizeof h, "0x%04X", r->child[k].id);
       e["node_id"] = h;
       e["type"] = r->child[k].type;
+      char nm[zbnames::NAME_LEN];
+      if (zbnames::nameOf(r->child[k].eui, nm, sizeof nm)) e["name"] = nm;   // (1.3.5) ZIGMon's name for it
     }
   }
   if (here && r->nNeigh >= 0) {
@@ -1793,6 +1796,8 @@ void routerJson(JsonObject o) {
       snprintf(h, sizeof h, "0x%04X", r->neigh[k].id);
       e["node_id"] = h;
       e["eui64"] = r->neigh[k].eui;
+      char nm[zbnames::NAME_LEN];
+      if (zbnames::nameOf(r->neigh[k].eui, nm, sizeof nm)) e["name"] = nm;   // (1.3.5) ZIGMon's name for it
       e["lqi"] = r->neigh[k].lqi;
       e["in_cost"] = r->neigh[k].inCost;
       e["out_cost"] = r->neigh[k].outCost;

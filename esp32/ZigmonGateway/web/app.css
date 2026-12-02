@@ -1176,6 +1176,34 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
 .ws-own[hidden] { display: none; }
 /* (1.3.5) Fill in from UniFi / Follow UniFi by itself / Ask ZIGMon now, and a field just filled */
 .ws-owntools { gap: 8px; flex-wrap: wrap; margin: -4px 0 14px; }
+/* (1.3.5) the router's map: its parent, its neighbours by LQI, its children */
+.efr-map { border-radius: 12px; border: 1px solid var(--line); background: radial-gradient(ellipse at center, rgba(88,166,255,.06), transparent 65%), var(--panel2); overflow: hidden; }
+.efr-map-svg { display: block; width: 100%; height: auto; max-height: 460px; }
+.efr-map-svg line { stroke-linecap: round; }
+.efr-map-svg line.parent { stroke: #F2C94C; stroke-opacity: .8; }
+.efr-map-svg line.nb.ok { stroke: var(--ok); stroke-opacity: .7; }
+.efr-map-svg line.nb.warn { stroke: var(--warn); stroke-opacity: .75; }
+.efr-map-svg line.nb.crit { stroke: var(--crit); stroke-opacity: .75; stroke-dasharray: 4 4; }
+.efr-map-svg line.child { stroke: var(--dim); stroke-opacity: .45; stroke-dasharray: 2 4; }
+.efr-map-svg .node circle { fill: var(--panel2); stroke: var(--dim); stroke-width: 2; }
+.efr-map-svg .node circle.halo { fill: none; stroke: none; }
+.efr-map-svg .node:hover circle.halo { stroke: rgba(255,255,255,.18); stroke-width: 6; }
+.efr-map-svg .node.me circle:not(.halo) { fill: rgba(88,166,255,.18); stroke: var(--info); stroke-width: 3; }
+.efr-map-svg .node.me.alone circle:not(.halo) { stroke-dasharray: 5 4; }
+.efr-map-svg .node.coord circle:not(.halo) { fill: rgba(242,201,76,.18); stroke: #F2C94C; }
+.efr-map-svg .node.router.ok circle:not(.halo) { stroke: var(--ok); fill: rgba(63,185,80,.14); }
+.efr-map-svg .node.router.warn circle:not(.halo) { stroke: var(--warn); fill: rgba(210,153,34,.14); }
+.efr-map-svg .node.router.crit circle:not(.halo) { stroke: var(--crit); fill: rgba(248,81,73,.14); }
+.efr-map-svg .node.child circle:not(.halo) { stroke: var(--dim); fill: var(--panel2); }
+.efr-map-svg .node.child.sleepy circle:not(.halo) { stroke-dasharray: 2 2; }
+.efr-map-svg text { fill: var(--text, #E6E9EF); font-size: 12px; font-weight: 600; paint-order: stroke; stroke: var(--panel2); stroke-width: 4px; stroke-linejoin: round; }
+.efr-map-svg text.sub { fill: var(--dim); font-size: 10.5px; font-weight: 500; }
+.efr-map-svg text.empty { fill: var(--dim); font-size: 13px; font-weight: 500; }
+.efr-map-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; font-size: 12px; color: var(--dim); }
+.efr-map-legend span { display: inline-flex; align-items: center; gap: 7px; }
+.efr-map-legend i.lg { width: 18px; height: 3px; border-radius: 2px; display: inline-block; }
+.efr-map-legend i.lg.ok { background: var(--ok); } .efr-map-legend i.lg.warn { background: var(--warn); }
+.efr-map-legend i.lg.crit { background: var(--crit); } .efr-map-legend i.lg.child { background: repeating-linear-gradient(90deg, var(--dim) 0 3px, transparent 3px 6px); }
 .ws-filled { animation: ws-filled 2.4s ease-out; }
 @keyframes ws-filled { 0% { box-shadow: 0 0 0 2px var(--ok); border-color: var(--ok); } 100% { box-shadow: 0 0 0 0 transparent; } }
 .ws-own > svg { width: 18px; height: 18px; flex: none; color: var(--ok); margin-top: 2px; }
@@ -1302,3 +1330,48 @@ input.con-in:focus { box-shadow: none; border: 0; }
   .con-line button.con-run span { display: none; }
   .con-help { padding: 10px 12px 14px; }
 }
+/* (1.3.6) what went over the coordinator's / RCP's bridge: bytes per minute both ways, the frames, its log */
+.efr-traffic { border-radius: 12px; border: 1px solid var(--line); background: linear-gradient(180deg, rgba(88,166,255,.05), transparent 48%, transparent 52%, rgba(163,113,247,.05)), var(--panel2); overflow: hidden; }
+.efr-traffic .help { padding: 18px; }
+.efr-traffic { position: relative; }
+.efr-traffic-svg { display: block; width: 100%; height: 190px; }
+.efr-traffic-svg line { vector-effect: non-scaling-stroke; }
+.efr-traffic-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--dim); font-size: 13.5px; text-align: center; padding: 0 16px; }
+.efr-traffic-empty span { display: inline-flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--line); }
+.efr-traffic-empty svg { width: 20px; height: 20px; flex: none; }
+@container (max-width: 520px) { .efr-traffic-svg { height: 150px; } }
+.efr-traffic-svg line.grid { stroke: var(--line); stroke-dasharray: 2 5; }
+.efr-traffic-svg line.axis { stroke: rgba(139,148,163,.45); }
+.efr-traffic-svg rect.hit { fill: transparent; }
+.efr-traffic-svg rect.up { fill: var(--info); opacity: .85; }
+.efr-traffic-svg rect.down { fill: #A371F7; opacity: .85; }
+.efr-traffic-svg .min:hover rect.hit { fill: rgba(255,255,255,.05); }
+.efr-traffic-svg .min:hover rect.up, .efr-traffic-svg .min:hover rect.down { opacity: 1; }
+.efr-look-sum { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 14px; margin: -6px 0 12px; font-size: 13px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.efr-traffic-peak { font-weight: 600; }
+.efr-traffic-ticks { display: flex; justify-content: space-between; margin: 5px 4px 0; font-size: 11.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.efr-traffic-ticks[hidden] { display: none; }
+.efr-traffic-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 2px 0; font-size: 12.5px; color: var(--dim); }
+.efr-traffic-legend span { display: inline-flex; align-items: center; gap: 7px; }
+.efr-traffic-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.efr-traffic-legend i.up { background: var(--info); } .efr-traffic-legend i.down { background: #A371F7; }
+.efr-traffic-legend .dim { margin-left: auto; }
+.efr-frames { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.efr-ftile { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--panel2); min-width: 0; }
+.efr-ftile .v { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -.3px; }
+.efr-ftile .l { font-size: 13px; font-weight: 600; margin-top: 2px; }
+.efr-ftile .s { font-size: 12px; color: var(--dim); margin-top: 2px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.efr-ftile.warn { border-color: rgba(210,153,34,.45); background: rgba(210,153,34,.07); } .efr-ftile.warn .v { color: var(--warn); }
+.efr-ftile.crit { border-color: rgba(248,81,73,.45); background: rgba(248,81,73,.07); } .efr-ftile.crit .v { color: var(--crit); }
+.efr-look .banner { margin: 0 0 10px; }
+.efr-look-hint { margin-top: 12px; }
+.efr-blog { display: grid; gap: 2px; max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; padding: 6px; background: var(--panel2); }
+.efr-blog > .help { padding: 10px; }
+.efr-blog-r { display: flex; align-items: baseline; gap: 10px; padding: 7px 8px; border-radius: 8px; font-size: 13px; min-width: 0; }
+.efr-blog-r:hover { background: rgba(255,255,255,.03); }
+.efr-blog-r .dotc { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; align-self: center; background: var(--dim); }
+.efr-blog-r.ok .dotc { background: var(--ok); } .efr-blog-r.info .dotc { background: var(--info); }
+.efr-blog-r.warn .dotc { background: var(--warn); } .efr-blog-r.crit .dotc { background: var(--crit); }
+.efr-blog-r .t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.efr-blog-r .w { flex: none; color: var(--text); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+@container (max-width: 520px) { .efr-blog-r { flex-wrap: wrap; } .efr-blog-r .w { width: 100%; padding-left: 18px; } .efr-traffic-legend .dim { margin-left: 0; } }

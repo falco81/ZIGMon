@@ -158,6 +158,30 @@ class RadioMode:
                 'efr32-router-assumed': 'the Zigbee router assumed running: its console did not answer',
                 'efr32-switching': 'installing over XMODEM (Gecko bootloader 2.05.03)'}.get(self.state, '')
 
+    def look(self, cur, client):
+        """(1.3.6) the bridge's look: bytes per minute for the hour, frames each way, its log (made-up addresses)"""
+        import math
+        now = int(time.time())
+        busy = client is not None
+        tc = [int(max(0, 1400 + 900 * math.sin(i / 4.0) + (6000 if i in (12, 13, 41) else 0))) if busy and i >= 4 else 0 for i in range(60)]
+        tr = [int(v * 0.45) for v in tc]
+        ash = cur != 'thread_rcp'
+        if ash:
+            frames = {'kind': 'ash',
+                      'from_radio': {'frames': 18422, 'cancelled': 0, 'data': 9130, 'ack': 9180, 'nak': 3, 'rst': 0, 'rstack': 3, 'error': 0, 'other': 109},
+                      'to_radio': {'frames': 18390, 'cancelled': 1, 'data': 9174, 'ack': 9128, 'nak': 0, 'rst': 3, 'rstack': 0, 'error': 0, 'other': 85}}
+        else:
+            frames = {'kind': 'hdlc', 'from_radio': {'frames': 0, 'cancelled': 0}, 'to_radio': {'frames': 0, 'cancelled': 0}}
+        log = [{'at': now - 7300, 'what': 'refused', 'ip': '198.51.100.7', 'why': 'refused: not on the allow-list'},
+               {'at': now - 7260, 'what': 'connect', 'ip': '192.0.2.10'},
+               {'at': now - 7230, 'what': 'reset'}]
+        if busy:
+            log += [{'at': now - 7210, 'what': 'leave', 'ip': '192.0.2.10', 'to_client': 18211, 'to_radio': 9025},
+                    {'at': now - 7200, 'what': 'connect', 'ip': '192.0.2.10'},
+                    {'at': now - 3200, 'what': 'handover', 'ip': '192.0.2.10'},
+                    {'at': now - 900, 'what': 'refused', 'ip': '198.51.100.7', 'why': 'refused: not on the allow-list'}]
+        return {'frames': frames, 'per_min': {'to_client': tc, 'to_radio': tr}, 'log': log, 'now': now}
+
     def settings(self):
         return {'bridge_allow': self.allow, 'bridge_eth_only': self.eth_only, 'bridge_port': self.port, 'thread_port': self.tport}
 
@@ -226,7 +250,8 @@ class RadioMode:
                                      'refused': 2 if bridged else 0, 'disconnects': 2 if client else 0, 'xoffs': 14 if client else 0, 'xoff_timeouts': 0,
                                      **({'to_client_ago_ms': 400, 'to_radio_ago_ms': 900} if client else {})},
                            'ring': {'used': 0, 'size': 65536, 'peak': 2104 if client else 0},
-                           'last_refused': {'ip': '198.51.100.7', 'why': 'refused: not on the allow-list'} if bridged else None},
+                           'last_refused': {'ip': '198.51.100.7', 'why': 'refused: not on the allow-list'} if bridged else None,
+                           **(self.look(cur, client) if bridged else {})},
                 'upload': {'size': 0, 'got': 0}, 'confirm_word': 'REPLACE',
                 # (1.3.2) ZIGMon radio's UART pins as last found, the image's (its manifest), what does not fit: the 26U's wiring
                 # made up as the report's hypothesis has it (TX and RX swapped against the SLZB-06Mg26's manifests)

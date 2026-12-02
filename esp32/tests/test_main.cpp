@@ -26,6 +26,7 @@
 #include "../ZigmonGateway/yeelock_codes.h"
 #include "../ZigmonGateway/yeelock_fast.h"
 #include "../ZigmonGateway/yeelock_proto.h"
+#include "../ZigmonGateway/core_zbnames_eui.h"
 
 using namespace gw;
 
@@ -232,6 +233,17 @@ static void testYeelock() {
   CHECK(yeelock::isValidSn("TEST0001"));
   CHECK(!yeelock::isValidSn("EL_TEST"));
   CHECK(!yeelock::isValidSn("abc"));
+  // (1.3.5, PROTOCOL.md 21) an EUI64 in any of its forms, one way
+  {
+    char k[17];
+    CHECK(zbnames::normEui("0x00158d0001a2b3c4", k) && strcmp(k, "00158D0001A2B3C4") == 0);
+    CHECK(zbnames::normEui("00:15:8D:00:01:A2:B3:C4", k) && strcmp(k, "00158D0001A2B3C4") == 0);
+    CHECK(zbnames::normEui("403802FFFEE21A7A", k) && strcmp(k, "403802FFFEE21A7A") == 0);
+    CHECK(!zbnames::normEui("0x00158d0001a2b3", k));
+    CHECK(!zbnames::normEui("0x00158d0001a2b3c4ff", k));
+    CHECK(!zbnames::normEui("0x00158d0001a2b3zz", k));
+    CHECK(!zbnames::normEui(nullptr, k));
+  }
   // (1.3.5) a lock not reached keeps the address it is known at; reached, the one it was reached at
   CHECK(strcmp(yeelock::keptAddr(false, "", "aa:bb:cc:dd:ee:ff"), "aa:bb:cc:dd:ee:ff") == 0);
   CHECK(strcmp(yeelock::keptAddr(true, "11:22:33:44:55:66", "aa:bb:cc:dd:ee:ff"), "11:22:33:44:55:66") == 0);

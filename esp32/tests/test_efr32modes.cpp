@@ -1101,6 +1101,56 @@ static void testLineWatch() {
   CHECK(efr::pinsHint(0xFF, 0xFF, 0x06, 0x05, out, sizeof out) == 0);                      // ZIGMon radio's not known
 }
 
+// (1.3.6) what the bridge says of the traffic without changing a byte: ASH and HDLC frames counted, its log, the minutes
+static void testBridgeLook() {
+  printf("the bridge's look: ASH frames by kind, HDLC frames, its log, bytes per minute\n");
+  {
+    efr::FrameScan f;
+    f.begin(true);
+    // RSTACK, DATA (with a stuffed 0x7E inside), ACK, NAK, ERROR, a cancelled frame, XON/XOFF and flags alone between
+    const uint8_t w[] = {0xC1, 0x02, 0x0B, 0x0A, 0x7E, 0x7E, 0x25, 0x7D, 0x5E, 0x42, 0x7E, 0x81, 0x60, 0x59, 0x7E,
+                         0x11, 0xA1, 0x13, 0x85, 0x7E, 0xC2, 0x02, 0x51, 0x7E, 0x12, 0x34, 0x1A, 0x7E, 0xC0, 0x38, 0x7E};
+    f.feed(w, sizeof w);
+    const efr::FrameTally& t = f.tally();
+    CHECK(t.frames == 6 && t.rstack == 1 && t.data == 1 && t.ack == 1 && t.nak == 1 && t.error == 1 && t.rst == 1 && t.cancelled == 1);
+    efr::FrameScan g;
+    g.begin(false);                       // Spinel/HDLC: frames only, 0x11/0x13 are data
+    const uint8_t sp[] = {0x80, 0x02, 0x13, 0x7E, 0x81, 0x06, 0x11, 0x7E};
+    g.feed(sp, sizeof sp);
+    CHECK(g.tally().frames == 2 && g.tally().data == 0);
+  }
+  {
+    std::vector<uint8_t> ring(4096);
+    efr::Bridge br;
+    br.begin(ring.data(), ring.size(), true);
+    FakeIo io;
+    const uint32_t T = 1796220000;        // a minute's start + 0
+    br.now(T);
+    br.refused(0xC0A80109u, efr::ADMIT_REFUSE_LIST);
+    br.attach(0xC0A80114u, T, false);
+    const uint8_t fr[] = {0xC1, 0x02, 0x0B, 0x0A, 0x7E};
+    io.fromRadio.assign(fr, fr + sizeof fr);
+    io.fromClient = {0x1A, 0xC0, 0x38, 0xBC, 0x7E};
+    for (int i = 0; i < 10; i++) CHECK(br.step(io, 1000 + i));
+    CHECK(br.framesFromRadio().rstack == 1 && br.framesToRadio().rst == 1);
+    br.now(T + 125);                      // two minutes on
+    io.fromRadio.insert(io.fromRadio.end(), 100, 0x42);
+    for (int i = 0; i < 10; i++) CHECK(br.step(io, 2000 + i));
+    CHECK(br.minuteAgo(0).toClient == 100 && br.minuteAgo(1).toClient == 0 && br.minuteAgo(2).toClient == 5 && br.minuteAgo(2).toRadio == 5);
+    CHECK(br.minuteAgo(60).toClient == 0);
+    br.flush();
+    io.gone = true;
+    CHECK(!br.step(io, 3000));
+    CHECK(br.logCount() == 4);
+    CHECK(br.logAt(0).kind == efr::EV_REFUSED && br.logAt(0).ip == 0xC0A80109u && br.logAt(0).a == efr::ADMIT_REFUSE_LIST);
+    CHECK(br.logAt(1).kind == efr::EV_CONNECT && br.logAt(2).kind == efr::EV_RESET);
+    CHECK(br.logAt(3).kind == efr::EV_LEAVE && br.logAt(3).a == 105 && br.logAt(3).b == 5 && br.logAt(3).atS == T + 125);
+    CHECK(!strcmp(efr::bridgeEventName(efr::EV_LEAVE), "leave"));
+    for (int i = 0; i < 40; i++) br.refused(1, efr::ADMIT_REFUSE_LIST);
+    CHECK(br.logCount() == efr::Bridge::LOG_N && br.logAt(efr::Bridge::LOG_N - 1).kind == efr::EV_REFUSED);
+  }
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && !strcmp(argv[1], "--classify")) return classify();
   testModes();
@@ -1115,6 +1165,7 @@ int main(int argc, char** argv) {
   testUartLayout();
   testRingAllow();
   testPump();
+  testBridgeLook();
   testRouterConsole();
   printf("\nEFR32 radio modes: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;

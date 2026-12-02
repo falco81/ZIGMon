@@ -1694,7 +1694,7 @@ own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready)
    `info`, `plugin stack-diagnostics child-table`, `plugin stack-diagnostics neighbor-table`, `plugin counters simple-print`
    (a refresh: asked by the page every 45 s, at most every 15 s), `plugin network-steering start 0` (join),
    `network leave`, `write 1 0x0003 0x0000 1 0x21 {0A00}` (Identify 10 s: the image blinks its LED). Web calls:
-   - `GET router` → `{"running","console","busy","network":{"state":"joined"|"joined_no_parent"|"joining"|"no_network"|"leaving"|"unknown","eui64","node_id"?,"pan_id"?,"ext_pan_id"?,"channel"?,"parent_id"?,"parent_rssi"?,"tx_power"?,"stack"?,"node_type"?,"manufacturer"?}|null,"children":{"used","size","list":[{"eui64","node_id","type"}]}?,"neighbors":{"used","size","list":[{"node_id","eui64","lqi","in_cost","out_cost","age"}]}?,"counters":[{"name","value"}]?,"refreshed_at"?,"refreshed_ago"?,"last_action":{"action","ok","msg","at"}?,"console_last":{"line","answer","at"}?,"events":["what the image printed of its own"],"confirm_leave":"LEAVE"}`
+   - `GET router` → `{"running","console","busy","network":{"state":"joined"|"joined_no_parent"|"joining"|"no_network"|"leaving"|"unknown","eui64","node_id"?,"pan_id"?,"ext_pan_id"?,"channel"?,"parent_id"?,"parent_rssi"?,"tx_power"?,"stack"?,"node_type"?,"manufacturer"?}|null,"children":{"used","size","list":[{"eui64","node_id","type","name"?}]}?,"neighbors":{"used","size","list":[{"node_id","eui64","lqi","in_cost","out_cost","age","name"?}]}?,"counters":[{"name","value"}]?,"refreshed_at"?,"refreshed_ago"?,"last_action":{"action","ok","msg","at"}?,"console_last":{"line","answer","at"}?,"events":["what the image printed of its own"],"confirm_leave":"LEAVE"}`
    - `POST router_refresh`, `router_join`, `router_identify` `{}`; `router_leave {"confirm":"LEAVE"}`;
      `router_console {"line"}` (1-120 printable ASCII characters; its answer only in `console_last`, never in the log -
      it may hold keys) → 202 and the object above; 400 (no LEAVE, a bad line), 409 (not the router, its console silent, a
@@ -1711,7 +1711,7 @@ own BLE scan takes over; the Light remotes' EFR32 link says why it is not ready)
 
 | Method, path | Body / answer |
 |---|---|
-| `GET /zigmon/v1/radio-mode` | `{"available","module_on","mode","label","state","mode_state":"running"\|"assumed"\|"needs_image"\|"bootloader"\|"no_answer"\|"starting"\|"off","firmware","firmware_label","detail","note","radio_resets","zigmon_features","switch":{"to","from","phase","progress"}\|null,"last":{"ok","msg","at","restored"},"github":{"enabled","state","known","images":[pins],"error"?},"modes":[{"id","label","product","third_party","bridge","port"?,"baud"?,"flow"?,"image":"builtin"\|"pinned"\|"upload","warning"}],"bridge":{"listening","running","mode","port","port_zigbee","port_thread","allow","allow_count","eth_only","client":{"ip","since"}\|null,"stats":{"to_client","to_radio","overflow","no_client","flushed","accepted","handovers","refused","disconnects","xoffs","xoff_timeouts"},"ring":{"used","size","peak"},"last_refused":{"ip","why"}\|null,"error"?},"upload":{...},"confirm_word":"REPLACE"}` |
+| `GET /zigmon/v1/radio-mode` | `{"available","module_on","mode","label","state","mode_state":"running"\|"assumed"\|"needs_image"\|"bootloader"\|"no_answer"\|"starting"\|"off","firmware","firmware_label","detail","note","radio_resets","zigmon_features","switch":{"to","from","phase","progress"}\|null,"last":{"ok","msg","at","restored"},"github":{"enabled","state","known","images":[pins],"error"?},"modes":[{"id","label","product","third_party","bridge","port"?,"baud"?,"flow"?,"image":"builtin"\|"pinned"\|"upload","warning"}],"bridge":{"listening","running","mode","port","port_zigbee","port_thread","allow","allow_count","eth_only","client":{"ip","since"}\|null,"stats":{"to_client","to_radio","overflow","no_client","flushed","accepted","handovers","refused","disconnects","xoffs","xoff_timeouts"},"ring":{"used","size","peak"},"last_refused":{"ip","why"}\|null,"error"?,"frames"?,"per_min"?,"log"?,"now"?},"upload":{...},"confirm_word":"REPLACE"}` (the last four from 1.3.6, below) |
 | `POST /zigmon/v1/radio-mode` | `{"mode","source","confirm","variant"?}` (`hello` says `"radio_mode_variants": true` for `variant`) → 202 and the object above; 400 (an unknown mode or source, no REPLACE: `{"error","warning"}`), 409 (the module off, an install running) |
 | `POST /zigmon/v1/radio-mode/reset` | `{}` → 202 |
 | `POST /zigmon/v1/radio-mode/check` | `{}` → 202 (the pinned images looked at; follow `GET`) |
@@ -1730,6 +1730,25 @@ name is the same pattern: its SHA-256 tells the two apart; its entry says the va
 product, and offers a gateway whose hello says `radio_mode_variants` a "Build" choice (`repo_variants`, and the pins'
 variants for `github`), sending `variant` with the begin or `POST /radio-mode`; an earlier 1.3.0 test build without it
 gets the standard builds only (a variant asked for it is refused before the gateway is asked).
+
+**(1.3.6) What went over the bridge.** The pump reads what it passes without changing a byte (`efr::FrameScan`): the
+frames between `0x7E` flags each way, byte stuffing undone, a `0x1A` (CANCEL) ending a frame unread; for the coordinator
+(ASH) each frame by its control byte. `GET /radio-mode`'s `bridge` adds:
+
+- `frames`: `{"kind":"ash"|"hdlc","from_radio":{...},"to_radio":{...}}` - `frames`, `cancelled`, and for ASH `data`,
+  `ack`, `nak`, `rst`, `rstack`, `error`, `other` (since the mode started);
+- `per_min`: `{"to_client":[60],"to_radio":[60]}` - bytes per minute, the oldest first, the last the current minute;
+- `log`: the last 32 events, the newest last - `{"at","what":"connect"|"handover"|"leave"|"refused"|"reset"|
+  "xoff_timeout"|"overflow","ip"?,"to_client"?,"to_radio"?,"why"?,"bytes"?}` (`leave`: what its session moved;
+  `refused`: why; `overflow`: the bytes dropped, said once a session);
+- `now`: the gateway's clock when they were copied (Unix s; the page counts "ago" from it, so a clock not yet set still
+  reads right).
+
+The pump copies them for the page at most once a second (and at once on a connect, a leave, a refusal, a reset), so the
+bridge's own path stays as it was. The page shows "What went over the bridge": the hour both ways, the frames as tiles
+(ASH: data each way, ACK, NAK, resets, errors, and the link's health - clean, NAKs over 2 % of the data, or the NCP's
+errors), the log newest first. There is no console in these modes: the radio belongs to the bridge's client, and a
+second talker would break its session.
 
 ## 15. When the gateway's address changes (ZIGMon 5.62, additive)
 
@@ -2348,3 +2367,21 @@ not send them and a firmware that does not know them change nothing; the user's 
    hold for", a way-back threshold, an hourly limit, a switched-off rule. Made again only when its inputs change (looked
    at no more than every 30 s while on); sent when its hash differs from the gateway's (hello) - no traffic of its own;
    switched off: the empty set once. ZIGMon's "a person took this light over" hold is not known on the gateway.
+
+## 21. The names of the house's Zigbee devices (ZIGMon 5.68, firmware 1.3.6, additive)
+
+The router's page (14.8) lists its children and neighbours by EUI64; ZIGMon knows them by name. A gateway whose hello
+says `"zigbee_names": 1` (and `radio_modes`) gets them:
+
+| Endpoint | Body / answer |
+|---|---|
+| `POST /zigmon/v1/zigbee-names` (signed) | `{"v":1,"devices":[{"ieee":"0x00158d0001a2b3c4","name":"Kitchen plug","type":"router"\|"coordinator"\|"end"}]}` → `{"ok":true,"kept","skipped","dropped","max":256}`; 400 bad JSON or no list, 503 no memory |
+
+- The list replaces the one before (at most 256, each name at most 39 bytes; an entry without a valid EUI64 or a name
+  is skipped). Kept in PSRAM only - never in NVS or a configuration backup - and forgotten on unpair.
+- ZIGMon sends the Zigbee devices it knows by their name (its alias first), sorted by name; again when the list
+  changed (looked at every 30 s at most), after the gateway restarted, and hourly anyway. A 404/405 (older firmware)
+  stops it for that gateway until ZIGMon restarts. Only names and EUI64s travel - no addresses, keys or readings.
+- The router's `GET router` (14.8) adds `"name"` to a child or neighbour ZIGMon named; the page's "Around it"
+  map (the router, its parent above, its neighbours by link quality, its children below) shows them by name and says
+  how many ZIGMon named.

@@ -142,11 +142,96 @@ Admit admit(const AllowList& a, bool ethOnly, bool overEth, bool running, bool h
 }
 
 // ---- the pump -------------------------------------------------------------------------------------------------------------------------
+// ---- (1.3.6) the frames, the log, the minutes ----------------------------------------------------------------------
+void FrameScan::end() {
+  if (!len_) return;
+  t_.frames++;
+  if (ash_) {
+    uint8_t c = first_;
+    if (!(c & 0x80)) t_.data++;
+    else if ((c & 0xE0) == 0x80) t_.ack++;
+    else if ((c & 0xE0) == 0xA0) t_.nak++;
+    else if (c == 0xC0) t_.rst++;
+    else if (c == 0xC1) t_.rstack++;
+    else if (c == 0xC2) t_.error++;
+    else t_.other++;
+  }
+  len_ = 0;
+  esc_ = false;
+}
+
+void FrameScan::feed(const uint8_t* p, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    uint8_t b = p[i];
+    if (b == 0x7E) { end(); continue; }                               // the flag: a frame ends
+    if (ash_ && (b == 0x11 || b == 0x13 || b == 0x18 || b == 0xFF)) continue;   // XON, XOFF, substitute, idle
+    if (ash_ && b == 0x1A) { if (len_) t_.cancelled++; len_ = 0; esc_ = false; continue; }   // cancel: dropped
+    if (b == 0x7D) { esc_ = true; continue; }
+    if (esc_) { b ^= 0x20; esc_ = false; }
+    if (!len_) first_ = b;
+    len_++;
+  }
+}
+
+const char* bridgeEventName(uint8_t kind) {
+  switch (kind) {
+    case EV_CONNECT: return "connect";
+    case EV_HANDOVER: return "handover";
+    case EV_LEAVE: return "leave";
+    case EV_REFUSED: return "refused";
+    case EV_RESET: return "radio_reset";
+    case EV_XOFF_TIMEOUT: return "xoff_timeout";
+    case EV_OVERFLOW: return "overflow";
+    default: return "other";
+  }
+}
+
+void Bridge::note(uint8_t kind, uint32_t ip, uint32_t a, uint32_t b) {
+  BridgeEvent& e = log_[logHead_];
+  e.atS = nowS_;
+  e.kind = kind;
+  e.ip = ip;
+  e.a = a;
+  e.b = b;
+  logHead_ = (logHead_ + 1) % LOG_N;
+  if (logN_ < LOG_N) logN_++;
+}
+
+void Bridge::count(uint32_t toClient, uint32_t toRadio) {
+  uint32_t m = nowS_ / 60;
+  if (m != histMin_) {
+    if (!histMin_ || m < histMin_ || m - histMin_ >= HIST_MIN) {
+      for (size_t k = 0; k < HIST_MIN; k++) hist_[k] = BridgeMinute();      // the first, a clock gone back, an hour away
+    } else {
+      for (uint32_t x = histMin_ + 1; x <= m; x++) hist_[x % HIST_MIN] = BridgeMinute();   // the minutes nothing went
+    }
+    histMin_ = m;
+  }
+  BridgeMinute& h = hist_[m % HIST_MIN];
+  h.toClient += toClient;
+  h.toRadio += toRadio;
+  sessClient_ += toClient;
+  sessRadio_ += toRadio;
+}
+
+BridgeMinute Bridge::minuteAgo(size_t ago) const {
+  uint32_t cur = nowS_ / 60;
+  if (ago >= HIST_MIN || !histMin_ || cur < histMin_ || ago > cur) return BridgeMinute();
+  uint32_t m = cur - (uint32_t)ago;                  // the minute asked
+  if (m > histMin_ || histMin_ - m >= HIST_MIN) return BridgeMinute();   // nothing went since, or older than kept
+  return hist_[m % HIST_MIN];
+}
+
 void Bridge::begin(uint8_t* ring, size_t cap, bool swFlow) {
   ring_.init(ring, cap);
   st_ = BridgeStats();
   swFlow_ = swFlow;
   xoff_ = haveClient_ = false;
+  fromRadio_.begin(swFlow);       // the software flow control is the coordinator's (ASH); the RCP speaks Spinel/HDLC
+  toRadio_.begin(swFlow);
+  logN_ = logHead_ = 0;
+  for (size_t i = 0; i < HIST_MIN; i++) hist_[i] = BridgeMinute();
+  histMin_ = 0;
 }
 
 void Bridge::attach(uint32_t ip, uint32_t nowS, bool handover, uint16_t port) {
@@ -161,10 +246,14 @@ void Bridge::attach(uint32_t ip, uint32_t nowS, bool handover, uint16_t port) {
   st_.clientPort = port;
   haveClient_ = true;
   xoff_ = false;
+  sessClient_ = sessRadio_ = 0;
+  overflowSaid_ = false;
+  note(handover ? EV_HANDOVER : EV_CONNECT, ip);
 }
 
 void Bridge::detach() {
   if (!haveClient_) return;
+  note(EV_LEAVE, st_.clientIp, sessClient_, sessRadio_);
   haveClient_ = false;
   st_.clientIp = 0;
   st_.clientPort = 0;
@@ -177,6 +266,7 @@ void Bridge::refused(uint32_t ip, Admit why) {
   st_.refused++;
   st_.lastRefusedIp = ip;
   st_.lastRefused = why;
+  note(EV_REFUSED, ip, why);
 }
 
 void Bridge::scanFlow(const uint8_t* p, size_t n, uint32_t nowMs) {
@@ -201,9 +291,13 @@ bool Bridge::step(BridgeIo& io, uint32_t nowMs) {
     size_t k = io.uartRead(buf, want);
     if (!k) break;
     scanFlow(buf, k, nowMs);
+    fromRadio_.feed(buf, k);
     if (!haveClient_) { st_.noClient += (uint32_t)k; continue; }
     size_t in = ring_.push(buf, k);
-    if (in < k) st_.overflow += (uint32_t)(k - in);
+    if (in < k) {
+      st_.overflow += (uint32_t)(k - in);
+      if (!overflowSaid_) { overflowSaid_ = true; note(EV_OVERFLOW, st_.clientIp, (uint32_t)(k - in)); }
+    }
     if (ring_.size() > st_.ringPeak) st_.ringPeak = (uint32_t)ring_.size();
   }
   if (!haveClient_) return true;
@@ -217,12 +311,14 @@ bool Bridge::step(BridgeIo& io, uint32_t nowMs) {
     if (w == 0) break;
     ring_.drop((size_t)w);
     st_.toClient += (uint32_t)w;
+    count((uint32_t)w, 0);
     st_.lastToClientMs = nowMs ? nowMs : 1;
   }
   // the client -> the EFR32, only as fast as the UART takes it and never after an XOFF
   if (xoff_ && nowMs - xoffAt_ >= XOFF_MAX_MS) {
     xoff_ = false;
     st_.xoffTimeouts++;
+    note(EV_XOFF_TIMEOUT, st_.clientIp);
   }
   for (int rounds = 0; rounds < 16 && !xoff_; rounds++) {
     size_t room = io.uartTxFree();
@@ -231,7 +327,9 @@ bool Bridge::step(BridgeIo& io, uint32_t nowMs) {
     if (k < 0) { detach(); return false; }
     if (k == 0) break;
     size_t w = io.uartWrite(buf, (size_t)k);
+    toRadio_.feed(buf, w);
     st_.toRadio += (uint32_t)w;
+    count(0, (uint32_t)w);
     if (w) st_.lastToRadioMs = nowMs ? nowMs : 1;
     if (w < (size_t)k) st_.overflow += (uint32_t)((size_t)k - w);   // cannot happen: uartTxFree said there was room
   }
