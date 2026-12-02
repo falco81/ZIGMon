@@ -836,7 +836,8 @@ void Yeelock::loop() {
 
 // Scans for EL_* advertisements; records them in found_ and caches known locks' addresses.
 // Runs on the BLE task. Returns true if `wantSn` (may be null) was seen.
-static bool bleScan(Yeelock* self, uint32_t seconds, const char* wantSn, Found* hit);
+static bool bleScan(Yeelock* self, uint32_t seconds, const char* wantSn, Found* hit, const char* knownAddr = nullptr,
+                    size_t* heard = nullptr);
 
 struct LockCopy {
   char sn[21];
@@ -847,6 +848,8 @@ struct LockCopy {
   uint8_t keyLen;
   char addr[18];
   uint8_t addrType;
+  char known[18];     // (1.3.5) the address the lock is known at (kept, never forgotten): a scan also finds it by it
+  uint8_t knownType;
   uint8_t scanS, connS;
 };
 
@@ -931,8 +934,10 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
     copyStr(lc.name, sizeof lc.name, l->name);
     memcpy(lc.key, l->key, l->keyLen);
     lc.keyLen = l->keyLen;
-    copyStr(lc.addr, sizeof lc.addr, l->addr);
-    lc.addrType = l->addrType;
+    copyStr(lc.addr, sizeof lc.addr, l->addr[0] ? l->addr : l->savedAddr);
+    lc.addrType = l->addr[0] ? l->addrType : l->savedType;
+    copyStr(lc.known, sizeof lc.known, lc.addr);
+    lc.knownType = lc.addrType;
     lc.scanS = set_.scanS;
     lc.connS = set_.connS;
     // the battery after a command only when it is older than an hour (the idle check does the rest)
@@ -980,10 +985,14 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
         setStep(lockId, job, yeelock::STEP_SCANNING);
         uint32_t ts = (uint32_t)millis();
         Found f;
-        bool hit = bleScan(this, lc.scanS, lc.sn, &f);
+        size_t heard = 0;
+        bool hit = bleScan(this, lc.scanS, lc.sn, &f, lc.known, &heard);
         tm.scanMs += (uint32_t)millis() - ts;
         if (!hit) {
-          msg = "lock not found (in range? right serial number?)";
+          // (1.3.5) how many Bluetooth devices the scan heard: none says the radio heard nothing at all, some says
+          // this lock is out of reach just now (or its serial number is wrong)
+          msg = String("lock not found (heard ") + String((unsigned)heard) + " Bluetooth device" + (heard == 1 ? "" : "s")
+                + ", not this lock: in range? right serial number?)";
           problem = P_NOT_FOUND;
           break;
         }
@@ -1163,11 +1172,11 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
       l->step = yeelock::STEP_NONE;
       copyStr(l->timing, sizeof l->timing, timing);
       l->available = reached;
-      if (reached) {
-        copyStr(l->addr, sizeof l->addr, lc.addr);
-        l->addrType = lc.addrType;
-      } else {
-        l->addr[0] = 0;
+      // (1.3.5) a lock not reached keeps the address it is known at - never forgotten (yeelock::keptAddr)
+      const char* keep = yeelock::keptAddr(reached, lc.addr, lc.known);
+      if (keep != l->addr) {
+        copyStr(l->addr, sizeof l->addr, keep);
+        l->addrType = keep == lc.addr ? lc.addrType : lc.knownType;
       }
       if (strcmp(l->addr, l->savedAddr) != 0 || (l->addr[0] && l->addrType != l->savedType)) saveAddr(*l);
       if (rssi) l->rssi = rssi;
@@ -1556,7 +1565,7 @@ bool Yeelock::cliCommand(Print& p, int argc, char** argv) {
   return false;
 }
 
-static bool bleScan(Yeelock* self, uint32_t seconds, const char* wantSn, Found* hit) {
+static bool bleScan(Yeelock* self, uint32_t seconds, const char* wantSn, Found* hit, const char* knownAddr, size_t* heard) {
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setActiveScan(true);   // the name is often only in the scan response
   scan->setInterval(45);
@@ -1565,9 +1574,24 @@ static bool bleScan(Yeelock* self, uint32_t seconds, const char* wantSn, Found* 
   bool got = false;
   Found tmp[MAX_FOUND];
   size_t nt = 0;
+  if (heard) *heard = (size_t)res.getCount();
   for (int i = 0; i < (int)res.getCount(); i++) {
     auto&& dev = res.getDevice(i);  // a copy in 1.4, a pointer in 2.x
     auto& d = nb::deref(dev);
+    // (1.3.5) the lock wanted, by its name or - its scan response lost - by the address it is known at
+    if (wantSn && !got) {
+      std::string nm0 = d.haveName() ? d.getName() : std::string();
+      std::string ad0 = d.getAddress().toString();
+      if (yeelock::scanIsLock(nm0.c_str(), ad0.c_str(), wantSn, knownAddr)) {
+        got = true;
+        if (hit) {
+          copyStr(hit->sn, sizeof hit->sn, wantSn);
+          hit->rssi = d.getRSSI();
+          copyStr(hit->addr, sizeof hit->addr, ad0.c_str());
+          hit->addrType = d.getAddress().getType();
+        }
+      }
+    }
     if (!d.haveName()) continue;
     std::string nm = d.getName();
     if (nm.size() < 4 || nm.compare(0, 3, "EL_") != 0) continue;
@@ -1578,10 +1602,7 @@ static bool bleScan(Yeelock* self, uint32_t seconds, const char* wantSn, Found* 
     f.rssi = d.getRSSI();
     copyStr(f.addr, sizeof f.addr, d.getAddress().toString().c_str());
     f.addrType = d.getAddress().getType();
-    if (wantSn && strcasecmp(f.sn, wantSn) == 0) {
-      got = true;
-      if (hit) *hit = f;
-    }
+    if (wantSn && strcasecmp(f.sn, wantSn) == 0 && hit) *hit = f;   // its name too: the fullest record
   }
   scan->clearResults();
   self->scanDone(tmp, nt);

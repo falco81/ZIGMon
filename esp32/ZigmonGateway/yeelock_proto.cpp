@@ -2,6 +2,7 @@
 #include "yeelock_proto.h"
 
 #include <string.h>
+#include <strings.h>
 
 #include "core_crypto.h"
 #include "core_util.h"
@@ -51,6 +52,17 @@ size_t parseSignKey(const char* hex, uint8_t out[KEY_MAX]) {
   if (!fromHex(clean, n, out, n / 2)) return 0;
   secureZero(clean, sizeof clean);
   return n / 2;
+}
+
+const char* keptAddr(bool reached, const char* reachedAt, const char* had) {
+  if (reached && reachedAt && reachedAt[0]) return reachedAt;
+  return had ? had : "";
+}
+
+bool scanIsLock(const char* name, const char* addr, const char* wantSn, const char* knownAddr) {
+  if (!wantSn || !wantSn[0]) return false;
+  if (name && strncmp(name, "EL_", 3) == 0 && strcasecmp(name + 3, wantSn) == 0) return true;
+  return knownAddr && knownAddr[0] && addr && addr[0] && strcasecmp(addr, knownAddr) == 0;
 }
 
 bool isValidSn(const char* sn) {

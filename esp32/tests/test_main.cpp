@@ -232,6 +232,19 @@ static void testYeelock() {
   CHECK(yeelock::isValidSn("TEST0001"));
   CHECK(!yeelock::isValidSn("EL_TEST"));
   CHECK(!yeelock::isValidSn("abc"));
+  // (1.3.5) a lock not reached keeps the address it is known at; reached, the one it was reached at
+  CHECK(strcmp(yeelock::keptAddr(false, "", "aa:bb:cc:dd:ee:ff"), "aa:bb:cc:dd:ee:ff") == 0);
+  CHECK(strcmp(yeelock::keptAddr(true, "11:22:33:44:55:66", "aa:bb:cc:dd:ee:ff"), "11:22:33:44:55:66") == 0);
+  CHECK(strcmp(yeelock::keptAddr(true, "", "aa:bb:cc:dd:ee:ff"), "aa:bb:cc:dd:ee:ff") == 0);
+  CHECK(strcmp(yeelock::keptAddr(false, "", nullptr), "") == 0);
+  // (1.3.5) found by its name, or - the scan response lost - by its known address
+  CHECK(yeelock::scanIsLock("EL_B2mUwlqT", "aa:bb:cc:dd:ee:ff", "B2mUwlqT", nullptr));
+  CHECK(yeelock::scanIsLock("EL_b2muwlqt", "", "B2mUwlqT", ""));
+  CHECK(yeelock::scanIsLock("", "AA:BB:CC:DD:EE:FF", "B2mUwlqT", "aa:bb:cc:dd:ee:ff"));
+  CHECK(!yeelock::scanIsLock("", "aa:bb:cc:dd:ee:00", "B2mUwlqT", "aa:bb:cc:dd:ee:ff"));
+  CHECK(!yeelock::scanIsLock("", "aa:bb:cc:dd:ee:ff", "B2mUwlqT", ""));
+  CHECK(!yeelock::scanIsLock("EL_OTHER123", "aa:bb:cc:dd:ee:00", "B2mUwlqT", "aa:bb:cc:dd:ee:ff"));
+  CHECK(!yeelock::scanIsLock("EL_B2mUwlqT", "aa:bb:cc:dd:ee:ff", "", "aa:bb:cc:dd:ee:ff"));
   uint8_t n9[] = {0x09, 0x01};
   CHECK(yeelock::isTimeRequest(n9, 2));
   CHECK(!yeelock::isTimeRequest(n9 + 1, 1));

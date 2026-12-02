@@ -15980,7 +15980,7 @@ class EspGateways(object):
                     wrong.append('%s\'s firmware takes no variant of a radio mode (a newer 1.3.0 does)' % name)
                 elif (self._esp_rimg_for(r, fw['mode'], fw['variant']) or {}).get('id') != fw['id']:
                     wrong.append('%s\'s firmware takes no radio mode image from ZIGMon' % name)
-                elif (rt.get('rmode_push') or {}).get('state') in ('sending', 'finishing'):
+                elif self._esp_rmode_pushing(rt):
                     raise EspRefusal('%s is switching its radio already' % name, 409)
                 to = self._esp_rmode_words(None, fw)
             elif kind == 'radio':
@@ -16753,7 +16753,7 @@ class EspGateways(object):
             if img is None:
                 raise ValueError('no such firmware in the repository')
             if any((self._esp_rt_of(r['id']).get('rmode_push') or {}).get('id') == fid and
-                   (self._esp_rt_of(r['id']).get('rmode_push') or {}).get('state') in ('sending', 'finishing') for r in self.esp_rows()):
+                   self._esp_rmode_pushing(self._esp_rt_of(r['id'])) for r in self.esp_rows()):
                 raise EspRefusal('%s %s is being sent to a gateway' % (img['product'], img['version']), 409)
             if any(not b['done'] and b.get('fw') == fid for b in self._esp_fwq()['batches']):
                 raise EspRefusal('gateways are being switched to %s %s' % (img['product'], img['version']), 409)
@@ -16914,7 +16914,7 @@ class EspGateways(object):
                     self._esp_call_quiet(row, '/radio-firmware/abort')
                     raise ValueError('a chunk at %d was refused: %s' % (off, e.words))
                 off += len(piece)
-                push['sent'] = off
+                push['sent'], push['beat'] = off, time.time()
                 if it is not None:                       # sent: the first half of its line
                     it['sent'], it['progress'] = off, off * 50 // max(1, len(data))
             push['state'] = 'finishing'
@@ -16929,7 +16929,11 @@ class EspGateways(object):
             self.store.add_event('device', 'ESP32 gateway %s: %s %s sent by ZIGMon - it switches its radio to %s (by %s)'
                                  % (name, img['product'], img['version'], ESP_RMODE_LABELS[img['mode']], by or 'the dashboard'),
                                  'warn', self.esp_device_id(row['id']))
-        except (ValueError, OSError) as e:
+        except Exception as e:                           # noqa: BLE001 - (5.67) never a send left "sending" for ever
+            if not isinstance(e, (ValueError, OSError)):
+                log('ESP32 gateway %s: sending %s: %s%s' % (name, img.get('product'), type(e).__name__, fault_where(e)), 'warn')
+                e = ValueError('ZIGMon stumbled while sending it (%s)' % type(e).__name__)
+                self._esp_call_quiet(row, '/radio-firmware/abort')
             push.update(state='failed', error=esp_words(str(e), 200), at=int(time.time()))
             self.store.add_event('device', 'ESP32 gateway %s: %s %s not sent: %s' % (name, img['product'], img['version'], esp_words(str(e), 160)),
                                  'warn', self.esp_device_id(row['id']))
@@ -16944,6 +16948,18 @@ class EspGateways(object):
         self.bump()
 
     ESP_RMODE_SWITCH_S = 420        # (14.8) a switch from the repository: written, checked, perhaps ZIGMon radio put back
+    ESP_RMODE_STALL_S = 120         # (5.67) a send that moved nothing this long has stopped: it no longer blocks a new one
+
+    def _esp_rmode_pushing(self, rt):
+        """(5.67) Is ZIGMon sending a radio mode's image to this gateway now? A send that moved nothing for
+        ESP_RMODE_STALL_S has stopped (its thread is gone), and is said so - it never blocks the next one for ever."""
+        push = rt.get('rmode_push') or {}
+        if push.get('state') not in ('sending', 'finishing'):
+            return False
+        if time.time() - float(push.get('beat') or push.get('at') or 0) <= self.ESP_RMODE_STALL_S:
+            return True
+        push.update(state='failed', error='it stopped moving - ZIGMon gave up on it')
+        return False
 
     def _esp_rmode_one(self, batch, it, row):
         """(14.8) One gateway of a switch from the repository's image (the update queue's runner, one gateway at a time):
@@ -16967,7 +16983,7 @@ class EspGateways(object):
         it['from'] = self._esp_rmode_words(st)
         if not st.get('module_on'):
             return self._esp_fw_end(batch, it, 'failed', 'its EFR32 radio module is off - switch it on first')
-        if st.get('switch') or (rt.get('rmode_push') or {}).get('state') in ('sending', 'finishing'):
+        if st.get('switch') or self._esp_rmode_pushing(rt):
             return self._esp_fw_end(batch, it, 'failed', 'it is switching its radio already')
         im = st.get('image') or {}
         if st['mode'] == img['mode'] and (im.get('variant') or '') == img['variant'] and im.get('version') == img['version'] \
@@ -17247,7 +17263,15 @@ class EspGateways(object):
                 return None
             self.store.add_event('device', 'ESP32 gateway %s asked for %s from its own page - sent' % (name, words), 'info', dev)
             try:
-                out = self.esp_radio_mode(row['id'], req['mode'], 'zigmon', 'REPLACE', by=origin, variant=req['variant'])
+                # (5.67) through the update queue, as the dashboard's switch: a task with its progress and its outcome in
+                # Settings - Devices - Firmware, followed until the gateway runs the mode (or put ZIGMon radio back)
+                queued = self.esp_fw_busy()
+                out = self.esp_fw_start([row['id']], img['id'], origin, kind='rmode')
+                b = next((x for x in self._esp_fwq()['batches'] if x['id'] == ((out or {}).get('batch') or {}).get('id')), None)
+                if b is not None:
+                    b['req_kind'] = 'rmode'              # a failure before it reaches the gateway: said to it (_esp_fw_end)
+                self._esp_req_answer(row, kind, req, 'queued' if queued else 'sending')
+                return out
             except (ValueError, EspError) as e:
                 why = getattr(e, 'words', None) or str(e)
                 self.store.add_event('device', 'ESP32 gateway %s: %s not sent: %s' % (name, words, why), 'warn', dev)
@@ -17601,7 +17625,7 @@ class EspGateways(object):
                              confirm_required=True, warning=ESP_RMODE_LEAVE.get(cur, '') if leaving else '')
         if img is not None:                              # (14.8) sent by ZIGMon: the switch is the gateway's once it has it
             rt = self._esp_rt_of(gwid)
-            if (rt.get('rmode_push') or {}).get('state') in ('sending', 'finishing') or st.get('switch'):
+            if self._esp_rmode_pushing(rt) or st.get('switch'):
                 raise EspRefusal('%s is switching its radio already' % name, 409)
             rt['rmode_push'] = {'id': img['id'], 'mode': mode, 'product': img['product'], 'version': img['version'], 'state': 'sending',
                                 'variant': img['variant'], 'variant_label': img['variant_label'],

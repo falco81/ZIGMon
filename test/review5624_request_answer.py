@@ -115,6 +115,14 @@ def fake_rmode(gwid, mode, source, confirm, by='', variant=''):
 
 
 def fake_start(gwids, fid, origin, downgrade=False, kind='update'):
+    if kind == 'rmode':
+        # (5.67) a radio mode asked on the gateway's page goes through the update queue, as the dashboard's switch
+        if BUSY['on']:
+            raise zigmon.EspRefusal('Stick is switching its radio already', 409)
+        if BUSY['fail']:
+            raise ValueError(BUSY['fail'])
+        RUNS.append(('rmode', tuple(gwids), fid, origin))
+        return {'ok': True, 'batch': {'id': 'b%d' % len(RUNS)}, 'message': 'started'}
     if BUSY['on']:
         raise zigmon.EspRefusal('Stick is being updated already', 409)
     RUNS.append(('fw', tuple(gwids), fid, origin, downgrade))
@@ -250,8 +258,8 @@ try:
     code, out = call('/api/esp', {'action': 'req_send', 'id': GW}, S)
     check(code == 200 and out.get('ok') and len(RUNS) == r0 + 1, 'Send now: %s %r' % (code, out))
     run = RUNS[-1] if len(RUNS) > r0 else ()
-    check(run[:6] == ('rmode', GW, 'zigbee_router', 'zigmon', 'REPLACE', '64children') and 'approving the request of the gateway ZigmonSLZB-GW' in run[6],
-          'what Send now ran: %r' % (run,))
+    check(run[:3] == ('rmode', (GW,), 'rimg-r64') and 'approving the request of the gateway ZigmonSLZB-GW' in run[3],
+          'what Send now ran - a task of the update queue: %r' % (run,))
     a = (offers(GW, n) or [{}])[-1].get('mode_request_answer') or {}
     check(a.get('state') == 'sending' and a.get('at') == rq['at'], 'the gateway told it is sent: %r' % a)
     check(d.esp_req_view(row()) is None, 'still pending after Send now')
