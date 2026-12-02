@@ -80,7 +80,17 @@ internal sealed partial class AppController
             return;
         }
         var w = new DetailWindow(this, id, row.Name, rename);
-        if (owner is { IsVisible: true }) w.Owner = owner;
+        // centred on the window it came from, but never owned by it: an alert's card closes by itself, and the details
+        // must not close (or minimise) with it
+        if (owner is { IsVisible: true, WindowState: System.Windows.WindowState.Normal } && owner.ActualWidth > 0)
+        {
+            w.WindowStartupLocation = System.Windows.WindowStartupLocation.Manual;
+            w.Left = owner.Left + (owner.ActualWidth - w.Width) / 2;
+            w.Top = Math.Max(owner.Top, owner.Top + (owner.ActualHeight - w.Height) / 2);
+            var area = System.Windows.SystemParameters.WorkArea;
+            if (owner is AlertWindow or NoticeWindow || w.Top + 80 > area.Bottom || w.Left + 80 > area.Right || w.Left + w.Width < 80)
+                w.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
+        }
         else w.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
         w.Closed += (_, _) =>
         {

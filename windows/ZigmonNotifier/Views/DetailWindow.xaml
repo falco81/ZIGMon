@@ -5,7 +5,7 @@
         xmlns:c="clr-namespace:ZigmonNotifier.Core;assembly=ZigmonNotifier.Core"
         Title="Details &#x2013; ZIGMon Notifier"
         Width="560" Height="720" MinWidth="420" MinHeight="420"
-        WindowStartupLocation="CenterOwner"
+        WindowStartupLocation="CenterScreen"
         Background="{StaticResource BgBrush}"
         FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextBrush}" FontSize="13.5"
         UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
