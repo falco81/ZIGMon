@@ -660,6 +660,10 @@ try:
     evs = [json.dumps(e) for e in (d.store.events(500) if hasattr(d.store, 'events') else [])]
     check(not evs or any('from its own page - sent' in e for e in evs), 'the request is not in the events')
     esp({'action': 'fw_settings', 'allow_requests': False})
+    # (5.67) the request runs as a task of the update queue, followed until the gateway runs the mode: done before the
+    # gateway is made to run another one here (else the task waits for a mode that is gone, and the page's switch with it)
+    check(until(lambda: all(b.get('done') for b in d._esp_fwq()['batches'] if b.get('kind') == 'rmode'), 30),
+          'the request\'s task did not end: %r' % [b for b in d._esp_fwq()['batches'] if b.get('kind') == 'rmode'])
     gw.rm_mode, gw.rm_state, gw.rm_detail, gw.rm_last, gw.rm_image, gw.rm_switch = 'thread_rcp', 'running', None, None, None, None
 
     print('nothing secret logged')

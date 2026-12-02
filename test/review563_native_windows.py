@@ -191,7 +191,7 @@ try:
     row = next((r for r in d.notifier_keys() if r['id'] == KID), {})
     check('controls' not in row, 'a new key carries a controls block: %r' % row.get('controls'))
     code, out = call('/api/notifier/hello', key=KEY)
-    check(out.get('controls') == {'switch': False, 'hush': False, 'topics': ['offline', 'alerts', 'gateways']},
+    check(out.get('controls') == {'switch': False, 'hush': False, 'topics': ['offline', 'alerts', 'gateways', 'energy']},   # (5.67) energy
           'hello before: %r' % out.get('controls'))
     check(out.get('topics', {}).get('view') is False, 'the windows before: %r' % out.get('topics'))
     for t in ('offline', 'alerts'):
@@ -363,7 +363,7 @@ try:
 
     print('the relay')
     php = (HERE / 'web' / 'index.php').read_text()
-    check("'topic-switch'" in php and "'topic-hush'" in php and "['offline', 'alerts', 'gateways']" in php
+    check("'topic-switch'" in php and "'topic-hush'" in php and "['offline', 'alerts', 'gateways', 'energy']" in php
           and "zigmon_relay('/api/notifier/topic/' . $road, 'POST'" in php, 'index.php relays the new roads')
     check('Switch from the app' in php and 'Hush alerts' in php and 'switch_devices' in php, 'the key dialog offers them')
     check(not any('Traceback' in x for x in LOG), 'a traceback in the log: %r' % [x for x in LOG if 'Traceback' in x][:1])
