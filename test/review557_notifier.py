@@ -168,7 +168,7 @@ try:
     code, out = call('/api/notifier/keys', session=S)
     # (5.59.4) and what it may do with SMS (all off when made) and the Stream Decks that may ask it
     check(KEY not in json.dumps(out) and set(out['keys'][0]) == {'id', 'name', 'devices', 'created', 'by', 'last_at',
-                                                                 'last_from', 'hint', 'sms', 'decks'}
+                                                                 'last_from', 'hint', 'sms', 'decks', 'rotation'}  # (5.67)
           and out['keys'][0]['sms'] == {'read': False, 'send': False, 'contacts': False, 'contacts_edit': False} and out['keys'][0]['decks'] == [],
           'the read: %r' % out)
     check(out['keys'][0]['by'] == 'owner', 'who made it: %r' % out['keys'][0])
