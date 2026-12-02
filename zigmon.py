@@ -7029,6 +7029,7 @@ class Storage(object):
         be queued behind a busy background thread, and the page saw it as a
         stall of a sixth of a second.
         """
+        self._fresh()
         out = {}
         if not wanted:
             return out
@@ -7066,6 +7067,7 @@ class Storage(object):
 
     def history(self, device_id, keys, seconds, points=600):
         """Rows of {ts, key1, key2, ...} mixing hourly data for the old part."""
+        self._fresh()
         now = int(time.time())
         since = now - seconds
         full_from = now - int(CONFIG.get('retain_full_days', 14)) * 86400
@@ -8815,6 +8817,7 @@ class Storage(object):
     def counter_delta(self, device_id, key, t0, t1):
         """How much a monotonic counter grew between two times: the sum of its
         positive steps, so a counter reset in between does not go negative."""
+        self._fresh()
         with self.lock:
             rows = self.db.execute('SELECT ts, value FROM samples WHERE device=? AND key=? AND ts BETWEEN ? AND ? '
                                    'ORDER BY ts', (device_id, key, int(t0), int(t1))).fetchall()
@@ -9098,6 +9101,7 @@ class Storage(object):
 
     def _writer_loop(self):
         background_thread()                 # (5.44.1) the rules never wait on a write
+        self._writer_ident = threading.get_ident()
         while True:
             self._wq_wake.wait(0.5)
             self._wq_wake.clear()
@@ -9166,6 +9170,14 @@ class Storage(object):
         with self._wq_cv:
             self._wq_cv.wait_for(lambda: self._wq_pending <= 0, timeout)
             return self._wq_pending <= 0
+
+    def _fresh(self, timeout=0.5):
+        """(5.66.1) A reader of the readings' tables (a chart, an energy count) has the readings still gathering
+        written first - they are some milliseconds of work, not the gathering's second. Never on the writer's own
+        thread, and never longer than `timeout`: a reader is never stuck behind a busy disk."""
+        if self._wq_pending <= 0 or threading.get_ident() == getattr(self, '_writer_ident', None):
+            return
+        self.flush(timeout)
 
     def set_meta(self, key, value, deferred=False):
         """The in-memory copy is updated at once and every reader sees it; the

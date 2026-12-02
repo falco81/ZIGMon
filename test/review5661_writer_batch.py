@@ -152,6 +152,20 @@ try:
           'the event read back within 0.3 s (5.66.1 before the fix: a second later): %r' % seen_at)
     st.flush(10)
 
+    print('a chart and an energy count see the reading just taken (what is gathering is written first)')
+    tn = int(time.time())
+    st.store_sample('0xdddd', tn - 5, {'power': 11, 'energy': 100})
+    st.flush(10)
+    st.store_sample('0xdddd', tn, {'power': 42, 'energy': 130})
+    a = time.time()
+    h = st.history('0xdddd', ['power'], 3600, 100)
+    took = time.time() - a
+    check(h and h[-1].get('power') == 42, 'the history holds the reading at once: %r' % (h[-1:] if h else h))
+    check(took < 0.5, 'and asked it quickly: %.2f s' % took)
+    st.store_sample('0xdddd', tn + 1, {'energy': 150})
+    check(st.counter_delta('0xdddd', 'energy', tn - 10, tn + 10) == 50,
+          'the energy count holds it at once: %r' % st.counter_delta('0xdddd', 'energy', tn - 10, tn + 10))
+
     print('a reader never waits long behind the writer, even in a burst')
     import threading
     waits, stop = [], threading.Event()
