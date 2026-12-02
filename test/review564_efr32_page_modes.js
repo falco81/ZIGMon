@@ -133,7 +133,7 @@ function look() {
         if (name.startsWith('ncp')) {
           ok(t.bridge && !t.status && !t.diag && !t.spec && !t.router, W + 'the coordinator: the bridge only');
           ok(/Zigbee coordinator bridge/.test(t.bridgeT) && t.addr === 'tcp://127.0.0.1:6638' && /adapter: ember/.test(t.snip), W + 'the bridge: ' + t.addr + ' ' + t.snip);
-          ok(/socket:\/\/127\.0\.0\.1:6638/.test(t.bridgeT) && /never talks to the radio while a client is connected/.test(t.bridgeT), W + 'the ZHA hint and the note');
+          ok(/socket:\/\/127\.0\.0\.1:6638/.test(t.bridgeT) && /No console in this mode: the radio belongs to the bridge's client/.test(t.bridgeT), W + 'the ZHA hint and the note');
           ok(t.keys.includes('bridge_allow') && t.keys.includes('bridge_port') && t.keys.includes('bridge_eth_only') && !t.keys.includes('thread_port') && !t.keys.includes('ble_rx'),
              W + 'its settings: ' + t.keys);
           ok(/Restart radio/.test(t.bridgeT) && /EmberZNet NCP: ASH v2/.test(t.bridgeT), W + 'restart and the NCP\'s answer');
