@@ -4734,7 +4734,9 @@
     ui.bKv.set('loss', (st.overflow ? st.overflow + ' bytes dropped (the client did not read)' : 'nothing dropped') + (st.flushed ? ' · ' + st.flushed + ' left for a client before' : '') + ' · buffer peak ' + bytes((b.ring || {}).peak || 0));
     ui.bKv.set('conn', (st.accepted || 0) + ' accepted, ' + (st.handovers || 0) + ' reconnects (taken over), ' + (st.disconnects || 0) + ' closed, ' + (st.refused || 0) + ' refused' + (b.last_refused ? ' (last: ' + b.last_refused.ip + ', ' + b.last_refused.why.replace('refused: ', '') + ')' : '') + (md.radio_resets ? ' · ' + md.radio_resets + ' radio restarts' : ''));
     ui.bKv.set('flow', cur.flow === 'software' ? cur.baud + ' baud, XON/XOFF from the NCP (' + (st.xoffs || 0) + ' XOFF' + (st.xoff_timeouts ? ', ' + st.xoff_timeouts + ' timed out' : '') + ')' : (cur.baud || '') + ' baud, no flow control');
-    ui.bKv.set('radio', md.detail ? (rcp ? 'Spinel: ' : 'EmberZNet NCP: ') + md.detail : '');
+    // (1.3.5) the RCP's line said "Spinel: Spinel": its detail is the protocol itself
+    ui.bKv.set('radio', md.detail ? (rcp ? 'OpenThread RCP: ' + (/^spinel$/i.test(md.detail) ? 'answers over Spinel' : md.detail)
+      : 'EmberZNet NCP: ' + md.detail) : '');
     if (rcp) {
       setText(ui.bSnipT, 'An OpenThread border router on a host (a pseudo-terminal for otbr-agent)');
       setText(ui.bSnip, 'socat -d pty,raw,echo=0,link=/tmp/ttyEFR32 ' + url.replace('tcp://', 'tcp:') + '\notbr-agent -I wpan0 -B eth0 \'spinel+hdlc+uart:///tmp/ttyEFR32?uart-baudrate=' + (cur.baud || 460800) + '\'');
@@ -6174,7 +6176,57 @@
         toast('Saved', 'ok');
       });
     });
-    return { el: h('div.card.ws-card', h('h2', icon('cog'), 'Settings'), own.el, form), update: (d, st) => own.update(st.own) };
+    // (1.3.5) your network from ZIGMon (UniFi) into the fields: filled in to check and save, or emptied so it applies by
+    // itself and stays current; and ZIGMon asked to read UniFi and send it again now. An empty field shows UniFi's value.
+    const field = (k) => form.querySelector('[data-key="' + k + '"]');
+    const flash = (el) => { if (!el) return; el.classList.remove('ws-filled'); void el.offsetWidth; el.classList.add('ws-filled'); };
+    let ownList = null;
+    const hints = () => {
+      if (!ownList || !ownList.have) return;
+      const ph = (k, v) => { const el = field(k); if (el && v) el.placeholder = 'from UniFi: ' + v; };
+      ph('watch_ssids', (ownList.ssids || []).join(', '));
+      ph('trusted_bssids', ownList.heard && ownList.heard.length ? 'your access points (' + (ownList.aps || []).length + '), recognised by themselves' : '');
+      ph('watch_channels', (ownList.channels || []).join(','));
+    };
+    const loadOwn = async () => { try { ownList = await api('/m/wifisniff/x/own'); hints(); } catch (e) { /* the box says what came */ } return ownList; };
+    const fillBtn = h('button.small', { type: 'button', title: 'Your SSIDs, the access points of yours heard here and their channels into the fields below - check them, then Save settings',
+      onclick: (e) => withBusy(e.currentTarget, async () => {
+        const o = await loadOwn();
+        if (!o || !o.have) { toast('Nothing from ZIGMon yet - press Ask ZIGMon now first', 'warn'); return; }
+        const set = (k, v) => { const el = field(k); if (el) { el.value = v; flash(el); el.dispatchEvent(new Event('input', { bubbles: true })); } };
+        const ssids = (o.ssids || []).slice(0, 16);
+        let trust = '';
+        for (const b of o.heard || []) {
+          const nx = trust ? trust + ', ' + b : b;
+          if (nx.length > 300 || nx.split(',').length > 16) break;
+          trust = nx;
+        }
+        set('watch_ssids', ssids.join(', '));
+        set('trusted_bssids', trust);
+        set('watch_channels', (o.channels || []).join(','));
+        toast('Filled in from UniFi: ' + ssids.length + ' SSID' + (ssids.length === 1 ? '' : 's') + ', ' + (trust ? trust.split(',').length : 0) +
+          ' access point' + (trust.split(',').length === 1 ? '' : 's') + ' heard here' + ((o.channels || []).length ? ', channels ' + o.channels.join(', ') : '') +
+          ' \u2014 check them, then Save settings', 'ok');
+      }) }, icon('download'), 'Fill in from UniFi');
+    const autoBtn = h('button.small.ghost', { type: 'button', title: 'Empties Your networks and Trusted access points: your network from ZIGMon then applies by itself and stays current',
+      onclick: () => {
+        for (const k of ['watch_ssids', 'trusted_bssids']) { const el = field(k); if (el) { el.value = ''; flash(el); } }
+        hints();
+        toast('Emptied: your network from ZIGMon applies by itself and stays current \u2014 Save settings', 'ok');
+      } }, icon('shield'), 'Follow UniFi by itself');
+    const askBtn = h('button.small.ghost', { type: 'button', title: 'Asks ZIGMon to read your UniFi controller and send your network again now',
+      onclick: (e) => withBusy(e.currentTarget, async () => {
+        await api('/m/wifisniff/x/own_refresh', {});
+        toast('ZIGMon asked: it reads UniFi and sends your network within a minute', 'ok');
+        setTimeout(loadOwn, 20000);
+      }) }, icon('refresh'), 'Ask ZIGMon now');
+    const tools = h('div.row.ws-owntools', fillBtn, autoBtn, askBtn);
+    loadOwn();
+    return { el: h('div.card.ws-card', h('h2', icon('cog'), 'Settings'), own.el, tools, form), update: (d, st) => {
+      own.update(st.own);
+      fillBtn.disabled = !(st.own && st.own.have);
+      if (st.own && st.own.have && (!ownList || !ownList.have || ownList.ago > (st.own.ago || 0) + 30)) loadOwn();
+    } };
   }
   // (1.3.0) "Add from heard devices": the stations the sniffer heard (x/clients - on this gateway only, for the admin;
   // nothing new goes to ZIGMon) to pick a tracked device from. A locally administered address (the second hex digit

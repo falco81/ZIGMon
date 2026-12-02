@@ -730,6 +730,56 @@ class Sniff : public Module {
   // ---- web calls -------------------------------------------------------------------------------------------------
   int webCall(const char* call, bool post, JsonObjectConst in, JsonObject out, String& err) override {
     if (strcmp(call, "status") == 0) { status(out); return 200; }
+    // (1.3.5) your network from ZIGMon (UniFi) whole, for Settings' "Fill in from UniFi": its SSIDs, its access points,
+    // the BSSIDs of yours heard here (the strongest first) and the 2.4 GHz channels in use - this page only
+    if (strcmp(call, "own") == 0) {
+      DbLock l;
+      const OwnNet* n = ownPtr();
+      out["have"] = n != nullptr;
+      if (!n) return 200;
+      out["ago"] = monoS() - g_ownAtMono;
+      JsonArray ss = out["ssids"].to<JsonArray>();
+      for (size_t i = 0; i < n->ssidCount(); i++) {
+        const OwnSsid* s = n->ssid(i);
+        if (s && s->ssid[0]) ss.add(s->ssid);
+      }
+      JsonArray aa = out["aps"].to<JsonArray>();
+      for (size_t i = 0; i < n->apCount(); i++) {
+        const OwnAp* a = n->ap(i);
+        if (!a) continue;
+        JsonObject o = aa.add<JsonObject>();
+        o["name"] = a->name;
+        macOut(o, "mac", a->mac);
+      }
+      struct Heard { uint8_t b[6]; int16_t rssi; };
+      static Heard heard[64];
+      size_t nh = 0;
+      if (g_aps) {
+        size_t cap;
+        const Ap* ap = sniffDb().aps(&cap);
+        for (size_t i = 0; i < cap && nh < 64; i++)
+          if (ap[i].used && ap[i].own) { memcpy(heard[nh].b, ap[i].bssid, 6); heard[nh].rssi = ap[i].rssi16; nh++; }
+      }
+      for (size_t i = 1; i < nh; i++)
+        for (size_t j = i; j > 0 && heard[j].rssi > heard[j - 1].rssi; j--) { Heard t = heard[j]; heard[j] = heard[j - 1]; heard[j - 1] = t; }
+      JsonArray hb = out["heard"].to<JsonArray>();
+      for (size_t i = 0; i < nh; i++) {
+        char t[18];
+        snprintf(t, sizeof t, "%02X:%02X:%02X:%02X:%02X:%02X", heard[i].b[0], heard[i].b[1], heard[i].b[2], heard[i].b[3], heard[i].b[4], heard[i].b[5]);
+        hb.add(t);
+      }
+      JsonArray ch = out["channels"].to<JsonArray>();
+      for (uint8_t c = 1; c <= 14; c++)
+        if (n->channels24() & (1u << c)) ch.add(c);
+      return 200;
+    }
+    // (1.3.5) "Ask ZIGMon now": the gateway's event asks ZIGMon to read the controller and send your network again
+    if (strcmp(call, "own_refresh") == 0 && post) {
+      events::emitGateway("wifi_own_wanted", "{}");
+      LOGI(MOD, "your network from ZIGMon: asked ZIGMon to send it again");
+      out["asked"] = true;
+      return 200;
+    }
     if (!g_aps) {
       if (strcmp(call, "aps") == 0 || strcmp(call, "clients") == 0 || strcmp(call, "channels") == 0 || strcmp(call, "alerts") == 0) {
         out["running"] = false;

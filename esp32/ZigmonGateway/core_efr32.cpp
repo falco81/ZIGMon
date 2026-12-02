@@ -1251,7 +1251,8 @@ class DevFlasher : public efr::Flasher {
       snprintf(msg, cap, "the bootloader refused the image (error 0x%02lX)", (unsigned long)code);
       return TX_BROKEN;
     }
-    snprintf(msg, cap, "%u KB written%s", (unsigned)(n / 1024), res == efr::UP_COMPLETE ? "" : " (no answer from the bootloader)");
+    // (1.3.5) rounded as the page rounds an image's size: "264 KB" in the list, "264 KB written" here (was 263)
+    snprintf(msg, cap, "%u KB written%s", (unsigned)((n + 512) / 1024), res == efr::UP_COMPLETE ? "" : " (no answer from the bootloader)");
     return TX_DONE;
   }
   bool bootOurs(uint32_t ms, uint8_t ver[3]) override {

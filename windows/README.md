@@ -731,6 +731,14 @@ not the key's mark now - every answer carries `perms`; `POST do=rotate` (body `{
 `X-Zigmon-Notifier-Next` (→ `/api/notifier/rotate`: 200 `{use_next: true}`; 400 a malformed key, 409 one already
 known or asked with the key from before the last change). The new key becomes the key at its first use; the old one
 answers 14 days more. An older app sends neither and keeps its key.
+1.7.0 adds (ZIGMon 5.67): `hello.controls.topics` may name `energy`; `GET do=topic&name=energy` (→ `/api/notifier/topic/energy`, 403
+without `topics.view`): {currency, price_per_kwh, standing, power_w, periods {today, yesterday, month, last_month, year,
+last_year: {kwh, cost}}, forecast {a_day_kwh, today_kwh, today_cost, month_kwh, month_cost, year_kwh, year_cost,
+vs_last_month, days_in, days_total}, devices [{name, room, kind socket|light, w, on, today_kwh, yesterday_kwh, month_kwh,
+last_month_kwh, year_kwh, today_cost, month_cost, year_cost, share}] (at most 60), devices_total, days [{ts, kwh, cost}] (30),
+months [{ts, kwh, cost}] (12), typical [24 x W], spot {unit, now, until, today/tomorrow [[start, end, price]], low, high, avg,
+cheapest [{hours, start, end, price}]} | null}; names only. A gateway's row may carry `radio_mode` (another radio mode
+running, in words).
 The app long-polls `wait` (the server holds it up to 25 s; the client gives up at
 60 s), continues from each answer's `seq`, re-reads `sensors` on `reset` or a new
 `boot`, backs off 1, 2, 4 ... 60 s on errors, waits at least a minute on 429, and

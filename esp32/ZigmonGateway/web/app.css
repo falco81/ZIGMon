@@ -1174,6 +1174,10 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
 .ws-own { display: flex; gap: 10px; align-items: flex-start; margin: 4px 0 12px; padding: 10px 12px; border-radius: 10px;
   border: 1px solid rgba(63, 185, 80, .35); background: rgba(63, 185, 80, .06); }
 .ws-own[hidden] { display: none; }
+/* (1.3.5) Fill in from UniFi / Follow UniFi by itself / Ask ZIGMon now, and a field just filled */
+.ws-owntools { gap: 8px; flex-wrap: wrap; margin: -4px 0 14px; }
+.ws-filled { animation: ws-filled 2.4s ease-out; }
+@keyframes ws-filled { 0% { box-shadow: 0 0 0 2px var(--ok); border-color: var(--ok); } 100% { box-shadow: 0 0 0 0 transparent; } }
 .ws-own > svg { width: 18px; height: 18px; flex: none; color: var(--ok); margin-top: 2px; }
 .ws-own.none { background: var(--panel2); border-color: var(--line); }
 .ws-own.none > svg { color: var(--dim); }
