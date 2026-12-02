@@ -79,6 +79,28 @@ check(d.deck_state_view('scene:tv', again, None)['attrs'].get('power_w') is None
 plain = d.deck_state_view('Lampa', {'on': True, 'attrs': {'power': 3}}, None)
 check(plain['attrs'] == {'power': 3}, 'any other state as before: %r' % plain)
 
+print('(5.66.1) switched off is 0 W at once - not the watts until the next report')
+d.live['zb-1'] = {'payload': {'state_l1': 'ON', 'state_l2': 'OFF', 'power': 10.06}}
+check(d._deck_scene_power(SC)[2] == ['zb:zb-1:state_l1', 10.06], 'one channel still on: its watts')
+d.live['zb-1'] = {'payload': {'state_l1': 'OFF', 'state_l2': 'OFF', 'power': 10.06}}
+check(d._deck_scene_power(SC)[2] == ['zb:zb-1:state_l1', 0.0], 'every channel off: 0 W')
+sock = types.SimpleNamespace(name='Loznice DIM', flat={'switch.apower': 3.2, 'switch.current': 0.02, 'switch.output': True},
+                             device_id='shelly-9', cfg={}, output=1, output_at=0, generated=0, error=None)
+d.live['shelly-9'] = {'payload': sock.flat, 'ts': 1}
+d._plug_switched(sock, False, 'a test')
+check(sock.flat.get('switch.output') is False and sock.flat.get('switch.apower') == 0.0 and sock.flat.get('switch.current') == 0.0,
+      'a socket switched off: 0 W, 0 A at once: %r' % sock.flat)
+check(d.live['shelly-9']['payload'].get('switch.apower') == 0.0, 'in the house\'s memory too (the keys and the dashboard read it)')
+d.plugs = {'Loznice DIM': sock}
+it = next((x for x in d._deck_house_items({}) if x['id'] == 'Loznice DIM'), {})
+check(it.get('state', {}).get('value') == 0.0 and it['state'].get('on') is False, 'its key: off, 0 W: %r' % it.get('state'))
+sock.flat = dict(sock.flat, **{'switch.apower': 0.0})
+d._plug_switched(sock, True, 'a test')
+check(sock.flat.get('switch.output') is True and sock.flat.get('switch.apower') == 0.0, 'switched on: the watts wait for its report')
+bare = types.SimpleNamespace(name='Bare', flat={'switch.output': True}, device_id='shelly-8', cfg={}, output=1, output_at=0)
+d._plug_switched(bare, False, 'a test')
+check(bare.flat == {'switch.output': False}, 'a socket that measures nothing gets no watts made up: %r' % bare.flat)
+
 print()
 print('%d failed' % len(bad) if bad else 'all passed')
 sys.exit(1 if bad else 0)

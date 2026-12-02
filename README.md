@@ -2387,7 +2387,12 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.66.0**
+Current version: **5.66.1**
+
+5.66.1 — a socket or light switched off says 0 W at once; ZIGMon for Stream Deck 1.3.10.
+
+- **Fix**: a key of a socket or light (and a scene's total power, and the dashboard) kept the watts it drew for up to a minute after it was switched off - a Shelly's power is read every so often, and the figure stood until the next reading. Switched off through ZIGMon (a key, the dashboard, a rule, a scene), its power and current are 0 at once; the next reading confirms them. A Zigbee device in a scene counts 0 W once every channel of it is off (one still on keeps its watts). A socket that measures nothing gets no watts made up; switching on waits for the real figure.
+- **ZIGMon for Stream Deck 1.3.10**: a key whose socket or light ZIGMon says is off draws 0 W, whatever figure came with it - also with an older ZIGMon.
 
 5.66.0 — the Wi-Fi sniffers know your devices: an attack on your phone or your access point says so, raises an alert, and the WiFi tab has a Security part; ZIGMon Notifier 1.6.2 has its own kind of alert for it.
 

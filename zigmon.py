@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.66.0'
+__version__ = '5.66.1'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -28226,6 +28226,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 elif t[0] == 'zb' and self.ZB_STATE_RE.match(t[2]):
                     iid = 'zb:%s:%s' % (t[1], t[2])
                     w = None if t[1] in devices else self.latest_value(t[1], 'power')
+                    # (5.66.1) switched off - every channel of it -: nothing through it, whatever its last power said
+                    pay = (self.live.get(t[1]) or {}).get('payload') or {}
+                    sts = [str(v).upper() for k, v in pay.items() if self.ZB_STATE_RE.match(str(k))]
+                    if w is not None and sts and all(v == 'OFF' for v in sts):
+                        w = 0.0
                     devices.add(t[1])
                 else:
                     continue
@@ -43948,13 +43953,25 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             entry['payload'] = p.flat
         self._ntf_rules_safe(p.device_id, old, changes)     # (5.58) a condition on the socket
 
+    @staticmethod
+    def _plug_output_changes(p, on):
+        """(5.66.1) What a socket's reading says the moment its relay obeyed: the output - and, switched off, no
+        power through it (0 W, 0 A) at once, rather than the watts it drew until its next report (a key, a scene and
+        the dashboard said them for a minute after the light went out). The confirming poll writes the real figures."""
+        ch = {'switch.output': bool(on)}
+        if not on:
+            for k in ('switch.apower', 'switch.current'):
+                if k in (p.flat or {}):
+                    ch[k] = 0.0
+        return ch
+
     def _plug_switched(self, p, on, origin):
         """The relay just obeyed: show it at once, confirm the numbers later.
         The dashboard repaints on this bump; the power/energy figures follow
         from a background poll a moment later, without anyone waiting for it."""
         p.output = 1 if on else 0           # so the confirming poll does not log it again
         p.output_at = time.time()
-        self._plug_flat_put(p, {'switch.output': bool(on)})
+        self._plug_flat_put(p, self._plug_output_changes(p, on))
         entry = self.live.get(p.device_id)
         if entry:
             entry['ts'] = int(time.time())
@@ -44712,7 +44729,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                         on = bool((params or {}).get('on'))
                         p.output = 1 if on else 0
                         p.output_at = time.time()
-                        self._plug_flat_put(p, {'switch.output': on})
+                        self._plug_flat_put(p, self._plug_output_changes(p, on))
                         p.generated = int(time.time())
                         self.bump()
                     else:

@@ -734,7 +734,10 @@ export class ActionView implements HubView {
     // (1.3.6) a socket's or light's watts, said as every key says them - "W small, grey" carries the unit mark
     // (svg.ts), so every look draws the W small and grey after the number, wherever it puts the value
     const w = this.switchWatts(st);
-    if (w !== null) m.valueText = wattsLabel(w, this.powerStyle());
+    // (1.3.10) switched off - by this key a moment ago, or as ZIGMon says -: nothing goes through it, so 0 W at once,
+    // not the watts it drew until the socket's next report
+    const off = this.forced === "off" || (!this.forced && st.on === false);
+    if (w !== null) m.valueText = wattsLabel(off ? 0 : w, this.powerStyle());
     // (1.3) a timer running on the switch: its countdown by the state
     const offAt = numOf(st.attrs.off_at);
     // (1.3.6) ...unless the countdown's own time is on the key already
