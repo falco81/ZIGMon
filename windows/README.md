@@ -630,6 +630,24 @@ rows of the tray menu do.
 * **It travels in one place only:** the `X-Zigmon-Notifier` request header over
   HTTPS. Never in a URL, never in a log, never in an error message (anything the
   server echoes back is scrubbed).
+* **Rotated by itself (1.7.0, ZIGMon 5.67).** When ZIGMon's administrator sets
+  *Key rotation* (Settings → Messages → Desktop app: never, 30, 90, 180 days or a
+  year), the app makes itself a new key when its key is due - 30 random bytes on
+  this computer, kept DPAPI-encrypted from the moment it is made - and gives it to
+  ZIGMon in its own header (`X-Zigmon-Notifier-Next`) beside the key in use; ZIGMon
+  keeps only its hash. The app then saves it as its key and uses it; the first
+  request with it makes it the key in ZIGMon. Until then the old key goes on
+  working, so a computer that was switched off for months carries on with what it
+  has and changes it when it is back; a restart half-way loses nothing (the new key
+  is tried again). Refused (a key ZIGMon already knows), the new one is dropped and
+  the key in use carries on. The old key opens the door 14 days more after the
+  change - a copy of the key on a second computer is shown to the administrator,
+  not shut out at once. Nothing is typed and no alert is missed.
+* **A change in ZIGMon is seen at once (1.7.0, ZIGMon 5.67).** Each wait carries a
+  short mark of what the key may do; when an administrator changes a permission
+  (SMS, the TV remote, the windows, switching, the overview, the sensors) the
+  waiting request ends within a second and the app applies it - no restart, no
+  waiting for its next look.
 * **HTTPS only.** Plain `http://` is refused except for `localhost`,
   `127.0.0.1` and `::1`. TLS 1.2/1.3, Windows' own certificate validation.
 * **Self-made certificates** are not accepted silently. The app shows the
@@ -707,6 +725,12 @@ those two windows then say ZIGMon needs updating); `GET do=topic&name=offline|al
 without `controls.switch` or for a socket not on the key's list, 404, 409 for one only measured or not answering,
 429 past 4 a second / 60 a minute) and `POST do=topic-hush` with `{"minutes": 1-1440}` | `{"until": <unix>}` |
 `{"off": true}` (→ `/api/notifier/topic/hush`; 403 without `controls.hush`).
+1.7.0 adds (ZIGMon 5.67): every request carries `X-Zigmon-Rotate: 1`; `hello.rotate` {every_days, due} and
+`hello.perms` (16 hex); `wait` takes `&perms=<mark>` and answers at once, with no events and the new mark, when it is
+not the key's mark now - every answer carries `perms`; `POST do=rotate` (body `{}`) with the new key in
+`X-Zigmon-Notifier-Next` (→ `/api/notifier/rotate`: 200 `{use_next: true}`; 400 a malformed key, 409 one already
+known or asked with the key from before the last change). The new key becomes the key at its first use; the old one
+answers 14 days more. An older app sends neither and keeps its key.
 The app long-polls `wait` (the server holds it up to 25 s; the client gives up at
 60 s), continues from each answer's `seq`, re-reads `sensors` on `reset` or a new
 `boot`, backs off 1, 2, 4 ... 60 s on errors, waits at least a minute on 429, and

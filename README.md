@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.66.2**
+Current version: **5.67.0**
+
+5.67.0 — the desktop app's keys and Stream Deck's tokens change by themselves when you want them to, and a change in ZIGMon reaches the desktop app at once; ZIGMon Notifier 1.7.0, ZIGMon for Stream Deck 1.4.0.
+
+- **Key rotation**: Settings → Messages → Desktop app and Stream Deck have a *Key rotation* card each (the same card): a new key never (as before), every 30, 90 or 180 days or every year, and each computer with its key's life - made when, the next change in how long, changed how many times - and *Change now*. The new key is made on the computer that uses it (30 random bytes) and comes to ZIGMon in a header of its own beside the old one (`X-Zigmon-Notifier-Next`, `X-Zigmon-Deck-Next`); ZIGMon keeps only its hash, as before. The old key goes on working until the new one is used for the first time - a computer that is off for months carries on with the key it has and changes it when it is back, one whose answer was lost half-way asks again with the same new key - and 14 days more after that: a copy of a key on a second computer is shown on its row and said once in the events (security), not shut out at once. A write that read the keys a moment before a change (an edit, the last use, a deck seen) never puts the old secret back. Revoking a Stream Deck revokes every token it had. An older app or plugin keeps its key and its row says it needs updating to change it.
+- **The desktop app hears a change at once**: each wait carries a short mark of what the key may do (and whether a new key is wanted); an administrator's change - SMS, the TV remote, the windows, switching, the overview, the sensors - ends the app's waiting request within a second and the app applies it. Before, it looked again every two minutes or when its menu opened. Stream Deck already heard its changes at once.
+- **ZIGMon Notifier 1.7.0** and **ZIGMon for Stream Deck 1.4.0**: they change their key when ZIGMon asks, and the app applies a changed permission at once.
 
 5.66.2 — the WiFi tab's sniffer cards show what each sniffer hears.
 

@@ -26,7 +26,7 @@ and the administrator grants the functions one by one.
 
 1. In ZIGMon, as the administrator: **Settings → Messages → Stream Deck**.
 2. Switch on **Allow Stream Deck control**.
-3. Click **Download ZIGMon for Stream Deck 1.3.10**. Compare the SHA-256 shown there with the
+3. Click **Download ZIGMon for Stream Deck 1.4.0**. Compare the SHA-256 shown there with the
    file if you like (`Get-FileHash ZIGMon.streamDeckPlugin` in PowerShell).
 4. Double-click the downloaded `.streamDeckPlugin`. Stream Deck asks to install it; say yes.
    A **ZIGMon for Stream Deck** category appears in the actions list.
@@ -619,6 +619,15 @@ lock by lock or every lock. Every unlock is written into the events with the dec
   pinned.
 - **Revoking** in ZIGMon stops this computer at its next request; **Disconnect** in the
   settings forgets the key here.
+
+* **The token rotated by itself (1.4, ZIGMon 5.67).** When ZIGMon's administrator sets *Key rotation* (Settings →
+  Messages → Stream Deck: never, 30, 90, 180 days or a year), the plugin makes itself a new token when its token is due
+  - 30 random bytes on this computer, kept DPAPI-encrypted from the moment it is made - and gives it to ZIGMon in its
+  own header (`X-Zigmon-Deck-Next`) beside the token in use; ZIGMon keeps only its hash. The plugin then saves it as
+  its token and uses it; the first request with it makes it the token. Until then the old token goes on working, so a
+  computer that was off for months carries on and changes it when it is back; a restart half-way loses nothing.
+  Refused, the new one is dropped and the token in use carries on. The old token works 14 days more after the change.
+  A ZIGMon that changes a permission tells a waiting plugin at once, as before.
 
 ## Updates
 
