@@ -769,7 +769,7 @@ const job = %(job)s;
                 ls = [v for v in kk.get('lefts') or [] if v is not None]
                 check(len(ls) == 4 and max(ls) - min(ls) <= 1, '%s: the switches of the key’s rows do not line up: %r' % (n, kk.get('lefts')))
             dl = x.get('dlg') or {}
-            check(dl.get('cards') == ['sensors', 'rules', 'sms-read', 'sms-send', 'sms-contacts', 'sms-contacts-edit', 'topics-view', 'topics-ack', 'controls-switch', 'controls-hush', 'overview', 'decks']
+            check(dl.get('cards') == ['sensors', 'rules', 'sms-read', 'sms-send', 'sms-contacts', 'sms-contacts-edit', 'topics-view', 'topics-ack', 'controls-switch', 'controls-hush', 'controls-details', 'controls-configure', 'overview', 'decks']
                   and len(dl.get('presets') or []) == 3 and dl.get('chosen') == 'all'
                   and set(dl.get('on') or []) >= {'sensors', 'sms-read', 'sms-send', 'sms-contacts', 'decks'}
                   and 'writes and answers SMS' in dl.get('summary', '') and 'What OFFICE-PC may do' in dl.get('title', ''),

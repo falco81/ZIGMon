@@ -1,0 +1,184 @@
+<Window x:Class="ZigmonNotifier.Views.DetailWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:v="clr-namespace:ZigmonNotifier.Views"
+        xmlns:c="clr-namespace:ZigmonNotifier.Core;assembly=ZigmonNotifier.Core"
+        Title="Details &#x2013; ZIGMon Notifier"
+        Width="560" Height="720" MinWidth="420" MinHeight="420"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource BgBrush}"
+        FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextBrush}" FontSize="13.5"
+        UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
+    <!-- (1.8.0) a device's details, opened by a click (or right-click > Details) on a device in any window: what ZIGMon
+         knows of it - room, model, battery, link, last heard, its readings, a day of its main reading and its last events -
+         and, where the key may, its name changed in place. Names only, never an address. -->
+    <Window.Resources>
+        <v:ToneBrushConverter x:Key="Tone" />
+        <v:ShownConverter x:Key="Shown" />
+        <Style x:Key="DCard" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource PanelBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="16,14" />
+            <Setter Property="Margin" Value="0,12,0,0" />
+        </Style>
+        <Style x:Key="DHead" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+            <Setter Property="Margin" Value="0,0,0,8" />
+        </Style>
+        <DataTemplate x:Key="FactTile" DataType="{x:Type c:DetailFact}">
+            <Border Margin="0,0,8,8" Padding="12,9" CornerRadius="10" MinWidth="118" BorderThickness="1"
+                    Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}">
+                <StackPanel>
+                    <TextBlock Text="{Binding Label}" FontSize="11.5" Foreground="{StaticResource TextDimBrush}" />
+                    <TextBlock Text="{Binding Value}" FontSize="14" FontWeight="SemiBold" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"
+                               Foreground="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=value}" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="ReadingRow" DataType="{x:Type c:DetailFact}">
+            <Grid Margin="0,0,0,7">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Label}" Foreground="{StaticResource TextDimBrush}" TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="1" Text="{Binding Value}" FontWeight="SemiBold" Margin="12,0,0,0" />
+            </Grid>
+        </DataTemplate>
+        <DataTemplate x:Key="EventRowT" DataType="{x:Type c:DetailEventRow}">
+            <Grid Margin="0,0,0,9" ToolTip="{Binding When}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Ellipse Width="8" Height="8" VerticalAlignment="Top" Margin="0,6,10,0"
+                         Fill="{Binding Tone, Converter={StaticResource Tone}}" />
+                <TextBlock Grid.Column="1" Text="{Binding Text}" TextWrapping="Wrap" FontSize="13" />
+                <TextBlock Grid.Column="2" Text="{Binding Clock}" FontSize="12" Margin="12,1,0,0" Foreground="{StaticResource TextDimBrush}" />
+            </Grid>
+        </DataTemplate>
+    </Window.Resources>
+
+    <Grid x:Name="Root">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="18,16,18,18">
+            <StackPanel>
+                <!-- the header: its icon in its tone, its name (or the field to rename it), the line under it, its state -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="IconBox" Width="48" Height="48" CornerRadius="14" BorderThickness="1" VerticalAlignment="Top">
+                        <TextBlock x:Name="IconGlyph" Style="{StaticResource Glyph}" FontSize="20" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="14,0,10,0" VerticalAlignment="Center">
+                        <Grid x:Name="NameShow">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="NameText" FontSize="19" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            <Button x:Name="RenameButton" Grid.Column="1" Style="{StaticResource IconButton}" Margin="6,0,0,0" Padding="6,4"
+                                    ToolTip="Rename (F2)" Click="OnRename" Visibility="Collapsed" VerticalAlignment="Center">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="&#xE70F;" />
+                            </Button>
+                        </Grid>
+                        <Grid x:Name="NameEdit" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="NameBox" Style="{StaticResource Field}" FontSize="15" MaxLength="60" KeyDown="OnNameKey" />
+                            <Button x:Name="SaveButton" Grid.Column="1" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Padding="12,5"
+                                    Content="_Save" Click="OnSave" />
+                            <Button Grid.Column="2" Style="{StaticResource GhostButton}" Margin="6,0,0,0" Padding="10,5" Content="Cancel" Click="OnCancelRename" />
+                        </Grid>
+                        <TextBlock x:Name="NameHint" FontSize="11.5" Margin="0,5,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                                   Foreground="{StaticResource TextDimBrush}"
+                                   Text="The name in ZIGMon - here, on the decks and in the messages. Zigbee2MQTT keeps its own. Empty: its own name back." />
+                        <TextBlock x:Name="SubText" FontSize="12.5" Margin="0,3,0,0" Foreground="{StaticResource TextDimBrush}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <Border x:Name="StateChip" Grid.Column="2" CornerRadius="8" Padding="10,4" BorderThickness="1" VerticalAlignment="Top" Margin="0,4,0,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse x:Name="StateDot" Width="7" Height="7" VerticalAlignment="Center" />
+                            <TextBlock x:Name="StateText" FontSize="12" FontWeight="SemiBold" Margin="7,0,0,0" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- loading / refused -->
+                <Border x:Name="Message" Style="{StaticResource DCard}" Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="MessageGlyph" Style="{StaticResource Glyph}" FontSize="14" VerticalAlignment="Top" Margin="0,1,10,0" />
+                        <TextBlock x:Name="MessageText" TextWrapping="Wrap" MaxWidth="440" />
+                    </StackPanel>
+                </Border>
+
+                <StackPanel x:Name="Body" Visibility="Collapsed">
+                    <ItemsControl x:Name="Facts" Margin="0,16,0,0" ItemTemplate="{StaticResource FactTile}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+
+                    <Border x:Name="NotesCard" Style="{StaticResource DCard}" Margin="0,4,0,0" Background="{StaticResource WarnSoftBrush}"
+                            BorderBrush="{StaticResource WarnEdgeBrush}">
+                        <ItemsControl x:Name="Notes">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                        <TextBlock Style="{StaticResource Glyph}" FontSize="12" Foreground="{StaticResource WarnBrush}" Text="&#xE7BA;" Margin="0,2,8,0" VerticalAlignment="Top" />
+                                        <TextBlock Text="{Binding}" TextWrapping="Wrap" MaxWidth="440" FontSize="12.5" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Border>
+
+                    <Border x:Name="TrendCard" Style="{StaticResource DCard}">
+                        <StackPanel>
+                            <Grid>
+                                <TextBlock x:Name="TrendTitle" Style="{StaticResource DHead}" />
+                                <TextBlock x:Name="TrendRange" HorizontalAlignment="Right" FontSize="11.5" Foreground="{StaticResource TextDimBrush}" />
+                            </Grid>
+                            <v:DetailTrendChart x:Name="Trend" Height="150" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border x:Name="ReadingsCard" Style="{StaticResource DCard}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource DHead}" Text="NOW" />
+                            <ItemsControl x:Name="Readings" ItemTemplate="{StaticResource ReadingRow}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border x:Name="EventsCard" Style="{StaticResource DCard}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource DHead}" Text="LAST EVENTS" />
+                            <ItemsControl x:Name="Events" ItemTemplate="{StaticResource EventRowT}" />
+                            <TextBlock x:Name="NoEvents" Text="Nothing written about it lately." Foreground="{StaticResource TextDimBrush}" Visibility="Collapsed" />
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock x:Name="Footer" FontSize="11.5" Margin="2,12,0,0" Foreground="{StaticResource TextMutedBrush}" />
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- a word said for a moment (renamed, refused) -->
+        <Border x:Name="Toast" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,18" Padding="14,8" CornerRadius="10"
+                Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" Visibility="Collapsed"
+                Effect="{StaticResource CardShadow}">
+            <TextBlock x:Name="ToastText" FontSize="12.5" />
+        </Border>
+    </Grid>
+</Window>

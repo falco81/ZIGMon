@@ -27426,7 +27426,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         got = got if isinstance(got, dict) else {}
         out = {f: got.get(f) is True for f in cls.NOTIFIER_TOPIC_FLAGS}
         ctl = cls.notifier_control_flags(key)
-        if out['ack'] or ctl['switch'] or ctl['hush']:
+        if out['ack'] or ctl['switch'] or ctl['hush'] or ctl['details'] or ctl['configure']:
             out['view'] = True          # acknowledging, switching or hushing from a window opens the windows too
         return out
 
@@ -27624,6 +27624,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 seen = {}
             b = seen.get('battery')
             sensors.append({'name': name, 'room': room, 'open': is_open, 'since': since, 'kind': kind,
+                            'ref': self.notifier_dev_id(dev['id']),
                             'online': bool(seen.get('online', True)),
                             'battery': int(round(b)) if isinstance(b, (int, float)) and not isinstance(b, bool) else None,
                             'heating_loss': bool(is_open and room and room in calling)})
@@ -27698,6 +27699,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             per_day = trend.get(dev['id'])
             model = ' '.join(str(x) for x in (dev.get('vendor'), dev.get('model')) if x)
             rows.append({'name': self._ntf_dev_name(dev), 'room': self.deck_scrub(room, 60) if room else None, 'pct': pct,
+                         'ref': self.notifier_dev_id(dev['id']),         # (5.68) for its details: opaque
                          'model': self.deck_scrub(model, 60) or None,       # (the native windows)
                          'band': 'crit' if pct <= crit else 'warn' if pct <= warn else 'ok',
                          'last_seen': self._ntf_int_ts(seen.get('last_seen')), 'online': bool(seen.get('online', True)),
@@ -27998,7 +28000,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # "alerts_mute" does). Granting one of them lets the key open the windows too (as topics.ack does).
     NOTIFIER_MORE_TOPICS = ('offline', 'alerts', 'gateways',    # (5.65) the ESP32 gateways' health
                             'energy')                          # (5.67) energy and prices
-    NOTIFIER_CONTROL_FLAGS = ('switch', 'hush')
+    NOTIFIER_CONTROL_FLAGS = ('switch', 'hush',
+                              'details',    # (5.68) a device's details from any window (read only)
+                              'configure')  # (5.68) a device renamed from the app (a name in ZIGMon, never Zigbee2MQTT's)
     NOTIFIER_CONTROL_PLUGS_MOST = 200
     NOTIFIER_SWITCH_RATE_S, NOTIFIER_SWITCH_RATE_MIN = 4, 60
     NOTIFIER_HUSH_MOST_MIN = 24 * 60
@@ -28044,10 +28048,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if v in (None, ''):
             return {'switch': False, 'hush': False, 'plugs': []}
         if not isinstance(v, dict):
-            raise ValueError('controls is an object: {"switch": true|false, "plugs": [...], "hush": true|false}')
+            raise ValueError('controls is an object: {"switch": true|false, "plugs": [...], "hush": true|false, '
+                             '"details": true|false, "configure": true|false}')
         unknown = [k for k in v if k not in self.NOTIFIER_CONTROL_FLAGS + ('plugs',)]
         if unknown:
-            raise ValueError('controls.%s is not a permission (switch, plugs, hush)' % str(unknown[0])[:20])
+            raise ValueError('controls.%s is not a permission (switch, plugs, hush, details, configure)' % str(unknown[0])[:20])
         out = {}
         for f in self.NOTIFIER_CONTROL_FLAGS:
             one = v.get(f, False)
@@ -28078,11 +28083,16 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             out += '; switch from the app' + (' (%d)' % len(f['plugs']) if f['plugs'] else '')
         if f['hush']:
             out += '; hush alerts'
+        if f['details']:
+            out += '; device details'
+        if f['configure']:
+            out += '; rename devices'
         return out
 
     def _ntf_controls_hello(self, key):
         f = self.notifier_control_flags(key)
-        return {'switch': f['switch'], 'hush': f['hush'], 'topics': list(self.NOTIFIER_MORE_TOPICS)}
+        return {'switch': f['switch'], 'hush': f['hush'], 'details': f['details'], 'configure': f['configure'],
+                'topics': list(self.NOTIFIER_MORE_TOPICS)}
 
     @staticmethod
     def _ntf_may_switch(flags, pid):
@@ -28212,6 +28222,139 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         return 200, {'ok': True, 'muted_until': self._ntf_muted_until(),
                      'said': 'alerts hushed for %s' % human_span(minutes * 60)}
 
+    # -- (5.68) a device's details, and its name, from any window of the app: one id the app was given (a sensor's, a
+    # socket's "p..." or a device's opaque "z..."), only a device the key may see, its addresses never sent
+    NOTIFIER_DETAIL_EVENTS = 12
+    NOTIFIER_DETAIL_READINGS = 16
+    NOTIFIER_RENAME_RATE_MIN = 10
+
+    def _ntf_dev_by_ref(self, key, ref):
+        """The device an id names, if this key may see it - else None. A sensor by its id (and the key's device list);
+        a socket and a device of the windows by their opaque ids (the key may open the windows)."""
+        ref = str(ref or '')
+        if not ref or len(ref) > 200:
+            return None
+        if re.match(r'^p[0-9a-f]{12}$', ref):
+            plug = next((p for p in list(self.plugs.values()) if isinstance(getattr(p, 'name', None), str)
+                         and self.notifier_plug_id(p.name) == ref), None)
+            if plug is None or not self.notifier_topic_flags(key)['view']:
+                return None
+            return self.store.device(getattr(plug, 'device_id', '') or '')
+        if re.match(r'^z[0-9a-f]{12}$', ref):
+            if not self.notifier_topic_flags(key)['view']:
+                return None
+            refs = self.__dict__.get('_ntf_refs')
+            if not refs or refs[0] != len(self.store.devices()) or ref not in refs[1]:
+                refs = self._ntf_refs = (len(self.store.devices()),
+                                         {self.notifier_dev_id(d['id']): d['id'] for d in self.store.devices()})
+            did = refs[1].get(ref)
+            return self.store.device(did) if did else None
+        dev = self.store.device(ref)
+        if dev is None or not self.notifier_may_see(key, ref):
+            return None
+        if not any(x['id'] == ref for x in self.notifier_sensors()):
+            return None                                     # only the sensors the app is given by their id
+        return dev
+
+    def notifier_detail(self, key, body):
+        """POST /api/notifier/topic/detail {"id"}: one device as the app shows it on a click - its name, room, kind,
+        model, how it is (online, last heard, battery, link), its readings, its last events and a day of its main
+        reading. Only a key granted controls.details; names only, never an address."""
+        if not self.notifier_control_flags(key)['details']:
+            return 403, {'ok': False, 'allowed': False,
+                         'error': 'This desktop app may not show a device\'s details - an administrator allows it in ZIGMon '
+                                  'under Settings - Messages - Desktop app (Device details).'}
+        if not isinstance(body, dict):
+            return 400, {'ok': False, 'error': 'a JSON object: {"id"}'}
+        dev = self._ntf_dev_by_ref(key, body.get('id'))
+        if dev is None:
+            return 404, {'ok': False, 'error': 'there is no such device, or this app may not see it'}
+        d = self.describe(dev, self.live.get(dev['id']))
+        rooms = self._ntf_rooms()
+        room = rooms.get(dev['id']) or rooms.get(dev.get('name'))
+        sc = lambda v, n=60: self.deck_scrub(v, n) if v not in (None, '') else None
+        readings = []
+        for k, v in list((d.get('values') or {}).items()):
+            val = v.get('value')
+            if isinstance(val, bool):
+                shown = 'yes' if val else 'no'
+            elif isinstance(val, (int, float)) and not isinstance(val, bool):
+                shown = ('%g' % round(float(val), 2)) + ((' ' + v['unit']) if v.get('unit') else '')
+            elif isinstance(val, str) and val:
+                shown = val
+            else:
+                continue
+            if k in ('linkquality', 'battery', 'rssi', 'voltage_raw') or len(readings) >= self.NOTIFIER_DETAIL_READINGS:
+                continue
+            readings.append({'label': sc(v.get('label') or k, 40) or k, 'value': sc(shown, 60) or ''})
+        events = []
+        for e in self.store.events(limit=self.NOTIFIER_DETAIL_EVENTS, device=dev['id'], hide=('guard',)):
+            text = sc(e.get('detail'), 160)
+            if text:
+                events.append({'at': int(e.get('ts') or 0), 'text': text, 'level': str(e.get('level') or 'info')})
+        trend = None
+        main = next((k for k in ('temperature', 'power', 'humidity', 'co2', 'illuminance', 'battery')
+                     if k in (d.get('values') or {}) and isinstance((d['values'][k] or {}).get('value'), (int, float))), None)
+        if main:
+            rows = self.store.history(dev['id'], [main], 86400, points=48)
+            pts = [[int(r['ts']), round(float(r[main]), 2)] for r in rows if isinstance(r.get(main), (int, float))]
+            if len(pts) >= 2:
+                trend = {'label': sc((d['values'][main] or {}).get('label') or main, 40), 'unit': (d['values'][main] or {}).get('unit') or '',
+                         'points': pts[-48:]}
+        via = d.get('via') or {}
+        cf = self.notifier_control_flags(key)
+        return 200, {'ok': True, 'id': str(body.get('id')), 'name': sc(d.get('name')) or 'Device', 'room': sc(room),
+                     'source': str(dev.get('source') or ''), 'kind': sc(d.get('kind'), 30), 'model': sc(d.get('model'), 60),
+                     'vendor': sc(d.get('vendor'), 60), 'description': sc(d.get('description'), 160),
+                     'online': bool(d.get('online')), 'last_seen': int(d['last_seen']) if isinstance(d.get('last_seen'), (int, float)) else None,
+                     'first_seen': int(d['first_seen']) if isinstance(d.get('first_seen'), (int, float)) else None,
+                     'battery': d.get('battery') if isinstance(d.get('battery'), (int, float)) else None,
+                     'linkquality': d.get('linkquality') if isinstance(d.get('linkquality'), (int, float)) else None,
+                     'via': sc(via.get('name')), 'level': str(d.get('level') or 'ok'),
+                     'reasons': [sc(r, 120) for r in (d.get('reasons') or []) if isinstance(r, str)][:6],
+                     'headline': sc(d.get('headline'), 80) if isinstance(d.get('headline'), str) else None, 'readings': readings, 'events': events, 'trend': trend,
+                     'can_rename': cf['configure'] and self._ntf_may_rename(dev)}
+
+    @staticmethod
+    def _ntf_may_rename(dev):
+        return str(dev.get('source') or '') != 'plug' and not str(dev.get('id') or '').startswith(('sensor:', 'name:'))
+
+    def notifier_rename(self, key, body):
+        """POST /api/notifier/topic/rename {"id", "name"}: a device's name in ZIGMon (its alias - Zigbee2MQTT's name and
+        topic stay), from the app. Only a key granted controls.configure; an empty name gives the device its own back."""
+        if not self.notifier_control_flags(key)['configure']:
+            return 403, {'ok': False, 'allowed': False,
+                         'error': 'This desktop app may not rename devices - an administrator allows it in ZIGMon under '
+                                  'Settings - Messages - Desktop app (Rename devices).'}
+        if not isinstance(body, dict):
+            return 400, {'ok': False, 'error': 'a JSON object: {"id", "name"}'}
+        dev = self._ntf_dev_by_ref(key, body.get('id'))
+        if dev is None:
+            return 404, {'ok': False, 'error': 'there is no such device, or this app may not see it'}
+        if not self._ntf_may_rename(dev):
+            return 409, {'ok': False, 'error': 'this one is named in ZIGMon\'s "Plugs and sensors"'}
+        name = body.get('name')
+        if not isinstance(name, str):
+            return 400, {'ok': False, 'error': 'name is text'}
+        name = name.strip()
+        if name and (len(name) > 60 or not sensible_name(name)):
+            return 400, {'ok': False, 'error': 'a name of at most 60 letters, digits, spaces, dots, dashes and underscores'}
+        rates = self.__dict__.setdefault('_ntf_rename_rates', {})
+        now = time.time()
+        times = [t for t in rates.get(key['id'], []) if now - t < 60]
+        if len(times) >= self.NOTIFIER_RENAME_RATE_MIN:
+            return 429, {'ok': False, 'error': 'too many renames - at most %d a minute' % self.NOTIFIER_RENAME_RATE_MIN}
+        rates[key['id']] = times + [now]
+        old = dev.get('alias') or dev['name']
+        self.store.set_alias(dev['id'], name or None)
+        new = name or dev['name']
+        self.store.add_event('device', "renamed %s -> %s (the desktop app '%s')" % (old, new, key.get('name') or ''), 'info', dev['id'])
+        self.__dict__.pop('_ntf_topic_kept', None)
+        self.__dict__.pop('_ntf_overview_held', None)
+        self._deck_items_kept = None
+        self.bump()
+        return 200, {'ok': True, 'id': str(body.get('id')), 'name': self.deck_scrub(new, 60), 'said': 'renamed to %s' % self.deck_scrub(new, 60)}
+
     NOTIFIER_OFFLINE_KINDS = {'zigbee': 'zigbee', 'plug': 'socket', 'shelly': 'socket', 'tv': 'tv', 'gateway': 'gateway',
                               'unifi': 'network'}
 
@@ -28307,7 +28450,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             room = rooms.get(did) or rooms.get(dev.get('name'))
             b = seen.get('battery')
             model = ' '.join(str(x) for x in (dev.get('vendor'), dev.get('model')) if x)
-            rows.append({'name': self.deck_scrub(seen.get('name') or dev.get('alias') or dev.get('name') or '', 60) or 'Device',
+            rows.append({'ref': self.notifier_dev_id(dev['id']),
+                         'name': self.deck_scrub(seen.get('name') or dev.get('alias') or dev.get('name') or '', 60) or 'Device',
                          'room': self.deck_scrub(room, 60) if room else None, 'kind': self._ntf_offline_kind(dev),
                          'last_seen': self._ntf_int_ts(seen.get('last_seen')),
                          'offline_at': self._ntf_int_ts(gone.get(did)),
@@ -69142,13 +69286,14 @@ class ApiHandler(BaseHTTPRequestHandler):
                          'contacts/export', 'tv', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'rotate') \
                 and not re.match(r'^topic/[a-z]{1,20}$', which):
             return self._error(400, 'hello, sensors, wait, update, download, sms, contacts, contacts/export, sms/send, '
-                                    'tv, tv/do, topic/<name>, topic/ack, topic/switch or topic/hush')
+                                    'tv, tv/do, topic/<name>, topic/ack, topic/switch, topic/hush, topic/detail or topic/rename')
         # (5.59.4) a message is sent by POST, and only that is - and (5.60) a change to the
         # contacts, by POST to contacts, whose GET is still the read
-        if which in ('sms/send', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'rotate') and method != 'POST':
+        if which in ('sms/send', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'topic/detail', 'topic/rename',
+                     'rotate') and method != 'POST':
             return self._error(405, '%s is asked by POST' % which)
-        if which not in ('sms/send', 'contacts', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'rotate') \
-                and method != 'GET':
+        if which not in ('sms/send', 'contacts', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'topic/detail',
+                         'topic/rename', 'rotate') and method != 'GET':
             return self._error(405, '%s is asked by GET' % which)
         if not d.notifier_enabled():
             # (5.59.1) switched off: every road says so, the app's own update too
@@ -69227,12 +69372,14 @@ class ApiHandler(BaseHTTPRequestHandler):
             return self._send(status, out)
         if which.startswith('topic/'):
             # (5.63) the topic windows: a key granted topics.view (and topics.ack to acknowledge) - each time
-            if which in ('topic/ack', 'topic/switch', 'topic/hush'):
+            if which in ('topic/ack', 'topic/switch', 'topic/hush', 'topic/detail', 'topic/rename'):
                 if int(self.headers.get('Content-Length') or 0) > 4096:
                     return self._error(413, 'an acknowledgement is at most 4 KB')
-                # (the native windows) a socket switched, the alerts hushed - each its own permission, checked there
-                status, out = (d.notifier_topic_ack if which == 'topic/ack' else d.notifier_topic_switch
-                               if which == 'topic/switch' else d.notifier_topic_hush)(key, body)
+                # (the native windows) a socket switched, the alerts hushed; (5.68) a device's details, its name -
+                # each its own permission, checked there
+                status, out = {'topic/ack': d.notifier_topic_ack, 'topic/switch': d.notifier_topic_switch,
+                               'topic/hush': d.notifier_topic_hush, 'topic/detail': d.notifier_detail,
+                               'topic/rename': d.notifier_rename}[which](key, body)
             else:
                 status, out = d.notifier_topic(key, which[len('topic/'):])
             return self._send(status, out)

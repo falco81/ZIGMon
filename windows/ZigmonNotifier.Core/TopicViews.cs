@@ -37,13 +37,19 @@ public sealed record SecurityView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<
 /// <summary>(1.6.2) "Pixel 8" · "your device on FSIO · Deauthentication flood · heard by SLZB-GW" · "4 min ago".</summary>
 public sealed record WifiHitRow(string Name, string Sub, string When, bool Ap, string Tone);
 
-public sealed record OpeningRow(string Name, string Kind, string StateWord, string Duration, string Tone, string Hint);
+public sealed record OpeningRow(string Name, string Kind, string StateWord, string Duration, string Tone, string Hint) : IDeviceRef
+{
+    public string? Ref { get; init; }
+    string? IDeviceRef.DeviceRef => Ref;
+}
 public sealed record RoomGroup(string Room, int Open, IReadOnlyList<OpeningRow> Rows);
 public sealed record ActivityRow(string Name, string Room, bool Open, string When);
 public sealed record OpeningsView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<RoomGroup> Rooms, IReadOnlyList<ActivityRow> Recent, string Summary);
 
-public sealed record BatteryRow(string Name, string Room, int Pct, double Fraction, string Tone, string Forecast, string Seen)
+public sealed record BatteryRow(string Name, string Room, int Pct, double Fraction, string Tone, string Forecast, string Seen) : IDeviceRef
 {
+    public string? Ref { get; init; }
+    string? IDeviceRef.DeviceRef => Ref;
     /// <summary>Its maker and model ("" when not known), and the line under its name: room · model.</summary>
     public string Model { get; init; } = "";
     public string Sub => string.Join(" · ", new[] { Room, Model }.Where(x => x.Length > 0));
@@ -52,7 +58,11 @@ public sealed record BatteryRow(string Name, string Room, int Pct, double Fracti
 }
 public sealed record BatteriesView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<BatteryRow> Rows, string Summary);
 
-public sealed record ZigbeeRow(string Name, string Sub, string Role, bool Online, int? Lqi, double Fraction, int Bars, string Tone, string State);
+public sealed record ZigbeeRow(string Name, string Sub, string Role, bool Online, int? Lqi, double Fraction, int Bars, string Tone, string State) : IDeviceRef
+{
+    public string? Ref { get; init; }
+    string? IDeviceRef.DeviceRef => Ref;
+}
 public sealed record ZigbeeView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<ZigbeeRow> Rows, string Summary);
 
 /// <summary>(1.6.0) One gateway's card: its name and the line under it, its state in a word and why, and its facts.</summary>
@@ -63,8 +73,9 @@ public sealed record GatewayCard(string Id, string Name, string Sub, string Tone
 }
 public sealed record GatewaysView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<GatewayCard> Cards, string Summary);
 
-public sealed record PlugRow(string Name, string Room, string Kind, string Watts, double Fraction, string Share, bool On, string Tone)
+public sealed record PlugRow(string Name, string Room, string Kind, string Watts, double Fraction, string Share, bool On, string Tone) : IDeviceRef
 {
+    string? IDeviceRef.DeviceRef => Id;
     /// <summary>Its id for switching (null: ZIGMon gave none), whether this computer may switch it, and why not.</summary>
     public string? Id { get; init; }
     public bool CanSwitch { get; init; }
@@ -188,7 +199,7 @@ public static class TopicViews
         string hint = s.Open && s.HeatingLoss ? (dur.Length > 0 ? "open " + dur + " · heating on" : "open · heating on")
             : s.Open ? (dur.Length > 0 ? "open for " + dur : "open")
             : dur.Length > 0 ? "closed " + dur + " ago" : "closed";
-        return new OpeningRow(s.Name, s.Kind, word, s.Open ? dur : "", tone, hint);
+        return new OpeningRow(s.Name, s.Kind, word, s.Open ? dur : "", tone, hint) { Ref = s.Ref };
     }
 
     public static OpeningsView Openings(OpeningsData d, DateTimeOffset now)
@@ -238,7 +249,7 @@ public static class TopicViews
         var rows = d.Devices
             .OrderBy(x => x.Pct).ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(x => new BatteryRow(x.Name, x.Room ?? "", x.Pct, x.Pct / 100.0, BandTone(x.Pct, d.Warn, d.Crit), ForecastWords(x.ForecastDays),
-                !x.Online ? "offline" : x.LastSeen is { } s ? "seen " + TimeText.Ago(s, now) : "") { Model = x.Model ?? "" })
+                !x.Online ? "offline" : x.LastSeen is { } s ? "seen " + TimeText.Ago(s, now) : "") { Model = x.Model ?? "", Ref = x.Ref })
             .ToList();
         int low = rows.Count(r => r.Tone != Tones.Ok);
         var lowest = rows.FirstOrDefault();
@@ -279,7 +290,7 @@ public static class TopicViews
                 string state = x.Online ? (x.LastSeen is { } s ? TimeText.Ago(s, now) : "online")
                     : "offline" + (x.OfflineAt is { } o ? " for " + TopicFormat.Duration(now - o) : x.LastSeen is { } s2 ? " · last " + TimeText.Ago(s2, now) : "");
                 return new ZigbeeRow(x.Name, string.Join(" · ", sub), role, x.Online, x.Lqi, (x.Lqi ?? 0) / 255.0, SignalBars(x.Lqi),
-                    x.Online ? LqiTone(x.Lqi) : Tones.Crit, state);
+                    x.Online ? LqiTone(x.Lqi) : Tones.Crit, state) { Ref = x.Id };
             })
             .ToList();
         int on = d.Devices.Count(x => x.Online), off = d.Devices.Count - on;

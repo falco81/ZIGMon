@@ -265,6 +265,30 @@ internal static class Ui
         if (_icon is not null) w.Icon = _icon;
     }
 
+    /// <summary>(1.8.0) The nearest element of a type above (or at) one - through the visual tree, and the logical one for a
+    /// text's run.</summary>
+    public static T? FindParent<T>(System.Windows.DependencyObject? d) where T : System.Windows.DependencyObject
+    {
+        while (d is not null)
+        {
+            if (d is T t) return t;
+            d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : System.Windows.LogicalTreeHelper.GetParent(d);
+        }
+        return null;
+    }
+
+    /// <summary>(1.8.0) The device a click or a right-click landed on: the nearest row whose data is a device ZIGMon gave an id
+    /// for - null over anything else (a header, a chart, an empty part).</summary>
+    public static IDeviceRef? DeviceRowAt(System.Windows.DependencyObject? d)
+    {
+        while (d is not null and not System.Windows.Window)
+        {
+            if (d is System.Windows.FrameworkElement { DataContext: IDeviceRef r } && r.DeviceRef is { Length: > 0 }) return r;
+            d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : System.Windows.LogicalTreeHelper.GetParent(d);
+        }
+        return null;
+    }
+
     /// <summary>Puts plain text on the clipboard (which another program may hold for a moment: a few tries).</summary>
     public static bool CopyText(string text)
     {

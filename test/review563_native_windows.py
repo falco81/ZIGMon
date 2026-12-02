@@ -191,7 +191,8 @@ try:
     row = next((r for r in d.notifier_keys() if r['id'] == KID), {})
     check('controls' not in row, 'a new key carries a controls block: %r' % row.get('controls'))
     code, out = call('/api/notifier/hello', key=KEY)
-    check(out.get('controls') == {'switch': False, 'hush': False, 'topics': ['offline', 'alerts', 'gateways']},
+    check(out.get('controls') == {'switch': False, 'hush': False, 'details': False, 'configure': False,      # (5.68) details, rename
+                                  'topics': ['offline', 'alerts', 'gateways', 'energy']},                       # (5.67) energy
           'hello before: %r' % out.get('controls'))
     check(out.get('topics', {}).get('view') is False, 'the windows before: %r' % out.get('topics'))
     for t in ('offline', 'alerts'):
@@ -259,7 +260,8 @@ try:
                                             'controls': {'switch': True, 'plugs': [pid_lampa, pid_meter, 'p000000000000']}}, S)
     check(code == 200, 'granted: %s %r' % (code, out))
     f = d.notifier_control_flags(d.notifier_key_by_id(KID))
-    check(f == {'switch': True, 'hush': False, 'plugs': [pid_lampa]}, 'only real, switchable sockets kept: %r' % f)
+    check(f == {'switch': True, 'hush': False, 'details': False, 'configure': False, 'plugs': [pid_lampa]},
+          'only real, switchable sockets kept: %r' % f)
     check(d.notifier_topic_flags(d.notifier_key_by_id(KID))['view'] is True, 'switching opens the windows too')
     check(any('switch from the app (1)' in e for e in events()), 'the event says so: %r' % events()[-1:])
     code, out = call('/api/notifier/hello', key=KEY)
@@ -363,7 +365,7 @@ try:
 
     print('the relay')
     php = (HERE / 'web' / 'index.php').read_text()
-    check("'topic-switch'" in php and "'topic-hush'" in php and "['offline', 'alerts', 'gateways']" in php
+    check("'topic-switch'" in php and "'topic-hush'" in php and "['offline', 'alerts', 'gateways', 'energy']" in php
           and "zigmon_relay('/api/notifier/topic/' . $road, 'POST'" in php, 'index.php relays the new roads')
     check('Switch from the app' in php and 'Hush alerts' in php and 'switch_devices' in php, 'the key dialog offers them')
     check(not any('Traceback' in x for x in LOG), 'a traceback in the log: %r' % [x for x in LOG if 'Traceback' in x][:1])

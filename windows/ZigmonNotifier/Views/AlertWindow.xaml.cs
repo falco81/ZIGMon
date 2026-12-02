@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -55,6 +56,16 @@ public partial class AlertWindow : Window, IStackCard
         // reading it: the auto-close waits, and starts again when the mouse leaves
         MouseEnter += (_, _) => _closeClock.Restart(DateTimeOffset.UtcNow);
         MouseLeave += (_, _) => _closeClock.Restart(DateTimeOffset.UtcNow);
+        // (1.8.0) right-click: the sensor's details and name (as ZIGMon allows), Dismiss
+        Menus.ForWindow(this, _ => SensorItems(), "_Dismiss", () => { Sounds.Stop(); Dismiss(); });
+    }
+
+    private System.Collections.Generic.IEnumerable<System.Windows.Controls.Control> SensorItems()
+    {
+        _closeClock.Restart(DateTimeOffset.UtcNow);      // reading the menu: the card waits
+        if (_alert is not null || _test || _event.Kind == "sms") yield break;
+        if (_app.Sensors.FirstOrDefault(s => s.Id == _event.Device) is not { } sensor) yield break;
+        foreach (var item in _app.DeviceMenuItems(new DeviceRefOf(sensor.Id, sensor.Name), this)) yield return item;
     }
 
     internal void Update(TriggerEvent e, int closeAfter)

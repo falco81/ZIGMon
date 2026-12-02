@@ -48,6 +48,7 @@ public partial class RemoteWindow : Window
     internal RemoteWindow(AppController app, string? pinnedId = null)
     {
         InitializeComponent();
+        Menus.ForWindow(this);    // (1.8.0) right-click anywhere: Close (a key's own menu stays)
         Ui.ApplyIcon(this);
         _app = app;
         PinnedId = pinnedId is not null && RemoteIds.IsValid(pinnedId) ? pinnedId : null;

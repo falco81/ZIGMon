@@ -46,7 +46,11 @@ internal sealed partial class AppController
         _topics = p;
         _controls = c;
         UpdateDeckLink();
-        if (changed) TopicPermissionsChanged?.Invoke();
+        if (changed)
+        {
+            TopicPermissionsChanged?.Invoke();
+            DetailsFollowPermissions();     // (1.8.0) details taken away: their windows close
+        }
     }
 
     /// <summary>The permissions of the windows changed (an open window shows or hides its switches, says what is locked).</summary>
@@ -359,6 +363,7 @@ internal sealed partial class AppController
         bool any = _topicWindows.Count > 0 || _tvWindows.Count > 0;
         foreach (var w in _topicWindows.Values.ToList()) w.Close();
         foreach (var w in _tvWindows.Values.ToList()) w.Close();
+        foreach (var w in _detailWindows.Values.ToList()) w.Close();     // (1.8.0)
         _deckBridge.Dispose();
         if (any) DeckBridge.WriteOpen(Array.Empty<string>(), Array.Empty<string>());
     }

@@ -161,6 +161,9 @@ public sealed class ZigbeeMapCanvas : FrameworkElement
 
     private static double Radius(MapNode n) => n.Role switch { "coordinator" => 22, "router" => 15, _ => 9 };
 
+    /// <summary>(1.8.0) The device at a point of the canvas (for its right-click menu, its details), or null.</summary>
+    public MapNode? NodeAt(Point s) => HitTest(s) is { Placeholder: false } n ? n : null;
+
     private MapNode? HitTest(Point s)
     {
         for (int i = _nodes.Count - 1; i >= 0; i--)

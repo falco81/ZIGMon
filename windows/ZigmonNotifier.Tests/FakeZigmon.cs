@@ -78,6 +78,12 @@ public sealed class FakeZigmon : HttpMessageHandler
     public int RotateStatus { get; set; } = 200;
     public ConcurrentQueue<string> RotateNexts { get; } = new();
 
+    // ---- (1.8.0, ZIGMon 5.68) a device's details, its name ----
+    /// <summary>How POST topic-detail / topic-rename answer: (do, body) -> (status, JSON); null answers 400.</summary>
+    public Func<string, JsonElement, (int Status, string Body)>? DeviceAnswer { get; set; }
+    /// <summary>What was POSTed to them: (do, body as text).</summary>
+    public ConcurrentQueue<(string Do, string Body)> DeviceBodies { get; } = new();
+
     public ConcurrentQueue<SeenRequest> Requests { get; } = new();
     public int Count(string what) => Requests.Count(r => r.Uri.Query.Contains("do=" + what, StringComparison.Ordinal));
 
@@ -188,6 +194,15 @@ public sealed class FakeZigmon : HttpMessageHandler
             using var asked = JsonDocument.Parse(text);
             var (st, body) = ContactsAnswer?.Invoke(asked.RootElement)
                 ?? (200, "{\"ok\":true,\"message\":\"saved\",\"contacts\":[],\"groups\":[]}");
+            return Json(st, body);
+        }
+        if (q["do"] is "topic-detail" or "topic-rename")
+        {
+            if (request.Method != HttpMethod.Post) return Json(405, "{\"ok\":false,\"error\":\"by POST\"}");
+            string text = await request.Content!.ReadAsStringAsync(ct);
+            DeviceBodies.Enqueue((q["do"]!, text));
+            using var asked = JsonDocument.Parse(text);
+            var (st, body) = DeviceAnswer?.Invoke(q["do"]!, asked.RootElement) ?? (400, "{\"ok\":false,\"error\":\"no such road\"}");
             return Json(st, body);
         }
         if (request.Method != HttpMethod.Get) return Json(405, "{\"ok\":false,\"error\":\"the notifier asks by GET\"}");

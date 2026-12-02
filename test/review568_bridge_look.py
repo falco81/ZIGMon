@@ -14,7 +14,7 @@ Fails before 1.3.6: there was no such card.
 
     python3 test/review568_bridge_look.py < /dev/null
 
-Ports 21960-21961 (webmock). Every address is made up (documentation ranges).
+Ports 22410-22411 (webmock). Every address is made up (documentation ranges).
 """
 import json
 import os
@@ -29,7 +29,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 W = Path(tempfile.mkdtemp(prefix='zigmon-blook-'))
 SHOTS = Path(os.environ.get('SHOTS') or (W / 'shots'))
-STATES = {'ncp': (21960, 'efr32-ncp'), 'rcp': (21961, 'efr32-rcp')}
+STATES = {'ncp': (22410, 'efr32-ncp'), 'rcp': (22411, 'efr32-rcp')}
 bad = []
 
 

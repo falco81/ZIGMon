@@ -344,8 +344,11 @@ public sealed class AlertStyleModel : INotifyPropertyChanged
 }
 
 /// <summary>One line of the Watched sensors list. All text is cleaned plain text from the core.</summary>
-public sealed class SensorRow : INotifyPropertyChanged
+public sealed class SensorRow : INotifyPropertyChanged, IDeviceRef
 {
+    /// <summary>(1.8.0) Its id for its details - only while ZIGMon offers it to this key (a watched one it no longer offers has none).</summary>
+    string? IDeviceRef.DeviceRef => _sensor is null ? null : Id;
+
     private readonly AppController _app;
     private SensorInfo? _sensor;
     private bool _watched;

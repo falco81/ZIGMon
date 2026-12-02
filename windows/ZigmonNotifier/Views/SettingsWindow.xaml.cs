@@ -29,6 +29,7 @@ public partial class SettingsWindow : Window
     internal SettingsWindow(AppController app)
     {
         InitializeComponent();
+        Menus.ForWindow(this);    // (1.8.0) right-click anywhere: Close (fields keep their own)
         Ui.ApplyIcon(this);
         _app = app;
         WindowPlacer.Attach(this, WindowPlacement.Settings, app); // where it was, on which monitor

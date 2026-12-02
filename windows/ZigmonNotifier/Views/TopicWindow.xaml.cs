@@ -167,6 +167,7 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
         Deactivated += (_, _) => DeactivatedAt = DateTimeOffset.UtcNow;
         SizeChanged += (_, _) => Arrange();
         PreviewKeyDown += OnKeys;
+        WireMenus();                        // (1.8.0) a right-click menu everywhere, a device's details on a click
         Loaded += (_, _) =>
         {
             Appear();
@@ -817,10 +818,6 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
         _ = SwitchAsync(id, cb.IsChecked == true, false, cb);
     }
 
-    private void OnPlugOn(object sender, RoutedEventArgs e) { if (sender is MenuItem { Tag: string id }) _ = SwitchAsync(id, true, false, null); }
-    private void OnPlugOff(object sender, RoutedEventArgs e) { if (sender is MenuItem { Tag: string id }) _ = SwitchAsync(id, false, false, null); }
-    private void OnPlugHold(object sender, RoutedEventArgs e) { if (sender is MenuItem { Tag: string id }) _ = SwitchAsync(id, true, true, null); }
-    private void OnPlugGiveBack(object sender, RoutedEventArgs e) { if (sender is MenuItem { Tag: string id }) _ = SwitchAsync(id, false, true, null); }
 
     // ---- alerts: hush ------------------------------------------------------------------------------------------
 

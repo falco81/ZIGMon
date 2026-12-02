@@ -25,7 +25,11 @@ public sealed record SecurityData(
     public IReadOnlyList<WifiHit> Mine { get; init; } = Array.Empty<WifiHit>();
 }
 
-public sealed record OpeningSensor(string Name, string? Room, bool Open, DateTimeOffset? Since, string Kind, bool Online, int? Battery, bool HeatingLoss);
+public sealed record OpeningSensor(string Name, string? Room, bool Open, DateTimeOffset? Since, string Kind, bool Online, int? Battery, bool HeatingLoss)
+{
+    /// <summary>(1.8.0, ZIGMon 5.68) Its opaque id ("z" and 12 hex), for its details; null from an older ZIGMon.</summary>
+    public string? Ref { get; init; }
+}
 public sealed record OpeningEvent(DateTimeOffset At, string Name, string? Room, bool Open);
 public sealed record OpeningsData(IReadOnlyList<OpeningSensor> Sensors, IReadOnlyList<OpeningEvent> Recent, bool HeatingLoss);
 
@@ -33,6 +37,8 @@ public sealed record BatteryDevice(string Name, string? Room, int Pct, string Ba
 {
     /// <summary>Its maker and model, when ZIGMon knows them (the native windows).</summary>
     public string? Model { get; init; }
+    /// <summary>(1.8.0, ZIGMon 5.68) Its opaque id ("z" and 12 hex), for its details; null from an older ZIGMon.</summary>
+    public string? Ref { get; init; }
 }
 public sealed record BatteriesData(IReadOnlyList<BatteryDevice> Devices, double Warn, double Crit);
 
@@ -229,7 +235,8 @@ public static partial class ProtocolParser
         {
             if (s.ValueKind != JsonValueKind.Object || Bool(s, "open") is not { } open) continue;
             list.Add(new OpeningSensor(Str(s, "name", NameMax) is { Length: > 0 } n ? n : "Sensor", Opt(s, "room", RoomMax), open, Time(s, "since"),
-                OneOf(s, "kind", "contact", "window", "door", "contact"), Bool(s, "online") != false, BatteryOf(s), Bool(s, "heating_loss") == true));
+                OneOf(s, "kind", "contact", "window", "door", "contact"), Bool(s, "online") != false, BatteryOf(s), Bool(s, "heating_loss") == true)
+            { Ref = MapId(s, "ref", 'z') });
         }
         var recent = new List<OpeningEvent>();
         foreach (var e in Rows(r, "recent", 60))
@@ -248,7 +255,7 @@ public static partial class ProtocolParser
             if (d.ValueKind != JsonValueKind.Object || Int(d, "pct") is not { } pct) continue;
             int? fc = Int(d, "forecast_days") is { } f && f >= 0 && f < 100000 ? f : null;
             list.Add(new BatteryDevice(Str(d, "name", NameMax) is { Length: > 0 } n ? n : "Device", Opt(d, "room", RoomMax), Math.Clamp(pct, 0, 100),
-                OneOf(d, "band", "ok", "ok", "warn", "crit"), Time(d, "last_seen"), Bool(d, "online") != false, fc) { Model = Opt(d, "model", 60) });
+                OneOf(d, "band", "ok", "ok", "warn", "crit"), Time(d, "last_seen"), Bool(d, "online") != false, fc) { Model = Opt(d, "model", 60), Ref = MapId(d, "ref", 'z') });
         }
         return new BatteriesData(list, Math.Clamp(TopicNum(r, "warn") ?? 30, 0, 100), Math.Clamp(TopicNum(r, "crit") ?? 15, 0, 100));
     }

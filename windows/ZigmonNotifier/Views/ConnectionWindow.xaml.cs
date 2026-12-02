@@ -24,6 +24,7 @@ public partial class ConnectionWindow : Window
     internal ConnectionWindow(AppController app)
     {
         InitializeComponent();
+        Menus.ForWindow(this);    // (1.8.0) right-click anywhere: Close (fields keep their own)
         Ui.ApplyIcon(this);
         _app = app;
         WindowPlacer.Attach(this, WindowPlacement.Connection, app); // (1.4.2) where it was, on which monitor

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -59,6 +60,31 @@ internal static class Menus
         var s = new Separator();
         if (Application.Current?.TryFindResource("MenuLine") is Style st) s.Style = st;
         return s;
+    }
+
+    /// <summary>
+    /// (1.8.0) A window's own right-click menu, wherever nothing else has one: what the window offers there (built at the
+    /// moment, may be empty), then Close. Fields keep theirs (cut, copy, paste); an element with a menu of its own keeps it.
+    /// </summary>
+    public static void ForWindow(Window w, Func<DependencyObject?, IEnumerable<Control>>? extra = null, string closeWords = "C_lose", Action? close = null)
+    {
+        w.ContextMenu = New();
+        w.ContextMenuOpening += (_, e) =>
+        {
+            var src = e.OriginalSource as DependencyObject;
+            for (var d = src; d is not null and not Window; d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+                if (d is TextBoxBase or PasswordBox or ComboBox || d is FrameworkElement { ContextMenu: not null } fe && !ReferenceEquals(fe, w))
+                    return;
+            var m = New();
+            if (extra is not null)
+            {
+                int before = m.Items.Count;
+                foreach (var item in extra(src)) m.Items.Add(item);
+                if (m.Items.Count > before) m.Items.Add(Line());
+            }
+            m.Items.Add(Item(closeWords, "\uE711", close ?? w.Close, true, "Esc"));
+            Open(m, w, e);
+        };
     }
 
     /// <summary>

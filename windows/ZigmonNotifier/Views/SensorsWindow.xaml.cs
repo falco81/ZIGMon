@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Linq;
 using System.Windows;
 using System.Windows.Data;
+using System.Windows.Controls;
 using ZigmonNotifier.Core;
 
 namespace ZigmonNotifier.Views;
@@ -42,6 +43,24 @@ public partial class SensorsWindow : Window
         };
         Rebuild();
         Loaded += (_, _) => SearchBox.Focus();
+        // (1.8.0) right-click: a sensor's details, its name (as ZIGMon allows), the window's own
+        ContextMenu = Menus.New();
+        ContextMenuOpening += OnMenu;
+    }
+
+    private void OnMenu(object sender, ContextMenuEventArgs e)
+    {
+        var src = e.OriginalSource as DependencyObject;
+        if (src is not null && (Ui.FindParent<System.Windows.Controls.Primitives.TextBoxBase>(src) is not null || Ui.FindParent<ComboBox>(src) is not null)) return;
+        var m = Menus.New();
+        if (src is not null && Ui.DeviceRowAt(src) is { } row)
+        {
+            foreach (var item in _app.DeviceMenuItems(row, this)) m.Items.Add(item);
+            m.Items.Add(Menus.Line());
+        }
+        m.Items.Add(Menus.Item("_Find…", "\uE721", () => { SearchBox.Focus(); SearchBox.SelectAll(); }, true, "Ctrl+F"));
+        m.Items.Add(Menus.Item("C_lose", "\uE711", Close, true, "Esc"));
+        Menus.Open(m, this, e);
     }
 
     private void Rebuild()

@@ -20,6 +20,7 @@ public partial class NoticeWindow : Window
     internal NoticeWindow(string headline, string main, string meta, string icon)
     {
         InitializeComponent();
+        Menus.ForWindow(this, null, "_Dismiss", Leave);    // (1.8.0) right-click: Dismiss
         Ui.ApplyIcon(this);
         Headline.Text = headline;
         MainText.Text = main;

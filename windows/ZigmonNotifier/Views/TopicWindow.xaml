@@ -609,15 +609,7 @@
 
         <DataTemplate x:Key="PlugTemplate" DataType="{x:Type c:PlugRow}">
             <Border Style="{StaticResource Row}" Padding="16,8" MinHeight="52">
-                <Border.ContextMenu>
-                    <ContextMenu>
-                        <MenuItem Header="Switch on" Tag="{Binding Id}" Click="OnPlugOn" IsEnabled="{Binding CanSwitch}" />
-                        <MenuItem Header="Switch off" Tag="{Binding Id}" Click="OnPlugOff" IsEnabled="{Binding CanSwitch}" />
-                        <Separator />
-                        <MenuItem Header="Switch on and keep it on (rules leave it alone)" Tag="{Binding Id}" Click="OnPlugHold" IsEnabled="{Binding CanSwitch}" />
-                        <MenuItem Header="Switch off and give it back to the rules" Tag="{Binding Id}" Click="OnPlugGiveBack" IsEnabled="{Binding CanSwitch}" />
-                    </ContextMenu>
-                </Border.ContextMenu>
+                <!-- (1.8.0) its right-click menu is the windows' own (TopicWindow.Menus.cs): details, rename, the switches -->
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />

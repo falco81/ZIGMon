@@ -25,13 +25,20 @@ public static class PlugIds
 public sealed record ControlPermissions(bool Switch, bool Hush)
 {
     public static readonly ControlPermissions None = new(false, false);
+    /// <summary>(1.8.0, ZIGMon 5.68) A device's details on a click (controls.details), its name changed from the app (controls.configure).</summary>
+    public bool Details { get; init; }
+    public bool Configure { get; init; }
     public bool Offered { get; init; }
     /// <summary>(1.6.0) The windows of the app's own this ZIGMon has (hello.controls.topics: offline, alerts, gateways ...).</summary>
     public IReadOnlyList<string> Topics { get; init; } = Array.Empty<string>();
 }
 
 public sealed record OfflineDevice(string Name, string? Room, string Kind, DateTimeOffset? LastSeen, DateTimeOffset? OfflineAt, string? Via,
-    string? Model, int? Battery);
+    string? Model, int? Battery)
+{
+    /// <summary>(1.8.0, ZIGMon 5.68) Its opaque id ("z" and 12 hex), for its details; null from an older ZIGMon.</summary>
+    public string? Ref { get; init; }
+}
 public sealed record OfflineData(IReadOnlyList<OfflineDevice> Devices, int Count, int Total);
 
 /// <summary>One alert of the Alerts window: a standing one (until seen) or a security alert of the last 24 hours.</summary>
@@ -49,7 +56,10 @@ public static partial class ProtocolParser
         if (o.TryGetProperty("topics", out var tl) && tl.ValueKind == JsonValueKind.Array)
             foreach (var x in tl.EnumerateArray())
                 if (x.ValueKind == JsonValueKind.String && x.GetString() is { } s && TopicNames.IsTopic(s) && !topics.Contains(s) && topics.Count < 32) topics.Add(s);
-        return new ControlPermissions(Bool(o, "switch") == true, Bool(o, "hush") == true) { Offered = true, Topics = topics };
+        return new ControlPermissions(Bool(o, "switch") == true, Bool(o, "hush") == true)
+        {
+            Offered = true, Topics = topics, Details = Bool(o, "details") == true || Bool(o, "configure") == true, Configure = Bool(o, "configure") == true,
+        };
     }
 
     /// <summary>hello.controls, read on its own.</summary>
@@ -65,7 +75,7 @@ public static partial class ProtocolParser
             if (d.ValueKind != JsonValueKind.Object) continue;
             list.Add(new OfflineDevice(Str(d, "name", NameMax) is { Length: > 0 } n ? n : "Device", Opt(d, "room", RoomMax),
                 OneOf(d, "kind", "other", OfflineKinds), Time(d, "last_seen"), Time(d, "offline_at"), Opt(d, "via", NameMax), Opt(d, "model", 60),
-                Int(d, "battery") is { } b ? Math.Clamp(b, 0, 100) : null));
+                Int(d, "battery") is { } b ? Math.Clamp(b, 0, 100) : null) { Ref = MapId(d, "ref", 'z') });
         }
         int count = Math.Max(list.Count, Math.Clamp(Int(r, "count") ?? 0, 0, 100000));
         return new OfflineData(list, count, Math.Max(count, Math.Clamp(Int(r, "total") ?? 0, 0, 100000)));
@@ -111,8 +121,10 @@ public static partial class ProtocolParser
 public sealed record KindChip(string Kind, string Word, int Count);
 
 public sealed record OfflineRow(string Key, string Name, string Room, string Kind, string KindWord, string Gone, string Seen, string Via,
-    string Model, string Tone, bool BackOnline)
+    string Model, string Tone, bool BackOnline) : IDeviceRef
 {
+    public string? Ref { get; init; }
+    string? IDeviceRef.DeviceRef => Ref;
     /// <summary>The line under its name: room · via · model.</summary>
     public string Sub => string.Join(" · ", new[] { Room, Via.Length > 0 ? "via " + Via : "", Model }.Where(x => x.Length > 0));
 }
@@ -244,7 +256,7 @@ public static class NativeViews
             string gone = since is { } s ? TopicFormat.Duration(now - s) : "never heard";
             string seen = x.LastSeen is { } ls ? "last seen " + When(ls, now) : "no report yet";
             string tone = since is null || now - since.Value >= LongGone ? Tones.Crit : Tones.Warn;
-            return new OfflineRow(KeyOf(x), x.Name, x.Room ?? "", x.Kind, KindWord(x.Kind), gone, seen, x.Via ?? "", x.Model ?? "", tone, false);
+            return new OfflineRow(KeyOf(x), x.Name, x.Room ?? "", x.Kind, KindWord(x.Kind), gone, seen, x.Via ?? "", x.Model ?? "", tone, false) { Ref = x.Ref };
         }
         // the longest gone first; one never heard from at all before them
         var ordered = d.Devices.OrderBy(x => x.OfflineAt ?? x.LastSeen ?? DateTimeOffset.MinValue)
@@ -258,7 +270,7 @@ public static class NativeViews
             foreach (var (dev, at) in back.Where(b => Wanted(b.Device)).OrderByDescending(b => b.At))
                 rows.Add(new OfflineRow(KeyOf(dev), dev.Name, dev.Room ?? "", dev.Kind, KindWord(dev.Kind), "back " + TimeText.Ago(at, now, Inv),
                     (dev.OfflineAt ?? dev.LastSeen) is { } was ? "was gone " + TopicFormat.Duration(at - was) : "heard again", dev.Via ?? "", dev.Model ?? "",
-                    Tones.Ok, true));
+                    Tones.Ok, true) { Ref = dev.Ref });
         rows.AddRange(ordered.Where(Wanted).Select(RowOf));
         var longest = ordered.FirstOrDefault();
         int online = Math.Max(0, d.Total - d.Count);

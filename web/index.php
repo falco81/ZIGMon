@@ -1151,6 +1151,7 @@ if (isset($_GET['api'])) {
         $byPost = ($do === 'sms-send' || $do === 'contacts-save' || $do === 'tv-do'    /* (5.62) tv-do: the TV remote */
                    || $do === 'topic-ack'                                             /* (5.63) a standing alert seen */
                    || $do === 'topic-switch' || $do === 'topic-hush'                 /* a socket switched, the alerts hushed */
+                   || $do === 'topic-detail' || $do === 'topic-rename'               /* (5.68) a device's details, its name */
                    || $do === 'rotate');                                             /* (5.67) the app's new key */
         if ($byPost ? $method !== 'POST' : $method !== 'GET') {
             http_response_code(405);
@@ -1160,11 +1161,11 @@ if (isset($_GET['api'])) {
         }
         if (!in_array($do, ['hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms-send',
                             'contacts-save', 'contacts-export', 'tv', 'tv-do', 'topic', 'topic-ack', 'topic-switch',
-                            'topic-hush', 'rotate'], true)) {
+                            'topic-hush', 'rotate', 'topic-detail', 'topic-rename'], true)) {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'do is hello, sensors, wait, update, download, sms, contacts, '
                               . 'sms-send, contacts-save, contacts-export, tv, tv-do, topic, topic-ack, topic-switch, '
-                              . 'topic-hush or rotate']);
+                              . 'topic-hush, topic-detail, topic-rename or rotate']);
             exit;
         }
         $key = substr(preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($_SERVER['HTTP_X_ZIGMON_NOTIFIER'] ?? '')), 0, 80);
@@ -1231,7 +1232,7 @@ if (isset($_GET['api'])) {
             zigmon_relay('/api/notifier/tv/do', 'POST', $in, 45.0, ['X-Zigmon-Notifier: ' . $key]);
             exit;
         }
-        if ($do === 'topic-ack' || $do === 'topic-switch' || $do === 'topic-hush') {
+        if ($do === 'topic-ack' || $do === 'topic-switch' || $do === 'topic-hush' || $do === 'topic-detail' || $do === 'topic-rename') {
             /* (5.63) a topic window: one standing alert acknowledged (the key's topics.ack, checked there); a socket
                switched from House power (controls.switch) or the alerts hushed (controls.hush) - each checked there */
             $raw = (string) file_get_contents('php://input', false, null, 0, 4097);
@@ -1241,7 +1242,8 @@ if (isset($_GET['api'])) {
                 echo json_encode(['ok' => false, 'error' => 'The app sent something ZIGMon cannot read (not a JSON object).']);
                 exit;
             }
-            $road = $do === 'topic-ack' ? 'ack' : ($do === 'topic-switch' ? 'switch' : 'hush');
+            $road = ['topic-ack' => 'ack', 'topic-switch' => 'switch', 'topic-hush' => 'hush',
+                     'topic-detail' => 'detail', 'topic-rename' => 'rename'][$do];   /* (5.68) detail, rename: checked there */
             if ($road === 'ack') {
                 zigmon_relay('/api/notifier/topic/ack', 'POST', $in, 15.0, ['X-Zigmon-Notifier: ' . $key]);
             } else {
@@ -42379,6 +42381,8 @@ function ntfSummary(name, mode, nsens, nrules, sms, decks, tv, topics, overview,
   if (controls && controls.switch) parts.push('switches ' + ((controls.plugs || []).length
     ? controls.plugs.length + ' socket' + (controls.plugs.length === 1 ? '' : 's') : 'the sockets and lights'));
   if (controls && controls.hush) parts.push('hushes the alerts');
+  if (controls && controls.details) parts.push('shows a device’s details');      /* (5.68) */
+  if (controls && controls.configure) parts.push('renames devices');
   var none = !sms.read && !sms.send && !sms.contacts;
   return who + ' ' + parts[0] + (parts.length > 2 ? ', ' : parts.length > 1 ? ' and ' : '')
     + parts.slice(1, -1).join(', ') + (parts.length > 2 ? ' and ' : '') + (parts.length > 1 ? parts[parts.length - 1] : '')
@@ -42407,7 +42411,7 @@ function ntfEdit(k) {
   var overview = !!(k && k.overview);   /* (5.63) the overview in the tray: off until switched on here */
   /* the native windows: switching sockets and lights, hushing the alerts - off until switched on here */
   var plugsAll = d.switch_devices || [];
-  var controls = Object.assign({switch: false, hush: false, plugs: []}, (k && k.controls) || {});
+  var controls = Object.assign({switch: false, hush: false, details: false, configure: false, plugs: []}, (k && k.controls) || {});
   controls.plugs = (controls.plugs || []).slice();
   var plugMode = controls.plugs.length ? 'some' : 'all';
   var rules = (k && k.rules) || [];
@@ -42421,7 +42425,7 @@ function ntfEdit(k) {
     if (pid !== 'all') { tv.control = false; tv.text = false; }   /* (5.62) the TV remote: the same */
     if (pid !== 'all') { topics.view = false; topics.ack = false; }   /* (5.63) the topic windows: the same */
     if (pid !== 'all') overview = false;                           /* (5.63) the overview: the same */
-    if (pid !== 'all') { controls.switch = false; controls.hush = false; }   /* switching, hushing: the same */
+    if (pid !== 'all') { controls.switch = false; controls.hush = false; controls.details = false; controls.configure = false; }   /* switching, hushing, (5.68) details, renaming: the same */
     if (pid === 'all') {
       if (!decks.length) decks = ntfDecksAuto(name.value).length ? ntfDecksAuto(name.value)
         : installs.map(function (x) { return x.id; });
@@ -42436,7 +42440,8 @@ function ntfEdit(k) {
   var tell = function () {
     summary.textContent = ntfSummary(name.value.trim(), mode, Object.keys(chosen).length, rules.length, sms, decks,
                                      {control: tv.control, text: tv.text, devices: tvMode === 'some' ? tv.devices : []}, topics, overview,
-                                     {switch: controls.switch, hush: controls.hush, plugs: plugMode === 'some' ? controls.plugs : []});
+                                     {switch: controls.switch, hush: controls.hush, details: controls.details, configure: controls.configure,
+                                      plugs: plugMode === 'some' ? controls.plugs : []});
     capPresetsMark(presets, function (pid) {
       if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control && !overview;
       if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control && !overview;
@@ -42585,8 +42590,9 @@ function ntfEdit(k) {
                     on: topics.view,
                     onSwitch: function (on) {
                       topics.view = on;
-                      if (!on) { topics.ack = false; controls.switch = false; controls.hush = false; }
-                      wc.sync(); wa.sync(); if (cards['controls-switch']) { cards['controls-switch'].sync(); cards['controls-hush'].sync(); }
+                      if (!on) { topics.ack = false; controls.switch = false; controls.hush = false; controls.details = false; controls.configure = false; }
+                      wc.sync(); wa.sync();
+                      ['controls-switch', 'controls-hush', 'controls-details', 'controls-configure'].forEach(function (c) { if (cards[c]) cards[c].sync(); });
                       tell();
                     }});
   wc.sw.input.dataset.topics = 'view';
@@ -42659,6 +42665,33 @@ function ntfEdit(k) {
   hu.sync = function () { hu.classList.toggle('on', !!controls.hush); hu.sw.input.checked = !!controls.hush; hu.more.hidden = true; };
   cards['controls-hush'] = hu;
   list.appendChild(hu);
+  /* (5.68) a click or right-click on a row of any window: the device's details (read only), and its name */
+  var dt = capCard({cap: 'controls-details', icon: '🔎', title: 'Device details',
+                    desc: 'A click (or right-click › Details) on a device in any window of the app shows more: its room, '
+                      + 'model, battery, link, when it was last heard, its readings, its last events and a day of its '
+                      + 'main reading - names only, never an address. Only the devices the key already sees.',
+                    on: controls.details,
+                    onSwitch: function (on) {
+                      controls.details = on; if (on) topics.view = true; else controls.configure = false;
+                      dt.sync(); cf.sync(); wc.sync(); tell();
+                    }});
+  dt.sw.input.dataset.controls = 'details';
+  dt.sync = function () { dt.classList.toggle('on', !!controls.details); dt.sw.input.checked = !!controls.details; dt.more.hidden = true; };
+  cards['controls-details'] = dt;
+  list.appendChild(dt);
+  var cf = capCard({cap: 'controls-configure', icon: '✏️', title: 'Rename devices',
+                    desc: 'The app may give a device another name in ZIGMon (right-click › Rename, or in its details) - '
+                      + 'the name shown here, on the decks and in the messages; Zigbee2MQTT’s name and topic stay. An '
+                      + 'empty name gives it its own back. Written into the events with the key’s name.',
+                    on: controls.configure,
+                    onSwitch: function (on) {
+                      controls.configure = on; if (on) { controls.details = true; topics.view = true; }
+                      cf.sync(); dt.sync(); wc.sync(); tell();
+                    }});
+  cf.sw.input.dataset.controls = 'configure';
+  cf.sync = function () { cf.classList.toggle('on', !!controls.configure); cf.sw.input.checked = !!controls.configure; cf.more.hidden = true; };
+  cards['controls-configure'] = cf;
+  list.appendChild(cf);
   /* (5.62) the TV remote: the app's Remote window - and typing on the TV, a card of its own */
   var tc = capCard({cap: 'tv-control', icon: '📺', title: 'TV remote', on: tv.control,
                     desc: 'The app’s Remote window: the TVs’ keys, the volume, the channel, power and apps - and the '
@@ -42825,7 +42858,8 @@ function ntfEdit(k) {
         if (plugMode === 'some' && controls.switch && !controls.plugs.length) {
           zmodalSaid(new Error('choose at least one socket, or Every socket and light'), gen); return;
         }
-        body.controls = {switch: !!controls.switch, hush: !!controls.hush, plugs: plugMode === 'some' ? controls.plugs : []};
+        body.controls = {switch: !!controls.switch, hush: !!controls.hush, details: !!controls.details, configure: !!controls.configure,
+                         plugs: plugMode === 'some' ? controls.plugs : []};
         /* the links are sent only when they may have changed: an automatic one stays automatic */
         if (decksTouched || (k && decks.join() !== (k.decks || []).map(function (x) { return x.id; }).join())) body.decks = decks;
         ntfAsk(body, b).then(function (x) {
