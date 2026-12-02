@@ -2387,7 +2387,12 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.66.1**
+Current version: **5.66.2**
+
+5.66.2 — the WiFi tab's sniffer cards show what each sniffer hears.
+
+- **Fix**: on the WiFi tab's Security part every sniffer card said "–" for the networks and stations heard, the alerts since start, the busiest and quietest channel and how busy your own channel is, and the summary above them said 0 networks heard - the cards read a field the gateway's readings do not have. They read the reading itself now.
+- **Fix**: the event log (and anything that reads it back, as the guard's counts do) answers with an event written a moment before - since 5.66.1 it could be missing for up to a second.
 
 5.66.1 — a socket or light switched off says 0 W at once; ZIGMon for Stream Deck 1.3.10.
 
