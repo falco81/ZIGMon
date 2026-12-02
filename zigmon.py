@@ -8247,6 +8247,7 @@ class Storage(object):
         was on the page. Case does not matter, as in grep -i, and the words
         may sit in the detail, the device or the kind. `hide`: kinds left out
         (5.44 - the guard's own, for whoever is not an administrator)."""
+        self._readings_fresh()            # (5.66.2) an event just written is in the answer
         where, args = [], []
         if hide:
             where.append('kind NOT IN (%s)' % ','.join('?' * len(hide)))
@@ -63699,7 +63700,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 st = states.get(eid) or {}
                 if not st.get('available', True):
                     return None
-                v = (st.get('attrs') or {}).get(attr) if attr else st.get('state')
+                # (5.66.2) a state's reading is its 'value' (esp_clean_state, PROTOCOL.md): 'state' was read, nothing
+                # there, and every sniffer card said "-"
+                v = (st.get('attrs') or {}).get(attr) if attr else st.get('value')
                 return v if isinstance(v, (int, float, str)) and not isinstance(v, bool) else None
             kept = rt.get('wifiown_kept') or {}
             gws.append({'name': r.get('name') or r['id'], 'online': rt.get('online') is True,

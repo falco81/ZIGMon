@@ -106,11 +106,15 @@ d.store.set_meta('esp_gateways', json.dumps([{'id': GW, 'name': 'Attic', 'enable
                                                'described': {'modules': [{'id': 'wifisniff'}]}}]))
 rt = d._esp_rt_of(GW)
 rt['online'] = True
-rt['states'] = {'wifisniff.aps': {'state': 31, 'attrs': {}, 'available': True},
-                'wifisniff.stations': {'state': 57, 'attrs': {}, 'available': True},
-                'wifisniff.busiest': {'state': 6, 'attrs': {'util': 41}, 'available': True},
-                'wifisniff.quietest': {'state': 11, 'attrs': {}, 'available': True},
-                'wifisniff.alerts': {'state': 4, 'attrs': {'last_kind': 'deauth_flood'}, 'available': True}}
+# (5.66.2) as the firmware sends them (mod_wifisniff.cpp fill(): the reading is 'value'), through the daemon's own check
+rt['states'] = {eid: zigmon.esp_clean_state(raw) for eid, raw in {
+    'wifisniff.aps': {'value': 31, 'attrs': {'hidden': 2}, 'available': True, 'busy': False, 'last': None},
+    'wifisniff.stations': {'value': 57, 'attrs': {'randomised': 20}, 'available': True, 'busy': False, 'last': None},
+    'wifisniff.busiest': {'value': 6, 'attrs': {'util': 41}, 'available': True, 'busy': False, 'last': None},
+    'wifisniff.quietest': {'value': 11, 'attrs': {'util': 3}, 'available': True, 'busy': False, 'last': None},
+    'wifisniff.own_util': {'value': 18.5, 'attrs': {'channel': 1}, 'available': True, 'busy': False, 'last': None},
+    'wifisniff.alerts': {'value': 4, 'attrs': {'last_kind': 'deauth_flood'}, 'available': True, 'busy': False,
+                         'last': None}}.items()}
 pushed = []
 d._ntf_push = lambda dev, kind, k, what, extra: pushed.append(extra)
 row = {'id': GW, 'name': 'Attic', 'enabled': True}
