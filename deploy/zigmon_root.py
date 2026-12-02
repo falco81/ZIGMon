@@ -2257,6 +2257,89 @@ def add_bytes(tar, name, data, mode=0o600):
     tar.addfile(info, io.BytesIO(data))
 
 
+def db_bytes(live):
+    """The database and its write-ahead log, in bytes (what a copy of it needs)."""
+    n = 0
+    for suf in ('', '-wal'):
+        try:
+            n += os.path.getsize(live + suf)
+        except OSError:
+            pass
+    return n
+
+
+def work_room(need):
+    """(5.66.1) Where the full backup's working copy goes: the first of the backups' own folder, /var/tmp and /tmp
+    with room for it - not /tmp first, a RAM disk on many systems, too small for a big database. Refused, saying
+    the room each has, when none has it."""
+    seen = []
+    for d in (FULL_DIR, '/var/tmp', tempfile.gettempdir()):
+        try:
+            free = shutil.disk_usage(d).free
+        except OSError:
+            continue
+        seen.append('%s %d MB' % (d, free // 1048576))
+        if free >= need:
+            return d
+    raise Refused('not enough free space for the database copy of the backup: it needs about %d MB, free: %s'
+                  % (need // 1048576 + 1, ', '.join(seen) or 'nothing could be asked'))
+
+
+def db_snapshot(live, dest, tries=3, pause=2.0):
+    """(5.66.1) A consistent copy of the live database at `dest`, while zigmon keeps writing to it. SQLite's own
+    backup, read-only, tried `tries` times (5.66.0's upgrade from the dashboard stopped at its first "disk I/O
+    error" - a moment the daemon held the write-ahead log, or the disk did); then a plain copy of the file and its
+    write-ahead log into a folder of its own, opened there (SQLite replays the log) and checked (quick_check)
+    before it is taken. Refused, with what each said, when neither gives a sound copy. Says how it was made."""
+    import sqlite3
+    said = []
+    for i in range(max(1, tries)):
+        try:
+            if os.path.exists(dest):
+                os.unlink(dest)
+            src = sqlite3.connect('file:%s?mode=ro' % live, uri=True, timeout=30)
+            dst = sqlite3.connect(dest)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+            return 'SQLite backup' + (' (at try %d)' % (i + 1) if i else '')
+        except sqlite3.Error as e:
+            said.append(str(e))
+            if i + 1 < tries:
+                time.sleep(pause * (i + 1))
+    side = dest + '.plain'
+    try:
+        shutil.rmtree(side, ignore_errors=True)
+        os.makedirs(side, mode=0o700)
+        base = os.path.join(side, 'history.db')
+        for suf in ('', '-wal'):
+            if os.path.exists(live + suf):
+                shutil.copyfile(live + suf, base + suf)
+        con = sqlite3.connect(base)
+        try:
+            ok = (con.execute('PRAGMA quick_check').fetchone() or [''])[0]
+            if ok != 'ok':
+                raise sqlite3.DatabaseError('the copy does not check out: %s' % str(ok)[:120])
+            if os.path.exists(dest):
+                os.unlink(dest)
+            dst = sqlite3.connect(dest)
+            try:
+                con.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            con.close()
+        return 'a plain copy, checked (SQLite\'s own backup said: %s)' % said[-1][:120]
+    except (OSError, sqlite3.Error) as e:
+        raise Refused('the database could not be copied for the backup - SQLite\'s own backup said "%s" %d times, a '
+                      'plain copy: %s. Look at the disk: df -h %s; journalctl -k | grep -i error'
+                      % (said[-1][:120] if said else '?', len(said), str(e)[:160], os.path.dirname(live) or '/'))
+    finally:
+        shutil.rmtree(side, ignore_errors=True)
+
+
 def full_make(why='by hand', db_name=None, keep=7, suffix=''):
     """A backup of the whole installation into FULL_DIR. `db_name` is a copy
     of the database the daemon made a moment ago in its backups folder;
@@ -2277,7 +2360,9 @@ def full_make(why='by hand', db_name=None, keep=7, suffix=''):
     manifest = {'kind': 'zigmon-full', 'format': 1, 'version': installed_version(),
                 'host': hostname(), 'made_at': int(time.time()), 'why': str(why)[:80],
                 'top': top, 'files': []}
-    work = tempfile.mkdtemp(prefix='zigmon-full-')
+    live_db = db_file()
+    # (5.66.1) the working copy where there is room for it (the database twice: its copy and the plain copy's)
+    work = tempfile.mkdtemp(prefix='zigmon-full-', dir=work_room(2 * db_bytes(live_db) + (64 << 20)))
     tmp_path = path + '.part'
     try:
         db_copy = os.path.join(work, 'history.db')
@@ -2286,15 +2371,8 @@ def full_make(why='by hand', db_name=None, keep=7, suffix=''):
                 raise Refused('the database copy has no name of a copy')
             with open_plain(sub_fd('backups'), db_name) as src, open(db_copy, 'xb') as out:
                 shutil.copyfileobj(src, out, 1 << 20)
-        elif os.path.exists(db_file()):
-            import sqlite3
-            src = sqlite3.connect('file:%s?mode=ro' % db_file(), uri=True)
-            dst = sqlite3.connect(db_copy)
-            try:
-                src.backup(dst)
-            finally:
-                dst.close()
-                src.close()
+        elif os.path.exists(live_db):
+            manifest['db_copy'] = db_snapshot(live_db, db_copy)
         fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, 'wb') as raw, tarfile.open(fileobj=raw, mode='w:gz') as tar:
             def put(part, real, dest, st_from):
