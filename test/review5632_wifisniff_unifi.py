@@ -307,6 +307,8 @@ try:
     check(until(lambda: d._esp_rt_of(C_ID).get('wifiown_api') is False, 10) and len(own_reqs(C)) == 1,
           'a 404 anyway: remembered, asked once: %r' % own_reqs(C))
     check((gwv(C_ID) or {}).get('online') is True, 'it stays online')
+    # the gateway got it a moment before ZIGMon has its answer written down: wait for that, not a race with it
+    until(lambda: ((gwv(A_ID) or {}).get('wifi_own') or {}).get('api') is True, 10)
     gw_a = (gwv(A_ID) or {}).get('wifi_own') or {}
     check(gw_a.get('fits') is True and gw_a.get('api') is True and gw_a.get('at') and (gw_a.get('kept') or {}).get('aps') == 2,
           'the gateway row says so: %r' % gw_a)
