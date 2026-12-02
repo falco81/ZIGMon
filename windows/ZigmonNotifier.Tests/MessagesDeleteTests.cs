@@ -352,6 +352,7 @@ public class MenuXamlTests
     [InlineData("Views/SettingsWindow.xaml")]
     [InlineData("Views/RemoteWindow.xaml")]
     [InlineData("Views/TopicWindow.xaml")]
+    [InlineData("Views/DetailWindow.xaml")]
     public void EveryStaticResourceIsDefined(string file)
     {
         var theme = Xaml("Theme.xaml").Descendants().Select(e => (string?)e.Attribute(X + "Key")).Where(k => k is not null).ToHashSet();

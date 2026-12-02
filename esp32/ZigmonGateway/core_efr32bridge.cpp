@@ -144,6 +144,8 @@ bool overEthernet(int s) {
   return (uint32_t)eth::localIP() == (uint32_t)me.sin_addr.s_addr;
 }
 
+void publish(bool now = false);   // (1.3.6) below: the stats and the look for the page
+
 void acceptOne() {
   if (g_listen < 0) return;
   sockaddr_in a = {};
@@ -206,7 +208,7 @@ class Io : public efr::BridgeIo {
 };
 
 // now: the log changed (a client in or refused) - else the look is copied at most every second, so the pump stays light
-void publish(bool now = false) {
+void publish(bool now) {
   uint32_t ms = (uint32_t)millis();
   bool look = now || !g_lookMs || ms - g_lookMs >= 1000;
   if (look) g_br.now(nowUnix());
