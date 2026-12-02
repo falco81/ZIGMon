@@ -868,18 +868,47 @@ def answers(version, say):
     return False, last
 
 
-def before_backup(version, say):
-    """A backup of the whole installation, before anything is changed."""
+BACKUP_TRIES = 3              # (5.66.1) a moment's trouble of the disk does not stop an upgrade
+BACKUP_PAUSE_S = 20
+
+
+def backup_words(text):
+    """(5.66.1) What root's helper said, as words: the last line of a traceback (the error itself), not a slice
+    of the middle of one; a hint where to look when the disk refused."""
+    lines = [ln.strip() for ln in str(text or '').splitlines() if ln.strip()]
+    words = lines[-1] if lines else 'it said nothing'
+    if 'Traceback' in str(text or '') and ':' in words:
+        words = words.split(':', 1)[1].strip() or words
+    words = words[:300]
+    if re.search(r'i/o error|disk is full|no space left', words, re.I):
+        words += ' - the disk refused: look at its free space (df -h) and the kernel\'s log (journalctl -k | grep -i error)'
+    return words
+
+
+def before_backup(version, say, tries=None, pause=None):
+    """A backup of the whole installation, before anything is changed. (5.66.1) Tried again after a pause when it
+    fails - the upgrade to 5.66.0 stopped at a single write the disk refused once - and refused, with the words
+    of the last try, only when every try failed. Nothing is changed before it has worked."""
     helper = os.path.join(LIB_DIR, 'zigmon_root.py')
     if not os.path.isfile(helper):
         say('no backup of the whole installation first: %s is not there yet' % helper)
         return
-    got = subprocess.run([sys.executable, '-I', helper, '--backup', '--why',
-                          'before the upgrade to %s' % version], capture_output=True, text=True)
-    if got.returncode != 0:
-        raise Refused('the backup before the upgrade failed, so nothing was changed: %s'
-                      % (got.stderr or got.stdout).strip()[-300:])
-    say('a backup of the whole installation first: %s' % got.stdout.strip()[:200])
+    tries = BACKUP_TRIES if tries is None else max(1, int(tries))
+    pause = BACKUP_PAUSE_S if pause is None else pause
+    why = ''
+    for i in range(tries):
+        got = subprocess.run([sys.executable, '-I', helper, '--backup', '--why',
+                              'before the upgrade to %s' % version], capture_output=True, text=True)
+        if got.returncode == 0:
+            say('a backup of the whole installation first%s: %s'
+                % (' (at try %d)' % (i + 1) if i else '', got.stdout.strip()[:200]))
+            return
+        why = backup_words(got.stderr or got.stdout)
+        if i + 1 < tries:
+            say('the backup before the upgrade did not go (%s) - trying again in %d s' % (why, pause * (i + 1)))
+            time.sleep(pause * (i + 1))
+    raise Refused('the backup before the upgrade failed%s, so nothing was changed: %s'
+                  % (' %d times' % tries if tries > 1 else '', why))
 
 
 def put_in(package, ident='', want_sha='', by='the command line', log_to=None, step=None,
