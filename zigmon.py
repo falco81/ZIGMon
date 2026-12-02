@@ -27659,6 +27659,174 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 'cost_today': self.deck_energy_cost(kwh, price), 'price_per_kwh': price,
                 'currency': str(CONFIG.get('currency') or '')[:8] if price else None, 'spot': spot}
 
+    # ---- (5.68) the app's Energy and prices window ---------------------------------------------------------------
+    NOTIFIER_ENERGY_KEEP_S = 60
+    NOTIFIER_ENERGY_DEVICES = 60
+
+    def _ntf_topic_energy(self):
+        """The desktop app's Energy and prices window: what the metered sockets and lights used and what it cost -
+        today, yesterday, this month and last, this year and last - each one's share, thirty days and twelve months
+        back, a typical day hour by hour, where it is heading (today, the month, the year), and the spot prices with
+        the cheapest hours still to come. Names only. Worked out at most once a minute; the power now is live."""
+        now = time.time()
+        kept = self.__dict__.get('_ntf_energy_kept')
+        if not kept or now - kept[0] >= self.NOTIFIER_ENERGY_KEEP_S:
+            kept = self._ntf_energy_kept = (now, self._ntf_energy_build(now))
+        try:
+            w = numeric(self.power_now().get('total'))
+        except Exception:                                    # noqa: BLE001
+            w = None
+        return dict(kept[1], power_w=round(w, 1) if w is not None else None)
+
+    def _ntf_energy_build(self, now):
+        price = numeric(CONFIG.get('price_per_kwh'))
+        price = price if price is not None and price > 0 else None
+        standing = numeric(CONFIG.get('standing_charge_month')) or 0.0
+        currency = str(CONFIG.get('currency') or '')[:8] if (price or standing) else None
+
+        def cost(kwh):
+            return round(kwh * price, 2) if price is not None and kwh is not None else None
+        lt = time.localtime(now)
+        rooms = self._ntf_rooms()
+        plugs = {p.name: p for p in list(self.plugs.values())}
+        summary = self.energy_summary() or {}
+        sums = {k: 0.0 for k in ('today', 'yesterday', 'month', 'last_month', 'year', 'last_year')}
+        devices = []
+        for r in summary.get('plugs') or []:
+            pl = plugs.get(r.get('name'))
+            if pl is None:
+                continue
+            kw = {k: max(0.0, float(r.get(k + '_wh') or 0)) / 1000.0 for k in sums}
+            for k in sums:
+                sums[k] += kw[k]
+            dev = self.store.device(pl.device_id) or {}
+            w = numeric(self.latest_value('plug:' + pl.name, 'switch.apower'))
+            room = rooms.get(pl.device_id) or rooms.get(pl.name)
+            devices.append({'name': self.deck_scrub(dev.get('alias') or pl.name, 60) or 'Socket',
+                            'room': self.deck_scrub(room, 60) if room else None,
+                            'kind': 'light' if str((pl.cfg or {}).get('role') or 'plug') == 'light' else 'socket',
+                            'w': round(w, 1) if w is not None else None, 'on': bool(pl.output),
+                            'today_kwh': round(kw['today'], 3), 'yesterday_kwh': round(kw['yesterday'], 3),
+                            'month_kwh': round(kw['month'], 3), 'last_month_kwh': round(kw['last_month'], 3),
+                            'year_kwh': round(kw['year'], 2),
+                            'today_cost': cost(kw['today']), 'month_cost': cost(kw['month']), 'year_cost': cost(kw['year'])})
+        month_total = sum(d['month_kwh'] for d in devices) or 0.0
+        for d in devices:
+            d['share'] = round(100.0 * d['month_kwh'] / month_total, 1) if month_total > 0 else 0.0
+        devices.sort(key=lambda d: (-d['month_kwh'], -d['today_kwh'], d['name'].lower()))
+        # thirty days back, each from its own midnight (23 or 25 hours long when the clocks change)
+        ids = [p.device_id for p in plugs.values()]
+        days = []
+        for i in range(29, -1, -1):
+            t0 = local_moment(lt.tm_year, lt.tm_mon, lt.tm_mday - i, 0)
+            t1 = min(local_moment(lt.tm_year, lt.tm_mon, lt.tm_mday - i + 1, 0), now)
+            kwh = sum(self.day_energy(x, t0, t1) for x in ids) / 1000.0
+            days.append({'ts': int(t0), 'kwh': round(kwh, 3), 'cost': cost(kwh)})
+        # twelve months back: a month that is over never changes, so it is counted once
+        closed = self.__dict__.setdefault('_ntf_energy_months', {})
+        months = []
+        pairs = [(p.device_id, 'switch.aenergy.total' if not (p.cfg or {}).get('flat_energy_key') else p.cfg['flat_energy_key'])
+                 for p in plugs.values()]
+        for i in range(11, -1, -1):
+            y, m = lt.tm_year, lt.tm_mon - i
+            while m < 1:
+                y, m = y - 1, m + 12
+            m0 = time.mktime((y, m, 1, 0, 0, 0, 0, 0, -1))
+            ny, nm = (y + 1, 1) if m == 12 else (y, m + 1)
+            m1 = min(time.mktime((ny, nm, 1, 0, 0, 0, 0, 0, -1)), now)
+            key = (tuple(sorted(pairs)), int(m0))
+            if i > 0 and key in closed:
+                kwh = closed[key]
+            else:
+                spans = self.store.counter_span_many(pairs, m0, m1) if pairs else {}
+                kwh = sum(max(0.0, v[1] - v[0]) for v in spans.values() if v) / 1000.0
+                if i > 0:
+                    if len(closed) > 400:
+                        closed.clear()
+                    closed[key] = kwh
+            months.append({'ts': int(m0), 'kwh': round(kwh, 2), 'cost': cost(kwh)})
+        # a typical day: the last seven days' power, hour by hour (W on average = Wh in that hour)
+        hours = [[0.0, 0] for _ in range(24)]
+        try:
+            for r in self.power_series(7 * 86400, 7 * 24):
+                h = time.localtime(int(r['ts'])).tm_hour
+                hours[h][0] += float(r.get('all') or 0)
+                hours[h][1] += 1
+        except Exception:                                    # noqa: BLE001
+            pass
+        typical = [round(a / n, 1) if n else None for a, n in hours]
+        # where it is heading
+        full = [d['kwh'] for d in days[-8:-1]]
+        a_day = (sum(full) / len(full)) if full else 0.0
+        day_start = local_moment(lt.tm_year, lt.tm_mon, lt.tm_mday, 0)
+        day_end = local_moment(lt.tm_year, lt.tm_mon, lt.tm_mday + 1, 0)
+        left = max(0.0, min(1.0, (day_end - now) / max(1.0, day_end - day_start)))
+        today_end = sums['today'] + a_day * left
+        in_month = calendar.monthrange(lt.tm_year, lt.tm_mon)[1]
+        month_start = time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1))
+        days_in = max(1.0, (now - month_start) / 86400.0)
+        month_end = sums['month'] + (sums['month'] / days_in) * max(0.0, in_month - days_in)
+        year_days = 366 if calendar.isleap(lt.tm_year) else 365
+        year_end = sums['year'] + a_day * max(0.0, year_days - lt.tm_yday + left)
+
+        def with_standing(kwh, months_n):
+            c = cost(kwh)
+            if c is None and not standing:
+                return None
+            return round((c or 0.0) + standing * months_n, 2)
+        forecast = {'a_day_kwh': round(a_day, 3),
+                    'today_kwh': round(today_end, 3), 'today_cost': cost(today_end),
+                    'month_kwh': round(month_end, 2), 'month_cost': with_standing(month_end, 1),
+                    'year_kwh': round(year_end, 1), 'year_cost': with_standing(year_end, 12),
+                    'vs_last_month': round(100.0 * (month_end - sums['last_month']) / sums['last_month'], 1)
+                    if sums['last_month'] > 0.05 else None,
+                    'days_in': round(days_in, 1), 'days_total': in_month}
+        periods = {k: {'kwh': round(v, 3), 'cost': cost(v)} for k, v in sums.items()}
+        return {'currency': currency, 'price_per_kwh': price, 'standing': standing or None,
+                'periods': periods, 'forecast': forecast, 'devices': devices[:self.NOTIFIER_ENERGY_DEVICES],
+                'devices_total': len(devices), 'days': days, 'months': months, 'typical': typical,
+                'spot': self._ntf_energy_spot(now)}
+
+    def _ntf_energy_spot(self, now):
+        """Spot prices for the window: now, today's and tomorrow's slots, today's lowest, highest and average, and the
+        cheapest 1, 2 and 3 hours still to come. None while spot prices are off."""
+        try:
+            sp = self.spot_state(now) if self.spot_enabled() else {'enabled': False}
+        except Exception:                                    # noqa: BLE001
+            return None
+        if not sp.get('enabled'):
+            return None
+
+        def slots(day):
+            return [[int(x['start']), int(x['end']), round(float(x['price']), 4)]
+                    for x in day or [] if x.get('price') is not None]
+        today, tomorrow = slots(sp.get('today')), slots(sp.get('tomorrow'))
+        p_now = sp.get('now') if isinstance(sp.get('now'), dict) else {}
+        vals = [x[2] for x in today]
+        ahead = [x for x in today + tomorrow if x[1] > now]
+        cheapest = []
+        for h in (1, 2, 3):
+            best = None
+            for i in range(len(ahead)):
+                j, run = i, []
+                while j < len(ahead) and ahead[j][0] - ahead[i][0] < h * 3600:
+                    if run and ahead[j][0] != run[-1][1]:
+                        break
+                    run.append(ahead[j])
+                    j += 1
+                if not run or run[-1][1] - run[0][0] < h * 3600:
+                    continue
+                avg = sum((x[1] - x[0]) * x[2] for x in run) / float(run[-1][1] - run[0][0])
+                if best is None or avg < best['price']:
+                    best = {'hours': h, 'start': run[0][0], 'end': run[-1][1], 'price': round(avg, 4)}
+            if best:
+                cheapest.append(best)
+        return {'unit': str(sp.get('unit') or '')[:12], 'now': round(float(p_now['price']), 4)
+                if p_now.get('price') is not None else None, 'until': self._ntf_int_ts(p_now.get('end')),
+                'today': today, 'tomorrow': tomorrow,
+                'low': min(vals) if vals else None, 'high': max(vals) if vals else None,
+                'avg': round(sum(vals) / len(vals), 4) if vals else None, 'cheapest': cheapest}
+
     def _ntf_topic_heating(self):
         heat = self._ntf_topic_heat()
 
@@ -27684,7 +27852,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # off on every key until an administrator grants it: switch (a metered socket or light on or off - every one, or
     # only the ones listed by their opaque ids) and hush (the alert notifications for a while, as the Stream Deck's
     # "alerts_mute" does). Granting one of them lets the key open the windows too (as topics.ack does).
-    NOTIFIER_MORE_TOPICS = ('offline', 'alerts', 'gateways')   # (5.65) the ESP32 gateways' health
+    NOTIFIER_MORE_TOPICS = ('offline', 'alerts', 'gateways',    # (5.65) the ESP32 gateways' health
+                            'energy')                          # (5.68) energy and prices
     NOTIFIER_CONTROL_FLAGS = ('switch', 'hush')
     NOTIFIER_CONTROL_PLUGS_MOST = 200
     NOTIFIER_SWITCH_RATE_S, NOTIFIER_SWITCH_RATE_MIN = 4, 60
