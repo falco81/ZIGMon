@@ -147,7 +147,7 @@ function look() {
           ok(t.bridge && !t.diag && !t.spec, W + 'the RCP: the bridge only');
           ok(/Thread RCP bridge/.test(t.bridgeT) && t.addr === 'tcp://127.0.0.1:6639' && /otbr-agent/.test(t.snip) && /spinel\+hdlc\+uart/.test(t.snip), W + 'the RCP bridge: ' + t.snip);
           ok(t.keys.includes('thread_port') && !t.keys.includes('bridge_port') && !t.keys.includes('ble_rx'), W + 'its settings: ' + t.keys);
-          ok(/Spinel: SL-OPENTHREAD/.test(t.bridgeT), W + 'the RCP\'s version');
+          ok(/OpenThread RCP: SL-OPENTHREAD/.test(t.bridgeT), W + 'the RCP\'s version');
         }
         await p.evaluate(() => Array.from(document.querySelectorAll('body *')).forEach((x) => {
           const c = getComputedStyle(x).position;
