@@ -2387,7 +2387,16 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.67.0**
+Current version: **5.68.0**
+
+5.68.0 — a device's details and its name from the desktop app, a right-click menu in every window of it; the gateway's router map names ZIGMon's devices, and the Zigbee coordinator's and the Thread RCP's bridge shows what goes over it. ZIGMon Notifier 1.8.0, ESP32 gateway firmware 1.3.6.
+
+- **ZIGMon Notifier 1.8.0 - a device's details**: a click on a device in a window of the app (Batteries, Offline devices, Windows and doors, the Zigbee network, House power) - or right-click › *Details* there, in Watched sensors, on an alert's card or on a node of the network map - opens its details: its room, model, battery, link, through which router, when it was last heard and known since, its readings now, its last events and a day of its main reading as a chart, its warnings. Names only, never an address. F5 reads it again.
+- **ZIGMon Notifier 1.8.0 - renaming**: right-click › *Rename*, or the pencil (F2) in the details: the device's name in ZIGMon (shown in the app, on the decks and in the messages); Zigbee2MQTT's name and topic stay, an empty name gives the device its own back. Written into the events with the computer's name; at most 10 a minute; a socket is still named in *Plugs and sensors*.
+- **Both are ZIGMon's to allow**: Settings → Messages → Desktop app has two new cards for each computer, *Device details* and *Rename devices* - off on every key until an administrator switches them on (renaming brings details with it, either opens the windows). A change reaches the app at once: taken away, the details windows close.
+- **ZIGMon Notifier 1.8.0 - a right-click menu in every window**: the topic windows (a device's Details, Rename, Copy the name, a socket's switches - switch on, off, keep on, give back to the rules - Read it again, Find, Close), Watched sensors, an alert's card (its sensor's details, Dismiss), Settings, Connection, the Remote and the notices; what is not allowed is shown greyed with where to allow it. Shift+F10 and the Menu key open them too.
+- **ESP32 gateway firmware 1.3.6 - the router's map**: the Zigbee router's page draws what is around it - its parent above, its neighbours by link quality, its children below - and names them by ZIGMon's names: ZIGMon (5.68) sends a gateway running the router the names of the house's Zigbee devices (names and their EUI64 only, kept in its memory, forgotten on unpair; again when they change, hourly anyway).
+- **ESP32 gateway firmware 1.3.6 - what went over the bridge**: the Zigbee coordinator's and the Thread RCP's page has a new card - the bytes each way minute by minute for the last hour, the frames read as they pass (for the coordinator each ASH frame by kind - data, ACK, NAK, reset, error - and whether the link is clean), and the bridge's log: who connected, took over, left with what it moved, was refused and why, the radio restarted, an XOFF that never ended, bytes dropped. Nothing passing is changed and the bridge's path stays as fast; there is no console in these modes (the radio belongs to its client) - the card says where the network's map is (Zigbee2MQTT, ZHA, ZIGMon; the border router for Thread).
 
 5.67.0 — the desktop app's keys and Stream Deck's tokens change by themselves when you want them to, and a change in ZIGMon reaches the desktop app at once; ZIGMon Notifier 1.7.0, ZIGMon for Stream Deck 1.4.0.
 

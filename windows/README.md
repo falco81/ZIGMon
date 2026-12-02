@@ -648,6 +648,14 @@ rows of the tray menu do.
   (SMS, the TV remote, the windows, switching, the overview, the sensors) the
   waiting request ends within a second and the app applies it - no restart, no
   waiting for its next look.
+* **A device's details and its name (1.8.0, ZIGMon 5.68).** A click on a device in
+  a window - or right-click › Details anywhere - shows its room, model, battery,
+  link, last heard, readings, last events and a day of its main reading; Rename
+  changes its name in ZIGMon (Zigbee2MQTT keeps its own). Each is a permission of
+  its own in ZIGMon (*Device details*, *Rename devices*), off until an
+  administrator switches it on; taken away, the open details close at once.
+  Every window has a right-click menu; what is not allowed is greyed with where
+  to allow it.
 * **HTTPS only.** Plain `http://` is refused except for `localhost`,
   `127.0.0.1` and `::1`. TLS 1.2/1.3, Windows' own certificate validation.
 * **Self-made certificates** are not accepted silently. The app shows the
@@ -739,6 +747,15 @@ last_month_kwh, year_kwh, today_cost, month_cost, year_cost, share}] (at most 60
 months [{ts, kwh, cost}] (12), typical [24 x W], spot {unit, now, until, today/tomorrow [[start, end, price]], low, high, avg,
 cheapest [{hours, start, end, price}]} | null}; names only. A gateway's row may carry `radio_mode` (another radio mode
 running, in words).
+1.8.0 adds (ZIGMon 5.68): `hello.controls` carries `details` and `configure` (both false until an administrator grants
+them; `configure` brings `details`). The rows of batteries, offline and openings carry `ref` (an opaque `z` + 12 hex),
+the zigbee rows their `id`, the sockets their `p...` id, the sensors their id. `POST do=topic-detail` with `{"id"}`
+(→ `/api/notifier/topic/detail`; 403 without `controls.details`, 404 an id unknown or not this key's): {name, room,
+source, kind, model, vendor, description, online, last_seen, first_seen, battery, linkquality, via, level, reasons[],
+readings [{label, value}] (at most 16), events [{at, text, level}] (at most 12), trend {label, unit, points [[ts, value]]
+(24 h, at most 48)} | null, can_rename} - names only. `POST do=topic-rename` with `{"id", "name"}` (→
+`/api/notifier/topic/rename`; 403 without `controls.configure`, 404, 409 a socket, 400 a name that is not one, 429
+past 10 a minute): the device's alias in ZIGMon ("" gives its own name back); answers {name, said}.
 The app long-polls `wait` (the server holds it up to 25 s; the client gives up at
 60 s), continues from each answer's `seq`, re-reads `sensors` on `reset` or a new
 `boot`, backs off 1, 2, 4 ... 60 s on errors, waits at least a minute on 429, and
